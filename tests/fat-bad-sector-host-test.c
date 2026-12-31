@@ -44,11 +44,16 @@
  *                      the next sync still cannot write
  *   fat-healed         tries used up by fsyncs are forgotten once everything reached
  *                      the disk
+ *   fat-many-files     400 files in 40 directories, each made, looked up and listed
+ *   fat-inodes-held    with every inode slot held, a create answers ENFILE
+ *   fat-healed-late    a sync that only ran out of time stops nothing after fsyncs
  *   fat-transient      errnos that pass by themselves stop nothing
  *   fat-stop-call      the file system's stop refuses the later writes
  *   fat-fsync-told     the next fsync of each open of a file tells a failed write of
  *                      it, once
  *   fat-too-long       a write past what FAT records is refused and told to no fsync
+ *   fat-told           the first unmount of a stopped volume fails, and no other
+ *   fat-left           the second gives up the sectors the disk did not take
  *   fat-stopped-fsync  on a stopped volume of a broken disk, an fsync tells the loss
  *                      once and then answers EROFS without asking the disk; a
  *                      volume mounted read-only answers 0
@@ -79,6 +84,11 @@
 /* A sector far past every file of the scenarios. */
 #define TEST_FREE_SECTOR	100000U
 
+/* The directories of fat-many-files, the files of each, and the most files fat-inodes-held makes. */
+#define TEST_MANY_DIRECTORIES	40U
+#define TEST_MANY_FILES		10U
+#define TEST_HELD_MOST		300U
+
 /* The files of fat-files-thrice, of one page each. */
 #define TEST_PAGE_FILES		40U
 #define TEST_PAGE_BYTES		4096U
@@ -102,11 +112,17 @@ static void scenario_fat_meta(void);
 static void scenario_fat_recover(void);
 static void scenario_fat_used_up(void);
 static void scenario_fat_healed(void);
+static void scenario_fat_many_files(void);
+static void scenario_fat_inodes_held(void);
+static void scenario_fat_healed_late(void);
 static void scenario_fat_transient(void);
 static void scenario_fat_stop_call(void);
 static void scenario_fat_fsync_told(void);
 static void scenario_fat_too_long(void);
 static void scenario_fat_stopped_fsync(void);
+static void scenario_fat_told(void);
+static void scenario_fat_left(void);
+static void scenario_fat_flush_lost(void);
 static void fsync_stopped_files(void);
 static void volume_mount_flags(int flags);
 static uint64_t entry_sector(void);
@@ -126,6 +142,8 @@ static void told_until_given_up(uint64_t block);
 static void bad_file(unsigned bytes, unsigned which);
 static int directory_fsync(struct inode *inode);
 static int create_file(struct inode *parent, const char *name);
+static unsigned directory_count(struct inode *directory);
+static void same_name(struct inode *parent, const char *name, const struct inode *made);
 
 /* How many times the driver said the cache gave sectors up, and the last place it named. */
 static unsigned given_up_said;
@@ -142,6 +160,9 @@ static struct file *stopped_files[TEST_STOPPED_FILES];
 
 /* Whether the pass over the pages fsynced those files. */
 static unsigned stopped_fsyncs_run;
+
+/* What the page phase of a stopped volume answers, once. */
+static int pages_answer;
 
 /* The files of fat-files-thrice and whether each still has its page to write. */
 static struct file *page_files[TEST_PAGE_FILES];
@@ -166,11 +187,17 @@ static const struct scenario scenarios[] = {
 	{ "fat-recover", scenario_fat_recover },
 	{ "fat-used-up", scenario_fat_used_up },
 	{ "fat-healed", scenario_fat_healed },
+	{ "fat-many-files", scenario_fat_many_files },
+	{ "fat-inodes-held", scenario_fat_inodes_held },
+	{ "fat-healed-late", scenario_fat_healed_late },
 	{ "fat-transient", scenario_fat_transient },
 	{ "fat-stop-call", scenario_fat_stop_call },
 	{ "fat-fsync-told", scenario_fat_fsync_told },
 	{ "fat-too-long", scenario_fat_too_long },
-	{ "fat-stopped-fsync", scenario_fat_stopped_fsync }
+	{ "fat-flush-lost", scenario_fat_flush_lost },
+	{ "fat-stopped-fsync", scenario_fat_stopped_fsync },
+	{ "fat-told", scenario_fat_told },
+	{ "fat-left", scenario_fat_left }
 };
 
 /*
@@ -1054,12 +1081,17 @@ static void
 scenario_fat_used_up(void)
 {
 	struct inode *made;
+	struct file *a;
+	uint64_t at;
 	unsigned n;
 
 	volume_mount();
-	fat_make_directory("first");
+	a = fat_open("a.dat", 1);
+	CHECK(fat_put(a, 100, 0xa1) == 0);
 	ANSWER(mount_sync_all(), 0);
-	flush_error = EIO;
+	at = entry_sector();
+	bad(at, 1);
+	CHECK(fat_put(a, 200, 0xa2) == 0);
 	for (n = 0; n < 2; n++) {
 		pass_time(5000);
 		ANSWER(mount_sync_all(), EIO);
@@ -1069,14 +1101,15 @@ scenario_fat_used_up(void)
 	CHECK(stops_said == 0);
 
 	/* The disk is well again before the next sync. */
-	flush_error = 0;
+	bad(at, 0);
 	pass_time(5000);
 	ANSWER(mount_sync_all(), 0);
 	CHECK(stops_said == 0);
 	fat_make_directory("after");
 
 	/* The same again, but the next sync fails too. */
-	flush_error = EIO;
+	bad(at, 1);
+	CHECK(fat_put(a, 300, 0xa3) == 0);
 	for (n = 0; n < 2; n++) {
 		pass_time(5000);
 		ANSWER(mount_sync_all(), EIO);
@@ -1121,16 +1154,197 @@ scenario_fat_healed(void)
 		fat_make_directory(names[later][0]);
 
 		pass_time(5000);
-		flush_error = last[later];
+		write_error = last[later];
 		ANSWER(mount_sync_all(), last[later]);
 		CHECK(stops_said == 0);
-		flush_error = 0;
+		write_error = 0;
 		pass_time(5000);
 		ANSWER(mount_sync_all(), 0);
 		fat_make_directory(names[later][1]);
 	}
 
 	fat_done(a);
+}
+
+/*
+ * Far more files than the driver has inode slots are made in directories, each
+ * looked up and listed: the name cache lets go of what it holds when the slots
+ * run out.
+ */
+static void
+scenario_fat_many_files(void)
+{
+	struct inode *directory;
+	struct inode *made;
+	struct componentname component;
+	struct inode_creation_request request;
+	char directory_name[16];
+	char file_name[16];
+	unsigned d;
+	unsigned f;
+
+	volume_mount();
+	CHECK(inode_creation_request_system(INODE_REG, 0644, 0, 0, 0, &request) == 0);
+	for (d = 0; d < TEST_MANY_DIRECTORIES; d++) {
+		(void)snprintf(directory_name, sizeof(directory_name), "d%u", d);
+		CHECK(fat_mkdir(volume->m_root, directory_name, &directory) == 0);
+		same_name(volume->m_root, directory_name, directory);
+		for (f = 0; f < TEST_MANY_FILES; f++) {
+			(void)snprintf(file_name, sizeof(file_name), "f%u", f);
+			component.cn_nameptr = file_name;
+			component.cn_namelen = kern_strlen(file_name);
+			component.cn_flags = 0;
+			ANSWER(inode_create(directory, &component, &request, &made), 0);
+			same_name(directory, file_name, made);
+			inode_release(made);
+		}
+		CHECK(directory_count(directory) == TEST_MANY_FILES);
+		inode_release(directory);
+	}
+	CHECK(directory_count(volume->m_root) == TEST_MANY_DIRECTORIES);
+	ANSWER(mount_sync_all(), 0);
+	CHECK(stops_said == 0);
+}
+
+/*
+ * Files are made, looked up and kept referenced until the slots are all held:
+ * the next create answers ENFILE and leaves no name, and one file let go makes
+ * room.
+ */
+static void
+scenario_fat_inodes_held(void)
+{
+	static struct inode *held[TEST_HELD_MOST];
+	struct inode *made;
+	struct componentname component;
+	struct inode_creation_request request;
+	char name[16];
+	unsigned n;
+	int error;
+
+	volume_mount();
+	CHECK(inode_creation_request_system(INODE_REG, 0644, 0, 0, 0, &request) == 0);
+	error = 0;
+	for (n = 0; n < TEST_HELD_MOST; n++) {
+		(void)snprintf(name, sizeof(name), "f%u", n);
+		component.cn_nameptr = name;
+		component.cn_namelen = kern_strlen(name);
+		component.cn_flags = 0;
+		error = inode_create(volume->m_root, &component, &request, &held[n]);
+		if (error != 0)
+			break;
+
+		/* Found by name as an open finds it, so the name cache holds it too. */
+		same_name(volume->m_root, name, held[n]);
+	}
+	printf("held %u, then %d\n", n, error);
+	CHECK(error == ENFILE);
+	CHECK(n >= 250U && n < TEST_HELD_MOST);
+	CHECK(stops_said == 0);
+
+	/* One let go: its slot takes the next file, and every name is listed. */
+	inode_release(held[0]);
+	component.cn_nameptr = "after";
+	component.cn_namelen = 5;
+	component.cn_flags = 0;
+	ANSWER(inode_create(volume->m_root, &component, &request, &made), 0);
+	inode_release(made);
+	CHECK(directory_count(volume->m_root) == n + 1U);
+	ANSWER(mount_sync_all(), 0);
+	CHECK(stops_said == 0);
+}
+
+/*
+ * After fsyncs used up the flush's tries, a sync that only ran out of time does
+ * not stop the volume; a disk that fails for real afterwards still does.
+ */
+static void
+scenario_fat_healed_late(void)
+{
+	struct file *a;
+	unsigned n;
+
+	volume_mount();
+	a = fat_open("a.dat", 1);
+	CHECK(fat_put(a, 100, 0xa1) == 0);
+	ANSWER(mount_sync_all(), 0);
+	flush_error = EIO;
+	for (n = 0; n < 3; n++) {
+		pass_time(5000);
+		ANSWER(file_fsync(a), EIO);
+	}
+
+	/* The disk is well again, and the next sync only times out. */
+	flush_error = ETIMEDOUT;
+	pass_time(5000);
+	ANSWER(mount_sync_all(), ETIMEDOUT);
+	CHECK(stops_said == 0);
+	flush_error = 0;
+	pass_time(5000);
+	fat_make_directory("after");
+	ANSWER(mount_sync_all(), 0);
+
+	/* Three fsyncs and a sync that the disk fails stop it. */
+	flush_error = EIO;
+	for (n = 0; n < 3; n++) {
+		pass_time(5000);
+		ANSWER(file_fsync(a), EIO);
+	}
+	pass_time(5000);
+	ANSWER(mount_sync_all(), EIO);
+	CHECK(stops_said == 1);
+	fat_done(a);
+}
+
+/* Counts the names a directory lists but "." and "..". */
+static unsigned
+directory_count(
+	struct inode *directory)
+{
+	struct file file;
+	struct dirent entry;
+	unsigned count;
+	int eof;
+	int error;
+	int dot;
+	int dotdot;
+
+	kern_memset(&file, 0, sizeof(file));
+	refcount_init(&file.f_refs, 1);
+	mutex_init(&file.f_lock, LOCK_RANK_FILE, "test directory");
+	file.f_inode = directory;
+	file.f_ops = directory->i_fop;
+	count = 0;
+	eof = 0;
+	for (;;) {
+		error = file.f_ops->readdir(&file, &entry, &eof);
+		CHECK(error == 0);
+		if (eof)
+			break;
+		dot = strcmp(entry.d_name, ".");
+		dotdot = strcmp(entry.d_name, "..");
+		if (dot != 0 && dotdot != 0)
+			count++;
+	}
+	return count;
+}
+
+/* Looks a name up and checks that it is the inode that was made. */
+static void
+same_name(
+	struct inode *parent,
+	const char *name,
+	const struct inode *made)
+{
+	struct componentname component;
+	struct inode *found;
+
+	component.cn_nameptr = name;
+	component.cn_namelen = kern_strlen(name);
+	component.cn_flags = 0;
+	ANSWER(inode_lookup(parent, &component, &found), 0);
+	CHECK(found == made);
+	inode_release(found);
 }
 
 /* A sector that times out is never counted against the volume. */
@@ -1473,4 +1687,114 @@ scenario_fat_files_thrice(void)
 	for (n = 0; n < TEST_PAGE_FILES; n++)
 		CHECK(!page_dirty[n] && image[at[n] * TEST_SECTOR] == 0xb2);
 	CHECK(!volume->m_shutdown.gave_up && stops_said == 0);
+}
+
+/* One lost flush: the volume refuses, read-only mounts read, writable mounts are refused. */
+static void
+scenario_fat_flush_lost(void)
+{
+	struct fat_mount_args args;
+	struct path directory;
+	struct file *a;
+	int error;
+	int n;
+
+	volume_mount();
+	a = fat_open("a.dat", 1);
+	CHECK(fat_put(a, 100, 0xa1) == 0);
+	ANSWER(mount_sync_all(), 0);
+	CHECK(fat_put(a, 200, 0xa2) == 0);
+	CHECK(buf_sync(volume_disk) == 0);
+	flush_error = EIO;
+	ANSWER(bio_flush(volume_disk), EIO);
+	flush_error = 0;
+	ANSWER(a->f_ops->fsync(a), EROFS);
+	fat_done(a);
+	for (n = 0; n < 6; n++) {
+		error = unmount("/vol", 0);
+		printf("unmount %d\n", error);
+		if (error == 0)
+			break;
+	}
+	CHECK(error == 0);
+	volume_mount_flags(MOUNT_READ_ONLY);
+	open_mode = O_RDONLY;
+	a = fat_open("a.dat", 0);
+	ANSWER(a->f_ops->fsync(a), EROFS);
+	fat_done(a);
+	for (n = 0; n < 6; n++) {
+		error = unmount("/vol", 0);
+		printf("read-only unmount %d\n", error);
+		if (error == 0)
+			break;
+	}
+	CHECK(error == 0);
+	kern_memset(&args, 0, sizeof(args));
+	args.fspec = "sda";
+	path_set(&directory, mount_root_get_ref(), &root_inode);
+	mount_release(directory.p_mount);
+	ANSWER(mount_at("fat", &directory, "vol", 0, &args, &volume), EROFS);
+	path_release(&directory);
+}
+
+/* A sync told of the stop: one unmount says it again, and the next one ends.  A read-only mount has not stopped. */
+static void
+scenario_fat_told(void)
+{
+	volume_mount();
+	ANSWER(mount_sync_all(), 0);
+	volume->m_type->stop(volume, "a test", EIO);
+	(void)mount_sync_all();
+	ANSWER(mount_sync_all(), 0);
+	ANSWER(unmount("/vol", 0), EIO);
+	ANSWER(unmount("/vol", 0), 0);
+	volume_mount_flags(MOUNT_READ_ONLY);
+	ANSWER(unmount("/vol", 0), 0);
+}
+
+/* A page the stopped volume refuses tells of the stop, and a sector the disk does not take is given up. */
+static void
+scenario_fat_left(void)
+{
+	struct bufcache_stats before;
+	struct bufcache_stats after;
+	struct file *a;
+	uint64_t at;
+
+	buf_get_stats(&before);
+	volume_mount();
+	a = fat_open("a.dat", 1);
+	CHECK(fat_put(a, 3000, 0xa1) == 0);
+	ANSWER(mount_sync_all(), 0);
+	at = fat_find(0xa1);
+	bad(at, 1);
+	CHECK(fat_put(a, 3000, 0xa2) != 0);
+	fat_done(a);
+	volume->m_type->stop(volume, "a test", EIO);
+	pages_answer = EROFS;
+	ANSWER(unmount("/vol", 0), EIO);
+	ANSWER(unmount("/vol", 0), 0);
+	CHECK(image[at * TEST_SECTOR] == 0xa1);
+	CHECK(image[(at + 1U) * TEST_SECTOR] == 0xa2);
+	buf_get_stats(&after);
+	CHECK(after.dirty_bytes == before.dirty_bytes);
+	bad(at, 0);
+	ANSWER(buf_invalidate_disk(volume_disk, 0), 0);
+}
+
+/* The page cache of a stopped volume, which answers what a scenario asked for, once. */
+int
+vm_object_writeback_mount(
+	struct mount *mountp,
+	void *buffer,
+	size_t bytes)
+{
+	int error;
+
+	(void)mountp;
+	(void)buffer;
+	(void)bytes;
+	error = pages_answer;
+	pages_answer = 0;
+	return error;
 }

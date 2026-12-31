@@ -127,6 +127,55 @@ glsl_strndup(
 }
 
 /*
+ * Gives a compile or a link up for a reason its log tells (the text stays:
+ * the log is made after the jump).
+ */
+void
+glsl_give_up(
+	struct glsl_arena *arena,
+	const char *reason)
+{
+	/* Kept for the log, then the failure point. */
+	arena->reason = reason;
+	longjmp(*arena->failure, 1);
+}
+
+/*
+ * Returns the log of a compile or a link that gave up: the log it has (an
+ * error is already in it), or a new one with the reason, a lack of memory
+ * when none was given.  NULL when not even that can be allocated.  It does
+ * not jump: the failure point calls it.
+ */
+char *
+glsl_failure_log(
+	const struct glsl_arena *arena,
+	char *log)
+{
+	const char *reason;
+	char *made;
+	size_t size;
+
+	/* What was already said stands. */
+	if (log != NULL)
+		return log;
+
+	/* The reason the arena was given up for. */
+	reason = arena->reason;
+	if (reason == NULL)
+		reason = "out of memory";
+
+	/* One "error: REASON" line. */
+	size = strlen(reason) + sizeof("error: \n");
+	made = malloc(size);
+	if (made == NULL)
+		return NULL;
+	(void)snprintf(made, size, "error: %s\n", reason);
+
+	/* Succeeded: the log. */
+	return made;
+}
+
+/*
  * Appends bytes to a growing text, keeping it terminated.
  *
  * The text is malloc'ed (it outlives the arena as the info log); running

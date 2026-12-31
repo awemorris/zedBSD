@@ -59,6 +59,7 @@ KERN_SOURCES := \
 	src/kern/vfs/inode.c \
 	src/kern/proc/process.c \
 	src/kern/block/block-identity.c \
+	src/kern/block/block-table.c \
 	src/kern/vfs/vfs.c \
 	src/kern/vfs/file.c \
 	src/kern/vfs/namei.c \
@@ -122,6 +123,7 @@ KERN_SOURCES := \
 	src/kern/vm/vmspace-map.c \
 	src/kern/vm/vmspace-lock.c \
 	src/kern/vm/vm-lock-table.c \
+	src/kern/vm/vm-lock-tree.c \
 	src/kern/vm/vmspace-region.c \
 	src/kern/vm/vm-data-limit.c \
 	src/kern/vm/vmspace-unmap.c \
@@ -146,6 +148,8 @@ KERN_SOURCES := \
 	src/kern/tty/console-device.c \
 	src/kern/dev/memory-device.c \
 	src/kern/dev/system-device.c \
+	src/kern/dev/system-process-file.c \
+	src/kern/dev/system-process-file-logic.c \
 	src/drivers/generic/dma.c
 
 KERN_MANPAGES := null zero full random console tty pty system fd disk devfs tmpfs
@@ -226,6 +230,20 @@ KERN_CPPFLAGS += -DCONFIG_DRIVER_FS_OVERLAYFS=1
 KERN_SOURCES += \
 	src/kern/fs/overlayfs.c
 KERN_MANPAGES += overlayfs
+endif
+
+# [Userfs]
+ifneq ($(filter y,$(CONFIG_DRIVER_FS_USERFS)),)
+KERN_CPPFLAGS += -DCONFIG_DRIVER_FS_USERFS=1
+KERN_SOURCES += \
+	src/kern/fs/userfs-check.c \
+	src/kern/fs/userfs-present.c \
+	src/kern/fs/userfs-queue.c \
+	src/kern/fs/userfs-channel.c \
+	src/kern/fs/userfs-mount.c \
+	src/kern/fs/userfs-node.c \
+	src/kern/fs/userfs-file.c
+KERN_MANPAGES += userfs
 endif
 
 # [Network Stack]
@@ -588,6 +606,10 @@ KERN_SOURCES += \
 	src/drivers/gpu/compiler/spirv.c \
 	src/drivers/gpu/compiler/optimize.c \
 	src/drivers/gpu/i915/vk/vk-codec.c \
+	src/drivers/gpu/video/vp9-picture.c \
+	src/drivers/gpu/video/vp9-tables.c \
+	src/drivers/gpu/video/vp9-hcp.c \
+	src/drivers/gpu/video/vp9-entropy.c \
 	src/drivers/generic/backlight.c
 KERN_CPPFLAGS += \
 	-DCONFIG_GPU_JOB_RESERVATION_MS=$(CONFIG_GPU_JOB_RESERVATION_MS) \
@@ -647,6 +669,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/i915/display/hpd.c \
 	src/drivers/gpu/i915/display/interrupts.c \
 	src/drivers/gpu/i915/display/output.c \
+	src/drivers/gpu/i915/display/output-modes.c \
 	src/drivers/gpu/i915/display/present.c \
 	src/drivers/gpu/i915/display/overlay.c \
 	src/drivers/gpu/i915/display/vga.c \
@@ -797,6 +820,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/xe/display/dp.c \
 	src/drivers/gpu/xe/display/cx0.c \
 	src/drivers/gpu/xe/display/tc.c \
+	src/drivers/gpu/xe/display/firmware-pipes.c \
 	src/drivers/gpu/xe/display/gmbus.c \
 	src/drivers/gpu/xe/display/hdmi.c \
 	src/drivers/gpu/xe/display/connector.c \
@@ -893,6 +917,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/nvrtx/work.c \
 	src/drivers/gpu/nvrtx/recover.c \
 	src/drivers/gpu/nvrtx/nvdec-records.c \
+	src/drivers/gpu/nvrtx/nvdec-vp9.c \
 	src/drivers/gpu/nvrtx/nvdec.c \
 	src/drivers/gpu/nvrtx/nvenc-records.c \
 	src/drivers/gpu/nvrtx/nvenc.c \
@@ -937,7 +962,8 @@ KERN_SOURCES += \
 	src/drivers/gpu/nvrtx/vk/exec-copy.c \
 	src/drivers/gpu/nvrtx/vk/vk-video.c \
 	src/drivers/gpu/nvrtx/vk/vk-video-h264.c \
-	src/drivers/gpu/nvrtx/vk/vk-video-h265.c
+	src/drivers/gpu/nvrtx/vk/vk-video-h265.c \
+	src/drivers/gpu/nvrtx/vk/vk-video-vp9.c
 KERN_MANPAGES += nvrtx
 KERN_REQ_FIRMWARE += nvidia-gsp-firmware
 endif
@@ -1721,6 +1747,18 @@ KERN_CPPFLAGS += -DCONFIG_DRIVER_SMARTCARD=1
 KERN_SOURCES += \
 	src/drivers/generic/smartcard.c
 KERN_MANPAGES += smartcard
+endif
+
+# [TPM 2.0 driver] (/dev/security)
+ifneq ($(filter y,$(CONFIG_DRIVER_TPM)),)
+KERN_CPPFLAGS += -DCONFIG_DRIVER_TPM=1
+KERN_SOURCES += \
+	src/drivers/generic/security.c \
+	src/drivers/tpm/tpm-acpi.c \
+	src/drivers/tpm/tpm-crb.c \
+	src/drivers/tpm/tpm-tis.c \
+	src/drivers/tpm/tpm2.c
+KERN_MANPAGES += security
 endif
 
 # [x86 Power Control driver]

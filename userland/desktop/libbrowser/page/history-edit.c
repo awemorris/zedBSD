@@ -74,17 +74,11 @@ page_history_enabled(
 {
 	struct bind_window *window;
 	struct dom_element *element;
-	int host_newest;
 	int error;
 
 	/* A document without a window has no history. */
 	window = history_window(page, document);
 	if (window == NULL)
-		return 0;
-
-	/* The edits of an editing host are not recorded yet: nothing while one of them is the newest. */
-	host_newest = bind_undo_host_newest(window);
-	if (host_newest)
 		return 0;
 
 	/* The element whose edit comes next, if any. */
@@ -108,22 +102,11 @@ history_of_document(
 {
 	struct bind_window *window;
 	struct dom_element *element;
-	struct dom_element *host;
-	int host_newest;
 	int error;
 
 	/* A document without a window has no history. */
 	window = history_window(page, document);
 	if (window == NULL)
-		return 0;
-
-	/*
-	 * The edits of an editing host are not recorded yet: the keys leave the
-	 * undo alone while such a host has the focus, and a command below, while
-	 * an edit of one is the newest.
-	 */
-	host = page_editing_host(page);
-	if (!script && host != NULL && host->node.document == document)
 		return 0;
 
 	/* What an input method composes becomes an edit of its own first. */
@@ -138,11 +121,6 @@ history_of_document(
 		*handled = 1;
 		return 0;
 	}
-
-	/* A command takes back no edit made before the newest one of a host, which it cannot take back. */
-	host_newest = bind_undo_host_newest(window);
-	if (script && host_newest)
-		return 0;
 
 	/* The element whose edit comes next; none is nothing to do, and a key has had its say. */
 	element = NULL;
@@ -237,6 +215,7 @@ history_carry_out(
 	int restored;
 	int takes;
 	int same;
+	int hosting;
 	int error;
 
 	/* What the change is called. */
@@ -244,9 +223,15 @@ history_carry_out(
 	if (redo)
 		input_type = "historyRedo";
 
+	/* An entry of an editing host is told of as the host's edits are. */
+	hosting = element->control == NULL;
+
 	/* The page hears of the change to come and can refuse it, for the person's own request. */
 	if (!script) {
-		error = page_control_history_before(page, element, input_type, &canceled);
+		if (hosting)
+			error = page_editing_history_before(page, element, input_type, &canceled);
+		else
+			error = page_control_history_before(page, element, input_type, &canceled);
 		if (error != 0)
 			return error;
 		if (canceled)
@@ -256,9 +241,10 @@ history_carry_out(
 			return error;
 	}
 
-	/* A control that takes no typing now (read-only, disabled) is not given the focus. */
-	takes = 1;
-	if (element->control != NULL)
+	/* A control that takes no typing now (read-only, disabled) is not given the focus, nor is a host no longer one. */
+	if (hosting)
+		takes = dom_element_editing_host(element);
+	else
 		takes = page_control_types(element);
 
 	/*
@@ -269,7 +255,7 @@ history_carry_out(
 	if (editable != NULL && (editable == element || editable->node.document != document))
 		editable = NULL;
 	host = page_editing_host(page);
-	if (host != NULL && host->node.document != document)
+	if (host != NULL && (host == element || host->node.document != document))
 		host = NULL;
 	if (takes && (editable != NULL || host != NULL)) {
 		error = page_focus_host(page, element, BIND_FOCUS_SCRIPT);
@@ -292,7 +278,10 @@ history_carry_out(
 	connected = dom_is_connected(&element->node);
 	if (!connected)
 		return 0;
-	error = page_control_history_input(page, element, input_type);
+	if (hosting)
+		error = page_editing_history_input(page, element, input_type);
+	else
+		error = page_control_history_input(page, element, input_type);
 	if (error != 0)
 		return error;
 

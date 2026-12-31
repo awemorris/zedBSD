@@ -1,0 +1,37 @@
+# Video Player's texts that reach kl_tr through a variable (mk/tools/tr.py reads this with the source).
+# The menu (main.c's table).
+msg	File
+msg	Open...
+msg	Close
+msg	Quit Video Player
+msg	Playback
+msg	Play or Pause
+msg	Stop
+msg	Back 10 Seconds
+msg	Forward 10 Seconds
+msg	View
+msg	Full Screen
+# The file chooser.
+msg	Videos
+msg	All Files
+# The window.
+# The notices for a file that cannot be played.
+msg	Playing video needs FFmpeg's libavcodec, which is not installed.
+msg	This version of libavcodec is not supported.
+msg	Video decoding is unavailable on this system.
+msg	This media format is not supported.
+msg	The video decoder is busy. Try again after closing another video.
+msg	The video's format is not supported.
+msg	This file is not a video Video Player can play.
+msg	The file is no longer there.
+msg	You do not have permission to open this file.
+# The system's reasons (strerror), said after a failure.
+msg	No such file or directory
+msg	Permission denied
+msg	No space left on device
+msg	Read-only file system
+msg	Input/output error
+msg	File exists
+msg	Is a directory
+msg	Operation not permitted
+msg	Cannot allocate memory

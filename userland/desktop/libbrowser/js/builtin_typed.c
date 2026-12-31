@@ -51,24 +51,46 @@ static const char *const typed_names[TYPED_TYPES] = {
 /* The bytes of an element of each type. */
 static const unsigned typed_sizes[TYPED_TYPES] = {1, 1, 1, 2, 2, 4, 4, 4, 8, 8, 8, 2};
 
-/* The most bytes a buffer holds. */
+/* The element type of each of the host's element types (enum js_typed_element), constant for the life of the program. */
+static const uint32_t typed_host_types[] = {TYPED_INT32, TYPED_UINT32, TYPED_FLOAT32};
+
+/* What a typed array that reaches nothing is read from: never NULL, and nothing is read. */
+static const uint32_t typed_no_elements = 0U;
+
+/* The most bytes a buffer that owns its bytes holds. */
 #define TYPED_BYTES_MAX	(1UL << 30)
+
+/* The most bytes a buffer over lent bytes holds, and the largest offset or length a view takes over one. */
+#define TYPED_LENT_MAX	(1UL << 31)
 
 /* The least bytes a detached buffer gives up at once (js_typed_detach); fewer go with its cell. */
 #define TYPED_LATER_MIN	(64U * 1024U)
 
-/* A byte buffer: the bytes follow in their own allocation. */
+/* A byte buffer: the bytes follow in their own allocation, or are lent by their owner. */
 struct typed_buffer {
+#if VM_HEAP_NEW
+	struct vm_native native;
+#else
 	struct vm_cell cell;
+#endif
 	size_t length;
 	/* The most bytes a resizable buffer may grow to (its length for a fixed-length one); data holds this many. */
 	size_t max_length;
-	/* The bytes, freed with the cell; or typed_no_bytes, once a detached buffer gave them up. */
+#if VM_HEAP_NEW
+	/* The external bytes currently accounted for in the heap for this buffer. */
+	size_t tracked_bytes;
+#endif
+	/* The bytes, freed with the cell unless lent; or typed_no_bytes, once a detached buffer gave them up. */
 	unsigned char *data;
+	/* A buffer over lent bytes (js_typed_buffer_lend): called once when the cell goes; NULL for one that owns its bytes. */
+	void (*done)(void *context);
+	void *done_context;
 	/* Transferred to another agent: it has no bytes; its views reach none either (their length reads as 0). */
 	int detached;
 	/* Made with a maxByteLength: resize changes its length (data never moves). */
 	int resizable;
+	/* Only its owner may detach it: scripts cannot transfer it (js_typed_buffer_hold). */
+	int held;
 };
 
 /* A typed array's view of a buffer. */
@@ -80,7 +102,7 @@ struct typed_view {
 	uint32_t length;
 	uint32_t type;
 	uint32_t flags;
-	struct vm_heap *heap;
+	struct vm_realm *realm;
 };
 
 /* Reads a value as the typed_view it is, until the next call that may collect. */
@@ -104,21 +126,39 @@ typed_view_cast(
 static unsigned char typed_no_bytes[1];
 
 static void typed_view_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+#if VM_HEAP_NEW
+static void typed_buffer_finalize_native(struct vm_heap *heap, struct vm_native *native);
+static size_t typed_buffer_external(const struct vm_native *native);
+
+/* A buffer body dies with its ArrayBuffer object and accounts for its external bytes. */
+static const struct vm_native_class typed_buffer_class = {
+	{ "buffer", NULL, NULL, VM_CELL_NATIVE | VM_CELL_LEAF, NULL, NULL, NULL },
+	NULL,
+	typed_buffer_finalize_native,
+	typed_buffer_external,
+	VM_NATIVE_OWNED
+};
+#else
 static void typed_buffer_finalize(struct vm_heap *heap, struct vm_cell *cell);
 
 /* A buffer is made old and never moved: a view keeps its address (view->buffer) besides the object that holds it. */
-static const struct vm_cell_type typed_buffer_type = {"buffer", NULL, typed_buffer_finalize, VM_CELL_PRETENURE};
+static const struct vm_cell_type typed_buffer_type = {"buffer", NULL, typed_buffer_finalize, VM_CELL_PRETENURE | VM_CELL_LEAF};
+#endif
 static const struct vm_cell_type typed_view_type = {"typed-view", typed_view_trace, NULL, 0};
 
 static int typed_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
 static int typed_own_keys(struct vm_heap *heap, struct vm_object *object, struct wb_vector *keys);
 static int typed_define(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *handled, int *done);
 static int typed_delete(struct vm_heap *heap, struct vm_object *object, vm_value key, int *handled, int *deleted);
+static int typed_get_index(struct vm_object *object, uint32_t index, vm_value *value);
+static int typed_put_index(struct vm_object *object, uint32_t index, vm_value value);
 static int typed_make_buffer(struct vm_realm *realm, size_t length, struct vm_object *prototype, vm_value *result);
 static int typed_alloc_buffer(struct vm_realm *realm, size_t length, size_t max_length, int resizable, struct vm_object *prototype, vm_value *result);
+static int typed_own_buffer(struct vm_realm *realm, unsigned char *data, size_t length, size_t max_length, int resizable, struct vm_object *prototype, vm_value *result);
+static int typed_hold_bytes(struct vm_realm *realm, unsigned char *data, size_t length, size_t max_length, int resizable, void (*done)(void *context), void *done_context, struct vm_object *prototype, vm_value *result);
 
 static const struct vm_native_operations typed_operations = {
-	typed_get_own, typed_own_keys, typed_define, typed_delete, NULL};
+	typed_get_own, typed_own_keys, typed_define, typed_delete, NULL, typed_get_index, typed_put_index};
 
 /*
  * The page-language half of %TypedArray%.prototype (the walks over elements and the static makers).
@@ -297,16 +337,61 @@ static int typed_set_from_typed(struct vm_realm *realm, const struct typed_view 
 static int typed_make_view(struct vm_realm *realm, int type, struct vm_object *prototype, vm_value buffer_object, uint32_t offset, uint32_t length, int data_view, uint32_t flags, vm_value *result);
 static double typed_load_float(const unsigned char *bytes, int type);
 
-/* Marks a view's buffer object. */
+/* Marks a view's buffer object and managed realm. */
 static void
 typed_view_trace(
 	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
-	vm_visit_value(visitor, &((struct typed_view *)cell)->buffer_object);
+	struct typed_view *view;
+
+	/* Visits the view's buffer object and, when heap-managed, its realm. */
+	view = (struct typed_view *)cell;
+	vm_visit_value(visitor, &view->buffer_object);
+	if (view->realm != NULL && view->realm->managed)
+		vm_visit_fixed(visitor, &view->realm->cell);
 }
 
-/* Frees a buffer's bytes, unless it gave them up when it was detached. */
+#if VM_HEAP_NEW
+/* Frees a dead buffer body's bytes, or tells their owner, and releases any external bytes still charged to the heap. */
+static void
+typed_buffer_finalize_native(
+	struct vm_heap *heap,
+	struct vm_native *native)
+{
+	struct typed_buffer *buffer;
+
+	/* Lent bytes stay their owner's, who is told once; owned ones go unless detach handed them off. */
+	buffer = (struct typed_buffer *)native;
+	if (buffer->done != NULL) {
+		buffer->done(buffer->done_context);
+		buffer->done = NULL;
+		buffer->data = NULL;
+	} else if (buffer->data != NULL && buffer->data != typed_no_bytes) {
+		free(buffer->data);
+		buffer->data = NULL;
+	}
+
+	/* Subtracts the exact external bytes still charged to this buffer. */
+	if (buffer->tracked_bytes != 0U) {
+		vm_heap_external(heap, -(ptrdiff_t)buffer->tracked_bytes);
+		buffer->tracked_bytes = 0U;
+	}
+}
+
+/* Reports the external bytes this buffer body currently owns outside the heap. */
+static size_t
+typed_buffer_external(
+	const struct vm_native *native)
+{
+	const struct typed_buffer *buffer;
+
+	/* Reads the tracked external byte count without modifying heap state. */
+	buffer = (const struct typed_buffer *)native;
+	return buffer->tracked_bytes;
+}
+#else
+/* Frees a buffer's bytes, unless it gave them up when it was detached; lent ones are their owner's, who is told. */
 static void
 typed_buffer_finalize(
 	struct vm_heap *heap,
@@ -314,8 +399,15 @@ typed_buffer_finalize(
 {
 	struct typed_buffer *buffer;
 
-	/* A buffer that gave its bytes up, or got none when it was made, has none. */
+	/* The owner of lent bytes is told once; the heap was never told of them. */
 	buffer = (struct typed_buffer *)cell;
+	if (buffer->done != NULL) {
+		buffer->done(buffer->done_context);
+		buffer->done = NULL;
+		return;
+	}
+
+	/* A buffer that gave its bytes up, or got none when it was made, has none. */
 	if (buffer->data == NULL || buffer->data == typed_no_bytes)
 		return;
 
@@ -323,6 +415,7 @@ typed_buffer_finalize(
 	free(buffer->data);
 	vm_heap_external(heap, -(ptrdiff_t)buffer->max_length);
 }
+#endif
 
 /* The number a binary16 value (IEEE 754 half precision) stands for. */
 double
@@ -612,6 +705,9 @@ static struct typed_buffer *
 typed_buffer_of(
 	vm_value value)
 {
+#if VM_HEAP_NEW
+	return (struct typed_buffer *)vm_native_of(value, &typed_buffer_class);
+#else
 	struct vm_object *object;
 
 	if (!vm_value_is_object(value))
@@ -620,6 +716,7 @@ typed_buffer_of(
 	if (object->kind != VM_KIND_ARRAY_BUFFER)
 		return NULL;
 	return (struct typed_buffer *)vm_value_as_cell(object->internal);
+#endif
 }
 
 /*
@@ -650,6 +747,12 @@ js_typed_detach(
 	buffer->length = 0;
 	buffer->detached = 1;
 
+	/* Lent bytes are let be: their owner is told when the cell goes. */
+	if (buffer->done != NULL) {
+		buffer->data = typed_no_bytes;
+		return;
+	}
+
 	/* Few bytes go with the cell. */
 	if (buffer->max_length < TYPED_LATER_MIN)
 		return;
@@ -659,7 +762,14 @@ js_typed_detach(
 	if (error != 0)
 		return;
 	buffer->data = typed_no_bytes;
+#if VM_HEAP_NEW
+	if (buffer->tracked_bytes != 0U) {
+		vm_heap_external(heap, -(ptrdiff_t)buffer->tracked_bytes);
+		buffer->tracked_bytes = 0U;
+	}
+#else
 	vm_heap_external(heap, -(ptrdiff_t)buffer->max_length);
+#endif
 }
 
 /* Tells whether a typed array has a detached buffer. */
@@ -747,6 +857,144 @@ js_typed_buffer_from(
 	/* Succeeded: the buffer, a new object of the realm. */
 	*result = made;
 	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/*
+ * Makes a new ArrayBuffer of the realm that owns bytes (from malloc, never
+ * NULL), which are not copied.  A failure leaves them the caller's.
+ */
+int
+js_typed_buffer_adopt(
+	struct vm_realm *realm,
+	unsigned char *bytes,
+	size_t length,
+	vm_value *result)
+{
+	/* A length too large throws a RangeError (VM_THROWN), as a new buffer's does. */
+	*result = VM_VALUE_UNDEFINED;
+	if (length > TYPED_BYTES_MAX)
+		return vm_throw_range_error(realm, "Array buffer allocation failed");
+
+	/* The buffer of the bytes. */
+	return typed_own_buffer(realm, bytes, length, length, 0, NULL, result);
+}
+
+/*
+ * Makes an ArrayBuffer of the realm over bytes that stay their owner's.
+ *
+ * done(context) is called once, when the buffer's cell goes, and may run
+ * inside a collection: it takes no heap.  A detach does not call it.  The
+ * heap is not told of the bytes: the owner tells it.  A failure never calls
+ * done, and leaves the bytes the caller's.
+ */
+int
+js_typed_buffer_lend(
+	struct vm_realm *realm,
+	unsigned char *bytes,
+	size_t length,
+	void (*done)(void *context),
+	void *context,
+	vm_value *result)
+{
+	unsigned char *data;
+	int status;
+
+	/* The owner must be told, and bytes given must be there. */
+	*result = VM_VALUE_UNDEFINED;
+	if (done == NULL)
+		return EINVAL;
+	if (bytes == NULL && length != 0U)
+		return EINVAL;
+
+	/* A length too large throws a RangeError (VM_THROWN), as a new buffer's does; lent bytes may be more than owned ones. */
+	if (length > TYPED_LENT_MAX) {
+		status = vm_throw_range_error(realm, "Array buffer allocation failed");
+		return status;
+	}
+
+	/* A buffer of no bytes still points somewhere. */
+	data = bytes;
+	if (data == NULL)
+		data = typed_no_bytes;
+
+	/* The buffer over the owner's bytes. */
+	status = typed_hold_bytes(realm, data, length, length, 0, done, context, NULL, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the buffer, a new object of the realm. */
+	return 0;
+}
+
+/*
+ * Keeps an ArrayBuffer for its owner to detach: a script cannot transfer it,
+ * and the host's clone and message writers refuse to transfer it.  Nothing
+ * for another value.  js_typed_detach still detaches it.
+ */
+void
+js_typed_buffer_hold(
+	vm_value value)
+{
+	struct typed_buffer *buffer;
+
+	/* Only a buffer can be held. */
+	buffer = typed_buffer_of(value);
+	if (buffer == NULL)
+		return;
+
+	/* Its owner alone detaches it from now on. */
+	buffer->held = 1;
+}
+
+/* Tells whether a value is an ArrayBuffer only its owner may detach (js_typed_buffer_hold). */
+int
+js_typed_buffer_held(
+	vm_value value)
+{
+	struct typed_buffer *buffer;
+
+	/* Only a buffer can be held. */
+	buffer = typed_buffer_of(value);
+	if (buffer == NULL)
+		return 0;
+
+	/* Reports the mark. */
+	return buffer->held;
+}
+
+/*
+ * Makes a Float32Array over the whole of an ArrayBuffer (for the host's own
+ * users): EINVAL for another value, for a detached buffer and for a length
+ * that is not a multiple of 4.
+ */
+int
+js_typed_floats_over(
+	struct vm_realm *realm,
+	vm_value buffer,
+	vm_value *result)
+{
+	const struct typed_buffer *bytes;
+	size_t size;
+	size_t length;
+	int status;
+
+	/* Only a buffer that has its bytes, whole floats of them. */
+	*result = VM_VALUE_UNDEFINED;
+	bytes = typed_buffer_of(buffer);
+	if (bytes == NULL || bytes->detached)
+		return EINVAL;
+	size = typed_sizes[TYPED_FLOAT32];
+	if (bytes->length % size != 0U)
+		return EINVAL;
+
+	/* The view of the whole buffer, which the making keeps over its collections. */
+	length = bytes->length / size;
+	status = typed_make_view(realm, TYPED_FLOAT32, typed_type_prototype(realm, TYPED_FLOAT32), buffer, 0, (uint32_t)length, 0, 0, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the typed array. */
+	return 0;
 }
 
 /* Makes a Uint8Array over a new ArrayBuffer holding a copy of some bytes (for the host's own users). */
@@ -910,6 +1158,124 @@ js_typed_bytes(
 	return 0;
 }
 
+/*
+ * Gives the elements a typed array of the type reaches now, none once it is
+ * detached (for the host's own users): 0 when value is no typed array of
+ * that type.  *elements is never NULL, and stays good until the next script
+ * or detach.
+ */
+int
+js_typed_elements(
+	vm_value value,
+	enum js_typed_element type,
+	const void **elements,
+	size_t *count)
+{
+	const struct typed_view *view;
+	uint32_t length;
+
+	/* Only a typed array of that type has them. */
+	view = typed_view_of(value);
+	if (view == NULL || view->type != typed_host_types[type])
+		return 0;
+
+	/* The elements the view reaches now, or the place that stands for none. */
+	length = typed_view_length(view);
+	*count = length;
+	*elements = &typed_no_elements;
+	if (length != 0U)
+		*elements = typed_view_bytes(view);
+
+	/* The value is such an array. */
+	return 1;
+}
+
+/*
+ * Tells what a typed array or a DataView holds, detached or not; JS_VIEW_NONE
+ * for any other value.
+ */
+enum js_typed_view
+js_typed_view_kind(
+	vm_value value)
+{
+	const struct typed_view *view;
+	struct vm_object *object;
+	int is_object;
+
+	/* A typed array answers by its element type. */
+	view = typed_view_of(value);
+	if (view != NULL) {
+		if (view->type == TYPED_UINT8)
+			return JS_VIEW_UINT8;
+		if (view->type == TYPED_UINT8_CLAMPED)
+			return JS_VIEW_UINT8_CLAMPED;
+		if (view->type == TYPED_UINT16)
+			return JS_VIEW_UINT16;
+		if (view->type == TYPED_FLOAT32)
+			return JS_VIEW_FLOAT32;
+		return JS_VIEW_OTHER;
+	}
+
+	/* A DataView holds no elements of one type. */
+	is_object = vm_value_is_object(value);
+	if (!is_object)
+		return JS_VIEW_NONE;
+	object = vm_object_of(value);
+	if (object->kind == VM_KIND_DATA_VIEW)
+		return JS_VIEW_OTHER;
+
+	/* Succeeded: no view at all. */
+	return JS_VIEW_NONE;
+}
+
+/*
+ * Makes a typed array of one of the host's element types over a new
+ * ArrayBuffer holding a copy of count elements (for the host's own users).
+ */
+int
+js_typed_from_elements(
+	struct vm_realm *realm,
+	enum js_typed_element type,
+	const void *elements,
+	size_t count,
+	vm_value *result)
+{
+	struct typed_buffer *buffer;
+	vm_value made;
+	uint32_t stored;
+	size_t size;
+	size_t mark;
+	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &made);
+
+	/* A buffer of the elements' size. */
+	*result = VM_VALUE_UNDEFINED;
+	stored = typed_host_types[type];
+	size = typed_sizes[stored];
+	if (count > TYPED_BYTES_MAX / size) {
+		status = vm_throw_range_error(realm, "Invalid typed array length");
+		return vm_pin_return(realm->heap, mark, status);
+	}
+	made = VM_VALUE_UNDEFINED;
+	status = typed_make_buffer(realm, count * size, NULL, &made);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* The elements as they are stored; none for an empty array. */
+	buffer = typed_buffer_of(made);
+	if (count != 0U)
+		memcpy(buffer->data, elements, count * size);
+
+	/* The view of the whole buffer. */
+	status = typed_make_view(realm, (int)stored, typed_type_prototype(realm, (int)stored), made, 0, (uint32_t)count, 0, 0, result);
+
+	/* Gives the answer back. */
+	return vm_pin_return(realm->heap, mark, status);
+}
+
 /* The native property operations. */
 
 static int
@@ -933,29 +1299,43 @@ typed_get_own(
 	struct vm_property *property)
 {
 	struct typed_view *view;
+	struct vm_realm *realm;
+	unsigned char raw[8];
+	size_t size;
 	uint32_t index;
+	uint32_t type;
 	vm_value object_value;
 	size_t mark;
 	int error;
 
+	/* Only an index of the view's is an element. */
 	view = (struct typed_view *)vm_value_as_cell(vm_object_now(object)->internal);
 	if (!typed_index(view, key, &index))
 		return 0;
 
-	/* Keeps in slots what is read after a call that may collect. */
-	mark = vm_pin_enter(view->heap);
-	object_value = vm_value_cell(object);
-	vm_pin_argument(view->heap, &object_value);
+	/* Copies the element bytes before any allocation that could collect or move cells. */
+	type = view->type;
+	size = typed_sizes[type];
+	memcpy(raw, view->buffer->data + view->offset + (size_t)index * size, size);
 
-	error = typed_load(view->heap, view->buffer->data + view->offset + (size_t)index * typed_sizes[view->type], (int)view->type, &property->temporary);
+	/* Keeps the object in a slot while loading a BigInt element may collect. */
+	realm = view->realm;
+	mark = vm_pin_enter(realm->heap);
+	object_value = vm_value_cell(object);
+	vm_pin_argument(realm->heap, &object_value);
+
+	/* The element's value, decoded from the local byte copy. */
+	error = typed_load(realm->heap, raw, (int)type, &property->temporary);
 	if (error != 0) {
 		error = -error;
-		return vm_pin_return(view->heap, mark, error);
+		return vm_pin_return(realm->heap, mark, error);
 	}
+
+	/* Succeeded: exposes the element on the possibly moved receiver object. */
 	property->holder = vm_object_of(object_value);
 	property->value = &property->temporary;
 	property->attributes = VM_PROPERTY_DEFAULT;
-	return vm_pin_return(view->heap, mark, 1);
+	return vm_pin_return(realm->heap, mark, 1);
 }
 
 static int
@@ -1052,6 +1432,77 @@ typed_define(
 	return 0;
 }
 
+/* Reads an element for a[i] without a property, unless its type needs an allocation for it. */
+static int
+typed_get_index(
+	struct vm_object *object,
+	uint32_t index,
+	vm_value *value)
+{
+	const struct typed_view *view;
+	const unsigned char *bytes;
+	uint32_t length;
+	int error;
+
+	/* A BigInt element is made anew, which only the ordinary way does. */
+	view = (const struct typed_view *)vm_value_as_cell(vm_object_now(object)->internal);
+	if (view->type == TYPED_BIGINT64 || view->type == TYPED_BIGUINT64)
+		return 0;
+
+	/* Past the elements there is nothing to read; a detached or shrunk buffer leaves none. */
+	length = typed_view_length(view);
+	if (index >= length) {
+		*value = VM_VALUE_UNDEFINED;
+		return 1;
+	}
+
+	/* The element itself; a number is made without an allocation. */
+	bytes = view->buffer->data + view->offset + (size_t)index * typed_sizes[view->type];
+	error = typed_load(view->realm->heap, bytes, (int)view->type, value);
+	if (error != 0)
+		return 0;
+
+	/* Succeeded: the element is read. */
+	return 1;
+}
+
+/* Writes a number to an element for a[i] = v without a property; any other value is the ordinary way's to convert. */
+static int
+typed_put_index(
+	struct vm_object *object,
+	uint32_t index,
+	vm_value value)
+{
+	const struct typed_view *view;
+	unsigned char *bytes;
+	double number;
+	uint32_t length;
+	int is_number;
+
+	/* A BigInt type takes no number, and converting one to it throws. */
+	view = (const struct typed_view *)vm_value_as_cell(vm_object_now(object)->internal);
+	if (view->type == TYPED_BIGINT64 || view->type == TYPED_BIGUINT64)
+		return 0;
+
+	/* Only a number is stored as it is: converting anything else may run script. */
+	is_number = vm_value_is_number(value);
+	if (!is_number)
+		return 0;
+	number = vm_value_as_number(value);
+
+	/* Past the elements nothing is written. */
+	length = typed_view_length(view);
+	if (index >= length)
+		return 1;
+
+	/* The element takes the number, rounded or wrapped to its type. */
+	bytes = view->buffer->data + view->offset + (size_t)index * typed_sizes[view->type];
+	typed_store((int)view->type, bytes, number, 0);
+
+	/* Succeeded: the element is written. */
+	return 1;
+}
+
 static int
 typed_delete(
 	struct vm_heap *heap,
@@ -1085,47 +1536,166 @@ typed_alloc_buffer(
 	struct vm_object *prototype,
 	vm_value *result)
 {
-	struct typed_buffer *buffer;
+	unsigned char *data;
 	vm_value prototype_value;
 	size_t mark;
-	struct vm_object *object;
+	int status;
 
 	/* The result is defined on every path (undefined when the buffer is not made). */
 	*result = VM_VALUE_UNDEFINED;
 	if (length > TYPED_BYTES_MAX || max_length > TYPED_BYTES_MAX)
 		return vm_throw_range_error(realm, "Array buffer allocation failed");
-	buffer = vm_heap_alloc(realm->heap, &typed_buffer_type, sizeof(*buffer));
-	if (buffer == NULL)
-		return ENOMEM;
-	buffer->length = length;
-	buffer->max_length = max_length;
-	buffer->detached = 0;
-	buffer->resizable = resizable;
-	buffer->data = calloc(max_length == 0 ? 1U : max_length, 1U);
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(realm->heap);
 	prototype_value = vm_value_cell(prototype);
 	vm_pin_argument(realm->heap, &prototype_value);
 
-	/* No memory: dead buffers may hold enough of it, so it collects and tries once more (the stack keeps the new buffer, as when its object is made below). */
-	if (buffer->data == NULL) {
+	/* Allocates the backing bytes first; on failure, collects dead buffers and retries once. */
+	data = calloc(max_length == 0 ? 1U : max_length, 1U);
+	if (data == NULL) {
 		vm_heap_collect(realm->heap);
-		buffer->data = calloc(max_length == 0 ? 1U : max_length, 1U);
+		data = calloc(max_length == 0 ? 1U : max_length, 1U);
 	}
-	if (buffer->data == NULL)
+	if (data == NULL)
 		return vm_pin_return(realm->heap, mark, ENOMEM);
 
-	/* The bytes count for the next collection: the cells alone say little of what a page's buffers take. */
-	vm_heap_external(realm->heap, (ptrdiff_t)max_length);
+	/* The buffer takes the bytes; a failed one leaves them for this function to free. */
+	if (prototype_value != VM_VALUE_EMPTY)
+		prototype = vm_object_of(prototype_value);
+	status = typed_own_buffer(realm, data, length, max_length, resizable, prototype, result);
+	if (status != 0)
+		free(data);
+
+	/* Gives the answer back. */
+	return vm_pin_return(realm->heap, mark, status);
+}
+
+/*
+ * Makes a buffer object that owns data, bytes of max_length from malloc (a
+ * buffer of no bytes still has one).  A failure leaves data the caller's.
+ */
+static int
+typed_own_buffer(
+	struct vm_realm *realm,
+	unsigned char *data,
+	size_t length,
+	size_t max_length,
+	int resizable,
+	struct vm_object *prototype,
+	vm_value *result)
+{
+	int status;
+
+	/* Owned bytes have no owner to tell, and are counted outside the heap. */
+	status = typed_hold_bytes(realm, data, length, max_length, resizable, NULL, NULL, prototype, result);
+
+	/* Gives the answer back. */
+	return status;
+}
+
+/*
+ * Makes a buffer object over data, bytes of max_length: with done NULL the
+ * buffer owns them (from malloc) and the heap is told of them; with done they
+ * stay their owner's, the heap is not told, and done(done_context) is called
+ * when the cell goes.  A failure leaves data the caller's and never calls done.
+ */
+static int
+typed_hold_bytes(
+	struct vm_realm *realm,
+	unsigned char *data,
+	size_t length,
+	size_t max_length,
+	int resizable,
+	void (*done)(void *context),
+	void *done_context,
+	struct vm_object *prototype,
+	vm_value *result)
+{
+	struct typed_buffer *buffer;
+	vm_value prototype_value;
+	size_t mark;
+	struct vm_object *object;
+#if VM_HEAP_NEW
+	vm_value object_value;
+	int error;
+#endif
+
+	/* Keeps in slots what is read after a call that may collect. */
+	*result = VM_VALUE_UNDEFINED;
+	mark = vm_pin_enter(realm->heap);
+	prototype_value = vm_value_cell(prototype);
+	vm_pin_argument(realm->heap, &prototype_value);
+#if VM_HEAP_NEW
+	vm_pin_local(realm->heap, &object_value);
+
+	/* Reserves an owned-body slot before allocating the wrapper object. */
+	error = vm_native_room(realm->heap);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+#endif
+
+	/* Creates the wrapper object before allocating the fixed body so no collection sees an unowned body. */
 	if (prototype_value == VM_VALUE_EMPTY)
 		prototype_value = vm_value_cell(realm->intrinsics[VM_INTRINSIC_ARRAY_BUFFER_PROTOTYPE]);
 	object = vm_object_create(realm->heap, vm_object_of(prototype_value));
-	if (object == NULL)
+	if (object == NULL) {
+#if VM_HEAP_NEW
+		vm_native_room_end(realm->heap);
+#endif
 		return vm_pin_return(realm->heap, mark, ENOMEM);
+	}
+
+#if VM_HEAP_NEW
+	/* Allocates the owned buffer body before tying it to the wrapper object. */
+	object_value = vm_value_cell(object);
+	buffer = (struct typed_buffer *)vm_native_new(realm->heap, &typed_buffer_class, sizeof(*buffer));
+	if (buffer == NULL) {
+		vm_native_room_end(realm->heap);
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	}
+
+	/* Initializes the buffer body, ties it to the wrapper, and charges its external bytes. */
+	buffer->length = length;
+	buffer->max_length = max_length;
+	buffer->tracked_bytes = 0U;
+	buffer->detached = 0;
+	buffer->resizable = resizable;
+	buffer->held = 0;
+	buffer->data = data;
+	buffer->done = done;
+	buffer->done_context = done_context;
+	object = vm_object_of(object_value);
+	object->kind = VM_KIND_ARRAY_BUFFER;
+	vm_native_tie(realm->heap, &buffer->native, &object->cell);
+
+	/* Only bytes the buffer owns are the heap's to count. */
+	if (done == NULL && max_length != 0U) {
+		buffer->tracked_bytes = max_length;
+		vm_heap_external(realm->heap, (ptrdiff_t)max_length);
+	}
+	*result = object_value;
+#else
+	/* Allocates the fixed buffer body and accounts for its external byte storage. */
+	buffer = vm_heap_alloc(realm->heap, &typed_buffer_type, sizeof(*buffer));
+	if (buffer == NULL)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	buffer->length = length;
+	buffer->max_length = max_length;
+	buffer->detached = 0;
+	buffer->resizable = resizable;
+	buffer->held = 0;
+	buffer->data = data;
+	buffer->done = done;
+	buffer->done_context = done_context;
+	if (done == NULL)
+		vm_heap_external(realm->heap, (ptrdiff_t)max_length);
 	object->kind = VM_KIND_ARRAY_BUFFER;
 	object->internal = vm_value_cell(buffer);
 	*result = vm_value_cell(object);
+#endif
+
+	/* Succeeded: the new ArrayBuffer object owns its body and bytes. */
 	return vm_pin_return(realm->heap, mark, 0);
 }
 
@@ -1155,15 +1725,18 @@ typed_make_view(
 {
 	struct typed_view *view;
 	struct vm_object *object;
-	struct vm_cell *roots[4];
+	struct vm_cell *roots[3];
 	unsigned index;
 	unsigned registered;
 	vm_value prototype_value;
+	vm_value view_value;
 	size_t mark;
 	int status;
 
 	/* Keeps in slots what is read after a call that may collect. */
+	assert(prototype != NULL);
 	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &view_value);
 	vm_pin_argument(realm->heap, &buffer_object);
 	prototype_value = vm_value_cell(prototype);
 	vm_pin_argument(realm->heap, &prototype_value);
@@ -1173,13 +1746,10 @@ typed_make_view(
 	roots[0] = NULL;
 	if (realm->managed)
 		roots[0] = &realm->cell;
-	roots[1] = NULL;
-	if (prototype_value != VM_VALUE_EMPTY)
-		roots[1] = &vm_object_now(vm_object_of(prototype_value))->cell;
+	roots[1] = &vm_object_now(vm_object_of(prototype_value))->cell;
 	roots[2] = vm_value_as_cell(buffer_object);
-	roots[3] = NULL;
 	registered = 0;
-	for (index = 0; index < 4U; index++) {
+	for (index = 0; index < 3U; index++) {
 		status = vm_heap_add_root(realm->heap, &roots[index]);
 		if (status != 0)
 			goto cleanup;
@@ -1194,14 +1764,14 @@ typed_make_view(
 	}
 
 	/* Keep the view and its backing object live while allocating the final wrapper. */
-	roots[3] = &view->cell;
+	view_value = vm_value_cell(view);
 	view->buffer_object = buffer_object;
 	view->buffer = typed_buffer_of(buffer_object);
 	view->offset = offset;
 	view->length = length;
 	view->type = (uint32_t)type;
 	view->flags = flags;
-	view->heap = realm->heap;
+	view->realm = realm;
 	object = vm_object_create(realm->heap, vm_object_of(prototype_value));
 	if (object == NULL) {
 		status = ENOMEM;
@@ -1209,7 +1779,7 @@ typed_make_view(
 	}
 
 	/* Native storage metadata is immutable and independent of user-modifiable prototype properties. */
-	object->internal = vm_value_cell(view);
+	object->internal = view_value;
 	if (data_view) {
 		object->kind = VM_KIND_DATA_VIEW;
 	} else {
@@ -1285,11 +1855,46 @@ typed_to_index(
 	status = js_builtin_integer(realm, value, index);
 	if (status != 0)
 		return status;
-	if (*index < 0.0 || *index > (double)TYPED_BYTES_MAX) {
+	if (*index < 0.0 || *index > (double)TYPED_LENT_MAX) {
 		*thrown = 1;
 		return vm_throw_range_error(realm, "Invalid length");
 	}
 	return 0;
+}
+
+/* Throws unless a value is a Uint8Array (for its base64 and hex methods; a detached one passes here). */
+int
+js_typed_uint8_check(
+	struct vm_realm *realm,
+	vm_value value)
+{
+	struct typed_view *view;
+
+	/* A view of the one type. */
+	view = typed_view_of(value);
+	if (view == NULL || view->type != TYPED_UINT8)
+		return vm_throw_type_error(realm, "Uint8Array method called on an incompatible receiver");
+
+	/* Succeeded: it is one. */
+	return 0;
+}
+
+/* Finds the bytes a Uint8Array reaches, and returns 1; 0 when it is detached or out of bounds. */
+int
+js_typed_uint8_bytes(
+	vm_value value,
+	unsigned char **bytes,
+	size_t *length)
+{
+	struct typed_view *view;
+
+	/* A view that reaches its elements. */
+	view = typed_view_of(value);
+	if (view == NULL || typed_view_out_of_bounds(view))
+		return 0;
+	*bytes = typed_view_bytes(view);
+	*length = typed_view_length(view);
+	return 1;
 }
 
 /* Finds the typed array a method's this value is, or throws. */
@@ -2959,26 +3564,46 @@ buffer_resize(struct vm_realm *realm, vm_value this_value, const vm_value *args,
 {
 	struct typed_buffer *buffer;
 	double length;
+	size_t mark;
 	int thrown;
 	int status;
 
+	/* Keeps the ArrayBuffer object pinned while converting the new length may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &this_value);
+
+	/* Rejects non-ArrayBuffer or non-resizable receivers before converting the argument. */
 	buffer = typed_buffer_of(this_value);
-	if (buffer == NULL || !buffer->resizable)
-		return vm_throw_type_error(realm, "Method ArrayBuffer.prototype.resize called on incompatible receiver");
+	if (buffer == NULL || !buffer->resizable) {
+		status = vm_throw_type_error(realm, "Method ArrayBuffer.prototype.resize called on incompatible receiver");
+		return vm_pin_return(realm->heap, mark, status);
+	}
+
+	/* Converts the target length, which may run script that detaches this buffer. */
 	status = typed_to_index(realm, js_argument(args, count, 0), &length, &thrown);
 	if (status != 0)
-		return status;
-	if (buffer->detached)
-		return vm_throw_type_error(realm, "Cannot perform ArrayBuffer.prototype.resize on a detached ArrayBuffer");
-	if (length > (double)buffer->max_length)
-		return vm_throw_range_error(realm, "ArrayBuffer.prototype.resize: Invalid length parameter");
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* Rejects buffers detached during argument conversion. */
+	if (buffer->detached) {
+		status = vm_throw_type_error(realm, "Cannot perform ArrayBuffer.prototype.resize on a detached ArrayBuffer");
+		return vm_pin_return(realm->heap, mark, status);
+	}
+
+	/* Rejects target lengths above the buffer's maximum byte length. */
+	if (length > (double)buffer->max_length) {
+		status = vm_throw_range_error(realm, "ArrayBuffer.prototype.resize: Invalid length parameter");
+		return vm_pin_return(realm->heap, mark, status);
+	}
 
 	/* The bytes a shrink lets go are cleared now, so a later grow shows zeros there. */
 	if ((size_t)length < buffer->length)
 		memset(buffer->data + (size_t)length, 0, buffer->length - (size_t)length);
 	buffer->length = (size_t)length;
 	*result = VM_VALUE_UNDEFINED;
-	return 0;
+
+	/* Succeeded: the buffer reports its updated byte length. */
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 static int
@@ -3074,6 +3699,10 @@ buffer_copy_and_detach(struct vm_realm *realm, vm_value this_value, const vm_val
 	}
 	if (buffer->detached) {
 		status = vm_throw_type_error(realm, "Cannot transfer a detached ArrayBuffer");
+		return vm_pin_return(realm->heap, mark, status);
+	}
+	if (buffer->held) {
+		status = vm_throw_type_error(realm, "ArrayBuffer is not detachable and could not be cloned.");
 		return vm_pin_return(realm->heap, mark, status);
 	}
 	if (length > (double)TYPED_BYTES_MAX) {
@@ -3232,6 +3861,7 @@ view_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args
 {
 	struct vm_object *prototype;
 	struct typed_buffer *buffer;
+	vm_value buffer_value;
 	double offset;
 	double length;
 	double buffer_length;
@@ -3240,7 +3870,11 @@ view_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args
 	int status;
 
 	UNUSED_PARAMETER(this_value);
-	buffer = typed_buffer_of(js_argument(args, count, 0));
+
+	/* Keeps the ArrayBuffer object registered while reading its owned buffer across conversions. */
+	vm_pin_local(realm->heap, &buffer_value);
+	buffer_value = js_argument(args, count, 0);
+	buffer = typed_buffer_of(buffer_value);
 	if (buffer == NULL)
 		return vm_throw_type_error(realm, "First argument to DataView constructor must be an ArrayBuffer");
 	status = typed_to_index(realm, js_argument(args, count, 1), &offset, &thrown);
@@ -3277,7 +3911,7 @@ view_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args
 		return vm_throw_range_error(realm, "Start offset is outside the bounds of the buffer");
 	if (!(flags & TYPED_VIEW_TRACKING) && offset + length > (double)buffer->length)
 		return vm_throw_range_error(realm, "Invalid DataView length");
-	return typed_make_view(realm, 0, prototype, js_argument(args, count, 0), (uint32_t)offset, (uint32_t)length, 1, flags, result);
+	return typed_make_view(realm, 0, prototype, buffer_value, (uint32_t)offset, (uint32_t)length, 1, flags, result);
 }
 
 /* Finds a DataView's view. */
@@ -4047,6 +4681,13 @@ js_builtin_install_typed(
 			error = js_builtin_value(realm, vm_object_of(prototype), "BYTES_PER_ELEMENT", vm_value_int32((int32_t)typed_sizes[type]), 0);
 		if (error != 0)
 			return vm_pin_return(realm->heap, mark, error);
+
+		/* Uint8Array alone has the base64 and hex conversions. */
+		if (type == TYPED_UINT8) {
+			error = js_builtin_install_base64(realm, vm_value_cell(&vm_function_now(constructor)->object), prototype);
+			if (error != 0)
+				return vm_pin_return(realm->heap, mark, error);
+		}
 	}
 
 	/* DataView. */

@@ -1,0 +1,17 @@
+TT pointerdown b rgb(9, 9, 9) | 0px | rgb(8, 8, 8) | rgb(6, 6, 6) | none | 0px | html>body>div>b
+TT mousedown b rgb(9, 9, 9) | 0px | rgb(8, 8, 8) | rgb(6, 6, 6) | none | 0px | html>body>div>b
+TT pointerup b rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px |
+TT mouseup b rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px |
+TT click b rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px |
+TT pointerdown ic rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | "x" | 7px | html>body>l>ic
+TT mousedown ic rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | "x" | 7px | html>body>l>ic
+TT pointerup ic rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px |
+TT mouseup ic rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px |
+TT click ic rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px |
+TT pointerdown gone rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px | html>body>gone
+TT mousedown gone rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px | html>body
+TT pointerup html rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px |
+TT mouseup html rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px |
+TT pointerdown pd rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px | html>body>pd
+TT pointerup html rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px |
+TT click html rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px |

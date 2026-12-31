@@ -665,7 +665,7 @@ drv_i915_rps_start(
 	if (rps->fixed != 0) {
 		rps->mmio = mmio;
 		i915_rps_move_to(rps, rps->efficient_freq);
-		kern_logf("i915: rps: fixed at RPe=%u (min=%u RP0=%u)\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: rps: fixed at RPe=%u (min=%u RP0=%u)\n",
 		    rps->cur_freq,
 		    rps->min_freq,
 		    rps->rp0_freq);
@@ -711,7 +711,7 @@ drv_i915_rps_start(
 	}
 
 	/* The start's report: the way the load is followed, the frequencies, and the RP control as the GT reads it back. */
-	kern_logf("i915: rps: started timer=%d min=%u RPe=%u RP0=%u freq=%u clock=%uHz rp_control=0x%x\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: rps: started timer=%d min=%u RPe=%u RP0=%u freq=%u clock=%uHz rp_control=0x%x\n",
 	    rps->use_timer,
 	    rps->min_freq,
 	    rps->efficient_freq,
@@ -1662,7 +1662,7 @@ i915_rps_log(
 
 	/* The line. */
 	rps->logged++;
-	kern_logf("i915: rps: %s events=0x%x freq %u -> %u (up=%u down=%u boosts=%u)\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: rps: %s events=0x%x freq %u -> %u (up=%u down=%u boosts=%u)\n",
 	    reason,
 	    events,
 	    from,

@@ -86,8 +86,11 @@ void main()
 	vec2 overlap = clamp(min(video.rect.zw, pixel + 1.0) - max(video.rect.xy, pixel), 0.0, 1.0);
 	float edge = overlap.x * overlap.y;
 
-	// The place in the luma plane, and in the chroma plane of pairs.
-	vec2 place = clamp((pixel + 0.5 - video.source.xy) * video.source.zw, vec2(0.5), size - 0.5);
+	// The place in the luma plane, and in the chroma plane of pairs.  A
+	// picture turned a quarter turn or three is read down its columns: source
+	// is then the rows' first.
+	vec2 at = mix(pixel + 0.5, pixel.yx + 0.5, video.luma.w);
+	vec2 place = clamp((at - video.source.xy) * video.source.zw, vec2(0.5), size - 0.5);
 	vec2 pairs = floor((size + 1.0) * 0.5);
 	vec2 pair = clamp(vec2(place.x * 0.5 + 0.25, place.y * 0.5), vec2(0.5), pairs - 0.5);
 

@@ -80,8 +80,29 @@ keiui_chooser_can_go_up(
 }
 
 /* Not on Windows. */
+int
+keiui_chooser_can_make_folder(
+	const struct keiui_chooser *chooser)
+{
+	(void)chooser;
+
+	/* Not on Windows. */
+	return ENOTSUP;
+}
+
+/* Not on Windows. */
 void
 keiui_chooser_cancel(
+	struct keiui_chooser *chooser)
+{
+	(void)chooser;
+
+	/* Nothing is done on Windows. */
+}
+
+/* Not on Windows. */
+void
+keiui_chooser_close_new(
 	struct keiui_chooser *chooser)
 {
 	(void)chooser;
@@ -154,7 +175,51 @@ keiui_chooser_keep(
 
 /* Not on Windows. */
 void
+keiui_chooser_make_folder(
+	struct keiui_chooser *chooser)
+{
+	(void)chooser;
+
+	/* Nothing is done on Windows. */
+}
+
+/* Not on Windows. */
+void
+keiui_chooser_mark(
+	struct keiui_chooser *chooser,
+	long index,
+	unsigned modifiers)
+{
+	(void)chooser;
+	(void)index;
+	(void)modifiers;
+
+	/* Nothing is done on Windows. */
+}
+
+/* Not on Windows. */
+void
+keiui_chooser_mark_all(
+	struct keiui_chooser *chooser)
+{
+	(void)chooser;
+
+	/* Nothing is done on Windows. */
+}
+
+/* Not on Windows. */
+void
 keiui_chooser_next_filter(
+	struct keiui_chooser *chooser)
+{
+	(void)chooser;
+
+	/* Nothing is done on Windows. */
+}
+
+/* Not on Windows. */
+void
+keiui_chooser_open_new(
 	struct keiui_chooser *chooser)
 {
 	(void)chooser;
@@ -486,6 +551,17 @@ kl_edit_set_state(
 }
 
 /* Not on Windows. */
+size_t
+kl_file_chooser_count(
+	const struct kl_file_chooser *chooser)
+{
+	(void)chooser;
+
+	/* Not on Windows. */
+	return 0;
+}
+
+/* Not on Windows. */
 void
 kl_file_chooser_destroy(
 	struct kl_file_chooser *chooser)
@@ -509,6 +585,19 @@ kl_file_chooser_open(
 	(void)options;
 	(void)listener;
 	(void)data;
+
+	/* Not on Windows. */
+	return NULL;
+}
+
+/* Not on Windows. */
+const char *
+kl_file_chooser_path(
+	const struct kl_file_chooser *chooser,
+	size_t index)
+{
+	(void)chooser;
+	(void)index;
 
 	/* Not on Windows. */
 	return NULL;
@@ -1592,6 +1681,23 @@ kl_system_account_administer(
 
 /* Not on Windows. */
 int
+kl_system_account_change(
+	struct kl_system *system,
+	struct kl_window *window,
+	uint32_t what,
+	uint32_t *request)
+{
+	(void)system;
+	(void)window;
+	(void)what;
+	(void)request;
+
+	/* Not on Windows. */
+	return ENOTSUP;
+}
+
+/* Not on Windows. */
+int
 kl_system_account_enrolled(
 	const struct kl_system *system,
 	unsigned *pin,
@@ -1740,6 +1846,23 @@ kl_system_account_methods(
 {
 	(void)system;
 	(void)methods;
+
+	/* Not on Windows. */
+	return ENOTSUP;
+}
+
+/* Not on Windows. */
+int
+kl_system_account_pin_state(
+	const struct kl_system *system,
+	unsigned *state,
+	int *secure,
+	int *password)
+{
+	(void)system;
+	(void)state;
+	(void)secure;
+	(void)password;
 
 	/* Not on Windows. */
 	return ENOTSUP;
@@ -2546,6 +2669,19 @@ kl_system_machine_filesystems(
 }
 
 /* Not on Windows. */
+int
+kl_system_machine_install(
+	const struct kl_system *system,
+	struct kl_machine_install *install)
+{
+	(void)system;
+	(void)install;
+
+	/* Not on Windows. */
+	return ENOTSUP;
+}
+
+/* Not on Windows. */
 unsigned
 kl_system_machine_known(
 	const struct kl_system *system)
@@ -2612,6 +2748,21 @@ kl_system_machine_serial(
 
 	/* Not on Windows. */
 	return 0;
+}
+
+/* Not on Windows. */
+int
+kl_system_machine_time_zone(
+	const struct kl_system *system,
+	char *name,
+	size_t size)
+{
+	(void)system;
+	(void)name;
+	(void)size;
+
+	/* Not on Windows. */
+	return ENOTSUP;
 }
 
 /* Not on Windows. */

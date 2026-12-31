@@ -282,20 +282,21 @@ drv_xe_ports_read(
 	/* Says what each port is wired to. */
 	for (index = 0U; index < ports->count; index++) {
 		port = &ports->port[index];
-		kern_logf("xe: ports: %s: %s%s%s, AUX %u, DDC pin %u%s%s%s%s, lanes %u, link %u kHz, TMDS %u kHz\n",
-		    xe_ports_name(port->ddi),
-		    (port->signals & XE_SIGNAL_DP) != 0U ? "DP " : "",
-		    (port->signals & XE_SIGNAL_HDMI) != 0U ? "HDMI " : "",
-		    (port->signals & XE_SIGNAL_DVI) != 0U ? "DVI" : "",
-		    port->aux,
-		    port->ddc_pin,
-		    port->usb_type_c ? ", USB Type-C" : "",
-		    port->tbt ? ", Thunderbolt" : "",
-		    port->legacy ? ", fixed connector" : "",
-		    port->lane_reversal ? ", lanes reversed" : "",
-		    port->max_lanes,
-		    (unsigned)port->max_link_khz,
-		    (unsigned)port->max_tmds_khz);
+		kern_logf_debug(KERN_LOG_CLASS_XE,
+				"xe: ports: %s: %s%s%s, AUX %u, DDC pin %u%s%s%s%s, lanes %u, link %u kHz, TMDS %u kHz\n",
+				xe_ports_name(port->ddi),
+				(port->signals & XE_SIGNAL_DP) != 0U ? "DP " : "",
+				(port->signals & XE_SIGNAL_HDMI) != 0U ? "HDMI " : "",
+				(port->signals & XE_SIGNAL_DVI) != 0U ? "DVI" : "",
+				port->aux,
+				port->ddc_pin,
+				port->usb_type_c ? ", USB Type-C" : "",
+				port->tbt ? ", Thunderbolt" : "",
+				port->legacy ? ", fixed connector" : "",
+				port->lane_reversal ? ", lanes reversed" : "",
+				port->max_lanes,
+				(unsigned)port->max_link_khz,
+				(unsigned)port->max_tmds_khz);
 	}
 
 	/* Succeeded: the ports the VBT names, possibly none. */

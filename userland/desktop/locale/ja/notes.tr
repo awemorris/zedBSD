@@ -1,0 +1,151 @@
+# Notes's texts in ja (domain notes).
+# The menus (menu.c's tables) and their recent notebooks' line.
+msg	File	ファイル
+msg	New Note	新しいノート
+msg	New Page	新しいページ
+msg	Open...	開く...
+msg	Open Recent	最近使った項目を開く
+msg	Save	保存
+msg	Save As...	別名で保存...
+msg	Save Clean Copy...	きれいなコピーを保存...
+msg	Open Clean Copy	きれいなコピーを開く
+msg	Close	閉じる
+msg	Edit	編集
+msg	Undo	取り消す
+msg	Redo	やり直す
+msg	Cut	切り取り
+msg	Copy	コピー
+msg	Paste	貼り付け
+msg	Select All	すべてを選択
+msg	Edit Text	テキストを編集
+msg	Insert Image...	画像を挿入...
+msg	Replace Image...	画像を置き換える...
+msg	Delete	削除
+msg	Reset	元に戻す
+msg	Page	ページ
+msg	Previous Page	前のページ
+msg	Next Page	次のページ
+msg	Delete Page	ページを削除
+msg	Tool	ツール
+msg	Pen	ペン
+msg	Marker	マーカー
+msg	Brush	筆
+msg	Pencil	鉛筆
+msg	Watercolor	水彩
+msg	Fill	塗りつぶし
+msg	Eraser	消しゴム
+msg	Select	選択
+msg	Text	テキスト
+msg	View	表示
+msg	Full Screen	フルスクリーン
+msg	Zoom In	拡大
+msg	Zoom Out	縮小
+msg	Whole Page	ページ全体
+msg	No Recent Notes	最近使ったノートはありません
+# The toolbar's words (ui.c), short to fit the card.
+ctx	toolbar	Pen	ペン
+ctx	toolbar	Brush	筆
+ctx	toolbar	Pencil	鉛筆
+ctx	toolbar	Water	水彩
+ctx	toolbar	Marker	マーカー
+ctx	toolbar	Fill	塗り
+ctx	toolbar	Eraser	消しゴム
+ctx	toolbar	Part Eraser	部分消し
+ctx	toolbar	Select	選択
+ctx	toolbar	Text	文字
+ctx	toolbar	Finger	指
+ctx	toolbar	Undo	取消
+ctx	toolbar	Redo	やり直し
+ctx	toolbar	+ Page	+ 頁
+ctx	toolbar	Save	保存
+ctx	toolbar	Edit	編集
+ctx	toolbar	Delete	削除
+ctx	toolbar	Reset	戻す
+ctx	toolbar	Image	画像
+ctx	toolbar	Replace	置換
+ctx	toolbar	Font	字体
+ctx	toolbar	Sans	Sans
+ctx	toolbar	Mono	等幅
+ctx	toolbar	Japanese	日本語
+ctx	toolbar	Original	元のまま
+# The text box's hints (box.c).
+msg	Type here	ここに入力
+msg	Type the line	行を入力
+# The window's title and the application's name.
+msg	Notes	ノート
+msg	{1} — Notes	{1} — ノート
+# A fill that was refused (fill-page.c).
+msg	The area is too complex to fill	範囲が複雑すぎて塗れません
+msg	Fill inside the page	ページの中を塗ってください
+msg	The area is too small to fill	範囲が小さすぎて塗れません
+msg	Already filled	すでに塗られています
+msg	Could not fill the area	範囲を塗れませんでした
+# How the notebook started (main.c).
+plural	Recovered {1} strokes	Recovered {1} strokes	{1} 本の線を復元しました
+msg	Writing on the PDF; it stays as it was under your ink	PDF に書き込みます。書いた物の下の PDF は変わりません
+msg	Pages changed by another program are now background	ほかのプログラムが変えたページは背景になりました
+msg	The edits no longer match this PDF; it opened as it looks	編集の内容がこの PDF に合わないため、見た目のまま開きました
+msg	The PDF is encrypted; Notes cannot write on it. Started a new note	PDF は暗号化されていて、ノートは書き込めません。新しいノートを始めました
+msg	The PDF is signed; Notes does not write on it. Started a new note	PDF は署名されていて、ノートは書き込みません。新しいノートを始めました
+msg	The PDF uses features Notes cannot read yet. Started a new note	PDF はノートがまだ読めない機能を使っています。新しいノートを始めました
+msg	Cannot open the PDF; started a new note	PDF を開けないため、新しいノートを始めました
+# The statuses (main.c), translated where they are shown.
+msg	Could not add a page	ページを追加できませんでした
+msg	One finger writes, two fingers scroll	1 本指で書き、2 本指でスクロールします
+msg	Fingers scroll and zoom	指はスクロールと拡大縮小をします
+msg	Could not keep the stroke	線を残せませんでした
+msg	Tap to fill	塗る所をタップしてください
+msg	Filling...	塗っています...
+msg	Could not save: {1}	保存できませんでした: {1}
+msg	Saved	保存しました
+msg	The file chooser could not be shown	ファイルを選ぶ画面を表示できませんでした
+msg	That notebook is open	そのノートは開いています
+msg	Opened	開きました
+msg	Could not start a new note	新しいノートを始められませんでした
+msg	Could not delete the page	ページを削除できませんでした
+msg	Page deleted. Undo brings it back	ページを削除しました。取り消すと戻ります
+msg	Choose another file for the clean copy	きれいなコピーには別のファイルを選んでください
+msg	Could not save the clean copy	きれいなコピーを保存できませんでした
+msg	Clean copy saved. This notebook keeps removed items in its history	きれいなコピーを保存しました。このノートは消した物を履歴に残しています
+msg	Saved a clean copy. File > Open Clean Copy opens it	きれいなコピーを保存しました。ファイル > きれいなコピーを開く で開けます
+msg	The objects of this page cannot be edited	このページのオブジェクトは編集できません
+msg	This page cannot be edited: part of it cannot be read	このページは編集できません。一部を読み取れません
+msg	Clipped: what moves out of the clip stays hidden	切り抜かれています。枠の外に出た部分は表示されません
+msg	Could not move the object	オブジェクトを移動できませんでした
+msg	Could not delete the object	オブジェクトを削除できませんでした
+msg	Could not reset the object	オブジェクトを元に戻せませんでした
+msg	This image cannot be put in a PDF (JPEG or PNG; not CMYK)	この画像は PDF に入れられません（JPEG か PNG。CMYK は不可）
+msg	The image is too large	画像が大きすぎます
+msg	Could not read the image	画像を読めませんでした
+msg	Could not put the image on this page	このページに画像を入れられませんでした
+msg	Could not move the strokes	線を移動できませんでした
+msg	Could not delete the strokes	線を削除できませんでした
+msg	Could not copy the strokes	線をコピーできませんでした
+msg	Could not paste the strokes	線を貼り付けられませんでした
+msg	The words of this line cannot be changed (they can be moved or deleted)	この行の文字は変えられません（移動と削除はできます）
+msg	The text box cannot be shown: its font is missing	テキストボックスを表示できません。フォントがありません
+msg	The text box cannot be drawn	テキストボックスを描けません
+msg	Could not delete the words	文字を削除できませんでした
+msg	Could not keep the words	文字を残せませんでした
+msg	The line's font lacks some of these characters; it now uses Sans	行のフォントに無い文字があるため、Sans にしました
+msg	No font for these words is installed	この文字を書けるフォントがありません
+msg	No font has some of these characters; change them to keep the words	どのフォントにも無い文字があります。変えると残せます
+msg	These words cannot be written on this page	この文字はこのページに書けません
+# The file chooser's titles and filters (main.c).
+msg	Save As	別名で保存
+msg	Save Clean Copy	きれいなコピーを保存
+msg	Insert Image	画像を挿入
+msg	Replace Image	画像を置き換える
+msg	PDF documents	PDF 書類
+msg	All files	すべてのファイル
+msg	Images	画像
+# The system's reasons (strerror), said after a failure.
+msg	No such file or directory	そのようなファイルやディレクトリはありません
+msg	Permission denied	許可がありません
+msg	No space left on device	デバイスの空き容量がありません
+msg	Read-only file system	読み取り専用のファイルシステムです
+msg	Input/output error	入出力エラーです
+msg	File exists	ファイルが既に存在します
+msg	Is a directory	ディレクトリです
+msg	Operation not permitted	この操作は許可されていません
+msg	Cannot allocate memory	メモリを確保できません

@@ -13,33 +13,35 @@
  */
 
 #include "apps/terminal/common/netdisp-proto.h"
+#include "userland/desktop/dispsink/identity.h"
+#include "userland/desktop/paths.h"
 #include "userland/desktop/rdp/rdp-client.h"
 #include "userland/desktop/librdp/rdp.h"
 
-#include <arpa/inet.h>
+#include <keiland/keiland.h>
+
 #include <crypto/crypto.h>
-#include <crypto/evp.h>
-#include <crypto/rand.h>
 #include <errno.h>
-#include <fcntl.h>
 #include <math.h>
-#include <netinet/in.h>
-#include <poll.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
 
-#define DISPSINK_DEFAULT_W	1920U
-#define DISPSINK_DEFAULT_H	1080U
+/* The window's size without one asked for: it fits every screen, and a double click fills the screen. */
+#define DISPSINK_DEFAULT_W	960U
+#define DISPSINK_DEFAULT_H	540U
 #define DISPSINK_POST_OFFER	0x6473706fU
+#define DISPSINK_ADV_POLL_MS	1000
+#define DISPSINK_ADV_RX_BURST	64U
 #define DISPSINK_CURSOR_HIDE_MS	1500ULL
 #define DISPSINK_DBLCLICK_MS	400ULL
 #define DISPSINK_DBLCLICK_PX	8.0
 #define DISPSINK_DBLTAP_PX	24.0
+/* How far a touch pad's fingers scroll for one notch of the other side's wheel (logical pixels; the window does not follow the compositor's scale). */
+#define DISPSINK_NOTCH_PIXELS	60.0
 
 #define DISPSINK_BG		KL_RGB(0x181c20U)
 #define DISPSINK_CARD_BG	KL_RGB(0x222830U)
@@ -48,15 +50,23 @@
 #define DISPSINK_MUTED		KL_RGB(0x9aa7b8U)
 #define DISPSINK_ACCENT		KL_RGB(0x58a6ffU)
 
-#define DISPSINK_FONT_PRIMARY	"/usr/share/fonts/keiland.ttf"
-#define DISPSINK_FONT_FALLBACK	"/usr/share/fonts/keiland-fallback.ttf"
+#define DISPSINK_FONT_PRIMARY	KEILAND_DATADIR "/fonts/keiland.ttf"
+#define DISPSINK_FONT_FALLBACK	KEILAND_DATADIR "/fonts/keiland-fallback.ttf"
 
+/*
+ * State of the UDP discovery advertiser and encrypted offer receiver.
+ *
+ * The application initializes this record before starting the discovery
+ * thread and tears it down through adv_stop once an offer arrives or the
+ * window closes.  The mutex guards mutable display geometry and the received
+ * offer target shared between the UI thread and the discovery thread.
+ */
 struct dispsink_adv_state {
 	struct kl_app *app;
 	struct kl_mutex lock;
 	struct kl_thread *thread;
-	int stop_pipe[2];
-	int udp_sock;
+	struct kl_socket_waker *waker;
+	struct kl_socket *socket;
 	uint16_t reply_port;
 	uint8_t device_id[NETDISP_DEVICE_ID_LEN];
 	uint8_t sk[NETDISP_KEY_LEN];
@@ -70,176 +80,237 @@ struct dispsink_adv_state {
 	struct rdp_app_target offer_target;
 };
 
+static void dispsink_log(const char *fmt, ...);
+static void adv_release(struct dispsink_adv_state *st);
+static void send_adv_packet(struct dispsink_adv_state *st);
+static void adv_thread_main(void *arg);
+static int adv_start(struct dispsink_adv_state *st);
+static void adv_stop(struct dispsink_adv_state *st);
+static void send_wheel(struct rdp_app_session *session, int down, uint16_t px, uint16_t py);
+
+/* Writes a diagnostic line to stderr when DISPSINK_LOG is set. */
 static void
 dispsink_log(
 	const char *fmt,
 	...)
 {
-	FILE *f;
+	const char *enabled;
 	va_list ap;
 
-	f = fopen("/tmp/dispsink.log", "a");
-	if (f == NULL)
+	/* Emits nothing unless diagnostic logging is enabled in the environment. */
+	enabled = getenv("DISPSINK_LOG");
+	if (enabled == NULL || enabled[0] == '\0')
 		return;
+
+	/* Formats the diagnostic message to standard error. */
 	va_start(ap, fmt);
-	vfprintf(f, fmt, ap);
-	fprintf(f, "\n");
+	(void)vfprintf(stderr, fmt, ap);
+	(void)fprintf(stderr, "\n");
 	va_end(ap);
-	fclose(f);
 }
 
+/* Closes the discovery socket and poll waker and clears their pointers. */
 static void
-load_device_id(
-	uint8_t out_id[NETDISP_DEVICE_ID_LEN])
+adv_release(
+	struct dispsink_adv_state *st)
 {
-	int fd;
-	ssize_t n;
-	char buf[64];
-	uint8_t hash[32];
-
-	fd = open("/etc/machine-id", O_RDONLY);
-	if (fd >= 0) {
-		n = read(fd, buf, sizeof(buf) - 1U);
-		close(fd);
-		if (n > 0) {
-			unsigned int dlen = 0U;
-			buf[n] = '\0';
-			if (EVP_Digest((const unsigned char *)buf, (size_t)n,
-				       hash, &dlen, EVP_sha256(), NULL) == 1) {
-				memcpy(out_id, hash, NETDISP_DEVICE_ID_LEN);
-				return;
-			}
-		}
+	/* Closes the UDP socket when open. */
+	if (st->socket != NULL) {
+		kl_socket_close(st->socket);
+		st->socket = NULL;
 	}
-	if (RAND_bytes(out_id, NETDISP_DEVICE_ID_LEN) != 1)
-		memset(out_id, 0x42, NETDISP_DEVICE_ID_LEN);
+
+	/* Closes the poll waker when open. */
+	if (st->waker != NULL) {
+		kl_socket_waker_close(st->waker);
+		st->waker = NULL;
+	}
 }
 
-static int
-set_nonblock(
-	int fd)
-{
-	int flags;
-
-	flags = fcntl(fd, F_GETFL, 0);
-	if (flags < 0)
-		return errno;
-	if (fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0)
-		return errno;
-	return 0;
-}
-
+/* Encodes and transmits one discovery advertisement packet. */
 static void
 send_adv_packet(
 	struct dispsink_adv_state *st)
 {
 	struct netdisp_adv adv;
+	struct kl_address bcast;
+	struct kl_address dst;
 	uint8_t pkt[NETDISP_ADV_MAX_LEN];
+	const char *adv_host;
 	size_t pkt_len;
-	struct sockaddr_in bcast;
+	size_t sent;
 	uint8_t name_len;
+	int encoded;
+	int error;
 
+	/* Snapshots the advertised identity, key, and preferred display geometry. */
 	memset(&adv, 0, sizeof(adv));
 	kl_mutex_lock(&st->lock);
+
 	adv.flags = 0U;
 	memcpy(adv.device_id, st->device_id, NETDISP_DEVICE_ID_LEN);
 	memcpy(adv.nonce, st->nonce, NETDISP_NONCE_LEN);
 	memcpy(adv.pk, st->pk, NETDISP_KEY_LEN);
 	adv.reply_port = st->reply_port;
-	adv.pref_width = (uint16_t)(st->width > 65535U ? 65535U : st->width);
-	adv.pref_height = (uint16_t)(st->height > 65535U ? 65535U : st->height);
+	if (st->width > 65535U) {
+		adv.pref_width = 65535U;
+	} else {
+		adv.pref_width = (uint16_t)st->width;
+	}
+	if (st->height > 65535U) {
+		adv.pref_height = 65535U;
+	} else {
+		adv.pref_height = (uint16_t)st->height;
+	}
 	adv.pref_scale120 = 120U;
 	netdisp_sanitize_name(st->device_name, adv.device_name, &name_len);
 	adv.name_len = name_len;
+
 	kl_mutex_unlock(&st->lock);
 
+	/* Encodes the discovery wire packet. */
 	pkt_len = 0U;
-	if (netdisp_adv_encode(&adv, pkt, sizeof(pkt), &pkt_len) != 0)
+	encoded = netdisp_adv_encode(&adv, pkt, sizeof(pkt), &pkt_len);
+	if (encoded != 0)
 		return;
-	memset(&bcast, 0, sizeof(bcast));
-	bcast.sin_family = AF_INET;
-	bcast.sin_port = htons((uint16_t)NETDISP_DISCOVERY_PORT);
-	bcast.sin_addr.s_addr = htonl(INADDR_BROADCAST);
-	(void)sendto(st->udp_sock, pkt, pkt_len, 0,
-		     (const struct sockaddr *)&bcast, sizeof(bcast));
-	{
-		const char *adv_host = getenv("DISPSINK_ADV_HOST");
-		if (adv_host != NULL && adv_host[0] != '\0') {
-			struct sockaddr_in dst;
-			memset(&dst, 0, sizeof(dst));
-			dst.sin_family = AF_INET;
-			dst.sin_port = htons((uint16_t)NETDISP_DISCOVERY_PORT);
-			if (inet_pton(AF_INET, adv_host, &dst.sin_addr) == 1) {
-				(void)sendto(st->udp_sock, pkt, pkt_len, 0,
-					     (const struct sockaddr *)&dst, sizeof(dst));
-			}
+
+	/* Broadcasts the advertisement on the LAN discovery port. */
+	error = kl_address_parse("255.255.255.255",
+				 (uint16_t)NETDISP_DISCOVERY_PORT,
+				 &bcast);
+	if (error == 0) {
+		(void)kl_socket_send_to(st->socket,
+					pkt,
+					pkt_len,
+					&bcast,
+					&sent);
+	}
+
+	/* Also sends a unicast advertisement when an explicit IPv4 host is configured. */
+	adv_host = getenv("DISPSINK_ADV_HOST");
+	if (adv_host != NULL && adv_host[0] != '\0') {
+		error = kl_address_parse(adv_host,
+					 (uint16_t)NETDISP_DISCOVERY_PORT,
+					 &dst);
+		if (error == 0 && dst.family == KL_ADDRESS_IPV4) {
+			(void)kl_socket_send_to(st->socket,
+						pkt,
+						pkt_len,
+						&dst,
+						&sent);
 		}
 	}
 }
 
+/* Periodically broadcasts advertisements and waits for an encrypted offer. */
 static void
 adv_thread_main(
 	void *arg)
 {
 	struct dispsink_adv_state *st;
-	struct pollfd pfds[2];
-	uint8_t rx[NETDISP_OFFER_MAX_LEN + 64U];
-	struct sockaddr_in from;
-	socklen_t from_len;
-	ssize_t n;
+	struct kl_socket_wait waits[2];
+	struct kl_address from;
 	struct netdisp_offer_plain plain;
+	uint8_t rx[NETDISP_OFFER_MAX_LEN + 64U];
 	char ip_str[64];
+	size_t ready;
+	size_t rx_len;
+	unsigned burst;
+	int dec_rc;
+	int error;
 
+	/* Runs until stopped by the waker, a poll failure, or a valid offer. */
 	st = (struct dispsink_adv_state *)arg;
 	for (;;) {
+		/* Sends the periodic discovery packet before waiting. */
 		send_adv_packet(st);
-		pfds[0].fd = st->stop_pipe[0];
-		pfds[0].events = POLLIN;
-		pfds[0].revents = 0;
-		pfds[1].fd = st->udp_sock;
-		pfds[1].events = POLLIN;
-		pfds[1].revents = 0;
-		if (poll(pfds, 2, 1000) < 0) {
-			if (errno == EINTR)
-				continue;
+
+		/* Waits for either the stop waker or incoming UDP datagrams. */
+		memset(waits, 0, sizeof(waits));
+		waits[0].waker = st->waker;
+		waits[0].events = KL_SOCKET_READABLE;
+		waits[1].socket = st->socket;
+		waits[1].events = KL_SOCKET_READABLE;
+		ready = 0U;
+		error = kl_socket_poll(waits, 2U, DISPSINK_ADV_POLL_MS, &ready);
+		if (error != 0)
 			break;
-		}
-		if ((pfds[0].revents & (POLLIN | POLLHUP | POLLERR)) != 0)
+
+		/* Exits promptly when stop has been requested. */
+		if ((waits[0].ready & KL_SOCKET_READABLE) != 0U)
 			break;
-		if ((pfds[1].revents & POLLIN) == 0)
+
+		/* Retries after timeout when the socket has neither data nor an error. */
+		if ((waits[1].ready & (KL_SOCKET_READABLE | KL_SOCKET_FAILED)) == 0U)
 			continue;
-		for (;;) {
-			from_len = sizeof(from);
-			n = recvfrom(st->udp_sock, rx, sizeof(rx), 0,
-				     (struct sockaddr *)&from, &from_len);
-			if (n <= 0)
+
+		/*
+		 * Drains up to 64 waiting datagrams per wakeup so a flood of
+		 * malformed packets cannot starve stop requests or advertisements.
+		 */
+		for (burst = 0U; burst < DISPSINK_ADV_RX_BURST; burst++) {
+			/* Reads the next datagram or stops when the queue is drained. */
+			rx_len = 0U;
+			memset(&from, 0, sizeof(from));
+			error = kl_socket_receive_from(st->socket,
+						       rx,
+						       sizeof(rx),
+						       &from,
+						       &rx_len);
+			if (error != 0)
 				break;
+
+			/* Authenticates and decrypts the candidate offer. */
 			memset(&plain, 0, sizeof(plain));
-			{
-				int dec_rc = netdisp_offer_decrypt(rx, (size_t)n, st->device_id,
-								   st->sk, st->pk, st->nonce,
-								   &plain);
-				if (dec_rc != 0) {
-					dispsink_log("adv: udp rx len=%zd decrypt_err=%d", n, dec_rc);
-					continue;
-				}
-			}
-			if (inet_ntop(AF_INET, &from.sin_addr, ip_str, sizeof(ip_str)) == NULL)
+			dec_rc = netdisp_offer_decrypt(rx,
+						       rx_len,
+						       st->device_id,
+						       st->sk,
+						       st->pk,
+						       st->nonce,
+						       &plain);
+			if (dec_rc != 0) {
+				dispsink_log("adv: udp rx len=%zu decrypt_err=%d",
+					     rx_len,
+					     dec_rc);
 				continue;
-			dispsink_log("adv: OFFER ok from %s:%u user=%s", ip_str, (unsigned)plain.rdp_port, plain.username);
+			}
+
+			/* Formats the sender's IPv4 address without a port for the RDP target. */
+			if (from.family != KL_ADDRESS_IPV4) {
+				OPENSSL_cleanse(&plain, sizeof(plain));
+				continue;
+			}
+
+			(void)snprintf(ip_str,
+				       sizeof(ip_str),
+				       "%u.%u.%u.%u",
+				       (unsigned)from.bytes[0],
+				       (unsigned)from.bytes[1],
+				       (unsigned)from.bytes[2],
+				       (unsigned)from.bytes[3]);
+			dispsink_log("adv: OFFER ok from %s:%u",
+				     ip_str,
+				     (unsigned)plain.rdp_port);
+
+			/* Publishes the first valid offer and wakes the UI thread. */
 			kl_mutex_lock(&st->lock);
+
 			if (!st->have_offer) {
 				memset(&st->offer_target, 0, sizeof(st->offer_target));
-				snprintf(st->offer_target.host,
-					 sizeof(st->offer_target.host),
-					 "%s", ip_str);
+				(void)snprintf(st->offer_target.host,
+					       sizeof(st->offer_target.host),
+					       "%s",
+					       ip_str);
 				st->offer_target.port = plain.rdp_port;
-				snprintf(st->offer_target.user,
-					 sizeof(st->offer_target.user),
-					 "%s", plain.username);
-				snprintf(st->offer_target.password,
-					 sizeof(st->offer_target.password),
-					 "%s", plain.password);
+				(void)snprintf(st->offer_target.user,
+					       sizeof(st->offer_target.user),
+					       "%s",
+					       plain.username);
+				(void)snprintf(st->offer_target.password,
+					       sizeof(st->offer_target.password),
+					       "%s",
+					       plain.password);
 				st->offer_target.width = st->width;
 				st->offer_target.height = st->height;
 				st->have_offer = 1;
@@ -248,117 +319,101 @@ adv_thread_main(
 				OPENSSL_cleanse(&plain, sizeof(plain));
 				return;
 			}
+
 			kl_mutex_unlock(&st->lock);
 			OPENSSL_cleanse(&plain, sizeof(plain));
 		}
 	}
 }
 
+/* Opens the discovery socket and waker and starts the advertiser thread. */
 static int
 adv_start(
 	struct dispsink_adv_state *st)
 {
-	struct sockaddr_in addr;
-	socklen_t addr_len;
+	struct kl_address bind_addr;
+	struct kl_address local_addr;
 	struct kl_thread_options topts;
-	int bcast;
-	int err;
+	int key_rc;
+	int error;
 
-	if (netdisp_generate_keypair(st->sk, st->pk, st->nonce) != 0)
+	/* Generates a fresh ephemeral keypair and nonce for this session. */
+	key_rc = netdisp_generate_keypair(st->sk, st->pk, st->nonce);
+	if (key_rc != 0)
 		return EIO;
+
+	/* Formats the verification code and resets offer reception state. */
 	netdisp_fingerprint_hex(st->pk, st->nonce, st->fingerprint);
 	st->have_offer = 0;
 
-	if (pipe(st->stop_pipe) != 0)
-		return errno;
-	(void)set_nonblock(st->stop_pipe[0]);
-	(void)set_nonblock(st->stop_pipe[1]);
+	/* Opens the nonblocking IPv4 UDP socket for advertisements and offers. */
+	error = kl_socket_open(KL_ADDRESS_IPV4,
+			       KL_SOCKET_DATAGRAM,
+			       KL_SOCKET_NONBLOCKING,
+			       &st->socket);
+	if (error != 0)
+		return error;
 
-	st->udp_sock = socket(AF_INET, SOCK_DGRAM, 0);
-	if (st->udp_sock < 0) {
-		err = errno;
-		close(st->stop_pipe[0]);
-		close(st->stop_pipe[1]);
-		st->stop_pipe[0] = -1;
-		st->stop_pipe[1] = -1;
-		return err;
-	}
-	bcast = 1;
-	(void)setsockopt(st->udp_sock, SOL_SOCKET, SO_BROADCAST,
-			 &bcast, sizeof(bcast));
-	(void)set_nonblock(st->udp_sock);
+	/* Enables broadcast transmission, continuing if the platform refuses it. */
+	(void)kl_socket_set_option(st->socket, KL_SOCKET_BROADCAST, 1);
 
-	memset(&addr, 0, sizeof(addr));
-	addr.sin_family = AF_INET;
-	addr.sin_addr.s_addr = htonl(INADDR_ANY);
-	addr.sin_port = htons(0);
-	if (bind(st->udp_sock, (const struct sockaddr *)&addr, sizeof(addr)) != 0) {
-		err = errno;
-		close(st->udp_sock);
-		close(st->stop_pipe[0]);
-		close(st->stop_pipe[1]);
-		st->udp_sock = -1;
-		st->stop_pipe[0] = -1;
-		st->stop_pipe[1] = -1;
-		return err;
+	/* Binds an ephemeral local UDP port to receive encrypted offers. */
+	kl_address_any(KL_ADDRESS_IPV4, 0U, &bind_addr);
+	error = kl_socket_bind(st->socket, &bind_addr);
+	if (error != 0) {
+		adv_release(st);
+		return error;
 	}
-	addr_len = sizeof(addr);
-	if (getsockname(st->udp_sock, (struct sockaddr *)&addr, &addr_len) != 0) {
-		err = errno;
-		close(st->udp_sock);
-		close(st->stop_pipe[0]);
-		close(st->stop_pipe[1]);
-		st->udp_sock = -1;
-		st->stop_pipe[0] = -1;
-		st->stop_pipe[1] = -1;
-		return err;
-	}
-	st->reply_port = ntohs(addr.sin_port);
 
+	/* Reads the assigned local port to announce in discovery packets. */
+	error = kl_socket_local_address(st->socket, &local_addr);
+	if (error != 0) {
+		adv_release(st);
+		return error;
+	}
+
+	st->reply_port = local_addr.port;
+
+	/* Opens the waker used to interrupt the discovery poll loop. */
+	error = kl_socket_waker_open(&st->waker);
+	if (error != 0) {
+		adv_release(st);
+		return error;
+	}
+
+	/* Starts the background discovery thread. */
 	memset(&topts, 0, sizeof(topts));
 	topts.run = adv_thread_main;
 	topts.argument = st;
 	topts.name = "dispsink-adv";
 	topts.priority = KL_THREAD_PRIORITY_NORMAL;
-	err = kl_thread_start(&topts, &st->thread);
-	if (err != 0) {
-		close(st->udp_sock);
-		close(st->stop_pipe[0]);
-		close(st->stop_pipe[1]);
-		st->udp_sock = -1;
-		st->stop_pipe[0] = -1;
-		st->stop_pipe[1] = -1;
-		return err;
+	error = kl_thread_start(&topts, &st->thread);
+	if (error != 0) {
+		adv_release(st);
+		return error;
 	}
+
+	/* Succeeded: discovery is running. */
 	return 0;
 }
 
+/* Signals the discovery thread to stop, joins it, and releases its handles. */
 static void
 adv_stop(
 	struct dispsink_adv_state *st)
 {
-	uint8_t byte;
+	/* Rings the waker so the discovery poll returns promptly. */
+	if (st->waker != NULL)
+		kl_socket_waker_ring(st->waker);
 
-	if (st->stop_pipe[1] >= 0) {
-		byte = 1U;
-		(void)write(st->stop_pipe[1], &byte, 1U);
-	}
+	/* Joins the discovery thread if it was started. */
 	if (st->thread != NULL) {
 		(void)kl_thread_join(st->thread);
 		st->thread = NULL;
 	}
-	if (st->udp_sock >= 0) {
-		close(st->udp_sock);
-		st->udp_sock = -1;
-	}
-	if (st->stop_pipe[0] >= 0) {
-		close(st->stop_pipe[0]);
-		st->stop_pipe[0] = -1;
-	}
-	if (st->stop_pipe[1] >= 0) {
-		close(st->stop_pipe[1]);
-		st->stop_pipe[1] = -1;
-	}
+
+	/* Releases the socket and waker now that no thread references them. */
+	adv_release(st);
 }
 
 static void
@@ -379,7 +434,6 @@ draw_waiting_screen(
 	float cy;
 	char line1[160];
 	char line2[160];
-	char line3[160];
 
 	if (canvas == NULL || w == 0U || h == 0U)
 		return;
@@ -410,9 +464,10 @@ draw_waiting_screen(
 		(void)kl_text_draw_fit(text, &c, tx, ty + 38, line1, 15U, 0, max_w, DISPSINK_MUTED);
 		snprintf(line2, sizeof(line2), "Verification code: %s", st->fingerprint);
 		(void)kl_text_draw_fit(text, &c, tx, ty + 74, line2, 18U, 1, max_w, DISPSINK_ACCENT);
-		snprintf(line3, sizeof(line3), "Waiting for DisplaySync TV on UDP %u...",
-			 (unsigned)NETDISP_DISCOVERY_PORT);
-		(void)kl_text_draw_fit(text, &c, tx, ty + 114, line3, 14U, 0, max_w, DISPSINK_MUTED);
+
+		/* What to do next, on the other computer; and the way in and out of the full screen, which nothing shows. */
+		(void)kl_text_draw_fit(text, &c, tx, ty + 110, "On the other computer, choose this device in Settings, Display.", 14U, 0, max_w, DISPSINK_MUTED);
+		(void)kl_text_draw_fit(text, &c, tx, ty + 134, "Double-click for the full screen, and again to leave it.", 14U, 0, max_w, DISPSINK_MUTED);
 	}
 	kl_canvas_release(&c);
 	(void)kl_window_present(win, canvas, (size_t)w);
@@ -530,7 +585,8 @@ handle_rdp_window_event(
 	struct rdp_app_session *session,
 	const struct kl_window_event *ev,
 	uint32_t win_w,
-	uint32_t win_h)
+	uint32_t win_h,
+	double *scroll_way)
 {
 	uint16_t scan;
 	uint16_t flags;
@@ -587,16 +643,47 @@ handle_rdp_window_event(
 				btn_flag |= RDP_PTR_FLAG_DOWN;
 			rdp_app_session_send_mouse(session, btn_flag, px, py);
 		}
-	} else if (ev->kind == KL_WINDOW_AXIS) {
-		flags = RDP_PTR_FLAG_WHEEL;
-		if (ev->dy > 0.0) {
-			flags |= (uint16_t)(120U & 0x01FFU);
-		} else {
-			flags |= (uint16_t)(RDP_PTR_FLAG_WHEEL_NEGATIVE |
-					    ((-120) & 0x00FFU));
+	} else if (ev->kind == KL_WINDOW_AXIS_STOP) {
+		/* Fingers lifted from the touch pad leave no way behind. */
+		*scroll_way = 0.0;
+	} else if (ev->kind == KL_WINDOW_AXIS && ev->dy != 0.0) {
+		/* A wheel's turn is one notch. */
+		if (ev->axis_source != KL_AXIS_SOURCE_FINGER) {
+			send_wheel(session, ev->dy > 0.0, px, py);
+			return;
 		}
-		rdp_app_session_send_mouse(session, flags, px, py);
+
+		/* A touch pad's fingers turn a notch for each length they go; a turn the other way starts again. */
+		if ((*scroll_way > 0.0 && ev->dy < 0.0) || (*scroll_way < 0.0 && ev->dy > 0.0))
+			*scroll_way = 0.0;
+		*scroll_way += ev->dy;
+		while (*scroll_way >= DISPSINK_NOTCH_PIXELS) {
+			*scroll_way -= DISPSINK_NOTCH_PIXELS;
+			send_wheel(session, 1, px, py);
+		}
+		while (*scroll_way <= -DISPSINK_NOTCH_PIXELS) {
+			*scroll_way += DISPSINK_NOTCH_PIXELS;
+			send_wheel(session, 0, px, py);
+		}
 	}
+}
+
+/* One notch of the other side's wheel at a place, down or up. */
+static void
+send_wheel(
+	struct rdp_app_session *session,
+	int down,
+	uint16_t px,
+	uint16_t py)
+{
+	uint16_t flags;
+
+	flags = RDP_PTR_FLAG_WHEEL;
+	if (down)
+		flags |= (uint16_t)(120U & 0x01FFU);
+	else
+		flags |= (uint16_t)(RDP_PTR_FLAG_WHEEL_NEGATIVE | ((-120) & 0x00FFU));
+	rdp_app_session_send_mouse(session, flags, px, py);
 }
 
 static int
@@ -671,12 +758,10 @@ main(
 	uint64_t last_tap_ms = 0ULL;
 	double last_tap_x = 0.0;
 	double last_tap_y = 0.0;
+	double scroll_way = 0.0;
 	int rc;
 
 	memset(&adv, 0, sizeof(adv));
-	adv.udp_sock = -1;
-	adv.stop_pipe[0] = -1;
-	adv.stop_pipe[1] = -1;
 
 	if (parse_args(argc, argv, &win_w, &win_h, &fullscreen,
 		       adv.device_name, sizeof(adv.device_name)) != 0) {
@@ -686,7 +771,14 @@ main(
 	}
 	adv.width = win_w;
 	adv.height = win_h;
-	load_device_id(adv.device_id);
+
+	/* Loads or generates the persistent peer identifier before starting discovery. */
+	rc = dispsink_identity(adv.device_id);
+	if (rc != 0) {
+		fprintf(stderr, "dispsink: failed to initialize device identity\n");
+		return 1;
+	}
+
 	if (kl_mutex_init(&adv.lock) != 0) {
 		fprintf(stderr, "dispsink: kl_mutex_init failed\n");
 		return 1;
@@ -794,6 +886,16 @@ main(
 					}
 					continue;
 				}
+
+				/* Esc leaves the full screen while nothing is shown (it is the other computer's afterwards). */
+				if (ev.input.kind == KL_WINDOW_KEY &&
+				    ev.input.code == KL_KEY_ESC &&
+				    ev.input.pressed != 0 &&
+				    session == NULL &&
+				    kl_window_fullscreen(win))
+					kl_window_set_fullscreen(win, 0);
+
+				/* A double click turns the full screen over. */
 				if (ev.input.kind == KL_WINDOW_BUTTON &&
 				    ev.input.code == KL_BUTTON_LEFT &&
 				    ev.input.pressed != 0) {
@@ -832,7 +934,7 @@ main(
 						}
 						last_motion_ms = dispsink_now_ms();
 					}
-					handle_rdp_window_event(session, &ev.input, win_w, win_h);
+					handle_rdp_window_event(session, &ev.input, win_w, win_h, &scroll_way);
 				}
 			} else if (ev.kind == KL_APP_POST &&
 				   ev.code == DISPSINK_POST_OFFER) {

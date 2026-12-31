@@ -106,7 +106,9 @@ void exit(int);
 #define LOG_COUNT	128
 
 /* How many pages of each shared object a case may fault, and map at once. */
+#ifndef OBJECT_PAGES
 #define OBJECT_PAGES	10
+#endif
 #define SHARED_PAGES	((size_t)8)
 
 /* The kinds of HAL calls the log records. */
@@ -144,6 +146,7 @@ struct test_case {
 struct spinlock pageout_lock;
 struct wait_queue pageout_waitq;
 struct wait_queue free_waitq;
+struct wait_queue retry_waitq;
 int pageout_started;
 int pageout_requested;
 
@@ -158,6 +161,25 @@ static unsigned zero_refused;
 
 /* The space whose next map at fail_map_address is refused for memory. */
 static uintptr_t fail_map_address;
+
+/* The status that refused map reports, 0 standing for a lack of memory. */
+static int fail_map_status;
+
+/* How many object faults report a lack of memory before one succeeds. */
+static unsigned object_fault_shortage;
+
+/*
+ * A model of the physical memory, off unless a case turns it on: the free
+ * pages and the floors a page is taken above.
+ */
+static int phys_modelled;
+static size_t phys_free_pages;
+static size_t phys_floor_frame;
+static size_t phys_floor_kernel;
+
+/* The most bytes one read gives, 0 for all asked, and an errno one read reports. */
+static size_t pread_short;
+static int pread_error;
 
 /* A space whose every map is refused for memory, but the one named. */
 static hal_space_t only_space_maps;
@@ -204,7 +226,10 @@ static struct vm_object anonymous_object;
  * in the object, each made by the first fault that asks for it.  The file's
  * first page is file_page instead, which the cases fill by hand.
  */
-static struct vm_object_page *object_pages[2][OBJECT_PAGES];
+static struct vm_object_page *pages_of_objects[2][OBJECT_PAGES];
+
+/* What a case does with the page a fault of an object found, or NULL. */
+static void (*object_fault_hook)(struct vm_object *object, struct vm_object_page *page);
 
 /* Where a mapping of SHARED_PAGES pages is cut: its first page, one near each end, and its last. */
 static const size_t shared_cuts[] = { 0, 2, 5, 7 };
@@ -451,6 +476,8 @@ hal_space_map(
 	/* Refuses the map a case told to fail for want of memory. */
 	if (fail_map_address != 0 && (uintptr_t)address == fail_map_address) {
 		fail_map_address = 0;
+		if (fail_map_status != 0)
+			return fail_map_status;
 		return HAL_ERR_NOMEM;
 	}
 
@@ -847,8 +874,17 @@ vm_phys_take(
 	size_t pages,
 	enum vm_phys_floor floor)
 {
-	(void)pages;
-	(void)floor;
+	size_t keep;
+
+	/* Takes anything unless a case models the memory. */
+	if (!phys_modelled)
+		return 0;
+
+	/* Refuses, as the kernel does, what would reach under the floor. */
+	keep = floor == VM_PHYS_FLOOR_FRAME ? phys_floor_frame : phys_floor_kernel;
+	if (phys_free_pages < keep + pages)
+		return ENOMEM;
+	phys_free_pages -= pages;
 	return 0;
 }
 
@@ -887,6 +923,8 @@ size_t
 vm_free_pages(
 	void)
 {
+	if (phys_modelled)
+		return phys_free_pages;
 	return 100000;
 }
 
@@ -908,6 +946,21 @@ vm_reclaim_wait_free(
 	void)
 {
 }
+
+#ifndef VMSPACE_TEST_OWN_STUBS
+/* No case here runs short of memory for good: a wait gives up at once. */
+int
+vm_reclaim_wait_retry(
+	uint64_t *started,
+	enum vm_stall_site site,
+	unsigned flags)
+{
+	(void)started;
+	(void)site;
+	(void)flags;
+	return ENOMEM;
+}
+#endif
 
 /* Splitting a region keeps no System V attach: no case has one. */
 unsigned
@@ -972,6 +1025,28 @@ signal_fatal_pending(
 #endif
 
 /* Swap takes every page unless a case told it to fail. */
+
+/* A page can be written out when there is a swap. */
+int
+swap_can_store(
+	void)
+{
+	return !swap_absent;
+}
+
+/* A counter that goes on a few microseconds at each reading. */
+bool
+kern_rtc_read_counter(
+	uint64_t *counter,
+	uint64_t *frequency_hz)
+{
+	static uint64_t microseconds;
+
+	microseconds += 5U;
+	*counter = microseconds;
+	*frequency_hz = 1000000U;
+	return true;
+}
 
 struct swap_backend *
 swap_system_backend(
@@ -1045,9 +1120,22 @@ file_pread(
 	size_t length,
 	off_t offset)
 {
+	int error;
+
 	CHECK(file == &fake_file);
+
+	/* Refuses the one read a case told to fail. */
+	if (pread_error != 0) {
+		error = pread_error;
+		pread_error = 0;
+		return -(ssize_t)error;
+	}
 	if (file_uncached) {
-		CHECK(offset >= 0 && offset % (off_t)PAGE_SIZE == 0 && length <= PAGE_SIZE);
+		/* A short read leaves the next one to go on in the middle of the page. */
+		CHECK(offset >= 0 && length <= PAGE_SIZE);
+		CHECK(pread_short != 0 || offset % (off_t)PAGE_SIZE == 0);
+		if (pread_short != 0 && length > pread_short)
+			length = pread_short;
 		kern_memset(buffer, (int)(offset / (off_t)PAGE_SIZE), length);
 		file_reads++;
 		return (ssize_t)length;
@@ -1135,7 +1223,13 @@ vm_object_fault(
 	struct vm_object_page *page;
 
 	(void)store;
+	if (object_fault_shortage != 0) {
+		object_fault_shortage--;
+		return ENOMEM;
+	}
 	page = object_page_at(object, offset);
+	if (object_fault_hook != NULL)
+		object_fault_hook(object, page);
 	page->hold_count++;
 	*result = page;
 	return 0;
@@ -2361,7 +2455,7 @@ run_tail_no_swap(
 	user_store(vm, BASE + 8, 0x77);
 	for (round = 0; round < 4; round++) {
 		error = vm_reclaim_private_one(NULL);
-		CHECK(error == ENOSPC);
+		CHECK(error == EAGAIN);
 	}
 
 	value = user_load(vm, BASE + 8);
@@ -2943,7 +3037,7 @@ object_page_at(
 	which = 0;
 	if (object == &file_object)
 		which = 1;
-	slot = &object_pages[which][offset / (off_t)PAGE_SIZE];
+	slot = &pages_of_objects[which][offset / (off_t)PAGE_SIZE];
 
 	/* Makes the page on its first use. */
 	if (*slot == NULL) {

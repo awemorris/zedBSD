@@ -6,14 +6,13 @@
  */
 
 /*
- * The Printers page (ws145-p004, plan/ws145/design.md section 6): the
- * user's printers through the desktop (kl_system_printers_*), never the
- * settings file itself.
+ * The Printers page: the user's printers through the desktop
+ * (kl_system_printers_*), never the settings file itself.
  *
  *   Printers      each printer's name, address, protocol and path, the
  *                 default marked; Edit, Make Default and Remove for each.
  *   Edit a Printer its name and its IPP path or LPD queue, while one is
- *                 edited (ws177-p025).
+ *                 edited.
  *   Add a Printer the protocol (IPP or LPD), the address, the port (the
  *                 protocol's usual one when empty) and, as a detail, the
  *                 IPP path or the LPD queue (the usual one when empty).
@@ -600,9 +599,8 @@ printers_add(
 }
 
 /*
- * Draws the card that edits a printer's name and its IPP path or LPD
- * queue (ws177-p025); returns the edge below it.  A printer gone meanwhile
- * ends the edit.
+ * Draws the card that edits a printer's name and its IPP path or LPD queue;
+ * returns the edge below it.  A printer gone meanwhile ends the edit.
  */
 static int
 printers_editor(

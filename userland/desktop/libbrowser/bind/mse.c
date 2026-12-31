@@ -22,7 +22,7 @@
  * - mseDuration(source), mseSetDuration(source, value), mseEnd(source, error)
  *   (error -1: an ended stream goes on).
  * - mseErase(source, buffer, start, end): remove().
- * - mseReset(source, buffer, changeType): abort() or changeType().
+ * - mseReset(source, buffer, type): abort() (the type '') or changeType().
  * - mseLive(source, set, start, end): setLiveSeekableRange or
  *   clearLiveSeekableRange.
  */
@@ -59,6 +59,7 @@ static int mse_calls(struct vm_realm *realm, const struct bind_mse_calls **calls
 static int mse_number_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, double *number);
 static int mse_id_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, uint32_t *id);
 static int mse_throw(struct vm_realm *realm, int error);
+static int mse_type_kinds(struct vm_realm *realm, vm_value value, unsigned *kinds);
 
 /*
  * The natives this file adds: the prelude's MediaSource and SourceBuffer
@@ -207,6 +208,50 @@ mse_throw(
 	return status;
 }
 
+/*
+ * Gives the kinds of a type (a value of a script) that Media Source
+ * Extensions take, else throws NotSupportedError.  Returns 0 with *kinds,
+ * or what a script's caller reports (ENOMEM, VM_THROWN).
+ */
+static int
+mse_type_kinds(
+	struct vm_realm *realm,
+	vm_value value,
+	unsigned *kinds)
+{
+	struct vm_string *type;
+	struct wb_buffer bytes;
+	unsigned answer;
+	int error;
+	int status;
+
+	/* The type's bytes. */
+	status = vm_to_string(realm, value, &type);
+	if (status != 0)
+		return status;
+
+	/* As UTF-8. */
+	wb_buffer_init(&bytes);
+	status = vm_string_to_utf8(type, &bytes);
+	if (status != 0) {
+		wb_buffer_release(&bytes);
+		return status;
+	}
+
+	/* Only a type Media Source Extensions take, and the kinds it says. */
+	answer = MEDIA_TYPE_NO;
+	*kinds = 0;
+	error = wb_media_type_check(wb_buffer_string(&bytes), bytes.length, MEDIA_TYPE_MSE, &answer, kinds);
+	wb_buffer_release(&bytes);
+	if (error != 0 || answer != MEDIA_TYPE_PROBABLY) {
+		status = bind_throw_dom(realm, "NotSupportedError", "The type is not supported.");
+		return status;
+	}
+
+	/* Succeeded: the type is taken. */
+	return 0;
+}
+
 /* mseAttach(element): attaches a MediaSource to a media element; the result is its number, 0 when it could not be. */
 static int
 mse_native_attach(
@@ -262,11 +307,8 @@ mse_native_add(
 {
 	const struct bind_mse_calls *calls;
 	struct bind_window *window;
-	struct vm_string *type;
-	struct wb_buffer bytes;
 	uint32_t source;
 	uint32_t buffer;
-	unsigned answer;
 	unsigned kinds;
 	int error;
 	int status;
@@ -281,24 +323,10 @@ mse_native_add(
 	if (status != 0)
 		return status;
 
-	/* The type's bytes. */
-	status = vm_to_string(realm, js_argument(args, count, 1), &type);
+	/* Only a type Media Source Extensions take, and the kinds it says. */
+	status = mse_type_kinds(realm, js_argument(args, count, 1), &kinds);
 	if (status != 0)
 		return status;
-	wb_buffer_init(&bytes);
-	status = vm_string_to_utf8(type, &bytes);
-	if (status != 0) {
-		wb_buffer_release(&bytes);
-		return status;
-	}
-
-	/* Only a type Media Source Extensions take, and the kinds it says. */
-	answer = MEDIA_TYPE_NO;
-	kinds = 0;
-	error = wb_media_type_check(wb_buffer_string(&bytes), bytes.length, MEDIA_TYPE_MSE, &answer, &kinds);
-	wb_buffer_release(&bytes);
-	if (error != 0 || answer != MEDIA_TYPE_PROBABLY)
-		return bind_throw_dom(realm, "NotSupportedError", "The type is not supported.");
 
 	/* The host's store adds the SourceBuffer. */
 	window = bind_window_of(realm);
@@ -658,7 +686,7 @@ mse_native_erase(
 	return 0;
 }
 
-/* mseReset(source, buffer, changeType): resets a SourceBuffer's parser (abort() with 0, changeType() with 1). */
+/* mseReset(source, buffer, type): resets a SourceBuffer's parser (abort() with the type '', changeType() with the new type). */
 static int
 mse_native_reset(
 	struct vm_realm *realm,
@@ -669,15 +697,17 @@ mse_native_reset(
 {
 	const struct bind_mse_calls *calls;
 	struct bind_window *window;
+	struct vm_string *type;
 	uint32_t source;
 	uint32_t buffer;
-	double change;
+	unsigned kinds;
+	int change;
 	int error;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
 
-	/* The host's store, the numbers and whether the type changes. */
+	/* The host's store and the numbers. */
 	*result = VM_VALUE_UNDEFINED;
 	error = mse_calls(realm, &calls);
 	if (error != 0)
@@ -690,13 +720,28 @@ mse_native_reset(
 	status = mse_id_argument(realm, args, count, 1, &buffer);
 	if (status != 0)
 		return status;
-	status = mse_number_argument(realm, args, count, 2, &change);
+
+	/* The new type's text ('' for abort()). */
+	status = vm_to_string(realm, js_argument(args, count, 2), &type);
 	if (status != 0)
 		return status;
 
+	/* A new type has to be one that Media Source Extensions take, and says its kinds. */
+	change = 0;
+	if (type->length != 0U)
+		change = 1;
+
+	/* abort() says no kinds. */
+	kinds = 0;
+	if (change) {
+		status = mse_type_kinds(realm, js_argument(args, count, 2), &kinds);
+		if (status != 0)
+			return status;
+	}
+
 	/* The host resets the parser, or refuses. */
 	window = bind_window_of(realm);
-	error = calls->reset(window->host.context, source, buffer, change != 0.0);
+	error = calls->reset(window->host.context, source, buffer, change, kinds);
 	if (error != 0)
 		return mse_throw(realm, error);
 

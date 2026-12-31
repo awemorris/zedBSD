@@ -1,0 +1,19 @@
+TT made: 20x10 true
+TT left: 0x0
+TT left context: InvalidStateError
+TT empty: 0,0,0,0
+TT drawn: 255,0,0,255 20x10
+TT resized: 30x10
+TT from a frame: 0,0,255,255 0,0,255,255
+TT the last of many: 0,255,0,255
+TT taken: 30x10
+TT after the taking: 0,255,0,255
+TT while it is busy: 0,255,0,255
+TT when it is done: 255,0,0,255
+TT width set: InvalidStateError
+TT renderer: 7x7 255,0,0,255
+TT a worker of the worker: 255,0,0,255
+TT not in the document: 255,0,0,255
+TT ended: 255,0,0,255 255,0,0,255
+TT lost: 0,0,0,0 9x9
+TT done: 1

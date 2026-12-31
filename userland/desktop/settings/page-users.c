@@ -6,26 +6,24 @@
  */
 
 /*
- * The Users page (ws160-p002; the 2026-10-05 user request "パスワードは
- * SettingsのUsers画面でもGUI実装します。"): the account of the user Settings
- * runs as, and the change of its password.
+ * The Users page: the account of the user Settings runs as, and the change of
+ * its password.
  *
- * The account card shows the user's name, full name and home.  The list
- * card (ws089-p026) shows the people's accounts of the computer: those
- * with a user ID from 1000 and a shell to log in with, each with its full
- * name, whether it is an administrator and whether it is the user's own.
- * Both are read by the desktop (ws188-p002: libkeiland's
- * kl_system_machine_users through the compositor, machine.c); Settings
- * reads no account database itself.  The password card's Change Password
- * and the Sign-in Methods card open popups (WS200, page-users-password.c);
- * Settings holds no privilege and never runs the system's programs
- * itself: the compositor changes the password through libkeiland-backend
- * (on zedBSD, passwd).
+ * The account card shows the user's name, full name and home.  The list card
+ * shows the people's accounts of the computer: those with a user ID from 1000
+ * and a shell to log in with, each with its full name, whether it is an
+ * administrator and whether it is the user's own.  Both are read by the
+ * desktop (libkeiland's kl_system_machine_users through the compositor,
+ * machine.c); Settings reads no account database itself.  The password card's
+ * Change Password and the Sign-in Methods card open popups
+ * (page-users-password.c); Settings holds no privilege and never runs the
+ * system's programs itself: the compositor changes the password through
+ * libkeiland-backend (on zedBSD, passwd).
  *
- * For an administrator, the administration's card (ws089-p026,
- * page-users-admin.c) stands under the list, whose rows are then chosen
- * with a click.  Under the password card, a card leads to the Security
- * Keys page (ws199-p001), which has the PIN and the security keys.
+ * For an administrator, the administration's card (page-users-admin.c) stands
+ * under the list, whose rows are then chosen with a click.  Under the
+ * password card, a card leads to the Sign-in page, which has the PIN and the
+ * security keys.
  */
 
 #include "settings.h"
@@ -36,7 +34,7 @@
 #include <stdio.h>
 #include <string.h>
 
-/* The control of the page that leads to the Security Keys page (the password's are page-users-password.c's). */
+/* The control of the page that leads to the Sign-in page (the password's are page-users-password.c's). */
 #define USERS_KEYS		12
 
 /* The list's rows as controls (the administration chooses them, page-users-admin.c). */
@@ -82,13 +80,13 @@ se_users_draw(
 	(void)se_row_value(app, canvas, x, y, width, kl_tr("Home"), users->home, 1);
 	top += height + USERS_GAP;
 
-	/* The list of the computer's users, and the administration's card for an administrator (ws089-p026). */
+	/* The list of the computer's users, and the administration's card for an administrator. */
 	top = users_list_draw(app, canvas, x, top, width) + USERS_GAP;
 	administer = se_users_admin_available(app);
 	if (administer)
 		top = se_users_admin_draw(app, canvas, x, top, width) + USERS_GAP;
 
-	/* The password and the sign-in methods (WS200), then the way to the PIN and the security keys (ws199-p001). */
+	/* The password and the sign-in methods, then the way to the PIN and the security keys. */
 	top = se_password_draw(app, canvas, x, top, width) + USERS_GAP;
 	bottom = users_keys_draw(app, canvas, x, top, width);
 
@@ -106,7 +104,7 @@ se_users_press(
 {
 	int taken;
 
-	/* The administration's controls, then the password's and the methods' (WS200). */
+	/* The administration's controls, then the password's and the methods'. */
 	taken = se_users_admin_press(app, index);
 	if (taken)
 		return;
@@ -114,7 +112,7 @@ se_users_press(
 	if (taken)
 		return;
 
-	/* The Security Keys page. */
+	/* The Sign-in page. */
 	if (index == USERS_KEYS)
 		se_ui_go(app, SE_PAGE_SECURITY_KEYS);
 }
@@ -142,7 +140,7 @@ se_users_key(
 
 /*
  * Takes the answer of a change the Users page asked (the administration's,
- * the Security Keys page's, the password's or the methods').  Returns 1
+ * the Sign-in page's, the password's or the methods').  Returns 1
  * when the request was the page's.
  */
 int
@@ -153,7 +151,7 @@ se_users_result(
 {
 	int taken;
 
-	/* The administration's change, and the Security Keys page's (ws199-p001). */
+	/* The administration's change, and the Sign-in page's. */
 	taken = se_users_admin_result(app, request, error);
 	if (taken)
 		return 1;
@@ -161,7 +159,7 @@ se_users_result(
 	if (taken)
 		return 1;
 
-	/* The password's or the methods' (WS200). */
+	/* The password's or the methods'. */
 	taken = se_password_result(app, request, error);
 	if (taken)
 		return 1;
@@ -170,7 +168,7 @@ se_users_result(
 	return 0;
 }
 
-/* Draws the card that leads to the Security Keys page (ws199-p001); returns the edge below it. */
+/* Draws the card that leads to the Sign-in page; returns the edge below it. */
 static int
 users_keys_draw(
 	struct se_app *app,
@@ -186,9 +184,9 @@ users_keys_draw(
 	/* The card: what the page has, and its button at the right. */
 	height = 64 + 56;
 	y = se_card_begin(app, canvas, x, top, width, height, kl_tr("PIN and security keys"), kl_tr("Sign in and unlock with a PIN or a FIDO2 security key."));
-	(void)kl_text_draw_fit(app->text, canvas, x + 20, y + 26, kl_tr("They are set on the Security Keys page."), USERS_TEXT_SUB, 0, width - 200, SE_COLOR_TEXT_SECONDARY);
-	button = se_button_width(app, kl_tr("Security Keys"));
-	(void)se_button_draw(app, canvas, x + width - 20 - button, y + 8, kl_tr("Security Keys"), 0, 1, USERS_KEYS);
+	(void)kl_text_draw_fit(app->text, canvas, x + 20, y + 26, kl_tr("They are set on the Sign-in page."), USERS_TEXT_SUB, 0, width - 200, SE_COLOR_TEXT_SECONDARY);
+	button = se_button_width(app, kl_tr("Sign-in"));
+	(void)se_button_draw(app, canvas, x + width - 20 - button, y + 8, kl_tr("Sign-in"), 0, 1, USERS_KEYS);
 
 	/* The edge below the card. */
 	return top + height;
@@ -199,17 +197,16 @@ void
 se_users_close(
 	struct se_app *app)
 {
-	/* The password kept, the administration's fields, and the Security Keys page's. */
+	/* The password kept, the administration's fields, and the Sign-in page's. */
 	se_password_end(app);
 	se_users_admin_wipe(&app->users);
 	se_keys_close(app);
 }
 
 /*
- * Asks for the user's account and the list of users until they are known,
- * for a page that needs to know whether the user is an administrator
- * before the Users page was shown (the Languages page's system language,
- * ws158-p004).
+ * Asks for the user's account and the list of users until they are known, for
+ * a page that needs to know whether the user is an administrator before the
+ * Users page was shown (the Languages page's system language).
  */
 void
 se_users_load(
@@ -220,8 +217,8 @@ se_users_load(
 }
 
 /*
- * Asks for the list again at once, after a change of the accounts was
- * made (the administration's, ws089-p026).
+ * Asks for the list again at once, after a change of the accounts was made
+ * (the administration's).
  */
 void
 se_users_reload(
@@ -339,6 +336,7 @@ users_list_draw(
 	const char *role;
 	const char *wifi;
 	const char *own;
+	const char *you;
 	const char *shown;
 	int administer;
 	int last;
@@ -366,17 +364,20 @@ users_list_draw(
 	for (i = 0; i < users->row_count; i++) {
 		/* The words of the row. */
 		row = &users->rows[i];
-		role = "Standard";
+		role = kl_tr("Standard");
 		if (row->admin)
-			role = "Administrator";
+			role = kl_tr("Administrator");
 
 		/* Whether it may control Wi-Fi, and whether it is the user's own. */
 		wifi = "";
 		if (row->network)
 			wifi = " \xc2\xb7 Wi-Fi";
 		own = "";
-		if (row->self)
-			own = " \xc2\xb7 You";
+		you = "";
+		if (row->self) {
+			own = " \xc2\xb7 ";
+			you = kl_tr("You");
+		}
 
 		/* The full name, or the name when there is none. */
 		shown = row->full_name;
@@ -389,7 +390,7 @@ users_list_draw(
 			last = 1;
 
 		/* Drawn; for an administrator a click chooses it, and the chosen one has the selection's ground. */
-		(void)snprintf(line, sizeof(line), "%s \xc2\xb7 %s%s%s", shown, role, wifi, own);
+		(void)snprintf(line, sizeof(line), "%s \xc2\xb7 %s%s%s%s", shown, role, wifi, own, you);
 		box.x = x + 8;
 		box.y = y;
 		box.width = width - 16;

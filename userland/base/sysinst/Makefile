@@ -10,6 +10,7 @@ INSTALL_DIR := sbin
 SRCS := \
 	main.c \
 	usage.c \
+	report.c \
 	sync.c \
 	base.c \
 	defaults.c \

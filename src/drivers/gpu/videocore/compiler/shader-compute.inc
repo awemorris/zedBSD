@@ -6,16 +6,18 @@
  */
 
 /*
- * The lowering of a compute program's own operations, shared by the V3D
- * versions: the invocation's built-in values, storage buffer loads and
- * stores through the general memory TMU, and the integer multiply,
- * comparisons and divisions its addressing needs.
+ * The lowering of compute and general memory operations shared by the V3D
+ * versions: invocation built-in values, storage buffer loads and stores,
+ * indirect uniform block loads (DRV_GPU_IR_LOAD_UBO_INDIRECT, V3D 7.1)
+ * through the general memory TMU, loops, and the integer multiply,
+ * comparisons and divisions their addressing needs.
  *
  * Every operation is written with the semantic instruction interface of
  * qpu.h; the version's lowering file supplies only the payload registers.
- * Every address a program computes is clamped into its buffer
- * (base + umin(offset, limit)), because one GPU page table serves every
- * session: an unclamped offset would reach another session's memory.
+ * Every storage and indirect uniform block address a program computes is
+ * clamped into its bound descriptor range (base + umin(offset, limit)),
+ * because one GPU page table serves every session: an unclamped offset
+ * would reach another session's memory.
  *
  * Included by shader.c, which both versions build.
  */
@@ -47,13 +49,14 @@
  * Values referenced: Mesa 26.2.6 src/broadcom/compiler/nir_to_vir.c lines
  * 43-52 and 641-685 (the configuration) and src/broadcom/cle/v3d_packet.xml
  * (TMU Op: add 0, sub 1, xchg 2, cmpxchg 3, umin 4, umax 5, smin 6, smax 7,
- * and 8, or 9, xor 10).
+ * and 8, or 9, xor 10, regular read 15).
  */
 #define COMPUTE_CONFIG_BASE 0xffffff00U
 #define COMPUTE_CONFIG_OPERATION_SHIFT 3
 #define COMPUTE_CONFIG_PER_PIXEL 0x80U
 #define COMPUTE_CONFIG_WORD 7U
 #define COMPUTE_CONFIG_PAIR 2U
+#define COMPUTE_CONFIG_READ 15U
 #define COMPUTE_ATOMIC_ADD 0U
 #define COMPUTE_ATOMIC_SUB 1U
 #define COMPUTE_ATOMIC_XCHG 2U
@@ -95,6 +98,7 @@ static int lower_divide(struct bcm2711_shader_compiler *compiler, const struct d
 static int divide_unsigned(struct bcm2711_shader_compiler *compiler, uint32_t numerator, uint32_t divisor, uint32_t quotient, uint32_t remainder);
 static int divide_small(struct bcm2711_shader_compiler *compiler, uint32_t numerator, uint32_t divisor, uint32_t quotient, uint32_t remainder);
 static int storage_address(struct bcm2711_shader_compiler *compiler, const struct drv_gpu_shader_ir_inst *instruction, uint32_t address);
+static int block_address(struct bcm2711_shader_compiler *compiler, const struct drv_gpu_shader_ir_inst *instruction, uint32_t address);
 static int shared_address(struct bcm2711_shader_compiler *compiler, const struct drv_gpu_shader_ir_inst *instruction, uint32_t address);
 static int access_address(struct bcm2711_shader_compiler *compiler, const struct drv_gpu_shader_ir_inst *instruction, uint32_t address);
 static int lower_barrier(struct bcm2711_shader_compiler *compiler, const struct drv_gpu_shader_ir_inst *instruction);
@@ -189,6 +193,7 @@ bcm2711_shader_compute_lower(
 	case DRV_GPU_IR_LOAD_SYSTEM:
 	case DRV_GPU_IR_LOAD_STORAGE:
 	case DRV_GPU_IR_LOAD_SHARED:
+	case DRV_GPU_IR_LOAD_UBO_INDIRECT:
 	case DRV_GPU_IR_STORAGE_SIZE:
 	case DRV_GPU_IR_ATOMIC:
 	case DRV_GPU_IR_IMUL:
@@ -223,6 +228,7 @@ bcm2711_shader_compute_lower(
 		break;
 	case DRV_GPU_IR_LOAD_STORAGE:
 	case DRV_GPU_IR_LOAD_SHARED:
+	case DRV_GPU_IR_LOAD_UBO_INDIRECT:
 		error = lower_load(compiler, instruction, destination);
 		break;
 	case DRV_GPU_IR_STORAGE_SIZE:
@@ -512,6 +518,7 @@ lower_load(
 	struct bcm2711_shader_uniform uniform;
 	struct bcm2711_qpu_source none;
 	uint32_t address;
+	uint32_t magic;
 	int error;
 
 	/* The group counts: three words at constant offsets of the system buffer. */
@@ -542,9 +549,26 @@ lower_load(
 	if (error != 0)
 		return error;
 
+	/*
+	 * A block load of a fragment shader reads one word for each of the four
+	 * lanes, so its configuration clears the per-pixel bit: the default one
+	 * takes a single address for the whole quad.
+	 */
+	magic = COMPUTE_TMUA;
+	if (instruction->op == DRV_GPU_IR_LOAD_UBO_INDIRECT &&
+	    compiler->binary->stage == BCM2711_SHADER_FRAGMENT) {
+		kern_memset(&uniform, 0, sizeof(uniform));
+		uniform.kind = BCM2711_SHADER_CONSTANT;
+		uniform.bits = COMPUTE_CONFIG_BASE | COMPUTE_CONFIG_READ << COMPUTE_CONFIG_OPERATION_SHIFT | COMPUTE_CONFIG_WORD;
+		error = bcm2711_shader_uniform_append(compiler, &uniform);
+		if (error != 0)
+			return error;
+		magic = COMPUTE_TMUAU;
+	}
+
 	/* The address launches the lookup; the switch lets the other threads run until it completes. */
 	none = bcm2711_shader_bits(0);
-	error = emit_magic(compiler, BCM2711_QPU_MOVE, COMPUTE_TMUA, bcm2711_shader_rf(address), none, 0, 0);
+	error = emit_magic(compiler, BCM2711_QPU_MOVE, magic, bcm2711_shader_rf(address), none, 0, 0);
 	if (error != 0)
 		return error;
 	error = bcm2711_shader_switch(compiler, BCM2711_SHADER_SWITCH_SAMPLE);
@@ -1448,7 +1472,60 @@ storage_address(
 	return 0;
 }
 
-/* Computes the clamped address of a storage buffer, shared memory or storage image texel access. */
+/*
+ * Computes the clamped address of an indirect uniform block load of one
+ * word into a register: base + umin(offset, limit), where base is the
+ * bound block's address plus the static byte place and limit is the
+ * largest dynamic offset from there that still keeps four bytes inside the
+ * bound range, both from the uniform stream.
+ */
+static int
+block_address(
+	struct bcm2711_shader_compiler *compiler,
+	const struct drv_gpu_shader_ir_inst *instruction,
+	uint32_t address)
+{
+	const struct drv_gpu_shader_ir_uniform *block;
+	struct bcm2711_shader_uniform uniform;
+	struct bcm2711_qpu_source offset;
+	uint32_t limit;
+	int error;
+
+	/* The block's limit from this place for a four-byte read, and the dynamic offset clamped to it. */
+	block = &compiler->ir->uniforms[instruction->location];
+	error = temporary(compiler, &limit);
+	if (error != 0)
+		return error;
+	kern_memset(&uniform, 0, sizeof(uniform));
+	uniform.kind = BCM2711_SHADER_BLOCK_LIMIT;
+	uniform.set = block->set;
+	uniform.binding = block->binding;
+	uniform.element = block->element;
+	uniform.offset = instruction->immediate;
+	error = bcm2711_shader_uniform_load(compiler, &uniform, limit);
+	if (error != 0)
+		return error;
+	error = bcm2711_shader_operand(compiler, instruction->src[0], BCM2711_SHADER_SCRATCH_LEFT, &offset);
+	if (error != 0)
+		return error;
+	error = emit(compiler, BCM2711_QPU_UNSIGNED_MINIMUM, address, bcm2711_shader_rf(limit), offset);
+	if (error != 0)
+		return error;
+
+	/* The base at this place plus the clamped dynamic offset. */
+	uniform.kind = BCM2711_SHADER_BLOCK_BASE;
+	error = bcm2711_shader_uniform_load(compiler, &uniform, limit);
+	if (error != 0)
+		return error;
+	error = emit(compiler, BCM2711_QPU_INTEGER_ADD, address, bcm2711_shader_rf(limit), bcm2711_shader_rf(address));
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the address is inside the uniform buffer's bound range. */
+	return 0;
+}
+
+/* Computes the clamped address of a storage buffer, uniform block, shared memory or storage image texel access. */
 static int
 access_address(
 	struct bcm2711_shader_compiler *compiler,
@@ -1457,13 +1534,15 @@ access_address(
 {
 	int error;
 
-	/* Shared memory has its own arena, a storage image's texel its view. */
+	/* Shared memory has its own arena, a storage image's texel its view, an indirect block its own uniforms. */
 	if (instruction->op == DRV_GPU_IR_LOAD_SHARED ||
 	    instruction->op == DRV_GPU_IR_STORE_SHARED ||
 	    (instruction->op == DRV_GPU_IR_ATOMIC && instruction->location == DRV_GPU_IR_LOCATION_SHARED))
 		error = shared_address(compiler, instruction, address);
 	else if (instruction->op == DRV_GPU_IR_ATOMIC && (instruction->image_shape & DRV_GPU_IR_IMAGE_TEXEL) != 0)
 		error = image_address(compiler, instruction, 4, address);
+	else if (instruction->op == DRV_GPU_IR_LOAD_UBO_INDIRECT)
+		error = block_address(compiler, instruction, address);
 	else
 		error = storage_address(compiler, instruction, address);
 	if (error != 0)

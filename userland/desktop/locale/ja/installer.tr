@@ -10,528 +10,594 @@ msg	This disk's sector size is not supported.	このディスクのセクタの�
 # userland/desktop/locale/installer.keys:7
 msg	This disk is too small.	このディスクは小さすぎます。
 # userland/desktop/locale/installer.keys:8
-msg	The disk has no GPT partition table.	このディスクには GPT のパーティションテーブルがありません。
+msg	The disk is too small to use this way.	この使い方にはディスクが小さすぎます。
 # userland/desktop/locale/installer.keys:9
-msg	The disk's partition table cannot be edited here.	このディスクのパーティションテーブルはここでは編集できません。
+msg	The disk's partition table is damaged, so its free space is not known. "diskpart repair" in a terminal shows whether it can be repaired.	パーティションテーブルが壊れているため、空き領域がわかりません。ターミナルの「diskpart repair」で、直せるかどうかを確かめられます。
 # userland/desktop/locale/installer.keys:10
-msg	The disk's partition table is full.	このディスクのパーティションテーブルはいっぱいです。
+msg	Free space can be used only on a disk with a GPT partition table. Use the whole disk instead.	空き領域を使えるのは GPT のディスクだけです。ディスク全体を使ってください。
 # userland/desktop/locale/installer.keys:11
-msg	Another installation of this system may be on this disk.	このディスクには、このシステムの別のインストールがある可能性があります。
-# userland/desktop/locale/installer.keys:12
-msg	The disk's EFI system partition cannot be read.	このディスクの EFI システムパーティションを読めません。
+msg	The disk's partition table cannot be edited here.	このディスクのパーティションテーブルはここでは編集できません。
 # userland/desktop/locale/installer.keys:13
-msg	The disk's EFI system partition is too small or cannot be used.	このディスクの EFI システムパーティションは小さすぎるか、使えません。
-# userland/desktop/locale/installer.keys:15
 msg	EFI system	EFI システム
-# userland/desktop/locale/installer.keys:16
+# userland/desktop/locale/installer.keys:14
 msg	System (UFS)	システム（UFS）
-# userland/desktop/locale/installer.keys:17, userland/desktop/installer/screens.c:1955, userland/desktop/installer/screens.c:2302
+# userland/desktop/locale/installer.keys:15
 msg	Swap	スワップ
-# userland/desktop/locale/installer.keys:18
+# userland/desktop/locale/installer.keys:16
 msg	Unassigned	未割り当て
-# userland/desktop/locale/installer.keys:19
+# userland/desktop/locale/installer.keys:17
 msg	Microsoft basic data	Microsoft 基本データ
-# userland/desktop/locale/installer.keys:20
+# userland/desktop/locale/installer.keys:18
 msg	Microsoft reserved	Microsoft 予約
-# userland/desktop/locale/installer.keys:21
+# userland/desktop/locale/installer.keys:19
 msg	Windows recovery	Windows 回復
-# userland/desktop/locale/installer.keys:22
+# userland/desktop/locale/installer.keys:20
 msg	Linux file system	Linux ファイルシステム
-# userland/desktop/locale/installer.keys:23
+# userland/desktop/locale/installer.keys:21
 msg	Linux swap	Linux スワップ
-# userland/desktop/locale/installer.keys:24
+# userland/desktop/locale/installer.keys:22
 msg	FreeBSD boot	FreeBSD ブート
-# userland/desktop/locale/installer.keys:25
+# userland/desktop/locale/installer.keys:23
 msg	Apple APFS	Apple APFS
-# userland/desktop/locale/installer.keys:27
+# userland/desktop/locale/installer.keys:25
 msg	Cancel installation	インストールをやめる
-# userland/desktop/locale/installer.keys:28
+# userland/desktop/locale/installer.keys:26
 msg	Keep going	続ける
-# userland/desktop/locale/installer.keys:29
-msg	OK	OK
-# userland/desktop/locale/installer.keys:30
+# userland/desktop/locale/installer.keys:27
 msg	Delete	削除
-# userland/desktop/locale/installer.keys:31
+# userland/desktop/locale/installer.keys:28
 msg	Keep	残す
-# userland/desktop/locale/installer.keys:32
-msg	Erase	消去
-# userland/desktop/locale/installer.keys:33
-msg	Continue	続ける
-# userland/desktop/locale/installer.keys:34, userland/desktop/installer/screens.c:312
-msg	Back	戻る
-# userland/desktop/locale/installer.keys:35
+# userland/desktop/locale/installer.keys:29
 msg	Leave out	外す
-# userland/desktop/locale/installer.keys:36, userland/desktop/installer/screens.c:323, userland/desktop/installer/screens.c:1993
+# userland/desktop/locale/installer.keys:30, userland/desktop/installer/screens.c:337, userland/desktop/installer/screens.c:2218
 msg	Install	インストール
-# userland/desktop/locale/installer.keys:37
+# userland/desktop/locale/installer.keys:31
 msg	Not yet	まだしない
-# userland/desktop/locale/installer.keys:38
+# userland/desktop/locale/installer.keys:32
 msg	Stop	中止
-# userland/desktop/locale/installer.keys:40
+# userland/desktop/locale/installer.keys:34
 msg	Checking the plan	計画を確かめています
-# userland/desktop/locale/installer.keys:41
+# userland/desktop/locale/installer.keys:35
 msg	Preparing the disk	ディスクを準備しています
-# userland/desktop/locale/installer.keys:42
+# userland/desktop/locale/installer.keys:36
 msg	Writing the partition table	パーティションテーブルを書いています
-# userland/desktop/locale/installer.keys:43
+# userland/desktop/locale/installer.keys:37
 msg	Formatting the partitions	パーティションをフォーマットしています
-# userland/desktop/locale/installer.keys:44
+# userland/desktop/locale/installer.keys:38
 msg	Mounting the system's partition	システムのパーティションをマウントしています
-# userland/desktop/locale/installer.keys:45
+# userland/desktop/locale/installer.keys:39
 msg	Copying the system	システムをコピーしています
-# userland/desktop/locale/installer.keys:46
+# userland/desktop/locale/installer.keys:40
 msg	Installing the default packages	デフォルトのパッケージをインストールしています
-# userland/desktop/locale/installer.keys:47
+# userland/desktop/locale/installer.keys:41
 msg	Writing the settings	設定を書いています
-# userland/desktop/locale/installer.keys:48
+# userland/desktop/locale/installer.keys:42
 msg	Writing everything to the disk	すべてをディスクに書き出しています
-# userland/desktop/locale/installer.keys:49
+# userland/desktop/locale/installer.keys:43
 msg	Making the disk start	ディスクから起動できるようにしています
-# userland/desktop/locale/installer.keys:50
+# userland/desktop/locale/installer.keys:44
 msg	Finishing	仕上げています
-# userland/desktop/locale/installer.keys:52
+# userland/desktop/locale/installer.keys:46
 msg	Base System	基本システム
-# userland/desktop/locale/installer.keys:53
+# userland/desktop/locale/installer.keys:47
 msg	Keiland Desktop	Keiland デスクトップ
-# userland/desktop/locale/installer.keys:54
+# userland/desktop/locale/installer.keys:48
 msg	Firmware	ファームウェア
-# userland/desktop/locale/installer.keys:55, userland/desktop/installer/screens.c:1997
+# userland/desktop/locale/installer.keys:49, userland/desktop/installer/screens.c:2222
 msg	Packages	パッケージ
-# userland/desktop/locale/installer.keys:56
+# userland/desktop/locale/installer.keys:50
 msg	Clang	Clang
-# userland/desktop/locale/installer.keys:57
+# userland/desktop/locale/installer.keys:51
 msg	OpenSSH	OpenSSH
-# userland/desktop/locale/installer.keys:58
+# userland/desktop/locale/installer.keys:52
 msg	OpenSSL and CA certificates	OpenSSL と CA 証明書
-# userland/desktop/locale/installer.keys:59
+# userland/desktop/locale/installer.keys:53
 msg	GTK4	GTK4
-# userland/desktop/locale/installer.keys:60
+# userland/desktop/locale/installer.keys:54
 msg	Fonts	フォント
-# userland/desktop/locale/installer.keys:61
+# userland/desktop/locale/installer.keys:55
 msg	libavcodec	libavcodec
-# userland/desktop/locale/installer.keys:62
+# userland/desktop/locale/installer.keys:56
 msg	curl	curl
-# userland/desktop/locale/installer.keys:63
+# userland/desktop/locale/installer.keys:57
 msg	Python	Python
-# userland/desktop/locale/installer.keys:64
+# userland/desktop/locale/installer.keys:58
 msg	Other packages	その他のパッケージ
-# userland/desktop/locale/installer.keys:66
+# userland/desktop/locale/installer.keys:60
 msg	The download does not match the SHA-256 GitHub gives for the release. It was not used.	ダウンロードした物が、GitHub がこのリリースに付けている SHA-256 と一致しません。使いませんでした。
-# userland/desktop/locale/installer.keys:67
+# userland/desktop/locale/installer.keys:61
 msg	Stopped.	止めました。
-# userland/desktop/locale/installer.keys:68
+# userland/desktop/locale/installer.keys:62
 msg	The release is no longer offered.	このリリースはもう提供されていません。
-# userland/desktop/locale/installer.keys:69
+# userland/desktop/locale/installer.keys:63
 msg	There is not enough memory to keep the downloaded system.	ダウンロードしたシステムを置くメモリが足りません。
-# userland/desktop/locale/installer.keys:70
+# userland/desktop/locale/installer.keys:64
 msg	The answer about the releases could not be understood.	リリースについての応答を理解できませんでした。
-# userland/desktop/locale/installer.keys:71
+# userland/desktop/locale/installer.keys:65
 msg	The releases could not be reached. Check the network connection, then try again.	リリースに接続できませんでした。ネットワークの接続を確かめてから、もう一度試してください。
-# userland/desktop/installer/flow.c:195, userland/desktop/installer/flow.c:210, userland/desktop/installer/flow.c:1227
+# userland/desktop/locale/installer.keys:67
+msg	The partition table was written.	パーティションテーブルは書き込まれました。
+# userland/desktop/locale/installer.keys:68
+msg	The partition table was written; the running system uses it after a restart.	パーティションテーブルは書き込まれました。動作中のシステムに反映されるのは再起動の後です。
+# userland/desktop/locale/installer.keys:69
+msg	The partitions were formatted.	パーティションはフォーマットされました。
+# userland/desktop/locale/installer.keys:70
+msg	The new system's partition is still mounted; a restart frees it.	新しいシステムのパーティションがまだマウントされています。再起動すると解放されます。
+# userland/desktop/locale/installer.keys:71
+msg	The EFI system partition is still mounted; a restart frees it.	EFI システムパーティションがまだマウントされています。再起動すると解放されます。
+# userland/desktop/locale/installer.keys:73
+msg	out of memory	メモリが足りません
+# userland/desktop/locale/installer.keys:74
+msg	installing the packages took too long	パッケージのインストールに時間がかかりすぎました
+# userland/desktop/locale/installer.keys:75
+msg	another installer-helper runs	別のインストーラの補助プログラムが動いています
+# userland/desktop/locale/installer.keys:76
+msg	request not understood	要求を解釈できませんでした
+# userland/desktop/locale/installer.keys:77
+msg	the partition table is damaged	パーティションテーブルが壊れています
+# userland/desktop/locale/installer.keys:78
+msg	the partition table may have been partly written	パーティションテーブルが途中まで書かれた可能性があります
+# userland/desktop/locale/installer.keys:79
+msg	the partition table is not the planned one	パーティションテーブルが予定と違います
+# userland/desktop/locale/installer.keys:80
+msg	another program is using the disk	ほかのプログラムがこのディスクを使っています
+# userland/desktop/locale/installer.keys:81
+msg	Operation canceled	中止しました
+# userland/desktop/locale/installer.keys:82
+msg	Input/output error	ディスクの読み書きに失敗しました（入出力エラー）
+# userland/desktop/locale/installer.keys:83
+msg	No space left on device	ディスクの空き容量が足りません
+# userland/desktop/locale/installer.keys:84
+msg	Cannot allocate memory	メモリが足りません
+# userland/desktop/locale/installer.keys:85
+msg	Device or resource busy	ディスクが使用中です
+# userland/desktop/locale/installer.keys:86
+msg	Read-only file system	書き込みのできないファイルシステムです
+# userland/desktop/locale/installer.keys:87
+msg	Permission denied	アクセスが拒否されました
+# userland/desktop/locale/installer.keys:88
+msg	No such file or directory	ファイルまたはフォルダが見つかりません
+# userland/desktop/locale/installer.keys:89
+msg	No such device	デバイスが見つかりません
+# userland/desktop/locale/installer.keys:90
+msg	Invalid argument	指定が正しくありません
+# userland/desktop/locale/installer.keys:91
+msg	Stale file handle	情報が古くなっています（ディスクが変化しました）
+# userland/desktop/locale/installer.keys:92
+msg	Operation not supported	この操作には対応していません
+# userland/desktop/locale/installer.keys:93
+msg	File exists	ファイルが既にあります
+# userland/desktop/locale/installer.keys:95
+msg	One of the two copies of the disk's partition table is damaged. "diskpart repair" in a terminal can repair it.	パーティションテーブルの 2 つの写しの片方が壊れています。ターミナルの「diskpart repair」で直せます。
+# userland/desktop/locale/installer.keys:97
+msg	The security chip did not answer. Choose a PIN instead.	セキュリティチップが応答しませんでした。代わりに PIN を決めてください。
+# userland/desktop/locale/installer.keys:98
+msg	Another system has locked the security chip, so the Secure PIN cannot be used.	ほかのシステムがセキュリティチップに鍵を掛けているため、Secure PIN を使えません。
+# userland/desktop/locale/installer.keys:99
+msg	This security chip cannot hold a Secure PIN.	このセキュリティチップでは Secure PIN を使えません。
+# userland/desktop/locale/installer.keys:100
+msg	The security chip takes no new PIN for now. Choose a PIN instead.	セキュリティチップは今は新しい PIN を受け付けません。代わりに PIN を決めてください。
+# userland/desktop/installer/flow.c:164, userland/desktop/installer/flow.c:179, userland/desktop/installer/flow.c:1262
 msg	The installer's helper did not answer.	インストーラの補助プログラムが応答しませんでした。
-# userland/desktop/installer/flow.c:236
+# userland/desktop/installer/flow.c:195
 msg	The installer's helper ended.	インストーラの補助プログラムが終了しました。
-# userland/desktop/installer/flow.c:260, userland/desktop/installer/flow.c:285, userland/desktop/installer/screens.c:814
+# userland/desktop/installer/flow.c:220, userland/desktop/installer/flow.c:245, userland/desktop/installer/screens.c:863
 msg	Looking at the disks...	ディスクを調べています…
-# userland/desktop/installer/flow.c:262
+# userland/desktop/installer/flow.c:222
 msg	The disks could not be read.	ディスクを読めませんでした。
-# userland/desktop/installer/flow.c:264
+# userland/desktop/installer/flow.c:224
 msg	The installer works only on a computer started with UEFI.	インストーラは UEFI で起動したコンピュータでだけ使えます。
-# userland/desktop/installer/flow.c:268, userland/desktop/installer/screens.c:873
+# userland/desktop/installer/flow.c:228, userland/desktop/installer/screens.c:922
 msg	Looking for the releases...	リリースを探しています...
-# userland/desktop/installer/flow.c:270
+# userland/desktop/installer/flow.c:230
 msg	The releases could not be read.	リリースを読めませんでした。
-# userland/desktop/installer/flow.c:272
+# userland/desktop/installer/flow.c:232
 msg	No release can be installed.	インストールできるリリースがありません。
-# userland/desktop/installer/flow.c:274
+# userland/desktop/installer/flow.c:234
 msg	Choose a release.	リリースを選んでください。
-# userland/desktop/installer/flow.c:276
+# userland/desktop/installer/flow.c:236
 msg	Downloading the system...	システムをダウンロードしています...
-# userland/desktop/installer/flow.c:280
+# userland/desktop/installer/flow.c:240
 msg	Choose a disk.	ディスクを選んでください。
-# userland/desktop/installer/flow.c:289, userland/desktop/installer/flow.c:307
+# userland/desktop/installer/flow.c:249, userland/desktop/installer/flow.c:551
 msg	The disk is gone.	ディスクが見つかりません。
-# userland/desktop/installer/flow.c:291
+# userland/desktop/installer/flow.c:251
 msg	Choose how to use the disk.	ディスクの使い方を選んでください。
-# userland/desktop/installer/flow.c:303, userland/desktop/installer/screens.c:1237
-msg	Writing to the disk...	ディスクに書いています…
-# userland/desktop/installer/flow.c:305
-msg	The new partitions can be used only after a restart.	新しいパーティションは再起動の後でないと使えません。
-# userland/desktop/installer/flow.c:310
-msg	The disk needs an EFI system partition: create a partition and one is made.	EFI システムパーティションが必要です。パーティションを作成すると自動で作られます。
-# userland/desktop/installer/flow.c:314, userland/desktop/installer/flow.c:317
-msg	Choose the partition for the system.	システムを入れるパーティションを選んでください。
-# userland/desktop/installer/flow.c:321
-msg	The partition is too small for the system.	このパーティションはシステムには小さすぎます。
-# userland/desktop/installer/flow.c:327
-msg	Choose a swap partition, or none.	スワップパーティションを選ぶか、使わないを選んでください。
-# userland/desktop/installer/flow.c:330
-msg	A swap partition must be 64 MiB or larger.	スワップパーティションは 64 MiB 以上が必要です。
-# userland/desktop/installer/flow.c:339
+# userland/desktop/installer/flow.c:270
 msg	The system's partition is too small for what is chosen.	選んだ項目には、システムのパーティションが小さすぎます。
-# userland/desktop/installer/flow.c:342
+# userland/desktop/installer/flow.c:273
 msg	Agree to the firmware's licences, or leave the firmware out.	ファームウェアのライセンスに同意するか、ファームウェアを外してください。
-# userland/desktop/installer/flow.c:351
+# userland/desktop/installer/flow.c:290
 msg	Agree that everything on the disk is erased.	ディスクの内容がすべて消えることに同意してください。
-# userland/desktop/installer/flow.c:354
+# userland/desktop/installer/flow.c:299
+msg	Agree that the partitions listed are deleted.	表示されたパーティションの削除に同意してください。
+# userland/desktop/installer/flow.c:303
 msg	Waiting for the installer's helper...	インストーラの補助プログラムを待っています…
-# userland/desktop/installer/flow.c:633
-msg	Deleted partition	パーティションを削除しました
-# userland/desktop/installer/flow.c:664
-msg	Type a size such as 20 GiB or 512 MiB.	20 GiB や 512 MiB のように大きさを入力してください。
-# userland/desktop/installer/flow.c:684
-msg	There is no room for a partition of that size.	その大きさのパーティションを置く空きがありません。
-# userland/desktop/installer/flow.c:718, userland/desktop/installer/flow.c:720
-msg	Created a partition	パーティションを作成しました
-# userland/desktop/installer/flow.c:718
-msg	and an EFI system partition of 512 MiB	と 512 MiB の EFI システムパーティション
+# userland/desktop/installer/flow.c:568
+msg	The disk's partition table has no room for three more partitions. Delete a partition.	パーティションテーブルにあと 3 つ追加する余地がありません。パーティションを削除してください。
+# userland/desktop/installer/flow.c:575
+msg	Choose a free space.	空き領域を選んでください。
+# userland/desktop/installer/flow.c:582
+msg	Enter a size, such as 100 GiB.	100 GiB のように大きさを入力してください。
+# userland/desktop/installer/flow.c:589
+msg	The size does not fit in the free space chosen.	その大きさは、選んだ空き領域に入りません。
+# userland/desktop/installer/flow.c:597
+msg	At least {1} is needed. Choose a larger size, or delete a partition.	{1} 以上必要です。サイズを大きくするか、パーティションを削除してください。
 # userland/desktop/installer/flow.c:936
 msg	The computer could not be restarted.	コンピュータを再起動できませんでした。
-# userland/desktop/installer/flow.c:968
-msg	The user name starts with a small letter; then small letters, digits, - and _.	ユーザ名は英小文字で始め、英小文字・数字・-・_ を使います。
-# userland/desktop/installer/flow.c:975
-msg	That user name is the system's own.	そのユーザ名はシステムが使っています。
-# userland/desktop/installer/flow.c:982
+# userland/desktop/installer/flow.c:967
+msg	The user name starts with a small letter; then small letters, digits, - and _.	ユーザー名は英小文字で始め、英小文字・数字・-・_ を使います。
+# userland/desktop/installer/flow.c:974
+msg	That user name is the system's own.	そのユーザー名はシステムが使っています。
+# userland/desktop/installer/flow.c:981
 msg	The full name cannot hold a colon or control characters.	フルネームにはコロンや制御文字を使えません。
-# userland/desktop/installer/flow.c:989
-msg	Type a password for the user.	ユーザのパスワードを入力してください。
-# userland/desktop/installer/flow.c:996
-msg	The user's two passwords differ.	ユーザのパスワードが一致しません。
-# userland/desktop/installer/flow.c:1003
-msg	Type a password for root.	root のパスワードを入力してください。
-# userland/desktop/installer/flow.c:1010
-msg	Root's two passwords differ.	root のパスワードが一致しません。
-# userland/desktop/installer/flow.c:1017
+# userland/desktop/installer/flow.c:988
 msg	The computer's name takes small letters, digits and -, up to 63.	コンピュータ名は英小文字・数字・- で 63 文字までです。
-# userland/desktop/installer/flow.c:1041, userland/desktop/installer/flow.c:1065, userland/desktop/installer/flow.c:1151
+# userland/desktop/installer/flow.c:1045
+msg	Type a password for the user.	ユーザーのパスワードを入力してください。
+# userland/desktop/installer/flow.c:1052
+msg	The user's two passwords differ.	ユーザーのパスワードが一致しません。
+# userland/desktop/installer/flow.c:1076, userland/desktop/installer/flow.c:1100, userland/desktop/installer/flow.c:1186
 msg	The installer's helper could not be started.	インストーラの補助プログラムを起動できませんでした。
-# userland/desktop/installer/flow.c:1240
+# userland/desktop/installer/flow.c:1275
 msg	The downloaded system's list of what it holds cannot be read.	ダウンロードしたシステムの内容の一覧を読めません。
-# userland/desktop/installer/flow.c:1370
-msg	A new EFI system partition and partition could not be removed after the failure.	失敗の後、新しい EFI システムパーティションとパーティションを削除できませんでした。
-# userland/desktop/installer/flow.c:1396, userland/desktop/installer/flow.c:1674
-msg	The disk was not changed	ディスクは変更されませんでした
-# userland/desktop/installer/flow.c:1398
-msg	The change failed after the table was written	テーブルを書いた後に変更が失敗しました
-# userland/desktop/installer/main.c:138, userland/desktop/installer/main.c:778
+# userland/desktop/installer/flow.c:1839, userland/desktop/installer/screens.c:2318
+msg	Deleted:	削除:
+# userland/desktop/installer/flow.c:1844
+msg	Three partitions were made in the free space.	空き領域に 3 つのパーティションを作成しました。
+# userland/desktop/installer/main.c:138, userland/desktop/installer/main.c:790
 msg	Installer	インストーラ
-# userland/desktop/installer/screens.c:230, userland/desktop/installer/screens.c:236
+# userland/desktop/installer/screens.c:244, userland/desktop/installer/screens.c:250
 msg	Cancel	キャンセル
-# userland/desktop/installer/screens.c:285, userland/desktop/installer/screens.c:286
+# userland/desktop/installer/screens.c:299, userland/desktop/installer/screens.c:300
 msg	Close	閉じる
-# userland/desktop/installer/screens.c:291, userland/desktop/installer/screens.c:292
+# userland/desktop/installer/screens.c:305, userland/desktop/installer/screens.c:306
 msg	Start over	最初からやり直す
-# userland/desktop/installer/screens.c:296, userland/desktop/installer/screens.c:297
+# userland/desktop/installer/screens.c:310, userland/desktop/installer/screens.c:311
 msg	Restart	再起動
-# userland/desktop/installer/screens.c:320
+# userland/desktop/installer/screens.c:326
+msg	Back	戻る
+# userland/desktop/installer/screens.c:334
 msg	Next	次へ
-# userland/desktop/installer/screens.c:459
+# userland/desktop/installer/screens.c:444
+msg	I Wrote It Down	書き留めました
+# userland/desktop/installer/screens.c:478
 msg	Cancel the installation?	インストールをキャンセルしますか？
-# userland/desktop/installer/screens.c:460
+# userland/desktop/installer/screens.c:479
 msg	Nothing more is written. What was already written to the disk stays.	これ以上は書き込みません。ディスクに書き込み済みの内容は残ります。
-# userland/desktop/installer/screens.c:464
-msg	Changes here are written at once	この画面の変更はすぐに書き込まれます
-# userland/desktop/installer/screens.c:466
-msg	Deleting or creating a partition on this screen writes to the disk when you press the button. Cancelling later does not undo it.	この画面でパーティションを削除・作成すると、ボタンを押した時点でディスクに書き込みます。後でキャンセルしても元に戻りません。
-# userland/desktop/installer/screens.c:483
+# userland/desktop/installer/screens.c:490
 msg	Delete this partition?	このパーティションを削除しますか？
-# userland/desktop/installer/screens.c:484
-msg	{1}. The partition and everything on it are erased.	{1}。このパーティションと中身がすべて消えます。
-# userland/desktop/installer/screens.c:487
-msg	Erase this partition?	このパーティションを消去しますか？
-# userland/desktop/installer/screens.c:488
-msg	{1}. It is formatted: everything on it is erased.	{1}。フォーマットされ、中身はすべて消えます。
-# userland/desktop/installer/screens.c:496, userland/desktop/installer/screens.c:1299
-msg	No swap partition	スワップパーティションなし
-# userland/desktop/installer/screens.c:497
-msg	A swap file is made on the system's partition instead.	代わりにシステムのパーティションにスワップファイルを作ります。
-# userland/desktop/installer/screens.c:501
+# userland/desktop/installer/screens.c:491
+msg	{1}. The partition and everything on it are erased when you install.	{1}。このパーティションと中身は、インストール時にすべて消えます。
+# userland/desktop/installer/screens.c:499
+msg	Other systems on this disk may need it to start.	このディスクの他のシステムが、起動にこれを使っている可能性があります。
+# userland/desktop/installer/screens.c:504
 msg	Leave the desktop out?	デスクトップを外しますか？
-# userland/desktop/installer/screens.c:502
+# userland/desktop/installer/screens.c:505
 msg	The installed system then has only the console's login, without the graphical desktop.	インストールしたシステムはコンソールのログインだけになり、グラフィカルなデスクトップはありません。
-# userland/desktop/installer/screens.c:506
+# userland/desktop/installer/screens.c:509
 msg	Leave the firmware out?	ファームウェアを外しますか？
-# userland/desktop/installer/screens.c:507
+# userland/desktop/installer/screens.c:510
 msg	Devices that need firmware, such as Wi-Fi and graphics, may not work.	Wi-Fi やグラフィックスなど、ファームウェアが必要なデバイスが動かないことがあります。
-# userland/desktop/installer/screens.c:511
+# userland/desktop/installer/screens.c:514
 msg	Write to the disk now?	ディスクに書き込みますか？
-# userland/desktop/installer/screens.c:515
+# userland/desktop/installer/screens.c:518
 msg	The installation starts and writes to {1}.	インストールを始め、{1} に書き込みます。
-# userland/desktop/installer/screens.c:519
+# userland/desktop/installer/screens.c:522
 msg	Stop the installation?	インストールを中止しますか？
-# userland/desktop/installer/screens.c:520
+# userland/desktop/installer/screens.c:523
 msg	It stops at the end of the step it is in. The disk is left partly written and does not start.	今の段階の終わりで止まります。ディスクは途中まで書かれた状態になり、起動しません。
-# userland/desktop/installer/screens.c:794
+# userland/desktop/installer/screens.c:843
 msg	{1} will be installed on a disk of this computer.	{1} をこのコンピュータのディスクにインストールします。
-# userland/desktop/installer/screens.c:797
+# userland/desktop/installer/screens.c:846
 msg	The installer asks which release, which disk, how to use it and what to install, then writes it. Nothing is written before you confirm.	インストーラは、どのリリースを、どのディスクに、どのように使って、何をインストールするかを尋ねてから書き込みます。確認するまで何も書き込みません。
-# userland/desktop/installer/screens.c:802
+# userland/desktop/installer/screens.c:851
 msg	Back up your data first	最初にデータをバックアップしてください
-# userland/desktop/installer/screens.c:803
+# userland/desktop/installer/screens.c:852
 msg	Installing may erase what is on the disk you choose. Copy anything you want to keep to another place before you go on.	インストールすると、選んだディスクの内容が消えることがあります。残したいデータは、先に別の場所へコピーしてください。
-# userland/desktop/installer/screens.c:807
+# userland/desktop/installer/screens.c:856
 msg	Connect to the Internet	インターネットに接続してください
-# userland/desktop/installer/screens.c:808
+# userland/desktop/installer/screens.c:857
 msg	The system is downloaded from its published releases on GitHub and checked before it is installed. Connect this computer to a network first.	システムは GitHub で公開されたリリースからダウンロードし、インストールの前に検査します。先にこのコンピュータをネットワークに接続してください。
-# userland/desktop/installer/screens.c:816
+# userland/desktop/installer/screens.c:865
 msg	The disks could not be read:	ディスクを読めませんでした:
-# userland/desktop/installer/screens.c:818, userland/desktop/installer/screens.c:879
+# userland/desktop/installer/screens.c:867, userland/desktop/installer/screens.c:928
 msg	Try again	もう一度
-# userland/desktop/installer/screens.c:823
+# userland/desktop/installer/screens.c:872
 msg	This computer was not started with UEFI. The installer installs only on a computer started with UEFI.	このコンピュータは UEFI で起動していません。インストーラは UEFI で起動したコンピュータにだけインストールします。
-# userland/desktop/installer/screens.c:828
-msg	The installer's words follow the desktop's language (Settings, Languages).	インストーラの表示はデスクトップの言語に従います（設定の「言語」）。
-# userland/desktop/installer/screens.c:866
-msg	{1} is installed from one of its published releases. The newest is chosen; choose another to install it instead.	{1} は公開されたリリースの中から 1 つを選んでインストールします。最新のものが選ばれています。別のものをインストールするときは選び直してください。
 # userland/desktop/installer/screens.c:877
+msg	The installer's words follow the desktop's language (Settings, Languages).	インストーラの表示はデスクトップの言語に従います（設定の「言語」）。
+# userland/desktop/installer/screens.c:915
+msg	{1} is installed from one of its published releases. The newest is chosen; choose another to install it instead.	{1} は公開されたリリースの中から 1 つを選んでインストールします。最新のものが選ばれています。別のものをインストールするときは選び直してください。
+# userland/desktop/installer/screens.c:926
 msg	The releases could not be read:	リリースを読めませんでした:
-# userland/desktop/installer/screens.c:885
+# userland/desktop/installer/screens.c:934
 msg	No release of {1} for this computer has been published yet, so there is nothing to install.	このコンピュータ向けの {1} のリリースはまだ公開されていないため、インストールできるものがありません。
-# userland/desktop/installer/screens.c:888
+# userland/desktop/installer/screens.c:937
 msg	Look again	もう一度探す
-# userland/desktop/installer/screens.c:900
+# userland/desktop/installer/screens.c:949
 msg	newest	最新
-# userland/desktop/installer/screens.c:903
+# userland/desktop/installer/screens.c:952
 msg	Published	公開日
-# userland/desktop/installer/screens.c:903
+# userland/desktop/installer/screens.c:952
 msg	download	ダウンロード
-# userland/desktop/installer/screens.c:925
+# userland/desktop/installer/screens.c:974
 msg	Downloading {1}: {2} of {3}	{1} をダウンロードしています: {3} のうち {2}
-# userland/desktop/installer/screens.c:928
+# userland/desktop/installer/screens.c:977
 msg	{1} is downloaded and checked.	{1} をダウンロードし、検査しました。
-# userland/desktop/installer/screens.c:931
+# userland/desktop/installer/screens.c:980
 msg	The system could not be downloaded:	システムをダウンロードできませんでした:
-# userland/desktop/installer/screens.c:933
-msg	Next tries again.	「次へ」でもう一度試します。
-# userland/desktop/installer/screens.c:935
-msg	Next downloads the system of the release chosen and checks it.	「次へ」で、選んだリリースのシステムをダウンロードして検査します。
 # userland/desktop/installer/screens.c:982
+msg	Next tries again.	「次へ」でもう一度試します。
+# userland/desktop/installer/screens.c:984
+msg	Next downloads the system of the release chosen and checks it.	「次へ」で、選んだリリースのシステムをダウンロードして検査します。
+# userland/desktop/installer/screens.c:1032
 msg	none	なし
-# userland/desktop/installer/screens.c:985
+# userland/desktop/installer/screens.c:1035, userland/desktop/installer/screens.c:1040
 msg	Partition table	パーティションテーブル
-# userland/desktop/installer/screens.c:985
+# userland/desktop/installer/screens.c:1035
 msg	partitions	個のパーティション
-# userland/desktop/installer/screens.c:1008
+# userland/desktop/installer/screens.c:1040
+msg	damaged	壊れています
+# userland/desktop/installer/screens.c:1063
 msg	No disk was found. Connect one, then press Reload.	ディスクが見つかりません。ディスクをつないでから「再読み込み」を押してください。
-# userland/desktop/installer/screens.c:1015
+# userland/desktop/installer/screens.c:1070
 msg	Reload	再読み込み
-# userland/desktop/installer/screens.c:1054
-msg	Use the whole disk	ディスク全体を使う
-# userland/desktop/installer/screens.c:1055
+# userland/desktop/installer/screens.c:1111
 msg	Every partition on the disk is erased; an EFI system partition, a swap partition and the system's partition are made.	ディスクのパーティションはすべて消え、EFI システム・スワップ・システムのパーティションを作ります。
-# userland/desktop/installer/screens.c:1062
+# userland/desktop/installer/screens.c:1116
+msg	Use the whole disk	ディスク全体を使う
+# userland/desktop/installer/screens.c:1128
 msg	These partitions are erased:	次のパーティションが消えます:
-# userland/desktop/installer/screens.c:1080
-msg	Keep the partitions there are; delete or create some, then choose where the system goes.	今のパーティションを残し、削除や作成をしてから、システムを入れる場所を選びます。
-# userland/desktop/installer/screens.c:1081
-msg	Choose partitions	パーティションを選ぶ
-# userland/desktop/installer/screens.c:1145, userland/desktop/installer/screens.c:1377
-msg	New, not used yet	新規、未使用
-# userland/desktop/installer/screens.c:1147
-msg	Mounted now (it is unmounted before a write)	マウント中（書き込みの前にアンマウントします）
-# userland/desktop/installer/screens.c:1182
-msg	Free space: {1} at most in one place	空き: 1 か所で最大 {1}
-# userland/desktop/installer/screens.c:1190
-msg	Delete partition	パーティションを削除
+# userland/desktop/installer/screens.c:1145
+msg	Keep the partitions there are. The system goes into a free space, in the size you choose.	今のパーティションを残し、空き領域に、指定した大きさでシステムを入れます。
+# userland/desktop/installer/screens.c:1148
+msg	Use free space on the disk	ディスクの空き領域を使う
+# userland/desktop/installer/screens.c:1168
+msg	The partition table of this disk cannot be read. The disk may look empty, but another system or data may still be on it. Using the whole disk erases all of it.	このディスクのパーティションテーブルを読めません。空に見えても、他のシステムやデータが残っている可能性があります。ディスク全体を使うと、すべて消えます。
 # userland/desktop/installer/screens.c:1213
+msg	Choose the free space to install in. Delete a partition to make room; nothing is written before you confirm.	インストール先の空き領域を選んでください。パーティションを削除して空けることもできます。確認するまで何も書き込みません。
+# userland/desktop/installer/screens.c:1254
+msg	Keep partition	削除しない
+# userland/desktop/installer/screens.c:1258
+msg	Delete partition	パーティションを削除
+# userland/desktop/installer/screens.c:1273
+msg	Another installation of {1} on this disk stays. To start it, choose it in the firmware's boot menu.	このディスクの別の {1} は残ります。起動するときは、ファームウェアのブートメニューで選んでください。
+# userland/desktop/installer/screens.c:1307
+msg	Deleted when you install	インストール時に削除されます
+# userland/desktop/installer/screens.c:1309
+msg	Mounted now (it is unmounted before a write)	マウント中（書き込みの前にアンマウントします）
+# userland/desktop/installer/screens.c:1365, userland/desktop/installer/screens.c:2621
+msg	Free space	空き領域
+# userland/desktop/installer/screens.c:1373
+msg	Too small	小さすぎます
+# userland/desktop/installer/screens.c:1420
 msg	Size	大きさ
-# userland/desktop/installer/screens.c:1220
-msg	Create partition	パーティションを作成
-# userland/desktop/installer/screens.c:1231
-msg	The disk has no EFI system partition: one of 512 MiB is made before the first new partition.	このディスクには EFI システムパーティションがありません。最初に作るパーティションの前に 512 MiB のものを作ります。
-# userland/desktop/installer/screens.c:1247
-msg	The table was written, but the new partitions can be used only after the computer restarts.	テーブルは書き込みましたが、新しいパーティションはコンピュータを再起動するまで使えません。
-# userland/desktop/installer/screens.c:1269
-msg	The system needs at least {1}. The partition chosen is formatted (UFS).	システムには {1} 以上が必要です。選んだパーティションはフォーマット（UFS）されます。
-# userland/desktop/installer/screens.c:1293
-msg	A swap file of {1} is made on the system's partition.	システムのパーティションに {1} のスワップファイルを作ります。
-# userland/desktop/installer/screens.c:1379
-msg	In use by the running system	動作中のシステムが使用中
-# userland/desktop/installer/screens.c:1381
-msg	unknown contents	不明な中身
-# userland/desktop/installer/screens.c:1384
-msg	Its contents are erased:	消える中身:
-# userland/desktop/installer/screens.c:1469
+# userland/desktop/installer/screens.c:1433
+msg	Use all	すべて使う
+# userland/desktop/installer/screens.c:1436
+msg	Use half	半分使う
+# userland/desktop/installer/screens.c:1448
+msg	EFI system partition {1}, swap {2}, system {3}	EFI システムパーティション {1}、スワップ {2}、システム {3}
+# userland/desktop/installer/screens.c:1513
 msg	The firmware comes under its makers' licences. Read them, and agree to install the firmware.	ファームウェアには提供元のライセンスがあります。読んで同意すると、ファームウェアをインストールします。
-# userland/desktop/installer/screens.c:1471
+# userland/desktop/installer/screens.c:1515
 msg	Read the licences	ライセンスを読む
-# userland/desktop/installer/screens.c:1491
+# userland/desktop/installer/screens.c:1535
 msg	I agree to the firmware's licences	ファームウェアのライセンスに同意する
-# userland/desktop/installer/screens.c:1516
+# userland/desktop/installer/screens.c:1560
 msg	Needs {1} (with room to spare); the system's partition has {2}.	必要な大きさは {1}（余裕を含む）、システムのパーティションは {2} です。
-# userland/desktop/installer/screens.c:1547
+# userland/desktop/installer/screens.c:1591
 msg	Default packages: {1}	デフォルトのパッケージ: {1}
-# userland/desktop/installer/screens.c:1614
+# userland/desktop/installer/screens.c:1660
 msg	Show	表示
-# userland/desktop/installer/screens.c:1616
+# userland/desktop/installer/screens.c:1662
 msg	Hide	隠す
-# userland/desktop/installer/screens.c:1630
+# userland/desktop/installer/screens.c:1676
 msg	required	必須
-# userland/desktop/installer/screens.c:1632
+# userland/desktop/installer/screens.c:1678
 msg	comes with another item	他の項目に必要
-# userland/desktop/installer/screens.c:1697
+# userland/desktop/installer/screens.c:1745
 msg	Licence {1} of {2}: {3}, {4}	ライセンス {1}/{2}: {3}、{4}
-# userland/desktop/installer/screens.c:1707
+# userland/desktop/installer/screens.c:1755
 msg	Previous licence	前のライセンス
-# userland/desktop/installer/screens.c:1716
+# userland/desktop/installer/screens.c:1764
 msg	Next licence	次のライセンス
-# userland/desktop/installer/screens.c:1725
+# userland/desktop/installer/screens.c:1773
 msg	Previous page	前のページ
-# userland/desktop/installer/screens.c:1736
+# userland/desktop/installer/screens.c:1784
 msg	Next page	次のページ
-# userland/desktop/installer/screens.c:1749
+# userland/desktop/installer/screens.c:1797
 msg	Back to the items	項目に戻る
-# userland/desktop/installer/screens.c:1815
-msg	User name	ユーザ名
-# userland/desktop/installer/screens.c:1815
+# userland/desktop/installer/screens.c:1868
+msg	User name	ユーザー名
+# userland/desktop/installer/screens.c:1868
 msg	small letters, such as alice	英小文字（例: alice）
-# userland/desktop/installer/screens.c:1816
+# userland/desktop/installer/screens.c:1869
 msg	Full name	フルネーム
-# userland/desktop/installer/screens.c:1816
+# userland/desktop/installer/screens.c:1869
 msg	Optional	省略可
-# userland/desktop/installer/screens.c:1817
-msg	Password	パスワード
-# userland/desktop/installer/screens.c:1817
-msg	The user's password	ユーザのパスワード
-# userland/desktop/installer/screens.c:1818
-msg	Password again	パスワード（確認）
-# userland/desktop/installer/screens.c:1818, userland/desktop/installer/screens.c:1820
-msg	The same again	もう一度同じものを
-# userland/desktop/installer/screens.c:1819
-msg	Root's password	root のパスワード
-# userland/desktop/installer/screens.c:1819
-msg	The administrator's password	管理者のパスワード
-# userland/desktop/installer/screens.c:1820
-msg	Root's password again	root のパスワード（確認）
-# userland/desktop/installer/screens.c:1821, userland/desktop/installer/screens.c:2010
+# userland/desktop/installer/screens.c:1870, userland/desktop/installer/screens.c:2237
 msg	Computer's name	コンピュータ名
-# userland/desktop/installer/screens.c:1824
+# userland/desktop/installer/screens.c:1873
 msg	Log in automatically	自動でログイン
-# userland/desktop/installer/screens.c:1838
-msg	The user is an administrator of the installed system (the wheel group).	このユーザはインストールしたシステムの管理者（wheel グループ）になります。
-# userland/desktop/installer/screens.c:1914
-msg	Disk	ディスク
-# userland/desktop/installer/screens.c:1920
-msg	The whole disk: an EFI system partition of {1}, a swap partition of {2}, the system's partition in the rest	ディスク全体: {1} の EFI システムパーティション、{2} のスワップパーティション、残りをシステムのパーティションに
-# userland/desktop/installer/screens.c:1922, userland/desktop/installer/screens.c:2294
-msg	Partitions	パーティション
-# userland/desktop/installer/screens.c:1926
-msg	Erased:	消えるもの:
-# userland/desktop/installer/screens.c:1934
-msg	EFI system partition	EFI システムパーティション
-# userland/desktop/installer/screens.c:1940, userland/desktop/installer/screens.c:1948
-msg	formatted	フォーマットします
-# userland/desktop/installer/screens.c:1941
-msg	System's partition	システムのパーティション
-# userland/desktop/installer/screens.c:1951
-msg	A swap file of {1} on the system's partition	システムのパーティションに {1} のスワップファイル
-# userland/desktop/installer/screens.c:1964
-msg	the loader there is kept	今あるローダは残します
-# userland/desktop/installer/screens.c:1965
-msg	Loader	ローダ
-# userland/desktop/installer/screens.c:2004
-msg	logs in automatically	自動でログイン
-# userland/desktop/installer/screens.c:2009, userland/desktop/installer/screens.c:2310
-msg	User	ユーザ
-# userland/desktop/installer/screens.c:2015
-msg	Everything on the disk is erased.	ディスクの内容はすべて消えます。
-# userland/desktop/installer/screens.c:2026
-msg	Erase the disk	ディスクを消去する
-# userland/desktop/installer/screens.c:2085
-msg	Starting	開始しています
-# userland/desktop/installer/screens.c:2088
-msg	Step {1} of {2}: {3}	段階 {1}/{2}: {3}
-# userland/desktop/installer/screens.c:2091
-msg	stopping	中止しています
-# userland/desktop/installer/screens.c:2121
-msg	{1}: {2} of {3}	{1}: {2}/{3}
-# userland/desktop/installer/screens.c:2128
-msg	Time so far: {1}	経過時間: {1}
-# userland/desktop/installer/screens.c:2132
-msg	Do not turn off or restart the computer	コンピュータの電源を切ったり再起動したりしないでください
-# userland/desktop/installer/screens.c:2133
-msg	The disk is being written. Turning the computer off now leaves the disk partly written. Making the swap file can take several minutes.	ディスクに書き込んでいます。今電源を切ると、ディスクは途中まで書かれた状態になります。スワップファイルの作成には数分かかることがあります。
-# userland/desktop/installer/screens.c:2159
-msg	At the step {1}: {2}	段階「{1}」: {2}
-# userland/desktop/installer/screens.c:2167
-msg	What the disk holds now	ディスクの今の状態
-# userland/desktop/installer/screens.c:2169
-msg	The disk was not changed.	ディスクは変更していません。
-# userland/desktop/installer/screens.c:2180
-msg	The installation began: the partition table and the partitions may have been changed and formatted. The installed system does not start, for its start was not written. A restart may be needed before the disk is used again.	インストールは始まっていたため、パーティションテーブルとパーティションが変更・フォーマットされている可能性があります。起動の設定は書かれていないので、このディスクからは起動しません。ディスクをもう一度使う前に再起動が必要なことがあります。
-# userland/desktop/installer/screens.c:2189
-msg	Start over to choose again, or close the installer and keep using the desktop.	「最初からやり直す」で選び直すか、インストーラを閉じてデスクトップを使い続けられます。
-# userland/desktop/installer/screens.c:2219
-msg	{1} is installed.	{1} をインストールしました。
-# userland/desktop/installer/screens.c:2224
-msg	{1} was added to the firmware's boot menu, first in its boot order. Restart to start {1}; to start another system, choose it in the firmware's boot menu.	{1} をファームウェアのブートメニューに追加し、起動順の先頭にしました。再起動すると {1} が起動します。別のシステムを起動する時は、ファームウェアのブートメニューで選んでください。
-# userland/desktop/installer/screens.c:2228
-msg	The disk already had a loader, which was kept. Restart and choose {1} in the firmware's boot menu (\\EFI\\ZEDBSD\\BOOTX64.EFI on the disk).	ディスクには既にローダがあったので、そのまま残しました。再起動して、ファームウェアのブートメニューで {1}（ディスクの \\EFI\\ZEDBSD\\BOOTX64.EFI）を選んでください。
-# userland/desktop/installer/screens.c:2232
-msg	Restart and choose the disk in the firmware's boot menu; the firmware's settings can make it the first to start.	再起動して、ファームウェアのブートメニューでこのディスクを選んでください。ファームウェアの設定で最初に起動するようにもできます。
-# userland/desktop/installer/screens.c:2237
-msg	Start the installed system	インストールしたシステムを起動する
-# userland/desktop/installer/screens.c:2240
-msg	Log in as {1} with the password you chose.	{1} と、選んだパスワードでログインします。
-# userland/desktop/installer/screens.c:2244
-msg	The system has no swap: the swap file could not be used.	スワップファイルを使えなかったため、システムにスワップはありません。
-# userland/desktop/installer/screens.c:2247
-msg	Remove the drive this system started from	このシステムを起動したドライブを外してください
-# userland/desktop/installer/screens.c:2248
-msg	Once the installed system starts, remove the USB drive or disk this system was started from. Until it is removed the firmware may start from it again.	インストールしたシステムが起動したら、今のシステムを起動した USB ドライブやディスクを外してください。外すまでは、ファームウェアがまたそちらから起動することがあります。
-# userland/desktop/installer/screens.c:2256
-msg	Close goes back to the desktop of the system started now.	「閉じる」で、今起動しているシステムのデスクトップに戻ります。
-# userland/desktop/installer/screens.c:2275
-msg	Welcome	ようこそ
-# userland/desktop/installer/screens.c:2276
-msg	Install {1} on this computer	{1} をこのコンピュータにインストール
-# userland/desktop/installer/screens.c:2280
-msg	Release	リリース
+# userland/desktop/installer/screens.c:1887
+msg	The user is an administrator of the installed system (the wheel group).	このユーザーはインストールしたシステムの管理者（wheel グループ）になります。
+# userland/desktop/installer/screens.c:2057
+msg	Setting up the security chip. This can take a few seconds...	セキュリティチップを設定しています。数秒かかることがあります...
+# userland/desktop/installer/screens.c:1949
+msg	New PIN	新しい PIN
+# userland/desktop/installer/screens.c:1952
+msg	The same digits again	もう一度
+# userland/desktop/installer/screens.c:1984
+msg	Type it once more.	もう一度入力してください。
+# userland/desktop/installer/screens.c:1987
+msg	Use four to six digits.	4〜6 桁の数字にしてください。
+# userland/desktop/installer/screens.c:1991
+msg	The two do not match. Choose again.	2 つの入力が一致しません。もう一度決めてください。
+# userland/desktop/installer/screens.c:2178, userland/desktop/installer/screens.c:2179
+msg	Use a PIN Instead	代わりに PIN を使う
+# userland/desktop/installer/screens.c:2266
+msg	A recovery code comes next. SSH and the text screen take no password.	次に復旧コードを表示します。SSH と文字の画面ではパスワードでサインインできません。
+# userland/desktop/installer/screens.c:2271
+msg	Go without a password	パスワードを使わない
+# userland/desktop/installer/screens.c:2278
+msg	It also works for SSH and the text screen.	SSH と文字の画面でも使えます。
 # userland/desktop/installer/screens.c:2281
-msg	The release of {1} to install	インストールする {1} のリリース
-# userland/desktop/installer/screens.c:2285
-msg	Choose a disk	ディスクの選択
-# userland/desktop/installer/screens.c:2286
-msg	The disk {1} is installed on	{1} をインストールするディスク
-# userland/desktop/installer/screens.c:2290
-msg	How to use the disk	ディスクの使い方
-# userland/desktop/installer/screens.c:2291
-msg	The whole disk, or partitions you choose	ディスク全体か、選んだパーティション
-# userland/desktop/installer/screens.c:2295
-msg	Delete or create partitions (written at once)	パーティションの削除と作成（すぐに書き込みます）
-# userland/desktop/installer/screens.c:2298
-msg	The system's partition	システムのパーティション
-# userland/desktop/installer/screens.c:2299
-msg	Where the system goes	システムを入れる場所
-# userland/desktop/installer/screens.c:2303
-msg	A swap partition, or a swap file	スワップパーティションか、スワップファイル
+msg	Choose a password	パスワードを決める
+# userland/desktop/installer/screens.c:2095, userland/desktop/installer/screens.c:2637
+msg	Password	パスワード
+# userland/desktop/installer/screens.c:2095
+msg	The user's password	ユーザーのパスワード
+# userland/desktop/installer/screens.c:2096
+msg	Password again	パスワード（確認）
+# userland/desktop/installer/screens.c:2096
+msg	The same again	もう一度同じものを
+# userland/desktop/installer/screens.c:2170
+msg	Disk	ディスク
+# userland/desktop/installer/screens.c:2176
+msg	The whole disk: an EFI system partition of {1}, a swap partition of {2}, the system's partition in the rest	ディスク全体: {1} の EFI システムパーティション、{2} のスワップパーティション、残りをシステムのパーティションに
+# userland/desktop/installer/screens.c:2178, userland/desktop/installer/screens.c:2309
+msg	Partitions	パーティション
+# userland/desktop/installer/screens.c:2182
+msg	Erased:	消えるもの:
+# userland/desktop/installer/screens.c:2190
+msg	Loader	ローダ
+# userland/desktop/installer/screens.c:2229
+msg	logs in automatically	自動でログイン
+# userland/desktop/installer/screens.c:2234, userland/desktop/installer/screens.c:2629
+msg	User	ユーザー
+# userland/desktop/installer/screens.c:2531
+msg	Secure PIN and a password	Secure PIN とパスワード
+# userland/desktop/installer/screens.c:2533
+msg	Secure PIN, no password	Secure PIN、パスワードなし
+# userland/desktop/installer/screens.c:2235
+msg	Sign-in	サインイン
+# userland/desktop/installer/screens.c:2235
+msg	PIN and a password	PIN とパスワード
+# userland/desktop/installer/screens.c:2236
+msg	Root	root
+# userland/desktop/installer/screens.c:2539
+msg	Locked.	鍵を掛けます。
+# userland/desktop/installer/screens.c:2236
+msg	Locked. Use sudo.	鍵を掛けます。管理には sudo を使います。
+# userland/desktop/installer/screens.c:2243
+msg	Everything on the disk is erased.	ディスクの内容はすべて消えます。
+# userland/desktop/installer/screens.c:2249
+msg	Erase the disk and anything still on it	残っている内容ごとディスクを消去する
+# userland/desktop/installer/screens.c:2251
+msg	Erase the disk	ディスクを消去する
+# userland/desktop/installer/screens.c:2254
+msg	Delete the partitions listed	表示されたパーティションを削除する
 # userland/desktop/installer/screens.c:2306
-msg	What to install	インストールする項目
-# userland/desktop/installer/screens.c:2307
-msg	The base system, the desktop, the firmware and packages	基本システム・デスクトップ・ファームウェア・パッケージ
-# userland/desktop/installer/screens.c:2311
-msg	The user, the passwords and the computer's name	ユーザ・パスワード・コンピュータ名
-# userland/desktop/installer/screens.c:2314
-msg	Confirm	最終確認
-# userland/desktop/installer/screens.c:2315
-msg	Nothing is written before Install	「インストール」を押すまで何も書き込みません
-# userland/desktop/installer/screens.c:2318
-msg	Installing	インストール中
-# userland/desktop/installer/screens.c:2319
-msg	{1} is being written to the disk	{1} をディスクに書き込んでいます
-# userland/desktop/installer/screens.c:2324
-msg	The installation was cancelled	インストールをキャンセルしました
-# userland/desktop/installer/screens.c:2326
-msg	The installation failed	インストールに失敗しました
-# userland/desktop/installer/screens.c:2327
-msg	The installed system does not start	インストール先からは起動しません
+msg	In a free space of {1}: an EFI system partition of {2}, a swap partition of {3}, the system's partition of {4}	{1} の空き領域に: EFI システムパーティション {2}、スワップパーティション {3}、システムのパーティション {4}
 # userland/desktop/installer/screens.c:2329
+plural	{1} partition stays as it is.	{1} partitions stay as they are.	{1} 個のパーティションはそのまま残ります。
+# userland/desktop/installer/screens.c:2415
+msg	Starting	開始しています
+# userland/desktop/installer/screens.c:2418
+msg	Step {1} of {2}: {3}	段階 {1}/{2}: {3}
+# userland/desktop/installer/screens.c:2421
+msg	stopping	中止しています
+# userland/desktop/installer/screens.c:2451
+msg	{1}: {2} of {3}	{1}: {2}/{3}
+# userland/desktop/installer/screens.c:2458
+msg	Time so far: {1}	経過時間: {1}
+# userland/desktop/installer/screens.c:2462
+msg	Do not turn off or restart the computer	コンピュータの電源を切ったり再起動したりしないでください
+# userland/desktop/installer/screens.c:2463
+msg	The disk is being written. Turning the computer off now leaves the disk partly written.	ディスクに書き込んでいます。今電源を切ると、ディスクは途中まで書かれた状態になります。
+# userland/desktop/installer/screens.c:2489
+msg	At the step {1}: {2}	段階「{1}」: {2}
+# userland/desktop/installer/screens.c:2497
+msg	What the disk holds now	ディスクの今の状態
+# userland/desktop/installer/screens.c:2499
+msg	The disk was not changed.	ディスクは変更していません。
+# userland/desktop/installer/screens.c:2510
+msg	The installation began: the partition table and the partitions may have been changed and formatted. The installed system does not start, for its start was not written. A restart may be needed before the disk is used again.	インストールは始まっていたため、パーティションテーブルとパーティションが変更・フォーマットされている可能性があります。起動の設定は書かれていないので、このディスクからは起動しません。ディスクをもう一度使う前に再起動が必要なことがあります。
+# userland/desktop/installer/screens.c:2519
+msg	Start over to choose again, or close the installer and keep using the desktop.	「最初からやり直す」で選び直すか、インストーラを閉じてデスクトップを使い続けられます。
+# userland/desktop/installer/screens.c:2549
+msg	{1} is installed.	{1} をインストールしました。
+# userland/desktop/installer/screens.c:2554
+msg	{1} was added to the firmware's boot menu, first in its boot order. Restart to start {1}; to start another system, choose it in the firmware's boot menu.	{1} をファームウェアのブートメニューに追加し、起動順の先頭にしました。再起動すると {1} が起動します。別のシステムを起動する時は、ファームウェアのブートメニューで選んでください。
+# userland/desktop/installer/screens.c:2558
+msg	The disk already had a loader, which was kept. Restart and choose {1} in the firmware's boot menu (\\EFI\\ZEDBSD\\BOOTX64.EFI on the disk).	ディスクには既にローダがあったので、そのまま残しました。再起動して、ファームウェアのブートメニューで {1}（ディスクの \\EFI\\ZEDBSD\\BOOTX64.EFI）を選んでください。
+# userland/desktop/installer/screens.c:2562
+msg	Restart and choose the disk in the firmware's boot menu; the firmware's settings can make it the first to start.	再起動して、ファームウェアのブートメニューでこのディスクを選んでください。ファームウェアの設定で最初に起動するようにもできます。
+# userland/desktop/installer/screens.c:2567
+msg	Start the installed system	インストールしたシステムを起動する
+# userland/desktop/installer/screens.c:2570
+msg	Log in as {1} the way you chose.	{1} として、決めた方法でログインします。
+# userland/desktop/installer/screens.c:2574
+msg	Remove the drive this system started from	このシステムを起動したドライブを外してください
+# userland/desktop/installer/screens.c:2575
+msg	Once the installed system starts, remove the USB drive or disk this system was started from. Until it is removed the firmware may start from it again.	インストールしたシステムが起動したら、今のシステムを起動した USB ドライブやディスクを外してください。外すまでは、ファームウェアがまたそちらから起動することがあります。
+# userland/desktop/installer/screens.c:2583
+msg	Close goes back to the desktop of the system started now.	「閉じる」で、今起動しているシステムのデスクトップに戻ります。
+# userland/desktop/installer/screens.c:2602
+msg	Welcome	ようこそ
+# userland/desktop/installer/screens.c:2603
+msg	Install {1} on this computer	{1} をこのコンピュータにインストール
+# userland/desktop/installer/screens.c:2607
+msg	Release	リリース
+# userland/desktop/installer/screens.c:2608
+msg	The release of {1} to install	インストールする {1} のリリース
+# userland/desktop/installer/screens.c:2612
+msg	Choose a disk	ディスクの選択
+# userland/desktop/installer/screens.c:2613
+msg	The disk {1} is installed on	{1} をインストールするディスク
+# userland/desktop/installer/screens.c:2617
+msg	How to use the disk	ディスクの使い方
+# userland/desktop/installer/screens.c:2618
+msg	The whole disk, or a free space on it	ディスク全体か、ディスクの空き領域
+# userland/desktop/installer/screens.c:2622
+msg	Where the system goes, and how much it may use	システムを入れる場所と、使う大きさ
+# userland/desktop/installer/screens.c:2625
+msg	What to install	インストールする項目
+# userland/desktop/installer/screens.c:2626
+msg	The base system, the desktop, the firmware and packages	基本システム・デスクトップ・ファームウェア・パッケージ
+# userland/desktop/installer/screens.c:2630
+msg	The user and the computer's name	ユーザーとコンピュータ名
+# userland/desktop/installer/screens.c:2633
+msg	Choose a PIN	PIN を決める
+# userland/desktop/installer/screens.c:2634
+msg	Four to six digits to sign in with.	サインインに使う 4〜6 桁の数字です。
+# userland/desktop/installer/screens.c:2943
+msg	Choose a Secure PIN	Secure PIN を決める
+# userland/desktop/installer/screens.c:2944
+msg	Four to six digits to sign in with. This computer's security chip protects them.	サインインに使う 4〜6 桁の数字です。このコンピュータのセキュリティチップが守ります。
+# userland/desktop/installer/screens.c:2638
+msg	For SSH, the text screen, and when the PIN cannot be used.	SSH と文字の画面、PIN が使えない時に使います。
+# userland/desktop/installer/screens.c:2951
+msg	With the Secure PIN, a password is not required.	Secure PIN を使うので、パスワードは無くてもかまいません。
+# userland/desktop/installer/screens.c:2954
+msg	Your recovery code	復旧コード
+# userland/desktop/installer/screens.c:2955
+msg	Write this code down. It is the only way in when the security chip stops working, and it is not shown again.	このコードを書き留めてください。セキュリティチップが動かなくなった時に入る唯一の手段で、二度と表示しません。
+# userland/desktop/installer/screens.c:2641
+msg	Confirm	最終確認
+# userland/desktop/installer/screens.c:2642
+msg	Nothing is written before Install	「インストール」を押すまで何も書き込みません
+# userland/desktop/installer/screens.c:2645
+msg	Installing	インストール中
+# userland/desktop/installer/screens.c:2646
+msg	{1} is being written to the disk	{1} をディスクに書き込んでいます
+# userland/desktop/installer/screens.c:2651
+msg	The installation was cancelled	インストールをキャンセルしました
+# userland/desktop/installer/screens.c:2653
+msg	The installation failed	インストールに失敗しました
+# userland/desktop/installer/screens.c:2654
+msg	The installed system does not start	インストール先からは起動しません
+# userland/desktop/installer/screens.c:2656
 msg	Nothing was installed	何もインストールしていません
-# userland/desktop/installer/screens.c:2332
+# userland/desktop/installer/screens.c:2659
 msg	Done	完了
-# userland/desktop/installer/screens.c:2333
+# userland/desktop/installer/screens.c:2660
 msg	The installation has finished	インストールが終わりました
-# userland/desktop/installer/screens.c:2369
+# userland/desktop/installer/screens.c:2696
 msg	SATA/IDE	SATA/IDE
-# userland/desktop/installer/screens.c:2376
+# userland/desktop/installer/screens.c:2703
 msg	USB or removable	USB・取り外し可能
+# userland/desktop/installer/screens.c:2711
+msg	(4096-byte sectors)	（4096 バイトセクタ）

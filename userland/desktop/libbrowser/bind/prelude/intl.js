@@ -2,12 +2,12 @@
 // Copyright (C) 2026 Awe Morris
 // SPDX-License-Identifier: Zlib
 
-  // ---- Intl (the locale, the date and number formats, the plural rules and the relative time formats over the data of the languages in bind/intl/; the other formats are plain)
+  // ---- Intl (the locale, the date and number formats, the plural rules and the relative time formats over the data of the languages in bind/intl/; the collator and the segmenter over the engine's Unicode tables)
   if (!g.Intl) {
     (function () {
       var Intl_ = {};
       var DATE = Date, DATE_NOW = Date.now, DATE_VALUE = UNCURRY(Date.prototype.getTime), DATE_ZONE_OFFSET = UNCURRY(Date.prototype.getTimezoneOffset);
-      var MATH_FLOOR = Math.floor, MATH_ABS = Math.abs;
+      var MATH_FLOOR = Math.floor, MATH_ABS = Math.abs, DATE_UTC = Date.UTC, OBJECT_KEYS = Object.keys;
       var DTF_STATE = new SAFE_WEAK_MAP();
 
       // ---- The locale data of a language (an object the engine evaluates from its file the first time; undefined for a language that has none)
@@ -16,6 +16,9 @@
         if (!(language in DATA)) DATA[language] = native.intlData(language);
         return DATA[language];
       }
+
+      // The parts of each Intl.Locale.
+      var LOCALE_STATE = new SAFE_WEAK_MAP();
 
       // ---- Language tags
       var RE_SUBTAG = /^[a-z0-9]{1,8}$/, RE_LANGUAGE = /^[a-z]{2,3}$|^[a-z]{5,8}$/, RE_SCRIPT = /^[a-z]{4}$/;
@@ -93,6 +96,7 @@
         var out = [], object, length, k, value, tag;
         if (locales === undefined) return out;
         if (typeof locales === 'string') return [canonicalizeTag(locales)];
+        if (WEAK_MAP_GET(LOCALE_STATE, locales) !== undefined) return [canonicalizeTag(joinLocale(WEAK_MAP_GET(LOCALE_STATE, locales)))];
         if (locales === null) throw new TypeError('Cannot convert undefined or null to object');
         object = Object(locales);
         length = object.length;
@@ -100,6 +104,7 @@
         for (k = 0; k < length; k++) {
           if (!(k in object)) continue;
           value = object[k];
+          if (WEAK_MAP_GET(LOCALE_STATE, value) !== undefined) value = joinLocale(WEAK_MAP_GET(LOCALE_STATE, value));
           if (typeof value !== 'string' && (typeof value !== 'object' || value === null)) throw new TypeError('A locale is given as a string or an object, and another value was given.');
           tag = canonicalizeTag(value);
           if (out.indexOf(tag) < 0) out.push(tag);
@@ -117,6 +122,9 @@
         return defaultTagCache;
       }
       function supportedKeyword(key, value) {
+        // A collator's numeric (kn; no value is true) and caseFirst (kf) keywords.
+        if (key === 'kn') return value === '' || value === 'true' || value === 'false';
+        if (key === 'kf') return value === 'upper' || value === 'lower' || value === 'false';
         return key === 'ca' ? value === 'gregory' : key === 'nu' ? value === 'latn' : key === 'hc' ? /^h(11|12|23|24)$/.test(value) : false;
       }
       // The first requested tag whose language has data (else the default's): its data, its language with the region when the language has a locale for it, and the keywords of its extension that apply.
@@ -181,14 +189,33 @@
         return systemZone;
       }
       var UTC_NAMES = ' utc etc/utc etc/gmt gmt etc/gmt+0 etc/gmt-0 etc/gmt0 gmt0 greenwich etc/greenwich uct etc/uct zulu etc/zulu universal etc/universal ';
+      // The named zones (bind/intl-zones.inc, made from the C library's zone text), read the first time a zone is named.
+      var zoneTable, zoneNames;
+      function zoneData() {
+        if (zoneTable === undefined) zoneTable = native.zoneData();
+        return zoneTable;
+      }
+      // The zone a name stands for (any case): { id: the name as the table writes it, zone: the zone it is }, or undefined.
+      function namedZone(name) {
+        var table, i, keys;
+        if (zoneNames === undefined) {
+          table = zoneData();
+          zoneNames = OBJECT_CREATE(null);
+          keys = OBJECT_KEYS(table.zones);
+          for (i = 0; i < keys.length; i++) zoneNames[keys[i].toLowerCase()] = { id: keys[i], zone: keys[i] };
+          keys = OBJECT_KEYS(table.aliases);
+          for (i = 0; i < keys.length; i++) zoneNames[keys[i].toLowerCase()] = { id: keys[i], zone: table.aliases[keys[i]] };
+        }
+        return zoneNames[name.toLowerCase()];
+      }
       function pad2(n) { return n < 10 ? '0' + n : String(n); }
-      // A time zone: kind (utc, local for the system's, etc for Etc/GMT+N, fixed for an offset), its identifier as Intl says it, and the offset in minutes east of UTC (not for local, which follows the date).
+      // A time zone: kind (utc, local for the system's, etc for Etc/GMT+N, fixed for an offset, named for one of the table), its identifier as Intl says it, the zone of the table it is (local and named, when the table has it) and the offset in minutes east of UTC (not for local and named, which follow the date).
       function makeZone(timeZone) {
-        var id, lower, m, hours, minutes, local;
+        var id, lower, m, hours, minutes, named;
         if (timeZone === undefined) {
           id = localZone();
           if (UTC_NAMES.indexOf(' ' + id.toLowerCase() + ' ') >= 0) return { kind: 'utc', id: 'UTC', offset: 0 };
-          return { kind: 'local', id: id, offset: 0 };
+          return localZoneState(id);
         }
         id = String(timeZone);
         lower = id.toLowerCase();
@@ -205,12 +232,55 @@
           hours = Number(m[2]);
           if (m[1] === '+' ? hours <= 12 : hours <= 14) return { kind: 'etc', id: 'Etc/GMT' + m[1] + m[2], offset: (m[1] === '+' ? -1 : 1) * hours * 60 };
         }
-        local = localZone();
-        if (lower === local.toLowerCase()) return { kind: 'local', id: local, offset: 0 };
+        if (lower === localZone().toLowerCase()) return localZoneState(localZone());
+        named = namedZone(id);
+        if (named !== undefined) return { kind: 'named', id: named.id, zone: named.zone, offset: 0 };
         throw new RangeError('Invalid time zone specified: ' + id);
       }
-      function zoneOffset(zone, t) {
-        return zone.kind === 'local' ? -DATE_ZONE_OFFSET(new DATE(t)) : zone.offset;
+      function localZoneState(id) {
+        var named = namedZone(id);
+        return { kind: 'local', id: id, zone: named === undefined ? undefined : named.zone, offset: 0 };
+      }
+      function daysBefore(year, month) { return DATE_UTC(year, month - 1, 1) / 86400000; }
+      // The day of the year (from 0) a start or end of a rule falls on.
+      function ruleDay(year, rule) {
+        var kind = rule[0], first = rule[1], start, day;
+        if (kind === 2) return first;
+        if (kind === 1) return first - 1 + (first >= 60 && daysBefore(year, 3) - daysBefore(year, 2) === 29 ? 1 : 0);
+        start = daysBefore(year, first);
+        day = 1 + (rule[3] - (((start + 4) % 7) + 7) % 7 + 7) % 7 + 7 * (rule[2] - 1);
+        if (rule[2] === 5) while (day > daysBefore(year, first + 1) - start) day -= 7;
+        return start - daysBefore(year, 1) + day - 1;
+      }
+      // The kind of local time [minutes east, dst] a last rule gives at an instant (seconds).
+      function ruleKind(rule, s) {
+        var year, start, end, dst;
+        if (rule.length === 1) return [rule[0], 0];
+        year = dateFields(s * 1000, rule[0]).year;
+        start = (daysBefore(year, 1) + ruleDay(year, rule[2])) * 86400 + rule[2][4] - rule[0] * 60;
+        end = (daysBefore(year, 1) + ruleDay(year, rule[3])) * 86400 + rule[3][4] - rule[1] * 60;
+        dst = start < end ? s >= start && s < end : s >= start || s < end;
+        return dst ? [rule[1], 1] : [rule[0], 0];
+      }
+      // The kind of local time [minutes east, dst] of a zone of the table at a time (milliseconds).
+      function tableKind(name, t) {
+        var zone = zoneData().zones[name], s = MATH_FLOOR(t / 1000), changes = zone.changes, low = 0, high = changes.length / 3, middle;
+        if (s >= zone.from) return ruleKind(zone.rule, s);
+        // The number of changes at or before the time.
+        while (low < high) {
+          middle = (low + high) >> 1;
+          if (changes[middle * 3] <= s) low = middle + 1;
+          else high = middle;
+        }
+        return low === 0 ? zone.first : [changes[low * 3 - 2], changes[low * 3 - 1]];
+      }
+      // The offset in minutes east of UTC and the daylight saving flag of a zone at a time.
+      function zoneKind(zone, t) {
+        var kind;
+        if (zone.kind === 'named') return tableKind(zone.zone, t);
+        if (zone.kind !== 'local') return [zone.offset, 0];
+        kind = zone.zone === undefined ? undefined : tableKind(zone.zone, t);
+        return [-DATE_ZONE_OFFSET(new DATE(t)), kind === undefined ? 0 : kind[1]];
       }
 
       // ---- The fields of a time in a zone, from the days since 1970-01-01 (the proleptic Gregorian calendar, by the days of an era of 400 years)
@@ -475,17 +545,32 @@
         return s;
       }
       function gmtOffset(data, offset, long) {
-        var sign = offset < 0 ? '-' : '+', a = MATH_ABS(offset), hours = MATH_FLOOR(a / 60), minutes = a % 60, text;
+        var sign = offset < 0 ? data.zones.minus || '-' : '+', a = MATH_ABS(offset), hours = MATH_FLOOR(a / 60), minutes = a % 60, text;
         text = long ? sign + pad2(hours) + ':' + pad2(minutes) : sign + hours + (minutes !== 0 ? ':' + pad2(minutes) : '');
         return data.zones.gmt.replace('{0}', text);
       }
-      function zoneText(data, zone, offset, c, n) {
-        var z = data.zones, long = n >= 4, named;
+      // The metazone of a zone of the table: the zones that share their names in the languages' data.
+      var METAZONE = {
+        __proto__: null,
+        'Africa/Cairo': 'eastern-european', 'Africa/Johannesburg': 'south-africa', 'America/Anchorage': 'alaska', 'America/Chicago': 'central',
+        'America/Denver': 'mountain', 'America/Los_Angeles': 'pacific', 'America/Mexico_City': 'central', 'America/New_York': 'eastern',
+        'America/Sao_Paulo': 'brasilia', 'America/Toronto': 'eastern', 'Asia/Bangkok': 'indochina', 'Asia/Dubai': 'gulf',
+        'Asia/Hong_Kong': 'hong-kong', 'Asia/Kolkata': 'india', 'Asia/Seoul': 'korea', 'Asia/Shanghai': 'china', 'Asia/Singapore': 'singapore',
+        'Asia/Taipei': 'taipei', 'Asia/Tokyo': 'japan', 'Australia/Perth': 'australian-western', 'Australia/Sydney': 'australian-eastern',
+        'Europe/Berlin': 'central-european', 'Europe/London': 'london', 'Europe/Madrid': 'central-european', 'Europe/Moscow': 'moscow',
+        'Europe/Paris': 'central-european', 'Europe/Rome': 'central-european', 'Pacific/Auckland': 'new-zealand', 'Pacific/Honolulu': 'hawaii'
+      };
+      function zoneText(data, zone, f, c, n) {
+        var z = data.zones, long = n >= 4, offset = f.offset, metazone, names, named;
         if (c === 'O') return gmtOffset(data, offset, long);
         if (zone.kind === 'utc') return c === 'z' ? (long ? z.utcLong : z.utcShort) : gmtOffset(data, 0, long);
         if (zone.kind === 'fixed' && offset === 0) return long ? z.zeroLong : z.zeroShort;
-        named = zone.kind === 'local' ? (long ? z.long : z.short)[zone.id] : undefined;
-        return named !== undefined ? named : gmtOffset(data, offset, long);
+        metazone = zone.zone === undefined ? undefined : METAZONE[zone.zone];
+        names = metazone === undefined ? undefined : (long ? z.long : z.short)[metazone];
+        named = names === undefined ? undefined : names[f.dst];
+        if (named !== undefined) return named;
+        if (zone.zone !== undefined && offset === 0 && !long) return z.zeroShort;
+        return gmtOffset(data, offset, long);
       }
       function fieldText(data, f, zone, c, n) {
         var d = data.dates, hour = f.hour, year;
@@ -494,7 +579,7 @@
           case 'y':
             year = f.year > 0 ? f.year : 1 - f.year;
             return n === 2 ? pad(year % 100, 2) : pad(year, n);
-          case 'M': case 'L': return n <= 2 ? pad(f.month, n) : (n === 3 ? d.months.short : n === 4 ? d.months.long : d.months.narrow)[f.month - 1];
+          case 'M': case 'L': return n <= 2 ? pad(f.month, n) : (n === 3 ? (c === 'L' && d.months.alone) || d.months.short : n === 4 ? d.months.long : d.months.narrow)[f.month - 1];
           case 'E': case 'e': case 'c': return (n === 4 ? d.weekdays.long : n === 5 ? d.weekdays.narrow : d.weekdays.short)[f.weekday];
           case 'd': return pad(f.day, n);
           case 'a': return hour < 12 ? d.dayPeriods.am : d.dayPeriods.pm;
@@ -505,7 +590,7 @@
           case 'm': return pad(f.minute, n);
           case 's': return pad(f.second, n);
           case 'S': return (pad(f.millisecond, 3) + '000000').slice(0, n);
-          case 'z': case 'O': case 'v': return zoneText(data, zone, f.offset, c, n);
+          case 'z': case 'O': case 'v': return zoneText(data, zone, f, c, n);
         }
         return '';
       }
@@ -661,7 +746,8 @@
         return t < 0 ? -MATH_FLOOR(-t) : MATH_FLOOR(t);
       }
       function formatParts(state, t) {
-        var f = dateFields(t, zoneOffset(state.zone, t)), parts = [], i, token, text, type, last;
+        var kind = zoneKind(state.zone, t), f = dateFields(t, kind[0]), parts = [], i, token, text, type, last;
+        f.dst = kind[1];
         for (i = 0; i < state.tokens.length; i++) {
           token = state.tokens[i];
           if (token.c === '') {
@@ -895,6 +981,39 @@
         state.trailingZeroDisplay = trailing;
       }
       // The options a number format and the plural rules share: the locale, the notation and the digits.  `plural` is for the plural rules, which have neither a style nor a sign nor a grouping.
+      // The units of the standard's list; a compound is one of them per another.
+      var UNITS = ('acre bit byte celsius centimeter day degree fahrenheit fluid-ounce foot gallon gigabit gigabyte gram hectare hour inch kilobit ' +
+        'kilobyte kilogram kilometer liter megabit megabyte meter microsecond mile mile-scandinavian milliliter millimeter millisecond minute month ' +
+        'nanosecond ounce percent petabyte pound second stone terabit terabyte week yard year').split(' ');
+      function isUnit(unit) {
+        var parts = unit.split('-per-');
+        return parts.length <= 2 && UNITS.indexOf(parts[0]) >= 0 && (parts.length === 1 || UNITS.indexOf(parts[1]) >= 0);
+      }
+      // The pattern of a unit ({0} stands for the number) for a plural category: an entry of the data is [long, short, narrow], each a pattern or [one, other].
+      function unitForm(entry, display, category) {
+        var form = entry[display === 'long' ? 0 : display === 'short' ? 1 : 2];
+        return typeof form === 'string' ? form : form[category === 'one' ? 0 : 1];
+      }
+      function unitPattern(state, category) {
+        var units = state.data.units, unit = state.unit, parts, denominator, display, own;
+        if (units.names[unit] !== undefined) return unitForm(units.names[unit], state.unitDisplay, category);
+        // A compound with no name of its own is the numerator per the denominator: its own way to stand under one, or its name of one.
+        parts = unit.split('-per-');
+        display = state.unitDisplay === 'long' ? 0 : state.unitDisplay === 'short' ? 1 : 2;
+        own = units.perUnit === undefined ? undefined : units.perUnit[parts[1]];
+        if (own !== undefined) return own[display].replace('{0}', function () { return unitForm(units.names[parts[0]], state.unitDisplay, category); });
+        denominator = unitForm(units.names[parts[1]], state.unitDisplay, 'one').replace('{0}', '').replace(/^\s+|\s+$/g, '');
+        return units.per[display]
+          .replace('{0}', function () { return unitForm(units.names[parts[0]], state.unitDisplay, category); })
+          .replace('{1}', function () { return denominator; });
+      }
+      // The text before or after the number in a unit's pattern as parts: the spaces are literal, the rest is the unit.
+      function pushUnit(parts, text) {
+        var m = /^(\s*)([\s\S]*?)(\s*)$/.exec(text);
+        pushText(parts, 'literal', m[1]);
+        pushText(parts, 'unit', m[2]);
+        pushText(parts, 'literal', m[3]);
+      }
       function createNumberState(locales, options, who, plural) {
         var requested = canonicalizeLocaleList(locales), resolved, numberingSystem, style = 'decimal', currency, currencyDisplay, currencySign, unit, unitDisplay, notation, compactDisplay;
         var useGrouping, signDisplay, state = {}, digits, grouping, keys, type, pattern, data;
@@ -917,7 +1036,7 @@
           currencyDisplay = getOption(options, 'currencyDisplay', 'string', ['code', 'symbol', 'narrowSymbol', 'name'], 'symbol', who);
           currencySign = getOption(options, 'currencySign', 'string', ['standard', 'accounting'], 'standard', who);
           unit = getOption(options, 'unit', 'string', undefined, undefined, who);
-          if (unit !== undefined && !/^[a-z]+(-per-[a-z]+)?$/.test(unit)) throw new RangeError('\'' + unit + '\' is not a unit Intl.NumberFormat knows');
+          if (unit !== undefined && !isUnit(unit)) throw new RangeError('\'' + unit + '\' is not a unit Intl.NumberFormat knows');
           if (style === 'unit' && unit === undefined) throw new TypeError('The unit style needs the unit option.');
           unitDisplay = getOption(options, 'unitDisplay', 'string', ['short', 'narrow', 'long'], 'short', who);
         }
@@ -1120,7 +1239,7 @@
       }
       // The parts of a number: the sign, the affixes of the pattern, the digits and the compact word.
       function numberParts(state, x, info) {
-        var nm = state.data.numbers, numeric = formatNumeric(state, x), parts = [], sign = '', affixes, i, token, text, tokens, pieces, compact, name, names, digitsNext, k;
+        var nm = state.data.numbers, numeric = formatNumeric(state, x), parts = [], sign = '', affixes, i, token, text, tokens, pieces, compact, name, names, digitsNext, k, unit;
         var negative = x.neg && x.k !== 2;
         if (info !== undefined) info.category = numeric.valueCategory;
         switch (state.signDisplay) {
@@ -1161,6 +1280,9 @@
           }
           return parts;
         }
+        // A unit's text goes around the sign and the number.
+        unit = state.style === 'unit' ? unitPattern(state, numeric.valueCategory).split('{0}') : null;
+        if (unit !== null) pushUnit(parts, unit[0]);
         // A compact word makes a negative number plain (the accounting form has no parentheses around it).
         affixes = sign === '-' && state.pattern.neg !== null && numeric.compact === null ? state.pattern.neg : state.pattern.pos;
         if (sign !== '' && affixes === state.pattern.pos) affixes = { prefix: [{ t: sign === '-' ? 'minus' : 'plus', v: '' }].concat(affixes.prefix), suffix: affixes.suffix };
@@ -1176,11 +1298,7 @@
           if (token.t === 'currency' && i === 0 && digitsNext && !RE_SYMBOL_EDGE.test(currencyText(state).charAt(0))) pushText(parts, 'literal', '\u00a0');
           affixToken(state, token, parts);
         }
-        // A unit is written as its name after the number.
-        if (state.style === 'unit') {
-          if (state.unit !== 'percent') pushText(parts, 'literal', ' ');
-          pushText(parts, 'unit', state.unit === 'percent' ? nm.percent : state.unit);
-        }
+        if (unit !== null) pushUnit(parts, unit.slice(1).join('{0}'));
         return parts;
       }
       // One token of the affixes of a pattern put in the parts; its text.
@@ -1352,7 +1470,8 @@
         b = +end;
         if (a !== a) throw new RangeError('Invalid startRange : NaN');
         if (b !== b) throw new RangeError('Invalid endRange : NaN');
-        return 'other';
+        // A language says how the categories of a range's ends make one; without that a range is 'other'.
+        return state.data.plurals.range === undefined ? 'other' : state.data.plurals.range(pluralCategory(state, a), pluralCategory(state, b));
       });
 
       // ---- RelativeTimeFormat
@@ -1424,30 +1543,447 @@
         return relativeParts(rtfState(this, 'formatToParts'), value, unit, RTF_WHO + '.prototype.formatToParts');
       });
 
-      // ---- The other formats, which do not follow the locale yet
-      function intlType(name, methods) {
-        var C = function () {
-          var l = arguments[0], o = arguments[1];
-          if (!(this instanceof C)) return new C(l, o);
-          hidden(this, '_l', resolveLocale(canonicalizeLocaleList(l), []).base);
-          hidden(this, '_o', o || {});
-          BRAND_PLATFORM(this, 'Intl.' + name);
-        };
-        OBJECT_DEFINE_PROPERTY(C, 'name', { __proto__: null, value: name });
-        Object.keys(methods).forEach(function (k) { hidden(C.prototype, k, methods[k]); });
-        hidden(C, 'supportedLocalesOf', supportedLocalesOf);
-        return C;
+      // ---- ListFormat
+      var LF_STATE = new SAFE_WEAK_MAP();
+      var LIST_WHO = 'Intl.ListFormat';
+      function lfState(object, method) {
+        var state = WEAK_MAP_GET(LF_STATE, object);
+        if (state === undefined) throw new TypeError('Method ' + LIST_WHO + '.prototype.' + method + ' called on incompatible receiver ' + String(object));
+        return state;
       }
-      var Collator = intlType('Collator', {
-        compare: function (a, b) { return String(a).localeCompare(String(b)); },
-        resolvedOptions: function () { return { locale: this._l, usage: 'sort', sensitivity: 'variant' }; }
+      function ListFormat() {
+        var requested, options, resolved, type, style;
+        if (!new.target) throw new TypeError("Constructor Intl.ListFormat requires 'new'");
+        requested = canonicalizeLocaleList(arguments[0]);
+        options = arguments[1] === undefined ? OBJECT_CREATE(null) : toObject(arguments[1]);
+        getOption(options, 'localeMatcher', 'string', ['lookup', 'best fit'], 'best fit', LIST_WHO);
+        resolved = resolveLocale(requested, []);
+        type = getOption(options, 'type', 'string', ['conjunction', 'disjunction', 'unit'], 'conjunction', LIST_WHO);
+        style = getOption(options, 'style', 'string', ['long', 'short', 'narrow'], 'long', LIST_WHO);
+        WEAK_MAP_SET(LF_STATE, this, { data: resolved.data, locale: resolved.base, type: type, style: style });
+        BRAND_PLATFORM(this, 'Intl.ListFormat');
+        return this;
+      }
+      tag(ListFormat, 'Intl.ListFormat');
+      hidden(ListFormat, 'supportedLocalesOf', supportedLocalesOf);
+      hidden(ListFormat.prototype, 'resolvedOptions', function resolvedOptions() {
+        var state = lfState(this, 'resolvedOptions');
+        return { locale: state.locale, type: state.type, style: state.style };
       });
-      var ListFormat = intlType('ListFormat', { format: function (list) { return Array.from(list).join(', '); } });
-      var Segmenter = intlType('Segmenter', {
-        segment: function (s) { s = String(s); return Array.from(s).map(function (c, i) { return { segment: c, index: i, input: s }; }); }
+      // The parts of a pattern of two places filled with the parts that stand before and after.
+      function joinParts(pattern, before, after) {
+        var out = [], i = pattern.indexOf('{0}'), j = pattern.indexOf('{1}');
+        pushText(out, 'literal', pattern.slice(0, i));
+        before.forEach(function (p) { out.push(p); });
+        pushText(out, 'literal', pattern.slice(i + 3, j));
+        after.forEach(function (p) { out.push(p); });
+        pushText(out, 'literal', pattern.slice(j + 3));
+        return out;
+      }
+      function listParts(state, list) {
+        var items = [], lists = state.data.list, patterns, i, parts, next, pattern;
+        if (list !== undefined) {
+          if (list === null || typeof list[Symbol.iterator] !== 'function') throw new TypeError(LIST_WHO + ' takes a list that can be iterated');
+          for (var item of list) {
+            if (typeof item !== 'string') throw new TypeError('Iterable yielded ' + String(item) + ' which is not a string');
+            items.push(item);
+          }
+        }
+        if (items.length === 0) return [];
+        patterns = lists[state.type][state.style];
+        parts = [{ type: 'element', value: items[items.length - 1] }];
+        for (i = items.length - 2; i >= 0; i--) {
+          pattern = patterns[items.length === 2 ? 0 : i === items.length - 2 ? 2 : 1];
+          // Some languages change the word of the last join by how the item after it begins.
+          next = items[i + 1];
+          if (lists.adjust !== undefined && i === items.length - 2) pattern = lists.adjust(state.type, pattern, next);
+          parts = joinParts(pattern, [{ type: 'element', value: items[i] }], parts);
+        }
+        return parts;
+      }
+      hidden(ListFormat.prototype, 'format', function format(list) {
+        var parts = listParts(lfState(this, 'format'), list), out = '', i;
+        for (i = 0; i < parts.length; i++) out += parts[i].value;
+        return out;
       });
+      hidden(ListFormat.prototype, 'formatToParts', function formatToParts(list) {
+        return listParts(lfState(this, 'formatToParts'), list);
+      });
+
+      // ---- Locale
+      // The likely script and region of a language: what maximize adds and minimize takes away.
+      var LIKELY = {
+        __proto__: null,
+        ar: 'Arab-EG', bn: 'Beng-BD', cs: 'Latn-CZ', da: 'Latn-DK', de: 'Latn-DE', el: 'Grek-GR', en: 'Latn-US', es: 'Latn-ES', fa: 'Arab-IR',
+        fi: 'Latn-FI', fr: 'Latn-FR', he: 'Hebr-IL', hi: 'Deva-IN', hu: 'Latn-HU', id: 'Latn-ID', it: 'Latn-IT', ja: 'Jpan-JP', ko: 'Kore-KR',
+        nl: 'Latn-NL', no: 'Latn-NO', pl: 'Latn-PL', pt: 'Latn-BR', ro: 'Latn-RO', ru: 'Cyrl-RU', sr: 'Cyrl-RS', sv: 'Latn-SE', th: 'Thai-TH', tr: 'Latn-TR',
+        uk: 'Cyrl-UA', vi: 'Latn-VN', zh: 'Hans-CN'
+      };
+      var KEY_OF = { calendar: 'ca', collation: 'co', hourCycle: 'hc', caseFirst: 'kf', numeric: 'kn', numberingSystem: 'nu' };
+      function localeState(object, method) {
+        var state = WEAK_MAP_GET(LOCALE_STATE, object);
+        if (state === undefined) throw new TypeError('Method Intl.Locale.prototype.' + method + ' called on incompatible receiver ' + String(object));
+        return state;
+      }
+      // The parts of a canonical tag: the language, the script, the region, the variants, the keywords of -u- and the rest of the extensions.
+      function localeParts(tag) {
+        var parts = tag.split('-'), i = 1, out = { language: parts[0], script: '', region: '', variants: [], keys: {}, rest: [] }, key, j;
+        if (i < parts.length && parts[i].length === 4 && !isDigit(parts[i].charAt(0))) out.script = parts[i++];
+        if (i < parts.length && (parts[i].length === 2 || (parts[i].length === 3 && isDigit(parts[i].charAt(0))))) out.region = parts[i++];
+        while (i < parts.length && parts[i].length > 1) out.variants.push(parts[i++]);
+        while (i < parts.length) {
+          if (parts[i] === 'u') {
+            key = null;
+            for (i++; i < parts.length && parts[i].length > 1; i++) {
+              if (parts[i].length === 2) { key = parts[i]; out.keys[key] = ''; }
+              else if (key !== null) out.keys[key] += (out.keys[key] === '' ? '' : '-') + parts[i];
+            }
+          } else {
+            j = i++;
+            while (i < parts.length && (parts[j] === 'x' || parts[i].length > 1)) i++;
+            out.rest = out.rest.concat(parts.slice(j, i));
+          }
+        }
+        return out;
+      }
+      function joinLocale(p) {
+        var out = [p.language], keys = OBJECT_KEYS(p.keys).sort();
+        if (p.script) out.push(p.script);
+        if (p.region) out.push(p.region);
+        out = out.concat(p.variants);
+        if (keys.length > 0) {
+          out.push('u');
+          keys.forEach(function (k) {
+            out.push(k);
+            if (p.keys[k] !== '' && p.keys[k] !== 'true') out.push(p.keys[k]);
+          });
+        }
+        return out.concat(p.rest).join('-');
+      }
+      function Locale(tagValue) {
+        var options, tag, p, value;
+        if (!new.target) throw new TypeError("Constructor Intl.Locale requires 'new'");
+        if (typeof tagValue !== 'string' && (typeof tagValue !== 'object' || tagValue === null)) throw new TypeError('First argument to Intl.Locale constructor can\'t be empty or missing');
+        value = WEAK_MAP_GET(LOCALE_STATE, tagValue);
+        tag = canonicalizeTag(value !== undefined ? joinLocale(value) : String(tagValue));
+        p = localeParts(tag);
+        options = arguments[1] === undefined ? OBJECT_CREATE(null) : toObject(arguments[1]);
+        value = getOption(options, 'language', 'string', undefined, undefined, 'Intl.Locale');
+        if (value !== undefined) {
+          if (!RE_LANGUAGE.test(value.toLowerCase())) throw new RangeError('Invalid language: ' + value);
+          p.language = value.toLowerCase();
+        }
+        value = getOption(options, 'script', 'string', undefined, undefined, 'Intl.Locale');
+        if (value !== undefined) {
+          if (!RE_SCRIPT.test(value.toLowerCase())) throw new RangeError('Invalid script: ' + value);
+          p.script = value.charAt(0).toUpperCase() + value.slice(1).toLowerCase();
+        }
+        value = getOption(options, 'region', 'string', undefined, undefined, 'Intl.Locale');
+        if (value !== undefined) {
+          if (!RE_REGION.test(value.toLowerCase())) throw new RangeError('Invalid region: ' + value);
+          p.region = value.toUpperCase();
+        }
+        ['calendar', 'collation', 'hourCycle', 'caseFirst', 'numeric', 'numberingSystem'].forEach(function (name) {
+          var option = getOption(options, name, name === 'numeric' ? 'boolean' : 'string',
+            name === 'hourCycle' ? ['h11', 'h12', 'h23', 'h24'] : name === 'caseFirst' ? ['upper', 'lower', 'false'] : undefined, undefined, 'Intl.Locale');
+          if (option === undefined) return;
+          option = String(option);
+          if (!/^[a-z0-9]{3,8}(-[a-z0-9]{3,8})*$|^h(11|12|23|24)$/i.test(option)) throw new RangeError('Invalid ' + name + ': ' + option);
+          p.keys[KEY_OF[name]] = option.toLowerCase();
+        });
+        WEAK_MAP_SET(LOCALE_STATE, this, p);
+        BRAND_PLATFORM(this, 'Intl.Locale');
+        return this;
+      }
+      tag(Locale, 'Intl.Locale');
+      function localeGetter(name, value) {
+        var getter = function () { return value(localeState(this, name)); };
+        OBJECT_DEFINE_PROPERTY(getter, 'name', { __proto__: null, value: 'get ' + name });
+        OBJECT_DEFINE_PROPERTY(Locale.prototype, name, { __proto__: null, get: getter, configurable: true, enumerable: false });
+      }
+      localeGetter('language', function (p) { return p.language; });
+      localeGetter('script', function (p) { return p.script || undefined; });
+      localeGetter('region', function (p) { return p.region || undefined; });
+      localeGetter('variants', function (p) { return p.variants.length > 0 ? p.variants.join('-') : undefined; });
+      localeGetter('baseName', function (p) { return joinLocale({ language: p.language, script: p.script, region: p.region, variants: p.variants, keys: {}, rest: [] }); });
+      localeGetter('calendar', function (p) { return p.keys.ca; });
+      localeGetter('collation', function (p) { return p.keys.co; });
+      localeGetter('hourCycle', function (p) { return p.keys.hc; });
+      localeGetter('caseFirst', function (p) { return p.keys.kf; });
+      localeGetter('numeric', function (p) { return p.keys.kn === '' || p.keys.kn === 'true'; });
+      localeGetter('numberingSystem', function (p) { return p.keys.nu; });
+      hidden(Locale.prototype, 'toString', function toString() { return joinLocale(localeState(this, 'toString')); });
+      // The likely script and region of the parts, filled in where they are missing.
+      function maximized(p) {
+        var likely = LIKELY[p.language], script, region;
+        if (likely === undefined) return p;
+        script = likely.split('-')[0];
+        region = likely.split('-')[1];
+        // Chinese is written in the traditional script where it is so written.
+        if (p.language === 'zh' && (p.region === 'TW' || p.region === 'HK' || p.region === 'MO')) script = 'Hant';
+        if (p.language === 'zh' && p.script === 'Hant') region = 'TW';
+        return { language: p.language, script: p.script || script, region: p.region || region, variants: p.variants, keys: p.keys, rest: p.rest };
+      }
+      hidden(Locale.prototype, 'maximize', function maximize() { return new Locale(joinLocale(maximized(localeState(this, 'maximize')))); });
+      hidden(Locale.prototype, 'minimize', function minimize() {
+        var p = localeState(this, 'minimize'), full = maximized(p), bare, tries, i, t;
+        bare = { language: p.language, script: '', region: '', variants: p.variants, keys: p.keys, rest: p.rest };
+        tries = [bare, { language: p.language, script: '', region: full.region, variants: p.variants, keys: p.keys, rest: p.rest },
+          { language: p.language, script: full.script, region: '', variants: p.variants, keys: p.keys, rest: p.rest }];
+        for (i = 0; i < tries.length; i++) {
+          t = maximized(tries[i]);
+          if (t.script === full.script && t.region === full.region) return new Locale(joinLocale(tries[i]));
+        }
+        return new Locale(joinLocale(full));
+      });
+
+      // ---- Collator (and String.prototype.localeCompare), over the engine's collation (base/collate.c)
+      var COLLATOR_STATE = new SAFE_WEAK_MAP();
+      var COLLATOR_WHO = 'Intl.Collator';
+      var SENSITIVITIES = ['base', 'accent', 'case', 'variant'];
+      var CASE_FIRSTS = ['false', 'upper', 'lower'];
+      function collatorState(object, method) {
+        var state = WEAK_MAP_GET(COLLATOR_STATE, object);
+        if (state === undefined) {
+          throw new TypeError('Method ' + method + ' called on incompatible receiver ' +
+            (object !== null && (typeof object === 'object' || typeof object === 'function') ? '#<Object>' : String(object)));
+        }
+        return state;
+      }
+      // A string option of a collator: one of values, or fallback when it is not given.
+      function collatorOption(options, property, values, fallback) {
+        var value = options[property];
+        if (value === undefined) return fallback;
+        value = `${value}`;
+        if (values.indexOf(value) < 0) throw new RangeError('Value ' + value + ' out of range for ' + COLLATOR_WHO + ' options property ' + property);
+        return value;
+      }
+      // What a collator of the locales and options given compares by, read in the order of the standard.
+      function createCollatorState(locales, options) {
+        var requested = canonicalizeLocaleList(locales), usage, collation, numeric, caseFirst, sensitivity, ignorePunctuation, resolved, keys = [], extension, language, order = 0;
+        if (options === null) throw new TypeError(COLLATOR_WHO + ' called on null or undefined');
+        options = options === undefined ? OBJECT_CREATE(null) : toObject(options);
+        usage = collatorOption(options, 'usage', ['sort', 'search'], 'sort');
+        collatorOption(options, 'localeMatcher', ['lookup', 'best fit'], 'best fit');
+        collation = options.collation;
+        if (collation !== undefined && !/^[a-z0-9]{3,8}(-[a-z0-9]{3,8})*$/i.test(collation = `${collation}`)) {
+          throw new RangeError('Value ' + collation + ' out of range for ' + COLLATOR_WHO + ' options property collation');
+        }
+        numeric = options.numeric;
+        if (numeric !== undefined) numeric = !!numeric;
+        caseFirst = collatorOption(options, 'caseFirst', CASE_FIRSTS, undefined);
+        sensitivity = collatorOption(options, 'sensitivity', SENSITIVITIES, 'variant');
+        ignorePunctuation = !!options.ignorePunctuation;
+        resolved = resolveLocale(requested, ['kf', 'kn']);
+        // An extension's keyword stays in the locale when no option said otherwise.
+        extension = resolved.keys.kf;
+        if (extension !== undefined) {
+          if (caseFirst === undefined || caseFirst === extension) keys.push('kf-' + extension);
+          if (caseFirst === undefined) caseFirst = extension;
+        }
+        extension = resolved.keys.kn;
+        if (extension !== undefined) {
+          extension = extension !== 'false';
+          if (numeric === undefined || numeric === extension) keys.push(extension ? 'kn' : 'kn-false');
+          if (numeric === undefined) numeric = extension;
+        }
+        if (numeric === undefined) numeric = false;
+        if (caseFirst === undefined) caseFirst = 'false';
+        language = splitTag(resolved.base).language;
+        if (language === 'es') order = 1;
+        else if (language === 'ja') order = 2;
+        else if (language === 'zh') order = 3;
+        else if (language === 'de' && usage === 'search') order = 4;
+        return {
+          locale: resolved.base + (keys.length > 0 ? '-u-' + keys.join('-') : ''),
+          usage: usage,
+          sensitivity: sensitivity,
+          ignorePunctuation: ignorePunctuation,
+          numeric: numeric,
+          caseFirst: caseFirst,
+          strength: SENSITIVITIES.indexOf(sensitivity),
+          caseCode: CASE_FIRSTS.indexOf(caseFirst),
+          language: order,
+          flags: (numeric ? 1 : 0) | (ignorePunctuation ? 2 : 0),
+          bound: null
+        };
+      }
+      function collate(state, a, b) {
+        return native.collate(a, b, state.strength, state.caseCode, state.language, state.flags);
+      }
+      function Collator() {
+        var self = new.target ? this : OBJECT_CREATE(Collator.prototype);
+        WEAK_MAP_SET(COLLATOR_STATE, self, createCollatorState(arguments[0], arguments[1]));
+        BRAND_PLATFORM(self, COLLATOR_WHO);
+        return self;
+      }
+      tag(Collator, COLLATOR_WHO);
+      hidden(Collator, 'supportedLocalesOf', supportedLocalesOf);
+      hidden(Collator.prototype, 'resolvedOptions', function resolvedOptions() {
+        var state = collatorState(this, COLLATOR_WHO + '.prototype.resolvedOptions');
+        return { locale: state.locale, usage: state.usage, sensitivity: state.sensitivity, ignorePunctuation: state.ignorePunctuation,
+          collation: 'default', numeric: state.numeric, caseFirst: state.caseFirst };
+      });
+      (function () {
+        // compare is a getter of a function bound to the collator (so that it can be handed to sort).
+        var compareGetter = function () {
+          var state = collatorState(this, 'get ' + COLLATOR_WHO + '.prototype.compare');
+          if (state.bound === null) state.bound = function (x, y) { return collate(state, `${x}`, `${y}`); };
+          return state.bound;
+        };
+        OBJECT_DEFINE_PROPERTY(compareGetter, 'name', { __proto__: null, value: 'get compare' });
+        OBJECT_DEFINE_PROPERTY(Collator.prototype, 'compare', { __proto__: null, get: compareGetter, configurable: true, enumerable: false });
+      })();
+      // localeCompare: the collator of no arguments is made once, and the last one of a locale string alone is kept (options may run getters).
+      var defaultCollatorState, lastCollatorLocale, lastCollatorState;
+      var STRING_METHODS = {
+        localeCompare(that) {
+          'use strict';
+          var string, other, locales = arguments[1], options = arguments[2], state;
+          if (this === undefined || this === null) throw new TypeError('String.prototype.localeCompare called on null or undefined');
+          string = `${this}`;
+          other = `${that}`;
+          if (locales === undefined && options === undefined) {
+            if (defaultCollatorState === undefined) defaultCollatorState = createCollatorState(undefined, undefined);
+            state = defaultCollatorState;
+          } else if (options === undefined && typeof locales === 'string') {
+            if (locales !== lastCollatorLocale) {
+              lastCollatorState = createCollatorState(locales, undefined);
+              lastCollatorLocale = locales;
+            }
+            state = lastCollatorState;
+          } else {
+            state = createCollatorState(locales, options);
+          }
+          return collate(state, string, other);
+        }
+      };
+      hidden(String.prototype, 'localeCompare', STRING_METHODS.localeCompare);
+
+      // ---- Segmenter (grapheme clusters, words and sentences, over the engine's rules: text/segment.c)
+      var SEGMENTER_STATE = new SAFE_WEAK_MAP(), SEGMENTS_STATE = new SAFE_WEAK_MAP(), SEGMENT_ITERATOR_STATE = new SAFE_WEAK_MAP();
+      var SEGMENTER_WHO = 'Intl.Segmenter';
+      var GRANULARITIES = ['grapheme', 'word', 'sentence'];
+      // The boundaries asked of the engine at once: a few for the first ones, then twice as many each time, up to the most it gives.
+      var SEGMENTS_FIRST = 32, SEGMENTS_MOST = 1024;
+      var SEGMENT_SLICE = UNCURRY(String.prototype.slice), SEGMENT_PUSH = UNCURRY(Array.prototype.push);
+      function incompatible(method, object) {
+        return new TypeError('Method ' + method + ' called on incompatible receiver ' +
+          (object !== null && (typeof object === 'object' || typeof object === 'function') ? '#<Object>' : String(object)));
+      }
+      function segmenterState(object, method) {
+        var state = WEAK_MAP_GET(SEGMENTER_STATE, object);
+        if (state === undefined) throw incompatible(SEGMENTER_WHO + '.prototype.' + method, object);
+        return state;
+      }
+      function Segmenter() {
+        var requested, options, granularity, resolved;
+        if (!new.target) throw new TypeError("Constructor Intl.Segmenter requires 'new'");
+        requested = canonicalizeLocaleList(arguments[0]);
+        options = arguments[1];
+        if (options === undefined) options = OBJECT_CREATE(null);
+        else if (options === null || (typeof options !== 'object' && typeof options !== 'function')) {
+          throw new TypeError(SEGMENTER_WHO + ' takes an object of options');
+        }
+        getOption(options, 'localeMatcher', 'string', ['lookup', 'best fit'], 'best fit', SEGMENTER_WHO);
+        granularity = options.granularity;
+        if (granularity === undefined) granularity = 'grapheme';
+        granularity = `${granularity}`;
+        if (GRANULARITIES.indexOf(granularity) < 0) {
+          throw new RangeError('Value ' + granularity + ' out of range for ' + SEGMENTER_WHO + ' options property granularity');
+        }
+        resolved = resolveLocale(requested, []);
+        // The boundaries of the last text are kept: a page that asks segment() again for it does not divide it from the start.
+        WEAK_MAP_SET(SEGMENTER_STATE, this, { locale: resolved.base, granularity: granularity, kind: GRANULARITIES.indexOf(granularity), last: null });
+        BRAND_PLATFORM(this, SEGMENTER_WHO);
+        return this;
+      }
+      // Asks the engine for more of a text's boundaries, until one is past index or the text's end.
+      function segmentsUpTo(boundaries, index) {
+        var ends = boundaries.ends, from, found, i;
+        while (!boundaries.done && (ends.length === 0 || (ends[ends.length - 1] >>> 1) <= index)) {
+          from = ends.length === 0 ? 0 : ends[ends.length - 1] >>> 1;
+          found = native.segmentEnds(boundaries.string, from, boundaries.kind, boundaries.batch);
+          for (i = 0; i < found.length; i++) SEGMENT_PUSH(ends, found[i]);
+          if (boundaries.batch < SEGMENTS_MOST) boundaries.batch *= 2;
+          if (found.length === 0 || (ends[ends.length - 1] >>> 1) >= boundaries.string.length) boundaries.done = true;
+        }
+      }
+      // The segment of a text that is the at-th one, as the object a page gets.
+      function segmentData(boundaries, at) {
+        var ends = boundaries.ends, start = at === 0 ? 0 : ends[at - 1] >>> 1, data;
+        data = { segment: SEGMENT_SLICE(boundaries.string, start, ends[at] >>> 1), index: start, input: boundaries.string };
+        if (boundaries.kind === 1) data.isWordLike = (ends[at] & 1) === 1;
+        return data;
+      }
+      var SegmentsPrototype = OBJECT_CREATE(Object.prototype);
+      var SegmentIteratorPrototype = OBJECT_CREATE(Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]())));
+      var SEGMENTS_METHODS = {
+        containing(index) {
+          'use strict';
+          var boundaries = WEAK_MAP_GET(SEGMENTS_STATE, this), n, low, high, middle;
+          if (boundaries === undefined) throw incompatible('%Segments.prototype%.containing', this);
+          n = +index;
+          if (n !== n) n = 0;
+          n = n < 0 ? -MATH_FLOOR(-n) : MATH_FLOOR(n);
+          if (n < 0 || n >= boundaries.string.length) return undefined;
+          segmentsUpTo(boundaries, n);
+          low = 0;
+          high = boundaries.ends.length - 1;
+          while (low < high) {
+            middle = (low + high) >>> 1;
+            if ((boundaries.ends[middle] >>> 1) <= n) low = middle + 1;
+            else high = middle;
+          }
+          return segmentData(boundaries, low);
+        }
+      };
+      var SEGMENT_ITERATOR_METHODS = {
+        next() {
+          'use strict';
+          var state = WEAK_MAP_GET(SEGMENT_ITERATOR_STATE, this), boundaries, start;
+          if (state === undefined) throw incompatible('%SegmentIteratorPrototype%.next', this);
+          boundaries = state.boundaries;
+          start = state.at === 0 ? 0 : boundaries.ends[state.at - 1] >>> 1;
+          if (start >= boundaries.string.length) return { value: undefined, done: true };
+          segmentsUpTo(boundaries, start);
+          return { value: segmentData(boundaries, state.at++), done: false };
+        }
+      };
+      hidden(SegmentsPrototype, 'containing', SEGMENTS_METHODS.containing);
+      hidden(SegmentsPrototype, Symbol.iterator, ({
+        [Symbol.iterator]() {
+          'use strict';
+          var boundaries = WEAK_MAP_GET(SEGMENTS_STATE, this), iterator;
+          if (boundaries === undefined) throw incompatible('%Segments.prototype%[Symbol.iterator]', this);
+          iterator = OBJECT_CREATE(SegmentIteratorPrototype);
+          WEAK_MAP_SET(SEGMENT_ITERATOR_STATE, iterator, { boundaries: boundaries, at: 0 });
+          return iterator;
+        }
+      })[Symbol.iterator]);
+      hidden(SegmentIteratorPrototype, 'next', SEGMENT_ITERATOR_METHODS.next);
+      OBJECT_DEFINE_PROPERTY(SegmentIteratorPrototype, Symbol.toStringTag, { __proto__: null, value: 'Segmenter String Iterator', configurable: true });
+      tag(Segmenter, SEGMENTER_WHO);
+      hidden(Segmenter, 'supportedLocalesOf', supportedLocalesOf);
+      hidden(Segmenter.prototype, 'resolvedOptions', function resolvedOptions() {
+        var state = segmenterState(this, 'resolvedOptions');
+        return { locale: state.locale, granularity: state.granularity };
+      });
+      hidden(Segmenter.prototype, 'segment', ({
+        segment(input) {
+          'use strict';
+          var state = segmenterState(this, 'segment'), string = `${input}`, segments;
+          if (state.last === null || state.last.string !== string) {
+            state.last = { string: string, kind: state.kind, ends: [], done: string.length === 0, batch: SEGMENTS_FIRST };
+          }
+          segments = OBJECT_CREATE(SegmentsPrototype);
+          WEAK_MAP_SET(SEGMENTS_STATE, segments, state.last);
+          return segments;
+        }
+      }).segment);
+
       [['DateTimeFormat', DateTimeFormat], ['NumberFormat', NumberFormat], ['Collator', Collator], ['PluralRules', PluralRules],
-        ['RelativeTimeFormat', RelativeTimeFormat], ['ListFormat', ListFormat], ['Segmenter', Segmenter]].forEach(function (p) {
+        ['RelativeTimeFormat', RelativeTimeFormat], ['ListFormat', ListFormat], ['Locale', Locale], ['Segmenter', Segmenter]].forEach(function (p) {
         hidden(Intl_, p[0], p[1]);
       });
       hidden(Intl_, 'getCanonicalLocales', function getCanonicalLocales(locales) { return canonicalizeLocaleList(locales); });
@@ -1467,10 +2003,12 @@
           case 'currency': return CURRENCIES.split(' ');
           case 'numberingSystem': return ['latn'];
           case 'timeZone':
-            zones = [localZone()];
-            if (zones[0] !== 'UTC') zones.push('UTC');
+            // The zones of the table (the two it keeps for UTC are UTC), UTC and the system's own.
+            zones = OBJECT_KEYS(zoneData().zones).filter(function (z) { return z !== 'Etc/UTC' && z !== 'Etc/GMT'; });
+            zones.push('UTC');
+            if (zones.indexOf(localZone()) < 0) zones.push(localZone());
             return zones.sort();
-          case 'unit': return [];
+          case 'unit': return UNITS.slice();
         }
         throw new RangeError('\'' + key + '\' is not a key Intl.supportedValuesOf knows');
       });

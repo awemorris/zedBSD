@@ -1,0 +1,11 @@
+TT begin
+TT supports normal true, space-all true, space-first true, trim-start true, trim-both false, trim-all false, auto false, none false, normal space-all false
+TT set normal -> normal / normal
+TT set space-all -> space-all / space-all
+TT set TRIM-START -> trim-start / trim-start
+TT set trim-both ->  / normal
+TT set inherit -> inherit / normal
+TT set initial -> initial / normal
+TT inherits space-all true true
+TT after font space-all | true
+TT end

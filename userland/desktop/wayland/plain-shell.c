@@ -38,6 +38,8 @@ kwl_plain_shell_popup_open(void)
 		return 1;
 	if (kwl_bluetooth_is_open())
 		return 1;
+	if (kwl_cloud_is_open())
+		return 1;
 	if (kwl_power_menu_is_open())
 		return 1;
 	if (kwl_bluetooth_ask_showing())
@@ -99,6 +101,9 @@ kwl_plain_shell_button(
 		taken = kwl_bluetooth_button(server, button, state);
 		if (taken)
 			return 1;
+		taken = kwl_cloud_button(server, button, state);
+		if (taken)
+			return 1;
 		taken = kwl_power_menu_button(server, button, state);
 		(void)taken;
 		return 1;
@@ -155,6 +160,9 @@ kwl_plain_shell_motion(
 	taken = kwl_bluetooth_motion(server);
 	if (taken)
 		return 1;
+	taken = kwl_cloud_motion(server);
+	if (taken)
+		return 1;
 	taken = kwl_volume_motion(server);
 	if (taken)
 		return 1;
@@ -209,6 +217,9 @@ kwl_plain_shell_key(
 	taken = kwl_bluetooth_key(server, key, state);
 	if (taken)
 		return 1;
+	taken = kwl_cloud_key(server, key, state);
+	if (taken)
+		return 1;
 	taken = kwl_power_menu_key(server, key, state);
 	if (taken)
 		return 1;
@@ -251,10 +262,11 @@ kwl_plain_shell_draw_popups(
 	server->draw_section = KWL_SECTION_OTHER;
 	server->keep_colours = 0U;
 
-	/* The pairing's question, the network's and Bluetooth's menus, the power menu, the volume's popup and the control panel. */
+	/* The pairing's question, the network's, Bluetooth's and Cloud Storage's menus, the power menu, the volume's popup and the control panel. */
 	kwl_bluetooth_ask_draw(server, command);
 	kwl_network_draw_menu(server, command);
 	kwl_bluetooth_draw_menu(server, command);
+	kwl_cloud_draw_menu(server, command);
 	kwl_power_menu_draw(server, command);
 	kwl_volume_draw_popup(server, command);
 	kwl_status_panel_draw(server, command);
@@ -275,13 +287,16 @@ kwl_plain_shell_tick(
 	int logged;
 	unsigned before;
 
-	/* The network watch's news, Bluetooth's menu answers, the power strategy and audiod's reports. */
+	/* The network watch's news, Bluetooth's menu answers, the power strategy, audiod's reports and the recording marks. */
 	before = server->dirty;
 	server->dirty = 0U;
 	kwl_network_tick(server);
+	kwl_online_bar_tick(server);
 	kwl_bluetooth_bar_tick(server);
+	kwl_cloud_bar_tick(server);
 	kwl_power_menu_tick(server);
 	kwl_volume_tick(server);
+	kwl_recording_bar_tick(server, kwl_milliseconds());
 
 	/* The daemons' connections, each with its thread, are open from the first tick on: the register is told once more. */
 	if (!server->threads_told) {

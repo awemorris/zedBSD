@@ -31,6 +31,7 @@
 #include "tablet.h"
 #include "extras.h"
 #include "popup.h"
+#include "record.h"
 #include "userland/desktop/typed-log.h"
 #include <errno.h>
 #include <stdio.h>
@@ -1013,10 +1014,16 @@ tablet_target(
 	uint32_t height;
 	int bound;
 	int held;
+	int covers;
 
 	/* No client hears the pen while a system dialog holds the input (system-dialog.c). */
 	held = kwl_system_dialog_holds(server);
 	if (held)
+		return NULL;
+
+	/* Nor under the cover of a recording's area (record-panel.c). */
+	covers = kwl_record_panel_covers();
+	if (covers)
 		return NULL;
 
 	/* The surface the pointer belongs to now (seat.c). */

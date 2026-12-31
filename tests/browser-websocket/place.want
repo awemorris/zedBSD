@@ -1,0 +1,27 @@
+TT h = GET /ws/headers?p=a&c=ck%3D5 HTTP/1.1
+TT h = Host: HOST
+TT h = Connection: Upgrade
+TT h = Pragma: no-cache
+TT h = Cache-Control: no-cache
+TT h = Upgrade: websocket
+TT h = Origin: http://HOST
+TT h = Sec-WebSocket-Version: 13
+TT h = Cookie: j=1; st=1
+TT h = Sec-WebSocket-Key: 24
+TT h = Sec-WebSocket-Protocol: a, b
+TT cookie sent = Cookie: ck=5; j=1; st=1
+TT cross = Host: localhost:PORT Origin: http://127.0.0.1:PORT
+TT srcdoc = Origin: http://HOST ws://HOST/ws/headers
+TT sandbox = Origin: null
+TT csp = made
+TT violation = ws://HOST/ws/echo,connect-src
+TT csp error = 3
+TT csp allowed = open rs1 | close 1005,"",true rs3
+TT frame gone = ["close 1001 ", "end"]
+TT detached = 0
+TT worker = ws://HOST/ws/echo 0 function function
+TT worker = open
+TT worker = message w ws://HOST
+TT worker = message 1 ws://HOST
+TT worker = close 3005 w
+TT end = 1

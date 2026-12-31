@@ -19,7 +19,10 @@
 #define KERN_IRQ_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
+
+#include <kern/atomic.h>
 
 /* One pending acknowledgement, owned by the handler it was passed to. */
 typedef uintptr_t kern_irq_ack_t;
@@ -113,6 +116,55 @@ int kern_irq_set_mode(int irq, unsigned trigger, unsigned polarity);
  */
 int kern_irq_set_wake(int irq, int enable);
 
+/*
+ * Records the kind, vector, device identity, and driver name for one active
+ * registration identified by (irq, handler, argument).  Returns 0 on success,
+ * EINVAL for invalid parameters, or ENOENT when no active registration matches.
+ */
+int kern_irq_describe(int irq, kern_irq_handler_t handler, void *argument,
+		      unsigned kind, unsigned vector, const char *device,
+		      const char *name);
+
+/*
+ * Names the driver of a numbered interrupt it has just registered, for
+ * lsirq.  A registration that is not there is left alone, so a driver need
+ * not check anything.
+ */
+void kern_irq_name(int irq, kern_irq_handler_t handler, void *argument, const char *name);
+
+/*
+ * A host bridge's own message interrupt source, owned by the caller from
+ * kern_irq_source_add() until after kern_irq_source_remove().  Removal only
+ * unlinks the entry under the table lock, so the caller must ensure no more
+ * interrupts can call kern_irq_source_count() before freeing the structure.
+ */
+struct kern_irq_source {
+	struct kern_irq_source *next;
+	volatile uint64_t count;
+	int parent_irq;
+	unsigned vector;
+	unsigned kind;
+	unsigned flags;
+	unsigned active;
+	char controller[16];
+	char device[32];
+	char name[32];
+};
+
+int kern_irq_source_add(struct kern_irq_source *source);
+int kern_irq_source_remove(struct kern_irq_source *source);
+
+/*
+ * Increments the delivery counter of a host-owned message interrupt source.
+ */
+static inline void
+kern_irq_source_count(
+	struct kern_irq_source *source)
+{
+	if (source != NULL)
+		(void)atomic_u64_fetch_add_relaxed(&source->count, 1ULL);
+}
+
 /* Stop and resume delivery of one numbered interrupt. */
 void kern_irq_mask(int irq);
 void kern_irq_unmask(int irq);
@@ -169,6 +221,14 @@ void kern_irq_depth_unpark(unsigned depth);
 /* Counts for the statistics: the cases above, and the trampoline records. */
 unsigned kern_irq_depth_switches(void);
 unsigned kern_irq_trampoline_records(void);
+
+struct system_interrupt_info;
+
+/*
+ * Reads one row of the kernel interrupt table by sorted index.  Returns 0 on
+ * success, or ENOENT when index is at or past the end of the table.
+ */
+int kern_irq_get_interrupt(uint32_t index, struct system_interrupt_info *output);
 #endif
 
 #endif

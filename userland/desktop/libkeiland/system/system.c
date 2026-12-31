@@ -26,6 +26,7 @@
 #include "system-protocol.h"
 #include "userland/desktop/libkeiland/process.h"
 #include "userland/desktop/libkeiland/system/kl-system-protocol.h"
+#include "userland/desktop/libkeiland/ui/window.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -181,6 +182,7 @@ struct system_account_listener {
 	void (*options)(void *data, struct wl_proxy *proxy, uint32_t key_pin, uint32_t key_touch);
 	void (*methods)(void *data, struct wl_proxy *proxy, uint32_t methods);
 	void (*added)(void *data, struct wl_proxy *proxy, uint32_t request, uint32_t kind, const char *name);
+	void (*sign_in)(void *data, struct wl_proxy *proxy, uint32_t pin, uint32_t secure, uint32_t password);
 };
 
 /* The listener of kl_system_sharing_v1's events, in their order. */
@@ -254,6 +256,8 @@ struct system_machine_listener {
 	void (*login_language)(void *data, struct wl_proxy *proxy, const char *code);
 	void (*result)(void *data, struct wl_proxy *proxy, uint32_t request, uint32_t applied, uint32_t saved);
 	void (*mount)(void *data, struct wl_proxy *proxy, const char *path, const char *type);
+	void (*time_zone)(void *data, struct wl_proxy *proxy, const char *name);
+	void (*install)(void *data, struct wl_proxy *proxy, const char *release, uint32_t flags);
 };
 
 /* The listener of kl_system_bluetooth_v1's events (ws143-p006), in their order. */
@@ -338,6 +342,10 @@ static void system_machine_user(void *data, struct wl_proxy *proxy, const char *
 static void system_machine_login_language(void *data, struct wl_proxy *proxy, const char *code);
 static void system_machine_result(void *data, struct wl_proxy *proxy, uint32_t request, uint32_t applied, uint32_t saved);
 static void system_machine_mount(void *data, struct wl_proxy *proxy, const char *path, const char *type);
+static void system_machine_time_zone(void *data, struct wl_proxy *proxy, const char *name);
+static void system_machine_install(void *data, struct wl_proxy *proxy, const char *release, uint32_t flags);
+static int system_timezone_valid(const char *name);
+static int system_install_release_valid(const char *release);
 static void system_bluetooth_state(void *data, struct wl_proxy *proxy, uint32_t reachable, uint32_t state, uint32_t flags, uint32_t features, const char *address, const char *name);
 static void system_bluetooth_device(void *data, struct wl_proxy *proxy, const char *address, uint32_t type, const char *name, uint32_t kind, uint32_t flags, int32_t battery, int32_t rssi);
 static void system_bluetooth_done(void *data, struct wl_proxy *proxy, uint32_t serial);
@@ -379,8 +387,10 @@ static void system_account_keys_changed(void *data, struct wl_proxy *proxy);
 static void system_account_options(void *data, struct wl_proxy *proxy, uint32_t key_pin, uint32_t key_touch);
 static void system_account_methods(void *data, struct wl_proxy *proxy, uint32_t methods);
 static void system_account_added(void *data, struct wl_proxy *proxy, uint32_t request, uint32_t kind, const char *name);
+static void system_account_sign_in(void *data, struct wl_proxy *proxy, uint32_t pin, uint32_t secure, uint32_t password);
 static int system_key_ops(struct kl_system *system);
 static int system_methods_offered(struct kl_system *system);
+static int system_sign_in_offered(struct kl_system *system);
 static int system_key_secret_valid(const char *secret);
 static void system_result(void *data, struct wl_proxy *proxy, uint32_t request, uint32_t applied, uint32_t saved);
 static void system_sharing_state(void *data, struct wl_proxy *proxy, uint32_t available, uint32_t enabled, uint32_t running, uint32_t port, uint32_t allowed, const char *fingerprint);
@@ -449,7 +459,8 @@ static const struct system_account_listener system_account_listener = {
 	system_account_keys_changed,
 	system_account_options,
 	system_account_methods,
-	system_account_added
+	system_account_added,
+	system_account_sign_in
 };
 
 /* The sharing object's callbacks (ws089-p025). */
@@ -522,7 +533,9 @@ static const struct system_machine_listener system_machine_listener = {
 	system_machine_user,
 	system_machine_login_language,
 	system_machine_result,
-	system_machine_mount
+	system_machine_mount,
+	system_machine_time_zone,
+	system_machine_install
 };
 
 /* Bluetooth's object's callbacks (ws143-p006). */
@@ -747,6 +760,10 @@ kl_system_capabilities(
 	/* The sign-in methods, offered with the PIN to a manager bound at version 26 (WS200). */
 	if ((bits & KL_SYSTEM_HAS_PIN) != 0U && system->manager_version >= KL_SYSTEM_SINCE_METHODS)
 		bits |= KL_SYSTEM_HAS_METHODS;
+
+	/* The sign-in's PIN, offered with the account to a manager bound at version 42 where the compositor has it. */
+	if (system->account != NULL && (system->view.capabilities & KL_SYSTEM_CAPABILITY_SIGN_IN) != 0U && system->manager_version >= KL_SYSTEM_SINCE_SIGN_IN)
+		bits |= KL_SYSTEM_HAS_SIGN_IN;
 
 	/* The monitor, offered to a manager bound at version 2 (WS134 p012). */
 	if ((system->view.capabilities & KL_SYSTEM_CAPABILITY_MONITOR) != 0U && system->manager_version >= 2U)
@@ -2823,6 +2840,11 @@ kl_system_machine_query(
 	if ((what & KL_MACHINE_MOUNTS) != 0U && system->manager_version < KL_SYSTEM_SINCE_MOUNTS)
 		return ENOTSUP;
 
+	/* The time zone and install state, from a compositor that reads them. */
+	if ((what & (KL_MACHINE_TIME_ZONE | KL_MACHINE_INSTALL)) != 0U &&
+	    system->manager_version < KL_SYSTEM_SINCE_MACHINE_INSTALL)
+		return ENOTSUP;
+
 	/* Sent with the application's next flush. */
 	number = system_number(system, request);
 	wl_proxy_marshal(system->machine, KL_SYSTEM_MACHINE_QUERY, number, (uint32_t)what);
@@ -2871,6 +2893,10 @@ kl_system_machine_serial(
 		return system->view.machine_serials[3];
 	case KL_MACHINE_MOUNTS:
 		return system->view.machine_serials[4];
+	case KL_MACHINE_TIME_ZONE:
+		return system->view.machine_serials[5];
+	case KL_MACHINE_INSTALL:
+		return system->view.machine_serials[6];
 	default:
 		break;
 	}
@@ -2996,6 +3022,60 @@ kl_system_machine_mounts(
 
 	/* Succeeded: the mounts copied. */
 	return count;
+}
+
+/*
+ * Copies the system's time zone of the last answer (Olson name, or ""
+ * when none is set).
+ */
+int
+kl_system_machine_time_zone(
+	const struct kl_system *system,
+	char *name,
+	size_t size)
+{
+	size_t length;
+
+	/* A system and the room. */
+	if (system == NULL || name == NULL || size == 0U)
+		return EINVAL;
+
+	/* Never answered. */
+	if ((system->view.machine_known & KL_MACHINE_TIME_ZONE) == 0U)
+		return ENOENT;
+
+	/* A name that does not fit is not cut. */
+	length = strlen(system->view.machine_time_zone);
+	if (length + 1U > size) {
+		name[0] = '\0';
+		return ERANGE;
+	}
+
+	/* Succeeded: the time zone name. */
+	memcpy(name, system->view.machine_time_zone, length + 1U);
+	return 0;
+}
+
+/*
+ * Copies the installed release tag and install medium flag of the last
+ * answer.
+ */
+int
+kl_system_machine_install(
+	const struct kl_system *system,
+	struct kl_machine_install *install)
+{
+	/* A system and the room. */
+	if (system == NULL || install == NULL)
+		return EINVAL;
+
+	/* Never answered. */
+	if ((system->view.machine_known & KL_MACHINE_INSTALL) == 0U)
+		return ENOENT;
+
+	/* Succeeded: the release tag and flags. */
+	*install = system->view.machine_install;
+	return 0;
 }
 
 /*
@@ -4172,6 +4252,24 @@ system_methods_offered(
 	return 1;
 }
 
+/* Tells whether a change of the sign-in's PIN can be asked. */
+static int
+system_sign_in_offered(
+	struct kl_system *system)
+{
+	unsigned offered;
+
+	/* No account, or a lost compositor. */
+	if (system == NULL || system->account == NULL || system->lost)
+		return 0;
+
+	/* Offered. */
+	offered = kl_system_capabilities(system);
+	if ((offered & KL_SYSTEM_HAS_SIGN_IN) == 0U)
+		return 0;
+	return 1;
+}
+
 /*
  * Asks what the security keys there are (ws199-p001).
  */
@@ -4439,7 +4537,112 @@ kl_system_account_set_methods(
 	return 0;
 }
 
-/* Gives how many of this machine's registrations the last reset removed (ws199-p001). */
+/*
+ * Copies the state of the user's PIN, whether the computer can hold a
+ * Secure PIN, and whether the user has a password, as last told.
+ */
+int
+kl_system_account_pin_state(
+	const struct kl_system *system,
+	unsigned *state,
+	int *secure,
+	int *password)
+{
+	unsigned offered;
+
+	/* A place for each answer. */
+	if (system == NULL || state == NULL || secure == NULL || password == NULL)
+		return EINVAL;
+
+	/* A desktop that signs in with a PIN of its own. */
+	offered = kl_system_capabilities(system);
+	if ((offered & KL_SYSTEM_HAS_SIGN_IN) == 0U)
+		return ENOTSUP;
+
+	/* Told before each enrolled; nothing is known until the first. */
+	if (!system->view.sign_in_known)
+		return EAGAIN;
+
+	/* The PIN's state; one the library does not know is no PIN. */
+	switch (system->view.sign_in_pin) {
+	case KL_SYSTEM_PIN_SET:
+		*state = KL_ACCOUNT_PIN_SET;
+		break;
+	case KL_SYSTEM_PIN_SECURE:
+		*state = KL_ACCOUNT_PIN_SECURE;
+		break;
+	case KL_SYSTEM_PIN_AGAIN:
+		*state = KL_ACCOUNT_PIN_AGAIN;
+		break;
+	default:
+		*state = KL_ACCOUNT_PIN_NONE;
+		break;
+	}
+
+	/* What the computer and the user have. */
+	*secure = (int)system->view.sign_in_secure;
+	*password = (int)system->view.sign_in_password;
+
+	/* Succeeded: the state as told. */
+	return 0;
+}
+
+/*
+ * Asks for a change of the PIN the user signs in with, which the system
+ * confirms and carries out in a dialog of its own.
+ */
+int
+kl_system_account_change(
+	struct kl_system *system,
+	struct kl_window *window,
+	uint32_t what,
+	uint32_t *request)
+{
+	uint32_t change;
+	uint32_t number;
+	int offered;
+
+	/* A system and a window. */
+	if (system == NULL || window == NULL)
+		return EINVAL;
+
+	/* One of the changes, as the protocol names it. */
+	switch (what) {
+	case KL_ACCOUNT_CHANGE_SET_PIN:
+		change = KL_SYSTEM_CHANGE_SET_PIN;
+		break;
+	case KL_ACCOUNT_CHANGE_SET_SECURE_PIN:
+		change = KL_SYSTEM_CHANGE_SET_SECURE_PIN;
+		break;
+	case KL_ACCOUNT_CHANGE_RENEW_SECURE_PIN:
+		change = KL_SYSTEM_CHANGE_RENEW_SECURE_PIN;
+		break;
+	default:
+		return EINVAL;
+	}
+
+	/* A window of the system's connection, with its surface. */
+	if (window->display != system->display || window->surface == NULL)
+		return EINVAL;
+
+	/* A compositor that takes the change, still there. */
+	offered = system_sign_in_offered(system);
+	if (!offered)
+		return ENOTSUP;
+
+	/* A refusal of an earlier request is not this one's. */
+	system->view.refused_request = 0U;
+	system->view.refused_reason[0] = '\0';
+
+	/* Sent with the application's next flush; no secret goes with it. */
+	number = system_number(system, request);
+	wl_proxy_marshal(system->account, KL_SYSTEM_ACCOUNT_CHANGE, number, window->surface, change);
+
+	/* Succeeded: the answer comes as a result. */
+	return 0;
+}
+
+/* Gives how many of this machine's registrations the last reset removed. */
 unsigned
 kl_system_account_key_removed(
 	const struct kl_system *system)
@@ -5383,6 +5586,27 @@ system_account_added(
 	system->view.key_added_name[0] = '\0';
 	if (name != NULL)
 		(void)snprintf(system->view.key_added_name, sizeof(system->view.key_added_name), "%s", name);
+}
+
+/* Keeps what the user signs in with, told before each enrolled. */
+static void
+system_account_sign_in(
+	void *data,
+	struct wl_proxy *proxy,
+	uint32_t pin,
+	uint32_t secure,
+	uint32_t password)
+{
+	struct kl_system *system;
+
+	UNUSED_PARAMETER(proxy);
+
+	/* Known now (enrolled, which follows, says it changed). */
+	system = data;
+	system->view.sign_in_known = 1U;
+	system->view.sign_in_pin = pin;
+	system->view.sign_in_secure = secure != 0U;
+	system->view.sign_in_password = password != 0U;
 }
 
 /* Keeps an answered request of any object. */
@@ -7014,6 +7238,129 @@ system_machine_mount(
 
 	/* Kept until the answer's result. */
 	system_view_machine_mount(&system->view, &mount);
+}
+
+/* The system's time zone of the answer being received. */
+static void
+system_machine_time_zone(
+	void *data,
+	struct wl_proxy *proxy,
+	const char *name)
+{
+	struct kl_system *system;
+	int valid;
+
+	UNUSED_PARAMETER(proxy);
+
+	/* An invalid or overlong name is treated as empty. */
+	system = data;
+	valid = system_timezone_valid(name);
+	if (!valid)
+		name = "";
+
+	/* Kept until the answer's result. */
+	system_view_machine_time_zone(&system->view, name);
+}
+
+/* The installed release tag and install medium flag of the answer being received. */
+static void
+system_machine_install(
+	void *data,
+	struct wl_proxy *proxy,
+	const char *release,
+	uint32_t flags)
+{
+	struct kl_machine_install install;
+	struct kl_system *system;
+	int valid;
+
+	UNUSED_PARAMETER(proxy);
+
+	/* An invalid or overlong release tag is treated as empty. */
+	system = data;
+	memset(&install, 0, sizeof(install));
+	valid = system_install_release_valid(release);
+	if (valid)
+		system_view_copy(install.release, sizeof(install.release), release);
+	install.flags = flags & KL_SYSTEM_MACHINE_INSTALL_MEDIUM;
+
+	/* Kept until the answer's result. */
+	system_view_machine_install(&system->view, &install);
+}
+
+/* Reports whether a time zone name matches the Olson name rules. */
+static int
+system_timezone_valid(
+	const char *name)
+{
+	size_t length;
+	size_t index;
+	char character;
+
+	/* Must be non-empty and fit within KL_MACHINE_TIME_ZONE_MAX with NUL. */
+	if (name == NULL)
+		return 0;
+	length = strlen(name);
+	if (length == 0U || length >= KL_MACHINE_TIME_ZONE_MAX)
+		return 0;
+
+	/* Not an absolute path, and not an option. */
+	if (name[0] == '/' || name[0] == '-')
+		return 0;
+
+	/* Each byte must be a letter, a digit, or one of the four allowed marks. */
+	for (index = 0U; index < length; index++) {
+		character = name[index];
+		if (character >= 'a' && character <= 'z')
+			continue;
+		if (character >= 'A' && character <= 'Z')
+			continue;
+		if (character >= '0' && character <= '9')
+			continue;
+		if (character == '/' || character == '_' || character == '+' || character == '-')
+			continue;
+
+		/* A byte the name may not hold. */
+		return 0;
+	}
+
+	/* No parent directory step. */
+	if (strstr(name, "..") != NULL)
+		return 0;
+
+	/* No empty component. */
+	if (strstr(name, "//") != NULL)
+		return 0;
+
+	/* Valid Olson name. */
+	return 1;
+}
+
+/* Reports whether an installed release tag fits and contains only printable ASCII. */
+static int
+system_install_release_valid(
+	const char *release)
+{
+	size_t length;
+	size_t index;
+	unsigned char byte;
+
+	/* Must be non-empty and fit within the release field with its NUL. */
+	if (release == NULL)
+		return 0;
+	length = strlen(release);
+	if (length == 0U || length >= KL_SYSTEM_MACHINE_RELEASE_MAX)
+		return 0;
+
+	/* Rejects control characters and DEL. */
+	for (index = 0U; index < length; index++) {
+		byte = (unsigned char)release[index];
+		if (byte < 0x20U || byte == 0x7fU)
+			return 0;
+	}
+
+	/* Valid release tag. */
+	return 1;
 }
 
 /* Keeps the snapshot's descriptor of a request under way; one of no request under way is closed. */

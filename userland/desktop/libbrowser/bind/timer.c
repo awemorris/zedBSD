@@ -18,9 +18,15 @@
  * The queue is a binary heap: a timer comes before the two after it
  * (places 2n + 1 and 2n + 2) by its due time, then by its sequence, so
  * the one to run next is found without a look at those that wait.
+ *
+ * The tasks of window.scheduler wait in a queue of their own, ordered by
+ * priority (scheduler.c); a round takes the first of each queue and runs
+ * the one whose turn it is.
  */
 
 #include "bind/internal.h"
+#include "bind/canvas-placeholder.h"
+#include "bind/webgl.h"
 #include "base/stats.h"
 
 #include <assert.h>
@@ -63,23 +69,34 @@ static void timer_replace(struct bind_window *window, size_t index);
 static double timer_effective_due(const struct bind_window *window, const struct bind_timer *timer);
 static void timer_first(const struct bind_window *window, size_t index, double until, uint64_t limit, size_t *first);
 static void timer_remove(struct bind_window *window, size_t index);
-static int timer_string_allowed(struct bind_window *window, struct vm_string *code, int *allowed);
+/* The two places a timer takes a string of code, so a document may ask them for TrustedScript. */
+static const struct bind_trusted_sink timer_timeout_script = {
+	BIND_TRUSTED_SCRIPT, "Failed to execute 'setTimeout' on 'Window'", "Window setTimeout", 0
+};
+static const struct bind_trusted_sink timer_interval_script = {
+	BIND_TRUSTED_SCRIPT, "Failed to execute 'setInterval' on 'Window'", "Window setInterval", 0
+};
+
+static int timer_string_allowed(struct bind_window *window, vm_value code, int *allowed);
 static int timer_add(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned flags, vm_value *result);
 static int timer_queue(struct vm_realm *realm, vm_value callback, vm_value arguments, double delay, unsigned flags, uint32_t *id);
 static int timer_clear(struct vm_realm *realm, const vm_value *args, unsigned count, int own, int animation);
 static void timer_drop(struct bind_window *window, uint32_t id, int own, int animation);
 static int timer_frame_add(struct vm_realm *realm, const vm_value *args, unsigned count, int own, vm_value *result);
 static int timer_find_due(const struct bind_window *window, uint64_t limit, size_t *index);
-static int timer_run(struct bind_window *window, const struct bind_timer *timer);
-static int timer_run_due(struct bind_window *window);
+static int timer_task_first(const struct bind_window *window, const struct bind_task *task, int found, size_t index, uint64_t limit, int ran_other);
+static int timer_find_frame(const struct bind_window *window, uint64_t limit, size_t *index);
+static int timer_run(struct vm_cover cover, struct bind_window *window, const struct bind_timer *timer);
+static int timer_run_due(struct vm_cover cover, struct bind_window *window);
 static struct bind_window *timer_frame_root(struct bind_window *window);
 static void timer_frame_set(struct bind_window *window, struct bind_timer *timer);
-static int timer_run_frame(struct bind_window *window, uint64_t limit, const struct bind_timer *first);
+static int timer_hook(struct vm_cover cover, struct bind_window *window, struct vm_cell *function, vm_value argument, const char *what);
+static int timer_run_frame(struct vm_cover cover, struct bind_window *window, uint64_t limit, const struct bind_timer *first);
 static int timer_frame_keep(struct bind_window *window, const struct bind_timer *timer);
 static int timer_compare_sequence(const void *left, const void *right);
 
 static int timer_waits_frame(const struct bind_window *window, const struct bind_timer *timer);
-static int timer_run_children(struct bind_window *window, int *presented);
+static int timer_run_children(struct vm_cover cover, struct bind_window *window, int *presented);
 
 /*
  * Reports whether an animation frame of the window waits for a present
@@ -133,6 +150,20 @@ bind_next_timer(
 	/* The steps that follow a change of the viewport are due at once. */
 	found = 0;
 	if (bind_viewport_steps_pending(window)) {
+		*due = window->now;
+		found = 1;
+	}
+
+	/* So are the changes of the cookies cookieStore listens for. */
+	waits = bind_cookie_steps_pending(window);
+	if (waits) {
+		*due = window->now;
+		found = 1;
+	}
+
+	/* A scheduled task that waits runs in the next round, also where the window is not seen. */
+	waits = bind_scheduler_waits(window);
+	if (waits) {
 		*due = window->now;
 		found = 1;
 	}
@@ -214,6 +245,7 @@ bind_next_timer(
  */
 static int
 timer_run_children(
+	struct vm_cover cover,
 	struct bind_window *window,
 	int *presented)
 {
@@ -268,16 +300,16 @@ timer_run_children(
 		bind_window_set_time(child, window->now);
 		ran = 1;
 		if (presented == NULL)
-			status = bind_run_timers(child);
+			status = bind_run_timers_covered(cover, child);
 		else {
-			status = bind_run_presented_frame(child, &ran);
+			status = bind_run_presented_frame_covered(cover, child, &ran);
 			if (ran)
 				*presented = 1;
 		}
 
 		/* What the frame's callbacks queued for this window (a removed frame's jobs come here) runs now. */
 		if (status == 0 && ran)
-			status = bind_checkpoint(window);
+			status = bind_checkpoint_covered(cover, window);
 	}
 
 	/* The roots end in reverse order. */
@@ -356,11 +388,45 @@ bind_window_set_screen_tree(
 }
 
 /*
+ * Tells the window, and the frames nested in its document, whether the
+ * program's window is fullscreen (bind_window_set_window_fullscreen).
+ */
+void
+bind_window_set_window_fullscreen_tree(
+	struct bind_window *window,
+	int fullscreen)
+{
+	struct dom_embedder_cursor cursor;
+	struct dom_element *walk;
+	struct bind_window *child;
+
+	/* The window's own. */
+	bind_window_set_window_fullscreen(window, fullscreen);
+
+	/* The frames' documents, to the depth the timers go to. */
+	if (window->document == NULL || window->context_depth >= 64U)
+		return;
+	for (walk = dom_embedder_first(&cursor, window->document); walk != NULL; walk = dom_embedder_next(&cursor)) {
+		child = bind_frame_child(&walk->node);
+		if (child != NULL && !child->detached)
+			bind_window_set_window_fullscreen_tree(child, fullscreen);
+	}
+}
+
+/*
  * Runs the timers due at the window's time, earliest first, each
  * followed by a microtask checkpoint.  Returns 0, or ENOMEM.
  */
 int
 bind_run_timers(
+	struct bind_window *window)
+{
+	return bind_run_timers_covered(VM_COVER_NONE, window);
+}
+
+int
+bind_run_timers_covered(
+	struct vm_cover cover,
 	struct bind_window *window)
 {
 	struct vm_cell *owner;
@@ -376,7 +442,15 @@ bind_run_timers(
 	}
 
 	/* A change of the viewport comes first: the resize event and the media query lists' change events. */
-	status = bind_viewport_steps(window);
+	status = bind_viewport_steps(cover, window);
+	if (status != 0) {
+		if (owner != NULL)
+			vm_heap_remove_root(window->realm->heap, &owner);
+		return status;
+	}
+
+	/* The changes of the cookies cookieStore listens for. */
+	status = bind_cookie_steps(window);
 	if (status != 0) {
 		if (owner != NULL)
 			vm_heap_remove_root(window->realm->heap, &owner);
@@ -393,7 +467,7 @@ bind_run_timers(
 
 	/* The frames' timers run first: their documents loaded before this one's load event. */
 	if (window->context_depth < 64U) {
-		status = timer_run_children(window, NULL);
+		status = timer_run_children(cover, window, NULL);
 		if (status != 0) {
 			if (owner != NULL)
 				vm_heap_remove_root(window->realm->heap, &owner);
@@ -402,7 +476,7 @@ bind_run_timers(
 	}
 
 	/* Keeps the child host alive across every timer callback and checkpoint. */
-	status = timer_run_due(window);
+	status = timer_run_due(cover, window);
 	if (status != 0) {
 		if (owner != NULL)
 			vm_heap_remove_root(window->realm->heap, &owner);
@@ -414,6 +488,97 @@ bind_run_timers(
 		vm_heap_remove_root(window->realm->heap, &owner);
 
 	/* Succeeded: the bounded round has no remaining due callback. */
+	return 0;
+}
+
+/*
+ * Runs the queued securitypolicyviolation event tasks of a window's style
+ * elements and style sheets ahead of a sheet's load or error event, so that
+ * violation observers see the violation before the element's error event.
+ * The violations of other resources (an image the parser met before the script
+ * that listens for them) and other timers stay queued for their own turn.
+ *
+ * Returns 0, or ENOMEM.
+ */
+int
+bind_run_style_violations(
+	struct bind_window *window)
+{
+	struct vm_cell *owner;
+	struct bind_timer *queued;
+	struct bind_timer timer;
+	vm_value hook;
+	uint64_t limit;
+	void *unit;
+	size_t index;
+	size_t best;
+	int found;
+	size_t mark;
+	int status;
+
+	/* Detached windows or windows without a violation hook or queued timers have nothing to run. */
+	if (window == NULL || window->detached || window->violation_hook == NULL || window->timers.count == 0U)
+		return 0;
+
+	/* Keeps a managed child realm alive while callbacks run. */
+	owner = NULL;
+	if (window->realm->managed) {
+		owner = &window->realm->cell;
+		status = vm_heap_add_root(window->realm->heap, &owner);
+		if (status != 0)
+			return status;
+	}
+
+	/* Pins the callback and arguments taken off the queue across collection. */
+	mark = vm_pin_enter(window->realm->heap);
+	timer.callback = VM_VALUE_UNDEFINED;
+	timer.arguments = VM_VALUE_UNDEFINED;
+	vm_pin_local(window->realm->heap, &timer.arguments);
+	vm_pin_local(window->realm->heap, &timer.callback);
+
+	/* Runs only style violation tasks that were queued before this flush, in sequence order. */
+	limit = window->next_sequence;
+	status = 0;
+	for (;;) {
+		if (window->detached || window->scope_closed || window->violation_hook == NULL)
+			break;
+		hook = vm_value_cell(window->violation_hook);
+		found = 0;
+		best = 0U;
+		for (index = 0; index < window->timers.count; index++) {
+			queued = wb_vector_at(&window->timers, index);
+			if (queued->id != 0U || queued->animation || queued->callback != hook || !queued->style_violation)
+				continue;
+			if (queued->sequence >= limit)
+				continue;
+			if (!found || queued->sequence < ((const struct bind_timer *)wb_vector_at(&window->timers, best))->sequence) {
+				best = index;
+				found = 1;
+			}
+		}
+		if (!found)
+			break;
+
+		/* Takes the earliest violation task off the queue and dispatches it in its own unit of work. */
+		timer = *(const struct bind_timer *)wb_vector_at(&window->timers, best);
+		timer_remove(window, best);
+		unit = bind_unit_begin(window, 0);
+		status = timer_run(VM_COVER_NONE, window, &timer);
+		bind_unit_end(unit);
+		if (status != 0)
+			break;
+	}
+
+	/* Releases the pinned values and managed host root. */
+	vm_pin_leave(window->realm->heap, mark);
+	if (owner != NULL)
+		vm_heap_remove_root(window->realm->heap, &owner);
+
+	/* Propagates a callback or allocation failure. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: all queued style violation tasks ran before the caller's event. */
 	return 0;
 }
 
@@ -651,6 +816,9 @@ bind_timer_push(
 	status = wb_vector_push(&window->timers, timer);
 	if (status != 0)
 		return status;
+
+	/* Its callback and arguments may be young: the next copy has to visit them. */
+	window->timers_settled = 0;
 	timer_place(window, window->timers.count - 1U, timer);
 	return 0;
 }
@@ -687,7 +855,22 @@ bind_timers_drop(
 }
 
 /*
- * Marks the callbacks and arguments of a window's timers.
+ * Visits the callbacks and arguments of a window's timers.
+ *
+ * A page may have a very large number of timers waiting, and the young cells
+ * are copied at the end of every callback.  A copy moves young cells alone, and
+ * a cell that is not young never becomes so again: once a copy has found that
+ * no timer refers to a young cell (timers_settled), the next ones have nothing
+ * to do with the queue.  Two things may put a young cell in it after that:
+ *
+ * - a timer that joins it, which bind_timer_push notes.  It is the only place
+ *   that stores a callback or an argument there: the others move whole timers
+ *   within the queue or take them off;
+ * - a marking of all the cells, which gives a slot that refers to a replaced
+ *   object the one in use, and that may be a young one.
+ *
+ * So any walk but a copy visits every timer, and a marking leaves the queue to
+ * be visited by the next copy.
  */
 void
 bind_timers_trace(
@@ -696,16 +879,44 @@ bind_timers_trace(
 {
 	struct bind_timer *timer;
 	size_t index;
+	int copying;
+	int checking;
+	int young;
+
+	/* Whether the walk is a copy of the young cells, or a check, which changes nothing (the older heap has no copy that leaves anything out). */
+	copying = 0;
+	checking = 0;
+#if VM_HEAP_NEW
+	copying = heap_space_of(heap)->visitor->phase == HEAP_PHASE_COPY;
+	checking = heap_space_of(heap)->visitor->phase == HEAP_PHASE_CHECK;
+#endif
 
 	/* Each timer's callback and arguments. */
-	for (index = 0; index < window->timers.count; index++) {
-		/* The stored timer owns both callback and argument values until removal. */
+	young = 0;
+	for (index = 0; index < window->timers.count && !(copying && window->timers_settled); index++) {
 		timer = wb_vector_at(&window->timers, index);
+#if VM_HEAP_NEW
+		/* A copy has nothing to do with one that refers to no young cell (a realm never is one). */
+		if (copying && !vm_value_is_young(heap, timer->callback) && !vm_value_is_young(heap, timer->arguments))
+			continue;
+#endif
+
+		/* The stored timer owns both callback and argument values until removal. */
 		vm_heap_visit_value(heap, &timer->callback);
 		vm_heap_visit_value(heap, &timer->arguments);
 		if (timer->incumbent != NULL && timer->incumbent->managed)
 			vm_heap_mark(heap, &timer->incumbent->cell);
+
+#if VM_HEAP_NEW
+		/* The copy may have left them young, for the next one to move again. */
+		if (vm_value_is_young(heap, timer->callback) || vm_value_is_young(heap, timer->arguments))
+			young = 1;
+#endif
 	}
+
+	/* The copies after this one leave the queue out when it refers to no young cell any more. */
+	if (!checking)
+		window->timers_settled = copying && !young;
 
 	/* The callbacks of the rendering update that is running. */
 	for (index = 0; index < window->frame_callbacks.count; index++) {
@@ -735,6 +946,10 @@ bind_set_timeout(
 
 	UNUSED_PARAMETER(this_value);
 
+	/* The handler is required. */
+	if (count < 1U)
+		return vm_throw_type_error(realm, "Failed to execute 'setTimeout' on 'Window': 1 argument required, but only 0 present.");
+
 	/* A timer that runs once. */
 	status = timer_add(realm, args, count, 0U, result);
 	if (status != 0)
@@ -759,6 +974,10 @@ bind_set_interval(
 	int status;
 
 	UNUSED_PARAMETER(this_value);
+
+	/* The handler is required. */
+	if (count < 1U)
+		return vm_throw_type_error(realm, "Failed to execute 'setInterval' on 'Window': 1 argument required, but only 0 present.");
 
 	/* A timer that repeats. */
 	status = timer_add(realm, args, count, BIND_TIMER_REPEAT, result);
@@ -1137,6 +1356,75 @@ bind_rendering_request(
 	return 0;
 }
 
+/* Holds the document's pagereveal until its view shows it (bind_window_reveal_show). */
+void
+bind_window_reveal_hold(
+	struct bind_window *window)
+{
+	window->reveal_held = 1;
+}
+
+/*
+ * The view shows the page (or a frame's document has loaded): the pagereveal
+ * that is due fires at the next rendering update, which is asked for when
+ * something would hear it; else it has passed.
+ */
+void
+bind_window_reveal_show(
+	struct bind_window *window)
+{
+	int listens;
+
+	window->reveal_held = 0;
+	if (!window->reveal_due || window->hidden)
+		return;
+
+	/* Nothing hears it: a listener added later gets none. */
+	listens = bind_window_listens(window, "pagereveal");
+	if (!listens) {
+		window->reveal_due = 0;
+		return;
+	}
+	(void)bind_rendering_request(window);
+}
+
+/* The document becomes visible: a pagereveal that waited for that gets its rendering update. */
+void
+bind_window_reveal_request(
+	struct bind_window *window)
+{
+	int listens;
+
+	if (!window->reveal_due || window->reveal_held || window->hidden)
+		return;
+	listens = bind_window_listens(window, "pagereveal");
+	if (listens)
+		(void)bind_rendering_request(window);
+}
+
+/* The page comes back out of the back/forward cache: its pagereveal is due again. */
+void
+bind_window_reveal_arm(
+	struct bind_window *window)
+{
+	window->reveal_due = 1;
+}
+
+/*
+ * Nonzero broken: a shown view transition cannot go on, and the next rendering
+ * update has the script side skip it.  0: the transition has ended, so that
+ * what was due for it does not skip the one after it.
+ */
+void
+bind_window_view_transition_break(
+	struct bind_window *window,
+	int broken)
+{
+	window->transition_break_due = broken;
+	if (broken)
+		(void)bind_rendering_request(window);
+}
+
 /*
  * Asks for a rendering update for a scroll: as bind_rendering_request does, but when no update has run since the
  * last present the update is due at once instead of with the next present, so that what the scroll brought into
@@ -1195,7 +1483,7 @@ bind_rendering_request_prompt(
 static int
 timer_string_allowed(
 	struct bind_window *window,
-	struct vm_string *code,
+	vm_value code,
 	int *allowed)
 {
 	struct bind_csp_request request;
@@ -1204,7 +1492,7 @@ timer_string_allowed(
 
 	/* The string's text is what the report quotes. */
 	wb_units_init(&source);
-	status = vm_string_append_units(code, &source);
+	status = vm_text_append_units(vm_text_of(code), &source);
 	if (status != 0) {
 		wb_units_release(&source);
 		return status;
@@ -1232,14 +1520,16 @@ timer_add(
 	unsigned flags,
 	vm_value *result)
 {
+	const struct bind_trusted_sink *sink;
 	struct bind_window *window;
-	struct vm_string *code;
 	vm_value callback;
 	vm_value arguments;
 	vm_value delay_argument;
+	vm_value code_value;
 	double delay;
 	uint32_t id;
 	int callable;
+	int is_code;
 	int allowed;
 	size_t mark;
 	int status;
@@ -1254,13 +1544,32 @@ timer_add(
 	callback = js_argument(args, count, 0);
 	callable = vm_value_is_callable(callback);
 	if (!callable) {
-		status = vm_to_string(realm, callback, &code);
+		/* A document that requires TrustedScript judges the string first; its default policy may run script. */
+		sink = &timer_timeout_script;
+		if ((flags & BIND_TIMER_REPEAT) != 0U)
+			sink = &timer_interval_script;
+		status = bind_trusted_apply(realm, window->document, sink, &callback);
 		if (status != 0)
 			return vm_pin_return(realm->heap, mark, status);
-		callback = vm_value_cell(code);
+		window = bind_window_of(realm);
+		if (window == NULL) {
+			*result = vm_value_number(0.0);
+			return vm_pin_return(realm->heap, mark, 0);
+		}
+
+		/* A TrustedScript gives its code as it is; anything else is converted. */
+		code_value = VM_VALUE_UNDEFINED;
+		is_code = bind_trusted_code(realm, callback, &code_value);
+		if (is_code) {
+			callback = code_value;
+		} else {
+			status = vm_value_to_string(realm, callback, &callback);
+			if (status != 0)
+				return vm_pin_return(realm->heap, mark, status);
+		}
 
 		/* A policy that does not allow 'unsafe-eval' keeps a string from becoming a timer: its number is given, and nothing is queued. */
-		status = timer_string_allowed(window, code, &allowed);
+		status = timer_string_allowed(window, callback, &allowed);
 		if (status != 0)
 			return vm_pin_return(realm->heap, mark, status);
 		if (!allowed) {
@@ -1361,6 +1670,8 @@ timer_queue(
 	timer.script = (flags & TIMER_SCRIPT) != 0U;
 	timer.id = timer.own ? window->next_own_timer_id : window->next_timer_id;
 	timer.due = bind_window_current_time(window) + delay;
+	if ((flags & BIND_TIMER_FRONT) != 0U)
+		timer.due = 0.0;
 	timer.interval = delay;
 
 	/* Repeating timers retain the established minimum period. */
@@ -1393,21 +1704,30 @@ timer_queue(
 /* Runs the finite due-timer round while its public caller retains the host. */
 static int
 timer_run_due(
+	struct vm_cover cover,
 	struct bind_window *window)
 {
+	const struct bind_task *task;
 	struct bind_timer *queued;
 	struct bind_timer timer;
 	uint64_t limit;
+	uint64_t sequence;
+	uint32_t rank;
 	int64_t started;
 	void *unit;
 	size_t index;
 	int found;
+	int task_first;
+	int ran_other;
+	int waits;
+	int yield;
 	size_t mark;
 	int status;
 
-	/* Detached contexts cannot deliver callbacks, including newly queued timers. */
+	/* Detached contexts cannot deliver callbacks, including newly queued timers and tasks. */
 	if (window->detached) {
 		bind_timers_drop(window);
+		bind_scheduler_drop(window);
 		return 0;
 	}
 
@@ -1416,55 +1736,196 @@ timer_run_due(
 	vm_pin_local(window->realm->heap, &timer.arguments);
 	vm_pin_local(window->realm->heap, &timer.callback);
 
-	/* Only the timers made before this round run in it. */
+	/* Only the timers and the user-visible tasks made before this round run in it. */
 	limit = window->next_sequence;
 	started = wb_stats_now_us();
+	ran_other = 0;
+
+	/*
+	 * A task ahead of every timer would keep a due rendering update waiting for as long as such tasks are queued, so
+	 * that update goes first in the round: a page's frames are drawn between its tasks.
+	 */
+	found = 0;
+	task = bind_scheduler_first(window);
+	if (task != NULL && task->rank > BIND_TASK_RANK_VISIBLE)
+		found = timer_find_frame(window, limit, &index);
+	if (found) {
+		timer = *(const struct bind_timer *)wb_vector_at(&window->timers, index);
+		timer_remove(window, index);
+		ran_other = 1;
+		status = timer_run_frame(cover, window, limit, &timer);
+		if (status != 0)
+			return vm_pin_return(window->realm->heap, mark, status);
+	}
+
+	/* The round: the first of the timers and of the scheduled tasks, one unit of work at a time. */
 	for (;;) {
 		/* A worker that closed itself runs no more tasks. */
 		if (window->scope_closed)
 			break;
 
-		/* Chooses the next eligible timer from this round's original generation. */
+		/* The first due timer of this round's original generation, against the first scheduled task. */
 		found = timer_find_due(window, limit, &index);
-		if (!found)
-			break;
+		task = bind_scheduler_first(window);
+		task_first = 0;
+		if (task != NULL)
+			task_first = timer_task_first(window, task, found, index, limit, ran_other);
 
-		/* An interval stays for its next period (as the newest timer); a timeout goes. */
-		queued = wb_vector_at(&window->timers, index);
-		timer = *queued;
-		if (timer.repeat) {
-			queued->due = window->now + timer.interval;
-			queued->sequence = window->next_sequence;
-			window->next_sequence++;
-			timer_replace(window, index);
-		} else {
-			timer_remove(window, index);
-		}
-
-		/* An animation frame starts the rendering update (the timer was taken off the queue as the update's first). */
-		if (timer.animation) {
-			status = timer_run_frame(window, limit, &timer);
+		/* The scheduled task, a unit of work of its own (a task of the event loop). */
+		if (task_first) {
+			rank = task->rank;
+			sequence = window->next_sequence;
+			unit = bind_unit_begin(window, 0);
+			status = bind_scheduler_run_covered(cover, window);
+			bind_unit_end(unit);
 			if (status != 0)
 				return vm_pin_return(window->realm->heap, mark, status);
-			continue;
+
+			/* A background task that queued something (a timer or a task) ends the round, so what it queued comes first. */
+			if (rank >= BIND_TASK_RANK_VISIBLE)
+				ran_other = 1;
+			else if (window->next_sequence != sequence)
+				break;
+		} else {
+			/* Nothing of this round is left. */
+			if (!found)
+				break;
+			ran_other = 1;
+
+			/* An interval stays for its next period (as the newest timer); a timeout goes. */
+			queued = wb_vector_at(&window->timers, index);
+			timer = *queued;
+			if (timer.repeat) {
+				queued->due = window->now + timer.interval;
+				queued->sequence = window->next_sequence;
+				window->next_sequence++;
+				timer_replace(window, index);
+			} else {
+				timer_remove(window, index);
+			}
+
+			/* An animation frame starts the rendering update (the timer was taken off the queue as the update's first). */
+			if (timer.animation) {
+				status = timer_run_frame(cover, window, limit, &timer);
+				if (status != 0)
+					return vm_pin_return(window->realm->heap, mark, status);
+				continue;
+			}
+
+			/* The callback, with its checkpoint: a unit of work of its own (a task of the event loop). */
+			unit = bind_unit_begin(window, 0);
+			status = timer_run(cover, window, &timer);
+			bind_unit_end(unit);
+			if (status != 0)
+				return vm_pin_return(window->realm->heap, mark, status);
 		}
 
-		/* The callback, with its checkpoint: a unit of work of its own (a task of the event loop). */
-		unit = bind_unit_begin(window, 0);
-		status = timer_run(window, &timer);
-		bind_unit_end(unit);
-		if (status != 0)
-			return vm_pin_return(window->realm->heap, mark, status);
-
-		/* A round that ran long while an input or a frame waits ends here: the timers left, in their order, run in the next round. */
-		if (!timer.animation && window->host.yield != NULL && wb_stats_now_us() - started > TIMER_ROUND_BUDGET_US) {
-			if (window->host.yield(window->host.context))
+		/*
+		 * A round that ran long ends here when a task waits, or an input or a frame does: what is left, in its
+		 * order, runs in the next round.
+		 */
+		if (wb_stats_now_us() - started > TIMER_ROUND_BUDGET_US) {
+			waits = bind_scheduler_waits(window);
+			if (waits)
+				break;
+			yield = 0;
+			if (window->host.yield != NULL)
+				yield = window->host.yield(window->host.context);
+			if (yield)
 				break;
 		}
 	}
 
-	/* Succeeded: no timer made before the round is due. */
+	/* Succeeded: nothing of the round is due. */
 	return vm_pin_return(window->realm->heap, mark, 0);
+}
+
+/*
+ * Whether the first scheduled task of the window runs now, ahead of the
+ * first due timer of the round (found, at index), rather than the timer.
+ */
+static int
+timer_task_first(
+	const struct bind_window *window,
+	const struct bind_task *task,
+	int found,
+	size_t index,
+	uint64_t limit,
+	int ran_other)
+{
+	const struct bind_timer *timer;
+
+	/* A continuation of a user-visible task and a user-blocking task run ahead of every timer, however new. */
+	if (task->rank > BIND_TASK_RANK_VISIBLE)
+		return 1;
+
+	/* A user-visible task shares the timers' order: made before the round, and before the first due timer. */
+	if (task->rank == BIND_TASK_RANK_VISIBLE) {
+		if (task->sequence >= limit)
+			return 0;
+		if (!found)
+			return 1;
+		timer = wb_vector_at(&window->timers, index);
+		if (task->due != timer->due)
+			return task->due < timer->due;
+		return task->sequence < timer->sequence;
+	}
+
+	/* A background task runs only in a round that has nothing else to run. */
+	if (found)
+		return 0;
+	if (ran_other)
+		return 0;
+
+	/* Succeeded: nothing else waits, so the background task's turn has come. */
+	return 1;
+}
+
+/*
+ * Finds the oldest due animation frame of the round that waits for no present: the start of a rendering update.
+ */
+static int
+timer_find_frame(
+	const struct bind_window *window,
+	uint64_t limit,
+	size_t *index)
+{
+	const struct bind_timer *timer;
+	const struct bind_timer *best;
+	double effective;
+	size_t walk;
+	int waits;
+	int before;
+
+	/* Each animation frame that could run now. */
+	best = NULL;
+	for (walk = 0; walk < window->timers.count; walk++) {
+		timer = wb_vector_at(&window->timers, walk);
+		if (!timer->animation || timer->sequence >= limit)
+			continue;
+		effective = timer_effective_due(window, timer);
+		if (effective > window->now)
+			continue;
+		waits = timer_waits_frame(window, timer);
+		if (waits)
+			continue;
+
+		/* The one that runs first of those found so far. */
+		if (best != NULL) {
+			before = timer_before(timer, best);
+			if (!before)
+				continue;
+		}
+		best = timer;
+		*index = walk;
+	}
+
+	/* None is due. */
+	if (best == NULL)
+		return 0;
+
+	/* Succeeded: an update is due. */
+	return 1;
 }
 
 /*
@@ -1479,9 +1940,19 @@ bind_run_presented_frame(
 	struct bind_window *window,
 	int *ran)
 {
+	return bind_run_presented_frame_covered(VM_COVER_NONE, window, ran);
+}
+
+int
+bind_run_presented_frame_covered(
+	struct vm_cover cover,
+	struct bind_window *window,
+	int *ran)
+{
 	struct bind_timer *queued;
 	struct bind_timer timer;
 	const struct bind_timer *best;
+	struct vm_cell *owner;
 	double effective;
 	size_t index;
 	size_t found;
@@ -1492,6 +1963,15 @@ bind_run_presented_frame(
 	*ran = 0;
 	if (window->detached)
 		return 0;
+
+	/* Keeps a managed child realm alive across the frame's callbacks. */
+	owner = NULL;
+	if (window->realm->managed) {
+		owner = &window->realm->cell;
+		status = vm_heap_add_root(window->realm->heap, &owner);
+		if (status != 0)
+			return status;
+	}
 
 	/* The oldest animation frame whose present came. */
 	best = NULL;
@@ -1515,23 +1995,30 @@ bind_run_presented_frame(
 	vm_pin_local(window->realm->heap, &timer.callback);
 
 	/* Taken off the queue (an animation frame does not repeat), then the update it starts. */
+	status = 0;
 	if (best != NULL) {
 		queued = wb_vector_at(&window->timers, found);
 		timer = *queued;
 		timer_remove(window, found);
 		*ran = 1;
-		status = timer_run_frame(window, window->next_sequence, &timer);
-		if (status != 0 || window->detached)
-			return vm_pin_return(window->realm->heap, mark, status);
+		status = timer_run_frame(cover, window, window->next_sequence, &timer);
+		if (status != 0 || window->detached) {
+			vm_pin_leave(window->realm->heap, mark);
+			if (owner != NULL)
+				vm_heap_remove_root(window->realm->heap, &owner);
+			return status;
+		}
 	}
 
 	/* The frames' updates, which their animation frames' presents (the window's count) made due too. */
-	if (window->document == NULL || window->context_depth >= 64U)
-		return vm_pin_return(window->realm->heap, mark, 0);
-	status = timer_run_children(window, ran);
+	if (window->document != NULL && window->context_depth < 64U)
+		status = timer_run_children(cover, window, ran);
 
 	/* Gives the answer back. */
-	return vm_pin_return(window->realm->heap, mark, status);
+	vm_pin_leave(window->realm->heap, mark);
+	if (owner != NULL)
+		vm_heap_remove_root(window->realm->heap, &owner);
+	return status;
 }
 
 /* Orders the callbacks of a rendering update by the order they were made in. */
@@ -1561,6 +2048,7 @@ timer_compare_sequence(
  */
 static int
 timer_run_frame(
+	struct vm_cover cover,
 	struct bind_window *window,
 	uint64_t limit,
 	const struct bind_timer *first)
@@ -1577,6 +2065,7 @@ timer_run_frame(
 	int internal;
 	int eligible;
 	int stopped;
+	struct vm_cell *ending;
 	int kept_any;
 	int moving;
 	int waiting;
@@ -1584,6 +2073,8 @@ timer_run_frame(
 	int status;
 	size_t mark;
 	int rest;
+	int listens;
+	int behind;
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(window->realm->heap);
@@ -1596,7 +2087,7 @@ timer_run_frame(
 			return vm_pin_return(window->realm->heap, mark, 0);
 		copy = *first;
 		unit = bind_unit_begin(window, 0);
-		status = timer_run(window, &copy);
+		status = timer_run(cover, window, &copy);
 		bind_unit_end(unit);
 		return vm_pin_return(window->realm->heap, mark, status);
 	}
@@ -1628,7 +2119,25 @@ timer_run_frame(
 			window->scroll_motion_wanted = 1;
 	}
 	steps_from = window->next_sequence;
-	steps_to = steps_from;
+
+	/* The reveal step: the document's first rendering update fires pagereveal, before the scroll steps and the callbacks. */
+	if (window->reveal_due && !window->reveal_held && !window->hidden) {
+		window->reveal_due = 0;
+		listens = bind_window_listens(window, "pagereveal");
+		if (listens && window->page_hook != NULL) {
+			unit = bind_unit_begin(window, 0);
+			status = timer_hook(cover, window, window->page_hook, vm_value_int32(1), "pagereveal");
+			bind_unit_end(unit);
+			if (status != 0) {
+				if (!window->detached)
+					(void)timer_frame_keep(window, first);
+				return vm_pin_return(window->realm->heap, mark, status);
+			}
+			if (window->detached)
+				return vm_pin_return(window->realm->heap, mark, 0);
+		}
+	}
+	steps_to = window->next_sequence;
 	if (window->scroll_pending.count != 0) {
 		unit = bind_unit_begin(window, 0);
 		status = bind_scroll_steps(window);
@@ -1663,6 +2172,10 @@ timer_run_frame(
 		(void)timer_frame_keep(window, first);
 		return vm_pin_return(window->realm->heap, mark, status);
 	}
+
+	/* The scroll timelines are sampled where their scrollers are now. */
+	if (window->timelines != 0U && window->host.timeline_tick != NULL)
+		window->host.timeline_tick(window->host.context, window);
 
 	/* The animations are brought to the frame's time before any callback (update animations). */
 	(void)bind_window_animation_tick(window, &rest);
@@ -1710,15 +2223,58 @@ timer_run_frame(
 			window->now = frame_now;
 	}
 
+	/* The videos' new pictures, before the animation frame callbacks; a unit of work of its own. */
+	status = 0;
+	if (window->video_frames && window->video_frame_hook != NULL && !window->detached) {
+		window->video_frames = 0;
+		unit = bind_unit_begin(window, 0);
+		status = timer_hook(cover, window, window->video_frame_hook, vm_value_number(window->now), "a video frame callback");
+		bind_unit_end(unit);
+	}
+
+	/*
+	 * A window behind the device first gives the page the pictures that are done and submits the ones drawn since,
+	 * which its callbacks would otherwise draw over; while it stays behind, its callbacks wait for a later update.
+	 */
+	behind = bind_webgl_behind(window);
+	if (status == 0 && behind && !window->detached) {
+		unit = bind_unit_begin(window, 0);
+		status = bind_webgl_deliver(window);
+		bind_unit_end(unit);
+		behind = bind_webgl_behind(window);
+	}
+
+	/* Out of memory or a task asked to end leaves the animation frame callbacks to the next update. */
+	if (status != 0) {
+		kept_any = 0;
+		for (index = 0; index < window->frame_callbacks.count; index++)
+			kept_any |= timer_frame_keep(window, wb_vector_at(&window->frame_callbacks, index));
+		window->rendering_active = 0;
+		if (!kept_any)
+			(void)bind_rendering_request(window);
+		wb_vector_clear(&window->frame_callbacks);
+		return vm_pin_return(window->realm->heap, mark, status);
+	}
+
 	/* Each callback runs as a task of its own; a cancelled one is empty. */
 	stopped = 0;
-	for (index = 0; index < window->frame_callbacks.count; index++) {
+	for (index = 0; index < window->frame_callbacks.count && !window->detached; index++) {
 		queued = wb_vector_at(&window->frame_callbacks, index);
 		if (queued->callback == VM_VALUE_EMPTY)
 			continue;
 		copy = *queued;
+
+		/* A window behind the device keeps the page's callbacks (the browser's own run) for a later frame. */
+		if (behind && copy.id != 0U && !copy.own) {
+			timer_frame_set(window, &copy);
+			if (copy.frame == 0U && copy.due <= window->now)
+				copy.due = window->now + TIMER_FRAME;
+			(void)timer_frame_keep(window, &copy);
+			continue;
+		}
+
 		unit = bind_unit_begin(window, 0);
-		status = timer_run(window, &copy);
+		status = timer_run(cover, window, &copy);
 		bind_unit_end(unit);
 		if (window->detached)
 			break;
@@ -1726,6 +2282,20 @@ timer_run_frame(
 			stopped = 1;
 			break;
 		}
+	}
+
+	/* The pictures OffscreenCanvases drew go to their placeholders; a unit of work of its own. */
+	if (status == 0 && !window->detached && window->canvas_noted != NULL) {
+		unit = bind_unit_begin(window, 0);
+		status = bind_canvas_placeholders_deliver(window);
+		bind_unit_end(unit);
+	}
+
+	/* So do the pictures of the WebGL contexts that drew; a unit of work of its own. */
+	if (status == 0 && !window->detached && window->webgl_noted) {
+		unit = bind_unit_begin(window, 0);
+		status = bind_webgl_deliver(window);
+		bind_unit_end(unit);
 	}
 
 	/* The page's rendering is updated after the callbacks, so that what they changed is laid out once; a unit of work of its own. */
@@ -1745,9 +2315,30 @@ timer_run_frame(
 	/* Then the observers, in a unit of work of their own. */
 	if (status == 0 && !window->detached) {
 		unit = bind_unit_begin(window, 0);
-		status = bind_environment_rendering(window);
+		status = bind_environment_rendering_covered(cover, window);
 		bind_unit_end(unit);
 	}
+
+	/* A view transition that cannot go on (the update split a box it shows) is skipped; a unit of work of its own. */
+	if (status == 0 && !window->detached && window->transition_break_due && window->page_hook != NULL) {
+		window->transition_break_due = 0;
+		unit = bind_unit_begin(window, 0);
+		status = timer_hook(cover, window, window->page_hook, vm_value_int32(2), "a view transition");
+		bind_unit_end(unit);
+	}
+
+	/* A view transition that waits for the end of an update captures what this one shows; a unit of work of its own. */
+	if (status == 0 && !window->detached && window->rendering_end != NULL) {
+		unit = bind_unit_begin(window, 0);
+		ending = window->rendering_end;
+		window->rendering_end = NULL;
+		status = timer_hook(cover, window, ending, vm_value_number(window->now), "a view transition");
+		bind_unit_end(unit);
+	}
+
+	/* The update is shown: the events that waited for it become their entries. */
+	if (status == 0 && !window->detached)
+		bind_performance_event_presented(window);
 	window->rendering_active = 0;
 
 	/* A callback that stopped the update leaves the callbacks after it, and the observers, to the next update. */
@@ -1765,6 +2356,44 @@ timer_run_frame(
 		return vm_pin_return(window->realm->heap, mark, status);
 
 	/* Succeeded: the rendering update is done. */
+	return vm_pin_return(window->realm->heap, mark, 0);
+}
+
+/*
+ * Calls a function of the prelude that waits for a rendering update with one
+ * argument (the videos with a new picture call their requestVideoFrameCallback
+ * callbacks and a view transition captures the old state with the update's
+ * time, pagereveal fires with its operation), then runs the microtasks it
+ * queued.  Returns 0, ENOMEM or VM_TERMINATED.
+ */
+static int
+timer_hook(
+	struct vm_cover cover,
+	struct bind_window *window,
+	struct vm_cell *function,
+	vm_value argument,
+	const char *what)
+{
+	vm_value returned;
+	size_t mark;
+	int status;
+
+	/* Keeps in a slot what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &returned);
+
+	/* The call; an exception of the hook is reported like a callback's. */
+	status = vm_call(window->realm, vm_value_cell(function), VM_VALUE_UNDEFINED, &argument, 1, &returned);
+	status = bind_callback_status(window, status, what);
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+
+	/* The microtasks the callbacks queued. */
+	status = bind_checkpoint_covered(cover, window);
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+
+	/* Succeeded: the function and what it queued have run. */
 	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
@@ -1814,7 +2443,7 @@ timer_find_due(
 	return 1;
 }
 
-/* Tells whether a timer is an animation frame that waits for a present still. */
+/* Tells whether a timer is an animation frame that waits still: for a present, or for the rendering of its window to go on. */
 static int
 timer_waits_frame(
 	const struct bind_window *window,
@@ -1822,6 +2451,18 @@ timer_waits_frame(
 {
 	uint64_t presented;
 	int counted;
+	int blocked;
+
+	/* A window whose rendering waits has no animation frame. */
+	if (timer->animation && window->frames_suppressed)
+		return 1;
+
+	/* Nor has one whose document's render-blocking elements are still waited for. */
+	if (timer->animation && window->host.render_blocked != NULL) {
+		blocked = window->host.render_blocked(window->host.context);
+		if (blocked)
+			return 1;
+	}
 
 	/* Only an animation frame of presented frames waits. */
 	if (timer->frame == 0U || window->host.frame_count == NULL)
@@ -1846,13 +2487,19 @@ timer_waits_frame(
 /* Runs one timer's callback (a function with its arguments, or a string as a script), then a checkpoint. */
 static int
 timer_run(
+	struct vm_cover cover,
 	struct bind_window *window,
 	const struct bind_timer *timer)
 {
 	struct vm_realm *realm;
+	struct vm_realm *incumbent;
 	struct vm_object *array;
 	struct wb_units source;
 	vm_value arguments[TIMER_ARGUMENTS_MAX];
+	vm_value callee;
+	vm_value this_value;
+	vm_value kept_incumbent;
+	vm_value kept_realm;
 	vm_value returned;
 	struct vm_incumbent_saved saved;
 	unsigned count;
@@ -1874,7 +2521,7 @@ timer_run(
 		}
 
 		/* Runs only a completely copied source buffer through the production interpreter. */
-		status = bind_run_script(window, source.data, source.length, "a timer");
+		status = bind_run_script_covered(cover, window, source.data, source.length, "a timer");
 		if (status != 0) {
 			wb_units_release(&source);
 			return status;
@@ -1892,6 +2539,10 @@ timer_run(
 	for (slot = 0; slot < TIMER_ARGUMENTS_MAX; slot++)
 		arguments[slot] = VM_VALUE_UNDEFINED;
 	vm_pin_local_values(realm->heap, arguments, TIMER_ARGUMENTS_MAX);
+	vm_pin_local(realm->heap, &callee);
+	vm_pin_local(realm->heap, &this_value);
+	vm_pin_local(realm->heap, &kept_incumbent);
+	vm_pin_local(realm->heap, &kept_realm);
 	vm_pin_local(realm->heap, &returned);
 
 	/* A function gets the time (an animation frame's) or the arguments given with it. */
@@ -1911,17 +2562,24 @@ timer_run(
 	 * could not report is said and the timer's microtasks still run; running
 	 * out of memory or a request to end stops.
 	 */
-	if (timer->incumbent != NULL)
-		vm_incumbent_enter(realm->heap, timer->incumbent, &saved);
-	status = vm_call(realm, timer->callback, vm_value_cell(realm->shown), arguments, count, &returned);
-	if (timer->incumbent != NULL)
+	callee = timer->callback;
+	this_value = vm_value_cell(realm->shown);
+	if (realm->managed)
+		vm_keep(&kept_realm, realm);
+	incumbent = timer->incumbent;
+	if (incumbent != NULL && incumbent->managed)
+		vm_keep(&kept_incumbent, incumbent);
+	if (incumbent != NULL)
+		vm_incumbent_enter(realm->heap, incumbent, &saved);
+	status = vm_function_call_covered(cover, realm, &callee, &this_value, arguments, count, &returned);
+	if (incumbent != NULL)
 		vm_incumbent_leave(realm->heap, &saved);
 	status = bind_callback_status(window, status, timer->animation ? "an animation frame" : "a timer");
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
 	/* The microtasks the callback queued. */
-	status = bind_checkpoint(window);
+	status = bind_checkpoint_covered(cover, window);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 

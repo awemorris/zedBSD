@@ -13,16 +13,18 @@
 set -u
 cd "$(dirname -- "$0")/.."
 out=${1:-${TMPDIR:-build/tmp}/browser-http-framing}
-build=build/browser-linux
+build=${MIKUSCAPE_LINUX_BUILD:-build/browser-linux}
 library=$build/lib/libbrowser.so
 mkdir -p "$out"
 [ -f "$library" ] || { echo "FAIL (no $library: build the Linux browser first)"; exit 1; }
+. ./tests/browser-host-heap.sh
+heap_flags=$(browser_host_heap_flags "$build") || { echo "FAIL (heap)"; exit 1; }
 
 # The library's link command, as make would run it again, gives its objects and libraries.
-link=$(make -s -f apps/browser/linux/Makefile -n -W "$build/obj/userland/desktop/libbrowser/vm/object.o" "$library" 2>/dev/null |
-	grep -- ' -shared ')
+link=$(make -s -f apps/browser/linux/Makefile MIKUSCAPE_LINUX_BUILD="$build" -n -W "$build/obj/userland/desktop/libbrowser/vm/object.o" "$library" 2>/dev/null |
+	grep -- '-soname,libbrowser.so ')
 [ -n "$link" ] || { echo "FAIL (no link command for $library)"; exit 1; }
-flags="-std=gnu17 -D_GNU_SOURCE -O1 -g -Wall -Wextra -I. -Iapps/keiland/include -I$build/include -Iuserland/desktop/libbrowser"
+flags="-std=gnu17 -D_GNU_SOURCE -O1 -g -Wall -Wextra $heap_flags -I. -Iapps/keiland/include -I$build/include -Iuserland/desktop/libbrowser"
 sanitize=
 if [ "${SANITIZE:-0}" = 1 ]; then
 	sanitize="-fsanitize=address,undefined -fno-sanitize-recover=all"

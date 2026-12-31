@@ -9,7 +9,7 @@
   var SELECTION = { focus: function () { return null; }, text: function () { return ''; }, html: function () { return ''; }, all: function () { }, rendered: null, modify: null,
                     points: function () { return null; }, put: function () { }, span: function () { }, move: function () { },
                     range: function () { return null; }, host: function () { return null; }, pointer: null, unit: null,
-                    anchor: function () { return null; } };
+                    anchor: function () { return null; }, ends: function () { return null; }, same: function () { return false; } };
   if (typeof g.Range === 'function' && typeof g.AbstractRange === 'function' && typeof g.Document === 'function' && typeof g.ShadowRoot === 'function') (function () {
     var TOKEN = {}, AR = g.AbstractRange.prototype, R = g.Range.prototype;
     function getter(proto, name) { return UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(proto, name).get); }
@@ -91,6 +91,8 @@
     }
     function set(st, range, backward) {
       var host, next, held, same, paint;
+      // A selection set, even where it already is, closes the undo history's open entry of an editing host.
+      if (UNDO) UNDO.moved();
       // A selection that changes forgets the column (one set where it already is does not).
       if (st.column && (!range || !sameEnds(st.column.ends, ends(range, !!backward)))) st.column = null;
       // A selection set where it already is (as it was last set, and as its range is now) changes nothing: no event, no paint.
@@ -333,18 +335,22 @@
       return s;
     });
     // What the engine asks of the window's selection: put the caret at a point (0, a null node empties it), give its text
-    // (1), select with the pointer (2, selection-pointer.js), or hear that an element gets the focus (3).
+    // (1), select with the pointer (2, selection-pointer.js), hear that an element gets the focus (3), or select from one
+    // point to another (4: the start, its offset, the end, its offset).
     native.setSelectionHook(function (what, node, off, hit, how) {
       var s = selectionOf(g.document);
       if (!s) return '';
       if (what === 0) { collapse(s, node, off); return ''; }
       if (what === 3) { focused(node); return ''; }
+      if (what === 4) { REFLECT_APPLY(BASE_AND_EXTENT, s, [node, off, hit, how]); return ''; }
       if (what === 2) return SELECTION.pointer ? SELECTION.pointer(node, off, hit, how) : 1;
       return rendered(live(state(s)));
     });
     SELECTION.range = function (doc) { var s = selectionOf(doc); return s ? live(state(s)) : null; };
     SELECTION.host = hostOf;
     SELECTION.same = sameEnds;
+    // The anchor's and the focus's boundary points of the document's selection, or null.
+    SELECTION.ends = function (doc) { var s = selectionOf(doc), st = s && state(s), r = st && live(st); return r ? ends(r, st.backward) : null; };
     // The ends of the document's selection in tree order, or null.
     SELECTION.points = function (doc) {
       var s = selectionOf(doc), r = s && live(state(s));

@@ -337,9 +337,6 @@ static bool is_pointed_by_key;
 /* Is dragging finished? */
 static bool is_drag_finished;
 
-/* Is mouse pointing of a button detected? */
-static bool is_mouse_point_detected;
-
 /* Mouse coordinates when pointed by keyboard input. */
 static int save_mouse_pos_x, save_mouse_pos_y;
 
@@ -408,9 +405,6 @@ static bool did_save;
 
 /* Did load? */
 static bool did_load;
-
-/* Did chain? */
-static bool did_chain;
 
 /* Tick management. */
 static uint64_t cur_tick;
@@ -668,7 +662,6 @@ s3_load_gui_file(
 	fade_out_time = 0;
 	did_save = false;
 	did_load = false;
-	did_chain = false;
 	is_finished = false;
 	dragging_index = -1;
 	is_drag_finished = false;
@@ -1043,7 +1036,6 @@ static void process_input(void)
 
 	/* Update the state of mouse pointing. */
 	if (!is_key_detected && !is_pointed_by_key && !is_fading_in && !is_fading_out) {
-		is_mouse_point_detected = false;
 		for (i = S3_BUTTON_LAYERS - 1; i >= 0; i--) {
 			if (!button[i].is_initialized)
 				continue;
@@ -1085,7 +1077,6 @@ static void process_input(void)
 
 	/* Adjust pointing after dragging is finished. */
 	if (is_drag_finished) {
-		is_mouse_point_detected = false;
 		for (i = S3_BUTTON_LAYERS - 1; i >= 0; i--) {
 			if (!button[i].is_initialized)
 				continue;
@@ -1269,7 +1260,6 @@ process_action(void)
 	/* If moving to another GUI */
 	if (result_index != -1 &&
 	    button[result_index].type == TYPE_GUI) {
-		did_chain = false;
 		return move_to_other_gui();
 	}
 
@@ -1570,7 +1560,6 @@ process_button_point(int index, bool key)
 		is_pointed_by_key = true;
 		save_mouse_pos_x = mouse_pos_x;
 		save_mouse_pos_y = mouse_pos_y;
-		is_mouse_point_detected = true;
 
 		/* Speak. */
 		if (conf_tts_enable)
@@ -1597,7 +1586,6 @@ process_button_point(int index, bool key)
 			/* Set it to the pointed state. */
 			pointed_index = index;
 			is_pointed_by_key = false;
-			is_mouse_point_detected = true;
 		}
 		return true;
 	}

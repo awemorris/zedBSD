@@ -65,7 +65,7 @@ No step between 1 and 3 may read the engine's list or compute a style.
 | The differing sheets have | What happens |
 | --- | --- |
 | nothing a style can see (an empty sheet, a link not there yet, a preload) | No style is made old. |
-| only `@font-face` | `page_fonts_gather_end` reconciles the document's active list of faces with the sheets just gathered: faces that enter or leave mark their families so boxes naming them are laid out again, a change in relative order marks the whole layout, and the text system's face order is updated to match. |
+| only `@font-face` | The gathering (`page_fonts_gather_sheets`) reconciles the document's active list of faces with the sheets just gathered: faces that enter or leave mark their families so boxes naming them are laid out again, a change in relative order marks the whole layout, and the text system's face order is updated to match. |
 | style rules | The kept styles whose element has an id, type or class that a rule of them is looked up by are made old. |
 | `@keyframes` | The kept styles that name an animation are made old, and the document's node is marked for layout (a pseudo-element's animation shows only there). |
 | `@property`, `@layer` (also through an `@import`) or `@position-try` | A new engine is made. |
@@ -123,7 +123,7 @@ tree that goes or comes has one of these, the engine is made again:
 
 | What | Why |
 | --- | --- |
-| `@keyframes` | The name is looked up in the whole engine; the last one wins. |
+| `@keyframes` | The name is looked up in the sheets of one tree, for styles anywhere in it; the last one whose media hold wins. |
 | `@font-face` | The fonts read every sheet of the engine. |
 | `@property` | The registration is for the whole engine. |
 | `@layer` in the sheet itself | Its layers have places in the engine's list. |
@@ -161,6 +161,21 @@ that keeps its sheets does not force this.
   parent's list with the registered properties that do not inherit at their
   initial values) is remembered for each list, in a memo each lane keeps of its
   own.
+- Parser and value nesting limits bound C-stack recursion across parsing and
+  parallel matching: pseudo-class selector lists and `&`-expanded nesting
+  selectors are capped at 128 levels (`PARSER_SELECTOR_DEPTH_MAX`), math
+  calculations at 100 (`VALUES_MATH_NEST_MAX`), general value functions and
+  parentheses at 128 (`VALUES_NEST_MAX`, checked for both ordinary properties
+  and typed registered custom properties), and nested style rules at 64
+  (`PARSER_STYLE_DEPTH_MAX`, with deeper bodies kept as declarations).
+
+## Highlight pseudo-elements
+
+`::selection`, `::highlight()` and `::target-text` make no box: a paint asks for their style over each element,
+inherited from the same highlight above (`css_engine_compute_highlight`). Text a URL names takes black on pale purple
+where its rules give neither a color nor a ground; `getComputedStyle` gives only what the rules give. A highlight's
+`currentcolor` in `color` takes the color of the layer painted below it. A change of `::target-text` rules alone is not
+a change of a page that names no text.
 
 ## What is computed again
 
@@ -216,10 +231,15 @@ deleted.
 ## Web fonts
 
 Each document's active `@font-face` rules are tracked in cascade order across
-sheet gatherings (`page/fonts.c`, `page_fonts_gather_begin` and
-`page_fonts_gather_end`, called by `page_sheets_add` for the page and by
-`page_fonts_add_frame` for a frame; scratch engines skip this under
-`fonts_apart`). Each sheet face records its 1-based rank (`place`) in the
+sheet gatherings (`page/fonts.c`). A gathering reads an engine that holds all
+the document's sheets: `page_sheets_add` calls `page_fonts_gather_sheets` once
+they are in, and `page_fonts_add_frame` does the same for a frame's engine
+(scratch engines skip it under `fonts_apart`). Only the faces of the document
+tree's sheets whose media hold are taken (`css_engine_sheet_fonts`), and of
+those only the rules whose `@media` holds; a shadow tree's `@font-face` rules
+are used nowhere. When what these media answer changes
+(`css_engine_font_media`, a change of the viewport or the resolution), the
+faces are gathered again before the layout. Each sheet face records its 1-based rank (`place`) in the
 current list; duplicate rules in the same document share one entry and keep
 the later rank. Unchanged or returning sheet faces whose source URLs are
 base-independent match their expected slot by cached source atoms without
@@ -231,6 +251,18 @@ resolving URLs or allocating.
   When the same rule returns, it reuses the loaded entry without fetching
   again. A settled failed or expired unlisted entry is reset
   (`text_reset_face`) and tried anew on return without allocating a new slot.
+- **`local()` sources**: the name is looked up among the full names and
+  PostScript names (the `name` table, ignoring ASCII case) of the bundled
+  fonts only, those of `text_default_path` (`text/local.c`, read once for the
+  process); the host's fonts are not consulted. A family name or a generic
+  such as `sans-serif` names no face. A source no font has is dropped when the
+  face is declared, so it takes none of the fetches; one found comes at once,
+  with no request, cache or `font-src` check, and a `url()` after it is not
+  asked for.
+- **Faces with nothing to fetch**: A rule whose `src` names only `local()`
+  sources no bundled font has, or an empty `url()`, is in the list and in
+  `document.fonts`, but is not declared to the text system, so text naming it
+  is drawn by the next family; loading it fails with a `NetworkError`.
 - **Invalidation**: Faces entering or leaving the active list (`0` to nonzero
   or back) queue a family-wide change (coalesced per family) so every box
   naming that family is laid out again, including characters outside the
@@ -249,7 +281,7 @@ resolving URLs or allocating.
   family even when a sheet is added later. Script `FontFace` entries are kept
   apart from sheet entries (`script_id != 0`) and tracked by `dropped` rather
   than `place`.
-- **Exposing sheet faces to `document.fonts`**: Each active non-shadow sheet
+- **Exposing sheet faces to `document.fonts`**: Each active sheet
   face carries a fresh `sheet_id` assigned from the same counter as
   `script_id` whenever it becomes visible in `document.fonts`, plus a copy of
   its non-`src` descriptors captured at parse time (`css/parser.c`). The C side
@@ -258,9 +290,33 @@ resolving URLs or allocating.
   objects lazily when enumerated, matched by `load()`, or reported by
   `loadingdone`/`loadingerror` (`fontsDescribe`, `fontsMatching`), and
   disconnects materialized objects whose id leaves the list (continuing any
-  in-flight fetch via the shared leader). Rules that appear only inside shadow
-  trees still participate in rendering (`fonts_in_shadow`) but are omitted from
-  `document.fonts`.
+  in-flight fetch via the shared leader).
+
+### Letting fonts go
+
+A face that leaves the page's choice (an unlisted sheet face, a script
+`FontFace` taken away, or a face only loaded under a family no text names)
+keeps its file and its text system slot, so a return needs no fetch. The page
+keeps at most `PAGE_FONTS_KEEP_COUNT` (64) such faces and
+`PAGE_FONTS_KEEP_BYTES` (16 MiB); `page_fonts_collect`, before each layout,
+lets go of the ones that left longest ago. A sheet face let go goes back to
+declared and is fetched again when a rule names it; a script face's table
+entry is removed (its `FontFace` object declares it anew from its source when
+added again).
+
+A glyph run of a layout or a painting names a slot by number, so a slot is not
+closed at once. `text_retire_face` retires a slot no open member draws with,
+under a new select serial, and advances the preparation serial; no box of an
+earlier layout is taken. `text_close_retired` closes a retired slot only once
+every layout tree the page keeps (its own, the one before, a skipped
+content's, the frames') was prepared under that serial or a later one; a view
+transition, or a tree whose serial is unknown, keeps everything. A closed slot
+is used first by the next face that opens; a view that draws with its own text
+system notices the new file in the slot and forgets its glyphs.
+
+When a face finds no free slot, every face that left is let go and the new one
+stays arrived until a later layout has closed their slots; it fails only if
+none is free then.
 
 ## Where an SVG shape is placed
 
@@ -284,3 +340,21 @@ where the picture puts it: only the elements from the svg down to it are styled
 and transformed, and its bounding box is mapped into the svg's box
 (`page_svg_element_place`).  Its computed width, height and transform are taken
 against the same viewport.
+
+## Container queries
+
+A rule under `@container` is judged only after its selector matched. The size
+features are asked of the box the last layout gave the container, and an
+element whose containers' sizes, fonts or zooms changed is styled again after
+the layout. `style()` compares with the container's computed value: the query's
+value is computed as if it were declared on the container (its references,
+the CSS-wide keywords, and for a registered property its syntax, its lengths
+in the container's font and containers, and its colors in the container's
+color scheme), and `style(--x)` asks whether the value differs from the
+initial one. The `style()` of an `if()` is judged the same way for the element
+itself, before its font is known.  A `style()` condition is made into a tree
+when the rule is read (`not`, `and`, `or` and parentheses over queries), so a
+query that cannot be read leaves the whole condition unknown.  A range query
+(`style(10px < --gap <= 2em)`) compares the numbers its sides compute to on the
+container, of one type on both sides of each comparison; `attr()` in a
+container condition reads the container's attribute.

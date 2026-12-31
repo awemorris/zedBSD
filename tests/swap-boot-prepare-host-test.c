@@ -191,7 +191,7 @@ kern_swap_source_prepare_file(
 {
 	(void)path;
 	if (file_fails)
-		return EINVAL;
+		return file_fails == 1 ? EINVAL : file_fails;
 	source->ops = dummy_ops;
 	source->data = source;
 	source->identity_inode = (struct inode *)source;
@@ -404,6 +404,12 @@ main(void)
 	CHECK(error == 0 && set.count == 1U && mask == 1U);
 	CHECK(retain_calls == 0);
 	CHECK(strstr(log_text, "swap0=boot1:/swap.img not used") != NULL);
+
+	/* A swap file whose blocks are busy is not called mounted writable. */
+	file_fails = EBUSY;
+	error = run("boot1:/swap.img", NULL, NULL, NULL, NULL, &set, &mask);
+	CHECK(error == 0 && set.count == 0U && mask == 1U);
+	CHECK(strstr(log_text, "swap0=boot1:/swap.img not used: its blocks are in use") != NULL);
 	file_fails = 0;
 	lookup_fails = 1;
 	error = run("boot1:/swap.img", NULL, NULL, NULL, NULL, &set, &mask);

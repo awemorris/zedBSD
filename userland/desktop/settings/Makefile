@@ -4,6 +4,7 @@
 # SPDX-License-Identifier: Zlib
 
 include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
+include $(REPO_ROOT)/userland/desktop/libonline/sources.mk
 
 KEILAND_SETTINGS_SOURCES := \
 	userland/desktop/settings/main.c \
@@ -30,9 +31,10 @@ KEILAND_SETTINGS_SOURCES := \
 	userland/desktop/settings/page-users-keys.c \
 	userland/desktop/settings/page-users-password.c \
 	userland/desktop/settings/dialog.c \
-	userland/desktop/settings/page-soon.c \
 	userland/desktop/settings/page-power.c \
 	userland/desktop/settings/page-notifications.c \
+	userland/desktop/settings/page-apps.c \
+	userland/desktop/open-with/open-with.c \
 	userland/desktop/settings/page-network.c \
 	userland/desktop/settings/page-wired.c \
 	userland/desktop/settings/wired.c \
@@ -40,6 +42,10 @@ KEILAND_SETTINGS_SOURCES := \
 	userland/desktop/settings/page-sharing.c \
 	userland/desktop/settings/page-cloud.c \
 	userland/desktop/settings/cloud.c \
+	userland/desktop/settings/cloud-sync.c \
+	userland/desktop/settings/cloud-leave.c \
+	userland/desktop/settings/cloud-files.c \
+	userland/desktop/settings/page-cloud-files.c \
 	userland/desktop/settings/cloud-dialog.c \
 	userland/desktop/settings/page-remote-desktop.c \
 	userland/desktop/settings/page-printers.c \
@@ -56,6 +62,7 @@ KEILAND_SETTINGS_SOURCES := \
 	userland/desktop/settings/look.c \
 	userland/desktop/settings/palette.c \
 	userland/desktop/settings/page-look.c \
+	userland/desktop/settings/wallpaper-own.c \
 	userland/desktop/settings/page-display.c \
 	userland/desktop/settings/arrange.c \
 	userland/desktop/settings/rotate.c \
@@ -67,6 +74,7 @@ KEILAND_SETTINGS_SOURCES := \
 	userland/desktop/settings/updates-check.c \
 	userland/desktop/artwork/mark.c \
 	userland/desktop/preview/client.c \
-	userland/desktop/preview/zedbsd/spawn.c
+	userland/desktop/preview/zedbsd/spawn.c \
+	$(LIBONLINE_CORE_SOURCES)
 
 $(eval $(call USERLAND_PACKAGE,settings,settings - Settings,x86_64,y,basic,$(KEILAND_SETTINGS_SOURCES),y,desktop,desktop/settings,desktop/libvulkan desktop/libwayland desktop/libkeiland desktop/libtruetype desktop/preview,0755,program,,,usr/bin))

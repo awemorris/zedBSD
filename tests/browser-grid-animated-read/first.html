@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<!-- Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib -->
+<style>
+.g { display: grid; grid-auto-columns: 7px; width: 1000px; justify-content: start; }
+i { min-width: 0; }
+@keyframes list { from { grid-template-columns: 10px 10px 10px; } to { grid-template-columns: 20px 20px 20px; } }
+@keyframes repeated { from { grid-template-columns: repeat(3, 10px); } to { grid-template-columns: repeat(3, 20px); } }
+#a { animation: list 10s -5s linear paused; }
+#b { animation: repeated 10s -5s linear paused; }
+#c { animation: repeated 10s -5s linear paused; grid-template-columns: repeat(3, 10px); }
+#d { grid-template-columns: 10px 10px 10px; transition: grid-template-columns 10s linear -5s; }
+#e { grid-template-columns: repeat(3, 10px); transition: grid-template-columns 10s linear -5s; }
+#f { animation: list 10s -5s linear paused; }
+</style>
+<div class="g" id="a"><i style="grid-column: 3"></i></div>
+<div class="g" id="b"><i style="grid-column: 3"></i></div>
+<div class="g" id="c"><i style="grid-column: 3"></i></div>
+<div class="g" id="d"><i style="grid-column: 3"></i></div>
+<div class="g" id="e"><i style="grid-column: 3"></i></div>
+<div class="g" id="f"><i style="grid-column: 3"></i></div>
+<div class="g" id="h"><i style="grid-column: 3"></i></div>
+<script>
+/* The first thing a script reads of the page is the tracks: the layout made for them has the animations. */
+const say = node => console.log('TT ' + node.id + ' ' + getComputedStyle(node).gridTemplateColumns + ' at ' + node.firstElementChild.getBoundingClientRect().x);
+[a, b, c].forEach(say);
+for (const [node, value] of [[d, '20px 20px 20px'], [e, 'repeat(3, 20px)']]) {
+	node.style.gridTemplateColumns = value;
+	say(node);
+}
+console.log('TT f ' + getComputedStyle(f).gridTemplateRows.split(' ').length + ' at ' + f.firstElementChild.getBoundingClientRect().x);
+h.animate([{ gridTemplateColumns: '10px 10px 10px' }, { gridTemplateColumns: '20px 20px 20px' }], { duration: 10000, delay: -5000 }).pause();
+say(h);
+a.style.width = '900px';
+say(a);
+</script>

@@ -7,7 +7,8 @@
 
 /*
  * The namespace and evaluation results as text: one line per node
- * ("PATH TYPE ATTRIBUTES") and one line per evaluation ("PATH = VALUE").
+ * ("PATH TYPE ATTRIBUTES") and one line per evaluation ("PATH = VALUE"),
+ * and the bytes of a firmware table as lines of hexadecimal.
  * /dev/acpi gives this text to user programs, and the host tests print
  * the same, so a namespace read inside a guest compares with one loaded
  * on the host line for line.
@@ -44,6 +45,11 @@
  * blew up.
  */
 #define TEXT_CAPACITY_MAX (64U * 1024U * 1024U)
+
+/*
+ * The number of bytes of a table written on one line.
+ */
+#define TABLE_BYTES_PER_LINE 16U
 
 static int namespace_visitor(struct drv_acpi_node *node, unsigned depth, void *argument);
 static void node_line(struct drv_acpi_text *text, struct drv_acpi_node *node);
@@ -166,6 +172,41 @@ drv_acpi_text_evaluate(
 		return text->error;
 
 	/* Succeeded: the text holds the evaluation's line. */
+	return 0;
+}
+
+/*
+ * Writes bytes in hexadecimal, sixteen to a line.
+ *
+ * The room for all of them is made first, so a text that cannot hold them
+ * takes none of them: a part of a table would read as a shorter table.
+ */
+int
+drv_acpi_text_bytes(
+	struct drv_acpi_text *text,
+	const uint8_t *data,
+	size_t length)
+{
+	const char *separator;
+	size_t index;
+	bool room;
+
+	/* Makes room for two digits and a separator for each byte, and the terminator. */
+	room = text_reserve(text, length * 3U + 1U);
+	if (!room)
+		return text->error;
+
+	/* Writes each byte, ending the line after the sixteenth and after the last. */
+	for (index = 0; index < length; index++) {
+		/* A blank separates two bytes of a line. */
+		separator = " ";
+		if (index % TABLE_BYTES_PER_LINE == TABLE_BYTES_PER_LINE - 1U || index == length - 1U)
+			separator = "\n";
+
+		drv_acpi_text_printf(text, "%02X%s", (unsigned)data[index], separator);
+	}
+
+	/* Succeeded: the text holds every byte. */
 	return 0;
 }
 

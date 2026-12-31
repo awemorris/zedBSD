@@ -4,81 +4,79 @@ ed \- line\-oriented text editor
 .SH SYNOPSIS
 \fBed\fR [\fB\-s\fR | \fB\-\fR] [\fB\-p\fR \fIstring\fR] [\fIfile\fR]
 .SH DESCRIPTION
-Edit a file with line\-oriented commands read from standard input. If \fIfile\fR is given, it is read into the buffer first. The commands implemented are: \fBa\fR append, \fBi\fR insert, \fBc\fR change, \fBd\fR delete, \fBp\fR print, \fBn\fR print with line numbers, \fB=\fR print the line number, \fBs\fR substitute, \fBg\fR and \fBv\fR run commands on the lines that match or do not match a regular expression, \fBu\fR undo, \fBr\fR read a file into the buffer, \fBw\fR write the buffer to a file, \fBf\fR show or set the default file name, \fBH\fR turn the writing of error messages on or off, \fBh\fR is accepted, and \fBq\fR and \fBQ\fR quit (\fBQ\fR without checking for unwritten changes).
-.PP
-When a file has been read, at the start or by \fBr\fR, and when \fBw\fR has written one, the number of bytes is written to standard output on a line of its own.
-It counts bytes, not characters, and includes the newlines.
-If the last line of a file that is read has no newline, the count is that of the file, without the newline that \fBw\fR will add.
-Nothing is counted for a read or a write that fails.
-Lines may contain NUL bytes, which are kept when read, printed, matched, substituted, and written.
-.PP
-\fBw\fR writes into the file itself: an existing file is truncated and keeps its owner, mode and links, and a new one gets the mode that the \fBumask\fR allows.
-A file that cannot be opened for writing is not changed.
-If the writing fails after that, for example because the disk is full, the file may be left short; the buffer is kept, and can be written again or to another file.
-A buffer whose writing fails part way counts as unsaved, so \fBq\fR refuses to quit.
-While a regular file is written, \fBSIGINT\fR, \fBSIGHUP\fR and \fBSIGTERM\fR wait until it is whole, and then end the editor.
-A write that passes the limit of the file size fails as one on a full disk does.
-A name that stands for a descriptor that is open already, such as \fB/dev/stdout\fR, is written at the position of that descriptor, or at the end when it appends, and what the file holds before is kept.
+Edit a file with line\-oriented commands read from standard input.
+If \fIfile\fR is given, it is read into the buffer first (a missing file starts an empty buffer with that remembered filename).
+.SH ADDRESSES
+Lines are numbered from 1; address 0 refers to the position before line 1 and is accepted by \fBa\fR, \fBi\fR, \fBc\fR, \fBr\fR, \fBm\fR, \fBt\fR and \fB=\fR.
+Addresses may be \fB.\fR (current line), \fB$\fR (last line), a decimal number, \fB/\fIbre\fB/\fR (forward search with wraparound), \fB?\fIbre\fB?\fR (backward search with wraparound), \fB'\fIx\fR (mark set by \fBk\fR), or signed offsets (\fB+\fR, \fB\-\fR, \fB+\fIn\fR, \fB\-\fIn\fR, or blank followed by \fIn\fR).
+Ranges are separated by \fB,\fR or \fB;\fR (which updates \fB.\fR to the first address before evaluating the second); \fB%\fR and bare \fB,\fR stand for \fB1,$\fR, and bare \fB;\fR stands for \fB.,$\fR.
+An address with no command prints the addressed lines; an empty line prints \fB.+1\fR.
+.SH COMMANDS
+The commands implemented are:
+\fBa\fR (append), \fBi\fR (insert), \fBc\fR (change), \fBd\fR (delete),
+\fBe\fR and \fBE\fR (edit file or \fB!\fIcommand\fR),
+\fBf\fR (show or set remembered filename),
+\fBg\fR, \fBv\fR, \fBG\fR and \fBV\fR (global and interactive global),
+\fBh\fR and \fBH\fR (last error message and verbose mode),
+\fBj\fR (join lines), \fBk\fIx\fR (mark line), \fBl\fR (unambiguous list, folded at 72 columns),
+\fBm\fR (move lines), \fBn\fR (numbered print), \fBp\fR (print),
+\fBP\fR (toggle prompt), \fBq\fR and \fBQ\fR (quit),
+\fBr\fR (read file or \fB!\fIcommand\fR),
+\fBs\fR (substitute with count, \fBg\fR, \fBp\fR, \fBl\fR, \fBn\fR flags, \fB%\fR previous replacement and backslash\-newline splitting),
+\fBt\fR (copy lines), \fBu\fR (undo), \fBw\fR (write file or \fB!\fIcommand\fR),
+\fB=\fR (print line number), and \fB!\fIcommand\fR (shell escape with \fB!!\fR and \fB%\fR expansion).
+Most commands accept an optional \fBp\fR, \fBl\fR or \fBn\fR print suffix.
 There is no \fBwq\fR command; type \fBw\fR and \fBq\fR on separate lines.
 .PP
-A shell command, \fB!\fIcommand\fR, in the place of the file of \fBr\fR and \fBw\fR is not supported and is refused; a file whose name begins with \fB!\fR can be named as \fB./!\fIname\fR.
+When a file or pipe has been read, at the start or by \fBe\fR, \fBE\fR or \fBr\fR, and when \fBw\fR has written one, the number of bytes is written to standard output on a line of its own unless \fB\-s\fR is given.
+It counts bytes, not characters, and includes the newlines.
+If the last line of a file that is read has no newline, the count is that of the input, without the newline that \fBw\fR will add.
+Nothing is counted for a read or a write that fails.
+Lines may contain NUL bytes, which are kept when read, printed, matched, substituted, joined, moved, copied, and written.
+.PP
+\fBe\fR, \fBE\fR and \fBr\fR read into a temporary buffer and leave the current buffer, remembered filename and modified flag unchanged on failure.
+\fBw\fR writes into the file itself: an existing file is truncated and keeps its owner, mode and links, and a new one gets the mode that the \fBumask\fR allows.
+If writing fails after opening, the buffer is kept and marked modified.
+A name that stands for a descriptor that is open already, such as \fB/dev/stdout\fR, is written at the position of that descriptor, or at the end when it appends, and what the file holds before is kept.
+Writing the full buffer to a file clears the modified flag; partial writes and \fBw !\fIcommand\fR do not.
+\fBw\fR of an empty buffer creates a 0\-byte file.
 .SH OPTIONS
 .TP
 \fB\-p\fR \fIstring\fR
-Use \fIstring\fR as the prompt.
+Enable prompting with \fIstring\fR (otherwise \fBP\fR toggles \fB*\fR).
 .TP
 \fB\-s\fR
-Do not write the byte counts. The operand \fB\-\fR, before \fIfile\fR, means the same.
-.SH ADDRESSES
-Commands may be preceded by zero, one, or more line addresses separated by \fB,\fR or \fB;\fR.
-If more than two addresses are given, they are evaluated in order and the last two are used.
-With \fB;\fR, the current line is set to the preceding address before evaluating the next address.
-.PP
-Each address consists of an optional base followed by zero or more offsets:
+Suppress byte counts and the \fB!\fR completion line. The operand \fB\-\fR, before \fIfile\fR, means the same.
+.SH SIGNALS
 .TP
-\fB.\fR
-The current line.
+\fBSIGINT\fR
+Interrupts the current command, prints a newline and \fB?\fR, and returns to command mode.
 .TP
-\fB$\fR
-The last line in the buffer.
+\fBSIGQUIT\fR
+Ignored.
 .TP
-\fIn\fR
-The \fIn\fRth line in the buffer (1 through \fB$\fR).
-.TP
-\fB/\fIre\fB/\fR, \fB?\fIre\fB?\fR
-The next (forward) or previous (backward) line matching the basic regular expression \fIre\fR, wrapping around the end or beginning of the buffer and checking the current line last.
-An empty pattern reuses the last regular expression compiled by a search, \fBs\fR, \fBg\fR, or \fBv\fR.
-The closing delimiter may be omitted at the end of a line.
-A backslash before the delimiter escapes it.
-.TP
-\fB+\fR[\fIn\fR], \fB\-\fR[\fIn\fR], \fIblank\fR \fIn\fR
-Add or subtract \fIn\fR (default 1) from the preceding base address, or from \fB.\fR if no base was given.
-.PP
-An omitted address before \fB,\fR defaults to \fB1\fR, and before \fB;\fR defaults to \fB.\fR; an omitted address after a separator defaults to the preceding address if one was given, or \fB$\fR otherwise.
-Thus \fB,\fR and \fB%\fR address \fB1,$\fR, and \fB;\fR addresses \fB.,$\fR.
-An address with no command prints the addressed lines; an empty line prints \fB.+1\fR.
-.PP
-\fBg\fR and \fBv\fR default to \fB1,$\fR and run \fBp\fR, \fBn\fR, \fB=\fR, empty (print), \fBd\fR, or \fBs\fR on each marked line.
-Inside \fBg\fR or \fBv\fR, an \fBs\fR command that does not match a marked line is skipped rather than treated as an error.
+\fBSIGHUP\fR, \fBSIGTERM\fR
+If the buffer is modified and non\-empty, saves it to \fBed.hup\fR (or \fB$HOME/ed.hup\fR) with mode 0600 without following symbolic links, then exits with status 1.
+While a regular file is being written by \fBw\fR, these signals (and \fBSIGINT\fR) wait until the write completes.
 .SH ENVIRONMENT
 .TP
+.BR HOME
+Fallback directory for \fBed.hup\fR on hangup or termination.
+.TP
 .BR LANG ", " LC_ALL ", " LC_CTYPE
-The locale, which decides what a character is; in the C locale it is one
-byte.
-A byte that begins no character matches nothing in a regular expression, and
-is kept.
-A regular expression with such a byte is invalid; to match bytes, set
-\fBLC_ALL\fR to \fBC\fR.
+The locale, which decides what a character is; in the C locale it is one byte.
+A byte that begins no character matches nothing in a regular expression, and is kept.
+A regular expression with such a byte is invalid; to match bytes, set \fBLC_ALL\fR to \fBC\fR.
 .SH EXIT STATUS
 .TP
 0
 Success.
 .TP
 1
-The initial file could not be read, or a command failed, which writes \fB?\fR.
+A command or non\-missing file read/write failed, or a termination signal arrived.
 .TP
 2
-The usage was invalid.
+Invalid command\-line usage.
 .SH EXAMPLES
 Make an edit by a script:
 .RS

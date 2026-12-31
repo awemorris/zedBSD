@@ -6,11 +6,11 @@
  */
 
 /*
- * The System Monitor's drawing primitives (design.md sections 2.4 and
- * 4.2): colours and their tokens, and the shapes and text a frame's scene
- * is made of -- solid rectangles and triangles, gradients, plates (rounded
- * rectangles with an edge), discs, lines and glyphs from the atlas.  Every
- * shape is a few vertices in the scene's list; the shaders do the rest.
+ * The System Monitor's drawing primitives: colours and their tokens, and the
+ * shapes and text a frame's scene is made of -- solid rectangles and
+ * triangles, gradients, plates (rounded rectangles with an edge), discs,
+ * lines and glyphs from the atlas.  Every shape is a few vertices in the
+ * scene's list; the shaders do the rest.
  */
 
 #include "draw.h"
@@ -126,7 +126,8 @@ sm_scene_reserve(
 }
 
 /*
- * Adds a quad of four corners (x, y pairs, in order around it) with their local points, as two triangles.
+ * Adds a quad of four corners (x, y pairs, in order around it) with their
+ * local points, as two triangles.
  */
 void
 sm_draw_quad(
@@ -236,7 +237,8 @@ sm_draw_gradient(
 }
 
 /*
- * A rounded rectangle with an edge: the shader's plate (a pixel larger for the edge's smoothing).
+ * A rounded rectangle with an edge: the shader's plate (a pixel larger for
+ * the edge's smoothing).
  */
 void
 sm_draw_round(
@@ -282,7 +284,8 @@ sm_draw_round(
 }
 
 /*
- * A plate of a layer: its surface and edge, its corner radius, and its shadow-free depth by tone.
+ * A plate of a layer: its surface and edge, its corner radius, and its
+ * shadow-free depth by tone.
  */
 void
 sm_draw_plate(
@@ -491,7 +494,7 @@ sm_draw_segment(
 }
 
 /*
- * The colour of a level (design.md section 3.2).
+ * The colour of a level.
  */
 struct sm_color
 sm_level_color(

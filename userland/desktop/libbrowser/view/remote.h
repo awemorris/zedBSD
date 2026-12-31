@@ -53,7 +53,9 @@
 
 struct view_remotes;
 struct view_workers;
+struct browser_view;
 struct view_frames;
+struct view_locks;
 struct page;
 struct page_heap;
 struct page_pointer;
@@ -61,6 +63,7 @@ struct page_remote_response;
 struct bind_clipboard_data;
 struct dom_element;
 struct bind_remote_calls;
+struct bind_tape;
 
 /*
  * What the program's text input is told of a page that has the keys (see
@@ -94,6 +97,12 @@ struct view_text_state {
  */
 void view_text_target_of(struct page *page, layout_unit scroll_x, layout_unit scroll_y, struct view_text_state *state);
 int view_text_context_of(struct page *page, char *text, size_t size, size_t *cursor, int *purpose, unsigned *hints);
+
+/* Sends the note of a lock request's news to a window's end from the other end of its pair (locks.c); 0, or ENOENT. */
+int view_remotes_post_lock(struct view_remotes *remotes, uint64_t move, struct bind_tape *tape);
+
+/* The registry of locks of a view's instance (view.c). */
+struct view_locks *view_instance_locks(const struct browser_view *view);
 
 /*
  * Makes the frames of other agents of a view's frames (none yet), and
@@ -248,6 +257,8 @@ void view_remotes_close(void *context, struct dom_element *element);
 void view_remotes_seen(void *context, struct page *page);
 /* Finds again whether the parent's drawing lets each frame of another agent show its videos as layers, and tells the frames it changed for. */
 void view_remotes_layers(void *context, struct page *page);
+/* Has the document a frame of another agent shows go to a fragment of its URL (page_frame_calls' remote_fragment); 0, ENOENT, ENOBUFS or ENOMEM. */
+int view_remotes_fragment(void *context, struct dom_element *element, const char *url, int attribute, int replace);
 /* A thread that ran windows of the view's agent ends: no frame's list names it, and its queued entries go to the page's thread. */
 void view_remotes_runner_gone(struct view_remotes *remotes, void *runner);
 uint64_t view_remotes_frame(void *context, const struct dom_element *element, int width, int height, float zoom);
@@ -279,7 +290,9 @@ void view_remotes_presented(struct view_remotes *remotes);
 
 /*
  * The actions of the keys that are the view's own, not a page's (the history,
- * reloading and stopping): which one a key asks for with the modifiers held
+ * reloading and stopping, the page larger, smaller or at its own size, and the
+ * program's history and bookmarks):
+ * which one a key asks for with the modifiers held
  * (BROWSER_MOD_), and doing it, on the page's own thread (view.c).
  */
 #define VIEW_HISTORY_NONE 0
@@ -287,8 +300,24 @@ void view_remotes_presented(struct view_remotes *remotes);
 #define VIEW_HISTORY_FORWARD 2
 #define VIEW_HISTORY_RELOAD 3
 #define VIEW_HISTORY_STOP 4
+#define VIEW_ZOOM_IN 5
+#define VIEW_ZOOM_OUT 6
+#define VIEW_ZOOM_NONE 7
+#define VIEW_FIND_OPEN 8
+#define VIEW_FIND_NEXT 9
+#define VIEW_FIND_PREVIOUS 10
+#define VIEW_LIBRARY_HISTORY 11
+#define VIEW_LIBRARY_ADD 12
+#define VIEW_LIBRARY_BOOKMARKS 13
+#define VIEW_LIBRARY_BAR 14
 int view_history_of_key(const char *key, uint32_t modifiers);
 void view_history_do(struct browser_view *view, int action);
+
+/*
+ * Tells the program, on the page's own thread (view.c), that Tab (backward 1: Shift+Tab) went past an end of a page,
+ * which has no focus then; nothing when the page is not the view's page shown, or the program has no focus_left callback.
+ */
+void view_focus_left(struct browser_view *view, const struct page *page, int backward);
 
 /*
  * Scrolls what is around an iframe whose frame of another agent did not use a wheel or a key, on the page's own thread
@@ -296,6 +325,8 @@ void view_history_do(struct browser_view *view, int action);
  * PAGE_SCROLL_NONE, by a wheel's distance in pixels.
  */
 void view_scroll_around(struct browser_view *view, struct dom_element *element, int step, double delta_x, double delta_y);
+/* The user's press or key went to a frame of another agent: the page shown is touched with it (the page's own thread). */
+void view_history_touch(struct browser_view *view);
 
 /* What a frame of another agent answered for the program's scroll gesture, on the page's own thread (view.c): whether something in it moves. */
 void view_scroll_answered(struct browser_view *view, uint32_t gesture, int moves);
@@ -305,8 +336,12 @@ int view_make_remote_page(struct browser_view *view, const void *stack_base, int
 
 /* Hands forms copied or cut in a frame of another agent to the view's clipboard (view.c), on the page's own thread. */
 int view_remote_clipboard_write(struct browser_view *view, struct page *page, const struct bind_clipboard_data *data);
+void view_remote_drag_text(struct browser_view *view, struct page *page, const struct bind_clipboard_data *data);
+
+/* Hands a menu asked for in a frame of another agent to the view (view.c), on the page's own thread, with the edits that can be carried out there. */
+void view_remote_menu(struct browser_view *view, struct page *page, unsigned edits);
 
 /* Starts a clipboard read on behalf of a frame of another agent (view.c), on the page's own thread. */
-int view_remote_clipboard_read(struct browser_view *view, struct page *page, uint64_t frame, uint64_t serial, int wanted);
+int view_remote_clipboard_read(struct browser_view *view, struct page *page, uint64_t frame, uint64_t serial, int wanted, int64_t due_us);
 
 #endif

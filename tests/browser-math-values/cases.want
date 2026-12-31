@@ -1,0 +1,74 @@
+TT w1 10px
+TT w2 10px
+TT w3 3.35544e+07px
+TT w4 20px 2px
+TT w5 60px
+TT w6 40px
+TT w7 25px
+TT w8 20px
+TT w9 100px
+TT w10 24px
+TT w11 400px
+TT w12 90px
+TT w13 7px
+TT w14 85px
+TT w15 130px
+TT w16 0.6
+TT w17 400px
+TT w18 2px
+TT w19 18px
+TT w20 400px
+TT w21 45deg
+TT w22 7px
+TT w23 1px
+TT w24 400px
+TT w25 400px
+TT w26 10px
+TT w27 0.5
+TT w28 400px
+TT w29 400px
+TT w30 20px
+TT w31 60px
+TT w32 5px
+TT w33 20px 380px
+TT w34 20px 10px
+TT w35 50px
+TT w36 130px
+TT w6 span 40px
+TT supports calc(1em / 1px * 1px) true false
+TT supports calc(1em / 1px) false true
+TT supports calc(1em / foo) false false
+TT supports abs(1em) true false
+TT supports hypot(1em,2%) true false
+TT supports min(1em,2em,3em,4em) true false
+TT supports clamp(1em,2em,3em,4em) false false
+TT supports progress(1em,2em,3em) false true
+TT supports calc(1px * progress(1em,2em,3em)) true false
+TT supports calc(1px * progress(1em,2,3em)) false false
+TT supports calc(1em / 1deg * 1px) false false
+TT supports calc(1px * sqrt(1em)) false false
+TT supports abs(1) false true
+TT supports hypot(1,2) false true
+TT set 60px
+TT font 90px
+TT bad 90px
+TT up 120px 40px
+TT root 25px
+TT weight sign() false
+TT weight sign(,) false
+TT weight sign(1 + ) false
+TT weight sign(1, 2) false
+TT weight sign(1px + 1) false
+TT weight sign(1em / ) false
+TT weight calc(sign(1em - 1px) * 100) true
+TT weight calc(1em / 1px * 100) true
+TT weight abs(1, 2) false
+TT number pow(NaN, 0) 1
+TT number pow(1, NaN) 1
+TT number hypot(infinity, NaN) 3.40282e+38
+TT number calc(2 + clamp(-1, 1 / sign(sign(0em)), 1)) 3
+TT number calc(2 + clamp(-1, 1 / sign(sign(-0em)), 1)) 1
+TT number calc(3 * progress(5, 0, 10)) 1.5
+TT number min(5,4,3,2,1) 1
+TT number max(1,2,3,4,5) 5
+TT number hypot(1,1,1,1) 2

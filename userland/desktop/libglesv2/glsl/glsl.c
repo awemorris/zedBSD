@@ -23,6 +23,7 @@
  */
 static const unsigned glsl_gl_primitives[8] = { 0U, 0x0000U, 0x0001U, 0x000AU, 0x0004U, 0x000CU, 0x0003U, 0x0005U };
 
+static struct glsl_shader *glsl_compile_mode(unsigned stage, const char *source, unsigned default_version, unsigned features, unsigned webgl, unsigned extensions, char **log);
 static void glsl_give_log(struct glsl_shader *shader, char **log);
 static void glsl_stand_in_structs(struct glsl_text *text, jmp_buf *failure, const struct glsl_type *type, const struct glsl_type **declared, unsigned *count);
 static void glsl_stand_in_variable(struct glsl_text *text, jmp_buf *failure, const struct glsl_type *type, const char *name);
@@ -63,6 +64,54 @@ glsl_compile_features(
 	unsigned features,
 	char **log)
 {
+	struct glsl_shader *shader;
+
+	/* The compile of a shader that is not a web page's. */
+	shader = glsl_compile_mode(stage, source, default_version, features, 0U, 0U, log);
+
+	/* Succeeded: the shader, or NULL with the log. */
+	return shader;
+}
+
+/*
+ * Compiles a shader of a web page's WebGL context, which keeps to WebGL's
+ * rules and limits and whose computed subscripts stay inside what they
+ * index.  Returns the shader, or NULL with the reasons in *log.
+ */
+struct glsl_shader *
+glsl_compile_webgl(
+	unsigned stage,
+	const char *source,
+	unsigned webgl,
+	unsigned extensions,
+	char **log)
+{
+	struct glsl_shader *shader;
+	unsigned version;
+
+	/* WebGL's source is OpenGL ES 1.00 without #version, and has no optional device feature. */
+	version = GLSL_VERSION_ES100;
+
+	/* A version that is not WebGL's is refused, not taken for a shader of no web page. */
+	if (webgl == 0U)
+		webgl = ~0U;
+	shader = glsl_compile_mode(stage, source, version, 0U, webgl, extensions, log);
+
+	/* Succeeded: the shader, or NULL with the log. */
+	return shader;
+}
+
+/* Compiles a shader of a stage: a web page's (webgl 1 or 2) or any other (0). */
+static struct glsl_shader *
+glsl_compile_mode(
+	unsigned stage,
+	const char *source,
+	unsigned default_version,
+	unsigned features,
+	unsigned webgl,
+	unsigned extensions,
+	char **log)
+{
 	struct glsl_shader *volatile shader;
 
 	/* No log until there is something to say. */
@@ -75,6 +124,8 @@ glsl_compile_features(
 	shader->arena.failure = &shader->failure;
 	shader->stage = stage;
 	shader->features = features & GLSL_FEATURES_ALL;
+	shader->webgl = webgl;
+	shader->webgl_extensions = extensions & GLSL_WEBGL_STANDARD_DERIVATIVES;
 
 	/*
 	 * Out of memory and fatal errors come back here.  setjmp is the whole
@@ -85,14 +136,20 @@ glsl_compile_features(
 	case 0:
 		break;
 	default:
-		/* The compile ended early: an error was fatal, or an allocation failed (no error counted, no log). */
+		/* The compile ended early: an error was fatal (the log has it), or an allocation failed (no error counted). */
 		glsl_give_log(shader, log);
+		*log = glsl_failure_log(&shader->arena, *log);
 		glsl_shader_free(shader);
 		return NULL;
 	}
 
+	/* What a web page's shader is refused for before it is read. */
+	if (shader->webgl != 0U)
+		glsl_webgl_source(shader, source);
+
 	/* The three passes, each only after the one before succeeded. */
-	glsl_preprocess(shader, source, default_version);
+	if (shader->errors == 0U)
+		glsl_preprocess(shader, source, default_version);
 	if (shader->errors == 0U)
 		glsl_parse(shader);
 	if (shader->errors == 0U)

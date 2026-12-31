@@ -6,7 +6,7 @@
  */
 
 /*
- * The SKK dictionaries (plan/ws095/design.md sections 7.3 and 9).
+ * The SKK dictionaries.
  *
  * A dictionary file is read whole into memory and indexed by headword in
  * an open-addressed hash table; the entries point into the file's bytes.
@@ -15,8 +15,8 @@
  * damaged file still gives what it can.  A candidate's annotation (after
  * ";") is not shown, and a Lisp candidate ("(concat ...)") is skipped.
  * An annotation that is exactly 五段, 一段 or 形容詞 says how a verb's or an
- * adjective's candidate conjugates; any other annotation says nothing to
- * the engine.
+ * adjective's candidate conjugates, and サ変 that a noun is written for the
+ * forms of する alone; any other annotation says nothing to the engine.
  *
  * The system's own dictionary is one file of two parts (SKK-JISYO.ja):
  * the supplement, then the system dictionary from the comment line
@@ -33,7 +33,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-/* The comment line that begins the system dictionary's part of a dictionary of two parts (ws095-p017). */
+/* The comment line that begins the system dictionary's part of a dictionary of two parts. */
 #define DICT_PART_SYSTEM	";; ==== part: system ===="
 
 /* The FNV-1a hash's starting value and its multiplier. */
@@ -81,7 +81,7 @@ ja_dict_load(
 }
 
 /*
- * Reads a dictionary file of two parts (ws095-p017): the part before the
+ * Reads a dictionary file of two parts: the part before the
  * line DICT_PART_SYSTEM into first (the supplement) and the part from it
  * on into second (the system dictionary).  A file without the line is all
  * second's, and first is left empty; *split says which it was.
@@ -593,6 +593,11 @@ dict_conjugation(
 	same = ja_bytes_equal(annotation, length, "形容詞", strlen("形容詞"));
 	if (same)
 		return JA_CONJUGATION_ADJECTIVE;
+
+	/* A noun written before the forms of する alone. */
+	same = ja_bytes_equal(annotation, length, "サ変", strlen("サ変"));
+	if (same)
+		return JA_CONJUGATION_SURU;
 
 	/* An annotation for the reader only. */
 	return JA_CONJUGATION_ANY;

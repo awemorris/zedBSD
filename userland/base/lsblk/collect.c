@@ -38,6 +38,12 @@
 /* How many records the list's array holds when the first record is added. */
 #define LSBLK_CAPACITY_FIRST	8U
 
+/* Maximum entries read from KERN_SYSTEM_GET_BLOCK in one collection pass. */
+#define LSBLK_TABLE_MAX		1024U
+
+/* Maximum transient ENXIO gaps tolerated while walking the block table. */
+#define LSBLK_TABLE_GAP_MAX	32U
+
 /* How many disks hw.diskstats may gain between asking its length and reading it. */
 #define LSBLK_DISKSTATS_SPARE	8U
 
@@ -57,6 +63,7 @@ static size_t lsblk_find_by_registration(const struct lsblk_list *list, uint32_t
 static size_t lsblk_find_by_name(const struct lsblk_list *list, const char *name, size_t name_size);
 static void lsblk_copy_string(char *destination, size_t destination_size, const char *source, size_t source_size);
 static uint64_t lsblk_multiply_saturating(uint64_t left, uint64_t right);
+static int lsblk_read_block_table(struct system_block_info **entries, size_t *count);
 static int lsblk_read_diskstats(struct disk_stats_entry **entries, size_t *count);
 static int lsblk_read_mounts(struct kern_mount_query **query);
 static int lsblk_compare_children(const struct lsblk_list *list, size_t left, size_t right);
@@ -71,11 +78,14 @@ lsblk_collect(
 	unsigned int wanted)
 {
 	struct disk_stats_entry *entries;
+	struct system_block_info *table_entries;
 	struct kern_mount_query *query;
 	const struct kern_mount_info *mounts;
 	size_t entry_count;
+	size_t table_count;
 	size_t mount_count;
 	size_t i;
+	int need_table;
 	char path[LSBLK_NAME_MAX + 8U];
 	int length;
 	int error;
@@ -94,12 +104,39 @@ lsblk_collect(
 	}
 
 	/* Step 2: asks each node what the kernel knows of its device. */
+	need_table = 0;
 	for (i = 0; i < list->count; i++) {
 		length = snprintf(path, sizeof(path), "%s/%s", LSBLK_DEVICE_DIRECTORY, list->devices[i].name);
 		if (length < 0 || (size_t)length >= sizeof(path))
 			continue;
 
 		error = lsblk_query_node(&list->devices[i], path, wanted);
+		if (error != 0) {
+			lsblk_list_free(list);
+			return error;
+		}
+		if (list->devices[i].refused == EACCES)
+			need_table = 1;
+	}
+
+	/* The names of the hardware come only from the public block table. */
+	if ((wanted & LSBLK_WANT_HARDWARE) != 0U)
+		need_table = 1;
+
+	/* Step 3: fills EACCES records and the hardware names from the public block table when available. */
+	if (need_table != 0) {
+		table_entries = NULL;
+		table_count = 0U;
+		error = lsblk_read_block_table(&table_entries, &table_count);
+		if (error != 0) {
+			lsblk_list_free(list);
+			return error;
+		}
+
+		error = lsblk_attach_table(list, table_entries, table_count, wanted);
+		if (error == 0)
+			error = lsblk_attach_hardware(list, table_entries, table_count);
+		free(table_entries);
 		if (error != 0) {
 			lsblk_list_free(list);
 			return error;
@@ -329,6 +366,151 @@ lsblk_query_node(
 	close(descriptor);
 
 	/* Succeeded: the record holds what the node told. */
+	return 0;
+}
+
+/*
+ * Fills records whose step 2 was refused with EACCES from the block table.
+ */
+int
+lsblk_attach_table(
+	struct lsblk_list *list,
+	const struct system_block_info *entries,
+	size_t count,
+	unsigned int wanted)
+{
+	struct lsblk_device *device;
+	const struct system_block_info *entry;
+	const char *transport;
+	size_t name_length;
+	size_t i;
+	size_t j;
+
+	/* Refuses a missing list, or missing entries for a nonzero count. */
+	if (list == NULL)
+		return EINVAL;
+	if (entries == NULL && count != 0U)
+		return EINVAL;
+
+	/* Matches each EACCES record against the table by device name. */
+	for (i = 0U; i < list->count; i++) {
+		device = &list->devices[i];
+		if (device->refused != EACCES)
+			continue;
+
+		for (j = 0U; j < count; j++) {
+			entry = &entries[j];
+			if (entry->version != KERN_SYSTEM_BLOCK_VERSION ||
+			    entry->info.version != KERN_BLOCK_VERSION)
+				continue;
+
+			name_length = strnlen(entry->info.name, KERN_BLOCK_NAME_MAX);
+			if (name_length == 0U || name_length >= KERN_BLOCK_NAME_MAX)
+				continue;
+			if (strcmp(device->name, entry->info.name) != 0)
+				continue;
+
+			/* Copies geometry and clears the EACCES refusal. */
+			device->refused = 0;
+			if ((entry->info.flags & KERN_BLOCK_FILE_BACKED) != 0U)
+				device->type = LSBLK_TYPE_LOOP;
+			else if ((entry->info.flags & KERN_BLOCK_PARTITION) != 0U)
+				device->type = LSBLK_TYPE_PART;
+			else
+				device->type = LSBLK_TYPE_DISK;
+
+			device->registration = entry->info.device;
+			device->parent_registration = entry->info.parent_device;
+			device->read_only = 0;
+			if ((entry->info.flags & KERN_BLOCK_READ_ONLY) != 0U)
+				device->read_only = 1;
+			device->removable = 0;
+			if ((entry->info.flags & KERN_BLOCK_REMOVABLE) != 0U)
+				device->removable = 1;
+			device->sector_size = entry->info.sector_size;
+			device->sector_count = entry->info.sector_count;
+			device->start = entry->info.parent_offset;
+			device->known |= LSBLK_KNOWN_GEOMETRY;
+
+			/* Copies transport when the table carries one (including parent's for partitions). */
+			if (entry->transport != 0U) {
+				transport = lsblk_transport_name(entry->transport);
+				if (transport[0] != '\0') {
+					lsblk_copy_string(device->transport,
+							  sizeof(device->transport),
+							  transport,
+							  strlen(transport));
+					device->known |= LSBLK_KNOWN_TRANSPORT;
+				}
+			}
+
+			/* Copies cached identity when requested and available. */
+			if ((wanted & LSBLK_WANT_IDENTITY) != 0U &&
+			    entry->identity_known != 0U) {
+				device->identity = entry->identity;
+				device->identity.type[sizeof(device->identity.type) - 1U] = '\0';
+				device->identity.uuid[sizeof(device->identity.uuid) - 1U] = '\0';
+				device->identity.label[sizeof(device->identity.label) - 1U] = '\0';
+				device->identity.partuuid[sizeof(device->identity.partuuid) - 1U] = '\0';
+				device->identity.partlabel[sizeof(device->identity.partlabel) - 1U] = '\0';
+				device->known |= LSBLK_KNOWN_IDENTITY;
+			}
+
+			break;
+		}
+	}
+
+	/* Succeeded: matching EACCES records were updated. */
+	return 0;
+}
+
+/*
+ * Gives each record the names of its hardware and its partition table's kind.
+ */
+int
+lsblk_attach_hardware(
+	struct lsblk_list *list,
+	const struct system_block_info *entries,
+	size_t count)
+{
+	struct lsblk_device *device;
+	const struct system_block_info *entry;
+	size_t name_length;
+	size_t i;
+	size_t j;
+
+	/* Refuses a missing list, or missing entries for a nonzero count. */
+	if (list == NULL)
+		return EINVAL;
+	if (entries == NULL && count != 0U)
+		return EINVAL;
+
+	/* Matches every record against the table by device name. */
+	for (i = 0U; i < list->count; i++) {
+		device = &list->devices[i];
+		for (j = 0U; j < count; j++) {
+			entry = &entries[j];
+			if (entry->version != KERN_SYSTEM_BLOCK_VERSION ||
+			    entry->info.version != KERN_BLOCK_VERSION)
+				continue;
+
+			name_length = strnlen(entry->info.name, KERN_BLOCK_NAME_MAX);
+			if (name_length == 0U || name_length >= KERN_BLOCK_NAME_MAX)
+				continue;
+			if (strcmp(device->name, entry->info.name) != 0)
+				continue;
+
+			/* The strings are terminated whatever the kernel wrote. */
+			lsblk_copy_string(device->vendor, sizeof(device->vendor), entry->vendor, sizeof(entry->vendor));
+			lsblk_copy_string(device->model, sizeof(device->model), entry->model, sizeof(entry->model));
+			lsblk_copy_string(device->serial, sizeof(device->serial), entry->serial, sizeof(entry->serial));
+			lsblk_copy_string(device->table, sizeof(device->table), entry->table, sizeof(entry->table));
+			device->known |= LSBLK_KNOWN_HARDWARE;
+			break;
+		}
+	}
+
+	/* Succeeded: matching records hold their names. */
 	return 0;
 }
 
@@ -1023,6 +1205,81 @@ lsblk_multiply_saturating(
 
 	/* Succeeded: the product fits. */
 	return left * right;
+}
+
+/*
+ * Reads the kernel's public block table into a new array of entries, or
+ * leaves it empty when the node or request is unavailable.
+ */
+static int
+lsblk_read_block_table(
+	struct system_block_info **entries,
+	size_t *count)
+{
+	struct system_block_info query;
+	struct system_block_info *array;
+	struct system_block_info *grown;
+	size_t used;
+	size_t capacity;
+	size_t next_capacity;
+	uint32_t index;
+	unsigned int gaps;
+	int descriptor;
+	int status;
+
+	/* Starts empty for every early exit. */
+	*entries = NULL;
+	*count = 0U;
+
+	/* Opens the system control device. */
+	descriptor = open(LSBLK_SYSTEM_NODE, O_RDONLY);
+	if (descriptor < 0)
+		return 0;
+
+	/* Walks indices 0, 1, 2, ... until ENOENT or an older kernel's ENOTTY. */
+	array = NULL;
+	used = 0U;
+	capacity = 0U;
+	gaps = 0U;
+	for (index = 0U; index < LSBLK_TABLE_MAX; index++) {
+		memset(&query, 0, sizeof(query));
+		query.index = index;
+		query.version = KERN_SYSTEM_BLOCK_VERSION;
+		query.struct_size = sizeof(query);
+
+		status = ioctl(descriptor, KERN_SYSTEM_GET_BLOCK, &query);
+		if (status < 0) {
+			if (errno == ENXIO && gaps < LSBLK_TABLE_GAP_MAX) {
+				gaps++;
+				continue;
+			}
+			break;
+		}
+
+		/* Grows the array on demand. */
+		if (used == capacity) {
+			next_capacity = (capacity == 0U) ? LSBLK_CAPACITY_FIRST : capacity * 2U;
+			grown = realloc(array, next_capacity * sizeof(*array));
+			if (grown == NULL) {
+				free(array);
+				close(descriptor);
+				return ENOMEM;
+			}
+			array = grown;
+			capacity = next_capacity;
+		}
+
+		array[used++] = query;
+	}
+
+	/* Closes the system control device. */
+	close(descriptor);
+
+	*entries = array;
+	*count = used;
+
+	/* Succeeded: returns any entries collected. */
+	return 0;
 }
 
 #if KERN_UAPI_HOST_LIBC

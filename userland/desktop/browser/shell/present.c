@@ -7,21 +7,20 @@
 
 /*
  * The presenter: the window's swapchain and the synchronization of its
- * frames, with standard Vulkan WSI on the window's surface (libkeiland's,
- * WS131 p025).  The view draws the page: the presenter lends it the
- * device, and each frame it acquires an image, has the view record the
- * drawing of its latest committed frame into the frame's command buffer
- * (browser_view_render), submits it and presents the image
- * (ws074-p055, the render target of plan/ws074/design.md §19).
+ * frames, with standard Vulkan WSI on the window's surface (libkeiland's).
+ * The view draws the page: the presenter lends it the device, and each frame
+ * it acquires an image, has the view record the drawing of its latest
+ * committed frame into the frame's command buffer (browser_view_render),
+ * submits it and presents the image.
  *
  * The window's thread makes the objects (the surface is libkeiland's,
  * made on the window's thread) and destroys them; in between only the
  * drawing thread (render.c) uses them: the device, its queue and the
  * swapchain are never shared between threads.
  *
- * The same way of opening the device and the swapchain as files'
- * presenter, but where the file manager copies a CPU canvas onto the image,
- * the browser draws its display list there (design.md §8.4).
+ * The same way of opening the device and the swapchain as files' presenter,
+ * but where the file manager copies a CPU canvas onto the image, the browser
+ * draws its display list there.
  */
 
 #include "shell/internal.h"
@@ -41,7 +40,7 @@
 /* The most swapchain images the presenter takes. */
 #define PRESENT_IMAGES_MAX	8U
 
-/* The most instance extensions the presenter names: the window's and the three of the present fences. */
+/* The most instance extensions the presenter names: the window's, the three of the present fences and the two of shared images. */
 #define PRESENT_EXTENSIONS_MAX	32U
 
 
@@ -53,8 +52,9 @@ static VkResult present_targets(struct shell_present *present);
 static void present_targets_free(struct shell_present *present);
 static VkResult present_commands(struct shell_present *present);
 static VkResult present_wait(struct shell_present *present);
-static VkResult present_pictures(struct shell_present *present, const struct shell_overlay *strip, const struct shell_overlay *overlay,
-    VkImage image);
+static void present_copy_between(struct shell_present *present);
+static VkResult present_pictures(struct shell_present *present, const struct shell_overlay *strip, const struct shell_overlay *bar,
+    const struct shell_overlay *overlay, VkImage image);
 static VkResult present_copy_fill(struct shell_present *present, struct shell_present_copy *copy, const struct shell_overlay *picture,
     const struct kl_rect *place);
 static void present_copy_record(struct shell_present *present, const struct shell_present_copy *copy, const struct kl_rect *place, VkImage image);
@@ -62,6 +62,8 @@ static VkResult present_copy_fit(struct shell_present *present, struct shell_pre
 static void present_copy_free(struct shell_present *present, struct shell_present_copy *copy);
 static int present_instance_extensions(const char *const *base, uint32_t base_count, const char **names, uint32_t *count);
 static int present_device_fences(struct shell_present *present);
+static int present_share_extensions(const char *const *base, uint32_t base_count, const char **names, uint32_t *count);
+static int present_device_share(struct shell_present *present);
 static void present_fences_free(struct shell_present *present);
 static void present_fences_clear(struct shell_present *present);
 
@@ -88,6 +90,7 @@ shell_present_open(
 	const char *asked;
 	VkResult error;
 	int failed;
+	int named;
 	int status;
 
 	/* Nothing is owned yet. */
@@ -117,6 +120,14 @@ shell_present_open(
 		extension_count = name_count;
 		present->fences_ok = 1;
 	}
+
+	/* The extensions that read images of other devices are named too where the instance has them. */
+	named = present_share_extensions(extensions, extension_count, names, &name_count);
+	if (named) {
+		extensions = names;
+		extension_count = name_count;
+		present->share_instance = 1;
+	}
 	memset(&instance, 0, sizeof(instance));
 	instance.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
 	instance.pApplicationInfo = &application;
@@ -127,7 +138,7 @@ shell_present_open(
 	if (error != VK_SUCCESS)
 		return error;
 
-	/* The window's surface (libkeiland's, WS131 p025). */
+	/* The window's surface (libkeiland's). */
 	present->operation = "kl_window_vulkan_surface";
 	failed = kl_window_vulkan_surface(window->kui, present->instance, &present->surface);
 	if (failed != 0)
@@ -166,6 +177,9 @@ shell_present_open(
 	gpu.physical = present->physical;
 	gpu.device = present->device;
 	gpu.queue_family = present->family;
+	gpu.flags = 0U;
+	if (present->shared_images)
+		gpu.flags |= BROWSER_GPU_SHARED_IMAGES;
 	browser_view_set_gpu(view, &gpu);
 
 	/* The view's renderer for the swapchain's images, made before the first frame (a GPU that cannot draw is known now, and the window is drawn with the CPU instead). */
@@ -222,6 +236,9 @@ shell_present_attach(
 	gpu.physical = present->physical;
 	gpu.device = present->device;
 	gpu.queue_family = present->family;
+	gpu.flags = 0U;
+	if (present->shared_images)
+		gpu.flags |= BROWSER_GPU_SHARED_IMAGES;
 	browser_view_set_gpu(view, &gpu);
 
 	/* Its renderer, made before the first frame. */
@@ -352,7 +369,8 @@ shell_present_drop(
  * drawn (for browser_view_presented).
  *
  * The row of tabs (strip) goes along the image's top, the view drawing
- * below it, and the card (overlay) in its middle.
+ * below it, the bar at its right edge below the row, and the card (overlay)
+ * in its middle, over both.
  *
  * Returns VK_ERROR_OUT_OF_DATE_KHR when the swapchain no longer matches
  * the window (the caller resizes and draws again), and VK_TIMEOUT or
@@ -364,6 +382,7 @@ shell_present_frame(
 	struct shell_present *present,
 	struct browser_view *view,
 	const struct shell_overlay *strip,
+	const struct shell_overlay *bar,
 	const struct shell_overlay *overlay,
 	struct shell_video *video,
 	uint64_t *serial)
@@ -458,8 +477,8 @@ shell_present_frame(
 			slot = shell_present_fence_take(present);
 	}
 
-	/* The row of tabs, when the page was drawn below it, and the picture over the page (the question's card), copied into the image. */
-	error = present_pictures(present, target.offset_y != 0U ? strip : NULL, overlay, target.image);
+	/* The row of tabs, when the page was drawn below it, the bar and the picture over the page (the question's card), copied into the image. */
+	error = present_pictures(present, target.offset_y != 0U ? strip : NULL, bar, overlay, target.image);
 	if (error != VK_SUCCESS) {
 		browser_view_submitted(view, 0);
 		return error;
@@ -562,6 +581,7 @@ shell_present_close(
 		/* The pictures' memory. */
 		present_copy_free(present, &present->card);
 		present_copy_free(present, &present->row);
+		present_copy_free(present, &present->bar);
 
 		/* The frame's commands and fence. */
 		if (present->pool != VK_NULL_HANDLE)
@@ -666,7 +686,7 @@ present_device(
 	VkDeviceQueueCreateInfo queue;
 	VkDeviceCreateInfo create;
 	VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT maintenance;
-	const char *extensions[2];
+	const char *extensions[4];
 	float priority;
 	uint32_t count;
 	uint32_t family_count;
@@ -714,7 +734,7 @@ present_device(
 		return VK_ERROR_INITIALIZATION_FAILED;
 	}
 
-	/* One queue of that family, the swapchain extension, and the present fences where the device has them. */
+	/* One queue of that family, the swapchain extension, the present fences where the device has them, and the reading of other devices' images. */
 	priority = 1.0f;
 	memset(&queue, 0, sizeof(queue));
 	queue.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
@@ -722,7 +742,6 @@ present_device(
 	queue.queueCount = 1U;
 	queue.pQueuePriorities = &priority;
 	extensions[0] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
-	extensions[1] = VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME;
 	memset(&maintenance, 0, sizeof(maintenance));
 	maintenance.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT;
 	maintenance.swapchainMaintenance1 = VK_TRUE;
@@ -735,7 +754,18 @@ present_device(
 	create.enabledExtensionCount = 1U;
 	if (present->fences_ok) {
 		create.pNext = &maintenance;
-		create.enabledExtensionCount = 2U;
+		extensions[create.enabledExtensionCount] = VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME;
+		create.enabledExtensionCount++;
+	}
+
+	/* The external memory extensions, only where the instance and the device have all that reading needs. */
+	present->shared_images = 0;
+	if (present->share_instance)
+		present->shared_images = present_device_share(present);
+	if (present->shared_images) {
+		extensions[create.enabledExtensionCount] = VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME;
+		extensions[create.enabledExtensionCount + 1U] = VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME;
+		create.enabledExtensionCount += 2U;
 	}
 	create.ppEnabledExtensionNames = extensions;
 	present->operation = "vkCreateDevice";
@@ -1056,9 +1086,25 @@ present_wait(
 	return VK_SUCCESS;
 }
 
+/* Records a barrier that ends the copy recorded before, so that the next one, which may cover part of it, comes over it. */
+static void
+present_copy_between(
+	struct shell_present *present)
+{
+	VkMemoryBarrier between;
+
+	memset(&between, 0, sizeof(between));
+	between.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+	between.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+	between.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+	vkCmdPipelineBarrier(present->command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0U, 1U, &between,
+	    0U, NULL, 0U, NULL);
+}
+
 /*
- * Records the copies of the row of tabs along the top and of a picture into
- * the middle of an image the view drew (left ready to present, and left so):
+ * Records the copies of the row of tabs along the top, of the bar at the
+ * right below it and of a picture into the middle of an image the view drew
+ * (left ready to present, and left so):
  * the pictures in host memory, the image made a copy's destination, the
  * copies, and the image ready to present again.  Nothing without a picture,
  * or where the images take no copies (the pictures then do not show).  For
@@ -1068,13 +1114,15 @@ static VkResult
 present_pictures(
 	struct shell_present *present,
 	const struct shell_overlay *strip,
+	const struct shell_overlay *bar,
 	const struct shell_overlay *overlay,
 	VkImage image)
 {
 	VkImageMemoryBarrier barrier;
-	VkMemoryBarrier between;
 	struct kl_rect row_place;
+	struct kl_rect bar_place;
 	struct kl_rect place;
+	int written;
 	VkResult error;
 
 	/* Images that take no copies. */
@@ -1094,6 +1142,11 @@ present_pictures(
 			row_place.height = (int)present->extent.height;
 	}
 
+	/* Where the bar goes: at the right, below the row. */
+	memset(&bar_place, 0, sizeof(bar_place));
+	if (bar != NULL && bar->width != 0U)
+		shell_render_place_overlay(bar, present->extent.width, present->extent.height, &bar_place);
+
 	/* Where the card goes: in the middle. */
 	memset(&place, 0, sizeof(place));
 	if (overlay != NULL && overlay->width != 0U)
@@ -1103,17 +1156,28 @@ present_pictures(
 	if (place.width <= 0 || place.height <= 0)
 		place.width = 0;
 
+	/* The bar's likewise. */
+	if (bar_place.width <= 0 || bar_place.height <= 0)
+		bar_place.width = 0;
+
 	/* The row's likewise. */
 	if (row_place.width <= 0 || row_place.height <= 0)
 		row_place.width = 0;
 
 	/* Nothing to copy. */
-	if (row_place.width == 0 && place.width == 0)
+	if (row_place.width == 0 && bar_place.width == 0 && place.width == 0)
 		return VK_SUCCESS;
 
 	/* Each one's words in its host memory. */
 	if (row_place.width != 0) {
 		error = present_copy_fill(present, &present->row, strip, &row_place);
+		if (error != VK_SUCCESS)
+			return error;
+	}
+
+	/* The bar's. */
+	if (bar_place.width != 0) {
+		error = present_copy_fill(present, &present->bar, bar, &bar_place);
 		if (error != VK_SUCCESS)
 			return error;
 	}
@@ -1141,23 +1205,27 @@ present_pictures(
 	vkCmdPipelineBarrier(present->command, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0U, 0U, NULL,
 	    0U, NULL, 1U, &barrier);
 
-	/* The row, then the card over it (which may cover a part of it: one copy after the other). */
-	if (row_place.width != 0)
+	/* The row, the bar over it and the card over both, each ending before the next (which may cover a part of it). */
+	written = 0;
+	if (row_place.width != 0) {
 		present_copy_record(present, &present->row, &row_place, image);
-
-	/* The row's write ends before the card's begins. */
-	if (row_place.width != 0 && place.width != 0) {
-		memset(&between, 0, sizeof(between));
-		between.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-		between.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-		between.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-		vkCmdPipelineBarrier(present->command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0U, 1U, &between,
-		    0U, NULL, 0U, NULL);
+		written = 1;
 	}
 
-	/* The card over the row. */
-	if (place.width != 0)
+	/* The bar. */
+	if (bar_place.width != 0) {
+		if (written)
+			present_copy_between(present);
+		present_copy_record(present, &present->bar, &bar_place, image);
+		written = 1;
+	}
+
+	/* The card. */
+	if (place.width != 0) {
+		if (written)
+			present_copy_between(present);
 		present_copy_record(present, &present->card, &place, image);
+	}
 
 	/* The image ready to present again. */
 	barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -1590,5 +1658,130 @@ present_instance_extensions(
 			names[total++] = wanted[index];
 	}
 	*count = total;
+	return 1;
+}
+
+/*
+ * Adds the two instance extensions that reading images of other devices needs
+ * (the physical device properties 2 and the external memory capabilities) to
+ * the names of base, when the instance has both (those named already are not
+ * named twice).  Returns nonzero with the names in names and their count in
+ * *count, which may be base itself; zero leaves names alone.
+ */
+static int
+present_share_extensions(
+	const char *const *base,
+	uint32_t base_count,
+	const char **names,
+	uint32_t *count)
+{
+	static const char *const wanted[2] = {
+		VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME,
+		VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME
+	};
+	VkExtensionProperties *properties;
+	uint32_t available;
+	uint32_t total;
+	uint32_t index;
+	uint32_t other;
+	uint32_t found;
+	VkResult result;
+	int differs;
+	int named;
+
+	/* The window's own names come first. */
+	if (base_count + 2U > PRESENT_EXTENSIONS_MAX)
+		return 0;
+
+	/* The extensions the instance has. */
+	available = 0U;
+	result = vkEnumerateInstanceExtensionProperties(NULL, &available, NULL);
+	if (result != VK_SUCCESS || available == 0U)
+		return 0;
+	properties = calloc(available, sizeof(properties[0]));
+	if (properties == NULL)
+		return 0;
+	result = vkEnumerateInstanceExtensionProperties(NULL, &available, properties);
+	if (result != VK_SUCCESS) {
+		free(properties);
+		return 0;
+	}
+
+	/* Each of the two, among them. */
+	found = 0U;
+	for (index = 0U; index < 2U; index++) {
+		for (other = 0U; other < available; other++) {
+			differs = strcmp(properties[other].extensionName, wanted[index]);
+			if (differs == 0) {
+				found++;
+				break;
+			}
+		}
+	}
+	free(properties);
+	if (found != 2U)
+		return 0;
+
+	/* The names there are, then those of the two that are not among them. */
+	for (total = 0U; total < base_count; total++)
+		names[total] = base[total];
+	for (index = 0U; index < 2U; index++) {
+		named = 0;
+		for (other = 0U; other < total; other++) {
+			differs = strcmp(names[other], wanted[index]);
+			if (differs == 0)
+				named = 1;
+		}
+		if (named)
+			continue;
+		names[total] = wanted[index];
+		total++;
+	}
+
+	/* Succeeded: the names hold both. */
+	*count = total;
+	return 1;
+}
+
+/* Whether the device has both extensions that read images made on another device. */
+static int
+present_device_share(
+	struct shell_present *present)
+{
+	VkExtensionProperties *properties;
+	uint32_t count;
+	uint32_t index;
+	uint32_t found;
+	VkResult result;
+	int memory;
+	int descriptors;
+
+	/* The extensions of the device. */
+	count = 0U;
+	result = vkEnumerateDeviceExtensionProperties(present->physical, NULL, &count, NULL);
+	if (result != VK_SUCCESS || count == 0U)
+		return 0;
+	properties = calloc(count, sizeof(properties[0]));
+	if (properties == NULL)
+		return 0;
+	result = vkEnumerateDeviceExtensionProperties(present->physical, NULL, &count, properties);
+	if (result != VK_SUCCESS) {
+		free(properties);
+		return 0;
+	}
+
+	/* Both of them. */
+	found = 0U;
+	for (index = 0U; index < count; index++) {
+		memory = strcmp(properties[index].extensionName, VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME);
+		descriptors = strcmp(properties[index].extensionName, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);
+		if (memory == 0 || descriptors == 0)
+			found++;
+	}
+	free(properties);
+	if (found != 2U)
+		return 0;
+
+	/* Succeeded: the device can read such images. */
 	return 1;
 }

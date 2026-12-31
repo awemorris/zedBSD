@@ -9,15 +9,21 @@
  * Where a line may break: UAX #14 adjacent two-character line-breaking rules
  * (Unicode 15.1.0) with CSS Text Level 3 section 5.3 adjustments.
  *
- * Omitted UAX #14 rules: general LB9 combining marks, LB15a, LB15b, LB19a,
- * LB20a, LB28a, and multi-character lookahead rules (including full LB25).
+ * Omitted UAX #14 rules: general LB9 combining marks, LB15a, LB15b, LB20a,
+ * LB28a, and multi-character lookahead rules (including full LB25).
  *
  * Both-ASCII pairs use the dedicated ASCII path before the Unicode class
  * table.  Breaks after collapsible whitespace and zero width space are
  * allowed directly, and quotation marks matched by linebreak_is_quote stay
- * with their neighbors.  Other pairs are classified from Unicode 15.1.0
+ * with their neighbors, but outside a pair of them with East Asian
+ * characters on both sides a line may break (LB19a).  Other pairs are classified from Unicode 15.1.0
  * LineBreak.txt and EastAsianWidth.txt tables and decided by adjacent
  * two-character UAX #14 rules.
+ *
+ * Thai and Lao write no spaces between words (UAX #14 class SA).  No
+ * dictionary is held: their letters break between the clusters of their
+ * writing (a leading vowel with its consonant, the vowels and tone marks with
+ * theirs), so a line may break inside a word at such a boundary.
  */
 
 #include "text/linebreak.h"
@@ -32,10 +38,14 @@
 /* Bit ORed into a separator or closing mark preceded by a numeric sequence (UAX #14 LB25). */
 #define LINEBREAK_NU_FLAG	0x40000000U
 
+/* Bit ORed into an opening quotation mark with an East Asian character after it, or a closing one with such a one before it (UAX #14 LB19a). */
+#define LINEBREAK_QUOTE_FLAG	0x20000000U
+
 static uint32_t linebreak_strip_flags(uint32_t c);
 static int linebreak_has_nu_flag(uint32_t c);
 static enum linebreak_class linebreak_class_of(uint32_t c);
 static int linebreak_ascii_no_break_before(uint32_t c);
+static int linebreak_ascii_opens_after(uint32_t c);
 static int linebreak_ascii_break_between(uint32_t before, uint32_t after);
 static int linebreak_pair_breaks(uint32_t before, uint32_t after, int nu_ctx, int flags);
 static int linebreak_is_hangul(enum linebreak_class cls);
@@ -55,6 +65,49 @@ static int linebreak_no_break_after(uint32_t c);
 static int linebreak_is_glue(uint32_t c);
 static int linebreak_beside_dash(uint32_t before, uint32_t after);
 static int linebreak_is_quote(uint32_t c);
+static int linebreak_quote_break(uint32_t before, uint32_t after, int flags);
+static int linebreak_is_wide(uint32_t c);
+static int linebreak_is_unspaced(uint32_t c);
+static int linebreak_cluster_break(uint32_t before, uint32_t after);
+
+/*
+ * The code points a justified line grows beside, in order: the ideographs, kana, bopomofo, fullwidth forms and CJK
+ * punctuation, and the symbols set as wide as an ideograph.
+ */
+static const uint32_t linebreak_justifies[][2] = {
+	{ 0x02c7U, 0x02c7U }, { 0x02caU, 0x02cbU }, { 0x02d9U, 0x02d9U }, { 0x2020U, 0x2021U },
+	{ 0x202eU, 0x202eU }, { 0x2030U, 0x2030U }, { 0x203bU, 0x203cU }, { 0x2042U, 0x2042U },
+	{ 0x2047U, 0x2049U }, { 0x2051U, 0x2051U }, { 0x2100U, 0x2100U }, { 0x2103U, 0x2103U },
+	{ 0x2105U, 0x2105U }, { 0x2109U, 0x210aU }, { 0x2113U, 0x2113U }, { 0x2116U, 0x2116U },
+	{ 0x2121U, 0x2121U }, { 0x212bU, 0x212bU }, { 0x213bU, 0x213bU }, { 0x2150U, 0x2152U },
+	{ 0x2156U, 0x215aU }, { 0x2160U, 0x216bU }, { 0x2170U, 0x217bU }, { 0x217fU, 0x217fU },
+	{ 0x2189U, 0x2189U }, { 0x2194U, 0x2195U }, { 0x2307U, 0x2307U }, { 0x2312U, 0x2312U },
+	{ 0x231aU, 0x231bU }, { 0x23beU, 0x23ccU }, { 0x23ceU, 0x23ceU }, { 0x23e9U, 0x23ecU },
+	{ 0x23f0U, 0x23f0U }, { 0x23f3U, 0x23f3U }, { 0x2423U, 0x2423U }, { 0x2460U, 0x2492U },
+	{ 0x249cU, 0x24ffU }, { 0x25a0U, 0x25a2U }, { 0x25aaU, 0x25abU }, { 0x25b1U, 0x25b3U },
+	{ 0x25b6U, 0x25b7U }, { 0x25bcU, 0x25bdU }, { 0x25c0U, 0x25c1U }, { 0x25c6U, 0x25c7U },
+	{ 0x25c9U, 0x25c9U }, { 0x25cbU, 0x25ccU }, { 0x25ceU, 0x25d3U }, { 0x25e2U, 0x25e6U },
+	{ 0x25efU, 0x25efU }, { 0x25fdU, 0x25feU }, { 0x2600U, 0x2603U }, { 0x2605U, 0x2606U },
+	{ 0x260eU, 0x260eU }, { 0x2614U, 0x2617U }, { 0x261dU, 0x261dU }, { 0x2620U, 0x2620U },
+	{ 0x2640U, 0x2640U }, { 0x2642U, 0x2642U }, { 0x2648U, 0x2653U }, { 0x2660U, 0x266fU },
+	{ 0x2672U, 0x267dU }, { 0x267fU, 0x267fU }, { 0x2693U, 0x2693U }, { 0x2695U, 0x2696U },
+	{ 0x26a0U, 0x26a1U }, { 0x26a7U, 0x26a7U }, { 0x26aaU, 0x26abU }, { 0x26bdU, 0x26beU },
+	{ 0x26c4U, 0x26c5U }, { 0x26ceU, 0x26ceU }, { 0x26d3U, 0x26d4U }, { 0x26eaU, 0x26eaU },
+	{ 0x26f2U, 0x26f3U }, { 0x26f5U, 0x26f5U }, { 0x26f9U, 0x26faU }, { 0x26fdU, 0x26fdU },
+	{ 0x2705U, 0x2705U }, { 0x2708U, 0x2708U }, { 0x270aU, 0x270dU }, { 0x2713U, 0x2713U },
+	{ 0x271aU, 0x271aU }, { 0x2728U, 0x2728U }, { 0x273fU, 0x2740U }, { 0x2744U, 0x2744U },
+	{ 0x274cU, 0x274cU }, { 0x274eU, 0x274eU }, { 0x2753U, 0x2757U }, { 0x2763U, 0x2764U },
+	{ 0x2776U, 0x277fU }, { 0x2795U, 0x2797U }, { 0x27a1U, 0x27a1U }, { 0x27b0U, 0x27b0U },
+	{ 0x27bfU, 0x27bfU }, { 0x2b1aU, 0x2b1cU }, { 0x2b50U, 0x2b50U }, { 0x2b55U, 0x2b55U },
+	{ 0x2e80U, 0x2fdfU }, { 0x2ff0U, 0x3029U }, { 0x3031U, 0x3098U }, { 0x309bU, 0x312fU },
+	{ 0x3190U, 0x31efU }, { 0x3200U, 0x9fffU }, { 0xf860U, 0xf862U }, { 0xf900U, 0xfaffU },
+	{ 0xfe10U, 0xfe12U }, { 0xfe19U, 0xfe19U }, { 0xfe30U, 0xfe6fU }, { 0xff00U, 0xff0cU },
+	{ 0xff0eU, 0xff1aU }, { 0xff1dU, 0xff1dU }, { 0xff1fU, 0xff9fU }, { 0xffa1U, 0xffefU },
+	{ 0x16fe0U, 0x18affU }, { 0x1b000U, 0x1b2ffU }, { 0x1f004U, 0x1f004U }, { 0x1f0cfU, 0x1f0cfU },
+	{ 0x1f100U, 0x1f169U }, { 0x1f170U, 0x1f189U }, { 0x1f18eU, 0x1f18eU }, { 0x1f191U, 0x1f19aU },
+	{ 0x1f1e6U, 0x1f6ffU }, { 0x1f7e0U, 0x1f7ebU }, { 0x1f7f0U, 0x1f7f0U }, { 0x1f900U, 0x1f9ffU },
+	{ 0x1fa70U, 0x1faf8U }, { 0x20000U, 0x3ffffU }
+};
 
 /*
  * Tells whether a code point is collapsible whitespace (space, tab or line
@@ -74,7 +127,7 @@ text_is_space(
 
 /*
  * Tells whether a line may break between two code points; flags carries
- * TEXT_BREAK_* language and CSS line-break strictness bits.
+ * TEXT_BREAK_* language, CSS line-break strictness and hyphens bits.
  */
 int
 text_break_between(
@@ -87,6 +140,8 @@ text_break_between(
 	int space;
 	int quote_before;
 	int quote_after;
+	int unspaced_before;
+	int unspaced_after;
 	int allowed;
 
 	/* line-break: anywhere permits a soft wrap opportunity around every typographic character unit. */
@@ -111,6 +166,13 @@ text_break_between(
 	if (space || raw_before == 0x200bU)
 		return 1;
 
+	/* hyphens: none takes no break after a soft hyphen; before a space the space's rules stand. */
+	if ((flags & TEXT_BREAK_NO_SOFT_HYPHEN) != 0 && raw_before == 0x00adU) {
+		space = text_is_space(after);
+		if (!space)
+			return 0;
+	}
+
 	/* Both-ASCII pairs (including LINEBREAK_MINUS or flagged ASCII) use the ASCII path. */
 	if ((raw_before < 0x80U || raw_before == LINEBREAK_MINUS) && after < 0x80U) {
 		allowed = linebreak_ascii_break_between(raw_before, after);
@@ -119,9 +181,21 @@ text_break_between(
 
 	/* Quotation marks handled by linebreak_is_quote stay with their neighbors. */
 	quote_before = linebreak_is_quote(raw_before);
-	quote_after = linebreak_is_quote(after);
-	if (quote_before || quote_after)
-		return 0;
+	quote_after = linebreak_is_quote(linebreak_strip_flags(after));
+	if (quote_before || quote_after) {
+		allowed = linebreak_quote_break(before, after, flags);
+		return allowed;
+	}
+
+	/* Two Thai or Lao letters break between the clusters of their writing (the range is tested first, so other text pays no more). */
+	if (after >= 0x0e00U && after <= 0x0effU) {
+		unspaced_before = linebreak_is_unspaced(raw_before);
+		unspaced_after = linebreak_is_unspaced(after);
+		if (unspaced_before && unspaced_after) {
+			allowed = linebreak_cluster_break(raw_before, after);
+			return allowed;
+		}
+	}
 
 	/* Evaluates the two-character UAX #14 rules for all remaining pairs. */
 	allowed = linebreak_pair_breaks(raw_before, after, nu_ctx, flags);
@@ -142,6 +216,7 @@ text_break_previous(
 	int nu_ctx;
 	int ri_before;
 	int ri_after;
+	int wide;
 	enum linebreak_class before_cls;
 	enum linebreak_class code_cls;
 
@@ -156,6 +231,14 @@ text_break_previous(
 	/* Extracts the underlying code point and any LB25 numeric-context flag. */
 	nu_ctx = linebreak_has_nu_flag(before);
 	raw_before = linebreak_strip_flags(before);
+
+	/* A closing quotation mark after an East Asian character. */
+	if (code_point == 0x2019U || code_point == 0x201dU || code_point == 0xbbU || code_point == 0x203aU) {
+		wide = linebreak_is_wide(raw_before);
+		if (wide)
+			return code_point | LINEBREAK_QUOTE_FLAG;
+		return code_point;
+	}
 
 	/* A second Regional Indicator completes a flag pair so a break may follow it (UAX #14 LB30a). */
 	ri_after = linebreak_is_ri(code_point);
@@ -189,6 +272,34 @@ text_break_previous(
 }
 
 /*
+ * Gives what stands for a code point after another: an opening quotation mark
+ * is marked when the text after it (units) starts with an East Asian
+ * character, so a line may break before the mark.
+ */
+uint32_t
+text_break_next(
+	uint32_t code_point,
+	const uint16_t *units,
+	size_t count)
+{
+	uint32_t following;
+	int wide;
+
+	/* Only an opening quotation mark with text after it. */
+	if (code_point != 0x2018U && code_point != 0x201cU && code_point != 0xabU && code_point != 0x2039U)
+		return code_point;
+	if (count == 0)
+		return code_point;
+
+	/* The character after it. */
+	(void)wb_utf16_decode(units, count, &following);
+	wide = linebreak_is_wide(following);
+	if (wide)
+		return code_point | LINEBREAK_QUOTE_FLAG;
+	return code_point;
+}
+
+/*
  * Tells whether a line may break between two code points where words are
  * kept whole (word-break: keep-all): where they may break otherwise, but
  * not between two letters, CJK or not; beside CJK punctuation, after a
@@ -202,17 +313,27 @@ text_break_keep_all(
 {
 	uint32_t raw_before;
 	int may_break;
+	int quote_before;
+	int quote_after;
 	int space;
 	int dash;
 	int cjk_before;
 	int cjk_after;
 	int letter_before;
 	int letter_after;
+	int unspaced_before;
+	int unspaced_after;
 
 	/* Only where a line may break anyway. */
 	may_break = text_break_between(before, after, flags);
 	if (!may_break)
 		return 0;
+
+	/* Beside a quotation mark, where a line may break only outside it between East Asian characters. */
+	quote_before = linebreak_is_quote(linebreak_strip_flags(before));
+	quote_after = linebreak_is_quote(linebreak_strip_flags(after));
+	if (quote_before || quote_after)
+		return 1;
 
 	/* Strips any internal context flag before inspecting the previous character. */
 	raw_before = linebreak_strip_flags(before);
@@ -220,6 +341,12 @@ text_break_keep_all(
 	/* After a space, a zero width space or a soft hyphen. */
 	space = text_is_space(raw_before);
 	if (space || raw_before == 0x200bU || raw_before == 0x00adU)
+		return 1;
+
+	/* Between the clusters of Thai or Lao, whose words no space keeps apart. */
+	unspaced_before = linebreak_is_unspaced(raw_before);
+	unspaced_after = linebreak_is_unspaced(after);
+	if (unspaced_before && unspaced_after)
 		return 1;
 
 	/* Beside a dash or CJK punctuation; the letters of a word stay together. */
@@ -256,6 +383,11 @@ text_break_letters(
 	int flags)
 {
 	uint32_t raw_before;
+	enum linebreak_class class_before;
+	enum linebreak_class class_after;
+	int quote_before;
+	int quote_after;
+	int allowed;
 	int forbidden;
 
 	if ((flags & TEXT_BREAK_ANYWHERE) != 0)
@@ -264,12 +396,28 @@ text_break_letters(
 	/* Strips any internal context flag before inspecting the previous character. */
 	raw_before = linebreak_strip_flags(before);
 
+	/* Quotation marks are no letters: they stay with their neighbors as in any other text. */
+	quote_before = linebreak_is_quote(raw_before);
+	quote_after = linebreak_is_quote(linebreak_strip_flags(after));
+	if (quote_before || quote_after) {
+		allowed = text_break_between(before, after, flags);
+		return allowed;
+	}
+
 	/* Both-ASCII pairs use the ASCII no-break lists so break-all allows breaking before '|'. */
 	if ((raw_before < 0x80U || raw_before == LINEBREAK_MINUS) && after < 0x80U) {
 		forbidden = linebreak_ascii_no_break_before(after);
 		if (forbidden)
 			return 0;
 		if (raw_before == '(' || raw_before == '[' || raw_before == '{')
+			return 0;
+
+		/* A dollar sign stays with what it is before, a percent sign with what it is after. */
+		class_before = linebreak_class_of(raw_before);
+		class_after = linebreak_class_of(after);
+		if (after == '%' && (class_before == LB_AL || class_before == LB_NU))
+			return 0;
+		if (raw_before == '$' && (class_after == LB_AL || class_after == LB_NU))
 			return 0;
 		return 1;
 	}
@@ -290,36 +438,56 @@ text_break_letters(
 	if (forbidden)
 		return 0;
 
+	/* A letter or a digit, each as an ideograph here, keeps a sign after a number or before one with it. */
+	class_before = linebreak_class_of(raw_before);
+	class_after = linebreak_class_of(after);
+	if (class_after == LB_PO &&
+	    (class_before == LB_ID || class_before == LB_AL || class_before == LB_NU || class_before == LB_CJ))
+		return 0;
+	if (class_before == LB_PR &&
+	    (class_after == LB_ID || class_after == LB_AL || class_after == LB_NU || class_after == LB_CJ))
+		return 0;
+
 	/* Anywhere else inside a word may break under break-all. */
 	return 1;
 }
 
 /*
  * Tells whether a justified line may grow beside a code point: a CJK
- * ideograph, kana, fullwidth form or CJK punctuation, between which there
- * are no spaces to grow.  Hangul is spaced by words, so it grows only at
- * its spaces.
+ * ideograph, kana, fullwidth form, CJK punctuation or a symbol as wide,
+ * between which there are no spaces to grow.  Hangul is spaced by words, so
+ * it grows only at its spaces.
  */
 int
 text_justifies_beside(
 	uint32_t code_point)
 {
 	uint32_t raw_code_point;
-	int cjk;
+	size_t middle;
+	size_t first;
+	size_t last;
 
 	/* Strips any internal context flag carried from text_break_previous. */
 	raw_code_point = linebreak_strip_flags(code_point);
 
-	/* Hangul is spaced by words rather than between syllables. */
-	if (raw_code_point >= 0xac00U && raw_code_point <= 0xd7afU)
-		return 0;
+	/* Halves the ranges until the one that could hold the code point is left. */
+	first = 0;
+	last = sizeof(linebreak_justifies) / sizeof(linebreak_justifies[0]);
+	while (first < last) {
+		middle = first + (last - first) / 2U;
+		if (raw_code_point > linebreak_justifies[middle][1])
+			first = middle + 1U;
+		else if (raw_code_point < linebreak_justifies[middle][0])
+			last = middle;
+		else
+			return 1;
+	}
 
-	/* Reports whether the code point is in a CJK block. */
-	cjk = linebreak_is_cjk(raw_code_point);
-	return cjk;
+	/* No range holds it. */
+	return 0;
 }
 
-/* Removes the LB25 numeric-context bit while preserving sentinel values. */
+/* Removes the context bits (LB25's and LB19a's) while preserving sentinel values. */
 static uint32_t
 linebreak_strip_flags(
 	uint32_t c)
@@ -328,8 +496,8 @@ linebreak_strip_flags(
 	if ((c & 0x80000000U) != 0U)
 		return c;
 
-	/* Clears the numeric-context bit from an ordinary code point. */
-	return c & ~LINEBREAK_NU_FLAG;
+	/* Clears the context bits from an ordinary code point. */
+	return c & ~(LINEBREAK_NU_FLAG | LINEBREAK_QUOTE_FLAG);
 }
 
 /* Reports whether a previous-state value carries the LB25 numeric-context bit. */
@@ -451,6 +619,38 @@ linebreak_ascii_no_break_before(
 	}
 }
 
+/* Tells whether a line may break between an ASCII sign and an opening bracket after it. */
+static int
+linebreak_ascii_opens_after(
+	uint32_t c)
+{
+	/* Closing brackets, sentence marks and signs that belong to no word or price. */
+	switch (c) {
+	case '!':
+	case '"':
+	case '#':
+	case '%':
+	case '&':
+	case ')':
+	case '*':
+	case '+':
+	case ',':
+	case '.':
+	case ':':
+	case ';':
+	case '=':
+	case '>':
+	case '\\':
+	case ']':
+	case '|':
+	case '}':
+	case '~':
+		return 1;
+	default:
+		return 0;
+	}
+}
+
 /* Evaluates the line-break rules for pairs where both characters are ASCII. */
 static int
 linebreak_ascii_break_between(
@@ -458,6 +658,7 @@ linebreak_ascii_break_between(
 	uint32_t after)
 {
 	int forbidden;
+	int opens;
 	int space;
 	int quote_before;
 	int quote_after;
@@ -471,11 +672,18 @@ linebreak_ascii_break_between(
 	if (before == '(' || before == '[' || before == '{')
 		return 0;
 
-	/* Quotation marks and trailing space suppress hyphen and question-mark breaks. */
+	/* An opening bracket begins a line after closing brackets and most signs ("[1][2]"), not after a letter or a digit. */
+	if (after == '(' || after == '<' || after == '[' || after == '{') {
+		opens = linebreak_ascii_opens_after(before);
+		if (opens)
+			return 1;
+	}
+
+	/* A trailing space and quotation marks suppress question-mark breaks; a quotation mark may follow a hyphen's. */
 	space = text_is_space(after);
 	quote_before = linebreak_is_quote(before);
 	quote_after = linebreak_is_quote(after);
-	if (space || quote_before || quote_after)
+	if (space || quote_before || (quote_after && before != '-'))
 		return 0;
 
 	/* Breaks after a hyphen (except before '$' or a minus before a digit) or '?'. */
@@ -931,6 +1139,52 @@ linebreak_no_break_after(
 	return 0;
 }
 
+/*
+ * Tells whether a code point is a letter or sign of a script that writes no
+ * spaces between words and breaks between its clusters: Thai or Lao (their
+ * digits and punctuation break as elsewhere).
+ */
+static int
+linebreak_is_unspaced(
+	uint32_t c)
+{
+	/* The Thai consonants, vowels and marks. */
+	if ((c >= 0x0e01U && c <= 0x0e3aU) || (c >= 0x0e40U && c <= 0x0e4eU))
+		return 1;
+
+	/* The Lao consonants, vowels and marks. */
+	if ((c >= 0x0e81U && c <= 0x0ec4U) || c == 0x0ec6U || (c >= 0x0ec8U && c <= 0x0eceU) || (c >= 0x0edcU && c <= 0x0edfU))
+		return 1;
+
+	/* Anything else has spaces or its own rules. */
+	return 0;
+}
+
+/*
+ * Tells whether a line may break between two Thai or Lao letters: between two
+ * clusters, never inside one.
+ */
+static int
+linebreak_cluster_break(
+	uint32_t before,
+	uint32_t after)
+{
+	/* A leading vowel stays with the consonant written after it. */
+	if ((before >= 0x0e40U && before <= 0x0e44U) || (before >= 0x0ec0U && before <= 0x0ec4U))
+		return 0;
+
+	/* Thai: the abbreviation sign, the vowels written after, above and below, the repetition sign and the tone marks stay with what is before. */
+	if (after == 0x0e2fU || (after >= 0x0e30U && after <= 0x0e3aU) || (after >= 0x0e45U && after <= 0x0e4eU))
+		return 0;
+
+	/* Lao: the same signs. */
+	if (after == 0x0eafU || (after >= 0x0eb0U && after <= 0x0ebdU) || after == 0x0ec6U || (after >= 0x0ec8U && after <= 0x0eceU))
+		return 0;
+
+	/* Anything else starts a cluster. */
+	return 1;
+}
+
 /* Tells whether a code point glues its neighbors together (UAX #14 LB8a, LB11, LB12). */
 static int
 linebreak_is_glue(
@@ -988,6 +1242,66 @@ linebreak_beside_dash(
 
 	/* Not beside a dash break point. */
 	return 0;
+}
+
+/*
+ * Tells whether a line may break beside a quotation mark: only outside a mark
+ * with East Asian characters on both sides, before an opening one or after a
+ * closing one (UAX #14 LB19 and LB19a).
+ */
+static int
+linebreak_quote_break(
+	uint32_t before,
+	uint32_t after,
+	int flags)
+{
+	enum linebreak_class cls;
+	uint32_t raw_before;
+	int wide;
+	int allowed;
+
+	/* Before an opening mark: after an East Asian character that is no opening bracket. */
+	if ((after & LINEBREAK_QUOTE_FLAG) != 0U) {
+		raw_before = linebreak_strip_flags(before);
+		wide = linebreak_is_wide(raw_before);
+		if (!wide)
+			return 0;
+		cls = linebreak_class_of(raw_before);
+		if (cls == LB_OP || cls == LB_OP_EA)
+			return 0;
+		return 1;
+	}
+
+	/* After a closing mark: before an East Asian character that may begin a line (a sign of money or a percent sign may here). */
+	if ((before & 0x80000000U) == 0U && (before & LINEBREAK_QUOTE_FLAG) != 0U) {
+		wide = linebreak_is_wide(after);
+		if (!wide)
+			return 0;
+		cls = linebreak_class_of(after);
+		if (cls == LB_PR || cls == LB_PO)
+			return 1;
+		allowed = linebreak_pair_breaks(0x4e00U, after, 0, flags);
+		return allowed;
+	}
+
+	/* Beside any other, never. */
+	return 0;
+}
+
+/* Tells whether a code point is as wide as an ideograph: CJK, or a picture. */
+static int
+linebreak_is_wide(
+	uint32_t c)
+{
+	int cjk;
+
+	/* The emoji. */
+	if (c >= 0x1f300U && c <= 0x1faffU)
+		return 1;
+
+	/* The rest are the CJK blocks. */
+	cjk = linebreak_is_cjk(c);
+	return cjk;
 }
 
 /* Tells whether a character is a quotation mark that stays with its neighbors. */

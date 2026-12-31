@@ -7,7 +7,7 @@
 
 /*
  * The Help menu's cards: a short guide to the file manager, the keyboard
- * shortcuts (spec §35), and About.  Each is drawn over the window like the
+ * shortcuts, and About.  Each is drawn over the window like the
  * information card and closes with Esc, its close button or a click on
  * the dimmed window.
  */
@@ -47,13 +47,11 @@ static const struct help_line help_guide[] = {
 	{ NULL, "Today is a dashboard: your folders, and the files you opened last; Home is your home folder." },
 	{ NULL, "The sidebar leads to your favorite folders and the trash." },
 	{ NULL, "Double-click a folder to open it, a file to open it with its application." },
-	{ NULL, "Space shows a file large (Quick Look); Get Info shows everything about it," },
-	{ NULL, "its owner and permissions, its attributes and its checksum." },
+	{ NULL, "Space shows a file large (Quick Look); Get Info shows everything about it, its owner and permissions, its attributes and its checksum." },
 	{ NULL, "" },
 	{ NULL, "Deleted items go to the Trash, from which they can be put back." },
 	{ NULL, "Almost everything can be undone with Undo in the Edit menu." },
-	{ NULL, "Type in the search field to find items by name, kind (kind:image)" },
-	{ NULL, "or extension (.png)." }
+	{ NULL, "Type in the search field to find items by name, kind (kind:image) or extension (.png)." }
 };
 
 /* The keyboard shortcuts. */
@@ -79,15 +77,16 @@ static const struct help_line help_shortcuts[] = {
 	{ "Ctrl+Alt+P", "Show the preview" }
 };
 
-/* About. */
+/* About.  The first line's {1} is the system's name. */
 static const struct help_line help_about[] = {
-	{ NULL, "The file manager of " ZEDBSD_OS_NAME "." },
+	{ NULL, "The file manager of {1}." },
 	{ NULL, "" },
 	{ NULL, "Copyright (C) 2026 Awe Morris" },
 	{ NULL, "Zlib license" }
 };
 
 static void help_lines(unsigned help, const struct help_line **lines, int *count, const char **title);
+static const char *help_text(const struct help_line *line);
 static int help_rows(struct fm_app *app, const struct help_line *line, int card_width);
 static int help_text_width(const struct help_line *line, int card_width);
 
@@ -162,7 +161,7 @@ fm_help_draw(
 	kl_canvas_fill(canvas, &whole, KL_RGBA(0x1b2233, 90));
 	fm_ui_hit(app, &whole, FM_HIT_OVERLAY, FM_OVERLAY_HELP_GROUND);
 
-	/* The card's lines, its width, and its height from the rows the lines take once broken at its width (ws177-p004). */
+	/* The card's lines, its width, and its height from the rows the lines take once broken at its width. */
 	help_lines(app->help, &lines, &count, &title);
 	card.width = HELP_WIDTH;
 	if (card.width > app->width - 40)
@@ -201,7 +200,7 @@ fm_help_draw(
 		}
 
 		/* The text's rows; a gap line takes one empty row. */
-		text = lines[index].text;
+		text = help_text(&lines[index]);
 		width = help_text_width(&lines[index], card.width);
 		done = 0U;
 		if (text[0] == '\0')
@@ -233,6 +232,7 @@ help_rows(
 	const struct help_line *line,
 	int card_width)
 {
+	const char *text;
 	size_t done;
 	size_t length;
 	int width;
@@ -246,13 +246,14 @@ help_rows(
 	width = help_text_width(line, card_width);
 	rows = 0;
 	done = 0U;
-	while (line->text[done] != '\0') {
-		length = kl_text_break(app->text, line->text + done, HELP_TEXT_BODY, 0, width);
+	text = help_text(line);
+	while (text[done] != '\0') {
+		length = kl_text_break(app->text, text + done, HELP_TEXT_BODY, 0, width);
 		if (length == 0U)
 			break;
 		rows++;
 		done += length;
-		while (line->text[done] == ' ')
+		while (text[done] == ' ')
 			done++;
 	}
 
@@ -283,6 +284,28 @@ help_text_width(
 	return width;
 }
 
+/* Gives a line's text in the display language (a gap stays empty). */
+static const char *
+help_text(
+	const struct help_line *line)
+{
+	/* The About card's first line, made with the system's name; the card is drawn by one thread. */
+	static char named[256];
+
+	/* A gap has no words. */
+	if (line->text[0] == '\0')
+		return "";
+
+	/* The system's name goes into the line that names it. */
+	if (line == &help_about[0]) {
+		(void)kl_tr_format(named, sizeof(named), kl_tr(line->text), ZEDBSD_OS_NAME, (const char *)NULL);
+		return named;
+	}
+
+	/* Succeeded: the words. */
+	return kl_tr(line->text);
+}
+
 /* Chooses a card's lines and title. */
 static void
 help_lines(
@@ -296,17 +319,17 @@ help_lines(
 	case FM_HELP_SHORTCUTS:
 		*lines = help_shortcuts;
 		*count = (int)(sizeof(help_shortcuts) / sizeof(help_shortcuts[0]));
-		*title = "Keyboard Shortcuts";
+		*title = kl_tr("Keyboard Shortcuts");
 		break;
 	case FM_HELP_ABOUT:
 		*lines = help_about;
 		*count = (int)(sizeof(help_about) / sizeof(help_about[0]));
-		*title = "About Files";
+		*title = kl_tr("About Files");
 		break;
 	default:
 		*lines = help_guide;
 		*count = (int)(sizeof(help_guide) / sizeof(help_guide[0]));
-		*title = "File Manager Help";
+		*title = kl_tr("File Manager Help");
 		break;
 	}
 }

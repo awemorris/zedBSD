@@ -17,5 +17,191 @@ msg	Copied text and images will be given to this site.	コピーした文字と�
 msg	Allow	許可
 # userland/desktop/locale/browser.keys:13
 msg	Block	ブロック
+# userland/desktop/locale/browser.keys:15
+msg	Send the form again?	フォームを再送信しますか?
+# userland/desktop/locale/browser.keys:16
+msg	This page is the answer to a form you sent. Loading it again sends the form again, which may repeat what it did.	このページは、送信したフォームの結果です。もう一度読み込むとフォームが再送信され、同じ操作が繰り返されることがあります。
+# userland/desktop/locale/browser.keys:17
+msg	Send again	再送信
+# userland/desktop/locale/browser.keys:18, userland/desktop/browser/shell/library-sheet.c:232, userland/desktop/browser/shell/library-sheet.c:366
+msg	Cancel	キャンセル
+# userland/desktop/locale/browser.keys:20
+msg	Downloads are still going	ダウンロードが続いています
+# userland/desktop/locale/browser.keys:21
+msg	If you quit now, they will be stopped.	今終了すると、ダウンロードは止まります。
+# userland/desktop/locale/browser.keys:22
+msg	Keep Browsing	続ける
+# userland/desktop/locale/browser.keys:23
+msg	Quit	終了
+# userland/desktop/locale/browser.keys:25
+msg	Bookmark added	ブックマークに追加しました
+# userland/desktop/locale/browser.keys:26
+msg	Already a bookmark	すでにブックマークにあります
+# userland/desktop/locale/browser.keys:27, userland/desktop/browser/shell/library-view.c:753
+msg	The bookmark could not be saved.	ブックマークを保存できませんでした。
+# userland/desktop/locale/browser.keys:28
+msg	Done	完了
+# userland/desktop/locale/browser.keys:29, userland/desktop/browser/shell/library-view.c:910
+msg	Remove	削除
+# userland/desktop/locale/browser.keys:31
+msg	Press Esc to leave full screen	Esc キーで全画面を終了
+# userland/desktop/locale/browser.keys:32
+msg	Swipe up from the bottom edge to leave full screen	下の端から上へ払うと全画面を終了
+# userland/desktop/locale/browser.keys:35
+msg	{1} of {2}	{2} 中 {1}
+# userland/desktop/locale/browser.keys:36
+msg	Canceled	中止しました
+# userland/desktop/locale/browser.keys:37
+msg	The disk is full.	ディスクがいっぱいです。
+# userland/desktop/locale/browser.keys:38
+msg	The connection was lost.	接続が切れました。
+# userland/desktop/locale/browser.keys:39
+msg	The file could not be saved.	ファイルを保存できませんでした。
+# userland/desktop/locale/browser.keys:40
+msg	Show in Files	「ファイル」で表示
+# userland/desktop/locale/browser.keys:42
+ctx	month	Jan	1月
+# userland/desktop/locale/browser.keys:43
+ctx	month	Feb	2月
+# userland/desktop/locale/browser.keys:44
+ctx	month	Mar	3月
+# userland/desktop/locale/browser.keys:45
+ctx	month	Apr	4月
+# userland/desktop/locale/browser.keys:46
+ctx	month	May	5月
+# userland/desktop/locale/browser.keys:47
+ctx	month	Jun	6月
+# userland/desktop/locale/browser.keys:48
+ctx	month	Jul	7月
+# userland/desktop/locale/browser.keys:49
+ctx	month	Aug	8月
+# userland/desktop/locale/browser.keys:50
+ctx	month	Sep	9月
+# userland/desktop/locale/browser.keys:51
+ctx	month	Oct	10月
+# userland/desktop/locale/browser.keys:52
+ctx	month	Nov	11月
+# userland/desktop/locale/browser.keys:53
+ctx	month	Dec	12月
+# userland/desktop/locale/browser.keys:56
+msg	Find in page	ページ内を検索
+# userland/desktop/browser/shell/bookmark-bar.c:424
+msg	Bookmarks you add are shown here	追加したブックマークがここに表示されます
+# userland/desktop/browser/shell/bookmark-bar.c:718
+msg	Show All...	すべて表示...
+# userland/desktop/browser/shell/bookmark-bar.c:722, userland/desktop/browser/shell/library-view.c:2007
+msg	No bookmarks here	ここにブックマークはありません
+# userland/desktop/browser/shell/files.c:71
+msg	Choose Folder	フォルダを選択
+# userland/desktop/browser/shell/files.c:76
+msg	Choose File	ファイルを選択
+# userland/desktop/browser/shell/files.c:85
+msg	Files for this page	このページで使えるファイル
+# userland/desktop/browser/shell/files.c:89, userland/desktop/browser/shell/library-window.c:938
+msg	All files	すべてのファイル
+# userland/desktop/browser/shell/library-sheet.c:150, userland/desktop/browser/shell/library-sheet.c:312, userland/desktop/browser/shell/library-view.c:1145
+msg	New Folder	新しいフォルダ
+# userland/desktop/browser/shell/library-sheet.c:228
+msg	Delete "{1}"?	「{1}」を削除しますか?
+# userland/desktop/browser/shell/library-sheet.c:231, userland/desktop/browser/shell/library-view.c:1487, userland/desktop/browser/shell/library-view.c:1504
+msg	Delete	削除
+# userland/desktop/browser/shell/library-sheet.c:233
+msg	The bookmarks in this folder are deleted too.	このフォルダの中のブックマークも削除されます。
+# userland/desktop/browser/shell/library-sheet.c:308
+msg	Edit Bookmark	ブックマークを編集
+# userland/desktop/browser/shell/library-sheet.c:310
+msg	Rename Folder	フォルダ名を変更
+# userland/desktop/browser/shell/library-sheet.c:322
+msg	Name	名前
+# userland/desktop/browser/shell/library-sheet.c:330
+msg	Address	アドレス
+# userland/desktop/browser/shell/library-sheet.c:360, userland/desktop/browser/shell/library-sheet.c:362
+msg	Save	保存
+# userland/desktop/browser/shell/library-sheet.c:624
+msg	Clear history?	履歴を消去しますか?
+# userland/desktop/browser/shell/library-sheet.c:628
+msg	The pages you visited are removed from this computer. Bookmarks, cookies and signed-in sites stay.	このコンピュータから、表示したページの履歴を削除します。ブックマーク、Cookie、ログイン中のサイトはそのまま残ります。
+# userland/desktop/browser/shell/library-sheet.c:632
+msg	Last hour	過去 1 時間
+# userland/desktop/browser/shell/library-sheet.c:633, userland/desktop/browser/shell/library-view.c:2069
+msg	Today	今日
+# userland/desktop/browser/shell/library-sheet.c:634
+msg	Last 7 days	過去 7 日間
+# userland/desktop/browser/shell/library-sheet.c:635
+msg	All time	すべての期間
+# userland/desktop/browser/shell/library-sheet.c:657, userland/desktop/browser/shell/library-sheet.c:659
+msg	Clear	消去
+# userland/desktop/browser/shell/library-sheet.c:780, userland/desktop/browser/shell/library-view.c:1486
+msg	Move To...	移動...
+# userland/desktop/browser/shell/library-sheet.c:823, userland/desktop/browser/shell/library-sheet.c:825
+msg	Move	移動
+# userland/desktop/browser/shell/library-sheet.c:878, userland/desktop/browser/shell/library-side.c:120
+msg	Bookmarks	ブックマーク
+# userland/desktop/browser/shell/library-side.c:119
+msg	History	履歴
+# userland/desktop/browser/shell/library-view.c:718
+msg	The history could not be changed.	履歴を変更できませんでした。
+# userland/desktop/browser/shell/library-view.c:749, userland/desktop/browser/shell/library-view.c:1445
+msg	The bookmark is no longer there.	このブックマークはもうありません。
+# userland/desktop/browser/shell/library-view.c:801
+plural	{1} bookmark was imported.	{1} bookmarks were imported.	{1} 個のブックマークを読み込みました。
+# userland/desktop/browser/shell/library-view.c:809
+msg	The bookmarks could not be imported.	ブックマークを読み込めませんでした。
+# userland/desktop/browser/shell/library-view.c:811
+msg	There are too many bookmarks in this file.	このファイルはブックマークが多すぎます。
+# userland/desktop/browser/shell/library-view.c:813
+msg	No bookmarks were found in this file.	このファイルにはブックマークがありません。
+# userland/desktop/browser/shell/library-view.c:815
+msg	The file could not be read.	ファイルを読み込めませんでした。
+# userland/desktop/browser/shell/library-view.c:832
+msg	The bookmarks could not be exported.	ブックマークを書き出せませんでした。
+# userland/desktop/browser/shell/library-view.c:886
+msg	Import...	読み込む...
+# userland/desktop/browser/shell/library-view.c:887
+msg	Export...	書き出す...
+# userland/desktop/browser/shell/library-view.c:905, userland/desktop/browser/shell/library-view.c:1480
+msg	Open	開く
+# userland/desktop/browser/shell/library-view.c:906, userland/desktop/browser/shell/library-view.c:1481
+msg	Open in New Tab	新しいタブで開く
+# userland/desktop/browser/shell/library-view.c:907, userland/desktop/browser/shell/library-view.c:1482
+msg	Copy Link	リンクをコピー
+# userland/desktop/browser/shell/library-view.c:920
+msg	Remove All from {1}	{1} の履歴をすべて削除
+# userland/desktop/browser/shell/library-view.c:1143, userland/desktop/browser/shell/library-view.c:1338
+msg	Clear History...	履歴を消去...
+# userland/desktop/browser/shell/library-view.c:1485
+msg	Edit...	編集...
+# userland/desktop/browser/shell/library-view.c:1503
+msg	Rename...	名前を変更...
+# userland/desktop/browser/shell/library-view.c:1656
+msg	Search history	履歴を検索
+# userland/desktop/browser/shell/library-view.c:1658
+msg	Search bookmarks	ブックマークを検索
+# userland/desktop/browser/shell/library-view.c:2001
+msg	Bookmarks cannot be read.	ブックマークを読み込めません。
+# userland/desktop/browser/shell/library-view.c:2003, userland/desktop/browser/shell/library-view.c:2012
+msg	Loading...	読み込み中...
+# userland/desktop/browser/shell/library-view.c:2006, userland/desktop/browser/shell/library-view.c:2023
+msg	Nothing found	見つかりませんでした
+# userland/desktop/browser/shell/library-view.c:2020
+msg	History cannot be read.	履歴を読み込めません。
+# userland/desktop/browser/shell/library-view.c:2022
+msg	No pages yet	まだページがありません
+# userland/desktop/browser/shell/library-view.c:2074
+msg	Yesterday	昨日
+# userland/desktop/browser/shell/library-view.c:2096
+ctx	date	{1} {2}	{1}{2}日
+# userland/desktop/browser/shell/library-view.c:2101
+ctx	date	{1} {2}, {3}	{3}年{1}{2}日
+# userland/desktop/browser/shell/library-window.c:155, userland/desktop/browser/shell/library-window.c:529
+msg	Library	ライブラリ
+# userland/desktop/browser/shell/library-window.c:930
+msg	Import Bookmarks	ブックマークの読み込み
+# userland/desktop/browser/shell/library-window.c:933
+msg	Export Bookmarks	ブックマークの書き出し
+# userland/desktop/browser/shell/library-window.c:936
+msg	Bookmark files	ブックマークのファイル
+# userland/desktop/browser/shell/library-window.c:1009
+msg	Imported {1}	読み込み {1}
 # userland/desktop/browser/shell/tabs.c:522
 msg	New Tab	新しいタブ

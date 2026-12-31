@@ -15,6 +15,7 @@
 #include "base/stats.h"
 #include "userland/desktop/portable.h"
 
+#include <ctype.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -340,6 +341,7 @@ img_bitmap_drop_pixels(
 	bitmap->pixels = NULL;
 	bitmap->hold = NULL;
 	bitmap->drawn = NULL;
+	bitmap->shared = NULL;
 }
 
 /*
@@ -555,6 +557,57 @@ img_hold_allows_mip(
 
 	/* Succeeded: downscaled copies are allowed on this hold. */
 	return 1;
+}
+
+/*
+ * Reports whether an image MIME type string is supported by the decoders.
+ *
+ * Parameters after a semicolon and surrounding ASCII whitespace are ignored; an
+ * empty type string is accepted for HTML source attribute matching.
+ */
+int
+img_type_supported(
+	const char *type)
+{
+	static const char *const supported[] = {
+		"image/png", "image/apng", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"
+	};
+	size_t length;
+	size_t index;
+	size_t at;
+	size_t start;
+
+	/* Rejects a missing string. */
+	if (type == NULL)
+		return 0;
+
+	/* Strips leading whitespace and MIME parameters after a semicolon. */
+	start = 0;
+	while (type[start] == ' ' || type[start] == '\t' || type[start] == '\n' || type[start] == '\r' || type[start] == '\f')
+		start++;
+	length = start;
+	while (type[length] != '\0' && type[length] != ';')
+		length++;
+	while (length > start && (type[length - 1U] == ' ' || type[length - 1U] == '\t' || type[length - 1U] == '\n' ||
+	    type[length - 1U] == '\r' || type[length - 1U] == '\f'))
+		length--;
+	if (length == start)
+		return 1;
+
+	/* Matches one of the supported image MIME types case-insensitively. */
+	for (index = 0; index < sizeof(supported) / sizeof(supported[0]); index++) {
+		if (strlen(supported[index]) != length - start)
+			continue;
+		for (at = 0; at < length - start; at++) {
+			if (tolower((unsigned char)type[start + at]) != supported[index][at])
+				break;
+		}
+		if (at == length - start)
+			return 1;
+	}
+
+	/* Reports an unsupported MIME type. */
+	return 0;
 }
 
 /* Discards any mip chain on a solely owned hold and prevents future creation. */

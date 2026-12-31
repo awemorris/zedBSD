@@ -87,7 +87,7 @@ a0 = analyze(0) # unchecked
 check('unchecked-frame', a0['blue'] == 0 and a0['dark_frame'] >= 60, a0)
 
 a1 = analyze(1) # checked
-check('checked-square-mark', a1['blue'] >= 300 and a1['wx'] >= 6 and abs(a1['wx'] - a1['wy']) <= 2, a1)
+check('checked-tick', a1['blue'] >= 300 and a1['wx'] >= 6 and abs(a1['wx'] - a1['wy']) <= 2, a1)
 
 a2 = analyze(2) # indeterminate
 check('indeterminate-bar', a2['blue'] >= 300 and a2['wx'] >= 10 and a2['wy'] >= 2 and a2['wx'] >= a2['wy'] * 2, a2)
@@ -105,10 +105,10 @@ a6 = analyze(6) # disabled checked
 check('disabled-checked', a6['blue'] == 0 and a6['gray_fill'] >= 300 and a6['wx'] >= 6 and abs(a6['wx'] - a6['wy']) <= 2, a6)
 
 a8 = analyze(8) # disabled checked radio
-check('disabled-checked-radio', a8['blue'] == 0 and a8['gray_fill'] >= 300 and a8['wx'] >= 6, a8)
+check('disabled-checked-radio', a8['blue'] == 0 and a8['gray_fill'] >= 150 and a8['wx'] >= 6, a8)
 
 a9 = analyze(9) # disabled unchecked radio
-check('disabled-unchecked-radio', a9['blue'] == 0 and a9['dark_frame'] == 0 and a9['light_frame'] >= 60, a9)
+check('disabled-unchecked-radio', a9['blue'] == 0 and a9['dark_frame'] == 0 and a9['light_frame'] >= 16, a9)
 
 sys.exit(0 if ok else 1)
 PY

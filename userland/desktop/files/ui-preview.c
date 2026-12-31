@@ -7,8 +7,8 @@
 
 /*
  * The preview of files: the pane at the right of the content
- * (spec §17) and Quick Look, the large look at one item drawn over the
- * window (spec §18).
+ * and Quick Look, the large look at one item drawn over the
+ * window.
  *
  * Both show the item the keyboard's cursor is on when it is selected, or
  * else the first selected item.  The pane also sums up a selection of
@@ -67,6 +67,7 @@ static void preview_place(struct fm_app *app, struct kl_canvas *canvas, const st
 static void preview_many(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *area, size_t count, uint64_t bytes);
 static void preview_one(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *area, struct fm_entry *entry);
 static int preview_picture(struct fm_app *app, struct kl_canvas *canvas, const struct fm_entry *entry, const struct kl_rect *box);
+static int preview_wrapped(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *area, int baseline, const char *text, unsigned pixels, kl_color color);
 static int preview_name(struct fm_app *app, struct kl_canvas *canvas, const char *name, int x, int width, int baseline);
 static int preview_row(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *area, int y, const char *label, const char *value);
 static int preview_text(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *area, int y);
@@ -131,6 +132,7 @@ fm_look_draw(
 	int room_width;
 	int room_height;
 	int textual;
+	int away;
 	int item;
 
 	/* Closed, nothing is drawn. */
@@ -156,8 +158,9 @@ fm_look_draw(
 	kl_canvas_fill(canvas, &whole, KL_RGBA(0x1b2233, 110));
 	fm_ui_hit(app, &whole, FM_HIT_OVERLAY, FM_OVERLAY_LOOK_GROUND);
 
-	/* What is read of the item, and the room the card has inside the margins. */
-	fm_peek_read(&app->peek, entry);
+	/* What is read of the item (nothing of one still being asked about), and the room the card has inside the margins. */
+	away = fm_cloud_away(app, entry);
+	fm_peek_read_entry(&app->peek, entry, away == 0 && entry->known != 0);
 	room_width = app->width - 2 * LOOK_MARGIN_X;
 	room_height = app->height - 2 * LOOK_MARGIN_Y;
 
@@ -165,7 +168,7 @@ fm_look_draw(
 	textual = 0;
 	if (app->peek.text != NULL)
 		textual = 1;
-	if (entry->folder == 0 && entry->mime->category == FM_CATEGORY_IMAGE) {
+	if (away == 0 && entry->folder == 0 && entry->mime->category == FM_CATEGORY_IMAGE) {
 		look_picture(app, canvas, entry, room_width, room_height);
 	} else if (textual != 0) {
 		look_text(app, canvas, entry, room_width, room_height);
@@ -343,14 +346,16 @@ preview_place(
 	baseline = area->y + PREVIEW_PADDING + PREVIEW_PICTURE + 24;
 	preview_centered(app, canvas, area, baseline, kl_tr(fm_location_name(location, app->home)), PREVIEW_TEXT_NAME, 1, FM_COLOR_TEXT);
 
-	/* How many items it holds (the dashboard lists none of its own). */
-	if (location->kind != FM_LOCATION_TODAY && tab->listing.error == 0) {
+	/* How many items it holds (the dashboard lists none of its own, and a folder not listed yet has no count). */
+	if (location->kind != FM_LOCATION_TODAY &&
+	    tab->listing.error == 0 &&
+	    (tab->listed != 0 || tab->reading == NULL)) {
 		fm_dir_items_text((long)tab->listing.count, count, sizeof(count));
 		preview_centered(app, canvas, area, baseline + 22, count, PREVIEW_TEXT_INFO, 0, FM_COLOR_TEXT_SECONDARY);
 	}
 
 	/* What the pane is for. */
-	preview_centered(app, canvas, area, baseline + 56, "Select an item to preview it.", PREVIEW_TEXT_INFO, 0, FM_COLOR_TEXT_FAINT);
+	preview_centered(app, canvas, area, baseline + 56, kl_tr("Select an item to preview it."), PREVIEW_TEXT_INFO, 0, FM_COLOR_TEXT_FAINT);
 }
 
 /* Draws the sum of several selected items: their icons fanned out, how many and how large. */
@@ -391,7 +396,7 @@ preview_many(
 	/* How large, when files (not only folders) are among them. */
 	if (bytes != 0U) {
 		fm_dir_size_text(bytes, size, sizeof(size));
-		snprintf(text, sizeof(text), "%s in all", size);
+		(void)kl_tr_format(text, sizeof(text), kl_tr("{1} in all"), size, (const char *)NULL);
 		preview_centered(app, canvas, area, baseline + 22, text, PREVIEW_TEXT_INFO, 0, FM_COLOR_TEXT_SECONDARY);
 	}
 }
@@ -405,38 +410,71 @@ preview_one(
 	struct fm_entry *entry)
 {
 	struct kl_rect box;
+	struct kl_rect button;
+	const char *download_label;
+	const char *error_text;
 	char modified[64];
 	char where[FM_PATH_MAX];
 	char size[64];
+	char detail[512];
+	int away;
 	int baseline;
 	int y;
 
-	/* What is read of the file: the type its contents tell, and its first lines. */
-	fm_peek_read(&app->peek, entry);
+	/* Avoids reading file bytes when the cloud file is not on this computer yet, or the item is still being asked about. */
+	away = fm_cloud_away(app, entry);
+	if (away != 0 || entry->known == 0) {
+		fm_peek_read_entry(&app->peek, entry, 0);
+	} else {
+		fm_peek_read(&app->peek, entry);
+	}
 
-	/* The picture, or a large icon, at the top. */
+	/* The picture, or a large icon with any cloud state badge, at the top. */
 	box.x = area->x + PREVIEW_PADDING;
 	box.y = area->y + PREVIEW_PADDING;
 	box.width = area->width - 2 * PREVIEW_PADDING;
 	box.height = PREVIEW_PICTURE;
 	(void)preview_picture(app, canvas, entry, &box);
 
+	/* Away files show kind, size, explanation, and an explicit download button. */
+	if (away != 0) {
+		baseline = preview_name(app, canvas, entry->name, box.x, box.width, box.y + box.height + 24);
+		preview_size_text(app, entry, size, sizeof(size));
+		snprintf(detail, sizeof(detail), "%s \xc2\xb7 %s", kl_tr(entry->mime->kind), size);
+		preview_centered(app, canvas, area, baseline + 20, detail, PREVIEW_TEXT_INFO, 0, FM_COLOR_TEXT_SECONDARY);
+		y = baseline + 36;
+		kl_canvas_round(canvas, (float)box.x, (float)y, (float)box.width, 1.0f, 0.0f, FM_COLOR_SEPARATOR);
+		y = preview_wrapped(app, canvas, area, y + 22, kl_tr("This file is not on this computer yet. Opening it will download it from the cloud."), PREVIEW_TEXT_INFO, FM_COLOR_TEXT_SECONDARY);
+		download_label = kl_tr("Download Now");
+		button.width = fm_button_width(app, download_label);
+		button.x = area->x + (area->width - button.width) / 2;
+		button.y = y + 8;
+		button.height = 30;
+		fm_button(app, canvas, &button, download_label, FM_BUTTON_CLOUD_DOWNLOAD, 0U);
+		error_text = fm_cloud_download_error(app, entry->path);
+		if (error_text != NULL)
+			(void)preview_wrapped(app, canvas, area, button.y + button.height + 20, error_text, PREVIEW_TEXT_INFO, KL_RGB(0xdc2626));
+		return;
+	}
+
 	/* The name, in up to two lines, and the kind under it. */
 	baseline = preview_name(app, canvas, entry->name, box.x, box.width, box.y + box.height + 24);
-	preview_centered(app, canvas, area, baseline + 20, app->peek.mime->kind, PREVIEW_TEXT_INFO, 0, FM_COLOR_TEXT_SECONDARY);
+	preview_centered(app, canvas, area, baseline + 20, kl_tr(app->peek.mime->kind), PREVIEW_TEXT_INFO, 0, FM_COLOR_TEXT_SECONDARY);
 
 	/* A rule, and the information's header. */
 	y = baseline + 36;
 	kl_canvas_round(canvas, (float)box.x, (float)y, (float)box.width, 1.0f, 0.0f, FM_COLOR_SEPARATOR);
 	y += 22;
-	(void)kl_text_draw(app->text, canvas, box.x, y, "Information", 11, PREVIEW_TEXT_HEADER, 1, FM_COLOR_TEXT_FAINT);
+	(void)kl_text_draw(app->text, canvas, box.x, y, kl_tr("Information"), strlen(kl_tr("Information")), PREVIEW_TEXT_HEADER, 1, FM_COLOR_TEXT_FAINT);
 	y += 8;
 
 	/* The kind, the size (a folder's item count), when it changed, where it is. */
 	preview_size_text(app, entry, size, sizeof(size));
-	fm_time_text(entry->modified, app->wall, modified, sizeof(modified));
+	modified[0] = '\0';
+	if (entry->known != 0)
+		fm_time_text(entry->modified, app->wall, modified, sizeof(modified));
 	preview_where(app, entry->path, where, sizeof(where));
-	y = preview_row(app, canvas, area, y, "Kind", app->peek.mime->kind);
+	y = preview_row(app, canvas, area, y, "Kind", kl_tr(app->peek.mime->kind));
 	y = preview_row(app, canvas, area, y, "Size", size);
 	y = preview_row(app, canvas, area, y, "Modified", modified);
 	y = preview_row(app, canvas, area, y, "Where", where);
@@ -458,23 +496,29 @@ preview_picture(
 	const struct kl_rect *box)
 {
 	const struct kl_image *thumb;
+	unsigned mark;
 	float x;
 	float y;
 	int width;
 	int height;
 	int kind;
 
-	/* A picture's thumbnail, once it is made. */
+	/* A picture's thumbnail, once it is made; none is asked before its time of change is known. */
 	thumb = NULL;
-	kind = fm_thumb_kind(entry);
+	kind = 0;
+	if (entry->known != 0)
+		kind = fm_thumb_kind(entry);
 	if (kind != 0)
 		thumb = fm_thumb_get(app, entry->path, entry->modified);
 
 	/* No thumbnail: the item's icon, large, in the middle of the box. */
+	mark = fm_cloud_mark(app, entry);
 	if (thumb == NULL) {
 		x = (float)(box->x + (box->width - PREVIEW_ICON) / 2);
 		y = (float)(box->y + (box->height - PREVIEW_ICON) / 2);
 		fm_grid_entry_icon(app, canvas, entry, x, y, (float)PREVIEW_ICON);
+		if (mark != FM_CLOUD_NONE)
+			fm_cloud_draw_badge(canvas, x + (float)PREVIEW_ICON - 22.0f + 3.0f, y + (float)PREVIEW_ICON - 22.0f + 3.0f, 22.0f, mark);
 		return 0;
 	}
 
@@ -484,9 +528,48 @@ preview_picture(
 	y = (float)(box->y + (box->height - height) / 2);
 	kl_canvas_shadow(canvas, x, y + 3.0f, (float)width, (float)height, 8.0f, 10.0f, FM_COLOR_SHADOW);
 	kl_canvas_image(canvas, thumb, x, y, (float)width, (float)height, 8.0f, 1.0f);
+	if (mark != FM_CLOUD_NONE)
+		fm_cloud_draw_badge(canvas, x + (float)width - 22.0f + 3.0f, y + (float)height - 22.0f + 3.0f, 22.0f, mark);
 
 	/* Succeeded: the thumbnail is shown. */
 	return 1;
+}
+
+/* Draws wrapped text inside the preview padding and returns the next baseline. */
+static int
+preview_wrapped(
+	struct fm_app *app,
+	struct kl_canvas *canvas,
+	const struct kl_rect *area,
+	int baseline,
+	const char *text,
+	unsigned pixels,
+	kl_color color)
+{
+	struct kl_text_line metrics;
+	const char *cursor;
+	size_t chunk;
+	int width;
+	int x;
+
+	/* Measures line spacing and wraps inside the preview pane's horizontal padding. */
+	x = area->x + PREVIEW_PADDING;
+	width = area->width - 2 * PREVIEW_PADDING;
+	kl_text_metrics(app->text, pixels, &metrics);
+	cursor = text;
+	while (*cursor != '\0') {
+		chunk = kl_text_break(app->text, cursor, pixels, 0, width);
+		if (chunk == 0U)
+			break;
+		(void)kl_text_draw(app->text, canvas, x, baseline, cursor, chunk, pixels, 0, color);
+		cursor += chunk;
+		while (*cursor == ' ')
+			cursor++;
+		baseline += metrics.height;
+	}
+
+	/* Reports the baseline after the final wrapped line. */
+	return baseline;
 }
 
 /* Draws a name centred in up to two lines of a width, and returns the last line's baseline. */
@@ -542,7 +625,8 @@ preview_row(
 	int left;
 	int right;
 
-	/* The label, quiet, at the left. */
+	/* The label in the display language, quiet, at the left. */
+	label = kl_tr(label);
 	left = area->x + PREVIEW_PADDING;
 	right = area->x + area->width - PREVIEW_PADDING;
 	baseline = kl_text_center(PREVIEW_TEXT_INFO, y, PREVIEW_ROW);
@@ -607,7 +691,7 @@ preview_text(
 	return lines;
 }
 
-/* Writes an item's size: a file's bytes, or how many items a folder holds (counted once). */
+/* Writes an item's size: a file's bytes, or how many items a folder holds (nothing until they are counted). */
 static void
 preview_size_text(
 	struct fm_app *app,
@@ -615,15 +699,25 @@ preview_size_text(
 	char *text,
 	size_t size)
 {
-	/* A file's size. */
-	if (entry->folder == 0) {
-		fm_dir_size_text(entry->size, text, size);
+	/* Nothing is told of an item still being asked about. */
+	if (entry->known == 0) {
+		text[0] = '\0';
 		return;
 	}
 
-	/* A folder's items, counted the first time it is shown. */
-	if (entry->child_count < 0)
-		entry->child_count = fm_dir_count(entry->path, app->show_hidden);
+	/* A file's size, or the cloud opener note for cloud web links. */
+	if (entry->folder == 0) {
+		if (entry->mime != NULL && entry->mime->category == FM_CATEGORY_LINK &&
+		    fm_cloud_inside(app, entry->path) != 0)
+			snprintf(text, size, "%s", kl_tr("Open in cloud"));
+		else
+			fm_dir_size_text(entry->size, text, size);
+		return;
+	}
+
+	/* A folder's items, counted away from the window's thread the first time it is shown. */
+	if (entry->child_count == FM_COUNT_UNKNOWN)
+		fm_count_want(app, entry);
 	fm_dir_items_text(entry->child_count, text, size);
 }
 
@@ -718,14 +812,14 @@ look_header(
 {
 	struct kl_rect close;
 	char size[64];
-	char detail[160];
+	char detail[512];
 
 	/* The name. */
 	(void)kl_text_draw_fit(app->text, canvas, card->x + 22, card->y + 27, entry->name, 15U, 1, card->width - 90, FM_COLOR_TEXT);
 
 	/* The kind and the size under it. */
 	preview_size_text(app, entry, size, sizeof(size));
-	snprintf(detail, sizeof(detail), "%s \xc2\xb7 %s", app->peek.mime->kind, size);
+	snprintf(detail, sizeof(detail), "%s \xc2\xb7 %s", kl_tr(app->peek.mime->kind), size);
 	(void)kl_text_draw_fit(app->text, canvas, card->x + 22, card->y + 45, detail, 12U, 0, card->width - 90, FM_COLOR_TEXT_SECONDARY);
 
 	/* The close button at the right, lit under the pointer. */
@@ -863,9 +957,11 @@ look_other(
 	icon = 128;
 	fm_grid_entry_icon(app, canvas, entry, (float)(card.x + (card.width - icon) / 2), (float)(card.y + LOOK_HEADER + 20), (float)icon);
 
-	/* When it was modified, under the icon. */
+	/* When it was modified, under the icon; nothing while that is still being asked. */
+	if (entry->known == 0)
+		return;
 	fm_time_text(entry->modified, app->wall, modified, sizeof(modified));
-	snprintf(text, sizeof(text), "Modified %s", modified);
+	(void)kl_tr_format(text, sizeof(text), kl_tr("Modified {1}"), modified, (const char *)NULL);
 	width = kl_text_width(app->text, text, strlen(text), 12U, 0);
 	(void)kl_text_draw(app->text, canvas, card.x + (card.width - width) / 2, card.y + card.height - 24, text, strlen(text), 12U, 0, FM_COLOR_TEXT_SECONDARY);
 }

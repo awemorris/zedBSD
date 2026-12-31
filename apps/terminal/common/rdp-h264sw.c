@@ -12,8 +12,8 @@
 
 #include "rdp-decoder.h"
 
-#include "userland/desktop/libmedia/h264sw-decoder.h"
-#include "userland/desktop/libmedia/vcodec-nal.h"
+#include "userland/desktop/libmedia/h264/h264sw-decoder.h"
+#include "userland/desktop/libmedia/video/vcodec-nal.h"
 #include "userland/desktop/librdp/rdp.h"
 
 #include <errno.h>
@@ -38,6 +38,88 @@ const struct rdp_decoder_ops rdp_h264sw_decoder_ops = {
 	h264sw_destroy,
 	h264sw_decode
 };
+
+/*
+ * Chooses the factors that turn one stream's samples into RGB.  matrix is the
+ * H.273 number: 5 and 6 are BT.601, anything else is BT.709.  full_range is
+ * nonzero for samples that use all 256 values, zero for limited range.
+ */
+void
+rdp_colour_choose(
+	unsigned matrix,
+	int full_range,
+	struct rdp_colour *colour)
+{
+	/* BT.709 in full range. */
+	colour->luma_offset = 0;
+	colour->luma = 65536;
+	colour->red_cr = 103206;
+	colour->green_cb = -12276;
+	colour->green_cr = -30679;
+	colour->blue_cb = 121609;
+
+	/* BT.709 with the limited ranges stretched out. */
+	if (!full_range) {
+		colour->luma_offset = 16;
+		colour->luma = 76309;
+		colour->red_cr = 117489;
+		colour->green_cb = -13975;
+		colour->green_cr = -34925;
+		colour->blue_cb = 138438;
+	}
+
+	/* The other matrices keep BT.709's factors. */
+	if (matrix != 5U && matrix != 6U)
+		return;
+
+	/* BT.601 in full range. */
+	colour->red_cr = 91881;
+	colour->green_cb = -22553;
+	colour->green_cr = -46802;
+	colour->blue_cb = 116130;
+
+	/* BT.601 with the limited ranges stretched out. */
+	if (!full_range) {
+		colour->red_cr = 104597;
+		colour->green_cb = -25675;
+		colour->green_cr = -53279;
+		colour->blue_cb = 132201;
+	}
+
+	/* Succeeded: the factors are the matrix's. */
+	return;
+}
+
+/*
+ * Converts one pixel's samples to 0xFFRRGGBB.
+ */
+uint32_t
+rdp_colour_pixel(
+	const struct rdp_colour *colour,
+	uint8_t luma,
+	uint8_t cb,
+	uint8_t cr)
+{
+	int32_t scaled;
+	int32_t blue_difference;
+	int32_t red_difference;
+	uint8_t red;
+	uint8_t green;
+	uint8_t blue;
+
+	/* The samples without their offsets. */
+	scaled = colour->luma * ((int32_t)luma - colour->luma_offset);
+	blue_difference = (int32_t)cb - 128;
+	red_difference = (int32_t)cr - 128;
+
+	/* Each channel, rounded and kept in a byte. */
+	red = clamp_u8((scaled + colour->red_cr * red_difference + 32768) >> 16);
+	green = clamp_u8((scaled + colour->green_cb * blue_difference + colour->green_cr * red_difference + 32768) >> 16);
+	blue = clamp_u8((scaled + colour->blue_cb * blue_difference + 32768) >> 16);
+
+	/* Succeeded: the pixel is opaque. */
+	return 0xFF000000U | ((uint32_t)red << 16) | ((uint32_t)green << 8) | (uint32_t)blue;
+}
 
 /* Creates an h264sw decoder context. */
 static int
@@ -165,15 +247,12 @@ yuv420_to_argb(
 	uint32_t oy;
 	uint32_t sx;
 	uint32_t sy;
-	int32_t y_val;
-	int32_t u_val;
-	int32_t v_val;
-	int32_t c;
-	int32_t d;
-	int32_t e;
-	uint8_t r;
-	uint8_t g;
-	uint8_t b;
+	uint8_t y_val;
+	uint8_t u_val;
+	uint8_t v_val;
+	unsigned matrix;
+	int full_range;
+	struct rdp_colour colour;
 	src_w = f->crop_width > 0U ? f->crop_width : f->width;
 	src_h = f->crop_height > 0U ? f->crop_height : f->height;
 	if (src_w == 0U || src_h == 0U ||
@@ -186,24 +265,28 @@ yuv420_to_argb(
 	if (f->crop_x > f->width || src_w > f->width - f->crop_x ||
 	    f->crop_y > f->height || src_h > f->height - f->crop_y)
 		return;
+
+	/*
+	 * The stream's marks choose the factors.  The servers this client can sign
+	 * in to are zedBSD's, and those that mark nothing send BT.601 in limited
+	 * range.
+	 */
+	matrix = 6U;
+	full_range = 0;
+	if (f->signal_present)
+		full_range = f->full_range;
+	if (f->colour_present)
+		matrix = f->matrix_coefficients;
+	rdp_colour_choose(matrix, full_range, &colour);
+
 	for (oy = 0U; oy < out_h; oy++) {
 		sy = f->crop_y + (uint32_t)(((uint64_t)oy * (uint64_t)src_h) / (uint64_t)out_h);
 		for (ox = 0U; ox < out_w; ox++) {
 			sx = f->crop_x + (uint32_t)(((uint64_t)ox * (uint64_t)src_w) / (uint64_t)out_w);
-			y_val = (int32_t)f->plane[0][(size_t)sy * (size_t)f->stride[0] + (size_t)sx];
-			u_val = (int32_t)f->plane[1][(size_t)(sy / 2U) * (size_t)f->stride[1] + (size_t)(sx / 2U)];
-			v_val = (int32_t)f->plane[2][(size_t)(sy / 2U) * (size_t)f->stride[2] + (size_t)(sx / 2U)];
-			c = y_val - 16;
-			d = u_val - 128;
-			e = v_val - 128;
-			r = clamp_u8((298 * c + 409 * e + 128) >> 8);
-			g = clamp_u8((298 * c - 100 * d - 208 * e + 128) >> 8);
-			b = clamp_u8((298 * c + 516 * d + 128) >> 8);
-			out_pixels[(size_t)oy * (size_t)out_w + (size_t)ox] =
-				0xFF000000U |
-				((uint32_t)r << 16) |
-				((uint32_t)g << 8) |
-				(uint32_t)b;
+			y_val = f->plane[0][(size_t)sy * (size_t)f->stride[0] + (size_t)sx];
+			u_val = f->plane[1][(size_t)(sy / 2U) * (size_t)f->stride[1] + (size_t)(sx / 2U)];
+			v_val = f->plane[2][(size_t)(sy / 2U) * (size_t)f->stride[2] + (size_t)(sx / 2U)];
+			out_pixels[(size_t)oy * (size_t)out_w + (size_t)ox] = rdp_colour_pixel(&colour, y_val, u_val, v_val);
 		}
 	}
 }

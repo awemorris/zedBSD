@@ -88,7 +88,7 @@ When the command has no
 .BR %f ,
 the quoted path is added at the end after a space.
 .PP
-Two commands are special:
+Three commands are special:
 .TP
 .B @terminal " command"
 The rest of the line is run in a new terminal window.
@@ -99,6 +99,18 @@ must be followed by a space.
 .B @quicklook
 The file manager shows the file itself in its Quick Look window.
 It does not start a program.
+.TP
+.B @extract
+The file manager extracts the archive into a new folder beside it, with
+.BR unzip (1)
+for a ZIP archive and
+.BR tar (1)
+for a tar archive, compressed with gzip or not.
+The built-in list has this way, named Extract, for
+.BR application/zip ,
+.B application/x-tar
+and
+.BR application/gzip .
 .SS A line that is skipped
 A line that follows a line that is exactly
 .B # set by Files

@@ -31,6 +31,7 @@ int bootlog_name_number(const char *name, unsigned long *number);
 int bootlog_name_format(unsigned long number, char *name, size_t size);
 int bootlog_file_create(const char *directory, unsigned keep, unsigned long *number);
 int bootlog_file_append(int descriptor, const char *header, const char *text, size_t length);
+int bootlog_file_shorten(int descriptor, uint64_t maximum, uint64_t keep, uint64_t *size, size_t length);
 size_t bootlog_unseen_offset(uint64_t seen_total, uint64_t dropped, size_t length, uint64_t *lost);
 const char *bootlog_trigger_find(const char *text, size_t length);
 

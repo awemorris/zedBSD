@@ -1,0 +1,21 @@
+TT columns 3 cols 3 rows 1 at 6,0 3x0
+TT columns 31 cols 31 rows 1 at 90,0 3x0
+TT columns 32 cols 32 rows 1 at 93,0 3x0
+TT columns 33 cols 33 rows 1 at 96,0 3x0
+TT columns 64 cols 64 rows 1 at 189,0 3x0
+TT columns 200 cols 200 rows 1 at 597,0 3x0
+TT rows 31 cols 2 rows 31 at 0,90 0x3
+TT rows 32 cols 2 rows 32 at 0,93 0x3
+TT rows 33 cols 2 rows 33 at 0,96 0x3
+TT rows 64 cols 2 rows 64 at 0,189 0x3
+TT rows 200 cols 2 rows 200 at 0,597 0x3
+TT table cols 48 rows 50 at 108,80 12x4
+TT whole cols 40 rows 40 at 0,0 120x80
+TT edges cols 40 rows 1 at 108,0 12x0
+TT template cols 1 rows 72 at 0,104 20x4
+TT grid cols 2 rows 40 at 4,0 5x0
+TT outer cols 40 rows 1 at 6,0 111x0
+TT subgrid 105 3
+TT text true true
+TT not a rectangle true
+TT not as many true

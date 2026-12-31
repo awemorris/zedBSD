@@ -177,6 +177,7 @@ void mutex_unlock(struct mutex *mutex) { (void)mutex; }
 unsigned long spin_lock_irqsave(struct spinlock *lock) { (void)lock; return 0; }
 void spin_unlock_irqrestore(struct spinlock *lock, unsigned long irq) { (void)lock; (void)irq; }
 void namecache_purge_inode(struct inode *inode) { (void)inode; }
+void namecache_purge_mount(struct mount *mountp) { (void)mountp; }
 void namecache_remove(struct inode *directory, const struct componentname *name) { (void)directory; (void)name; }
 int file_access_writable(int flags) { return (flags & O_ACCMODE) != O_RDONLY; }
 void inode_set_number(struct inode *inode, ino_t number) { inode->i_ino = number; }
@@ -946,9 +947,10 @@ test_failed_rename(const struct layout *layout)
 
 	/*
 	 * The removal that failed puts its own sector back (the third write),
-	 * and the rename then puts the target's payload back (the fourth).
+	 * and the rename then gives the old name its file back (the fourth) and
+	 * the target its payload (the fifth).
 	 */
-	check_number("failed rename: sector writes", sector_writes, 4);
+	check_number("failed rename: sector writes", sector_writes, 5);
 	fail_write(0, 0);
 
 	status = stored("doc.txt");

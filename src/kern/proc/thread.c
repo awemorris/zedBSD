@@ -643,6 +643,12 @@ thread_wait(
 	if (thread->proc->thread_count == 0)
 		HAL_FATAL("thread count underflow");
 	thread->proc->thread_count--;
+
+	/*
+	 * Keeps the CPU time of the thread in its process.  A zombie has left
+	 * its CPU, so the counter's value does not matter.
+	 */
+	thread->proc->reaped_cpu_counts += cpu_time_read(&thread->sched.cpu_time, 0U);
 	atomic_raw_store_release((volatile unsigned *)&thread->state,
 	    THREAD_DEAD);
 

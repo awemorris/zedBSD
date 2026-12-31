@@ -281,7 +281,14 @@ const struct wl_interface kl_system_devices_v1_interface = {
 	system_devices_events
 };
 
-/* The requests of kl_system_account_v1 (ws160-p002). */
+/* An account object's change: the request's number, the window's surface, and what is changed. */
+static const struct wl_interface *system_account_change_types[] = {
+	NULL,
+	&wl_surface_interface,
+	NULL,
+};
+
+/* The requests of kl_system_account_v1. */
 static const struct wl_message system_account_requests[] = {
 	{ "destroy", "", NULL },
 	{ "set_password", "uss", system_plain_types },
@@ -295,6 +302,7 @@ static const struct wl_message system_account_requests[] = {
 	{ "key_cancel", "25", system_plain_types },
 	{ "set_key_options", "25usuu", system_plain_types },
 	{ "set_methods", "26usu", system_plain_types },
+	{ "change", "42uou", system_account_change_types },
 };
 
 /* The events of kl_system_account_v1 (refused since version 8, ws089-p026; enrolled since 11, ws172-p002). */
@@ -311,15 +319,16 @@ static const struct wl_message system_account_events[] = {
 	{ "options", "25uu", system_plain_types },
 	{ "methods", "26u", system_plain_types },
 	{ "added", "40uus", system_plain_types },
+	{ "sign_in", "42uuu", system_plain_types },
 };
 
-/* kl_system_account_v1, made at the manager's version: twelve requests and twelve events.  It lives for the program. */
+/* kl_system_account_v1, made at the manager's version: thirteen requests and thirteen events.  It lives for the program. */
 const struct wl_interface kl_system_account_v1_interface = {
 	KL_SYSTEM_ACCOUNT_NAME,
-	KL_SYSTEM_SINCE_KEY_ADDED,
-	12,
+	KL_SYSTEM_SINCE_SIGN_IN,
+	13,
 	system_account_requests,
-	12,
+	13,
 	system_account_events
 };
 
@@ -585,15 +594,17 @@ static const struct wl_message system_machine_events[] = {
 	{ "login_language", "s", system_plain_types },
 	{ "result", "uuu", system_plain_types },
 	{ "mount", "22ss", system_plain_types },
+	{ "time_zone", "41s", system_plain_types },
+	{ "install", "41su", system_plain_types },
 };
 
-/* kl_system_machine_v1, made at the manager's version (21, ws188-p002; the mounts since 22, ws188-p004): two requests and seven events.  It lives for the program. */
+/* kl_system_machine_v1, made at the manager's version (21; the mounts since 22; time_zone and install since 41): two requests and nine events.  It lives for the program. */
 const struct wl_interface kl_system_machine_v1_interface = {
 	KL_SYSTEM_MACHINE_NAME,
-	KL_SYSTEM_SINCE_MOUNTS,
+	KL_SYSTEM_SINCE_MACHINE_INSTALL,
 	2,
 	system_machine_requests,
-	7,
+	9,
 	system_machine_events
 };
 

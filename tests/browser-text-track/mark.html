@@ -1,0 +1,10 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<meta charset="utf-8"><title>mark</title><script src="lib.js"></script><script>
+var marks = ['a<b>b', '<b>a</i>c</b>d', '<b><i>x</b>y', '<ruby>a<rt>b</ruby>c', '<rt>a</rt>', '<v>a', '<v  Bob  Lee >a', '<v.x.y Bob>a', '<lang en>a<b>c</b></lang>d', '<c.red.bg_blue>a</c>', '<font>a</font>', '<b', '<>a', '</>a', '<b.>a', '<b x>a', '&nbsp;&lrm;&rlm;&gt;&quot;&copy;&#65;&zz;&amp', '&', '&amp', '<00:01.000>a', '<00:01>a', '<1>a', 'a\nb', '<b>\n</b>', '<i.a.a>x', '<c>a<c.k>b</c></c>'];
+marks.forEach(function (m) { t('mark ' + m.replace('\n', '\\n'), function () { var q = document.createElement('p'); q.appendChild(new VTTCue(0, 1, m).getCueAsHTML()); return q.innerHTML; }); });
+t('lang', function () { return new VTTCue(0, 1, '<lang en>a').getCueAsHTML().firstChild.lang + '|' + new VTTCue(0, 1, 'a<00:01.500>b').getCueAsHTML().childNodes[1].nodeName + '|' + new VTTCue(0, 1, 'a<00:01.500>b').getCueAsHTML().childNodes[1].data; });
+out('end', '');
+</script>

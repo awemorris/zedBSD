@@ -24,7 +24,7 @@
     function local(el) { return el.localName; }
     function attr(el, name) { return el.getAttribute(name); }
     function nonNegative(v) {
-      var m = v === null ? null : /^[ \t\n\f\r]*\+?([0-9]+)/.exec(v);
+      var m = v === null ? null : /^[ \t\n\f\r]*(?:\+?|-(?=0+(?:[^0-9]|$)))([0-9]+)/.exec(v);
       return m === null ? -1 : Number(m[1]);
     }
     function daysIn(y, m) { return new Date(Date.UTC(y, m, 0)).getUTCDate(); }
@@ -78,16 +78,20 @@
     function pattern(source) {
       var re = MAP_GET(PATTERNS, source);
       if (re === undefined) {
-        try { re = new RegExp('^(?:' + source + ')$', 'v'); } catch (e) { re = null; }
+        // A pattern that is no expression by itself is passed over, also when it would be one inside the group.
+        try { new RegExp(source, 'v'); re = new RegExp('^(?:' + source + ')$', 'v'); } catch (e) { re = null; }
         MAP_SET(PATTERNS, source, re);
       }
       return re;
     }
     function inDatalist(el) { return el.closest('datalist') !== null; }
     function inputType(el) { return local(el) === 'input' ? el.type : ''; }
+    // The flags a form-associated custom element gave itself, as bits in ValidityState's order; -1 for another element.
+    function internalBits(el) { return native.internalsFlags(el); }
     // Whether an element is a candidate for constraint validation.
     function candidate(el) {
       var name = local(el), type;
+      if (internalBits(el) >= 0) return !(native.controlDisabled(el) || inDatalist(el) || el.hasAttribute('readonly'));
       if (name === 'fieldset' || name === 'output' || name === 'object') return false;
       if (native.controlDisabled(el) || inDatalist(el)) return false;
       if (name === 'input') {
@@ -134,21 +138,26 @@
     function flags(el) {
       var f = { valueMissing: false, typeMismatch: false, patternMismatch: false, tooLong: false, tooShort: false, rangeUnderflow: false,
         rangeOverflow: false, stepMismatch: false, badInput: false, customError: false };
-      var name = local(el), type = inputType(el), v, n, lo, hi, max, min, re;
+      var name = local(el), type = inputType(el), v, n, lo, hi, max, min, re, bits = internalBits(el), k, bit = 1;
+      // A form-associated custom element's flags are the ones it gave.
+      if (bits >= 0) {
+        for (k in f) { f[k] = (bits & bit) !== 0; bit <<= 1; }
+        return f;
+      }
       f.customError = customOf(el) !== '';
       if (name === 'select') {
-        f.valueMissing = mutable(el) && selectMissing(el);
+        f.valueMissing = selectMissing(el);
         return f;
       }
       if (name !== 'input' && name !== 'textarea') return f;
       v = el.value;
       if (name === 'input' && type === 'email') v = v.replace(/[\n\r]/g, '').replace(/^[ \t\n\f\r]+|[ \t\n\f\r]+$/g, '');
       // A radio button is missing when any button of its group is required and none is checked.
-      if (type === 'radio') f.valueMissing = mutable(el) && radioGroupMissing(el);
-      else if (el.hasAttribute('required') && mutable(el)) {
-        if (name === 'textarea') f.valueMissing = v === '';
-        else if (type === 'checkbox') f.valueMissing = !el.checked;
-        else if (REQUIRED_TYPES.test(type)) f.valueMissing = v === '';
+      if (type === 'radio') f.valueMissing = radioGroupMissing(el);
+      else if (el.hasAttribute('required')) {
+        if (type === 'checkbox') f.valueMissing = !el.checked;
+        else if (type === 'file') f.valueMissing = v === '';
+        else if (name === 'textarea' || REQUIRED_TYPES.test(type)) f.valueMissing = v === '' && mutable(el);
       }
       if (name === 'textarea' || TEXT_TYPES.test(type)) {
         if (v !== '' && native.controlUserEdited(el)) {
@@ -167,8 +176,8 @@
         return f;
       }
       if (type !== 'number' && !DATE_TYPES.test(type)) return f;
-      // A number field whose typed text is not a number has the empty value and bad input.
-      if (v === '') { f.badInput = type === 'number' && native.controlText(el) !== ''; return f; }
+      // A number field whose typed text is not a number has the empty value and bad input, and so has a date input filled in part.
+      if (v === '') { f.badInput = type === 'number' ? native.controlText(el) !== '' : native.controlDatetimePartial(el); return f; }
       n = parse(type, v);
       if (n !== n) { f.badInput = true; return f; }
       lo = parse(type, attr(el, 'min'));
@@ -189,7 +198,12 @@
       return true;
     }
     function message(el) {
-      var f, type = inputType(el), v;
+      var f, type = inputType(el), v, custom;
+      // A form-associated custom element keeps its message whether or not it is validated.
+      if (internalBits(el) >= 0) {
+        custom = native.shared.customValidity(el);
+        return custom === undefined ? '' : custom.message;
+      }
       if (!candidate(el)) return '';
       f = flags(el);
       if (f.customError) return customOf(el);
@@ -248,11 +262,7 @@
       var P = g[name] && g[name].prototype;
       if (!P || 'validity' in P) return;
       OBJECT_DEFINE_PROPERTY(P, 'validity', {
-        get: function () {
-          var s = WEAK_MAP_GET(STATE, control(this, 'validity'));
-          if (s === undefined) { s = new ValidityState(TOKEN, this); WEAK_MAP_SET(STATE, this, s); }
-          return s;
-        },
+        get: function () { return stateOf(control(this, 'validity')); },
         configurable: true, enumerable: true
       });
       OBJECT_DEFINE_PROPERTY(P, 'willValidate', { get: function () { return candidate(control(this, 'willValidate')); }, configurable: true, enumerable: true });
@@ -260,7 +270,7 @@
       def(P, 'checkValidity', function checkValidity() { return check(control(this, 'checkValidity'))[0]; });
       def(P, 'reportValidity', function reportValidity() {
         var r = check(control(this, 'reportValidity'));
-        if (r[1]) { try { this.focus(); } catch (e) { /* An element that cannot take the focus is only reported. */ } }
+        if (r[1]) report([this]);
         return r[0];
       });
       def(P, 'setCustomValidity', function setCustomValidity(error) {
@@ -272,20 +282,67 @@
         WEAK_MAP_SET(REGISTRY, this, { __proto__: null, customValidity: text });
       });
     });
-    // A form checks each of its submittable elements in tree order; reportValidity focuses the first whose invalid was not canceled.
-    if (g.HTMLFormElement && !('checkValidity' in g.HTMLFormElement.prototype)) {
-      var formCheck = function (form, report) {
-        var list = Array.from(form.elements), ok = true, first = null, i, r;
-        for (i = 0; i < list.length; i++) {
-          if (/^(fieldset|output|object)$/.test(local(list[i]))) continue;
-          r = check(list[i]);
-          if (!r[0]) { ok = false; if (r[1] && first === null) first = list[i]; }
+    // A form's controls that do not satisfy their constraints are all found, in tree order, before any invalid is fired at them; whether there
+    // were none, and those whose invalid was not canceled.
+    function formInvalid(form) {
+      var list = FORM_ELEMENTS(form), bad = [], unhandled = [], i, el;
+      for (i = 0; i < list.length; i++) {
+        el = list[i];
+        if (/^(fieldset|output|object)$/.test(local(el))) continue;
+        if (candidate(el) && !valid(el)) bad[bad.length] = el;
+      }
+      for (i = 0; i < bad.length; i++)
+        if (native.fire(bad[i], new SAFE_EVENT('invalid', { __proto__: null, cancelable: true }), 'invalid')) unhandled[unhandled.length] = bad[i];
+      return { __proto__: null, ok: bad.length === 0, unhandled: unhandled };
+    }
+    // Reports the first of the controls that takes the focus: brings it into view and shows its message by it (one that is not drawn takes none).
+    function report(list) {
+      var i, at, to, custom;
+      for (i = 0; i < list.length; i++) {
+        // A form-associated custom element reports at the anchor it gave, when it gave one.
+        to = list[i];
+        if (internalBits(to) >= 0) {
+          custom = native.shared.customValidity(to);
+          if (custom !== undefined && custom.anchor !== null) to = custom.anchor;
         }
-        if (report && first !== null) { try { first.focus(); } catch (e) { /* As for a control. */ } }
-        return ok;
-      };
-      def(g.HTMLFormElement.prototype, 'checkValidity', function checkValidity() { return formCheck(this, false); });
-      def(g.HTMLFormElement.prototype, 'reportValidity', function reportValidity() { return formCheck(this, true); });
+        try { to.focus(); } catch (e) { /* An element that cannot take the focus is passed over. */ }
+        at = native.focused();
+        if (at === undefined || at === list[i] || at === to) {
+          try { to.scrollIntoView({ __proto__: null, block: 'nearest', inline: 'nearest' }); } catch (e) { /* Nothing to scroll. */ }
+          // The message is shown by the control.
+          native.showValidation(to, message(list[i]));
+          return;
+        }
+      }
+    }
+    // What ElementInternals asks of the validation of its element.
+    function stateOf(el) {
+      var s = WEAK_MAP_GET(STATE, el);
+      if (s === undefined) { s = new ValidityState(TOKEN, el); WEAK_MAP_SET(STATE, el, s); }
+      return s;
+    }
+    native.shared.validation = { __proto__: null, state: stateOf, willValidate: candidate, message: message,
+      check: function (el) { return check(el)[0]; },
+      report: function (el) {
+        var r = check(el);
+        if (r[1]) report([el]);
+        return r[0];
+      } };
+    if (g.HTMLFormElement && !('checkValidity' in g.HTMLFormElement.prototype)) {
+      var FORM_ELEMENTS = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.HTMLFormElement.prototype, 'elements').get);
+      def(g.HTMLFormElement.prototype, 'checkValidity', function checkValidity() { return formInvalid(this).ok; });
+      def(g.HTMLFormElement.prototype, 'reportValidity', function reportValidity() {
+        var r = formInvalid(this);
+        report(r.unhandled);
+        return r.ok;
+      });
+      // A submission the user or requestSubmit() asked for checks the form before its submit event and reports the first invalid control.
+      native.setFormValidator(function (form) {
+        var r = formInvalid(form);
+        if (r.ok) return true;
+        report(r.unhandled);
+        return false;
+      });
     }
     // The reflected constraint attributes.
     function bool(P, prop, a) {
@@ -319,6 +376,7 @@
     if (g.HTMLInputElement) {
       var I = g.HTMLInputElement.prototype;
       bool(I, 'required', 'required'); bool(I, 'readOnly', 'readonly'); bool(I, 'multiple', 'multiple');
+      bool(I, 'webkitdirectory', 'webkitdirectory');
       str(I, 'pattern', 'pattern'); str(I, 'min', 'min'); str(I, 'max', 'max'); str(I, 'step', 'step');
       len(I, 'maxLength', 'maxlength', 'HTMLInputElement'); len(I, 'minLength', 'minlength', 'HTMLInputElement');
     }

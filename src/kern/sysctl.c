@@ -34,7 +34,9 @@
 #include "kern/exec-stack.h"
 #include "kern/cred.h"
 #include <kern/kcrt.h>
+#include <kern/kmem.h>
 #include <kern/os-name.h>
+#include <kern/pmem.h>
 
 #include <uapi/errno.h>
 #include <hal/hal.h>
@@ -113,6 +115,7 @@ static const struct sysctl_leaf leaves[] = {
 	{{ CTL_HW, HW_GPU_STAGES, 0 }, 2, "hw.gpu.powervr.stages"},
 	{{ CTL_HW, HW_TRYBOOT, 0 }, 2, "hw.tryboot"},
 	{{ CTL_HW, HW_GPU_V3D_POOL, 0 }, 2, "hw.gpu.v3d.pool"},
+	{{ CTL_HW, HW_FDT, 0 }, 2, "hw.fdt"},
 	{{ CTL_KERN, KERN_MSGBUF, 0 }, 2, "kern.msgbuf"},
 	{{ CTL_KERN, KERN_MSGBUF_SIZE, 0 }, 2, "kern.msgbuf_size"},
 	{{ CTL_KERN, KERN_MSGBUF_DROPPED, 0 }, 2, "kern.msgbuf_dropped"},
@@ -240,6 +243,21 @@ static struct gpu_telemetry_source gpu_telemetry_sources[GPU_TELEMETRY_MAX];
 static atomic_uint_t gpu_telemetry_count;
 static struct spinlock gpu_telemetry_lock;
 
+/*
+ * The maximum flattened device tree size exported through hw.fdt.
+ * Matches SYSCALL_SYSCTL_OUTPUT_MAX in src/kern/syscall.c (1 MiB).
+ */
+#define SYSCTL_FDT_MAX		(1U * 1024U * 1024U)
+#define SYSCTL_FDT_HEADER_SIZE	40U
+#define SYSCTL_FDT_MAGIC	0xd00dfeedU
+#define SYSCTL_FDT_OLDEST_VER	17U
+#define SYSCTL_FDT_MAX_DEPTH	32U
+#define SYSCTL_FDT_BEGIN_NODE	1U
+#define SYSCTL_FDT_END_NODE	2U
+#define SYSCTL_FDT_PROP		3U
+#define SYSCTL_FDT_NOP		4U
+#define SYSCTL_FDT_END		9U
+
 static int sysctl_gpu_start(void *oldp, size_t *oldlenp, const void *newp, size_t newlen, int superuser);
 static int sysctl_usb_trace(void *oldp, size_t *oldlenp, const void *newp, size_t newlen, int superuser);
 static int sysctl_tryboot(void *oldp, size_t *oldlenp, const void *newp, size_t newlen, int superuser);
@@ -259,6 +277,10 @@ static int sysctl_output(void *oldp, size_t *oldlenp, const void *value, size_t 
 static int sysctl_process_path(struct process *caller, pid_t pid, void *oldp, size_t *oldlenp);
 static int sysctl_gpu_stages(void *oldp, size_t *oldlenp, const void *newp, size_t newlen);
 static int sysctl_gpu_pool(void *oldp, size_t *oldlenp, const void *newp, size_t newlen);
+static uint32_t sysctl_fdt_be32(const uint8_t *bytes);
+static int sysctl_fdt_sanitize(uint8_t *blob, size_t size);
+static int sysctl_fdt_handoff(uint64_t *physical_address, size_t *limit);
+static int sysctl_fdt(void *oldp, size_t *oldlenp, const void *newp, size_t newlen);
 static int sysctl_boot_parameter(enum kern_boot_parameter_key key, void *oldp, size_t *oldlenp, const void *newp, size_t newlen);
 static int sysctl_meta(int operation, void *oldp, size_t *oldlenp, const void *newp, size_t newlen);
 #if CONFIG_KERN_DESKTOP_BALANCER
@@ -603,6 +625,12 @@ kern_sysctl(
 		return error;
 	}
 
+	/* Reports the boot flattened device tree with RNG seeds zeroed. */
+	if (namelen == 2 && name[0] == CTL_HW && name[1] == HW_FDT) {
+		error = sysctl_fdt(oldp, oldlenp, newp, newlen);
+		return error;
+	}
+
 	/* Distinguishes reported RAM from the allocator's address span. */
 	if (namelen == 2 && name[0] == CTL_HW && name[1] == HW_MEMORY_STATS) {
 		if (newp != NULL || newlen != 0)
@@ -936,6 +964,307 @@ kern_sysctl(
 
 	/* Reports an unknown buffer cache leaf. */
 	return ENOENT;
+}
+
+/* Decodes one big-endian 32-bit word from a device tree byte slice. */
+static uint32_t
+sysctl_fdt_be32(
+	const uint8_t *bytes)
+{
+	uint32_t value;
+
+	/* Combines the four bytes in network byte order. */
+	value = ((uint32_t)bytes[0] << 24) |
+	    ((uint32_t)bytes[1] << 16) |
+	    ((uint32_t)bytes[2] << 8) |
+	    (uint32_t)bytes[3];
+
+	/* Succeeded. */
+	return value;
+}
+
+/*
+ * Validates a copied device tree blob and zeroes /chosen/rng-seed and
+ * /chosen/kaslr-seed in place.
+ */
+static int
+sysctl_fdt_sanitize(
+	uint8_t *blob,
+	size_t size)
+{
+	uint32_t magic;
+	uint32_t total_size;
+	uint32_t struct_off;
+	uint32_t struct_size;
+	uint32_t strings_off;
+	uint32_t strings_size;
+	uint32_t version;
+	uint32_t compatible_version;
+	uint32_t struct_end;
+	uint32_t offset;
+	uint32_t token;
+	uint32_t depth;
+	uint32_t name_end;
+	uint32_t name_len;
+	uint32_t padded;
+	uint32_t prop_len;
+	uint32_t name_off;
+	uint32_t payload;
+	const char *node_name;
+	const char *prop_name;
+	uint32_t strings_rem;
+	uint32_t idx;
+	int term_found;
+	int in_chosen;
+	int saw_root;
+	int ended;
+
+	/* Refuses a missing blob or one smaller than the v17 header. */
+	if (blob == NULL || size < SYSCTL_FDT_HEADER_SIZE || size > SYSCTL_FDT_MAX)
+		return EINVAL;
+
+	/* Checks magic, total size, and v17 compatibility on the private copy. */
+	magic = sysctl_fdt_be32(blob + 0U);
+	total_size = sysctl_fdt_be32(blob + 4U);
+	struct_off = sysctl_fdt_be32(blob + 8U);
+	strings_off = sysctl_fdt_be32(blob + 12U);
+	version = sysctl_fdt_be32(blob + 20U);
+	compatible_version = sysctl_fdt_be32(blob + 24U);
+	strings_size = sysctl_fdt_be32(blob + 32U);
+	struct_size = sysctl_fdt_be32(blob + 36U);
+	if (magic != SYSCTL_FDT_MAGIC || (size_t)total_size != size)
+		return EINVAL;
+	if (version < SYSCTL_FDT_OLDEST_VER || compatible_version > SYSCTL_FDT_OLDEST_VER)
+		return ENOTSUP;
+
+	/* Verifies that the structure and strings blocks fit inside the blob. */
+	if ((struct_off & 3U) != 0U || (struct_size & 3U) != 0U)
+		return EINVAL;
+	if (struct_off < SYSCTL_FDT_HEADER_SIZE || struct_off > total_size)
+		return EINVAL;
+	if (struct_size > total_size - struct_off)
+		return EINVAL;
+	if (strings_off < SYSCTL_FDT_HEADER_SIZE || strings_off > total_size)
+		return EINVAL;
+	if (strings_size > total_size - strings_off)
+		return EINVAL;
+
+	/* Walks every token in the structure block, checking bounds and strings. */
+	struct_end = struct_off + struct_size;
+	offset = struct_off;
+	depth = 0U;
+	in_chosen = 0;
+	saw_root = 0;
+	ended = 0;
+	while (offset < struct_end) {
+		if (struct_end - offset < 4U)
+			return EINVAL;
+		token = sysctl_fdt_be32(blob + offset);
+		offset += 4U;
+
+		if (token == SYSCTL_FDT_BEGIN_NODE) {
+			/* Rejects multiple root nodes or nesting deeper than the limit. */
+			if (depth == 0U && saw_root != 0)
+				return EINVAL;
+			saw_root = 1;
+			depth++;
+			if (depth > SYSCTL_FDT_MAX_DEPTH)
+				return ERANGE;
+
+			/* Requires the node name to terminate within the structure block. */
+			name_end = offset;
+			while (name_end < struct_end && blob[name_end] != 0U)
+				name_end++;
+			if (name_end == struct_end)
+				return EINVAL;
+			node_name = (const char *)(blob + offset);
+			if (depth == 2U && kern_strcmp(node_name, "chosen") == 0)
+				in_chosen = 1;
+
+			name_len = name_end - offset;
+			padded = (name_len + 1U + 3U) & ~3U;
+			if (padded > struct_end - offset)
+				return EINVAL;
+			offset += padded;
+		} else if (token == SYSCTL_FDT_END_NODE) {
+			/* Pops one node level and clears /chosen tracking when leaving it. */
+			if (depth == 0U)
+				return EINVAL;
+			if (depth == 2U)
+				in_chosen = 0;
+			depth--;
+		} else if (token == SYSCTL_FDT_PROP) {
+			/* Rejects properties outside any node or truncated headers. */
+			if (depth == 0U || struct_end - offset < 8U)
+				return EINVAL;
+			prop_len = sysctl_fdt_be32(blob + offset);
+			name_off = sysctl_fdt_be32(blob + offset + 4U);
+			payload = offset + 8U;
+
+			/* Requires the property name to be NUL-terminated inside strings. */
+			if (name_off >= strings_size)
+				return EINVAL;
+			prop_name = (const char *)(blob + strings_off + name_off);
+			strings_rem = strings_size - name_off;
+			term_found = 0;
+			for (idx = 0U; idx < strings_rem; idx++) {
+				if (prop_name[idx] == '\0') {
+					term_found = 1;
+					break;
+				}
+			}
+			if (term_found == 0)
+				return EINVAL;
+
+			/* Verifies the value and its 4-byte padding fit in the structure block. */
+			if (prop_len > UINT32_MAX - 3U)
+				return EINVAL;
+			padded = (prop_len + 3U) & ~3U;
+			if (padded > struct_end - payload)
+				return EINVAL;
+
+			/* Clears secret seed values under /chosen in the caller's copy. */
+			if (in_chosen != 0 &&
+			    depth == 2U &&
+			    (kern_strcmp(prop_name, "rng-seed") == 0 ||
+			     kern_strcmp(prop_name, "kaslr-seed") == 0))
+				kern_memset(blob + payload, 0, padded);
+
+			offset = payload + padded;
+		} else if (token == SYSCTL_FDT_NOP) {
+			/* No payload follows a NOP token. */
+		} else if (token == SYSCTL_FDT_END) {
+			/* Ends the structure block only when all nodes are closed. */
+			if (depth != 0U || saw_root == 0)
+				return EINVAL;
+			ended = 1;
+			break;
+		} else {
+			return EINVAL;
+		}
+	}
+
+	/* Requires a terminating FDT_END token. */
+	if (ended == 0)
+		return EINVAL;
+
+	/* Succeeded: the copy is valid and any RNG seeds are zeroed. */
+	return 0;
+}
+
+/* Locates the boot FDT physical address and size bound from architecture handoff. */
+static int
+sysctl_fdt_handoff(
+	uint64_t *physical_address,
+	size_t *limit)
+{
+	const uint64_t *single;
+	const uint64_t *range;
+
+	/* Checks Raspberry Pi 5 handoff (single 64-bit physical address). */
+	single = hal_get_arch_handoff("rpi5.fdt");
+	if (single != NULL && *single != 0ULL) {
+		*physical_address = *single;
+		*limit = SYSCTL_FDT_MAX;
+		return 0;
+	}
+
+	/* Checks Raspberry Pi 4 handoff (single 64-bit physical address). */
+	single = hal_get_arch_handoff("rpi4.fdt");
+	if (single != NULL && *single != 0ULL) {
+		*physical_address = *single;
+		*limit = SYSCTL_FDT_MAX;
+		return 0;
+	}
+
+	/* Checks riscv64 handoff ([physical base, range size]). */
+	range = hal_get_arch_handoff("riscv64.fdt");
+	if (range != NULL && range[0] != 0ULL && range[1] != 0ULL) {
+		*physical_address = range[0];
+		if (range[1] > (uint64_t)SYSCTL_FDT_MAX)
+			*limit = SYSCTL_FDT_MAX;
+		else
+			*limit = (size_t)range[1];
+		return 0;
+	}
+
+	/* Reports that this machine provides no boot device tree. */
+	return ENOENT;
+}
+
+/*
+ * Reads hw.fdt: returns a sanitized copy of the boot flattened device tree,
+ * readable by all callers, or ENOENT on platforms without one.
+ */
+static int
+sysctl_fdt(
+	void *oldp,
+	size_t *oldlenp,
+	const void *newp,
+	size_t newlen)
+{
+	uint64_t physical_address;
+	size_t limit;
+	const volatile uint8_t *raw;
+	uint8_t header[SYSCTL_FDT_HEADER_SIZE];
+	uint32_t magic;
+	uint32_t total_size;
+	uint8_t *copy;
+	size_t i;
+	int error;
+
+	/* Rejects writes: hw.fdt is read-only. */
+	if (newp != NULL || newlen != 0U)
+		return EPERM;
+
+	/* Resolves the handoff entry for this platform. */
+	error = sysctl_fdt_handoff(&physical_address, &limit);
+	if (error != 0)
+		return error;
+
+	/* Rejects a handoff smaller than the FDT header. */
+	if (limit < SYSCTL_FDT_HEADER_SIZE)
+		return EINVAL;
+
+	/* Maps the reserved boot FDT into kernel virtual memory. */
+	raw = (const volatile uint8_t *)kern_pmem_to_kernel((hal_physaddr_t)physical_address);
+	if (raw == NULL)
+		return ENOENT;
+
+	/* Reads the header and totalsize once before copying the blob. */
+	for (i = 0U; i < SYSCTL_FDT_HEADER_SIZE; i++)
+		header[i] = raw[i];
+	magic = sysctl_fdt_be32(header + 0U);
+	total_size = sysctl_fdt_be32(header + 4U);
+	if (magic != SYSCTL_FDT_MAGIC ||
+	    total_size < SYSCTL_FDT_HEADER_SIZE ||
+	    (size_t)total_size > limit ||
+	    total_size > SYSCTL_FDT_MAX)
+		return EINVAL;
+
+	/* Copies the blob into a private buffer so seeds can be cleared safely. */
+	copy = kern_malloc(total_size);
+	if (copy == NULL)
+		return ENOMEM;
+	kern_memcpy(copy, (const void *)(uintptr_t)raw, total_size);
+
+	/* Validates the structure and zeroes /chosen seed properties. */
+	error = sysctl_fdt_sanitize(copy, total_size);
+	if (error != 0) {
+		kern_memset(copy, 0, total_size);
+		kern_free(copy);
+		return error;
+	}
+
+	/* Outputs the sanitized blob or its required length. */
+	error = sysctl_output(oldp, oldlenp, copy, total_size);
+	kern_memset(copy, 0, total_size);
+	kern_free(copy);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the sanitized FDT or its size was returned. */
+	return 0;
 }
 
 /* Orders two object identifiers lexicographically. */

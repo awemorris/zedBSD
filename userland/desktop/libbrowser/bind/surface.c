@@ -29,6 +29,8 @@
 
 #include "bind/internal.h"
 #include "bind/surface.h"
+#include "bind/webgl.h"
+#include "base/thread.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -47,7 +49,28 @@ _Static_assert(SURFACE_LAZY_BASE + SURFACE_INTERFACE_COUNT < BIND_LAZY_STYLE, "t
 /* The attributes of a new name of the global object: a function's, as the interfaces' are (writable and configurable, not enumerable). */
 #define SURFACE_GLOBAL_ATTRIBUTES (VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE)
 
+/*
+ * Whether the interfaces of Web Audio are on the global object: they are only
+ * when the environment variable BROWSER_WEBAUDIO is 1, since the script group
+ * "web-audio" does not yet give all that a page that finds them expects.
+ * Read once in the process, under surface_audio_once, and never changed.
+ */
+static struct wb_once surface_audio_once = WB_ONCE_INIT;
+static int surface_audio_shown;
+
+/*
+ * The names of Web Audio that the group "web-audio" does not give, and so are
+ * not told by their group (the event is an event interface's); hidden with
+ * the group's.
+ */
+static const char *const surface_audio_names[] = {
+	"OfflineAudioCompletionEvent",
+	"AudioProcessingEvent"
+};
+
 static int surface_lazy_make(struct vm_realm *realm, uint32_t number, vm_value *value);
+static int surface_hidden(const struct surface_interface *entry);
+static void surface_audio_read(void *argument);
 static int surface_stub(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int surface_make(struct bind_window *window, uint32_t number, struct vm_object **object);
 static int surface_make_interface(struct bind_window *window, const struct surface_interface *entry, struct vm_object **object);
@@ -57,6 +80,7 @@ static int surface_parents_of(struct bind_window *window, const struct surface_i
 static int surface_define_members(struct vm_realm *realm, struct vm_object *target, const struct surface_interface *entry, int statics);
 static int surface_define_member(struct vm_realm *realm, struct vm_object *target, const struct surface_interface *entry, const struct surface_member *member);
 static int surface_define_operation(struct vm_realm *realm, struct vm_object *target, const struct surface_interface *entry, const struct surface_member *member);
+static int surface_define_array_operation(struct vm_realm *realm, struct vm_object *target, const struct surface_member *member);
 static int surface_define_attribute(struct vm_realm *realm, struct vm_object *target, const struct surface_interface *entry, const struct surface_member *member);
 static uint32_t surface_member_data(const struct surface_interface *entry, const struct surface_member *member);
 static void surface_function_data(vm_value function, uint32_t data);
@@ -64,7 +88,8 @@ static int surface_define_tag(struct vm_realm *realm, struct vm_object *object, 
 static int surface_member_is_static(const struct surface_member *member);
 static int surface_has_member(const struct surface_interface *entry, const char *name);
 static int surface_global_value(struct vm_realm *realm, const char *name, struct vm_object **object);
-static int surface_copy_parents(struct bind_window *window, struct vm_function *const *constructors);
+static int surface_copy_parents(struct bind_window *window, const vm_value *constructors);
+static int surface_copy_array_functions(struct bind_window *window);
 static int surface_make_eager(struct bind_window *window);
 static int surface_order_install(struct bind_window *window);
 
@@ -83,7 +108,7 @@ static int surface_order_install(struct bind_window *window);
 int
 bind_surface_install(
 	struct bind_window *window,
-	struct vm_function *const *constructors)
+	const vm_value *constructors)
 {
 	struct vm_realm *realm;
 	int error;
@@ -107,6 +132,11 @@ bind_surface_install(
 
 	/* Copies what the table's parents name, before a page can change it. */
 	error = surface_copy_parents(window, constructors);
+	if (error != 0)
+		return error;
+
+	/* And the array methods a value iterable takes, likewise. */
+	error = surface_copy_array_functions(window);
 	if (error != 0)
 		return error;
 
@@ -393,6 +423,10 @@ bind_surface_trace(
 			VM_HEAP_VISIT_FIELD(heap, window->surface_parents[index]);
 	}
 
+	/* The array methods of value iterables. */
+	for (index = 0; index < sizeof(window->surface_array_functions) / sizeof(window->surface_array_functions[0]); index++)
+		VM_HEAP_VISIT_FIELD(heap, window->surface_array_functions[index]);
+
 	/* The script groups' objects and their values' records, up to and including the last group's number. */
 	if (window->surface_groups != NULL) {
 		for (index = 0; index <= (size_t)SURFACE_GROUP_COUNT; index++)
@@ -562,6 +596,7 @@ surface_make_interface(
 	struct vm_realm *realm;
 	struct vm_object *parent_prototype;
 	struct vm_object *parent_constructor;
+	vm_value parent;
 	vm_value prototype;
 	vm_value constructor;
 	vm_native construct;
@@ -601,10 +636,12 @@ surface_make_interface(
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(window->realm->heap);
 	vm_pin_local(window->realm->heap, &constructor);
+	vm_pin_local(window->realm->heap, &parent);
 	vm_pin_local(window->realm->heap, &prototype);
 
 	/* The prototype. */
 	realm = window->realm;
+	parent = vm_value_cell(parent_constructor);
 	prototype = vm_value_cell(vm_object_create(realm->heap, parent_prototype));
 	if (prototype == VM_VALUE_EMPTY)
 		return vm_pin_return(window->realm->heap, mark, ENOMEM);
@@ -643,8 +680,8 @@ surface_make_interface(
 		return vm_pin_return(window->realm->heap, mark, error);
 
 	/* The interface object inherits from its parent's (Object.getPrototypeOf(PerformanceNavigationTiming) is PerformanceResourceTiming). */
-	if (parent_constructor != NULL) {
-		vm_object_put_prototype(realm->heap, &vm_function_now(vm_function_of(constructor))->object, parent_constructor);
+	if (parent != VM_VALUE_EMPTY) {
+		vm_object_put_prototype(realm->heap, vm_object_of(constructor), vm_object_of(parent));
 	}
 
 	/* Succeeded: the interface object is made. */
@@ -753,12 +790,11 @@ surface_parents_of(
 		*constructor = window->surface_parents[2 * SURFACE_GLOBAL_COUNT + entry->parent];
 		break;
 	case SURFACE_PARENT_SURFACE:
+		/* Finding the prototype makes the interface object, which the window then keeps. */
 		error = bind_surface_prototype(window, (uint32_t)entry->parent, prototype);
 		if (error != 0)
 			return error;
-		error = bind_surface_object(window, (uint32_t)entry->parent, constructor);
-		if (error != 0)
-			return error;
+		*constructor = window->surface_objects[entry->parent];
 		break;
 	case SURFACE_PARENT_GLOBAL:
 		copied_constructor = window->surface_parents[entry->parent];
@@ -867,6 +903,16 @@ surface_define_operation(
 	size_t mark;
 	int error;
 
+	/* A value iterable's method is Array.prototype's own, which needs no data. */
+	if (member->behavior == SURFACE_ARRAY) {
+		error = surface_define_array_operation(realm, target, member);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the operation is defined. */
+		return 0;
+	}
+
 	/* What the operation calls: a stub throws, a native member calls its function, a script's member is forwarded to its group. */
 	if (member->behavior == SURFACE_STUB)
 		native = surface_stub;
@@ -906,10 +952,11 @@ surface_define_operation(
 
 	/*
 	 * A member keyed by a symbol.  Iteration's function is the same object as
-	 * another: the interface's entries (a map-like interface, whose entries
-	 * the table puts before the symbol-keyed members), or else the realm's
-	 * Array.prototype.values (an interface with an indexed getter, as
-	 * NodeList has).  A new function is made only when there is neither.
+	 * another: the realm's Array.prototype.values for an interface that
+	 * iterates its indexed values (it has a length), else the interface's
+	 * entries (a map-like interface, whose entries the table puts before the
+	 * symbol-keyed members), else Array.prototype.values.  A new function is
+	 * made only when there is none of these.
 	 */
 	name = "[Symbol.asyncIterator]";
 	symbol = VM_SYMBOL_ASYNC_ITERATOR;
@@ -917,7 +964,7 @@ surface_define_operation(
 	if (member->symbol == SURFACE_SYMBOL_ITERATOR) {
 		symbol = VM_SYMBOL_ITERATOR;
 		name = "values";
-		if (surface_has_member(entry, "entries")) {
+		if (!surface_has_member(entry, "length") && surface_has_member(entry, "entries")) {
 			name = "entries";
 			key = vm_key_from_ascii(realm->heap, "entries");
 			if (key == VM_VALUE_EMPTY)
@@ -944,6 +991,68 @@ surface_define_operation(
 	/* The property: writable and configurable, not enumerable. */
 	key = vm_symbol_key(realm, symbol);
 	error = vm_object_define(realm->heap, vm_object_of(target_value), key, vm_value_cell(same), JS_BUILTIN_METHOD);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+
+	/* Succeeded: the operation is defined. */
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/*
+ * Defines an operation of a value iterable: the realm's own Array.prototype
+ * function of its name (values and @@iterator are the same one), as it was
+ * before any script.
+ */
+static int
+surface_define_array_operation(
+	struct vm_realm *realm,
+	struct vm_object *target,
+	const struct surface_member *member)
+{
+	struct bind_window *window;
+	struct vm_object *function;
+	vm_value target_value;
+	vm_value key;
+	uint32_t attributes;
+	size_t mark;
+	int error;
+
+	/* The window that kept the functions. */
+	window = bind_window_of(realm);
+	if (window == NULL)
+		return EINVAL;
+
+	/* Keeps in a slot what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	target_value = vm_value_cell(target);
+	vm_pin_argument(realm->heap, &target_value);
+
+	/* The property's key: an operation's name, or iteration's symbol. */
+	if (member->symbol == SURFACE_SYMBOL_NONE) {
+		key = vm_key_from_ascii(realm->heap, member->name);
+		if (key == VM_VALUE_EMPTY)
+			return vm_pin_return(realm->heap, mark, ENOMEM);
+		attributes = JS_BUILTIN_METHOD | VM_PROPERTY_ENUMERABLE;
+	} else {
+		key = vm_symbol_key(realm, VM_SYMBOL_ITERATOR);
+		attributes = JS_BUILTIN_METHOD;
+	}
+
+	/* The function of the member's name; iteration's is values. */
+	function = NULL;
+	if (member->symbol == SURFACE_SYMBOL_ITERATOR || strcmp(member->name, "values") == 0)
+		function = realm->intrinsics[VM_INTRINSIC_ARRAY_VALUES];
+	else if (strcmp(member->name, "entries") == 0)
+		function = window->surface_array_functions[0];
+	else if (strcmp(member->name, "keys") == 0)
+		function = window->surface_array_functions[1];
+	else if (strcmp(member->name, "forEach") == 0)
+		function = window->surface_array_functions[2];
+	if (function == NULL)
+		return vm_pin_return(realm->heap, mark, EINVAL);
+
+	/* The property. */
+	error = vm_object_define(realm->heap, vm_object_of(target_value), key, vm_value_cell(function), attributes);
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
 
@@ -1141,7 +1250,7 @@ surface_global_value(
 static int
 surface_copy_parents(
 	struct bind_window *window,
-	struct vm_function *const *constructors)
+	const vm_value *constructors)
 {
 	struct vm_realm *realm;
 	struct vm_object **parents;
@@ -1182,10 +1291,38 @@ surface_copy_parents(
 		if (surface_interfaces[index].parent_kind != SURFACE_PARENT_BIND)
 			continue;
 		parents[2U * (uint32_t)SURFACE_GLOBAL_COUNT + (uint32_t)surface_interfaces[index].parent] =
-		    &constructors[surface_interfaces[index].parent]->object;
+		    vm_object_of(vm_object_elements(vm_object_of(*constructors))[surface_interfaces[index].parent]);
 	}
 
 	/* Succeeded: the parents are copied. */
+	return 0;
+}
+
+/* Keeps Array.prototype's entries, keys and forEach as they are at the install, when no script has run. */
+static int
+surface_copy_array_functions(
+	struct bind_window *window)
+{
+	static const char *const names[] = { "entries", "keys", "forEach" };
+	struct vm_realm *realm;
+	struct vm_property property;
+	vm_value key;
+	size_t index;
+	int found;
+
+	/* Each method, an own data property of Array.prototype. */
+	realm = window->realm;
+	for (index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
+		key = vm_key_from_ascii(realm->heap, names[index]);
+		if (key == VM_VALUE_EMPTY)
+			return ENOMEM;
+		found = vm_object_get_own_ordinary(realm->array_prototype, key, &property);
+		if (found <= 0 || !vm_value_is_object(*property.value))
+			return EINVAL;
+		window->surface_array_functions[index] = vm_object_of(*property.value);
+	}
+
+	/* Succeeded: the functions are kept. */
 	return 0;
 }
 
@@ -1231,17 +1368,18 @@ surface_order_install(
 	struct bind_window *window)
 {
 	struct vm_realm *realm;
-	vm_value *keys;
+	vm_key *keys;
 	vm_value *fill;
 	uint32_t *attributes;
 	const struct surface_interface *entry;
 	uint32_t index;
 	int number;
+	int hidden;
 	int error;
 
 	/* The three arrays the engine's ordering takes, in one allocation. */
 	realm = window->realm;
-	keys = malloc((size_t)SURFACE_ORDER_COUNT * (2U * sizeof(*keys) + sizeof(*attributes)));
+	keys = malloc((size_t)SURFACE_ORDER_COUNT * (sizeof(*keys) + sizeof(*fill) + sizeof(*attributes)));
 	if (keys == NULL)
 		return ENOMEM;
 	fill = keys + SURFACE_ORDER_COUNT;
@@ -1261,7 +1399,8 @@ surface_order_install(
 		number = surface_order[index].number;
 		if (number >= 0) {
 			entry = &surface_interfaces[number];
-			if (entry->mode == SURFACE_LAZY)
+			hidden = surface_hidden(entry);
+			if (entry->mode == SURFACE_LAZY && !hidden)
 				fill[index] = vm_value_lazy(SURFACE_LAZY_BASE + (uint32_t)number);
 		}
 	}
@@ -1274,4 +1413,69 @@ surface_order_install(
 
 	/* Succeeded: the global object's names are in the observed order. */
 	return 0;
+}
+
+/* Whether a name of the table is kept off the global object for now: an interface of WebGL or of Web Audio that is not shown. */
+static int
+surface_hidden(
+	const struct surface_interface *entry)
+{
+	const char *group;
+	size_t index;
+	int audio;
+	int differs;
+	int shown;
+
+	/* The names of WebGL wait for the environment variable (bind/webgl.c). */
+	differs = strncmp(entry->name, "WebGL", 5);
+	if (differs == 0) {
+		shown = bind_webgl_shown();
+		if (!shown)
+			return 1;
+	}
+
+	/* An interface of the group "web-audio", or one of its names that no member of the group gives yet. */
+	audio = 0;
+	group = bind_surface_group_name(entry->group);
+	if (group != NULL) {
+		differs = strcmp(group, "web-audio");
+		if (differs == 0)
+			audio = 1;
+	}
+	for (index = 0; index < sizeof(surface_audio_names) / sizeof(surface_audio_names[0]); index++) {
+		differs = strcmp(entry->name, surface_audio_names[index]);
+		if (differs == 0)
+			audio = 1;
+	}
+
+	/* The other names are always there. */
+	if (!audio)
+		return 0;
+
+	/* The names of Web Audio wait for the environment variable. */
+	wb_once_run(&surface_audio_once, surface_audio_read, NULL);
+	if (surface_audio_shown)
+		return 0;
+
+	/* Succeeded: the name is hidden. */
+	return 1;
+}
+
+/* Reads whether the environment asks for the interfaces of Web Audio. */
+static void
+surface_audio_read(
+	void *argument)
+{
+	const char *value;
+	int differs;
+
+	UNUSED_PARAMETER(argument);
+
+	/* Only BROWSER_WEBAUDIO=1 shows them. */
+	value = getenv("BROWSER_WEBAUDIO");
+	if (value == NULL)
+		return;
+	differs = strcmp(value, "1");
+	if (differs == 0)
+		surface_audio_shown = 1;
 }

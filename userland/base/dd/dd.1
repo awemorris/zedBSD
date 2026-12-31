@@ -4,7 +4,7 @@ dd \- convert and copy a file
 .SH SYNOPSIS
 \fBdd\fR [\fIoperand\fR...]
 .SH DESCRIPTION
-Copy the input to the output, reading one input block at a time and optionally converting it. Operands have the form \fIname\fR\fB=\fR\fIvalue\fR. Where a number is expected, an \fIexpr\fR is a number optionally followed by \fBk\fR (1024) or \fBb\fR (512), or several of these joined by \fBx\fR and multiplied.
+Copy the input to the output, reading one input block at a time and optionally converting it. Operands have the form \fIname\fR\fB=\fR\fIvalue\fR. Where a number is expected, an \fIexpr\fR is a number optionally followed by \fBb\fR (512), \fBk\fR (1024), \fBm\fR (1024 \fBk\fR) or \fBg\fR (1024 \fBm\fR), the last three also as capitals, or several of these joined by \fBx\fR and multiplied.
 .PP
 The input is read in \fBibs\fR blocks (512 bytes by default) and written in \fBobs\fR blocks. With \fBbs=\fR and no conversion each input block is written as it is. Without \fBnotrunc\fR the output file is truncated after the \fBseek\fR offset.
 .PP

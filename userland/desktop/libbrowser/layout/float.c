@@ -58,7 +58,7 @@ struct layout_kept_floats {
 static int float_add(struct wb_vector *floats, struct float_rect *rect);
 static int float_kept_same(const struct layout_kept_floats *kept, const struct wb_vector *floats, size_t before, layout_unit *dx, layout_unit *dy);
 static int float_overlaps(const struct float_rect *rect, layout_unit top, layout_unit bottom);
-static void float_room(const struct layout_tree *tree, layout_unit top, layout_unit bottom, layout_unit width, int shaped, layout_unit *left, layout_unit *right, layout_unit *until);
+static void float_room(const struct layout_tree *tree, size_t count, layout_unit top, layout_unit bottom, layout_unit width, int shaped, layout_unit *left, layout_unit *right, layout_unit *until);
 static layout_unit float_next_bottom(const struct layout_tree *tree, layout_unit top);
 
 /*
@@ -178,7 +178,7 @@ layout_place_float(
 
 	/* Moves down past floats until the box fits between the others (or is alone on its band). */
 	for (tries = 0; tries < 1000; tries++) {
-		float_room(tree, top, top + outer_height, width, 0, &left, &right, &next);
+		float_room(tree, layout_floats_count(tree), top, top + outer_height, width, 0, &left, &right, &next);
 		if (right - left >= outer_width)
 			break;
 		next = float_next_bottom(tree, top);
@@ -266,7 +266,7 @@ layout_line_room(
 	}
 
 	/* The room a float would have, except that a float's shape takes the place of its margin box. */
-	float_room(tree, top, bottom, width, 1, left, right, &until);
+	float_room(tree, layout_floats_count(tree), top, bottom, width, 1, left, right, &until);
 }
 
 /*
@@ -295,7 +295,36 @@ layout_band_room(
 	}
 
 	/* The room a float would have. */
-	float_room(tree, top, bottom, width, 0, left, right, until);
+	float_room(tree, layout_floats_count(tree), top, bottom, width, 0, left, right, until);
+}
+
+/*
+ * Reports the edges a list item's marker outside its line hangs from at top of
+ * the current block's content box: those of the box, or of the floats beside it
+ * that were there before the item (the first count of the context's).
+ */
+void
+layout_marker_room(
+	const struct layout_tree *tree,
+	size_t count,
+	layout_unit top,
+	layout_unit width,
+	layout_unit *left,
+	layout_unit *right)
+{
+	layout_unit until;
+
+	/* A block measured without a limit has no edge but its own. */
+	if (tree->measuring != 0 && width >= LAYOUT_MEASURE_ROOM) {
+		*left = 0;
+		*right = width;
+		return;
+	}
+
+	/* The item's own floats leave the marker where it is. */
+	if (count > layout_floats_count(tree))
+		count = layout_floats_count(tree);
+	float_room(tree, count, top, top, width, 1, left, right, &until);
 }
 
 /* Tells whether a float of the current context has a shape of its own. */
@@ -581,10 +610,11 @@ float_overlaps(
 	return 1;
 }
 
-/* Finds the room between the floats beside a band of the current content box (edges in the content box), and where the next float below the band starts. */
+/* Finds the room between the floats beside a band of the current content box (edges in the content box), and where the next float below the band starts; count is how many of the context's floats, from the first, are looked at. */
 static void
 float_room(
 	const struct layout_tree *tree,
+	size_t count,
 	layout_unit top,
 	layout_unit bottom,
 	layout_unit width,
@@ -610,7 +640,7 @@ float_room(
 	/* Each float beside the band narrows its side. */
 	if (bottom <= top)
 		bottom = top + 1;
-	for (index = 0; index < tree->floats->count; index++) {
+	for (index = 0; index < count; index++) {
 		rect = wb_vector_at(tree->floats, index);
 
 		/* One of no width takes no room. */

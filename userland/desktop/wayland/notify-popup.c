@@ -26,7 +26,9 @@
  *
  * While the screen is locked, and while a fullscreen window is on top
  * (unless the notification is urgent), a notification is not shown but
- * goes straight to the log; on the lock screen one with words of its own
+ * goes straight to the log; so does every one while the screen is being
+ * recorded, but the recording's own and urgent ones (record.c).  On the
+ * lock screen one with words of its own
  * for it (lock_text, ws197-p004c: "New message from <name>") is shown with
  * those words alone, nothing of its title and body.  The log lines the tests read: KWL NOTIFY
  * show, hide, gone, skip, dismiss, activate.
@@ -37,7 +39,10 @@
 #include "notify.h"
 #include "notify-flow.h"
 #include "notify-view.h"
+#include "record.h"
+#include "record-window.h"
 
+#include "userland/desktop/line-start.h"
 #include "userland/desktop/typed-log.h"
 
 #include <stdio.h>
@@ -57,6 +62,9 @@
 /* The application's icon, and the close sign's square at the top right. */
 #define POPUP_ICON		36
 #define POPUP_CLOSE		24
+
+/* From one line of the body to the next. */
+#define POPUP_LINE		20
 
 /* The parts of a board a press lands on. */
 #define POPUP_PART_NONE		0U
@@ -102,6 +110,7 @@ static struct {
 } popup;
 
 static void popup_open(void);
+static int popup_kept_off(const struct kwl_notification *item);
 static int popup_route(struct kwl_server *server, const struct kwl_notification *item);
 static void popup_show_next(struct kwl_server *server, uint64_t now);
 static unsigned popup_part(const struct kwl_server *server, uint32_t *id);
@@ -128,6 +137,7 @@ kwl_notify_popup_tick(
 	unsigned part;
 	size_t waiting;
 	int moving;
+	int open;
 
 	/* The model, and the time. */
 	popup_open();
@@ -146,6 +156,26 @@ kwl_notify_popup_tick(
 		kept = kwl_notify_find(model, popup.flow.leaving.id);
 		if (kept == NULL)
 			kwl_notify_flow_remove(&popup.flow, popup.flow.leaving.id);
+	}
+
+	/* Under the open log's board nobody sees a board: what it shows goes into the log. */
+	open = kwl_notify_log_showing();
+	if (open && popup.flow.current.stage != KWL_NOTIFY_FLOW_NONE) {
+		kwl_notify_flow_remove(&popup.flow, popup.flow.current.id);
+		kwl_notify_hide_shown(server);
+		kwl_notify_log_arrived(server);
+	}
+
+	/* A recording that began takes the board off the screen too, so that it is not recorded. */
+	if (popup.flow.current.stage != KWL_NOTIFY_FLOW_NONE) {
+		kept = kwl_notify_find(model, popup.flow.current.id);
+		if (kept != NULL && popup_kept_off(kept)) {
+			printf("KWL NOTIFY skip id=%u reason=recording\n", popup.flow.current.id);
+			kwl_notify_flow_remove(&popup.flow, popup.flow.current.id);
+			kwl_notify_hide_shown(server);
+			kwl_notify_log_arrived(server);
+			server->dirty = 1;
+		}
 	}
 
 	/* The pointer on the current board holds it, and touches an urgent one. */
@@ -345,10 +375,46 @@ kwl_notify_board_width(
 }
 
 /*
+ * Tells whether a recording keeps a notification off the screen: while
+ * pictures of the screen or an area are taken, any but the recording's own
+ * and urgent ones.  A window's picture never has them.
+ */
+static int
+popup_kept_off(
+	const struct kwl_notification *item)
+{
+	const struct kwl_object *window;
+	int active;
+	int own;
+
+	/* Only while the screen is recorded. */
+	active = kwl_record_active();
+	if (!active)
+		return 0;
+
+	/* A window's recording takes the window alone. */
+	window = kwl_record_window_shown();
+	if (window != NULL)
+		return 0;
+
+	/* What may not wait is shown anyway. */
+	if ((item->flags & KWL_NOTIFY_URGENT) != 0U)
+		return 0;
+
+	/* So is what the recording itself says. */
+	own = kwl_record_notice(item->id);
+	if (own)
+		return 0;
+	return 1;
+}
+
+/*
  * Tells whether a notification is not to be shown but to go straight to
  * the log: while the screen is locked (unless it has words for the lock
- * screen), and while a fullscreen window is on top (unless it is urgent).
- * Returns the reason's code: 0 to show, 1 locked, 2 fullscreen.
+ * screen), while the screen is recorded (popup_kept_off), while a
+ * fullscreen window is on top (unless it is urgent), and while the log's
+ * board is open, which shows it itself.  Returns the reason's code: 0 to
+ * show, 1 locked, 2 fullscreen, 3 the log, 4 recording.
  */
 static int
 popup_route(
@@ -356,6 +422,8 @@ popup_route(
 	const struct kwl_notification *item)
 {
 	struct kwl_object *top;
+	int open;
+	int kept_off;
 
 	/* The lock screen shows only a notification's words for it (ws197-p004c). */
 	if (server->locked) {
@@ -364,10 +432,20 @@ popup_route(
 		return 0;
 	}
 
+	/* A recording's pictures show no other's notification. */
+	kept_off = popup_kept_off(item);
+	if (kept_off)
+		return 4;
+
 	/* A fullscreen window on top is not covered, but by an urgent one. */
 	top = kwl_top_window(server);
 	if (top != NULL && top->fullscreen && (item->flags & KWL_NOTIFY_URGENT) == 0U)
 		return 2;
+
+	/* The log's board stands where it would. */
+	open = kwl_notify_log_showing();
+	if (open)
+		return 3;
 
 	/* Succeeded: shown. */
 	return 0;
@@ -383,7 +461,7 @@ popup_show_next(
 	struct kwl_server *server,
 	uint64_t now)
 {
-	static const char *const reasons[3] = { "", "locked", "fullscreen" };
+	static const char *const reasons[5] = { "", "locked", "fullscreen", "log", "recording" };
 	struct kwl_notify_model *model;
 	const struct kwl_notification *item;
 	uint32_t id;
@@ -420,6 +498,7 @@ popup_show_next(
 		/* Not now: into the log unseen. */
 		printf("KWL NOTIFY skip id=%u reason=%s\n", id, reasons[route]);
 		kwl_notify_hide_shown(server);
+		kwl_notify_log_arrived(server);
 	}
 }
 
@@ -569,11 +648,14 @@ kwl_notify_draw_card(
 	static const float soft[4] = { 0.34f, 0.38f, 0.46f, 1.0f };
 	const char *app;
 	char first[KWL_NOTIFY_BODY_MAX + 1U];
+	char rest[KWL_NOTIFY_BODY_MAX + 1U];
+	char *newline;
 	float ink[4];
 	float faint[4];
 	int32_t text_left;
 	int32_t text_width;
 	int32_t app_width;
+	int32_t text_top;
 	size_t at;
 
 	/* The inks, as opaque as the card. */
@@ -598,13 +680,21 @@ kwl_notify_draw_card(
 		return;
 	}
 
+	/* The text in the middle of the height: a body of one line, or none, leaves half of the lines it does not fill above it. */
+	at = popup_line_break(server, item, text_width);
+	text_top = top;
+	if (at == 0U)
+		text_top += POPUP_LINE / 2;
+	if (item->body[0] == '\0')
+		text_top += POPUP_LINE / 2;
+
 	/* The application's name (its window's ID when it gave none), faint, then the title on the same line. */
 	app = item->app;
 	if (app[0] == '\0')
 		app = kwl_notify_app_id(server, item->client);
 	app_width = 0;
 	if (app[0] != '\0') {
-		glass_draw_text(server, command, SIZE_BAR, text_left, top + 22, app, text_width / 3, faint);
+		glass_draw_text(server, command, SIZE_BAR, text_left, text_top + 22, app, text_width / 3, faint);
 		app_width = glass_text_width(server, SIZE_BAR, app);
 		if (app_width > text_width / 3)
 			app_width = text_width / 3;
@@ -612,16 +702,22 @@ kwl_notify_draw_card(
 	}
 
 	/* The title after it. */
-	glass_draw_text(server, command, SIZE_TITLE, text_left + app_width, top + 22, item->title, text_width - app_width, ink);
+	glass_draw_text(server, command, SIZE_TITLE, text_left + app_width, text_top + 22, item->title, text_width - app_width, ink);
 
 	/* The body on two lines, the second cut short with an ellipsis. */
-	at = popup_line_break(server, item, text_width);
 	if (at == 0U) {
-		glass_draw_text(server, command, SIZE_BAR, text_left, top + 44, item->body, text_width, ink);
+		glass_draw_text(server, command, SIZE_BAR, text_left, text_top + 44, item->body, text_width, ink);
 	} else {
 		(void)snprintf(first, sizeof(first), "%.*s", (int)at, item->body);
-		glass_draw_text(server, command, SIZE_BAR, text_left, top + 44, first, text_width, ink);
-		glass_draw_text(server, command, SIZE_BAR, text_left, top + 64, item->body + at, text_width, ink);
+		if (first[at - 1U] == '\n')
+			first[at - 1U] = '\0';
+		glass_draw_text(server, command, SIZE_BAR, text_left, text_top + 44, first, text_width, ink);
+
+		/* A further line end has no glyph, so it is a space on the second line. */
+		(void)snprintf(rest, sizeof(rest), "%s", item->body + at);
+		for (newline = strchr(rest, '\n'); newline != NULL; newline = strchr(newline, '\n'))
+			*newline = ' ';
+		glass_draw_text(server, command, SIZE_BAR, text_left, text_top + 44 + POPUP_LINE, rest, text_width, ink);
 	}
 
 	/* The close sign at the top right. */
@@ -691,7 +787,7 @@ popup_draw_icon(
 	unsigned kept;
 	int picture;
 
-	/* The compositor's own: the mark, in its own colours (its pale petals would be black in the dark appearance). */
+	/* The compositor's own: the mark, in its own colours, not turned over for the dark appearance. */
 	if (item->client == 0U) {
 		kept = kwl_accent_as_is(server);
 		glass_draw_mark(server, command, x, y, POPUP_ICON, GLASS_MARK_BAR, opacity);
@@ -727,9 +823,11 @@ popup_draw_icon(
 
 /*
  * Finds where a notification's body breaks into two lines in a width: the
- * byte after the last space of the longest beginning that fits, or the
- * last whole character that fits when no space does; 0 for a body that
- * fits on one line.  Measured once a notification.
+ * byte after its first line end when that line fits, else the byte after
+ * the last space of the longest beginning that fits, or where
+ * a line may start (line-start.h) nearest its end when no space does, or
+ * only one in the first half of a Japanese line; 0 for a body that fits on
+ * one line.  Measured once a notification.
  */
 static size_t
 popup_line_break(
@@ -738,6 +836,7 @@ popup_line_break(
 	int32_t width)
 {
 	char prefix[KWL_NOTIFY_BODY_MAX + 1U];
+	const char *newline;
 	size_t length;
 	size_t at;
 	size_t fits;
@@ -748,9 +847,21 @@ popup_line_break(
 	if (popup.line_break.id == item->id)
 		return popup.line_break.at;
 
-	/* A body on one line breaks nowhere. */
 	popup.line_break.id = item->id;
 	popup.line_break.at = 0U;
+
+	/* A line end whose line fits breaks there. */
+	newline = strchr(item->body, '\n');
+	if (newline != NULL) {
+		(void)snprintf(prefix, sizeof(prefix), "%.*s", (int)(newline - item->body), item->body);
+		measured = glass_text_width(server, SIZE_BAR, prefix);
+		if (measured <= width) {
+			popup.line_break.at = (size_t)(newline - item->body) + 1U;
+			return popup.line_break.at;
+		}
+	}
+
+	/* A body on one line breaks nowhere. */
 	measured = glass_text_width(server, SIZE_BAR, item->body);
 	if (measured <= width)
 		return 0U;
@@ -773,9 +884,9 @@ popup_line_break(
 			space = at;
 	}
 
-	/* After the last space when there is one, else where the characters stop fitting. */
-	popup.line_break.at = fits;
-	if (space > 0U)
+	/* After the last space unless it leaves almost nothing of a Japanese line, else where the characters stop fitting. */
+	popup.line_break.at = desktop_line_start_back(item->body, fits);
+	if (space > 0U && (space * 2U >= fits || (unsigned char)item->body[fits] < DESKTOP_LINE_WIDE))
 		popup.line_break.at = space;
 	return popup.line_break.at;
 }

@@ -28,9 +28,6 @@
 #include "ir/ir.h"
 #include "fe/fe.h"
 
-/* How deep initializer lists may nest before the initializer is refused. */
-#define INIT_DEPTH_LIMIT 64
-
 /* How many steps one designation may have before it is refused. */
 #define DESIGNATOR_LIMIT 32
 
@@ -365,7 +362,7 @@ init_object(
 	token = fe_peek(&ctx->lexer, 0);
 
 	/* A list that nests deeper than any real initializer is refused before it can exhaust the stack. */
-	if (depth > INIT_DEPTH_LIMIT) {
+	if (depth > (int)FE_NESTING_MAX) {
 		zc_error(ctx->diag, &token->loc, "initializer is nested too deeply");
 		return -1;
 	}
@@ -609,11 +606,14 @@ init_aggregate_list(
 			if (is_array == 0 && is_union == 0 && record->has_flexible_member != 0) {
 				member = &record->members[record->member_count - 1];
 				init_flexible(ctx, init, member, offset + member->offset, is_static);
+				failed = 1;
+			} else if (depth == 0 && is_array != 0 && has_bound != 0 && type->array_length == 0) {
+				zc_warning(ctx->diag, &token->loc, "excess elements in initializer");
 			} else {
 				zc_error(ctx->diag, &token->loc, "excess elements in initializer");
+				failed = 1;
 			}
 
-			failed = 1;
 			skip_to_list_end(ctx);
 			break;
 		}
@@ -992,8 +992,12 @@ init_char_array(
 	copied = literal->element_count;
 	if (type->array_complete != 0) {
 		if (copied - 1 > type->array_length) {
-			zc_error(ctx->diag, &loc, "initializer-string for array is too long");
-			return -1;
+			if (is_whole != 0 && type->array_length == 0) {
+				zc_warning(ctx->diag, &loc, "initializer-string for array is too long");
+			} else {
+				zc_error(ctx->diag, &loc, "initializer-string for array is too long");
+				return -1;
+			}
 		}
 
 		if (copied > type->array_length)

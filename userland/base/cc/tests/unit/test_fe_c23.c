@@ -127,6 +127,8 @@ use_standard(
 		unit->pp_options.standard = PP_STD_C23;
 	else if (standard == FE_STD_C17)
 		unit->pp_options.standard = PP_STD_C17;
+	else if (standard == FE_STD_C11)
+		unit->pp_options.standard = PP_STD_C11;
 	else if (standard == FE_STD_C99)
 		unit->pp_options.standard = PP_STD_C99;
 	else

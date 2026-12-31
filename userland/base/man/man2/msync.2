@@ -35,6 +35,7 @@ are written back; private and anonymous regions are left alone.
 .B MS_INVALIDATE
 advances the generation of the address space, so that later page faults
 look the pages up again.
+Pages that another process has locked are written and stay in the cache.
 .PP
 With
 .BR MS_SYNC ,
@@ -58,6 +59,14 @@ On failure, \-1 is returned and
 .I errno
 is set.
 .SH ERRORS
+.TP
+.B EBUSY
+.I flags
+contains
+.B MS_INVALIDATE
+and the calling process has locked a page of the range with
+.BR mlock (2);
+nothing was written.
 .TP
 .B EINVAL
 .I len
@@ -85,4 +94,5 @@ POSIX.1-2008.
 .SH SEE ALSO
 .BR mmap (2),
 .BR munmap (2),
-.BR fsync (2)
+.BR fsync (2),
+.BR mlock (2)

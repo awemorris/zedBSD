@@ -35,6 +35,11 @@ so that a cable plugged in again asks for the same address.
 When several interfaces hold a lease with a router, one of them carries
 the default route and the resolver: a wired interface is preferred to
 Wi-Fi, and between two wired interfaces the one whose lease came first.
+It merges the preferred interface's name servers and domain search list
+ahead of other sources in
+.BR /etc/resolv.conf ,
+replacing the previous DHCPv4 entries while keeping other lines and IPv6
+entries.
 When the link of that interface is lost (its cable is pulled, the interface
 is taken down, or Wi-Fi loses its network), the default moves at once to
 another interface whose link is up, and it comes back to a wired interface
@@ -46,9 +51,10 @@ For IPv6 it turns IPv6 on or off per interface as
 .B net.conf
 says, gives the interface a link-local address with a stable identifier,
 and from each Router Advertisement derives stable and temporary addresses
-for the advertised prefixes, the default route, and name servers
-(RDNSS) that it merges into
-.BR /etc/resolv.conf .
+for the advertised prefixes, the default route, and name servers (RDNSS)
+and search domains (DNSSL) that it merges after existing entries in
+.BR /etc/resolv.conf ,
+removing them when their lifetimes end or the link goes down.
 .PP
 It also manages Wi-Fi: scanning, connecting and the saved networks, and
 the Wi-Fi radio's on or off state.
@@ -69,7 +75,10 @@ which is created with mode 0660 and the group
 The daemon checks the credentials of the peer of every connection.
 Members of the
 .B network
-group may ask for wired and Wi-Fi changes as well as the superuser.
+group may read the state, change Wi-Fi and configure the address of a wired
+interface
+.RB ( "net lan set" ).
+Every other wired change is for the superuser alone.
 .SH SIGNALS
 .TP
 .B SIGTERM, SIGINT
@@ -98,7 +107,8 @@ An owner recorded in the open sessions who logged out while the daemon was
 stopped is replaced by the superuser on restore.
 .TP
 .B /etc/resolv.conf
-Written with the name servers of the active configuration.
+Written with the name servers and domain search list of the active
+configuration.
 .TP
 .B /var/db/dhcpc/
 Lease records kept by

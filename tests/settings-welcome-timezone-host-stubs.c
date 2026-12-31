@@ -15,6 +15,7 @@
 
 #include <keiland/keiland.h>
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,9 +44,33 @@ uint32_t
 kl_system_machine_serial(const struct kl_system *system, unsigned part)
 {
 	(void)system;
-	if (getenv("HOST_ADMIN") != NULL && part == KL_MACHINE_USERS)
+	if (getenv("HOST_ADMIN") != NULL &&
+	    (part == KL_MACHINE_USERS || part == KL_MACHINE_TIME_ZONE))
 		return 1U;
 	return 0U;
+}
+
+int
+kl_system_machine_time_zone(const struct kl_system *system, char *name, size_t size)
+{
+	const char *zone;
+
+	(void)system;
+	if (name == NULL || size == 0U)
+		return EINVAL;
+	if (getenv("HOST_ADMIN") == NULL) {
+		name[0] = '\0';
+		return ENOENT;
+	}
+	zone = getenv("HOST_TIMEZONE");
+	if (zone == NULL)
+		zone = "";
+	if (strlen(zone) + 1U > size) {
+		name[0] = '\0';
+		return ERANGE;
+	}
+	(void)strcpy(name, zone);
+	return 0;
 }
 
 size_t

@@ -1,0 +1,28 @@
+<!DOCTYPE html><meta charset=utf-8><title>change</title><script src=lib.js></script><body>
+<iframe id=fr src="frame.html"></iframe>
+<script>
+clear();
+var log = [];
+function tell(e) { return e.type + ' ' + e.isTrusted + ' ' + (e.target === cookieStore) + ' changed ' + show(e.changed) + ' deleted ' + show(e.deleted); }
+onload = null;
+(async function () {
+  await new Promise(f => { var i = document.getElementById('fr'); i.addEventListener('load', f); }); await wait(300);
+  cookieStore.onchange = e => log.push(tell(e));
+  async function step(n, f) { log = []; await f(); await wait(300); out(n, log.join(' | ')); }
+  await step('set', () => cookieStore.set('a', '1'));
+  await step('same', () => cookieStore.set('a', '1'));
+  await step('replace', () => cookieStore.set('a', '2'));
+  await step('document', () => { document.cookie = 'b=1'; });
+  await step('two', () => { document.cookie = 'c=1'; document.cookie = 'd=1'; });
+  await step('set and delete', () => { document.cookie = 'e=1'; document.cookie = 'e=; max-age=0'; });
+  await step('delete', () => cookieStore.delete('a'));
+  await step('delete missing', () => cookieStore.delete('a'));
+  await step('other path', () => { document.cookie = 'q=1; path=/deep'; });
+  await step('from server', () => fetch('setcookie?k=v'));
+  await step('http only', () => fetch('setcookie?h=v;%20HttpOnly'));
+  await step('other window', () => { fr.contentWindow.put('f=1'); });
+  await step('expires', async () => { document.cookie = 'x=1; max-age=1'; await wait(1500); });
+  await step('listener', async () => { cookieStore.onchange = null; var f = e => log.push('L ' + e.changed.length); cookieStore.addEventListener('change', f); document.cookie = 'l=1'; await wait(200); cookieStore.removeEventListener('change', f); document.cookie = 'l=2'; });
+  clear(); out('end', 1);
+})();
+</script>

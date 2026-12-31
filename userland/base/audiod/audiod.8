@@ -10,6 +10,8 @@ On the sound device it mixes straight into the mapped ring, a little ahead of th
 .PP
 The device is used in its own formats, which may differ between playback and recording: \fBaudiod\fR plays the device's stereo format when it has one and otherwise its own channel count, and records in the format nearest the playback's. It converts the encoding, the channels and the rate between the device and each stream, so a stream may be S16, S32 or float, mono or stereo, at any rate from 8000 to 192000 Hz, whatever the device has. The rate is converted by a windowed\-sinc filter whose cutoff lies between 0.425 and 0.5 of the lower rate; for the rings of daemons (a Bluetooth headset) the ratio is also corrected by a controller that follows the clock difference.
 .PP
+A monitor stream records what is played: the mix of the streams, before the device's volume, as S16 stereo at the rate asked for, without a call's voice or the sound of a volume change. It does not keep the device running, and receives nothing while the device rests. Only root, the Bluetooth daemon and the desktop's user may make one. A client may subscribe to how many recording and monitor streams are running, so that the desktop can show that something is being recorded.
+.PP
 \fBaudiod\fR learns of sound devices plugged in and pulled out from the system's events on \fB/dev/system\fR.
 .PP
 The service is started by \fBinit\fR when it is enabled in \fB/etc/rc.conf\fR.

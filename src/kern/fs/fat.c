@@ -234,7 +234,8 @@ struct fat_mount_state {
 	 * tell).  used_up is the errno of the volume's own sectors, or of the
 	 * flush, once they failed their last try (0 when none has); a write-back
 	 * that puts everything on the disk clears it, and a sync of the volume
-	 * that ends with it set stops the volume.  The mount lock protects both.
+	 * that ends with it set stops the volume if sync_failed is set too.  The
+	 * mount lock protects both.
 	 */
 	int content_error;
 	int used_up;
@@ -251,6 +252,13 @@ struct fat_mount_state {
 	uint32_t stuck_lba;
 	unsigned stuck_failures;
 	uint64_t stuck_failed_at;
+
+	/*
+	 * Whether the sync under way failed in a way that stops a volume whose
+	 * tries are used up: a failed write or flush that counts, not a sync
+	 * that only ran out of time.  The mount lock protects it.
+	 */
+	int sync_failed;
 };
 
 /*
@@ -504,6 +512,7 @@ static int fat_engine_flush_as(struct fat_mount_state *filesystem, uint64_t owne
 static int fat_disk_sync(struct fat_mount_state *state);
 static void fat_sync_judge(struct fat_mount_state *state, uint64_t started);
 static void fat_stop_locked(struct fat_mount_state *state, const char *reason, int error);
+static int fat_stopped(struct mount *mountp);
 static void fat_stop_writing(struct mount *mountp, const char *reason, int error);
 static int fat_sectors_write(struct fat_mount_state *state, uint32_t lba, uint32_t count, const void *buffer, uint64_t owner);
 static int fat_engine_forget_range(struct fat_mount_state *filesystem, uint32_t lba, uint32_t count);
@@ -675,6 +684,7 @@ static int fat_engine_stat_location_casefold(struct fat_mount_state *filesystem,
 	uint16_t *offset, uint32_t *first_cluster, uint8_t *attributes);
 static const char *fat_path(struct inode *inode);
 static int fat_alloc_inode(struct mount *mountp, struct inode **result);
+static int fat_inodes_reclaim(struct mount *mountp, int error);
 static int join_path(const char *parent, const struct componentname *name,
 	char output[FAT_PATH_MAX]);
 static int fat_creation_collision(struct fat_mount_state *state,
@@ -719,6 +729,7 @@ static int fat_engine_read_chain(struct fat_file_state *file, uint64_t offset,
 static int text_equal(const char *left, const char *right);
 static FAT_MUTATION int fat_raw_update_dotdot(struct fat_mount_state *filesystem, uint32_t directory_cluster, uint32_t parent_cluster);
 static FAT_MUTATION int fat_raw_restore_entry_payload(struct fat_mount_state *filesystem, uint32_t lba, uint16_t offset, const uint8_t raw[32]);
+static FAT_MUTATION void fat_raw_rename_rollback_source(struct fat_mount_state *filesystem, uint32_t lba, uint16_t offset, const uint8_t source[32]);
 static FAT_MUTATION void fat_raw_rename_rollback_destination(struct fat_mount_state *filesystem, const struct fat_directory *parent, uint32_t lba, uint16_t offset, int replacing, const uint8_t target[32]);
 static int fat_raw_canonical_basename(struct fat_mount_state *filesystem,
 	const char *path, char basename[FAT_PATH_MAX]);
@@ -971,6 +982,7 @@ const struct filesystem_type fat_filesystem_type = {
 	.mount = fat_mount_impl,
 	.sync = fat_sync_mount,
 	.stop = fat_stop_writing,
+	.stopped = fat_stopped,
 	.statvfs = fat_statvfs,
 	.prepare_unmount_revoked = fat_prepare_unmount_revoked,
 	.commit_unmount_revoked = fat_commit_unmount_revoked,
@@ -1504,6 +1516,7 @@ fat_disk_sync(
 {
 	struct disk_tries tries;
 	unsigned index;
+	int counts;
 	int error;
 
 	/* Begins the record of what this sync learns. */
@@ -1536,6 +1549,13 @@ fat_disk_sync(
 	else if (error == 0 && !tries.unfinished)
 		state->used_up = 0;
 
+	/* Notes a failure that counts; a pass cut short alone is none. */
+	counts = 0;
+	if (error != 0)
+		counts = disk_failure_counts(state->disk, error);
+	if (tries.used_up != 0 || counts != 0)
+		state->sync_failed = 1;
+
 	/* Reports why the lines or the flush failed. */
 	if (error != 0)
 		return error;
@@ -1550,13 +1570,15 @@ fat_disk_sync(
 
 /*
  * Judges, at the end of a sync, the volume's own writes that keep failing,
- * and stops the volume once one of them used up its tries.
+ * and stops the volume once one of them used up its tries and the sync under
+ * way failed too in a way that counts.
  *
  * A failed write of the cached sector keeps the sector dirty, so the sync
  * ends before the disk's lines are written and the cache never counts it; it
  * is counted here, one try a sync.  A volume whose writes all reached the
  * disk since a failure used up its tries is not stopped for it, as that
- * write-back forgot it.  The caller holds the mount's lock.
+ * write-back forgot it; nor is one whose sync only ran out of time.  The
+ * caller holds the mount's lock.
  */
 static void
 fat_sync_judge(
@@ -1579,10 +1601,11 @@ fat_sync_judge(
 		last = disk_failure_next(&state->stuck_failures, &state->stuck_failed_at, started);
 		if (last)
 			state->used_up = state->sector_write_error;
+		state->sync_failed = 1;
 	}
 
-	/* Stops the volume for a write that used up its tries. */
-	if (state->used_up != 0)
+	/* Stops the volume for a write that used up its tries, when this sync failed too. */
+	if (state->used_up != 0 && state->sync_failed != 0)
 		fat_stop_locked(state, "the same write kept failing", state->used_up);
 }
 
@@ -1605,6 +1628,34 @@ fat_stop_locked(
 		  reason,
 		  error);
 	state->read_only = 1;
+}
+
+/* Tells whether a volume mounted to be written has stopped taking writes. */
+static int
+fat_stopped(
+	struct mount *mountp)
+{
+	struct fat_mount_state *state;
+	int stopped;
+
+	/* Takes the mount state this call runs against. */
+	state = fat_mount_state(mountp);
+	if (state == NULL)
+		return 0;
+
+	/* A read-only mount never took writes. */
+	if ((mountp->m_flags & MOUNT_READ_ONLY) != 0)
+		return 0;
+
+	/* Reads the state under its lock. */
+	stopped = 0;
+	mutex_lock(&state->lock);
+	if (state->read_only)
+		stopped = 1;
+	mutex_unlock(&state->lock);
+
+	/* Reports what was read. */
+	return stopped;
 }
 
 /* Stops the volume for a caller that holds none of its locks. */
@@ -8296,6 +8347,26 @@ fat_raw_restore_entry_payload(
 	return 0;
 }
 
+/* Gives an emptied old name its file back, or stops the volume. */
+static FAT_MUTATION void
+fat_raw_rename_rollback_source(
+	struct fat_mount_state *filesystem,
+	uint32_t lba,
+	uint16_t offset,
+	const uint8_t source[32])
+{
+	int error;
+
+	/* Tries twice, as the file has no other name now. */
+	error = fat_raw_restore_entry_payload(filesystem, lba, offset, source);
+	if (error != 0)
+		error = fat_raw_restore_entry_payload(filesystem, lba, offset, source);
+
+	/* A record put back in the cached sector is written out later. */
+	if (error != 0 && (!filesystem->sector_cache_dirty || filesystem->sector_cache_lba != lba))
+		filesystem->read_only = 1;
+}
+
 /* Takes back what a rename wrote at its destination, or stops the volume. */
 static FAT_MUTATION void
 fat_raw_rename_rollback_destination(
@@ -8394,11 +8465,12 @@ fat_raw_rename(
 	uint32_t old_lba = 0, old_free_lba = 0, new_lba = 0, new_free_lba = 0;
 	uint16_t old_offset = 0, old_free_offset = 0;
 	uint16_t new_offset = 0, new_free_offset = 0;
-	uint8_t source[32], target[32];
+	uint8_t source[32], target[32], emptied[32];
 	const uint8_t *sector;
 	uint8_t *write_sector;
 	uint32_t source_cluster;
 	int replacing = 0;
+	int emptying = 0;
 	int result, target_result;
 
 	/* A volume mounted read-only is never written to. */
@@ -8504,6 +8576,43 @@ fat_raw_rename(
 		}
 
 		/*
+		 * Two names on one chain must never reach the disk: after a
+		 * loss of power, removing either would free the clusters of
+		 * the other.  So the old name becomes an empty file, in the
+		 * write that replaces the record when both share a sector, and
+		 * before it otherwise.  A loss of power in between costs the
+		 * moved file, but the replaced one is still whole.  A directory
+		 * moved over an empty one in another sector would cost all its
+		 * files, so it keeps its old name until it has the new one.
+		 */
+		copy_bytes(emptied, source, sizeof(emptied));
+		emptied[11] &= (uint8_t)~0x10U;
+		fat_raw_put_dir_cluster(filesystem, emptied, 0);
+		put32(emptied + 28, 0);
+		emptying = old_lba == new_lba || (source[11] & 0x10U) == 0;
+		if (emptying && old_lba != new_lba) {
+			result = fat_raw_restore_directory_entry(filesystem, old_lba, old_offset, emptied);
+			if (result == 0)
+				result = fat_disk_sync(filesystem);
+			if (result != 0) {
+				fat_raw_rename_rollback_source(filesystem, old_lba, old_offset, source);
+
+				/* Failed. */
+				return result;
+			}
+		} else {
+			/*
+			 * A program that does not sync before it renames still
+			 * has bytes in the disk's cache.  They reach the disk
+			 * before the record, or a loss of power could leave the
+			 * name on a file that is neither the old nor the new one.
+			 */
+			result = fat_disk_sync(filesystem);
+			if (result != 0)
+				return result;
+		}
+
+		/*
 		 * Preserve the destination's spelling/LFN run and replace only
 		 * its payload.  Open references to the old target keep their
 		 * own cluster state and the VFS marks that inode orphaned after
@@ -8512,9 +8621,16 @@ fat_raw_rename(
 		result = fat_engine_write_sector_result(filesystem,
 							new_lba,
 							&write_sector);
-		if (result != 0)
-			return result;
+		if (result != 0) {
+			if (emptying && old_lba != new_lba)
+				fat_raw_rename_rollback_source(filesystem, old_lba, old_offset, source);
 
+			/* Failed. */
+			return result;
+		}
+
+		if (old_lba == new_lba)
+			copy_bytes(write_sector + old_offset, emptied, sizeof(emptied));
 		write_sector[new_offset + 11] = source[11];
 
 		fat_raw_put_dir_cluster(filesystem,
@@ -8533,15 +8649,14 @@ fat_raw_rename(
 		if (result == 0)
 			result = fat_engine_flush(filesystem);
 		if (result != 0) {
-			rollback = fat_raw_restore_entry_payload(filesystem,
-								 new_lba,
-								 new_offset,
-								 target);
+			/* A sector that cannot be written must not hold up the other one. */
+			if (emptying && old_lba != new_lba)
+				fat_engine_invalidate(filesystem);
+			if (emptying)
+				fat_raw_rename_rollback_source(filesystem, old_lba, old_offset, source);
+			fat_raw_rename_rollback_destination(filesystem, &new_parent, new_lba, new_offset, 1, target);
 
-			/* Reports the failed rollback, or the write itself. */
-			if (rollback != 0)
-				return rollback;
-
+			/* Failed. */
 			return result;
 		}
 
@@ -8605,6 +8720,10 @@ fat_raw_rename(
 				source_cluster,
 				old_parent.first_cluster);
 		}
+
+		/* Gives the old name back the file it was emptied of. */
+		if (emptying)
+			fat_raw_rename_rollback_source(filesystem, old_lba, old_offset, source);
 
 		/*
 		 * Undoes the destination entry, or reports where the new one
@@ -9426,6 +9545,43 @@ fat_alloc_inode(
 	return ENFILE;
 }
 
+/*
+ * Frees the inode slots that only the name cache holds, after a call failed
+ * with ENFILE, and tells whether the call is worth asking again.  The caller
+ * holds none of the driver's locks: an inode let go of here may be reclaimed,
+ * which takes its mount's lock.
+ */
+static int
+fat_inodes_reclaim(
+	struct mount *mountp,
+	int error)
+{
+	struct mount *owner;
+	unsigned long irq;
+	unsigned i;
+
+	/* Only a full table of slots is helped by this. */
+	if (error != ENFILE)
+		return 0;
+
+	/* This volume's names go first, then those of the others, since all share the slots. */
+	namecache_purge_mount(mountp);
+	for (i = 0; i < FAT_MOUNT_MAX; i++) {
+		owner = NULL;
+		irq = spin_lock_irqsave(&fat_pool_lock);
+		if (fat_mounts[i].used)
+			owner = fat_mounts[i].owner;
+		spin_unlock_irqrestore(&fat_pool_lock, irq);
+
+		/* The cache only compares the mount, so one unmounted meanwhile does no harm. */
+		if (owner != NULL && owner != mountp)
+			namecache_purge_mount(owner);
+	}
+
+	/* The call is to be asked again. */
+	return 1;
+}
+
 /* Gives an inode slot back, closing whatever it still held open. */
 static void
 fat_free_inode(
@@ -10217,12 +10373,23 @@ fat_lookup(
 {
 	struct fat_mount_state *state = fat_mount_state(directory->i_mount);
 	int error;
+	int again;
 
 	mutex_lock(&state->lock);
 
 	error = fat_lookup_unlocked(directory, name, result);
 
 	mutex_unlock(&state->lock);
+
+	/* A full table of inodes is asked once more, after the name cache lets go of them. */
+	again = fat_inodes_reclaim(directory->i_mount, error);
+	if (again != 0) {
+		mutex_lock(&state->lock);
+
+		error = fat_lookup_unlocked(directory, name, result);
+
+		mutex_unlock(&state->lock);
+	}
 
 	/* Reports the failure. */
 	if (error != 0)
@@ -11258,6 +11425,10 @@ fat_readdir_unlocked(
 
 	/* Every entry reported carries the inode it names. */
 	error = fat_stat_path(file->f_inode->i_mount, child_path, &child);
+
+	/* A full table of inodes is told as it is, so the caller can free slots and ask again. */
+	if (error == ENFILE)
+		return error;
 	if (error != 0)
 		return EIO;
 
@@ -11286,12 +11457,23 @@ fat_readdir(
 {
 	struct fat_mount_state *state = fat_mount_state(file->f_inode->i_mount);
 	int error;
+	int again;
 
 	mutex_lock(&state->lock);
 
 	error = fat_readdir_unlocked(file, entry, eof);
 
 	mutex_unlock(&state->lock);
+
+	/* A full table of inodes is asked once more, after the name cache lets go of them. */
+	again = fat_inodes_reclaim(file->f_inode->i_mount, error);
+	if (again != 0) {
+		mutex_lock(&state->lock);
+
+		error = fat_readdir_unlocked(file, entry, eof);
+
+		mutex_unlock(&state->lock);
+	}
 
 	/* Reports the failure. */
 	if (error != 0)
@@ -11511,12 +11693,23 @@ fat_lookup_casefold(
 {
 	struct fat_mount_state *state = fat_mount_state(directory->i_mount);
 	int error;
+	int again;
 
 	mutex_lock(&state->lock);
 
 	error = fat_lookup_casefold_unlocked(directory, name, result);
 
 	mutex_unlock(&state->lock);
+
+	/* A full table of inodes is asked once more, after the name cache lets go of them. */
+	again = fat_inodes_reclaim(directory->i_mount, error);
+	if (again != 0) {
+		mutex_lock(&state->lock);
+
+		error = fat_lookup_casefold_unlocked(directory, name, result);
+
+		mutex_unlock(&state->lock);
+	}
 
 	/* Reports the failure. */
 	if (error != 0)
@@ -11733,6 +11926,7 @@ fat_create(
 	struct fat_mount_state *state = fat_mount_state(directory->i_mount);
 	struct inode *created = NULL;
 	int error;
+	int again;
 
 	/* A call with nowhere to report the inode it makes. */
 	if (result == NULL)
@@ -11743,6 +11937,17 @@ fat_create(
 	mutex_lock(&state->lock);
 	error = fat_create_unlocked(directory, name, request, &created);
 	mutex_unlock(&state->lock);
+
+	/* A full table of inodes is asked once more, after the name cache lets go of them. */
+	again = fat_inodes_reclaim(directory->i_mount, error);
+	if (again != 0) {
+		mutex_lock(&state->lock);
+
+		error = fat_create_unlocked(directory, name, request, &created);
+
+		mutex_unlock(&state->lock);
+	}
+
 	if (error != 0) {
 		/* Gives the inode back when the creation could not finish. */
 		if (created != NULL)
@@ -11985,6 +12190,7 @@ fat_mkdir(
 	struct fat_mount_state *state = fat_mount_state(directory->i_mount);
 	struct inode *created = NULL;
 	int error;
+	int again;
 
 	/* A call with nowhere to report the inode it makes. */
 	if (result == NULL)
@@ -11995,6 +12201,17 @@ fat_mkdir(
 	mutex_lock(&state->lock);
 	error = fat_mkdir_unlocked(directory, name, request, &created);
 	mutex_unlock(&state->lock);
+
+	/* A full table of inodes is asked once more, after the name cache lets go of them. */
+	again = fat_inodes_reclaim(directory->i_mount, error);
+	if (again != 0) {
+		mutex_lock(&state->lock);
+
+		error = fat_mkdir_unlocked(directory, name, request, &created);
+
+		mutex_unlock(&state->lock);
+	}
+
 	if (error != 0) {
 		/* Gives the inode back when the creation could not finish. */
 		if (created != NULL)
@@ -12078,12 +12295,23 @@ fat_unlink(
 	struct fat_mount_state *state = fat_mount_state(directory->i_mount);
 	struct inode *orphaned = NULL;
 	int error;
+	int again;
 
 	mutex_lock(&state->lock);
 
 	error = fat_remove_inode_unlocked(directory, name, 0, &orphaned);
 
 	mutex_unlock(&state->lock);
+
+	/* A full table of inodes is asked once more, after the name cache lets go of them. */
+	again = fat_inodes_reclaim(directory->i_mount, error);
+	if (again != 0) {
+		mutex_lock(&state->lock);
+
+		error = fat_remove_inode_unlocked(directory, name, 0, &orphaned);
+
+		mutex_unlock(&state->lock);
+	}
 
 	/* An inode whose chain outlived its name is freed here. */
 	if (orphaned != NULL)
@@ -12106,12 +12334,23 @@ fat_rmdir(
 	struct fat_mount_state *state = fat_mount_state(directory->i_mount);
 	struct inode *orphaned = NULL;
 	int error;
+	int again;
 
 	mutex_lock(&state->lock);
 
 	error = fat_remove_inode_unlocked(directory, name, 1, &orphaned);
 
 	mutex_unlock(&state->lock);
+
+	/* A full table of inodes is asked once more, after the name cache lets go of them. */
+	again = fat_inodes_reclaim(directory->i_mount, error);
+	if (again != 0) {
+		mutex_lock(&state->lock);
+
+		error = fat_remove_inode_unlocked(directory, name, 1, &orphaned);
+
+		mutex_unlock(&state->lock);
+	}
 
 	/* An inode whose chain outlived its name is freed here. */
 	if (orphaned != NULL)
@@ -12509,6 +12748,7 @@ fat_rename(
 	struct fat_mount_state *state = fat_mount_state(old_directory->i_mount);
 	struct inode *orphaned = NULL;
 	int error;
+	int again;
 
 	mutex_lock(&state->lock);
 
@@ -12521,6 +12761,21 @@ fat_rename(
 				    &orphaned);
 
 	mutex_unlock(&state->lock);
+
+	/* A full table of inodes is asked once more, after the name cache lets go of them. */
+	again = fat_inodes_reclaim(old_directory->i_mount, error);
+	if (again != 0) {
+		mutex_lock(&state->lock);
+
+		error = fat_rename_unlocked(old_directory,
+					    old_name,
+					    new_directory,
+					    new_name,
+					    flags,
+					    &orphaned);
+
+		mutex_unlock(&state->lock);
+	}
 
 	/* An inode whose chain outlived its name is freed here. */
 	if (orphaned != NULL)
@@ -12989,6 +13244,7 @@ fat_sync_volume(
 	uint64_t started;
 	uint8_t dirty;
 	int due;
+	int quiet;
 	int error;
 
 	/* A mount this driver did not make has no state. */
@@ -12997,9 +13253,10 @@ fat_sync_volume(
 
 	mutex_lock(&state->lock);
 
-	/* Notes when this sync began and forgets the failures of the cached sector before it. */
+	/* Notes when this sync began and forgets the failures noted before it. */
 	started = clock_ticks();
 	state->sector_write_error = 0;
+	state->sync_failed = 0;
 
 	/* A stopped volume has nothing left to write. */
 	fat_give_up(state);
@@ -13054,7 +13311,12 @@ fat_sync_volume(
 	/* The cached sector and the disk are flushed in turn. */
 	if (error == 0)
 		error = fat_engine_flush(state);
-	if (error == 0)
+
+	/* The unmount of a stopped volume flushes the disk itself, once. */
+	quiet = 0;
+	if (state->read_only && mountp->m_unmount_last != 0)
+		quiet = 1;
+	if (error == 0 && !quiet)
 		error = fat_disk_sync(state);
 
 	/* A write of the volume's own that failed its last try stops it. */
@@ -13079,6 +13341,12 @@ fat_sync_volume(
 			state->lost_count++;
 		}
 		error = 0;
+	}
+
+	/* An unmount that has already told of the stop tells of no loss again. */
+	if (quiet) {
+		state->lost_synced = state->lost_count;
+		state->content_error = 0;
 	}
 
 	/* A sync that otherwise succeeded tells of a loss once. */

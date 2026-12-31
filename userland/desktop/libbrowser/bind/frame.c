@@ -36,6 +36,8 @@ static PORTABLE_THREAD_LOCAL void *frame_runner;
 
 static int frame_src_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int frame_src_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int frame_srcdoc_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int frame_srcdoc_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int frame_svg_document(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int frame_document(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int frame_global(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -43,6 +45,7 @@ static int frame_global(struct vm_realm *realm, vm_value this_value, const vm_va
 /* Synchronous child accessors create only an initial, verified blank context. */
 static const struct bind_attribute frame_attributes[] = {
 	{ "src", frame_src_get, frame_src_set },
+	{ "srcdoc", frame_srcdoc_get, frame_srcdoc_set },
 	{ "contentDocument", frame_document, NULL },
 	{ "contentWindow", frame_global, NULL },
 	{ "name", bind_iframe_name_get, bind_iframe_name_set },
@@ -82,7 +85,12 @@ static int frame_view_refused(struct vm_realm *realm);
 static int frame_find_in(struct bind_window *source, struct bind_window *window, struct vm_string *name, struct bind_window *skip, unsigned depth, struct bind_frame_found *found);
 static void frame_removed(struct dom_document *document, struct dom_node *node);
 static void frame_remove_subtree(struct dom_node *root, int connected);
+static void frame_forget(struct dom_element *element);
+static void frame_drop_context(struct dom_element *element);
+static int frame_is_shown(const struct dom_node *node);
 static void frame_select_chosen(struct dom_document *document, struct dom_element *select);
+static int frame_history_forget(struct dom_element *element);
+static int frame_focus_leaves(struct dom_node *root, int with_root);
 static int frame_unload_gather(struct dom_node *root, int with_root, struct bind_window ***list, size_t *count, size_t *capacity, unsigned depth);
 static void frame_mark_background(struct bind_window *window, int background, unsigned depth);
 static int frame_windows_apply(struct bind_window *window, int what, int persisted);
@@ -460,6 +468,31 @@ bind_object_window(
 }
 
 /*
+ * Reports the SVG document an <embed> shows, or null.
+ */
+int
+bind_embed_svg_document(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int error;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only a loaded SVG document of the same origin is told. */
+	error = frame_loaded_document(realm, receiver, DOM_TAG_EMBED, 1, result);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the document, or null. */
+	return 0;
+}
+
+/*
  * Reports an object's actual loaded SVG Document.
  */
 int
@@ -592,6 +625,7 @@ bind_frame_viewport(
 
 			/* The screen is the same, in the frame's pixels. */
 			bind_window_inherit_screen(window, parent);
+			bind_window_set_window_fullscreen(window, parent->window_fullscreen);
 		}
 	}
 
@@ -632,8 +666,11 @@ bind_frames_attach(
 	window->document->view = window;
 	window->document->removed = frame_removed;
 	window->document->attribute_changed = bind_environment_attribute_mutation;
+	window->document->custom_parsed = bind_custom_parsed;
+	window->document->children_parsed = bind_mutation_parsed;
 	window->document->slot_changed = bind_mutation_slot_changed;
 	window->document->select_chosen = frame_select_chosen;
+	window->document->color_sanitize = bind_color_sanitize;
 
 	/* The document its templates' contents are of, if made before, takes the hooks as well. */
 	dom_document_hooks_follow(window->document);
@@ -683,8 +720,10 @@ bind_frames_release(
 	window->document->removed = NULL;
 	window->document->attribute_changed = NULL;
 	window->document->style_admitted = NULL;
+	window->document->style_elem_governed = 0;
 	window->document->slot_changed = NULL;
 	window->document->select_chosen = NULL;
+	window->document->color_sanitize = NULL;
 	dom_document_hooks_follow(window->document);
 
 	/* Succeeded: subsequent DOM removal cannot call the released primary host. */
@@ -859,8 +898,16 @@ bind_frame_navigate(
 			return ENOMEM;
 		}
 	}
+	/* A submission planned before this navigation is dropped by it. */
+	window->navigation_serial++;
+	window->planned_form = 0;
+
+	/* The frame's element takes it, for its next scan. */
+	bind_frame_source_take(window->frame);
 	window->frame->child_navigation = string;
 	dom_node_barrier(&window->frame->node, string);
+	window->frame->child_unload_asked = window->unload_asked;
+	window->unload_asked = 0;
 	free(window->frame->child_rules);
 	window->frame->child_rules = carried;
 	free(window->frame->child_post);
@@ -875,6 +922,28 @@ bind_frame_navigate(
 	/* Succeeded: the frame's next scan loads the location. */
 	*started = 1;
 	return 0;
+}
+
+/*
+ * Takes in the source attribute of a frame element that a script is about to
+ * navigate, as the scan of the frames reads it, so the navigation replaces
+ * what the attribute named in the same task (an attribute set after it
+ * replaces the navigation in turn).  Before the frame's first load the
+ * navigation stands in for the attribute already.
+ */
+void
+bind_frame_source_take(
+	struct dom_element *element)
+{
+	struct vm_string *source;
+
+	/* The first load starts at the navigation. */
+	if (!element->child_load_seen)
+		return;
+
+	/* The attribute the scan reads for the element. */
+	source = dom_embedder_source(element);
+	dom_embedder_source_take(element, source);
 }
 
 /*
@@ -905,6 +974,7 @@ bind_frame_navigation_drop(
 
 	/* The location and what would be posted to it are not loaded. */
 	element->child_navigation = NULL;
+	element->child_unload_asked = 0;
 	free(element->child_post);
 	element->child_post = NULL;
 	element->child_revalidate = 0;
@@ -1014,7 +1084,7 @@ frame_find_in(
 	if (depth > FRAME_MAX_DEPTH || window->detached || window->document == NULL)
 		return 0;
 	for (walk = window->document->node.first_child; walk != NULL; walk = bind_following(walk, &window->document->node)) {
-		if (!dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IFRAME))
+		if (!frame_is_shown(walk))
 			continue;
 		element = (struct dom_element *)walk;
 		child = element->child_context != NULL ? ((const struct vm_realm *)element->child_context)->host : NULL;
@@ -1525,38 +1595,81 @@ bind_frame_initial(
 	return frame_create(parent->realm, parent, element, window);
 }
 
+/* Tells whether a node is one of a document's frames: an iframe, or an object or embed that shows a document. */
+static int
+frame_is_shown(
+	const struct dom_node *node)
+{
+	const struct dom_element *element;
+
+	/* An HTML element of one of the three. */
+	if (node->type != DOM_ELEMENT)
+		return 0;
+	element = (const struct dom_element *)node;
+	if (element->ns != DOM_NS_HTML)
+		return 0;
+	if (element->tag == DOM_TAG_IFRAME)
+		return 1;
+	if (element->tag != DOM_TAG_OBJECT && element->tag != DOM_TAG_EMBED)
+		return 0;
+	return element->child_context != NULL;
+}
+
+/* Compares two frame elements (pointers to them) by the order their frames came in. */
+static int
+frame_compare(
+	const void *one,
+	const void *other)
+{
+	const struct dom_element *first;
+	const struct dom_element *second;
+
+	/* No two of a document have the same place. */
+	first = *(struct dom_element *const *)one;
+	second = *(struct dom_element *const *)other;
+	if (first->frame_order < second->frame_order)
+		return -1;
+	return first->frame_order > second->frame_order;
+}
+
 /*
- * The index-th iframe of a window's document, in tree order (NULL: none).  One refused a browsing context is counted
- * too, as a frame whose window is null, so that the others keep their numbers whenever it is refused.
+ * Lists the frame elements of a window's document (struct dom_element *) in the order their frames came, as
+ * window.frames has them.  One refused a browsing context is listed too, as a frame whose window is null, so that the
+ * others keep their numbers whenever it is refused.  An object or embed takes its place the first time it is found
+ * to show a document.  The caller releases the list, whatever this returns.
  */
-static struct dom_element *
-frame_nth(
+static int
+frame_list(
 	struct bind_window *window,
-	unsigned index,
-	unsigned *count)
+	struct wb_vector *list)
 {
 	struct dom_element *element;
 	struct dom_node *walk;
-	unsigned seen;
+	int error;
 
 	/* A window gone has no frames. */
-	seen = 0;
-	if (window->detached || window->document == NULL) {
-		if (count != NULL)
-			*count = 0;
-		return NULL;
-	}
+	wb_vector_init(list, sizeof(element));
+	if (window->detached || window->document == NULL)
+		return 0;
+
+	/* The elements, in tree order. */
 	for (walk = window->document->node.first_child; walk != NULL; walk = bind_following(walk, &window->document->node)) {
-		if (!dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IFRAME))
+		if (!frame_is_shown(walk))
 			continue;
 		element = (struct dom_element *)walk;
-		if (seen == index && count == NULL)
-			return element;
-		seen++;
+		if (element->frame_order == 0)
+			element->frame_order = ++window->document->frame_orders;
+		error = wb_vector_push(list, &element);
+		if (error != 0)
+			return error;
 	}
-	if (count != NULL)
-		*count = seen;
-	return NULL;
+
+	/* In the order they came. */
+	if (list->count > 1U)
+		qsort(wb_vector_at(list, 0), list->count, sizeof(element), frame_compare);
+
+	/* Succeeded: the frames are listed. */
+	return 0;
 }
 
 /* Counts the frames of a window's document (its window.length as another window reads it). */
@@ -1564,9 +1677,13 @@ unsigned
 bind_window_frame_count(
 	struct bind_window *window)
 {
+	struct wb_vector list;
 	unsigned count;
 
-	(void)frame_nth(window, 0, &count);
+	/* As many as could be listed. */
+	(void)frame_list(window, &list);
+	count = (unsigned)list.count;
+	wb_vector_release(&list);
 	return count;
 }
 
@@ -1580,22 +1697,16 @@ bind_window_frame_each(
 	int (*visit)(struct dom_element *element, void *argument),
 	void *argument)
 {
-	struct dom_element *element;
-	struct dom_node *walk;
+	struct wb_vector list;
+	size_t index;
 	int status;
 
-	/* A window gone has no frames. */
-	if (window->detached || window->document == NULL)
-		return 0;
-	for (walk = window->document->node.first_child; walk != NULL; walk = bind_following(walk, &window->document->node)) {
-		if (!dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IFRAME))
-			continue;
-		element = (struct dom_element *)walk;
-		status = visit(element, argument);
-		if (status != 0)
-			return status;
-	}
-	return 0;
+	/* The frames, until the function ends the look. */
+	status = frame_list(window, &list);
+	for (index = 0; status == 0 && index < list.count; index++)
+		status = visit(*(struct dom_element **)wb_vector_at(&list, index), argument);
+	wb_vector_release(&list);
+	return status;
 }
 
 /* What bind_window_find_number looks for, and finds. */
@@ -1685,7 +1796,21 @@ bind_window_frame_at(
 	unsigned index,
 	vm_value *result)
 {
-	return bind_window_frame_view(realm, viewer, window, frame_nth(window, index, NULL), result);
+	struct dom_element *element;
+	struct wb_vector list;
+	int status;
+
+	/* The element at the place, or none. */
+	element = NULL;
+	status = frame_list(window, &list);
+	if (status == 0 && index < list.count)
+		element = *(struct dom_element **)wb_vector_at(&list, index);
+	wb_vector_release(&list);
+	if (status != 0)
+		return status;
+
+	/* What the viewer sees of its frame. */
+	return bind_window_frame_view(realm, viewer, window, element, result);
 }
 
 /*
@@ -1779,7 +1904,7 @@ frame_create(
 	document->quirks = DOM_QUIRKS;
 	status = frame_tree(document);
 	if (status == 0)
-		status = bind_frame_install(parent, element, document, NULL, 0, NULL, window);
+		status = bind_frame_install(parent, element, document, NULL, 0, NULL, NULL, window);
 	vm_heap_remove_root(caller->heap, &root);
 	if (status != 0)
 		return status;
@@ -1894,10 +2019,132 @@ frame_window_this(
 }
 
 /*
+ * Takes the focus from a focused element of a subtree about to leave its
+ * document, as blur() does: change, blur and focusout are heard while the
+ * element is still in its document, as pages written for Chromium expect.
+ */
+static int
+frame_focus_leaves(
+	struct dom_node *root,
+	int with_root)
+{
+	struct bind_window *window;
+	struct dom_control *control;
+	struct dom_element *element;
+	struct vm_heap *heap;
+	int connected;
+	int within;
+	int iframe;
+	int status;
+
+	/* A whole document that is left keeps its own focus. */
+	if (root->type == DOM_DOCUMENT)
+		return 0;
+
+	/* Only a shown document's window has a focus to take. */
+	window = bind_document_window(root->document);
+	if (window == NULL || window->detached || window->unloading)
+		return 0;
+	if (window->host.focused == NULL || window->host.focus == NULL)
+		return 0;
+
+	/* Asked first: most removals are of a document where nothing is focused. */
+	element = window->host.focused(window->host.context, root->document);
+	if (element == NULL)
+		return 0;
+
+	/* Only a focused element that leaves with the subtree. */
+	if (&element->node == root && !with_root)
+		return 0;
+	within = dom_is_host_including_inclusive_ancestor(root, &element->node);
+	if (!within)
+		return 0;
+	connected = dom_is_connected(root);
+	if (!connected)
+		return 0;
+
+	/* A frame's element holds the focus of the document inside it, which goes its own way. */
+	iframe = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IFRAME);
+	if (iframe)
+		return 0;
+
+	/* What an input method composes in a text control stays in its value, and the page is not told that it is over (as in Chromium); the input method drops it. */
+	control = element->control;
+	if (control != NULL && control->composing) {
+		control->composing = 0;
+		control->compose_length = 0;
+		root->document->compose_session++;
+	}
+
+	/* The element is held over the listeners, which may let go of it. */
+	heap = window->realm->heap;
+	status = vm_heap_add_root(heap, (struct vm_cell **)&element);
+	if (status != 0)
+		return status;
+	status = window->host.focus(window->host.context, element, BIND_FOCUS_BLUR);
+	vm_heap_remove_root(heap, (struct vm_cell **)&element);
+
+	/* Reports a failure of the listeners' run. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the focus has left. */
+	return 0;
+}
+
+/*
+ * Has the top-level window of a frame's element that is about to leave its
+ * document forget the steps the frame made in the session history, through its
+ * joint hook as (11, element).  An exception the prelude throws is its own.
+ */
+static int
+frame_history_forget(
+	struct dom_element *element)
+{
+	struct bind_window *owner;
+	struct bind_window *top;
+	vm_value arguments[2];
+	vm_value returned;
+	size_t mark;
+	int status;
+
+	/* Only a history longer than the document's one entry holds steps of frames. */
+	owner = element->node.document->view;
+	if (owner == NULL || owner->detached)
+		return 0;
+	top = owner;
+	if (owner->frame != NULL) {
+		status = bind_prelude_joint_top(owner->realm, owner, &top);
+		if (status != 0)
+			return status;
+	}
+	if (top == NULL || top->detached || top->remote_framed || top->joint_hook == NULL || bind_window_history_own(top) < 2U)
+		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(top->realm->heap);
+	arguments[0] = vm_value_int32(11);
+	arguments[1] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(top->realm->heap, arguments, 2U);
+	vm_pin_local(top->realm->heap, &returned);
+
+	/* The hook drops them. */
+	status = bind_wrap(owner, &element->node, &arguments[1]);
+	if (status == 0)
+		status = vm_call(top->realm, vm_value_cell(top->joint_hook), VM_VALUE_UNDEFINED, arguments, 2, &returned);
+	if (status == VM_THROWN) {
+		top->realm->exception = VM_VALUE_UNDEFINED;
+		status = 0;
+	}
+	return vm_pin_return(top->realm->heap, mark, status);
+}
+
+/*
  * Fires pagehide, visibilitychange (hidden) and unload at the windows of the
  * frames in a subtree that is about to leave its document (the root itself
  * counts when with_root is set), each window before its own frames', then
- * retires them.  Nothing runs while the windows are collected.
+ * retires them.  Nothing runs while the windows are collected.  First a focused
+ * element in the subtree hears that it is left (change, blur and focusout).
  */
 int
 bind_frames_unload(
@@ -1907,6 +2154,7 @@ bind_frames_unload(
 	struct bind_window **list;
 	struct vm_cell **slots;
 	struct vm_heap *heap;
+	struct dom_node *walk;
 	struct dom_node *child;
 	struct dom_node *next;
 	size_t count;
@@ -1915,6 +2163,20 @@ bind_frames_unload(
 	size_t registered;
 	int canceled;
 	int status;
+
+	/* The focus leaves before the subtree does, while the element is still in its document. */
+	status = frame_focus_leaves(root, with_root);
+	if (status != 0)
+		return status;
+
+	/* The steps of the frames of other agents leave the page's history (a whole document that is left keeps its own). */
+	for (walk = with_root ? root : root->first_child; walk != NULL && root->type != DOM_DOCUMENT; walk = dom_shadow_following(walk, root)) {
+		if (walk->type != DOM_ELEMENT || ((struct dom_element *)walk)->frame_remote == NULL)
+			continue;
+		status = frame_history_forget((struct dom_element *)walk);
+		if (status != 0)
+			return status;
+	}
 
 	/* The windows of the frames, parents before children. */
 	list = NULL;
@@ -1947,8 +2209,20 @@ bind_frames_unload(
 		if (list[index]->detached || list[index]->unloading)
 			continue;
 
-		/* The mark keeps the same window from hearing it twice. */
+		/* What its frame did is no step to go back over any more. */
+		if (root->type != DOM_DOCUMENT && list[index]->frame != NULL) {
+			status = frame_history_forget(list[index]->frame);
+			if (status != 0)
+				break;
+		}
+
+		/* The mark keeps the same window from hearing it twice.  Its frame goes, which is no step of the page's history. */
 		bind_window_set_unloading(list[index]);
+		list[index]->going = 1;
+
+		/* The element leaving the page (not the page being left) ends its navigations under way. */
+		if (root->type != DOM_DOCUMENT)
+			list[index]->removed = 1;
 		status = bind_fire_page_transition(list[index], "pagehide", 0);
 		if (status == 0)
 			status = bind_window_set_hidden(list[index], 1);
@@ -2123,12 +2397,18 @@ frame_windows_apply(
 			if (!each->showing)
 				continue;
 			each->showing = 0;
+			if (!persisted)
+				each->going = 1;
 			status = bind_fire_page_transition(each, "pagehide", persisted);
 		} else if (what == FRAME_APPLY_SHOW) {
 			if (each->showing || !each->load_ended)
 				continue;
 			each->showing = 1;
 			status = bind_fire_page_transition(each, "pageshow", persisted);
+			if (persisted) {
+				bind_window_reveal_arm(each);
+				bind_window_reveal_show(each);
+			}
 		} else if (visibility) {
 			status = bind_window_set_background(each, what == FRAME_APPLY_BACKGROUND);
 		} else {
@@ -2345,7 +2625,8 @@ frame_removed(
 /*
  * Walks DOM iteratively and recursively retires only bounded child contexts.
  * connected tells that the subtree goes out of its document: its media
- * elements are marked, for the page to pause them.
+ * elements are marked, for the page to pause them, and its text controls'
+ * edits can no longer be undone.
  */
 static void
 frame_remove_subtree(
@@ -2354,8 +2635,6 @@ frame_remove_subtree(
 {
 	struct dom_node *walk;
 	struct dom_element *element;
-	struct vm_realm *realm;
-	struct bind_window *window;
 	struct bind_window *owner;
 
 	/* The root itself may be the iframe whose connection is disappearing. */
@@ -2369,25 +2648,19 @@ frame_remove_subtree(
 			if (connected && element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_VIDEO || element->tag == DOM_TAG_AUDIO))
 				element->media_left = 1;
 
+			/* The edits of a text control that left are not undone in it, should it come back (as in Chromium). */
+			if (connected && element->control != NULL)
+				element->control->text_serial++;
+
 			/* Removal invalidates pending work even if this element is reinserted before completion. */
 			element->child_epoch++;
 			element->child_load_seen = 0;
 			element->child_source = NULL;
 			element->child_attribute = NULL;
+			element->child_set = 0;
 			element->object_data = NULL;
-			element->child_navigation = NULL;
-			free(element->child_post);
-			element->child_post = NULL;
-			bind_session_reset(element);
-			element->frame_listeners = NULL;
-			element->frame_listeners_origin = NULL;
-			element->frame_proxy = NULL;
-			element->frame_window = NULL;
 			element->frame_refused = 0;
-			element->frame_name = NULL;
-			element->frame_named = 0;
-			free(element->frame_blank);
-			element->frame_blank = NULL;
+			frame_forget(element);
 			bind_frame_leave(element);
 
 			/* Its thread ends first (the embedder's), then its context. */
@@ -2399,25 +2672,7 @@ frame_remove_subtree(
 			if (owner != NULL && owner->host.frame_removed != NULL && dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IFRAME))
 				owner->host.frame_removed(owner->host.context, element);
 
-			/* A frame this element shows again is a new browsing context: no window names it by the old number. */
-			element->frame_number = 0;
-
-			/* Only published child contexts participate in synchronous retirement. */
-			if (element->child_context != NULL) {
-				/* Clears connection ownership before descending into nested contexts. */
-				realm = (struct vm_realm *)element->child_context;
-				window = realm->host;
-				element->child_context = NULL;
-
-				/* A complete child host loses its connected element before detaching. */
-				if (window != NULL) {
-					window->frame = NULL;
-					owner = element->node.document->view;
-					if (owner != NULL)
-						window->realm->job_target = owner->realm;
-					bind_window_detach(window);
-				}
-			}
+			frame_drop_context(element);
 		}
 
 		/* Context retirement never changes the enclosing DOM traversal links. */
@@ -2426,6 +2681,78 @@ frame_remove_subtree(
 
 	/* Succeeded: every connected child edge in this subtree was retired. */
 	return;
+}
+
+/* Forgets what names the browsing context of an element and what waits to navigate it. */
+static void
+frame_forget(
+	struct dom_element *element)
+{
+	/* A navigation asked of it, its history, and the windows, proxies and names its scripts were given. */
+	element->child_navigation = NULL;
+	element->child_unload_asked = 0;
+	free(element->child_post);
+	element->child_post = NULL;
+	bind_session_reset(element);
+	element->frame_listeners = NULL;
+	element->frame_listeners_origin = NULL;
+	element->frame_proxy = NULL;
+	element->frame_window = NULL;
+	element->frame_name = NULL;
+	element->frame_named = 0;
+	free(element->frame_blank);
+	element->frame_blank = NULL;
+}
+
+/* Detaches the window an element's context shows, if it has one. */
+static void
+frame_drop_context(
+	struct dom_element *element)
+{
+	struct vm_realm *realm;
+	struct bind_window *window;
+	struct bind_window *owner;
+
+	/* A context shown again is a new one: no window names it by the old number, and it comes after the others. */
+	element->frame_number = 0;
+	element->frame_order = 0;
+
+	/* Only published child contexts participate in synchronous retirement. */
+	if (element->child_context == NULL)
+		return;
+
+	/* Clears connection ownership before descending into nested contexts. */
+	realm = (struct vm_realm *)element->child_context;
+	window = realm->host;
+	element->child_context = NULL;
+
+	/* The size its SVG document told goes with the document. */
+	if (element->child_shape != NULL)
+		memset(element->child_shape, 0, sizeof(*element->child_shape));
+	if (window == NULL)
+		return;
+
+	/* A complete child host loses its connected element before detaching. */
+	window->frame = NULL;
+	owner = element->node.document->view;
+	if (owner != NULL)
+		window->realm->job_target = owner->realm;
+	bind_window_detach(window);
+}
+
+/*
+ * Ends the browsing context of an element that shows no document any more.
+ */
+void
+bind_frame_discard(
+	struct bind_window *parent,
+	struct dom_element *element)
+{
+	/* A window of no parent left is not discarded here: it went with the parent's. */
+	if (parent == NULL || parent->detached)
+		return;
+	frame_forget(element);
+	frame_drop_context(element);
 }
 
 /* Reflects iframe src against its actual Document base. */
@@ -2469,6 +2796,73 @@ frame_src_set(
 
 	/* Succeeded: native src controls subsequent resource tasks. */
 	return 0;
+}
+
+/* Reports the iframe's srcdoc attribute, or the empty string (srcdoc). */
+static int
+frame_srcdoc_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int error;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The string reflection of the attribute. */
+	error = bind_reflection_get(realm, receiver, DOM_TAG_IFRAME, "srcdoc", result);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the attribute is reported. */
+	return 0;
+}
+
+/* Sets the iframe's srcdoc attribute, which a document that requires trusted values judges first. */
+static int
+frame_srcdoc_set(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+	vm_value given;
+	size_t mark;
+	int is_iframe;
+	int error;
+
+	*result = VM_VALUE_UNDEFINED;
+
+	/* A receiver that is no iframe gets the reflection's own exception. */
+	node = bind_node_of(receiver);
+	is_iframe = dom_element_is(node, DOM_NS_HTML, DOM_TAG_IFRAME);
+	if (!is_iframe) {
+		error = bind_reflection_set(realm, receiver, DOM_TAG_IFRAME, "srcdoc", args, count);
+		return error;
+	}
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &receiver);
+	vm_pin_local(realm->heap, &given);
+
+	/* The value given is judged by the rules of the element's window; script may run. */
+	given = js_argument(args, count, 0);
+	error = bind_trusted_property(realm, (struct dom_element *)node, DOM_TAG_IFRAME, "srcdoc", &given);
+
+	/* The string reflection writes it. */
+	if (error == 0)
+		error = bind_reflection_set(realm, receiver, DOM_TAG_IFRAME, "srcdoc", &given, 1U);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+
+	/* Succeeded: the attribute is set. */
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Reports only a current SVG MIME resource loaded by this iframe. */
@@ -2582,9 +2976,9 @@ bind_window_request_origin(
  * Counts the frames of one top-level page and every document embedded in it, so that one page cannot make
  * more than a fixed number.  One instance is shared by the page and its embedded documents; each frame
  * element that was admitted and each holder of the tally keeps it alive until the last one lets go.
- * full_at is one more than the heap's count of collections when a frame was last refused for want of
+ * full_at is one more than the heap's count of old collections when a frame was last refused for want of
  * room (0: never), read and written atomically (the page's agents share the tally): the heap collects for a
- * frame again only after it collected on its own since.
+ * frame again only after it completed an old collection on its own since.
  */
 struct bind_frame_tally {
 	size_t count;
@@ -2684,9 +3078,9 @@ bind_frame_admit(
 	if (sizeof(void *) < 8U)
 		room = FRAME_HEAP_ROOM_32;
 	vm_heap_stats(parent->realm->heap, &stats);
-	if (!vm_heap_has_room(parent->realm->heap, room, portable_atomic_load(&tally->full_at, PORTABLE_RELAXED) != stats.collections + 1U)) {
+	if (!vm_heap_has_room(parent->realm->heap, room, portable_atomic_load(&tally->full_at, PORTABLE_RELAXED) != stats.old_collections + 1U)) {
 		vm_heap_stats(parent->realm->heap, &stats);
-		portable_atomic_store(&tally->full_at, stats.collections + 1U, PORTABLE_RELAXED);
+		portable_atomic_store(&tally->full_at, stats.old_collections + 1U, PORTABLE_RELAXED);
 		(void)portable_atomic_sub_fetch(&tally->count, 1U, PORTABLE_ACQ_REL);
 		element->frame_refused = 1;
 		bind_console(parent, BIND_CONSOLE_ERROR, "A frame got no browsing context: the page has no memory left for one");

@@ -19,6 +19,7 @@
 
 #include "window.h"
 #include "mounts.h"
+#include "work.h"
 
 #include "userland/desktop/paths.h"
 
@@ -78,7 +79,7 @@ struct main_options {
 
 /*
  * The times of the steps of the start, in fm_clock()'s milliseconds, logged
- * once with the first frame in the desktop mode (ws094-p009).
+ * once with the first frame in the desktop mode.
  */
 struct main_startup {
 	uint64_t entered;  /* main() entered */
@@ -94,7 +95,7 @@ struct main_startup {
 };
 
 /*
- * The frames shown while the desktop's rubber band is dragged (BUG-221):
+ * The frames shown while the desktop's rubber band is dragged:
  * how many, their total and longest time from the start of the drawing to
  * the frame shown, and the longest drawing and presenting, in fm_clock()'s
  * milliseconds; logged once when the band ends (the hardware's check of
@@ -109,7 +110,7 @@ struct main_band_frames {
 };
 
 /*
- * The desktop mode (files --desktop, ws094-p003): the token the compositor gave
+ * The desktop mode (files --desktop): the token the compositor gave
  * the program, copied before it leaves the environment (unsetenv frees the
  * environment's string), and the folder shown (~/Desktop).  Empty outside
  * the desktop mode.
@@ -129,7 +130,7 @@ static struct fm_app main_app;
 static struct kl_text main_text;
 
 /*
- * The touch screen (touch.c, ws081-p010): the fingers' gestures and
+ * The touch screen (touch.c): the fingers' gestures and
  * scroller, made with the window (without them fingers do nothing).
  */
 static struct fm_touch main_touch;
@@ -141,7 +142,7 @@ static int main_touch_due = -1;
 static int main_busy;
 
 /*
- * The desktop's system (libkeiland's kl_system_*, ws132-p005): the
+ * The desktop's system (libkeiland's kl_system_*): the
  * removable devices it tells and the mounts and ejects asked of it, with the
  * one request waiting for its answer (0: none) and the device it was for.
  * NULL without Keiland's system extension.
@@ -150,13 +151,13 @@ static struct kl_system *main_system;
 
 /*
  * The reading of the file systems asked for Today's space left
- * (ws188-p002; 0: none waits for its answer).  The answer's file systems
+ * (0: none waits for its answer).  The answer's file systems
  * are copied as the change comes (main_home_free_take).
  */
 static uint32_t main_home_free_request;
 
 /*
- * The mounted file systems for Places and the Trash (ws188-p004): whether
+ * The mounted file systems for Places and the Trash: whether
  * a new reading is wanted (at the start and after a device was mounted or
  * ejected), the reading waiting for its answer (0: none), and the serial
  * of the mounts last put in place.
@@ -165,16 +166,19 @@ static int main_mounts_wanted = 1;
 static uint32_t main_mounts_request;
 static uint32_t main_mounts_serial;
 
+/* Whether the mounts have been told once, by an answer or a refusal: until then every path is taken as a server's (mounts.h). */
+static int main_mounts_told;
+
 /* The serial of the file systems last taken for Today's space left. */
 static uint32_t main_home_free_serial;
 
-/* The desktop's appearance watched for the window (ws089-p017): Files draws in its colours (palette.c); NULL without it. */
+/* The desktop's appearance watched for the window: Files draws in its colours (palette.c); NULL without it. */
 static struct kl_appearance *main_appearance;
 
-/* The desktop's settings the window's words follow the display language through (kl_tr_follow, ws158-p004). */
+/* The desktop's settings the window's words follow the display language through (kl_tr_follow). */
 static struct kl_settings *main_language;
 
-/* The desktop's settings the desktop's icons take the accent from (ws179-p001; NULL in a window); the main thread alone uses it. */
+/* The desktop's settings the desktop's icons take the accent from (NULL in a window); the main thread alone uses it. */
 static struct kl_settings *main_accent_settings;
 static uint32_t main_device_request;
 static unsigned main_device_kind;
@@ -250,14 +254,18 @@ static void main_desktop_accent_open(void);
 static void main_desktop_accent_changed(void *data, const char *key, const char *value, unsigned flags);
 static void main_language_changed(void *data, const char *language);
 static void main_language_open(void);
+static void main_language_words(void);
 static void main_devices_poll(void);
 static void main_devices_take(int blink_all);
 static void main_home_free_ask(void);
 static void main_home_free_take(void);
 static void main_mounts_ask(void);
 static void main_mounts_take(void);
+static void main_mounts_show(void);
+static void main_mounts_refused(void);
 static void main_devices_ask(unsigned request);
 static void main_devices_result(uint32_t request, int error);
+static void main_cloud_wake(void *context);
 
 /*
  * Runs the file manager.
@@ -302,7 +310,7 @@ main(
 	/*
 	 * The desktop's Vulkan instance first: the compositor, which started it, is
 	 * still opening its output and answers the surface's requests only
-	 * after that (ws094-p009).  A failure is tried again with the window.
+	 * after that.  A failure is tried again with the window.
 	 */
 	if (options.desktop) {
 		result = fm_present_instance(&main_present);
@@ -362,6 +370,9 @@ main(
 		kl_text_close(&main_text);
 		return 1;
 	}
+	fm_cloud_set_wake(&main_app, main_cloud_wake, NULL);
+	fm_work_set_wake(main_app.work, main_cloud_wake, NULL);
+	fm_work_set_wake(main_app.operations, main_cloud_wake, NULL);
 
 	/* The dashboard's picture, when another was asked for. */
 	main_startup.app = fm_clock();
@@ -372,7 +383,7 @@ main(
 	 * The desktop has no glass, window menus or titlebar: its icons are
 	 * drawn on the clear surface (ui-desktop.c), and its context menus open
 	 * after the first frame (main_loop; the service's search waits for
-	 * the compositor, which is importing the surface's images then, ws094-p009).
+	 * the compositor, which is importing the surface's images then).
 	 */
 	main_app.desktop = options.desktop;
 	if (!options.desktop) {
@@ -389,10 +400,10 @@ main(
 
 	/*
 	 * A window's pointer motions merged, and each frame drawn once the
-	 * compositor took the last one (ws210-p014 F2): the pointer crossing
+	 * compositor took the last one: the pointer crossing
 	 * the sidebar and the items while a frame is on its way draws its
-	 * latest place once, not a frame queued for every row it crossed
-	 * (2026-10-12, the Pi 4).  The desktop's icons are not paced.
+	 * latest place once, not a frame queued for every row it crossed.
+	 * The desktop's icons are not paced.
 	 */
 	if (!options.desktop) {
 		error = kl_window_set_pacing(main_window.kui, KL_PACING_MOTION | KL_PACING_FRAME, 0U);
@@ -406,7 +417,7 @@ main(
 	/*
 	 * The desktop's appearance, for the window: the colours of the one told
 	 * now, and a frame again when it changes (light under a compositor
-	 * without it; the desktop's icons stay as they are, ws089-p017).
+	 * without it; the desktop's icons stay as they are).
 	 */
 	if (!options.desktop) {
 		error = kl_appearance_open(main_window.display, main_appearance_changed, NULL, &main_appearance);
@@ -420,14 +431,13 @@ main(
 	 * The desktop's icons stay light (they do not watch the appearance,
 	 * which would turn libkeiland's theme dark), but take the accent the
 	 * user chose, read from the desktop's settings, for their selection,
-	 * band and drop (ws179-p001).
+	 * band and drop.
 	 */
 	if (options.desktop)
 		main_desktop_accent_open();
 
-	/* The window's words in the display language, and again when it changes (ws158-p004). */
-	if (!options.desktop)
-		main_language_open();
+	/* The window's words (the desktop's menus and messages too) in the display language, and again when it changes. */
+	main_language_open();
 
 	/* The loop, until the window closes. */
 	status = main_loop(&options);
@@ -449,10 +459,13 @@ main(
 			fm_log("PANE save errno=%d", error);
 	}
 
-	/* Everything goes, the titlebar, the menus, the glass and the app before the window they belong to. */
+	/* Everything goes, the titlebar, the menus and the glass before the window they belong to. */
 	fm_titlebar_close(&main_titlebar);
 	fm_menu_close(&main_menu);
 	fm_glass_close(&main_glass);
+
+	/* The window leaves the screen before the app, which waits for a file operation's call that may not come back soon. */
+	fm_window_hide(&main_window);
 	fm_desktop_release(&main_app.desk);
 	fm_app_release(&main_app);
 	kl_canvas_release(&main_canvas);
@@ -470,7 +483,16 @@ main(
 	return 0;
 }
 
-/* Reads the command line into the options; returns nonzero for a malformed one. */
+/* Wakes the compositor event loop when the cloud watcher receives an update. */
+static void
+main_cloud_wake(
+	void *context)
+{
+	/* Posts a wake event to kl_app_dispatch from the watcher thread. */
+	(void)context;
+	if (main_window.app != NULL)
+		(void)kl_app_post(main_window.app, 0U, NULL);
+}
 static int
 main_parse(
 	int argc,
@@ -546,14 +568,14 @@ main_parse(
 			continue;
 		}
 
-		/* The desktop mode: the icons of ~/Desktop on the compositor's desktop surface (ws094-p003). */
+		/* The desktop mode: the icons of ~/Desktop on the compositor's desktop surface. */
 		status = strcmp(argv[index], "--desktop");
 		if (status == 0) {
 			options->desktop = 1;
 			continue;
 		}
 
-		/* Started from the bar's media icon: the new removable devices blink (ws132-p005). */
+		/* Started from the bar's media icon: the new removable devices blink. */
 		status = strcmp(argv[index], "--devices");
 		if (status == 0) {
 			options->devices = 1;
@@ -643,6 +665,7 @@ main_loop(
 	uint64_t menu_checked_at;
 	uint64_t deadline;
 	unsigned pane_flags;
+	unsigned cursor;
 	int inputs;
 	int taken;
 	int pane;
@@ -704,14 +727,14 @@ main_loop(
 			return 0;
 		}
 
-		/* The desktop's news of the removable devices, and the answers to their mounts and ejects (ws132-p005). */
+		/* The desktop's news of the removable devices, and the answers to their mounts and ejects. */
 		main_devices_poll();
 
 		/* A change of the display language (the watch draws the window again). */
 		if (main_language != NULL)
 			(void)kl_settings_dispatch(main_language);
 
-		/* A change of the accent the desktop's icons take (the watch draws them again, ws179-p001). */
+		/* A change of the accent the desktop's icons take (the watch draws them again). */
 		if (main_accent_settings != NULL)
 			(void)kl_settings_dispatch(main_accent_settings);
 
@@ -728,7 +751,7 @@ main_loop(
 			inputs++;
 		}
 
-		/* The fingers: what they scroll, and the pointer's clicks and presses they make (ws081-p010). */
+		/* The fingers: what they scroll, and the pointer's clicks and presses they make. */
 		main_app.now = now;
 		if (main_window.touch_count != 0U)
 			inputs++;
@@ -776,6 +799,10 @@ main_loop(
 			save_error = pn_keep_save(&main_app.panes, "files", now_us, 0);
 			if (save_error != 0)
 				fm_log("PANE save errno=%d", save_error);
+
+			/* The pointer's shape follows the gap under it; the same shape again sends nothing. */
+			cursor = pn_cursor(&main_app.panes);
+			(void)kl_window_set_cursor(main_window.kui, cursor);
 		}
 
 		/* The menus show the state after input at once, and otherwise now and then (a task's end changes it); the desktop's context menu goes when it closed. */
@@ -826,7 +853,7 @@ main_loop(
 			continue;
 
 		/*
-		 * A frame once the compositor took the last one (ws210-p014 F2.2):
+		 * A frame once the compositor took the last one:
 		 * until then nothing is consumed, so what changes meanwhile is
 		 * drawn as one frame in its latest state.
 		 */
@@ -834,10 +861,10 @@ main_loop(
 		if (pace != 0)
 			continue;
 
-		/* The region under the pointer: what changed since the last frame drawn (ws210-p014). */
+		/* The region under the pointer: what changed since the last frame drawn. */
 		fm_input_hover_settle(&main_app);
 
-		/* A frame when something changed, or a part of the window alone (BUG-221, BUG-226). */
+		/* A frame when something changed, or a part of the window alone. */
 		if (main_app.dirty != 0 || main_app.damage_pending != 0) {
 			status = main_frame();
 			if (status != 0)
@@ -890,7 +917,7 @@ main_frame(void)
 
 		/*
 		 * Shown in the window, by what it changed when it was drawn by
-		 * parts (BUG-221): a window's parts themselves, or the desktop's
+		 * parts: a window's parts themselves, or the desktop's
 		 * box (nothing changed: one pixel).  The parts were drawn in
 		 * units; they are shown by the pixels that hold them.
 		 */
@@ -926,7 +953,7 @@ main_frame(void)
 			fm_panes_drawn(&main_app, frame_started_us, frame_ended_us, whole);
 		}
 
-		/* The desktop's selection shown: the time from the press that selected (ws094-p008). */
+		/* The desktop's selection shown: the time from the press that selected. */
 		if (main_app.desktop &&
 		    main_app.desk.select_ms != 0U &&
 		    result == VK_SUCCESS) {
@@ -942,7 +969,7 @@ main_frame(void)
 			main_app.desk.select_ms = 0U;
 		}
 
-		/* The desktop's band's frames, summed and logged at its end (BUG-221). */
+		/* The desktop's band's frames, summed and logged at its end. */
 		if (main_app.desktop && result == VK_SUCCESS)
 			main_band_frame(started, drawn, shown);
 
@@ -988,7 +1015,7 @@ main_frame(void)
 
 /*
  * Counts a frame shown while the desktop's rubber band is dragged, and
- * logs the frames once the band has ended (BUG-221): how many, their mean
+ * logs the frames once the band has ended: how many, their mean
  * and longest time, and the longest drawing and presenting.
  */
 static void
@@ -1129,10 +1156,9 @@ main_timeout(
 
 	/*
 	 * A frame asked for after the last one (a name's edit ended), or a
-	 * part of the window to draw again, is drawn at once (BUG-221,
-	 * BUG-226), or once the compositor took the last one (ws210-p014 F2:
-	 * its answer wakes the wait; a positive pace is how long it is waited
-	 * for at most).
+	 * part of the window to draw again, is drawn at once, or once the
+	 * compositor took the last one (its answer wakes the wait; a positive
+	 * pace is how long it is waited for at most).
 	 */
 	pace = -1;
 	if (main_app.dirty != 0 ||
@@ -1264,6 +1290,9 @@ main_request(
 static void
 main_drag_out(void)
 {
+	static uint32_t pixels[FM_DRAG_PICTURE * FM_DRAG_PICTURE];
+	const struct kl_drag_icon *shown;
+	struct kl_drag_icon icon;
 	struct fm_event event;
 	char **paths;
 	size_t count;
@@ -1272,12 +1301,23 @@ main_drag_out(void)
 	/* Releases any pane interaction before handing the drag to the compositor. */
 	fm_panes_cancel(&main_app);
 
+	/* The items' picture at the pointer; without one the compositor shows its own badge. */
+	shown = NULL;
+	error = fm_drag_picture(&main_app, pixels);
+	if (error == 0) {
+		memset(&icon, 0, sizeof(icon));
+		icon.pixels = pixels;
+		icon.width = FM_DRAG_PICTURE;
+		icon.height = FM_DRAG_PICTURE;
+		shown = &icon;
+	}
+
 	/* The selection's paths, and the drag with them. */
 	paths = NULL;
 	count = 0;
 	error = fm_selected_paths(&main_app, &paths, &count);
 	if (error == 0 && count > 0)
-		error = fm_dnd_start(&main_window, paths, count);
+		error = fm_dnd_start(&main_window, paths, count, shown);
 	if (error == 0 && count == 0)
 		error = ENOENT;
 	fm_paths_free(paths, count);
@@ -1308,7 +1348,7 @@ main_drop(void)
 	int placed;
 	int error;
 
-	/* A picture or text dropped on the desktop becomes a new file at the drop's cell (ws189-p003). */
+	/* A picture or text dropped on the desktop becomes a new file at the drop's cell. */
 	if (main_app.desktop && main_app.drop_content) {
 		main_drop_content();
 		return;
@@ -1346,7 +1386,7 @@ main_drop(void)
 
 	/* Succeeded or not, the drop is done, with the operation chosen (an "ask" says it now). */
 	action = FM_DND_MOVE;
-	if (main_app.drop_operation != FM_TASK_MOVE)
+	if (main_app.drop_operation != FM_TASK_MOVE && main_app.drop_operation != FM_TASK_DROP && main_app.drop_operation != FM_TASK_TRASH)
 		action = FM_DND_COPY;
 	fm_dnd_finish(&main_window, action);
 }
@@ -1354,7 +1394,7 @@ main_drop(void)
 /*
  * Writes a picture or text dropped on the desktop into a new file of the
  * desktop's folder, places it at the drop's cell, and finishes the drop as
- * a copy (ws189-p003).  A failure gives the drop up and tells why.
+ * a copy.  A failure gives the drop up and tells why.
  */
 static void
 main_drop_content(void)
@@ -1477,7 +1517,7 @@ main_menu_update(void)
 }
 
 /*
- * Runs the fingers for one round (ws081-p010): gives them the scrolled
+ * Runs the fingers for one round: gives them the scrolled
  * areas as they are, takes their events (finding what is under a new
  * finger), sets the scroll they moved to, and hands the pointer's events
  * they made to the file manager.
@@ -1583,7 +1623,7 @@ main_touch_area(
 	/*
 	 * The desktop has the gestures everywhere (it does not scroll): a tap
 	 * clicks, two make a double click, a long press is the context menu
-	 * and a long press that moves drags the items (ws094-p006).
+	 * and a long press that moves drags the items.
 	 */
 	if (main_app.desktop)
 		return FM_TOUCH_CONTENT;
@@ -1629,8 +1669,8 @@ main_touch_area(
 
 /*
  * Hands one pointer event the fingers made to the file manager: a press
- * carries the touch's serial (a context menu or a drag and drop names it,
- * ws081-p014); a release while the compositor carries a drag and drop the finger
+ * carries the touch's serial (a context menu or a drag and drop names
+ * it); a release while the compositor carries a drag and drop the finger
  * started is not the file manager's.
  */
 static void
@@ -1756,7 +1796,7 @@ main_open_decorations(void)
 	return 0;
 }
 
-/* Gives the desktop the service its context menus open with (ws094-p005); without it a right press shows none. */
+/* Gives the desktop the service its context menus open with; without it a right press shows none. */
 static void
 main_open_context_menus(void)
 {
@@ -1778,7 +1818,7 @@ main_open_context_menus(void)
 /*
  * Asks for the window's text input while the field of the name being
  * changed has the keyboard, with where its caret is, so that an input
- * method's text reaches it (ws090-p022, p010); off otherwise.
+ * method's text reaches it; off otherwise.
  */
 static void
 main_text_input(void)
@@ -1825,6 +1865,7 @@ main_devices_open(
 	main_system = kl_system_open(main_window.display);
 	if (main_system == NULL) {
 		fm_log("DEVICES none errno=%d", errno);
+		main_mounts_refused();
 		return;
 	}
 
@@ -1854,7 +1895,7 @@ main_devices_poll(
 	if (main_system == NULL)
 		return;
 
-	/* Today's space left and the mounts, asked of the desktop when they are wanted (ws188-p002, ws188-p004). */
+	/* Today's space left and the mounts, asked of the desktop when they are wanted. */
 	main_home_free_ask();
 	main_mounts_ask();
 
@@ -1887,6 +1928,8 @@ main_devices_poll(
 		if (request == main_mounts_request && request != 0U) {
 			main_mounts_request = 0U;
 			fm_log("MOUNTS result errno=%d", error);
+			if (error != 0)
+				main_mounts_refused();
 			continue;
 		}
 		main_devices_result(request, error);
@@ -1978,7 +2021,7 @@ main_home_free_take(
 	fm_log("HOME free path=%s available=%llu", list[best].path, (unsigned long long)list[best].available);
 }
 
-/* Asks the desktop to read the mounts when they are wanted and no reading waits (ws188-p004). */
+/* Asks the desktop to read the mounts when they are wanted and no reading waits. */
 static void
 main_mounts_ask(
 	void)
@@ -2001,6 +2044,7 @@ main_mounts_ask(
 	error = kl_system_machine_query(main_system, KL_MACHINE_MOUNTS, &request);
 	if (error != 0) {
 		fm_log("MOUNTS query errno=%d", error);
+		main_mounts_refused();
 		return;
 	}
 	main_mounts_request = request;
@@ -2008,8 +2052,8 @@ main_mounts_ask(
 
 /*
  * Puts the desktop's mounts in place when an answer brought new ones: the
- * sidebar is made again, and a Trash shown is read again (a volume's Trash
- * may have come or gone).
+ * sidebar is made again (and, the first time, a Today or Recents shown), and
+ * a Trash shown is read again (a volume's Trash may have come or gone).
  */
 static void
 main_mounts_take(
@@ -2027,11 +2071,10 @@ main_mounts_take(
 		return;
 	main_mounts_serial = serial;
 
-	/* The mounts, and the sidebar with them. */
+	/* The mounts, and what rests on them. */
 	count = kl_system_machine_mounts(main_system, list, KL_MACHINE_MOUNTS_MAX);
 	fm_mounts_set(list, count);
-	fm_places_init(&main_app.places, main_app.home);
-	main_app.dirty = 1;
+	main_mounts_show();
 	fm_log("MOUNTS count=%u", (unsigned)count);
 
 	/* The Trash shown, read again. */
@@ -2039,6 +2082,54 @@ main_mounts_take(
 	location = &tab->history[tab->history_index].location;
 	if (location->kind == FM_LOCATION_TRASH)
 		fm_ui_reload(&main_app, tab);
+}
+
+/*
+ * Makes again what rests on the mounts: the sidebar and, the first time they
+ * are told, a Today or Recents shown, which was made without asking about
+ * anything.
+ */
+static void
+main_mounts_show(
+	void)
+{
+	const struct fm_location *location;
+	struct fm_tab *tab;
+
+	/* The sidebar, with the mounts as they are now. */
+	fm_places_init(&main_app.places, main_app.home);
+	main_app.dirty = 1;
+
+	/* Only the first time are the pages made before it gathered again. */
+	if (main_mounts_told != 0)
+		return;
+	main_mounts_told = 1;
+
+	/* Today or Recents, when one is shown. */
+	tab = fm_ui_tab(&main_app);
+	location = &tab->history[tab->history_index].location;
+	if (location->kind == FM_LOCATION_TODAY) {
+		fm_home_gather(&main_app);
+	} else if (location->kind == FM_LOCATION_RECENTS) {
+		fm_ui_reload(&main_app, tab);
+	}
+
+	/* Succeeded: what is shown rests on the mounts told. */
+	return;
+}
+
+/* Takes a desktop that cannot tell the mounts, never told before, as having none served elsewhere, so that paths are checked. */
+static void
+main_mounts_refused(
+	void)
+{
+	/* Mounts told before stay. */
+	if (main_mounts_told != 0)
+		return;
+
+	/* No mount is known. */
+	fm_mounts_set(NULL, 0U);
+	main_mounts_show();
 }
 
 /* Gives the file manager the desktop's list of devices. */
@@ -2127,7 +2218,7 @@ main_devices_result(
 	int error)
 {
 	char program[KL_DEVICE_TEXT_MAX];
-	char message[192];
+	char message[512];
 	int named;
 
 	/* Another request's answer. */
@@ -2164,9 +2255,9 @@ main_devices_result(
 	if (error == EBUSY) {
 		named = kl_system_devices_busy_program(main_system, request, program, sizeof(program));
 		if (named) {
-			(void)snprintf(message, sizeof(message), "The device is in use by %s.", program);
+			(void)kl_tr_format(message, sizeof(message), kl_tr("The device is in use by {1}."), program, (const char *)NULL);
 		} else {
-			(void)snprintf(message, sizeof(message), "The device is in use.");
+			(void)snprintf(message, sizeof(message), "%s", kl_tr("The device is in use."));
 		}
 
 		/* Said. */
@@ -2274,6 +2365,9 @@ main_language_open(
 	error = kl_tr_follow(main_language, "files", main_language_changed, NULL);
 	if (error != 0)
 		fm_log("LANGUAGE follow errno=%d", error);
+
+	/* The window's words in it. */
+	main_language_words();
 }
 
 /* Draws the window again in the display language its catalogs were read in (kl_tr_follow). */
@@ -2282,8 +2376,28 @@ main_language_changed(
 	void *data,
 	const char *language)
 {
-	/* Every word of the window is drawn again (the menus keep theirs for now); the log line the tests read. */
+	/* Every word of the window in the new language; the log line the tests read. */
 	(void)data;
-	main_app.dirty = 1;
+	main_language_words();
 	fm_log("LANGUAGE language=%s", language);
+}
+
+/*
+ * Puts the words read into what was made with them: the dashboard's, the
+ * window's title, and the menus and the titlebar's controls, which are sent
+ * again; then the window is drawn again.  The desktop (files --desktop) has
+ * no dashboard, title, menus or titlebar, only what it draws.
+ */
+static void
+main_language_words(
+	void)
+{
+	if (!main_app.desktop) {
+		fm_home_gather(&main_app);
+		kl_window_set_title(main_window.kui, kl_tr("Files"));
+		fm_menu_language(&main_menu);
+		fm_titlebar_language(&main_titlebar);
+		main_menu_update();
+	}
+	main_app.dirty = 1;
 }

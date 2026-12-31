@@ -25,8 +25,11 @@
 
 #include "layout/layout.h"
 
+#include "base/stats.h"
+
 #include <errno.h>
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* The most nested boxes searched. */
@@ -36,7 +39,10 @@
  * One measure of what a box scrolls over (layout_scroll_measure): the box
  * measured, how far its content is already moved by the scroll, the start
  * sides nothing is scrolled before, and what has been found so far (limit and
- * reach are indexed by CSS_*).  It lives on the measure's stack.
+ * reach are indexed by CSS_*).  loose tells that the part being walked holds
+ * something that may cover something else with no layout of it, so what it
+ * covers is not kept; walked counts the boxes walked into.  It lives on the
+ * measure's stack.
  */
 struct scroll_measure {
 	const struct layout_box *first;
@@ -44,9 +50,13 @@ struct scroll_measure {
 	layout_unit moved_y;
 	layout_unit limit[4];
 	layout_unit reach[4];
+	int loose;
+	int walked;
 };
 
 static layout_unit scroll_clamp_unit(int64_t value);
+static int scroll_moves(const struct layout_box *box, int mapped);
+static void scroll_keep(struct layout_box *box, layout_unit width, layout_unit height, const layout_unit *inner);
 static void scroll_lines_overflow(const struct layout_box *box, int unmoved, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
 static void scroll_widen(layout_unit x0, layout_unit y0, layout_unit x1, layout_unit y1, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
 static void scroll_cover(struct scroll_measure *measure, const struct layout_box *child, int depth);
@@ -76,10 +86,14 @@ layout_scroll_apply(
 {
 	struct wb_vector containers;
 	const struct layout_box *box;
+	struct dom_document *document;
+	struct dom_scroll_anchor *notes;
+	layout_unit view[4];
 	double x;
 	double y;
 	layout_unit dx;
 	layout_unit dy;
+	size_t count;
 	size_t index;
 	int error;
 
@@ -92,9 +106,25 @@ layout_scroll_apply(
 		return 0;
 	wb_vector_init(&containers, sizeof(const struct layout_box *));
 	error = scroll_collect(tree, tree->root, &containers, 0);
-	if (error != 0 || containers.count == 0) {
+	document = (struct dom_document *)tree->document;
+	if (error != 0 || (containers.count == 0 && document->scroll_anchor_count == 0)) {
 		wb_vector_release(&containers);
 		return error;
+	}
+
+	/*
+	 * The new notes of what holds each in place (none for a tree of its own
+	 * purpose); the viewport's stays.  Without memory for them nothing is
+	 * noted: the layout is made all the same.
+	 */
+	notes = NULL;
+	count = 0;
+	if (tree->transition == NULL && !tree->unskip) {
+		notes = calloc(containers.count + 1, sizeof(*notes));
+		for (index = 0; notes != NULL && index < document->scroll_anchor_count; index++) {
+			if (document->scroll_anchors[index].scroller == &document->node)
+				notes[count++] = document->scroll_anchors[index];
+		}
 	}
 
 	/* The content of each container. */
@@ -105,6 +135,7 @@ layout_scroll_apply(
 		/* A scroll past the end of what the container scrolls over is held at the end. */
 		error = scroll_clamp(tree, box, containers.count, &x, &y);
 		if (error != 0) {
+			free(notes);
 			wb_vector_release(&containers);
 			return error;
 		}
@@ -117,6 +148,22 @@ layout_scroll_apply(
 		 * which stays: they move by themselves.
 		 */
 		scroll_lines((struct layout_box *)box, dx, dy);
+
+		/* What now holds its place in the container. */
+		if (notes != NULL && y != 0.0) {
+			view[0] = box->x + box->border[CSS_LEFT];
+			view[1] = box->y + box->border[CSS_TOP];
+			view[2] = view[0] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT];
+			view[3] = view[1] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM];
+			layout_anchor_note(notes, &count, box->node, box, view, box->y + dy);
+		}
+	}
+
+	/* The document keeps the new notes. */
+	if (notes != NULL) {
+		free(document->scroll_anchors);
+		document->scroll_anchors = notes;
+		document->scroll_anchor_count = count;
 	}
 	wb_vector_release(&containers);
 	return 0;
@@ -179,6 +226,10 @@ layout_scroll_measure(
 	measure.limit[CSS_TOP] = INT32_MIN;
 	measure.limit[CSS_RIGHT] = INT32_MAX;
 	measure.limit[CSS_BOTTOM] = INT32_MAX;
+
+	/* Nothing walked yet. */
+	measure.loose = 0;
+	measure.walked = 0;
 
 	/*
 	 * A container scrolls only toward its end sides: a block's or a grid's
@@ -277,50 +328,78 @@ layout_scroll_measure(
 	if (measure.limit[CSS_BOTTOM] != INT32_MAX)
 		bottom = pad_bottom;
 
+	/* The boxes the measure walked into, for the counters. */
+	if (measure.walked != 0)
+		wb_stats_add(WB_STAT_LAYOUT_SCROLL_COVER_COUNT, measure.walked);
+
 	/* The size of what is scrolled over. */
 	extent->width = scroll_clamp_unit((int64_t)right - left);
 	extent->height = scroll_clamp_unit((int64_t)bottom - top);
 }
 
-/* Moves bounds (left, top, right and bottom) to the bounds of where a transform puts their corners. */
+/* Widens a rectangle by the places a box's own lines and children take in its flow, where the scroll has moved them. */
+void
+layout_scroll_flow(
+	const struct layout_box *box,
+	layout_unit *left,
+	layout_unit *top,
+	layout_unit *right,
+	layout_unit *bottom)
+{
+	scroll_inflow(box, left, top, right, bottom);
+}
+
+/*
+ * Moves bounds (left, top, right and bottom) to the bounds of where a transform puts their corners.  A corner behind the
+ * viewer is left out; when all are behind, their places at the nearest depth drawn are taken.
+ */
 void
 layout_map_bounds(
 	const struct layout_paint_map *map,
 	layout_unit *bounds)
 {
-	float x;
-	float y;
-	float dx;
-	float dy;
+	float x[4];
+	float y[4];
+	int seen[4];
 	float low_x;
 	float low_y;
 	float high_x;
 	float high_y;
+	int any;
+	int counted;
 	int index;
 
-	/* The bounds of the mapped corners, the first one starting them. */
+	/* Where the corners go, and whether any is before the viewer. */
+	any = 0;
+	for (index = 0; index < 4; index++) {
+		seen[index] = layout_map_point(map, (float)bounds[(index & 1) != 0 ? 2 : 0], (float)bounds[(index & 2) != 0 ? 3 : 1],
+		    &x[index], &y[index]);
+		any |= seen[index];
+	}
+
+	/* The bounds of the corners that count, the first one starting them. */
 	low_x = 0.0f;
 	low_y = 0.0f;
 	high_x = 0.0f;
 	high_y = 0.0f;
+	counted = 0;
 	for (index = 0; index < 4; index++) {
-		dx = (float)bounds[(index & 1) != 0 ? 2 : 0] - (float)map->origin_x;
-		dy = (float)bounds[(index & 2) != 0 ? 3 : 1] - (float)map->origin_y;
-		x = (float)map->origin_x + map->a * dx + map->c * dy;
-		y = (float)map->origin_y + map->b * dx + map->d * dy;
-		if (index == 0) {
-			low_x = x;
-			low_y = y;
-			high_x = x;
-			high_y = y;
+		if (any && !seen[index])
+			continue;
+		if (counted == 0) {
+			low_x = x[index];
+			low_y = y[index];
+			high_x = x[index];
+			high_y = y[index];
+			counted = 1;
 			continue;
 		}
 
 		/* A further corner widens them. */
-		low_x = x < low_x ? x : low_x;
-		low_y = y < low_y ? y : low_y;
-		high_x = x > high_x ? x : high_x;
-		high_y = y > high_y ? y : high_y;
+		low_x = x[index] < low_x ? x[index] : low_x;
+		low_y = y[index] < low_y ? y[index] : low_y;
+		high_x = x[index] > high_x ? x[index] : high_x;
+		high_y = y[index] > high_y ? y[index] : high_y;
 	}
 
 	/* In layout units. */
@@ -457,7 +536,9 @@ scroll_clamp(
 	double place_x;
 	double place_y;
 	const struct layout_box *ancestor;
+	layout_unit moved;
 	int columns;
+	int marquee;
 	int skipped;
 	int beyond_x;
 	int beyond_y;
@@ -468,6 +549,11 @@ scroll_clamp(
 	 * inside them.
 	 */
 	if (box->control != 0 || box->continuation != 0 || box->fragmented != 0)
+		return 0;
+
+	/* A marquee's content goes past both ends (page/marquee.c). */
+	marquee = dom_element_is(box->node, DOM_NS_HTML, DOM_TAG_MARQUEE);
+	if (marquee)
 		return 0;
 
 	/* A box whose content is skipped has no boxes to measure, and keeps its place for when they are made again. */
@@ -497,12 +583,18 @@ scroll_clamp(
 	if (range_y < 0)
 		range_y = 0;
 
+	/* What moved the content above the container's anchor moves the scroll by as much. */
+	moved = 0;
+	if (*y != 0.0 && tree->transition == NULL && !tree->unskip)
+		moved = layout_anchor_moved(tree->document, box->node, box, box->y);
+	*y += (double)layout_to_px(moved);
+
 	/* The distance within the range from the scroll origin, compared in layout units. */
 	at_x = layout_from_px((float)*x);
 	at_y = layout_from_px((float)*y);
 	held_x = scroll_within(at_x, range_x, extent.flip_x);
 	held_y = scroll_within(at_y, range_y, extent.flip_y);
-	if (held_x == at_x && held_y == at_y)
+	if (held_x == at_x && held_y == at_y && moved == 0)
 		return 0;
 
 	/*
@@ -513,7 +605,7 @@ scroll_clamp(
 	 */
 	beyond_x = scroll_beyond(at_x, held_x, range_x);
 	beyond_y = scroll_beyond(at_y, held_y, range_y);
-	if (!beyond_x && !beyond_y) {
+	if (!beyond_x && !beyond_y && moved == 0) {
 		if (held_x != at_x)
 			*x = (double)layout_to_px(held_x);
 		if (held_y != at_y)
@@ -525,7 +617,9 @@ scroll_clamp(
 	element = (struct dom_element *)box->node;
 	zoom = box->style->zoom_base > 0.0f ? (double)box->style->zoom_base : 1.0;
 	place_x = element->scroll_x;
-	place_y = element->scroll_y;
+	place_y = *y / zoom;
+	if (moved == 0)
+		place_y = element->scroll_y;
 	if (beyond_x)
 		place_x = (double)layout_to_px(held_x) / zoom;
 	if (beyond_y)
@@ -875,13 +969,16 @@ scroll_escapes(
 	const struct layout_box *child;
 	int inside;
 
-	/* Stops at the depth the layout stops at. */
-	if (depth > 64)
+	/* Stops at the depth the layout stops at (what is past it counts by the depth, so nothing around it is kept). */
+	if (depth > 64) {
+		measure->loose = 1;
 		return;
+	}
 
 	/* Each box below: one that escapes is placed as a whole, the others may hold one (a fixed box in one placed inside). */
 	for (child = at->first_child; child != NULL; child = child->next) {
 		if (child->out_of_flow) {
+			measure->loose = 1;
 			inside = scroll_placed_inside(child, apart);
 			if (!inside) {
 				scroll_placed(child, measure, within, depth, left, top, right, bottom);
@@ -914,9 +1011,11 @@ scroll_overflow(
 	const struct layout_box *child;
 	int lines;
 
-	/* Stops at the depth the layout stops at. */
-	if (depth > 64)
+	/* Stops at the depth the layout stops at (what is past it counts by the depth, so nothing around it is kept). */
+	if (depth > 64) {
+		measure->loose = 1;
 		return;
+	}
 
 	/* The lines of text reach as far as their fragments do, past the block when they do not wrap. */
 	lines = box->children_inline || box->kind == LAYOUT_INLINE;
@@ -925,10 +1024,13 @@ scroll_overflow(
 
 	/* What each child and what is inside it reach. */
 	for (child = box->first_child; child != NULL; child = child->next) {
-		if (child->out_of_flow)
+		if (child->out_of_flow) {
+			/* Where a box out of the flow counts depends on what is measured. */
+			measure->loose = 1;
 			scroll_placed(child, measure, within, depth, left, top, right, bottom);
-		else
+		} else {
 			scroll_child(child, measure, within, lines, depth, left, top, right, bottom);
+		}
 	}
 }
 
@@ -938,7 +1040,9 @@ scroll_overflow(
  * some area, a transformed one is mapped as a whole, and a sticky one counts
  * where it is before its pin moved it.  A box that clips, and one of no width
  * or height, is gathered apart: what escapes it goes past it to the rectangle.
- * lines says that the child is among lines of text.
+ * What a block covers is kept on it, unless something in it may change what it
+ * covers with no layout of it, and stands for the walk while it holds.  lines
+ * says that the child is among lines of text.
  */
 static void
 scroll_child(
@@ -962,9 +1066,21 @@ scroll_child(
 	unsigned axes;
 	int apart;
 	int mapped;
+	int moves;
+	int block;
+	int kept;
+	int outer;
 
 	/* Among lines the fragments count; an inline box may hold floats and boxes out of the flow. */
-	mapped = layout_paint_map(child, &map);
+	/* The box's own map (a 3D context's chain leads past its parent, whose area is measured here). */
+	mapped = layout_paint_map_own(child, &map);
+
+	/* A box that may change what it covers with no layout keeps the boxes around it from keeping what they cover. */
+	moves = scroll_moves(child, mapped);
+	if (moves)
+		measure->loose = 1;
+
+	/* An inline box among lines has no area of its own: what is inside it counts. */
 	if (lines && !child->out_of_flow && child->floating == CSS_FLOAT_NONE && !mapped && child->kind == LAYOUT_INLINE) {
 		scroll_overflow(child, measure, within, depth + 1, left, top, right, bottom);
 		return;
@@ -978,36 +1094,71 @@ scroll_child(
 	y1 = scroll_clamp_unit((int64_t)y0 + child->border[CSS_TOP] + child->padding[CSS_TOP] + child->height +
 	    child->padding[CSS_BOTTOM] + child->border[CSS_BOTTOM]);
 
-	/* A box that clips, or of no area, is gathered apart. */
-	axes = layout_clip_axes(child);
-	apart = 0;
-	if (axes != 0U)
-		apart = 1;
-	else if (x1 <= x0 || y1 <= y0)
-		apart = 1;
-	holder = within;
-	if (apart)
-		holder = child;
+	/* Only a block keeps what it covers. */
+	block = 0;
+	if (child->kind == LAYOUT_BLOCK || child->kind == LAYOUT_ANONYMOUS_BLOCK)
+		block = 1;
 
-	/* Its own border box, when it has an area, and what is inside it. */
-	inner[0] = INT32_MAX;
-	inner[1] = INT32_MAX;
-	inner[2] = INT32_MIN;
-	inner[3] = INT32_MIN;
-	if (x1 > x0 && y1 > y0)
+	/* What it covered when last walked stands while its border box is the size it was then. */
+	kept = 0;
+	if (block &&
+	    child->cover_known &&
+	    child->cover_width == x1 - x0 &&
+	    child->cover_height == y1 - y0)
+		kept = 1;
+
+	/* Takes what was kept, or walks what is inside the box. */
+	if (kept) {
+		inner[0] = scroll_clamp_unit((int64_t)x0 + child->cover[0]);
+		inner[1] = scroll_clamp_unit((int64_t)y0 + child->cover[1]);
+		inner[2] = scroll_clamp_unit((int64_t)x0 + child->cover[2]);
+		inner[3] = scroll_clamp_unit((int64_t)y0 + child->cover[3]);
+	} else {
+		/* What this walk finds inside it is told apart from what was found before. */
+		outer = measure->loose;
+		measure->loose = moves;
+		measure->walked++;
+
+		/* A box that clips, or of no area, is gathered apart. */
+		axes = layout_clip_axes(child);
+		apart = 0;
+		if (axes != 0U)
+			apart = 1;
+		else if (x1 <= x0 || y1 <= y0)
+			apart = 1;
+		holder = within;
+		if (apart) {
+			holder = child;
+			measure->loose = 1;
+		}
+
+		/* Its own border box, when it has an area, and what is inside it. */
+		inner[0] = INT32_MAX;
+		inner[1] = INT32_MAX;
+		inner[2] = INT32_MIN;
+		inner[3] = INT32_MIN;
+		if (x1 > x0 && y1 > y0)
+			scroll_widen(x0, y0, x1, y1, &inner[0], &inner[1], &inner[2], &inner[3]);
+		scroll_overflow_below(child, measure, holder, depth + 1, &inner[0], &inner[1], &inner[2], &inner[3]);
+
+		/* What escapes it is no content of it (nor cut, mapped or moved as it is). */
+		if (apart)
+			scroll_escapes(child, child, measure, within, depth, left, top, right, bottom);
+
+		/* A box with no area of its own or inside it counts for nothing. */
+		if (inner[0] >= inner[2] || inner[1] >= inner[3]) {
+			measure->loose |= outer;
+			return;
+		}
+
+		/* A box of no area holding something is as long as it says (the height a list of placed rows gives a box of no width). */
 		scroll_widen(x0, y0, x1, y1, &inner[0], &inner[1], &inner[2], &inner[3]);
-	scroll_overflow_below(child, measure, holder, depth + 1, &inner[0], &inner[1], &inner[2], &inner[3]);
 
-	/* What escapes it is no content of it (nor cut, mapped or moved as it is). */
-	if (apart)
-		scroll_escapes(child, child, measure, within, depth, left, top, right, bottom);
-
-	/* A box with no area of its own or inside it counts for nothing. */
-	if (inner[0] >= inner[2] || inner[1] >= inner[3])
-		return;
-
-	/* A box of no area holding something is as long as it says (the height a list of placed rows gives a box of no width). */
-	scroll_widen(x0, y0, x1, y1, &inner[0], &inner[1], &inner[2], &inner[3]);
+		/* Kept for the next walk, when nothing in it moves apart from a layout. */
+		if (block && !measure->loose)
+			scroll_keep((struct layout_box *)child, x1 - x0, y1 - y0, inner);
+		measure->loose |= outer;
+	}
 
 	/* A transformed child: what it covers, mapped as a whole. */
 	if (mapped)
@@ -1299,4 +1450,62 @@ scroll_clamp_unit(
 
 	/* Reports the value within layout_unit range. */
 	return (layout_unit)value;
+}
+
+/*
+ * Tells whether a box may cover something else, or somewhere else, with no layout of it: what is placed apart from the
+ * flow or moved by what is painted or scrolled.
+ */
+static int
+scroll_moves(
+	const struct layout_box *box,
+	int mapped)
+{
+	const struct css_style *style;
+	double x;
+	double y;
+	int moves;
+
+	/* One out of the flow, mapped, or moved by its pin. */
+	if (box->out_of_flow || mapped)
+		return 1;
+	if (box->sticky_dx != 0 || box->sticky_dy != 0)
+		return 1;
+
+	/* One placed by a position other than in its flow. */
+	style = box->style;
+	if (style->position != CSS_POSITION_STATIC && style->position != CSS_POSITION_RELATIVE)
+		return 1;
+
+	/* One whose transform or motion may change with no layout. */
+	if (style->transform_set ||
+	    style->transform_own != 0 ||
+	    style->transition_duration != NULL)
+		return 1;
+	moves = css_style_animates(style);
+	if (moves)
+		return 1;
+
+	/* One whose content is moved by its scroll. */
+	moves = layout_scroll_offset(box, &x, &y);
+
+	/* Succeeded: whether it is scrolled. */
+	return moves;
+}
+
+/* Keeps on a box what it covers, from its corner, with the size of its border box. */
+static void
+scroll_keep(
+	struct layout_box *box,
+	layout_unit width,
+	layout_unit height,
+	const layout_unit *inner)
+{
+	box->cover[0] = scroll_clamp_unit((int64_t)inner[0] - box->x);
+	box->cover[1] = scroll_clamp_unit((int64_t)inner[1] - box->y);
+	box->cover[2] = scroll_clamp_unit((int64_t)inner[2] - box->x);
+	box->cover[3] = scroll_clamp_unit((int64_t)inner[3] - box->y);
+	box->cover_width = width;
+	box->cover_height = height;
+	box->cover_known = 1;
 }

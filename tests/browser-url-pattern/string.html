@@ -1,0 +1,15 @@
+<!DOCTYPE html><meta charset="utf-8"><title>string</title><script src="lib.js"></script>
+<script>
+var B = 'https://b.example:81/d/e?q#h';
+['https://x.example/a?b#c', 'https://x.example', 'https://x.example/', 'https://x.example/a', 'https://x.example/a?b', 'https://x.example/a#c', 'https://x.example?b', 'https://x.example#c',
+ 'https://x.example:8080/a', 'https://x.example:443/a', 'https://x.example:*/a', 'https://x.example:80:p/', 'https://*.example/*', 'https://{*.}?example.com/*', 'http{s}?://x.example/a', '*://x.example/', ':p://x.example/',
+ 'https://u:p@x.example/', 'https://u@x.example/', 'https://:u:pw@x.example/', 'https://u\\:p@x.example/', 'https://x.example/:a?', 'https://x.example/:a\\?b', 'https://x.example/a{?b}', 'https://x.example/{a}?b', 'https://x.example/a*?b', 'https://x.example/(a)?b', 'https://x.example/a??b',
+ 'https://[::1]/a', 'https://[::1]:80/a', 'https://[\\:\\::n]/', 'data:foo', 'data\\:foo', 'data:text/:a', 'foo:bar', 'foo\\:bar', 'foo://bar/baz', 'mailto:a@b.example', 'about:blank', 'javascript:x', '*', ':a', 'a', '/a', '?a', '#a', '//x.example/a', 'https:/x', 'https:x', '(https)://x.example/', 'https://x.example/a/../b', 'https://X.EXAMPLE/A', 'https://日本.example/日本', 'https://x.example/a b', 'https://x.example/%7Ea',
+ 'https://(sub.)?x.example/', 'https://x.example/(foo)?bar', 'https://x.example/a?q=:v&*#:h', 'https://x.example/a?q=(\\d+)', ' https://x.example/', 'file:///a/*', 'https://x.example\\/a', 'ws{s}?://x.example/:room', 'https://x.example/:a:b', 'https://{sub.}?x.example/a{/b}?', '**', '{https}://x.example/'
+].forEach(function (s) { row('S ' + s, [s]); });
+['a', '/a', '../a', './a', '', '?a', '#a', '?a#b', '*', ':a', '/:a/*', '//x.example/a', 'https://x.example/a', 'https:a', '{/a}?', '/a?b', ':a?b', '/a\\?b', 'a/../b', '../../../a', '{a}', '(a)', 'a:b', ':80/a'].forEach(function (s) { row('B ' + s, [s, B]); });
+row('base special', ['a', 'data:x']); row('base file', ['a', 'file:///x/y']); row('base file 2', ['/a', 'file:///x/y']);
+['/a/:b/c', '/a/:b?', '/a/:b*', '/a{/b}?', '/a{b}?', '/a/{b}c', '/a{:b}c', '/a/:b(.*)', '/a/(.*)', '/a/*', '/a/(.*)?', '/a/([^\\/]+?)', '/a/:b([^\\/]+?)', '/:a{b}', '/:a{ }', '/{:a}b', '/:a(x)y', '/(a)b', '/{(a)}b', '/{a}{b}', '/{a}', '/\\a', '/\\:', '/a\\{b\\}', '/{:a/}?b', '/a.:b', '/{.:b}', '/{a/:b}', '/*a', '/{*}a', '/:a*b', '/:a.', '/:a\\.', '/{:a}1', '/:a/b', '{/:a/}', '/:a{*}', '*{a}', '**', '*(x)', '/x{y*z}?', '/{(.*)}?x', '/:0', '/{:a}(b)', '/a%2fb', '/a^b', '/a"b', '/a<b', '/é:a'].forEach(function (s) { row('N ' + s, [{ pathname: s }]); });
+['a:b.c', 'a{.b}?.c', '{a.}*b', ':a(.*)', ':a([^\\.]+?)', '*.*'].forEach(function (s) { row('H ' + s, [{ hostname: s }]); });
+['a=:b&c', '*a', ':a(.*)', ':a([^\\/]+?)', ''].forEach(function (s) { row('Q ' + s, [{ search: s }]); });
+</script>

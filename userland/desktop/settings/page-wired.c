@@ -6,15 +6,14 @@
  */
 
 /*
- * The Ethernet page's IP card of each wired interface (ws089-p022): how
- * it is configured (DHCP or a static address) and its router, its IPv6
- * addresses (the global ones, then the link-local ones, each with its
- * prefix length, or "None") and the router of its IPv6 default route, and
- * Edit; while edited, the choice of DHCP or a static address, the address,
- * subnet mask and router of a static one, two DNS servers, the IPv6 as
- * before (the network gives it by itself; it is not edited here), and Apply
- * and Cancel (wired.c checks and sends them).  "Use DHCP" puts a static
- * interface back on DHCP at once.
+ * The Ethernet page's IP card of each wired interface: how it is configured
+ * (DHCP or a static address) and its router, its IPv6 addresses (the global
+ * ones, then the link-local ones, each with its prefix length, or "None") and
+ * the router of its IPv6 default route, and Edit; while edited, the choice of
+ * DHCP or a static address, the address, subnet mask and router of a static
+ * one, two DNS servers, the IPv6 as before (the network gives it by itself;
+ * it is not edited here), and Apply and Cancel (wired.c checks and sends
+ * them).  "Use DHCP" puts a static interface back on DHCP at once.
  *
  * Tab moves between the fields that count, Enter applies, Esc cancels.
  */
@@ -358,7 +357,7 @@ wired_field_draw(
 		return;
 	}
 
-	/* libkeiland's field, plain: an address takes no input method (ws090-p007). */
+	/* libkeiland's field, plain: an address takes no input method. */
 	focused = 0;
 	if (wired->focus == index)
 		focused = 1;

@@ -32,6 +32,7 @@
 #include "js/builtin.h"
 
 #include <errno.h>
+#include <float.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -85,10 +86,11 @@ static int surface_group_own(struct vm_realm *realm, struct vm_object *object, c
 static int surface_group_host(struct bind_window *window, unsigned group, struct vm_object **host);
 static int surface_group_add_native(struct vm_realm *realm, struct vm_object *host, const struct bind_group_native *native, unsigned group);
 static int surface_group_native_registry(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int surface_group_native_prototype(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int surface_group_native_exception(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int surface_group_native_tokens(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int surface_group_native_internals(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int surface_group_native_lower(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int surface_group_native_append(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int surface_group_native_brand(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int surface_group_tokens_array(struct vm_realm *realm, const struct wb_units *source, const struct css_token *tokens, size_t count, vm_value *result);
 static int surface_group_token_fields(struct vm_realm *realm, const struct wb_units *source, const struct css_token *token, struct vm_object *array, uint32_t first);
@@ -98,11 +100,13 @@ static int surface_group_string(struct vm_realm *realm, const uint16_t *units, s
 /* The natives every group's host has; the names are what the scripts call them.  Constant for the life of the program. */
 static const struct bind_group_native surface_group_common[] = {
 	{ "registry", 1, surface_group_native_registry },
-	{ "prototype", 1, surface_group_native_prototype },
+	{ "prototype", 1, bind_surface_group_prototype },
 	{ "domException", 2, surface_group_native_exception },
 	{ "tokens", 1, surface_group_native_tokens },
 	{ "lower", 1, surface_group_native_lower },
+	{ "append", 2, surface_group_native_append },
 	{ "brand", 2, surface_group_native_brand },
+	{ "internals", 1, surface_group_native_internals },
 	{ NULL, 0, NULL }
 };
 
@@ -118,12 +122,33 @@ static const struct surface_group_primordial surface_group_primordials[] = {
 	{ "weakMapSet", JS_PRIMORDIAL_WEAK_MAP_SET },
 	{ "TypeError", JS_PRIMORDIAL_TYPE_ERROR },
 	{ "RangeError", JS_PRIMORDIAL_RANGE_ERROR },
-	{ "symbolIterator", JS_PRIMORDIAL_SYMBOL_ITERATOR }
+	{ "symbolIterator", JS_PRIMORDIAL_SYMBOL_ITERATOR },
+	{ "symbolToStringTag", JS_PRIMORDIAL_SYMBOL_TO_STRING_TAG },
+	{ "iteratorPrototype", JS_PRIMORDIAL_ITERATOR_PROTOTYPE },
+	{ "Proxy", JS_PRIMORDIAL_PROXY },
+	{ "reflectGet", JS_PRIMORDIAL_REFLECT_GET },
+	{ "reflectSet", JS_PRIMORDIAL_REFLECT_SET },
+	{ "reflectHas", JS_PRIMORDIAL_REFLECT_HAS },
+	{ "reflectOwnKeys", JS_PRIMORDIAL_REFLECT_OWN_KEYS },
+	{ "reflectDeleteProperty", JS_PRIMORDIAL_REFLECT_DELETE_PROPERTY },
+	{ "reflectDefineProperty", JS_PRIMORDIAL_REFLECT_DEFINE_PROPERTY },
+	{ "toPrecision", JS_PRIMORDIAL_NUMBER_TO_PRECISION }
 };
 
 /* The groups and their natives.  Constant for the life of the program. */
 static const struct surface_group_natives surface_group_lists[] = {
-	{ "geometry", bind_geometry_natives }
+	{ "geometry", bind_geometry_natives },
+	{ "svg-values", bind_svg_values_natives },
+	{ "locks", bind_lock_group_natives },
+	{ "scheduler", bind_scheduler_group_natives },
+	{ "streams-bytes", bind_streams_group_natives },
+	{ "trusted-types", bind_trusted_natives },
+	{ "typed-om", bind_typed_om_natives },
+	{ "typed-om-map", bind_typed_om_map_natives },
+	{ "typed-om-reify", bind_typed_om_reify_natives },
+	{ "typed-om-style", bind_typed_om_style_natives },
+	{ "url-pattern", bind_url_pattern_natives },
+	{ "web-audio", bind_web_audio_natives }
 };
 
 /*
@@ -415,6 +440,61 @@ bind_surface_script_construct(
 }
 
 /*
+ * Calls a function of the group that implements an interface of the table (by
+ * the interface's name), in the running realm's window, with arguments that are
+ * no cells (numbers) or that the caller has pinned.  For a member written in C
+ * that gives an object of a script group.
+ */
+int
+bind_surface_group_call(
+	struct vm_realm *realm,
+	const char *interface,
+	const char *name,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct surface_interface *entry;
+	struct bind_window *window;
+	struct vm_object *group;
+	vm_value function;
+	uint32_t number;
+	size_t mark;
+	int error;
+
+	/* Finds the interface's group entry in the surface table. */
+	window = bind_window_of(realm);
+	if (window == NULL || window->surface_groups == NULL)
+		return EINVAL;
+	error = bind_surface_number(interface, &number);
+	if (error != 0)
+		return error;
+	entry = bind_surface_entry(number);
+	if (entry == NULL)
+		return EINVAL;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &function);
+	function = VM_VALUE_UNDEFINED;
+
+	/* Loads the group and calls its function. */
+	group = NULL;
+	error = bind_surface_group(window, entry->group, &group);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+	error = surface_group_own(realm, group, name, &function);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+	error = vm_call(realm, function, VM_VALUE_UNDEFINED, args, count, result);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+
+	/* Succeeded: what the function returned. */
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/*
  * Reads the numeric fields of a script-backed geometry object (DOMPoint,
  * DOMPointReadOnly, DOMQuad, DOMMatrix or DOMMatrixReadOnly) through the
  * unmodifiable geometry script group without invoking page-replaceable getters.
@@ -464,6 +544,55 @@ bind_surface_geometry_read(
 		return vm_pin_return(realm->heap, mark, error);
 
 	/* Succeeded: the numbers array, or null. */
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/* Gives navigator.locks: what the script group "locks" makes once for the window. */
+int
+bind_surface_lock_manager(
+	struct vm_realm *realm,
+	vm_value *result)
+{
+	const struct surface_interface *entry;
+	struct bind_window *window;
+	struct vm_object *group;
+	vm_value function;
+	vm_value argument;
+	uint32_t number;
+	size_t mark;
+	int error;
+
+	/* Finds the group of LockManager in the surface table. */
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	if (window == NULL || window->surface_groups == NULL)
+		return EINVAL;
+	error = bind_surface_number("LockManager", &number);
+	if (error != 0)
+		return error;
+	entry = bind_surface_entry(number);
+	if (entry == NULL)
+		return EINVAL;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &function);
+
+	/* Loads the group and calls its maker of the manager. */
+	group = NULL;
+	error = bind_surface_group(window, entry->group, &group);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+	function = VM_VALUE_UNDEFINED;
+	error = surface_group_own(realm, group, "__manager", &function);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+	argument = VM_VALUE_UNDEFINED;
+	error = surface_group_run(realm, function, &argument, NULL, 0U, result);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+
+	/* Succeeded: the manager. */
 	return vm_pin_return(realm->heap, mark, 0);
 }
 
@@ -569,9 +698,9 @@ surface_group_forward(
 	vm_pin_local(realm->heap, &function);
 	vm_pin_argument(realm->heap, &this_value);
 
-	/* The group and the member's function in it. */
+	/* The group that implements the member, which need not be the constructor's, and the member's function in it. */
 	group = NULL;
-	error = bind_surface_group(window, entry->group, &group);
+	error = bind_surface_group(window, member->group, &group);
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
 	function = VM_VALUE_UNDEFINED;
@@ -593,9 +722,8 @@ surface_group_forward(
 
 /*
  * Calls a function with *first (when first is not NULL) and then the
- * arguments.  A longer list than the C stack's is allocated: the arguments it
- * copies stay where the caller keeps them, so a collection that runs during
- * the call pins the cells they refer to and the copies stay right.
+ * arguments.  A longer list than the C stack's is allocated, and whichever
+ * buffer holds the arguments is pinned across the call.
  */
 static int
 surface_group_run(
@@ -606,52 +734,61 @@ surface_group_run(
 	unsigned count,
 	vm_value *result)
 {
+	struct vm_pin_vector pin;
 	vm_value fixed[SURFACE_GROUP_ARGUMENTS];
-	vm_value *list;
+	vm_value *allocated;
+	size_t filled;
 	unsigned total;
 	unsigned index;
 	unsigned offset;
 	size_t mark;
-	size_t slot;
 	int error;
 
 	/* The list's length: the arguments and the first value. */
 	offset = 0;
 	if (first != NULL)
 		offset = 1U;
-	if (count > UINT32_MAX / sizeof(*list) - 1U)
+	if (count > UINT32_MAX / sizeof(*allocated) - 1U)
 		return ENOMEM;
 	total = count + offset;
 
-	/* Keeps in slots what is read after a call that may collect. */
-	mark = vm_pin_enter(realm->heap);
-	for (slot = 0; slot < SURFACE_GROUP_ARGUMENTS; slot++)
-		fixed[slot] = VM_VALUE_UNDEFINED;
-	vm_pin_local_values(realm->heap, fixed, SURFACE_GROUP_ARGUMENTS);
-
 	/* Takes the C stack's list, or allocates one that is long enough. */
-	list = fixed;
-	if (total > SURFACE_GROUP_ARGUMENTS) {
-		list = malloc((size_t)total * sizeof(*list));
-		if (list == NULL)
-			return vm_pin_return(realm->heap, mark, ENOMEM);
+	if (total <= SURFACE_GROUP_ARGUMENTS) {
+		for (index = 0; index < SURFACE_GROUP_ARGUMENTS; index++)
+			fixed[index] = VM_VALUE_UNDEFINED;
+		if (first != NULL)
+			fixed[0] = *first;
+		for (index = 0; index < count; index++)
+			fixed[offset + index] = args[index];
+
+		/* Pins the C stack's argument array across the call. */
+		mark = vm_pin_enter(realm->heap);
+		vm_pin_local_values(realm->heap, fixed, SURFACE_GROUP_ARGUMENTS);
+		error = vm_call(realm, function, VM_VALUE_UNDEFINED, fixed, total, result);
+		vm_pin_leave(realm->heap, mark);
+	} else {
+		allocated = malloc((size_t)total * sizeof(*allocated));
+		if (allocated == NULL)
+			return ENOMEM;
+		if (first != NULL)
+			allocated[0] = *first;
+		for (index = 0; index < count; index++)
+			allocated[offset + index] = args[index];
+
+		/* Pins the allocated argument list across the call and clears it before freeing. */
+		filled = (size_t)total;
+		mark = vm_pin_enter(realm->heap);
+		vm_pin_vector(realm->heap, &pin, &allocated, &filled);
+		error = vm_call(realm, function, VM_VALUE_UNDEFINED, allocated, total, result);
+		filled = 0U;
+		vm_pin_leave(realm->heap, mark);
+		free(allocated);
 	}
-
-	/* The first value and the arguments, in order. */
-	if (first != NULL)
-		list[0] = *first;
-	for (index = 0; index < count; index++)
-		list[offset + index] = args[index];
-
-	/* Calls the function with the list. */
-	error = vm_call(realm, function, VM_VALUE_UNDEFINED, list, total, result);
-	if (list != fixed)
-		free(list);
 	if (error != 0)
-		return vm_pin_return(realm->heap, mark, error);
+		return error;
 
 	/* Succeeded: the function's result. */
-	return vm_pin_return(realm->heap, mark, 0);
+	return 0;
 }
 
 /*
@@ -750,7 +887,7 @@ surface_group_host(
 	size_t mark;
 	int error;
 
-	/* The group's own natives, by its name. */
+	/* The group's own natives, by its name; a group the list does not have has only the common ones. */
 	name = bind_surface_group_name(group);
 	if (name == NULL)
 		return EINVAL;
@@ -761,8 +898,6 @@ surface_group_host(
 			break;
 		}
 	}
-	if (own == NULL)
-		return EINVAL;
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(window->realm->heap);
@@ -797,7 +932,7 @@ surface_group_host(
 	}
 
 	/* The group's natives. */
-	for (index = 0; own[index].name != NULL; index++) {
+	for (index = 0; own != NULL && own[index].name != NULL; index++) {
 		error = surface_group_add_native(realm, vm_object_of(made), &own[index], group);
 		if (error != 0)
 			return vm_pin_return(window->realm->heap, mark, error);
@@ -900,9 +1035,13 @@ surface_group_native_registry(
 	return 0;
 }
 
-/* prototype(name): the prototype object of an interface of the table. */
-static int
-surface_group_native_prototype(
+/*
+ * prototype(name): the prototype object of an interface of the table, made
+ * when it is not yet, whatever the page did with the global object's name.
+ * The groups' hosts have it, and the prelude's natives as surfacePrototype.
+ */
+int
+bind_surface_group_prototype(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
@@ -1143,6 +1282,12 @@ surface_group_token_fields(
 	name_length = 0;
 	if (kind == SURFACE_TOKEN_NUMBER || kind == SURFACE_TOKEN_PERCENTAGE || kind == SURFACE_TOKEN_DIMENSION)
 		number = token->number;
+
+	/* A number past a float's largest reads as it, as in the other browsers. */
+	if (number > (double)FLT_MAX)
+		number = (double)FLT_MAX;
+	if (number < -(double)FLT_MAX)
+		number = -(double)FLT_MAX;
 	if (kind == SURFACE_TOKEN_IDENT || kind == SURFACE_TOKEN_FUNCTION || kind == SURFACE_TOKEN_DIMENSION) {
 		name = token->text;
 		name_length = token->length;
@@ -1233,6 +1378,63 @@ surface_group_string(
 	return 0;
 }
 
+/*
+ * internals(name): the functions another group keeps for the groups built on
+ * it, evaluating that group when the window has not yet.
+ */
+static int
+surface_group_native_internals(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct vm_object *object;
+	const struct vm_string *string;
+	const char *name;
+	vm_value given;
+	unsigned group;
+	int status;
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The name, a string the script writes. */
+	given = js_argument(args, count, 0);
+	if (!vm_value_is_string(given))
+		return EINVAL;
+	string = (const struct vm_string *)vm_value_as_cell(given);
+
+	/* A window that has let its table go has no groups. */
+	window = bind_window_of(realm);
+	if (window == NULL || window->surface_groups == NULL) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+
+	/* The group of the name. */
+	for (group = 1U; (name = bind_surface_group_name(group)) != NULL; group++) {
+		if (vm_string_equal_ascii(string, name))
+			break;
+	}
+	if (name == NULL)
+		return EINVAL;
+	object = NULL;
+	error = bind_surface_group(window, group, &object);
+	if (error != 0)
+		return error;
+
+	/* What it keeps for the others. */
+	error = surface_group_own(realm, object, "internals", result);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the group's functions. */
+	return 0;
+}
+
 /* lower(text): a string with its ASCII letters in lower case. */
 static int
 surface_group_native_lower(
@@ -1273,6 +1475,41 @@ surface_group_native_lower(
 		return error;
 
 	/* Succeeded: the string. */
+	return 0;
+}
+
+/* append(list, value): value as an own property at the end of the array list, past any setter a page put on Array.prototype. */
+static int
+surface_group_native_append(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_object *list;
+	vm_value given;
+	vm_value value;
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The list, an array of the script's own. */
+	given = js_argument(args, count, 0);
+	if (!vm_value_is_object(given))
+		return EINVAL;
+	list = vm_object_of(given);
+	if ((list->flags & VM_OBJECT_ARRAY) == 0U)
+		return EINVAL;
+
+	/* The value at the end: a list holds far fewer elements than an int32 counts. */
+	value = js_argument(args, count, 1);
+	error = vm_object_define(realm->heap, list, vm_value_int32((int32_t)list->length), value, VM_PROPERTY_DEFAULT);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: nothing is given back. */
+	*result = VM_VALUE_UNDEFINED;
 	return 0;
 }
 

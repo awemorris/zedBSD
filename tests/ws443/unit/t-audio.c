@@ -40,6 +40,7 @@
 
 #include <drivers/audio/pci-ace.h>
 #include <kern/clock.h>
+#include <kern/thread.h>
 
 #include "ace-internal.h"
 #include "ace-test.h"
@@ -66,6 +67,7 @@
 #define SDW_END		0x38000U
 #define CDNS_BASE	0x30100U
 #define CDNS_BASE_END	0x30180U
+#define CDNS_INTSTAT	0x44U
 #define CDNS_IP		0x34100U
 #define CDNS_IP_END	0x341A8U
 
@@ -150,6 +152,7 @@ static pthread_mutex_t world_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t main_thread;
 
 static unsigned link_pending;
+static unsigned link_seen;	/* the manager's causes were read while the interrupt was raised; under world_mutex */
 static uint32_t intsts_value;
 static unsigned sdw_accesses_without_power;
 static unsigned lock_violations;
@@ -164,6 +167,7 @@ struct sim {
 	unsigned crst_stuck;	/* how many times the controller's reset is not left */
 	unsigned last_hp;
 	unsigned last_spk;
+	unsigned last_chen;
 	unsigned spk_silent;	/* the tweeter amplifiers never report their start or stop */
 	unsigned run_rises;	/* how many times the DMA was started */
 	uint64_t entry0;	/* the first entry of the list at the last start */
@@ -173,6 +177,7 @@ struct sim {
 	unsigned bad_starts;
 	unsigned hs_silent;	/* the headset type detect never reports its end */
 	unsigned nak_after_cap_chen;	/* after the recording port's channel enable the codec stops answering */
+	unsigned vanish_in_frame;	/* the codec leaves the bus for 300 ms once an amplifier read is half sent */
 };
 static struct sim sim;
 
@@ -278,8 +283,10 @@ static void
 codec_react(void)
 {
 	uint32_t word;
+	unsigned pll_on;
 	unsigned hp;
 	unsigned spk;
+	unsigned chen;
 
 	/* The clock enable is answered by the ready bit, and its disable clears it. */
 	word = sdwmodel_peripheral_get_word(&manager, 0, 0x14000);
@@ -288,19 +295,37 @@ codec_react(void)
 	if ((word & 1U) == 0U)
 		sdwmodel_peripheral_set_word(&manager, 0, 0x1B30C, 0);
 
+	/* The amplifiers only complete their start-up while the PLL feeds MCLK. */
+	pll_on = 0;
+	if ((word & 1U) != 0U && sdwmodel_peripheral_get_word(&manager, 0, 0x7004) == 1U)
+		pll_on = 1;
+
 	/* The amplifier enable and disable are answered by the start and stop bits. */
 	hp = sdwmodel_peripheral_get_word(&manager, 0, 0x1011C) & 1U;
 	if (hp != sim.last_hp) {
 		sim.last_hp = hp;
-		sdwmodel_peripheral_set_word(&manager, 0, 0x1B318, hp != 0U ? 0x800U : 0x400U);
+		if (hp == 0U) {
+			sdwmodel_peripheral_set_word(&manager, 0, 0x1B318, 0x400U);
+		} else if (pll_on != 0U) {
+			sdwmodel_peripheral_set_word(&manager, 0, 0x1B318, 0x800U);
+		} else {
+			sdwmodel_peripheral_set_word(&manager, 0, 0x1B318, 0);
+		}
 	}
 
 	/* The tweeter amplifiers' enable and disable are answered by their start and stop bits. */
 	spk = sdwmodel_peripheral_get_word(&manager, 0, 0x10124) & 3U;
 	if (spk != sim.last_spk) {
 		sim.last_spk = spk;
-		if (sim.spk_silent == 0U)
-			sdwmodel_peripheral_set_word(&manager, 0, 0x1B330, spk != 0U ? 0xC0U : 0x300U);
+		if (sim.spk_silent == 0U) {
+			if (spk == 0U) {
+				sdwmodel_peripheral_set_word(&manager, 0, 0x1B330, 0x300U);
+			} else if (pll_on != 0U) {
+				sdwmodel_peripheral_set_word(&manager, 0, 0x1B330, 0xC0U);
+			} else {
+				sdwmodel_peripheral_set_word(&manager, 0, 0x1B330, 0);
+			}
+		}
 	}
 
 	/* The type detect reports its end as soon as its mode is selected. */
@@ -308,19 +333,36 @@ codec_react(void)
 		sdwmodel_peripheral_set_word(&manager, 0, 0x1B318,
 					     sdwmodel_peripheral_get_word(&manager, 0, 0x1B318) | 0x200U);
 
-	/* After the first channel enable, the codec leaves the next command unanswered. */
-	if (sim.nak_after_chen != 0U &&
-	    (sdwmodel_peripheral_get_byte(&manager, 0, 0x520) != 0U ||
-	     sdwmodel_peripheral_get_byte(&manager, 0, 0x530) != 0U)) {
-		sim.nak_after_chen = 0;
+	/* After the channel enable rises, the codec leaves the next command unanswered. */
+	chen = 0;
+	if (sdwmodel_peripheral_get_byte(&manager, 0, 0x520) != 0U ||
+	    sdwmodel_peripheral_get_byte(&manager, 0, 0x530) != 0U)
+		chen = 1;
+	if (chen != 0U && sim.last_chen == 0U && sim.nak_after_chen != 0U) {
+		sim.nak_after_chen--;
 		manager.peripheral[0].nak_count = 1;
 	}
+	sim.last_chen = chen;
 	if (sim.nak_after_cap_chen != 0U &&
 	    (sdwmodel_peripheral_get_byte(&manager, 0, 0x120) != 0U ||
 	     sdwmodel_peripheral_get_byte(&manager, 0, 0x130) != 0U)) {
 		sim.nak_after_cap_chen = 0;
 		manager.peripheral[0].nak_count = 1;
 	}
+}
+
+/* The codec leaves the bus between the two phases of an amplifier read.  The world mutex is held. */
+static void
+vanish_react(void)
+{
+	if (sim.vanish_in_frame == 0U)
+		return;
+	if (amp_spi.selected < 0 || amp_spi.frame_len != 6U || (amp_spi.frame[0] & 0x80U) == 0U || amp_spi.frame_read != 0)
+		return;
+	sim.vanish_in_frame = 0;
+	manager.peripheral[0].reset_pending = 1;
+	manager.peripheral[0].reset_gone_at_us = fake_clock_us();
+	manager.peripheral[0].reset_back_at_us = fake_clock_us() + 300000U;
 }
 
 /* Checks what a start of the playback DMA needs and remembers the list. */
@@ -408,8 +450,11 @@ world_io(
 			result = 0;
 		} else {
 			result = real->read32(real->context, offset);
+			if (offset == CDNS_BASE + CDNS_INTSTAT)
+				link_seen = A_GET(link_pending);
 		}
 		codec_react();
+		vanish_react();
 		pthread_mutex_unlock(&world_mutex);
 		return result;
 	}
@@ -454,8 +499,16 @@ world_io(
 		value &= ~LCTL_INTSTS;
 		value &= ~0x3F800000U;
 		value |= (value & 0x007F0000U) << 7;
-		if ((value & LCTL_INTEN) != 0 && (old & LCTL_INTEN) == 0)
+
+		/*
+		 * The interrupt is a level: it falls only when the worker has
+		 * served the manager since it was raised.  One raised after
+		 * the worker read the causes stays up over the enable.
+		 */
+		if ((value & LCTL_INTEN) != 0 && link_seen != 0) {
+			link_seen = 0;
 			A_SET(link_pending, 0);
+		}
 	} else if (offset == LSYNC && width == 4) {
 		value &= ~SYNCPU;
 	} else if (offset == ACE_REG_STATESTS && width == 2) {
@@ -520,6 +573,7 @@ world(void)
 
 	pthread_mutex_lock(&world_mutex);
 	A_SET(link_pending, 0);
+	link_seen = 0;
 	A_SET(intsts_value, 0);
 	A_SET(sdw_accesses_without_power, 0);
 	A_SET(lock_violations, 0);
@@ -626,6 +680,28 @@ wait_jack(
 	return 0;
 }
 
+/* Waits until the worker has applied the initial route after reading the jack. */
+static int
+wait_route_ready(
+	unsigned ms)
+{
+	struct ace_controller *ctl;
+	enum ace_out out;
+	unsigned waited;
+
+	ctl = controller();
+	out = ACE_OUT_NONE;
+	for (waited = 0; waited < ms; waited++) {
+		mutex_lock(&ctl->ctl_mutex);
+		out = ctl->route_out;
+		mutex_unlock(&ctl->ctl_mutex);
+		if (out != ACE_OUT_NONE)
+			return 1;
+		usleep(1000);
+	}
+	return 0;
+}
+
 /* Attaches the controller and waits for the device node to be published. */
 static void
 up(void)
@@ -635,6 +711,7 @@ up(void)
 	CHECK(wait_log("ace: setup done in", 5000));
 	CHECK(wait_state(ACE_STATE_READY, 5000));
 	CHECK(wait_jack(5000));
+	CHECK(wait_route_ready(5000));
 }
 
 /* Detaches and checks what must hold at the end of every test. */
@@ -1660,6 +1737,13 @@ test_volume_unusable(void)
 
 	up();
 	ctl = controller();
+
+	/*
+	 * Ends the worker before the states are made up, so it neither wakes
+	 * to requeue a job nor writes the codec; the detach collects it.
+	 */
+	ace_setup_request(ctl, ACE_REQ_STOP);
+	CHECK_EQ_INT(kern_thread_wait_exit_until(ctl->worker, clock_ticks() + kern_ms_to_ticks(5000U)), 0);
 	for (which = 0; which < 5U; which++) {
 		mutex_lock(&ctl->ctl_mutex);
 		if (which < 4U)

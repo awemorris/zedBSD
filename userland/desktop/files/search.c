@@ -6,7 +6,7 @@
  */
 
 /*
- * The search of files (spec §7): the items under a folder whose
+ * The search of files: the items under a folder whose
  * name, extension and kind match the words typed.
  *
  * Words are all required.  kind:image (text, code,

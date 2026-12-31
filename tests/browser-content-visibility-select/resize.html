@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<!-- Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib -->
+<style>
+body { margin: 0 }
+.h { content-visibility: hidden }
+.a { content-visibility: auto; contain-intrinsic-size: 10px 50px }
+</style>
+<div id="c"><div id="x" style="width: 50px; height: 50px"></div></div>
+<div id="d" class="h"><div id="y" style="width: 30px; height: 30px"></div></div>
+<div style="height: 5000px"></div>
+<div id="f" class="a"><div id="z" style="width: 20px; height: 20px"></div></div>
+<script>
+const [c, d, f, x, y, z] = ['c', 'd', 'f', 'x', 'y', 'z'].map(id => document.getElementById(id));
+let log = [];
+function frames(n) {
+	return new Promise(done => {
+		const step = () => n-- > 0 ? requestAnimationFrame(step) : setTimeout(done, 30);
+		step();
+	});
+}
+async function turn(name, act) {
+	log = [];
+	act();
+	await frames(4);
+	console.log('TT ' + name + ': ' + (log.join(' ') || '-'));
+}
+addEventListener('load', async () => {
+	await frames(3);
+	const o = new ResizeObserver(l => { for (const e of l) log.push(e.target.id + '=' + (e.contentRect.width > 700 ? 'wide' : e.contentRect.width) + 'x' + e.contentRect.height); });
+	await turn('observed', () => { for (const e of [x, y, z, c, d, f]) o.observe(e); });
+	await turn('hidden and resized', () => { c.className = 'h'; x.style.width = '100px'; });
+	await turn('shown', () => { c.className = ''; });
+	await turn('hidden, not resized', () => { c.className = 'h'; });
+	await turn('shown again', () => { c.className = ''; });
+	await turn('hidden and measured', () => { c.className = 'h'; x.style.width = '70px'; log.push(x.offsetWidth); });
+	await turn('removed while hidden', () => { x.remove(); });
+	await turn('put back while hidden', () => { c.append(x); });
+	await turn('shown at last', () => { c.className = ''; });
+	await turn('the other shown', () => { d.className = ''; });
+	await turn('display none', () => { d.style.display = 'none'; });
+	await turn('scrolled to', () => { f.scrollIntoView(); });
+	await turn('scrolled away and resized', () => { scrollTo(0, 0); });
+	await turn('resized while skipped', () => { z.style.width = '44px'; });
+	await turn('scrolled to again', () => { f.scrollIntoView(); });
+});
+</script>

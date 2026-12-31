@@ -15,6 +15,7 @@ RDP_SOURCES := \
 	userland/desktop/rdp/view-text.c \
 	userland/desktop/rdp/session-window.c \
 	userland/desktop/rdp/rdp-client.c \
+	userland/desktop/rdp/rdp-audio.c \
 	userland/desktop/rdp/input.c \
 	userland/desktop/rdp/store.c \
 	userland/desktop/librdp/rdp-tls.c \

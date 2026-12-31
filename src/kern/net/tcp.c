@@ -116,6 +116,7 @@
 #include "wire.h"
 #include <kern/kcrt.h>
 
+#include <hal/hal.h>
 #include <uapi/netinet.h>
 #include <uapi/errno.h>
 #include <uapi/sysctl.h>
@@ -684,11 +685,12 @@ struct tcp_syn_offer {
 /*
  * What tcp_segment_input has read of a segment on an established
  * connection, for the receive fast path (tcp_input_fast): its sequence and
- * acknowledgement numbers, flags, header length, payload bytes, segments
- * and whether it carries timestamps, with its TSval.  A packet GRO merged
- * comes with its segments' count and all their payload (the head's own in
- * head_payload), and window_sequence is its last segment's sequence number,
- * which the window came with (the sequence, for one segment).
+ * acknowledgement numbers, flags, header length, payload bytes, segments,
+ * whether it carries timestamps with its TSval, and the tick clock read
+ * once for the segment.  A packet GRO merged comes with its segments'
+ * count and all their payload (the head's own in head_payload), and
+ * window_sequence is its last segment's sequence number, which the window
+ * came with (the sequence, for one segment).
  */
 struct tcp_input_facts {
 	uint32_t sequence;
@@ -701,6 +703,7 @@ struct tcp_input_facts {
 	unsigned segments;
 	int timestamped;
 	uint32_t timestamp;
+	uint64_t now;
 };
 
 /*
@@ -1083,6 +1086,14 @@ static const unsigned tcp_persist_backoff[TCP_PERSIST_SHIFT_MAX + 1U] = {
 };
 
 static struct tcp_endpoint *tcp_sockets;
+/*
+ * The last connection matched by tcp_lookup().
+ *
+ * Guarded by tcp_registry_lock: written only when a connection (never a
+ * listener) is matched by the list walk, and cleared under the same lock
+ * before an endpoint is unlinked from tcp_sockets and freed.
+ */
+static struct tcp_endpoint *tcp_lookup_last;
 static uint16_t next_ephemeral;
 static struct spinlock tcp_registry_lock;
 
@@ -1362,6 +1373,7 @@ static int tcp_persist_applies_locked(const struct tcp_endpoint *endpoint);
 static uint64_t tcp_persist_interval_locked(const struct tcp_endpoint *endpoint);
 static int tcp_persist_given_up_locked(const struct tcp_endpoint *endpoint, uint64_t now);
 static int tcp_maxunack_expired_locked(const struct tcp_endpoint *endpoint, uint64_t now);
+static int tcp_timer_idle(const struct tcp_endpoint *endpoint);
 static int tcp_timer_due_locked(const struct tcp_endpoint *endpoint, uint64_t now);
 static void tcp_persist_leave_locked(struct tcp_endpoint *endpoint);
 static int tcp_oldest_fits_window_locked(const struct tcp_endpoint *endpoint);
@@ -1443,8 +1455,8 @@ static void tcp_discard_init(struct tcp_discard *discard);
 static void tcp_discard_add(struct tcp_discard *discard, struct packet_buf *packet);
 static void tcp_discard_free(struct tcp_discard *discard);
 static uint32_t tcp_in_flight(const struct tcp_endpoint *endpoint);
-static void tcp_retire_acknowledged(struct tcp_endpoint *endpoint, uint32_t acknowledgement, int timestamped, uint32_t echo, struct tcp_discard *discard);
-static int tcp_sack_take_locked(struct tcp_endpoint *endpoint, const struct tcp_wire *tcp, size_t header_length);
+static void tcp_retire_acknowledged(struct tcp_endpoint *endpoint, uint32_t acknowledgement, int timestamped, uint32_t echo, struct tcp_discard *discard, uint64_t now);
+static int tcp_sack_take_locked(struct tcp_endpoint *endpoint, const struct tcp_wire *tcp, size_t header_length, uint64_t now);
 static const uint8_t *tcp_sack_option(const struct tcp_wire *tcp, size_t header_length, unsigned *blocks);
 static uint32_t tcp_now_us(void);
 static uint64_t tcp_now_us64(void);
@@ -1465,10 +1477,10 @@ static void tcp_prr_ack_locked(struct tcp_endpoint *endpoint, uint32_t delivered
 static void tcp_undo_dsack_locked(struct tcp_endpoint *endpoint, uint32_t end);
 static void tcp_undo_try_locked(struct tcp_endpoint *endpoint);
 static void tcp_undo_locked(struct tcp_endpoint *endpoint);
-static int tcp_frto_ack_locked(struct tcp_endpoint *endpoint, uint32_t acknowledgement, int moved);
-static void tcp_frto_fall_back_locked(struct tcp_endpoint *endpoint);
+static int tcp_frto_ack_locked(struct tcp_endpoint *endpoint, uint32_t acknowledgement, int moved, uint64_t now);
+static void tcp_frto_fall_back_locked(struct tcp_endpoint *endpoint, uint64_t now);
 static void tcp_eifel_resend_locked(struct tcp_endpoint *endpoint, uint32_t end);
-static int tcp_eifel_ack_locked(struct tcp_endpoint *endpoint, uint32_t acknowledgement, int timestamped, uint32_t echo);
+static int tcp_eifel_ack_locked(struct tcp_endpoint *endpoint, uint32_t acknowledgement, int timestamped, uint32_t echo, uint64_t now);
 static uint8_t tcp_ecn_output_flags(struct tcp_endpoint *endpoint, uint8_t flags, int pure, int *ae);
 static uint8_t tcp_ecn_cwr_take_locked(struct tcp_endpoint *endpoint, uint8_t flags, size_t length, int resend);
 static void tcp_ecn_accurate_start_locked(struct tcp_endpoint *endpoint);
@@ -1489,7 +1501,7 @@ static void tcp_bbr_start_locked(struct tcp_endpoint *endpoint);
 static unsigned tcp_accecn_option(const struct tcp_wire *tcp, size_t header_length, uint32_t *fields, int *sack);
 static int tcp_sack_oldest_lost_locked(const struct tcp_endpoint *endpoint);
 static void tcp_rack_note_delivered_locked(struct tcp_endpoint *endpoint, const struct tcp_pending *entry);
-static int tcp_rack_detect_locked(struct tcp_endpoint *endpoint, int dsack);
+static int tcp_rack_detect_locked(struct tcp_endpoint *endpoint, int dsack, uint64_t now_tick);
 static void tcp_rack_dsack_locked(struct tcp_endpoint *endpoint, int dsack);
 static uint32_t tcp_rack_reo_wnd_locked(const struct tcp_endpoint *endpoint);
 static int tcp_rack_timer_locked(struct tcp_endpoint *endpoint, uint64_t now);
@@ -1502,7 +1514,7 @@ static void tcp_sack_clear_locked(struct tcp_endpoint *endpoint, int sacked);
 static void tcp_sack_resend(struct tcp_endpoint *endpoint);
 static void tcp_retransmit_clear(struct tcp_endpoint *endpoint);
 static void tcp_reorder_keep(struct tcp_endpoint *endpoint, struct packet_buf **packet, uint32_t sequence);
-static void tcp_reorder_drain(struct tcp_endpoint *endpoint, int discard);
+static void tcp_reorder_drain(struct tcp_endpoint *endpoint, int discard, uint64_t now);
 static void tcp_reorder_free(struct tcp_endpoint *endpoint);
 static void tcp_connect_cancel_locked(struct tcp_endpoint *endpoint, uint32_t generation, struct tcp_discard *discard);
 static int tcp_send_reliable(struct tcp_endpoint *endpoint, uint8_t flags, const void *data, const struct uaccess_pin *pin, size_t pin_offset, size_t length);
@@ -1514,6 +1526,9 @@ static int tcp_accept(struct socket *socket, struct socket **result, struct sock
 static int tcp_connect(struct socket *socket, const struct sockaddr *address, socklen_t length, unsigned io_flags);
 static ssize_t tcp_sendto(struct socket *socket, const void *buffer, size_t length, int flags, const struct sockaddr *address, socklen_t address_length);
 static ssize_t tcp_recvfrom(struct socket *socket, void *buffer, size_t length, int flags, struct sockaddr *address, socklen_t *address_length);
+static ssize_t tcp_recv_user(struct socket *socket, uintptr_t address, size_t length, int flags);
+static int tcp_receive_at_end(const struct tcp_endpoint *endpoint);
+static void tcp_receive_room_told(struct tcp_endpoint *endpoint);
 static uint32_t tcp_receive_window(struct tcp_endpoint *endpoint);
 static uint32_t tcp_receive_offered(const struct tcp_endpoint *endpoint);
 static uint32_t tcp_receive_sws_step(const struct tcp_endpoint *endpoint);
@@ -1546,7 +1561,7 @@ static int tcp_poll(struct socket *socket, short events, short *revents);
 static int tcp_setsockopt(struct socket *socket, int level, int option, const void *value, socklen_t length);
 static int tcp_getsockopt(struct socket *socket, int level, int option, void *value, socklen_t *length);
 static void tcp_keepalive_changed(struct socket *socket);
-static void tcp_keepalive_arm_locked(struct tcp_endpoint *endpoint);
+static void tcp_keepalive_arm_locked(struct tcp_endpoint *endpoint, uint64_t now);
 static int tcp_keepalive_set(struct tcp_endpoint *endpoint, int option, int requested);
 static int tcp_keepalive_get(struct tcp_endpoint *endpoint, int option);
 static struct tcp_endpoint * tcp_lookup(const struct tcp_segment_addresses *addresses, uint16_t source_port, uint16_t destination_port);
@@ -1578,7 +1593,7 @@ static int tcp_input(struct packet_buf *packet, uint32_t source, uint32_t destin
 static int tcp6_input(struct packet_buf *packet, const struct in6_addr *source, const struct in6_addr *destination);
 static int tcp_segment_input(struct packet_buf *packet, const struct tcp_segment_addresses *addresses);
 static int tcp_input_fast(struct tcp_endpoint *endpoint, struct packet_buf *packet, const struct tcp_wire *tcp, const struct tcp_input_facts *facts);
-static int tcp_input_fast_takes_locked(const struct tcp_endpoint *endpoint, const struct tcp_wire *tcp, const struct tcp_input_facts *facts, uint64_t *now);
+static int tcp_input_fast_takes_locked(const struct tcp_endpoint *endpoint, const struct tcp_wire *tcp, const struct tcp_input_facts *facts);
 static size_t tcp_input_fast_queue_locked(struct tcp_endpoint *endpoint, struct packet_buf *packet, struct packet_buf **spent, unsigned *refused);
 static int tcp_gro_split_input(struct packet_buf *packet, const struct tcp_segment_addresses *addresses);
 static int tcp_enqueue_merged(struct tcp_endpoint *endpoint, struct packet_buf *packet, size_t *bytes, unsigned *refused);
@@ -1594,6 +1609,7 @@ static const struct socket_ops tcp_ops = {
 	.sendto = tcp_sendto,
 	.send_pinned = tcp_send_pinned,
 	.recvfrom = tcp_recvfrom,
+	.recv_user = tcp_recv_user,
 	.shutdown = tcp_shutdown,
 	.getsockname = tcp_getsockname,
 	.getpeername = tcp_getpeername,
@@ -1700,6 +1716,7 @@ tcp_init(
 	const char *line;
 
 	tcp_sockets = NULL;
+	tcp_lookup_last = NULL;
 	next_ephemeral = TCP_EPHEMERAL_FIRST;
 	spin_init(&tcp_registry_lock, LOCK_RANK_SOCKET_REGISTRY,
 	    "TCP socket registry");
@@ -2313,6 +2330,9 @@ tcp_timer_run(
 	irq = spin_lock_irqsave(&tcp_registry_lock);
 
 	for (endpoint = tcp_sockets; endpoint != NULL; endpoint = endpoint->next) {
+		if (tcp_timer_idle(endpoint))
+			continue;
+
 		socket_irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
 
 		due = tcp_timer_due_locked(endpoint, now);
@@ -2356,6 +2376,10 @@ tcp_timer_run(
 		/* Leaves a socket past the snapshot for the next pass. */
 		if (count >= capacity)
 			break;
+
+		/* Skips a socket with no timer or retry armed. */
+		if (tcp_timer_idle(endpoint))
+			continue;
 
 		/* Skips a socket with nothing due. */
 		socket_irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
@@ -2959,6 +2983,9 @@ tcp_timer_next_deadline(
 
 	/* Takes the minimum over every socket with a segment outstanding. */
 	for (endpoint = tcp_sockets; endpoint != NULL; endpoint = endpoint->next) {
+		if (tcp_timer_idle(endpoint))
+			continue;
+
 		socket_irq = spin_lock_irqsave(
 		    &endpoint->tcp.inet.socket.lock);
 
@@ -3216,7 +3243,8 @@ tcp_cc_set_default(
  */
 static void
 tcp_keepalive_arm_locked(
-	struct tcp_endpoint *endpoint)
+	struct tcp_endpoint *endpoint,
+	uint64_t now)
 {
 	endpoint->tcp.keepalive_probes = 0;
 
@@ -3228,7 +3256,7 @@ tcp_keepalive_arm_locked(
 	}
 
 	/* Restarts the idle period. */
-	endpoint->tcp.keepalive_deadline = sched_ticks() + endpoint->tcp.keepalive_idle;
+	endpoint->tcp.keepalive_deadline = now + endpoint->tcp.keepalive_idle;
 }
 
 /*
@@ -3240,15 +3268,22 @@ tcp_keepalive_changed(
 {
 	struct tcp_endpoint *endpoint;
 	unsigned long irq;
+	uint64_t now;
 
 	endpoint = tcp_endpoint(socket);
 
 	/* Handles a socket that is not a TCP endpoint. */
 	if (endpoint == NULL)
 		return;
+
+	/* Arms or disarms the idle probe under the socket lock. */
+	now = sched_ticks();
 	irq = spin_lock_irqsave(&socket->lock);
-	tcp_keepalive_arm_locked(endpoint);
+	tcp_keepalive_arm_locked(endpoint, now);
 	spin_unlock_irqrestore(&socket->lock, irq);
+
+	/* The worker learns of a deadline the option armed or disarmed. */
+	net_worker_wakeup();
 }
 
 /*
@@ -3267,6 +3302,7 @@ tcp_keepalive_set(
 {
 	unsigned milliseconds;
 	unsigned long irq;
+	uint64_t now;
 
 	/* A value of at least 1 and no more than the most taken. */
 	if (requested < 1 || requested > TCP_KEEP_MAX)
@@ -3274,12 +3310,13 @@ tcp_keepalive_set(
 	milliseconds = (unsigned)requested * 1000U;
 
 	/* Has the connection probe by it. */
+	now = sched_ticks();
 	irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
 
 	if (option == TCP_KEEPIDLE) {
 		endpoint->tcp.keepalive_idle_ms = milliseconds;
 		endpoint->tcp.keepalive_idle = kern_ms_to_ticks((uint64_t)milliseconds);
-		tcp_keepalive_arm_locked(endpoint);
+		tcp_keepalive_arm_locked(endpoint, now);
 	} else if (option == TCP_KEEPINTVL) {
 		endpoint->tcp.keepalive_interval_ms = milliseconds;
 		endpoint->tcp.keepalive_interval = kern_ms_to_ticks((uint64_t)milliseconds);
@@ -7067,6 +7104,44 @@ tcp_maxunack_expired_locked(
 }
 
 /*
+ * Reports whether an endpoint has no timer, output retry, or orphan state
+ * armed, without taking its socket lock.
+ *
+ * A thread that arms a deadline writes it under the socket lock and then
+ * wakes the network worker (or is the worker itself), while the worker
+ * samples worker_generation under input_lock before collecting deadlines,
+ * so any deadline whose wakeup ran is visible here.  On 32-bit platforms a
+ * 64-bit load may split in two, which is safe because only zero vs.
+ * non-zero is tested and any non-zero half falls back to the lock.
+ */
+static int
+tcp_timer_idle(
+	const struct tcp_endpoint *endpoint)
+{
+	if (__atomic_load_n(&endpoint->close_deadline, __ATOMIC_RELAXED) != 0U)
+		return 0;
+	if (__atomic_load_n(&endpoint->orphaned, __ATOMIC_RELAXED) != 0U)
+		return 0;
+	if (__atomic_load_n(&endpoint->tcp.output_retry_on_pass,
+	    __ATOMIC_RELAXED) != 0U)
+		return 0;
+	if (__atomic_load_n(&endpoint->tcp.output_retry_deadline,
+	    __ATOMIC_RELAXED) != 0U)
+		return 0;
+	if (__atomic_load_n(&endpoint->tcp.unack_since, __ATOMIC_RELAXED) != 0U)
+		return 0;
+	if (__atomic_load_n(&endpoint->tcp.loss_deadline,
+	    __ATOMIC_RELAXED) != 0U)
+		return 0;
+	if (__atomic_load_n(&endpoint->tcp.send_count, __ATOMIC_RELAXED) != 0U)
+		return 0;
+	if (__atomic_load_n(&endpoint->tcp.keepalive_deadline,
+	    __ATOMIC_RELAXED) != 0U)
+		return 0;
+	return 1;
+}
+
+/*
  * Tells whether a pass of the timer has anything to do for a connection
  * (the lock held): one of its deadlines has come, an output retry is set
  * (which the pass also clears when nothing waits for it any more), or it is
@@ -7710,7 +7785,8 @@ static int
 tcp_sack_take_locked(
 	struct tcp_endpoint *endpoint,
 	const struct tcp_wire *tcp,
-	size_t header_length)
+	size_t header_length,
+	uint64_t now)
 {
 	struct tcp_pending *entry;
 	const uint8_t *block;
@@ -7719,12 +7795,14 @@ tcp_sack_take_locked(
 	uint32_t low;
 	uint32_t high;
 	uint32_t edges[TCP_SACK_BLOCKS_MAX][2];
+	uint32_t now_us;
 	unsigned blocks;
 	unsigned index;
 	unsigned count;
 	unsigned sent;
 	unsigned position;
 	int newly;
+	int have_now_us;
 	int empty;
 	int below;
 	int above;
@@ -7744,6 +7822,8 @@ tcp_sack_take_locked(
 	high = endpoint->tcp.send_max;
 	sent = tcp_sent_count_locked(endpoint);
 	newly = 0;
+	now_us = 0;
+	have_now_us = 0;
 	resend_held = 0;
 	latest = 0;
 	count = 0;
@@ -7804,11 +7884,15 @@ tcp_sack_take_locked(
 			continue;
 
 		/* Marks the segment as held by the peer, delivered for RACK and the rate estimation. */
+		if (!have_now_us) {
+			now_us = tcp_now_us();
+			have_now_us = 1;
+		}
 		entry->sacked = 1;
 		endpoint->tcp.sacked_bytes += entry->length;
 		newly++;
 		tcp_rack_note_delivered_locked(endpoint, entry);
-		tcp_rate_delivered_locked(endpoint, entry, tcp_now_us());
+		tcp_rate_delivered_locked(endpoint, entry, now_us);
 
 		/* A short segment the peer holds is no longer one Nagle's algorithm waits on. */
 		if (endpoint->tcp.send_small_outstanding != 0 &&
@@ -7845,7 +7929,7 @@ tcp_sack_take_locked(
 		if (entry->length != 0) {
 			entry->lost = 1;
 		} else if (position == 0) {
-			endpoint->tcp.retransmit_deadline = sched_ticks();
+			endpoint->tcp.retransmit_deadline = now;
 			endpoint->tcp.retransmit_immediate = TCP_IMMEDIATE_LOSS;
 			endpoint->tcp.counters.immediate_resends++;
 		}
@@ -10342,12 +10426,12 @@ tcp_retire_acknowledged(
 	uint32_t acknowledgement,
 	int timestamped,
 	uint32_t echo,
-	struct tcp_discard *discard)
+	struct tcp_discard *discard,
+	uint64_t now)
 {
 	struct tcp_pending *entry;
 	uint32_t end;
 	unsigned sent;
-	uint64_t now;
 	uint64_t rto;
 	uint64_t timeout;
 	int progressed = 0;
@@ -10367,6 +10451,8 @@ tcp_retire_acknowledged(
 	int prr_ended;
 	int cwr_ended;
 	int partial;
+	int have_now_us;
+	uint32_t now_us;
 	uint32_t oldest_sent_us;
 	uint32_t sample_us;
 	uint32_t echo_us;
@@ -10375,6 +10461,8 @@ tcp_retire_acknowledged(
 	/* Starts with no resent segment among those retired and no send time for the round trip. */
 	karn = 0;
 	oldest_sent_us = 0;
+	have_now_us = 0;
+	now_us = 0;
 
 	/*
 	 * Takes the covered entries off the front of the ring.  Only an entry
@@ -10420,8 +10508,12 @@ tcp_retire_acknowledged(
 		 * (tcp_clean_rtx_queue, which skips a segment already SACKed).
 		 */
 		if (entry->sacked == 0) {
+			if (!have_now_us) {
+				now_us = tcp_now_us();
+				have_now_us = 1;
+			}
 			tcp_rack_note_delivered_locked(endpoint, entry);
-			tcp_rate_delivered_locked(endpoint, entry, tcp_now_us());
+			tcp_rate_delivered_locked(endpoint, entry, now_us);
 		}
 
 		/* A SACKed entry leaves the SACKed bytes. */
@@ -10466,7 +10558,11 @@ tcp_retire_acknowledged(
 	sampled = 0;
 	sample_us = 0;
 	if (!karn) {
-		sample_us = tcp_now_us() - oldest_sent_us;
+		if (!have_now_us) {
+			now_us = tcp_now_us();
+			have_now_us = 1;
+		}
+		sample_us = now_us - oldest_sent_us;
 		sampled = 1;
 	}
 
@@ -10520,7 +10616,7 @@ tcp_retire_acknowledged(
 	if (endpoint->tcp.send_unsent != 0) {
 		endpoint->tcp.output_retry_on_pass = 1;
 		if (endpoint->tcp.output_retry_deadline == 0)
-			endpoint->tcp.output_retry_deadline = sched_ticks();
+			endpoint->tcp.output_retry_deadline = now;
 	}
 
 	/*
@@ -10605,7 +10701,7 @@ tcp_retire_acknowledged(
 	if (endpoint->tcp.send_count == 0) {
 		endpoint->tcp.unack_since = 0;
 	} else if (acked > 1U) {
-		endpoint->tcp.unack_since = sched_ticks();
+		endpoint->tcp.unack_since = now;
 	}
 
 	/*
@@ -10646,7 +10742,6 @@ tcp_retire_acknowledged(
 	endpoint->tcp.retransmit_since = 0;
 	endpoint->tcp.retransmit_refused = 0;
 	sent = tcp_sent_count_locked(endpoint);
-	now = sched_ticks();
 
 	/*
 	 * The segments retired give a round-trip sample when none of them went
@@ -13486,15 +13581,7 @@ tcp_recvfrom(
 	struct packet_buf *packet;
 	size_t copied;
 	size_t take;
-	uint32_t window;
-	uint32_t mss;
-	uint32_t offered;
-	uint32_t opened;
-	uint32_t step;
-	unsigned long irq;
 	int dequeue_flags;
-	int update;
-	int sent;
 	int error;
 
 	endpoint = tcp_endpoint(socket);
@@ -13503,26 +13590,7 @@ tcp_recvfrom(
 	(void)address_length;
 
 	/* A shut-down or drained closing connection reports end of file. */
-	if (socket->read_shutdown)
-		return 0;
-	if (endpoint->tcp.state == TCP_CLOSE_WAIT && socket->receive_head == NULL)
-		return 0;
-
-	/*
-	 * After the peer's FIN was read once (its end-of-file marker taken),
-	 * every later read reports the end again instead of waiting for data
-	 * that cannot come (a client that shut its own side first
-	 * reaches TIME_WAIT, and its second read slept for ever).
-	 */
-	if ((endpoint->tcp.state == TCP_LAST_ACK ||
-	     endpoint->tcp.state == TCP_CLOSING ||
-	     endpoint->tcp.state == TCP_TIME_WAIT) &&
-	    socket->receive_head == NULL)
-		return 0;
-	if (endpoint->tcp.state == TCP_CLOSED &&
-	    (endpoint->tcp.inet.inet_flags & INET_SOCKET_CONNECTED) != 0 &&
-	    socket->error == 0 &&
-	    socket->receive_head == NULL)
+	if (tcp_receive_at_end(endpoint))
 		return 0;
 
 	/*
@@ -13582,6 +13650,221 @@ tcp_recvfrom(
 	if ((flags & MSG_PEEK) != 0)
 		return (ssize_t)copied;
 
+	/* Tells the peer when the read opened enough receive window. */
+	tcp_receive_room_told(endpoint);
+
+	/* Reports the bytes received. */
+	return (ssize_t)copied;
+}
+
+/* Receives directly into a user buffer, pinning only the bytes being copied. */
+static ssize_t
+tcp_recv_user(
+	struct socket *socket,
+	uintptr_t address,
+	size_t length,
+	int flags)
+{
+	struct tcp_endpoint *endpoint;
+	struct uaccess_pin pin;
+	struct packet_buf *list;
+	struct packet_buf *packet;
+	struct packet_buf *next;
+	size_t copied;
+	size_t queued;
+	size_t count;
+	size_t pin_offset;
+	size_t take;
+	int wait_flags;
+	int partial;
+	int error;
+
+	endpoint = tcp_endpoint(socket);
+
+	/* Rejects unsupported receive flags. */
+	if ((flags & ~MSG_DONTWAIT) != 0)
+		return -EINVAL;
+
+	/* A zero-length receive transfers nothing. */
+	if (length == 0)
+		return 0;
+
+	/* A shut-down or drained closing connection reports end of file. */
+	if (tcp_receive_at_end(endpoint))
+		return 0;
+
+	/*
+	 * Waits until data is queued, pins only the user pages needed for what
+	 * is queued up to the remaining request, then takes and copies out the
+	 * packets in one batch without holding socket->lock during pin or copy.
+	 */
+	copied = 0;
+	while (copied < length) {
+		if (copied != 0)
+			wait_flags = MSG_DONTWAIT;
+		else
+			wait_flags = flags & MSG_DONTWAIT;
+
+		/* Waits for data or an end-of-stream marker to reach the queue. */
+		error = socket_wait_stream(socket, wait_flags, &queued);
+		if (error != 0) {
+			if (copied != 0)
+				break;
+			return -error;
+		}
+
+		/* Handles an empty end-of-stream marker at the queue head. */
+		if (queued == 0) {
+			if (copied != 0)
+				break;
+
+			list = socket_take_stream(socket, 0, &partial);
+			if (list == NULL)
+				continue;
+			if (list->length == 0) {
+				packet_buf_free(list);
+				return 0;
+			}
+			socket_return_stream(socket, list);
+			continue;
+		}
+
+		/* Pins only the bytes currently queued, capped by the remaining request. */
+		count = length - copied;
+		if (queued < count)
+			count = queued;
+		error = uaccess_pin(address + copied, count, HAL_SPACE_WRITE, &pin);
+		if (error != 0) {
+			if (copied != 0)
+				break;
+			return -error;
+		}
+
+		/* Takes up to count bytes; retries the wait if another reader drained first. */
+		list = socket_take_stream(socket, count, &partial);
+		(void)partial;
+		if (list == NULL) {
+			uaccess_unpin(&pin);
+			continue;
+		}
+
+		/* Copies each packet directly into the pinned user pages. */
+		pin_offset = 0;
+		for (packet = list; packet != NULL; packet = next) {
+			next = packet->next;
+
+			/* An end-of-stream marker stops a concurrent read cleanly. */
+			if (packet->length == 0) {
+				if (copied == 0) {
+					packet->next = NULL;
+					packet_buf_free(packet);
+					if (next != NULL)
+						socket_return_stream(socket, next);
+					uaccess_unpin(&pin);
+					return 0;
+				}
+				socket_return_stream(socket, packet);
+				uaccess_unpin(&pin);
+				goto done;
+			}
+
+			/* Copies what fits in this pinned range, returning any unread suffix. */
+			take = packet->length;
+			if (take > count - pin_offset)
+				take = count - pin_offset;
+			if (take == 0) {
+				socket_return_stream(socket, packet);
+				break;
+			}
+
+			error = copyout_pinned(&pin, pin_offset, packet->data, take);
+			if (error != 0) {
+				socket_return_stream(socket, packet);
+				uaccess_unpin(&pin);
+				if (copied != 0)
+					goto done;
+				return -error;
+			}
+
+			pin_offset += take;
+			copied += take;
+			if (take < packet->length) {
+				(void)packet_buf_pull(packet, take);
+				socket_return_stream(socket, packet);
+				break;
+			}
+
+			packet->next = NULL;
+			packet_buf_free(packet);
+		}
+
+		uaccess_unpin(&pin);
+	}
+
+done:
+	if (copied == 0)
+		return 0;
+
+	/* Tells the peer when the read opened enough receive window. */
+	tcp_receive_room_told(endpoint);
+
+	/* Reports the bytes received. */
+	return (ssize_t)copied;
+}
+
+/* Reports whether a TCP endpoint has already reached end of stream. */
+static int
+tcp_receive_at_end(
+	const struct tcp_endpoint *endpoint)
+{
+	const struct socket *socket;
+
+	socket = &endpoint->tcp.inet.socket;
+
+	/* A shut-down or drained closing connection reports end of file. */
+	if (socket->read_shutdown)
+		return 1;
+	if (endpoint->tcp.state == TCP_CLOSE_WAIT && socket->receive_head == NULL)
+		return 1;
+
+	/*
+	 * After the peer's FIN was read once (its end-of-file marker taken),
+	 * every later read reports the end again instead of waiting for data
+	 * that cannot come (a client that shut its own side first
+	 * reaches TIME_WAIT, and its second read slept for ever).
+	 */
+	if ((endpoint->tcp.state == TCP_LAST_ACK ||
+	     endpoint->tcp.state == TCP_CLOSING ||
+	     endpoint->tcp.state == TCP_TIME_WAIT) &&
+	    socket->receive_head == NULL)
+		return 1;
+	if (endpoint->tcp.state == TCP_CLOSED &&
+	    (endpoint->tcp.inet.inet_flags & INET_SOCKET_CONNECTED) != 0 &&
+	    socket->error == 0 &&
+	    socket->receive_head == NULL)
+		return 1;
+
+	/* Otherwise data may still arrive or a pending error remains. */
+	return 0;
+}
+
+/* Sends a window update when a receive opened a nearly closed window. */
+static void
+tcp_receive_room_told(
+	struct tcp_endpoint *endpoint)
+{
+	struct socket *socket;
+	uint32_t window;
+	uint32_t mss;
+	uint32_t offered;
+	uint32_t opened;
+	uint32_t step;
+	unsigned long irq;
+	int update;
+	int sent;
+
+	socket = &endpoint->tcp.inet.socket;
+
 	/*
 	 * Tells the peer about room the read has made (RFC 1122 4.2.3.3) when
 	 * the window it was told of was nearly closed: too small for a full
@@ -13629,9 +13912,6 @@ tcp_recvfrom(
 			spin_unlock_irqrestore(&socket->lock, irq);
 		}
 	}
-
-	/* Reports the bytes received. */
-	return (ssize_t)copied;
 }
 
 /*
@@ -14126,9 +14406,24 @@ tcp_getpeername(
 	socklen_t *length)
 {
 	struct tcp_endpoint *endpoint;
+	unsigned long irq;
+	int connecting;
 	int error;
 
 	endpoint = tcp_endpoint(socket);
+
+	/*
+	 * A connection still being made has no peer yet: a program asks this
+	 * after a non-blocking connect to learn whether it is connected.
+	 */
+	irq = spin_lock_irqsave(&socket->lock);
+
+	connecting = endpoint->tcp.state == TCP_SYN_SENT;
+
+	spin_unlock_irqrestore(&socket->lock, irq);
+
+	if (connecting)
+		return ENOTCONN;
 
 	/* Reports the failure. */
 	error = inet_socket_getpeername(&endpoint->tcp.inet, address, length);
@@ -14198,6 +14493,8 @@ tcp_close(
 			break;
 		}
 	}
+	if (tcp_lookup_last == endpoint)
+		tcp_lookup_last = NULL;
 
 	spin_unlock_irqrestore(&tcp_registry_lock, irq);
 
@@ -14841,6 +15138,17 @@ tcp_lookup(
 	wildcard = NULL;
 	irq = spin_lock_irqsave(&tcp_registry_lock);
 
+	/* Checks the last matched connection before walking the list. */
+	if (tcp_lookup_last != NULL) {
+		endpoint = tcp_lookup_last;
+		socket_irq = spin_lock_irqsave(
+		    &endpoint->tcp.inet.socket.lock);
+		match = tcp_connection_matches(endpoint, addresses, source_port, destination_port);
+		spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
+		if (match)
+			goto found;
+	}
+
 	/*
 	 * A connection matches on the full four-tuple.  The port is looked at
 	 * before the lock is taken: a socket on another port is passed by
@@ -14856,8 +15164,10 @@ tcp_lookup(
 		    &endpoint->tcp.inet.socket.lock);
 		match = tcp_connection_matches(endpoint, addresses, source_port, destination_port);
 		spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
-		if (match)
+		if (match) {
+			tcp_lookup_last = endpoint;
 			goto found;
+		}
 	}
 
 	/* A listener matches on the port, preferring an exact address. */
@@ -14882,8 +15192,11 @@ found:
 	/* References the match unless it is being closed. */
 	if (endpoint != NULL) {
 		referenced = socket_tryref(&endpoint->tcp.inet.socket);
-		if (!referenced)
+		if (!referenced) {
+			if (tcp_lookup_last == endpoint)
+				tcp_lookup_last = NULL;
 			endpoint = NULL;
+		}
 	}
 
 	spin_unlock_irqrestore(&tcp_registry_lock, irq);
@@ -16736,6 +17049,7 @@ tcp_segment_input(
 	size_t last_payload;
 	size_t queued_bytes;
 	int whole;
+	unsigned orphaned;
 	struct tcp_input_facts facts;
 #if CONFIG_TCP_TEST_LOSS
 	int dropped;
@@ -16834,18 +17148,21 @@ tcp_segment_input(
 	 * each as it came.  net.tcpstats counts the segments merged onto
 	 * another either way.
 	 */
-	socket_irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
+	if (segments == 1U) {
+		state = __atomic_load_n(&endpoint->tcp.state, __ATOMIC_RELAXED);
+		whole = 0;
+	} else {
+		socket_irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
 
-	state = endpoint->tcp.state;
-	whole = 0;
-	if (segments > 1 &&
-	    state == TCP_ESTABLISHED &&
-	    sequence == endpoint->tcp.receive_next)
-		whole = 1;
-	if (segments > 1)
+		state = endpoint->tcp.state;
+		whole = 0;
+		if (state == TCP_ESTABLISHED &&
+		    sequence == endpoint->tcp.receive_next)
+			whole = 1;
 		endpoint->tcp.counters.gro_merges += segments - 1U;
 
-	spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
+		spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
+	}
 
 #if CONFIG_TCP_TEST_LOSS
 	/* A test kernel's loss rule sees each segment. */
@@ -16878,7 +17195,9 @@ tcp_segment_input(
 	 * with nothing else to decide: those are taken here, under one hold
 	 * of the lock.  Any other goes the long way below, unchanged.
 	 */
+	now = 0;
 	if (state == TCP_ESTABLISHED) {
+		now = sched_ticks();
 		facts.sequence = sequence;
 		facts.acknowledgement = acknowledgement;
 		facts.window_sequence = window_sequence;
@@ -16889,6 +17208,7 @@ tcp_segment_input(
 		facts.segments = segments;
 		facts.timestamped = timestamped;
 		facts.timestamp = timestamp;
+		facts.now = now;
 		taken = tcp_input_fast(endpoint, packet, tcp, &facts);
 		if (taken) {
 			socket_release(&endpoint->tcp.inet.socket);
@@ -17003,6 +17323,10 @@ tcp_segment_input(
 		return 0;
 	}
 
+	/* Reads the tick clock once for non-established segments that reach here. */
+	if (state != TCP_ESTABLISHED)
+		now = sched_ticks();
+
 	/* A half-open child completes on the handshake ACK, or repeats its SYN-ACK. */
 	if (state == TCP_SYN_RECEIVED) {
 		tcp_discard_init(&retransmit);
@@ -17070,8 +17394,8 @@ tcp_segment_input(
 			endpoint->tcp.send_window_sequence = sequence;
 			endpoint->tcp.send_window_acknowledgement = acknowledgement;
 			endpoint->tcp.state = TCP_ESTABLISHED;
-			endpoint->tcp.last_receive = sched_ticks();
-			tcp_keepalive_arm_locked(endpoint);
+			endpoint->tcp.last_receive = now;
+			tcp_keepalive_arm_locked(endpoint, now);
 			established = 1;
 
 			/* A Fast Open child's handshake ends: its place among the pending ones goes back. */
@@ -17141,7 +17465,7 @@ tcp_segment_input(
 			if (endpoint->tcp.ts_offered != 0) {
 				endpoint->tcp.ts_on = 1;
 				endpoint->tcp.ts_recent = timestamp;
-				endpoint->tcp.ts_recent_ticks = sched_ticks();
+				endpoint->tcp.ts_recent_ticks = now;
 			}
 
 			spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
@@ -17210,10 +17534,10 @@ tcp_segment_input(
 			endpoint->tcp.send_window_sequence = sequence;
 			endpoint->tcp.send_window_acknowledgement = acknowledgement;
 			endpoint->tcp.state = TCP_ESTABLISHED;
-			endpoint->tcp.last_receive = sched_ticks();
+			endpoint->tcp.last_receive = now;
 			endpoint->tcp.active_connect_generation = 0;
 			endpoint->tcp.connect_wait_deadline = 0;
-			tcp_keepalive_arm_locked(endpoint);
+			tcp_keepalive_arm_locked(endpoint, now);
 			waitq_wake_all(&endpoint->tcp.inet.socket.connect_waitq);
 			waitq_wake_all(&endpoint->tcp.inet.socket.send_waitq);
 			poll_notify();
@@ -17322,7 +17646,7 @@ tcp_segment_input(
 	socket_irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
 	paws = 0;
 	if (timestamped && endpoint->tcp.ts_on != 0)
-		paws = tcp_paws_rejects_locked(endpoint, sequence, timestamp, sched_ticks());
+		paws = tcp_paws_rejects_locked(endpoint, sequence, timestamp, now);
 
 	/* Answers with an acknowledgement when the segment carried data. */
 	if (paws) {
@@ -17345,7 +17669,7 @@ tcp_segment_input(
 	    endpoint->tcp.inet.socket.keepalive != 0) {
 		endpoint->tcp.keepalive_probes = 0;
 		endpoint->tcp.keepalive_deadline =
-		    sched_ticks() + endpoint->tcp.keepalive_idle;
+		    now + endpoint->tcp.keepalive_idle;
 	}
 
 	/* The segment of a connection past its handshake is counted for net.tcpstats (a merged packet as its segments). */
@@ -17355,18 +17679,16 @@ tcp_segment_input(
 	ecn_ack_now = tcp_ecn_receive_locked(endpoint, packet->ecn, flags, payload_length, segments);
 
 	/* The peer answers: the persist timer does not give it up. */
-	endpoint->tcp.last_receive = sched_ticks();
-	spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
+	endpoint->tcp.last_receive = now;
 
 	/*
 	 * An acknowledgement retires every segment it covers, not only the
 	 * oldest, and carries the peer's current window so the next send
-	 * knows how much it may put in flight.
+	 * knows how much it may put in flight.  Keeps the socket lock from
+	 * the PAWS check above; a segment without ACK releases it now.
 	 */
 	if ((flags & TCP_ACK) != 0) {
 		tcp_discard_init(&retransmit);
-		socket_irq = spin_lock_irqsave(
-		    &endpoint->tcp.inet.socket.lock);
 		endpoint->tcp.counters.acks_in += segments;
 
 		/*
@@ -17450,7 +17772,7 @@ tcp_segment_input(
 		if (!acknowledges_old) {
 			endpoint->tcp.send_unacknowledged = acknowledgement;
 			tcp_retire_acknowledged(endpoint, acknowledgement, timestamped && endpoint->tcp.ts_on != 0,
-			    timestamp_echo, &retransmit);
+			    timestamp_echo, &retransmit, now);
 
 			/*
 			 * An entry longer than a segment that was sent again, when the
@@ -17492,7 +17814,7 @@ tcp_segment_input(
 				if (endpoint->tcp.retransmit_immediate == 0)
 					endpoint->tcp.counters.immediate_resends++;
 				endpoint->tcp.retransmit_immediate = endpoint->tcp.recovery != 0 ? TCP_IMMEDIATE_LOSS : TCP_IMMEDIATE_PROBE;
-				endpoint->tcp.retransmit_deadline = sched_ticks();
+				endpoint->tcp.retransmit_deadline = now;
 			}
 		} else {
 			endpoint->tcp.counters.acks_outside++;
@@ -17530,7 +17852,7 @@ tcp_segment_input(
 		 */
 		sack_new = -1;
 		if (endpoint->tcp.sack_on != 0 && !acknowledges_old)
-			sack_new = tcp_sack_take_locked(endpoint, tcp, header_length);
+			sack_new = tcp_sack_take_locked(endpoint, tcp, header_length, now);
 
 		/*
 		 * A D-SACK (RFC 2883) is counted for net.tcpstats, widens RACK's
@@ -17590,7 +17912,7 @@ tcp_segment_input(
 		/* The timestamps show the first resend since a cut needless, and the cut is undone (RFC 3522). */
 		eifel_output = 0;
 		if (endpoint->tcp.eifel_state == TCP_EIFEL_SENT && !acknowledges_old)
-			eifel_output = tcp_eifel_ack_locked(endpoint, acknowledgement, timestamped, timestamp_echo);
+			eifel_output = tcp_eifel_ack_locked(endpoint, acknowledgement, timestamped, timestamp_echo, now);
 
 		/* Wakes the sender when the Eifel state asks for output. */
 		if (eifel_output)
@@ -17599,7 +17921,7 @@ tcp_segment_input(
 		/* F-RTO's decisions on the acknowledgements after a timeout (RFC 5682 section 2). */
 		frto_output = 0;
 		if (endpoint->tcp.frto_state != 0 && !acknowledges_old)
-			frto_output = tcp_frto_ack_locked(endpoint, acknowledgement, moved);
+			frto_output = tcp_frto_ack_locked(endpoint, acknowledgement, moved, now);
 
 		/* Wakes the sender when F-RTO asks for output. */
 		if (frto_output)
@@ -17651,7 +17973,7 @@ tcp_segment_input(
 		 */
 		sack_lost = 0;
 		if (endpoint->tcp.sack_on != 0 && !acknowledges_old) {
-			sack_lost = tcp_rack_detect_locked(endpoint, dsack_any);
+			sack_lost = tcp_rack_detect_locked(endpoint, dsack_any, now);
 			oldest_lost = 0;
 			if (tcp_rack_enabled == 0 && endpoint->tcp.recovery == 0 && sack_new > 0)
 				oldest_lost = tcp_sack_oldest_lost_locked(endpoint);
@@ -17711,7 +18033,7 @@ tcp_segment_input(
 			if (endpoint->tcp.send_unsent != 0) {
 				endpoint->tcp.output_retry_on_pass = 1;
 				if (endpoint->tcp.output_retry_deadline == 0)
-					endpoint->tcp.output_retry_deadline = sched_ticks();
+					endpoint->tcp.output_retry_deadline = now;
 
 				/* Wakes the sender to use the room. */
 				limited_wake = 1;
@@ -17739,7 +18061,7 @@ tcp_segment_input(
 			if (endpoint->tcp.send_unsent != 0) {
 				endpoint->tcp.output_retry_on_pass = 1;
 				if (endpoint->tcp.output_retry_deadline == 0)
-					endpoint->tcp.output_retry_deadline = sched_ticks();
+					endpoint->tcp.output_retry_deadline = now;
 
 				/* Wakes the sender to use the room. */
 				limited_wake = 1;
@@ -17762,7 +18084,7 @@ tcp_segment_input(
 			endpoint->tcp.send_queue[endpoint->tcp.send_first].probe = 0;
 			endpoint->tcp.rto_backoff = 0;
 			tcp_persist_leave_locked(endpoint);
-			endpoint->tcp.retransmit_deadline = sched_ticks();
+			endpoint->tcp.retransmit_deadline = now;
 			endpoint->tcp.retransmit_immediate = TCP_IMMEDIATE_PROBE;
 			endpoint->tcp.counters.immediate_resends++;
 		}
@@ -17797,7 +18119,7 @@ tcp_segment_input(
 		 * tick.
 		 */
 		if (endpoint->tcp.retransmit_immediate != 0 &&
-		    endpoint->tcp.retransmit_deadline <= sched_ticks() &&
+		    endpoint->tcp.retransmit_deadline <= now &&
 		    tcp_sent_count_locked(endpoint) != 0)
 			limited_wake = 1;
 
@@ -17816,6 +18138,8 @@ tcp_segment_input(
 			tcp_sack_resend(endpoint);
 			tcp_recovery_writer_wake(endpoint);
 		}
+	} else {
+		spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
 	}
 
 	/* A segment without data whose CE marks call for an acknowledgement gets one at once (RFC 9768 section 3.2.2.5.1). */
@@ -18038,7 +18362,7 @@ tcp_segment_input(
 		/* A payload taken is counted; data has come, so ACE carries the counter from now on. */
 		if (queued) {
 			endpoint->tcp.counters.data_bytes_in += queued_bytes;
-			endpoint->tcp.last_data_in_ticks = sched_ticks();
+			endpoint->tcp.last_data_in_ticks = now;
 			endpoint->tcp.ecn_handshake_ace = 0;
 		}
 
@@ -18064,7 +18388,7 @@ tcp_segment_input(
 		 * as its segments) or the end of the batch of input.
 		 */
 		if (queued)
-			tcp_reorder_drain(endpoint, discard_payload);
+			tcp_reorder_drain(endpoint, discard_payload, now);
 
 		/* Acknowledges at once, or delays the acknowledgement. */
 		if (!queued || gap_filled || ecn_ack_now || refused_segments != 0)
@@ -18084,7 +18408,6 @@ payload_done:
 		    &endpoint->tcp.inet.socket.lock);
 		accept_fin = sequence + (uint32_t)payload_length ==
 		    endpoint->tcp.receive_next;
-		now = sched_ticks();
 
 		/*
 		 * The peer's FIN moves the state on (RFC 9293 section 3.10.7.4,
@@ -18140,25 +18463,33 @@ payload_done:
 fin_done:
 	/*
 	 * A fully acknowledged FIN of ours advances the closing states, and an
-	 * orphaned connection that has closed drops its own reference.
+	 * orphaned connection that has closed drops its own reference.  An
+	 * established connection with its file open has neither to advance nor
+	 * an orphan reference to drop; a concurrent close on another CPU
+	 * starts from ESTABLISHED after this load, and the peer's ACK for its
+	 * FIN arrives on a later segment.
 	 */
-	now = sched_ticks();
-	socket_irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
+	state = __atomic_load_n(&endpoint->tcp.state, __ATOMIC_RELAXED);
+	orphaned = __atomic_load_n(&endpoint->orphaned, __ATOMIC_RELAXED);
+	release = 0;
+	if (state != TCP_ESTABLISHED || orphaned != 0U) {
+		socket_irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
 
-	fin_acknowledged = 0;
-	if (endpoint->tcp.send_unacknowledged == endpoint->tcp.send_next)
-		fin_acknowledged = 1;
-	if (fin_acknowledged) {
-		if (endpoint->tcp.state == TCP_FIN_WAIT_1)
-			tcp_fin_wait_2_enter_locked(endpoint, now);
-		else if (endpoint->tcp.state == TCP_CLOSING)
-			tcp_time_wait_enter_locked(endpoint, now);
-		else if (endpoint->tcp.state == TCP_LAST_ACK)
-			endpoint->tcp.state = TCP_CLOSED;
+		fin_acknowledged = 0;
+		if (endpoint->tcp.send_unacknowledged == endpoint->tcp.send_next)
+			fin_acknowledged = 1;
+		if (fin_acknowledged) {
+			if (endpoint->tcp.state == TCP_FIN_WAIT_1)
+				tcp_fin_wait_2_enter_locked(endpoint, now);
+			else if (endpoint->tcp.state == TCP_CLOSING)
+				tcp_time_wait_enter_locked(endpoint, now);
+			else if (endpoint->tcp.state == TCP_LAST_ACK)
+				endpoint->tcp.state = TCP_CLOSED;
+		}
+		release = tcp_orphan_settle_locked(endpoint);
+
+		spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
 	}
-	release = tcp_orphan_settle_locked(endpoint);
-
-	spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
 
 	/* Drops the orphaned connection's own reference once it has closed. */
 	if (release)
@@ -18229,10 +18560,11 @@ tcp_input_fast(
 	}
 
 	/* The connection judges it and takes it in one hold of its lock. */
+	now = facts->now;
 	socket = &endpoint->tcp.inet.socket;
 	irq = spin_lock_irqsave(&socket->lock);
 
-	takes = tcp_input_fast_takes_locked(endpoint, tcp, facts, &now);
+	takes = tcp_input_fast_takes_locked(endpoint, tcp, facts);
 	if (!takes) {
 		spin_unlock_irqrestore(&socket->lock, irq);
 		return 0;
@@ -18289,7 +18621,7 @@ tcp_input_fast(
 
 	/* RACK's state, and the end of a rate sample that delivered nothing. */
 	if (endpoint->tcp.sack_on != 0)
-		(void)tcp_rack_detect_locked(endpoint, 0);
+		(void)tcp_rack_detect_locked(endpoint, 0, now);
 	tcp_rate_ack_locked(endpoint, prior_delivered);
 
 	/*
@@ -18408,16 +18740,13 @@ tcp_input_fast_queue_locked(
 /*
  * Reports whether the connection is in the state the receive fast path asks
  * for, for a segment tcp_input_fast has found of the right shape; changes
- * nothing of the connection.  *now gets the time (sched_ticks) when it is,
- * read only once the cheaper tests have passed.  The caller holds the
- * socket lock.
+ * nothing of the connection.  The caller holds the socket lock.
  */
 static int
 tcp_input_fast_takes_locked(
 	const struct tcp_endpoint *endpoint,
 	const struct tcp_wire *tcp,
-	const struct tcp_input_facts *facts,
-	uint64_t *now)
+	const struct tcp_input_facts *facts)
 {
 	const struct socket *socket;
 	uint32_t window;
@@ -18478,16 +18807,13 @@ tcp_input_fast_takes_locked(
 	if (endpoint->tcp.eifel_state != TCP_EIFEL_NONE)
 		return 0;
 
-	/* The time it came. */
-	*now = sched_ticks();
-
 	/* With timestamps on, it carries them and PAWS does not refuse it. */
 	if (endpoint->tcp.ts_on != 0) {
 		if (!facts->timestamped)
 			return 0;
 
 		/* An old duplicate is the long way's to refuse. */
-		old = tcp_paws_old_locked(endpoint, facts->timestamp, *now);
+		old = tcp_paws_old_locked(endpoint, facts->timestamp, facts->now);
 		if (old)
 			return 0;
 	}
@@ -18759,7 +19085,8 @@ tcp_reorder_keep(
 static void
 tcp_reorder_drain(
 	struct tcp_endpoint *endpoint,
-	int discard)
+	int discard,
+	uint64_t now)
 {
 	struct tcp_socket *tcp = &endpoint->tcp;
 	struct packet_buf *packet;
@@ -18840,7 +19167,7 @@ tcp_reorder_drain(
 		irq = spin_lock_irqsave(&tcp->inet.socket.lock);
 
 		tcp->counters.data_bytes_in += length - taken;
-		tcp->last_data_in_ticks = sched_ticks();
+		tcp->last_data_in_ticks = now;
 
 		spin_unlock_irqrestore(&tcp->inet.socket.lock, irq);
 	}
@@ -20016,10 +20343,10 @@ tcp_rack_note_delivered_locked(
 static int
 tcp_rack_detect_locked(
 	struct tcp_endpoint *endpoint,
-	int dsack)
+	int dsack,
+	uint64_t now_tick)
 {
 	struct tcp_pending *entry;
-	uint64_t now_tick;
 	uint64_t timeout;
 	uint64_t window_ticks;
 	uint32_t now_us;
@@ -20035,14 +20362,15 @@ tcp_rack_detect_locked(
 	int expired;
 	int reckoned;
 	int probe;
+	int have_now_us;
 
 	/* Only with RACK on. */
 	if (tcp_rack_enabled == 0)
 		return 0;
 
-	/* Reads the clock in microseconds and in ticks. */
-	now_us = tcp_now_us();
-	now_tick = sched_ticks();
+	/* Reads the clock in microseconds only when a sample or timer check needs it. */
+	now_us = 0;
+	have_now_us = 0;
 
 	/*
 	 * Step 2: the most recently sent segment delivered, unless it was
@@ -20054,6 +20382,8 @@ tcp_rack_detect_locked(
 	 * been delivered two round trips before the probe went.
 	 */
 	if (endpoint->tcp.delivered_valid != 0) {
+		now_us = tcp_now_us();
+		have_now_us = 1;
 		rtt = now_us - endpoint->tcp.delivered_xmit_us;
 		probe = 0;
 		if (endpoint->tcp.tlp_out != 0 && endpoint->tcp.delivered_end == endpoint->tcp.tlp_end)
@@ -20151,6 +20481,10 @@ tcp_rack_detect_locked(
 		}
 
 		/* Lost once RACK.rtt and the window have passed since it went; else the time left. */
+		if (!have_now_us) {
+			now_us = tcp_now_us();
+			have_now_us = 1;
+		}
 		remaining = (int32_t)(entry->sent_us + endpoint->tcp.rack_rtt_us + reo_wnd - now_us);
 		if (remaining <= 0) {
 			entry->lost = 1;
@@ -20296,7 +20630,7 @@ tcp_rack_timer_locked(
 	/* Nothing new was delivered: the segments are judged by what was. */
 	endpoint->tcp.delivered_valid = 0;
 	endpoint->tcp.delivered_reordered = 0;
-	marked = tcp_rack_detect_locked(endpoint, 0);
+	marked = tcp_rack_detect_locked(endpoint, 0, now);
 	if (!marked)
 		return 0;
 
@@ -20558,7 +20892,8 @@ static int
 tcp_frto_ack_locked(
 	struct tcp_endpoint *endpoint,
 	uint32_t acknowledgement,
-	int moved)
+	int moved,
+	uint64_t now)
 {
 	int short_of;
 	int all;
@@ -20568,7 +20903,7 @@ tcp_frto_ack_locked(
 		short_of = tcp_sequence_before(acknowledgement, endpoint->tcp.frto_resent_end);
 		all = tcp_sequence_at_or_before(endpoint->tcp.frto_recover, acknowledgement);
 		if (!moved || short_of || endpoint->tcp.send_unsent == 0) {
-			tcp_frto_fall_back_locked(endpoint);
+			tcp_frto_fall_back_locked(endpoint, now);
 			return 1;
 		}
 
@@ -20583,7 +20918,7 @@ tcp_frto_ack_locked(
 		endpoint->tcp.frto_state = 2;
 		endpoint->tcp.output_retry_on_pass = 1;
 		if (endpoint->tcp.output_retry_deadline == 0)
-			endpoint->tcp.output_retry_deadline = sched_ticks();
+			endpoint->tcp.output_retry_deadline = now;
 
 		/* Succeeded: two new segments are allowed. */
 		return 1;
@@ -20600,7 +20935,7 @@ tcp_frto_ack_locked(
 	}
 
 	/* A duplicate: the usual way. */
-	tcp_frto_fall_back_locked(endpoint);
+	tcp_frto_fall_back_locked(endpoint, now);
 	return 1;
 }
 
@@ -20612,7 +20947,8 @@ tcp_frto_ack_locked(
  */
 static void
 tcp_frto_fall_back_locked(
-	struct tcp_endpoint *endpoint)
+	struct tcp_endpoint *endpoint,
+	uint64_t now)
 {
 	unsigned rewind;
 	unsigned sent;
@@ -20653,7 +20989,7 @@ tcp_frto_fall_back_locked(
 				endpoint->tcp.send_queue[endpoint->tcp.send_first].lost = 1;
 				endpoint->tcp.send_queue[endpoint->tcp.send_first].resent = 0;
 			} else {
-				endpoint->tcp.retransmit_deadline = sched_ticks();
+				endpoint->tcp.retransmit_deadline = now;
 				endpoint->tcp.retransmit_immediate = TCP_IMMEDIATE_LOSS;
 				endpoint->tcp.counters.immediate_resends++;
 			}
@@ -20672,7 +21008,7 @@ tcp_frto_fall_back_locked(
 	/* The output sends them; the window's use is measured afresh. */
 	endpoint->tcp.output_retry_on_pass = 1;
 	if (endpoint->tcp.output_retry_deadline == 0)
-		endpoint->tcp.output_retry_deadline = sched_ticks();
+		endpoint->tcp.output_retry_deadline = now;
 
 	/* Measures the window's use afresh. */
 	tcp_cwnd_usage_reset_locked(endpoint);
@@ -20714,7 +21050,8 @@ tcp_eifel_ack_locked(
 	struct tcp_endpoint *endpoint,
 	uint32_t acknowledgement,
 	int timestamped,
-	uint32_t echo)
+	uint32_t echo,
+	uint64_t now)
 {
 	struct tcp_pending *entry;
 	unsigned position;
@@ -20775,7 +21112,7 @@ tcp_eifel_ack_locked(
 			sent = tcp_sent_count_locked(endpoint);
 			if (sent != 0) {
 				timeout = tcp_backoff_timeout(tcp_rto_locked(endpoint), endpoint->tcp.rto_backoff);
-				endpoint->tcp.retransmit_deadline = sched_ticks() + timeout;
+				endpoint->tcp.retransmit_deadline = now + timeout;
 			}
 		}
 	}
@@ -20798,7 +21135,7 @@ tcp_eifel_ack_locked(
 	if (endpoint->tcp.send_unsent != 0) {
 		endpoint->tcp.output_retry_on_pass = 1;
 		if (endpoint->tcp.output_retry_deadline == 0)
-			endpoint->tcp.output_retry_deadline = sched_ticks();
+			endpoint->tcp.output_retry_deadline = now;
 	}
 
 	/* Succeeded: the cut is undone. */

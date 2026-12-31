@@ -79,6 +79,7 @@
 		kl_scroller_destroy;
 		kl_scroller_set_bounds;
 		kl_scroller_set_position;
+		kl_scroller_set_scale;
 		kl_scroller_press;
 		kl_scroller_drag;
 		kl_scroller_release;
@@ -194,6 +195,8 @@
 		kl_system_machine_users;
 		kl_system_machine_login_language;
 		kl_system_machine_mounts;
+		kl_system_machine_time_zone;
+		kl_system_machine_install;
 		kl_system_bluetooth_state;
 		kl_system_bluetooth_devices;
 		kl_system_bluetooth_watch;
@@ -239,6 +242,8 @@
 		kl_system_account_set_key_options;
 		kl_system_account_methods;
 		kl_system_account_set_methods;
+		kl_system_account_pin_state;
+		kl_system_account_change;
 		kl_system_account_refusal;
 		kl_system_monitor_open;
 		kl_system_monitor_take;
@@ -377,6 +382,7 @@
 		kl_scroll_release;
 		kl_scroll_set_size;
 		kl_scroll_set_bounds;
+		kl_scroll_set_scale;
 		kl_scroll_wheel;
 		kl_scroll_move_to;
 		kl_scroll_reveal;
@@ -520,6 +526,8 @@
 		kl_window_receive_drop;
 		kl_window_finish_drop;
 		kl_window_start_drag;
+		kl_window_drop_offer_types;
+		kl_window_receive_drop_type;
 		kl_window_copy_items;
 		kl_window_paste_start;
 		kl_window_paste_data;
@@ -615,6 +623,8 @@
 		kl_progress;
 		kl_file_chooser_open;
 		kl_file_chooser_destroy;
+		kl_file_chooser_count;
+		kl_file_chooser_path;
 		kl_file_open_dialog;
 		kl_media_picker_open;
 		kl_media_picker_destroy;

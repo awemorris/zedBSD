@@ -21,8 +21,10 @@ LIBCRYPTO_SOURCES := \
 	userland/base/libcrypto/cryc-aes-x86.c \
 	userland/base/libcrypto/cryc-aes.c \
 	userland/base/libcrypto/cryc-bn.c \
+	userland/base/libcrypto/cryc-ccm.c \
 	userland/base/libcrypto/cryc-chacha.c \
 	userland/base/libcrypto/cryc-chain.c \
+	userland/base/libcrypto/cryc-cmac.c \
 	userland/base/libcrypto/cryc-der.c \
 	userland/base/libcrypto/cryc-ecc.c \
 	userland/base/libcrypto/cryc-ecp.c \

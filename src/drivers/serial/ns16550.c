@@ -380,6 +380,9 @@ drv_ns16550_start_input(
 	if (error != 0)
 		return error;
 
+	/* Names the line for lsirq. */
+	kern_irq_name(port->irq, uart_interrupt, port, "ns16550");
+
 	/*
 	 * Drops what the line carried before anything could read it: a line
 	 * connected since power-on may have carried anything, and the first

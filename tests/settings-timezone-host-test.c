@@ -7,11 +7,12 @@
 
 /*
  * Host tests for Settings' time zone list (userland/desktop/settings/
- * timezone.c compiled unchanged): the zones offered, the rule of a zone's
- * name, the reading of /etc/timezone, the zone a display language suggests,
- * and the text of an offset.  The names offered are also run through the
- * test the Chromium wrapper applies to /etc/timezone, so that a name Settings
- * offers is always one that reaches Chromium.
+ * timezone.c) and time zone copy logic (page-date-time.c): the zones
+ * offered, the rule of a zone's name, se_timezone_copy (picked before
+ * arrival, picked after arrival, name not in the list, empty), the zone a
+ * display language suggests, and the text of an offset.  The names offered
+ * are also run through the test the Chromium wrapper applies, so that a
+ * name Settings offers is always one that reaches Chromium.
  *
  * Build and run, from the top of the tree:
  *   sh tests/settings-timezone-host-test.sh
@@ -23,33 +24,78 @@
  * is "PASS" or "FAIL".
  */
 
-#include "../userland/desktop/settings/timezone.h"
+#include "settings.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-/*
- * The test's zone file, which the build names as SE_TIMEZONE_FILE: a file in
- * a directory the test owns.
- */
-#ifndef TEST_DIRECTORY
-#error "the build names the test's directory"
-#endif
 
 /* The number of checks that failed, and of those that ran. */
 static int failures;
 static int checks;
 
+/* Stand-in desktop time zone state for se_timezone_copy tests. */
+static int stub_tz_error;
+static char stub_tz_name[128];
+
 static void check(int condition, const char *what);
-static void write_zone(const char *text, size_t length);
 static int wrapper_takes(const char *name);
 static void test_table(void);
 static void test_rule(void);
-static void test_read(void);
+static void test_copy(void);
 static void test_guess(void);
 static void test_offset_text(void);
 static void test_wrapper(void);
+
+/* Minimal stubs for symbols referenced by page-date-time.c. */
+static struct se_palette stub_palette;
+const struct se_palette *se_palette = &stub_palette;
+void se_log(const char *format, ...) { (void)format; }
+void se_users_load(struct se_app *app) { (void)app; }
+int se_users_admin_available(const struct se_app *app) { (void)app; return 1; }
+void se_machine_want(struct se_app *app, unsigned parts) { (void)app; (void)parts; }
+int se_machine_known(const struct se_app *app, unsigned part) { (void)app; (void)part; return 0; }
+uint32_t se_machine_ask_now(struct se_app *app, unsigned parts) { (void)app; (void)parts; return 0U; }
+int se_card_height(int rows, int has_summary) { (void)rows; (void)has_summary; return 0; }
+int se_card_begin(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, int height, const char *title, const char *summary) { (void)app; (void)canvas; (void)x; (void)top; (void)width; (void)height; (void)title; (void)summary; return 0; }
+int se_row_value(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, const char *label, const char *value, int last) { (void)app; (void)canvas; (void)x; (void)top; (void)width; (void)label; (void)value; (void)last; return 0; }
+int se_button_width(struct se_app *app, const char *label) { (void)app; (void)label; return 0; }
+int se_button_draw(struct se_app *app, struct kl_canvas *canvas, int x, int y, const char *label, int primary, int enabled, int index) { (void)app; (void)canvas; (void)x; (void)y; (void)label; (void)primary; (void)enabled; (void)index; return 0; }
+void se_toggle_draw(struct se_app *app, struct kl_canvas *canvas, int x, int y, int on, int enabled, int index) { (void)app; (void)canvas; (void)x; (void)y; (void)on; (void)enabled; (void)index; }
+const char *kl_tr(const char *text) { return text; }
+void kl_text_metrics(struct kl_text *text, unsigned pixels, struct kl_text_line *line) { (void)text; (void)pixels; memset(line, 0, sizeof(*line)); }
+int kl_text_draw_fit(struct kl_text *text, struct kl_canvas *canvas, int x, int y, const char *s, unsigned pixels, int bold, int width, kl_color color) { (void)text; (void)canvas; (void)x; (void)y; (void)s; (void)pixels; (void)bold; (void)width; (void)color; return 0; }
+int kl_process_start_admin(struct kl_app *app, struct kl_system *system, const struct kl_admin_options *options, struct kl_process **process) { (void)app; (void)system; (void)options; (void)process; return ENOTSUP; }
+int kl_process_write(struct kl_process *process, const void *bytes, size_t size, size_t *written) { (void)process; (void)bytes; (void)size; (void)written; return ENOTSUP; }
+int kl_process_close_input(struct kl_process *process) { (void)process; return 0; }
+int kl_process_read_line(struct kl_process *process, unsigned stream, char *line, size_t size) { (void)process; (void)stream; (void)line; (void)size; return 0; }
+unsigned kl_process_exit(const struct kl_process *process, int *code) { (void)process; if (code != NULL) *code = 0; return KL_PROCESS_RUNNING; }
+void kl_process_close(struct kl_process *process) { (void)process; }
+
+int
+kl_system_machine_time_zone(
+	const struct kl_system *system,
+	char *name,
+	size_t size)
+{
+	size_t length;
+
+	(void)system;
+	if (name == NULL || size == 0U)
+		return EINVAL;
+	if (stub_tz_error != 0) {
+		name[0] = '\0';
+		return stub_tz_error;
+	}
+	length = strlen(stub_tz_name);
+	if (length + 1U > size) {
+		name[0] = '\0';
+		return ERANGE;
+	}
+	memcpy(name, stub_tz_name, length + 1U);
+	return 0;
+}
 
 /* Counts one check, and reports it when it failed. */
 static void
@@ -65,25 +111,6 @@ check(
 		printf("FAIL: %s\n", what);
 		failures++;
 	}
-}
-
-/* Puts exactly these bytes in the zone file. */
-static void
-write_zone(
-	const char *text,
-	size_t length)
-{
-	FILE *file;
-
-	/* The file, made over the one before. */
-	file = fopen(SE_TIMEZONE_FILE, "wb");
-	if (file == NULL) {
-		printf("FAIL: the test's zone file could not be made\n");
-		failures++;
-		return;
-	}
-	fwrite(text, 1, length, file);
-	fclose(file);
 }
 
 /*
@@ -202,72 +229,92 @@ test_rule(void)
 	check(se_timezone_valid(sixty_five) == 0, "65 bytes refused");
 }
 
-/* The reading of the file. */
+/* Copying the time zone from the desktop answer. */
 static void
-test_read(void)
+test_copy(void)
 {
-	char name[SE_TIMEZONE_NAME_MAX + 1];
-	char moved[256];
-	char long_line[80];
-	int got;
+	static struct se_app app;
+	int tokyo;
+	int london;
+	int paris;
+	int new_york;
+	int seoul;
+	int utc;
 
-	/* A name and a line feed. */
-	write_zone("Asia/Tokyo\n", 11U);
-	got = se_timezone_read(name, sizeof(name));
-	check(got == 1 && strcmp(name, "Asia/Tokyo") == 0, "a name and a line feed");
+	tokyo = se_timezone_find("Asia/Tokyo");
+	london = se_timezone_find("Europe/London");
+	paris = se_timezone_find("Europe/Paris");
+	new_york = se_timezone_find("America/New_York");
+	seoul = se_timezone_find("Asia/Seoul");
+	utc = se_timezone_find("UTC");
 
-	/* A carriage return and a line feed. */
-	write_zone("Asia/Tokyo\r\n", 12U);
-	got = se_timezone_read(name, sizeof(name));
-	check(got == 1 && strcmp(name, "Asia/Tokyo") == 0, "a carriage return and a line feed");
+	/* 1. Empty time zone offers the display language's suggestion. */
+	memset(&app, 0, sizeof(app));
+	app.look.ui_language = 1;
+	stub_tz_error = 0;
+	stub_tz_name[0] = '\0';
+	se_timezone_copy(&app);
+	check(app.zone.now[0] == '\0' && app.zone.chosen == tokyo && app.zone.region == SE_TIMEZONE_ASIA,
+	      "empty zone suggests Japanese language zone");
 
-	/* No line end at all. */
-	write_zone("Europe/Paris", 12U);
-	got = se_timezone_read(name, sizeof(name));
-	check(got == 1 && strcmp(name, "Europe/Paris") == 0, "no line end");
+	memset(&app, 0, sizeof(app));
+	app.look.ui_language = 0;
+	stub_tz_error = 0;
+	stub_tz_name[0] = '\0';
+	se_timezone_copy(&app);
+	check(app.zone.now[0] == '\0' && app.zone.chosen == utc && app.zone.region == SE_TIMEZONE_UTC,
+	      "empty zone suggests English language zone");
 
-	/* Only the first line counts. */
-	write_zone("UTC\nAsia/Tokyo\n", 15U);
-	got = se_timezone_read(name, sizeof(name));
-	check(got == 1 && strcmp(name, "UTC") == 0, "only the first line");
+	/* 2. A valid zone not in the offered list keeps now and chooses none. */
+	memset(&app, 0, sizeof(app));
+	stub_tz_error = 0;
+	(void)snprintf(stub_tz_name, sizeof(stub_tz_name), "%s", "America/Argentina/Buenos_Aires");
+	se_timezone_copy(&app);
+	check(strcmp(app.zone.now, "America/Argentina/Buenos_Aires") == 0 &&
+	      app.zone.chosen == -1 && app.zone.region == SE_TIMEZONE_ASIA,
+	      "unlisted zone sets now and leaves chosen unset");
 
-	/* An empty file, and an empty line. */
-	write_zone("", 0U);
-	got = se_timezone_read(name, sizeof(name));
-	check(got == 0 && name[0] == '\0', "an empty file");
-	write_zone("\n", 1U);
-	got = se_timezone_read(name, sizeof(name));
-	check(got == 0 && name[0] == '\0', "an empty line");
+	/* 3. Picked after arrival: initial answer selects it, later user pick stays when another answer arrives. */
+	memset(&app, 0, sizeof(app));
+	stub_tz_error = 0;
+	(void)snprintf(stub_tz_name, sizeof(stub_tz_name), "%s", "Europe/London");
+	se_timezone_copy(&app);
+	check(strcmp(app.zone.now, "Europe/London") == 0 &&
+	      app.zone.chosen == london && app.zone.region == SE_TIMEZONE_EUROPE &&
+	      app.zone.picked == 0,
+	      "initial answer selects offered zone");
+	se_timezone_press(&app, 10 + new_york);
+	check(app.zone.chosen == new_york && app.zone.picked == 1, "picking a row sets picked");
+	(void)snprintf(stub_tz_name, sizeof(stub_tz_name), "%s", "Europe/Paris");
+	se_timezone_copy(&app);
+	check(strcmp(app.zone.now, "Europe/Paris") == 0 &&
+	      app.zone.chosen == new_york,
+	      "picked after arrival keeps user choice while updating now");
 
-	/* Names the rule refuses are not read. */
-	write_zone("../x\n", 5U);
-	got = se_timezone_read(name, sizeof(name));
-	check(got == 0 && name[0] == '\0', "a parent step is not read");
-	write_zone("/etc/passwd\n", 12U);
-	got = se_timezone_read(name, sizeof(name));
-	check(got == 0 && name[0] == '\0', "an absolute path is not read");
-	write_zone("Asia/Tokyo \n", 12U);
-	got = se_timezone_read(name, sizeof(name));
-	check(got == 0 && name[0] == '\0', "a trailing space is not read");
+	/* 4. Picked before arrival: answer updates now without overwriting user pick. */
+	memset(&app, 0, sizeof(app));
+	se_timezone_press(&app, 10 + seoul);
+	check(app.zone.chosen == seoul && app.zone.picked == 1, "pre-arrival pick recorded");
+	stub_tz_error = 0;
+	(void)snprintf(stub_tz_name, sizeof(stub_tz_name), "%s", "Europe/Paris");
+	se_timezone_copy(&app);
+	check(strcmp(app.zone.now, "Europe/Paris") == 0 &&
+	      app.zone.chosen == seoul && app.zone.region != SE_TIMEZONE_EUROPE,
+	      "picked before arrival keeps user choice when answer arrives");
+	check(paris >= 0, "Paris is offered");
 
-	/* A line of 70 bytes is longer than any name. */
-	memset(long_line, 'a', 70U);
-	long_line[70] = '\n';
-	write_zone(long_line, 71U);
-	got = se_timezone_read(name, sizeof(name));
-	check(got == 0 && name[0] == '\0', "a long line is not read");
+	/* 5. Invalid name is treated as unset, and ENOENT leaves state untouched. */
+	memset(&app, 0, sizeof(app));
+	app.look.ui_language = 0;
+	stub_tz_error = 0;
+	(void)snprintf(stub_tz_name, sizeof(stub_tz_name), "%s", "../bad");
+	se_timezone_copy(&app);
+	check(app.zone.now[0] == '\0' && app.zone.chosen == utc, "invalid name treated as unset");
 
-	/* A room too small for the name. */
-	write_zone("Asia/Tokyo\n", 11U);
-	got = se_timezone_read(name, 5U);
-	check(got == 0 && name[0] == '\0', "a room too small");
-
-	/* No file at all: the file is moved aside for the reading. */
-	(void)snprintf(moved, sizeof(moved), "%s.moved", SE_TIMEZONE_FILE);
-	check(rename(SE_TIMEZONE_FILE, moved) == 0, "the file is moved aside");
-	got = se_timezone_read(name, sizeof(name));
-	check(got == 0 && name[0] == '\0', "no file");
-	check(rename(moved, SE_TIMEZONE_FILE) == 0, "the file is moved back");
+	(void)snprintf(app.zone.now, sizeof(app.zone.now), "%s", "Asia/Tokyo");
+	stub_tz_error = ENOENT;
+	se_timezone_copy(&app);
+	check(strcmp(app.zone.now, "Asia/Tokyo") == 0, "ENOENT leaves zone untouched");
 }
 
 /* The zone each display language suggests. */
@@ -336,13 +383,10 @@ test_wrapper(void)
 int
 main(void)
 {
-	/* The zone file's directory, made when this is the first run. */
-	(void)system("mkdir -p " TEST_DIRECTORY);
-
 	/* Every group of checks. */
 	test_table();
 	test_rule();
-	test_read();
+	test_copy();
 	test_guess();
 	test_offset_text();
 	test_wrapper();

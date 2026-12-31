@@ -6,13 +6,12 @@
  */
 
 /*
- * The decoding shared by the programs that read pictures themselves
- * (ws094-p013): Image Viewer (userland/desktop/imageview/image.c) and the
- * file manager's thumbnails (userland/desktop/files/thumb.c).  A JPEG
- * (libjpeg) with its EXIF orientation, one frame of a GIF
- * (libgif) drawn on its screen, and the turning of a picture as an
- * orientation says, all in premultiplied 0xAARRGGBB words.  The source is
- * compiled into each program.
+ * The decoding shared by the programs that read pictures themselves: Image
+ * Viewer (userland/desktop/imageview/image.c) and the file manager's
+ * thumbnails (userland/desktop/files/thumb.c).  A JPEG (libjpeg) with its
+ * EXIF orientation, one frame of a GIF (libgif) drawn on its screen, and the
+ * turning of a picture as an orientation says, all in premultiplied
+ * 0xAARRGGBB words.  The source is compiled into each program.
  */
 
 #ifndef KEILAND_PICTURE_H

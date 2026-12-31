@@ -1,0 +1,38 @@
+<!-- Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib -->
+<!DOCTYPE html>
+<title>Where a scroller on a long snap area rests as its areas change</title>
+<style>
+body { margin: 0; }
+.s { position: relative; width: 200px; height: 200px; overflow: hidden; scroll-snap-type: y mandatory; }
+.s div { position: absolute; width: 100px; scroll-snap-align: start; }
+</style>
+<div class="s" id="turned"><div style="top: 100px; height: 300px"></div><div style="top: 300px; height: 300px"></div></div>
+<div class="s" id="edge"><div style="top: 0; height: 1000px"></div><div style="top: 100px; height: 100px"></div></div>
+<div class="s" id="cover"><div style="top: 0; height: 1000px"></div><div style="top: 100px; height: 100px"></div></div>
+<div class="s" id="exact"><div style="top: 0; height: 1000px"></div><div style="top: 400px; height: 100px"></div></div>
+<script>
+const show = (name, s) => console.log("TT " + name + " " + s.scrollTop);
+
+/* The scroll is still a valid one when the area covers the port. */
+turned.scrollTo(0, 0);
+show("turned", turned);
+turned.firstElementChild.style.scrollSnapAlign = "end";
+show("turned to the end", turned);
+turned.firstElementChild.style.height = "150px";
+show("turned and short", turned);
+
+/* An area inside grew: under the port's end, or over all of it. */
+edge.scrollTo(0, 190);
+show("below", edge);
+edge.lastElementChild.style.height = "280px";
+show("below, and it grew into view", edge);
+cover.scrollTo(0, 190);
+cover.lastElementChild.style.height = "320px";
+show("below, and it grew over all", cover);
+
+/* The room between two positions is the port's height exactly. */
+for (const to of [100, 180, 210, 260, 390, 480, 510]) {
+	exact.scrollTo(0, to);
+	show("exact to " + to, exact);
+}
+</script>

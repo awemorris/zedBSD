@@ -156,9 +156,9 @@ const struct as_target_ops *as_target_ops_for(enum zc_arch arch);
 int as_assemble(const char *source_name, const char *text, size_t length, const struct zc_target *target, struct zc_obj *obj, struct zc_diag *diag);
 
 /*
- * Assembles like as_assemble, and lets .incbin look for its file in the
- * include_dir_count directories of include_dirs (in order) before the
- * current directory.  The directories are borrowed for the call.
+ * Assembles like as_assemble, and lets .include and .incbin look for their
+ * files in the include_dir_count directories of include_dirs (in order) after
+ * the current directory.  The directories are borrowed for the call.
  */
 int as_assemble_with_paths(const char *source_name, const char *text, size_t length, const struct zc_target *target, const char *const *include_dirs, size_t include_dir_count, struct zc_obj *obj, struct zc_diag *diag);
 
@@ -168,13 +168,15 @@ int as_assemble_with_paths(const char *source_name, const char *text, size_t len
  */
 #define AS_TEXT_NEAR_BRANCHES	1U	/* one pass, every branch near, as for a CPU without may_relax */
 #define AS_TEXT_NO_COMPRESSED	2U	/* riscv64: the architecture has no compressed instruction: the text may not turn them on, and code is aligned to 4 */
+#define AS_TEXT_COMPRESS	4U	/* riscv64: compress eligible instructions into 16-bit RV64C encodings */
 
 /*
  * Assembles like as_assemble_with_paths the text the compiler wrote.  With
  * AS_TEXT_NEAR_BRANCHES the text is assembled in one pass, so that every
  * branch takes its near form; the compiler asks for it on x86_64 when the
  * pass that shortens the branches is off.  With AS_TEXT_NO_COMPRESSED the
- * riscv64 text may not use compressed instructions.
+ * riscv64 text may not use compressed instructions.  With AS_TEXT_COMPRESS
+ * the riscv64 assembler compresses eligible instructions.
  */
 int as_assemble_compiled(const char *source_name, const char *text, size_t length, const struct zc_target *target, const char *const *include_dirs, size_t include_dir_count, unsigned text_flags, struct zc_obj *obj, struct zc_diag *diag);
 
@@ -188,6 +190,7 @@ struct as_switches {
 	int fatal_warnings;		/* --fatal-warnings, and no later --warn */
 	int verbose;			/* -v: write the version line, then assemble */
 	int identity;			/* --version: print the name, the version and the target, and stop */
+	int wants_32;			/* --32: the target must be i386 */
 	int wants_64;			/* --64: the target must be x86_64 */
 };
 
@@ -563,8 +566,9 @@ struct as_ctx {
 	unsigned flags;			/* as_set_flag bits */
 	int64_t target_state[AS_TARGET_STATE_SLOTS];	/* as_set_state values, all 0 at the start */
 	unsigned expr_depth;		/* the parentheses open in the expression being read */
-	const char *const *include_dirs;	/* the directories .incbin searches after the current directory, borrowed for the assembly; NULL for none */
+	const char *const *include_dirs;	/* the directories .include and .incbin search after the current directory, borrowed for the assembly; NULL for none */
 	size_t include_dir_count;	/* the number of include_dirs */
+	unsigned include_depth;		/* the .include files open, nested */
 	struct as_relax_state *relax;	/* the choices of the passes, or NULL when the CPU assembles in one pass */
 	size_t relax_cursor;		/* the number of relax items asked for so far in this pass */
 	struct zc_vec relax_seen;	/* struct as_relax_seen, in the order asked */
@@ -600,6 +604,12 @@ void as_literal_flush_all(struct as_ctx *ctx);
  * them failed.
  */
 int as_split_statements(struct as_ctx *ctx, const char *line, size_t length);
+
+/*
+ * Assembles the text of an included source file in the current assembly state:
+ * 0, or -1 when some statement failed.
+ */
+int as_include_text(struct as_ctx *ctx, const char *source_name, const char *text, size_t length);
 
 /*
  * The text blocks (as_macro.c): .macro, .rept, .irp and .irpc with their

@@ -9,4 +9,4 @@ CFLOW_SOURCES := \
 	userland/base/cflow/main.c \
 	userland/base/common/c_parser.c
 
-$(eval $(call USERLAND_PACKAGE,cflow,cflow,*,y,basic,$(CFLOW_SOURCES),y,base,,,0755,program,,,lib/debug))
+$(eval $(call USERLAND_PACKAGE,cflow,cflow,*,y,basic,$(CFLOW_SOURCES),y,base,,,,,,,usr/bin))

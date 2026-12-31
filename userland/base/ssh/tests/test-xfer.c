@@ -40,6 +40,7 @@ static void test_path(const char *text, int error, const char *relative);
 static void test_last(const char *text, const char *name);
 static void test_entry(const char *name, size_t size, int expected);
 static void test_print(const char *bytes, size_t size, const char *expected);
+static void test_width(const char *what, const char *bytes, size_t size, size_t expected);
 static int test_unit(void);
 static int test_exit(int result);
 
@@ -307,21 +308,35 @@ test_print(
 	const char *expected)
 {
 	FILE *stream;
-	char got[256];
-	size_t read_size;
+	char *got;
+	size_t got_size;
 
-	stream = tmpfile();
+	got = NULL;
+	stream = open_memstream(&got, &got_size);
 	if (stream == NULL) {
-		test_check("tmpfile", 0);
+		test_check("open_memstream", 0);
 		return;
 	}
 
 	xfer_print_name(stream, (const uint8_t *)bytes, size);
-	rewind(stream);
-	read_size = fread(got, 1U, sizeof(got) - 1U, stream);
-	got[read_size] = '\0';
 	fclose(stream);
 	test_check(expected, strcmp(got, expected) == 0);
+	free(got);
+}
+
+/* Checks the columns a terminal fills with some bytes. */
+static void
+test_width(
+	const char *what,
+	const char *bytes,
+	size_t size,
+	size_t expected)
+{
+	size_t columns;
+
+	/* Compares the columns counted with the ones the terminal fills. */
+	columns = xfer_name_width((const uint8_t *)bytes, size);
+	test_check(what, columns == expected);
 }
 
 /* The expected values come from the forms of scp(1) and the rules of the design. */
@@ -401,6 +416,18 @@ test_unit(void)
 	test_print("\302\233z", 3U, "\\302\\233z");
 	test_print("\346\227\245\346\234\254", 6U, "\346\227\245\346\234\254");
 	test_print("\377\346\227", 3U, "\\377\\346\\227");
+
+	/* The columns a printed name takes, as the terminal counts them. */
+	test_width("width ascii", "abc", 3U, 3U);
+	test_width("width two wide", "\346\227\245\346\234\254", 6U, 4U);
+	test_width("width fullwidth letter", "\357\274\241", 3U, 2U);
+	test_width("width halfwidth kana", "\357\275\261", 3U, 1U);
+	test_width("width combining mark", "e\314\201", 3U, 1U);
+	test_width("width combining alone", "\314\201", 2U, 0U);
+	test_width("width emoji", "\360\237\230\200", 4U, 2U);
+	test_width("width mixed", "a\346\227\245b", 5U, 4U);
+	test_width("width escaped control", "\033", 1U, 4U);
+	test_width("width escaped bytes", "\377\346", 2U, 8U);
 
 	test_check("join", xfer_path_join("a", "b", 1U, joined, sizeof(joined)) == 0 && strcmp(joined, "a/b") == 0);
 	test_check("join slash", xfer_path_join("/", "b", 1U, joined, sizeof(joined)) == 0 && strcmp(joined, "/b") == 0);

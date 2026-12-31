@@ -110,6 +110,12 @@ static struct writeback_worker workers[WRITEBACK_DEVICE_MAX];
 
 static struct writeback_mount_policy policies[MOUNT_MAX];
 
+/*
+ * Optional: asks a file system whether its volume has stopped taking writes.
+ * A build without it takes every volume to be running.
+ */
+extern int mount_stopped(struct mount *) __attribute__((weak));
+
 static bool budget_lock(void);
 static void budget_unlock(bool enabled);
 static int budget_registered(struct writeback_budget *budget);
@@ -987,6 +993,7 @@ unmount_begin(
 {
 	struct writeback_mount_policy *policy;
 	struct writeback_worker *worker;
+	int stopped;
 	int error;
 
 	/* Leaves an inactive token for mounts that have never enabled writeback. */
@@ -1026,7 +1033,19 @@ unmount_begin(
 		/* No replacement of the retained media identity is allowed while paused. */
 		error = mount->m_disk != NULL && disk_media_status(mount->m_disk) != 0 ? 0 : EINVAL;
 	} else {
-		error = worker_sync_mount(mount, worker->memory.vaddr);
+		stopped = 0;
+		if (mount_stopped != NULL)
+			stopped = mount_stopped(mount);
+
+		/*
+		 * A stopped volume has its pages taken only.  The policy's
+		 * control lock is held here, and a sync that waits for a
+		 * failing disk would keep every other mount waiting.
+		 */
+		if (stopped)
+			error = vm_object_writeback_mount(mount, worker->memory.vaddr, WRITEBACK_TICKET_BYTES);
+		else
+			error = worker_sync_mount(mount, worker->memory.vaddr);
 	}
 	if (error != 0) {
 		worker_restore(worker);

@@ -6,7 +6,7 @@
  */
 
 /*
- * The field of the name being changed (ws090-p010): libkeiland's text
+ * The field of the name being changed: libkeiland's text
  * field (kl_field) in files' widgets' input (ui-widgets.c), drawn where the
  * name was in the grid, the list or on the desktop.  While a name is being
  * changed the window's keys and an input method's text go to it
@@ -200,8 +200,12 @@ fm_rename_take(
 		commit = 1;
 	else if ((flags & KL_FIELD_CANCELLED) != 0U)
 		commit = 0;
-	else
+	else {
+		/* The field is as wide as its name: a changed one is drawn once more. */
+		if ((flags & KL_FIELD_CHANGED) != 0U)
+			app->dirty = 1;
 		return;
+	}
 
 	/* The change ends, on the desktop or in the window. */
 	if (app->desktop) {

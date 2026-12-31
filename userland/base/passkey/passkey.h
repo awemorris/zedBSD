@@ -41,6 +41,12 @@
 #define PASSKEY_OP_AUTH_FIDO2	13
 #define PASSKEY_OP_KEY_OWNER	14
 #define PASSKEY_OP_SET_METHODS	15
+/* The PIN and, unless empty, the password, both set without the old ones (sessiond confirmed the person). */
+#define PASSKEY_OP_SET_PIN	16
+/* The Secure PIN's (passkey-tpm's): the key for a new PIN, the same without an account here, and what the chip is. */
+#define PASSKEY_OP_ENROLL_TPM	17
+#define PASSKEY_OP_MAKE_LINE	18
+#define PASSKEY_OP_CHIP_STATE	19
 
 /* The file, its first line, and the version this passkey writes. */
 #ifndef PASSKEY_FILE
@@ -50,9 +56,8 @@
 #define PASSKEY_VERSION		1
 
 /*
- * The fewest and most digits of a PIN (four, so that the PIN a new account
- * is given, 0000, is one), the most security keys of an account, and a
- * key's reference's size (with its NUL).
+ * The fewest and most digits of a PIN (four at least), the most security
+ * keys of an account, and a key's reference's size (with its NUL).
  */
 #define PASSKEY_PIN_MIN		4U
 #define PASSKEY_PIN_DIGITS	6U
@@ -91,9 +96,11 @@ struct passkey_options {
  * The login and locked screens offer and take only the methods of the
  * options line that the account has set up; when none of them is the
  * password or a key, the password is taken too (the PIN alone cannot be
- * the first sign-in after a start).  The console, su and SSH always take
- * the password; sudo does too, and asks passkey for a security key only
- * with --passkey.
+ * the first sign-in after a start).  An account without a password
+ * (*passkey) is never given the password, and is given all it has when it
+ * has nothing of what it chose.  The console, su and SSH always take the
+ * password; sudo does too, and asks passkey for a security key only with
+ * --passkey.
  */
 #define PASSKEY_METHOD_PASSWORD	0x1U
 #define PASSKEY_METHOD_PIN	0x2U
@@ -107,7 +114,7 @@ int passkey_options_line(const char *name, uid_t uid, const struct passkey_optio
 int passkey_options_is_default(const struct passkey_options *options);
 int passkey_methods_parse(const char *text, unsigned *methods);
 void passkey_methods_text(unsigned methods, char *text, size_t size);
-unsigned passkey_methods_effective(unsigned methods, int pin_enrolled, int key_enrolled);
+unsigned passkey_methods_effective(unsigned methods, int has_password, int pin_enrolled, int key_enrolled);
 unsigned passkey_options_methods(const struct passkey_options *options);
 int passkey_is_pin(const char *text);
 void passkey_wipe(void *memory, size_t size);

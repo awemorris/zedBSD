@@ -30,6 +30,8 @@ cg/cg_main.c
 cg/cg_mir.c
 cg/cg_pair.c
 cg/cg_ra.c
+cg/cg_address.c
+cg/cg_width.c
 cpp.1
 cpp/pp.h
 cpp/pp_dir.c
@@ -81,10 +83,14 @@ i386/i386_pair.c
 i386/i386_reloc.c
 i386/i386_x87.c
 ir/ir.h
+ir/ir_address.c
+ir/ir_align.c
 ir/ir_asm.c
 ir/ir_core.c
 ir/ir_divide.c
 ir/ir_rotate.c
+ir/ir_rotl.c
+ir/ir_place.c
 ir/ir_interp.c
 ir/ir_lower.c
 ir/ir_wide.c
@@ -164,6 +170,7 @@ ppc/ppc_enc.c
 ppc/ppc_isel.c
 riscv64/rv.h
 riscv64/rv_abi.c
+riscv64/rv_compress.c
 riscv64/rv_emit.c
 riscv64/rv_enc.c
 riscv64/rv_fp.c
@@ -434,9 +441,12 @@ tests/run-diff.sh
 tests/run-divide.sh
 tests/run-host.sh
 tests/run-omp.sh
+tests/run-ppc64.sh
 tests/run-prog.sh
+tests/run-rvc.sh
 tests/run-sched.sh
 tests/run-uefi-sweep.sh
+tests/rvccmp.c
 tests/rvcscan.c
 tests/rvdec.c
 tests/rvdec.h
@@ -479,6 +489,7 @@ tests/unit/test_ccd_c11.c
 tests/unit/test_ccd_c17.c
 tests/unit/test_ccd_c23.c
 tests/unit/test_ccd_c99.c
+tests/unit/test_cg_address.c
 tests/unit/test_cg_emit.c
 tests/unit/test_cg_frame.c
 tests/unit/test_cg_live.c
@@ -486,6 +497,7 @@ tests/unit/test_cg_main.c
 tests/unit/test_cg_mir.c
 tests/unit/test_cg_pair.c
 tests/unit/test_cg_ra.c
+tests/unit/test_cg_width.c
 tests/unit/test_driver.c
 tests/unit/test_driver_omp.c
 tests/unit/test_elfdump.c
@@ -545,9 +557,13 @@ tests/unit/test_i386_link.c
 tests/unit/test_i386_reloc.c
 tests/unit/test_inline_chain.c
 tests/unit/test_interp_omp.c
+tests/unit/test_ir_address.c
+tests/unit/test_ir_align.c
 tests/unit/test_ir_core.c
 tests/unit/test_ir_divide.c
 tests/unit/test_ir_rotate.c
+tests/unit/test_ir_rotl.c
+tests/unit/test_ir_place.c
 tests/unit/test_ir_interp.c
 tests/unit/test_ir_lower.c
 tests/unit/test_ir_omp.c

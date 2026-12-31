@@ -6,14 +6,17 @@
  */
 
 /*
- * Photos' window (ws157-p005; photos.h, app.h): a libkeiland application
+ * Photos' window (photos.h, app.h): a libkeiland application
  * with one window that shows the view (view.c), its menu (File: Import
  * Photo..., Import Folder..., Refresh, Quit; Photo: Favorite, Rotate Left,
- * Rotate Right, Add to Album..., Slideshow, Back to Photos), and the
+ * Rotate Right, Add to Album..., Slideshow, Back to Photos; Album: New
+ * Album..., Rename Album..., Delete Album..., Remove from Album), and the
  * view's input.  The photos are the library's in ~/Pictures/Media (its
  * database, db.c); an import (import.c) takes a photo, or the folder of a
  * photo, chosen in libkeiland's file chooser, or the path given with
- * --import before the window opens.  What the view changes (marks,
+ * --import before the window opens; files and folders dragged from another
+ * window and dropped on the window are imported the same way, one at a
+ * time.  What the view changes (marks,
  * albums) is written to the database.  The pictures the view wants are
  * queued to the thread (thumbs.c, its thumbnails kept in
  * $XDG_CACHE_HOME/keiland/photos) and given to the view when made.
@@ -25,11 +28,14 @@
 
 #include "app.h"
 #include "media-worker.h"
+#include "pan.h"
 #include "../picture/png-write.h"
 
+#include "userland/desktop/drop-path/drop-path.h"
 #include "userland/desktop/paths.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -49,15 +55,43 @@
 /* The most glass panels of a frame. */
 #define PH_PANELS_MAX		4U
 
+/* The most dropped files waiting to be imported. */
+#define PH_DROPS_MAX		256U
+
 /* The key Q, which quits with Ctrl. */
 #define PH_KEY_Q		16U
 
-/* The longest side of a photo handed to another program as a picture (ws189-p003). */
+/* The wheel's distance of one notch, and the zoom a notch of it gives the photo shown whole. */
+#define PH_WHEEL_STEP	60.0
+#define PH_WHEEL_ZOOM	1.25
+
+/* How much the distance of two fingers changes before they zoom. */
+#define PH_PINCH_START	0.05
+
+/* The longest list of files (their URIs) a drag of several photos carries. */
+#define PH_DRAG_LIST_MAX	65536U
+
+/* The longest side of a photo handed to another program as a picture. */
 #define PH_DRAG_SIDE		2048
 
 /* The application's id, which the file chooser's window takes too, and the thumbnails' folder under the cache folder. */
 #define PH_APPLICATION		"photos"
 #define PH_CACHE		"keiland/photos"
+
+/* The Ctrl and Shift keys (their codes), each a bit of the keys held. */
+#define PH_KEY_LEFTCTRL		29U
+#define PH_KEY_RIGHTCTRL	97U
+#define PH_KEY_LEFTSHIFT	42U
+#define PH_KEY_RIGHTSHIFT	54U
+#define PH_HELD_LEFTCTRL	1U
+#define PH_HELD_RIGHTCTRL	2U
+#define PH_HELD_LEFTSHIFT	4U
+#define PH_HELD_RIGHTSHIFT	8U
+#define PH_HELD_CTRL		(PH_HELD_LEFTCTRL | PH_HELD_RIGHTCTRL)
+#define PH_HELD_SHIFT		(PH_HELD_LEFTSHIFT | PH_HELD_RIGHTSHIFT)
+
+/* The program that shows a photo's file in its folder. */
+#define PH_FILES		KEILAND_BINDIR "/files"
 
 /*
  * The window's state: the application, the window and its input, the
@@ -89,21 +123,23 @@ struct ph_window {
 	int marks_failed;
 
 	/*
-	 * The marks' update under way (0: none, ws157-p014) and the photos
+	 * The marks' update under way (0: none) and the photos
 	 * and albums it carries, marked changed again when it fails; and the
-	 * identity a deletion waits on it for.
+	 * identities a deletion waits on it for.
 	 */
 	uint32_t marks_request;
 	char (*marks_photos)[PH_ID_SIZE];
 	size_t marks_photo_count;
 	char (*marks_albums)[PH_ID_SIZE];
 	size_t marks_album_count;
-	char remove_after[PH_ID_SIZE];
+	char (*remove_after)[PH_ID_SIZE];
+	size_t remove_after_count;
 
 	/* Coalesces media notifications while a background import or refresh is running. */
 	int media_again;
-	/* A confirmation retains its identity independently of library refreshes. */
-	char removing[PH_ID_SIZE];
+	/* A confirmation retains its identities independently of library refreshes. */
+	char (*removing)[PH_ID_SIZE];
+	size_t removing_count;
 	struct kl_file_chooser *chooser;
 	unsigned chooser_for;
 	int answered;
@@ -117,13 +153,47 @@ struct ph_window {
 
 	/*
 	 * Only the lit widget changed since the last frame (a motion or the
-	 * pointer leaving, BUG-226): the next frame is drawn and shown within
+	 * pointer leaving): the next frame is drawn and shown within
 	 * the parts the widgets tell (kl_ui_take_frame) alone.  buttons_held
 	 * counts the buttons held, while which a motion draws the whole window.
 	 */
 	int lit_changed;
 	unsigned buttons_held;
+
+	/* The Ctrl and Shift keys held (PH_HELD_*), which a click of a press takes. */
+	unsigned held;
+
+	/*
+	 * The fingers over a photo shown whole: their gestures (NULL when they
+	 * could not be made), how many are down, whether two pinch it (with the
+	 * fingers' ratio and the zoom when they started and their last middle),
+	 * whether one drags a zoomed photo, and the glide of the picture under it.
+	 */
+	struct kl_gesture *gesture;
+	unsigned fingers;
+	int pinching;
+	double pinch_ratio;
+	double pinch_zoom;
+	double pinch_x;
+	double pinch_y;
+	int finger_pan;
+	struct ph_pan pan;
+
+	/*
+	 * The files dropped on the window that the media worker has not taken
+	 * yet (their paths, drops[drop_next] the next of drop_count), whether a
+	 * drop named more than drops holds (told when the last one is done),
+	 * and whether the drag over the window is its own (it is not taken).
+	 */
+	char *drops[PH_DROPS_MAX];
+	size_t drop_count;
+	size_t drop_next;
+	int drop_over;
+	int drop_own;
 };
+
+/* The most items one of the menus has. */
+#define PH_MENU_MAX		32U
 
 /* The window's menu. */
 static const struct kl_menu_entry ph_menu[] = {
@@ -138,8 +208,23 @@ static const struct kl_menu_entry ph_menu[] = {
 	{ 9U, 6U, KL_MENU_ITEM_NORMAL, "Rotate Right", PH_ACTION_TURN_RIGHT, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ 10U, 6U, KL_MENU_ITEM_NORMAL, "Add to Album...", PH_ACTION_ALBUM, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ 11U, 6U, KL_MENU_ITEM_NORMAL, "Slideshow", PH_ACTION_SLIDESHOW, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 14U, 6U, KL_MENU_ITEM_NORMAL, "Show in Files", PH_ACTION_SHOW, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ 12U, 6U, KL_MENU_ITEM_NORMAL, "Back to Photos", PH_ACTION_BACK, KL_MENU_ROLE_NONE, 0U, 0U },
-	{ 13U, 6U, KL_MENU_ITEM_NORMAL, "Delete...", PH_ACTION_DELETE, KL_MENU_ROLE_NONE, 0U, 0U }
+	{ 13U, 6U, KL_MENU_ITEM_NORMAL, "Delete...", PH_ACTION_DELETE, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 15U, 6U, KL_MENU_ITEM_NORMAL, "Zoom In", PH_ACTION_ZOOM_IN, KL_MENU_ROLE_ZOOM_IN, KL_MENU_CTRL, '+' },
+	{ 16U, 6U, KL_MENU_ITEM_NORMAL, "Zoom Out", PH_ACTION_ZOOM_OUT, KL_MENU_ROLE_ZOOM_OUT, KL_MENU_CTRL, '-' },
+	{ 17U, 6U, KL_MENU_ITEM_NORMAL, "Fit to Window", PH_ACTION_FIT, KL_MENU_ROLE_NONE, KL_MENU_CTRL, '0' },
+	{ 18U, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "Album", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 19U, 18U, KL_MENU_ITEM_NORMAL, "New Album...", PH_ACTION_ALBUM_NEW, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 20U, 18U, KL_MENU_ITEM_NORMAL, "Rename Album...", PH_ACTION_ALBUM_RENAME, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 21U, 18U, KL_MENU_ITEM_NORMAL, "Delete Album...", PH_ACTION_ALBUM_DELETE, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 22U, 18U, KL_MENU_ITEM_NORMAL, "Remove from Album", PH_ACTION_ALBUM_REMOVE, KL_MENU_ROLE_NONE, 0U, 0U }
+};
+
+/* The menu of a right click on an album in the lists. */
+static const struct kl_menu_entry ph_album_menu[] = {
+	{ 1U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Rename Album...", PH_ACTION_ALBUM_RENAME, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 2U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Delete Album...", PH_ACTION_ALBUM_DELETE, KL_MENU_ROLE_NONE, 0U, 0U }
 };
 
 int main(int argc, char **argv);
@@ -147,15 +232,35 @@ static int ph_parse(int argc, char **argv, unsigned *width, unsigned *height, un
 static void ph_library_start(struct ph_window *photos);
 static void ph_media_results(struct ph_window *photos);
 static void ph_import_path(struct ph_window *photos, const char *source, int notice);
+static void ph_import_pictures(struct ph_window *photos);
 static void ph_delete_dialog(struct ph_window *photos, uint64_t now_us);
+static void ph_album_dialog(struct ph_window *photos, uint64_t now_us);
+static int ph_album_context(struct ph_window *photos, const struct kl_window_event *event);
+static void ph_words_open(const char *language);
+static void ph_language(struct ph_window *photos, const char *language);
+static size_t ph_menu_translate(const struct kl_menu_entry *entries, size_t count, struct kl_menu_entry *copy);
+static void ph_menu_show(struct ph_window *photos);
+static int ph_confirming(const struct ph_window *photos);
 static void ph_refresh(struct ph_window *photos);
+static void ph_show_file(struct ph_window *photos);
 static void ph_choose(struct ph_window *photos, unsigned purpose);
 static void ph_chooser_done(void *data, struct kl_file_chooser *chooser, unsigned result, const char *path, size_t filter);
 static void ph_chosen(struct ph_window *photos);
 static void ph_cache_folder(char *folder, size_t size);
 static int ph_loop(struct ph_window *photos, unsigned timeout);
+static void ph_held(struct ph_window *photos, const struct kl_window_event *event);
+static void ph_pan_input(struct ph_window *photos, const struct kl_window_event *event);
+static int ph_touch(struct ph_window *photos, const struct kl_window_event *event);
+static void ph_pinch(struct ph_window *photos, double ratio, double x, double y, uint64_t now_us);
+static void ph_finger_follow(struct ph_window *photos, uint64_t now_us);
 static void ph_input(struct ph_window *photos, const struct kl_window_event *event);
+static void ph_drag(struct ph_window *photos, const struct kl_window_event *event);
+static void ph_drop(struct ph_window *photos, const char *list, size_t length);
+static void ph_drops_next(struct ph_window *photos);
+static void ph_drops_forget(struct ph_window *photos);
 static void ph_drag_start(struct ph_window *photos, long photo);
+static void ph_drag_many(struct ph_window *photos, long photo, size_t picked);
+static void ph_drag_icon(const struct ph_window *photos, long photo, struct kl_drag_icon *icon);
 static int ph_drag_picture(struct ph_window *photos, long photo, unsigned char **png, size_t *size);
 static int ph_uri(const char *path, char *uri, size_t size);
 static void ph_results(struct ph_window *photos);
@@ -166,7 +271,8 @@ static void ph_marks_forget(struct ph_window *photos);
 static void ph_marks_taken(struct ph_window *photos);
 static void ph_marks_answer(struct ph_window *photos, int error);
 static void ph_marks_finish(struct ph_window *photos);
-static void ph_remove_start(struct ph_window *photos, const char *id, uint64_t now_us);
+static void ph_remove_start(struct ph_window *photos, const char (*ids)[PH_ID_SIZE], size_t count, uint64_t now_us);
+static void ph_removal_forget(struct ph_window *photos);
 static int ph_resize(struct ph_window *photos);
 static double ph_units(unsigned scale, double pixels);
 static int ph_pixel(int units, unsigned scale);
@@ -236,6 +342,9 @@ main(
 		return 1;
 	}
 
+	/* The words in the user's language, before anything is said. */
+	ph_words_open(kl_app_language(photos.app));
+
 	/* Obtains metadata through the compositor before creating the initial view. */
 	photos.system = kl_system_open(kl_app_display(photos.app));
 	error = ph_media_worker_start();
@@ -254,7 +363,7 @@ main(
 
 	/* Its window. */
 	memset(&window_options, 0, sizeof(window_options));
-	window_options.title = "Photos";
+	window_options.title = kl_tr("Photos");
 	window_options.width = width;
 	window_options.height = height;
 	window_options.present = KL_PRESENT_VULKAN;
@@ -279,12 +388,17 @@ main(
 
 	/*
 	 * The pointer's motions merged, and each frame drawn once the
-	 * compositor took the last one (ws210-p014 F2): the pointer crossing
+	 * compositor took the last one: the pointer crossing
 	 * the view while a frame is on its way draws its latest place once,
-	 * not a frame queued for every widget it crossed (2026-10-12, the Pi 4).
+	 * not a frame queued for every widget it crossed (slow on the Pi 4).
 	 */
 	error = kl_window_set_pacing(photos.window, KL_PACING_MOTION | KL_PACING_FRAME, 0U);
 	ph_log("PACING motion=1 frame=1 errno=%d", error);
+
+	/* Files and folders dropped on the window are imported. */
+	error = kl_window_accept_drops(photos.window, KL_DROP_URIS);
+	if (error != 0)
+		ph_log("DND accept errno=%d", error);
 
 	/* The input of its frames. */
 	photos.ui = kl_ui_create();
@@ -299,8 +413,16 @@ main(
 	}
 	kl_ui_set_scale(photos.ui, photos.scale);
 
+	/* The fingers' pinch and drag of a photo shown whole; without them, the rest still works. */
+	photos.gesture = kl_gesture_create();
+	if (photos.gesture == NULL)
+		ph_log("FAILED operation=gesture");
+	error = ph_pan_open(&photos.pan);
+	if (error != 0)
+		ph_log("FAILED operation=pan error=%d", error);
+
 	/* The menu and the style (opaque until the first frame finds whether the window can stand on glass). */
-	(void)kl_window_set_menu(photos.window, ph_menu, sizeof(ph_menu) / sizeof(ph_menu[0]));
+	ph_menu_show(&photos);
 	photos.style.text = &photos.text;
 	photos.style.theme = kl_theme_default();
 	photos.style.glass = 0;
@@ -310,15 +432,22 @@ main(
 	status = ph_loop(&photos, timeout);
 	ph_pane_finish(&photos, kl_clock_us(), 1);
 
-	/* Everything goes. */
+	/* Everything goes; dropped files not imported yet are given up (they stay where they are). */
 	kl_file_chooser_destroy(photos.chooser);
+	ph_drops_forget(&photos);
 	ph_media_worker_stop();
 
 	/* Commit edits deferred during import (waiting for an update under way) before releasing the UI-owned library. */
 	ph_marks_finish(&photos);
 
+	ph_removal_forget(&photos);
+	free(photos.remove_after);
+
 	/* Thumbnail jobs no longer refer to the library after this join. */
 	ph_worker_stop();
+	if (photos.gesture != NULL)
+		kl_gesture_destroy(photos.gesture);
+	ph_pan_close(&photos.pan);
 	kl_ui_destroy(photos.ui);
 	if (photos.canvas_made)
 		kl_canvas_release(&photos.canvas);
@@ -461,6 +590,27 @@ ph_import_path(
 	photos->dirty = 1;
 }
 
+/* Imports the home's Pictures folder, which needs no chooser. */
+static void
+ph_import_pictures(
+	struct ph_window *photos)
+{
+	char folder[PH_PATH_MAX];
+	const char *home;
+	int written;
+
+	/* The folder; without a home there is none. */
+	home = getenv("HOME");
+	if (home == NULL)
+		return;
+	written = snprintf(folder, sizeof(folder), "%s/Pictures", home);
+	if (written < 0 || (size_t)written >= sizeof(folder))
+		return;
+
+	/* The same import as a folder chosen. */
+	ph_import_path(photos, folder, 1);
+}
+
 /* Requests a fresh snapshot after preserving local metadata changes. */
 static void
 ph_refresh(
@@ -492,11 +642,19 @@ ph_media_results(
 	int taken;
 	int error;
 	int view_error;
+	int over;
 
 	/* Taking a result never waits on the compositor or the import job. */
 	taken = ph_media_worker_take(&result);
 	if (!taken)
 		return;
+
+	/* The last file of a drop that named too many: told once it is done. */
+	over = 0;
+	if (result.imported && photos->drop_over && photos->drop_count == 0U) {
+		over = 1;
+		photos->drop_over = 0;
+	}
 
 	/* Unsaved marks are retained; a later snapshot will include their committed values. */
 	if (photos->view.save || photos->marks_failed) {
@@ -558,6 +716,8 @@ ph_media_results(
 			       kl_clock_us());
 	} else if (result.removed) {
 		ph_view_notice(&photos->view, "Media deleted from the library.", kl_clock_us());
+	} else if (over) {
+		ph_view_notice(&photos->view, "Only the first 256 files were imported.", kl_clock_us());
 	} else if (result.imported && result.notice) {
 		ph_view_notice(&photos->view,
 			       "Media imported into the library.",
@@ -578,6 +738,40 @@ ph_media_results(
 	}
 }
 
+/* Shows the file of the photo shown whole, or chosen, in Files: its folder with the file selected. */
+static void
+ph_show_file(
+	struct ph_window *photos)
+{
+	struct kl_launch_options options;
+	struct ph_photo *list;
+	const char *arguments[3];
+	size_t count;
+	long photo;
+	int error;
+
+	/* The photo shown whole, else the one chosen. */
+	list = ph_photos(&count);
+	photo = photos->view.open;
+	if (photo < 0)
+		photo = photos->view.chosen;
+	if (photo < 0 || (size_t)photo >= count) {
+		ph_view_notice(&photos->view, "Select a photo to show in Files.", kl_clock_us());
+		return;
+	}
+
+	/* Files, on its own (its window is the compositor's to place). */
+	arguments[0] = PH_FILES;
+	arguments[1] = list[photo].path;
+	arguments[2] = NULL;
+	memset(&options, 0, sizeof(options));
+	options.argv = arguments;
+	error = kl_launch(photos->app, &options);
+	ph_log("SHOW photo=%ld error=%d", photo, error);
+	if (error != 0)
+		ph_view_notice(&photos->view, "Files could not be opened.", kl_clock_us());
+}
+
 /*
  * Shows libkeiland's file chooser for an import: a photo, or
  * the folder to import (PH_ACTION_IMPORT or _FOLDER), the pictures shown
@@ -588,7 +782,7 @@ ph_choose(
 	struct ph_window *photos,
 	unsigned purpose)
 {
-	static const struct kl_file_filter filters[] = {
+	struct kl_file_filter filters[] = {
 	    {"Photos and Videos", "jpg jpeg jpe png gif mp4 mov m4v 3gp webm mkv avi"},
 	    {"All files", NULL}};
 	static const struct kl_file_chooser_listener listener = {
@@ -603,6 +797,10 @@ ph_choose(
 		return;
 	photos->chooser_for = purpose;
 
+	/* The filters' names in the user's language. */
+	filters[0].label = kl_tr(filters[0].label);
+	filters[1].label = kl_tr(filters[1].label);
+
 	/* From the home's Pictures folder. */
 	home = getenv("HOME");
 	folder[0] = '\0';
@@ -610,10 +808,10 @@ ph_choose(
 		(void)snprintf(folder, sizeof(folder), "%s/Pictures", home);
 	memset(&options, 0, sizeof(options));
 	options.mode = KL_FILE_CHOOSER_OPEN;
-	options.title = "Import Photo";
+	options.title = kl_tr("Import Photo");
 	if (purpose == PH_ACTION_IMPORT_FOLDER) {
 		options.mode = KL_FILE_CHOOSER_FOLDER;
-		options.title = "Import Folder";
+		options.title = kl_tr("Import Folder");
 	}
 
 	/* The chooser belongs to this Photos window. */
@@ -716,6 +914,7 @@ ph_loop(
 	uint64_t started;
 	uint64_t now;
 	unsigned pane_flags;
+	unsigned cursor;
 	int status;
 	unsigned changed;
 	int taken;
@@ -740,15 +939,21 @@ ph_loop(
 			return 0;
 		}
 
-		/* Preserves the chosen identity before a completed refresh replaces the view. */
-		if (photos->view.removing[0] != '\0') {
-			memcpy(photos->removing, photos->view.removing, PH_ID_SIZE);
-			photos->view.removing[0] = '\0';
+		/* Takes over the chosen identities before a completed refresh replaces the view. */
+		if (photos->view.removing_count != 0U) {
+			ph_removal_forget(photos);
+			photos->removing = photos->view.removing;
+			photos->removing_count = photos->view.removing_count;
+			photos->view.removing = NULL;
+			photos->view.removing_count = 0U;
 			photos->dirty = 1;
 		}
 
 		/* Installs ready snapshots without blocking the next input dispatch. */
 		ph_media_results(photos);
+
+		/* The next dropped file, once the worker is free. */
+		ph_drops_next(photos);
 
 		/* A direct CLI import wakes every watching Photos instance. */
 		changed = 0U;
@@ -773,6 +978,12 @@ ph_loop(
 				continue;
 			}
 
+			/* The user's language changed: the words are new. */
+			if (event.kind == KL_APP_LANGUAGE) {
+				ph_language(photos, event.language);
+				continue;
+			}
+
 			/* Another window's event is not this one's. */
 			if (event.kind != KL_APP_WINDOW || event.window != photos->window)
 				continue;
@@ -780,7 +991,9 @@ ph_loop(
 			/* An action of the menu, or input. */
 			if (event.input.kind == KL_WINDOW_ACTION) {
 				/* A pending confirmation cannot be retargeted by menu actions. */
-				if (photos->removing[0] == '\0' || event.input.code == PH_ACTION_QUIT)
+				if (event.input.code == PH_ACTION_SHOW)
+					ph_show_file(photos);
+				else if (!ph_confirming(photos) || event.input.code == PH_ACTION_QUIT)
 					ph_view_action(&photos->view, event.input.code, kl_clock_us());
 				photos->dirty = 1;
 			} else {
@@ -795,10 +1008,11 @@ ph_loop(
 		if (moved)
 			photos->dirty = 1;
 		ph_marks(photos);
-		if (photos->view.import != 0U) {
+		if (photos->view.import == PH_ACTION_IMPORT_PICTURES)
+			ph_import_pictures(photos);
+		else if (photos->view.import != 0U)
 			ph_choose(photos, photos->view.import);
-			photos->view.import = 0;
-		}
+		photos->view.import = 0;
 
 		/* The import the chooser answered. */
 		ph_chosen(photos);
@@ -840,10 +1054,262 @@ ph_loop(
 		if ((pane_flags & PN_PART) != 0U)
 			photos->lit_changed = 1;
 
+		/* The pointer's shape follows the gap under it; the same shape again sends nothing. */
+		cursor = pn_cursor(&photos->view.panes);
+		(void)kl_window_set_cursor(photos->window, cursor);
+
 		/* A frame, the pictures it wants, and any due pane save or drag report. */
 		ph_draw(photos, now);
 		ph_pane_finish(photos, now, 0);
 	}
+}
+
+/*
+ * Follows the Ctrl and Shift keys held and gives them to the view; a press
+ * of a button keeps them for its click (which comes with a later frame,
+ * after the keys may be up).
+ */
+static void
+ph_held(
+	struct ph_window *photos,
+	const struct kl_window_event *event)
+{
+	unsigned modifiers;
+	unsigned bit;
+
+	/* The keys of their own; other keys say what is held with them. */
+	bit = 0U;
+	if (event->kind == KL_WINDOW_KEY) {
+		if (event->code == PH_KEY_LEFTCTRL)
+			bit = PH_HELD_LEFTCTRL;
+		else if (event->code == PH_KEY_RIGHTCTRL)
+			bit = PH_HELD_RIGHTCTRL;
+		else if (event->code == PH_KEY_LEFTSHIFT)
+			bit = PH_HELD_LEFTSHIFT;
+		else if (event->code == PH_KEY_RIGHTSHIFT)
+			bit = PH_HELD_RIGHTSHIFT;
+
+		if (bit != 0U) {
+			if (event->pressed)
+				photos->held |= bit;
+			else
+				photos->held &= ~bit;
+		} else {
+			/* A key held before the window had the keys, or a release it missed. */
+			if ((event->modifiers & KL_MOD_CTRL) == 0U)
+				photos->held &= ~PH_HELD_CTRL;
+			else if ((photos->held & PH_HELD_CTRL) == 0U)
+				photos->held |= PH_HELD_LEFTCTRL;
+
+			if ((event->modifiers & KL_MOD_SHIFT) == 0U)
+				photos->held &= ~PH_HELD_SHIFT;
+			else if ((photos->held & PH_HELD_SHIFT) == 0U)
+				photos->held |= PH_HELD_LEFTSHIFT;
+		}
+	}
+
+	/* The window losing the keys no longer sees them go up. */
+	if (event->kind == KL_WINDOW_FOCUS && !event->pressed)
+		photos->held = 0U;
+
+	/* The view's. */
+	modifiers = 0U;
+	if ((photos->held & PH_HELD_CTRL) != 0U)
+		modifiers |= KL_MOD_CTRL;
+	if ((photos->held & PH_HELD_SHIFT) != 0U)
+		modifiers |= KL_MOD_SHIFT;
+	ph_view_modifiers(&photos->view, modifiers);
+
+	if (event->kind == KL_WINDOW_BUTTON && event->pressed)
+		photos->view.press_modifiers = modifiers | (event->modifiers & (KL_MOD_CTRL | KL_MOD_SHIFT));
+}
+
+/*
+ * Gives a finger of a photo shown whole to its gestures, takes the picture
+ * under the first one (it glides on when let go, pan.c), and zooms it while
+ * two pinch.  Returns 1 while a pinch keeps the fingers from the widgets
+ * (from its start until every finger is up).
+ */
+static int
+ph_touch(
+	struct ph_window *photos,
+	const struct kl_window_event *event)
+{
+	struct kl_gesture_event found;
+	double ratio;
+	double x;
+	double y;
+	int inside;
+	int taken;
+	int error;
+
+	if (event->kind != KL_WINDOW_TOUCH_DOWN &&
+	    event->kind != KL_WINDOW_TOUCH_MOTION &&
+	    event->kind != KL_WINDOW_TOUCH_UP &&
+	    event->kind != KL_WINDOW_TOUCH_CANCEL)
+		return 0;
+
+	/* Only over a photo shown whole, with no card or confirmation over it. */
+	if (photos->gesture == NULL)
+		return 0;
+	if (photos->view.open < 0 ||
+	    photos->view.adding ||
+	    ph_confirming(photos)) {
+		if (photos->fingers != 0U)
+			kl_gesture_cancel(photos->gesture);
+		photos->fingers = 0U;
+		photos->pinching = 0;
+		photos->finger_pan = 0;
+		ph_pan_cancel(&photos->pan, event->arrival_us);
+		return 0;
+	}
+
+	/* Where the finger is, in units. */
+	x = ph_units(photos->scale, event->x);
+	y = ph_units(photos->scale, event->y);
+
+	/* The first finger on the picture's area takes the picture, or stops its glide. */
+	if (event->kind == KL_WINDOW_TOUCH_DOWN && photos->fingers == 0U) {
+		photos->finger_pan = 0;
+		photos->view.tap_caught = 0;
+		inside = 0;
+		if (x >= photos->view.area_x && x < photos->view.area_x + photos->view.area_width &&
+		    y >= photos->view.area_y && y < photos->view.area_y + photos->view.area_height)
+			inside = 1;
+		if (inside)
+			photos->view.tap_caught = ph_pan_press(&photos->pan, &photos->view, event->arrival_us);
+	}
+
+	/* The finger joins, moves or leaves. */
+	switch (event->kind) {
+	case KL_WINDOW_TOUCH_DOWN:
+		error = kl_gesture_down(photos->gesture, event->id, event->time_us, event->arrival_us, x, y);
+		if (error == 0)
+			photos->fingers++;
+		break;
+	case KL_WINDOW_TOUCH_MOTION:
+		(void)kl_gesture_motion(photos->gesture, event->id, event->time_us, event->arrival_us, x, y);
+		break;
+	case KL_WINDOW_TOUCH_UP:
+		error = kl_gesture_up(photos->gesture, event->id, event->time_us);
+		if (error == 0 && photos->fingers > 0U)
+			photos->fingers--;
+		break;
+	default:
+		kl_gesture_cancel(photos->gesture);
+		photos->fingers = 0U;
+		photos->finger_pan = 0;
+		ph_pan_cancel(&photos->pan, event->arrival_us);
+		break;
+	}
+
+	/* The widgets find the taps and drags; these gestures only pinch, so the rest are dropped. */
+	while (kl_gesture_next(photos->gesture, event->arrival_us, &found)) {
+	}
+
+	if (photos->fingers >= 2U) {
+		error = kl_gesture_pinch(photos->gesture, event->arrival_us, &ratio, &x, &y);
+		if (error == 0)
+			ph_pinch(photos, ratio, x, y, event->arrival_us);
+	}
+
+	/* The last finger up ends the pinch (its lift is still the pinch's). */
+	taken = photos->pinching;
+	if (photos->fingers == 0U)
+		photos->pinching = 0;
+	return taken;
+}
+
+/*
+ * Zooms by the fingers' distance over what it was when the pinch started,
+ * keeping the place between them; the widgets give up their fingers then.
+ */
+static void
+ph_pinch(
+	struct ph_window *photos,
+	double ratio,
+	double x,
+	double y,
+	uint64_t now_us)
+{
+	if (!photos->pinching) {
+		if (fabs(ratio - 1.0) < PH_PINCH_START)
+			return;
+
+		photos->pinching = 1;
+		photos->pinch_ratio = ratio;
+		photos->pinch_zoom = photos->view.zoom;
+		photos->pinch_x = x;
+		photos->pinch_y = y;
+		photos->finger_pan = 0;
+		ph_pan_stop(&photos->pan, &photos->view);
+		(void)kl_ui_touch_cancel(photos->ui, now_us);
+		return;
+	}
+
+	/* The place between them follows the fingers, then the size. */
+	ph_view_pan(&photos->view, x - photos->pinch_x, y - photos->pinch_y);
+	photos->pinch_x = x;
+	photos->pinch_y = y;
+	ph_view_zoom(&photos->view, photos->pinch_zoom * ratio / photos->pinch_ratio / photos->view.zoom, x, y);
+}
+
+/* Moves a zoomed photo as far as one finger has dragged it. */
+static void
+ph_finger_follow(
+	struct ph_window *photos,
+	uint64_t now_us)
+{
+	double dx;
+	double dy;
+	int error;
+
+	if (!photos->finger_pan)
+		return;
+
+	/* A drag already over keeps its flag: its end, still waiting, throws the picture. */
+	error = kl_ui_drag_offset(photos->ui, now_us, &dx, &dy);
+	if (error != 0)
+		return;
+
+	ph_pan_drag(&photos->pan, dx, dy);
+}
+
+/*
+ * Follows the main button, and moves a zoomed photo while a press on it
+ * drags it (the view starts the drag).
+ */
+static void
+ph_pan_input(
+	struct ph_window *photos,
+	const struct kl_window_event *event)
+{
+	double x;
+	double y;
+
+	if (event->kind == KL_WINDOW_BUTTON && event->code == KL_BUTTON_LEFT) {
+		photos->view.button_held = event->pressed;
+		if (!event->pressed)
+			photos->view.panning = 0;
+
+		/* A click is not a finger's: it is half of a double click whatever a finger stopped. */
+		if (event->pressed) {
+			photos->view.tap_caught = 0;
+			photos->view.tap_spent = 0;
+		}
+		return;
+	}
+
+	if (event->kind != KL_WINDOW_MOTION || !photos->view.panning || photos->view.open < 0)
+		return;
+
+	x = ph_units(photos->scale, event->x);
+	y = ph_units(photos->scale, event->y);
+	ph_pan_stop(&photos->pan, &photos->view);
+	ph_view_pan(&photos->view, x - photos->view.pan_x, y - photos->view.pan_y);
+	photos->view.pan_x = x;
+	photos->view.pan_y = y;
+	photos->dirty = 1;
 }
 
 /*
@@ -859,17 +1325,31 @@ ph_input(
 	long photo;
 	int taken;
 
+	ph_held(photos, event);
+	ph_pan_input(photos, event);
+
 	/* Ctrl+Q quits. */
 	if (event->kind == KL_WINDOW_KEY && event->pressed && (event->modifiers & KL_MOD_CTRL) != 0U && event->code == PH_KEY_Q) {
 		photos->view.quit = 1;
 		return;
 	}
 
+	/* A drag of files over the window, or dropped on it. */
+	if (event->kind == KL_WINDOW_DROP_ENTER || event->kind == KL_WINDOW_DROP_MOTION ||
+	    event->kind == KL_WINDOW_DROP_LEAVE || event->kind == KL_WINDOW_DROP) {
+		ph_drag(photos, event);
+		return;
+	}
+
+	/* A right click on an album in the lists shows it and offers its menu. */
+	taken = ph_album_context(photos, event);
+	if (taken)
+		return;
+
 	/* Lets go of pane dragging while a full photo, album card, or delete confirmation owns input. */
 	if (photos->view.open >= 0 ||
 	    photos->view.adding ||
-	    photos->removing[0] != '\0' ||
-	    photos->view.removing[0] != '\0') {
+	    ph_confirming(photos)) {
 		pane_flags = pn_let_go(&photos->view.panes, photos->ui);
 	} else {
 		pane_flags = pn_input(&photos->view.panes, photos->ui, event, photos->scale);
@@ -881,9 +1361,9 @@ ph_input(
 	if ((pane_flags & PN_TOOK) != 0U)
 		return;
 
-	/* A press on a photo held and moved far enough drags the photo out of the window (ws189-p003); a release spends it. */
+	/* A press on a photo held and moved far enough drags the photo out of the window; a release spends it. */
 	if (event->kind == KL_WINDOW_MOTION) {
-		photo = ph_view_drag_check(&photos->view, event->x, event->y);
+		photo = ph_view_drag_check(&photos->view, ph_units(photos->scale, event->x), ph_units(photos->scale, event->y));
 		if (photo >= 0) {
 			(void)pn_let_go(&photos->view.panes, photos->ui);
 			ph_drag_start(photos, photo);
@@ -898,7 +1378,7 @@ ph_input(
 
 	/*
 	 * A motion of the pointer draws again only when it lights another
-	 * widget or moves a held one (as Music, 2026-10-12): the lit widgets'
+	 * widget or moves a held one (as Music): the lit widgets'
 	 * part alone, or the whole window while a button is held.
 	 */
 	if (event->kind == KL_WINDOW_MOTION) {
@@ -924,6 +1404,12 @@ ph_input(
 			photos->buttons_held++;
 		else if (photos->buttons_held != 0U)
 			photos->buttons_held--;
+	}
+
+	/* Two fingers on a photo shown whole zoom it instead of the widgets taking them. */
+	if (ph_touch(photos, event)) {
+		photos->dirty = 1;
+		return;
 	}
 
 	/* The widgets' other input draws again. */
@@ -952,7 +1438,183 @@ ph_input(
 }
 
 /*
- * Drags a photo out of the window (ws189-p003): its file (a file:// URI)
+ * Takes drag and drop's inputs: a drag of files is taken as a copy, unless
+ * it is the window's own (its photo would be imported into the library it
+ * is in), or the chooser or the delete confirmation is up; a drop imports
+ * the files and folders it names.
+ */
+static void
+ph_drag(
+	struct ph_window *photos,
+	const struct kl_window_event *event)
+{
+	char *list;
+	size_t length;
+	unsigned type;
+	int refused;
+	int error;
+
+	/* Whose drag it is, told when it comes. */
+	if (event->kind == KL_WINDOW_DROP_ENTER)
+		photos->drop_own = event->pressed;
+	refused = 0;
+	if (photos->drop_own || photos->chooser != NULL || ph_confirming(photos))
+		refused = 1;
+
+	/* Each of the drag and drop inputs. */
+	switch (event->kind) {
+	case KL_WINDOW_DROP_ENTER:
+	case KL_WINDOW_DROP_MOTION:
+		if (refused)
+			kl_window_answer_drop(photos->window, 0U, 0U);
+		else
+			kl_window_answer_drop(photos->window, KL_DND_COPY, KL_DND_COPY);
+		break;
+	case KL_WINDOW_DROP_LEAVE:
+		photos->drop_own = 0;
+		break;
+	case KL_WINDOW_DROP:
+		/* The list of files dropped. */
+		list = NULL;
+		length = 0U;
+		type = 0U;
+		error = kl_window_receive_drop(photos->window, &list, &length, &type);
+		if (refused || error != 0 || type != KL_DROP_URIS) {
+			ph_log("DND drop refused errno=%d type=%u", error, type);
+			free(list);
+			kl_window_finish_drop(photos->window, 0U);
+			photos->drop_own = 0;
+			break;
+		}
+
+		/* The source is let go before the files are read, then they are imported. */
+		kl_window_finish_drop(photos->window, KL_DND_COPY);
+		ph_drop(photos, list, length);
+		free(list);
+		break;
+	default:
+		break;
+	}
+}
+
+/* Keeps the paths a drop names to be imported one by one, after those still waiting. */
+static void
+ph_drop(
+	struct ph_window *photos,
+	const char *list,
+	size_t length)
+{
+	char path[PH_PATH_MAX];
+	size_t cursor;
+	size_t added;
+	char *copy;
+	unsigned skipped;
+	int error;
+
+	/* Those taken already make room at the front. */
+	if (photos->drop_next != 0U) {
+		memmove(photos->drops, photos->drops + photos->drop_next, (photos->drop_count - photos->drop_next) * sizeof(photos->drops[0]));
+		photos->drop_count -= photos->drop_next;
+		photos->drop_next = 0U;
+	}
+
+	/* Each file or folder of the list, as far as there is room. */
+	cursor = 0U;
+	added = 0U;
+	skipped = 0U;
+	for (;;) {
+		error = dp_next_path(list, length, &cursor, path, sizeof(path), &skipped);
+		if (error != 0)
+			break;
+
+		/* No more than are held: the rest are told once these are done. */
+		if (photos->drop_count == PH_DROPS_MAX) {
+			photos->drop_over = 1;
+			break;
+		}
+
+		/* Kept until the worker takes it. */
+		copy = strdup(path);
+		if (copy == NULL) {
+			ph_log("DROP errno=%d", ENOMEM);
+			break;
+		}
+		photos->drops[photos->drop_count] = copy;
+		photos->drop_count++;
+		added++;
+	}
+
+	/* Told; with nothing to import, as a failed import. */
+	ph_log("DROP files=%lu skipped=%u over=%d", (unsigned long)added, skipped, photos->drop_over);
+	photos->dirty = 1;
+	if (added == 0U && !photos->drop_over) {
+		ph_view_notice(&photos->view, "The media operation could not be completed.", kl_clock_us());
+		return;
+	}
+	ph_view_notice(&photos->view, "Importing media in the background...", kl_clock_us());
+
+	/* The first one, now if the worker is free. */
+	ph_drops_next(photos);
+}
+
+/*
+ * Hands the dropped files to the media worker, which takes one at a time: a
+ * busy worker leaves the rest for after its result.
+ */
+static void
+ph_drops_next(
+	struct ph_window *photos)
+{
+	int error;
+
+	/* One after another until the worker is busy. */
+	while (photos->drop_next < photos->drop_count) {
+		error = ph_media_worker_queue(photos->drops[photos->drop_next], 1);
+		if (error == EBUSY)
+			return;
+
+		/* A file the worker cannot take is told and passed over. */
+		if (error != 0) {
+			ph_log("DROP queue errno=%d", error);
+			ph_view_notice(&photos->view, "The media import could not be started.", kl_clock_us());
+			photos->dirty = 1;
+		}
+
+		/* The worker has its own copy. */
+		free(photos->drops[photos->drop_next]);
+		photos->drops[photos->drop_next] = NULL;
+		photos->drop_next++;
+	}
+
+	/* All taken. */
+	photos->drop_count = 0U;
+	photos->drop_next = 0U;
+}
+
+/* Gives up the dropped files not imported yet; the files themselves are not touched. */
+static void
+ph_drops_forget(
+	struct ph_window *photos)
+{
+	size_t index;
+	size_t left;
+
+	/* Their paths go. */
+	left = photos->drop_count - photos->drop_next;
+	for (index = photos->drop_next; index < photos->drop_count; index++) {
+		free(photos->drops[index]);
+		photos->drops[index] = NULL;
+	}
+	photos->drop_count = 0U;
+	photos->drop_next = 0U;
+
+	/* How many were left, when any. */
+	if (left != 0U)
+		ph_log("DROP left=%lu", (unsigned long)left);
+}
+
+/*
+ * Drags a photo out of the window: its file (a file:// URI)
  * and its picture (a PNG, at most PH_DRAG_SIDE on its longer side, turned
  * as shown), as a copy, with its thumbnail under the pointer.  The drag
  * starts first, while the button is held; the picture is made after and
@@ -966,11 +1628,10 @@ ph_drag_start(
 	struct kl_drag_data data[2];
 	struct kl_drag_icon icon;
 	struct ph_photo *list;
-	struct ph_thumb *thumb;
-	const struct kl_image *picture;
 	unsigned char *png;
 	char uri[PH_PATH_MAX * 3 + 16];
 	size_t count;
+	size_t picked;
 	size_t uri_length;
 	size_t png_size;
 	int error;
@@ -979,6 +1640,17 @@ ph_drag_start(
 	list = ph_photos(&count);
 	if (photo < 0 || (size_t)photo >= count)
 		return;
+
+	/* A drag from a photo not selected selects it alone; from one of several selected it takes them all. */
+	if (photos->view.open < 0 && (size_t)photo < photos->view.thumb_count) {
+		if (photos->view.picked[photo] == 0)
+			ph_pick_only(&photos->view, photo);
+		picked = ph_view_picked(&photos->view, NULL, 0U);
+		if (picked > 1U) {
+			ph_drag_many(photos, photo, picked);
+			return;
+		}
+	}
 
 	/* Its file as a URI with its line's end. */
 	error = ph_uri(list[photo].path, uri, sizeof(uri));
@@ -998,23 +1670,7 @@ ph_drag_start(
 	data[1].data = NULL;
 	data[1].length = 0;
 
-	/* Its thumbnail under the pointer (the photo shown whole, else the grid's thumbnail), held at its middle. */
-	picture = NULL;
-	if (photo == photos->view.open && photos->view.picture.pixels != NULL)
-		picture = &photos->view.picture;
-	thumb = NULL;
-	if ((size_t)photo < photos->view.thumb_count)
-		thumb = &photos->view.thumbs[photo];
-	if (picture == NULL && thumb != NULL && thumb->state == PH_THUMB_READY)
-		picture = &thumb->image;
-	memset(&icon, 0, sizeof(icon));
-	if (picture != NULL && picture->stride == (size_t)picture->width) {
-		icon.pixels = picture->pixels;
-		icon.width = picture->width;
-		icon.height = picture->height;
-		icon.hot_x = picture->width / 2;
-		icon.hot_y = picture->height / 2;
-	}
+	ph_drag_icon(photos, photo, &icon);
 
 	/* The drag, from the press, as a copy; the press is the drag's now. */
 	if (icon.pixels != NULL) {
@@ -1043,6 +1699,118 @@ ph_drag_start(
 
 	/* Succeeded or not, the drag goes on (a picture not made leaves the file alone). */
 	ph_log("DND picture photo=%ld bytes=%lu errno=%d", photo, (unsigned long)png_size, error);
+}
+
+/*
+ * Starts a drag of the photos selected (picked of them), from one of them:
+ * their files as a list of URIs, the dragged one's picture under the
+ * pointer.  A list longer than the most a drag carries is not started.
+ */
+static void
+ph_drag_many(
+	struct ph_window *photos,
+	long photo,
+	size_t picked)
+{
+	struct kl_drag_data data;
+	struct kl_drag_icon icon;
+	struct ph_photo *list;
+	size_t *indices;
+	char *uris;
+	char uri[PH_PATH_MAX * 3 + 16];
+	size_t count;
+	size_t index;
+	size_t length;
+	size_t used;
+	int error;
+
+	/* The press is the drag's now, started or not (a release must not select the one photo). */
+	(void)kl_ui_pointer_cancel(photos->ui);
+
+	list = ph_photos(&count);
+	indices = malloc(picked * sizeof(indices[0]));
+	uris = malloc(PH_DRAG_LIST_MAX + 1U);
+	if (indices == NULL || uris == NULL) {
+		free(indices);
+		free(uris);
+		ph_log("DND failed count=%lu errno=%d", (unsigned long)picked, ENOMEM);
+		return;
+	}
+
+	/* Each file's line, in the list's order. */
+	picked = ph_view_picked(&photos->view, indices, picked);
+	used = 0U;
+	for (index = 0; index < picked; index++) {
+		error = ph_uri(list[indices[index]].path, uri, sizeof(uri));
+		if (error != 0) {
+			ph_log("DND failed photo=%lu errno=%d", (unsigned long)indices[index], error);
+			break;
+		}
+
+		length = strlen(uri);
+		if (length > PH_DRAG_LIST_MAX - used) {
+			ph_view_notice(&photos->view, "Too many photos to drag.", kl_clock_us());
+			break;
+		}
+
+		memcpy(uris + used, uri, length + 1U);
+		used += length;
+	}
+
+	free(indices);
+	if (index < picked) {
+		free(uris);
+		return;
+	}
+
+	/* The drag, from the press, as a copy. */
+	data.type = "text/uri-list";
+	data.data = uris;
+	data.length = used;
+	ph_drag_icon(photos, photo, &icon);
+	if (icon.pixels != NULL)
+		error = kl_window_start_drag_icon(photos->window, &data, 1U, KL_DND_COPY, kl_window_press_serial(photos->window), &icon);
+	else
+		error = kl_window_start_drag(photos->window, &data, 1U, KL_DND_COPY, kl_window_press_serial(photos->window));
+	free(uris);
+
+	if (error != 0) {
+		ph_log("DND failed count=%lu errno=%d", (unsigned long)picked, error);
+		return;
+	}
+
+	/* The log line the tests read. */
+	ph_log("DND start count=%lu", (unsigned long)picked);
+}
+
+/* A photo's picture under the pointer: the one shown whole, else the grid's thumbnail, held at its middle. */
+static void
+ph_drag_icon(
+	const struct ph_window *photos,
+	long photo,
+	struct kl_drag_icon *icon)
+{
+	const struct kl_image *picture;
+	const struct ph_thumb *thumb;
+
+	picture = NULL;
+	if (photo == photos->view.open && photos->view.picture.pixels != NULL)
+		picture = &photos->view.picture;
+	thumb = NULL;
+	if ((size_t)photo < photos->view.thumb_count)
+		thumb = &photos->view.thumbs[photo];
+	if (picture == NULL && thumb != NULL && thumb->state == PH_THUMB_READY)
+		picture = &thumb->image;
+
+	memset(icon, 0, sizeof(*icon));
+	if (picture == NULL || picture->stride != (size_t)picture->width)
+		return;
+
+	icon->pixels = picture->pixels;
+	icon->width = picture->width;
+	icon->height = picture->height;
+	icon->hot_x = picture->width / 2;
+	icon->hot_y = picture->height / 2;
 }
 
 /*
@@ -1208,7 +1976,7 @@ ph_jobs(
 }
 
 /*
- * Starts the update of the marks and albums changed (ws157-p014: without
+ * Starts the update of the marks and albums changed (without
  * waiting; its answer comes to ph_marks_answer).  One at a time: edits
  * made meanwhile wait for its answer.
  */
@@ -1275,7 +2043,8 @@ ph_marks(
 /*
  * Keeps the identities of the photos and albums changed (the update
  * carries them) and clears their marks: edits made while it is under way
- * mark them again.  Returns 0 or ENOMEM.
+ * mark them again.  The removals the update carries are marked as sent.
+ * Returns 0 or ENOMEM.
  */
 static int
 ph_marks_record(
@@ -1320,11 +2089,14 @@ ph_marks_record(
 		albums[index].changed = 0;
 	}
 
+	/* The albums deleted and the photos taken out, all of them in the update. */
+	ph_unlinked_sending();
+
 	/* Succeeded: recorded. */
 	return 0;
 }
 
-/* Marks again what an update carried (it failed, or was not sent), and forgets it. */
+/* Marks again what an update carried (it failed, or was not sent), and forgets the record. */
 static void
 ph_marks_forget(
 	struct ph_window *photos)
@@ -1356,6 +2128,9 @@ ph_marks_forget(
 				albums[index].changed = 1;
 		}
 	}
+
+	/* The removals it carried are to be sent again. */
+	ph_unlinked_failed();
 
 	/* The record goes. */
 	free(photos->marks_photos);
@@ -1398,8 +2173,6 @@ ph_marks_answer(
 	struct ph_window *photos,
 	int error)
 {
-	char id[PH_ID_SIZE];
-
 	/* No update under way any more. */
 	photos->marks_request = 0U;
 	photos->dirty = 1;
@@ -1408,22 +2181,26 @@ ph_marks_answer(
 	if (error != 0) {
 		ph_marks_forget(photos);
 		photos->marks_failed = 1;
-		photos->remove_after[0] = '\0';
+		free(photos->remove_after);
+		photos->remove_after = NULL;
+		photos->remove_after_count = 0U;
 		ph_view_notice(&photos->view, "The media changes could not be saved.", kl_clock_us());
 		return;
 	}
 
-	/* Saved: the record goes (without marking anything again). */
+	/* Saved: the removals sent are done, and the record goes (without marking anything again). */
+	ph_unlinked_saved();
 	photos->marks_photo_count = 0U;
 	photos->marks_album_count = 0U;
 	ph_marks_forget(photos);
 	photos->marks_failed = 0;
 
 	/* A deletion that waited for it. */
-	if (photos->remove_after[0] != '\0') {
-		memcpy(id, photos->remove_after, PH_ID_SIZE);
-		photos->remove_after[0] = '\0';
-		ph_remove_start(photos, id, kl_clock_us());
+	if (photos->remove_after_count != 0U) {
+		ph_remove_start(photos, (const char (*)[PH_ID_SIZE])photos->remove_after, photos->remove_after_count, kl_clock_us());
+		free(photos->remove_after);
+		photos->remove_after = NULL;
+		photos->remove_after_count = 0U;
 	}
 
 	/* A refresh that waited for it. */
@@ -1565,6 +2342,9 @@ ph_draw(
 	struct kl_event event;
 	uint64_t started_us;
 	uint64_t ended_us;
+	double wheel_dy;
+	double wheel_x;
+	double wheel_y;
 	unsigned pane_flags;
 	unsigned part_count;
 	unsigned index;
@@ -1581,7 +2361,7 @@ ph_draw(
 		return;
 
 	/*
-	 * A frame once the compositor took the last one (ws210-p014 F2.2):
+	 * A frame once the compositor took the last one:
 	 * until then nothing is consumed, so what changes meanwhile is drawn
 	 * as one frame in its latest state.
 	 */
@@ -1591,10 +2371,10 @@ ph_draw(
 
 	/*
 	 * Only another widget lit: the frame is drawn and shown within the
-	 * parts the widgets tell alone (BUG-226, ws210-p014: the widget lit
+	 * parts the widgets tell alone (the widget lit
 	 * when the last frame was drawn and the one lit now; none when the
 	 * pointer came back); a whole window for each hover was a CPU frame on
-	 * the Pi 4 (2026-10-12).
+	 * the Pi 4.
 	 */
 	part_count = 0;
 	if (!photos->dirty && !photos->moving && photos->lit_changed) {
@@ -1666,13 +2446,42 @@ ph_draw(
 	ended_us = kl_clock_us();
 	pn_drawn(&photos->view.panes, started_us, ended_us, whole);
 
-	/* The keys no widget took go to the focused pane divider first in grid view, then the view. */
+	/*
+	 * The keys no widget took go to the focused pane divider first in grid
+	 * view, then the view; the wheel over a photo shown whole zooms it, a
+	 * frame's turns together.
+	 */
+	wheel_dy = 0.0;
+	wheel_x = 0.0;
+	wheel_y = 0.0;
 	for (;;) {
 		taken = kl_ui_take(photos->ui, &event);
 		if (!taken)
 			break;
+		/* One finger dragging a zoomed photo moves it, frame by frame; let go, it glides on. */
+		if (event.kind == KL_EVENT_DRAG_BEGIN) {
+			if (photos->view.open >= 0 && photos->view.zoom > 1.0 && !photos->view.adding) {
+				photos->finger_pan = 1;
+				photos->dirty = 1;
+			}
+			continue;
+		}
+		if (event.kind == KL_EVENT_DRAG_END) {
+			if (photos->finger_pan) {
+				ph_pan_release(&photos->pan, now_us, event.dx, event.dy);
+				photos->dirty = 1;
+			}
+			photos->finger_pan = 0;
+			continue;
+		}
+		if (event.kind == KL_EVENT_WHEEL) {
+			wheel_dy += event.dy;
+			wheel_x = event.x;
+			wheel_y = event.y;
+			continue;
+		}
 		if (event.kind == KL_EVENT_KEY) {
-			if (photos->removing[0] == '\0') {
+			if (!ph_confirming(photos)) {
 				if (photos->view.open < 0 && !photos->view.adding) {
 					pane_flags = pn_key(&photos->view.panes, photos->ui, &event, now_us);
 					if ((pane_flags & PN_WHOLE) != 0U)
@@ -1686,6 +2495,29 @@ ph_draw(
 			}
 			photos->dirty = 1;
 		}
+
+		/* A finger's long press on a photo of the grid starts picking (not under a confirmation or the album card). */
+		if (event.kind == KL_EVENT_LONG_PRESS &&
+		    !ph_confirming(photos) &&
+		    photos->view.open < 0 &&
+		    !photos->view.adding) {
+			ph_view_long_press(&photos->view, event.x, event.y);
+			photos->dirty = 1;
+		}
+	}
+
+	/* A finger lifted without a drag lets the picture it stopped or held settle. */
+	if (photos->fingers == 0U && photos->pan.held) {
+		ph_pan_release(&photos->pan, now_us, 0.0, 0.0);
+		photos->dirty = 1;
+	}
+
+	/* Up zooms in, down out (the Image Viewer's way). */
+	if (wheel_dy != 0.0 &&
+	    !ph_confirming(photos) &&
+	    !photos->view.adding) {
+		ph_view_zoom(&photos->view, pow(PH_WHEEL_ZOOM, -wheel_dy / PH_WHEEL_STEP), wheel_x, wheel_y);
+		photos->dirty = 1;
 	}
 }
 
@@ -1732,51 +2564,85 @@ ph_draw_view(
 	size_t album;
 	long open;
 	long chosen;
+	size_t picked;
+	double zoom;
+	double middle_x;
+	double middle_y;
+	int picking;
 	int list;
 	int adding;
+	int gliding;
+
+	/* A finger's drag of a zoomed photo, or its glide, for this frame. */
+	kl_ui_begin(photos->ui, now_us);
+	ph_finger_follow(photos, now_us);
+	gliding = ph_pan_step(&photos->pan, &photos->view, now_us);
 
 	/* What the view shows before it draws. */
 	open = photos->view.open;
 	chosen = photos->view.chosen;
+	picked = photos->view.picked_count;
+	picking = photos->view.picking;
+	zoom = photos->view.zoom;
+	middle_x = photos->view.middle_x;
+	middle_y = photos->view.middle_y;
 	list = photos->view.list;
 	album = photos->view.album;
 	adding = photos->view.adding;
 
 	/* The view; what it changed while it drew is drawn in the next frame. */
-	kl_ui_begin(photos->ui, now_us);
 	ph_view_draw(&photos->view, photos->ui, &photos->style, (int)photos->logical_width, (int)photos->logical_height, now_us);
 	if (open != photos->view.open || chosen != photos->view.chosen || list != photos->view.list || album != photos->view.album ||
-	    adding != photos->view.adding)
+	    adding != photos->view.adding || picked != photos->view.picked_count || picking != photos->view.picking ||
+	    zoom != photos->view.zoom || middle_x != photos->view.middle_x || middle_y != photos->view.middle_y)
 		photos->dirty = 1;
 
 	/* The dialog consumes input after the view, using the common modal widget. */
-	if (photos->removing[0] != '\0')
+	if (photos->removing_count != 0U)
 		ph_delete_dialog(photos, now_us);
+	else if (photos->view.delete_album[0] != '\0')
+		ph_album_dialog(photos, now_us);
 	photos->moving = kl_ui_end(photos->ui, now_us);
+	if (gliding)
+		photos->moving = 1;
 }
 
-/* Confirms one selected identity before admitting a background deletion job. */
+/* Confirms the selected identities before admitting a background deletion job. */
 static void
 ph_delete_dialog(
 	struct ph_window *photos,
 	uint64_t now_us)
 {
-	static const char *const labels[] = {"Delete", "Cancel"};
+	const char *labels[2];
 	struct kl_rect area;
+	const char *title;
+	const char *text;
+	char heading[PH_MESSAGE_MAX];
+	char number[24];
 	int answer;
 
 	/* The confirmation covers both the managed file and its library entry. */
 	area.x = 0;
 	area.y = 0;
-	area.width = (int)photos->width;
-	area.height = (int)photos->height;
-	answer = kl_dialog(photos->ui, &photos->style, 100U, &area, "Delete media?", "Permanently delete this item from the library? The original import source is kept.", labels, 2);
+	area.width = (int)photos->logical_width;
+	area.height = (int)photos->logical_height;
+	labels[0] = kl_tr("Delete");
+	labels[1] = kl_tr("Cancel");
+	title = kl_tr("Delete media?");
+	text = kl_tr("Permanently delete this item from the library? The original import source is kept.");
+	if (photos->removing_count > 1U) {
+		(void)snprintf(number, sizeof(number), "%lu", (unsigned long)photos->removing_count);
+		(void)kl_tr_format(heading, sizeof(heading), kl_tr("Delete {1} items?"), number, (const char *)NULL);
+		title = heading;
+		text = kl_tr("Permanently delete these items from the library? The original import sources are kept.");
+	}
+	answer = kl_dialog(photos->ui, &photos->style, 100U, &area, title, text, labels, 2);
 	if (answer < 0)
 		return;
 
 	/* Cancel leaves the database and the pending worker untouched. */
 	if (answer != 0) {
-		photos->removing[0] = '\0';
+		ph_removal_forget(photos);
 		photos->dirty = 1;
 		return;
 	}
@@ -1784,37 +2650,137 @@ ph_delete_dialog(
 	/* Preserve local metadata changes before the worker requests the latest database: an update under way is waited for. */
 	ph_marks(photos);
 	if (photos->marks_request != 0U) {
-		memcpy(photos->remove_after, photos->removing, PH_ID_SIZE);
-		photos->removing[0] = '\0';
+		free(photos->remove_after);
+		photos->remove_after = photos->removing;
+		photos->remove_after_count = photos->removing_count;
+		photos->removing = NULL;
+		photos->removing_count = 0U;
 		photos->dirty = 1;
 		return;
 	}
 
 	/* The deletion, unless the marks could not be saved. */
 	if (photos->marks_failed) {
-		photos->removing[0] = '\0';
+		ph_removal_forget(photos);
 		photos->dirty = 1;
 		ph_view_notice(&photos->view, "The media deletion could not be started.", now_us);
 		return;
 	}
 
 	/* The deletion now. */
-	ph_remove_start(photos, photos->removing, now_us);
-	photos->removing[0] = '\0';
+	ph_remove_start(photos, (const char (*)[PH_ID_SIZE])photos->removing, photos->removing_count, now_us);
+	ph_removal_forget(photos);
 	photos->dirty = 1;
 }
 
-/* Starts the worker's deletion of one identity and says so. */
+/* Confirms the deletion of an album; its photos stay. */
+static void
+ph_album_dialog(
+	struct ph_window *photos,
+	uint64_t now_us)
+{
+	const char *labels[2];
+	const struct ph_album *albums;
+	struct kl_rect area;
+	char title[PH_MESSAGE_MAX];
+	size_t count;
+	size_t index;
+	int answer;
+	int same;
+
+	/* The album asked about, by its id; one gone meanwhile has nothing to ask. */
+	albums = ph_albums(&count);
+	for (index = 0U; index < count; index++) {
+		same = strcmp(albums[index].id, photos->view.delete_album);
+		if (same == 0)
+			break;
+	}
+	if (index == count) {
+		photos->view.delete_album[0] = '\0';
+		photos->dirty = 1;
+		return;
+	}
+
+	/* The question over the whole window. */
+	area.x = 0;
+	area.y = 0;
+	area.width = (int)photos->logical_width;
+	area.height = (int)photos->logical_height;
+	labels[0] = kl_tr("Delete");
+	labels[1] = kl_tr("Cancel");
+	(void)kl_tr_format(title, sizeof(title), kl_tr("Delete the album \"{1}\"?"), albums[index].name, (const char *)NULL);
+	answer = kl_dialog(photos->ui, &photos->style, 101U, &area, title, kl_tr("The photos stay in the library."), labels, 2);
+	if (answer < 0)
+		return;
+
+	/* Delete, or Cancel. */
+	ph_view_album_delete_answer(&photos->view, answer == 0, now_us);
+	photos->dirty = 1;
+}
+
+/*
+ * A right button's press on an album in the lists: shows it and offers its
+ * menu.  Returns whether it was taken.
+ */
+static int
+ph_album_context(
+	struct ph_window *photos,
+	const struct kl_window_event *event)
+{
+	struct kl_menu_entry copy[PH_MENU_MAX];
+	size_t count;
+	int album;
+	int error;
+
+	/* A right press, with no confirmation up. */
+	if (event->kind != KL_WINDOW_BUTTON || event->code != KL_BUTTON_RIGHT || !event->pressed || ph_confirming(photos))
+		return 0;
+
+	/* On an album. */
+	album = ph_view_album_context(&photos->view, ph_units(photos->scale, event->x), ph_units(photos->scale, event->y), kl_clock_us());
+	if (!album)
+		return 0;
+
+	/* The compositor shows the menu at the press; without the System Menu nothing opens. */
+	count = ph_menu_translate(ph_album_menu, sizeof(ph_album_menu) / sizeof(ph_album_menu[0]), copy);
+	error = kl_window_popup_menu(photos->window, copy, count, (int)event->x, (int)event->y);
+	ph_log("MENU album error=%d", error);
+	photos->dirty = 1;
+
+	/* Succeeded: the press is the menu's. */
+	return 1;
+}
+
+/* Whether a confirmation of a deletion (of photos or of an album) is up or about to be. */
+static int
+ph_confirming(
+	const struct ph_window *photos)
+{
+	return photos->removing_count != 0U || photos->view.removing_count != 0U || photos->view.delete_album[0] != '\0';
+}
+
+/* Frees the identities a confirmation holds. */
+static void
+ph_removal_forget(
+	struct ph_window *photos)
+{
+	free(photos->removing);
+	photos->removing = NULL;
+	photos->removing_count = 0U;
+}
+
+/* Starts the worker's deletion of the identities (it keeps its own copy) and says so. */
 static void
 ph_remove_start(
 	struct ph_window *photos,
-	const char *id,
+	const char (*ids)[PH_ID_SIZE],
+	size_t count,
 	uint64_t now_us)
 {
 	int error;
 
 	/* The worker's job. */
-	error = ph_media_worker_remove(id);
+	error = ph_media_worker_remove(ids, count);
 	if (error == EBUSY) {
 		ph_view_notice(&photos->view, "A media operation is already running. Try again when it finishes.", now_us);
 		return;
@@ -1833,7 +2799,7 @@ ph_remove_start(
 /*
  * Reports how long the loop may wait for input (ms): no time while a frame
  * is due, a frame's time while a widget moves, until the compositor took
- * the last frame (ws210-p014 F2.6: its answer wakes the wait), a little
+ * the last frame (its answer wakes the wait), a little
  * while the thread makes pictures, the view's own time, or a second.
  */
 static int
@@ -1965,4 +2931,70 @@ ph_part_pixels(
 		pixels[index].width = right > left ? right - left : 0;
 		pixels[index].height = bottom > top ? bottom - top : 0;
 	}
+}
+
+/* Loads Photos' words and the shared ones for a language. */
+static void
+ph_words_open(
+	const char *language)
+{
+	int error;
+
+	/* A missing catalog leaves the English; only a failure to read one is logged. */
+	error = kl_tr_open("photos", language);
+	if (error != 0)
+		ph_log("WORDS error=%d", error);
+}
+
+/* The user's language changed: the title, the menu and the view's words. */
+static void
+ph_language(
+	struct ph_window *photos,
+	const char *language)
+{
+	/* The new catalog, then the words the window holds. */
+	ph_words_open(language);
+	kl_window_set_title(photos->window, kl_tr("Photos"));
+	ph_menu_show(photos);
+	photos->dirty = 1;
+}
+
+/*
+ * Copies a menu's items with their words in the user's language; returns
+ * how many were copied.
+ */
+static size_t
+ph_menu_translate(
+	const struct kl_menu_entry *entries,
+	size_t count,
+	struct kl_menu_entry *copy)
+{
+	size_t index;
+
+	/* A table longer than the copy is cut (none is). */
+	if (count > PH_MENU_MAX)
+		count = PH_MENU_MAX;
+
+	/* Each item's word. */
+	for (index = 0; index < count; index++) {
+		copy[index] = entries[index];
+		if (copy[index].label[0] != '\0')
+			copy[index].label = kl_tr(copy[index].label);
+	}
+
+	/* The copy's items. */
+	return count;
+}
+
+/* Sends the window's menu in the user's language. */
+static void
+ph_menu_show(
+	struct ph_window *photos)
+{
+	struct kl_menu_entry copy[PH_MENU_MAX];
+	size_t count;
+
+	/* The menu. */
+	count = ph_menu_translate(ph_menu, sizeof(ph_menu) / sizeof(ph_menu[0]), copy);
+	(void)kl_window_set_menu(photos->window, copy, count);
 }

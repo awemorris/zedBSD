@@ -28,6 +28,10 @@
 #define TRANSFORM_PI 3.14159265358979323846
 
 static void transform_own_parts(const struct css_transform_parts *parts, float width, float height, const struct css_matrix *offset, struct css_matrix *out);
+static int transform_in_depth(const struct css_style *style);
+static void transform_identity3d(double *out);
+static void transform_multiply3d(const double *left, const double *right, double *out);
+static void transform_rotation3d(double x, double y, double z, double degrees, double *out);
 
 /* Sets a matrix to the identity. */
 void
@@ -254,10 +258,193 @@ css_transform_own_matrix_moved(
 	struct css_matrix *out)
 {
 	struct css_transform_parts parts;
+	double matrix[16];
+
+	/* With a function that works in depth, the plane's part of the whole product: a later move or turn in depth shows through an earlier turn. */
+	if (transform_in_depth(style)) {
+		css_transform_own_matrix3d(style, width, height, offset, matrix);
+		out->a = (float)matrix[0];
+		out->b = (float)matrix[1];
+		out->c = (float)matrix[4];
+		out->d = (float)matrix[5];
+		out->e = (float)matrix[12];
+		out->f = (float)matrix[13];
+		return;
+	}
 
 	/* The parts of the style, put together. */
 	css_transform_parts_of(style, &parts);
 	transform_own_parts(&parts, width, height, offset, out);
+}
+
+/* Tells whether a style's own transform turns or mixes the plane with the depth (moves and scales in depth alone do not show in the plane). */
+static int
+transform_in_depth(
+	const struct css_style *style)
+{
+	const struct css_transform_op *op;
+	int index;
+	int number;
+
+	/* The rotate property about another axis than z. */
+	if ((style->transform_own & CSS_OWN_ROTATE) != 0 && (style->rotate_own[0] != 0.0f || style->rotate_own[1] != 0.0f))
+		return 1;
+
+	/* A turn of that kind among the functions, or a matrix3d() with more than the plane's numbers. */
+	for (index = 0; style->transform_ops != NULL && index < style->transform_op_count; index++) {
+		op = &style->transform_ops[index];
+		if (op->kind == CSS_TRANSFORM_ROTATE3D && (op->number[0] != 0.0f || op->number[1] != 0.0f))
+			return 1;
+		if (op->kind != CSS_TRANSFORM_MATRIX)
+			continue;
+		for (number = 0; number < 10; number++) {
+			if (op->depth[number] != 0.0f)
+				return 1;
+		}
+	}
+
+	/* The plane keeps to itself. */
+	return 0;
+}
+
+/*
+ * Gives the matrix in depth of a style's own transform: the translate, rotate and scale properties, the motion-path offset
+ * (NULL: none), then the functions of transform, about the depth of the transform-origin.  The origin's place in the plane and the
+ * parent's perspective are not in it.
+ */
+void
+css_transform_own_matrix3d(
+	const struct css_style *style,
+	float width,
+	float height,
+	const struct css_matrix *offset,
+	double *out)
+{
+	double one[16];
+	double depth;
+	int index;
+
+	/* Nothing to put together is the identity. */
+	transform_identity3d(out);
+
+	/* The translate property. */
+	if ((style->transform_own & CSS_OWN_TRANSLATE) != 0) {
+		out[12] = (double)css_length_at(&style->translate_own[0], width);
+		out[13] = (double)css_length_at(&style->translate_own[1], height);
+		out[14] = (double)style->translate_own_z;
+	}
+
+	/* The rotate property. */
+	if ((style->transform_own & CSS_OWN_ROTATE) != 0) {
+		transform_rotation3d((double)style->rotate_own[0], (double)style->rotate_own[1], (double)style->rotate_own[2],
+		    (double)style->rotate_own[3], one);
+		transform_multiply3d(out, one, out);
+	}
+
+	/* The scale property. */
+	if ((style->transform_own & CSS_OWN_SCALE) != 0) {
+		transform_identity3d(one);
+		one[0] = (double)style->scale_own[0];
+		one[5] = (double)style->scale_own[1];
+		one[10] = (double)style->scale_own[2];
+		transform_multiply3d(out, one, out);
+	}
+
+	/* The motion-path offset, which is a matrix of the plane. */
+	if (offset != NULL) {
+		transform_identity3d(one);
+		one[0] = (double)offset->a;
+		one[1] = (double)offset->b;
+		one[4] = (double)offset->c;
+		one[5] = (double)offset->d;
+		one[12] = (double)offset->e;
+		one[13] = (double)offset->f;
+		transform_multiply3d(out, one, out);
+	}
+
+	/* The functions of transform. */
+	css_transform_list_matrix3d(style->transform_ops, style->transform_op_count, width, height, one);
+	transform_multiply3d(out, one, out);
+
+	/* About the origin's depth: there and back, before and after the whole. */
+	depth = (double)style->transform_origin_z;
+	if (depth != 0.0) {
+		for (index = 0; index < 4; index++)
+			out[12 + index] -= depth * out[8 + index];
+		for (index = 0; index < 4; index++)
+			out[index * 4 + 2] += depth * out[index * 4 + 3];
+	}
+}
+
+/*
+ * Tells whether the functions of a style's transform divide a point by its depth: a perspective() with a distance, or a
+ * matrix3d() whose bottom row is not that of a move in the plane.
+ */
+int
+css_transform_divides(
+	const struct css_style *style)
+{
+	const struct css_transform_op *op;
+	int index;
+
+	/* Each function of transform. */
+	for (index = 0; style->transform_ops != NULL && index < style->transform_op_count; index++) {
+		op = &style->transform_ops[index];
+
+		/* A perspective() of no distance changes nothing. */
+		if (op->kind == CSS_TRANSFORM_PERSPECTIVE && op->number[0] > 0.0f)
+			return 1;
+
+		/* A matrix3d() whose m14, m24, m34 or m44 is not that of an affine one. */
+		if (op->kind != CSS_TRANSFORM_MATRIX)
+			continue;
+		if (op->depth[1] != 0.0f || op->depth[3] != 0.0f || op->depth[7] != 0.0f || op->depth[9] != 0.0f)
+			return 1;
+	}
+
+	/* Succeeded: no function divides. */
+	return 0;
+}
+
+/*
+ * Which way a style's own transform turns its front: 1 towards the viewer,
+ * -1 away, and 0 when it leaves no area.  The front is turned away when the
+ * determinant in the plane and the one in depth differ in sign: a turn about
+ * x or y by a half flips the plane only, while a mirror (scaleX(-1)) flips
+ * both.
+ * https://drafts.csswg.org/css-transforms-2/#backface-visibility-property
+ */
+int
+css_transform_facing(
+	const struct css_style *style)
+{
+	struct css_matrix plane_matrix;
+	double depth_matrix[16];
+	double plane;
+	double depth;
+
+	/* No transform shows the front. */
+	if (style->transform_op_count == 0 && style->transform_own == 0)
+		return 1;
+
+	/* The determinant of the matrix drawn, which is the plane's. */
+	css_transform_own_matrix(style, 0.0f, 0.0f, &plane_matrix);
+	plane = (double)plane_matrix.a * (double)plane_matrix.d - (double)plane_matrix.b * (double)plane_matrix.c;
+
+	/* The determinant in depth: the functions', times the scale property's (the turns and moves have one). */
+	css_transform_list_matrix3d(style->transform_ops, style->transform_op_count, 0.0f, 0.0f, depth_matrix);
+	depth = depth_matrix[0] * (depth_matrix[5] * depth_matrix[10] - depth_matrix[9] * depth_matrix[6]) -
+	    depth_matrix[4] * (depth_matrix[1] * depth_matrix[10] - depth_matrix[9] * depth_matrix[2]) +
+	    depth_matrix[8] * (depth_matrix[1] * depth_matrix[6] - depth_matrix[5] * depth_matrix[2]);
+	if ((style->transform_own & CSS_OWN_SCALE) != 0)
+		depth *= (double)style->scale_own[0] * (double)style->scale_own[1] * (double)style->scale_own[2];
+
+	/* A quarter turn shows its edge, and neither side. */
+	if (fabs(plane) < TRANSFORM_SINGULAR || depth == 0.0)
+		return 0;
+
+	/* The signs alike are the front. */
+	return (plane > 0.0) == (depth > 0.0) ? 1 : -1;
 }
 
 /* Takes a style's transform apart: the functions, the individual properties, the origin and the zoom (the list stays the style's). */

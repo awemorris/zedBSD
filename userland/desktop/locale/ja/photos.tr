@@ -1,0 +1,126 @@
+# Photos's texts in ja (domain photos).
+# The menus (main.c's tables).
+msg	File	ファイル
+msg	Import Photo...	写真を読み込む...
+msg	Import Folder...	フォルダーを読み込む...
+msg	Refresh	更新
+msg	Quit Photos	写真を終了
+msg	Photo	写真
+msg	Favorite	お気に入り
+msg	Rotate Left	左に回転
+msg	Rotate Right	右に回転
+msg	Add to Album...	アルバムに追加...
+msg	Slideshow	スライドショー
+msg	Show in Files	「ファイル」で表示
+msg	Back to Photos	写真に戻る
+msg	Delete...	削除...
+msg	Zoom In	拡大
+msg	Zoom Out	縮小
+msg	Fit to Window	ウインドウに合わせる
+msg	Album	アルバム
+msg	New Album...	新規アルバム...
+msg	Rename Album...	アルバムの名前を変更...
+msg	Delete Album...	アルバムを削除...
+msg	Remove from Album	アルバムから取り除く
+# The file chooser.
+msg	Photos and Videos	写真とビデオ
+msg	All files	すべてのファイル
+msg	Import Photo	写真を読み込む
+msg	Import Folder	フォルダーを読み込む
+# The notices (main.c and view.c).
+msg	The media library is unavailable.	メディアライブラリを利用できません。
+msg	A media operation is already running. Try again when it finishes.	メディアの操作がすでに実行中です。終わってからもう一度お試しください。
+msg	The media import could not be started.	メディアの読み込みを開始できませんでした。
+msg	Importing media in the background...	バックグラウンドでメディアを読み込んでいます...
+msg	The media operation could not be completed.	メディアの操作を完了できませんでした。
+msg	Media deleted from the library.	ライブラリからメディアを削除しました。
+msg	Only the first 256 files were imported.	最初の 256 個のファイルだけを読み込みました。
+msg	Media imported into the library.	ライブラリにメディアを読み込みました。
+msg	Select a photo to show in Files.	「ファイル」で表示する写真を選んでください。
+msg	Files could not be opened.	「ファイル」を開けませんでした。
+msg	The file chooser could not be shown.	ファイルを選ぶ画面を表示できませんでした。
+msg	Too many photos to drag.	ドラッグする写真が多すぎます。
+msg	The media changes could not be prepared.	メディアの変更を準備できませんでした。
+msg	The media changes could not be saved.	メディアの変更を保存できませんでした。
+msg	The media deletion could not be started.	メディアの削除を開始できませんでした。
+msg	Deleting media in the background...	バックグラウンドでメディアを削除しています...
+msg	Select media to delete.	削除するメディアを選んでください。
+msg	Up to {1} items can be deleted at once.	一度に削除できるのは {1} 項目までです。
+msg	Added to Favorites	お気に入りに追加しました
+msg	Removed from Favorites	お気に入りから外しました
+msg	Added {1} photos to Favorites	{1} 枚の写真をお気に入りに追加しました
+msg	Removed {1} photos from Favorites	{1} 枚の写真をお気に入りから外しました
+msg	The album could not be deleted.	アルバムを削除できませんでした。
+msg	That name cannot be an album's.	その名前はアルバムに使えません。
+msg	The album could not be changed.	アルバムを変更できませんでした。
+msg	Added to {1}	「{1}」に追加しました
+msg	Added {1} photos to {2}	{1} 枚の写真を「{2}」に追加しました
+msg	Choose an album first.	先にアルバムを選んでください。
+msg	Select photos to remove from the album.	アルバムから取り除く写真を選んでください。
+msg	Some photos could not be removed from the album.	一部の写真をアルバムから取り除けませんでした。
+msg	Removed 1 photo from {1}	「{1}」から 1 枚の写真を取り除きました
+msg	Removed {1} photos from {2}	「{2}」から {1} 枚の写真を取り除きました
+# The confirmations (main.c).
+msg	Delete	削除
+msg	Cancel	キャンセル
+msg	Delete media?	メディアを削除しますか？
+msg	Permanently delete this item from the library? The original import source is kept.	この項目をライブラリから完全に削除します。読み込んだ元のファイルは残ります。
+msg	Delete {1} items?	{1} 項目を削除しますか？
+msg	Permanently delete these items from the library? The original import sources are kept.	これらの項目をライブラリから完全に削除します。読み込んだ元のファイルは残ります。
+msg	Delete the album "{1}"?	アルバム「{1}」を削除しますか？
+msg	The photos stay in the library.	写真はライブラリに残ります。
+# The window (view.c).
+msg	Photos	写真
+msg	Albums	アルバム
+msg	Timeline	タイムライン
+msg	Favorites	お気に入り
+plural	{1} photo	{1} photos	{1} 枚の写真
+msg	{1} of {2} selected	{2} 枚中 {1} 枚を選択
+msg	Import	読み込む
+msg	Done	完了
+msg	No photos yet. Drop photos or folders here, or press Import to choose a folder.	まだ写真がありません。写真やフォルダーをここにドロップするか、「読み込む」を押してフォルダーを選んでください。
+msg	No favorites yet. Select a photo and press F to add it.	お気に入りはまだありません。写真を選んで F を押すと追加できます。
+msg	No photos in this album yet. Select a photo in Timeline and press A to add it.	このアルバムにはまだ写真がありません。タイムラインで写真を選んで A を押すと追加できます。
+msg	Import My Pictures Folder	Pictures フォルダーを読み込む
+msg	This photo cannot be shown.	この写真は表示できません。
+msg	Back	戻る
+msg	Unfavorite	お気に入りから外す
+msg	Stop	停止
+msg	{1} of {2}	{1} / {2}
+msg	Add to Album	アルバムに追加
+msg	Add {1} Photos to Album	{1} 枚の写真をアルバムに追加
+msg	New Album	新規アルバム
+msg	New album name	新しいアルバムの名前
+msg	Create	作成
+msg	Rename Album	アルバムの名前を変更
+msg	Rename	名前を変更
+msg	Album name	アルバム名
+# The months: heading of the grid (month and year).
+msg	January	1月
+msg	February	2月
+msg	March	3月
+msg	April	4月
+msg	May	5月
+msg	June	6月
+msg	July	7月
+msg	August	8月
+msg	September	9月
+msg	October	10月
+msg	November	11月
+msg	December	12月
+# The month as part of a date.
+ctx	day	January	1月
+ctx	day	February	2月
+ctx	day	March	3月
+ctx	day	April	4月
+ctx	day	May	5月
+ctx	day	June	6月
+ctx	day	July	7月
+ctx	day	August	8月
+ctx	day	September	9月
+ctx	day	October	10月
+ctx	day	November	11月
+ctx	day	December	12月
+# Dates: {1} month name, {2} year; {1} month name, {2} day, {3} year.
+ctx	date	{1} {2}	{2}年{1}
+ctx	date	{1} {2}, {3}	{3}年{1}{2}日

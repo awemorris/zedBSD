@@ -28,8 +28,9 @@
 /*
  * Cross-thread cancellation token backed by a non-blocking pipe.
  *
- * Set once by ol_cancel_set from any thread and never cleared; waiting I/O
- * wakes immediately with ECANCELED.
+ * Set by ol_cancel_set from any thread: waiting I/O wakes immediately with
+ * ECANCELED.  ol_cancel_reset unsets it for calls made after; the token itself
+ * stays, so a pointer a running call holds remains good.
  */
 struct ol_cancel;
 
@@ -41,6 +42,7 @@ struct ol_tls;
 
 int ol_cancel_new(struct ol_cancel **cancel);
 void ol_cancel_set(struct ol_cancel *cancel);
+void ol_cancel_reset(struct ol_cancel *cancel);
 int ol_cancel_is_set(const struct ol_cancel *cancel);
 void ol_cancel_free(struct ol_cancel *cancel);
 

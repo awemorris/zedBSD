@@ -6,10 +6,10 @@
  */
 
 /*
- * The folder of Image Viewer (ws091): the image files of the folder the
- * shown image is in, in the order they are gone through (by name, the runs
- * of digits compared as numbers, "IMG_2" before "IMG_10", letters without
- * regard to case), and which of them is shown.  Hidden files are left out.
+ * The folder of Image Viewer: the image files of the folder the shown image
+ * is in, in the order they are gone through (by name, the runs of digits
+ * compared as numbers, "IMG_2" before "IMG_10", letters without regard to
+ * case), and which of them is shown.  Hidden files are left out.
  */
 
 #include "imageview.h"

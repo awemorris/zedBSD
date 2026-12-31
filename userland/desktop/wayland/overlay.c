@@ -33,9 +33,11 @@
 #include "glass.h"
 #include "menu.h"
 #include "popup.h"
+#include "record.h"
 #include "titlebar.h"
 #include "userland/desktop/portable.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -62,6 +64,9 @@
 /* The most videos compared for the plane; with more, the smallest are left out. */
 #define OVERLAY_PICKS			16U
 
+/* The most windows and surfaces over a video of a window under the top one that are judged. */
+#define OVERLAY_COVERS			32U
+
 /* A video's new pictures are counted per this long; a count older than twice this is stale. */
 #define OVERLAY_RATE_MS			1000U
 
@@ -86,8 +91,11 @@ struct overlay_rect {
  * One video as the plane would show it: the surface and its current buffer,
  * where it is drawn (logical) and on the output (dst, physical), the part of
  * the picture taken (src), the side of the desktop and the state machine's key.
+ * window is the window the video lies in.  dst and src are cut at the
+ * output's edges; logical and the key are not.
  */
 struct overlay_picture {
+	struct kwl_object *window;
 	struct kwl_object *surface;
 	struct kwl_object *buffer;
 	struct overlay_rect logical;
@@ -106,9 +114,10 @@ struct overlay_picture {
 /*
  * The videos of one pass that may take the plane, as the choice takes them
  * and as they would be shown; occluded tells that the watched video was left
- * out only because something lies over it.
+ * out only because something lies over it.  top is the window on top.
  */
 struct overlay_candidates {
+	struct kwl_object *top;
 	struct kwl_overlay_pick picks[OVERLAY_PICKS];
 	struct overlay_picture pictures[OVERLAY_PICKS];
 	unsigned count;
@@ -152,13 +161,16 @@ static enum kwl_overlay_why overlay_glass_blocked(struct kwl_server *server, con
 static int overlay_on_other_output(struct kwl_server *server, struct kwl_object *top, const struct overlay_rect *video);
 static void overlay_window_transform(struct kwl_server *server, struct kwl_object *top, int32_t *win_x, int32_t *win_y, float *scale_x, float *scale_y);
 static int overlay_rects_overlap(const struct overlay_rect *a, const struct overlay_rect *b);
-static int overlay_mirrored(const struct kwl_server *server);
 static int overlay_subsurface_rect(struct kwl_server *server, struct kwl_object *top, struct kwl_object *target, struct overlay_rect *rect);
 static int overlay_sibling_occluded(struct kwl_server *server, struct kwl_object *top, struct kwl_object *cand, const struct overlay_rect *cand_rect);
 static int overlay_pickable(const struct kwl_object *surface);
 static void overlay_collect(struct kwl_server *server, struct kwl_object *top, struct overlay_candidates *found, uint64_t now_ms);
 static void overlay_collect_walk(struct kwl_server *server, struct kwl_object *top, struct kwl_object *parent, struct overlay_candidates *found, uint64_t now_ms, unsigned depth);
 static void overlay_collect_one(struct kwl_server *server, struct kwl_object *top, struct kwl_object *surface, struct overlay_candidates *found, uint64_t now_ms);
+static void overlay_collect_lower(struct kwl_server *server, struct kwl_object *top, struct overlay_candidates *found, uint64_t now_ms);
+static int overlay_above_clear(struct kwl_server *server, struct kwl_object *window, const struct overlay_picture *picture);
+static int overlay_above_children(struct kwl_server *server, struct kwl_object *window, struct kwl_object *parent, struct kwl_overlay_cover *covers, unsigned *count, unsigned depth);
+static void overlay_window_cover(struct kwl_server *server, struct kwl_object *window, struct kwl_overlay_cover *cover);
 static int overlay_picture_make(struct kwl_server *server, struct kwl_object *top, struct kwl_object *surface, struct overlay_picture *picture);
 static enum kwl_overlay_why overlay_picture_blocked(struct kwl_server *server, struct kwl_object *top, const struct overlay_picture *picture);
 static uint64_t overlay_picture_area(const struct kwl_server *server, const struct overlay_picture *picture);
@@ -823,7 +835,7 @@ overlay_global_blocked(
 		return KWL_OVERLAY_WHY_MENU;
 
 	/* A display showing a copy of the desktop: the plane is not in the copy. */
-	open = overlay_mirrored(server);
+	open = kwl_overlay_mirrored(server);
 	if (open)
 		return KWL_OVERLAY_WHY_MIRROR;
 
@@ -831,10 +843,12 @@ overlay_global_blocked(
 	if (server->switcher.on || server->anim != NULL || server->transition != NULL)
 		return KWL_OVERLAY_WHY_ANIMATION;
 
-	/* A picture of the desktop being taken. */
+	/* A picture of the desktop being taken, or the screen being recorded (the video is in the frames then). */
 	open = kwl_shot_waiting();
 	if (!open)
 		open = kwl_screenshot_waiting();
+	if (!open)
+		open = kwl_record_wants_frames();
 	if (open)
 		return KWL_OVERLAY_WHY_CAPTURE;
 
@@ -864,9 +878,11 @@ overlay_ui_blocked(
 		{ kwl_menu_box, KWL_OVERLAY_WHY_MENU },
 		{ kwl_network_box, KWL_OVERLAY_WHY_MENU },
 		{ kwl_bluetooth_box, KWL_OVERLAY_WHY_MENU },
+		{ kwl_cloud_box, KWL_OVERLAY_WHY_MENU },
 		{ kwl_power_menu_box, KWL_OVERLAY_WHY_MENU },
 		{ kwl_volume_box, KWL_OVERLAY_WHY_MENU },
 		{ kwl_status_panel_box, KWL_OVERLAY_WHY_MENU },
+		{ kwl_record_panel_box, KWL_OVERLAY_WHY_MENU },
 		{ kwl_arrange_box, KWL_OVERLAY_WHY_MENU },
 		{ kwl_apps_bar_popup_box, KWL_OVERLAY_WHY_MENU },
 		{ kwl_titlebar_suggestions_box, KWL_OVERLAY_WHY_MENU },
@@ -909,9 +925,9 @@ overlay_ui_blocked(
  * keyboard of --keyboard-blur reads it too, but it keeps every video
  * composed while it shows.)  The glass of a window that asked for a blur
  * (set_blur), or centred in the docked space, reads the scene too, but only
- * the windows below it: a video takes the plane from the window on top
- * alone, so that glass never reads the hole.  The rest samples the blurred
- * wallpaper.
+ * the windows below it: a video of a window under such a one takes the
+ * plane only when that glass does not reach it (overlay_above_clear).  The
+ * rest samples the blurred wallpaper.
  */
 static enum kwl_overlay_why
 overlay_glass_blocked(
@@ -951,31 +967,6 @@ overlay_glass_blocked(
 
 	/* Succeeded: the glass does not see the video. */
 	return KWL_OVERLAY_WHY_NONE;
-}
-
-/*
- * Tells whether a display (another screen, or a network display) shows a
- * copy of the desktop's picture, which the video on a plane is not part of.
- */
-static int
-overlay_mirrored(
-	const struct kwl_server *server)
-{
-	const struct kwl_compose *compose;
-	const struct kwl_head *head;
-	unsigned index;
-
-	compose = server->compose;
-	if (compose->display_mode != KWL_DISPLAYS_MIRROR)
-		return 0;
-	for (index = 0U; index < KWL_HEADS; index++) {
-		head = &compose->heads[index];
-		if (head->open && !head->lost)
-			return 1;
-	}
-
-	/* Succeeded: no display copies the desktop. */
-	return 0;
 }
 
 /*
@@ -1232,7 +1223,8 @@ overlay_pickable(
 /*
  * Collects the videos of the window on top: its sub-surfaces at every depth,
  * those above their parent first, or else the window itself when it is
- * fullscreen.
+ * fullscreen.  Then those below the windows under it that show through
+ * everything drawn over them.
  */
 static void
 overlay_collect(
@@ -1244,6 +1236,7 @@ overlay_collect(
 	int pickable;
 
 	/* Only a window on screen. */
+	found->top = top;
 	found->count = 0U;
 	found->occluded = 0U;
 	if (top == NULL || top->dead || !top->mapped || top->minimized)
@@ -1256,6 +1249,14 @@ overlay_collect(
 	pickable = overlay_pickable(top);
 	if (found->count == 0U && found->occluded == 0U && top->fullscreen && pickable)
 		overlay_collect_one(server, top, top, found, now_ms);
+
+	/*
+	 * A window under a fullscreen one is not drawn, and only a plane below
+	 * the desktop can show a video of one.
+	 */
+	if (top->fullscreen || !server->overlay_below_ok)
+		return;
+	overlay_collect_lower(server, top, found, now_ms);
 }
 
 /* Collects the videos below one surface, those above it first. */
@@ -1293,6 +1294,36 @@ overlay_collect_walk(
 	}
 }
 
+/* Collects the videos of the windows of the anchor's desktop that lie under the window on top. */
+static void
+overlay_collect_lower(
+	struct kwl_server *server,
+	struct kwl_object *top,
+	struct overlay_candidates *found,
+	uint64_t now_ms)
+{
+	struct kwl_client *client;
+	struct kwl_object *window;
+	unsigned output;
+	int desktop_surface;
+
+	for (client = server->clients; client != NULL; client = client->next) {
+		if (client->fatal)
+			continue;
+		for (window = client->objects; window != NULL; window = window->next) {
+			if (window == top || window->kind != KWL_SURFACE || window->dead || !window->mapped)
+				continue;
+			if (window->desktop != server->desktop || window->minimized || window->map_order >= top->map_order)
+				continue;
+			output = kwl_window_output(window);
+			desktop_surface = kwl_desktop_is(window);
+			if (output != KWL_PLANE_ANCHOR || desktop_surface)
+				continue;
+			overlay_collect_walk(server, window, window, found, now_ms, 0U);
+		}
+	}
+}
+
 /* Adds one video, unless it cannot be placed or something lies over it; the smallest makes room for a larger one. */
 static void
 overlay_collect_one(
@@ -1309,6 +1340,7 @@ overlay_collect_one(
 	unsigned smallest;
 	int made;
 	int occluded;
+	int clear;
 	int waiting;
 
 	/* Where the plane would show it. */
@@ -1323,6 +1355,18 @@ overlay_collect_one(
 		if (serial == server->overlay_machine.surface)
 			found->occluded = 1U;
 		return;
+	}
+
+	/* A video of a window under the top one must show through all that is drawn over it. */
+	if (top != found->top) {
+		if (!picture.below)
+			return;
+		clear = overlay_above_clear(server, top, &picture);
+		if (!clear) {
+			if (serial == server->overlay_machine.surface)
+				found->occluded = 1U;
+			return;
+		}
 	}
 
 	/* The place in the list: the next one, or the smallest video's when the list is full. */
@@ -1351,6 +1395,230 @@ overlay_collect_one(
 }
 
 /*
+ * Tells whether everything drawn over a video of a window lets it show
+ * through the hole: every window higher on the desktop, with its
+ * sub-surfaces.
+ */
+static int
+overlay_above_clear(
+	struct kwl_server *server,
+	struct kwl_object *window,
+	const struct overlay_picture *picture)
+{
+	struct kwl_overlay_cover covers[OVERLAY_COVERS];
+	struct kwl_overlay_box video;
+	struct kwl_client *client;
+	struct kwl_object *above;
+	unsigned count;
+	int desktop_surface;
+	int fits;
+	int clear;
+
+	count = 0U;
+	for (client = server->clients; client != NULL; client = client->next) {
+		if (client->fatal)
+			continue;
+		for (above = client->objects; above != NULL; above = above->next) {
+			if (above->kind != KWL_SURFACE || above->dead || !above->mapped)
+				continue;
+			if (above->desktop != server->desktop || above->minimized || above->map_order <= window->map_order)
+				continue;
+			desktop_surface = kwl_desktop_is(above);
+			if (desktop_surface)
+				continue;
+
+			/* More than the list holds cannot be judged. */
+			if (count == OVERLAY_COVERS)
+				return 0;
+			overlay_window_cover(server, above, &covers[count]);
+			count++;
+			fits = overlay_above_children(server, above, above, covers, &count, 0U);
+			if (!fits)
+				return 0;
+		}
+	}
+
+	video.x = picture->logical.x;
+	video.y = picture->logical.y;
+	video.width = picture->logical.width;
+	video.height = picture->logical.height;
+	clear = kwl_overlay_covers_clear(&video, picture->below, covers, count);
+
+	/* Succeeded: whether it shows through. */
+	return clear;
+}
+
+/* Adds the sub-surfaces of a window above to the list.  Returns 0 when one cannot be judged. */
+static int
+overlay_above_children(
+	struct kwl_server *server,
+	struct kwl_object *window,
+	struct kwl_object *parent,
+	struct kwl_overlay_cover *covers,
+	unsigned *count,
+	unsigned depth)
+{
+	const struct kwl_import *image;
+	struct kwl_overlay_cover *cover;
+	struct kwl_object *child;
+	struct overlay_rect rect;
+	int placed;
+	int fits;
+
+	if (depth >= 16U)
+		return 0;
+	for (child = parent->sub_children; child != NULL; child = child->sub_next) {
+		if (child->dead || child->current == NULL)
+			continue;
+		placed = overlay_subsurface_rect(server, window, child, &rect);
+		if (!placed || *count == OVERLAY_COVERS)
+			return 0;
+
+		/* A surface under a window has no glass; its picture hides what is under it when it has no alpha. */
+		cover = &covers[*count];
+		memset(cover, 0, sizeof(*cover));
+		cover->box.x = rect.x;
+		cover->box.y = rect.y;
+		cover->box.width = rect.width;
+		cover->box.height = rect.height;
+		image = kwl_compose_surface_image(child);
+		if (image != NULL && (image->nv12 || image->draw == KWL_DRAW_OPAQUE))
+			cover->opaque = cover->box;
+		(*count)++;
+
+		fits = overlay_above_children(server, window, child, covers, count, depth + 1U);
+		if (!fits)
+			return 0;
+	}
+
+	/* Succeeded: all listed. */
+	return 1;
+}
+
+/*
+ * Says how a window is drawn over what lies under it: where it is, the part
+ * its picture is opaque over, and in the glass look its glass and whether it
+ * moves.
+ */
+static void
+overlay_window_cover(
+	struct kwl_server *server,
+	struct kwl_object *window,
+	struct kwl_overlay_cover *cover)
+{
+	const struct kwl_import *image;
+	int32_t x;
+	int32_t y;
+	float scale_x;
+	float scale_y;
+	float left;
+	float top;
+	float right;
+	float bottom;
+	uint32_t width;
+	uint32_t height;
+
+	/* Where it is shown. */
+	memset(cover, 0, sizeof(*cover));
+	overlay_window_transform(server, window, &x, &y, &scale_x, &scale_y);
+	kwl_surface_size(window, &width, &height);
+	image = kwl_compose_surface_image(window);
+	if (image != NULL && (width == 0U || height == 0U)) {
+		width = image->width;
+		height = image->height;
+	}
+	cover->box.x = x;
+	cover->box.y = y;
+	cover->box.width = (uint32_t)((float)width * scale_x + 0.5f);
+	cover->box.height = (uint32_t)((float)height * scale_y + 0.5f);
+
+	/* A picture without alpha is opaque all over, one with it where its client says, rounded inwards. */
+	if (image != NULL && image->draw == KWL_DRAW_OPAQUE) {
+		cover->opaque = cover->box;
+	} else if (image != NULL && window->opaque_valid) {
+		left = ceilf((float)window->opaque[0] * scale_x);
+		top = ceilf((float)window->opaque[1] * scale_y);
+		right = floorf((float)window->opaque[2] * scale_x);
+		bottom = floorf((float)window->opaque[3] * scale_y);
+		if (left < 0.0f)
+			left = 0.0f;
+		if (top < 0.0f)
+			top = 0.0f;
+		if (right > (float)cover->box.width)
+			right = (float)cover->box.width;
+		if (bottom > (float)cover->box.height)
+			bottom = (float)cover->box.height;
+		if (right > left && bottom > top) {
+			cover->opaque.x = x + (int32_t)left;
+			cover->opaque.y = y + (int32_t)top;
+			cover->opaque.width = (uint32_t)(right - left);
+			cover->opaque.height = (uint32_t)(bottom - top);
+		}
+	}
+
+	/* The glass look's panels, blur, centring, see-through bodies and motion. */
+	if (server->glass)
+		kwl_glass_window_over(server, window, cover);
+}
+
+/*
+ * Tells whether a window's opaque picture and the videos below it cover all
+ * of area (the window's place, in the desktop's units), with every such video
+ * within it: what is under them is then never seen.
+ */
+int
+kwl_overlay_window_covered(
+	struct kwl_server *server,
+	struct kwl_object *top,
+	const struct kwl_overlay_box *area)
+{
+	struct kwl_overlay_box parts[KWL_OVERLAY_COVERED_PARTS];
+	struct kwl_overlay_cover cover;
+	const struct kwl_import *image;
+	struct kwl_object *child;
+	struct overlay_rect rect;
+	unsigned count;
+	int placed;
+	int covered;
+
+	/* The window's own opaque part. */
+	count = 0U;
+	overlay_window_cover(server, top, &cover);
+	if (cover.opaque.width != 0U)
+		parts[count++] = cover.opaque;
+
+	/*
+	 * The pictures without alpha under it, the videos, shown composed or
+	 * through the hole; one that reaches out of the window leaves the
+	 * question open.
+	 */
+	for (child = top->sub_children; child != NULL; child = child->sub_next) {
+		if (child->dead || child->sub_above != 0U || child->current == NULL)
+			continue;
+		image = kwl_compose_surface_image(child);
+		if (image == NULL || (!image->nv12 && image->draw != KWL_DRAW_OPAQUE))
+			continue;
+		placed = overlay_subsurface_rect(server, top, child, &rect);
+		if (!placed || count == KWL_OVERLAY_COVERED_PARTS)
+			return 0;
+		if (rect.x < area->x || rect.y < area->y ||
+		    (int64_t)rect.x + rect.width > (int64_t)area->x + area->width ||
+		    (int64_t)rect.y + rect.height > (int64_t)area->y + area->height)
+			return 0;
+		parts[count].x = rect.x;
+		parts[count].y = rect.y;
+		parts[count].width = rect.width;
+		parts[count].height = rect.height;
+		count++;
+	}
+
+	covered = kwl_overlay_covered(area, parts, count);
+
+	/* Succeeded: whether nothing under it is seen. */
+	return covered;
+}
+
+/*
  * Works out where and how the plane would show a video: its place on the
  * output, the part of its picture and the key.  Returns 0 when it has no
  * place.
@@ -1374,6 +1642,7 @@ overlay_picture_make(
 		return 0;
 
 	/* A video below its window needs the plane below the desktop. */
+	picture->window = top;
 	picture->surface = surface;
 	picture->buffer = surface->current;
 	if (surface != top && surface->sub_above == 0U)
@@ -1383,6 +1652,19 @@ overlay_picture_make(
 	placed = kwl_overlay_video_boxes(server, top, surface, &source, &destination);
 	if (!placed)
 		return 0;
+	buffer = picture->buffer;
+
+	/* What makes it be watched again when it changes, before any cut at the output's edges. */
+	picture->key.src_x = (uint32_t)source.x;
+	picture->key.src_y = (uint32_t)source.y;
+	picture->key.src_width = source.width;
+	picture->key.src_height = source.height;
+	picture->key.dst_width = destination.width;
+	picture->key.dst_height = destination.height;
+
+	/* A place partly off the output is cut; one the cut would shift stays whole and composed. */
+	if (server->compose != NULL)
+		(void)kwl_overlay_clip(&source, &destination, server->compose->mode_width, server->compose->mode_height);
 	picture->dst_x = destination.x;
 	picture->dst_y = destination.y;
 	picture->dst_w = destination.width;
@@ -1391,15 +1673,6 @@ overlay_picture_make(
 	picture->src_y = (uint32_t)source.y;
 	picture->src_w = source.width;
 	picture->src_h = source.height;
-	buffer = picture->buffer;
-
-	/* What makes it be watched again when it changes. */
-	picture->key.src_x = picture->src_x;
-	picture->key.src_y = picture->src_y;
-	picture->key.src_width = picture->src_w;
-	picture->key.src_height = picture->src_h;
-	picture->key.dst_width = picture->dst_w;
-	picture->key.dst_height = picture->dst_h;
 	picture->key.format = KL_BACKEND_GPU_OVERLAY_FORMAT_NV12;
 	picture->key.below = picture->below;
 	picture->key.layout = kl_backend_gpu_overlay_layout(buffer->scanout_desc, buffer->scanout_size);
@@ -1982,7 +2255,7 @@ overlay_facts_take(
 	if (facts->blocked == KWL_OVERLAY_WHY_NONE)
 		facts->blocked = overlay_ui_blocked(server, picture);
 	if (facts->blocked == KWL_OVERLAY_WHY_NONE)
-		facts->blocked = overlay_picture_blocked(server, top, picture);
+		facts->blocked = overlay_picture_blocked(server, picture->window, picture);
 	imported = 0;
 	if (picture->buffer->overlay_handle != 0U)
 		imported = 1;
@@ -3022,6 +3295,36 @@ kwl_overlay_caps_bind(
 
 	/* The new factory alone. */
 	overlay_caps_tell(factory->client, factory, &told);
+}
+
+/*
+ * Tells whether a display (another screen, or a network display) shows a
+ * copy of the desktop's picture.  What a plane shows over or under the
+ * desktop, a video or the cursor (cursor-plane.c), is not part of the copy,
+ * and neither is the cursor the bridge lays (bridge.c).
+ */
+int
+kwl_overlay_mirrored(
+	const struct kwl_server *server)
+{
+	const struct kwl_compose *compose;
+	const struct kwl_head *head;
+	unsigned index;
+
+	/* Only the mirror copies the desktop. */
+	compose = server->compose;
+	if (compose == NULL || compose->display_mode != KWL_DISPLAYS_MIRROR)
+		return 0;
+
+	/* A display that shows it now. */
+	for (index = 0U; index < KWL_HEADS; index++) {
+		head = &compose->heads[index];
+		if (head->open && !head->lost)
+			return 1;
+	}
+
+	/* Succeeded: no display copies the desktop. */
+	return 0;
 }
 
 /*

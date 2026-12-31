@@ -58,6 +58,8 @@ still there.
 When a medium is removed, the disk and its partitions are withdrawn.
 When a medium is inserted, such as a card in an empty card reader, the disk is
 published, and the partition table is read.
+A table that cannot be read is tried three times; the disk is then used as a
+whole until the medium is inserted again.
 A card reader that has no medium when it is connected is taken without a disk.
 .SH SYSCTL
 .TP

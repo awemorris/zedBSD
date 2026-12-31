@@ -1,0 +1,40 @@
+.TH PTHREAD_GETCPUCLOCKID 3
+.SH NAME
+pthread_getcpuclockid \- get the processor-time clock of a thread
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <pthread.h>
+.B #include <time.h>
+.PP
+.BI "int pthread_getcpuclockid(pthread_t " thread ", clockid_t *" clock_id );
+.fi
+.SH DESCRIPTION
+.B pthread_getcpuclockid
+stores in
+.I clock_id
+the clock that counts the processor time of the thread
+.IR thread ,
+which belongs to the calling process.
+The clock is read with
+.BR clock_gettime (2).
+.PP
+The clock lives as long as the thread.
+Its number used after the thread has ended, or in another process, names no
+clock.
+.SH RETURN VALUE
+0 on success and an error number on failure.
+.I errno
+is not changed.
+.SH ERRORS
+.TP
+.B ESRCH
+No thread of the calling process is
+.IR thread :
+it has ended and been joined, or was detached and has ended.
+.SH STANDARDS
+POSIX.1-2008.
+.SH SEE ALSO
+.BR clock_gettime (2),
+.BR clock_getcpuclockid (3)

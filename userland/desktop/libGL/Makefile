@@ -9,6 +9,7 @@ LIBGL_GLSL_SOURCES := \
 	userland/desktop/libglesv2/glsl/arena.c \
 	userland/desktop/libglesv2/glsl/lex.c \
 	userland/desktop/libglesv2/glsl/preprocess.c \
+	userland/desktop/libglesv2/glsl/pack.c \
 	userland/desktop/libglesv2/glsl/parse.c \
 	userland/desktop/libglesv2/glsl/types.c \
 	userland/desktop/libglesv2/glsl/builtins.c \
@@ -18,7 +19,9 @@ LIBGL_GLSL_SOURCES := \
 	userland/desktop/libglesv2/glsl/module.c \
 	userland/desktop/libglesv2/glsl/emit.c \
 	userland/desktop/libglesv2/glsl/emit-builtin.c \
-	userland/desktop/libglesv2/glsl/link.c
+	userland/desktop/libglesv2/glsl/link.c \
+	userland/desktop/libglesv2/glsl/webgl.c \
+	userland/desktop/libglesv2/glsl/limits.c
 
 LIBGL_SOURCES := \
 	userland/desktop/libGL/context.c \
@@ -33,6 +36,7 @@ LIBGL_SOURCES := \
 	userland/desktop/libglesv2/gles.c \
 	userland/desktop/libglesv2/buffer.c \
 	userland/desktop/libglesv2/texture.c \
+	userland/desktop/libglesv2/texture-copy.c \
 	userland/desktop/libglesv2/spirv.c \
 	userland/desktop/libglesv2/program.c \
 	userland/desktop/libglesv2/draw.c \
@@ -42,6 +46,7 @@ LIBGL_SOURCES := \
 	userland/desktop/libglesv2/pixels.c \
 	userland/desktop/libglesv2/query.c \
 	userland/desktop/libglesv2/feedback.c \
+	userland/desktop/libglesv2/memory.c \
 	userland/desktop/libglesv2/compute.c \
 	$(LIBGL_GLSL_SOURCES)
 

@@ -31,14 +31,20 @@ clears the flags selected by
 .IR excepts .
 .TP
 .B feraiseexcept
-sets the flags selected by
+raises the flags selected by
 .IR excepts .
-It only sets the flags: no signal is sent and nothing traps.
+Raising
+.B FE_OVERFLOW
+or
+.B FE_UNDERFLOW
+does not implicitly raise
+.BR FE_INEXACT .
+In the default non-stop mode, no trap or signal is delivered.
 .TP
 .B fetestexcept
 returns the OR of those flags among
 .I excepts
-that are set.
+that are currently set.
 .TP
 .B fegetexceptflag
 stores the state of the flags selected by
@@ -51,7 +57,7 @@ sets the flags selected by
 .I excepts
 to the state saved in the object pointed to by
 .IR flagp .
-It does not raise an exception, it only stores the flags.
+It only installs the saved flag bits without raising an exception.
 .SH RETURN VALUE
 .B fetestexcept
 returns the flags that are set, which is 0 if none is set.
@@ -73,12 +79,24 @@ The functions do not set
 .SH STANDARDS
 C99, POSIX.1-2008.
 .SH NOTES
-The flags are kept by the library in software, not read from or written to
-the floating-point unit, and they are separate for each thread.
-Only the functions of the math library and
+On x86_64, arm64, and riscv64, these functions access the hardware
+floating-point status flags (both SSE MXCSR and the x87 status word on
+x86_64, FPSR on arm64, and
+.I fflags
+on riscv64), so exceptions raised by hardware floating-point arithmetic
+are visible alongside those raised by the math library and
+.BR feraiseexcept .
+On all other architectures, the flags are kept by the library in a
+per-thread software cell rather than in hardware registers, and only the
+math library and
 .B feraiseexcept
-set them; what the hardware computes does not appear in them.
-The math functions set the matching flag whenever they report an error.
+update them.
+.PP
+A program that tests or clears floating-point exception flags around
+floating-point arithmetic should include
+.B #pragma STDC FENV_ACCESS ON
+so the compiler does not hoist, fold, or reorder floating-point
+operations across calls to these functions.
 .PP
 .B fexcept_t
 is an

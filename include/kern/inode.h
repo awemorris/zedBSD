@@ -165,11 +165,15 @@ struct inode_truncate_result {
  * into the cache's pages (the holes of the run are allocated, and the
  * file's size grows to the end of the run); or to write the bytes of the
  * cache's pages back over their blocks (no block is allocated; a hole
- * stays a hole, which the file's write fills).
+ * stays a hole, which the file's write fills).  A page write-back that
+ * allocates a hole's blocks asks with INODE_DATA_ALLOCATE_WRITEBACK, which
+ * allocates as INODE_DATA_ALLOCATE does but does not wait for memory: the
+ * memory may be waiting for that write-back.
  */
-#define INODE_DATA_READ		0U
-#define INODE_DATA_ALLOCATE	1U
-#define INODE_DATA_WRITEBACK	2U
+#define INODE_DATA_READ			0U
+#define INODE_DATA_ALLOCATE		1U
+#define INODE_DATA_WRITEBACK		2U
+#define INODE_DATA_ALLOCATE_WRITEBACK	3U
 
 /*
  * One run of a regular file's bytes as data_map() reports it: the bytes
@@ -360,6 +364,13 @@ struct inode {
 	uint64_t i_vm_content_generation;
 	off_t i_vm_content_start;
 	off_t i_vm_content_end;
+
+	/*
+	 * Set while a write that has already written a part of its bytes
+	 * waits for the readers of the cache with the I/O lock dropped.
+	 * Nobody else begins a read, a write or a resize until it is clear.
+	 */
+	unsigned i_vm_write_held;
 
 	/*
 	 * The exec images that map this file's pages, and the opens and

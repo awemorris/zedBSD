@@ -22,6 +22,7 @@
  *    tests/browser-touch-owner-host-test.c \
  *    userland/desktop/browser/shell/touch.c \
  *    userland/desktop/libkeiland/scroll.c \
+ *    userland/desktop/libkeiland/scroll-pad.c \
  *    userland/desktop/libkeiland/gesture.c \
  *    userland/desktop/libkeiland/motion.c -lm -o <out> && <out>
  */

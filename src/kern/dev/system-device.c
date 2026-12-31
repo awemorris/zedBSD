@@ -34,6 +34,7 @@
 #include "kern/klog.h"
 #include "kern/text-display.h"
 #include "kern/partition.h"
+#include "kern/posix-mq.h"
 #include "kern/swap.h"
 #include "kern/uaccess.h"
 #include "kern/vm-reclaim.h"
@@ -53,6 +54,7 @@
 #include <uapi/system.h>
 #include <uapi/process.h>
 #include <kern/clock.h>
+#include <kern/irq.h>
 #include <uapi/mountinfo.h>
 #include <uapi/errno.h>
 #include <kern/system-swap-device.h>
@@ -65,6 +67,7 @@
 #include <kern/shutdown-limit.h>
 #include <kern/system-event.h>
 #include <kern/thermal.h>
+#include <kern/disk.h>
 #include <uapi/fcntl.h>
 #include <uapi/poll.h>
 
@@ -79,8 +82,11 @@ static int system_get_mounts(uintptr_t argument);
 static int system_get_device(uintptr_t argument);
 static int system_get_pci_device(uintptr_t argument);
 static int system_get_usb_device(uintptr_t argument);
+static int system_get_block(uintptr_t argument);
 static int system_get_vmstat(uintptr_t argument);
 static int system_get_commit(uintptr_t argument);
+static int system_get_interrupt(uintptr_t argument);
+static int system_get_mqueue(uintptr_t argument);
 static void system_drop_caches(void);
 static int system_show_console(void);
 static int system_stop(unsigned long request);
@@ -88,6 +94,8 @@ static int system_get_resources(uintptr_t argument);
 static int system_get_process(uintptr_t argument);
 static int system_get_process_arguments(uintptr_t argument);
 static int system_get_file_usage(uintptr_t argument);
+int system_get_process_file(uintptr_t argument);
+int system_get_process_lock(uintptr_t argument);
 static int system_swap_ioctl(unsigned long request, uintptr_t argument);
 static int system_sleep(uintptr_t argument);
 static int sleep_request_empty(const struct system_sleep_request *request);
@@ -759,11 +767,20 @@ system_ioctl(
 	case KERN_SYSTEM_GET_USB_DEVICE:
 		error = system_get_usb_device(argument);
 		break;
+	case KERN_SYSTEM_GET_BLOCK:
+		error = system_get_block(argument);
+		break;
 	case KERN_SYSTEM_GET_VMSTAT:
 		error = system_get_vmstat(argument);
 		break;
 	case KERN_SYSTEM_GET_COMMIT:
 		error = system_get_commit(argument);
+		break;
+	case KERN_SYSTEM_GET_INTERRUPT:
+		error = system_get_interrupt(argument);
+		break;
+	case KERN_SYSTEM_GET_MQUEUE:
+		error = system_get_mqueue(argument);
 		break;
 	case KERN_SYSTEM_GET_RESOURCES:
 		error = system_get_resources(argument);
@@ -783,6 +800,12 @@ system_ioctl(
 		break;
 	case KERN_SYSTEM_GET_FILE_USAGE:
 		error = system_get_file_usage(argument);
+		break;
+	case KERN_SYSTEM_GET_PROCESS_FILE:
+		error = system_get_process_file(argument);
+		break;
+	case KERN_SYSTEM_GET_PROCESS_LOCK:
+		error = system_get_process_lock(argument);
 		break;
 	case KERN_SYSTEM_SWAP_ADD:
 	case KERN_SYSTEM_SWAP_REMOVE:
@@ -965,6 +988,103 @@ system_get_pci_device(
 
 	/* Describes the function. */
 	error = drv_pci_system_describe(index, &output);
+	if (error != 0)
+		return error;
+
+	/* Reports why the copy failed. */
+	error = copyout(&output, argument, sizeof(output));
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Describes the interrupt entry at the caller's index. */
+static int
+system_get_interrupt(
+	uintptr_t argument)
+{
+	struct system_interrupt_info request;
+	struct system_interrupt_info output;
+	int error;
+
+	/* Reads and validates the request header. */
+	error = copyin(argument, &request, sizeof(request));
+	if (error != 0)
+		return error;
+	if (request.version != KERN_SYSTEM_INTERRUPT_VERSION ||
+	    request.struct_size != sizeof(request))
+		return EINVAL;
+
+	/* Samples one row of the interrupt table. */
+	error = kern_irq_get_interrupt(request.index, &output);
+	if (error != 0)
+		return error;
+
+	/* Copies the answer back outside the table lock. */
+	error = copyout(&output, argument, sizeof(output));
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Describes the named POSIX message queue in the caller's slot. */
+static int
+system_get_mqueue(
+	uintptr_t argument)
+{
+	struct system_mqueue_info request;
+	struct system_mqueue_info output;
+	int empty;
+	int error;
+
+	/* Reads and validates the request header. */
+	error = copyin(argument, &request, sizeof(request));
+	if (error != 0)
+		return error;
+	if (request.version != KERN_SYSTEM_MQUEUE_VERSION ||
+	    request.struct_size != sizeof(request) ||
+	    request.reserved0 != 0U)
+		return EINVAL;
+
+	/* Refuses a reserved word that is not zero. */
+	empty = words_are_zero(request.reserved, 4U);
+	if (empty == 0)
+		return EINVAL;
+
+	/* Samples one slot of the name table. */
+	error = posix_mq_describe(request.index, &output);
+	if (error != 0)
+		return error;
+
+	/* Copies the answer back outside the table lock. */
+	error = copyout(&output, argument, sizeof(output));
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Describes the block device or partition at the caller's index. */
+static int
+system_get_block(
+	uintptr_t argument)
+{
+	struct system_block_info request;
+	struct system_block_info output;
+	int error;
+
+	/* Reads the caller's versioned request. */
+	error = copyin(argument, &request, sizeof(request));
+	if (error != 0)
+		return error;
+
+	/* Describes the entry at the requested index. */
+	error = block_table_describe(&request, &output);
 	if (error != 0)
 		return error;
 
@@ -1291,7 +1411,10 @@ system_get_process(
 	struct ucred *target_credential;
 	struct thread *thread;
 	struct wait_summary waiting;
+	uint64_t cpu_counts;
+	uint64_t cpu_units;
 	unsigned long irq;
+	bool counted;
 	int error;
 
 	/* Reads the cursor. */
@@ -1329,9 +1452,19 @@ system_get_process(
 			output.has_controlling_terminal = 1U;
 	}
 
-	/* CPU time leaves in the fixed unit of the ABI, not in kernel ticks. */
-	output.cpu_ticks = kern_ticks_to_rate(process->cpu_ticks,
-	    KERN_PROCESS_TIMES_HZ);
+	/*
+	 * CPU time leaves in the fixed unit of the ABI, not in kernel ticks.  The
+	 * total comes from the counts of the switches, and from the ticks on a
+	 * machine with no counter.
+	 */
+	cpu_counts = process_cpu_counts_locked(process);
+	counted = kern_clock_counts_to_rate(cpu_counts, KERN_PROCESS_TIMES_HZ, &cpu_units);
+	if (counted) {
+		output.cpu_ticks = cpu_units;
+	} else {
+		output.cpu_ticks = kern_ticks_to_rate(process->cpu_ticks,
+		    KERN_PROCESS_TIMES_HZ);
+	}
 	output.user_ticks = kern_ticks_to_rate(process->user_ticks,
 	    KERN_PROCESS_TIMES_HZ);
 	output.system_ticks = kern_ticks_to_rate(process->system_ticks,

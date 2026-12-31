@@ -24,11 +24,15 @@
  */
 
 #include "storage/instance.h"
+#include "storage/download.h"
 #include "storage/queue.h"
 #include "base/thread.h"
 #include "net/net.h"
 #include "page/page.h"
 #include "pdf/pdf-view.h"
+#include "view/drain.h"
+#include "view/locks.h"
+#include "view/opener.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -47,7 +51,7 @@ static struct wb_static_mutex instance_default_lock = WB_STATIC_MUTEX_INIT;
 /* The serial the next instance made takes (atomic: instances are made on any thread). */
 static uint64_t instance_serial_next = 1U;
 
-static int instance_make(const struct browser_storage_calls *storage, void *storage_context, size_t cache_limit, struct browser_instance **instance);
+static int instance_make(const struct browser_instance_options *options, size_t cache_limit, struct browser_instance **instance);
 static void instance_free(struct browser_instance *instance);
 
 /*
@@ -55,9 +59,9 @@ static void instance_free(struct browser_instance *instance);
  *
  * The backend's close is called exactly once: when the instance is
  * destroyed, or before this returns when it fails.  Returns 0, EINVAL
- * (options or instance NULL), ENOTSUP (options or the backend's table of
- * another version, or a table missing a call), ENOMEM, EAGAIN (the
- * storage thread could not start).  A cookie record that cannot be read
+ * (options or instance NULL, or an empty download folder), ENOTSUP (options
+ * or the backend's table of another version, or a table missing a call),
+ * ENOMEM, EAGAIN (the storage thread could not start).  A cookie record that cannot be read
  * leaves the jar without it; only a lack of memory fails.
  */
 int
@@ -100,8 +104,8 @@ browser_instance_create(
 	if (cache_limit == 0)
 		cache_limit = WB_INSTANCE_CACHE_LIMIT;
 
-	/* The instance, its queue and its jar. */
-	error = instance_make(storage, storage_context, cache_limit, instance);
+	/* The instance, its queue, its jar and its downloads; a failure closes the backend. */
+	error = instance_make(options, cache_limit, instance);
 	if (error != 0)
 		return error;
 
@@ -110,8 +114,9 @@ browser_instance_create(
 }
 
 /*
- * Destroys an instance: does everything its storage queue holds, closes
- * its backend and frees its cookies and Web Storage.  Returns 0, EBUSY (a
+ * Destroys an instance: gives the requests kept alive of its closed views
+ * a second to end, does everything its storage queue holds, closes its
+ * backend and frees its cookies and Web Storage.  Returns 0, EBUSY (a
  * view made with it is not destroyed yet: nothing is done), or EINVAL
  * (NULL, or the process's default instance, which lasts as long as the
  * process).
@@ -156,7 +161,7 @@ wb_instance_default(
 	/* The default made before, or a new one, which remembers nothing. */
 	made = instance_default;
 	if (made == NULL) {
-		error = instance_make(NULL, NULL, WB_INSTANCE_CACHE_LIMIT, &made);
+		error = instance_make(NULL, WB_INSTANCE_CACHE_LIMIT, &made);
 		if (error == 0) {
 			made->is_default = 1;
 			instance_default = made;
@@ -355,18 +360,28 @@ wb_instance_blob_drop(
 }
 
 /*
- * Makes an instance: its queue over a backend (NULL for none), whose close
- * is called on failure, then its jar, its cache and its empty areas.
+ * Makes an instance: its queue over the options' backend (none without
+ * options), whose close is called on failure, then its jar, its cache, its
+ * empty areas and, when the options give a folder for them, its downloads.
  */
 static int
 instance_make(
-	const struct browser_storage_calls *storage,
-	void *storage_context,
+	const struct browser_instance_options *options,
 	size_t cache_limit,
 	struct browser_instance **instance)
 {
+	const struct browser_storage_calls *storage;
 	struct browser_instance *made;
+	void *storage_context;
 	int error;
+
+	/* The backend. */
+	storage = NULL;
+	storage_context = NULL;
+	if (options != NULL) {
+		storage = options->storage;
+		storage_context = options->storage_context;
+	}
 
 	/* The instance, empty. */
 	made = calloc(1, sizeof(*made));
@@ -419,6 +434,26 @@ instance_make(
 		}
 	}
 
+	/* Its registry of top-level windows and cross-window queues, its locks, its downloads and its drain of closed views' requests. */
+	error = view_openers_create(&made->openers);
+	if (error == 0)
+		error = view_locks_create(&made->locks);
+	if (error == 0 && options != NULL && options->download_folder != NULL)
+		error = wb_downloads_open(options->download_folder, options->download_wake, options->download_wake_context, &made->downloads);
+	if (error == 0)
+		error = view_drain_create(made->downloads, &made->drain);
+	if (error != 0) {
+		wb_downloads_close(made->downloads);
+		view_locks_destroy(made->locks);
+		view_openers_destroy(made->openers);
+		net_cache_close(made->cache);
+		wb_storage_queue_close(made->queue);
+		net_cookie_jar_close(made->cookies);
+		wb_mutex_destroy(&made->storage_lock);
+		free(made);
+		return error;
+	}
+
 	/* Succeeded: the instance is made. */
 	*instance = made;
 	return 0;
@@ -430,6 +465,15 @@ instance_free(
 	struct browser_instance *instance)
 {
 	size_t i;
+
+	/* The requests kept alive of closed views end first, while the cookies and the cache they use are there. */
+	view_drain_destroy(instance->drain);
+
+	/* The downloads under way stop, and their ".part" files go. */
+	wb_downloads_close(instance->downloads);
+
+	/* localStorage areas with unsaved changes are tried once more (an unread one reads and merges first) before the queue closes. */
+	page_storage_flush(instance);
 
 	/* The cache's index record, if a use changed it, is queued before the queue is closed. */
 	net_cache_close(instance->cache);
@@ -446,5 +490,7 @@ instance_free(
 	page_storage_release(&instance->storage_areas);
 	wb_vector_release(&instance->storage_areas);
 	wb_mutex_destroy(&instance->storage_lock);
+	view_locks_destroy(instance->locks);
+	view_openers_destroy(instance->openers);
 	free(instance);
 }

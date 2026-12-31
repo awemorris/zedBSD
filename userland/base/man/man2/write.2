@@ -48,6 +48,17 @@ When memory is short, a write of more than 2 MiB to a regular file is split
 every 2 MiB: each part is checked before it is transferred, data written by
 others may come between the parts, and a buffer that is not there stops the
 write with the parts before it.
+.PP
+Otherwise a
+.BR write ,
+.B writev
+or
+.B pwrite
+to a regular file is one operation: the data of other writes, and
+truncations, do not come between its parts.
+They may still come between them when the system holds too much data not yet
+written to the device and the write has to wait for some of it.
+.PP
 A regular file or block device opened with
 .B O_SYNC
 or

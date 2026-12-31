@@ -87,7 +87,9 @@ int wb_os_commit(void *memory, size_t offset, size_t size);
 
 /*
  * Releases a block from wb_os_reserve or wb_os_code_reserve, committed bytes
- * and all.  NULL does nothing.
+ * and all.  NULL does nothing.  The caller is done with the block even when
+ * the system does not take it back now: the layer tries again at the next
+ * releases (POSIX).
  *
  * size: the size given to wb_os_reserve or wb_os_code_reserve.
  * POSIX: munmap.  Windows: VirtualFree MEM_RELEASE.
@@ -298,6 +300,21 @@ const char *wb_os_platform_name(void);
  * Returns a static string; never NULL.
  */
 const char *wb_os_user_agent_system(void);
+
+/*
+ * Writes the operating system's release number as "major.minor.patch" into
+ * buffer.
+ *
+ * buffer: size bytes; receives NUL-terminated ASCII, or an empty string on
+ *         failure.
+ * size:   capacity of buffer in bytes, at least 1.
+ * Returns 0 on Linux when the release was read, ENOTSUP when the system
+ * is not Linux (buffer holds an empty string), EINVAL (buffer NULL or
+ * size 0), ERANGE (the release does not fit; buffer holds an empty string),
+ * or EIO (reading or parsing the Linux release failed; buffer holds an
+ * empty string).
+ */
+int wb_os_system_release(char *buffer, size_t size);
 
 /*
  * Writes the language the user's system names into buffer, as the system

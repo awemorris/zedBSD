@@ -6,10 +6,10 @@
  */
 
 /*
- * keiland-printd's main thread (printd.h; plan/ws145/design.md §5.1): it
- * makes its spool and says where (SPOOL), then reads the backend's
- * commands from descriptor 3, a line each with the documents' descriptors
- * beside them (SCM_RIGHTS, taken in their order by the JOB lines):
+ * keiland-printd's main thread (printd.h): it makes its spool and says where
+ * (SPOOL), then reads the backend's commands from descriptor 3, a line each
+ * with the documents' descriptors beside them (SCM_RIGHTS, taken in their
+ * order by the JOB lines):
  *
  *   JOB <job> <ipp|lpd> <host> <port> <path-or-queue> <title>   a document to print
  *   CANCEL <job>                                                stop a job
@@ -19,13 +19,13 @@
  * and answers ACCEPTED or REJECTED for each job (after the copy into the
  * spool), STATE lines as its threads send them, PATH, NAMED, and IDLE <n>
  * once nothing was to do for a minute.  The end of descriptor 3 ends the
- * daemon at once: the jobs are stopped and the spool removed.  So does a
- * line it cannot take for a command, or a JOB without its descriptor: the
- * backend starts another daemon (ws177-p022).
+ * daemon at once: the jobs are stopped and the spool removed.  So does a line
+ * it cannot take for a command, or a JOB without its descriptor: the backend
+ * starts another daemon.
  *
  * The jobs accepted wait in the spool for their turn: one is sent at a time
  * to each printer and four in all; an IPP job the printer took gives its
- * place up while it is watched (ws177-p022, design §5.3).
+ * place up while it is watched.
  */
 
 #include "printd.h"

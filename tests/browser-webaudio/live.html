@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  Web Audio: AudioContext, which plays in real time, with BROWSER_AUTOPLAY=1 (a page as if the user had touched it).
+  The checks are grouped by what they test: l1 the construction and its options, l2 running, l5 resume, l6 suspend,
+  l7 close, l8 the nodes of a closed context and the ended sources, l9 currentTime, l10 the latencies, l11
+  getOutputTimestamp, l12 the destination, l13 the most contexts, l14 documents that go, l15 short sounds scheduled by
+  one task, l16 contexts the page lets go of.  MODE 'leave' runs only the leaving of documents and of the page with contexts still playing, where the process
+  is to end at once.  A running context makes the settle wait by the real clock, which keeper holds for the checks
+  that wait.  Prints WEBAUDIO PASS name / WEBAUDIO FAIL name why, and WEBAUDIO DONE.
+-->
+<html><body>
+<script>
+var MODE = 'all';
+function check(name, ok, why) {
+  if (ok) console.log('WEBAUDIO PASS ' + name);
+  else console.log('WEBAUDIO FAIL ' + name + ' ' + (why || ''));
+}
+function equal(name, got, expected) {
+  check(name, got === expected, 'got ' + got + ' expected ' + expected);
+}
+function sleep(ms) {
+  return new Promise(function (r) { setTimeout(r, ms); });
+}
+function rejected(promise) {
+  return promise.then(function () { return 'resolved'; }, function (e) { return e.name; });
+}
+async function rejects(name, promise, expected) {
+  equal(name, await rejected(promise), expected);
+}
+function thrown(name, fn, expected) {
+  var got = 'none';
+  try { fn(); } catch (e) { got = e.name; }
+  equal(name, got, expected);
+}
+// The promise of a context's next statechange.
+function changed(c) {
+  return new Promise(function (r) { c.onstatechange = function () { r(c.state); }; });
+}
+function source(c, value) {
+  var s = new ConstantSourceNode(c, {offset: value === undefined ? 0.001 : value});
+  s.connect(c.destination);
+  return s;
+}
+function garbage() {
+  var held = [];
+  for (var i = 0; i < 20000; i++) held[i % 16] = {a: new Array(64), b: 'x' + i};
+  return held.length;
+}
+
+var keeper;
+
+async function l1() {
+  check('l1 name', typeof AudioContext === 'function');
+  var c = new AudioContext();
+  equal('l1 state', c.state, 'suspended');
+  equal('l1 rate', c.sampleRate, 48000);
+  equal('l1 time', c.currentTime, 0);
+  check('l1 parent', c instanceof BaseAudioContext);
+  equal('l1 tag', Object.prototype.toString.call(c), '[object AudioContext]');
+  equal('l1 max', c.destination.maxChannelCount, 2);
+  equal('l1 count', c.destination.channelCount, 2);
+  equal('l1 mode', c.destination.channelCountMode, 'explicit');
+  var other = new AudioContext({sampleRate: 22050});
+  equal('l1 other rate', other.sampleRate, 22050);
+  await other.close();
+  new AudioContext({latencyHint: 'playback'}).close();
+  new AudioContext({latencyHint: 0.5}).close();
+  thrown('l1 hint', function () { new AudioContext({latencyHint: 'slow'}); }, 'TypeError');
+  thrown('l1 hint infinite', function () { new AudioContext({latencyHint: Infinity}); }, 'TypeError');
+  thrown('l1 options', function () { new AudioContext('x'); }, 'TypeError');
+  thrown('l1 low rate', function () { new AudioContext({sampleRate: 2999}); }, 'NotSupportedError');
+  thrown('l1 high rate', function () { new AudioContext({sampleRate: 768001}); }, 'NotSupportedError');
+  thrown('l1 call', function () { AudioContext(); }, 'TypeError');
+  var frame = document.createElement('iframe');
+  document.body.appendChild(frame);
+  var view = frame.contentWindow;
+  var Other = view.AudioContext;
+  frame.remove();
+  thrown('l1 removed', function () { new Other(); }, 'InvalidStateError');
+  await c.close();
+}
+
+async function l2() {
+  var c = new AudioContext();
+  var events = [];
+  c.onstatechange = function () { events.push(c.state); };
+  equal('l2 state at once', c.state, 'suspended');
+  await sleep(10);
+  equal('l2 runs', c.state, 'running');
+  equal('l2 one statechange', events.join(), 'running');
+  // resume() on a running context is kept, and no statechange comes.
+  await c.resume();
+  await sleep(10);
+  equal('l2 no second statechange', events.join(), 'running');
+  await c.close();
+}
+
+async function l5_l6() {
+  var c = new AudioContext();
+  await changed(c);
+  await sleep(200);
+  var before = c.currentTime;
+  check('l5 time advances', before > 0.1, 'time ' + before);
+  var order = [];
+  c.onstatechange = function () { order.push('event ' + c.state); };
+  var p = c.suspend();
+  check('l6 promise', p instanceof Promise);
+  equal('l6 state at once', c.state, 'running');
+  p.then(function () { order.push('resolved ' + c.state); });
+  await p;
+  await sleep(10);
+  equal('l6 order', order.join(), 'resolved suspended,event suspended');
+  var frozen = c.currentTime;
+  await sleep(150);
+  equal('l6 frozen', c.currentTime, frozen);
+  // A source's start() does not run a context the page suspended.
+  source(c).start();
+  await sleep(50);
+  equal('l5 start after suspend', c.state, 'suspended');
+  equal('l5 start after suspend time', c.currentTime, frozen);
+  order = [];
+  var q = c.resume();
+  q.then(function () { order.push('resolved ' + c.state); });
+  await q;
+  await sleep(10);
+  equal('l5 order', order.join(), 'resolved running,event running');
+  await sleep(150);
+  check('l5 goes on', c.currentTime > frozen + 0.05, 'time ' + c.currentTime + ' from ' + frozen);
+  // suspend() and resume() at once: each promise is kept, in turn.
+  var states = [];
+  var a = c.suspend().then(function () { states.push('a ' + c.state); });
+  var b = c.resume().then(function () { states.push('b ' + c.state); });
+  await a;
+  await b;
+  equal('l5 both', states.join(), 'a suspended,b running');
+  await c.close();
+}
+
+async function l7_l8() {
+  var c = new AudioContext();
+  await changed(c);
+  var events = [];
+  var order = [];
+  c.onstatechange = function () { events.push(c.state); order.push('event'); };
+  var p = c.close();
+  equal('l7 state at once', c.state, 'running');
+  await rejects('l7 resume', c.resume(), 'InvalidStateError');
+  await rejects('l7 suspend', c.suspend(), 'InvalidStateError');
+  await rejects('l7 close', c.close(), 'InvalidStateError');
+  p.then(function () { order.push('resolved ' + c.state); });
+  await p;
+  await sleep(10);
+  equal('l7 state', c.state, 'closed');
+  equal('l7 statechange', events.join(), 'closed');
+  var time = c.currentTime;
+  await sleep(60);
+  equal('l7 time stays', c.currentTime, time);
+  // 8: a closed context's nodes are made, joined and scheduled as before.
+  thrown('l8 nodes', function () {
+    var g = c.createGain();
+    var o = c.createOscillator();
+    o.connect(g).connect(c.destination);
+    g.gain.setValueAtTime(0.5, c.currentTime + 1);
+    o.start();
+    o.stop(c.currentTime + 2);
+    c.createBuffer(1, 100, 48000);
+    g.disconnect();
+  }, 'none');
+  equal('l8 state', c.state, 'closed');
+}
+
+async function l8_ended() {
+  var c = new AudioContext();
+  var s = source(c);
+  var ends = 0;
+  var at = c.currentTime + 0.1;
+  s.start();
+  s.stop(at);
+  await new Promise(function (r) { s.onended = function () { ends++; r(); }; });
+  check('l8 ended time', c.currentTime >= at, 'time ' + c.currentTime + ' stop ' + at);
+  var b = c.createBuffer(1, 4800, 48000);
+  var player = new AudioBufferSourceNode(c, {buffer: b});
+  player.connect(c.destination);
+  player.start();
+  await new Promise(function (r) { player.onended = r; });
+  await sleep(100);
+  equal('l8 ended once', ends, 1);
+  await c.close();
+}
+
+async function l9_l10_l11() {
+  var c = new AudioContext();
+  var running = changed(c);
+  var first = c.getOutputTimestamp();
+  equal('l11 initial time', first.contextTime, 0);
+  equal('l11 initial performance', first.performanceTime, 0);
+  equal('l10 base', c.baseLatency, 128 / 48000);
+  var other = new AudioContext({sampleRate: 24000});
+  equal('l10 base other rate', other.baseLatency, 128 / 24000);
+  await other.close();
+  await running;
+  source(c).start();
+  await sleep(200);
+  var a = c.currentTime;
+  var spin = 0;
+  for (var i = 0; i < 3000000; i++) spin += i & 1;
+  equal('l9 same within a task', c.currentTime, a);
+  await sleep(100);
+  check('l9 advances', c.currentTime > a, 'time ' + c.currentTime + ' from ' + a);
+  var latency = c.outputLatency;
+  check('l10 output', latency >= 0 && latency < 1, 'latency ' + latency);
+  var stamp = c.getOutputTimestamp();
+  var now = performance.now();
+  check('l11 heard', stamp.contextTime > 0, 'time ' + stamp.contextTime);
+  check('l11 not past', stamp.contextTime <= c.currentTime, 'heard ' + stamp.contextTime + ' time ' + c.currentTime);
+  check('l11 performance', stamp.performanceTime > 0 && Math.abs(now - stamp.performanceTime) < 1000,
+        'performance ' + stamp.performanceTime + ' now ' + now);
+  await c.close();
+  var closed = c.getOutputTimestamp();
+  equal('l11 closed', closed.performanceTime, 0);
+}
+
+async function l12() {
+  var c = new AudioContext();
+  thrown('l12 too many', function () { c.destination.channelCount = 3; }, 'IndexSizeError');
+  thrown('l12 none', function () { c.destination.channelCount = 0; }, 'NotSupportedError');
+  c.destination.channelCount = 1;
+  equal('l12 one', c.destination.channelCount, 1);
+  c.destination.channelCount = 2;
+  equal('l12 two', c.destination.channelCount, 2);
+  await c.close();
+}
+
+// 13: every other context of this page is closed here, and keeper is closed too.
+async function l13() {
+  await keeper.close();
+  var open = [];
+  for (var i = 0; i < 32; i++) open.push(new AudioContext());
+  thrown('l13 thirty third', function () { new AudioContext(); }, 'NotSupportedError');
+  thrown('l13 offline is not counted', function () { new OfflineAudioContext(1, 128, 48000); }, 'none');
+  await open[7].close();
+  var again;
+  thrown('l13 after a close', function () { again = new AudioContext(); }, 'none');
+  await again.close();
+  for (var j = 0; j < 32; j++) if (j !== 7) await open[j].close();
+  keeper = new AudioContext();
+}
+
+async function l14() {
+  var removed = document.createElement('iframe');
+  var navigated = document.createElement('iframe');
+  document.body.appendChild(removed);
+  document.body.appendChild(navigated);
+  var events = 0;
+  function playing(frame) {
+    var view = frame.contentWindow;
+    var c = new view.AudioContext();
+    var s = new view.ConstantSourceNode(c, {offset: 0.001});
+    s.connect(c.destination);
+    s.start();
+    s.stop(c.currentTime + 0.5);
+    s.onended = function () { events++; };
+    c.onstatechange = function () { events++; };
+    return c;
+  }
+  var a = playing(removed);
+  var b = playing(navigated);
+  await sleep(50);
+  events = 0;
+  removed.remove();
+  equal('l14 removed state', a.state, 'closed');
+  await rejects('l14 removed resume', a.resume(), 'InvalidStateError');
+  await rejects('l14 removed close', a.close(), 'InvalidStateError');
+  thrown('l14 removed nodes', function () { a.createGain().connect(a.destination); }, 'none');
+  var loaded = new Promise(function (r) { navigated.onload = r; });
+  navigated.srcdoc = '<p>another document</p>';
+  await loaded;
+  equal('l14 navigated state', b.state, 'closed');
+  await sleep(700);
+  equal('l14 nothing told', events, 0);
+}
+
+// The frames a context gives that are not 0, as a script processor hears them within ms.
+function heard(c, ms, schedule) {
+  return new Promise(function (resolve) {
+    var tap = c.createScriptProcessor(4096, 1, 1);
+    var count = 0;
+    var most = 0;
+    tap.onaudioprocess = function (e) {
+      e.inputBuffer.getChannelData(0).forEach(function (x) { if (x !== 0) count++; if (x > most) most = x; });
+    };
+    tap.connect(c.destination);
+    schedule(tap);
+    setTimeout(function () { tap.disconnect(); resolve({count: count, most: most}); }, ms);
+  });
+}
+
+// A sound of 50 ms whose times are all taken from currentTime in one task keeps its length and its envelope, also
+// when the context just begins and the task takes long, in a reaction of resume(), and after a silence.
+async function l15() {
+  var spent = 0;
+  function beep(c, busy) {
+    return function (tap) {
+      var at = c.currentTime;
+      var s = new ConstantSourceNode(c, {offset: 1});
+      var g = new GainNode(c, {gain: 0.25});
+      s.connect(g).connect(tap);
+      s.start(at);
+      for (var i = 0; i < busy; i++) spent += Math.sqrt(i);
+      g.gain.setValueAtTime(0.25, at);
+      g.gain.setValueAtTime(0.5, at + 0.025);
+      s.stop(at + 0.05);
+    };
+  }
+  function whole(name, got) {
+    check(name, Math.abs(got.count - 2400) <= 1 && got.most === 0.5, 'frames ' + got.count + ' most ' + got.most);
+  }
+  var c = new AudioContext();
+  whole('l15 at the beginning', await heard(c, 600, beep(c, 1000000)));
+  await sleep(1300);
+  whole('l15 after a silence', await heard(c, 600, beep(c, 0)));
+  await c.suspend();
+  await c.resume();
+  whole('l15 after resume', await heard(c, 600, beep(c, 0)));
+  await c.close();
+}
+
+async function l16() {
+  var ended = 0;
+  (function () {
+    var c = new AudioContext();
+    var s = source(c);
+    s.start();
+    s.stop(c.currentTime + 0.3);
+    s.onended = function () { ended++; };
+  })();
+  await sleep(20);
+  garbage();
+  await sleep(20);
+  garbage();
+  await sleep(700);
+  equal('l16 a forgotten context that sounds is heard', ended, 1);
+  // Contexts with nothing that sounds go with their wrappers, so the page makes many more than the most it holds.
+  await keeper.close();
+  var made = 0;
+  var tries = 0;
+  while (made < 100 && tries < 400) {
+    tries++;
+    try {
+      new AudioContext();
+      made++;
+    } catch (e) {
+      garbage();
+      await sleep(5);
+    }
+  }
+  equal('l16 forgotten contexts go', made, 100);
+  keeper = new AudioContext();
+}
+
+async function leave() {
+  var removed = document.createElement('iframe');
+  var navigated = document.createElement('iframe');
+  document.body.appendChild(removed);
+  document.body.appendChild(navigated);
+  function playing(view) {
+    var c = new view.AudioContext();
+    var o = new view.OscillatorNode(c);
+    o.connect(c.destination);
+    o.start();
+    return c;
+  }
+  playing(removed.contentWindow);
+  playing(navigated.contentWindow);
+  var kept = playing(window);
+  await sleep(100);
+  removed.remove();
+  var loaded = new Promise(function (r) { navigated.onload = r; });
+  navigated.srcdoc = '<p>another document</p>';
+  await loaded;
+  equal('l14 left running', kept.state, 'running');
+}
+
+async function all() {
+  keeper = new AudioContext();
+  await l1();
+  await l2();
+  await l5_l6();
+  await l7_l8();
+  await l8_ended();
+  await l9_l10_l11();
+  await l12();
+  await l13();
+  await l14();
+  await l15();
+  await l16();
+  await keeper.close();
+}
+
+(async function () {
+  if (typeof AudioContext === 'undefined') {
+    check('hidden name', !('AudioContext' in window) && !('webkitAudioContext' in window));
+  } else {
+    await (MODE === 'leave' ? leave() : all());
+  }
+  console.log('WEBAUDIO DONE');
+})().catch(function (e) {
+  check('exception', false, String(e && e.stack || e));
+  console.log('WEBAUDIO DONE');
+});
+</script>
+</body></html>

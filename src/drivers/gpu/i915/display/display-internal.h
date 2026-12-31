@@ -424,7 +424,8 @@ struct i915_present_window {
 
 	/*
 	 * Nonzero once a moved output's run failed and the firmware's output
-	 * became the resident output again: the rest of the
+	 * became the resident output again, or a new mode did not come up and
+	 * the mode before came back: the rest of the
 	 * lease's presentations fail, and the next claimed lease clears it, so
 	 * its first frame lights an output again.  The worker sets it and the
 	 * claim clears it, both under the device IRQ lock.
@@ -511,6 +512,15 @@ struct i915_present_window {
 	 * 0.  Only the worker reads and writes it.
 	 */
 	unsigned run_pipes;
+
+	/*
+	 * The CD clock (kHz) and the voltage level the run left for that head
+	 * when it lit the resident output, 0 and 0 without one.  A frame of a
+	 * head that needs more asks for one new lighting.  Only the worker
+	 * reads and writes both.
+	 */
+	uint32_t run_clock_khz;
+	uint8_t run_clock_level;
 
 	/*
 	 * Nonzero asks the window to be left and the resident output lit again

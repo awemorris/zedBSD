@@ -377,7 +377,7 @@ drv_i915_edp_device_init_connector(
 		panel_type = panel.panel_type;
 
 	/* Logs the configuration. */
-	kern_logf("i915: edp init_connector (in setup_outputs): vbt_source=%d port=%c aux_ch=%d "
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: edp init_connector (in setup_outputs): vbt_source=%d port=%c aux_ch=%d "
 		  "panel_early=%d type=%d pps(100us) t1_t3=%u t8=%u t9=%u t10=%u t11_t12=%u controller=%d well_refs=%u\n",
 		  dev->vbt->source, 'A' + dev->cfg.port, dev->cfg.aux_ch, have_panel, panel_type,
 		  dev->cfg.t1_t3, dev->cfg.t8, dev->cfg.t9, dev->cfg.t10, dev->cfg.t11_t12, dev->cfg.bl_controller,
@@ -454,14 +454,24 @@ drv_i915_edp_device_fini(
 	if (dev->xe.vdd_cookie != 0)
 		vdd_held = 1;
 
-	/* Reports what the stop left and what the works and the power layer did. */
-	kern_logf("i915: edp fini: vdd held=%d | vdd-off work armed=%u fired=%u ran=%d cancelled(timer/queue)=%u/%u | "
-		  "later puts=%u deferred=%u taken over=%u work runs=%u released=%u flushes=%u errors=%u | well_refs=%u\n",
-		  vdd_held,
-		  dev->k.vdd_off_work.armed_count, dev->k.vdd_off_work.fired_count, dev->k.vdd_off_work.work.ran_count,
-		  dev->k.vdd_off_work.cancelled_armed, dev->k.vdd_off_work.cancelled_pending,
-		  power->later_puts, stats->deferred, stats->taken_over, stats->work_runs, stats->released,
-		  stats->flushes, stats->errors, i915_edp_well_refs(power));
+	/* Reports what the stop left: one whose works met errors is for everyone. */
+	if (stats->errors != 0U) {
+		kern_logf("i915: edp fini: vdd held=%d | vdd-off work armed=%u fired=%u ran=%d cancelled(timer/queue)=%u/%u | "
+			  "later puts=%u deferred=%u taken over=%u work runs=%u released=%u flushes=%u errors=%u | well_refs=%u\n",
+			  vdd_held,
+			  dev->k.vdd_off_work.armed_count, dev->k.vdd_off_work.fired_count, dev->k.vdd_off_work.work.ran_count,
+			  dev->k.vdd_off_work.cancelled_armed, dev->k.vdd_off_work.cancelled_pending,
+			  power->later_puts, stats->deferred, stats->taken_over, stats->work_runs, stats->released,
+			  stats->flushes, stats->errors, i915_edp_well_refs(power));
+	} else {
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: edp fini: vdd held=%d | vdd-off work armed=%u fired=%u ran=%d cancelled(timer/queue)=%u/%u | "
+			  "later puts=%u deferred=%u taken over=%u work runs=%u released=%u flushes=%u errors=%u | well_refs=%u\n",
+			  vdd_held,
+			  dev->k.vdd_off_work.armed_count, dev->k.vdd_off_work.fired_count, dev->k.vdd_off_work.work.ran_count,
+			  dev->k.vdd_off_work.cancelled_armed, dev->k.vdd_off_work.cancelled_pending,
+			  power->later_puts, stats->deferred, stats->taken_over, stats->work_runs, stats->released,
+			  stats->flushes, stats->errors, i915_edp_well_refs(power));
+	}
 
 	/* Ends the threads. */
 	drv_i915_dp_kernel_sync_stop(&dev->k);
@@ -957,7 +967,7 @@ i915_edp_log_bytes(
 
 	/* Writes each whole line of 16 bytes. */
 	for (i = 0; i + 16u <= count; i += 16u) {
-		kern_logf("i915: edp %s +%03x: %02x %02x %02x %02x %02x %02x %02x %02x "
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: edp %s +%03x: %02x %02x %02x %02x %02x %02x %02x %02x "
 			  "%02x %02x %02x %02x %02x %02x %02x %02x\n", tag, i,
 			  bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3], bytes[i + 4], bytes[i + 5], bytes[i + 6], bytes[i + 7],
 			  bytes[i + 8], bytes[i + 9], bytes[i + 10], bytes[i + 11], bytes[i + 12], bytes[i + 13], bytes[i + 14], bytes[i + 15]);
@@ -1034,19 +1044,19 @@ i915_edp_device_log_acquire(
 
 	/* The sequencer and its delays. */
 	res = &dev->res;
-	kern_logf("i915: edp pps: idx=%d valid=%d delays(ms) up=%d down=%d cycle=%d bl_on=%d bl_off=%d\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: edp pps: idx=%d valid=%d delays(ms) up=%d down=%d cycle=%d bl_on=%d bl_off=%d\n",
 		  res->pps_idx, res->pps_valid, res->delay_power_up_ms, res->delay_power_down_ms,
 		  res->delay_power_cycle_ms, res->delay_bl_on_ms, res->delay_bl_off_ms);
 
 	/* The stage reached, the time and the sleeps. */
-	kern_logf("i915: edp acquire: error=%d stage=%u dpcd_ok=%d edp_dpcd_ok=%d edid_ok=%d edid_blocks=%u ext=%u "
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: edp acquire: error=%d stage=%u dpcd_ok=%d edp_dpcd_ok=%d edid_ok=%d edid_blocks=%u ext=%u "
 		  "time_faults=%u | sleeps: tick=%u (%llu us)\n",
 		  error, dev->xe.stage, res->dpcd_ok, res->edp_dpcd_ok, res->edid_ok, res->edid_blocks, res->edid_extensions,
 		  dev->k.time_faults, dev->k.tick_sleeps, (unsigned long long)dev->k.tick_slept_us);
 
 	/* The receiver and eDP capabilities, when read. */
 	if (res->dpcd_ok) {
-		kern_logf("i915: edp DPCD 000: %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x "
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: edp DPCD 000: %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x "
 			  "%02x %02x %02x %02x %02x | eDP 700: %02x %02x %02x (ok=%d)\n",
 			  res->dpcd[0], res->dpcd[1], res->dpcd[2], res->dpcd[3], res->dpcd[4], res->dpcd[5],
 			  res->dpcd[6], res->dpcd[7], res->dpcd[8], res->dpcd[9], res->dpcd[10], res->dpcd[11],
@@ -1058,7 +1068,7 @@ i915_edp_device_log_acquire(
 	if (res->edid_blocks != 0u) {
 		i915_edp_log_bytes("EDID", res->edid, 128u * res->edid_blocks);
 		drv_i915_sha256(res->edid, 128u * res->edid_blocks, digest);
-		kern_logf("i915: edp EDID sha256=%02x%02x%02x%02x%02x%02x%02x%02x.. mfg=%02x%02x "
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: edp EDID sha256=%02x%02x%02x%02x%02x%02x%02x%02x.. mfg=%02x%02x "
 			  "product=%02x%02x\n", digest[0], digest[1], digest[2], digest[3], digest[4], digest[5],
 			  digest[6], digest[7], res->edid[8], res->edid[9], res->edid[11], res->edid[10]);
 	}
@@ -1111,7 +1121,7 @@ i915_edp_device_late(
 		vdd_held = 1;
 
 	/* Logs what the late step found. */
-	kern_logf("i915: edp late: panel_late=%d type=%d pps=%u delays(ms) up=%d down=%d cycle=%d | VDD held=%d, off in %d ms\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: edp late: panel_late=%d type=%d pps=%u delays(ms) up=%d down=%d cycle=%d | VDD held=%d, off in %d ms\n",
 		  late_panel, panel_type, dev->xe.pps, dev->res.delay_power_up_ms, dev->res.delay_power_down_ms,
 		  dev->res.delay_power_cycle_ms, vdd_held, dev->res.delay_power_cycle_ms * 5);
 }
@@ -1494,34 +1504,66 @@ i915_edp_device_link(
 	/* The port reversal the firmware left in port A's DDI_BUF_CTL, which the panel keeps. */
 	dev->ddi_buf_ctl_readout = dev->env.read32(dev->env.ctx, I915_EDP_DDI_BUF_CTL_A);
 
-	/* Reports the plan. */
-	kern_logf("i915: edp link: rc=%d mode %ux%u clock=%d kHz h %u/%u/%u/%u v %u/%u/%u/%u bpc=%d | link %u kHz x%u bpp=%u need=%u carry=%u kBps | TU=%u data M/N 0x%x/0x%x link M/N %u/%u | DPLL ref=%u kHz CFGCR0=0x%08x CFGCR1=0x%08x DIV0=0x%x | DDI_BUF_CTL_A 0x%08x\n",
-	    dev->link_rc,
-	    dev->mode.hdisplay,
-	    dev->mode.vdisplay,
-	    dev->mode.clock_khz,
-	    dev->mode.hdisplay,
-	    dev->mode.hsync_start,
-	    dev->mode.hsync_end,
-	    dev->mode.htotal,
-	    dev->mode.vdisplay,
-	    dev->mode.vsync_start,
-	    dev->mode.vsync_end,
-	    dev->mode.vtotal,
-	    dev->mode.edid_bpc,
-	    dev->link.rate_khz,
-	    dev->link.lanes,
-	    dev->link.bpp,
-	    plan.need_kbps,
-	    plan.carry_kbps,
-	    dev->link.tu,
-	    dev->link.data_m,
-	    dev->link.data_n,
-	    dev->link.link_m,
-	    dev->link.link_n,
-	    dev->link.ref_khz,
-	    dev->link.cfgcr0,
-	    dev->link.cfgcr1,
-	    dev->link.div0,
-	    dev->ddi_buf_ctl_readout);
+	/* Reports the plan: a link that cannot carry the panel is for everyone. */
+	if (dev->link_rc != 0) {
+		kern_logf("i915: edp link: rc=%d mode %ux%u clock=%d kHz h %u/%u/%u/%u v %u/%u/%u/%u bpc=%d | link %u kHz x%u bpp=%u need=%u carry=%u kBps | TU=%u data M/N 0x%x/0x%x link M/N %u/%u | DPLL ref=%u kHz CFGCR0=0x%08x CFGCR1=0x%08x DIV0=0x%x | DDI_BUF_CTL_A 0x%08x\n",
+		    dev->link_rc,
+		    dev->mode.hdisplay,
+		    dev->mode.vdisplay,
+		    dev->mode.clock_khz,
+		    dev->mode.hdisplay,
+		    dev->mode.hsync_start,
+		    dev->mode.hsync_end,
+		    dev->mode.htotal,
+		    dev->mode.vdisplay,
+		    dev->mode.vsync_start,
+		    dev->mode.vsync_end,
+		    dev->mode.vtotal,
+		    dev->mode.edid_bpc,
+		    dev->link.rate_khz,
+		    dev->link.lanes,
+		    dev->link.bpp,
+		    plan.need_kbps,
+		    plan.carry_kbps,
+		    dev->link.tu,
+		    dev->link.data_m,
+		    dev->link.data_n,
+		    dev->link.link_m,
+		    dev->link.link_n,
+		    dev->link.ref_khz,
+		    dev->link.cfgcr0,
+		    dev->link.cfgcr1,
+		    dev->link.div0,
+		    dev->ddi_buf_ctl_readout);
+	} else {
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: edp link: rc=%d mode %ux%u clock=%d kHz h %u/%u/%u/%u v %u/%u/%u/%u bpc=%d | link %u kHz x%u bpp=%u need=%u carry=%u kBps | TU=%u data M/N 0x%x/0x%x link M/N %u/%u | DPLL ref=%u kHz CFGCR0=0x%08x CFGCR1=0x%08x DIV0=0x%x | DDI_BUF_CTL_A 0x%08x\n",
+		    dev->link_rc,
+		    dev->mode.hdisplay,
+		    dev->mode.vdisplay,
+		    dev->mode.clock_khz,
+		    dev->mode.hdisplay,
+		    dev->mode.hsync_start,
+		    dev->mode.hsync_end,
+		    dev->mode.htotal,
+		    dev->mode.vdisplay,
+		    dev->mode.vsync_start,
+		    dev->mode.vsync_end,
+		    dev->mode.vtotal,
+		    dev->mode.edid_bpc,
+		    dev->link.rate_khz,
+		    dev->link.lanes,
+		    dev->link.bpp,
+		    plan.need_kbps,
+		    plan.carry_kbps,
+		    dev->link.tu,
+		    dev->link.data_m,
+		    dev->link.data_n,
+		    dev->link.link_m,
+		    dev->link.link_n,
+		    dev->link.ref_khz,
+		    dev->link.cfgcr0,
+		    dev->link.cfgcr1,
+		    dev->link.div0,
+		    dev->ddi_buf_ctl_readout);
+	}
 }

@@ -1,0 +1,168 @@
+fonts|layers A outer|24|24|ff0000
+fonts|layers A inner|40|36|00ff00
+fonts|layers B left|70|36|808000
+fonts|layers B right|90|36|ff0000
+fonts|layers C|110|24|808000
+fonts|layers C under D|135|24|404080
+fonts|layers D|150|56|7f7fff
+fonts|layers past|185|36|ffffff
+fonts|plain A outer|24|74|ff0000
+fonts|plain A inner|40|86|00ff00
+fonts|plain B left|70|86|808000
+fonts|plain B right|90|86|ff0000
+fonts|plain C|110|74|808000
+fonts|plain C under D|135|74|404080
+fonts|plain D|150|106|7f7fff
+fonts|plain past|185|86|ffffff
+fonts|nocpal A outer|24|124|808000|ff00ff
+fonts|nocpal A inner|40|136|808000|ff00ff
+fonts|nocpal B left|70|136|808000
+fonts|nocpal B right|90|136|808000|ff00ff
+fonts|nocpal C|110|124|808000
+fonts|nocpal C under D|135|124|808000|ff00ff
+fonts|nocpal D|150|156|ffffff|ff00ff
+fonts|nocpal past|185|136|ffffff
+fonts|shortlayers A outer|24|174|808000|ffffff
+fonts|shortlayers A inner|40|186|808000|ffffff
+fonts|shortlayers B left|70|186|808000|ffffff
+fonts|shortlayers B right|90|186|808000|ffffff
+fonts|shortlayers C|110|174|808000
+fonts|shortlayers C under D|135|174|808000
+fonts|shortlayers D|150|206|ffffff
+fonts|shortlayers past|185|186|ffffff
+fonts|shortcolors A outer|24|224|808000|ff00ff
+fonts|shortcolors A inner|40|236|808000|ff00ff
+fonts|shortcolors B left|70|236|808000
+fonts|shortcolors B right|90|236|808000|ff00ff
+fonts|shortcolors C|110|224|808000
+fonts|shortcolors C under D|135|224|808000|ff00ff
+fonts|shortcolors D|150|256|ffffff|ff00ff
+fonts|shortcolors past|185|236|ffffff
+fonts|farlayer A outer|24|274|808000|ffffff
+fonts|farlayer A inner|40|286|808000|ffffff
+fonts|farlayer B left|70|286|808000
+fonts|farlayer B right|90|286|808000
+fonts|farlayer C|110|274|808000
+fonts|farlayer C under D|135|274|808000
+fonts|farlayer D|150|306|ffffff
+fonts|farlayer past|185|286|ffffff
+fonts|farentry A outer|24|324|ff0000
+fonts|farentry A inner|40|336|808000|ff00ff
+fonts|farentry B left|70|336|808000
+fonts|farentry B right|90|336|808000
+fonts|farentry C|110|324|808000
+fonts|farentry C under D|135|324|808000
+fonts|farentry D|150|356|ffffff
+fonts|farentry past|185|336|ffffff
+fonts|farglyph A outer|24|374|ff0000
+fonts|farglyph A inner|40|386|ff0000
+fonts|farglyph B left|70|386|808000
+fonts|farglyph B right|90|386|808000
+fonts|farglyph C|110|374|808000
+fonts|farglyph C under D|135|374|808000
+fonts|farglyph D|150|406|ffffff
+fonts|farglyph past|185|386|ffffff
+uses|opacity A outer|24|24|ff7e7e
+uses|opacity A inner|40|36|7eff7e
+uses|opacity B left|70|36|bfbf7e
+uses|opacity B right|90|36|ff7e7e
+uses|opacity C|110|24|bfbf7e
+uses|opacity C under D|135|24|9e9ebf
+uses|opacity D|150|56|bfbfff
+uses|opacity past|185|36|ffffff
+uses|bold A outer|24|74|ff0000
+uses|bold A inner|40|86|00ff00
+uses|bold B left|70|86|808000
+uses|bold B right|90|86|ff0000
+uses|bold C|110|74|808000
+uses|bold C under D|135|74|404080
+uses|bold D|150|106|7f7fff
+uses|bold past|185|86|ffffff
+uses|italic A inner|40|136|00ff00
+uses|italic B left|70|136|808000
+uses|italic B right|90|136|ff0000
+uses|italic C|110|124|808000
+uses|stroke A outer|24|174|ff0000
+uses|stroke A inner|40|186|00ff00
+uses|stroke B left|70|186|808000|ff00ff
+uses|stroke B right|90|186|ff0000
+uses|stroke C|110|174|808000
+uses|stroke C under D|135|174|404080|2020c0
+uses|stroke D|150|206|7f7fff|3f3fff
+uses|stroke past|185|186|ffffff
+uses|shadow A outer|24|224|ff0000
+uses|shadow A inner|40|236|00ff00
+uses|shadow B left|70|236|808000
+uses|shadow B right|90|236|ff0000
+uses|shadow C|110|224|808000
+uses|shadow C under D|135|224|404080
+uses|shadow D|150|256|7f7fff
+uses|shadow past|185|236|ffffff
+uses|alpha A outer|24|274|ff7e7e
+uses|alpha A inner|40|286|7eff7e
+uses|alpha B left|70|286|bfbf7f|dfdfbf
+uses|alpha B right|90|286|ff7e7e
+uses|alpha C|110|274|bfbf7f
+uses|alpha C under D|135|274|8f8f9f
+uses|alpha D|150|306|bfbfff
+uses|alpha past|185|286|ffffff
+uses|transparent A outer|24|324|ffffff
+uses|transparent A inner|40|336|ffffff
+uses|transparent B left|70|336|ffffff
+uses|transparent B right|90|336|ffffff
+uses|transparent C|110|324|ffffff
+uses|transparent C under D|135|324|ffffff
+uses|transparent D|150|356|ffffff
+uses|transparent past|185|336|ffffff
+uses|spans A outer|24|374|ff0000
+uses|spans A inner|40|386|00ff00
+uses|spans B left|70|386|ff00ff
+uses|spans B right|90|386|ff0000
+uses|spans C|110|374|808000
+uses|spans C under D|135|374|ff0000
+uses|fill color A outer|24|424|ff0000
+uses|fill color A inner|40|436|00ff00
+uses|fill color B left|70|436|00ffff
+uses|fill color B right|90|436|ff0000
+uses|fill color C|110|424|00ffff
+uses|fill color C under D|135|424|007fff
+uses|fill color D|150|456|7f7fff
+uses|fill color past|185|436|ffffff
+uses|clip to text A outer|24|474|e2001c
+uses|clip to text A inner|40|486|950069
+uses|clip to text B left|70|486|960069
+uses|clip to text B right|90|486|960069
+uses|clip to text C|110|474|e2001c
+uses|clip to text C under D|135|474|e3001d
+uses|clip to text D|150|506|8a7ff3
+uses|clip to text past|185|486|ffffff
+uses|shadow of A outer|224|224|0000ff
+uses|shadow of A inner|240|236|0000ff
+uses|shadow of B left|270|236|0000ff
+uses|shadow of B right|290|236|0000ff
+uses|shadow of C|310|224|0000ff
+uses|shadow of C under D|335|224|0000ff
+uses|shadow of D|350|256|7f7fff
+uses|canvas A outer|404|212|ff0000
+uses|canvas A inner|420|224|00ff00
+uses|canvas B left|450|224|808000
+uses|canvas B right|470|224|ff0000
+uses|canvas C|490|212|808000
+uses|canvas C under D|515|212|404080
+uses|canvas D|530|244|7f7fff
+uses|canvas past|565|224|ffffff
+uses|svg A outer|404|312|ff0000
+uses|svg A inner|420|324|00ff00
+uses|svg B left|450|324|808000
+uses|svg B right|470|324|ff0000
+uses|svg C|490|312|808000
+uses|svg C under D|515|312|404080
+uses|svg D|530|344|7f7fff
+uses|svg past|565|324|ffffff
+uses|vertical A outer|412|24|ff0000
+uses|vertical A inner|424|40|00ff00
+uses|vertical B first|424|70|808000
+uses|vertical B second|424|90|ff0000
+uses|small A outer|402|412|ff0000
+uses|small A inner|410|418|00ff00
+uses|small B right|435|418|ff0000

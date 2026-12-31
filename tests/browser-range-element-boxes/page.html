@@ -1,0 +1,8 @@
+<!DOCTYPE html><meta charset=utf-8><title>The rectangles of a range that holds whole elements</title><style>@font-face{font-family:W;src:url(web.ttf)}body{margin:0;font:20px/24px W}.b{display:inline-block;width:20px;height:10px}</style>
+<div id=a>text <span class=b></span> and <b>bold <i>it</i></b></div><div id=c><p style="margin:0">one</p><p style="margin:0;height:30px">two</p><p hidden>x</p></div><div id=d><img width=30 height=40><br><input style="width:50px;height:20px"></div><div id=e></div>
+<script>
+document.fonts.load("20px W").then(()=>{const R=r=>[r.x,r.width].map(v=>Math.round(v)).join(',');
+for(const i of 'acde'){const e=document.getElementById(i),r=document.createRange();r.selectNodeContents(e);console.log('TT '+i+' '+R(r.getBoundingClientRect())+' | '+[...r.getClientRects()].map(R).join(' ; '));
+r.selectNode(e);console.log('TT '+i+' '+R(r.getBoundingClientRect())+' | '+[...r.getClientRects()].map(R).join(' ; '))
+r.setStart(a.firstChild,2);r.setEnd(d,1);console.log('TT x '+R(r.getBoundingClientRect())+' | '+[...r.getClientRects()].map(R).join(' ; '))}
+});</script>

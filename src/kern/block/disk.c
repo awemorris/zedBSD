@@ -13,11 +13,16 @@
  * parent, so every bio is resolved down to the leaf that owns the
  * storage before it is handed to that leaf's driver.  Direct transfers
  * bypass the buffer cache; filesystem reads and writes go through it.
+ *
+ * A flush that fails may lose writes the device had taken.  The leaf counts
+ * such failures, whoever met them, and from then on bio_flush() answers EROFS
+ * for the leaf and its partitions until the disk goes.
  */
 
 #include "kern/disk.h"
 #include "kern/io-stats.h"
 #include "kern/backing-claim.h"
+#include "kern/klog.h"
 #include "kern/buf.h"
 #include "kern/sched.h"
 #include "kern/atomic.h"
@@ -142,6 +147,12 @@ static atomic_uint_t disk_registry_lock;
  * Zero until the first disk appears.
  */
 static uint32_t disk_stats_generation;
+
+/*
+ * The generation of the live disk registry list (disk_head): incremented under
+ * the registry lock whenever a disk or partition is added or removed.
+ */
+static uint32_t disk_table_generation;
 struct bio_async_endpoint;
 static atomic_uint_t async_initialized;
 static struct spinlock async_registry;
@@ -150,10 +161,13 @@ static struct bio_async_endpoint async_endpoints[ASYNC_ENDPOINTS];
 static void disk_write_accept(struct disk *leaf, struct bio *bio);
 static void disk_write_retire(struct disk *leaf, struct bio *bio, int error, size_t transferred);
 static void disk_persistence_invalidate_locked(struct disk *leaf);
+static int disk_flush_note_locked(struct disk *leaf, int error);
+static void disk_flush_tell(struct disk *leaf, int error);
 static bool disk_lock(void);
 static void disk_unlock(bool enabled);
 static int disk_index(const struct disk *disk);
 static void zero_bytes(void *p, size_t n);
+static void disk_copy_name(char *field, size_t size, const void *text, size_t length);
 static void disk_post_event(struct disk *disk, uint32_t action);
 static int name_equal(const char *a, const char *b);
 static int name_valid(const char name[DISK_NAME_MAX]);
@@ -794,6 +808,7 @@ disk_create(
 		tail = &(*tail)->d_next;
 	*tail = disk;
 	live_count++;
+	disk_table_generation++;
 
 	/* A disk hw.diskstats lists changes the set's generation and keeps the one it appeared in. */
 	if (disk->d_stats_kind != 0U && disk->d_parent == NULL) {
@@ -849,6 +864,7 @@ disk_gone(
 		if (*link == disk) {
 			*link = disk->d_next;
 			live_count--;
+			disk_table_generation++;
 			break;
 		}
 	}
@@ -957,6 +973,7 @@ disk_gone_if_idle(
 		if (*link == disk) {
 			*link = disk->d_next;
 			live_count--;
+			disk_table_generation++;
 			break;
 		}
 	}
@@ -1149,9 +1166,31 @@ disk_at(
 	unsigned index)
 {
 	struct disk *disk;
+
+	/* Looks up the live disk without reporting the registry generation. */
+	disk = disk_at_generation(index, NULL);
+
+	/* Reports the referenced disk, or NULL past the end. */
+	return disk;
+}
+
+/*
+ * Takes a reference to the live disk at an index in registration order,
+ * and reports the registry generation sampled under the same lock.
+ */
+struct disk *
+disk_at_generation(
+	unsigned index,
+	uint32_t *generation)
+{
+	struct disk *disk;
 	bool enabled;
 
 	enabled = disk_lock();
+
+	/* Records the registry generation of this walk. */
+	if (generation != NULL)
+		*generation = disk_table_generation;
 
 	/* Walks the live list to the requested position. */
 	disk = disk_head;
@@ -1316,6 +1355,7 @@ disk_registry_reset(
 		disk_used[i] = 0;
 	disk_head = NULL;
 	live_count = 0;
+	disk_table_generation++;
 	admin_count = 0;
 	next_dev = 1;
 
@@ -1436,6 +1476,117 @@ disk_set_stats_kind(
 	index = disk_index(disk);
 	if (index >= 0 && disk->d_state == DISK_ALLOCATED)
 		disk->d_stats_kind = kind;
+
+	/* The registry may change again. */
+	disk_unlock(enabled);
+}
+
+/*
+ * Names a disk's hardware for the block table: the vendor, the model and the
+ * serial number, as the bytes the device reported.
+ *
+ * The driver of a physical whole disk calls it before disk_create(); a disk
+ * already published keeps what it had.
+ */
+DISK_HIGH void
+disk_set_identity(
+	struct disk *disk,
+	const struct disk_identity *identity)
+{
+	bool enabled;
+	int index;
+
+	/* Nothing to name. */
+	if (disk == NULL || identity == NULL)
+		return;
+
+	/* Only a disk that is allocated and not yet published takes its names. */
+	enabled = disk_lock();
+
+	/* Stores each name, which stays unchanged from the publication on. */
+	index = disk_index(disk);
+	if (index >= 0 && disk->d_state == DISK_ALLOCATED) {
+		disk_copy_name(disk->d_vendor, sizeof(disk->d_vendor), identity->vendor, identity->vendor_length);
+		disk_copy_name(disk->d_model, sizeof(disk->d_model), identity->model, identity->model_length);
+		disk_copy_name(disk->d_serial, sizeof(disk->d_serial), identity->serial, identity->serial_length);
+	}
+
+	/* The registry may change again. */
+	disk_unlock(enabled);
+}
+
+/*
+ * Records the kind of partition table a scan found on a disk ("gpt", "dos",
+ * "mac", "sun"), or "" for none.
+ *
+ * A published disk takes it too, since its partitions may be read again.
+ */
+DISK_HIGH void
+disk_set_table(
+	struct disk *disk,
+	const char *table)
+{
+	bool enabled;
+	int index;
+	size_t length;
+
+	/* Nothing to record. */
+	if (disk == NULL || table == NULL)
+		return;
+
+	/* Takes the length of the kind, no further than its field reaches. */
+	for (length = 0; length + 1U < sizeof(disk->d_table); length++) {
+		if (table[length] == '\0')
+			break;
+	}
+
+	/* A reader of the block table takes the lock and sees one whole kind. */
+	enabled = disk_lock();
+
+	/* Stores it on a slot of the registry. */
+	index = disk_index(disk);
+	if (index >= 0)
+		disk_copy_name(disk->d_table, sizeof(disk->d_table), table, length);
+
+	/* The registry may change again. */
+	disk_unlock(enabled);
+}
+
+/*
+ * Copies the kind of partition table recorded on a disk into table, "" for
+ * none and for a disk that is not in the registry.
+ */
+DISK_HIGH void
+disk_copy_table(
+	const struct disk *disk,
+	char *table,
+	size_t size)
+{
+	bool enabled;
+	int index;
+	size_t length;
+
+	/* Refuses an output that cannot hold even the end of a text. */
+	if (table == NULL || size == 0)
+		return;
+
+	/* Answers with no table when there is no disk. */
+	table[0] = '\0';
+	if (disk == NULL)
+		return;
+
+	/* A writer of the field holds the same lock. */
+	enabled = disk_lock();
+
+	/* Copies the recorded kind, cut to the output. */
+	index = disk_index(disk);
+	if (index >= 0) {
+		length = sizeof(disk->d_table);
+		if (length >= size)
+			length = size - 1U;
+		kern_memcpy(table, disk->d_table, length);
+		table[length] = '\0';
+	}
 
 	/* The registry may change again. */
 	disk_unlock(enabled);
@@ -1958,6 +2109,7 @@ disk_media_retire(
 
 			*link = child->d_next;
 			live_count--;
+			disk_table_generation++;
 			if (child == disk) {
 				disk->d_next = NULL;
 				disk->d_state = DISK_GONE;
@@ -2269,10 +2421,163 @@ bio_wait(
 }
 
 /*
- * Flushes a disk's write cache and waits for the flush.
+ * Notes, with the leaf's lock held, a flush that the device was given and
+ * failed.  Returns 1 when it is the first one that may have lost writes.
+ */
+static int
+disk_flush_note_locked(
+	struct disk *leaf,
+	int error)
+{
+	int first;
+
+	/* Nothing can be lost while the last good flush covers every write. */
+	if (leaf->d_write_accepted == leaf->d_flush_covered)
+		return 0;
+
+	/* Leaves out the failures that never reached the device's cache. */
+	switch (error) {
+	case ENOMEM:
+	case EINTR:
+	case EAGAIN:
+	case EBUSY:
+	case EINVAL:
+	case EOPNOTSUPP:
+		return 0;
+	default:
+		break;
+	}
+
+	/* Any other failure, a timeout included, may have dropped the cache. */
+	first = 0;
+	if (leaf->d_flush_lost == 0)
+		first = 1;
+	atomic_raw_store_release(&leaf->d_flush_lost, leaf->d_flush_lost + 1U);
+
+	/* Reports whether this is the first loss. */
+	return first;
+}
+
+/* Says why the volumes of a disk stop, unless its medium is gone. */
+static void
+disk_flush_tell(
+	struct disk *leaf,
+	int error)
+{
+	int gone;
+
+	/* A medium that is gone takes nothing anyway. */
+	gone = disk_media_status(leaf);
+	if (gone != 0)
+		return;
+
+	kern_logf("disk: %s: a cache flush failed (error %d): writes since the last good one may be lost, and fsync and read-write mounts of the disk fail until it is attached again or the system is restarted\n",
+		  leaf->d_name,
+		  error);
+}
+
+/*
+ * Notes a flush that a driver made by itself and that failed, so that the
+ * loss is answered as one of bio_flush() is.  The driver still keeps the
+ * disk's next flush away.
+ */
+void
+disk_flush_failed(
+	struct disk *disk,
+	int error)
+{
+	struct disk *leaf;
+	unsigned long irq;
+	int first;
+
+	leaf = disk_leaf(disk);
+	irq = spin_lock_irqsave(&leaf->d_lock);
+
+	first = disk_flush_note_locked(leaf, error);
+
+	spin_unlock_irqrestore(&leaf->d_lock, irq);
+
+	/* Says it once. */
+	if (first)
+		disk_flush_tell(leaf, error);
+}
+
+/*
+ * Notes a flush that a driver made by itself and that worked, so that the
+ * writes it put on the medium are not taken for lost by a later failure: a
+ * flush before a sleep is the one most likely to cover what a failing first
+ * flush after the resume would otherwise be blamed for.
+ */
+void
+disk_flush_succeeded(
+	struct disk *disk)
+{
+	struct disk *leaf;
+	unsigned long irq;
+
+	leaf = disk_leaf(disk);
+	irq = spin_lock_irqsave(&leaf->d_lock);
+
+	/*
+	 * The completed writes are those the device took before the flush: the
+	 * caller keeps writes away from it since before the flush was given.  One
+	 * that still waits for the driver is past them, and is not covered.
+	 */
+	if (leaf->d_write_completed > leaf->d_flush_covered)
+		leaf->d_flush_covered = leaf->d_write_completed;
+
+	spin_unlock_irqrestore(&leaf->d_lock, irq);
+}
+
+/* Counts the failed flushes that may have lost writes of a disk's device. */
+unsigned
+disk_flush_lost(
+	struct disk *disk)
+{
+	unsigned lost;
+
+	/* The count is kept on the leaf, and never returns to 0. */
+	lost = atomic_raw_load_acquire(&disk_leaf(disk)->d_flush_lost);
+
+	/* Reports the count. */
+	return lost;
+}
+
+/*
+ * Flushes a disk's write cache, waits for the flush, and answers for every
+ * write the device has taken since it was found.
+ *
+ * A later flush that works does not bring back what a failed one lost, so
+ * after such a loss this answers EROFS until the disk goes: the cache may
+ * still show the lost writes, and nobody can tell which they are.
  */
 int
 bio_flush(
+	struct disk *disk)
+{
+	unsigned lost;
+	int error;
+
+	/* Reports why this flush failed. */
+	error = bio_flush_device(disk);
+	if (error != 0)
+		return error;
+
+	/* Refuses to answer for writes an earlier flush lost. */
+	lost = disk_flush_lost(disk);
+	if (lost != 0)
+		return EROFS;
+
+	/* Succeeded: every write the device has taken is on the medium. */
+	return 0;
+}
+
+/*
+ * Flushes a disk's write cache and waits for the flush, and answers for this
+ * flush only.
+ */
+int
+bio_flush_device(
 	struct disk *disk)
 {
 	struct disk *leaf;
@@ -2281,7 +2586,7 @@ bio_flush(
 	uint64_t target, epoch, sequence;
 	uint64_t started, waited;
 	unsigned long irq;
-	int error, reusable, busy;
+	int error, reusable, busy, issued, first;
 
 	/* Retains reload admission even when a proof avoids physical I/O. */
 	error = disk_cache_enter(disk, &leaf);
@@ -2340,9 +2645,12 @@ bio_flush(
 	/* Issues a real barrier after the complete captured prefix. */
 	kern_memset(&bio, 0, sizeof(bio));
 	bio.b_op = BIO_FLUSH;
+	issued = 0;
 	error = bio_submit(disk, &bio);
-	if (error == 0)
+	if (error == 0) {
+		issued = 1;
 		error = bio_wait(&bio);
+	}
 
 	/* Publishes this target only; later accepted writes need another barrier. */
 	irq = spin_lock_irqsave(&leaf->d_lock);
@@ -2359,13 +2667,22 @@ bio_flush(
 	}
 
 	/* A flush the device completed restarts the count of failed flushes. */
-	if (error == 0)
+	first = 0;
+	if (error == 0) {
 		leaf->d_flush_good++;
+		leaf->d_flush_covered = target;
+	} else if (issued) {
+		first = disk_flush_note_locked(leaf, error);
+	}
 
 	leaf->d_flush_busy = 0;
 	waitq_wake_all(&leaf->d_waitq);
 
 	spin_unlock_irqrestore(&leaf->d_lock, irq);
+
+	/* Says the first loss, while the disk is still held. */
+	if (first)
+		disk_flush_tell(leaf, error);
 
 	disk_cache_leave(disk);
 
@@ -2511,6 +2828,36 @@ disk_transfer_progress(
 }
 
 /*
+ * Writes back and flushes as disk_sync() does, but answers for the writes of
+ * this call only, not for those an earlier flush lost.  A journal that keeps
+ * what it wrote until the flush, and writes it again, needs no more.
+ */
+int
+disk_sync_device(
+	struct disk *disk)
+{
+	int error;
+
+	/*
+	 * Writes the buffers back before flushing the device.  One that the disk
+	 * refuses does not keep the others in the cache of the device.
+	 */
+	error = buf_sync(disk);
+	if (error == EIO)
+		(void)bio_flush_device(disk);
+	if (error != 0)
+		return error;
+
+	/* Reports why this flush failed. */
+	error = bio_flush_device(disk);
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
  * Reports only the prefix covered by completely successful direct BIOs, under
  * one I/O context.
  *
@@ -2580,8 +2927,13 @@ disk_sync(
 {
 	int error;
 
-	/* Writes the buffers back before flushing the device. */
+	/*
+	 * Writes the buffers back before flushing the device.  One that the disk
+	 * refuses does not keep the others in the cache of the device.
+	 */
 	error = buf_sync(disk);
+	if (error == EIO)
+		(void)bio_flush_device(disk);
 	if (error != 0)
 		return error;
 
@@ -4024,6 +4376,7 @@ disk_reload_replace_locked(
 		disk_persistence_invalidate(disk);
 	disk->d_state = DISK_GONE;
 		live_count--;
+		disk_table_generation++;
 	}
 
 	/* Appends new generations and takes their physical-parent references. */
@@ -4037,6 +4390,7 @@ disk_reload_replace_locked(
 		*tail = disk;
 		tail = &disk->d_next;
 		live_count++;
+		disk_table_generation++;
 	}
 
 	parent->d_identity_valid = 0;
@@ -4296,6 +4650,25 @@ disk_index(
 	}
 
 	return -1;
+}
+
+/* Stores a hardware's name, cut to fit a field and ending in NULs; a NULL text leaves it empty. */
+static void
+disk_copy_name(
+	char *field,
+	size_t size,
+	const void *text,
+	size_t length)
+{
+	/* Empties the field, so that every byte past the name is zero. */
+	kern_memset(field, 0, size);
+	if (text == NULL)
+		return;
+
+	/* Copies the name, keeping the last byte for the NUL. */
+	if (length >= size)
+		length = size - 1U;
+	kern_memcpy(field, text, length);
 }
 
 /* Zeroes a memory range without depending on the C library. */

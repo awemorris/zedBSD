@@ -8,8 +8,8 @@
 /*
  * Bounded JSON parsing, writing and typed accessors (json.h).
  *
- * Builds on userland/desktop/mediastorage/json.[ch] via fmemopen and
- * open_memstream.  Before parsing, a non-recursive single pass verifies that
+ * Builds on userland/desktop/mediastorage/json.[ch] (parsing in place with
+ * mj_read_bytes, writing through open_memstream).  Before parsing, a non-recursive single pass verifies that
  * the input is valid UTF-8 with no NUL bytes, stays within the depth and
  * value-count limits, and has no trailing tokens, replacing escaped lone
  * surrogates and \u0000 with \ufffd in a private copy when needed.  Writing
@@ -52,9 +52,10 @@ static int json_days_in_month(int year, int month);
  *
  * Skips one leading UTF-8 BOM, validates UTF-8, NUL absence, nesting depth
  * (at most 32), total value count (at most 200,000) and trailing bytes in a
- * single pass before calling mj_read through fmemopen.  Escaped lone UTF-16
+ * single pass before parsing the bytes in place.  Escaped lone UTF-16
  * surrogates and \u0000 in keys or string values are replaced with \ufffd in a
- * private copy so the caller's bytes are never modified.
+ * private copy so the caller's bytes are never modified.  The copy is wiped,
+ * and nothing else holds the text but the tree: a document may hold a password.
  */
 int
 ol_json_parse(
@@ -65,7 +66,6 @@ ol_json_parse(
 	const unsigned char *data;
 	unsigned char *copy;
 	const void *parse_buf;
-	FILE *stream;
 	int needs_rewrite;
 	int error;
 
@@ -103,25 +103,17 @@ ol_json_parse(
 		memcpy(copy, data, length);
 		error = json_prescan(copy, length, copy, NULL);
 		if (error != 0) {
+			explicit_bzero(copy, length);
 			free(copy);
 			return error;
 		}
 		parse_buf = copy;
 	}
 
-	/* Opens a read-only memory stream over the validated buffer. */
-	stream = fmemopen((void *)parse_buf, length, "rb");
-	if (stream == NULL) {
-		error = errno;
-		free(copy);
-		if (error == ENOMEM)
-			return ENOMEM;
-		return EINVAL;
-	}
-
-	/* Parses the document into an owned mj_value tree. */
-	error = mj_read(stream, value);
-	(void)fclose(stream);
+	/* Parses the document into an owned mj_value tree, straight from the buffer. */
+	error = mj_read_bytes(parse_buf, length, value);
+	if (copy != NULL)
+		explicit_bzero(copy, length);
 	free(copy);
 	if (error == EFBIG)
 		return EMSGSIZE;

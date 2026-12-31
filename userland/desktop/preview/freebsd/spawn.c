@@ -6,10 +6,10 @@
  */
 
 /*
- * The preview on FreeBSD (WS168 p004; client.h): until keiland-preview
- * confines itself with Capsicum (plan/ws177/backlog-p2.md), the preview is
- * made in the caller's own process, as the callers decoded pictures before
- * (Q1, 2026-10-07: no loss of the previews on FreeBSD meanwhile).
+ * The preview on FreeBSD (client.h): until keiland-preview confines itself
+ * with Capsicum, the preview is made in the caller's own process, as the
+ * callers decoded pictures before (no loss of the previews on FreeBSD
+ * meanwhile).
  */
 
 #include "../spawn.h"

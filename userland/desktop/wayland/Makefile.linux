@@ -3,6 +3,7 @@
 #
 # SPDX-License-Identifier: Zlib
 
+# keiland-linux-sync: only userland/desktop/libonline/words.c (the zedBSD Makefile takes it from libonline/sources.mk)
 # keiland-linux-sync: only userland/desktop/wayland/shot-none.c (the zedBSD Makefile picks shot.c or shot-none.c by ZEDBSD_TEST_SCREEN_CAPTURE)
 # keiland-linux-sync: skip userland/desktop/wayland/shot.c (the zedBSD test images' screen capture, Linux builds shot-none.c)
 # keiland-linux-sync: skip userland/base/libpasskey/os-zedbsd.c (the calls to zedBSD, Linux builds os-linux.c)
@@ -45,6 +46,8 @@ WAYLAND_LINUX_SOURCES := userland/desktop/wayland/main.c \
 	userland/desktop/wayland/edge.c \
 	userland/desktop/wayland/arrange.c \
 	userland/desktop/wayland/arrange-shell.c \
+	userland/desktop/wayland/half.c \
+	userland/desktop/wayland/half-shell.c \
 	userland/desktop/wayland/power-layout.c \
 	userland/desktop/wayland/lock-clock.c \
 	userland/desktop/wayland/dnd-state.c \
@@ -110,6 +113,7 @@ WAYLAND_LINUX_SOURCES := userland/desktop/wayland/main.c \
 	userland/desktop/wayland/scanout-rules.c \
 	userland/desktop/wayland/overlay.c \
 	userland/desktop/wayland/overlay-state.c \
+	userland/desktop/wayland/frame-pace.c \
 	userland/desktop/wayland/activation.c \
 	userland/desktop/wayland/theme.c \
 	userland/desktop/wayland/panels.c \
@@ -134,11 +138,23 @@ WAYLAND_LINUX_SOURCES := userland/desktop/wayland/main.c \
 	userland/desktop/wayland/language.c \
 	userland/desktop/wayland/media.c \
 	userland/desktop/wayland/accounts.c \
+	userland/desktop/wayland/online-daemons.c \
+	userland/desktop/wayland/online-bar.c \
+	userland/desktop/wayland/recording-bar.c \
+	userland/desktop/wayland/cloud-bar.c \
+	userland/desktop/libonline/words.c \
 	userland/desktop/wayland/media-library.c \
 	userland/desktop/wayland/settings.c \
 	userland/desktop/wayland/settings-store.c \
 	userland/desktop/wayland/shot-none.c \
 	userland/desktop/wayland/screenshot.c \
+	userland/desktop/wayland/record-nv12.c \
+	userland/desktop/wayland/record-pictures.c \
+	userland/desktop/wayland/record-area.c \
+	userland/desktop/wayland/record.c \
+	userland/desktop/wayland/record-panel.c \
+	userland/desktop/wayland/record-window.c \
+	userland/desktop/recorder/record-wire.c \
 	userland/desktop/wayland/system.c \
 	userland/desktop/wayland/sysmon.c \
 	userland/desktop/wayland/notify.c \
@@ -154,6 +170,10 @@ WAYLAND_LINUX_SOURCES := userland/desktop/wayland/main.c \
 	userland/desktop/wayland/audio-stream.c \
 	userland/desktop/wayland/bluetooth-ask.c \
 	userland/desktop/wayland/admin-ask.c \
+	userland/desktop/wayland/confirm-form.c \
+	userland/desktop/wayland/pin-words.c \
+	userland/desktop/wayland/confirm-ask.c \
+	userland/desktop/wayland/confirm-draw.c \
 	userland/desktop/wayland/system-dialog.c \
 	$(KL_BACKEND_SECURITY_KEY_SOURCES) \
 	userland/base/libpasskey/os-linux.c \
@@ -183,6 +203,7 @@ WAYLAND_LINUX_SOURCES := userland/desktop/wayland/main.c \
 	userland/desktop/wayland/language-file.c \
 	userland/desktop/settings-keys/settings-keys.c \
 	userland/desktop/wayland/text-input.c \
+	userland/desktop/wayland/client-lend.c \
 	userland/desktop/wayland/input-method.c \
 	userland/desktop/wayland/desktop.c \
 	userland/desktop/wayland/inset.c \
@@ -192,6 +213,7 @@ WAYLAND_LINUX_SOURCES := userland/desktop/wayland/main.c \
 	userland/desktop/wayland/rdp-headless.c \
 	userland/desktop/wayland/rdp-headless-proto.c \
 	userland/desktop/wayland/rdp-headless-out.c \
+	userland/desktop/wayland/remote-encoder.c \
 	userland/desktop/wayland/bridge.c \
 	userland/desktop/wayland/bridge-rules.c \
 	userland/desktop/wayland/plain-bar-layout.c \
@@ -222,6 +244,7 @@ $(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-bold.ttf,userland/desktop/f
 $(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-mono.ttf,userland/desktop/fonts/mahora/Mahora-Mono.ttf))
 $(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-fallback-mono.ttf,userland/desktop/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf))
 $(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-fallback.ttf,userland/desktop/fonts/droid-sans-fallback/DroidSansFallbackFull.ttf))
+$(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-fallback-ja.ttf,userland/desktop/fonts/vl-gothic/VL-Gothic-Regular.ttf))
 $(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-arabic.ttf,userland/desktop/fonts/noto-sans-arabic/NotoSansArabic-Regular.ttf))
 $(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-hebrew.ttf,userland/desktop/fonts/noto-sans-hebrew/NotoSansHebrew-Regular.ttf))
 $(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-thai.ttf,userland/desktop/fonts/noto-sans-thai/NotoSansThai-Regular.ttf))
@@ -263,7 +286,11 @@ $(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSansGeorgian-O
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSansEthiopic-OFL.txt,userland/desktop/fonts/noto-sans-ethiopic/LICENSE.txt))
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSansLao-OFL.txt,userland/desktop/fonts/noto-sans-lao/LICENSE.txt))
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSansThaana-OFL.txt,userland/desktop/fonts/noto-sans-thaana/LICENSE.txt))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/+LICENSE,userland/base/licenses/keiland-fonts/+LICENSE))
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland/Public-Suffix-List-MPL-2.0,userland/base/licenses/browser/Public-Suffix-List-MPL-2.0))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland/+LICENSE,userland/base/licenses/keiland/+LICENSE))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/zedbsd/LICENSE,LICENSE))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/zedbsd/+LICENSE,userland/base/licenses/zedbsd/+LICENSE))
 
 # The emoji font is the file committed with its directory.
 KEILAND_LINUX_EMOJI := userland/desktop/fonts/noto-color-emoji/NotoColorEmoji-2.047.ttf
@@ -276,3 +303,4 @@ KEILAND_LINUX_ALL += $(KEILAND_LINUX_BUILD)/share/fonts/keiland-emoji.ttf
 KEILAND_LINUX_INSTALL += share/fonts/keiland-emoji.ttf
 
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/noto-color-emoji/OFL-1.1.txt,userland/desktop/fonts/noto-color-emoji/LICENSE.txt))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/noto-color-emoji/+LICENSE,userland/base/licenses/noto-color-emoji/+LICENSE))

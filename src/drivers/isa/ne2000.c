@@ -105,10 +105,14 @@ drv_pcat_ne2000_init(void)
 	if (error == 0) {
 		/* Checks the hal irq set handler result. */
 		if (kern_irq_register((int)ne2000.irq, ne2000_irq_handler,
-					&ne2000) == 0)
+					&ne2000) == 0) {
 			irq_registered = 1;
-		else
+
+			/* Names the line for lsirq. */
+			kern_irq_name((int)ne2000.irq, ne2000_irq_handler, &ne2000, "ne2000");
+		} else {
 			error = EBUSY;
+		}
 	}
 
 	/* Checks the operation status. */

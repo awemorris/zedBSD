@@ -27,6 +27,8 @@ static int node_value_get(struct vm_realm *realm, vm_value this_value, const vm_
 static int node_value_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int node_text_content_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int node_text_content_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int node_script_text_content_set(struct vm_realm *realm, struct dom_node *node, vm_value value);
+static int node_replace_children_text(struct vm_realm *realm, struct dom_node *node, const struct wb_units *units);
 static int node_parent_node(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int node_parent_element(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int node_first_child(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -48,9 +50,11 @@ static struct dom_node *node_position_place(struct dom_node *node, const struct 
 static int node_same_tree(const struct dom_node *first, const struct dom_node *second);
 static int node_attribute_position(const struct dom_attr *other, const struct dom_attr *attribute);
 static int node_clone(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int node_keep_document_interface(struct bind_window *window, struct dom_document *source, struct dom_document *copy);
 static int node_link(struct vm_realm *realm, vm_value this_value, struct dom_node *linked, vm_value *result);
-static int node_attr_value_set(struct vm_realm *realm, struct dom_node *node, vm_value value);
+static int node_attr_value_set(struct vm_realm *realm, struct dom_node *node, const char *prefix, vm_value value);
 static int node_details_inserted(struct dom_node *node);
+static int node_notify_style_parent(struct dom_node *parent, int prior_removed);
 
 /*
  * The attributes of Node.  The table is constant for the life of the
@@ -139,7 +143,10 @@ bind_document_window(
 	struct dom_document *document)
 {
 	struct vm_object *global;
+	struct vm_realm *realm;
 	vm_value entry;
+	size_t mark;
+	int status;
 
 	/* A document with a view makes its objects in its own realm. */
 	if (document->view != NULL)
@@ -152,14 +159,25 @@ bind_document_window(
 	/* A factory's document has none either; its snapshot keeps, past the prototypes, the anchor of their window. */
 	if (document->binding_prototypes == NULL)
 		return NULL;
-	if (vm_object_get(document->heap, document->binding_prototypes, vm_value_int32(BIND_INTERFACES), &entry) != 0 || !vm_value_is_object(entry))
+
+	/* Pins the slot that receives the window anchor across the lookup. */
+	mark = vm_pin_enter(document->heap);
+	vm_pin_local(document->heap, &entry);
+	status = vm_object_get(document->heap, document->binding_prototypes, vm_value_int32(BIND_INTERFACES), &entry);
+	if (status != 0 || !vm_value_is_object(entry)) {
+		vm_pin_leave(document->heap, mark);
 		return NULL;
+	}
 	global = vm_object_of(entry);
-	if (!vm_value_is_cell(global->internal))
+	if (!vm_value_is_cell(global->internal)) {
+		vm_pin_leave(document->heap, mark);
 		return NULL;
+	}
+	realm = (struct vm_realm *)vm_value_as_cell(global->internal);
+	vm_pin_leave(document->heap, mark);
 
 	/* Succeeded: the window of the anchor's realm (NULL once it released its host). */
-	return bind_window_of((struct vm_realm *)vm_value_as_cell(global->internal));
+	return bind_window_of(realm);
 }
 
 /*
@@ -251,10 +269,17 @@ bind_wrap(
 	int index;
 
 	/* A node keeps its object once it has one. */
+#if VM_HEAP_NEW
+	if (node->native_object != VM_VALUE_EMPTY) {
+		*value = vm_value_newest(node->native_object);
+		return 0;
+	}
+#else
 	if (node->wrapper != NULL) {
 		*value = vm_value_cell(node->wrapper);
 		return 0;
 	}
+#endif
 
 	/* Callee ownership retains the actual node, target and Document through wrapper allocation. */
 	heap = node->document->heap;
@@ -288,7 +313,9 @@ bind_wrap(
 
 	/* It stands for the node, and the node keeps it. */
 	vm_object_of(wrapper)->kind = VM_KIND_PLATFORM;
+#if !VM_HEAP_NEW
 	vm_object_of(wrapper)->internal = vm_value_cell(node);
+#endif
 	if (index == BIND_HTML_FORM_ELEMENT)
 		vm_object_of(wrapper)->native_operations = &bind_form_native;
 	if (index == BIND_HTML_SELECT_ELEMENT)
@@ -309,11 +336,22 @@ bind_wrap(
 		if (((struct dom_document *)node)->named_seen)
 			vm_object_now(vm_object_of(wrapper))->native_operations = &bind_document_named_native;
 	}
+
+#if VM_HEAP_NEW
+	/* Ties the DOM node body to the newest wrapper object so each retains the other. */
+	vm_native_tie(heap, (struct vm_native *)(void *)node, &vm_object_of(wrapper)->cell);
+	node->wrapper = vm_object_of(wrapper);
+	dom_node_barrier(node, node->wrapper);
+
+	/* Succeeded: the value is the node's newest wrapper object. */
+	*value = vm_value_newest(node->native_object);
+#else
 	node->wrapper = vm_object_of(wrapper);
 	dom_node_barrier(node, vm_object_of(wrapper));
 
 	/* Succeeded: the value is the node's object. */
 	*value = wrapper;
+#endif
 	vm_heap_remove_root(heap, &node_root);
 	return vm_pin_return(heap, mark, 0);
 }
@@ -403,6 +441,17 @@ struct dom_node *
 bind_node_of(
 	vm_value value)
 {
+#if VM_HEAP_NEW
+	struct vm_native *native;
+
+	/* Follows any replaced wrapper and verifies that its body inherits from dom_node_class. */
+	native = vm_native_of(value, &dom_node_class);
+	if (native == NULL)
+		return NULL;
+
+	/* Succeeded: returns the DOM node behind the wrapper. */
+	return (struct dom_node *)(void *)native;
+#else
 	struct vm_object *object;
 	struct vm_cell *cell;
 	int is_object;
@@ -428,6 +477,7 @@ bind_node_of(
 
 	/* The node. */
 	return (struct dom_node *)cell;
+#endif
 }
 
 /*
@@ -558,7 +608,31 @@ bind_remove_node(
 	if (status != 0)
 		return status;
 
+	/* Updates a connected parent <style> element after its child has been unlinked. */
+	status = bind_notify_style_parent(parent);
+	if (status != 0)
+		return status;
+
 	/* Succeeded: the node is out and its removal recorded. */
+	return 0;
+}
+
+/*
+ * Notifies the host once when a connected HTML or SVG <style> element's children
+ * or text content have finished changing.
+ */
+int
+bind_notify_style_parent(
+	struct dom_node *parent)
+{
+	int status;
+
+	/* Dispatches a single style-block update without a separate removal notification. */
+	status = node_notify_style_parent(parent, 0);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the style element's block was updated. */
 	return 0;
 }
 
@@ -728,6 +802,8 @@ bind_replace_all(
 	struct bind_window *window;
 	struct bind_node_snapshot added = {0};
 	struct bind_node_snapshot removed = {0};
+	int had_children;
+	int prior_removed;
 	int finish;
 	int status;
 
@@ -742,6 +818,11 @@ bind_replace_all(
 		if (status != 0)
 			return status;
 	}
+
+	/* Notes whether any children were present before all existing children are removed. */
+	had_children = 0;
+	if (parent->first_child != NULL)
+		had_children = 1;
 
 	/* The children go, repairing ranges, iterators and embedded views. */
 	while (parent->first_child != NULL)
@@ -760,6 +841,15 @@ bind_replace_all(
 
 	/* The host hears of the new nodes (and runs inserted scripts) before the parent's record, as replace all does. */
 	finish = bind_insert_finish(window, &added);
+
+	/* Notes when existing children were cleared before inserting replacements so load counts match removal plus insertion. */
+	prior_removed = 0;
+	if (had_children && added.count != 0)
+		prior_removed = 1;
+
+	/* Updates a connected parent <style> element once for the whole replacement. */
+	if (finish == 0 && (had_children || added.count != 0))
+		finish = node_notify_style_parent(parent, prior_removed);
 
 	/* One record for the whole change; an empty parent made empty has none.  The record is made even when the host failed. */
 	if (added.count != 0 || removed.count != 0) {
@@ -802,6 +892,7 @@ bind_replace_child(
 	struct vm_heap *heap;
 	unsigned registered;
 	unsigned index;
+	int prior_removed;
 	int status;
 
 	/* The window of the parent's own document hears of it. */
@@ -843,6 +934,15 @@ bind_replace_child(
 	if (status != 0)
 		goto cleanup;
 	status = bind_insert_finish(window, &added);
+
+	/* Notes when replacement children were inserted after removing child. */
+	prior_removed = 0;
+	if (added.count != 0)
+		prior_removed = 1;
+
+	/* Updates a connected parent <style> element for the child replacement. */
+	if (status == 0)
+		status = node_notify_style_parent(parent, prior_removed);
 
 cleanup:
 	/* The nodes are held until the record owns them. */
@@ -927,6 +1027,9 @@ bind_insert(
 		status = node_notify_owned_script(node);
 		if (status != 0)
 			return status;
+		status = bind_notify_style_parent(parent);
+		if (status != 0)
+			return status;
 
 		/* Succeeded: the node is in the parent. */
 		return 0;
@@ -938,12 +1041,79 @@ bind_insert(
 		status = bind_environment_children_mutation(window, parent, inserted.nodes, inserted.count, NULL, 0, previous, reference);
 		if (status == 0)
 			status = bind_insert_finish(window, &inserted);
+		if (status == 0)
+			status = bind_notify_style_parent(parent);
 	}
 	bind_node_snapshot_release(&inserted);
 	if (status != 0)
 		return status;
 
 	/* Succeeded: every child was moved. */
+	return 0;
+}
+
+/*
+ * Moves a node inside its tree before reference (NULL for the end), keeping
+ * what it holds (moveBefore): no frame is unloaded, nothing is adopted, and the
+ * host hears of no new node.  The observers get a removal and an insertion
+ * record; the custom elements' observer gets one record of the move instead.
+ */
+int
+bind_move(
+	struct vm_realm *realm,
+	struct dom_node *parent,
+	struct dom_node *node,
+	struct dom_node *reference)
+{
+	struct bind_window *window;
+	struct dom_document *document;
+	struct dom_node *old_parent;
+	struct dom_node *old_previous;
+	struct dom_node *old_next;
+	int status;
+
+	/* The whole move is checked before the tree changes. */
+	status = bind_validate_move(realm, parent, node, reference);
+	if (status != 0)
+		return status;
+
+	/* The actual parent Document's host observes even borrowed-method insertions. */
+	window = bind_window_of(realm);
+	if (parent->document->view != NULL)
+		window = parent->document->view;
+
+	/* The node has a parent: it shares the parent's root and is not the parent's ancestor. */
+	document = parent->document;
+	old_parent = node->parent;
+	old_previous = node->previous;
+	old_next = node->next;
+
+	/* The mark stays until both records are made, so the custom elements' observer passes over them. */
+	document->moving = 1;
+	dom_move_before(parent, node, reference);
+	status = bind_environment_children_mutation(window, old_parent, NULL, 0, &node, 1, old_previous, old_next);
+	if (status == 0)
+		status = bind_environment_children_mutation(window, parent, &node, 1, NULL, 0, node->previous, node->next);
+	document->moving = 0;
+	if (status != 0)
+		return status;
+
+	/* The custom elements hear that the tree moved. */
+	status = bind_mutation_moved(node);
+	if (status != 0)
+		return status;
+
+	/* A style element either parent is has a new text. */
+	status = bind_notify_style_parent(old_parent);
+	if (status != 0)
+		return status;
+	if (parent != old_parent) {
+		status = bind_notify_style_parent(parent);
+		if (status != 0)
+			return status;
+	}
+
+	/* Succeeded: the node is in its new place. */
 	return 0;
 }
 
@@ -1068,8 +1238,14 @@ bind_element_by_id(
 	struct vm_cell *id_root;
 	int status;
 
-	/* The id and the attribute's name. */
-	status = bind_to_string(realm, js_argument(args, count, 0), &id);
+	/* The id, which is required, and the attribute's name. */
+	if (count == 0) {
+		status = vm_throw_type_error(realm, root->type == DOM_DOCUMENT ?
+		    "Failed to execute 'getElementById' on 'Document': 1 argument required, but only 0 present." :
+		    "Failed to execute 'getElementById' on 'DocumentFragment': 1 argument required, but only 0 present.");
+		return status;
+	}
+	status = bind_to_string(realm, args[0], &id);
 	if (status != 0)
 		return status;
 	id_root = &id->cell;
@@ -1286,7 +1462,7 @@ node_value_set(
 
 	/* An Attr's value is its attribute's (null is the empty string). */
 	if (node->type == DOM_ATTRIBUTE) {
-		status = node_attr_value_set(realm, node, js_argument(args, count, 0));
+		status = node_attr_value_set(realm, node, "Failed to set the 'nodeValue' property on 'Node'", js_argument(args, count, 0));
 		return status;
 	}
 
@@ -1297,10 +1473,10 @@ node_value_set(
 	    node->type != DOM_COMMENT)
 		return 0;
 
-	/* The new text (null is the empty string). */
+	/* The new text (null, and undefined as of any nullable string, is the empty string). */
 	value = js_argument(args, count, 0);
 	wb_units_init(&units);
-	if (value != VM_VALUE_NULL) {
+	if (value != VM_VALUE_NULL && value != VM_VALUE_UNDEFINED) {
 		status = bind_value_to_units(realm, value, &units);
 		if (status != 0) {
 			wb_units_release(&units);
@@ -1426,6 +1602,7 @@ node_text_content_set(
 	struct dom_node *node;
 	struct wb_units units;
 	vm_value value;
+	int is_script;
 	int status;
 
 	/* Keeps in slots what is read after a call that may collect. */
@@ -1437,13 +1614,18 @@ node_text_content_set(
 	if (status != 0)
 		return status;
 
-	/* Character data and an Attr set their data, as nodeValue does. */
+	/* Character data sets its data, as nodeValue does. */
 	if (node->type == DOM_TEXT ||
 	    node->type == DOM_CDATA_SECTION ||
 	    node->type == DOM_PROCESSING_INSTRUCTION ||
-	    node->type == DOM_COMMENT ||
-	    node->type == DOM_ATTRIBUTE) {
+	    node->type == DOM_COMMENT) {
 		status = vm_native_run(realm, node_value_set, this_value, args, count, result);
+		return status;
+	}
+
+	/* An Attr sets its attribute's value, as nodeValue does, under the name of this property. */
+	if (node->type == DOM_ATTRIBUTE) {
+		status = node_attr_value_set(realm, node, "Failed to set the 'textContent' property on 'Node'", js_argument(args, count, 0));
 		return status;
 	}
 
@@ -1451,8 +1633,19 @@ node_text_content_set(
 	if (node->type == DOM_DOCUMENT || node->type == DOM_DOCUMENT_TYPE)
 		return 0;
 
-	/* The new text (null is the empty string). */
+	/* The new text: undefined is null, as of any nullable string. */
 	value = js_argument(args, count, 0);
+	if (value == VM_VALUE_UNDEFINED)
+		value = VM_VALUE_NULL;
+
+	/* A script's new text may have to be a trusted one, judged while the old children stand. */
+	is_script = dom_element_is(node, DOM_NS_HTML, DOM_TAG_SCRIPT);
+	if (is_script) {
+		status = node_script_text_content_set(realm, node, value);
+		return status;
+	}
+
+	/* The new text (null is the empty string). */
 	wb_units_init(&units);
 	if (value != VM_VALUE_NULL) {
 		status = bind_value_to_units(realm, value, &units);
@@ -1462,22 +1655,68 @@ node_text_content_set(
 		}
 	}
 
+	/* The children go and the text takes their place. */
+	status = node_replace_children_text(realm, node, &units);
+	wb_units_release(&units);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the node holds the text. */
+	return 0;
+}
+
+/* Sets an HTML script's text content: the value may have to be a trusted one (null is the empty string). */
+static int
+node_script_text_content_set(
+	struct vm_realm *realm,
+	struct dom_node *node,
+	vm_value value)
+{
+	struct wb_units units;
+	vm_value given;
+	size_t mark;
+	int status;
+
+	/* The value is judged in a slot, which keeps it while the default policy's script runs. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &given);
+	given = value;
+	status = bind_trusted_property(realm, (struct dom_element *)node, DOM_TAG_SCRIPT, "textContent", &given);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* The judged text (null is the empty string). */
+	wb_units_init(&units);
+	if (given != VM_VALUE_NULL)
+		status = bind_value_to_units(realm, given, &units);
+
+	/* The children go and the text takes their place. */
+	if (status == 0)
+		status = node_replace_children_text(realm, node, &units);
+	wb_units_release(&units);
+
+	/* Succeeded or not: the status is reported. */
+	return vm_pin_return(realm->heap, mark, status);
+}
+
+/* Replaces the children of an element or fragment with one text node of the units. */
+static int
+node_replace_children_text(
+	struct vm_realm *realm,
+	struct dom_node *node,
+	const struct wb_units *units)
+{
+	int status;
+
 	/* The frames in the children are unloaded before they go. */
 	status = bind_frames_unload(node, 0);
-	if (status != 0) {
-		wb_units_release(&units);
+	if (status != 0)
 		return status;
-	}
 
 	/* The children go and one text node takes their place. */
-	status = bind_replace_all_text(realm, node, units.data, units.length);
-	if (status != 0) {
-		wb_units_release(&units);
+	status = bind_replace_all_text(realm, node, units->data, units->length);
+	if (status != 0)
 		return status;
-	}
-
-	/* The text was copied into the node. */
-	wb_units_release(&units);
 
 	/* Succeeded: the node holds the text. */
 	return 0;
@@ -2333,6 +2572,8 @@ node_clone(
 	struct bind_window *window;
 	struct dom_node *node;
 	struct dom_node *clone;
+	struct dom_document *copied;
+	struct dom_shadow_root *shadow;
 	struct vm_cell *source_root;
 	struct vm_cell *copy_root;
 	int deep;
@@ -2357,16 +2598,23 @@ node_clone(
 		return status;
 	}
 
-	/* Document cloning remains outside the existing supported node kinds. */
-	if (node->type == DOM_DOCUMENT) {
-		status = bind_throw_dom(realm, "NotSupportedError", "Cloning a document is not supported.");
+	/* A shadow root is not copied by itself. */
+	shadow = dom_shadow_of(node);
+	if (shadow != NULL) {
+		status = bind_throw_dom(realm, "NotSupportedError", "Failed to execute 'cloneNode' on 'Node': ShadowRoot nodes are not clonable.");
 		vm_heap_remove_root(realm->heap, &copy_root);
 		vm_heap_remove_root(realm->heap, &source_root);
 		return status;
 	}
 
-	/* The checked shared helper publishes only a complete native copy. */
-	status = bind_clone_node(realm, node->document, node, deep, &clone);
+	/* The checked shared helpers publish only a complete native copy; a document's copy is a document of its own. */
+	if (node->type == DOM_DOCUMENT) {
+		status = bind_clone_document(realm, (struct dom_document *)node, deep, &copied);
+		if (status == 0)
+			clone = &copied->node;
+	} else {
+		status = bind_clone_node(realm, node->document, node, deep, NULL, &clone);
+	}
 	if (status != 0) {
 		vm_heap_remove_root(realm->heap, &copy_root);
 		vm_heap_remove_root(realm->heap, &source_root);
@@ -2381,15 +2629,55 @@ node_clone(
 		clone->flags |= DOM_NODE_TEMPLATE_INERT;
 	status = bind_images_adopted(clone);
 
+	/* The custom elements of the copy are built before the call returns. */
+	if (status == 0)
+		status = bind_mutation_made(window, clone);
+
 	/* Current native ownership determines the wrapper even through a borrowed method. */
 	if (status == 0)
 		status = bind_wrap(window, clone, result);
+	if (status == 0 && node->type == DOM_DOCUMENT)
+		status = node_keep_document_interface(window, (struct dom_document *)node, (struct dom_document *)clone);
 	vm_heap_remove_root(realm->heap, &copy_root);
 	vm_heap_remove_root(realm->heap, &source_root);
 	if (status != 0)
 		return status;
 
 	/* Succeeded: the caller receives an independent complete node graph. */
+	return 0;
+}
+
+/*
+ * Keeps a plain Document (new Document()'s) a Document in its copy: the object
+ * of a copy whose content is not HTML is an XMLDocument, but not when the
+ * source's object is a plain Document.
+ */
+static int
+node_keep_document_interface(
+	struct bind_window *window,
+	struct dom_document *source,
+	struct dom_document *copy)
+{
+	struct vm_object *plain;
+	struct vm_object *prototype;
+	int same;
+	int status;
+
+	/* The Document prototype of the realm the source's objects are made in. */
+	status = bind_interface_prototype(window, source, BIND_DOCUMENT, &plain);
+	if (status != 0)
+		return status;
+
+	/* A source of another interface (an XMLDocument, an HTMLDocument) keeps the copy's own. */
+	prototype = vm_object_prototype(vm_object_now(source->node.wrapper));
+	if (prototype == NULL)
+		return 0;
+	same = vm_same_object(vm_value_cell(prototype), vm_value_cell(plain));
+	if (!same)
+		return 0;
+
+	/* Succeeded: the copy's object is a plain Document too. */
+	vm_object_put_prototype(window->realm->heap, vm_object_now(copy->node.wrapper), plain);
 	return 0;
 }
 
@@ -2475,36 +2763,89 @@ node_link(
 	return 0;
 }
 
-/* Gives an Attr a new value; null is the empty string. */
+/* Notifies the host when a connected HTML or SVG <style> element's children or text changed. */
+static int
+node_notify_style_parent(
+	struct dom_node *parent,
+	int prior_removed)
+{
+	struct dom_element *element;
+	struct bind_window *window;
+	int is_style;
+	int connected;
+	int status;
+
+	/* Only a connected HTML or SVG <style> element updates a style block. */
+	if (parent == NULL || parent->type != DOM_ELEMENT)
+		return 0;
+
+	/* Checks whether parent is an HTML or SVG <style> element. */
+	element = (struct dom_element *)parent;
+	is_style = 0;
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_STYLE) {
+		is_style = vm_string_equal_ascii(element->local_name, "style");
+	} else if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_STYLE) {
+		is_style = vm_string_equal_ascii(element->local_name, "style");
+	}
+	if (!is_style)
+		return 0;
+
+	/* Skips detached style elements. */
+	connected = dom_is_connected(parent);
+	if (!connected)
+		return 0;
+
+	/* Dispatches to the owning document's live window host. */
+	window = parent->document->view;
+	if (window == NULL || window->detached || window->host.style_changed == NULL)
+		return 0;
+
+	/* Runs the host's style-block update callback. */
+	status = window->host.style_changed(window->host.context, element, prior_removed);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the style element's block was updated. */
+	return 0;
+}
+
+/* Gives an Attr a new value; null or undefined is the empty string.  prefix starts the exception of a document that requires trusted values. */
 static int
 node_attr_value_set(
 	struct vm_realm *realm,
 	struct dom_node *node,
+	const char *prefix,
 	vm_value value)
 {
+	struct dom_attr *attr;
 	struct vm_string *string;
-	vm_value empty;
+	vm_value judged;
 	size_t mark;
 	int status;
 
-	/* Keeps in slots what is read after a call that may collect. */
-	mark = vm_pin_enter(realm->heap);
-	vm_pin_local(realm->heap, &empty);
-
-	/* The value as a string. */
-	if (value == VM_VALUE_NULL) {
-		status = bind_string(realm, "", &empty);
-		if (status != 0)
-			return vm_pin_return(realm->heap, mark, status);
-		string = (struct vm_string *)vm_value_as_cell(empty);
+	/* The value as a fixed string. */
+	if (value == VM_VALUE_NULL || value == VM_VALUE_UNDEFINED) {
+		string = vm_string_fixed_utf8(realm->heap, "", 0U);
+		if (string == NULL)
+			return ENOMEM;
 	} else {
 		status = bind_to_string(realm, value, &string);
 		if (status != 0)
-			return vm_pin_return(realm->heap, mark, status);
+			return status;
 	}
 
+	/* The value of an Attr on an element is judged as that element's attribute; script may run. */
+	attr = (struct dom_attr *)node;
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &judged);
+	judged = vm_value_cell(string);
+	status = 0;
+	if (attr->owner != NULL)
+		status = bind_trusted_attribute(realm, attr->owner, attr->self.ns, attr->self.name, prefix, &judged);
+
 	/* The Attr (and the element it is on) takes it. */
-	status = dom_attr_set_value((struct dom_attr *)node, string);
+	if (status == 0)
+		status = dom_attr_set_value(attr, (struct vm_string *)vm_value_as_cell(judged));
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 

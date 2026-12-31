@@ -1,7 +1,9 @@
-browser's tables of text encodings (labels, names and indexes;
-userland/desktop/libbrowser/base/encoding-table.c) are converted from the lists
-of the WHATWG Encoding Standard, https://encoding.spec.whatwg.org/encodings.json
-and https://encoding.spec.whatwg.org/indexes.json.
+The browser's tables of text encodings (labels, names and indexes;
+userland/desktop/libbrowser/base/encoding-table.c) and libpdf's indexes of the
+Chinese, Japanese and Korean codings (userland/desktop/libpdf/cjk-table.inc)
+are converted from the lists of the WHATWG Encoding Standard,
+https://encoding.spec.whatwg.org/encodings.json and
+https://encoding.spec.whatwg.org/indexes.json.
 
 Copyright © WHATWG (Apple, Google, Mozilla, Microsoft).
 

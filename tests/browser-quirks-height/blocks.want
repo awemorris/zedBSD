@@ -1,0 +1,25 @@
+TT plain: 600 cs 600px
+TT block-in-auto: 100 cs 100px
+TT in-inline-block: 100 cs 100px
+TT flex1: 60 cs 60px
+TT flex2: 60 cs 60px
+TT grid: 60 cs 60px
+TT float: 100 cs 100px
+TT abs: 10 cs 10px
+TT hidden: 100 cs 100px
+TT cell: 10 cs 10px
+TT table: 100 cs 100px
+TT img: 100 cs 100px
+TT iframe: 104 cs 100px
+TT half: 50 cs 50px
+TT min-parent: 100 cs 100px
+TT max: 30 cs 30px
+TT minp: 30 cs 30px
+TT box-sizing: 90 cs 90px
+TT textarea: 100 cs 100px
+TT input: 100 cs 100px
+TT button: 100 cs 100px
+TT min-content: 10 cs 10px
+TT ib: 100 cs 100px
+TT toroot: 600 cs 600px
+TT done

@@ -131,6 +131,7 @@ void wb_units_release(struct wb_units *units);
 /* The array (vector.c). */
 void wb_vector_init(struct wb_vector *vector, size_t item_size);
 int wb_vector_push(struct wb_vector *vector, const void *item);
+int wb_vector_reserve(struct wb_vector *vector, size_t extra);
 void *wb_vector_at(const struct wb_vector *vector, size_t index);
 void wb_vector_pop(struct wb_vector *vector);
 void wb_vector_clear(struct wb_vector *vector);

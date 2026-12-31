@@ -80,7 +80,8 @@ static int element_remove_attribute(struct vm_realm *realm, vm_value this_value,
 static int element_has_attribute(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int element_has_attributes(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int element_get_attribute_names(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int element_attribute_put(struct vm_realm *realm, struct dom_element *element, vm_value name, vm_value value);
+static int element_attribute_put(struct vm_realm *realm, struct dom_element *element, vm_value name, vm_value value, int judge);
+static int element_attribute_judge(struct vm_realm *realm, struct dom_element *element, const struct vm_string *name, vm_value given, vm_value *value);
 static int element_attribute_drop(struct vm_realm *realm, struct dom_element *element, vm_value name);
 static int element_attribute_toggle(struct vm_realm *realm, struct dom_element *element, vm_value name, int given, int force, int *present);
 static int element_toggle_attribute(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -141,6 +142,7 @@ static const struct bind_attribute element_attributes[] = {
 	{ "previousElementSibling", bind_previous_element_sibling, NULL },
 	{ "nextElementSibling", bind_next_element_sibling, NULL },
 	{ "classList", bind_class_list, bind_class_list_set },
+	{ "part", bind_part_list_get, bind_part_list_set },
 	{ "clientWidth", bind_client_width, NULL },
 	{ "clientHeight", bind_client_height, NULL },
 	{ "clientTop", bind_client_top, NULL },
@@ -154,6 +156,7 @@ static const struct bind_attribute element_attributes[] = {
 	{ "assignedSlot", bind_assigned_slot_get, NULL },
 	{ "innerHTML", bind_inner_html_get, bind_inner_html_set },
 	{ "outerHTML", bind_outer_html_get, bind_outer_html_set },
+	{ "currentCSSZoom", bind_current_css_zoom, NULL },
 	{ NULL, NULL, NULL }
 };
 
@@ -163,6 +166,7 @@ static const struct bind_attribute element_attributes[] = {
  */
 static const struct bind_operation element_operations[] = {
 	{ "attachShadow", 1, bind_attach_shadow },
+	{ "computedStyleMap", 0, bind_typed_om_computed_map },
 	{ "getAttribute", 1, element_get_attribute },
 	{ "setAttribute", 2, element_set_attribute },
 	{ "removeAttribute", 1, element_remove_attribute },
@@ -177,7 +181,7 @@ static const struct bind_operation element_operations[] = {
 	{ "getAttributeNode", 1, bind_get_attribute_node },
 	{ "getAttributeNodeNS", 2, bind_get_attribute_node_ns },
 	{ "setAttributeNode", 1, bind_set_attribute_node },
-	{ "setAttributeNodeNS", 1, bind_set_attribute_node },
+	{ "setAttributeNodeNS", 1, bind_set_attribute_node_ns },
 	{ "removeAttributeNode", 1, bind_remove_attribute_node },
 	{ "getElementsByTagName", 1, bind_get_elements_by_tag_name },
 	{ "getElementsByTagNameNS", 2, bind_get_elements_by_tag_name_ns },
@@ -185,6 +189,7 @@ static const struct bind_operation element_operations[] = {
 	{ "append", 0, bind_append },
 	{ "prepend", 0, bind_prepend },
 	{ "replaceChildren", 0, bind_replace_children },
+	{ "moveBefore", 2, bind_move_before },
 	{ "remove", 0, bind_remove },
 	{ "before", 0, bind_before },
 	{ "after", 0, bind_after },
@@ -192,7 +197,7 @@ static const struct bind_operation element_operations[] = {
 	{ "querySelector", 1, bind_query_selector },
 	{ "querySelectorAll", 1, bind_query_selector_all },
 	{ "matches", 1, bind_matches },
-	{ "webkitMatchesSelector", 1, bind_matches },
+	{ "webkitMatchesSelector", 1, bind_webkit_matches_selector },
 	{ "closest", 1, bind_closest },
 	{ "getBoundingClientRect", 0, bind_get_bounding_client_rect },
 	{ "getClientRects", 0, bind_get_client_rects },
@@ -202,6 +207,7 @@ static const struct bind_operation element_operations[] = {
 	{ "insertAdjacentElement", 2, bind_insert_adjacent_element },
 	{ "insertAdjacentText", 2, bind_insert_adjacent_text },
 	{ "scrollIntoView", 0, bind_scroll_into_view },
+	{ "scrollIntoViewIfNeeded", 0, bind_scroll_into_view_if_needed },
 	{ "scrollTo", 0, bind_element_scroll_to },
 	{ "scroll", 0, bind_element_scroll_to },
 	{ "scrollBy", 0, bind_element_scroll_by },
@@ -239,6 +245,7 @@ static const struct bind_attribute html_element_attributes[] = {
 	{ "writingSuggestions", element_writing_suggestions_get, element_writing_suggestions_set },
 	{ "dataset", bind_dataset, NULL },
 	{ "style", bind_style, bind_style_set },
+	{ "attributeStyleMap", bind_typed_om_attribute_map, NULL },
 	{ "offsetWidth", bind_offset_width, NULL },
 	{ "offsetHeight", bind_offset_height, NULL },
 	{ "offsetParent", bind_offset_parent, NULL },
@@ -269,6 +276,7 @@ const struct bind_interface bind_html_element_interface = {
 static const struct bind_attribute mathml_element_attributes[] = {
 	{ "dataset", bind_dataset, NULL },
 	{ "style", bind_style, bind_style_set },
+	{ "attributeStyleMap", bind_typed_om_attribute_map, NULL },
 	{ NULL, NULL, NULL }
 };
 
@@ -357,7 +365,8 @@ const struct bind_interface bind_html_script_element_interface = {
 
 /*
  * Tells whether an element's class attribute lists a class name (an
- * atom), as a whole word between ASCII whitespace.
+ * atom), as a whole word between ASCII whitespace; in a quirks-mode
+ * document without regard to ASCII case.
  */
 int
 bind_element_has_class(
@@ -375,6 +384,7 @@ bind_element_has_class(
 	uint16_t name_unit;
 	int space;
 	int same;
+	int folds;
 
 	/* The class attribute (its name's atom is found by comparing names). */
 	classes = NULL;
@@ -393,7 +403,8 @@ bind_element_has_class(
 	if (classes == NULL)
 		return 0;
 
-	/* Compares each word of the attribute with the name. */
+	/* Compares each word of the attribute with the name, both folded in a quirks-mode document. */
+	folds = element->node.document != NULL && element->node.document->quirks == DOM_QUIRKS;
 	start = 0;
 	for (index = 0; index <= classes->length; index++) {
 		/* The end of the value ends the last word. */
@@ -417,6 +428,10 @@ bind_element_has_class(
 		for (offset = 0; same && offset < length; offset++) {
 			word_unit = vm_string_at(classes, start + offset);
 			name_unit = vm_string_at(name, offset);
+			if (folds && word_unit >= 'A' && word_unit <= 'Z')
+				word_unit = (uint16_t)(word_unit + 0x20U);
+			if (folds && name_unit >= 'A' && name_unit <= 'Z')
+				name_unit = (uint16_t)(name_unit + 0x20U);
 			if (word_unit != name_unit)
 				same = 0;
 		}
@@ -463,7 +478,7 @@ bind_image_rendered_dimension(
 	    window->detached ||
 	    window->host.node_box == NULL)
 		return 0;
-	connected = dom_is_inclusive_ancestor(&document->node, &element->node);
+	connected = dom_is_connected(&element->node);
 	if (!connected)
 		return 0;
 
@@ -493,7 +508,7 @@ bind_image_rendered_dimension(
 	    element->node.document == document &&
 	    document->view == window) {
 		/* Revalidate connection after callbacks that may remove the queried image. */
-		connected = dom_is_inclusive_ancestor(&document->node, &element->node);
+		connected = dom_is_connected(&element->node);
 		if (connected) {
 			/* Image IDL dimensions exclude actual used borders and padding on each axis. */
 			same = strcmp(name, "width");
@@ -1154,7 +1169,7 @@ element_hidden_set(
 	if (remove)
 		status = element_attribute_drop(realm, element, pair[0]);
 	else
-		status = element_attribute_put(realm, element, pair[0], pair[1]);
+		status = element_attribute_put(realm, element, pair[0], pair[1], 0);
 
 cleanup:
 	/* Both temporary arguments leave the root set on every outcome. */
@@ -1511,16 +1526,15 @@ element_access_key_set(
 	return 0;
 }
 
-/* Tells whether an element is draggable: the attribute decides, else images and links with an href are. */
+/* Tells what an element's draggable attribute says (bind.h). */
 int
-bind_element_draggable(
+bind_element_draggable_set(
 	const struct dom_element *element)
 {
 	struct vm_string *value;
-	struct vm_string *href;
 	int matches;
 
-	/* An explicit value decides. */
+	/* The two keywords; anything else says nothing. */
 	value = dom_attribute_ascii(element, "draggable");
 	matches = element_keyword_match(value, "true");
 	if (matches)
@@ -1528,6 +1542,22 @@ bind_element_draggable(
 	matches = element_keyword_match(value, "false");
 	if (matches)
 		return 0;
+	return -1;
+}
+
+/* Tells whether an element is draggable: the attribute decides, else images and links with an href are. */
+int
+bind_element_draggable(
+	const struct dom_element *element)
+{
+	struct vm_string *href;
+	int matches;
+	int said;
+
+	/* An explicit value decides. */
+	said = bind_element_draggable_set(element);
+	if (said != -1)
+		return said;
 
 	/* An image is. */
 	matches = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IMG);
@@ -2087,7 +2117,7 @@ details_open_set(
 		goto cleanup;
 	registered++;
 	if (open)
-		status = element_attribute_put(realm, element, pair[0], pair[1]);
+		status = element_attribute_put(realm, element, pair[0], pair[1], 0);
 	else
 		status = element_attribute_drop(realm, element, pair[0]);
 	if (status == 0 && was_open != open)
@@ -2156,7 +2186,7 @@ element_set_attribute(
 	status = element_this(realm, this_value, &element);
 	if (status != 0)
 		return status;
-	status = element_attribute_put(realm, element, js_argument(args, count, 0), js_argument(args, count, 1));
+	status = element_attribute_put(realm, element, js_argument(args, count, 0), js_argument(args, count, 1), 1);
 	if (status != 0)
 		return status;
 
@@ -2167,27 +2197,38 @@ element_set_attribute(
 /*
  * Sets an attribute of an element, adding it when needed.  The name and the
  * value are any values, converted in this order; a name that is empty throws.
+ * judge is nonzero for setAttribute, whose value a document that requires
+ * trusted values judges.
  */
 static int
 element_attribute_put(
 	struct vm_realm *realm,
 	struct dom_element *element,
 	vm_value name,
-	vm_value value)
+	vm_value value,
+	int judge)
 {
 	struct dom_attribute *attribute;
 	struct vm_string *atom;
 	struct vm_string *text;
+	vm_value given;
 	size_t mark;
 	int status;
 
-	/* The two values, and in their places what they are converted to. */
+	/* The two values, and in their places what they are converted to; the value given is kept for a sink. */
 	mark = vm_pin_enter(realm->heap);
 	vm_pin_argument(realm->heap, &name);
 	vm_pin_argument(realm->heap, &value);
+	vm_pin_local(realm->heap, &given);
+	given = value;
 	status = element_attribute_name(realm, element, name, &atom);
 	if (status != 0)
 		goto cleanup;
+	atom = vm_string_fix(realm->heap, vm_value_cell(atom));
+	if (atom == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
 	name = vm_value_cell(atom);
 	status = bind_to_string(realm, value, &text);
 	if (status != 0)
@@ -2213,6 +2254,14 @@ element_attribute_put(
 		goto cleanup;
 	}
 
+	/* A document that requires trusted values judges what setAttribute gives an attribute that takes one; script may run. */
+	if (judge) {
+		status = element_attribute_judge(realm, element, atom, given, &value);
+		if (status != 0)
+			goto cleanup;
+		text = (struct vm_string *)vm_value_as_cell(value);
+	}
+
 	/* An attribute of a namespace that this qualified name names takes the value in place; else the element's own does. */
 	attribute = dom_element_find_attribute_qualified(element, atom, 0);
 	if (attribute != NULL && attribute->ns != DOM_NS_NONE)
@@ -2224,6 +2273,64 @@ cleanup:
 	/* Succeeded or failed: the values are the caller's again. */
 	vm_pin_leave(realm->heap, mark);
 	return status;
+}
+
+/*
+ * Judges the value setAttribute gives the attribute of a qualified name, for a
+ * window that requires trusted values: the attribute of that name the element
+ * has, else one of no namespace, is judged with the value given (a trusted
+ * value) or the string it was converted to, which *value holds, and the string
+ * to set takes its place.  value is a slot the caller has pinned.  Returns 0,
+ * VM_THROWN or an error number.
+ */
+static int
+element_attribute_judge(
+	struct vm_realm *realm,
+	struct dom_element *element,
+	const struct vm_string *name,
+	vm_value given,
+	vm_value *value)
+{
+	const struct vm_string *local;
+	struct dom_attribute *attribute;
+	struct bind_window *window;
+	vm_value judged;
+	vm_value string;
+	size_t mark;
+	int is_trusted;
+	int is_string;
+	int kind;
+	int ns;
+	int status;
+
+	/* A window that requires nothing is not asked, and nothing is looked up for it. */
+	window = bind_document_window(element->node.document);
+	if (window == NULL || !window->trusted_required)
+		return 0;
+
+	/* The attribute the name stands for. */
+	local = name;
+	ns = DOM_NS_NONE;
+	attribute = dom_element_find_attribute_qualified(element, name, 0);
+	if (attribute != NULL && attribute->ns != DOM_NS_NONE) {
+		local = attribute->name;
+		ns = attribute->ns;
+	}
+
+	/* A trusted value is judged as it is; anything else by the string it was converted to, once. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &judged);
+	judged = *value;
+	is_trusted = bind_trusted_value(given, &kind, &string);
+	if (is_trusted)
+		judged = given;
+	status = bind_trusted_attribute(realm, element, ns, local, "Failed to execute 'setAttribute' on 'Element'", &judged);
+
+	/* An attribute that takes a plain string leaves a trusted value as it is, and the converted string stands. */
+	is_string = vm_value_is_string(judged);
+	if (status == 0 && is_string)
+		*value = judged;
+	return vm_pin_return(realm->heap, mark, status);
 }
 
 /* Removes an attribute (removeAttribute). */
@@ -2487,7 +2594,7 @@ element_attribute_toggle(
 	/* Otherwise the attribute is added with an empty value. */
 	status = bind_string(realm, "", &empty);
 	if (status == 0)
-		status = element_attribute_put(realm, element, name, empty);
+		status = element_attribute_put(realm, element, name, empty, 0);
 
 cleanup:
 	/* Succeeded or failed: the name is the caller's again. */
@@ -2553,6 +2660,7 @@ element_find_ns(
 	struct dom_element *element;
 	struct vm_string *uri;
 	struct vm_string *name;
+	struct vm_cell *name_root;
 	vm_value space;
 	int status;
 
@@ -2564,16 +2672,26 @@ element_find_ns(
 	status = bind_to_atom(realm, js_argument(args, count, 1), 0, &name);
 	if (status != 0)
 		return status;
+	name = vm_string_fix(realm->heap, vm_value_cell(name));
+	if (name == NULL)
+		return ENOMEM;
+	name_root = &name->cell;
+	status = vm_heap_add_root(realm->heap, &name_root);
+	if (status != 0)
+		return status;
 	uri = NULL;
 	space = js_argument(args, count, 0);
 	if (space != VM_VALUE_NULL && space != VM_VALUE_UNDEFINED) {
 		status = bind_to_string(realm, space, &uri);
-		if (status != 0)
+		if (status != 0) {
+			vm_heap_remove_root(realm->heap, &name_root);
 			return status;
+		}
 	}
 
 	/* Succeeded: the attribute, or NULL. */
 	*attribute = dom_element_find_attribute_uri(element, uri, name);
+	vm_heap_remove_root(realm->heap, &name_root);
 	return 0;
 }
 
@@ -2603,7 +2721,7 @@ element_click(
 	/* Use the target document realm when a method is borrowed across windows (a template's contents, that of the document they are for). */
 	if (bind_document_window(element->node.document) != NULL)
 		window = bind_document_window(element->node.document);
-	status = bind_click(window, element);
+	status = bind_click_covered(vm_cover_native(realm, element_click), window, element);
 	if (status != 0)
 		return status;
 
@@ -2828,7 +2946,7 @@ script_src_get(
 	return 0;
 }
 
-/* Sets the script's src attribute. */
+/* Sets the script's src attribute, which a document that requires trusted values judges first. */
 static int
 script_src_set(
 	struct vm_realm *realm,
@@ -2837,7 +2955,15 @@ script_src_set(
 	unsigned count,
 	vm_value *result)
 {
-	return vm_native_run(realm, image_src_set, this_value, args, count, result);
+	int status;
+
+	/* The URL reflection of the attribute. */
+	status = bind_reflect_url_set(realm, this_value, DOM_TAG_SCRIPT, "src", args, count, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the attribute is set. */
+	return 0;
 }
 
 /* Reports the script's type attribute. */
@@ -2949,7 +3075,7 @@ script_async_set(
 
 	/* The requested Boolean chooses addition or removal. */
 	if (asynchronous) {
-		status = element_attribute_put(realm, element, pair[0], pair[1]);
+		status = element_attribute_put(realm, element, pair[0], pair[1], 0);
 	} else {
 		status = element_attribute_drop(realm, element, pair[0]);
 	}
@@ -3039,7 +3165,12 @@ script_text_set(
 {
 	struct dom_element *element;
 	struct wb_units units;
+	vm_value given;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_argument(realm->heap, &this_value);
 
 	/* The script. */
 	*result = VM_VALUE_UNDEFINED;
@@ -3047,9 +3178,17 @@ script_text_set(
 	if (status != 0)
 		return status;
 
+	/* A document that requires trusted values judges the new text first, while the old children stand. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &given);
+	given = js_argument(args, count, 0);
+	status = bind_trusted_property(realm, element, DOM_TAG_SCRIPT, "text", &given);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
 	/* The new text, converted as a DOMString. */
 	wb_units_init(&units);
-	status = bind_value_to_units(realm, js_argument(args, count, 0), &units);
+	status = bind_value_to_units(realm, given, &units);
 
 	/* The children go and the text takes their place. */
 	if (status == 0)
@@ -3057,7 +3196,7 @@ script_text_set(
 	wb_units_release(&units);
 
 	/* The text is set, or the failure. */
-	return status;
+	return vm_pin_return(realm->heap, mark, status);
 }
 
 /* Reports the alt attribute, or the empty string (alt). */

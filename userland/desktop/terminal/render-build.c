@@ -28,12 +28,15 @@
 static int build_rows_usable(struct terminal_build *build, const struct terminal_screen *screen, const struct terminal_font *font, const struct terminal_theme *theme, unsigned blank);
 static int build_kana_cursor(const struct terminal_screen *screen, const struct terminal_window *window);
 static uint32_t build_kana_color(const struct terminal_theme *theme);
-static unsigned build_kana_cells(struct terminal_screen *screen, unsigned long line);
+static unsigned build_kana_cells(struct terminal_screen *screen, unsigned column, unsigned long line);
+static unsigned build_kana_under(struct terminal_screen *screen, struct terminal_font *font, const struct terminal_window *window, unsigned column, unsigned *slot, unsigned *slot_cells);
 static void build_row_range(const struct terminal_screen *screen, unsigned long line, struct terminal_render_row *state);
 static int build_row_same(const struct terminal_build *build, const struct terminal_render_row *kept, const struct terminal_render_row *state, const struct terminal_cell *cells, unsigned columns, unsigned index);
 static void build_range_add(struct terminal_build *build, size_t first, size_t count);
-static float *build_preedit(struct terminal_build *build, const struct terminal_screen *screen, struct terminal_font *font, const struct terminal_window *window, float *vertex, int first_row, int last_row);
+static float *build_preedit(struct terminal_build *build, struct terminal_screen *screen, struct terminal_font *font, const struct terminal_window *window, float *vertex, int first_row, int last_row);
 static float *build_search_bar(struct terminal_build *build, const struct terminal_screen *screen, struct terminal_font *font, const struct terminal_window *window, const struct terminal_theme *theme, float *vertex);
+static float *build_close_bar(struct terminal_build *build, const struct terminal_screen *screen, struct terminal_font *font, const struct terminal_window *window, const struct terminal_theme *theme, float *vertex);
+static float *build_bar(struct terminal_build *build, const struct terminal_screen *screen, struct terminal_font *font, const struct terminal_theme *theme, const char *text, size_t from, size_t selected, size_t caret, int kana, float *vertex);
 static uint32_t build_color(const struct terminal_theme *theme, uint32_t color);
 static uint32_t build_text_next(const char *text, size_t *at, unsigned *marks);
 static uint32_t build_utf8_next(const char *text, size_t *at);
@@ -225,6 +228,8 @@ terminal_build_frame(
 			state.cursor = (long)screen->cursor_column;
 			state.kana = kana;
 		}
+
+		/* Whether the screen's selection covers the line. */
 		state.selected = 0;
 		if (screen->selected && line >= screen->scrolled)
 			state.selected = 1;
@@ -250,8 +255,10 @@ terminal_build_frame(
 
 		/* The cells of the kana block cursor past its own: two at the line's end, so that it shows a full width. */
 		kana_cells = 1U;
-		if (kana && screen->cursor_visible && line == cursor_line)
-			kana_cells = build_kana_cells(screen, line);
+		if (kana &&
+		    screen->cursor_visible &&
+		    line == cursor_line)
+			kana_cells = build_kana_cells(screen, screen->cursor_column, line);
 
 		/* The cells the search's matches cover on this line. */
 		marked = 0;
@@ -375,8 +382,9 @@ terminal_build_frame(
 	/* What follows the rows is built every frame. */
 	first = (size_t)(vertex - start) / TERMINAL_VERTEX_FLOATS;
 
-	/* The search bar over the last row, while it is open. */
+	/* The search bar, or the question before closing, over the last row, while it is shown. */
 	vertex = build_search_bar(build, screen, font, window, theme, vertex);
+	vertex = build_close_bar(build, screen, font, window, theme, vertex);
 
 	/* The input method's text being composed, over the cells from the cursor, or from the search bar's caret while it is open. */
 	vertex = build_preedit(build, screen, font, window, vertex, first_row, last_row);
@@ -496,7 +504,9 @@ build_kana_cursor(
 		return 0;
 
 	/* Composed text and the search bar's typing keep the cursor. */
-	if (window->preedit[0] != '\0' || window->search_open)
+	if (window->preedit[0] != '\0' ||
+	    window->search_open ||
+	    window->close_open)
 		return 0;
 
 	/* So does a selection. */
@@ -521,36 +531,113 @@ build_kana_color(
 }
 
 /*
- * The cells of the kana block cursor on its line: two where nothing but
- * blanks follows from the cursor to the line's end (a full-width character,
- * which kana are), one over a character or a blank with text after it, and
- * one at the grid's right edge.
+ * The cells of the kana block cursor at a column of a line: two where nothing
+ * but blanks follows from the column to the line's end (a full-width
+ * character, which kana are), one over a character or a blank with text after
+ * it, and one at the grid's right edge.
  */
 static unsigned
 build_kana_cells(
 	struct terminal_screen *screen,
+	unsigned column,
 	unsigned long line)
 {
 	const struct terminal_cell *cell;
-	unsigned column;
 
 	/* No second cell at the right edge. */
-	if (screen->cursor_column + 1U >= screen->columns)
+	if (column + 1U >= screen->columns)
 		return 1U;
 
-	/* A character from the cursor to the line's end keeps the block on its own cells. */
-	for (column = screen->cursor_column; column < screen->columns; column++) {
+	/* A character from the column to the line's end keeps the block on its own cells. */
+	for (; column < screen->columns; column++) {
 		cell = terminal_screen_line_cell(screen, column, line);
 		if (cell == NULL)
 			continue;
+
+		/* A wide character's half, or one with marks, stands there. */
 		if (cell->continuation != 0 || cell->marks != 0U)
 			return 1U;
+
+		/* So does a character other than a blank. */
 		if (cell->codepoint != 0U && cell->codepoint != ' ')
 			return 1U;
 	}
 
 	/* The line's end: a full width. */
 	return 2U;
+}
+
+/*
+ * The cells of the kana block cursor past the composed text's end, at a
+ * column of the cursor's row (the search bar's while it is open), and the
+ * glyph under it: the grid's character there, over slot_cells of them, else
+ * blank.  The cells past the glyph's are blank.
+ * The right half of a full-width character, and the search bar, are covered
+ * blank over a full width.  Returns 0 past the grid's right edge (the thin
+ * bar then).
+ */
+static unsigned
+build_kana_under(
+	struct terminal_screen *screen,
+	struct terminal_font *font,
+	const struct terminal_window *window,
+	unsigned column,
+	unsigned *slot,
+	unsigned *slot_cells)
+{
+	const struct terminal_cell *cell;
+	const struct terminal_cell *next;
+	uint32_t codepoint;
+	unsigned long line;
+	unsigned cells;
+
+	/* Past the grid there is no cell to cover. */
+	if (column >= screen->columns)
+		return 0U;
+
+	/* Blank, one cell, until a character of the grid is found under it. */
+	*slot = terminal_font_slot(font, ' ');
+	*slot_cells = 1U;
+
+	/* Over the grid's right edge one cell fits, else a full width. */
+	cells = 2U;
+	if (column + 1U >= screen->columns)
+		cells = 1U;
+
+	/* The row of the search bar or the question holds no character of the grid. */
+	if (window->search_open || window->close_open)
+		return cells;
+
+	/* The cell of the cursor's line; the right half of a full-width character is covered blank. */
+	line = screen->scrolled + screen->cursor_row;
+	cell = terminal_screen_line_cell(screen, column, line);
+	if (cell == NULL)
+		return cells;
+	if (cell->continuation != 0)
+		return cells;
+
+	/* A character with its right half next is covered whole. */
+	next = NULL;
+	if (cell->codepoint != 0U && column + 1U < screen->columns)
+		next = terminal_screen_line_cell(screen, column + 1U, line);
+	if (next != NULL && next->continuation != 0) {
+		*slot = build_slot(font, cell->codepoint, cell->marks, 2U);
+		*slot_cells = 2U;
+		return 2U;
+	}
+
+	/* Else the character, in the cells the line's cursor would take there. */
+	cells = build_kana_cells(screen, column, line);
+	codepoint = cell->codepoint;
+	if (codepoint == 0U)
+		codepoint = ' ';
+	if (cell->marks != 0U)
+		*slot = build_slot(font, codepoint, cell->marks, 1U);
+	else if (codepoint != ' ')
+		*slot = terminal_font_slot(font, codepoint);
+
+	/* Succeeded: the cells the block covers. */
+	return cells;
 }
 
 /*
@@ -662,15 +749,17 @@ build_range_add(
  * cursor's cell rightward, a wide character over two cells, on a tinted
  * ground with the segment being converted on a deeper one
  * (artwork/compose.h; the high-contrast theme keeps the selection's
- * background and reverse), cut at the right edge of the grid.  The cursor's
+ * background and reverse), or on none in the theme's own colours (a text
+ * on no ground), cut at the right edge of the grid.  The cursor's
  * block is drawn over.  An input method's cursor (no segment) is a thin bar
- * before the character it is at, or after the last.
+ * before the character it is at, or after the last; in kana input it is a
+ * block over that character, or over the grid's cells after the last.
  * Returns where the next quad goes.
  */
 static float *
 build_preedit(
 	struct terminal_build *build,
-	const struct terminal_screen *screen,
+	struct terminal_screen *screen,
 	struct terminal_font *font,
 	const struct terminal_window *window,
 	float *vertex,
@@ -692,10 +781,16 @@ build_preedit(
 	unsigned slot;
 	unsigned marks;
 	unsigned caret_column;
+	unsigned caret_cells;
+	unsigned caret_slot;
+	unsigned caret_slot_cells;
 	int in_segment;
 	int wide;
 	int caret_found;
+	int caret_here;
+	int caret_at_end;
 	int contrast;
+	int light;
 	float caret_width;
 	float x;
 	float y;
@@ -720,24 +815,35 @@ build_preedit(
 	/* The segment being converted or the cursor, and the colours: the composed text's set for the theme's text, or the high-contrast theme's own. */
 	ka_compose_range_of(window->preedit, strlen(window->preedit), window->preedit_begin, window->preedit_end, &range);
 	theme = terminal_build_theme(window);
-	colors = ka_compose_colors_of(ka_compose_light(theme->foreground));
-	contrast = theme == &build_themes[TERMINAL_THEME_CONTRAST];
+	light = ka_compose_light(theme->foreground);
+	colors = ka_compose_colors_of(light);
+	contrast = 0;
+	if (theme == &build_themes[TERMINAL_THEME_CONTRAST])
+		contrast = 1;
 
 	/* Each character, from there, while it fits the grid and the vertex buffer. */
 	start = build->vertices;
 	at = 0U;
 	caret_found = 0;
 	caret_column = column;
+	caret_cells = 0U;
+	caret_slot = 0U;
+	caret_slot_cells = 0U;
+	caret_at_end = 0;
 	while (window->preedit[at] != '\0') {
 		/* Where the input method's cursor is, when this character is at it. */
+		caret_here = 0;
 		if (range.caret && at == range.begin) {
 			caret_found = 1;
 			caret_column = column;
+			caret_here = 1;
 		}
 
 		/* The character, and where the next one starts. */
 		in_segment = 0;
-		if (range.focused && at >= range.begin && at < range.end)
+		if (range.focused &&
+		    at >= range.begin &&
+		    at < range.end)
 			in_segment = 1;
 		codepoint = build_text_next(window->preedit, &at, &marks);
 
@@ -759,11 +865,18 @@ build_preedit(
 		/* The glyph: two slots for a wide character, with its combining characters over it. */
 		slot = build_slot(font, codepoint, marks, cells);
 
+		/* The character the cursor is at, which the kana block covers. */
+		if (caret_here) {
+			caret_slot = slot;
+			caret_slot_cells = cells;
+			caret_cells = cells;
+		}
+
 		/* The segment being converted stands out from the rest of the composed text. */
 		if (contrast && in_segment) {
 			foreground = theme->background;
 			background = theme->foreground;
-		} else if (contrast) {
+		} else if (contrast && !range.bare) {
 			foreground = theme->foreground;
 			background = theme->selection;
 		} else if (in_segment) {
@@ -774,6 +887,12 @@ build_preedit(
 			background = colors->ground & 0xffffffU;
 		}
 
+		/* A text on no ground is written as the grid's text is. */
+		if (range.bare) {
+			foreground = theme->foreground;
+			background = theme->background;
+		}
+
 		/* The character's quad, and the next cell. */
 		x = (float)(font->padding + column * font->cell_width);
 		vertex = build_quad(vertex, font, x, y, (float)(cells * font->cell_width), (float)font->cell_height, slot, foreground, background);
@@ -781,22 +900,51 @@ build_preedit(
 	}
 
 	/* The cursor after the last character, when the whole text was walked. */
-	if (range.caret && window->preedit[at] == '\0' && at == range.begin) {
+	if (range.caret &&
+	    window->preedit[at] == '\0' &&
+	    at == range.begin) {
 		caret_found = 1;
 		caret_column = column;
+		caret_at_end = 1;
+	}
+
+	/* In kana input past the last character, the block covers the grid's cells there. */
+	if (caret_found && window->kana && caret_at_end)
+		caret_cells = build_kana_under(screen, font, window, caret_column, &caret_slot, &caret_slot_cells);
+
+	/* In kana input the cursor is a block, the character reversed inside it (a character that did not fit keeps the bar). */
+	used = (size_t)(vertex - start) / TERMINAL_VERTEX_FLOATS;
+	if (caret_found && window->kana && caret_cells != 0U && used + 2U * TERMINAL_QUAD_VERTICES <= build->capacity) {
+		x = (float)(font->padding + caret_column * font->cell_width);
+		vertex = build_quad(vertex, font, x, y, (float)(caret_slot_cells * font->cell_width), (float)font->cell_height, caret_slot,
+				    theme->background, build_kana_color(theme));
+
+		/* A block wider than its glyph has a blank cell after it. */
+		if (caret_cells > caret_slot_cells) {
+			x = (float)(font->padding + (caret_column + caret_slot_cells) * font->cell_width);
+			slot = terminal_font_slot(font, ' ');
+			vertex = build_quad(vertex, font, x, y, (float)font->cell_width, (float)font->cell_height, slot,
+					    theme->background, build_kana_color(theme));
+		}
+
+		/* The block is drawn in the bar's place. */
+		return vertex;
 	}
 
 	/* The cursor's bar, over the left edge of its cell, or the grid's right edge. */
-	used = (size_t)(vertex - start) / TERMINAL_VERTEX_FLOATS;
 	if (caret_found && used + TERMINAL_QUAD_VERTICES <= build->capacity) {
 		caret_width = 2.0f;
 		x = (float)(font->padding + caret_column * font->cell_width);
 		if (caret_column >= screen->columns)
 			x -= caret_width;
+
+		/* In the composed text's ink, or the theme's. */
 		slot = terminal_font_slot(font, ' ');
 		foreground = colors->ink & 0xffffffU;
-		if (contrast)
+		if (contrast || range.bare)
 			foreground = theme->foreground;
+
+		/* A quad of the one colour. */
 		vertex = build_quad(vertex, font, x, y, caret_width, (float)font->cell_height, slot, foreground, foreground);
 	}
 
@@ -819,7 +967,79 @@ build_search_bar(
 	const struct terminal_theme *theme,
 	float *vertex)
 {
-	char text[TERMINAL_SEARCH_BYTES + 48];
+	char text[TERMINAL_SEARCH_BYTES + 128];
+	const char *pattern;
+	const char *mark;
+	size_t label;
+	size_t selected;
+	size_t caret;
+	int kana;
+
+	/* Only while the bar is open. */
+	if (window == NULL || !window->search_open)
+		return vertex;
+
+	/* The bar's words, in the user's language; what was typed starts after the label, and the block goes after it. */
+	pattern = kl_tr("Find: %s");
+	mark = strstr(pattern, "%s");
+	label = 0;
+	if (mark != NULL)
+		label = (size_t)(mark - pattern);
+	snprintf(text, sizeof(text), pattern, window->search_query);
+	caret = strlen(text);
+	selected = 0;
+	if (window->search_kept)
+		selected = caret;
+	if (window->search_length != 0U && !window->search_found)
+		snprintf(text + caret, sizeof(text) - caret, "%s", kl_tr("   not found"));
+
+	/* The blue block cursor in kana mode when nothing is being composed. */
+	kana = 0;
+	if (window->kana && window->preedit[0] == '\0')
+		kana = 1;
+
+	/* Succeeded: the bar is drawn. */
+	return build_bar(build, screen, font, theme, text, label, selected, caret, kana, vertex);
+}
+
+/* Writes the question before closing over the grid's last row, while it is shown; returns where the next quad goes. */
+static float *
+build_close_bar(
+	struct terminal_build *build,
+	const struct terminal_screen *screen,
+	struct terminal_font *font,
+	const struct terminal_window *window,
+	const struct terminal_theme *theme,
+	float *vertex)
+{
+	/* Only while the question is shown. */
+	if (window == NULL || !window->close_open)
+		return vertex;
+
+	/* Succeeded: the question is drawn, with no block of a caret. */
+	return build_bar(build, screen, font, theme, kl_tr("A program is still running. Enter: close anyway   Esc: cancel"), 0, 0, (size_t)-1, 0, vertex);
+}
+
+/*
+ * Writes a bar over the grid's last row: its words, then the bar's
+ * background to the row's end, with a caret's block at a byte of the words
+ * ((size_t)-1 for none), blue and two cells wide in kana mode.  The words
+ * from the byte from up to the byte selected (0 for none) have the selection's
+ * background.  Words past the row's end are cut.  Returns where the next quad goes.
+ */
+static float *
+build_bar(
+	struct terminal_build *build,
+	const struct terminal_screen *screen,
+	struct terminal_font *font,
+	const struct terminal_theme *theme,
+	const char *text,
+	size_t from,
+	size_t selected,
+	size_t caret,
+	int kana,
+	float *vertex)
+{
 	const float *start;
 	uint32_t codepoint;
 	uint32_t foreground;
@@ -827,34 +1047,21 @@ build_search_bar(
 	uint32_t kana_color;
 	size_t at;
 	size_t used;
-	size_t caret;
 	unsigned column;
 	unsigned cells;
 	unsigned slot;
 	unsigned marks;
 	unsigned caret_cells;
 	int wide;
-	int kana;
 	int next_blank;
 	float x;
 	float y;
 
-	/* Only while the bar is open, on a grid with a row for it. */
-	if (window == NULL ||
-	    !window->search_open ||
-	    screen->rows == 0U)
+	/* Only on a grid with a row for it. */
+	if (screen->rows == 0U)
 		return vertex;
 
-	/* The bar's words; the block goes after the text looked for. */
-	snprintf(text, sizeof(text), "Find: %s", window->search_query);
-	caret = strlen(text);
-	if (window->search_length != 0U && !window->search_found)
-		snprintf(text + caret, sizeof(text) - caret, "   not found");
-
-	/* Uses the blue block cursor in kana mode when nothing is being composed. */
-	kana = 0;
-	if (window->kana && window->preedit[0] == '\0')
-		kana = 1;
+	/* The colour of the blue block cursor of kana mode. */
 	kana_color = build_kana_color(theme);
 
 	/* The last row of the grid, from its first column. */
@@ -886,7 +1093,7 @@ build_search_bar(
 
 				/* Extends to a second cell when it fits and the next character is blank or the end. */
 				next_blank = 0;
-				if (at >= sizeof(text) || text[at] == '\0' || text[at] == ' ')
+				if (text[at] == '\0' || text[at] == ' ')
 					next_blank = 1;
 				if (column + 1U < screen->columns && next_blank)
 					caret_cells = 1U;
@@ -896,10 +1103,12 @@ build_search_bar(
 		} else if (caret_cells > 0U) {
 			/* Draws the second cell of the kana caret, consuming one space so following text stays aligned. */
 			background = kana_color;
-			if (at < sizeof(text) && text[at] == ' ')
+			if (text[at] == ' ')
 				at++;
 			caret_cells--;
-		} else if (at < sizeof(text) && text[at] != '\0') {
+		} else if (text[at] != '\0') {
+			if (at >= from && at < selected)
+				background = theme->selection;
 			codepoint = build_text_next(text, &at, &marks);
 		}
 

@@ -22,7 +22,7 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `aio_suspend` | aio.h | Base | supported | P | declared, defined in libc (`src/libc/aio.c:145`); a submitted request has completed, so it returns 0 at once when any request of the list was submitted, and otherwise waits out the timeout and fails with `EAGAIN` |
 | `aio_write` | aio.h | Base | partial | R | same as `aio_read()` |
 | `call_once` | threads.h | Base | supported | P | declared, defined in libc (`src/libc/pthread.c:3053`) |
-| `clock_getcpuclockid` | time.h | CPT | n/a | P | not declared and not defined; the option is reported unsupported (`_POSIX_CPUTIME` is -1) |
+| `clock_getcpuclockid` | time.h | CPT | supported | H | src/libc/posix.c: 0 and the caller's own process ID give `CLOCK_PROCESS_CPUTIME_ID`; another process is `EPERM` (the standard allows it) and a missing one `ESRCH`; the kernel counts at every context switch (src/kern/sched/sched.c). The C library source was run in `tests/cpu-clock-libc-host-test.sh`; not run on a target |
 | `cnd_broadcast` | threads.h | Base | supported | P | declared, defined in libc (`src/libc/pthread.c:3064`) |
 | `cnd_destroy` | threads.h | Base | supported | P | declared, defined in libc (`src/libc/pthread.c:3080`) |
 | `cnd_init` | threads.h | Base | supported | P | declared, defined in libc (`src/libc/pthread.c:3090`) |
@@ -30,7 +30,7 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `cnd_timedwait` | threads.h | Base | supported | P | declared, defined in libc (`src/libc/pthread.c:3122`) |
 | `cnd_wait` | threads.h | Base | supported | P | declared, defined in libc (`src/libc/pthread.c:3140`) |
 | `lio_listio` | aio.h | Base | partial | R | src/libc/aio.c: each entry is submitted as `aio_read()` or `aio_write()` submits it (a `LIO_NOP` or null entry is skipped) and announced with its own `sigevent`, so the limits of `aio_read()` hold. With `LIO_NOWAIT` the `sigevent` of the call (`SIGEV_SIGNAL` or `SIGEV_THREAD`) is announced after the last entry, and is checked before any entry starts; with `LIO_WAIT` it is ignored. A refused or unknown entry, or with `LIO_WAIT` a transfer that failed, makes the call fail with `EIO` after the other entries have run |
-| `mlock` | sys/mman.h | MLR | supported | R | src/kern/vm/vmspace-lock.c keeps the pages out of swap, within `RLIMIT_MEMLOCK` and a system-wide limit; unwritten pages of file mappings can still leave the cache, and `_POSIX_MEMLOCK_RANGE` is -1, so the option is implemented and not advertised |
+| `mlock` | sys/mman.h | MLR | supported | R | src/kern/vm/vmspace-lock.c keeps the pages out of swap, within `RLIMIT_MEMLOCK` and a system-wide limit, and the pages of file mappings in the cache; `_POSIX_MEMLOCK_RANGE` is -1, so the option is implemented and not advertised |
 | `mlockall` | sys/mman.h | ML | n/a | P | not declared and not defined; the option is reported unsupported (`_POSIX_MEMLOCK` is -1) |
 | `mq_close` | mqueue.h | MSG | supported | R | src/libc/mqueue.c and `posix_mq_file_ops` in src/kern/ipc/posix-mq.c: probes the descriptor with a `getattr` (`EBADF` when it is not a queue), forgets a `SIGEV_THREAD` registration made through it, then closes the file descriptor (not a cancellation point); the kernel removes a notification registration that was made through the file when the registering process closes a descriptor of it, and the queue lives on while another descriptor or its name holds it |
 | `mq_getattr` | mqueue.h | MSG | supported | R | src/libc/mqueue.c and `mq_getattr` in src/kern/ipc/posix-mq.c: `mq_flags` is `O_NONBLOCK` of the open description or 0, `mq_maxmsg` and `mq_msgsize` are the creation values, `mq_curmsgs` counts a message that a sender is still copying in; a null `attr` is `EINVAL` here |
@@ -99,7 +99,7 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `pthread_detach` | pthread.h | Base | supported | P | declared, defined in libc (`src/libc/pthread.c:730`) |
 | `pthread_equal` | pthread.h | Base | supported | P | declared, defined in libc (`src/libc/pthread.c:928`) |
 | `pthread_exit` | pthread.h | Base | supported | P | declared, defined in libc (`src/libc/pthread.c:646`); kernel call `thread_exit` |
-| `pthread_getcpuclockid` | pthread.h, time.h | TCT | n/a | P | not declared and not defined; the option is reported unsupported (`_POSIX_THREAD_CPUTIME` is -1) |
+| `pthread_getcpuclockid` | pthread.h, time.h | TCT | supported | H | src/libc/pthread.c: the clock of a thread of the calling process (the thread number with `KERN_CLOCK_THREAD_CPUTIME`); `ESRCH` when the thread is gone. The C library source was run in `tests/cpu-clock-libc-host-test.sh`; not run on a target |
 | `pthread_getschedparam` | pthread.h | TPS | supported | P | declared, defined in libc (`src/libc/pthread.c:1401`) |
 | `pthread_getspecific` | pthread.h | Base | supported | P | declared, defined in libc (`src/libc/pthread.c:2827`) |
 | `pthread_join` | pthread.h | Base | supported | P | declared, defined in libc (`src/libc/pthread.c:679`); kernel call `thread_join` |

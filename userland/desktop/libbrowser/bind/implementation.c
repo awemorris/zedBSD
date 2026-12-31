@@ -89,6 +89,55 @@ bind_document_implementation(
 	return implementation_of_document(realm, (struct dom_document *)node, result);
 }
 
+/*
+ * Makes an empty Document without a window, standing where the objects of a
+ * given document's nodes are made: with its prototypes, its hooks and its
+ * context.  Scripts are off in it, and defaultView is null.
+ *
+ * The caller roots the source, and the new document before its next allocation.
+ */
+int
+bind_document_windowless(
+	struct vm_realm *realm,
+	struct dom_document *source,
+	struct dom_document **created)
+{
+	struct implementation_state *state;
+	struct dom_document *document;
+	vm_value wrapper;
+	size_t mark;
+	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &wrapper);
+
+	/* The source's implementation keeps the prototypes a document made from it takes. */
+	status = implementation_of_document(realm, source, &wrapper);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	status = implementation_this(realm, wrapper, &state);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* The new document. */
+	document = dom_document_create(state->document->heap);
+	if (document == NULL)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+
+	/* The hooks of a document script made: no view, the source's prototypes, policy and context. */
+	document->binding_prototypes = state->prototypes;
+	document->attribute_changed = bind_environment_attribute_mutation;
+	document->style_admitted = state->document->style_admitted;
+	document->slot_changed = bind_mutation_slot_changed;
+	document->context = state->document->context;
+	dom_document_hooks_follow(document);
+
+	/* Succeeded: the caller receives the empty document. */
+	*created = document;
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
 /* Gives a Document's implementation, which is made the first time. */
 static int
 implementation_of_document(
@@ -325,6 +374,7 @@ implementation_document(
 	struct vm_string *uri;
 	struct vm_string *qualified;
 	struct vm_cell *roots[3];
+	struct wb_units units;
 	vm_value given;
 	unsigned index;
 	unsigned registered;
@@ -378,9 +428,18 @@ implementation_document(
 			goto cleanup;
 		}
 	} else {
-		status = bind_to_atom(realm, given, 0, &qualified);
-		if (status != 0)
+		wb_units_init(&units);
+		status = bind_value_to_units(realm, given, &units);
+		if (status != 0) {
+			wb_units_release(&units);
 			goto cleanup;
+		}
+		qualified = vm_atom_from_units(realm->heap, units.data, units.length);
+		wb_units_release(&units);
+		if (qualified == NULL) {
+			status = ENOMEM;
+			goto cleanup;
+		}
 	}
 
 	/* Nullable DocumentType conversion rejects nodes of any other native kind. */
@@ -395,20 +454,12 @@ implementation_document(
 	}
 
 	/* A detached Document has no view, but its prototypes retain its relevant realm. */
-	document = dom_document_create(state->document->heap);
-	if (document == NULL) {
-		status = ENOMEM;
+	status = bind_document_windowless(realm, state->document, &document);
+	if (status != 0)
 		goto cleanup;
-	}
 
 	/* Protect the new Document until its wrapper and root are installed. */
 	roots[1] = &document->node.cell;
-	document->binding_prototypes = state->prototypes;
-	document->attribute_changed = bind_environment_attribute_mutation;
-	document->style_admitted = state->document->style_admitted;
-	document->slot_changed = bind_mutation_slot_changed;
-	document->context = state->document->context;
-	dom_document_hooks_follow(document);
 	document->content = DOM_CONTENT_XML;
 
 	/* Only the exact HTML/SVG namespace identities select their XML MIME types. */
@@ -468,6 +519,54 @@ cleanup:
 
 	/* Succeeded: the detached XML Document is fully assembled. */
 	return 0;
+}
+
+/* Makes an empty XML Document of the window's realm (new Document()), a subclass's when new.target is one. */
+int
+bind_document_construct(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct vm_object *prototype;
+	vm_value implementation;
+	vm_value names[2];
+	vm_value made;
+	size_t mark;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Keeps in slots what is read after a call that may collect. */
+	window = bind_window_of(realm);
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &implementation);
+	vm_pin_local(realm->heap, &made);
+
+	/* The Document createDocument makes without a namespace or a root. */
+	status = implementation_of_document(realm, window->document, &implementation);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	names[0] = VM_VALUE_NULL;
+	names[1] = VM_VALUE_NULL;
+	status = implementation_document(realm, implementation, names, 2, &made);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* It is a plain Document, not an XMLDocument. */
+	status = vm_construct_prototype(realm, realm->new_target, window->prototypes[BIND_DOCUMENT], &prototype);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	vm_object_put_prototype(realm->heap, vm_object_now(vm_object_of(made)), prototype);
+
+	/* Succeeded: the Document is made. */
+	*result = made;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Appends a new HTML element of a name to a parent node, reporting it (NULL when the heap is exhausted). */
@@ -542,18 +641,10 @@ implementation_html_document(
 	}
 
 	/* A detached HTML Document has no view, but its prototypes retain its relevant realm. */
-	document = dom_document_create(state->document->heap);
-	if (document == NULL) {
-		status = ENOMEM;
+	status = bind_document_windowless(realm, state->document, &document);
+	if (status != 0)
 		goto cleanup;
-	}
 	roots[1] = &document->node.cell;
-	document->binding_prototypes = state->prototypes;
-	document->attribute_changed = bind_environment_attribute_mutation;
-	document->style_admitted = state->document->style_admitted;
-	document->slot_changed = bind_mutation_slot_changed;
-	document->context = state->document->context;
-	dom_document_hooks_follow(document);
 
 	/* The doctype, then the root with its head (and title) and body. */
 	name = vm_atom_from_ascii(document->heap, "html");
@@ -972,6 +1063,7 @@ implementation_parse(
 		if (status != 0)
 			goto cleanup;
 		html_parser_set_shadow_roots(parser, unsafe);
+		html_parser_set_detached(parser);
 		status = html_parser_feed(parser, units.data, units.length);
 		if (status == 0)
 			status = html_parser_finish(parser);
@@ -1230,6 +1322,46 @@ bind_implementation_natives(
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 	status = js_builtin_value(realm, vm_object_of(natives_value), "serializeXml", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* The native getHTML() writes with. */
+	status = js_builtin_function(realm, "getHTML", 2, bind_get_html, NULL, &function);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	status = js_builtin_value(realm, vm_object_of(natives_value), "getHTML", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* The native the engine's editing puts markup with, which asks no TrustedHTML of it. */
+	status = js_builtin_function(realm, "putMarkup", 2, bind_markup_put, NULL, &function);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	status = js_builtin_value(realm, vm_object_of(natives_value), "putMarkup", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* The native the prelude's sinks judge a page's string with. */
+	status = js_builtin_function(realm, "trustedString", 3, bind_trusted_string, NULL, &function);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	status = js_builtin_value(realm, vm_object_of(natives_value), "trustedString", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* The native innerText judges a script's text with. */
+	status = js_builtin_function(realm, "trustedInnerText", 2, bind_trusted_inner_text, NULL, &function);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	status = js_builtin_value(realm, vm_object_of(natives_value), "trustedInnerText", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* The native innerText asks whether the content of an element is skipped with. */
+	status = js_builtin_function(realm, "skipsContent", 1, bind_skips_content, NULL, &function);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	status = js_builtin_value(realm, vm_object_of(natives_value), "skipsContent", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 

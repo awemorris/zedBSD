@@ -1,0 +1,5 @@
+# The seat management client library.
+name=libseat
+version=0.9.3
+license=MIT
+files=LICENSE

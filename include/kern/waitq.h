@@ -80,6 +80,14 @@ void
 waitq_wake_one(
 	struct wait_queue *queue);
 
+/*
+ * Wakes the longest-waiting thread like waitq_wake_one(), and returns it,
+ * or NULL when nobody sleeps.
+ */
+struct thread *
+waitq_wake_head(
+	struct wait_queue *queue);
+
 void
 waitq_wake_all(
 	struct wait_queue *queue);

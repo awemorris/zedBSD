@@ -1,0 +1,25 @@
+#version 450
+// 8 storage buffers in one stage.
+// Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) buffer B0 { uint v[]; } b0;
+layout(set = 0, binding = 1, std430) buffer B1 { uint v[]; } b1;
+layout(set = 0, binding = 2, std430) buffer B2 { uint v[]; } b2;
+layout(set = 0, binding = 3, std430) buffer B3 { uint v[]; } b3;
+layout(set = 0, binding = 4, std430) buffer B4 { uint v[]; } b4;
+layout(set = 0, binding = 5, std430) buffer B5 { uint v[]; } b5;
+layout(set = 0, binding = 6, std430) buffer B6 { uint v[]; } b6;
+layout(set = 0, binding = 7, std430) buffer B7 { uint v[]; } b7;
+void main()
+{
+	uint x = gl_GlobalInvocationID.x;
+	uint a = 0u;
+	a = a * 31u + b0.v[x];
+	a = a * 31u + b1.v[x];
+	a = a * 31u + b2.v[x];
+	a = a * 31u + b3.v[x];
+	a = a * 31u + b4.v[x];
+	a = a * 31u + b5.v[x];
+	a = a * 31u + b6.v[x];
+	b7.v[x] = a;
+}

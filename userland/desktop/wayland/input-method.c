@@ -231,6 +231,7 @@ static size_t ime_put_string(unsigned char *payload, size_t offset, const char *
 static int ime_read_string(const unsigned char *bytes, size_t size, size_t offset, char **text, size_t *next);
 static uint32_t ime_word(const unsigned char *bytes, size_t offset);
 static void ime_set_text(char **field, const char *text);
+static void ime_pending_clear(struct kwl_ime *ime);
 static void ime_app_key(struct kwl_server *server, char *key, size_t size);
 static struct kwl_ime_app *ime_app_find(struct kwl_ime *ime, const char *key);
 static struct kwl_ime_app *ime_app_add(struct kwl_ime *ime, const char *key);
@@ -437,6 +438,9 @@ kwl_ime_object_gone(
 			ime->method = NULL;
 			ime->activated = 0;
 			ime->active = NULL;
+
+			/* What it set and never committed must not reach the next method's commit. */
+			ime_pending_clear(ime);
 		}
 
 		break;
@@ -658,10 +662,16 @@ kwl_ime_key_early(
 		 * yet, so the input method has it then too.
 		 */
 		order = strcmp(ime->language, "ja");
-		if (order != 0 || ime->composing || ime->watching)
+		if (order != 0 ||
+		    ime->composing ||
+		    ime->watching)
 			return 0;
+
+		/* With a modifier held it is the input method's too. */
 		if ((modifiers & (IME_MODIFIER_SHIFT | IME_MODIFIER_CONTROL | IME_MODIFIER_ALT | IME_MODIFIER_META)) != 0U)
 			return 0;
+
+		/* Chooses direct input. */
 		ime_select(server, "direct");
 		break;
 	case IME_KEY_KATAKANAHIRAGANA:
@@ -681,10 +691,13 @@ kwl_ime_key_early(
 		 * nothing with it.
 		 */
 		order = strcmp(ime->language, "ja");
-		if (order == 0 && (ime->composing || ime->watching) &&
+		if (order == 0 &&
+		    (ime->composing || ime->watching) &&
 		    (modifiers & (IME_MODIFIER_SHIFT | IME_MODIFIER_CONTROL)) != 0U &&
 		    (modifiers & (IME_MODIFIER_ALT | IME_MODIFIER_META)) == 0U)
 			return 0;
+
+		/* Else to direct input, which commits what is composed. */
 		ime_select(server, "direct");
 		break;
 	case IME_KEY_HANJA:
@@ -917,6 +930,10 @@ kwl_ime_field_changed(
  * Gives a key press to the input method before the compositor's own text field
  * takes it, while the field is the text input served (the place of
  * kwl_ime_key_grab for an application's).  Returns nonzero when taken.
+ *
+ * The field takes no key with Alt or Super: the desktop's shortcuts come
+ * first, and a key none of them used reaches the input method through
+ * kwl_ime_key_grab as before.
  */
 int
 kwl_ime_field_key(
@@ -929,6 +946,10 @@ kwl_ime_field_key(
 
 	/* Only while the field is served. */
 	if (server->ime == NULL || server->ime->active != &ime_field)
+		return 0;
+
+	/* A press with Alt or Super is the desktop's (the release has already found its way in kwl_ime_key_early). */
+	if (state != 0U && (server->modifiers & (IME_MODIFIER_ALT | IME_MODIFIER_META)) != 0U)
 		return 0;
 
 	/* The input method's grab, as for an application. */
@@ -1388,7 +1409,9 @@ kwl_ime_mode(
 
 	/* No input method, one not heard yet or one passed by: keys go straight in. */
 	ime = server->ime;
-	if (ime == NULL || ime->status == NULL || ime->bypass)
+	if (ime == NULL ||
+	    ime->status == NULL ||
+	    ime->bypass)
 		return KWL_IME_MODE_DIRECT;
 
 	/* Only the text input it serves (not a secret field, nor one the compositor took the keyboard from). */
@@ -1418,6 +1441,7 @@ kwl_ime_field_mode_tick(
 	if (ime == NULL)
 		return;
 
+	/* Its mode now; an unchanged one marks nothing. */
 	mode = kwl_ime_mode(server, &ime_field);
 	if (mode == ime->field_mode)
 		return;
@@ -1532,8 +1556,7 @@ ime_started(
 }
 
 /*
- * Makes the input method's end of the pair a connection, as accept_client
- * does for the socket's (main.c).
+ * Makes the input method's end of the pair a connection (client-lend.c).
  */
 static struct kwl_client *
 ime_connect(
@@ -1541,41 +1564,17 @@ ime_connect(
 	int descriptor)
 {
 	struct kwl_client *client;
-	struct kwl_object *display;
-	int flags;
 
-	/* The connection is read without waiting, like every other. */
-	flags = fcntl(descriptor, F_GETFL);
-	if (flags >= 0)
-		flags = fcntl(descriptor, F_SETFL, flags | O_NONBLOCK);
-	if (flags < 0) {
-		printf("KWL IME spawn-failed step=nonblock errno=%d\n", errno);
-		close(descriptor);
-		return NULL;
-	}
-
-	/* The connection's state. */
-	client = calloc(1, sizeof(*client));
+	/* The connection; a lack of memory says nothing, a descriptor not made ready is logged. */
+	client = kwl_client_lend(server, descriptor);
 	if (client == NULL) {
-		close(descriptor);
+		if (errno != ENOMEM)
+			printf("KWL IME spawn-failed step=nonblock errno=%d\n", errno);
 		return NULL;
 	}
 
 	/* It is the input method's: only it sees the input method's globals. */
-	client->fd = descriptor;
-	client->server = server;
-	client->number = ++server->client_serial;
-	client->connected_ms = kwl_milliseconds();
 	client->ime = 1;
-	client->next = server->clients;
-	server->clients = client;
-
-	/* The display, the connection's first object. */
-	display = kwl_create(client, 1, KWL_DISPLAY, 1);
-	if (display == NULL) {
-		kwl_client_destroy(client);
-		return NULL;
-	}
 
 	/* Succeeded: the connection is served from the next pass. */
 	printf("KWL CLIENT client=%llu fd=%d ime=1\n", (unsigned long long)client->number, descriptor);
@@ -1625,8 +1624,7 @@ ime_lost(
 	ime->bypass = 0;
 	strcpy(ime->language, "direct");
 	ime_asked_forget(ime);
-	ime_set_text(&ime->pending_commit, NULL);
-	ime_set_text(&ime->pending_preedit, NULL);
+	ime_pending_clear(ime);
 	ime_set_text(&ime->preedit_shown, NULL);
 	ime->client = NULL;
 
@@ -1937,6 +1935,8 @@ ime_status_request(
 			 */
 			if (ime->asked_count != 0U)
 				ime->asked_count--;
+
+			/* No answer is awaited: the application's language is this one. */
 			if (ime->asked_count == 0U) {
 				ime_asked_forget(ime);
 				ime_app_remember(ime);
@@ -2111,12 +2111,7 @@ ime_apply(
 	}
 
 	/* The pending state starts again from nothing. */
-	ime_set_text(&ime->pending_commit, NULL);
-	ime_set_text(&ime->pending_preedit, NULL);
-	ime->pending_begin = 0;
-	ime->pending_end = 0;
-	ime->pending_before = 0;
-	ime->pending_after = 0;
+	ime_pending_clear(ime);
 }
 
 /*
@@ -2638,6 +2633,7 @@ static void
 ime_asked_forget(
 	struct kwl_ime *ime)
 {
+	/* No language is asked for, and no answer counted. */
 	ime->asked[0] = '\0';
 	ime->asked_count = 0U;
 }
@@ -2776,6 +2772,21 @@ ime_set_text(
 }
 
 /*
+ * Empties what the input method set for its next commit.
+ */
+static void
+ime_pending_clear(
+	struct kwl_ime *ime)
+{
+	ime_set_text(&ime->pending_commit, NULL);
+	ime_set_text(&ime->pending_preedit, NULL);
+	ime->pending_begin = 0;
+	ime->pending_end = 0;
+	ime->pending_before = 0;
+	ime->pending_after = 0;
+}
+
+/*
  * Writes the key of whose language is chosen now (ws095-p016): empty for
  * the desktop (no window has the keyboard, or the desktop surface has it),
  * "app:" and the application ID of the window with the keyboard, or
@@ -2867,10 +2878,14 @@ ime_app_remember(
 	struct kwl_ime *ime)
 {
 	struct kwl_ime_app *app;
+	const char *language;
+
+	/* The language chosen now. */
+	language = ime_chosen_language(ime);
 
 	/* The desktop's. */
 	if (ime->focus_key[0] == '\0') {
-		(void)snprintf(ime->desktop_language, sizeof(ime->desktop_language), "%s", ime_chosen_language(ime));
+		(void)snprintf(ime->desktop_language, sizeof(ime->desktop_language), "%s", language);
 		ime->desktop_known = 1;
 		return;
 	}
@@ -2879,7 +2894,9 @@ ime_app_remember(
 	app = ime_app_find(ime, ime->focus_key);
 	if (app == NULL)
 		app = ime_app_add(ime, ime->focus_key);
-	(void)snprintf(app->language, sizeof(app->language), "%s", ime_chosen_language(ime));
+
+	/* The application's language is the one chosen now. */
+	(void)snprintf(app->language, sizeof(app->language), "%s", language);
 }
 
 /*

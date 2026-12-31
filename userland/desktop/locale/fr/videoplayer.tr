@@ -1,0 +1,46 @@
+# Video Player's texts in fr (domain videoplayer).
+# The menu (main.c's table).
+msg	File	Fichier
+msg	Open...	Ouvrir...
+msg	Close	Fermer
+msg	Quit Video Player	Quitter Lecteur vidéo
+msg	Playback	Lecture
+msg	Play or Pause	Lire ou mettre en pause
+msg	Stop	Arrêter
+msg	Back 10 Seconds	Reculer de 10 secondes
+msg	Forward 10 Seconds	Avancer de 10 secondes
+msg	View	Présentation
+msg	Full Screen	Plein écran
+# The file chooser.
+msg	Videos	Vidéos
+msg	All Files	Tous les fichiers
+msg	Open Video	Ouvrir une vidéo
+# The window.
+msg	Video Player	Lecteur vidéo
+msg	{1} — Video Player	{1} — Lecteur vidéo
+msg	Play	Lire
+msg	Pause	Pause
+msg	Open…	Ouvrir…
+msg	Open a video with Ctrl+O, or from Files	Ouvrez une vidéo avec Ctrl+O ou depuis Fichiers
+msg	Playback stopped because the media could not be decoded.	La lecture s’est arrêtée car le média n’a pas pu être décodé.
+# The notices for a file that cannot be played.
+msg	Playing video needs FFmpeg's libavcodec, which is not installed.	La lecture de vidéos nécessite libavcodec de FFmpeg, qui n’est pas installé.
+msg	This version of libavcodec is not supported.	Cette version de libavcodec n’est pas prise en charge.
+msg	Video decoding is unavailable on this system.	Le décodage vidéo n’est pas disponible sur ce système.
+msg	This media format is not supported.	Ce format de média n’est pas pris en charge.
+msg	The video decoder is busy. Try again after closing another video.	Le décodeur vidéo est occupé. Fermez une autre vidéo et réessayez.
+msg	The video's format is not supported.	Le format de la vidéo n’est pas pris en charge.
+msg	This file is not a video Video Player can play.	Ce fichier n’est pas une vidéo que Lecteur vidéo puisse lire.
+msg	The file is no longer there.	Le fichier n’existe plus.
+msg	You do not have permission to open this file.	Vous n’avez pas l’autorisation d’ouvrir ce fichier.
+msg	The file could not be opened: {1}.	Impossible d’ouvrir le fichier : {1}.
+# The system's reasons (strerror), said after a failure.
+msg	No such file or directory	Aucun fichier ou dossier de ce type
+msg	Permission denied	Permission refusée
+msg	No space left on device	Aucun espace libre sur le périphérique
+msg	Read-only file system	Système de fichiers en lecture seule
+msg	Input/output error	Erreur d’entrée/sortie
+msg	File exists	Le fichier existe déjà
+msg	Is a directory	Est un dossier
+msg	Operation not permitted	Opération non autorisée
+msg	Cannot allocate memory	Impossible d’allouer la mémoire

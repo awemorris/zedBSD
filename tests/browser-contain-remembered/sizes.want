@@ -1,0 +1,33 @@
+TT [auto] 100x50 hidden 100x50
+TT [auto] turned 50x100
+TT [width] 100x50 hidden 100x4
+TT [width] turned 3x4
+TT [none] 100x50 hidden 100x50
+TT [none] turned 50x100
+TT [] 100x50 hidden 0x0
+TT [] turned 0x0
+TT [auto size] 1x2 hidden 1x2
+TT [auto size] turned 2x1
+TT [auto vertical] 100x50 hidden 100x50
+TT [auto vertical] turned 50x100
+TT [width vertical] 100x50 hidden 100x4
+TT [width vertical] turned 3x4
+TT [auto flex] 100x50 hidden 100x50
+TT [auto flex] turned 50x100
+TT [auto pad] 110x60 hidden 110x60
+TT [auto pad] turned 60x110
+TT [auto zoom] 100x50 hidden 100x50
+TT [auto zoom] turned 50x100
+TT made 100x50
+TT hidden at once 1x2
+TT changed 100x30
+TT hidden with the older size 100x50
+TT after display none 100x50
+TT without auto 0x0
+TT with auto again 1x2
+TT put back at once 100x50
+TT put back later 1x2
+TT after a while 100x50
+TT contained 7x8
+TT contained and hidden 1x2
+TT end

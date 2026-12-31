@@ -24,6 +24,7 @@
 #include "kern/klog.h"
 #include "kern/platform/driver-startup.h"
 #include "drivers/disklabel/disklabel.h"
+#include "drivers/platform/pcat/cmos-clock.h"
 #include "drivers/platform/pcat/pcat-ide.h"
 #include "drivers/pci/pci-pcat.h"
 #include "drivers/platform/pcat/ps2-8042.h"
@@ -38,6 +39,10 @@
 
 #if CONFIG_DRIVER_TYPEC
 #include <drivers/typec/ucsi-acpi.h>
+#endif
+
+#if CONFIG_DRIVER_TPM
+#include <drivers/tpm/tpm-acpi.h>
 #endif
 
 #if CONFIG_DRIVER_PCI_ACE
@@ -246,6 +251,9 @@ kern_platform_init(
 	unsigned slot;
 	unsigned i;
 	int err;
+#if CONFIG_DRIVER_TPM && CONFIG_DRIVER_ACPI
+	int tpm_error;
+#endif
 
 	count = 0;
 
@@ -340,6 +348,19 @@ kern_platform_init(
 #endif
 
 	/*
+	 * Looks for the TPM 2.0 the firmware describes, once the namespace
+	 * that holds its device is loaded.  The driver says why it leaves a
+	 * chip alone; a machine without a TPM says nothing.
+	 */
+#if CONFIG_DRIVER_TPM && CONFIG_DRIVER_ACPI
+	if (err == 0) {
+		tpm_error = drv_tpm_acpi_attach();
+		if (tpm_error == 0)
+			kern_log_boot_step("the TPM is attached");
+	}
+#endif /* CONFIG_DRIVER_TPM && CONFIG_DRIVER_ACPI */
+
+	/*
 	 * Starts the USB-C connectors' UCSI driver on the
 	 * namespace, once the Embedded Controller its _STA and _DSM read is
 	 * attached.  A platform without a UCSI device (ENODEV) has none.
@@ -353,6 +374,9 @@ kern_platform_init(
 		kern_log_boot_step("UCSI is attached");
 	}
 #endif /* CONFIG_DRIVER_TYPEC */
+
+	/* The kernel sets the CMOS clock too when clock_settime() sets the time. */
+	kern_clock_set_rtc_writer(drv_pcat_cmos_clock_write);
 
 	/*
 	 * Reaches the firmware's variables when the loader moved UEFI's runtime

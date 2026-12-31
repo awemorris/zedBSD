@@ -31,13 +31,31 @@
  */
 struct json_parser {
 	struct vm_realm *realm;
-	const struct vm_string *text;
+	vm_value text;
 	uint32_t position;
 	unsigned depth;
 	vm_value root_value;
 	vm_value holder;
 	vm_value root_key;
 	vm_value reviver;
+
+	/* With a reviver, what was read where: a record of each value, the last one's index and the last container's members. */
+	int recording;
+	struct wb_vector records;
+	size_t record;
+	vm_value shadow;
+};
+
+/*
+ * What JSON.parse read at one place, for the reviver's third argument: the
+ * value, its place in the text and, for an object or an array, an object
+ * with no prototype that maps each member's key to the member's record.
+ */
+struct json_record {
+	vm_value value;
+	vm_value shadow;
+	uint32_t start;
+	uint32_t end;
 };
 
 /* One recursive parser container retains names and children before they are installed in its object. */
@@ -47,6 +65,7 @@ struct json_parse_roots {
  vm_value name;
  vm_value key;
  vm_value member;
+ vm_value shadow;
 };
 
 /* One reviver operation retains its saved value independently of callback mutations to the holder. */
@@ -58,6 +77,8 @@ struct json_reviver_roots {
  vm_value value;
  vm_value name;
  vm_value key_value;
+ struct json_parser *parser;
+ size_t record;
 };
 
 /*
@@ -92,9 +113,12 @@ struct json_property_roots {
 
 static int json_parse(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int json_stringify(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int json_raw(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int json_is_raw(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int json_raw_inner(struct json_parser *parser, const vm_value *args, unsigned count, vm_value *result);
 static int json_fail(struct json_parser *parser, const char *message);
 static int json_fail_token(struct json_parser *parser);
-static int json_append_units(const struct vm_string *text, uint32_t first, uint32_t end, struct wb_units *out);
+static int json_append_units(const struct vm_text *text, uint32_t first, uint32_t end, struct wb_units *out);
 static int json_append_ascii(struct wb_units *out, const char *ascii);
 static void json_skip_space(struct json_parser *parser);
 static uint16_t json_peek(const struct json_parser *parser);
@@ -104,7 +128,11 @@ static int json_array(struct json_parser *parser, vm_value *value);
 static int json_string(struct json_parser *parser, vm_value *value);
 static int json_number(struct json_parser *parser, vm_value *value);
 static int json_word(struct json_parser *parser, const char *word, vm_value word_value, vm_value *value);
-static int json_internalize(struct vm_realm *realm, vm_value reviver, vm_value holder, vm_value key, vm_value *result, unsigned depth);
+static int json_record_push(struct json_parser *parser, vm_value value, uint16_t first, uint32_t start);
+static int json_record_member(struct json_parser *parser, vm_value shadow, vm_value key);
+static size_t json_record_child(struct json_parser *parser, size_t record, vm_value key);
+static void json_trace_records(struct vm_heap *heap, void *context);
+static int json_internalize(struct json_parser *parser, vm_value holder, vm_value key, size_t record, vm_value *result, unsigned depth);
 static int json_property(struct json_writer *writer, vm_value holder, vm_value key, int *written);
 static int json_quote(struct json_writer *writer, const struct vm_string *string);
 static int json_serialize_object(struct json_writer *writer, vm_value object);
@@ -117,19 +145,16 @@ static int json_property_list(struct json_writer *writer, vm_value replacer);
 static int json_space(struct json_writer *writer, vm_value space);
 
 static void json_trace_values(struct vm_heap *heap, void *context);
-static void json_trace_writer(struct vm_heap *heap, void *context);
-static void json_trace_property(struct vm_heap *heap, void *context);
 static int json_property_inner(struct json_property_roots *roots, int *written);
+static int json_raw_write(struct json_writer *writer, vm_value raw);
 static int json_property_list_inner(struct json_property_roots *roots);
 
-static void json_trace_parser(struct vm_heap *heap, void *context);
-static void json_trace_parse_frame(struct vm_heap *heap, void *context);
-static void json_trace_reviver(struct vm_heap *heap, void *context);
 static int json_parse_inner(struct json_parser *parser, const vm_value *args, unsigned count, vm_value *result);
 static int json_parse_container(struct json_parser *parser, vm_value *value, int is_array);
 static int json_object_inner(struct json_parse_roots *roots, vm_value *value);
 static int json_array_inner(struct json_parse_roots *roots, vm_value *value);
 static int json_internalize_inner(struct json_reviver_roots *roots, vm_value *result, unsigned depth);
+static int json_context(struct json_reviver_roots *roots, vm_value *context);
 static int json_enumerable_keys(struct vm_realm *realm, vm_value object, struct wb_vector *keys);
 
 /*
@@ -164,6 +189,16 @@ js_builtin_install_json(
 
 	/* Adds serialization to the same published JSON object. */
 	error = js_builtin_method(realm, vm_object_of(json), "stringify", 3, json_stringify);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+
+	/* A text that stringify writes as it stands, and the test for one. */
+	error = js_builtin_method(realm, vm_object_of(json), "rawJSON", 1, json_raw);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+
+	/* Tells an object that rawJSON made from any other value. */
+	error = js_builtin_method(realm, vm_object_of(json), "isRawJSON", 1, json_is_raw);
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
 
@@ -215,107 +250,14 @@ json_trace_values(
 {
 	struct wb_vector *values;
 	size_t index;
-	vm_value value;
+	vm_value *slot;
 
 	/* Only published vector entries contain valid VM values. */
 	values = context;
 	for (index = 0; index < values->count; index++) {
-		value = *(vm_value *)wb_vector_at(values, index);
-		vm_heap_mark_value(heap, value);
+		slot = wb_vector_at(values, index);
+		vm_heap_visit_value(heap, slot);
 	}
-}
-
-/* Retain the full active serialization, including objects detached from their original parents. */
-static void
-json_trace_writer(
-	struct vm_heap *heap,
-	void *context)
-{
-	struct json_writer *writer;
-
-	/* Managed realm ownership and serialized ancestors outlive every nested VM call. */
-	writer = context;
-	if (writer->realm->managed)
-		vm_heap_mark(heap, &writer->realm->cell);
-	vm_heap_mark_value(heap, writer->replacer);
-	vm_heap_mark_value(heap, writer->keys);
-	vm_heap_mark_value(heap, writer->holder);
-	vm_heap_mark_value(heap, writer->root_key);
-	json_trace_values(heap, &writer->stack);
-}
-
-/* Retain callback results independently of the VM call frames which produced them. */
-static void
-json_trace_property(
-	struct vm_heap *heap,
-	void *context)
-{
-	struct json_property_roots *roots;
-
-	/* Every slot is initialized before registration, including primitive and absent values. */
-	roots = context;
-	vm_heap_mark_value(heap, roots->holder);
-	vm_heap_mark_value(heap, roots->key);
-	vm_heap_mark_value(heap, roots->value);
-	vm_heap_mark_value(heap, roots->method);
-	vm_heap_mark_value(heap, roots->key_value);
-	vm_heap_mark_value(heap, roots->method_key);
-}
-
-/* Retain the coerced parse text and top-level outputs through allocation and reviver callbacks. */
-static void
-json_trace_parser(
-	struct vm_heap *heap,
-	void *context)
-{
-	struct json_parser *parser;
-
-	/* Managed realm ownership starts before coercion; text becomes live only after conversion returns. */
-	parser = context;
-	if (parser->realm->managed)
-		vm_heap_mark(heap, &parser->realm->cell);
-	if (parser->text != NULL)
-		vm_heap_mark(heap, (struct vm_cell *)parser->text);
-	vm_heap_mark_value(heap, parser->root_value);
-	vm_heap_mark_value(heap, parser->holder);
-	vm_heap_mark_value(heap, parser->root_key);
-	vm_heap_mark_value(heap, parser->reviver);
-}
-
-/* Retain unpublished parser containers, property names and completed children while later allocations collect. */
-static void
-json_trace_parse_frame(
-	struct vm_heap *heap,
-	void *context)
-{
-	struct json_parse_roots *roots;
-
-	/* The surrounding parser frame retains the text and managed realm. */
-	roots = context;
-	vm_heap_mark_value(heap, roots->container);
-	vm_heap_mark_value(heap, roots->name);
-	vm_heap_mark_value(heap, roots->key);
-	vm_heap_mark_value(heap, roots->member);
-}
-
-/* Retain the original saved value and fresh callback outputs during recursive reviver operations. */
-static void
-json_trace_reviver(
-	struct vm_heap *heap,
-	void *context)
-{
-	struct json_reviver_roots *roots;
-
-	/* Native key-vector callbacks and direct recursion need independent ownership of every saved value. */
-	roots = context;
-	if (roots->realm->managed)
-		vm_heap_mark(heap, &roots->realm->cell);
-	vm_heap_mark_value(heap, roots->reviver);
-	vm_heap_mark_value(heap, roots->holder);
-	vm_heap_mark_value(heap, roots->key);
-	vm_heap_mark_value(heap, roots->value);
-	vm_heap_mark_value(heap, roots->name);
-	vm_heap_mark_value(heap, roots->key_value);
 }
 
 /* Retain the input conversion, parsed root and temporary reviver holder through every parser exit. */
@@ -332,26 +274,25 @@ json_parse(
 
 	UNUSED_PARAMETER(this_value);
 
-	/* Keeps in slots what is read after a call that may collect. */
+	/* Initializes and pins the parser state before input coercion or allocation. */
+	memset(&parser, 0, sizeof(parser));
 	vm_pin_local(realm->heap, &parser.holder);
 	vm_pin_local(realm->heap, &parser.reviver);
 	vm_pin_local(realm->heap, &parser.root_key);
 	vm_pin_local(realm->heap, &parser.root_value);
-
-	/* Only initialized native slots are visible to the collector during coercion and recursion. */
-	memset(&parser, 0, sizeof(parser));
+	vm_pin_local(realm->heap, &parser.text);
+	vm_pin_local(realm->heap, &parser.shadow);
 	parser.realm = realm;
-	parser.root_value = VM_VALUE_UNDEFINED;
-	parser.holder = VM_VALUE_UNDEFINED;
-	parser.root_key = VM_VALUE_UNDEFINED;
 	parser.reviver = js_argument(args, count, 1);
-	status = vm_heap_add_tracer(realm->heap, json_trace_parser, &parser);
-	if (status != 0)
-		return status;
+	wb_vector_init(&parser.records, sizeof(struct json_record));
 
-	/* Syntax errors and callback exceptions retire exactly the same top-level ownership. */
+	/* Parses and optionally revives the JSON input using the pinned parser frame. */
 	status = json_parse_inner(&parser, args, count, result);
-	vm_heap_remove_tracer(realm->heap, json_trace_parser, &parser);
+
+	/* The records of a reviver's parse are dropped on every way out. */
+	if (parser.recording)
+		vm_heap_remove_tracer(realm->heap, json_trace_records, &parser.records);
+	wb_vector_release(&parser.records);
 	if (status != 0)
 		return status;
 
@@ -371,11 +312,12 @@ json_parse_inner(
 	struct vm_string *text;
 	vm_value root;
 	vm_value argument;
+	size_t record;
 	int callable;
 	size_t mark;
 	int status;
 
-	/* The top-level traced frame is already registered before input coercion. */
+	/* The top-level pinned frame is already registered before input coercion. */
 	realm = parser->realm;
 
 	/* The text, then one value and nothing after it but blanks. */
@@ -384,16 +326,28 @@ json_parse_inner(
 	if (status != 0)
 		return status;
 
-	/* Retain the coerced text before the first container or string allocation. */
-	parser->text = text;
+	/* Retain the coerced text in its pinned slot before the first container or string allocation. */
+	parser->text = vm_value_cell(text);
+
+	/* A reviver is told where each value was read, so the places are recorded from the start. */
+	callable = vm_value_is_callable(parser->reviver);
+	if (callable) {
+		status = vm_heap_add_tracer(realm->heap, json_trace_records, &parser->records);
+		if (status != 0)
+			return status;
+		parser->recording = 1;
+	}
+
+	/* The one value of the text. */
 	json_skip_space(parser);
 	status = json_value(parser, &parser->root_value);
 	if (status != 0)
 		return status;
+	record = parser->record;
 
 	/* Checks for text following the complete parsed value. */
 	json_skip_space(parser);
-	if (parser->position < text->length) {
+	if (parser->position < vm_text_length(vm_text_of(parser->text))) {
 		status = json_fail(parser, "Unexpected non-whitespace character after JSON");
 		if (status != 0)
 			return status;
@@ -410,8 +364,7 @@ json_parse_inner(
 	vm_pin_local(parser->realm->heap, &root);
 
 	/* A reviver walks the result from a holder { "": result }. */
-	callable = vm_value_is_callable(parser->reviver);
-	if (!callable)
+	if (!parser->recording)
 		return vm_pin_return(parser->realm->heap, mark, 0);
 	root = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
 	if (root == VM_VALUE_EMPTY)
@@ -436,12 +389,197 @@ json_parse_inner(
 		return vm_pin_return(parser->realm->heap, mark, status);
 
 	/* Revives the already parsed root through the actual callback. */
-	status = json_internalize(realm, parser->reviver, parser->holder, parser->root_key, result, 0);
+	status = json_internalize(parser, parser->holder, parser->root_key, record, result, 0);
 	if (status != 0)
 		return vm_pin_return(parser->realm->heap, mark, status);
 
 	/* Succeeded: the final revived root is available. */
 	return vm_pin_return(parser->realm->heap, mark, 0);
+}
+
+/* Appends the rawJSON property of an object that rawJSON made to the output. */
+static int
+json_raw_write(
+	struct json_writer *writer,
+	vm_value raw)
+{
+	struct vm_property property;
+	vm_value key;
+	size_t mark;
+	int found;
+	int status;
+
+	/* Keeps the object in a slot while its key is made. */
+	mark = vm_pin_enter(writer->realm->heap);
+	vm_pin_argument(writer->realm->heap, &raw);
+	key = vm_key_from_ascii(writer->realm->heap, "rawJSON");
+	if (key == VM_VALUE_EMPTY)
+		return vm_pin_return(writer->realm->heap, mark, ENOMEM);
+
+	/* The object is frozen, so its own property is the text that was checked. */
+	found = vm_object_get_own_ordinary(vm_object_of(raw), key, &property);
+	if (!found)
+		return vm_pin_return(writer->realm->heap, mark, EINVAL);
+	status = vm_string_append_units((struct vm_string *)vm_value_as_cell(*property.value), &writer->out);
+	if (status != 0)
+		return vm_pin_return(writer->realm->heap, mark, status);
+
+	/* Succeeded: the text is in the output. */
+	return vm_pin_return(writer->realm->heap, mark, 0);
+}
+
+/*
+ * JSON.rawJSON(text): an object that JSON.stringify writes as the text
+ * itself.
+ */
+static int
+json_raw(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct json_parser parser;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The parser's state is pinned before the argument becomes a string. */
+	memset(&parser, 0, sizeof(parser));
+	vm_pin_local(realm->heap, &parser.root_value);
+	vm_pin_local(realm->heap, &parser.text);
+	parser.realm = realm;
+
+	/* Checks the text and makes the object. */
+	status = json_raw_inner(&parser, args, count, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the object holds the checked text. */
+	return 0;
+}
+
+/* Reads the text of rawJSON and makes its frozen object. */
+static int
+json_raw_inner(
+	struct json_parser *parser,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_realm *realm;
+	const struct vm_text *text;
+	struct vm_string *string;
+	struct vm_object *object;
+	vm_value argument;
+	vm_value made;
+	vm_value key;
+	uint32_t length;
+	uint16_t first;
+	uint16_t last;
+	size_t mark;
+	int done;
+	int status;
+
+	/* The text as a string, kept in its pinned slot. */
+	realm = parser->realm;
+	argument = js_argument(args, count, 0);
+	status = vm_to_string(realm, argument, &string);
+	if (status != 0)
+		return status;
+	parser->text = vm_value_cell(string);
+
+	/* Neither end may be white space, and an empty text is no value. */
+	text = vm_text_of(parser->text);
+	length = (uint32_t)vm_text_length(text);
+	first = json_peek(parser);
+	if (first == 0x09U ||
+	    first == 0x0AU ||
+	    first == 0x0DU ||
+	    first == 0x20U) {
+		status = json_fail_token(parser);
+		return status;
+	}
+	last = 0;
+	if (length != 0U)
+		last = vm_text_at(text, length - 1U);
+	if (length == 0U ||
+	    last == 0x09U ||
+	    last == 0x0AU ||
+	    last == 0x0DU ||
+	    last == 0x20U) {
+		status = vm_throw_error(realm, VM_ERROR_SYNTAX, "Invalid value for JSON.rawJSON");
+		return status;
+	}
+
+	/* Only a primitive's text is allowed. */
+	if (first == '{' || first == '[') {
+		status = json_fail_token(parser);
+		return status;
+	}
+
+	/* One value and nothing after it. */
+	status = json_value(parser, &parser->root_value);
+	if (status != 0)
+		return status;
+	if (parser->position < vm_text_length(vm_text_of(parser->text))) {
+		status = json_fail(parser, "Unexpected non-whitespace character after JSON");
+		return status;
+	}
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &made);
+	vm_pin_local(realm->heap, &key);
+
+	/* An object with no prototype and one property, rawJSON, holding the text. */
+	object = vm_object_create(realm->heap, NULL);
+	if (object == NULL)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	made = vm_value_cell(object);
+	key = vm_key_from_ascii(realm->heap, "rawJSON");
+	if (key == VM_VALUE_EMPTY)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	status = vm_object_define(realm->heap, vm_object_of(made), key, parser->text, VM_PROPERTY_ENUMERABLE);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* The mark that stringify reads, and the object frozen. */
+	vm_object_now(vm_object_of(made))->kind = VM_KIND_RAW_JSON;
+	status = vm_object_prevent_extensions(vm_object_of(made), &done);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* Succeeded: the object is complete. */
+	*result = made;
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/* JSON.isRawJSON(value). */
+static int
+json_is_raw(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	vm_value value;
+	int is_object;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+
+	/* An object that rawJSON made carries its kind. */
+	value = js_argument(args, count, 0);
+	*result = VM_VALUE_FALSE;
+	is_object = vm_value_is_object(value);
+	if (is_object && vm_object_of(value)->kind == VM_KIND_RAW_JSON)
+		*result = VM_VALUE_TRUE;
+
+	/* Succeeded: the answer is a boolean. */
+	return 0;
 }
 
 /* JSON.stringify(value, replacer, space). */
@@ -459,12 +597,19 @@ json_stringify(
 	vm_value key;
 	vm_value argument;
 	vm_value replacer;
-	int traced;
 	int written;
 	int callable;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
+
+	/* Initializes the writer storage before registering its slots and cycle stack. */
+	memset(&writer, 0, sizeof(writer));
+	writer.realm = realm;
+	wb_units_init(&writer.gap);
+	wb_units_init(&writer.indent);
+	wb_units_init(&writer.out);
+	wb_vector_init(&writer.stack, sizeof(vm_value));
 
 	/* Keeps in slots what is read after a call that may collect. */
 	vm_pin_local(realm->heap, &key);
@@ -473,24 +618,7 @@ json_stringify(
 	vm_pin_local(realm->heap, &writer.keys);
 	vm_pin_local(realm->heap, &writer.replacer);
 	vm_pin_local(realm->heap, &writer.root_key);
-
-	/* The writer, the replacer or property list, and the gap. */
-	memset(&writer, 0, sizeof(writer));
-	writer.realm = realm;
-	writer.replacer = VM_VALUE_UNDEFINED;
-	writer.keys = VM_VALUE_UNDEFINED;
-	writer.holder = VM_VALUE_UNDEFINED;
-	writer.root_key = VM_VALUE_UNDEFINED;
-	wb_units_init(&writer.gap);
-	wb_units_init(&writer.indent);
-	wb_units_init(&writer.out);
-	wb_vector_init(&writer.stack, sizeof(vm_value));
-	/* Register fully initialized writer storage before any replacer or spacing callback. */
-	traced = 0;
-	status = vm_heap_add_tracer(realm->heap, json_trace_writer, &writer);
-	if (status != 0)
-		goto cleanup;
-	traced = 1;
+	vm_pin_wb_vector(realm->heap, &writer.stack);
 
 	/* Choose callable replacement before considering a property-list array. */
 	replacer = js_argument(args, count, 1);
@@ -561,8 +689,6 @@ json_stringify(
 
 	/* The writer's buffers are no longer needed. */
 cleanup:
-	if (traced)
-		vm_heap_remove_tracer(realm->heap, json_trace_writer, &writer);
 	wb_units_release(&writer.gap);
 	wb_units_release(&writer.indent);
 	wb_units_release(&writer.out);
@@ -590,6 +716,7 @@ json_fail(
 	struct json_parser *parser,
 	const char *message)
 {
+	const struct vm_text *source;
 	char text[200];
 	uint32_t index;
 	uint32_t line;
@@ -600,13 +727,14 @@ json_fail(
 	int status;
 
 	/* The line and the column of the position. */
+	source = vm_text_of(parser->text);
 	line = 1;
 	line_start = 0;
-	for (index = 0; index < parser->position && index < parser->text->length; index++) {
-		unit = vm_string_at(parser->text, index);
+	for (index = 0; index < parser->position && index < vm_text_length(source); index++) {
+		unit = vm_text_at(source, index);
 		if (unit == '\r' && index + 1U < parser->position) {
 			/* A CR LF ends one line. */
-			next = vm_string_at(parser->text, index + 1U);
+			next = vm_text_at(source, index + 1U);
 			if (next == '\n') {
 				index++;
 				unit = next;
@@ -645,7 +773,7 @@ json_fail_token(
 	struct wb_buffer named;
 	struct wb_units out;
 	struct vm_string *message;
-	const struct vm_string *text;
+	const struct vm_text *text;
 	uint32_t position;
 	uint32_t first;
 	uint32_t end;
@@ -654,16 +782,16 @@ json_fail_token(
 	int status;
 
 	/* The end of the text. */
-	text = parser->text;
+	text = vm_text_of(parser->text);
 	position = parser->position;
-	if (position >= text->length) {
+	if (position >= vm_text_length(text)) {
 		status = vm_throw_error(parser->realm, VM_ERROR_SYNTAX, "Unexpected end of JSON input");
 		return status;
 	}
 
 	/* A text that a value which is no JSON text gives: named alone. */
 	for (index = 0; index < sizeof(special) / sizeof(special[0]); index++) {
-		same = vm_string_equal_ascii(text, special[index]);
+		same = vm_text_equal_ascii(text, special[index]);
 		if (same) {
 			wb_buffer_init(&named);
 			status = wb_buffer_printf(&named, "\"%s\" is not valid JSON", special[index]);
@@ -684,13 +812,13 @@ json_fail_token(
 
 	/* The text around it: all of a short one; else cut at the start, on both sides, or at the end. */
 	first = 0;
-	end = text->length;
-	if (status == 0 && text->length >= JSON_CONTEXT_MIN) {
+	end = (uint32_t)vm_text_length(text);
+	if (status == 0 && vm_text_length(text) >= JSON_CONTEXT_MIN) {
 		if (position >= JSON_CONTEXT_UNITS) {
 			first = position - JSON_CONTEXT_UNITS;
 			status = json_append_ascii(&out, "...");
 		}
-		if (position < text->length - JSON_CONTEXT_UNITS)
+		if (position < vm_text_length(text) - JSON_CONTEXT_UNITS)
 			end = position + JSON_CONTEXT_UNITS;
 	}
 	if (status == 0)
@@ -699,7 +827,7 @@ json_fail_token(
 		status = json_append_units(text, first, end, &out);
 	if (status == 0)
 		status = json_append_ascii(&out, "\"");
-	if (status == 0 && end < text->length)
+	if (status == 0 && end < vm_text_length(text))
 		status = json_append_ascii(&out, "...");
 	if (status == 0)
 		status = json_append_ascii(&out, " is not valid JSON");
@@ -717,7 +845,7 @@ json_fail_token(
 /* Appends the units of a part of a text as they are. Returns 0 or ENOMEM. */
 static int
 json_append_units(
-	const struct vm_string *text,
+	const struct vm_text *text,
 	uint32_t first,
 	uint32_t end,
 	struct wb_units *out)
@@ -728,7 +856,7 @@ json_append_units(
 
 	/* Each unit. */
 	for (index = first; index < end; index++) {
-		unit = vm_string_at(text, index);
+		unit = vm_text_at(text, index);
 		status = wb_units_append(out, &unit, 1);
 		if (status != 0)
 			return status;
@@ -761,11 +889,13 @@ static void
 json_skip_space(
 	struct json_parser *parser)
 {
+	const struct vm_text *text;
 	uint16_t unit;
 
 	/* Tab, line feed, carriage return and space. */
-	while (parser->position < parser->text->length) {
-		unit = vm_string_at(parser->text, parser->position);
+	text = vm_text_of(parser->text);
+	while (parser->position < vm_text_length(text)) {
+		unit = vm_text_at(text, parser->position);
 		if (unit != 0x09U &&
 		    unit != 0x0AU &&
 		    unit != 0x0DU &&
@@ -783,12 +913,15 @@ static uint16_t
 json_peek(
 	const struct json_parser *parser)
 {
+	const struct vm_text *text;
+
 	/* The end. */
-	if (parser->position >= parser->text->length)
+	text = vm_text_of(parser->text);
+	if (parser->position >= vm_text_length(text))
 		return 0;
 
 	/* The unit. */
-	return vm_string_at(parser->text, parser->position);
+	return vm_text_at(text, parser->position);
 }
 
 /* Reads a value. */
@@ -797,6 +930,7 @@ json_value(
 	struct json_parser *parser,
 	vm_value *value)
 {
+	uint32_t start;
 	uint16_t unit;
 	int status;
 
@@ -806,6 +940,7 @@ json_value(
 		return status;
 
 	/* By its first character. */
+	start = parser->position;
 	unit = json_peek(parser);
 	switch (unit) {
 	case '{':
@@ -858,8 +993,108 @@ json_value(
 	if (status != 0)
 		return status;
 
+	/* A reviver's parse records where the value was read. */
+	if (parser->recording) {
+		status = json_record_push(parser, *value, unit, start);
+		if (status != 0)
+			return status;
+	}
+
 	/* Succeeded: the VM accepted the JSON exception report. */
 	return 0;
+}
+
+/* Records a value just read, which starts with the given unit at the given place. */
+static int
+json_record_push(
+	struct json_parser *parser,
+	vm_value value,
+	uint16_t first,
+	uint32_t start)
+{
+	struct json_record record;
+	int status;
+
+	/* Only an object or an array has members to map. */
+	record.value = value;
+	record.shadow = VM_VALUE_UNDEFINED;
+	if (first == '{' || first == '[')
+		record.shadow = parser->shadow;
+	record.start = start;
+	record.end = parser->position;
+
+	/* The record's index is what its container maps the key to. */
+	parser->record = parser->records.count;
+	status = wb_vector_push(&parser->records, &record);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the record is kept. */
+	return 0;
+}
+
+/* Maps a member's key in a container's shadow to the record of the value just read. */
+static int
+json_record_member(
+	struct json_parser *parser,
+	vm_value shadow,
+	vm_value key)
+{
+	int status;
+
+	/* A later member of the same key replaces the earlier one, as in the object. */
+	status = vm_object_define(parser->realm->heap, vm_object_of(shadow), key, vm_value_number((double)parser->record), VM_PROPERTY_DEFAULT);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the key names the record. */
+	return 0;
+}
+
+/* Reports the record of a member of a recorded container; SIZE_MAX when there is none. */
+static size_t
+json_record_child(
+	struct json_parser *parser,
+	size_t record,
+	vm_value key)
+{
+	struct json_record *entry;
+	struct vm_property property;
+	int is_object;
+	int found;
+
+	/* A primitive has no member. */
+	if (record == SIZE_MAX)
+		return SIZE_MAX;
+	entry = wb_vector_at(&parser->records, record);
+	is_object = vm_value_is_object(entry->shadow);
+	if (!is_object)
+		return SIZE_MAX;
+
+	/* A key the text did not have. */
+	found = vm_object_get_own_ordinary(vm_object_of(entry->shadow), key, &property);
+	if (!found)
+		return SIZE_MAX;
+	return (size_t)vm_value_as_number(*property.value);
+}
+
+/* Trace the values and the shadows of the records while a reviver runs. */
+static void
+json_trace_records(
+	struct vm_heap *heap,
+	void *context)
+{
+	struct wb_vector *records;
+	struct json_record *entry;
+	size_t index;
+
+	/* Only pushed records hold values. */
+	records = context;
+	for (index = 0; index < records->count; index++) {
+		entry = wb_vector_at(records, index);
+		vm_heap_visit_value(heap, &entry->value);
+		vm_heap_visit_value(heap, &entry->shadow);
+	}
 }
 
 /* Own recursive parser temporaries before allocating an unpublished object or array. */
@@ -870,17 +1105,17 @@ json_parse_container(
 	int is_array)
 {
 	struct json_parse_roots roots;
+	size_t mark;
 	int status;
 
-	/* Register initialized slots even when the first container allocation fails. */
+	/* Pins container parsing temporaries before any recursive allocation. */
+	mark = vm_pin_enter(parser->realm->heap);
+	vm_pin_local(parser->realm->heap, &roots.container);
+	vm_pin_local(parser->realm->heap, &roots.name);
+	vm_pin_local(parser->realm->heap, &roots.key);
+	vm_pin_local(parser->realm->heap, &roots.member);
+	vm_pin_local(parser->realm->heap, &roots.shadow);
 	roots.parser = parser;
-	roots.container = VM_VALUE_UNDEFINED;
-	roots.name = VM_VALUE_UNDEFINED;
-	roots.key = VM_VALUE_UNDEFINED;
-	roots.member = VM_VALUE_UNDEFINED;
-	status = vm_heap_add_tracer(parser->realm->heap, json_trace_parse_frame, &roots);
-	if (status != 0)
-		return status;
 
 	/* Every syntax failure and depth-limit exit passes through the same wrapper. */
 	if (is_array) {
@@ -888,14 +1123,14 @@ json_parse_container(
 	} else {
 		status = json_object_inner(&roots, value);
 	}
-
-	/* The enclosing frame now owns successful output; abrupt output has no remaining native owner. */
-	vm_heap_remove_tracer(parser->realm->heap, json_trace_parse_frame, &roots);
 	if (status != 0)
-		return status;
+		return vm_pin_return(parser->realm->heap, mark, status);
 
-	/* Succeeded: the completed container has transferred to its caller's traced slot. */
-	return 0;
+	/* The container's record takes the map of its members. */
+	parser->shadow = roots.shadow;
+
+	/* Succeeded: the completed container has transferred to its caller's slot. */
+	return vm_pin_return(parser->realm->heap, mark, 0);
 }
 
 /* Reads an object. */
@@ -953,6 +1188,11 @@ json_object_inner(
 	/* Publishes the container before reading its recursive children. */
 	roots->container = object;
 	*value = roots->container;
+	if (parser->recording) {
+		roots->shadow = vm_value_cell(vm_object_create(parser->realm->heap, NULL));
+		if (roots->shadow == VM_VALUE_EMPTY)
+			return vm_pin_return(parser->realm->heap, mark, ENOMEM);
+	}
 	parser->position++;
 	parser->depth++;
 	json_skip_space(parser);
@@ -1008,6 +1248,11 @@ json_object_inner(
 		status = vm_object_define(parser->realm->heap, vm_object_of(object), roots->key, roots->member, VM_PROPERTY_DEFAULT);
 		if (status != 0)
 			return vm_pin_return(parser->realm->heap, mark, status);
+		if (parser->recording) {
+			status = json_record_member(parser, roots->shadow, roots->key);
+			if (status != 0)
+				return vm_pin_return(parser->realm->heap, mark, status);
+		}
 		json_skip_space(parser);
 		unit = json_peek(parser);
 		if (unit == ',') {
@@ -1088,6 +1333,11 @@ json_array_inner(
 	/* Publishes the container before reading its recursive children. */
 	roots->container = array;
 	*value = roots->container;
+	if (parser->recording) {
+		roots->shadow = vm_value_cell(vm_array_create(parser->realm->heap, NULL));
+		if (roots->shadow == VM_VALUE_EMPTY)
+			return vm_pin_return(parser->realm->heap, mark, ENOMEM);
+	}
 	parser->position++;
 	parser->depth++;
 	json_skip_space(parser);
@@ -1106,9 +1356,15 @@ json_array_inner(
 			return vm_pin_return(parser->realm->heap, mark, status);
 
 		/* Defines the completed value using its resolved key. */
-		status = vm_object_define(parser->realm->heap, vm_object_of(array), vm_value_int32((int32_t)vm_object_now(vm_object_of(array))->length), roots->member, VM_PROPERTY_DEFAULT);
+		roots->key = vm_value_int32((int32_t)vm_object_now(vm_object_of(array))->length);
+		status = vm_object_define(parser->realm->heap, vm_object_of(array), roots->key, roots->member, VM_PROPERTY_DEFAULT);
 		if (status != 0)
 			return vm_pin_return(parser->realm->heap, mark, status);
+		if (parser->recording) {
+			status = json_record_member(parser, roots->shadow, roots->key);
+			if (status != 0)
+				return vm_pin_return(parser->realm->heap, mark, status);
+		}
 		json_skip_space(parser);
 		unit = json_peek(parser);
 		if (unit == ',') {
@@ -1153,7 +1409,7 @@ json_string(
 	wb_units_init(&units);
 	status = 0;
 	for (;;) {
-		if (parser->position >= parser->text->length) {
+		if (parser->position >= vm_text_length(vm_text_of(parser->text))) {
 			status = json_fail(parser, "Unterminated string in JSON");
 			if (status != 0)
 				goto cleanup;
@@ -1161,7 +1417,7 @@ json_string(
 		}
 
 		/* The next unit. */
-		unit = vm_string_at(parser->text, parser->position);
+		unit = vm_text_at(vm_text_of(parser->text), parser->position);
 		parser->position++;
 		if (unit == '"')
 			break;
@@ -1231,7 +1487,7 @@ json_string(
 		default:
 			/* The unit after the backslash is the one that is wrong; the end of the text there is an unexpected end. */
 			parser->position--;
-			if (parser->position >= parser->text->length)
+			if (parser->position >= vm_text_length(vm_text_of(parser->text)))
 				status = json_fail_token(parser);
 			else
 				status = json_fail(parser, "Bad escaped character in JSON");
@@ -1483,36 +1739,41 @@ json_enumerable_keys(
 /* Keep one saved holder value alive even if a child callback deletes or replaces the original property. */
 static int
 json_internalize(
-	struct vm_realm *realm,
-	vm_value reviver,
+	struct json_parser *parser,
 	vm_value holder,
 	vm_value key,
+	size_t record,
 	vm_value *result,
 	unsigned depth)
 {
 	struct json_reviver_roots roots;
+	struct vm_realm *realm;
+	size_t mark;
 	int status;
 
-	/* Every callback temporary has a valid tagged value before registration. */
+	/* Pins reviver arguments and callback temporaries across recursive calls. */
+	realm = parser->realm;
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &roots.reviver);
+	vm_pin_local(realm->heap, &roots.holder);
+	vm_pin_local(realm->heap, &roots.key);
+	vm_pin_local(realm->heap, &roots.value);
+	vm_pin_local(realm->heap, &roots.name);
+	vm_pin_local(realm->heap, &roots.key_value);
 	roots.realm = realm;
-	roots.reviver = reviver;
+	roots.reviver = parser->reviver;
 	roots.holder = holder;
 	roots.key = key;
-	roots.value = VM_VALUE_UNDEFINED;
-	roots.name = VM_VALUE_UNDEFINED;
-	roots.key_value = VM_VALUE_UNDEFINED;
-	status = vm_heap_add_tracer(realm->heap, json_trace_reviver, &roots);
-	if (status != 0)
-		return status;
+	roots.parser = parser;
+	roots.record = record;
 
-	/* All recursive, property-policy and callback failures retire their native frame here. */
+	/* All recursive, property-policy and callback failures retire their pinned frame here. */
 	status = json_internalize_inner(&roots, result, depth);
-	vm_heap_remove_tracer(realm->heap, json_trace_reviver, &roots);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the parent owns the returned reviver value. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Walks a parsed value with a reviver (InternalizeJSONProperty). */
@@ -1525,10 +1786,12 @@ json_internalize_inner(
 	struct vm_realm *realm;
 	struct wb_vector keys;
 	struct vm_descriptor descriptor;
+	struct json_record *entry;
 	vm_value object;
 	vm_value element;
-	vm_value call_args[2];
+	vm_value call_args[3];
 	vm_value ignored;
+	size_t child;
 	uint32_t length;
 	uint32_t index;
 	size_t item;
@@ -1536,6 +1799,7 @@ json_internalize_inner(
 	int is_array;
 	int is_object;
 	int done;
+	int same;
 	size_t mark;
 	int status;
 
@@ -1557,11 +1821,20 @@ json_internalize_inner(
 	if (status != 0)
 		return status;
 
+	/* A value the reviver has put in place of the one read has no record, nor do its members. */
+	if (roots->record != SIZE_MAX) {
+		entry = wb_vector_at(&roots->parser->records, roots->record);
+		same = vm_same_value(entry->value, roots->value);
+		if (!same)
+			roots->record = SIZE_MAX;
+	}
+
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(realm->heap);
 	call_args[0] = VM_VALUE_UNDEFINED;
 	call_args[1] = VM_VALUE_UNDEFINED;
-	vm_pin_local_values(realm->heap, call_args, 2U);
+	call_args[2] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, call_args, 3U);
 	vm_pin_local(realm->heap, &descriptor.value);
 	vm_pin_local(realm->heap, &element);
 	vm_pin_local(realm->heap, &ignored);
@@ -1609,7 +1882,8 @@ json_internalize_inner(
 			element = *(vm_value *)wb_vector_at(&keys, item);
 
 			/* The member revived. */
-			status = json_internalize(realm, roots->reviver, roots->value, element, &roots->name, depth + 1U);
+			child = json_record_child(roots->parser, roots->record, element);
+			status = json_internalize(roots->parser, roots->value, element, child, &roots->name, depth + 1U);
 			if (status != 0)
 				goto cleanup;
 			if (roots->name == VM_VALUE_UNDEFINED) {
@@ -1643,11 +1917,79 @@ cleanup:
 	/* Keep the callback key independently rooted until vm_call has acquired its arguments. */
 	call_args[0] = roots->key_value;
 	call_args[1] = roots->value;
-	status = vm_call(realm, roots->reviver, roots->holder, call_args, 2, result);
+	status = json_context(roots, &call_args[2]);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	status = vm_call(realm, roots->reviver, roots->holder, call_args, 3, result);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the reviver returned the enclosing value. */
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/* Makes the reviver's third argument: a new object, with the source text of an unchanged primitive. */
+static int
+json_context(
+	struct json_reviver_roots *roots,
+	vm_value *context)
+{
+	struct vm_realm *realm;
+	struct json_record *entry;
+	struct vm_string *source;
+	struct vm_object *object;
+	struct wb_units units;
+	vm_value text;
+	vm_value key;
+	uint32_t start;
+	uint32_t end;
+	size_t mark;
+	int is_object;
+	int status;
+
+	/* The object, in the caller's slot. */
+	realm = roots->realm;
+	object = vm_object_create(realm->heap, realm->object_prototype);
+	if (object == NULL)
+		return ENOMEM;
+	*context = vm_value_cell(object);
+
+	/* Only a primitive still as it was read has a source. */
+	if (roots->record == SIZE_MAX)
+		return 0;
+	entry = wb_vector_at(&roots->parser->records, roots->record);
+	is_object = vm_value_is_object(entry->value);
+	if (is_object)
+		return 0;
+	start = entry->start;
+	end = entry->end;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &text);
+	vm_pin_local(realm->heap, &key);
+
+	/* The units of the text read, quotes and escapes and all, as a string. */
+	wb_units_init(&units);
+	status = json_append_units(vm_text_of(roots->parser->text), start, end, &units);
+	if (status == 0) {
+		status = vm_units_string(realm, units.data, units.length, &source);
+		if (status == 0)
+			text = vm_value_cell(source);
+	}
+	wb_units_release(&units);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* The property source of the new object. */
+	key = vm_key_from_ascii(realm->heap, "source");
+	if (key == VM_VALUE_EMPTY)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	status = vm_object_define(realm->heap, vm_object_of(*context), key, text, VM_PROPERTY_DEFAULT);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* Succeeded: the context names the source. */
 	return vm_pin_return(realm->heap, mark, 0);
 }
 
@@ -1660,6 +2002,7 @@ json_property(
 	int *written)
 {
 	struct json_property_roots roots;
+	size_t mark;
 	int status;
 
 	/* A task asked to end stops a long serialization. */
@@ -1667,28 +2010,27 @@ json_property(
 	if (status != 0)
 		return status;
 
-	/* Initialize every traced slot before publishing native storage to the collector. */
+	/* Pins holder, key and callback temporaries across recursive serialization. */
+	mark = vm_pin_enter(writer->realm->heap);
+	vm_pin_local(writer->realm->heap, &roots.holder);
+	vm_pin_local(writer->realm->heap, &roots.key);
+	vm_pin_local(writer->realm->heap, &roots.value);
+	vm_pin_local(writer->realm->heap, &roots.method);
+	vm_pin_local(writer->realm->heap, &roots.key_value);
+	vm_pin_local(writer->realm->heap, &roots.method_key);
 	roots.writer = writer;
 	roots.holder = holder;
 	roots.key = key;
-	roots.value = VM_VALUE_UNDEFINED;
-	roots.method = VM_VALUE_UNDEFINED;
-	roots.key_value = VM_VALUE_UNDEFINED;
-	roots.method_key = VM_VALUE_UNDEFINED;
-	status = vm_heap_add_tracer(writer->realm->heap, json_trace_property, &roots);
-	if (status != 0)
-		return status;
 
 	/* All early exits from the property algorithm pass through this ownership boundary. */
 	status = json_property_inner(&roots, written);
-	vm_heap_remove_tracer(writer->realm->heap, json_trace_property, &roots);
 	if (status == 0)
 		status = vm_string_room(writer->realm, writer->out.length, 0);
 	if (status != 0)
-		return status;
+		return vm_pin_return(writer->realm->heap, mark, status);
 
 	/* Succeeded: the completed property no longer owns callback temporaries. */
-	return 0;
+	return vm_pin_return(writer->realm->heap, mark, 0);
 }
 
 /* Writes one property of a holder (SerializeJSONProperty); written says whether it had a text. */
@@ -1770,6 +2112,18 @@ json_property_inner(
 		status = vm_call(realm, writer->replacer, roots->holder, call_args, 2, &roots->value);
 		if (status != 0)
 			return vm_pin_return(realm->heap, mark, status);
+	}
+
+	/* The text of a rawJSON object is written as it stands. */
+	is_object = vm_value_is_object(roots->value);
+	if (is_object && vm_object_of(roots->value)->kind == VM_KIND_RAW_JSON) {
+		status = json_raw_write(writer, roots->value);
+		if (status != 0)
+			return vm_pin_return(realm->heap, mark, status);
+
+		/* Succeeded: the value has its complete JSON text. */
+		*written = 1;
+		return vm_pin_return(realm->heap, mark, 0);
 	}
 
 	/* A wrapper stands for its primitive. */
@@ -2413,28 +2767,27 @@ json_property_list(
 	vm_value replacer)
 {
 	struct json_property_roots roots;
+	size_t mark;
 	int status;
 
-	/* The writer owns the normalized list; this frame owns the current unboxed element. */
+	/* Pins the replacer and current converted element across coercion callbacks. */
+	mark = vm_pin_enter(writer->realm->heap);
+	vm_pin_local(writer->realm->heap, &roots.holder);
+	vm_pin_local(writer->realm->heap, &roots.key);
+	vm_pin_local(writer->realm->heap, &roots.value);
+	vm_pin_local(writer->realm->heap, &roots.method);
+	vm_pin_local(writer->realm->heap, &roots.key_value);
+	vm_pin_local(writer->realm->heap, &roots.method_key);
 	roots.writer = writer;
 	roots.holder = replacer;
-	roots.key = VM_VALUE_UNDEFINED;
-	roots.value = VM_VALUE_UNDEFINED;
-	roots.method = VM_VALUE_UNDEFINED;
-	roots.key_value = VM_VALUE_UNDEFINED;
-	roots.method_key = VM_VALUE_UNDEFINED;
-	status = vm_heap_add_tracer(writer->realm->heap, json_trace_property, &roots);
-	if (status != 0)
-		return status;
 
 	/* Release the element frame after success or any abrupt coercion. */
 	status = json_property_list_inner(&roots);
-	vm_heap_remove_tracer(writer->realm->heap, json_trace_property, &roots);
 	if (status != 0)
-		return status;
+		return vm_pin_return(writer->realm->heap, mark, status);
 
 	/* Succeeded: the writer retains the completed deduplicated list. */
-	return 0;
+	return vm_pin_return(writer->realm->heap, mark, 0);
 }
 
 /* Makes the property list from an array replacer (strings and numbers, and their wrappers, each once). */

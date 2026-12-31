@@ -1,0 +1,16 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/* Playfield Engine, Noct VM, and the HAL bootstrap hook. */
+{
+	global:
+		pf_*;
+		noct_*;
+		hal_bootstrap;
+	local:
+		*;
+};

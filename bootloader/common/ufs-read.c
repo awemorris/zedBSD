@@ -47,6 +47,7 @@
 /* The inode's fields the reader uses, by their byte offsets. */
 #define UFS_DI_MODE 0U
 #define UFS_DI_SIZE 16U
+#define UFS_DI_MTIME 40U
 #define UFS_DI_DB 112U
 #define UFS_DI_IB 208U
 
@@ -80,6 +81,10 @@ static void bytes_copy(uint8_t *destination, const uint8_t *source, size_t lengt
 static void bytes_zero(uint8_t *destination, size_t length);
 static enum zbl_ufs_result read_fragments(struct zbl_ufs_volume *volume, uint64_t fragment, uint32_t bytes, uint8_t *buffer);
 static enum zbl_ufs_result check_superblock(struct zbl_ufs_volume *volume, const uint8_t *super);
+static enum zbl_ufs_result walk_path(struct zbl_ufs_volume *volume, const char *path, struct zbl_ufs_file *file);
+static enum zbl_ufs_result inode_place(const struct zbl_ufs_volume *volume, uint32_t number, uint64_t *fragment, uint32_t *offset);
+static enum zbl_ufs_result check_inode(const struct zbl_ufs_volume *volume, uint16_t mode, uint64_t size);
+static enum zbl_ufs_result check_record(const uint8_t *chunk, uint32_t at);
 static enum zbl_ufs_result read_inode(struct zbl_ufs_volume *volume, uint32_t number, struct zbl_ufs_file *file);
 static enum zbl_ufs_result read_indirect(struct zbl_ufs_volume *volume, unsigned depth, uint64_t fragment, const uint8_t **block);
 static enum zbl_ufs_result block_address(struct zbl_ufs_volume *volume, const struct zbl_ufs_file *file, uint64_t logical, uint64_t *fragment);
@@ -151,72 +156,16 @@ zbl_ufs_lookup(
 	const char *path,
 	struct zbl_ufs_file *file)
 {
-	struct zbl_ufs_file directory;
 	enum zbl_ufs_result result;
-	uint32_t number;
-	size_t position;
-	size_t start;
-	size_t length;
 
 	/* Refuses a call without its objects. */
 	if (volume == 0 || path == 0 || file == 0)
 		return ZBL_UFS_INVALID_ARGUMENT;
 
-	/* Refuses a path that is not absolute. */
-	if (path[0] != '/')
-		return ZBL_UFS_BAD_PATH;
-
-	/* Measures the path, refusing a long one. */
-	length = 0;
-	while (path[length] != '\0') {
-		length++;
-		if (length > UFS_PATH_MAX)
-			return ZBL_UFS_BAD_PATH;
-	}
-
-	/* Starts at the root directory. */
-	result = read_inode(volume, UFS_ROOT_INODE, &directory);
+	/* Walks to what the path names. */
+	result = walk_path(volume, path, file);
 	if (result != ZBL_UFS_OK)
 		return result;
-	if ((directory.mode & UFS_MODE_TYPE) != UFS_MODE_DIRECTORY)
-		return ZBL_UFS_BAD_INODE;
-
-	/* Walks the path one component at a time. */
-	position = 1;
-	for (;;) {
-		/* Finds the end of this component. */
-		start = position;
-		while (path[position] != '\0' && path[position] != '/')
-			position++;
-
-		/* Refuses an empty component and a name no record holds. */
-		if (position == start)
-			return ZBL_UFS_BAD_PATH;
-		if (position - start > UFS_NAME_MAX)
-			return ZBL_UFS_BAD_PATH;
-
-		/* Looks the component up in the directory. */
-		result = find_entry(volume, &directory, path + start, position - start, &number);
-		if (result != ZBL_UFS_OK)
-			return result;
-		result = read_inode(volume, number, file);
-		if (result != ZBL_UFS_OK)
-			return result;
-
-		/* Refuses a symbolic link anywhere on the path. */
-		if ((file->mode & UFS_MODE_TYPE) == UFS_MODE_SYMLINK)
-			return ZBL_UFS_SYMLINK;
-
-		/* The last component is the file itself. */
-		if (path[position] == '\0')
-			break;
-
-		/* Any other component has to be a directory to go on. */
-		if ((file->mode & UFS_MODE_TYPE) != UFS_MODE_DIRECTORY)
-			return ZBL_UFS_NOT_DIRECTORY;
-		bytes_copy((uint8_t *)&directory, (const uint8_t *)file, sizeof(directory));
-		position++;
-	}
 
 	/* Refuses a path that names anything but a regular file. */
 	if ((file->mode & UFS_MODE_TYPE) != UFS_MODE_REGULAR)
@@ -338,6 +287,165 @@ zbl_ufs_result_name(
 	default:
 		return "unknown";
 	}
+}
+
+/*
+ * Opens the directory at an absolute path, for reading its records.
+ *
+ * The path is walked as zbl_ufs_lookup() walks it, so no component may be a
+ * symbolic link, and the root by itself is no path it takes.
+ */
+enum zbl_ufs_result
+zbl_ufs_directory_open(
+	struct zbl_ufs_volume *volume,
+	const char *path,
+	struct zbl_ufs_directory *directory)
+{
+	enum zbl_ufs_result result;
+
+	/* Refuses a call without its objects. */
+	if (volume == 0 || path == 0 || directory == 0)
+		return ZBL_UFS_INVALID_ARGUMENT;
+
+	/* Walks to what the path names. */
+	result = walk_path(volume, path, &directory->file);
+	if (result != ZBL_UFS_OK)
+		return result;
+
+	/* Refuses a path that names anything but a directory. */
+	if ((directory->file.mode & UFS_MODE_TYPE) != UFS_MODE_DIRECTORY)
+		return ZBL_UFS_NOT_DIRECTORY;
+
+	/* Refuses a directory that is not whole directory blocks, or too large. */
+	if (directory->file.size % UFS_DIRECTORY_BLOCK != 0)
+		return ZBL_UFS_BAD_DIRECTORY;
+	if (directory->file.size > ZBL_UFS_DIRECTORY_MAX)
+		return ZBL_UFS_BAD_DIRECTORY;
+
+	/* Succeeded: the next record is the first. */
+	directory->position = 0;
+	return ZBL_UFS_OK;
+}
+
+/*
+ * Reads the next name of an open directory.
+ *
+ * Deleted records are passed over.  ZBL_UFS_NOT_FOUND says the directory
+ * has no more names.
+ */
+enum zbl_ufs_result
+zbl_ufs_directory_next(
+	struct zbl_ufs_volume *volume,
+	struct zbl_ufs_directory *directory,
+	struct zbl_ufs_entry *entry)
+{
+	enum zbl_ufs_result result;
+	uint32_t at;
+	uint32_t number;
+	uint8_t name_length;
+	size_t index;
+
+	/* Refuses a call without its objects. */
+	if (volume == 0 || directory == 0 || entry == 0)
+		return ZBL_UFS_INVALID_ARGUMENT;
+
+	/* Steps through the records until a used one or the end. */
+	while (directory->position < directory->file.size) {
+		/* Reads the directory block when the position enters it. */
+		at = (uint32_t)(directory->position % UFS_DIRECTORY_BLOCK);
+		if (at == 0) {
+			result = zbl_ufs_read(volume, &directory->file, directory->position, directory->chunk,
+			    sizeof(directory->chunk));
+			if (result != ZBL_UFS_OK)
+				return result;
+		}
+
+		/* Refuses a record that does not fit its block. */
+		result = check_record(directory->chunk, at);
+		if (result != ZBL_UFS_OK)
+			return result;
+
+		/* Steps past the record, whether it is used or not. */
+		number = get32(directory->chunk + at);
+		name_length = directory->chunk[at + 7U];
+		directory->position += get16(directory->chunk + at + 4U);
+		if (number == 0)
+			continue;
+
+		/* Hands out the name, ended with a NUL. */
+		entry->number = number;
+		entry->type = directory->chunk[at + 6U];
+		entry->name_length = name_length;
+		for (index = 0; index < name_length; index++)
+			entry->name[index] = (char)directory->chunk[at + 8U + index];
+		entry->name[name_length] = '\0';
+
+		/* Succeeded: the entry holds a name. */
+		return ZBL_UFS_OK;
+	}
+
+	/* The directory has no more names. */
+	return ZBL_UFS_NOT_FOUND;
+}
+
+/*
+ * Reports what an inode says of its file, without opening the file.
+ *
+ * The block of the inode table stays in the cache for the next call, which
+ * reads nothing when its inode is in the same block.
+ */
+enum zbl_ufs_result
+zbl_ufs_inode_information(
+	struct zbl_ufs_volume *volume,
+	struct zbl_ufs_inode_cache *cache,
+	uint32_t number,
+	struct zbl_ufs_information *information)
+{
+	enum zbl_ufs_result result;
+	const uint8_t *inode;
+	uint64_t fragment;
+	uint64_t size;
+	uint32_t offset;
+	uint16_t mode;
+
+	/* Refuses a call without its objects. */
+	if (volume == 0 || cache == 0 || information == 0)
+		return ZBL_UFS_INVALID_ARGUMENT;
+
+	/* Finds where the inode is. */
+	result = inode_place(volume, number, &fragment, &offset);
+	if (result != ZBL_UFS_OK)
+		return result;
+
+	/*
+	 * Reads the block unless the cache holds it, forgetting the old one first.
+	 * The device reads into the work storage, which stands on a page; the
+	 * cache may not, and a device may ask for an aligned buffer.
+	 */
+	if (cache->fragment == 0 || cache->fragment != fragment) {
+		cache->fragment = 0;
+		result = read_fragments(volume, fragment, volume->block_size, volume->work->data);
+		if (result != ZBL_UFS_OK)
+			return result;
+
+		/* Keeps the block for the inodes asked for next. */
+		bytes_copy(cache->block, volume->work->data, volume->block_size);
+		cache->fragment = fragment;
+	}
+
+	/* Refuses a free or impossible inode. */
+	inode = cache->block + offset;
+	mode = get16(inode + UFS_DI_MODE);
+	size = get64(inode + UFS_DI_SIZE);
+	result = check_inode(volume, mode, size);
+	if (result != ZBL_UFS_OK)
+		return result;
+
+	/* Succeeded: the information is the inode's. */
+	information->mode = mode;
+	information->size = size;
+	information->modified = (int64_t)get64(inode + UFS_DI_MTIME);
+	return ZBL_UFS_OK;
 }
 
 /* Decodes a little-endian 16-bit field. */
@@ -555,20 +663,96 @@ check_superblock(
 	return ZBL_UFS_OK;
 }
 
-/* Reads one inode by its number. */
+/*
+ * Walks an absolute path to the inode it names, whatever its type, refusing
+ * a symbolic link anywhere on it.
+ */
 static enum zbl_ufs_result
-read_inode(
+walk_path(
 	struct zbl_ufs_volume *volume,
-	uint32_t number,
+	const char *path,
 	struct zbl_ufs_file *file)
 {
+	struct zbl_ufs_file directory;
 	enum zbl_ufs_result result;
-	uint64_t fragment;
-	uint64_t largest;
-	uint64_t pointers;
+	uint32_t number;
+	size_t position;
+	size_t start;
+	size_t length;
+
+	/* Refuses a path that is not absolute. */
+	if (path[0] != '/')
+		return ZBL_UFS_BAD_PATH;
+
+	/* Measures the path, refusing a long one. */
+	length = 0;
+	while (path[length] != '\0') {
+		length++;
+		if (length > UFS_PATH_MAX)
+			return ZBL_UFS_BAD_PATH;
+	}
+
+	/* Starts at the root directory. */
+	result = read_inode(volume, UFS_ROOT_INODE, &directory);
+	if (result != ZBL_UFS_OK)
+		return result;
+	if ((directory.mode & UFS_MODE_TYPE) != UFS_MODE_DIRECTORY)
+		return ZBL_UFS_BAD_INODE;
+
+	/* Walks the path one component at a time. */
+	position = 1;
+	for (;;) {
+		/* Finds the end of this component. */
+		start = position;
+		while (path[position] != '\0' && path[position] != '/')
+			position++;
+
+		/* Refuses an empty component and a name no record holds. */
+		if (position == start)
+			return ZBL_UFS_BAD_PATH;
+		if (position - start > UFS_NAME_MAX)
+			return ZBL_UFS_BAD_PATH;
+
+		/* Looks the component up in the directory. */
+		result = find_entry(volume, &directory, path + start, position - start, &number);
+		if (result != ZBL_UFS_OK)
+			return result;
+		result = read_inode(volume, number, file);
+		if (result != ZBL_UFS_OK)
+			return result;
+
+		/* Refuses a symbolic link anywhere on the path. */
+		if ((file->mode & UFS_MODE_TYPE) == UFS_MODE_SYMLINK)
+			return ZBL_UFS_SYMLINK;
+
+		/* The last component is the file itself. */
+		if (path[position] == '\0')
+			break;
+
+		/* Any other component has to be a directory to go on. */
+		if ((file->mode & UFS_MODE_TYPE) != UFS_MODE_DIRECTORY)
+			return ZBL_UFS_NOT_DIRECTORY;
+		bytes_copy((uint8_t *)&directory, (const uint8_t *)file, sizeof(directory));
+		position++;
+	}
+
+	/* Succeeded: the file holds the inode the path names. */
+	return ZBL_UFS_OK;
+}
+
+/*
+ * Finds the block of the inode table that holds an inode, and the inode's
+ * place in the block.
+ */
+static enum zbl_ufs_result
+inode_place(
+	const struct zbl_ufs_volume *volume,
+	uint32_t number,
+	uint64_t *fragment,
+	uint32_t *offset)
+{
 	uint32_t group;
 	uint32_t index;
-	uint16_t type;
 
 	/* Refuses a number outside the volume's inodes. */
 	if (number < UFS_ROOT_INODE)
@@ -579,29 +763,96 @@ read_inode(
 	/* Finds the block of the group's inode table that holds the inode. */
 	group = number / volume->inodes_per_group;
 	index = number % volume->inodes_per_group;
-	fragment = (uint64_t)group * volume->fragments_per_group + volume->inode_block +
+	*fragment = (uint64_t)group * volume->fragments_per_group + volume->inode_block +
 	    (uint64_t)(index / volume->inodes_per_block) * volume->fragments_per_block;
+	*offset = (index % volume->inodes_per_block) * ZBL_UFS_INODE_SIZE;
 
-	/* Reads the block and copies the inode out of it. */
-	result = read_fragments(volume, fragment, volume->block_size, volume->work->data);
-	if (result != ZBL_UFS_OK)
-		return result;
-	bytes_copy(file->inode, volume->work->data + (index % volume->inodes_per_block) * ZBL_UFS_INODE_SIZE,
-	    ZBL_UFS_INODE_SIZE);
-	file->number = number;
-	file->mode = get16(file->inode + UFS_DI_MODE);
-	file->size = get64(file->inode + UFS_DI_SIZE);
+	/* Succeeded: the place is named. */
+	return ZBL_UFS_OK;
+}
+
+/* Refuses a free inode, a type the reader has no use for and an impossible size. */
+static enum zbl_ufs_result
+check_inode(
+	const struct zbl_ufs_volume *volume,
+	uint16_t mode,
+	uint64_t size)
+{
+	uint64_t largest;
+	uint64_t pointers;
+	uint16_t type;
 
 	/* Refuses a type the reader has no use for, and a free inode. */
-	type = (uint16_t)(file->mode & UFS_MODE_TYPE);
+	type = (uint16_t)(mode & UFS_MODE_TYPE);
 	if (type != UFS_MODE_REGULAR && type != UFS_MODE_DIRECTORY && type != UFS_MODE_SYMLINK)
 		return ZBL_UFS_BAD_INODE;
 
 	/* Refuses a size more blocks than the pointers can name would hold. */
 	pointers = volume->pointers_per_block;
 	largest = UFS_DIRECT_BLOCKS + pointers + pointers * pointers + pointers * pointers * pointers;
-	if (file->size / volume->block_size >= largest)
+	if (size / volume->block_size >= largest)
 		return ZBL_UFS_BAD_INODE;
+
+	/* Succeeded: the inode is one the reader reads. */
+	return ZBL_UFS_OK;
+}
+
+/* Refuses a directory record that does not fit in its 512 byte block. */
+static enum zbl_ufs_result
+check_record(
+	const uint8_t *chunk,
+	uint32_t at)
+{
+	uint16_t record_length;
+	uint8_t name_length;
+
+	/* The header has to be inside the block. */
+	if (at + 8U > UFS_DIRECTORY_BLOCK)
+		return ZBL_UFS_BAD_DIRECTORY;
+	record_length = get16(chunk + at + 4U);
+	name_length = chunk[at + 7U];
+
+	/* Refuses a record of an impossible length. */
+	if (record_length < 8U || (record_length & 3U) != 0)
+		return ZBL_UFS_BAD_DIRECTORY;
+	if (at + record_length > UFS_DIRECTORY_BLOCK)
+		return ZBL_UFS_BAD_DIRECTORY;
+	if (8U + (uint32_t)name_length > record_length)
+		return ZBL_UFS_BAD_DIRECTORY;
+
+	/* Succeeded: the record fits. */
+	return ZBL_UFS_OK;
+}
+
+/* Reads one inode by its number. */
+static enum zbl_ufs_result
+read_inode(
+	struct zbl_ufs_volume *volume,
+	uint32_t number,
+	struct zbl_ufs_file *file)
+{
+	enum zbl_ufs_result result;
+	uint64_t fragment;
+	uint32_t offset;
+
+	/* Finds where the inode is. */
+	result = inode_place(volume, number, &fragment, &offset);
+	if (result != ZBL_UFS_OK)
+		return result;
+
+	/* Reads the block and copies the inode out of it. */
+	result = read_fragments(volume, fragment, volume->block_size, volume->work->data);
+	if (result != ZBL_UFS_OK)
+		return result;
+	bytes_copy(file->inode, volume->work->data + offset, ZBL_UFS_INODE_SIZE);
+	file->number = number;
+	file->mode = get16(file->inode + UFS_DI_MODE);
+	file->size = get64(file->inode + UFS_DI_SIZE);
+
+	/* Refuses a free inode, another type and an impossible size. */
+	result = check_inode(volume, file->mode, file->size);
+	if (result != ZBL_UFS_OK)
+		return result;
 
 	/* Succeeded: the file holds the inode. */
 	return ZBL_UFS_OK;
@@ -750,20 +1001,15 @@ find_entry(
 		/* Walks the records of the block, none of which may cross its end. */
 		at = 0;
 		while (at < UFS_DIRECTORY_BLOCK) {
+			/* Refuses a record that does not fit its block. */
+			result = check_record(chunk, at);
+			if (result != ZBL_UFS_OK)
+				return result;
+
 			/* Takes the record's header. */
-			if (at + 8U > UFS_DIRECTORY_BLOCK)
-				return ZBL_UFS_BAD_DIRECTORY;
 			entry_number = get32(chunk + at);
 			record_length = get16(chunk + at + 4U);
 			name_length = chunk[at + 7U];
-
-			/* Refuses a record of an impossible length. */
-			if (record_length < 8U || (record_length & 3U) != 0)
-				return ZBL_UFS_BAD_DIRECTORY;
-			if (at + record_length > UFS_DIRECTORY_BLOCK)
-				return ZBL_UFS_BAD_DIRECTORY;
-			if (8U + (uint32_t)name_length > record_length)
-				return ZBL_UFS_BAD_DIRECTORY;
 
 			/* Compares a used record's name with the one sought. */
 			if (entry_number != 0 && name_length == length) {

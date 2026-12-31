@@ -1,0 +1,326 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The host check of the judging of the windows' answers to the frame
+ * callbacks (userland/desktop/wayland/frame-pace.c), with made-up times.
+ *
+ * At 60 Hz the interval is 16666 us.  A frame of the compositor's 5.8 ms
+ * needs (5800 + 1000) / 16666 + 1 = 1 blank, so an answer shown after 2 is
+ * late: queued when the window's 6 ms and the frame fit in 1 blank (6000 +
+ * 5800 + 3000 = 14800), slow with 14 ms (14000 + 5800 + 3000 = 22800 need 2).
+ * An answer of two intervals (33332) or more is not counted.  Three slow of
+ * the last eight are told once.
+ */
+
+#include "userland/desktop/wayland/frame-pace.h"
+
+#include <stdio.h>
+#include <string.h>
+
+/* The refresh in millihertz and the interval the cases are shown at. */
+#define REFRESH		60000U
+#define INTERVAL	16666U
+
+/* The compositor's time of the ordinary frames, in microseconds. */
+#define COST		5800U
+
+/* A telling's time the cases count from. */
+#define TOLD		1000000U
+
+/* The checks that failed, and the checks made. */
+static unsigned failures;
+static unsigned checks;
+
+static void check(unsigned long long got, unsigned long long want, const char *name);
+static void frame(struct kwl_frame_pace *pace, struct kwl_frame_pace_counts *counts, unsigned app_us, unsigned blanks, unsigned cost_us, uint32_t refresh);
+static void answer(struct kwl_frame_pace *pace, unsigned app_us, unsigned commit_us, uint32_t refresh);
+static void case_fits(void);
+static void case_queued(void);
+static void case_slow(void);
+static void case_alternate(void);
+static void case_far(void);
+static void case_two_answers(void);
+static void case_long_frame(void);
+static void case_refresh(void);
+static void case_early_commit(void);
+
+/* Runs every case and reports. */
+int
+main(void)
+{
+	case_fits();
+	case_queued();
+	case_slow();
+	case_alternate();
+	case_far();
+	case_two_answers();
+	case_long_frame();
+	case_refresh();
+	case_early_commit();
+
+	if (failures != 0U) {
+		printf("wayland-frame-pace-host-test: FAIL (%u of %u)\n", failures, checks);
+		return 1;
+	}
+
+	printf("wayland-frame-pace-host-test: PASS (%u checks)\n", checks);
+	return 0;
+}
+
+/* One check of a value. */
+static void
+check(
+	unsigned long long got,
+	unsigned long long want,
+	const char *name)
+{
+	checks++;
+	if (got != want) {
+		failures++;
+		printf("FAIL %s: got %llu, want %llu\n", name, got, want);
+	}
+}
+
+/* Gives an answer of a time, its commit after the telling by commit_us. */
+static void
+answer(
+	struct kwl_frame_pace *pace,
+	unsigned app_us,
+	unsigned commit_us,
+	uint32_t refresh)
+{
+	struct kwl_frame_pace_sample sample;
+
+	sample.told_us = TOLD;
+	sample.committed_us = TOLD + commit_us;
+	sample.ready_us = TOLD + app_us;
+	kwl_frame_pace_answered(pace, &sample, refresh);
+}
+
+/* One frame: an answer of app_us, taken by the frame, shown blanks after the telling. */
+static void
+frame(
+	struct kwl_frame_pace *pace,
+	struct kwl_frame_pace_counts *counts,
+	unsigned app_us,
+	unsigned blanks,
+	unsigned cost_us,
+	uint32_t refresh)
+{
+	struct kwl_frame_pace_sample sample;
+	uint64_t interval;
+
+	interval = 1000000000U / refresh;
+	answer(pace, app_us, app_us / 2U, refresh);
+	kwl_frame_pace_take(pace, &sample);
+	kwl_frame_pace_shown(pace, &sample, cost_us, TOLD + blanks * interval, refresh, counts);
+}
+
+/* An answer that fits, shown after one blank, is on time. */
+static void
+case_fits(void)
+{
+	struct kwl_frame_pace pace;
+	struct kwl_frame_pace_counts counts;
+	unsigned index;
+
+	memset(&pace, 0, sizeof(pace));
+	memset(&counts, 0, sizeof(counts));
+	for (index = 0U; index < 100U; index++)
+		frame(&pace, &counts, 6000U, 1U, COST, REFRESH);
+	check(counts.samples, 100U, "fits samples");
+	check(counts.queued, 0U, "fits queued");
+	check(counts.slow, 0U, "fits slow");
+	check(counts.entered, 0U, "fits entered");
+	check(counts.app_us, 600000U, "fits app sum");
+	check(counts.cpu_us, 300000U, "fits cpu sum");
+	check(counts.frame_us, 580000U, "fits frame sum");
+}
+
+/* A fitting answer shown after two blanks was queued. */
+static void
+case_queued(void)
+{
+	struct kwl_frame_pace pace;
+	struct kwl_frame_pace_counts counts;
+
+	memset(&pace, 0, sizeof(pace));
+	memset(&counts, 0, sizeof(counts));
+	frame(&pace, &counts, 6000U, 2U, COST, REFRESH);
+	check(counts.samples, 1U, "queued samples");
+	check(counts.queued, 1U, "queued queued");
+	check(counts.slow, 0U, "queued slow");
+}
+
+/* Ten slow answers: entered at the third, the sixth and the ninth. */
+static void
+case_slow(void)
+{
+	struct kwl_frame_pace pace;
+	struct kwl_frame_pace_counts counts;
+	unsigned index;
+	unsigned entered;
+
+	memset(&pace, 0, sizeof(pace));
+	memset(&counts, 0, sizeof(counts));
+	entered = 0U;
+	for (index = 1U; index <= 10U; index++) {
+		frame(&pace, &counts, 14000U, 2U, COST, REFRESH);
+		if (index == 3U || index == 6U || index == 9U)
+			entered++;
+		check(counts.entered, entered, "slow entered at");
+	}
+
+	check(counts.slow, 10U, "slow slow");
+	check(counts.queued, 0U, "slow queued");
+}
+
+/* Slow and on time by turns: three slow only by the fifth frame. */
+static void
+case_alternate(void)
+{
+	struct kwl_frame_pace pace;
+	struct kwl_frame_pace_counts counts;
+	unsigned index;
+
+	memset(&pace, 0, sizeof(pace));
+	memset(&counts, 0, sizeof(counts));
+	for (index = 1U; index <= 8U; index++) {
+		if (index % 2U == 1U)
+			frame(&pace, &counts, 14000U, 2U, COST, REFRESH);
+		else
+			frame(&pace, &counts, 6000U, 1U, COST, REFRESH);
+		check(counts.entered, index < 5U ? 0U : 1U, "alternate entered");
+	}
+
+	check(counts.slow, 4U, "alternate slow");
+}
+
+/* An answer of two intervals or more is not an answer. */
+static void
+case_far(void)
+{
+	struct kwl_frame_pace pace;
+	struct kwl_frame_pace_counts counts;
+	struct kwl_frame_pace_sample sample;
+
+	memset(&pace, 0, sizeof(pace));
+	memset(&counts, 0, sizeof(counts));
+	answer(&pace, 34000U, 100U, REFRESH);
+	kwl_frame_pace_take(&pace, &sample);
+	check(sample.told_us, 0U, "far kept");
+	kwl_frame_pace_shown(&pace, &sample, COST, TOLD + 3U * INTERVAL, REFRESH, &counts);
+	check(counts.samples, 0U, "far samples");
+
+	/* Just under two intervals is counted. */
+	answer(&pace, 33000U, 100U, REFRESH);
+	kwl_frame_pace_take(&pace, &sample);
+	check(sample.told_us, TOLD, "near kept");
+
+	/* A frame whose completion was not heard of is not counted. */
+	kwl_frame_pace_shown(&pace, &sample, 0U, TOLD + 3U * INTERVAL, REFRESH, &counts);
+	check(counts.samples, 0U, "no cost samples");
+}
+
+/* The slowest of the answers before a frame is the one it shows, whichever came first. */
+static void
+case_two_answers(void)
+{
+	struct kwl_frame_pace pace;
+	struct kwl_frame_pace_sample sample;
+
+	memset(&pace, 0, sizeof(pace));
+	answer(&pace, 3000U, 100U, REFRESH);
+	answer(&pace, 12000U, 100U, REFRESH);
+	kwl_frame_pace_take(&pace, &sample);
+	check(sample.ready_us - sample.told_us, 12000U, "slower second");
+	answer(&pace, 12000U, 100U, REFRESH);
+	answer(&pace, 3000U, 100U, REFRESH);
+	kwl_frame_pace_take(&pace, &sample);
+	check(sample.ready_us - sample.told_us, 12000U, "slower first");
+
+	/* Taken once. */
+	kwl_frame_pace_take(&pace, &sample);
+	check(sample.told_us, 0U, "taken once");
+}
+
+/* A compositor's time of more than an interval needs two blanks by itself. */
+static void
+case_long_frame(void)
+{
+	struct kwl_frame_pace pace;
+	struct kwl_frame_pace_counts counts;
+
+	memset(&pace, 0, sizeof(pace));
+	memset(&counts, 0, sizeof(counts));
+	frame(&pace, &counts, 200U, 2U, 17500U, REFRESH);
+	check(counts.samples, 1U, "long samples");
+	check(counts.queued, 0U, "long queued");
+	check(counts.slow, 0U, "long slow");
+}
+
+/* Another refresh forgets the bits and the answer kept; no refresh counts nothing. */
+static void
+case_refresh(void)
+{
+	struct kwl_frame_pace pace;
+	struct kwl_frame_pace_counts counts;
+	struct kwl_frame_pace_sample sample;
+
+	memset(&pace, 0, sizeof(pace));
+	memset(&counts, 0, sizeof(counts));
+
+	/* Two slow at 60 Hz, then slow ones at 120 Hz (8333 us): three of those are needed again. */
+	frame(&pace, &counts, 14000U, 2U, COST, REFRESH);
+	frame(&pace, &counts, 14000U, 2U, COST, REFRESH);
+	frame(&pace, &counts, 14000U, 2U, COST, 120000U);
+	check(counts.entered, 0U, "refresh keeps no bits");
+	frame(&pace, &counts, 14000U, 2U, COST, 120000U);
+	frame(&pace, &counts, 14000U, 2U, COST, 120000U);
+	check(counts.entered, 1U, "refresh enters anew");
+
+	/* An answer kept at one refresh is gone at another. */
+	answer(&pace, 12000U, 100U, REFRESH);
+	answer(&pace, 5000U, 100U, 120000U);
+	kwl_frame_pace_take(&pace, &sample);
+	check(sample.ready_us - sample.told_us, 5000U, "refresh drops the answer");
+
+	/* No refresh. */
+	memset(&counts, 0, sizeof(counts));
+	answer(&pace, 6000U, 100U, 0U);
+	kwl_frame_pace_take(&pace, &sample);
+	check(sample.told_us, 0U, "no refresh answer");
+	sample.told_us = TOLD;
+	sample.committed_us = TOLD;
+	sample.ready_us = TOLD + 6000U;
+	kwl_frame_pace_shown(&pace, &sample, COST, TOLD + INTERVAL, 0U, &counts);
+	check(counts.samples, 0U, "no refresh shown");
+}
+
+/* A commit that arrived before the telling has no time of its own. */
+static void
+case_early_commit(void)
+{
+	struct kwl_frame_pace pace;
+	struct kwl_frame_pace_sample sample;
+	struct kwl_frame_pace_sample early;
+
+	memset(&pace, 0, sizeof(pace));
+	early.told_us = TOLD;
+	early.committed_us = TOLD - 3000U;
+	early.ready_us = TOLD + 6000U;
+	kwl_frame_pace_answered(&pace, &early, REFRESH);
+	kwl_frame_pace_take(&pace, &sample);
+	check(sample.committed_us - sample.told_us, 0U, "early commit");
+
+	/* Taken before it was told: the times are the wrong way round. */
+	early.ready_us = TOLD - 1000U;
+	kwl_frame_pace_answered(&pace, &early, REFRESH);
+	kwl_frame_pace_take(&pace, &sample);
+	check(sample.told_us, 0U, "backwards");
+}

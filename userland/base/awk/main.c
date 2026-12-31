@@ -133,7 +133,10 @@ main(
 	int code;
 
 	/* The locale, whose collating sequence orders the strings that are compared. */
-	(void)setlocale(LC_ALL, "");
+	if (setlocale(LC_ALL, "") == NULL) {
+		(void)setlocale(LC_CTYPE, "");
+		(void)setlocale(LC_COLLATE, "");
+	}
 
 	/* Whether positions and lengths are to be counted in characters of the locale. */
 	longest_character = (size_t)MB_CUR_MAX;

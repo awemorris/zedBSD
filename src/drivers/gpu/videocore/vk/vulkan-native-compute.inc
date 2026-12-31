@@ -407,6 +407,29 @@ compute_word(
 		block = cpu;
 		*word = *block;
 		break;
+	case BCM2711_SHADER_BLOCK_BASE:
+	case BCM2711_SHADER_BLOCK_LIMIT:
+		/* An indirect uniform block's device base at `offset`, or its clamped four-byte read limit. */
+		error = compute_descriptor(event, uniform, &descriptor);
+		if (error != 0)
+			return error;
+		if (descriptor->buffer == NULL || (uniform->offset & 3U) != 0)
+			return EINVAL;
+		if (descriptor->buffer->kind != I915_VK_OBJ_BUFFER || descriptor->buffer->payload == NULL)
+			return EINVAL;
+		if (descriptor->bytes > 0xffffffffU)
+			return EINVAL;
+		if (uniform->offset > descriptor->bytes || 4U > descriptor->bytes - uniform->offset)
+			return EINVAL;
+		error = bcm2711_vulkan_resource_backing(descriptor->buffer->payload, descriptor->offset, descriptor->bytes, &view, &address, &cpu);
+		if (error != 0)
+			return error;
+		if (uniform->kind == BCM2711_SHADER_BLOCK_BASE) {
+			*word = address + uniform->offset;
+		} else {
+			*word = (uint32_t)(descriptor->bytes - uniform->offset - 4U);
+		}
+		break;
 	case BCM2711_SHADER_IMAGE_BASE:
 	case BCM2711_SHADER_IMAGE_LIMIT:
 	case BCM2711_SHADER_IMAGE_PITCH:

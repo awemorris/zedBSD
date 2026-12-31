@@ -8,15 +8,25 @@
     // The underlying source of each controller: { source, pull, cancel, size, t: native.incumbent() of the script that made
     // the stream }; its methods run with the realm of that script as the incumbent (HTML's callback context).
     var SOURCES = new SAFE_WEAK_MAP();
+    // The part of byte streams (type: 'bytes') is the script group "streams-bytes" (bind/surface-js/streams-bytes.js),
+    // taken when a window first needs it.  A byte stream has _bytes, its controller is the group's.
+    var BYTES = null;
+    function bytes() {
+      if (BYTES === null) BYTES = native.surfaceGroup('streams-bytes').internal;
+      return BYTES;
+    }
     function noop() { }
     function rsReject(e) { return PROMISE_REJECT(e); }
     function rsClose(stream) {
       var reader = stream._reader, requests;
       stream._state = 'closed';
       if (reader) {
-        requests = reader._requests;
-        reader._requests = [];
-        requests.forEach(function (r) { r.resolve({ value: undefined, done: true }); });
+        // The reads of a BYOB reader wait on: its byobRequest is what answers them.
+        if (!reader._byob) {
+          requests = reader._requests;
+          reader._requests = [];
+          requests.forEach(function (r) { r.resolve({ value: undefined, done: true }); });
+        }
         reader._closedResolve(undefined);
       }
     }
@@ -24,8 +34,11 @@
       var reader = stream._reader, requests, c = stream._controller;
       stream._state = 'errored';
       stream._storedError = e;
-      c._queue = [];
-      c._queueTotalSize = 0;
+      if (stream._bytes) bytes().errorSteps(c);
+      else {
+        c._queue = [];
+        c._queueTotalSize = 0;
+      }
       if (reader) {
         requests = reader._requests;
         reader._requests = [];
@@ -62,9 +75,13 @@
       if (stream._state === 'closed') return PROMISE_RESOLVE(undefined);
       if (stream._state === 'errored') return rsReject(stream._storedError);
       rsClose(stream);
-      c._queue = [];
-      c._queueTotalSize = 0;
-      try { result = u.cancel ? native.callAs(u.t, u.cancel, u.source, reason) : undefined; } catch (e) { return rsReject(e); }
+      if (stream._bytes) {
+        try { result = bytes().cancel(c, reason); } catch (e) { return rsReject(e); }
+      } else {
+        c._queue = [];
+        c._queueTotalSize = 0;
+        try { result = u.cancel ? native.callAs(u.t, u.cancel, u.source, reason) : undefined; } catch (e) { return rsReject(e); }
+      }
       return PROMISE_THEN(PROMISE_RESOLVE(result), function () { return undefined; });
     }
     // Reads a chunk and hands the result to resolve({ value, done }) or reject(e), with no promise in between.
@@ -74,6 +91,7 @@
       s._disturbed = true;
       if (s._state === 'closed') { resolve({ value: undefined, done: true }); return; }
       if (s._state === 'errored') { reject(s._storedError); return; }
+      if (s._bytes) { bytes().pullSteps(s._controller, resolve, reject); return; }
       c = s._controller;
       if (c._queue.length > 0) {
         entry = c._queue.shift();
@@ -93,7 +111,8 @@
     function rsReleaseReader(reader) {
       var s = reader._stream, e, requests;
       if (!s) return;
-      e = new TypeError('This reader has released its stream, and no longer learns when it closes');
+      if (s._bytes) bytes().releaseSteps(s._controller);
+      e = new TypeError(reader._byob ? 'Releasing BYOB reader' : 'This reader has released its stream, and no longer learns when it closes');
       if (s._state === 'readable') reader._closedReject(e);
       else { reader._closedPromise = PROMISE_REJECT(e); PROMISE_THEN(reader._closedPromise, undefined, noop); }
       requests = reader._requests;
@@ -125,6 +144,17 @@
     }
     function rcError(c, e) {
       if (c._stream._state === 'readable') rsError(c._stream, e);
+    }
+    // autoAllocateChunkSize as Web IDL's [EnforceRange] unsigned long long.
+    function autoAllocateOf(value) {
+      var n;
+      if (value === undefined) return undefined;
+      n = +value;
+      if (n !== n || n === Infinity || n === -Infinity || n - n % 1 < 0 || n - n % 1 > 9007199254740991)
+        throw new TypeError("Failed to construct 'ReadableStream': Failed to read the 'autoAllocateChunkSize' property from 'UnderlyingSource': Value is outside the 'unsigned long long' value range.");
+      n -= n % 1;
+      if (n === 0) throw new TypeError("Failed to construct 'ReadableStream': autoAllocateChunkSize cannot be 0");
+      return n;
     }
     function method(source, name) {
       var f = source[name];
@@ -188,9 +218,18 @@
 
     class ReadableStream {
       constructor(underlyingSource = undefined, strategy) {
-        var source = underlyingSource === undefined || underlyingSource === null ? {} : underlyingSource, c, start, pull, cancel, hwm = 1, size, by;
+        var source = underlyingSource === undefined || underlyingSource === null ? {} : underlyingSource, c, start, pull, cancel, hwm = 1, size, by,
+            type, isByte = false, autoAllocate;
         if (typeof source !== 'object' && typeof source !== 'function') throw new TypeError("Failed to construct 'ReadableStream': The underlying source is not an object");
-        if (source.type !== undefined) throw new RangeError("Failed to construct 'ReadableStream': Invalid type is specified");
+        type = source.type;
+        if (type !== undefined) {
+          if ('' + type !== 'bytes') throw new RangeError("Failed to construct 'ReadableStream': Invalid type is specified");
+          isByte = true;
+          hwm = 0;
+          autoAllocate = autoAllocateOf(source.autoAllocateChunkSize);
+          if (strategy !== undefined && strategy !== null && strategy.size !== undefined)
+            throw new RangeError("Failed to construct 'ReadableStream': Cannot create byte stream with size() defined on the strategy");
+        }
         if (strategy !== undefined && strategy !== null) {
           if (strategy.highWaterMark !== undefined) hwm = Number(strategy.highWaterMark);
           if (isNaN(hwm) || hwm < 0) throw new RangeError("Failed to construct 'ReadableStream': Invalid highWaterMark");
@@ -206,6 +245,14 @@
         hidden(this, '_reader', null);
         hidden(this, '_disturbed', false);
         hidden(this, '_storedError', undefined);
+        hidden(this, '_bytes', isByte);
+        if (isByte) {
+          c = bytes().createController(this, source, pull, cancel, by, hwm, autoAllocate);
+          hidden(this, '_controller', c);
+          WEAK_MAP_SET(SOURCES, c, { __proto__: null, stream: this });
+          bytes().start(c, start);
+          return;
+        }
         c = new ReadableStreamDefaultController(TOKEN, this);
         hidden(this, '_controller', c);
         c._hwm = hwm;
@@ -218,8 +265,12 @@
       get locked() { return this._reader !== null && this._reader !== undefined; }
       getReader(options = undefined) {
         var mode = options === undefined || options === null ? undefined : options.mode;
-        if (mode !== undefined) throw new TypeError("Failed to execute 'getReader' on 'ReadableStream': This stream does not support the '" + String(mode) + "' reader mode");
-        return new ReadableStreamDefaultReader(this);
+        if (mode === undefined) return new ReadableStreamDefaultReader(this);
+        mode = '' + mode;
+        if (mode !== 'byob') throw new TypeError("Failed to execute 'getReader' on 'ReadableStream': Failed to read the 'mode' property from 'ReadableStreamGetReaderOptions': The provided value '" + mode + "' is not a valid enum value of type ReadableStreamReaderMode.");
+        if (!this._bytes) throw new TypeError("Failed to execute 'getReader' on 'ReadableStream': Cannot use a BYOB reader with a non-byte stream");
+        if (this._reader) throw new TypeError("Failed to execute 'getReader' on 'ReadableStream': The stream is locked: another reader holds it");
+        return bytes().newReader(this);
       }
       cancel(reason = undefined) {
         if (this.locked) return rsReject(new TypeError("Failed to execute 'cancel' on 'ReadableStream': Cannot cancel a stream that already has a reader"));
@@ -896,6 +947,7 @@
     }
     // Two branches that each get every chunk of the stream (the same objects); the stream is cancelled, with both reasons, when both are.
     function rsTee(stream) {
+      if (stream._bytes) return bytes().tee(stream);
       var reader = new ReadableStreamDefaultReader(stream), reading = false, readAgain = false, canceled = [false, false],
           reasons = [undefined, undefined], cancelD = dNew(), branches = [], rcs = [];
       function settleCancel() { if (!canceled[0] || !canceled[1]) dResolve(cancelD, undefined); }
@@ -951,7 +1003,8 @@
     // ---- The body of a Response made of a stream: net.js reads it through native.shared.streamBody
     var TA_LENGTH = UNCURRY(Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), 'length').get),
         TA_SET = UNCURRY(Uint8Array.prototype.set);
-    // Reads every chunk of a stream (each a Uint8Array) and joins them into one new Uint8Array; a chunk of another kind errors the stream.
+    // Reads every chunk of a stream (each a Uint8Array) and joins them into one new Uint8Array; a chunk of another kind errors the stream, and
+    // a stream that is errored refuses with what it was errored with.
     function rsReadAllBytes(stream) {
       var reader, d = dNew(), chunks = [], total = 0, sync = false, more = false;
       try {
@@ -998,7 +1051,7 @@
         if (sync) more = true;
         else step();
       }
-      function onError() { dReject(d, new TypeError('Failed to fetch')); }
+      function onError(e) { dReject(d, e); }
       step();
       return d.promise;
     }
@@ -1006,11 +1059,13 @@
       __proto__: null,
       is: function (v) {
         // Judged by the stream's own slots, so that an object that only looks like one is not taken for one.
-        var c;
+        var c, u;
         try {
           if (typeof v !== 'object' || v === null) return false;
           c = v._controller;
-          return c !== undefined && c !== null && typeof c === 'object' && WEAK_MAP_GET(SOURCES, c) !== undefined && c._stream === v;
+          if (c === undefined || c === null || typeof c !== 'object') return false;
+          u = WEAK_MAP_GET(SOURCES, c);
+          return u !== undefined && (u.stream === v || c._stream === v);
         } catch (x) {
           return false;
         }
@@ -1097,6 +1152,88 @@
         return true;
       } catch (e) { return false; }
     }
+
+    // ---- What the script group "streams-bytes" uses of this part and of the built-ins (taken before a page's scripts)
+    var SAFE_ARRAY_BUFFER = ArrayBuffer,
+        TYPED_PROTOTYPE = Object.getPrototypeOf(Uint8Array.prototype),
+        TA_TAG = UNCURRY(Object.getOwnPropertyDescriptor(TYPED_PROTOTYPE, SYMBOL_TO_STRING_TAG).get),
+        TA_OFFSET = UNCURRY(Object.getOwnPropertyDescriptor(TYPED_PROTOTYPE, 'byteOffset').get),
+        TA_BYTES = UNCURRY(Object.getOwnPropertyDescriptor(TYPED_PROTOTYPE, 'byteLength').get),
+        DV_OFFSET = UNCURRY(Object.getOwnPropertyDescriptor(DataView.prototype, 'byteOffset').get),
+        DV_BYTES = UNCURRY(Object.getOwnPropertyDescriptor(DataView.prototype, 'byteLength').get),
+        AB_DETACHED = UNCURRY(Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'detached').get),
+        AB_TRANSFER = UNCURRY(ArrayBuffer.prototype.transfer),
+        VIEW_TYPES = { __proto__: null, Int8Array: Int8Array, Uint8Array: Uint8Array, Uint8ClampedArray: Uint8ClampedArray, Int16Array: Int16Array,
+          Uint16Array: Uint16Array, Int32Array: Int32Array, Uint32Array: Uint32Array, Float32Array: Float32Array, Float64Array: Float64Array,
+          BigInt64Array: BigInt64Array, BigUint64Array: BigUint64Array, Float16Array: typeof Float16Array === 'function' ? Float16Array : undefined },
+        DATA_VIEW = DataView;
+    // What a view of a buffer is, or null for what is not a view.
+    function viewOf(v) {
+      var type, ctor, buffer, offset, size;
+      if (!IS_VIEW(v)) return null;
+      type = TA_TAG(v);
+      if (type === undefined) {
+        buffer = DV_BUFFER(v);
+        offset = AB_DETACHED(buffer) ? 0 : DV_OFFSET(v);
+        size = AB_DETACHED(buffer) ? 0 : DV_BYTES(v);
+        ctor = DATA_VIEW;
+      } else {
+        buffer = TA_BUFFER(v);
+        offset = TA_OFFSET(v);
+        size = TA_BYTES(v);
+        ctor = VIEW_TYPES[type];
+      }
+      return { __proto__: null, ctor: ctor, elementSize: ctor === DATA_VIEW ? 1 : ctor.BYTES_PER_ELEMENT, buffer: buffer, byteOffset: offset,
+        byteLength: size, length: ctor === DATA_VIEW ? size : size / ctor.BYTES_PER_ELEMENT };
+    }
+    function byobRecord(stream) {
+      var reader = { __proto__: null, _byob: true, _stream: stream, _requests: [], _closedResolve: undefined, _closedReject: undefined, _closedPromise: undefined };
+      reader._closedPromise = new SAFE_PROMISE(function (resolve, reject) { reader._closedResolve = resolve; reader._closedReject = reject; });
+      PROMISE_THEN(reader._closedPromise, undefined, noop);
+      stream._reader = reader;
+      if (stream._state === 'closed') reader._closedResolve(undefined);
+      else if (stream._state === 'errored') reader._closedReject(stream._storedError);
+      return reader;
+    }
+    native.streamsSupport({
+      __proto__: null,
+      Uint8Array: SAFE_UINT8,
+      isStream: function (v) { return v instanceof ReadableStream; },
+      callAs: native.callAs,
+      resolve: PROMISE_RESOLVE,
+      then: function (promise, fulfilled, rejected) { return PROMISE_THEN(promise, fulfilled, rejected); },
+      promise: function (executor) { return new SAFE_PROMISE(executor); },
+      view: viewOf,
+      detached: function (buffer) { return AB_DETACHED(buffer); },
+      bufferLength: function (buffer) { return AB_BYTE_LENGTH(buffer); },
+      transfer: function (buffer) { return AB_TRANSFER(buffer); },
+      allocate: function (size) { return new SAFE_ARRAY_BUFFER(size); },
+      make: function (ctor, buffer, offset, length) { return new ctor(buffer, offset, length); },
+      copy: function (from, fromOffset, to, toOffset, size) { TA_SET(new SAFE_UINT8(to, toOffset, size), new SAFE_UINT8(from, fromOffset, size)); },
+      clone: function (buffer, offset, size) {
+        var copy = new SAFE_ARRAY_BUFFER(size);
+        TA_SET(new SAFE_UINT8(copy), new SAFE_UINT8(buffer, offset, size));
+        return copy;
+      },
+      close: rsClose,
+      error: rsError,
+      cancel: rsCancel,
+      release: rsReleaseReader,
+      read: rsReadWith,
+      defaultReader: function (stream) { return new ReadableStreamDefaultReader(stream); },
+      byobRecord: byobRecord,
+      byteStream: function (pull, cancel) { return new ReadableStream({ __proto__: null, type: 'bytes', pull: pull, cancel: cancel }); },
+      numRequests: function (reader) { return reader._requests.length; },
+      addRequest: function (reader, resolve, reject) { reader._requests.push({ resolve: resolve, reject: reject }); },
+      fulfill: function (reader, value, done) { reader._requests.shift().resolve({ value: value, done: done }); }
+    });
+    // The bodies of net.js, which makes byte streams and gives them its bytes without the page's own enqueue.
+    native.shared.byteStream = {
+      __proto__: null,
+      enqueue: function (controller, chunk) { if (TA_LENGTH(chunk) > 0) bytes().enqueue(controller, chunk); },
+      close: function (controller) { bytes().close(controller); },
+      error: function (controller, e) { bytes().error(controller, e); }
+    };
 
     // ---- TextDecoderStream and TextEncoderStream, on the native TextDecoder and TextEncoder
     if (typeof g.TextDecoder === 'function' && typeof g.TextEncoder === 'function') (function () {

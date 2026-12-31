@@ -142,6 +142,7 @@ const struct cg_target_ops p32_cg_target_ops = {
 	p32_finish_frame,
 	ppc_emit_body,
 	ppc_register_name,
+	NULL,
 	NULL
 };
 
@@ -159,6 +160,7 @@ const struct cg_target_ops p32_cg_target_ops_pic = {
 	p32_finish_frame,
 	ppc_emit_body,
 	ppc_register_name,
+	NULL,
 	NULL
 };
 
@@ -1473,10 +1475,15 @@ p32_symbol_is_bound_here(
 {
 	const struct ir_symbol *definition;
 
-	/* A symbol this module does not define is somebody else's. */
+	/* An undefined symbol is bound here only when it is non-weak and hidden or internal. */
 	definition = ir_symbol_at(module, symbol);
-	if (!definition->defined)
+	if (!definition->defined) {
+		if (definition->weak)
+			return 0;
+		if (definition->visibility == ZC_STV_HIDDEN || definition->visibility == ZC_STV_INTERNAL)
+			return 1;
 		return 0;
+	}
 
 	/* A static definition cannot be interposed. */
 	if (definition->linkage == IR_LINK_INTERNAL)

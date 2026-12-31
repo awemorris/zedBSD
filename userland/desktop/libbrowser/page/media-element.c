@@ -86,6 +86,7 @@ media_element_init(
 	media->volume = 1.0;
 	media->preserves_pitch = 1;
 	media->play_from = NAN;
+	media->cue_at = NAN;
 	wb_ranges_init(&media->played);
 
 	/* Muted at first when its muted attribute is there. */
@@ -122,6 +123,9 @@ media_element_load(
 	if (object == 0 || object == 1)
 		media->object = object;
 
+	/* The cue times asked for belong to the media given up. */
+	media->cue_at = NAN;
+
 	/* A choice not yet made is dropped, and the fetches of the one before are told apart. */
 	media->select_pending = 0;
 	media->select_next = 0;
@@ -129,6 +133,12 @@ media_element_load(
 	media->select_pointer = NULL;
 	media->select_mode = ELEMENT_SELECT_NONE;
 	media->load_serial++;
+#if VM_HEAP_NEW
+
+	/* Clears the element's mirrored <source> edge so idle tracing releases it. */
+	if (media->element != NULL)
+		media->element->media_source = NULL;
+#endif
 
 	/* A load that was under way is aborted. */
 	if (media->network_state == BIND_MEDIA_NETWORK_LOADING ||
@@ -175,6 +185,7 @@ media_element_load(
 	free(media->error_message);
 	media->error_message = NULL;
 	media->autoplaying = 1;
+	media->poster_done = 0;
 	media->loaded_data = 0;
 	wb_ranges_clear(&media->played);
 	media->play_from = NAN;
@@ -184,6 +195,8 @@ media_element_load(
 	/* The count of the pictures starts again (the engines it came from are closed above). */
 	media->quality_decoded = 0U;
 	media->quality_dropped = 0U;
+	media->frames_before = 0U;
+	media->frame_told = 0U;
 
 	/* The resource is chosen at the stable state. */
 	media_element_select_begin(media);
@@ -283,6 +296,14 @@ media_element_select_run(
 	if (mode == ELEMENT_SELECT_CHILDREN) {
 		wb_buffer_release(&text);
 		media->select_pointer = NULL;
+#if VM_HEAP_NEW
+
+		/* Clears the element's mirrored <source> edge before starting from the first child. */
+		if (media->element != NULL)
+			media->element->media_source = NULL;
+#endif
+
+		/* Starts trying <source> children from the beginning. */
 		media_element_select_child(media);
 		return;
 	}
@@ -346,6 +367,7 @@ media_element_play(
 		media_element_seek(media, 0.0, 0);
 
 	/* Paused: it plays now, and says so by the data it has. */
+	media_poster_end(media);
 	if (media->paused) {
 		media->paused = 0;
 		media_element_queue(media, "play");
@@ -440,6 +462,7 @@ media_element_seek(
 	}
 
 	/* What was played is kept up to here, and the seek is under way. */
+	media_poster_end(media);
 	media_element_stop_playing(media, media->current_time);
 	media->seeking = 1;
 	media->seek_carried_us = 0U;
@@ -598,6 +621,7 @@ media_element_follow(
 	unsigned before)
 {
 	struct media_status *status;
+	struct bind_window *window;
 	int target;
 
 	/* The engine opened. */
@@ -630,6 +654,14 @@ media_element_follow(
 		media_element_note_played(media, status->position);
 		if (status->position - media->told_time >= ELEMENT_TIMEUPDATE_SECONDS || status->position < media->told_time)
 			media_element_timeupdate(media);
+
+		/* The script's next cue time, reached: it looks at its cues again. */
+		if (!isnan(media->cue_at) && media->current_time >= media->cue_at) {
+			media->cue_at = NAN;
+			window = media_window(media);
+			if (window != NULL)
+				(void)bind_media_notify(window, media->element, BIND_MEDIA_NOTIFY_CUES, NULL, NULL);
+		}
 	}
 
 	/* The video's picture changed its size (a MediaSource's engine knows it only after its first picture: a size of 0 is not a change). */
@@ -999,6 +1031,7 @@ media_element_select_resource(
 {
 	struct wb_buffer location;
 	int answer;
+	int refused;
 	int error;
 
 	/* An element of a template's inert contents fetches nothing: its source fails. */
@@ -1030,23 +1063,30 @@ media_element_select_resource(
 		return;
 	}
 
-	/* A blob: URL is a MediaSource's, if the script's side has one for it. */
+	/* A blob: URL, when the window's media-src takes it, is a MediaSource's if the script's side has one for it, else a Blob's. */
 	if (strncmp(wb_buffer_string(&location), "blob:", 5U) == 0) {
-		answer = 0;
-		if (media_window(media) != NULL)
-			(void)bind_media_notify(media_window(media), media->element, BIND_MEDIA_NOTIFY_SELECT, wb_buffer_string(&location), &answer);
-		if (answer != 1) {
+		refused = media_policy_refused(media, wb_buffer_string(&location), NULL);
+		if (refused) {
 			wb_buffer_release(&location);
 			media_element_fail(media, BIND_MEDIA_ERR_SRC_NOT_SUPPORTED, "unsupported source");
 			return;
 		}
+		answer = 0;
+		if (media_window(media) != NULL)
+			(void)bind_media_notify(media_window(media), media->element, BIND_MEDIA_NOTIFY_SELECT, wb_buffer_string(&location), &answer);
 
-		/* The MediaSource was attached: the blob URL is the current source, and the element stays loading until the stream ends. */
+		/* The blob URL is the current source. */
 		free(media->current_src);
 		media->current_src = strdup(wb_buffer_string(&location));
 		wb_buffer_release(&location);
-		if (media->current_src == NULL)
+		if (media->current_src == NULL) {
 			media_element_fail(media, BIND_MEDIA_ERR_SRC_NOT_SUPPORTED, "unsupported source");
+			return;
+		}
+
+		/* A MediaSource was attached: the element stays loading until the stream ends.  A Blob is played from its bytes. */
+		if (answer != 1)
+			media_blob_start(media, media->current_src);
 		return;
 	}
 
@@ -1128,6 +1168,12 @@ media_element_select_child(
 
 		/* The record's cell holds it now (a DOM node is made old and never moved, so no other barrier is needed). */
 		vm_heap_barrier(media->page->heap, &media->keep->cell, node);
+#if VM_HEAP_NEW
+
+		/* Mirrors the chosen <source> child onto the element so idle tracing keeps it alive. */
+		if (media->element != NULL)
+			media->element->media_source = node;
+#endif
 		if (!media_element_is_source(node))
 			continue;
 		candidate = (struct dom_element *)node;
@@ -1234,6 +1280,7 @@ media_element_autoplay(
 
 	/* It plays. */
 	media->paused = 0;
+	media_poster_end(media);
 	media_element_queue(media, "play");
 	media_element_playing(media);
 	media->autoplaying = 0;

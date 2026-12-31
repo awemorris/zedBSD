@@ -49,12 +49,16 @@ enum img_kind {
  * a frame of that record shows it (drawn): such a bitmap has no pixels, and
  * its hold keeps the frame.  The record is the canvas's surface's, which
  * ends it before it lets go of the bitmap (img_bitmap_release does not).
+ *
+ * A picture drawn on a GPU by another device is in shared (paint/
+ * shared-image.h), with no pixels, and its hold keeps the image.
  */
 struct img_hold;
 struct img_mip;
 struct wb_buffer;
 struct canvas_log;
 struct canvas_frame;
+struct paint_shared_image;
 
 /*
  * One halved level of a bitmap's downscaled copy (mip.c).
@@ -98,6 +102,10 @@ struct img_area_span {
 /* The texels of a ramp's row, and the most rows of one. */
 #define IMG_RAMP_WIDTH		512
 #define IMG_RAMP_ROWS_MAX	256
+
+/* The sides of a vector picture that have no size of their own (img_bitmap's missing_sides). */
+#define IMG_NO_WIDTH	1
+#define IMG_NO_HEIGHT	2
 
 /*
  * A gradient's color ramp, kept in a bitmap of IMG_RAMP_WIDTH by rows texels, and the geometry that gives a place
@@ -146,6 +154,8 @@ struct img_bitmap {
 	int front_row;
 	/* Set for a vector picture that has no size and no ratio of its own (the default size stands in). */
 	int no_ratio;
+	/* For a vector picture with no viewBox, the sides its attributes give no size (IMG_NO_WIDTH, IMG_NO_HEIGHT); 0 for any other. */
+	int missing_sides;
 	/* A vector picture whose width or height attribute is zero, or that is drawn smaller than its attributes' size, has that natural size apart from its bitmap's (has_natural). */
 	int has_natural;
 	int natural_width;
@@ -175,6 +185,8 @@ struct img_bitmap {
 	struct canvas_log *record;
 	/* What a canvas showed when the record was last taken for a frame, in place of pixels (NULL for any other; the hold keeps it). */
 	const struct canvas_frame *drawn;
+	/* A picture another GPU device draws, read by the GPU renderer only (NULL for any other; the pixels are NULL, the hold keeps it). */
+	struct paint_shared_image *shared;
 	/* Set (kind not IMG_RAMP_NONE) for a gradient's color ramp, which is read by its geometry and not stretched. */
 	struct img_ramp ramp;
 };
@@ -214,7 +226,7 @@ img_natural_height(
 	return bitmap->has_natural ? bitmap->natural_height : bitmap->height;
 }
 
-/* Tells whether a bitmap has a picture to draw: pixels, or a canvas's record of its drawing or a frame of it. */
+/* Tells whether a bitmap has a picture to draw: pixels, a canvas's record of its drawing or a frame of it, or a shared image. */
 static inline int
 img_bitmap_drawn(
 	const struct img_bitmap *bitmap)
@@ -226,6 +238,8 @@ img_bitmap_drawn(
 		return 1;
 	if (bitmap->drawn != NULL)
 		return 1;
+	if (bitmap->shared != NULL)
+		return 1;
 	return 0;
 }
 
@@ -235,6 +249,7 @@ img_bitmap_drawn(
 /* Decoding (decode.c, and one file per kind). */
 enum img_kind img_sniff(const unsigned char *bytes, size_t length);
 int img_decode(const unsigned char *bytes, size_t length, struct img_bitmap *bitmap);
+int img_type_supported(const char *type);
 int img_probe(const unsigned char *bytes, size_t length, int *width, int *height);
 int img_probe_webp(const unsigned char *bytes, size_t length, int *width, int *height);
 void img_bitmap_release(struct img_bitmap *bitmap);

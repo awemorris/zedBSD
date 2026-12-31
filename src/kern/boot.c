@@ -32,8 +32,6 @@ struct parameter_name {
 	size_t length;
 };
 
-#define PARAMETER_NAME(value) { value, sizeof(value) - 1U }
-
 /*
  * The most bytes the value of kmsg.debug= has, and the most bytes one of its
  * names has.  The names of the log's classes are short; 63 bytes hold four
@@ -47,64 +45,8 @@ struct parameter_name {
 #define DISPLAY_MODE_REFRESH_MAX	1000U
 
 static const struct parameter_name parameter_names[KERN_BOOT_PARAMETER_COUNT] = {
-	PARAMETER_NAME("boot0"),
-	PARAMETER_NAME("boot1"),
-	PARAMETER_NAME("boot2"),
-	PARAMETER_NAME("boot3"),
-	PARAMETER_NAME("rootpart"),
-	PARAMETER_NAME("overlay-root"),
-	PARAMETER_NAME("overlay-data"),
-	PARAMETER_NAME("swap0"),
-	PARAMETER_NAME("swap1"),
-	PARAMETER_NAME("swap2"),
-	PARAMETER_NAME("swap3"),
-	PARAMETER_NAME("init"),
-	PARAMETER_NAME("kmsg"),
-	PARAMETER_NAME("kmsg.debug"),
-	PARAMETER_NAME("login"),
-	PARAMETER_NAME("display"),
-	PARAMETER_NAME("display.mode"),
-	PARAMETER_NAME("i915.start"),
-	PARAMETER_NAME("i915.debug"),
-	PARAMETER_NAME("i915.gen9"),
-	PARAMETER_NAME("xe.start"),
-	PARAMETER_NAME("xe.debug"),
-	PARAMETER_NAME("xe.native"),
-	PARAMETER_NAME("xe.mtl"),
-	PARAMETER_NAME("dc8200.zerocopy"),
-	PARAMETER_NAME("mac0"),
-	PARAMETER_NAME("cpuperf"),
-	PARAMETER_NAME("cpuperf.hwp"),
-	PARAMETER_NAME("watchdog"),
-	PARAMETER_NAME("watchdog.stop"),
-	PARAMETER_NAME("panic.action"),
-	PARAMETER_NAME("panic.wait"),
-	PARAMETER_NAME("panic.test"),
-	PARAMETER_NAME("file.limit"),
-	/*
-	 * logo= names the picture the boot loader draws; the loader keeps it
-	 * in the line it hands over.  The kernel knows the name only so that
-	 * the token is not counted as unknown: the parse passes it over
-	 * without checking or keeping its value.
-	 */
-	PARAMETER_NAME("logo"),
-	/*
-	 * uefi-runtime= is the boot loader's too: uefi-runtime=off keeps the
-	 * firmware's runtime services where they are.  The kernel passes the
-	 * token over like logo=.
-	 */
-	PARAMETER_NAME("uefi-runtime"),
-	/*
-	 * cpus=, amd64.nmi-test= and vf2.fb= are read directly by the HAL
-	 * before the kernel parses the line.  The kernel passes them over
-	 * like logo= so that they are not counted as unknown.
-	 */
-	PARAMETER_NAME("cpus"),
-	PARAMETER_NAME("amd64.nmi-test"),
-	PARAMETER_NAME("vf2.fb"),
-#if defined(CONFIG_KERN_DESKTOP_BALANCER) && CONFIG_KERN_DESKTOP_BALANCER
-	PARAMETER_NAME("desktop_balancer"),
-#endif
+#define KERN_BOOT_PARAMETER(key, name) { name, sizeof(name) - 1U },
+#include "kern/boot-parameters.def"
 };
 
 static char firmware_source[KERN_BOOT_SOURCE_SELECTOR_SIZE];

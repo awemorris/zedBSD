@@ -12,7 +12,8 @@
  * MIME type with parameters (RFC 9110 8.3.1); only its "codecs"
  * parameter (RFC 6381) is read, every other parameter is passed over.
  * The playable codecs are those the decoders have: H.264 (Baseline,
- * Main, High; level 5.1 at most) and AAC-LC.
+ * Main, High; level 5.1 at most), AAC-LC, and Opus (in Ogg, WebM, Matroska
+ * and MP4; in Media Source Extensions in WebM only).
  */
 
 #ifndef KEILAND_BROWSER_BASE_MEDIA_TYPE_H
@@ -29,6 +30,7 @@
 
 #define MEDIA_TYPE_VIDEO	1U	/* a kind the type says (*kinds) */
 #define MEDIA_TYPE_AUDIO	2U
+#define MEDIA_TYPE_WEBM		4U	/* the type's container is WebM (with the kinds) */
 
 #define MEDIA_TYPE_TEXT_MAX	1024U	/* the longest type read; a longer one is NO */
 #define MEDIA_TYPE_CODECS_MAX	8U	/* the most codecs in the list; more is NO */
@@ -37,7 +39,8 @@
  * Answers a type (length bytes of text, not NUL-terminated, any bytes)
  * for a use (MEDIA_TYPE_PLAY or MEDIA_TYPE_MSE): writes *answer
  * (MEDIA_TYPE_*) and *kinds (the MEDIA_TYPE_VIDEO and _AUDIO bits of
- * its codecs, or of its major type when it names none; 0 for NO).
+ * its codecs, or of its major type when it names none; 0 for NO; with
+ * MEDIA_TYPE_WEBM for a WebM container).
  * Returns 0, or EINVAL when answer or kinds is NULL, text is NULL with
  * length above 0, or use is neither.  The rules are the design's (the
  * containers, the codec items, the answers).

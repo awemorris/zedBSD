@@ -34,6 +34,7 @@
 static int transform_walk(struct layout_tree *tree, struct layout_box *box, uint32_t *previous, int depth);
 static int transform_text(struct layout_tree *tree, struct layout_box *box, uint32_t *previous);
 static unsigned transform_point(int kind, const uint16_t *text, size_t length, size_t next, uint32_t code_point, uint32_t previous, uint32_t mapped[WB_CASE_MAX]);
+static uint32_t transform_math(uint32_t code_point);
 static int transform_joins(uint32_t code_point);
 static int transform_sigma_final(const uint16_t *text, size_t length, size_t next, uint32_t previous);
 static uint32_t transform_last(const struct layout_box *box, uint32_t previous);
@@ -263,7 +264,16 @@ transform_point(
 	uint32_t previous,
 	uint32_t mapped[WB_CASE_MAX])
 {
+	size_t units;
+
 	switch (kind) {
+	case CSS_TEXT_TRANSFORM_MATH_AUTO:
+		/* Only a text of one character is a letter of a formula (a name as "sin" stands). */
+		units = code_point > 0xffffU ? 2U : 1U;
+		mapped[0] = code_point;
+		if (next == length && units == length)
+			mapped[0] = transform_math(code_point);
+		return 1;
 	case CSS_TEXT_TRANSFORM_UPPERCASE:
 		return wb_case_map(code_point, 1, mapped);
 	case CSS_TEXT_TRANSFORM_LOWERCASE:
@@ -282,6 +292,47 @@ transform_point(
 	}
 	mapped[0] = code_point;
 	return 1;
+}
+
+/* Gives the mathematical italic form of a letter (the italic mappings of MathML Core), or the letter itself. */
+static uint32_t
+transform_math(
+	uint32_t code_point)
+{
+	/* Each run of letters and where its italic forms start; h alone has its italic apart, as Planck's constant. */
+	static const struct {
+		uint32_t first;
+		uint32_t last;
+		uint32_t italic;
+	} runs[] = {
+		{ 0x41U, 0x5aU, 0x1d434U },
+		{ 0x68U, 0x68U, 0x210eU },
+		{ 0x61U, 0x7aU, 0x1d44eU },
+		{ 0x131U, 0x131U, 0x1d6a4U },
+		{ 0x237U, 0x237U, 0x1d6a5U },
+		{ 0x391U, 0x3a1U, 0x1d6e2U },
+		{ 0x3a3U, 0x3a9U, 0x1d6f4U },
+		{ 0x3b1U, 0x3c9U, 0x1d6fcU },
+		{ 0x3d1U, 0x3d1U, 0x1d717U },
+		{ 0x3d5U, 0x3d5U, 0x1d719U },
+		{ 0x3d6U, 0x3d6U, 0x1d71bU },
+		{ 0x3f0U, 0x3f0U, 0x1d718U },
+		{ 0x3f1U, 0x3f1U, 0x1d71aU },
+		{ 0x3f4U, 0x3f4U, 0x1d6f3U },
+		{ 0x3f5U, 0x3f5U, 0x1d716U },
+		{ 0x2202U, 0x2202U, 0x1d715U },
+		{ 0x2207U, 0x2207U, 0x1d6fbU }
+	};
+	size_t index;
+
+	/* The first run the letter is in. */
+	for (index = 0; index < sizeof(runs) / sizeof(runs[0]); index++) {
+		if (code_point >= runs[index].first && code_point <= runs[index].last)
+			return runs[index].italic + (code_point - runs[index].first);
+	}
+
+	/* A letter without an italic form. */
+	return code_point;
 }
 
 /* Tells whether a character continues the word a letter after it is in: a cased letter or a digit. */

@@ -1,6 +1,6 @@
 # What zedBSD does with the interfaces of surface-chrome.tsv, one row per decision; tab separated, '#' starts a comment line.
 #   X  <name>  <eager|lazy|alias:<name>|absent>  <construct: illegal|event:<parent init>|native:<function>|script:<group>>  <instances: none|wrap|existing:<how>>
-#   M  <interface>  <member>  <stub|native:<getter>[,<setter>]|script:<group>|absent>
+#   M  <interface>  <member>  <stub|array|native:<getter>[,<setter>]|script:<group>|absent>   array: the realm's Array.prototype method (a value iterable)
 #   R  <name>  <parent: bind:<BIND_x>|surface:<name>|global:<name>|object>
 #   T  <local name>  <interface>   the SVG elements of this local name have the prototype of the interface (whose objects exist: wrap)
 # A member with no M row of an interface whose instances are none is a stub: using it throws a TypeError, as it
@@ -121,30 +121,42 @@ R	InteractionContentfulPaint	bind:BIND_PERFORMANCE_ENTRY
 R	PerformanceLongAnimationFrameTiming	bind:BIND_PERFORMANCE_ENTRY
 R	PerformanceScriptTiming	bind:BIND_PERFORMANCE_ENTRY
 
+# CSSOM: the rules of @font-palette-values and @font-feature-values, whose members the script group "fontrules" gives
+# (bind/surface-js/fontrules.js); the prelude makes their objects when it reads a sheet.
+X	CSSFontPaletteValuesRule	lazy	illegal	wrap
+R	CSSFontPaletteValuesRule	global:CSSRule
+M	CSSFontPaletteValuesRule	name	script:fontrules
+M	CSSFontPaletteValuesRule	fontFamily	script:fontrules
+M	CSSFontPaletteValuesRule	basePalette	script:fontrules
+M	CSSFontPaletteValuesRule	overrideColors	script:fontrules
+X	CSSFontFeatureValuesRule	lazy	illegal	wrap
+R	CSSFontFeatureValuesRule	global:CSSRule
+M	CSSFontFeatureValuesRule	fontFamily	script:fontrules
+M	CSSFontFeatureValuesRule	annotation	script:fontrules
+M	CSSFontFeatureValuesRule	ornaments	script:fontrules
+M	CSSFontFeatureValuesRule	stylistic	script:fontrules
+M	CSSFontFeatureValuesRule	swash	script:fontrules
+M	CSSFontFeatureValuesRule	characterVariant	script:fontrules
+M	CSSFontFeatureValuesRule	styleset	script:fontrules
+
 # CSSOM: interfaces only; nothing in the page creates an object of them.
 X	CSSTransition	lazy	illegal	none
-X	CSSMarginRule	lazy	illegal	none
-X	CSSFontPaletteValuesRule	lazy	illegal	none
 X	CSSAnimation	lazy	illegal	none
-X	CSSFontFeatureValuesRule	lazy	illegal	none
 R	CSSTransition	global:Animation
-R	CSSMarginRule	global:CSSRule
-R	CSSFontPaletteValuesRule	global:CSSRule
 R	CSSAnimation	global:Animation
-R	CSSFontFeatureValuesRule	global:CSSRule
 
 # SVG value types: interfaces only; nothing in the page creates an object of them.
 X	SVGUnitTypes	lazy	illegal	none
 X	SVGTransformList	lazy	illegal	wrap
-X	SVGTransform	lazy	illegal	none
-X	SVGStringList	lazy	illegal	none
+X	SVGTransform	lazy	illegal	wrap
+X	SVGStringList	lazy	illegal	wrap
 X	SVGRect	lazy	illegal	wrap
 X	SVGPreserveAspectRatio	lazy	illegal	wrap
-X	SVGPointList	lazy	illegal	none
-X	SVGPoint	lazy	illegal	none
+X	SVGPointList	lazy	illegal	wrap
+X	SVGPoint	lazy	illegal	wrap
 X	SVGNumberList	lazy	illegal	none
-X	SVGNumber	lazy	illegal	none
-X	SVGMatrix	lazy	illegal	none
+X	SVGNumber	lazy	illegal	wrap
+X	SVGMatrix	lazy	illegal	wrap
 X	SVGLengthList	lazy	illegal	none
 X	SVGAnimatedTransformList	lazy	illegal	wrap
 X	SVGAnimatedRect	lazy	illegal	wrap
@@ -156,7 +168,7 @@ X	SVGAnimatedInteger	lazy	illegal	wrap
 X	SVGAnimatedEnumeration	lazy	illegal	wrap
 X	SVGAnimatedBoolean	lazy	illegal	wrap
 X	SVGAnimatedAngle	lazy	illegal	none
-X	SVGAngle	lazy	illegal	none
+X	SVGAngle	lazy	illegal	wrap
 R	SVGUnitTypes	object
 R	SVGTransformList	object
 R	SVGTransform	object
@@ -181,10 +193,8 @@ R	SVGAnimatedBoolean	object
 R	SVGAnimatedAngle	object
 R	SVGAngle	object
 
-# Miscellaneous: interfaces only; nothing in the page creates an object of them.
-X	FileList	lazy	illegal	none
+# Miscellaneous: an interface only; nothing in the page creates an object of it.
 X	DOMStringList	lazy	illegal	none
-R	FileList	object
 R	DOMStringList	object
 
 # Web Crypto: the window's crypto object (made with the window; bind/subtle.c gives it Crypto's prototype), the keys and the SubtleCrypto
@@ -401,9 +411,9 @@ M	SVGViewElement	zoomAndPan	absent
 M	SVGSymbolElement	viewBox	native:bind_svg_reflect_rect
 M	SVGSymbolElement	preserveAspectRatio	native:bind_svg_reflect_aspect
 M	SVGStopElement	offset	native:bind_svg_reflect_number
-M	SVGScriptElement	type	absent
-M	SVGScriptElement	href	absent
-M	SVGScriptElement	async	absent
+M	SVGScriptElement	type	native:bind_svg_script_type_get,bind_svg_script_type_set
+M	SVGScriptElement	href	native:bind_svg_reflect_href
+M	SVGScriptElement	async	native:bind_svg_script_async_get,bind_svg_script_async_set
 M	SVGSVGElement	x	native:bind_svg_reflect_length
 M	SVGSVGElement	y	native:bind_svg_reflect_length
 M	SVGSVGElement	width	native:bind_svg_reflect_length
@@ -416,56 +426,56 @@ M	SVGSVGElement	zoomAndPan	absent
 M	SVGSVGElement	animationsPaused	absent
 M	SVGSVGElement	checkEnclosure	absent
 M	SVGSVGElement	checkIntersection	absent
-M	SVGSVGElement	createSVGAngle	absent
-M	SVGSVGElement	createSVGLength	absent
-M	SVGSVGElement	createSVGMatrix	absent
-M	SVGSVGElement	createSVGNumber	absent
-M	SVGSVGElement	createSVGPoint	absent
-M	SVGSVGElement	createSVGRect	absent
-M	SVGSVGElement	createSVGTransform	absent
-M	SVGSVGElement	createSVGTransformFromMatrix	absent
+M	SVGSVGElement	createSVGAngle	script:svg-values
+M	SVGSVGElement	createSVGLength	native:bind_svg_create_length
+M	SVGSVGElement	createSVGMatrix	script:svg-values
+M	SVGSVGElement	createSVGNumber	script:svg-values
+M	SVGSVGElement	createSVGPoint	script:svg-values
+M	SVGSVGElement	createSVGRect	native:bind_svg_create_rect
+M	SVGSVGElement	createSVGTransform	script:svg-values
+M	SVGSVGElement	createSVGTransformFromMatrix	script:svg-values
 M	SVGSVGElement	deselectAll	absent
-M	SVGSVGElement	forceRedraw	absent
+M	SVGSVGElement	forceRedraw	script:svg-values
 M	SVGSVGElement	getCurrentTime	absent
-M	SVGSVGElement	getElementById	absent
+M	SVGSVGElement	getElementById	native:bind_svg_get_element_by_id
 M	SVGSVGElement	getEnclosureList	absent
 M	SVGSVGElement	getIntersectionList	absent
 M	SVGSVGElement	pauseAnimations	absent
 M	SVGSVGElement	setCurrentTime	absent
-M	SVGSVGElement	suspendRedraw	absent
+M	SVGSVGElement	suspendRedraw	script:svg-values
 M	SVGSVGElement	unpauseAnimations	absent
-M	SVGSVGElement	unsuspendRedraw	absent
-M	SVGSVGElement	unsuspendRedrawAll	absent
+M	SVGSVGElement	unsuspendRedraw	script:svg-values
+M	SVGSVGElement	unsuspendRedrawAll	script:svg-values
 M	SVGRadialGradientElement	cx	native:bind_svg_reflect_length
 M	SVGRadialGradientElement	cy	native:bind_svg_reflect_length
 M	SVGRadialGradientElement	r	native:bind_svg_reflect_length
 M	SVGRadialGradientElement	fx	native:bind_svg_reflect_length
 M	SVGRadialGradientElement	fy	native:bind_svg_reflect_length
 M	SVGRadialGradientElement	fr	native:bind_svg_reflect_length
-M	SVGPolylineElement	points	absent
-M	SVGPolylineElement	animatedPoints	absent
-M	SVGPolygonElement	points	absent
-M	SVGPolygonElement	animatedPoints	absent
+M	SVGPolylineElement	points	native:bind_svg_reflect_points
+M	SVGPolylineElement	animatedPoints	native:bind_svg_reflect_animated_points
+M	SVGPolygonElement	points	native:bind_svg_reflect_points
+M	SVGPolygonElement	animatedPoints	native:bind_svg_reflect_animated_points
 M	SVGPatternElement	patternUnits	native:bind_svg_reflect_enumeration
 M	SVGPatternElement	patternContentUnits	native:bind_svg_reflect_enumeration
-M	SVGPatternElement	patternTransform	absent
+M	SVGPatternElement	patternTransform	native:bind_svg_reflect_transforms
 M	SVGPatternElement	x	native:bind_svg_reflect_length
 M	SVGPatternElement	y	native:bind_svg_reflect_length
 M	SVGPatternElement	width	native:bind_svg_reflect_length
 M	SVGPatternElement	height	native:bind_svg_reflect_length
 M	SVGPatternElement	viewBox	native:bind_svg_reflect_rect
 M	SVGPatternElement	preserveAspectRatio	native:bind_svg_reflect_aspect
-M	SVGPatternElement	href	absent
-M	SVGPatternElement	requiredExtensions	absent
-M	SVGPatternElement	systemLanguage	absent
+M	SVGPatternElement	href	native:bind_svg_reflect_href
+M	SVGPatternElement	requiredExtensions	native:bind_svg_reflect_strings
+M	SVGPatternElement	systemLanguage	native:bind_svg_reflect_strings
 M	SVGMaskElement	maskUnits	native:bind_svg_reflect_enumeration
 M	SVGMaskElement	maskContentUnits	native:bind_svg_reflect_enumeration
 M	SVGMaskElement	x	native:bind_svg_reflect_length
 M	SVGMaskElement	y	native:bind_svg_reflect_length
 M	SVGMaskElement	width	native:bind_svg_reflect_length
 M	SVGMaskElement	height	native:bind_svg_reflect_length
-M	SVGMaskElement	requiredExtensions	absent
-M	SVGMaskElement	systemLanguage	absent
+M	SVGMaskElement	requiredExtensions	native:bind_svg_reflect_strings
+M	SVGMaskElement	systemLanguage	native:bind_svg_reflect_strings
 M	SVGMarkerElement	refX	native:bind_svg_reflect_length
 M	SVGMarkerElement	refY	native:bind_svg_reflect_length
 M	SVGMarkerElement	markerUnits	native:bind_svg_reflect_enumeration
@@ -477,7 +487,7 @@ M	SVGMarkerElement	viewBox	native:bind_svg_reflect_rect
 M	SVGMarkerElement	preserveAspectRatio	native:bind_svg_reflect_aspect
 M	SVGMarkerElement	setOrientToAngle	absent
 M	SVGMarkerElement	setOrientToAuto	absent
-M	SVGMPathElement	href	absent
+M	SVGMPathElement	href	native:bind_svg_reflect_href
 M	SVGLinearGradientElement	x1	native:bind_svg_reflect_length
 M	SVGLinearGradientElement	y1	native:bind_svg_reflect_length
 M	SVGLinearGradientElement	x2	native:bind_svg_reflect_length
@@ -487,9 +497,9 @@ M	SVGLineElement	y1	native:bind_svg_reflect_length
 M	SVGLineElement	x2	native:bind_svg_reflect_length
 M	SVGLineElement	y2	native:bind_svg_reflect_length
 M	SVGGradientElement	gradientUnits	native:bind_svg_reflect_enumeration
-M	SVGGradientElement	gradientTransform	absent
+M	SVGGradientElement	gradientTransform	native:bind_svg_reflect_transforms
 M	SVGGradientElement	spreadMethod	native:bind_svg_reflect_enumeration
-M	SVGGradientElement	href	absent
+M	SVGGradientElement	href	native:bind_svg_reflect_href
 M	SVGForeignObjectElement	x	native:bind_svg_reflect_length
 M	SVGForeignObjectElement	y	native:bind_svg_reflect_length
 M	SVGForeignObjectElement	width	native:bind_svg_reflect_length
@@ -500,7 +510,7 @@ M	SVGFilterElement	x	native:bind_svg_reflect_length
 M	SVGFilterElement	y	native:bind_svg_reflect_length
 M	SVGFilterElement	width	native:bind_svg_reflect_length
 M	SVGFilterElement	height	native:bind_svg_reflect_length
-M	SVGFilterElement	href	absent
+M	SVGFilterElement	href	native:bind_svg_reflect_href
 M	SVGFETurbulenceElement	baseFrequencyX	absent
 M	SVGFETurbulenceElement	baseFrequencyY	absent
 M	SVGFETurbulenceElement	numOctaves	native:bind_svg_reflect_integer
@@ -569,7 +579,7 @@ M	SVGFEImageElement	y	native:bind_svg_reflect_length
 M	SVGFEImageElement	width	native:bind_svg_reflect_length
 M	SVGFEImageElement	height	native:bind_svg_reflect_length
 M	SVGFEImageElement	result	absent
-M	SVGFEImageElement	href	absent
+M	SVGFEImageElement	href	native:bind_svg_reflect_href
 M	SVGFEGaussianBlurElement	in1	absent
 M	SVGFEGaussianBlurElement	stdDeviationX	absent
 M	SVGFEGaussianBlurElement	stdDeviationY	absent
@@ -680,7 +690,7 @@ M	SVGComponentTransferFunctionElement	amplitude	native:bind_svg_reflect_number
 M	SVGComponentTransferFunctionElement	exponent	native:bind_svg_reflect_number
 M	SVGComponentTransferFunctionElement	offset	native:bind_svg_reflect_number
 M	SVGClipPathElement	clipPathUnits	native:bind_svg_reflect_enumeration
-M	SVGClipPathElement	transform	absent
+M	SVGClipPathElement	transform	native:bind_svg_reflect_transforms
 M	SVGCircleElement	cx	native:bind_svg_reflect_length
 M	SVGCircleElement	cy	native:bind_svg_reflect_length
 M	SVGCircleElement	r	native:bind_svg_reflect_length
@@ -688,8 +698,8 @@ M	SVGAnimationElement	targetElement	absent
 M	SVGAnimationElement	onbegin	absent
 M	SVGAnimationElement	onend	absent
 M	SVGAnimationElement	onrepeat	absent
-M	SVGAnimationElement	requiredExtensions	absent
-M	SVGAnimationElement	systemLanguage	absent
+M	SVGAnimationElement	requiredExtensions	native:bind_svg_reflect_strings
+M	SVGAnimationElement	systemLanguage	native:bind_svg_reflect_strings
 M	SVGAnimationElement	beginElement	absent
 M	SVGAnimationElement	beginElementAt	absent
 M	SVGAnimationElement	endElement	absent
@@ -707,6 +717,7 @@ X	InputEvent	lazy	event:UIEvent	wrap
 X	ContentVisibilityAutoStateChangeEvent	lazy	event:Event	wrap
 X	CompositionEvent	lazy	event:UIEvent	wrap
 X	CommandEvent	lazy	event:Event	wrap
+X	PromiseRejectionEvent	lazy	event:Event	wrap
 X	CloseEvent	lazy	event:Event	wrap
 X	BeforeUnloadEvent	lazy	illegal	wrap
 R	ToggleEvent	bind:BIND_EVENT
@@ -715,6 +726,7 @@ R	InputEvent	bind:BIND_UI_EVENT
 R	ContentVisibilityAutoStateChangeEvent	bind:BIND_EVENT
 R	CompositionEvent	bind:BIND_UI_EVENT
 R	CommandEvent	bind:BIND_EVENT
+R	PromiseRejectionEvent	bind:BIND_EVENT
 R	CloseEvent	bind:BIND_EVENT
 R	BeforeUnloadEvent	bind:BIND_EVENT
 M	ToggleEvent	oldState	native:bind_surface_event_get
@@ -732,6 +744,8 @@ M	CompositionEvent	data	native:bind_surface_event_get
 M	CompositionEvent	initCompositionEvent	native:bind_surface_event_init_composition
 M	CommandEvent	source	native:bind_surface_event_get
 M	CommandEvent	command	native:bind_surface_event_get
+M	PromiseRejectionEvent	promise	native:bind_surface_event_get
+M	PromiseRejectionEvent	reason	native:bind_surface_event_get
 M	CloseEvent	wasClean	native:bind_surface_event_get
 M	CloseEvent	code	native:bind_surface_event_get
 M	CloseEvent	reason	native:bind_surface_event_get
@@ -803,24 +817,81 @@ M	SVGAnimatedPreserveAspectRatio	baseVal	native:bind_svg_animated_base_get
 M	SVGAnimatedPreserveAspectRatio	animVal	native:bind_svg_animated_anim_get
 M	SVGAnimatedTransformList	baseVal	native:bind_svg_animated_base_get
 M	SVGAnimatedTransformList	animVal	native:bind_svg_animated_anim_get
+# The value types the svg element makes (bind/surface-js/svg-values.js).
+M	SVGPoint	x	script:svg-values
+M	SVGPoint	y	script:svg-values
+M	SVGPoint	matrixTransform	script:svg-values
+M	SVGMatrix	a	script:svg-values
+M	SVGMatrix	b	script:svg-values
+M	SVGMatrix	c	script:svg-values
+M	SVGMatrix	d	script:svg-values
+M	SVGMatrix	e	script:svg-values
+M	SVGMatrix	f	script:svg-values
+M	SVGMatrix	flipX	script:svg-values
+M	SVGMatrix	flipY	script:svg-values
+M	SVGMatrix	inverse	script:svg-values
+M	SVGMatrix	multiply	script:svg-values
+M	SVGMatrix	rotate	script:svg-values
+M	SVGMatrix	rotateFromVector	script:svg-values
+M	SVGMatrix	scale	script:svg-values
+M	SVGMatrix	scaleNonUniform	script:svg-values
+M	SVGMatrix	skewX	script:svg-values
+M	SVGMatrix	skewY	script:svg-values
+M	SVGMatrix	translate	script:svg-values
+M	SVGTransform	type	script:svg-values
+M	SVGTransform	matrix	script:svg-values
+M	SVGTransform	angle	script:svg-values
+M	SVGTransform	setMatrix	script:svg-values
+M	SVGTransform	setRotate	script:svg-values
+M	SVGTransform	setScale	script:svg-values
+M	SVGTransform	setSkewX	script:svg-values
+M	SVGTransform	setSkewY	script:svg-values
+M	SVGTransform	setTranslate	script:svg-values
+M	SVGNumber	value	script:svg-values
+M	SVGAngle	unitType	script:svg-values
+M	SVGAngle	value	script:svg-values
+M	SVGAngle	valueInSpecifiedUnits	script:svg-values
+M	SVGAngle	valueAsString	script:svg-values
+M	SVGAngle	convertToSpecifiedUnits	script:svg-values
+M	SVGAngle	newValueSpecifiedUnits	script:svg-values
 M	SVGRect	x	native:bind_svg_rect_get,bind_svg_rect_set
 M	SVGRect	y	native:bind_svg_rect_get,bind_svg_rect_set
 M	SVGRect	width	native:bind_svg_rect_get,bind_svg_rect_set
 M	SVGRect	height	native:bind_svg_rect_get,bind_svg_rect_set
 M	SVGPreserveAspectRatio	align	native:bind_svg_aspect_get,bind_svg_aspect_set
 M	SVGPreserveAspectRatio	meetOrSlice	native:bind_svg_aspect_get,bind_svg_aspect_set
-M	SVGTransformList	length	native:bind_svg_transform_count
-M	SVGTransformList	numberOfItems	native:bind_svg_transform_count
-M	SVGTransformList	appendItem	absent
-M	SVGTransformList	clear	absent
-M	SVGTransformList	consolidate	absent
-M	SVGTransformList	createSVGTransformFromMatrix	absent
-M	SVGTransformList	getItem	absent
-M	SVGTransformList	initialize	absent
-M	SVGTransformList	insertItemBefore	absent
-M	SVGTransformList	removeItem	absent
-M	SVGTransformList	replaceItem	absent
-M	SVGTransformList	@@iterator	absent
+M	SVGTransformList	length	script:svg-values
+M	SVGTransformList	numberOfItems	script:svg-values
+M	SVGTransformList	appendItem	script:svg-values
+M	SVGTransformList	clear	script:svg-values
+M	SVGTransformList	consolidate	script:svg-values
+M	SVGTransformList	createSVGTransformFromMatrix	script:svg-values
+M	SVGTransformList	getItem	script:svg-values
+M	SVGTransformList	initialize	script:svg-values
+M	SVGTransformList	insertItemBefore	script:svg-values
+M	SVGTransformList	removeItem	script:svg-values
+M	SVGTransformList	replaceItem	script:svg-values
+M	SVGTransformList	@@iterator	script:svg-values
+M	SVGPointList	length	script:svg-values
+M	SVGPointList	numberOfItems	script:svg-values
+M	SVGPointList	appendItem	script:svg-values
+M	SVGPointList	clear	script:svg-values
+M	SVGPointList	getItem	script:svg-values
+M	SVGPointList	initialize	script:svg-values
+M	SVGPointList	insertItemBefore	script:svg-values
+M	SVGPointList	removeItem	script:svg-values
+M	SVGPointList	replaceItem	script:svg-values
+M	SVGPointList	@@iterator	script:svg-values
+M	SVGStringList	length	script:svg-values
+M	SVGStringList	numberOfItems	script:svg-values
+M	SVGStringList	appendItem	script:svg-values
+M	SVGStringList	clear	script:svg-values
+M	SVGStringList	getItem	script:svg-values
+M	SVGStringList	initialize	script:svg-values
+M	SVGStringList	insertItemBefore	script:svg-values
+M	SVGStringList	removeItem	script:svg-values
+M	SVGStringList	replaceItem	script:svg-values
+M	SVGStringList	@@iterator	script:svg-values
 
 # Geometry: the values are made by the script group "geometry" (bind/surface-js/geometry.js).
 X	DOMPointReadOnly	lazy	script:geometry	wrap
@@ -936,3 +1007,714 @@ M	DOMMatrix	fromFloat32Array	script:geometry
 M	DOMMatrix	fromFloat64Array	script:geometry
 M	DOMMatrix	fromMatrix	script:geometry
 X	WebKitCSSMatrix	alias:DOMMatrix	illegal	none
+
+# Web Locks: the manager and the locks are made by the script group "locks" (bind/surface-js/locks.js).
+X	LockManager	lazy	illegal	wrap
+R	LockManager	object
+M	LockManager	query	script:locks
+M	LockManager	request	script:locks
+X	Lock	lazy	illegal	wrap
+R	Lock	object
+M	Lock	name	script:locks
+M	Lock	mode	script:locks
+
+# Prioritized task scheduling: window.scheduler is made by the script group "scheduler" (bind/surface-js/scheduler.js).
+X	Scheduler	lazy	script:scheduler	wrap
+R	Scheduler	object
+M	Scheduler	postTask	script:scheduler
+M	Scheduler	yield	script:scheduler
+X	TaskSignal	lazy	script:scheduler	wrap
+R	TaskSignal	global:AbortSignal
+M	TaskSignal	priority	script:scheduler
+M	TaskSignal	onprioritychange	script:scheduler
+M	TaskSignal	any	script:scheduler
+X	TaskController	lazy	script:scheduler	wrap
+R	TaskController	global:AbortController
+M	TaskController	setPriority	script:scheduler
+X	TaskPriorityChangeEvent	lazy	event:Event	wrap
+R	TaskPriorityChangeEvent	bind:BIND_EVENT
+M	TaskPriorityChangeEvent	previousPriority	native:bind_surface_event_get
+
+# Byte streams: the controller, the BYOB reader and its request are made by the script group "streams-bytes" (bind/surface-js/streams-bytes.js).
+X	ReadableByteStreamController	lazy	script:streams-bytes	wrap
+R	ReadableByteStreamController	object
+M	ReadableByteStreamController	byobRequest	script:streams-bytes
+M	ReadableByteStreamController	desiredSize	script:streams-bytes
+M	ReadableByteStreamController	close	script:streams-bytes
+M	ReadableByteStreamController	enqueue	script:streams-bytes
+M	ReadableByteStreamController	error	script:streams-bytes
+X	ReadableStreamBYOBReader	lazy	script:streams-bytes	wrap
+R	ReadableStreamBYOBReader	object
+M	ReadableStreamBYOBReader	read	script:streams-bytes
+M	ReadableStreamBYOBReader	releaseLock	script:streams-bytes
+M	ReadableStreamBYOBReader	closed	script:streams-bytes
+M	ReadableStreamBYOBReader	cancel	script:streams-bytes
+X	ReadableStreamBYOBRequest	lazy	script:streams-bytes	wrap
+R	ReadableStreamBYOBRequest	object
+M	ReadableStreamBYOBRequest	view	script:streams-bytes
+M	ReadableStreamBYOBRequest	respond	script:streams-bytes
+M	ReadableStreamBYOBRequest	respondWithNewView	script:streams-bytes
+
+# Trusted Types: the factory, the policies and the values' members are the script group "trusted-types" (bind/surface-js/trusted-types.js);
+# window.trustedTypes and the values themselves are the engine's (bind/trusted-types.c).
+X	TrustedTypePolicyFactory	lazy	illegal	wrap
+R	TrustedTypePolicyFactory	object
+M	TrustedTypePolicyFactory	emptyHTML	script:trusted-types
+M	TrustedTypePolicyFactory	emptyScript	script:trusted-types
+M	TrustedTypePolicyFactory	defaultPolicy	script:trusted-types
+M	TrustedTypePolicyFactory	createPolicy	script:trusted-types
+M	TrustedTypePolicyFactory	getAttributeType	script:trusted-types
+M	TrustedTypePolicyFactory	getPropertyType	script:trusted-types
+M	TrustedTypePolicyFactory	getTypeMapping	script:trusted-types
+M	TrustedTypePolicyFactory	isHTML	script:trusted-types
+M	TrustedTypePolicyFactory	isScript	script:trusted-types
+M	TrustedTypePolicyFactory	isScriptURL	script:trusted-types
+X	TrustedTypePolicy	lazy	illegal	wrap
+R	TrustedTypePolicy	object
+M	TrustedTypePolicy	name	script:trusted-types
+M	TrustedTypePolicy	createHTML	script:trusted-types
+M	TrustedTypePolicy	createScript	script:trusted-types
+M	TrustedTypePolicy	createScriptURL	script:trusted-types
+X	TrustedScriptURL	lazy	illegal	wrap
+R	TrustedScriptURL	object
+M	TrustedScriptURL	toJSON	script:trusted-types
+M	TrustedScriptURL	toString	script:trusted-types
+X	TrustedScript	lazy	illegal	wrap
+R	TrustedScript	object
+M	TrustedScript	toJSON	script:trusted-types
+M	TrustedScript	toString	script:trusted-types
+X	TrustedHTML	lazy	illegal	wrap
+R	TrustedHTML	object
+M	TrustedHTML	toJSON	script:trusted-types
+M	TrustedHTML	toString	script:trusted-types
+
+# CSS Typed OM: the numeric values are made by the script group "typed-om", CSSNumericValue.parse by "typed-om-parse",
+# the conversions by "typed-om-convert", the keyword, variable reference and unparsed values by "typed-om-style", and
+# the transforms and the position by "typed-om-transform", and parse and parseAll of CSSStyleValue by "typed-om-reify".
+X	CSSStyleValue	lazy	illegal	wrap
+X	CSSNumericValue	lazy	illegal	wrap
+X	CSSUnitValue	lazy	script:typed-om	wrap
+X	CSSMathValue	lazy	illegal	wrap
+X	CSSMathSum	lazy	script:typed-om	wrap
+X	CSSMathProduct	lazy	script:typed-om	wrap
+X	CSSMathNegate	lazy	script:typed-om	wrap
+X	CSSMathInvert	lazy	script:typed-om	wrap
+X	CSSMathMin	lazy	script:typed-om	wrap
+X	CSSMathMax	lazy	script:typed-om	wrap
+X	CSSMathClamp	lazy	script:typed-om	wrap
+X	CSSNumericArray	lazy	illegal	wrap
+X	CSSKeywordValue	lazy	script:typed-om-style	wrap
+X	CSSUnparsedValue	lazy	script:typed-om-style	wrap
+X	CSSVariableReferenceValue	lazy	script:typed-om-style	wrap
+X	CSSImageValue	lazy	illegal	wrap
+X	CSSTransformComponent	lazy	illegal	wrap
+X	CSSTranslate	lazy	script:typed-om-transform	wrap
+X	CSSRotate	lazy	script:typed-om-transform	wrap
+X	CSSScale	lazy	script:typed-om-transform	wrap
+X	CSSSkew	lazy	script:typed-om-transform	wrap
+X	CSSSkewX	lazy	script:typed-om-transform	wrap
+X	CSSSkewY	lazy	script:typed-om-transform	wrap
+X	CSSPerspective	lazy	script:typed-om-transform	wrap
+X	CSSMatrixComponent	lazy	script:typed-om-transform	wrap
+X	CSSTransformValue	lazy	script:typed-om-transform	wrap
+X	CSSPositionValue	lazy	script:typed-om-transform	wrap
+R	CSSStyleValue	object
+R	CSSNumericValue	surface:CSSStyleValue
+R	CSSUnitValue	surface:CSSNumericValue
+R	CSSMathValue	surface:CSSNumericValue
+R	CSSMathSum	surface:CSSMathValue
+R	CSSMathProduct	surface:CSSMathValue
+R	CSSMathNegate	surface:CSSMathValue
+R	CSSMathInvert	surface:CSSMathValue
+R	CSSMathMin	surface:CSSMathValue
+R	CSSMathMax	surface:CSSMathValue
+R	CSSMathClamp	surface:CSSMathValue
+R	CSSNumericArray	object
+R	CSSKeywordValue	surface:CSSStyleValue
+R	CSSUnparsedValue	surface:CSSStyleValue
+R	CSSVariableReferenceValue	object
+R	CSSImageValue	surface:CSSStyleValue
+R	CSSTransformComponent	object
+R	CSSTranslate	surface:CSSTransformComponent
+R	CSSRotate	surface:CSSTransformComponent
+R	CSSScale	surface:CSSTransformComponent
+R	CSSSkew	surface:CSSTransformComponent
+R	CSSSkewX	surface:CSSTransformComponent
+R	CSSSkewY	surface:CSSTransformComponent
+R	CSSPerspective	surface:CSSTransformComponent
+R	CSSMatrixComponent	surface:CSSTransformComponent
+R	CSSTransformValue	surface:CSSStyleValue
+R	CSSPositionValue	surface:CSSStyleValue
+M	CSSStyleValue	toString	script:typed-om
+M	CSSStyleValue	parse	script:typed-om-reify
+M	CSSStyleValue	parseAll	script:typed-om-reify
+M	CSSNumericValue	add	script:typed-om
+M	CSSNumericValue	div	script:typed-om
+M	CSSNumericValue	equals	script:typed-om
+M	CSSNumericValue	max	script:typed-om
+M	CSSNumericValue	min	script:typed-om
+M	CSSNumericValue	mul	script:typed-om
+M	CSSNumericValue	sub	script:typed-om
+M	CSSNumericValue	to	script:typed-om-convert
+M	CSSNumericValue	toSum	script:typed-om-convert
+M	CSSNumericValue	type	script:typed-om
+M	CSSNumericValue	parse	script:typed-om-parse
+M	CSSUnitValue	value	script:typed-om
+M	CSSUnitValue	unit	script:typed-om
+M	CSSMathValue	operator	script:typed-om
+M	CSSMathSum	values	script:typed-om
+M	CSSMathProduct	values	script:typed-om
+M	CSSMathNegate	value	script:typed-om
+M	CSSMathInvert	value	script:typed-om
+M	CSSMathMin	values	script:typed-om
+M	CSSMathMax	values	script:typed-om
+M	CSSMathClamp	lower	script:typed-om
+M	CSSMathClamp	value	script:typed-om
+M	CSSMathClamp	upper	script:typed-om
+M	CSSNumericArray	entries	array
+M	CSSNumericArray	keys	array
+M	CSSNumericArray	values	array
+M	CSSNumericArray	forEach	array
+M	CSSNumericArray	length	script:typed-om
+M	CSSNumericArray	@@iterator	array
+M	CSSKeywordValue	value	script:typed-om-style
+M	CSSVariableReferenceValue	variable	script:typed-om-style
+M	CSSVariableReferenceValue	fallback	script:typed-om-style
+M	CSSUnparsedValue	entries	array
+M	CSSUnparsedValue	keys	array
+M	CSSUnparsedValue	values	array
+M	CSSUnparsedValue	forEach	array
+M	CSSUnparsedValue	length	script:typed-om-style
+M	CSSUnparsedValue	@@iterator	array
+M	CSSTransformComponent	is2D	script:typed-om-transform
+M	CSSTransformComponent	toMatrix	script:typed-om-transform
+M	CSSTransformComponent	toString	script:typed-om-transform
+M	CSSTranslate	x	script:typed-om-transform
+M	CSSTranslate	y	script:typed-om-transform
+M	CSSTranslate	z	script:typed-om-transform
+M	CSSRotate	angle	script:typed-om-transform
+M	CSSRotate	x	script:typed-om-transform
+M	CSSRotate	y	script:typed-om-transform
+M	CSSRotate	z	script:typed-om-transform
+M	CSSScale	x	script:typed-om-transform
+M	CSSScale	y	script:typed-om-transform
+M	CSSScale	z	script:typed-om-transform
+M	CSSSkew	ax	script:typed-om-transform
+M	CSSSkew	ay	script:typed-om-transform
+M	CSSSkewX	ax	script:typed-om-transform
+M	CSSSkewY	ay	script:typed-om-transform
+M	CSSPerspective	length	script:typed-om-transform
+M	CSSMatrixComponent	matrix	script:typed-om-transform
+M	CSSTransformValue	entries	array
+M	CSSTransformValue	keys	array
+M	CSSTransformValue	values	array
+M	CSSTransformValue	forEach	array
+M	CSSTransformValue	length	script:typed-om-transform
+M	CSSTransformValue	is2D	script:typed-om-transform
+M	CSSTransformValue	toMatrix	script:typed-om-transform
+M	CSSTransformValue	@@iterator	array
+M	CSSPositionValue	x	script:typed-om-transform
+M	CSSPositionValue	y	script:typed-om-transform
+
+# URLPattern: the script group "url-pattern" (bind/surface-js/url-pattern.js).
+X	URLPattern	lazy	script:url-pattern	wrap
+R	URLPattern	object
+M	URLPattern	protocol	script:url-pattern
+M	URLPattern	username	script:url-pattern
+M	URLPattern	password	script:url-pattern
+M	URLPattern	hostname	script:url-pattern
+M	URLPattern	port	script:url-pattern
+M	URLPattern	pathname	script:url-pattern
+M	URLPattern	search	script:url-pattern
+M	URLPattern	hash	script:url-pattern
+M	URLPattern	hasRegExpGroups	script:url-pattern
+M	URLPattern	exec	script:url-pattern
+M	URLPattern	test	script:url-pattern
+X	PerformanceEventTiming	lazy	illegal	wrap
+R	PerformanceEventTiming	bind:BIND_PERFORMANCE_ENTRY
+M	PerformanceEventTiming	processingStart	native:bind_performance_event_get
+M	PerformanceEventTiming	processingEnd	native:bind_performance_event_get
+M	PerformanceEventTiming	cancelable	native:bind_performance_event_get
+M	PerformanceEventTiming	target	native:bind_performance_event_get
+M	PerformanceEventTiming	interactionId	native:bind_performance_event_get
+M	PerformanceEventTiming	toJSON	native:bind_performance_entry_json
+
+# Web Audio: the contexts and the nodes are made by the script group "web-audio" (bind/surface-js/web-audio.js).
+X	BaseAudioContext	lazy	illegal	wrap
+R	BaseAudioContext	bind:BIND_EVENT_TARGET
+M	BaseAudioContext	destination	script:web-audio
+M	BaseAudioContext	sampleRate	script:web-audio
+M	BaseAudioContext	currentTime	script:web-audio
+M	BaseAudioContext	listener	script:web-audio
+M	BaseAudioContext	state	script:web-audio
+M	BaseAudioContext	onstatechange	script:web-audio
+M	BaseAudioContext	createAnalyser	script:web-audio
+M	BaseAudioContext	createBiquadFilter	script:web-audio
+M	BaseAudioContext	createBuffer	script:web-audio
+M	BaseAudioContext	createBufferSource	script:web-audio
+M	BaseAudioContext	createChannelMerger	script:web-audio
+M	BaseAudioContext	createChannelSplitter	script:web-audio
+M	BaseAudioContext	createConstantSource	script:web-audio
+M	BaseAudioContext	createConvolver	script:web-audio
+M	BaseAudioContext	createDelay	script:web-audio
+M	BaseAudioContext	createDynamicsCompressor	script:web-audio
+M	BaseAudioContext	createGain	script:web-audio
+M	BaseAudioContext	createIIRFilter	script:web-audio
+M	BaseAudioContext	createOscillator	script:web-audio
+M	BaseAudioContext	createPanner	script:web-audio
+M	BaseAudioContext	createPeriodicWave	script:web-audio
+M	BaseAudioContext	createScriptProcessor	script:web-audio
+M	BaseAudioContext	createStereoPanner	script:web-audio
+M	BaseAudioContext	createWaveShaper	script:web-audio
+M	BaseAudioContext	decodeAudioData	script:web-audio
+M	BaseAudioContext	renderQuantumSize	script:web-audio
+M	BaseAudioContext	audioWorklet	absent
+X	AudioContext	lazy	script:web-audio	wrap
+R	AudioContext	surface:BaseAudioContext
+M	AudioContext	baseLatency	script:web-audio
+M	AudioContext	outputLatency	script:web-audio
+M	AudioContext	onerror	script:web-audio
+M	AudioContext	close	script:web-audio
+M	AudioContext	createMediaElementSource	script:web-audio
+M	AudioContext	createMediaStreamDestination	absent
+M	AudioContext	createMediaStreamSource	absent
+M	AudioContext	getOutputTimestamp	script:web-audio
+M	AudioContext	resume	script:web-audio
+M	AudioContext	suspend	script:web-audio
+M	AudioContext	playbackStats	absent
+M	AudioContext	sinkId	absent
+M	AudioContext	onsinkchange	absent
+M	AudioContext	setSinkId	absent
+X	AudioProcessingEvent	lazy	event:Event	wrap
+R	AudioProcessingEvent	bind:BIND_EVENT
+M	AudioProcessingEvent	playbackTime	native:bind_surface_event_get
+M	AudioProcessingEvent	inputBuffer	native:bind_surface_event_get
+M	AudioProcessingEvent	outputBuffer	native:bind_surface_event_get
+X	OfflineAudioCompletionEvent	lazy	event:Event	wrap
+R	OfflineAudioCompletionEvent	bind:BIND_EVENT
+M	OfflineAudioCompletionEvent	renderedBuffer	native:bind_surface_event_get
+X	OfflineAudioContext	lazy	script:web-audio	wrap
+R	OfflineAudioContext	surface:BaseAudioContext
+M	OfflineAudioContext	oncomplete	script:web-audio
+M	OfflineAudioContext	length	script:web-audio
+M	OfflineAudioContext	resume	script:web-audio
+M	OfflineAudioContext	startRendering	script:web-audio
+M	OfflineAudioContext	suspend	script:web-audio
+X	AudioNode	lazy	illegal	wrap
+R	AudioNode	bind:BIND_EVENT_TARGET
+M	AudioNode	context	script:web-audio
+M	AudioNode	numberOfInputs	script:web-audio
+M	AudioNode	numberOfOutputs	script:web-audio
+M	AudioNode	channelCount	script:web-audio
+M	AudioNode	channelCountMode	script:web-audio
+M	AudioNode	channelInterpretation	script:web-audio
+M	AudioNode	connect	script:web-audio
+M	AudioNode	disconnect	script:web-audio
+X	AudioParam	lazy	illegal	wrap
+R	AudioParam	object
+M	AudioParam	value	script:web-audio
+M	AudioParam	automationRate	script:web-audio
+M	AudioParam	defaultValue	script:web-audio
+M	AudioParam	minValue	script:web-audio
+M	AudioParam	maxValue	script:web-audio
+M	AudioParam	cancelAndHoldAtTime	script:web-audio
+M	AudioParam	cancelScheduledValues	script:web-audio
+M	AudioParam	exponentialRampToValueAtTime	script:web-audio
+M	AudioParam	linearRampToValueAtTime	script:web-audio
+M	AudioParam	setTargetAtTime	script:web-audio
+M	AudioParam	setValueAtTime	script:web-audio
+M	AudioParam	setValueCurveAtTime	script:web-audio
+X	AudioListener	lazy	illegal	wrap
+R	AudioListener	object
+M	AudioListener	positionX	script:web-audio
+M	AudioListener	positionY	script:web-audio
+M	AudioListener	positionZ	script:web-audio
+M	AudioListener	forwardX	script:web-audio
+M	AudioListener	forwardY	script:web-audio
+M	AudioListener	forwardZ	script:web-audio
+M	AudioListener	upX	script:web-audio
+M	AudioListener	upY	script:web-audio
+M	AudioListener	upZ	script:web-audio
+M	AudioListener	setOrientation	script:web-audio
+M	AudioListener	setPosition	script:web-audio
+X	AudioDestinationNode	lazy	illegal	wrap
+R	AudioDestinationNode	surface:AudioNode
+M	AudioDestinationNode	maxChannelCount	script:web-audio
+X	AudioScheduledSourceNode	lazy	illegal	wrap
+R	AudioScheduledSourceNode	surface:AudioNode
+M	AudioScheduledSourceNode	onended	script:web-audio
+M	AudioScheduledSourceNode	start	script:web-audio
+M	AudioScheduledSourceNode	stop	script:web-audio
+X	GainNode	lazy	script:web-audio	wrap
+R	GainNode	surface:AudioNode
+M	GainNode	gain	script:web-audio
+X	AudioBuffer	lazy	script:web-audio	wrap
+R	AudioBuffer	object
+M	AudioBuffer	length	script:web-audio
+M	AudioBuffer	duration	script:web-audio
+M	AudioBuffer	sampleRate	script:web-audio
+M	AudioBuffer	numberOfChannels	script:web-audio
+M	AudioBuffer	copyFromChannel	script:web-audio
+M	AudioBuffer	copyToChannel	script:web-audio
+M	AudioBuffer	getChannelData	script:web-audio
+X	AudioBufferSourceNode	lazy	script:web-audio	wrap
+R	AudioBufferSourceNode	surface:AudioScheduledSourceNode
+M	AudioBufferSourceNode	buffer	script:web-audio
+M	AudioBufferSourceNode	playbackRate	script:web-audio
+M	AudioBufferSourceNode	detune	script:web-audio
+M	AudioBufferSourceNode	loop	script:web-audio
+M	AudioBufferSourceNode	loopStart	script:web-audio
+M	AudioBufferSourceNode	loopEnd	script:web-audio
+M	AudioBufferSourceNode	start	script:web-audio
+X	OscillatorNode	lazy	script:web-audio	wrap
+R	OscillatorNode	surface:AudioScheduledSourceNode
+M	OscillatorNode	type	script:web-audio
+M	OscillatorNode	frequency	script:web-audio
+M	OscillatorNode	detune	script:web-audio
+M	OscillatorNode	setPeriodicWave	script:web-audio
+X	PeriodicWave	lazy	script:web-audio	wrap
+R	PeriodicWave	object
+X	ConstantSourceNode	lazy	script:web-audio	wrap
+R	ConstantSourceNode	surface:AudioScheduledSourceNode
+M	ConstantSourceNode	offset	script:web-audio
+X	AnalyserNode	lazy	script:web-audio	wrap
+R	AnalyserNode	surface:AudioNode
+M	AnalyserNode	fftSize	script:web-audio
+M	AnalyserNode	frequencyBinCount	script:web-audio
+M	AnalyserNode	minDecibels	script:web-audio
+M	AnalyserNode	maxDecibels	script:web-audio
+M	AnalyserNode	smoothingTimeConstant	script:web-audio
+M	AnalyserNode	getByteFrequencyData	script:web-audio
+M	AnalyserNode	getByteTimeDomainData	script:web-audio
+M	AnalyserNode	getFloatFrequencyData	script:web-audio
+M	AnalyserNode	getFloatTimeDomainData	script:web-audio
+X	BiquadFilterNode	lazy	script:web-audio	wrap
+R	BiquadFilterNode	surface:AudioNode
+M	BiquadFilterNode	type	script:web-audio
+M	BiquadFilterNode	frequency	script:web-audio
+M	BiquadFilterNode	detune	script:web-audio
+M	BiquadFilterNode	Q	script:web-audio
+M	BiquadFilterNode	gain	script:web-audio
+M	BiquadFilterNode	getFrequencyResponse	script:web-audio
+X	ChannelMergerNode	lazy	script:web-audio	wrap
+R	ChannelMergerNode	surface:AudioNode
+X	ChannelSplitterNode	lazy	script:web-audio	wrap
+R	ChannelSplitterNode	surface:AudioNode
+X	DelayNode	lazy	script:web-audio	wrap
+R	DelayNode	surface:AudioNode
+M	DelayNode	delayTime	script:web-audio
+X	PannerNode	lazy	script:web-audio	wrap
+R	PannerNode	surface:AudioNode
+M	PannerNode	panningModel	script:web-audio
+M	PannerNode	positionX	script:web-audio
+M	PannerNode	positionY	script:web-audio
+M	PannerNode	positionZ	script:web-audio
+M	PannerNode	orientationX	script:web-audio
+M	PannerNode	orientationY	script:web-audio
+M	PannerNode	orientationZ	script:web-audio
+M	PannerNode	distanceModel	script:web-audio
+M	PannerNode	refDistance	script:web-audio
+M	PannerNode	maxDistance	script:web-audio
+M	PannerNode	rolloffFactor	script:web-audio
+M	PannerNode	coneInnerAngle	script:web-audio
+M	PannerNode	coneOuterAngle	script:web-audio
+M	PannerNode	coneOuterGain	script:web-audio
+M	PannerNode	setOrientation	script:web-audio
+M	PannerNode	setPosition	script:web-audio
+X	MediaElementAudioSourceNode	lazy	script:web-audio	wrap
+R	MediaElementAudioSourceNode	surface:AudioNode
+M	MediaElementAudioSourceNode	mediaElement	script:web-audio
+X	ScriptProcessorNode	lazy	illegal	wrap
+R	ScriptProcessorNode	surface:AudioNode
+M	ScriptProcessorNode	onaudioprocess	script:web-audio
+M	ScriptProcessorNode	bufferSize	script:web-audio
+X	StereoPannerNode	lazy	script:web-audio	wrap
+R	StereoPannerNode	surface:AudioNode
+M	StereoPannerNode	pan	script:web-audio
+X	WaveShaperNode	lazy	script:web-audio	wrap
+R	WaveShaperNode	surface:AudioNode
+M	WaveShaperNode	curve	script:web-audio
+M	WaveShaperNode	oversample	script:web-audio
+X	ConvolverNode	lazy	script:web-audio	wrap
+R	ConvolverNode	surface:AudioNode
+M	ConvolverNode	buffer	script:web-audio
+M	ConvolverNode	normalize	script:web-audio
+X	DynamicsCompressorNode	lazy	script:web-audio	wrap
+R	DynamicsCompressorNode	surface:AudioNode
+M	DynamicsCompressorNode	threshold	script:web-audio
+M	DynamicsCompressorNode	knee	script:web-audio
+M	DynamicsCompressorNode	ratio	script:web-audio
+M	DynamicsCompressorNode	reduction	script:web-audio
+M	DynamicsCompressorNode	attack	script:web-audio
+M	DynamicsCompressorNode	release	script:web-audio
+X	IIRFilterNode	lazy	script:web-audio	wrap
+R	IIRFilterNode	surface:AudioNode
+M	IIRFilterNode	getFrequencyResponse	script:web-audio
+
+# WebGL (bind/webgl*.c): the context a canvas gives and the objects it makes.  The members not made yet are left out.
+X	WebGLContextEvent	lazy	event:Event	wrap
+R	WebGLContextEvent	bind:BIND_EVENT
+M	WebGLContextEvent	statusMessage	native:bind_surface_event_get
+X	WebGLRenderingContext	lazy	illegal	wrap
+R	WebGLRenderingContext	object
+X	WebGLObject	lazy	illegal	wrap
+R	WebGLObject	object
+X	WebGLBuffer	lazy	illegal	wrap
+R	WebGLBuffer	surface:WebGLObject
+X	WebGLShader	lazy	illegal	wrap
+R	WebGLShader	surface:WebGLObject
+X	WebGLProgram	lazy	illegal	wrap
+R	WebGLProgram	surface:WebGLObject
+X	WebGLTexture	lazy	illegal	wrap
+R	WebGLTexture	surface:WebGLObject
+X	WebGLFramebuffer	lazy	illegal	wrap
+R	WebGLFramebuffer	surface:WebGLObject
+X	WebGLRenderbuffer	lazy	illegal	wrap
+R	WebGLRenderbuffer	surface:WebGLObject
+X	WebGLUniformLocation	lazy	illegal	wrap
+R	WebGLUniformLocation	object
+X	WebGLActiveInfo	lazy	illegal	wrap
+R	WebGLActiveInfo	object
+M	WebGLActiveInfo	size	native:bind_webgl_get
+M	WebGLActiveInfo	type	native:bind_webgl_get
+M	WebGLActiveInfo	name	native:bind_webgl_get
+X	WebGLShaderPrecisionFormat	lazy	illegal	wrap
+R	WebGLShaderPrecisionFormat	object
+M	WebGLShaderPrecisionFormat	rangeMin	native:bind_webgl_get
+M	WebGLShaderPrecisionFormat	rangeMax	native:bind_webgl_get
+M	WebGLShaderPrecisionFormat	precision	native:bind_webgl_get
+M	WebGLRenderingContext	canvas	native:bind_webgl_get
+M	WebGLRenderingContext	drawingBufferWidth	native:bind_webgl_get
+M	WebGLRenderingContext	drawingBufferHeight	native:bind_webgl_get
+M	WebGLRenderingContext	drawingBufferColorSpace	absent
+M	WebGLRenderingContext	unpackColorSpace	absent
+M	WebGLRenderingContext	activeTexture	native:bind_webgl_call
+M	WebGLRenderingContext	attachShader	native:bind_webgl_call
+M	WebGLRenderingContext	bindAttribLocation	native:bind_webgl_call
+M	WebGLRenderingContext	bindRenderbuffer	native:bind_webgl_call
+M	WebGLRenderingContext	blendColor	native:bind_webgl_call
+M	WebGLRenderingContext	blendEquation	native:bind_webgl_call
+M	WebGLRenderingContext	blendEquationSeparate	native:bind_webgl_call
+M	WebGLRenderingContext	blendFunc	native:bind_webgl_call
+M	WebGLRenderingContext	blendFuncSeparate	native:bind_webgl_call
+M	WebGLRenderingContext	bufferData	native:bind_webgl_call
+M	WebGLRenderingContext	bufferSubData	native:bind_webgl_call
+M	WebGLRenderingContext	checkFramebufferStatus	native:bind_webgl_call
+M	WebGLRenderingContext	compileShader	native:bind_webgl_call
+M	WebGLRenderingContext	compressedTexImage2D	native:bind_webgl_call
+M	WebGLRenderingContext	compressedTexSubImage2D	native:bind_webgl_call
+M	WebGLRenderingContext	copyTexImage2D	native:bind_webgl_call
+M	WebGLRenderingContext	copyTexSubImage2D	native:bind_webgl_call
+M	WebGLRenderingContext	createBuffer	native:bind_webgl_call
+M	WebGLRenderingContext	createFramebuffer	native:bind_webgl_call
+M	WebGLRenderingContext	createProgram	native:bind_webgl_call
+M	WebGLRenderingContext	createRenderbuffer	native:bind_webgl_call
+M	WebGLRenderingContext	createShader	native:bind_webgl_call
+M	WebGLRenderingContext	createTexture	native:bind_webgl_call
+M	WebGLRenderingContext	cullFace	native:bind_webgl_call
+M	WebGLRenderingContext	deleteBuffer	native:bind_webgl_call
+M	WebGLRenderingContext	deleteFramebuffer	native:bind_webgl_call
+M	WebGLRenderingContext	deleteProgram	native:bind_webgl_call
+M	WebGLRenderingContext	deleteRenderbuffer	native:bind_webgl_call
+M	WebGLRenderingContext	deleteShader	native:bind_webgl_call
+M	WebGLRenderingContext	deleteTexture	native:bind_webgl_call
+M	WebGLRenderingContext	depthFunc	native:bind_webgl_call
+M	WebGLRenderingContext	depthMask	native:bind_webgl_call
+M	WebGLRenderingContext	depthRange	native:bind_webgl_call
+M	WebGLRenderingContext	detachShader	native:bind_webgl_call
+M	WebGLRenderingContext	disable	native:bind_webgl_call
+M	WebGLRenderingContext	enable	native:bind_webgl_call
+M	WebGLRenderingContext	finish	native:bind_webgl_call
+M	WebGLRenderingContext	flush	native:bind_webgl_call
+M	WebGLRenderingContext	framebufferRenderbuffer	native:bind_webgl_call
+M	WebGLRenderingContext	framebufferTexture2D	native:bind_webgl_call
+M	WebGLRenderingContext	frontFace	native:bind_webgl_call
+M	WebGLRenderingContext	generateMipmap	native:bind_webgl_call
+M	WebGLRenderingContext	getActiveAttrib	native:bind_webgl_call
+M	WebGLRenderingContext	getActiveUniform	native:bind_webgl_call
+M	WebGLRenderingContext	getAttachedShaders	native:bind_webgl_call
+M	WebGLRenderingContext	getAttribLocation	native:bind_webgl_call
+M	WebGLRenderingContext	getBufferParameter	native:bind_webgl_call
+M	WebGLRenderingContext	getContextAttributes	native:bind_webgl_call
+M	WebGLRenderingContext	getError	native:bind_webgl_call
+M	WebGLRenderingContext	getExtension	native:bind_webgl_call
+M	WebGLRenderingContext	getFramebufferAttachmentParameter	native:bind_webgl_call
+M	WebGLRenderingContext	getParameter	native:bind_webgl_call
+M	WebGLRenderingContext	getProgramInfoLog	native:bind_webgl_call
+M	WebGLRenderingContext	getProgramParameter	native:bind_webgl_call
+M	WebGLRenderingContext	getRenderbufferParameter	native:bind_webgl_call
+M	WebGLRenderingContext	getShaderInfoLog	native:bind_webgl_call
+M	WebGLRenderingContext	getShaderParameter	native:bind_webgl_call
+M	WebGLRenderingContext	getShaderPrecisionFormat	native:bind_webgl_call
+M	WebGLRenderingContext	getShaderSource	native:bind_webgl_call
+M	WebGLRenderingContext	getSupportedExtensions	native:bind_webgl_call
+M	WebGLRenderingContext	getTexParameter	native:bind_webgl_call
+M	WebGLRenderingContext	getUniform	native:bind_webgl_call
+M	WebGLRenderingContext	getUniformLocation	native:bind_webgl_call
+M	WebGLRenderingContext	getVertexAttrib	native:bind_webgl_call
+M	WebGLRenderingContext	getVertexAttribOffset	native:bind_webgl_call
+M	WebGLRenderingContext	hint	native:bind_webgl_call
+M	WebGLRenderingContext	isBuffer	native:bind_webgl_call
+M	WebGLRenderingContext	isContextLost	native:bind_webgl_call
+M	WebGLRenderingContext	isEnabled	native:bind_webgl_call
+M	WebGLRenderingContext	isFramebuffer	native:bind_webgl_call
+M	WebGLRenderingContext	isProgram	native:bind_webgl_call
+M	WebGLRenderingContext	isRenderbuffer	native:bind_webgl_call
+M	WebGLRenderingContext	isShader	native:bind_webgl_call
+M	WebGLRenderingContext	isTexture	native:bind_webgl_call
+M	WebGLRenderingContext	lineWidth	native:bind_webgl_call
+M	WebGLRenderingContext	linkProgram	native:bind_webgl_call
+M	WebGLRenderingContext	pixelStorei	native:bind_webgl_call
+M	WebGLRenderingContext	polygonOffset	native:bind_webgl_call
+M	WebGLRenderingContext	readPixels	native:bind_webgl_call
+M	WebGLRenderingContext	renderbufferStorage	native:bind_webgl_call
+M	WebGLRenderingContext	sampleCoverage	native:bind_webgl_call
+M	WebGLRenderingContext	shaderSource	native:bind_webgl_call
+M	WebGLRenderingContext	stencilFunc	native:bind_webgl_call
+M	WebGLRenderingContext	stencilFuncSeparate	native:bind_webgl_call
+M	WebGLRenderingContext	stencilMask	native:bind_webgl_call
+M	WebGLRenderingContext	stencilMaskSeparate	native:bind_webgl_call
+M	WebGLRenderingContext	stencilOp	native:bind_webgl_call
+M	WebGLRenderingContext	stencilOpSeparate	native:bind_webgl_call
+M	WebGLRenderingContext	texImage2D	native:bind_webgl_call
+M	WebGLRenderingContext	texParameterf	native:bind_webgl_call
+M	WebGLRenderingContext	texParameteri	native:bind_webgl_call
+M	WebGLRenderingContext	texSubImage2D	native:bind_webgl_call
+M	WebGLRenderingContext	useProgram	native:bind_webgl_call
+M	WebGLRenderingContext	validateProgram	native:bind_webgl_call
+M	WebGLRenderingContext	bindBuffer	native:bind_webgl_call
+M	WebGLRenderingContext	bindFramebuffer	native:bind_webgl_call
+M	WebGLRenderingContext	bindTexture	native:bind_webgl_call
+M	WebGLRenderingContext	clear	native:bind_webgl_call
+M	WebGLRenderingContext	clearColor	native:bind_webgl_call
+M	WebGLRenderingContext	clearDepth	native:bind_webgl_call
+M	WebGLRenderingContext	clearStencil	native:bind_webgl_call
+M	WebGLRenderingContext	colorMask	native:bind_webgl_call
+M	WebGLRenderingContext	disableVertexAttribArray	native:bind_webgl_call
+M	WebGLRenderingContext	drawArrays	native:bind_webgl_call
+M	WebGLRenderingContext	drawElements	native:bind_webgl_call
+M	WebGLRenderingContext	enableVertexAttribArray	native:bind_webgl_call
+M	WebGLRenderingContext	scissor	native:bind_webgl_call
+M	WebGLRenderingContext	uniform1f	native:bind_webgl_call
+M	WebGLRenderingContext	uniform1fv	native:bind_webgl_call
+M	WebGLRenderingContext	uniform1i	native:bind_webgl_call
+M	WebGLRenderingContext	uniform1iv	native:bind_webgl_call
+M	WebGLRenderingContext	uniform2f	native:bind_webgl_call
+M	WebGLRenderingContext	uniform2fv	native:bind_webgl_call
+M	WebGLRenderingContext	uniform2i	native:bind_webgl_call
+M	WebGLRenderingContext	uniform2iv	native:bind_webgl_call
+M	WebGLRenderingContext	uniform3f	native:bind_webgl_call
+M	WebGLRenderingContext	uniform3fv	native:bind_webgl_call
+M	WebGLRenderingContext	uniform3i	native:bind_webgl_call
+M	WebGLRenderingContext	uniform3iv	native:bind_webgl_call
+M	WebGLRenderingContext	uniform4f	native:bind_webgl_call
+M	WebGLRenderingContext	uniform4fv	native:bind_webgl_call
+M	WebGLRenderingContext	uniform4i	native:bind_webgl_call
+M	WebGLRenderingContext	uniform4iv	native:bind_webgl_call
+M	WebGLRenderingContext	uniformMatrix2fv	native:bind_webgl_call
+M	WebGLRenderingContext	uniformMatrix3fv	native:bind_webgl_call
+M	WebGLRenderingContext	uniformMatrix4fv	native:bind_webgl_call
+M	WebGLRenderingContext	vertexAttrib1f	native:bind_webgl_call
+M	WebGLRenderingContext	vertexAttrib1fv	native:bind_webgl_call
+M	WebGLRenderingContext	vertexAttrib2f	native:bind_webgl_call
+M	WebGLRenderingContext	vertexAttrib2fv	native:bind_webgl_call
+M	WebGLRenderingContext	vertexAttrib3f	native:bind_webgl_call
+M	WebGLRenderingContext	vertexAttrib3fv	native:bind_webgl_call
+M	WebGLRenderingContext	vertexAttrib4f	native:bind_webgl_call
+M	WebGLRenderingContext	vertexAttrib4fv	native:bind_webgl_call
+M	WebGLRenderingContext	vertexAttribPointer	native:bind_webgl_call
+M	WebGLRenderingContext	viewport	native:bind_webgl_call
+M	WebGLRenderingContext	drawingBufferFormat	absent
+M	WebGLRenderingContext	drawingBufferStorage	absent
+M	WebGLRenderingContext	makeXRCompatible	absent
+
+# CSS Typed OM's maps of declarations (attributeStyleMap and a style rule's styleMap), made by "typed-om-map".
+X	StylePropertyMapReadOnly	lazy	illegal	wrap
+R	StylePropertyMapReadOnly	object
+X	StylePropertyMap	lazy	illegal	wrap
+R	StylePropertyMap	surface:StylePropertyMapReadOnly
+M	StylePropertyMapReadOnly	size	script:typed-om-map
+M	StylePropertyMapReadOnly	get	script:typed-om-map
+M	StylePropertyMapReadOnly	getAll	script:typed-om-map
+M	StylePropertyMapReadOnly	has	script:typed-om-map
+M	StylePropertyMapReadOnly	entries	script:typed-om-map
+M	StylePropertyMapReadOnly	forEach	script:typed-om-map
+M	StylePropertyMapReadOnly	keys	script:typed-om-map
+M	StylePropertyMapReadOnly	values	script:typed-om-map
+M	StylePropertyMapReadOnly	@@iterator	script:typed-om-map
+M	StylePropertyMap	append	script:typed-om-map
+M	StylePropertyMap	clear	script:typed-om-map
+M	StylePropertyMap	delete	script:typed-om-map
+M	StylePropertyMap	set	script:typed-om-map
+# The CSS namespace
+X	CSS	lazy	illegal	none
+R	CSS	object
+M	CSS	highlights	native:bind_css_highlights
+M	CSS	Hz	native:bind_typed_om_factory
+M	CSS	Q	native:bind_typed_om_factory
+M	CSS	cap	native:bind_typed_om_factory
+M	CSS	ch	native:bind_typed_om_factory
+M	CSS	cm	native:bind_typed_om_factory
+M	CSS	cqb	native:bind_typed_om_factory
+M	CSS	cqh	native:bind_typed_om_factory
+M	CSS	cqi	native:bind_typed_om_factory
+M	CSS	cqmax	native:bind_typed_om_factory
+M	CSS	cqmin	native:bind_typed_om_factory
+M	CSS	cqw	native:bind_typed_om_factory
+M	CSS	deg	native:bind_typed_om_factory
+M	CSS	dpcm	native:bind_typed_om_factory
+M	CSS	dpi	native:bind_typed_om_factory
+M	CSS	dppx	native:bind_typed_om_factory
+M	CSS	dvb	native:bind_typed_om_factory
+M	CSS	dvh	native:bind_typed_om_factory
+M	CSS	dvi	native:bind_typed_om_factory
+M	CSS	dvmax	native:bind_typed_om_factory
+M	CSS	dvmin	native:bind_typed_om_factory
+M	CSS	dvw	native:bind_typed_om_factory
+M	CSS	em	native:bind_typed_om_factory
+M	CSS	escape	native:bind_css_escape
+M	CSS	ex	native:bind_typed_om_factory
+M	CSS	fr	native:bind_typed_om_factory
+M	CSS	grad	native:bind_typed_om_factory
+M	CSS	ic	native:bind_typed_om_factory
+M	CSS	in	native:bind_typed_om_factory
+M	CSS	kHz	native:bind_typed_om_factory
+M	CSS	lh	native:bind_typed_om_factory
+M	CSS	lvb	native:bind_typed_om_factory
+M	CSS	lvh	native:bind_typed_om_factory
+M	CSS	lvi	native:bind_typed_om_factory
+M	CSS	lvmax	native:bind_typed_om_factory
+M	CSS	lvmin	native:bind_typed_om_factory
+M	CSS	lvw	native:bind_typed_om_factory
+M	CSS	mm	native:bind_typed_om_factory
+M	CSS	ms	native:bind_typed_om_factory
+M	CSS	number	native:bind_typed_om_factory
+M	CSS	pc	native:bind_typed_om_factory
+M	CSS	percent	native:bind_typed_om_factory
+M	CSS	pt	native:bind_typed_om_factory
+M	CSS	px	native:bind_typed_om_factory
+M	CSS	rad	native:bind_typed_om_factory
+M	CSS	rcap	native:bind_typed_om_factory
+M	CSS	rch	native:bind_typed_om_factory
+M	CSS	registerProperty	native:bind_css_register_property
+M	CSS	rem	native:bind_typed_om_factory
+M	CSS	rex	native:bind_typed_om_factory
+M	CSS	ric	native:bind_typed_om_factory
+M	CSS	rlh	native:bind_typed_om_factory
+M	CSS	s	native:bind_typed_om_factory
+M	CSS	supports	native:bind_css_supports
+M	CSS	svb	native:bind_typed_om_factory
+M	CSS	svh	native:bind_typed_om_factory
+M	CSS	svi	native:bind_typed_om_factory
+M	CSS	svmax	native:bind_typed_om_factory
+M	CSS	svmin	native:bind_typed_om_factory
+M	CSS	svw	native:bind_typed_om_factory
+M	CSS	turn	native:bind_typed_om_factory
+M	CSS	vb	native:bind_typed_om_factory
+M	CSS	vh	native:bind_typed_om_factory
+M	CSS	vi	native:bind_typed_om_factory
+M	CSS	vmax	native:bind_typed_om_factory
+M	CSS	vmin	native:bind_typed_om_factory
+M	CSS	vw	native:bind_typed_om_factory
+M	CSS	x	native:bind_typed_om_factory
+M	CSS	paintWorklet	absent

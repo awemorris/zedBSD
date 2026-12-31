@@ -6,9 +6,8 @@
  */
 
 /*
- * The Display page's angles (ws217-p004; the design is
- * plan/ws217/phase001/phase.md, section 7.3): the pictures in their order,
- * which can be pressed, and the reason said below them.
+ * The Display page's angles: the pictures in their order, which can be
+ * pressed, and the reason said below them.
  */
 
 #include "rotate.h"

@@ -280,6 +280,15 @@ int drv_i915_gfx_write_state(uint8_t *page, const struct i915_gfx_draw_state *st
 int drv_i915_gfx_write_state_gen(uint8_t *page, const struct i915_gfx_draw_state *state, const struct i915_gfx_kernels *kernels, const struct i915_gfx_image *target, uint32_t mocs, unsigned graphics_ver);
 int drv_i915_gfx_write_state_packed(uint32_t *surface, uint32_t surf_rel, uint32_t *dynamic, uint32_t dyn_rel, uint8_t *vs_push, uint8_t *ps_push, uint8_t *gs_push, const struct i915_gfx_draw_state *state, const struct i915_gfx_kernels *kernels, const struct i915_gfx_image *target, uint32_t mocs, unsigned graphics_ver);
 int drv_i915_gfx_write_push(uint8_t *data, const struct i915_gfx_draw_state *state, const struct i915_gfx_push_layout *layout);
+
+/*
+ * Writes the textures a compute kernel reads into a dispatch's slot: the
+ * binding table, a surface state for each, and its sampler with the border
+ * colour.  The sets are state->dset, so the caller passes a state that shows
+ * the compute bind point's there.  Nothing is written for a kernel that
+ * reads none.
+ */
+int drv_i915_gfx_write_compute_textures(uint8_t *slot, const struct i915_gfx_draw_state *state, const struct i915_shader_binary *binary, uint32_t mocs, unsigned graphics_ver);
 int drv_i915_gfx_surface_write(uint32_t *rss, const struct i915_gfx_surface *surface, uint32_t mocs);
 int drv_i915_gfx_surface_write_gen(uint32_t *rss, const struct i915_gfx_surface *surface, uint32_t mocs, unsigned graphics_ver);
 void drv_i915_gfx_sampler_write(uint32_t *state, const struct i915_gfx_sampler *sampler);

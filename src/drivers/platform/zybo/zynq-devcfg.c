@@ -63,6 +63,7 @@
 #include <drivers/kapi/panic.h>
 #include <drivers/kapi/platform.h>
 #include <drivers/kapi/pmem.h>
+#include <drivers/kapi/syscall.h>
 #include <drivers/kapi/thread.h>
 #include <drivers/kapi/uaccess.h>
 #include <drivers/kapi/waitq.h>
@@ -1084,8 +1085,12 @@ ioctl_irq_wait(
 	if (!enabled)
 		return EIO;
 
+	/* The deadline is the first attempt's when the call was interrupted and runs again. */
+	error = syscall_restart_deadline_after(kern_ms_to_ticks(request.timeout_ms), &deadline);
+	if (error != 0)
+		return error;
+
 	/* Waits under the interrupt's lock, one waiter at a time. */
-	deadline = clock_ticks() + kern_ms_to_ticks(request.timeout_ms);
 	error = 0;
 	irq_state = spin_lock_irqsave(&fpga.irq_lock);
 

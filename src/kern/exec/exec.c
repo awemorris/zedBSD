@@ -71,8 +71,12 @@ typedef uint32_t exec_user_word_t;
 /* How long exec sleeps between two looks at a sibling thread it asked to retire, in milliseconds. */
 #define EXEC_RETIRE_POLL_MS 1U
 
+/* How many times an external exec retries ESTALE from the head of the path. */
+#define EXEC_EXTERNAL_ESTALE_RETRIES 8U
+
 struct exec_target {
 	struct file *file;
+	struct file *content;
 	struct file_content_lease lease;
 	char **argv;
 	unsigned argv_owned;
@@ -96,6 +100,7 @@ struct exec_sandbox_build {
 };
 
 static int exec_bounded_length(const char *string, size_t maximum, size_t *result);
+static int exec_mount_is_external(const struct mount *mountp);
 static int script_argv_count(const char *value, size_t table_bytes, size_t *string_bytes);
 static void script_argv_copy(char **vector, unsigned *index, char **cursor, const char *value);
 static void exec_commit_release_lease(struct file_content_lease *lease, struct process *process);
@@ -1072,6 +1077,23 @@ exec_bounded_length(
 	return 0;
 }
 
+/* Reports whether a mount belongs to an external filesystem type. */
+static int
+exec_mount_is_external(
+	const struct mount *mountp)
+{
+	/* Rejects a missing mount or filesystem type. */
+	if (mountp == NULL || mountp->m_type == NULL)
+		return 0;
+
+	/* External filesystems carry FILESYSTEM_EXTERNAL on their type. */
+	if ((mountp->m_type->fs_flags & FILESYSTEM_EXTERNAL) != 0U)
+		return 1;
+
+	/* Any other mount runs inside the kernel. */
+	return 0;
+}
+
 /* Accounts one string of a script argument vector against the limit. */
 static int
 script_argv_count(
@@ -1143,11 +1165,14 @@ load_executable(
 	uintptr_t *execution_entry,
 	uintptr_t *interpreter_base)
 {
+	struct thread *thread;
 	struct file *interpreter_file;
 	EXEC_IMAGE_INFO interpreter;
+	unsigned saved_wait_refused;
 	int error;
 
 	interpreter_file = NULL;
+	saved_wait_refused = 0U;
 
 	/* Rejects a missing operand or an inactive lease. */
 	if (cwdi == NULL ||
@@ -1171,13 +1196,43 @@ load_executable(
 		return 0;
 
 	/*
+	 * Refuses external filesystem waits while holding the main image lease
+	 * so opening PT_INTERP cannot block on a user program.
+	 */
+	thread = curthread;
+	if (thread != NULL) {
+		saved_wait_refused = thread->external_wait_refused;
+		thread->external_wait_refused = 1U;
+	}
+
+	/*
 	 * The kernel loader needs read access to bytes, but user permission
 	 * is execute-only: an X-only image remains executable.
 	 */
 	error = file_open_exec_image(cwdi, image->interpreter,
 				     &interpreter_file);
-	if (error == 0 && interpreter_file->f_inode == file->f_inode)
-		error = ELOOP;
+
+	/* Restores the caller's external-wait policy right after the open. */
+	if (thread != NULL)
+		thread->external_wait_refused = saved_wait_refused;
+
+	/* Refuses an interpreter backed by an external or delegated file. */
+	if (error == 0) {
+		if (interpreter_file->f_inner != NULL ||
+		    exec_mount_is_external(interpreter_file->f_path.p_mount))
+			error = EACCES;
+	}
+
+	/* Refuses an interpreter that aliases the image or its leased backing. */
+	if (error == 0) {
+		if (interpreter_file->f_inode == file->f_inode ||
+		    (lease->io_inode != NULL &&
+		     interpreter_file->f_inode == lease->io_inode) ||
+		    (lease->content_inode != NULL &&
+		     file_vm_inode(interpreter_file) == lease->content_inode))
+			error = ELOOP;
+	}
+
 	if (error == 0)
 		error = vfs_access(interpreter_file->f_inode, cred, X_OK);
 	if (error == 0)
@@ -1201,7 +1256,7 @@ load_executable(
 	return 0;
 }
 
-/* Releases the file, lease, and owned vector of a resolved target. */
+/* Releases the lease, content, file, and owned vector of a resolved target. */
 static void
 exec_target_release(
 	struct exec_target *target)
@@ -1210,8 +1265,10 @@ exec_target_release(
 	if (target == NULL)
 		return;
 
-	/* Releases in the reverse order of acquisition. */
+	/* Releases in the reverse order of acquisition: lease, content, file. */
 	file_content_lease_end(&target->lease);
+	if (target->content != NULL)
+		(void)file_close(target->content);
 	if (target->file != NULL)
 		(void)file_close(target->file);
 	if (target->argv_owned)
@@ -1233,9 +1290,9 @@ exec_target_resolve(
 	unsigned char header[EXEC_SHEBANG_LINE_MAX + 1U];
 	char (*paths)[KERN_PATH_BUFFER_BYTES];
 	struct exec_shebang shebang;
-	struct file *interpreter;
 	char **rewritten;
 	unsigned path_count;
+	unsigned stale_retries;
 	unsigned i;
 	ssize_t count;
 	int parsed;
@@ -1243,6 +1300,7 @@ exec_target_resolve(
 	int error;
 
 	path_count = 0;
+	stale_retries = 0U;
 
 	/* Rejects a missing operand or an empty argument vector. */
 	if (cwdi == NULL ||
@@ -1259,23 +1317,15 @@ exec_target_resolve(
 	if (paths == NULL)
 		return ENOMEM;
 
-	/* Starts from the given file or opens the path. */
+	/* Starts from the given file or prepares to open the path in the loop. */
 	kern_memset(target, 0, sizeof(*target));
 	target->argv = (char **)argv;
 	if (provided_file != NULL) {
 		file_ref(provided_file);
 		target->file = provided_file;
-	} else {
-		error = file_open_exec_image(cwdi, path, &target->file);
-		if (error != 0) {
-			kern_free(paths);
-			return error;
-		}
 	}
 
-	error = file_exec_snapshot_begin(target->file, &target->lease);
-	if (error != 0)
-		goto fail;
+	/* Records the initial pathname when scripts may reopen it as argv[1]. */
 	if (reopenable_path) {
 		if (kern_strlen(path) >= KERN_PATH_BUFFER_BYTES) {
 			error = ENAMETOOLONG;
@@ -1291,14 +1341,30 @@ exec_target_resolve(
 	 * dynamic-linker layer.
 	 */
 	for (;;) {
-		/* The current file must be an executable regular file. */
+		/* Opens the current target or #! interpreter when not yet open. */
+		if (target->file == NULL) {
+			if (target->script_depth == 0U) {
+				error = file_open_exec_image(cwdi, path,
+							     &target->file);
+			} else {
+				error = file_open_exec_image(
+					cwdi,
+					paths[path_count - 1U],
+					&target->file);
+			}
+
+			if (error != 0)
+				goto fail;
+		}
+
+		/* Checks regular type before preparing content or taking a lease. */
 		if (target->file->f_inode == NULL ||
 		    target->file->f_inode->i_type != INODE_REG) {
 			error = EACCES;
 			goto fail;
 		}
 
-		/* Execute permission, and no file (or interpreter) of a noexec mount (ws132-p004). */
+		/* Checks execute permission and mount noexec before any fetch. */
 		error = vfs_access(target->file->f_inode, cred, X_OK);
 		if (error == 0 &&
 		    target->file->f_path.p_mount != NULL &&
@@ -1306,13 +1372,43 @@ exec_target_resolve(
 			error = EACCES;
 		if (error != 0)
 			goto fail;
+
+		/* Reads outer attributes, retrying ESTALE on path-opened external mounts. */
 		error = inode_getattr(target->file->f_inode, &target->status);
+		if (error == ESTALE &&
+		    provided_file == NULL &&
+		    exec_mount_is_external(target->file->f_path.p_mount)) {
+			(void)file_close(target->file);
+			target->file = NULL;
+			if (stale_retries >= EXEC_EXTERNAL_ESTALE_RETRIES) {
+				error = ENOENT;
+				goto fail;
+			}
+
+			stale_retries++;
+			continue;
+		}
+
 		if (error != 0)
 			goto fail;
+
+		stale_retries = 0U;
 		if (target->file->f_path.p_mount != NULL)
 			target->mount_flags = target->file->f_path.p_mount->m_flags;
 		else
 			target->mount_flags = 0;
+
+		/* Prepares the full file range and enters the content file before leasing it. */
+		error = file_content_get(target->file, FILE_PREPARE_MAP, 0,
+					 SIZE_MAX, &target->content);
+		if (error != 0)
+			goto fail;
+
+		/* Leases the content file for stable header and ELF reads. */
+		error = file_exec_snapshot_begin(target->content,
+						 &target->lease);
+		if (error != 0)
+			goto fail;
 
 		/* Reads the head of the file and looks for a #! line. */
 		count = file_content_lease_pread(&target->lease, header,
@@ -1322,8 +1418,8 @@ exec_target_resolve(
 			goto fail;
 		}
 
-		at_eof = target->status.st_size >= 0 &&
-			 (uint64_t)target->status.st_size <= (uint64_t)count;
+		at_eof = target->lease.size >= 0 &&
+			 (uint64_t)target->lease.size <= (uint64_t)count;
 		parsed =
 		    exec_shebang_parse(header, (size_t)count, at_eof, &shebang);
 		if (parsed < 0) {
@@ -1369,24 +1465,27 @@ exec_target_resolve(
 		target->argv = rewritten;
 		target->argv_owned = 1;
 
-		/* Continues with the interpreter as the target. */
-		interpreter = NULL;
-		error = file_open_exec_image(cwdi, shebang.interpreter,
-					     &interpreter);
-		if (error != 0)
-			goto fail;
+		/* Releases the script's lease, content, and file before opening its interpreter. */
 		file_content_lease_end(&target->lease);
-		(void)file_close(target->file);
-		target->file = interpreter;
-		error = file_exec_snapshot_begin(target->file,
-						 &target->lease);
-		if (error != 0)
-			goto fail;
+		if (target->content != NULL) {
+			(void)file_close(target->content);
+			target->content = NULL;
+		}
+
+		if (target->file != NULL) {
+			(void)file_close(target->file);
+			target->file = NULL;
+		}
+
 		kern_strcpy(paths[path_count++], shebang.interpreter);
 		target->script_depth++;
+		stale_retries = 0U;
 	}
 
 fail:
+	/* Aligns prepare EAGAIN with EIO before releasing target handles. */
+	if (error == EAGAIN && target->file != NULL && target->content == NULL)
+		error = EIO;
 	exec_target_release(target);
 
 	/* Gives the buffer back. */

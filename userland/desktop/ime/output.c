@@ -6,7 +6,7 @@
  */
 
 /*
- * The output an engine fills for each key (plan/ws095/design.md section 6).
+ * The output an engine fills for each key.
  */
 
 #include "engine.h"

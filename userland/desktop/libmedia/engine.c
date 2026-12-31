@@ -354,6 +354,7 @@ struct media_engine {
 	int problem;
 	int width;
 	int height;
+	unsigned turn;
 	double duration;
 	int has_video;
 	int has_audio;
@@ -405,6 +406,8 @@ struct media_engine {
 	uint64_t skipped;
 	uint64_t placed;
 	uint64_t taken;
+	/* The time in the media of the latest picture taken (seconds). */
+	double taken_time;
 
 	/* When the wait now counted began (ns of the monotonic clock), 0 when none is. */
 	uint64_t wait_began_ns;
@@ -508,6 +511,7 @@ static void engine_video_reset(struct media_engine *engine);
 static int engine_queue_full(const struct media_engine *engine);
 static void engine_wait_room(struct media_engine *engine);
 static void engine_idle(struct media_engine *engine, unsigned milliseconds);
+static void engine_idle_unopened(struct media_engine *engine);
 static unsigned engine_ring_limit(const struct media_engine *engine);
 static void engine_deblock_follow(struct media_engine *engine, double clock, int playing);
 static void engine_deblock_choose(struct media_engine *engine, unsigned deblock, double clock);
@@ -777,6 +781,7 @@ media_engine_status(
 	status->duration = engine->duration;
 	status->position = engine_clock(engine);
 	status->picture = engine->taken;
+	status->picture_time = engine->taken_time;
 	status->waiting = engine->waiting;
 	status->decoded = engine->decoded;
 	status->dropped = engine->dropped;
@@ -786,6 +791,7 @@ media_engine_status(
 	status->gpu_hold = engine->gpu_hold;
 	status->gpu_readback = engine->gpu_readback;
 	status->gpu_waits = engine->gpu_waits;
+	status->turn = engine->turn;
 
 	media_os_mutex_unlock(&engine->lock);
 }
@@ -1132,6 +1138,7 @@ engine_pick(
 		if ((clock - taken_time) * 1000.0 > (double)ENGINE_LATE_COUNT_MS)
 			(void)portable_atomic_fetch_add(&engine_count_late, 1U, PORTABLE_RELAXED);
 		engine->taken++;
+		engine->taken_time = taken_time;
 		if (engine->seek_waits) {
 			engine->seek_waits = 0;
 			engine->seek_shown = engine->seek_done;
@@ -1256,7 +1263,7 @@ engine_run(
 		if (stop)
 			break;
 		if (opened != 0) {
-			media_os_sleep_ms(ENGINE_WAIT_MS * 5);
+			engine_idle_unopened(engine);
 			continue;
 		}
 
@@ -1272,7 +1279,7 @@ engine_run(
 			stop = 1;
 		media_os_mutex_unlock(&engine->lock);
 		if (stop) {
-			media_os_sleep_ms(ENGINE_WAIT_MS * 5);
+			engine_idle(engine, ENGINE_WAIT_MS * 5);
 			continue;
 		}
 
@@ -1428,6 +1435,8 @@ engine_open_file(
 	const struct media_track *track;
 	const char *sound_name;
 	int64_t length_us;
+	uint32_t shown_width;
+	uint32_t shown_height;
 	int video_status;
 	int sound_status;
 	int status;
@@ -1479,8 +1488,10 @@ engine_open_file(
 	media_os_mutex_lock(&engine->lock);
 	if (engine->video != NULL) {
 		track = media_file_track(engine->file, engine->video_track);
-		engine->width = (int)track->width;
-		engine->height = (int)track->height;
+		media_track_shown_size(track, &shown_width, &shown_height);
+		engine->width = (int)shown_width;
+		engine->height = (int)shown_height;
+		engine->turn = track->turn;
 		if (engine->width > ENGINE_SIDE_MAX || engine->height > ENGINE_SIDE_MAX) {
 			media_os_mutex_unlock(&engine->lock);
 			return EFBIG;
@@ -1821,9 +1832,11 @@ engine_feed_idle(
  * Opens a feed's engine: waits until the feed has a track of some kind,
  * then opens the decoder of the latest generation's track of each kind it
  * has (a kind that comes later is not added) and notes what is known of
- * the stream.  Returns 0, an errno value (ENOTSUP with engine->problem
- * when no decoder opened), or ECANCELED when the thread was told to end
- * meanwhile.
+ * the stream.  A video track whose decoder cannot be opened fails the
+ * engine even where the sound opens: the program is to see the failure and
+ * not a video that only sounds.  Returns 0, an errno value (ENOTSUP with
+ * engine->problem when no decoder opened or the video's did not), or
+ * ECANCELED when the thread was told to end meanwhile.
  */
 static int
 engine_feed_open(
@@ -1833,8 +1846,11 @@ engine_feed_open(
 	struct media_track sound_track;
 	const char *sound_name;
 	uint64_t actual;
+	uint32_t shown_width;
+	uint32_t shown_height;
 	int video_status;
 	int sound_status;
+	int has_picture_track;
 	int stopped;
 	int status;
 
@@ -1862,6 +1878,11 @@ engine_feed_open(
 			return ECANCELED;
 	}
 
+	/* Whether the feed has pictures to open, before the open changes the answer. */
+	has_picture_track = 0;
+	if (video_status == 0)
+		has_picture_track = 1;
+
 	/* The decoders of the kinds the feed has. */
 	if (video_status == 0)
 		video_status = engine_open_track(engine, &video_track, &engine->video);
@@ -1869,8 +1890,8 @@ engine_feed_open(
 		sound_status = engine_open_track(engine, &sound_track, &engine->sound);
 	sound_name = media_decoder_name(engine->sound);
 
-	/* Neither: why. */
-	if (engine->video == NULL && engine->sound == NULL) {
+	/* Neither, or pictures there are no decoder for: why.  A decoder of the sound that did open is closed with the engine. */
+	if ((engine->video == NULL && engine->sound == NULL) || (engine->video == NULL && has_picture_track)) {
 		engine->problem = video_status;
 		if (video_status == ENOENT)
 			engine->problem = sound_status;
@@ -1905,8 +1926,10 @@ engine_feed_open(
 	/* What is known of the stream: the video track's size, whether it has pictures and whether it sounds. */
 	media_os_mutex_lock(&engine->lock);
 	if (engine->video != NULL) {
-		engine->width = (int)video_track.width;
-		engine->height = (int)video_track.height;
+		media_track_shown_size(&video_track, &shown_width, &shown_height);
+		engine->width = (int)shown_width;
+		engine->height = (int)shown_height;
+		engine->turn = video_track.turn;
 		if (engine->width > ENGINE_SIDE_MAX || engine->height > ENGINE_SIDE_MAX) {
 			media_os_mutex_unlock(&engine->lock);
 			return EFBIG;
@@ -2275,16 +2298,21 @@ engine_sound_align(
 	return 0;
 }
 
-/* Notes how long a sound frame is (1024 samples at the track's rate), or 0 when the rate is not known. */
+/*
+ * Notes how long a sound frame is: 1024 samples at the track's rate for AAC, or 0 (no gap is judged) for another
+ * codec, whose frames have other lengths, or when the rate is not known.
+ */
 static void
 engine_sound_frame_us(
 	struct media_engine *engine,
 	const struct media_track *track)
 {
-	/* The length of 1024 samples. */
+	/* The length of AAC's 1024 samples. */
 	engine->sound_frame_us = 0;
-	if (track->sample_rate != 0U)
+	if (track->codec == MEDIA_CODEC_AAC && track->sample_rate != 0U)
 		engine->sound_frame_us = (1024000000LL + (int64_t)track->sample_rate / 2) / (int64_t)track->sample_rate;
+
+	/* No presentation time has been taken yet. */
 	engine->sound_pts_valid = 0;
 }
 
@@ -2550,6 +2578,11 @@ engine_feed_switch(
 			engine->deblock_fixed = 1;
 	}
 	engine->video_generation = actual;
+
+	/* The new track's pictures may be turned otherwise. */
+	media_os_mutex_lock(&engine->lock);
+	engine->turn = track.turn;
+	media_os_mutex_unlock(&engine->lock);
 	media_log("MEDIA generation kind=%u generation=%llu width=%d height=%d", MEDIA_TRACK_VIDEO, (unsigned long long)actual,
 	    (int)track.width, (int)track.height);
 
@@ -4027,6 +4060,22 @@ engine_idle(
 	media_os_mutex_lock(&engine->lock);
 	if (!engine->quit && !engine->seek_wanted)
 		media_os_cond_wait_for(&engine->ready, &engine->lock, milliseconds);
+	media_os_mutex_unlock(&engine->lock);
+}
+
+/*
+ * Waits for the end of the thread of a file that did not open, which wakes it
+ * at once.  A seek asked of such an engine is never carried out, so it is not
+ * looked at (looking would keep the thread running).
+ */
+static void
+engine_idle_unopened(
+	struct media_engine *engine)
+{
+	/* Woken by the end of the thread, or after the wait. */
+	media_os_mutex_lock(&engine->lock);
+	if (!engine->quit)
+		media_os_cond_wait_for(&engine->ready, &engine->lock, ENGINE_WAIT_MS * 5);
 	media_os_mutex_unlock(&engine->lock);
 }
 

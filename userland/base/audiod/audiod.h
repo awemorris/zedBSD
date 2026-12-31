@@ -153,6 +153,7 @@ struct audiod_device {
 	uint32_t capture_fill;		/* bytes of it gathered so far */
 	int64_t *mix;			/* one period, two channels */
 	int32_t *capture_frames;	/* one captured period as stereo int32 */
+	int32_t *monitor;		/* one period of the mix as stereo int32, for the monitor streams */
 
 	/*
 	 * The device volume audiod applies itself when the device has no
@@ -198,6 +199,7 @@ void audiod_send(struct audiod_client *client, void *message, uint32_t length, i
 void audiod_send_result(struct audiod_client *client, const struct audiod_header *request, int error);
 int audiod_shm_make(uint32_t format, uint32_t channels, uint32_t rate, uint32_t capacity, uint32_t period, int *fd,
     struct audiod_shm_header **shm, size_t *bytes);
+void audiod_recording_tell(void);
 
 /* route.c: the endpoints and routes. */
 void audiod_route_init(void);
@@ -205,10 +207,11 @@ int audiod_route_request(struct audiod_client *client, const uint8_t *bytes, uin
 void audiod_route_client_gone(struct audiod_client *client);
 void audiod_route_tick(int64_t now_ns);
 int audiod_route_timeout_ms(int64_t now_ns);
-int audiod_route_media_to_device(void);
+int audiod_route_streams_to_sink(void);
 int audiod_route_output_exists(void);
 int audiod_route_call_flows(void);
 int audiod_route_capture_allowed(const struct audiod_client *client);
+int audiod_route_monitor_allowed(const struct audiod_client *client);
 int audiod_route_stream_plays(const struct audiod_stream *stream);
 uint32_t audiod_route_stream_gain(const struct audiod_stream *stream);
 unsigned audiod_route_fill_fragments(void);

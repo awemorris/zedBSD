@@ -40,8 +40,8 @@ static struct fm_tab tab;
 static char message[8192];
 
 /* Prefixes treated as a second file system for cross-device move/undo checks. */
-static char xfs_prefix_a[PATH_SIZE];
-static char xfs_prefix_b[PATH_SIZE];
+static char xfs_prefix_a[PATH_SIZE + 16];
+static char xfs_prefix_b[PATH_SIZE + 16];
 
 extern int __real_stat(const char *path, struct stat *status);
 extern int __real_lstat(const char *path, struct stat *status);
@@ -70,6 +70,8 @@ static void check_trash_partial_fail(void);
 static void check_over_eight_items(void);
 static void check_undo_midway_fail(void);
 static void check_sibling_folders_and_prefix_names(void);
+static void check_undo_removes_empty_folders(void);
+static void check_undo_keeps_nonempty_folder(void);
 
 /* Reports whether path lies under one of the simulated second-FS prefixes. */
 static int
@@ -207,12 +209,11 @@ fm_ui_message(
 void
 fm_ui_message_typed(
 	struct fm_app *window,
-	const char *before,
-	const char *typed,
-	const char *after)
+	const char *pattern,
+	const char *typed)
 {
 	(void)window;
-	snprintf(message, sizeof(message), "%s%s%s", before, typed, after);
+	(void)kl_tr_format(message, sizeof(message), pattern, typed, (const char *)NULL);
 }
 
 void
@@ -373,6 +374,8 @@ main(
 	check_over_eight_items();
 	check_undo_midway_fail();
 	check_sibling_folders_and_prefix_names();
+	check_undo_removes_empty_folders();
+	check_undo_keeps_nonempty_folder();
 
 	if (app != NULL) {
 		fm_actions_release(app);
@@ -742,6 +745,7 @@ check_replace_partial_move(void)
 
 	expect(holds("dst/dir/ok.txt", "new-ok"), "replace: ok.txt moved");
 	expect(app->undo.undo_count == 1, "replace: partial move recorded in undo");
+	expect(fm_trash_for(at("dst/dir"), trash, sizeof(trash)) == 0, "replace: trash path");
 
 	fm_action_undo(app, 0);
 	finish();
@@ -749,7 +753,7 @@ check_replace_partial_move(void)
 	chmod(at("src/dir/bad.txt"), 0644);
 	expect(holds("src/dir/ok.txt", "new-ok"), "replace: ok.txt restored");
 	expect(holds("src/dir/bad.txt", "new-bad"), "replace: bad.txt untouched");
-	expect(fm_trash_for(at("dst/dir"), trash, sizeof(trash)) == 0, "replace: trash path");
+	expect(!exists(at("dst/dir")), "replace: empty destination folder removed by undo");
 	snprintf(replaced_file, sizeof(replaced_file), "%s/files/dir/old.txt", trash);
 	expect(holds_path(replaced_file, "replaced-old"), "replace: replaced item stays safe in trash");
 
@@ -903,5 +907,96 @@ check_sibling_folders_and_prefix_names(void)
 	expect(holds("src/tree/c/f3.txt", "in-c"), "sibling-prefix: c/f3 restored");
 	expect(holds("src/tree/z_bad.txt", "stayed-z"), "sibling-prefix: z_bad untouched");
 
+	free(sources[0]);
+}
+
+/* Case 10: after undoing a partial move or trash, no empty folders or trashinfo remain at the destination. */
+static void
+check_undo_removes_empty_folders(void)
+{
+	char *sources[1];
+	char trash[FM_OPS_PATH_MAX];
+	char trashed_dir[PATH_SIZE + 64];
+	char trashinfo[PATH_SIZE + 64];
+
+	/* Partial cross-FS move leaves nothing behind under dst/ after undo. */
+	begin("undo-removes-empty-move");
+	mkdir(at("src/top"), 0755);
+	mkdir(at("src/top/a"), 0755);
+	mkdir(at("src/top/a/deep"), 0755);
+	mkdir(at("src/top/b"), 0755);
+	put("src/top/a/deep/f1.txt", "one");
+	put("src/top/b/f2.txt", "two");
+	put("src/top/b/bad.txt", "locked");
+	chmod(at("src/top/b/bad.txt"), 0000);
+
+	sources[0] = strdup(at("src/top"));
+	fm_action_transfer(app, FM_TASK_MOVE, sources, 1U, at("dst"));
+	finish();
+	fm_action_undo(app, 0);
+	finish();
+	chmod(at("src/top/b/bad.txt"), 0644);
+	expect(holds("src/top/a/deep/f1.txt", "one") && holds("src/top/b/f2.txt", "two"), "empty-cleanup: files restored");
+	expect(!exists(at("dst/top")), "empty-cleanup: no empty destination folders remain");
+	free(sources[0]);
+
+	/* Partial cross-FS trash leaves neither the folder nor its .trashinfo in the Trash after undo. */
+	begin("undo-removes-empty-trash");
+	mkdir(at("dst/box"), 0755);
+	mkdir(at("dst/box/dir"), 0755);
+	mkdir(at("dst/box/dir/inner"), 0755);
+	put("dst/box/dir/inner/ok.txt", "ok-trash");
+	put("dst/box/dir/bad.txt", "bad-trash");
+	chmod(at("dst/box/dir/bad.txt"), 0000);
+	chmod(at("dst"), 0555);
+
+	expect(fm_trash_path(trash, sizeof(trash)) == 0, "empty-trash: trash path");
+	sources[0] = strdup(at("dst/box/dir"));
+	fm_action_transfer(app, FM_TASK_TRASH, sources, 1U, trash);
+	finish();
+	fm_action_undo(app, 0);
+	finish();
+	chmod(at("dst"), 0755);
+	chmod(at("dst/box/dir/bad.txt"), 0644);
+	snprintf(trashed_dir, sizeof(trashed_dir), "%s/files/dir", trash);
+	snprintf(trashinfo, sizeof(trashinfo), "%s/info/dir.trashinfo", trash);
+	expect(holds("dst/box/dir/inner/ok.txt", "ok-trash"), "empty-trash: file restored");
+	expect(!exists(trashed_dir), "empty-trash: folder in trash removed");
+	expect(!exists(trashinfo), "empty-trash: trashinfo record removed");
+	free(sources[0]);
+}
+
+/* Case 11: a folder where the user placed a file before undo stays intact while empty siblings are removed. */
+static void
+check_undo_keeps_nonempty_folder(void)
+{
+	char *sources[1];
+
+	begin("undo-keeps-nonempty");
+	mkdir(at("src/top"), 0755);
+	mkdir(at("src/top/sub_empty"), 0755);
+	mkdir(at("src/top/sub_user"), 0755);
+	put("src/top/sub_empty/a.txt", "a-data");
+	put("src/top/sub_user/b.txt", "b-data");
+	put("src/top/sub_user/bad_inner.txt", "locked-inner");
+	put("src/top/bad.txt", "locked");
+	chmod(at("src/top/sub_user/bad_inner.txt"), 0000);
+	chmod(at("src/top/bad.txt"), 0000);
+
+	sources[0] = strdup(at("src/top"));
+	fm_action_transfer(app, FM_TASK_MOVE, sources, 1U, at("dst"));
+	finish();
+
+	/* User creates a new file inside dst/top/sub_user before undoing. */
+	put("dst/top/sub_user/user_note.txt", "keep-me");
+	message[0] = '\0';
+	fm_action_undo(app, 0);
+	finish();
+	chmod(at("src/top/sub_user/bad_inner.txt"), 0644);
+	chmod(at("src/top/bad.txt"), 0644);
+	expect(message[0] == '\0', "nonempty: no error reported");
+	expect(holds("src/top/sub_empty/a.txt", "a-data") && holds("src/top/sub_user/b.txt", "b-data"), "nonempty: moved files restored");
+	expect(!exists(at("dst/top/sub_empty")), "nonempty: empty sibling folder removed");
+	expect(holds("dst/top/sub_user/user_note.txt", "keep-me"), "nonempty: user file and its folder remain");
 	free(sources[0]);
 }

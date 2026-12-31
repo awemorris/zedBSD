@@ -201,6 +201,13 @@ static unsigned gone_told;
 static unsigned master_offs;
 static unsigned failures_logged;
 
+/* How many write-backs of its own the driver told the disk layer of. */
+static unsigned covered_told;
+
+/* The status the model answers a flush with, and how many flushes it got. */
+static uint16_t flush_status;
+static unsigned flushes_seen;
+
 /* When the unanswered command was sent, from which the waits are counted. */
 static uint64_t dropped_at;
 
@@ -226,12 +233,16 @@ static void scenario_slow_start(void);
 static void scenario_patient_waiter(void);
 static void scenario_after_shutdown(void);
 static void scenario_late_gate(void);
+static void scenario_suspend_covers(void);
+static void scenario_flush_answered(void);
+static void scenario_flush_lost(void);
 static void expect_recovered(void);
 static void wait_forever(void);
 static int pending_now(void);
 static void still_gone(void);
 static void setup(void);
 static int request(void);
+static int request_flush(void);
 static void expect_refused(void);
 static void expect_patient(void);
 static void time_passes(unsigned amount);
@@ -239,7 +250,7 @@ static void model_step(void);
 static void model_reset(void);
 static void model_admin(struct drv_nvme_command *command);
 static void model_identify(struct drv_nvme_command *command);
-static void model_answer(struct model_queue *queue, unsigned queue_id, uint16_t command_id);
+static void model_answer(struct model_queue *queue, unsigned queue_id, uint16_t command_id, uint16_t status);
 static uint32_t *model_register(size_t offset);
 
 /* The scenarios by name. */
@@ -265,7 +276,10 @@ static const struct scenario scenarios[] = {
 	{ "slow-start", scenario_slow_start },
 	{ "patient-waiter", scenario_patient_waiter },
 	{ "after-shutdown", scenario_after_shutdown },
-	{ "late-gate", scenario_late_gate }
+	{ "late-gate", scenario_late_gate },
+	{ "suspend-covers", scenario_suspend_covers },
+	{ "flush-answered", scenario_flush_answered },
+	{ "flush-lost", scenario_flush_lost }
 };
 
 /* The name of the scenario that runs, for the line that says it passed. */
@@ -650,6 +664,20 @@ scenario_suspend_refused(void)
 	CHECK(command_word == command);
 }
 
+/* A suspend writes the controller's cache back, and tells the disk layer so. */
+static void
+scenario_suspend_covers(void)
+{
+	int error;
+
+	setup();
+	controller_state.pci = (struct drv_pci_device *)(void *)&model;
+	nvme_publish_controller(&controller_state);
+	error = nvme_suspend(controller_state.pci);
+	CHECK(error == 0);
+	CHECK(covered_told == 1);
+}
+
 /* A clock that stands still does not keep the settle wait for ever. */
 static void
 scenario_stopped_clock(void)
@@ -830,6 +858,75 @@ setup(void)
 	}
 }
 
+/*
+ * An error the controller answers to a flush is the answer: the flush is not
+ * given again, and the disk layer reads that the disk was given it and
+ * failed, whatever the status means for a read or a write.
+ */
+static void
+scenario_flush_answered(void)
+{
+	static const uint16_t statuses[] = {
+		0x01U, 0x02U, 0x03U, 0x06U, 0x0bU, 0x20U, 0x21U, 0x82U, 0x100U, 0x280U
+	};
+	unsigned index;
+	int error;
+
+	setup();
+	for (index = 0; index < sizeof(statuses) / sizeof(statuses[0]); index++) {
+		flush_status = statuses[index];
+		flushes_seen = 0;
+		error = request_flush();
+		CHECK(error == 0);
+		CHECK(request_ended == 1);
+		CHECK(request_error == EIO);
+		CHECK(flushes_seen == 1);
+	}
+
+	/* The controller was not reset for it, and its next flush works. */
+	CHECK(master_offs == 0);
+	flush_status = 0;
+	error = request_flush();
+	CHECK(error == 0);
+	CHECK(request_error == 0);
+}
+
+/* A flush the controller never answered is given again after the reset. */
+static void
+scenario_flush_lost(void)
+{
+	int error;
+
+	setup();
+	model.drop = 1;
+	flushes_seen = 0;
+	error = request_flush();
+	CHECK(error == 0);
+	CHECK(request_ended == 1);
+	CHECK(request_error == 0);
+	CHECK(flushes_seen == 1);
+	CHECK(gone_told == 0);
+}
+
+/* Flushes the disk and reports what the submission answered. */
+static int
+request_flush(void)
+{
+	struct bio bio;
+	int error;
+
+	kern_memset(&bio, 0, sizeof(bio));
+	bio.b_op = BIO_FLUSH;
+	bio.b_disk = &medium;
+
+	/* Runs it to its end. */
+	request_ended = 0;
+	request_error = 0;
+	error = nvme_disk_submit(&medium, &bio);
+	CHECK(held == 0);
+	return error;
+}
+
 /* Writes one page of the caller's own memory to the disk and reports what the submission answered. */
 static int
 request(void)
@@ -972,6 +1069,7 @@ model_step(void)
 {
 	struct drv_nvme_command *command;
 	unsigned index;
+	uint16_t status;
 	int answered;
 
 	/* A controller that is gone answers every read with all ones. */
@@ -1023,6 +1121,10 @@ model_step(void)
 		*model_register(DRV_NVME_REG_CSTS) = DRV_NVME_CSTS_READY;
 	}
 
+	/* A normal shutdown asked for completes at once. */
+	if ((*model_register(DRV_NVME_REG_CC) & DRV_NVME_CC_SHN_MASK) != 0U)
+		*model_register(DRV_NVME_REG_CSTS) |= NVME_CSTS_SHST_COMPLETE;
+
 	/* It reaches the queues only while it may master the bus. */
 	if ((command_word & NVME_PCI_COMMAND_MASTER) == 0)
 		return;
@@ -1033,7 +1135,7 @@ model_step(void)
 		command = &model.admin.submission[model.admin.head];
 		model.admin.head = (model.admin.head + 1U) % model.admin.depth;
 		model_admin(command);
-		model_answer(&model.admin, 0, (uint16_t)(command->cdw0 >> 16));
+		model_answer(&model.admin, 0, (uint16_t)(command->cdw0 >> 16), 0);
 		answered = 1;
 	}
 
@@ -1048,9 +1150,15 @@ model_step(void)
 			break;
 		}
 
-		/* The write moves the caller's page. */
-		CHECK(command->prp1 == (uint64_t)(uintptr_t)request_page);
-		model_answer(&model.io, NVME_IO_QUEUE_ID, (uint16_t)(command->cdw0 >> 16));
+		/* A flush moves nothing; a write moves the caller's page. */
+		status = 0;
+		if ((command->cdw0 & 0xffU) == DRV_NVME_NVM_FLUSH) {
+			flushes_seen++;
+			status = flush_status;
+		} else {
+			CHECK(command->prp1 == (uint64_t)(uintptr_t)request_page);
+		}
+		model_answer(&model.io, NVME_IO_QUEUE_ID, (uint16_t)(command->cdw0 >> 16), status);
 		answered = 1;
 	}
 
@@ -1138,12 +1246,13 @@ model_identify(
 	}
 }
 
-/* Writes the successful completion of one command. */
+/* Writes the completion of one command: its status, the type above the code, 0 for a success. */
 static void
 model_answer(
 	struct model_queue *queue,
 	unsigned queue_id,
-	uint16_t command_id)
+	uint16_t command_id,
+	uint16_t status)
 {
 	struct drv_nvme_completion *entry;
 
@@ -1154,7 +1263,7 @@ model_answer(
 	entry->submission_head = (uint16_t)queue->head;
 	entry->submission_id = (uint16_t)queue_id;
 	entry->command_id = command_id;
-	entry->status = (uint16_t)queue->phase;
+	entry->status = (uint16_t)((status << 1) | queue->phase);
 
 	/* The phase turns over at the end of the queue. */
 	queue->tail++;
@@ -1380,6 +1489,15 @@ disk_alloc_nvme_name(
 }
 
 void
+disk_set_identity(
+	struct disk *disk,
+	const struct disk_identity *identity)
+{
+	(void)disk;
+	(void)identity;
+}
+
+void
 disk_set_stats_kind(
 	struct disk *disk,
 	uint32_t kind)
@@ -1399,6 +1517,14 @@ disk_create(
 		nvme_io_quarantine(&controller_state, EIO, 0);
 
 	return 0;
+}
+
+void
+disk_flush_succeeded(
+	struct disk *disk)
+{
+	CHECK(disk == &medium);
+	covered_told++;
 }
 
 void

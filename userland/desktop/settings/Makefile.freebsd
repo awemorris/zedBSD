@@ -28,9 +28,10 @@ KEILAND_FREEBSD_SETTINGS_SOURCES := \
 	userland/desktop/settings/page-users-keys.c \
 	userland/desktop/settings/page-users-password.c \
 	userland/desktop/settings/dialog.c \
-	userland/desktop/settings/page-soon.c \
 	userland/desktop/settings/page-power.c \
 	userland/desktop/settings/page-notifications.c \
+	userland/desktop/settings/page-apps.c \
+	userland/desktop/open-with/open-with.c \
 	userland/desktop/settings/page-network.c \
 	userland/desktop/settings/page-wired.c \
 	userland/desktop/settings/wired.c \
@@ -38,6 +39,10 @@ KEILAND_FREEBSD_SETTINGS_SOURCES := \
 	userland/desktop/settings/page-sharing.c \
 	userland/desktop/settings/page-cloud.c \
 	userland/desktop/settings/cloud.c \
+	userland/desktop/settings/cloud-sync-none.c \
+	userland/desktop/settings/cloud-leave-none.c \
+	userland/desktop/settings/cloud-files-none.c \
+	userland/desktop/settings/page-cloud-files.c \
 	userland/desktop/settings/cloud-dialog.c \
 	userland/desktop/settings/page-remote-desktop.c \
 	userland/desktop/settings/page-printers.c \
@@ -54,6 +59,7 @@ KEILAND_FREEBSD_SETTINGS_SOURCES := \
 	userland/desktop/settings/look.c \
 	userland/desktop/settings/palette.c \
 	userland/desktop/settings/page-look.c \
+	userland/desktop/settings/wallpaper-own.c \
 	userland/desktop/settings/page-display.c \
 	userland/desktop/settings/arrange.c \
 	userland/desktop/settings/rotate.c \

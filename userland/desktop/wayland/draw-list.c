@@ -33,6 +33,9 @@
 /* The alignment of every array in a list's data: the largest of the Vulkan structures it holds. */
 #define LIST_ALIGN		8U
 
+/* The step of a mark (FNV-1a, 64 bits). */
+#define MARK_PRIME		0x00000100000001b3ULL
+
 static struct kwl_list_op *list_op(struct kwl_list *list, enum kwl_list_kind kind);
 static int list_data(struct kwl_list *list, const void *source, size_t bytes, size_t *offset);
 static int list_room(void **memory, size_t *capacity, size_t needed, size_t first);
@@ -42,6 +45,9 @@ static void list_replay_copy(const struct kwl_list *list, const struct kwl_list_
 static int list_pass_loads(VkRenderPass pass, const VkRenderPass *loading, unsigned loading_count);
 static uint64_t list_copy_pixels(const struct kwl_list *list, const struct kwl_list_op *op);
 static void list_pass_end(struct kwl_list_passes *passes, const VkRect2D *area, unsigned draws, int loads, unsigned job_draws);
+static int list_hash_op(const struct kwl_list *list, const struct kwl_list_op *op, uint64_t *hash);
+static uint64_t list_hash_bytes(uint64_t mark, const void *bytes, size_t size);
+static uint64_t list_hash_array(const struct kwl_list *list, uint64_t mark, size_t offset, uint32_t count, size_t size);
 
 /*
  * Empties a list for a new drawing, keeping its memory.
@@ -177,6 +183,110 @@ kwl_list_count_passes(
 			passes->copy_pixels += list_copy_pixels(list, op);
 		}
 	}
+}
+
+/*
+ * Takes the place the list is written up to.
+ */
+void
+kwl_list_mark(
+	const struct kwl_list *list,
+	struct kwl_list_mark *mark)
+{
+	/* How much of each part is written. */
+	mark->op_count = list->op_count;
+	mark->data_used = list->data_used;
+	mark->vertex_used = list->vertex_used;
+	mark->copy_count = list->copy_count;
+	mark->draws = list->draws;
+	mark->joined = list->joined;
+	mark->joined_draws = list->joined_draws;
+}
+
+/*
+ * Takes back everything written after a mark.
+ *
+ * The writer forgets what it knew as bound (kwl_compose_bind_forget) and
+ * sets the viewport and the scissor again as it needs them.  A list that
+ * failed stays failed.
+ */
+void
+kwl_list_rewind(
+	struct kwl_list *list,
+	const struct kwl_list_mark *mark)
+{
+	/* Each part back to where it was. */
+	list->op_count = mark->op_count;
+	list->data_used = mark->data_used;
+	list->vertex_used = mark->vertex_used;
+	list->copy_count = mark->copy_count;
+	list->draws = mark->draws;
+	list->joined = mark->joined;
+	list->joined_draws = mark->joined_draws;
+
+	/* A scissor written after the mark is not the list's any more. */
+	list->scissor_serial++;
+}
+
+/*
+ * Makes a hash of what was written after a mark: each operation's kind and
+ * arguments, the arrays it was given and the vertices added, but not where
+ * in the vertex buffer they are read (that moves with the frame's slot).
+ * Two such parts with the same hash draw the same from the same images; an
+ * image whose content changes under the same handle is the caller's to mix
+ * in.  Returns 1 with *hash, or 0 when the part cannot be compared: it
+ * copies, clears or waits on images, or the list failed.
+ */
+int
+kwl_list_hash(
+	const struct kwl_list *list,
+	const struct kwl_list_mark *mark,
+	uint64_t *hash)
+{
+	uint64_t made;
+	size_t index;
+	int comparable;
+
+	/* A list that could not grow holds only part of its drawing; a host image's copy changes an image. */
+	if (list->failed || list->copy_count != mark->copy_count)
+		return 0;
+
+	/* Each operation, in its order. */
+	made = KWL_MARK_START;
+	for (index = mark->op_count; index < list->op_count; index++) {
+		comparable = list_hash_op(list, &list->ops[index], &made);
+		if (!comparable)
+			return 0;
+	}
+
+	/* The vertices added. */
+	made = kwl_mark_word(made, list->vertex_used - mark->vertex_used);
+	if (list->vertex_used != mark->vertex_used)
+		made = list_hash_bytes(made, list->vertices + mark->vertex_used, list->vertex_used - mark->vertex_used);
+
+	/* Succeeded: the hash of the part. */
+	*hash = made;
+	return 1;
+}
+
+/*
+ * Mixes a word into a mark.
+ */
+uint64_t
+kwl_mark_word(
+	uint64_t mark,
+	uint64_t word)
+{
+	unsigned index;
+
+	/* Byte by byte. */
+	for (index = 0U; index < 8U; index++) {
+		mark ^= (word >> (index * 8U)) & 0xffU;
+		mark *= MARK_PRIME;
+	}
+
+	/* Succeeded: the mark with it. */
+	return mark;
 }
 
 /* Appends vertices of the quads drawn together, at the next byte of the list's vertices. */
@@ -1074,4 +1184,124 @@ list_pass_end(
 		passes->detail_loads[passes->detail_count] = (unsigned)loads;
 		passes->detail_count++;
 	}
+}
+
+/*
+ * Mixes one operation into a hash, field by field (the structures hold
+ * padding and the offsets of their arrays).  Returns 1, or 0 for an
+ * operation whose effect the hash cannot tell.
+ */
+static int
+list_hash_op(
+	const struct kwl_list *list,
+	const struct kwl_list_op *op,
+	uint64_t *hash)
+{
+	uint64_t made;
+
+	/* Its kind first. */
+	made = kwl_mark_word(*hash, (uint64_t)op->kind);
+
+	/* Its arguments; a copy, a clear or a barrier is not compared. */
+	switch (op->kind) {
+	case KWL_LIST_BEGIN_PASS:
+		made = list_hash_bytes(made, &op->args.begin.pass, sizeof(op->args.begin.pass));
+		made = list_hash_bytes(made, &op->args.begin.framebuffer, sizeof(op->args.begin.framebuffer));
+		made = kwl_mark_word(made, (uint32_t)op->args.begin.area.offset.x);
+		made = kwl_mark_word(made, (uint32_t)op->args.begin.area.offset.y);
+		made = kwl_mark_word(made, op->args.begin.area.extent.width);
+		made = kwl_mark_word(made, op->args.begin.area.extent.height);
+		made = kwl_mark_word(made, (uint64_t)op->args.begin.contents);
+		made = kwl_mark_word(made, op->args.begin.clear_count);
+		made = list_hash_array(list, made, op->args.begin.clears, op->args.begin.clear_count, sizeof(VkClearValue));
+		break;
+	case KWL_LIST_END_PASS:
+		break;
+	case KWL_LIST_VIEWPORT:
+		made = kwl_mark_word(made, op->args.range.first);
+		made = kwl_mark_word(made, op->args.range.count);
+		made = list_hash_array(list, made, op->args.range.items, op->args.range.count, sizeof(VkViewport));
+		break;
+	case KWL_LIST_SCISSOR:
+		made = kwl_mark_word(made, op->args.range.first);
+		made = kwl_mark_word(made, op->args.range.count);
+		made = list_hash_array(list, made, op->args.range.items, op->args.range.count, sizeof(VkRect2D));
+		break;
+	case KWL_LIST_PIPELINE:
+		made = kwl_mark_word(made, (uint64_t)op->args.pipeline.point);
+		made = list_hash_bytes(made, &op->args.pipeline.pipeline, sizeof(op->args.pipeline.pipeline));
+		break;
+	case KWL_LIST_SETS:
+		made = kwl_mark_word(made, (uint64_t)op->args.sets.point);
+		made = list_hash_bytes(made, &op->args.sets.layout, sizeof(op->args.sets.layout));
+		made = kwl_mark_word(made, op->args.sets.first);
+		made = kwl_mark_word(made, op->args.sets.count);
+		made = list_hash_array(list, made, op->args.sets.sets, op->args.sets.count, sizeof(VkDescriptorSet));
+		made = kwl_mark_word(made, op->args.sets.dynamic_count);
+		made = list_hash_array(list, made, op->args.sets.dynamic_offsets, op->args.sets.dynamic_count, sizeof(uint32_t));
+		break;
+	case KWL_LIST_PUSH:
+		made = list_hash_bytes(made, &op->args.push.layout, sizeof(op->args.push.layout));
+		made = kwl_mark_word(made, op->args.push.stages);
+		made = kwl_mark_word(made, op->args.push.offset);
+		made = kwl_mark_word(made, op->args.push.size);
+		made = list_hash_array(list, made, op->args.push.values, op->args.push.size, 1U);
+		break;
+	case KWL_LIST_VERTEX_BUFFERS:
+		/* The buffers, not the offsets they are read at. */
+		made = kwl_mark_word(made, op->args.vertex_buffers.first);
+		made = kwl_mark_word(made, op->args.vertex_buffers.count);
+		made = list_hash_array(list, made, op->args.vertex_buffers.buffers, op->args.vertex_buffers.count, sizeof(VkBuffer));
+		break;
+	case KWL_LIST_DRAW:
+		made = kwl_mark_word(made, op->args.draw.vertices);
+		made = kwl_mark_word(made, op->args.draw.instances);
+		made = kwl_mark_word(made, op->args.draw.first_vertex);
+		made = kwl_mark_word(made, op->args.draw.first_instance);
+		break;
+	default:
+		return 0;
+	}
+
+	/* Succeeded: the hash with the operation. */
+	*hash = made;
+	return 1;
+}
+
+/* Mixes bytes into a mark. */
+static uint64_t
+list_hash_bytes(
+	uint64_t mark,
+	const void *bytes,
+	size_t size)
+{
+	const unsigned char *at;
+	size_t index;
+
+	/* Byte by byte, as a word's bytes are. */
+	at = bytes;
+	for (index = 0U; index < size; index++) {
+		mark ^= at[index];
+		mark *= MARK_PRIME;
+	}
+
+	/* Succeeded: the mark with them. */
+	return mark;
+}
+
+/* Mixes an array of a list's data (count items of a size) into a mark. */
+static uint64_t
+list_hash_array(
+	const struct kwl_list *list,
+	uint64_t mark,
+	size_t offset,
+	uint32_t count,
+	size_t size)
+{
+	/* An empty array has no place in the data. */
+	if (count == 0U)
+		return mark;
+
+	/* Succeeded: the mark with its bytes. */
+	return list_hash_bytes(mark, list->data + offset, (size_t)count * size);
 }

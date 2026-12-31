@@ -65,6 +65,8 @@ void kwl_panels_object_gone(struct kwl_object *object);
 unsigned kwl_panels_count(const struct kwl_object *surface);
 unsigned kwl_panels_blur(const struct kwl_object *surface);
 void kwl_panels_draw(struct kwl_server *server, struct kwl_list *command, const struct kwl_object *surface, const float *place, float opacity, unsigned shadows);
+void kwl_panels_rims(struct kwl_server *server, struct kwl_list *command, const struct kwl_object *surface, const float *place, float opacity);
+void kwl_panels_rim(struct kwl_server *server, struct kwl_list *command, const float *box, float radius, float raise, float opacity);
 unsigned kwl_panels_holes(const struct kwl_object *surface, const float *place, float opacity, float (*holes)[4], unsigned room);
 
 #endif

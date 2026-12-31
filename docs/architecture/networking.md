@@ -1363,6 +1363,22 @@ the reach of the path.  Each step builds and is checked on its own.
   are missing to 1024, and the rest is queued uncopied; when the last
   packet's bytes lie too near its storage's end for that, they are moved to
   the storage's start first (`socket_stream_tail_settle_locked`).
+- **Direct receive into user pages (`recv_user`).**  `read(2)` (for
+  nonzero lengths) and `recv(2)`/`recvfrom(2)` on a `SOCK_STREAM` socket
+  without an address output or flags beyond `MSG_DONTWAIT` copy straight
+  from the receive queue into the caller's pages without a kernel bounce
+  buffer (`SYSCALL_SOCKET_BUFFER_MAX`, 64 KiB, per call).  The system call
+  checks the bounded range first with `user_range_check()` so an invalid
+  destination fails with `EFAULT` before waiting; a `read(2)` longer than
+  64 KiB checks only the first 64 KiB that one call can transfer.  The
+  protocol (`tcp_recv_user`) waits via `socket_wait_stream()`, pins only the
+  pages for `min(queued, remaining)` bytes, takes a matching chain of
+  packets under one `socket->lock` hold via `socket_take_stream()`, copies
+  each packet directly with `copyout_pinned()`, and returns any unread
+  suffix or faulted remainder to the queue head via
+  `socket_return_stream()`.  `recvmsg(2)`, `readv(2)`, `preadv(2)`,
+  address-returning `recvfrom(2)`, and calls with `MSG_PEEK`, `MSG_TRUNC`,
+  or `MSG_WAITALL` keep the buffered `recvfrom` path.
 
 #### 1.3.8 Path and options
 
@@ -1398,14 +1414,18 @@ the reach of the path.  Each step builds and is checked on its own.
   with its sequence number in the unacknowledged data (RFC 5927 section 4.1;
   `tcp6_path_mtu_quotes_segment()`); a UDP datagram must have a socket it
   could have come from (`udp6_path_mtu_quotes_datagram()`); an echo request,
-  an open raw ICMPv6 socket (`icmp6_raw_sends()`).  A quoted packet with an
-  extension header, or too short to show those fields, is ignored: this
-  host's unicast packets carry none, and a router quotes as much as 1280
-  bytes hold (RFC 4443 section 3.2).  `icmp6.c` keeps what TCP's segments
+  an open raw ICMPv6 socket (`icmp6_raw_sends()`).  A quoted packet whose
+  next header is an offset-zero fragment header steps past those 8 bytes
+  to read the upper-layer header; any non-zero fragment offset, other
+  extension header, or quote too short to show those fields is ignored,
+  and a router quotes as much as 1280 bytes hold (RFC 4443 section 3.2).
+  `icmp6.c` keeps what TCP's segments
   taught apart from what the others did (two tables of 16 destinations kept
   for ten minutes): everything sent to the destination respects the first,
   and TCP does not use the second, for which less can be checked.  IPv6
-  output does not fragment, so a datagram or an echo larger than the path is
+  output fragments UDP datagrams and ICMPv6 echo requests/replies larger
+  than the path MTU up to the reassembly payload limit (65495 bytes), while
+  TCP, MLD, neighbor discovery, and ICMPv6 errors larger than the path are
   refused with `EMSGSIZE`.  A message giving an MTU under 1280 is ignored,
   and `net.tcp.pmtud` does not apply.
 - **Black hole fallback (`net.tcp.pmtud_blackhole`, on by default;
@@ -1719,7 +1739,12 @@ is cut into fragments, unless it is TCP's: only TCP carries DF, and TCP cuts
 its segments to the path itself.  The identifications of the datagrams with DF
 and of the others are counted apart.  UDP does not learn the path MTU; a
 router on the way may cut its fragments further.  A datagram must also fit
-one packet.  IPv6 output does not fragment.
+one packet.  IPv6 output fragments UDP datagrams and ICMPv6 echo
+requests/replies larger than the path MTU using RFC 8200 fragment headers
+(with unpredictable per-destination identifications per RFC 7739, and up to
+64 held packets per neighbor / 256 total in `nd6.c`), while TCP, MLD,
+neighbor discovery, and ICMPv6 errors are never fragmented; datagrams
+fitting the path MTU carry no fragment header.
 
 **The size of a datagram.**  On the 64-bit machines a jumbo packet's storage
 holds a 65535-byte IP datagram with its headroom (`packet-buf.h`); one frame,
@@ -1853,13 +1878,24 @@ network configuration without manual user intervention.
   The daemon's diagnostic lines go to syslog (`/var/log/messages`). The record
   of each client admission stays on the standard error it was started with.
 - **Dynamic DNS Resolver**:
-  Consolidates nameservers received via DHCPv4 option 6 and IPv6 RDNSS options,
-  atomically publishing them to `/etc/resolv.conf`.  A root file system that
-  refuses the write (read-only, or full) does not undo the lease: `dhcpc`
-  keeps the address and the default route, says on its standard error that
-  `/etc/resolv.conf` could not be written, and exits 0; `networkd` logs that
-  line as a warning (`networkd: <interface>: DHCP: ...`) in `/var/log/messages`.
-  Name resolution then uses whatever the file already holds.
+  Consolidates name servers and domain search lists from DHCPv4 (option 6, and
+  option 119 or option 15 when 119 is absent), IPv6 Router Advertisements
+  (RDNSS and DNSSL), and DHCPv6 (options 23 and 24), ordering DHCPv4 entries
+  ahead of IPv6 entries and atomically publishing the result to
+  `/etc/resolv.conf`.  Every dynamic writer uses the shared merge rule
+  ([`resolvconf.c`](../../userland/base/net/resolvconf.c)): it replaces only its
+  own prior entries, keeps unrelated lines and other sources' entries intact,
+  writes at most three name servers, six search domains, and a 256-byte
+  `search` line, uses the first comment line (`# Generated by dhcpc for <if>`)
+  to identify which interface's DHCPv4 lease owns the leading entries, and
+  withdraws its own entries when a lease ends or is forgotten.  Static DNS
+  configurations (`net.conf` and `net dns`) still replace `/etc/resolv.conf`
+  whole.  A root file system that refuses the write (read-only, or full) does
+  not undo the lease: `dhcpc` keeps the address and the default route, says on
+  its standard error that `/etc/resolv.conf` could not be written, and exits 0;
+  `networkd` logs that line as a warning (`networkd: <interface>: DHCP: ...`)
+  in `/var/log/messages`.  Name resolution then uses whatever the file already
+  holds.
 
 ### 2.2 The Default Route Between Interfaces
 
@@ -1895,13 +1931,14 @@ the end of the grace; it only gives up its address and waits for its
 carrier.  Routes `networkd` did not record (an administrator's, a static
 configuration's) are left alone.
 
-What a wired lease carries is read when the lease is obtained: the default
-route `dhcpc` put in and the resolver it wrote for the interface.  When the
-table or `/etc/resolv.conf` no longer shows them as that lease's (the
-default of an interface that did not carry it was withdrawn, or another
-lease wrote the file since), they are made from the lease `dhcpc` recorded
-for the interface, so that an interface that takes the default over later
-brings its own router and name servers with it.
+What a wired lease carries is recorded when the lease is obtained: the
+default route `dhcpc` put in (or built from the lease's router) and the name
+servers and search list of the lease `dhcpc` recorded for the interface.  When
+the preferred interface changes, `networkd` merges that interface's name
+servers and search list ahead of other sources in `/etc/resolv.conf`,
+replacing the previous DHCPv4 entries while preserving IPv6 servers, IPv6 search
+domains, and other lines, so that an interface taking over the default brings
+its own router and resolver settings with it.
 
 The lease `dhcpc` records is kept in two places: `/run/dhcpc/<interface>.dhcp4`
 (the memory-backed `/run`, written whatever state the root file system is in,

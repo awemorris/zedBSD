@@ -63,6 +63,7 @@
 #include <uapi/fcntl.h>
 #include <uapi/posix-mq.h>
 #include <uapi/signal.h>
+#include <uapi/system.h>
 #include <uapi/time.h>
 
 #include <stddef.h>
@@ -88,7 +89,7 @@ struct posix_mq_frame {
  * unlink) and each open file; the queue is released with the last one.
  */
 struct posix_mq {
-	char name[KERN_POSIX_MQ_NAME_MAX + 1U];
+	char name[KERN_POSIX_MQ_NAME_MAX + 2U];	/* "/", the longest name, NUL */
 	uint32_t uid, gid, mode;
 	int64_t maxmsg, msgsize;
 	uint64_t reserve;
@@ -250,6 +251,66 @@ posix_mq_process_exit(
 		/* Releases the reference outside the lock. */
 		process_release(held);
 	}
+}
+
+/*
+ * Describes the named queue in a slot of the name table.
+ *
+ * A queue that was unlinked has left the table and is not described.
+ */
+int
+posix_mq_describe(
+	uint32_t index,
+	struct system_mqueue_info *info)
+{
+	struct posix_mq *queue;
+	uint32_t message;
+	uint64_t used;
+	size_t length;
+
+	/* Past the last slot there is nothing more to list. */
+	if (index >= KERN_POSIX_MQ_SLOTS)
+		return ENOENT;
+
+	/* Clears the answer so no byte of the kernel's memory is left in it. */
+	kern_memset(info, 0, sizeof(*info));
+	info->index = index;
+	info->version = KERN_SYSTEM_MQUEUE_VERSION;
+	info->struct_size = sizeof(*info);
+
+	/* Reads the slot under the lock that guards the table and the queues. */
+	mutex_lock(&sysv_ipc_lock);
+
+	queue = mq_table[index];
+	if (queue == NULL) {
+		mutex_unlock(&sysv_ipc_lock);
+		return ENXIO;
+	}
+
+	/* Copies the queue's identity and shape. */
+	info->uid = queue->uid;
+	info->gid = queue->gid;
+	info->mode = queue->mode;
+	info->messages = queue->count;
+	info->maximum_messages = queue->maxmsg;
+	info->message_size = queue->msgsize;
+
+	/* Adds up the lengths of the queued messages; there are at most 1024. */
+	used = 0U;
+	for (message = 0U; message < queue->count; message++)
+		used += queue->queue[message]->length;
+	info->used_bytes = used;
+
+	/* Copies the name, cut to leave the closing NUL the answer was cleared with. */
+	length = kern_strlen(queue->name);
+	if (length >= sizeof(info->name))
+		length = sizeof(info->name) - 1U;
+	kern_memcpy(info->name, queue->name, length);
+
+	mutex_unlock(&sysv_ipc_lock);
+
+	/* Succeeded: the queue is described. */
+	return 0;
 }
 
 /*

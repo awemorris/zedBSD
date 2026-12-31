@@ -42,7 +42,7 @@
  * for ten seconds without a video.
  *
  * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. \
- *    -Iuserland/desktop/wayland tests/wayland-overlay-lost-host-test.c -o <out> && <out>
+ *    -Iuserland/desktop/wayland tests/wayland-overlay-lost-host-test.c -o <out> -lm && <out>
  */
 
 #include <stdarg.h>
@@ -1792,6 +1792,18 @@ kwl_network_box(
 }
 
 int
+kwl_cloud_box(
+	struct kwl_server *owner,
+	struct kwl_overlay_box *box)
+{
+	(void)owner;
+	(void)box;
+
+	/* Not shown. */
+	return 0;
+}
+
+int
 kwl_bluetooth_box(
 	struct kwl_server *owner,
 	struct kwl_overlay_box *box)
@@ -1895,6 +1907,28 @@ int
 kwl_screenshot_waiting(
 	void)
 {
+	/* Not shown. */
+	return 0;
+}
+
+/* Nothing is being recorded. */
+int
+kwl_record_wants_frames(
+	void)
+{
+	/* No frame is wanted. */
+	return 0;
+}
+
+/* The recording's panel is not open. */
+int
+kwl_record_panel_box(
+	struct kwl_server *owner,
+	struct kwl_overlay_box *box)
+{
+	(void)owner;
+	(void)box;
+
 	/* Not shown. */
 	return 0;
 }
@@ -2339,4 +2373,43 @@ test_printf(
 
 	/* Passed on. */
 	return fputs(text_line, stdout);
+}
+
+/* No window is a desktop's icons, and every window is the anchor's. */
+int
+kwl_desktop_is(
+	const struct kwl_object *surface)
+{
+	(void)surface;
+	return 0;
+}
+
+unsigned
+kwl_window_output(
+	struct kwl_object *surface)
+{
+	(void)surface;
+	return 0U;
+}
+
+/* A surface's picture is its buffer's. */
+const struct kwl_import *
+kwl_compose_surface_image(
+	const struct kwl_object *surface)
+{
+	if (surface->current == NULL)
+		return NULL;
+	return surface->current->import;
+}
+
+/* No glass is drawn over any window. */
+void
+kwl_glass_window_over(
+	struct kwl_server *server,
+	struct kwl_object *surface,
+	struct kwl_overlay_cover *cover)
+{
+	(void)server;
+	(void)surface;
+	(void)cover;
 }

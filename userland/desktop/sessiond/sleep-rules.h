@@ -6,11 +6,10 @@
  */
 
 /*
- * The answer sessiond gives a compositor's "POWER suspend" (sleep-rules.c,
- * ws052-p011, plan/ws052/phase007/phase.md section 1.1): one line made
- * from what the sleep's helper saw -- networkd's SLEEP_PREPARE, whether it
- * was cancelled, and the kernel's KERN_SYSTEM_SLEEP.  It knows nothing of
- * processes or sockets, so the host tests run it alone.
+ * The answer sessiond gives a compositor's "POWER suspend" (sleep-rules.c):
+ * one line made from what the sleep's helper saw -- networkd's SLEEP_PREPARE,
+ * whether it was cancelled, and the kernel's KERN_SYSTEM_SLEEP.  It knows
+ * nothing of processes or sockets, so the host tests run it alone.
  */
 
 #ifndef SESSIOND_SLEEP_RULES_H

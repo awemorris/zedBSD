@@ -38,7 +38,7 @@ sources_of() {
 	case $1 in
 	lstable) echo "userland/base/common/lstable.c" ;;
 	lscpu) echo "userland/base/lscpu/x86-cpuid.c userland/base/lscpu/summary.c" ;;
-	lsipc) echo "userland/base/lsipc/posix.c" ;;
+	lsipc) echo "userland/base/lsipc/posix.c userland/base/lsipc/mqueue.c userland/base/common/lstable.c" ;;
 	lsblk) echo "userland/base/lsblk/collect.c" ;;
 	*) return 1 ;;
 	esac

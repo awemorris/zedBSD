@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  Web Audio: the convolver, the dynamics compressor and the IIR filter (ConvolverNode, DynamicsCompressorNode,
+  IIRFilterNode), after the Web Audio API: their attributes, options, limits and exceptions, the sound they give, a
+  buffer whose bytes were transferred away, and a reverb a page forgot before it was rendered.  Without
+  BROWSER_WEBAUDIO=1 the page only checks that the interfaces are not there ("hidden ..." checks).  Prints
+  WEBAUDIO PASS name / WEBAUDIO FAIL name why, and WEBAUDIO DONE.
+-->
+<html><body>
+<script>
+function check(name, ok, why) {
+  if (ok) console.log('WEBAUDIO PASS ' + name);
+  else console.log('WEBAUDIO FAIL ' + name + ' ' + (why || ''));
+}
+function equal(name, got, expected) {
+  check(name, got === expected, 'got ' + got + ' expected ' + expected);
+}
+function near(name, got, expected, within) {
+  check(name, Math.abs(got - expected) <= within, 'got ' + got + ' expected ' + expected);
+}
+function thrown(f) {
+  try { f(); } catch (e) { return e.name; }
+  return 'nothing';
+}
+function throws(name, f, expected) {
+  equal(name, thrown(f), expected);
+}
+function settings(node) {
+  return [node.numberOfInputs, node.numberOfOutputs, node.channelCount, node.channelCountMode,
+    node.channelInterpretation].join();
+}
+
+var names = ['ConvolverNode', 'DynamicsCompressorNode', 'IIRFilterNode'];
+
+function hidden() {
+  names.forEach(function (name) {
+    check('hidden ' + name, !(name in window) && window[name] === undefined, 'it is on the global object');
+  });
+}
+
+function context(channels, length) {
+  return new OfflineAudioContext(channels || 2, length || 128, 8000);
+}
+
+// A buffer of one channel with the given samples at the start.
+function mono(c, samples) {
+  var buffer = c.createBuffer(1, samples.length, c.sampleRate);
+  buffer.getChannelData(0).set(samples);
+  return buffer;
+}
+
+// A source that plays the samples once, through node, into the destination.
+function through(c, node, samples) {
+  var source = c.createBufferSource();
+  source.buffer = mono(c, samples);
+  source.connect(node).connect(c.destination);
+  source.start();
+  return source;
+}
+
+function classes() {
+  var c = context();
+  var made = [c.createConvolver(), c.createDynamicsCompressor(), c.createIIRFilter([1], [1, -0.5])];
+  var built = [new ConvolverNode(c), new DynamicsCompressorNode(c),
+    new IIRFilterNode(c, {feedforward: [1], feedback: [1, -0.5]})];
+  names.forEach(function (name, index) {
+    check('r1 class ' + name, made[index] instanceof window[name] && built[index] instanceof window[name] &&
+      made[index] instanceof AudioNode);
+    equal('r1 same settings ' + name, settings(built[index]), settings(made[index]));
+    throws('r1 no context ' + name, function () { new window[name](); }, 'TypeError');
+    throws('r1 not a context ' + name, function () { new window[name]({}); }, 'TypeError');
+    throws('r1 options not an object ' + name, function () { new window[name](c, 5); }, 'TypeError');
+    equal('r1 to destination ' + name, made[index].connect(c.destination), c.destination);
+  });
+}
+
+function convolver() {
+  var c = context();
+  var v = c.createConvolver();
+  var good = mono(c, [1]);
+  var four = c.createBuffer(4, 1, c.sampleRate);
+  equal('r2 settings', settings(v), '1,1,2,clamped-max,speakers');
+  equal('r2 defaults', v.normalize + ',' + v.buffer, 'true,null');
+  var built = new ConvolverNode(c, {buffer: good, disableNormalization: true, channelCount: 1});
+  equal('r2 options', built.normalize + ',' + built.channelCount + ',' + (built.buffer === good), 'false,1,true');
+  equal('r2 options null', new ConvolverNode(c, {buffer: null}).buffer, null);
+  throws('r2 options buffer type', function () { new ConvolverNode(c, {buffer: 5}); }, 'TypeError');
+  throws('r2 options rate', function () { new ConvolverNode(c, {buffer: c.createBuffer(1, 1, 4000)}); }, 'NotSupportedError');
+  throws('r2 options channels', function () { new ConvolverNode(c, {buffer: c.createBuffer(3, 1, 8000)}); },
+    'NotSupportedError');
+  v.buffer = good;
+  check('r2 buffer same', v.buffer === good);
+  v.buffer = four;
+  check('r2 buffer again', v.buffer === four);
+  v.buffer = null;
+  equal('r2 buffer null', v.buffer, null);
+  v.buffer = good;
+  throws('r2 buffer type', function () { v.buffer = {}; }, 'TypeError');
+  throws('r2 buffer channels 3', function () { v.buffer = c.createBuffer(3, 1, 8000); }, 'NotSupportedError');
+  throws('r2 buffer channels 5', function () { v.buffer = c.createBuffer(5, 1, 8000); }, 'NotSupportedError');
+  throws('r2 buffer rate', function () { v.buffer = c.createBuffer(1, 1, 16000); }, 'NotSupportedError');
+  check('r2 buffer kept', v.buffer === good);
+  v.normalize = 0;
+  equal('r2 normalize', v.normalize, false);
+  throws('r2 count 3', function () { v.channelCount = 3; }, 'NotSupportedError');
+  throws('r2 count 0', function () { v.channelCount = 0; }, 'NotSupportedError');
+  throws('r2 count 1', function () { v.channelCount = 1; }, 'nothing');
+  throws('r2 mode max', function () { v.channelCountMode = 'max'; }, 'NotSupportedError');
+  throws('r2 mode explicit', function () { v.channelCountMode = 'explicit'; }, 'nothing');
+  throws('r2 options count', function () { new ConvolverNode(c, {channelCount: 3}); }, 'NotSupportedError');
+  throws('r2 options mode', function () { new ConvolverNode(c, {channelCountMode: 'max'}); }, 'NotSupportedError');
+}
+
+// An impulse through a response of two frames gives the response: as it is without the normalization, and by the
+// specification's scale with it (0.00125 over the root mean square of the samples, at 44100 Hz over the rate).  A
+// buffer changed after it was set does not change the sound.
+function convolved(name, options, scale) {
+  var c = context(1, 256);
+  var response = mono(c, [1, 0.5]);
+  var v = c.createConvolver();
+  if (options.disable) v.normalize = false;
+  v.buffer = response;
+  response.getChannelData(0).set([3, 3]);
+  if (options.later) v.normalize = false;
+  if (options.again) v.buffer = mono(c, [1, 0.5]);
+  through(c, v, [1]);
+  return c.startRendering().then(function (buffer) {
+    var samples = buffer.getChannelData(0);
+    near(name + ' first', samples[0], scale, 1e-6);
+    near(name + ' second', samples[1], scale / 2, 1e-6);
+    near(name + ' rest', samples[2], 0, 1e-6);
+  });
+}
+
+function convolutions() {
+  var scale = 0.00125 / Math.sqrt((1 + 0.25) / 2) * (44100 / 8000);
+  return convolved('r3 unscaled', {disable: true}, 1)
+    .then(function () { return convolved('r4 normalized', {}, scale); })
+    .then(function () { return convolved('r5 normalize later', {later: true}, scale); })
+    .then(function () { return convolved('r5 normalize again', {later: true, again: true}, 1); });
+}
+
+// A response of which one channel's bytes were transferred away is silent, and still the node's buffer.
+function transferred() {
+  var c = context(2, 256);
+  var response = c.createBuffer(2, 128, 8000);
+  var v = c.createConvolver();
+  var source = c.createConstantSource();
+  var bytes;
+  response.getChannelData(0).fill(1);
+  response.getChannelData(1).fill(1);
+  bytes = response.getChannelData(0).buffer;
+  structuredClone(bytes, {transfer: [bytes]});
+  equal('r6 detached', response.getChannelData(0).length, 0);
+  v.normalize = false;
+  throws('r6 set', function () { v.buffer = response; }, 'nothing');
+  check('r6 buffer', v.buffer === response);
+  source.connect(v).connect(c.destination);
+  source.start();
+  return c.startRendering().then(function (buffer) {
+    var left = buffer.getChannelData(0);
+    var right = buffer.getChannelData(1);
+    check('r6 silent', left.every(function (x) { return x === 0; }) && right.every(function (x) { return x === 0; }),
+      left[0] + ' ' + right[0]);
+  });
+}
+
+// A source and a reverb built and forgotten in a function, collected before they are rendered: the impulse is heard
+// where the response has it, long after the source ended.
+function buildReverb(c) {
+  var response = c.createBuffer(1, 1000, c.sampleRate);
+  var v = c.createConvolver();
+  response.getChannelData(0)[900] = 1;
+  v.normalize = false;
+  v.buffer = response;
+  through(c, v, [1]);
+}
+
+function forgotten() {
+  var c = context(1, 1280);
+  var index, junk;
+  buildReverb(c);
+  for (index = 0; index < 2000; index++) junk = {index: index, list: [index]};
+  return c.startRendering().then(function (buffer) {
+    var samples = buffer.getChannelData(0);
+    var wrong = -1;
+    var frame;
+    for (frame = 0; frame < samples.length && wrong < 0; frame++)
+      if (Math.abs(samples[frame] - (frame === 900 ? 1 : 0)) > 1e-6) wrong = frame;
+    check('r7 reverb tail', wrong < 0, 'frame ' + wrong + ' is ' + samples[wrong]);
+  });
+}
+
+function compressor() {
+  var c = context();
+  var d = c.createDynamicsCompressor();
+  equal('r8 settings', settings(d), '1,1,2,clamped-max,speakers');
+  [['threshold', -24, -100, 0], ['knee', 30, 0, 40], ['ratio', 12, 1, 20], ['attack', 0.003, 0, 1],
+    ['release', 0.25, 0, 1]].forEach(function (given) {
+    var param = d[given[0]];
+    equal('r8 ' + given[0] + ' value', param.value, Math.fround(given[1]));
+    equal('r8 ' + given[0] + ' default', param.defaultValue, Math.fround(given[1]));
+    equal('r8 ' + given[0] + ' range', param.minValue + ',' + param.maxValue, given[2] + ',' + given[3]);
+    equal('r8 ' + given[0] + ' rate', param.automationRate, 'k-rate');
+    throws('r8 ' + given[0] + ' a-rate', function () { param.automationRate = 'a-rate'; }, 'InvalidStateError');
+    throws('r8 ' + given[0] + ' k-rate', function () { param.automationRate = 'k-rate'; }, 'nothing');
+  });
+  equal('r8 reduction', d.reduction, 0);
+  var built = new DynamicsCompressorNode(c, {threshold: -33, knee: 15, ratio: 7, attack: 0.625, release: 0.125});
+  equal('r8 options', [built.threshold.value, built.knee.value, built.ratio.value, built.attack.value,
+    built.release.value].join(), '-33,15,7,0.625,0.125');
+  throws('r8 options NaN', function () { new DynamicsCompressorNode(c, {knee: NaN}); }, 'TypeError');
+  throws('r8 count 3', function () { d.channelCount = 3; }, 'NotSupportedError');
+  throws('r8 mode max', function () { d.channelCountMode = 'max'; }, 'NotSupportedError');
+  throws('r8 mode explicit', function () { d.channelCountMode = 'explicit'; }, 'nothing');
+  throws('r8 options count', function () { new DynamicsCompressorNode(c, {channelCount: 3}); }, 'NotSupportedError');
+  throws('r8 options mode', function () { new DynamicsCompressorNode(c, {channelCountMode: 'max'}); },
+    'NotSupportedError');
+}
+
+// A loud constant is turned down, which reduction tells.
+function compressed() {
+  var c = context(1, 4096);
+  var d = c.createDynamicsCompressor();
+  var source = c.createConstantSource();
+  source.connect(d).connect(c.destination);
+  source.start();
+  return c.startRendering().then(function () {
+    check('r9 reduction', d.reduction < -1 && d.reduction > -100, d.reduction);
+  });
+}
+
+function iirExceptions() {
+  var c = context();
+  var twenty = new Float32Array(20);
+  var tooLong = new Float32Array(21);
+  twenty[0] = 1;
+  tooLong[0] = 1;
+  throws('r10 no argument', function () { c.createIIRFilter(); }, 'TypeError');
+  throws('r10 one argument', function () { c.createIIRFilter([1]); }, 'TypeError');
+  throws('r10 null', function () { c.createIIRFilter(null, null); }, 'TypeError');
+  throws('r10 empty both', function () { c.createIIRFilter([], []); }, 'NotSupportedError');
+  throws('r10 empty feedback', function () { c.createIIRFilter([1], []); }, 'NotSupportedError');
+  throws('r10 empty feedforward', function () { c.createIIRFilter([], [1]); }, 'NotSupportedError');
+  throws('r10 twenty', function () { c.createIIRFilter(twenty, twenty); }, 'nothing');
+  throws('r10 long feedforward', function () { c.createIIRFilter(tooLong, [1]); }, 'NotSupportedError');
+  throws('r10 long feedback', function () { c.createIIRFilter([1], tooLong); }, 'NotSupportedError');
+  throws('r10 a0 zero', function () { c.createIIRFilter([1], new Float32Array(2)); }, 'InvalidStateError');
+  throws('r10 b zero', function () { c.createIIRFilter(new Float32Array(10), [1]); }, 'InvalidStateError');
+  throws('r10 feedback infinite', function () { c.createIIRFilter([1], [1, Infinity, NaN]); }, 'TypeError');
+  throws('r10 feedforward infinite', function () { c.createIIRFilter([1, Infinity, NaN], [1]); }, 'TypeError');
+  throws('r10 junk', function () { c.createIIRFilter([1, 'abc', []], [1]); }, 'TypeError');
+  throws('r10 no options', function () { new IIRFilterNode(c); }, 'TypeError');
+  throws('r10 no feedforward', function () { new IIRFilterNode(c, {feedback: [1]}); }, 'TypeError');
+  throws('r10 no feedback', function () { new IIRFilterNode(c, {feedforward: [1]}); }, 'TypeError');
+  throws('r10 options empty', function () { new IIRFilterNode(c, {feedforward: [], feedback: [1]}); }, 'NotSupportedError');
+  throws('r10 options zero', function () { new IIRFilterNode(c, {feedforward: [0], feedback: [1]}); }, 'InvalidStateError');
+  var f = new IIRFilterNode(c, {feedforward: [1], feedback: [1], channelCount: 1, channelCountMode: 'explicit'});
+  equal('r10 options channels', f.channelCount + ',' + f.channelCountMode, '1,explicit');
+  equal('r10 settings', settings(c.createIIRFilter([1], [1])), '1,1,2,max,speakers');
+}
+
+// The response of 1 / (1 - 0.9 z^-1): 10 at 0 Hz and 1/1.9 at half the rate, both in phase, none outside; a coefficient
+// that only a double holds apart from -1 stays so.
+function iirResponse() {
+  var c = context();
+  var f = c.createIIRFilter([1], [1, -0.9]);
+  var frequency = new Float32Array([0, 4000, -1, 4001]);
+  var magnitude = new Float32Array(4);
+  var phase = new Float32Array(4);
+  f.getFrequencyResponse(frequency, magnitude, phase);
+  near('r11 dc', magnitude[0], 10, 1e-5);
+  near('r11 nyquist', magnitude[1], 1 / 1.9, 1e-6);
+  near('r11 phase', Math.abs(phase[0]) + Math.abs(phase[1]), 0, 1e-6);
+  check('r11 outside', isNaN(magnitude[2]) && isNaN(phase[2]) && isNaN(magnitude[3]) && isNaN(phase[3]),
+    [magnitude[2], phase[2], magnitude[3], phase[3]].join());
+  throws('r11 lengths', function () { f.getFrequencyResponse(frequency, new Float32Array(2), phase); }, 'InvalidAccessError');
+  throws('r11 phase length', function () { f.getFrequencyResponse(frequency, magnitude, new Float32Array(5)); },
+    'InvalidAccessError');
+  throws('r11 array', function () { f.getFrequencyResponse([0], magnitude, phase); }, 'TypeError');
+  throws('r11 float64', function () { f.getFrequencyResponse(frequency, new Float64Array(4), phase); }, 'TypeError');
+  throws('r11 arguments', function () { f.getFrequencyResponse(frequency, magnitude); }, 'TypeError');
+  var near1 = c.createIIRFilter([1], [1, -(1 - 1e-9)]);
+  near1.getFrequencyResponse(new Float32Array([0]), magnitude.subarray(0, 1), phase.subarray(0, 1));
+  near('r11 double', magnitude[0] / 1e9, 1, 1e-5);
+}
+
+// An impulse through y[n] = x[n] + y[n-1] / 2, given with a0 of 2.
+function iirSound() {
+  var c = context(1, 512);
+  var f = c.createIIRFilter([2], [2, -1]);
+  through(c, f, [1]);
+  return c.startRendering().then(function (buffer) {
+    var samples = buffer.getChannelData(0);
+    var wrong = -1;
+    var frame;
+    for (frame = 0; frame < 32 && wrong < 0; frame++)
+      if (Math.abs(samples[frame] - Math.pow(0.5, frame)) > 1e-7) wrong = frame;
+    check('r12 recursion', wrong < 0, 'frame ' + wrong + ' is ' + samples[wrong]);
+  });
+}
+
+function run() {
+  if (!('OfflineAudioContext' in window)) {
+    hidden();
+    console.log('WEBAUDIO DONE');
+    return;
+  }
+  [classes, convolver, compressor, iirExceptions, iirResponse].forEach(function (step) {
+    try { step(); } catch (e) { check('step ' + step.name, false, e.name + ' ' + e.message); }
+  });
+  convolutions().then(transferred).then(forgotten).then(compressed).then(iirSound).then(function () {
+    console.log('WEBAUDIO DONE');
+  }, function (e) {
+    check('promise', false, e.name + ' ' + e.message);
+    console.log('WEBAUDIO DONE');
+  });
+}
+
+run();
+</script>
+</body></html>

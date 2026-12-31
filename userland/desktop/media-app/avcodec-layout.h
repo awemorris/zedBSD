@@ -7,12 +7,10 @@
 
 /*
  * The first fields of FFmpeg's AVPacket, AVFrame, AVCodecParameters and
- * AVCodec the decoding add-in (avcodec.c, WS122 p004, ws177-p031)
- * touches, as the order of FFmpeg's public headers gives them for the
- * major versions in avcodec.c's add_versions.  The layout
- * is a fact of FFmpeg's public interface; no FFmpeg code is copied.
- * plan/tools/media/host-layout.c compiles a check of these against each
- * version's headers.
+ * AVCodec the decoding add-in (avcodec.c) touches, as the order of FFmpeg's
+ * public headers gives them for the major versions in avcodec.c's
+ * add_versions.  The layout is a fact of FFmpeg's public interface; no FFmpeg
+ * code is copied; the offsets are checked against each version's headers.
  */
 
 #ifndef LIBMEDIA_AVCODEC_LAYOUT_H
@@ -52,10 +50,9 @@ struct codec_frame {
 };
 
 /*
- * The first fields of AVCodecParameters (ws177-p031: the extradata of
- * Vorbis and Theora), in the order of FFmpeg's public header for every
- * major version in add_versions (checked by host-layout.c).  The enums
- * are ints.
+ * The first fields of AVCodecParameters (the extradata of Vorbis and Theora),
+ * in the order of FFmpeg's public header for every major version in
+ * add_versions (checked by host-layout.c).  The enums are ints.
  */
 struct codec_parameters {
 	int codec_type;

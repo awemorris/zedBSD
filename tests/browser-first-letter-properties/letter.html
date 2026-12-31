@@ -1,0 +1,11 @@
+<!DOCTYPE html>
+<!-- Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib -->
+<style>
+.t::first-letter{order:2;display:flex;position:absolute;width:50px;height:20px;left:3px;margin:4px;padding:5px;float:left;border:2px solid red;opacity:.5;z-index:4;transform:rotate(3deg);text-align:right;background-color:lime;color:blue;font-size:40px;line-height:50px;vertical-align:super;text-transform:uppercase;letter-spacing:3px;visibility:hidden;overflow:hidden;white-space:pre;cursor:pointer;text-shadow:1px 1px red;box-shadow:1px 1px red;flex-grow:3;text-indent:7px;word-spacing:3px;direction:rtl;clear:both;content:"x";outline:1px solid red;border-radius:3px;min-width:9px;text-decoration:underline}
+#f{display:flex}#g{display:grid}#i{display:inline}#ib{display:inline-block}
+</style><div class=t id=b>Triceratops</div><div class=t id=f>Tri</div><div class=t id=g>Tri</div><span class=t id=i>Tri</span><span class=t id=ib>Tri</span>
+<script>
+for(const id of ['b','f','g','i','ib']){const c=getComputedStyle(document.getElementById(id),'::first-letter');
+for(const p of ['order','display','position','left','margin','padding','float','border-top-width','opacity','z-index','transform','text-align','background-color','color','font-size','line-height','vertical-align','text-transform','letter-spacing','visibility','overflow','white-space','cursor','text-shadow','box-shadow','flex-grow','text-indent','word-spacing','direction','clear','content','outline-width','border-radius','min-width','text-decoration-line'])
+ console.log('TT '+id+' '+p+' '+c.getPropertyValue(p));}
+</script>

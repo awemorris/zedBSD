@@ -4761,6 +4761,10 @@ db_open_reader(
 		if (error != 0)
 			return error;
 	}
+
+	/* Bytes past a header nobody can read are a damaged table, which an empty one is not: the writer mends it, and the reader tries again. */
+	if (nonce_found == 0 && file_size > DB_HEADER_LEN)
+		return EBADMSG;
 	if (nonce_found == 0) {
 		db->has_header = 0;
 		db->file_size = 0U;

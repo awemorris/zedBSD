@@ -672,11 +672,11 @@ ucsi_acpi_probe(
 	error = drv_acpi_lookup(NULL, UCSI_ACPI_MUTEX, &mutex);
 	if (error == 0) {
 		driver->firmware_mutex = true;
-		drv_typec_os_log("ucsi: the mailbox is exchanged under %s\n", UCSI_ACPI_MUTEX);
+		drv_typec_os_log_debug("ucsi: the mailbox is exchanged under %s\n", UCSI_ACPI_MUTEX);
 	}
 
 	/* Succeeded: the device is usable. */
-	drv_typec_os_log("ucsi: %s, mailbox 0x%llx (0x%zx bytes), version 0x%04x, the %s arrangement\n", path, (unsigned long long)driver->base, driver->length, (unsigned)driver->version, driver->layout->name);
+	drv_typec_os_log_debug("ucsi: %s, mailbox 0x%llx (0x%zx bytes), version 0x%04x, the %s arrangement\n", path, (unsigned long long)driver->base, driver->length, (unsigned)driver->version, driver->layout->name);
 	return 0;
 }
 
@@ -1227,12 +1227,23 @@ ucsi_acpi_map_displays(
 
 		/* Bound: its reports go into that connector's record. */
 		error = drv_typec_display_bind(index, connector);
-		drv_typec_os_log("typec: display port TC%u: connector %u (group %u position %u), bound (error %d)\n",
-				 index + 1U,
-				 connector,
-				 port.group_token,
-				 port.group_position,
-				 error);
+
+		/* A failed binding is for everyone; a bound port only for a reader of the diagnostics. */
+		if (error != 0) {
+			drv_typec_os_log("typec: display port TC%u: connector %u (group %u position %u), bound (error %d)\n",
+					 index + 1U,
+					 connector,
+					 port.group_token,
+					 port.group_position,
+					 error);
+		} else {
+			drv_typec_os_log_debug("typec: display port TC%u: connector %u (group %u position %u), bound (error %d)\n",
+					       index + 1U,
+					       connector,
+					       port.group_token,
+					       port.group_position,
+					       error);
+		}
 	}
 }
 

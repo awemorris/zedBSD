@@ -2261,6 +2261,45 @@ umask(
 }
 
 /*
+ * Gives the CPU-time clock of a process.
+ *
+ * A caller may read only its own process's clock; POSIX lets the system
+ * refuse the others with EPERM.  errno is left as it was.
+ */
+int
+clock_getcpuclockid(
+	pid_t pid,
+	clockid_t *clock_id)
+{
+	pid_t self;
+	int saved;
+	int error;
+	int result;
+
+	/* Refuses a number that names no process. */
+	if (pid < 0)
+		return ESRCH;
+
+	/* The caller's own process, named by 0 or by its number. */
+	self = getpid();
+	if (pid == 0 || pid == self) {
+		*clock_id = CLOCK_PROCESS_CPUTIME_ID;
+		return 0;
+	}
+
+	/* Asks whether the other process exists, without sending a signal. */
+	saved = errno;
+	result = kill(pid, 0);
+	error = errno;
+	errno = saved;
+	if (result != 0 && error == ESRCH)
+		return ESRCH;
+
+	/* The process is there, and its clock is not the caller's to read. */
+	return EPERM;
+}
+
+/*
  * Implements the clock gettime operation.
  */
 int
@@ -4046,7 +4085,8 @@ vfork(
  * both the child and the parent, including on failed fork):
  *   1. __pthread_fork_prepare(): atfork_lock -> user prepare handlers ->
  *      rtld -> system_lock -> [account_lock -> utmp_lock -> log_lock ->
- *      environment_lock -> heap_lock if threads exist]
+ *      environment_lock -> heap_lock if threads exist; setenv/putenv
+ *      allocate outside environment_lock]
  *   2. __stdlib_fork_prepare(): [handler_lock -> random_lock if threads exist]
  *   3. Leaf libc locks (only when __libc_threads_created() != 0):
  *      timezone_lock -> random state_lock -> random48 global_lock ->
@@ -9208,40 +9248,63 @@ strftime(
 }
 
 /*
- * Implements the clock operation.
+ * Reports the CPU time the process has used, in CLOCKS_PER_SEC units.
+ *
+ * The process's CPU-time clock gives it to the microsecond; on a machine
+ * without that clock the ticks of times() do.
  */
 clock_t
 clock(
 	void)
 {
 	struct process_times_record record;
+	struct timespec used;
 	uint64_t value;
+	intptr_t status;
+	int saved;
+	int result;
 
-	/* Handles a failed call operation. */
-	if (call(KERN_SYS_times, (uintptr_t)&record, sizeof(record), 0, 0, 0,
-		 0) < 0)
+	/* Reads the process's CPU-time clock, keeping errno for the other way. */
+	saved = errno;
+	result = clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &used);
+	if (result == 0) {
+		/* Refuses a time whose whole seconds alone do not fit a clock_t. */
+		if ((uint64_t)used.tv_sec > (uint64_t)LONG_MAX / CLOCKS_PER_SEC) {
+			errno = EOVERFLOW;
+			return (clock_t)-1;
+		}
 
-		/* Returns the computed result. */
+		/* Refuses a time that the microseconds push past a clock_t. */
+		value = (uint64_t)used.tv_sec * CLOCKS_PER_SEC + (uint64_t)used.tv_nsec / 1000U;
+		if (value > (uint64_t)LONG_MAX) {
+			errno = EOVERFLOW;
+			return (clock_t)-1;
+		}
+
+		/* Succeeded: the CPU time. */
+		return (clock_t)value;
+	}
+
+	/* A machine without the clock counts the CPU time in ticks. */
+	errno = saved;
+	status = call(KERN_SYS_times, (uintptr_t)&record, sizeof(record), 0, 0, 0, 0);
+	if (status < 0)
 		return (clock_t)-1;
 
-	/* Handles the record condition. */
+	/* Refuses a count whose conversion would overflow. */
 	if (record.self_ticks > UINT64_MAX / (CLOCKS_PER_SEC / (long)KERN_PROCESS_TIMES_HZ)) {
 		errno = EOVERFLOW;
-
-		/* Returns the computed result. */
 		return (clock_t)-1;
 	}
-	value = record.self_ticks * (CLOCKS_PER_SEC / (long)KERN_PROCESS_TIMES_HZ);
 
-	/* Validates the current value. */
+	/* Refuses a time that does not fit a clock_t. */
+	value = record.self_ticks * (CLOCKS_PER_SEC / (long)KERN_PROCESS_TIMES_HZ);
 	if (value > (uint64_t)LONG_MAX) {
 		errno = EOVERFLOW;
-
-		/* Returns the computed result. */
 		return (clock_t)-1;
 	}
 
-	/* Returns the computed result. */
+	/* Succeeded: the CPU time. */
 	return (clock_t)value;
 }
 
@@ -9342,7 +9405,11 @@ void
 exit(
 	int status)
 {
+	extern void __libc_exit_enter(void);
 	extern void __libc_run_exit_handlers(void);
+
+	/* Waits here while another thread is ending the process. */
+	__libc_exit_enter();
 
 	/* Destroys the caller's thread-local objects, which C++ puts before every static one. */
 	if (__pthread_run_thread_objects != NULL)
@@ -9521,6 +9588,9 @@ __libc_init(
 	/* Runs the program's preinit and init tables. */
 	static_startup_init();
 #endif
+
+	/* What a constructor left in errno is not the program's: main starts with zero. */
+	errno = 0;
 }
 
 #if !defined(KERN_DYNAMIC_LIBC)
@@ -10191,15 +10261,24 @@ spawn_close_from(
 	int first)
 {
 	struct rlimit limit;
-	long last;
-	long descriptor;
+	long long last;
+	long long descriptor;
 	int error;
 
-	/* The limit (the kernel's own at most when it cannot be read). */
-	last = 1024L;
+	/*
+	 * Closes through the larger of the kernel descriptor limit and the soft
+	 * RLIMIT_NOFILE limit so descriptors opened before lowering the limit
+	 * are still closed.
+	 */
+	last = (long long)LIBC_KERN_OPEN_MAX;
 	error = getrlimit(RLIMIT_NOFILE, &limit);
-	if (error == 0 && limit.rlim_cur != RLIM_INFINITY && (long)limit.rlim_cur < last)
-		last = (long)limit.rlim_cur;
+	if (error == 0 && limit.rlim_cur != RLIM_INFINITY &&
+	    limit.rlim_cur > (rlim_t)last) {
+		if (limit.rlim_cur > (rlim_t)INT_MAX)
+			last = (long long)INT_MAX + 1LL;
+		else
+			last = (long long)limit.rlim_cur;
+	}
 
 	/* Each descriptor from the first (closing one that is not open fails harmlessly). */
 	for (descriptor = first; descriptor < last; descriptor++)

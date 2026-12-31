@@ -190,6 +190,8 @@ struct ps_request {
 	int non_leaders;
 	int full;
 	int long_form;
+	int word;			/* the first operand is a word of letters without a hyphen */
+	int user_form;			/* the letter u was in it */
 	struct ps_list pids;
 	struct ps_list groups;
 	struct ps_list effective_users;
@@ -237,7 +239,9 @@ static const struct ps_field_definition ps_fields[] = {
  * The built-in formats: the default one (PID TTY TIME CMD), -f's, -l's and
  * both's.  -f writes the command line, the others the command.  The XSI
  * columns the kernel has nothing for (F, C, STIME, ADDR, WCHAN) are left
- * out.  Each list ends with a NULL name.
+ * out.  The last two are those of a first word without a hyphen, which writes
+ * the command line, and of the letter u in it.  Each list ends with a NULL
+ * name.
  */
 static const struct ps_default_column ps_format_default[] = {
 	{ "pid", "PID" }, { "tty", "TTY" }, { "time", "TIME" }, { "comm", "CMD" }, { NULL, NULL }
@@ -255,7 +259,16 @@ static const struct ps_default_column ps_format_long_full[] = {
 	{ "vsz", "SZ" }, { "tty", "TTY" }, { "time", "TIME" }, { "args", "CMD" }, { NULL, NULL }
 };
 
+static const struct ps_default_column ps_format_word[] = {
+	{ "pid", "PID" }, { "tty", "TTY" }, { "state", "STAT" }, { "time", "TIME" }, { "args", "COMMAND" }, { NULL, NULL }
+};
+static const struct ps_default_column ps_format_word_user[] = {
+	{ "user", "USER" }, { "pid", "PID" }, { "pcpu", "%CPU" }, { "vsz", "VSZ" }, { "tty", "TTY" }, { "state", "STAT" },
+	{ "time", "TIME" }, { "args", "COMMAND" }, { NULL, NULL }
+};
+
 static int ps_parse_options(int argc, char **argv, struct ps_request *request);
+static int ps_parse_word(const char *word, struct ps_request *request);
 static int ps_parse_format(const char *argument, struct ps_request *request);
 static int ps_add_column(struct ps_request *request, const char *name, size_t name_length, const char *header);
 static int ps_parse_list(const char *argument, struct ps_list *list, int names);
@@ -411,6 +424,14 @@ ps_parse_options(
 	int option;
 	int error;
 
+	/* Reads a first word of letters without a hyphen, as in "ps aux"; the options follow it. */
+	if (argc > 1 && argv[1][0] != '-' && argv[1][0] != '\0') {
+		error = ps_parse_word(argv[1], request);
+		if (error != 0)
+			return -1;
+		optind = 2;
+	}
+
 	/* Reads each option; the first one that cannot be taken stops the command. */
 	for (;;) {
 		option = getopt(argc, argv, "aAdefg:G:ln:o:p:t:u:U:w");
@@ -489,6 +510,10 @@ ps_parse_options(
 		format = ps_format_long;
 	} else if (request->full) {
 		format = ps_format_full;
+	} else if (request->user_form) {
+		format = ps_format_word_user;
+	} else if (request->word) {
+		format = ps_format_word;
 	}
 
 	/* Makes its columns. */
@@ -499,6 +524,62 @@ ps_parse_options(
 	}
 
 	/* Succeeded: the request is complete. */
+	return 0;
+}
+
+/*
+ * Reads a first word of letters without a hyphen, the way BSD systems take the
+ * options: a and x together select every process, a alone those with a
+ * terminal, x alone the caller's own on any terminal or none.  Returns 0, or -1
+ * for a letter it does not take.
+ */
+static int
+ps_parse_word(
+	const char *word,
+	struct ps_request *request)
+{
+	const char *letter;
+	int others;
+	int detached;
+
+	/* Reads each letter. */
+	others = 0;
+	detached = 0;
+	for (letter = word; *letter != '\0'; letter++) {
+		switch (*letter) {
+		case 'a':
+			others = 1;
+			break;
+		case 'x':
+			detached = 1;
+			break;
+		case 'u':
+			request->user_form = 1;
+			break;
+		case 'l':
+			request->long_form = 1;
+			break;
+		case 'w':
+			request->wide++;
+			break;
+		default:
+			return -1;
+		}
+	}
+
+	/* What a and x select together, and each alone. */
+	if (others && detached) {
+		request->every = 1;
+	} else if (others) {
+		request->terminals = 1;
+	} else if (detached) {
+		request->effective_users.values[0] = (long)geteuid();
+		request->effective_users.count = 1;
+		request->effective_users.given = 1;
+	}
+
+	/* Succeeded: the word is read. */
+	request->word = 1;
 	return 0;
 }
 
@@ -1646,6 +1727,6 @@ ps_usage(
 	void)
 {
 	/* The options ps takes. */
-	fprintf(stderr, "usage: ps [-aAdeflw] [-g grouplist] [-G grouplist] [-n namelist] [-o format]... "
+	fprintf(stderr, "usage: ps [aluwx] [-aAdeflw] [-g grouplist] [-G grouplist] [-n namelist] [-o format]... "
 			"[-p proclist] [-t termlist] [-u userlist] [-U userlist]\n");
 }

@@ -37,14 +37,14 @@ static int global_is_nan(struct vm_realm *realm, vm_value this_value, const vm_v
 static int global_is_finite(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int global_eval(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int global_evaluate(struct vm_realm *realm, const struct vm_string *source, unsigned how, vm_value metadata, vm_value *result);
-static int global_evaluate_keep(struct vm_realm *realm, const void *key, const struct vm_string *source, unsigned how, vm_value *result);
+static int global_evaluate_keep(struct vm_realm *realm, const void *key, vm_value source, unsigned how, vm_value *result);
 static int global_evaluate_static(struct vm_realm *realm, const void *key, const char *text, size_t size, unsigned how, vm_value *result);
-static int global_direct_eval(struct vm_realm *realm, vm_value source, vm_value record, vm_value env, vm_value this_value, struct vm_function *caller, vm_value *result);
-static int global_run_eval(struct vm_realm *realm, const struct vm_string *source, const struct vm_string *record, vm_value env, vm_value this_value, struct vm_function *caller, vm_value *result);
-static uint32_t global_skip_space(const struct vm_string *string, uint32_t index);
+static int global_direct_eval(struct vm_realm *realm, vm_value source, vm_value record, vm_value env, vm_value this_value, int trusted, struct vm_function *caller, vm_value *result);
+static int global_run_eval(struct vm_realm *realm, const struct vm_string *source, const struct vm_string *record, vm_value env, vm_value this_value, int trusted, struct vm_function *caller, vm_value *result);
+static uint32_t global_skip_space(const struct vm_text *text, uint32_t index);
 static int global_digit(uint16_t unit, int radix);
-static uint16_t global_unit(const struct vm_string *string, uint32_t index);
-static uint32_t global_copy_digits(const struct vm_string *string, uint32_t *index, char *numeral, uint32_t *length);
+static uint16_t global_unit(const struct vm_text *text, uint32_t index);
+static uint32_t global_copy_digits(const struct vm_text *text, uint32_t *index, char *numeral, uint32_t *length);
 static int global_define_both(struct vm_realm *realm, struct vm_object *number, const char *name, unsigned length, vm_native native);
 
 /*
@@ -190,7 +190,7 @@ js_builtin_evaluate_keep(
 	int status;
 
 	/* The browser's own code, strict when asked. */
-	status = global_evaluate_keep(realm, key, source, (strict ? JS_PARSE_STRICT : 0U) | JS_PARSE_NO_SOURCE, result);
+	status = global_evaluate_keep(realm, key, vm_value_cell(source), (strict ? JS_PARSE_STRICT : 0U) | JS_PARSE_NO_SOURCE, result);
 	return status;
 }
 
@@ -295,7 +295,7 @@ static int
 global_evaluate_keep(
 	struct vm_realm *realm,
 	const void *key,
-	const struct vm_string *source,
+	vm_value source,
 	unsigned how,
 	vm_value *result)
 {
@@ -308,7 +308,7 @@ global_evaluate_keep(
 
 	/* The source's characters. */
 	wb_units_init(&units);
-	status = vm_string_append_units(source, &units);
+	status = vm_text_append_units(vm_text_of(source), &units);
 	if (status != 0) {
 		wb_units_release(&units);
 		return status;
@@ -350,7 +350,8 @@ global_evaluate_static(
 	unsigned how,
 	vm_value *result)
 {
-	struct vm_string *source;
+	vm_value source;
+	size_t mark;
 	int status;
 
 	/* The code kept under the key, which runs without parsing the text again. */
@@ -359,10 +360,17 @@ global_evaluate_static(
 		return status;
 
 	/* The first time: the text is compiled and its code kept. */
-	source = vm_string_from_utf8(realm->heap, text, size);
-	if (source == NULL)
-		return ENOMEM;
-	return global_evaluate_keep(realm, key, source, how, result);
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &source);
+	status = vm_string_new_utf8(realm->heap, text, size, &source);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	status = global_evaluate_keep(realm, key, source, how, result);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* Succeeded: the completion value. */
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Evaluates source text as global code with source metadata (see js_builtin_evaluate). */
@@ -429,7 +437,8 @@ global_parse_int(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_string *string;
+	const struct vm_text *text;
+	vm_value string;
 	char digits[GLOBAL_NUMERAL_MAX + 1U];
 	uint32_t index;
 	uint32_t length;
@@ -444,8 +453,11 @@ global_parse_int(
 
 	UNUSED_PARAMETER(this_value);
 
+	/* Keeps the converted string in a slot across radix coercion. */
+	vm_pin_local(realm->heap, &string);
+
 	/* The string, and the radix. */
-	status = vm_to_string(realm, js_argument(args, count, 0), &string);
+	status = vm_value_to_string(realm, js_argument(args, count, 0), &string);
 	if (status != 0)
 		return status;
 	status = vm_to_int32(realm, js_argument(args, count, 1), &radix);
@@ -454,9 +466,10 @@ global_parse_int(
 
 	/* Blanks, then a sign. */
 	*result = vm_value_double(NAN);
-	index = global_skip_space(string, 0);
+	text = vm_text_of(string);
+	index = global_skip_space(text, 0);
 	negative = 0;
-	unit = global_unit(string, index);
+	unit = global_unit(text, index);
 	if (unit == '-' || unit == '+') {
 		if (unit == '-')
 			negative = 1;
@@ -475,8 +488,8 @@ global_parse_int(
 	}
 
 	/* The prefix 0x or 0X. */
-	unit = global_unit(string, index);
-	next = global_unit(string, index + 1U);
+	unit = global_unit(text, index);
+	next = global_unit(text, index + 1U);
 	if (strip_prefix && unit == '0' && (next | 0x20U) == 'x') {
 		index += 2U;
 		radix = 16;
@@ -485,7 +498,7 @@ global_parse_int(
 	/* The digits in the radix. */
 	length = 0;
 	for (;;) {
-		unit = global_unit(string, index);
+		unit = global_unit(text, index);
 		digit = global_digit(unit, radix);
 		if (digit < 0)
 			break;
@@ -521,7 +534,8 @@ global_parse_float(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_string *string;
+	const struct vm_text *text;
+	vm_value string;
 	char numeral[GLOBAL_NUMERAL_MAX + 1U];
 	static const char infinity[] = "Infinity";
 	uint32_t index;
@@ -537,14 +551,18 @@ global_parse_float(
 
 	UNUSED_PARAMETER(this_value);
 
+	/* Keeps the converted string in a slot during ToString. */
+	vm_pin_local(realm->heap, &string);
+
 	/* The string, blanks skipped, and a sign. */
-	status = vm_to_string(realm, js_argument(args, count, 0), &string);
+	status = vm_value_to_string(realm, js_argument(args, count, 0), &string);
 	if (status != 0)
 		return status;
 	*result = vm_value_double(NAN);
-	index = global_skip_space(string, 0);
+	text = vm_text_of(string);
+	index = global_skip_space(text, 0);
 	negative = 0;
-	unit = global_unit(string, index);
+	unit = global_unit(text, index);
 	if (unit == '-' || unit == '+') {
 		if (unit == '-')
 			negative = 1;
@@ -553,7 +571,7 @@ global_parse_float(
 
 	/* Infinity, spelled out. */
 	for (letter = 0; letter < 8U; letter++) {
-		unit = global_unit(string, index + letter);
+		unit = global_unit(text, index + letter);
 		if (unit != (uint16_t)infinity[letter])
 			break;
 	}
@@ -569,13 +587,13 @@ global_parse_float(
 
 	/* The digits and an optional point with more digits. */
 	length = 0;
-	digits = global_copy_digits(string, &index, numeral, &length);
-	unit = global_unit(string, index);
+	digits = global_copy_digits(text, &index, numeral, &length);
+	unit = global_unit(text, index);
 	if (unit == '.' && length < GLOBAL_NUMERAL_MAX) {
 		numeral[length] = '.';
 		length++;
 		index++;
-		digits += global_copy_digits(string, &index, numeral, &length);
+		digits += global_copy_digits(text, &index, numeral, &length);
 	}
 
 	/* No digit: NaN. */
@@ -583,13 +601,13 @@ global_parse_float(
 		return 0;
 
 	/* An exponent only when it has digits. */
-	unit = global_unit(string, index);
+	unit = global_unit(text, index);
 	if ((unit | 0x20U) == 'e' && length + 2U < GLOBAL_NUMERAL_MAX) {
 		mark = length;
 		numeral[length] = 'e';
 		length++;
 		index++;
-		unit = global_unit(string, index);
+		unit = global_unit(text, index);
 		if (unit == '+' || unit == '-') {
 			numeral[length] = (char)unit;
 			length++;
@@ -597,7 +615,7 @@ global_parse_float(
 		}
 
 		/* The exponent digits; none drops the e. */
-		exponent_digits = global_copy_digits(string, &index, numeral, &length);
+		exponent_digits = global_copy_digits(text, &index, numeral, &length);
 		if (exponent_digits == 0)
 			length = mark;
 	}
@@ -671,20 +689,26 @@ global_eval(
 {
 	vm_value source;
 	int is_string;
+	int is_code;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
 
-	/* Anything but a string is its own value. */
+	/* Anything but a string is its own value, but one the host says stands for code (which args[0] keeps). */
 	source = js_argument(args, count, 0);
 	*result = source;
+	is_code = 0;
 	is_string = vm_value_is_string(source);
-	if (!is_string)
-		return 0;
+	if (!is_string) {
+		if (realm->code_like != NULL)
+			is_code = realm->code_like(realm, source, &source);
+		if (!is_code)
+			return 0;
+	}
 
 	/* The string as global code, with the global object as this. */
 	status = global_run_eval(realm, (const struct vm_string *)vm_value_as_cell(source), NULL, VM_VALUE_UNDEFINED,
-	    vm_value_cell(realm->shown), NULL, result);
+	    vm_value_cell(realm->shown), is_code, NULL, result);
 	if (status != 0)
 		return status;
 
@@ -700,6 +724,7 @@ global_direct_eval(
 	vm_value record,
 	vm_value env,
 	vm_value this_value,
+	int trusted,
 	struct vm_function *caller,
 	vm_value *result)
 {
@@ -707,7 +732,7 @@ global_direct_eval(
 
 	/* The string in the scopes of its call. */
 	status = global_run_eval(realm, (const struct vm_string *)vm_value_as_cell(source),
-	    (const struct vm_string *)vm_value_as_cell(record), env, this_value, caller, result);
+	    (const struct vm_string *)vm_value_as_cell(record), env, this_value, trusted, caller, result);
 	return status;
 }
 
@@ -715,7 +740,8 @@ global_direct_eval(
  * Compiles and runs the code of an eval: an indirect one (record NULL) as
  * global code, a direct one inside the scopes its record describes, in
  * the environment of its call and strict when its caller is; stores the
- * completion value.  A syntax error is thrown as a SyntaxError.
+ * completion value.  A syntax error is thrown as a SyntaxError.  trusted
+ * says that the source stood for code by itself.
  */
 static int
 global_run_eval(
@@ -724,6 +750,7 @@ global_run_eval(
 	const struct vm_string *record,
 	vm_value env,
 	vm_value this_value,
+	int trusted,
 	struct vm_function *caller,
 	vm_value *result)
 {
@@ -739,6 +766,9 @@ global_run_eval(
 	uint16_t flags;
 	int kind;
 	vm_value caller_value;
+	vm_value source_value;
+	vm_value record_value;
+	unsigned asked;
 	size_t mark;
 	int status;
 
@@ -750,16 +780,37 @@ global_run_eval(
 	mark = vm_pin_enter(realm->heap);
 	caller_value = vm_value_cell(caller);
 	vm_pin_argument(realm->heap, &caller_value);
-	vm_pin_argument(realm->heap, &env);
+	site.env = VM_VALUE_EMPTY;
+	if (record != NULL && env != VM_VALUE_UNDEFINED)
+		site.env = env;
+	vm_pin_argument(realm->heap, &site.env);
 	vm_pin_argument(realm->heap, &this_value);
+	source_value = vm_value_cell(source);
+	vm_pin_argument(realm->heap, &source_value);
+	record_value = VM_VALUE_EMPTY;
+	if (record != NULL)
+		record_value = vm_value_cell(record);
+	vm_pin_argument(realm->heap, &record_value);
 
-	/* The host may refuse to make code out of a string (a Content-Security-Policy without 'unsafe-eval'). */
+	/*
+	 * The host may refuse to make code out of a string (a Content-Security-Policy without 'unsafe-eval', or one that
+	 * requires trusted values); its script may run, so the strings are taken from their slots again after it.
+	 */
 	*result = VM_VALUE_UNDEFINED;
 	if (realm->compile_strings != NULL) {
-		status = realm->compile_strings(realm, source);
+		asked = 0U;
+		if (trusted)
+			asked = VM_COMPILE_TRUSTED;
+		status = realm->compile_strings(realm, source, asked);
 		if (status != 0)
 			return vm_pin_return(realm->heap, mark, status);
 	}
+
+	/* The two strings where they are now: the policy may have made cells. */
+	source = (const struct vm_string *)vm_value_as_cell(source_value);
+	if (record != NULL)
+		record = (const struct vm_string *)vm_value_as_cell(record_value);
+	site.record = record;
 
 	/* The source's characters. */
 	wb_units_init(&units);
@@ -771,8 +822,6 @@ global_run_eval(
 
 	/* Strict and scoped as its caller (a direct eval). */
 	how = 0;
-	site.record = record;
-	site.env = NULL;
 	if (record != NULL) {
 		flags = vm_string_at(record, 0);
 		if ((flags & VM_EVAL_RECORD_STRICT) != 0U)
@@ -783,8 +832,10 @@ global_run_eval(
 			how |= JS_PARSE_NEW_TARGET;
 		if ((flags & VM_EVAL_RECORD_FIELD) != 0U)
 			how |= JS_PARSE_NO_ARGUMENTS;
-		if (env != VM_VALUE_UNDEFINED)
-			site.env = (struct vm_env *)vm_value_as_cell(env);
+		if ((flags & VM_EVAL_RECORD_SUPER) != 0U)
+			how |= JS_PARSE_SUPER;
+		if ((flags & VM_EVAL_RECORD_SUPER_CALL) != 0U)
+			how |= JS_PARSE_SUPER_CALL;
 	}
 
 	/* The tree, then the code (the tree's names point into the characters, which are kept until then). */
@@ -841,15 +892,17 @@ global_run_eval(
 /* Skips white space and line terminators from an index; reports the index after them. */
 static uint32_t
 global_skip_space(
-	const struct vm_string *string,
+	const struct vm_text *text,
 	uint32_t index)
 {
+	size_t length;
 	uint16_t unit;
 	int blank;
 
 	/* While the character is a blank. */
-	while (index < string->length) {
-		unit = vm_string_at(string, index);
+	length = vm_text_length(text);
+	while (index < length) {
+		unit = vm_text_at(text, index);
 		blank = vm_is_space(unit);
 		if (!blank)
 			break;
@@ -922,21 +975,24 @@ global_define_both(
 /* Reports a string's code unit at an index, or 0 past its end. */
 static uint16_t
 global_unit(
-	const struct vm_string *string,
+	const struct vm_text *text,
 	uint32_t index)
 {
+	size_t length;
+
 	/* Past the end. */
-	if (index >= string->length)
+	length = vm_text_length(text);
+	if (index >= length)
 		return 0;
 
 	/* The unit. */
-	return vm_string_at(string, index);
+	return vm_text_at(text, index);
 }
 
 /* Copies a run of decimal digits into a numeral (up to its size); reports how many there were. */
 static uint32_t
 global_copy_digits(
-	const struct vm_string *string,
+	const struct vm_text *text,
 	uint32_t *index,
 	char *numeral,
 	uint32_t *length)
@@ -947,7 +1003,7 @@ global_copy_digits(
 	/* Each digit from the index. */
 	count = 0;
 	for (;;) {
-		unit = global_unit(string, *index);
+		unit = global_unit(text, *index);
 		if (unit < '0' || unit > '9' || *length >= GLOBAL_NUMERAL_MAX)
 			break;
 		numeral[*length] = (char)unit;

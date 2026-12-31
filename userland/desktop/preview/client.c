@@ -62,46 +62,71 @@ preview_start(
 	const struct preview_request *request,
 	struct preview_job *job)
 {
-	unsigned char head[5];
-	struct stat status;
-	ssize_t got;
-	int written;
-	int regular;
 	int error;
-	int pdf;
 	int fd;
 
-	/* The input: a regular file, opened without waiting. */
+	/* The input, opened without waiting. */
 	memset(job, 0, sizeof(*job));
 	fd = open(input, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
 	if (fd < 0)
 		return errno;
-	error = fstat(fd, &status);
-	regular = error == 0 && S_ISREG(status.st_mode);
-	if (!regular) {
-		(void)close(fd);
-		return EINVAL;
-	}
 
-	/* How long it may take: a PDF longer. */
-	got = pread(fd, head, sizeof(head), 0);
-	pdf = got == (ssize_t)sizeof(head) && memcmp(head, "%PDF-", sizeof(head)) == 0;
-	job->limit_ms = PREVIEW_LIMIT_MS;
-	if (pdf)
-		job->limit_ms = PREVIEW_LIMIT_PDF_MS;
+	/* The preview, which takes the input over and looks at it first. */
+	error = preview_start_open(fd, output, request, 0U, job);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the preview is being made. */
+	return 0;
+}
+
+/*
+ * Starts a preview of an input already open for reading into an output file
+ * (as preview_start).  The descriptor is taken over whatever happens.
+ *
+ * A limit of 0 has the input looked at here: it must be a regular file, and
+ * its first bytes tell how long the child may take.  Another limit is used
+ * as it is, by a caller that looked at the input already, and nothing is
+ * then asked of the input on this thread.
+ */
+int
+preview_start_open(
+	int input,
+	const char *output,
+	const struct preview_request *request,
+	uint64_t limit_ms,
+	struct preview_job *job)
+{
+	struct stat status;
+	int written;
+	int regular;
+	int error;
+
+	/* Looked at only when the caller did not: a regular file only. */
+	memset(job, 0, sizeof(*job));
+	if (limit_ms == 0U) {
+		error = fstat(input, &status);
+		regular = error == 0 && S_ISREG(status.st_mode);
+		if (!regular) {
+			(void)close(input);
+			return EINVAL;
+		}
+		limit_ms = preview_limit_ms(input);
+	}
+	job->limit_ms = (unsigned)limit_ms;
 
 	/* The output, made for the preview. */
 	written = open(output, O_CREAT | O_TRUNC | O_WRONLY | O_CLOEXEC, 0600);
 	if (written < 0) {
 		error = errno;
-		(void)close(fd);
+		(void)close(input);
 		return error;
 	}
 
 	/* The child (or this process); both files are its alone from here. */
 	job->started_ms = client_clock_ms();
-	error = preview_spawn(fd, written, request, &job->child, &job->status);
-	(void)close(fd);
+	error = preview_spawn(input, written, request, &job->child, &job->status);
+	(void)close(input);
 	(void)close(written);
 	if (error != 0)
 		return error;
@@ -115,6 +140,32 @@ preview_start(
 
 	/* Succeeded: the preview is being made. */
 	return 0;
+}
+
+/*
+ * Tells how long a preview of an input may take, in milliseconds: a PDF
+ * takes longer than a picture, told by the input's first bytes.
+ */
+uint64_t
+preview_limit_ms(
+	int input)
+{
+	unsigned char head[5];
+	ssize_t got;
+	int differs;
+
+	/* The first bytes, read without moving the input's place. */
+	got = pread(input, head, sizeof(head), 0);
+	if (got != (ssize_t)sizeof(head))
+		return PREVIEW_LIMIT_MS;
+
+	/* A PDF's mark. */
+	differs = memcmp(head, "%PDF-", sizeof(head));
+	if (differs == 0)
+		return PREVIEW_LIMIT_PDF_MS;
+
+	/* Anything else is a picture. */
+	return PREVIEW_LIMIT_MS;
 }
 
 /*
@@ -216,10 +267,10 @@ preview_picture(
 }
 
 /*
- * Starts a preview of a file without waiting for it (ws177-p010): its
- * output is a new temporary file only this process knows.  Returns 0 with
- * the pending picture, which preview_picture_follow follows, or an errno
- * value (nothing is then pending).
+ * Starts a preview of a file without waiting for it: its output is a new
+ * temporary file only this process knows.  Returns 0 with the pending
+ * picture, which preview_picture_follow follows, or an errno value (nothing
+ * is then pending).
  */
 int
 preview_picture_begin(
@@ -324,12 +375,12 @@ preview_picture_cancel(
 }
 
 /*
- * Asks keiland-preview what a media file is (--info) and reads its answer
- * (ws157-p013): the input is a descriptor of a regular file (read by the
- * child from its start, whatever its offset), the output a temporary file
- * only this process knows.  Returns 0 with *info, the child's status as
- * an errno value (preview_status_error), EPROTO for an answer that is not
- * --info's, or an errno value.
+ * Asks keiland-preview what a media file is (--info) and reads its answer:
+ * the input is a descriptor of a regular file (read by the child from its
+ * start, whatever its offset), the output a temporary file only this process
+ * knows.  Returns 0 with *info, the child's status as an errno value
+ * (preview_status_error), EPROTO for an answer that is not --info's, or an
+ * errno value.
  */
 int
 preview_info_read(

@@ -50,12 +50,17 @@ Settings and the compositor) link only `LIBONLINE_CORE_SOURCES`.
   byte.  Only `GET` follows `301`/`302`/`303`/`307`/`308` redirects (at most 5
   hops, `https://` only, preserving `Range` and `If-Range`).  If any redirect
   leaves the host allowlist, `Authorization` is stripped permanently and never
-  re-attached even if a later redirect returns to an allowed host.
+  re-attached even if a later redirect returns to an allowed host.  A request
+  with `stay` set follows none: the redirect is its answer, also for `GET`
+  (`accountd` asks this, so a token is never carried to another server).
 - **Framing, limits and `sent`**: incoming responses skip up to 8 non-`101`
   `1xx` interim blocks, cap headers at 64 KiB and 100 lines, reject `Content-Length`
   combined with `Transfer-Encoding` or conflicting `Content-Length` values, and
   treat mid-body disconnects or close-delimited responses lacking TLS
-  `close_notify` as `EPROTO`.  `reply->sent` is set immediately before the
+  `close_notify` as `EPROTO`.  Such a body also sets `reply->cut`, so a caller
+  can tell a lost connection from a malformed answer.  Two `Content-Length`
+  headers that say the same length are accepted unless the request sets
+  `one_length`.  `reply->sent` is set immediately before the
   first `SSL_write` and preserved (along with `reply->status` when already
   parsed) on every error return so callers can distinguish unsent failures from
   ambiguous writes.  All request, credential, header and response working
@@ -77,6 +82,57 @@ Settings and the compositor) link only `LIBONLINE_CORE_SOURCES`.
   `PUT`, `PATCH` and `DELETE` always open a new connection and never retry,
   though their clean keep-alive connections may remain in the pool for later
   reads.
+
+### Account cache and service sessions (`accounts.[ch]` and `session.[ch]`)
+
+`ol_accounts` (`userland/desktop/libonline/accounts.[ch]`) holds one process-wide
+connection to `accountd` over `kl_online_accounts_*`.  A single dedicated
+worker thread runs `kl_online_accounts_wait` and `kl_online_accounts_take`
+and dispatches replies to callers waiting on a `CLOCK_MONOTONIC` condition
+variable:
+
+- **Last-known-good snapshot**: `known` remains `0` until at least one `LIST`
+  completes with `KL_ONLINE_OK`.  Across `LOST` and failed `LIST` replies, the
+  prior account snapshot is retained rather than cleared to empty, and
+  `LOST` wakes every in-flight `ol_accounts_token` waiter immediately with
+  `KL_ONLINE_FAILED`.  The caller's `changed` callback runs outside internal
+  locks only when the snapshot actually differs.
+- **Bounded token waits**: `ol_accounts_token` waits up to 40 seconds and
+  invokes `kl_online_accounts_cancel` if the caller's `ol_cancel` or the
+  deadline fires.
+
+`ol_session` (`userland/desktop/libonline/session.[ch]`) coordinates all
+requests for one account and one use across threads:
+
+- **FIFO gating and leaky budget**: callers enter in FIFO arrival order,
+  waiting on the session's shared `wait_until` deadline, `parallel` active
+  request limit, and a 60-second per-minute `budget` bucket capped at `budget
+  / 6` at any instant.  Requests whose `cost` exceeds the bucket capacity pass
+  once the bucket is full so they never starve indefinitely.
+- **Credentials and 401 refresh**: non-`OL_CALL_PLAIN` calls check
+  `ol_http_host_allowed` before requesting credentials or sending bytes,
+  failing immediately with `OL_BROKEN` if the URL leaves the allowlist.
+  Bearer tokens are cached in memory while more than 60 seconds remain and
+  wiped on `ol_session_stop`, `CHANGED`, disabled use, or `401`.  Passwords
+  (`password == 1`) are never cached (`until == 0`), are fetched per call, and
+  select either the `user` string (`OL_NAME_USER`) or full account address
+  (`OL_NAME_ADDRESS`) for HTTP Basic.  An authenticated `401` refreshes once
+  with the rejected `serial` and retries the request; a second `401` returns
+  `OL_SERVER` and delays the session for 5 minutes.
+- **Outcome classification and backoff**: `OL_CALL_WRITE` failures after
+  `sent == 1` (including `0`, `5xx` other than `503`, and truncated `2xx`
+  bodies) map to `OL_UNKNOWN` and are never retried inside the session.
+  `OL_WAIT`, `OL_SERVER` and `OL_OFFLINE` extend the shared `wait_until` with
+  0 to 20 percent jitter (`423` Locked returns `OL_REFUSED` with `word`
+  `"locked"` without delaying the session); read calls retry internally up to
+  twice when the wait is 60 seconds or less.
+- **Sanitized details and logging**: error codes and `error.message` are
+  extracted from JSON (`error.innerError.code`, `error.code`,
+  `error.errors[0].reason`, `error.status`, or string `error`) or XML
+  (`valid-sync-token`), scrubbed with `ol_detail_clean` against the sent
+  secret, URL and query string, and never logged.  `ol_log_call()` emits one
+  line containing only service kind, method, status, classification, sanitized
+  word, elapsed milliseconds and byte count.
 
 ## The store
 
@@ -267,6 +323,95 @@ modifying the underlying parser:
   clamping leap second `:60` to `59`, and rejecting timestamps without an
   offset.
 
+## Marks and pages
+
+Incremental synchronization (`sync.h`, `sync-core.c`, `sync.c`) keeps an
+opaque per-stream mark under `m/<stream>` and individual items under
+`i/<stream>/<id>` (percent-encoded for `%`, `/` and control bytes via
+`ol_key`, capped at 512 bytes).  Every stored item begins with a 12-byte
+header (`L` or `X`, 10-digit decimal generation, and `\n`).
+
+- **Atomic page commits**: each fetched page is committed in a single database
+  transaction alongside `m/<stream>` and optional `page.extra` keys under the
+  queue lock.  Empty pages with a `next` token continue; duplicate consecutive
+  `next` tokens, missing both `next` and `done`, or exceeding 10,000 pages
+  report `OL_BROKEN` without advancing the saved mark.  If a `next` cursor is
+  older than 24 hours, it is discarded back to `done` (or triggers a full sync
+  when no `done` exists).
+- **Full resync and sweep**: scope changes, missing marks, or `OL_MARK_GONE`
+  increment the stream generation strictly above both `m/<stream>` and all
+  existing `i/<stream>/` headers, keep prior items readable while paging in
+  `FULL` phase, and then delete stale-generation items in 1,000-item `SWEEP`
+  batches.  Items touched by waiting queue changes are preserved as `'X'`
+  placeholders until those changes settle or are discarded.  More than three
+  `OL_MARK_GONE` resets within 24 hours pause that stream for 6 hours.
+- **Page-versus-queue overlap**: if a page contains an item settled in the
+  queue after the page request began and its content differs from the store,
+  the page is discarded and refetched with the same mark up to three times; on
+  the fourth overlap the page is committed and `*again` is set to 1.  While
+  any queue change is in flight, committed/deleted page item keys are tracked
+  in memory so queue completion skips overwriting newer service state.
+
+## Waiting changes
+
+Local mutations (`queue.h`, `queue.c`, `queue-run.c`) live under `q/<seq>`
+(20-digit zero-padded sequence) with monotonic sequence numbers tracked in
+`n/last`, outcome deduplication in `u/<uuid>` (retained for 30 days after all
+older queued changes finish; `ol_queue_record` reads what became of a change),
+created-object ID mappings in
+`a/<temporary name>`, and kind-owned multi-step send checkpoints in
+`k/send/<uuid>`.
+
+- **Temporary names**: an object the service has not made yet is named
+  `new-...` (Mail, Files: `new-<uuid>`) or `i/<stream>/new-<uuid>` (Calendar:
+  a 16-character stream and a UUID in lower case, nothing after it); any other
+  name, such as a CalDAV `new-party.ics` under a stream, is the service's
+  (`ol_object_is_new`).  When the change that makes the object is done, its
+  key is written under `a/`, and later changes, discarding, and what an
+  application reads (`ol_pending_read`) follow it
+  (`ol_queue_resolve_object`).
+
+- **Application spool (`incoming/`)**: applications write optional `.data`
+  then `.json` atomically (`temp -> fsync -> rename -> dir fsync`, strictly
+  increasing nanosecond prefixes even across backward clock jumps) and
+  re-`stat` via the account path before reporting success.  The daemon links
+  `.data` into `payload/<uuid>`, commits `q/` + `u/` = `"queued"` + `n/last`
+  atomically, and only then unlinks the `incoming/` files; corrupt or missing
+  spool files become `blocked` (`unreadable`).
+- **Three states and pre-send checks**: only `waiting`, `sending` and
+  `blocked` are persisted.  Entering `sending` commits `tried = 1` and
+  `first_sent` (when `unsure == 0`), clearing `restart` and `twice` on disk.
+  Uncertain outcomes (`OL_UNKNOWN`, 2xx `OL_BROKEN`, `sending` at open, or
+  `damaged`) set `unsure = 1`, cleared only by `OL_PROBE_NOT_DONE`.  Before
+  sending, `OL_HOW_PROBE` (and `OL_HOW_KEYED` when `restart == 1` or
+  `first_sent` is absent, future, or over 1 hour old) runs `probe`; `restart
+  == 1` runs `now` -> `same` before re-sending.  `twice == 1` is honored only
+  for `blocked` (`unknown`) user retries and cleared on `sending`, `blocked`,
+  or damaged reopens.
+- **Dependencies, joining and isolation**: same-object changes run strictly
+  in sequence order; `after[]` waits on `u/` (`"needs"` if discarded); and
+  `waits` handles dynamic dependencies without cycles (`"failing"` after five
+  invalid answers).  `join` merges eligible trailing edits (`waiting` with
+  `tried == 0`), stuck `blocked` items (U8), and failing sends with waiting
+  followers (U11), respecting `OL_HOW_JOINS` when `unsure == 1`.  `OL_FULL`
+  pauses only payload-bearing changes for 30 minutes, `outcome->apart != 0`
+  pauses only that `op`, and `ENOSPC` result commits stay save-pending in
+  memory without resending over the network.
+- **Waits of the whole queue**: an outcome of `OL_WAIT`, `OL_SERVER` or
+  `OL_OFFLINE` without `apart` holds back every change until `retry_at`,
+  which the session grows by its own backoff, or for one minute when no time
+  was named; `ol_queue_run` then goes on by itself.  `OL_SIGN_IN` and
+  `OL_DENIED` hold the queue until `ol_queue_wake`, because the user has to
+  act.
+- **Known limits**: (1) if the database is lost completely and the system wall
+  clock also moved backward, newly generated sequence numbers cannot be
+  guaranteed to exceed previously reported `n/last` values; (2) if the wall
+  clock moves backward while the daemon is stopped, elapsed time against
+  `first_sent` may appear shorter than 1 hour; (3) on a damaged database
+  where `q/` deletion frames were lost, resurrected `OL_HOW_REPEAT` changes
+  re-apply their stored value (and if later edits were lost, an older value
+  can win).
+
 ## When a change cannot be saved
 
 When a local change cannot be applied at the service, one stuck item must not
@@ -351,3 +496,250 @@ caller text:
   `HH:MM` / HTTP status / code, quoted message text, decimal byte progress and
   attempt count, and request ID), omitting empty lines so on-screen display and
   clipboard copy produce the exact same text.
+
+## The daemons
+
+Each service kind (`mail`, `calendar`, `cloud`) runs as its own synchronization
+daemon driven by a single `struct ol_daemon_kind` descriptor passed to
+`ol_daemon_main` (`userland/desktop/libonline/daemon.[ch]`), paired with the
+UNIX control socket protocol in `userland/desktop/libonline/control.[ch]`:
+
+- **Control socket (`control.[ch]`, CORE)**: binds `$HOME/.local/share/keiland/<kind>/control.sock`
+  (`0600`, peer UID verified via `getpeereid`, rejecting paths past
+  `sockaddr_un.sun_path` with `ENAMETOOLONG`), caps concurrent clients at 16
+  and per-client output buffers at 256 KiB (closing stalled readers), frames
+  every message with a 16-byte little-endian header (`0x31434c4f`, version 1,
+  op, JSON length up to 64 KiB, request ID), and coalesces `WATCH` status
+  and store-changed notifications to at most once every 200 ms.  `ol_watch`
+  follows multiple kinds on a single background thread with 1..30 s
+  reconnect backoff, retaining prior `accounts` with `running == 0` while
+  disconnected and expiring unattached requests after 5 s with `ENOTCONN`.
+- **Single-instance startup and shutdown**: sets `umask(077)`, disables core
+  dumps (`RLIMIT_CORE = 0`), ignores `SIGPIPE`, acquires an exclusive
+  `flock(LOCK_EX | LOCK_NB)` on `<kind>/lock` (exiting `75` if already held),
+  and routes `SIGTERM`/`SIGINT` through a self-pipe on the main thread (exiting
+  `76` within 3 seconds).  Clean exit `0` occurs only when `known == 1`, no
+  accountd target, `extra` account, or account directory exists, and
+  `kind->background` is not `1` for 60 seconds.
+- **A kind's commands**: an operation from `256` up that `urgent` passes on runs
+  `kind->command` on a second thread of the account, one at a time in order, so a
+  round waiting for the service does not hold it; that thread ends before the last `end`.
+- **Account lifecycle and adoption**: keeps `<kind>/held` on disk whenever at
+  least one account directory exists.  While `known == 0`, `extra` accounts
+  sync normally and existing accountd directories remain readable on the
+  control socket in `waiting` without adding, adopting or removing entries.
+  When an account appears, existing inactive/`missing` directories matching the
+  same ID or `(service, address)` are adopted before creating a new directory
+  (`ol_db_open` -> `ol_queue_open` -> `ol_queue_hold("returned")` ->
+  `ol_sync_reset` on all streams -> `account.json` -> close -> `rename`), and
+  disappearances enter `missing` after 60 seconds without deleting data.
+- **Extra reloads, damage, `ENOTSUP` and `EIO`**: reloads `kind->extra` on
+  `SYNC`, `ol_daemon_accounts_changed` and every 60 seconds (preserving prior
+  accounts if `extra` fails with `errno != 0`), restarting only workers whose
+  account fields or `settings` text changed (`end` completes before the new
+  `begin`, deferring incoming control requests during restart).  Damaged
+  tables reset all streams and clear `ol_db_damage_done` only after `begin`
+  returns `0`, `n/begin` preserves `ol_worker_damaged` across missing-`n/last`
+  restarts, `OLDB0002` (`ENOTSUP`) leaves files untouched with `broken`/`newer`,
+  and runtime `EIO` triggers `end` -> reopen -> `begin`.  A kind says why its
+  `begin` or `round` is about to fail with `ol_worker_reason` (a word of
+  `words.c`), which the status then carries with `broken` until the next `begin`.
+- **Pause persistence and isolation**: `PAUSE`/`RESUME` persist atomically
+  via `control.json` (`temp -> fsync -> rename`), stopping automatic `round`
+  and `ol_queue_run` while still collecting `incoming/` via `TAKE` and
+  running user `urgent`/`command` calls.  `outcome->apart != 0` surfaces
+  the op's error word without altering `phase`, polling intervals or `round`.
+- **Compositor supervision and status (`online-daemons.c`, `online-bar.c`,
+  `online-zedbsd.c`)**: inside an unlocked/active user session, the compositor
+  watches account lists from `accountd` and manages `mailsync`,
+  `calendarsync`, `cloudsync` and `remotefilesd` (held only: no account starts
+  it) lifecycles (restarting after idle exit `0`
+  or lock contention `75` in 60 seconds, backing off crash loops from 2
+  seconds to 10 minutes after four failures in 60 seconds, and avoiding tight
+  respawns for missing executables). When at least one readable Storage
+  account and an executable `cloudsync` exist and the session is unlocked, the
+  compositor lazily opens `kl_backend_online_status_open`, displays the Cloud
+  Storage icon with 2-second start / 1-second linger busy hysteresis, and
+  exposes a 1-line status row and pause switch in the status panel.
+
+## Leaving an account
+
+Removing an account or turning off a use follows a fail-closed, two-phase
+sequence split between `keep.[ch]` (CORE), `leave.[ch]` (NET) and `daemon.[ch]`:
+
+- **Local copy staging (`keep.[ch]`, CORE)**: writes exported unsent items and
+  out-of-queue drafts under `<parent>/.part-<hex>/`, deduplicates directory
+  names (`<name>`, `<name> (2)`, ...), verifies per-file written bytes and
+  rejects `ENOSPC` / `EIO` / cancellation without leaving partial exports,
+  streams files in 64 KiB chunks while re-checking cancel hooks and verifying
+  exported file sizes and contents before `fsync`-ing each file and
+  atomically renaming `.part-<hex>/` to the final export directory.
+- **Control operations (ops `13..18`)**:
+  - `UNSENT` (op `13`): drains `incoming/`, counts copyable vs non-copyable
+    unsent items and out-of-queue work via `kind->unsent`, returns `through`,
+    total `bytes`, `lost` count, `stay` token, `keep` directory status
+    (`keep_dir`, `keep_name`, `keep_mark`) and item breakdown.
+  - `HOLD` (op `14`, optional `use` `0`/`1`): pauses worker round/queue
+    execution cleanly (`kind->hold(worker, 1)` on hold-capable kinds, returning
+    `EBUSY` if an in-progress write exists) and binds the hold to the calling
+    client ID; disconnecting or daemon restart releases the hold cleanly.
+  - `KEEP` (op `15`): runs `kind->keep` to stage an external copy, caches
+    `k/keep` (`through`, `mark`, `parent`, `name`) so repeated calls with
+    unchanged state reuse the existing export, and reports updated `lost`.
+  - `FORGET` (op `16`): verifies `through` via `ol_queue_beyond`, verifies
+    `stay` against `<id>/stay.json` (returning `ECANCELED` on mismatch),
+    persists `<id>/forget.json` (`use`, `through`, `stay`, `time`), and calls
+    `kind->forget` (removing `forget.json` if it rejects with `EAGAIN`/`EBUSY`).
+  - `UNFORGET` (op `17`) and `RELEASE` (op `18`): remove `forget.json` and
+    release the hold (`kind->hold(worker, 0)`), resuming sync.
+- **Evaluation and two-phase purge (`leave.[ch]`, NET)**: deletes an account
+  directory only when all four conditions hold on freshly re-read disk state:
+  (1) `forget.json` is valid and `stay` still matches `stay.json` (or both
+  absent), (2) `known == 1` and the account or marked `use` is absent from
+  the account list (otherwise waiting for client disconnect + 60 s grace
+  before calling `ol_queue_hold(..., "returned")` and removing `forget.json`),
+  (3) `ol_queue_beyond` shows no changes past `through`, and (4) after
+  `kind->end` (with store kept open), `kind->forget` returns `0` (`EBUSY`
+  keeps `<id>/` in `held` and retries at 1 s then 30 s).  Purge then closes
+  DB/queue handles, renames `<id>/` to `purge-<id>/` and `fsync`s, re-checks
+  `incoming/` and `stay.json` (rolling back `purge-<id>/` to `<id>/` and
+  holding `returned` if anything appeared), atomically renames to
+  `gone-<id>-<16hex>/` as the commit point, and recursively removes contents
+  without following symlinks or crossing mount boundaries (`account.json`
+  last).  Startup `ol_leave_startup_cleanup` completes leftover `gone-*`
+  deletions and restores interrupted `purge-<id>/` directories before
+  reconciliation and adoption run.
+
+## Settings' Online Accounts page
+
+Settings follows the daemons with `ol_watch` while its Online Accounts page (the
+Cloud page in the code and below) is open
+(`userland/desktop/settings/cloud.c`), only those whose program is installed.
+Under an account's switches, each use turned on has one line, the first of
+these that holds (`se_cloud_sync_line`): none for an account that waits for a
+sign-in (the card asks for it); a daemon that does not run; a removal under
+way (`held`, `keeping`); syncing stopped, with the changes kept; changes the
+service did not take, naming the app that shows them; a refused or full
+account; a damaged, newer or unwritable record; a cloud folder that cannot be
+made; offline; a synchronization under way or changes being sent; never
+synced; and the last synchronization, today's by the time and another day's by
+the date.
+
+The card's **Sync Now** sends `SYNC` to the running daemons of the uses turned
+on; **Stop Syncing** and **Start Syncing** send `PAUSE` and `RESUME` to every
+running daemon, so a use turned on later starts the same way.  A request
+refused is said on the card for five seconds.  The Welcome's Accounts step
+shows neither lines nor buttons.
+
+### Removing with the copies (`cloud-leave.c`)
+
+On zedBSD, removing an account, turning off a use and erasing a copy left
+behind go through one state machine over a popup.  Only the daemons whose
+directory has a record of the account are asked, and Settings never removes a
+copy itself.  The steps are: `UNSENT` to each (90 s); a question when something
+has not reached the service (copy it, or go without, or cancel); `HOLD` (retried
+while busy); `UNSENT` again, asked once more if more would be lost than shown;
+`KEEP` when a copy is wanted; `FORGET` to every one; only then `remove` or
+`set_uses` at the account service.  A failure or a lost connection is taken
+back with `UNFORGET` and `RELEASE`, and the account service is asked nothing it
+was not already asked.  A connection lost while the account service works is
+settled by reading the list again.
+
+Enter decides nothing when something would be lost: the answers are chosen by
+a button (Tab and Space, or a press).  When a daemon does not answer, the
+account may be removed leaving the copies: a new `stay.json` is written into
+every directory of the account (synced) before the account service is asked,
+and nothing is asked if one cannot be written.
+
+The page shows a card for a copy whose account is not in the list (**Erase the
+Copy**), and, under a use that is off, the copy kept with the same button.
+
+### Files that could not be synced (`cloud-files.c`, `page-cloud-files.c`)
+
+When the cloud daemon tells of files it could not sync, the accounts' page has
+a card that counts them; its **Show** opens a view of the page (`settings
+cloud files` opens it directly).  The list is `FILES` `{"section":"failed"}`,
+all pages of it (`after` the last key) up to 10,000 rows while the view is
+shown and the first page for the card, asked only while the page is shown, at
+most once a second after the daemon's status or store changes; the old rows
+stay until the new list is whole.  Rows are known by account and key, so the
+open row, the keyboard and the scroll survive a renewal and every request
+names the row it was drawn for.  Only the rows in the pane are drawn.
+
+The user's rows come first ("Needs your attention"), then those tried again by
+themselves (the automatic words, `busy`, `offline`, `service` and failed
+downloads).  A row opens to what helps, the buttons of its `can` (`AGAIN`,
+`RENAME`, `MOVE_LOCAL`, `DROP`) and the service's details with **Copy**, which
+copies the sanitized detail lines only.  Renaming and discarding ask in a
+popup; Enter keeps the file.  A daemon that does not run fades the rows and
+takes their buttons.  No file name is logged.  On a desktop without the
+daemons `cloud-files-none.c` is linked and the list is empty.
+
+## Tests
+
+Host test suites validate `libonline` under AddressSanitizer,
+UndefinedBehaviorSanitizer and ThreadSanitizer using local `127.0.0.1`
+loopback servers and `tests/accountd-fake.c`:
+
+- `tests/online-fake/server.py` and `tests/online-fake/sample.py` (sourced via
+  `tests/online-fake.sh`) provide a modular TLS 1.2+ fake service with a
+  plain HTTP control port (`/plan`, `/tokens`, `/change`, `/stats`, `/data`)
+  for fault injection (`status`, `retry_after`, `reason`, `delay_ms`,
+  `cut_before`, `cut_after`, `cut_body`, `bad_json`, `expire_mark`,
+  `wrong_host_next`) without logging or recording tokens, bodies or queries.
+- `tests/online-session-host-test.sh` exercises the classification table,
+  `401` refresh and `serial` handling, shared `Retry-After` gating across
+  threads, `parallel` and `budget` bounds, `cut_after` non-retry semantics,
+  `accountd` loss/restart recovery, `wrong_host_next` and `EINVAL` handling,
+  Basic `OL_NAME_USER`/`OL_NAME_ADDRESS` switching, per-call password fetching,
+  200 ms cancellation/stop bounds, secret/query scrubbing in `outcome.text`,
+  and log confidentiality.
+- `tests/online-sync-host-test.sh` exercises incremental page fetches, empty
+  and 10,000-page bounds, `extra` atomic commits, `OL_MARK_GONE` 6-hour
+  throttling, `SWEEP` and `'X'` preservation, overlap retries, and `ol_key`
+  encoding under ASan+UBSan.
+- `tests/wayland-online-status-host-test.sh` and
+  `tests/wayland-online-daemons-host-test.sh` and
+  `tests/wayland-online-bar-host-test.sh` verify the backend `ol_watch` wrapper
+  (under ASan+UBSan and TSan), compositor daemon supervision/backoff/missing
+  binary handling, and Cloud Storage bar icon, hysteresis, pause rollback, and
+  status-panel row rendering.
+- `tests/online-queue-host-test.sh` verifies CORE-only linking (no TLS or
+  OpenSSL dependencies), all transition/crash rows (`T`, `S`, `R`, `O`, `U`,
+  `A`, `W`, `J`, `C`), `OL_HOW_JOINS`, `apart` isolation, 2,000 randomized
+  scenarios, and concurrent `ol_db_watch` operation under ASan+UBSan and
+  TSan.
+- `tests/online-daemon-host-test.sh` exercises `online-sample-daemon.c`,
+  `control.[ch]` and `daemon.[ch]` end-to-end under ASan+UBSan: lock exit 75,
+  `SIGTERM` exit 76 within 3 s, `known == 0` persistence vs idle exit 0,
+  `background` key, `WATCH` coalescing/backoff/`ENOTCONN`, `FRONT`, `urgent`
+  during slow rounds, `PAUSE`/`RESUME` persistence, `extra` reload/restart
+  ordering, `apart` isolation, adoption and `returned` gating, damaged-DB
+  and `EIO` recovery, and `OLDB0002` (`ENOTSUP`) non-destructive handling.
+- `tests/online-keep-host-test.sh` validates `keep.[ch]` under CORE-only linking
+  and full ASan+UBSan (`10,000` files, deep directory trees, 1 GiB sparse
+  file preservation, `ENOSPC` fault injection across every phase, readback
+  corruption detection, duplicate `" (2)"` naming, and crash `.part-`
+  recovery).
+- `tests/online-leave-host-test.sh` validates `leave.[ch]`, `daemon.[ch]`,
+  and `online-sample-daemon.c` end-to-end under ASan+UBSan across hold/disconnect
+  races, `KEEP` and `FORGET` rejection/recovery, two-phase `purge-`/`gone-`
+  crash recovery, `stay.json` races, `OLDB0002` (`ENOTSUP`), symlinks/non-crossed
+  mounts, hold-capable write gating (`EBUSY`/`EROFS`), 500 randomized trials,
+  and log confidentiality.
+- `tests/online-cross-check.sh` cross-compiles all `libonline/*.c` files with
+  `mailer`'s flags for `x86_64`, `rpi5` and `vf2` with zero warnings.
+- `tests/settings-cloud-status-host-test.sh` checks every sentence of the
+  Cloud page's sync lines, and the page against stand-in daemons: opening,
+  losing and finding them, the buttons' and the keyboard's requests, a refusal
+  and its passing, and narrow and wide windows in each language.
+- `tests/settings-cloud-leave-host-test.sh` removes accounts, turns uses off
+  and erases copies on stand-in daemons: each answer of the popup, the steps in
+  order, each failure and what it takes back, leaving the copies of a daemon
+  that does not answer, the cards of copies left, and the popup in narrow and
+  wide windows in each language.
+- `tests/settings-cloud-files-host-test.sh` runs the files view against a
+  stand-in cloud daemon: 0, 1, 33 and 10,000 rows, rows that go and move
+  while fetched, every operation and refusal, both discard popups, the keyboard
+  alone, a daemon that stops, broken answers, no file name in the log, and
+  each language at three sizes.

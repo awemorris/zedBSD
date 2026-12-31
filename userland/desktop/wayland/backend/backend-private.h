@@ -39,6 +39,9 @@
  */
 #define KL_BACKEND_INPUT_REFUSED_WORDS	4U
 
+/* The evdev nodes whose descriptor from the session manager is kept track of: the same N. */
+#define KL_BACKEND_INPUT_SEAT_NODES	(64U * KL_BACKEND_INPUT_REFUSED_WORDS)
+
 /*
  * The compositor's backend.
  *
@@ -115,6 +118,16 @@ struct kl_backend {
 	 */
 	uint32_t admin_awaited;
 	uint64_t admin_due_ms;
+	/*
+	 * The change of the PIN under way (zedBSD's session-zedbsd.c):
+	 * change_under_way from the asking to its end, change_id the number of
+	 * the manager's last question (0 for none) and change_asked the
+	 * question not answered yet (KL_BACKEND_CHANGE_ASK, AGAIN or NEED; 0
+	 * once answered or with no question).  All 0 with no change.
+	 */
+	unsigned change_under_way;
+	uint32_t change_id;
+	unsigned change_asked;
 	char admin_title[KL_BACKEND_ADMIN_TEXT];
 	char admin_message[KL_BACKEND_ADMIN_TEXT];
 	int admin_held[KL_BACKEND_ADMIN_HELD];
@@ -178,6 +191,13 @@ struct kl_backend {
 	pthread_mutex_t seat_lock;
 	unsigned seat_lock_ready;
 	unsigned seat_gone;
+	/*
+	 * For eventN, one more than the descriptor the session manager gave and
+	 * still open, or 0: a node still read is not asked for again, since the
+	 * later open would end the earlier one.  Read and written atomically
+	 * (the close does not wait for seat_lock).
+	 */
+	int seat_held[KL_BACKEND_INPUT_SEAT_NODES];
 };
 
 /*
@@ -270,5 +290,6 @@ int kl_backend_mounts_keep(const char *type);
 int kl_backend_mounts_system(const char *path);
 int kl_backend_mounts_add(struct kl_backend_mount *mount, const char *path, const char *type);
 size_t kl_backend_users_posix(struct kl_backend_user *list, size_t capacity, unsigned *skipped, const char *const *admin_groups);
+int kl_backend_time_zone_from(const char *timezone_path, const char *zoneinfo_path, const char *localtime_path, char *name, size_t size);
 
 #endif

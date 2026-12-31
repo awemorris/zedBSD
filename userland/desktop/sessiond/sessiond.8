@@ -38,6 +38,9 @@ The runtime directory of a user (\fBXDG_RUNTIME_DIR\fR), mode 0700. If it cannot
 .TP
 /run/desktop\-shown
 The mark that a desktop has taken the display; the late services of \fBinit\fR wait for it.
+.TP
+/run/login\-shown
+An empty file that is there only while the login screen or a desktop is on the display: \fBsessiond\fR makes it when one takes the display and removes it when none is left there.
 .SH EXIT STATUS
 .TP
 0

@@ -1,0 +1,14 @@
+<!DOCTYPE html><link rel=stylesheet href=s1/a2.css><link rel=stylesheet href=s2/b2.css><style>.s1{background-image:var(--su)}</style><body>
+<script>
+var DIR=location.href.replace(/[^\/]*$/,"");function log(s){console.log("TT "+s.split(DIR).join("DIR/"))}
+
+var P=['background-image','list-style-image','mask-image','cursor','border-image-source','clip-path','offset-path','filter'];
+function one(n,d,pseudo){var c=getComputedStyle(d,pseudo);log(""+n+' '+P.concat('content').map(function(p){var v=c.getPropertyValue(p);return /url/.test(v)?p+'='+v:''}).filter(String).join(' '))}
+onload=function(){
+'a1 a2 a3 a4 a5 a6 a7 a8 a9 b1 b2 b3 b4 b5 b6 b7 b8 b9 c1 c2 c3 c4 c5 c6 c7 c8 c9 d1 d2 im im2 s1'.split(' ').forEach(function(n){var d=document.createElement('div');d.className=n;document.body.appendChild(d);one(n,d);if(n=='a5')one(n+'::before',d,'::before')});
+var d=document.createElement('div');d.style.backgroundImage='var(--su2, url(r.png))';document.body.appendChild(d);one('inline',d);d.style.backgroundImage='var(--su3)';d.style.setProperty('--su3','url(p.png)');one('inline own',d);
+d.style.cssText='background:var(--zz, url(q.png))';one('inline fallback',d);
+var c=getComputedStyle(d);['--u','--reg','--img','--v'].forEach(function(p){log(""+p+' '+c.getPropertyValue(p))});
+var s=new CSSStyleSheet();s.replaceSync('.ad{background-image:var(--au)}');document.adoptedStyleSheets=[s];d.style.cssText='';d.className='ad';one('adopted',d);
+var h=document.createElement('div');document.body.appendChild(h);var r=h.attachShadow({mode:'open'});r.innerHTML='<style>p{background-image:var(--hu)}</style><p>';one('shadow',r.querySelector('p'));
+}</script>

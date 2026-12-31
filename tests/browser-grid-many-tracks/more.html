@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<!-- Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib -->
+<style>
+body { margin: 0; }
+i { min-width: 0; min-height: 0; }
+.g { display: grid; width: 1000px; justify-content: start; }
+@keyframes wide { from { grid-template-columns: repeat(30, 10px); } to { grid-template-columns: repeat(30, 20px); } }
+@keyframes other { from { grid-template-columns: repeat(30, 10px); } to { grid-template-columns: repeat(40, 20px); } }
+#k { animation: wide 10s -5s linear paused; }
+#o { animation: other 10s -7s linear paused; }
+#t { grid-template-columns: repeat(30, 10px); transition: grid-template-columns 10s -5s linear; }
+</style>
+<body>
+<div class="g" id="k"><i style="grid-column: 30"></i></div>
+<div class="g" id="o"><i style="grid-column: 40"></i></div>
+<div class="g" id="t"><i style="grid-column: 30"></i></div>
+<div class="g" id="s" style="grid-template-columns: repeat(40, [c] 5px)">
+<div style="display: grid; grid-column: 2 / span 36; grid-template-columns: subgrid [q] repeat(auto-fill, [m]) [z]"><i id="s1" style="grid-column: 33"></i><i id="s2" style="grid-column: m 30"></i><i id="s3" style="grid-column: -4"></i><i id="s4" style="grid-column: z -1 / span 2"></i></div></div>
+<div id="v" style="display: inline-grid; writing-mode: vertical-lr; grid-template-columns: repeat(30, 3px); grid-template-rows: repeat(28, 4px)"><i style="grid-column: 30; grid-row: 28"></i></div>
+<div class="g" id="w" style="grid-template-columns: repeat(auto-fill, 10px)"><i style="grid-column: -2"></i></div>
+<div style="display: flex"><div class="g" id="f" style="width: 400px; grid-template-columns: repeat(auto-fill, minmax(8px, 1fr))"><i style="grid-column: -2; height: 3px"></i></div></div>
+<div class="g" id="e"><i></i></div>
+<script>
+const count = value => value.split(' ').length;
+const at = (node, base) => {
+	const r = node.getBoundingClientRect(), b = base.getBoundingClientRect();
+	return (r.x - b.x).toFixed(1) + ',' + (r.y - b.y).toFixed(1) + ' ' + r.width.toFixed(1) + 'x' + r.height.toFixed(1);
+};
+const columns = node => getComputedStyle(node).gridTemplateColumns;
+const say = (name, node) => console.log('TT ' + name + ' ' + count(columns(node)) + ' ' + at(node.firstElementChild, node));
+say('keyframes', k);
+say('keyframes of two lengths', o);
+t.getBoundingClientRect();
+t.style.gridTemplateColumns = 'repeat(30, 20px)';
+say('transition', t);
+for (const id of ['s1', 's2', 's3', 's4'])
+	console.log('TT subgrid ' + id + ' ' + at(document.getElementById(id), s));
+console.log('TT subgrid lines ' + count(columns(s1.parentNode)) + ' ' + columns(s1.parentNode).slice(-12));
+say('vertical', v);
+
+/* A repeat that is counted again when the width changes, both ways. */
+for (const width of [300, 700, 95, 1000]) {
+	w.style.width = width + 'px';
+	say('width ' + width, w);
+}
+say('in flex', f);
+
+/* From few to many and back on the same element. */
+for (const value of ['repeat(5, 4px)', 'repeat(80, 4px)', 'none', 'repeat(26, 4px) 9px', 'repeat(3, 4px)']) {
+	e.style.gridTemplateColumns = value;
+	e.firstElementChild.style.gridColumn = value === 'none' ? '' : '-2';
+	say('set ' + value, e);
+}
+
+/* The values as they are written. */
+const list = Array.from({ length: 34 }, (_, i) => '[n' + i + '] ' + (i + 1) + 'px').join(' ');
+e.style.gridTemplateColumns = list;
+console.log('TT list text ' + (e.style.gridTemplateColumns === list) + ' ' + (columns(e) === list));
+e.style.gridAutoColumns = Array.from({ length: 30 }, (_, i) => i + 'px').join(' ');
+console.log('TT auto text ' + count(e.style.gridAutoColumns) + ' ' + count(getComputedStyle(e).gridAutoColumns));
+</script>

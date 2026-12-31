@@ -249,8 +249,9 @@ dom_tag_name(
 
 /*
  * Reports whether a local name is a valid custom element name: a lower
- * case letter, then lower case letters, digits, '-', '.' and '_' with at
- * least one '-', and not one of the names the platform reserves.
+ * case letter, then anything but white space, '/', '>', NUL and upper case
+ * letters with at least one '-', and not one of the names the platform
+ * reserves.
  */
 int
 dom_custom_name(
@@ -267,19 +268,21 @@ dom_custom_name(
 
 	/* The first character is a lower case letter. */
 	length = name->length;
-	if (length < 3)
+	if (length < 2)
 		return 0;
 	unit = vm_string_at(name, 0);
 	if (unit < 'a' || unit > 'z')
 		return 0;
 
-	/* The rest are the allowed characters, one at least a hyphen. */
+	/* The rest are any characters a name of an element may have but upper case letters, one at least a hyphen. */
 	hyphen = 0;
 	for (index = 1; index < length; index++) {
 		unit = vm_string_at(name, index);
 		if (unit == '-')
 			hyphen = 1;
-		else if (!((unit >= 'a' && unit <= 'z') || (unit >= '0' && unit <= '9') || unit == '.' || unit == '_'))
+		else if ((unit >= 'A' && unit <= 'Z') || unit == '/' || unit == '>' || unit == 0)
+			return 0;
+		else if (unit == ' ' || unit == '\t' || unit == '\n' || unit == '\f' || unit == '\r')
 			return 0;
 	}
 	if (!hyphen)
@@ -314,6 +317,49 @@ dom_element_defined(
 	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_UNKNOWN || element->local_name == NULL)
 		return 1;
 	return !dom_custom_name(element->local_name);
+}
+
+/*
+ * Tells whether a custom element has a state that :state() names: one of the
+ * names its CustomStateSet keeps, compared with case.
+ */
+int
+dom_element_has_custom_state(
+	const struct dom_element *element,
+	const struct vm_string *name)
+{
+	const struct vm_string *states;
+	size_t start;
+	size_t end;
+	size_t index;
+	uint16_t unit;
+	uint16_t wanted;
+
+	states = element->custom_states;
+	if (states == NULL || name->length == 0)
+		return 0;
+
+	/* Each name sits between two U+0000 units; the one of the same length and units is the state. */
+	for (start = 1; start < states->length; start = end + 1U) {
+		for (end = start; end < states->length; end++) {
+			unit = vm_string_at(states, end);
+			if (unit == 0U)
+				break;
+		}
+		if (end - start != name->length)
+			continue;
+		for (index = 0; index < name->length; index++) {
+			unit = vm_string_at(states, start + index);
+			wanted = vm_string_at(name, index);
+			if (unit != wanted)
+				break;
+		}
+		if (index == name->length)
+			return 1;
+	}
+
+	/* Succeeded: the element has no such state. */
+	return 0;
 }
 
 /*

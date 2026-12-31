@@ -130,6 +130,10 @@ static int fake_page_mapped(const void *address);
 static uint8_t *fake_mapping_end(const void *address);
 static size_t fake_round_up(size_t bytes);
 static size_t fake_table_bytes(void);
+/* How often the heap took its lock. */
+static unsigned long fake_locks;
+
+void __libc_heap_lock(void);
 static void test_totals(void);
 static void fake_commit_add(size_t bytes);
 static void fake_fill(uint8_t *start, size_t length, unsigned seed);
@@ -149,9 +153,17 @@ static void test_unmap_failure(void);
 static void test_out_of_memory(void);
 static void test_small_blocks_past_the_brk(void);
 static void test_thread_cache_with_segments(void);
+static void test_thread_cache_realloc(void);
 static void test_trim(void);
 static void test_random_operations(void);
 static unsigned random_next(unsigned *state);
+
+/* Counts the holds of the heap's lock, in place of the C library's lock. */
+void
+__libc_heap_lock(void)
+{
+	fake_locks++;
+}
 
 int
 main(void)
@@ -172,6 +184,7 @@ main(void)
 	test_out_of_memory();
 	test_small_blocks_past_the_brk();
 	test_thread_cache_with_segments();
+	test_thread_cache_realloc();
 	test_trim();
 	test_random_operations();
 
@@ -1553,6 +1566,79 @@ test_thread_cache_with_segments(void)
 	CHECK(heap_allocator_validate(&heap));
 	CHECK(heap_allocator_current(&heap) == 0);
 	CHECK(heap_allocator_error_count(&heap) == 0);
+	fake_use_cache = 0;
+}
+
+/*
+ * A small block resized through the thread's cache keeps its contents and its
+ * place when the size still fits it, and leaves the heap's counts right; a
+ * large one and a pointer that is not a block take the heap's own path.
+ */
+static void
+test_thread_cache_realloc(void)
+{
+	uint8_t *block;
+	uint8_t *grown;
+	uint8_t *other;
+	size_t size;
+	unsigned long locks;
+
+	locks = 0;
+
+	/* A new block, one byte at a time up to where the cache serves no more, and past it. */
+	fake_use_cache = 1;
+	fake_start((size_t)16 << 20);
+	block = heap_realloc_active(NULL, 1);
+	CHECK(block != NULL);
+	if (block == NULL)
+		return;
+	block[0] = 0;
+	other = heap_alloc_active(48);
+	for (size = 2; size < 1200U; size++) {
+		grown = heap_realloc_active(block, size);
+		CHECK(grown != NULL);
+		if (grown == NULL)
+			return;
+		if ((size - 1U) % 16U != 0U && size < 512U)
+			CHECK(grown == block);
+		CHECK(grown[size - 2U] == (uint8_t)((size - 2U) * 7U));
+		CHECK(heap_usable_size_active(grown) == size);
+		block = grown;
+		block[size - 1U] = (uint8_t)((size - 1U) * 7U);
+	}
+	for (size = 0; size < 1199U; size++)
+		CHECK(block[size] == (uint8_t)(size * 7U));
+
+	/* It shrinks, to nothing too, with its first bytes. */
+	block = heap_realloc_active(block, 40);
+	CHECK(block != NULL && block[39] == (uint8_t)(39U * 7U));
+	block = heap_realloc_active(block, 0);
+	CHECK(block != NULL && block[0] == 0);
+	CHECK(heap_usable_size_active(block) == 1);
+
+	/* A block that was freed, and an address inside one, are refused and counted. */
+	heap_free_active(block);
+	CHECK(heap_realloc_active(block, 20) == NULL);
+	CHECK(heap_realloc_active(other + 16, 20) == NULL);
+	CHECK(heap_allocator_error_count(&heap) == 2);
+
+	/* A buffer that starts at 256 bytes and doubles once does not take the lock, once the cache has both. */
+	for (size = 0; size < 20U; size++) {
+		if (size == 1U)
+			locks = fake_locks;
+		block = heap_realloc_active(NULL, 256);
+		CHECK(block != NULL);
+		block = heap_realloc_active(block, 512);
+		CHECK(block != NULL);
+		heap_free_active(block);
+	}
+	CHECK(fake_locks == locks);
+
+	/* Nothing is left in use once all is given back. */
+	heap_free_active(other);
+	__libc_heap_thread_exit();
+	CHECK(heap_allocator_validate(&heap));
+	CHECK(heap_allocator_current(&heap) == 0);
 	fake_use_cache = 0;
 }
 

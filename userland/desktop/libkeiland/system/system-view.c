@@ -1198,6 +1198,8 @@ system_view_error_of(
 		return ENOBUFS;
 	case KL_SYSTEM_RESULT_NOT_CONNECTED:
 		return ENOTCONN;
+	case KL_SYSTEM_RESULT_CANCELED:
+		return ECANCELED;
 	default:
 		break;
 	}
@@ -1671,6 +1673,8 @@ system_view_machine_parts(
 	view->machine_users_pending_count = 0U;
 	view->machine_language_pending[0] = '\0';
 	view->machine_mounts_pending_count = 0U;
+	view->machine_time_zone_pending[0] = '\0';
+	memset(&view->machine_install_pending, 0, sizeof(view->machine_install_pending));
 }
 
 /*
@@ -1803,6 +1807,18 @@ system_view_machine_result(
 		view->machine_serials[4]++;
 	}
 
+	/* The system's time zone. */
+	if ((parts & KL_SYSTEM_MACHINE_TIME_ZONE) != 0U) {
+		memcpy(view->machine_time_zone, view->machine_time_zone_pending, sizeof(view->machine_time_zone));
+		view->machine_serials[5]++;
+	}
+
+	/* The installed release tag and install medium flag. */
+	if ((parts & KL_SYSTEM_MACHINE_INSTALL) != 0U) {
+		view->machine_install = view->machine_install_pending;
+		view->machine_serials[6]++;
+	}
+
 	/* The parts now known, and the change told. */
 	if (parts != 0U) {
 		view->machine_known |= parts;
@@ -1833,6 +1849,39 @@ system_view_machine_mount(
 	/* The mount. */
 	view->machine_mounts_pending[view->machine_mounts_pending_count] = *mount;
 	view->machine_mounts_pending_count++;
+}
+
+/*
+ * Keeps the system's time zone of the answer being received.
+ */
+void
+system_view_machine_time_zone(
+	struct system_view *view,
+	const char *name)
+{
+	/* Only an open answer that holds it. */
+	if (!view->machine_open || (view->machine_parts & KL_SYSTEM_MACHINE_TIME_ZONE) == 0U)
+		return;
+
+	/* The time zone name. */
+	system_view_copy(view->machine_time_zone_pending, sizeof(view->machine_time_zone_pending), name);
+}
+
+/*
+ * Keeps the installed release tag and install medium flag of the answer
+ * being received.
+ */
+void
+system_view_machine_install(
+	struct system_view *view,
+	const struct kl_machine_install *install)
+{
+	/* Only an open answer that holds it. */
+	if (!view->machine_open || (view->machine_parts & KL_SYSTEM_MACHINE_INSTALL) == 0U)
+		return;
+
+	/* The install state. */
+	view->machine_install_pending = *install;
 }
 
 /*

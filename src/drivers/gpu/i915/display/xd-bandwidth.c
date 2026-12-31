@@ -184,7 +184,7 @@ drv_i915_xd_bw_read_dram(
 	bw->qgv_points = (answer & I915_XD_BW_DRAM_QGV) >> I915_XD_BW_DRAM_QGV_SHIFT;
 	bw->psf_points = (answer & I915_XD_BW_DRAM_PSF) >> I915_XD_BW_DRAM_PSF_SHIFT;
 	bw->dram_read = 1;
-	kern_logf("i915: display: memory: raw=0x%08x type=%u channels=%u qgv_points=%u psf_points=%u\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display: memory: raw=0x%08x type=%u channels=%u qgv_points=%u psf_points=%u\n",
 	    answer,
 	    bw->dram_type,
 	    bw->channels,
@@ -248,7 +248,7 @@ drv_i915_xd_bw_read(
 		bw->sagv = I915_XD_SAGV_NOT_CONTROLLED;
 
 	/* Logs what the memory's description said. */
-	kern_logf("i915: display: memory: sagv=%d qgv_points=%u psf_points=%u table_valid=%d\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display: memory: sagv=%d qgv_points=%u psf_points=%u table_valid=%d\n",
 	    bw->sagv,
 	    bw->qgv_points,
 	    bw->psf_points,
@@ -325,7 +325,7 @@ drv_i915_xd_bw_hold_sagv_off(
 	kept = (uint16_t)((bw->kept_qgv & I915_XD_MAILBOX_SAGV_REQUEST_QGV) | ((bw->kept_psf << 8) & I915_XD_MAILBOX_SAGV_REQUEST_PSF));
 	bw->restriction = (uint16_t)(~kept & i915_xd_bw_advertised(bw));
 	bw->restricted = 1;
-	kern_logf("i915: display: memory: keeping SAGV off: mask 0x%x (qgv kept 0x%x, psf kept 0x%x)\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display: memory: keeping SAGV off: mask 0x%x (qgv kept 0x%x, psf kept 0x%x)\n",
 	    (unsigned)bw->restriction,
 	    bw->kept_qgv,
 	    bw->kept_psf);
@@ -491,7 +491,7 @@ i915_xd_bw_read_points(
 		point->t_rdpre = second & I915_XD_BW_QGV_BYTE;
 		point->t_ras = (second >> I915_XD_BW_QGV_TRAS_SHIFT) & I915_XD_BW_QGV_BYTE;
 		point->t_rc = point->t_rp + point->t_ras;
-		kern_logf("i915: display: memory: QGV %u: dclk=%u MHz tRP=%u tRDPRE=%u tRAS=%u tRCD=%u tRC=%u\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display: memory: QGV %u: dclk=%u MHz tRP=%u tRDPRE=%u tRAS=%u tRCD=%u tRC=%u\n",
 		    index,
 		    point->dclk_mhz,
 		    point->t_rp,
@@ -644,7 +644,7 @@ i915_xd_bw_table(
 
 	/* Logs the first group, which a single plane uses. */
 	for (index = 0U; index < bw->qgv_points; index++) {
-		kern_logf("i915: display: memory: QGV %u: %u MB/s for one plane (peak %u), group planes %u/%u/%u/%u/%u/%u\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display: memory: QGV %u: %u MB/s for one plane (peak %u), group planes %u/%u/%u/%u/%u/%u\n",
 		    index,
 		    bw->derated_mbps[0][index],
 		    bw->peak_mbps[0][index],

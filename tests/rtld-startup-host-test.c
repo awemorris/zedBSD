@@ -875,6 +875,12 @@ test_command(
 		test_ask(test_handles[number]);
 	} else if (command[0] == 'b') {
 		test_base(test_handles[number]);
+	} else if (command[0] == 'q') {
+		/* Whether another dlopen() gave the same handle. */
+		if (test_handles[number] == test_handles[(unsigned)(command[2] - '0')])
+			test_write("same");
+		else
+			test_write("other");
 	} else if (command[0] == 'c') {
 		if (__rtld_dlclose(test_handles[number]) == 0)
 			test_write("closed");

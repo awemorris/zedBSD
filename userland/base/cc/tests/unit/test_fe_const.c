@@ -1005,10 +1005,10 @@ test_const_array_size(void)
 	check_declared_type("int q[-1 + 2];\n", "q", "array[1] of int", 0);
 	check_declared_type("int r[4294967296];\n", "r", "array[4294967296] of int", 0);
 
-	/* A length that is zero or negative is an error. */
-	check_declared_type("int a[0];\n", "a", NULL, 1);
+	/* A zero length is accepted as an extension; a negative length is an error. */
+	check_declared_type("int a[0];\n", "a", "array[0] of int", 0);
 	check_declared_type("int b[-1];\n", "b", NULL, 1);
-	check_declared_type("int s[1 - 1];\n", "s", NULL, 1);
+	check_declared_type("int s[1 - 1];\n", "s", "array[0] of int", 0);
 
 	/* A mistake in the text of the length is reported by the parser, and the 0 it leaves behind is not reported as a length again. */
 	status = open_source(&unit, "x86_64", "int a[(];\n", FE_TEST_NO_CODEGEN);

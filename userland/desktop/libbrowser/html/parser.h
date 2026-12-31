@@ -125,6 +125,9 @@ struct html_parser {
 	struct dom_element *head;
 	struct dom_element *form;
 
+	/* Whether the document has no browsing context (DOMParser's), where the form element pointer gives no control its form. */
+	int detached;
+
 	/* Whether a template with shadowrootmode becomes a shadow root. */
 	int shadow_roots;
 
@@ -150,12 +153,26 @@ struct html_parser {
 	/* What runs a script element when its end tag is parsed (NULL: nothing runs). */
 	html_script_hook script_hook;
 	void *script_context;
+	/* The script element whose end the token just processed was, which runs before the next one (NULL: none). */
+	struct dom_element *ended_script;
+	/* A script with a file that a script wrote: the parser stops at it, and it runs once the writing script is over (NULL: none). */
+	struct dom_element *pending_script;
+	/* The custom element the definition built for the token being processed, told it is in the tree after it (NULL: none). */
+	struct dom_element *custom;
+	/* The cover of the token loop that runs (vm/gc.h), for what is called in the middle of a token. */
+	struct vm_cover cover;
 	/* What starts loading an img element's image when it is inserted (NULL: nothing). */
 	html_image_hook image_hook;
 	void *image_context;
 	/* What reads the pragma of a meta element when it is inserted (NULL: nothing). */
 	html_meta_hook meta_hook;
 	void *meta_context;
+	/* What updates a style element's block when it is closed (NULL: nothing). */
+	html_style_hook style_hook;
+	void *style_context;
+	/* What is told of each element the parser closes (NULL: nothing). */
+	html_close_hook close_hook;
+	void *close_context;
 	/* Where the text of the last script start tag began (1-based line and column), and how far the input's lines were counted for it. */
 	uint32_t script_line;
 	uint32_t script_column;
@@ -174,6 +191,8 @@ struct html_parser {
 	unsigned write_depth;
 	/* Whether a script stopped the token loop until another one it waits for has run; input given meanwhile waits. */
 	int blocked;
+	/* Where what is written while it waits goes on from, or SIZE_MAX before anything was written in this wait. */
+	size_t wait_point;
 
 	/* Whether parsing stopped, and how many parse errors the tree builder saw. */
 	int stopped;
@@ -190,9 +209,11 @@ struct html_parser {
 /* The token loop and shared algorithms (parser.c). */
 void tb_process(struct html_parser *p, const struct tb_token *token);
 void tb_script_started(struct html_parser *p);
-void tb_run_script(struct html_parser *p, struct dom_element *script);
+void tb_script_ended(struct html_parser *p, struct dom_element *script);
 void tb_image_inserted(struct html_parser *p, struct dom_element *image);
+void tb_form_owns(struct html_parser *p, struct dom_element *element);
 void tb_meta_inserted(struct html_parser *p, struct dom_element *meta);
+void tb_style_opened(struct html_parser *p, struct dom_element *element);
 void tb_process_in_mode(struct html_parser *p, int mode, const struct tb_token *token);
 void tb_error(struct html_parser *p);
 struct dom_element *tb_current(const struct html_parser *p);
@@ -215,11 +236,15 @@ void tb_generate_implied_end_tags(struct html_parser *p, int except);
 void tb_generate_all_implied_end_tags(struct html_parser *p);
 void tb_close_p(struct html_parser *p);
 struct dom_element *tb_create_element(struct html_parser *p, const struct tb_token *token, int ns);
+struct dom_node *tb_intended_parent(struct html_parser *p);
 struct dom_document *tb_intended_document(struct html_parser *p);
+void tb_element_registry(struct dom_element *element, const struct dom_node *parent, const struct tb_token *token);
 struct dom_element *tb_create_element_for_tag(struct html_parser *p, int tag);
 struct dom_element *tb_insert_element(struct html_parser *p, const struct tb_token *token, int ns);
 struct dom_element *tb_insert_html_tag(struct html_parser *p, int tag);
 void tb_insert_node(struct html_parser *p, struct dom_node *node, struct dom_element *override, int stays_open);
+void tb_append(struct html_parser *p, struct dom_node *parent, struct dom_node *node);
+void tb_detach(struct html_parser *p, struct dom_node *node);
 void tb_insert_characters(struct html_parser *p, const uint16_t *text, size_t length);
 void tb_insert_comment(struct html_parser *p, const struct tb_token *token, struct dom_node *parent);
 void tb_add_missing_attributes(struct html_parser *p, struct dom_element *element, const struct tb_token *token);

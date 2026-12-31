@@ -31,6 +31,9 @@
  * compositing (globalCompositeOperation), its shadow and its filter.  A
  * filter is shared by the states that have it and counted, as a clip is.
  *
+ * A drawing with a compositing other than source-over is made into a picture
+ * of its own and laid on the canvas by the mode (canvas-mode.c).
+ *
  * A text's glyphs are drawn from masks kept for the next drawing
  * (canvas-glyph.c) when the state puts them on the canvas as they are.
  */
@@ -99,6 +102,19 @@ enum canvas_direction {
 	CANVAS_DIRECTION_INHERIT
 };
 
+enum canvas_font_kerning {
+	CANVAS_FONT_KERNING_AUTO,
+	CANVAS_FONT_KERNING_NORMAL,
+	CANVAS_FONT_KERNING_NONE
+};
+
+enum canvas_text_rendering {
+	CANVAS_TEXT_RENDERING_AUTO,
+	CANVAS_TEXT_RENDERING_OPTIMIZE_SPEED,
+	CANVAS_TEXT_RENDERING_OPTIMIZE_LEGIBILITY,
+	CANVAS_TEXT_RENDERING_GEOMETRIC_PRECISION
+};
+
 /*
  * How a drawing is put on the canvas: the values of
  * globalCompositeOperation.  Source-over is where a state starts.
@@ -155,6 +171,7 @@ struct canvas_font {
 	int weight;
 	int italic;
 	int monospace;
+	int small_caps;
 	/* A bit for each family (the first the lowest) that is a generic family's keyword; a quoted name is not one. */
 	uint32_t family_generics;
 	size_t family_count;
@@ -200,12 +217,16 @@ struct canvas_source {
 	struct vec_stop *stops;
 	size_t stop_count;
 	size_t stop_capacity;
+	/* The ramp of the stops, made by the first drawing that paints from them (NULL until then, and after a stop is added). */
+	struct canvas_ramp *ramp;
 	struct img_bitmap image;
 	int repeat_x;
 	int repeat_y;
 	struct vec_matrix matrix;
 	/* Cleared when the picture of a pattern is of another origin: painting with it makes the canvas unreadable. */
 	int origin_clean;
+	/* Whether every pixel of a pattern's picture is opaque; -1 until read. */
+	int opaque;
 };
 
 /* What a shape is painted with: a color (0xAARRGGBB, straight alpha), or a source (a gradient or a pattern) when there is one. */
@@ -271,6 +292,10 @@ struct canvas_state {
 	int align;
 	int baseline;
 	int direction;
+	int text_rendering;
+	int font_kerning;
+	/* fontVariantCaps, as its place among the words (0 normal); setting the font makes it normal. */
+	int font_caps;
 	/* imageSmoothingEnabled, and imageSmoothingQuality (0 low, 1 medium, 2 high). */
 	int smoothing;
 	int smoothing_quality;
@@ -295,6 +320,43 @@ struct canvas_spares {
 	int closed;
 	/* The longest side a canvas of the page may record its drawing at, read atomically (NULL: none records). */
 	const unsigned *record_edge;
+	/* Whether a record keeps a gradient as what it paints (BROWSER_CANVAS_FILLS), not the picture it makes. */
+	int fills;
+};
+
+/*
+ * A drawing apart (canvas-mode.c): the picture drawn into and its place on
+ * the canvas, what of the state was put away to draw the shape itself (the
+ * compositing, the clip, the global alpha, the paint and the canvas's
+ * opacity) and the alpha the whole picture is laid with.  active is 0 for a
+ * drawing made on the canvas as it is (source-over).
+ */
+struct canvas_apart {
+	struct img_bitmap picture;
+	int left;
+	int top;
+	int composite;
+	struct canvas_clip *clip;
+	double global_alpha;
+	struct canvas_paint *paint;
+	struct canvas_paint saved;
+	int opaque;
+	double alpha;
+	int active;
+	/* Whether the drawing casts a shadow, and the filter it goes through (NULL for none); its window then starts at (origin_x, origin_y) of the canvas, and the canvas's own size and transform are put away. */
+	int shadow;
+	uint32_t shadow_color;
+	struct canvas_filter *filter;
+	int origin_x;
+	int origin_y;
+	int width;
+	int height;
+	struct vec_matrix matrix;
+	/* The path moved into the window (canvas_apart_path). */
+	struct vec_path moved;
+	/* The surface's record, put away while the drawing goes apart, and the run kind it keeps the drawing as (-1 when the drawing settles it instead). */
+	struct canvas_log *log;
+	int kind;
 };
 
 struct canvas_surface {
@@ -336,6 +398,8 @@ struct canvas_surface {
 	int opaque;
 	/* Cleared when something of another origin was drawn on the canvas: its pixels may then not be read out of the page. */
 	int origin_clean;
+	/* The drawing apart being made (NULL for none), which canvas_begin draws into. */
+	struct canvas_apart *apart;
 	struct canvas_state state;
 	/* The states save has put away, the deepest last, and the saves past the limit that were not kept. */
 	struct canvas_state *stack;
@@ -392,13 +456,12 @@ typedef uint32_t (*canvas_shader)(void *context, int x, int y);
 struct canvas_shading {
 	const struct canvas_source *source;
 	struct vec_gradient gradient;
-	uint32_t *ramp;
-	int ramp_width;
+	/* A gradient's ramp, held once. */
+	struct canvas_ramp *ramp;
 	/* Painted nowhere (a gradient without stops, or one the numbers make empty). */
 	int empty;
-	/* A pattern: the device pixel to the picture's pixel, and whether the pixels are blended. */
-	struct vec_matrix inverse;
-	int smooth;
+	/* A pattern: how a pixel of the canvas finds its color in the picture. */
+	struct canvas_sampling sampling;
 };
 
 /* The surface (canvas-surface.c). */
@@ -415,6 +478,7 @@ void canvas_spares_join(struct canvas_surface *surface, struct canvas_spares *sp
 void canvas_spares_sweep(struct canvas_spares *spares, double now);
 int canvas_touch(struct canvas_surface *surface, int left, int top, int right, int bottom, int whole, int *note);
 int canvas_begin(struct canvas_surface *surface, int left, int top, int right, int bottom, int whole, int *note);
+int canvas_may_record(const struct canvas_surface *surface);
 int canvas_settle(struct canvas_surface *surface);
 void canvas_clip_release(struct canvas_clip *clip);
 struct canvas_filter *canvas_filter_create(const struct css_filter *functions, int count, const uint16_t *text, size_t text_length);
@@ -422,6 +486,13 @@ void canvas_filter_retain(struct canvas_filter *filter);
 void canvas_filter_release(struct canvas_filter *filter);
 void canvas_save(struct canvas_surface *surface);
 int canvas_state_is_plain(const struct canvas_state *state);
+
+/* The shadows and the filters of the drawings (canvas-shadow.c). */
+void canvas_filter_window(const struct canvas_filter *filter, int window[4]);
+int canvas_filter_apply(const struct canvas_filter *filter, double alpha, struct img_bitmap *picture, int *left, int *top);
+int canvas_shadow_window(const struct canvas_state *state, const int seen[4], int window[4]);
+int canvas_shadow_make(const struct canvas_state *state, const struct img_bitmap *picture, int left, int top, const int area[4], struct img_bitmap *shadow, int *shadow_left, int *shadow_top);
+
 void canvas_restore(struct canvas_surface *surface);
 int canvas_read(struct canvas_surface *surface, int64_t x, int64_t y, int64_t width, int64_t height, uint8_t *rgba);
 void canvas_write(struct canvas_surface *surface, const uint8_t *rgba, int64_t image_width, int64_t image_height, int64_t x, int64_t y, int64_t dirty_x, int64_t dirty_y, int64_t dirty_width, int64_t dirty_height, int *note);
@@ -430,13 +501,21 @@ void canvas_write(struct canvas_surface *surface, const uint8_t *rgba, int64_t i
 void canvas_fill_rect(struct canvas_surface *surface, double x, double y, double width, double height, int *note);
 void canvas_clear_rect(struct canvas_surface *surface, double x, double y, double width, double height, int *note);
 void canvas_stroke_rect(struct canvas_surface *surface, double x, double y, double width, double height, int *note);
+int canvas_stroke_segments(struct canvas_surface *surface, const struct vec_path *path, int *note);
 uint32_t canvas_composite_pixel(uint32_t destination, uint32_t color, unsigned coverage);
 uint32_t canvas_clear_pixel(uint32_t destination, unsigned coverage);
 uint32_t canvas_fade(uint32_t color, double alpha);
 int canvas_is_axis_aligned(const struct canvas_state *state);
-void canvas_composite_coverage(struct canvas_surface *surface, enum canvas_operation operation, uint32_t color, canvas_shader shader, void *shader_context, const struct vec_coverage *coverage, int *note);
+void canvas_composite_coverage(struct canvas_surface *surface, enum canvas_operation operation, uint32_t color, canvas_shader shader, void *shader_context, const struct vec_coverage *coverage, struct canvas_fill *fill, int *note);
 void canvas_composite_tiles(struct canvas_surface *surface, enum canvas_operation operation, uint32_t color, canvas_shader shader, void *shader_context, const struct vec_coverage *shape);
 void canvas_output_clip(struct canvas_surface *surface);
+
+/* The compositing other than source-over (canvas-mode.c). */
+int canvas_apart_begin(struct canvas_surface *surface, struct canvas_apart *apart, struct canvas_paint *paint);
+int canvas_apart_window(struct canvas_surface *surface, int left, int top, int right, int bottom, int *note);
+const struct vec_path *canvas_apart_path(struct canvas_apart *apart, const struct vec_path *path);
+void canvas_apart_end(struct canvas_surface *surface, struct canvas_apart *apart, int *note);
+void canvas_draw_nothing(struct canvas_surface *surface, int *note);
 
 /*
  * The drawing's ways out (canvas-emit.c), each taken after canvas_begin:
@@ -445,6 +524,12 @@ void canvas_output_clip(struct canvas_surface *surface);
  */
 void canvas_emit_quads(struct canvas_surface *surface, int kind, const struct canvas_quad *quads, size_t count, struct canvas_mask *const *masks, size_t mask_count);
 void canvas_emit_coverage(struct canvas_surface *surface, int kind, uint32_t color, const struct vec_coverage *shape);
+int canvas_emit_fill(struct canvas_surface *surface, struct canvas_fill *fill, const struct vec_coverage *shape);
+int canvas_emit_picture(struct canvas_surface *surface, int kind, const struct img_bitmap *picture, int left, int top);
+/* Whether a record may point at a part of a picture (canvas-image.c). */
+int canvas_picture_fits(const struct canvas_surface *surface, const struct img_bitmap *picture, const int part[4]);
+/* Whether single precision reads a sampled picture as double does (canvas-draw.c). */
+int canvas_sampling_near(const struct canvas_surface *surface, const struct canvas_sampling *sampling);
 int canvas_layer_begin(struct canvas_surface *surface, int left, int top, int right, int bottom, struct canvas_layer *layer);
 void canvas_layer_end(struct canvas_surface *surface, struct canvas_layer *layer);
 
@@ -504,6 +589,7 @@ void canvas_source_release(struct canvas_source *source);
 int canvas_source_add_stop(struct canvas_source *source, double offset, uint32_t color);
 int canvas_source_set_image(struct canvas_source *source, const struct img_bitmap *image, int repeat_x, int repeat_y, int origin_clean);
 int canvas_source_set_blank(struct canvas_source *source, int width, int height, int repeat_x, int repeat_y);
+int canvas_source_opaque(struct canvas_source *source);
 void canvas_shading_init(struct canvas_shading *shading);
 void canvas_shading_release(struct canvas_shading *shading);
 int canvas_paint_shader(struct canvas_surface *surface, const struct canvas_paint *paint, struct canvas_shading *shading, canvas_shader *shader);
@@ -511,6 +597,8 @@ uint32_t canvas_shading_color(void *context, int x, int y);
 
 /* A picture drawn onto the canvas (canvas-image.c). */
 void canvas_draw_image(struct canvas_surface *surface, const struct img_bitmap *source, double sx, double sy, double sw, double sh, double dx, double dy, double dw, double dh, int *note);
+int canvas_emit_placed(struct canvas_surface *surface, const struct img_bitmap *source, const struct img_bitmap *picture, const struct canvas_placement *place);
+void canvas_placed_paint(struct canvas_output *out, const uint32_t *pixels, size_t stride, const struct canvas_placement *place);
 
 /*
  * The scratch the outlines of the glyphs are read into, grown to what the

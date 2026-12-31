@@ -187,8 +187,14 @@ x64_classify_agg(
 		return;
 	}
 
+	/* An aggregate of size zero takes no eightbytes and no registers. */
+	if (agg->size == 0) {
+		out->eightbyte_count = 0;
+		return;
+	}
+
 	/* A front end that sends a small aggregate with nothing in it has made a mistake. */
-	if (agg->size == 0 || agg->leaf_count == 0)
+	if (agg->leaf_count == 0)
 		zc_internal_error(__FILE__, __LINE__, "small aggregate without leaves");
 
 	/* Prepares one class per eightbyte, all NO_CLASS. */
@@ -640,6 +646,29 @@ x64_spill_code(
 		inst->op[0] = cg_opd_slot((uint32_t)slot, 0, 8);
 		inst->op[1] = cg_opd_reg(reg, 8);
 	}
+}
+
+/*
+ * Appends a lea instruction that computes memory's effective address into reg.
+ */
+void
+x64_address_code(
+	struct cg_func *func,
+	struct zc_vec *insts,
+	cg_reg reg,
+	const struct cg_operand *memory)
+{
+	struct cg_inst *inst;
+
+	ZC_UNUSED_PARAMETER(func);
+
+	/* Computes the effective address of memory into the scratch register. */
+	inst = zc_vec_push(insts);
+	inst->opcode = X64_LEA;
+	inst->operand_count = 2;
+	inst->op[0] = cg_opd_reg(reg, 8);
+	inst->op[1] = *memory;
+	inst->op[1].size = 8;
 }
 
 /*

@@ -90,8 +90,9 @@ drv_xe_stolen_init(
 		if (security_base >= memory->stolen_bus_base &&
 		    security_base < memory->stolen_bus_base + memory->stolen_bytes) {
 			security_offset = security_base - memory->stolen_bus_base;
-			kern_logf("xe: stolen memory: %llu KiB kept for the security controller\n",
-			    (unsigned long long)((memory->stolen_bytes - security_offset) / 1024U));
+			kern_logf_debug(KERN_LOG_CLASS_XE,
+					"xe: stolen memory: %llu KiB kept for the security controller\n",
+					(unsigned long long)((memory->stolen_bytes - security_offset) / 1024U));
 			memory->stolen_bytes = security_offset;
 		}
 	}
@@ -112,14 +113,15 @@ drv_xe_stolen_init(
 	/* Starts the stolen memory with nothing used. */
 	drv_xe_range_set_init(&memory->stolen, 0U, memory->stolen_bytes);
 
-	kern_logf("xe: stolen memory: %llu MiB at bus 0x%llx (DSM at 0x%llx in memory from the %s, PCI base 0x%llx, register 0x%llx), %llu MiB of it the microcontrollers'\n",
-	    (unsigned long long)(total / (1024U * 1024U)),
-	    (unsigned long long)memory->stolen_bus_base,
-	    (unsigned long long)memory->stolen_physical_base,
-	    (from_register != 0U) ? "register" : "PCI base",
-	    (unsigned long long)((bsm_low & XE_PCI_BSM_MASK) | ((uint64_t)bsm_high << 32)),
-	    (unsigned long long)(dsm_register & XE_DSMBASE_MASK),
-	    (unsigned long long)(memory->stolen_reserved_bytes / (1024U * 1024U)));
+	kern_logf_debug(KERN_LOG_CLASS_XE,
+			"xe: stolen memory: %llu MiB at bus 0x%llx (DSM at 0x%llx in memory from the %s, PCI base 0x%llx, register 0x%llx), %llu MiB of it the microcontrollers'\n",
+			(unsigned long long)(total / (1024U * 1024U)),
+			(unsigned long long)memory->stolen_bus_base,
+			(unsigned long long)memory->stolen_physical_base,
+			(from_register != 0U) ? "register" : "PCI base",
+			(unsigned long long)((bsm_low & XE_PCI_BSM_MASK) | ((uint64_t)bsm_high << 32)),
+			(unsigned long long)(dsm_register & XE_DSMBASE_MASK),
+			(unsigned long long)(memory->stolen_reserved_bytes / (1024U * 1024U)));
 
 	/* Succeeded: the stolen memory is known. */
 	return 0;

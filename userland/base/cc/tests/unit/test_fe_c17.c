@@ -453,10 +453,11 @@ test_alignas_errors(void)
 	CHECK_U64(count_errors("_Alignas(8) void g(void);\n", FE_STD_C17), 1);
 	CHECK_U64(count_errors("void h(void) { register _Alignas(8) int r; }\n", FE_STD_C17), 1);
 
-	/* An object of automatic storage cannot be aligned above 16, itself or through its type. */
-	CHECK_U64(count_errors("void h(void) { _Alignas(32) int x; }\n", FE_STD_C17), 1);
-	CHECK_U64(count_errors("void k(void) { struct { _Alignas(32) char c; } s; }\n", FE_STD_C17), 1);
-	CHECK_U64(count_errors("struct A { _Alignas(32) char c; };\nvoid m(void) { struct A a; }\n", FE_STD_C17), 1);
+	/* An object of automatic storage can be aligned up to 4096, itself or through its type; larger alignments and VLAs above 16 are refused. */
+	CHECK_U64(count_errors("void h(void) { _Alignas(32) int x; _Alignas(4096) char y[8]; }\n", FE_STD_C17), 0);
+	CHECK_U64(count_errors("void k(void) { struct { _Alignas(32) char c; } s; }\n", FE_STD_C17), 0);
+	CHECK_U64(count_errors("struct A { _Alignas(32) char c; };\nvoid m(void) { struct A a; }\n", FE_STD_C17), 0);
+	CHECK_U64(count_errors("void v(int n) { _Alignas(32) int a[n]; }\n", FE_STD_C17), 1);
 
 	/* The smallest alignment is valid, and a bit-field refuses even that. */
 	CHECK_U64(count_errors("_Alignas(1) char c;\n", FE_STD_C17), 0);
@@ -467,11 +468,11 @@ test_alignas_errors(void)
 	CHECK_U64(count_errors("struct S { _Alignas(8) int a, b; };\n_Static_assert(__builtin_offsetof(struct S, b) == 8, \"second declarator\");\n", FE_STD_C17), 0);
 
 	/* A compound literal of automatic storage is an object of automatic storage too, with its suffixes read once. */
-	CHECK_U64(count_errors("struct A { _Alignas(32) char c; };\nvoid m(void) { char x; x = (struct A){ 0 }.c; x = 1; }\n", FE_STD_C17), 1);
-	CHECK_U64(count_errors("struct A { _Alignas(32) char c; };\nvoid m(void) { struct A *p = &(struct A){ 0 }; }\n", FE_STD_C17), 1);
+	CHECK_U64(count_errors("struct A { _Alignas(32) char c; };\nvoid m(void) { char x; x = (struct A){ 0 }.c; x = 1; }\n", FE_STD_C17), 0);
+	CHECK_U64(count_errors("struct A { _Alignas(4096) char c; };\nvoid m(void) { struct A *p = &(struct A){ 0 }; (void)p; }\n", FE_STD_C17), 0);
 	CHECK_U64(count_errors("struct A { _Alignas(32) char c; };\nstruct A *p = &(struct A){ 0 };\n", FE_STD_C17), 0);
 
-	/* Up to 16 is accepted in a block, and any valid alignment outside one. */
+	/* Up to 4096 is accepted in a block, and any valid alignment outside one. */
 	CHECK_U64(count_errors("void h(void) { _Alignas(16) int x; _Alignas(8) char c; }\n", FE_STD_C17), 0);
 	CHECK_U64(count_errors("_Alignas(32) static int t;\n", FE_STD_C17), 0);
 	CHECK_U64(count_errors("void h(void) { static _Alignas(64) int t; }\n", FE_STD_C17), 0);

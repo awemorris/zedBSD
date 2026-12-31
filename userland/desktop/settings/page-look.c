@@ -6,15 +6,15 @@
  */
 
 /*
- * The pages of the desktop's look and of the machine's screen and disks
- * (ws089-p004):
+ * The pages of the desktop's look and of the machine's screen and disks:
  *
- *   Appearance  light or dark (ws089-p017), a switch; the accent colour
- *               (ws179-p001), eight swatches; the windows'
- *               contents' opacity, a slider saved when let go, and
- *               whether their glass panels are frosted, a switch (BUG-214);
+ *   Appearance  light or dark, a switch; the accent colour, eight
+ *               swatches; the windows' contents' opacity, a slider saved
+ *               when let go, and whether their glass panels are frosted, a
+ *               switch;
  *               glass or solid for the next sign-in, a switch;
- *   Wallpaper   the pictures, the default first, one click to choose;
+ *   Wallpaper   a tile to choose a picture of one's own, then the
+ *               pictures, the default first, one click to choose;
  *   Display     the screen's mode, read only (changing it comes later);
  *   Storage     each file system's use.
  *
@@ -33,6 +33,7 @@
 #define LOOK_FROSTED		3
 #define LOOK_SOLID		4
 #define LOOK_ACCENT_FIRST	90
+#define LOOK_CHOOSE		99
 #define LOOK_PICTURE_FIRST	100
 
 /* The space between two cards, a card's inner margin, and the text sizes. */
@@ -50,6 +51,9 @@
 #define LOOK_TILE_GAP		16
 #define LOOK_TILE_NAME		30
 
+/* The picture's mark in the choosing tile. */
+#define LOOK_CHOOSE_GLYPH	40.0f
+
 /* A file system's bar. */
 #define LOOK_BAR_HEIGHT		10
 
@@ -64,10 +68,8 @@
 #define LOOK_SWATCH		26
 #define LOOK_SWATCH_GAP		14
 
-/* How far out of a swatch the keyboard's ring is (the chosen ring is 4 out; LOOK_SWATCH_GAP leaves room). */
-#define LOOK_FOCUS_RING		7.0f
 
-/* The frosted glass's row in the card of the windows (BUG-214). */
+/* The frosted glass's row in the card of the windows. */
 #define LOOK_FROSTED_HEIGHT	80
 #define LOOK_SWITCH_WIDTH	44
 #define LOOK_SWITCH_HEIGHT	24
@@ -75,6 +77,7 @@
 static int look_note(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, const char *text);
 static int look_message(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 static void look_tile(struct se_app *app, struct kl_canvas *canvas, unsigned index, int x, int y, int width, int height);
+static void look_choose_tile(struct se_app *app, struct kl_canvas *canvas, int x, int y, int width, int height);
 static int look_volume(struct se_app *app, struct kl_canvas *canvas, const struct se_volume *volume, int x, int top, int width);
 static int look_accents(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, int enabled);
 
@@ -118,7 +121,7 @@ se_appearance_draw(
 	/* A message about saving first, when there is one. */
 	card = look_message(app, canvas, x, top, width);
 
-	/* The card of the appearance: dark or not, a switch that works only when the settings can be changed (ws089-p017). */
+	/* The card of the appearance: dark or not, a switch that works only when the settings can be changed. */
 	enabled = 0;
 	if (app->look.writable)
 		enabled = 1;
@@ -130,7 +133,7 @@ se_appearance_draw(
 	se_toggle_draw(app, canvas, x + width - LOOK_PAD - LOOK_SWITCH_WIDTH, card + (LOOK_DARK_HEIGHT - LOOK_SWITCH_HEIGHT) / 2, app->look.dark, enabled, LOOK_DARK);
 	card += LOOK_DARK_HEIGHT + LOOK_GAP;
 
-	/* The card of the accent colour (ws179-p001). */
+	/* The card of the accent colour. */
 	card = look_accents(app, canvas, x, card, width, enabled);
 
 	/* The card of the look: solid or glass, chosen for the next sign-in. */
@@ -142,9 +145,10 @@ se_appearance_draw(
 	se_toggle_draw(app, canvas, x + width - LOOK_PAD - LOOK_SWITCH_WIDTH, card + (LOOK_SOLID_HEIGHT - LOOK_SWITCH_HEIGHT) / 2, app->look.solid, enabled, LOOK_SOLID);
 	card += LOOK_SOLID_HEIGHT + LOOK_GAP;
 
-	/* The card of the windows: a title, a line, the slider with its value, and the frosted glass's switch (BUG-214). */
-	height = 150 + LOOK_FROSTED_HEIGHT;
+	/* The card of the windows: a title, a line, the slider with its value, and the frosted glass's switch. */
+	height = 158 + LOOK_FROSTED_HEIGHT;
 	y = se_card_begin(app, canvas, x, card, width, height, kl_tr("Windows"), kl_tr("How much of the desktop shows through the windows."));
+	y += 8;
 	kl_text_metrics(app->text, LOOK_TEXT_TITLE, &line);
 	(void)kl_text_draw_fit(app->text, canvas, x + LOOK_PAD + 2, y + line.ascent, kl_tr("Window opacity"), LOOK_TEXT_TITLE, 1, width / 2, SE_COLOR_TEXT);
 
@@ -182,8 +186,9 @@ se_appearance_draw(
 }
 
 /*
- * Draws the Wallpaper page: the pictures as tiles, the one shown ringed in
- * the accent.  Returns the edge below it.
+ * Draws the Wallpaper page: the tile that chooses a picture of one's own,
+ * then the pictures as tiles, the one shown ringed in the accent.  Returns
+ * the edge below it.
  */
 int
 se_wallpaper_draw(
@@ -213,8 +218,9 @@ se_wallpaper_draw(
 	tile = (width - (columns - 1) * LOOK_TILE_GAP) / columns;
 	picture = tile * 10 / 16;
 
-	/* Each picture, a new row when one fills. */
-	column = 0;
+	/* The choosing tile first, then each picture, a new row when one fills. */
+	look_choose_tile(app, canvas, x, y, tile, picture);
+	column = 1;
 	for (index = 0; index < app->look.wallpaper_count; index++) {
 		/* A full row moves down one. */
 		if (column == columns) {
@@ -248,7 +254,7 @@ se_storage_draw(
 	int known;
 	int y;
 
-	/* The file systems as the desktop last read them, read again while the page shows them (ws188-p002). */
+	/* The file systems as the desktop last read them, read again while the page shows them. */
 	se_look_volumes(app);
 
 	/* Not read yet: said while the first reading is under way (a desktop that reads none says none can be read). */
@@ -272,7 +278,7 @@ se_storage_draw(
 	for (index = 0; index < app->look.volume_count; index++)
 		y = look_volume(app, canvas, &app->look.volumes[index], x, y, width) + LOOK_GAP;
 
-	/* The folders' use and the Trash (ws089-p023), and the edge below them. */
+	/* The folders' use and the Trash, and the edge below them. */
 	y = se_storage_cards(app, canvas, x, y, width);
 	return y;
 }
@@ -294,7 +300,7 @@ se_look_press(
 		return;
 	}
 
-	/* The frosted glass's switch turns, and is saved; the compositor makes the panels solid or frosted (BUG-214). */
+	/* The frosted glass's switch turns, and is saved; the compositor makes the panels solid or frosted. */
 	if (index == LOOK_FROSTED) {
 		app->look.frosted = !app->look.frosted;
 		se_look_set_number(app, "window.frosted", app->look.frosted, 1);
@@ -319,81 +325,15 @@ se_look_press(
 		return;
 	}
 
+	/* The choosing tile: a picture of the user's own. */
+	if (index == LOOK_CHOOSE) {
+		se_look_choose_picture(app);
+		return;
+	}
+
 	/* A picture's tile. */
 	if (index >= LOOK_PICTURE_FIRST)
 		se_look_set_wallpaper(app, index - LOOK_PICTURE_FIRST);
-}
-
-/*
- * Takes a key on the Appearance page (ws177-p004): Tab gives the keyboard
- * to the accent's swatches (the chosen one first) and takes it back, Left
- * and Right move it along them, Space and Enter choose the one that has
- * it, Esc takes it back.  Returns 1 when the key was the page's.
- */
-int
-se_look_key(
-	struct se_app *app,
-	const struct se_event *event)
-{
-	int focus;
-
-	/* Settings that cannot be changed have no swatch to choose. */
-	if (!app->look.writable)
-		return 0;
-
-	/* Tab: into the swatches at the chosen one, or out of them. */
-	if (event->key == SE_KEY_TAB) {
-		if (app->look.accent_focus == 0) {
-			focus = app->look.accent;
-			if (focus < 0 || focus >= (int)KL_ACCENTS)
-				focus = 0;
-			app->look.accent_focus = focus + 1;
-		} else {
-			app->look.accent_focus = 0;
-		}
-
-		/* Logged for the tests (-1: none has it). */
-		se_log("ACCENT focus=%d", app->look.accent_focus - 1);
-		return 1;
-	}
-
-	/* The other keys are the swatches' only while one has the keyboard. */
-	if (app->look.accent_focus == 0)
-		return 0;
-	focus = app->look.accent_focus - 1;
-
-	/* Each key the swatches take. */
-	switch (event->key) {
-	case SE_KEY_LEFT:
-		/* The one before, the first staying. */
-		if (focus > 0)
-			focus--;
-		app->look.accent_focus = focus + 1;
-		se_log("ACCENT focus=%d", focus);
-		return 1;
-	case SE_KEY_RIGHT:
-		/* The one after, the last staying. */
-		if (focus + 1 < (int)KL_ACCENTS)
-			focus++;
-		app->look.accent_focus = focus + 1;
-		se_log("ACCENT focus=%d", focus);
-		return 1;
-	case SE_KEY_SPACE:
-	case SE_KEY_ENTER:
-		/* Chosen, as a click chooses it. */
-		se_look_press(app, LOOK_ACCENT_FIRST + focus);
-		return 1;
-	case SE_KEY_ESC:
-		/* The keyboard back to the page. */
-		app->look.accent_focus = 0;
-		se_log("ACCENT focus=-1");
-		return 1;
-	default:
-		break;
-	}
-
-	/* Succeeded: another key is not the swatches'. */
-	return 0;
 }
 
 /*
@@ -540,7 +480,7 @@ look_tile(
 	/* The name under it; the default says so. */
 	(void)snprintf(name, sizeof(name), "%s", wallpaper->name);
 	if (index == 0U && app->look.has_default != 0)
-		(void)snprintf(name, sizeof(name), "%s (default)", wallpaper->name);
+		(void)kl_tr_format(name, sizeof(name), kl_tr("{1} (default)"), kl_tr(wallpaper->name), (const char *)NULL);
 	(void)kl_text_draw_fit(app->text, canvas, x + 2, y + height + 20, name, LOOK_TEXT_SMALL, chosen, width - 4, SE_COLOR_TEXT);
 
 	/* A click chooses it. */
@@ -549,6 +489,41 @@ look_tile(
 	rect.width = width;
 	rect.height = height + LOOK_TILE_NAME;
 	se_ui_hit(app, &rect, SE_HIT_CONTROL, LOOK_PICTURE_FIRST + (int)index);
+}
+
+/* Draws the tile that chooses a picture of the user's own: the picture mark on a quiet card, and its name. */
+static void
+look_choose_tile(
+	struct se_app *app,
+	struct kl_canvas *canvas,
+	int x,
+	int y,
+	int width,
+	int height)
+{
+	struct kl_rect rect;
+	int lit;
+
+	/* The card and the mark in its middle. */
+	kl_canvas_round(canvas, (float)x, (float)y, (float)width, (float)height, 10.0f, SE_COLOR_CARD);
+	se_glyph_draw(canvas, SE_GLYPH_PICTURE, (float)x + ((float)width - LOOK_CHOOSE_GLYPH) * 0.5f, (float)y + ((float)height - LOOK_CHOOSE_GLYPH) * 0.5f, LOOK_CHOOSE_GLYPH, SE_COLOR_ICON);
+
+	/* The ring under the pointer, as a picture's. */
+	lit = se_ui_lit(app, SE_HIT_CONTROL, LOOK_CHOOSE);
+	if (lit != 0)
+		kl_canvas_round_border(canvas, (float)x - 2.0f, (float)y - 2.0f, (float)width + 4.0f, (float)height + 4.0f, 12.0f, 2.0f, KL_RGBA(0x5a6b85, 90));
+	else
+		kl_canvas_round_border(canvas, (float)x, (float)y, (float)width, (float)height, 10.0f, 1.0f, SE_COLOR_CARD_EDGE);
+
+	/* The name under it. */
+	(void)kl_text_draw_fit(app->text, canvas, x + 2, y + height + 20, kl_tr("Choose Picture\xe2\x80\xa6"), LOOK_TEXT_SMALL, 0, width - 4, SE_COLOR_TEXT);
+
+	/* A click asks for a picture. */
+	rect.x = x;
+	rect.y = y;
+	rect.width = width;
+	rect.height = height + LOOK_TILE_NAME;
+	se_ui_hit(app, &rect, SE_HIT_CONTROL, LOOK_CHOOSE);
 }
 
 /* Draws one file system's card: where it is, a bar of its use, the bytes used and free. Returns the edge below it. */
@@ -639,20 +614,14 @@ look_accents(
 		appearance = KL_APPEARANCE_DARK;
 
 	/*
-	 * Each swatch on one row under the title: the keyboard's ring in the
-	 * accent round the one that has it (ws177-p004), its disc, a ring and
-	 * its ink's dot when chosen, and its click.
+	 * Each swatch on one row under the title: its disc, a ring and its
+	 * ink's dot when chosen, and its click.
 	 */
 	radius = (float)LOOK_SWATCH * 0.5f;
 	cy = (float)(y + 32) + radius;
 	for (index = 0; index < KL_ACCENTS; index++) {
 		cx = (float)(x + LOOK_PAD + 2) + radius + (float)(index * (LOOK_SWATCH + LOOK_SWATCH_GAP));
 		kl_accent_values(index, appearance, &values);
-		if ((int)index + 1 == app->look.accent_focus) {
-			kl_canvas_circle(canvas, cx, cy, radius + LOOK_FOCUS_RING, SE_COLOR_ACCENT);
-			kl_canvas_circle(canvas, cx, cy, radius + LOOK_FOCUS_RING - 2.0f, SE_COLOR_CARD);
-		}
-
 		/* The chosen one's ring. */
 		if ((int)index == chosen) {
 			kl_canvas_circle(canvas, cx, cy, radius + 4.0f, SE_COLOR_TEXT_SECONDARY);

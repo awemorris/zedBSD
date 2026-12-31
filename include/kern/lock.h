@@ -15,6 +15,8 @@ enum lock_rank {
 	LOCK_RANK_PROCESS_RESOURCE = 15,
 	LOCK_RANK_PROCESS = 20,
 	LOCK_RANK_FILEDESC = 30,
+	LOCK_RANK_USERFS_MOUNT = 32,
+	LOCK_RANK_USERFS_FILL = 33,
 	LOCK_RANK_READAHEAD_CONTROL = 34,
 	LOCK_RANK_WRITEBACK_CONTROL = 35,
 	/* System V and POSIX message-queue tables; taken before files and the VM. */
@@ -23,6 +25,7 @@ enum lock_rank {
 	LOCK_RANK_VFS_TRANSACTION = 45,
 	LOCK_RANK_NAMESPACE = 50,
 	LOCK_RANK_INODE_IO = 55,
+	LOCK_RANK_USERFS_NODE = 57,
 	LOCK_RANK_INODE = 60,
 	LOCK_RANK_NAMECACHE = 70,
 	LOCK_RANK_RECORD_LOCK = 75,
@@ -40,6 +43,7 @@ enum lock_rank {
 	LOCK_RANK_UNIX_STREAM_SEND = 102,
 	LOCK_RANK_UNIX_CONNECTION = 105,
 	LOCK_RANK_SOCKET = 110,
+	LOCK_RANK_USERFS_STATE = 112,
 	LOCK_RANK_NETWORK = 120,
 	LOCK_RANK_READAHEAD_REGISTRY = 121,
 	LOCK_RANK_WRITEBACK_REGISTRY = 122,
@@ -101,6 +105,15 @@ struct mutex {
 	struct thread *owner;
 	struct wait_queue waiters;
 	unsigned locked;
+
+	/* Nonzero when a waiter that keeps losing is given the mutex; set once, before the mutex is used. */
+	unsigned fair;
+
+	/* Nonzero while releases hand the mutex over; written under the guard, read by the holder without it. */
+	unsigned starved;
+
+	/* The woken waiter a release gave the mutex to and that has not taken it yet; under the guard. */
+	struct thread *heir;
 };
 
 struct rwlock {
@@ -144,6 +157,16 @@ mutex_init(
 	struct mutex *mutex,
 	enum lock_rank rank,
 	const char *name);
+
+/*
+ * Makes a mutex hand itself to the waiter at the head once a waiter has
+ * been woken, found the mutex taken again, and waited for 10 ms or more.
+ * Called after mutex_init() and before any thread uses the mutex.
+ */
+void
+mutex_set_fair(
+	struct mutex *mutex);
+
 int
 mutex_trylock(
 	struct mutex *mutex);

@@ -1,0 +1,44 @@
+<!-- Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib -->
+<!DOCTYPE html><meta charset="utf-8">
+<style>
+@font-face { font-family: M; src: url(../../userland/desktop/fonts/noto-sans-math/NotoSansMath-Regular.ttf); }
+body { margin: 0; font: 100px M; }
+math { font-family: M; }
+</style>
+<body><div id="d"></div><script>
+// An operator that stretches across is as wide as the others are, as near as the font's glyphs come, and is centred; this browser's own lines.
+const s = (w) => `<mspace width="${w}px" height="50px" depth="10px"></mspace>`;
+const r = (e) => e.getBoundingClientRect();
+const set = (h) => { d.innerHTML = '<math>' + h + '</math>'; return d.querySelector('mo'); };
+document.fonts.load('100px M').then(() => {
+  for (const c of ['→', '←', '⏞', '¯', '‾', '^', '~', 'ˇ', '\u0302'])
+    for (const w of [20, 50, 200, 500]) {
+      const o = r(set('<mover accent="true">' + s(w) + '<mo>' + c + '</mo></mover>')), b = r(d.querySelector('mspace'));
+      console.log('TT over ' + c.codePointAt(0).toString(16) + ' ' + w + ' wide ' + Math.round(o.width) + ' centred ' + (Math.abs(o.x + o.width / 2 - b.x - b.width / 2) < 1) + ' over ' + (o.bottom <= b.y + 1));
+    }
+  for (const c of ['_', '⏟', '→']) {
+    const o = r(set('<munder>' + s(200) + '<mo>' + c + '</mo></munder>')), b = r(d.querySelector('mspace'));
+    console.log('TT under ' + c + ' ' + Math.round(o.width) + ' ' + (o.y >= b.bottom - 1));
+  }
+  console.log('TT not stretchy ' + Math.round(r(set('<mover>' + s(200) + '<mo stretchy="false">→</mo></mover>')).width));
+  console.log('TT base ' + Math.round(r(set('<mover><mo>→</mo>' + s(300) + '</mover>')).width));
+  console.log('TT base in a row ' + Math.round(r(set('<munderover><mrow><mo>→</mo></mrow>' + s(100) + s(300) + '</munderover>')).width));
+  set('<mover><mo>→</mo><mo>⏞</mo></mover>');
+  console.log('TT all stretch ' + [...d.querySelectorAll('mo')].map((e) => Math.round(r(e).width)));
+  set('<mover><munder><mo>→</mo>' + s(300) + '</munder>' + s(100) + '</mover>');
+  console.log('TT base of a base ' + Math.round(r(d.querySelector('mo')).width));
+  let deep = '<mo>→</mo>';
+  for (let i = 0; i < 40; i++) deep = '<mover>' + deep + s(200) + '</mover>';
+  console.log('TT base of forty ' + Math.round(r(set(deep)).width));
+  set('<munder><munder>' + s(300) + '<mo>⏟</mo></munder><mn>9</mn></munder>');
+  console.log('TT under a brace ' + (r(d.querySelector('mn')).y > r(d.querySelector('mo')).bottom));
+  set('<mover>' + s(100) + '<mo>→</mo></mover>');
+  d.querySelector('mspace').setAttribute('width', '400px');
+  const wide = Math.round(r(d.querySelector('mo')).width);
+  d.querySelector('mspace').setAttribute('width', '100px');
+  console.log('TT changes ' + wide + ' ' + Math.round(r(d.querySelector('mo')).width));
+  console.log('TT text ' + document.elementFromPoint(r(d.querySelector('mo')).x + 5, r(d.querySelector('mo')).y + r(d.querySelector('mo')).height / 2).localName);
+  const row = (h) => Math.round(r(set('<mrow><mo>' + h + '</mo><mspace width="10px" height="200px" depth="200px"></mspace><mo>' + h + '</mo></mrow>')).height);
+  console.log('TT bars ' + row('|') + ' ' + row('‖'));
+});
+</script>

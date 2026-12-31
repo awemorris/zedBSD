@@ -88,6 +88,9 @@ scan(
 			e[i].p_flags |= PARTITION_BOOTABLE;
 	}
 
+	/* Records the kind of table the entries came from. */
+	disk_set_table(d, "sun");
+
 	/* Returns the computed result. */
 	return (int)count;
 }

@@ -32,6 +32,11 @@ extern "C" {
 /* The most requests of one client that wait for their answers. */
 #define AC_WAITING_MAX		64U
 
+/* How long an incomplete frame may wait for its remaining bytes, in milliseconds. */
+#ifndef AC_FRAME_MS
+#define AC_FRAME_MS		30000
+#endif
+
 struct ac_live;
 struct ac_jobs;
 
@@ -46,6 +51,7 @@ struct ac_connection {
 	uid_t uid;			/* the peer's, taken when it connected */
 	unsigned char *input;		/* ACP_FRAME_MAX bytes */
 	size_t have;			/* the bytes of the frame in input */
+	int64_t frame_started;		/* monotonic ms of the first byte of the current frame */
 	unsigned char *output;		/* AC_OUTPUT_MAX bytes, or NULL while nothing has waited */
 	size_t queued;			/* the bytes of output still to be sent, at its start */
 	uint32_t waiting[AC_WAITING_MAX];	/* the requests whose answers are still to come */

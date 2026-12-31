@@ -17,7 +17,7 @@
     var INSERT_BEFORE = UNCURRY(N.insertBefore), REMOVE_CHILD = UNCURRY(N.removeChild);
     var DATA = getter(CD, 'data'), INSERT_DATA = UNCURRY(CD.insertData), REPLACE_DATA = UNCURRY(CD.replaceData);
     var NAME = getter(g.Element.prototype, 'localName'), HAS_ATTR = UNCURRY(g.Element.prototype.hasAttribute);
-    var SET_INNER_HTML = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Element.prototype, 'innerHTML').set);
+    var PUT_MARKUP = native.putMarkup;
     var CREATE_TEXT = UNCURRY(D.createTextNode), CREATE_ELEMENT = NATIVE_CREATE_ELEMENT, CREATE_RANGE = UNCURRY(D.createRange),
         SET_START = UNCURRY(R.setStart), SET_END = UNCURRY(R.setEnd),
         START_NODE = getter(AR, 'startContainer'), START_OFFSET = getter(AR, 'startOffset'), END_NODE = getter(AR, 'endContainer'),
@@ -26,12 +26,14 @@
     var BOUNDS = UNCURRY(g.Element.prototype.getBoundingClientRect);
     // The edits and the moves of the engine (BIND_EDIT_* and BIND_CARET_*) and what it asks (the target, the change, the move).
     var INSERT = 0, BACKWARD = 1, FORWARD = 2, PARAGRAPH = 3, LINE_BREAK = 4, CUT = 5, INSERT_HTML = 6, WORD_BACKWARD = 7, WORD_FORWARD = 8, PASTE = 9,
-        PASTE_HTML = 12;
+        PASTE_HTML = 12, BOLD = 15, STRIKE = 18;
     // How Selection.modify() is asked for each move, in the order of BIND_CARET_*.
     var MOVES = [['left', 'character'], ['right', 'character'], ['backward', 'lineboundary'], ['forward', 'lineboundary'], ['backward', 'line'], ['forward', 'line'],
                  ['left', 'word'], ['right', 'word'], ['backward', 'documentboundary'], ['forward', 'documentboundary'],
                  ['backward', 'paragraph'], ['forward', 'paragraph'], ['backward', 'page'], ['forward', 'page']];
     var TARGET = 0, APPLY = 1, MOVE = 2, COMPOSE_TARGET = 3, COMPOSE = 4, AROUND_TARGET = 5, AROUND = 6, RANGE_START = 7, NOTE = 8, HISTORY = 9, RESTORE = 10;
+    // What the history calls a composition and an input method's deletion (BIND_EDIT_COMPOSE and _AROUND).
+    var EDIT_COMPOSE = 10, EDIT_AROUND = 11;
     // What a range a deletion takes is, in its fifth place (editing-blocks holds the same numbers): the empty paragraph after a
     // table, or one thing taken whole, the caret then staying where the sixth and seventh places say.
     var TABLE = 1, UNIT = 2;
@@ -41,6 +43,8 @@
     var BLOCK_TAGS = { __proto__: null, p: 1, div: 1, h1: 1, h2: 1, h3: 1, h4: 1, h5: 1, h6: 1, ul: 1, ol: 1, li: 1, blockquote: 1, pre: 1, table: 1, hr: 1, section: 1, article: 1, header: 1, footer: 1, nav: 1, aside: 1, main: 1, figure: 1, figcaption: 1, dl: 1, dt: 1, dd: 1, address: 1, form: 1, fieldset: 1, details: 1, summary: 1 };
     // The elements deleted whole, as one character is.
     var UNITS = { __proto__: null, 'br': 1, 'img': 1, 'input': 1, 'textarea': 1, 'select': 1, 'button': 1, 'video': 1, 'audio': 1, 'canvas': 1, 'iframe': 1, 'svg': 1, 'progress': 1, 'meter': 1, 'hr': 1 };
+    // The elements drawn by what they hold outside the document (a plugin's, a formula's), which are never empty.
+    var REPLACED = { __proto__: null, 'embed': 1, 'object': 1, 'math': 1 };
     // The elements a deletion that emptied them leaves in place, as they hold the shape of a table.
     var CELLS = { __proto__: null, 'table-cell': 1 };
     // A character with what joins it (marks, joiners, variation selectors, skin tones and tags), a flag being two of the regional
@@ -95,25 +99,44 @@
     // What getComposedRanges() (selection.js) makes its ranges with.
     EDITING.staticRange = staticRange;
 
-    // The only three functions of an edit that change the DOM, so that a record of the changes is kept here.  A node with a parent
-    // given to put is first taken out through pull.
+    // The only three functions of an edit that change the DOM, so that the history records the changes here (UNDO.record).  A
+    // node with a parent given to put is first taken out through pull.
     // Puts a node into a parent before a child of it (at its end for null); false when the page's own code kept the node where it was.
     function put(parent, node, before) {
+      var kids = null, c, i;
       if (PARENT(node)) pull(node);
       if (PARENT(node)) return false;
       if (before && PARENT(before) !== parent) before = null;
+      // A fragment leaves its children in the parent, each of which the history keeps.
+      if (UNDO.record !== null && KIND(node) === 11) {
+        kids = { __proto__: null, length: 0 };
+        for (c = FIRST(node); c; c = NEXT(c)) kids[kids.length++] = c;
+      }
       INSERT_BEFORE(parent, node, before);
+      if (UNDO.record !== null) {
+        if (kids === null) UNDO.record.put(node, parent);
+        else for (i = 0; i < kids.length; i++) UNDO.record.put(kids[i], parent);
+      }
       return true;
     }
     // Takes a node out of its parent.
     function pull(node) {
-      var parent = PARENT(node);
-      if (parent) REMOVE_CHILD(parent, node);
+      var parent = PARENT(node), next, prev;
+      if (!parent) return;
+      if (UNDO.record !== null) {
+        next = NEXT(node);
+        prev = PREVIOUS(node);
+      }
+      REMOVE_CHILD(parent, node);
+      if (UNDO.record !== null && PARENT(node) !== parent) UNDO.record.pulled(node, parent, next, prev);
     }
     // Writes a string in place of the count of characters of a text from an offset.
     function write(text, offset, count, string) {
+      var removed = null;
+      if (UNDO.record !== null) removed = count === 0 ? '' : STRING_SLICE(DATA(text), offset, offset + count);
       if (count === 0) INSERT_DATA(text, offset, string);
       else REPLACE_DATA(text, offset, count, string);
+      if (UNDO.record !== null && removed !== null) UNDO.record.wrote(text, offset, removed, string);
     }
 
     function isText(node) { var k = KIND(node); return k === 3 || k === 4; }
@@ -417,7 +440,7 @@
         if (splits(DATA(at[0]), at[1])) at = [at[0], at[1] + 1];
         at = [at[0], represent(host, at[0], at[1])];
       }
-      if (kind === INSERT || kind === PARAGRAPH || kind === LINE_BREAK || kind === PASTE) return [at[0], at[1], at[0], at[1]];
+      if (kind === INSERT || kind === PARAGRAPH || kind === LINE_BREAK || kind === PASTE || kind >= BOLD) return [at[0], at[1], at[0], at[1]];
       if (kind === WORD_BACKWARD || kind === WORD_FORWARD) return wordDeletion(host, at[0], at[1], kind === WORD_FORWARD);
       return deletion(host, at[0], at[1], kind === FORWARD);
     }
@@ -505,6 +528,32 @@
         node = parent;
       }
       return point;
+    }
+    // Takes out the inline element with nothing to show that stands just before a caret in an element (a <b></b>, a custom
+    // element with nothing in it), which Backspace removes before what is drawn; gives the caret's boundary then, or null when
+    // there is none.  What is drawn, a text, a line break, a picture, a block, what is not edited and what is deleted whole stay.
+    function takeEmpty(host, at) {
+      var node = at[0], offset = at[1], child;
+      if (!isElement(node) || offset < 1) return null;
+      child = childAt(node, offset - 1);
+      if (!child || !isElement(child) || !isEditable(child) || isUnit(child) || REPLACED[NAME(child)] === 1) return null;
+      // An empty element with a width of its own (its padding, its shadow tree) is drawn and stays.
+      if (style(child).display !== 'inline' || filled(child) || BOUNDS(child).width > 0) return null;
+      pull(child);
+      if (PARENT(child)) return null;
+      return [node, offset - 1];
+    }
+    // Before Backspace, takes out the empty inline elements just before the caret, and tells whether there were any.
+    function takeEmpties(host) {
+      var points = SELECTION.points(g.document), at, next, taken = false;
+      if (!points || points[0] !== points[2] || points[1] !== points[3] || !editableAt(host, points[0])) return false;
+      at = [points[0], points[1]];
+      while ((next = takeEmpty(host, at))) {
+        at = next;
+        taken = true;
+      }
+      if (taken) SELECTION.put(g.document, at[0], at[1]);
+      return taken;
     }
     // A line that lost all it held keeps its height with a line break, as does the empty line after one.
     function holdLine(host, node, offset) {
@@ -797,7 +846,7 @@
       if (!t) return false;
       collapsed = t[0] === t[2] && t[1] === t[3];
       box = CREATE_ELEMENT(OWNER(host), 'div');
-      SET_INNER_HTML(box, html);
+      PUT_MARKUP(box, html);
       stripStyle(box);
       if (EDITING.plain && EDITING.plain(host)) {
         txt = TEXT_CONTENT(box);
@@ -883,21 +932,34 @@
     // Makes an edit: replaces what is selected (or what the key takes) with the text, or splits the paragraph or breaks the line
     // there (as a pasted line is split when pasted says so), keeps the line and places the caret; false when nothing changed.
     function apply(host, kind, text, pasted) {
-      var t, at, after, collapsed, split = kind === PARAGRAPH || kind === LINE_BREAK;
+      var t, at, after, collapsed, wanted, emptied = false, split = kind === PARAGRAPH || kind === LINE_BREAK;
       if (kind === INSERT_HTML) return insertHtml(host, text);
       if (kind === PASTE) return paste(host, text);
       if (kind === PASTE_HTML) return EDITING.pasteHtml ? EDITING.pasteHtml(host, text) : false;
+      // The formatting of the selection (editing-format), which places the selection itself.
+      if (kind >= BOLD && kind <= STRIKE) {
+        t = plan(host, kind);
+        placed = null;
+        if (!t || !EDITING.format) return false;
+        return EDITING.format(host, kind, t);
+      }
+      // The empty inline elements before the caret go first, which is an edit whether or not Backspace then finds more.
+      if (kind === BACKWARD) emptied = takeEmpties(host);
       t = plan(host, kind);
       placed = null;
-      if (!t) return false;
+      if (!t) return emptied;
       collapsed = t[0] === t[2] && t[1] === t[3];
       if (collapsed && (kind === BACKWARD || kind === WORD_BACKWARD)) {
+        // A join of lines takes no text whose format could be held, and lets go of what was held.
+        if (EDITING.forget) EDITING.forget();
         at = EDITING.start(host, t[0], t[1]);
         if (at) SELECTION.put(g.document, at[0], at[1]);
-        return at !== undefined;
+        return emptied || at !== undefined;
       }
       if (collapsed && kind !== INSERT && !split) return false;
       if (collapsed && kind === INSERT && text === '') return false;
+      // What the text typed next is to be formatted as, read before the texts, and their elements, are taken out.
+      wanted = EDITING.wanted ? EDITING.wanted(host, t) : null;
       after = taken(t) === UNIT ? childAt(t[5], t[6]) : null;
       if (!collapsed) erase(host, t, kind !== INSERT || text === '');
       if (!collapsed && taken(t) === UNIT) {
@@ -918,8 +980,12 @@
       } else if (kind === INSERT) {
         at = exitLink(host, at[0], at[1], collapsed);
         placed = at = insert(host, at[0], at[1], text);
+        // The composed text is found by placed, so it is set to the boundary after the formatted text.
+        if (wanted) placed = at = EDITING.dress(host, at, text.length, wanted);
       } else at = tidy(host, at[0], at[1]);
       if (at) SELECTION.put(g.document, at[0], at[1]);
+      // An edit that typed no text holds the format for the caret it left (after the caret is put there).
+      if (wanted && at && (kind !== INSERT || text === '')) EDITING.expect(host, wanted);
       return true;
     }
 
@@ -1110,6 +1176,28 @@
       SELECTION.move(g.document, extend ? 'extend' : 'move', MOVES[kind][0], MOVES[kind][1]);
       return true;
     }
+    // Makes an edit, a composition or an input method's deletion, the history recording its changes of the DOM.
+    function record(what, host, kind, data, extra) {
+      var frame = UNDO.begin(host);
+      try {
+        if (what === APPLY) return apply(host, kind, data);
+        if (what === COMPOSE) return compose(host, data, kind, extra);
+        return removeAround(host, kind, data, extra);
+      } finally {
+        if (what === APPLY) UNDO.end(frame, kind, data, false);
+        else if (what === COMPOSE) UNDO.end(frame, EDIT_COMPOSE, data, extra === undefined || data === '');
+        else UNDO.end(frame, EDIT_AROUND, '', extra);
+      }
+    }
+    // Makes a move of the selection for a key; one that moved closes the history's open entry.
+    function moved(host, kind, extend) {
+      var from = SELECTION.ends(g.document), to, result;
+      UNDO.hold(1);
+      try { result = move(host, kind, extend); } finally { UNDO.hold(-1); }
+      to = SELECTION.ends(g.document);
+      if (from && to && !SELECTION.same(from, to)) UNDO.moved();
+      return result;
+    }
     // What the engine asks of an editing host (bind_editing_target, _apply, _move, _composing_target, _compose and _around),
     // and the start node of a range it gave (_range_start).  The undo of the window's edits (editing-undo.js) is asked here too:
     // a note of an edit, whose host is the control, data the offset and extra the units removed (bind_undo_note), the next
@@ -1122,16 +1210,20 @@
       if (what === RANGE_START) { t = WEAK_MAP_GET(ENDS, data); return t ? t[0] : null; }
       // What is asked only outside a composition lets go of one the page ended, which is still kept here.
       if (what === TARGET || what === APPLY || what === MOVE || ((what === AROUND_TARGET || what === AROUND) && !extra)) composition = null;
-      if (what === APPLY) return apply(host, kind, data);
-      if (what === MOVE) return move(host, kind, data);
-      if (what === COMPOSE) return compose(host, data, kind, extra);
-      if (what === AROUND) return removeAround(host, kind, data, extra);
-      if (what === AROUND_TARGET) {
-        a = around(host, kind, data, extra);
-        return a && reached(a, extra) ? staticRange([a.from[0], a.from[1], a.to[0], a.to[1]]) : null;
+      if (what === APPLY || what === COMPOSE || what === AROUND) return record(what, host, kind, data, extra);
+      if (what === MOVE) return moved(host, kind, data);
+      // A target may put the caret where the edit goes, which is the edit's own move.
+      UNDO.hold(1);
+      try {
+        if (what === AROUND_TARGET) {
+          a = around(host, kind, data, extra);
+          return a && reached(a, extra) ? staticRange([a.from[0], a.from[1], a.to[0], a.to[1]]) : null;
+        }
+        t = what === COMPOSE_TARGET ? composingTarget(host, kind) : plan(host, kind);
+        return t ? staticRange(t) : null;
+      } finally {
+        UNDO.hold(-1);
       }
-      t = what === COMPOSE_TARGET ? composingTarget(host, kind) : plan(host, kind);
-      return t ? staticRange(t) : null;
     });
     // What the part that splits and joins blocks uses of this one.
     EDITING.isText = isText; EDITING.isElement = isElement; EDITING.isBlock = isBlock; EDITING.isUnit = isUnit;
@@ -1140,10 +1232,13 @@
     EDITING.adjacent = adjacent; EDITING.nothing = nothing; EDITING.canonical = canonical; EDITING.squeeze = squeeze;
     EDITING.rebalance = rebalance; EDITING.holdLine = holdLine; EDITING.prune = prune; EDITING.clearEnd = clearEnd;
     EDITING.held = held; EDITING.textAt = textAt; EDITING.put = put; EDITING.pull = pull; EDITING.write = write;
+    EDITING.editableAt = editableAt;
     EDITING.KEPT = KEPT; EDITING.CELLS = CELLS;
     EDITING.PARENT = PARENT; EDITING.FIRST = FIRST; EDITING.LAST = LAST; EDITING.NEXT = NEXT; EDITING.PREVIOUS = PREVIOUS;
     EDITING.DATA = DATA; EDITING.NAME = NAME; EDITING.OWNER = OWNER; EDITING.CREATE_ELEMENT = CREATE_ELEMENT;
     EDITING.CREATE_TEXT = CREATE_TEXT;
+    // What the part that formats the selection uses of this one, beside what is above.
+    EDITING.follow = follow;
     // What the part that pastes HTML uses of this one.
     EDITING.plan = plan; EDITING.erase = erase; EDITING.apply = apply; EDITING.caretAfter = caretAfter;
   })();

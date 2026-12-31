@@ -75,7 +75,6 @@ static int exception_surface_prototype(struct bind_window *window, const char *n
 static struct exception_state *exception_state_of(vm_value value);
 static int exception_quota_option(struct vm_realm *realm, vm_value options, const char *name, int *present, double *number);
 static int exception_quota_get(struct vm_realm *realm, vm_value this_value, int requested, vm_value *result);
-static int exception_error_string(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, struct vm_string **string);
 static int exception_error_get(struct vm_realm *realm, vm_value this_value, int message, vm_value *result);
 static int exception_code_of(const struct vm_string *name);
 static int exception_of(struct vm_realm *realm, vm_value value, struct exception_state **state);
@@ -206,7 +205,7 @@ bind_throw_dom(
 	name_string = vm_atom_from_ascii(realm->heap, name);
 	if (name_string == NULL)
 		return ENOMEM;
-	message_string = vm_string_from_utf8(realm->heap, message, strlen(message));
+	message_string = vm_string_fixed_utf8(realm->heap, message, strlen(message));
 	if (message_string == NULL)
 		return ENOMEM;
 
@@ -410,19 +409,27 @@ bind_dom_error_construct(
 	struct vm_object *object;
 	struct vm_string *name;
 	struct vm_string *message;
+	vm_value given;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
 
-	/* The name is required. */
+	/* The name is required; the message is empty when omitted or undefined. */
 	if (count < 1U)
 		return vm_throw_type_error(realm, "Failed to construct 'DOMError': 1 argument required, but only 0 present.");
-	status = exception_error_string(realm, args, count, 0U, &name);
+	status = bind_to_string(realm, args[0], &name);
 	if (status != 0)
 		return status;
-	status = exception_error_string(realm, args, count, 1U, &message);
-	if (status != 0)
-		return status;
+	given = js_argument(args, count, 1);
+	if (given == VM_VALUE_UNDEFINED) {
+		message = vm_atom_from_ascii(realm->heap, "");
+		if (message == NULL)
+			return ENOMEM;
+	} else {
+		status = bind_to_string(realm, given, &message);
+		if (status != 0)
+			return status;
+	}
 
 	/* The prototype. */
 	window = bind_window_of(realm);
@@ -491,13 +498,12 @@ exception_trace(
 	/* The two strings and any captured stack state. */
 	state = (struct exception_state *)cell;
 	if (state->name != NULL)
-		vm_heap_mark(visitor->heap, &state->name->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, state->name);
 	if (state->message != NULL)
-		vm_heap_mark(visitor->heap, &state->message->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, state->message);
 	if (state->trace != NULL)
-		vm_heap_mark(visitor->heap, &state->trace->cell);
-	if (vm_value_is_cell(state->stack_override))
-		vm_heap_mark(visitor->heap, vm_value_as_cell(state->stack_override));
+		VM_HEAP_TRACE_FIELD(visitor->heap, state->trace);
+	vm_visit_value(visitor, &state->stack_override);
 }
 
 /* Marks a DOMError's name and message. */
@@ -511,9 +517,9 @@ exception_error_trace(
 	/* The two strings. */
 	state = (struct exception_error *)cell;
 	if (state->name != NULL)
-		vm_heap_mark(visitor->heap, &state->name->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, state->name);
 	if (state->message != NULL)
-		vm_heap_mark(visitor->heap, &state->message->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, state->message);
 }
 
 /*
@@ -580,14 +586,13 @@ exception_define_stack(
 	struct vm_function *getter;
 	struct vm_function *setter;
 	struct vm_accessor *accessor;
-	struct vm_cell *roots[3];
 	vm_value kept;
+	vm_value getter_value;
+	vm_value setter_value;
 	vm_value acc_value;
 	vm_key key;
 	uint32_t limit;
 	int has_limit;
-	unsigned registered;
-	unsigned slot;
 	size_t mark;
 	int status;
 
@@ -596,37 +601,24 @@ exception_define_stack(
 	if (realm->intrinsics[VM_INTRINSIC_ERROR] == NULL)
 		return 0;
 
-	/* Keeps in slots what is read after a call that may collect. */
+	/* Keeps the exception, the accessor functions, and the shared accessor pinned across collections. */
 	mark = vm_pin_enter(realm->heap);
+	kept = vm_value_cell(vm_object_now(object));
+	vm_pin_argument(realm->heap, &kept);
+	vm_pin_local(realm->heap, &getter_value);
+	vm_pin_local(realm->heap, &setter_value);
 	vm_pin_local(realm->heap, &acc_value);
-	vm_pin_local(realm->heap, &kept);
-
-	/* Roots the exception and the new functions across the capture of the frames and the making of the accessor. */
-	roots[0] = &vm_object_now(object)->cell;
-	roots[1] = NULL;
-	roots[2] = NULL;
-	registered = 0;
-	status = 0;
-	for (slot = 0; slot < 3U; slot++) {
-		status = vm_heap_add_root(realm->heap, &roots[slot]);
-		if (status != 0)
-			break;
-		registered++;
-	}
-	if (status != 0)
-		goto cleanup;
 
 	/* Captures only raw call-stack frames without allocating an Error or formatting text. */
 	status = vm_stack_limit(realm, &limit, &has_limit);
 	if (status != 0)
-		goto cleanup;
+		return vm_pin_return(realm->heap, mark, status);
 	if (has_limit) {
 		trace = NULL;
 		status = vm_stack_capture(realm, limit, VM_VALUE_UNDEFINED, 0U, &trace);
 		if (status != 0)
-			goto cleanup;
-		object = vm_object_of(vm_value_cell(roots[0]));
-		state = (struct exception_state *)vm_value_as_cell(object->internal);
+			return vm_pin_return(realm->heap, mark, status);
+		state = (struct exception_state *)vm_value_as_cell(vm_object_of(kept)->internal);
 		state->trace = trace;
 		if (trace != NULL)
 			vm_heap_barrier(realm->heap, &state->cell, &trace->cell);
@@ -636,40 +628,29 @@ exception_define_stack(
 	if (window->stack_accessor == NULL) {
 		status = js_builtin_function(realm, "", 0, exception_stack_get, NULL, &getter);
 		if (status != 0)
-			goto cleanup;
-		roots[1] = &getter->object.cell;
+			return vm_pin_return(realm->heap, mark, status);
+		getter_value = vm_value_cell(getter);
 		status = js_builtin_function(realm, "", 1, exception_stack_set, NULL, &setter);
 		if (status != 0)
-			goto cleanup;
-		roots[2] = &setter->object.cell;
-		accessor = vm_accessor_create(realm->heap, vm_value_cell(roots[1]), vm_value_cell(roots[2]));
-		if (accessor == NULL) {
-			status = ENOMEM;
-			goto cleanup;
-		}
+			return vm_pin_return(realm->heap, mark, status);
+		setter_value = vm_value_cell(setter);
+		accessor = vm_accessor_create(realm->heap, getter_value, setter_value);
+		if (accessor == NULL)
+			return vm_pin_return(realm->heap, mark, ENOMEM);
 		window->stack_accessor = accessor;
 	}
 
 	/* Defines the own non-enumerable configurable stack accessor using the shared accessor cell. */
 	key = vm_key_from_ascii(realm->heap, "stack");
-	if (key == VM_VALUE_EMPTY) {
-		status = ENOMEM;
-		goto cleanup;
-	}
-	kept = vm_value_cell(roots[0]);
+	if (key == VM_VALUE_EMPTY)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 	acc_value = vm_value_cell(window->stack_accessor);
 	status = vm_property_put_own(realm->heap, &kept, key, &acc_value, VM_PROPERTY_ACCESSOR | VM_PROPERTY_CONFIGURABLE);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
 
-cleanup:
-	while (registered != 0) {
-		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
-	}
-
-	/* Gives the slots back. */
-	vm_pin_leave(realm->heap, mark);
-
-	return status;
+	/* Succeeded: the exception owns the shared stack accessor. */
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Formats and caches the captured call stack on first read of an engine-created DOMException. */
@@ -819,6 +800,7 @@ exception_create(
 	if (object == NULL)
 		return ENOMEM;
 	object->kind = VM_KIND_PLATFORM;
+	object->flags |= VM_OBJECT_ERROR_DATA;
 	object->internal = vm_value_cell(state);
 
 	/* Succeeded: the exception. */
@@ -933,35 +915,6 @@ exception_quota_get(
 		*result = VM_VALUE_NULL;
 	else
 		*result = vm_value_number(requested ? state->requested : state->quota);
-	return 0;
-}
-
-/* Reads a DOMString argument of DOMError's constructor, the empty string when not given. */
-static int
-exception_error_string(
-	struct vm_realm *realm,
-	const vm_value *args,
-	unsigned count,
-	unsigned index,
-	struct vm_string **string)
-{
-	vm_value given;
-	int status;
-
-	/* The empty string when not given. */
-	given = js_argument(args, count, index);
-	*string = vm_atom_from_ascii(realm->heap, "");
-	if (*string == NULL)
-		return ENOMEM;
-	if (given == VM_VALUE_UNDEFINED && index > 0U)
-		return 0;
-
-	/* The argument as a string. */
-	status = bind_to_string(realm, given, string);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the string is read. */
 	return 0;
 }
 

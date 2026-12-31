@@ -8,6 +8,8 @@ wayland \- the compositor of the desktop
 .PP
 A user does not start \fBwayland\fR by hand. \fBsessiond\fR starts it twice: as the greeter (\fB\-\-greeter\fR, the login screen, as the account \fB_greeter\fR) and as the session of the user (\fB\-\-session\fR, by \fB/etc/keiland/session\fR, with \fB\-\-control\-fd\fR and \fB\-\-seat\-fd\fR given by \fBsessiond\fR). The desktop of a session starts \fBfiles \-\-desktop\fR (the folder \fB~/Desktop\fR on the desktop) and, until the Welcome of \fBsettings\fR is done, \fBsettings \-\-welcome\fR; a program that ends is started again after 2 seconds, at most four times in a minute. If the file \fB/etc/keiland/desktop\fR begins with the word \fBoff\fR, the desktop program is not started. The list of applications of App Home is read from \fB/etc/keiland/apps.conf\fR.
 .PP
+\fBShift+Super+R\fR records the screen: a panel asks whether to record the system's sound and the microphone, three seconds are counted, and \fBkeiland\-recorder\fR(8) writes \fB~/Videos/recording\-\fR\fIdate\fR\fB\-\fR\fItime\fR\fB.mp4\fR. The same key ends it, as do the lock, a sleep, a change of the display, a lost GPU and a disk with less than 300 MB free.
+.PP
 There are three roles, decided from the options: a user's desktop (the default, and with \fB\-\-session\fR), the login screen (\fB\-\-greeter\fR), and a finite test run (\fB\-\-testing\fR, with \fB\-\-timeout\fR and \fB\-\-max\-frames\fR).
 .SH OPTIONS
 .TP
@@ -54,7 +56,7 @@ The absolute path of the wallpaper picture.
 The opacity of the windows, 0 to 100.
 .TP
 \fB\-\-keyboard\-blur\fR, \fB\-\-log\-frames\fR, \fB\-\-no\-layer\-cache\fR
-Options for the development of the compositor. \fB\-\-log\-frames\fR writes a line for each frame, key and touch; which key was pressed, and where on the on\-screen keyboard it was touched, are left out of them unless \fBKL_LOG_TEXT\fR is \fB1\fR.
+Options for the development of the compositor. \fB\-\-log\-frames\fR writes a line for each frame, key and touch, and for how a two\-finger swipe from a touch pad's top or bottom edge was taken; which key was pressed, and where on the on\-screen keyboard it was touched, are left out of them unless \fBKL_LOG_TEXT\fR is \fB1\fR.
 .TP
 \fB\-\-no\-overlay\fR
 Show no video on the display's overlay plane: every video is drawn into the frame. For a display whose overlay shows pictures wrongly, such as the Raspberry Pi 5's early boards (BCM2712 C0), where the overlay has not been verified on real hardware. Add it to the compositor's line in \fB/etc/keiland/session\fR.

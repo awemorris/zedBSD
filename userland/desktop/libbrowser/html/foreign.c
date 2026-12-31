@@ -294,7 +294,7 @@ tb_foreign_content(
 	if (token->type == HTML_TOKEN_END_TAG && token->tag == DOM_TAG_SCRIPT &&
 	    current != NULL && current->ns == DOM_NS_SVG && current->tag == DOM_TAG_SCRIPT) {
 		tb_pop(p);
-		tb_run_script(p, current);
+		tb_script_ended(p, current);
 		return;
 	}
 
@@ -314,6 +314,7 @@ tb_insert_foreign(
 	int ns)
 {
 	struct dom_element *element;
+	struct dom_node *parent;
 	struct vm_string *local_name;
 	struct vm_cell *element_root;
 	const char *renamed;
@@ -336,12 +337,14 @@ tb_insert_foreign(
 		return;
 	}
 
-	/* Makes the element with its adjusted attributes. */
-	element = dom_element_create(tb_intended_document(p), ns, local_name, NULL);
+	/* Makes the element with its adjusted attributes, with the custom element registry of the place it goes. */
+	parent = tb_intended_parent(p);
+	element = dom_element_create(parent->document, ns, local_name, NULL);
 	if (element == NULL) {
 		p->failed = 1;
 		return;
 	}
+	tb_element_registry(element, parent, token);
 	if (p->context == NULL)
 		element->node.flags |= DOM_NODE_PARSER_CREATED;
 
@@ -364,6 +367,7 @@ tb_insert_foreign(
 	/* Inserts it; a self-closing tag is closed at once.  The tree holds it from here. */
 	tb_insert_node(p, &element->node, NULL, stays_open);
 	vm_heap_remove_root(p->heap, &element_root);
+	tb_style_opened(p, element);
 	if (ns == DOM_NS_SVG && element->tag == DOM_TAG_IMAGE)
 		tb_image_inserted(p, element);
 	tb_push(p, element);
@@ -372,7 +376,7 @@ tb_insert_foreign(
 
 		/* A self-closing SVG script ends as its end tag would end it. */
 		if (ns == DOM_NS_SVG && element->tag == DOM_TAG_SCRIPT)
-			tb_run_script(p, element);
+			tb_script_ended(p, element);
 		return;
 	}
 
@@ -695,8 +699,8 @@ foreign_add_attributes(
 			}
 		}
 
-		/* Makes the value. */
-		value = vm_string_from_units(p->heap, attribute->value.data, attribute->value.length);
+		/* Makes the fixed value string for DOM attribute storage. */
+		value = vm_string_fixed_units(p->heap, attribute->value.data, attribute->value.length);
 		if (name == NULL || value == NULL) {
 			p->failed = 1;
 			return 1;

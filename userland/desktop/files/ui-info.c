@@ -6,8 +6,8 @@
  */
 
 /*
- * The information card of files (Get Info, spec §21) and the
- * opening of files with an application (spec §14).
+ * The information card of files (Get Info) and the
+ * opening of files with an application.
  *
  * The card is drawn over the window like Quick Look: a table of what
  * info.c gathered (the owner and the permissions shown fully, as a BSD
@@ -18,6 +18,7 @@
  */
 
 #include "files.h"
+#include "mounts.h"
 
 #include <grp.h>
 #include <pwd.h>
@@ -25,6 +26,9 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
+
+/* The command of the way of last resort (open-with.c): the pager in a terminal. */
+#define INFO_PAGER		"@terminal less %f"
 
 /* The card's width, its padding, the width of its labels' column and the height of a row. */
 #define INFO_WIDTH		580
@@ -46,6 +50,17 @@
 /* How long a round of the checksum may take, in milliseconds. */
 #define INFO_CHECKSUM_BUDGET	10U
 
+/* The same for adding up a folder, and how often its running total is drawn. */
+#define INFO_SIZE_BUDGET	10U
+#define INFO_SIZE_DRAW		100U
+
+/*
+ * The width of the labels' column for the card being drawn: the usual one,
+ * or wider when a label's translation needs it.  Set by fm_info_draw before
+ * anything is drawn or measured; the card is drawn by one thread.
+ */
+static int info_label_column = INFO_LABEL_WIDTH;
+
 /*
  * One row of the card being drawn: its label (empty for a row that
  * continues the one before) and its value.
@@ -55,20 +70,28 @@ struct info_row {
 	char value[FM_PATH_MAX];
 };
 
+static int info_gather_several(struct fm_app *app);
+static int info_several_rows(struct fm_app *app, struct info_row *rows);
 static int info_rows(struct fm_app *app, struct info_row *rows);
 static void info_add(struct info_row *rows, int *count, const char *label, const char *value);
+static void info_count_folder(struct fm_app *app, const char *path);
+static void info_total_size(const struct fm_info *info, uint64_t bytes, uint64_t files, char *text, size_t size);
+static void info_size_notes(const struct fm_info *info, struct info_row *rows, int *count);
 static void info_date(time_t when, char *text, size_t size);
 static void info_bytes(uint64_t bytes, char *text, size_t size);
 static void info_person(struct fm_app *app, char *owner, size_t owner_size, char *group, size_t group_size);
 static void info_header(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *card);
 static int info_checksum_row(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *card, int y);
 static int info_openers(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *card, int y, int draw);
+static int info_unread(const struct ow_way *opener, const struct fm_mime *mime);
 static int info_pill(struct fm_app *app, struct kl_canvas *canvas, int x, int y, const char *label, int index, int primary, int draw);
+static int info_column(struct fm_app *app, const struct info_row *rows, int count);
 
 /*
  * Opens the information card on the item shown by the preview (the
  * cursor's, or the first selected), or on the folder shown when nothing is
- * selected; closes it when it is open.
+ * selected; more than one selected are told of together.  Closes the card
+ * when it is open.
  */
 void
 fm_info_open(
@@ -76,11 +99,22 @@ fm_info_open(
 {
 	struct fm_tab *tab;
 	const char *path;
+	int away;
 	int item;
+	int several;
 
 	/* Open: it closes. */
 	if (app->info_open != 0) {
 		fm_info_close(app);
+		return;
+	}
+
+	/* More than one item selected: the card tells of them together. */
+	several = info_gather_several(app);
+	if (several != 0) {
+		app->info_open = 1;
+		app->quicklook = 0;
+		app->dirty = 1;
 		return;
 	}
 
@@ -98,7 +132,14 @@ fm_info_open(
 	}
 
 	/* What the card shows, over the window (Quick Look gives way). */
-	(void)fm_info_gather(&app->info, path);
+	away = fm_cloud_path_away(app, path);
+	(void)fm_info_gather_path(&app->info, path, away == 0);
+
+	/* A folder's files are added up from the main loop (fm_info_tick). */
+	if (app->info.error == 0 && app->info.folder != 0)
+		info_count_folder(app, path);
+
+	/* The card shows on the next frame. */
 	app->info_open = 1;
 	app->quicklook = 0;
 	app->dirty = 1;
@@ -153,12 +194,13 @@ fm_info_draw(
 
 	/* The rows, and the card's height: the header, the rows, the checksum and the openers. */
 	count = info_rows(app, rows);
+	info_label_column = info_column(app, rows, count);
 	card.width = INFO_WIDTH;
 	if (card.width > app->width - 40)
 		card.width = app->width - 40;
 	card.x = (app->width - card.width) / 2;
 	height = INFO_HEADER + count * INFO_ROW + 16;
-	if (app->info.error == 0 && app->info.folder == 0) {
+	if (app->info.error == 0 && app->info.folder == 0 && app->info.several == 0) {
 		height += 2 * INFO_ROW + 8;
 		height += info_openers(app, canvas, &card, 0, 0) + 8;
 	}
@@ -187,24 +229,25 @@ fm_info_draw(
 	for (index = 0; index < count; index++) {
 		baseline = kl_text_center(INFO_TEXT_ROW, y, INFO_ROW);
 		(void)kl_text_draw(app->text, canvas, card.x + INFO_PADDING, baseline, rows[index].label, strlen(rows[index].label), INFO_TEXT_ROW, 0, FM_COLOR_TEXT_SECONDARY);
-		(void)kl_text_draw_fit(app->text, canvas, card.x + INFO_PADDING + INFO_LABEL_WIDTH, baseline, rows[index].value, INFO_TEXT_ROW, 0, card.width - 2 * INFO_PADDING - INFO_LABEL_WIDTH, FM_COLOR_TEXT);
+		(void)kl_text_draw_fit(app->text, canvas, card.x + INFO_PADDING + info_label_column, baseline, rows[index].value, INFO_TEXT_ROW, 0, card.width - 2 * INFO_PADDING - info_label_column, FM_COLOR_TEXT);
 		y += INFO_ROW;
 	}
 
 	/* A file's checksum and the ways it opens. */
-	if (app->info.error != 0 || app->info.folder != 0)
+	if (app->info.error != 0 || app->info.folder != 0 || app->info.several != 0)
 		return;
 	y = info_checksum_row(app, canvas, &card, y + 8);
 	(void)info_openers(app, canvas, &card, y + 8, 1);
 }
 
 /*
- * Moves the checksum on while the card is open.
+ * Moves the checksum and the adding up of folders on while the card is open.
  */
 void
 fm_info_tick(
 	struct fm_app *app)
 {
+	uint64_t now;
 	int moved;
 
 	/* Only an open card computes. */
@@ -215,6 +258,16 @@ fm_info_tick(
 	moved = fm_info_checksum_step(&app->info, INFO_CHECKSUM_BUDGET);
 	if (moved != 0)
 		app->dirty = 1;
+
+	/* A round of the adding up; a running total is drawn a few times a second. */
+	moved = fm_info_size_step(&app->info, INFO_SIZE_BUDGET);
+	if (moved == 0)
+		return;
+	now = fm_ops_clock();
+	if (app->info.size_state == FM_SIZE_RUNNING && now - app->info.size_shown_at < INFO_SIZE_DRAW)
+		return;
+	app->info.size_shown_at = now;
+	app->dirty = 1;
 }
 
 /*
@@ -227,7 +280,7 @@ fm_info_button(
 	int index)
 {
 	char path[FM_PATH_MAX];
-	struct fm_opener opener;
+	struct ow_way opener;
 	int error;
 
 	/* The close button. */
@@ -255,8 +308,11 @@ fm_info_button(
 }
 
 /*
- * Opens an item of the listing with one of its ways (0 is the default):
- * Quick Look shows it in the window, any other way starts its program.
+ * Opens an item of the listing with one of its ways, by its index, or with
+ * its default way (-1): Quick Look shows it in the window, any other way
+ * starts its program.  An item opened with its default way, when that is
+ * only the pager for a file that is not text, says instead that no
+ * application opens it.
  */
 void
 fm_open_entry(
@@ -264,24 +320,43 @@ fm_open_entry(
 	int index,
 	int opener)
 {
-	struct fm_opener openers[FM_OPENERS];
+	struct ow_way openers[FM_OPENERS];
 	const struct fm_mime *mime;
 	struct fm_entry *entry;
 	struct fm_tab *tab;
+	char message[FM_NAME_MAX + 80];
+	int away;
 	int count;
+	int unread;
 	int quicklook;
 
-	/* The item, and the type its contents tell. */
+	/* The item, and the type its contents tell (extension only if away). */
 	tab = fm_ui_tab(app);
 	if (index < 0 || (size_t)index >= tab->listing.count)
 		return;
 	entry = &tab->listing.entries[index];
-	mime = fm_mime_sniff(entry->path, entry->mime);
+	away = fm_cloud_away(app, entry);
+	if (away != 0)
+		mime = entry->mime;
+	else
+		mime = fm_mime_sniff(entry->path, entry->mime);
 
 	/* The ways it opens, and the one asked for. */
 	count = fm_apps_for(entry->path, mime, entry->mode, openers, FM_OPENERS);
-	if (opener < 0 || opener >= count)
+	if (opener >= count || count == 0)
 		return;
+
+	/* The default way, unless nothing here reads the file: Open With still offers the terminal. */
+	if (opener < 0) {
+		opener = 0;
+		unread = info_unread(&openers[0], mime);
+		if (unread != 0) {
+			fm_log("OPEN path=%s app=none", entry->path);
+			(void)kl_tr_format(message, sizeof(message), kl_tr("There is no app to open \"{1}\"."), entry->name, (const char *)NULL);
+			fm_ui_message(app, message);
+			return;
+		}
+	}
 
 	/* Quick Look shows the item, which becomes the selection. */
 	quicklook = fm_apps_is_quicklook(&openers[opener]);
@@ -299,24 +374,64 @@ fm_open_entry(
 }
 
 /*
+ * Tells whether an item's default way is only the pager in a terminal for
+ * a file that is not text: no application here reads its kind, and the
+ * pager shows bytes nobody can read.  A pager the user chose for the type
+ * is the user's way.
+ */
+static int
+info_unread(
+	const struct ow_way *opener,
+	const struct fm_mime *mime)
+{
+	int chosen;
+	int match;
+
+	/* Text and code are what the pager is for. */
+	if (mime->category == FM_CATEGORY_TEXT || mime->category == FM_CATEGORY_CODE)
+		return 0;
+
+	/* Another way than the pager. */
+	match = strcmp(opener->command, INFO_PAGER);
+	if (match != 0)
+		return 0;
+
+	/* The user's own choice stands. */
+	chosen = fm_apps_has_default(mime->type);
+	if (chosen != 0)
+		return 0;
+
+	/* Nothing here reads the file. */
+	return 1;
+}
+
+/*
  * Opens a path with a way that starts a program, keeps it among the recent
  * files, and says so in the status pill.
  */
 void
 fm_open_with(
 	struct fm_app *app,
-	const struct fm_opener *opener,
+	const struct ow_way *opener,
 	const char *path)
 {
 	const char *name;
-	char message[160];
+	char message[512];
 	int quicklook;
+	int extract;
 	int error;
 
 	/* Quick Look is the window's own, not a program's. */
 	quicklook = fm_apps_is_quicklook(opener);
 	if (quicklook != 0) {
 		fm_look_toggle(app);
+		return;
+	}
+
+	/* Extracting is the file manager's own, too. */
+	extract = fm_apps_is_extract(opener);
+	if (extract != 0) {
+		fm_extract_add(app, path);
 		return;
 	}
 
@@ -333,15 +448,128 @@ fm_open_with(
 
 	/* A program that could not start says so. */
 	if (error != 0) {
-		snprintf(message, sizeof(message), "Couldn't open \"%s\".", name);
+		(void)kl_tr_format(message, sizeof(message), kl_tr("Couldn't open \"{1}\"."), name, (const char *)NULL);
 		fm_ui_message(app, message);
 		return;
 	}
 
 	/* The file is kept among the recent ones, and the pill says what opens it. */
 	fm_recent_add(path);
-	snprintf(message, sizeof(message), "Opening \"%s\" with %s", name, opener->name);
+	(void)kl_tr_format(message, sizeof(message), kl_tr("Opening \"{1}\" with {2}"), name, kl_tr(opener->name), (const char *)NULL);
 	fm_ui_message(app, message);
+}
+
+/*
+ * Gathers what the card says of the selected items together, from the
+ * listing.  Reports whether there is more than one; nothing changes when
+ * there is not.
+ */
+static int
+info_gather_several(
+	struct fm_app *app)
+{
+	const struct fm_entry *entry;
+	const struct fm_entry *first;
+	struct fm_listing *listing;
+	struct fm_info *info;
+	size_t index;
+	int count;
+
+	/* How many are selected, and the first of them. */
+	listing = &fm_ui_tab(app)->listing;
+	first = NULL;
+	count = 0;
+	for (index = 0; index < listing->count; index++) {
+		if (listing->entries[index].selected == 0)
+			continue;
+
+		/* The first of them is kept. */
+		if (first == NULL)
+			first = &listing->entries[index];
+		count++;
+	}
+
+	/* One item, or none, has the usual card. */
+	if (count < 2)
+		return 0;
+
+	/* The first one gives the card its icon. */
+	info = &app->info;
+	fm_info_release(info);
+	(void)fm_path_copy(info->path, sizeof(info->path), first->path);
+	info->several = count;
+	info->mode = first->mode;
+	info->folder = first->folder;
+	info->mime = first->mime;
+
+	/* The folders and the files' bytes are summed; one other kind among them leaves no kind to name. */
+	for (index = 0; index < listing->count; index++) {
+		entry = &listing->entries[index];
+		if (entry->selected == 0)
+			continue;
+		if (entry->folder != 0) {
+			info->folders++;
+			info_count_folder(app, entry->path);
+		} else {
+			info->size += entry->size;
+		}
+
+		/* A kind of its own. */
+		if (entry->mime != info->mime)
+			info->mime = NULL;
+	}
+
+	/* The log line the tests wait for. */
+	fm_log("INFO several=%d folders=%d size=%llu", info->several, info->folders, (unsigned long long)info->size);
+
+	/* Reports that the card has several items to tell of. */
+	return 1;
+}
+
+/*
+ * Writes the rows of a card that tells of more than one item: the folder
+ * shown, their kind when they share one, how many are files and folders,
+ * and their size together, what the folders hold included.  Reports how
+ * many rows there are.
+ */
+static int
+info_several_rows(
+	struct fm_app *app,
+	struct info_row *rows)
+{
+	const struct fm_info *info;
+	const char *folder;
+	char value[FM_PATH_MAX];
+	int count;
+
+	/* Where they are; a search's results have no one folder. */
+	info = &app->info;
+	count = 0;
+	folder = fm_current_folder(app);
+	if (folder != NULL)
+		info_add(rows, &count, "Where", folder);
+
+	/* Their kind, when it is one. */
+	if (info->mime != NULL)
+		info_add(rows, &count, "Kind", kl_tr(info->mime->kind));
+
+	/* How many of each. */
+	snprintf(value, sizeof(value), "%d", info->several - info->folders);
+	info_add(rows, &count, "Files", value);
+	snprintf(value, sizeof(value), "%d", info->folders);
+	info_add(rows, &count, "Folders", value);
+
+	/* The files' bytes, with what the folders hold added to them. */
+	if (info->folders == 0) {
+		info_bytes(info->size, value, sizeof(value));
+	} else {
+		info_total_size(info, info->size + info->size_total, (uint64_t)(info->several - info->folders) + info->size_files, value, sizeof(value));
+	}
+	info_add(rows, &count, "Size", value);
+	info_size_notes(info, rows, &count);
+
+	/* Reports how many rows there are. */
+	return count;
 }
 
 /* Fills the card's rows from what was gathered; returns how many there are. */
@@ -359,11 +587,15 @@ info_rows(
 	int index;
 	int is_link;
 
-	/* A path that could not be read says why, and nothing more. */
+	/* More than one item has rows of its own. */
 	info = &app->info;
+	if (info->several != 0)
+		return info_several_rows(app, rows);
+
+	/* A path that could not be read says why, and nothing more. */
 	count = 0;
 	if (info->error != 0) {
-		snprintf(value, sizeof(value), "%s", strerror(info->error));
+		snprintf(value, sizeof(value), "%s", kl_tr(strerror(info->error)));
 		info_add(rows, &count, "Can't read", value);
 		return count;
 	}
@@ -376,18 +608,30 @@ info_rows(
 	info_add(rows, &count, "Where", value);
 
 	/* Its kind and its MIME type. */
-	info_add(rows, &count, "Kind", info->mime->kind);
+	info_add(rows, &count, "Kind", kl_tr(info->mime->kind));
 	info_add(rows, &count, "MIME type", info->mime->type);
 
-	/* Its size: a folder's items, a file's bytes. */
-	if (info->folder != 0) {
-		fm_dir_items_text(info->child_count, value, sizeof(value));
-	} else {
+	/*
+	 * Its size: a file's bytes; a folder's items, and what they hold when
+	 * that is added up (not through a link to a folder).
+	 */
+	if (info->folder == 0) {
 		info_bytes(info->size, value, sizeof(value));
+		info_add(rows, &count, "Size", value);
+	} else if (info->size_state == FM_SIZE_NONE && info->size_cloud == 0) {
+		fm_dir_items_text(info->child_count, value, sizeof(value));
+		info_add(rows, &count, "Size", value);
+	} else {
+		fm_dir_items_text(info->child_count, value, sizeof(value));
+		info_add(rows, &count, "Contains", value);
+		if (info->size_cloud != 0) {
+			info_add(rows, &count, "Size", "\xe2\x80\x94");
+		} else {
+			info_total_size(info, info->size_total, info->size_files, value, sizeof(value));
+			info_add(rows, &count, "Size", value);
+			info_size_notes(info, rows, &count);
+		}
 	}
-
-	/* The size's row. */
-	info_add(rows, &count, "Size", value);
 
 	/* Its times; the file system keeps no time of creation. */
 	info_add(rows, &count, "Created", "\xe2\x80\x94");
@@ -414,7 +658,7 @@ info_rows(
 
 	/* Its extended attributes' names, one a row. */
 	if (info->attribute_count == 0)
-		info_add(rows, &count, "Attributes", "None");
+		info_add(rows, &count, "Attributes", kl_tr("None"));
 	for (index = 0; index < info->attribute_count; index++) {
 		snprintf(value, sizeof(value), "%s", info->attributes[index].name);
 		info_add(rows, &count, "", value);
@@ -443,9 +687,88 @@ info_add(
 		return;
 
 	/* The row. */
-	rows[*count].label = label;
+	rows[*count].label = kl_tr(label);
 	snprintf(rows[*count].value, sizeof(rows[*count].value), "%s", value);
 	(*count)++;
+}
+
+/*
+ * Has a folder's files added up, unless it is in cloud storage: reading it
+ * all would fetch it, taking time and the network.
+ */
+static void
+info_count_folder(
+	struct fm_app *app,
+	const char *path)
+{
+	int away;
+	int cloud;
+
+	/* A folder not on this computer, or inside a cloud folder, is left out. */
+	away = fm_cloud_path_away(app, path);
+	cloud = fm_mounts_is_cloud(path);
+	if (away != 0 || cloud != 0) {
+		app->info.size_cloud = 1;
+		return;
+	}
+
+	/* A link to a folder is refused there and counts for nothing. */
+	(void)fm_info_size_add(&app->info, path);
+}
+
+/*
+ * Writes the size of what was added up: the running total while it is
+ * counted, then the bytes and the number of files.
+ */
+static void
+info_total_size(
+	const struct fm_info *info,
+	uint64_t bytes,
+	uint64_t files,
+	char *text,
+	size_t size)
+{
+	char total[128];
+	char number[24];
+
+	/* The walk could not be kept. */
+	if (info->size_state == FM_SIZE_FAILED) {
+		snprintf(text, size, "%s", kl_tr("Can't calculate the size"));
+		return;
+	}
+
+	/* Still counting: the total so far. */
+	if (info->size_state == FM_SIZE_RUNNING) {
+		fm_dir_size_text(bytes, total, sizeof(total));
+		(void)kl_tr_format(text, size, kl_tr("Calculating... {1}"), total, (const char *)NULL);
+		return;
+	}
+
+	/* The bytes and the number of files. */
+	info_bytes(bytes, total, sizeof(total));
+	snprintf(number, sizeof(number), "%llu", (unsigned long long)files);
+	(void)kl_tr_format(text, size, kl_trn("{2}, {1} file", "{2}, {1} files", (unsigned long)files), number, total, (const char *)NULL);
+}
+
+/*
+ * Says under the finished size what was left out of it, on lines of their
+ * own so that the card shows them whole.
+ */
+static void
+info_size_notes(
+	const struct fm_info *info,
+	struct info_row *rows,
+	int *count)
+{
+	/* Nothing is said while the total still grows. */
+	if (info->size_state == FM_SIZE_RUNNING || info->size_state == FM_SIZE_FAILED)
+		return;
+
+	/* Each thing left out. */
+	if (info->size_unread != 0)
+		info_add(rows, count, "", kl_tr("Some folders could not be read"));
+	if (info->size_cloud != 0)
+		info_add(rows, count, "", kl_tr("Cloud folders not included"));
 }
 
 /* Writes a time in full, in local time: "2026-09-27 16:20:05". */
@@ -508,7 +831,7 @@ info_bytes(
 
 	/* The short size, and the bytes after it. */
 	fm_dir_size_text(bytes, shortly, sizeof(shortly));
-	snprintf(text, size, "%s (%s bytes)", shortly, grouped);
+	(void)kl_tr_format(text, size, kl_tr("{1} ({2} bytes)"), shortly, grouped, (const char *)NULL);
 }
 
 /* Writes the owner and the group by name, each with its number: "awe (1000)". */
@@ -545,6 +868,7 @@ info_header(
 {
 	struct fm_entry entry;
 	struct kl_rect close;
+	char items[64];
 	const char *name;
 
 	/* The item's icon, as the listing draws it. */
@@ -557,13 +881,22 @@ info_header(
 	entry.name = (char *)name;
 	entry.path = app->info.path;
 	entry.mime = app->info.mime;
+	if (entry.mime == NULL)
+		entry.mime = fm_mime_guess(name, app->info.mode);
 	entry.modified = app->info.modified;
 	entry.folder = app->info.folder;
+	entry.known = 1;
 	fm_grid_entry_icon(app, canvas, &entry, (float)(card->x + INFO_PADDING), (float)card->y + 16.0f, 44.0f);
+
+	/* More than one item is named by how many there are. */
+	if (app->info.several != 0) {
+		fm_dir_items_text(app->info.several, items, sizeof(items));
+		name = items;
+	}
 
 	/* Its name and kind beside it. */
 	(void)kl_text_draw_fit(app->text, canvas, card->x + INFO_PADDING + 56, card->y + 36, name, INFO_TEXT_NAME, 1, card->width - 2 * INFO_PADDING - 100, FM_COLOR_TEXT);
-	(void)kl_text_draw_fit(app->text, canvas, card->x + INFO_PADDING + 56, card->y + 56, "Information", 12U, 0, card->width - 2 * INFO_PADDING - 100, FM_COLOR_TEXT_SECONDARY);
+	(void)kl_text_draw_fit(app->text, canvas, card->x + INFO_PADDING + 56, card->y + 56, kl_tr("Information"), 12U, 0, card->width - 2 * INFO_PADDING - 100, FM_COLOR_TEXT_SECONDARY);
 
 	/* The close button at the right, lit under the pointer. */
 	close.x = card->x + card->width - 44;
@@ -586,20 +919,20 @@ info_checksum_row(
 	int y)
 {
 	const struct fm_info *info;
-	char text[160];
+	char text[512];
 	int baseline;
 	int x;
 	int percent;
 
 	/* The label. */
 	info = &app->info;
-	x = card->x + INFO_PADDING + INFO_LABEL_WIDTH;
+	x = card->x + INFO_PADDING + info_label_column;
 	baseline = kl_text_center(INFO_TEXT_ROW, y, INFO_ROW);
 	(void)kl_text_draw(app->text, canvas, card->x + INFO_PADDING, baseline, "SHA-256", 7, INFO_TEXT_ROW, 0, FM_COLOR_TEXT_SECONDARY);
 
 	/* Not asked for yet: the button that asks. */
 	if (info->checksum_state == FM_CHECKSUM_NONE) {
-		(void)info_pill(app, canvas, x, y - 2, "Compute", FM_BUTTON_INFO_CHECKSUM, 0, 1);
+		(void)info_pill(app, canvas, x, y - 2, kl_tr("Compute"), FM_BUTTON_INFO_CHECKSUM, 0, 1);
 		return y + 2 * INFO_ROW;
 	}
 
@@ -608,15 +941,15 @@ info_checksum_row(
 		percent = 100;
 		if (info->size != 0U)
 			percent = (int)(info->checksum_done * 100U / info->size);
-		snprintf(text, sizeof(text), "Computing\xe2\x80\xa6 %d%%", percent);
+		snprintf(text, sizeof(text), "%s %d%%", kl_tr("Computing..."), percent);
 		(void)kl_text_draw(app->text, canvas, x, baseline, text, strlen(text), INFO_TEXT_ROW, 0, FM_COLOR_TEXT_SECONDARY);
 		return y + 2 * INFO_ROW;
 	}
 
 	/* Failed: why. */
 	if (info->checksum_state == FM_CHECKSUM_FAILED) {
-		snprintf(text, sizeof(text), "Can't compute: %s", strerror(info->checksum_error));
-		(void)kl_text_draw_fit(app->text, canvas, x, baseline, text, INFO_TEXT_ROW, 0, card->width - 2 * INFO_PADDING - INFO_LABEL_WIDTH, FM_COLOR_TEXT_SECONDARY);
+		(void)kl_tr_format(text, sizeof(text), kl_tr("Can't compute: {1}"), kl_tr(strerror(info->checksum_error)), (const char *)NULL);
+		(void)kl_text_draw_fit(app->text, canvas, x, baseline, text, INFO_TEXT_ROW, 0, card->width - 2 * INFO_PADDING - info_label_column, FM_COLOR_TEXT_SECONDARY);
 		return y + 2 * INFO_ROW;
 	}
 
@@ -651,11 +984,11 @@ info_openers(
 	int index;
 
 	/* The label. */
-	left = card->x + INFO_PADDING + INFO_LABEL_WIDTH;
+	left = card->x + INFO_PADDING + info_label_column;
 	right = card->x + card->width - INFO_PADDING;
 	if (draw != 0) {
 		baseline = kl_text_center(INFO_TEXT_ROW, y, INFO_ROW);
-		label = "Open with";
+		label = kl_tr("Open With");
 		(void)kl_text_draw(app->text, canvas, card->x + INFO_PADDING, baseline, label, strlen(label), INFO_TEXT_ROW, 0, FM_COLOR_TEXT_SECONDARY);
 	}
 
@@ -663,14 +996,14 @@ info_openers(
 	x = left;
 	top = y;
 	for (index = 0; index < app->info.opener_count; index++) {
-		width = info_pill(app, canvas, x, top - 2, app->info.openers[index].name, FM_BUTTON_OPENER + index, index == 0, 0);
+		width = info_pill(app, canvas, x, top - 2, kl_tr(app->info.openers[index].name), FM_BUTTON_OPENER + index, index == 0, 0);
 		if (x != left && x + width > right) {
 			x = left;
 			top += INFO_ROW + 8;
 		}
 
 		/* The pill where it fits. */
-		(void)info_pill(app, canvas, x, top - 2, app->info.openers[index].name, FM_BUTTON_OPENER + index, index == 0, draw);
+		(void)info_pill(app, canvas, x, top - 2, kl_tr(app->info.openers[index].name), FM_BUTTON_OPENER + index, index == 0, draw);
 		x += width + 8;
 	}
 
@@ -694,7 +1027,7 @@ info_pill(
 	unsigned flags;
 	int width;
 
-	/* libkeiland's button fitting its label (ws090-p023); measured only when not drawn. */
+	/* libkeiland's button fitting its label; measured only when not drawn. */
 	width = fm_button_width(app, label);
 	if (draw == 0)
 		return width;
@@ -711,4 +1044,33 @@ info_pill(
 
 	/* Reports its width. */
 	return width;
+}
+
+/* Gives the labels' column its width: the usual one, or the widest label's and a gap when that is more. */
+static int
+info_column(
+	struct fm_app *app,
+	const struct info_row *rows,
+	int count)
+{
+	const char *label;
+	int column;
+	int width;
+	int index;
+
+	/* The labels of the rows, then the checksum's and the ways' own. */
+	column = INFO_LABEL_WIDTH;
+	for (index = 0; index < count + 2; index++) {
+		label = "SHA-256";
+		if (index < count)
+			label = rows[index].label;
+		else if (index == count + 1)
+			label = kl_tr("Open With");
+		width = kl_text_width(app->text, label, strlen(label), INFO_TEXT_ROW, 0) + 12;
+		if (width > column)
+			column = width;
+	}
+
+	/* Succeeded: the column. */
+	return column;
 }

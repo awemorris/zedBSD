@@ -11,7 +11,9 @@
  * request root gives, the rules of the zone's name, and the file that is
  * written -- one line, mode 0644, replaced as a whole -- and that a refused
  * request leaves the file as it was.  system-language is still read as
- * before.
+ * before.  The zone is written under the lock of the account files: it
+ * waits for another holder, fails as a change of the accounts does when
+ * the lock stays taken, and gives the lock back when the write fails.
  *
  * Build and run, from the top of the tree:
  *   sh tests/account-admin-timezone-host-test.sh
@@ -21,12 +23,16 @@
  * and holds no ".." and no "//".  The last line is "PASS" or "FAIL".
  */
 
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/wait.h>
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 /*
  * Where the test's zone file goes: a file in a directory the test owns,
@@ -54,6 +60,11 @@ static void test_root_request(void);
 static void test_refused_requests(void);
 static void test_file(void);
 static void test_language_unchanged(void);
+static pid_t hold_lock(unsigned seconds);
+static int holder_status(pid_t holder);
+static void test_lock_released(void);
+static void test_lock_kept(void);
+static void test_failed_write(void);
 
 /* Counts one check, and reports it when it failed. */
 static void
@@ -302,6 +313,174 @@ test_language_unchanged(void)
 	check(reason == ADMIN_OK && request.operation == ADMIN_USER_REMOVE, "user-remove still read");
 }
 
+/*
+ * Starts another process that takes the lock of the account files, keeps it
+ * for a time and gives it back.  Returns once it holds the lock.  The
+ * process ends with 0 when the zone file still held "UTC" just before it
+ * gave the lock back, and with 1 otherwise.
+ */
+static pid_t
+hold_lock(
+	unsigned seconds)
+{
+	char text[128];
+	char ready;
+	int channel[2];
+	int descriptor;
+	int taken;
+	int got;
+	mode_t mode;
+	ssize_t moved;
+	pid_t holder;
+
+	/* The pipe the holder says on that it has the lock. */
+	got = pipe(channel);
+	if (got != 0)
+		return -1;
+
+	/* Nothing buffered may be written twice. */
+	fflush(stdout);
+	holder = fork();
+	if (holder < 0)
+		return -1;
+
+	/* The holder. */
+	if (holder == 0) {
+		/* The same lock file, taken as another program would. */
+		descriptor = open(ACCOUNT_SHADOW_LOCK, O_RDWR | O_CREAT, 0600);
+		if (descriptor < 0)
+			_exit(2);
+		taken = flock(descriptor, LOCK_EX);
+		if (taken != 0)
+			_exit(2);
+
+		/* The test may go on. */
+		moved = write(channel[1], "r", 1);
+		if (moved != 1)
+			_exit(2);
+
+		/* Held for the time asked, then the file is looked at. */
+		(void)sleep(seconds);
+		got = read_zone(text, sizeof(text), &mode);
+		if (got != 0 || strcmp(text, "UTC\n") != 0)
+			_exit(1);
+		_exit(0);
+	}
+
+	/* The test waits until the lock is held. */
+	(void)close(channel[1]);
+	moved = read(channel[0], &ready, 1);
+	(void)close(channel[0]);
+	if (moved != 1)
+		return -1;
+
+	/* Succeeded: the holder has the lock. */
+	return holder;
+}
+
+/* Waits for the holder of the lock; returns its exit status, or -1. */
+static int
+holder_status(
+	pid_t holder)
+{
+	pid_t ended;
+	int status;
+
+	/* The holder's end. */
+	ended = waitpid(holder, &status, 0);
+	if (ended != holder || !WIFEXITED(status))
+		return -1;
+
+	/* Succeeded: what it saw. */
+	return WEXITSTATUS(status);
+}
+
+/* A holder that gives the lock back within the wait: the zone is written after it. */
+static void
+test_lock_released(void)
+{
+	struct admin_request request;
+	char text[128];
+	mode_t mode;
+	pid_t holder;
+	int reason;
+	int status;
+	int got;
+
+	/* Another program holds the lock for one second. */
+	write_zone("UTC\n");
+	reason = parse("system-timezone\nAsia/Tokyo\n", 1, &request);
+	holder = hold_lock(1U);
+	check(holder > 0, "another process holds the lock");
+	if (holder <= 0)
+		return;
+
+	/* The request waits for it and then goes through. */
+	reason = admin_apply(&request, "root");
+	check(reason == ADMIN_OK, "the zone is written once the lock is given back");
+	status = holder_status(holder);
+	check(status == 0, "the file was not changed while another held the lock");
+	got = read_zone(text, sizeof(text), &mode);
+	check(got == 0 && strcmp(text, "Asia/Tokyo\n") == 0, "the new zone after the wait");
+}
+
+/* A holder that keeps the lock past the wait: the request fails as a change of the accounts does. */
+static void
+test_lock_kept(void)
+{
+	struct admin_request request;
+	char text[128];
+	mode_t mode;
+	pid_t holder;
+	int reason;
+	int status;
+	int got;
+
+	/* Held for eight seconds; the wait is five. */
+	write_zone("UTC\n");
+	reason = parse("system-timezone\nAsia/Tokyo\n", 1, &request);
+	holder = hold_lock(8U);
+	check(holder > 0, "another process keeps the lock");
+	if (holder <= 0)
+		return;
+
+	/* Refused, with the file as it was. */
+	reason = admin_apply(&request, "root");
+	check(reason == ADMIN_FAILED, "a lock that stays taken is a failure");
+	status = holder_status(holder);
+	check(status == 0, "the file is unchanged when the lock stays taken");
+	got = read_zone(text, sizeof(text), &mode);
+	check(got == 0 && strcmp(text, "UTC\n") == 0, "no write after the refusal");
+}
+
+/* A write that fails gives the lock back: the next change goes through. */
+static void
+test_failed_write(void)
+{
+	struct admin_request request;
+	char saved[sizeof(test_zone_path)];
+	char text[128];
+	mode_t mode;
+	int reason;
+	int got;
+
+	/* The zone file in a directory that is not there, so nothing can be made beside it. */
+	write_zone("UTC\n");
+	memcpy(saved, test_zone_path, sizeof(saved));
+	(void)snprintf(test_zone_path, sizeof(test_zone_path), "build/tmp/no-such/tz");
+	reason = parse("system-timezone\nAsia/Tokyo\n", 1, &request);
+	reason = admin_apply(&request, "root");
+	check(reason == ADMIN_FAILED, "a write that cannot be made is a failure");
+
+	/* The path again: the next request is not held up by the failed one. */
+	memcpy(test_zone_path, saved, sizeof(saved));
+	reason = parse("system-timezone\nAsia/Tokyo\n", 1, &request);
+	reason = admin_apply(&request, "root");
+	check(reason == ADMIN_OK, "the change after a failed one goes through");
+	got = read_zone(text, sizeof(text), &mode);
+	check(got == 0 && strcmp(text, "Asia/Tokyo\n") == 0, "the zone of the change after a failed one");
+}
+
 /* Runs every case. */
 int
 main(void)
@@ -312,6 +491,9 @@ main(void)
 	test_refused_requests();
 	test_file();
 	test_language_unchanged();
+	test_lock_released();
+	test_lock_kept();
+	test_failed_write();
 
 	/* The result. */
 	if (failures != 0) {

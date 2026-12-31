@@ -25,7 +25,9 @@
  * That holds while the drawing is not turned: when the transform has no
  * rotation or skew, and the clip is none or a rectangle of whole pixels, the
  * rectangle is mapped to the canvas, cut by the clip's box, and drawn as it
- * is.  Otherwise it is a shape of the path (canvas-path.c) and its coverage
+ * is.  A stroked path of horizontal and vertical lines is a set of such
+ * rectangles, and is drawn the same way where drawing them one by one gives
+ * what painting their union at once would.  Otherwise it is a shape of the path (canvas-path.c) and its coverage
  * is composited here too, cut by the clip, with the global alpha.
  */
 
@@ -33,6 +35,7 @@
 
 #include <math.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 /*
@@ -43,6 +46,24 @@
 #define CANVAS_SHAPE_CUTS	8U
 #define CANVAS_SHAPE_QUADS	((CANVAS_SHAPE_CUTS - 1U) * (CANVAS_SHAPE_CUTS - 1U))
 
+/* The most quads a rectangle without a hole is cut into: three columns by three rows. */
+#define CANVAS_RECT_QUADS	9U
+
+/* The most lines a stroke is drawn as rectangles with, and the most pairs of them looked at for one. */
+#define CANVAS_SEGMENTS_MAX	4096U
+#define CANVAS_SEGMENT_PAIRS	65536U
+
+/*
+ * The largest number of a gradient a GPU computes well enough in single
+ * precision, and how near a pixel's centre (on each axis, in pixels) a radial
+ * gradient's point of radius 0 may not be.
+ */
+#define CANVAS_GRADIENT_LIMIT	1.0e6f
+
+/* The most a sampled picture's coordinates may be for single precision to read it as double precision does. */
+#define CANVAS_SAMPLING_NEAR	65536.0f
+#define CANVAS_APEX_NEAR	0.01
+
 /* A rectangle by its edges, in canvas pixels (left <= right, top <= bottom). */
 struct canvas_edges {
 	double left;
@@ -51,6 +72,29 @@ struct canvas_edges {
 	double bottom;
 };
 
+/*
+ * The rectangle of a stroked line that is horizontal or vertical: its edges,
+ * held near the canvas and cut by the clip's box, and the pixels of the
+ * canvas they touch (left, top, right, bottom).
+ */
+struct canvas_segment {
+	struct canvas_edges edges;
+	int box[4];
+	int vertical;
+};
+
+static void canvas_fill_rect_shape(struct canvas_surface *surface, double x, double y, double width, double height, int *note);
+static void canvas_back_shading(struct canvas_surface *surface, const double rect[4], int *note);
+static void canvas_stroke_rect_outline(struct canvas_surface *surface, double x, double y, double width, double height, int *note);
+static void canvas_hold_edges(const struct canvas_surface *surface, const struct canvas_edges *edges, struct canvas_edges *held);
+static int canvas_edges_box(const struct canvas_surface *surface, const struct canvas_edges *edges, int box[4]);
+static size_t canvas_segment_count(const struct vec_path *path);
+static int canvas_segments_read(const struct canvas_surface *surface, const struct vec_path *path, struct canvas_segment *segments, size_t *count);
+static int canvas_segments_apart(struct canvas_segment *segments, size_t count, int opaque);
+static int canvas_segment_order(const void *first, const void *second);
+static int canvas_segment_end_apart(const struct canvas_segment *segment, const struct canvas_segment *other);
+static int canvas_boxes_meet(const int first[4], const int second[4]);
+static int canvas_edges_whole(const struct canvas_edges *edges);
 static void canvas_draw_shape(struct canvas_surface *surface, enum canvas_operation operation, uint32_t color, const struct canvas_edges *outer, const struct canvas_edges *inner, int *note);
 static size_t canvas_shape_quads(const struct canvas_surface *surface, uint32_t color, const struct canvas_edges *outer, const struct canvas_edges *inner, struct canvas_quad quads[CANVAS_SHAPE_QUADS]);
 static size_t canvas_shape_cuts(const double *sides, size_t count, int first, int last, int cuts[CANVAS_SHAPE_CUTS]);
@@ -60,11 +104,15 @@ static double canvas_clamp(double value, double low, double high);
 static int canvas_rect_normalize(double *x, double *y, double *width, double *height);
 static void canvas_clamp_box(struct canvas_edges *edges, const int box[4]);
 static void canvas_map_edges(const struct vec_matrix *matrix, const double rect[4], struct canvas_edges *edges);
+static int canvas_gradient_single(const struct vec_gradient *gradient);
+static int canvas_record_shading(struct canvas_surface *surface, const struct canvas_shading *shading, const struct vec_coverage *shape);
 static void canvas_composite_pixels(struct canvas_surface *surface, enum canvas_operation operation, uint32_t color, canvas_shader shader, void *shader_context, int left, int top, int right, int bottom, const unsigned char *alpha, int stride);
 
 /*
  * Fills a rectangle with the fill color (fillRect).  A rectangle with a
- * side of no length or one that is not a number paints nothing.
+ * side of no length paints nothing, which a compositing that changes every
+ * pixel of the clip takes as a drawing; one with a value that is not a
+ * number is no drawing.
  */
 void
 canvas_fill_rect(
@@ -75,9 +123,38 @@ canvas_fill_rect(
 	double height,
 	int *note)
 {
+	struct canvas_apart apart;
+	int finite;
+	int drawn;
+
+	/* The values are numbers. */
+	*note = CANVAS_NOTE_NONE;
+	finite = isfinite(x) && isfinite(y) && isfinite(width) && isfinite(height);
+	if (!finite)
+		return;
+
+	/* The rectangle, by the compositing. */
+	drawn = canvas_apart_begin(surface, &apart, &surface->state.fill);
+	if (!drawn)
+		return;
+	canvas_fill_rect_shape(surface, x, y, width, height, note);
+	canvas_apart_end(surface, &apart, note);
+}
+
+/* Fills the rectangle of fillRect. */
+static void
+canvas_fill_rect_shape(
+	struct canvas_surface *surface,
+	double x,
+	double y,
+	double width,
+	double height,
+	int *note)
+{
 	struct canvas_edges outer;
 	double rect[4];
 	int usable;
+	int backed;
 
 	/* The rectangle's edges, when it has any area. */
 	*note = CANVAS_NOTE_NONE;
@@ -91,13 +168,84 @@ canvas_fill_rect(
 
 	/* A turned or clipped drawing, or one painted from a gradient or a pattern, is a shape of the path. */
 	if (!canvas_is_axis_aligned(&surface->state) || surface->state.fill.source != NULL) {
+		canvas_back_shading(surface, rect, &backed);
 		canvas_paint_rects(surface, CANVAS_OPERATION_PAINT, &surface->state.fill, rect, NULL, note);
+		if (backed > *note)
+			*note = backed;
 		return;
 	}
 
 	/* The paint, over the pixels. */
 	canvas_map_edges(&surface->state.matrix, rect, &outer);
 	canvas_draw_shape(surface, CANVAS_OPERATION_PAINT, canvas_fade(surface->state.fill.color, surface->state.global_alpha), &outer, NULL, note);
+}
+
+/*
+ * Where a gradient or a pattern is about to fill the whole of a canvas that
+ * keeps a record, opaque: paints the canvas opaque black first, which starts the
+ * record there (or drops what it held, or counts down the wait after a
+ * settling), the fill going over it.  The pixels end the same.  *note is
+ * what that painting changed (CANVAS_NOTE_NONE when nothing was painted).
+ */
+static void
+canvas_back_shading(
+	struct canvas_surface *surface,
+	const double rect[4],
+	int *note)
+{
+	struct canvas_source *source;
+	const struct canvas_clip *clip;
+	struct canvas_shading shading;
+	struct canvas_edges outer;
+	canvas_shader shader;
+	int painted;
+	int repeats;
+	int may;
+	int error;
+
+	/* Gradients and patterns kept, drawn on the canvas as they are, over every pixel of it (a radial gradient may miss some). */
+	*note = CANVAS_NOTE_NONE;
+	source = surface->state.fill.source;
+	if (source == NULL || source->kind == CANVAS_SOURCE_RADIAL)
+		return;
+	repeats = source->repeat_x && source->repeat_y;
+	if (source->kind == CANVAS_SOURCE_PATTERN && !repeats)
+		return;
+	if (surface->spares == NULL || !surface->spares->fills || surface->apart != NULL)
+		return;
+	if (!canvas_is_axis_aligned(&surface->state) || !(surface->state.global_alpha >= 1.0))
+		return;
+	canvas_map_edges(&surface->state.matrix, rect, &outer);
+	if (!(outer.left <= 0.0 && outer.top <= 0.0 && outer.right >= (double)surface->width && outer.bottom >= (double)surface->height))
+		return;
+	clip = surface->state.clip;
+	if (clip != NULL && (!clip->plain || clip->box[0] > 0 || clip->box[1] > 0 || clip->box[2] < surface->width || clip->box[3] < surface->height))
+		return;
+	may = canvas_may_record(surface);
+	if (!may)
+		return;
+
+	/* One whose every color is opaque, that the record keeps as it is. */
+	canvas_shading_init(&shading);
+	error = canvas_paint_shader(surface, &surface->state.fill, &shading, &shader);
+	painted = 0;
+	if (error == 0 && !shading.empty) {
+		if (source->kind == CANVAS_SOURCE_PATTERN) {
+			painted = canvas_source_opaque(source);
+			if (painted)
+				painted = canvas_picture_fits(surface, &source->image, shading.sampling.part);
+			if (painted)
+				painted = canvas_sampling_near(surface, &shading.sampling);
+		} else if (shading.ramp != NULL && shading.ramp->opaque) {
+			painted = canvas_gradient_single(&shading.gradient);
+		}
+	}
+	canvas_shading_release(&shading);
+	if (!painted)
+		return;
+
+	/* The black under it, over the whole canvas. */
+	canvas_draw_shape(surface, CANVAS_OPERATION_PAINT, 0xff000000U, &outer, NULL, note);
 }
 
 /*
@@ -161,6 +309,36 @@ canvas_stroke_rect(
 	double height,
 	int *note)
 {
+	struct canvas_apart apart;
+	int finite;
+	int drawn;
+
+	/* A value that is not a number, or both sides of no length, is no drawing. */
+	*note = CANVAS_NOTE_NONE;
+	finite = isfinite(x) && isfinite(y) && isfinite(width) && isfinite(height);
+	if (!finite)
+		return;
+	if (width == 0.0 && height == 0.0)
+		return;
+
+	/* The outline, by the compositing. */
+	drawn = canvas_apart_begin(surface, &apart, &surface->state.stroke);
+	if (!drawn)
+		return;
+	canvas_stroke_rect_outline(surface, x, y, width, height, note);
+	canvas_apart_end(surface, &apart, note);
+}
+
+/* Strokes the outline of strokeRect. */
+static void
+canvas_stroke_rect_outline(
+	struct canvas_surface *surface,
+	double x,
+	double y,
+	double width,
+	double height,
+	int *note)
+{
 	struct canvas_edges outer;
 	struct canvas_edges inner;
 	struct canvas_edges mapped_outer;
@@ -169,15 +347,6 @@ canvas_stroke_rect(
 	double user_inner[4];
 	double half;
 	int has_inner;
-	int finite;
-
-	/* A value that is not a number, or both sides of no length, draws nothing. */
-	*note = CANVAS_NOTE_NONE;
-	finite = isfinite(x) && isfinite(y) && isfinite(width) && isfinite(height);
-	if (!finite)
-		return;
-	if (width == 0.0 && height == 0.0)
-		return;
 
 	/* A style with corners that are not mitered, or with dashes, is the stroker's shape of the outline. */
 	if (!canvas_stroke_is_plain(&surface->state)) {
@@ -248,6 +417,117 @@ canvas_stroke_rect(
 }
 
 /*
+ * Draws the stroke of a path of horizontal and vertical lines as the
+ * rectangles the lines are, the way fillRect draws them, when that gives what
+ * the stroke of the path as one shape gives.  Returns 1 when the stroke has
+ * been drawn (or there is nothing to draw), 0 when it must be drawn as a
+ * shape of the path, with the surface unchanged.
+ */
+int
+canvas_stroke_segments(
+	struct canvas_surface *surface,
+	const struct vec_path *path,
+	int *note)
+{
+	const struct canvas_state *state;
+	struct canvas_segment *segments;
+	struct canvas_quad quads[CANVAS_SHAPE_QUADS];
+	struct canvas_quad *all;
+	uint32_t color;
+	size_t lines;
+	size_t count;
+	size_t made;
+	size_t total;
+	size_t index;
+	int box[4];
+	int usable;
+	int apart;
+	int error;
+
+	/* A color, unbroken, over axes the transform does not turn, with ends that add nothing but length. */
+	state = &surface->state;
+	*note = CANVAS_NOTE_NONE;
+	if (!canvas_is_axis_aligned(state) || state->stroke.source != NULL || state->dash_count != 0U)
+		return 0;
+	if (state->line_cap != VEC_CAP_BUTT && state->line_cap != VEC_CAP_SQUARE)
+		return 0;
+	if (!(state->line_width > 0.0f) || !isfinite(state->line_width))
+		return 0;
+	if (state->matrix.a == 0.0f || state->matrix.d == 0.0f)
+		return 0;
+	if (!isfinite(state->matrix.a) || !isfinite(state->matrix.d) || !isfinite(state->matrix.e) || !isfinite(state->matrix.f))
+		return 0;
+
+	/* The path is moves, each with one line at most. */
+	lines = canvas_segment_count(path);
+	if (lines == 0U || lines > CANVAS_SEGMENTS_MAX)
+		return 0;
+	color = canvas_fade(state->stroke.color, state->global_alpha);
+
+	/* The rectangles of the lines, and the room for their quads. */
+	segments = malloc(lines * sizeof(*segments));
+	all = malloc(lines * CANVAS_RECT_QUADS * sizeof(*all));
+	if (segments == NULL || all == NULL) {
+		free(segments);
+		free(all);
+		return 0;
+	}
+	count = 0;
+	usable = canvas_segments_read(surface, path, segments, &count);
+	if (!usable) {
+		free(segments);
+		free(all);
+		return 0;
+	}
+
+	/* A color that shows nothing, or lines that all lie beside the canvas, draw nothing. */
+	if (count == 0U || (color >> 24) == 0U) {
+		free(segments);
+		free(all);
+		return 1;
+	}
+
+	/* The quads, in the path's order, and the box of them all. */
+	total = 0;
+	box[0] = segments[0].box[0];
+	box[1] = segments[0].box[1];
+	box[2] = segments[0].box[2];
+	box[3] = segments[0].box[3];
+	for (index = 0; index < count; index++) {
+		made = canvas_shape_quads(surface, color, &segments[index].edges, NULL, quads);
+		memcpy(all + total, quads, made * sizeof(*all));
+		total += made;
+		if (segments[index].box[0] < box[0])
+			box[0] = segments[index].box[0];
+		if (segments[index].box[1] < box[1])
+			box[1] = segments[index].box[1];
+		if (segments[index].box[2] > box[2])
+			box[2] = segments[index].box[2];
+		if (segments[index].box[3] > box[3])
+			box[3] = segments[index].box[3];
+	}
+
+	/* Painted one by one only where that gives what the union painted once would. */
+	apart = canvas_segments_apart(segments, count, (color >> 24) == 0xffU);
+	free(segments);
+	if (!apart) {
+		free(all);
+		return 0;
+	}
+
+	/* The canvas ready, and all the quads at once; a canvas without pixels draws nothing. */
+	error = canvas_begin(surface, box[0], box[1], box[2], box[3], 0, note);
+	if (error != 0) {
+		*note = CANVAS_NOTE_NONE;
+		free(all);
+		return 1;
+	}
+	canvas_emit_quads(surface, CANVAS_RUN_OVER, all, total, NULL, 0);
+	free(all);
+	return 1;
+}
+
+/*
  * Draws the shape that is the outer rectangle less the inner one (NULL for
  * none): makes the canvas ready when some of the shape is on it, and draws
  * the quads it is cut into.
@@ -272,25 +552,11 @@ canvas_draw_shape(
 	int kind;
 	int error;
 
-	/* What is beyond a pixel outside the canvas makes no difference inside it, so the edges are held near it. */
-	clipped_outer.left = canvas_clamp(outer->left, -1.0, (double)surface->width + 1.0);
-	clipped_outer.right = canvas_clamp(outer->right, -1.0, (double)surface->width + 1.0);
-	clipped_outer.top = canvas_clamp(outer->top, -1.0, (double)surface->height + 1.0);
-	clipped_outer.bottom = canvas_clamp(outer->bottom, -1.0, (double)surface->height + 1.0);
-	if (inner != NULL) {
-		clipped_inner.left = canvas_clamp(inner->left, -1.0, (double)surface->width + 1.0);
-		clipped_inner.right = canvas_clamp(inner->right, -1.0, (double)surface->width + 1.0);
-		clipped_inner.top = canvas_clamp(inner->top, -1.0, (double)surface->height + 1.0);
-		clipped_inner.bottom = canvas_clamp(inner->bottom, -1.0, (double)surface->height + 1.0);
-	}
-
-	/* A clip that is a rectangle of whole pixels (the only kind this way takes) cuts the edges to it. */
+	/* The edges as they are drawn. */
+	canvas_hold_edges(surface, outer, &clipped_outer);
+	if (inner != NULL)
+		canvas_hold_edges(surface, inner, &clipped_inner);
 	clip = surface->state.clip;
-	if (clip != NULL) {
-		canvas_clamp_box(&clipped_outer, clip->box);
-		if (inner != NULL)
-			canvas_clamp_box(&clipped_inner, clip->box);
-	}
 
 	/* The rows the outer rectangle touches on the canvas. */
 	first_row = (int)floor(clipped_outer.top);
@@ -322,6 +588,342 @@ canvas_draw_shape(
 	count = canvas_shape_quads(surface, color, &clipped_outer, inner != NULL ? &clipped_inner : NULL, quads);
 	kind = operation == CANVAS_OPERATION_CLEAR ? CANVAS_RUN_CLEAR : CANVAS_RUN_OVER;
 	canvas_emit_quads(surface, kind, quads, count, NULL, 0);
+}
+
+/*
+ * Holds a rectangle's edges near the canvas (what is beyond a pixel outside it
+ * makes no difference inside) and cuts them by the clip, a box of whole pixels
+ * being the only kind the rectangles' way takes.
+ */
+static void
+canvas_hold_edges(
+	const struct canvas_surface *surface,
+	const struct canvas_edges *edges,
+	struct canvas_edges *held)
+{
+	const struct canvas_clip *clip;
+
+	/* Near the canvas. */
+	held->left = canvas_clamp(edges->left, -1.0, (double)surface->width + 1.0);
+	held->right = canvas_clamp(edges->right, -1.0, (double)surface->width + 1.0);
+	held->top = canvas_clamp(edges->top, -1.0, (double)surface->height + 1.0);
+	held->bottom = canvas_clamp(edges->bottom, -1.0, (double)surface->height + 1.0);
+
+	/* Inside the clip's box. */
+	clip = surface->state.clip;
+	if (clip != NULL)
+		canvas_clamp_box(held, clip->box);
+}
+
+/*
+ * Gives the pixels of the canvas a rectangle's held edges touch.  Returns 0
+ * when they touch none.
+ */
+static int
+canvas_edges_box(
+	const struct canvas_surface *surface,
+	const struct canvas_edges *edges,
+	int box[4])
+{
+	/* A rectangle without area touches no pixel. */
+	if (edges->right <= edges->left || edges->bottom <= edges->top)
+		return 0;
+
+	/* The pixels, cut to the canvas. */
+	box[0] = (int)floor(edges->left);
+	box[1] = (int)floor(edges->top);
+	box[2] = (int)ceil(edges->right);
+	box[3] = (int)ceil(edges->bottom);
+	if (box[0] < 0)
+		box[0] = 0;
+	if (box[1] < 0)
+		box[1] = 0;
+	if (box[2] > surface->width)
+		box[2] = surface->width;
+	if (box[3] > surface->height)
+		box[3] = surface->height;
+	return box[0] < box[2] && box[1] < box[3];
+}
+
+/*
+ * Counts the lines of a path that is moves each with one line at most, without
+ * curves or closes.  Returns 0 for any other path and for one without lines.
+ */
+static size_t
+canvas_segment_count(
+	const struct vec_path *path)
+{
+	size_t lines;
+	size_t index;
+	unsigned verb;
+	unsigned before;
+
+	/* A path that failed is nothing to draw from. */
+	if (path->error != 0)
+		return 0;
+
+	/* Each line right after a move. */
+	lines = 0;
+	before = VEC_VERB_CLOSE;
+	for (index = 0; index < path->verb_count; index++) {
+		verb = path->verbs[index];
+		if (verb == VEC_VERB_LINE && before == VEC_VERB_MOVE)
+			lines++;
+		else if (verb != VEC_VERB_MOVE)
+			return 0;
+		before = verb;
+	}
+
+	/* Succeeded: the lines. */
+	return lines;
+}
+
+/*
+ * Reads the rectangles of the path's lines (canvas_segment_count has checked
+ * the verbs) into segments, leaving out those of no length and those beside
+ * the canvas.  Returns 0 when a line is neither horizontal nor vertical.
+ */
+static int
+canvas_segments_read(
+	const struct canvas_surface *surface,
+	const struct vec_path *path,
+	struct canvas_segment *segments,
+	size_t *count)
+{
+	struct canvas_segment *segment;
+	struct canvas_edges edges;
+	const struct vec_point *start;
+	const struct vec_point *end;
+	double across_x;
+	double across_y;
+	double along_x;
+	double along_y;
+	size_t index;
+	size_t point;
+	int usable;
+
+	/* How far the line's width reaches to the side, and how far a square end reaches past the line. */
+	across_x = (double)surface->state.line_width * fabs((double)surface->state.matrix.a) / 2.0;
+	across_y = (double)surface->state.line_width * fabs((double)surface->state.matrix.d) / 2.0;
+	along_x = surface->state.line_cap == VEC_CAP_SQUARE ? across_x : 0.0;
+	along_y = surface->state.line_cap == VEC_CAP_SQUARE ? across_y : 0.0;
+
+	/* Each line: its start is the point before it. */
+	*count = 0;
+	point = 0;
+	for (index = 0; index < path->verb_count; index++) {
+		if (path->verbs[index] != VEC_VERB_LINE) {
+			point++;
+			continue;
+		}
+		start = &path->points[point - 1U];
+		end = &path->points[point];
+		point++;
+		if (!isfinite(start->x) || !isfinite(start->y) || !isfinite(end->x) || !isfinite(end->y))
+			return 0;
+		if (start->x != end->x && start->y != end->y)
+			return 0;
+		if (start->x == end->x && start->y == end->y)
+			continue;
+
+		/* The rectangle: the width across the line, the square ends along it. */
+		segment = &segments[*count];
+		segment->vertical = start->x == end->x;
+		if (segment->vertical) {
+			edges.left = (double)start->x - across_x;
+			edges.right = (double)start->x + across_x;
+			edges.top = (double)(start->y < end->y ? start->y : end->y) - along_y;
+			edges.bottom = (double)(start->y < end->y ? end->y : start->y) + along_y;
+		} else {
+			edges.left = (double)(start->x < end->x ? start->x : end->x) - along_x;
+			edges.right = (double)(start->x < end->x ? end->x : start->x) + along_x;
+			edges.top = (double)start->y - across_y;
+			edges.bottom = (double)start->y + across_y;
+		}
+
+		/* A line beside the canvas draws nothing. */
+		canvas_hold_edges(surface, &edges, &segment->edges);
+		usable = canvas_edges_box(surface, &segment->edges, segment->box);
+		if (usable)
+			(*count)++;
+	}
+
+	/* Succeeded: the rectangles. */
+	return 1;
+}
+
+/*
+ * Tells whether painting the lines one by one gives what painting their union
+ * once would (the lines are sorted here).  Where two rectangles share a pixel,
+ * an opaque color painted twice covers the union only when the two cross at
+ * right angles with no end of either inside the pixel, or when both are of
+ * whole pixels; a color with transparency never does.  A stroke whose pairs
+ * are too many to look at counts as one that does not.
+ */
+static int
+canvas_segments_apart(
+	struct canvas_segment *segments,
+	size_t count,
+	int opaque)
+{
+	const struct canvas_segment *segment;
+	const struct canvas_segment *other;
+	size_t pairs;
+	size_t across;
+	size_t index;
+	size_t next;
+	int meet;
+	int apart;
+
+	/* The horizontal lines first and then the vertical ones, each in order of the first row or column they touch. */
+	qsort(segments, count, sizeof(*segments), canvas_segment_order);
+	for (across = 0; across < count && !segments[across].vertical; across++)
+		continue;
+
+	/* Lines along one another: only those that start before one ends can share a pixel with it. */
+	pairs = 0;
+	for (index = 0; index < count; index++) {
+		segment = &segments[index];
+		for (next = index + 1U; next < count; next++) {
+			other = &segments[next];
+			if (other->vertical != segment->vertical)
+				break;
+			if (segment->vertical && other->box[0] >= segment->box[2])
+				break;
+			if (!segment->vertical && other->box[1] >= segment->box[3])
+				break;
+			if (++pairs > CANVAS_SEGMENT_PAIRS)
+				return 0;
+			meet = canvas_boxes_meet(segment->box, other->box);
+			if (!meet)
+				continue;
+			if (!opaque || !canvas_edges_whole(&segment->edges) || !canvas_edges_whole(&other->edges))
+				return 0;
+		}
+	}
+
+	/* Lines across one another: a color with transparency must not share a pixel at all. */
+	if (!opaque) {
+		for (index = 0; index < across; index++) {
+			for (next = across; next < count; next++) {
+				if (++pairs > CANVAS_SEGMENT_PAIRS)
+					return 0;
+				meet = canvas_boxes_meet(segments[index].box, segments[next].box);
+				if (meet)
+					return 0;
+			}
+		}
+		return 1;
+	}
+
+	/* An opaque color: a line that ends inside a pixel must not meet a line across it there. */
+	for (index = 0; index < count; index++) {
+		segment = &segments[index];
+		if (segment->vertical) {
+			if (segment->edges.top == floor(segment->edges.top) && segment->edges.bottom == floor(segment->edges.bottom))
+				continue;
+			next = 0;
+		} else {
+			if (segment->edges.left == floor(segment->edges.left) && segment->edges.right == floor(segment->edges.right))
+				continue;
+			next = across;
+		}
+		for (; next < count && segments[next].vertical != segment->vertical; next++) {
+			if (++pairs > CANVAS_SEGMENT_PAIRS)
+				return 0;
+			apart = canvas_segment_end_apart(segment, &segments[next]);
+			if (!apart)
+				return 0;
+		}
+	}
+
+	/* Succeeded: one by one is the same. */
+	return 1;
+}
+
+/* Orders the horizontal lines before the vertical ones, each by the first row or column they touch. */
+static int
+canvas_segment_order(
+	const void *first,
+	const void *second)
+{
+	const struct canvas_segment *one;
+	const struct canvas_segment *two;
+	int start_one;
+	int start_two;
+
+	/* By direction, then by where they start. */
+	one = first;
+	two = second;
+	if (one->vertical != two->vertical)
+		return one->vertical - two->vertical;
+	start_one = one->vertical ? one->box[0] : one->box[1];
+	start_two = two->vertical ? two->box[0] : two->box[1];
+	return (start_one > start_two) - (start_one < start_two);
+}
+
+/*
+ * Tells whether a line across another keeps clear of the other's ends: no
+ * pixel they share holds an end that lies inside it.
+ */
+static int
+canvas_segment_end_apart(
+	const struct canvas_segment *segment,
+	const struct canvas_segment *other)
+{
+	double ends[2];
+	int low;
+	int high;
+	int pixel;
+	int meet;
+	unsigned end;
+
+	/* Lines that share no pixel need no look at their ends. */
+	meet = canvas_boxes_meet(segment->box, other->box);
+	if (!meet)
+		return 1;
+
+	/* The line's two ends along its length, and the columns or rows of the other. */
+	if (segment->vertical) {
+		ends[0] = segment->edges.top;
+		ends[1] = segment->edges.bottom;
+		low = other->box[1];
+		high = other->box[3];
+	} else {
+		ends[0] = segment->edges.left;
+		ends[1] = segment->edges.right;
+		low = other->box[0];
+		high = other->box[2];
+	}
+
+	/* An end inside a pixel the other touches. */
+	for (end = 0; end < 2U; end++) {
+		if (ends[end] == floor(ends[end]))
+			continue;
+		pixel = (int)floor(ends[end]);
+		if (pixel >= low && pixel < high)
+			return 0;
+	}
+
+	/* Succeeded: the ends are clear. */
+	return 1;
+}
+
+/* Tells whether two boxes of pixels share one. */
+static int
+canvas_boxes_meet(
+	const int first[4],
+	const int second[4])
+{
+	return first[0] < second[2] && second[0] < first[2] && first[1] < second[3] && second[1] < first[3];
+}
+
+/* Tells whether a rectangle's edges all lie on sides of pixels. */
+static int
+canvas_edges_whole(
+	const struct canvas_edges *edges)
+{
+	return edges->left == floor(edges->left) && edges->top == floor(edges->top) && edges->right == floor(edges->right) && edges->bottom == floor(edges->bottom);
 }
 
 /*
@@ -696,6 +1298,7 @@ canvas_composite_coverage(
 	canvas_shader shader,
 	void *shader_context,
 	const struct vec_coverage *coverage,
+	struct canvas_fill *fill,
 	int *note)
 {
 	const struct vec_coverage *shape;
@@ -706,6 +1309,7 @@ canvas_composite_coverage(
 	int32_t box_right;
 	int32_t box_bottom;
 	int kind;
+	int drawn;
 	int error;
 
 	/* A shape that covers nothing changes nothing. */
@@ -767,6 +1371,21 @@ canvas_composite_coverage(
 		return;
 	}
 
+	/* A picture the caller made a fill of: a record keeps the fill in place of its colors, or becomes pixels drawn into. */
+	if (fill != NULL && surface->log != NULL) {
+		error = canvas_emit_fill(surface, fill, shape);
+		if (error == 0)
+			return;
+		(void)canvas_settle(surface);
+	}
+
+	/* A gradient or a pattern, for a record that keeps them: what it paints from, not its colors. */
+	if (surface->log != NULL && shader == canvas_shading_color) {
+		drawn = canvas_record_shading(surface, shader_context, shape);
+		if (drawn)
+			return;
+	}
+
 	/* A gradient or a pattern: its colors, drawn apart when the surface keeps a record. */
 	error = canvas_layer_begin(surface, box_left, box_top, box_right, box_bottom, &layer);
 	if (error != 0)
@@ -774,6 +1393,48 @@ canvas_composite_coverage(
 	canvas_output_clip(surface);
 	canvas_composite_tiles(surface, operation, color, shader, shader_context, shape);
 	canvas_layer_end(surface, &layer);
+}
+
+/*
+ * Tells whether a sampled picture's numbers are small enough for single
+ * precision to read it as double precision does: the points the centres of
+ * the canvas's corner pixels map to (the map is linear, so that the others
+ * are between them).
+ */
+int
+canvas_sampling_near(
+	const struct canvas_surface *surface,
+	const struct canvas_sampling *sampling)
+{
+	struct vec_point point;
+	double u;
+	double v;
+	int corner;
+
+	/* Each corner pixel's centre in the picture's pixels. */
+	for (corner = 0; corner < 4; corner++) {
+		point.x = 0.5f;
+		if ((corner & 1) != 0)
+			point.x = (float)surface->width - 0.5f;
+		point.y = 0.5f;
+		if ((corner >> 1) != 0)
+			point.y = (float)surface->height - 0.5f;
+		point = vec_matrix_apply(&sampling->inverse, point);
+		u = (double)point.x;
+		v = (double)point.y;
+
+		/* A picture drawn in a rectangle: the point of the user's space taken into the picture. */
+		if (sampling->held) {
+			u = sampling->sx + (u - sampling->dx) / sampling->scale_x;
+			v = sampling->sy + (v - sampling->dy) / sampling->scale_y;
+		}
+
+		if (!(fabs(u) <= (double)CANVAS_SAMPLING_NEAR) || !(fabs(v) <= (double)CANVAS_SAMPLING_NEAR))
+			return 0;
+	}
+
+	/* Succeeded: every point is near. */
+	return 1;
 }
 
 /*
@@ -837,6 +1498,138 @@ canvas_composite_tiles(
 		row = shape->tiles[index].ty * VEC_TILE_SIZE;
 		canvas_composite_pixels(surface, operation, color, shader, shader_context, column, row, column + VEC_TILE_SIZE, row + VEC_TILE_SIZE, shape->tiles[index].alpha, VEC_TILE_SIZE);
 	}
+}
+
+/*
+ * Tells whether a gradient's colors come out the same in the single precision
+ * a GPU computes them in: its numbers are not too large, and a radial one's
+ * cone has no point of radius 0 at a pixel's centre (there the radius rounds
+ * to 0 and the pixel would not be painted).
+ */
+static int
+canvas_gradient_single(
+	const struct vec_gradient *gradient)
+{
+	const struct vec_matrix *matrix;
+	float numbers[12];
+	double change;
+	double turn;
+	double apex_x;
+	double apex_y;
+	double determinant;
+	double x;
+	double y;
+	size_t count;
+	size_t index;
+
+	/* Its numbers, of the matrix and of the kind. */
+	matrix = &gradient->to_gradient;
+	numbers[0] = matrix->a;
+	numbers[1] = matrix->b;
+	numbers[2] = matrix->c;
+	numbers[3] = matrix->d;
+	numbers[4] = matrix->e;
+	numbers[5] = matrix->f;
+	count = 6U;
+	if (gradient->kind == VEC_GRADIENT_LINEAR) {
+		numbers[count++] = gradient->start.x;
+		numbers[count++] = gradient->start.y;
+		numbers[count++] = gradient->end.x;
+		numbers[count++] = gradient->end.y;
+	} else if (gradient->kind == VEC_GRADIENT_RADIAL) {
+		numbers[count++] = gradient->focal.x;
+		numbers[count++] = gradient->focal.y;
+		numbers[count++] = gradient->focal_radius;
+		numbers[count++] = gradient->center.x;
+		numbers[count++] = gradient->center.y;
+		numbers[count++] = gradient->radius;
+	} else {
+		numbers[count++] = gradient->center.x;
+		numbers[count++] = gradient->center.y;
+		numbers[count++] = gradient->start_angle;
+	}
+	for (index = 0; index < count; index++) {
+		if (!(fabsf(numbers[index]) <= CANVAS_GRADIENT_LIMIT))
+			return 0;
+	}
+
+	/* The cone's point of radius 0, when it has one, taken back to the canvas's pixels. */
+	if (gradient->kind != VEC_GRADIENT_RADIAL)
+		return 1;
+	change = (double)gradient->radius - (double)gradient->focal_radius;
+	determinant = (double)matrix->a * (double)matrix->d - (double)matrix->b * (double)matrix->c;
+	if (change == 0.0 || determinant == 0.0)
+		return 1;
+	turn = -(double)gradient->focal_radius / change;
+	apex_x = (double)gradient->focal.x + turn * ((double)gradient->center.x - (double)gradient->focal.x) - (double)matrix->e;
+	apex_y = (double)gradient->focal.y + turn * ((double)gradient->center.y - (double)gradient->focal.y) - (double)matrix->f;
+	x = ((double)matrix->d * apex_x - (double)matrix->c * apex_y) / determinant;
+	y = ((double)matrix->a * apex_y - (double)matrix->b * apex_x) / determinant;
+	if (fabs(x - floor(x) - 0.5) < CANVAS_APEX_NEAR && fabs(y - floor(y) - 0.5) < CANVAS_APEX_NEAR)
+		return 0;
+
+	/* Succeeded: single precision paints it. */
+	return 1;
+}
+
+/*
+ * Records a shape painted by a gradient or a pattern as what it paints from,
+ * when the canvases of the page keep them so: 1 when the record holds it (or
+ * it paints nowhere), 0 when the caller is to draw it (not kept, one a GPU
+ * would paint otherwise, or a record that could not take it and was drawn
+ * into pixels).
+ */
+static int
+canvas_record_shading(
+	struct canvas_surface *surface,
+	const struct canvas_shading *shading,
+	const struct vec_coverage *shape)
+{
+	const struct canvas_source *source;
+	struct canvas_fill *fill;
+	int single;
+	int fits;
+	int near;
+	int error;
+
+	/* Only where the page keeps them. */
+	if (surface->spares == NULL || !surface->spares->fills)
+		return 0;
+	source = shading->source;
+	if (source == NULL)
+		return 0;
+
+	/* A gradient that paints nowhere adds nothing. */
+	if (shading->empty)
+		return 1;
+
+	/* The fill of a pattern's picture, or of a gradient; one a GPU would paint otherwise is drawn apart. */
+	if (source->kind == CANVAS_SOURCE_PATTERN) {
+		fits = canvas_picture_fits(surface, &source->image, shading->sampling.part);
+		if (!fits)
+			return 0;
+		near = canvas_sampling_near(surface, &shading->sampling);
+		if (!near)
+			return 0;
+		fill = canvas_fill_create_picture(&source->image, source->image.width, source->image.height, &shading->sampling, surface->state.global_alpha);
+	} else {
+		single = canvas_gradient_single(&shading->gradient);
+		if (!single)
+			return 0;
+		fill = canvas_fill_create(&shading->gradient, surface->state.global_alpha, shading->ramp);
+	}
+
+	/* The fill into the record. */
+	if (fill != NULL) {
+		error = canvas_emit_fill(surface, fill, shape);
+		canvas_fill_release(fill);
+		if (error == 0)
+			return 1;
+	}
+
+	/* Out of memory: the record into pixels, which the caller draws into. */
+	(void)canvas_settle(surface);
+	return 0;
 }
 
 /*

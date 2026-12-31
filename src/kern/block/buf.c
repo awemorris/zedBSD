@@ -127,6 +127,9 @@
 #define BUF_DIRTY_SMALL		(UINT64_C(32) * 1024U * 1024U)
 #define BUF_WRITEBACK_SCAN	1024U
 #define BUF_GATHER_HOLD		64U
+
+/* The lines of the largest block of a volume, and one more for a block that begins inside a line. */
+#define BUF_PINNED_LINES	17U
 #define BUF_FLUSH_LEAVES	8U
 #define BUF_FLUSH_PASS_MAX	65536U
 
@@ -282,6 +285,8 @@ struct last_writes {
 	/* The lines that failed since the start, and whether any write succeeded. */
 	unsigned failed_lines;
 	int written;
+	/* The lines whose last try found no memory. */
+	unsigned short_lines;
 	/* Why nothing more is begun: 0, BUF_LEFT_TIME or BUF_LEFT_GONE. */
 	int ended;
 };
@@ -612,13 +617,18 @@ static uint64_t readahead_run_max_ns;
 struct thread *thread_current(void);
 
 /*
- * XXX: なぜweakなのa説明を入れる。
+ * Shared cache budget entry points.
+ *
+ * Standalone host tests link buf.c without cache.c.  Declaring these weak
+ * lets those builds link without stubs; a null pointer means the shared
+ * budget or that individual operation is absent and its step is skipped.
  */
 extern int cache_memory_reserve(enum cache_memory_kind, size_t, int) __attribute__((weak));
 extern void cache_memory_commit(enum cache_memory_kind, size_t) __attribute__((weak));
 extern void cache_memory_cancel(enum cache_memory_kind, size_t) __attribute__((weak));
 extern void cache_memory_release(enum cache_memory_kind, size_t) __attribute__((weak));
 extern size_t cache_memory_reclaim(size_t) __attribute__((weak));
+extern int cache_memory_above_floor(size_t) __attribute__((weak));
 
 /*
  * Forward declaration
@@ -659,12 +669,14 @@ static void put_reference_locked(struct buf *buffer, struct buf **returned);
 static void release_returned(struct buf *returned);
 static int busy_acquire(struct buf *buffer);
 static void drop_caller_reference(struct buf *buffer);
+static int pinned_lines_hold(struct disk *disk, uint64_t block, uint32_t count, struct buf **lines, unsigned *held);
 static int read_buffer(struct buf *buffer);
+static int read_skipped(struct buf *buffer, uint64_t offset, uint64_t count);
 static int acquire_line(struct disk *disk, uint64_t block, int read_data, struct buf **result);
 static int reference_line(struct disk *disk, uint64_t block, int needed, struct buf **result);
 static int direct_claims_locked(const struct disk *disk, uint64_t block);
 static int direct_wait_locked(unsigned long *irq);
-static void relieve_needed_line(struct disk *disk, size_t line_bytes, int *writeback_failed);
+static void relieve_needed_line(struct disk *disk, size_t line_bytes, unsigned *relief, int *writeback_failed);
 static struct buf *relief_dirty_reference(struct disk *disk);
 static int transfer_run(struct disk *disk, uint64_t block, uint64_t remaining, void *data, int write, uint32_t *transferred, const struct io_context *context);
 static int transfer_run_lines(struct disk *disk, uint64_t block, uint64_t remaining, void *data, int write, uint32_t *transferred, const struct io_context *context, struct buf **lines, uint64_t *generations, uint64_t *pages, unsigned limit, int prefetch);
@@ -675,8 +687,15 @@ static void finish_run_line(struct buf *buffer, uint64_t generation, int write, 
 static int disk_cache_range(struct disk *disk, struct disk **leaf_out, uint64_t *start_out, uint64_t *end_out);
 static int disk_left_range(struct disk *disk, struct disk **leaf_out, uint64_t *start_out, uint64_t *end_out);
 static uint64_t count_dirty_lines(struct disk *leaf, uint64_t start, uint64_t end);
-static int evict_one(struct disk *disk, uint64_t start, uint64_t end, int range, unsigned flags, size_t *freed);
+static int evict_one(unsigned flags, size_t *freed);
 static int evict_take_locked(struct buf *buffer, unsigned flags, int range);
+static size_t evict_finish(struct buf *buffer);
+static int drop_range(struct disk *leaf, uint64_t start, uint64_t end, unsigned flags);
+static int drop_lines(struct disk *leaf, uint64_t start, uint64_t end, unsigned flags, unsigned *dropped);
+static int drop_buckets(struct disk *leaf, uint64_t start, uint64_t end, unsigned flags, unsigned *dropped);
+static int idle_take_locked(struct buf *buffer);
+static int line_waits(struct buf *buffer);
+static int discard_line(struct disk *leaf, uint64_t line_start, uint64_t start, uint64_t end, struct buf_left *left);
 static int writeback_one_reclaimable(void);
 static void dirty_link(struct buf *buffer);
 static void mark_dirty(struct buf *buffer, uint64_t offset, uint64_t count, int pinned, uint64_t owner);
@@ -1309,6 +1328,11 @@ buf_read(
 		amount_blocks = buffer->b_block_count - offset_blocks;
 		if (amount_blocks > end - mapped)
 			amount_blocks = end - mapped;
+		error = read_skipped(buffer, offset_blocks, amount_blocks);
+		if (error != 0) {
+			buf_release(buffer);
+			return error;
+		}
 		kern_memcpy_ram(out, (uint8_t *)buffer->b_data +
 		    offset_blocks * leaf->d_block_size,
 		    (size_t)(amount_blocks * leaf->d_block_size));
@@ -1790,7 +1814,7 @@ buf_reclaim(
 	/* Evicts from the LRU tail until enough is freed or nothing is evictable. */
 	while (total < target_bytes) {
 		freed = 0;
-		if (evict_one(NULL, 0, 0, 0, 0, &freed) != 0) {
+		if (evict_one(0, &freed) != 0) {
 			if (!(flags & BUF_RECLAIM_WRITE) ||
 			    writeback_one_reclaimable() != 0)
 				break;
@@ -1808,7 +1832,8 @@ buf_reclaim(
  * Drops every buffer overlapping a block range.
  *
  * Dirty buffers are written back first unless BUF_INVALIDATE_DISCARD is
- * set; a buffer in use makes the whole call fail with EBUSY.
+ * set.  A buffer in use is left as it is: every other one of the range is
+ * dropped first, and then EBUSY is reported.
  */
 int
 buf_invalidate(
@@ -1821,7 +1846,6 @@ buf_invalidate(
 	uint64_t start;
 	uint64_t end;
 	int error;
-	size_t freed;
 
 	/* Rejects an empty or oversized range. */
 	if (count == 0 || count > UINT32_MAX)
@@ -1840,14 +1864,72 @@ buf_invalidate(
 			return error;
 	}
 
-	/* Evicts every overlapping buffer. */
-	for (;;) {
-		error = evict_one(leaf, start, end, 1, flags, &freed);
-		if (error == ENOENT)
-			return 0;
+	/* Drops every overlapping buffer. */
+	error = drop_range(leaf, start, end, flags);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the cache holds nothing of the range. */
+	return 0;
+}
+
+/*
+ * Gives up what the blocks of a range still have to write, and drops their
+ * lines.
+ *
+ * A line in which a neighbour's blocks still wait to be written stays, with
+ * the range's blocks read from the disk again.  A line in use is left as it
+ * is and the rest of the range goes on; EBUSY is reported at the end.  The
+ * record left carries a failed read from call to call, so that a disk that
+ * stopped answering is read once.  A disk that is gone or not live keeps
+ * everything.
+ */
+int
+buf_discard_range(
+	struct disk *disk,
+	uint64_t block,
+	uint32_t count,
+	struct buf_left *left)
+{
+	struct disk *leaf;
+	uint64_t start;
+	uint64_t end;
+	uint64_t line_start;
+	uint64_t line_blocks;
+	int result;
+	int error;
+
+	/* Rejects an empty range. */
+	if (count == 0)
+		return EINVAL;
+
+	/* Resolves the range to the leaf disk, which must be there to take I/O. */
+	error = disk_resolve_range(disk, block, count, &leaf, &start);
+	if (error != 0)
+		return error;
+	end = start + count;
+
+	/* Measures a line in blocks: a page, or one block larger than a page. */
+	line_blocks = KERN_PAGE_SIZE / leaf->d_block_size;
+	if (leaf->d_block_size > KERN_PAGE_SIZE)
+		line_blocks = 1;
+
+	/* Gives up line by line, from the line the range begins in, past any in use. */
+	result = 0;
+	line_start = start - start % line_blocks;
+	while (line_start < end) {
+		error = discard_line(leaf, line_start, start, end, left);
 		if (error != 0)
-			return error;
+			result = error;
+		line_start += line_blocks;
 	}
+
+	/* Reports a line that stayed in use. */
+	if (result != 0)
+		return result;
+
+	/* Succeeded: no line waits to write a block of the range. */
+	return 0;
 }
 
 /*
@@ -1866,7 +1948,6 @@ buf_discard_media(
 	unsigned long birq;
 	unsigned long dirty_irq;
 	uint64_t blocks;
-	size_t freed;
 	int error;
 
 	/* Only a whole device whose media is gone may be discarded. */
@@ -1899,15 +1980,10 @@ buf_discard_media(
 	}
 	spin_unlock_irqrestore(&cache_lock, irq);
 
-	/* Discards one buffer at a time until the cache holds none. */
-	for (;;) {
-		error = evict_one(disk, 0, disk->d_block_count, 1,
-		    BUF_INVALIDATE_DISCARD, &freed);
-		if (error == ENOENT)
-			break;
-		if (error != 0)
-			return error;
-	}
+	/* Discards every buffer of the disk. */
+	error = drop_range(disk, 0, disk->d_block_count, BUF_INVALIDATE_DISCARD);
+	if (error != 0)
+		return error;
 
 	/* Says how much the medium never took, unless that was said already. */
 	blocks = buf_take_lost_lines(disk);
@@ -1933,7 +2009,6 @@ buf_invalidate_disk(
 	uint64_t start;
 	uint64_t end;
 	int error;
-	size_t freed;
 
 	/* Resolves the disk's block range on its leaf. */
 	error = disk_cache_range(disk, &leaf, &start, &end);
@@ -1947,14 +2022,13 @@ buf_invalidate_disk(
 			return error;
 	}
 
-	/* Evicts every buffer of the disk. */
-	for (;;) {
-		error = evict_one(leaf, start, end, 1, flags, &freed);
-		if (error == ENOENT)
-			return 0;
-		if (error != 0)
-			return error;
-	}
+	/* Drops every buffer of the disk. */
+	error = drop_range(leaf, start, end, flags);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the cache holds nothing of the disk. */
+	return 0;
 }
 
 /*
@@ -2063,6 +2137,12 @@ buf_write_left(
 
 	left->ended = last.ended;
 	left->failed = last.failed;
+
+	/* The disk did not refuse what only memory was wanted for. */
+	if (last.ended == 0 && last.short_lines != 0)
+		left->no_memory = 1;
+	else if (last.ended == BUF_LEFT_TIME && last.failed == 0)
+		left->no_memory = 1;
 }
 
 /*
@@ -2322,8 +2402,7 @@ buf_reset(
 
 	/* Evicts, discarding dirty data, until nothing is evictable. */
 	for (;;) {
-		if (evict_one(NULL, 0, 0, 0, BUF_INVALIDATE_DISCARD,
-		    &freed) != 0)
+		if (evict_one(BUF_INVALIDATE_DISCARD, &freed) != 0)
 			break;
 	}
 }
@@ -2426,14 +2505,32 @@ buf_write_pinned(
 	const void *data,
 	uint64_t pin)
 {
+	struct buf *lines[BUF_PINNED_LINES];
+	unsigned held;
+	unsigned index;
 	int error;
 
 	/* A pin of zero would mean no pin at all. */
 	if (pin == 0)
 		return EINVAL;
 
+	/*
+	 * Brings every line in before the first one changes: a line refused
+	 * after that would leave the ones before it pinned with bytes the
+	 * caller takes for not written.
+	 */
+	held = 0;
+	error = pinned_lines_hold(disk, block, count, lines, &held);
+
 	/* Writes the lines, pinned and dirty, without writing them back. */
-	error = write_lines(disk, block, count, data, pin);
+	if (error == 0)
+		error = write_lines(disk, block, count, data, pin);
+
+	/* Lets the lines go; the pin keeps them from here on. */
+	for (index = 0; index < held; index++)
+		drop_caller_reference(lines[index]);
+
+	/* Reports a write that changed nothing. */
 	if (error != 0)
 		return error;
 
@@ -3681,6 +3778,7 @@ buf_reserve_enter(
 	use->reserve = reserve;
 	use->share = share;
 	use->taken = 0;
+	use->no_wait = NULL;
 	use->outer = NULL;
 
 	/* Before there are threads nothing is taken. */
@@ -3691,6 +3789,31 @@ buf_reserve_enter(
 	/* Puts it over the thread's use before. */
 	use->outer = thread->buf_reserve_use;
 	thread->buf_reserve_use = use;
+}
+
+/*
+ * Lets the calling thread wait for no line of a disk, taking what it could.
+ */
+void
+buf_reserve_no_wait(
+	struct buf_reserve_use *use,
+	struct disk *disk)
+{
+	struct disk *leaf;
+	uint64_t mapped;
+	int error;
+
+	/* Goes on with the reserve and the share of the use before. */
+	buf_reserve_enter(use, NULL, BUF_RESERVE_OPERATION);
+	if (use->outer != NULL) {
+		use->reserve = use->outer->reserve;
+		use->share = use->outer->share;
+	}
+
+	/* Names the leaf disk, whose lines the cache holds; one not found is waited for. */
+	error = disk_resolve_range(disk, 0, 1, &leaf, &mapped);
+	if (error == 0)
+		use->no_wait = leaf;
 }
 
 /*
@@ -3706,6 +3829,10 @@ buf_reserve_leave(
 	thread = thread_current();
 	if (thread == NULL)
 		return;
+
+	/* Lines taken without waiting are the use's before, which goes on. */
+	if (use->no_wait != NULL && use->outer != NULL)
+		use->outer->taken += use->taken;
 
 	thread->buf_reserve_use = use->outer;
 }
@@ -3985,7 +4112,9 @@ reserve_bytes(
 	int needed)
 {
 	enum cache_memory_kind kind;
+	size_t reclaimed;
 	int error;
+	int above_floor;
 	unsigned attempt;
 	unsigned long irq;
 
@@ -3993,9 +4122,35 @@ reserve_bytes(
 	kind = metadata ? CACHE_MEMORY_BUF_META : CACHE_MEMORY_BUF_DATA;
 	if (cache_memory_reserve != NULL) {
 		error = cache_memory_reserve(kind, size, !needed);
-		if (error != 0 && cache_memory_reclaim != NULL &&
-		    cache_memory_reclaim(size) != 0)
-			error = cache_memory_reserve(kind, size, !needed);
+
+		/* Retries once after general clean-cache reclaim frees bytes. */
+		if (error != 0 && cache_memory_reclaim != NULL) {
+			reclaimed = cache_memory_reclaim(size);
+			if (reclaimed != 0)
+				error = cache_memory_reserve(kind, size, !needed);
+		}
+
+		/*
+		 * General reclaim retires clean file pages first, which leaves
+		 * an exhausted buffer share stuck while total cache stays above
+		 * the soft target.  When free memory still clears the physical
+		 * floor, evict clean buffer lines directly before taking
+		 * cache_admission and try one last time.  Skip direct eviction
+		 * when below the floor (or when the floor query is absent),
+		 * because freeing a line would still be refused and would only
+		 * drain the cache; a concurrent drop in free memory between
+		 * the check and the retry costs at most one line.
+		 */
+		if (error != 0 && !needed && cache_memory_above_floor != NULL) {
+			above_floor = cache_memory_above_floor(size);
+			if (above_floor) {
+				reclaimed = buf_reclaim(size, 0);
+				if (reclaimed != 0)
+					error = cache_memory_reserve(kind, size, 1);
+			}
+		}
+
+		/* Gives up when the shared budget still refuses admission. */
 		if (error != 0)
 			return error;
 	}
@@ -4370,6 +4525,64 @@ busy_acquire(
 	}
 }
 
+/*
+ * Brings in the lines of a range that is to be written pinned, and holds a
+ * reference to each, so that none leaves the cache before the write.  A
+ * line the range does not cover whole is read.  A range in one line, or in
+ * more than BUF_PINNED_LINES, is left to the write itself.  The caller
+ * drops the *held references whatever this answers.
+ */
+static int
+pinned_lines_hold(
+	struct disk *disk,
+	uint64_t block,
+	uint32_t count,
+	struct buf **lines,
+	unsigned *held)
+{
+	struct disk *leaf;
+	struct buf *buffer;
+	uint64_t mapped;
+	uint64_t end;
+	uint64_t line_blocks;
+	uint64_t line_start;
+	int full;
+	int error;
+
+	/* Resolves the range to the leaf disk. */
+	error = disk_resolve_range(disk, block, count, &leaf, &mapped);
+	if (error != 0)
+		return error;
+
+	/* Measures a line in blocks: a page, or one block larger than a page. */
+	line_blocks = KERN_PAGE_SIZE / leaf->d_block_size;
+	if (leaf->d_block_size > KERN_PAGE_SIZE)
+		line_blocks = 1;
+	line_start = mapped - mapped % line_blocks;
+	end = mapped + count;
+
+	/* One line is written whole or not at all; too many are not held. */
+	if (end - line_start <= line_blocks || end - line_start > BUF_PINNED_LINES * line_blocks)
+		return 0;
+
+	/* Holds each line, read first unless the range covers all of it. */
+	for (; line_start < end; line_start += line_blocks) {
+		full = 0;
+		if (line_start >= mapped && line_start + line_blocks <= end)
+			full = 1;
+		error = acquire_line(leaf, line_start, !full, &buffer);
+		if (error != 0)
+			return error;
+		refcount_get(&buffer->b_refs);
+		buf_release(buffer);
+		lines[*held] = buffer;
+		*held += 1U;
+	}
+
+	/* Succeeded: the write finds every line. */
+	return 0;
+}
+
 /* Drops a caller reference without touching the busy flag. */
 static void
 drop_caller_reference(
@@ -4438,6 +4651,46 @@ read_buffer(
 		return error;
 
 	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Reads from the disk the blocks of count from offset whose copy in a valid
+ * line may be older than the disk's (b_skipped).  They stay marked: a claim's
+ * owner may write them again, and the line is written without them.  The
+ * caller is the line's busy owner.
+ */
+static int
+read_skipped(
+	struct buf *buffer,
+	uint64_t offset,
+	uint64_t count)
+{
+	uint8_t *data;
+	uint32_t skipped;
+	uint32_t first;
+	uint32_t run;
+	int error;
+
+	/* Most lines have none. */
+	if (buffer->b_skipped == 0)
+		return 0;
+
+	/* Reads each run into its place; none of these blocks waits to be written. */
+	skipped = buffer->b_skipped & buf_unjournaled_bits(offset, count);
+	first = 0;
+	for (;;) {
+		run = buf_unjournaled_next_run(skipped, &first);
+		if (run == 0)
+			break;
+		data = (uint8_t *)buffer->b_data + (size_t)first * buffer->b_disk->d_block_size;
+		error = disk_read_direct(buffer->b_disk, buffer->b_block + first, run, data);
+		if (error != 0)
+			return error;
+		first += run;
+	}
+
+	/* Succeeded: the blocks read as the disk has them. */
 	return 0;
 }
 
@@ -4648,7 +4901,7 @@ reference_line(
 			/* A needed line refused a header even under pressure makes memory and looks again, a bounded number of times. */
 			if (candidate == NULL && needed && relief < BUF_NEEDED_RELIEF_TRIES) {
 				relief++;
-				relieve_needed_line(disk, (size_t)line_bytes, &writeback_failed);
+				relieve_needed_line(disk, (size_t)line_bytes, &relief, &writeback_failed);
 				continue;
 			}
 
@@ -4690,7 +4943,7 @@ reference_line(
 			/* A needed line refused memory even under pressure makes memory and looks again, a bounded number of times. */
 			if (error == ENOMEM && needed && relief < BUF_NEEDED_RELIEF_TRIES) {
 				relief++;
-				relieve_needed_line(disk, (size_t)line_bytes, &writeback_failed);
+				relieve_needed_line(disk, (size_t)line_bytes, &relief, &writeback_failed);
 				continue;
 			}
 
@@ -4756,14 +5009,18 @@ reference_line(
  * is not tried again for the same line (*writeback_failed), so that a
  * failing disk does not take a synchronous write on every try.  A caller
  * that owns the VM metadata lock, which the worker needs, that runs before
- * threads, or that is the worker itself does not wait.
+ * threads, or that is the worker itself does not wait.  One that entered
+ * buf_reserve_no_wait() for the disk only frees idle clean lines, and *relief
+ * ends its tries after the next look.
  */
 static void
 relieve_needed_line(
 	struct disk *disk,
 	size_t line_bytes,
+	unsigned *relief,
 	int *writeback_failed)
 {
+	struct thread *thread;
 	struct buf *dirty;
 	size_t freed;
 	int owned;
@@ -4772,6 +5029,15 @@ relieve_needed_line(
 
 	/* Frees idle clean lines, whose memory a new line can take. */
 	freed = buf_reclaim(line_bytes, 0);
+
+	/* A thread that does not wait looks once more and no further. */
+	thread = thread_current();
+	if (thread != NULL && thread->buf_reserve_use != NULL && thread->buf_reserve_use->no_wait == disk) {
+		*relief = BUF_NEEDED_RELIEF_TRIES;
+		return;
+	}
+
+	/* The next look takes what was freed. */
 	if (freed != 0)
 		return;
 
@@ -4802,7 +5068,7 @@ relieve_needed_line(
 		return;
 
 	/* Does not wait before there are threads to sleep. */
-	if (thread_current() == NULL)
+	if (thread == NULL)
 		return;
 
 	/* Does not wait for itself: the page-out worker reclaiming a file's page can come here. */
@@ -5416,13 +5682,9 @@ count_dirty_lines(
 	return count;
 }
 
-/* Evicts the least recently used evictable buffer, optionally within a range. */
+/* Evicts the least recently used evictable buffer, for reclaim or a reset. */
 static int
 evict_one(
-	struct disk *disk,
-	uint64_t start,
-	uint64_t end,
-	int range,
 	unsigned flags,
 	size_t *freed)
 {
@@ -5431,7 +5693,6 @@ evict_one(
 	struct buf *buffer;
 	struct buf *previous;
 	struct buf *last;
-	unsigned bucket;
 	unsigned scanned;
 	int taken;
 	int kept;
@@ -5440,10 +5701,10 @@ evict_one(
 	irq = spin_lock_irqsave(&cache_lock);
 
 	/*
-	 * Walks the LRU from the tail for an unreferenced, idle buffer.  An
-	 * unranged walk moves the lines it cannot take because they are dirty
-	 * or being written to the head (evict_take_locked), and ends at the
-	 * line that was the head when it began; one for reclaim ends after
+	 * Walks the LRU from the tail for an unreferenced, idle buffer.  The
+	 * walk moves the lines it cannot take because they are dirty or being
+	 * written to the head (evict_take_locked), and ends at the line that
+	 * was the head when it began; one for reclaim ends after
 	 * BUF_EVICT_SCAN lines too, while one that discards everything walks
 	 * them all.
 	 */
@@ -5452,20 +5713,14 @@ evict_one(
 	for (buffer = lru_tail; buffer != NULL; buffer = previous) {
 		previous = buffer->b_lru_prev;
 
-		/* A ranged eviction looks only at the lines of its range. */
-		if (range && (buffer->b_disk != disk ||
-		    buffer->b_block >= end ||
-		    buffer->b_block + buffer->b_block_count <= start))
-			continue;
-
 		/*
-		 * A reserved line is left for its reserve, unless its range is
+		 * A reserved line is left for its reserve, unless everything is
 		 * given up.  It goes to the head, as a dirty line does: pinned
 		 * reserved lines at the tail would otherwise end every walk
 		 * before it reached a line it can take.
 		 */
 		kept = 0;
-		if (buffer->b_reserve != NULL && !range && (flags & BUF_INVALIDATE_DISCARD) == 0) {
+		if (buffer->b_reserve != NULL && (flags & BUF_INVALIDATE_DISCARD) == 0) {
 			kept = 1;
 			lru_add_locked(buffer);
 		}
@@ -5473,7 +5728,7 @@ evict_one(
 		/* Takes the line when nobody holds, writes or needs it. */
 		taken = 0;
 		if (!kept && refcount_load(&buffer->b_refs) == 1)
-			taken = evict_take_locked(buffer, flags, range);
+			taken = evict_take_locked(buffer, flags, 0);
 		if (taken) {
 			candidate = buffer;
 			break;
@@ -5483,29 +5738,14 @@ evict_one(
 		if (buffer == last)
 			break;
 
-		/* A ranged walk and one that discards everything see every line. */
+		/* A walk that discards everything sees every line. */
 		scanned++;
-		if (range || (flags & BUF_INVALIDATE_DISCARD) != 0)
+		if ((flags & BUF_INVALIDATE_DISCARD) != 0)
 			continue;
 
 		/* A walk for reclaim has looked at as many lines as it may. */
 		if (scanned >= BUF_EVICT_SCAN)
 			break;
-	}
-
-	/* A ranged eviction that found nothing fails when a buffer is in use. */
-	if (candidate == NULL && range) {
-		for (bucket = 0; bucket < BUF_HASH_BUCKETS; bucket++) {
-			for (buffer = cache_hash[bucket]; buffer != NULL;
-			     buffer = buffer->b_hash_next) {
-				if (buffer->b_disk == disk &&
-				    buffer->b_block < end &&
-				    buffer->b_block + buffer->b_block_count > start) {
-					spin_unlock_irqrestore(&cache_lock, irq);
-					return EBUSY;
-				}
-			}
-		}
 	}
 
 	spin_unlock_irqrestore(&cache_lock, irq);
@@ -5514,12 +5754,7 @@ evict_one(
 		return ENOENT;
 
 	/* Frees the candidate and updates the statistics. */
-	if (candidate->b_flags & BUF_DIRTY)
-		stat_add(&cache_dirty_bytes, (uint64_t)-(int64_t)candidate->b_size);
-	*freed = candidate->b_memory.size;
-	stat_add(&stat_buffers, UINT64_MAX);
-	stat_add(&stat_evictions, 1);
-	free_buffer(candidate);
+	*freed = evict_finish(candidate);
 
 	/* Reports the eviction. */
 	return 0;
@@ -5586,6 +5821,318 @@ evict_take_locked(
 
 	/* Succeeded: the caller frees the line. */
 	return 1;
+}
+
+/*
+ * Frees a line taken out of every index, updates the statistics, and reports
+ * the bytes it held.
+ */
+static size_t
+evict_finish(
+	struct buf *buffer)
+{
+	size_t freed;
+
+	/* A dirty line discarded with its range leaves the dirty count. */
+	if (buffer->b_flags & BUF_DIRTY)
+		stat_add(&cache_dirty_bytes, (uint64_t)-(int64_t)buffer->b_size);
+
+	/* Counts the eviction and returns the line's memory. */
+	freed = buffer->b_memory.size;
+	stat_add(&stat_buffers, UINT64_MAX);
+	stat_add(&stat_evictions, 1);
+	free_buffer(buffer);
+
+	/* Succeeded: the bytes freed. */
+	return freed;
+}
+
+/*
+ * Drops every line of a range that nobody uses, and reports EBUSY when some
+ * stayed.  The lines are looked up by their addresses when the range has
+ * fewer of them than the hash table has buckets, else the table is walked
+ * once.  While a line was in use in a pass that dropped something, another
+ * pass follows, as the line may have been let go meanwhile.
+ */
+static int
+drop_range(
+	struct disk *leaf,
+	uint64_t start,
+	uint64_t end,
+	unsigned flags)
+{
+	uint64_t line_blocks;
+	unsigned dropped;
+	int error;
+
+	/* Measures a line in blocks: a page, or one block larger than a page. */
+	line_blocks = KERN_PAGE_SIZE / leaf->d_block_size;
+	if (leaf->d_block_size > KERN_PAGE_SIZE)
+		line_blocks = 1;
+
+	/* Makes passes until no line was in use or a pass dropped nothing. */
+	for (;;) {
+		dropped = 0;
+		if ((end - start) / line_blocks < BUF_HASH_BUCKETS)
+			error = drop_lines(leaf, start, end, flags, &dropped);
+		else
+			error = drop_buckets(leaf, start, end, flags, &dropped);
+		if (error == 0 || dropped == 0)
+			break;
+	}
+
+	/* Reports a line that stayed. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the cache holds nothing of the range. */
+	return 0;
+}
+
+/*
+ * One pass over a range that looks each line up, BUF_GATHER_HOLD at most
+ * under one hold of the cache lock.  Each line taken is freed outside the lock
+ * before the next is looked up, and counted in *dropped.  Reports EBUSY when a
+ * line in use was left.
+ */
+static int
+drop_lines(
+	struct disk *leaf,
+	uint64_t start,
+	uint64_t end,
+	unsigned flags,
+	unsigned *dropped)
+{
+	struct buf *candidate;
+	struct buf *buffer;
+	uint64_t line_start;
+	uint64_t line_blocks;
+	unsigned long irq;
+	unsigned looked;
+	int taken;
+	int error;
+
+	/* Measures a line in blocks: a page, or one block larger than a page. */
+	line_blocks = KERN_PAGE_SIZE / leaf->d_block_size;
+	if (leaf->d_block_size > KERN_PAGE_SIZE)
+		line_blocks = 1;
+
+	/* Goes over the range from the line it begins in. */
+	error = 0;
+	line_start = start - start % line_blocks;
+	while (line_start < end) {
+		irq = spin_lock_irqsave(&cache_lock);
+
+		candidate = NULL;
+		for (looked = 0; looked < BUF_GATHER_HOLD && line_start < end; looked++) {
+			buffer = hash_find_locked(leaf, line_start);
+			line_start += line_blocks;
+			if (buffer == NULL)
+				continue;
+			taken = evict_take_locked(buffer, flags, 1);
+			if (taken) {
+				candidate = buffer;
+				break;
+			}
+			error = EBUSY;
+		}
+
+		spin_unlock_irqrestore(&cache_lock, irq);
+
+		/* Frees the line taken, without the lock. */
+		if (candidate != NULL) {
+			(void)evict_finish(candidate);
+			(*dropped)++;
+		}
+	}
+
+	/* Reports a line that stayed in use. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: every line met was dropped. */
+	return 0;
+}
+
+/*
+ * One pass over the hash table that takes the lines of a range, one bucket at
+ * most under one hold of the cache lock.  A bucket a line was taken from is
+ * looked at again; the line is freed outside the lock and counted in *dropped.
+ * Reports EBUSY when a line in use was left.
+ */
+static int
+drop_buckets(
+	struct disk *leaf,
+	uint64_t start,
+	uint64_t end,
+	unsigned flags,
+	unsigned *dropped)
+{
+	struct buf *candidate;
+	struct buf *buffer;
+	unsigned long irq;
+	unsigned bucket;
+	int taken;
+	int error;
+
+	/* Looks at every bucket. */
+	error = 0;
+	bucket = 0;
+	while (bucket < BUF_HASH_BUCKETS) {
+		irq = spin_lock_irqsave(&cache_lock);
+
+		candidate = NULL;
+		for (buffer = cache_hash[bucket]; buffer != NULL; buffer = buffer->b_hash_next) {
+			if (buffer->b_disk != leaf ||
+			    buffer->b_block >= end ||
+			    buffer->b_block + buffer->b_block_count <= start)
+				continue;
+			taken = evict_take_locked(buffer, flags, 1);
+			if (taken) {
+				candidate = buffer;
+				break;
+			}
+			error = EBUSY;
+		}
+
+		spin_unlock_irqrestore(&cache_lock, irq);
+
+		/* The chain changed under a line taken: the bucket is seen again. */
+		if (candidate != NULL) {
+			(void)evict_finish(candidate);
+			(*dropped)++;
+			continue;
+		}
+		bucket++;
+	}
+
+	/* Reports a line that stayed in use. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: every line met was dropped. */
+	return 0;
+}
+
+/*
+ * Takes a line that nobody holds or writes, as its busy owner with a
+ * reference of the caller's, and reports whether it did.  cache_lock is held.
+ */
+static int
+idle_take_locked(
+	struct buf *buffer)
+{
+	unsigned long birq;
+	unsigned long dirty_irq;
+	unsigned references;
+	int taken;
+
+	/* Looks at the line's state under its own lock and the dirty index's. */
+	birq = spin_lock_irqsave(&buffer->b_lock);
+	dirty_irq = spin_lock_irqsave(&dirty_index_lock);
+
+	taken = 0;
+	references = refcount_load(&buffer->b_refs);
+	if (references == 1 && !buffer->b_busy && !buffer->b_io_inflight) {
+		buffer->b_busy = 1;
+		refcount_get(&buffer->b_refs);
+		taken = 1;
+	}
+
+	spin_unlock_irqrestore(&dirty_index_lock, dirty_irq);
+	spin_unlock_irqrestore(&buffer->b_lock, birq);
+
+	/* A held line is off the LRU. */
+	if (taken)
+		lru_remove_locked(buffer);
+
+	/* Reports whether the line is the caller's now. */
+	return taken;
+}
+
+/* Reports whether a line still has blocks waiting to be written. */
+static int
+line_waits(
+	struct buf *buffer)
+{
+	unsigned long irq;
+	int waits;
+
+	/* Reads the line's state under its lock. */
+	irq = spin_lock_irqsave(&buffer->b_lock);
+	waits = 0;
+	if ((buffer->b_flags & BUF_DIRTY) != 0)
+		waits = 1;
+	spin_unlock_irqrestore(&buffer->b_lock, irq);
+
+	/* Reports what was read. */
+	return waits;
+}
+
+/*
+ * Gives up the range's blocks in the line at line_start and drops the line,
+ * unless a neighbour's blocks still wait in it.  Reports EBUSY for a line in
+ * use, which is left as it is.  Nothing is waited for.
+ */
+static int
+discard_line(
+	struct disk *leaf,
+	uint64_t line_start,
+	uint64_t start,
+	uint64_t end,
+	struct buf_left *left)
+{
+	struct buf *buffer;
+	unsigned long irq;
+	int taken;
+	int waits;
+
+	/* Takes the line when it is cached and idle. */
+	irq = spin_lock_irqsave(&cache_lock);
+
+	taken = 0;
+	buffer = hash_find_locked(leaf, line_start);
+	if (buffer != NULL)
+		taken = idle_take_locked(buffer);
+
+	spin_unlock_irqrestore(&cache_lock, irq);
+
+	/* A line the cache does not hold has nothing to give up; one in use stays. */
+	if (buffer == NULL)
+		return 0;
+	if (!taken)
+		return EBUSY;
+
+	/* Gives up the range's blocks, and reads a line that stays dirty again. */
+	line_discard(buffer, start, end, 1, left);
+	buf_release(buffer);
+
+	/* Finds the line again, as it may have gone once it was let go. */
+	irq = spin_lock_irqsave(&cache_lock);
+
+	taken = 0;
+	waits = 0;
+	buffer = hash_find_locked(leaf, line_start);
+	if (buffer != NULL) {
+		taken = evict_take_locked(buffer, 0, 1);
+		if (!taken)
+			waits = line_waits(buffer);
+	}
+
+	spin_unlock_irqrestore(&cache_lock, irq);
+
+	/* Frees a clean line that was taken. */
+	if (taken) {
+		(void)evict_finish(buffer);
+		return 0;
+	}
+
+	/* A line kept for no dirty block of a neighbour's is in use. */
+	if (buffer != NULL && !waits)
+		return EBUSY;
+
+	/* Succeeded: the line is gone, or stays for its neighbour. */
+	return 0;
 }
 
 /* Writes back the least recently used dirty buffer that reclaim could then evict. */
@@ -6678,7 +7225,10 @@ last_failed(
 	/* Charges the time the request took. */
 	now = clock_ticks();
 	last->failing += now - began;
-	last->failed++;
+
+	/* A want of memory says nothing of the disk. */
+	if (error != ENOMEM)
+		last->failed++;
 
 	/* A disk that refuses the write, or is gone, takes nothing more. */
 	status = disk_media_status(last->disk);
@@ -6812,6 +7362,10 @@ line_write_left(
 	buffer->b_flags |= BUF_ERROR;
 	if (error != ENOMEM || !retry)
 		buffer->b_flags |= BUF_TRIED;
+
+	/* Counts a line that memory was short for to the last. */
+	if (error == ENOMEM && !retry)
+		last->short_lines++;
 
 	spin_unlock_irqrestore(&buffer->b_lock, irq);
 
@@ -9024,8 +9578,9 @@ readahead_now_ns(
  * BUF_RUN_LINES of them, and reports the blocks copied.
  *
  * The lines are looked up and given back under one hold of the cache lock
- * each; a line that is missing, not valid, or in use ends the run without
- * waiting, and zero leaves the range to the paths that read and wait.
+ * each; a line that is missing, not valid, holding blocks that may be older
+ * than the disk's (b_skipped), or in use ends the run without waiting, and
+ * zero leaves the range to the paths that read and wait.
  */
 static uint32_t
 copy_cached_lines(
@@ -9077,6 +9632,7 @@ copy_cached_lines(
 		if (!lines[index]->b_busy &&
 		    !lines[index]->b_io_inflight &&
 		    (lines[index]->b_flags & BUF_VALID) != 0 &&
+		    lines[index]->b_skipped == 0 &&
 		    lines[index]->b_block_count == line_blocks &&
 		    lines[index]->b_memory.size == KERN_PAGE_SIZE) {
 			lines[index]->b_busy = 1;

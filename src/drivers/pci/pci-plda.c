@@ -2320,6 +2320,9 @@ install_line(
 		return error;
 	}
 
+	/* Names the line for lsirq. */
+	kern_irq_name((int)host->config.irq, host_interrupt, host, "pcie-plda");
+
 	/* Clears anything raised while the line was being taken, then lets it through. */
 	register_write(host, PLDA_INTERRUPT_STATUS, 0xffffffffU);
 	kern_irq_unmask((int)host->config.irq);

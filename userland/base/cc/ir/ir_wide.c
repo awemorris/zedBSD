@@ -38,6 +38,10 @@
 /* The low 32 bits of a 64-bit value, for the multiplication by halves. */
 #define WIDE_LOW_HALF ((uint64_t)0xffffffffUL)
 
+/* Provenance bits of a 128-bit value's high 64 bits. */
+#define WIDE_HIGH_ZERO	1U
+#define WIDE_HIGH_SIGN	2U
+
 /*
  * One 128-bit value as two operands: each a register or an immediate of
  * 64 bits.
@@ -82,7 +86,9 @@ struct wide_context {
 	const struct zc_loc *loc;
 	const struct ir_agg *layout;
 	ir_vreg *high;
+	unsigned char *origin;
 	ir_vreg high_count;
+	int wide_mul;
 	uint32_t return_slot;
 	uint32_t call_slot;
 	struct zc_vec argument_slots;
@@ -99,7 +105,9 @@ static const char *const wide_float_names[4] = { "sf", "df", "xf", "tf" };
 
 static int function_uses_wide(const struct ir_func *func);
 static int instruction_uses_wide(const struct wide_context *context, const struct ir_inst *inst);
-static int lower_function(struct ir_module *module, struct ir_func *func);
+static int lower_function(struct ir_module *module, struct ir_func *func, int in_range);
+static void compute_wide_origins(struct wide_context *context);
+static unsigned operand_high_flags(const struct wide_context *context, const struct ir_operand *operand, const struct wide_value *value);
 static void lower_block(struct wide_context *context, uint32_t block_number, const struct zc_vec *parameters);
 static void lower_instruction(struct wide_context *context, const struct ir_inst *inst);
 static void lower_parameters(struct wide_context *context, const struct zc_vec *parameters);
@@ -161,11 +169,14 @@ ir_wide_run(
 {
 	struct ir_symbol *symbol;
 	size_t symbol_number;
+	uint32_t function_number;
+	int in_range;
 	int status;
 	int failed;
 
 	/* Rewrites the body of each defined function that uses 128-bit integers. */
 	failed = 0;
+	function_number = 0;
 	for (symbol_number = 0;
 	     symbol_number < module->symbols.count;
 	     symbol_number++) {
@@ -173,7 +184,12 @@ ir_wide_run(
 		if (symbol->func == NULL)
 			continue;
 
-		status = lower_function(module, symbol->func);
+		function_number++;
+		in_range = 1;
+		if (function_number < module->opt_first || function_number > module->opt_last)
+			in_range = 0;
+
+		status = lower_function(module, symbol->func, in_range);
 		if (status != 0)
 			failed = 1;
 	}
@@ -311,7 +327,8 @@ instruction_uses_wide(
 static int
 lower_function(
 	struct ir_module *module,
-	struct ir_func *func)
+	struct ir_func *func,
+	int in_range)
 {
 	struct wide_context context;
 	struct zc_vec parameters;
@@ -362,6 +379,18 @@ lower_function(
 	original_count = func->vreg_count;
 	context.high_count = original_count + 1;
 	context.high = zc_xcalloc(context.high_count, sizeof(ir_vreg));
+	context.origin = zc_xcalloc(context.high_count, sizeof(unsigned char));
+	if (module->target != NULL &&
+	    context.pointer == IR_I64 &&
+	    module->target->has_int128 != 0) {
+		if ((func->passes & IR_PASS_WIDE_MUL) != 0 ||
+		    (in_range != 0 && (module->passes & IR_PASS_WIDE_MUL) != 0))
+			context.wide_mul = 1;
+	}
+
+	if (context.wide_mul != 0)
+		compute_wide_origins(&context);
+
 	for (vreg = 1;
 	     vreg <= original_count;
 	     vreg++) {
@@ -412,9 +441,205 @@ lower_function(
 	/* Releases the tables of the rewrite. */
 	zc_vec_free(&parameters);
 	zc_vec_free(&context.argument_slots);
+	free(context.origin);
 	free(context.high);
 
 	/* Succeeded: the function holds no 128-bit value. */
+	return 0;
+}
+
+/* Records whether each single-definition IR_I128 register came from ZEXT, SEXT, or a matching CONST. */
+static void
+compute_wide_origins(
+	struct wide_context *context)
+{
+	const struct ir_func *func;
+	const struct ir_param *param;
+	const struct ir_block *block;
+	const struct ir_inst *inst;
+	unsigned *def_count;
+	uint32_t block_count;
+	uint32_t block_number;
+	uint32_t inst_count;
+	uint32_t inst_number;
+	size_t param_number;
+	uint64_t expected_high;
+	unsigned char flags;
+
+	func = context->func;
+	if (context->high_count <= 1)
+		return;
+
+	def_count = zc_xcalloc(context->high_count, sizeof(unsigned));
+
+	/* Parameters count as one definition so they are never treated as single-def extensions. */
+	for (param_number = 0;
+	     param_number < func->params.count;
+	     param_number++) {
+		param = ir_param_at(func, (uint32_t)param_number);
+		if (param->type != IR_BLK && param->vreg != 0 && param->vreg < context->high_count)
+			def_count[param->vreg]++;
+	}
+
+	/* Counts definitions across all blocks first. */
+	block_count = ir_block_count(func);
+	for (block_number = 0;
+	     block_number < block_count;
+	     block_number++) {
+		block = ir_block_at(func, block_number);
+		inst_count = ir_inst_count(block);
+		for (inst_number = 0;
+		     inst_number < inst_count;
+		     inst_number++) {
+			inst = ir_inst_at(block, inst_number);
+			if (inst->result != 0 && inst->result < context->high_count)
+				def_count[inst->result]++;
+		}
+	}
+
+	/* Records provenance for single-definition IR_I128 registers. */
+	for (block_number = 0;
+	     block_number < block_count;
+	     block_number++) {
+		block = ir_block_at(func, block_number);
+		inst_count = ir_inst_count(block);
+		for (inst_number = 0;
+		     inst_number < inst_count;
+		     inst_number++) {
+			inst = ir_inst_at(block, inst_number);
+			if (inst->result == 0 || inst->result >= context->high_count || def_count[inst->result] != 1)
+				continue;
+
+			if (inst->type != IR_I128)
+				continue;
+
+			flags = 0;
+			if (inst->op == IR_ZEXT) {
+				flags = WIDE_HIGH_ZERO;
+				if (inst->from_type != IR_I64)
+					flags |= WIDE_HIGH_SIGN;
+			} else if (inst->op == IR_SEXT) {
+				flags = WIDE_HIGH_SIGN;
+			} else if (inst->op == IR_CONST) {
+				if (inst->imm_high == 0)
+					flags |= WIDE_HIGH_ZERO;
+
+				expected_high = ((inst->imm_low >> 63) != 0) ? ~(uint64_t)0 : 0;
+				if (inst->imm_high == expected_high)
+					flags |= WIDE_HIGH_SIGN;
+			}
+
+			context->origin[inst->result] = flags;
+		}
+	}
+
+	free(def_count);
+}
+
+/* Returns WIDE_HIGH_ZERO / WIDE_HIGH_SIGN flags for a 128-bit operand from provenance or the current block. */
+static unsigned
+operand_high_flags(
+	const struct wide_context *context,
+	const struct ir_operand *operand,
+	const struct wide_value *value)
+{
+	const struct ir_inst *inst;
+	size_t idx;
+	ir_vreg low_reg;
+	ir_vreg high_reg;
+	ir_vreg low_src;
+	ir_vreg high_src;
+	ir_vreg ashr_src;
+	int found_low;
+	int found_high;
+	int found_ashr;
+	int low_is_copy;
+
+	if (operand->kind == IR_OPD_IMM) {
+		if ((operand->u.imm >> 63) == 0)
+			return WIDE_HIGH_ZERO | WIDE_HIGH_SIGN;
+
+		return WIDE_HIGH_ZERO;
+	}
+
+	if (operand->kind != IR_OPD_VREG)
+		return 0;
+
+	if (operand->u.vreg < context->high_count && context->origin[operand->u.vreg] != 0)
+		return context->origin[operand->u.vreg];
+
+	if (value->low.kind != IR_OPD_VREG || value->high.kind != IR_OPD_VREG || context->out == NULL)
+		return 0;
+
+	/* Inspects the already-lowered instructions of the current block for constant 0 or ASHR 63 high halves. */
+	low_reg = value->low.u.vreg;
+	high_reg = value->high.u.vreg;
+	found_low = 0;
+	found_high = 0;
+	found_ashr = 0;
+	low_is_copy = 0;
+	low_src = 0;
+	high_src = 0;
+	ashr_src = 0;
+
+	for (idx = context->out->count;
+	     idx > 0;
+	     idx--) {
+		inst = zc_vec_at(context->out, idx - 1);
+
+		if (!found_high && inst->result == high_reg) {
+			found_high = 1;
+			if (inst->op == IR_CONST && inst->imm_low == 0)
+				return WIDE_HIGH_ZERO;
+
+			if (inst->op == IR_COPY && inst->a[0].kind == IR_OPD_IMM && inst->a[0].u.imm == 0)
+				return WIDE_HIGH_ZERO;
+
+			if (inst->op == IR_COPY && inst->a[0].kind == IR_OPD_VREG) {
+				high_src = inst->a[0].u.vreg;
+			} else if (inst->op == IR_ASHR && inst->a[0].kind == IR_OPD_VREG &&
+				   inst->a[1].kind == IR_OPD_IMM && inst->a[1].u.imm == 63) {
+				found_ashr = 1;
+				ashr_src = inst->a[0].u.vreg;
+				if (found_low && low_is_copy && ashr_src == low_src)
+					return WIDE_HIGH_SIGN;
+
+				if (!found_low && ashr_src == low_reg)
+					return WIDE_HIGH_SIGN;
+			} else {
+				return 0;
+			}
+		} else if (!found_low && inst->result == low_reg) {
+			found_low = 1;
+			if (inst->op == IR_COPY && inst->a[0].kind == IR_OPD_VREG) {
+				low_is_copy = 1;
+				low_src = inst->a[0].u.vreg;
+				if (found_ashr && ashr_src == low_src)
+					return WIDE_HIGH_SIGN;
+			} else {
+				return 0;
+			}
+		} else if (found_high && !found_ashr && high_src != 0 && inst->result == high_src) {
+			if (inst->op == IR_ASHR && inst->a[0].kind == IR_OPD_VREG &&
+			    inst->a[1].kind == IR_OPD_IMM && inst->a[1].u.imm == 63) {
+				found_ashr = 1;
+				ashr_src = inst->a[0].u.vreg;
+				if (found_low && low_is_copy && ashr_src == low_src)
+					return WIDE_HIGH_SIGN;
+
+				if (!found_low && ashr_src == low_reg)
+					return WIDE_HIGH_SIGN;
+			} else {
+				return 0;
+			}
+		} else if (found_low && low_is_copy && inst->result == low_src) {
+			/* Source of low was redefined before high's ASHR 63 was reached. */
+			return 0;
+		} else if (found_ashr && inst->result == ashr_src) {
+			return 0;
+		}
+	}
+
 	return 0;
 }
 
@@ -726,9 +951,41 @@ lower_multiply(
 	struct ir_operand high_part;
 	struct ir_operand cross_left;
 	struct ir_operand cross_right;
+	unsigned left_flags;
+	unsigned right_flags;
 
 	split_operand(context, &inst->a[0], &left);
 	split_operand(context, &inst->a[1], &right);
+
+	/* When wide-mul is enabled on 64-bit has_int128 targets, use IR_MULHU / IR_MULHS directly. */
+	if (context->wide_mul != 0) {
+		left_flags = operand_high_flags(context, &inst->a[0], &left);
+		right_flags = operand_high_flags(context, &inst->a[1], &right);
+
+		/* Both operands sign-extended from 64 bits: MUL + MULHS computes the full signed product. */
+		if ((left_flags & WIDE_HIGH_SIGN) != 0 && (right_flags & WIDE_HIGH_SIGN) != 0) {
+			result.low = emit_binary(context, IR_MUL, IR_I64, left.low, right.low);
+			result.high = emit_binary(context, IR_MULHS, IR_I64, left.low, right.low);
+			assign_wide(context, inst->result, result);
+			return;
+		}
+
+		/* High 64 bits of low*low via MULHU, omitting zero high-half cross products. */
+		high_part = emit_binary(context, IR_MULHU, IR_I64, left.low, right.low);
+		result.low = emit_binary(context, IR_MUL, IR_I64, left.low, right.low);
+		if ((right_flags & WIDE_HIGH_ZERO) == 0) {
+			cross_left = emit_binary(context, IR_MUL, IR_I64, left.low, right.high);
+			high_part = emit_binary(context, IR_ADD, IR_I64, high_part, cross_left);
+		}
+		if ((left_flags & WIDE_HIGH_ZERO) == 0) {
+			cross_right = emit_binary(context, IR_MUL, IR_I64, left.high, right.low);
+			high_part = emit_binary(context, IR_ADD, IR_I64, high_part, cross_right);
+		}
+		result.high = high_part;
+		assign_wide(context, inst->result, result);
+		return;
+	}
+
 	mask = ir_opd_imm(WIDE_LOW_HALF);
 
 	/* Splits the low halves into 32-bit pieces. */
@@ -1723,6 +1980,20 @@ fold_binary(
 
 	case IR_MUL:
 		value = a * b;
+		break;
+
+	case IR_MULHU:
+		if (type != IR_I64)
+			return 0;
+
+		value = ir_mulh64(a, b, 0);
+		break;
+
+	case IR_MULHS:
+		if (type != IR_I64)
+			return 0;
+
+		value = ir_mulh64(a, b, 1);
 		break;
 
 	case IR_AND:

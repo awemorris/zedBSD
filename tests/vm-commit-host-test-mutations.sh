@@ -3,6 +3,9 @@
 #
 #   sh tests/vm-commit-host-test-mutations.sh [WORKDIR]
 #
+# The copies are made in new directories under WORKDIR (default: a new
+# directory under TMPDIR, or build/tmp); nothing is removed.
+#
 # Each mutation changes one thing in a copy of src/kern/vm/commit.c,
 # phys.c or vm-commit-logic.c; the test must FAIL for it.  Prints
 # `Mn: KILLED` or `Mn: SURVIVED` and a last line with the count; exits 1 if
@@ -11,13 +14,17 @@
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
 ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
-WORK=${1:-$ROOT/build/tmp/vm-commit-mut}
+BASE=${TMPDIR:-$ROOT/build/tmp}
+mkdir -p "$BASE"
+WORK=${1:-$(mktemp -d "$BASE/vm-commit-mut.XXXXXX")}
 mkdir -p "$WORK"
+echo "work directory: $WORK"
 RES=$(clang -print-resource-dir)
 exec /usr/bin/python3 - "$ROOT" "$WORK" "$RES" <<'PYEOF'
 import concurrent.futures
 import os
 import shutil
+import tempfile
 import subprocess
 import sys
 
@@ -206,13 +213,13 @@ MUTATIONS = [
     ("M49", C, "(uint64_t)VM_OBJECT_PAGE_SLAB_CAPACITY(VM_COMMIT_PAGE_SIZE)",
      "1U",
      "the object pool is charged a slab per descriptor"),
-    ("M50", C, "\tcommit_page_table_base = memory.page_table_count;\n",
+    ("M73", C, "\tcommit_page_table_base = memory.page_table_count;\n",
      "\tcommit_page_table_base = memory.page_table_count;\n\tcommit_window_tables_base = window_total;\n",
      "an attempt that fails keeps its window tables as the base"),
-    ("M51", C, "\twindow_allowed = window_inflight;",
+    ("M74", C, "\twindow_allowed = window_inflight;",
      "\twindow_allowed = 0;",
      "the audit does not allow the tables of calls in flight"),
-    ("M52", C, "\tif (window_total > commit_window_tables_base)\n",
+    ("M75", C, "\tif (window_total > commit_window_tables_base)\n",
      "\tif (1)\n",
      "the audit takes a total below the base as a huge increase"),
     ("M53", C, "\tcommit_window_tables_base = window_total;\n\n\t/* Publishes the floors",
@@ -293,8 +300,7 @@ CFLAGS = ["-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-ffreestand
 
 def run_one(mutation):
     ident, path, old, new, what = mutation
-    directory = os.path.join(work, ident)
-    shutil.rmtree(directory, ignore_errors=True)
+    directory = tempfile.mkdtemp(prefix=ident + "-", dir=work)
     os.makedirs(os.path.join(directory, "src/kern/vm"))
     os.makedirs(os.path.join(directory, "tests"))
     for name in SOURCES:

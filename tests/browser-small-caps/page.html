@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<meta charset=utf-8>
+<style>
+@font-face { font-family: w; src: url(web.ttf) }
+body { font: 50px/60px w; margin: 0 }
+span { display: inline-block; white-space: pre }
+</style>
+<div id=d></div>
+<script>
+const say = (...a) => console.log('TT ' + a.join(' '));
+const wide = (style, text) => {
+	const s = document.createElement('span');
+	s.style.cssText = style;
+	s.textContent = text;
+	d.append(s);
+	const r = s.getBoundingClientRect(), g = document.createRange();
+	const at = [];
+	for (let i = 0; i < text.length; i++) {
+		g.setStart(s.firstChild, i);
+		g.setEnd(s.firstChild, i + 1);
+		at.push(Math.round(g.getBoundingClientRect().width * 10) / 10);
+	}
+	say(style, JSON.stringify(text), Math.round(r.width * 10) / 10, r.height, at.join(','));
+	s.remove();
+};
+document.fonts.load('50px w').then(() => {
+	for (const v of ['normal', 'small-caps', 'all-small-caps', 'petite-caps', 'all-petite-caps', 'unicase', 'titling-caps'])
+		wide('font-variant-caps: ' + v, 'Ab 1.\u00e9');
+	wide('font-variant: small-caps', 'a->b');
+	wide('font-variant: small-caps; letter-spacing: 2px', 'aB');
+	wide('font-variant: small-caps; text-transform: lowercase', 'AB');
+	wide('font-variant: small-caps', 'AVa');
+	wide('font-variant: small-caps; font-size: 0', 'aB');
+	wide('font-variant: small-caps; font-feature-settings: "smcp" 0', 'aB');
+	// A value written later lays the text out again; an all-small-caps space takes the small room, with the word-spacing.
+	const total = (style, text, then) => {
+		const t = document.createElement('span');
+		t.style.cssText = style;
+		t.textContent = text;
+		d.append(t);
+		const before = Math.round(t.getBoundingClientRect().width * 10) / 10;
+		if (then)
+			t.style.fontVariant = then;
+		const after = Math.round(t.getBoundingClientRect().width * 10) / 10;
+		t.remove();
+		return then ? before + ' ' + after : after;
+	};
+	say('later', total('', 'aB', 'small-caps'));
+	say('spaced', total('font-variant-caps: all-small-caps; word-spacing: 10px', 'a b'));
+	say('collapsed', total('font-variant-caps: all-small-caps; white-space: normal', 'a   b'));
+});
+</script>

@@ -1,0 +1,105 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The boot parameters the kernel knows, and the ones the boot loader's menu
+ * offers.
+ *
+ * A file that includes this one first defines the rows it wants:
+ *
+ *   KERN_BOOT_PARAMETER(key, name)
+ *	one parameter: the end of its KERN_BOOT_PARAMETER_ constant, and its
+ *	name in the command line.  The rows' order is the constants' order.
+ *
+ *   KERN_BOOT_OPTION(key, value, kind, text)
+ *	one row of the menu's options: the parameter's key, the value the row
+ *	sets, the kind (BUILTIN: always offered; NAMED: offered when
+ *	zedbsd.cfg names it) and the row's text.
+ *
+ * A row that is not defined is empty.  Both are undefined at the end.
+ */
+
+#ifndef KERN_BOOT_PARAMETER
+#define KERN_BOOT_PARAMETER(key, name)
+#endif
+
+#ifndef KERN_BOOT_OPTION
+#define KERN_BOOT_OPTION(key, value, kind, text)
+#endif
+
+KERN_BOOT_PARAMETER(BOOT0, "boot0")
+KERN_BOOT_PARAMETER(BOOT1, "boot1")
+KERN_BOOT_PARAMETER(BOOT2, "boot2")
+KERN_BOOT_PARAMETER(BOOT3, "boot3")
+KERN_BOOT_PARAMETER(ROOTPART, "rootpart")
+KERN_BOOT_PARAMETER(OVERLAY_ROOT, "overlay-root")
+KERN_BOOT_PARAMETER(OVERLAY_DATA, "overlay-data")
+KERN_BOOT_PARAMETER(SWAP0, "swap0")
+KERN_BOOT_PARAMETER(SWAP1, "swap1")
+KERN_BOOT_PARAMETER(SWAP2, "swap2")
+KERN_BOOT_PARAMETER(SWAP3, "swap3")
+KERN_BOOT_PARAMETER(INIT, "init")
+KERN_BOOT_PARAMETER(KMSG, "kmsg")
+KERN_BOOT_PARAMETER(KMSG_DEBUG, "kmsg.debug")
+KERN_BOOT_PARAMETER(LOGIN, "login")
+KERN_BOOT_PARAMETER(DISPLAY, "display")
+KERN_BOOT_PARAMETER(DISPLAY_MODE, "display.mode")
+KERN_BOOT_PARAMETER(I915_START, "i915.start")
+KERN_BOOT_PARAMETER(I915_DEBUG, "i915.debug")
+KERN_BOOT_PARAMETER(I915_GEN9, "i915.gen9")
+KERN_BOOT_PARAMETER(XE_START, "xe.start")
+KERN_BOOT_PARAMETER(XE_DEBUG, "xe.debug")
+KERN_BOOT_PARAMETER(XE_NATIVE, "xe.native")
+KERN_BOOT_PARAMETER(XE_MTL, "xe.mtl")
+KERN_BOOT_PARAMETER(DC8200_ZEROCOPY, "dc8200.zerocopy")
+KERN_BOOT_PARAMETER(MAC0, "mac0")
+KERN_BOOT_PARAMETER(CPUPERF, "cpuperf")
+KERN_BOOT_PARAMETER(CPUPERF_HWP, "cpuperf.hwp")
+KERN_BOOT_PARAMETER(WATCHDOG, "watchdog")
+KERN_BOOT_PARAMETER(WATCHDOG_STOP, "watchdog.stop")
+KERN_BOOT_PARAMETER(PANIC_ACTION, "panic.action")
+KERN_BOOT_PARAMETER(PANIC_WAIT, "panic.wait")
+KERN_BOOT_PARAMETER(PANIC_TEST, "panic.test")
+KERN_BOOT_PARAMETER(FILE_LIMIT, "file.limit")
+/*
+ * logo= names the picture the boot loader draws; the loader keeps it
+ * in the line it hands over.  The kernel knows the name only so that
+ * the token is not counted as unknown: the parse passes it over
+ * without checking or keeping its value.
+ */
+KERN_BOOT_PARAMETER(LOGO, "logo")
+/*
+ * uefi-runtime= is the boot loader's too: uefi-runtime=off keeps the
+ * firmware's runtime services where they are.  The kernel passes the
+ * token over like logo=.
+ */
+KERN_BOOT_PARAMETER(UEFI_RUNTIME, "uefi-runtime")
+/*
+ * cpus=, amd64.nmi-test= and vf2.fb= are read directly by the HAL
+ * before the kernel parses the line.  The kernel passes them over
+ * like logo= so that they are not counted as unknown.
+ */
+KERN_BOOT_PARAMETER(CPUS, "cpus")
+KERN_BOOT_PARAMETER(AMD64_NMI_TEST, "amd64.nmi-test")
+KERN_BOOT_PARAMETER(VF2_FB, "vf2.fb")
+#if defined(CONFIG_KERN_DESKTOP_BALANCER) && CONFIG_KERN_DESKTOP_BALANCER
+KERN_BOOT_PARAMETER(DESKTOP_BALANCER, "desktop_balancer")
+#endif
+
+KERN_BOOT_OPTION(KMSG, "console", BUILTIN, "Show kernel messages")
+KERN_BOOT_OPTION(LOGIN, "console", BUILTIN, "Text login, no desktop")
+KERN_BOOT_OPTION(PANIC_ACTION, "halt", BUILTIN, "Stay on the error screen after a crash")
+/*
+ * The value of kmsg.debug= is left empty: the menu chooses it from the names
+ * klog-classes.def marks for the menu (i915, xe, nvrtx, amdrdna, gpu, all).
+ */
+KERN_BOOT_OPTION(KMSG_DEBUG, "", BUILTIN, "Detailed messages from")
+KERN_BOOT_OPTION(I915_START, "manual", NAMED, "Do not start the Intel GPU driver")
+KERN_BOOT_OPTION(CPUPERF, "off", NAMED, "Leave the CPU speed to the firmware")
+
+#undef KERN_BOOT_PARAMETER
+#undef KERN_BOOT_OPTION

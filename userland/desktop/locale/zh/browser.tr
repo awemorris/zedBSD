@@ -17,5 +17,191 @@ msg	Copied text and images will be given to this site.	复制的文字和图片�
 msg	Allow	允许
 # userland/desktop/locale/browser.keys:13
 msg	Block	阻止
+# userland/desktop/locale/browser.keys:15
+msg	Send the form again?	要重新提交表单吗？
+# userland/desktop/locale/browser.keys:16
+msg	This page is the answer to a form you sent. Loading it again sends the form again, which may repeat what it did.	此页面是您提交表单后得到的结果。重新加载会再次发送表单，可能会重复之前的操作。
+# userland/desktop/locale/browser.keys:17
+msg	Send again	重新发送
+# userland/desktop/locale/browser.keys:18, userland/desktop/browser/shell/library-sheet.c:232, userland/desktop/browser/shell/library-sheet.c:366
+msg	Cancel	取消
+# userland/desktop/locale/browser.keys:20
+msg	Downloads are still going	下载仍在进行
+# userland/desktop/locale/browser.keys:21
+msg	If you quit now, they will be stopped.	如果现在退出，下载将会停止。
+# userland/desktop/locale/browser.keys:22
+msg	Keep Browsing	继续浏览
+# userland/desktop/locale/browser.keys:23
+msg	Quit	退出
+# userland/desktop/locale/browser.keys:25
+msg	Bookmark added	已添加书签
+# userland/desktop/locale/browser.keys:26
+msg	Already a bookmark	已在书签中
+# userland/desktop/locale/browser.keys:27, userland/desktop/browser/shell/library-view.c:753
+msg	The bookmark could not be saved.	无法保存书签。
+# userland/desktop/locale/browser.keys:28
+msg	Done	完成
+# userland/desktop/locale/browser.keys:29, userland/desktop/browser/shell/library-view.c:910
+msg	Remove	移除
+# userland/desktop/locale/browser.keys:31
+msg	Press Esc to leave full screen	按 Esc 键退出全屏
+# userland/desktop/locale/browser.keys:32
+msg	Swipe up from the bottom edge to leave full screen	从屏幕底部边缘向上滑动即可退出全屏
+# userland/desktop/locale/browser.keys:35
+msg	{1} of {2}	{1} / {2}
+# userland/desktop/locale/browser.keys:36
+msg	Canceled	已取消
+# userland/desktop/locale/browser.keys:37
+msg	The disk is full.	磁盘已满。
+# userland/desktop/locale/browser.keys:38
+msg	The connection was lost.	连接已断开。
+# userland/desktop/locale/browser.keys:39
+msg	The file could not be saved.	无法保存文件。
+# userland/desktop/locale/browser.keys:40
+msg	Show in Files	在“文件”中显示
+# userland/desktop/locale/browser.keys:42
+ctx	month	Jan	1月
+# userland/desktop/locale/browser.keys:43
+ctx	month	Feb	2月
+# userland/desktop/locale/browser.keys:44
+ctx	month	Mar	3月
+# userland/desktop/locale/browser.keys:45
+ctx	month	Apr	4月
+# userland/desktop/locale/browser.keys:46
+ctx	month	May	5月
+# userland/desktop/locale/browser.keys:47
+ctx	month	Jun	6月
+# userland/desktop/locale/browser.keys:48
+ctx	month	Jul	7月
+# userland/desktop/locale/browser.keys:49
+ctx	month	Aug	8月
+# userland/desktop/locale/browser.keys:50
+ctx	month	Sep	9月
+# userland/desktop/locale/browser.keys:51
+ctx	month	Oct	10月
+# userland/desktop/locale/browser.keys:52
+ctx	month	Nov	11月
+# userland/desktop/locale/browser.keys:53
+ctx	month	Dec	12月
+# userland/desktop/locale/browser.keys:56
+msg	Find in page	在页面中查找
+# userland/desktop/browser/shell/bookmark-bar.c:424
+msg	Bookmarks you add are shown here	添加的书签会显示在这里
+# userland/desktop/browser/shell/bookmark-bar.c:718
+msg	Show All...	全部显示...
+# userland/desktop/browser/shell/bookmark-bar.c:722, userland/desktop/browser/shell/library-view.c:2007
+msg	No bookmarks here	这里没有书签
+# userland/desktop/browser/shell/files.c:71
+msg	Choose Folder	选择文件夹
+# userland/desktop/browser/shell/files.c:76
+msg	Choose File	选择文件
+# userland/desktop/browser/shell/files.c:85
+msg	Files for this page	此页面可用的文件
+# userland/desktop/browser/shell/files.c:89, userland/desktop/browser/shell/library-window.c:938
+msg	All files	所有文件
+# userland/desktop/browser/shell/library-sheet.c:150, userland/desktop/browser/shell/library-sheet.c:312, userland/desktop/browser/shell/library-view.c:1145
+msg	New Folder	新建文件夹
+# userland/desktop/browser/shell/library-sheet.c:228
+msg	Delete "{1}"?	删除“{1}”吗？
+# userland/desktop/browser/shell/library-sheet.c:231, userland/desktop/browser/shell/library-view.c:1487, userland/desktop/browser/shell/library-view.c:1504
+msg	Delete	删除
+# userland/desktop/browser/shell/library-sheet.c:233
+msg	The bookmarks in this folder are deleted too.	此文件夹中的书签也会被删除。
+# userland/desktop/browser/shell/library-sheet.c:308
+msg	Edit Bookmark	编辑书签
+# userland/desktop/browser/shell/library-sheet.c:310
+msg	Rename Folder	重命名文件夹
+# userland/desktop/browser/shell/library-sheet.c:322
+msg	Name	名称
+# userland/desktop/browser/shell/library-sheet.c:330
+msg	Address	地址
+# userland/desktop/browser/shell/library-sheet.c:360, userland/desktop/browser/shell/library-sheet.c:362
+msg	Save	保存
+# userland/desktop/browser/shell/library-sheet.c:624
+msg	Clear history?	要清除历史记录吗？
+# userland/desktop/browser/shell/library-sheet.c:628
+msg	The pages you visited are removed from this computer. Bookmarks, cookies and signed-in sites stay.	您访问过的页面将从这台计算机中删除。书签、Cookie 和已登录的网站会保留。
+# userland/desktop/browser/shell/library-sheet.c:632
+msg	Last hour	过去 1 小时
+# userland/desktop/browser/shell/library-sheet.c:633, userland/desktop/browser/shell/library-view.c:2069
+msg	Today	今天
+# userland/desktop/browser/shell/library-sheet.c:634
+msg	Last 7 days	过去 7 天
+# userland/desktop/browser/shell/library-sheet.c:635
+msg	All time	所有时间
+# userland/desktop/browser/shell/library-sheet.c:657, userland/desktop/browser/shell/library-sheet.c:659
+msg	Clear	清除
+# userland/desktop/browser/shell/library-sheet.c:780, userland/desktop/browser/shell/library-view.c:1486
+msg	Move To...	移动到...
+# userland/desktop/browser/shell/library-sheet.c:823, userland/desktop/browser/shell/library-sheet.c:825
+msg	Move	移动
+# userland/desktop/browser/shell/library-sheet.c:878, userland/desktop/browser/shell/library-side.c:120
+msg	Bookmarks	书签
+# userland/desktop/browser/shell/library-side.c:119
+msg	History	历史记录
+# userland/desktop/browser/shell/library-view.c:718
+msg	The history could not be changed.	无法更改历史记录。
+# userland/desktop/browser/shell/library-view.c:749, userland/desktop/browser/shell/library-view.c:1445
+msg	The bookmark is no longer there.	该书签已不存在。
+# userland/desktop/browser/shell/library-view.c:801
+plural	{1} bookmark was imported.	{1} bookmarks were imported.	已导入 {1} 个书签。	已导入 {1} 个书签。
+# userland/desktop/browser/shell/library-view.c:809
+msg	The bookmarks could not be imported.	无法导入书签。
+# userland/desktop/browser/shell/library-view.c:811
+msg	There are too many bookmarks in this file.	此文件中的书签过多。
+# userland/desktop/browser/shell/library-view.c:813
+msg	No bookmarks were found in this file.	在此文件中未找到书签。
+# userland/desktop/browser/shell/library-view.c:815
+msg	The file could not be read.	无法读取该文件。
+# userland/desktop/browser/shell/library-view.c:832
+msg	The bookmarks could not be exported.	无法导出书签。
+# userland/desktop/browser/shell/library-view.c:886
+msg	Import...	导入...
+# userland/desktop/browser/shell/library-view.c:887
+msg	Export...	导出...
+# userland/desktop/browser/shell/library-view.c:905, userland/desktop/browser/shell/library-view.c:1480
+msg	Open	打开
+# userland/desktop/browser/shell/library-view.c:906, userland/desktop/browser/shell/library-view.c:1481
+msg	Open in New Tab	在新标签页中打开
+# userland/desktop/browser/shell/library-view.c:907, userland/desktop/browser/shell/library-view.c:1482
+msg	Copy Link	复制链接
+# userland/desktop/browser/shell/library-view.c:920
+msg	Remove All from {1}	移除 {1} 的全部记录
+# userland/desktop/browser/shell/library-view.c:1143, userland/desktop/browser/shell/library-view.c:1338
+msg	Clear History...	清除历史记录...
+# userland/desktop/browser/shell/library-view.c:1485
+msg	Edit...	编辑...
+# userland/desktop/browser/shell/library-view.c:1503
+msg	Rename...	重命名...
+# userland/desktop/browser/shell/library-view.c:1656
+msg	Search history	搜索历史记录
+# userland/desktop/browser/shell/library-view.c:1658
+msg	Search bookmarks	搜索书签
+# userland/desktop/browser/shell/library-view.c:2001
+msg	Bookmarks cannot be read.	无法读取书签。
+# userland/desktop/browser/shell/library-view.c:2003, userland/desktop/browser/shell/library-view.c:2012
+msg	Loading...	正在加载...
+# userland/desktop/browser/shell/library-view.c:2006, userland/desktop/browser/shell/library-view.c:2023
+msg	Nothing found	未找到任何内容
+# userland/desktop/browser/shell/library-view.c:2020
+msg	History cannot be read.	无法读取历史记录。
+# userland/desktop/browser/shell/library-view.c:2022
+msg	No pages yet	还没有页面
+# userland/desktop/browser/shell/library-view.c:2074
+msg	Yesterday	昨天
+# userland/desktop/browser/shell/library-view.c:2096
+ctx	date	{1} {2}	{1}{2}日
+# userland/desktop/browser/shell/library-view.c:2101
+ctx	date	{1} {2}, {3}	{3}年{1}{2}日
+# userland/desktop/browser/shell/library-window.c:155, userland/desktop/browser/shell/library-window.c:529
+msg	Library	资料库
+# userland/desktop/browser/shell/library-window.c:930
+msg	Import Bookmarks	导入书签
+# userland/desktop/browser/shell/library-window.c:933
+msg	Export Bookmarks	导出书签
+# userland/desktop/browser/shell/library-window.c:936
+msg	Bookmark files	书签文件
+# userland/desktop/browser/shell/library-window.c:1009
+msg	Imported {1}	导入 {1}
 # userland/desktop/browser/shell/tabs.c:522
 msg	New Tab	新建标签页

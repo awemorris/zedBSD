@@ -310,6 +310,9 @@ drv_rp1_irq_establish(
 	if (error != 0)
 		return error;
 
+	/* Names the line for lsirq. */
+	kern_irq_name(irq, dispatch, slot, "rp1");
+
 	/* Points the vector's table entry at the MIP line and unmasks it. */
 	entry = rp1_irq.msix_table + vector * PCI_MSIX_ENTRY_BYTES;
 	kern_mmio_write32(entry + PCI_MSIX_ENTRY_ADDRESS_LOW, (uint32_t)rp1_irq.doorbell);

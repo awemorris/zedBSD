@@ -21,7 +21,7 @@ from it.
 | Raspberry Pi 4 (arm64) | Pi boot firmware | none | the device tree |
 | riscv64 virt | OpenSBI | none | the device tree |
 | riscv64 Moonphaser SoC v1 | boot ROM, then moonphaser-soc's SBI firmware (`fw/mp1-sbi/`) | moonphaser-soc's `fw/mp1-bootloader/` (two stages), fetched by the build | the device tree |
-| riscv64 VisionFive 2 | (planned) | (planned) | (planned) |
+| riscv64 VisionFive 2 | SPL, OpenSBI and U-Boot (its UEFI) | `uefi/` (`BOOTRISCV64.EFI`) | ZBL6 (riscv64), from the loader |
 | riscv32 virt | OpenSBI | none | the device tree |
 | ppc32 mac99 | OpenBIOS | none | Open Firmware client calls |
 | ppc64 pseries | SLOF | none | Open Firmware client calls |
@@ -30,9 +30,10 @@ from it.
 | X68000 (m68k) | SCSI IPL ROM and IOCS | `x68k/` (two stages) | X68000 handoff, from the loader |
 | 68040 Macintosh (m68k) | Apple ROM, through the disk's Apple driver | `mac68k/` (two stages) | m68k boot information (Linux form), from the loader |
 
-`common/`, `include/` and `bios/` hold the parts the x86 loaders share: the
-boot-key override, the memory map, the FAT directory search, the logo, and
-the disk and handoff layouts.  The BIOS loaders also build the
+`common/`, `include/` and `bios/` hold the shared parts: the boot-key
+override, the memory map, the FAT directory search, the logo, the disk and
+handoff layouts, and the amd64 UEFI loader's boot menu and choice among its
+saved settings.  The BIOS loaders also build the
 configuration parser of `uefi/` (`zedbsd-config.c`).  `tests/` holds small
 ELF test kernels that the BIOS loader tests boot instead of `vmunix`.
 
@@ -46,23 +47,23 @@ amd64 PC/AT
 
 The amd64 image layout is chosen with `ZEDBSD_VARIANT`:
 
-- `native` (the default): UEFI only.  A GPT disk with an EFI System
-  Partition that carries only `/EFI/BOOT/BOOTX64.EFI`, a FAT32 partition
-  labelled `ZEDBSD` with the kernel, `zedbsd.cfg` and the logo, a UFS root
-  partition and a swap partition.
-- `uefi`: UEFI only.  A GPT disk with the EFI System Partition and one
-  payload FAT carrying the kernel, `zedbsd.cfg` and the root, data and swap
-  files.  The Intel Mac configuration uses it.
+- `uefi` (the default; `native` means the same): UEFI only.  A GPT disk with
+  an EFI System Partition that carries only `/EFI/BOOT/BOOTX64.EFI`, a FAT32
+  partition labelled `BOOT` with `zedbsd.cfg` and a copy of the kernel, a UFS
+  root partition and a swap partition.  `zedbsd.cfg` starts the kernel in the
+  root's `/boot/vmunix`.
 - `hybrid`: a GPT disk with a hybrid MBR, bootable both through UEFI
   (`BOOTX64.EFI`) and through the BIOS (the four stages below).
-- `bios`: an MBR disk with the BIOS stages only.
+- `bios`: an MBR disk with the BIOS stages, a FAT32 partition labelled `BOOT`,
+  a UFS root partition and a swap partition.
 
 Under UEFI the firmware starts `BOOTX64.EFI` from the fallback path.  It
-finds `zedbsd.cfg`, loads the ELF64 kernel, writes the ZBL6 handoff
+finds `zedbsd.cfg`, shows its first screen (from which a boot menu opens),
+loads the ELF64 kernel, writes the ZBL6 handoff
 (`include/amd64-handoff.h`), exits boot services and enters the kernel.
-`uefi/README.md` describes it.  Under the BIOS, `BOOTZBSD.EXE` writes the
+[`uefi/README.md`](uefi/README.md) describes it.  Under the BIOS, `BOOTZBSD.EXE` writes the
 same ZBL6 handoff and enters long mode itself.  On both paths
-`src/hal/amd64/bsp-pcat/boot.c` checks the ZBL6 record and builds the
+`src/hal/x86_64/bsp-pcat/boot.c` checks the ZBL6 record and builds the
 kernel handoff.
 
 i386 PC/AT and PC-98
@@ -77,7 +78,7 @@ handoff.  On PC-98 the loader writes its own handoff, which
 The i386 kernel also carries a Multiboot v1 header, so a Multiboot loader
 can start it without the zedBSD stages: the PC/AT build has a
 `zedbsd-grub.iso` target for that (it needs `grub-mkrescue`).  It is not
-the image that `make disk-image` builds.
+the image that `make disk` builds.
 
 PC/AT and PC-98 BIOS loaders
 ----------------------------
@@ -93,9 +94,10 @@ contract while retaining machine-specific firmware I/O:
    PC-98 it reads `/BOOTZBSD.CFG`.  It loads the configured kernel, constructs
    the architecture handoff, changes CPU mode, and enters the kernel.
 
-The BIOS loaders do not read the boot keys (Ctrl for the kernel messages on
-the console, Shift for the console login) that the amd64 UEFI loader reads;
-see `docs/specs/kernel-boot-parameters.md`, section "Boot keys (amd64 UEFI)".
+The BIOS loaders have no boot menu and no saved settings, and do not read the
+boot keys (Ctrl for the kernel messages on the console, Shift for the console
+login, Alt for the kernel before) that the amd64 UEFI loader reads; see
+`docs/specs/kernel-boot-parameters.md`, section "Boot keys (amd64 UEFI)".
 
 On non-GPT PC/AT images, Stage 2 begins at LBA 1; the amd64 hybrid GPT image
 places it in the BIOS boot partition beginning at LBA 34.  On PC-98, LBA 1
@@ -131,8 +133,8 @@ visibly; there is no fixed-`VMUNIX` or embedded-parameter fallback.
 
 The amd64 hybrid image keeps its EFI System Partition separate from the
 zedBSD payload FAT.  Its active hybrid-MBR entry points to that payload, so
-SeaBIOS reaches the same `zedbsd.cfg`, configured kernel, and filesystem
-images that `BOOTX64.EFI` selects through UEFI.
+SeaBIOS reaches the same `zedbsd.cfg` and configured kernel that
+`BOOTX64.EFI` selects through UEFI.
 
 The PC/AT Stage 3 and both Stage 4 loaders classify FAT12, FAT16, and FAT32
 from the BPB and cluster count.  FAT32 root directories and file data use
@@ -174,11 +176,12 @@ parameters come from the device tree's command line (`-append`), an
 initial ramdisk from `-initrd`.  `src/hal/riscv64/bootinfo.c` and
 `src/hal/riscv32/bootinfo.c` read the tree and build the kernel handoff.
 
-The StarFive VisionFive 2 is not supported yet.  The planned path is the
-board's SPL, OpenSBI and U-Boot, whose UEFI support then starts a riscv64
-build of the UEFI loader in `uefi/`, which passes the kernel a ZBL6
-handoff and the device tree from U-Boot.  That loader is not in this tree
-yet.
+On the StarFive VisionFive 2 the board's SPL, OpenSBI and U-Boot start, through
+U-Boot's UEFI support, the riscv64 build of the UEFI loader
+(`uefi/bootriscv64.c`, `BOOTRISCV64.EFI`).  It reads `zedbsd.cfg` and the
+kernel from the EFI system partition and passes the kernel a riscv64 ZBL6
+handoff and the device tree.  It has no first screen, boot menu or saved
+settings.  `mk/platform-vf2/` builds the loader and the disk image.
 
 PowerPC
 -------
@@ -262,5 +265,5 @@ and image assembly steps:
 ```text
 make menuconfig
 make bootloader
-make disk-image
+make disk
 ```

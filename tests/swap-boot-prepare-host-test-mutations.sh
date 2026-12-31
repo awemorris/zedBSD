@@ -5,21 +5,23 @@
 #   sh tests/swap-boot-prepare-host-test-mutations.sh [WORKDIR]
 #
 # Builds and runs both tests on the real sources first, then once for each
-# mutation, in a copy of src/kern/vm under WORKDIR (default: a new directory
-# in build/tmp).  Each mutation must make one of the tests FAIL.  Prints
+# mutation, in a copy of src/kern/vm in a new directory under WORKDIR (default:
+# a new directory under TMPDIR, or build/tmp).  Each mutation must make one of the tests FAIL.  Prints
 # `Mn: KILLED` or `Mn: SURVIVED`; exits 1 if a test fails on the real
 # sources, or a mutation survived, did not apply exactly once or did not
 # build.  Nothing is removed.  CC (default clang) builds the tests.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
 ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
-mkdir -p "$ROOT/build/tmp"
-WORK=${1:-$(mktemp -d "$ROOT/build/tmp/swap-boot-prepare.XXXXXX")}
+BASE=${TMPDIR:-$ROOT/build/tmp}
+mkdir -p "$BASE"
+WORK=${1:-$(mktemp -d "$BASE/swap-boot-prepare.XXXXXX")}
 mkdir -p "$WORK"
 echo "work directory: $WORK"
 exec /usr/bin/python3 - "$ROOT" "$WORK" "${CC:-clang}" <<'PYEOF'
 import os
 import shutil
+import tempfile
 import subprocess
 import sys
 
@@ -58,6 +60,8 @@ MUTATIONS = [
     ("M11", CONTROL, "\t\t\tif (error == 0)\n\t\t\t\terror = kern_swap_source_prepare_raw(disk, parameter,\n\t\t\t\t    &source, &reject);",
      "\t\t\tif (error == 0)\n\t\t\t\terror = kern_swap_source_prepare_raw(disk, parameter,\n\t\t\t\t    &source, NULL);",
      "the reason of a refused raw source is thrown away"),
+    ("M12", CONTROL, "if (error == EBUSY && file)", "if (error == EBUSY && !file)",
+     "a busy swap file is called mounted writable"),
     ("S1", SOURCE, "if (kern_memcmp(header_page, \"ZEDSWAP\", 7U) == 0)",
      "if (kern_memcmp(header_page, \"ZEDSWAP\", 7U) != 0)",
      "no header and a damaged header are taken the wrong way round"),
@@ -105,8 +109,8 @@ def run_tests(directory):
     return True, text
 
 
-def prepare(directory):
-    shutil.rmtree(directory, ignore_errors=True)
+def prepare(name):
+    directory = tempfile.mkdtemp(prefix=name + "-", dir=work)
     os.makedirs(os.path.join(directory, "src/kern/vm"))
     os.makedirs(os.path.join(directory, "tests"))
     os.symlink(os.path.join(root, "include"), os.path.join(directory, "include"))
@@ -114,10 +118,10 @@ def prepare(directory):
         shutil.copy(os.path.join(root, name), os.path.join(directory, name))
     for test in TESTS:
         shutil.copy(os.path.join(root, test), os.path.join(directory, test))
+    return directory
 
 
-base = os.path.join(work, "base")
-prepare(base)
+base = prepare("base")
 ok, text = run_tests(base)
 print("real sources: %s" % ("PASS" if ok else "FAIL"))
 if not ok:
@@ -127,8 +131,7 @@ if not ok:
 killed = 0
 bad = 0
 for ident, path, old, new, what in MUTATIONS:
-    directory = os.path.join(work, ident)
-    prepare(directory)
+    directory = prepare(ident)
     target = os.path.join(directory, path)
     with open(target) as handle:
         source = handle.read()

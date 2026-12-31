@@ -20,10 +20,12 @@
 
 #include <stdint.h>
 
-/* The kind of context an OffscreenCanvas has: none yet, or the 2D one. */
+/* The kind of context an OffscreenCanvas has: none yet, the 2D one, a bitmaprenderer or a WebGL one. */
 enum canvas_offscreen_mode {
 	CANVAS_OFFSCREEN_NONE,
-	CANVAS_OFFSCREEN_2D
+	CANVAS_OFFSCREEN_2D,
+	CANVAS_OFFSCREEN_RENDERER,
+	CANVAS_OFFSCREEN_WEBGL
 };
 
 /*
@@ -40,6 +42,14 @@ struct canvas_offscreen {
 	uint64_t height;
 	/* Set once the canvas was transferred: it has no size and no context any more. */
 	int detached;
+	/* The placeholder its picture goes to (transferControlToOffscreen), or NULL. */
+	struct vm_cell *placeholder;
+	/* Set when the placeholder is in another agent: its picture goes over a message port (prelude/messaging.js). */
+	int away;
+	/* Set while it is in its window's list to deliver, and since its picture was drawn after the last delivery or taking. */
+	int noted;
+	int fresh;
+	struct canvas_offscreen *noted_next;
 };
 
 /* The OffscreenCanvas a script value stands for; NULL for any other value (offscreen.c). */
@@ -63,5 +73,25 @@ int bind_canvas_is_picture(vm_value value);
 
 /* The picture createImageBitmap takes from an element or an OffscreenCanvas: NULL is a transparent one of the size; *sizeless says that a vector picture has no natural size (canvas.c). */
 int bind_canvas_picture(struct vm_realm *realm, vm_value value, const char *call, const struct img_bitmap **bitmap, unsigned *flags, int *width, int *height, int *sizeless);
+
+/*
+ * The picture WebGL uploads from an element or an OffscreenCanvas, as
+ * bind_canvas_picture finds it, but one that is not there (not loaded,
+ * broken, without area, without a frame) gives *ready 0 and throws nothing
+ * (canvas.c).  An <img>'s vector picture drawn again at another size is put
+ * in *drawn, which the caller starts empty and releases when done with
+ * *bitmap; one too large to draw adds BIND_PICTURE_TOO_LARGE to *flags, and
+ * one with no size at all BIND_PICTURE_SIZELESS.
+ */
+int bind_canvas_upload_picture(struct vm_realm *realm, vm_value value, struct img_bitmap *drawn, const struct img_bitmap **bitmap, unsigned *flags, int *width, int *height, int *ready);
+
+/* The width and height a canvas element's attributes give (canvas.c). */
+void bind_canvas_size(const struct dom_element *element, int *width, int *height);
+
+/* The width and height of an OffscreenCanvas as a picture's, which hold no more than an int (canvas.c). */
+void bind_canvas_offscreen_size(const struct canvas_offscreen *offscreen, int *width, int *height);
+
+/* The picture an OffscreenCanvas with a context shows, held once more (no pixels when transparent), with the size its canvas takes (canvas.c). */
+int bind_canvas_offscreen_snapshot(struct vm_realm *realm, struct canvas_offscreen *offscreen, struct img_bitmap *made, int *width, int *height, int *origin_clean);
 
 #endif

@@ -65,6 +65,7 @@
 #define SDW_END		0x38000U
 #define CDNS_BASE	0x30100U
 #define CDNS_BASE_END	0x30180U
+#define CDNS_INTSTAT	0x44U
 #define CDNS_IP		0x34100U
 #define CDNS_IP_END	0x341A8U
 
@@ -130,6 +131,7 @@ static pthread_mutex_t world_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t main_thread;
 
 static unsigned link_pending;
+static unsigned link_seen;	/* the manager's causes were read while the interrupt was raised; under world_mutex */
 static uint32_t intsts_value;
 static unsigned sdw_accesses_without_power;
 static unsigned lock_violations;
@@ -198,6 +200,7 @@ static void
 codec_react(void)
 {
 	uint32_t word;
+	unsigned pll_on;
 	unsigned hp;
 	unsigned spk;
 
@@ -208,19 +211,37 @@ codec_react(void)
 	if ((word & 1U) == 0U)
 		sdwmodel_peripheral_set_word(&manager, 0, 0x1B30C, 0);
 
+	/* The amplifiers only complete their start-up while the PLL feeds MCLK. */
+	pll_on = 0;
+	if ((word & 1U) != 0U && sdwmodel_peripheral_get_word(&manager, 0, 0x7004) == 1U)
+		pll_on = 1;
+
 	/* The amplifier enable and disable are answered by the start and stop bits. */
 	hp = sdwmodel_peripheral_get_word(&manager, 0, 0x1011C) & 1U;
 	if (hp != sim.last_hp) {
 		sim.last_hp = hp;
-		sdwmodel_peripheral_set_word(&manager, 0, 0x1B318, hp != 0U ? 0x800U : 0x400U);
+		if (hp == 0U) {
+			sdwmodel_peripheral_set_word(&manager, 0, 0x1B318, 0x400U);
+		} else if (pll_on != 0U) {
+			sdwmodel_peripheral_set_word(&manager, 0, 0x1B318, 0x800U);
+		} else {
+			sdwmodel_peripheral_set_word(&manager, 0, 0x1B318, 0);
+		}
 	}
 
 	/* The tweeter amplifiers' enable and disable are answered by their start and stop bits. */
 	spk = sdwmodel_peripheral_get_word(&manager, 0, 0x10124) & 3U;
 	if (spk != sim.last_spk) {
 		sim.last_spk = spk;
-		if (sim.spk_silent == 0U)
-			sdwmodel_peripheral_set_word(&manager, 0, 0x1B330, spk != 0U ? 0xC0U : 0x300U);
+		if (sim.spk_silent == 0U) {
+			if (spk == 0U) {
+				sdwmodel_peripheral_set_word(&manager, 0, 0x1B330, 0x300U);
+			} else if (pll_on != 0U) {
+				sdwmodel_peripheral_set_word(&manager, 0, 0x1B330, 0xC0U);
+			} else {
+				sdwmodel_peripheral_set_word(&manager, 0, 0x1B330, 0);
+			}
+		}
 	}
 
 	/* The type detect reports its end as soon as its mode is selected. */
@@ -322,6 +343,8 @@ world_io(
 			result = 0;
 		} else {
 			result = real->read32(real->context, offset);
+			if (offset == CDNS_BASE + CDNS_INTSTAT)
+				link_seen = A_GET(link_pending);
 		}
 		codec_react();
 		pthread_mutex_unlock(&world_mutex);
@@ -368,8 +391,16 @@ world_io(
 		value &= ~LCTL_INTSTS;
 		value &= ~0x3F800000U;
 		value |= (value & 0x007F0000U) << 7;
-		if ((value & LCTL_INTEN) != 0 && (old & LCTL_INTEN) == 0)
+
+		/*
+		 * The interrupt is a level: it falls only when the worker has
+		 * served the manager since it was raised.  One raised after
+		 * the worker read the causes stays up over the enable.
+		 */
+		if ((value & LCTL_INTEN) != 0 && link_seen != 0) {
+			link_seen = 0;
 			A_SET(link_pending, 0);
+		}
 	} else if (offset == LSYNC && width == 4) {
 		value &= ~SYNCPU;
 	} else if (offset == ACE_REG_STATESTS && width == 2) {
@@ -439,6 +470,7 @@ world(void)
 
 	pthread_mutex_lock(&world_mutex);
 	A_SET(link_pending, 0);
+	link_seen = 0;
 	A_SET(intsts_value, 0);
 	A_SET(sdw_accesses_without_power, 0);
 	A_SET(lock_violations, 0);

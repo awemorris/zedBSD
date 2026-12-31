@@ -1,0 +1,20 @@
+<!DOCTYPE html><meta charset="utf-8"><title>The rectangles of a range in vertical text</title>
+<style>@font-face { font-family: W; src: url(web.ttf); } body { margin: 0; font: 20px/24px W; } div { height: 180px; margin: 12px; }</style>
+<div id="a" style="writing-mode: vertical-rl">hello <b>bold</b> world of vertical text and more</div>
+<div id="b" style="writing-mode: vertical-lr">hello <b>bold</b> world of vertical text and more</div>
+<div id="c" style="writing-mode: sideways-lr">hello <b>bold</b> world of vertical text and more</div>
+<div id="d" style="writing-mode: vertical-rl; direction: rtl">hello <b>bold</b> world of vertical text and more</div>
+<script>
+// The line across, and the place along it (a character is 12px).
+const show = r => [Math.floor((r.x + r.width / 2) / 24), Math.round(r.y), Math.round(r.height)].join(",");
+document.fonts.load('20px W').then(() => {
+	for (const id of 'abcd') {
+		const block = document.getElementById(id), first = block.firstChild, last = block.lastChild, range = document.createRange();
+		for (const [from, start, to, end] of [[first, 0, first, 1], [first, 2, first, 4], [last, 2, last, last.length]]) {
+			range.setStart(from, start);
+			range.setEnd(to, end);
+			console.log('TT ' + id + ' ' + show(range.getBoundingClientRect()) + ' | ' + [...range.getClientRects()].map(show).join(' ; '));
+		}
+	}
+});
+</script>

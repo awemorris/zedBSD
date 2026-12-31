@@ -70,7 +70,7 @@ struct view_layout {
 	struct kl_rect accept;
 };
 
-static void view_layout(int width, int height, struct view_layout *layout);
+static void view_layout(const struct keiui_picker *picker, const struct kl_style *style, int width, int height, struct view_layout *layout);
 static void view_header(const struct keiui_picker *picker, const struct kl_style *style, const struct view_layout *layout);
 static int view_grid(struct keiui_picker *picker, struct kl_ui *ui, const struct kl_style *style, const struct view_layout *layout, uint64_t now_us);
 static void view_item(const struct keiui_picker *picker, const struct kl_style *style, size_t index, const struct kl_rect *cell, unsigned state);
@@ -79,6 +79,7 @@ static void view_video_mark(const struct kl_style *style, const struct kl_rect *
 static void view_empty(const struct kl_style *style, const struct view_layout *layout);
 static void view_lines(const struct kl_style *style, const struct view_layout *layout, const char *title, const char *line);
 static int view_bar(struct keiui_picker *picker, struct kl_ui *ui, const struct kl_style *style, const struct view_layout *layout);
+static const char *view_accept_label(const struct keiui_picker *picker, char *out, size_t size);
 static void view_message(const struct keiui_picker *picker, const struct kl_style *style, const struct view_layout *layout);
 static int view_key(struct keiui_picker *picker, uint32_t code, uint64_t now_us);
 static void view_move(struct keiui_picker *picker, long delta, uint64_t now_us);
@@ -107,7 +108,7 @@ keiui_picker_frame(
 
 	/* The frame's time, and the parts' places. */
 	kl_ui_begin(ui, now_us);
-	view_layout(width, height, &layout);
+	view_layout(picker, style, width, height, &layout);
 
 	/* The ground: clear over glass (the card's veil), Files' pale ground otherwise, and the card. */
 	view_set(&whole, 0, 0, width, height);
@@ -166,10 +167,17 @@ keiui_picker_panels(
 /* Lays the window's parts out for its size. */
 static void
 view_layout(
+	const struct keiui_picker *picker,
+	const struct kl_style *style,
 	int width,
 	int height,
 	struct view_layout *layout)
 {
+	const char *accept;
+	char label[64];
+	int accept_width;
+	int cancel_width;
+	int label_width;
 	int middle;
 	int right;
 
@@ -184,8 +192,36 @@ view_layout(
 	/* The buttons from the right of the bar, in the middle of its height. */
 	middle = layout->bar.y + (VIEW_BAR - VIEW_BUTTON) / 2 + 2;
 	right = layout->bar.x + layout->bar.width;
-	view_set(&layout->accept, right - VIEW_ACCEPT_WIDTH, middle, VIEW_ACCEPT_WIDTH, VIEW_BUTTON);
-	view_set(&layout->cancel, layout->accept.x - 8 - VIEW_CANCEL_WIDTH, middle, VIEW_CANCEL_WIDTH, VIEW_BUTTON);
+
+	/* A button is as wide as its words where a language's are longer. */
+	accept = view_accept_label(picker, label, sizeof(label));
+	accept_width = VIEW_ACCEPT_WIDTH;
+	label_width = kl_button_width(style, accept);
+	if (label_width > accept_width)
+		accept_width = label_width;
+	cancel_width = VIEW_CANCEL_WIDTH;
+	label_width = kl_button_width(style, kl_tr("Cancel"));
+	if (label_width > cancel_width)
+		cancel_width = label_width;
+	view_set(&layout->accept, right - accept_width, middle, accept_width, VIEW_BUTTON);
+	view_set(&layout->cancel, layout->accept.x - 8 - cancel_width, middle, cancel_width, VIEW_BUTTON);
+}
+
+/* Gives Add's words in the language, with the count when several may be chosen (written into out). */
+static const char *
+view_accept_label(
+	const struct keiui_picker *picker,
+	char *out,
+	size_t size)
+{
+	/* The count, where there is one to say. */
+	if (picker->limit > 1U && picker->selected != 0U) {
+		(void)snprintf(out, size, kl_tr("Add (%zu)"), picker->selected);
+		return out;
+	}
+
+	/* Just Add. */
+	return kl_tr("Add");
 }
 
 /* Draws the title and, on the right, how many are selected (or how many may be). */
@@ -195,7 +231,7 @@ view_header(
 	const struct kl_style *style,
 	const struct view_layout *layout)
 {
-	char line[64];
+	char line[128];
 	int baseline;
 	int width;
 
@@ -205,11 +241,11 @@ view_header(
 
 	/* What the selection is, in words. */
 	if (picker->selected != 0U && picker->limit > 1U)
-		(void)snprintf(line, sizeof(line), "%zu selected, up to %zu", picker->selected, picker->limit);
+		(void)snprintf(line, sizeof(line), kl_tr("%zu selected, up to %zu"), picker->selected, picker->limit);
 	else if (picker->limit > 1U)
-		(void)snprintf(line, sizeof(line), "Choose up to %zu", picker->limit);
+		(void)snprintf(line, sizeof(line), kl_tr("Choose up to %zu"), picker->limit);
 	else
-		(void)snprintf(line, sizeof(line), "Choose one");
+		(void)snprintf(line, sizeof(line), "%s", kl_tr("Choose one"));
 
 	/* Right-aligned, quiet. */
 	width = kl_text_width(style->text, line, strlen(line), VIEW_TEXT_ROW, 0);
@@ -238,13 +274,13 @@ view_grid(
 
 	/* The list still being read: frames keep coming until it is (ws157-p014). */
 	if (picker->loading) {
-		view_lines(style, layout, "Loading\xe2\x80\xa6", "");
+		view_lines(style, layout, kl_tr("Loading\xe2\x80\xa6"), "");
 		return 1;
 	}
 
 	/* A library that could not be read says so. */
 	if (picker->unavailable) {
-		view_lines(style, layout, "The media library is unavailable", "Try again later.");
+		view_lines(style, layout, kl_tr("The media library is unavailable"), kl_tr("Try again later."));
 		return 0;
 	}
 
@@ -421,7 +457,7 @@ view_empty(
 	const struct view_layout *layout)
 {
 	/* Its two lines. */
-	view_lines(style, layout, "No photos or videos", "Import them into the library with Photos.");
+	view_lines(style, layout, kl_tr("No photos or videos"), kl_tr("Import them into the library with Photos."));
 }
 
 /* Draws two lines in the middle of the grid: a title and the line under it (empty: none). */
@@ -454,7 +490,8 @@ view_bar(
 	const struct view_layout *layout)
 {
 	struct kl_rect line;
-	char accept[32];
+	const char *accept;
+	char label[64];
 	unsigned flags;
 	int pressed;
 
@@ -463,16 +500,14 @@ view_bar(
 	kl_canvas_fill(style->canvas, &line, style->theme->separator);
 
 	/* Cancel ends it without items. */
-	pressed = kl_button(ui, style, KEIUI_PICKER_ID_CANCEL, &layout->cancel, "Cancel", 0U);
+	pressed = kl_button(ui, style, KEIUI_PICKER_ID_CANCEL, &layout->cancel, kl_tr("Cancel"), 0U);
 	if (pressed) {
 		keiui_picker_cancel(picker);
 		return 1;
 	}
 
 	/* Add, with the count when several may be chosen, faded while nothing is selected. */
-	(void)snprintf(accept, sizeof(accept), "Add");
-	if (picker->limit > 1U && picker->selected != 0U)
-		(void)snprintf(accept, sizeof(accept), "Add (%zu)", picker->selected);
+	accept = view_accept_label(picker, label, sizeof(label));
 	flags = KL_BUTTON_PRIMARY;
 	if (picker->selected == 0U)
 		flags |= KL_BUTTON_DISABLED;

@@ -10,9 +10,9 @@
  *
  * Each boot gets one file, boot-NNNNNN.txt, numbered one past the newest
  * file an earlier boot left, and only the newest few are kept.  A file is
- * only ever appended to and made durable after each append, so a power
- * cut takes at most the stretch being written, never what is already
- * there.
+ * appended to and made durable after each append, so a power cut takes at
+ * most the stretch being written.  A file that is full gives up what came
+ * after its first part, so that it holds the start of the boot and its end.
  */
 
 #include "userland/base/bootlog/log-file.h"
@@ -42,7 +42,7 @@
 /*
  * The words of the kernel log that make bootlog keep the log at once.
  *
- * They are the marks of the failures BUG-288 is after: a volume that
+ * They are the marks of the failures the logs are kept for: a volume that
  * stopped writing, the SD controller's errors, a UFS message, and a
  * kernel stop; and the kernel's report of a CPU that stopped taking
  * interrupts or scheduling, which the watchdog may follow with a reset.  The longest is BOOTLOG_TRIGGER_OVERLAP plus one bytes.
@@ -277,6 +277,40 @@ bootlog_file_append(
 
 	/* Succeeded: the stretch is on the volume. */
 	return 0;
+}
+
+/*
+ * Makes room in a file for a stretch that would take it past its maximum.
+ *
+ * The first keep bytes, which tell how the boot went, stay; what followed
+ * them is removed.  *size is the size of the file, before and after.
+ * Returns 1 when the file was shortened, and 0 when the stretch fits, when
+ * the file is no longer than keep, or when it could not be shortened.
+ */
+int
+bootlog_file_shorten(
+	int descriptor,
+	uint64_t maximum,
+	uint64_t keep,
+	uint64_t *size,
+	size_t length)
+{
+	int cut;
+
+	/* Leaves a file alone that has room, or that has nothing to give up. */
+	if (*size <= maximum && (uint64_t)length <= maximum - *size)
+		return 0;
+	if (*size <= keep)
+		return 0;
+
+	/* Removes what follows the first part. */
+	cut = ftruncate(descriptor, (off_t)keep);
+	if (cut != 0)
+		return 0;
+
+	/* The next append goes right after the part that stayed. */
+	*size = keep;
+	return 1;
 }
 
 /*

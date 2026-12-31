@@ -286,7 +286,7 @@ drv_xe_device_suspend(
 
 	/* Marks the device asleep for the resume. */
 	device->suspended = 1U;
-	kern_logf("xe: pm: suspended\n");
+	kern_logf_debug(KERN_LOG_CLASS_XE, "xe: pm: suspended\n");
 
 	/* Succeeded: the hardware may lose its power. */
 	return 0;
@@ -354,7 +354,7 @@ drv_xe_device_resume(
 
 	/* Ends the sleep. */
 	device->suspended = 0U;
-	kern_logf("xe: pm: resumed\n");
+	kern_logf_debug(KERN_LOG_CLASS_XE, "xe: pm: resumed\n");
 
 	/* Lets the device sleep when unused again. */
 	xe_pm_rpm_enable(device);

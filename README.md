@@ -24,7 +24,7 @@ computers with touch displays.
 
 ## Current Status
 
-- Under UAT for the production release `27.01` (images are publicly available)
+- Under continuous UAT (images are publicly available as `UAT-nnn` releases)
 - Contains 5.3 million lines of code in C (August 2026 to December 2026)
 - 452 design&implementation tickets, 995 bug tickets (August 2026 to December 2026)
 

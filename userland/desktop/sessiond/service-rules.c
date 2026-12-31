@@ -6,13 +6,13 @@
  */
 
 /*
- * What a session may ask of the system's services through sessiond
- * (ws089-p025: the Sharing page's Remote Login).
+ * What a session may ask of the system's services through sessiond (the
+ * Sharing page's Remote Login).
  *
  * A request is "SERVICE NAME on|off|status": NAME one of the fixed table
  * (sshd alone for now), the word one of the three, separated by one space,
  * nothing else.  Only root or a member of wheel may ask (the rule sudo
- * keeps, Q1 2026-10-05); status too, as it says how the machine is reached.
+ * keeps); status too, as it says how the machine is reached.
  */
 
 #include "service-rules.h"

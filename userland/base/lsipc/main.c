@@ -7,8 +7,8 @@
 
 /*
  * The lsipc command: shows the limits and the use of the System V IPC
- * facilities, their objects, and the POSIX shared memory objects and
- * named semaphores.
+ * facilities, their objects, and the POSIX shared memory objects, named
+ * semaphores and message queues.
  */
 
 #include "userland/base/common/command.h"
@@ -40,6 +40,7 @@
 #define MODE_SEMAPHORES		3
 #define MODE_POSIX_SHMEMS	4
 #define MODE_POSIX_SEMAPHORES	5
+#define MODE_POSIX_MQUEUES	6
 
 /* The facilities whose rows the summary shows, as bits of a mask. */
 #define FACILITY_MESSAGE	0x01U
@@ -235,6 +236,7 @@ static const struct option long_options[] = {
 	{ "semaphores", no_argument, NULL, 's' },
 	{ "posix-shmems", no_argument, NULL, 'M' },
 	{ "posix-semaphores", no_argument, NULL, 'S' },
+	{ "posix-mqueues", no_argument, NULL, 'Q' },
 	{ "global", no_argument, NULL, 'g' },
 	{ "id", required_argument, NULL, 'i' },
 	{ "bytes", no_argument, NULL, 'b' },
@@ -358,6 +360,8 @@ static int set_common_cells(struct context *context, struct lstable_row *row, co
 static int fill_posix(struct context *context);
 static int set_posix_shared_cells(const struct context *context, struct lstable_row *row, const struct lsipc_posix_object *object);
 static int set_posix_semaphore_cells(const struct context *context, struct lstable_row *row, const struct lsipc_posix_object *object);
+static int fill_posix_mqueues(struct context *context);
+static int set_posix_mqueue_cells(const struct context *context, struct lstable_row *row, const struct system_mqueue_info *queue);
 static int set_owner_cell(struct lstable_row *row, size_t column, uint32_t uid);
 static int set_perms_cell(const struct context *context, struct lstable_row *row, size_t column, unsigned int mode);
 static int set_time_cell(const struct context *context, struct lstable_row *row, size_t column, int64_t seconds);
@@ -475,7 +479,7 @@ usage(
 	FILE *out)
 {
 	/* Writes the synopsis. */
-	fprintf(out, "usage: lsipc [-q | -m | -s | -M | -S] [-g] [-i ID] [-b] [-J | -P | -r] [-n]\n");
+	fprintf(out, "usage: lsipc [-q | -m | -s | -M | -S | -Q] [-g] [-i ID] [-b] [-J | -P | -r] [-n]\n");
 	fprintf(out, "             [-o LIST] [--output-all] [--numeric-perms]\n");
 	fprintf(out, "             [--time-format=short|full|iso] [-h]\n");
 }
@@ -501,9 +505,9 @@ parse_options(
 	options->time_format = TIME_SHORT;
 
 	/* Reads each option; the last of the output forms wins. */
-	for (option = getopt_long(argc, argv, "qmsMSgi:bJPrno:h", long_options, NULL);
+	for (option = getopt_long(argc, argv, "qmsMSQgi:bJPrno:h", long_options, NULL);
 	     option != -1;
-	     option = getopt_long(argc, argv, "qmsMSgi:bJPrno:h", long_options, NULL)) {
+	     option = getopt_long(argc, argv, "qmsMSQgi:bJPrno:h", long_options, NULL)) {
 		error = 0;
 
 		/* Records what the option asks for. */
@@ -522,6 +526,9 @@ parse_options(
 			break;
 		case 'S':
 			error = set_mode(options, MODE_POSIX_SEMAPHORES);
+			break;
+		case 'Q':
+			error = set_mode(options, MODE_POSIX_MQUEUES);
 			break;
 		case 'g':
 			options->global = 1;
@@ -598,9 +605,9 @@ set_mode(
 	struct options *options,
 	int mode)
 {
-	/* Refuses a second, different choice among -q -m -s -M -S. */
+	/* Refuses a second, different choice among -q -m -s -M -S -Q. */
 	if (options->mode != MODE_SUMMARY && options->mode != mode) {
-		fprintf(stderr, "lsipc: only one of -q, -m, -s, -M and -S may be given\n");
+		fprintf(stderr, "lsipc: only one of -q, -m, -s, -M, -S and -Q may be given\n");
 		return 1;
 	}
 
@@ -732,6 +739,9 @@ create_table(
 	case MODE_POSIX_SEMAPHORES:
 		table = lstable_create(posix_semaphore_columns, POSIX_SEM_COUNT, "posixsemaphores");
 		break;
+	case MODE_POSIX_MQUEUES:
+		table = lstable_create(lsipc_mqueue_columns, LSIPC_MQUEUE_COUNT, "posixmessages");
+		break;
 	default:
 		table = lstable_create(summary_columns, SUMMARY_COUNT, "ipclimits");
 		break;
@@ -830,6 +840,12 @@ fill_table(
 	}
 	if (options->mode == MODE_SEMAPHORES) {
 		error = walk_facility(context, IPC_SLOT_SEM, "semaphores", list_semaphore, &walk);
+		return error;
+	}
+
+	/* Lists the POSIX message queues, which the kernel names. */
+	if (options->mode == MODE_POSIX_MQUEUES) {
+		error = fill_posix_mqueues(context);
 		return error;
 	}
 
@@ -1559,6 +1575,108 @@ set_posix_semaphore_cells(
 	if (error != 0)
 		return report_error("cannot set a cell", error);
 	error = lstable_set_number(row, POSIX_SEM_GID, object->gid);
+	if (error != 0)
+		return report_error("cannot set a cell", error);
+
+	/* Succeeded: the cells are set. */
+	return 0;
+}
+
+/*
+ * Fills the table with the POSIX message queues, in the order of their names.
+ */
+static int
+fill_posix_mqueues(
+	struct context *context)
+{
+	struct system_mqueue_info *queues;
+	struct lstable_row *row;
+	size_t count;
+	size_t index;
+	int error;
+
+	/* Reads the queues the kernel names. */
+	error = lsipc_mqueue_read(&queues, &count);
+	if (error == ENOTTY) {
+		fprintf(stderr, "lsipc: this kernel does not list the POSIX message queues\n");
+		return 1;
+	}
+
+	/* Reports any other failure of the reading. */
+	if (error != 0)
+		return report_error("/dev/system", error);
+
+	/* Adds a row for each queue. */
+	for (index = 0;
+	     index < count;
+	     index++) {
+		row = lstable_add_row(context->table, NULL);
+		if (row == NULL) {
+			error = errno;
+			free(queues);
+			return report_error("cannot add a row", error);
+		}
+
+		/* Sets the cells of the queue. */
+		error = set_posix_mqueue_cells(context, row, &queues[index]);
+		if (error != 0) {
+			free(queues);
+			return error;
+		}
+	}
+
+	/* Frees the list of the reading. */
+	free(queues);
+
+	/* Succeeded: the queues are listed. */
+	return 0;
+}
+
+/*
+ * Sets the cells of a row of the list of POSIX message queues.
+ */
+static int
+set_posix_mqueue_cells(
+	const struct context *context,
+	struct lstable_row *row,
+	const struct system_mqueue_info *queue)
+{
+	int error;
+
+	/* Sets the name. */
+	error = lstable_set_text(row, LSIPC_MQUEUE_NAME, queue->name);
+	if (error != 0)
+		return report_error("cannot set a cell", error);
+
+	/* Sets the owner and the permissions. */
+	error = set_owner_cell(row, LSIPC_MQUEUE_OWNER, queue->uid);
+	if (error != 0)
+		return error;
+	error = set_perms_cell(context, row, LSIPC_MQUEUE_PERMS, queue->mode);
+	if (error != 0)
+		return error;
+
+	/* Sets what the queue holds now. */
+	error = lstable_set_size(row, LSIPC_MQUEUE_USEDBYTES, queue->used_bytes);
+	if (error != 0)
+		return report_error("cannot set a cell", error);
+	error = lstable_set_number(row, LSIPC_MQUEUE_MSGS, queue->messages);
+	if (error != 0)
+		return report_error("cannot set a cell", error);
+
+	/* Sets the shape the queue was created with. */
+	error = lstable_set_number(row, LSIPC_MQUEUE_MAXMSG, (uint64_t)queue->maximum_messages);
+	if (error != 0)
+		return report_error("cannot set a cell", error);
+	error = lstable_set_size(row, LSIPC_MQUEUE_MSGSIZE, (uint64_t)queue->message_size);
+	if (error != 0)
+		return report_error("cannot set a cell", error);
+
+	/* Sets the numbers of the owner. */
+	error = lstable_set_number(row, LSIPC_MQUEUE_UID, queue->uid);
+	if (error != 0)
+		return report_error("cannot set a cell", error);
+	error = lstable_set_number(row, LSIPC_MQUEUE_GID, queue->gid);
 	if (error != 0)
 		return report_error("cannot set a cell", error);
 

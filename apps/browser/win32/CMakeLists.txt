@@ -102,6 +102,7 @@ else()
 	set(MIKUSCAPE_CL OFF)
 endif()
 option(MIKUSCAPE_WERROR "Make every warning an error" ${MIKUSCAPE_WERROR_DEFAULT})
+set(LIBBROWSER_HEAP "new" CACHE STRING "The heap libbrowser builds with (new or old)")
 
 # The resource compiler (the manifest, the icon and the version are resources).  With Visual
 # Studio's compilers and Ninja it is rc.exe, which the compiler's environment puts on the PATH with
@@ -279,6 +280,9 @@ target_include_directories(mikuscape_flags INTERFACE
 	${MIKUSCAPE_VULKAN_INCLUDE})
 target_compile_definitions(mikuscape_flags INTERFACE
 	$<$<COMPILE_LANGUAGE:C>:_WIN32_WINNT=0x0A00 WINVER=0x0A00 UNICODE _UNICODE>)
+if(NOT LIBBROWSER_HEAP STREQUAL "old")
+	target_compile_definitions(mikuscape_flags INTERFACE $<$<COMPILE_LANGUAGE:C>:VM_HEAP_NEW=1>)
+endif()
 add_library(mikuscape_strict INTERFACE)
 target_link_libraries(mikuscape_strict INTERFACE mikuscape_flags)
 if(MIKUSCAPE_MSVC_STYLE)
@@ -321,6 +325,9 @@ mikuscape_make_list(MIKUSCAPE_BROWSER_SOURCES userland/desktop/libbrowser/source
 mikuscape_make_list(MIKUSCAPE_BROWSER_POSIX_SOURCES userland/desktop/libbrowser/sources.mk LIBBROWSER_OS_SOURCES)
 mikuscape_make_list(MIKUSCAPE_BROWSER_POSIX_NET_SOURCES userland/desktop/libbrowser/sources.mk LIBBROWSER_OS_NET_SOURCES)
 list(REMOVE_ITEM MIKUSCAPE_BROWSER_SOURCES ${MIKUSCAPE_BROWSER_POSIX_SOURCES} ${MIKUSCAPE_BROWSER_POSIX_NET_SOURCES})
+# Windows has no EGL and OpenGL ES: WebGL's bindings answer that there is none.
+mikuscape_make_list(MIKUSCAPE_BROWSER_WEBGL_NONE_SOURCES userland/desktop/libbrowser/sources.mk LIBBROWSER_WEBGL_NONE_SOURCES)
+list(APPEND MIKUSCAPE_BROWSER_SOURCES ${MIKUSCAPE_BROWSER_WEBGL_NONE_SOURCES})
 set(MIKUSCAPE_BROWSER_WIN32_SOURCES
 	userland/desktop/libbrowser/base/os-win32.c
 	userland/desktop/libbrowser/base/os-system-win32.c
@@ -329,6 +336,7 @@ set(MIKUSCAPE_BROWSER_WIN32_SOURCES
 	userland/desktop/libbrowser/base/os-time-win32.c
 	userland/desktop/libbrowser/base/os-child-win32.c
 	userland/desktop/libbrowser/base/os-zones.c
+	userland/desktop/libbrowser/gpu/share-fd-win32.c
 	userland/desktop/libbrowser/storage/records.c
 	userland/desktop/libbrowser/storage/files.c
 	userland/desktop/libbrowser/storage/queue.c)
@@ -336,14 +344,12 @@ list(TRANSFORM MIKUSCAPE_BROWSER_WIN32_SOURCES PREPEND ${MIKUSCAPE_ROOT}/)
 list(APPEND MIKUSCAPE_BROWSER_SOURCES ${MIKUSCAPE_BROWSER_WIN32_SOURCES})
 list(REMOVE_DUPLICATES MIKUSCAPE_BROWSER_SOURCES)
 add_library(mikuscape_browser STATIC ${MIKUSCAPE_BROWSER_SOURCES})
-# Windows has no <sys/ioctl.h>, so the uapi headers libbrowser's video layer reads use their own ioctl macros.
-set_source_files_properties(${MIKUSCAPE_ROOT}/userland/desktop/libbrowser/view/video.c
-	PROPERTIES COMPILE_DEFINITIONS KERN_UAPI_NATIVE)
 
 # The browser app's user interface, without the POSIX entry, with the one of the Windows program that protects its data.
 mikuscape_make_list(MIKUSCAPE_UI_SOURCES userland/desktop/browser/sources.mk KEILAND_BROWSER_SOURCES)
-list(REMOVE_ITEM MIKUSCAPE_UI_SOURCES ${MIKUSCAPE_ROOT}/userland/desktop/browser/main-posix.c)
-list(APPEND MIKUSCAPE_UI_SOURCES ${MIKUSCAPE_DIR}/protect.c)
+list(REMOVE_ITEM MIKUSCAPE_UI_SOURCES ${MIKUSCAPE_ROOT}/userland/desktop/browser/main-posix.c
+  ${MIKUSCAPE_ROOT}/userland/desktop/browser/shell/library-file.c)
+list(APPEND MIKUSCAPE_UI_SOURCES ${MIKUSCAPE_DIR}/protect.c ${MIKUSCAPE_DIR}/library-file.c)
 add_library(mikuscape_ui STATIC ${MIKUSCAPE_UI_SOURCES})
 target_include_directories(mikuscape_ui PRIVATE ${MIKUSCAPE_ROOT}/userland/desktop/browser)
 target_compile_definitions(mikuscape_ui PRIVATE SHELL_APPLICATION_ID="Mikuscape")
@@ -570,6 +576,7 @@ set(MIKUSCAPE_SHARE
 	"licenses/NotoSansThaana-OFL.txt=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans-thaana/LICENSE.txt"
 	"licenses/WHATWG-entities.txt=${MIKUSCAPE_ROOT}/userland/base/licenses/browser/WHATWG-entities"
 	"licenses/WHATWG-encoding.txt=${MIKUSCAPE_ROOT}/userland/base/licenses/browser/WHATWG-encoding"
+	"licenses/W3C-MathML-Core.txt=${MIKUSCAPE_ROOT}/userland/base/licenses/browser/W3C-MathML-Core"
 	"licenses/Unicode-License-V3.txt=${MIKUSCAPE_ROOT}/userland/base/licenses/browser/Unicode-License-V3"
 	"licenses/ca-certificates-MPL-2.0.txt=${MIKUSCAPE_ROOT}/userland/base/ca-certificates/MPL-2.0.txt"
 	"licenses/Public-Suffix-List-MPL-2.0.txt=${MIKUSCAPE_ROOT}/userland/base/licenses/browser/Public-Suffix-List-MPL-2.0"

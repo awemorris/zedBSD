@@ -8,11 +8,13 @@
 /*
  * Declarations shared by the files of the mathematical library.
  *
- * The library assumes binary64 doubles and binary32 floats rounded to
- * nearest, which every configured target provides: SSE2 on amd64, the
- * soft-float runtime on i386, and the hardware on arm64 and sparcv9.  The
- * floating-point environment is a software cell (src/libc/fenv.c) that only
- * knows round-to-nearest, so exceptions are raised here explicitly.
+ * The library computes in binary64 doubles and binary32 floats.  Functions
+ * that round or narrow read the active rounding direction through
+ * __libm_round_mode(), while transcendental functions run their core in
+ * round-to-nearest inside a __libm_guard_enter/__libm_guard_leave pair.  On
+ * x86_64, arm64, and riscv64 the floating-point environment uses the hardware
+ * registers, while on other targets it is kept in software (src/libc/fenv.c)
+ * and only round-to-nearest exists.
  */
 
 #ifndef LIBC_MATH_INTERNAL_H
@@ -22,6 +24,7 @@
 #include <stdint.h>
 
 #include "src/libc/math/math-constants.h"
+#include "src/libc/math/math-fenv.h"
 
 /*
  * The error-free transformations below depend on every product being
@@ -41,6 +44,13 @@
  * must not be able to interpose them.
  */
 #define LIBM_HIDDEN __attribute__((visibility("hidden")))
+
+/*
+ * Keeps a guarded transcendental core out of its wrapper so floating-point
+ * operations inside the core cannot be scheduled across the rounding-mode
+ * transitions.
+ */
+#define LIBM_NOINLINE __attribute__((noinline))
 
 /* The bias of the binary64 exponent field. */
 #define LIBM_DOUBLE_BIAS 1023
@@ -120,6 +130,22 @@ struct libm_dd {
 };
 
 /*
+ * Compiler barriers that keep floating-point operations inside a rounding
+ * guard when the compiler does not track the floating-point environment.
+ */
+#define LIBM_OPT_BARRIER(x) __asm__ volatile("" : "+m"(x))
+#define LIBM_FORCE_EVAL(x)  __asm__ volatile("" : : "m"(x) : "memory")
+
+/*
+ * Saved floating-point environment for a function whose core runs in
+ * round-to-nearest.
+ */
+struct libm_guard {
+	fenv_t env;
+	int mode;
+};
+
+/*
  * One interval of a piecewise polynomial approximation.
  *
  * On the interval up to upper the polynomial is in t = (x - centre) *
@@ -141,6 +167,9 @@ LIBM_HIDDEN double __libm_underflow(unsigned int sign);
 LIBM_HIDDEN double __libm_check_underflow(double value);
 LIBM_HIDDEN float __libm_narrow(double value);
 LIBM_HIDDEN double __libm_pack(unsigned int sign, int exponent, uint64_t significand);
+LIBM_HIDDEN int __libm_guard_enter(struct libm_guard *guard);
+LIBM_HIDDEN double __libm_guard_leave(struct libm_guard *guard, double result);
+LIBM_HIDDEN void __libm_guard_leave_env(struct libm_guard *guard);
 LIBM_HIDDEN void __libm_unpack(double value, struct libm_unpacked *unpacked);
 LIBM_HIDDEN double __libm_scale(struct libm_dd value, int exponent);
 LIBM_HIDDEN struct libm_dd __libm_exp_reduced(int index, struct libm_dd reduced);
@@ -169,6 +198,128 @@ LIBM_HIDDEN extern const double __libm_lgamma_two_coefficients[8];
 LIBM_HIDDEN extern const double __libm_erf_coefficients[16];
 LIBM_HIDDEN extern const double __libm_erfc_coefficients[246];
 LIBM_HIDDEN extern const struct libm_polynomial_interval __libm_erfc_intervals[15];
+
+/*
+ * Reads the current rounding direction as one of the four IEEE modes.
+ *
+ * Targets without directed rounding, or a hardware mode outside those
+ * four (such as RISC-V ties-to-max-magnitude), fall back to nearest.
+ */
+static __inline int
+__libm_round_mode(void)
+{
+#ifdef __ZED_FENV_HARDWARE
+	int direction;
+
+	/* Reads the hardware rounding direction. */
+	direction = fegetround();
+	if (direction == FE_TOWARDZERO)
+		return FE_TOWARDZERO;
+	if (direction == FE_DOWNWARD)
+		return FE_DOWNWARD;
+	if (direction == FE_UPWARD)
+		return FE_UPWARD;
+#endif
+
+	/* Default and unknown modes round to nearest. */
+	return FE_TONEAREST;
+}
+
+/*
+ * Runs a single-argument double core under the round-to-nearest guard.
+ */
+static __inline double
+__libm_guard_unary(
+	double (*core)(double),
+	double x)
+{
+	struct libm_guard guard;
+	double result;
+
+	/* Leaves round-to-nearest on the fast path without touching state. */
+	if (__libm_guard_enter(&guard) == 0)
+		return core(x);
+
+	/* Evaluates the core in round-to-nearest and adjusts the result. */
+	LIBM_OPT_BARRIER(x);
+	result = core(x);
+	LIBM_FORCE_EVAL(result);
+	return __libm_guard_leave(&guard, result);
+}
+
+/*
+ * Runs a two-argument double core under the round-to-nearest guard.
+ */
+static __inline double
+__libm_guard_binary(
+	double (*core)(double, double),
+	double x,
+	double y)
+{
+	struct libm_guard guard;
+	double result;
+
+	/* Leaves round-to-nearest on the fast path without touching state. */
+	if (__libm_guard_enter(&guard) == 0)
+		return core(x, y);
+
+	/* Evaluates the core in round-to-nearest and adjusts the result. */
+	LIBM_OPT_BARRIER(x);
+	LIBM_OPT_BARRIER(y);
+	result = core(x, y);
+	LIBM_FORCE_EVAL(result);
+	return __libm_guard_leave(&guard, result);
+}
+
+#ifdef CMPLX
+/*
+ * Runs a single-argument double complex core under the round-to-nearest guard.
+ */
+static __inline double complex
+__libm_guard_unary_complex(
+	double complex (*core)(double complex),
+	double complex z)
+{
+	struct libm_guard guard;
+	double complex result;
+
+	/* Leaves round-to-nearest on the fast path without touching state. */
+	if (__libm_guard_enter(&guard) == 0)
+		return core(z);
+
+	/* Evaluates the core in round-to-nearest and restores the caller's state. */
+	LIBM_OPT_BARRIER(z);
+	result = core(z);
+	LIBM_FORCE_EVAL(result);
+	__libm_guard_leave_env(&guard);
+	return result;
+}
+
+/*
+ * Runs a two-argument double complex core under the round-to-nearest guard.
+ */
+static __inline double complex
+__libm_guard_binary_complex(
+	double complex (*core)(double complex, double complex),
+	double complex x,
+	double complex y)
+{
+	struct libm_guard guard;
+	double complex result;
+
+	/* Leaves round-to-nearest on the fast path without touching state. */
+	if (__libm_guard_enter(&guard) == 0)
+		return core(x, y);
+
+	/* Evaluates the core in round-to-nearest and restores the caller's state. */
+	LIBM_OPT_BARRIER(x);
+	LIBM_OPT_BARRIER(y);
+	result = core(x, y);
+	LIBM_FORCE_EVAL(result);
+	__libm_guard_leave_env(&guard);
+	return result;
+}
+#endif
 
 /*
  * Returns the encoding of a binary64 value.
@@ -281,6 +432,79 @@ libm_fast_two_sum(
 }
 
 /*
+ * Whether the processor's fused multiply-add instruction is used via inline
+ * assembly.  AArch64 and RISC-V (when hardware double-precision is present
+ * and the assembler accepts the instruction) execute one rounding under
+ * dynamic rounding mode and raise the hardware exception flags directly.
+ * Defining LIBM_FMA_HARDWARE to 0 selects the software path.
+ */
+#ifndef LIBM_FMA_HARDWARE
+#if defined(__aarch64__) && defined(__ARM_FP)
+#define LIBM_FMA_HARDWARE 1
+#elif defined(__riscv) && defined(__riscv_flen) && __riscv_flen >= 64 && !defined(__ZCC__)
+#define LIBM_FMA_HARDWARE 1
+#else
+#define LIBM_FMA_HARDWARE 0
+#endif
+#endif
+
+#if LIBM_FMA_HARDWARE
+/*
+ * Returns x * y + z in binary64 using one hardware fused multiply-add
+ * instruction with dynamic rounding mode.
+ */
+static __inline double
+libm_fma_hardware(
+	double x,
+	double y,
+	double z)
+{
+	double result;
+
+	/* Executes one fused multiply-add instruction with dynamic rounding. */
+#if defined(__aarch64__)
+	__asm__("fmadd %d0, %d1, %d2, %d3"
+	    : "=w"(result)
+	    : "w"(x), "w"(y), "w"(z));
+#else
+	__asm__("fmadd.d %0, %1, %2, %3, dyn"
+	    : "=f"(result)
+	    : "f"(x), "f"(y), "f"(z));
+#endif
+
+	/* Succeeded: the fused result rounded once. */
+	return result;
+}
+
+/*
+ * Returns x * y + z in binary32 using one hardware fused multiply-add
+ * instruction with dynamic rounding mode.
+ */
+static __inline float
+libm_fmaf_hardware(
+	float x,
+	float y,
+	float z)
+{
+	float result;
+
+	/* Executes one fused multiply-add instruction with dynamic rounding. */
+#if defined(__aarch64__)
+	__asm__("fmadd %s0, %s1, %s2, %s3"
+	    : "=w"(result)
+	    : "w"(x), "w"(y), "w"(z));
+#else
+	__asm__("fmadd.s %0, %1, %2, %3, dyn"
+	    : "=f"(result)
+	    : "f"(x), "f"(y), "f"(z));
+#endif
+
+	/* Succeeded: the fused result rounded once. */
+	return result;
+}
+#endif
+
+/*
  * Returns a * b as a double-double, exactly.
  *
  * Where the target has a fused multiply-add, the error of the product is
@@ -294,7 +518,7 @@ libm_two_product(
 	double b)
 {
 	struct libm_dd product;
-#ifndef __FP_FAST_FMA
+#if !LIBM_FMA_HARDWARE && !defined(__FP_FAST_FMA)
 	double a_split;
 	double a_high;
 	double a_low;
@@ -306,7 +530,10 @@ libm_two_product(
 	/* Rounds the product. */
 	product.high = a * b;
 
-#ifdef __FP_FAST_FMA
+#if LIBM_FMA_HARDWARE
+	/* The hardware fused instruction computes the rounding error directly. */
+	product.low = libm_fma_hardware(a, b, -product.high);
+#elif defined(__FP_FAST_FMA)
 	/* The fused operation computes the rounding error directly. */
 	product.low = __builtin_fma(a, b, -product.high);
 #else

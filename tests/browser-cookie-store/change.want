@@ -1,0 +1,15 @@
+TT set = change true true changed [{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"1"}] deleted []
+TT same = 
+TT replace = change true true changed [{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"2"}] deleted []
+TT document = change true true changed [{"domain":null,"expires":null,"name":"b","partitioned":false,"path":"/","sameSite":"lax","secure":false,"value":"1"}] deleted []
+TT two = change true true changed [{"domain":null,"expires":null,"name":"c","partitioned":false,"path":"/","sameSite":"lax","secure":false,"value":"1"}] deleted [] | change true true changed [{"domain":null,"expires":null,"name":"d","partitioned":false,"path":"/","sameSite":"lax","secure":false,"value":"1"}] deleted []
+TT set and delete = change true true changed [{"domain":null,"expires":null,"name":"e","partitioned":false,"path":"/","sameSite":"lax","secure":false,"value":"1"}] deleted [] | change true true changed [] deleted [{"domain":null,"name":"e","partitioned":false,"path":"/","secure":false}]
+TT delete = change true true changed [] deleted [{"domain":null,"name":"a","partitioned":false,"path":"/","sameSite":"strict","secure":true}]
+TT delete missing = 
+TT other path = 
+TT from server = change true true changed [{"domain":null,"expires":null,"name":"k","partitioned":false,"path":"/","sameSite":"lax","secure":false,"value":"v"}] deleted []
+TT http only = 
+TT other window = change true true changed [{"domain":null,"expires":null,"name":"f","partitioned":false,"path":"/","sameSite":"lax","secure":false,"value":"1"}] deleted []
+TT expires = change true true changed [{"domain":null,"expires":"T0","name":"x","partitioned":false,"path":"/","sameSite":"lax","secure":false,"value":"1"}] deleted []
+TT listener = L 1
+TT end = 1

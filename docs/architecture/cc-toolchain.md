@@ -8,7 +8,7 @@ processor and ELF ABI documents and the instruction set manuals, and share no
 code with any other toolchain. Together they turn C programs into the ELF
 objects, executables and shared objects that the kernel and the run-time
 loader accept, for three 64-bit targets (x86_64, arm64, riscv64) and four
-more that the tables support (i386, ppc32, ppc64, m68k). The tools are
+more (i386, ppc32, ppc64, m68k). The tools are
 written in C89 and can compile themselves.
 
 This document describes the parts of the toolchain, how they fit together,
@@ -92,7 +92,7 @@ no file to name; it is written `<memory:name>`.
 | `x86_64/`, `arm64/`, `riscv64/`, `i386/`, `ppc/`, `m68k/` | One directory per CPU family. Each holds the calling convention, the instruction selection, the writer of assembly text, the instruction encoder that `as` uses, and the relocations that `ld` applies. |
 | `as/` | The assembler: lexing, statements, directives, text blocks (macros and repetitions), symbols and fixups. The syntax of instructions belongs to the CPU's encoder. |
 | `ld/` | The linker: input files, symbol resolution, layout, relocation, the dynamic sections, thread-local storage and the output file. |
-| `omp/` | The lowering of OpenMP constructs. It is built into the driver programs, but `-fopenmp` does not switch it on: the option is accepted and the program is compiled as sequential code. |
+| `omp/` | The lowering of OpenMP constructs (`parallel`, worksharing loops, reductions, `critical`, `barrier`, `atomic`, `ordered`, `copyprivate`, tasks) to the `__zomp_*` runtime ABI (`omp/om.h`, `omp/om_rt.c`). It is built into the driver programs, though `PP_OPENMP_ENABLED` (`CCD_OPENMP_ENABLED`) is `0`, so `-fopenmp` does not switch it on yet and compiles the program as sequential code. |
 | `driver/` | Option parsing, the stages applied to each operand, the default paths of the target, and the `main` of the six driver programs. |
 
 The boundaries between the stages are the ones that matter when something is
@@ -161,15 +161,36 @@ excludes it. The inliner follows the caller's set and the back ends read the
 set of the function they compile. `-O2` adds `short-branch` (the two-byte forms
 of x86_64 jumps, chosen by the assembler, which always uses them for `.s` and
 `.S` files), `push-saves` (x86_64 saves of the preserved registers by push
-and pop, at the places the moves used), `slot-share` (below), `const-arith`
-(multiplication and division by constants), `place` (on riscv64, after the
+and pop, at the places the moves used, and arm64 pairing of adjacent
+same-class callee-saved registers into `stp` and `ldp`), `slot-share` (below), `const-arith`
+(multiplication and division by constants), `wide-copy` (full-width register
+moves for narrow copies and truncations so allocation can drop same-register
+moves), `drop-extend` (value bit-width tracking to drop redundant extensions
+and fold extending loads into single instructions), `place` (on riscv64, after the
 frame is laid out, a conditional branch to the following block is inverted so
-that the block is reached by falling through) and `loop-test` (after the other
+that the block is reached by falling through), `schedule` (on riscv64, when
+`-mtune=` or `-mcpu=` names a CPU whose issue rules `cc` knows, instructions
+inside a basic block are reordered), `address` (constant address
+offsets folded into accesses on all targets, and base-plus-scaled-index /
+arm64 extended-index addressing via `cg_address_find`), `fold-load` (on x86_64,
+non-volatile single-use loads folded into their consumer instructions and
+comparisons against zero lowered with `test`; on arm64, shifted and extended ALU
+second operands and small constant multiplications), `test-branch` (on arm64,
+zero comparisons, sign-bit tests and single-bit tests lowered with `cbz`/`cbnz`
+and `tbz`/`tbnz`), `rotate` (shift-and-combine bit rotation idioms lowered to
+`IR_ROTL` on x86_64 and arm64), `wide-mul` (128-bit multiplication lowered with
+`IR_MULHU` and `IR_MULHS` on 64-bit targets with `__int128`), `place-order` (after the other
+passes on the IR, basic blocks are reordered to turn branches into fallthroughs,
+keep loop bodies contiguous, and put loop tests at the bottom of loops), `compress`
+(on riscv64, when the target allows compressed instructions, the assembler encodes
+eligible instructions without fixups as 16-bit RV64C instructions and sets
+`EF_RISCV_RVC` on objects that contain at least one) and `loop-test` (after the other
 passes on the IR, the test of a loop of at most 8 instructions is copied to the
 end of the loop, at most twice, so that a round takes one conditional branch);
 `-Os` adds these but `loop-test`, which makes the code larger, and also
 `size-inline` (smaller inlining limits) and `no-function-align` (functions not
-padded to 16 bytes). `-O1` runs none of them.
+padded to 16 bytes). `-O1` runs none of them, and `copy-target`, `wide-copy`,
+`drop-extend`, `address` and `fold-load` are not enabled by any `-O` level yet.
 `userland/base/cc/tests/opt-bisect.sh` uses the range and the single passes to
 find the file, function and pass that changes a program's behaviour.
 
@@ -205,7 +226,7 @@ pairs it with. A function without a floating instruction is not touched.
 | --- | --- | --- | --- | --- | --- |
 | x86_64 | System V AMD64 psABI | signed | x87 80-bit extended, 16 bytes | AT&T syntax; SSE for `float` and `double`; position independent | `-march=` and `-mcpu=` accepted, no effect |
 | arm64 | AAPCS64 and ELF for the Arm 64-bit Architecture | unsigned | binary128, through run-time functions | fixed 4-byte instructions; position independent | `-march=` names `armv8-a` to `armv9.5-a`; `-mcpu=` names a core; the code is the same whatever the value |
-| riscv64 | RISC-V ELF psABI, `lp64d`; `lp64` (soft float) for code without floating point | unsigned | binary128, through run-time functions | no compressed instructions; position independent | `-march=` is an ISA string that must include `m` and `a`, and `f` and `d` except under `-mabi=lp64`; `-mcpu=` names a core; the instructions are the same whatever the value (see "Compressed instructions on riscv64" below) |
+| riscv64 | RISC-V ELF psABI, `lp64d`; `lp64` (soft float) for code without floating point | unsigned | binary128, through run-time functions | RV64C compressed instructions at `-O2`/`-Os` when allowed; position independent | `-march=` is an ISA string that must include `m` and `a`, and `f` and `d` except under `-mabi=lp64`; `-mcpu=` names a core; `-mcpu=sukuna` and `-march=` without `c`/`zc*` forbid compressed instructions (see "Compressed instructions on riscv64" below) |
 
 All three are LP64 and little endian, with 4096-byte pages, a 16-byte
 maximum fundamental alignment and a first address of `0x400000` for a static
@@ -226,9 +247,17 @@ big endian where the CPU is (ppc32, ppc64, m68k). Their default link is
 static; m68k has no dynamic link. On i386 a caller keeps `esp` only a multiple
 of 4 at a call, as the system's clang and the program start-up do, so a local
 or an `alloca` block that wants a stronger alignment rounds its address up.
+On targets other than x86_64, `ir_align_slots` pads fixed-size local slots
+aligned above 16 bytes (up to 4096) and rounds each `IR_SLOTADDR` result in
+IR before instruction selection.
 
-**Compressed instructions on riscv64.** The compiler and the assembler emit
-none, whatever the architecture. The options can also say that the CPU does
+**Compressed instructions on riscv64.** At `-O2` and `-Os` (the `compress` pass),
+when the target allows compressed instructions, the assembler compresses eligible
+fixed 32-bit instructions from C translation units into 16-bit RV64C encodings,
+wraps inline assembly in `.option push` / `.option norvc` / `.option pop`, pads
+2-byte alignment gaps with `c.nop`, and sets `EF_RISCV_RVC` on objects that
+emit at least one 16-bit instruction. `-O0`, `-O1`, `.s`/`.S` inputs, and direct
+`as` invocations emit no compressed instructions. The options can also say that the CPU does
 not run them: the last `-march=` does with an ISA string that has neither `c`
 nor an extension whose name begins with `zc`, and without `-march=` the last
 `-mcpu=sukuna` does (with a `-march=` that has `c`, `sukuna` is an error).
@@ -669,9 +698,16 @@ written for GCC and clang often use:
 - `__extension__`, the `__builtin_va_*` family that implements `<stdarg.h>`,
   `__builtin_offsetof`, the byte-swap, infinity and NaN builtins,
   `__builtin_alloca` (in the GNU dialect of C89 also a call of `alloca` that is
-  not declared, in a hosted program), `__builtin_expect` and `__builtin_trap` (the target's
+  not declared, in a hosted program), `__builtin_alloca_with_align` (constant
+  power-of-two bit alignments from 8 to 32768 bits, rounding allocations over
+  16 bytes upward), `__builtin_launder`, `__builtin_expect` and `__builtin_trap` (the target's
   trapping instruction: `ud2` on x86, `brk #1` on arm64, `ebreak` on riscv64,
-  `trap` on ppc, `illegal` on m68k; control never goes on after it);
+  `trap` on ppc, `illegal` on m68k; control never goes on after it),
+  `__builtin_debugtrap` (resumable trap via basic volatile `IR_ASM` on
+  `x86_64`, `i386`, `arm64` and `riscv64`, falling back to `ir_emit_trap`
+  elsewhere), `__builtin_ia32_pause` (`pause` on `x86_64` and `i386` only),
+  `__builtin_flt_rounds` (reads `MXCSR` on `x86_64`, `FPCR` on `arm64`,
+  `frm` on `riscv64`, and returns `1` on soft float or other targets);
   `__builtin_unreachable` and `__builtin_complex` (the same builtins as
   `__zcc_unreachable` and `__zcc_complex`),
   `__builtin_frame_address` and `__builtin_return_address` (level 0 only, on
@@ -681,8 +717,9 @@ written for GCC and clang often use:
   every target is the address as it is), `__builtin_unwind_init` (the
   prologue saves every register that a call preserves),
   `__builtin___clear_cache` (no instruction on x86; the other targets call
-  `__clear_cache`), the three `__builtin_add_overflow`, `sub_overflow` and
-  `mul_overflow`, and `__builtin_constant_p` (the `int` 1 when the operand
+  `__clear_cache`), `__builtin_add_overflow`, `sub_overflow` and
+  `mul_overflow` (along with the eighteen typed `__builtin_{s,u}{add,sub,mul}{,l,ll}_overflow`
+  forms and the constant-foldable `_overflow_p` forms), and `__builtin_constant_p` (the `int` 1 when the operand
   folds to a constant, 0 otherwise; the operand is never evaluated),
   `__builtin_expect_with_probability` (typed as `__builtin_expect`; the
   probability must be a constant from 0.0 to 1.0, and one outside that range
@@ -696,13 +733,20 @@ written for GCC and clang often use:
   `__builtin_cpu_init`, `__builtin_cpu_supports` and `__builtin_cpu_is` (no
   code; the two queries fold to the `int` 0, so a program takes the code for
   a cpu without the feature);
-- the bit-counting builtins (`__builtin_clz`, `ctz`, `popcount`, `parity`
-  and `ffs`, each with the `l` and `ll` forms), which are expanded into
+- the bit-counting and bit-reordering builtins (`__builtin_clz`, `ctz`, `popcount`, `parity`,
+  `ffs` and `clrsb`, each with the `l` and `ll` forms, plus fixed-width
+  `__builtin_rotateleft{8,16,32,64}`, `rotateright{8,16,32,64}` and
+  `bitreverse{8,16,32,64}`), which are expanded into
   branch-free integer operations that every target has and are folded when
   the argument is a constant; and the builtins of the functions of
-  `<string.h>` (`__builtin_memcpy`, `memset`, `strlen` and the like), which
-  need no declaration and call the function of the same name, except that a
-  `memcpy` or `memset` of constant length is a block copy or fill;
+  `<string.h>` (`__builtin_memcpy`, `memset`, `strlen` and the like) and C
+  library functions (`malloc`, `calloc`, `realloc`, `free`, `abort`, `exit`,
+  `_exit`, `abs`, `labs`, `llabs`, `printf`, `fprintf` when declared,
+  `sprintf`, `snprintf`, `vsnprintf`, `puts`, `putchar`, `strdup`, `strndup`),
+  which need no declaration (except `fprintf`) and call the function of the
+  same name, except that a `memcpy` or `memset` of constant length is a block
+  copy or fill, `abs`/`labs`/`llabs` fold constants, and `abort`/`exit`/`_exit`
+  emit `IR_UNREACHABLE` after the call;
 - the builtins of the functions of `<math.h>` (`__builtin_sqrt`, `fmax`, `fma`
   and the others, each with the `f` and `l` forms), which need no
   declaration and call the function of the same name; the classification
@@ -885,8 +929,13 @@ for the points that concern a user of the compiler.
   compiler chooses the registers of the operands that name no register, in
   the order its allocator takes them, and the assembler does not know every
   instruction a template may use.
-- `-O2`, `-O3` and `-Os` add only a few passes to `-O1`. `-fopenmp` has no
-  effect on the code, and the OpenMP directives are not translated.
+- `-O2` (`-O3`, `-Ofast`) adds `short-branch`, `push-saves`, `slot-share`,
+  `const-arith`, `place`, `schedule` and `loop-test` to `-O1`, and `-Os`
+  (`-Oz`) adds those except `loop-test` plus `size-inline` and
+  `no-function-align`; `copy-target`, `wide-copy`, `drop-extend`, `address` and
+  `fold-load` are not enabled by any `-O` level yet. `PP_OPENMP_ENABLED`
+  (`CCD_OPENMP_ENABLED`) is `0`, so `-fopenmp` has no effect on the code and
+  OpenMP directives are not translated when the compiler is built normally.
 - There is no link-time optimization. `-flto` gives a warning and ordinary
   objects, which link as they are: a program that asks for it can be built,
   while a build system that tries the option (CMake reads the text of the
@@ -894,9 +943,11 @@ for the points that concern a user of the compiler.
   `-fno-lto` is accepted silently.
 - The words that begin with `-f` or `-W` and are not options of `cc` are
   accepted without being checked, so that a misspelled one is not reported.
-- `-march=`, `-mcpu=` and `-mtune=` do not change the instructions of the
-  64-bit targets: the code is generated for the base of each architecture (on
-  riscv64 they can ask for code sections aligned to 4 bytes, see "Targets"). `-m32`
+- `-march=`, `-mcpu=` and `-mtune=` do not change the instructions emitted for
+  the 64-bit targets: the code is generated for the base of each architecture
+  (on riscv64 they can ask for code sections aligned to 4 bytes, see "Targets",
+  and `-mtune=sukuna` or `-mcpu=sukuna` selects the issue schedule used by the
+  `schedule` pass). `-m32`
   and `-msoft-float` are not supported for them. On riscv64 `-mabi=lp64`
   selects the soft-float ABI, under which a function that needs a
   floating-point value is an error, as under `-mgeneral-regs-only` (work on

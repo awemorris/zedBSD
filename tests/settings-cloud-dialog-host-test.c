@@ -685,26 +685,26 @@ test_password(void)
 static void
 test_texts(void)
 {
-	static char body[4096];
+	static char body[SE_DIALOG_BODY_BYTES + 1];
 	size_t index;
 	size_t length;
 
 	context = "long text";
 	fresh("three", "ok");
 	se_dialog_open(&app, NULL, NULL);
-	for (length = 0; length + 3U <= 1023U; length += 3U)
+	for (length = 0; length + 3U <= SE_DIALOG_BODY_BYTES - 1U; length += 3U)
 		memcpy(body + length, "\xe3\x81\x82", 3U);
 	body[length] = '\0';
-	CHECK(length == 1023U);
+	CHECK(length == SE_DIALOG_BODY_BYTES - 1U);
 	se_dialog_step(&app, "t", 0U, 0U, body, NULL, 0);
-	CHECK(strlen(app.dialog.body) == 1023U);
+	CHECK(strlen(app.dialog.body) == SE_DIALOG_BODY_BYTES - 1U);
 	CHECK(utf8_whole(app.dialog.body));
 
 	/* One byte more at the front: the last character no longer fits whole. */
 	memmove(body + 1, body, length + 1U);
 	body[0] = 'x';
 	se_dialog_step(&app, "t", 0U, 0U, body, NULL, 0);
-	CHECK(strlen(app.dialog.body) == 1021U);
+	CHECK(strlen(app.dialog.body) == SE_DIALOG_BODY_BYTES - 3U);
 	CHECK(utf8_whole(app.dialog.body));
 
 	/* The other texts cut the same way. */
@@ -790,6 +790,114 @@ walk(
 		controls[count] = app.cloud.focus;
 	}
 	return count;
+}
+
+/* Starts over on a scene with the Cloud page never shown: no connection and no list yet. */
+static void
+unopened(
+	const char *scene)
+{
+	fresh(scene, "ok");
+	se_dialog_close(&app);
+	se_cloud_close(&app);
+	se_cloud_poll(&app);
+	memset(&app.cloud, 0, sizeof(app.cloud));
+	se_ui_go(&app, SE_PAGE_HOME);
+}
+
+/* "cloud add SERVICE": the popup of the service opens once the list is in, and only over an idle page. */
+static void
+test_add_word(void)
+{
+	unsigned service;
+	uint32_t request;
+	int cancels;
+
+	/* The page was never shown: the popup opens after the list came. */
+	context = "add-first";
+	unopened("three");
+	se_cloud_add_show(&app, KL_ONLINE_SERVICE_GOOGLE);
+	CHECK(app.page == SE_PAGE_CLOUD);
+	CHECK(!app.dialog.open);
+	draw();
+	draw();
+	CHECK(app.dialog.open);
+	CHECK(app.cloud.popup.step == SE_CLOUD_STEP_USES);
+	CHECK(app.cloud.popup.service == KL_ONLINE_SERVICE_GOOGLE);
+
+	/* The list is already there: at once, and again after a cancel. */
+	context = "add-listed";
+	fresh("three", "ok");
+	se_cloud_add_show(&app, KL_ONLINE_SERVICE_APPLE);
+	CHECK(app.cloud.popup.step == SE_CLOUD_STEP_USES);
+	CHECK(app.cloud.popup.service == KL_ONLINE_SERVICE_APPLE);
+	CHECK(click(CANCEL));
+	CHECK(!app.dialog.open);
+	se_cloud_add_show(&app, KL_ONLINE_SERVICE_APPLE);
+	CHECK(app.cloud.popup.step == SE_CLOUD_STEP_USES);
+	CHECK(click(CANCEL));
+
+	/* A sign-in under way is left as it is, and nothing opens after it. */
+	context = "add-busy";
+	fresh("three", "ok");
+	add_to_wait(KL_ONLINE_SERVICE_MICROSOFT_WORK);
+	service = app.cloud.popup.service;
+	request = app.cloud.popup.request;
+	cancels = host_cloud_cancels();
+	se_cloud_add_show(&app, KL_ONLINE_SERVICE_GOOGLE);
+	draw();
+	CHECK(app.cloud.popup.step == SE_CLOUD_STEP_WAIT);
+	CHECK(app.cloud.popup.service == service);
+	CHECK(app.cloud.popup.request == request);
+	CHECK(host_cloud_cancels() == cancels);
+	CHECK(click(CANCEL));
+	draw();
+	CHECK(!app.dialog.open);
+
+	/* A popup of another page keeps the page it is on. */
+	context = "add-other-page";
+	fresh("three", "ok");
+	se_ui_go(&app, SE_PAGE_USERS);
+	se_dialog_open(&app, NULL, NULL);
+	se_cloud_add_show(&app, KL_ONLINE_SERVICE_GOOGLE);
+	CHECK(app.dialog.open);
+	CHECK(app.page == SE_PAGE_USERS);
+	CHECK(app.cloud.popup.step == SE_CLOUD_STEP_NONE);
+	se_dialog_close(&app);
+
+	/* A service this system cannot add gets no popup. */
+	context = "add-unoffered";
+	unopened("apple");
+	se_cloud_add_show(&app, KL_ONLINE_SERVICE_GOOGLE);
+	draw();
+	draw();
+	CHECK(app.page == SE_PAGE_CLOUD);
+	CHECK(!app.dialog.open);
+
+	/* The page was left before the list came: the request is gone. */
+	context = "add-left";
+	unopened("three");
+	se_cloud_add_show(&app, KL_ONLINE_SERVICE_GOOGLE);
+	se_ui_go(&app, SE_PAGE_HOME);
+	draw();
+	draw();
+	se_ui_go(&app, SE_PAGE_CLOUD);
+	draw();
+	draw();
+	CHECK(!app.dialog.open);
+
+	/* The words of the request. */
+	context = "add-words";
+	CHECK(se_cloud_add_word("cloud add microsoft-work") == KL_ONLINE_SERVICE_MICROSOFT_WORK);
+	CHECK(se_cloud_add_word("cloud add microsoft-personal") == KL_ONLINE_SERVICE_MICROSOFT_PERSONAL);
+	CHECK(se_cloud_add_word("cloud add google") == KL_ONLINE_SERVICE_GOOGLE);
+	CHECK(se_cloud_add_word("cloud add apple") == KL_ONLINE_SERVICE_APPLE);
+	CHECK(se_cloud_add_word("cloud add") == 0U);
+	CHECK(se_cloud_add_word("cloud add ") == 0U);
+	CHECK(se_cloud_add_word("cloud add googles") == 0U);
+	CHECK(se_cloud_add_word("cloud address google") == 0U);
+	CHECK(se_cloud_add_word("") == 0U);
+	context = "";
 }
 
 /* The Welcome's Accounts step. */
@@ -967,6 +1075,7 @@ main(void)
 	test_password();
 	test_texts();
 	test_welcome();
+	test_add_word();
 	stop();
 	for (language = 1; language < sizeof(languages) / sizeof(languages[0]); language++) {
 		for (size = 0; size < sizeof(widths) / sizeof(widths[0]); size++) {

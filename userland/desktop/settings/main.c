@@ -17,10 +17,9 @@
  * or ZSETTINGS FAILED naming what failed; ZSETTINGS READY says the first
  * frame is shown.
  *
- * Settings runs once per user (ws089-p016): a second start hands PAGE (or
- * nothing, without one) to the Settings that runs, which opens the page
- * and brings its window to the front, and ends with ZSETTINGS DONE
- * reason=handed-over.
+ * Settings runs once per user: a second start hands PAGE (or nothing, without
+ * one) to the Settings that runs, which opens the page and brings its window
+ * to the front, and ends with ZSETTINGS DONE reason=handed-over.
  */
 
 #include "window.h"
@@ -33,8 +32,14 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Files, which the Welcome opens at its end (ws164-p002). */
+/* Files, which the Welcome opens at its end. */
 #define MAIN_FILES		KEILAND_BINDIR "/files"
+
+/* The word a later start hands over for the Cloud page's files view. */
+#define MAIN_CLOUD_FILES	"cloud files"
+
+/* The words that ask for a picture to be set as the wallpaper, followed by a space and its path (none when the path is too long to hand over). */
+#define MAIN_WALLPAPER_SET	"wallpaper set"
 
 /* The installer, started as App Home's Installer entry starts it: klsudo asks the person to allow it as the administrator. */
 #define MAIN_KLSUDO		KEILAND_BINDIR "/klsudo"
@@ -46,7 +51,7 @@
 /* How many frames in a row may find the swapchain out of date before the program gives up. */
 #define MAIN_STALE_LIMIT	8U
 
-/* A frame that takes longer than this is logged, in milliseconds (a lit row's frame on the Pi 4 among them, ws210-p014). */
+/* A frame that takes longer than this is logged, in milliseconds (a lit row's frame on the Pi 4 among them). */
 #define MAIN_SLOW_FRAME_MS	100U
 
 /*
@@ -56,7 +61,7 @@
  */
 #define MAIN_LONGEST_WAIT_MS	60000U
 
-/* How often a flight of the touch pad's scrolling moves, at the least (milliseconds, BUG-211). */
+/* How often a flight of the touch pad's scrolling moves, at the least (milliseconds). */
 #define MAIN_KINETIC_MS	8
 
 /* The wait while a frame the compositor could not take yet is drawn again, in milliseconds. */
@@ -71,6 +76,10 @@ struct main_options {
 	const char *fallback;
 	unsigned page;
 	unsigned page_given;
+	unsigned files;
+	unsigned add;
+	char add_request[64];
+	const char *picture;
 	int welcome;
 	unsigned width;
 	unsigned height;
@@ -92,7 +101,7 @@ static struct se_app main_app;static struct kl_text main_text;
  */
 static struct kl_instance *main_instance;
 
-/* The desktop's appearance watched (ws089-p017): Settings draws in its colours (palette.c). */
+/* The desktop's appearance watched: Settings draws in its colours (palette.c). */
 static struct kl_appearance *main_appearance;
 
 /*
@@ -138,9 +147,9 @@ main_process_event(
 /*
  * When the window's last new size was taken (se_clock's milliseconds) and
  * when its swapchain and canvas were made, kept from the resize until the
- * first frame at that size is shown, which logs them (BUG-306: how long a
- * display's turn leaves the window at its old size); 0 while no new size
- * waits for its frame.
+ * first frame at that size is shown, which logs them (how long a display's
+ * turn leaves the window at its old size); 0 while no new size waits for its
+ * frame.
  */
 static uint64_t main_resize_began;
 static uint64_t main_resize_made;
@@ -151,6 +160,7 @@ static int main_busy;
 static int main_parse(int argc, char **argv, struct main_options *options);
 static const char *main_value(const char *argument, const char *name);
 static int main_number(const char *text, unsigned maximum, unsigned *value);
+static int main_picture_path(const char *path);
 static int main_loop(const struct main_options *options);
 static int main_frame(void);
 static void main_slow_frame(uint64_t draw, uint64_t present);
@@ -180,15 +190,17 @@ main(
 	struct main_options options;
 	struct se_menu_state menu_state;
 	struct se_titlebar_state titlebar_state;
+	char picture_request[KL_INSTANCE_REQUEST_MAX];
 	const char *page_word;
 	VkResult result;
+	int length;
 	int status;
 	int error;
 
 	/* The command line. */
 	status = main_parse(argc, argv, &options);
 	if (status != 0) {
-		fprintf(stderr, "usage: settings [--display=NAME] [--font=PATH] [--fallback-font=PATH] [--width=N] [--height=N] [--timeout-s=N] [--welcome] [PAGE]\n");
+		fprintf(stderr, "usage: settings [--display=NAME] [--font=PATH] [--fallback-font=PATH] [--width=N] [--height=N] [--timeout-s=N] [--welcome] [PAGE [files | add SERVICE | set FILE]]\n");
 		return 2;
 	}
 
@@ -196,8 +208,20 @@ main(
 	page_word = "";
 	if (options.page_given)
 		page_word = se_pages[options.page].word;
+	if (options.files)
+		page_word = MAIN_CLOUD_FILES;
+	if (options.add != 0U)
+		page_word = options.add_request;
 	if (options.welcome)
 		page_word = "welcome";
+
+	/* A picture to set, its path handed over with it when it fits the line. */
+	if (options.picture != NULL) {
+		length = snprintf(picture_request, sizeof(picture_request), "%s %s", MAIN_WALLPAPER_SET, options.picture);
+		page_word = MAIN_WALLPAPER_SET;
+		if (length > 0 && (size_t)length < sizeof(picture_request))
+			page_word = picture_request;
+	}
 	error = kl_instance_open("settings", page_word, &main_instance);
 	if (error != 0) {
 		se_log("INSTANCE alone errno=%d", error);
@@ -237,9 +261,9 @@ main(
 
 	/*
 	 * The pointer's motions merged, and each frame drawn once the
-	 * compositor took the last one (ws210-p014 F2): the pointer crossing
-	 * the panes while a frame is on its way draws its latest place once,
-	 * not a frame queued for every row it crossed (2026-10-12, the Pi 4).
+	 * compositor took the last one: the pointer crossing the panes while
+	 * a frame is on its way draws its latest place once, not a frame
+	 * queued for every row it crossed (which a Pi 4 cannot keep up with).
 	 */
 	error = kl_window_set_pacing(main_window.kui, KL_PACING_MOTION | KL_PACING_FRAME, 0U);
 	se_log("PACING motion=1 frame=1 errno=%d", error);
@@ -247,7 +271,7 @@ main(
 	/* The light colours, until the compositor tells the appearance (below). */
 	se_palette_set();
 
-	/* The interface, and what About shows of the window: the graphics device and the screen (the machine's names come from the desktop, ws188-p002). */
+	/* The interface, and what About shows of the window: the graphics device and the screen (the machine's names come from the desktop). */
 	main_app.now = se_clock();
 	main_app.scale = main_window.scale;
 	main_app.kl_app = main_window.app;
@@ -258,16 +282,28 @@ main(
 	se_ui_init(&main_app, &main_text, options.page);
 	se_fields_set_scale(main_window.scale);
 
-	/* Whether the Welcome offers the installer (the system runs from its install image), read once. */
-	main_app.install_offered = se_install_offered();
+	/* Starts the Welcome when requested (install availability arrives from the desktop). */
 	if (options.welcome)
 		se_welcome_start(&main_app);
+
+	/* The Cloud page's files view, asked for on the command line. */
+	if (options.files)
+		se_cloud_files_show(&main_app);
+
+	/* The popup that adds an account, asked for on the command line: it opens once the list is in. */
+	if (options.add != 0U)
+		se_cloud_add_show(&main_app, options.add);
 
 	/* The desktop's system (the network and the sound follow it), and the desktop's settings. */
 	se_system_open(&main_app, main_window.display);
 	se_machine_open(&main_app);
 	se_network_open(&main_app);
 	se_look_open(&main_app, main_window.display);
+
+	/* The picture to set as the wallpaper, asked for on the command line. */
+	if (options.picture != NULL)
+		se_look_set_picture(&main_app, options.picture);
+	kl_window_set_title(main_window.kui, kl_tr("Settings"));
 	se_sound_open(&main_app);
 
 	/* The desktop's appearance: the colours of the one told now, and a frame again when it changes (light under a compositor without it). */
@@ -349,6 +385,7 @@ main_parse(
 	const char *value;
 	int status;
 	int index;
+	int length;
 
 	/* The defaults. */
 	memset(options, 0, sizeof(*options));
@@ -408,7 +445,7 @@ main_parse(
 			continue;
 		}
 
-		/* The Welcome (ws164-p002, the compositor's start at a first login). */
+		/* The Welcome (the compositor's start at a first login). */
 		status = strcmp(argv[index], "--welcome");
 		if (status == 0) {
 			options->welcome = 1;
@@ -418,6 +455,37 @@ main_parse(
 		/* An unknown option refuses the command line. */
 		if (argv[index][0] == '-')
 			return -1;
+
+		/* The Cloud page's view of the files that could not be synced ("cloud files"). */
+		status = strcmp(argv[index], "files");
+		if (status == 0 && options->page_given != 0 && options->page == SE_PAGE_CLOUD) {
+			options->files = 1;
+			continue;
+		}
+
+		/* The popup of the Cloud page that adds an account of a service ("cloud add SERVICE"). */
+		status = strcmp(argv[index], "add");
+		if (status == 0 && options->page_given != 0 && options->page == SE_PAGE_CLOUD && index + 1 < argc) {
+			length = snprintf(options->add_request, sizeof(options->add_request), "cloud add %s", argv[index + 1]);
+			if (length < 0 || (size_t)length >= sizeof(options->add_request))
+				return -1;
+			options->add = se_cloud_add_word(options->add_request);
+			if (options->add == 0U)
+				return -1;
+			index++;
+			continue;
+		}
+
+		/* The Wallpaper page's picture to set ("wallpaper set FILE"), by its whole path. */
+		status = strcmp(argv[index], "set");
+		if (status == 0 && options->page_given != 0 && options->page == SE_PAGE_WALLPAPER && index + 1 < argc) {
+			status = main_picture_path(argv[index + 1]);
+			if (status != 0)
+				return -1;
+			options->picture = argv[index + 1];
+			index++;
+			continue;
+		}
 
 		/* The page to open, which must be one of the pages' words. */
 		page = se_page_find(argv[index]);
@@ -432,6 +500,27 @@ main_parse(
 		return -1;
 
 	/* Succeeded: the options are read. */
+	return 0;
+}
+
+/* Checks a picture's path to set: a whole one, without control characters.  Returns 0, or -1. */
+static int
+main_picture_path(
+	const char *path)
+{
+	const unsigned char *at;
+
+	/* From the root. */
+	if (path[0] != '/')
+		return -1;
+
+	/* No control character, which the line handed over could not carry. */
+	for (at = (const unsigned char *)path; *at != 0U; at++) {
+		if (*at < 0x20U || *at == 0x7fU)
+			return -1;
+	}
+
+	/* Succeeded: a path to set. */
 	return 0;
 }
 
@@ -632,18 +721,18 @@ main_loop(
 			continue;
 
 		/*
-		 * A frame once the compositor took the last one (ws210-p014 F2.2):
-		 * until then nothing is consumed, so what changes meanwhile is
-		 * drawn as one frame in its latest state.
+		 * A frame once the compositor took the last one: until then
+		 * nothing is consumed, so what changes meanwhile is drawn as
+		 * one frame in its latest state.
 		 */
 		pace = kl_window_frame_wait(main_window.kui, kl_clock_us());
 		if (pace != 0)
 			continue;
 
-		/* The region under the pointer: what changed since the last frame drawn (ws210-p014). */
+		/* The region under the pointer: what changed since the last frame drawn. */
 		se_ui_hover_settle(&main_app);
 
-		/* A frame when something changed, or the lit region alone (BUG-226). */
+		/* A frame when something changed, or the lit region alone. */
 		if (main_app.dirty != 0 || main_app.hover_pending != 0) {
 			status = main_frame();
 			if (status != 0)
@@ -677,7 +766,7 @@ main_frame(void)
 		/* The frame's glass panels, sent to take effect with it. */
 		se_glass_refresh(&main_glass, &main_app);
 
-		/* Shown in the window, by the parts it changed when it was drawn within the lit regions alone (BUG-226). */
+		/* Shown in the window, by the parts it changed when it was drawn within the lit regions alone. */
 		{
 			struct kl_rect pixel_parts[SE_DAMAGE_PARTS];
 			const struct kl_rect *parts;
@@ -760,10 +849,10 @@ main_slow_frame(
 }
 
 /*
- * Logs the first frame shown at the window's new size (BUG-306, a display's
- * turn): the size, how long the swapchain and the canvas took to make, how
- * long until the frame was shown, and when the new size was taken (at_ms,
- * the monotonic clock's milliseconds the compositor's lines use too).
+ * Logs the first frame shown at the window's new size (a display's turn): the
+ * size, how long the swapchain and the canvas took to make, how long until
+ * the frame was shown, and when the new size was taken (at_ms, the monotonic
+ * clock's milliseconds the compositor's lines use too).
  */
 static void
 main_resize_shown(void)
@@ -783,7 +872,7 @@ main_resize_shown(void)
 
 /*
  * Asks for the window's text input while a text field that takes an input
- * method has the keyboard, at its caret (widgets.c, ws090-p007).
+ * method has the keyboard, at its caret (widgets.c).
  */
 static void
 main_text_input(void)
@@ -857,8 +946,8 @@ main_timeout(
 	/*
 	 * A frame the last one asked for (a scroll it corrected), or the lit
 	 * region's, is drawn at once, or once the compositor took the last
-	 * one (ws210-p014 F2: its answer wakes the wait; a positive pace is
-	 * how long it is waited for at most).
+	 * one (its answer wakes the wait; a positive pace is how long it is
+	 * waited for at most).
 	 */
 	pace = -1;
 	if (main_app.dirty != 0 ||
@@ -873,7 +962,7 @@ main_timeout(
 		}
 	}
 
-	/* A touch pad's scrolling that flies on moves every frame (BUG-211). */
+	/* A touch pad's scrolling that flies on moves every frame. */
 	if (main_app.kinetic.flying != 0)
 		return MAIN_KINETIC_MS;
 
@@ -899,7 +988,7 @@ main_timeout(
 	look = se_look_wait(&main_app);
 	limit = main_shorter(limit, look);
 
-	/* While a folder or the Trash is counted or emptied (ws089-p023). */
+	/* While a folder or the Trash is counted or emptied. */
 	storage = se_storage_wait(&main_app);
 	limit = main_shorter(limit, storage);
 
@@ -907,15 +996,15 @@ main_timeout(
 	licenses = se_licenses_wait(&main_app);
 	limit = main_shorter(limit, licenses);
 
-	/* While a reading of the computer is due or waited for (ws188-p002). */
+	/* While a reading of the computer is due or waited for. */
 	machine = se_machine_wait(&main_app);
 	limit = main_shorter(limit, machine);
 
-	/* While the Bluetooth page's scan is to be asked again (ws143-p006). */
+	/* While the Bluetooth page's scan is to be asked again. */
 	bluetooth = se_bluetooth_wait(&main_app);
 	limit = main_shorter(limit, bluetooth);
 
-	/* While the popup's ring turns, or until it has been left alone too long (ws199-p001). */
+	/* While the popup's ring turns, or until it has been left alone too long. */
 	dialog = se_dialog_wait(&main_app);
 	limit = main_shorter(limit, dialog);
 
@@ -968,7 +1057,7 @@ main_shorter(
 	return limit;
 }
 
-/* Starts Files, which opens at Today (the Welcome's end, ws164-p002); returns 0, or the error of a start that failed (logged). */
+/* Starts Files, which opens at Today (the Welcome's end); returns 0, or the error of a start that failed (logged). */
 static int
 main_open_files(void)
 {
@@ -1037,9 +1126,9 @@ main_request(void)
 		break;
 	case SE_REQUEST_CLOSE:
 		/*
-		 * The Welcome's last step opens Files (its Today) as the window goes
-		 * (ws164-p002); one that cannot be started keeps the window, which
-		 * says so (ws177-p007).
+		 * The Welcome's last step opens Files (its Today) as the
+		 * window goes; one that cannot be started keeps the window,
+		 * which says so.
 		 */
 		if (main_app.request_files) {
 			main_app.request_files = 0;
@@ -1101,8 +1190,13 @@ main_handed_over(void)
 	char request[KL_INSTANCE_REQUEST_MAX];
 	char token[KL_ACTIVATION_TOKEN_MAX];
 	const struct se_page *page;
+	const char *path;
+	unsigned adding;
+	int picture;
+	int status;
 	int activated;
 	int welcome;
+	int files;
 	int known;
 	int taken;
 
@@ -1122,7 +1216,39 @@ main_handed_over(void)
 			known = 1;
 		}
 
-		/* The Welcome asked of the one that runs (ws164-p002). */
+		/* The Cloud page's files view asked of the one that runs. */
+		files = strcmp(request, MAIN_CLOUD_FILES);
+		if (files == 0) {
+			se_ui_go(&main_app, SE_PAGE_CLOUD);
+			se_cloud_files_show(&main_app);
+			known = 1;
+		}
+
+		/* The popup that adds an account asked of the one that runs. */
+		adding = se_cloud_add_word(request);
+		if (adding != 0U) {
+			se_cloud_add_show(&main_app, adding);
+			known = 1;
+		}
+
+		/* A picture to set as the wallpaper asked of the one that runs. */
+		picture = strncmp(request, MAIN_WALLPAPER_SET, sizeof(MAIN_WALLPAPER_SET) - 1U);
+		if (picture == 0) {
+			path = NULL;
+			if (request[sizeof(MAIN_WALLPAPER_SET) - 1U] == ' ') {
+				path = request + sizeof(MAIN_WALLPAPER_SET);
+				status = main_picture_path(path);
+			} else {
+				status = request[sizeof(MAIN_WALLPAPER_SET) - 1U] != '\0';
+			}
+			if (status == 0) {
+				se_ui_go(&main_app, SE_PAGE_WALLPAPER);
+				se_look_set_picture(&main_app, path);
+				known = 1;
+			}
+		}
+
+		/* The Welcome asked of the one that runs. */
 		welcome = strcmp(request, "welcome");
 		if (welcome == 0) {
 			se_welcome_start(&main_app);

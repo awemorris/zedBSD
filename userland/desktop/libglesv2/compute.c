@@ -52,7 +52,9 @@
 
 #include "gles.h"
 #include "glsl/glsl.h"
+#include "../portable.h"
 
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -81,6 +83,7 @@ static int compute_storages(struct zegl_context *context, struct gles_state *sta
 static void compute_barriers(VkCommandBuffer command, int after);
 static void compute_memory_barrier(GLbitfield barriers, GLbitfield allowed);
 static void compute_trace(const GLuint *groups, GLintptr indirect, int is_indirect);
+static void compute_tracing_read(void);
 static int compute_images(struct gles_state *state, const struct gles_program *program, VkDescriptorImageInfo *infos, struct gles_texture **textures, unsigned *texture_count, uint32_t *valid_units);
 static struct gles_texture *compute_image_binding(struct gles_state *state, const struct gles_image *image, uint32_t *level, uint32_t *layer, VkImageViewType *type, uint32_t *faces, int *valid);
 static int compute_image_view_fits(struct gles_state *state, const struct gles_texture *texture, VkFormat format);
@@ -117,10 +120,11 @@ static const struct {
 static int compute_image_reported;
 
 /*
- * Whether dispatches are traced: -1 until the environment is read, then 0
- * or 1 for the life of the process.
+ * Whether dispatches are traced, read from the environment once
+ * (compute_tracing_once) and never changed after.
  */
-static int compute_tracing = -1;
+static pthread_once_t compute_tracing_once = PTHREAD_ONCE_INIT;
+static int compute_tracing;
 
 /*
  * Runs the current compute program over a grid of workgroups.
@@ -601,15 +605,8 @@ compute_trace(
 	GLintptr indirect,
 	int is_indirect)
 {
-	const char *setting;
-
 	/* The environment, read once. */
-	if (compute_tracing < 0) {
-		setting = getenv("ZEDBSD_GLES_COMPUTE_TRACE");
-		compute_tracing = 0;
-		if (setting != NULL)
-			compute_tracing = 1;
-	}
+	(void)pthread_once(&compute_tracing_once, compute_tracing_read);
 
 	/* Nothing unless asked. */
 	if (!compute_tracing)
@@ -963,7 +960,7 @@ compute_images(
 			return -1;
 
 		/* The frame uses the texture; a level written is newer on the device (by face: bit level + the base level). */
-		texture->used = state->frame;
+		gles_texture_used(state, texture);
 		for (face = 0U; image->writes && face < GLES_FACES; face++) {
 			if ((faces & (1U << face)) != 0U)
 				texture->gpu_levels[face] |= 1U << (level + (uint32_t)texture->base_level);
@@ -1009,6 +1006,7 @@ compute_image_binding(
 	uint32_t *faces,
 	int *valid)
 {
+	int reported;
 	static const GLenum targets[GLES_SHAPES] = { GL_TEXTURE_2D, GL_TEXTURE_CUBE_MAP, GL_TEXTURE_3D, GL_TEXTURE_2D_ARRAY };
 	static const VkImageViewType types[GLES_SHAPES] = {
 		VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_VIEW_TYPE_CUBE, VK_IMAGE_VIEW_TYPE_3D, VK_IMAGE_VIEW_TYPE_2D_ARRAY
@@ -1104,10 +1102,12 @@ compute_image_binding(
 	}
 
 	/* Otherwise the 1x1 texture, which the shader does not touch (said once: a unit with a texture the uniform cannot read). */
-	if (texture != NULL && !compute_image_reported) {
-		compute_image_reported = 1;
-		fprintf(stderr, "gles: an image unit's binding does not fit its image uniform (format, size, shape or level); "
-				"its accesses read zeros and write nothing\n");
+	if (texture != NULL) {
+		reported = portable_atomic_exchange(&compute_image_reported, 1, PORTABLE_RELAXED);
+		if (!reported) {
+			fprintf(stderr, "gles: an image unit's binding does not fit its image uniform (format, size, shape or level); "
+					"its accesses read zeros and write nothing\n");
+		}
 	}
 	texture = gles_texture_blank(state, targets[image->shape], image->gl_format);
 	if (texture == NULL)
@@ -1234,4 +1234,16 @@ compute_image_format_index(
 
 	/* Not one. */
 	return -1;
+}
+
+/* Reads whether dispatches are traced from the environment (once). */
+static void
+compute_tracing_read(void)
+{
+	const char *setting;
+
+	/* Any value traces them. */
+	setting = getenv("ZEDBSD_GLES_COMPUTE_TRACE");
+	if (setting != NULL)
+		compute_tracing = 1;
 }

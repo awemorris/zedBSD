@@ -9,13 +9,15 @@ as \- the assembler
 .B as
 .RB [ \-o
 .IR output ]
+.RB [ \-I
+.IR dir ]...
 .RB [ \-\-target=\fIname\fP ]
 .RB [ \-W " | " \-\-no\-warn ]
 .RB [ \-\-warn ]
 .RB [ \-\-fatal\-warnings ]
 .RB [ \-\-noexecstack ]
 .RB [ \-g ]
-.RB [ \-\-64 ]
+.RB [ \-\-32 " | " \-\-64 ]
 .RB [ \-v ]
 .RB [ \-\-version ]
 .RI [ file " ...]"
@@ -119,6 +121,17 @@ means the standard output.
 Without this option the object is written to a file named
 .BR a.out .
 .TP
+.BI \-I " dir"
+.TQ
+.BI \-I dir
+Search the directory
+.I dir
+for files named by
+.B .include
+and
+.B .incbin
+after the current directory, in the order the options are given.
+.TP
 .BI \-\-target= name
 .TQ
 .BI \-target " name"
@@ -173,6 +186,10 @@ made the section and said otherwise.
 .B \-g
 Accepted and ignored.
 The assembler makes no debugging information.
+.TP
+.B \-\-32
+Accepted for the i386 target, where it only says what the target already is.
+For any other target it is a usage error.
 .TP
 .B \-\-64
 Accepted for the x86_64 target, where it only says what the target already
@@ -1776,10 +1793,10 @@ and the pseudo-instructions
 .B fabs.s
 and
 .BR fabs.d .
-The compressed instructions and the other instructions of the privileged
+The compressed instructions are not accepted as written mnemonics, and the other instructions of the privileged
 architecture are unknown.
-The assembler never makes a compressed form and never leaves a relocation
-that asks the linker to shorten code.
+When invoked directly or on assembly inputs, the assembler emits 32-bit instructions and never leaves a relocation
+that asks the linker to shorten code; when the compiler driver enables compression for C inputs, eligible instructions without fixups are compressed into 16-bit RV64C forms.
 .SH DIRECTIVES
 A directive is a name that begins with a dot, as the first word of a
 statement.
@@ -2082,6 +2099,29 @@ Write the bytes of each string.
 .TQ
 .BI .string " string" ", ..."
 Write the bytes of each string and a zero byte after each.
+.TP
+.BI .include " file"
+Assemble the lines of
+.I file
+at this place.
+Unless
+.I file
+starts with
+.BR / ,
+it is looked for in the current directory and then in the
+.B \-I
+directories in order.
+.TP
+.BI .incbin " file" ", \fIskip\fP, \fIcount\fP"
+Append the bytes of
+.I file
+(up to 64 MiB), from byte
+.I skip
+(0 by default) for
+.I count
+bytes (to the end of the file by default).
+The file is searched in the same directories as
+.BR .include .
 .TP
 .BI .comm " name" ", \fIsize\fP, \fIalign\fP"
 Make the name a global common symbol of that size.
@@ -2576,15 +2616,23 @@ nothing.
 (riscv64) The names
 .BR push ,
 .BR pop ,
+.BR rvc
+and
+.B norvc
+track whether compiler-driven instruction compression is enabled (with a
+stack depth limit of 32 for
+.BR push );
+when invoked directly,
+.B rvc
+does not turn compression on.
+The names
 .BR norelax ,
 .BR relax ,
-.BR rvc ,
-.BR norvc ,
 .BR pic ,
 .B nopic
 and
 .B arch
-are accepted and have no effect, since no relaxation and no compression is
+are accepted and have no effect (except when compressed instructions are disallowed by the architecture), since no relaxation is
 done and every instruction above is known whatever extensions
 .B arch
 names; other names are errors.
@@ -2683,9 +2731,8 @@ as \-\-target=arm64 \-o start.o start.s
 .IP \(bu 2
 Subsections are not supported.
 .IP \(bu 2
-There is no
-.B .include
-and no directives for floating-point formats other than binary32 and binary64.
+There are no directives for floating-point formats other than binary32 and
+binary64.
 A directive that is not listed above is an error.
 .IP \(bu 2
 A name used before its first value, or used while its value has a symbol in

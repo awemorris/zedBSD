@@ -8,11 +8,10 @@
 /*
  * The disks as the helper's probe told them (admin/probe.h), and the
  * rules of what the screens may choose: the disks that take an
- * installation (S2), those whose partitions may be chosen (S3), the ESP
- * that is enough, the free room a new partition goes in (S4), the sizes
- * of the whole disk's layout, the swap file and the root the units need.
- * The helper checks each request again; these rules only keep the
- * screens from offering what it would refuse.
+ * installation (S2), the ways a disk may be used (S3), the free spaces
+ * and the partitions marked for deletion (S4), the sizes of the layouts
+ * and the root the units need.  The helper checks each request again;
+ * these rules only keep the screens from offering what it would refuse.
  */
 
 #include "installer.h"
@@ -29,14 +28,17 @@
 /* The most fields of one record of the probe. */
 #define DISK_FIELDS_MAX		16U
 
-/* The most partitions one disk's table holds that diskpart edits. */
-#define DISK_ENTRIES_MAX	16U
-
 /*
- * The swap partition of the whole disk's layout.  The kernel does not
+ * The swap partition of every layout.  The kernel does not
  * overcommit memory, so the swap is large whatever the memory's size.
  */
 #define DISK_SWAP_BYTES		(16ULL * INST_GIB)
+
+/*
+ * The restriction of the table's restrictions the probe gives that marks a
+ * GPT with one of its two copies damaged.
+ */
+#define DISK_TABLE_DEGRADED	1U
 
 /*
  * The names of the partition types the screens show.  The table is
@@ -57,11 +59,10 @@ static const char *const disk_type_names[][2] = {
 };
 
 static unsigned disk_split(char *line, char **field, unsigned most);
+static int disk_decimal(const char *text, long *value);
 static void disk_copy(char *target, size_t size, const char *source);
 static enum inst_answer disk_answer(const char *text);
-static int disk_esp_enough(const struct inst_app *app, const struct inst_disk *disk, const struct inst_part *part);
 static uint64_t disk_grid(const struct inst_disk *disk);
-static int disk_gaps(const struct inst_disk *disk, const struct inst_probe *probe, uint64_t *start, uint64_t *sectors, unsigned most);
 
 /*
  * Reads one line of a probe into it.  Returns 0 for a record read, 1 for
@@ -74,11 +75,15 @@ inst_probe_line(
 {
 	struct inst_disk *disk;
 	struct inst_part *part;
+	struct inst_account *account;
 	char *field[DISK_FIELDS_MAX];
 	unsigned count;
 	unsigned i;
 	uint32_t registration;
 	unsigned slot;
+	long uid;
+	size_t length;
+	int valid;
 	int same;
 
 	/* Splits the line into its fields. */
@@ -103,6 +108,32 @@ inst_probe_line(
 	same = strcmp(field[0], "memory");
 	if (same == 0 && count >= 2U) {
 		probe->memory = strtoull(field[1], NULL, 10);
+		return 0;
+	}
+
+	/* The running system's name. */
+	same = strcmp(field[0], "system");
+	if (same == 0 && count >= 2U) {
+		disk_copy(probe->system_name, sizeof(probe->system_name), field[1]);
+		return 0;
+	}
+
+	/* One account of the running system. */
+	same = strcmp(field[0], "account");
+	if (same == 0 && count >= 3U) {
+		length = strlen(field[1]);
+		if (length == 0U || length >= sizeof(probe->account[0].name))
+			return -1;
+		valid = disk_decimal(field[2], &uid);
+		if (!valid)
+			return -1;
+		if (probe->account_count >= INST_ACCOUNTS_MAX)
+			return 0;
+		account = &probe->account[probe->account_count];
+		memset(account, 0, sizeof(*account));
+		disk_copy(account->name, sizeof(account->name), field[1]);
+		account->uid = uid;
+		probe->account_count++;
 		return 0;
 	}
 
@@ -286,8 +317,12 @@ inst_disk_refusal(
 	if (disk->sector_bytes != 512U && disk->sector_bytes != 4096U)
 		return "This disk's sector size is not supported.";
 
-	/* Room for the ESP, the swap partition and the base system. */
-	needed = INST_ESP_BYTES + inst_whole_swap_bytes(app, disk) + inst_root_needed(app, 1) + 3U * INST_MIB;
+	/*
+	 * Room for the ESP, the swap partition and the base system in a free
+	 * space between the disk's first and last MiB, the smaller of the two
+	 * ways of using the disk.
+	 */
+	needed = inst_free_least_bytes(app) + 2U * INST_MIB;
 	disk_bytes = inst_disk_bytes(disk);
 	if (disk_bytes < needed)
 		return "This disk is too small.";
@@ -297,82 +332,328 @@ inst_disk_refusal(
 }
 
 /*
- * Reports why the partitions of a disk cannot be chosen (S3), or NULL
- * when they can: a disk without GPT, a table diskpart does not edit, a
- * full table, another zedBSD on it (or a FAT not known), or ESPs none of
- * which is enough.
+ * Reports why the whole disk cannot be used (S3), or NULL when it can:
+ * the ESP, the swap partition, the base system and the tables do not fit
+ * in it.
  */
 const char *
-inst_chosen_refusal(
+inst_whole_refusal(
 	const struct inst_app *app,
 	const struct inst_disk *disk)
 {
-	const struct inst_part *part;
-	unsigned i;
-	int esps;
-	int same;
-	int is_esp;
+	uint64_t needed;
+	uint64_t disk_bytes;
 
-	/* GPT, as diskpart edits it. */
-	same = strcmp(disk->table, "gpt");
-	if (same != 0)
-		return "The disk has no GPT partition table.";
-	if (disk->restrictions != 0U)
-		return "The disk's partition table cannot be edited here.";
-	if (disk->entries >= DISK_ENTRIES_MAX)
-		return "The disk's partition table is full.";
+	/* The three partitions, the MiB before them and the backup table's after. */
+	needed = INST_ESP_BYTES + inst_whole_swap_bytes(app, disk) + inst_root_needed(app, 1) + 3U * INST_MIB;
+	disk_bytes = inst_disk_bytes(disk);
+	if (disk_bytes < needed)
+		return "The disk is too small to use this way.";
 
-	/* Another zedBSD: a FAT with zedbsd.cfg, or one that could not be looked into. */
-	esps = 0;
-	for (i = 0; i < disk->part_count; i++) {
-		part = &app->probe.part[disk->first_part + i];
-		if (part->fat && part->cfg != INST_NO)
-			return "Another installation of this system may be on this disk.";
-
-		/* An ESP must have been looked into. */
-		is_esp = inst_part_esp(part);
-		if (is_esp) {
-			esps++;
-			if (!part->fat)
-				return "The disk's EFI system partition cannot be read.";
-		}
-	}
-
-	/* An ESP that is enough, when the disk has one. */
-	if (esps > 0) {
-		part = inst_disk_esp(app, disk);
-		if (part == NULL)
-			return "The disk's EFI system partition is too small or cannot be used.";
-	}
-
-	/* The partitions may be chosen. */
+	/* The whole disk may be used. */
 	return NULL;
 }
 
-/* Gives the first ESP of a disk that is enough for the installation, or NULL. */
-const struct inst_part *
-inst_disk_esp(
+/*
+ * Reports whether a disk has a partition table that cannot be read (as
+ * when the two copies of a GPT disagree): it may look empty, and still hold
+ * another system or data.
+ */
+int
+inst_disk_damaged(
+	const struct inst_disk *disk)
+{
+	int same;
+
+	/* The probe's word for it. */
+	same = strcmp(disk->table, "damaged");
+	if (same == 0)
+		return 1;
+
+	/* A table that was read, or none. */
+	return 0;
+}
+
+/*
+ * Reports why a free space of a disk cannot be used (S3), or NULL when it
+ * can: the disk has no GPT, or a table the editor does not change.  Whether
+ * a free space is large enough is S4's to say, since partitions may be
+ * deleted there.
+ */
+const char *
+inst_free_refusal(
 	const struct inst_app *app,
 	const struct inst_disk *disk)
 {
-	const struct inst_part *found;
-	const struct inst_part *part;
-	unsigned i;
-	int enough;
+	int damaged;
+	int same;
 
-	/* The enough ESP of the lowest slot. */
-	found = NULL;
-	for (i = 0; i < disk->part_count; i++) {
-		part = &app->probe.part[disk->first_part + i];
-		enough = disk_esp_enough(app, disk, part);
-		if (!enough)
-			continue;
-		if (found == NULL || part->slot < found->slot)
-			found = part;
+	/* The table's restrictions decide, not the application's choices. */
+	(void)app;
+
+	/* A table that is there and cannot be read says nothing of its free space. */
+	damaged = inst_disk_damaged(disk);
+	if (damaged)
+		return "The disk's partition table is damaged, so its free space is not known. \"diskpart repair\" in a terminal shows whether it can be repaired.";
+
+	/* GPT, as the installation edits it. */
+	same = strcmp(disk->table, "gpt");
+	if (same != 0)
+		return "Free space can be used only on a disk with a GPT partition table. Use the whole disk instead.";
+
+	/* One damaged copy, and nothing else, can be repaired in a terminal. */
+	if (disk->restrictions == DISK_TABLE_DEGRADED)
+		return "One of the two copies of the disk's partition table is damaged. \"diskpart repair\" in a terminal can repair it.";
+
+	/* Any other restriction cannot be repaired here. */
+	if (disk->restrictions != 0U)
+		return "The disk's partition table cannot be edited here.";
+
+	/* A free space may be chosen. */
+	return NULL;
+}
+
+/* Reports whether a partition is marked for deletion. */
+int
+inst_part_removed(
+	const struct inst_app *app,
+	const struct inst_part *part)
+{
+	struct inst_tuple tuple;
+	unsigned i;
+	int same;
+
+	/* Each mark, by the partition's tuple. */
+	inst_tuple_of(part, &tuple);
+	for (i = 0; i < app->removed_count; i++) {
+		same = inst_tuple_same(&tuple, &app->removed[i]);
+		if (same)
+			return 1;
 	}
 
-	/* That ESP, or none. */
-	return found;
+	/* Not marked. */
+	return 0;
+}
+
+/* Gives how many partitions of a disk are marked for deletion. */
+unsigned
+inst_removed_on(
+	const struct inst_app *app,
+	const struct inst_disk *disk)
+{
+	const struct inst_part *part;
+	unsigned count;
+	unsigned i;
+	int removed;
+
+	/* Each partition of the disk. */
+	count = 0U;
+	for (i = 0; i < disk->part_count; i++) {
+		part = &app->probe.part[disk->first_part + i];
+		removed = inst_part_removed(app, part);
+		if (removed)
+			count++;
+	}
+
+	/* How many are marked. */
+	return count;
+}
+
+/*
+ * Reports whether another installation of this system stays on a disk:
+ * a partition kept holds its zedbsd.cfg or its loader.
+ */
+int
+inst_other_install(
+	const struct inst_app *app,
+	const struct inst_disk *disk)
+{
+	const struct inst_part *part;
+	unsigned i;
+	int removed;
+
+	/* Each partition that stays. */
+	for (i = 0; i < disk->part_count; i++) {
+		part = &app->probe.part[disk->first_part + i];
+		removed = inst_part_removed(app, part);
+		if (removed)
+			continue;
+
+		/* A kept partition with a configuration or a loader of this system. */
+		if (part->cfg == INST_YES || part->zedbsd_loader == INST_YES)
+			return 1;
+	}
+
+	/* None is seen. */
+	return 0;
+}
+
+/* Writes a partition's line: its slot, its size, its type, its labels. */
+void
+inst_part_line(
+	const struct inst_disk *disk,
+	const struct inst_part *part,
+	char *text,
+	size_t size)
+{
+	char bytes[32];
+	const char *type_name;
+	uint64_t part_bytes;
+	size_t used;
+	size_t name_length;
+
+	/* Slot, size, type, then the GPT name and the file system's label when they say something. */
+	part_bytes = inst_part_bytes(disk, part);
+	inst_bytes_text(part_bytes, bytes, sizeof(bytes));
+	type_name = inst_type_name(part->type);
+	(void)snprintf(text, size, "%u  %s  %s", part->slot, bytes, type_name);
+
+	/* The GPT name, when it fits. */
+	used = strlen(text);
+	name_length = strlen(part->name);
+	if (part->name[0] != '\0' && used + name_length + 5U < size) {
+		(void)strcat(text, "  \"");
+		(void)strcat(text, part->name);
+		(void)strcat(text, "\"");
+	}
+
+	/* The file system's label, when it fits. */
+	used = strlen(text);
+	name_length = strlen(part->fslabel);
+	if (part->fslabel[0] != '\0' && used + name_length + 4U < size) {
+		(void)strcat(text, "  [");
+		(void)strcat(text, part->fslabel);
+		(void)strcat(text, "]");
+	}
+}
+
+/*
+ * Gives the free ranges of a disk on the 1 MiB grid, between its first and
+ * last MiB, from the lowest sectors; the partitions marked for deletion
+ * count as free, so they join the room beside them.  Writes at most `most`
+ * of them and returns how many it wrote.
+ */
+unsigned
+inst_rooms(
+	const struct inst_app *app,
+	const struct inst_disk *disk,
+	struct inst_room *room,
+	unsigned most)
+{
+	const struct inst_part *part;
+	uint64_t cursor;
+	uint64_t limit;
+	uint64_t grid;
+	uint64_t next;
+	uint64_t next_end;
+	uint64_t from;
+	uint64_t to;
+	unsigned count;
+	unsigned i;
+	int removed;
+
+	/* The room the partitions may take. */
+	grid = disk_grid(disk);
+	if (disk->sectors < 3U * grid)
+		return 0;
+
+	/* From the grid's first line to its last. */
+	cursor = grid;
+	limit = (disk->sectors - grid) / grid * grid;
+	count = 0;
+
+	/* From the lowest sectors: each partition that stays ends a free range. */
+	while (cursor < limit && count < most) {
+		/* The next partition that stays at or after the cursor (or one that holds it). */
+		next = limit;
+		next_end = limit;
+		for (i = 0; i < disk->part_count; i++) {
+			part = &app->probe.part[disk->first_part + i];
+			if (part->start + part->sectors <= cursor)
+				continue;
+
+			/* A marked partition counts as free. */
+			removed = inst_part_removed(app, part);
+			if (removed)
+				continue;
+
+			/* The nearest one seen so far, and its end. */
+			if (part->start < next) {
+				next = part->start;
+				next_end = part->start + part->sectors;
+			}
+		}
+
+		/* A partition that began before the cursor leaves no room before it. */
+		if (next < cursor)
+			next = cursor;
+
+		/* The free range before it, on the grid. */
+		from = (cursor + grid - 1U) / grid * grid;
+		to = next / grid * grid;
+		if (to > from) {
+			room[count].start = from;
+			room[count].sectors = to - from;
+			count++;
+		}
+
+		/* Past the partition. */
+		if (next >= limit)
+			break;
+
+		/* The next range begins past it. */
+		cursor = next_end;
+	}
+
+	/* The free ranges found. */
+	return count;
+}
+
+/* Gives the free range chosen, as the disk has it now; returns 1 with it, 0 when none is. */
+int
+inst_room_chosen(
+	const struct inst_app *app,
+	const struct inst_disk *disk,
+	struct inst_room *room)
+{
+	struct inst_room found[INST_ROOMS_MAX];
+	unsigned count;
+	unsigned i;
+
+	/* No choice was made. */
+	if (!app->has_room)
+		return 0;
+
+	/* The free range that starts where the chosen one did. */
+	count = inst_rooms(app, disk, found, INST_ROOMS_MAX);
+	for (i = 0; i < count; i++) {
+		if (found[i].start != app->room_start)
+			continue;
+
+		/* Gives it. */
+		*room = found[i];
+		return 1;
+	}
+
+	/* It is gone. */
+	return 0;
+}
+
+/*
+ * Gives the smallest size of an installation into a free space, in whole
+ * MiB: the ESP, the swap partition and the root of the base system.
+ */
+uint64_t
+inst_free_least_bytes(
+	const struct inst_app *app)
+{
+	uint64_t bytes;
+
+	/* The three partitions, rounded up to the next MiB. */
+	bytes = INST_ESP_BYTES + DISK_SWAP_BYTES + inst_root_needed(app, 1);
+
+	/* Reports the sum in whole MiB. */
+	return (bytes + INST_MIB - 1U) / INST_MIB * INST_MIB;
 }
 
 /* Reports whether a partition is an ESP by its type. */
@@ -384,22 +665,6 @@ inst_part_esp(
 
 	/* The EFI system type. */
 	same = strcasecmp(part->type, KERN_GPT_TYPE_EFI_SYSTEM);
-	if (same == 0)
-		return 1;
-
-	/* Another type. */
-	return 0;
-}
-
-/* Reports whether a partition has zedBSD's unassigned type (made by S4). */
-int
-inst_part_unassigned(
-	const struct inst_part *part)
-{
-	int same;
-
-	/* The unassigned type. */
-	same = strcasecmp(part->type, KERN_GPT_TYPE_ZEDBSD_UNASSIGNED);
 	if (same == 0)
 		return 1;
 
@@ -468,89 +733,6 @@ inst_disk_bytes(
 	return disk->sectors * disk->sector_bytes;
 }
 
-/*
- * Finds the largest free room of a disk on the 1 MiB grid, outside its
- * first and last MiB.  Returns 0 with it, or ENOSPC when it has none.
- */
-int
-inst_largest_gap(
-	const struct inst_disk *disk,
-	const struct inst_probe *probe,
-	uint64_t *start,
-	uint64_t *sectors)
-{
-	uint64_t gap_start[INST_PARTS_MAX + 1U];
-	uint64_t gap_sectors[INST_PARTS_MAX + 1U];
-	int count;
-	int i;
-
-	/* The gaps, and the largest of them. */
-	count = disk_gaps(disk, probe, gap_start, gap_sectors, INST_PARTS_MAX + 1U);
-	*start = 0;
-	*sectors = 0;
-	for (i = 0; i < count; i++) {
-		if (gap_sectors[i] <= *sectors)
-			continue;
-		*start = gap_start[i];
-		*sectors = gap_sectors[i];
-	}
-
-	/* A disk with no gap has no room. */
-	if (*sectors == 0U)
-		return ENOSPC;
-
-	/* Succeeded: the largest gap. */
-	return 0;
-}
-
-/*
- * Places a new partition of a size (and, when asked, a new ESP before it)
- * in the first free room it fits, on the 1 MiB grid.  Returns 0 with the
- * ESP's first sector, the partition's first sector and its size, or
- * ENOSPC.
- */
-int
-inst_place(
-	const struct inst_disk *disk,
-	const struct inst_probe *probe,
-	uint64_t bytes,
-	int with_esp,
-	uint64_t *esp_start,
-	uint64_t *start,
-	uint64_t *sectors)
-{
-	uint64_t gap_start[INST_PARTS_MAX + 1U];
-	uint64_t gap_sectors[INST_PARTS_MAX + 1U];
-	uint64_t esp_sectors;
-	uint64_t wanted;
-	uint64_t grid;
-	int count;
-	int i;
-
-	/* The sizes in sectors, on the grid. */
-	grid = disk_grid(disk);
-	wanted = (bytes / disk->sector_bytes) / grid * grid;
-	esp_sectors = 0;
-	if (with_esp)
-		esp_sectors = INST_ESP_BYTES / disk->sector_bytes;
-	if (wanted == 0U)
-		return EINVAL;
-
-	/* The first gap both fit in (the lowest sectors). */
-	count = disk_gaps(disk, probe, gap_start, gap_sectors, INST_PARTS_MAX + 1U);
-	for (i = 0; i < count; i++) {
-		if (gap_sectors[i] < esp_sectors + wanted)
-			continue;
-		*esp_start = gap_start[i];
-		*start = gap_start[i] + esp_sectors;
-		*sectors = wanted;
-		return 0;
-	}
-
-	/* No gap is large enough. */
-	return ENOSPC;
-}
-
 /* Gives the swap partition of the whole disk's layout: 16 GiB on every disk. */
 uint64_t
 inst_whole_swap_bytes(
@@ -564,25 +746,10 @@ inst_whole_swap_bytes(
 	return DISK_SWAP_BYTES;
 }
 
-/* Gives the swap file's size: the memory's, at most 2 GiB less 4 KiB, whole pages. */
-uint64_t
-inst_swapfile_bytes(
-	const struct inst_app *app)
-{
-	uint64_t bytes;
-
-	/* The memory, within the file's bound. */
-	bytes = app->probe.memory;
-	if (bytes > INST_SWAPFILE_MAX)
-		bytes = INST_SWAPFILE_MAX;
-	return bytes & ~(uint64_t)4095U;
-}
-
 /*
- * Gives the smallest root: the units' size and a tenth, the
- * swap file when one is to be made, the default packages' allowance when
- * they are kept, and 1 GiB to spare.  base_only counts
- * the base system alone (S2 and S5, before the units are chosen).
+ * Gives the smallest root: the units' size and a tenth, the default
+ * packages' allowance when they are kept, and 1 GiB to spare.  base_only
+ * counts the base system alone (S2 to S4, before the units are chosen).
  */
 uint64_t
 inst_root_needed(
@@ -601,12 +768,10 @@ inst_root_needed(
 			bytes = app->catalog.unit[base].bytes;
 	}
 
-	/* With a tenth, the swap file, and the spare. */
+	/* With a tenth and the spare. */
 	bytes += bytes / 10U;
-	if (!base_only && app->whole == 0 && !app->has_swap)
-		bytes += inst_swapfile_bytes(app);
 
-	/* The default packages, when the person keeps them (S2 and S5 count the smallest installation, without). */
+	/* The default packages, when the person keeps them (S2 to S4 count the smallest installation, without). */
 	if (!base_only && app->packages[0] != '\0' && app->packages_chosen)
 		bytes += INST_PACKAGES_BYTES;
 	return bytes + INST_ROOT_SPARE;
@@ -629,8 +794,12 @@ inst_size_parse(
 	while (*text == ' ')
 		text++;
 	number = strtod(text, &end);
-	if (end == text || number <= 0.0)
+
+	/* Nothing read, a negative number, zero and what is not a number. */
+	if (end == text || !(number > 0.0))
 		return EINVAL;
+
+	/* Spaces before the unit. */
 	while (*end == ' ')
 		end++;
 
@@ -652,7 +821,9 @@ inst_size_parse(
 		end++;
 	if (*end != '\0')
 		return EINVAL;
-	if (number * unit > 1.0e18)
+
+	/* Too large for a size, infinity included. */
+	if (!(number * unit <= 1.0e18))
 		return EINVAL;
 
 	/* Succeeded: whole MiB. */
@@ -693,6 +864,30 @@ disk_split(
 	return count;
 }
 
+/* Parses a non-negative decimal integer; returns 1 when valid, 0 otherwise. */
+static int
+disk_decimal(
+	const char *text,
+	long *value)
+{
+	char *end;
+	long parsed;
+
+	/* Requires a leading decimal digit so signs, blanks and empty fields fail. */
+	if (text[0] < '0' || text[0] > '9')
+		return 0;
+
+	/* Converts the full field without trailing characters or overflow. */
+	errno = 0;
+	parsed = strtol(text, &end, 10);
+	if (errno != 0 || *end != '\0' || parsed < 0L)
+		return 0;
+
+	/* Succeeded: stores the parsed decimal value. */
+	*value = parsed;
+	return 1;
+}
+
 /* Copies a text into a buffer, cut to fit with its NUL. */
 static void
 disk_copy(
@@ -723,46 +918,6 @@ disk_answer(
 	return INST_UNKNOWN;
 }
 
-/*
- * Reports whether an existing ESP is enough: a FAT the helper
- * looked into, without zedbsd.cfg or \EFI\ZEDBSD\BOOTX64.EFI, whose
- * fallback loader is known, with room for the loader and 16 MiB.
- *
- * The helper mounted the FAT to look into it, which is what shows that it
- * holds one; the partition's file system type is not asked for, since the
- * kernel names it when the partition appears and an ESP S4 makes is
- * formatted after that.
- */
-static int
-disk_esp_enough(
-	const struct inst_app *app,
-	const struct inst_disk *disk,
-	const struct inst_part *part)
-{
-	int is_esp;
-
-	/* The disk is part of the signature the callers share; the partition decides. */
-	(void)disk;
-
-	/* An ESP holding a FAT. */
-	is_esp = inst_part_esp(part);
-	if (!is_esp)
-		return 0;
-	if (!part->fat)
-		return 0;
-
-	/* Nothing of ours on it, and its fallback loader known. */
-	if (part->cfg != INST_NO || part->zedbsd_loader != INST_NO || part->boot_loader == INST_UNKNOWN)
-		return 0;
-
-	/* Room for the loader and the spare. */
-	if (part->fat_free < app->catalog.loader_bytes + INST_ESP_SPARE)
-		return 0;
-
-	/* The ESP is enough. */
-	return 1;
-}
-
 /* Gives the sectors of 1 MiB on a disk. */
 static uint64_t
 disk_grid(
@@ -770,73 +925,4 @@ disk_grid(
 {
 	/* A MiB of the disk's sectors. */
 	return INST_MIB / disk->sector_bytes;
-}
-
-/*
- * Finds the free room of a disk on the 1 MiB grid, between its first and
- * last MiB, from the lowest sectors.  Returns how many gaps it found.
- */
-static int
-disk_gaps(
-	const struct inst_disk *disk,
-	const struct inst_probe *probe,
-	uint64_t *start,
-	uint64_t *sectors,
-	unsigned most)
-{
-	const struct inst_part *part;
-	uint64_t cursor;
-	uint64_t limit;
-	uint64_t grid;
-	uint64_t next;
-	uint64_t next_end;
-	uint64_t from;
-	uint64_t to;
-	unsigned count;
-	unsigned i;
-
-	/* The room the partitions may take. */
-	grid = disk_grid(disk);
-	if (disk->sectors < 3U * grid)
-		return 0;
-	cursor = grid;
-	limit = (disk->sectors - grid) / grid * grid;
-	count = 0;
-
-	/* From the lowest sectors: each partition after the cursor ends a gap. */
-	while (cursor < limit && count < most) {
-		/* The next partition at or after the cursor (or one that holds it). */
-		next = limit;
-		next_end = limit;
-		for (i = 0; i < disk->part_count; i++) {
-			part = &probe->part[disk->first_part + i];
-			if (part->start + part->sectors <= cursor)
-				continue;
-			if (part->start < next) {
-				next = part->start;
-				next_end = part->start + part->sectors;
-			}
-		}
-
-		/* A partition that began before the cursor leaves no gap before it. */
-		if (next < cursor)
-			next = cursor;
-
-		/* The gap before it, on the grid. */
-		from = (cursor + grid - 1U) / grid * grid;
-		to = next / grid * grid;
-		if (to > from) {
-			start[count] = from;
-			sectors[count] = to - from;
-			count++;
-		}
-
-		/* Past the partition. */
-		if (next >= limit)
-			break;
-		cursor = next_end;
-	}
-
-	/* The gaps found. */
-	return (int)count;
 }

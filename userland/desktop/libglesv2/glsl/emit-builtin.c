@@ -141,6 +141,12 @@ builtin_special(
 	case GLSL_SPECIAL_TEXTURE_OFFSET:
 	case GLSL_SPECIAL_TEXTURE_OFFSET_BIAS:
 	case GLSL_SPECIAL_TEXTURE_LOD_OFFSET:
+	case GLSL_SPECIAL_TEXTURE_PROJ_OFFSET:
+	case GLSL_SPECIAL_TEXTURE_PROJ_OFFSET_BIAS:
+	case GLSL_SPECIAL_TEXTURE_PROJ_LOD_OFFSET:
+	case GLSL_SPECIAL_TEXTURE_GRAD_OFFSET:
+	case GLSL_SPECIAL_TEXTURE_PROJ_GRAD:
+	case GLSL_SPECIAL_TEXTURE_PROJ_GRAD_OFFSET:
 		result = builtin_texture(state, node, arguments, count);
 		return result;
 	case GLSL_SPECIAL_TEXTURE_GATHER:
@@ -150,6 +156,7 @@ builtin_special(
 		return result;
 	case GLSL_SPECIAL_TEXTURE_SIZE:
 	case GLSL_SPECIAL_TEXEL_FETCH:
+	case GLSL_SPECIAL_TEXEL_FETCH_OFFSET:
 		result = builtin_texture_query(state, node, arguments);
 		return result;
 	case GLSL_SPECIAL_TEXTURE_QUERY_LOD:
@@ -174,9 +181,9 @@ builtin_special(
 	case GLSL_SPECIAL_MOD:
 		/* x - y * floor(x / y) is OpFMod (a scalar y spread first). */
 		operands[0] = arguments[0].id;
-		operands[1] = glsl_emit_splat(state, arguments[1].id, type);
-		if (arguments[1].type->kind != GLSL_KIND_SCALAR)
-			operands[1] = arguments[1].id;
+		operands[1] = arguments[1].id;
+		if (arguments[1].type->kind == GLSL_KIND_SCALAR)
+			operands[1] = glsl_emit_splat(state, arguments[1].id, type);
 		result = builtin_value(glsl_emit_op(state, SPV_OP_F_MOD, glsl_emit_type(state, type), operands, 2U), type);
 		return result;
 	case GLSL_SPECIAL_DOT:
@@ -297,7 +304,10 @@ builtin_texture(
 	shadow = (int)sampler->shadow;
 	project = 0;
 	if (special == GLSL_SPECIAL_TEXTURE_PROJ || special == GLSL_SPECIAL_TEXTURE_PROJ_BIAS ||
-	    special == GLSL_SPECIAL_TEXTURE_PROJ_LOD || special == GLSL_SPECIAL_SHADOW_PROJ)
+	    special == GLSL_SPECIAL_TEXTURE_PROJ_LOD || special == GLSL_SPECIAL_SHADOW_PROJ ||
+	    special == GLSL_SPECIAL_TEXTURE_PROJ_OFFSET || special == GLSL_SPECIAL_TEXTURE_PROJ_OFFSET_BIAS ||
+	    special == GLSL_SPECIAL_TEXTURE_PROJ_LOD_OFFSET || special == GLSL_SPECIAL_TEXTURE_PROJ_GRAD ||
+	    special == GLSL_SPECIAL_TEXTURE_PROJ_GRAD_OFFSET)
 		project = 1;
 
 	/* The operands after the coordinate, by the kind of lookup. */
@@ -316,17 +326,27 @@ builtin_texture(
 		lod = arguments[2].id;
 		break;
 	case GLSL_SPECIAL_TEXTURE_GRAD:
+	case GLSL_SPECIAL_TEXTURE_PROJ_GRAD:
 		gradient_x = arguments[2].id;
 		gradient_y = arguments[3].id;
 		break;
+	case GLSL_SPECIAL_TEXTURE_GRAD_OFFSET:
+	case GLSL_SPECIAL_TEXTURE_PROJ_GRAD_OFFSET:
+		gradient_x = arguments[2].id;
+		gradient_y = arguments[3].id;
+		offset = arguments[4].id;
+		break;
 	case GLSL_SPECIAL_TEXTURE_OFFSET:
+	case GLSL_SPECIAL_TEXTURE_PROJ_OFFSET:
 		offset = arguments[2].id;
 		break;
 	case GLSL_SPECIAL_TEXTURE_OFFSET_BIAS:
+	case GLSL_SPECIAL_TEXTURE_PROJ_OFFSET_BIAS:
 		offset = arguments[2].id;
 		bias = arguments[3].id;
 		break;
 	case GLSL_SPECIAL_TEXTURE_LOD_OFFSET:
+	case GLSL_SPECIAL_TEXTURE_PROJ_LOD_OFFSET:
 		lod = arguments[2].id;
 		offset = arguments[3].id;
 		break;
@@ -603,7 +623,7 @@ builtin_query_lod(
 	return result;
 }
 
-/* Emits textureSize and texelFetch, which read the image the sampler holds. */
+/* Emits textureSize, texelFetch and texelFetchOffset, which read the image the sampler holds. */
 static struct emit_value
 builtin_texture_query(
 	struct emit_state *state,
@@ -612,9 +632,10 @@ builtin_texture_query(
 {
 	const struct glsl_type *sampler;
 	struct emit_value result;
-	uint32_t operands[4];
+	uint32_t operands[6];
 	uint32_t image;
 	uint32_t level;
+	unsigned operand_count;
 
 	/* The image, and the level asked for (a rectangle's one level is 0; a buffer has none). */
 	sampler = arguments[0].type;
@@ -668,7 +689,17 @@ builtin_texture_query(
 	/* texelFetch: the texel at the coordinate of the level. */
 	operands[2] = SPV_IMAGE_OPERAND_LOD;
 	operands[3] = level;
-	result = builtin_value(glsl_emit_op(state, SPV_OP_IMAGE_FETCH, glsl_emit_type(state, node->type), operands, 4U), node->type);
+	operand_count = 4U;
+
+	/* texelFetchOffset's constant offset, whose bit comes after the level's. */
+	if (node->builtin->number == GLSL_SPECIAL_TEXEL_FETCH_OFFSET) {
+		operands[2] = SPV_IMAGE_OPERAND_LOD | SPV_IMAGE_OPERAND_CONST_OFFSET;
+		operands[4] = arguments[3].id;
+		operand_count = 5U;
+	}
+
+	/* The fetch. */
+	result = builtin_value(glsl_emit_op(state, SPV_OP_IMAGE_FETCH, glsl_emit_type(state, node->type), operands, operand_count), node->type);
 
 	/* Succeeded: the texel. */
 	return result;

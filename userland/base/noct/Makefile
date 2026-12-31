@@ -97,9 +97,6 @@ PACKAGE_FILES += \
 .PHONY: noct
 noct: $(NOCT_BIN) $(NOCT_MAN)
 
-patch:
-	@:
-
 # The native build: native.mk holds the sources and the definitions that the
 # options below give CMake, and takes the compile flags from here.
 ifeq ($(NOCT_BUILDER),native)

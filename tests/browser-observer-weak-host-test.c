@@ -220,6 +220,15 @@ static const char page_cross[] =
     "steps.push(function () { other.unobserve.call(mine, p); });\n"
     "steps.push(function () { mine.observe(p); other.disconnect.call(mine); });\n";
 
+/* Elements observed and taken out, with no other reference, before the update that is to report them. */
+static const char page_unreported[] =
+    "var seen = { resize: 0, intersection: 0 };\n"
+    "var sizes = new ResizeObserver(function (e) { seen.resize += e.length; });\n"
+    "var meets = new IntersectionObserver(function (e) { seen.intersection += e.length; });\n"
+    "function one(i) { var el = box('u' + i, 20); root.appendChild(el); sizes.observe(el); meets.observe(el); el.remove(); }\n"
+    "steps.push(function () { for (var i = 0; i < 20; i++) one(i); });\n"
+    "steps.push(function () { document.title = 'resize=' + seen.resize + ' intersection=' + seen.intersection; });\n";
+
 /* Counts a check, and says one that failed. */
 static void
 check(int condition, const char *what)
@@ -302,8 +311,14 @@ next_step(struct test_page *page, int stress)
 static void
 collect(const struct test_page *page)
 {
-	vm_heap_collect(page_of(page->view)->heap);
-	vm_heap_collect(page_of(page->view)->heap);
+	struct vm_heap *heap;
+	struct vm_cover cover;
+
+	heap = page_of(page->view)->heap;
+	cover = vm_cover_task_begin(heap);
+	vm_heap_collect_covered(heap, cover);
+	vm_heap_collect_covered(heap, cover);
+	vm_cover_task_end(heap, cover);
 }
 
 /* The page's title, which a step set. */
@@ -518,6 +533,33 @@ test_cross(void)
 	browser_view_destroy(page.view);
 }
 
+/* A target is kept until its first report, and only until then. */
+static void
+test_unreported(void)
+{
+	struct test_page page;
+	struct bind_window *window;
+
+	if (open_page(&page, "unreported", page_unreported) != 0) {
+		check(0, "unreported: the page was loaded");
+		return;
+	}
+	window = page_of(page.view)->window;
+
+	/* The step runs and the collector follows it, before the page's next update. */
+	(void)browser_view_pointer_button(page.view, 700.0f, 500.0f, BROWSER_BUTTON_PRIMARY, 1, 0);
+	(void)browser_view_pointer_button(page.view, 700.0f, 500.0f, BROWSER_BUTTON_PRIMARY, 0, 0);
+	collect(&page);
+	page.steps++;
+	settle(&page);
+	next_step(&page, 0);
+	check_title(&page, "resize=20 intersection=20", "unreported: every target is reported once");
+	collect(&page);
+	check(window->resize_count <= 2U, "unreported: the reported targets are not kept for their size");
+	check(window->intersection_count <= 2U, "unreported: the reported targets are not kept for their intersection");
+	browser_view_destroy(page.view);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -531,7 +573,8 @@ main(int argc, char **argv)
 		{ "callback", test_callback },
 		{ "record", test_record },
 		{ "frame", test_frame },
-		{ "cross", test_cross }
+		{ "cross", test_cross },
+		{ "unreported", test_unreported }
 	};
 	unsigned index;
 	int error;

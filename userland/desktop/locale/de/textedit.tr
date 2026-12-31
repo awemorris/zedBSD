@@ -1,0 +1,104 @@
+# Text Editor's texts in de (domain textedit).
+# The menus (menu.c's tables) and their recent files' line.
+msg	File	Datei
+msg	New	Neu
+msg	Open...	Öffnen...
+msg	Open Recent	Zuletzt benutzt
+msg	Save	Speichern
+msg	Save As...	Speichern unter...
+msg	Close	Schließen
+msg	Quit Text Editor	Texteditor beenden
+msg	Edit	Bearbeiten
+msg	Undo	Rückgängig
+msg	Redo	Wiederholen
+msg	Cut	Ausschneiden
+msg	Copy	Kopieren
+msg	Paste	Einfügen
+msg	Select All	Alles auswählen
+msg	Find...	Suchen...
+msg	Find Next	Weitersuchen
+msg	Find Previous	Rückwärts suchen
+msg	Replace...	Ersetzen...
+msg	View	Darstellung
+msg	Line Numbers	Zeilennummern
+msg	Word Wrap	Zeilenumbruch
+msg	Bigger Text	Größere Schrift
+msg	Smaller Text	Kleinere Schrift
+msg	Actual Size	Originalgröße
+msg	Help	Hilfe
+msg	About Text Editor	Über Texteditor
+msg	No Recent Files	Keine zuletzt benutzten Dateien
+# The window's title and a new document's name (main.c, app.c).
+msg	Text Editor	Texteditor
+msg	{1} — Text Editor	{1} — Texteditor
+msg	Untitled	Unbenannt
+msg	Untitled.txt	Unbenannt.txt
+# The chooser's filters (main.c's table).
+msg	Text Files	Textdateien
+msg	All Files	Alle Dateien
+# The Find and Replace panels (main.c).
+msg	Replace	Ersetzen
+msg	Undo takes back a whole Replace All.	Rückgängig nimmt ein ganzes „Alle ersetzen“ zurück.
+msg	Find	Suchen
+msg	Replace with	Ersetzen durch
+msg	Replace All	Alle ersetzen
+msg	Done	Fertig
+msg	The place found is selected as you type.	Die Fundstelle wird beim Tippen ausgewählt.
+msg	Next	Weiter
+msg	Previous	Zurück
+# The dialogs (app.c te_app_dialog_words).
+msg	Don't Save	Nicht speichern
+msg	Cancel	Abbrechen
+msg	Overwrite	Überschreiben
+msg	OK	OK
+msg	Save changes to "{1}"?	Änderungen an „{1}“ speichern?
+msg	Your changes will be lost if you don't save them.	Ohne Speichern gehen Ihre Änderungen verloren.
+msg	"{1}" changed on disk.	„{1}“ wurde auf dem Datenträger geändert.
+msg	Overwrite it with the text here?	Mit dem Text hier überschreiben?
+msg	"{1}" is read-only.	„{1}“ ist schreibgeschützt.
+msg	It can't be saved in place. Save the text with another name or in another folder.	Es kann nicht an Ort und Stelle gespeichert werden. Speichern Sie den Text unter einem anderen Namen oder in einem anderen Ordner.
+msg	A simple editor of plain text for {1}.	Ein einfacher Editor für reinen Text für {1}.
+# The messages at the bottom of the frame (app.c, edit.c).
+msg	New file	Neue Datei
+msg	Can't open "{1}": {2}	„{1}“ kann nicht geöffnet werden: {2}
+msg	Can't save "{1}": {2}	„{1}“ kann nicht gespeichert werden: {2}
+msg	Can't show the files of "{1}": {2}	Die Dateien von „{1}“ können nicht angezeigt werden: {2}
+msg	Opened as {1}. Saving writes some bytes another way; the characters stay.	Als {1} geöffnet. Beim Speichern werden einige Bytes anders geschrieben; die Zeichen bleiben.
+msg	Opened as {1}	Als {1} geöffnet
+msg	Some bytes aren't valid UTF-8; they are kept as they are.	Einige Bytes sind kein gültiges UTF-8; sie bleiben unverändert.
+msg	That file is read-only. Save with another name.	Diese Datei ist schreibgeschützt. Speichern Sie unter einem anderen Namen.
+msg	Only a file can be opened here.	Hier kann nur eine Datei geöffnet werden.
+msg	The file's name is too long to open.	Der Dateiname ist zu lang zum Öffnen.
+msg	Not enough memory to open this file.	Nicht genügend Arbeitsspeicher, um diese Datei zu öffnen.
+msg	Saved as UTF-8: some characters don't exist in {1}.	Als UTF-8 gespeichert: Einige Zeichen gibt es in {1} nicht.
+msg	Saved	Gespeichert
+msg	"{1}" is no longer there.	„{1}“ ist nicht mehr vorhanden.
+msg	Type the text to find.	Geben Sie den zu suchenden Text ein.
+msg	No matches for "{1}"	Keine Treffer für „{1}“
+plural	Replaced {1} place	Replaced {1} places	{1} Stelle ersetzt	{1} Stellen ersetzt
+msg	No file chooser is available.	Die Dateiauswahl ist nicht verfügbar.
+msg	"{1}" is too large to edit.	„{1}“ ist zu groß zum Bearbeiten.
+msg	"{1}" isn't a plain text file.	„{1}“ ist keine reine Textdatei.
+msg	"{1}" is a folder.	„{1}“ ist ein Ordner.
+msg	Not enough memory to copy.	Nicht genügend Arbeitsspeicher zum Kopieren.
+msg	Not enough memory to paste.	Nicht genügend Arbeitsspeicher zum Einfügen.
+msg	Not enough memory to undo.	Nicht genügend Arbeitsspeicher zum Rückgängigmachen.
+msg	Not enough memory to redo.	Nicht genügend Arbeitsspeicher zum Wiederholen.
+msg	Search wrapped	Suche vom Anfang fortgesetzt
+msg	Not enough memory to replace.	Nicht genügend Arbeitsspeicher zum Ersetzen.
+msg	Not enough memory: some places were not replaced.	Nicht genügend Arbeitsspeicher: Einige Stellen wurden nicht ersetzt.
+msg	Not enough memory: this change can't be undone.	Nicht genügend Arbeitsspeicher: Diese Änderung kann nicht rückgängig gemacht werden.
+msg	Not enough memory.	Nicht genügend Arbeitsspeicher.
+# The line and column at the bottom right (draw.c).
+msg	Ln {1}, Col {2}	Z. {1}, Sp. {2}
+msg	  ({1} selected)	  ({1} ausgewählt)
+# The system's reasons (strerror), said after a failure.
+msg	No such file or directory	Datei oder Verzeichnis nicht gefunden
+msg	Permission denied	Keine Berechtigung
+msg	No space left on device	Kein Speicherplatz mehr auf dem Gerät
+msg	Read-only file system	Dateisystem ist schreibgeschützt
+msg	Input/output error	Ein-/Ausgabefehler
+msg	File exists	Datei existiert bereits
+msg	Is a directory	Ist ein Verzeichnis
+msg	Operation not permitted	Vorgang nicht erlaubt
+msg	Cannot allocate memory	Speicher kann nicht zugewiesen werden

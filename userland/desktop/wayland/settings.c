@@ -14,8 +14,9 @@
  * kl_system_settings_v1, libkeiland/system/kl-system-protocol.h).
  *
  * The store reads desktop.conf once, before the look draws the wallpaper,
- * and writes it once, at the session's end: a thread merges it at the Log
- * Out, and the compositor's end merges what changed since.  Nothing here
+ * and writes what changed a few seconds after the change, so that a power
+ * cut does not lose it: the file I/O thread merges it, as it does at the
+ * Log Out, and the compositor's end merges what is left.  Nothing here
  * waits on the disk during the session: a wallpaper chosen is read and
  * decoded by glass.c's thread, and its result answers the client later.
  *
@@ -47,6 +48,13 @@
 #define SETTINGS_WIRE_TEXT_MAX	4096U
 
 /*
+ * How long after a change the settings are written (ms): the changes made
+ * meanwhile go with it, so that a slider dragged writes the file at most
+ * this often, and a power cut loses no more than this.
+ */
+#define SETTINGS_SAVE_MS	3000U
+
+/*
  * A client's request waiting for the wallpaper glass.c reads: the client
  * (by its number: the client may go meanwhile) and its settings object, the
  * request's number, and whether the wallpaper goes back to its default.
@@ -64,7 +72,9 @@ struct settings_waiting {
 /*
  * The compositor's side of the settings that is not the store: which
  * entries are to be told to the settings objects at the next flush, the
- * serial of the last done, and the request waiting for a wallpaper.  It
+ * serial of the last done, the request waiting for a wallpaper, and the
+ * next write of the file: the store's generation seen last and when the
+ * changes up to it are written (0: nothing to write).  It
  * lives for the process (one desktop runs in it); only the event loop's
  * thread touches it.
  */
@@ -72,10 +82,12 @@ struct settings_state {
 	unsigned announce[KWL_SETTINGS_ENTRIES];
 	uint32_t serial;
 	struct settings_waiting waiting;
+	uint64_t save_generation;
+	uint64_t save_due_ms;
 };
 
 /*
- * The Log Out's merge of the session's settings on the file I/O thread
+ * A merge of the session's settings on the file I/O thread
  * (io.c): the lane's job and the store whose writer it runs (the store
  * lives until kwl_settings_close, which comes after the thread finished).
  */
@@ -89,6 +101,9 @@ struct settings_save_job {
  * the process's life; only the event loop's thread touches it.
  */
 static struct settings_state settings_state;
+
+/* Wakes the loop when the changed settings are to be written (kwl_settings_tick); the event loop's thread only. */
+static struct kwl_timer settings_save_timer;
 
 static void settings_migrate(struct kwl_settings_store *store, const char *old_name, const char *new_name);
 static void settings_apply(struct kwl_server *server, const char *name, int starting);
@@ -119,12 +134,13 @@ static uint32_t settings_result_of(int error);
 static size_t settings_put_string(unsigned char *payload, size_t offset, const char *text);
 static int settings_read_string(const unsigned char *bytes, size_t size, size_t offset, char **text, size_t *next);
 static uint32_t settings_word(const unsigned char *bytes, size_t offset);
+static void settings_save_soon(struct kwl_server *server);
 static int settings_save_give(struct kwl_server *server);
 static void settings_save_run(struct kwl_lane_job *job);
 static void settings_save_done(void *context, struct kwl_lane_job *job);
 static void settings_save_drop(struct kwl_lane_job *job);
 
-/* The operations of the Log Out's merge on the file I/O thread. */
+/* The operations of a merge on the file I/O thread. */
 static const struct kwl_lane_ops settings_save_ops = {
 	settings_save_run,
 	settings_save_done,
@@ -203,7 +219,8 @@ kwl_settings_open(
 
 /*
  * Looks after the settings once a pass: a wallpaper read meanwhile, the
- * sound audiod reported, and the changes to tell the settings objects.
+ * sound audiod reported, the changes to tell the settings objects, and the
+ * file to write.
  */
 void
 kwl_settings_tick(
@@ -226,6 +243,9 @@ kwl_settings_tick(
 
 	/* Tells every settings object what changed. */
 	settings_flush(server);
+
+	/* Writes what changed, a little later. */
+	settings_save_soon(server);
 }
 
 /*
@@ -336,6 +356,43 @@ kwl_settings_number(
 		return ENOENT;
 
 	/* Succeeded: the number. */
+	return 0;
+}
+
+/*
+ * Chooses a setting's value (NULL: the default again), puts it into effect
+ * and tells every settings object.  Returns 0, ENOENT without settings (the
+ * login screen), or the store's refusal.
+ */
+int
+kwl_settings_put(
+	struct kwl_server *server,
+	const char *name,
+	const char *value)
+{
+	int error;
+
+	/* Without settings nothing is kept. */
+	if (server->settings == NULL)
+		return ENOENT;
+
+	/* Puts the choice in the store. */
+	if (value == NULL) {
+		error = kwl_settings_store_reset(server->settings, name);
+	} else {
+		error = kwl_settings_store_choose(server->settings, name, value);
+	}
+
+	/* A choice the store does not take changes nothing. */
+	if (error != 0)
+		return error;
+
+	/* Puts it into effect, and tells every settings object. */
+	settings_apply(server, name, 0);
+	settings_mark(server, name);
+	settings_flush(server);
+
+	/* Succeeded: the setting is in effect. */
 	return 0;
 }
 
@@ -628,6 +685,14 @@ settings_apply(
 	differs = strcmp(name, "touchpad.acceleration");
 	if (differs == 0) {
 		settings_apply_number(server, name, &server->touchpad_acceleration);
+		kwl_input_touchpads_changed(server);
+		return;
+	}
+
+	/* The touch pads' scrolling's speed. */
+	differs = strcmp(name, "touchpad.scroll-speed");
+	if (differs == 0) {
+		settings_apply_number(server, name, &server->touchpad_scroll_speed);
 		kwl_input_touchpads_changed(server);
 		return;
 	}
@@ -1366,11 +1431,11 @@ settings_change(
 		return applied;
 	}
 
-	/* Puts any other setting in the store. */
+	/* Puts any other setting in the store (a reset has no value), and into effect. */
 	if (reset) {
-		error = kwl_settings_store_reset(server->settings, name);
+		error = kwl_settings_put(server, name, NULL);
 	} else {
-		error = kwl_settings_store_choose(server->settings, name, value);
+		error = kwl_settings_put(server, name, value);
 	}
 
 	/* Answers a change the store refused with its reason. */
@@ -1378,11 +1443,6 @@ settings_change(
 		applied = settings_result_of(error);
 		return applied;
 	}
-
-	/* Puts the setting into effect, and tells every settings object. */
-	settings_apply(server, name, 0);
-	settings_mark(server, name);
-	settings_flush(server);
 
 	/* Succeeded: the setting is in effect. */
 	return KL_SYSTEM_RESULT_OK;
@@ -1773,6 +1833,45 @@ settings_word(
 }
 
 /*
+ * Has the file take the settings SETTINGS_SAVE_MS after the first change it
+ * does not hold, on the file I/O thread.  Without that thread they are
+ * written at the Log Out and at the compositor's end alone, so that the
+ * loop never waits for the disk; a write that failed is tried again with
+ * the next change, and there.
+ */
+static void
+settings_save_soon(
+	struct kwl_server *server)
+{
+	uint64_t now;
+	int error;
+
+	/* The first change since the last write starts the wait. */
+	now = kwl_milliseconds();
+	if (server->settings->generation != settings_state.save_generation) {
+		settings_state.save_generation = server->settings->generation;
+		if (settings_state.save_due_ms == 0U)
+			settings_state.save_due_ms = now + SETTINGS_SAVE_MS;
+	}
+
+	/* Nothing to write. */
+	if (settings_state.save_due_ms == 0U)
+		return;
+
+	/* The time came: the thread writes them, or the write before still runs and they wait once more. */
+	if (now >= settings_state.save_due_ms) {
+		settings_state.save_due_ms = 0U;
+		error = settings_save_give(server);
+		if (error == EBUSY)
+			settings_state.save_due_ms = now + SETTINGS_SAVE_MS;
+	}
+
+	/* The loop comes back then. */
+	if (settings_state.save_due_ms != 0U)
+		kwl_timer_wake_at(server, &settings_save_timer, "settings-save", settings_state.save_due_ms);
+}
+
+/*
  * Gives the session's settings to the file I/O thread to merge into
  * desktop.conf.  Returns 0 (given, or nothing to write), ENOTSUP when the
  * thread does not run or the job has no memory (the caller writes them
@@ -1829,7 +1928,7 @@ settings_save_run(
 	kwl_settings_store_save_run(&job->store->writer);
 }
 
-/* Takes the Log Out's merge that ran, on the event loop's thread: logged. */
+/* Takes a merge that ran, on the event loop's thread: the settings written are the file's from now on. */
 static void
 settings_save_done(
 	void *context,
@@ -1839,9 +1938,12 @@ settings_save_done(
 
 	(void)context;
 
-	/* How it went, for the tests (kwl_settings_close takes the settings written). */
+	/* How it went, for the tests. */
 	job = (struct settings_save_job *)lane_job;
-	printf("KWL SETTINGS logout-saved by=io-file error=%d\n", job->store->writer.error);
+	printf("KWL SETTINGS saved by=io-file count=%u error=%d\n", job->store->writer.count, job->store->writer.error);
+
+	/* The writer is free for the next. */
+	kwl_settings_store_save_taken(job->store);
 
 	/* The record. */
 	free(job);

@@ -30,7 +30,9 @@ is used.
 .I format
 and the following arguments are as for
 .BR printf (3).
-The message text is cut at 768 bytes and the whole line at 1023 bytes.
+The message text is cut at 1791 bytes and the whole line at 2047 bytes; when cut, the end is replaced with
+.B ...
+without splitting a UTF-8 character.
 .B vsyslog
 is the same with a
 .B va_list

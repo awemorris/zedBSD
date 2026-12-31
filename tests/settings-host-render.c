@@ -21,13 +21,19 @@
  *   --cloud-result=R   how a change of an account's uses ends (ok, sign-in, failed, offline, hold)
  *   --lang=CODE        draw in a language of userland/desktop/locale (default English)
  *   --dark             select dark appearance
+ *   --glass            draw on the compositor's glass: the ground clear, the panes tinted
  *
  * Actions:
  *   move=X,Y  click=X,Y  scroll=PIXELS  key=CODE[:MODS]  control=N
+ *   repeat=CODE (a held key's repeat)
  *   action=N  draw=PATH  hits  state  cloud=EVENT (settings-host-stubs.c)
+ *   raw=PATH  (the frame with its alpha: R, G, B, A bytes, premultiplied)
+ *   panels    (the parts of the frame that stand on the glass)
  */
 
 #include "settings.h"
+
+#include "ui/internal.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -90,14 +96,41 @@ host_write_ppm(const char *path, const uint32_t *pixels, int width, int height)
 	return 0;
 }
 
+/* Writes a frame as it is handed to the compositor: four bytes a pixel, premultiplied. */
+static int
+host_write_raw(const char *path, const uint32_t *pixels, int width, int height)
+{
+	FILE *file;
+	unsigned char rgba[4];
+	int index;
+
+	file = fopen(path, "wb");
+	if (file == NULL)
+		return -1;
+	for (index = 0; index < width * height; index++) {
+		rgba[0] = (unsigned char)(pixels[index] >> 16);
+		rgba[1] = (unsigned char)(pixels[index] >> 8);
+		rgba[2] = (unsigned char)pixels[index];
+		rgba[3] = (unsigned char)(pixels[index] >> 24);
+		fwrite(rgba, 1, 4, file);
+	}
+	fclose(file);
+	return 0;
+}
+
 int
 main(int argc, char **argv)
 {
+	struct se_panel panels[SE_PANELS];
+	size_t panel_count;
+	size_t panel;
+	int glass;
 	static struct se_app app;
 	static struct kl_text text;
 	struct kl_canvas canvas;
 	struct se_titlebar_state titlebar;
 	struct se_event wheel;
+	struct se_event held;
 	struct se_menu_state menu;
 	const struct se_page *page;
 	const char *font;
@@ -128,6 +161,7 @@ main(int argc, char **argv)
 	cloud_scene = "three";
 	cloud_result = "ok";
 	language = NULL;
+	glass = 0;
 	for (index = 1; index < argc && strncmp(argv[index], "--", 2) == 0; index++) {
 		if (strncmp(argv[index], "--font=", 7) == 0)
 			font = argv[index] + 7;
@@ -145,8 +179,11 @@ main(int argc, char **argv)
 			cloud_result = argv[index] + 15;
 		if (strcmp(argv[index], "--dark") == 0) {
 			host_set_appearance(KL_APPEARANCE_DARK);
+			keiui_theme_set(KL_APPEARANCE_DARK, KL_ACCENT_BLUE);
 			se_palette_set();
 		}
+		if (strcmp(argv[index], "--glass") == 0)
+			glass = 1;
 		if (strncmp(argv[index], "--page=", 7) == 0) {
 			page = se_page_find(argv[index] + 7);
 			if (page != NULL)
@@ -175,6 +212,7 @@ main(int argc, char **argv)
 	(void)snprintf(app.about.graphics, sizeof(app.about.graphics), "%s", "Host test (no GPU)");
 	(void)snprintf(app.about.display, sizeof(app.about.display), "%dx%d", width, height);
 	app.now = 3723000U;
+	app.glass = glass;
 	host_network_fake(&app, scenario);
 	host_cloud_fake(cloud_scene, cloud_result);
 
@@ -206,6 +244,11 @@ main(int argc, char **argv)
 		if (app.system != NULL)
 			se_system_poll(&app);
 		se_cloud_poll(&app);
+		/* A list of licenses or a text being read is taken before the next action. */
+		while (se_licenses_wait(&app) >= 0) {
+			(void)usleep(2000);
+			se_licenses_poll(&app);
+		}
 		if (app.dirty != 0)
 			se_ui_draw(&app, &canvas);
 		if (sscanf(argv[index], "move=%d,%d", &x, &y) == 2) {
@@ -227,6 +270,13 @@ main(int argc, char **argv)
 		} else if (sscanf(argv[index], "key=%u", &code) == 1) {
 			host_event(&app, SE_EVENT_KEY, 0, 0, 0, 1, code, 0);
 			host_event(&app, SE_EVENT_KEY, 0, 0, 0, 0, code, 0);
+		} else if (sscanf(argv[index], "repeat=%u", &code) == 1) {
+			memset(&held, 0, sizeof(held));
+			held.type = SE_EVENT_KEY;
+			held.pressed = 1;
+			held.repeat = 1;
+			held.key = code;
+			se_ui_event(&app, &held);
 		} else if (sscanf(argv[index], "control=%u", &code) == 1) {
 			for (x = app.hit_count - 1; x >= 0; x--) {
 				if (app.hits[x].kind == SE_HIT_CONTROL && app.hits[x].index == (int)code)
@@ -261,6 +311,17 @@ main(int argc, char **argv)
 			error = host_write_ppm(argv[index] + 5, pixels, width, height);
 			if (error != 0)
 				return 1;
+		} else if (strncmp(argv[index], "raw=", 4) == 0) {
+			error = host_write_raw(argv[index] + 4, pixels, width, height);
+			if (error != 0)
+				return 1;
+		} else if (strcmp(argv[index], "panels") == 0) {
+			panel_count = se_ui_panels(&app, panels, SE_PANELS);
+			for (panel = 0; panel < panel_count; panel++)
+				printf("%d,%d,%d,%d,%d\n",
+					panels[panel].rect.x, panels[panel].rect.y,
+					panels[panel].rect.width, panels[panel].rect.height,
+					(int)panels[panel].radius);
 		} else if (strcmp(argv[index], "hits") == 0) {
 			for (x = 0; x < app.hit_count; x++)
 				printf("HIT kind=%u index=%d x=%d y=%d w=%d h=%d\n",

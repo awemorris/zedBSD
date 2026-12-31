@@ -29,6 +29,8 @@
 #include <complex.h>
 #include <math.h>
 
+#include "src/libc/math/math-internal.h"
+
 /*
  * The compiler may fuse a product and a sum into one instruction, which would
  * change the rounding the formulas below were chosen for.
@@ -50,6 +52,10 @@
  */
 #define LIBC_COMPLEX_TANH_LIMIT 22.0
 
+static LIBM_NOINLINE double complex libm_ccosh_core(double complex z);
+static LIBM_NOINLINE double complex libm_csinh_core(double complex z);
+static LIBM_NOINLINE double complex libm_ctanh_core(double complex z);
+
 /*
  * Returns the hyperbolic cosine of a complex value.
  *
@@ -57,6 +63,144 @@
  */
 double complex
 ccosh(
+	double complex z)
+{
+	/* Evaluates the core in round-to-nearest and restores the caller's mode. */
+	return __libm_guard_unary_complex(libm_ccosh_core, z);
+}
+
+/*
+ * Returns the hyperbolic sine of a complex value.
+ *
+ * C17 G.6.2.5.  The rules run from the most special to the general case.
+ */
+double complex
+csinh(
+	double complex z)
+{
+	/* Evaluates the core in round-to-nearest and restores the caller's mode. */
+	return __libm_guard_unary_complex(libm_csinh_core, z);
+}
+
+/*
+ * Returns the hyperbolic tangent of a complex value.
+ *
+ * C17 G.6.2.6 and C23 (N2310) G.6.2.6.  The rules run from the most special
+ * to the general case.
+ */
+double complex
+ctanh(
+	double complex z)
+{
+	/* Evaluates the core in round-to-nearest and restores the caller's mode. */
+	return __libm_guard_unary_complex(libm_ctanh_core, z);
+}
+
+/*
+ * Returns the cosine of a complex value.
+ *
+ * C17 G.6: ccos(z) = ccosh(iz), so the special values are those of ccosh.
+ */
+double complex
+ccos(
+	double complex z)
+{
+	double complex result;
+	double complex rotated;
+	double x;
+	double y;
+
+	/* Splits z into its parts. */
+	x = __real__ z;
+	y = __imag__ z;
+
+	/* Multiplies z by i: i(x + iy) = -y + ix. */
+	rotated = CMPLX(-y, x);
+
+	/* Takes the hyperbolic cosine of the rotated value. */
+	result = ccosh(rotated);
+
+	/* Succeeded: the cosine of z. */
+	return result;
+}
+
+/*
+ * Returns the sine of a complex value.
+ *
+ * C17 G.6: csin(z) = -i csinh(iz), so the special values come from csinh.
+ */
+double complex
+csin(
+	double complex z)
+{
+	double complex result;
+	double complex rotated;
+	double complex hyperbolic;
+	double x;
+	double y;
+	double real_part;
+	double imaginary_part;
+
+	/* Splits z into its parts. */
+	x = __real__ z;
+	y = __imag__ z;
+
+	/* Multiplies z by i: i(x + iy) = -y + ix. */
+	rotated = CMPLX(-y, x);
+
+	/* Takes the hyperbolic sine of the rotated value. */
+	hyperbolic = csinh(rotated);
+
+	/* Multiplies the result by -i: -i(a + ib) = b - ia. */
+	real_part = __imag__ hyperbolic;
+	imaginary_part = -(__real__ hyperbolic);
+	result = CMPLX(real_part, imaginary_part);
+
+	/* Succeeded: the sine of z. */
+	return result;
+}
+
+/*
+ * Returns the tangent of a complex value.
+ *
+ * C17 G.6: ctan(z) = -i ctanh(iz), so the special values come from ctanh.
+ */
+double complex
+ctan(
+	double complex z)
+{
+	double complex result;
+	double complex rotated;
+	double complex hyperbolic;
+	double x;
+	double y;
+	double real_part;
+	double imaginary_part;
+
+	/* Splits z into its parts. */
+	x = __real__ z;
+	y = __imag__ z;
+
+	/* Multiplies z by i: i(x + iy) = -y + ix. */
+	rotated = CMPLX(-y, x);
+
+	/* Takes the hyperbolic tangent of the rotated value. */
+	hyperbolic = ctanh(rotated);
+
+	/* Multiplies the result by -i: -i(a + ib) = b - ia. */
+	real_part = __imag__ hyperbolic;
+	imaginary_part = -(__real__ hyperbolic);
+	result = CMPLX(real_part, imaginary_part);
+
+	/* Succeeded: the tangent of z. */
+	return result;
+}
+
+/*
+ * Computes ccosh(z) in round-to-nearest.
+ */
+static LIBM_NOINLINE double complex
+libm_ccosh_core(
 	double complex z)
 {
 	double complex result;
@@ -177,12 +321,10 @@ ccosh(
 }
 
 /*
- * Returns the hyperbolic sine of a complex value.
- *
- * C17 G.6.2.5.  The rules run from the most special to the general case.
+ * Computes csinh(z) in round-to-nearest.
  */
-double complex
-csinh(
+static LIBM_NOINLINE double complex
+libm_csinh_core(
 	double complex z)
 {
 	double complex result;
@@ -297,13 +439,10 @@ csinh(
 }
 
 /*
- * Returns the hyperbolic tangent of a complex value.
- *
- * C17 G.6.2.6 and C23 (N2310) G.6.2.6.  The rules run from the most special
- * to the general case.
+ * Computes ctanh(z) in round-to-nearest.
  */
-double complex
-ctanh(
+static LIBM_NOINLINE double complex
+libm_ctanh_core(
 	double complex z)
 {
 	double complex result;
@@ -424,105 +563,5 @@ ctanh(
 	result = CMPLX(real_part, imaginary_part);
 
 	/* Succeeded: the hyperbolic tangent of z. */
-	return result;
-}
-
-/*
- * Returns the cosine of a complex value.
- *
- * C17 G.6: ccos(z) = ccosh(iz), so the special values are those of ccosh.
- */
-double complex
-ccos(
-	double complex z)
-{
-	double complex result;
-	double complex rotated;
-	double x;
-	double y;
-
-	/* Splits z into its parts. */
-	x = __real__ z;
-	y = __imag__ z;
-
-	/* Multiplies z by i: i(x + iy) = -y + ix. */
-	rotated = CMPLX(-y, x);
-
-	/* Takes the hyperbolic cosine of the rotated value. */
-	result = ccosh(rotated);
-
-	/* Succeeded: the cosine of z. */
-	return result;
-}
-
-/*
- * Returns the sine of a complex value.
- *
- * C17 G.6: csin(z) = -i csinh(iz), so the special values come from csinh.
- */
-double complex
-csin(
-	double complex z)
-{
-	double complex result;
-	double complex rotated;
-	double complex hyperbolic;
-	double x;
-	double y;
-	double real_part;
-	double imaginary_part;
-
-	/* Splits z into its parts. */
-	x = __real__ z;
-	y = __imag__ z;
-
-	/* Multiplies z by i: i(x + iy) = -y + ix. */
-	rotated = CMPLX(-y, x);
-
-	/* Takes the hyperbolic sine of the rotated value. */
-	hyperbolic = csinh(rotated);
-
-	/* Multiplies the result by -i: -i(a + ib) = b - ia. */
-	real_part = __imag__ hyperbolic;
-	imaginary_part = -(__real__ hyperbolic);
-	result = CMPLX(real_part, imaginary_part);
-
-	/* Succeeded: the sine of z. */
-	return result;
-}
-
-/*
- * Returns the tangent of a complex value.
- *
- * C17 G.6: ctan(z) = -i ctanh(iz), so the special values come from ctanh.
- */
-double complex
-ctan(
-	double complex z)
-{
-	double complex result;
-	double complex rotated;
-	double complex hyperbolic;
-	double x;
-	double y;
-	double real_part;
-	double imaginary_part;
-
-	/* Splits z into its parts. */
-	x = __real__ z;
-	y = __imag__ z;
-
-	/* Multiplies z by i: i(x + iy) = -y + ix. */
-	rotated = CMPLX(-y, x);
-
-	/* Takes the hyperbolic tangent of the rotated value. */
-	hyperbolic = ctanh(rotated);
-
-	/* Multiplies the result by -i: -i(a + ib) = b - ia. */
-	real_part = __imag__ hyperbolic;
-	imaginary_part = -(__real__ hyperbolic);
-	result = CMPLX(real_part, imaginary_part);
-
-	/* Succeeded: the tangent of z. */
 	return result;
 }

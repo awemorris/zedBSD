@@ -111,7 +111,10 @@ struct i915_xd_sink {
  * memory's levels and latencies (the plan fills in the pipe's pixel rate
  * and line total), the plane's buffer size, the pipe's frame start delay,
  * and the slices and weights the other pipes have in the display buffer
- * now (this pipe's entries are not read).
+ * now (this pipe's entries are not read).  Also the CD clock (kHz, 0:
+ * none) and the voltage level another pipe needs, which this plan takes at
+ * least, and whether a running CD clock and level that are enough are
+ * taken as they are.
  */
 struct i915_xd_plan_input {
 	unsigned kind;
@@ -132,6 +135,9 @@ struct i915_xd_plan_input {
 	unsigned frame_start_delay;
 	uint8_t pipe_slices[4];
 	uint16_t pipe_weight[4];
+	uint32_t clock_floor_khz;
+	uint8_t clock_floor_level;
+	int clock_at_least;
 };
 
 /*
@@ -179,6 +185,22 @@ struct i915_xd_plan {
 	uint8_t min_voltage;
 	uint8_t voltage;
 	unsigned refused;
+};
+
+/*
+ * The CD clock one pipe needs: what its pixels need, what the memory read
+ * bandwidth needs, the larger of the two, the table's step that gives it
+ * with its VCO, the voltage level the port needs and the level of the step
+ * with the port's.
+ */
+struct i915_xd_clock_need {
+	uint32_t crtc_khz;
+	uint32_t bandwidth_khz;
+	uint32_t min_khz;
+	uint32_t step_khz;
+	uint32_t vco_khz;
+	uint8_t port_level;
+	uint8_t level;
 };
 
 /* The phases of a screen: off, planned, powered, linked (the port is up), lit, and retained after a stop not confirmed. */
@@ -356,6 +378,15 @@ struct i915_xd_update_report {
 
 unsigned drv_i915_xd_screen_plan_link(const struct i915_xd_plan_input *input, struct i915_xd_plan *plan);
 unsigned drv_i915_xd_screen_plan_check(const struct i915_xd_plan_input *input, struct i915_xd_plan *plan);
+
+/*
+ * Computes the CD clock a pipe needs, for a pixel clock, the plane's bytes
+ * per pixel, the port's link rate, the CD clock now (its reference and
+ * bypass clock are read) and the highest step.  Returns I915_XD_PLAN_OK, or
+ * I915_XD_PLAN_CDCLK with step_khz 0 when no step gives it.
+ */
+unsigned drv_i915_xd_screen_clock_need(const struct i915_xd_platform *platform, const struct i915_xd_cdclk *now, uint32_t max_khz, uint32_t pixel_khz, unsigned cpp, uint32_t rate_khz, struct i915_xd_clock_need *need);
+
 unsigned drv_i915_xd_screen_plan(const struct i915_xd_plan_input *input, struct i915_xd_plan *plan);
 const char *drv_i915_xd_screen_refusal_name(unsigned refused);
 void drv_i915_xd_screen_update(struct i915_xd_io *io, const struct i915_xd_update *update, const struct i915_xd_update_hooks *hooks, struct i915_xd_update_report *report);

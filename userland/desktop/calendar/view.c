@@ -12,17 +12,18 @@
  * reaching the window's edges, with no ground between (the desktop shows
  * through); on an opaque window, white cards on a quiet blue ground.  At
  * the left the sidebar -- the places (Month View, Today, Search,
- * Settings), the calendars with their colors to show or hide, and a small
- * card of encouragement; in the middle the bar of the view (back and
+ * Settings) and the calendars with their colors to show or hide; in the
+ * middle the bar of the view (back and
  * forward a month, Today, Month / Week / Day, the search) over the months
  * one under another, Sunday's column a faint red and Saturday's a faint
  * blue, today in the accent, each day's events as small pills of their
  * calendar's color and its memos as outlined pills with a note; at the
- * right the panel to add an event -- a card for each kind with its icon in
- * 3D, to drag onto a date -- over the application's one memo (dragged by
- * its header onto a date, a copy is kept there as a memo) and the day
- * chosen: a small desk calendar in 3D, the date, and its events and memos
- * in full.  An item opens in the editor (to change, keep or delete it)
+ * right the panel to add an event -- a card for each kind with its line
+ * picture in its calendar's color (icons.h), to drag onto a date -- over
+ * the application's one memo (dragged by its header onto a date, a copy is
+ * kept there as a memo) and the day chosen: the day's number in a circle
+ * of the accent, the date, and its events and memos in full.  An item
+ * opens in the editor (to change, keep or delete it)
  * with a double click or tap on its pill in the months, or a click on its
  * row in the card of the day, the week or the day (ws155-p006); a click or
  * tap on a day where it has no item -- in the months, the week or the day
@@ -34,14 +35,19 @@
  * A window too narrow for the panel shows the editor as a card over the
  * months, which takes every click on them while it is open.
  *
- * The motion is little and calm: the small desk calendar's page turns
- * over when the day chosen changes, and the cell something is dropped on
- * sinks for a moment.  Nothing moves by itself; with the motion reduced,
- * every change is at once.
+ * The motion is little and calm: the cell something is dropped on sinks
+ * for a moment.  Nothing moves by itself; with the motion reduced, every
+ * change is at once.
  */
 
 #include "calendar.h"
+#include "labels.h"
+#include "editor.h"
 #include "event-text.h"
+#include "icons.h"
+#include "model.h"
+#include "side.h"
+#include "undo.h"
 
 #include "userland/desktop/typed-log.h"
 
@@ -62,65 +68,79 @@
 #define CAL_SIDEBAR		212
 #define CAL_PANEL		300
 #define CAL_MAIN_LEAST		544
-#define CAL_OVER_INSET		12
-#define CAL_OVER_WIDTH		300
 
 /* The widths under which the panel, and then the sidebar, are not shown. */
 #define CAL_NO_PANEL		1020
 #define CAL_NO_SIDEBAR		760
 
 /* The months: the bar over them, the days' row, a month's heading, the margin, the least height of a cell. */
-#define CAL_TOPBAR		60
 #define CAL_WEEKDAYS		30
 #define CAL_HEADING		52
 #define CAL_GRID_PAD		12
 #define CAL_CELL_MIN		84
 
+/* The line under the days' names: its height. */
+#define CAL_NOTE		22
+
+/*
+ * The sidebar: where its scrolling part starts under the line after the
+ * places, a calendar's row and the step to the next, an account's heading,
+ * the room under the last row, and the room of an account's mark.
+ */
+#define CAL_SIDE_PLACES		12
+#define CAL_SIDE_TOP		95
+
 /* An event's pill: its height and the space between. */
 #define CAL_PILL		18
 #define CAL_PILL_GAP		3
 
-/* The panel's cards of the kinds of event, and the size of their icons. */
-#define CAL_KIND_HEIGHT		108
-#define CAL_ICON		56
+/*
+ * The panel's cards of the kinds of event: the box of their pictures and the
+ * middle of it under a card's top; the box of the picture that follows a drag.
+ */
+#define CAL_KIND_ICON		30
+#define CAL_KIND_ICON_MIDDLE	34
+#define CAL_GHOST_ICON		26
 
-/* The 3D target's factor over the picture, and the desk calendar's distance from the camera. */
-#define CAL_SUPERSAMPLE		2
-#define CAL_DESK_DISTANCE	6.4f
-
-/* The motion's times: a page's turn, a cell's sink, a frame while something moves. */
-#define CAL_FLIP_US		560000U
+/* The motion's times: a cell's sink, a frame while something moves. */
 #define CAL_SINK_US		300000U
 #define CAL_MOVING_MS		16
 
-/* The memo: its header's and its words' heights, and the small desk calendar of the day chosen. */
+/* The memo: its header's and its words' heights. */
 #define CAL_MEMO_HEADER		30
 #define CAL_MEMO_HEIGHT		150
 #define CAL_MEMO_LEAST		60
-#define CAL_DAY_MIN		(CAL_DAY_DESK_HEIGHT + 44)
-#define CAL_DAY_DESK_WIDTH	76
-#define CAL_DAY_DESK_HEIGHT	88
+
+/*
+ * The card of the day chosen: its header's height, the height the memo leaves
+ * it, the least height it is drawn at (its first line under the header, and a
+ * little room below), and the middle and radius of the circle of the day's
+ * number.
+ */
+#define CAL_DAY_HEADER		88
+#define CAL_DAY_MIN		(CAL_DAY_HEADER + 44)
+#define CAL_DAY_LEAST		(CAL_DAY_HEADER + 24)
+#define CAL_DAY_CIRCLE_X	42
+#define CAL_DAY_CIRCLE_Y	50
+#define CAL_DAY_CIRCLE_RADIUS	24
 
 /* How far a press on a kind's card moves before it is a drag, and how long a notice shows. */
 #define CAL_DRAG_START		6.0
 #define CAL_NOTICE_US		4000000U
 
-/* A page's picture. */
-#define CAL_PAGE_WIDTH		240
-#define CAL_PAGE_HEIGHT		272
+/* The key code of Z. */
+#define VIEW_KEY_Z		44U
 
 /* The most events a cell lists. */
 #define CAL_DAY_EVENTS		16U
 
-/* The widgets' ids. */
+/* The widgets' ids; the sidebar's calendars take 5, 8, 9 and 21 (side.h). */
 #define CAL_ID_PREVIOUS		1U
 #define CAL_ID_NEXT		2U
 #define CAL_ID_TODAY		3U
 #define CAL_ID_SEGMENT		4U
 #define CAL_ID_MORE		6U
 #define CAL_ID_PLACE		7U
-#define CAL_ID_LIST		8U
-#define CAL_ID_ADD_LIST		9U
 #define CAL_ID_GRID		10U
 #define CAL_ID_CELL		11U
 #define CAL_ID_KIND		12U
@@ -128,38 +148,20 @@
 #define CAL_ID_MEMO_GRIP	14U
 #define CAL_ID_MEMO_TEXT	15U
 #define CAL_ID_DAY_ITEM		16U
-#define CAL_ID_EDIT_TITLE	17U
-#define CAL_ID_EDIT_START	18U
-#define CAL_ID_EDIT_END		19U
-#define CAL_ID_EDIT_ALL_DAY	20U
-#define CAL_ID_EDIT_LIST	21U
-#define CAL_ID_EDIT_SAVE	22U
-#define CAL_ID_EDIT_DELETE	23U
-#define CAL_ID_EDIT_CANCEL	24U
 #define CAL_ID_LIST_ITEM	25U
-#define CAL_ID_EDIT_VEIL	26U
 #define CAL_ID_DAY_BLANK	27U
-#define CAL_ID_EDIT_DATE	28U
-#define CAL_ID_EDIT_TEXT	29U
 #define CAL_ID_PANE		0xfd00U
 
-/* The editor's date field, and what it places from the bottom of the editor: the calendars and the buttons. */
-#define CAL_DATE_WIDTH		112
-#define CAL_EDIT_LISTS		98
-#define CAL_EDIT_BUTTONS	32
 
-/* The years a date written in the editor may be in. */
-#define CAL_EDIT_YEAR_FIRST	1900
-#define CAL_EDIT_YEAR_LAST	2999
 
 /* What is under a point in a month's cell: no item, an item's pill, or "+N more". */
 #define VIEW_PILL_NONE		0
 #define VIEW_PILL_ITEM		1
 #define VIEW_PILL_MORE		2
 
-/* The new event's hours: from 9 to 10. */
-#define CAL_NEW_START		(9 * 60)
-#define CAL_NEW_END		(10 * 60)
+/* The part of a title's room that a change's mark takes. */
+#define VIEW_MARK_ROOM		12
+
 
 /* The colors: the ground (the dark appearance's is the theme's), the cards, Sunday's and Saturday's, the text of their numbers. */
 #define CAL_COLOR_GROUND_TOP	kl_theme_choose(KL_RGB(0xeef4fd), kl_theme_default()->ground_top)
@@ -172,22 +174,6 @@
 #define CAL_COLOR_SATURDAY	KL_RGBA(0x2f7cf6U, 12)
 #define CAL_COLOR_SUNDAY_TEXT	KL_RGB(0xd2434a)
 #define CAL_COLOR_SATURDAY_TEXT	KL_RGB(0x2b6fd6)
-#define CAL_COLOR_WHITE		KL_RGB(0xffffff)
-#define CAL_COLOR_SURFACE	kl_theme_choose(KL_RGB(0xffffff), KL_RGB(0x23272f))
-
-/*
- * One item of a day: an event or a memo kept there (its words), its time
- * as words (empty for all day), its calendar, and its index in the store.
- */
-struct view_entry {
-	const char *title;
-	char time[16];
-	enum cal_list list;
-	const char *memo;
-	long index;
-	int start;
-	int all_day;
-};
 
 /* Where the parts of a frame are. */
 struct view_layout {
@@ -196,6 +182,7 @@ struct view_layout {
 	struct kl_rect panel;
 	struct kl_rect topbar;
 	struct kl_rect weekdays;
+	struct kl_rect note;
 	struct kl_rect grid;
 };
 
@@ -208,8 +195,6 @@ static const char *const view_kinds[] = { "Work", "Personal", "Study", "Family" 
 static const char *const view_kind_lines[] = { "Meeting, Task, Deadline", "Health, Hobby, Errand", "Class, Exam, Reading", "Birthday, School, Trip" };
 static const enum cal_list view_kind_lists[] = { CAL_WORK, CAL_PERSONAL, CAL_STUDY, CAL_FAMILY };
 
-/* The titles of a new event, by calendar. */
-static const char *const view_new_titles[CAL_LISTS] = { "New Work Event", "New Personal Event", "New Family Event", "New Study Event" };
 
 /* The views of the bar. */
 static const char *const view_segments[] = { "Month", "Week", "Day" };
@@ -229,34 +214,26 @@ static const struct pn_spec view_pane_specs[2] = {
 	{ "calendar.pane.calendars", PN_LEFT, 180, 320 }
 };
 
-static const struct pn_look *view_look(const struct cal_view *view);
 static void view_layout(const struct cal_view *view, int width, int height, struct view_layout *layout);
 static void view_card(const struct cal_view *view, const struct kl_style *style, const struct kl_rect *rect, kl_color veil);
 static void view_ground(struct cal_view *view, const struct kl_style *style, const struct view_layout *layout, int width, int height);
 static void view_ground_draw(const struct cal_view *view, const struct kl_style *style, const struct view_layout *layout, int width, int height);
 static void view_redraw_day(struct cal_view *view, const struct cal_date *before);
 static void view_sidebar(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
+static void view_unhide(struct cal_view *view, unsigned list);
 static void view_topbar(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
 static void view_weekdays(const struct kl_style *style, const struct kl_rect *area);
+static int view_month_heading(const struct kl_style *style, int x, int y, const struct cal_date *first);
+static void view_list_heading(const struct cal_view *view, const struct kl_style *style, const struct kl_rect *area);
 static void view_grid(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
 static void view_cell(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *cell, const struct kl_rect *band, const struct cal_date *date, int inside, uint64_t now_us);
 static void view_panel(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
-static void view_desk(struct cal_view *view, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
-static int view_page(struct cal_view *view, const struct kl_style *style, int index, const struct cal_date *date);
-static void view_keep_under(struct cal_view *view, const struct kl_style *style, const struct kl_rect *area);
 static void view_let_go(struct cal_view *view, int kind, double x, double y, uint64_t now_us);
 static unsigned view_drag_source(struct cal_view *view, struct kl_ui *ui, uint32_t id, int kind, const struct kl_rect *rect, uint64_t now_us);
 static int view_memo(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, int top, int height, uint64_t now_us);
 static void view_chosen_day(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *card, uint64_t now_us);
-static void view_editor(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
-static void view_editor_over(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *main, uint64_t now_us);
-static void view_new(struct cal_view *view, enum cal_list list, const struct cal_date *date);
 static void view_blank(struct cal_view *view, const struct cal_date *date, uint64_t now_us);
-static void view_edit(struct cal_view *view, long index, uint64_t now_us);
-static void view_edit_save(struct cal_view *view, uint64_t now_us);
-static void view_edit_delete(struct cal_view *view, uint64_t now_us);
-static int view_parse_minute(const char *text, int *minute);
-static void view_copy_title(char *to, size_t size, const char *from);
+static void view_open(struct cal_view *view, const struct view_entry *entry, const struct cal_date *date, uint64_t now_us);
 static void view_list(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
 static int view_kind_cards(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
 static void view_memo_drop(struct cal_view *view, const struct cal_date *date, uint64_t now_us);
@@ -264,33 +241,27 @@ static void view_note_icon(struct kl_canvas *canvas, float x, float y, float siz
 static int view_words(const struct kl_style *style, const char *text, int x, int y, int width, unsigned pixels, kl_color color, int draw);
 static void view_ghost(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style);
 static size_t view_day(const struct cal_view *view, const struct cal_date *date, struct view_entry *entries, size_t size);
-static void view_select(struct cal_view *view, const struct cal_date *date, uint64_t now_us);
-static void view_show(struct cal_view *view, const struct cal_date *date, uint64_t now_us);
-static void view_drop(struct cal_view *view, enum cal_list list, const struct cal_date *date, uint64_t now_us);
+static int view_marks(const struct kl_style *style, const struct view_entry *entry, int right, int middle);
+static void view_model_show(const struct cal_view *view);
+static void view_drop(struct cal_view *view, unsigned list, const struct cal_date *date, uint64_t now_us);
 static int view_add(struct cal_view *view, const struct cal_item *item, uint64_t now_us, long *kept);
-static void view_unsaved(struct cal_view *view, const struct cal_item *item);
-static void view_edit_details(struct cal_view *view, const struct cal_date *date, const char *text);
-static int view_parse_date(const char *text, struct cal_date *date);
-static int view_field_date(const struct cal_view *view, struct cal_date *date);
-static enum cal_list view_first_list(const struct cal_view *view);
+static unsigned view_first_list(const struct cal_view *view);
 static const struct cal_cell *view_text_target(const struct cal_view *view, double x, double y);
 static int view_under_card(const struct cal_view *view, double x, double y);
 static const struct cal_cell *view_target(const struct cal_view *view, double x, double y);
 static void view_target_mark(const struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *rect);
-static void view_reveal(struct cal_view *view, const struct cal_date *date);
-static void view_notice(struct cal_view *view, const char *message, uint64_t now_us);
 static int view_month_top(const struct cal_view *view, int index, int cell_height);
 static int view_month_rows(const struct cal_view *view, int index, struct cal_date *first);
-static int view_cell_height(const struct kl_rect *grid);
+static int view_cell_height(const struct kl_rect *grid, int noted);
 static int view_in_clip(const struct kl_canvas *canvas, const struct kl_rect *rect);
-static int view_pill_at(struct cal_view *view, struct kl_ui *ui, const struct kl_rect *cell, const struct cal_date *date, long *index);
+static int view_pill_at(struct cal_view *view, struct kl_ui *ui, const struct kl_rect *cell, const struct cal_date *date, struct view_entry *found);
 static void view_centred(const struct kl_style *style, int cx, int baseline, const char *text, unsigned pixels, int bold, kl_color color);
 static void view_centred_fit(const struct kl_style *style, int cx, int baseline, const char *text, unsigned pixels, int bold, int max_width, kl_color color);
-static float view_ease(float t);
+static kl_color view_calendar_color(enum cal_list list);
 
 /*
- * Makes the view's state for a day as today: the day chosen and shown is
- * today, the months go six before and after it, the icons are drawn.
+ * Makes the view's state for a day as today: the day chosen is today, and
+ * the months go six before and after it.
  */
 int
 cal_view_init(
@@ -298,18 +269,12 @@ cal_view_init(
 	const struct cal_date *today,
 	uint64_t now_us)
 {
-	struct r3_target target;
-	struct r3_matrix turn;
-	struct r3_matrix tilt;
-	struct r3_matrix place;
 	int error;
-	int i;
 
 	/* The days. */
 	memset(view, 0, sizeof(view[0]));
 	view->today = *today;
 	view->selected = *today;
-	view->shown = *today;
 	view->first_month = *today;
 	view->first_month.day = 1;
 	cal_add_months(&view->first_month, -(CAL_MONTHS / 2));
@@ -330,45 +295,27 @@ cal_view_init(
 	if (error != 0)
 		return error;
 
-	/* The mesh the 3D things are made in. */
-	view->mesh = malloc(sizeof(view->mesh[0]));
-	if (view->mesh == NULL) {
-		kl_scroll_release(&view->scroll);
-		return ENOMEM;
-	}
-
-	/* The icons of the kinds, drawn once in 3D, twice as large and averaged down. */
-	error = r3_target_init(&target, CAL_ICON * CAL_SUPERSAMPLE, CAL_ICON * CAL_SUPERSAMPLE);
+	/* The editor's scroll, down only. */
+	error = kl_scroll_init(&view->edit_scroll, KL_SCROLL_Y);
 	if (error != 0) {
-		cal_view_release(view);
+		kl_scroll_release(&view->scroll);
 		return error;
 	}
 
-	/* Each kind's icon. */
-	for (i = 0; i < SC_ICONS; i++) {
-		/* The icon's picture. */
-		error = kl_image_create(&view->icons[i], CAL_ICON, CAL_ICON);
-		if (error != 0)
-			break;
-
-		/* Turned a little to show its sides, and lit from the upper left. */
-		r3_target_clear(&target);
-		target.focal = (float)target.width * 1.9f;
-		r3_rotate_y(&turn, -0.5f);
-		r3_rotate_x(&tilt, 0.32f);
-		r3_translate(&place, 0.0f, 0.0f, 4.2f);
-		r3_combine(&tilt, &turn, &turn);
-		r3_combine(&place, &turn, &turn);
-		sc_mesh_clear(view->mesh);
-		sc_icon(view->mesh, (enum sc_icon)i);
-		sc_draw(&target, view->mesh, &turn, NULL);
-		r3_resolve(&target, CAL_SUPERSAMPLE, &view->icons[i]);
+	/* The sidebar's scroll, down only. */
+	error = kl_scroll_init(&view->side_scroll, KL_SCROLL_Y);
+	if (error != 0) {
+		kl_scroll_release(&view->edit_scroll);
+		kl_scroll_release(&view->scroll);
+		return error;
 	}
 
-	/* The target goes; a picture not made fails the view. */
-	r3_target_release(&target);
+	/* The page of the changes that could not be made. */
+	error = cal_sheet_init(&view->sheet);
 	if (error != 0) {
-		cal_view_release(view);
+		kl_scroll_release(&view->side_scroll);
+		kl_scroll_release(&view->edit_scroll);
+		kl_scroll_release(&view->scroll);
 		return error;
 	}
 
@@ -384,22 +331,26 @@ void
 cal_view_release(
 	struct cal_view *view)
 {
-	int i;
-
-	/* The pictures. */
-	for (i = 0; i < SC_ICONS; i++)
-		kl_image_release(&view->icons[i]);
-	for (i = 0; i < SC_TEXTURES; i++)
-		kl_image_release(&view->pages[i]);
-	kl_image_release(&view->picture);
-	kl_image_release(&view->under);
+	/* The picture of the ground. */
 	kl_image_release(&view->ground);
 
-	/* The 3D target, the mesh and the scroll. */
-	r3_target_release(&view->target);
-	free(view->mesh);
-	view->mesh = NULL;
+	/* The scrolls and the page of changes. */
 	kl_scroll_release(&view->scroll);
+	kl_scroll_release(&view->edit_scroll);
+	kl_scroll_release(&view->side_scroll);
+	cal_sheet_release(&view->sheet);
+
+	/* The accounts of the sidebar. */
+	free(view->accounts);
+	view->accounts = NULL;
+	view->account_count = 0;
+
+	/* The event the editor opened. */
+	editor_release(view);
+	cal_copy_release(view);
+
+	/* The deletions held, unsent. */
+	cal_view_undo_release(view);
 }
 
 /*
@@ -412,36 +363,52 @@ cal_view_action(
 	uint64_t now_us)
 {
 	struct cal_date date;
+	int step;
+	int waits;
 
 	/* Each action. */
 	switch (action) {
 	case CAL_ACTION_TODAY:
 		/* Today chosen, its month brought into view. */
-		view_select(view, &view->today, now_us);
-		view_reveal(view, &view->today);
+		cal_view_select(view, &view->today, now_us);
+		cal_view_reveal(view, &view->today);
 		break;
 	case CAL_ACTION_PREVIOUS:
 	case CAL_ACTION_NEXT:
-		/* The day chosen a month back or on, its month brought into view. */
+		/* The day chosen a month, a week or a day back or on, as the view shows, its month brought into view. */
 		date = view->selected;
+		step = 1;
 		if (action == CAL_ACTION_PREVIOUS)
-			cal_add_months(&date, -1);
+			step = -1;
+		if (view->mode == CAL_MODE_MONTH)
+			cal_add_months(&date, step);
+		else if (view->mode == CAL_MODE_WEEK)
+			cal_add_days(&date, step * 7);
 		else
-			cal_add_months(&date, 1);
-		view_select(view, &date, now_us);
+			cal_add_days(&date, step);
+		cal_view_select(view, &date, now_us);
 		view->scroll_to = cal_month_index(&view->first_month, &date) + 1;
 		view->scroll_glide = 1;
 		break;
+	case CAL_ACTION_NEW:
+		/* A new event of the day chosen, unless a question waits over the window. */
+		waits = cal_view_popup(view);
+		if (!waits)
+			view_blank(view, &view->selected, now_us);
+		break;
+	case CAL_ACTION_MONTH:
+	case CAL_ACTION_WEEK:
+	case CAL_ACTION_DAY:
+		/* The months, the week or the day in the middle. */
+		view->mode = (int)(action - CAL_ACTION_MONTH);
+		cal_log("MODE %s", view_segments[view->mode]);
+		break;
 	case CAL_ACTION_MOTION:
-		/* The motion reduced or brought back (a page turning ends at once). */
+		/* The motion reduced or brought back. */
 		if (view->reduce_motion)
 			view->reduce_motion = 0;
 		else
 			view->reduce_motion = 1;
-		if (view->flipping) {
-			view->flipping = 0;
-			view->shown = view->flip_to;
-		}
 
 		/* A cell sinking comes back at once. */
 		view->sinking = 0;
@@ -456,8 +423,22 @@ cal_view_action(
 }
 
 /*
+ * Chooses a day and brings its month into view (a day asked from outside:
+ * a notification or the command line).
+ */
+void
+cal_view_show(
+	struct cal_view *view,
+	const struct cal_date *date,
+	uint64_t now_us)
+{
+	cal_view_select(view, date, now_us);
+	cal_view_reveal(view, date);
+}
+
+/*
  * Takes a key no widget took: the arrows move the day chosen by a day or a
- * week, Page Up and Page Down by a month, T goes to today.
+ * week, Page Up and Page Down by what the view shows, T goes to today.
  */
 void
 cal_view_key(
@@ -467,8 +448,28 @@ cal_view_key(
 	uint64_t now_us)
 {
 	struct cal_date date;
+	unsigned held;
 	int days;
 	int index;
+	int taken;
+
+	/* The sidebar's menu and question take the keys first. */
+	taken = cal_side_key(view, key);
+	if (taken)
+		return;
+
+	/* Esc on one of the editor's pages goes back to the event; on the page of changes, back or out. */
+	if (key == KL_KEY_ESC && view->editing && editor_escape(view))
+		return;
+	if (key == KL_KEY_ESC && cal_sheet_escape(view))
+		return;
+
+	/* Ctrl+Z takes back the deletion offered. */
+	held = modifiers & (KL_MOD_CTRL | KL_MOD_ALT | KL_MOD_SUPER);
+	if (key == VIEW_KEY_Z && held == KL_MOD_CTRL && view->undo.kind != CAL_UNDO_NONE) {
+		cal_view_undo(view, now_us);
+		return;
+	}
 
 	/* The keys with a modifier are the menu's. */
 	if ((modifiers & (KL_MOD_CTRL | KL_MOD_ALT | KL_MOD_SUPER)) != 0U)
@@ -517,7 +518,7 @@ cal_view_key(
 	}
 
 	/* The day chosen. */
-	view_select(view, &date, now_us);
+	cal_view_select(view, &date, now_us);
 }
 
 /*
@@ -539,9 +540,11 @@ cal_view_draw(
 	const struct pn_look *look;
 	int normal[2];
 	unsigned shown;
-	unsigned hidden;
+	uint64_t hidden;
 	long edit_index;
 	int editing;
+	int offer;
+	int sheet;
 	int mode;
 	int same;
 
@@ -553,18 +556,12 @@ cal_view_draw(
 	editing = view->editing;
 	mode = view->mode;
 
-	/* A page that has turned shows its new day. */
-	if (view->flipping && now_us - view->flip_us >= CAL_FLIP_US) {
-		view->flipping = 0;
-		view->shown = view->flip_to;
-	}
-
 	/* A cell that has sunk comes back. */
 	if (view->sinking && now_us - view->sink_us >= CAL_SINK_US)
 		view->sinking = 0;
 
 	/* Computes current pane widths for this window size and look before laying out cards. */
-	look = view_look(view);
+	look = cal_view_look(view);
 	normal[CAL_PANE_PANEL] = CAL_PANEL;
 	normal[CAL_PANE_CALENDARS] = CAL_SIDEBAR;
 	shown = 0U;
@@ -591,24 +588,22 @@ cal_view_draw(
 	/*
 	 * The panel, when there is room for it, before the months: a drop it
 	 * takes (on the cells of the frame shown) is in the months drawn next.
-	 * What the last frame kept under the desk calendar stays kept only
-	 * while the desk calendar is in the frame (view_desk), and the card of
-	 * the day chosen is known only while it is drawn.
+	 * The card of the day chosen is known only while it is drawn.
 	 */
-	view->desk_seen = 0;
 	memset(&view->day_card, 0, sizeof(view->day_card));
 	if (layout.panel.width > 0)
 		view_panel(view, ui, style, &layout.panel, now_us);
-	if (!view->desk_seen)
-		view->desk_valid = 0;
 
 	/* On the months' card: its bar, the days of the week, the months. */
 	view_topbar(view, ui, style, &layout.topbar, now_us);
 	if (view->mode == CAL_MODE_MONTH) {
 		view_weekdays(style, &layout.weekdays);
+		if (layout.note.height > 0)
+			(void)kl_text_draw_fit(style->text, style->canvas, layout.note.x + CAL_GRID_PAD + 4, layout.note.y + 15, view->range_note, 11U, 0, layout.note.width - 2 * CAL_GRID_PAD, style->theme->text_secondary);
 		view_grid(view, ui, style, &layout.grid, now_us);
 	} else {
 		view->cell_count = 0;
+		view_list_heading(view, style, &layout.weekdays);
 		view_list(view, ui, style, &layout.grid, now_us);
 	}
 
@@ -621,20 +616,34 @@ cal_view_draw(
 		pn_handle(&view->panes, ui, style, CAL_PANE_PANEL, &between);
 	}
 
-	/* An event being edited with no room for the panel: the editor over the months. */
+	/* An event being edited with no room for the panel: the editor over the months; else the page of changes. */
 	if (view->editing && layout.panel.width == 0)
-		view_editor_over(view, ui, style, &layout.main, now_us);
+		editor_over(view, ui, style, &layout.main, now_us);
 	else
 		view->edit_card.width = 0;
+	sheet = cal_sheet_shown(view, now_us);
+	if (sheet && layout.panel.width == 0)
+		cal_sheet_over(view, ui, style, &layout.main, now_us);
+
+	/* The copy of a whole calendar, then the sidebar's menu and question, over the cards. */
+	cal_side_all(view, ui, style, &layout.panel, width, height);
+	cal_side_menu(view, ui, style, width, height, now_us);
 
 	/* A kind of event being dragged, over everything. */
 	view_ghost(view, ui, style);
 
-	/* Over the bottom of the months: while a text is dragged off the days, what a drop there does; else the notice while it shows. */
-	if (view->text_over && view_text_target(view, view->text_x, view->text_y) == NULL)
-		kl_chip(style, layout.main.x + layout.main.width / 2, layout.main.y + layout.main.height - 16, "Drop to use the date in the text");
-	else if (view->notice[0] != '\0' && now_us < view->notice_until)
-		kl_chip(style, layout.main.x + layout.main.width / 2, layout.main.y + layout.main.height - 16, view->notice);
+	/*
+	 * Over the bottom of the months: while a text is dragged off the days,
+	 * what a drop there does; else the deletion that may be taken back, and
+	 * the notice while it shows, above it.
+	 */
+	if (view->text_over && view_text_target(view, view->text_x, view->text_y) == NULL) {
+		kl_chip(style, layout.main.x + layout.main.width / 2, layout.main.y + layout.main.height - 16, kl_tr("Drop to use the date in the text"));
+	} else {
+		offer = cal_view_undo_draw(view, ui, style, &layout.main, now_us);
+		if (view->notice[0] != '\0' && now_us < view->notice_until)
+			kl_chip(style, layout.main.x + layout.main.width / 2, layout.main.y + layout.main.height - 16 - offer, view->notice);
+	}
 
 	/* Draws any active pane hover bar, focus ring, or drag line over the cards. */
 	pn_over(&view->panes, style);
@@ -642,8 +651,7 @@ cal_view_draw(
 	/*
 	 * A click that opened or closed the editor, or changed what the months
 	 * show asks for the whole view again: what was drawn before it (the
-	 * panel) shows the old, and the frames of the desk calendar alone that
-	 * follow would keep it (ws210-p014).
+	 * panel) shows the old.
 	 */
 	view->redraw_count = 0;
 	if (hidden != view->hidden || edit_index != view->edit_index)
@@ -669,6 +677,298 @@ cal_view_draw(
 }
 
 /*
+ * Takes the accounts the sidebar lists from now on (copied), and asks for the
+ * whole view again.  Returns 0, or ENOMEM with the accounts as before.
+ */
+int
+cal_view_accounts(
+	struct cal_view *view,
+	const struct cal_account *accounts,
+	size_t count)
+{
+	struct cal_account *copy;
+
+	/* The copy. */
+	copy = NULL;
+	if (count != 0U) {
+		copy = malloc(count * sizeof(copy[0]));
+		if (copy == NULL)
+			return ENOMEM;
+		memcpy(copy, accounts, count * sizeof(copy[0]));
+	}
+
+	/* In place of the ones before. */
+	free(view->accounts);
+	view->accounts = copy;
+	view->account_count = count;
+	view->again = 1;
+
+	/* Succeeded: the next frame lists them. */
+	return 0;
+}
+
+/*
+ * Shows or hides a calendar of this computer, as it was kept.
+ */
+void
+cal_view_hide(
+	struct cal_view *view,
+	unsigned list,
+	int hidden)
+{
+	char key[CAL_KEY_ROOM];
+
+	view->hidden &= ~((uint64_t)1 << list);
+	if (hidden)
+		view->hidden |= (uint64_t)1 << list;
+	(void)snprintf(key, sizeof(key), "local/%s", cal_list_name(list));
+	cal_model_show(key, !hidden);
+	view->again = 1;
+}
+
+/*
+ * Leaves a calendar's showing or hiding for the window to keep.
+ */
+void
+cal_view_choose(
+	struct cal_view *view,
+	const char *key,
+	int shown)
+{
+	cal_view_keep(view, CAL_CHOICE_SHOWN, key, NULL, shown, 0);
+}
+
+/*
+ * Leaves a choice of a kind (CAL_CHOICE_*) for the window: the same
+ * calendar's of the same kind replaced, but for a new name; the oldest
+ * dropped when there is no room.
+ */
+void
+cal_view_keep(
+	struct cal_view *view,
+	unsigned kind,
+	const char *key,
+	const char *was,
+	int shown,
+	long value)
+{
+	struct cal_choice *choice;
+	size_t at;
+	int order;
+
+	/* The calendar's choice of this kind not taken yet; a new name is kept in its order. */
+	for (at = 0; at < view->choice_count; at++) {
+		order = strcmp(view->choices[at].key, key);
+		if (order == 0 && view->choices[at].kind == kind && kind != CAL_CHOICE_NAME)
+			break;
+	}
+
+	/* A new one, the oldest gone when the choices are full. */
+	if (at == view->choice_count) {
+		if (view->choice_count == CAL_CHOICES_MAX) {
+			memmove(&view->choices[0], &view->choices[1], (CAL_CHOICES_MAX - 1U) * sizeof(view->choices[0]));
+			at = CAL_CHOICES_MAX - 1U;
+		} else {
+			view->choice_count++;
+		}
+	}
+
+	choice = &view->choices[at];
+	memset(choice, 0, sizeof(*choice));
+	choice->kind = kind;
+	(void)snprintf(choice->key, sizeof(choice->key), "%s", key);
+	if (was != NULL)
+		(void)snprintf(choice->was, sizeof(choice->was), "%s", was);
+	choice->shown = shown;
+	choice->value = value;
+}
+
+/*
+ * Keeps a calendar's alerts quiet or not, as it was kept: one of this
+ * computer's by its bit, an account's in the model.
+ */
+void
+cal_view_quiet(
+	struct cal_view *view,
+	const char *key,
+	int quiet)
+{
+	unsigned lists[CAL_LOCAL_MAX];
+	char local[CAL_KEY_ROOM];
+	size_t count;
+	size_t at;
+	int order;
+
+	view->again = 1;
+	order = strncmp(key, "local/", 6U);
+	if (order != 0) {
+		cal_model_quiet(key, quiet);
+		return;
+	}
+
+	/* The folder of this computer's by its name. */
+	count = cal_lists_sorted(lists);
+	for (at = 0; at < count; at++) {
+		(void)snprintf(local, sizeof(local), "local/%s", cal_list_name(lists[at]));
+		order = strcmp(local, key);
+		if (order != 0)
+			continue;
+		view->quiet &= ~((uint64_t)1 << lists[at]);
+		if (quiet)
+			view->quiet |= (uint64_t)1 << lists[at];
+	}
+}
+
+/*
+ * Takes a right click or a long press at a point: on a calendar's row of
+ * the sidebar it opens that calendar's menu at the next frame.
+ */
+void
+cal_view_context(
+	struct cal_view *view,
+	double x,
+	double y)
+{
+	cal_side_context(view, x, y);
+}
+
+/*
+ * Reports whether a menu or a question of the sidebar is over the window, or
+ * is about to be looked for: a press then goes to it alone.
+ */
+int
+cal_view_popup(
+	const struct cal_view *view)
+{
+	if (view->side.menu || view->side.asking || view->side.context)
+		return 1;
+	if (view->all.state == CAL_ALL_ASK || view->all.state == CAL_ALL_END)
+		return 1;
+
+	/* Nothing over the window. */
+	return 0;
+}
+
+/*
+ * Takes the oldest choice the view was asked to keep.  Returns 1, or 0 when
+ * there is none.
+ */
+int
+cal_view_take_choice(
+	struct cal_view *view,
+	struct cal_choice *choice)
+{
+	if (view->choice_count == 0U)
+		return 0;
+	*choice = view->choices[0];
+	view->choice_count--;
+	memmove(&view->choices[0], &view->choices[1], view->choice_count * sizeof(view->choices[0]));
+
+	return 1;
+}
+
+/*
+ * Gives the number, in the accounts' snapshot, of the account's turn pressed
+ * since the last time: 1 with it, or 0.
+ */
+int
+cal_view_take_open(
+	struct cal_view *view,
+	size_t *item)
+{
+	if (!view->open_asked)
+		return 0;
+	view->open_asked = 0;
+	*item = view->open_item;
+
+	return 1;
+}
+
+/*
+ * Opens the editor on the account's turn pressed, with its event.
+ */
+void
+cal_view_open(
+	struct cal_view *view,
+	const struct cal_opened *opened,
+	uint64_t now_us)
+{
+	editor_open_account(view, opened, now_us);
+	view->again = 1;
+}
+
+/*
+ * Gives the next wish not handed to the feed yet: 1 with it.  Deletions let
+ * go come first, and none while one of them is at the feed, as its answer
+ * comes first.
+ */
+int
+cal_view_take_wish(
+	struct cal_view *view,
+	struct cal_wish **wish)
+{
+	int taken;
+
+	taken = cal_view_take_held(view, wish);
+	if (taken)
+		return 1;
+	if (view->held_out)
+		return 0;
+
+	/* A copy's first: it was chosen on a page that stays open.  It is the next change. */
+	taken = cal_copy_take(view, wish);
+	if (taken) {
+		cal_view_undo_commit(view);
+		return 1;
+	}
+
+	return editor_take_wish(view, wish);
+}
+
+/*
+ * Gives the web page the editor was asked to open: 1 with it.
+ */
+int
+cal_view_take_link(
+	struct cal_view *view,
+	char *link,
+	size_t room)
+{
+	return editor_take_link(view, link, room);
+}
+
+/*
+ * Takes the feed's answer to the editor's wish.
+ */
+void
+cal_view_wish_done(
+	struct cal_view *view,
+	int error,
+	int half,
+	uint64_t now_us)
+{
+	editor_wish_done(view, error, half, now_us);
+}
+
+/*
+ * Sets the line under the days' names ("" for none), and asks for the whole
+ * view again when it changed.
+ */
+void
+cal_view_range_note(
+	struct cal_view *view,
+	const char *note)
+{
+	int order;
+
+	order = strcmp(view->range_note, note);
+	if (order == 0)
+		return;
+	(void)snprintf(view->range_note, sizeof(view->range_note), "%s", note);
+	view->again = 1;
+}
+
+/*
  * Lists the parts of the view that stand on the compositor's glass (its cards)
  * for a window of a size, into up to capacity panels; returns how many.
  */
@@ -687,7 +987,7 @@ cal_view_panels(
 
 	/* Builds the glass panels from the cards laid out for the current look. */
 	view_layout(view, width, height, &layout);
-	look = view_look(view);
+	look = cal_view_look(view);
 	cards[0] = layout.sidebar;
 	cards[1] = layout.main;
 	cards[2] = layout.panel;
@@ -707,56 +1007,42 @@ cal_view_wait(
 	uint64_t now_us)
 {
 	uint64_t left;
+	int offer;
+	int wait;
 
-	/* A page turning, a cell sinking or a drag: every frame. */
-	if (view->flipping || view->sinking || view->dragging >= 0)
+	/* A cell sinking or a drag: every frame. */
+	if (view->sinking || view->dragging >= 0)
 		return CAL_MOVING_MS;
 
-	/* A notice, until it goes. */
+	/* A notice and the offer to take back a deletion, until the first goes. */
+	offer = cal_view_undo_wait(view, now_us);
 	if (view->notice[0] != '\0' && now_us < view->notice_until) {
 		left = view->notice_until - now_us;
-		return (int)(left / 1000U) + 1;
+		wait = (int)(left / 1000U) + 1;
+		if (offer >= 0 && offer < wait)
+			wait = offer;
+		return wait;
 	}
 
-	/* Nothing moves. */
-	return -1;
+	/* Nothing moves but the offer's end. */
+	return offer;
 }
 
 /*
- * Reports whether something of the view moves by itself (a page turning,
- * a cell sinking, a card dragged), so that it wants frames while it does;
+ * Reports whether something of the view moves by itself (a cell sinking,
+ * a card dragged), so that it wants frames while it does;
  * a notice that shows until a time does not (ws210-p014).
  */
 int
 cal_view_animating(
 	const struct cal_view *view)
 {
-	/* A page turning, a cell sinking or a drag. */
-	if (view->flipping || view->sinking || view->dragging >= 0)
+	/* A cell sinking or a drag. */
+	if (view->sinking || view->dragging >= 0)
 		return 1;
 
 	/* Nothing moves. */
 	return 0;
-}
-
-/*
- * Reports whether the next frame may be the desk calendar's alone: only it
- * moves (it turns a page), and the last full frame kept what is under it.
- */
-int
-cal_view_desk_only(
-	const struct cal_view *view)
-{
-	/* A cell sinking or a drag needs the whole frame. */
-	if (view->sinking || view->dragging >= 0)
-		return 0;
-
-	/* The last frame kept what is under the desk calendar. */
-	if (!view->desk_valid)
-		return 0;
-
-	/* Only the desk calendar moves. */
-	return 1;
 }
 
 /*
@@ -801,41 +1087,9 @@ cal_view_cell_at(
 	return 0;
 }
 
-/*
- * Draws a frame of the desk calendar alone over what the last full frame
- * kept under it (the rest of the canvas is as that frame left it); no
- * widget is drawn, so the caller does not begin or end a frame of input.
- */
-void
-cal_view_draw_desk(
-	struct cal_view *view,
-	const struct kl_style *style,
-	uint64_t now_us)
-{
-	size_t row;
-	size_t width;
-	uint32_t *line;
-
-	/* A page that has turned shows its new day. */
-	if (view->flipping && now_us - view->flip_us >= CAL_FLIP_US) {
-		view->flipping = 0;
-		view->shown = view->flip_to;
-	}
-
-	/* What was under it, back on the canvas. */
-	width = (size_t)view->desk_area.width;
-	for (row = 0; row < (size_t)view->desk_area.height; row++) {
-		line = style->canvas->pixels + ((size_t)view->desk_area.y + row) * style->canvas->stride + (size_t)view->desk_area.x;
-		memcpy(line, view->under.pixels + row * view->under.stride, width * sizeof(line[0]));
-	}
-
-	/* The desk calendar over it (which keeps it again). */
-	view_desk(view, style, &view->desk_area, now_us);
-}
-
 /* Reports the card gap and corner radius for the view's opaque or glass look. */
-static const struct pn_look *
-view_look(
+const struct pn_look *
+cal_view_look(
 	const struct cal_view *view)
 {
 	/* Selects the glass look when the window stands on compositor glass. */
@@ -869,7 +1123,7 @@ view_layout(
 
 	/* No margin (the cards reach the window's edges), and the gap from the current look. */
 	memset(layout, 0, sizeof(layout[0]));
-	look = view_look(view);
+	look = cal_view_look(view);
 	margin = 0;
 	gap = look->gap;
 
@@ -908,6 +1162,14 @@ view_layout(
 	layout->grid = layout->main;
 	layout->grid.y = layout->weekdays.y + CAL_WEEKDAYS;
 	layout->grid.height = layout->main.height - CAL_TOPBAR - CAL_WEEKDAYS - 4;
+
+	/* The line under the days' names, over the months only. */
+	if (view->mode != CAL_MODE_MONTH || view->range_note[0] == '\0')
+		return;
+	layout->note = layout->grid;
+	layout->note.height = CAL_NOTE;
+	layout->grid.y += CAL_NOTE;
+	layout->grid.height -= CAL_NOTE;
 }
 
 /*
@@ -925,7 +1187,7 @@ view_card(
 	const struct pn_look *look;
 
 	/* Uses the corner radius from the current look table. */
-	look = view_look(view);
+	look = cal_view_look(view);
 
 	/* On glass, the veil alone. */
 	if (view->glass) {
@@ -1087,8 +1349,9 @@ view_ground_draw(
 }
 
 /*
- * Draws the sidebar: the application's mark and name, the places, the
- * calendars to show or hide, and the card of encouragement at the bottom.
+ * Draws the sidebar: the places, which stay, and under them the calendars
+ * to show or hide -- this computer's and each account's -- which scroll when
+ * they do not fit.
  */
 static void
 view_sidebar(
@@ -1099,130 +1362,72 @@ view_sidebar(
 	uint64_t now_us)
 {
 	struct kl_rect row;
-	struct kl_rect tip;
-	const char *line;
-	kl_color color;
-	unsigned hit;
-	size_t length;
+	struct kl_rect region;
 	int clicked;
 	int current;
-	int shown;
-	int x;
 	int y;
 	int i;
 
-	/* The mark: a small page with a red band, and the name. */
-	x = area->x + 16;
-	y = area->y + 16;
-	kl_canvas_round(style->canvas, (float)x, (float)y, 32.0f, 32.0f, 8.0f, style->theme->accent);
-	kl_canvas_round(style->canvas, (float)x + 6.0f, (float)y + 7.0f, 20.0f, 19.0f, 4.0f, CAL_COLOR_WHITE);
-	kl_canvas_round(style->canvas, (float)x + 6.0f, (float)y + 7.0f, 20.0f, 6.0f, 3.0f, KL_RGB(0xe5484d));
-	(void)kl_text_draw(style->text, style->canvas, x + 42, y + 22, "Calendar", strlen("Calendar"), 17U, 1, style->theme->text);
-
 	/* The places. */
-	y = area->y + 64;
+	y = area->y + CAL_SIDE_PLACES;
 	for (i = 0; i < 2; i++) {
-		/* One place; Month View is the one shown. */
+		/* One place; Month View is the one shown while the months are. */
 		row.x = area->x + 8;
 		row.y = y;
 		row.width = area->width - 16;
 		row.height = 34;
 		current = 0;
-		if (i == 0)
+		if (i == 0 && view->mode == CAL_MODE_MONTH)
 			current = 1;
-		clicked = kl_sidebar_item(ui, style, CAL_ID_PLACE, (uint32_t)i, &row, view_place_icons[i], view_places[i], current);
+		clicked = kl_sidebar_item(ui, style, CAL_ID_PLACE, (uint32_t)i, &row, view_place_icons[i], kl_tr(view_places[i]), current);
 		y += 36;
 
 		/* Not clicked: nothing to do. */
 		if (!clicked)
 			continue;
 
-		/* Today goes to today. */
-		if (i == 1)
+		/* Month View shows the months again, Today goes to today. */
+		if (i == 0)
+			cal_view_action(view, CAL_ACTION_MONTH, now_us);
+		else
 			cal_view_action(view, CAL_ACTION_TODAY, now_us);
 	}
 
-	/* The calendars: a box of its color each, filled while shown; a click shows or hides it. */
+	/* The line under the places. */
 	row.x = area->x + 16;
 	row.y = y + 10;
 	row.width = area->width - 32;
 	row.height = 1;
 	kl_canvas_fill(style->canvas, &row, style->theme->row_separator);
-	y = kl_sidebar_section(style, area->x + 8, y + 14, area->width - 16, "My Calendars");
-	for (i = 0; i < CAL_LISTS; i++) {
-		/* The row and its input. */
-		row.x = area->x + 8;
-		row.y = y;
-		row.width = area->width - 16;
-		row.height = 32;
-		hit = kl_ui_hit(ui, CAL_ID_LIST, (uint32_t)i, &row);
-		shown = 1;
-		if ((view->hidden & (1U << i)) != 0U)
-			shown = 0;
 
-		/* A click shows or hides it. */
-		if ((hit & KL_HIT_CLICKED) != 0U) {
-			view->hidden ^= 1U << i;
-			shown = 0;
-			if ((view->hidden & (1U << i)) == 0U)
-				shown = 1;
-			cal_log("LIST %s shown=%d", cal_list_name((enum cal_list)i), shown);
-		}
+	/* The calendars, under the line to the card's bottom. */
+	region.x = area->x;
+	region.y = area->y + CAL_SIDE_TOP;
+	region.width = area->width;
+	region.height = area->height - CAL_SIDE_TOP;
+	if (region.height > 0)
+		cal_side_calendars(view, ui, style, &region, now_us);
+}
 
-		/* The ground under the pointer. */
-		if ((hit & KL_HIT_HOT) != 0U)
-			kl_canvas_round(style->canvas, (float)row.x, (float)row.y, (float)row.width, (float)row.height, 9.0f, style->theme->hover);
+/* Shows a hidden calendar of this computer again, and leaves that choice for the window to keep. */
+static void
+view_unhide(
+	struct cal_view *view,
+	unsigned list)
+{
+	char key[CAL_KEY_ROOM];
 
-		/* The box: filled with a check while shown, an outline while hidden. */
-		color = cal_list_color((enum cal_list)i);
-		if (shown) {
-			kl_canvas_round(style->canvas, (float)row.x + 10.0f, (float)row.y + 8.0f, 16.0f, 16.0f, 4.0f, color);
-			kl_canvas_line(style->canvas, (float)row.x + 13.5f, (float)row.y + 16.0f, (float)row.x + 17.0f, (float)row.y + 19.5f, 2.0f, CAL_COLOR_WHITE);
-			kl_canvas_line(style->canvas, (float)row.x + 17.0f, (float)row.y + 19.5f, (float)row.x + 22.5f, (float)row.y + 12.5f, 2.0f, CAL_COLOR_WHITE);
-		} else {
-			kl_canvas_round_border(style->canvas, (float)row.x + 10.0f, (float)row.y + 8.0f, 16.0f, 16.0f, 4.0f, 1.5f, color);
-		}
-
-		/* Its name. */
-		(void)kl_text_draw(style->text, style->canvas, row.x + 38, row.y + 21, cal_list_name((enum cal_list)i), strlen(cal_list_name((enum cal_list)i)), 14U, 0, style->theme->text);
-		y += 34;
-	}
-
-	/* Add Calendar: not in the mock. */
-	row.x = area->x + 8;
-	row.y = y;
-	row.width = area->width - 16;
-	row.height = 32;
-	hit = kl_ui_hit(ui, CAL_ID_ADD_LIST, 0U, &row);
-	if ((hit & KL_HIT_CLICKED) != 0U)
-		view_notice(view, "Adding a calendar is not in this version yet.", now_us);
-
-	/* The row: the ground under the pointer, a plus and the words. */
-	if ((hit & KL_HIT_HOT) != 0U)
-		kl_canvas_round(style->canvas, (float)row.x, (float)row.y, (float)row.width, (float)row.height, 9.0f, style->theme->hover);
-	kl_icon_draw(style->canvas, KL_ICON_PLUS, (float)row.x + 9.0f, (float)row.y + 7.0f, 18.0f, style->theme->text_secondary);
-	(void)kl_text_draw(style->text, style->canvas, row.x + 38, row.y + 21, "Add Calendar", strlen("Add Calendar"), 14U, 0, style->theme->text_secondary);
-
-	/* The card of encouragement at the bottom, when there is room. */
-	tip.x = area->x + 12;
-	tip.width = area->width - 24;
-	tip.height = 122;
-	tip.y = area->y + area->height - 12 - tip.height;
-	if (tip.y < y + 44)
+	if ((view->hidden & ((uint64_t)1 << list)) == 0U)
 		return;
-	kl_canvas_round(style->canvas, (float)tip.x, (float)tip.y, (float)tip.width, (float)tip.height, 14.0f, KL_RGBA(style->theme->accent, 22));
-	kl_canvas_image(style->canvas, &view->icons[SC_ICON_STUDY], (float)tip.x + 8.0f, (float)tip.y + 6.0f, 40.0f, 40.0f, 0.0f, 1.0f);
-	(void)kl_text_draw_fit(style->text, style->canvas, tip.x + 12, tip.y + 66, "A more organized you", 13U, 1, tip.width - 24, style->theme->text);
-	line = "Plan today for a brighter tomorrow.";
-	length = kl_text_break(style->text, line, 12U, 0, tip.width - 24);
-	(void)kl_text_draw(style->text, style->canvas, tip.x + 12, tip.y + 88, line, length, 12U, 0, style->theme->text_secondary);
-	(void)kl_text_draw_fit(style->text, style->canvas, tip.x + 12, tip.y + 106, line + length, 12U, 0, tip.width - 24, style->theme->text_secondary);
+	view->hidden &= ~((uint64_t)1 << list);
+	cal_log("LIST %s shown=1", cal_list_log(list));
+	(void)snprintf(key, sizeof(key), "local/%s", cal_list_name(list));
+	cal_view_choose(view, key, 1);
 }
 
 /*
- * Draws the bar over the months: back and forward a month and Today at
- * the left, Month / Week / Day in the middle, the search and the menu at
- * the right.
+ * Draws the bar over the months: back and forward and Today at
+ * the left, Month / Week / Day in the middle, the menu at the right.
  */
 static void
 view_topbar(
@@ -1269,9 +1474,11 @@ view_topbar(
 	/* Today. */
 	button.x = area->x + 16 + 80;
 	button.y = middle - 16;
-	button.width = 72;
+	button.width = kl_button_width(style, kl_tr("Today"));
+	if (button.width < 72)
+		button.width = 72;
 	button.height = 32;
-	pressed = kl_button(ui, style, CAL_ID_TODAY, &button, "Today", 0U);
+	pressed = kl_button(ui, style, CAL_ID_TODAY, &button, kl_tr("Today"), 0U);
 	if (pressed)
 		cal_view_action(view, CAL_ACTION_TODAY, now_us);
 
@@ -1288,10 +1495,8 @@ view_topbar(
 		button.width = 62;
 		button.height = 26;
 		hits[i] = kl_ui_hit(ui, CAL_ID_SEGMENT, (uint32_t)i, &button);
-		if ((hits[i] & KL_HIT_CLICKED) != 0U) {
-			view->mode = i;
-			cal_log("MODE %s", view_segments[i]);
-		}
+		if ((hits[i] & KL_HIT_CLICKED) != 0U)
+			cal_view_action(view, CAL_ACTION_MONTH + (unsigned)i, now_us);
 	}
 
 	/* Then each drawn. */
@@ -1315,17 +1520,18 @@ view_topbar(
 		}
 
 		/* Its name. */
-		view_centred(style, button.x + button.width / 2, button.y + 18, view_segments[i], 13U, chosen, ink);
+		view_centred_fit(style, button.x + button.width / 2, button.y + 18, kl_tr(view_segments[i]), 13U, chosen, button.width - 4, ink);
 	}
 
-	/* The menu at the right, and the search before it. */
+	/* The menu at the right, which the window opens. */
 	button.x = area->x + area->width - 16 - 32;
 	button.y = middle - 16;
 	button.width = 32;
 	button.height = 32;
 	hit = kl_ui_hit(ui, CAL_ID_MORE, 0U, &button);
+	view->more = button;
 	if ((hit & KL_HIT_CLICKED) != 0U)
-		view_notice(view, "The menu is not in this version yet.", now_us);
+		view->ask = CAL_ACTION_MORE;
 
 	/* The menu's three dots, on a soft circle under the pointer. */
 	if ((hit & KL_HIT_HOT) != 0U)
@@ -1343,7 +1549,6 @@ view_weekdays(
 	const struct kl_style *style,
 	const struct kl_rect *area)
 {
-	static const char *const names[] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
 	kl_color ink;
 	int column;
 	int i;
@@ -1357,8 +1562,73 @@ view_weekdays(
 			ink = CAL_COLOR_SUNDAY_TEXT;
 		else if (i == 6)
 			ink = CAL_COLOR_SATURDAY_TEXT;
-		view_centred(style, area->x + CAL_GRID_PAD + column * i + column / 2, area->y + 20, names[i], 12U, 1, ink);
+		view_centred(style, area->x + CAL_GRID_PAD + column * i + column / 2, area->y + 20, cal_weekday_short(i), 12U, 1, ink);
 	}
+}
+
+/* Draws a month's heading: its name bold and its year lighter, in the order the language takes.  Returns where it ends. */
+static int
+view_month_heading(
+	const struct kl_style *style,
+	int x,
+	int y,
+	const struct cal_date *first)
+{
+	const char *month;
+	const char *order;
+	char number[24];
+	char year[32];
+	int year_first;
+	int width;
+
+	(void)snprintf(number, sizeof(number), "%d", first->year);
+	(void)kl_tr_format(year, sizeof(year), kl_trc("year", "{1}"), number, NULL);
+	month = cal_month_label(first->month);
+	order = kl_trc("month heading", "{1} {2}");
+	year_first = strncmp(order, "{2}", 3U);
+
+	/* One after the other, a space between them. */
+	if (year_first == 0) {
+		width = kl_text_width(style->text, year, strlen(year), 22U, 0);
+		cal_label_draw(style, x, y, year, 22U, 0, style->theme->text_faint);
+		cal_label_draw(style, x + width + 8, y, month, 22U, 1, style->theme->text);
+		width += kl_text_width(style->text, month, strlen(month), 22U, 1);
+	} else {
+		width = kl_text_width(style->text, month, strlen(month), 22U, 1);
+		cal_label_draw(style, x, y, month, 22U, 1, style->theme->text);
+		cal_label_draw(style, x + width + 8, y, year, 22U, 0, style->theme->text_faint);
+		width += kl_text_width(style->text, year, strlen(year), 22U, 0);
+	}
+
+	/* The right end of the second word. */
+	return x + width + 8;
+}
+
+/* Draws the month and the year over the week or the day: both months of a week that goes over into the next. */
+static void
+view_list_heading(
+	const struct cal_view *view,
+	const struct kl_style *style,
+	const struct kl_rect *area)
+{
+	struct cal_date first;
+	struct cal_date last;
+	int x;
+
+	/* The first and the last day shown. */
+	first = view->selected;
+	if (view->mode == CAL_MODE_WEEK)
+		cal_add_days(&first, -cal_weekday(&first));
+	last = first;
+	if (view->mode == CAL_MODE_WEEK)
+		cal_add_days(&last, 6);
+
+	/* The first day's month, and the last's when it is another. */
+	x = view_month_heading(style, area->x + CAL_GRID_PAD - 2, area->y + 22, &first);
+	if (last.month == first.month)
+		return;
+	cal_label_draw(style, x + 10, area->y + 22, "\xe2\x80\x93", 22U, 0, style->theme->text_faint);
+	(void)view_month_heading(style, x + 34, area->y + 22, &last);
 }
 
 /*
@@ -1377,7 +1647,6 @@ view_grid(
 	struct cal_date date;
 	struct kl_rect cell;
 	struct kl_rect line;
-	char heading[64];
 	int cell_height;
 	int column;
 	int content;
@@ -1391,7 +1660,7 @@ view_grid(
 	int i;
 
 	/* The cells' size, and the months' height. */
-	cell_height = view_cell_height(area);
+	cell_height = view_cell_height(area, view->range_note[0] != '\0');
 	column = (area->width - 2 * CAL_GRID_PAD) / 7;
 	content = view_month_top(view, CAL_MONTHS, cell_height) + CAL_GRID_PAD;
 	kl_scroll_set_size(&view->scroll, (double)area->width, (double)content, (double)area->width, (double)area->height);
@@ -1417,10 +1686,7 @@ view_grid(
 			continue;
 
 		/* Its heading: the month bold, the year lighter. */
-		(void)snprintf(heading, sizeof(heading), "%s", cal_month_name(first.month));
-		(void)kl_text_draw(style->text, style->canvas, area->x + CAL_GRID_PAD + 4, top + 36, heading, strlen(heading), 22U, 1, style->theme->text);
-		(void)snprintf(heading, sizeof(heading), "%d", first.year);
-		(void)kl_text_draw(style->text, style->canvas, area->x + CAL_GRID_PAD + 12 + kl_text_width(style->text, cal_month_name(first.month), strlen(cal_month_name(first.month)), 22U, 1), top + 36, heading, strlen(heading), 22U, 0, style->theme->text_faint);
+		(void)view_month_heading(style, area->x + CAL_GRID_PAD + 4, top + 36, &first);
 
 		/* Its weeks: the first starts on the Sunday before the 1st. */
 		lead = cal_weekday(&first);
@@ -1483,12 +1749,12 @@ view_cell(
 	struct view_entry entries[CAL_DAY_EVENTS];
 	struct kl_rect ground;
 	struct kl_rect seen;
-	char number[16];
+	char number[24];
 	char more[32];
 	kl_color ink;
 	kl_color color;
 	kl_color tint;
-	long index;
+	struct view_entry clicked;
 	int under;
 	int sinking;
 	int chosen;
@@ -1500,6 +1766,7 @@ view_cell(
 	size_t i;
 	int weekday;
 	int today;
+	int room;
 	int y;
 
 	/* The weekend's grounds. */
@@ -1543,14 +1810,14 @@ view_cell(
 		hit = kl_ui_hit(ui, CAL_ID_CELL, (uint32_t)(date->year * 10000 + date->month * 100 + date->day), &seen);
 	if ((hit & KL_HIT_CLICKED) != 0U) {
 		kl_ui_clear_focus(ui);
-		view_select(view, date, now_us);
+		cal_view_select(view, date, now_us);
 	}
 
 	/* What of the cell a click or tap was on. */
 	under = VIEW_PILL_NONE;
-	index = -1;
+	memset(&clicked, 0, sizeof(clicked));
 	if ((hit & KL_HIT_CLICKED) != 0U)
-		under = view_pill_at(view, ui, cell, date, &index);
+		under = view_pill_at(view, ui, cell, date, &clicked);
 
 	/*
 	 * A double click or tap on one of its pills opens that item in the
@@ -1559,8 +1826,9 @@ view_cell(
 	 * double click there leaves the new event as the first opened it.
 	 */
 	if ((hit & KL_HIT_DOUBLE) != 0U) {
-		if (under == VIEW_PILL_ITEM)
-			view_edit(view, index, now_us);
+		if (under == VIEW_PILL_ITEM) {
+			view_open(view, &clicked, date, now_us);
+		}
 	} else if (under == VIEW_PILL_NONE && (hit & KL_HIT_CLICKED) != 0U) {
 		view_blank(view, date, now_us);
 	}
@@ -1636,20 +1904,25 @@ view_cell(
 		}
 
 		/* Its colors: its calendar's tint and the text's. */
-		color = cal_list_color(entries[i].list);
+		color = entries[i].color;
 		tint = (color & 0xffffffU) | 0x30000000U;
 		ink = style->theme->text;
 
-		/* The pill, a dot of its color, the title. */
-		kl_canvas_round(style->canvas, (float)cell->x + 5.0f, (float)y, (float)cell->width - 10.0f, (float)CAL_PILL, 6.0f, tint);
+		/* The pill (only its edge for an invitation not answered), a dot of its color, its mark, the title. */
+		if ((entries[i].marks & CAL_TURN_ASKED) != 0U)
+			kl_canvas_round_border(style->canvas, (float)cell->x + 5.0f, (float)y, (float)cell->width - 10.0f, (float)CAL_PILL, 6.0f, 1.0f, color);
+		else
+			kl_canvas_round(style->canvas, (float)cell->x + 5.0f, (float)y, (float)cell->width - 10.0f, (float)CAL_PILL, 6.0f, tint);
 		kl_canvas_circle(style->canvas, (float)cell->x + 12.0f, (float)y + 9.0f, 3.0f, color);
-		(void)kl_text_draw_fit(style->text, style->canvas, cell->x + 19, y + 13, entries[i].title, 11U, 0, cell->width - 28, ink);
+		room = view_marks(style, &entries[i], cell->x + cell->width - 9, y + 9);
+		(void)kl_text_draw_fit(style->text, style->canvas, cell->x + 19, y + 13, entries[i].title, 11U, 0, cell->width - 28 - room, ink);
 		y += CAL_PILL + CAL_PILL_GAP;
 	}
 
 	/* The rest, counted. */
 	if (count > i) {
-		(void)snprintf(more, sizeof(more), "+%zu more", count - i);
+		(void)snprintf(number, sizeof(number), "%zu", count - i);
+		(void)kl_tr_format(more, sizeof(more), kl_tr("+{1} more"), number, NULL);
 		(void)kl_text_draw(style->text, style->canvas, cell->x + 10, y + 12, more, strlen(more), 11U, 0, style->theme->text_secondary);
 	}
 
@@ -1711,7 +1984,7 @@ view_pill_at(
 	struct kl_ui *ui,
 	const struct kl_rect *cell,
 	const struct cal_date *date,
-	long *index)
+	struct view_entry *found)
 {
 	struct view_entry entries[CAL_DAY_EVENTS];
 	size_t count;
@@ -1736,7 +2009,7 @@ view_pill_at(
 	y = cell->y + 30;
 	for (i = 0; i < count && i < fits; i++) {
 		if (py >= (double)y && py < (double)(y + CAL_PILL)) {
-			*index = entries[i].index;
+			*found = entries[i];
 			return VIEW_PILL_ITEM;
 		}
 
@@ -1754,21 +2027,23 @@ view_pill_at(
 	return VIEW_PILL_NONE;
 }
 
-/* Tells whether a rectangle has a pixel within a canvas's clip (the part of the frame being drawn). */
+/* Tells whether a rectangle (in the canvas's units) has a pixel within its clip (the part of the frame being drawn, in pixels). */
 static int
 view_in_clip(
 	const struct kl_canvas *canvas,
 	const struct kl_rect *rect)
 {
-	const struct kl_rect *clip;
+	struct kl_rect clip;
+
+	/* The clip in units, as the rectangle is. */
+	kl_canvas_logical(canvas, &canvas->clip, &clip);
 
 	/* Left or right of the clip. */
-	clip = &canvas->clip;
-	if (rect->x + rect->width <= clip->x || rect->x >= clip->x + clip->width)
+	if (rect->x + rect->width <= clip.x || rect->x >= clip.x + clip.width)
 		return 0;
 
 	/* Above or below it. */
-	if (rect->y + rect->height <= clip->y || rect->y >= clip->y + clip->height)
+	if (rect->y + rect->height <= clip.y || rect->y >= clip.y + clip.height)
 		return 0;
 
 	/* Some of it is within. */
@@ -1777,8 +2052,8 @@ view_in_clip(
 
 /*
  * Draws the panel to add an event: its title and what to do, a card for
- * each kind (dragged onto a date, it adds an event), Custom, and the desk
- * calendar in 3D with its words.
+ * each kind (dragged onto a date, it adds an event), Custom, the memo, and
+ * the day chosen.
  */
 static void
 view_panel(
@@ -1790,23 +2065,43 @@ view_panel(
 {
 	struct kl_rect day;
 	struct kl_rect editor;
+	struct kl_rect rest;
 	int memo_height;
 	int bottom;
+	int band;
+	int shown;
 	int top;
 
-	/* An event being edited: the editor in place of the kinds. */
+	/* An event being edited: the editor in the whole panel. */
 	if (view->editing) {
 		editor.x = area->x + 14;
 		editor.y = area->y + 14;
 		editor.width = area->width - 28;
-		editor.height = 92 + 2 * (CAL_KIND_HEIGHT + 8) + 52 - 14;
-		view_editor(view, ui, style, &editor, now_us);
-		bottom = editor.y + editor.height;
+		editor.height = area->height - 28;
+		editor_draw(view, ui, style, &editor, now_us);
+		memset(&view->day_card, 0, sizeof(view->day_card));
+		return;
 	}
 
-	/* Otherwise the kinds of event to drag. */
-	if (!view->editing)
-		bottom = view_kind_cards(view, ui, style, area, now_us);
+	/* The page of changes that could not be made takes it too. */
+	shown = cal_sheet_shown(view, now_us);
+	if (shown) {
+		editor.x = area->x + 14;
+		editor.y = area->y + 14;
+		editor.width = area->width - 28;
+		editor.height = area->height - 28;
+		cal_sheet_draw(view, ui, style, &editor, now_us);
+		memset(&view->day_card, 0, sizeof(view->day_card));
+		return;
+	}
+
+	/* Otherwise the band of those changes, and under it the kinds of event to drag. */
+	band = cal_sheet_band(view, ui, style, area);
+	rest = *area;
+	rest.y += band;
+	rest.height -= band;
+	area = &rest;
+	bottom = view_kind_cards(view, ui, style, area, now_us);
 
 	/*
 	 * The memo below, as tall as it may be while the day chosen keeps the
@@ -1824,7 +2119,7 @@ view_panel(
 	day.y = top + 12;
 	day.width = area->width - 28;
 	day.height = area->y + area->height - 14 - day.y;
-	if (day.height >= CAL_DAY_DESK_HEIGHT + 8) {
+	if (day.height >= CAL_DAY_LEAST) {
 		view->day_card = day;
 		view_chosen_day(view, ui, style, &day, now_us);
 	}
@@ -1842,6 +2137,7 @@ view_kind_cards(
 	struct kl_rect card;
 	const char *line;
 	kl_color ground;
+	kl_color color;
 	unsigned hit;
 	size_t length;
 	int card_width;
@@ -1849,8 +2145,8 @@ view_kind_cards(
 	int i;
 
 	/* The title and what to do. */
-	(void)kl_text_draw(style->text, style->canvas, area->x + 18, area->y + 36, "Add Event", strlen("Add Event"), 18U, 1, style->theme->text);
-	line = "Drag an icon to a date on the calendar to create a new event.";
+	cal_label_draw(style, area->x + 18, area->y + 36, kl_tr("Add Event"), 18U, 1, style->theme->text);
+	line = kl_tr("Drag an icon to a date on the calendar to create a new event.");
 	length = kl_text_break(style->text, line, 12U, 0, area->width - 36);
 	(void)kl_text_draw(style->text, style->canvas, area->x + 18, area->y + 58, line, length, 12U, 0, style->theme->text_secondary);
 	(void)kl_text_draw_fit(style->text, style->canvas, area->x + 18, area->y + 75, line + length, 12U, 0, area->width - 36, style->theme->text_secondary);
@@ -1858,7 +2154,7 @@ view_kind_cards(
 	/* The kinds' cards, two by two. */
 	card_width = (area->width - 2 * 14 - 8) / 2;
 	top = area->y + 92;
-	for (i = 0; i < SC_ICONS; i++) {
+	for (i = 0; i < CAL_LISTS; i++) {
 		/* The card and its input: a press held and moved is a drag. */
 		card.x = area->x + 14 + (i % 2) * (card_width + 8);
 		card.y = top + (i / 2) * (CAL_KIND_HEIGHT + 8);
@@ -1866,7 +2162,7 @@ view_kind_cards(
 		card.height = CAL_KIND_HEIGHT;
 		hit = view_drag_source(view, ui, CAL_ID_KIND, i, &card, now_us);
 
-		/* Drawn: white (a lighter veil on glass), tinted under the pointer, its icon, its kind and what it holds. */
+		/* Drawn: white (a lighter veil on glass), tinted under the pointer, its picture, its kind and what it holds. */
 		ground = CAL_COLOR_SURFACE;
 		if (view->glass)
 			ground = CAL_COLOR_KIND_GLASS;
@@ -1874,9 +2170,11 @@ view_kind_cards(
 		if ((hit & (KL_HIT_HOT | KL_HIT_ACTIVE)) != 0U)
 			kl_canvas_round(style->canvas, (float)card.x, (float)card.y, (float)card.width, (float)card.height, 14.0f, KL_RGBA(style->theme->accent, 16));
 		kl_canvas_round_border(style->canvas, (float)card.x, (float)card.y, (float)card.width, (float)card.height, 14.0f, 1.0f, style->theme->panel_edge);
-		kl_canvas_image(style->canvas, &view->icons[i], (float)(card.x + (card.width - CAL_ICON) / 2), (float)card.y + 6.0f, (float)CAL_ICON, (float)CAL_ICON, 0.0f, 1.0f);
-		view_centred_fit(style, card.x + card.width / 2, card.y + 78, view_kinds[i], 13U, 1, card.width - 8, style->theme->text);
-		view_centred_fit(style, card.x + card.width / 2, card.y + 96, view_kind_lines[i], 10U, 0, card.width - 8, style->theme->text_secondary);
+		color = view_calendar_color(view_kind_lists[i]);
+		color = cal_kind_icon_color(color);
+		cal_kind_icon_draw(style->canvas, view_kind_lists[i], (float)(card.x + (card.width - CAL_KIND_ICON) / 2), (float)(card.y + CAL_KIND_ICON_MIDDLE - CAL_KIND_ICON / 2), (float)CAL_KIND_ICON, color);
+		view_centred_fit(style, card.x + card.width / 2, card.y + 78, kl_tr(view_kinds[i]), 13U, 1, card.width - 8, style->theme->text);
+		view_centred_fit(style, card.x + card.width / 2, card.y + 96, kl_tr(view_kind_lines[i]), 10U, 0, card.width - 8, style->theme->text_secondary);
 	}
 
 	/* Custom: not in the mock. */
@@ -1886,7 +2184,7 @@ view_kind_cards(
 	card.height = 52;
 	hit = kl_ui_hit(ui, CAL_ID_CUSTOM, 0U, &card);
 	if ((hit & KL_HIT_CLICKED) != 0U)
-		view_notice(view, "Custom kinds are not in this version yet.", now_us);
+		cal_view_notice(view, kl_tr("Custom kinds are not in this version yet."), now_us);
 	ground = CAL_COLOR_SURFACE;
 	if (view->glass)
 		ground = CAL_COLOR_KIND_GLASS;
@@ -1896,303 +2194,11 @@ view_kind_cards(
 	kl_canvas_round_border(style->canvas, (float)card.x, (float)card.y, (float)card.width, (float)card.height, 14.0f, 1.0f, style->theme->panel_edge);
 	kl_canvas_circle(style->canvas, (float)card.x + 28.0f, (float)card.y + 26.0f, 16.0f, KL_RGBA(style->theme->accent, 30));
 	kl_icon_draw(style->canvas, KL_ICON_PLUS, (float)card.x + 19.0f, (float)card.y + 17.0f, 18.0f, style->theme->accent);
-	(void)kl_text_draw(style->text, style->canvas, card.x + 54, card.y + 23, "Custom", strlen("Custom"), 13U, 1, style->theme->text);
-	(void)kl_text_draw(style->text, style->canvas, card.x + 54, card.y + 40, "Create your own", strlen("Create your own"), 11U, 0, style->theme->text_secondary);
+	(void)kl_text_draw_fit(style->text, style->canvas, card.x + 54, card.y + 23, kl_tr("Custom"), 13U, 1, card.width - 58, style->theme->text);
+	(void)kl_text_draw_fit(style->text, style->canvas, card.x + 54, card.y + 40, kl_tr("Create your own"), 11U, 0, card.width - 58, style->theme->text_secondary);
 
 	/* Succeeded: the bottom of the Custom card. */
 	return card.y + card.height;
-}
-
-/*
- * Draws the small desk calendar of the day chosen in 3D in an area: still,
- * its page turning over when the day changes, a soft shadow under.
- */
-static void
-view_desk(
-	struct cal_view *view,
-	const struct kl_style *style,
-	const struct kl_rect *area,
-	uint64_t now_us)
-{
-	struct r3_texture textures[SC_TEXTURES];
-	struct r3_matrix turn;
-	struct r3_matrix tilt;
-	struct r3_matrix place;
-	struct cal_date next;
-	float flip;
-	float opacity;
-	float progress;
-	const struct kl_rect *clip;
-	int drew_page;
-	int drew_next;
-	int error;
-	int still;
-	int whole;
-	int same;
-	int i;
-
-	/*
-	 * A frame drawn only in a part away from the desk calendar (a lit
-	 * widget, BUG-226) leaves it as it is: its 3D picture is not made
-	 * again, which was most of a hover's frame (2026-10-12, the Pi 4).
-	 * What was kept under it stays kept, as nothing was drawn there
-	 * (ws210-p014), when it was kept for this area.
-	 */
-	view->desk_seen = 1;
-	clip = &style->canvas->clip;
-	same = 0;
-	if (view->desk_area.x == area->x &&
-	    view->desk_area.y == area->y &&
-	    view->desk_area.width == area->width &&
-	    view->desk_area.height == area->height)
-		same = 1;
-	if (!same)
-		view->desk_valid = 0;
-	if (area->x >= clip->x + clip->width || area->x + area->width <= clip->x)
-		return;
-	if (area->y >= clip->y + clip->height || area->y + area->height <= clip->y)
-		return;
-
-	/*
-	 * Drawn again: what is under it is kept again below, but only when the
-	 * frame draws all of its area; one drawn in a part that cuts it keeps
-	 * nothing (the rest of the area still holds the last frame's desk
-	 * calendar), and the next frame of the desk alone draws the whole view.
-	 */
-	view->desk_valid = 0;
-	whole = 0;
-	if (area->x >= clip->x &&
-	    area->y >= clip->y &&
-	    area->x + area->width <= clip->x + clip->width &&
-	    area->y + area->height <= clip->y + clip->height)
-		whole = 1;
-
-	/* The target and the picture at the area's size (made again when it changes). */
-	if (view->picture.width != area->width || view->picture.height != area->height) {
-		kl_image_release(&view->picture);
-		r3_target_release(&view->target);
-		error = kl_image_create(&view->picture, area->width, area->height);
-		if (error != 0)
-			return;
-		error = r3_target_init(&view->target, area->width * CAL_SUPERSAMPLE, area->height * CAL_SUPERSAMPLE);
-		if (error != 0) {
-			kl_image_release(&view->picture);
-			return;
-		}
-		view->picture_still = 0;
-	}
-
-	/* The pages' pictures: the day shown, and under it the day it turns to. */
-	next = view->shown;
-	if (view->flipping)
-		next = view->flip_to;
-	drew_page = view_page(view, style, SC_TEXTURE_PAGE, &view->shown);
-	drew_next = view_page(view, style, SC_TEXTURE_NEXT, &next);
-
-	/*
-	 * Still, with the pages the picture was made of: the picture as it is
-	 * (ws210-p014, 2026-10-12: the desk calendar made again in 3D for each
-	 * frame was a quarter of a whole frame's time on the Pi 4).  A page
-	 * that starts to turn in this frame has not moved yet and hides the
-	 * page under it, so the still picture is its first frame too (the
-	 * frame of the click that chose the day).
-	 */
-	still = 0;
-	if (view->picture_still && !drew_page) {
-		if (!view->flipping && !drew_next)
-			still = 1;
-		else if (view->flipping && now_us <= view->flip_us)
-			still = 1;
-	}
-
-	/* Otherwise the desk calendar made in 3D into the picture. */
-	if (!still) {
-		/* The pages as its textures. */
-		for (i = 0; i < SC_TEXTURES; i++) {
-			textures[i].pixels = view->pages[i].pixels;
-			textures[i].width = view->pages[i].width;
-			textures[i].height = view->pages[i].height;
-			textures[i].stride = view->pages[i].stride;
-		}
-
-		/* The page turning: over the top, eased, fading out from a third of the way. */
-		flip = 0.0f;
-		opacity = 1.0f;
-		if (view->flipping) {
-			progress = (float)(now_us - view->flip_us) / (float)CAL_FLIP_US;
-			flip = 0.85f * CAL_PI * view_ease(progress);
-			if (progress > 0.3f)
-				opacity = 1.0f - view_ease((progress - 0.3f) / 0.6f);
-		}
-
-		/* The camera: the desk calendar a little turned and tilted, before it. */
-		view->target.focal = (float)view->target.height * 2.3f;
-		view->target.cx = (float)view->target.width * 0.5f;
-		view->target.cy = (float)view->target.height * 0.5f;
-		r3_rotate_y(&turn, -0.3f);
-		r3_rotate_x(&tilt, 0.18f);
-		r3_translate(&place, 0.0f, 0.0f, CAL_DESK_DISTANCE);
-		r3_combine(&tilt, &turn, &turn);
-		r3_combine(&place, &turn, &turn);
-
-		/* The desk calendar, into the picture; a still one is kept. */
-		r3_target_clear(&view->target);
-		sc_mesh_clear(view->mesh);
-		sc_desk_calendar(view->mesh, flip, opacity);
-		sc_draw(&view->target, view->mesh, &turn, textures);
-		r3_resolve(&view->target, CAL_SUPERSAMPLE, &view->picture);
-		view->picture_still = 0;
-		if (!view->flipping)
-			view->picture_still = 1;
-	}
-
-	/* What is under it, kept for the frames of the desk alone (when the frame draws all of it), and the shadow on the desk. */
-	if (whole)
-		view_keep_under(view, style, area);
-	kl_canvas_shadow(style->canvas, (float)area->x + (float)area->width * 0.2f, (float)area->y + (float)area->height * 0.8f, (float)area->width * 0.6f, 5.0f, 3.0f, 6.0f, KL_RGBA(0x1f3a66, 40));
-
-	/* The picture over it. */
-	kl_canvas_image(style->canvas, &view->picture, (float)area->x, (float)area->y, (float)area->width, (float)area->height, 0.0f, 1.0f);
-}
-
-/*
- * Keeps what is on the canvas under the desk calendar's area, for the
- * frames of the desk alone; the area must lie within the canvas.
- */
-static void
-view_keep_under(
-	struct cal_view *view,
-	const struct kl_style *style,
-	const struct kl_rect *area)
-{
-	const uint32_t *line;
-	size_t row;
-	int error;
-
-	/* Desk-only shortcut uses pixel-exact copy at 100 % scale. */
-	if (style->canvas->scale != 0U && style->canvas->scale != KL_SCALE_BASE) {
-		view->desk_valid = 0;
-		return;
-	}
-
-	/* Within the canvas, or not kept. */
-	if (area->x < 0 ||
-	    area->y < 0 ||
-	    area->x + area->width > style->canvas->width ||
-	    area->y + area->height > style->canvas->height)
-		return;
-
-	/* A picture of the area's size (made again when it changes). */
-	if (view->under.width != area->width || view->under.height != area->height) {
-		kl_image_release(&view->under);
-		error = kl_image_create(&view->under, area->width, area->height);
-		if (error != 0)
-			return;
-	}
-
-	/* The canvas's rows under it. */
-	for (row = 0; row < (size_t)area->height; row++) {
-		line = style->canvas->pixels + ((size_t)area->y + row) * style->canvas->stride + (size_t)area->x;
-		memcpy(view->under.pixels + row * view->under.stride, line, (size_t)area->width * sizeof(line[0]));
-	}
-
-	/* Kept: a frame of the desk alone may follow. */
-	view->desk_area = *area;
-	view->desk_valid = 1;
-}
-
-/*
- * Draws a page's picture for a day, unless it shows that day already: a
- * band with the month (red on a Sunday), the day's number large, and the
- * day of the week.  Returns 1 when it drew the page, 0 when not.
- */
-static int
-view_page(
-	struct cal_view *view,
-	const struct kl_style *style,
-	int index,
-	const struct cal_date *date)
-{
-	struct kl_style page_style;
-	struct kl_canvas canvas;
-	struct kl_image *image;
-	struct kl_rect rect;
-	char text[32];
-	kl_color band;
-	kl_color band_ink;
-	kl_color ink;
-	int weekday;
-	int error;
-	int same;
-	size_t i;
-
-	/* The picture, made once. */
-	image = &view->pages[index];
-	if (image->pixels == NULL) {
-		error = kl_image_create(image, CAL_PAGE_WIDTH, CAL_PAGE_HEIGHT);
-		if (error != 0)
-			return 0;
-		view->page_dates[index].year = 0;
-	}
-
-	/* Showing the day already, in the accent the user chose now (ws179-p002). */
-	same = cal_same_day(&view->page_dates[index], date);
-	if (same && view->page_accents[index] == style->theme->accent)
-		return 0;
-
-	/* A canvas on it. */
-	error = kl_canvas_init(&canvas, image->pixels, image->stride, image->width, image->height);
-	if (error != 0)
-		return 0;
-
-	/* The colors: the band in the accent the user chose with its ink (red with white on a Sunday), the number red on a Sunday and blue on a Saturday. */
-	weekday = cal_weekday(date);
-	band = style->theme->accent;
-	band_ink = style->theme->accent_ink;
-	ink = style->theme->text;
-	if (weekday == 0) {
-		band = KL_RGB(0xe5484d);
-		band_ink = CAL_COLOR_WHITE;
-		ink = CAL_COLOR_SUNDAY_TEXT;
-	} else if (weekday == 6) {
-		ink = CAL_COLOR_SATURDAY_TEXT;
-	}
-
-	/* The paper, and the band at its top. */
-	rect.x = 0;
-	rect.y = 0;
-	rect.width = image->width;
-	rect.height = image->height;
-	kl_canvas_fill(&canvas, &rect, CAL_COLOR_WHITE);
-	rect.height = 64;
-	kl_canvas_fill(&canvas, &rect, band);
-
-	/* The month in capitals and the year on the band. */
-	(void)snprintf(text, sizeof(text), "%s %d", cal_month_name(date->month), date->year);
-	for (i = 0; text[i] != '\0'; i++) {
-		/* One letter in capitals. */
-		if (text[i] >= 'a' && text[i] <= 'z')
-			text[i] = (char)(text[i] - 'a' + 'A');
-	}
-
-	/* The words, centred, through a style on the page's canvas. */
-	page_style = *style;
-	page_style.canvas = &canvas;
-	view_centred(&page_style, image->width / 2, 42, text, 20U, 1, band_ink);
-	(void)snprintf(text, sizeof(text), "%d", date->day);
-	view_centred(&page_style, image->width / 2, 196, text, 118U, 1, ink);
-	view_centred(&page_style, image->width / 2, 240, cal_weekday_name(weekday), 22U, 0, style->theme->text_secondary);
-
-	/* The page's lower edge, a faint line. */
-	rect.y = image->height - 2;
-	rect.height = 2;
-	kl_canvas_fill(&canvas, &rect, KL_RGB(0xe3e8f0));
-
-	/* Done: it shows the day. */
-	kl_canvas_release(&canvas);
-	view->page_dates[index] = *date;
-	view->page_accents[index] = style->theme->accent;
-	return 1;
 }
 
 /*
@@ -2212,10 +2218,10 @@ view_let_go(
 
 	/* A click: what to do. */
 	if (!view->drag_moved && kind == CAL_DRAG_MEMO) {
-		view_notice(view, "Drag the memo onto a date to keep it there.", now_us);
+		cal_view_notice(view, kl_tr("Drag the memo onto a date to keep it there."), now_us);
 		return;
 	} else if (!view->drag_moved) {
-		view_notice(view, "Drag the card onto a date to add an event.", now_us);
+		cal_view_notice(view, kl_tr("Drag the card onto a date to add an event."), now_us);
 		return;
 	}
 
@@ -2335,6 +2341,9 @@ view_memo(
 	unsigned hit;
 	int error;
 	int i;
+	const char *hint;
+	int hint_x;
+	int hint_end;
 
 	/* The header, which drags the memo: a note, the title, the grip and a word of what to do. */
 	header.x = area->x + 14;
@@ -2345,8 +2354,15 @@ view_memo(
 	if ((hit & (KL_HIT_HOT | KL_HIT_ACTIVE)) != 0U)
 		kl_canvas_round(style->canvas, (float)header.x, (float)header.y, (float)header.width, (float)header.height, 8.0f, style->theme->hover);
 	view_note_icon(style->canvas, (float)header.x + 6.0f, (float)header.y + 6.0f, 18.0f);
-	(void)kl_text_draw(style->text, style->canvas, header.x + 32, header.y + 20, "Memo", strlen("Memo"), 15U, 1, style->theme->text);
-	(void)kl_text_draw(style->text, style->canvas, header.x + header.width - 112, header.y + 19, "Drag to a date", strlen("Drag to a date"), 11U, 0, style->theme->text_secondary);
+	cal_label_draw(style, header.x + 32, header.y + 20, kl_tr("Memo"), 15U, 1, style->theme->text);
+	hint = kl_tr("Drag to a date");
+	hint_x = header.x + header.width - 112;
+	hint_end = header.x + header.width - 20 - kl_text_width(style->text, hint, strlen(hint), 11U, 0);
+
+	/* A longer hint ends before the handle. */
+	if (hint_x > hint_end)
+		hint_x = hint_end;
+	cal_label_draw(style, hint_x, header.y + 19, hint, 11U, 0, style->theme->text_secondary);
 	for (i = 0; i < 6; i++)
 		kl_canvas_circle(style->canvas, (float)(header.x + header.width - 14 + (i % 2) * 5), (float)(header.y + 10 + (i / 2) * 5), 1.4f, style->theme->text_faint);
 
@@ -2355,7 +2371,7 @@ view_memo(
 	text.y = top + CAL_MEMO_HEADER + 4;
 	text.width = area->width - 28;
 	text.height = height;
-	changes = kl_text_area(ui, style, CAL_ID_MEMO_TEXT, &text, &view->memo, "Write a memo...");
+	changes = kl_text_area(ui, style, CAL_ID_MEMO_TEXT, &text, &view->memo, kl_tr("Write a memo..."));
 
 	/* A change is kept at once (one small file). */
 	if ((changes & KL_FIELD_CHANGED) != 0U) {
@@ -2369,9 +2385,8 @@ view_memo(
 }
 
 /*
- * Draws the day chosen on a card: its small desk calendar in 3D (its page
- * turning when the day changes), its date, and its events and memos (a
- * memo's words in full).
+ * Draws the day chosen on a card: the day's number in a circle of the
+ * accent, its date, and its events and memos (a memo's words in full).
  */
 static void
 view_chosen_day(
@@ -2382,42 +2397,41 @@ view_chosen_day(
 	uint64_t now_us)
 {
 	struct view_entry entries[CAL_DAY_EVENTS];
-	struct kl_rect desk;
 	struct kl_rect row;
 	unsigned hit;
 	int top;
-	const char *plural;
 	char line[160];
 	size_t count;
 	size_t i;
 	int weekday;
+	int room;
 	int y;
+	char number[24];
+	char year[24];
 
 	/* The card, a faint veil. */
 	kl_canvas_round(style->canvas, (float)card->x, (float)card->y, (float)card->width, (float)card->height, 14.0f, KL_RGBA(style->theme->accent, 14));
 
-	/* The small desk calendar at the left of its header. */
-	desk.x = card->x + 6;
-	desk.y = card->y + 4;
-	desk.width = CAL_DAY_DESK_WIDTH;
-	desk.height = CAL_DAY_DESK_HEIGHT;
-	view_desk(view, style, &desk, now_us);
+	/* The day's number, white in a circle of the accent at the left of the header, as today's in the months. */
+	kl_canvas_circle(style->canvas, (float)(card->x + CAL_DAY_CIRCLE_X), (float)(card->y + CAL_DAY_CIRCLE_Y), (float)CAL_DAY_CIRCLE_RADIUS, style->theme->accent);
+	(void)snprintf(number, sizeof(number), "%d", view->selected.day);
+	view_centred(style, card->x + CAL_DAY_CIRCLE_X, card->y + CAL_DAY_CIRCLE_Y + 7, number, 20U, 1, style->theme->accent_ink);
 
 	/* The day's date and how many things it holds. */
 	weekday = cal_weekday(&view->selected);
 	count = view_day(view, &view->selected, entries, CAL_DAY_EVENTS);
-	(void)kl_text_draw_fit(style->text, style->canvas, card->x + 90, card->y + 34, cal_weekday_name(weekday), 15U, 1, card->width - 100, style->theme->text);
-	(void)snprintf(line, sizeof(line), "%s %d, %d", cal_month_name(view->selected.month), view->selected.day, view->selected.year);
+	(void)kl_text_draw_fit(style->text, style->canvas, card->x + 90, card->y + 34, cal_weekday_label(weekday), 15U, 1, card->width - 100, style->theme->text);
+	(void)snprintf(number, sizeof(number), "%d", view->selected.day);
+	(void)snprintf(year, sizeof(year), "%d", view->selected.year);
+	(void)kl_tr_format(line, sizeof(line), kl_trc("date", "{1} {2}, {3}"), cal_month_label(view->selected.month), number, year, NULL);
 	(void)kl_text_draw_fit(style->text, style->canvas, card->x + 90, card->y + 54, line, 12U, 0, card->width - 100, style->theme->text_secondary);
-	plural = "s";
-	if (count == 1U)
-		plural = "";
-	(void)snprintf(line, sizeof(line), "%zu item%s", count, plural);
+	(void)snprintf(number, sizeof(number), "%zu", count);
+	(void)kl_tr_format(line, sizeof(line), kl_trn("{1} item", "{1} items", (unsigned long)count), number, NULL);
 	(void)kl_text_draw_fit(style->text, style->canvas, card->x + 90, card->y + 72, line, 11U, 0, card->width - 100, style->theme->text_faint);
 
 	/* Its items under the header, as far as the card goes. */
 	kl_canvas_clip_push(style->canvas, card);
-	y = card->y + CAL_DAY_DESK_HEIGHT + 14;
+	y = card->y + CAL_DAY_HEADER + 14;
 	for (i = 0; i < count && y < card->y + card->height; i++) {
 		/* A memo: its note and its words in full. */
 		top = y;
@@ -2425,13 +2439,18 @@ view_chosen_day(
 			view_note_icon(style->canvas, (float)card->x + 12.0f, (float)y - 12.0f, 14.0f);
 			y += view_words(style, entries[i].memo, card->x + 32, y - 15, card->width - 44, 12U, style->theme->text, 1) + 4;
 		} else {
-			/* An event: its calendar's dot, its time and its title. */
-			kl_canvas_circle(style->canvas, (float)card->x + 18.0f, (float)y - 4.0f, 4.0f, cal_list_color(entries[i].list));
+			/* An event: an edge round an invitation not answered, its calendar's dot, its mark, its time and its title. */
+			if ((entries[i].marks & CAL_TURN_ASKED) != 0U)
+				kl_canvas_round_border(style->canvas, (float)card->x + 6.0f, (float)y - 15.0f, (float)card->width - 12.0f, 19.0f, 6.0f, 1.0f, entries[i].color);
+			kl_canvas_circle(style->canvas, (float)card->x + 18.0f, (float)y - 4.0f, 4.0f, entries[i].color);
+			room = view_marks(style, &entries[i], card->x + card->width - 12, y - 4);
 			if (entries[i].time[0] != '\0')
 				(void)snprintf(line, sizeof(line), "%s  %s", entries[i].time, entries[i].title);
+			else if (entries[i].all_day && !entries[i].continued)
+				(void)kl_tr_format(line, sizeof(line), kl_tr("All day  {1}"), entries[i].title, NULL);
 			else
-				(void)snprintf(line, sizeof(line), "All day  %s", entries[i].title);
-			(void)kl_text_draw_fit(style->text, style->canvas, card->x + 32, y, line, 12U, 0, card->width - 44, style->theme->text);
+				(void)snprintf(line, sizeof(line), "%s", entries[i].title);
+			(void)kl_text_draw_fit(style->text, style->canvas, card->x + 32, y, line, 12U, 0, card->width - 44 - room, style->theme->text);
 			y += 20;
 		}
 
@@ -2440,15 +2459,15 @@ view_chosen_day(
 		row.y = top - 16;
 		row.width = card->width - 12;
 		row.height = y - top;
-		hit = kl_ui_hit(ui, CAL_ID_DAY_ITEM, (uint32_t)entries[i].index, &row);
+		hit = kl_ui_hit(ui, CAL_ID_DAY_ITEM, (uint32_t)i, &row);
 		if ((hit & KL_HIT_CLICKED) != 0U)
-			view_edit(view, entries[i].index, now_us);
+			view_open(view, &entries[i], &view->selected, now_us);
 	}
 
 	/* The clip goes; a day with nothing says so. */
 	kl_canvas_clip_pop(style->canvas);
 	if (count == 0U)
-		(void)kl_text_draw(style->text, style->canvas, card->x + 14, card->y + CAL_DAY_DESK_HEIGHT + 14, "Nothing on this day.", strlen("Nothing on this day."), 12U, 0, style->theme->text_faint);
+		cal_label_draw(style, card->x + 14, card->y + CAL_DAY_HEADER + 14, kl_tr("Nothing on this day."), 12U, 0, style->theme->text_faint);
 }
 
 /*
@@ -2461,19 +2480,21 @@ view_memo_drop(
 	const struct cal_date *date,
 	uint64_t now_us)
 {
-	char message[128];
+	char message[256];
 	int error;
+	char number[24];
 
 	/* An empty memo keeps nothing. */
 	if (view->memo.length == 0U) {
-		view_notice(view, "Write something in the memo first.", now_us);
+		cal_view_notice(view, kl_tr("Write something in the memo first."), now_us);
 		return;
 	}
 
-	/* A copy of the memo kept on the day (its first line its title). */
+	/* A copy of the memo kept on the day (its first line its title); it is the next change. */
+	cal_view_undo_commit(view);
 	error = cal_store_add_memo(date, view->memo.text);
 	if (error != 0) {
-		view_notice(view, "The memo could not be kept.", now_us);
+		cal_view_notice(view, kl_tr("The memo could not be kept."), now_us);
 		return;
 	}
 
@@ -2488,9 +2509,10 @@ view_memo_drop(
 	}
 
 	/* The day chosen, and a word of what was kept. */
-	view_select(view, date, now_us);
-	(void)snprintf(message, sizeof(message), "Kept the memo on %s %d.", cal_month_name(date->month), date->day);
-	view_notice(view, message, now_us);
+	cal_view_select(view, date, now_us);
+	(void)snprintf(number, sizeof(number), "%d", date->day);
+	(void)kl_tr_format(message, sizeof(message), kl_tr("Kept the memo on {1} {2}."), cal_month_label(date->month), number, NULL);
+	cal_view_notice(view, message, now_us);
 }
 
 /*
@@ -2593,7 +2615,33 @@ view_words(
 }
 
 /*
- * Draws the kind being dragged at the pointer: its icon and name on a
+ * Reports the color the picture shows one of this computer's calendars in:
+ * the user's choice, else its own.
+ */
+static kl_color
+view_calendar_color(
+	enum cal_list list)
+{
+	const struct cal_picture *picture;
+	const struct cal_calendar *calendars;
+	size_t count;
+	kl_color color;
+
+	/* The calendars of the newest picture. */
+	picture = cal_model_take();
+	calendars = cal_picture_calendars(picture, &count);
+
+	/* Its own color, unless the picture has it with another. */
+	color = cal_list_color((unsigned)list);
+	if (calendars != NULL && (size_t)list < count && calendars[list].key[0] != '\0')
+		color = calendars[list].color;
+
+	/* Succeeded: the color it shows in. */
+	return color;
+}
+
+/*
+ * Draws the kind being dragged at the pointer: its picture and name on a
  * small card, a little see-through.
  */
 static void
@@ -2606,6 +2654,8 @@ view_ghost(
 	double py;
 	float x;
 	float y;
+	enum cal_list list;
+	kl_color color;
 
 	/* Only a drag that has moved. */
 	if (view->dragging < 0 || !view->drag_moved)
@@ -2626,13 +2676,16 @@ view_ghost(
 	/* The memo: its note and "Memo". */
 	if (view->dragging == CAL_DRAG_MEMO) {
 		view_note_icon(style->canvas, x + 10.0f, y + 10.0f, 24.0f);
-		(void)kl_text_draw(style->text, style->canvas, (int)x + 46, (int)y + 27, "Memo", strlen("Memo"), 13U, 1, style->theme->text);
+		cal_label_draw(style, (int)x + 46, (int)y + 27, kl_tr("Memo"), 13U, 1, style->theme->text);
 		return;
 	}
 
-	/* A kind: its icon and its name. */
-	kl_canvas_image(style->canvas, &view->icons[view->dragging], x + 4.0f, y + 4.0f, 36.0f, 36.0f, 0.0f, 1.0f);
-	(void)kl_text_draw(style->text, style->canvas, (int)x + 46, (int)y + 27, view_kinds[view->dragging], strlen(view_kinds[view->dragging]), 13U, 1, style->theme->text);
+	/* A kind: its picture and its name. */
+	list = view_kind_lists[view->dragging];
+	color = view_calendar_color(list);
+	color = cal_kind_icon_color(color);
+	cal_kind_icon_draw(style->canvas, list, x + 22.0f - CAL_GHOST_ICON / 2.0f, y + 22.0f - CAL_GHOST_ICON / 2.0f, (float)CAL_GHOST_ICON, color);
+	(void)kl_text_draw_fit(style->text, style->canvas, (int)x + 46, (int)y + 27, kl_tr(view_kinds[view->dragging]), 13U, 1, 82, style->theme->text);
 }
 
 /*
@@ -2647,96 +2700,118 @@ view_day(
 	struct view_entry *entries,
 	size_t size)
 {
-	const struct cal_item *items;
-	struct view_entry moved;
+	struct cal_turn turns[CAL_DAY_EVENTS];
+	const struct cal_picture *picture;
+	const struct cal_calendar *calendars;
+	struct view_entry *entry;
+	size_t calendar_count;
 	size_t count;
-	size_t found;
-	size_t at;
 	size_t i;
-	int same;
-	int later;
 
-	/* The events of the day, of calendars shown. */
-	items = cal_items(&count);
-	found = 0;
-	for (i = 0; i < count && found < size; i++) {
-		if (items[i].memo)
-			continue;
-		same = cal_same_day(&items[i].date, date);
-		if (!same || (view->hidden & (1U << items[i].list)) != 0U)
-			continue;
+	/* The newest picture of what is shown, holding this day. */
+	view_model_show(view);
+	cal_model_range(date, date);
+	picture = cal_model_take();
+	if (size > CAL_DAY_EVENTS)
+		size = CAL_DAY_EVENTS;
+	count = cal_picture_day(picture, date, turns, size, NULL);
+	calendars = cal_picture_calendars(picture, &calendar_count);
 
-		/* The entry, its time as words. */
-		memset(&entries[found], 0, sizeof(entries[found]));
-		entries[found].title = items[i].title;
-		entries[found].list = items[i].list;
-		entries[found].index = (long)i;
-		entries[found].all_day = items[i].all_day;
-		entries[found].start = items[i].start;
-		if (!items[i].all_day)
-			(void)snprintf(entries[found].time, sizeof(entries[found].time), "%02d:%02d", items[i].start / 60, items[i].start % 60);
-
-		/* Its place: after those all day and those that start before it. */
-		moved = entries[found];
-		at = found;
-		while (at > 0U) {
-			later = 0;
-			if (entries[at - 1U].all_day == 0 && moved.all_day)
-				later = 1;
-			else if (entries[at - 1U].all_day == moved.all_day && entries[at - 1U].start > moved.start)
-				later = 1;
-			if (!later)
-				break;
-			entries[at] = entries[at - 1U];
-			at--;
+	/* Each turn as an entry; a turn's time is shown on its first day alone. */
+	for (i = 0; i < count; i++) {
+		entry = &entries[i];
+		memset(entry, 0, sizeof(*entry));
+		entry->title = turns[i].title;
+		entry->account = turns[i].calendar >= CAL_LOCAL_MAX;
+		entry->list = CAL_WORK;
+		if (!entry->account) {
+			entry->list = turns[i].calendar;
+			entry->color = cal_list_color(entry->list);
 		}
-
-		/* Its place. */
-		entries[at] = moved;
-		found++;
-	}
-
-	/* The memos kept on it. */
-	for (i = 0; i < count && found < size; i++) {
-		if (!items[i].memo)
-			continue;
-		same = cal_same_day(&items[i].date, date);
-		if (!same)
-			continue;
-		memset(&entries[found], 0, sizeof(entries[found]));
-		entries[found].title = items[i].title;
-		entries[found].list = CAL_WORK;
-		entries[found].memo = items[i].title;
-		if (items[i].text != NULL)
-			entries[found].memo = items[i].text;
-		entries[found].index = (long)i;
-		found++;
+		if (turns[i].calendar < calendar_count && calendars[turns[i].calendar].key[0] != '\0')
+			entry->color = calendars[turns[i].calendar].color;
+		entry->index = turns[i].item;
+		entry->memo = turns[i].memo;
+		entry->all_day = turns[i].all_day;
+		entry->start = turns[i].start;
+		entry->end = turns[i].end;
+		entry->marks = turns[i].marks;
+		entry->first = turns[i].first;
+		entry->last = turns[i].last;
+		(void)snprintf(entry->name, sizeof(entry->name), "%s", turns[i].name);
+		entry->continued = !cal_same_day(&turns[i].first, date);
+		if (entry->memo == NULL && !entry->all_day && !entry->continued)
+			(void)snprintf(entry->time, sizeof(entry->time), "%02d:%02d", entry->start / 60, entry->start % 60);
 	}
 
 	/* The number found. */
-	return found;
+	return count;
 }
 
 /*
- * Chooses a day: the desk calendar turns to it.
+ * Draws the mark of a turn whose change could not be made ("!") or waits (a
+ * dot of its color) at the end of a title's room, and tells how much of the
+ * room the mark takes.
+ */
+static int
+view_marks(
+	const struct kl_style *style,
+	const struct view_entry *entry,
+	int right,
+	int middle)
+{
+	if ((entry->marks & CAL_TURN_REFUSED) != 0U) {
+		(void)kl_text_draw(style->text, style->canvas, right - 7, middle + 4, "!", 1U, 12U, 1, style->theme->danger);
+		return VIEW_MARK_ROOM;
+	}
+	if ((entry->marks & CAL_TURN_WAITING) != 0U) {
+		kl_canvas_circle(style->canvas, (float)right - 4.0f, (float)middle, 3.0f, entry->color);
+		return VIEW_MARK_ROOM;
+	}
+
+	return 0;
+}
+
+/*
+ * Tells the model which calendars the sidebar shows.
  */
 static void
-view_select(
+view_model_show(
+	const struct cal_view *view)
+{
+	unsigned lists[CAL_LOCAL_MAX];
+	char key[CAL_KEY_ROOM];
+	size_t count;
+	size_t at;
+
+	count = cal_lists_sorted(lists);
+	for (at = 0; at < count; at++) {
+		(void)snprintf(key, sizeof(key), "local/%s", cal_list_name(lists[at]));
+		cal_model_show(key, (view->hidden & ((uint64_t)1 << lists[at])) == 0U);
+	}
+}
+
+/*
+ * Chooses a day: the card of the day chosen shows it.
+ */
+void
+cal_view_select(
 	struct cal_view *view,
 	const struct cal_date *date,
 	uint64_t now_us)
 {
-	/* The day, and the page. */
+	UNUSED_PARAMETER(now_us);
+
+	/* The day chosen. */
 	view->selected = *date;
 	cal_log("SELECT date=%04d-%02d-%02d", date->year, date->month, date->day);
-	view_show(view, date, now_us);
 }
 
 /*
  * Lists the parts a click that chose another day changed, to be drawn
  * again in the same frame: the cell of the day chosen before (its ring),
  * when the frame drew it, and the card of the day chosen (its date, its
- * items and the desk calendar), when the frame drew it.
+ * items), when the frame drew it.
  */
 static void
 view_redraw_day(
@@ -2767,49 +2842,6 @@ view_redraw_day(
 }
 
 /*
- * Turns the desk calendar's page to a day: at once when the motion is
- * reduced, else over the top (a page still turning ends first).
- */
-static void
-view_show(
-	struct cal_view *view,
-	const struct cal_date *date,
-	uint64_t now_us)
-{
-	int same;
-
-	/* A page still turning ends where it was going. */
-	if (view->flipping) {
-		view->flipping = 0;
-		view->shown = view->flip_to;
-	}
-
-	/* The day shown already. */
-	same = cal_same_day(&view->shown, date);
-	if (same)
-		return;
-
-	/* With the motion reduced, at once. */
-	cal_log("FLIP from=%04d-%02d-%02d to=%04d-%02d-%02d reduced=%d",
-		view->shown.year,
-		view->shown.month,
-		view->shown.day,
-		date->year,
-		date->month,
-		date->day,
-		view->reduce_motion);
-	if (view->reduce_motion) {
-		view->shown = *date;
-		return;
-	}
-
-	/* The page turns from now. */
-	view->flipping = 1;
-	view->flip_us = now_us;
-	view->flip_to = *date;
-}
-
-/*
  * Keeps a kind of event dropped on a day: an event of the whole day of its
  * calendar, with the title of a new one (and the hour from 9 for when the
  * whole day is turned off), opened in the editor; a drag by the mouse
@@ -2819,7 +2851,7 @@ view_show(
 static void
 view_drop(
 	struct cal_view *view,
-	enum cal_list list,
+	unsigned list,
 	const struct cal_date *date,
 	uint64_t now_us)
 {
@@ -2831,7 +2863,7 @@ view_drop(
 	int error;
 
 	/* The log the tests read. */
-	cal_log("DROP list=%s date=%04d-%02d-%02d", cal_list_name(list), date->year, date->month, date->day);
+	cal_log("DROP list=%s date=%04d-%02d-%02d", cal_list_log(list), date->year, date->month, date->day);
 
 	/* The new event: all day, its title by its calendar. */
 	memset(&item, 0, sizeof(item));
@@ -2840,7 +2872,7 @@ view_drop(
 	item.all_day = 1;
 	item.start = CAL_NEW_START;
 	item.end = CAL_NEW_END;
-	(void)snprintf(item.title, sizeof(item.title), "%s", view_new_titles[list]);
+	(void)snprintf(item.title, sizeof(item.title), "%s", editor_title(list));
 
 	/* Whether a cell of the day itself is drawn (a grey day's own month may not be). */
 	seen = 0;
@@ -2852,7 +2884,7 @@ view_drop(
 
 	/* Its month brought into view when it is not. */
 	if (!seen)
-		view_reveal(view, &item.date);
+		cal_view_reveal(view, &item.date);
 
 	/* Kept and opened; a failure opens it unsaved. */
 	error = view_add(view, &item, now_us, &kept);
@@ -2877,25 +2909,24 @@ view_add(
 	uint64_t now_us,
 	long *kept)
 {
-	char message[128];
+	char message[256];
 	int error;
+	char number[24];
 
-	/* Kept at once. */
+	/* Kept at once; it is the next change. */
+	cal_view_undo_commit(view);
 	error = cal_store_save_event(-1L, item, kept);
-	cal_log("EVENT added index=%ld list=%s date=%04d-%02d-%02d all_day=%d start=%d end=%d error=%d", *kept, cal_list_name(item->list), item->date.year, item->date.month, item->date.day, item->all_day, item->start, item->end, error);
+	cal_log("EVENT added index=%ld list=%s date=%04d-%02d-%02d all_day=%d start=%d end=%d error=%d", *kept, cal_list_log(item->list), item->date.year, item->date.month, item->date.day, item->all_day, item->start, item->end, error);
 	if (error != 0) {
-		view_select(view, &item->date, now_us);
-		view_unsaved(view, item);
-		cal_log("EDIT new list=%s", cal_list_name(item->list));
-		view_notice(view, "The event could not be kept.", now_us);
+		cal_view_select(view, &item->date, now_us);
+		editor_unsaved(view, item);
+		cal_log("EDIT new list=%s", cal_list_log(item->list));
+		cal_view_notice(view, kl_tr("The event could not be kept."), now_us);
 		return error;
 	}
 
 	/* A hidden calendar is shown again: what was made must be seen. */
-	if ((view->hidden & (1U << item->list)) != 0U) {
-		view->hidden &= ~(1U << item->list);
-		cal_log("LIST %s shown=1", cal_list_name(item->list));
-	}
+	view_unhide(view, item->list);
 
 	/* The cell sinks (not with the motion reduced). */
 	if (!view->reduce_motion) {
@@ -2905,39 +2936,14 @@ view_add(
 	}
 
 	/* The day chosen, the event in the editor, and a word of it. */
-	view_select(view, &item->date, now_us);
-	view_edit(view, *kept, now_us);
-	(void)snprintf(message, sizeof(message), "Added to %s %d.", cal_month_name(item->date.month), item->date.day);
-	view_notice(view, message, now_us);
+	cal_view_select(view, &item->date, now_us);
+	editor_open(view, *kept, NULL, now_us);
+	(void)snprintf(number, sizeof(number), "%d", item->date.day);
+	(void)kl_tr_format(message, sizeof(message), kl_tr("Added to {1} {2}."), cal_month_label(item->date.month), number, NULL);
+	cal_view_notice(view, message, now_us);
 
 	/* Succeeded: the event is kept and open. */
 	return 0;
-}
-
-/*
- * Opens the editor on an event that is not kept yet, with what it holds:
- * its title, day, whether all day, times and calendar.
- */
-static void
-view_unsaved(
-	struct cal_view *view,
-	const struct cal_item *item)
-{
-	char text[16];
-
-	/* The new event's fields; unsaved, it counts as changed, so that no text dropped later throws it away. */
-	view->edit = *item;
-	view->edit.memo = 0;
-	view->edit.text = NULL;
-	view->edit_index = -1;
-	view->editing = 1;
-	view_edit_details(view, &item->date, item->text);
-	view->edit_changed = 1;
-	kl_field_set(&view->edit_title, item->title);
-	(void)snprintf(text, sizeof(text), "%02d:%02d", item->start / 60, item->start % 60);
-	kl_field_set(&view->edit_start, text);
-	(void)snprintf(text, sizeof(text), "%02d:%02d", item->end / 60, item->end % 60);
-	kl_field_set(&view->edit_end, text);
 }
 
 /*
@@ -2945,8 +2951,8 @@ view_unsaved(
  * beyond them the months are moved around it, without a glide.  The week
  * and the day keep it for when the months are drawn next.
  */
-static void
-view_reveal(
+void
+cal_view_reveal(
 	struct cal_view *view,
 	const struct cal_date *date)
 {
@@ -2969,6 +2975,28 @@ view_reveal(
 }
 
 /*
+ * Opens a pressed item in the editor; an account's event is asked of the
+ * window, which has it, and its day is chosen meanwhile.
+ */
+static void
+view_open(
+	struct cal_view *view,
+	const struct view_entry *entry,
+	const struct cal_date *date,
+	uint64_t now_us)
+{
+	if (!entry->account) {
+		editor_open(view, entry->index, entry, now_us);
+		return;
+	}
+	cal_view_select(view, date, now_us);
+	view->open_asked = 1;
+	view->open_item = (size_t)entry->index;
+	view->open_marks = entry->marks;
+	(void)snprintf(view->open_name, sizeof(view->open_name), "%s", entry->name);
+}
+
+/*
  * Starts a new event on a day clicked or tapped where it has no item (the
  * months, the week or the day): the day is chosen, and the editor opens on
  * the new event, not kept yet, of the first calendar shown (Work when all
@@ -2980,7 +3008,7 @@ view_blank(
 	const struct cal_date *date,
 	uint64_t now_us)
 {
-	enum cal_list list;
+	unsigned list;
 
 	/* The log the tests read. */
 	cal_log("BLANK date=%04d-%02d-%02d mode=%s", date->year, date->month, date->day, view_segments[view->mode]);
@@ -2989,573 +3017,26 @@ view_blank(
 	list = view_first_list(view);
 
 	/* The day chosen (the same week or day stays in view). */
-	view_select(view, date, now_us);
+	cal_view_select(view, date, now_us);
 
 	/* The new event in the editor. */
-	view_new(view, list, date);
-}
-
-/*
- * Opens the editor on a new event of a calendar on a day, with its title
- * and the hour from 9.
- */
-static void
-view_new(
-	struct cal_view *view,
-	enum cal_list list,
-	const struct cal_date *date)
-{
-	/* The new event's fields. */
-	memset(&view->edit, 0, sizeof(view->edit));
-	view->edit.list = list;
-	view->edit.date = *date;
-	view->edit.start = CAL_NEW_START;
-	view->edit.end = CAL_NEW_END;
-	view->edit_index = -1;
-	view->editing = 1;
-	view_edit_details(view, date, NULL);
-	kl_field_set(&view->edit_title, view_new_titles[list]);
-	kl_field_set(&view->edit_start, "09:00");
-	kl_field_set(&view->edit_end, "10:00");
-	cal_log("EDIT new list=%s", cal_list_name(list));
-}
-
-/*
- * Opens a kept item in the editor: an event's title, times and calendar;
- * a memo kept on a day can only be deleted.
- */
-static void
-view_edit(
-	struct cal_view *view,
-	long index,
-	uint64_t now_us)
-{
-	const struct cal_item *items;
-	char text[16];
-	size_t count;
-	int start;
-	int end;
-
-	/* An item that is there. */
-	items = cal_items(&count);
-	if (index < 0 || (size_t)index >= count)
-		return;
-
-	/* Its fields. */
-	view->edit = items[index];
-	view->edit.text = NULL;
-	view->edit_index = index;
-	view->editing = 1;
-	kl_field_set(&view->edit_title, items[index].title);
-
-	/* Its day and its details; a long text's start alone. */
-	view_edit_details(view, &items[index].date, items[index].text);
-	if (view->edit_text_rest != 0U && !items[index].memo)
-		view_notice(view, "Only the start of the details is shown.", now_us);
-
-	/* An event of the whole day shows the hour from 9 for when it is turned off. */
-	start = items[index].start;
-	end = items[index].end;
-	if (items[index].all_day) {
-		start = CAL_NEW_START;
-		end = CAL_NEW_END;
-	}
-
-	/* The times in their fields. */
-	(void)snprintf(text, sizeof(text), "%02d:%02d", start / 60, start % 60);
-	kl_field_set(&view->edit_start, text);
-	(void)snprintf(text, sizeof(text), "%02d:%02d", end / 60, end % 60);
-	kl_field_set(&view->edit_end, text);
-	cal_log("EDIT open index=%ld memo=%d", index, items[index].memo);
-}
-
-/*
- * Draws the editor: its title, the event's title, its date and whether all
- * day, its start and end, its details, its calendar, and Save, Delete and
- * Cancel (a memo kept on a day: its words, Delete and Cancel).  The
- * calendars and the buttons stand at the editor's bottom; the details take
- * what room is left above them.
- */
-static void
-view_editor(
-	struct cal_view *view,
-	struct kl_ui *ui,
-	const struct kl_style *style,
-	const struct kl_rect *area,
-	uint64_t now_us)
-{
-	struct kl_rect field;
-	struct kl_rect button;
-	struct cal_date date;
-	const char *heading;
-	char line[96];
-	unsigned changes;
-	unsigned hit;
-	int clicked;
-	int error;
-	int lists;
-	int on;
-	int x;
-	int y;
-	int i;
-
-	/* The field asked to take the keyboard, its text all selected (typing replaces it). */
-	if (view->edit_focus == CAL_ID_EDIT_TITLE) {
-		view->edit_title.anchor = 0U;
-		view->edit_title.caret = view->edit_title.length;
-		kl_ui_set_focus(ui, view->edit_focus, 0U);
-		view->edit_focus = 0U;
-	} else if (view->edit_focus == CAL_ID_EDIT_DATE) {
-		view->edit_date.anchor = 0U;
-		view->edit_date.caret = view->edit_date.length;
-		kl_ui_set_focus(ui, view->edit_focus, 0U);
-		view->edit_focus = 0U;
-	}
-
-	/* The title of the editor and the day. */
-	x = area->x + 4;
-	y = area->y + 22;
-	heading = "Edit Event";
-	if (view->edit.memo)
-		heading = "Memo";
-	else if (view->edit_index < 0)
-		heading = "New Event";
-	(void)kl_text_draw(style->text, style->canvas, x, y, heading, strlen(heading), 18U, 1, style->theme->text);
-
-	/* The day under it: the date field's while it reads, nothing while it does not. */
-	date = view->edit.date;
-	error = 0;
-	if (!view->edit.memo)
-		error = view_field_date(view, &date);
-	line[0] = '\0';
-	if (error == 0)
-		(void)snprintf(line, sizeof(line), "%s %d %s %d", cal_weekday_name(cal_weekday(&date)), date.day, cal_month_name(date.month), date.year);
-	(void)kl_text_draw_fit(style->text, style->canvas, x, y + 20, line, 12U, 0, area->width - 8, style->theme->text_secondary);
-	y += 36;
-
-	/* A memo: its title only. */
-	if (view->edit.memo) {
-		(void)kl_text_draw_fit(style->text, style->canvas, x, y + 20, view->edit.title, 13U, 0, area->width - 8, style->theme->text);
-		y += 40;
-	} else {
-		/* The title. */
-		field.x = x;
-		field.y = y;
-		field.width = area->width - 8;
-		field.height = 32;
-		changes = kl_field(ui, style, CAL_ID_EDIT_TITLE, &field, &view->edit_title, "Title");
-		if ((changes & KL_FIELD_CHANGED) != 0U)
-			view->edit_changed = 1;
-		y += 42;
-
-		/* The date, and whether all day, on one row. */
-		field.y = y;
-		field.width = CAL_DATE_WIDTH;
-		changes = kl_field(ui, style, CAL_ID_EDIT_DATE, &field, &view->edit_date, "2026-12-31");
-		if ((changes & KL_FIELD_CHANGED) != 0U) {
-			/* The day under the title is drawn again. */
-			view->edit_changed = 1;
-			view->again = 1;
-		}
-		(void)kl_text_draw(style->text, style->canvas, x + CAL_DATE_WIDTH + 12, y + 18, "All day", strlen("All day"), 13U, 0, style->theme->text);
-		on = view->edit.all_day;
-		clicked = kl_switch(ui, style, CAL_ID_EDIT_ALL_DAY, x + area->width - 60, y, &on, 0U);
-		if (clicked) {
-			view->edit.all_day = on;
-			view->edit_changed = 1;
-		}
-		y += 42;
-
-		/* The start and the end, while not all day. */
-		if (!view->edit.all_day) {
-			(void)kl_text_draw(style->text, style->canvas, x, y + 21, "From", strlen("From"), 13U, 0, style->theme->text_secondary);
-			field.x = x + 44;
-			field.y = y;
-			field.width = (area->width - 8 - 44 - 36) / 2;
-			field.height = 32;
-			changes = kl_field(ui, style, CAL_ID_EDIT_START, &field, &view->edit_start, "09:00");
-			if ((changes & KL_FIELD_CHANGED) != 0U)
-				view->edit_changed = 1;
-			(void)kl_text_draw(style->text, style->canvas, field.x + field.width + 10, y + 21, "to", strlen("to"), 13U, 0, style->theme->text_secondary);
-			field.x += field.width + 36;
-			changes = kl_field(ui, style, CAL_ID_EDIT_END, &field, &view->edit_end, "10:00");
-			if ((changes & KL_FIELD_CHANGED) != 0U)
-				view->edit_changed = 1;
-			y += 42;
-		}
-
-		/* The details, in the room left above the calendars. */
-		lists = area->y + area->height - CAL_EDIT_LISTS;
-		field.x = x;
-		field.y = y;
-		field.width = area->width - 8;
-		field.height = lists - 10 - y;
-		changes = kl_text_area(ui, style, CAL_ID_EDIT_TEXT, &field, &view->edit_text, "Details");
-		if ((changes & KL_FIELD_CHANGED) != 0U) {
-			view->edit_text_changed = 1;
-			view->edit_changed = 1;
-		}
-
-		/* The calendar: a dot and name for each, the one chosen ringed. */
-		for (i = 0; i < CAL_LISTS; i++) {
-			button.x = x + (i % 2) * ((area->width - 8) / 2);
-			button.y = lists + (i / 2) * 30;
-			button.width = (area->width - 8) / 2 - 4;
-			button.height = 26;
-			hit = kl_ui_hit(ui, CAL_ID_EDIT_LIST, (uint32_t)i, &button);
-			if ((hit & KL_HIT_CLICKED) != 0U && view->edit.list != (enum cal_list)i) {
-				view->edit.list = (enum cal_list)i;
-				view->edit_changed = 1;
-			}
-			if ((enum cal_list)i == view->edit.list)
-				kl_canvas_round(style->canvas, (float)button.x, (float)button.y, (float)button.width, (float)button.height, 8.0f, style->theme->selection);
-			else if ((hit & KL_HIT_HOT) != 0U)
-				kl_canvas_round(style->canvas, (float)button.x, (float)button.y, (float)button.width, (float)button.height, 8.0f, style->theme->hover);
-			kl_canvas_circle(style->canvas, (float)button.x + 14.0f, (float)button.y + 13.0f, 5.0f, cal_list_color((enum cal_list)i));
-			(void)kl_text_draw(style->text, style->canvas, button.x + 26, button.y + 18, cal_list_name((enum cal_list)i), strlen(cal_list_name((enum cal_list)i)), 12U, 0, style->theme->text);
-		}
-
-		/* The buttons at the bottom. */
-		y = area->y + area->height - CAL_EDIT_BUTTONS;
-	}
-
-	/* Save (an event), Delete (one kept), Cancel. */
-	button.width = 72;
-	button.height = 32;
-	button.y = y;
-	button.x = area->x + area->width - 4 - button.width;
-	if (!view->edit.memo) {
-		clicked = kl_button(ui, style, CAL_ID_EDIT_SAVE, &button, "Save", KL_BUTTON_PRIMARY);
-		if (clicked)
-			view_edit_save(view, now_us);
-		button.x -= button.width + 6;
-	}
-
-	/* Cancel closes the editor. */
-	clicked = kl_button(ui, style, CAL_ID_EDIT_CANCEL, &button, "Cancel", 0U);
-	if (clicked) {
-		view->editing = 0;
-		cal_log("EDIT cancel");
-	}
-
-	/* Delete, for one kept. */
-	if (view->edit_index >= 0) {
-		button.x -= button.width + 6;
-		clicked = kl_button(ui, style, CAL_ID_EDIT_DELETE, &button, "Delete", 0U);
-		if (clicked)
-			view_edit_delete(view, now_us);
-	}
-}
-
-/*
- * Draws the editor as a card over the months' card (a window too narrow
- * for the panel), at its right under its bar; under the card, the months
- * take no click while it is open.
- */
-static void
-view_editor_over(
-	struct cal_view *view,
-	struct kl_ui *ui,
-	const struct kl_style *style,
-	const struct kl_rect *main,
-	uint64_t now_us)
-{
-	struct kl_rect card;
-	struct kl_rect editor;
-	const struct pn_look *look;
-
-	/* The months' card takes the clicks the editor's card does not. */
-	(void)kl_ui_hit(ui, CAL_ID_EDIT_VEIL, 0U, main);
-
-	/* The card: fixed overlay width and inset at the right, even on glass. */
-	look = view_look(view);
-	card.width = CAL_OVER_WIDTH;
-	if (card.width > main->width - 2 * CAL_OVER_INSET)
-		card.width = main->width - 2 * CAL_OVER_INSET;
-	card.x = main->x + main->width - CAL_OVER_INSET - card.width;
-	card.y = main->y + CAL_TOPBAR;
-	card.height = 92 + 2 * (CAL_KIND_HEIGHT + 8) + 52 + 14;
-	view->edit_card = card;
-
-	/* Opaque over the months even on glass: the shadow, the card and its edge. */
-	kl_canvas_shadow(style->canvas, (float)card.x, (float)card.y + 2.0f, (float)card.width, (float)card.height, look->radius, 10.0f, style->theme->shadow);
-	kl_canvas_round(style->canvas, (float)card.x, (float)card.y, (float)card.width, (float)card.height, look->radius, CAL_COLOR_SURFACE);
-	kl_canvas_round_border(style->canvas, (float)card.x, (float)card.y, (float)card.width, (float)card.height, look->radius, 1.0f, style->theme->panel_edge);
-
-	/* The editor within it, inset as in the panel. */
-	editor.x = card.x + 14;
-	editor.y = card.y + 14;
-	editor.width = card.width - 28;
-	editor.height = card.height - 28;
-	view_editor(view, ui, style, &editor, now_us);
-}
-
-/* Keeps the event of the editor (its date and times read from their fields) and closes the editor. */
-static void
-view_edit_save(
-	struct cal_view *view,
-	uint64_t now_us)
-{
-	const struct cal_item *items;
-	struct cal_item item;
-	char *kept_words;
-	char *joined;
-	size_t count;
-	size_t shown;
-	size_t rest;
-	long kept;
-	int start;
-	int end;
-	int same;
-	int error;
-
-	/* Its title and day. */
-	item = view->edit;
-	view_copy_title(item.title, sizeof(item.title), view->edit_title.text);
-	if (item.title[0] == '\0')
-		(void)snprintf(item.title, sizeof(item.title), "%s", view_new_titles[item.list]);
-	error = view_field_date(view, &item.date);
-	if (error != 0) {
-		view_notice(view, "Write the date as 2026-12-31.", now_us);
-		view->edit_focus = CAL_ID_EDIT_DATE;
-		view->again = 1;
-		return;
-	}
-
-	/* Its times. */
-	if (!item.all_day) {
-		error = view_parse_minute(view->edit_start.text, &start);
-		if (error == 0)
-			error = view_parse_minute(view->edit_end.text, &end);
-		if (error != 0) {
-			view_notice(view, "Write the times as 09:30.", now_us);
-			return;
-		}
-
-		/* An end before the start is the start. */
-		if (end < start)
-			end = start;
-		item.start = start;
-		item.end = end;
-	}
-
-	/*
-	 * Its details: the kept words when the area was not typed in; else the
-	 * area's, with the kept words that did not fit after them.
-	 */
-	items = cal_items(&count);
-	kept_words = NULL;
-	if (view->edit_index >= 0 && (size_t)view->edit_index < count)
-		kept_words = items[view->edit_index].text;
-	joined = NULL;
-	if (view->edit_index >= 0 && !view->edit_text_changed) {
-		item.text = kept_words;
-	} else if (view->edit_text_rest == 0U || kept_words == NULL) {
-		item.text = view->edit_text.text;
-	} else {
-		shown = view->edit_text.length;
-		rest = strlen(kept_words + view->edit_text_rest);
-		joined = malloc(shown + rest + 1U);
-		if (joined == NULL) {
-			view_notice(view, "The event could not be kept.", now_us);
-			return;
-		}
-		memcpy(joined, view->edit_text.text, shown);
-		memcpy(joined + shown, kept_words + view->edit_text_rest, rest + 1U);
-		item.text = joined;
-	}
-
-	/* Kept. */
-	error = cal_store_save_event(view->edit_index, &item, &kept);
-	free(joined);
-	cal_log("EVENT saved index=%ld list=%s date=%04d-%02d-%02d all_day=%d start=%d end=%d error=%d", kept, cal_list_name(item.list), item.date.year, item.date.month, item.date.day, item.all_day, item.start, item.end, error);
-	if (error != 0) {
-		view_notice(view, "The event could not be kept.", now_us);
-		return;
-	}
-
-	/* A new day is chosen and brought into view. */
-	same = cal_same_day(&item.date, &view->edit.date);
-	if (!same) {
-		view_select(view, &item.date, now_us);
-		view_reveal(view, &item.date);
-	}
-
-	/* The editor closes. */
-	view->editing = 0;
-	view_notice(view, "Event saved.", now_us);
-}
-
-/* Deletes the item of the editor and closes the editor. */
-static void
-view_edit_delete(
-	struct cal_view *view,
-	uint64_t now_us)
-{
-	int error;
-
-	/* Removed. */
-	error = cal_store_delete(view->edit_index);
-	cal_log("EVENT deleted index=%ld error=%d", view->edit_index, error);
-	if (error != 0) {
-		view_notice(view, "It could not be deleted.", now_us);
-		return;
-	}
-
-	/* The editor closes. */
-	view->editing = 0;
-	view->edit_index = -1;
-	view_notice(view, "Deleted.", now_us);
-}
-
-/* Copies a title into a room, cut before a whole UTF-8 character that does not fit. */
-static void
-view_copy_title(
-	char *to,
-	size_t size,
-	const char *from)
-{
-	size_t length;
-
-	/* As much as fits with the NUL, not into the middle of a character. */
-	length = strlen(from);
-	if (length >= size) {
-		length = size - 1U;
-		while (length > 0U && ((unsigned char)from[length] & 0xc0U) == 0x80U)
-			length--;
-	}
-
-	/* The bytes and the NUL. */
-	memcpy(to, from, length);
-	to[length] = '\0';
-}
-
-/* Reads a date "YYYY-MM-DD" of a day there is, in the years the editor takes; EINVAL for anything else. */
-static int
-view_parse_date(
-	const char *text,
-	struct cal_date *date)
-{
-	int year;
-	int month;
-	int day;
-	int days;
-	int i;
-
-	/* Ten characters: digits with a '-' after the year and after the month. */
-	for (i = 0; i < 10; i++) {
-		if (i == 4 || i == 7) {
-			if (text[i] != '-')
-				return EINVAL;
-		} else if (text[i] < '0' || text[i] > '9') {
-			return EINVAL;
-		}
-	}
-	if (text[10] != '\0')
-		return EINVAL;
-
-	/* Their values. */
-	year = (text[0] - '0') * 1000 + (text[1] - '0') * 100 + (text[2] - '0') * 10 + (text[3] - '0');
-	month = (text[5] - '0') * 10 + (text[6] - '0');
-	day = (text[8] - '0') * 10 + (text[9] - '0');
-	if (year < CAL_EDIT_YEAR_FIRST || year > CAL_EDIT_YEAR_LAST || month < 1 || month > 12)
-		return EINVAL;
-	days = cal_days_in_month(year, month);
-	if (day < 1 || day > days)
-		return EINVAL;
-
-	/* Succeeded: the day. */
-	date->year = year;
-	date->month = month;
-	date->day = day;
-	return 0;
-}
-
-/*
- * Reads the day of the editor's date field: the event's own while the field
- * is as it was filled (another program's may be outside the years the editor
- * takes), else the day written, within those years; EINVAL for anything else.
- */
-static int
-view_field_date(
-	const struct cal_view *view,
-	struct cal_date *date)
-{
-	char filled[32];
-	int same;
-	int error;
-
-	/* Left as it was filled. */
-	(void)snprintf(filled, sizeof(filled), "%04d-%02d-%02d", view->edit.date.year, view->edit.date.month, view->edit.date.day);
-	same = strcmp(view->edit_date.text, filled);
-	if (same == 0) {
-		*date = view->edit.date;
-		return 0;
-	}
-
-	/* A day written over it. */
-	error = view_parse_date(view->edit_date.text, date);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the day written. */
-	return 0;
-}
-
-/*
- * Fills the editor's date and details from an event's day and words and
- * forgets any change.  Words longer than the area holds show their start,
- * cut before a character (a CR LF stays whole), with where the rest begins
- * kept for saving.
- */
-static void
-view_edit_details(
-	struct cal_view *view,
-	const struct cal_date *date,
-	const char *text)
-{
-	char clean[CAL_TEXT_MAX];
-	char line[32];
-	size_t length;
-	size_t back;
-	int cut;
-
-	/* The day. */
-	(void)snprintf(line, sizeof(line), "%04d-%02d-%02d", date->year, date->month, date->day);
-	kl_field_set(&view->edit_date, line);
-
-	/* The words, and where the part not shown begins. */
-	if (text == NULL)
-		text = "";
-	length = strlen(text);
-	view->edit_text_rest = 0U;
-	if (length > CAL_TEXT_MAX - 1U) {
-		length = CAL_TEXT_MAX - 1U;
-		for (back = 0U; back < 3U && ((unsigned char)text[length] & 0xc0U) == 0x80U; back++)
-			length--;
-		if (text[length - 1U] == '\r' && text[length] == '\n')
-			length--;
-		view->edit_text_rest = length;
-	}
-
-	/* The part shown, as the area keeps it. */
-	(void)cal_text_clean(clean, sizeof(clean), text, length, &cut);
-	kl_text_area_set(&view->edit_text, clean);
-	view->edit_text_changed = 0;
-	view->edit_changed = 0;
+	editor_new(view, list, date);
 }
 
 /* Reports the calendar a new event takes: the first shown (Work when all are hidden). */
-static enum cal_list
+static unsigned
 view_first_list(
 	const struct cal_view *view)
 {
-	int i;
+	unsigned lists[CAL_LOCAL_MAX];
+	size_t count;
+	size_t at;
 
 	/* The first calendar shown. */
-	for (i = 0; i < CAL_LISTS; i++) {
-		if ((view->hidden & (1U << i)) == 0U)
-			return (enum cal_list)i;
+	count = cal_lists_sorted(lists);
+	for (at = 0; at < count; at++) {
+		if ((view->hidden & ((uint64_t)1 << lists[at])) == 0U)
+			return lists[at];
 	}
 
 	/* All hidden. */
@@ -3604,28 +3085,6 @@ view_text_target(
 	return view_target(view, x, y);
 }
 
-/* Reads a time "H:MM" or "HH:MM" as minutes of the day; EINVAL for anything else. */
-static int
-view_parse_minute(
-	const char *text,
-	int *minute)
-{
-	int hour;
-	int minutes;
-	int read;
-
-	/* The hour and the minutes. */
-	read = sscanf(text, "%d:%d", &hour, &minutes);
-	if (read != 2)
-		return EINVAL;
-	if (hour < 0 || hour > 23 || minutes < 0 || minutes > 59)
-		return EINVAL;
-
-	/* Succeeded: the minutes of the day. */
-	*minute = hour * 60 + minutes;
-	return 0;
-}
-
 /*
  * Draws the week of the day chosen (seven columns, the items of each day
  * under its name) or the day chosen (its items with their times), in the
@@ -3653,8 +3112,10 @@ view_list(
 	int days;
 	int weekday;
 	int width;
+	int room;
 	int d;
 	int y;
+	char number[24];
 
 	/* The days shown: the week of the day chosen from its Sunday, or the day. */
 	day = view->selected;
@@ -3676,9 +3137,10 @@ view_list(
 		column.height = area->height;
 
 		/* Its name and date, today in the accent. */
-		(void)snprintf(line, sizeof(line), "%s %d", cal_weekday_name(cal_weekday(&day)), day.day);
+		(void)snprintf(number, sizeof(number), "%d", day.day);
+		(void)kl_tr_format(line, sizeof(line), kl_trc("weekday and day", "{1} {2}"), cal_weekday_label(cal_weekday(&day)), number, NULL);
 		if (days == 1)
-			(void)snprintf(line, sizeof(line), "%s, %s %d", cal_weekday_name(cal_weekday(&day)), cal_month_name(day.month), day.day);
+			(void)kl_tr_format(line, sizeof(line), kl_trc("weekday, month and day", "{1}, {2} {3}"), cal_weekday_label(cal_weekday(&day)), cal_month_label(day.month), number, NULL);
 		ink = style->theme->text;
 		today = cal_same_day(&day, &view->today);
 		if (today)
@@ -3712,30 +3174,34 @@ view_list(
 			row.y = y;
 			row.width = column.width - 12;
 			row.height = 30;
-			hit = kl_ui_hit(ui, CAL_ID_LIST_ITEM, (uint32_t)entries[i].index, &row);
+			hit = kl_ui_hit(ui, CAL_ID_LIST_ITEM, (uint32_t)(d * CAL_DAY_EVENTS + i), &row);
 			if ((hit & KL_HIT_CLICKED) != 0U)
-				view_edit(view, entries[i].index, now_us);
+				view_open(view, &entries[i], &day, now_us);
 			if (entries[i].memo != NULL) {
 				kl_canvas_round(style->canvas, (float)row.x, (float)row.y, (float)row.width, (float)row.height, 8.0f, CAL_COLOR_SURFACE);
 				view_note_icon(style->canvas, (float)row.x + 4.0f, (float)row.y + 7.0f, 16.0f);
 				(void)snprintf(line, sizeof(line), "%s", entries[i].title);
 			} else {
-				kl_canvas_round(style->canvas, (float)row.x, (float)row.y, (float)row.width, (float)row.height, 8.0f, KL_RGBA(cal_list_color(entries[i].list), 48));
-				kl_canvas_circle(style->canvas, (float)row.x + 12.0f, (float)row.y + 15.0f, 4.0f, cal_list_color(entries[i].list));
+				if ((entries[i].marks & CAL_TURN_ASKED) != 0U)
+					kl_canvas_round_border(style->canvas, (float)row.x, (float)row.y, (float)row.width, (float)row.height, 8.0f, 1.0f, entries[i].color);
+				else
+					kl_canvas_round(style->canvas, (float)row.x, (float)row.y, (float)row.width, (float)row.height, 8.0f, KL_RGBA(entries[i].color, 48));
+				kl_canvas_circle(style->canvas, (float)row.x + 12.0f, (float)row.y + 15.0f, 4.0f, entries[i].color);
 				if (entries[i].time[0] != '\0')
 					(void)snprintf(line, sizeof(line), "%s %s", entries[i].time, entries[i].title);
 				else
 					(void)snprintf(line, sizeof(line), "%s", entries[i].title);
 			}
 
-			/* Its line, and the next row under it. */
-			(void)kl_text_draw_fit(style->text, style->canvas, row.x + 24, row.y + 20, line, 12U, 0, row.width - 30, style->theme->text);
+			/* Its mark, its line, and the next row under it. */
+			room = view_marks(style, &entries[i], row.x + row.width - 6, row.y + 15);
+			(void)kl_text_draw_fit(style->text, style->canvas, row.x + 24, row.y + 20, line, 12U, 0, row.width - 30 - room, style->theme->text);
 			y += 34;
 		}
 
 		/* A day without items. */
 		if (count == 0U && days == 1)
-			(void)kl_text_draw(style->text, style->canvas, column.x + 10, column.y + 60, "Nothing on this day.", strlen("Nothing on this day."), 12U, 0, style->theme->text_faint);
+			cal_label_draw(style, column.x + 10, column.y + 60, kl_tr("Nothing on this day."), 12U, 0, style->theme->text_faint);
 
 		/* The whole column takes a drop (the list has no hours). */
 		if (view->cell_count < CAL_CELLS_MAX) {
@@ -3754,8 +3220,8 @@ view_list(
 /*
  * Shows a notice for a while.
  */
-static void
-view_notice(
+void
+cal_view_notice(
 	struct cal_view *view,
 	const char *message,
 	uint64_t now_us)
@@ -3812,16 +3278,25 @@ view_month_rows(
 
 /*
  * Reports a cell's height: six weeks and a heading fill the months' band,
- * not under CAL_CELL_MIN.
+ * not under CAL_CELL_MIN.  A line under the days' names (noted) takes its
+ * height from the band but not from the cells, so that the months do not
+ * jump when it comes and goes.
  */
 static int
 view_cell_height(
-	const struct kl_rect *grid)
+	const struct kl_rect *grid,
+	int noted)
 {
 	int height;
+	int band;
+
+	/* The band as without the line. */
+	band = grid->height;
+	if (noted)
+		band += CAL_NOTE;
 
 	/* A sixth of the band below a heading. */
-	height = (grid->height - CAL_HEADING) / 6;
+	height = (band - CAL_HEADING) / 6;
 	if (height < CAL_CELL_MIN)
 		height = CAL_CELL_MIN;
 
@@ -3876,23 +3351,6 @@ view_centred_fit(
 }
 
 /*
- * Reports an ease in and out (a smooth step) of a time from 0 to 1.
- */
-static float
-view_ease(
-	float t)
-{
-	/* Within 0 and 1. */
-	if (t <= 0.0f)
-		return 0.0f;
-	if (t >= 1.0f)
-		return 1.0f;
-
-	/* The cubic's value. */
-	return t * t * (3.0f - 2.0f * t);
-}
-
-/*
  * Starts a touch drag if (x, y) is over a drag-source card (event kind or
  * memo). Returns 1 if captured, 0 otherwise.
  */
@@ -3904,8 +3362,16 @@ cal_view_drag_begin(
 {
 	const struct kl_rect *rect;
 	size_t i;
+	int popup;
 
-	if (view->dragging >= 0)
+	/* Nothing is taken up under a menu or a question. */
+	popup = cal_view_popup(view);
+	if (view->dragging >= 0 || popup)
+		return 0;
+
+	/* Nor from under the card of a copy. */
+	rect = &view->all.card;
+	if (x >= rect->x && x < rect->x + rect->width && y >= rect->y && y < rect->y + rect->height)
 		return 0;
 
 	for (i = 0; i < view->drag_source_count; i++) {
@@ -4076,12 +3542,12 @@ cal_view_text_drop(
 	memset(&item, 0, sizeof(item));
 	cal_text_title(item.title, sizeof(item.title), clean);
 	if (item.title[0] == '\0') {
-		view_notice(view, "There is no text to add.", now_us);
+		cal_view_notice(view, kl_tr("There is no text to add."), now_us);
 		return 0;
 	}
 	error = cal_text_when(clean, today, day_first, &when);
 	if (error != 0) {
-		view_notice(view, "The text could not be read.", now_us);
+		cal_view_notice(view, kl_tr("The text could not be read."), now_us);
 		return 0;
 	}
 
@@ -4112,15 +3578,12 @@ cal_view_text_drop(
 	/* With no day to be found: on today, unsaved, with the date to write. */
 	if (!dated) {
 		/* A calendar all hidden is shown: what is saved later must be seen. */
-		if ((view->hidden & (1U << item.list)) != 0U) {
-			view->hidden &= ~(1U << item.list);
-			cal_log("LIST %s shown=1", cal_list_name(item.list));
-		}
-		view_select(view, &item.date, now_us);
-		view_unsaved(view, &item);
+		view_unhide(view, item.list);
+		cal_view_select(view, &item.date, now_us);
+		editor_unsaved(view, &item);
 		view->edit_focus = CAL_ID_EDIT_DATE;
-		cal_log("EDIT text list=%s", cal_list_name(item.list));
-		view_notice(view, "No date was found in the text. Set the date and save.", now_us);
+		cal_log("EDIT text list=%s", cal_list_log(item.list));
+		cal_view_notice(view, kl_tr("No date was found in the text. Set the date and save."), now_us);
 		return 1;
 	}
 
@@ -4132,12 +3595,12 @@ cal_view_text_drop(
 			seen = 1;
 	}
 	if (cell == NULL || !seen)
-		view_reveal(view, &item.date);
+		cal_view_reveal(view, &item.date);
 
 	/* Kept and opened; a failure opens it unsaved. */
 	error = view_add(view, &item, now_us, &kept);
 	if (error == 0 && cut)
-		view_notice(view, "The text was too long; its start was kept.", now_us);
+		cal_view_notice(view, kl_tr("The text was too long; its start was kept."), now_us);
 
 	/* Succeeded: the text is in the event. */
 	return 1;
@@ -4151,5 +3614,5 @@ cal_view_text_failed(
 {
 	/* The drag is over, and why nothing came of it. */
 	view->text_over = 0;
-	view_notice(view, "The text could not be read.", now_us);
+	cal_view_notice(view, kl_tr("The text could not be read."), now_us);
 }

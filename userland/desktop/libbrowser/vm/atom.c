@@ -409,18 +409,30 @@ atom_matches_units(
 	const uint16_t *units,
 	size_t length)
 {
-	uint16_t unit;
+	const unsigned char *narrow;
+	const uint16_t *wide;
 	size_t index;
 
 	/* The lengths must agree. */
 	if (atom->length != length)
 		return 0;
 
-	/* Compares unit by unit, whatever the atom's form. */
+	/* A wide atom's units: one that differs settles it. */
+	if ((atom->flags & VM_STRING_WIDE) != 0) {
+		wide = vm_string_units(atom);
+		for (index = 0; index < length; index++) {
+			if (wide[index] != units[index])
+				return 0;
+		}
+
+		/* Every unit matched. */
+		return 1;
+	}
+
+	/* A narrow atom's bytes, the same way. */
+	narrow = vm_string_latin1(atom);
 	for (index = 0; index < length; index++) {
-		/* One differing unit settles it. */
-		unit = vm_string_at(atom, index);
-		if (unit != units[index])
+		if (narrow[index] != units[index])
 			return 0;
 	}
 

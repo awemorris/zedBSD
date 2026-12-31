@@ -215,6 +215,43 @@ truetype_find_axis(
 }
 
 /*
+ * Reports the normalized coordinate of the axis at a place of fvar, 2.14, at
+ * the instance the face is at.
+ *
+ * ENOENT says the face has no axis there.
+ */
+int
+truetype_axis_coordinate(
+	const struct truetype_face *face,
+	unsigned index,
+	int *coordinate)
+{
+	const uint8_t *records;
+	unsigned record_size;
+	unsigned count;
+	int error;
+
+	/* Refuses missing arguments. */
+	if (face == NULL || coordinate == NULL)
+		return EINVAL;
+
+	/* The axis must be one fvar declares. */
+	error = variation_fvar(face, &records, &count, &record_size);
+	if (error != 0)
+		return error;
+	if (index >= count)
+		return ENOENT;
+
+	/* The default instance is at zero on every axis. */
+	*coordinate = 0;
+	if (face->variation != NULL && index < face->variation->axis_count)
+		*coordinate = face->variation->coords[index];
+
+	/* Succeeded: the coordinate is reported. */
+	return 0;
+}
+
+/*
  * Sets one variation axis of a face, clamped to the axis's range.
  *
  * Every later glyph is read at the instance so chosen.  When every axis is

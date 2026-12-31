@@ -33,6 +33,11 @@
 #define PARSE_LEVEL_ADD		10U
 #define PARSE_LEVEL_MULTIPLY	11U
 
+/* The places of the qualifiers in OpenGL ES 1.00's order (0: a qualifier with no place in it). */
+#define PARSE_ORDER_INVARIANT	1U
+#define PARSE_ORDER_STORAGE	2U
+#define PARSE_ORDER_PRECISION	3U
+
 /*
  * A keyword's spelling, its value and the versions it is a keyword in.
  */
@@ -154,15 +159,17 @@ static const struct parse_keyword parse_keywords[] = {
 	{ "cast", GLSL_K_RESERVED, GLSL_IN_ALL },
 	{ "namespace", GLSL_K_RESERVED, GLSL_IN_ALL },
 	{ "using", GLSL_K_RESERVED, GLSL_IN_ALL },
-	{ "layout", GLSL_K_RESERVED, GLSL_IN_ES100 | GLSL_IN_110 | GLSL_IN_120 | GLSL_IN_130 }
+	{ "layout", GLSL_K_RESERVED, GLSL_IN_110 | GLSL_IN_120 | GLSL_IN_130 }
 };
 
 /*
- * A struct type name the parser knows in a scope.
+ * A struct type name the parser knows in a scope, or a variable's name that
+ * hides one from the scopes around it (hidden).
  */
 struct glsl_parse_name {
 	const char *name;
 	unsigned length;
+	unsigned hidden;
 	struct glsl_parse_name *next;
 };
 
@@ -187,7 +194,9 @@ static void parse_append(struct glsl_node **first, struct glsl_node **last, stru
 static void parse_push_scope(struct glsl_shader *shader);
 static void parse_pop_scope(struct glsl_shader *shader);
 static void parse_add_type_name(struct glsl_shader *shader, const char *name);
+static void parse_hide_type_name(struct glsl_shader *shader, const char *name);
 static int parse_is_type_name(struct glsl_shader *shader, const struct glsl_token *token);
+static const struct glsl_parse_name *parse_find_type_name(const struct glsl_shader *shader, const char *text, unsigned length);
 static int parse_starts_type(struct glsl_shader *shader, unsigned ahead);
 static int parse_starts_declaration(struct glsl_shader *shader);
 static int parse_is_qualifier(unsigned keyword);
@@ -208,10 +217,12 @@ static struct glsl_node *parse_interface(struct glsl_shader *shader);
 static void parse_type_specifier(struct glsl_shader *shader, struct glsl_node *type);
 static void parse_struct(struct glsl_shader *shader, struct glsl_node *type);
 static struct glsl_node *parse_array_size(struct glsl_shader *shader, struct glsl_node *owner);
-static struct glsl_node *parse_declaration_rest(struct glsl_shader *shader, struct glsl_node *type, const char *first_name, unsigned line);
+static struct glsl_node *parse_declaration_rest(struct glsl_shader *shader, struct glsl_node *type, const char *first_name, unsigned line, int variables);
 static struct glsl_node *parse_function(struct glsl_shader *shader, struct glsl_node *type, const char *name, unsigned line);
 static struct glsl_node *parse_parameter(struct glsl_shader *shader);
 static struct glsl_node *parse_statement(struct glsl_shader *shader);
+static struct glsl_node *parse_statement_at(struct glsl_shader *shader);
+static struct glsl_node *parse_if_head(struct glsl_shader *shader);
 static struct glsl_node *parse_compound(struct glsl_shader *shader, int new_scope);
 static struct glsl_node *parse_declaration_statement(struct glsl_shader *shader);
 static struct glsl_node *parse_if(struct glsl_shader *shader);
@@ -222,6 +233,7 @@ static struct glsl_node *parse_switch(struct glsl_shader *shader);
 static struct glsl_node *parse_jump(struct glsl_shader *shader, unsigned keyword);
 static struct glsl_node *parse_expression(struct glsl_shader *shader);
 static struct glsl_node *parse_assignment(struct glsl_shader *shader);
+static struct glsl_node *parse_assignment_at(struct glsl_shader *shader);
 static struct glsl_node *parse_conditional(struct glsl_shader *shader);
 static struct glsl_node *parse_binary(struct glsl_shader *shader, unsigned level);
 static unsigned parse_binary_level(const struct glsl_token *token);
@@ -530,33 +542,76 @@ parse_add_type_name(
 	shader->type_scope->names = entry;
 }
 
+/* Hides a struct type's name from the innermost scope on, when a variable or a parameter takes it. */
+static void
+parse_hide_type_name(
+	struct glsl_shader *shader,
+	const char *name)
+{
+	const struct glsl_parse_name *found;
+	struct glsl_parse_name *entry;
+	unsigned length;
+
+	/* A name that is no type name hides nothing. */
+	length = (unsigned)strlen(name);
+	found = parse_find_type_name(shader, name, length);
+	if (found == NULL || found->hidden)
+		return;
+
+	/* The hiding entry, first in the scope's list. */
+	entry = glsl_alloc(&shader->arena, sizeof(*entry));
+	entry->name = name;
+	entry->length = length;
+	entry->hidden = 1U;
+	entry->next = shader->type_scope->names;
+	shader->type_scope->names = entry;
+}
+
 /* Reports whether an identifier token names a struct type in scope. */
 static int
 parse_is_type_name(
 	struct glsl_shader *shader,
 	const struct glsl_token *token)
 {
-	struct glsl_parse_scope *scope;
-	struct glsl_parse_name *entry;
-	int differs;
+	const struct glsl_parse_name *entry;
 
 	/* Only identifiers name types. */
 	if (token->kind != GLSL_TOKEN_IDENTIFIER)
 		return 0;
 
+	/* The innermost declaration of the name. */
+	entry = parse_find_type_name(shader, token->text, token->length);
+	if (entry == NULL || entry->hidden)
+		return 0;
+
+	/* Succeeded: a struct's name. */
+	return 1;
+}
+
+/* Returns the innermost entry of a name among the type names, or NULL. */
+static const struct glsl_parse_name *
+parse_find_type_name(
+	const struct glsl_shader *shader,
+	const char *text,
+	unsigned length)
+{
+	const struct glsl_parse_scope *scope;
+	const struct glsl_parse_name *entry;
+	int differs;
+
 	/* The scopes from the innermost out. */
 	for (scope = shader->type_scope; scope != NULL; scope = scope->parent) {
 		for (entry = scope->names; entry != NULL; entry = entry->next) {
-			if (entry->length != token->length)
+			if (entry->length != length)
 				continue;
-			differs = memcmp(entry->name, token->text, token->length);
+			differs = memcmp(entry->name, text, length);
 			if (differs == 0)
-				return 1;
+				return entry;
 		}
 	}
 
-	/* Not a type name. */
-	return 0;
+	/* No entry. */
+	return NULL;
 }
 
 /* Reports whether the token some places ahead starts a type specifier (a built-in type, struct, or a struct name). */
@@ -589,7 +644,8 @@ parse_starts_type(
 /*
  * Reports whether a statement starting at the current token is a
  * declaration rather than an expression: a qualifier, or a type followed
- * by a name (a type followed by "(" or "[...](" is a constructor).
+ * by a name, ";" or "," (a type followed by "(" or "[...](" is a
+ * constructor).
  */
 static int
 parse_starts_declaration(
@@ -601,6 +657,8 @@ parse_starts_declaration(
 	int qualifier;
 	int starts_type;
 	int bracket;
+	int semicolon;
+	int comma;
 	struct glsl_token *token;
 
 	/* A qualifier, or the precision statement. */
@@ -632,6 +690,12 @@ parse_starts_declaration(
 				break;
 		}
 	}
+
+	/* ";" or "," after the type: a declaration whose first declarator is empty. */
+	semicolon = parse_punct_at(shader, ahead, GLSL_P_SEMICOLON);
+	comma = parse_punct_at(shader, ahead, GLSL_P_COMMA);
+	if (semicolon || comma)
+		return 1;
 
 	/* A name after the type makes a declaration. */
 	token = parse_peek(shader, ahead);
@@ -699,6 +763,7 @@ parse_external(
 	unsigned line;
 	int is_function;
 	int alone;
+	int empty_first;
 	int block;
 
 	/* The precision statement. */
@@ -756,6 +821,16 @@ parse_external(
 		return declaration;
 	}
 
+	/* An empty first declarator ("float, a;") is followed by variables only. */
+	empty_first = parse_punct_at(shader, 0U, GLSL_P_COMMA);
+	if (empty_first) {
+		(void)parse_take(shader);
+		token = parse_peek(shader, 0U);
+		name = parse_identifier(shader, "a name");
+		declaration = parse_declaration_rest(shader, type, name, token->line, 1);
+		return declaration;
+	}
+
 	/* A name, then "(" for a function. */
 	token = parse_peek(shader, 0U);
 	line = token->line;
@@ -767,7 +842,7 @@ parse_external(
 	}
 
 	/* A declaration of variables. */
-	declaration = parse_declaration_rest(shader, type, name, line);
+	declaration = parse_declaration_rest(shader, type, name, line, 1);
 	return declaration;
 }
 
@@ -806,7 +881,7 @@ parse_subroutine(
 		type->name = parse_identifier(shader, "a subroutine type");
 		token = parse_peek(shader, 0U);
 		name = parse_identifier(shader, "a name");
-		declaration = parse_declaration_rest(shader, type, name, token->line);
+		declaration = parse_declaration_rest(shader, type, name, token->line, 1);
 		declaration->flags |= GLSL_NODE_SUBROUTINE_UNIFORM;
 		return declaration;
 	}
@@ -960,12 +1035,24 @@ parse_qualifiers(
 	struct glsl_token *token;
 	unsigned keyword;
 	unsigned storage;
+	unsigned order;
+	unsigned last;
+	int ordered;
 
-	/* Qualifiers in any order; the checker judges their combination. */
+	/*
+	 * Qualifiers in any order, but for OpenGL ES 1.00's invariant, storage
+	 * (a parameter's const, then in, out or inout) and precision; the
+	 * checker judges their combination.
+	 */
+	ordered = 0;
+	if (shader->es && shader->version < GLSL_VERSION_ES300)
+		ordered = 1;
+	last = 0U;
 	for (;;) {
 		token = parse_peek(shader, 0U);
 		keyword = parse_classify(shader, token);
 		storage = GLSL_STORAGE_NONE;
+		order = 0U;
 
 		/* The keyword's meaning. */
 		switch (keyword) {
@@ -1004,6 +1091,7 @@ parse_qualifiers(
 			break;
 		case GLSL_K_INVARIANT:
 			type->invariant = 1U;
+			order = PARSE_ORDER_INVARIANT;
 			break;
 		case GLSL_K_PRECISE:
 			/* The shader's operations are then not contracted. */
@@ -1012,12 +1100,15 @@ parse_qualifiers(
 			break;
 		case GLSL_K_LOWP:
 			type->precision = GLSL_PRECISION_LOW;
+			order = PARSE_ORDER_PRECISION;
 			break;
 		case GLSL_K_MEDIUMP:
 			type->precision = GLSL_PRECISION_MEDIUM;
+			order = PARSE_ORDER_PRECISION;
 			break;
 		case GLSL_K_HIGHP:
 			type->precision = GLSL_PRECISION_HIGH;
+			order = PARSE_ORDER_PRECISION;
 			break;
 		case GLSL_K_BUFFER:
 			storage = GLSL_STORAGE_BUFFER;
@@ -1049,6 +1140,14 @@ parse_qualifiers(
 		default:
 			return;
 		}
+
+		/* A qualifier before one of an earlier place is an error in OpenGL ES 1.00. */
+		if (storage != GLSL_STORAGE_NONE)
+			order = PARSE_ORDER_STORAGE;
+		if (ordered && order != 0U && order < last)
+			glsl_error(shader, token->line, "'%.*s' is out of order (invariant, storage, then precision)", (int)token->length, token->text);
+		if (order > last)
+			last = order;
 
 		/* A second storage qualifier (other than "const in") is an error. */
 		if (storage != GLSL_STORAGE_NONE) {
@@ -1474,7 +1573,7 @@ parse_interface(
 		token = parse_peek(shader, 0U);
 		member_type = parse_fully_specified_type(shader);
 		name = parse_identifier(shader, "a member name");
-		member = parse_declaration_rest(shader, member_type, name, token->line);
+		member = parse_declaration_rest(shader, member_type, name, token->line, 0);
 		parse_append(&node->child[1], &last, member);
 	}
 
@@ -1548,8 +1647,9 @@ parse_struct(
 	const char *name;
 	int ends;
 
-	/* The keyword and the optional name. */
-	(void)parse_take(shader);
+	/* The keyword and the optional name; a struct defined in a struct is a level deeper. */
+	token = parse_take(shader);
+	glsl_webgl_enter(shader, token->line);
 	type->flags |= GLSL_NODE_STRUCT_DEFINITION;
 	token = parse_peek(shader, 0U);
 	if (token->kind == GLSL_TOKEN_IDENTIFIER) {
@@ -1570,8 +1670,12 @@ parse_struct(
 		member_type = parse_fully_specified_type(shader);
 		if (member_type->storage != GLSL_STORAGE_NONE || member_type->interpolation != GLSL_INTERP_NONE || member_type->invariant)
 			glsl_error(shader, token->line, "struct members cannot have qualifiers");
+
+		/* OpenGL ES defines no struct inside a struct (desktop GLSL does). */
+		if (shader->es && (member_type->flags & GLSL_NODE_STRUCT_DEFINITION) != 0U)
+			glsl_error(shader, token->line, "a struct cannot be defined inside a struct");
 		name = parse_identifier(shader, "a member name");
-		member = parse_declaration_rest(shader, member_type, name, token->line);
+		member = parse_declaration_rest(shader, member_type, name, token->line, 0);
 
 		/* The member declaration, appended. */
 		parse_append(&type->child[0], &last, member);
@@ -1581,6 +1685,7 @@ parse_struct(
 	token = parse_take(shader);
 	if (type->child[0] == NULL)
 		glsl_error(shader, token->line, "a struct needs at least one member");
+	glsl_webgl_leave(shader);
 }
 
 /* Parses "[ size ]" (or "[]"), marking the owner an array; returns the size expression or NULL. */
@@ -1604,8 +1709,10 @@ parse_array_size(
 		return NULL;
 	}
 
-	/* The size and the "]". */
+	/* The size and the "]"; a size that constructs an array of its own is a level deeper. */
+	glsl_webgl_enter(shader, owner->line);
 	size = parse_conditional(shader);
+	glsl_webgl_leave(shader);
 	parse_expect(shader, GLSL_P_RBRACKET, "']'");
 
 	/* Succeeded: the size expression. */
@@ -1614,14 +1721,17 @@ parse_array_size(
 
 /*
  * Parses the rest of a declaration after its type and first name: array
- * sizes, initializers, further names, and the ";".
+ * sizes, initializers, further names, and the ";".  Variables (not struct
+ * or block members) hide a struct's name they take, after their
+ * initializers.
  */
 static struct glsl_node *
 parse_declaration_rest(
 	struct glsl_shader *shader,
 	struct glsl_node *type,
 	const char *first_name,
-	unsigned line)
+	unsigned line,
+	int variables)
 {
 	struct glsl_node *declaration;
 	struct glsl_node *variable;
@@ -1654,8 +1764,10 @@ parse_declaration_rest(
 			variable->child[1] = parse_assignment(shader);
 		}
 
-		/* The variable, appended. */
+		/* The variable, appended; from here on its name is the variable's. */
 		parse_append(&declaration->child[1], &last, variable);
+		if (variables)
+			parse_hide_type_name(shader, name);
 
 		/* A comma goes on to the next name. */
 		more = parse_punct_at(shader, 0U, GLSL_P_COMMA);
@@ -1709,6 +1821,8 @@ parse_function(
 	while (!ends) {
 		parameter = parse_parameter(shader);
 		parse_append(&function->child[1], &last, parameter);
+		if (parameter->name != NULL)
+			parse_hide_type_name(shader, parameter->name);
 
 		/* A comma goes on; anything but ")" is an error. */
 		ends = parse_punct_at(shader, 0U, GLSL_P_RPAREN);
@@ -1765,9 +1879,27 @@ parse_parameter(
 	return parameter;
 }
 
-/* Parses a statement. */
+/* Parses a statement, a level deeper into the shader. */
 static struct glsl_node *
 parse_statement(
+	struct glsl_shader *shader)
+{
+	struct glsl_token *token;
+	struct glsl_node *node;
+
+	/* The statement, within the nesting a web page's shader may have. */
+	token = parse_peek(shader, 0U);
+	glsl_webgl_enter(shader, token->line);
+	node = parse_statement_at(shader);
+	glsl_webgl_leave(shader);
+
+	/* Succeeded: the statement. */
+	return node;
+}
+
+/* Parses a statement of any kind. */
+static struct glsl_node *
+parse_statement_at(
 	struct glsl_shader *shader)
 {
 	struct glsl_node *node;
@@ -1887,6 +2019,7 @@ parse_declaration_statement(
 	const char *name;
 	unsigned keyword;
 	int alone;
+	int empty_first;
 
 	/* The precision statement. */
 	keyword = parse_keyword_at(shader, 0U);
@@ -1906,20 +2039,68 @@ parse_declaration_statement(
 		return declaration;
 	}
 
+	/* An empty first declarator ("float, a;") is skipped. */
+	empty_first = parse_punct_at(shader, 0U, GLSL_P_COMMA);
+	if (empty_first)
+		(void)parse_take(shader);
+
 	/* The variables. */
 	name = parse_identifier(shader, "a name");
-	declaration = parse_declaration_rest(shader, type, name, token->line);
+	declaration = parse_declaration_rest(shader, type, name, token->line, 1);
 	return declaration;
 }
 
-/* Parses "if (condition) statement [else statement]". */
+/* Parses "if (condition) statement [else statement]", an else-if chain as one loop. */
 static struct glsl_node *
 parse_if(
 	struct glsl_shader *shader)
 {
 	struct glsl_node *node;
+	struct glsl_node *link;
 	struct glsl_token *token;
 	unsigned keyword;
+	unsigned links;
+
+	/* The first if. */
+	node = parse_if_head(shader);
+
+	/*
+	 * Its statement and its else branch; an else branch that is another if
+	 * is the next link, read here rather than by a deeper call.
+	 */
+	link = node;
+	links = 1U;
+	for (;;) {
+		link->child[1] = parse_statement(shader);
+		keyword = parse_keyword_at(shader, 0U);
+		if (keyword != GLSL_K_ELSE)
+			break;
+		(void)parse_take(shader);
+		keyword = parse_keyword_at(shader, 0U);
+		if (keyword != GLSL_K_IF) {
+			link->child[2] = parse_statement(shader);
+			break;
+		}
+
+		/* The next link, within the length a web page's chain may have. */
+		links++;
+		token = parse_peek(shader, 0U);
+		glsl_webgl_parts(shader, links, token->line);
+		link->child[2] = parse_if_head(shader);
+		link = link->child[2];
+	}
+
+	/* Succeeded: the if. */
+	return node;
+}
+
+/* Parses "if (condition)", the start of an if statement. */
+static struct glsl_node *
+parse_if_head(
+	struct glsl_shader *shader)
+{
+	struct glsl_node *node;
+	struct glsl_token *token;
 
 	/* The keyword and the condition. */
 	token = parse_take(shader);
@@ -1928,15 +2109,7 @@ parse_if(
 	node->child[0] = parse_expression(shader);
 	parse_expect(shader, GLSL_P_RPAREN, "')'");
 
-	/* The statement, and the else branch. */
-	node->child[1] = parse_statement(shader);
-	keyword = parse_keyword_at(shader, 0U);
-	if (keyword == GLSL_K_ELSE) {
-		(void)parse_take(shader);
-		node->child[2] = parse_statement(shader);
-	}
-
-	/* Succeeded: the if. */
+	/* Succeeded: the if, without its branches. */
 	return node;
 }
 
@@ -2131,6 +2304,7 @@ parse_expression(
 		comma = parse_node(shader, GLSL_N_COMMA, token->line);
 		comma->child[0] = left;
 		comma->child[1] = parse_assignment(shader);
+		glsl_webgl_node(shader, comma);
 		left = comma;
 	}
 
@@ -2138,9 +2312,27 @@ parse_expression(
 	return left;
 }
 
-/* Parses an assignment expression (right associative) or a conditional one. */
+/* Parses an assignment expression, a level deeper into the shader. */
 static struct glsl_node *
 parse_assignment(
+	struct glsl_shader *shader)
+{
+	struct glsl_token *token;
+	struct glsl_node *node;
+
+	/* The expression, within the nesting a web page's shader may have. */
+	token = parse_peek(shader, 0U);
+	glsl_webgl_enter(shader, token->line);
+	node = parse_assignment_at(shader);
+	glsl_webgl_leave(shader);
+
+	/* Succeeded: the expression. */
+	return node;
+}
+
+/* Parses an assignment expression (right associative) or a conditional one. */
+static struct glsl_node *
+parse_assignment_at(
 	struct glsl_shader *shader)
 {
 	struct glsl_node *left;
@@ -2177,6 +2369,7 @@ parse_assignment(
 	node->op = token->punct;
 	node->child[0] = left;
 	node->child[1] = parse_assignment(shader);
+	glsl_webgl_node(shader, node);
 
 	/* Succeeded: the assignment. */
 	return node;
@@ -2205,6 +2398,7 @@ parse_conditional(
 	node->child[1] = parse_expression(shader);
 	parse_expect(shader, GLSL_P_COLON, "':'");
 	node->child[2] = parse_assignment(shader);
+	glsl_webgl_node(shader, node);
 
 	/* Succeeded: the conditional. */
 	return node;
@@ -2237,6 +2431,7 @@ parse_binary(
 		node->op = token->punct;
 		node->child[0] = left;
 		node->child[1] = parse_binary(shader, token_level + 1U);
+		glsl_webgl_node(shader, node);
 		left = node;
 	}
 
@@ -2314,7 +2509,10 @@ parse_unary(
 		node = parse_node(shader, GLSL_N_PREINC, token->line);
 		if (token->punct == GLSL_P_DEC)
 			node->kind = GLSL_N_PREDEC;
+		glsl_webgl_enter(shader, token->line);
 		node->child[0] = parse_unary(shader);
+		glsl_webgl_leave(shader);
+		glsl_webgl_node(shader, node);
 		return node;
 	}
 
@@ -2326,7 +2524,10 @@ parse_unary(
 		(void)parse_take(shader);
 		node = parse_node(shader, GLSL_N_UNARY, token->line);
 		node->op = token->punct;
+		glsl_webgl_enter(shader, token->line);
 		node->child[0] = parse_unary(shader);
+		glsl_webgl_leave(shader);
+		glsl_webgl_node(shader, node);
 		return node;
 	}
 
@@ -2361,6 +2562,7 @@ parse_postfix(
 			outer->child[0] = node;
 			outer->child[1] = parse_expression(shader);
 			parse_expect(shader, GLSL_P_RBRACKET, "']'");
+			glsl_webgl_node(shader, outer);
 			node = outer;
 
 			/* "NAME[i](...)": a call through an array of subroutine uniforms (the checker says whether it is one). */
@@ -2370,6 +2572,7 @@ parse_postfix(
 				outer->name = node->child[0]->name;
 				outer->child[2] = node->child[1];
 				node = parse_arguments(shader, outer);
+				glsl_webgl_node(shader, node);
 			}
 			continue;
 		}
@@ -2391,6 +2594,7 @@ parse_postfix(
 				parse_expect(shader, GLSL_P_RPAREN, "')'");
 				outer = parse_node(shader, GLSL_N_LENGTH, token->line);
 				outer->child[0] = node;
+				glsl_webgl_node(shader, outer);
 				node = outer;
 				continue;
 			}
@@ -2399,6 +2603,7 @@ parse_postfix(
 			outer = parse_node(shader, GLSL_N_FIELD, token->line);
 			outer->child[0] = node;
 			outer->name = glsl_strndup(&shader->arena, token->text, token->length);
+			glsl_webgl_node(shader, outer);
 			node = outer;
 			continue;
 		}
@@ -2410,6 +2615,7 @@ parse_postfix(
 			if (token->punct == GLSL_P_DEC)
 				outer->kind = GLSL_N_POSTDEC;
 			outer->child[0] = node;
+			glsl_webgl_node(shader, outer);
 			node = outer;
 			continue;
 		}
@@ -2517,6 +2723,7 @@ parse_primary(
 		node = parse_node(shader, GLSL_N_CALL, token->line);
 		node->name = glsl_strndup(&shader->arena, token->text, token->length);
 		node = parse_arguments(shader, node);
+		glsl_webgl_node(shader, node);
 		return node;
 	}
 
@@ -2555,6 +2762,7 @@ parse_constructor(
 	node->flags |= GLSL_NODE_CONSTRUCTOR;
 	node->child[0] = type;
 	node = parse_arguments(shader, node);
+	glsl_webgl_node(shader, node);
 
 	/* Succeeded: the constructor. */
 	return node;

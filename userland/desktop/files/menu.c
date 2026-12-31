@@ -6,19 +6,18 @@
  */
 
 /*
- * The menus of files: File, Edit, View, Go, Window and Help
- * (spec §36, §37).
+ * The menus of files: File, Edit, View, Go, Window and Help.
  *
  * The compositor draws them (in the window's floating title bar, or in the
  * system bar while the window is docked) from the table given to
- * libkeiland's window (kl_window_set_menu, WS131 p020; the System Menu,
- * WS070).  A choice arrives among the window's inputs as a
+ * libkeiland's window (kl_window_set_menu; the System Menu).
+ * A choice arrives among the window's inputs as a
  * KL_WINDOW_ACTION input; it is queued with them (FM_EVENT_ACTION, so a
  * shortcut and the keys typed after it are carried out in their order) and
  * carried out by fm_ui_action, after which the main loop tells the menus
  * the window's state as the actions' states and the table's labels.
  * Without the System Menu the window has no menus, and the keys still
- * work.  A context menu (ws071-p009) is a table of its own shown at the
+ * work.  A context menu is a table of its own shown at the
  * press (kl_window_popup_menu), its rows' actions moved past the menus'
  * (FM_CONTEXT_ACTION) so that their states are their own.
  *
@@ -99,6 +98,7 @@ static const struct kl_menu_entry menu_items[] = {
 	{ MENU_ACTION_ID(FM_ACTION_OPEN), MENU_FILE, KL_MENU_ITEM_NORMAL, "Open", FM_ACTION_OPEN, KL_MENU_ROLE_OPEN, MENU_CTRL, 'o' },
 	{ MENU_OPEN_WITH, MENU_FILE, KL_MENU_ITEM_SUBMENU, "Open With", MENU_ACTION_OPEN_WITH, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_ALWAYS_WITH, MENU_FILE, KL_MENU_ITEM_SUBMENU, "Always Open With", MENU_ACTION_ALWAYS_WITH, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ MENU_ACTION_ID(FM_ACTION_EXTRACT), MENU_FILE, KL_MENU_ITEM_NORMAL, "Extract", FM_ACTION_EXTRACT, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_LINE, MENU_FILE, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_ACTION_ID(FM_ACTION_GET_INFO), MENU_FILE, KL_MENU_ITEM_NORMAL, "Get Info", FM_ACTION_GET_INFO, KL_MENU_ROLE_NONE, MENU_CTRL, 'i' },
 	{ MENU_ACTION_ID(FM_ACTION_TRASH), MENU_FILE, KL_MENU_ITEM_NORMAL, "Move to Trash", FM_ACTION_TRASH, KL_MENU_ROLE_DELETE, 0U, 0U },
@@ -275,7 +275,7 @@ fm_menu_context(
 		entries[index].id = row->id;
 		entries[index].parent = row->parent;
 		entries[index].type = types[row->kind];
-		entries[index].label = row->label;
+		entries[index].label = kl_tr(row->label);
 		action = 0U;
 		if (row->action != 0U) {
 			action = FM_CONTEXT_ACTION + row->action;
@@ -361,6 +361,18 @@ fm_menu_refresh(
 }
 
 /*
+ * Has the menus sent again, their names in the display language read now,
+ * at the next refresh, whether or not the state changed.
+ */
+void
+fm_menu_language(
+	struct fm_menu *menu)
+{
+	/* What was sent is in the old words. */
+	menu->sent = 0;
+}
+
+/*
  * Takes the menus away from the compositor (before the window goes).
  */
 void
@@ -406,7 +418,7 @@ menu_build(
 		entry->action = FM_ACTION_OPEN_WITH_FIRST + index;
 	}
 
-	/* The ways that can become the default of the selection's type (ws093-p003). */
+	/* The ways that can become the default of the selection's type. */
 	for (index = 0; index < FM_OPENERS; index++) {
 		entry = &entries[count++];
 		memset(entry, 0, sizeof(*entry));
@@ -444,6 +456,10 @@ menu_build(
 		entry->label = menu_column_labels[index];
 		entry->action = FM_ACTION_COLUMN_FIRST + menu_columns[index];
 	}
+
+	/* Every name in the display language (an app's own name has no translation and stays). */
+	for (index = 0; index < count; index++)
+		entries[index].label = kl_tr(entries[index].label);
 
 	/* Succeeded: the table. */
 	return count;
@@ -499,6 +515,7 @@ menu_state(
 	menu_action_state(menu, FM_ACTION_NEW_FOLDER, state->folder, 0);
 	menu_action_state(menu, FM_ACTION_OPEN, selected, 0);
 	menu_action_state(menu, MENU_ACTION_OPEN_WITH, openers, 0);
+	menu_action_state(menu, FM_ACTION_EXTRACT, state->extractable, 0);
 	menu_action_state(menu, FM_ACTION_TRASH, editable, 0);
 	menu_action_state(menu, FM_ACTION_UNDO, undo, 0);
 	menu_action_state(menu, FM_ACTION_REDO, redo, 0);
@@ -534,7 +551,7 @@ menu_state(
 	menu_action_state(menu, FM_ACTION_NEXT_TAB, tabs, 0);
 	menu_action_state(menu, FM_ACTION_ENCLOSING, state->can_enclose, 0);
 
-	/* The ways to open the selection, the rest hidden, in both submenus (ws093-p003). */
+	/* The ways to open the selection, the rest hidden, in both submenus. */
 	for (index = 0; index < FM_OPENERS; index++) {
 		shown = 0;
 		if ((int)index < state->opener_count)

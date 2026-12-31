@@ -23,7 +23,7 @@
 #include <stdint.h>
 
 /* The most keys the cache holds (the table's rows and the prefix rows' keys), watches, and finished requests kept. */
-#define SETTINGS_CACHE_KEYS	64U
+#define SETTINGS_CACHE_KEYS	96U
 #define SETTINGS_CACHE_WATCHES	32U
 #define SETTINGS_CACHE_RESULTS	32U
 

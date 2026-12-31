@@ -18,6 +18,7 @@
  */
 
 #include "kwl.h"
+#include "confirm-ask.h"
 #include "menu.h"
 #include "titlebar.h"
 #include "popup.h"
@@ -27,6 +28,8 @@
 #include "extras.h"
 #include "keymap.h"
 #include "ime.h"
+#include "record.h"
+#include "typed-character.h"
 #include "userland/desktop/typed-log.h"
 #include <fcntl.h>
 #include <unistd.h>
@@ -69,6 +72,7 @@
 /* The L key and the Super modifier's bit (ws035-p102: Super+L locks). */
 #define SEAT_KEY_L			38U
 #define SEAT_KEY_S			31U
+#define SEAT_KEY_R			19U
 #define SEAT_MODIFIER_SUPER		0x40U
 
 /* The modifiers that keep a Super press from being a tap of its own: Shift, Control and Alt. */
@@ -89,7 +93,7 @@
 #define WHEEL_STEP			15
 
 static int create_device(struct kwl_object *seat, enum kwl_kind kind, const unsigned char *bytes, size_t size);
-static void seat_axis(struct kwl_server *server, uint32_t time, int32_t vertical, int32_t horizontal, int32_t vertical_units, int32_t horizontal_units, uint32_t source);
+static void seat_axis(struct kwl_server *server, uint32_t time, int32_t vertical, int32_t horizontal, int32_t vertical_fixed, int32_t horizontal_fixed, uint32_t source);
 static void deliver(struct kwl_client *client, uint32_t id, uint32_t opcode, const void *payload, size_t size);
 static void pointer_enter(struct kwl_object *pointer, struct kwl_object *surface, uint32_t serial);
 static void keyboard_enter(struct kwl_object *keyboard, struct kwl_object *surface, uint32_t serial);
@@ -577,6 +581,18 @@ kwl_seat_motion_shell(
 		return 1;
 	}
 
+	/* And the dialog that confirms the person (confirm-ask.c). */
+	taken = kwl_confirm_ask_motion(server);
+	if (taken) {
+		kwl_cursor_frame(server, 0U);
+		return 1;
+	}
+
+	/* The recording's panel, while open, or the cover of its area has the pointer; it sets its own cursor (record-panel.c). */
+	taken = kwl_record_panel_motion(server);
+	if (taken)
+		return 1;
+
 	/* A drag and drop has the pointer (data.c). */
 	if (server->dnd_active) {
 		kwl_data_drag_motion(server, time);
@@ -748,6 +764,27 @@ kwl_seat_button_shell(
 		return 1;
 	}
 
+	/* And the dialog that confirms the person (confirm-ask.c). */
+	taken = kwl_confirm_ask_button(server, button, state);
+	if (taken) {
+		interactive_clear(server);
+		return 1;
+	}
+
+	/* The recording's panel, while open, takes the buttons, and the releases of the presses it took (record-panel.c). */
+	taken = kwl_record_panel_button(server, button, state);
+	if (taken) {
+		interactive_clear(server);
+		return 1;
+	}
+
+	/* The bar's screen recording mark takes a press on it, which stops the recording, and its release (recording-bar.c). */
+	taken = kwl_record_mark_button(server, button, state);
+	if (taken) {
+		interactive_clear(server);
+		return 1;
+	}
+
 	/* A drag and drop takes the buttons; the release of the last one ends it (data.c). */
 	if (server->dnd_active) {
 		/* Drag-and-drop ownership supersedes a previous window operation. */
@@ -884,16 +921,16 @@ kwl_seat_axis(
 	int32_t vertical,
 	int32_t horizontal)
 {
-	/* The notches, and their units, from a wheel. */
-	seat_axis(server, time, vertical, horizontal, vertical * WHEEL_STEP, horizontal * WHEEL_STEP, AXIS_SOURCE_WHEEL);
+	/* The notches, and their distance in 24.8 fixed point, from a wheel. */
+	seat_axis(server, time, vertical, horizontal, vertical * WHEEL_STEP * 256, horizontal * WHEEL_STEP * 256, AXIS_SOURCE_WHEEL);
 }
 
 /*
  * Reports two fingers' scrolling on a touch pad to the focused client, in
- * the wheel's units (BUG-218): the client hears them as the fingers move,
- * a unit at a time, with the finger as their source, and the end of the
- * scrolling as axis_stop (kwl_seat_axis_stop).  The whole notches are the
- * desktop's own uses' (App Home's pages, the volume, the tabs).
+ * logical pixels in 24.8 fixed point: the client hears them as the fingers
+ * move, with the finger as their source, and the end of the scrolling as
+ * axis_stop (kwl_seat_axis_stop).  The whole notches are the desktop's own
+ * uses' (App Home's pages, the volume, the tabs).
  */
 void
 kwl_seat_axis_finger(
@@ -901,11 +938,61 @@ kwl_seat_axis_finger(
 	uint32_t time,
 	int32_t vertical,
 	int32_t horizontal,
-	int32_t vertical_units,
-	int32_t horizontal_units)
+	int32_t vertical_fixed,
+	int32_t horizontal_fixed)
 {
-	/* The notches for the desktop, the units for the client. */
-	seat_axis(server, time, vertical, horizontal, vertical_units, horizontal_units, AXIS_SOURCE_FINGER);
+	/* The notches for the desktop, the distance for the client. */
+	seat_axis(server, time, vertical, horizontal, vertical_fixed, horizontal_fixed, AXIS_SOURCE_FINGER);
+}
+
+/*
+ * Tells the client under the pointer that two fingers have come to the
+ * touch pad (wl_pointer.axis of nothing on both axes, from the finger,
+ * version 5 pointers): content that glides there stops.  The desktop's own
+ * uses of the wheel hear nothing of it.
+ */
+void
+kwl_seat_axis_rest(
+	struct kwl_server *server,
+	uint32_t time)
+{
+	struct kwl_object *object;
+	struct kwl_object *target;
+	uint32_t words[3];
+	uint32_t word;
+
+	/* A drag and drop takes no scrolling. */
+	if (server->dnd_active)
+		return;
+
+	/* The surface the pointer is on; without one nobody glides there. */
+	target = server->pointer_surface;
+	if (target == NULL)
+		return;
+
+	/* Each version 5 pointer hears the source and no distance on both axes, then the frame's end. */
+	for (object = target->client->objects; object != NULL; object = object->next) {
+		/* Only live pointer objects of version 5 or later. */
+		if (object->kind != KWL_POINTER || object->dead)
+			continue;
+		if (object->version < POINTER_FRAME_VERSION)
+			continue;
+
+		/* The finger is the source. */
+		word = AXIS_SOURCE_FINGER;
+		deliver(object->client, object->id, POINTER_AXIS_SOURCE, &word, sizeof(word));
+
+		/* No distance on each axis. */
+		words[0] = time;
+		words[1] = AXIS_VERTICAL;
+		words[2] = 0;
+		deliver(object->client, object->id, POINTER_AXIS, words, sizeof(words));
+		words[1] = AXIS_HORIZONTAL;
+		deliver(object->client, object->id, POINTER_AXIS, words, sizeof(words));
+	}
+
+	/* The group of events ends. */
+	kwl_seat_frame(server);
 }
 
 /*
@@ -955,8 +1042,8 @@ kwl_seat_axis_stop(
 
 /*
  * Scrolls: the desktop's own uses of the wheel first (by whole notches),
- * then the surface under the pointer (by units, with their source; a
- * wheel's notches as discrete steps too).
+ * then the surface under the pointer (by distance in 24.8 fixed point, with
+ * its source; a wheel's notches as discrete steps too).
  */
 static void
 seat_axis(
@@ -964,8 +1051,8 @@ seat_axis(
 	uint32_t time,
 	int32_t vertical,
 	int32_t horizontal,
-	int32_t vertical_units,
-	int32_t horizontal_units,
+	int32_t vertical_fixed,
+	int32_t horizontal_fixed,
 	uint32_t source)
 {
 	struct kwl_object *object;
@@ -974,11 +1061,12 @@ seat_axis(
 	uint32_t word;
 	int taken;
 	int held;
+	int covers;
 
-	/* The wheel while the Windows key is down: no tap of its own (ws142-p002). */
+	/* The wheel while the Windows key is down: no tap of its own. */
 	kwl_super_tap_cancel(&server->super_tap);
 
-	/* The wheel turned up on the lock screen may open it (ws187-p002); a touch pad's fingers are counted by input.c. */
+	/* The wheel turned up on the lock screen may open it; a touch pad's fingers are counted by input.c. */
 	server->lock_input_ms = kwl_milliseconds();
 	if (server->locked) {
 		/* Counts the notches of a wheel; a touch pad's fingers are not notches. */
@@ -992,6 +1080,11 @@ seat_axis(
 	if (held)
 		return;
 
+	/* Nor under the cover of a recording's area (record-panel.c). */
+	covers = kwl_record_panel_covers();
+	if (covers)
+		return;
+
 	/* The wheel does nothing during a drag and drop. */
 	if (server->dnd_active)
 		return;
@@ -1001,7 +1094,7 @@ seat_axis(
 	if (taken)
 		return;
 
-	/* The volume's icon (and its open popup) takes the wheel (volume.c, ws100-p004). */
+	/* The volume's icon (and its open popup) takes the wheel (volume.c). */
 	taken = kwl_volume_axis(server, vertical, horizontal);
 	if (taken)
 		return;
@@ -1031,7 +1124,7 @@ seat_axis(
 		}
 
 		/* Vertical scrolling: a wheel's discrete count first, then the value. */
-		if (vertical_units != 0) {
+		if (vertical_fixed != 0) {
 			/* The discrete count must precede its axis value in the same frame. */
 			if (source == AXIS_SOURCE_WHEEL && vertical != 0 && object->version >= POINTER_FRAME_VERSION) {
 				words[0] = AXIS_VERTICAL;
@@ -1042,12 +1135,12 @@ seat_axis(
 			/* The value is the scroll distance in surface units as 24.8 fixed point. */
 			words[0] = time;
 			words[1] = AXIS_VERTICAL;
-			words[2] = (uint32_t)(vertical_units * 256);
+			words[2] = (uint32_t)vertical_fixed;
 			deliver(object->client, object->id, POINTER_AXIS, words, sizeof(words));
 		}
 
 		/* Horizontal scrolling follows the same pattern on the other axis. */
-		if (horizontal_units != 0) {
+		if (horizontal_fixed != 0) {
 			/* The discrete count must precede its axis value in the same frame. */
 			if (source == AXIS_SOURCE_WHEEL && horizontal != 0 && object->version >= POINTER_FRAME_VERSION) {
 				words[0] = AXIS_HORIZONTAL;
@@ -1058,7 +1151,7 @@ seat_axis(
 			/* The value is the scroll distance in surface units as 24.8 fixed point. */
 			words[0] = time;
 			words[1] = AXIS_HORIZONTAL;
-			words[2] = (uint32_t)(horizontal_units * 256);
+			words[2] = (uint32_t)horizontal_fixed;
 			deliver(object->client, object->id, POINTER_AXIS, words, sizeof(words));
 		}
 	}
@@ -1156,6 +1249,8 @@ kwl_seat_key(
 	int secret;
 	int hidden;
 	int shown;
+	int shortcut;
+	char character;
 
 	/* A key pressed while a secret is typed is marked, so that its release stays out of the log too. */
 	secret = kwl_input_unknown(server);
@@ -1172,9 +1267,11 @@ kwl_seat_key(
 			printf("KWL KEY in state=%u time_ms=%u at_us=%llu\n", state, time, (unsigned long long)kwl_log_us());
 	}
 
-	/* The release of a key a titlebar's field repeats ends the repeat, whatever takes the release (titlebar-shell.c). */
-	if (state == 0U)
+	/* The release of a key a titlebar's field or a menu's shortcut repeats ends the repeat, whatever takes the release. */
+	if (state == 0U) {
 		kwl_titlebar_key_released(key);
+		kwl_menu_key_released(key);
+	}
 
 	/*
 	 * The volume keys are the desktop's wherever the focus is, under a
@@ -1206,6 +1303,18 @@ kwl_seat_key(
 
 	/* The security key's dialog the same way (key-ask-view.c). */
 	taken = kwl_key_ask_key(server, key, state);
+	if (taken) {
+		/* A key of the person's: the screen's idle time starts over. */
+		server->lock_input_ms = kwl_milliseconds();
+		if (key == SEAT_KEY_L &&
+		    state != 0U &&
+		    (server->modifiers & SEAT_MODIFIER_SUPER) != 0U)
+			(void)kwl_lock(server, "key");
+		return;
+	}
+
+	/* The dialog that confirms the person the same way (confirm-ask.c). */
+	taken = kwl_confirm_ask_key(server, key, state);
 	if (taken) {
 		/* A key of the person's: the screen's idle time starts over. */
 		server->lock_input_ms = kwl_milliseconds();
@@ -1271,10 +1380,18 @@ kwl_seat_key(
 			return;
 	}
 
+	/*
+	 * A character typed with Super held is a shortcut: the fields of the lock
+	 * screen and the login screen do not get it (Super+L leaves no "l" there).
+	 */
+	character = kwl_typed_character(key, server->modifiers, server->locked_modifiers);
+	shortcut = (server->modifiers & SEAT_MODIFIER_SUPER) != 0U && character != 0;
+
 	/* The lock screen takes every key; Super+L locks a session (ws035-p102). */
 	server->lock_input_ms = kwl_milliseconds();
 	if (server->locked) {
-		(void)kwl_greeter_key(server, key, state);
+		if (!shortcut)
+			(void)kwl_greeter_key(server, key, state);
 		return;
 	}
 
@@ -1287,7 +1404,8 @@ kwl_seat_key(
 
 	/* The login screen takes every key; it has no clients to give one to (greeter.c). */
 	if (server->greeter) {
-		(void)kwl_greeter_key(server, key, state);
+		if (!shortcut)
+			(void)kwl_greeter_key(server, key, state);
 		return;
 	}
 
@@ -1306,7 +1424,37 @@ kwl_seat_key(
 			kwl_screenshot_trigger(server);
 			return;
 		}
+
+		/* A press that goes on keeps its release (one taken before may have gone to the lock screen). */
+		if (key == SEAT_KEY_S && state != 0U)
+			screenshot_key_eaten = 0;
 	}
+
+	/* Shift+Super+R opens the screen recording's panel, or cancels or stops a recording (record.c); the press and its release are taken. */
+	{
+		static int record_key_eaten;
+		if (key == SEAT_KEY_R && state == 0U && record_key_eaten) {
+			record_key_eaten = 0;
+			return;
+		}
+		if (key == SEAT_KEY_R && state != 0U &&
+		    (server->modifiers & (SEAT_MODIFIER_SUPER | SEAT_MODIFIER_SHIFT |
+		    SEAT_MODIFIER_CONTROL | SEAT_MODIFIER_ALT)) ==
+		    (SEAT_MODIFIER_SUPER | SEAT_MODIFIER_SHIFT)) {
+			record_key_eaten = 1;
+			kwl_record_toggle(server, "key");
+			return;
+		}
+
+		/* As for S: a press that goes on keeps its release. */
+		if (key == SEAT_KEY_R && state != 0U)
+			record_key_eaten = 0;
+	}
+
+	/* The recording's panel takes the keys while open, and Esc gives its count up (record-panel.c). */
+	taken = kwl_record_panel_key(server, key, state);
+	if (taken)
+		return;
 
 	/* The light keys move the built-in panel's light (displays-shell.c, ws113-p005). */
 	taken = kwl_displays_key(server, key, state);
@@ -1332,6 +1480,9 @@ kwl_seat_key(
 		if (taken)
 			return;
 		taken = kwl_bluetooth_key(server, key, state);
+		if (taken)
+			return;
+		taken = kwl_cloud_key(server, key, state);
 		if (taken)
 			return;
 		taken = kwl_power_menu_key(server, key, state);

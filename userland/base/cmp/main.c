@@ -162,7 +162,8 @@ main(
 
 	/* Checks the operation status. */
 	if (status != 0) {
-		command_error("cmp", argv[first_operand]);
+		if (!options.silent)
+			command_error("cmp", argv[first_operand]);
 
 		/* Reports operation failure. */
 		return 2;
@@ -171,7 +172,8 @@ main(
 
 	/* Checks the operation status. */
 	if (status != 0) {
-		command_error("cmp", argv[first_operand + 1]);
+		if (!options.silent)
+			command_error("cmp", argv[first_operand + 1]);
 		cmp_reader_close(&first);
 
 		/* Reports operation failure. */

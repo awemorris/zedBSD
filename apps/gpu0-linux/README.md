@@ -89,7 +89,9 @@ Static build outputs under `$(GPU0_LINUX_BUILD)`:
 - `bin/mview`
 - `bin/vkquad`
 - `bin/vkcompute`
-- `share/mview/qs40/` (`model.txt` and `tex/*.pam`)
+- `share/mview/aurora/` (`model.txt`, `rig.txt` and `tex/*.pam`)
+- `share/mview/qs40/` (`model.txt`, `rig.txt` and `tex/*.pam`)
+- `share/mview/qs40-lite/` (`model.txt`, `rig.txt` and `tex/*.pam`)
 
 Shared build outputs under `$(GPU0_LINUX_BUILD)`:
 
@@ -147,7 +149,8 @@ make -f apps/gpu0-linux/Makefile install-shared DESTDIR=<rootfs> PREFIX=/usr
 - `mview --direct [--frames=N] [--spin=SECONDS] [--model=DIR]`
   Renders a 3D model directly to a display through `VK_KHR_display`
   without a Wayland compositor.  When `--model` is omitted, it loads
-  `$(PREFIX)/share/mview/qs40`.
+  `$(PREFIX)/share/mview/aurora` and cycles through all eight clips; pass
+  `--model=$(PREFIX)/share/mview/qs40` for QS-40.
 
 - `egltest [--display=NAME] [--platform=wayland|display|pbuffer] [--size=WxH] [--frames=N] [--scene=...]`
   Shared build only.  Exercises EGL and OpenGL ES 2.0/3.0 rendering on

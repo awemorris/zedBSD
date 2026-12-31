@@ -1,0 +1,27 @@
+TT no listener = 
+TT error = unhandledrejection m1 [object Promise]
+TT value = unhandledrejection 5 [object Promise] | unhandledrejection undefined [object Promise] | unhandledrejection null [object Promise]
+TT event = unhandledrejection r [object Promise] | true | r | true | false | true | true | true | 0 | true | PromiseRejectionEvent
+TT handled at once = caught
+TT handled in microtask = caught
+TT handled in timer 0 = unhandledrejection t0 [object Promise] | caught | rejectionhandled t0 [object Promise]
+TT handled late = unhandledrejection late [object Promise] | attach | caught | micro | rejectionhandled late [object Promise]
+TT handled twice = unhandledrejection tw [object Promise] | rejectionhandled tw [object Promise]
+TT handled inside event = unhandledrejection in [object Promise] | caught in event
+TT two: first handles second = unhandledrejection a [object Promise] | b caught
+TT chain = unhandledrejection c [object Promise] | unhandledrejection c [object Promise]
+TT order with timer = m | unhandledrejection o [object Promise] | t | t2
+TT rejects in microtask = unhandledrejection inner [object Promise]
+TT listener rejects = unhandledrejection first [object Promise] | unhandledrejection again1 [object Promise] | unhandledrejection again2 [object Promise]
+TT listener throws = unhandledrejection x [object Promise] | Uncaught Error: boom
+TT handled by await = unhandledrejection aw [object Promise] | caught aw | rejectionhandled aw [object Promise]
+TT rejected later = unhandledrejection lr [object Promise]
+TT already handled pending = caught
+TT resolve with rejected = unhandledrejection in1 [object Promise]
+TT async function = unhandledrejection af [object Promise]
+TT all = unhandledrejection p1 [object Promise]
+TT onunhandledrejection property = unhandledrejection pr [object Promise] | prop true 1 pr | rejectionhandled pr [object Promise] | hprop pr | 
+TT listener removed microtask = toString | unhandledrejection ts [object Promise]
+TT gc keeps = unhandledrejection g1 [object Promise]
+TT many = 124750
+TT DONE

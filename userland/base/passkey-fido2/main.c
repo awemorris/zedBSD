@@ -158,6 +158,8 @@ main(void)
 	int unlock;
 	int fresh_card;
 	int same;
+	int sudo_differs;
+	int optional;
 
 	/* Root alone, a clean environment, no core file. */
 	real = getuid();
@@ -195,7 +197,8 @@ main(void)
 		same = strcmp(request.fields[2], "login") == 0;
 
 		/* sudo's request takes no card left on a reader. */
-		if (strcmp(request.fields[2], "sudo") == 0)
+		sudo_differs = strcmp(request.fields[2], "sudo");
+		if (sudo_differs == 0)
 			fresh_card = 1;
 
 		/* Any other word is no request. */
@@ -242,9 +245,13 @@ main(void)
 			return main_fail("no-such-user");
 		}
 
+		/* auth-fido2 goes by the account's options. */
+		optional = 0;
+		if (request.operation == PASSKEY_OP_AUTH_FIDO2)
+			optional = 1;
+
 		/* The login, and nothing secret stays. */
-		status = main_auth(request.fields[1], account.pw_uid, request.fields[3], unlock, request.operation == PASSKEY_OP_AUTH_FIDO2,
-		    fresh_card);
+		status = main_auth(request.fields[1], account.pw_uid, request.fields[3], unlock, optional, fresh_card);
 		passkey_wipe(buffer, sizeof(buffer));
 		return status;
 	}
@@ -386,7 +393,7 @@ main_account(
 
 /*
  * Tells whether an account may use a key: a person's (user ID 1000 and
- * up), its password neither locked nor expired.
+ * up), not expired, with a password or with *passkey in its place.
  */
 static int
 main_usable(
@@ -396,6 +403,7 @@ main_usable(
 	struct spwd shadow;
 	struct spwd *found;
 	char buffer[LOGIN_VERIFY_BUFFER];
+	enum account_kind kind;
 	int expired;
 	int usable;
 	int error;
@@ -410,9 +418,10 @@ main_usable(
 	if (error != 0 || found == NULL)
 		return 0;
 
-	/* Not locked, not expired. */
+	/* A password or *passkey (not locked, not empty), and not expired. */
+	kind = account_password_kind(shadow.sp_pwdp, strlen(shadow.sp_pwdp));
 	usable = 1;
-	if (shadow.sp_pwdp[0] == '!' || shadow.sp_pwdp[0] == '*' || shadow.sp_pwdp[0] == '\0')
+	if (kind != ACCOUNT_KIND_HASH && kind != ACCOUNT_KIND_PASSKEY)
 		usable = 0;
 	expired = login_expired(&shadow);
 	if (expired != 0)
@@ -956,8 +965,9 @@ main_change(
 	version = passkey_record_version(main_text, length);
 	if (error == 0 && version > PASSKEY_VERSION)
 		error = EROFS;
+	/* No longer than what can be read again: a file that fills MAIN_FILE_MAX is refused. */
 	if (error == 0)
-		error = passkey_record_edit(main_text, length, name, "fido2", field, added, main_output, sizeof(main_output), &written);
+		error = passkey_record_edit(main_text, length, name, "fido2", field, added, main_output, MAIN_FILE_MAX - 1U, &written);
 	if (error == 0)
 		error = account_file_write(PASSKEY_FILE, 0600, main_output, written);
 
@@ -1612,8 +1622,9 @@ main_options_reset(
 	added = line;
 	if (defaults)
 		added = NULL;
+	/* No longer than what can be read again: a file that fills MAIN_FILE_MAX is refused. */
 	if (error == 0)
-		error = passkey_record_replace(main_text, length, name, "options", added, main_output, sizeof(main_output), &written);
+		error = passkey_record_replace(main_text, length, name, "options", added, main_output, MAIN_FILE_MAX - 1U, &written);
 	if (error == 0)
 		error = account_file_write(PASSKEY_FILE, 0600, main_output, written);
 

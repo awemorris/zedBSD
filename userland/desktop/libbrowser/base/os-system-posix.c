@@ -20,10 +20,15 @@
 #if defined(__GLIBC__) || defined(__ZEDBSD__)
 #include <malloc.h>
 #endif
+#include <pthread.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#if defined(__linux__)
+#include <sys/utsname.h>
+#endif
 #include <unistd.h>
 
 /* The processor's name in navigator.platform, as the compiler targets it. */
@@ -60,6 +65,9 @@
 #define OS_CODE_GRANULE_PAGES	64U
 
 
+/* How many blocks that could not be unmapped are remembered to be tried again. */
+#define OS_UNRETURNED_MAX	64U
+
 /* The most bytes one read of the random device asks for, so a huge request is served in pieces. */
 #define OS_RANDOM_PIECE		(1U << 20)
 
@@ -71,6 +79,19 @@
  * processor, composed from the pieces at build time.
  */
 static const char os_platform_name[] = "Linux " OS_MACHINE_NAME;
+
+/*
+ * The blocks wb_os_release could not unmap: unmapping a part of what the
+ * system keeps as one mapping needs memory of its own, which runs out just
+ * when blocks are released for that.  Each is tried again by the releases
+ * after it; its addresses stay mapped, so nothing else is given them.
+ */
+static struct {
+	void *memory;
+	size_t size;
+} os_unreturned[OS_UNRETURNED_MAX];
+static size_t os_unreturned_count;
+static pthread_mutex_t os_unreturned_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /* The system part of the User-Agent that browsers on these systems send. */
 static const char os_user_agent_system[] = "X11; Linux " OS_MACHINE_NAME;
@@ -221,7 +242,9 @@ wb_os_commit(
 }
 
 /*
- * Releases a reserved block.
+ * Releases a reserved block.  One the system does not take back now is
+ * remembered, as long as there is room for it, and given back by a later
+ * release.
  */
 void
 wb_os_release(
@@ -229,6 +252,8 @@ wb_os_release(
 	size_t size)
 {
 	size_t page;
+	size_t whole;
+	int failed;
 
 	/* Does nothing for no block. */
 	if (memory == NULL || size == 0)
@@ -236,7 +261,24 @@ wb_os_release(
 
 	/* Unmaps the whole pages reserved. */
 	page = os_page_size();
-	(void)munmap(memory, (size + page - 1U) & ~(page - 1U));
+	whole = (size + page - 1U) & ~(page - 1U);
+	(void)pthread_mutex_lock(&os_unreturned_lock);
+	failed = munmap(memory, whole);
+
+	/* The ones that failed before, the last first, until one fails again. */
+	while (failed == 0 && os_unreturned_count > 0U) {
+		if (munmap(os_unreturned[os_unreturned_count - 1U].memory, os_unreturned[os_unreturned_count - 1U].size) != 0)
+			break;
+		os_unreturned_count--;
+	}
+
+	/* This one waits for the next release (a block that never was one is not tried again). */
+	if (failed != 0 && errno != EINVAL && os_unreturned_count < OS_UNRETURNED_MAX) {
+		os_unreturned[os_unreturned_count].memory = memory;
+		os_unreturned[os_unreturned_count].size = whole;
+		os_unreturned_count++;
+	}
+	(void)pthread_mutex_unlock(&os_unreturned_lock);
 }
 
 /*
@@ -833,6 +875,67 @@ wb_os_user_agent_system(
 {
 	/* The static string browsers on these systems send. */
 	return os_user_agent_system;
+}
+
+/*
+ * Writes the operating system's release number into buffer.
+ */
+int
+wb_os_system_release(
+	char *buffer,
+	size_t size)
+{
+#if defined(__linux__)
+	struct utsname name;
+	int major;
+	int minor;
+	int patch;
+	int found;
+	int status;
+	int written;
+
+	/* Refuses a call that names no buffer or a buffer of no bytes. */
+	if (buffer == NULL || size == 0U)
+		return EINVAL;
+
+	/* Leaves an empty string if the release cannot be read or does not fit. */
+	buffer[0] = '\0';
+
+	/* Asks the Linux kernel for its release string. */
+	status = uname(&name);
+	if (status != 0)
+		return EIO;
+
+	/* Reads the major, minor and optional patch numbers from the release string. */
+	patch = 0;
+	found = sscanf(name.release, "%d.%d.%d", &major, &minor, &patch);
+	if (found < 2)
+		return EIO;
+
+	/* Formats the three-part release number into the caller's buffer. */
+	written = snprintf(buffer, size, "%d.%d.%d", major, minor, patch);
+	if (written < 0) {
+		buffer[0] = '\0';
+		return EIO;
+	}
+
+	/* Reports a buffer too small for the formatted release and its NUL. */
+	if ((size_t)written >= size) {
+		buffer[0] = '\0';
+		return ERANGE;
+	}
+
+	/* Succeeded: the release number is written. */
+	return 0;
+#else
+	/* Refuses a call that names no buffer or a buffer of no bytes. */
+	if (buffer == NULL || size == 0U)
+		return EINVAL;
+
+	/* Non-Linux systems do not carry a Linux kernel release number. */
+	buffer[0] = '\0';
+	return ENOTSUP;
+#endif
 }
 
 /*

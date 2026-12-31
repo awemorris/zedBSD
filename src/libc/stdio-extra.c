@@ -13,6 +13,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -105,22 +106,35 @@ void setbuffer(FILE *stream, char *buffer, int size)
 { (void)setvbuf(stream, buffer, buffer ? _IOFBF : _IONBF, buffer ? (size_t)size : 0); }
 int setlinebuf(FILE *stream) { return setvbuf(stream, NULL, _IOLBF, BUFSIZ); }
 __attribute__((weak)) int fpurge(FILE *stream) { clearerr(stream); return 0; }
-char *fgetln(FILE *stream, size_t *length)
+/* Reads a line into static storage while the stream lock is held. */
+static char *
+fgetln_locked(
+	FILE *stream,
+	size_t *length)
 {
 	static char *buffer;
 	static size_t capacity;
-	size_t used = 0;
+	size_t used;
 	int character;
 	int ended;
+	size_t next;
+	char *grown;
+
+	used = 0;
 	if (!buffer && (buffer = malloc(BUFSIZ)) != NULL)
 		capacity = BUFSIZ;
 	if (!buffer)
 		return NULL;
+
+	/* Reads bytes until a newline, end of file, or error. */
 	while ((character = fgetc(stream)) != EOF) {
 		if (used == capacity) {
-			size_t next = capacity <= SIZE_MAX / 2 ? capacity * 2 : 0;
-			char *grown = next ? realloc(buffer, next) : NULL;
-			if (!grown) { errno = ENOMEM; return NULL; }
+			next = capacity <= SIZE_MAX / 2 ? capacity * 2 : 0;
+			grown = next ? realloc(buffer, next) : NULL;
+			if (!grown) {
+				errno = ENOMEM;
+				return NULL;
+			}
 			buffer = grown;
 			capacity = next;
 		}
@@ -145,7 +159,42 @@ char *fgetln(FILE *stream, size_t *length)
 		return NULL;
 	if (length)
 		*length = used;
+
 	return buffer;
+}
+
+/*
+ * Implements the fgetln operation.
+ *
+ * Holds the stream lock across reading and checking end of file so a
+ * concurrent reader cannot turn a failed read into a truncated line.
+ */
+char *
+fgetln(
+	FILE *stream,
+	size_t *length)
+{
+	int cancel_state;
+	int saved_errno;
+	char *result;
+
+	/* Refuses a missing stream before locking it. */
+	if (stream == NULL)
+		return NULL;
+
+	/* Holds the stream lock across the read loop and the feof check. */
+	(void)pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cancel_state);
+	flockfile(stream);
+
+	result = fgetln_locked(stream, length);
+	saved_errno = errno;
+
+	funlockfile(stream);
+	(void)pthread_setcancelstate(cancel_state, NULL);
+	errno = saved_errno;
+
+	/* Returns the line storage or NULL on failure or end of file. */
+	return result;
 }
 static int formats_compatible(const char *a, const char *b)
 {

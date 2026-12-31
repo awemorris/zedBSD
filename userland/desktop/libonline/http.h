@@ -56,9 +56,10 @@ struct ol_header {
  *
  * Initialize with ol_request_init before filling fields.  Credentials are
  * sent only when the destination URL matches hosts (checked with
- * ol_http_host_allowed).  Request bodies come from either body or body_file,
- * never both; response bodies go either to memory (output == -1) or, for
- * 2xx replies only, to output via pwrite.
+ * ol_http_host_allowed).  A GET follows redirects unless stay is set.
+ * Request bodies come from either body or body_file, never both; response
+ * bodies go either to memory (output == -1) or, for 2xx replies only, to
+ * output via pwrite.
  */
 struct ol_request {
 	const char *method;		/* GET, POST, PUT, PATCH, DELETE, PROPFIND, REPORT */
@@ -82,6 +83,8 @@ struct ol_request {
 	int64_t output_offset;
 	uint64_t output_max;		/* the most bytes of a body, 0: OL_HTTP_BODY_DEFAULT */
 	int total_ms;			/* 0: only the idle limit */
+	int stay;			/* 1: a redirect is the answer, also for GET */
+	int one_length;			/* 1: a second Content-Length is refused, also when it says the same */
 	struct ol_cancel *cancel;
 	void (*progress)(void *context, uint64_t done, uint64_t total);	/* total 0: not known */
 	void *context;
@@ -91,12 +94,14 @@ struct ol_request {
  * Result of an HTTPS/1.1 exchange populated by ol_http_exchange.
  *
  * Even when ol_http_exchange returns a non-zero error, sent indicates
- * whether any request byte left the client and status holds the parsed HTTP
- * status code if a final status line was read.  Release with ol_reply_clear.
+ * whether any request byte left the client, status holds the parsed HTTP
+ * status code if a final status line was read and cut says whether the
+ * connection ended inside the body.  Release with ol_reply_clear.
  */
 struct ol_reply {
 	int status;			/* 0: none was read */
 	int sent;			/* 0: no byte of the request left */
+	int cut;			/* 1: the connection ended inside the body; also after an error, like sent and status */
 	char *body;			/* NUL after length */
 	size_t length;
 	uint64_t received;		/* bytes written to output */

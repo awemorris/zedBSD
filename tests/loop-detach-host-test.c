@@ -18,7 +18,8 @@
  *              disk is gone, and the slot can be used again
  *   write      the file refuses the data: its error is told, the disk stays
  *              with the data, and the detach passes once the file takes it
- *   flush      the same for a flush of the file that fails
+ *   flush      the same for a flush of the file that fails, after which the
+ *              disk answers no flush until it is attached again
  *   open       an open disk is busy, and its reads and writes work while the
  *              detach is tried
  *   meanwhile  while a detach is under way nobody opens the disk or detaches
@@ -118,6 +119,9 @@ static int inode_references;
 static int write_error;
 static int flush_error;
 
+/* What writing the cached pages of the file home answers: 0, or an errno. */
+static int sync_error;
+
 /* How many writes and flushes the file got, and how many of the writes no flush has followed. */
 static unsigned writes;
 static unsigned flushes;
@@ -142,6 +146,7 @@ static void scenario_open(void);
 static void scenario_meanwhile(void);
 static void scenario_readonly(void);
 static void scenario_mode(void);
+static void scenario_unwritten(void);
 static void opened(int mode);
 static void attach(unsigned flags);
 static void leave_dirty(uint64_t sector, uint8_t value);
@@ -160,7 +165,8 @@ static const struct scenario scenarios[] = {
 	{ "open", scenario_open },
 	{ "meanwhile", scenario_meanwhile },
 	{ "readonly", scenario_readonly },
-	{ "mode", scenario_mode }
+	{ "mode", scenario_mode },
+	{ "unwritten", scenario_unwritten }
 };
 
 /*
@@ -251,10 +257,22 @@ scenario_flush(void)
 	ANSWER(loop_detach(loop_disk), EIO);
 	check_attached(NEAR_SECTOR, 0x22);
 
-	/* The same detach passes once the flush works. */
+	/* Whoever still has the disk hears that the file may have lost writes. */
 	flush_error = 0;
+	ANSWER(bio_flush(loop_disk), EROFS);
+	ANSWER(bio_flush(loop_disk), EROFS);
+
+	/* The same detach passes once the flush works. */
 	ANSWER(loop_detach(loop_disk), 0);
 	check_sector(NEAR_SECTOR, 0x22);
+	check_gone();
+
+	/* The disk attached anew has lost nothing. */
+	attach(LOOP_READ_WRITE);
+	leave_dirty(NEAR_SECTOR, 0x23);
+	ANSWER(disk_sync(loop_disk), 0);
+	ANSWER(loop_detach(loop_disk), 0);
+	check_sector(NEAR_SECTOR, 0x23);
 	check_gone();
 }
 
@@ -326,6 +344,26 @@ scenario_mode(void)
 	ANSWER(loop_attach_file(&backing, LOOP_READ_WRITE, &loop_disk), 0);
 	ANSWER(loop_detach(loop_disk), 0);
 	ANSWER(loop_attach_file(&backing, LOOP_READ_ONLY, &loop_disk), 0);
+	ANSWER(loop_detach(loop_disk), 0);
+	check_gone();
+}
+
+/* A file whose cached pages do not reach its disk is not made into a disk. */
+static void
+scenario_unwritten(void)
+{
+	/* The attachment is refused with the reason, and holds nothing. */
+	opened(O_RDWR);
+	sync_error = ENOSPC;
+	ANSWER(loop_attach_file(&backing, LOOP_READ_WRITE, &loop_disk), ENOSPC);
+	CHECK(file_references == 0);
+	CHECK(inode_references == 0);
+	CHECK((backing_inode.i_flags & INODE_LOOPFILE) == 0);
+	CHECK(!is_listed());
+
+	/* It is taken once the pages can be written. */
+	sync_error = 0;
+	attach(LOOP_READ_WRITE);
 	ANSWER(loop_detach(loop_disk), 0);
 	check_gone();
 }
@@ -441,6 +479,22 @@ come_and_go(void)
 	/* The first detach still has the disk, though nobody has it open. */
 	ANSWER(loop_detach(loop_disk), EBUSY);
 	ANSWER(disk_open(loop_disk), ENXIO);
+}
+
+/* Writes the cached pages of the backing file home, or refuses to. */
+int
+vm_object_sync_inode_buffer(
+	struct inode *inode,
+	void *scratch,
+	size_t capacity)
+{
+	(void)scratch;
+	(void)capacity;
+
+	CHECK(inode == &backing_inode);
+
+	/* Reports what the scenario asks for. */
+	return sync_error;
 }
 
 /* Writes the backing file, or refuses to. */

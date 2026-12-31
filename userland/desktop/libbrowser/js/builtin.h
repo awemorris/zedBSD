@@ -24,6 +24,7 @@
 
 /* The groups (builtin_*.c). */
 int js_builtin_install_error(struct vm_realm *realm);
+int js_builtin_install_wasm_errors(struct vm_realm *realm, struct vm_object *holder);
 void js_builtin_source_origin(struct vm_realm *realm, struct vm_script_source *made);
 int js_builtin_install_object(struct vm_realm *realm);
 int js_builtin_install_function(struct vm_realm *realm);
@@ -43,6 +44,12 @@ int js_builtin_install_generator(struct vm_realm *realm);
 int js_builtin_install_symbol(struct vm_realm *realm);
 int js_builtin_install_bigint(struct vm_realm *realm);
 int js_builtin_install_typed(struct vm_realm *realm);
+/* Installs Uint8Array's base64 and hex conversions on its constructor and prototype (builtin_base64.c). */
+int js_builtin_install_base64(struct vm_realm *realm, vm_value constructor, vm_value prototype);
+/* Throws a TypeError unless a value is a Uint8Array (not a Uint8ClampedArray; detached or not). */
+int js_typed_uint8_check(struct vm_realm *realm, vm_value value);
+/* Finds a Uint8Array's bytes and length, and returns 1; 0 when it is detached or out of bounds. */
+int js_typed_uint8_bytes(vm_value value, unsigned char **bytes, size_t *length);
 int js_typed_bytes(vm_value value, unsigned char **bytes, size_t *length);
 /*
  * Makes a new ArrayBuffer of the realm holding a copy of length bytes
@@ -52,17 +59,52 @@ int js_typed_bytes(vm_value value, unsigned char **bytes, size_t *length);
  * may hold, or ENOMEM.
  */
 int js_typed_buffer_from(struct vm_realm *realm, const unsigned char *bytes, size_t length, vm_value *result);
+/*
+ * Makes a new ArrayBuffer of the realm that owns bytes (from malloc, never
+ * NULL; length may be 0), which are not copied.  Returns 0 with *result, or
+ * an error with the bytes still the caller's.
+ */
+int js_typed_buffer_adopt(struct vm_realm *realm, unsigned char *bytes, size_t length, vm_value *result);
+/*
+ * Makes an ArrayBuffer of the realm over bytes that stay their owner's.
+ * done(context) is called once, when the buffer's cell goes, and may run
+ * inside a collection: it takes no heap.  A detach does not call it.  The
+ * heap is not told of the bytes: the owner tells it.  At most 2^31 bytes
+ * may be lent, twice what a buffer can own.  Returns 0 with
+ * *result, or an error, after which done is never called.
+ */
+int js_typed_buffer_lend(struct vm_realm *realm, unsigned char *bytes, size_t length, void (*done)(void *context), void *context, vm_value *result);
+/* A Float32Array over the whole of an ArrayBuffer whose length is a multiple of 4. */
+int js_typed_floats_over(struct vm_realm *realm, vm_value buffer, vm_value *result);
 /* The same bytes as a Uint8Array over a new ArrayBuffer of the realm, with the same results. */
 int js_typed_uint8_from(struct vm_realm *realm, const unsigned char *bytes, size_t length, vm_value *result);
 int js_typed_random_fill(vm_value value);
 /* IEEE 754 binary16 (Float16Array, DataView's getFloat16, Math.f16round). */
 double js_half_to_double(uint16_t half);
 uint16_t js_double_to_half(double number);
+/* Marks an ArrayBuffer (nothing for another value) so that only its owner detaches it: a script's transfer of it throws. */
+void js_typed_buffer_hold(vm_value value);
+/* Tells whether a value is an ArrayBuffer marked so. */
+int js_typed_buffer_held(vm_value value);
 void js_typed_detach(struct vm_heap *heap, vm_value value);
 int js_typed_detached(vm_value value);
 int js_typed_view_detached(vm_value value);
 /* A typed array's own length, after which it returns 1 (0 for any other value). */
 int js_typed_view_length(vm_value value, uint32_t *length);
+/* The element types of typed arrays the host's own users ask for. */
+enum js_typed_element { JS_TYPED_INT32, JS_TYPED_UINT32, JS_TYPED_FLOAT32 };
+
+/* What a view holds, for the host's own users. */
+enum js_typed_view { JS_VIEW_NONE, JS_VIEW_UINT8, JS_VIEW_UINT8_CLAMPED, JS_VIEW_UINT16, JS_VIEW_FLOAT32, JS_VIEW_OTHER };
+
+/* The kind of a typed array or of a DataView (JS_VIEW_OTHER), detached or not; JS_VIEW_NONE for any other value, an ArrayBuffer too. */
+enum js_typed_view js_typed_view_kind(vm_value value);
+
+/* Gives the elements a typed array of the type reaches now (none once it is detached; *elements is never NULL then either), good until the next script or detach: 1; 0 for any other value. */
+int js_typed_elements(vm_value value, enum js_typed_element type, const void **elements, size_t *count);
+
+/* Makes a typed array of the type with a copy of count elements.  0, ENOMEM or VM_THROWN. */
+int js_typed_from_elements(struct vm_realm *realm, enum js_typed_element type, const void *elements, size_t count, vm_value *result);
 int js_builtin_install_iterator(struct vm_realm *realm);
 int js_builtin_install_collection(struct vm_realm *realm);
 int js_builtin_install_uri(struct vm_realm *realm);
@@ -109,6 +151,14 @@ enum js_primordial {
 	JS_PRIMORDIAL_PROMISE_RESOLVE_BOUND,	/* Promise.resolve bound to Promise */
 	JS_PRIMORDIAL_HELPER_NEXT,		/* %IteratorHelperPrototype%.next, a native that runs the part's */
 	JS_PRIMORDIAL_HELPER_RETURN,		/* %IteratorHelperPrototype%.return, likewise */
+	JS_PRIMORDIAL_PROXY,			/* Proxy */
+	JS_PRIMORDIAL_REFLECT_GET,		/* Reflect.get */
+	JS_PRIMORDIAL_REFLECT_SET,		/* Reflect.set */
+	JS_PRIMORDIAL_REFLECT_HAS,		/* Reflect.has */
+	JS_PRIMORDIAL_REFLECT_OWN_KEYS,		/* Reflect.ownKeys */
+	JS_PRIMORDIAL_REFLECT_DELETE_PROPERTY,	/* Reflect.deleteProperty */
+	JS_PRIMORDIAL_REFLECT_DEFINE_PROPERTY,	/* Reflect.defineProperty */
+	JS_PRIMORDIAL_NUMBER_TO_PRECISION,	/* Number.prototype.toPrecision */
 	JS_PRIMORDIALS
 };
 
@@ -149,6 +199,8 @@ int js_regexp_is(vm_value value);
 int js_regexp_is_regexp(struct vm_realm *realm, vm_value value, int *is_regexp);
 int js_regexp_match_all_step(struct vm_realm *realm, vm_value regexp, struct vm_string *string, uint32_t kind, vm_value *result);
 int js_regexp_create(struct vm_realm *realm, vm_value pattern, vm_value flags, vm_value *result);
+/* RegExpBuiltinExec: the exec of a regular expression on a string, without looking at any property a script could have replaced but lastIndex. */
+int js_regexp_exec(struct vm_realm *realm, vm_value regexp, vm_value string, vm_value *result);
 int js_regexp_symbol_match(struct vm_realm *realm, vm_value regexp, struct vm_string *string, vm_value *result);
 int js_regexp_symbol_replace(struct vm_realm *realm, vm_value regexp, struct vm_string *string, vm_value replace_value, vm_value *result);
 int js_regexp_symbol_search(struct vm_realm *realm, vm_value regexp, struct vm_string *string, vm_value *result);

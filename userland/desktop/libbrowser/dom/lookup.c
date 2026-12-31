@@ -456,8 +456,13 @@ dom_lookup_named_seen(
 	if (document->content != DOM_CONTENT_HTML)
 		return;
 	document->named_seen = 1;
+#if VM_HEAP_NEW
+	if (document->node.native_object != VM_VALUE_EMPTY && document->named_operations != NULL)
+		vm_object_of(document->node.native_object)->native_operations = document->named_operations;
+#else
 	if (document->node.wrapper != NULL && document->named_operations != NULL)
 		vm_object_now(document->node.wrapper)->native_operations = document->named_operations;
+#endif
 }
 
 /*
@@ -542,6 +547,87 @@ dom_embedder_next(
 	}
 	cursor->last = NULL;
 	return NULL;
+}
+
+/*
+ * Gives the attribute an iframe, object or embed loads what it shows from:
+ * an iframe's srcdoc and else its src, an embed's src, an object's data
+ * (NULL when it has none).
+ */
+struct vm_string *
+dom_embedder_source(
+	const struct dom_element *element)
+{
+	struct vm_string *source;
+
+	/* An iframe's srcdoc stands over its src. */
+	if (element->tag == DOM_TAG_IFRAME) {
+		source = dom_attribute_ascii(element, "srcdoc");
+		if (source != NULL)
+			return source;
+		return dom_attribute_ascii(element, "src");
+	}
+
+	/* An embed names its resource as an iframe does, an object as its data. */
+	if (element->tag == DOM_TAG_EMBED)
+		return dom_attribute_ascii(element, "src");
+
+	return dom_attribute_ascii(element, "data");
+}
+
+/*
+ * Tells whether an attribute of that name is the one dom_embedder_source reads
+ * of the element now, and the element has it.
+ */
+int
+dom_embedder_source_named(
+	const struct dom_element *element,
+	const struct vm_string *name)
+{
+	struct vm_string *source;
+	const char *local;
+	int named;
+
+	/* The attribute's name: an iframe's srcdoc stands over its src. */
+	if (element->tag == DOM_TAG_IFRAME) {
+		local = "src";
+		source = dom_attribute_ascii(element, "srcdoc");
+		if (source != NULL)
+			local = "srcdoc";
+	} else if (element->tag == DOM_TAG_EMBED) {
+		local = "src";
+	} else if (element->tag == DOM_TAG_OBJECT) {
+		local = "data";
+	} else {
+		return 0;
+	}
+
+	/* Another name is another attribute. */
+	named = vm_string_equal_ascii(name, local);
+	if (!named)
+		return 0;
+
+	/* An attribute taken away is not read. */
+	source = dom_attribute_ascii(element, local);
+	if (source == NULL)
+		return 0;
+
+	/* Succeeded: the source was named. */
+	return 1;
+}
+
+/*
+ * Notes that source, the value of the element's source attribute (NULL: it has
+ * none), is taken: nothing is left to load from it.
+ */
+void
+dom_embedder_source_take(
+	struct dom_element *element,
+	struct vm_string *source)
+{
+	element->child_set = 0;
+	element->child_attribute = source;
+	dom_node_barrier(&element->node, source);
 }
 
 /* Hashes the units of a string. */
@@ -691,6 +777,15 @@ dom_lookup_inserted(
 	struct dom_element *element;
 	struct vm_string *id;
 	int current;
+
+	/* The iframes that came in stand after the frames the document has. */
+	for (walk = child; walk != NULL; walk = dom_shadow_following(walk, child)) {
+		if (!dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IFRAME))
+			continue;
+		element = (struct dom_element *)walk;
+		if (element->frame_order == 0)
+			element->frame_order = ++document->frame_orders;
+	}
 
 	/* The lists may change. */
 	current = document->ids_valid && document->ids_generation == document->tree_generation;
@@ -888,6 +983,9 @@ dom_lookup_release(
 	struct dom_document *document)
 {
 	/* The lists were made with malloc. */
+	free(document->scroll_anchors);
+	document->scroll_anchors = NULL;
+	document->scroll_anchor_count = 0;
 	free(document->embedders);
 	document->embedders = NULL;
 	document->embedder_count = 0;
@@ -911,4 +1009,8 @@ dom_lookup_release(
 	document->named_slots = NULL;
 	document->named_slot_capacity = 0;
 	document->named_slot_used = 0;
+	free(document->base_judged);
+	document->base_judged = NULL;
+	free(document->base_violation);
+	document->base_violation = NULL;
 }

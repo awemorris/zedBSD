@@ -6,11 +6,11 @@
  */
 
 /*
- * keiland-preview's program (WS168 p003; preview.h): the arguments read,
- * fd 0 and fd 1 checked, the system's confinement entered (nothing on
- * zedBSD, where the process starts in its sandbox), then the preview made
- * (make.c).  The exit status tells the caller what
- * happened (PREVIEW_*); nothing is printed (fd 2 is not there).
+ * keiland-preview's program (preview.h): the arguments read, fd 0 and fd 1
+ * checked, the system's confinement entered (nothing on zedBSD, where the
+ * process starts in its sandbox), then the preview made (make.c).  The exit
+ * status tells the caller what happened (PREVIEW_*); nothing is printed (fd 2
+ * is not there).
  */
 
 #include "preview.h"

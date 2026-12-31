@@ -60,12 +60,14 @@ $(BUILD)/bootloader/bootzbsd.o: $(BIOS_LOADER)/bootzbsd.S \
 	bootloader/include/elf.inc bootloader/include/boot-parameter-handoff.h \
 	bootloader/uefi/zedbsd-config.h \
 	include/kern/boot.h \
+	include/kern/boot-parameters.def \
 	src/hal/i386/bsp-pc98/handoff.h
 	@mkdir -p $(dir $@)
 	$(CC) -m32 -I. -x assembler-with-cpp -c $< -o $@
 
 $(BUILD)/bootloader/bios-zedbsd-config.i386.o: bootloader/uefi/zedbsd-config.c \
-	bootloader/uefi/zedbsd-config.h bootloader/include/boot-parameter-handoff.h include/kern/boot.h
+	bootloader/uefi/zedbsd-config.h bootloader/include/boot-parameter-handoff.h include/kern/boot.h \
+	include/kern/boot-parameters.def
 	@mkdir -p $(dir $@)
 	$(CC) -m16 -march=i386 -mtune=i386 -Os -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-builtin -Wall -Wextra -Werror -I. -c $< -o $@
 

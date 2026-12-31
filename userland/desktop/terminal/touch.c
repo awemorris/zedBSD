@@ -119,6 +119,10 @@ terminal_touch_layout(
 	touch->grid_height = (double)grid_height;
 	touch_bounds(touch);
 
+	/* The speeds and distances of the scroll are the screen's logical pixels at the window's scale. */
+	if (touch->scale != 0U)
+		(void)kl_scroll_set_scale(&touch->scroll, (double)touch->scale / (double)KL_SCALE_BASE);
+
 	/* Another screen (another tab), or another view than the fingers set: taken over. */
 	elsewhere = 0;
 	if (screen != touch->screen)
@@ -647,6 +651,10 @@ touch_pad(
 
 	/* Fingers on the screen hold the view, and nothing moves before the scroll was made. */
 	if (touch->followed > 0U || touch->gesture == NULL)
+		return;
+
+	/* Fingers that have not moved down only stop a glide; a view at rest is left alone. */
+	if (dy == 0.0 && !touch->moving)
 		return;
 
 	/* The first move: the scroll from the view the screen shows, unless it owns it already. */

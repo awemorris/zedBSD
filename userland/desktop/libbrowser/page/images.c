@@ -31,6 +31,7 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -79,25 +80,31 @@ static unsigned images_workers;
 static unsigned images_limit;
 static int images_limit_known;
 
-/*
- * The pixels the pictures near the viewport (below it, or above it after a scroll up) that are decoded ahead may take together,
- * and the number of the largest count of decode threads a test may ask for.
- */
-#define IMAGES_NEAR_BYTES	((size_t)32 * 1024U * 1024U)
+/* The pixels a picture has at least for its body to be kept, and the pixels of such pictures a page keeps at least (images_trim). */
+#define IMAGES_TRIM_LEAST	((size_t)256 * 1024U)
+#define IMAGES_TRIM_BUDGET	((size_t)64 * 1024U * 1024U)
+
+/* The largest count of decode threads a test may ask for. */
 #define IMAGES_WORKERS_MOST	64U
 
-/* The least time between two looks at where the pictures that wait in the background stand, while the page does not scroll (images_urge). */
-#define IMAGES_URGE_INTERVAL_US	100000
+/* The least time between two looks at where the pictures being fetched stand, while the page does not scroll (images_rank). */
+#define IMAGES_PLACES_INTERVAL_US	100000
 
 /* How far from the viewport a picture is: on it, a screen ahead of it (and a quarter of a screen behind), or further. */
 enum images_tier {
 	IMAGES_TIER_UNKNOWN = 0,
 	IMAGES_TIER_VISIBLE,
 	IMAGES_TIER_NEAR,
-	IMAGES_TIER_FAR,
-	/* No <img> was found for the picture (images_urge_places). */
-	IMAGES_TIER_NO_ELEMENT
+	IMAGES_TIER_FAR
 };
+
+/* What a look at the boxes of a picture's <img> elements found (images_places): no such look or element, elements without a box, or where the boxes are. */
+enum images_boxed {
+	IMAGES_BOXED_UNKNOWN = 0,
+	IMAGES_BOXED_NONE,
+	IMAGES_BOXED_AT
+};
+
 static unsigned images_idle;
 
 /* The deepest element nesting the walk descends (the parser caps nesting too). */
@@ -286,15 +293,28 @@ struct page_image {
 	layout_unit note_top;
 	layout_unit note_bottom;
 	int note_pinned;
+	/* Whether a list made while it waited for its pixels has it in a mask, whose other layers the list left out. */
+	int mask_waits;
 	/*
-	 * Whether its fetch was sent in the background (before the page knew where it is) and has not been urged since (images_urge),
-	 * and, while it is, where its <img> elements stand (images_urge_places: the nearest of their tiers).
+	 * How far behind the other images its fetch waits (net_send's background, images_rank), where its <img> elements stood when
+	 * last looked at while it was fetched (images_places: the extent of their boxes, in the document's device pixels), and
+	 * what their fetchpriority says (images_fetch_priority).
 	 */
 	int background;
-	enum images_tier box_tier;
+	enum images_boxed boxed;
+	layout_unit box_top;
+	layout_unit box_bottom;
+	int asked_priority;
 	/* The body of a response whose decoding waits until the picture is near the viewport (its size is known from the header; NULL: none is held). */
 	unsigned char *held;
 	size_t held_length;
+	/* The body the picture's pixels were decoded from, kept so that they can be let go and decoded again (NULL: a small or a vector picture's, or one held). */
+	unsigned char *encoded;
+	size_t encoded_length;
+	/* Whether its pixels were let go for the budget (images_trim) and have not come again. */
+	int trimmed;
+	/* Set once a frame's document shows it: the page's display list does not tell where that is, so its pixels are kept. */
+	int framed;
 	/* An inline svg's own picture's drawing, when it waits. */
 	struct images_wait base_wait;
 	/*
@@ -350,6 +370,18 @@ struct images_candidate {
 	int width;
 };
 
+/* The most composed pictures a page keeps, and the largest side of one. */
+#define IMAGES_CROSS_FADES 64
+#define IMAGES_CROSS_FADE_SIDE 4096
+
+/* The picture composed for one -webkit-cross-fade() value, from the pictures of these lineages. */
+struct images_cross_fade {
+	const struct vm_string *url;
+	uint64_t from;
+	uint64_t to;
+	struct img_bitmap bitmap;
+};
+
 /* An <img> (a root of the page's heap while it is watched) and the location whose event it waits for. */
 struct page_image_watch {
 	struct dom_element *element;
@@ -388,13 +420,13 @@ static int images_source_value(struct page *page, const struct dom_element *elem
 static const struct vm_string *images_attribute(const struct dom_element *element, const char *name, const struct vm_string *override_name, const struct vm_string *override_value);
 static int images_select(struct page *page, const struct dom_element *element, const struct vm_string *override_name, const struct vm_string *override_value, struct wb_buffer *location, float *density, int *found, int *responsive);
 static int images_picture(struct page *page, const struct dom_element *element, const struct vm_string *override_name, const struct vm_string *override_value, const struct img_bitmap **bitmap, float *density);
+static void images_shown_before(struct page *page, const struct dom_element *element, const struct img_bitmap **bitmap, float *density);
 static int images_element_broken(struct page *page, const struct dom_element *element, const struct vm_string *override_name, const struct vm_string *override_value, int *broken);
 static int images_url_failed(struct page *page, const struct dom_document *document, const struct vm_string *url);
 static int images_srcset_parse(const char *text, struct wb_vector *candidates);
 static int images_candidate_add(struct wb_vector *candidates, const char *url, size_t url_length, float density, int width);
 static void images_candidates_release(struct wb_vector *candidates);
 static int images_descriptor(const char *text, size_t length, float *density, int *width, int *height, int *bad);
-static int images_type_supported(const char *type);
 static void images_media_env(const struct page *page, const struct dom_document *document, struct css_media_env *env);
 static int images_text_units(const struct vm_string *value, struct wb_units *units);
 static int images_mode(const struct dom_element *element);
@@ -426,6 +458,8 @@ static int images_is_input(const struct dom_element *element);
 static int images_lazy_waits(const struct page *page, const struct dom_element *element, int update);
 static int images_has_source(const struct dom_element *element);
 static const struct img_bitmap *images_svg(struct page *page, struct css_engine *css, const struct dom_element *element, const struct css_style *style);
+static const char *images_initiator(const struct dom_element *element);
+static const struct img_bitmap *images_poster(struct page *page, const struct dom_element *element);
 static int images_fetch(struct page *page, const char *location, int mode, const struct bind_origin *requester, int policy, struct bind_window *window,
     struct bind_window *asker, uint64_t governed, const char *initiator, struct page_image **loaded);
 static void images_origin_record(struct page_image *image, const char *final_url, int origin_changes, int origin_tainted, const char *headers, size_t headers_length);
@@ -450,9 +484,14 @@ static int images_item_tier(const struct page *page, layout_unit top, layout_uni
 static int images_svg_wait_draw(struct page *page, struct page_image *image, struct page_image_variant *variant);
 static int images_visible_busy(const struct page *page);
 static void images_classify(struct page *page);
-static void images_urge(struct page *page, int every);
-static int images_urge_places(struct page *page);
+static void images_rank(struct page *page, int every);
+static int images_places(struct page *page);
+static int images_fetch_priority(const struct dom_element *element);
 static int images_hold(struct page_image *image, const unsigned char *bytes, size_t length, int *near, size_t *near_bytes);
+static const struct img_bitmap *images_cross_fade(struct page *page, const struct dom_document *document, const struct vm_string *url);
+static int images_cross_fade_parts(struct page *page, const struct vm_string *url, const struct vm_string **from, const struct vm_string **to, float *share);
+static int images_cross_fade_compose(const struct img_bitmap *from, const struct img_bitmap *to, float share, struct img_bitmap *out);
+static void images_sample(const struct img_bitmap *image, float u, float v, float *premultiplied);
 static void images_release(struct page *page, struct page_image *image, int near);
 static void images_release_all(struct page *page);
 static int images_unqueue(struct page *page, struct page_image *image);
@@ -462,7 +501,16 @@ static void images_job_free(struct images_job *job);
 static void images_drop_job(struct page_image *image);
 static int images_take_decoded(struct page *page, int wait);
 static int images_take_job(struct page *page, struct page_image *image);
+static void images_pixels_moved(struct page *page, struct page_image *image);
 static void images_wait_pixels(struct page *page, struct page_image *image);
+static void images_keep_body(struct page_image *image, struct images_job *job);
+static int images_trim_compare(const void *left, const void *right);
+static void images_note_framed(struct page *page, const struct dom_element *element, struct page_image *image);
+static size_t images_pixel_bytes(const struct page_image *image);
+static size_t images_pixel_total(const struct page *page);
+static size_t images_pixel_budget(const struct page *page);
+static int images_near_room(const struct page *page, size_t pixels);
+static void images_trim(struct page *page);
 static void images_queue_remove(struct images_job *job);
 static void images_free(struct page_image *image);
 static struct page_image *images_of_bitmap(struct page *page, const struct img_bitmap *bitmap);
@@ -511,11 +559,12 @@ page_images_init(
 	page->images_held = 0;
 	page->images_near_running = 0;
 	page->images_near_bytes = 0;
-	page->images_background = 0;
-	page->images_urge_us = 0;
-	page->images_urge_scroll = 0.0;
+	page->images_fetching = 0;
+	page->images_places_us = 0;
+	page->images_places_scroll = 0.0;
 	page->images_epoch = 0;
 	wb_vector_init(&page->image_watches, sizeof(struct page_image_watch *));
+	wb_vector_init(&page->cross_fades, sizeof(struct images_cross_fade *));
 	wb_vector_init(&page->images_deferred, sizeof(struct images_deferred));
 	wb_vector_init(&page->images_list, sizeof(struct dom_element *));
 	wb_vector_init(&page->svg_resources, sizeof(struct page_svg_resource *));
@@ -618,7 +667,7 @@ page_load_images(
 {
 	const struct dom_element *element;
 	struct css_media_env env;
-	uint32_t shape;
+	uint32_t loaders;
 	size_t index;
 	int known;
 	int error;
@@ -635,7 +684,7 @@ page_load_images(
 		dom_note_change(&page->document->node, DOM_CHANGE_RESOURCE, NULL, NULL);
 	}
 
-	/* The image, object and iframe elements, found in the tree again when one may have gone in or out or the base moved. */
+	/* The elements that load an image, found in the tree again when one that loads a resource may have gone in or out or the base moved. */
 	page->images_lazy_pending = 0;
 	known = images_list_current(page);
 	if (!known) {
@@ -645,7 +694,7 @@ page_load_images(
 		if (error != 0)
 			return error;
 	}
-	shape = page->document->shape_generation;
+	loaders = page->document->loader_generation;
 
 	/*
 	 * Once an <img> chose its picture by the media (a srcset with widths, a <picture>'s media), the watched ones choose again
@@ -673,10 +722,10 @@ page_load_images(
 	page->images_list_base_generation = page->document->base_generation;
 	page->images_list_env = env;
 
-	/* The list holds for the next layout too, unless loading changed the tree. */
-	if (shape != page->document->shape_generation)
+	/* The list holds for the next layout too, unless loading changed which elements load a resource. */
+	if (loaders != page->document->loader_generation)
 		return 0;
-	page->images_list_shape = shape;
+	page->images_list_loaders = loaders;
 	page->images_list_valid = 1;
 
 	/* Succeeded: every image the document names is in the table. */
@@ -762,10 +811,14 @@ page_image_of(
 		return NULL;
 	}
 
-	/* A <video>'s picture is its media's. */
+	/* A <video>'s picture is its poster until it plays, then its media's. */
 	*density = 1.0f;
-	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_VIDEO)
-		return page_media_bitmap(page, element);
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_VIDEO) {
+		bitmap = images_poster(page, element);
+		if (bitmap == NULL)
+			bitmap = page_media_bitmap(page, element);
+		return bitmap;
+	}
 
 	/* A <canvas> shows the picture its 2D context drew, when it has drawn one. */
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_CANVAS)
@@ -782,10 +835,13 @@ page_image_of(
 	if (mask_named)
 		return images_svg_mask(page, css, element, style, mask_layer);
 
-	/* An element whose style's content is a picture shows that one. */
+	/* An element whose style's content is a picture shows that one at its selected density. */
 	url = layout_content_url(element, style);
-	if (url != NULL)
+	if (url != NULL) {
+		if (style->content != NULL && style->content->count > 0U && style->content->items[0].density > 0.0f)
+			*density = style->content->items[0].density;
 		return page_image_by_url(page, element->node.document, url);
+	}
 
 	/* An HTML <iframe> shows its child browsing context, not an image of its src. */
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME)
@@ -802,6 +858,59 @@ page_image_of(
 	if (images_picture(page, element, NULL, NULL, &bitmap, density) != 0)
 		return NULL;
 	return bitmap;
+}
+
+/*
+ * Finds the picture of the poster a <video> shows now, fetching it the first time; NULL when the video shows its media,
+ * or while the poster cannot be drawn.
+ */
+static const struct img_bitmap *
+images_poster(
+	struct page *page,
+	const struct dom_element *element)
+{
+	struct page_image *image;
+	const struct vm_string *value;
+	struct bind_window *window;
+	struct wb_buffer location;
+	uint64_t governed;
+	int on_way;
+	int found;
+	int error;
+
+	/* The attribute, while the poster is what is shown. */
+	value = page_media_poster(page, element);
+	if (value == NULL)
+		return NULL;
+
+	/* Its location; one that names nothing shows nothing. */
+	wb_buffer_init(&location);
+	error = images_source_value(page, element, value, &location, &found);
+	if (error != 0 || !found) {
+		wb_buffer_release(&location);
+		return NULL;
+	}
+
+	/* The location's image, fetched when it is new. */
+	window = images_element_window(page, element);
+	governed = images_document_governed(page, element->node.document);
+	error = images_fetch(page, wb_buffer_string(&location), IMAGES_MODE_NONE, images_element_origin(page, element), 0, window, window, governed,
+	    images_initiator(element), &image);
+	wb_buffer_release(&location);
+	if (error != 0)
+		return NULL;
+
+	/* No watch tells the layout when it comes. */
+	image->unwatched_use = 1;
+	images_note_framed(page, element, image);
+
+	/* One that failed, or is still on its way, has nothing to draw yet. */
+	on_way = images_on_way(image);
+	if (image->failed || on_way)
+		return NULL;
+
+	/* Succeeded: the poster's picture. */
+	return &image->bitmap;
 }
 
 /*
@@ -909,6 +1018,10 @@ page_image_by_url(
 	if (page->base == NULL)
 		return NULL;
 
+	/* -webkit-cross-fade()'s picture is composed from its two. */
+	if (url->length > 0 && vm_string_at(url, 0) == 0)
+		return images_cross_fade(page, document, url);
+
 	/* A URL that names an element of the document itself names no image (the page is not asked for as one). */
 	element_named = images_names_element(document, url);
 	if (element_named)
@@ -1007,6 +1120,7 @@ page_images_release(
 	struct page_svg_resource *resource;
 	struct page_image *image;
 	struct images_deferred *deferred;
+	struct images_cross_fade *fade;
 	size_t index;
 
 	/* The locations nobody fetched. */
@@ -1022,6 +1136,14 @@ page_images_release(
 	while (page->image_watches.count != 0)
 		images_unwatch(page, *(struct page_image_watch **)wb_vector_at(&page->image_watches, 0));
 	wb_vector_release(&page->image_watches);
+
+	/* The composed pictures. */
+	for (index = 0; index < page->cross_fades.count; index++) {
+		fade = *(struct images_cross_fade **)wb_vector_at(&page->cross_fades, index);
+		img_bitmap_release(&fade->bitmap);
+		free(fade);
+	}
+	wb_vector_release(&page->cross_fades);
 
 	/* Each image's location and pixels, then the table. */
 	for (index = 0; index < page->images.count; index++) {
@@ -1164,6 +1286,7 @@ images_element(
 	int known)
 {
 	const struct bind_window *window;
+	int embeds;
 	int waits;
 	int error;
 
@@ -1223,8 +1346,9 @@ images_element(
 			return error;
 	}
 
-	/* The document of an iframe of this agent shows its images too (one of another agent loads its own). */
-	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME && element->child_context != NULL) {
+	/* The document of an iframe, object or embed of this agent shows its images too (one of another agent loads its own). */
+	embeds = page_frame_embeds(element);
+	if (embeds && element->child_context != NULL) {
 		window = ((const struct vm_realm *)element->child_context)->host;
 		if (window != NULL && !window->detached && window->document != NULL) {
 			error = images_frame(page, window, depth + 1);
@@ -1315,9 +1439,9 @@ static int
 images_list_current(
 	const struct page *page)
 {
-	/* No element went in or out, and the base the sources resolve against stayed. */
+	/* No element that loads a resource went in or out, and the base the sources resolve against stayed. */
 	return page->images_list_valid &&
-	    page->images_list_shape == page->document->shape_generation &&
+	    page->images_list_loaders == page->document->loader_generation &&
 	    page->images_list_base_generation == page->document->base_generation;
 }
 
@@ -1327,7 +1451,7 @@ images_env_same(
 	const struct css_media_env *a,
 	const struct css_media_env *b)
 {
-	return a->width == b->width && a->height == b->height && a->dark == b->dark && a->resolution == b->resolution &&
+	return a->width == b->width && a->height == b->height && a->dark == b->dark && a->fullscreen == b->fullscreen && a->resolution == b->resolution &&
 	    a->device_width == b->device_width && a->device_height == b->device_height && a->scripting == b->scripting &&
 	    a->em == b->em && a->rem == b->rem;
 }
@@ -1781,46 +1905,6 @@ images_media_env(
 	env->viewport_height = env->height;
 }
 
-/* Tells whether an image type (a MIME type, with its parameters) is one the decoders read; an empty one is. */
-static int
-images_type_supported(
-	const char *type)
-{
-	static const char *const supported[] = {
-		"image/png", "image/apng", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"
-	};
-	size_t length;
-	size_t index;
-	size_t at;
-	size_t start;
-
-	/* The type without its parameters and the space around it. */
-	start = 0;
-	while (type[start] == ' ' || type[start] == '\t' || type[start] == '\n' || type[start] == '\r' || type[start] == '\f')
-		start++;
-	length = start;
-	while (type[length] != '\0' && type[length] != ';')
-		length++;
-	while (length > start && (type[length - 1U] == ' ' || type[length - 1U] == '\t' || type[length - 1U] == '\n' ||
-	    type[length - 1U] == '\r' || type[length - 1U] == '\f'))
-		length--;
-	if (length == start)
-		return 1;
-
-	/* One of the supported ones, in any case. */
-	for (index = 0; index < sizeof(supported) / sizeof(supported[0]); index++) {
-		if (strlen(supported[index]) != length - start)
-			continue;
-		for (at = 0; at < length - start; at++) {
-			if (tolower((unsigned char)type[start + at]) != supported[index][at])
-				break;
-		}
-		if (at == length - start)
-			return 1;
-	}
-	return 0;
-}
-
 /* Adds an image candidate (a URL of url_length bytes, and its density or width descriptor) to a list. */
 static int
 images_candidate_add(
@@ -2141,7 +2225,7 @@ images_select(
 			if (value != NULL) {
 				wb_buffer_init(&text);
 				error = vm_string_to_utf8(value, &text);
-				matches = error == 0 && images_type_supported(wb_buffer_string(&text));
+				matches = error == 0 && img_type_supported(wb_buffer_string(&text));
 				wb_buffer_release(&text);
 				if (error != 0)
 					return error;
@@ -2270,7 +2354,8 @@ images_select(
 
 /*
  * Finds the decoded picture an element shows and its density: *bitmap is NULL for none, a failed one, or one still
- * on its way (an image button's is then a picture of no size, for only a missing or failed one leaves it its label).
+ * on its way (an image button's is then a picture of no size, for only a missing or failed one leaves it its label; an
+ * <img> goes on with the picture it showed before its source changed).
  * override_name and override_value are as for images_select.  Fails only for ENOMEM.
  */
 static int
@@ -2285,6 +2370,7 @@ images_picture(
 	struct page_image *image;
 	struct wb_buffer location;
 	int found;
+	int keeps;
 	int refused;
 	int moved;
 	int error;
@@ -2293,14 +2379,25 @@ images_picture(
 	*density = 1.0f;
 	wb_buffer_init(&location);
 	error = images_select(page, element, override_name, override_value, &location, density, &found, NULL);
+	keeps = override_name == NULL && dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IMG);
 	if (error != 0 || !found) {
+		if (keeps)
+			((struct dom_element *)element)->image_shown = NULL;
 		wb_buffer_release(&location);
 		return error;
 	}
 	image = images_find(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element), images_kept_governed(page, element, wb_buffer_string(&location)));
+	if (image != NULL)
+		images_note_framed(page, element, image);
 	if (image == NULL || image->failed || images_on_way(image)) {
 		if (image != NULL && !image->failed && images_is_input(element))
 			*bitmap = &image->bitmap;
+
+		/* The picture shown before stays while the new one is on its way, and goes when that one fails. */
+		if (keeps && image != NULL && image->failed)
+			((struct dom_element *)element)->image_shown = NULL;
+		if (keeps)
+			images_shown_before(page, element, bitmap, density);
 		wb_buffer_release(&location);
 		return 0;
 	}
@@ -2327,7 +2424,35 @@ images_picture(
 		return error;
 	if (!refused)
 		*bitmap = &image->bitmap;
+
+	/* What an <img> goes on showing when its source changes. */
+	if (keeps) {
+		((struct dom_element *)element)->image_shown = *bitmap;
+		((struct dom_element *)element)->image_shown_density = *density;
+	}
 	return 0;
+}
+
+/* Gives the picture an <img> showed last and its density, when the page still has it; else neither is changed. */
+static void
+images_shown_before(
+	struct page *page,
+	const struct dom_element *element,
+	const struct img_bitmap **bitmap,
+	float *density)
+{
+	const struct page_image *image;
+
+	/* None, or one the page has given up (the address is only looked for). */
+	if (element->image_shown == NULL)
+		return;
+	image = images_of_bitmap(page, element->image_shown);
+	if (image == NULL || image->failed || images_on_way(image))
+		return;
+
+	/* Succeeded: the picture. */
+	*bitmap = &image->bitmap;
+	*density = element->image_shown_density;
 }
 
 /* Tells whether an HTML <img> has no selectable source or a failed entry in the image table. */
@@ -3257,6 +3382,7 @@ images_fetch_as(
 	int blob;
 	int given;
 	int same;
+	struct bind_window *viewer;
 	int object_governed;
 	int error;
 
@@ -3372,17 +3498,30 @@ images_fetch_as(
 	} else if (blob) {
 		/*
 		 * An object URL's Blob comes from the script side, here on the page's thread (an unknown or revoked URL fails): the
-		 * window asking reads its own table and its frames' of its origin, and a requester of the page's origin reads the
-		 * page's too.
+		 * window asking reads its own table and its frames' of its origin, then those of the other windows of the page's
+		 * tree of its origin (its parent's and its siblings'; a frame of another origin than the page's is in the tree
+		 * when it is not a view of its own).  A requester of the page's origin reads the page's.
 		 */
 		wb_buffer_init(&bytes);
 		error = ENOENT;
 		if (window != NULL)
 			error = bind_object_url_bytes(window, image->location, &bytes);
 		if (error == ENOENT && window != page->window && page->window != NULL) {
-			same = bind_origin_same(requester, bind_window_origin(page->window));
-			if (same)
-				error = bind_object_url_bytes(page->window, image->location, &bytes);
+			viewer = NULL;
+			same = window != NULL && bind_origin_same(requester, bind_window_origin(window));
+			if (same) {
+				viewer = window;
+			} else {
+				same = bind_origin_same(requester, bind_window_origin(page->window));
+				if (same)
+					viewer = page->window;
+			}
+			if (viewer != NULL)
+				error = bind_object_url_bytes_within(viewer, page->window, image->location, &bytes);
+
+			/* A viewer is set only when its origin is the requester's (above), so what another agent of that origin shared is the requester's to read. */
+			if (viewer != NULL && error == ENOENT)
+				error = bind_object_url_bytes(viewer, image->location, &bytes);
 		}
 		if (error == 0)
 			error = images_decode(page, image, bytes.data, bytes.length);
@@ -3397,7 +3536,7 @@ images_fetch_as(
 		if (policy != 0)
 			send.referrer_policy = policy;
 
-		/* A picture fetched before the page has a display list waits behind the others until it is found near the viewport (images_classify). */
+		/* A picture fetched before the page has a display list waits behind the others until its place is known (images_rank). */
 		send.background = page->images_defer && page->settling == 0 && page->images_note == 0U;
 		if (error == 0)
 			error = net_loader_client_send(page_client(page), image->location, NET_FETCH_IMAGE, &send, images_arrived, image, &image->request);
@@ -3406,11 +3545,12 @@ images_fetch_as(
 			image->failed = 1;
 		else {
 			image->arriving = 1;
-			if (send.background) {
-				image->background = 1;
-				page->images_background++;
-				page->images_urge_us = 0;
-			}
+			image->background = send.background;
+			page->images_fetching++;
+
+			/* The next look at the tiers finds where it is. */
+			page->images_places_us = 0;
+			page->images_tiers_dirty = 1;
 		}
 	} else if (remote) {
 		/* An http or https image of a page without a loader is read at once; its response says whether the page's origin may read it. */
@@ -3463,6 +3603,8 @@ images_fetch_as(
 	/* The entry goes into the table. */
 	error = wb_vector_push(&page->images, &image);
 	if (error != 0) {
+		if (image->request != NULL)
+			page->images_fetching--;
 		net_request_cancel(image->request);
 		images_free(image);
 		return error;
@@ -3838,6 +3980,7 @@ images_free(
 	if (image->svg_root != NULL)
 		vm_heap_remove_root(image->page->heap, &image->svg_root);
 	free(image->arrived);
+	free(image->encoded);
 	free(image->frame_headers);
 	free(image->markup);
 	free(image->final_url);
@@ -4124,6 +4267,10 @@ images_svg_cover(
 	const struct dom_element *svg;
 	const struct dom_element *foreign;
 	const struct vec_matrix *map;
+	struct vec_matrix grown_map;
+	float reach[4];
+	float box_width;
+	float box_height;
 	size_t covers;
 	size_t index;
 	int svg_width;
@@ -4147,6 +4294,15 @@ images_svg_cover(
 	svg_height = (int)(layout_to_px(box->parent->height) + 0.5f);
 
 	/* One drawn before, of the same place and size: again when the svg changed since. */
+	/* The cover spans the box and what its filters reach out of it: the map and the size take the room around. */
+	layout_svg_cover_reach(box, reach);
+	grown_map = *map;
+	grown_map.e += reach[CSS_LEFT];
+	grown_map.f += reach[CSS_TOP];
+	map = &grown_map;
+	box_width = layout_to_px(box->width) + reach[CSS_LEFT] + reach[CSS_RIGHT];
+	box_height = layout_to_px(box->height) + reach[CSS_TOP] + reach[CSS_BOTTOM];
+
 	covers = 0;
 	place = NULL;
 	for (index = 0; index < image->variant_count; index++) {
@@ -4179,8 +4335,7 @@ images_svg_cover(
 	images_svg_paint(page, svg, &page->text, image->svg_css, box->parent->style, &paint);
 	paint.magnify = 1.0f;
 	memset(&drawn, 0, sizeof(drawn));
-	error = page_svg_cover(svg, foreign, &drawn, svg_width, svg_height, map, layout_to_px(box->width), layout_to_px(box->height),
-	    width, height, &paint);
+	error = page_svg_cover(svg, foreign, &drawn, svg_width, svg_height, map, box_width, box_height, width, height, &paint);
 	if (error != 0)
 		return NULL;
 
@@ -4436,6 +4591,7 @@ images_arrived(
 	image = context;
 	image->request = NULL;
 	image->background = 0;
+	image->page->images_fetching--;
 
 	/* A request of the viewport that ends (whatever came) lets the held near ones be looked at again. */
 	if (image->page->images_held != 0)
@@ -4613,6 +4769,9 @@ images_decode_arrived(
 	/* The page is laid out again with them (once for them all). */
 	if (changed)
 		images_note_settled(page, marking);
+
+	/* What was decoded may be past the budget. */
+	images_trim(page);
 
 	/* The near pictures that were decoded make room for the next ones. */
 	if (page->images_held != 0 && page->images_tiers_dirty)
@@ -4930,6 +5089,55 @@ page_svg_element_place(
 	*svg_box = box;
 
 	/* Succeeded: the element is in the svg's box. */
+	return 1;
+}
+
+/*
+ * Finds the svg of tree that draws an SVG element (the nearest svg at or around
+ * it that a box shows) and works out the element's matrices and bounding box in
+ * its picture (page_svg_geometry), with that svg's box and the origin of the
+ * picture's pixels in the layout.  Tells whether it did.
+ */
+int
+page_svg_element_geometry(
+	const struct layout_tree *tree,
+	const struct dom_element *element,
+	const struct layout_box **svg_box,
+	layout_unit *left,
+	layout_unit *top,
+	struct page_svg_place *place,
+	struct bind_svg_chars *chars)
+{
+	const struct dom_node *up;
+	const struct dom_element *holder;
+	const struct layout_box *box;
+	struct page_svg_paint paint;
+	int shown;
+	int known;
+
+	/* The element itself when it is an svg a box shows, else the nearest svg around it that one shows. */
+	holder = NULL;
+	for (up = &element->node; up != NULL && up->type == DOM_ELEMENT; up = up->parent) {
+		holder = (const struct dom_element *)up;
+		if (holder->ns != DOM_NS_SVG)
+			return 0;
+		if (holder->tag == DOM_TAG_SVG && layout_box_of(tree, up) != NULL)
+			break;
+		holder = NULL;
+	}
+	if (holder == NULL)
+		return 0;
+
+	/* The element in the picture of the size the box shows. */
+	shown = images_svg_shown(tree, holder, &box, left, top, &paint);
+	if (!shown)
+		return 0;
+	known = page_svg_geometry(holder, &paint, (int)(layout_to_px(box->width) + 0.5f), (int)(layout_to_px(box->height) + 0.5f), element, place, chars);
+	if (!known)
+		return 0;
+	*svg_box = box;
+
+	/* Succeeded: the element is in the svg's picture. */
 	return 1;
 }
 
@@ -5854,6 +6062,7 @@ page_image_host(
 {
 	struct page *page;
 	struct page_image_watch *watch;
+	const struct img_bitmap *before;
 	struct page_image *image;
 	struct wb_buffer location;
 	struct wb_buffer href;
@@ -5994,10 +6203,12 @@ page_image_host(
 			/* Settled failures rebuild the box to show the broken placeholder or alt text. */
 			images_box_changed(page, element);
 		} else if (on_way != 0) {
-			/* Pending reloads over a previous picture or broken box drop the old box while fetching. */
+			/* Pending reloads keep the picture shown before; a broken box is dropped while fetching. */
 			shows = 0;
+			before = NULL;
+			images_shown_before(page, element, &before, &density);
 			if (element->node.document == page->document)
-				shows = page_node_shows(page, &element->node, NULL, 1.0f);
+				shows = page_node_shows(page, &element->node, before, before != NULL ? density : 1.0f);
 			if (shows == 0)
 				images_box_changed(page, element);
 		} else {
@@ -6370,9 +6581,12 @@ page_images_checkpoint(
 	struct dom_element *element;
 	struct bind_window *window;
 	struct vm_cell *root;
+	struct vm_cover cover;
+	vm_value kept_realm;
 	const char *type;
 	uint64_t object_epoch;
 	size_t index;
+	size_t mark;
 	int canceled;
 	int framed;
 	int error;
@@ -6382,6 +6596,8 @@ page_images_checkpoint(
 	page_pdf_process(page);
 
 	/* Each watched element whose image is done, taken off the list before its listeners run. */
+	mark = vm_pin_enter(page->heap);
+	vm_pin_local(page->heap, &kept_realm);
 	index = 0;
 	framed = 0;
 	while (index < page->image_watches.count) {
@@ -6401,19 +6617,27 @@ page_images_checkpoint(
 		root = &element->node.cell;
 		error = vm_heap_add_root(page->heap, &root);
 		if (error != 0)
-			return error;
+			return vm_pin_return(page->heap, mark, error);
 		images_unwatch(page, watch);
 		error = 0;
 		window = element->node.document->view;
 		if (element->node.document != page->document)
 			framed = 1;
 		if (window != NULL && !window->detached &&
-		    (!images_is_object(element) || (dom_is_connected(&element->node) && object_epoch == element->child_epoch)))
-			error = bind_fire_event(window, &element->node, type, 0U, &canceled);
+		    (!images_is_object(element) || (dom_is_connected(&element->node) && object_epoch == element->child_epoch))) {
+			kept_realm = VM_VALUE_UNDEFINED;
+			if (window->realm->managed)
+				vm_keep(&kept_realm, window->realm);
+			cover = vm_cover_task_begin(page->heap);
+			error = bind_fire_event_covered(cover, window, &element->node, type, 0U, &canceled);
+			vm_cover_task_end(page->heap, cover);
+			kept_realm = VM_VALUE_UNDEFINED;
+		}
 		vm_heap_remove_root(page->heap, &root);
 		if (error == ENOMEM)
-			return error;
+			return vm_pin_return(page->heap, mark, error);
 	}
+	vm_pin_leave(page->heap, mark);
 
 	/* A frame's document that waited for its images completes now (its load, then its element's). */
 	if (framed) {
@@ -7058,12 +7282,15 @@ page_images_lazy_check(
 	struct page *page)
 {
 	struct bind_intersection *items;
+	struct bind_intersection *item;
 	struct dom_element *element;
 	struct bind_margins margins;
 	double root_rect[4];
+	double zoom;
 	size_t count;
 	size_t index;
 	int given;
+	int seen;
 
 	/* Nothing waits, or nothing is laid out to tell by. */
 	if (page->images_lazy_pending == 0 || !page->laid_out || !images_list_current(page))
@@ -7084,15 +7311,20 @@ page_images_lazy_check(
 	memset(&margins, 0, sizeof(margins));
 	for (index = 0; index < 4U; index++)
 		margins.value[index] = 1250.0;
+	zoom = page->device_scale > 0.0 ? page->device_scale : 1.0;
 	given = 0;
 	if (count != 0 && page_intersections(page, page->document, NULL, &margins, &margins, root_rect, &given, items, count) != 0)
 		count = 0;
 
-	/* Each one near enough loads (the document is shown again when it arrives). */
-	for (index = 0; index < count; index++) {
-		if (!items[index].found || !items[index].intersects)
+	/* Each one near enough loads (the document is shown again when it arrives), those on the viewport asked for first. */
+	for (index = 0; index < count * 2U; index++) {
+		item = &items[index % count];
+		if (!item->found || !item->intersects)
 			continue;
-		element = (struct dom_element *)items[index].target;
+		seen = item->target_rect[1] + item->target_rect[3] > 0.0 && item->target_rect[1] * zoom < (double)page->viewport_height;
+		if (seen != (index < count))
+			continue;
+		element = (struct dom_element *)item->target;
 		element->image_lazy_released = 1;
 		if (page->images_lazy_pending != 0)
 			page->images_lazy_pending--;
@@ -7105,7 +7337,7 @@ page_images_lazy_check(
 	page_publish_waiting(page);
 }
 
-/* Finds the table's image an <img> element shows, or NULL. */
+/* Finds the table's image an <img>, or an <image> of an svg, shows, or NULL. */
 static struct page_image *
 images_of_element(
 	struct page *page,
@@ -7114,24 +7346,31 @@ images_of_element(
 	struct wb_buffer location;
 	struct page_image *image;
 	float density;
+	int mode;
 	int found;
 	int error;
 
 	/* The source's location, and what the table has for it. */
 	wb_buffer_init(&location);
-	error = images_select(page, element, NULL, NULL, &location, &density, &found, NULL);
+	if (element->ns == DOM_NS_SVG) {
+		mode = page_cors_mode(element);
+		error = images_svg_location(page, element, &location, &found);
+	} else {
+		mode = images_mode(element);
+		error = images_select(page, element, NULL, NULL, &location, &density, &found, NULL);
+	}
 	if (error != 0 || !found) {
 		wb_buffer_release(&location);
 		return NULL;
 	}
-	image = images_find(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element), images_kept_governed(page, element, wb_buffer_string(&location)));
+	image = images_find(page, wb_buffer_string(&location), mode, images_element_origin(page, element), images_kept_governed(page, element, wb_buffer_string(&location)));
 	wb_buffer_release(&location);
 	return image;
 }
 
 /*
- * Gives a canvas the picture of an <img> to draw (bind_host.element_bitmap;
- * its context is the page), starting the load of its source when it has
+ * Gives a canvas the picture of an <img>, or of an <image> of an svg, to draw
+ * (bind_host.element_bitmap; its context is the page), starting the load of its source when it has
  * not started.  NULL when the image is not loaded yet or has no source;
  * *flags says when it failed to load (BIND_PICTURE_BROKEN) and when it is
  * of another origin (BIND_PICTURE_TAINTED).
@@ -7153,8 +7392,8 @@ page_element_bitmap(
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_VIDEO)
 		return page_media_picture(page, element, flags);
 
-	/* Only an <img> of a document the page shows has a picture here. */
-	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG)
+	/* Only an <img> or an <image> of a document the page shows has a picture here. */
+	if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IMG) && !dom_element_is(&element->node, DOM_NS_SVG, DOM_TAG_IMAGE))
 		return NULL;
 	error = page_image_host(page, element, 0, &state);
 	if (error != 0)
@@ -7180,6 +7419,45 @@ page_element_bitmap(
 	if (!images_clean(image, images_element_origin(page, element)))
 		*flags |= BIND_PICTURE_TAINTED;
 	return &image->bitmap;
+}
+
+/*
+ * Draws an <img>'s vector picture at exactly a size in pixels into a new
+ * bitmap that the caller releases (bind_host.element_vector_draw; its
+ * context is the page).  Returns 0, ENOTSUP when the element has no vector
+ * picture to draw, or an errno value.
+ */
+int
+page_element_vector_draw(
+	void *context,
+	struct dom_element *element,
+	int width,
+	int height,
+	struct img_bitmap *drawn)
+{
+	struct page *page;
+	struct page_image *image;
+	int error;
+
+	/* The picture the element shows, as page_element_bitmap finds it. */
+	page = page_of_document(context, element->node.document);
+	image = images_of_element(page, element);
+	if (image == NULL)
+		return ENOTSUP;
+
+	/* Only a picture kept as its vector markup is drawn again. */
+	if (image->failed || !image->bitmap.vector)
+		return ENOTSUP;
+	if (image->markup == NULL)
+		return ENOTSUP;
+
+	/* Draws the markup at the size. */
+	error = page_svg_decode_exact(page, image->markup, image->markup_length, drawn, width, height);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the drawing is the caller's. */
+	return 0;
 }
 
 /* The most numbers of an area's coords the hit test reads (a polygon's points two by two). */
@@ -7718,8 +7996,6 @@ images_worker(
 			wb_watch_line("decode from=%lld to=%lld bytes=%lu width=%d height=%d error=%d",
 				      (long long)began_us, (long long)wb_stats_now_us(), (unsigned long)job->length, job->bitmap.width, job->bitmap.height, error);
 		}
-		free(job->bytes);
-		job->bytes = NULL;
 
 		(void)wb_static_mutex_lock(&images_jobs_lock);
 
@@ -7875,7 +8151,7 @@ images_take_job(
 			/* No pixels will come: a scene renewed of the list stops waiting for them. */
 			image->undecodable = 1;
 			image->bitmap.waiting = 0;
-			page->images_pixels_generation++;
+			images_pixels_moved(page, image);
 			return 0;
 		}
 		image->failed = 1;
@@ -7887,9 +8163,10 @@ images_take_job(
 	same = sized && job->bitmap.width == image->bitmap.width && job->bitmap.height == image->bitmap.height;
 	image->bitmap = job->bitmap;
 	memset(&job->bitmap, 0, sizeof(job->bitmap));
+	images_keep_body(image, job);
 	images_job_free(job);
 	if (same) {
-		page->images_pixels_generation++;
+		images_pixels_moved(page, image);
 		images_svg_pixels(page, image);
 		return 0;
 	}
@@ -7994,23 +8271,33 @@ images_item_tier(
 	return IMAGES_TIER_FAR;
 }
 
-/* Tells the tier of an image of the table: where its items were found in the last display list that had it (not found since: far; never found: not known, as when no list was made). */
+/* Tells the tier of an image of the table: where its items were found in the last display list that had it (not found since: far), or its boxes before any had it (not looked at: not known). */
 static int
 images_tier_of(
 	const struct page *page,
 	const struct page_image *image)
 {
-	/* A picture an svg draws has no item of its own to tell where it is. */
-	if (image->noted == 0U || image->svg_drawn)
+	/* A picture an svg draws, or a frame's document shows, has no item of its own to tell where it is. */
+	if (image->svg_drawn || image->framed)
 		return IMAGES_TIER_UNKNOWN;
+
+	/* One no list had yet: where its boxes stand (far when its elements have none), if they were looked at and no style shows it too. */
+	if (image->noted == 0U) {
+		if (image->unwatched_use)
+			return IMAGES_TIER_UNKNOWN;
+		if (image->boxed == IMAGES_BOXED_AT)
+			return images_item_tier(page, image->box_top, image->box_bottom, 0);
+		return image->boxed == IMAGES_BOXED_NONE ? IMAGES_TIER_FAR : IMAGES_TIER_UNKNOWN;
+	}
 	if (image->noted != page->images_note)
 		return IMAGES_TIER_FAR;
 	return images_item_tier(page, image->note_top, image->note_bottom, image->note_pinned);
 }
 
 /*
- * Tells whether a picture on the viewport still waits: it is fetched, its body waits to be decoded, or its job is not
- * done.  (One not known to be anywhere is decoded as it comes, and is not waited for.)
+ * Tells whether a picture on the viewport still waits for the decoding: its body waits to be decoded, or its job is not
+ * done.  (One being fetched keeps no decode thread, and a server may never answer; one not known to be anywhere is decoded
+ * as it comes, and is not waited for.)
  */
 static int
 images_visible_busy(
@@ -8027,7 +8314,7 @@ images_visible_busy(
 		image = *(struct page_image **)wb_vector_at(&page->images, index);
 		if (images_tier_of(page, image) != IMAGES_TIER_VISIBLE)
 			continue;
-		if (image->request != NULL || image->arrived != NULL || (image->job != NULL && image->job->stage != IMAGES_JOB_DONE))
+		if (image->arrived != NULL || (image->job != NULL && image->job->stage != IMAGES_JOB_DONE))
 			busy = 1;
 	}
 	wb_static_mutex_unlock(&images_jobs_lock);
@@ -8043,7 +8330,7 @@ page_publish_waiting(
 	struct page *page)
 {
 	if (page->window != NULL)
-		bind_window_set_lazy_pending(page->window, page->images_lazy_pending + page->images_held + (page->images_svg_waiting ? 1U : 0U) + page->auto_count);
+		bind_window_set_lazy_pending(page->window, page->images_lazy_pending + page->images_fetching + page->images_held + (page->images_svg_waiting ? 1U : 0U) + page->auto_count);
 }
 
 /*
@@ -8080,7 +8367,7 @@ images_hold(
 	pixels = (size_t)width * (size_t)height * 4U;
 
 	/* A near one is decoded when the ones on the viewport are done and the near ones' share is not used. */
-	if (tier == IMAGES_TIER_NEAR && !images_visible_busy(page) && page->images_near_running < images_limit_get() && (page->images_near_bytes == 0U || page->images_near_bytes + pixels <= IMAGES_NEAR_BYTES)) {
+	if (tier == IMAGES_TIER_NEAR && !images_visible_busy(page) && page->images_near_running < images_limit_get() && images_near_room(page, pixels)) {
 		*near = 1;
 		*near_bytes = pixels;
 		return 0;
@@ -8137,14 +8424,14 @@ images_release(
 		free(bytes);
 		image->undecodable = 1;
 		image->bitmap.waiting = 0;
-		page->images_pixels_generation++;
+		images_pixels_moved(page, image);
 		return;
 	}
 	free(bytes);
 	same = decoded.width == image->bitmap.width && decoded.height == image->bitmap.height;
 	image->bitmap = decoded;
 	if (same) {
-		page->images_pixels_generation++;
+		images_pixels_moved(page, image);
 		images_svg_pixels(page, image);
 		return;
 	}
@@ -8203,6 +8490,227 @@ images_unqueue(
 	return 1;
 }
 
+/* Keeps the body of a job whose pixels a picture took, when the picture is a raster one large enough to be worth letting go. */
+static void
+images_keep_body(
+	struct page_image *image,
+	struct images_job *job)
+{
+	size_t bytes;
+
+	/* Its pixels are there again. */
+	image->trimmed = 0;
+	bytes = images_pixel_bytes(image);
+	if (image->bitmap.pixels == NULL || image->bitmap.vector || bytes < IMAGES_TRIM_LEAST)
+		return;
+
+	/* The body is the picture's now. */
+	free(image->encoded);
+	image->encoded = job->bytes;
+	image->encoded_length = job->length;
+	job->bytes = NULL;
+}
+
+/* The bytes of a picture's pixels. */
+static size_t
+images_pixel_bytes(
+	const struct page_image *image)
+{
+	return (size_t)image->bitmap.width * (size_t)image->bitmap.height * 4U;
+}
+
+/* The bytes of the pixels of the page's pictures that could be let go and decoded again. */
+static size_t
+images_pixel_total(
+	const struct page *page)
+{
+	const struct page_image *image;
+	size_t index;
+	size_t total;
+
+	total = 0;
+	for (index = 0; index < page->images.count; index++) {
+		image = *(struct page_image **)wb_vector_at(&page->images, index);
+		if (image->encoded != NULL && image->bitmap.pixels != NULL)
+			total += images_pixel_bytes(image);
+	}
+	return total;
+}
+
+/* The bytes of such pixels past which the pictures far from the viewport let theirs go: the larger of IMAGES_TRIM_BUDGET and eight viewports. */
+static size_t
+images_pixel_budget(
+	const struct page *page)
+{
+	size_t budget;
+
+	budget = (size_t)page->viewport_width * (size_t)page->viewport_height * 4U * 8U;
+	return budget < IMAGES_TRIM_BUDGET ? IMAGES_TRIM_BUDGET : budget;
+}
+
+/*
+ * Tells whether a picture near the viewport may be decoded ahead: the page is seen, and its pixels with the ones there are
+ * and the near ones being decoded stay within twice the budget (images_trim keeps the near ones within the same).
+ */
+static int
+images_near_room(
+	const struct page *page,
+	size_t pixels)
+{
+	if (page->background)
+		return 0;
+	return images_pixel_total(page) + page->images_near_bytes + pixels <= images_pixel_budget(page) * 2U;
+}
+
+/* Notes that a frame's document shows a picture, and asks for one let go before that to be decoded again. */
+static void
+images_note_framed(
+	struct page *page,
+	const struct dom_element *element,
+	struct page_image *image)
+{
+	/* The page's own document's are found in its display list. */
+	if (element->node.document == page->document)
+		return;
+	image->framed = 1;
+
+	/* The next look at the tiers gives its body to the decode threads. */
+	if (image->trimmed && image->held != NULL)
+		page->images_tiers_dirty = 1;
+}
+
+/* A picture whose pixels may go, whether it is near the viewport, and how far from it it is (the furthest goes first). */
+struct images_gone {
+	struct page_image *image;
+	int near;
+	long long distance;
+};
+
+/* Orders the pictures whose pixels may go: those far from the viewport or in no list before the near ones, and the furthest first. */
+static int
+images_trim_compare(
+	const void *left,
+	const void *right)
+{
+	const struct images_gone *a;
+	const struct images_gone *b;
+
+	a = left;
+	b = right;
+	if (a->near != b->near)
+		return a->near - b->near;
+	if (a->distance == b->distance)
+		return 0;
+	return a->distance > b->distance ? -1 : 1;
+}
+
+/*
+ * How far a picture is from the viewport, for the order its pixels go in: one in no list, or not in the last, is further
+ * than any other (the longer ago a list showed it the further), and one the page scrolls away from counts twice its
+ * distance, as it is the later to be seen again.
+ */
+static long long
+images_trim_distance(
+	const struct page *page,
+	const struct page_image *image)
+{
+	layout_unit view_top;
+	layout_unit view_bottom;
+	long long distance;
+	int behind;
+
+	/* In no list, or not in the last. */
+	if (image->noted == 0U || image->noted != page->images_note)
+		return LLONG_MAX - (long long)image->noted;
+
+	/* The gap between it and the viewport, and whether the page scrolls away from it. */
+	view_top = layout_from_px((float)page->scroll_y);
+	view_bottom = view_top + layout_from_px((float)page->viewport_height);
+	if (image->note_top >= view_bottom) {
+		distance = (long long)image->note_top - view_bottom;
+		behind = !page->images_scroll_down;
+	} else {
+		distance = (long long)view_top - image->note_bottom;
+		behind = page->images_scroll_down;
+	}
+	return behind ? distance * 2 : distance;
+}
+
+/*
+ * Lets go of pixels when the page's pictures have more than the budget (images_pixel_budget): of those far from the viewport
+ * or in no list, the furthest first, until half the budget is used; then, while they still have more than twice the budget,
+ * of those near the viewport, never of those on it.  Such a picture keeps its size and its body, held as one that came far
+ * from the viewport is (images_hold), and is decoded again when it comes near or a script reads it.
+ */
+static void
+images_trim(
+	struct page *page)
+{
+	struct images_gone *found;
+	struct page_image *image;
+	size_t budget;
+	size_t total;
+	size_t count;
+	size_t gone;
+	size_t index;
+	int tier;
+
+	/* A page that settles, or whose pictures another thread or a painting reads, keeps them. */
+	if (page->settling != 0 || !page->images_defer || page->lending != 0 || page->painting != 0 || page->gate_verifying)
+		return;
+
+	/* The pixels that could be decoded again, against the budget. */
+	budget = images_pixel_budget(page);
+	total = images_pixel_total(page);
+	if (total <= budget)
+		return;
+
+	/* Those that may go: not one a style names, an svg draws or a frame shows, whose place no item tells. */
+	found = malloc(page->images.count * sizeof(*found));
+	if (found == NULL)
+		return;
+	count = 0;
+	for (index = 0; index < page->images.count; index++) {
+		image = *(struct page_image **)wb_vector_at(&page->images, index);
+		if (image->encoded == NULL || image->bitmap.pixels == NULL || image->job != NULL || image->unwatched_use || image->svg_drawn ||
+		    image->framed || image->arriving)
+			continue;
+		tier = images_tier_of(page, image);
+		if (tier == IMAGES_TIER_VISIBLE)
+			continue;
+		found[count].image = image;
+		found[count].near = tier == IMAGES_TIER_NEAR;
+		found[count++].distance = images_trim_distance(page, image);
+	}
+	qsort(found, count, sizeof(*found), images_trim_compare);
+
+	/* Each one's pixels go, and its body is held. */
+	gone = 0;
+	for (index = 0; index < count; index++) {
+		if (total <= (found[index].near ? budget * 2U : budget / 2U))
+			continue;
+		image = found[index].image;
+		gone++;
+		total -= images_pixel_bytes(image);
+		img_bitmap_drop_pixels(&image->bitmap);
+		image->bitmap.waiting = 1;
+		image->sized = 1;
+		image->trimmed = 1;
+		image->held = image->encoded;
+		image->held_length = image->encoded_length;
+		image->encoded = NULL;
+		image->encoded_length = 0;
+		page->images_held++;
+	}
+	free(found);
+
+	/* The scene of the last list holds the pixels it was made with: the list is painted again, which makes another. */
+	if (gone != 0) {
+		page->paint_pixels_dropped = 1;
+		page_publish_waiting(page);
+	}
+}
+
 /* What a held near picture is sorted by when the next ones are chosen: how far it is ahead of the viewport in the direction of the scroll (those behind it last). */
 struct images_ahead {
 	struct page_image *image;
@@ -8223,13 +8731,13 @@ images_ahead_compare(
 }
 
 /*
- * Finds where the <img> elements of the pictures whose fetches wait in the background stand, by their boxes in the page's layout
- * (a picture on its way has no item in a display list): each such picture's box_tier is the nearest tier of its elements
- * (unknown for an element without a box), and stays IMAGES_TIER_NO_ELEMENT when no <img> of the page's document shows it.
- * The layout has to be current.  Reports 0, or ENOMEM.
+ * Finds where the <img> elements of the pictures being fetched stand, by their boxes in the page's layout (a picture on its
+ * way has no item in a display list): the extent of a picture's boxes, or that its elements have none.  A picture no <img> of
+ * the page's document shows stays as it was.  What the elements' fetchpriority says is kept too.  The layout has to be
+ * current.  Reports 0, or ENOMEM.
  */
 static int
-images_urge_places(
+images_places(
 	struct page *page)
 {
 	struct bind_intersection *items;
@@ -8239,21 +8747,19 @@ images_urge_places(
 	struct bind_margins margins;
 	double root_rect[4];
 	double zoom;
-	double top;
+	double place;
+	layout_unit top;
+	layout_unit bottom;
 	size_t count;
 	size_t index;
-	enum images_tier tier;
 	int given;
 	int error;
 
-	for (index = 0; index < page->images.count; index++) {
-		image = *(struct page_image **)wb_vector_at(&page->images, index);
-		image->box_tier = IMAGES_TIER_NO_ELEMENT;
-	}
+	/* No <img>, no place. */
 	if (page->images_list.count == 0)
 		return 0;
 
-	/* The <img> elements that show a picture that waits. */
+	/* The <img> elements that show a picture being fetched. */
 	items = calloc(page->images_list.count, sizeof(*items));
 	owners = calloc(page->images_list.count, sizeof(*owners));
 	if (items == NULL || owners == NULL) {
@@ -8267,8 +8773,10 @@ images_urge_places(
 		if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG)
 			continue;
 		image = images_of_element(page, element);
-		if (image == NULL || !image->background)
+		if (image == NULL || image->request == NULL)
 			continue;
+		image->boxed = IMAGES_BOXED_NONE;
+		image->asked_priority = images_fetch_priority(element);
 		items[count].target = &element->node;
 		owners[count++] = image;
 	}
@@ -8281,76 +8789,103 @@ images_urge_places(
 		error = page_intersections(page, page->document, NULL, &margins, &margins, root_rect, &given, items, count);
 	zoom = page->device_scale > 0.0 ? page->device_scale : 1.0;
 	for (index = 0; index < count && error == 0; index++) {
-		tier = IMAGES_TIER_UNKNOWN;
-		if (items[index].found) {
-			top = page->scroll_y + items[index].target_rect[1] * zoom;
-			tier = (enum images_tier)images_item_tier(page, layout_from_px((float)top), layout_from_px((float)(top + items[index].target_rect[3] * zoom)), 0);
-		}
-		if (tier < owners[index]->box_tier)
-			owners[index]->box_tier = tier;
+		if (!items[index].found)
+			continue;
+		image = owners[index];
+		place = page->scroll_y + items[index].target_rect[1] * zoom;
+		top = layout_from_px((float)place);
+		bottom = layout_from_px((float)(place + items[index].target_rect[3] * zoom));
+
+		/* The first box of the picture, or one more of it. */
+		if (image->boxed == IMAGES_BOXED_NONE || top < image->box_top)
+			image->box_top = top;
+		if (image->boxed == IMAGES_BOXED_NONE || bottom > image->box_bottom)
+			image->box_bottom = bottom;
+		image->boxed = IMAGES_BOXED_AT;
 	}
 	free(items);
 	free(owners);
 	return error;
 }
 
+/* Reads an <img>'s fetchpriority: 1 for high, -1 for low, 0 for auto or none. */
+static int
+images_fetch_priority(
+	const struct dom_element *element)
+{
+	const struct vm_string *value;
+
+	value = dom_attribute_ascii(element, "fetchpriority");
+	if (value == NULL)
+		return 0;
+	if (images_equal_folded(value, "high"))
+		return 1;
+	if (images_equal_folded(value, "low"))
+		return -1;
+	return 0;
+}
+
 /*
- * Lets the fetch of each picture that waits in the background go with the others: of every one (every, or before the page has a
- * layout), or of those not far from the viewport, the ones on it (or whose place is not known) asked for before the near ones.
- * A picture's place is that of its <img> elements' boxes, or, without one, that of its items in the last display list.  While
- * the layout is out of date, or is being made or painted, what waits is left for the next look.  The places are not looked at
- * again (every new display list asks) until the page scrolled by an eighth of the viewport or IMAGES_URGE_INTERVAL_US passed,
- * unless a fetch was sent since.  What stays is counted again.
+ * Has each picture being fetched wait for its place in the order of its tier: the ones on the viewport (or whose place is
+ * not known) with the others, the near ones behind them and the far ones last; an <img>'s fetchpriority of high keeps it
+ * first, low at least behind the ones on the viewport.  A picture's place is that of its items in the last display list, or
+ * that of its boxes while no list has it.  With every, all wait with the others.  While the layout is out of date, or is
+ * being made or painted, the places stay as they were last found; they are not looked at again until the page scrolled by an
+ * eighth of the viewport or IMAGES_PLACES_INTERVAL_US passed, unless a fetch was sent since.
  */
 static void
-images_urge(
+images_rank(
 	struct page *page,
 	int every)
 {
 	struct page_image *image;
 	size_t index;
-	size_t waiting;
 	int64_t now;
+	int due;
 	int tier;
-	int pass;
+	int behind;
 
-	if (page->images_background == 0)
+	/* Nothing is on its way, or nothing tells where it is. */
+	if (page->images_fetching == 0)
 		return;
 	if (!page->laid_out)
 		every = 1;
+
+	/* The places, when it is time to look at them. */
 	if (!every) {
 		now = wb_stats_now_us();
-		if (page->images_urge_us != 0 && now - page->images_urge_us < IMAGES_URGE_INTERVAL_US && fabs(page->scroll_y - page->images_urge_scroll) * 8.0 < (double)page->viewport_height)
-			return;
-		if (page->laying_out || page->painting != 0 || !images_list_current(page) || page_needs_layout_boxes(page))
-			return;
-		page->images_urge_us = now;
-		page->images_urge_scroll = page->scroll_y;
-		if (images_urge_places(page) != 0)
-			every = 1;
-	}
-	waiting = 0;
-	for (pass = 0; pass < 2; pass++) {
-		for (index = 0; index < page->images.count; index++) {
-			image = *(struct page_image **)wb_vector_at(&page->images, index);
-			if (!image->background)
-				continue;
-			if (image->request == NULL) {
-				image->background = 0;
-				continue;
-			}
-			if (!every && !image->svg_drawn) {
-				tier = image->box_tier != IMAGES_TIER_NO_ELEMENT ? (int)image->box_tier : images_tier_of(page, image);
-				if (tier == IMAGES_TIER_FAR || (tier == IMAGES_TIER_NEAR && pass == 0)) {
-					waiting += pass == 1 ? 1U : 0U;
-					continue;
-				}
-			}
-			net_request_urge(image->request);
-			image->background = 0;
+		due = page->images_places_us == 0 || now - page->images_places_us >= IMAGES_PLACES_INTERVAL_US ||
+		    fabs(page->scroll_y - page->images_places_scroll) * 8.0 >= (double)page->viewport_height;
+		if (page->laying_out || page->painting != 0)
+			due = 0;
+		if (due && images_list_current(page) && !page_needs_layout_boxes(page)) {
+			page->images_places_us = now;
+			page->images_places_scroll = page->scroll_y;
+			if (images_places(page) != 0)
+				every = 1;
 		}
 	}
-	page->images_background = waiting;
+
+	/* Each one's place among the ones that wait, told when it is another. */
+	for (index = 0; index < page->images.count; index++) {
+		image = *(struct page_image **)wb_vector_at(&page->images, index);
+		if (image->request == NULL)
+			continue;
+		tier = every ? IMAGES_TIER_VISIBLE : images_tier_of(page, image);
+		behind = 0;
+		if (tier == IMAGES_TIER_NEAR)
+			behind = 1;
+		else if (tier == IMAGES_TIER_FAR)
+			behind = 2;
+		if (image->asked_priority > 0)
+			behind = 0;
+		if (image->asked_priority < 0 && behind == 0 && !every)
+			behind = 1;
+		if (behind == image->background)
+			continue;
+		net_request_background(image->request, behind);
+		image->background = behind;
+	}
 }
 
 /*
@@ -8377,7 +8912,7 @@ images_classify(
 
 	/* A page that settles (or that is not the window's) has every picture decoded for its layout. */
 	if (page->settling != 0 || !page->images_defer) {
-		images_urge(page, 1);
+		images_rank(page, 1);
 		images_release_all(page);
 		return;
 	}
@@ -8388,14 +8923,22 @@ images_classify(
 		page->images_scroll_down = moved > 0.0;
 	limit = images_limit_get();
 
-	/* The fetches of the pictures that are not far wait in the background no longer. */
-	images_urge(page, 0);
+	/* The fetches wait in the order of the tiers. */
+	images_rank(page, 0);
 
 	/* The pictures on the viewport are decoded at once, those of the near ones that wait in the queue before them. */
 	for (index = 0; index < page->images.count; index++) {
 		image = *(struct page_image **)wb_vector_at(&page->images, index);
+
+		/* One a frame shows that was let go comes back, wherever the page's list last had it. */
+		if (image->framed && image->trimmed && image->held != NULL)
+			images_release(page, image, 0);
 		tier = images_tier_of(page, image);
 		if (tier != IMAGES_TIER_VISIBLE && tier != IMAGES_TIER_UNKNOWN)
+			continue;
+
+		/* One let go that no list shows is not decoded again for nothing. */
+		if (tier == IMAGES_TIER_UNKNOWN && image->trimmed)
 			continue;
 		if (image->job != NULL && image->job->near)
 			(void)images_unqueue(page, image);
@@ -8440,8 +8983,8 @@ images_classify(
 				if (page->images_near_running >= limit)
 					break;
 
-				/* One bigger than the share goes alone (a picture that large would hold back the rest for good). */
-				if (page->images_near_bytes != 0U && page->images_near_bytes + pixels > IMAGES_NEAR_BYTES)
+				/* One there is no room for waits until it is on the viewport. */
+				if (!images_near_room(page, pixels))
 					continue;
 				images_release(page, image, 1);
 			}
@@ -8449,6 +8992,8 @@ images_classify(
 		}
 	}
 
+	/* What scrolled away gives its pixels back past the budget. */
+	images_trim(page);
 	page->images_tier_scroll = page->scroll_y;
 	page->images_tiers_dirty = 0;
 	page_publish_waiting(page);
@@ -8664,6 +9209,25 @@ images_svg_note_list(
 }
 
 /*
+ * Counts the pixels that came to a picture (or that will not come) for the lists that show it.  A list that left out the
+ * other layers of a mask while the picture waited is painted again whole.  So is the page for a style's picture that no
+ * list of its own was seen to have: the list of a frame, whose items are not looked at, may have it in a mask.
+ */
+static void
+images_pixels_moved(
+	struct page *page,
+	struct page_image *image)
+{
+	/* The lists and scenes made before take the pixels. */
+	page->images_pixels_generation++;
+
+	/* One with a mask that waited for them lacks the mask's other layers. */
+	if (image->mask_waits || (image->unwatched_use && image->noted == 0U))
+		page->paint_pixels_dropped = 1;
+	image->mask_waits = 0;
+}
+
+/*
  * Notes where the pictures the display list shows stand (its items that name an image, by the bitmap they point at: the extent of the items, and whether
  * one is fixed), and puts the pictures in their tiers.  The items of frames are not looked at (their pictures are not known).
  */
@@ -8736,6 +9300,8 @@ page_images_note_list(
 		image = slot->image;
 		if (image == NULL)
 			continue;
+		if (item->masking != 0 && item->image->waiting)
+			image->mask_waits = 1;
 		if (image->noted != page->images_note) {
 			image->noted = page->images_note;
 			image->note_top = item->y;
@@ -8772,11 +9338,216 @@ page_images_tiers_check(
 			page->images_pixels_generation++;
 	}
 
-	if (page->images_held == 0 && page->images_near_running == 0 && page->images_background == 0)
+	if (page->images_held == 0 && page->images_near_running == 0 && page->images_fetching == 0)
 		return;
 	moved = page->scroll_y - page->images_tier_scroll;
 	if (moved < 0.0)
 		moved = -moved;
 	if (page->images_tiers_dirty || moved * 8.0 >= (double)page->viewport_height)
 		images_classify(page);
+}
+
+/*
+ * Finds the picture of a -webkit-cross-fade() value: its two pictures, once
+ * both have come, mixed by the share of the second, and kept for the page.
+ * Its size is between theirs.  NULL until then, or when it cannot be made.
+ */
+static const struct img_bitmap *
+images_cross_fade(
+	struct page *page,
+	const struct dom_document *document,
+	const struct vm_string *url)
+{
+	const struct vm_string *from_url;
+	const struct vm_string *to_url;
+	const struct img_bitmap *from;
+	const struct img_bitmap *to;
+	struct images_cross_fade *fade;
+	uint64_t from_key;
+	uint64_t to_key;
+	float share;
+	size_t index;
+	int error;
+
+	/* The two pictures, loaded as any a style names. */
+	error = images_cross_fade_parts(page, url, &from_url, &to_url, &share);
+	if (error != 0)
+		return NULL;
+	from = page_image_by_url(page, document, from_url);
+	to = page_image_by_url(page, document, to_url);
+	if (from == NULL || to == NULL || from->waiting || to->waiting || from->pixels == NULL || to->pixels == NULL)
+		return NULL;
+
+	/* One composed before of the same pictures. */
+	from_key = from->lineage != 0 ? from->lineage : from->serial;
+	to_key = to->lineage != 0 ? to->lineage : to->serial;
+	for (index = 0; index < page->cross_fades.count; index++) {
+		fade = *(struct images_cross_fade **)wb_vector_at(&page->cross_fades, index);
+		if (fade->url == url && fade->from == from_key && fade->to == to_key)
+			return &fade->bitmap;
+	}
+
+	/* A new one, while the page keeps few enough. */
+	if (page->cross_fades.count >= IMAGES_CROSS_FADES)
+		return NULL;
+	fade = calloc(1, sizeof(*fade));
+	if (fade == NULL)
+		return NULL;
+	fade->url = url;
+	fade->from = from_key;
+	fade->to = to_key;
+	error = images_cross_fade_compose(from, to, share, &fade->bitmap);
+	if (error == 0)
+		error = wb_vector_push(&page->cross_fades, &fade);
+	if (error != 0) {
+		img_bitmap_release(&fade->bitmap);
+		free(fade);
+		return NULL;
+	}
+	return &fade->bitmap;
+}
+
+/* Reads the share and the two URLs out of a -webkit-cross-fade() value's text (values.c writes it). */
+static int
+images_cross_fade_parts(
+	struct page *page,
+	const struct vm_string *url,
+	const struct vm_string **from,
+	const struct vm_string **to,
+	float *share)
+{
+	struct wb_units text;
+	char fraction[32];
+	size_t marks[3];
+	size_t found;
+	size_t at;
+	int error;
+
+	/* Where the NULs are. */
+	wb_units_init(&text);
+	error = vm_string_append_units(url, &text);
+	found = 0;
+	for (at = 0; error == 0 && at < text.length && found < 3U; at++) {
+		if (text.data[at] != 0)
+			continue;
+		marks[found] = at;
+		found++;
+	}
+	if (error == 0 && (found != 3U || marks[1] - marks[0] > sizeof(fraction)))
+		error = EINVAL;
+
+	/* The fraction, and the URLs as atoms. */
+	if (error == 0) {
+		for (at = marks[0] + 1U; at < marks[1]; at++)
+			fraction[at - marks[0] - 1U] = (char)text.data[at];
+		fraction[marks[1] - marks[0] - 1U] = '\0';
+		*share = (float)strtod(fraction, NULL);
+		*from = vm_atom_from_units(page->heap, text.data + marks[1] + 1U, marks[2] - marks[1] - 1U);
+		*to = vm_atom_from_units(page->heap, text.data + marks[2] + 1U, text.length - marks[2] - 1U);
+		if (*from == NULL || *to == NULL)
+			error = ENOMEM;
+	}
+	wb_units_release(&text);
+	return error;
+}
+
+/*
+ * Makes the picture of two mixed: at a size between theirs, each stretched to
+ * it, the second's share of each pixel, mixed with the alpha weighting the
+ * colors.
+ */
+static int
+images_cross_fade_compose(
+	const struct img_bitmap *from,
+	const struct img_bitmap *to,
+	float share,
+	struct img_bitmap *out)
+{
+	float a[4];
+	float b[4];
+	float mixed[4];
+	uint32_t pixel;
+	int width;
+	int height;
+	int channel;
+	int x;
+	int y;
+	int error;
+
+	/* The size between theirs, within the bounds. */
+	width = (int)((float)from->width * (1.0f - share) + (float)to->width * share + 0.5f);
+	height = (int)((float)from->height * (1.0f - share) + (float)to->height * share + 0.5f);
+	if (width <= 0 || height <= 0 || width > IMAGES_CROSS_FADE_SIDE || height > IMAGES_CROSS_FADE_SIDE)
+		return EINVAL;
+	error = img_bitmap_create(out, width, height);
+	if (error != 0)
+		return error;
+
+	/* Each pixel, from the two at the same place of their own sizes. */
+	for (y = 0; y < height; y++) {
+		for (x = 0; x < width; x++) {
+			images_sample(from, ((float)x + 0.5f) * (float)from->width / (float)width - 0.5f,
+			    ((float)y + 0.5f) * (float)from->height / (float)height - 0.5f, a);
+			images_sample(to, ((float)x + 0.5f) * (float)to->width / (float)width - 0.5f,
+			    ((float)y + 0.5f) * (float)to->height / (float)height - 0.5f, b);
+			for (channel = 0; channel < 4; channel++)
+				mixed[channel] = a[channel] * (1.0f - share) + b[channel] * share;
+
+			/* Back to straight alpha. */
+			pixel = (uint32_t)(mixed[0] + 0.5f) << 24;
+			for (channel = 1; channel < 4 && mixed[0] > 0.0f; channel++)
+				pixel |= (uint32_t)(mixed[channel] * 255.0f / mixed[0] + 0.5f) << (8 * (3 - channel));
+			out->pixels[(size_t)y * (size_t)width + (size_t)x] = pixel;
+		}
+	}
+
+	/* Succeeded: the composed picture. */
+	return 0;
+}
+
+/* Reads a picture at (u, v) between its pixels: alpha, and red, green and blue premultiplied by it, each 0 to 255. */
+static void
+images_sample(
+	const struct img_bitmap *image,
+	float u,
+	float v,
+	float *premultiplied)
+{
+	uint32_t pixel;
+	float weight;
+	float alpha;
+	float fx;
+	float fy;
+	int x0;
+	int y0;
+	int x;
+	int y;
+	int corner;
+	int channel;
+
+	/* The four pixels around the place, held within the picture. */
+	if (u < 0.0f)
+		u = 0.0f;
+	if (v < 0.0f)
+		v = 0.0f;
+	x0 = (int)u;
+	y0 = (int)v;
+	fx = u - (float)x0;
+	fy = v - (float)y0;
+	for (channel = 0; channel < 4; channel++)
+		premultiplied[channel] = 0.0f;
+	for (corner = 0; corner < 4; corner++) {
+		x = x0 + (corner & 1);
+		y = y0 + (corner >> 1);
+		if (x >= image->width)
+			x = image->width - 1;
+		if (y >= image->height)
+			y = image->height - 1;
+		weight = ((corner & 1) != 0 ? fx : 1.0f - fx) * ((corner >> 1) != 0 ? fy : 1.0f - fy);
+		pixel = image->pixels[(size_t)y * (size_t)image->width + (size_t)x];
+		alpha = (float)(pixel >> 24);
+		premultiplied[0] += alpha * weight;
+		for (channel = 1; channel < 4; channel++)
+			premultiplied[channel] += (float)((pixel >> (8 * (3 - channel))) & 0xffU) * alpha / 255.0f * weight;
+	}
 }

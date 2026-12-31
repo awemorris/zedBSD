@@ -25,10 +25,15 @@
  * reading.  A word the table does not know has 1 to 8 kana and is written in
  * katakana when its reading looks katakana, else as read.
  *
- * The user's choices are kept by a reading, and by the writing of the word
- * before, a tab and a reading.  The newest three of a key take cost off the
- * words written so; a chosen writing that no word of the reading has joins the
- * lattice as a common noun (or as a number or a symbol).
+ * A particle listed by the table also keeps other ways to it whose words
+ * before differ, at most LATTICE_SECONDS at a position: the cheapest of them,
+ * and each other one the table has costs across the particle for.  Following
+ * a particle costs what the table keeps for the word before it and the
+ * particle, when that is lower than what following the particle alone costs.
+ *
+ * The user's choices are kept by a reading.  The newest three of a key take
+ * cost off the words written so; a chosen writing that no word of the reading
+ * has joins the lattice as a common noun (or as a number or a symbol).
  *
  * A clause's reading, and one run of digits or of other characters, is at
  * most LATTICE_CLAUSE_BYTES bytes, so that a candidate written as read always
@@ -60,7 +65,10 @@
 /* The cheapest words kept at a position, and the most words added for kinds not among them. */
 #define LATTICE_LEFT		40U
 #define LATTICE_KINDS		8U
-#define LATTICE_KEPT		(LATTICE_LEFT + LATTICE_KINDS)
+
+/* The most other ways to particles kept at a position, after the other words; also the most of one particle. */
+#define LATTICE_SECONDS		8U
+#define LATTICE_KEPT		(LATTICE_LEFT + LATTICE_KINDS + LATTICE_SECONDS)
 
 /* The kinds of class (the table's eight, and one more for the word the table does not know). */
 #define LATTICE_KIND_UNKNOWN	8U
@@ -86,16 +94,19 @@
 /*
  * The words of one start position handled at once.  One reading gives at most
  * LATTICE_NODE_PAIRS_MAX words of the table, one other word and the user's own
- * words (LATTICE_KEPT + 1 keys of JA_USER_CANDIDATES_MAX each), which all
- * fit.
+ * words (JA_USER_CANDIDATES_MAX), which all fit.
  */
 #define LATTICE_BATCH		768U
-#define LATTICE_GROUP_MAX	(LATTICE_NODE_PAIRS_MAX + 1U + (LATTICE_KEPT + 1U) * JA_USER_CANDIDATES_MAX)
+#define LATTICE_GROUP_MAX	(LATTICE_NODE_PAIRS_MAX + 1U + JA_USER_CANDIDATES_MAX)
 
 /* The positions ahead of a start position that words can end at, plus one. */
 #define LATTICE_RING		(LATTICE_WORD_UNITS_MAX + 1U)
 
-/* The candidates of a clause, the longest queue of partial ways, and the most entries taken off it. */
+/*
+ * The candidates of a clause, the longest queue of partial ways, and the most
+ * entries taken off it.  CONVERT_LISTED_MAX of ja-convert.c must keep the
+ * same value as LATTICE_CANDIDATES.
+ */
 #define LATTICE_CANDIDATES	12U
 #define LATTICE_QUEUE		512U
 #define LATTICE_POPS		4096U
@@ -111,24 +122,15 @@
 #define LATTICE_C1_LAST		0x9fU
 
 /*
- * What the user's choices take off a word's cost: more when the word before
- * it is also the same, and half and a quarter for the second and third newest
- * choice of a key.  Older choices take nothing off.
+ * What the user's choices take off a word's cost: all of it for the newest
+ * choice, half for the second, and a quarter for the third.  Older choices
+ * take nothing off.
  */
 #define LATTICE_USER_READING	(2 * 256)
-#define LATTICE_USER_LEFT	(6 * 256)
 #define LATTICE_USER_RANKS	3U
 
 /* The most extra connection cost a standalone choice may pay over the candidate it replaces (3 bits). */
 #define LATTICE_REPLACE_MARGIN	(3U * 256U)
-
-/* A key of the user's choices is shorter than this. */
-#define LATTICE_KEY_MAX		160U
-
-/* The cache of left-context user lookups during candidate search: 32 sets of 2 ways. */
-#define LATTICE_SEARCH_SETS	32U
-#define LATTICE_SEARCH_WAYS	2U
-#define LATTICE_SEARCH_SLOTS	(LATTICE_SEARCH_SETS * LATTICE_SEARCH_WAYS)
 
 /* The index that stands for "no entry". */
 #define LATTICE_NONE		0xffffU
@@ -190,13 +192,13 @@ struct lattice_entry {
 
 /*
  * One word found starting at the position being handled, until the cheapest
- * word before it is known.  settled says that is done already (the user's
- * choices made it depend on the word before).
+ * word before it is known.  discount holds the cost reduction from the
+ * reading-only user choices for this word.
  */
 struct lattice_word {
 	struct lattice_entry entry;
 	uint32_t word_cost;
-	uint8_t settled;
+	int32_t discount;
 };
 
 /*
@@ -205,7 +207,10 @@ struct lattice_word {
  */
 struct lattice_item {
 	int32_t cost;
+
+	/* The cost of what is right of the word next to this one, without the step from this word to it. */
 	int32_t rest;
+
 	uint32_t order;
 	uint16_t entry;
 	uint16_t link;
@@ -221,19 +226,6 @@ struct lattice_link {
 
 	/* The bytes of this word's writing and of those right of it. */
 	uint16_t bytes;
-};
-
-/*
- * One cached set of left-context user choices for one (start, end) reading
- * during candidate search, stamped with the search generation so stale
- * entries need not be cleared between calls.
- */
-struct lattice_search_slot {
-	uint32_t gen;
-	uint8_t start;
-	uint8_t end;
-	uint8_t any_left;
-	const struct ja_user_entry *left_choices[LATTICE_KEPT];
 };
 
 /*
@@ -263,17 +255,24 @@ struct ja_lattice {
 	struct lattice_entry entries[LATTICE_POSITIONS * LATTICE_KEPT];
 	uint8_t entry_count[LATTICE_POSITIONS];
 
+	/* The number of the word before the one left of the range; 0 when there is none. */
+	uint32_t before;
+
+	/* For each kept word, the table's row of costs after it for the word before it; 0 for none. */
+	uint32_t across_row[LATTICE_POSITIONS * LATTICE_KEPT];
+
 	/* For the positions not yet reached, the cheapest word of each kind, and which kinds have one. */
 	struct lattice_entry kind_best[LATTICE_RING][LATTICE_KIND_COUNT];
 	uint16_t kind_present[LATTICE_RING];
+
+	/* For the positions not yet reached, the second ways to particles, the cheapest first, and how many. */
+	struct lattice_entry seconds[LATTICE_RING][LATTICE_SECONDS];
+	uint8_t second_count[LATTICE_RING];
 
 	/* The words starting at one position, and their order by word number. */
 	struct lattice_word words[LATTICE_BATCH];
 	uint16_t word_order[LATTICE_BATCH];
 	size_t word_count;
-
-	/* The user's choices keyed with the word before, one for each word kept at the start position. */
-	const struct ja_user_entry *left_choices[LATTICE_KEPT];
 
 	/* The queue of the candidate search, the cheapest last, and the words taken off it. */
 	struct lattice_item queue[LATTICE_QUEUE];
@@ -285,18 +284,6 @@ struct ja_lattice {
 
 	/* Cached reading-only user lookups from lattice_forward, reused by search and user_choice. */
 	const struct ja_user_entry *reading_cache[JA_UNITS_MAX][LATTICE_WORD_UNITS_MAX];
-
-	/* Deduplicated left-word surfaces at left_surface_pos, built lazily when choices exist. */
-	char left_surfaces[LATTICE_KEPT][LATTICE_KEY_MAX];
-	uint16_t left_surface_len[LATTICE_KEPT];
-	uint8_t left_unique[LATTICE_KEPT];
-	uint8_t left_unique_count;
-	uint16_t left_surface_pos;
-
-	/* Cached left-context user lookups during candidate search, valid for search_gen. */
-	struct lattice_search_slot search_cache[LATTICE_SEARCH_SLOTS];
-	uint8_t search_way[LATTICE_SEARCH_SETS];
-	uint32_t search_gen;
 };
 
 static uint32_t lattice_unit_code(const struct ja_text *text, size_t unit);
@@ -312,18 +299,23 @@ static void lattice_unknown_word(struct ja_lattice *lattice, size_t position, si
 static void lattice_user_words(struct ja_lattice *lattice, size_t position, size_t end, size_t group);
 static void lattice_user_extra(struct ja_lattice *lattice, size_t position, size_t end, size_t group, const struct ja_user_entry *choices);
 static void lattice_extra_word(struct ja_lattice *lattice, size_t position, size_t end, const char *surface, size_t length);
-static void lattice_user_settle(struct ja_lattice *lattice, size_t position, size_t group, const struct ja_user_entry *reading_choices, bool any_left);
-static void lattice_prepare_left(struct ja_lattice *lattice, size_t position);
-static bool lattice_lookup_left(struct ja_lattice *lattice, size_t position, const char *reading, size_t reading_length, const struct ja_user_entry **out_unique);
-static const struct lattice_search_slot *lattice_search_left(struct ja_lattice *lattice, size_t start, size_t end);
-static const struct lattice_search_slot *lattice_search_cache_find(const struct ja_lattice *lattice, size_t start, size_t end);
+static void lattice_user_discount(struct ja_lattice *lattice, size_t group, const struct ja_user_entry *reading_choices);
 static bool lattice_entry_surface(const struct ja_lattice *lattice, const struct lattice_entry *entry, char *buffer, size_t size, const char **surface, size_t *length);
 static struct lattice_word *lattice_new_word(struct ja_lattice *lattice, size_t position, size_t end);
 static void lattice_join(struct ja_lattice *lattice, size_t position);
 static void lattice_join_classes(struct ja_lattice *lattice, size_t position);
 static void lattice_join_pairs(struct ja_lattice *lattice, size_t position);
-static void lattice_merge_row(struct ja_lattice *lattice, uint16_t left, uint32_t first, uint32_t end);
-static void lattice_search_row(struct ja_lattice *lattice, uint16_t left, uint32_t first, uint32_t end);
+static void lattice_join_row(struct ja_lattice *lattice, uint16_t left, uint32_t first, uint32_t end, bool across);
+static void lattice_merge_row(struct ja_lattice *lattice, uint16_t left, uint32_t first, uint32_t end, bool across);
+static void lattice_search_row(struct ja_lattice *lattice, uint16_t left, uint32_t first, uint32_t end, bool across);
+static bool lattice_follower(const struct ja_lattice *lattice, bool across, uint32_t index, uint32_t *right, uint32_t *cost);
+static uint32_t lattice_before_lexeme(const struct ja_lattice *lattice, const struct lattice_entry *entry);
+static bool lattice_across(const struct ja_lattice *lattice, uint32_t row, uint32_t right, uint32_t *cost);
+static int32_t lattice_step(const struct ja_lattice *lattice, uint16_t left, const struct lattice_entry *right);
+static int32_t lattice_step_right(const struct ja_lattice *lattice, uint16_t index, uint16_t link, uint32_t right, bool across);
+static void lattice_mark_right(const struct ja_lattice *lattice, uint16_t link, uint32_t right, struct ja_candidate_words *words);
+static void lattice_second(struct ja_lattice *lattice, size_t position, const struct lattice_word *word);
+static void lattice_keep_second(struct ja_lattice *lattice, const struct lattice_entry *entry);
 static void lattice_offer(struct lattice_word *word, int32_t cost, uint16_t left);
 static void lattice_sort_words(struct ja_lattice *lattice);
 static void lattice_keep(struct ja_lattice *lattice, const struct lattice_entry *entry);
@@ -333,8 +325,7 @@ static int32_t lattice_connect(const struct ja_lattice *lattice, const struct la
 static int32_t lattice_connect_word(const struct ja_lattice *lattice, const struct lattice_entry *left, uint32_t right);
 static const struct ja_user_entry *lattice_reading_choices(const struct ja_lattice *lattice, const struct lattice_entry *word);
 static int32_t lattice_rank(const struct ja_user_entry *choices, const char *surface, size_t length, int32_t full);
-static const struct ja_user_entry *lattice_left_choices(const struct ja_lattice *lattice, const struct lattice_entry *left, const char *reading, size_t length);
-static bool lattice_is_user_choice(const struct ja_lattice *lattice, const struct lattice_entry *left, const struct lattice_entry *entry);
+static bool lattice_is_user_choice(const struct ja_lattice *lattice, const struct lattice_entry *entry);
 static const char *lattice_reading(const struct ja_lattice *lattice, size_t start, size_t end, size_t *length);
 static size_t lattice_units(const struct ja_lattice *lattice, size_t start, size_t end);
 static bool lattice_append(const struct ja_lattice *lattice, const struct lattice_entry *entry, bool flip, char *out, size_t size, size_t *length);
@@ -351,7 +342,7 @@ static void lattice_list(struct ja_segment *segment, const char *text, const str
 static void lattice_place_flipped(struct ja_segment *segment, const char *flipped, size_t limit);
 static bool lattice_pair_writing(const struct ja_model_word *word, const char *reading, size_t reading_length, char *buffer, size_t size, const char **writing, size_t *length);
 static uint32_t lattice_attached_cost(const struct ja_lattice *lattice, const struct ja_text *text, size_t start, size_t end, uint32_t attached_class, const char *surface, size_t surface_length);
-static bool lattice_find_word(const struct ja_lattice *lattice, const struct ja_text *text, size_t start, size_t end, const char *candidate, uint32_t *lexeme);
+static bool lattice_find_word(const struct ja_lattice *lattice, const struct ja_text *text, size_t start, size_t end, const char *candidate, size_t candidate_length, uint32_t *lexeme);
 
 /*
  * Makes a lattice that converts with a table of words.
@@ -640,7 +631,7 @@ ja_lattice_describe(
 	}
 
 	/* A word of the table written so. */
-	found = lattice_find_word(lattice, text, segment->start, segment->end, candidate, &lexeme);
+	found = lattice_find_word(lattice, text, segment->start, segment->end, candidate, length, &lexeme);
 	if (found) {
 		words->last_lexeme = lexeme;
 		words->content_known = true;
@@ -664,6 +655,18 @@ ja_lattice_describe(
 				words->last_start = (uint8_t)(length - (zero_length - first->last_start));
 				words->content_bytes = (uint8_t)(length - attached);
 				words->content_units = first->content_units;
+
+				/* The word before the last is candidate 0's, unless that is the one word before its attached one. */
+				words->before_lexeme = first->before_lexeme;
+				if (first->last_start == first->content_bytes) {
+					words->before_lexeme = 0;
+
+					/* It is this candidate's part before the attached word, when the table has it so. */
+					found = lattice_find_word(lattice, text, segment->start, segment->start + first->content_units, candidate, length - attached, &lexeme);
+					if (found)
+						words->before_lexeme = lexeme;
+				}
+
 				return;
 			}
 		}
@@ -922,17 +925,12 @@ lattice_forward(
 	size_t position;
 	size_t count;
 
-	/* Empties the positions and the words waiting for them, and invalidates per-call caches. */
+	/* Empties the positions and the words waiting for them. */
 	count = lattice->token_count;
 	memset(lattice->entry_count, 0, sizeof(lattice->entry_count));
 	memset(lattice->kind_present, 0, sizeof(lattice->kind_present));
+	memset(lattice->second_count, 0, sizeof(lattice->second_count));
 	lattice->word_count = 0;
-	lattice->left_surface_pos = LATTICE_NONE;
-	lattice->search_gen++;
-	if (lattice->search_gen == 0U) {
-		memset(lattice->search_cache, 0, sizeof(lattice->search_cache));
-		lattice->search_gen = 1U;
-	}
 
 	/* The piece starts from the word before it. */
 	lattice_root(lattice, left);
@@ -963,12 +961,14 @@ lattice_root(
 	uint32_t lexeme;
 	uint32_t word_class;
 
-	/* The start of a sentence is word 0, whose key of the user's choices is "^". */
+	/* The start of a sentence is word 0, with nothing before it. */
 	lexeme = 0;
 	surface = "^";
+	lattice->before = 0;
 	if (left != NULL && left->surface != NULL) {
 		lexeme = left->lexeme;
 		surface = left->surface;
+		lattice->before = left->before;
 	}
 
 	/* The root is the only word at position 0 and has no word before it. */
@@ -982,6 +982,9 @@ lattice_root(
 	root->form = JA_MODEL_TEXT;
 	root->back = LATTICE_NONE;
 	lattice->entry_count[0] = 1;
+
+	/* The row of costs after it, for the word before it. */
+	lattice->across_row[0] = ja_model_across_key(lattice->model, lattice->before, lexeme);
 }
 
 /*
@@ -1181,12 +1184,9 @@ lattice_unknown_word(
 }
 
 /*
- * Applies the user's choices to the words of one reading, which are the words
- * of the batch from group: adds the chosen writings the words do not have, and
- * puts each word a choice takes cost off after its cheapest word before.
- *
- * A key with the word before is only written along with the reading's, so
- * without the reading's there is none to look up.
+ * Applies the user's reading-only choices to the words of one reading, which
+ * are the words of the batch from group: adds the chosen writings the words
+ * do not have, and records each word's reading discount.
  */
 static void
 lattice_user_words(
@@ -1198,8 +1198,6 @@ lattice_user_words(
 	const struct ja_user_entry *reading_choices;
 	const char *reading;
 	size_t length;
-	size_t u;
-	bool any_left;
 
 	/* The choices keyed with the reading alone; cached for candidate search and user_choice checks. */
 	reading = lattice_reading(lattice, position, end, &length);
@@ -1209,19 +1207,9 @@ lattice_user_words(
 	if (reading_choices == NULL)
 		return;
 
-	/* Looks up the choices keyed with each distinct left-word surface once. */
-	any_left = lattice_lookup_left(lattice, position, reading, length, lattice->left_choices);
-
-	/* The chosen writings no word has join the words, once per distinct key. */
+	/* The chosen writings no word has join the words, and matching words get their discount. */
 	lattice_user_extra(lattice, position, end, group, reading_choices);
-	if (any_left) {
-		for (u = 0; u < (size_t)lattice->left_unique_count; u++) {
-			if (lattice->left_choices[u] != NULL)
-				lattice_user_extra(lattice, position, end, group, lattice->left_choices[u]);
-		}
-	}
-
-	lattice_user_settle(lattice, position, group, reading_choices, any_left);
+	lattice_user_discount(lattice, group, reading_choices);
 }
 
 /*
@@ -1365,37 +1353,20 @@ lattice_extra_word(
 }
 
 /*
- * Puts after its cheapest word before each word of one reading that some
- * choice takes cost off; the others are left to the joining of the whole
- * batch.
+ * Records each word's discount from the reading-only choices for one reading.
  */
 static void
-lattice_user_settle(
+lattice_user_discount(
 	struct ja_lattice *lattice,
-	size_t position,
 	size_t group,
-	const struct ja_user_entry *reading_choices,
-	bool any_left)
+	const struct ja_user_entry *reading_choices)
 {
 	struct lattice_word *word;
-	const struct lattice_entry *left;
 	const char *surface;
 	char buffer[IME_CANDIDATE_MAX];
-	int32_t unique_discount[LATTICE_KEPT];
-	int32_t base_discount;
-	int32_t left_discount;
-	int32_t discount;
-	int32_t cost;
-	uint16_t index;
 	size_t surface_length;
-	size_t unique_count;
 	size_t at;
-	size_t i;
-	size_t u;
 	bool fits;
-	bool affected;
-
-	unique_count = (size_t)lattice->left_unique_count;
 
 	/* Looks at each word of this reading. */
 	for (at = group; at < lattice->word_count; at++) {
@@ -1405,256 +1376,13 @@ lattice_user_settle(
 		if (word->entry.kind == LATTICE_KIND_UNKNOWN)
 			continue;
 
-		/* Resolves the word's surface and reading-only discount once for every word before it. */
+		/* Resolves the word's surface and stores its reading-only discount. */
 		fits = lattice_entry_surface(lattice, &word->entry, buffer, sizeof(buffer), &surface, &surface_length);
 		if (!fits)
 			continue;
 
-		base_discount = lattice_rank(reading_choices, surface, surface_length, LATTICE_USER_READING);
-		affected = false;
-		if (base_discount != 0)
-			affected = true;
-
-		/* Computes the discount for each distinct left-word surface that has left-context choices. */
-		if (any_left) {
-			for (u = 0; u < unique_count; u++) {
-				discount = base_discount;
-				if (lattice->left_choices[u] != NULL) {
-					left_discount = lattice_rank(lattice->left_choices[u], surface, surface_length, LATTICE_USER_LEFT);
-					if (left_discount != 0)
-						affected = true;
-					if (left_discount > discount)
-						discount = left_discount;
-				}
-				unique_discount[u] = discount;
-			}
-		}
-
-		if (!affected)
-			continue;
-
-		/* Tries every word before with its precomputed discount. */
-		for (i = 0; i < lattice->entry_count[position]; i++) {
-			index = (uint16_t)(position * LATTICE_KEPT + i);
-			left = &lattice->entries[index];
-			discount = base_discount;
-			if (any_left) {
-				u = (size_t)lattice->left_unique[i];
-				if (u < unique_count)
-					discount = unique_discount[u];
-			}
-			cost = left->cost + lattice_connect(lattice, left, &word->entry) - discount;
-			lattice_offer(word, cost, index);
-		}
-
-		word->settled = 1;
+		word->discount = lattice_rank(reading_choices, surface, surface_length, LATTICE_USER_READING);
 	}
-}
-
-/*
- * Deduplicates the surfaces of all words kept at position once, storing each
- * distinct surface and mapping every kept entry to its unique index.
- */
-static void
-lattice_prepare_left(
-	struct ja_lattice *lattice,
-	size_t position)
-{
-	const struct lattice_entry *left;
-	const char *surface;
-	char buffer[LATTICE_KEY_MAX];
-	size_t length;
-	size_t unique_count;
-	size_t i;
-	size_t u;
-	bool fits;
-	bool found;
-	bool same;
-
-	/* Reuses the deduplicated surfaces when already prepared for this position. */
-	if (lattice->left_surface_pos == position)
-		return;
-
-	/* Collects each distinct left-word surface that fits in a key buffer. */
-	unique_count = 0;
-	for (i = 0; i < lattice->entry_count[position]; i++) {
-		left = &lattice->entries[position * LATTICE_KEPT + i];
-		fits = lattice_entry_surface(lattice, left, buffer, sizeof(buffer), &surface, &length);
-		if (!fits) {
-			lattice->left_unique[i] = LATTICE_KEPT;
-			continue;
-		}
-
-		/* Looks for an earlier kept word with the exact same surface. */
-		found = false;
-		for (u = 0; u < unique_count; u++) {
-			if (lattice->left_surface_len[u] != length)
-				continue;
-			same = ja_bytes_equal(lattice->left_surfaces[u], length, surface, length);
-			if (same) {
-				lattice->left_unique[i] = (uint8_t)u;
-				found = true;
-				break;
-			}
-		}
-
-		if (!found) {
-			memcpy(lattice->left_surfaces[unique_count], surface, length);
-			lattice->left_surface_len[unique_count] = (uint16_t)length;
-			lattice->left_unique[i] = (uint8_t)unique_count;
-			unique_count++;
-		}
-	}
-
-	lattice->left_unique_count = (uint8_t)unique_count;
-	lattice->left_surface_pos = (uint16_t)position;
-}
-
-/*
- * Looks up left<TAB>reading once per distinct left-word surface at position,
- * writing the results to out_unique and returning whether any key matched.
- */
-static bool
-lattice_lookup_left(
-	struct ja_lattice *lattice,
-	size_t position,
-	const char *reading,
-	size_t reading_length,
-	const struct ja_user_entry **out_unique)
-{
-	const struct ja_user_entry *choices;
-	char key[LATTICE_KEY_MAX];
-	size_t left_length;
-	size_t key_length;
-	size_t u;
-	bool any_left;
-
-	lattice_prepare_left(lattice, position);
-	any_left = false;
-
-	/* Queries the hash table once per distinct left surface. */
-	for (u = 0; u < (size_t)lattice->left_unique_count; u++) {
-		left_length = (size_t)lattice->left_surface_len[u];
-		if (left_length + 1U + reading_length >= sizeof(key)) {
-			out_unique[u] = NULL;
-			continue;
-		}
-
-		memcpy(key, lattice->left_surfaces[u], left_length);
-		key[left_length] = '\t';
-		memcpy(key + left_length + 1U, reading, reading_length);
-		key_length = left_length + 1U + reading_length;
-		choices = ja_user_find(lattice->chosen, key, key_length);
-		out_unique[u] = choices;
-		if (choices != NULL)
-			any_left = true;
-	}
-
-	/* Reports whether any distinct left surface matched a learned entry. */
-	if (any_left)
-		return true;
-
-	return false;
-}
-
-/*
- * Returns the cached left-context lookup table for (start, end) during
- * candidate search, filling one cache slot on a miss.
- */
-static const struct lattice_search_slot *
-lattice_search_left(
-	struct ja_lattice *lattice,
-	size_t start,
-	size_t end)
-{
-	struct lattice_search_slot *slot;
-	const struct ja_user_entry *unique_choices[LATTICE_KEPT];
-	const char *reading;
-	size_t reading_length;
-	size_t set;
-	size_t base;
-	size_t way;
-	size_t i;
-	size_t u;
-	bool any_left;
-
-	/* Checks both ways of the set for a hit in the current generation. */
-	set = ((start * 17U + (end - start - 1U)) & (LATTICE_SEARCH_SETS - 1U));
-	base = set * LATTICE_SEARCH_WAYS;
-	for (way = 0; way < LATTICE_SEARCH_WAYS; way++) {
-		slot = &lattice->search_cache[base + way];
-		if (slot->gen == lattice->search_gen &&
-		    (size_t)slot->start == start &&
-		    (size_t)slot->end == end)
-			return slot;
-	}
-
-	/* Picks an unused way first, otherwise alternates replacement between the two ways. */
-	way = 0;
-	if (lattice->search_cache[base].gen == lattice->search_gen) {
-		if (lattice->search_cache[base + 1U].gen != lattice->search_gen) {
-			way = 1U;
-		} else {
-			way = (size_t)lattice->search_way[set];
-			lattice->search_way[set] = (uint8_t)(way ^ 1U);
-		}
-	}
-
-	/* Fills the chosen slot once per distinct left surface at start. */
-	slot = &lattice->search_cache[base + way];
-	reading = lattice_reading(lattice, start, end, &reading_length);
-	any_left = lattice_lookup_left(lattice, start, reading, reading_length, unique_choices);
-	for (i = 0; i < lattice->entry_count[start]; i++) {
-		u = (size_t)lattice->left_unique[i];
-		if (u < (size_t)lattice->left_unique_count) {
-			slot->left_choices[i] = unique_choices[u];
-		} else {
-			slot->left_choices[i] = NULL;
-		}
-	}
-
-	slot->gen = lattice->search_gen;
-	slot->start = (uint8_t)start;
-	slot->end = (uint8_t)end;
-	slot->any_left = 0;
-	if (any_left)
-		slot->any_left = 1U;
-
-	/* Succeeded: the slot holds all left-context choices for (start, end). */
-	return slot;
-}
-
-/*
- * Looks up (start, end) in the search cache without modifying it; returns
- * NULL on a miss.
- */
-static const struct lattice_search_slot *
-lattice_search_cache_find(
-	const struct ja_lattice *lattice,
-	size_t start,
-	size_t end)
-{
-	const struct lattice_search_slot *slot;
-	size_t set;
-	size_t base;
-	size_t way;
-
-	/* Guards against spans outside the word length range. */
-	if (end <= start || end - start > LATTICE_WORD_UNITS_MAX)
-		return NULL;
-
-	set = ((start * 17U + (end - start - 1U)) & (LATTICE_SEARCH_SETS - 1U));
-	base = set * LATTICE_SEARCH_WAYS;
-	for (way = 0; way < LATTICE_SEARCH_WAYS; way++) {
-		slot = &lattice->search_cache[base + way];
-		if (slot->gen == lattice->search_gen &&
-		    (size_t)slot->start == start &&
-		    (size_t)slot->end == end)
-			return slot;
-	}
-
-	/* Not present in the current generation's search cache. */
-	return NULL;
 }
 
 /*
@@ -1751,9 +1479,10 @@ lattice_join(
 	lattice_sort_words(lattice);
 	lattice_join_pairs(lattice, position);
 
-	/* Each word now has its cost up to itself. */
+	/* Each word now has its cost up to itself; a particle may keep a second way to it. */
 	for (at = 0; at < lattice->word_count; at++) {
 		word = &lattice->words[at];
+		lattice_second(lattice, position, word);
 		word->entry.cost += (int32_t)word->entry.reading_cost;
 		lattice_keep(lattice, &word->entry);
 	}
@@ -1781,7 +1510,7 @@ lattice_join_classes(
 	int32_t cost;
 	bool seen;
 
-	/* The kept words are in cost order, so the first of each class is its cheapest. */
+	/* The cheapest of each class, the first of them when costs are equal: the words added after the cheapest may be cheaper. */
 	class_count = 0;
 	for (i = 0; i < lattice->entry_count[position]; i++) {
 		left = &lattice->entries[position * LATTICE_KEPT + i];
@@ -1789,8 +1518,11 @@ lattice_join_classes(
 
 		/* Looks for the class among those already taken. */
 		for (j = 0; j < class_count && !seen; j++) {
-			if (lattice->entries[firsts[j]].word_class == left->word_class)
+			if (lattice->entries[firsts[j]].word_class == left->word_class) {
 				seen = true;
+				if (left->cost < lattice->entries[firsts[j]].cost)
+					firsts[j] = (uint16_t)(position * LATTICE_KEPT + i);
+			}
 		}
 
 		if (!seen) {
@@ -1802,14 +1534,12 @@ lattice_join_classes(
 	/* Each word takes the cheapest of those. */
 	for (at = 0; at < lattice->word_count; at++) {
 		word = &lattice->words[at];
-		if (word->settled)
-			continue;
 
 		/* Offers the word the cheapest word before of each class. */
 		for (j = 0; j < class_count; j++) {
 			left = &lattice->entries[firsts[j]];
 			connect = ja_model_connect_class(lattice->model, left->word_class, word->entry.word_class);
-			cost = left->cost + (int32_t)connect + (int32_t)word->word_cost;
+			cost = left->cost + (int32_t)connect + (int32_t)word->word_cost - word->discount;
 			lattice_offer(word, cost, firsts[j]);
 		}
 	}
@@ -1817,7 +1547,7 @@ lattice_join_classes(
 
 /*
  * Offers each word of the batch the pairs the table keeps with the words
- * before.
+ * before, and the costs it keeps across a particle before.
  */
 static void
 lattice_join_pairs(
@@ -1840,15 +1570,35 @@ lattice_join_pairs(
 			continue;
 
 		ja_model_row(lattice->model, left->lexeme, &first, &end);
-		if (first == end)
-			continue;
+		lattice_join_row(lattice, index, first, end, false);
 
-		/* A short row is read along with the words; a long one is searched for each word. */
-		if (end - first <= 4U * lattice->word_count) {
-			lattice_merge_row(lattice, index, first, end);
-		} else {
-			lattice_search_row(lattice, index, first, end);
-		}
+		/* The followers of the word before it and this particle. */
+		ja_model_across_row(lattice->model, lattice->across_row[index], &first, &end);
+		lattice_join_row(lattice, index, first, end, true);
+	}
+}
+
+/*
+ * Offers each word of the batch one row of followers of a word before, either
+ * of its pairs or across the particle it is.
+ */
+static void
+lattice_join_row(
+	struct ja_lattice *lattice,
+	uint16_t left,
+	uint32_t first,
+	uint32_t end,
+	bool across)
+{
+	/* An empty row offers nothing. */
+	if (first == end)
+		return;
+
+	/* A short row is read along with the words; a long one is searched for each word. */
+	if (end - first <= 4U * lattice->word_count) {
+		lattice_merge_row(lattice, left, first, end, across);
+	} else {
+		lattice_search_row(lattice, left, first, end, across);
 	}
 }
 
@@ -1861,7 +1611,8 @@ lattice_merge_row(
 	struct ja_lattice *lattice,
 	uint16_t left,
 	uint32_t first,
-	uint32_t end)
+	uint32_t end,
+	bool across)
 {
 	struct lattice_word *word;
 	uint32_t at;
@@ -1875,7 +1626,7 @@ lattice_merge_row(
 	/* Walks the followers and the words together. */
 	next = 0;
 	for (at = first; at < end; at++) {
-		good = ja_model_follower(lattice->model, at, &right, &pair_cost);
+		good = lattice_follower(lattice, across, at, &right, &pair_cost);
 		if (!good)
 			continue;
 
@@ -1890,8 +1641,8 @@ lattice_merge_row(
 			if (word->entry.lexeme != right)
 				break;
 
-			if (!word->settled && !word->entry.extra)
-				lattice_offer(word, cost, left);
+			if (!word->entry.extra)
+				lattice_offer(word, cost - word->discount, left);
 		}
 	}
 }
@@ -1904,7 +1655,8 @@ lattice_search_row(
 	struct ja_lattice *lattice,
 	uint16_t left,
 	uint32_t first,
-	uint32_t end)
+	uint32_t end,
+	bool across)
 {
 	struct lattice_word *word;
 	uint32_t low;
@@ -1919,7 +1671,7 @@ lattice_search_row(
 	/* Looks for each word among the followers. */
 	for (at = 0; at < lattice->word_count; at++) {
 		word = &lattice->words[at];
-		if (word->settled || word->entry.extra)
+		if (word->entry.extra)
 			continue;
 
 		/* Finds the first follower not numbered below the word. */
@@ -1927,7 +1679,7 @@ lattice_search_row(
 		high = end;
 		while (low < high) {
 			middle = low + (high - low) / 2U;
-			good = ja_model_follower(lattice->model, middle, &right, &pair_cost);
+			good = lattice_follower(lattice, across, middle, &right, &pair_cost);
 			if (!good)
 				break;
 
@@ -1941,13 +1693,330 @@ lattice_search_row(
 		if (low >= end)
 			continue;
 
-		good = ja_model_follower(lattice->model, low, &right, &pair_cost);
+		good = lattice_follower(lattice, across, low, &right, &pair_cost);
 		if (!good || right != word->entry.lexeme)
 			continue;
 
-		cost = lattice->entries[left].cost + (int32_t)pair_cost;
+		cost = lattice->entries[left].cost + (int32_t)pair_cost - word->discount;
 		lattice_offer(word, cost, left);
 	}
+}
+
+/* Reads one follower of a row, either of pairs or across a particle. */
+static bool
+lattice_follower(
+	const struct ja_lattice *lattice,
+	bool across,
+	uint32_t index,
+	uint32_t *right,
+	uint32_t *cost)
+{
+	bool good;
+
+	/* The two kinds of rows are read the same way from their own tables. */
+	if (across) {
+		good = ja_model_across_follower(lattice->model, index, right, cost);
+	} else {
+		good = ja_model_follower(lattice->model, index, right, cost);
+	}
+
+	/* Reports whether the follower was read. */
+	return good;
+}
+
+/* The number of the word before a kept word; 0 when it is one of the user's own. */
+static uint32_t
+lattice_before_lexeme(
+	const struct ja_lattice *lattice,
+	const struct lattice_entry *entry)
+{
+	const struct lattice_entry *previous;
+
+	/* The word the piece starts from has the one before the range. */
+	if (entry->back == LATTICE_NONE)
+		return lattice->before;
+
+	previous = &lattice->entries[entry->back];
+	if (previous->extra)
+		return 0;
+
+	/* Succeeded: the number of the word before. */
+	return previous->lexeme;
+}
+
+/* Looks a word's number up in a row of costs across a particle. */
+static bool
+lattice_across(
+	const struct ja_lattice *lattice,
+	uint32_t row,
+	uint32_t right,
+	uint32_t *cost)
+{
+	uint32_t first;
+	uint32_t end;
+	uint32_t low;
+	uint32_t high;
+	uint32_t middle;
+	uint32_t found;
+	bool good;
+
+	/* The followers of a row are in the order of their numbers. */
+	ja_model_across_row(lattice->model, row, &first, &end);
+	low = first;
+	high = end;
+	while (low < high) {
+		middle = low + (high - low) / 2U;
+		good = ja_model_across_follower(lattice->model, middle, &found, cost);
+		if (!good)
+			return false;
+
+		if (found < right) {
+			low = middle + 1U;
+		} else {
+			high = middle;
+		}
+	}
+
+	if (low >= end)
+		return false;
+
+	good = ja_model_across_follower(lattice->model, low, &found, cost);
+	if (!good || found != right)
+		return false;
+
+	/* Succeeded: the cost the table keeps across the particle. */
+	return true;
+}
+
+/*
+ * Gives what it costs for a word to follow a kept word: the pair's or the
+ * classes' cost, or the one across the particle the kept word is when that
+ * is lower.
+ */
+static int32_t
+lattice_step(
+	const struct ja_lattice *lattice,
+	uint16_t left,
+	const struct lattice_entry *right)
+{
+	uint32_t across;
+	int32_t cost;
+	bool found;
+
+	cost = lattice_connect(lattice, &lattice->entries[left], right);
+
+	/* A common noun of the user's own has no costs across. */
+	if (right->extra)
+		return cost;
+
+	found = lattice_across(lattice, lattice->across_row[left], right->lexeme, &across);
+	if (found && (int32_t)across < cost)
+		cost = (int32_t)across;
+
+	/* The lower of the two. */
+	return cost;
+}
+
+/*
+ * Gives what it costs from a word to the one next to it on the right: the
+ * word the link starts with, or with no link the word after the range (none
+ * when it is not decided).  across takes the lower cost across the particle
+ * the word is, when the table keeps one.
+ */
+static int32_t
+lattice_step_right(
+	const struct ja_lattice *lattice,
+	uint16_t index,
+	uint16_t link,
+	uint32_t right,
+	bool across)
+{
+	const struct lattice_entry *next;
+	uint32_t own;
+	int32_t cost;
+	bool found;
+
+	/* A word of the way to the right. */
+	if (link != LATTICE_NONE) {
+		next = &lattice->entries[lattice->links[link].entry];
+		if (across)
+			return lattice_step(lattice, index, next);
+
+		return lattice_connect(lattice, &lattice->entries[index], next);
+	}
+
+	/* The word after the range, when it is decided. */
+	if (right == UINT32_MAX)
+		return 0;
+
+	cost = lattice_connect_word(lattice, &lattice->entries[index], right);
+	if (across) {
+		found = lattice_across(lattice, lattice->across_row[index], right, &own);
+		if (found && (int32_t)own < cost)
+			cost = (int32_t)own;
+	}
+
+	/* The step to the word after the range. */
+	return cost;
+}
+
+/*
+ * Tells the word before a particle by the word after the range: when the
+ * range is one word and a listed particle, and the costs across the particle
+ * make that word cheaper, the candidate is decided up to the particle (箸を
+ * before 持つ).
+ */
+static void
+lattice_mark_right(
+	const struct ja_lattice *lattice,
+	uint16_t link,
+	uint32_t right,
+	struct ja_candidate_words *words)
+{
+	uint16_t last;
+	int32_t plain;
+	int32_t own;
+
+	/* The word after the range must be known. */
+	if (right == 0U || right == UINT32_MAX)
+		return;
+
+	/* The range is two words. */
+	last = lattice->links[link].next;
+	if (last == LATTICE_NONE || lattice->links[last].next != LATTICE_NONE)
+		return;
+
+	/* The first word is not attached, and the second one comes after it. */
+	if (words->content_bytes != words->last_start)
+		return;
+
+	/* The step to the word after the range, as it is and across the particle. */
+	plain = lattice_step_right(lattice, lattice->links[last].entry, LATTICE_NONE, right, false);
+	own = lattice_step_right(lattice, lattice->links[last].entry, LATTICE_NONE, right, true);
+	if (own < plain)
+		words->across_bytes = words->content_bytes;
+}
+
+/*
+ * Keeps other ways to a listed particle whose words before differ from the
+ * one on the way it took: the cheapest of them, and each other one the table
+ * has costs across the particle for, up to LATTICE_SECONDS.  The word still
+ * has its cost without its reading.
+ */
+static void
+lattice_second(
+	struct ja_lattice *lattice,
+	size_t position,
+	const struct lattice_word *word)
+{
+	const struct lattice_entry *left;
+	struct lattice_entry second;
+	uint32_t used[LATTICE_SECONDS + 1U];
+	uint32_t key;
+	size_t used_count;
+	uint16_t index;
+	uint16_t best;
+	int32_t cheapest;
+	int32_t cost;
+	size_t i;
+	size_t j;
+	bool particle;
+
+	/* Only a particle whose costs across the table lists. */
+	if (word->entry.extra)
+		return;
+
+	particle = ja_model_particle(lattice->model, word->entry.lexeme, NULL);
+	if (!particle)
+		return;
+
+	/* The word before on the way the particle took is not kept again. */
+	used[0] = lattice->entries[word->entry.back].lexeme;
+	used_count = 1;
+
+	/* Every other word before, the cheapest first. */
+	while (used_count <= LATTICE_SECONDS) {
+		best = LATTICE_NONE;
+		cheapest = 0;
+		for (i = 0; i < lattice->entry_count[position]; i++) {
+			index = (uint16_t)(position * LATTICE_KEPT + i);
+			left = &lattice->entries[index];
+
+			/* A word before is kept once. */
+			for (j = 0; j < used_count; j++) {
+				if (used[j] == left->lexeme)
+					break;
+			}
+			if (j < used_count)
+				continue;
+
+			/* After the first other word, only one that the costs across tell apart. */
+			if (used_count > 1U) {
+				/* A zero key means the table has no costs across the particle for the word. */
+				key = ja_model_across_key(lattice->model, left->lexeme, word->entry.lexeme);
+				if (key == 0U)
+					continue;
+			}
+
+			/* Keeps the cheapest of the words left. */
+			cost = left->cost + lattice_step(lattice, index, &word->entry);
+			if (best == LATTICE_NONE || cost < cheapest) {
+				best = index;
+				cheapest = cost;
+			}
+		}
+
+		/* Stops when no other word before is left. */
+		if (best == LATTICE_NONE)
+			break;
+
+		/* Keeps the way through this word, and does not take the word again. */
+		used[used_count] = lattice->entries[best].lexeme;
+		used_count++;
+		second = word->entry;
+		second.back = best;
+		second.cost = cheapest + (int32_t)second.reading_cost - word->discount;
+		lattice_keep_second(lattice, &second);
+	}
+}
+
+/*
+ * Keeps a second way at its end position, among the cheapest LATTICE_SECONDS
+ * of them.
+ */
+static void
+lattice_keep_second(
+	struct ja_lattice *lattice,
+	const struct lattice_entry *entry)
+{
+	struct lattice_entry *kept;
+	size_t slot;
+	size_t count;
+	size_t at;
+	bool before;
+
+	slot = entry->end % LATTICE_RING;
+	kept = lattice->seconds[slot];
+	count = lattice->second_count[slot];
+	at = count;
+	while (at > 0U) {
+		before = lattice_before(entry, &kept[at - 1U]);
+		if (!before)
+			break;
+		at--;
+	}
+
+	/* Too costly for a full set. */
+	if (at >= LATTICE_SECONDS)
+		return;
+
+	/* The last one falls off a full set. */
+	if (count == LATTICE_SECONDS)
+		count--;
+
+	memmove(&kept[at + 1U], &kept[at], (count - at) * sizeof(kept[0]));
+	kept[at] = *entry;
+	lattice->second_count[slot] = (uint8_t)(count + 1U);
 }
 
 /*
@@ -2079,6 +2148,7 @@ lattice_settle(
 	size_t added;
 	size_t kind;
 	size_t i;
+	uint32_t before_lexeme;
 	unsigned int present;
 	bool before;
 
@@ -2121,9 +2191,26 @@ lattice_settle(
 		count++;
 	}
 
+	/* The second ways to particles come after them, in their order. */
+	for (i = 0; i < lattice->second_count[slot]; i++) {
+		kept[count] = lattice->seconds[slot][i];
+		count++;
+	}
+
+	/* The row of costs after each word, which only an attached word can have. */
+	for (i = 0; i < count; i++) {
+		lattice->across_row[position * LATTICE_KEPT + i] = 0;
+		if (kept[i].kind != LATTICE_KIND_ATTACHED)
+			continue;
+
+		before_lexeme = lattice_before_lexeme(lattice, &kept[i]);
+		lattice->across_row[position * LATTICE_KEPT + i] = ja_model_across_key(lattice->model, before_lexeme, kept[i].lexeme);
+	}
+
 	/* The slot is free for a position further on. */
 	lattice->entry_count[position] = (uint8_t)count;
 	lattice->kind_present[slot] = 0;
+	lattice->second_count[slot] = 0;
 }
 
 /*
@@ -2279,107 +2366,42 @@ lattice_rank(
 }
 
 /*
- * Gives the choices kept under the writing of a word before, a tab and a
- * reading; NULL when there are none or the key would be too long.
- */
-static const struct ja_user_entry *
-lattice_left_choices(
-	const struct ja_lattice *lattice,
-	const struct lattice_entry *left,
-	const char *reading,
-	size_t length)
-{
-	const struct ja_user_entry *choices;
-	char key[LATTICE_KEY_MAX];
-	size_t key_length;
-	bool fits;
-
-	/* The writing of the word before. */
-	key_length = 0;
-	fits = lattice_append(lattice, left, false, key, sizeof(key), &key_length);
-	if (!fits || key_length + 1U + length >= sizeof(key))
-		return NULL;
-
-	/* The tab and the reading. */
-	key[key_length] = '\t';
-	memcpy(key + key_length + 1U, reading, length);
-	key_length += 1U + length;
-
-	/* The key's choices. */
-	choices = ja_user_find(lattice->chosen, key, key_length);
-	return choices;
-}
-
-/*
- * Tells whether a kept word matches the newest user choice for its left word
- * and reading, or the newest user choice for its reading alone when it is a
- * user-only word absent from the table.
+ * Tells whether a kept word matches the newest user choice for its reading
+ * when it is a user-only word absent from the table.
  */
 static bool
 lattice_is_user_choice(
 	const struct ja_lattice *lattice,
-	const struct lattice_entry *left,
 	const struct lattice_entry *entry)
 {
 	const struct ja_user_entry *reading_choices;
-	const struct ja_user_entry *left_choices;
-	const struct lattice_search_slot *slot;
-	const struct lattice_entry *row_base;
-	const char *reading;
 	const char *written;
 	char buffer[IME_CANDIDATE_MAX];
-	size_t reading_length;
 	size_t written_length;
 	size_t choice_length;
-	size_t left_index;
 	bool fits;
 	bool same;
 
-	/* Without choices or for an unknown word, no user choice mark applies. */
-	if (lattice->chosen == NULL || entry->kind == LATTICE_KIND_UNKNOWN)
+	/* Only a user-only word absent from the table carries a lattice user_choice mark. */
+	if (lattice->chosen == NULL || entry->user_word == 0U || entry->kind == LATTICE_KIND_UNKNOWN)
 		return false;
 
-	/* A left-keyed entry is only stored alongside the reading's entry. */
+	/* Looks up the cached reading-only choices for this span. */
 	reading_choices = lattice_reading_choices(lattice, entry);
-	if (reading_choices == NULL)
+	if (reading_choices == NULL || reading_choices->candidate_count == 0U)
 		return false;
 
-	/* Resolves the word's surface for comparison with the newest choices. */
+	/* Resolves the word's surface for comparison with the newest reading-only choice. */
 	fits = lattice_entry_surface(lattice, entry, buffer, sizeof(buffer), &written, &written_length);
 	if (!fits)
 		return false;
 
-	/* Reuses the search cache when available, otherwise looks up left<TAB>reading once. */
-	left_choices = NULL;
-	slot = lattice_search_cache_find(lattice, entry->start, entry->end);
-	row_base = &lattice->entries[(size_t)entry->start * LATTICE_KEPT];
-	if (slot != NULL &&
-	    left >= row_base &&
-	    (size_t)(left - row_base) < (size_t)lattice->entry_count[entry->start]) {
-		left_index = (size_t)(left - row_base);
-		left_choices = slot->left_choices[left_index];
-	} else {
-		reading = lattice_reading(lattice, entry->start, entry->end, &reading_length);
-		left_choices = lattice_left_choices(lattice, left, reading, reading_length);
-	}
+	choice_length = strlen(reading_choices->candidates[0]);
+	same = ja_bytes_equal(reading_choices->candidates[0], choice_length, written, written_length);
+	if (same)
+		return true;
 
-	/* Matches the newest candidate keyed with the word before and the reading. */
-	if (left_choices != NULL && left_choices->candidate_count != 0U) {
-		choice_length = strlen(left_choices->candidates[0]);
-		same = ja_bytes_equal(left_choices->candidates[0], choice_length, written, written_length);
-		if (same)
-			return true;
-	}
-
-	/* Matches the newest reading-only candidate only for a user-only word absent from the table. */
-	if (entry->user_word != 0U && reading_choices->candidate_count != 0U) {
-		choice_length = strlen(reading_choices->candidates[0]);
-		same = ja_bytes_equal(reading_choices->candidates[0], choice_length, written, written_length);
-		if (same)
-			return true;
-	}
-
-	/* Neither newest user choice matched. */
+	/* The newest reading-only choice did not match. */
 	return false;
 }
 
@@ -2646,7 +2668,7 @@ lattice_clauses(
 	chars = lattice_chars(lattice, first);
 	all_noun = ja_model_class_is_noun(lattice->model, first->word_class);
 	previous_kind = ja_model_class_kind(lattice->model, first->word_class);
-	user_choice = lattice_is_user_choice(lattice, &lattice->entries[first->back], first);
+	user_choice = lattice_is_user_choice(lattice, first);
 
 	/* Takes each further word, from the left, into the clause or a new one. */
 	for (at = words - 1U; at > 0U; at--) {
@@ -2654,7 +2676,7 @@ lattice_clauses(
 		kind = ja_model_class_kind(lattice->model, entry->word_class);
 		noun = ja_model_class_is_noun(lattice->model, entry->word_class);
 		more = lattice_chars(lattice, entry);
-		word_choice = lattice_is_user_choice(lattice, &lattice->entries[entry->back], entry);
+		word_choice = lattice_is_user_choice(lattice, entry);
 
 		join = false;
 		if (kind == LATTICE_KIND_SUFFIX || kind == LATTICE_KIND_ATTACHED || kind == LATTICE_KIND_COUNTER) {
@@ -2824,7 +2846,6 @@ lattice_search(
 	const struct lattice_entry *entry;
 	const struct lattice_entry *previous;
 	const struct ja_user_entry *reading_choices;
-	const struct lattice_search_slot *slot;
 	const char *entry_surface;
 	struct ja_candidate_words words;
 	struct lattice_item item;
@@ -2840,10 +2861,11 @@ lattice_search(
 	uint16_t index;
 	uint16_t link;
 	int32_t rest;
-	int32_t step;
-	int32_t base_discount;
-	int32_t left_discount;
+	int32_t cost;
+	int32_t plain;
+	int32_t own;
 	int32_t discount;
+	uint32_t lexeme;
 	bool fits;
 	bool surface_fits;
 	bool first;
@@ -2856,11 +2878,9 @@ lattice_search(
 	for (i = 0; i < lattice->entry_count[position]; i++) {
 		index = (uint16_t)(position * LATTICE_KEPT + i);
 		entry = &lattice->entries[index];
-		rest = 0;
-		if (right != UINT32_MAX)
-			rest = lattice_connect_word(lattice, entry, right);
+		cost = entry->cost + lattice_step_right(lattice, index, LATTICE_NONE, right, true);
 
-		lattice_push(lattice, entry->cost + rest, rest, order, index, LATTICE_NONE);
+		lattice_push(lattice, cost, 0, order, index, LATTICE_NONE);
 		order++;
 	}
 
@@ -2879,9 +2899,13 @@ lattice_search(
 			if (!fits)
 				continue;
 
+			/* A noun the word after the range decides is marked as such. */
+			lattice_mark_right(lattice, item.link, right, &words);
+
 			first = false;
 			if (segment->candidate_count == 0U)
 				first = true;
+			words.cost = item.cost;
 			lattice_list(segment, text, &words);
 
 			/* The first text's other form is kept for the second place. */
@@ -2904,43 +2928,39 @@ lattice_search(
 		lattice->links[link].next = item.link;
 		lattice->links[link].bytes = (uint16_t)bytes;
 
-		/* Reuses the reading lookup from lattice_forward; skips discount work when none exist. */
+		/* Computes the reading-only user discount once per pop. */
+		discount = 0;
 		reading_choices = lattice_reading_choices(lattice, entry);
-		position = entry->start;
-		if (reading_choices == NULL) {
-			for (i = 0; i < lattice->entry_count[position]; i++) {
-				index = (uint16_t)(position * LATTICE_KEPT + i);
-				previous = &lattice->entries[index];
-				step = lattice_connect(lattice, previous, entry) + (int32_t)entry->reading_cost;
-				rest = item.rest + step;
-				lattice_push(lattice, previous->cost + rest, rest, order, index, link);
-				order++;
-			}
-			continue;
+		if (reading_choices != NULL) {
+			surface_fits = lattice_entry_surface(lattice, entry, entry_buffer, sizeof(entry_buffer), &entry_surface, &entry_length);
+			if (surface_fits)
+				discount = lattice_rank(reading_choices, entry_surface, entry_length, LATTICE_USER_READING);
 		}
 
-		/* Resolves the entry surface, reading discount, and cached left-context keys once per pop. */
-		surface_fits = lattice_entry_surface(lattice, entry, entry_buffer, sizeof(entry_buffer), &entry_surface, &entry_length);
-		base_discount = 0;
-		slot = NULL;
-		if (surface_fits) {
-			base_discount = lattice_rank(reading_choices, entry_surface, entry_length, LATTICE_USER_READING);
-			slot = lattice_search_left(lattice, entry->start, entry->end);
-		}
+		/*
+		 * The step from this word to the one right of it, both as it is and
+		 * with the costs across the particle it is for its own word before.
+		 */
+		plain = lattice_step_right(lattice, item.entry, item.link, right, false);
+		own = lattice_step_right(lattice, item.entry, item.link, right, true);
+		lexeme = lattice_before_lexeme(lattice, entry);
 
 		/* Puts each word before this one on the queue with the way so far. */
+		position = entry->start;
 		for (i = 0; i < lattice->entry_count[position]; i++) {
 			index = (uint16_t)(position * LATTICE_KEPT + i);
 			previous = &lattice->entries[index];
-			discount = base_discount;
-			if (slot != NULL && slot->any_left != 0U && slot->left_choices[i] != NULL) {
-				left_discount = lattice_rank(slot->left_choices[i], entry_surface, entry_length, LATTICE_USER_LEFT);
-				if (left_discount > discount)
-					discount = left_discount;
+			rest = item.rest + (int32_t)entry->reading_cost - discount;
+
+			/* The row of costs is this word's only after its own word before. */
+			if (previous->lexeme == lexeme) {
+				rest += own;
+			} else {
+				rest += plain;
 			}
-			step = lattice_connect(lattice, previous, entry) + (int32_t)entry->reading_cost;
-			rest = item.rest + step - discount;
-			lattice_push(lattice, previous->cost + rest, rest, order, index, link);
+
+			cost = previous->cost + rest + lattice_step(lattice, index, entry);
+			lattice_push(lattice, cost, rest, order, index, link);
 			order++;
 		}
 	}
@@ -2993,7 +3013,10 @@ lattice_text(
 	size_t content_units;
 	uint32_t kind;
 	uint16_t attached_class;
+	uint16_t previous_index;
 	uint16_t at;
+	int32_t plain;
+	int32_t step;
 	bool fits;
 	bool content;
 	bool known;
@@ -3014,8 +3037,9 @@ lattice_text(
 	content_known = false;
 	chosen_any = false;
 	content_chosen = false;
-	previous = &lattice->entries[0];
 	words->last_lexeme = 0;
+	previous = &lattice->entries[0];
+	previous_index = 0;
 	at = link;
 	while (at != LATTICE_NONE) {
 		entry = &lattice->entries[lattice->links[at].entry];
@@ -3028,10 +3052,14 @@ lattice_text(
 		if (entry->kind != LATTICE_KIND_UNKNOWN)
 			known = true;
 
-		/* Notes whether this word matches a newest user choice after the preceding word. */
-		word_choice = lattice_is_user_choice(lattice, previous, entry);
+		/* Notes whether this word matches the newest reading-only choice when user-only. */
+		word_choice = lattice_is_user_choice(lattice, entry);
 		if (word_choice)
 			chosen_any = true;
+
+		/* What it costs after the word before, as it is and with the costs across a particle. */
+		plain = lattice_connect(lattice, previous, entry);
+		step = lattice_step(lattice, previous_index, entry);
 
 		/* The content runs to the last word that is not attached; record the first attached word after it. */
 		kind = ja_model_class_kind(lattice->model, entry->word_class);
@@ -3042,12 +3070,23 @@ lattice_text(
 			attached_class = 0;
 			content_known = known;
 			content_chosen = chosen_any;
+
+			/* A word the costs across made cheaper marks how far the candidate is decided by them. */
+			if (step < plain)
+				words->across_bytes = (uint8_t)length;
 		} else if (content && attached_class == 0U) {
 			attached_class = entry->word_class;
 		}
 
 		words->last_lexeme = entry->lexeme;
+
+		/* The word before it; one of the user's own has no number of the table. */
+		words->before_lexeme = 0;
+		if (!previous->extra)
+			words->before_lexeme = previous->lexeme;
 		previous = entry;
+		previous_index = lattice->links[at].entry;
+
 		at = lattice->links[at].next;
 	}
 
@@ -3298,7 +3337,7 @@ lattice_attached_cost(
 
 /*
  * Finds the first word of the table, in its node's order, whose reading is the
- * whole range and whose writing is the candidate.
+ * whole range and whose writing is the candidate's first candidate_length bytes.
  */
 static bool
 lattice_find_word(
@@ -3307,6 +3346,7 @@ lattice_find_word(
 	size_t start,
 	size_t end,
 	const char *candidate,
+	size_t candidate_length,
 	uint32_t *lexeme)
 {
 	struct ja_model_word found;
@@ -3315,7 +3355,6 @@ lattice_find_word(
 	char katakana[IME_CANDIDATE_MAX];
 	size_t reading_length;
 	size_t writing_length;
-	size_t candidate_length;
 	size_t unit;
 	uint32_t node;
 	uint32_t code;
@@ -3338,7 +3377,6 @@ lattice_find_word(
 
 	reading = text->bytes + text->offsets[start];
 	reading_length = text->offsets[end] - text->offsets[start];
-	candidate_length = strlen(candidate);
 
 	/* Compares each word of the node, as it would be written, with the candidate. */
 	ja_model_pairs(lattice->model, node, &first, &last);

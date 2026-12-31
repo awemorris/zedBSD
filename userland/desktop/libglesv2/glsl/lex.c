@@ -12,7 +12,10 @@
  *
  * Comments become white space, a backslash at the end of a line joins
  * the lines, and keywords are not told apart here: the parser classifies
- * identifiers by the version #version chose.
+ * identifiers by the version #version chose.  In OpenGL ES's language a
+ * backslash at the end of a // comment's line carries the comment on to
+ * the next, so the lexer reads the source's first line to learn which
+ * language it is.
  */
 
 #include "internal.h"
@@ -94,10 +97,17 @@ struct lex_state {
 	struct glsl_token *tokens;
 	unsigned count;
 	unsigned capacity;
+
+	/* The first token of the line being read, whether the source's first line was read, and whether it is OpenGL ES's. */
+	unsigned line_first;
+	unsigned first_line_read;
+	unsigned es;
 };
 
 static struct glsl_token *lex_push(struct lex_state *state);
+static void lex_end_line(struct lex_state *state);
 static int lex_skip_space(struct lex_state *state);
+static int lex_join(struct lex_state *state);
 static int lex_is_identifier_start(int character);
 static int lex_is_identifier_part(int character);
 static int lex_is_digit(int character);
@@ -130,6 +140,7 @@ glsl_lex(
 	state.source = source;
 	state.length = length;
 	state.line = first_line;
+	state.es = shader->es;
 
 	/* Reads tokens up to the end of the source. */
 	for (;;) {
@@ -151,6 +162,7 @@ glsl_lex(
 			token->length = 1U;
 			state.at++;
 			state.line++;
+			lex_end_line(&state);
 			continue;
 		}
 
@@ -235,6 +247,46 @@ lex_push(
 	return &state->tokens[state->count - 1U];
 }
 
+/*
+ * Takes the line just ended: the first one with tokens says by a #version
+ * directive which language the source is, and the next line's tokens
+ * start after it.
+ */
+static void
+lex_end_line(
+	struct lex_state *state)
+{
+	const struct glsl_token *tokens;
+	unsigned count;
+	int versioned;
+	int es_profile;
+
+	/* The line's tokens, without its end. */
+	tokens = state->tokens + state->line_first;
+	count = state->count - 1U - state->line_first;
+	state->line_first = state->count;
+
+	/* Only the first line with tokens may carry #version. */
+	if (state->first_line_read || count == 0U)
+		return;
+	state->first_line_read = 1U;
+
+	/* A directive of the form "# version number [profile]". */
+	if (count < 3U || tokens[0].kind != GLSL_TOKEN_PUNCT || tokens[0].punct != GLSL_P_HASH)
+		return;
+	versioned = glsl_token_is(&tokens[1], "version");
+	if (!versioned || tokens[2].kind != GLSL_TOKEN_INT)
+		return;
+
+	/* Version 100 and the profile "es" are OpenGL ES's language; any other version is desktop's. */
+	es_profile = 0;
+	if (count > 3U)
+		es_profile = glsl_token_is(&tokens[3], "es");
+	state->es = 0U;
+	if (tokens[2].integer == GLSL_VERSION_ES100 || es_profile)
+		state->es = 1U;
+}
+
 /* Skips spaces, comments and joined lines up to a token or a line's end; nonzero when any were skipped. */
 static int
 lex_skip_space(
@@ -242,6 +294,9 @@ lex_skip_space(
 {
 	const char *source;
 	int skipped;
+	int joined;
+	int closed;
+	unsigned opened;
 	int character;
 	int next;
 
@@ -255,19 +310,8 @@ lex_skip_space(
 			next = (unsigned char)source[state->at + 1U];
 
 		/* A backslash before the end of a line joins the two lines. */
-		if (character == '\\' && next == '\n') {
-			state->at += 2U;
-			state->line++;
-			skipped = 1;
-			continue;
-		}
-
-		/* A backslash before a carriage return and a line's end does too. */
-		if (character == '\\' && next == '\r') {
-			state->at += 2U;
-			if (state->at < state->length && source[state->at] == '\n')
-				state->at++;
-			state->line++;
+		joined = lex_join(state);
+		if (joined) {
 			skipped = 1;
 			continue;
 		}
@@ -279,21 +323,31 @@ lex_skip_space(
 			continue;
 		}
 
-		/* A comment to the end of the line (the line's end stays a token). */
+		/* A comment to the end of the line (the line's end stays a token); OpenGL ES carries it over a joined line. */
 		if (character == '/' && next == '/') {
-			while (state->at < state->length && source[state->at] != '\n')
-				state->at++;
+			while (state->at < state->length && source[state->at] != '\n') {
+				joined = 0;
+				if (state->es)
+					joined = lex_join(state);
+				if (!joined)
+					state->at++;
+			}
+
+			/* The comment counts as white space. */
 			skipped = 1;
 			continue;
 		}
 
 		/* A block comment, whose lines are counted but whose ends of lines are not tokens. */
 		if (character == '/' && next == '*') {
+			opened = state->line;
+			closed = 0;
 			state->at += 2U;
 			while (state->at < state->length) {
 				/* The end of the comment. */
 				if (source[state->at] == '*' && state->at + 1U < state->length && source[state->at + 1U] == '/') {
 					state->at += 2U;
+					closed = 1;
 					break;
 				}
 
@@ -302,6 +356,10 @@ lex_skip_space(
 					state->line++;
 				state->at++;
 			}
+
+			/* A comment the source never closes is an error. */
+			if (!closed)
+				glsl_error(state->shader, opened, "unterminated comment");
 
 			/* The comment counts as white space. */
 			skipped = 1;
@@ -314,6 +372,35 @@ lex_skip_space(
 
 	/* Succeeded: whether anything was skipped. */
 	return skipped;
+}
+
+/*
+ * Moves over a backslash and the end of the line after it (a line feed, a
+ * carriage return, or both), counting the line; nonzero when there was one.
+ */
+static int
+lex_join(
+	struct lex_state *state)
+{
+	const char *source;
+	int next;
+
+	/* A backslash with a line's end right after it. */
+	source = state->source;
+	if (state->at + 1U >= state->length || source[state->at] != '\\')
+		return 0;
+	next = (unsigned char)source[state->at + 1U];
+	if (next != '\n' && next != '\r')
+		return 0;
+
+	/* Past both, and past the line feed of a carriage return and line feed. */
+	state->at += 2U;
+	if (next == '\r' && state->at < state->length && source[state->at] == '\n')
+		state->at++;
+	state->line++;
+
+	/* Succeeded: the lines are joined. */
+	return 1;
 }
 
 /* Reports whether a character can start an identifier. */

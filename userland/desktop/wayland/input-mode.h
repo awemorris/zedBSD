@@ -19,5 +19,6 @@
 int kwl_input_mode_request(struct kwl_object *object, uint32_t opcode, const unsigned char *bytes, size_t size);
 void kwl_input_mode_object_gone(struct kwl_object *object);
 void kwl_input_mode_tick(struct kwl_server *server);
+int kwl_input_mode_listening(const struct kwl_text_input *input);
 
 #endif

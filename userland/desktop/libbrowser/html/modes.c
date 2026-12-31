@@ -16,6 +16,7 @@
 #include <string.h>
 
 static void modes_doctype(struct html_parser *p, const struct tb_token *token);
+static int modes_srcdoc(const struct html_parser *p);
 static int modes_quirks(const struct html_token *doctype);
 static int modes_limited_quirks(const struct html_token *doctype);
 static int modes_prefix(const struct wb_units *units, const char *prefix);
@@ -33,6 +34,7 @@ static int modes_current_tag(const struct html_parser *p);
 static int modes_text_kind(uint16_t unit);
 static void modes_template_start(struct html_parser *p, const struct tb_token *token);
 static struct dom_element *modes_declarative_host(struct html_parser *p, const struct tb_token *token, int *closed);
+static void modes_shadow_registry(struct dom_shadow_root *root, const struct tb_token *token);
 
 /*
  * The public identifiers whose prefixes put a document in quirks mode
@@ -106,6 +108,7 @@ tb_mode_initial(
 	const struct tb_token *token)
 {
 	int whitespace;
+	int embedded;
 
 	/* Whitespace is ignored. */
 	whitespace = modes_is_whitespace(token);
@@ -125,9 +128,12 @@ tb_mode_initial(
 		return;
 	}
 
-	/* Anything else: no DOCTYPE, so quirks mode. */
-	tb_error(p);
-	p->document->quirks = DOM_QUIRKS;
+	/* Anything else: no DOCTYPE, so quirks mode, but for the document of an iframe's srcdoc. */
+	embedded = modes_srcdoc(p);
+	if (!embedded) {
+		tb_error(p);
+		p->document->quirks = DOM_QUIRKS;
+	}
 	p->mode = TB_BEFORE_HTML;
 	tb_process(p, token);
 }
@@ -167,7 +173,7 @@ tb_mode_before_html(
 		html = tb_create_element(p, token, DOM_NS_HTML);
 		if (html == NULL)
 			return;
-		dom_append_child(&p->document->node, &html->node);
+		tb_append(p, &p->document->node, &html->node);
 		tb_push(p, html);
 		p->mode = TB_BEFORE_HEAD;
 		return;
@@ -187,7 +193,7 @@ tb_mode_before_html(
 	html = tb_create_element_for_tag(p, DOM_TAG_HTML);
 	if (html == NULL)
 		return;
-	dom_append_child(&p->document->node, &html->node);
+	tb_append(p, &p->document->node, &html->node);
 	tb_push(p, html);
 	p->mode = TB_BEFORE_HEAD;
 	tb_process(p, token);
@@ -387,6 +393,7 @@ modes_template_start(
 	struct dom_shadow_root *root;
 	struct dom_element *template;
 	struct dom_element *host;
+	const struct html_token_attribute *assignment;
 	struct vm_cell *template_root;
 	int closed;
 	int error;
@@ -417,7 +424,10 @@ modes_template_start(
 		}
 		root->clonable = tb_token_attribute(token, "shadowrootclonable") != NULL;
 		root->serializable = tb_token_attribute(token, "shadowrootserializable") != NULL;
+		assignment = tb_token_attribute(token, "shadowrootslotassignment");
+		root->slot_manual = assignment != NULL && tb_units_equal_ascii(assignment->value.data, assignment->value.length, "manual", 1);
 		root->declarative = 1;
+		modes_shadow_registry(root, token);
 
 		/* The template's contents are the shadow root; the template itself is only on the stack. */
 		template->content = &root->node;
@@ -430,6 +440,24 @@ modes_template_start(
 	p->frameset_ok = 0;
 	p->mode = TB_IN_TEMPLATE;
 	tb_push_template_mode(p, TB_IN_TEMPLATE);
+}
+
+/*
+ * Gives a declarative shadow root whose template names the
+ * shadowrootcustomelementregistry attribute the null custom element registry,
+ * kept; any other has its document's (not its host's), as every shadow root.
+ */
+static void
+modes_shadow_registry(
+	struct dom_shadow_root *root,
+	const struct tb_token *token)
+{
+	const struct html_token_attribute *attribute;
+
+	/* The attribute makes it null. */
+	attribute = tb_token_attribute(token, "shadowrootcustomelementregistry");
+	if (attribute != NULL)
+		dom_registry_set(&root->node, NULL, 1);
 }
 
 /*
@@ -466,6 +494,10 @@ modes_declarative_host(
 	/* The host must be able to have a shadow tree, and must not have one. */
 	host = tb_adjusted_current(p);
 	if (host == NULL || !dom_can_attach_shadow(host))
+		return NULL;
+
+	/* Nor may its definition disable shadow roots. */
+	if ((host->node.flags & DOM_NODE_CUSTOM_NO_SHADOW) != 0U)
 		return NULL;
 	return host;
 }
@@ -674,7 +706,7 @@ tb_mode_text(
 		return;
 	is_script = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_SCRIPT);
 	if (is_script)
-		tb_run_script(p, element);
+		tb_script_ended(p, element);
 }
 
 /*
@@ -1764,6 +1796,7 @@ modes_doctype(
 	unsigned registered;
 	int html_name;
 	int legacy;
+	int embedded;
 	int quirks;
 	int limited;
 	int error;
@@ -1792,7 +1825,7 @@ modes_doctype(
 	}
 
 	/* Makes the node with the name and identifiers (empty when missing). */
-	name = vm_string_from_units(p->heap, raw->name.data, raw->name.length);
+	name = vm_string_fixed_units(p->heap, raw->name.data, raw->name.length);
 	if (name == NULL) {
 		error = ENOMEM;
 		goto cleanup;
@@ -1802,7 +1835,7 @@ modes_doctype(
 	roots[0] = &name->cell;
 
 	/* The public identifier stays live while creating the system identifier. */
-	public_id = vm_string_from_units(p->heap, raw->public_id.data, raw->public_id.length);
+	public_id = vm_string_fixed_units(p->heap, raw->public_id.data, raw->public_id.length);
 	if (public_id == NULL) {
 		error = ENOMEM;
 		goto cleanup;
@@ -1812,7 +1845,7 @@ modes_doctype(
 	roots[1] = &public_id->cell;
 
 	/* All three identifiers remain live until the Document owns their node. */
-	system_id = vm_string_from_units(p->heap, raw->system_id.data, raw->system_id.length);
+	system_id = vm_string_fixed_units(p->heap, raw->system_id.data, raw->system_id.length);
 	if (system_id == NULL) {
 		error = ENOMEM;
 		goto cleanup;
@@ -1829,7 +1862,7 @@ modes_doctype(
 	}
 
 	/* Appends it to the document. */
-	dom_append_child(&p->document->node, doctype);
+	tb_append(p, &p->document->node, doctype);
 
 cleanup:
 	/* A connected node now traces the identifiers; failures leave no node. */
@@ -1844,6 +1877,11 @@ cleanup:
 		return;
 	}
 
+	/* The document of an iframe's srcdoc has no quirks whatever its DOCTYPE. */
+	embedded = modes_srcdoc(p);
+	if (embedded)
+		return;
+
 	/* Picks the document's mode. */
 	quirks = modes_quirks(raw);
 	limited = modes_limited_quirks(raw);
@@ -1852,6 +1890,20 @@ cleanup:
 	} else if (limited) {
 		p->document->quirks = DOM_LIMITED_QUIRKS;
 	}
+}
+
+/* Tells whether the document being parsed is the one of an iframe's srcdoc attribute. */
+static int
+modes_srcdoc(
+	const struct html_parser *p)
+{
+	const struct vm_string *url;
+
+	/* A document made with no address is not. */
+	url = p->document->resource_url;
+	if (url == NULL)
+		return 0;
+	return vm_string_equal_ascii(url, "about:srcdoc");
 }
 
 /* Tells whether a DOCTYPE token puts the document in quirks mode. */

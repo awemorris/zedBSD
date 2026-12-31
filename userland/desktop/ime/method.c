@@ -6,21 +6,21 @@
  */
 
 /*
- * The input method's protocol side (ws095-p004, plan/ws095/design.md
- * sections 4 to 6): the input method object, its keyboard grab, the
- * virtual keyboard it gives unused keys back on, and the compositor's status.
+ * The input method's protocol side: the input method object, its keyboard
+ * grab, the virtual keyboard it gives unused keys back on, and the
+ * compositor's status.
  *
- * Each key press the grab hears goes to the language chosen; what the
- * engine makes becomes set_preedit_string, commit_string and a commit,
- * which is sent for every press so that compositor hears an answer.  A key
- * the engine does not use goes back on the virtual keyboard, and so does
- * its release.  The text around the cursor the compositor reports goes to
- * the engines, and a commit they take back deletes its text before the
- * cursor (delete_surrounding_text).  Alt+Space (the compositor's next) commits what is composed and
- * chooses the next language; the compositor hears the language and whether text
- * is being composed on the status.  A deactivation drops what is composed:
- * The compositor has already committed the preedit to the application.  Nothing
- * typed is written to the log.
+ * Each key press the grab hears goes to the language chosen; what the engine
+ * makes becomes set_preedit_string, commit_string and a commit, which is sent
+ * for every press so that compositor hears an answer.  A key the engine does
+ * not use goes back on the virtual keyboard, and so does its release.  The
+ * text around the cursor the compositor reports goes to the engines, and a
+ * commit they take back deletes its text before the cursor
+ * (delete_surrounding_text).  Alt+Space (the compositor's next) commits what
+ * is composed and chooses the next language; the compositor hears the
+ * language and whether text is being composed on the status.  A deactivation
+ * drops what is composed: The compositor has already committed the preedit to
+ * the application.  Nothing typed is written to the log.
  */
 
 #include "program.h"
@@ -47,7 +47,7 @@
 #define METHOD_KEY_RIGHTMETA	126U
 
 /*
- * The room of the on-screen keyboard's words for one reading (ws166-p002):
+ * The room of the on-screen keyboard's words for one reading:
  * a Wayland message carries at most 4096 bytes with its header and the
  * serial.
  */
@@ -168,7 +168,7 @@ program_announce_language(
 	const char *id;
 	const char *label;
 
-	/* The language's ID and its short label: the engine's mode's when it has modes (WS154). */
+	/* The language's ID and its short label: the engine's mode's when it has modes. */
 	engine = &program->engines[program->current];
 	ops = engine->ops;
 	id = ops->id;
@@ -207,8 +207,8 @@ program_repeat_timeout(
 }
 
 /*
- * Presses the held key again when its next press is due, as the compositor would
- * repeat a key for an application.
+ * Presses the held key again when its next press is due, as the compositor
+ * would repeat a key for an application.
  */
 void
 program_repeat_due(
@@ -223,7 +223,7 @@ program_repeat_due(
 	if (now_ms < program->repeat.next_ms)
 		return;
 
-	/* The next one an interval after this one was due (BUG-172), from now when the loop fell a whole interval behind. */
+	/* The next one an interval after this one was due, from now when the loop fell a whole interval behind. */
 	interval = 1000U / (uint32_t)program->repeat.rate;
 	program->repeat.next_ms += interval;
 	if (program->repeat.next_ms <= now_ms)
@@ -360,12 +360,14 @@ method_surrounding_text(
 
 	UNUSED_PARAMETER(method);
 
+	/* Until a whole text is taken, this done brings none. */
 	program = data;
 	program->surrounding_set = 0;
 	length = strlen(text);
 	if (length >= sizeof(program->surrounding))
 		return;
 
+	/* Keeps the text and the cursor and anchor in it. */
 	memcpy(program->surrounding, text, length + 1U);
 	program->surrounding_cursor = cursor;
 	program->surrounding_anchor = anchor;
@@ -407,8 +409,8 @@ method_content_type(
 }
 
 /*
- * Applies the state the compositor sent: an activation or a deactivation starts
- * the engines from nothing, and the content type tells them whether to
+ * Applies the state the compositor sent: an activation or a deactivation
+ * starts the engines from nothing, and the content type tells them whether to
  * learn.
  */
 static void
@@ -450,12 +452,15 @@ method_done(
 	if (program->surrounding_set)
 		text = program->surrounding;
 
+	/* The next done brings its own. */
 	program->surrounding_set = 0;
 
+	/* Each engine that takes the text is given it. */
 	for (i = 0; i < program->engine_count; i++) {
 		if (program->engines[i].ops->surrounding == NULL)
 			continue;
 
+		/* Gives it the text and the cursor and anchor. */
 		program->engines[i].ops->surrounding(&program->engines[i], text,
 						     program->surrounding_cursor, program->surrounding_anchor);
 	}
@@ -573,8 +578,8 @@ grab_modifiers(
 }
 
 /*
- * Keeps the repeat the compositor tells: presses per second (none when zero) and
- * the wait before the first.
+ * Keeps the repeat the compositor tells: presses per second (none when zero)
+ * and the wait before the first.
  */
 static void
 grab_repeat_info(
@@ -631,22 +636,27 @@ status_select(
 
 	UNUSED_PARAMETER(status);
 
-	/* Looks for the language, or an engine that has it as one of its modes (WS154). */
+	/* Looks for the language, or an engine that has it as one of its modes. */
 	program = data;
 	for (i = 0; i < program->engine_count; i++) {
 		/*
-		 * The engine's own ID, or one of its modes.  An engine with modes is
-		 * asked for its own ID too: that ID may name one of them, and it must
-		 * leave the mode it is in.
+		 * The engine's own ID, or one of its modes.  An engine with
+		 * modes is asked for its own ID too: that ID may name one of
+		 * them, and it must leave the mode it is in.
 		 */
 		order = strcmp(program->engines[i].ops->id, id);
-		taken = order == 0;
+		taken = false;
+		if (order == 0)
+			taken = true;
+
+		/* Or one of the engine's modes. */
 		if (program->engines[i].ops->select != NULL) {
 			mode_taken = program->engines[i].ops->select(&program->engines[i], id);
 			if (mode_taken)
 				taken = true;
 		}
 
+		/* Another engine's ID. */
 		if (!taken)
 			continue;
 
@@ -667,8 +677,8 @@ status_select(
 }
 
 /*
- * Sends what the engine made: the text to commit, the preedit and its
- * cursor, and the commit that applies them; the compositor hears whether text is
+ * Sends what the engine made: the text to commit, the preedit and its cursor,
+ * and the commit that applies them; the compositor hears whether text is
  * being composed.
  */
 static void
@@ -706,8 +716,8 @@ method_send(
 }
 
 /*
- * Tells the compositor the language again when the engine chosen has changed its
- * mode since it was last told (WS154).
+ * Tells the compositor the language again when the engine chosen has changed
+ * its mode since it was last told.
  */
 static void
 method_follow_mode(
@@ -824,7 +834,9 @@ method_press(
 
 	/* A key the language used repeats while it is held, after the delay, unless the language forbids it. */
 	repeats = method_repeats(key);
-	if (!repeats || program->out->no_repeat || program->repeat.rate <= 0) {
+	if (!repeats ||
+	    program->out->no_repeat ||
+	    program->repeat.rate <= 0) {
 		program->repeat.key = 0;
 		return;
 	}
@@ -866,7 +878,7 @@ method_repeats(
 
 /*
  * Answers the compositor's request for the on-screen keyboard's words for a
- * reading (ws166-p002): the first engine that predicts gives them, or none
+ * reading: the first engine that predicts gives them, or none
  * when no engine does (SKK, or no input method chosen).
  */
 static void
@@ -907,9 +919,9 @@ status_predict(
 }
 
 /*
- * Learns the word chosen on the on-screen keyboard for a reading
- * (ws166-p002), in the first engine that predicts; it is saved with the
- * engine's other choices once no key has come for a while.
+ * Learns the word chosen on the on-screen keyboard for a reading, in the
+ * first engine that predicts; it is saved with the engine's other choices
+ * once no key has come for a while.
  */
 static void
 status_learn(

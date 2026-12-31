@@ -60,10 +60,28 @@ enum ml_result_kind {
 	ML_RESULT_CHECKED	/* an account's new settings work (ws177-p015) */
 };
 
+/* What failed, for the window to say it in the user's language. */
+enum ml_failed_what {
+	ML_FAILED_NOTHING,	/* the words are only text's */
+	ML_FAILED_LOST,		/* the connection was lost */
+	ML_FAILED_ADD,		/* an account could not be added */
+	ML_FAILED_SIGN_IN,
+	ML_FAILED_MARK,		/* a message could not be marked read */
+	ML_FAILED_MOVE,
+	ML_FAILED_DELETE,
+	ML_FAILED_FOLDERS,	/* the folders could not be read */
+	ML_FAILED_SEND,
+	ML_FAILED_GET,
+	ML_FAILED_GET_LARGE,	/* a large message could not be got */
+	ML_FAILED_UNREAD,	/* the saved password could not be read */
+	ML_FAILED_MISSING	/* there is no saved password */
+};
+
 /*
  * One result: its kind and account, a message's folder, UID, flags and
  * size, whether it arrived while idling, an errno value and words of a
- * failure, and the message read (its body allocated; ml_sync_release
+ * failure (and what failed and what the server or the TLS library said,
+ * for the window's language), and the message read (its body allocated; ml_sync_release
  * frees it).  A failure of ML_ERROR_UNTRUSTED also has the server's host,
  * whether it is the SMTP one, and its certificate's fingerprint, for the
  * user to trust (ws177-p015).  next links the queue.
@@ -78,6 +96,8 @@ struct ml_result {
 	int arrived;
 	int error;
 	char text[ML_TEXT_MAX];
+	enum ml_failed_what what;
+	char said[ML_TEXT_MAX];
 	char host[ML_TEXT_MAX];
 	int smtp;
 	char fingerprint[ML_PIN_MAX];

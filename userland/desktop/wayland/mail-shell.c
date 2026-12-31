@@ -6,10 +6,9 @@
  */
 
 /*
- * The arrivals of mail on the wire (ws169-p002, plan/ws169/phase001/
- * phase.md section 1): kl_system_mail_v1, made by the system manager's
- * get_mail (since its version 15) for a client of the compositor's own
- * user.
+ * The arrivals of mail on the wire: kl_system_mail_v1, made by the system
+ * manager's get_mail (since its version 15) for a client of the
+ * compositor's own user.
  *
  *   arrived(request, account, from, subject, code)  the mail program tells
  *       of a new message; it is told on as mail(from, subject, code) to
@@ -23,12 +22,13 @@
  * The words of a message are never logged, only their lengths, since a
  * sign-in code is a secret.
  *
- * ws177-p005: arrived is heard only from a client that has a window of
- * the mail program (app_id MAIL_SENDER_APP); a listen with every row taken
- * first frees the rows whose client or object went; a reader on a mail
- * object of version 20 or later is told allowed(on) once its listen is
+ * arrived is heard only from the mail daemon the compositor started on a
+ * connection of its own (online-daemons.c), or from a client that has a
+ * window of the mail program (app_id MAIL_SENDER_APP); a listen with every
+ * row taken first frees the rows whose client or object went; a reader on a
+ * mail object of version 20 or later is told allowed(on) once its listen is
  * taken and whenever its setting changes (kwl_mail_settings_changed).
- * The window's app_id is the client's own word, so the check keeps other
+ * A window's app_id is the client's own word, so that check keeps other
  * programs from posing as the mail program by mistake, not a program of
  * the same user that means to.
  */
@@ -38,6 +38,8 @@
 #include "userland/desktop/settings-keys/settings-keys.h"
 
 #include "userland/desktop/libkeiland/system/kl-system-protocol.h"
+
+#include <keiland/keiland_online_account.h>
 
 #include <errno.h>
 #include <stdio.h>
@@ -52,7 +54,7 @@
 /* The longest reader's name, with its NUL (the setting's name must fit KL_SETTINGS_KEY_MAX). */
 #define MAIL_APP_MAX		32U
 
-/* The application ID of the mail program's windows, the one client heard telling of arrivals. */
+/* The application ID of the mail program's windows, heard telling of arrivals besides the mail daemon. */
 #define MAIL_SENDER_APP		"mailer"
 
 /* The longest event: three strings of MAIL_WIRE_TEXT_MAX with their lengths. */
@@ -188,8 +190,10 @@ mail_arrived(
 		return EPROTO;
 	request = mail_word(bytes, 0U);
 
-	/* Only the mail program tells of arrivals (ws177-p005). */
-	allowed = mail_from_sender(object->client);
+	/* Only the mail program tells of arrivals: the daemon the compositor started, or a window of Mail. */
+	allowed = kwl_online_daemon_client(object->client, KL_ONLINE_USE_MAIL);
+	if (!allowed)
+		allowed = mail_from_sender(object->client);
 	if (!allowed) {
 		printf("KWL MAIL arrived-refused client=%llu\n", (unsigned long long)object->client->number);
 		mail_result(object, request, KL_SYSTEM_RESULT_INVALID);

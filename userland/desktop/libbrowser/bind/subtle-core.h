@@ -50,9 +50,12 @@ int subtle_core_hmac(int hash, const uint8_t *key, size_t key_size, const uint8_
 int subtle_core_hkdf(int hash, const uint8_t *ikm, size_t ikm_size, const uint8_t *salt, size_t salt_size, const uint8_t *info, size_t info_size,
     uint8_t *out, size_t out_size);
 
-/* PBKDF2 (RFC 8018 5.2) with HMAC of the hash: out_size bytes; zero iterations or an output of 0 bytes is EINVAL. */
+/*
+ * PBKDF2 (RFC 8018 5.2) with HMAC of the hash: out_size bytes; zero iterations is EINVAL.  stopped (may be NULL) is asked
+ * now and then, and a true answer ends the work with ECANCELED.
+ */
 int subtle_core_pbkdf2(int hash, const uint8_t *password, size_t password_size, const uint8_t *salt, size_t salt_size, uint32_t iterations,
-    uint8_t *out, size_t out_size);
+    uint8_t *out, size_t out_size, int (*stopped)(void *context), void *context);
 
 /* Makes a P-256 key pair: the private key d and the uncompressed public point. */
 int subtle_core_ec_generate(uint8_t d[SUBTLE_EC_PRIVATE], uint8_t pub[SUBTLE_EC_PUBLIC]);

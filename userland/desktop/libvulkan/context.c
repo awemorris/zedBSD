@@ -43,6 +43,7 @@
 #define VULKAN_NATIVE_CAPSET_CORE12_QUERIES 16U
 #define VULKAN_NATIVE_CAPSET_VIDEO_ENCODE_H264 32U
 #define VULKAN_NATIVE_CAPSET_NATIVE_COMPUTE 64U
+#define VULKAN_NATIVE_CAPSET_VIDEO_DECODE_VP9 128U
 
 /*
  * How many context mutexes the calling thread holds through
@@ -267,7 +268,7 @@ vulkan_context_open(
 
 	/*
 	 * Only the native renderer's record carries the native word.  Each video
-	 * decode bit (H.264, H.265) is the renderer's promise that a video
+	 * decode bit (H.264, H.265, VP9) is the renderer's promise that a video
 	 * decode queue family of that codec exists and that it reads the
 	 * codec's structures on the video wire, the command bit its promise
 	 * that GPU_COMMAND runs at once (used only with the decoder's
@@ -299,6 +300,9 @@ vulkan_context_open(
 		if (native_magic == VULKAN_NATIVE_CAPSET_MAGIC &&
 		    (native_flags & VULKAN_NATIVE_CAPSET_VIDEO_DECODE_H265) != 0)
 			context->video_h265 = VK_TRUE;
+		if (native_magic == VULKAN_NATIVE_CAPSET_MAGIC &&
+		    (native_flags & VULKAN_NATIVE_CAPSET_VIDEO_DECODE_VP9) != 0)
+			context->video_vp9 = VK_TRUE;
 		if (native_magic == VULKAN_NATIVE_CAPSET_MAGIC &&
 		    (native_flags & VULKAN_NATIVE_CAPSET_VIDEO_ENCODE_H264) != 0)
 			context->video_encode_h264 = VK_TRUE;

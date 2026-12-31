@@ -8,10 +8,15 @@
 /*
  * Host test for bar popup mutual exclusion, pill toggle, bar-press
  * dismissal, per-output retreat dismissal, and Esc release suppression.
+ *
+ * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. -Iapps/keiland/include \
+ *    -Iuserland/desktop/wayland tests/bar-popups-host-test.c \
+ *    userland/desktop/wayland/status-panel.c -lm -o <out> && <out>
  */
 
 #include "glass.h"
 #include "ime.h"
+#include "record.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -106,6 +111,19 @@ kwl_arrange_menu_open_output(void)
 }
 
 void
+kwl_notify_log_show(struct kwl_server *server)
+{
+	(void)server;
+	stub_notify_log_open = 1;
+}
+
+size_t
+kwl_notify_log_length(void)
+{
+	return 0U;
+}
+
+void
 kwl_notify_log_dismiss(struct kwl_server *server, const char *via)
 {
 	(void)server;
@@ -188,10 +206,104 @@ kwl_bluetooth_panel_open(struct kwl_server *server, unsigned slot)
 	stub_bluetooth_output = slot;
 }
 
+unsigned
+kwl_recording_bar_state(
+	void)
+{
+	/* Nothing is recorded. */
+	return 0U;
+}
+
 int
 kwl_bluetooth_bar_width(void)
 {
 	return 20;
+}
+
+int
+kwl_online_bar_width(struct kwl_server *server)
+{
+	(void)server;
+	return 0;
+}
+
+void
+kwl_online_bar_panel_state(unsigned *usable, unsigned *on, unsigned *alert, char *text, size_t size)
+{
+	if (usable != NULL)
+		*usable = 0U;
+	if (on != NULL)
+		*on = 0U;
+	if (alert != NULL)
+		*alert = 0U;
+	if (text != NULL && size > 0U)
+		text[0] = '\0';
+}
+
+void
+kwl_online_bar_panel_switch(struct kwl_server *server)
+{
+	(void)server;
+}
+
+void
+kwl_online_bar_panel_open(struct kwl_server *server, unsigned slot)
+{
+	(void)server;
+	(void)slot;
+}
+
+int
+kwl_cloud_is_open(void)
+{
+	return 0;
+}
+
+unsigned
+kwl_cloud_open_output(void)
+{
+	return KWL_PLANE_SLOTS;
+}
+
+void
+kwl_cloud_dismiss(struct kwl_server *server, const char *via)
+{
+	(void)server;
+	(void)via;
+}
+
+/* Nothing is recorded, and the panel's row starts nothing. */
+unsigned
+kwl_record_phase(void)
+{
+	return KWL_RECORD_IDLE;
+}
+
+void
+kwl_record_toggle(struct kwl_server *server, const char *why)
+{
+	(void)server;
+	(void)why;
+}
+
+/* The screen recording's panel is never open here. */
+int
+kwl_record_panel_is_open(void)
+{
+	return 0;
+}
+
+unsigned
+kwl_record_panel_open_output(void)
+{
+	return KWL_PLANE_SLOTS;
+}
+
+void
+kwl_record_panel_dismiss(struct kwl_server *server, const char *via)
+{
+	(void)server;
+	(void)via;
 }
 
 int
@@ -414,10 +526,98 @@ glass_draw_text_centred(struct kwl_server *server, struct kwl_list *command, enu
 	(void)color;
 }
 
+/* The panel's other neighbours, which these checks do not reach. */
+void
+glass_draw_icon(struct kwl_server *server, struct kwl_list *command, unsigned icon, int32_t x, int32_t y, unsigned pixels, const float *color)
+{
+	(void)server;
+	(void)command;
+	(void)icon;
+	(void)x;
+	(void)y;
+	(void)pixels;
+	(void)color;
+}
+
+void
+kwl_glass_raise(struct kwl_server *server, struct kwl_object *surface)
+{
+	(void)server;
+	(void)surface;
+}
+
+void
+kwl_overlay_box_add_shadowed(struct kwl_overlay_box *box, int32_t x, int32_t y, uint32_t width, uint32_t height, int32_t drop, int32_t margin)
+{
+	(void)box;
+	(void)x;
+	(void)y;
+	(void)width;
+	(void)height;
+	(void)drop;
+	(void)margin;
+}
+
+int
+kwl_spawn(struct kwl_server *server, const char *command, kwl_spawn_fn *then, void *context)
+{
+	(void)server;
+	(void)command;
+	(void)then;
+	(void)context;
+	return 0;
+}
+
+void
+kwl_volume_panel_open(struct kwl_server *server, unsigned slot)
+{
+	(void)server;
+	(void)slot;
+}
+
+void
+kwl_power_menu_open(struct kwl_server *server, unsigned slot)
+{
+	(void)server;
+	(void)slot;
+}
+
+void
+kwl_power_menu_dismiss(struct kwl_server *server, const char *via)
+{
+	(void)server;
+	(void)via;
+}
+
+int
+kwl_power_menu_is_open(void)
+{
+	return 0;
+}
+
+unsigned
+kwl_power_menu_open_output(void)
+{
+	return KWL_PLANE_SLOTS;
+}
+
 const char *
 kl_tr(const char *msgid)
 {
 	return msgid;
+}
+
+const char *
+kl_trn(const char *singular, const char *plural, unsigned long count)
+{
+	return count == 1UL ? singular : plural;
+}
+
+int
+kl_tr_format(char *out, size_t size, const char *pattern, ...)
+{
+	/* The words themselves are not looked at here. */
+	return snprintf(out, size, "%s", pattern);
 }
 
 int

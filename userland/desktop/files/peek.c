@@ -39,6 +39,20 @@ fm_peek_read(
 	struct fm_peek *peek,
 	const struct fm_entry *entry)
 {
+	/* Sniffs content and reads leading lines by default. */
+	fm_peek_read_entry(peek, entry, 1);
+}
+
+/*
+ * Reads what the preview shows of an item, optionally skipping content reads
+ * when sniff is zero (away cloud files).
+ */
+void
+fm_peek_read_entry(
+	struct fm_peek *peek,
+	const struct fm_entry *entry,
+	int sniff)
+{
 	unsigned char *bytes;
 	size_t length;
 	int textual;
@@ -57,8 +71,10 @@ fm_peek_read(
 	peek->modified = entry->modified;
 	peek->mime = entry->mime;
 
-	/* A folder is not looked into. */
-	if (entry->folder != 0) {
+	/* A folder or an away cloud file is not looked into. */
+	if (entry->folder != 0 || sniff == 0) {
+		if (sniff == 0)
+			peek->picture_tried = 1;
 		fm_log("PEEK path=%s type=%s lines=0", peek->path, peek->mime->type);
 		return;
 	}
@@ -94,7 +110,7 @@ fm_peek_read(
 /*
  * Asks for the picture of the file read, shrunk to fit a square of a
  * side, once; a file that is not a picture, or cannot be read as one, has
- * none.  The picture is made without waiting (ws177-p010): the window
+ * none.  The picture is made without waiting: the window
  * draws on, and fm_peek_tick takes it when it is done.
  */
 void

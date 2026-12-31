@@ -96,6 +96,8 @@ process_prepare(
 	count = getgroups(NGROUPS_MAX, caller->session_groups);
 	if (count < 0)
 		return errno;
+
+	/* The caller's groups are kept for the checks. */
 	caller->session_group_count = count;
 	caller->mask = umask(077);
 	error = process_read_limits();
@@ -211,6 +213,7 @@ process_terminal_name(
 	int descriptor;
 	int terminal;
 	int error;
+	int character;
 
 	/* No controlling terminal. */
 	if (caller->terminal == 0U) {
@@ -223,13 +226,18 @@ process_terminal_name(
 		error = fstat(descriptor, &status);
 		if (error != 0)
 			continue;
-		if (!S_ISCHR(status.st_mode) || (uint32_t)status.st_rdev != caller->terminal)
+
+		/* A terminal's node only. */
+		character = S_ISCHR(status.st_mode);
+		if (!character || (uint32_t)status.st_rdev != caller->terminal)
 			continue;
 
 		/* Only a terminal has a name to give. */
 		terminal = isatty(descriptor);
 		if (!terminal)
 			continue;
+
+		/* Its name, when it has one. */
 		node = ttyname(descriptor);
 		if (node == NULL)
 			continue;
@@ -256,6 +264,8 @@ process_standard_descriptors(void)
 		flags = fcntl(index, F_GETFD);
 		if (flags != -1)
 			continue;
+
+		/* The lowest free number takes it. */
 		descriptor = open("/dev/null", O_RDWR);
 		if (descriptor < 0)
 			return errno;
@@ -360,6 +370,8 @@ process_default_signals(
 		action.sa_handler = SIG_DFL;
 		if (number == SIGPIPE && ignore_pipe)
 			action.sa_handler = SIG_IGN;
+
+		/* The signal as sudo leaves it. */
 		(void)sigaction(number, &action, NULL);
 	}
 
@@ -388,8 +400,12 @@ process_set_limits(void)
 		least = process_limits[index].least;
 		if (limit.rlim_cur < least)
 			limit.rlim_cur = least;
+
+		/* The hard limit at least the least. */
 		if (limit.rlim_max < least)
 			limit.rlim_max = least;
+
+		/* Set, soft and hard. */
 		error = setrlimit(process_limits[index].resource, &limit);
 		if (error != 0)
 			return errno;
@@ -426,6 +442,8 @@ process_terminal(
 	asked = ioctl(descriptor, KERN_SYSTEM_GET_PROCESS, &info);
 	if (asked != 0)
 		caller->terminal_error = errno;
+
+	/* The list is closed once asked. */
 	(void)close(descriptor);
 	if (asked != 0)
 		return;

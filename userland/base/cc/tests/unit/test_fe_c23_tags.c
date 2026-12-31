@@ -649,6 +649,12 @@ test_tag_redefinition_mismatch(void)
 {
 	/* The type, the name, the width, the value, and the number of members differ. */
 	check_errors("struct s { int a; };\nstruct s { long a; };\n", FE_STD_C23, 1);
+
+	/* A definition nested in the second definition is as wrong as one nested in the first. */
+	check_errors("struct s { int a[4]; };\nstruct s { int a[sizeof(struct s { int a[4]; }) / 4]; };\n", FE_STD_C23, 1);
+	check_errors("enum X { A = 1 };\nenum X { A = sizeof(enum X { B = 1 }) / 4 };\n", FE_STD_C23, 1);
+
+	/* The other parts of a member. */
 	check_errors("struct s { int a; };\nstruct s { int b; };\n", FE_STD_C23, 1);
 	check_errors("struct s { int a : 3; };\nstruct s { int a : 4; };\n", FE_STD_C23, 1);
 	check_errors("struct s { int a; };\nstruct s { int a; int b; };\n", FE_STD_C23, 1);

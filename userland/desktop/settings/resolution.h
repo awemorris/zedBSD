@@ -29,8 +29,8 @@
 
 /*
  * The reasons the page says below a display's sizes (none, or the first
- * that applies in this order): the display offers one mode, it is not the
- * display the desktop is shown on, another display is shown beside it, or
+ * that applies in this order): the display offers one mode, it has no
+ * desktop of its own now, another display is shown beside it, or
  * a game is shown.
  */
 #define SE_RESOLUTION_REASON_NONE	0U

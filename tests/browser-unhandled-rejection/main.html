@@ -1,0 +1,33 @@
+<!DOCTYPE html><div id=d></div><script src=lib.js></script><script>
+const stop=e=>e.preventDefault();
+(async()=>{
+await T('no listener',()=>{Promise.reject(new Error('plain console'))});
+addEventListener('unhandledrejection',e=>{L.push(D(e))});addEventListener('rejectionhandled',e=>{L.push(D(e))});
+addEventListener('unhandledrejection',stop);
+await T('error',()=>{Promise.reject(new Error('m1'))});
+await T('value',()=>{Promise.reject(5);Promise.reject();Promise.reject(null)});
+let ev;addEventListener('unhandledrejection',e=>{ev=e});
+await T('event',async()=>{const p=Promise.reject('r');await W(20);L.push(ev.promise===p,ev.reason,ev.cancelable,ev.bubbles,ev.isTrusted,ev.defaultPrevented,ev.target===window,ev.eventPhase,ev instanceof PromiseRejectionEvent,ev.constructor.name)});
+await T('handled at once',()=>{Promise.reject(1).catch(()=>L.push('caught'))});
+await T('handled in microtask',()=>{const p=Promise.reject(1);queueMicrotask(()=>p.catch(()=>L.push('caught')))});
+await T('handled in timer 0',()=>{const p=Promise.reject('t0');setTimeout(()=>p.catch(()=>L.push('caught')))});
+await T('handled late',async()=>{const p=Promise.reject('late');await W(20);L.push('attach');p.catch(()=>L.push('caught'));await 0;L.push('micro')});
+await T('handled twice',async()=>{const p=Promise.reject('tw');await W(20);p.catch(()=>0);p.catch(()=>0);await W(10);p.catch(()=>0)});
+await T('handled inside event',async()=>{const f=e=>{e.promise.catch(()=>L.push('caught in event'))};addEventListener('unhandledrejection',f);Promise.reject('in');await W(20);removeEventListener('unhandledrejection',f)});
+await T('two: first handles second',async()=>{const a=Promise.reject('a'),b=Promise.reject('b');const f=e=>{if(e.reason==='a')b.catch(()=>L.push('b caught'))};addEventListener('unhandledrejection',f);await W(20);removeEventListener('unhandledrejection',f)});
+await T('chain',()=>{const p=Promise.reject('c');p.then(()=>1);p.finally(()=>0)});
+await T('order with timer',()=>{setTimeout(()=>L.push('t'));Promise.reject('o');Promise.resolve().then(()=>L.push('m'));setTimeout(()=>L.push('t2'))});
+await T('rejects in microtask',()=>{Promise.resolve().then(()=>{throw 'inner'})});
+await T('listener rejects',async()=>{let n=0;const f=e=>{if(n++<2)Promise.reject('again'+n)};addEventListener('unhandledrejection',f);Promise.reject('first');await W(30);removeEventListener('unhandledrejection',f)});
+await T('listener throws',async()=>{const f=()=>{throw new Error('boom')};onerror=m=>{L.push(m);return true};addEventListener('unhandledrejection',f);Promise.reject('x');await W(20);removeEventListener('unhandledrejection',f);onerror=null});
+await T('handled by await',async()=>{const p=Promise.reject('aw');await W(20);try{await p}catch(e){L.push('caught '+e)}});
+await T('rejected later',async()=>{let r;const p=new Promise((a,b)=>r=b);await W(5);r('lr')});
+await T('already handled pending',async()=>{let r;const p=new Promise((a,b)=>r=b);p.catch(()=>L.push('caught'));r('ah')});
+await T('resolve with rejected',()=>{const p=Promise.reject('in1');new Promise(r=>r(p))});
+await T('async function',()=>{(async()=>{throw new Error('af')})()});
+await T('all',()=>{Promise.all([Promise.reject('p1'),Promise.reject('p2')])});
+await T('onunhandledrejection property',async()=>{window.onunhandledrejection=function(e){L.push('prop '+(this===window)+' '+arguments.length+' '+e.reason)};window.onrejectionhandled=e=>L.push('hprop '+e.reason);const p=Promise.reject('pr');await W(20);p.catch(()=>0);await W(20);window.onunhandledrejection=window.onrejectionhandled=null;L.push(window.onunhandledrejection)});
+await T('listener removed microtask',()=>{Promise.reject({toString(){L.push('toString');return 'ts'}})});
+await T('gc keeps',async()=>{(function(){Promise.reject('g1')})();for(let i=0;i<30000;i++)new Array(50).fill(i)});
+await T('many',async()=>{let n=0;const f=e=>{n+=e.reason.i};addEventListener('unhandledrejection',f);for(let i=0;i<500;i++)Promise.reject({i,toString:()=>''});await W(60);removeEventListener('unhandledrejection',f);L=[n]});
+console.log('TT DONE')})()</script>

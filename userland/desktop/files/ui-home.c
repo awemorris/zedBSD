@@ -6,19 +6,21 @@
  */
 
 /*
- * Today, the dashboard of files (spec §5, §19, §28): not a listing
- * of the home folder but a place to start work from.  It was the place
- * called Home until ws127-p011 (the user's decision of 2026-10-04/05):
- * Home is now the home folder itself, and the dashboard is Today, at the
- * top of the sidebar, where Files starts.
+ * Today, the dashboard of files: not a listing
+ * of the home folder but a place to start work from.  Home is the home
+ * folder itself, and the dashboard is Today at the top of the sidebar,
+ * where Files starts.
  *
  * At the top a hero card shows the desktop's wallpaper (the picture the
  * system carries under /usr/share/keiland, or --wallpaper=, read as any
- * picture Files shows, ws138-p001; without it a quiet landscape is drawn) with a greeting and a line about the files.  Below
+ * picture Files shows; without it a quiet landscape is drawn) with a greeting and a line about the files.  Below
  * it the usual folders as cards with their item counts, the recent files
  * (the desktop's recent list, newest first) and the folders opened lately
  * (the file manager's own list).  Everything is gathered when the
  * dashboard is shown; the hero's picture is scaled once for its size.
+ * What a server or a program serves (mounts.h) is not asked about, so that
+ * a slow one does not hold the window: it is shown as there, without a
+ * count.
  *
  * The hero card carries the mark and the system's name at its upper
  * right, as the boot screen does; fm_mark_draw draws the mark
@@ -26,10 +28,12 @@
  */
 
 #include "files.h"
+#include "mounts.h"
 
 #include "include/kern/os-name.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -66,8 +70,37 @@
 /* The mark's size on the hero card. */
 #define HOME_HERO_MARK		56
 
+/* The hero card narrower than the first has smaller words and margins, and than the second a veil over it all; the most rows its greeting or its line is broken into. */
+#define HOME_HERO_NARROW	240
+#define HOME_HERO_ROWS_WIDTH	320
+#define HOME_HERO_ROWS		3
+
+/* The word beside the mark: slate, as the picture under it is light in either appearance. */
+#define HOME_HERO_WORD		KL_RGB(0x2e3a4c)
+
 /* How many recent folders the file manager keeps. */
 #define HOME_FOLDERS_KEPT	12
+
+/* The keys the keyboard's walk over the page takes. */
+#define HOME_KEY_ESC		1U
+#define HOME_KEY_TAB		15U
+#define HOME_KEY_ENTER		28U
+#define HOME_KEY_KPENTER	96U
+#define HOME_KEY_HOME		102U
+#define HOME_KEY_UP		103U
+#define HOME_KEY_LEFT		105U
+#define HOME_KEY_RIGHT		106U
+#define HOME_KEY_END		107U
+#define HOME_KEY_DOWN		108U
+
+/* The least width a recent file's name keeps beside the time it was opened; with less, the time is left out. */
+#define HOME_RECENT_NAME_LEAST	140
+
+/* How far apart centres or edges count as one row, the room left round a card scrolled to, and its ring's corners and width. */
+#define HOME_ROW_SLACK		8
+#define HOME_REVEAL_ROOM	12
+#define HOME_RING_RADIUS	12.0f
+#define HOME_RING_WIDTH		2.0f
 
 /*
  * One of the usual folders the dashboard shows as a card.
@@ -97,6 +130,7 @@ static struct kl_recent_item home_recent_items[FM_HOME_RECENTS * 4];
 static void home_hero(struct fm_app *app, struct kl_canvas *canvas, int x, int y, int width);
 static void home_hero_art(struct kl_image *image);
 static void home_hero_fallback(struct fm_app *app);
+static int home_hero_rows(struct fm_app *app, struct kl_canvas *canvas, const char *text, unsigned pixels, int bold, int x, int baseline, int width, kl_color color);
 static void home_hero_brand(struct fm_app *app, struct kl_canvas *canvas, int x, int y, int width);
 static int home_section(struct fm_app *app, struct kl_canvas *canvas, int x, int y, int width, const char *title, int link);
 static int home_cards(struct fm_app *app, struct kl_canvas *canvas, int x, int y, int width);
@@ -105,6 +139,15 @@ static int home_recents(struct fm_app *app, struct kl_canvas *canvas, int x, int
 static int home_folder_pills(struct fm_app *app, struct kl_canvas *canvas, int x, int y, int width);
 static void home_where(struct fm_app *app, const char *path, char *text, size_t size);
 static void home_folders_file(char *path, size_t size);
+static int home_key_takes(unsigned kind);
+static int home_key_current(const struct fm_app *app);
+static int home_key_edge(const struct fm_app *app, int direction);
+static int home_key_order(const struct fm_app *app, int position, int direction);
+static int home_key_vertical(const struct fm_app *app, int position, int direction);
+static int home_key_sideways(const struct fm_app *app, int position, int direction);
+static void home_key_choose(struct fm_app *app, int position);
+static void home_key_ring(struct fm_app *app, struct kl_canvas *canvas);
+static void home_open_listed(struct fm_app *app, struct fm_tab *tab, const char *file);
 
 /*
  * Gathers what the dashboard shows: the folders' counts, the recent files
@@ -131,7 +174,9 @@ fm_home_gather(
 	size_t index;
 	int opened_today;
 	int folder;
+	int served;
 	int error;
+	int items;
 
 	/* Nothing yet. */
 	board = &app->dashboard;
@@ -139,25 +184,36 @@ fm_home_gather(
 	board->recent_count = 0;
 	board->folder_count = 0;
 
-	/* The usual folders that exist, with their item counts. */
+	/* The usual folders that exist, with their item counts; one a server holds is shown without asking, with no count. */
 	for (index = 0; index < sizeof(home_folders) / sizeof(home_folders[0]); index++) {
 		if (fm_path_join(path, sizeof(path), app->home, home_folders[index].name) != 0)
 			continue;
-		folder = 0;
-		error = stat(path, &status);
-		if (error == 0)
-			folder = S_ISDIR(status.st_mode);
+		served = fm_mounts_served(path);
+		folder = served;
+		items = -1;
+		status.st_mtime = 0;
+		if (served == 0) {
+			error = stat(path, &status);
+			if (error == 0)
+				folder = S_ISDIR(status.st_mode);
+		}
+
+		/* What is not a folder has no card. */
 		if (folder == 0)
 			continue;
+		if (served == 0)
+			items = fm_dir_count(path, app->show_hidden);
 
 		/* The card. */
 		snprintf(board->cards[board->card_count].path, sizeof(board->cards[0].path), "%s", path);
 		snprintf(board->cards[board->card_count].label, sizeof(board->cards[0].label), "%s", home_folders[index].label);
-		board->cards[board->card_count].count = fm_dir_count(path, app->show_hidden);
+		board->cards[board->card_count].count = items;
+		board->cards[board->card_count].modified = status.st_mtime;
+		board->cards[board->card_count].counted = app->wall;
 		board->card_count++;
 	}
 
-	/* The recent files that are still there (not folders), and how many were opened today. */
+	/* The recent files that are still there (not folders; a server's are taken as there), and how many were opened today. */
 	now = time(NULL);
 	converted = localtime(&now);
 	memset(&today, 0, sizeof(today));
@@ -167,10 +223,17 @@ fm_home_gather(
 	count = 0;
 	error = kl_recent_list(home_recent_items, sizeof(home_recent_items) / sizeof(home_recent_items[0]), &count);
 	for (index = 0; error == 0 && index < count && board->recent_count < FM_HOME_RECENTS; index++) {
+		served = fm_mounts_served(home_recent_items[index].path);
 		folder = 1;
-		error = stat(home_recent_items[index].path, &status);
-		if (error == 0)
-			folder = S_ISDIR(status.st_mode);
+		if (served != 0) {
+			folder = 0;
+		} else {
+			error = stat(home_recent_items[index].path, &status);
+			if (error == 0)
+				folder = S_ISDIR(status.st_mode);
+		}
+
+		/* A folder or a file that is gone is left out. */
 		error = 0;
 		if (folder != 0)
 			continue;
@@ -200,10 +263,15 @@ fm_home_gather(
 		newline = strchr(line, '\n');
 		if (newline != NULL)
 			*newline = '\0';
-		folder = 0;
-		error = stat(line, &status);
-		if (error == 0)
-			folder = S_ISDIR(status.st_mode);
+		served = fm_mounts_served(line);
+		folder = served;
+		if (served == 0) {
+			error = stat(line, &status);
+			if (error == 0)
+				folder = S_ISDIR(status.st_mode);
+		}
+
+		/* What is not a folder is left out. */
 		if (folder == 0)
 			continue;
 
@@ -236,7 +304,7 @@ fm_home_gather(
 	/*
 	 * The line about the files, with the space left on the home's file
 	 * system as the desktop last read it; a new reading is asked for (the
-	 * main loop asks the desktop, ws188-p002), and its answer writes the
+	 * main loop asks the desktop), and its answer writes the
 	 * line again.
 	 */
 	board->opened_today = opened_today;
@@ -352,9 +420,9 @@ fm_home_draw(
 	home_hero(app, canvas, x, y, width);
 	y += HOME_HERO_HEIGHT + HOME_SECTION_GAP;
 
-	/* The removable devices, while there are some (ws132-p005). */
+	/* The removable devices, while there are some. */
 	if (app->places.device_count > 0) {
-		y = home_section(app, canvas, x, y, width, "Devices", -1);
+		y = home_section(app, canvas, x, y, width, kl_tr("Devices"), -1);
 		y = home_devices(app, canvas, x, y, width) + HOME_SECTION_GAP;
 	}
 
@@ -372,6 +440,9 @@ fm_home_draw(
 		y = home_folder_pills(app, canvas, x, y, width) + HOME_SECTION_GAP;
 	}
 
+	/* The ring round the card or row the keyboard is on. */
+	home_key_ring(app, canvas);
+
 	/* The panel ends. */
 	kl_canvas_clip_pop(canvas);
 
@@ -381,7 +452,7 @@ fm_home_draw(
 
 /*
  * Carries out a click on the dashboard: a folder card or pill opens its
- * folder, a recent file shows it in its folder, Show all opens the home
+ * folder, a recent file opens, Show all opens the home
  * folder or Recents.
  */
 void
@@ -394,10 +465,11 @@ fm_home_click(
 	struct fm_location location;
 	struct fm_tab *tab;
 	char folder[FM_PATH_MAX];
+	char file[FM_PATH_MAX];
 	char *slash;
 	int found;
 
-	/* A removable device: a mounted one opens, one not mounted is mounted by a double click (ws132-p005). */
+	/* A removable device: a mounted one opens, one not mounted is mounted by a double click. */
 	if (kind == FM_HIT_CARD && index >= HOME_DEVICE_CARD && index - HOME_DEVICE_CARD < app->places.device_count) {
 		if (app->places.devices[index - HOME_DEVICE_CARD].mounted || double_click != 0)
 			fm_devices_mount(app, index - HOME_DEVICE_CARD);
@@ -420,8 +492,9 @@ fm_home_click(
 		location.kind = FM_LOCATION_RECENTS;
 		fm_ui_go(app, &location);
 	} else if (kind == FM_HIT_RECENT && index >= 0 && index < app->dashboard.recent_count) {
-		/* A recent file: its folder, with it selected (a double click opens it). */
-		snprintf(folder, sizeof(folder), "%s", app->dashboard.recents[index].path);
+		/* A recent file opens at once, as the page's folders do; its folder is shown behind it, with it selected. */
+		snprintf(file, sizeof(file), "%s", app->dashboard.recents[index].path);
+		snprintf(folder, sizeof(folder), "%s", file);
 		slash = strrchr(folder, '/');
 		if (slash == NULL)
 			return;
@@ -431,11 +504,372 @@ fm_home_click(
 		snprintf(location.path, sizeof(location.path), "%s", folder);
 		fm_ui_go(app, &location);
 		tab = fm_ui_tab(app);
+
+		/* A folder slow to be listed selects and opens the file once it is. */
+		if (tab->reading != NULL) {
+			home_open_listed(app, tab, file);
+			return;
+		}
+
 		found = fm_select_find(tab, slash + 1);
 		fm_select_only(tab, found);
-		if (double_click != 0 && found >= 0)
+		if (found >= 0)
 			fm_ui_open(app, found);
 	}
+}
+
+/*
+ * Takes a key on the Today page: the arrows, Home, End, Tab and Shift+Tab
+ * move a ring over its cards, links and rows, Enter opens the ringed one as a
+ * double click does, and Esc takes the ring away.  Returns 1 when the key was
+ * used; 0 when it is not the page's (another place, a modifier, no ring for
+ * Enter and Esc).
+ */
+int
+fm_home_key(
+	struct fm_app *app,
+	const struct fm_event *event)
+{
+	const struct fm_tab *tab;
+	unsigned kind;
+	int position;
+	int next;
+	int index;
+
+	/* Only on Today, and no modifier but Tab's Shift. */
+	tab = fm_ui_tab(app);
+	if (tab->history[tab->history_index].location.kind != FM_LOCATION_TODAY)
+		return 0;
+	if (event->key == HOME_KEY_TAB) {
+		if ((event->modifiers & ~FM_MOD_SHIFT) != 0U)
+			return 0;
+	} else if (event->modifiers != 0U) {
+		return 0;
+	}
+
+	/* The ringed one in the last frame, or none. */
+	position = home_key_current(app);
+
+	/* Enter and Esc are the ring's only while it shows. */
+	switch (event->key) {
+	case HOME_KEY_ENTER:
+	case HOME_KEY_KPENTER:
+		if (position < 0)
+			return 0;
+		kind = app->home_key_kind;
+		index = app->home_key_index;
+		fm_home_key_clear(app);
+		fm_home_click(app, kind, index, 1);
+		return 1;
+	case HOME_KEY_ESC:
+		if (position < 0)
+			return 0;
+		fm_home_key_clear(app);
+		return 1;
+	default:
+		break;
+	}
+
+	/* Where the key goes: without a ring, to the first card (End to the last). */
+	switch (event->key) {
+	case HOME_KEY_UP:
+		next = home_key_vertical(app, position, -1);
+		break;
+	case HOME_KEY_DOWN:
+		next = home_key_vertical(app, position, 1);
+		break;
+	case HOME_KEY_LEFT:
+		next = home_key_sideways(app, position, -1);
+		break;
+	case HOME_KEY_RIGHT:
+		next = home_key_sideways(app, position, 1);
+		break;
+	case HOME_KEY_HOME:
+		next = home_key_edge(app, 1);
+		break;
+	case HOME_KEY_END:
+		next = home_key_edge(app, -1);
+		break;
+	case HOME_KEY_TAB:
+		next = home_key_order(app, position, (event->modifiers & FM_MOD_SHIFT) != 0U ? -1 : 1);
+		break;
+	default:
+		return 0;
+	}
+	if (position < 0 && event->key != HOME_KEY_END)
+		next = home_key_edge(app, 1);
+
+	/* A page with nothing to choose leaves the key alone. */
+	if (next < 0)
+		return 0;
+
+	/* The ring moves there, and the page shows it. */
+	home_key_choose(app, next);
+	return 1;
+}
+
+/* Takes the keyboard's ring off the Today page. */
+void
+fm_home_key_clear(
+	struct fm_app *app)
+{
+	/* A ring shown is drawn away. */
+	if (app->home_key_kind != FM_HIT_NONE)
+		app->dirty = 1;
+	app->home_key_kind = FM_HIT_NONE;
+	app->home_key_index = -1;
+}
+
+/* Tells whether a region is one the keyboard walks: a card (a folder, a device, a pill), a link or a recent file. */
+static int
+home_key_takes(
+	unsigned kind)
+{
+	/* The three kinds of the page. */
+	return kind == FM_HIT_CARD || kind == FM_HIT_SHOW_ALL || kind == FM_HIT_RECENT;
+}
+
+/* Finds the ringed region among the last frame's: its place among the hits, or -1. */
+static int
+home_key_current(
+	const struct fm_app *app)
+{
+	int position;
+
+	/* None ringed. */
+	if (app->home_key_kind == FM_HIT_NONE)
+		return -1;
+
+	/* The one of its kind and index. */
+	for (position = 0; position < app->hit_count; position++) {
+		if (app->hits[position].kind == app->home_key_kind && app->hits[position].index == app->home_key_index)
+			return position;
+	}
+
+	/* Not drawn any more. */
+	return -1;
+}
+
+/*
+ * Finds the first card or row drawn (direction 1) or the last (-1), the links
+ * aside (Tab alone reaches them): its place among the hits, or -1.
+ */
+static int
+home_key_edge(
+	const struct fm_app *app,
+	int direction)
+{
+	unsigned kind;
+	int position;
+	int tried;
+
+	/* From one end of the frame. */
+	position = 0;
+	if (direction < 0)
+		position = app->hit_count - 1;
+
+	/* The first card or row met. */
+	for (tried = 0; tried < app->hit_count; tried++) {
+		kind = app->hits[position].kind;
+		if (kind == FM_HIT_CARD || kind == FM_HIT_RECENT)
+			return position;
+		position += direction;
+	}
+
+	/* A page without either. */
+	return -1;
+}
+
+/* Finds the next region (direction 1) or the one before (-1) in the order drawn; the same one at an end, -1 without a ring. */
+static int
+home_key_order(
+	const struct fm_app *app,
+	int position,
+	int direction)
+{
+	int next;
+	int takes;
+
+	/* Nothing to go on from. */
+	if (position < 0)
+		return -1;
+
+	/* The next one the keyboard walks. */
+	for (next = position + direction; next >= 0 && next < app->hit_count; next += direction) {
+		takes = home_key_takes(app->hits[next].kind);
+		if (takes)
+			return next;
+	}
+
+	/* The end. */
+	return position;
+}
+
+/*
+ * Finds the card or row in the nearest row above (direction -1) or below (1)
+ * the ringed one, the nearest to it across; the same one at an end, -1
+ * without a ring.
+ */
+static int
+home_key_vertical(
+	const struct fm_app *app,
+	int position,
+	int direction)
+{
+	const struct kl_rect *from;
+	const struct kl_rect *rect;
+	int nearest;
+	int gap;
+	int across;
+	int best_across;
+	int found;
+	int pass;
+	int next;
+
+	/* Nothing to go on from. */
+	if (position < 0)
+		return -1;
+	from = &app->hits[position].rect;
+
+	/* First the nearest row's distance, then the nearest across within it. */
+	nearest = INT_MAX;
+	best_across = INT_MAX;
+	found = position;
+	for (pass = 0; pass < 2; pass++) {
+		for (next = 0; next < app->hit_count; next++) {
+			if (app->hits[next].kind != FM_HIT_CARD && app->hits[next].kind != FM_HIT_RECENT)
+				continue;
+
+			/* Wholly above or below the ringed one. */
+			rect = &app->hits[next].rect;
+			gap = rect->y - (from->y + from->height);
+			if (direction < 0)
+				gap = from->y - (rect->y + rect->height);
+			if (gap < 0)
+				continue;
+
+			/* The first pass finds how near the row is. */
+			if (pass == 0) {
+				if (gap < nearest)
+					nearest = gap;
+				continue;
+			}
+
+			/* The second picks within that row. */
+			if (gap > nearest + HOME_ROW_SLACK)
+				continue;
+			across = abs(2 * rect->x + rect->width - 2 * from->x - from->width);
+			if (across < best_across) {
+				best_across = across;
+				found = next;
+			}
+		}
+	}
+
+	/* Succeeded: the card or row, or the same one. */
+	return found;
+}
+
+/* Finds the card or row beside the ringed one on its row (direction -1 left, 1 right); the same one at an end, -1 without a ring. */
+static int
+home_key_sideways(
+	const struct fm_app *app,
+	int position,
+	int direction)
+{
+	const struct kl_rect *from;
+	const struct kl_rect *rect;
+	int across;
+	int best_across;
+	int down;
+	int found;
+	int next;
+
+	/* Nothing to go on from. */
+	if (position < 0)
+		return -1;
+	from = &app->hits[position].rect;
+
+	/* The nearest across on the same row, on that side. */
+	best_across = INT_MAX;
+	found = position;
+	for (next = 0; next < app->hit_count; next++) {
+		if (app->hits[next].kind != FM_HIT_CARD && app->hits[next].kind != FM_HIT_RECENT)
+			continue;
+		rect = &app->hits[next].rect;
+		down = abs(2 * rect->y + rect->height - 2 * from->y - from->height);
+		if (down > 2 * HOME_ROW_SLACK)
+			continue;
+		across = direction * (2 * rect->x + rect->width - 2 * from->x - from->width);
+		if (across > 0 && across < best_across) {
+			best_across = across;
+			found = next;
+		}
+	}
+
+	/* Succeeded: the neighbour, or the same one. */
+	return found;
+}
+
+/* Rings a region of the last frame, and scrolls the page until it is seen. */
+static void
+home_key_choose(
+	struct fm_app *app,
+	int position)
+{
+	const struct kl_rect *inner;
+	const struct kl_rect *rect;
+	struct fm_tab *tab;
+	int amount;
+	int limit;
+
+	/* The ring on it. */
+	app->home_key_kind = app->hits[position].kind;
+	app->home_key_index = app->hits[position].index;
+	app->dirty = 1;
+
+	/* How far it lies above or below what is seen. */
+	rect = &app->hits[position].rect;
+	inner = &app->layout.items;
+	amount = 0;
+	if (rect->y < inner->y) {
+		amount = rect->y - inner->y - HOME_REVEAL_ROOM;
+	} else if (rect->y + rect->height > inner->y + inner->height) {
+		amount = rect->y + rect->height - inner->y - inner->height + HOME_REVEAL_ROOM;
+	}
+	if (amount == 0)
+		return;
+
+	/* Scrolled by it, within the page, as the wheel scrolls; nothing stays lit under the pointer. */
+	tab = fm_ui_tab(app);
+	limit = app->layout.content_height - app->layout.content.height;
+	tab->scroll += amount;
+	if (tab->scroll > limit)
+		tab->scroll = limit;
+	if (tab->scroll < 0)
+		tab->scroll = 0;
+	app->hover_kind = FM_HIT_NONE;
+	app->hover_index = -1;
+	fm_scrollbar_moved(app);
+}
+
+/* Draws the ring round the card or row the keyboard is on, where this frame drew it. */
+static void
+home_key_ring(
+	struct fm_app *app,
+	struct kl_canvas *canvas)
+{
+	const struct kl_rect *rect;
+	int position;
+
+	/* The ringed one, if drawn. */
+	position = home_key_current(app);
+	if (position < 0)
+		return;
+
+	/* The accent's ring round it. */
+	rect = &app->hits[position].rect;
+	kl_canvas_round_border(canvas, (float)rect->x, (float)rect->y, (float)rect->width, (float)rect->height, HOME_RING_RADIUS, HOME_RING_WIDTH, FM_COLOR_ACCENT);
 }
 
 /* Draws the hero card: the wallpaper (or the drawn landscape) with a greeting over its left. */
@@ -452,11 +886,16 @@ home_hero(
 	int crop_height;
 	int hero_width;
 	int hero_height;
+	int margin;
+	int baseline;
 	int error;
+	unsigned size;
+	unsigned shade;
+	float veil;
 
 	/*
-	 * Asks for the picture the first time, without waiting for it
-	 * (ws177-p010): fm_home_tick takes it; the card is a gradient
+	 * Asks for the picture the first time, without waiting for it:
+	 * fm_home_tick takes it; the card is a gradient
 	 * meanwhile.
 	 */
 	if (app->hero_source.pixels == NULL && app->hero_tried == 0) {
@@ -495,21 +934,73 @@ home_hero(
 		kl_canvas_round_gradient(canvas, (float)x, (float)y, (float)width, HOME_HERO_HEIGHT, 18.0f, KL_RGB(0xbcd9f4), KL_RGB(0xe8f2f6));
 	}
 
-	/* A veil darkens the lower part, under the words. */
+	/* A veil darkens the lower part, under the words; the whole card when it is narrow and the words take many rows. */
+	veil = HOME_HERO_HEIGHT * 0.35f;
+	shade = 0U;
+	if (width < HOME_HERO_ROWS_WIDTH) {
+		veil = 0.0f;
+		shade = 70U;
+	}
 	band.x = x;
 	band.y = y;
 	band.width = width;
 	band.height = HOME_HERO_HEIGHT;
 	kl_canvas_clip_push(canvas, &band);
-	kl_canvas_round_gradient(canvas, (float)x, (float)y + HOME_HERO_HEIGHT * 0.35f, (float)width, HOME_HERO_HEIGHT * 0.65f, 18.0f, KL_RGBA(0x0e1a2e, 0), KL_RGBA(0x0e1a2e, 120));
+	kl_canvas_round_gradient(canvas, (float)x, (float)y + veil, (float)width, HOME_HERO_HEIGHT - veil, 18.0f, KL_RGBA(0x0e1a2e, shade), KL_RGBA(0x0e1a2e, 120));
 	kl_canvas_clip_pop(canvas);
 
 	/* The greeting and the line about the files, in white at the lower left. */
-	(void)kl_text_draw_fit(app->text, canvas, x + 28, y + HOME_HERO_HEIGHT - 56, app->dashboard.greeting, 26U, 1, width - 56, KL_RGB(0xffffff));
-	(void)kl_text_draw_fit(app->text, canvas, x + 28, y + HOME_HERO_HEIGHT - 28, app->dashboard.summary, 14U, 0, width - 56, KL_RGBA(0xffffff, 230));
+	margin = 28;
+	size = 26U;
+	if (width < HOME_HERO_NARROW) {
+		margin = 16;
+		size = 20U;
+	}
+	baseline = home_hero_rows(app, canvas, app->dashboard.summary, 14U, 0, x + margin, y + HOME_HERO_HEIGHT - margin, width - 2 * margin, KL_RGBA(0xffffff, 230));
+	(void)home_hero_rows(app, canvas, app->dashboard.greeting, size, 1, x + margin, baseline - 28, width - 2 * margin, KL_RGB(0xffffff));
 
 	/* The mark and the system's name at the upper right. */
 	home_hero_brand(app, canvas, x, y, width);
+}
+
+/*
+ * Tells whether a folder of the dashboard's cards changed since its items
+ * were counted: its time moved, or was the very moment of the count, when a
+ * later change may have the same time.  A server's folder is not asked
+ * about.
+ */
+int
+fm_home_stale(
+	const struct fm_app *app)
+{
+	const struct fm_home_card *card;
+	struct stat status;
+	int index;
+	int served;
+	int error;
+
+	/* Each card's folder. */
+	for (index = 0; index < app->dashboard.card_count; index++) {
+		/* A server's folder has no count, and is not asked about. */
+		card = &app->dashboard.cards[index];
+		served = fm_mounts_served(card->path);
+		if (served != 0)
+			continue;
+
+		/* Its time, moved or gone. */
+		error = stat(card->path, &status);
+		if (error != 0)
+			return 1;
+		if (status.st_mtime != card->modified)
+			return 1;
+
+		/* A count of that moment is made once more when the moment has passed. */
+		if (card->counted <= card->modified + 1 && app->wall > card->modified + 1)
+			return 1;
+	}
+
+	/* Every count is still right. */
+	return 0;
 }
 
 /*
@@ -540,6 +1031,61 @@ fm_home_tick(
 
 	/* Succeeded: the picture is there, to be scaled for the card. */
 	return 1;
+}
+
+/*
+ * Draws the hero card's words broken into rows at a width, the last row on
+ * a baseline (cut when the rows are more than HOME_HERO_ROWS); returns the
+ * first row's baseline.
+ */
+static int
+home_hero_rows(
+	struct fm_app *app,
+	struct kl_canvas *canvas,
+	const char *text,
+	unsigned pixels,
+	int bold,
+	int x,
+	int baseline,
+	int width,
+	kl_color color)
+{
+	const char *rows[HOME_HERO_ROWS];
+	size_t lengths[HOME_HERO_ROWS];
+	size_t length;
+	int count;
+	int row;
+	int step;
+
+	/* Where each row starts, and how much of the text fits in it. */
+	count = 0;
+	while (text[0] != '\0' && count < HOME_HERO_ROWS) {
+		length = kl_text_break(app->text, text, pixels, bold, width);
+		if (length == 0U)
+			length = strlen(text);
+		rows[count] = text;
+		lengths[count] = length;
+		count++;
+
+		/* The next row starts after the spaces the break left. */
+		text += length;
+		while (text[0] == ' ')
+			text++;
+	}
+
+	/* The rows upwards from the last, which is cut when text is left over. */
+	step = (int)(pixels + pixels / 4U);
+	for (row = count - 1; row >= 0; row--) {
+		if (row == HOME_HERO_ROWS - 1)
+			(void)kl_text_draw_fit(app->text, canvas, x, baseline, rows[row], pixels, bold, width, color);
+		else
+			(void)kl_text_draw(app->text, canvas, x, baseline, rows[row], lengths[row], pixels, bold, color);
+		if (row > 0)
+			baseline -= step;
+	}
+
+	/* Reports where the first row is. */
+	return baseline;
 }
 
 /* Puts the drawn landscape in place of a wallpaper that cannot be read. */
@@ -575,9 +1121,9 @@ home_hero_brand(
 	if (left < x + width / 2)
 		return;
 
-	/* The mark, then the word in slate beside its lower part. */
+	/* The mark, then the word beside its lower part, slate in either appearance as the picture stays light. */
 	fm_mark_draw(canvas, left, y + 18, (unsigned)HOME_HERO_MARK, 1.0f);
-	(void)kl_text_draw(app->text, canvas, left + HOME_HERO_MARK + 6, y + 18 + HOME_HERO_MARK - 10, ZEDBSD_OS_NAME, strlen(ZEDBSD_OS_NAME), 30U, 0, FM_COLOR_TITLE);
+	(void)kl_text_draw(app->text, canvas, left + HOME_HERO_MARK + 6, y + 18 + HOME_HERO_MARK - 10, ZEDBSD_OS_NAME, strlen(ZEDBSD_OS_NAME), 30U, 0, HOME_HERO_WORD);
 }
 
 /*
@@ -728,14 +1274,26 @@ home_section(
 	kl_color ink;
 	const char *label;
 	int label_width;
+	int title_width;
+	int room;
 
-	/* The title. */
-	(void)kl_text_draw(app->text, canvas, x + 4, y + 16, title, strlen(title), 16U, 1, FM_COLOR_TEXT);
+	/* The width the title may take. */
+	room = width - 4;
 
 	/* The link at the right, when the section has one. */
 	if (link >= 0) {
 		label = kl_tr("Show all \xe2\x86\x92");
 		label_width = kl_text_width(app->text, label, strlen(label), 13U, 0);
+
+		/* The arrow alone when the title has no room beside the words. */
+		title_width = kl_text_width(app->text, title, strlen(title), 16U, 1);
+		if (title_width > room - label_width - 16) {
+			label = "\xe2\x86\x92";
+			label_width = kl_text_width(app->text, label, strlen(label), 13U, 0);
+		}
+
+		/* The link's place, and what it leaves the title. */
+		room -= label_width + 16;
 		rect.x = x + width - label_width - 8;
 		rect.y = y;
 		rect.width = label_width + 8;
@@ -746,6 +1304,9 @@ home_section(
 		(void)kl_text_draw(app->text, canvas, rect.x + 4, y + 16, label, strlen(label), 13U, 0, ink);
 		fm_ui_hit(app, &rect, FM_HIT_SHOW_ALL, link);
 	}
+
+	/* The title, cut short with an ellipsis beside the link in a narrow window. */
+	(void)kl_text_draw_fit(app->text, canvas, x + 4, y + 16, title, 16U, 1, room, FM_COLOR_TEXT);
 
 	/* The content starts under it. */
 	return y + 30;
@@ -848,7 +1409,7 @@ home_devices(
 		/* The volume, the name, and where it is or how to mount it. */
 		kl_icon_draw(canvas, KL_ICON_VOLUME, (float)rect.x + 14.0f, (float)rect.y + 12.0f, 40.0f, FM_COLOR_ACCENT);
 		(void)kl_text_draw_fit(app->text, canvas, rect.x + 14, rect.y + 70, device->name, 14U, 1, rect.width - 28, FM_COLOR_TEXT);
-		where = "Double-click to mount";
+		where = kl_tr("Double-click to mount");
 		if (device->mounted)
 			where = device->path;
 		(void)kl_text_draw_fit(app->text, canvas, rect.x + 64, rect.y + 36, where, 12U, 0, rect.width - 72, FM_COLOR_TEXT_SECONDARY);
@@ -883,6 +1444,7 @@ home_recents(
 	const char *empty;
 	const char *name;
 	int when_width;
+	int room;
 	int index;
 
 	/* Nothing opened yet. */
@@ -916,15 +1478,22 @@ home_recents(
 		entry.name = (char *)name;
 		entry.path = (char *)recent->path;
 		entry.mime = fm_mime_guess(name, S_IFREG);
+		entry.known = 1;
 		fm_grid_entry_icon(app, canvas, &entry, (float)rect.x + 8.0f, (float)rect.y + 6.0f, 32.0f);
 
-		/* Its name and where it is, and when it was opened at the right. */
+		/* When it was opened, at the right, where the row leaves the name room beside it. */
 		fm_time_text(recent->time, app->wall, when, sizeof(when));
 		when_width = kl_text_width(app->text, when, strlen(when), 12U, 0);
-		(void)kl_text_draw_fit(app->text, canvas, rect.x + 50, rect.y + 20, name, 14U, 0, rect.width - 80 - when_width, FM_COLOR_TEXT);
+		room = rect.width - 80 - when_width;
+		if (room >= HOME_RECENT_NAME_LEAST)
+			(void)kl_text_draw(app->text, canvas, rect.x + rect.width - 12 - when_width, rect.y + 27, when, strlen(when), 12U, 0, FM_COLOR_TEXT_SECONDARY);
+		else
+			room = rect.width - 62;
+
+		/* Its name and where it is, in the width left. */
+		(void)kl_text_draw_fit(app->text, canvas, rect.x + 50, rect.y + 20, name, 14U, 0, room, FM_COLOR_TEXT);
 		home_where(app, recent->path, where, sizeof(where));
-		(void)kl_text_draw_fit(app->text, canvas, rect.x + 50, rect.y + 36, where, 12U, 0, rect.width - 80 - when_width, FM_COLOR_TEXT_SECONDARY);
-		(void)kl_text_draw(app->text, canvas, rect.x + rect.width - 12 - when_width, rect.y + 27, when, strlen(when), 12U, 0, FM_COLOR_TEXT_SECONDARY);
+		(void)kl_text_draw_fit(app->text, canvas, rect.x + 50, rect.y + 36, where, 12U, 0, room, FM_COLOR_TEXT_SECONDARY);
 		fm_ui_hit(app, &rect, FM_HIT_RECENT, index);
 	}
 
@@ -1018,7 +1587,7 @@ home_where(
 
 	/* The home folder itself. */
 	if (folder[length] == '\0') {
-		snprintf(text, size, "Home");
+		snprintf(text, size, "%s", kl_tr("Home"));
 		return;
 	}
 
@@ -1083,4 +1652,25 @@ home_folders_file(
 		if (size > 0U)
 			path[0] = '\0';
 	}
+}
+
+/* Has a recent file selected and opened once the shown folder, still being read, is listed. */
+static void
+home_open_listed(
+	struct fm_app *app,
+	struct fm_tab *tab,
+	const char *file)
+{
+	/* The path to select, in the place of any a finished operation left; without memory only the folder is shown. */
+	fm_ui_select_drop(app);
+	app->select_paths = calloc(1U, sizeof(app->select_paths[0]));
+	if (app->select_paths == NULL)
+		return;
+	app->select_paths[0] = strdup(file);
+	if (app->select_paths[0] == NULL)
+		return;
+	app->select_count = 1U;
+
+	/* The item with the cursor opens once the folder is listed. */
+	tab->open_listed = 1;
 }

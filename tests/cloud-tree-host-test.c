@@ -1,0 +1,2278 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Host test suite for the pure cloud visible tree (tree.h) and change
+ * dependency ordering / patch coalescing (order.h).
+ */
+
+#include "userland/desktop/cloudsync/tree.h"
+#include "userland/desktop/cloudsync/order.h"
+#include "userland/desktop/cloudsync/names.h"
+
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#define TEST_FUZZ_SEEDS		200U
+#define TEST_FUZZ_STEPS		2000U
+#define TEST_POOL_MAX		24U
+#define TEST_PERF_ITEMS		300000U
+#define TEST_PERF_BIG_FOLDER	50000U
+#define TEST_PERF_CHANGES	100000U
+
+/*
+ * Simulated object state used by the slow rebuild-from-scratch reference model.
+ */
+struct ref_obj {
+	char id[48];
+	int has_item;
+	struct cl_item item;
+	struct cl_edit *edits;
+	uint64_t *seqs;
+	uint64_t *sizes;
+	int *sending;
+	unsigned *held;
+	size_t change_count;
+	int has_write;
+	struct cl_write write;
+
+	/* Computed local overlay state. */
+	int exists;
+	int removed_locally;
+	int has_local_content;
+	int local_name_priority;
+	unsigned kind;
+	uint64_t size;
+	int64_t modified;
+	int64_t created;
+	int read_only;
+	unsigned waiting;
+	char parent[48];
+	char name[128];
+	char version[64];
+	char url[128];
+	char replaces[48];
+	int suppressed[16];
+	int in_service_ring;
+	int replaced;
+	int visible;
+	char shown_parent[48];
+	char shown_name[256];
+};
+
+/*
+ * Complete state of one randomized test universe for slow vs fast verification.
+ */
+struct ref_world {
+	char root_id[16];
+	struct ref_obj objs[TEST_POOL_MAX];
+	char became_from[32][48];
+	char became_to[32][48];
+	size_t became_count;
+	uint64_t next_seq;
+};
+
+/*
+ * Total failed assertions across all test sections.
+ */
+static int test_failures;
+
+static void fail_msg(const char *section, const char *detail);
+static uint64_t rng_next(uint64_t *state);
+static double monotonic_sec(void);
+static char *xstrdup(const char *s);
+static void free_edit(struct cl_edit *e);
+static void clear_ref_obj(struct ref_obj *o);
+static void clear_ref_world(struct ref_world *w);
+static const char *ref_resolve(const struct ref_world *w, const char *id);
+static int ref_find_idx(const struct ref_world *w, const char *id);
+static void ref_compute_overlay_one(const struct ref_world *w, struct ref_obj *o);
+static void ref_solve_world(struct ref_world *w);
+static void test_tree_rules(void);
+static void test_tree_named_scenarios(void);
+static void test_tree_fuzz(uint64_t *rng);
+static void test_order_join_table(void);
+static void test_order_waits_and_early(void);
+static void test_order_queue_simulation(uint64_t *rng);
+static void test_performance(void);
+
+/*
+ * Runs all cloud-tree tests and prints the final PASS/FAIL line.
+ */
+int
+main(
+	int argc,
+	char **argv)
+{
+	uint64_t seed;
+	uint64_t rng;
+
+	/* Uses an explicit seed argument when provided for reproducible fuzzing. */
+	seed = 0x73eed147002bULL;
+	if (argc >= 2 && argv[1] != NULL && argv[1][0] != '\0')
+		seed = (uint64_t)strtoull(argv[1], NULL, 0);
+	if (seed == 0ULL)
+		seed = 1ULL;
+	rng = seed;
+	printf("cloud-tree: seed=0x%llx\n", (unsigned long long)seed);
+
+	/* Executes unit, named-scenario, randomized, simulation, and scale tests. */
+	test_failures = 0;
+	test_tree_rules();
+	test_tree_named_scenarios();
+	test_tree_fuzz(&rng);
+	test_order_join_table();
+	test_order_waits_and_early();
+	test_order_queue_simulation(&rng);
+	test_performance();
+
+	/* Reports final pass/fail line in the host-test convention. */
+	if (test_failures != 0) {
+		printf("cloud-tree: FAIL (%d)\n", test_failures);
+		return 1;
+	}
+
+	/* Succeeded: all tree and order checks passed. */
+	printf("cloud-tree: PASS\n");
+	return 0;
+}
+
+/* Records one test failure with section name and detail message. */
+static void
+fail_msg(
+	const char *section,
+	const char *detail)
+{
+	printf("FAIL [%s]: %s\n", section, detail);
+	test_failures++;
+}
+
+/* Generates a 64-bit xorshift* pseudo-random number. */
+static uint64_t
+rng_next(
+	uint64_t *state)
+{
+	uint64_t x;
+
+	x = *state;
+	x ^= x >> 12;
+	x ^= x << 25;
+	x ^= x >> 27;
+	*state = x;
+	return x * 0x2545f4914f6cdd1dULL;
+}
+
+/* Reads monotonic wall-clock seconds for performance measurements. */
+static double
+monotonic_sec(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+
+/* Duplicates a string for test fixtures. */
+static char *
+xstrdup(
+	const char *s)
+{
+	size_t len;
+	char *out;
+
+	if (s == NULL)
+		return NULL;
+	len = strlen(s);
+	out = malloc(len + 1U);
+	if (out != NULL)
+		memcpy(out, s, len + 1U);
+	return out;
+}
+
+/* Releases owned strings inside a test cl_edit. */
+static void
+free_edit(
+	struct cl_edit *e)
+{
+	unsigned i;
+
+	free(e->parent);
+	free(e->name);
+	free(e->version);
+	free(e->replaces);
+	free(e->replaces_version);
+	for (i = 0U; i < CL_SENT_MAX; i++) {
+		free(e->sent[i].parent);
+		free(e->sent[i].name);
+		free(e->sent[i].version);
+	}
+	memset(e, 0, sizeof(*e));
+}
+
+/* Clears one reference object's allocated data. */
+static void
+clear_ref_obj(
+	struct ref_obj *o)
+{
+	size_t i;
+
+	cl_item_clear(&o->item);
+	for (i = 0U; i < o->change_count; i++)
+		free_edit(&o->edits[i]);
+	free(o->edits);
+	free(o->seqs);
+	free(o->sizes);
+	free(o->sending);
+	free(o->held);
+	cl_write_clear(&o->write);
+	o->edits = NULL;
+	o->seqs = NULL;
+	o->sizes = NULL;
+	o->sending = NULL;
+	o->held = NULL;
+	o->change_count = 0U;
+	o->has_item = 0;
+	o->has_write = 0;
+}
+
+/* Clears all objects in the reference universe. */
+static void
+clear_ref_world(
+	struct ref_world *w)
+{
+	size_t i;
+
+	for (i = 0U; i < TEST_POOL_MAX; i++)
+		clear_ref_obj(&w->objs[i]);
+	memset(w, 0, sizeof(*w));
+}
+
+/* Resolves id through became mappings in the reference model. */
+static const char *
+ref_resolve(
+	const struct ref_world *w,
+	const char *id)
+{
+	const char *cur;
+	size_t step;
+	size_t i;
+
+	if (id == NULL)
+		return NULL;
+	cur = id;
+	for (step = 0U; step <= w->became_count; step++) {
+		int moved;
+
+		moved = 0;
+		for (i = 0U; i < w->became_count; i++) {
+			if (strcmp(w->became_from[i], cur) == 0) {
+				cur = w->became_to[i];
+				moved = 1;
+				break;
+			}
+		}
+		if (moved == 0)
+			return cur;
+	}
+	return cur;
+}
+
+/* Finds the index of resolved id in w->objs, or -1 if absent. */
+static int
+ref_find_idx(
+	const struct ref_world *w,
+	const char *id)
+{
+	const char *res;
+	size_t i;
+
+	res = ref_resolve(w, id);
+	if (res == NULL || res[0] == '\0')
+		return -1;
+	for (i = 0U; i < TEST_POOL_MAX; i++) {
+		if (strcmp(w->objs[i].id, res) == 0)
+			return (int)i;
+	}
+	return -1;
+}
+
+/* Computes one reference object's overlay while skipping suppressed moves. */
+static void
+ref_compute_overlay_one(
+	const struct ref_world *w,
+	struct ref_obj *o)
+{
+	size_t i;
+
+	o->exists = 0;
+	o->removed_locally = 0;
+	o->has_local_content = 0;
+	o->local_name_priority = 0;
+	o->kind = CL_FILE;
+	o->size = 0ULL;
+	o->modified = 0;
+	o->created = 0;
+	o->read_only = 0;
+	o->waiting = (o->change_count > 0U || o->has_write != 0) ? 1U : 0U;
+	o->parent[0] = '\0';
+	o->name[0] = '\0';
+	o->version[0] = '\0';
+	o->url[0] = '\0';
+	o->replaces[0] = '\0';
+
+	if (o->has_item != 0) {
+		o->exists = 1;
+		o->kind = o->item.kind;
+		o->size = o->item.size;
+		o->modified = o->item.modified;
+		o->created = o->item.created;
+		o->read_only = o->item.read_only;
+		if (o->item.parent != NULL)
+			snprintf(o->parent, sizeof(o->parent), "%s", ref_resolve(w, o->item.parent));
+		if (o->item.name != NULL)
+			snprintf(o->name, sizeof(o->name), "%s", o->item.name);
+		if (o->item.version != NULL)
+			snprintf(o->version, sizeof(o->version), "%s", o->item.version);
+		if (o->item.url != NULL)
+			snprintf(o->url, sizeof(o->url), "%s", o->item.url);
+	}
+
+	for (i = 0U; i < o->change_count; i++) {
+		const struct cl_edit *ed;
+
+		if (o->suppressed[i] != 0)
+			continue;
+		ed = &o->edits[i];
+		if (ed->op == CL_MAKE) {
+			o->exists = 1;
+			o->removed_locally = 0;
+			o->has_local_content = 1;
+			o->kind = ed->folder != 0 ? CL_FOLDER : CL_FILE;
+			o->size = o->sizes[i];
+			o->version[0] = '\0';
+			if (ed->version != NULL)
+				snprintf(o->version, sizeof(o->version), "%s", ed->version);
+			if (ed->modified >= 0)
+				o->modified = ed->modified;
+			if (ed->parent != NULL && ed->parent[0] != '\0')
+				snprintf(o->parent, sizeof(o->parent), "%s", ref_resolve(w, ed->parent));
+			if (ed->name != NULL && ed->name[0] != '\0') {
+				snprintf(o->name, sizeof(o->name), "%s", ed->name);
+				o->local_name_priority = 1;
+			}
+			if (ed->replaces != NULL && ed->replaces[0] != '\0')
+				snprintf(o->replaces, sizeof(o->replaces), "%s", ref_resolve(w, ed->replaces));
+		} else if (ed->op == CL_CONTENT) {
+			o->exists = 1;
+			o->removed_locally = 0;
+			o->has_local_content = 1;
+			o->size = o->sizes[i];
+			o->version[0] = '\0';
+			if (ed->version != NULL)
+				snprintf(o->version, sizeof(o->version), "%s", ed->version);
+			if (ed->modified >= 0)
+				o->modified = ed->modified;
+			if (ed->parent != NULL && ed->parent[0] != '\0')
+				snprintf(o->parent, sizeof(o->parent), "%s", ref_resolve(w, ed->parent));
+			if (ed->name != NULL && ed->name[0] != '\0') {
+				snprintf(o->name, sizeof(o->name), "%s", ed->name);
+				o->local_name_priority = 1;
+			}
+			if (ed->replaces != NULL && ed->replaces[0] != '\0')
+				snprintf(o->replaces, sizeof(o->replaces), "%s", ref_resolve(w, ed->replaces));
+		} else if (ed->op == CL_MOVE) {
+			if (ed->parent != NULL && ed->parent[0] != '\0')
+				snprintf(o->parent, sizeof(o->parent), "%s", ref_resolve(w, ed->parent));
+			if (ed->name != NULL && ed->name[0] != '\0') {
+				snprintf(o->name, sizeof(o->name), "%s", ed->name);
+				o->local_name_priority = 1;
+			}
+			if (o->exists != 0 && ed->modified >= 0)
+				o->modified = ed->modified;
+			if (ed->replaces != NULL && ed->replaces[0] != '\0')
+				snprintf(o->replaces, sizeof(o->replaces), "%s", ref_resolve(w, ed->replaces));
+		} else if (ed->op == CL_REMOVE) {
+			o->exists = 0;
+			o->removed_locally = 1;
+			o->has_local_content = 0;
+			o->local_name_priority = 0;
+			o->replaces[0] = '\0';
+		}
+	}
+
+	if (o->has_write != 0) {
+		int base_empty;
+
+		o->exists = 1;
+		o->removed_locally = 0;
+		o->has_local_content = 1;
+		o->version[0] = '\0';
+		if (o->write.modified >= 0)
+			o->modified = o->write.modified;
+		base_empty = (o->write.base == NULL || o->write.base[0] == '\0') ? 1 : 0;
+		if (base_empty != 0) {
+			if (o->write.parent != NULL && o->write.parent[0] != '\0')
+				snprintf(o->parent, sizeof(o->parent), "%s", ref_resolve(w, o->write.parent));
+			if (o->write.name != NULL && o->write.name[0] != '\0') {
+				snprintf(o->name, sizeof(o->name), "%s", o->write.name);
+				o->local_name_priority = 1;
+			}
+		} else {
+			if (o->parent[0] == '\0' && o->write.parent != NULL && o->write.parent[0] != '\0')
+				snprintf(o->parent, sizeof(o->parent), "%s", ref_resolve(w, o->write.parent));
+			if (o->name[0] == '\0' && o->write.name != NULL && o->write.name[0] != '\0') {
+				snprintf(o->name, sizeof(o->name), "%s", o->write.name);
+				o->local_name_priority = 1;
+			}
+		}
+		if (o->write.replaces != NULL && o->write.replaces[0] != '\0')
+			snprintf(o->replaces, sizeof(o->replaces), "%s", ref_resolve(w, o->write.replaces));
+	}
+
+	if (o->exists == 0)
+		o->replaces[0] = '\0';
+}
+
+/* Recomputes visibility, cycles, and shown names for the entire reference universe. */
+static void
+ref_solve_world(
+	struct ref_world *w)
+{
+	size_t i;
+	size_t j;
+	int changed;
+
+	for (i = 0U; i < TEST_POOL_MAX; i++) {
+		memset(w->objs[i].suppressed, 0, sizeof(w->objs[i].suppressed));
+		w->objs[i].in_service_ring = 0;
+		ref_compute_overlay_one(w, &w->objs[i]);
+	}
+
+	/* Recomputes replacements, breaks local MOVE cycles, and marks service rings. */
+	do {
+		changed = 0;
+		for (i = 0U; i < TEST_POOL_MAX; i++)
+			w->objs[i].replaced = 0;
+		for (i = 0U; i < TEST_POOL_MAX; i++) {
+			if (w->objs[i].exists != 0 && w->objs[i].replaces[0] != '\0') {
+				int ridx;
+
+				ridx = ref_find_idx(w, w->objs[i].replaces);
+				if (ridx >= 0)
+					w->objs[ridx].replaced = 1;
+			}
+		}
+
+		for (i = 0U; i < TEST_POOL_MAX; i++) {
+			int visited[TEST_POOL_MAX];
+			int path[TEST_POOL_MAX];
+			size_t plen;
+			int cur;
+
+			if (w->objs[i].exists == 0 || w->objs[i].replaced != 0)
+				continue;
+			memset(visited, 0, sizeof(visited));
+			plen = 0U;
+			cur = (int)i;
+			while (cur >= 0 && w->objs[cur].exists != 0 && w->objs[cur].replaced == 0) {
+				if (visited[cur] != 0) {
+					size_t cs;
+					int best_o;
+					size_t best_c;
+					uint64_t best_seq;
+
+					cs = 0U;
+					while (path[cs] != cur)
+						cs++;
+					best_o = -1;
+					best_c = 0U;
+					best_seq = 0ULL;
+					for (; cs < plen; cs++) {
+						int node_idx;
+						size_t ci;
+
+						node_idx = path[cs];
+						for (ci = 0U; ci < w->objs[node_idx].change_count; ci++) {
+							if (w->objs[node_idx].edits[ci].op == CL_MOVE &&
+							    w->objs[node_idx].suppressed[ci] == 0) {
+								if (best_o < 0 || w->objs[node_idx].seqs[ci] > best_seq) {
+									best_o = node_idx;
+									best_c = ci;
+									best_seq = w->objs[node_idx].seqs[ci];
+								}
+							}
+						}
+					}
+					if (best_o >= 0) {
+						w->objs[best_o].suppressed[best_c] = 1;
+						ref_compute_overlay_one(w, &w->objs[best_o]);
+						changed = 1;
+					} else {
+						cs = 0U;
+						while (path[cs] != cur)
+							cs++;
+						for (; cs < plen; cs++)
+							w->objs[path[cs]].in_service_ring = 1;
+					}
+					break;
+				}
+				visited[cur] = 1;
+				path[plen++] = cur;
+				if (strcmp(w->objs[cur].parent, w->root_id) == 0)
+					break;
+				cur = ref_find_idx(w, w->objs[cur].parent);
+			}
+			if (changed != 0)
+				break;
+		}
+	} while (changed != 0);
+
+	/* Computes shown_parent for every object using Rules 1-3. */
+	for (i = 0U; i < TEST_POOL_MAX; i++) {
+		struct ref_obj *o;
+		int cur;
+		int seen[TEST_POOL_MAX];
+		int reached_root;
+		int hit_removed;
+		int under_local;
+
+		o = &w->objs[i];
+		o->visible = 0;
+		o->shown_parent[0] = '\0';
+		o->shown_name[0] = '\0';
+		if (o->exists == 0 || o->replaced != 0)
+			continue;
+
+		memset(seen, 0, sizeof(seen));
+		reached_root = 0;
+		under_local = 0;
+		hit_removed = o->removed_locally;
+		if (strcmp(o->parent, w->root_id) == 0) {
+			reached_root = 1;
+		} else {
+			cur = ref_find_idx(w, o->parent);
+			while (cur >= 0) {
+				if (seen[cur] != 0) {
+					under_local = 0;
+					break;
+				}
+				seen[cur] = 1;
+				if (w->objs[cur].removed_locally != 0) {
+					hit_removed = 1;
+					break;
+				}
+				if (w->objs[cur].exists == 0 ||
+				    w->objs[cur].replaced != 0 ||
+				    w->objs[cur].in_service_ring != 0)
+					break;
+				if (w->objs[cur].has_local_content != 0)
+					under_local = 1;
+				if (strcmp(w->objs[cur].parent, w->root_id) == 0) {
+					reached_root = 1;
+					break;
+				}
+				cur = ref_find_idx(w, w->objs[cur].parent);
+			}
+		}
+
+		if (reached_root != 0 || (hit_removed == 0 && under_local != 0)) {
+			o->visible = 1;
+			memcpy(o->shown_parent, o->parent, sizeof(o->shown_parent));
+		} else if (hit_removed == 0 && o->has_local_content != 0) {
+			o->visible = 1;
+			memcpy(o->shown_parent, w->root_id, sizeof(w->root_id));
+		}
+	}
+
+	/* Disambiguates visible names within each folder independently. */
+	for (i = 0U; i <= TEST_POOL_MAX; i++) {
+		const char *folder_id;
+		size_t members[TEST_POOL_MAX];
+		char base_names[TEST_POOL_MAX][256];
+		char final_names[TEST_POOL_MAX][256];
+		size_t mcount;
+
+		if (i == TEST_POOL_MAX) {
+			folder_id = w->root_id;
+		} else {
+			if (w->objs[i].visible == 0)
+				continue;
+			folder_id = w->objs[i].id;
+		}
+
+		mcount = 0U;
+		for (j = 0U; j < TEST_POOL_MAX; j++) {
+			if (w->objs[j].visible != 0 && strcmp(w->objs[j].shown_parent, folder_id) == 0)
+				members[mcount++] = j;
+		}
+		if (mcount == 0U)
+			continue;
+
+		for (j = 0U; j < mcount; j++) {
+			char shown_buf[256];
+			const struct ref_obj *mo;
+
+			mo = &w->objs[members[j]];
+			cl_name_shown(mo->name, mo->id, shown_buf);
+			if (mo->kind == CL_DOCUMENT || mo->kind == CL_SHORTCUT)
+				cl_name_link(shown_buf, base_names[j]);
+			else
+				snprintf(base_names[j], sizeof(base_names[j]), "%s", shown_buf);
+			final_names[j][0] = '\0';
+		}
+
+		/* Sorts members by (base_name, local_prio desc, created asc, id asc). */
+		for (j = 0U; j < mcount; j++) {
+			size_t k;
+
+			for (k = j + 1U; k < mcount; k++) {
+				const struct ref_obj *a;
+				const struct ref_obj *b;
+				int swap;
+				int cmp;
+
+				a = &w->objs[members[j]];
+				b = &w->objs[members[k]];
+				swap = 0;
+				cmp = strcmp(base_names[j], base_names[k]);
+				if (cmp > 0) {
+					swap = 1;
+				} else if (cmp == 0) {
+					if (a->local_name_priority != b->local_name_priority) {
+						if (b->local_name_priority > a->local_name_priority)
+							swap = 1;
+					} else if (a->created != b->created) {
+						if (b->created < a->created)
+							swap = 1;
+					} else if (strcmp(b->id, a->id) < 0) {
+						swap = 1;
+					}
+				}
+				if (swap != 0) {
+					size_t tmp_m;
+					char tmp_n[256];
+
+					tmp_m = members[j];
+					members[j] = members[k];
+					members[k] = tmp_m;
+					memcpy(tmp_n, base_names[j], 256U);
+					memcpy(base_names[j], base_names[k], 256U);
+					memcpy(base_names[k], tmp_n, 256U);
+				}
+			}
+		}
+
+		for (j = 0U; j < mcount; j++) {
+			if (j == 0U || strcmp(base_names[j], base_names[j - 1U]) != 0)
+				memcpy(final_names[j], base_names[j], 256U);
+		}
+
+		for (j = 0U; j < mcount; j++) {
+			static const unsigned steps[3] = { 4U, 8U, 16U };
+			unsigned s;
+			unsigned seq;
+			int done;
+
+			if (final_names[j][0] != '\0')
+				continue;
+			done = 0;
+			for (s = 0U; s < 3U; s++) {
+				char cand[256];
+				size_t k;
+				int clash;
+
+				cl_name_numbered(base_names[j], w->objs[members[j]].id, steps[s], cand);
+				clash = 0;
+				for (k = 0U; k < mcount; k++) {
+					if (final_names[k][0] != '\0' && strcmp(final_names[k], cand) == 0) {
+						clash = 1;
+						break;
+					}
+				}
+				if (clash == 0) {
+					memcpy(final_names[j], cand, 256U);
+					done = 1;
+					break;
+				}
+			}
+			if (done == 0) {
+				char cand16[256];
+
+				cl_name_numbered(base_names[j], w->objs[members[j]].id, 16U, cand16);
+				for (seq = 2U; ; seq++) {
+					char tag[24];
+					char cand[256];
+					size_t k;
+					int clash;
+
+					snprintf(tag, sizeof(tag), "%u", seq);
+					cl_name_beside(cand16, w->objs[members[j]].kind == CL_FOLDER ? 1 : 0, tag, cand);
+					clash = 0;
+					for (k = 0U; k < mcount; k++) {
+						if (final_names[k][0] != '\0' && strcmp(final_names[k], cand) == 0) {
+							clash = 1;
+							break;
+						}
+					}
+					if (clash == 0) {
+						memcpy(final_names[j], cand, 256U);
+						break;
+					}
+				}
+			}
+		}
+
+		for (j = 0U; j < mcount; j++)
+			memcpy(w->objs[members[j]].shown_name, final_names[j], 256U);
+	}
+}
+
+/* Tests tree visibility Rules 1-4, overlay precedence, and collision disambiguation. */
+static void
+test_tree_rules(void)
+{
+	struct cl_tree *tree;
+	struct cl_item item;
+	struct cl_edit ed;
+	struct cl_change ch[2];
+	struct cl_write wr;
+	struct cl_seen seen;
+	char buf[256];
+	int err;
+
+	tree = NULL;
+	err = cl_tree_new("root-1", 5ULL, &tree);
+	if (err != 0 || tree == NULL) {
+		fail_msg("tree_rules", "cl_tree_new failed");
+		return;
+	}
+
+	/* Root is node 1 and path "/". */
+	if (cl_tree_node(tree, 1ULL, &seen) != 0 || strcmp(seen.object, "root-1") != 0)
+		fail_msg("tree_rules", "root node 1 lookup failed");
+	if (cl_tree_path(tree, "root-1", buf, sizeof(buf)) != 0 || strcmp(buf, "/") != 0)
+		fail_msg("tree_rules", "root path mismatch");
+
+	/* Rule 1 & 2: hidden parent hides service item, promotes CONTENT/MAKE/write unless local REMOVE. */
+	memset(&item, 0, sizeof(item));
+	item.parent = "missing-dir";
+	item.name = "svc-only.txt";
+	item.kind = CL_FILE;
+	item.size = 10ULL;
+	if (cl_tree_put(tree, "f-svc", &item, NULL, 0U, NULL) != 0)
+		fail_msg("tree_rules", "put f-svc failed");
+	if (cl_tree_get(tree, "f-svc", &seen) != ENOENT)
+		fail_msg("tree_rules", "service orphan should not be visible");
+
+	memset(&ed, 0, sizeof(ed));
+	ed.op = CL_CONTENT;
+	ed.version = "v2";
+	ch[0].seq = 1ULL;
+	ch[0].object = "f-orphan-edit";
+	ch[0].edit = &ed;
+	ch[0].size = 20ULL;
+	ch[0].sending = 0;
+	ch[0].held = 0U;
+	item.name = "edited-orphan.txt";
+	if (cl_tree_put(tree, "f-orphan-edit", &item, ch, 1U, NULL) != 0)
+		fail_msg("tree_rules", "put f-orphan-edit failed");
+	if (cl_tree_get(tree, "f-orphan-edit", &seen) != 0 || strcmp(seen.parent, "root-1") != 0)
+		fail_msg("tree_rules", "Rule 2 failed to promote orphan with CONTENT to top");
+	if ((seen.node >> 32) != 5ULL || (uint32_t)seen.node < 2U)
+		fail_msg("tree_rules", "node high half or sequence wrong");
+
+	/* Rule 2 exception: parent removed locally suppresses children even with CONTENT. */
+	memset(&item, 0, sizeof(item));
+	item.parent = "root-1";
+	item.name = "rem-dir";
+	item.kind = CL_FOLDER;
+	memset(&ed, 0, sizeof(ed));
+	ed.op = CL_REMOVE;
+	ed.folder = 1;
+	ch[0].seq = 2ULL;
+	ch[0].object = "rem-dir";
+	ch[0].edit = &ed;
+	ch[0].size = 0ULL;
+	if (cl_tree_put(tree, "rem-dir", &item, ch, 1U, NULL) != 0)
+		fail_msg("tree_rules", "put rem-dir failed");
+
+	memset(&item, 0, sizeof(item));
+	item.parent = "rem-dir";
+	item.name = "child.txt";
+	item.kind = CL_FILE;
+	memset(&ed, 0, sizeof(ed));
+	ed.op = CL_CONTENT;
+	ed.version = "v3";
+	ch[0].seq = 3ULL;
+	ch[0].object = "rem-child";
+	ch[0].edit = &ed;
+	ch[0].size = 30ULL;
+	if (cl_tree_put(tree, "rem-child", &item, ch, 1U, NULL) != 0)
+		fail_msg("tree_rules", "put rem-child failed");
+	if (cl_tree_get(tree, "rem-child", &seen) != ENOENT)
+		fail_msg("tree_rules", "Rule 2 exception failed for child under locally removed parent");
+
+	/* Rule 4: .url link, local priority, created order, and collision against literal numbered name. */
+	memset(&item, 0, sizeof(item));
+	item.parent = "root-1";
+	item.name = "Doc";
+	item.kind = CL_DOCUMENT;
+	item.url = "https://example.com/doc";
+	item.read_only = 1;
+	if (cl_tree_put(tree, "doc-1", &item, NULL, 0U, NULL) != 0)
+		fail_msg("tree_rules", "put doc-1 failed");
+	if (cl_tree_get(tree, "doc-1", &seen) != 0 || strcmp(seen.name, "Doc.url") != 0)
+		fail_msg("tree_rules", "CL_DOCUMENT .url suffix mismatch");
+
+	memset(&item, 0, sizeof(item));
+	item.parent = "root-1";
+	item.name = "map.pdf";
+	item.kind = CL_FILE;
+	item.created = 10;
+	if (cl_tree_put(tree, "id-first", &item, NULL, 0U, NULL) != 0)
+		fail_msg("tree_rules", "put id-first failed");
+
+	item.created = 20;
+	if (cl_tree_put(tree, "id-second", &item, NULL, 0U, NULL) != 0)
+		fail_msg("tree_rules", "put id-second failed");
+
+	/* Literal file with the exact 4-digit numbered name of id-second forces id-second to 8 digits. */
+	cl_name_numbered("map.pdf", "id-second", 4U, buf);
+	item.name = buf;
+	item.created = 100;
+	if (cl_tree_put(tree, "id-literal", &item, NULL, 0U, NULL) != 0)
+		fail_msg("tree_rules", "put id-literal failed");
+
+	if (cl_tree_get(tree, "id-literal", &seen) != 0 || strcmp(seen.name, buf) != 0)
+		fail_msg("tree_rules", "literal numbered name was unexpectedly altered");
+	cl_name_numbered("map.pdf", "id-second", 8U, buf);
+	if (cl_tree_get(tree, "id-second", &seen) != 0 || strcmp(seen.name, buf) != 0)
+		fail_msg("tree_rules", "colliding numbered name did not advance to 8 digits");
+
+	/* Local MAKE/MOVE/write name beats older service item on collision. */
+	memset(&wr, 0, sizeof(wr));
+	wr.file = 10ULL;
+	wr.object = "id-third";
+	wr.base = "";
+	wr.parent = "root-1";
+	wr.name = "map.pdf";
+	wr.modified = 500;
+	if (cl_tree_put(tree, "id-third", NULL, NULL, 0U, &wr) != 0)
+		fail_msg("tree_rules", "put id-third write failed");
+	if (cl_tree_get(tree, "id-third", &seen) != 0 || strcmp(seen.name, "map.pdf") != 0)
+		fail_msg("tree_rules", "local write name did not take bare name priority");
+
+	cl_tree_free(tree);
+}
+
+/* Tests folder_became_real, forked_keeps_both, folder_given_up, removed_there_while_written, and rings. */
+static void
+test_tree_named_scenarios(void)
+{
+	struct cl_tree *tree;
+	struct cl_tree *rebuilt;
+	struct cl_order_view view;
+	struct cl_order *order;
+	struct cl_item item;
+	struct cl_edit ed;
+	struct cl_edit ed2;
+	struct cl_change ch;
+	struct cl_write wr;
+	struct cl_seen seen;
+	uint64_t child_nodes[20];
+	char id_buf[32];
+	char name_buf[32];
+	size_t i;
+
+	/* folder_became_real: 1 new folder + 20 children (with subfolder) -> became -> same nodes & paths. */
+	if (cl_tree_new("root", 1ULL, &tree) != 0) {
+		fail_msg("folder_became_real", "tree_new failed");
+		return;
+	}
+	view.at = cl_tree_service_at;
+	view.holder = cl_tree_service_holder;
+	view.inside = cl_tree_service_inside;
+	view.context = tree;
+	if (cl_order_new(&view, &order) != 0) {
+		cl_tree_free(tree);
+		fail_msg("folder_became_real", "order_new failed");
+		return;
+	}
+
+	memset(&ed, 0, sizeof(ed));
+	ed.op = CL_MAKE;
+	ed.folder = 1;
+	ed.parent = "root";
+	ed.name = "newdir";
+	ch.seq = 1ULL;
+	ch.object = "new-dir-1";
+	ch.edit = &ed;
+	ch.size = 0ULL;
+	ch.sending = 0;
+	ch.held = 0U;
+	(void)cl_tree_put(tree, "new-dir-1", NULL, &ch, 1U, NULL);
+	(void)cl_order_put(order, &ch);
+
+	memset(&ed2, 0, sizeof(ed2));
+	ed2.op = CL_MAKE;
+	ed2.folder = 1;
+	ed2.parent = "new-dir-1";
+	ed2.name = "sub";
+	ch.seq = 2ULL;
+	ch.object = "new-sub-1";
+	ch.edit = &ed2;
+	(void)cl_tree_put(tree, "new-sub-1", NULL, &ch, 1U, NULL);
+	(void)cl_order_put(order, &ch);
+
+	for (i = 0U; i < 20U; i++) {
+		snprintf(id_buf, sizeof(id_buf), "new-ch-%zu", i);
+		snprintf(name_buf, sizeof(name_buf), "f-%02zu.txt", i);
+		memset(&ed2, 0, sizeof(ed2));
+		ed2.op = CL_MAKE;
+		ed2.folder = 0;
+		ed2.parent = (i < 10U) ? "new-dir-1" : "new-sub-1";
+		ed2.name = name_buf;
+		ed2.version = "v1";
+		ch.seq = 3ULL + (uint64_t)i;
+		ch.object = id_buf;
+		ch.edit = &ed2;
+		ch.size = 100ULL + (uint64_t)i;
+		(void)cl_tree_put(tree, id_buf, NULL, &ch, 1U, NULL);
+		(void)cl_order_put(order, &ch);
+		if (cl_tree_get(tree, id_buf, &seen) != 0)
+			fail_msg("folder_became_real", "child missing before became");
+		child_nodes[i] = seen.node;
+	}
+
+	if (cl_tree_became(tree, "new-dir-1", "real-dir-1") != 0 ||
+	    cl_order_became(order, "new-dir-1", "real-dir-1") != 0)
+		fail_msg("folder_became_real", "became failed");
+	cl_order_drop(order, 1ULL);
+	memset(&item, 0, sizeof(item));
+	item.parent = "root";
+	item.name = "newdir";
+	item.kind = CL_FOLDER;
+	(void)cl_tree_put(tree, "real-dir-1", &item, NULL, 0U, NULL);
+	/* Putting old new-dir-1 with NULL must be a no-op and not erase real-dir-1. */
+	if (cl_tree_put(tree, "new-dir-1", NULL, NULL, 0U, NULL) != 0)
+		fail_msg("folder_became_real", "put on old name failed");
+	if (cl_tree_get(tree, "real-dir-1", &seen) != 0)
+		fail_msg("folder_became_real", "real-dir-1 vanished");
+
+	for (i = 0U; i < 20U; i++) {
+		char pbuf[256];
+
+		snprintf(id_buf, sizeof(id_buf), "new-ch-%zu", i);
+		if (cl_tree_get(tree, id_buf, &seen) != 0 || seen.node != child_nodes[i])
+			fail_msg("folder_became_real", "child node changed after became");
+		if (cl_tree_path(tree, id_buf, pbuf, sizeof(pbuf)) != 0 ||
+		    (i < 10U && strncmp(pbuf, "/newdir/f-", 10U) != 0) ||
+		    (i >= 10U && strncmp(pbuf, "/newdir/sub/f-", 14U) != 0))
+			fail_msg("folder_became_real", "child path escaped to top");
+	}
+
+	/* Adds a folder REMOVE on real-dir-1 and verifies waits sees children under old parent. */
+	memset(&ed2, 0, sizeof(ed2));
+	ed2.op = CL_REMOVE;
+	ed2.folder = 1;
+	ch.seq = 50ULL;
+	ch.object = "real-dir-1";
+	ch.edit = &ed2;
+	ch.size = 0ULL;
+	(void)cl_order_put(order, &ch);
+	if (cl_order_waits(order, 50ULL) == 0ULL)
+		fail_msg("folder_became_real", "folder REMOVE missed child whose patch still named new-dir-1");
+
+	/* cl_tree_again + rebuild from fresh tree (became loaded first) produce identical paths. */
+	cl_tree_again(tree);
+	(void)cl_tree_put(tree, "real-dir-1", &item, NULL, 0U, NULL);
+	if (cl_tree_again_end(tree) != 0)
+		fail_msg("folder_became_real", "again_end failed");
+	if (cl_tree_get(tree, "real-dir-1", &seen) != 0)
+		fail_msg("folder_became_real", "real-dir-1 lost on again");
+
+	if (cl_tree_new("root", 1ULL, &rebuilt) == 0) {
+		(void)cl_tree_became(rebuilt, "new-dir-1", "real-dir-1");
+		(void)cl_tree_put(rebuilt, "real-dir-1", &item, NULL, 0U, NULL);
+		if (cl_tree_get(rebuilt, "new-dir-1", &seen) != 0 ||
+		    strcmp(seen.object, "real-dir-1") != 0)
+			fail_msg("folder_became_real", "rebuilt became lookup failed");
+		cl_tree_free(rebuilt);
+	}
+	cl_order_free(order);
+	cl_tree_free(tree);
+
+	/* forked_keeps_both: forked transfers old node to fresh and renumbers object. */
+	if (cl_tree_new("root", 1ULL, &tree) == 0) {
+		uint64_t orig_node;
+
+		memset(&item, 0, sizeof(item));
+		item.parent = "root";
+		item.name = "shared.txt";
+		item.kind = CL_FILE;
+		(void)cl_tree_put(tree, "srv-1", &item, NULL, 0U, NULL);
+		(void)cl_tree_get(tree, "srv-1", &seen);
+		orig_node = seen.node;
+
+		memset(&ed, 0, sizeof(ed));
+		ed.op = CL_MAKE;
+		ed.parent = "root";
+		ed.name = "shared (conflict).txt";
+		ch.seq = 1ULL;
+		ch.object = "new-fork-1";
+		ch.edit = &ed;
+		ch.size = 50ULL;
+		(void)cl_tree_put(tree, "new-fork-1", NULL, &ch, 1U, NULL);
+		if (cl_tree_forked(tree, "srv-1", "new-fork-1") != 0)
+			fail_msg("forked_keeps_both", "cl_tree_forked failed");
+		if (cl_tree_node(tree, orig_node, &seen) != 0 ||
+		    strcmp(seen.object, "new-fork-1") != 0)
+			fail_msg("forked_keeps_both", "old node did not point to fresh");
+		if (cl_tree_get(tree, "srv-1", &seen) != 0 || seen.node == orig_node)
+			fail_msg("forked_keeps_both", "srv-1 did not get a new node");
+		cl_tree_free(tree);
+	}
+
+	/* folder_given_up: discarding parent MAKE promotes child to top and waits returns 0. */
+	if (cl_tree_new("root", 1ULL, &tree) == 0) {
+		view.context = tree;
+		(void)cl_order_new(&view, &order);
+		memset(&ed, 0, sizeof(ed));
+		ed.op = CL_MAKE;
+		ed.parent = "new-gone-dir";
+		ed.name = "orphan.txt";
+		ed.version = "v1";
+		ch.seq = 10ULL;
+		ch.object = "new-orphan";
+		ch.edit = &ed;
+		ch.size = 12ULL;
+		(void)cl_tree_put(tree, "new-orphan", NULL, &ch, 1U, NULL);
+		(void)cl_order_put(order, &ch);
+		if (cl_tree_get(tree, "new-orphan", &seen) != 0 ||
+		    strcmp(seen.parent, "root") != 0)
+			fail_msg("folder_given_up", "orphan child not visible at top");
+		if (cl_order_waits(order, 10ULL) != 0ULL)
+			fail_msg("folder_given_up", "waits did not return 0 when parent MAKE is absent");
+
+		/* A folder made in the same place shows at the top with its own child in it, not beside it. */
+		ed.folder = 1;
+		ed.name = "kept";
+		ch.seq = 11ULL;
+		ch.object = "new-kept";
+		(void)cl_tree_put(tree, "new-kept", NULL, &ch, 1U, NULL);
+		ed.folder = 0;
+		ed.parent = "new-kept";
+		ed.name = "inside.txt";
+		ch.seq = 12ULL;
+		ch.object = "new-inside";
+		(void)cl_tree_put(tree, "new-inside", NULL, &ch, 1U, NULL);
+		if (cl_tree_get(tree, "new-inside", &seen) != 0 || strcmp(seen.parent, "new-kept") != 0 ||
+		    cl_tree_below(tree, "new-inside", "new-kept") != 1)
+			fail_msg("folder_given_up", "child of a folder at the top is not shown in it");
+		cl_order_free(order);
+		cl_tree_free(tree);
+	}
+
+	/* removed_there_while_written: fallback location, and MOVE name when renamed. */
+	if (cl_tree_new("root", 1ULL, &tree) == 0) {
+		memset(&wr, 0, sizeof(wr));
+		wr.file = 7ULL;
+		wr.object = "srv-w";
+		wr.base = "v1";
+		wr.parent = "root";
+		wr.name = "fallback.txt";
+		wr.modified = 99;
+		(void)cl_tree_put(tree, "srv-w", NULL, NULL, 0U, &wr);
+		if (cl_tree_get(tree, "srv-w", &seen) != 0 ||
+		    strcmp(seen.name, "fallback.txt") != 0)
+			fail_msg("removed_there_while_written", "write fallback name not shown");
+
+		memset(&ed, 0, sizeof(ed));
+		ed.op = CL_MOVE;
+		ed.name = "moved-name.txt";
+		ch.seq = 1ULL;
+		ch.object = "srv-w";
+		ch.edit = &ed;
+		ch.size = 0ULL;
+		(void)cl_tree_put(tree, "srv-w", NULL, &ch, 1U, &wr);
+		if (cl_tree_get(tree, "srv-w", &seen) != 0 ||
+		    strcmp(seen.name, "moved-name.txt") != 0)
+			fail_msg("removed_there_while_written", "MOVE name did not override write fallback");
+		cl_tree_free(tree);
+	}
+
+	/* rings: 6 ring configurations including 2-node, 3-node, self, below, CONTENT, and local MOVE. */
+	if (cl_tree_new("root", 1ULL, &tree) == 0) {
+		memset(&item, 0, sizeof(item));
+		item.kind = CL_FOLDER;
+
+		/* 2-node service ring: A <-> B */
+		item.parent = "rB";
+		item.name = "rA";
+		(void)cl_tree_put(tree, "rA", &item, NULL, 0U, NULL);
+		item.parent = "rA";
+		item.name = "rB";
+		(void)cl_tree_put(tree, "rB", &item, NULL, 0U, NULL);
+
+		/* 3-node service ring: C -> D -> E -> C */
+		item.parent = "rD";
+		item.name = "rC";
+		(void)cl_tree_put(tree, "rC", &item, NULL, 0U, NULL);
+		item.parent = "rE";
+		item.name = "rD";
+		(void)cl_tree_put(tree, "rD", &item, NULL, 0U, NULL);
+		item.parent = "rC";
+		item.name = "rE";
+		(void)cl_tree_put(tree, "rE", &item, NULL, 0U, NULL);
+
+		/* Self-parent ring: S -> S */
+		item.parent = "rS";
+		item.name = "rS";
+		(void)cl_tree_put(tree, "rS", &item, NULL, 0U, NULL);
+
+		/* Subfolder below ring, and CONTENT inside ring. */
+		item.parent = "rA";
+		item.name = "below";
+		(void)cl_tree_put(tree, "rBelow", &item, NULL, 0U, NULL);
+
+		item.kind = CL_FILE;
+		item.parent = "rBelow";
+		item.name = "edited.txt";
+		memset(&ed, 0, sizeof(ed));
+		ed.op = CL_CONTENT;
+		ed.version = "v2";
+		ch.seq = 1ULL;
+		ch.object = "rEdit";
+		ch.edit = &ed;
+		ch.size = 42ULL;
+		(void)cl_tree_put(tree, "rEdit", &item, &ch, 1U, NULL);
+
+		if (cl_tree_get(tree, "rA", &seen) != ENOENT ||
+		    cl_tree_get(tree, "rC", &seen) != ENOENT ||
+		    cl_tree_get(tree, "rS", &seen) != ENOENT ||
+		    cl_tree_get(tree, "rBelow", &seen) != ENOENT)
+			fail_msg("rings", "service-only ring items should be hidden");
+		if (cl_tree_get(tree, "rEdit", &seen) != 0 ||
+		    strcmp(seen.parent, "root") != 0)
+			fail_msg("rings", "CONTENT below service-only ring should appear at top");
+		if (cl_tree_below(tree, "rEdit", "rA") != 0)
+			fail_msg("rings", "cl_tree_below failed on ring");
+
+		/* Local MOVE cycle: M1 under root, M2 under M1, local MOVE moves M1 under M2. */
+		item.kind = CL_FOLDER;
+		item.parent = "root";
+		item.name = "M1";
+		memset(&ed, 0, sizeof(ed));
+		ed.op = CL_MOVE;
+		ed.parent = "M2";
+		ch.seq = 9ULL;
+		ch.object = "M1";
+		ch.edit = &ed;
+		ch.size = 0ULL;
+		(void)cl_tree_put(tree, "M1", &item, &ch, 1U, NULL);
+		item.parent = "M1";
+		item.name = "M2";
+		(void)cl_tree_put(tree, "M2", &item, NULL, 0U, NULL);
+		if (cl_tree_get(tree, "M1", &seen) != 0 ||
+		    strcmp(seen.parent, "root") != 0 ||
+		    cl_tree_get(tree, "M2", &seen) != 0 ||
+		    strcmp(seen.parent, "M1") != 0)
+			fail_msg("rings", "local MOVE cycle was not broken to item parent");
+
+		cl_tree_free(tree);
+	}
+}
+
+/* Compares cl_tree against slow reference rebuilds across 200 seeds x 2,000 steps. */
+static void
+test_tree_fuzz(
+	uint64_t *rng)
+{
+	static struct ref_world world;
+	unsigned seed_idx;
+	unsigned step;
+	size_t i;
+
+	for (seed_idx = 0U; seed_idx < TEST_FUZZ_SEEDS; seed_idx++) {
+		struct cl_tree *tree;
+		size_t pool_n;
+
+		clear_ref_world(&world);
+		snprintf(world.root_id, sizeof(world.root_id), "root");
+		world.next_seq = 1ULL;
+		pool_n = 14U;
+		for (i = 0U; i < pool_n; i++) {
+			if (i < 4U)
+				snprintf(world.objs[i].id, sizeof(world.objs[i].id), "new-%zu", i);
+			else
+				snprintf(world.objs[i].id, sizeof(world.objs[i].id), "id-%zu", i);
+		}
+
+		if (cl_tree_new(world.root_id, 2ULL, &tree) != 0) {
+			fail_msg("tree_fuzz", "tree_new failed");
+			return;
+		}
+
+		for (step = 0U; step < TEST_FUZZ_STEPS; step++) {
+			size_t idx;
+			struct ref_obj *o;
+			unsigned act;
+			int sync_obj;
+
+			idx = (size_t)(rng_next(rng) % pool_n);
+			o = &world.objs[idx];
+			act = (unsigned)(rng_next(rng) % 100U);
+			sync_obj = 1;
+
+			if (act < 28U) {
+				/* Add or update service item (including rings). */
+				static const char *const names[6] = {
+					"alpha.txt", "Alpha.txt", "beta", "doc", "gamma.url", "alpha (dead).txt"
+				};
+				size_t p_choice;
+
+				cl_item_clear(&o->item);
+				o->has_item = 1;
+				p_choice = (size_t)(rng_next(rng) % (pool_n + 4U));
+				if (p_choice >= pool_n)
+					o->item.parent = xstrdup(world.root_id);
+				else
+					o->item.parent = xstrdup(world.objs[p_choice].id);
+				o->item.name = xstrdup(names[rng_next(rng) % 6U]);
+				o->item.kind = (unsigned)(rng_next(rng) % 4U);
+				if (o->item.kind == CL_DOCUMENT || o->item.kind == CL_SHORTCUT)
+					o->item.url = xstrdup("https://example.com/item");
+				o->item.version = xstrdup("v1");
+				o->item.size = rng_next(rng) % 10000U;
+				o->item.modified = (int64_t)(rng_next(rng) % 100000U);
+				o->item.created = (int64_t)(rng_next(rng) % 100U);
+			} else if (act < 40U) {
+				/* Remove item from service. */
+				cl_item_clear(&o->item);
+				o->has_item = 0;
+			} else if (act < 65U && o->change_count < 6U) {
+				/* Append a local queued change. */
+				size_t ci;
+				size_t p_choice;
+				static const char *const cnames[5] = {
+					"alpha.txt", "renamed.txt", "beta", "sub", "other.txt"
+				};
+
+				ci = o->change_count;
+				o->edits = realloc(o->edits, (ci + 1U) * sizeof(*o->edits));
+				o->seqs = realloc(o->seqs, (ci + 1U) * sizeof(*o->seqs));
+				o->sizes = realloc(o->sizes, (ci + 1U) * sizeof(*o->sizes));
+				o->sending = realloc(o->sending, (ci + 1U) * sizeof(*o->sending));
+				o->held = realloc(o->held, (ci + 1U) * sizeof(*o->held));
+				memset(&o->edits[ci], 0, sizeof(o->edits[ci]));
+				o->seqs[ci] = world.next_seq++;
+				o->sizes[ci] = rng_next(rng) % 5000U;
+				o->sending[ci] = 0;
+				o->held[ci] = (unsigned)(rng_next(rng) % 3U);
+				o->edits[ci].op = (unsigned)(1U + (rng_next(rng) % 4U));
+				o->edits[ci].folder = (o->edits[ci].op == CL_MAKE && (rng_next(rng) % 2U) == 0U) ? 1 : 0;
+				o->edits[ci].modified = (rng_next(rng) % 2U) == 0U ? (int64_t)(rng_next(rng) % 50000U) : -1;
+				if (o->edits[ci].op != CL_REMOVE) {
+					p_choice = (size_t)(rng_next(rng) % (pool_n + 4U));
+					if (o->edits[ci].op == CL_MAKE || (rng_next(rng) % 2U) == 0U) {
+						o->edits[ci].parent = xstrdup(p_choice >= pool_n
+							? world.root_id : world.objs[p_choice].id);
+					}
+					if (o->edits[ci].op == CL_MAKE || (rng_next(rng) % 2U) == 0U)
+						o->edits[ci].name = xstrdup(cnames[rng_next(rng) % 5U]);
+					if (o->edits[ci].op == CL_MAKE || o->edits[ci].op == CL_CONTENT)
+						o->edits[ci].version = xstrdup("v2");
+					if (o->edits[ci].op == CL_MOVE && (rng_next(rng) % 5U) == 0U) {
+						size_t ridx;
+
+						ridx = (size_t)(rng_next(rng) % pool_n);
+						if (ridx != idx)
+							o->edits[ci].replaces = xstrdup(world.objs[ridx].id);
+					}
+				}
+				o->change_count++;
+			} else if (act < 78U && o->change_count > 0U) {
+				/* Settle or discard the earliest change. */
+				free_edit(&o->edits[0]);
+				if (o->change_count > 1U) {
+					memmove(&o->edits[0], &o->edits[1], (o->change_count - 1U) * sizeof(o->edits[0]));
+					memmove(&o->seqs[0], &o->seqs[1], (o->change_count - 1U) * sizeof(o->seqs[0]));
+					memmove(&o->sizes[0], &o->sizes[1], (o->change_count - 1U) * sizeof(o->sizes[0]));
+					memmove(&o->sending[0], &o->sending[1], (o->change_count - 1U) * sizeof(o->sending[0]));
+					memmove(&o->held[0], &o->held[1], (o->change_count - 1U) * sizeof(o->held[0]));
+				}
+				o->change_count--;
+			} else if (act < 88U) {
+				/* Start or update an active local write. */
+				cl_write_clear(&o->write);
+				o->has_write = 1;
+				o->write.file = (uint64_t)idx + 1ULL;
+				o->write.object = xstrdup(o->id);
+				snprintf(o->write.boot, sizeof(o->write.boot), "boot1");
+				o->write.base = xstrdup((rng_next(rng) % 2U) == 0U ? "" : "v1");
+				o->write.parent = xstrdup(world.root_id);
+				o->write.name = xstrdup("written.txt");
+				o->write.modified = 1234;
+			} else if (act < 96U) {
+				/* End active write. */
+				cl_write_clear(&o->write);
+				o->has_write = 0;
+			} else {
+				/* Became on a new- object, updating real id slot. */
+				sync_obj = 0;
+				if (strncmp(o->id, "new-", 4U) == 0 && world.became_count < 30U) {
+					char new_real[48];
+					size_t bi;
+					int dup_real;
+
+					snprintf(new_real, sizeof(new_real), "real-%u-%u", seed_idx, step);
+					dup_real = 0;
+					for (bi = 0U; bi < pool_n; bi++) {
+						if (strcmp(world.objs[bi].id, new_real) == 0)
+							dup_real = 1;
+					}
+					if (dup_real == 0) {
+						memcpy(world.became_from[world.became_count], o->id, 48U);
+						memcpy(world.became_to[world.became_count], new_real, 48U);
+						world.became_count++;
+						if (cl_tree_became(tree, o->id, new_real) != 0)
+							fail_msg("tree_fuzz", "cl_tree_became failed");
+						snprintf(o->id, sizeof(o->id), "%s", new_real);
+						if (o->has_write != 0) {
+							free(o->write.object);
+							o->write.object = xstrdup(new_real);
+						}
+						sync_obj = 1;
+					}
+				}
+			}
+
+			if (sync_obj != 0) {
+				struct cl_change ch_arr[8];
+				size_t ci;
+
+				for (ci = 0U; ci < o->change_count; ci++) {
+					ch_arr[ci].seq = o->seqs[ci];
+					ch_arr[ci].object = o->id;
+					ch_arr[ci].edit = &o->edits[ci];
+					ch_arr[ci].size = o->sizes[ci];
+					ch_arr[ci].sending = o->sending[ci];
+					ch_arr[ci].held = o->held[ci];
+				}
+				if (cl_tree_put(tree,
+						o->id,
+						o->has_item != 0 ? &o->item : NULL,
+						o->change_count > 0U ? ch_arr : NULL,
+						o->change_count,
+						o->has_write != 0 ? &o->write : NULL) != 0) {
+					fail_msg("tree_fuzz", "cl_tree_put failed");
+					break;
+				}
+			}
+
+			/* Solves slow reference model and checks invariants against cl_tree. */
+			ref_solve_world(&world);
+			{
+				size_t ref_vis;
+				struct cl_seen seen;
+
+				ref_vis = 0U;
+				for (i = 0U; i < pool_n; i++) {
+					const struct ref_obj *ro;
+
+					ro = &world.objs[i];
+					if (ro->visible != 0) {
+						ref_vis++;
+						if (cl_tree_get(tree, ro->id, &seen) != 0) {
+							fail_msg("tree_fuzz", "expected visible item missing in cl_tree_get");
+							break;
+						}
+						if (strcmp(seen.parent, ro->shown_parent) != 0 ||
+						    strcmp(seen.name, ro->shown_name) != 0) {
+							fail_msg("tree_fuzz", "parent or shown name mismatch vs ref");
+							break;
+						}
+						if (cl_tree_find(tree, ro->shown_parent, ro->shown_name, &seen) != 0 ||
+						    strcmp(seen.object, ro->id) != 0) {
+							fail_msg("tree_fuzz", "cl_tree_find mismatch");
+							break;
+						}
+					} else {
+						if (cl_tree_get(tree, ro->id, &seen) != ENOENT) {
+							fail_msg("tree_fuzz", "hidden item visible in cl_tree_get");
+							break;
+						}
+					}
+				}
+				if (cl_tree_count(tree) != ref_vis) {
+					fail_msg("tree_fuzz", "cl_tree_count mismatch vs ref");
+					break;
+				}
+			}
+			if (test_failures > 5)
+				break;
+		}
+		cl_tree_free(tree);
+		if (test_failures > 5)
+			break;
+	}
+	clear_ref_world(&world);
+}
+
+/* Tests every cell of cl_order_join across early, stuck, replaces, and sent rules. */
+static void
+test_order_join_table(void)
+{
+	struct cl_edit e;
+	struct cl_edit l;
+	unsigned keep;
+	int i;
+
+	/* MAKE + CONTENT (unstuck & early=1) -> MAKE with later version, CL_KEEP_BASE. */
+	memset(&e, 0, sizeof(e));
+	memset(&l, 0, sizeof(l));
+	e.op = CL_MAKE;
+	e.parent = xstrdup("p1");
+	e.name = xstrdup("n1");
+	e.version = xstrdup("v1");
+	e.modified = 10;
+	l.op = CL_CONTENT;
+	l.version = xstrdup("v2");
+	l.modified = 20;
+	l.early = 1;
+	if (cl_order_join(&e, CL_JOIN_SENT, &l, &keep) != 1 ||
+	    e.op != CL_MAKE ||
+	    strcmp(e.version, "v2") != 0 ||
+	    e.modified != 20 ||
+	    keep != CL_KEEP_BASE ||
+	    e.sent_count != 1U ||
+	    strcmp(e.sent[0].parent, "p1") != 0 ||
+	    strcmp(e.sent[0].name, "n1") != 0 ||
+	    strcmp(e.sent[0].version, "v1") != 0)
+		fail_msg("order_join", "MAKE+CONTENT failed");
+	free_edit(&e);
+	free_edit(&l);
+
+	/* MAKE + MOVE -> MAKE with later parent/name, CL_KEEP_BASE | CL_KEEP_BYTES. */
+	memset(&e, 0, sizeof(e));
+	memset(&l, 0, sizeof(l));
+	e.op = CL_MAKE;
+	e.parent = xstrdup("p1");
+	e.name = xstrdup("n1");
+	e.version = xstrdup("v1");
+	l.op = CL_MOVE;
+	l.parent = xstrdup("p2");
+	l.name = xstrdup("n2");
+	l.modified = 30;
+	l.early = 1;
+	if (cl_order_join(&e, 0U, &l, &keep) != 1 ||
+	    e.op != CL_MAKE ||
+	    strcmp(e.parent, "p2") != 0 ||
+	    strcmp(e.name, "n2") != 0 ||
+	    keep != (CL_KEEP_BASE | CL_KEEP_BYTES))
+		fail_msg("order_join", "MAKE+MOVE failed");
+	free_edit(&e);
+	free_edit(&l);
+
+	/* MAKE + REMOVE -> always 0 even when stuck. */
+	memset(&e, 0, sizeof(e));
+	memset(&l, 0, sizeof(l));
+	e.op = CL_MAKE;
+	e.parent = xstrdup("p1");
+	e.name = xstrdup("n1");
+	l.op = CL_REMOVE;
+	l.early = 1;
+	if (cl_order_join(&e, 0U, &l, &keep) != 0 ||
+	    cl_order_join(&e, CL_JOIN_STUCK, &l, &keep) != 0)
+		fail_msg("order_join", "MAKE+REMOVE should return 0");
+	free_edit(&e);
+	free_edit(&l);
+
+	/* CONTENT + CONTENT -> CONTENT, keeps earlier parent/name/replaces/base. */
+	memset(&e, 0, sizeof(e));
+	memset(&l, 0, sizeof(l));
+	e.op = CL_CONTENT;
+	e.parent = xstrdup("p1");
+	e.name = xstrdup("n1");
+	e.version = xstrdup("v1");
+	e.replaces = xstrdup("r1");
+	l.op = CL_CONTENT;
+	l.version = xstrdup("v2");
+	l.early = 1;
+	if (cl_order_join(&e, 0U, &l, &keep) != 1 ||
+	    e.op != CL_CONTENT ||
+	    strcmp(e.replaces, "r1") != 0 ||
+	    strcmp(e.version, "v2") != 0 ||
+	    keep != CL_KEEP_BASE)
+		fail_msg("order_join", "CONTENT+CONTENT failed");
+	free_edit(&e);
+	free_edit(&l);
+
+	/* CONTENT + MOVE with early=0: 0 if unstuck, 1 if stuck; replaces preserved/updated properly. */
+	memset(&e, 0, sizeof(e));
+	memset(&l, 0, sizeof(l));
+	e.op = CL_CONTENT;
+	e.version = xstrdup("v1");
+	l.op = CL_MOVE;
+	l.parent = xstrdup("p2");
+	l.name = xstrdup("n2");
+	l.early = 0;
+	if (cl_order_join(&e, 0U, &l, &keep) != 0)
+		fail_msg("order_join", "unstuck early=0 should return 0");
+	if (cl_order_join(&e, CL_JOIN_STUCK | CL_JOIN_SENT, &l, &keep) != 1 ||
+	    e.op != CL_CONTENT ||
+	    strcmp(e.parent, "p2") != 0 ||
+	    strcmp(e.name, "n2") != 0 ||
+	    strcmp(e.version, "v1") != 0 ||
+	    keep != (CL_KEEP_BASE | CL_KEEP_BYTES) ||
+	    e.sent_count != 1U)
+		fail_msg("order_join", "stuck CONTENT+MOVE failed");
+	free_edit(&e);
+	free_edit(&l);
+
+	/* CONTENT + REMOVE preserves CL_KEEP_BASE and sent history! */
+	memset(&e, 0, sizeof(e));
+	memset(&l, 0, sizeof(l));
+	e.op = CL_CONTENT;
+	e.version = xstrdup("v1");
+	e.replaces = xstrdup("r1");
+	l.op = CL_REMOVE;
+	l.early = 1;
+	/* Unstuck with earlier replaces + REMOVE -> 0; stuck -> 1 and drops earlier replaces, keeps sent. */
+	if (cl_order_join(&e, 0U, &l, &keep) != 0)
+		fail_msg("order_join", "CONTENT(replaces)+REMOVE unstuck should be 0");
+	if (cl_order_join(&e, CL_JOIN_STUCK | CL_JOIN_SENT, &l, &keep) != 1 ||
+	    e.op != CL_REMOVE ||
+	    e.replaces != NULL ||
+	    keep != CL_KEEP_BASE ||
+	    e.sent_count != 1U ||
+	    strcmp(e.sent[0].version, "v1") != 0)
+		fail_msg("order_join", "CONTENT(replaces)+REMOVE stuck failed");
+	free_edit(&e);
+	free_edit(&l);
+
+	/* MOVE + CONTENT -> CONTENT with earlier parent/name/replaces and later bytes/base (keep=0). */
+	memset(&e, 0, sizeof(e));
+	memset(&l, 0, sizeof(l));
+	e.op = CL_MOVE;
+	e.parent = xstrdup("p1");
+	e.name = xstrdup("n1");
+	e.replaces = xstrdup("r1");
+	l.op = CL_CONTENT;
+	l.version = xstrdup("v2");
+	l.early = 1;
+	if (cl_order_join(&e, 0U, &l, &keep) != 1 ||
+	    e.op != CL_CONTENT ||
+	    strcmp(e.parent, "p1") != 0 ||
+	    strcmp(e.name, "n1") != 0 ||
+	    strcmp(e.replaces, "r1") != 0 ||
+	    keep != 0U)
+		fail_msg("order_join", "MOVE+CONTENT failed");
+	free_edit(&e);
+	free_edit(&l);
+
+	/* MOVE + MOVE -> A->B->A does not become no-op. */
+	memset(&e, 0, sizeof(e));
+	memset(&l, 0, sizeof(l));
+	e.op = CL_MOVE;
+	e.name = xstrdup("B");
+	l.op = CL_MOVE;
+	l.name = xstrdup("A");
+	l.early = 1;
+	if (cl_order_join(&e, 0U, &l, &keep) != 1 ||
+	    e.op != CL_MOVE ||
+	    strcmp(e.name, "A") != 0)
+		fail_msg("order_join", "MOVE+MOVE A->B->A failed");
+	free_edit(&e);
+	free_edit(&l);
+
+	/* MOVE + REMOVE -> REMOVE with keep=0 (later's base). */
+	memset(&e, 0, sizeof(e));
+	memset(&l, 0, sizeof(l));
+	e.op = CL_MOVE;
+	e.name = xstrdup("B");
+	l.op = CL_REMOVE;
+	l.early = 1;
+	if (cl_order_join(&e, 0U, &l, &keep) != 1 ||
+	    e.op != CL_REMOVE ||
+	    keep != 0U)
+		fail_msg("order_join", "MOVE+REMOVE failed");
+	free_edit(&e);
+	free_edit(&l);
+
+	/* REMOVE + anything: stuck returns 0 even for REMOVE+REMOVE; unstuck REMOVE+REMOVE returns 1. */
+	memset(&e, 0, sizeof(e));
+	memset(&l, 0, sizeof(l));
+	e.op = CL_REMOVE;
+	l.op = CL_REMOVE;
+	l.early = 1;
+	if (cl_order_join(&e, CL_JOIN_STUCK, &l, &keep) != 0 ||
+	    cl_order_join(&e, 0U, &l, &keep) != 1)
+		fail_msg("order_join", "REMOVE+REMOVE stuck/unstuck rule failed");
+	l.op = CL_CONTENT;
+	if (cl_order_join(&e, 0U, &l, &keep) != 0)
+		fail_msg("order_join", "REMOVE+CONTENT should be 0");
+	free_edit(&e);
+	free_edit(&l);
+
+	/* 9 consecutive joins with CL_JOIN_SENT keep newest 8 and never crash. */
+	memset(&e, 0, sizeof(e));
+	e.op = CL_CONTENT;
+	e.version = xstrdup("v0");
+	for (i = 1; i <= 9; i++) {
+		char vbuf[16];
+
+		memset(&l, 0, sizeof(l));
+		snprintf(vbuf, sizeof(vbuf), "v%d", i);
+		l.op = CL_CONTENT;
+		l.version = xstrdup(vbuf);
+		l.early = 1;
+		if (cl_order_join(&e, CL_JOIN_SENT | CL_JOIN_STUCK, &l, &keep) != 1)
+			fail_msg("order_join", "9th consecutive join failed");
+		free_edit(&l);
+	}
+	if (e.sent_count != CL_SENT_MAX ||
+	    strcmp(e.sent[0].version, "v1") != 0 ||
+	    strcmp(e.sent[7].version, "v8") != 0)
+		fail_msg("order_join", "sent eviction past 8 failed");
+	free_edit(&e);
+}
+
+/* Tests made_removed_made_again, x->p/p->q/y->p, sent MAKE wait, early, held=2, replaces. */
+static void
+test_order_waits_and_early(void)
+{
+	struct cl_tree *tree;
+	struct cl_order_view view;
+	struct cl_order *order;
+	struct cl_item item;
+	struct cl_edit ed;
+	struct cl_change ch;
+
+	if (cl_tree_new("root", 1ULL, &tree) != 0) {
+		fail_msg("order_waits", "tree_new failed");
+		return;
+	}
+	view.at = cl_tree_service_at;
+	view.holder = cl_tree_service_holder;
+	view.inside = cl_tree_service_inside;
+	view.context = tree;
+	if (cl_order_new(&view, &order) != 0) {
+		cl_tree_free(tree);
+		fail_msg("order_waits", "order_new failed");
+		return;
+	}
+
+	/* made_removed_made_again: MAKE(sending,1) -> REMOVE(2) -> MAKE(3, same name). */
+	memset(&ed, 0, sizeof(ed));
+	ed.op = CL_MAKE;
+	ed.parent = "root";
+	ed.name = "foo.txt";
+	ed.version = "v1";
+	ch.seq = 1ULL;
+	ch.object = "new-1";
+	ch.edit = &ed;
+	ch.size = 10ULL;
+	ch.sending = 1;
+	ch.held = 0U;
+	(void)cl_order_put(order, &ch);
+
+	memset(&ed, 0, sizeof(ed));
+	ed.op = CL_REMOVE;
+	ch.seq = 2ULL;
+	ch.object = "new-1";
+	ch.edit = &ed;
+	ch.size = 0ULL;
+	ch.sending = 0;
+	ch.held = 0U;
+	(void)cl_order_put(order, &ch);
+
+	memset(&ed, 0, sizeof(ed));
+	ed.op = CL_MAKE;
+	ed.parent = "root";
+	ed.name = "foo.txt";
+	ed.version = "v2";
+	ch.seq = 3ULL;
+	ch.object = "new-2";
+	ch.edit = &ed;
+	ch.size = 20ULL;
+	(void)cl_order_put(order, &ch);
+
+	if (cl_order_waits(order, 3ULL) != 2ULL)
+		fail_msg("order_waits", "MAKE->REMOVE->MAKE did not wait on REMOVE");
+
+	/* x->p (seq 10), p->q (seq 11), y->p (seq 12) => y->p waits on p->q (seq 11). */
+	cl_order_clear(order);
+	memset(&item, 0, sizeof(item));
+	item.parent = "root";
+	item.kind = CL_FILE;
+	item.name = "p";
+	(void)cl_tree_put(tree, "id-p", &item, NULL, 0U, NULL);
+	item.name = "x";
+	(void)cl_tree_put(tree, "id-x", &item, NULL, 0U, NULL);
+	item.name = "y";
+	(void)cl_tree_put(tree, "id-y", &item, NULL, 0U, NULL);
+
+	memset(&ed, 0, sizeof(ed));
+	ed.op = CL_MOVE;
+	ed.name = "p";
+	ch.seq = 10ULL;
+	ch.object = "id-x";
+	ch.edit = &ed;
+	ch.size = 0ULL;
+	ch.sending = 0;
+	ch.held = 0U;
+	(void)cl_order_put(order, &ch);
+
+	ed.name = "q";
+	ch.seq = 11ULL;
+	ch.object = "id-p";
+	(void)cl_order_put(order, &ch);
+
+	ed.name = "p";
+	ch.seq = 12ULL;
+	ch.object = "id-y";
+	(void)cl_order_put(order, &ch);
+	if (cl_order_waits(order, 12ULL) != 11ULL)
+		fail_msg("order_waits", "x->p, p->q, y->p did not wait on p->q");
+
+	/* held=2 blocker is NOT waited on, held=1 IS waited on. */
+	ch.seq = 11ULL;
+	ch.object = "id-p";
+	ed.name = "q";
+	ch.held = 2U;
+	(void)cl_order_put(order, &ch);
+	if (cl_order_waits(order, 12ULL) != 0ULL)
+		fail_msg("order_waits", "held=2 blocker should not be waited on");
+	ch.held = 1U;
+	(void)cl_order_put(order, &ch);
+	if (cl_order_waits(order, 12ULL) != 11ULL)
+		fail_msg("order_waits", "held=1 blocker should be waited on");
+
+	/* mkdir d (20), rmdir d (21), mkdir d (22), touch d/f (23). */
+	cl_order_clear(order);
+	memset(&ed, 0, sizeof(ed));
+	ed.op = CL_MAKE;
+	ed.folder = 1;
+	ed.parent = "root";
+	ed.name = "d";
+	ch.seq = 20ULL;
+	ch.object = "new-d1";
+	ch.edit = &ed;
+	ch.held = 0U;
+	(void)cl_order_put(order, &ch);
+
+	memset(&ed, 0, sizeof(ed));
+	ed.op = CL_REMOVE;
+	ed.folder = 1;
+	ch.seq = 21ULL;
+	ch.object = "new-d1";
+	ch.edit = &ed;
+	(void)cl_order_put(order, &ch);
+
+	memset(&ed, 0, sizeof(ed));
+	ed.op = CL_MAKE;
+	ed.folder = 1;
+	ed.parent = "root";
+	ed.name = "d";
+	ch.seq = 22ULL;
+	ch.object = "new-d2";
+	ch.edit = &ed;
+	(void)cl_order_put(order, &ch);
+
+	memset(&ed, 0, sizeof(ed));
+	ed.op = CL_MAKE;
+	ed.folder = 0;
+	ed.parent = "new-d2";
+	ed.name = "f";
+	ch.seq = 23ULL;
+	ch.object = "new-f";
+	ch.edit = &ed;
+	(void)cl_order_put(order, &ch);
+
+	if (cl_order_waits(order, 22ULL) != 21ULL ||
+	    cl_order_waits(order, 23ULL) != 22ULL)
+		fail_msg("order_waits", "mkdir/rmdir/mkdir/create chain failed");
+
+	/* MAKE with sent naming (root, "ghost") blocks new MAKE at (root, "ghost"). */
+	cl_order_clear(order);
+	memset(&ed, 0, sizeof(ed));
+	ed.op = CL_MAKE;
+	ed.parent = "root";
+	ed.name = "moved";
+	ed.sent[0].parent = "root";
+	ed.sent[0].name = "ghost";
+	ed.sent[0].version = "v1";
+	ed.sent_count = 1U;
+	ch.seq = 30ULL;
+	ch.object = "new-m1";
+	ch.edit = &ed;
+	(void)cl_order_put(order, &ch);
+
+	memset(&ed, 0, sizeof(ed));
+	ed.op = CL_MAKE;
+	ed.parent = "root";
+	ed.name = "ghost";
+	ch.seq = 31ULL;
+	ch.object = "new-m2";
+	ch.edit = &ed;
+	(void)cl_order_put(order, &ch);
+	if (cl_order_waits(order, 31ULL) != 30ULL)
+		fail_msg("order_waits", "sent on earlier MAKE did not block");
+
+	/* cl_order_early: MAKE tmp (40), sending MAKE D (41) + REMOVE D (42), MOVE tmp -> D => early 0. */
+	cl_order_clear(order);
+	memset(&ed, 0, sizeof(ed));
+	ed.op = CL_MAKE;
+	ed.parent = "root";
+	ed.name = "tmp";
+	ch.seq = 40ULL;
+	ch.object = "new-tmp";
+	ch.edit = &ed;
+	(void)cl_order_put(order, &ch);
+
+	ed.name = "D";
+	ch.seq = 41ULL;
+	ch.object = "new-D";
+	ch.sending = 1;
+	(void)cl_order_put(order, &ch);
+
+	memset(&ed, 0, sizeof(ed));
+	ed.op = CL_REMOVE;
+	ch.seq = 42ULL;
+	ch.object = "new-D";
+	ch.sending = 0;
+	ch.edit = &ed;
+	(void)cl_order_put(order, &ch);
+
+	memset(&ed, 0, sizeof(ed));
+	ed.op = CL_MOVE;
+	ed.name = "D";
+	if (cl_order_early(order, "new-tmp", &ed) != 0)
+		fail_msg("order_waits", "early should be 0 when REMOVE D happened after MAKE tmp");
+
+	/* replaces targeting MAKE-only object: waits on MAKE even when held=2. */
+	memset(&ed, 0, sizeof(ed));
+	ed.op = CL_MOVE;
+	ed.replaces = "new-D";
+	ch.seq = 43ULL;
+	ch.object = "new-tmp";
+	ch.edit = &ed;
+	ch.held = 0U;
+	(void)cl_order_put(order, &ch);
+	if (cl_order_waits(order, 43ULL) != 41ULL)
+		fail_msg("order_waits", "replaces did not wait on target MAKE");
+
+	/* cl_order_taken flags when another object replaces id, and clears once dropped. */
+	(void)cl_order_became(order, "new-D", "real-D");
+	if (cl_order_taken(order, "real-D", "new-D") != 1)
+		fail_msg("order_waits", "taken failed to flag active replacer");
+	cl_order_drop(order, 43ULL);
+	if (cl_order_taken(order, "real-D", "new-D") != 0)
+		fail_msg("order_waits", "taken falsely flagged self");
+	if (cl_order_taken(order, "real-D", "new-other") != 1)
+		fail_msg("order_waits", "taken failed to flag other object");
+	/* Re-adds seq 43 to verify cl_order_replaced on became id. */
+	memset(&ed, 0, sizeof(ed));
+	ed.op = CL_MOVE;
+	ed.replaces = "new-D";
+	ch.seq = 43ULL;
+	ch.object = "new-tmp";
+	ch.edit = &ed;
+	ch.held = 0U;
+	(void)cl_order_put(order, &ch);
+	if (cl_order_replaced(order, "real-D") != 43ULL)
+		fail_msg("order_waits", "cl_order_replaced mismatch");
+
+	cl_order_free(order);
+	cl_tree_free(tree);
+}
+
+/* Simulates parallel 3-wide queue dispatch on a conflict-checking fake service. */
+static void
+test_order_queue_simulation(
+	uint64_t *rng)
+{
+	struct svc_slot {
+		int active;
+		int folder;
+		char id[32];
+		char parent[32];
+		char name[32];
+	};
+	struct q_op {
+		int done;
+		uint64_t seq;
+		char obj[32];
+		struct cl_edit edit;
+		unsigned held;
+	};
+	struct cl_tree *tree;
+	struct cl_order_view view;
+	struct cl_order *order;
+	struct svc_slot svc[64];
+	struct q_op ops[64];
+	size_t svc_n;
+	size_t op_n;
+	size_t round;
+	size_t i;
+	size_t j;
+	size_t id_seq;
+
+	if (cl_tree_new("root", 1ULL, &tree) != 0) {
+		fail_msg("order_sim", "tree_new failed");
+		return;
+	}
+	view.at = cl_tree_service_at;
+	view.holder = cl_tree_service_holder;
+	view.inside = cl_tree_service_inside;
+	view.context = tree;
+	if (cl_order_new(&view, &order) != 0) {
+		cl_tree_free(tree);
+		fail_msg("order_sim", "order_new failed");
+		return;
+	}
+
+	/* Seeds initial service items and builds swap / temp-replace / folder-remove ops. */
+	memset(svc, 0, sizeof(svc));
+	memset(ops, 0, sizeof(ops));
+	svc_n = 0U;
+	op_n = 0U;
+	id_seq = 1U;
+
+	for (i = 0U; i < 4U; i++) {
+		struct cl_item it;
+
+		svc[svc_n].active = 1;
+		svc[svc_n].folder = (i == 3U) ? 1 : 0;
+		snprintf(svc[svc_n].id, sizeof(svc[svc_n].id), "svc-%zu", i);
+		snprintf(svc[svc_n].parent, sizeof(svc[svc_n].parent), "root");
+		snprintf(svc[svc_n].name, sizeof(svc[svc_n].name), "n%zu", i);
+		memset(&it, 0, sizeof(it));
+		it.parent = svc[svc_n].parent;
+		it.name = svc[svc_n].name;
+		it.kind = svc[svc_n].folder ? CL_FOLDER : CL_FILE;
+		(void)cl_tree_put(tree, svc[svc_n].id, &it, NULL, 0U, NULL);
+		svc_n++;
+	}
+
+	/* Swap n0 <-> n1 via temp, plus folder n3 child create + remove + rmdir + recreate n3. */
+	ops[op_n].seq = 1ULL;
+	snprintf(ops[op_n].obj, 32U, "svc-0");
+	ops[op_n].edit.op = CL_MOVE;
+	ops[op_n].edit.name = xstrdup("tmp");
+	op_n++;
+
+	ops[op_n].seq = 2ULL;
+	snprintf(ops[op_n].obj, 32U, "svc-1");
+	ops[op_n].edit.op = CL_MOVE;
+	ops[op_n].edit.name = xstrdup("n0");
+	op_n++;
+
+	ops[op_n].seq = 3ULL;
+	snprintf(ops[op_n].obj, 32U, "svc-0");
+	ops[op_n].edit.op = CL_MOVE;
+	ops[op_n].edit.name = xstrdup("n1");
+	op_n++;
+
+	ops[op_n].seq = 4ULL;
+	snprintf(ops[op_n].obj, 32U, "new-child");
+	ops[op_n].edit.op = CL_MAKE;
+	ops[op_n].edit.parent = xstrdup("svc-3");
+	ops[op_n].edit.name = xstrdup("inside");
+	op_n++;
+
+	ops[op_n].seq = 5ULL;
+	snprintf(ops[op_n].obj, 32U, "new-child");
+	ops[op_n].edit.op = CL_REMOVE;
+	op_n++;
+
+	ops[op_n].seq = 6ULL;
+	snprintf(ops[op_n].obj, 32U, "svc-3");
+	ops[op_n].edit.op = CL_REMOVE;
+	ops[op_n].edit.folder = 1;
+	op_n++;
+
+	ops[op_n].seq = 7ULL;
+	snprintf(ops[op_n].obj, 32U, "new-n3");
+	ops[op_n].edit.op = CL_MAKE;
+	ops[op_n].edit.folder = 1;
+	ops[op_n].edit.parent = xstrdup("root");
+	ops[op_n].edit.name = xstrdup("n3");
+	op_n++;
+
+	for (i = 0U; i < op_n; i++) {
+		struct cl_change ch;
+
+		ch.seq = ops[i].seq;
+		ch.object = ops[i].obj;
+		ch.edit = &ops[i].edit;
+		ch.size = 0ULL;
+		ch.sending = 0;
+		ch.held = ops[i].held;
+		(void)cl_order_put(order, &ch);
+	}
+
+	/* Dispatches up to 3 ready changes per round, verifying zero service refusals. */
+	for (round = 0U; round < 20U; round++) {
+		size_t batch[3];
+		size_t bcount;
+
+		bcount = 0U;
+		for (i = 0U; i < op_n && bcount < 3U; i++) {
+			int same_obj_pending;
+			uint64_t w;
+
+			if (ops[i].done != 0)
+				continue;
+			same_obj_pending = 0;
+			for (j = 0U; j < i; j++) {
+				if (ops[j].done == 0 && strcmp(ops[j].obj, ops[i].obj) == 0)
+					same_obj_pending = 1;
+			}
+			if (same_obj_pending != 0)
+				continue;
+			w = cl_order_waits(order, ops[i].seq);
+			if (w == 0ULL)
+				batch[bcount++] = i;
+		}
+		if (bcount == 0U)
+			break;
+
+		/* Executes the batch against the strict fake service (randomly ordered). */
+		if (bcount > 1U && (rng_next(rng) % 2U) == 0U) {
+			size_t tmp;
+
+			tmp = batch[0];
+			batch[0] = batch[bcount - 1U];
+			batch[bcount - 1U] = tmp;
+		}
+
+		for (j = 0U; j < bcount; j++) {
+			struct q_op *op;
+			struct cl_item it;
+
+			op = &ops[batch[j]];
+			if (op->edit.op == CL_MAKE) {
+				size_t k;
+				const char *p_res;
+				char real_id[32];
+				char old_id[32];
+
+				snprintf(old_id, sizeof(old_id), "%s", op->obj);
+				p_res = op->edit.parent;
+				for (k = 0U; k < svc_n; k++) {
+					if (svc[k].active != 0 &&
+					    strcmp(svc[k].parent, p_res) == 0 &&
+					    cl_name_same_folded(svc[k].name, op->edit.name) != 0)
+						fail_msg("order_sim", "service refused duplicate name on MAKE");
+				}
+				snprintf(real_id, sizeof(real_id), "real-%zu", id_seq++);
+				svc[svc_n].active = 1;
+				svc[svc_n].folder = op->edit.folder;
+				snprintf(svc[svc_n].id, 32U, "%s", real_id);
+				snprintf(svc[svc_n].parent, 32U, "%s", p_res);
+				snprintf(svc[svc_n].name, 32U, "%s", op->edit.name);
+				memset(&it, 0, sizeof(it));
+				it.parent = svc[svc_n].parent;
+				it.name = svc[svc_n].name;
+				it.kind = svc[svc_n].folder ? CL_FOLDER : CL_FILE;
+				(void)cl_tree_became(tree, old_id, real_id);
+				(void)cl_order_became(order, old_id, real_id);
+				(void)cl_tree_put(tree, real_id, &it, NULL, 0U, NULL);
+				for (k = 0U; k < op_n; k++) {
+					if (strcmp(ops[k].obj, old_id) == 0)
+						snprintf(ops[k].obj, 32U, "%s", real_id);
+				}
+				svc_n++;
+			} else if (op->edit.op == CL_MOVE) {
+				size_t k;
+				int me;
+
+				me = -1;
+				for (k = 0U; k < svc_n; k++) {
+					if (svc[k].active != 0 && strcmp(svc[k].id, op->obj) == 0)
+						me = (int)k;
+				}
+				if (me < 0) {
+					fail_msg("order_sim", "MOVE target missing");
+				} else {
+					const char *np;
+					const char *nn;
+
+					np = op->edit.parent != NULL ? op->edit.parent : svc[me].parent;
+					nn = op->edit.name != NULL ? op->edit.name : svc[me].name;
+					for (k = 0U; k < svc_n; k++) {
+						if ((int)k != me && svc[k].active != 0 &&
+						    strcmp(svc[k].parent, np) == 0 &&
+						    cl_name_same_folded(svc[k].name, nn) != 0)
+							fail_msg("order_sim", "service refused duplicate name on MOVE");
+					}
+					snprintf(svc[me].parent, 32U, "%s", np);
+					snprintf(svc[me].name, 32U, "%s", nn);
+					memset(&it, 0, sizeof(it));
+					it.parent = svc[me].parent;
+					it.name = svc[me].name;
+					it.kind = svc[me].folder ? CL_FOLDER : CL_FILE;
+					(void)cl_tree_put(tree, svc[me].id, &it, NULL, 0U, NULL);
+				}
+			} else if (op->edit.op == CL_REMOVE) {
+				size_t k;
+				int me;
+
+				me = -1;
+				for (k = 0U; k < svc_n; k++) {
+					if (svc[k].active != 0 && strcmp(svc[k].id, op->obj) == 0)
+						me = (int)k;
+				}
+				if (me >= 0) {
+					if (svc[me].folder != 0) {
+						for (k = 0U; k < svc_n; k++) {
+							if (svc[k].active != 0 && strcmp(svc[k].parent, svc[me].id) == 0)
+								fail_msg("order_sim", "service refused non-empty rmdir");
+						}
+					}
+					svc[me].active = 0;
+					(void)cl_tree_put(tree, svc[me].id, NULL, NULL, 0U, NULL);
+				}
+			}
+			op->done = 1;
+			cl_order_drop(order, op->seq);
+		}
+	}
+
+	for (i = 0U; i < op_n; i++) {
+		if (ops[i].done == 0)
+			fail_msg("order_sim", "not all operations completed");
+		free_edit(&ops[i].edit);
+	}
+	cl_order_free(order);
+	cl_tree_free(tree);
+}
+
+/* Measures 300,000-item tree build/put speed and 100,000-change waits speed. */
+static void
+test_performance(void)
+{
+	struct cl_tree *tree;
+	struct cl_order_view view;
+	struct cl_order *order;
+	struct cl_item it;
+	struct cl_edit ed;
+	struct cl_change ch;
+	double t0;
+	double t1;
+	double build_ms;
+	double put_ms;
+	double waits_sec;
+	size_t i;
+	char id[32];
+	char name[32];
+
+	if (cl_tree_new("root", 1ULL, &tree) != 0) {
+		fail_msg("perf", "tree_new failed");
+		return;
+	}
+
+	/* Adds a 50,000-item folder and 250,000 more items across sub-folders. */
+	memset(&it, 0, sizeof(it));
+	it.parent = "root";
+	it.name = "big";
+	it.kind = CL_FOLDER;
+	(void)cl_tree_put(tree, "big-dir", &it, NULL, 0U, NULL);
+	for (i = 0U; i < 25U; i++) {
+		snprintf(id, sizeof(id), "sub-%zu", i);
+		snprintf(name, sizeof(name), "sub-%zu", i);
+		it.parent = "root";
+		it.name = name;
+		(void)cl_tree_put(tree, id, &it, NULL, 0U, NULL);
+	}
+
+	t0 = monotonic_sec();
+	it.kind = CL_FILE;
+	for (i = 0U; i < TEST_PERF_ITEMS; i++) {
+		char pbuf[32];
+
+		snprintf(id, sizeof(id), "it-%zu", i);
+		snprintf(name, sizeof(name), "f-%zu.bin", i);
+		if (i < TEST_PERF_BIG_FOLDER)
+			snprintf(pbuf, sizeof(pbuf), "big-dir");
+		else
+			snprintf(pbuf, sizeof(pbuf), "sub-%zu", i % 25U);
+		it.parent = pbuf;
+		it.name = name;
+		it.size = (uint64_t)i;
+		if (cl_tree_put(tree, id, &it, NULL, 0U, NULL) != 0) {
+			fail_msg("perf", "300k put failed");
+			cl_tree_free(tree);
+			return;
+		}
+	}
+	t1 = monotonic_sec();
+	build_ms = (t1 - t0) * 1000.0;
+
+	/* Measures single put latency after 300,000 items are loaded. */
+	t0 = monotonic_sec();
+	it.parent = "sub-0";
+	it.name = "single-probe.bin";
+	it.size = 999ULL;
+	(void)cl_tree_put(tree, "it-probe", &it, NULL, 0U, NULL);
+	t1 = monotonic_sec();
+	put_ms = (t1 - t0) * 1000.0;
+	printf("cloud-tree: 300k build=%.1f ms, 1 put=%.4f ms (count=%zu)\n",
+	       build_ms,
+	       put_ms,
+	       cl_tree_count(tree));
+
+	/* Adds 100,000 changes (creates in one folder) and measures 100,000 waits calls. */
+	view.at = cl_tree_service_at;
+	view.holder = cl_tree_service_holder;
+	view.inside = cl_tree_service_inside;
+	view.context = tree;
+	if (cl_order_new(&view, &order) != 0) {
+		cl_tree_free(tree);
+		fail_msg("perf", "order_new failed");
+		return;
+	}
+	memset(&ed, 0, sizeof(ed));
+	ed.op = CL_MAKE;
+	ed.parent = "big-dir";
+	for (i = 0U; i < TEST_PERF_CHANGES; i++) {
+		snprintf(id, sizeof(id), "new-p-%zu", i);
+		snprintf(name, sizeof(name), "c-%zu.txt", i);
+		ed.name = name;
+		ch.seq = (uint64_t)i + 1ULL;
+		ch.object = id;
+		ch.edit = &ed;
+		ch.size = 10ULL;
+		ch.sending = 0;
+		ch.held = 0U;
+		if (cl_order_put(order, &ch) != 0) {
+			fail_msg("perf", "100k order_put failed");
+			cl_order_free(order);
+			cl_tree_free(tree);
+			return;
+		}
+	}
+
+	t0 = monotonic_sec();
+	for (i = 0U; i < TEST_PERF_CHANGES; i++) {
+		if (cl_order_waits(order, (uint64_t)i + 1ULL) != 0ULL)
+			fail_msg("perf", "unexpected wait in unique 100k creates");
+	}
+	t1 = monotonic_sec();
+	waits_sec = t1 - t0;
+	printf("cloud-tree: 100k waits=%.4f s\n", waits_sec);
+	if (waits_sec > 1.0)
+		fail_msg("perf", "100k waits exceeded 1 second");
+
+	cl_order_free(order);
+	cl_tree_free(tree);
+}

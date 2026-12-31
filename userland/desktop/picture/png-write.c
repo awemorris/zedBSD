@@ -6,16 +6,14 @@
  */
 
 /*
- * The PNG writer (ws189-p003, plan/ws189/phase001/phase.md section 4.0):
- * a picture of premultiplied 0xAARRGGBB words becomes a PNG in memory, an
- * 8-bit RGB one when every pixel is opaque and an 8-bit RGBA one (its
- * colours divided by their alpha again) otherwise.  Every row has the
- * filter None, and the rows are compressed at once by compress2 at its
- * fastest level: a picture is written when a drag starts, where time
- * matters more than size.  A PDF's image whose rows are a PNG's already
- * (a zlib stream of filtered rows) is wrapped as it is, and a picture
- * larger than a drag needs is shrunk first (each pixel the average of the
- * ones it covers).
+ * The PNG writer: a picture of premultiplied 0xAARRGGBB words becomes a PNG
+ * in memory, an 8-bit RGB one when every pixel is opaque and an 8-bit RGBA
+ * one (its colours divided by their alpha again) otherwise.  Every row has
+ * the filter None, and the rows are compressed at once by compress2 at its
+ * fastest level: a picture is written when a drag starts, where time matters
+ * more than size.  A PDF's image whose rows are a PNG's already (a zlib
+ * stream of filtered rows) is wrapped as it is, and a picture larger than a
+ * drag needs is shrunk first (each pixel the average of the ones it covers).
  */
 
 #include "png-write.h"

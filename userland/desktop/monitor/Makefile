@@ -17,6 +17,8 @@ KEILAND_MONITOR_SOURCES := \
 	userland/desktop/monitor/space.c \
 	userland/desktop/monitor/interact.c \
 	userland/desktop/monitor/system-source.c \
+	userland/desktop/monitor/processes.c \
+	userland/desktop/monitor/processes-zedbsd.c \
 	userland/desktop/monitor/render.c
 
 $(eval $(call USERLAND_PACKAGE,monitor,monitor - System monitor,x86_64,y,basic,$(KEILAND_MONITOR_SOURCES),y,desktop,desktop/monitor,desktop/libvulkan desktop/libwayland desktop/libkeiland desktop/libtruetype,0755,program,,,usr/bin))

@@ -107,18 +107,40 @@ bind_fire_pointer_event(
 	struct dom_node *related,
 	int *canceled)
 {
+	return bind_fire_pointer_event_covered(VM_COVER_NONE, window, target, type, flags, mouse, pointer, related, canceled);
+}
+
+int
+bind_fire_pointer_event_covered(
+	struct vm_cover cover,
+	struct bind_window *window,
+	struct dom_node *target,
+	const char *type,
+	unsigned flags,
+	const struct bind_mouse *mouse,
+	const struct bind_pointer *pointer,
+	struct dom_node *related,
+	int *canceled)
+{
+	struct vm_heap *heap;
 	struct bind_event *event;
 	vm_value related_value;
 	vm_value event_value;
 	vm_value target_value;
+	vm_value kept_realm;
 	size_t mark;
+	int touches;
 	int status;
 
 	/* Keeps in slots what is read after a call that may collect. */
-	mark = vm_pin_enter(window->realm->heap);
-	vm_pin_local(window->realm->heap, &event_value);
-	vm_pin_local(window->realm->heap, &related_value);
-	vm_pin_local(window->realm->heap, &target_value);
+	heap = window->realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &event_value);
+	vm_pin_local(heap, &related_value);
+	vm_pin_local(heap, &target_value);
+	vm_pin_local(heap, &kept_realm);
+	if (window->realm->managed)
+		vm_keep(&kept_realm, window->realm);
 
 	/* The other target's object, when there is one. */
 	*canceled = 0;
@@ -126,33 +148,39 @@ bind_fire_pointer_event(
 	if (related != NULL) {
 		status = bind_wrap(window, related, &related_value);
 		if (status != 0)
-			return vm_pin_return(window->realm->heap, mark, status);
+			return vm_pin_return(heap, mark, status);
 	}
 
 	/* A mouse's press, or a touch's or a pen's lift, is the user's activation. */
 	if (pointer != NULL &&
-	    ((strcmp(type, "pointerdown") == 0 && pointer->type == BIND_POINTER_MOUSE) || (strcmp(type, "pointerup") == 0 && pointer->type != BIND_POINTER_MOUSE)))
-		bind_window_activate(window);
+	    ((strcmp(type, "pointerdown") == 0 && pointer->type == BIND_POINTER_MOUSE) || (strcmp(type, "pointerup") == 0 && pointer->type != BIND_POINTER_MOUSE))) {
+		/* A mouse's Back and Forward buttons do not touch the document (the program steps the history with them). */
+		touches = pointer->type != BIND_POINTER_MOUSE || bind_button_touches_history(mouse->button);
+		if (touches)
+			bind_window_activate(window);
+		else
+			bind_window_activate_untouched(window);
+	}
 
 	/* The event and its target. */
 	status = bind_event_prepare(window, target, BIND_POINTER_EVENT, type, flags, &event_value, &target_value, &event);
 	if (status != 0)
-		return vm_pin_return(window->realm->heap, mark, status);
+		return vm_pin_return(heap, mark, status);
 
 	/* The place, the count of the clicks, the pointer and the other target. */
 	bind_event_set_mouse(window, event, mouse);
 	event->detail = vm_value_int32(mouse->detail);
 	event->related = related_value;
-	vm_heap_barrier_value(window->realm->heap, &event->cell, related_value);
+	vm_heap_barrier_value(heap, &event->cell, related_value);
 	bind_event_set_pointer(event, pointer);
 
 	/* The dispatch. */
-	status = bind_dispatch(window, target_value, event_value, canceled);
+	status = bind_dispatch_covered(cover, window, target_value, event_value, canceled);
 	if (status != 0)
-		return vm_pin_return(window->realm->heap, mark, status);
+		return vm_pin_return(heap, mark, status);
 
 	/* Succeeded: the event is dispatched. */
-	return vm_pin_return(window->realm->heap, mark, 0);
+	return vm_pin_return(heap, mark, 0);
 }
 
 /*

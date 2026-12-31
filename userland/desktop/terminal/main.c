@@ -40,7 +40,6 @@
 
 #include <errno.h>
 #include <fcntl.h>
-#include <pwd.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -199,6 +198,7 @@ static const struct terminal_page_item main_items[] = {
 
 static int main_parse(int argc, char **argv, struct main_options *options);
 static void main_kept_read(struct main_options *options, struct terminal_process_connector *connector);
+static int main_page_identity(const char **home, const char **name);
 static int main_page_init(struct terminal_process_connector *connector);
 static int main_item_get(void *data, const char *keyword, char *value, size_t size);
 static int main_item_set(void *data, const char *keyword, const char *value, char *why, size_t size);
@@ -537,6 +537,35 @@ main_ended(
 	fflush(stdout);
 }
 
+/* Chooses the user's home directory and login name from the session's environment. */
+static int
+main_page_identity(
+	const char **home,
+	const char **name)
+{
+	const char *directory;
+	const char *login;
+
+	/* The home directory comes only from the session's HOME. */
+	directory = getenv("HOME");
+	if (directory == NULL || directory[0] == '\0')
+		return ENOENT;
+
+	/* The key comment's user name starts with LOGNAME. */
+	login = getenv("LOGNAME");
+	if (login == NULL || login[0] == '\0')
+		login = getenv("USER");
+
+	/* Falls back to a fixed name when neither variable is set. */
+	if (login == NULL || login[0] == '\0')
+		login = "user";
+
+	/* Succeeded: both the home directory and the name are chosen. */
+	*home = directory;
+	*name = login;
+	return 0;
+}
+
 /*
  * Fills what the settings' tab is given: the paths of ~/.ssh/config,
  * ~/.ssh/ and ~/.ssh/known_hosts, the comment user@host of a new key, the
@@ -548,22 +577,16 @@ static int
 main_page_init(
 	struct terminal_process_connector *connector)
 {
-	const struct passwd *user;
 	const char *home;
 	const char *name;
 	char host[256];
 	int written;
 	int error;
 
-	/* The home directory: the environment's, else the user's entry. */
-	home = getenv("HOME");
-	user = getpwuid(getuid());
-	if ((home == NULL ||
-	     home[0] == '\0') &&
-	    user != NULL)
-		home = user->pw_dir;
-	if (home == NULL || home[0] == '\0')
-		return ENOENT;
+	/* The home directory and login name from the session's environment. */
+	error = main_page_identity(&home, &name);
+	if (error != 0)
+		return error;
 
 	/* The SSH files' paths. */
 	written = snprintf(main_page.ssh, sizeof(main_page.ssh), "%s%s", home, MAIN_SSH_DIRECTORY);
@@ -574,12 +597,11 @@ main_page_init(
 	(void)snprintf(main_page.known_hosts, sizeof(main_page.known_hosts), "%s/known_hosts", main_page.ssh);
 
 	/* A new key's comment, user@host as ssh-keygen writes it. */
-	name = "user";
-	if (user != NULL)
-		name = user->pw_name;
 	error = gethostname(host, sizeof(host));
 	if (error != 0)
 		(void)snprintf(host, sizeof(host), "%s", "localhost");
+
+	/* Guarantees NUL termination and formats the bounded user@host comment. */
 	host[sizeof(host) - 1U] = '\0';
 	(void)snprintf(main_page.comment, sizeof(main_page.comment), "%s@%s", name, host);
 

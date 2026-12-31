@@ -28,6 +28,8 @@ rdp_disp_encode_caps(
 	error = rdp_buf_append_u32_le(out, DISP_PDU_TYPE_CAPS);
 	if (error != RDP_OK)
 		return error;
+
+	/* Writes the PDU length, twenty bytes in all. */
 	error = rdp_buf_append_u32_le(out, 20U);
 	if (error != RDP_OK)
 		return error;
@@ -36,10 +38,19 @@ rdp_disp_encode_caps(
 	error = rdp_buf_append_u32_le(out, 1U);
 	if (error != RDP_OK)
 		return error;
+
+	/* Writes the maximum area factor, width first. */
 	error = rdp_buf_append_u32_le(out, 3840U);
 	if (error != RDP_OK)
 		return error;
-	return rdp_buf_append_u32_le(out, 2160U);
+
+	/* Writes the maximum area factor, height last. */
+	error = rdp_buf_append_u32_le(out, 2160U);
+	if (error != RDP_OK)
+		return error;
+
+	/* Succeeded: the caps PDU is appended. */
+	return RDP_OK;
 }
 
 /*
@@ -57,12 +68,18 @@ rdp_disp_encode_monitor_layout(
 	error = rdp_buf_append_u32_le(out, DISP_PDU_TYPE_MONITOR_LAYOUT);
 	if (error != RDP_OK)
 		return error;
+
+	/* Writes the PDU length, fifty-six bytes in all. */
 	error = rdp_buf_append_u32_le(out, 56U);
 	if (error != RDP_OK)
 		return error;
+
+	/* Writes the size of one monitor layout entry. */
 	error = rdp_buf_append_u32_le(out, 40U);
 	if (error != RDP_OK)
 		return error;
+
+	/* Writes the number of monitors. */
 	error = rdp_buf_append_u32_le(out, 1U);
 	if (error != RDP_OK)
 		return error;
@@ -71,31 +88,54 @@ rdp_disp_encode_monitor_layout(
 	error = rdp_buf_append_u32_le(out, 1U);
 	if (error != RDP_OK)
 		return error;
+
+	/* Writes the monitor's left edge. */
 	error = rdp_buf_append_u32_le(out, 0U);
 	if (error != RDP_OK)
 		return error;
+
+	/* Writes the monitor's top edge. */
 	error = rdp_buf_append_u32_le(out, 0U);
 	if (error != RDP_OK)
 		return error;
+
+	/* Writes the monitor's width. */
 	error = rdp_buf_append_u32_le(out, width);
 	if (error != RDP_OK)
 		return error;
+
+	/* Writes the monitor's height. */
 	error = rdp_buf_append_u32_le(out, height);
 	if (error != RDP_OK)
 		return error;
+
+	/* Writes a physical width of zero, meaning unknown. */
 	error = rdp_buf_append_u32_le(out, 0U);
 	if (error != RDP_OK)
 		return error;
+
+	/* Writes a physical height of zero, meaning unknown. */
 	error = rdp_buf_append_u32_le(out, 0U);
 	if (error != RDP_OK)
 		return error;
+
+	/* Writes the orientation, landscape. */
 	error = rdp_buf_append_u32_le(out, 0U);
 	if (error != RDP_OK)
 		return error;
+
+	/* Writes the desktop scale factor, 100 percent. */
 	error = rdp_buf_append_u32_le(out, 100U);
 	if (error != RDP_OK)
 		return error;
-	return rdp_buf_append_u32_le(out, 100U);
+
+	/* Writes the device scale factor, 100 percent. */
+	error = rdp_buf_append_u32_le(out, 100U);
+	if (error != RDP_OK)
+		return error;
+
+	/* Succeeded: the monitor layout PDU is appended. */
+	return RDP_OK;
 }
 
 /*
@@ -121,19 +161,29 @@ rdp_disp_decode_monitor_layout(
 	error = rdp_read_u32_le(&r, &pdu_type);
 	if (error != RDP_OK)
 		return error;
+
+	/* Reads the length the header states; the fields below are read one by one instead. */
 	error = rdp_read_u32_le(&r, &pdu_len);
 	if (error != RDP_OK)
 		return error;
 
 	UNUSED_PARAMETER(pdu_len);
+
+	/* Refuses a PDU of another type. */
 	if (pdu_type != DISP_PDU_TYPE_MONITOR_LAYOUT)
 		return RDP_ERR_PROTO;
+
+	/* Reads the size of a layout entry. */
 	error = rdp_read_u32_le(&r, &layout_sz);
 	if (error != RDP_OK)
 		return error;
+
+	/* Reads the number of monitors. */
 	error = rdp_read_u32_le(&r, &num_mon);
 	if (error != RDP_OK)
 		return error;
+
+	/* Refuses a layout entry too short to hold the size, or an empty list. */
 	if (layout_sz < 40U || num_mon == 0U)
 		return RDP_ERR_PROTO;
 
@@ -141,12 +191,18 @@ rdp_disp_decode_monitor_layout(
 	error = rdp_skip_bytes(&r, 12U);
 	if (error != RDP_OK)
 		return error;
+
+	/* Reads the width the primary monitor asks for. */
 	error = rdp_read_u32_le(&r, width);
 	if (error != RDP_OK)
 		return error;
+
+	/* Reads the height the primary monitor asks for. */
 	error = rdp_read_u32_le(&r, height);
 	if (error != RDP_OK)
 		return error;
+
+	/* Refuses a size outside the desktop limits. */
 	valid = rdp_dimensions_valid(*width, *height);
 	if (valid == 0)
 		return RDP_ERR_PROTO;

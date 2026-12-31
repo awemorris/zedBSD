@@ -6,10 +6,10 @@
  */
 
 /*
- * The Storage page's Trash (storage-trash.c, ws089-p023): where the
- * user's trash is (the freedesktop.org home trash, as Files keeps it) and
- * emptying it on a thread of its own.  The trash's size is counted by an
- * analysis of its files (storage-scan.c).
+ * The Storage page's Trash (storage-trash.c): where the user's trash is (the
+ * freedesktop.org home trash, as Files keeps it) and emptying it on a thread
+ * of its own.  The trash's size is counted by an analysis of its files
+ * (storage-scan.c).
  */
 
 #ifndef SE_STORAGE_TRASH_H

@@ -6,13 +6,12 @@
  */
 
 /*
- * The player's sound: one playback stream of libkeiland's
- * (kl_audio_stream_*, WS191) of 16-bit stereo at 48 kHz, which the desktop
- * plays through the system's sound service.  The samples go into the
- * stream's ring; the stream's own connection carries the controls.  A
- * stream whose service went goes on as a silent sink, so the player's
- * clock and its writing go on; the controls then answer EPIPE, which the
- * player takes as done (the sink took them).
+ * The player's sound: one playback stream of libkeiland's (kl_audio_stream_*)
+ * of 16-bit stereo at 48 kHz, which the desktop plays through the system's
+ * sound service.  The samples go into the stream's ring; the stream's own
+ * connection carries the controls.  A stream whose service went goes on as a
+ * silent sink, so the player's clock and its writing go on; the controls then
+ * answer EPIPE, which the player takes as done (the sink took them).
  */
 
 #include "videoplayer.h"
@@ -272,9 +271,9 @@ vp_audio_write(
 }
 
 /*
- * Tells whether the stream was lost (its sound service went: it is a
- * silent sink from now), for a player that opens it again at once
- * (Music, ws177-p021).  Takes what the desktop told; 1 or 0.
+ * Tells whether the stream was lost (its sound service went: it is a silent
+ * sink from now), for a player that opens it again at once (Music).  Takes
+ * what the desktop told; 1 or 0.
  */
 int
 vp_audio_lost(

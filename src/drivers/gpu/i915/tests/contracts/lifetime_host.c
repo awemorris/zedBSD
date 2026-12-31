@@ -358,6 +358,25 @@ kern_logf(
 	world_leave();
 }
 
+void
+kern_logf_debug(
+	enum kern_log_class log_class,
+	const char *format,
+	...)
+{
+	va_list arguments;
+
+	/* The class does not matter to the host. */
+	(void)log_class;
+
+	world_enter();
+	printf("kern: ");
+	va_start(arguments, format);
+	vprintf(format, arguments);
+	va_end(arguments);
+	world_leave();
+}
+
 unsigned
 kern_cpu_current(void)
 {

@@ -299,6 +299,13 @@ typedef int (*keiui_wants_key)(uint32_t code, unsigned modifiers);
 /* Takes the next key a widget wants among those pressed while it had the focus (ui.c); 1 with it, 0 when none is left for it (the others stay for the application). */
 int keiui_ui_take_key(struct kl_ui *ui, uint32_t id, uint32_t index, keiui_wants_key wants, uint32_t *code, unsigned *modifiers);
 
+/* A row lit when it is the list's selected one, and the report of a click on a row (keiui_list_row). */
+#define KEIUI_LIST_LIT_SELECTED	(-1)
+#define KEIUI_LIST_CLICKED	0x100U
+
+/* kl_list_row with the row's lighting given, reporting every click too (list.c). */
+unsigned keiui_list_row(struct kl_ui *ui, const struct kl_style *style, uint32_t id, const struct kl_rect *rect, struct kl_list *list, size_t index, int lit, struct kl_rect *row, kl_color *ink);
+
 /* What one input taken by a widget that edits text is (keiui_ui_take_input): none, a key, a text to commit, or bytes to delete around the caret. */
 #define KEIUI_INPUT_NONE	0U
 #define KEIUI_INPUT_KEY		1U
@@ -440,6 +447,8 @@ void keiui_ui_text_caret(struct kl_ui *ui, const struct kl_rect *caret, int secr
 
 /* Gives the focused widget's text around its caret in the frame shown, with the offsets in it, or NULL (ui.c). */
 const char *keiui_ui_surrounding(const struct kl_ui *ui, size_t *cursor, size_t *anchor);
+
+/* Tells whether a commit or a deletion that no widget took yet waits (ui.c). */
 int keiui_ui_text_waiting(const struct kl_ui *ui);
 
 /* Copies the part of a text around its caret that fits a room, cut at characters' starts; returns where it starts (ui.c). */
@@ -466,9 +475,6 @@ void keiui_ui_inset_note(uint32_t width, uint32_t height, int right, int bottom,
 
 /* Begins a finger's drag of a named end's handle (text-touch.c; KL_TEXT_HANDLE_ANCHOR or _CARET), at a point of the view's content. */
 void keiui_text_touch_hold(struct kl_text_touch *touch, int end, double x, double y);
-
-/* Begins a touch drag on a text view whose coordinates and constants are at the given scale (in 96ths). */
-void keiui_text_touch_drag_begin(struct kl_text_touch *touch, double x, double y, unsigned scale);
 
 /* Computes self-scroll speed near a text view's edges at the given scale (in 96ths). */
 int keiui_text_touch_edge(const struct kl_text_touch *touch, const struct kl_scroll *scroll, double *vx, double *vy, unsigned scale);
@@ -551,6 +557,37 @@ struct keiui_select {
 	int drawn;
 	size_t order;
 };
+
+/* The scrolls of the text areas of a window's input, as many as show at once. */
+#define KEIUI_AREA_SCROLLS	8U
+
+/*
+ * The scroll of one text area (text-area.c), kept in kl_ui as the frame on
+ * the screen points at it, never in the application's memory: the area's id
+ * and widget, the scroll that fingers and the wheel move (made at its first
+ * use, released with the input), and what the area was as last drawn (its
+ * scroll written back, its text's length, its caret and the end of the
+ * segment being converted, the composed text's length, the wrap width, its
+ * height and the content's), to tell what changed since.
+ */
+struct keiui_area_scroll {
+	int used;
+	uint32_t id;
+	const void *widget;
+	struct kl_scroll scroll;
+	int made;
+	int written;
+	size_t length;
+	size_t caret;
+	size_t focus_end;
+	size_t preedit_length;
+	int width;
+	int height;
+	int content;
+};
+
+/* Gives the scroll of a text area (ui.c), NULL when there is none for it (too many areas, or no memory). */
+struct keiui_area_scroll *keiui_ui_area_scroll(struct kl_ui *ui, uint32_t id, const void *widget);
 
 /* Gives a window's input's fingers' selection (ui.c). */
 struct keiui_select *keiui_ui_select(struct kl_ui *ui);

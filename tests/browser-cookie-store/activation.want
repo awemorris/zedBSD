@@ -1,0 +1,8 @@
+TT typeof = object [object UserActivation]
+TT same = true
+TT new = THROW TypeError: Failed to construct 'UserActivation': Illegal constructor
+TT names = constructor,hasBeenActive,isActive
+TT start = false,false
+TT describe = true,undefined
+TT illegal = THROW TypeError: Illegal invocation
+TT script click = false

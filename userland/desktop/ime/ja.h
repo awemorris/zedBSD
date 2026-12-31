@@ -149,19 +149,21 @@ struct ja_text {
 
 /*
  * How a verb's or an adjective's candidate conjugates, as the candidate's
- * SKK annotation says (たべr /食べ;一段/, かえr /帰;五段/変え;一段/).
+ * SKK annotation says (たべr /食べ;一段/, かえr /帰;五段/変え;一段/), or that
+ * a noun is written for the forms of する alone (きしゃs /帰社;サ変/).
  *
  * The supplement writes a verb's stem with every kana that does not
  * change, so that its headword letter is the row of the kana that
  * conjugates (五段), the る of an ichidan verb (一段) or the い of an
- * adjective (形容詞).  A candidate without such an annotation, as every
+ * adjective (形容詞); a サ変 noun's headword ends with s.  A candidate without such an annotation, as every
  * one of SKK-JISYO.X is, may take every okurigana the rules know.
  */
 enum ja_conjugation {
 	JA_CONJUGATION_ANY,
 	JA_CONJUGATION_GODAN,
 	JA_CONJUGATION_ICHIDAN,
-	JA_CONJUGATION_ADJECTIVE
+	JA_CONJUGATION_ADJECTIVE,
+	JA_CONJUGATION_SURU
 };
 
 /*
@@ -281,11 +283,17 @@ struct ja_candidate_words {
 	/* The last word's number; 0 when the candidate ends a sentence. */
 	uint32_t last_lexeme;
 
+	/* The number of the word before the last one (left of the candidate when it has one word); 0 when there is none or it has no number. */
+	uint32_t before_lexeme;
+
 	/* Where the last word's writing starts in the candidate, in bytes. */
 	uint8_t last_start;
 
 	/* The candidate without the attached words at its end, in bytes. */
 	uint8_t content_bytes;
+
+	/* From the candidate's start to the end of the last word that is not attached and was priced after the word before a particle, in bytes; 0 when none. */
+	uint8_t across_bytes;
 
 	/* The characters of the reading which that part has. */
 	uint8_t content_units;
@@ -293,10 +301,13 @@ struct ja_candidate_words {
 	/* The class of the first attached word after that part; 0 when nothing follows it. */
 	uint16_t attached_class;
 
+	/* The cost of the table's way that wrote a candidate; only the candidates the lattice listed have one. */
+	int32_t cost;
+
 	/* Whether that part has a word of the table or of the user's own, not only words the table does not know. */
 	bool content_known;
 
-	/* Whether a word in that part matches the newest user choice for its left context or a user-only word. */
+	/* Whether a word in that part is a user-only word matching the newest reading-only choice. */
 	bool user_choice;
 };
 
@@ -329,8 +340,9 @@ struct ja_segment {
 
 /*
  * How a span of a split was made: from the dictionaries alone, from the
- * table of words, or from everyday words of the dictionaries kept ahead of
- * the table.
+ * table of words, or from words of the dictionaries kept ahead of the table:
+ * everyday words, and a piece typed on its own that the table does not read
+ * as one clause that begins with a word it knows.
  */
 enum ja_span_source {
 	JA_SPAN_DICTIONARY,
@@ -340,7 +352,8 @@ enum ja_span_source {
 
 /*
  * A span of a split, as the segmenter hands it back.  A split through the
- * table of words also gives the numbers of its first and last words.
+ * table of words also gives the numbers of its first and last words; a span
+ * of the dictionaries has only the first, when the table splits there too.
  */
 struct ja_span {
 	size_t start;
@@ -360,6 +373,7 @@ struct ja_span {
  */
 struct ja_left {
 	uint32_t lexeme;
+	uint32_t before;
 	const char *surface;
 	const char *clause;
 };
@@ -371,6 +385,7 @@ struct ja_left {
 struct ja_core_left {
 	bool present;
 	uint32_t lexeme;
+	uint32_t before;
 	char surface[IME_CANDIDATE_MAX];
 	char clause[IME_CANDIDATE_MAX];
 };
@@ -657,6 +672,8 @@ int ja_user_save_later(const struct ja_user *user);
 void ja_inflect_ends(const struct ja_text *text, size_t stem_end, char consonant, bool adjective, bool *ends);
 void ja_inflect_conjugated_ends(const struct ja_text *text, size_t stem_end, char consonant, enum ja_conjugation conjugation, bool *ends);
 void ja_inflect_suru_ends(const struct ja_text *text, size_t start, bool *ends);
+void ja_inflect_honorific_ends(const struct ja_text *text, size_t start, bool *ends);
+void ja_inflect_continuative_ends(const struct ja_text *text, size_t stem_end, char consonant, enum ja_conjugation conjugation, bool *ends);
 void ja_inflect_kuru_ends(const struct ja_text *text, size_t start, bool *ends);
 void ja_inflect_kana_verb_ends(const struct ja_text *text, size_t start, bool *ends);
 size_t ja_inflect_kana_verb_stem(const struct ja_text *text, size_t start, size_t end);
@@ -761,6 +778,7 @@ void ja_engine_drop_front(struct ja_core *core, size_t segments, size_t units);
 size_t ja_engine_segment_text(const struct ja_core *core, const struct ja_segment *segment, char *out);
 void ja_engine_flush_romaji(struct ja_core *core);
 void ja_engine_remove_unit(struct ja_core *core, size_t at);
+void ja_engine_forget_letters(struct ja_core *core, size_t start, size_t count);
 void ja_engine_fill_segment(struct ja_core *core, const struct ja_text *text, size_t index, size_t start, size_t end);
 void ja_engine_set_left(struct ja_core *core, uint32_t lexeme, const char *surface, size_t length, const char *clause, size_t clause_length);
 uint32_t ja_engine_half_mark(uint32_t code);

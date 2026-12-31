@@ -1,0 +1,119 @@
+TT name  no rule
+TT name A no rule
+TT name --A --B no rule
+TT name -- CSSFontPaletteValuesRule 0 "--" "" "" "" @font-palette-values -- { }
+TT name --\{ CSSFontPaletteValuesRule 0 "--{" "" "" "" @font-palette-values --\{ { }
+TT name --a\ b CSSFontPaletteValuesRule 0 "--a b" "" "" "" @font-palette-values --a\ b { }
+TT name --é CSSFontPaletteValuesRule 0 "--é" "" "" "" @font-palette-values --é { }
+TT name "--A" no rule
+TT name --A,--B no rule
+TT name 1 no rule
+TT name --A !x no rule
+TT name inherit no rule
+TT name --initial CSSFontPaletteValuesRule 0 "--initial" "" "" "" @font-palette-values --initial { }
+TT family a, serif CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT family a, b, c CSSFontPaletteValuesRule 0 "--A" "a, b, c" "" "" @font-palette-values --A { font-family: a, b, c; }
+TT family 1 CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT family "foo" CSSFontPaletteValuesRule 0 "--A" "foo" "" "" @font-palette-values --A { font-family: foo; }
+TT family foo bar CSSFontPaletteValuesRule 0 "--A" "\"foo bar\"" "" "" @font-palette-values --A { font-family: "foo bar"; }
+TT family 'foo bar' CSSFontPaletteValuesRule 0 "--A" "\"foo bar\"" "" "" @font-palette-values --A { font-family: "foo bar"; }
+TT family "" CSSFontPaletteValuesRule 0 "--A" "\"\"" "" "" @font-palette-values --A { font-family: ""; }
+TT family inherit CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT family a, inherit CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT family serif CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT family system-ui CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT family "serif" CSSFontPaletteValuesRule 0 "--A" "\"serif\"" "" "" @font-palette-values --A { font-family: "serif"; }
+TT family a, CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT family a b, "c d" CSSFontPaletteValuesRule 0 "--A" "\"a b\", \"c d\"" "" "" @font-palette-values --A { font-family: "a b", "c d"; }
+TT family foo 1 CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT family FOO CSSFontPaletteValuesRule 0 "--A" "FOO" "" "" @font-palette-values --A { font-family: FOO; }
+TT family a !important CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT family "a\"b" CSSFontPaletteValuesRule 0 "--A" "\"a\\\"b\"" "" "" @font-palette-values --A { font-family: "a\"b"; }
+TT family math CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT family ui-serif CSSFontPaletteValuesRule 0 "--A" "ui-serif" "" "" @font-palette-values --A { font-family: ui-serif; }
+TT family fangsong CSSFontPaletteValuesRule 0 "--A" "fangsong" "" "" @font-palette-values --A { font-family: fangsong; }
+TT family initial a CSSFontPaletteValuesRule 0 "--A" "\"initial a\"" "" "" @font-palette-values --A { font-family: "initial a"; }
+TT family default CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT family emoji CSSFontPaletteValuesRule 0 "--A" "emoji" "" "" @font-palette-values --A { font-family: emoji; }
+TT base 0 CSSFontPaletteValuesRule 0 "--A" "" "0" "" @font-palette-values --A { base-palette: 0; }
+TT base 1 CSSFontPaletteValuesRule 0 "--A" "" "1" "" @font-palette-values --A { base-palette: 1; }
+TT base 2 CSSFontPaletteValuesRule 0 "--A" "" "2" "" @font-palette-values --A { base-palette: 2; }
+TT base 007 CSSFontPaletteValuesRule 0 "--A" "" "7" "" @font-palette-values --A { base-palette: 7; }
+TT base 65535 CSSFontPaletteValuesRule 0 "--A" "" "65535" "" @font-palette-values --A { base-palette: 65535; }
+TT base 4294967296 CSSFontPaletteValuesRule 0 "--A" "" "2147483647" "" @font-palette-values --A { base-palette: 2147483647; }
+TT base -1 CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT base 1.5 CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT base 1 2 CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT base ident CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT base light CSSFontPaletteValuesRule 0 "--A" "" "light" "" @font-palette-values --A { base-palette: light; }
+TT base dark CSSFontPaletteValuesRule 0 "--A" "" "dark" "" @font-palette-values --A { base-palette: dark; }
+TT base LIGHT CSSFontPaletteValuesRule 0 "--A" "" "light" "" @font-palette-values --A { base-palette: light; }
+TT base normal CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT base "a" CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT base  CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT base initial CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT base inherit CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT base +3 CSSFontPaletteValuesRule 0 "--A" "" "3" "" @font-palette-values --A { base-palette: 3; }
+TT base 1e2 CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT base sibling-index() CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT base var(--x) CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT base 2 !important CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT override 0 #0000FF CSSFontPaletteValuesRule 0 "--A" "" "" "0 rgb(0, 0, 255)" @font-palette-values --A { override-colors: 0 rgb(0, 0, 255); }
+TT override 0 green CSSFontPaletteValuesRule 0 "--A" "" "" "0 green" @font-palette-values --A { override-colors: 0 green; }
+TT override 0 GREEN CSSFontPaletteValuesRule 0 "--A" "" "" "0 green" @font-palette-values --A { override-colors: 0 green; }
+TT override 0 transparent CSSFontPaletteValuesRule 0 "--A" "" "" "0 transparent" @font-palette-values --A { override-colors: 0 transparent; }
+TT override 0 rgba(1 2 3 / 4) CSSFontPaletteValuesRule 0 "--A" "" "" "0 rgb(1, 2, 3)" @font-palette-values --A { override-colors: 0 rgb(1, 2, 3); }
+TT override 0 rgb(10 20 30 / 50%) CSSFontPaletteValuesRule 0 "--A" "" "" "0 rgba(10, 20, 30, 0.5)" @font-palette-values --A { override-colors: 0 rgba(10, 20, 30, 0.5); }
+TT override 0 lab(29.2345% 39.3825 20.0664) CSSFontPaletteValuesRule 0 "--A" "" "" "0 lab(29.2345 39.3825 20.0664)" @font-palette-values --A { override-colors: 0 lab(29.2345 39.3825 20.0664); }
+TT override 0 color(display-p3 100% 100% 100%) CSSFontPaletteValuesRule 0 "--A" "" "" "0 color(display-p3 1 1 1)" @font-palette-values --A { override-colors: 0 color(display-p3 1 1 1); }
+TT override 0 color-mix(in lch, red, blue) CSSFontPaletteValuesRule 0 "--A" "" "" "0 color-mix(in lch, red, blue)" @font-palette-values --A { override-colors: 0 color-mix(in lch, red, blue); }
+TT override 0 color-mix(in srgb, red, blue) CSSFontPaletteValuesRule 0 "--A" "" "" "0 color-mix(in srgb, red, blue)" @font-palette-values --A { override-colors: 0 color-mix(in srgb, red, blue); }
+TT override 0 hsl(120 100% 50%) CSSFontPaletteValuesRule 0 "--A" "" "" "0 rgb(0, 255, 0)" @font-palette-values --A { override-colors: 0 rgb(0, 255, 0); }
+TT override 0 rgb(from red r g b) CSSFontPaletteValuesRule 0 "--A" "" "" "0 rgb(from red r g b)" @font-palette-values --A { override-colors: 0 rgb(from red r g b); }
+TT override 0 #123, 1 CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT override 0 #123 1 CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT override 0 CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT override  CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT override ident #123 CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT override 0 "red" CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT override 0 canvas CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT override 0 currentcolor CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT override 0 light-dark(white,black) CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT override 0 color-mix(in lch, red, canvas) CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT override 0 color-mix(in lch, red, color-mix(in lch, currentcolor, black)) CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT override 0 rgb(from currentcolor r g b) CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT override 3 #111, 3 #222 CSSFontPaletteValuesRule 0 "--A" "" "" "3 rgb(17, 17, 17), 3 rgb(34, 34, 34)" @font-palette-values --A { override-colors: 3 rgb(17, 17, 17), 3 rgb(34, 34, 34); }
+TT override -1 #123 CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT override 1.5 #123 CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT override initial CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT override 0 inherit CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT override #123 0 CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT override 0 #12345678 CSSFontPaletteValuesRule 0 "--A" "" "" "0 rgba(18, 52, 86, 0.47)" @font-palette-values --A { override-colors: 0 rgba(18, 52, 86, 0.47); }
+TT override 0 red, CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT override 0 var(--x) CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT override 0 rgb(none 3 4) CSSFontPaletteValuesRule 0 "--A" "" "" "0 rgb(0, 3, 4)" @font-palette-values --A { override-colors: 0 rgb(0, 3, 4); }
+TT override 99999 red CSSFontPaletteValuesRule 0 "--A" "" "" "99999 red" @font-palette-values --A { override-colors: 99999 red; }
+TT override 0 red !important CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT override 0 hwb(0 0% 0%) CSSFontPaletteValuesRule 0 "--A" "" "" "0 rgb(255, 0, 0)" @font-palette-values --A { override-colors: 0 rgb(255, 0, 0); }
+TT override 0 oklch(50% 0.1 20) CSSFontPaletteValuesRule 0 "--A" "" "" "0 oklch(0.5 0.1 20)" @font-palette-values --A { override-colors: 0 oklch(0.5 0.1 20); }
+TT override 0 contrast-color(red) CSSFontPaletteValuesRule 0 "--A" "" "" "0 contrast-color(red)" @font-palette-values --A { override-colors: 0 contrast-color(red); }
+TT last CSSFontPaletteValuesRule 0 "--A" "bar" "2" "3 rgb(17, 34, 51)" @font-palette-values --A { font-family: bar; base-palette: 2; override-colors: 3 rgb(17, 34, 51); }
+TT other CSSFontPaletteValuesRule 0 "--A" "" "" "" @font-palette-values --A { }
+TT order CSSFontPaletteValuesRule 0 "--A" "a" "1" "0 red" @font-palette-values --A { font-family: a; base-palette: 1; override-colors: 0 red; }
+TT comments CSSFontPaletteValuesRule 0 "--A" "" "2" "" @font-palette-values --A { base-palette: 2; }
+TT nested CSSFontPaletteValuesRule 0 "--A" "" "3" "" @font-palette-values --A { base-palette: 3; }
+TT missing end 1 @font-palette-values --A { base-palette: 1; }
+TT statement 1 i { color: red; }
+TT in media 1 @font-palette-values --A { base-palette: 1; }
+TT in style i { color: red; }
+TT in supports layer 1 1
+TT insert 0 2 light
+TT insert bad SyntaxError 2
+TT write --A light
+TT cssText write @font-palette-values --A { base-palette: light; }
+TT same true true null
+TT delete undefined 1 true light
+TT const undefined
+TT proto true
+TT members basePalette,constructor,fontFamily,name,overrideColors
+TT illegal TypeError

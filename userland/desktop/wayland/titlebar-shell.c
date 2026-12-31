@@ -128,6 +128,9 @@
 
 /* The least a window's title gives way to its tabs or its controls, and the gap between the title and them. */
 #define TITLE_LEAST		56
+
+/* The room a window's name keeps before the controls that may go into "..." do: enough to tell a document's name. */
+#define TITLE_NAME		160
 #define TITLE_GAP		18
 
 /* The most tabs one window lays out. */
@@ -409,12 +412,14 @@ static struct kwl_timer shell_repeat_timer;
 
 static unsigned shell_mode(struct kwl_object *surface, struct kwl_titlebar_model **model, struct kwl_object **titlebar);
 static unsigned shell_layout(struct kwl_server *server, struct kwl_object *surface, const struct kwl_titlebar_state *state, unsigned docked, const struct kwl_menu_area *area, unsigned has_menu, struct shell_item *items, int32_t *crumb_width, unsigned *overflow, unsigned *compact_search);
-static int32_t shell_controls_need(struct kwl_server *server, struct kwl_object *surface, const struct kwl_titlebar_model *model);
+static int32_t shell_controls_need(struct kwl_server *server, struct kwl_object *surface, const struct kwl_titlebar_model *model, int32_t *giving, unsigned *crumb);
 static unsigned shell_has_menu(struct kwl_object *surface);
 static unsigned shell_crumb_field(struct kwl_object *surface, const struct kwl_titlebar_control *control);
+static unsigned shell_field_held(struct kwl_object *surface, const struct kwl_titlebar_control *control);
 static unsigned shell_crumb_boxed(struct kwl_object *surface, uint32_t id);
 static void shell_draw_crumb_box(struct kwl_server *server, struct kwl_list *command, struct kwl_object *surface, unsigned docked, const struct kwl_titlebar_control *control, int32_t x, int32_t y, int32_t width, int32_t size, const float *ink, float fade, unsigned recording);
 static int32_t shell_crumb_least(struct kwl_server *server, struct kwl_object *surface, const struct kwl_titlebar_control *control);
+static int32_t shell_narrow_search(struct shell_item *items, unsigned count, unsigned compact_search, int32_t lacking);
 static int32_t shell_item_width(struct kwl_server *server, const struct kwl_titlebar_control *control, int32_t size, unsigned compact_search);
 static unsigned shell_side(const struct kwl_titlebar_control *control);
 static int32_t shell_crumb_full(struct kwl_server *server, const struct kwl_titlebar_control *control);
@@ -493,8 +498,9 @@ kwl_titlebar_frame(
 
 /*
  * Tells how wide a window's title may be drawn: the menu's share in menu
- * mode, a fifth of the room with controls or tabs, less when they would
- * not fit beside it (the title gives way first, down to its least).
+ * mode, a fifth of the room with controls or tabs, more when nothing else
+ * can use what is left, less when they would not fit beside it (the title
+ * gives way first, down to its least).
  */
 int32_t
 kwl_titlebar_title_limit(
@@ -505,8 +511,11 @@ kwl_titlebar_title_limit(
 	struct kwl_titlebar_model *model;
 	struct kwl_object *titlebar;
 	int32_t limit;
+	int32_t giving;
 	int32_t least;
+	int32_t name;
 	int32_t need;
+	unsigned crumb;
 	unsigned mode;
 
 	/* In menu mode, the menu decides. */
@@ -521,27 +530,44 @@ kwl_titlebar_title_limit(
 	 * the window's name, a fifth of it, and the room they would like.
 	 */
 	limit = available / 5;
+	giving = 0;
+	crumb = 0;
 	if (mode == KWL_TITLEBAR_TABS) {
 		need = shell_tabs_need(server, surface, model);
 	} else if (mode == KWL_TITLEBAR_CONTROLS) {
-		need = shell_controls_need(server, surface, model);
+		need = shell_controls_need(server, surface, model, &giving, &crumb);
 	} else {
 		return limit;
 	}
 
-	/* Controls or tabs that fit as they would like leave the title its fifth. */
-	if (available - TITLE_GAP - need >= limit)
+	/* Controls or tabs that fit as they would like leave the title its fifth, or all that is left when no path or tab can use it. */
+	if (available - TITLE_GAP - need >= limit) {
+		if (mode == KWL_TITLEBAR_CONTROLS && crumb == 0U)
+			limit = available - TITLE_GAP - need;
 		return limit;
+	}
 
 	/*
 	 * Otherwise the title gives them its room, down to its least (never more
 	 * than the fifth), before any control gives way (ws074-p229: the
-	 * browser's address field in a narrow window).
+	 * browser's address field in a narrow window).  The controls of the
+	 * second rank and the search field's width give way before the name is
+	 * too short to tell (they stay in "...").
 	 */
 	least = TITLE_LEAST;
 	if (least > limit)
 		least = limit;
+	name = TITLE_NAME;
+	if (name > limit)
+		name = limit;
 	limit = available - TITLE_GAP - need;
+	if (limit < name) {
+		limit += giving;
+		if (limit > name)
+			limit = name;
+	}
+
+	/* Never less than its least. */
 	if (limit < least)
 		limit = least;
 
@@ -1794,6 +1820,7 @@ shell_layout(
 	unsigned pass;
 	unsigned crumb;
 	unsigned as_field;
+	unsigned held;
 	int32_t size;
 	int32_t needed;
 	int32_t available;
@@ -1877,12 +1904,13 @@ shell_layout(
 			}
 		}
 
-		/* Else the last normal one. */
+		/* Else the last normal one, but not the field being typed in. */
 		for (index = count; victim == SHELL_ITEMS && index > 0U; index--) {
 			control = items[index - 1U].control;
 			if (items[index - 1U].shown == 0U || items[index - 1U].side != SIDE_RIGHT)
 				continue;
-			if (control->priority == KWL_PRIORITY_NORMAL)
+			held = shell_field_held(surface, control);
+			if (control->priority == KWL_PRIORITY_NORMAL && held == 0U)
 				victim = index - 1U;
 		}
 
@@ -1893,9 +1921,11 @@ shell_layout(
 		    as_field == 0U)
 			victim = crumb;
 
-		/* Only the primary controls are left: they stay, whatever the room. */
-		if (victim == SHELL_ITEMS)
+		/* Only the primary controls are left: they stay, and a search field open among them takes the room there is. */
+		if (victim == SHELL_ITEMS) {
+			needed -= shell_narrow_search(items, count, *compact_search, needed - available);
 			break;
+		}
 
 		/* The victim's whole unit gives way. */
 		unit = items[victim].unit;
@@ -1919,6 +1949,38 @@ shell_layout(
 
 	/* Succeeded: the items. */
 	return count;
+}
+
+/*
+ * Narrows the open search field of a layout by the room it lacks, down to
+ * SEARCH_LEAST, so that it does not cover the controls beside it.  Returns
+ * how much narrower the field became (0 when the search is a button).
+ */
+static int32_t
+shell_narrow_search(
+	struct shell_item *items,
+	unsigned count,
+	unsigned compact_search,
+	int32_t lacking)
+{
+	unsigned index;
+
+	/* A button does not get narrower. */
+	if (compact_search != 0U)
+		return 0;
+
+	/* The field gives what is lacking, no more than it has over its least. */
+	for (index = 0; index < count; index++) {
+		if (items[index].shown == 0U || items[index].control->role != KWL_CONTROL_SEARCH)
+			continue;
+		if (lacking > items[index].width - SEARCH_LEAST)
+			lacking = items[index].width - SEARCH_LEAST;
+		items[index].width -= lacking;
+		return lacking;
+	}
+
+	/* No search field shown. */
+	return 0;
 }
 
 /* Measures a control that is not a breadcrumb: a button's square, a segment's face, a field, a label. */
@@ -1996,34 +2058,46 @@ shell_crumb_full(
  * Tells the room a window's controls would like before any gives way: each
  * control at its width (the search a field), the breadcrumb at its least
  * with the gaps beside it, and "..." for a window with a menu (a floating
- * titlebar's buttons, the larger of the two).
+ * titlebar's buttons, the larger of the two).  Also what of that room may
+ * give way before the window's name does, and whether there is a
+ * breadcrumb.
  */
 static int32_t
 shell_controls_need(
 	struct kwl_server *server,
 	struct kwl_object *surface,
-	const struct kwl_titlebar_model *model)
+	const struct kwl_titlebar_model *model,
+	int32_t *giving,
+	unsigned *crumb)
 {
 	const struct kwl_titlebar_control *control;
 	unsigned has_menu;
-	unsigned crumb_seen;
 	unsigned index;
 	unsigned side;
 	int32_t need;
+	int32_t width;
 
 	/* Each control and the gap after it; the first breadcrumb at its least (shell_layout gives no other one room). */
 	need = 0;
-	crumb_seen = 0;
+	*giving = 0;
+	*crumb = 0;
 	for (index = 0; index < model->shown.control_count; index++) {
 		control = &model->shown.controls[index];
 		side = shell_side(control);
 
 		/* A control at its width; the first breadcrumb at its least, with the gaps between the sides. */
 		if (side != SIDE_CRUMB) {
-			need += shell_item_width(server, control, CONTROL_SIZE, 0U) + CONTROL_GAP;
-		} else if (crumb_seen == 0U) {
+			width = shell_item_width(server, control, CONTROL_SIZE, 0U);
+			need += width + CONTROL_GAP;
+
+			/* What gives way first: the second rank whole, the search field down to its button. */
+			if (control->priority == KWL_PRIORITY_SECONDARY)
+				*giving += width + CONTROL_GAP;
+			else
+				*giving += width - shell_item_width(server, control, CONTROL_SIZE, 1U);
+		} else if (*crumb == 0U) {
 			need += shell_crumb_least(server, surface, control) + 2 * SIDE_GAP;
-			crumb_seen = 1;
+			*crumb = 1;
 		}
 	}
 
@@ -2075,6 +2149,20 @@ shell_crumb_field(
 		return 0;
 
 	/* Succeeded: the path is being edited. */
+	return 1;
+}
+
+/* Tells whether a window's control is the field that has the keyboard. */
+static unsigned
+shell_field_held(
+	struct kwl_object *surface,
+	const struct kwl_titlebar_control *control)
+{
+	/* Another window's field, or another control's. */
+	if (shell_titlebar.field.surface != surface || shell_titlebar.field.id != control->id)
+		return 0;
+
+	/* Succeeded: the control is being typed in. */
 	return 1;
 }
 
@@ -2255,7 +2343,7 @@ shell_draw_controls(
 			if (recording != 0U)
 				shell_add_hit(surface, docked, KIND_BUTTON, control->id, 0U, items[index].x, y, size, size);
 		} else if (control->group != 0U) {
-			shell_draw_button(server, command, surface, docked, control, items[index].x, y, size, size, KIND_FACE, ink, fade, recording);
+			shell_draw_button(server, command, surface, docked, control, items[index].x, y, items[index].width, size, KIND_FACE, ink, fade, recording);
 		} else {
 			shell_draw_button(server, command, surface, docked, control, items[index].x, y, items[index].width, size, KIND_BUTTON, ink, fade, recording);
 		}
@@ -2649,7 +2737,8 @@ shell_draw_crumb_box(
  * whole characters as fit, so that the cursor stays in sight.  Text being
  * composed is drawn at the cursor on its ground (compose-text.c), between
  * the text before it and the text after it.  In kana input the cursor is a
- * block over the next character, redrawn inside it in the ink's opposite.
+ * block over the next character, redrawn inside it in the ink's opposite,
+ * also while a text is composed (at the input method's cursor).
  */
 static void
 shell_draw_field_text(
@@ -2682,6 +2771,12 @@ shell_draw_field_text(
 	int32_t cell;
 	int32_t block;
 	unsigned kept;
+	int kana;
+
+	/* Kana input draws a block, by the compositor's own field's mode. */
+	kana = 0;
+	if (server->ime != NULL && server->ime->field_mode == KWL_IME_MODE_KANA)
+		kana = 1;
 
 	/* The input method's preedit, and the first character shown: the text to the cursor and the preedit fit. */
 	field = &shell_titlebar.field;
@@ -2745,8 +2840,12 @@ shell_draw_field_text(
 		shell_field_line[shown_length] = '\0';
 		if (shown_length + 1U > used)
 			used = shown_length + 1U;
+
+		/* Draws it, when there is some. */
 		if (shown_length != 0U)
 			glass_draw_text(server, command, SIZE_BAR, x, baseline, shell_field_line, width, colour);
+
+		/* The composed text at the cursor, on its ground. */
 		place.size = SIZE_BAR;
 		place.x = x + cursor_x;
 		place.baseline = baseline;
@@ -2755,9 +2854,12 @@ shell_draw_field_text(
 		place.ground_height = 18;
 		place.caret_above = 13;
 		place.caret_height = 16;
+		place.kana = kana;
 		(void)kwl_compose_text_draw(server, command, &place, field->preedit, &field->preedit_range, colour);
 		shown_length = 0U;
 	}
+
+	/* What is drawn so far ends past the composed text. */
 	shown_width = cursor_x + preedit_width;
 
 	/* The characters after the cursor, as many as fit whole (no dots: the cursor may be at the field's end). */
@@ -2778,35 +2880,55 @@ shell_draw_field_text(
 	shell_field_line[shown_length] = '\0';
 	if (shown_length + 1U > used)
 		used = shown_length + 1U;
+
+	/* What follows the composed text starts past it. */
 	after_x = 0;
 	if (preedit_length != 0U)
 		after_x = cursor_x + preedit_width;
+
+	/* Draws it, unless the composed text left nothing after it. */
 	if (preedit_length == 0U || shown_length != 0U)
 		glass_draw_text(server, command, SIZE_BAR, x + after_x, baseline, shell_field_line, width - after_x, colour);
 
 	/* The line drawn holds the text: it does not stay. */
 	shell_wipe(shell_field_line, used);
 
-	/* The field's cursor (while text is composed, the input method's was drawn with it). */
-	if (preedit_length != 0U || cursor_x > width)
+	/*
+	 * The field's cursor.  While text is composed, the input method's was
+	 * drawn with it, but for a block of kana input after its last character,
+	 * which goes where the text after it was drawn (only now, so that the
+	 * block stays on top of it).
+	 */
+	if (preedit_length != 0U) {
+		if (!kana || !field->preedit_range.caret)
+			return;
+		if (field->preedit_range.begin != preedit_length || preedit_width >= width - cursor_x)
+			return;
+		cursor_x += preedit_width;
+	} else if (cursor_x > width) {
 		return;
+	}
 
 	/* A block of kana input, within the field; a bar otherwise. */
 	block = cell;
 	if (block > width - cursor_x)
 		block = width - cursor_x;
+
+	/* The block, with the character under it. */
 	if (block > 0) {
 		shell_draw_field_block(server, command, x + cursor_x, baseline, block, colour);
 		return;
 	}
 
+	/* The bar. */
 	glass_draw_solid(server, command, (float)(x + cursor_x), (float)(baseline - 13), 1.5f, 16.0f, 0.0f, colour);
 }
 
 /*
  * The width of the field's block caret: the next character's, or one em at
- * the text's end, in kana input with nothing composed or selected; else 0
- * (the bar), as for a character of no width.
+ * the text's end, in kana input with nothing selected, or with a text
+ * composed and the input method's cursor shown; else 0 (the bar, or no
+ * cursor while a segment is converted), as for a character of no width.
  */
 static int32_t
 shell_field_block_width(
@@ -2820,15 +2942,20 @@ shell_field_block_width(
 	if (server->ime == NULL || server->ime->field_mode != KWL_IME_MODE_KANA)
 		return 0;
 
-	/* Composed text and a selection keep the bar. */
+	/* A composed text takes the selection's place, and has a cursor only where the input method shows one. */
 	field = &shell_titlebar.field;
-	if (field->preedit[0] != '\0' || field->anchor != field->cursor)
+	if (field->preedit[0] != '\0') {
+		if (!field->preedit_range.caret)
+			return 0;
+	} else if (field->anchor != field->cursor) {
 		return 0;
+	}
 
 	/* At the end, one full-width character; else the next character, as the right arrow passes it. */
 	if (field->cursor >= field->length)
 		return FIELD_EM;
 
+	/* The next character's width. */
 	width = shell_field_char_width(server, field->cursor, &next);
 	return width;
 }
@@ -2870,6 +2997,7 @@ shell_draw_field_block(
 	opposite[2] = opposite[0];
 	opposite[3] = ink[3];
 
+	/* The character again, inside the block; the copy is wiped, the text may be secret. */
 	length = next - field->cursor;
 	memcpy(shell_field_line, field->text + field->cursor, length);
 	shell_field_line[length] = '\0';

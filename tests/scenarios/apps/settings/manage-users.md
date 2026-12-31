@@ -17,10 +17,10 @@ user は wheel。Settings の Users の頁。`aatuser` はいない。
 
 ## 操作と確認
 1. 操作: Manage users の card の「Add User」を click。
-   確認事項: form。正解: `ZSETTINGS USERS admin start mode=1`、User name・Full name・New password・Your password の欄。確認方法: log、撮影。
+   確認事項: form。正解: `ZSETTINGS USERS admin start mode=1`、User name・Full name・New password・New PIN・Your password の欄。確認方法: log、撮影。
 2. 操作: User name に英字を 40 字（`abcdefghijklmnopqrstuvwxyzabcdefghijklmn`）打ち、Esc で form を閉じてもう一度「Add User」。
    確認事項: 名前の欄は account-admin の上限 32 byte で止まる（ws177-p004）。正解: `ZSETTINGS USERS admin field=0 length=32` があり、`length=33` 以上が無い。確認方法: log、撮影（欄に 32 字）。
-3. 操作: `aatuser`、Tab、`AAT User`、Tab、`aat-pass-1`、Tab、`wrong-pass`、Enter。
+3. 操作: `aatuser`、Tab、`AAT User`、Tab、`aat-pass-1`、Tab、`4829`、Tab、`wrong-pass`、Enter。
    確認事項: 拒否。正解: `ZSETTINGS USERS admin result … reason=bad-password`、`/etc/passwd` に `aatuser` が無い。確認方法: log、grep。
 4. 操作: もう一度「Add User」、同じ値で Your password を `user`、Enter。
    確認事項: 追加。正解: `ZSETTINGS USERS admin result request=N errno=0`、`/etc/passwd` に `aatuser`、その後の `ZSETTINGS USERS list count=` の行を待ってから一覧に出る（一覧は desktop が読み直して答える、ws188-p002）。確認方法: log、grep、撮影。

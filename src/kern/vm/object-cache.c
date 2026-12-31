@@ -55,6 +55,8 @@ static int object_cache_idle_locked(struct vm_object *object);
 static int object_cache_rejected(struct vm_object **rejected, unsigned count, const struct vm_object *object);
 static size_t object_detach_idle_pages_locked(struct vm_object *object, size_t freed, size_t target, struct vm_object_page **retired);
 static int object_page_idle_clean(const struct vm_object_page *page);
+static int object_reclaim_select(size_t *budget, const struct vm_object *busy_object, struct vm_object **selected, off_t *selected_offset);
+static int object_page_writable_back(const struct vm_object_page *page);
 static int object_reclaimable_locked(struct vm_object *object);
 static int object_discard_mount_check_locked(struct mount *mount);
 static int object_discard_file_check(struct vm_object *, struct mount *, struct file *);
@@ -579,114 +581,81 @@ vm_object_clock_reclaim(
 
 /*
  * Frees one idle, unwired object page, writing it back first.
+ *
+ * The page comes from the clock, whose hand moves on with every page it
+ * offers, so a page that could not be written does not stop the next call.
+ * A file whose inode is busy is left and another file's page is tried, a
+ * bounded number of times.  Reports 0 when a page was chosen and written
+ * back (one locked meanwhile stays) and ENOMEM when none could be.
  */
 int
 vm_object_reclaim_one(
 	void)
 {
 	struct vm_object *object;
+	struct vm_object *busy_object;
+	size_t budget;
 	off_t candidate_offset;
+	unsigned busy;
 	int found;
 	bool enabled;
-	struct vm_object_page *page;
-	unsigned long irq;
-	struct vm_page *mapping;
-	int wired;
 	int error;
 	int removed;
 
-	candidate_offset = 0;
-	found = 0;
+	/* Bounds the pages of the clock this call looks at, once. */
+	budget = vm_object_clock_count() * 2U;
+	if (budget > VM_RECLAIM_SCAN_MAX)
+		budget = VM_RECLAIM_SCAN_MAX;
+	busy_object = NULL;
+	busy = 0;
 
-	/* Selects the first idle, unwired page of a quiet object. */
-	vm_metadata_enter();
+	/* Tries pages until one is freed or nothing more may be tried. */
+	for (;;) {
+		/* Reports an empty store, or a spent budget. */
+		found = object_reclaim_select(&budget, busy_object, &object,
+		    &candidate_offset);
+		if (!found)
+			return ENOMEM;
 
-	enabled = vm_object_registry_lock();
-	for (object = shared_objects; object != NULL; object = object->next) {
-		if (vm_object_mount_reserved(object))
-			continue;
-		/* Skips an object that is being detached or resized. */
-		if ((object->flags & (VM_OBJECT_DETACHING |
-		    VM_OBJECT_RESIZING)) != 0)
-			continue;
+		/* Writes the page back and invalidates it, without waiting for the inode. */
+		error = vm_object_sync_range_internal(object, candidate_offset,
+		    PAGE_SIZE, MS_SYNC | MS_INVALIDATE | VM_OBJECT_SYNC_TRY |
+		    VM_OBJECT_SYNC_BACKGROUND, 0, 0, 0);
 
-		/* Looks for a reclaimable page of this object, the lowest offset first. */
-		irq = spin_lock_irqsave(&object->lock);
-		for (page = vm_object_page_at_or_after(object, 0);
-		     page != NULL;
-		     page = vm_object_page_after(object, page)) {
-			/* Skips a page that is held or under I/O. */
-			wired = 0;
-			if ((page->flags & (VM_OBJECT_PAGE_BUSY |
-			    VM_OBJECT_PAGE_WRITEBACK)) != 0 ||
-			    page->hold_count != 0)
-				continue;
-
-			/* Skips a page that any mapping wires down. */
-			for (mapping = page->mappings; mapping != NULL;
-			     mapping = mapping->object_next) {
-				if (mapping->wire_count != 0) {
-					wired = 1;
-					break;
-				}
-			}
-
-			if (wired)
-				continue;
-
-			/* Takes the page, pinning its object for the writeback. */
-			candidate_offset = page->offset;
-			found = 1;
-			object->active_operations++;
-			if (object->active_operations == 0)
-				HAL_FATAL("VM object operation counter overflow");
-			refcount_get(&object->refs);
-			break;
+		/* Unregisters an object the writeback left empty and unreferenced. */
+		removed = 0;
+		if (error == 0) {
+			enabled = vm_object_registry_lock();
+			if (object->mapping_count == 0 &&
+			    object->active_operations == 1 &&
+			    (object->flags & VM_OBJECT_DETACHING) == 0 &&
+			    vm_object_can_destroy(object))
+				removed = vm_object_unlink_locked(object);
+			vm_object_registry_unlock(enabled);
 		}
 
-		spin_unlock_irqrestore(&object->lock, irq);
+		if (removed && refcount_put(&object->refs))
+			HAL_FATAL("VM object registry reference was last unexpectedly");
 
-		/* Stops at the first object that offered a page. */
-		if (found)
-			break;
+		/* Ends the operation and drops the reference this pass took. */
+		vm_object_operation_end(object);
+		if (refcount_put(&object->refs))
+			vm_object_destroy(object);
+
+		/* Succeeded: a page was freed. */
+		if (error == 0)
+			return 0;
+
+		/* A failed page stays dirty; only a busy inode is worth another file. */
+		if (error != EBUSY)
+			return ENOMEM;
+		busy++;
+		if (busy == VM_OBJECT_RECLAIM_BUSY_MAX)
+			return ENOMEM;
+
+		/* The pages of one file sit together on the clock: passes them all over. */
+		busy_object = object;
 	}
-
-	vm_object_registry_unlock(enabled);
-
-	vm_metadata_leave();
-
-	/* Reports an empty object store. */
-	if (!found)
-		return ENOMEM;
-
-	/* Writes the page back and invalidates it. */
-	error = vm_object_sync_range_internal(object, candidate_offset,
-	    PAGE_SIZE, MS_SYNC | MS_INVALIDATE, 0, 0, 0);
-
-	/* Unregisters an object the writeback left empty and unreferenced. */
-	removed = 0;
-	if (error == 0) {
-		enabled = vm_object_registry_lock();
-		if (object->mapping_count == 0 &&
-		    object->active_operations == 1 &&
-		    (object->flags & VM_OBJECT_DETACHING) == 0 &&
-		    vm_object_can_destroy(object))
-			removed = vm_object_unlink_locked(object);
-		vm_object_registry_unlock(enabled);
-	}
-
-	if (removed && refcount_put(&object->refs))
-		HAL_FATAL("VM object registry reference was last unexpectedly");
-
-	/* Ends the operation and drops the reference this pass took. */
-	vm_object_operation_end(object);
-	if (refcount_put(&object->refs))
-		vm_object_destroy(object);
-
-	/* Reclaim reports whether a page was freed; writeback retains error. */
-	if (error != 0)
-		return ENOMEM;
-	return 0;
 }
 
 /*
@@ -1649,6 +1618,103 @@ object_page_idle_clean(
 		return 0;
 
 	/* Reports a page nothing refers to. */
+	return 1;
+}
+
+/*
+ * Picks the page the next write-back frees: offered by the clock, on an
+ * object that is staying, neither busy nor held nor locked.
+ * The object's operation is counted and referenced for the caller.  The
+ * object busy_object names is passed over; it is only compared, never
+ * followed.  Reports 0 when the budget or the clock is spent.
+ */
+static int
+object_reclaim_select(
+	size_t *budget,
+	const struct vm_object *busy_object,
+	struct vm_object **selected,
+	off_t *selected_offset)
+{
+	struct vm_object *object;
+	struct vm_object_page *candidate;
+	struct vm_object_page *page;
+	off_t offset;
+	unsigned long irq;
+	bool enabled;
+	int reserved;
+	int usable;
+	int found;
+	int error;
+
+	found = 0;
+
+	enabled = vm_object_registry_lock();
+
+	/* Takes the pages the hand offers until one can be written back. */
+	while (!found) {
+		error = vm_object_clock_offer_locked(budget, &candidate,
+		    &object, &offset);
+		if (error != 0)
+			break;
+
+		/* Passes over an object that is leaving, or the busy one. */
+		if (object == NULL || object == busy_object)
+			continue;
+		reserved = vm_object_mount_reserved(object);
+		if (reserved)
+			continue;
+		if ((object->flags & (VM_OBJECT_DETACHING |
+		    VM_OBJECT_RESIZING)) != 0)
+			continue;
+
+		/* Trusts the page only if the object still has it at the offset. */
+		irq = spin_lock_irqsave(&object->lock);
+
+		page = vm_object_find_page(object, offset);
+		usable = 0;
+		if (page == candidate)
+			usable = object_page_writable_back(page);
+
+		/* Takes the page, pinning its object for the writeback. */
+		if (usable) {
+			*selected = object;
+			*selected_offset = page->offset;
+			found = 1;
+			object->active_operations++;
+			if (object->active_operations == 0)
+				HAL_FATAL("VM object operation counter overflow");
+			refcount_get(&object->refs);
+		}
+
+		spin_unlock_irqrestore(&object->lock, irq);
+	}
+
+	vm_object_registry_unlock(enabled);
+
+	/* Reports whether a page was taken. */
+	return found;
+}
+
+/*
+ * Tests, under the object lock, whether a page may be written back and
+ * dropped: not held or under I/O, and no locked range of any space covers
+ * it.
+ */
+static int
+object_page_writable_back(
+	const struct vm_object_page *page)
+{
+	/* Passes over a page that is held or under I/O. */
+	if ((page->flags & (VM_OBJECT_PAGE_BUSY |
+	    VM_OBJECT_PAGE_WRITEBACK)) != 0 ||
+	    page->hold_count != 0)
+		return 0;
+
+	/* Passes over a locked page, mapped at the moment or not. */
+	if (page->locked != 0)
+		return 0;
+
+	/* Reports a page that may go. */
 	return 1;
 }
 

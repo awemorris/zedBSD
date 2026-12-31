@@ -6,16 +6,14 @@
  */
 
 /*
- * Editing in Text Editor (plan/ws092/design.md section 9): the cursor's
- * moves, the selection, typing and deleting with their undo steps,
- * indenting, the clipboard's copy, cut and paste, undo and redo, and
- * finding.
+ * Editing in Text Editor: the cursor's moves, the selection, typing and
+ * deleting with their undo steps, indenting, the clipboard's copy, cut and
+ * paste, undo and redo, and finding.
  *
  * Every change goes through edit_insert_raw or edit_delete_raw, which keep
- * the rows laid out, and records a step in the undo history (except when
- * undo or redo itself replays one).  All text typed or pasted, and an
- * input method's committed text later (WS095), goes through
- * te_edit_insert_text.
+ * the rows laid out, and records a step in the undo history (except when undo
+ * or redo itself replays one).  All text typed or pasted, and an input
+ * method's committed text later, goes through te_edit_insert_text.
  */
 
 #include "textedit.h"
@@ -232,6 +230,9 @@ te_edit_key(
 		edit_newline(app);
 		return 1;
 	case TE_KEY_TAB:
+		/* With Control, Alt or Super it is a command of the desktop's or the window's, not text. */
+		if ((event->modifiers & (KL_MOD_CTRL | KL_MOD_ALT | KL_MOD_SUPER)) != 0U)
+			return 0;
 		edit_indent(app, (event->modifiers & TE_MOD_SHIFT) != 0U);
 		return 1;
 	case TE_KEY_INSERT:
@@ -313,6 +314,8 @@ te_edit_surrounding(
 			byte = te_buffer_byte(&app->buffer, start);
 			if ((byte & 0xc0U) != 0x80U)
 				break;
+
+			/* Skips a continuation byte. */
 			start++;
 		}
 	}
@@ -324,6 +327,8 @@ te_edit_surrounding(
 			byte = te_buffer_byte(&app->buffer, end);
 			if ((byte & 0xc0U) != 0x80U)
 				break;
+
+			/* Leaves a continuation byte out. */
 			end--;
 		}
 	}
@@ -335,6 +340,8 @@ te_edit_surrounding(
 		if (byte == '\n')
 			start--;
 	}
+
+	/* And one past the line on the other side. */
 	if (at > end && end < length) {
 		byte = te_buffer_byte(&app->buffer, end);
 		if (byte == '\n')
@@ -344,6 +351,8 @@ te_edit_surrounding(
 	/* The anchor within the part, on its own side. */
 	if (at < start)
 		at = start;
+
+	/* And not past its end. */
 	if (at > end)
 		at = end;
 
@@ -758,7 +767,7 @@ te_edit_find(
 	/* The next place, going round. */
 	matched = te_find(&app->buffer, app->find, app->find_length, from, forward, &found, &wrapped);
 	if (!matched) {
-		te_app_message_typed(app, "No matches for \"", app->find, "\"");
+		te_app_message_typed(app, "No matches for \"{1}\"", app->find);
 		return;
 	}
 
@@ -770,12 +779,12 @@ te_edit_find(
 }
 
 /*
- * Replaces the place found and moves on (Edit > Replace, ws128-p003): when
- * the selection is the find text (in either case of ASCII letters, as the
- * search finds it), it becomes the replacement as one undo step, and the
- * next place is selected; otherwise the next place is only selected, so
- * that the next Replace replaces what is shown.  Returns 1 when a place
- * was replaced, 0 when not (nothing to find, or only a place selected).
+ * Replaces the place found and moves on (Edit > Replace): when the selection
+ * is the find text (in either case of ASCII letters, as the search finds it),
+ * it becomes the replacement as one undo step, and the next place is
+ * selected; otherwise the next place is only selected, so that the next
+ * Replace replaces what is shown.  Returns 1 when a place was replaced, 0
+ * when not (nothing to find, or only a place selected).
  */
 int
 te_edit_replace(
@@ -819,13 +828,12 @@ te_edit_replace(
 }
 
 /*
- * Replaces every place the find text occurs (Edit > Replace All,
- * ws128-p003), as one undo group, so that one Undo puts them all back.
- * The places are found first, from the start and not overlapping, then
- * replaced from the last back, so that each place found stays where it
- * was.  The cursor goes after the first replacement.  Returns how many
- * were replaced (0 when the text does not occur, or memory runs out
- * before anything changed).
+ * Replaces every place the find text occurs (Edit > Replace All), as one undo
+ * group, so that one Undo puts them all back.  The places are found first,
+ * from the start and not overlapping, then replaced from the last back, so
+ * that each place found stays where it was.  The cursor goes after the first
+ * replacement.  Returns how many were replaced (0 when the text does not
+ * occur, or memory runs out before anything changed).
  */
 size_t
 te_edit_replace_all(

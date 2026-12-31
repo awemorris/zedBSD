@@ -175,6 +175,7 @@ $(BUILD)/packages/sh/.stamp $(BUILD)/packages/net/.stamp: $(BUILD)/packages/libe
 $(BUILD)/packages/curses/.stamp $(BUILD)/packages/vi/.stamp $(BUILD)/packages/terminfo-extra/.stamp: $(BUILD)/packages/terminfo/.stamp
 $(BUILD)/packages/fidoctl/.stamp $(BUILD)/packages/ssh/.stamp $(BUILD)/packages/libssl/.stamp: $(BUILD)/packages/libcrypto/.stamp
 $(BUILD)/packages/passkey-fido2/.stamp: $(BUILD)/packages/passkey/.stamp $(BUILD)/packages/libcrypto/.stamp
+$(BUILD)/packages/passkey-tpm/.stamp: $(BUILD)/packages/passkey/.stamp $(BUILD)/packages/libcrypto/.stamp
 $(BUILD)/packages/fetch/.stamp: $(BUILD)/packages/libssl/.stamp $(BUILD)/packages/libcrypto/.stamp
 $(BUILD)/packages/noct/.stamp: $(BUILD)/packages/libegl/.stamp $(BUILD)/packages/libglesv2/.stamp
 
@@ -188,7 +189,7 @@ $(BUILD)/packages/libegl/.stamp: $(BUILD)/packages/libvulkan/.stamp $(BUILD)/pac
 $(BUILD)/packages/libglesv2/.stamp: $(BUILD)/packages/libegl/.stamp
 $(BUILD)/packages/libGL/.stamp: $(BUILD)/packages/libegl/.stamp $(BUILD)/packages/libglesv2/.stamp
 $(BUILD)/packages/libwoff/.stamp: $(BUILD)/packages/libbrotli/.stamp
-$(BUILD)/packages/libbrowser/.stamp: $(BUILD)/packages/libbrotli/.stamp $(BUILD)/packages/libwoff/.stamp $(BUILD)/packages/libtruetype/.stamp $(BUILD)/packages/libvulkan/.stamp $(BUILD)/packages/libmedia/.stamp $(BUILD)/packages/libjpeg/.stamp $(BUILD)/packages/libpng/.stamp $(BUILD)/packages/libz/.stamp $(BUILD)/packages/libgif/.stamp $(BUILD)/packages/libwebp/.stamp $(BUILD)/packages/libssl/.stamp $(BUILD)/packages/libcrypto/.stamp
+$(BUILD)/packages/libbrowser/.stamp: $(BUILD)/packages/libbrotli/.stamp $(BUILD)/packages/libwoff/.stamp $(BUILD)/packages/libtruetype/.stamp $(BUILD)/packages/libvulkan/.stamp $(BUILD)/packages/libmedia/.stamp $(BUILD)/packages/libjpeg/.stamp $(BUILD)/packages/libpng/.stamp $(BUILD)/packages/libz/.stamp $(BUILD)/packages/libgif/.stamp $(BUILD)/packages/libwebp/.stamp $(BUILD)/packages/libssl/.stamp $(BUILD)/packages/libcrypto/.stamp $(BUILD)/packages/libegl/.stamp $(BUILD)/packages/libglesv2/.stamp
 $(BUILD)/packages/libGLX/.stamp: $(BUILD)/packages/libGL/.stamp $(BUILD)/packages/libegl/.stamp
 
 # Desktop app dependencies
@@ -206,10 +207,20 @@ $(BUILD)/packages/notes/.stamp:       $(KEILAND_COMMON_DEPS) $(BUILD)/packages/l
 $(BUILD)/packages/photos/.stamp:      $(KEILAND_COMMON_DEPS) $(BUILD)/packages/mediastorage/.stamp $(BUILD)/packages/preview/.stamp $(BUILD)/packages/libz/.stamp
 $(BUILD)/packages/music/.stamp:       $(KEILAND_COMMON_DEPS) $(BUILD)/packages/libmedia/.stamp $(BUILD)/packages/libz/.stamp $(BUILD)/packages/libpng/.stamp $(BUILD)/packages/libjpeg/.stamp $(BUILD)/packages/libgif/.stamp
 $(BUILD)/packages/videoplayer/.stamp: $(KEILAND_COMMON_DEPS) $(BUILD)/packages/libmedia/.stamp
+$(BUILD)/packages/recorder/.stamp: $(BUILD)/packages/libmedia/.stamp
 $(BUILD)/packages/libstrato/.stamp:   $(KEILAND_COMMON_DEPS) $(BUILD)/packages/libpng/.stamp $(BUILD)/packages/libz/.stamp $(BUILD)/packages/libjpeg/.stamp $(BUILD)/packages/libwebp/.stamp
+$(BUILD)/packages/libplayfield/.stamp: $(BUILD)/packages/libstrato/.stamp
+$(BUILD)/packages/playfield/.stamp:    $(BUILD)/packages/libplayfield/.stamp $(BUILD)/packages/libstrato/.stamp
+$(BUILD)/packages/suika3/.stamp:       $(BUILD)/packages/libplayfield/.stamp $(BUILD)/packages/libstrato/.stamp
 $(BUILD)/packages/dispsink/.stamp:    $(KEILAND_COMMON_DEPS) $(BUILD)/packages/libmedia/.stamp $(BUILD)/packages/libssl/.stamp $(BUILD)/packages/libcrypto/.stamp
+$(BUILD)/packages/calculator/.stamp: $(KEILAND_COMMON_DEPS)
 $(BUILD)/packages/calendar/.stamp:    $(KEILAND_COMMON_DEPS)
+$(BUILD)/packages/calendarsync/.stamp: $(BUILD)/packages/libwayland/.stamp $(BUILD)/packages/libkeiland/.stamp $(BUILD)/packages/libssl/.stamp $(BUILD)/packages/libcrypto/.stamp
+$(BUILD)/packages/cloudsync/.stamp:    $(BUILD)/packages/libwayland/.stamp $(BUILD)/packages/libkeiland/.stamp $(BUILD)/packages/libssl/.stamp $(BUILD)/packages/libcrypto/.stamp
+$(BUILD)/packages/remotefilesd/.stamp: $(BUILD)/packages/libwayland/.stamp $(BUILD)/packages/libkeiland/.stamp $(BUILD)/packages/libcrypto/.stamp
+$(BUILD)/packages/remotefiles/.stamp:  $(KEILAND_COMMON_DEPS)
 $(BUILD)/packages/mailer/.stamp:      $(KEILAND_COMMON_DEPS) $(BUILD)/packages/libssl/.stamp $(BUILD)/packages/libcrypto/.stamp
+$(BUILD)/packages/mailsync/.stamp:    $(BUILD)/packages/libwayland/.stamp $(BUILD)/packages/libkeiland/.stamp $(BUILD)/packages/libssl/.stamp $(BUILD)/packages/libcrypto/.stamp
 $(BUILD)/packages/monitor/.stamp:     $(KEILAND_COMMON_DEPS)
 $(BUILD)/packages/phone/.stamp:       $(KEILAND_COMMON_DEPS) $(BUILD)/packages/preview/.stamp $(BUILD)/packages/libz/.stamp
 $(BUILD)/packages/mediastorage/.stamp: $(BUILD)/packages/libkeiland/.stamp $(BUILD)/packages/libwayland/.stamp $(BUILD)/packages/preview/.stamp
@@ -261,5 +272,5 @@ $(BUILD)/packages/glxtest/.stamp $(BUILD)/packages/zgears/.stamp: $(BUILD)/packa
 $(BUILD)/packages/sandboxtest/.stamp:      $(BUILD)/packages/sandbox-child/.stamp
 $(BUILD)/packages/pdfhelpertest/.stamp:    $(BUILD)/packages/pdfhelper/.stamp
 $(BUILD)/packages/klsudo/.stamp:           $(BUILD)/packages/libkeiland/.stamp $(BUILD)/packages/libwayland/.stamp
-$(BUILD)/packages/gzip/.stamp $(BUILD)/packages/gunzip/.stamp $(BUILD)/packages/zcat/.stamp: $(BUILD)/packages/libz/.stamp
+$(BUILD)/packages/gzip/.stamp $(BUILD)/packages/gunzip/.stamp $(BUILD)/packages/zcat/.stamp $(BUILD)/packages/unzip/.stamp: $(BUILD)/packages/libz/.stamp
 $(BUILD)/packages/overlay-probe/.stamp:    $(BUILD)/packages/libvulkan/.stamp $(BUILD)/packages/libmedia/.stamp $(BUILD)/packages/libwayland/.stamp

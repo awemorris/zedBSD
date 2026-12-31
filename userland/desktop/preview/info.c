@@ -6,18 +6,17 @@
  */
 
 /*
- * What a media file is (ws157-p013; preview.h --info): the media library's
- * mediastorage does not read the contents of the photos and videos it
- * keeps (the user's decision of 2026-10-11); it asks keiland-preview, in
- * its sandbox, for this.  The first PREVIEW_INFO_MAX bytes of the input
- * are read (from its start, whatever its offset), its kind told by its
- * first bytes (picture/media-kind.h), a picture's size read from its
- * header (PNG's IHDR, GIF's screen, JPEG's first frame header), and a
- * JPEG's date from its EXIF (photos/exif.c).  A video's size and date come
- * from its header too (ws157-p016): an MP4 or QuickTime file's movie box
- * (moov: mvhd's creation time, the video track's tkhd and its rotation),
- * found by walking the boxes with pread wherever in the file it is; an
- * AVI's main header (avih).  Nothing is decoded.
+ * What a media file is (preview.h --info): the media library's mediastorage
+ * does not read the contents of the photos and videos it keeps (the user's
+ * decision); it asks keiland-preview, in its sandbox, for this.  The first
+ * PREVIEW_INFO_MAX bytes of the input are read (from its start, whatever its
+ * offset), its kind told by its first bytes (picture/media-kind.h), a
+ * picture's size read from its header (PNG's IHDR, GIF's screen, JPEG's first
+ * frame header), and a JPEG's date from its EXIF (photos/exif.c).  A video's
+ * size and date come from its header too: an MP4 or QuickTime file's movie
+ * box (moov: mvhd's creation time, the video track's tkhd and its rotation),
+ * found by walking the boxes with pread wherever in the file it is; an AVI's
+ * main header (avih).  Nothing is decoded.
  *
  * The output is text, one field a line:
  *

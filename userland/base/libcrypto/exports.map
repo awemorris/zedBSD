@@ -7,7 +7,8 @@
 
 /*
  * The calls <crypto/*.h> declares, then the library's own inner interface (the cryc_ names, which
- * libssl.so links against and nothing else may).  The map has no version node: the checker of the
+ * libssl.so and other parts of this system link against, with no promise to any program outside the
+ * tree).  The map has no version node: the checker of the
  * shared libraries (mk/tools/check-dynamic-elf.py) takes no symbol version definitions in a library, as in
  * every other library of the system.
  */

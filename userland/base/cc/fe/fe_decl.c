@@ -111,6 +111,7 @@ struct fe_derive {
 	struct fe_expr *length;		/* ARRAY; NULL for [] and [*]; typed once the length is not a syntax-only operand */
 	int is_vla;			/* ARRAY: the length is an expression that is not constant */
 	int is_star;			/* ARRAY: the size is * (C99 6.7.5.2) */
+	int from_system_header;		/* ARRAY: the '[' token came from a system header */
 	unsigned array_quals;		/* ARRAY: the type qualifiers written inside the brackets (C99 6.7.5.3p7) */
 	int array_static;		/* ARRAY: static written inside the brackets */
 	int has_star_parameter;		/* FUNCTION: a parameter wrote [*] in its declarator */
@@ -1886,9 +1887,14 @@ parse_struct_or_union(
 		/* packed and aligned in the standard syntax after the keyword lay the type out the same way. */
 		fe_builtin_apply_record_attrs(ctx, record, &tag_attrs);
 
+		/* While a second definition is read, the first one, which the tag names, says so as well. */
 		record->being_defined = 1;
+		if (old_record != NULL)
+			old_record->being_defined = 1;
 		status = parse_member_declarations(ctx, record);
 		record->being_defined = 0;
+		if (old_record != NULL)
+			old_record->being_defined = 0;
 
 		/* A second definition that agrees with the first declares the first type; one that does not is a redefinition. */
 		if (is_redefinition != 0 && status == 0) {
@@ -2517,8 +2523,12 @@ parse_enum_definition(
 	/* Takes the opening brace and reads the enumerators. */
 	fe_advance(&ctx->lexer);
 	record->being_defined = 1;
+	if (old_record != NULL)
+		old_record->being_defined = 1;
 	status = parse_enumerators(ctx, record, old_record, loc);
 	record->being_defined = 0;
+	if (old_record != NULL)
+		old_record->being_defined = 0;
 	if (status != 0)
 		return record->type;
 
@@ -3897,6 +3907,7 @@ parse_suffixes(
 		/* An array suffix, with or without a length. */
 		if (token->punct == FE_P_LBRACKET) {
 			entry.kind = FE_DERIVE_ARRAY;
+			entry.from_system_header = token->from_system_header;
 			fe_advance(&ctx->lexer);
 
 			/* The later standards read the whole bracket, with their own forms. */
@@ -4746,11 +4757,18 @@ apply_derive(
 			return type;
 		}
 
-		/* The length of an array has to be greater than zero. */
-		if ((int64_t)value <= 0) {
+		/* The length of an array has to be greater than zero; zero is accepted as a GNU C extension. */
+		if ((int64_t)value < 0) {
 			zc_error(ctx->diag, &derive->loc, "the size of an array must be greater than zero");
 			type = fe_type_array(ctx, base, 1, 1);
 			return type;
+		}
+
+		if (value == 0 && ctx->extension_depth == 0 && derive->from_system_header == 0) {
+			if (ctx->options->pedantic_errors != 0)
+				zc_error(ctx->diag, &derive->loc, "ISO C forbids an array of size zero");
+			else if (ctx->options->pedantic != 0)
+				zc_warning(ctx->diag, &derive->loc, "ISO C forbids an array of size zero");
 		}
 
 		/* An element of variable length makes the array one too, whatever its own length (C99 6.7.5.2p4). */
@@ -5059,11 +5077,12 @@ check_alignas(
 /*
  * Checks that an object of automatic storage can have its alignment.
  *
- * The slots of the stack frames are laid out at 16 at most, so a request
- * above that, or a type that needs more, is refused (C17 6.7.5p3 and p4: an
- * object shall not be declared with an extended alignment the implementation
- * does not support for its storage duration).  requested is the strictest of
- * _Alignas and the aligned attributes of the declaration, 0 for none.
+ * Variable length arrays cannot be aligned beyond AUTOMATIC_ALIGN_LIMIT (16),
+ * while fixed-size automatic objects can be aligned up to ALIGNAS_LIMIT (4096)
+ * (C17 6.7.5p3 and p4: an object shall not be declared with an extended
+ * alignment the implementation does not support for its storage duration).
+ * requested is the strictest of _Alignas and the aligned attributes of the
+ * declaration, 0 for none.
  */
 static void
 check_automatic_alignment(
@@ -5073,14 +5092,33 @@ check_automatic_alignment(
 	const struct zc_loc *loc,
 	const char *name)
 {
+	const struct fe_type *current;
 	unsigned align;
+	int is_vla;
 
 	/* The strictest of the type's alignment and the request is the object's. */
 	align = fe_type_align(ctx, type);
 	if (requested > align)
 		align = requested;
 
-	if (align > AUTOMATIC_ALIGN_LIMIT)
+	/* A variable length array is allocated dynamically and stays capped at 16 bytes. */
+	is_vla = 0;
+	current = type;
+	while (current->kind == FE_TY_ARRAY) {
+		if (current->is_vla != 0) {
+			is_vla = 1;
+			break;
+		}
+		current = current->base;
+	}
+
+	if (is_vla != 0) {
+		if (align > AUTOMATIC_ALIGN_LIMIT)
+			zc_error(ctx->diag, loc, "requested alignment is not supported for the variable length array '%s'", name);
+		return;
+	}
+
+	if (align > ALIGNAS_LIMIT)
 		zc_error(ctx->diag, loc, "requested alignment is not supported for the automatic object '%s'", name);
 }
 

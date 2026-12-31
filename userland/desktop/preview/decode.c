@@ -6,15 +6,15 @@
  */
 
 /*
- * The decoding of keiland-preview (WS168 p003; preview.h): the input's
- * kind told by its first bytes, and decoded into premultiplied pixels --
- * a PNG (libpng), a JPEG turned as its EXIF orientation says and a
- * GIF's first frame (libjpeg and libgif through the
- * decoding Image Viewer and Files share, userland/desktop/picture), a
- * binary PPM or PGM of 8 bits, and a PDF's first page drawn on white by
- * libpdf at the scale the size asked needs.  libpdf is built for this
- * program without substitute font files (PDF_FONT_FILES 0): the sandbox
- * opens no file, so a font the document does not embed is not drawn.
+ * The decoding of keiland-preview (preview.h): the input's kind told by its
+ * first bytes, and decoded into premultiplied pixels -- a PNG (libpng), a
+ * JPEG turned as its EXIF orientation says and a GIF's first frame (libjpeg
+ * and libgif through the decoding Image Viewer and Files share,
+ * userland/desktop/picture), a binary PPM or PGM of 8 bits, and a PDF's first
+ * page drawn on white by libpdf at the scale the size asked needs.  libpdf is
+ * built for this program without substitute font files (PDF_FONT_FILES 0):
+ * the sandbox opens no file, so a font the document does not embed is not
+ * drawn.
  */
 
 #include "preview.h"
@@ -200,11 +200,10 @@ decode_png(
 }
 
 /*
- * Decodes a JPEG, turned as its EXIF orientation says; 0 or an errno
- * value.  It is decoded scaled down (1/2, 1/4 or 1/8, ws157-p017) as far
- * as the size asked allows in either orientation, so a large photo's
- * preview decodes only the samples it needs, and the limits apply to
- * that scaled size.
+ * Decodes a JPEG, turned as its EXIF orientation says; 0 or an errno value.
+ * It is decoded scaled down (1/2, 1/4 or 1/8) as far as the size asked allows
+ * in either orientation, so a large photo's preview decodes only the samples
+ * it needs, and the limits apply to that scaled size.
  */
 static int
 decode_jpeg(

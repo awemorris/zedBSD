@@ -158,6 +158,16 @@ disk_read(
 	return 0;
 }
 
+/* The kernel's record of a disk's partition table kind, which no case here looks at. */
+void
+disk_set_table(
+	struct disk *disk,
+	const char *table)
+{
+	(void)disk;
+	(void)table;
+}
+
 /* The kernel's memory, from the host. */
 void *
 kern_malloc(

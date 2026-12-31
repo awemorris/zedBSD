@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  WebGL: the picture of a canvas taken out of it, by toDataURL, toBlob,
+  drawImage, createImageBitmap and createPattern.  The canvas at the top left
+  of the page is read and then shown red.  Prints WEBGL PASS / WEBGL FAIL,
+  and WEBGL DONE.
+-->
+<html><head><style>body { margin: 0; } canvas { display: block; }</style></head><body>
+<script>
+var group = '';
+
+function check(name, run) {
+  var answer;
+  try {
+    answer = run();
+  } catch (error) {
+    answer = 'threw ' + error;
+  }
+  console.log(answer === true ? 'WEBGL PASS ' + group + ' ' + name : 'WEBGL FAIL ' + group + ' ' + name + ' ' + answer);
+}
+
+function canvas(width, height) {
+  var made = document.createElement('canvas');
+  made.width = width;
+  made.height = height;
+  return made;
+}
+
+function webgl(width, height, options) {
+  return canvas(width, height).getContext('webgl', options);
+}
+
+function flat(width, height) {
+  return canvas(width, height).getContext('2d');
+}
+
+// The four numbers of one pixel of a 2D context.
+function at(context, x, y) {
+  return Array.prototype.join.call(context.getImageData(x, y, 1, 1).data, ',');
+}
+
+// The picture of a source drawn onto a 2D context of its own.
+function drawn(source, width, height) {
+  var context = flat(width, height);
+  context.drawImage(source, 0, 0);
+  return context;
+}
+
+// Whether a pixel is what is wanted, each number within 2.
+function near(context, x, y, wanted) {
+  var found = context.getImageData(x, y, 1, 1).data;
+  for (var i = 0; i < 4; i++) {
+    if (Math.abs(found[i] - wanted[i]) > 2) return at(context, x, y);
+  }
+  return true;
+}
+
+function paint(gl, red, green, blue, alpha) {
+  gl.clearColor(red, green, blue, alpha);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+}
+
+// The upper half red, the lower half green (the buffer's rows run upwards).
+function halves(gl) {
+  var width = gl.drawingBufferWidth;
+  var half = gl.drawingBufferHeight / 2;
+  gl.enable(gl.SCISSOR_TEST);
+  gl.scissor(0, half, width, half);
+  paint(gl, 1, 0, 0, 1);
+  gl.scissor(0, 0, width, half);
+  paint(gl, 0, 1, 0, 1);
+  gl.disable(gl.SCISSOR_TEST);
+}
+
+// The data: URL of a 2D canvas of one straight colour, or of nothing.
+function reference(width, height, colour) {
+  var context = flat(width, height);
+  if (colour) {
+    var data = context.createImageData(width, height);
+    for (var i = 0; i < data.data.length; i += 4) {
+      data.data[i] = colour[0];
+      data.data[i + 1] = colour[1];
+      data.data[i + 2] = colour[2];
+      data.data[i + 3] = colour[3];
+    }
+    context.putImageData(data, 0, 0);
+  }
+  return context.canvas.toDataURL();
+}
+
+function halvesReference() {
+  var context = flat(4, 4);
+  context.fillStyle = 'rgb(255,0,0)';
+  context.fillRect(0, 0, 4, 2);
+  context.fillStyle = 'rgb(0,255,0)';
+  context.fillRect(0, 2, 4, 2);
+  return context.canvas.toDataURL();
+}
+
+var shownCanvas = canvas(4, 4);
+document.body.appendChild(shownCanvas);
+var shownGl = shownCanvas.getContext('webgl');
+paint(shownGl, 1, 0, 0, 1);
+
+group = 'picture';
+check('shown canvas read', function () { return shownCanvas.toDataURL() === reference(4, 4, [255, 0, 0, 255]) || 'other'; });
+
+[true, false].forEach(function (antialias) {
+  var gl = webgl(4, 4, { antialias: antialias });
+  var name = antialias ? 'antialias' : 'no antialias';
+  halves(gl);
+  check(name + ' toDataURL', function () { return gl.canvas.toDataURL() === halvesReference() || 'other'; });
+  check(name + ' drawImage', function () {
+    var context = drawn(gl.canvas, 4, 4);
+    var top = at(context, 0, 0);
+    var bottom = at(context, 3, 3);
+    return (top === '255,0,0,255' && bottom === '0,255,0,255') || top + ' ' + bottom;
+  });
+  check(name + ' no error', function () { var e = gl.getError(); return e === 0 || e; });
+});
+
+check('part and smaller', function () {
+  var gl = webgl(4, 4);
+  halves(gl);
+  var part = flat(4, 4);
+  part.drawImage(gl.canvas, 0, 2, 4, 2, 0, 0, 4, 2);
+  var small = flat(4, 4);
+  small.drawImage(gl.canvas, 0, 0, 2, 2);
+  var found = [at(part, 1, 0), at(small, 0, 0), at(small, 0, 1), at(small, 3, 3)].join(' ');
+  return found === '0,255,0,255 255,0,0,255 0,255,0,255 0,0,0,0' || found;
+});
+
+check('jpeg', function () {
+  var gl = webgl(4, 4);
+  paint(gl, 1, 0, 0, 1);
+  var context = flat(4, 4);
+  context.fillStyle = 'rgb(255,0,0)';
+  context.fillRect(0, 0, 4, 4);
+  return gl.canvas.toDataURL('image/jpeg', 0.9) === context.canvas.toDataURL('image/jpeg', 0.9) || 'other';
+});
+
+check('pattern', function () {
+  var gl = webgl(4, 4);
+  halves(gl);
+  var context = flat(8, 8);
+  context.fillStyle = context.createPattern(gl.canvas, 'repeat');
+  context.fillRect(0, 0, 8, 8);
+  var found = [at(context, 5, 1), at(context, 5, 3), at(context, 5, 5), at(context, 5, 7)].join(' ');
+  return found === '255,0,0,255 0,255,0,255 255,0,0,255 0,255,0,255' || found;
+});
+
+check('a pattern keeps its picture', function () {
+  var gl = webgl(4, 4);
+  paint(gl, 1, 0, 0, 1);
+  var context = flat(4, 4);
+  var pattern = context.createPattern(gl.canvas, 'repeat');
+  paint(gl, 0, 0, 1, 1);
+  gl.canvas.toDataURL();
+  context.fillStyle = pattern;
+  context.fillRect(0, 0, 4, 4);
+  return at(context, 1, 1) === '255,0,0,255' || at(context, 1, 1);
+});
+
+check('a drawing keeps its picture', function () {
+  var gl = webgl(4, 4);
+  paint(gl, 1, 0, 0, 1);
+  var context = flat(4, 4);
+  context.drawImage(gl.canvas, 0, 0);
+  paint(gl, 0, 0, 1, 1);
+  var second = drawn(gl.canvas, 4, 4);
+  var found = at(context, 1, 1) + ' ' + at(second, 1, 1);
+  return found === '255,0,0,255 0,0,255,255' || found;
+});
+
+check('nothing drawn', function () {
+  var gl = webgl(4, 4);
+  return gl.canvas.toDataURL() === reference(4, 4) || 'other';
+});
+
+check('resized', function () {
+  var gl = webgl(4, 4);
+  paint(gl, 1, 0, 0, 1);
+  gl.canvas.toDataURL();
+  gl.canvas.width = 6;
+  if (gl.canvas.toDataURL() !== reference(6, 4)) return 'not transparent';
+  gl.viewport(0, 0, 6, 4);
+  paint(gl, 1, 0, 0, 1);
+  return gl.canvas.toDataURL() === reference(6, 4, [255, 0, 0, 255]) || 'other';
+});
+
+check('no area', function () {
+  var gl = webgl(4, 4);
+  gl.canvas.width = 0;
+  return gl.canvas.toDataURL() === 'data:,' || gl.canvas.toDataURL();
+});
+
+check('a buffer smaller than the canvas', function () {
+  var gl = webgl(20000, 2, { antialias: false });
+  var width = gl.drawingBufferWidth;
+  if (width >= 20000) return true;
+  gl.enable(gl.SCISSOR_TEST);
+  gl.scissor(0, 0, width / 2, 2);
+  paint(gl, 1, 0, 0, 1);
+  gl.scissor(width / 2, 0, width / 2, 2);
+  paint(gl, 0, 1, 0, 1);
+  var context = flat(3, 1);
+  context.drawImage(gl.canvas, 5000, 0, 1, 1, 0, 0, 1, 1);
+  context.drawImage(gl.canvas, 15000, 0, 1, 1, 1, 0, 1, 1);
+  context.drawImage(gl.canvas, 19999, 0, 1, 1, 2, 0, 1, 1);
+  var found = [at(context, 0, 0), at(context, 1, 0), at(context, 2, 0)].join(' ');
+  return found === '255,0,0,255 0,255,0,255 0,255,0,255' || width + ' ' + found;
+});
+
+// Clears to a colour and tells whether toDataURL gives exactly the straight colour wanted and drawImage nearly it.
+function taken(gl, clear, wanted) {
+  paint(gl, clear[0], clear[1], clear[2], clear[3]);
+  if (gl.canvas.toDataURL() !== reference(4, 4, wanted)) return 'toDataURL ' + at(drawn(gl.canvas, 4, 4), 1, 1);
+  return near(drawn(gl.canvas, 4, 4), 1, 1, wanted);
+}
+
+group = 'alpha';
+// A buffer of premultiplied colours is divided by its alpha, another is taken as it is; a canvas without alpha is opaque.
+check('alpha, premultiplied', function () {
+  return taken(webgl(4, 4), [0.2, 0.4, 0, 0.6], [85, 170, 0, 153]);
+});
+check('alpha, straight', function () {
+  return taken(webgl(4, 4, { premultipliedAlpha: false }), [1 / 3, 2 / 3, 0, 0.6], [85, 170, 0, 153]);
+});
+check('opaque, premultiplied', function () {
+  return taken(webgl(4, 4, { alpha: false }), [0.2, 0.4, 0, 0.6], [51, 102, 0, 255]);
+});
+check('opaque, straight', function () {
+  return taken(webgl(4, 4, { alpha: false, premultipliedAlpha: false }), [0.2, 0.4, 0, 0.6], [51, 102, 0, 255]);
+});
+check('a colour above its alpha', function () {
+  return taken(webgl(4, 4), [1, 0, 0, 0.6], [255, 0, 0, 153]);
+});
+check('no alpha at all', function () {
+  var gl = webgl(4, 4);
+  paint(gl, 1, 1, 1, 0);
+  var found = at(drawn(gl.canvas, 4, 4), 1, 1);
+  return found === '0,0,0,0' || found;
+});
+
+group = 'state';
+check('the page is left as it was', function () {
+  var gl = webgl(4, 4);
+  paint(gl, 1, 0, 0, 1);
+  var framebuffer = gl.createFramebuffer();
+  var texture = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 4, 4, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+  paint(gl, 0, 0, 1, 1);
+  gl.pixelStorei(gl.PACK_ALIGNMENT, 8);
+  gl.enable(0);
+  if (gl.canvas.toDataURL() !== reference(4, 4, [255, 0, 0, 255])) return 'not the drawing buffer';
+  var e = gl.getError();
+  if (e !== gl.INVALID_ENUM) return 'error ' + e;
+  if (gl.getParameter(gl.FRAMEBUFFER_BINDING) !== framebuffer) return 'framebuffer';
+  if (gl.getParameter(gl.TEXTURE_BINDING_2D) !== texture) return 'texture';
+  if (gl.getParameter(gl.PACK_ALIGNMENT) !== 8) return 'pack';
+  if (gl.getParameter(gl.COLOR_CLEAR_VALUE).join() !== '0,0,1,1') return 'clear colour';
+  var out = new Uint8Array(4);
+  gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, out);
+  if (out.join() !== '0,0,255,255') return 'read ' + out.join();
+  e = gl.getError();
+  return e === 0 || 'left ' + e;
+});
+
+check('a frame that left', function () {
+  var frame = document.createElement('iframe');
+  document.body.appendChild(frame);
+  var held = frame.contentDocument.createElement('canvas');
+  held.width = 4;
+  held.height = 4;
+  frame.contentDocument.body.appendChild(held);
+  var gl = held.getContext('webgl');
+  paint(gl, 1, 0, 0, 1);
+  if (held.toDataURL() !== reference(4, 4, [255, 0, 0, 255])) return 'before';
+  frame.remove();
+  if (held.toDataURL() !== reference(4, 4)) return 'not transparent';
+  var found = at(drawn(held, 4, 4), 1, 1);
+  return found === '0,0,0,0' || found;
+});
+
+check('five hundred', function () {
+  var gl = webgl(64, 64);
+  paint(gl, 1, 0, 0, 1);
+  var first = gl.canvas.toDataURL();
+  for (var i = 0; i < 500; i++) {
+    if (gl.canvas.toDataURL() !== first) return i;
+  }
+  return first === reference(64, 64, [255, 0, 0, 255]) || 'other';
+});
+
+function later(run) {
+  return new Promise(function (resolve) {
+    requestAnimationFrame(function () {
+      requestAnimationFrame(function () {
+        run();
+        resolve();
+      });
+    });
+  });
+}
+
+function blob(source) {
+  return new Promise(function (resolve) {
+    source.toBlob(function (made) {
+      made.arrayBuffer().then(function (bytes) {
+        resolve(made.type + ' ' + Array.prototype.join.call(new Uint8Array(bytes), ','));
+      });
+    });
+  });
+}
+
+function blobs() {
+  var gl = webgl(4, 4);
+  halves(gl);
+  var context = flat(4, 4);
+  context.fillStyle = 'rgb(255,0,0)';
+  context.fillRect(0, 0, 4, 2);
+  context.fillStyle = 'rgb(0,255,0)';
+  context.fillRect(0, 2, 4, 2);
+  return Promise.all([blob(gl.canvas), blob(context.canvas)]).then(function (both) {
+    group = 'task';
+    check('toBlob', function () { return (both[0] === both[1] && both[0].indexOf('image/png 137,80,78,71') === 0) || 'other'; });
+  });
+}
+
+function bitmaps() {
+  var gl = webgl(4, 4);
+  halves(gl);
+  var taken = createImageBitmap(gl.canvas);
+  paint(gl, 0, 0, 1, 1);
+  return taken.then(function (bitmap) {
+    group = 'task';
+    check('createImageBitmap', function () {
+      var context = drawn(bitmap, 4, 4);
+      var found = bitmap.width + 'x' + bitmap.height + ' ' + at(context, 0, 0) + ' ' + at(context, 3, 3);
+      return found === '4x4 255,0,0,255 0,255,0,255' || found;
+    });
+  });
+}
+
+function presented() {
+  var made = [
+    ['cleared', webgl(4, 4), reference(4, 4)],
+    ['cleared opaque', webgl(4, 4, { alpha: false }), reference(4, 4, [0, 0, 0, 255])],
+    ['preserved', webgl(4, 4, { preserveDrawingBuffer: true }), reference(4, 4, [255, 0, 0, 255])]
+  ];
+  // Only a canvas of the document is composited, which is what clears a buffer that is not preserved.
+  made.forEach(function (entry) { document.body.appendChild(entry[1].canvas); });
+  made.push(['outside the document', webgl(4, 4), reference(4, 4, [255, 0, 0, 255])]);
+  made.forEach(function (entry) { paint(entry[1], 1, 0, 0, 1); });
+  group = 'present';
+  made.forEach(function (entry) {
+    check(entry[0] + ' before', function () { return entry[1].canvas.toDataURL() === reference(4, 4, [255, 0, 0, 255]) || 'other'; });
+  });
+  return later(function () {
+    group = 'present';
+    made.forEach(function (entry) {
+      check(entry[0] + ' after', function () { return entry[1].canvas.toDataURL() === entry[2] || 'other'; });
+      check(entry[0] + ' again', function () { return entry[1].canvas.toDataURL() === entry[2] || 'other'; });
+      check(entry[0] + ' no error', function () { var e = entry[1].getError(); return e === 0 || e; });
+    });
+  });
+}
+
+function uploaded(gl, source) {
+  var texture = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, gl.createFramebuffer());
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+  var first = new Uint8Array(4);
+  var last = new Uint8Array(4);
+  gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, first);
+  gl.readPixels(3, 3, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, last);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  return first.join(',') + ' ' + last.join(',') + ' ' + gl.getError();
+}
+
+function textures() {
+  var from = webgl(4, 4);
+  var into = webgl(4, 4);
+  halves(from);
+  halves(into);
+  group = 'texture';
+  check('of another context', function () { var found = uploaded(into, from.canvas); return found === '255,0,0,255 0,255,0,255 0' || found; });
+  check('leaves the other alone', function () { return from.getParameter(from.TEXTURE_BINDING_2D) === null && from.getError() === 0; });
+  check('of its own canvas', function () { var found = uploaded(into, into.canvas); return found === '255,0,0,255 0,255,0,255 0' || found; });
+}
+
+textures();
+blobs().then(bitmaps).then(presented).then(function () {
+  console.log('WEBGL DONE');
+}, function (error) {
+  console.log('WEBGL FAIL task rejected ' + error);
+  console.log('WEBGL DONE');
+});
+</script>
+</body></html>

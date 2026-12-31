@@ -21,6 +21,10 @@
 /* The low address bits that say how far an address is past a word boundary. */
 #define STRING_WORD_MASK (STRING_WORD_SIZE - 1U)
 
+/* A word with 0x01 in every byte, and one with 0x80 in every byte. */
+#define STRING_WORD_ONES (~(string_word)0 / 0xffU)
+#define STRING_WORD_HIGHS (STRING_WORD_ONES * 0x80U)
+
 /* The number of words one pass of an unrolled word loop moves. */
 #define STRING_WORD_RUN 4U
 
@@ -420,17 +424,55 @@ memset(
 	return destination;
 }
 
+/*
+ * Finds the first byte of a value in a block of memory.
+ *
+ * The middle of the block is looked at a word at a time.  Only aligned words
+ * are read, so a caller that names a count past the end of its object, which
+ * is allowed when the byte is found before it, reads no page beyond the one
+ * the byte is in.
+ */
 void *
-memchr(const void *memory, int character, size_t count)
+memchr(
+	const void *memory,
+	int character,
+	size_t count)
 {
-	const unsigned char *bytes = memory;
-	unsigned char wanted = (unsigned char)character;
+	const unsigned char *bytes;
+	unsigned char wanted;
+	string_word pattern;
+	string_word word;
 
-	while (count-- != 0) {
+	bytes = memory;
+	wanted = (unsigned char)character;
+
+	/* Looks at single bytes up to the first word boundary. */
+	while (count != 0 && ((uintptr_t)bytes & STRING_WORD_MASK) != 0) {
 		if (*bytes == wanted)
 			return (void *)bytes;
 		bytes++;
+		count--;
 	}
+
+	/* Passes over the words without the byte: a word with it has a zero byte once the pattern is taken off. */
+	pattern = STRING_WORD_ONES * wanted;
+	while (count >= STRING_WORD_SIZE) {
+		word = *(const string_word *)(const void *)bytes ^ pattern;
+		if (((word - STRING_WORD_ONES) & ~word & STRING_WORD_HIGHS) != 0)
+			break;
+		bytes += STRING_WORD_SIZE;
+		count -= STRING_WORD_SIZE;
+	}
+
+	/* Looks at the bytes of the word that has it, or of the end. */
+	while (count != 0) {
+		if (*bytes == wanted)
+			return (void *)bytes;
+		bytes++;
+		count--;
+	}
+
+	/* The block does not hold the byte. */
 	return NULL;
 }
 
@@ -449,12 +491,38 @@ memcmp(const void *left, const void *right, size_t count)
 	return 0;
 }
 
+/*
+ * Counts the bytes of a string before its terminator.
+ *
+ * Aligned words are read past the first boundary, as memchr() does.
+ */
 size_t
-strlen(const char *string)
+strlen(
+	const char *string)
 {
-	const char *end = string;
+	const char *end;
+	string_word word;
+
+	/* Looks at single bytes up to the first word boundary. */
+	end = string;
+	while (((uintptr_t)end & STRING_WORD_MASK) != 0) {
+		if (*end == '\0')
+			return (size_t)(end - string);
+		end++;
+	}
+
+	/* Passes over the words without a zero byte. */
+	word = *(const string_word *)(const void *)end;
+	while (((word - STRING_WORD_ONES) & ~word & STRING_WORD_HIGHS) == 0) {
+		end += STRING_WORD_SIZE;
+		word = *(const string_word *)(const void *)end;
+	}
+
+	/* The terminator is in this word. */
 	while (*end != '\0')
 		end++;
+
+	/* Succeeded: the length. */
 	return (size_t)(end - string);
 }
 

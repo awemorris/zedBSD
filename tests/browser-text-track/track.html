@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<meta charset="utf-8"><title>track</title><script src="lib.js"></script>
+<video id="v" muted><track id="a" kind="captions" src="one.vtt" srclang="en" label="English"><track id="b" src="one.vtt" srclang="ja" label="J" default><track id="c" kind="metadata" src="one.vtt" default><p><track id="deep" src="one.vtt"></p></video>
+<video id="w" muted></video><track id="alone" src="one.vtt">
+<script>
+var v = document.getElementById('v'), w = document.getElementById('w'), $ = function (i) { return document.getElementById(i); }, log = [];
+function say(s) { log.push(s); }
+function flush(n) { log.forEach(function (l, i) { out(n + ' ' + i, l); }); log = []; }
+function watch(k) { ['load', 'error'].forEach(function (n) { k.addEventListener(n, function (e) { say(n + ' ' + (k.id || k.label) + ' ' + e.constructor.name + e.bubbles + ' ' + k.readyState + ' ' + (k.track.cues ? k.track.cues.length : null)); }); }); return k; }
+function make(at) { var k = document.createElement('track'), n; for (n in at) k[n] = at[n]; return watch(k); }
+t('members', function () { return Object.getOwnPropertyNames(HTMLTrackElement.prototype).sort().join(); });
+t('constants', function () { var k = HTMLTrackElement; return [k.NONE, k.LOADING, k.LOADED, k.ERROR, $('a').ERROR].join(); });
+['a', 'b', 'c', 'deep', 'alone'].forEach(function (i) { watch($(i)); t('element ' + i, function () { var k = $(i); return [k.kind, k.src.split('/').pop(), k.srclang, k.label, k.default, k.track.kind, k.track.label, k.track.language, JSON.stringify(k.track.id), k.readyState].join('|') + ' ' + (k.track === k.track) + k.track; }); });
+t('list', function () { return Array.from(v.textTracks, function (k) { return k.id; }).join() + ' ' + v.textTracks.getTrackById('b').label; });
+t('kinds', function () { var k = document.createElement('track'); return ['CAPTIONS', 'x', 'chapters', '', 'Metadata'].map(function (n) { k.kind = n; return n + ':' + k.kind + '/' + k.track.kind + '/' + k.getAttribute('kind'); }).join(' '); });
+t('mode at first', function () { return Array.from(v.textTracks, function (k) { return k.mode; }).join(); });
+v.textTracks.onaddtrack = function (e) { say('addtrack ' + e.track.id); };
+v.textTracks.onremovetrack = function (e) { say('removetrack ' + e.track.id + ' ' + v.textTracks.length); };
+w.textTracks.onaddtrack = function (e) { say('w addtrack ' + e.track.id); };
+w.textTracks.onremovetrack = function (e) { say('w removetrack ' + e.track.id); };
+(async function () {
+  var k, x, y;
+  v.src = silence(6); await on(v, 'canplaythrough'); await wait(300);
+  t('mode after', function () { return Array.from(v.textTracks, function (k) { return k.id + ':' + k.mode; }).join(); });
+  t('ready after', function () { return ['a', 'b', 'c', 'deep', 'alone'].map(function (i) { return $(i).readyState; }).join(); });
+  flush('first');
+  t('cues', function () { return Array.from($('b').track.cues, cueText).join(' ; '); });
+  t('alone', function () { return $('alone').track.mode + $('alone').track.cues; });
+  $('a').track.mode = 'hidden'; await wait(400); flush('a hidden');
+  // Made by the script, then changed.
+  k = make({ id: 'n', src: 'one.vtt', label: 'N' }); w.appendChild(k); t('in the list', function () { return w.textTracks.length + k.track.mode; });
+  k.track.mode = 'showing'; t('ready in the task', function () { return k.readyState + ' ' + ids(k.track.cues); }); await wait(500); flush('made');
+  k.src = 'two.vtt'; t('src changed', function () { return k.readyState + ' ' + ids(k.track.cues); }); await wait(500); flush('changed'); t('cues now', function () { return ids(k.track.cues); });
+  k.src = 'none.vtt'; await wait(500); flush('404'); t('cues of a 404', function () { return ids(k.track.cues); });
+  k.src = 'bad.vtt'; await wait(500); flush('no WEBVTT'); t('cues of a bad one', function () { return ids(k.track.cues); });
+  k.src = 'empty.vtt'; await wait(500); flush('empty file');
+  k.removeAttribute('src'); await wait(300); flush('no src'); t('ready without src', function () { return k.readyState + ids(k.track.cues); });
+  k.setAttribute('src', ''); await wait(300); flush('empty src');
+  k.src = location.href.replace('127.0.0.1', 'localhost').replace('track.html', 'one.vtt'); await wait(500); flush('other origin');
+  w.crossOrigin = 'anonymous'; k.src = 'one.vtt'; await wait(500); flush('with cors');
+  k.src = 'data:text/vtt,WEBVTT%0A%0A00:01.000 --> 00:02.000%0Adata'; await wait(400); flush('data'); t('cues of data', function () { return ids(k.track.cues); });
+  k.src = URL.createObjectURL(new Blob(['WEBVTT\n\n00:01.000 --> 00:02.000\nblob'])); await wait(400); flush('blob'); t('cues of a blob', function () { return ids(k.track.cues); });
+  // The order in the list, and the leaving.
+  x = make({ id: 'x' }); y = make({ id: 'y' }); w.addTextTrack('metadata', 's'); w.insertBefore(y, k); w.appendChild(x);
+  t('order', function () { return Array.from(w.textTracks, function (k) { return k.id || k.label; }).join(); });
+  k.remove(); t('after remove', function () { return w.textTracks.length + ' ' + k.track.mode + ' ' + ids(k.track.cues); }); await wait(200); flush('moved');
+  k.track.addCue(new VTTCue(1, 2, 'z')); t('added to a removed', function () { return ids(k.track.cues); });
+  t('attributes', function () { k.label = 'Q'; k.srclang = 'fr'; k.id = 'r'; k.kind = 'chapters'; return [k.track.label, k.track.language, k.track.id, k.track.kind].join(); });
+  t('clone', function () { var q = $('a').cloneNode(); return q.track.mode + q.readyState + (q.track === $('a').track); });
+  out('end', '');
+})();
+</script>

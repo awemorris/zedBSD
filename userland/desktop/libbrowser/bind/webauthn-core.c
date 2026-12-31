@@ -22,7 +22,7 @@
 #define WEBAUTHN_KEY_HANDLE_MAX		255U
 
 /* The features a Permissions-Policy declaration is kept for. */
-#define WEBAUTHN_POLICY_FEATURES	3U
+#define WEBAUTHN_POLICY_FEATURES	4U
 
 /* The most digits of a structured field's integer, and of a decimal's whole and fractional parts. */
 #define WEBAUTHN_INTEGER_DIGITS		15U
@@ -39,7 +39,8 @@ enum webauthn_item_kind {
 static const char *const webauthn_policy_names[WEBAUTHN_POLICY_FEATURES] = {
 	"publickey-credentials-get",
 	"publickey-credentials-create",
-	"clipboard-read"
+	"clipboard-read",
+	"fullscreen"
 };
 
 static int webauthn_cbor_header(struct webauthn_bytes *out, unsigned major, size_t value);

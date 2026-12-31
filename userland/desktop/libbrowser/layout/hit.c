@@ -22,7 +22,9 @@
  * over an earlier one of its phase, the content that overflows a block
  * included; a layered box is searched only in its own layer.  A box with
  * pointer-events: none or visibility: hidden is never the one hit (what is
- * under it is), though its descendants may be.  A block that clips its
+ * under it is), though its descendants may be.  While a view transition is
+ * shown, the boxes it captured (and what is in them) are painted only by its
+ * images, so they are not hit where they stand; the images are.  A block that clips its
  * overflow has its content hit only inside its padding box (its border is
  * the box's own).  A fragment moved by relatively
  * positioned inline boxes is hit where it is painted.
@@ -46,6 +48,7 @@
 #include "base/base.h"
 #include "base/thread.h"
 #include "layout/layout.h"
+#include "vector/vec-flatten.h"
 #include "userland/desktop/portable.h"
 
 #if defined(__clang__) && __GCC_ATOMIC_LLONG_LOCK_FREE != 2
@@ -69,6 +72,9 @@
 #define LIST_BLOCK	3
 #define LIST_KINDS	4
 
+/* The farthest a point is put back from a transform's origin (layout units; half of what one counts). */
+#define HIT_REACH_MAX	1073741824.0f
+
 /*
  * The topmost box under a point found so far in each painting phase of a
  * flow: in-flow blocks paint first, floats over them, and inline blocks and
@@ -78,6 +84,18 @@ struct hit_flow {
 	const struct layout_box *block;
 	const struct layout_box *floated;
 	const struct layout_box *atomic;
+};
+
+/*
+ * A question of whether something is painted over a box: the box, the rectangle asked about (edges left, top,
+ * right, bottom in layout units), whether the walk has passed the box in the order of its layer, and the answer.
+ */
+struct hit_cover {
+	const struct layout_box *target;
+	const struct layout_tree *tree;
+	double rect[4];
+	int passed;
+	int covered;
 };
 
 /* An item of a flex or grid container and its place among the children, to sort the items in the order they paint. */
@@ -142,11 +160,13 @@ static int hit_item_covers(const struct layout_tree *tree, const struct layout_b
 static const struct layout_box *hit_inline_floats(const struct layout_tree *tree, const struct layout_box *block, const struct layout_box *box, layout_unit x, layout_unit y, int depth);
 static const struct layout_box *hit_ordered(const struct layout_tree *tree, layout_unit x, layout_unit y, int what);
 static int hit_target(const struct layout_tree *tree, const struct layout_box *box);
-static int hit_unclipped(const struct layout_box *layer, layout_unit x, layout_unit y);
+static int hit_captured(const struct layout_tree *tree, const struct layout_box *box);
+static int hit_unclipped(const struct layout_tree *tree, const struct layout_box *layer, layout_unit x, layout_unit y);
 static int hit_clipped_out(const struct layout_box *box, layout_unit x, layout_unit y);
 static int hit_inside(const struct layout_box *box, layout_unit x, layout_unit y);
 static int hit_clip_path_out(const struct layout_tree *tree, const struct layout_box *box, layout_unit x, layout_unit y);
 static int hit_shape_out(const struct layout_clip_shape *shape, layout_unit origin_x, layout_unit origin_y, layout_unit x, layout_unit y);
+static int hit_outline_out(const struct layout_tree *tree, const struct layout_box *box, float x, float y);
 static int hit_inline_clip_out(const struct layout_tree *tree, const struct layout_box *block, const struct layout_box *from, layout_unit x, layout_unit y, int whole);
 static int hit_piece_holds(const struct layout_tree *tree, const struct layout_box *block, const struct layout_box *piece, layout_unit x, layout_unit y);
 static int hit_inline_reach(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, const struct layout_box *node, layout_unit *top, layout_unit *bottom);
@@ -159,6 +179,14 @@ static int list_unit(const struct layout_tree *tree, const struct layout_box *bo
 static int list_walk(const struct layout_tree *tree, const struct layout_box *box, layout_unit x, layout_unit y, int depth, int skip, struct wb_vector *parts);
 static int list_walk_inline(const struct layout_tree *tree, const struct layout_box *block, const struct layout_box *box, layout_unit x, layout_unit y, int depth, struct wb_vector *parts);
 static void list_sort_items(struct wb_vector *items, size_t first);
+static void cover_walk(struct hit_cover *cover, const struct layout_box *box, const struct layout_box *top, const double clip[4], int depth);
+static void cover_lines(struct hit_cover *cover, const struct layout_box *block, const struct layout_box *only, const double clip[4]);
+static void cover_turn(struct hit_cover *cover, const struct layout_stack_entry *turn);
+static int cover_within(const struct hit_cover *cover, const struct layout_box *box);
+static int cover_hidden(const struct layout_box *box);
+static int cover_meets(const struct hit_cover *cover, const struct layout_box *box, const double edges[4], const double clip[4]);
+static void cover_map(const struct layout_box *box, double edges[4]);
+static void cover_clip(const struct layout_box *box, double clip[4]);
 
 /*
  * Finds the box of the text under a point in document coordinates (layout
@@ -318,6 +346,386 @@ layout_hit_made_summary(
 	return found->node;
 }
 
+/*
+ * Tells whether something may be painted over a rectangle of a box (document coordinates, layout units): a box
+ * later than it in the painting order whose own box (after its transforms, cut by the clips around it) meets the
+ * rectangle with some area, other than the box itself, what is inside it and what is around it.  A box with no
+ * background and one the pointer passes through count; a box of no opacity or not visible does not.  Where the
+ * order is not certain (text and floats of the box's own layer before it), it counts.
+ */
+int
+layout_rect_covered(
+	const struct layout_tree *tree,
+	const struct layout_box *target,
+	const struct layout_rect *rect)
+{
+	struct hit_cover cover;
+	const struct layout_stack_entry *order;
+	const struct layout_box *around;
+	double all[4];
+	size_t count;
+	size_t flow_index;
+	size_t turn;
+	size_t index;
+	int found;
+
+	/* Nothing is painted over nothing. */
+	if (tree->root == NULL || rect->width <= 0 || rect->height <= 0)
+		return 0;
+	memset(&cover, 0, sizeof(cover));
+	cover.target = target;
+	cover.tree = tree;
+	cover.rect[0] = rect->x;
+	cover.rect[1] = rect->y;
+	cover.rect[2] = (double)rect->x + rect->width;
+	cover.rect[3] = (double)rect->y + rect->height;
+	all[0] = -1e12;
+	all[1] = -1e12;
+	all[2] = 1e12;
+	all[3] = 1e12;
+
+	/* The positioned boxes in painting order; without them only the flow is walked. */
+	if (layout_stacking_kept(tree, &order, &count, &flow_index) != 0)
+		return 1;
+
+	/* The turn the box is painted in: the first of its own layer, else the last of the nearest layer around it. */
+	found = 0;
+	turn = 0;
+	for (around = target; around != NULL && !found; around = around->parent) {
+		for (index = 0; index < count; index++) {
+			if (order[index].box != around)
+				continue;
+			turn = index;
+			found = 1;
+			if (around == target)
+				break;
+		}
+	}
+
+	/* What is painted later in the box's own layer, and in the flow when the layer is below it. */
+	if (found) {
+		around = order[turn].box;
+		if (around != target)
+			cover_walk(&cover, around, around, all, 0);
+		if (turn < flow_index) {
+			cover.passed = 1;
+			cover_walk(&cover, tree->root, tree->root, all, 0);
+		}
+		index = turn + 1U;
+	} else {
+		cover_walk(&cover, tree->root, tree->root, all, 0);
+		index = flow_index;
+	}
+
+	/* The layers painted after it. */
+	for (; !cover.covered && index < count; index++)
+		cover_turn(&cover, &order[index]);
+
+	/* Reports what the walks found. */
+	return cover.covered;
+}
+
+/* Walks a box and what is inside it, in tree order, leaving out the layers inside it (their own turns paint them). */
+static void
+cover_walk(
+	struct hit_cover *cover,
+	const struct layout_box *box,
+	const struct layout_box *top,
+	const double clip[4],
+	int depth)
+{
+	const struct layout_box *child;
+	const struct layout_box *around;
+	double edges[4];
+	double inner[4];
+	int later;
+	int within;
+
+	/* What is not painted, or too deep to be laid out. */
+	if (cover->covered || depth > LAYOUT_DEPTH_MAX || layout_box_unseen(box) || box->style->opacity <= 0.0f)
+		return;
+
+	/* The box itself and what is inside it paint over nothing of it. */
+	if (box == cover->target) {
+		cover->passed = 1;
+		return;
+	}
+	within = cover_within(cover, box);
+	if (within)
+		return;
+
+	/* A layer inside is painted in a turn of its own. */
+	if (box != top && layout_is_layered(box))
+		return;
+
+	/* A box of the flow covers once it comes after the box, a float or an inline block wherever it comes; a box around it never does. */
+	memcpy(inner, clip, sizeof(inner));
+	if (box->kind == LAYOUT_BLOCK || box->kind == LAYOUT_ANONYMOUS_BLOCK || box->kind == LAYOUT_REPLACED) {
+		later = cover->passed || box->floating != CSS_FLOAT_NONE || box->atomic || box->kind == LAYOUT_REPLACED;
+		for (around = cover->target; around != NULL && around != box; around = around->parent)
+			;
+		if (later && around == NULL && box->style->visibility == 0) {
+			edges[0] = box->x;
+			edges[1] = box->y;
+			edges[2] = (double)box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
+			edges[3] = (double)box->y + box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+			if (cover_meets(cover, box, edges, clip)) {
+				cover->covered = 1;
+				return;
+			}
+		}
+		cover_clip(box, inner);
+		if (box->children_inline)
+			cover_lines(cover, box, NULL, inner);
+	}
+
+	/* The boxes inside. */
+	for (child = box->first_child; child != NULL; child = child->next)
+		cover_walk(cover, child, top, inner, depth + 1);
+}
+
+/* Looks at the pieces of text in a block's lines that belong to one layer (only: NULL for the block's own). */
+static void
+cover_lines(
+	struct hit_cover *cover,
+	const struct layout_box *block,
+	const struct layout_box *only,
+	const double clip[4])
+{
+	const struct layout_line *line;
+	const struct layout_fragment *fragment;
+	const struct layout_box *piece;
+	double edges[4];
+	double left;
+	double top;
+	size_t index;
+	size_t item;
+	int within;
+	int hidden;
+
+	/* The content box's origin, which the lines are placed from. */
+	left = (double)block->x + block->border[CSS_LEFT] + block->padding[CSS_LEFT];
+	top = (double)block->y + block->border[CSS_TOP] + block->padding[CSS_TOP];
+	for (index = 0; index < block->line_count && !cover->covered; index++) {
+		line = &block->lines[index];
+		for (item = 0; item < line->fragment_count; item++) {
+			fragment = &line->fragments[item];
+			piece = fragment->box;
+
+			/* Atomic and replaced pieces have boxes of their own, and another layer's pieces their own turn. */
+			if (piece->atomic || piece->kind == LAYOUT_REPLACED || hit_line_layer(piece, block) != only)
+				continue;
+			within = cover_within(cover, piece);
+			hidden = cover_hidden(piece);
+			if (within || hidden || piece->style->visibility != 0)
+				continue;
+
+			/* A vertical line is taken as its whole block. */
+			if (block->vertical_inline) {
+				edges[0] = block->x;
+				edges[1] = block->y;
+				edges[2] = left + block->width;
+				edges[3] = top + block->height;
+			} else {
+				edges[0] = left + line->left + fragment->x;
+				edges[1] = top + line->y + line->baseline + fragment->shift - fragment->ascent;
+				edges[2] = edges[0] + fragment->width;
+				edges[3] = top + line->y + line->baseline + fragment->shift + fragment->descent;
+			}
+			if (cover_meets(cover, block, edges, clip)) {
+				cover->covered = 1;
+				return;
+			}
+		}
+	}
+}
+
+/* Looks at one turn of a layer painted after the box. */
+static void
+cover_turn(
+	struct hit_cover *cover,
+	const struct layout_stack_entry *turn)
+{
+	const struct layout_box *around[LAYOUT_CLIP_DEPTH];
+	const struct layout_box *box;
+	const struct layout_box *block;
+	const struct layout_box *child;
+	double clip[4];
+	double edges[4];
+	int count;
+	int index;
+	int hidden;
+	int within;
+
+	/* The box's own layers, and those not painted, cover nothing. */
+	box = turn->box;
+	within = cover_within(cover, box);
+	hidden = cover_hidden(box);
+	if (within || hidden)
+		return;
+
+	/* The clips the layer is painted in. */
+	clip[0] = -1e12;
+	clip[1] = -1e12;
+	clip[2] = 1e12;
+	clip[3] = 1e12;
+	count = layout_layer_clips(box, around, LAYOUT_CLIP_DEPTH);
+	for (index = 0; index < count; index++)
+		cover_clip(around[index], clip);
+	cover->passed = 1;
+
+	/* A positioned inline box's pieces are in the lines of the block around it. */
+	if (box->kind == LAYOUT_INLINE) {
+		if (turn->part == LAYOUT_STACK_BACKGROUND)
+			return;
+		for (block = box->parent; block != NULL && !block->children_inline; block = block->parent)
+			;
+		if (block != NULL)
+			cover_lines(cover, block, box, clip);
+		for (child = box->first_child; child != NULL; child = child->next)
+			cover_walk(cover, child, box, clip, 1);
+		return;
+	}
+
+	/* The background turn is the box alone; the content turn what is inside it; else both. */
+	if (turn->part == LAYOUT_STACK_BACKGROUND) {
+		edges[0] = box->x;
+		edges[1] = box->y;
+		edges[2] = (double)box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
+		edges[3] = (double)box->y + box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+		if (box->style->visibility == 0 && cover_meets(cover, box, edges, clip))
+			cover->covered = 1;
+		return;
+	}
+	if (turn->part == LAYOUT_STACK_CONTENT) {
+		cover_clip(box, clip);
+		if (box->children_inline)
+			cover_lines(cover, box, NULL, clip);
+		for (child = box->first_child; child != NULL; child = child->next)
+			cover_walk(cover, child, box, clip, 1);
+		return;
+	}
+	cover_walk(cover, box, box, clip, 0);
+}
+
+/* Tells whether a box is the asked box or inside it (by its place in the tree, or by its node). */
+static int
+cover_within(
+	const struct hit_cover *cover,
+	const struct layout_box *box)
+{
+	const struct layout_box *around;
+	const struct dom_node *node;
+	const struct dom_node *target;
+	const struct dom_element *host;
+
+	/* Inside the box in the tree. */
+	for (around = box; around != NULL; around = around->parent) {
+		if (around == cover->target)
+			return 1;
+	}
+
+	/* A box of a part of it that the layout put elsewhere (a piece of an inline box cut around blocks). */
+	target = cover->target->node;
+	if (target == NULL || box->node == NULL)
+		return 0;
+	node = box->node;
+	while (node != NULL) {
+		if (node == target)
+			return 1;
+		host = node->parent == NULL ? dom_shadow_host(node) : NULL;
+		node = host != NULL ? &host->node : node->parent;
+	}
+	return 0;
+}
+
+/* Tells whether a box or a box around it is painted with no opacity or hidden with its anchor. */
+static int
+cover_hidden(
+	const struct layout_box *box)
+{
+	const struct layout_box *around;
+
+	for (around = box; around != NULL; around = around->parent) {
+		if (layout_box_unseen(around) || around->style->opacity <= 0.0f)
+			return 1;
+	}
+	return 0;
+}
+
+/* Tells whether a box's edges, moved by the transforms on it and cut by the clips, meet the rectangle with some area. */
+static int
+cover_meets(
+	const struct hit_cover *cover,
+	const struct layout_box *box,
+	const double edges[4],
+	const double clip[4])
+{
+	double placed[4];
+	double left;
+	double top;
+	double right;
+	double bottom;
+
+	memcpy(placed, edges, sizeof(placed));
+	cover_map(box, placed);
+	left = fmax(fmax(placed[0], clip[0]), cover->rect[0]);
+	top = fmax(fmax(placed[1], clip[1]), cover->rect[1]);
+	right = fmin(fmin(placed[2], clip[2]), cover->rect[2]);
+	bottom = fmin(fmin(placed[3], clip[3]), cover->rect[3]);
+	return right > left && bottom > top;
+}
+
+/* Moves edges by the transforms of a box and the boxes around it, as they are painted. */
+static void
+cover_map(
+	const struct layout_box *box,
+	double edges[4])
+{
+	const struct layout_box *around;
+	struct layout_paint_map map;
+	layout_unit bounds[4];
+	int index;
+
+	for (around = box; around != NULL; around = layout_map_above(around)) {
+		if (!layout_paint_map(around, &map))
+			continue;
+		for (index = 0; index < 4; index++)
+			bounds[index] = (layout_unit)edges[index];
+		layout_map_bounds(&map, bounds);
+		for (index = 0; index < 4; index++)
+			edges[index] = bounds[index];
+	}
+}
+
+/* Cuts a clip by what a box that clips its overflow leaves of its content. */
+static void
+cover_clip(
+	const struct layout_box *box,
+	double clip[4])
+{
+	struct layout_clip_area area;
+	double edges[4];
+	unsigned axes;
+
+	axes = layout_clip_area(box, &area);
+	if (axes == 0U)
+		return;
+	edges[0] = area.x;
+	edges[1] = area.y;
+	edges[2] = (double)area.x + area.width;
+	edges[3] = (double)area.y + area.height;
+	cover_map(box, edges);
+	if ((axes & LAYOUT_CLIP_X) != 0U) {
+		clip[0] = fmax(clip[0], edges[0]);
+		clip[2] = fmin(clip[2], edges[2]);
+	}
+	if ((axes & LAYOUT_CLIP_Y) != 0U) {
+		clip[1] = fmax(clip[1], edges[1]);
+		clip[3] = fmin(clip[3], edges[3]);
+	}
+}
+
 /* Adds the element a box under the point stands for, once. */
 static int
 list_element(
@@ -376,7 +784,7 @@ list_ordered(
 		status = list_unit(tree, tree->root, x, y, 0, 1, boxes);
 	for (index = flow_index; status == 0 && index > 0; index--)
 		status = list_turn(tree, &order[index - 1U], x, y, boxes, &hint);
-	if (status == 0 && !tree->root->anchor_hidden && hit_target(tree, tree->root) && hit_inside(tree->root, x, y))
+	if (status == 0 && !layout_box_unseen(tree->root) && hit_target(tree, tree->root) && hit_inside(tree->root, x, y))
 		status = wb_vector_push(boxes, &tree->root);
 	return status;
 }
@@ -401,7 +809,7 @@ list_turn(
 		return 0;
 
 	/* A layer is searched only inside the clips it is painted in. */
-	if (!hit_unclipped(box, x, y))
+	if (!hit_unclipped(tree, box, x, y))
 		return 0;
 
 	/* The point where the layer is painted, its ancestors' scales undone. */
@@ -415,7 +823,7 @@ list_turn(
 		return list_unit(tree, box, x, y, 0, turn->part == LAYOUT_STACK_CONTENT, boxes);
 
 	/* The background turn: the box itself, when its border box holds the point where its scale puts it. */
-	if (box->anchor_hidden || !hit_target(tree, box) || !hit_unscale(box, &x, &y) || !hit_inside(box, x, y) || hit_clip_path_out(tree, box, x, y))
+	if (layout_box_unseen(box) || !hit_target(tree, box) || !hit_unscale(box, &x, &y) || !hit_inside(box, x, y) || hit_clip_path_out(tree, box, x, y))
 		return 0;
 	return wb_vector_push(boxes, &box);
 }
@@ -493,7 +901,7 @@ list_walk(
 	int far;
 
 	/* What hit_flow_block leaves out. */
-	if (box->anchor_hidden || depth > LAYOUT_DEPTH_MAX)
+	if (layout_box_unseen(box) || depth > LAYOUT_DEPTH_MAX)
 		return 0;
 	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_ANONYMOUS_BLOCK)
 		return 0;
@@ -649,7 +1057,45 @@ hit_inside(
 	return layout_round_holds(box->x, box->y, width, height, radius, x, y);
 }
 
-/* Tells whether a point is outside the shape a box's clip-path clips its painting to (nothing of the box or inside it is hit there). */
+/*
+ * Finds the rectangle the clip: rect() of a positioned box cuts its painting
+ * to, which the painting clips to and a point is looked for in: the edges are
+ * from the border box's top left, an auto edge being the box's own.  Reports
+ * 0 when it cuts nothing.
+ * https://drafts.fxtf.org/css-masking-1/#clip-property
+ */
+int
+layout_clip_rect(
+	const struct layout_box *box,
+	struct layout_rect *out)
+{
+	layout_unit edge[4];
+	int side;
+
+	/* It applies to a box out of the flow alone. */
+	if (!box->style->clip_rect || (box->style->position != CSS_POSITION_ABSOLUTE && box->style->position != CSS_POSITION_FIXED))
+		return 0;
+
+	/* The edges. */
+	for (side = 0; side < 4; side++) {
+		edge[side] = 0;
+		if (box->style->clip_edges[side].unit == CSS_UNIT_PX)
+			edge[side] = layout_from_px(box->style->clip_edges[side].value);
+	}
+	if (box->style->clip_edges[CSS_RIGHT].unit == CSS_UNIT_AUTO)
+		edge[CSS_RIGHT] = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
+	if (box->style->clip_edges[CSS_BOTTOM].unit == CSS_UNIT_AUTO)
+		edge[CSS_BOTTOM] = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+
+	/* The rectangle between them; edges past one another leave nothing. */
+	out->x = box->x + edge[CSS_LEFT];
+	out->y = box->y + edge[CSS_TOP];
+	out->width = edge[CSS_RIGHT] > edge[CSS_LEFT] ? edge[CSS_RIGHT] - edge[CSS_LEFT] : 0;
+	out->height = edge[CSS_BOTTOM] > edge[CSS_TOP] ? edge[CSS_BOTTOM] - edge[CSS_TOP] : 0;
+	return 1;
+}
+
+/* Tells whether a point is outside what a box's clip: rect() or clip-path clips its painting to (nothing of the box or inside it is hit there). */
 static int
 hit_clip_path_out(
 	const struct layout_tree *tree,
@@ -658,15 +1104,81 @@ hit_clip_path_out(
 	layout_unit y)
 {
 	struct layout_clip_shape shape;
+	struct layout_rect rect;
+	int cut;
+
+	/* clip: rect() cuts in place of the clip-path, as in the painting. */
+	cut = layout_clip_rect(box, &rect);
+	if (cut)
+		return x < rect.x || x >= rect.x + rect.width || y < rect.y || y >= rect.y + rect.height;
 
 	/* Most boxes have no clip-path. */
 	if (box->style->clip_url == NULL && box->style->clip_shape == NULL)
 		return 0;
 
-	/* The shape, as the painting clips to it. */
+	/* An inline box's stands over its spans on the page. */
+	if (box->kind == LAYOUT_INLINE)
+		return layout_inline_clip_shape(tree, NULL, box, &shape) && hit_shape_out(&shape, 0, 0, x, y);
+
+	/* The shape's rectangle, as the painting clips to it, then its outline when it is more than that. */
 	if (!layout_clip_path_shape(tree, box, &shape))
 		return 0;
-	return hit_shape_out(&shape, box->x, box->y, x, y);
+	if (hit_shape_out(&shape, box->x, box->y, x, y))
+		return 1;
+	return hit_outline_out(tree, box, layout_to_px(x - box->x), layout_to_px(y - box->y));
+}
+
+/* Tells whether a point (in pixels from a box's border box's top left) is outside the outline its clip-path clips to. */
+static int
+hit_outline_out(
+	const struct layout_tree *tree,
+	const struct layout_box *box,
+	float x,
+	float y)
+{
+	struct vec_lines lines;
+	const struct vec_contour *contour;
+	const struct vec_vertex *from;
+	const struct vec_vertex *to;
+	size_t index;
+	size_t at;
+	int evenodd;
+	int found;
+	int winding;
+	int crossings;
+	int out;
+	float cross;
+
+	/* An outline that cannot be had (or none) leaves the rectangle's answer. */
+	vec_lines_init(&lines);
+	out = 0;
+	if (layout_clip_path_outline(tree, box, &lines, &evenodd, &found) != 0 || !found) {
+		vec_lines_release(&lines);
+		return 0;
+	}
+
+	/* The edges crossing the ray to the right of the point, each contour closed. */
+	winding = 0;
+	crossings = 0;
+	for (index = 0; index < lines.contour_count; index++) {
+		contour = &lines.contours[index];
+		for (at = 0; at < contour->count; at++) {
+			from = &lines.vertices[contour->first + at];
+			to = &lines.vertices[contour->first + (at + 1U) % contour->count];
+			if ((from->y <= y) == (to->y <= y))
+				continue;
+			cross = from->x + (y - from->y) * (to->x - from->x) / (to->y - from->y);
+			if (cross <= x)
+				continue;
+			crossings++;
+			winding += to->y > from->y ? 1 : -1;
+		}
+	}
+	out = evenodd ? (crossings & 1) == 0 : winding == 0;
+	vec_lines_release(&lines);
+
+	/* Succeeded: whether it is outside. */
+	return out;
 }
 
 /* Tells whether a point is outside a clip shape that stands from a point (outside its rectangle or its round corners). */
@@ -1234,7 +1746,7 @@ hit_replaced_turn(
 
 	for (block = box->parent; block != NULL && block->kind == LAYOUT_INLINE; block = block->parent)
 		;
-	if (block == NULL || box->anchor_hidden)
+	if (block == NULL || layout_box_unseen(box))
 		return NULL;
 	return hit_lines(tree, block, x, y, NULL, NULL, box, 0, block->line_count);
 }
@@ -1271,7 +1783,7 @@ hit_inline_turn(
 
 	for (block = box->parent; block != NULL && block->kind == LAYOUT_INLINE; block = block->parent)
 		;
-	if (block == NULL || box->anchor_hidden)
+	if (block == NULL || layout_box_unseen(box))
 		return NULL;
 	found = hit_inline_floats(tree, block, box, x, y, 1);
 	if (found == NULL) {
@@ -1314,7 +1826,7 @@ hit_list_inline_turn(
 
 	for (block = box->parent; block != NULL && block->kind == LAYOUT_INLINE; block = block->parent)
 		;
-	if (block == NULL || box->anchor_hidden)
+	if (block == NULL || layout_box_unseen(box))
 		return 0;
 	status = 0;
 	text = NULL;
@@ -1392,7 +1904,7 @@ hit_flow_block(
 	int far;
 
 	/* A box position-visibility hides cannot be hit. */
-	if (box->anchor_hidden)
+	if (layout_box_unseen(box))
 		return;
 
 	/* Stops at the depth the layout stops at, and at boxes that are not blocks. */
@@ -1749,7 +2261,7 @@ hit_any_flow(
 		return NULL;
 
 	/* A box position-visibility hides cannot be hit. */
-	if (box->anchor_hidden)
+	if (layout_box_unseen(box))
 		return NULL;
 
 	/* The point where the box is laid out, its scale undone (nothing is under it in a box scaled to nothing, nor outside its clip-path). */
@@ -1966,7 +2478,7 @@ hit_turn(
 	}
 
 	/* The background: the box itself when its border box holds the point and a block is wanted. */
-	if (what != HIT_ANY || box->anchor_hidden || !hit_target(tree, box) || !hit_unscale(box, &x, &y) || !hit_inside(box, x, y) ||
+	if (what != HIT_ANY || layout_box_unseen(box) || !hit_target(tree, box) || !hit_unscale(box, &x, &y) || !hit_inside(box, x, y) ||
 	    hit_clip_path_out(tree, box, x, y))
 		return NULL;
 	return box;
@@ -2057,7 +2569,7 @@ hit_search(
 		far = hit_far(tree, turn->box, y);
 		if (far && !turn->box->hit_mapped)
 			continue;
-		if (hit_unclipped(turn->box, x, y))
+		if (hit_unclipped(tree, turn->box, x, y))
 			found = hit_turn(tree, turn, x, y, what, &hint);
 	}
 
@@ -2069,7 +2581,7 @@ hit_search(
 		far = hit_far(tree, turn->box, y);
 		if (far && !turn->box->hit_mapped)
 			continue;
-		if (hit_unclipped(turn->box, x, y))
+		if (hit_unclipped(tree, turn->box, x, y))
 			found = hit_turn(tree, turn, x, y, what, &hint);
 	}
 
@@ -2336,7 +2848,11 @@ hit_target(
 	const struct layout_box *around;
 
 	/* What the box's own style refuses. */
-	if (box->style->pointer_events != 0 || box->style->visibility != 0 || box->style->inert != 0)
+	if (box->style->pointer_events == CSS_POINTER_NONE || box->style->visibility != 0 || box->style->inert != 0)
+		return 0;
+
+	/* What a shown view transition captured is not in its place (the pseudo-elements that stand for it are). */
+	if (tree->transition != NULL && tree->transition->show && hit_captured(tree, box))
 		return 0;
 
 	/* Nothing blocks the document. */
@@ -2353,14 +2869,53 @@ hit_target(
 	return 0;
 }
 
-/* Tells whether a point is inside the padding boxes, on the axes each clips, of every box that clips a layer's painting. */
+/*
+ * Tells whether a box is painted by a shown view transition's images and not
+ * where it stands: a box the transition has a name of, or one inside it, or any
+ * box but the root element's when the root itself is captured.  The boxes of
+ * the transition's own tree are never that.
+ */
+static int
+hit_captured(
+	const struct layout_tree *tree,
+	const struct layout_box *box)
+{
+	const struct layout_transition *transition;
+	const struct layout_transition_name *entry;
+	const struct layout_box *around;
+	int named;
+	int covered;
+
+	/* Up to the root element's box, which stands for the page even when it is captured. */
+	transition = tree->transition;
+	for (around = box; around->parent != NULL; around = around->parent) {
+		if (around->vt_tree)
+			return 0;
+		named = layout_transition_named(around);
+		if (!named)
+			continue;
+		entry = layout_transition_find(transition, layout_transition_name_of(transition, around));
+		if (entry != NULL)
+			return 1;
+	}
+	if (box->parent == NULL)
+		return 0;
+
+	/* Everything else is part of the root's image when the root is captured. */
+	covered = layout_transition_covers(transition);
+	return covered;
+}
+
+/* Tells whether a point is inside the padding boxes, on the axes each clips, of every box that clips a layer's painting, and what the clip-paths and clip: rect()s around it leave. */
 static int
 hit_unclipped(
+	const struct layout_tree *tree,
 	const struct layout_box *layer,
 	layout_unit x,
 	layout_unit y)
 {
 	const struct layout_box *around[LAYOUT_CLIP_DEPTH];
+	const struct layout_box *up;
 	layout_unit clip_x;
 	layout_unit clip_y;
 	int count;
@@ -2373,6 +2928,16 @@ hit_unclipped(
 		clip_y = y;
 		if (!hit_into(around[index], NULL, &clip_x, &clip_y) || !hit_unscale(around[index], &clip_x, &clip_y) ||
 		    hit_clipped_out(around[index], clip_x, clip_y))
+			return 0;
+	}
+
+	/* A clip-path and a clip: rect() cut all that is inside their box, wherever the layer's containing block is. */
+	for (up = layout_above(layer); up != NULL; up = layout_above(up)) {
+		if (up->style->clip_url == NULL && up->style->clip_shape == NULL && !up->style->clip_rect)
+			continue;
+		clip_x = x;
+		clip_y = y;
+		if (!hit_into(up, NULL, &clip_x, &clip_y) || !hit_unscale(up, &clip_x, &clip_y) || hit_clip_path_out(tree, up, clip_x, clip_y))
 			return 0;
 	}
 
@@ -2428,10 +2993,29 @@ hit_unscale(
 	float determinant;
 	float dx;
 	float dy;
+	float back_x;
+	float back_y;
+	float at_x;
+	float at_y;
+	int found;
 
 	/* A box that the painting does not map. */
 	if (!layout_paint_map(box, &map))
 		return 1;
+
+	/* One seen in perspective: the point is mapped back through the division. */
+	if (map.e != 0.0f || map.f != 0.0f || map.g != 0.0f || map.h != 0.0f) {
+		found = layout_map_back(&map, (float)*x, (float)*y, &at_x, &at_y);
+		if (!found)
+			return 0;
+
+		/* A box pressed almost flat: the point is farther out than a box reaches (or than a layout unit counts). */
+		if (!(fabsf(at_x - (float)map.origin_x) < HIT_REACH_MAX) || !(fabsf(at_y - (float)map.origin_y) < HIT_REACH_MAX))
+			return 0;
+		*x = (layout_unit)at_x;
+		*y = (layout_unit)at_y;
+		return 1;
+	}
 
 	/* One mapped to nothing covers no point. */
 	determinant = map.a * map.d - map.b * map.c;
@@ -2439,8 +3023,14 @@ hit_unscale(
 		return 0;
 	dx = (float)(*x - map.origin_x);
 	dy = (float)(*y - map.origin_y);
-	*x = map.origin_x + (layout_unit)((map.d * dx - map.c * dy) / determinant);
-	*y = map.origin_y + (layout_unit)((map.a * dy - map.b * dx) / determinant);
+	back_x = (map.d * dx - map.c * dy) / determinant;
+	back_y = (map.a * dy - map.b * dx) / determinant;
+
+	/* A box pressed almost flat: the point is farther out than a box reaches (or than a layout unit counts). */
+	if (!(fabsf(back_x) < HIT_REACH_MAX) || !(fabsf(back_y) < HIT_REACH_MAX))
+		return 0;
+	*x = map.origin_x + (layout_unit)back_x;
+	*y = map.origin_y + (layout_unit)back_y;
 	return 1;
 }
 
@@ -2459,8 +3049,8 @@ hit_into(
 {
 	const struct layout_box *above;
 
-	/* At top, at the root, or in the top layer, the point is where it is. */
-	above = layout_above(box);
+	/* At top, at the root, or in the top layer, the point is where it is (a plane of a 3D context has its chain's whole map). */
+	above = layout_map_above(box);
 	if (box == top || above == NULL)
 		return 1;
 

@@ -111,6 +111,9 @@ int test_getpwnam_r(const char *name, struct passwd *account, char *buffer, size
 int test_getspnam_r(const char *name, struct spwd *shadow, char *buffer, size_t size, struct spwd **found);
 int test_stat(const char *path, struct stat *status);
 
+/* The password field of the stand-in account's shadow line: a hash, unless a test says otherwise. */
+static char test_shadow_field[16] = "$6$x$y";
+
 int
 main(int argc, char **argv)
 {
@@ -440,6 +443,17 @@ test_job(void)
 	run_main(both, "auth-fido2\nkei\nSUDO\n\n", answer, sizeof(answer), job, sizeof(job));
 	CHECK_TEXT(answer, "fail bad-request\n");
 	CHECK_TEXT(job, "");
+
+	/* An account without a password uses its key; a field that only starts like that one does not. */
+	(void)strcpy(test_shadow_field, "*passkey");
+	run_main(both, "auth-fido2\nkei\nlogin\n\n", answer, sizeof(answer), job, sizeof(job));
+	CHECK_TEXT(job, "fresh=0 presence=1 pin=");
+	CHECK_TEXT(answer, "fail no-key\n");
+	(void)strcpy(test_shadow_field, "*passkeyx");
+	run_main(both, "auth-fido2\nkei\nlogin\n\n", answer, sizeof(answer), job, sizeof(job));
+	CHECK_TEXT(answer, "fail locked-account\n");
+	CHECK_TEXT(job, "");
+	(void)strcpy(test_shadow_field, "$6$x$y");
 }
 
 /* Runs passkey-fido2 with a request and the account's options, keeping its answer and the job it made. */
@@ -646,13 +660,11 @@ test_getpwnam_r(const char *name, struct passwd *account, char *buffer, size_t s
 int
 test_getspnam_r(const char *name, struct spwd *shadow, char *buffer, size_t size, struct spwd **found)
 {
-	static char hash[] = "$6$x$y";
-
 	(void)name;
 	(void)buffer;
 	(void)size;
 	memset(shadow, 0, sizeof(*shadow));
-	shadow->sp_pwdp = hash;
+	shadow->sp_pwdp = test_shadow_field;
 	shadow->sp_expire = -1;
 	shadow->sp_max = -1;
 	shadow->sp_inact = -1;

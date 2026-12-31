@@ -27,6 +27,7 @@ static unsigned test_failed;
 
 static void check(int good, const char *name);
 static void check_range(int32_t begin, int32_t end, size_t at, size_t to, int focused, int caret);
+static void check_bare(void);
 static double luminance(uint32_t color);
 static double contrast(uint32_t first, uint32_t second);
 static void check_trim(void);
@@ -53,6 +54,7 @@ main(void)
 	check_range(-1, 3, 9U, 9U, 0, 0);
 	check_range(3, -1, 9U, 9U, 0, 0);
 
+	check_bare();
 	check_trim();
 	check_table();
 
@@ -100,6 +102,25 @@ check_range(
 
 	snprintf(name, sizeof(name), "range %d %d", (int)begin, (int)end);
 	check(range.begin == at && range.end == to && range.focused == focused && range.caret == caret, name);
+}
+
+/* An end of KA_COMPOSE_BARE is a cursor at begin in text on no ground; the other offsets give a ground. */
+static void
+check_bare(void)
+{
+	static const char text[] = "\xe3\x81\x82\xe3\x81\x84\xe3\x81\x86";
+	struct ka_compose_range range;
+
+	ka_compose_range_of(text, 9U, 3, KA_COMPOSE_BARE, &range);
+	check(range.begin == 3U && range.end == 3U && range.caret == 1 && range.focused == 0 && range.bare == 1, "bare: a cursor on no ground");
+	ka_compose_range_of(text, 9U, 300, KA_COMPOSE_BARE, &range);
+	check(range.begin == 9U && range.caret == 1 && range.bare == 1, "bare: cut to the text held");
+	ka_compose_range_of(text, 9U, -1, KA_COMPOSE_BARE, &range);
+	check(range.caret == 0 && range.bare == 0, "bare: none without a cursor");
+	ka_compose_range_of(text, 9U, 3, 3, &range);
+	check(range.bare == 0, "bare: a plain cursor has a ground");
+	ka_compose_range_of(text, 9U, 0, 3, &range);
+	check(range.bare == 0, "bare: a segment has a ground");
 }
 
 /* A character cut short goes; a whole text and an empty one stay. */

@@ -60,7 +60,6 @@ The asset is an uncompressed ustar archive:
 index                  the index (2.4)
 boot/BOOTX64.EFI       the loader, for the target's ESP
 boot/vmunix            the kernel, for /boot/vmunix of the target
-boot/logo.ppm          the logo, for /boot/logo.ppm of the target
 units/NAME.tar.gz      one per unit, e.g. base.tar.gz, lang-clang.tar.gz
 ```
 
@@ -145,61 +144,127 @@ through the helper. Each screen's Next is refused as follows.
 | Welcome | what it does, backup warning, network probe | the probe failed, or the machine was not started through UEFI |
 | Release | the releases of 2.1; download progress | the list is being read, failed or empty; none is chosen; a download is running (Next downloads the chosen release and continues once it is checked) |
 | Disk | one disk; others greyed with the reason | none chosen |
-| Partitions | use the whole disk, or choose partitions | nothing chosen |
-| Edit | delete and create, written at once | the disk has no sufficient ESP |
-| Root | the UFS root partition | none chosen, or too small |
-| Swap | a swap partition, or none (a swap file) | the partition is under 64 MiB |
+| How to use the disk | the whole disk, or a free space on it | nothing chosen, or the way chosen is not open on the disk |
+| Free space (only for a free space) | the free space and the size used of it, partitions marked for deletion; nothing is written | see **Free space** below |
 | Install | items, the default packages and firmware licences | the root is too small, or Firmware is on without accepting its licences |
-| User | name, display name, passwords, automatic login, hostname | a field breaks its rule |
-| Confirm | the whole plan | with the whole disk, the erase box is not ticked |
+| User | name, display name, automatic login, hostname | a field breaks its rule |
+| PIN | the PIN or the Secure PIN, typed twice with a keypad | always: OK, the arrow or Enter ends a typing and goes on |
+| Password | the user's password, typed twice; with a Secure PIN also no password | a password is wanted, and it is empty or breaks its rule, or the two differ |
+| Recovery code (only without a password) | the code to write down (**I Wrote It Down** is Next) | never |
+| Confirm | the whole plan | with the whole disk, the erase box is not ticked; with a free space, the size no longer holds, or partitions are marked for deletion and the box is not ticked |
 | Progress, Failure, Finished | steps and bytes; the failing step and what the target now holds (Start over or Close); how to start the installed system | |
 
 Rules the screens apply (the helper checks them again, section 4.3):
 
 - **Disks offered.** Not in use by the running system (any mount source, boot
   slot, `/boot/efi`, active swap or loop backing file, traced to its disk), not
-  read-only, not file-backed, and at least the size of the smallest
-  installation.
-- **Choose partitions** is refused on a disk that is not GPT, whose GPT
-  `diskpart` cannot edit, that has 16 used entries, that has `/zedbsd.cfg` at
-  the root of any FAT on it (another zedBSD; a FAT that cannot be mounted
-  read-only counts as having one), or that has no sufficient ESP.
-- **Sufficient ESP.** FAT16 or FAT32 with a non-zero serial, free space of
-  at least the boot files plus 16 MiB, and neither `zedbsd.cfg` nor
-  `\EFI\ZEDBSD\BOOTX64.EFI` already there. A new ESP is 512 MiB. The first
-  sufficient ESP by slot is used.
-- **Create** puts a partition of the given size (default: the largest free
-  space) in the first free range that holds it, aligned to 1 MiB, typed
-  `zedBSD-unassigned`, unnamed, and zeroes its first and last MiB. Without an
-  ESP it also creates a 512 MiB ESP before it, in one table write, and
-  formats it; if that fails, the new entries are removed in one write. A write
-  is refused while a partition of the disk is mounted or the kernel cannot
-  reload the table. After any write the screens show the table read back, and
-  earlier Root, Swap and Confirm choices are cleared.
+  read-only, not file-backed, of 512- or 4096-byte sectors, and at least the
+  size of the smallest installation into a free space (below) plus 2 MiB.
+- **The whole disk** is refused on a disk smaller than a 512 MiB ESP, the 16
+  GiB swap partition, the smallest root and 3 MiB.
+- **A free space** is refused on a disk whose table is damaged (below) or is
+  not GPT, and on a GPT that `diskpart` cannot edit. Another installation on the
+  disk, or an ESP that is full or cannot be read, is no reason: the
+  installation makes its own ESP.
+- **A damaged table** (`probe`'s `damaged`, 4.2) lists no partitions, so the
+  disk may look empty. The whole disk may still be used, with a warning in the
+  colour of danger on the How to use the disk and Confirm screens; a new list
+  that finds the table damaged takes back an agreement already given. The
+  refusal of a free space says that `diskpart repair`, in a terminal, shows
+  whether the table can be repaired; a GPT with one damaged copy is named as
+  such and `diskpart repair` can restore it. The installer repairs nothing
+  itself.
+- **Free space.** The screen shows the partitions and the free ranges in the
+  disk's order. A free range is what no partition that stays holds between the
+  disk's first and last MiB, cut to the 1 MiB grid; a partition marked for
+  deletion counts as free, and joins the ranges beside it. A range smaller than
+  the smallest size is shown but cannot be chosen. Entering the screen chooses
+  the largest range that is large enough. **Delete partition** asks and then
+  only marks the partition, and **Keep partition** takes the mark off; either
+  chooses the range again with its whole size and takes back an agreement given
+  on Confirm. Choosing the other way of using the disk and coming back keeps the
+  marks. Another installation that stays (a partition kept with `zedbsd.cfg` or
+  `\EFI\ZEDBSD\BOOTX64.EFI`) is named: it is started from the firmware's
+  boot menu.
+- **Size of a free space.** A number with MiB, GiB or TiB (M, G, T; MiB when
+  none is given), rounded down to a MiB. A chosen range puts its whole size in
+  the field, in GiB with one decimal cut down (in MiB when that would be below
+  the smallest and one tenth more would not fit); **Use half** puts half, not
+  less than the smallest. Of the size T, the ESP takes 512 MiB, the swap
+  partition 16 GiB, and the root the rest. The smallest T is 512 MiB, 16 GiB
+  and the smallest root, rounded up to a MiB. Next is refused, in this order,
+  when the entries that stay and three more would be over 16, no range is
+  chosen, the text is not a size, the size is larger than the range, or it is
+  below the smallest (which the message gives in GiB, rounded up).
+
+| T | swap | root |
+| --- | --- | --- |
+| 200 GiB | 16 GiB | 187904 MiB |
+| 64 GiB | 16 GiB | 48640 MiB |
+| 32 GiB | 16 GiB | 15872 MiB |
+| 22528 MiB | 16 GiB | 5632 MiB |
+
 - **Root size.** At least 1.1 times the unpacked size of the chosen units,
-  plus the swap file, plus 1 GiB, plus 512 MiB when the default packages are
-  installed, and enough inodes for 1.2 times the units' file count, as
+  plus 1 GiB, plus 512 MiB when the default packages are installed, and enough
+  inodes for 1.2 times the units' file count, as
   `mkfs -t ufs --profile=native --check-size` reports. The 512 MiB is a fixed
   allowance, because the package index carries no installed size: Chromium is
   about 420 MiB installed, which the allowance covers with a margin. The
   downloaded files in the new root's `/var/pkg/cache` are removed when the
-  packages are installed (2.5). The Disk and Root
-  screens count the smallest installation, without the packages; the Install
-  screen counts them while their switch is on, so a root too small for them is
-  refused there and the switch can be turned off.
+  packages are installed (2.5). The smallest root of the Disk, How to use the
+  disk and Free space screens is that of the base unit alone, without the
+  packages; the Install screen counts the chosen units, and the packages while
+  their switch is on, so a root too small for them is refused there and the
+  switch can be turned off.
 - **Default packages.** The Install screen shows one row, "Default packages:"
   and the names (read from the helper's settings, which the helper reads again
   and decides by), with the allowance above and a switch, on by default. The
   row is absent when the settings name none. The Confirm screen lists the
   packages when the switch is on.
-- **Whole disk.** A 512 MiB ESP, a swap partition of 16 GiB whatever
-  the memory size (the kernel does not overcommit memory), the UFS root on the
-  rest.
+- **Partitions made.** Both ways make a 512 MiB ESP, a swap partition of 16
+  GiB whatever the memory size (the kernel does not overcommit memory), and the
+  UFS root; with the whole disk the root takes the rest of the disk.
 - **User.** Login name: a lower-case letter followed by lower-case letters,
   digits, `-` and `_`, at most 32 bytes, not `root` or a system account;
-  display name at most 64 bytes; passwords non-empty and repeated; hostname
-  of lower-case letters, digits and `-`, at most 63 bytes. Automatic login can
-  always be chosen.
+  display name at most 64 bytes; hostname of lower-case letters, digits and
+  `-`, at most 63 bytes. Automatic login can always be chosen.
+- **PIN.** Four to six digits, which the user signs in with at the login and
+  lock screens. It has its own screen with a field, shown as dots, and a keypad.
+  Neither the keyboard on the screen nor an input method comes up for the field;
+  the computer's keyboard types into it. A first typing that is not four to six
+  digits is refused, and a second typing that differs from the first starts
+  both again. Back from the Password screen also starts the PIN again.
+- **Secure PIN.** A PIN that the computer's security chip protects. It is
+  offered in place of the PIN when the machine has `/dev/security0` and the
+  disk chosen is not removable; this is decided again at each Next of the User
+  screen. **Use a PIN Instead**, under the keypad, goes back to the plain PIN.
+  After the second typing the installer (not the helper) runs
+  `/usr/sbin/passkey`, writes it `make-line`, the login name, the
+  user ID and the PIN, closes its input and reads one line:
+  `ok line=LINE` (the account's `tpm` line) or `fail WORD`. While it answers,
+  the field and the keypad are faded and Back is closed. On a line the
+  Password screen follows. On a failure, or an answer that never comes, the
+  plain PIN is asked for on the same screen, with the reason above the keypad.
+  The line is kept until Install is sent; neither it nor the PIN is logged.
+- **Password.** With the PIN, non-empty and typed twice; it serves SSH, the
+  text screen and the times when the PIN cannot be used. With a Secure PIN the
+  screen offers **Go without a password**, chosen at first, and **Choose a
+  password**, which shows the two fields. Without a password, SSH and the text
+  screen take none for the account, and a recovery code follows: twenty
+  characters in five groups of four, made when the screen is first shown, shown
+  again unchanged while the Secure PIN stands, and made anew with a new one. It
+  is the way in when the security chip stops working; it is put in no file and
+  not in the clipboard. When no code can be made, the screen stays and turns
+  to **Choose a password**. No password is asked for root: the
+  installed system's root has no usable password, so the system is administered
+  with `sudo`. A system configured without `sudo` needs another means of
+  administration, and the installer then gives root the user's password (4.4).
+  The Confirm screen says how the user signs in (a PIN and a password, a
+  Secure PIN and a password, or a Secure PIN without one), and whether root is
+  locked or has the user's password (by whether a `setid` record of the index
+  names sudo; a root without sudo and without a password stays locked). Once
+  Install is sent, the screens keep no copy of the PIN, the password, the line
+  or the recovery code.
 
 Text is translated through the `installer` domain and follows the desktop's
 language.
@@ -222,7 +287,7 @@ ignores SIGPIPE, SIGHUP, SIGINT and SIGTERM so nothing sent to the installer's
 process group stops it half-way; and takes `/run/installer-helper/lock`
 (directory mode 0700, made without following links). A second helper is refused
 while one holds the lock. It asks no password. Requests are logged to syslog
-(`auth`) without passwords.
+(`auth`) without passwords or PINs.
 
 Exit status: 0 done, 1 failure, 2 usage, 3 refused (not root), 4 busy (lock
 held).
@@ -234,7 +299,7 @@ newest first, then `end` (DATE is ISO 8601 or `-`). `download TAG` reports
 `STEP N 3 NAME` (`release`, `download`, `check`), `BYTES DONE TOTAL`, then
 `DONE` or `FAIL STEP ERRNO TEXT` (`EBADMSG`: the file does not match the
 release's SHA-256). A failed or stopped download leaves nothing behind. A
-session started before a download can edit partitions but cannot install.
+session started before a download cannot install.
 
 `probe` reads and changes nothing. It prints TAB-separated records ended by
 `end`; an empty field is `-`, and TABs and control characters in names and
@@ -252,8 +317,13 @@ end
 `firmware` is `uefi` when `kern.boot.firmware_partition` names a partition
 ([kernel boot parameters](kernel-boot-parameters.md#10-retained-boot-source-identity)).
 KIND is `nvme`, `removable` or `fixed`; LIVE is 1 for a disk the running
-system uses; TABLE is `gpt`, `mbr` or `none`; DIGEST is the SHA-256 of the
-table as read, which later write requests quote back. For each FAT, CFG and
+system uses; TABLE is `gpt`, `mbr`, `damaged` or `none`; DIGEST is the SHA-256
+of the table as read, which later write requests quote back. `damaged` is a
+disk that has a protective MBR record or a GPT header's signature (in the
+second or the last sector) but whose table cannot be read, as when the two
+copies disagree after a write cut short; its DIGEST is zero, as for `none`, and
+an installation into its free space is refused (`the partition table is
+damaged`). For each FAT, CFG and
 the loader fields are `yes`, `no` or `unknown`; the FAT is mounted read-only
 under `/run/installer-helper/probe` to look, and one that cannot be mounted
 is `unknown`.
@@ -267,32 +337,48 @@ A request is at most 16384 bytes.
 ```text
 probe
 cancel
-edit delete DISK part TUPLE
-edit create DISK new START COUNT
-edit create-with-esp DISK esp START COUNT new START COUNT
 install DISK LAYOUT units N NAME... user FIELD fullname FIELD
-        password FIELD root-password FIELD autologin yes|no hostname FIELD
-        [packages yes|no]
+        (password|recovery) FIELD (pin|secure-pin) FIELD autologin yes|no
+        hostname FIELD [packages yes|no]
 ```
 
 - DISK is `disk REGISTRATION NAME SECTOR-BYTES SECTORS DIGEST`, the disk as
   the screen showed it.
-- LAYOUT is `whole ESP-BYTES SWAP-BYTES` (no swap partition when SWAP-BYTES is
-  0) or `chosen esp TUPLE root TUPLE swap TUPLE|none`.
+- LAYOUT is `whole ESP-BYTES SWAP-BYTES` (the whole disk) or `free START COUNT
+  ESP-BYTES SWAP-BYTES delete N TUPLE{N}`. With `free`, the ESP, the swap
+  partition and the root are made, in that order, in the COUNT sectors from
+  START, and the N partitions of the TUPLEs, at most 16, are deleted in the
+  same table write; every other partition stays. The sizes are whole MiB, the
+  ESP is at least 512 MiB and SWAP-BYTES is never 0.
 - TUPLE is `REGISTRATION:START:SECTORS:PARTUUID`. A slot number or device
   name is never enough, because a delete and an add can reuse them for another
   range.
+- `pin` is the user's PIN, four to six digits.
+- `secure-pin` is a Secure PIN in its place: the account's whole `tpm` line of
+  `/etc/passkey`, as `passkey`'s `make-line` answers it
+  ([passkey](../architecture/passkey.md)). It starts with `USER:1000:tpm:`,
+  holds no control character and is at most 1100 bytes. The PIN itself is not
+  sent, and the helper reads nothing past that start.
+- `password` is the user's password. `recovery`, only with `secure-pin`, is
+  the recovery code of a user without a password, in the form that is hashed
+  (twenty characters, no spaces or hyphens); `recovery` with `pin` is not a
+  request.
+- A request whose PIN, line, password or recovery code is not of these forms
+  is refused (`EINVAL`) before the disk is touched.
 - `packages no` leaves the default packages out; `packages yes`, or no word,
   installs those of the settings (2.5). The installer always sends the word.
 - FIELD, any text a person typed, is `LENGTH:BYTES`: a decimal byte count, a
   colon, then exactly that many bytes.
 
-The first writing request binds the session to its disk; a request about
+The first installation request binds the session to its disk; a request about
 another disk is refused. Answers, one per line: `STEP N TOTAL NAME`, `BYTES
 DONE TOTAL`, `UNIT NAME`, `STATE TEXT` (what the disk holds now, such as
-`table written`, `formatted`, `reload-failed`, `swap file`), `DONE`, and `FAIL
-STEP ERRNO TEXT`. `cancel` or end of input is taken at the end of a step or
+`table written`, `formatted`, `table written, reload-failed` or `swap
+partition`), `DONE`, and `FAIL STEP ERRNO TEXT`. `cancel` or end of input is taken at the end of a step or
 between files of a unit; a table write or a format is never left half done.
+`STATE disk unchanged` comes before a `FAIL` only when nothing was written to
+the disk (diskpart was never run, or refused a busy disk and the disk's ends
+read as before).
 
 Before writing, every request is checked again against the disk as it is now:
 registration, size and table digest match what the screen showed; the disk is
@@ -311,21 +397,52 @@ confirmation phrases of the child programs (`WRITE NAME:REGISTRATION`,
 `FORMAT NAME:REGISTRATION`; see [block-and-storage](block-and-storage.md))
 are built from the identity just read, not from a child's output.
 
+The device zeroed is the one opened: its `BLKGETINFO` record is compared with
+the partition looked at, and it is reserved (`BLKRESERVE`) before the first
+byte is written, a few tries while another program has it open.
+
+When `diskpart` fails and the disk's table is not the one it was run on, the
+helper does not run it again and does not report the disk as stale: the answer
+is `EIO` with `the partition table may have been partly written`.
+
 ### 4.4 Install steps
 
 | # | Step | Work |
 | --- | --- | --- |
 | 1 | `check` | check the plan against the disk |
 | 2 | `claim` | unmount the disk's partitions |
-| 3 | `table` | whole disk: `diskpart init` with a new random disk GUID and PARTUUIDs. Chosen layout: `diskpart batch` sets the root's and swap's type, name and a new PARTUUID, and clears their attributes |
-| 4 | `format` | zero each new partition's first and last MiB; `mkfs -t fat32` a new ESP, `mkfs -t ufs --profile=native` the root, `mkswap` the swap partition and read its header back |
+| 3 | `table` | whole disk: `diskpart init` with a new random disk GUID and PARTUUIDs. Free space: one `diskpart batch` that deletes the named partitions and adds the ESP, the swap partition and the root; the table is read back and has to be the planned one |
+| 4 | `format` | zero each new partition's first and last MiB; `mkfs -t fat32` the new ESP, `mkfs -t ufs --profile=native` the root, `mkswap` the swap partition and read its header back |
 | 5 | `mount` | mount the root on `/run/installer-helper/target`, `nosuid`, `nodev` |
-| 6 | `unpack` | each unit in dependency order, its SHA-256 checked on the descriptor it is read from; files created component by component without following symbolic links; then the kernel and logo into `/boot`, checked against the index |
+| 6 | `unpack` | each unit in dependency order, its SHA-256 checked on the descriptor it is read from; files created component by component without following symbolic links; then the kernel into `/boot`, checked against the index |
 | 7 | `packages` | the default packages (2.5): `/sbin/sysinst -r /run/installer-helper/target install NAME...`, run by the helper with only a search path in its environment, its output kept in the log, then the downloaded files in the new root's `/var/pkg/cache` removed (2.5); nothing to do when there are none or the person switched them off |
-| 8 | `settings` | accounts, hostname, swap file, sshd, records |
+| 8 | `settings` | accounts, hostname, sshd, records |
 | 9 | `sync` | unmount and synchronize the root |
 | 10 | `esp` | mount the ESP, write the loader, then `zedbsd.cfg` under a temporary name and rename it |
 | 11 | `finish` | unmount the ESP; write the boot entry (section 6) |
+
+Into a free space, the `check` step passes, before anything is written, only
+when:
+
+1. the disk is not one the running system uses (`EBUSY`), and its name, sector
+   size, size and table digest are those the screen showed (`ESTALE`);
+2. the table is a GPT that may be edited (`EOPNOTSUPP`; a damaged table is
+   refused here);
+3. the range is on the disk and on the 1 MiB grid;
+4. every partition to delete is an entry of the table with that start, size and
+   PARTUUID (`ESTALE`), and none is named twice;
+5. the entries that stay and three more are at most 16 (`ENOSPC`);
+6. the range overlaps no entry that stays (`EEXIST`);
+7. the deletions and additions, made in memory, leave every entry that stays
+   the same in each field (`EIO`);
+8. the root holds the units and the default packages, with their inodes
+   (`ENOSPC`).
+
+The `table` step writes the table once: the batch deletes a partition only when
+its slot still holds that start, size and PARTUUID (`delete-exact`), and the
+table read back must be the planned one before anything is formatted. The new
+partitions take slots after those of the entries that stay, where the table has
+them.
 
 A failure stops at its step with nothing left mounted and nothing rolled back.
 That includes the `packages` step: if `sysinst` exits with a non-zero status (no
@@ -337,22 +454,29 @@ without them. A cancellation ends `sysinst` at once. The settings file is read i
 the `check` step, so a bad one stops the installation before anything is
 written.
 Because `zedbsd.cfg` is written last, a target whose `esp` step did not finish
-has no configuration and does not boot.
+has no configuration: its loader, if started, finds none on that partition and
+shows the failure screen unless another partition of the disk has one.
 
 The `settings` step:
 
 - replaces the image's default user (uid 1000) with the chosen user (renaming
   its group, gid 1000, its membership of `wheel` and `network`, and the owner of
-  its home), sets the user's and root's passwords, and leaves no fixed password
-  hash of the image;
+  its home), sets the user's password (with `recovery`, the field is
+  `*passkey`: the user has none), locks root's (`*` in `/etc/shadow`, so root
+  logs in nowhere and the user administers with `sudo`; a system without
+  `/usr/bin/sudo` gives root the user's password instead, but `*` when the
+  user has none), and leaves no fixed password hash of the image;
+- replaces `/etc/passkey` with its first line, the chosen user's `pin` line
+  (the PIN's hash) or the `tpm` line of the request, and with `recovery` a
+  `recovery` line (the code's hash), so that no line of the image stays. It is
+  written before `/etc/shadow`, so that `*passkey` never stands there without
+  its lines. A system without the file (made before PINs) is left without it;
+  with `secure-pin`, a system without the file or without
+  `/usr/libexec/passkey-tpm` (made before Secure PINs) fails the step
+  (`ENOTSUP`) with the accounts unchanged, rather than leave an account that
+  cannot sign in;
 - writes `/etc/keiland/autologin` (the name, or empty) and sets `hostname` in
   `/etc/rc.conf`;
-- without a swap partition, writes a zero-filled `/swapfile` of
-  min(memory, 2 GiB - 4 KiB), formats it with `mkswap`, and tries `swapon` and
-  `swapoff` on it with a 30-second limit. When the kernel accepts it,
-  `/etc/fstab` gets `/swapfile none swap sw 0 0`; otherwise the file is removed
-  and the system has no swap (`STATE swap none`). If `swapoff` fails, the
-  installation stops, because the running system is using the target;
 - with OpenSSH, makes every non-comment `PermitRootLogin` line of
   `sshd_config` read `PermitRootLogin no`;
 - records the units and versions in `/var/db/installer/units` and each unit's
@@ -372,28 +496,30 @@ Settings of the running system are not copied to the target.
 | ESP | `C12A7328-F81F-11D2-BA4B-00A0C93EC93B` | `EFI System` |
 | root (UFS) | `516E7CB6-6ECF-11D6-8FF8-00022D09712B` | `zedBSD installed root` |
 | swap | `516E7CB5-6ECF-11D6-8FF8-00022D09712B` | `zedBSD installed swap` |
-| made on the Edit screen, not yet used | `7EF6A3E2-F243-445D-B77A-C37CA9605418` (`zedBSD-unassigned`, [`<uapi/gpt-type.h>`](../../include/uapi/gpt-type.h)) | none |
+| left unused by an earlier installer (this one makes none) | `7EF6A3E2-F243-445D-B77A-C37CA9605418` (`zedBSD-unassigned`, [`<uapi/gpt-type.h>`](../../include/uapi/gpt-type.h)) | none |
 
 The names differ from the ordinary image's, and the configuration selects by
 PARTUUID, so neither makes the other's selection ambiguous.
 
-The loader is written to `\EFI\BOOT\BOOTX64.EFI`, or to
-`\EFI\ZEDBSD\BOOTX64.EFI` when the former exists (an existing loader is never
-overwritten). The ESP's root holds `zedbsd.cfg`:
+The loader is written to `\EFI\BOOT\BOOTX64.EFI` of the ESP the installation
+made. The ESP's root holds `zedbsd.cfg`:
 
 ```text
 kernel=rootpart:/boot/vmunix
 rootpart=PARTUUID=ROOT
-swap0=PARTUUID=SWAP          (only with a swap partition)
-logo=rootpart:/boot/logo.ppm
+swap0=PARTUUID=SWAP
 login=graphical              (only when the desktop is installed)
-kmsg=quiet
 ```
 
+There is no `logo=` and no `kmsg=quiet`: the kernel's messages stay on the
+screen until the graphical login takes it, so a boot that stops shows where.
+
 There is no `boot0=`: the loader adds `boot0=UUID=` from the ESP's random
-volume serial. The kernel and logo are in the root's `/boot`, which the loader
-reads from UFS
-([kernel boot parameters](kernel-boot-parameters.md#9-loader-configuration-and-handoff)).
+volume serial. The kernel is in the root's `/boot`, which the loader reads from
+UFS
+([kernel boot parameters](kernel-boot-parameters.md#9-loader-configuration-and-handoff));
+no logo is installed, and one is drawn only when a person adds a `logo=` line
+naming a picture of their own.
 Replacing the kernel of an installed system is described in the
 [how-to](../howto/boot-and-storage.md#replacing-the-kernel-of-an-installed-system).
 

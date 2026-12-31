@@ -1,4 +1,4 @@
-// zedBSD System Monitor: places one corner of a shape or a glyph (plan/ws134/design.md section 4.2).
+// zedBSD System Monitor: places one corner of a shape or a glyph.
 // Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 #version 450
 

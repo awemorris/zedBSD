@@ -63,6 +63,7 @@ struct page;
 struct view_front;
 struct view_stats;
 struct net_loader;
+struct script_left;
 
 /*
  * A committed frame of the page: the scene of its display list (shared by
@@ -138,13 +139,17 @@ struct view_place {
  * and after it in the whole history, and those of them that are the shown
  * document's own (own_before and own_after), which a traversal reaches without
  * loading anything.  A page whose scripts were stopped has none of its own, and
- * moves between documents only.
+ * moves between documents only.  back and forward are the entries one press of
+ * the program's Back or Forward moves (negative: back; 0: nowhere), which pass
+ * over what no user touched.
  */
 struct view_reach {
 	uint32_t before;
 	uint32_t after;
 	uint32_t own_before;
 	uint32_t own_after;
+	int32_t back;
+	int32_t forward;
 };
 
 /*
@@ -171,8 +176,11 @@ struct view_snapshot {
 	char *title;
 	size_t history_index;
 	size_t history_count;
+	uint64_t visits;
 	/* How far the history reaches from the entry shown. */
 	struct view_reach reach;
+	/* Whether a reload of the page shown would ask the program to send a POST again. */
+	int resubmits;
 	int progress;
 	double scroll_y;
 	double scroll_held;
@@ -226,6 +234,11 @@ int view_front_pointer_move(struct browser_view *view, float x, float y, uint32_
 int view_front_pointer_button(struct browser_view *view, float x, float y, int button, int pressed, uint32_t modifiers);
 int view_front_pointer_leave(struct browser_view *view);
 int view_front_cancel_press(struct browser_view *view);
+int view_front_drag_offer(struct browser_view *view, const struct browser_drop *drop);
+int view_front_drag_over(struct browser_view *view, float x, float y, uint32_t modifiers, unsigned flags);
+int view_front_drag_leave(struct browser_view *view);
+int view_front_drag_drop(struct browser_view *view, float x, float y, uint32_t modifiers, unsigned flags);
+int view_front_drag_end(struct browser_view *view, unsigned action);
 int view_front_wheel(struct browser_view *view, float x, float y, float delta_x, float delta_y, uint32_t modifiers, int notify);
 int view_front_touch(struct browser_view *view, int kind, uint32_t contact, float x, float y, uint32_t modifiers);
 int view_front_touch_tap(struct browser_view *view, uint32_t contact, float x, float y, int button, uint32_t modifiers);
@@ -234,11 +247,18 @@ int view_front_key(struct browser_view *view, const char *key, const char *code,
 int view_front_focus(struct browser_view *view, int focused);
 int view_front_text_mode(struct browser_view *view, unsigned mode);
 int view_front_focus_field(struct browser_view *view, const char *autocomplete);
+int view_front_find(struct browser_view *view, const char *text, unsigned flags);
+int view_front_find_end(struct browser_view *view);
+int view_front_find_next(struct browser_view *view, int backward);
+int view_front_find_select(struct browser_view *view);
 int view_front_compose(struct browser_view *view, const char *preedit, int begin, int end);
 int view_front_commit_text(struct browser_view *view, int checked, uint64_t session, const char *text, uint32_t delete_before, uint32_t delete_after);
 int view_front_request_image(struct browser_view *view, float x, float y);
 int view_front_authenticator_answer(struct browser_view *view, uint64_t id, const struct browser_authenticator_result *result);
+int view_front_files_answer(struct browser_view *view, uint64_t id, const char *const *paths, size_t count);
 int view_front_clipboard_answer(struct browser_view *view, uint64_t id, int error, const struct bind_clipboard_data *data);
+int view_front_resubmit_answer(struct browser_view *view, uint64_t id, int again);
+void view_resubmit_refuse(struct browser_view *view, uint64_t id);
 
 /* The program's calls that wait for the script thread's answer (front.c): a settle, a dump, the page committed as it is now. */
 int view_front_settle(struct browser_view *view, double budget, unsigned flags);
@@ -293,11 +313,16 @@ struct view_frames *view_front_frames(struct view_front *front);
 /* The view's side (view.c): the front a view runs under, its loader and its state. */
 void view_attach_front(struct browser_view *view, struct view_front *front);
 struct view_front *view_front_of(const struct browser_view *view);
+/* The instance a view belongs to, and what the window registry hears when a published page disappears. */
+struct browser_instance *view_instance_of(const struct browser_view *view);
+void view_opener_settle(struct browser_view *view);
 /* Collects the page's heap while the view waits at most wait_ms (negative: no bound), when its collection is due soon (vm_heap_idle_collect); whether it did. */
 int view_idle_collect(struct browser_view *view, int wait_ms);
 /* Finalizes the dead cells the last collection of the page's heap left, for about budget_us microseconds (vm_heap_idle_sweep); how many blocks wait still. */
 size_t view_idle_sweep(struct browser_view *view, uint64_t budget_us);
 struct net_loader *view_loader(const struct browser_view *view);
+/* Takes the requests a thread that is over left behind (script_left) onto the view's loader's own client. */
+void view_take_left(struct browser_view *view, struct script_left *left);
 struct view_stats *view_stats_of(struct browser_view *view);
 struct page *view_page_shown(struct browser_view *view);
 int view_page_loading(const struct browser_view *view, uint32_t *serial);
@@ -319,6 +344,7 @@ void view_scroll_deadline(const struct browser_view *view, int *timeout);
 int view_settle_state(struct browser_view *view, double budget, int *done, int *wait);
 int view_rendering_checkpoint(struct browser_view *view);
 int view_front_yield_wanted(const struct browser_view *view);
+int view_front_turn_left(const struct browser_view *view, int64_t elapsed);
 /* Runs a scroll the program placed from base (pixels): the page's scroll moves by the difference, from where the page is now (its scripts may have moved it since). */
 int view_place_scroll(struct browser_view *view, double y, double base);
 

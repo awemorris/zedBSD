@@ -6,7 +6,7 @@
  */
 
 /*
- * Dragging the selected items within the window (spec §14, design §10.4):
+ * Dragging the selected items within the window:
  * a press on an item that moves more than a few units drags the whole
  * selection.  Under the pointer a folder among the items, a place of the
  * sidebar or a tab is the target; the release moves the items there (on the
@@ -16,7 +16,7 @@
  * dragged onto another one moves to its place in the list.  Esc gives up.
  *
  * Items dragged out of the window go on as a drag and drop of the compositor
- * (ws035-p084, dnd.c): their file names travel to another window (of this
+ * (dnd.c): their file names travel to another window (of this
  * program or another) or back to this one, where the drop comes in as the
  * drop events.  A drop coming in has a folder as its target: a folder among
  * the items, a folder of the sidebar, another tab's folder, a part of the
@@ -25,7 +25,9 @@
  */
 
 #include "files.h"
+#include "mounts.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -41,7 +43,7 @@
 #define DRAG_OFFSET_Y		14
 
 /*
- * Spring-loaded folders (ws127-p002, F-039): how long a drag rests on a
+ * Spring-loaded folders: how long a drag rests on a
  * folder before it opens, in milliseconds.
  */
 #define DRAG_SPRING_MS		750U
@@ -72,6 +74,7 @@ static void drag_find_place(struct fm_app *app, int x, int y);
 static void drag_target(struct fm_app *app, unsigned target, unsigned kind, int index, const char *folder);
 static int drag_favorite(const struct fm_app *app, int index);
 static unsigned drag_operation(struct fm_app *app);
+static int drag_same_device(const char *from, const char *to);
 static const char *drag_first(struct fm_app *app);
 static const char *drag_verb(unsigned operation);
 static void drag_drop_folder(struct fm_app *app);
@@ -79,10 +82,12 @@ static void drag_drop_favorites(struct fm_app *app);
 static void drag_drop_reorder(struct fm_app *app);
 static void drag_end(struct fm_app *app);
 static void drag_draw_target(struct fm_app *app, struct kl_canvas *canvas);
+static int drag_draw_items(struct fm_app *app, struct kl_canvas *canvas, float x, float y);
 static void drag_draw_badges(struct fm_app *app, struct kl_canvas *canvas, float x, float y);
 static void drag_draw_place(struct fm_app *app, struct kl_canvas *canvas);
 static void drag_go_out(struct fm_app *app);
 static void drop_find(struct fm_app *app);
+static void drop_trash(struct fm_app *app, char *const *paths, size_t count);
 static int drag_spring_tick(struct fm_app *app, uint64_t now);
 static int drag_spring_tab(const struct fm_app *app);
 static int drag_edge_tick(struct fm_app *app, uint64_t now);
@@ -220,11 +225,6 @@ fm_drag_draw(
 	struct fm_app *app,
 	struct kl_canvas *canvas)
 {
-	struct fm_tab *tab;
-	const struct fm_entry *entry;
-	float x;
-	float y;
-
 	/* A drop coming in lights its target alone (the compositor draws what is carried). */
 	if (app->drop_active != 0) {
 		drag_draw_target(app, canvas);
@@ -244,22 +244,37 @@ fm_drag_draw(
 	/* The target. */
 	drag_draw_target(app, canvas);
 
-	/* The pressed item stands for them all (the first selected one if it went). */
-	tab = fm_ui_tab(app);
-	entry = NULL;
-	if (app->press_index >= 0 && (size_t)app->press_index < tab->listing.count)
-		entry = &tab->listing.entries[app->press_index];
-	if (entry == NULL)
-		return;
+	/* The items below and right of the pointer (the target's name stays in sight). */
+	(void)drag_draw_items(app, canvas, (float)(app->pointer_x + DRAG_OFFSET_X), (float)(app->pointer_y + DRAG_OFFSET_Y));
+}
 
-	/* Its icon below and right of the pointer (the target's name stays in sight), on a soft shadow. */
-	x = (float)(app->pointer_x + DRAG_OFFSET_X);
-	y = (float)(app->pointer_y + DRAG_OFFSET_Y);
-	kl_canvas_shadow(canvas, x + 4.0f, y + 6.0f, DRAG_ICON - 8.0f, DRAG_ICON - 8.0f, 8.0f, 10.0f, FM_COLOR_SHADOW);
-	fm_grid_entry_icon(app, canvas, entry, x, y, (float)DRAG_ICON);
+/*
+ * Draws the picture the compositor shows at the pointer while it carries the
+ * dragged items, as they look within the window: FM_DRAG_PICTURE pixels
+ * square, its corner the pointer's.  Returns 0, or an errno value when there
+ * is nothing to draw or no memory.
+ */
+int
+fm_drag_picture(
+	struct fm_app *app,
+	uint32_t *pixels)
+{
+	struct kl_canvas canvas;
+	int error;
 
-	/* The count and the operation. */
-	drag_draw_badges(app, canvas, x, y);
+	/* A transparent canvas, at the scale the compositor enlarges it from. */
+	memset(pixels, 0, (size_t)FM_DRAG_PICTURE * FM_DRAG_PICTURE * sizeof(*pixels));
+	memset(&canvas, 0, sizeof(canvas));
+	error = kl_canvas_init(&canvas, pixels, FM_DRAG_PICTURE, FM_DRAG_PICTURE, FM_DRAG_PICTURE);
+	if (error != 0)
+		return error;
+
+	/* The items where they were under the pointer in the window. */
+	error = drag_draw_items(app, &canvas, (float)DRAG_OFFSET_X, (float)DRAG_OFFSET_Y);
+	kl_canvas_release(&canvas);
+
+	/* Reports whether there was an item. */
+	return error;
 }
 
 /*
@@ -320,7 +335,7 @@ fm_drop_event(
 		app->drop_active = 0;
 		if (app->drag_target == FM_DRAG_FOLDER) {
 			snprintf(app->drop_folder, sizeof(app->drop_folder), "%s", app->drag_folder);
-			app->drop_operation = FM_TASK_MOVE;
+			app->drop_operation = FM_TASK_DROP;
 			if (app->drop_action == FM_DND_COPY)
 				app->drop_operation = FM_TASK_COPY;
 			app->request = FM_REQUEST_DROP;
@@ -334,6 +349,12 @@ fm_drop_event(
 				app->context_y = app->drop_y;
 				app->drop_asking = 1;
 			}
+		} else if (app->drag_target == FM_DRAG_TRASH) {
+			/* The Trash: the names are fetched and thrown away; it has no folder and asks nothing. */
+			app->drop_folder[0] = '\0';
+			app->drop_operation = FM_TASK_TRASH;
+			app->request = FM_REQUEST_DROP;
+			fm_log("DROP drop self=%d destination=trash", app->drop_self);
 		} else {
 			fm_log("DROP drop target=none");
 		}
@@ -363,23 +384,32 @@ fm_drop_event(
 }
 
 /*
- * Tells whether a drop coming in has a target the window takes (a folder).
+ * Tells what the target of a drop coming in takes, as FM_DND_* actions: any
+ * of them for a folder, a move alone for the Trash, 0 without a target.
  */
 int
 fm_drop_accepts(
 	const struct fm_app *app)
 {
-	/* Only a folder, while a drop is over the window. */
-	if (app->drop_active == 0 || app->drag_target != FM_DRAG_FOLDER)
+	/* Only while a drop is over the window. */
+	if (app->drop_active == 0)
 		return 0;
 
-	/* It is taken. */
-	return 1;
+	/* The Trash, or a folder. */
+	if (app->drag_target == FM_DRAG_TRASH)
+		return FM_DND_MOVE;
+	if (app->drag_target == FM_DRAG_FOLDER)
+		return FM_DND_COPY | FM_DND_MOVE | FM_DND_ASK;
+
+	/* Nothing takes it. */
+	return 0;
 }
 
 /*
  * Carries out a drop made: the dropped paths move (or are copied) into its
- * folder; a move across devices is a copy.
+ * folder, or into the Trash.  A drop with no operation chosen (FM_TASK_DROP)
+ * copies across devices; a chosen move moves.  No file system is asked here:
+ * where the mounts do not tell, the task compares.
  */
 void
 fm_drop_perform(
@@ -387,22 +417,24 @@ fm_drop_perform(
 	char *const *paths,
 	size_t count)
 {
-	struct stat target;
-	struct stat source;
 	unsigned operation;
-	int error;
+	int same;
 
 	/* Nothing dropped. */
 	if (count == 0)
 		return;
 
-	/* A move to another device copies (as a drag within the window does). */
+	/* The Trash. */
 	operation = app->drop_operation;
-	if (operation == FM_TASK_MOVE) {
-		error = stat(app->drop_folder, &target);
-		if (error == 0)
-			error = lstat(paths[0], &source);
-		if (error == 0 && target.st_dev != source.st_dev)
+	if (operation == FM_TASK_TRASH) {
+		drop_trash(app, paths, count);
+		return;
+	}
+
+	/* A drop nobody chose copies to another device (as a drag within the window does). */
+	if (operation == FM_TASK_DROP) {
+		same = fm_mounts_same(paths[0], app->drop_folder);
+		if (same == 0)
 			operation = FM_TASK_COPY;
 	}
 
@@ -411,11 +443,22 @@ fm_drop_perform(
 	(void)fm_action_transfer(app, operation, paths, count, app->drop_folder);
 }
 
+/* Throws dropped paths away as the Delete key would: each by where it is. */
+static void
+drop_trash(
+	struct fm_app *app,
+	char *const *paths,
+	size_t count)
+{
+	/* All together, so that at most one question is asked. */
+	fm_log("DROP operation=trash items=%lu first=%s", (unsigned long)count, paths[0]);
+	fm_action_trash_paths(app, paths, count);
+}
 
 /*
- * Moves a drag on with time, at the time now of fm_ui_tick (ws127-p002,
- * F-039): a folder the drag rested on for DRAG_SPRING_MS opens
- * (spring-loaded), another tab it rested on comes to the front (ws127-p006),
+ * Moves a drag on with time, at the time now of fm_ui_tick:
+ * a folder the drag rested on for DRAG_SPRING_MS opens
+ * (spring-loaded), another tab it rested on comes to the front,
  * and the pointer near the content's top or bottom edge
  * scrolls it, faster nearer the edge.  Works for the window's own drag and
  * for a drop coming in.  Returns how many milliseconds to the next step
@@ -684,7 +727,7 @@ drag_target(
 	if (target == FM_DRAG_FOLDER && (kind == FM_HIT_ITEM || kind == FM_HIT_PLACE))
 		app->spring_ms = app->now;
 
-	/* Another tab, whatever it shows, comes to the front if the drag rests on it (ws127-p006). */
+	/* Another tab, whatever it shows, comes to the front if the drag rests on it. */
 	spring_tab = drag_spring_tab(app);
 	if (spring_tab >= 0)
 		app->spring_ms = app->now;
@@ -741,10 +784,8 @@ static unsigned
 drag_operation(
 	struct fm_app *app)
 {
-	struct stat target;
-	struct stat source;
 	const char *first;
-	int error;
+	int same;
 
 	/* The keys held decide first. */
 	if ((app->modifiers & (FM_MOD_CTRL | FM_MOD_SHIFT)) == (FM_MOD_CTRL | FM_MOD_SHIFT))
@@ -752,25 +793,56 @@ drag_operation(
 	if ((app->modifiers & FM_MOD_CTRL) != 0U)
 		return FM_TASK_COPY;
 
-	/* The target folder's device. */
-	error = stat(app->drag_folder, &target);
-	if (error != 0)
-		return FM_TASK_MOVE;
-
-	/* The first item's device. */
+	/* The first item decides. */
 	first = drag_first(app);
 	if (first == NULL)
 		return FM_TASK_MOVE;
-	error = lstat(first, &source);
-	if (error != 0)
-		return FM_TASK_MOVE;
 
-	/* Another device: a copy. */
-	if (target.st_dev != source.st_dev)
+	/* Another file system: a copy. */
+	same = drag_same_device(first, app->drag_folder);
+	if (same == 0)
 		return FM_TASK_COPY;
 
-	/* The same device: a move. */
+	/* The same file system: a move. */
 	return FM_TASK_MOVE;
+}
+
+/*
+ * Tells whether an item lies on the same file system as a folder it would
+ * move into; one that cannot be looked at counts as the same.  The mounts
+ * answer for a path on a server, so that the window asks nothing of it.
+ */
+static int
+drag_same_device(
+	const char *from,
+	const char *to)
+{
+	struct stat target;
+	struct stat source;
+	int same;
+	int error;
+
+	/* The mounts tell when a server holds either of them. */
+	same = fm_mounts_same(from, to);
+	if (same >= 0)
+		return same;
+
+	/* The folder's device. */
+	error = stat(to, &target);
+	if (error != 0)
+		return 1;
+
+	/* The item's device. */
+	error = lstat(from, &source);
+	if (error != 0)
+		return 1;
+
+	/* Two devices are two file systems. */
+	if (target.st_dev != source.st_dev)
+		return 0;
+
+	/* Succeeded: the same device. */
+	return 1;
 }
 
 /* Returns the first selected item's path, or NULL. */
@@ -817,8 +889,10 @@ drag_drop_folder(
 	size_t count;
 	int error;
 
-	/* The operation, and the paths the drag started with (the selection's, before any folder sprang open). */
+	/* The operation (a move is only the default, and the task may find a link to another file system), and the paths the drag started with (the selection's, before any folder sprang open). */
 	operation = drag_operation(app);
+	if (operation == FM_TASK_MOVE)
+		operation = FM_TASK_DROP;
 	if (app->drag_paths != NULL && app->drag_path_count > 0) {
 		fm_log("DRAG drop operation=%s items=%lu destination=%s", drag_verb(operation), (unsigned long)app->drag_path_count, app->drag_folder);
 		(void)fm_action_transfer(app, operation, app->drag_paths, app->drag_path_count, app->drag_folder);
@@ -848,7 +922,8 @@ drag_drop_favorites(
 	size_t index;
 	int added;
 	int error;
-	char message[64];
+	char message[512];
+	char number[16];
 
 	/* Each dragged folder. */
 	tab = fm_ui_tab(app);
@@ -875,7 +950,8 @@ drag_drop_favorites(
 	}
 
 	/* How many were added. */
-	snprintf(message, sizeof(message), "Added %d to the sidebar", added);
+	snprintf(number, sizeof(number), "%d", added);
+	(void)kl_tr_format(message, sizeof(message), kl_tr("Added {1} to the sidebar"), number, (const char *)NULL);
 	fm_ui_message(app, message);
 }
 
@@ -923,6 +999,34 @@ drag_end(
 	app->drag_source[0] = '\0';
 	app->spring_ms = 0U;
 	app->edge_ms = 0U;
+}
+
+/* Draws the dragged items at a point: the pressed one's icon, how many they are, and what the drop will do; returns ENOENT when the item went. */
+static int
+drag_draw_items(
+	struct fm_app *app,
+	struct kl_canvas *canvas,
+	float x,
+	float y)
+{
+	const struct fm_entry *entry;
+	const struct fm_tab *tab;
+
+	/* The pressed item stands for them all. */
+	tab = fm_ui_tab(app);
+	if (app->press_index < 0 || (size_t)app->press_index >= tab->listing.count)
+		return ENOENT;
+	entry = &tab->listing.entries[app->press_index];
+
+	/* Its icon on a soft shadow. */
+	kl_canvas_shadow(canvas, x + 4.0f, y + 6.0f, DRAG_ICON - 8.0f, DRAG_ICON - 8.0f, 8.0f, 10.0f, FM_COLOR_SHADOW);
+	fm_grid_entry_icon(app, canvas, entry, x, y, (float)DRAG_ICON);
+
+	/* The count and the operation. */
+	drag_draw_badges(app, canvas, x, y);
+
+	/* Succeeded: the items are drawn. */
+	return 0;
 }
 
 /* Lights the target's region: a tint and a blue edge. */
@@ -1118,9 +1222,9 @@ drop_find(
 				drag_target(app, FM_DRAG_FOLDER, FM_HIT_NONE, -2 - app->drop_part, crumbs[app->drop_part].location.path);
 		}
 	} else {
-		/* Under the pointer as for a drag within the window; only a folder counts. */
+		/* Under the pointer as for a drag within the window; only a folder and the Trash count. */
 		drag_find(app, app->drop_x, app->drop_y);
-		if (app->drag_target != FM_DRAG_FOLDER)
+		if (app->drag_target != FM_DRAG_FOLDER && app->drag_target != FM_DRAG_TRASH)
 			drag_target(app, FM_DRAG_NONE, FM_HIT_NONE, -1, "");
 
 		/* Another window's items can go into the folder shown, anywhere on the content. */
@@ -1153,7 +1257,7 @@ drag_spring_tick(
 	if (app->spring_ms == 0U)
 		return -1;
 
-	/* Another tab springs whatever it shows; anything else only as a folder (ws127-p006). */
+	/* Another tab springs whatever it shows; anything else only as a folder. */
 	spring_tab = drag_spring_tab(app);
 	if (spring_tab < 0) {
 		if (app->drag_target != FM_DRAG_FOLDER || app->drag_folder[0] == '\0')
@@ -1191,7 +1295,7 @@ drag_spring_tick(
 	return 16;
 }
 
-/* Reports the tab other than the one shown that the drag's target lies on, or -1 (ws127-p006). */
+/* Reports the tab other than the one shown that the drag's target lies on, or -1. */
 static int
 drag_spring_tab(
 	const struct fm_app *app)

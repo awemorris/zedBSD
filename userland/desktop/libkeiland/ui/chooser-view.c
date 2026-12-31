@@ -39,7 +39,7 @@
 #define VIEW_FILTER_WIDTH	136
 
 /* The narrowest the name may be before the filter gives it its room (Save), and the room of its label. */
-#define VIEW_NAME_MIN		110
+#define VIEW_NAME_MIN		200
 #define VIEW_NAME_LABEL		48
 
 /* A place's height in the sidebar. */
@@ -66,16 +66,21 @@
 #define VIEW_PAGE_EDGE		KL_RGB(0xc5ccd6)
 #define VIEW_PAGE_LINES		KL_RGB(0xb8c1ce)
 
-/* The evdev codes of the letters of the chooser's commands (Ctrl+H, Ctrl+L). */
+/* The most files the main button counts; more are written as this many and a plus. */
+#define VIEW_COUNT_MAX		999U
+
+/* The evdev codes of the letters of the chooser's commands (Ctrl+A, Ctrl+H, Ctrl+L, Ctrl+Shift+N). */
+#define VIEW_KEY_A		30U
 #define VIEW_KEY_H		35U
 #define VIEW_KEY_L		38U
+#define VIEW_KEY_N		49U
+
+/* The button that makes a folder, in Save and a folder's choice (translated where it is drawn). */
+#define VIEW_NEW_FOLDER		"New Folder"
 
 /* The separator between the parts of the location, and the ellipsis put before a location cut at its start. */
 #define VIEW_CRUMB		" \xe2\x80\xba "
 #define VIEW_ELLIPSIS		"\xe2\x80\xa6"
-
-/* The question's buttons: the main one first, the one that keeps the file last. */
-static const char *const view_confirm_labels[] = { "Replace", "Cancel" };
 
 /*
  * Where the window's parts are for its size.
@@ -85,6 +90,7 @@ struct view_layout {
 	struct kl_rect content;
 	struct kl_rect up;
 	struct kl_rect location;
+	struct kl_rect new_folder;
 	struct kl_rect header;
 	struct kl_rect list;
 	struct kl_rect bar;
@@ -95,10 +101,12 @@ struct view_layout {
 };
 
 static void view_layout(const struct keiui_chooser *chooser, const struct kl_style *style, int width, int height, struct view_layout *layout);
+static const char *view_accept_label(const struct keiui_chooser *chooser, char *out, size_t size);
 static int view_sidebar(struct keiui_chooser *chooser, struct kl_ui *ui, const struct kl_style *style, const struct view_layout *layout);
 static int view_location(struct keiui_chooser *chooser, struct kl_ui *ui, const struct kl_style *style, const struct view_layout *layout);
 static void view_location_text(const struct keiui_chooser *chooser, const struct kl_style *style, char *out, size_t size, int width);
 static int view_list(struct keiui_chooser *chooser, struct kl_ui *ui, const struct kl_style *style, const struct view_layout *layout);
+static void view_list_multiple(struct keiui_chooser *chooser, unsigned changes, long before);
 static void view_row(const struct keiui_chooser *chooser, const struct kl_style *style, const struct view_layout *layout, size_t index, const struct kl_rect *row, kl_color ink, int modified);
 static void view_item_icon(const struct kl_style *style, int folder, int x, int y, int lit);
 static void view_size_text(int64_t size, char *out, size_t size_out);
@@ -218,13 +226,19 @@ view_layout(
 	struct view_layout *layout)
 {
 	struct kl_rect cards[2];
+	const char *accept;
+	const char *name;
+	char label[64];
 	int accept_width;
+	int cancel_width;
+	int name_label;
+	int label_width;
+	int new_width;
 	int middle;
 	int right;
 	int left;
 
 	/* The two cards, side by side. */
-	(void)style;
 	(void)keiui_chooser_panels(width, height, cards, 2U);
 	layout->sidebar = cards[0];
 	layout->content = cards[1];
@@ -232,6 +246,14 @@ view_layout(
 	/* The row of the button to the folder above and the location. */
 	view_set(&layout->up, layout->content.x + VIEW_PAD, layout->content.y + 10, VIEW_LOCATION, VIEW_LOCATION);
 	view_set(&layout->location, layout->up.x + VIEW_LOCATION + 8, layout->up.y, layout->content.width - 2 * VIEW_PAD - VIEW_LOCATION - 8, VIEW_LOCATION);
+
+	/* Save and a folder's choice have the button that makes a folder at the location's right. */
+	view_set(&layout->new_folder, 0, 0, 0, 0);
+	if (chooser->mode == KL_FILE_CHOOSER_SAVE || chooser->mode == KL_FILE_CHOOSER_FOLDER) {
+		new_width = kl_button_width(style, kl_tr(VIEW_NEW_FOLDER));
+		view_set(&layout->new_folder, layout->content.x + layout->content.width - VIEW_PAD - new_width, layout->up.y, new_width, VIEW_LOCATION);
+		layout->location.width -= new_width + 8;
+	}
 
 	/* The list's header, the bottom bar, and the list between them. */
 	view_set(&layout->header, layout->content.x + VIEW_PAD, layout->up.y + VIEW_LOCATION + 8, layout->content.width - 2 * VIEW_PAD, VIEW_HEADER);
@@ -244,12 +266,22 @@ view_layout(
 	accept_width = VIEW_ACCEPT_WIDTH;
 	if (chooser->mode == KL_FILE_CHOOSER_FOLDER)
 		accept_width = 136;
+
+	/* A button is as wide as its words where a language's are longer. */
+	accept = view_accept_label(chooser, label, sizeof(label));
+	label_width = kl_button_width(style, accept);
+	if (label_width > accept_width)
+		accept_width = label_width;
+	cancel_width = VIEW_CANCEL_WIDTH;
+	label_width = kl_button_width(style, kl_tr("Cancel"));
+	if (label_width > cancel_width)
+		cancel_width = label_width;
 	view_set(&layout->accept,
 		 right - accept_width,
 		 middle,
 		 accept_width,
 		 VIEW_BUTTON);
-	view_set(&layout->cancel, layout->accept.x - 8 - VIEW_CANCEL_WIDTH, middle, VIEW_CANCEL_WIDTH, VIEW_BUTTON);
+	view_set(&layout->cancel, layout->accept.x - 8 - cancel_width, middle, cancel_width, VIEW_BUTTON);
 
 	/* Open: the filter on the left, no name. */
 	left = layout->bar.x;
@@ -262,15 +294,48 @@ view_layout(
 	}
 
 	/* Save: the filter left of the buttons when there is room, and the name filling the rest after its label. */
+	name = kl_tr("Name");
+	name_label = kl_text_width(style->text, name, strlen(name), VIEW_TEXT_ROW, 0) + 10;
+	if (name_label < VIEW_NAME_LABEL)
+		name_label = VIEW_NAME_LABEL;
 	right = layout->cancel.x - 12;
 	view_set(&layout->filter, 0, 0, 0, 0);
-	if (chooser->filter_count > 1U && right - left - VIEW_NAME_LABEL - VIEW_FILTER_WIDTH - 10 >= VIEW_NAME_MIN) {
+	if (chooser->filter_count > 1U && right - left - name_label - VIEW_FILTER_WIDTH - 10 >= VIEW_NAME_MIN) {
 		view_set(&layout->filter, right - VIEW_FILTER_WIDTH, middle, VIEW_FILTER_WIDTH, VIEW_BUTTON);
 		right = layout->filter.x - 10;
 	}
 
 	/* The name takes the rest. */
-	view_set(&layout->name, left + VIEW_NAME_LABEL, middle, right - left - VIEW_NAME_LABEL, VIEW_BUTTON);
+	view_set(&layout->name, left + name_label, middle, right - left - name_label, VIEW_BUTTON);
+}
+
+/*
+ * Gives the main button's words in the language: the mode's, with the count
+ * when two or more files are marked (written into out).
+ */
+static const char *
+view_accept_label(
+	const struct keiui_chooser *chooser,
+	char *out,
+	size_t size)
+{
+	/* Two or more files chosen are counted in the button. */
+	if (chooser->multiple && chooser->marked_count >= 2U) {
+		if (chooser->marked_count > VIEW_COUNT_MAX)
+			snprintf(out, size, kl_tr("Open (%u+)"), VIEW_COUNT_MAX);
+		else
+			snprintf(out, size, kl_tr("Open (%zu)"), chooser->marked_count);
+		return out;
+	}
+
+	/* Folder mode chooses a directory without navigating through the accept button. */
+	if (chooser->mode == KL_FILE_CHOOSER_FOLDER)
+		return kl_tr("Select Folder");
+
+	/* Save writes, the others open. */
+	if (chooser->mode == KL_FILE_CHOOSER_SAVE)
+		return kl_tr("Save");
+	return kl_tr("Open");
 }
 
 /* Draws the sidebar's places and shows the one clicked; 1 when the model changed. */
@@ -289,7 +354,7 @@ view_sidebar(
 	int top;
 
 	/* The section's title. */
-	top = kl_sidebar_section(style, layout->sidebar.x + 8, layout->sidebar.y + 8, layout->sidebar.width - 16, "Places");
+	top = kl_sidebar_section(style, layout->sidebar.x + 8, layout->sidebar.y + 8, layout->sidebar.width - 16, kl_tr("Places"));
 
 	/* Each place, lit when it is shown; a click shows it. */
 	changed = 0;
@@ -297,7 +362,7 @@ view_sidebar(
 	for (index = 0; index < chooser->place_count; index++) {
 		view_set(&row, layout->sidebar.x + 8, top + (int)index * VIEW_PLACE, layout->sidebar.width - 16, VIEW_PLACE);
 		current = keiui_chooser_is_place(chooser, index);
-		pressed = kl_sidebar_item(ui, style, KEIUI_CHOOSER_ID_PLACES, (uint32_t)index, &row, chooser->places[index].icon, chooser->places[index].label, current);
+		pressed = kl_sidebar_item(ui, style, KEIUI_CHOOSER_ID_PLACES, (uint32_t)index, &row, chooser->places[index].icon, kl_tr(chooser->places[index].label), current);
 		if (pressed && !chooser->confirm) {
 			keiui_chooser_go_place(chooser, index);
 			changed = 1;
@@ -326,6 +391,9 @@ view_location(
 	float middle_y;
 	int enabled;
 	int changed;
+	int possible;
+	int pressed;
+	unsigned flags;
 
 	/* The button: a round ground under the pointer, and an arrow, pale when there is nothing above. */
 	theme = style->theme;
@@ -350,6 +418,19 @@ view_location(
 		changed = 1;
 	}
 
+	/* The button that makes a folder, faded where none can be made and while its name is typed. */
+	if (layout->new_folder.width > 0) {
+		flags = 0U;
+		possible = keiui_chooser_can_make_folder(chooser);
+		if (!possible || chooser->naming_folder)
+			flags |= KL_BUTTON_DISABLED;
+		pressed = kl_button(ui, style, KEIUI_CHOOSER_ID_NEW_FOLDER, &layout->new_folder, kl_tr(VIEW_NEW_FOLDER), flags);
+		if (pressed && !chooser->confirm) {
+			keiui_chooser_open_new(chooser);
+			changed = 1;
+		}
+	}
+
 	/* The path's field while a path is typed: Enter goes there, Esc closes it. */
 	if (chooser->typing_path) {
 		changes = kl_field(ui, style, KEIUI_CHOOSER_ID_PATH, &layout->location, &chooser->path, NULL);
@@ -363,6 +444,26 @@ view_location(
 		/* Esc closes it. */
 		if ((changes & KL_FIELD_CANCELLED) != 0U) {
 			keiui_chooser_close_path(chooser);
+			changed = 1;
+		}
+
+		/* Typing changed the field. */
+		return changed | (int)(changes != 0U);
+	}
+
+	/* The new folder's field while its name is typed: Enter makes it, Esc closes it. */
+	if (chooser->naming_folder) {
+		changes = kl_field(ui, style, KEIUI_CHOOSER_ID_NEW_NAME, &layout->location, &chooser->new_name, kl_tr("Name of the new folder"));
+		if ((changes & KL_FIELD_CHANGED) != 0U)
+			chooser->message[0] = '\0';
+		if ((changes & KL_FIELD_SUBMITTED) != 0U && !chooser->confirm) {
+			keiui_chooser_make_folder(chooser);
+			changed = 1;
+		}
+
+		/* Esc closes it. */
+		if ((changes & KL_FIELD_CANCELLED) != 0U && !chooser->confirm) {
+			keiui_chooser_close_new(chooser);
 			changed = 1;
 		}
 
@@ -411,14 +512,14 @@ view_location_text(
 
 	/* Recent is its own name. */
 	if (chooser->recent) {
-		snprintf(out, size, "Recent");
+		snprintf(out, size, "%s", kl_tr("Recent"));
 		return;
 	}
 
 	/* The folder from Home when it is in the home folder, from Computer otherwise. */
 	home = keiui_chooser_home();
 	rest = chooser->folder;
-	snprintf(parts, sizeof(parts), "Computer");
+	snprintf(parts, sizeof(parts), "%s", kl_tr("Computer"));
 	inside = 0;
 	length = 0;
 	if (home[0] == '/' && home[1] != '\0') {
@@ -430,9 +531,13 @@ view_location_text(
 
 	/* A folder in the home folder starts from Home. */
 	if (inside) {
-		snprintf(parts, sizeof(parts), "Home");
+		snprintf(parts, sizeof(parts), "%s", kl_tr("Home"));
 		rest = chooser->folder + length;
 	}
+
+	/* The media library is a place of its own, not a folder with that name. */
+	if (chooser->mode == KL_FILE_CHOOSER_MEDIA)
+		rest = kl_tr("Media Library");
 
 	/* Each part after it, joined by the separator. */
 	while (*rest == '/')
@@ -479,6 +584,9 @@ view_list(
 {
 	const struct kl_theme *theme;
 	const struct kl_rect *header;
+	const char *name_title;
+	const char *time_title;
+	const char *size_title;
 	char line[KEIUI_CHOOSER_MESSAGE_MAX];
 	struct kl_rect row;
 	kl_color ink;
@@ -487,9 +595,11 @@ view_list(
 	size_t last;
 	size_t index;
 	long selected;
+	long before;
 	int modified;
 	int baseline;
 	int width;
+	int lit;
 
 	/* The columns' titles (Modified only when the list is wide enough) and the line under them. */
 	theme = style->theme;
@@ -498,22 +608,34 @@ view_list(
 	if (layout->list.width >= VIEW_MODIFIED_MIN)
 		modified = 1;
 	baseline = kl_text_center(VIEW_TEXT_HEADER, header->y, header->height);
-	(void)kl_text_draw(style->text, style->canvas, header->x + 34, baseline, "Name", 4U, VIEW_TEXT_HEADER, 0, theme->text_secondary);
+	name_title = kl_tr("Name");
+	time_title = kl_tr("Modified");
+	size_title = kl_tr("Size");
+	(void)kl_text_draw(style->text, style->canvas, header->x + 34, baseline, name_title, strlen(name_title), VIEW_TEXT_HEADER, 0, theme->text_secondary);
 	if (modified) {
-		(void)kl_text_draw(style->text, style->canvas, header->x + header->width - VIEW_MODIFIED_WIDTH + 4, baseline, "Modified", 8U, VIEW_TEXT_HEADER, 0, theme->text_secondary);
-		(void)kl_text_draw(style->text, style->canvas, header->x + header->width - VIEW_MODIFIED_WIDTH - VIEW_SIZE_WIDTH + 4, baseline, "Size", 4U, VIEW_TEXT_HEADER, 0, theme->text_secondary);
+		(void)kl_text_draw(style->text, style->canvas, header->x + header->width - VIEW_MODIFIED_WIDTH + 4, baseline, time_title, strlen(time_title), VIEW_TEXT_HEADER, 0, theme->text_secondary);
+		(void)kl_text_draw(style->text, style->canvas, header->x + header->width - VIEW_MODIFIED_WIDTH - VIEW_SIZE_WIDTH + 4, baseline, size_title, strlen(size_title), VIEW_TEXT_HEADER, 0, theme->text_secondary);
 	} else {
-		(void)kl_text_draw(style->text, style->canvas, header->x + header->width - VIEW_SIZE_WIDTH + 4, baseline, "Size", 4U, VIEW_TEXT_HEADER, 0, theme->text_secondary);
+		(void)kl_text_draw(style->text, style->canvas, header->x + header->width - VIEW_SIZE_WIDTH + 4, baseline, size_title, strlen(size_title), VIEW_TEXT_HEADER, 0, theme->text_secondary);
 	}
 
 	/* The line under the titles. */
 	view_set(&row, header->x, header->y + header->height - 1, header->width, 1);
 	kl_canvas_fill(style->canvas, &row, theme->separator);
 
-	/* The rows that show. */
+	/* The rows that show: lit when selected, or, choosing more than one, when marked (a folder, when selected). */
+	before = chooser->list.selected;
 	changes = kl_list_begin(ui, style, KEIUI_CHOOSER_ID_LIST, &layout->list, &chooser->list, chooser->count, &first, &last);
 	for (index = first; index < last; index++) {
-		changes |= kl_list_row(ui, style, KEIUI_CHOOSER_ID_LIST, &layout->list, &chooser->list, index, &row, &ink);
+		lit = KEIUI_LIST_LIT_SELECTED;
+		if (chooser->multiple) {
+			lit = chooser->entries[index].marked;
+			if ((long)index == chooser->list.selected && chooser->entries[index].folder)
+				lit = 1;
+		}
+
+		/* The ground, then the content over it. */
+		changes |= keiui_list_row(ui, style, KEIUI_CHOOSER_ID_LIST, &layout->list, &chooser->list, index, lit, &row, &ink);
 		view_row(chooser, style, layout, index, &row, ink, modified);
 	}
 
@@ -523,24 +645,34 @@ view_list(
 	/* An empty list says why. */
 	if (chooser->count == 0U) {
 		if (chooser->media_loading)
-			snprintf(line, sizeof(line), "Loading\xe2\x80\xa6");
+			snprintf(line, sizeof(line), "%s", kl_tr("Loading\xe2\x80\xa6"));
 		else if (chooser->media_unavailable)
-			snprintf(line, sizeof(line), "The media library is unavailable");
+			snprintf(line, sizeof(line), "%s", kl_tr("The media library is unavailable"));
 		else if (chooser->list_error != 0)
-			snprintf(line, sizeof(line), "Can't open this folder: %s", strerror(chooser->list_error));
+			snprintf(line, sizeof(line), kl_tr("Can't open this folder: %s"), kl_tr(strerror(chooser->list_error)));
 		else if (chooser->recent)
-			snprintf(line, sizeof(line), "No recent files");
+			snprintf(line, sizeof(line), "%s", kl_tr("No recent files"));
 		else
-			snprintf(line, sizeof(line), "This folder is empty");
+			snprintf(line, sizeof(line), "%s", kl_tr("This folder is empty"));
 		width = kl_text_width(style->text, line, strlen(line), VIEW_TEXT_ROW, 0);
 		(void)kl_text_draw(style->text, style->canvas, layout->list.x + (layout->list.width - width) / 2, kl_text_center(VIEW_TEXT_ROW, layout->list.y, layout->list.height / 2), line, strlen(line), VIEW_TEXT_ROW, 0, theme->text_secondary);
 	}
+
+	/* A click on a row already selected counts only when more than one is chosen. */
+	if (!chooser->multiple)
+		changes &= ~KEIUI_LIST_CLICKED;
 
 	/* Nothing reported, or a question asked: nothing to do. */
 	if (changes == 0U || chooser->confirm)
 		return 0;
 	chooser->message[0] = '\0';
 	selected = chooser->list.selected;
+
+	/* Choosing more than one file answers the report its own way. */
+	if (chooser->multiple) {
+		view_list_multiple(chooser, changes, before);
+		return 1;
+	}
 
 	/* A double click, a double tap or Enter activates; a finger's tap on a folder goes into it at once. */
 	if ((changes & KL_LIST_ACTIVATED) != 0U) {
@@ -558,6 +690,66 @@ view_list(
 	if ((changes & KL_LIST_SELECTED) != 0U)
 		keiui_chooser_select(chooser, selected);
 	return 1;
+}
+
+/*
+ * Carries out what the list reported in a chooser of more than one file;
+ * before is the selection the frame started with.
+ */
+static void
+view_list_multiple(
+	struct keiui_chooser *chooser,
+	unsigned changes,
+	long before)
+{
+	unsigned held;
+	long index;
+	int file;
+
+	/* The row reported, whether it is a file, and the modifiers held. */
+	index = chooser->list.selected;
+	held = chooser->modifiers & (KL_MOD_CTRL | KL_MOD_SHIFT);
+	file = 0;
+	if (index >= 0L && (size_t)index < chooser->count) {
+		if (!chooser->entries[index].folder)
+			file = 1;
+	}
+
+	/* Enter answers with every file marked (activating the row would leave only it). */
+	if ((changes & KL_LIST_ACTIVATED) != 0U && (changes & KEIUI_LIST_CLICKED) == 0U) {
+		keiui_chooser_accept(chooser);
+		return;
+	}
+
+	/* A finger adds or takes away a file, its double tap answers, and a folder is gone into. */
+	if ((changes & KL_LIST_TOUCHED) != 0U) {
+		if (!file) {
+			keiui_chooser_activate(chooser, index);
+		} else if ((changes & KL_LIST_ACTIVATED) != 0U) {
+			if (!chooser->entries[index].marked)
+				keiui_chooser_mark(chooser, index, KL_MOD_CTRL);
+			keiui_chooser_accept(chooser);
+		} else {
+			keiui_chooser_mark(chooser, index, KL_MOD_CTRL);
+		}
+
+		/* The tap is done. */
+		return;
+	}
+
+	/* Control or Shift marks: the selection moves only when a file was pointed at. */
+	if (held != 0U) {
+		chooser->list.selected = before;
+		keiui_chooser_mark(chooser, index, held);
+		return;
+	}
+
+	/* A double click activates the row alone; a click or an arrow selects it. */
+	if ((changes & KL_LIST_ACTIVATED) != 0U) {
+		keiui_chooser_activate(chooser, index);
+	} else {
+		keiui_chooser_select(chooser, index);
+	}
 }
 
 /* Draws one row's content over the ground the list gave it: its icon, name, size and time. */
@@ -659,7 +851,7 @@ view_size_text(
 {
 	/* Bytes, then the larger units with one decimal. */
 	if (size < 1000) {
-		snprintf(out, size_out, "%lld bytes", (long long)size);
+		snprintf(out, size_out, kl_tr("%lld bytes"), (long long)size);
 	} else if (size < 1000000) {
 		snprintf(out, size_out, "%.1f KB", (double)size / 1000.0);
 	} else if (size < 1000000000) {
@@ -702,6 +894,8 @@ view_bar(
 	const struct kl_rect *filter;
 	struct kl_rect line;
 	const char *accept;
+	const char *name;
+	char label[64];
 	unsigned changes;
 	unsigned state;
 	unsigned flags;
@@ -718,8 +912,9 @@ view_bar(
 	/* Save: the name's label and field; Enter saves, Esc cancels. */
 	changed = 0;
 	if (chooser->mode == KL_FILE_CHOOSER_SAVE) {
-		(void)kl_text_draw(style->text, style->canvas, layout->bar.x + 2, kl_text_center(VIEW_TEXT_ROW, layout->name.y, layout->name.height), "Name", 4U, VIEW_TEXT_ROW, 0, style->theme->text_secondary);
-		changes = kl_field(ui, style, KEIUI_CHOOSER_ID_NAME, &layout->name, &chooser->name, "Name");
+		name = kl_tr("Name");
+		(void)kl_text_draw(style->text, style->canvas, layout->bar.x + 2, kl_text_center(VIEW_TEXT_ROW, layout->name.y, layout->name.height), name, strlen(name), VIEW_TEXT_ROW, 0, style->theme->text_secondary);
+		changes = kl_field(ui, style, KEIUI_CHOOSER_ID_NAME, &layout->name, &chooser->name, name);
 		if (changes != 0U) {
 			chooser->message[0] = '\0';
 			changed = 1;
@@ -754,20 +949,14 @@ view_bar(
 	}
 
 	/* Cancel. */
-	pressed = kl_button(ui, style, KEIUI_CHOOSER_ID_CANCEL, &layout->cancel, "Cancel", 0U);
+	pressed = kl_button(ui, style, KEIUI_CHOOSER_ID_CANCEL, &layout->cancel, kl_tr("Cancel"), 0U);
 	if (pressed && !chooser->confirm) {
 		keiui_chooser_cancel(chooser);
 		changed = 1;
 	}
 
 	/* The main button, faded when it cannot be pressed. */
-	accept = "Open";
-	if (chooser->mode == KL_FILE_CHOOSER_SAVE)
-		accept = "Save";
-
-	/* Folder mode chooses a directory without navigating through the accept button. */
-	if (chooser->mode == KL_FILE_CHOOSER_FOLDER)
-		accept = "Select Folder";
+	accept = view_accept_label(chooser, label, sizeof(label));
 	flags = KL_BUTTON_PRIMARY;
 	can = keiui_chooser_can_accept(chooser);
 	if (!can)
@@ -816,8 +1005,9 @@ view_confirm(
 	const struct view_layout *layout)
 {
 	char where[KEIUI_CHOOSER_PATH_MAX];
-	char title[KEIUI_CHOOSER_PATH_MAX + 32];
-	char body[KEIUI_CHOOSER_PATH_MAX + 96];
+	char title[KEIUI_CHOOSER_PATH_MAX + 256];
+	char body[KEIUI_CHOOSER_PATH_MAX + 512];
+	const char *labels[2];
 	const char *name;
 	const char *folder;
 	char *slash;
@@ -841,9 +1031,13 @@ view_confirm(
 	}
 
 	/* The question and why it is asked, over the content. */
-	snprintf(title, sizeof(title), "Replace \"%s\"?", name);
-	snprintf(body, sizeof(body), "A file with that name already exists in \"%s\". Replacing it overwrites its contents.", folder);
-	answer = kl_dialog(ui, style, KEIUI_CHOOSER_ID_CONFIRM, &layout->content, title, body, view_confirm_labels, 2);
+	snprintf(title, sizeof(title), kl_tr("Replace \"%s\"?"), name);
+	snprintf(body, sizeof(body), kl_tr("A file with that name already exists in \"%s\". Replacing it overwrites its contents."), folder);
+
+	/* The buttons: the main one first, the one that keeps the file last. */
+	labels[0] = kl_tr("Replace");
+	labels[1] = kl_tr("Cancel");
+	answer = kl_dialog(ui, style, KEIUI_CHOOSER_ID_CONFIRM, &layout->content, title, body, labels, 2);
 
 	/* Replace answers; Cancel keeps the file. */
 	if (answer == 0) {
@@ -883,9 +1077,15 @@ view_key(
 	/* The keys that mean the same wherever the keyboard is. */
 	switch (code) {
 	case KL_KEY_ESC:
-		/* Esc closes the path's field first, then cancels. */
+		/* Esc closes the path's field or the new folder's first, then cancels. */
 		if (chooser->typing_path) {
 			keiui_chooser_close_path(chooser);
+			return 1;
+		}
+
+		/* The new folder's field. */
+		if (chooser->naming_folder) {
+			keiui_chooser_close_new(chooser);
 			return 1;
 		}
 
@@ -928,8 +1128,14 @@ view_key(
 		return 1;
 	}
 
-	/* Control's commands: the hidden items and the path's field. */
+	/* Control's commands: every file, the hidden items, the path's field and a new folder. */
 	if (control != 0U) {
+		if (code == VIEW_KEY_A && chooser->multiple) {
+			keiui_chooser_mark_all(chooser);
+			kl_ui_set_focus(ui, KEIUI_CHOOSER_ID_LIST, KEIUI_CHOOSER_LIST_SELF);
+			return 1;
+		}
+
 		if (code == VIEW_KEY_H) {
 			keiui_chooser_toggle_hidden(chooser);
 			return 1;
@@ -938,6 +1144,12 @@ view_key(
 		/* Ctrl+L types a path. */
 		if (code == VIEW_KEY_L) {
 			keiui_chooser_open_path(chooser);
+			return 1;
+		}
+
+		/* Ctrl+Shift+N makes a folder, as the button does. */
+		if (code == VIEW_KEY_N && (modifiers & KL_MOD_SHIFT) != 0U) {
+			keiui_chooser_open_new(chooser);
 			return 1;
 		}
 

@@ -118,6 +118,13 @@
 #define VM_MASM_SITE_BYTES	4U
 #endif
 
+/* Whether a load and a store want an address that is a multiple of their width (riscv64). */
+#if VM_MASM_ARCH == VM_MASM_ARCH_RISCV64
+#define VM_MASM_ALIGNED		1
+#else
+#define VM_MASM_ALIGNED		0
+#endif
+
 /*
  * Windows unwinds a stack through a unit by data that describes its entry
  * (vm_masm_unwind), and these are its bytes; the other systems need none.
@@ -383,10 +390,17 @@ void vm_masm_shli(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, u
 void vm_masm_shri(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, unsigned count);
 void vm_masm_sari(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, unsigned count);
 
+/* A shift's or a rotation's count is a register whose low 6 bits count. */
+void vm_masm_mul(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg b);
+void vm_masm_shl(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg count);
+void vm_masm_shr(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg count);
+void vm_masm_sar(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg count);
+void vm_masm_rotr(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg count);
+
 /*
  * Integer operations of 32 bits: they read the low 32 bits of their inputs
  * only, and leave the high 32 bits of the result 0 (but sext32).  A shift's
- * count is a register whose low 5 bits count.
+ * or a rotation's count is a register whose low 5 bits count.
  */
 void vm_masm_add32(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg b);
 void vm_masm_sub32(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg b);
@@ -396,6 +410,8 @@ void vm_masm_xor32(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, 
 void vm_masm_shl32(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg count);
 void vm_masm_shr32(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg count);
 void vm_masm_sar32(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg count);
+void vm_masm_mul32(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg b);
+void vm_masm_rotr32(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg count);
 void vm_masm_not32(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a);
 void vm_masm_zext32(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a);
 void vm_masm_sext32(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a);
@@ -410,6 +426,23 @@ void vm_masm_add32i_ovf(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_re
  * T0 is not negative and T1 is positive.
  */
 void vm_masm_srem32(struct vm_masm *m);
+
+/* The kinds of a division: signed or unsigned, the quotient or the remainder. */
+enum vm_masm_division {
+	VM_MASM_DIVS,
+	VM_MASM_DIVU,
+	VM_MASM_REMS,
+	VM_MASM_REMU,
+	VM_MASM_DIVISION_COUNT
+};
+
+/*
+ * Divides T0 by T1, 64 bits when wide is not 0 or else the low 32 bits of
+ * each, and gives the quotient or the remainder in T0 (of 32 bits, with the
+ * high half 0), losing T2.  The caller makes sure that T1 is not 0, and for
+ * the signed kinds that it is not -1: the machines differ there, and one traps.
+ */
+void vm_masm_divide(struct vm_masm *m, enum vm_masm_division kind, int wide);
 
 /* Branches (the 32-bit forms compare the low 32 bits; an immediate is sign-extended). */
 void vm_masm_branch(struct vm_masm *m, enum vm_masm_cond cond, enum vm_masm_reg a, enum vm_masm_reg b, vm_masm_label label);
@@ -441,11 +474,56 @@ void vm_masm_fneg(struct vm_masm *m, enum vm_masm_freg dst, enum vm_masm_freg a)
 void vm_masm_fcvt_from_i32(struct vm_masm *m, enum vm_masm_freg dst, enum vm_masm_reg src);
 void vm_masm_fcvt_to_i32(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_freg src);
 
+/* Between the widths of floating point: exact to a double, rounded to nearest to a single.  Which NaN is the machine's. */
+void vm_masm_fpromote(struct vm_masm *m, enum vm_masm_freg dst, enum vm_masm_freg a);
+void vm_masm_fdemote(struct vm_masm *m, enum vm_masm_freg dst, enum vm_masm_freg a);
+
+/*
+ * Between a double or a single and the int64 of a register, rounded once to
+ * nearest.  To an int64 it cuts the fraction off; a number out of range gives
+ * INT64_MIN or INT64_MAX and a NaN some int64, without a trap.
+ */
+void vm_masm_fcvt_from_i64(struct vm_masm *m, enum vm_masm_freg dst, enum vm_masm_reg src);
+void vm_masm_fcvt32_from_i64(struct vm_masm *m, enum vm_masm_freg dst, enum vm_masm_reg src);
+void vm_masm_fcvt_to_i64(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_freg src);
+
 /* Loads the constant table's entry index (0 to INT32_MAX / 8; any other is EINVAL) as a double's bits. */
 void vm_masm_fload_const(struct vm_masm *m, enum vm_masm_freg dst, uint32_t index);
 
 /* Compares two doubles and branches. */
 void vm_masm_fbranch(struct vm_masm *m, enum vm_masm_fcond cond, enum vm_masm_freg a, enum vm_masm_freg b, vm_masm_label label);
+
+/*
+ * A double from memory at base plus disp, to memory, and its square root,
+ * rounded to nearest.  The rule of disp is load64's.
+ */
+void vm_masm_fload64(struct vm_masm *m, enum vm_masm_freg dst, enum vm_masm_reg base, int32_t disp);
+void vm_masm_fstore64(struct vm_masm *m, enum vm_masm_freg src, enum vm_masm_reg base, int32_t disp);
+void vm_masm_fsqrt(struct vm_masm *m, enum vm_masm_freg dst, enum vm_masm_freg a);
+
+/* The arithmetic of two values: addition, subtraction, multiplication and division. */
+enum vm_masm_arithmetic {
+	VM_MASM_FADD,
+	VM_MASM_FSUB,
+	VM_MASM_FMUL,
+	VM_MASM_FDIV,
+	VM_MASM_ARITHMETIC_COUNT
+};
+
+/*
+ * Singles (IEEE 754's binary32), which a double register holds in the
+ * machine's own way: one comes in by fload32 or as the result of an operation
+ * on singles, and goes out by fmov32_to, which leaves the high half of dst 0.
+ * The rest of the register is not said to be anything.  A disp of fload32 is
+ * as load32's: riscv64 takes only a multiple of 4.  The arithmetic and the
+ * square root are rounded to nearest; which NaN they give is the machine's.
+ * The comparisons are fbranch's, with singles.
+ */
+void vm_masm_fload32(struct vm_masm *m, enum vm_masm_freg dst, enum vm_masm_reg base, int32_t disp);
+void vm_masm_fmov32_to(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_freg src);
+void vm_masm_farith32(struct vm_masm *m, enum vm_masm_arithmetic op, enum vm_masm_freg dst, enum vm_masm_freg a, enum vm_masm_freg b);
+void vm_masm_fsqrt32(struct vm_masm *m, enum vm_masm_freg dst, enum vm_masm_freg a);
+void vm_masm_fbranch32(struct vm_masm *m, enum vm_masm_fcond cond, enum vm_masm_freg a, enum vm_masm_freg b, vm_masm_label label);
 
 /*
  * Calls the C function at address, number callee among the compiler's, with

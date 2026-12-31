@@ -8,9 +8,17 @@
   // A port's state is a record in a private field of the port, which a page can neither read nor write; stateOf gives the record
   // of a port (and throws for what is not a port), isPort tells a port from anything else without running the page's code.
   var stateOf, isPort;
-  // Whether a value is an ArrayBuffer, of whichever window, without running the page's code.
-  var bufferLength = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(ArrayBuffer.prototype, 'byteLength').get);
-  function isBuffer(x) { try { bufferLength(x); return true; } catch (e) { return false; } }
+  // The message event and what keeps the queues of the ports, taken before a page can replace them.
+  var MESSAGE_EVENT = g.MessageEvent;
+  var PORT_PUSH = UNCURRY(Array.prototype.push), PORT_SHIFT = UNCURRY(Array.prototype.shift),
+      PORT_MAP_FOR_EACH = UNCURRY(Map.prototype.forEach), PORT_ITERATOR = Symbol.iterator;
+  // Whether a value is the same as its copy: a primitive other than a symbol, which cannot be cloned.
+  function isOwnCopy(x) {
+    var type;
+    if (x === null || x === undefined) return true;
+    type = typeof x;
+    return type === 'boolean' || type === 'number' || type === 'string' || type === 'bigint';
+  }
   // Set by a worker's close(): the messages that wait are not delivered any more.
   var halted = false;
   // A port's messages wait in its queue until the port is started (start(), or an onmessage handler set), then
@@ -25,7 +33,7 @@
       // The messages that wait now are this task's; one posted meanwhile is left to the next task, so that a handler posting
       // again lets the timers and the rendering run in between.
       while (!halted && s.open && s.queue.length !== 0 && left-- > 0) {
-        item = s.queue.shift();
+        item = PORT_SHIFT(s.queue);
         // A note of the embedder's about the other end (a worker that ended or failed): only a port that has a sink of its own hears it.
         if (item.note) {
           if (s.sink !== null) s.sink.note(item.note);
@@ -41,8 +49,8 @@
           s.sink.message(item.data, item.ports);
           continue;
         }
-        ev = new MessageEvent('message', { __proto__: null, data: item.data, ports: item.ports });
-        EVENT_TARGET_DISPATCH(port, ev);
+        ev = new MESSAGE_EVENT('message', { __proto__: null, data: item.data, ports: item.ports });
+        fireOwn(port, ev, 'message');
       }
       portFlush(port);
     }, 0);
@@ -70,7 +78,7 @@
     s.open = false; s.queue = []; s.early = null;
     if (s.id !== 0) { native.portClose(s.id); MAP_DELETE(remotePorts, s.id); }
     for (i = 0; i < queue.length; i++) dropItem(queue[i]);
-    if (early !== null) early.forEach(dropItem);
+    if (early !== null) PORT_MAP_FOR_EACH(early, dropItem);
   }
   // A message that is not delivered closes the ports it owns (those made for it when it arrived from another agent).
   function dropItem(item) {
@@ -110,7 +118,7 @@
       // The next home receives the messages from the first that did not reach a handler; what waited here is sent again under its numbers.
       native.portMove(move, queued.length !== 0 ? queued[0].seq : next);
       MAP_DELETE(remotePorts, move);
-      if (early !== null) early.forEach(function (item) { queued.push(item); });
+      if (early !== null) PORT_MAP_FOR_EACH(early, function (item) { PORT_PUSH(queued, item); });
       for (i = 0; i < queued.length; i++) requeue(move, queued[i]);
     } else {
       if (ps !== null && ps.open) portGoRemote(peer, ids[0]); else native.portClose(ids[0]);
@@ -157,35 +165,100 @@
     get onmessageerror() { return this.#state.onmessageerror; }
     set onmessageerror(f) { this.#state.onmessageerror = typeof f === 'function' ? f : null; }
     postMessage(data, transfer = undefined) {
-      var s = this.#state, ports = [], own = false, copied, i;
+      var s = this.#state, ports = [], own = false, peer = s.peer, doomed = false, copied, item, i;
       if (arguments.length === 0)
         throw new TypeError("Failed to execute 'postMessage' on 'MessagePort': 1 argument required, but only 0 present.");
       // The transfer list (an array, or the options' transfer).
-      if (transfer !== null && typeof transfer === 'object' && typeof transfer[Symbol.iterator] !== 'function') transfer = transfer.transfer;
+      if (transfer !== null && typeof transfer === 'object' && typeof transfer[PORT_ITERATOR] !== 'function') transfer = transfer.transfer;
       // A port that was transferred, or closed, sends nothing.
       if (s.neutered || !s.open) return;
       if (s.id === 0) {
-        if (transfer) for (i of transfer) if (i !== null && typeof i === 'object') ports.push(i);
+        if (transfer) for (i of transfer) if (i !== null && typeof i === 'object') PORT_PUSH(ports, i);
         transfer = ports;
-        // A message that takes an ArrayBuffer away from the page goes as a copy, whose buffer has the bytes; one the copy cannot
-        // carry (null) goes as it is, and the page keeps its buffers.
-        for (i = 0; i < ports.length && !isBuffer(ports[i]); i++);
-        if (i < ports.length) {
-          copied = native.portCopy(data, ports, this);
+        // A message that transfers the port it goes to goes nowhere.
+        for (i = 0; i < ports.length; i++) if (ports[i] === peer) doomed = true;
+        // A message is copied as it is sent, so what either side changes afterwards is not seen by the other; a primitive with
+        // nothing transferred is its own copy.  One the copy cannot carry (null) goes as it is, and the page keeps its buffers.
+        if (ports.length !== 0 || !isOwnCopy(data)) {
+          copied = native.portCopy(data, ports.length !== 0 ? ports : null, this);
           if (copied === undefined) return;
           if (copied !== null) { data = copied[0]; transfer = copied[1]; own = true; }
         }
+        // The ports made for a message that goes nowhere are closed.
+        if (doomed) { dropItem({ ports: transfer, own: own }); return; }
       }
       // An end of a pair that crosses agents (which the copy may have made of this port) sends over the embedder's registry.
       if (s.id !== 0) { native.portPost(s.id, data, transfer, this); return; }
-      if (!s.peer) return;
-      stateOf(s.peer).queue.push({ data: data, ports: transfer, own: own });
+      item = { data: data, ports: transfer, own: own };
+      // A port that was closed receives nothing, so the ports made for the message are closed.
+      if (!s.peer || (own && !stateOf(s.peer).open)) { dropItem(item); return; }
+      PORT_PUSH(stateOf(s.peer).queue, item);
       portFlush(s.peer);
     }
     start() { portStart(this); }
     close() { shut(this); }
   }
+  // ---- The picture of a transferred OffscreenCanvas with a placeholder: it goes back over a port its message carried.
+  // The canvas element's end of the pair takes each picture and answers at its page's next frame; the OffscreenCanvas's
+  // end sends the next only after that answer, so that pictures do not pile up and the last one always comes.
+  var CANVAS_PORTS = new SAFE_WEAK_MAP();
+  var PORT_SEND = UNCURRY(MessagePort.prototype.postMessage);
+  // The canvas element's end: a picture is put on the canvas, and the answer follows the page's next frame.
+  function canvasShows(port, canvas) {
+    stateOf(port).sink = {
+      message: function (data) {
+        try { native.canvasPut(canvas, data[2], data[0], data[1], data[3]); } catch (e) { /* the canvas keeps its picture */ }
+        REQUEST_ANIMATION_FRAME(function () { try { PORT_SEND(port, 1); } catch (e) { /* the other end is gone */ } });
+      },
+      failed: function () {},
+      note: function () {}
+    };
+    portStart(port);
+  }
+  // The port an OffscreenCanvas's picture comes back over, to go with its transfer; null for one with no placeholder.
+  function carryCanvas(offscreen) {
+    var kind = native.canvasPlaced(offscreen), entry = WEAK_MAP_GET(CANVAS_PORTS, offscreen), a, b;
+    if (kind === 0) return null;
+    if (entry !== undefined) return entry.port;
+    if (kind !== 1) return null;
+    a = new MessagePort(KEY); b = new MessagePort(KEY);
+    stateOf(a).peer = b; stateOf(b).peer = a;
+    canvasShows(a, native.canvasElement(offscreen));
+    // Kept until the transfer goes through, so that a message that fails leaves the pair for the next.
+    WEAK_MAP_SET(CANVAS_PORTS, offscreen, { port: b, busy: false, again: false });
+    return b;
+  }
+  // An OffscreenCanvas that arrived with its port sends its pictures over it.
+  function adoptCanvas(offscreen, port) {
+    var entry = { port: port, busy: false, again: false };
+    native.canvasAway(offscreen);
+    stateOf(port).sink = {
+      message: function () {
+        entry.busy = false;
+        if (entry.again) { entry.again = false; native.canvasNote(offscreen); }
+      },
+      failed: function () {},
+      note: function () {}
+    };
+    portStart(port);
+    WEAK_MAP_SET(CANVAS_PORTS, offscreen, entry);
+  }
+  // A rendering update's delivery: false when the last picture is not taken yet, so that the browser keeps this one.
+  native.setCanvasHook(function (offscreen) {
+    var entry = WEAK_MAP_GET(CANVAS_PORTS, offscreen), picture;
+    if (entry === undefined) return true;
+    if (entry.busy) { entry.again = true; return false; }
+    picture = native.canvasPicture(offscreen);
+    if (picture === null) return true;
+    try {
+      PORT_SEND(entry.port, picture, picture[2] === null ? [] : [picture[2]]);
+      entry.busy = true;
+    } catch (e) { /* the canvas element is gone */ }
+    return true;
+  });
   native.portHooks({
+    carryCanvas: carryCanvas,
+    adoptCanvas: adoptCanvas,
     kind: function (x) {
       if (!isPort(x)) return 0;
       return stateOf(x).neutered ? 2 : 1;
@@ -204,26 +277,55 @@
         if (MAP_HAS(s.early, seq)) dropItem(item); else MAP_SET(s.early, seq, item);
         return;
       }
-      s.queue.push(item);
+      PORT_PUSH(s.queue, item);
       s.next++;
       while (s.early !== null && MAP_HAS(s.early, s.next)) {
-        s.queue.push(MAP_GET(s.early, s.next));
+        PORT_PUSH(s.queue, MAP_GET(s.early, s.next));
         MAP_DELETE(s.early, s.next);
         s.next++;
       }
       portFlush(port);
     }
   });
+  var CHANNELS = new SAFE_WEAK_MAP();
+  function portsOf(channel) {
+    var pair = WEAK_MAP_GET(CHANNELS, channel);
+    if (pair === undefined) throw new SAFE_TYPE_ERROR('Illegal invocation');
+    return pair;
+  }
   class MessageChannel {
     constructor() {
       var a = new MessagePort(KEY), b = new MessagePort(KEY);
       BRAND_PLATFORM(this, 'MessageChannel');
       stateOf(a).peer = b; stateOf(b).peer = a;
-      this.port1 = a; this.port2 = b;
+      WEAK_MAP_SET(CHANNELS, this, [a, b]);
     }
+    get port1() { return portsOf(this)[0]; }
+    get port2() { return portsOf(this)[1]; }
   }
   tag(MessagePort, 'MessagePort');
   tag(MessageChannel, 'MessageChannel');
+  // The legacy initMessageEvent that browsers still give.
+  if (MESSAGE_EVENT && !Object.getOwnPropertyDescriptor(MESSAGE_EVENT.prototype, 'initMessageEvent')) {
+    var EVENT_TARGET = g.EventTarget, FREEZE_PORTS = Object.freeze;
+    var failInit = function (what) { throw new SAFE_TYPE_ERROR("Failed to execute 'initMessageEvent' on 'MessageEvent': " + what); };
+    def(MESSAGE_EVENT.prototype, 'initMessageEvent', function initMessageEvent(type, bubbles = false, cancelable = false, data = null,
+        origin = '', lastEventId = '', source = null, ports = []) {
+      var list = [], port;
+      if (arguments.length === 0) failInit('1 argument required, but only 0 present.');
+      type = `${type}`;
+      origin = `${origin}`;
+      lastEventId = `${lastEventId}`;
+      if (source !== null && !(typeof source === 'object' && (isPort(source) || source instanceof EVENT_TARGET || source.window === source)))
+        failInit("parameter 7 is not of type 'EventTarget'.");
+      if (ports === null || typeof ports !== 'object') failInit('The provided value cannot be converted to a sequence.');
+      for (port of ports) {
+        if (!isPort(port)) failInit("Failed to convert value to 'MessagePort'.");
+        PORT_PUSH(list, port);
+      }
+      native.initMessage(this, type, !!bubbles, !!cancelable, data, origin, lastEventId, source, FREEZE_PORTS(list));
+    });
+  }
   if (!g.MessageChannel) { def(g, 'MessagePort', MessagePort); def(g, 'MessageChannel', MessageChannel); }
   if (!g.requestIdleCallback) {
     // The deadline an idle callback is given: the end of its idle period, on the clock of performance.now(), and whether it

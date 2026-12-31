@@ -174,12 +174,16 @@ struct vm_agent {
 	uint32_t uncovered;
 	uint32_t calls;
 	uint32_t body_heaps;
+	uint32_t due_heaps;
 	const char *blocker;
 	const void *began_on;
 };
 
 /* What terminate holds while the running task has a deadline and nobody asked it to end: no task has this number. */
 #define VM_AGENT_DEADLINE	0xFFFFFFFFU
+
+/* What terminate holds while a heap in this agent asks the running script to look for a collection: no task has this number. */
+#define VM_AGENT_LOOK		0xFFFFFFFEU
 
 /* The object's flags: array identity, nonextensibility, and immutable BigInt TypedArray content. */
 #define VM_OBJECT_ARRAY 0x1U
@@ -205,6 +209,8 @@ struct vm_agent {
  * caches) checks for them by this flag.
  */
 #define VM_OBJECT_LAZY_SLOTS 0x80U
+/* The object is an error though its kind is another (a DOMException, whose kind is a platform object's): Error.isError says so. */
+#define VM_OBJECT_ERROR_DATA 0x100U
 /* The hints of ToPrimitive: which of valueOf and toString is tried first. */
 #define VM_HINT_DEFAULT 0
 #define VM_HINT_NUMBER 1
@@ -270,6 +276,9 @@ enum vm_intrinsic {
 	VM_INTRINSIC_SYNTAX_ERROR_PROTOTYPE,
 	VM_INTRINSIC_EVAL_ERROR_PROTOTYPE,
 	VM_INTRINSIC_URI_ERROR_PROTOTYPE,
+	VM_INTRINSIC_WASM_COMPILE_ERROR_PROTOTYPE,
+	VM_INTRINSIC_WASM_LINK_ERROR_PROTOTYPE,
+	VM_INTRINSIC_WASM_RUNTIME_ERROR_PROTOTYPE,
 	VM_INTRINSIC_BOOLEAN_PROTOTYPE,
 	VM_INTRINSIC_NUMBER_PROTOTYPE,
 	VM_INTRINSIC_STRING_PROTOTYPE,
@@ -335,6 +344,14 @@ enum vm_intrinsic {
 	/* What the built-ins written in the language made at their first use (NULL until then). */
 	VM_INTRINSIC_ITERATOR_PART,
 	VM_INTRINSIC_RESOURCE_PART,
+	/* The prototypes of WebAssembly's objects (NULL until the realm's WebAssembly object is made). */
+	VM_INTRINSIC_WASM_MODULE_PROTOTYPE,
+	VM_INTRINSIC_WASM_INSTANCE_PROTOTYPE,
+	VM_INTRINSIC_WASM_MEMORY_PROTOTYPE,
+	VM_INTRINSIC_WASM_TABLE_PROTOTYPE,
+	VM_INTRINSIC_WASM_GLOBAL_PROTOTYPE,
+	/* The host's function that reads the bytes of a response for WebAssembly: source, done, failed (NULL: the realm has no responses). */
+	VM_INTRINSIC_WASM_SOURCE,
 	VM_INTRINSICS
 };
 
@@ -370,7 +387,11 @@ enum vm_error_kind {
 	VM_ERROR_REFERENCE,
 	VM_ERROR_SYNTAX,
 	VM_ERROR_EVAL,
-	VM_ERROR_URI
+	VM_ERROR_URI,
+	/* The errors of WebAssembly, installed with its object (js/builtin_error.c). */
+	VM_ERROR_WASM_COMPILE,
+	VM_ERROR_WASM_LINK,
+	VM_ERROR_WASM_RUNTIME
 };
 
 /*
@@ -402,7 +423,8 @@ enum vm_object_kind {
 	VM_KIND_WEAK_MAP,
 	VM_KIND_WEAK_SET,
 	VM_KIND_PROXY,
-	VM_KIND_ASYNC_GENERATOR
+	VM_KIND_ASYNC_GENERATOR,
+	VM_KIND_RAW_JSON
 };
 
 /*
@@ -416,11 +438,51 @@ enum vm_object_kind {
 #define VM_GC_TEST_STACK	0
 #endif
 
+/*
+ * Which of the two heaps the engine is built with: 0 the one of vm/heap.c,
+ * 1 the one of vm/cell.h.  Every file of a program is compiled with the same.
+ */
+#ifndef VM_HEAP_NEW
+#define VM_HEAP_NEW	0
+#endif
+
+#if defined(__has_include)
+#if __has_include("browser-heap-stamp.h")
+#include "browser-heap-stamp.h"
+#if VM_HEAP_NEW != VM_HEAP_BUILT_NEW
+#error "VM_HEAP_NEW does not match this build's engine-heap"
+#endif
+#endif
+#endif
+
+/* The test of moving is that of the heap of vm/heap.c, which looks at the C stack; the other has its own (VM_GC_MOVE). */
+#if VM_HEAP_NEW && VM_GC_TEST_STACK
+#error "VM_GC_TEST_STACK is not for the heap of vm/cell.h"
+#endif
+
 /* Heap and cell identity precede the callbacks that refer to them. */
 struct vm_heap;
 struct vm_cell;
 struct interpreter;
 
+#if VM_HEAP_NEW
+/* What a cell begins with, its types, and what C code calls. */
+#include "vm/cell.h"
+
+/*
+ * The flags the types of the older heap have, as far as they still say
+ * something: a cell of a type with VM_CELL_PRETENURE or VM_CELL_FIXED, or with a
+ * finalize, is made fixed (vm_heap_alloc).
+ */
+#define VM_CELL_LAZY_SWEEP	0U
+#define VM_CELL_SIZED		0U
+#define VM_CELL_TEXT		0U
+#define VM_CELL_PRETENURE	0x100U
+#define VM_CELL_FIXED		0x200U
+
+/* The types are written with the four members both heaps have; what the new ones of the others say is that there is none. */
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+#else
 /*
  * The behavior every cell of one kind shares.
  *
@@ -475,6 +537,12 @@ struct interpreter;
 /* VM_CELL_TEXT is of the two types a string that a script makes consists of: its own, and that of the buffer it may share. */
 #define VM_CELL_TEXT		0x10U
 
+/* A type without a visit says so for the other heap (vm/cell.h); this one looks at the visit. */
+#define VM_CELL_LEAF		0U
+
+/* A type whose cells begin with struct vm_object says so for the other heap (vm/cell.h). */
+#define VM_CELL_OBJECT		0U
+
 struct vm_visitor;
 
 struct vm_cell_type {
@@ -499,6 +567,7 @@ struct vm_cell {
 	uint32_t size;
 	uint32_t gc;
 };
+#endif
 
 /* The header is as long as the one of vm/cell.h. */
 _Static_assert(sizeof(void *) != 8U || sizeof(struct vm_cell) == 16U, "the header of a cell is 16 bytes");
@@ -599,14 +668,15 @@ struct vm_weak_type {
 	void (*update)(struct vm_heap *heap, struct vm_cell *cell);
 };
 
-/* One pin of a running C function (vm/gc.h). */
-struct vm_pin_entry;
-
 /* An incumbent realm set aside while a callback runs. */
 struct vm_incumbent_saved;
 
 /* The word of C code on the cells it holds (vm/gc.h). */
 struct vm_cover;
+
+#if !VM_HEAP_NEW
+/* One pin of a running C function (vm/gc.h). */
+struct vm_pin_entry;
 
 /*
  * The ranges the write barrier compares with, at the start of every heap
@@ -669,6 +739,7 @@ struct vm_heap_head {
 #define VM_HEAP_CARDS_CLEAN	128U
 #define VM_HEAP_CARD_DIRTY	0x00U
 #define VM_HEAP_CARD_CLEAN	0xFFU
+#endif
 
 /* The modes of the check of the write barrier (vm_heap_set_verify, the environment's VM_GC_VERIFY). */
 #define VM_GC_VERIFY_OFF	0
@@ -683,6 +754,7 @@ struct vm_heap_stats {
 	size_t live_cells;
 	size_t heap_bytes;
 	size_t collections;
+	size_t old_collections;
 	size_t freed_cells;
 	size_t large_cells;
 };
@@ -774,6 +846,15 @@ struct vm_object {
 	/* Optional C property operations expose native live views without stored fake slots. */
 	const struct vm_native_operations *native_operations;
 };
+
+#if VM_HEAP_NEW
+/* The collector reads the start of an object through struct vm_object_head (vm/cell.h). */
+_Static_assert(offsetof(struct vm_object, cell) == offsetof(struct vm_object_head, cell), "an object begins with its cell");
+_Static_assert(offsetof(struct vm_object, shape) == offsetof(struct vm_object_head, shape), "the shape follows the cell");
+_Static_assert(offsetof(struct vm_object, link.prototype) == offsetof(struct vm_object_head, link.prototype), "the prototype matches the head");
+_Static_assert(offsetof(struct vm_object, link.newer) == offsetof(struct vm_object_head, link.newer), "the newer link matches the head");
+_Static_assert(offsetof(struct vm_object, internal) == offsetof(struct vm_object_head, body.internal), "the internal slot matches the head");
+#endif
 
 /* Reports the value of the object in use for a cell's value that may be a stale object's; that of any other cell is reported as it is. */
 static __inline vm_value
@@ -874,6 +955,9 @@ struct vm_descriptor {
  *   and so collect.
  * - prevent_extensions says whether it is allowed, and nothing else: it makes
  *   nothing and never collects, so its caller goes on with the pointer it has.
+ * - get_index and put_index (each may be NULL) are the interpreter's short way
+ *   to an element at a non-negative int32 index: they run no script, make
+ *   nothing and never collect.
  */
 struct vm_native_operations {
 	int (*get_own)(struct vm_object *object, vm_value key, struct vm_property *property);
@@ -881,6 +965,10 @@ struct vm_native_operations {
 	int (*define)(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *handled, int *done);
 	int (*delete)(struct vm_heap *heap, struct vm_object *object, vm_value key, int *handled, int *deleted);
 	int (*prevent_extensions)(struct vm_object *object, int *allowed);
+	/* The element at an index, for a[i] without a key, script or an allocation: 1 with the answer (undefined past the elements), 0 for the ordinary way. */
+	int (*get_index)(struct vm_object *object, uint32_t index, vm_value *value);
+	/* A value written to the element at an index the same way: 1 when done (nothing is written past the elements), 0 for the ordinary way with nothing written. */
+	int (*put_index)(struct vm_object *object, uint32_t index, vm_value value);
 };
 
 /*
@@ -1043,24 +1131,30 @@ struct vm_stack_trace {
  * compiler's): the calling code is strict, it is scoped (its names may
  * be its function's scope objects'), it is an arrow function (its this
  * is passed in a register), a function that is not an arrow function is
- * around the call (the code may write new.target), and the call is in a
+ * around the call (the code may write new.target), the call is in a
  * class's field initializer or static block (its new.target is undefined
- * and it cannot use arguments; set along with the one before).
+ * and it cannot use arguments; set along with the one before), the call
+ * is where super's properties are allowed (so is the code), and the call
+ * is where super() is allowed (in a derived class's constructor or an arrow
+ * function inside it: so is the code, whose this super() binds).
  */
 #define VM_EVAL_RECORD_STRICT	0x1U
 #define VM_EVAL_RECORD_SCOPED	0x2U
 #define VM_EVAL_RECORD_ARROW	0x4U
 #define VM_EVAL_RECORD_NEW_TARGET	0x8U
 #define VM_EVAL_RECORD_FIELD	0x10U
+#define VM_EVAL_RECORD_SUPER	0x20U
+#define VM_EVAL_RECORD_SUPER_CALL	0x40U
 
 /*
  * Runs the source of a direct eval (the compiler's, which the realm's eval
  * installs): the record of the call's scopes (a string constant of the
  * calling code), the environment the call runs in, the this the code
  * sees, and the calling function (for its scope objects and its source);
- * stores the completion value.
+ * trusted says that the source stood for code by itself.  Stores the
+ * completion value.
  */
-typedef int (*vm_direct_eval)(struct vm_realm *realm, vm_value source, vm_value record, vm_value env, vm_value this_value, struct vm_function *caller, vm_value *result);
+typedef int (*vm_direct_eval)(struct vm_realm *realm, vm_value source, vm_value record, vm_value env, vm_value this_value, int trusted, struct vm_function *caller, vm_value *result);
 
 /*
  * Compiles a stub (a function parsed but not compiled, VM_CODE_LAZY) at its
@@ -1089,17 +1183,43 @@ typedef int (*vm_lazy_compile)(struct vm_realm *realm, struct vm_code *stub);
  */
 typedef int (*vm_lazy_make)(struct vm_realm *realm, uint32_t number, vm_value *value);
 
+/*
+ * Makes the prototype an intrinsic of a realm names, when it belongs to a
+ * part the realm makes at its first read: 0, also when it makes none, or an
+ * errno value, VM_THROWN or VM_TERMINATED.  It runs no script of a page; it
+ * may allocate, so it may collect.
+ */
+typedef int (*vm_intrinsic_make)(struct vm_realm *realm, unsigned which);
+
 /* A value made later being made now (its lazy value's number), on the C stack of the read, with the one it is nested in. */
 struct vm_lazy_frame {
 	const struct vm_lazy_frame *outer;
 	uint32_t number;
 };
 
+/* What the host is told of a string it is asked about: every part of it stands for code by itself (vm_code_like), and it is the text of a function a constructor makes. */
+#define VM_COMPILE_TRUSTED	0x1U
+#define VM_COMPILE_FUNCTION	0x2U
+
 /*
- * Asks the host whether a string may be compiled as code (eval and the Function constructor): 0 allows it, VM_THROWN
- * means the host threw the error that refuses it, and ENOMEM is a failure to ask.
+ * Asks the host whether a string may be compiled as code (eval and the Function constructor), with how saying what is
+ * known of it (VM_COMPILE_*): 0 allows it, VM_THROWN means the host threw the error that refuses it, and ENOMEM is a
+ * failure to ask.  It may run script.
  */
-typedef int (*vm_compile_strings)(struct vm_realm *realm, const struct vm_string *source);
+typedef int (*vm_compile_strings)(struct vm_realm *realm, const struct vm_string *source, unsigned how);
+
+/*
+ * Asks the host whether bytes may be compiled as a WebAssembly module: 0 allows it, VM_THROWN means the host threw the
+ * CompileError that refuses it, and any other value is a failure to ask.  who heads the message ("WebAssembly.compile()").
+ * It runs no script, but it may collect.
+ */
+typedef int (*vm_compile_wasm)(struct vm_realm *realm, const char *who);
+
+/*
+ * Asks the host whether a value that is not a string stands for code (eval, the Function constructor and a timer's
+ * string): 1 with *string the code, else 0.  It runs nothing and allocates nothing; the string lives as long as the value.
+ */
+typedef int (*vm_code_like)(struct vm_realm *realm, vm_value value, vm_value *string);
 
 /* Reads the host's current time for Date, in milliseconds since 1970. */
 typedef double (*vm_host_clock)(struct vm_realm *realm);
@@ -1124,6 +1244,29 @@ typedef int (*vm_typed_length)(vm_value value, uint32_t *length);
 struct vm_join_frame {
 	const struct vm_join_frame *outer;
 	vm_value object;
+};
+
+/* The kinds of a record of a rejection. */
+#define VM_REJECTION_UNHANDLED	0U
+#define VM_REJECTION_HANDLED	1U
+
+/*
+ * A promise rejected while nothing handled it (VM_REJECTION_UNHANDLED), or
+ * one told of as unhandled that got a handler since (VM_REJECTION_HANDLED),
+ * waiting in a realm's list.  source, line and column are where the reason
+ * was thrown (undefined and 0 when it was not), muted says that the script
+ * the rejection comes from has its errors muted, and window is, for a
+ * handled one, the number of the window that told of it
+ * (vm_heap_rejection_number).  The realm's lists trace promise and source.
+ */
+struct vm_rejection {
+	vm_value promise;
+	vm_value source;
+	uint32_t line;
+	uint32_t column;
+	uint32_t kind;
+	uint32_t muted;
+	uint32_t window;
 };
 
 /*
@@ -1152,10 +1295,13 @@ struct vm_join_frame {
  * of the browser's own code that catches a page's exception keeps them,
  * so that what it reports is reported from the page's place.
  * symbols are the well-known symbols (enum vm_well_known).
- * rejections lists the promises rejected while nothing handled them
- * which the end of a checkpoint reports unless a handler
- * came meanwhile; reporting_rejection is set while the report of one runs,
- * so the embedder writes it as a promise's ("Uncaught (in promise)").
+ * rejections lists (struct vm_rejection) the promises rejected while nothing
+ * handled them, and the handlers that came to one already told of.  At the
+ * end of a checkpoint they are reported, unless a handler came meanwhile,
+ * or, with a host that sets rejections_ready, moved to notices, which the
+ * host takes in a task of its own.  reporting_rejection is set while the
+ * report of one runs, so the embedder writes it as a promise's ("Uncaught
+ * (in promise)").
  */
 struct vm_realm {
 	struct vm_cell cell;
@@ -1179,8 +1325,14 @@ struct vm_realm {
 	vm_lazy_compile lazy_compile;
 	/* What makes the values properties hold until they are read (NULL: none, or no more: such a data property reads as undefined, such an accessor has no getter and no setter). */
 	vm_lazy_make lazy_make;
+	/* What makes an intrinsic of such a part, for an object another realm's constructor gives its prototype (NULL: none). */
+	vm_intrinsic_make intrinsic_make;
 	/* The host's check of a string made into code (NULL: any string may be). */
 	vm_compile_strings compile_strings;
+	/* The host's check of a WebAssembly module made from bytes (NULL: any may be made). */
+	vm_compile_wasm compile_wasm;
+	/* The host's reading of a value that is not a string but stands for code (NULL: none does). */
+	vm_code_like code_like;
 	/* The host's clock that Date reads (NULL: the system's clock). */
 	vm_host_clock host_clock;
 	/* What makes a regular expression literal's object (NULL until RegExp is installed). */
@@ -1194,6 +1346,15 @@ struct vm_realm {
 	vm_value regexp_cache[VM_REGEXP_CACHE];
 	uint32_t regexp_cache_hash[VM_REGEXP_CACHE];
 	uint32_t regexp_cache_next;
+	/*
+	 * The last match, which RegExp's legacy static properties read (RegExp.$1, leftContext and the others): the string
+	 * matched in and RegExp.input's value (both undefined before the first match), and the offsets of the whole match
+	 * and of the first nine captures and of the last capture, each a start and an end (both 0 when there is none).
+	 */
+	vm_value regexp_last_string;
+	vm_value regexp_last_input;
+	uint32_t regexp_last_pairs[10][2];
+	uint32_t regexp_last_paren[2];
 	/* The function an import() call calls (undefined until the host sets it), which only the host's code can reach. */
 	vm_value import_loader;
 	struct vm_symbol *symbols[VM_SYMBOLS];
@@ -1238,6 +1399,10 @@ struct vm_realm {
 	int rejection_listed;
 	struct wb_vector rejections;
 	int reporting_rejection;
+	/* The records (struct vm_rejection) a checkpoint left, which the host takes (NULL rejections_ready: none are left). */
+	struct wb_vector notices;
+	/* The host's note that notices are there; it runs no script (it is called in the checkpoint). */
+	void (*rejections_ready)(struct vm_realm *realm);
 };
 
 /*
@@ -1247,13 +1412,15 @@ struct vm_realm {
  * argument.  realm is the realm the job runs in (the one of the handler
  * it calls), and VM_VALUE_EMPTY as callback marks a job that was dropped.
  * incumbent is the realm of the script that queued it (NULL for none), the
- * incumbent while it runs unless a script runs in it.
+ * incumbent while it runs unless a script runs in it.  task_state is the
+ * state of the task it was asked for in, the heap's while it runs.
  */
 struct vm_job {
 	vm_value callback;
 	vm_value argument;
 	struct vm_realm *realm;
 	struct vm_realm *incumbent;
+	vm_value task_state;
 };
 
 /*
@@ -1289,6 +1456,9 @@ extern const struct vm_cell_type vm_promise_job_type;
 
 /* The heap (heap.c). */
 int vm_heap_create(struct vm_heap **heap, size_t limit);
+#if VM_HEAP_NEW
+int vm_heap_create_small(struct vm_heap **heap, size_t limit);
+#endif
 void vm_heap_destroy(struct vm_heap *heap);
 void vm_heap_set_stack_base(struct vm_heap *heap, const void *base);
 const void *vm_heap_stack_base(const struct vm_heap *heap);
@@ -1426,6 +1596,7 @@ int vm_string_append_units(const struct vm_string *string, struct wb_units *unit
 /* Atoms (atom.c). */
 struct vm_string *vm_atom_from_ascii(struct vm_heap *heap, const char *ascii);
 struct vm_string *vm_atom_from_units(struct vm_heap *heap, const uint16_t *units, size_t length);
+int vm_key_from_units(struct vm_heap *heap, const uint16_t *units, size_t length, vm_value *key);
 struct vm_string *vm_atom_find_units(struct vm_heap *heap, const uint16_t *units, size_t length);
 
 /* Says that several threads make atoms and strings in the heap from now on, each only while held says it may; NULL: one thread again. */
@@ -1630,6 +1801,7 @@ uint32_t vm_running_base(const struct vm_realm *realm);
 void vm_script_source_set_origin(struct vm_heap *heap, struct vm_script_source *source, struct vm_string *name, vm_value origin, uint32_t line, uint32_t column);
 struct vm_realm *vm_incumbent_realm(const struct vm_heap *heap);
 vm_value vm_incumbent_source(const struct vm_heap *heap);
+vm_value vm_calling_source(const struct vm_heap *heap);
 struct vm_function *vm_incumbent_frame_position(const struct vm_heap *heap, uint32_t *line, uint32_t *column);
 
 /*
@@ -1648,6 +1820,8 @@ int vm_stack_capture(struct vm_realm *realm, uint32_t limit, vm_value skip, unsi
 
 /* Realms (realm.c). */
 int vm_realm_create(struct vm_heap *heap, struct vm_realm **realm);
+/* Gives a window of the heap a number, from 1, by which its rejections are told of again. */
+uint32_t vm_heap_rejection_number(struct vm_heap *heap);
 
 /* Makes a collectible child realm; only the heap destroys its resources. */
 int vm_realm_create_managed(struct vm_heap *heap, struct vm_realm **realm);
@@ -1655,6 +1829,8 @@ void vm_realm_destroy(struct vm_realm *realm);
 /* Puts right the realm's own references to objects that were replaced since they were stored, which a collection does as well. */
 void vm_realm_follow(struct vm_realm *realm);
 int vm_enqueue_job(struct vm_realm *realm, vm_value callback, vm_value argument);
+vm_value vm_task_state(const struct vm_heap *heap);
+void vm_set_task_state(struct vm_heap *heap, vm_value state);
 int vm_run_jobs(struct vm_realm *realm, vm_job_report report, vm_job_failure failure, void *context);
 size_t vm_jobs_pending(const struct vm_heap *heap);
 int vm_jobs_running(const struct vm_heap *heap);
@@ -1724,7 +1900,7 @@ int vm_throw_range_error(struct vm_realm *realm, const char *message);
 int vm_throw_reference_error(struct vm_realm *realm, const char *message);
 int vm_throw_not_defined(struct vm_realm *realm, vm_value key);
 int vm_throw_uninitialized(struct vm_realm *realm, vm_value key);
-int vm_throw_redeclared(struct vm_realm *realm, vm_value key);
+int vm_throw_redeclared(struct vm_realm *realm, vm_value key, int kind);
 int vm_throw_define_refused(struct vm_realm *realm, struct vm_object *object, vm_value key);
 int vm_throw_string_length(struct vm_realm *realm);
 int vm_string_room(struct vm_realm *realm, size_t length, size_t extra);
@@ -1757,6 +1933,20 @@ int vm_prevent_extensions(struct vm_realm *realm, struct vm_object *object, int 
 /* Array identity unwraps native Proxy targets and rejects revoked records. */
 int vm_is_array(struct vm_realm *realm, vm_value value, int *is_array);
 
+/*
+ * What VM_OP_DEFINE_GLOBAL_LEXICAL does with a name: a let or const of a
+ * script is declared, or a name is only checked, which a script does with
+ * all its names before it declares any (a name refused leaves none of them).
+ */
+enum vm_global_declaration {
+	VM_GLOBAL_DECLARE_LET,
+	VM_GLOBAL_DECLARE_CONST,
+	VM_GLOBAL_CHECK_LEXICAL,
+	VM_GLOBAL_CHECK_VAR,
+	VM_GLOBAL_CHECK_FUNCTION,
+	VM_GLOBAL_CHECK_EVAL_FUNCTION
+};
+
 int vm_has_property(struct vm_realm *realm, struct vm_object *object, vm_value key, int *found);
 int vm_in(struct vm_realm *realm, vm_value key, vm_value object, vm_value *result);
 int vm_instanceof(struct vm_realm *realm, vm_value value, vm_value constructor, vm_value *result);
@@ -1767,7 +1957,7 @@ int vm_put_global(struct vm_realm *realm, vm_value key, vm_value value, int stri
 int vm_define_global_var(struct vm_realm *realm, vm_value key);
 int vm_define_global_function(struct vm_realm *realm, vm_value key, vm_value function);
 int vm_delete_global(struct vm_realm *realm, vm_value key, vm_value *result);
-int vm_define_global_lexical(struct vm_realm *realm, vm_value key, int is_const);
+int vm_define_global_lexical(struct vm_realm *realm, vm_value key, uint32_t mode);
 
 /* Classes (class.c). */
 int vm_class_setup(struct vm_realm *realm, vm_value constructor, vm_value parent, vm_value *prototype);
@@ -1785,7 +1975,13 @@ int vm_private_in(struct vm_realm *realm, vm_value key, vm_value object, vm_valu
 
 /* Promises (promise.c). */
 int vm_value_is_promise(vm_value value);
+/* Turns a value into a promise of Promise (PromiseResolve): a promise of Promise as it is, any other value in a new one. */
+int vm_promise_coerce(struct vm_realm *realm, vm_value value, vm_value *promise);
 int vm_promise_state(vm_value promise, vm_value *result);
+/* Tells whether anything handles a promise's rejection. */
+int vm_promise_handled(vm_value promise);
+/* Records that a window told of a promise's rejection as unhandled, so that a later handler is told of too. */
+void vm_promise_reported(vm_value promise, uint32_t window);
 int vm_promise_resolving_functions(struct vm_realm *realm, vm_value promise, vm_value *resolve, vm_value *reject);
 int vm_promise_resolve(struct vm_realm *realm, vm_value promise, vm_value resolution);
 int vm_promise_reject(struct vm_realm *realm, vm_value promise, vm_value reason);
@@ -1815,6 +2011,7 @@ int vm_iter_start(struct vm_realm *realm, vm_value value, vm_value *iterator);
 int vm_iter_start_method(struct vm_realm *realm, vm_value value, vm_value method, vm_value *iterator);
 int vm_async_iter_start(struct vm_realm *realm, vm_value value, vm_value *iterator, int *sync);
 int vm_iter_next(struct vm_realm *realm, vm_value iterator, vm_value *value, int *done);
+int vm_iter_skip(struct vm_realm *realm, vm_value iterator);
 int vm_iter_close(struct vm_realm *realm, vm_value iterator, int quiet);
 vm_value vm_symbol_key(const struct vm_realm *realm, int which);
 int vm_iter_rest(struct vm_realm *realm, vm_value iterator, vm_value *array);
@@ -1854,6 +2051,10 @@ vm_lookup_status(
 	return -found;
 }
 
+#if VM_HEAP_NEW
+/* The older ways to visit a slot and to tell of a store. */
+#include "vm/heap-bridge.h"
+#else
 /*
  * The two ways a visit function or a tracer hands the collector what it
  * refers to.
@@ -1972,6 +2173,7 @@ vm_heap_visit_value(
 	/* One that may move it marks it or writes its new address into the slot. */
 	vm_heap_visit_slot_value(heap, slot);
 }
+#endif
 
 /*
  * Visits a field of a cell (or of a structure the collector reaches through
@@ -1994,15 +2196,13 @@ vm_heap_visit_value(
  * The mark of a field that refers to one of the script's own cells and is
  * marked by value, which pins the cell: a pointer to a cell's structure
  * (FIELD, which has the object in use from then on if it was that of a
- * replaced one), a value (VALUE), and a value marked as a word (WORD).  In the
- * programs of the test of moving (VM_GC_TEST_STACK) it is a visit instead, so
- * that a pin does not hide who else kept the cell's old address.
- * A field that is NULL refers to nothing.
+ * replaced one).  In the programs of the test of moving (VM_GC_TEST_STACK)
+ * it is a visit instead, so that a pin does not hide who else kept the cell's
+ * old address, and so it is with the heap of vm/cell.h, where a mark pins
+ * nothing.  A field that is NULL refers to nothing.
  */
-#if VM_GC_TEST_STACK
+#if VM_GC_TEST_STACK || VM_HEAP_NEW
 #define VM_HEAP_TRACE_FIELD(heap, field)	VM_HEAP_VISIT_FIELD(heap, field)
-#define VM_HEAP_TRACE_VALUE(heap, field)	vm_heap_visit_value((heap), &(field))
-#define VM_HEAP_TRACE_WORD(heap, field)		vm_heap_visit_value((heap), &(field))
 #else
 #define VM_HEAP_TRACE_FIELD(heap, field)					\
 	do {									\
@@ -2013,8 +2213,6 @@ vm_heap_visit_value(
 		if (vm_traced_ != (struct vm_cell *)(void *)(field))		\
 			(field) = (void *)vm_traced_;				\
 	} while (0)
-#define VM_HEAP_TRACE_VALUE(heap, field)	vm_heap_mark_value((heap), (field))
-#define VM_HEAP_TRACE_WORD(heap, field)		vm_heap_mark_word((heap), (field))
 #endif
 
 /*
@@ -2034,6 +2232,7 @@ vm_heap_visit_value(
 #define VM_HEAP_GROW_POINT(heap, grows, held)	((void)0)
 #endif
 
+#if !VM_HEAP_NEW
 /*
  * The write barrier after values were copied into an owner cell in bulk
  * (a memcpy, a memmove, a table's growth): remembers the owner whatever the
@@ -2099,6 +2298,7 @@ vm_heap_barrier(
 	/* The owner's card. */
 	vm_heap_barrier_card(heap, owner);
 }
+#endif
 
 #if !defined(VM_SLOT_API) || defined(VM_SLOT_API_OLDER)
 /*
@@ -2108,9 +2308,9 @@ vm_heap_barrier(
  * slots to one, say VM_SLOT_API_OLDER as well.
  */
 
-/* A call with an array of arguments (spread.c). */
-int vm_call_array(struct vm_realm *realm, vm_value function, vm_value this_value, vm_value array, int construct, vm_value *result);
-/* The same with the cover of the C code that calls (vm/gc.h) and its name. */
+/* A call with an array of arguments, for the engine's own instructions (spread.c). */
+int vm_call_array_engine(struct vm_realm *realm, vm_value function, vm_value this_value, vm_value array, int construct, vm_value *result);
+/* The same for C code, with the cover of the C code that calls (vm/gc.h) and its name. */
 int vm_call_array_from(struct vm_cover cover, const char *name, struct vm_realm *realm, vm_value function, vm_value this_value, vm_value array, int construct, vm_value *result);
 
 /* Promises (promise.c). */

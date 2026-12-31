@@ -22,6 +22,10 @@
  * of whole characters, and the long fields are folded (a line end and a
  * space) before 78 characters, at the commas of a list and the spaces of
  * a subject.
+ *
+ * A message still being written is kept as a file the same way, but without
+ * a sender and a Message-ID, which are made when it is sent
+ * (ml_compose_draft).
  */
 
 #include "mail.h"
@@ -30,6 +34,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -79,6 +84,9 @@ static int compose_is_ascii(const char *text);
 static void compose_attachment(struct compose_text *text, const char *boundary, const struct ml_attachment *attachment);
 static void compose_parameter(struct compose_text *text, const char *name, const char *value);
 static void compose_base64(struct compose_text *text, const unsigned char *data, size_t length);
+static void compose_date(struct compose_text *text, time_t now);
+static void compose_words_and_files(struct compose_text *text, const char *body, const struct ml_attachment *attachments, size_t count, time_t now);
+static char *compose_clean(const char *value);
 
 /*
  * Writes a message from an account: to, cc (may be empty), its subject
@@ -128,11 +136,8 @@ ml_compose_with(
 	size_t *length)
 {
 	struct compose_text text;
-	struct tm parts;
 	const char *domain;
 	char line[ML_TEXT_MAX * 2U];
-	char boundary[96];
-	size_t index;
 	int ascii;
 
 	/* Nothing yet, and no more files than a message takes. */
@@ -141,7 +146,6 @@ ml_compose_with(
 	*length = 0;
 	if (count > ML_ATTACH_MAX)
 		return EINVAL;
-	boundary[0] = '\0';
 
 	/* From: the user's name (quoted, or an encoded word) and address. */
 	compose_string(&text, "From: ");
@@ -167,11 +171,7 @@ ml_compose_with(
 	compose_subject(&text, subject);
 
 	/* The date, in UTC. */
-	(void)gmtime_r(&now, &parts);
-	(void)snprintf(line, sizeof(line), "Date: %s, %d %s %d %02d:%02d:%02d +0000\r\n",
-	    compose_days[parts.tm_wday], parts.tm_mday, compose_months[parts.tm_mon], parts.tm_year + 1900,
-	    parts.tm_hour, parts.tm_min, parts.tm_sec);
-	compose_string(&text, line);
+	compose_date(&text, now);
 
 	/* A new ID at the address's domain. */
 	domain = strchr(account->address, '@');
@@ -187,33 +187,8 @@ ml_compose_with(
 		compose_field(&text, "References", reply_to_id);
 	}
 
-	/* The MIME version. */
-	compose_string(&text, "MIME-Version: 1.0\r\n");
-
-	/* A message with files: the parts' boundary, a line no file's base64 or the words' quoted-printable can hold ("=_" starts no such line). */
-	if (count > 0U) {
-		(void)snprintf(boundary, sizeof(boundary), "=_keiland_%lld_%ld_%lu", (long long)now, (long)getpid(), compose_serial);
-		(void)snprintf(line, sizeof(line), "Content-Type: multipart/mixed; boundary=\"%s\"\r\n\r\n", boundary);
-		compose_string(&text, line);
-		(void)snprintf(line, sizeof(line), "--%s\r\n", boundary);
-		compose_string(&text, line);
-	}
-
-	/* The words: UTF-8 text in quoted-printable. */
-	compose_string(&text, "Content-Type: text/plain; charset=utf-8\r\n");
-	compose_string(&text, "Content-Transfer-Encoding: quoted-printable\r\n");
-	compose_string(&text, "\r\n");
-	compose_body(&text, body);
-
-	/* Each file as a part of its own. */
-	for (index = 0; index < count; index++)
-		compose_attachment(&text, boundary, &attachments[index]);
-
-	/* The parts' end. */
-	if (count > 0U) {
-		(void)snprintf(line, sizeof(line), "--%s--\r\n", boundary);
-		compose_string(&text, line);
-	}
+	/* The words and the files. */
+	compose_words_and_files(&text, body, attachments, count, now);
 
 	/* Growing failed somewhere. */
 	if (text.failed) {
@@ -224,6 +199,157 @@ ml_compose_with(
 	/* Succeeded: the message is written. */
 	*raw = text.bytes;
 	*length = text.length;
+	return 0;
+}
+
+/*
+ * Writes a message still being written as a file to keep: the receivers as
+ * written (control characters as spaces, an empty field left out), no sender
+ * and no Message-ID, "X-Keiland-Unsure: 1" first when it may have been sent.
+ * Returns 0 with the bytes (the caller frees them), EINVAL for more than
+ * ML_ATTACH_MAX files, or ENOMEM.
+ */
+int
+ml_compose_draft(
+	const char *to,
+	const char *cc,
+	const char *subject,
+	const char *body,
+	const char *reply_to_id,
+	const struct ml_attachment *attachments,
+	size_t count,
+	int unsure,
+	time_t now,
+	char **raw,
+	size_t *length)
+{
+	struct compose_text text;
+	char *clean_to;
+	char *clean_cc;
+	char *clean_subject;
+	size_t empty;
+
+	/* Nothing yet, and no more files than a message takes. */
+	memset(&text, 0, sizeof(text));
+	*raw = NULL;
+	*length = 0;
+	if (count > ML_ATTACH_MAX)
+		return EINVAL;
+
+	/* The fields of one line each. */
+	clean_to = compose_clean(to);
+	clean_cc = compose_clean(cc);
+	clean_subject = compose_clean(subject);
+	if (clean_to == NULL || clean_cc == NULL || clean_subject == NULL) {
+		free(clean_to);
+		free(clean_cc);
+		free(clean_subject);
+		return ENOMEM;
+	}
+
+	/* That it may have been sent. */
+	if (unsure)
+		compose_string(&text, "X-Keiland-Unsure: 1\r\n");
+
+	/* The receivers when there are any, the subject, the date and the message replied to. */
+	empty = strspn(clean_to, " ,");
+	if (clean_to[empty] != '\0')
+		compose_addresses(&text, "To", clean_to);
+	empty = strspn(clean_cc, " ,");
+	if (clean_cc[empty] != '\0')
+		compose_addresses(&text, "Cc", clean_cc);
+	compose_subject(&text, clean_subject);
+	compose_date(&text, now);
+	if (reply_to_id != NULL && reply_to_id[0] != '\0') {
+		compose_field(&text, "In-Reply-To", reply_to_id);
+		compose_field(&text, "References", reply_to_id);
+	}
+	free(clean_to);
+	free(clean_cc);
+	free(clean_subject);
+
+	/* The words and the files. */
+	compose_words_and_files(&text, body, attachments, count, now);
+
+	/* Growing failed somewhere. */
+	if (text.failed) {
+		free(text.bytes);
+		return ENOMEM;
+	}
+
+	/* Succeeded: the message is written. */
+	*raw = text.bytes;
+	*length = text.length;
+	return 0;
+}
+
+/*
+ * Writes a message again without the lines of one field of its head, with
+ * their continuation lines; the words after the head are left as they are.
+ * Returns 0 with the bytes (the caller frees them), EINVAL, or ENOMEM.
+ */
+int
+ml_compose_without(
+	const char *raw,
+	size_t length,
+	const char *field,
+	char **rest,
+	size_t *rest_length)
+{
+	const char *end;
+	char *made;
+	size_t field_length;
+	size_t at;
+	size_t next;
+	size_t used;
+	int dropping;
+	int differs;
+
+	if (raw == NULL || field == NULL || rest == NULL || rest_length == NULL)
+		return EINVAL;
+	*rest = NULL;
+	*rest_length = 0U;
+	made = malloc(length + 1U);
+	if (made == NULL)
+		return ENOMEM;
+	field_length = strlen(field);
+
+	/* Each line of the head, up to the empty one. */
+	at = 0U;
+	used = 0U;
+	dropping = 0;
+	while (at < length) {
+		end = memchr(raw + at, '\n', length - at);
+		next = length;
+		if (end != NULL)
+			next = (size_t)(end - raw) + 1U;
+		if (raw[at] == '\n' || (raw[at] == '\r' && next - at == 2U))
+			break;
+
+		/* A continuation goes with its field. */
+		if (raw[at] != ' ' && raw[at] != '\t') {
+			dropping = 0;
+			differs = 1;
+			if (next - at > field_length && raw[at + field_length] == ':')
+				differs = strncasecmp(raw + at, field, field_length);
+			if (differs == 0)
+				dropping = 1;
+		}
+		if (!dropping) {
+			memcpy(made + used, raw + at, next - at);
+			used += next - at;
+		}
+		at = next;
+	}
+
+	/* The rest as it is. */
+	memcpy(made + used, raw + at, length - at);
+	used += length - at;
+	made[used] = '\0';
+
+	/* Succeeded: the caller has the message without the field. */
+	*rest = made;
+	*rest_length = used;
 	return 0;
 }
 
@@ -610,6 +736,86 @@ compose_body(
 
 	/* The last line's end. */
 	compose_string(text, "\r\n");
+}
+
+/* Appends the date in UTC (RFC 5322 section 3.3). */
+static void
+compose_date(
+	struct compose_text *text,
+	time_t now)
+{
+	struct tm parts;
+	char line[96];
+
+	(void)gmtime_r(&now, &parts);
+	(void)snprintf(line, sizeof(line), "Date: %s, %d %s %d %02d:%02d:%02d +0000\r\n",
+	    compose_days[parts.tm_wday], parts.tm_mday, compose_months[parts.tm_mon], parts.tm_year + 1900,
+	    parts.tm_hour, parts.tm_min, parts.tm_sec);
+	compose_string(text, line);
+}
+
+/*
+ * Appends the MIME version, the words as UTF-8 text in quoted-printable and,
+ * with files, multipart/mixed around them and each file.
+ */
+static void
+compose_words_and_files(
+	struct compose_text *text,
+	const char *body,
+	const struct ml_attachment *attachments,
+	size_t count,
+	time_t now)
+{
+	char line[ML_TEXT_MAX * 2U];
+	char boundary[96];
+	size_t index;
+
+	/* The MIME version. */
+	boundary[0] = '\0';
+	compose_string(text, "MIME-Version: 1.0\r\n");
+
+	/* A message with files: the parts' boundary, a line no file's base64 or the words' quoted-printable can hold ("=_" starts no such line). */
+	if (count > 0U) {
+		(void)snprintf(boundary, sizeof(boundary), "=_keiland_%lld_%ld_%lu", (long long)now, (long)getpid(), compose_serial);
+		(void)snprintf(line, sizeof(line), "Content-Type: multipart/mixed; boundary=\"%s\"\r\n\r\n", boundary);
+		compose_string(text, line);
+		(void)snprintf(line, sizeof(line), "--%s\r\n", boundary);
+		compose_string(text, line);
+	}
+
+	/* The words: UTF-8 text in quoted-printable. */
+	compose_string(text, "Content-Type: text/plain; charset=utf-8\r\n");
+	compose_string(text, "Content-Transfer-Encoding: quoted-printable\r\n");
+	compose_string(text, "\r\n");
+	compose_body(text, body);
+
+	/* Each file as a part of its own. */
+	for (index = 0; index < count; index++)
+		compose_attachment(text, boundary, &attachments[index]);
+
+	/* The parts' end. */
+	if (count > 0U) {
+		(void)snprintf(line, sizeof(line), "--%s--\r\n", boundary);
+		compose_string(text, line);
+	}
+}
+
+/* A copy of a field's value with its control characters as spaces; NULL: no memory. */
+static char *
+compose_clean(
+	const char *value)
+{
+	char *copy;
+	size_t index;
+
+	copy = strdup(value);
+	if (copy == NULL)
+		return NULL;
+	for (index = 0; copy[index] != '\0'; index++) {
+		if ((unsigned char)copy[index] < 0x20U || copy[index] == 0x7f)
+			copy[index] = ' ';
+	}
+	return copy;
 }
 
 /* Tells whether a text is all ASCII. */

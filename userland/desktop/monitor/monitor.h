@@ -6,13 +6,13 @@
  */
 
 /*
- * The System Monitor (plan/ws134/design.md): the data the screen shows,
- * where it comes from (the source: a simulation, a recorded replay, later
- * the system through libkeiland), the history the graphs draw, the rules
- * that grade the system's state, and the formatting of values.
+ * The System Monitor: the data the screen shows, where it comes from (the
+ * source: a simulation, a recorded replay, later the system through
+ * libkeiland), the history the graphs draw, the rules that grade the system's
+ * state, and the formatting of values.
  *
- * Nothing here touches Wayland or Vulkan, so that the host tests build
- * these parts alone (plan/ws134/tests/host/).
+ * Nothing here touches Wayland or Vulkan, so that the host tests build these
+ * parts alone.
  */
 
 #ifndef MONITOR_H
@@ -36,8 +36,8 @@
 /*
  * The fields of a frame, as bits: which ones the source gave (valid) and
  * which of those are the simulation's stand-ins (simulated).  A simulated
- * field is drawn like any other but never grades the system's state or
- * makes an event (design.md section 1.5).
+ * field is drawn like any other but never grades the system's state or makes
+ * an event.
  */
 #define SM_HAVE_CPU		0x0001U
 #define SM_HAVE_MEMORY		0x0002U
@@ -51,7 +51,7 @@
 #define SM_HAVE_GPU_POWER	0x0200U
 #define SM_HAVE_CPU_FREQUENCY	0x0400U
 
-/* The system's state, from calm to critical (design.md section 3.7). */
+/* The system's state, from calm to critical. */
 enum sm_level {
 	SM_LEVEL_NORMAL,
 	SM_LEVEL_ELEVATED,
@@ -123,9 +123,8 @@ struct sm_frame {
 };
 
 /*
- * The simulation's state: the random generator, the slow waves' phases,
- * the spike in progress, and the injected excursion over a threshold
- * (design.md section 1.6).
+ * The simulation's state: the random generator, the slow waves' phases, the
+ * spike in progress, and the injected excursion over a threshold.
  */
 struct sm_sim {
 	uint64_t seed;
@@ -148,8 +147,8 @@ struct sm_sim {
 };
 
 /*
- * A recording being played: the file's lines, read one frame at a time
- * (plan/ws134/tests/replay/), and whether it ran out.
+ * A recording being played: the file's lines, read one frame at a time, and
+ * whether it ran out.
  */
 struct sm_replay {
 	char *text;
@@ -184,8 +183,8 @@ struct sm_history {
 
 /*
  * The rules' state: how long each condition has held, and the level each
- * reached, so that a level rises after its condition held and falls one
- * step at a time (design.md section 3.7).
+ * reached, so that a level rises after its condition held and falls one step
+ * at a time.
  */
 /* The rules (rules.c), in the order of their levels in struct sm_rules. */
 enum sm_rule {

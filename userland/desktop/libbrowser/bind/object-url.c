@@ -16,8 +16,14 @@
  * it and copies the bytes out.  The tables are per realm; the host asks the
  * window it gives, then the in-process frames below it whose origin that
  * window may reach (an object URL names its Blob for the documents of its own
- * origin only), and objectUrlRecord also searches the page's top window and
- * its reachable frames.
+ * origin only), or, with bind_object_url_bytes_within, the whole tree of a
+ * window above the one asking; objectUrlRecord also searches the page's top
+ * window and its reachable frames.
+ *
+ * What the window does not find is asked of the embedder (bind_worker_calls'
+ * url_get), which keeps copies of the Blobs of windows of other agents: the
+ * prelude gives its own to it (objectUrlPut, objectUrlDrop) once the window
+ * makes a worker or is one.
  *
  * A URL a script points something at is read as the script does it, not as it
  * is carried out: before one that names a Blob is revoked (native
@@ -61,10 +67,16 @@ static int object_url_record_find(struct bind_window *window, const char *url, v
 static int object_url_bytes_ask(struct bind_window *each, void *argument);
 static int object_url_type_ask(struct bind_window *each, void *argument);
 static int object_url_record_ask(struct bind_window *each, void *argument);
+static int object_url_shared(struct bind_window *window, const char *url, struct wb_buffer *bytes, struct wb_buffer *type);
+static int object_url_record_shared(struct vm_realm *realm, const char *url, vm_value *record);
+static int object_url_native_put(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int object_url_native_drop(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int object_url_argument(const vm_value *args, unsigned count, unsigned index, struct wb_buffer *text, int *is_string);
 
 /*
- * Adds the object URL natives (setObjectUrlReader, objectUrlLeaves) to the
- * object the prelude is given.  Returns 0, or the error of making one.
+ * Adds the object URL natives (setObjectUrlReader, objectUrlLeaves,
+ * objectUrlPut, objectUrlDrop) to the object the prelude is given.  Returns
+ * 0, or the error of making one.
  */
 int
 bind_object_url_natives(
@@ -91,6 +103,16 @@ bind_object_url_natives(
 		status = js_builtin_function(realm, "objectUrlLeaves", 1, object_url_native_leaves, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives_value), "objectUrlLeaves", vm_value_cell(function), JS_BUILTIN_METHOD);
+
+	/* objectUrlPut(url, bytes, type) and objectUrlDrop(url): the copy other threads read. */
+	if (status == 0)
+		status = js_builtin_function(realm, "objectUrlPut", 3, object_url_native_put, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives_value), "objectUrlPut", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "objectUrlDrop", 1, object_url_native_drop, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives_value), "objectUrlDrop", vm_value_cell(function), JS_BUILTIN_METHOD);
 
 	/* Gives the slots back. */
 	vm_pin_leave(realm->heap, mark);
@@ -156,7 +178,43 @@ bind_object_url_bytes(
 	question.window = window;
 	question.url = url;
 	question.out = out;
-	return bind_frames_ask(window, object_url_bytes_ask, &question);
+	status = bind_frames_ask(window, object_url_bytes_ask, &question);
+	if (status != ENOENT)
+		return status;
+
+	/* Then what a window of another agent shared. */
+	return object_url_shared(window, url, out, NULL);
+}
+
+/*
+ * Copies the bytes of the Blob an object URL names, as bind_object_url_bytes does, looking in the tables of the tree of
+ * top (top's own first) as the window viewer asks: only the windows viewer may reach, those of its origin, are asked,
+ * also the ones beside or above it.  Returns what bind_object_url_bytes returns.
+ */
+int
+bind_object_url_bytes_within(
+	struct bind_window *viewer,
+	struct bind_window *top,
+	const char *url,
+	struct wb_buffer *out)
+{
+	struct object_url_question question;
+	int reachable;
+	int status;
+
+	/* The top window's own table first, when the asking one may reach it. */
+	reachable = bind_window_reachable(viewer, top);
+	if (reachable) {
+		status = object_url_bytes_of(top, url, out);
+		if (status != ENOENT)
+			return status;
+	}
+
+	/* Then the tables of the frames below the top that are of the asking window's origin. */
+	question.window = viewer;
+	question.url = url;
+	question.out = out;
+	return bind_frames_ask(top, object_url_bytes_ask, &question);
 }
 
 /* Asks one frame's window for the bytes (bind_frames_ask's question); a frame of another origin has none for the asking one. */
@@ -315,7 +373,12 @@ bind_object_url_type(
 	question.window = window;
 	question.url = url;
 	question.out = out;
-	return bind_frames_ask(window, object_url_type_ask, &question);
+	status = bind_frames_ask(window, object_url_type_ask, &question);
+	if (status != ENOENT)
+		return status;
+
+	/* Then what a window of another agent shared. */
+	return object_url_shared(window, url, NULL, out);
 }
 
 /* Asks one frame's window for the type (bind_frames_ask's question), as object_url_bytes_ask does for the bytes. */
@@ -529,6 +592,7 @@ object_url_native_record(
 	UNUSED_PARAMETER(this_value);
 
 	/* Keeps the found record pinned across the search. */
+	record = VM_VALUE_UNDEFINED;
 	vm_pin_local(realm->heap, &record);
 
 	/* Returns null unless given a string URL. */
@@ -546,6 +610,10 @@ object_url_native_record(
 		status = object_url_record_find(window, wb_buffer_string(&url), &record);
 	}
 
+	/* Then what a window of another agent shared. */
+	if (status == ENOENT)
+		status = object_url_record_shared(realm, wb_buffer_string(&url), &record);
+
 	/* Releases the UTF-8 URL buffer. */
 	wb_buffer_release(&url);
 
@@ -560,6 +628,194 @@ object_url_native_record(
 	/* Succeeded: returns the [bytes, type] record. */
 	*result = record;
 	return 0;
+}
+
+/*
+ * Appends the bytes and the type (either buffer may be NULL) of the Blob a
+ * window of another agent gave for an object URL of the asking window's
+ * origin.  Returns 0; ENOENT when none did; or ENOMEM.
+ */
+static int
+object_url_shared(
+	struct bind_window *window,
+	const char *url,
+	struct wb_buffer *bytes,
+	struct wb_buffer *type)
+{
+	struct wb_buffer before;
+	const char *fragment;
+	int status;
+
+	/* A window that reaches no other has none. */
+	if (window->detached || window->host.worker == NULL || window->host.worker->url_get == NULL)
+		return ENOENT;
+
+	/* A fragment is not part of the name the Blob has. */
+	wb_buffer_init(&before);
+	fragment = strchr(url, '#');
+	if (fragment != NULL) {
+		status = wb_buffer_append(&before, url, (size_t)(fragment - url));
+		if (status != 0) {
+			wb_buffer_release(&before);
+			return status;
+		}
+		url = wb_buffer_string(&before);
+	}
+
+	/* The embedder's copy. */
+	status = window->host.worker->url_get(window->host.worker_context, window, url, bytes, type);
+	wb_buffer_release(&before);
+	return status;
+}
+
+/* Makes the [Uint8Array, type] record of a Blob another agent gave (*record is pinned by caller).  ENOENT when none did. */
+static int
+object_url_record_shared(
+	struct vm_realm *realm,
+	const char *url,
+	vm_value *record)
+{
+	struct wb_buffer bytes;
+	struct wb_buffer type;
+	struct vm_string *string;
+	vm_value kept[2];
+	size_t mark;
+	int status;
+
+	/* The copy of the bytes and the type. */
+	wb_buffer_init(&bytes);
+	wb_buffer_init(&type);
+	status = object_url_shared(bind_window_of(realm), url, &bytes, &type);
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	kept[0] = VM_VALUE_UNDEFINED;
+	kept[1] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, kept, 2U);
+
+	/* The record's two members, then the record. */
+	if (status == 0)
+		status = js_typed_uint8_from(realm, bytes.data, bytes.length, &kept[0]);
+	if (status == 0) {
+		string = vm_string_from_utf8(realm->heap, wb_buffer_string(&type), type.length);
+		if (string == NULL)
+			status = ENOMEM;
+		else
+			kept[1] = vm_value_cell(string);
+	}
+	if (status == 0)
+		status = js_builtin_array(realm, kept, 2, record);
+	wb_buffer_release(&type);
+	wb_buffer_release(&bytes);
+	return vm_pin_return(realm->heap, mark, status);
+}
+
+/* objectUrlPut(url, bytes, type): gives the embedder a copy of the Blob an object URL names, for other threads. */
+static int
+object_url_native_put(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct wb_buffer url;
+	struct wb_buffer type;
+	unsigned char *bytes;
+	size_t length;
+	int url_string;
+	int type_string;
+	int typed;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* A window that reaches no other, or a frame that is gone, shares nothing. */
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	if (window->detached || window->host.worker == NULL || window->host.worker->url_put == NULL)
+		return 0;
+
+	/* The URL and the type, copied out of the heap before the bytes are looked at. */
+	wb_buffer_init(&url);
+	wb_buffer_init(&type);
+	url_string = 0;
+	type_string = 0;
+	status = object_url_argument(args, count, 0, &url, &url_string);
+	if (status == 0)
+		status = object_url_argument(args, count, 2, &type, &type_string);
+
+	/* The bytes, given away at once: nothing that may collect comes between. */
+	bytes = NULL;
+	length = 0U;
+	if (status == 0 && url_string && type_string) {
+		typed = js_typed_bytes(js_argument(args, count, 1), &bytes, &length);
+		if (typed)
+			status = window->host.worker->url_put(window->host.worker_context, window, wb_buffer_string(&url), bytes, length,
+			    wb_buffer_string(&type));
+	}
+	wb_buffer_release(&type);
+	wb_buffer_release(&url);
+
+	/* The URL still works here when it cannot be shared. */
+	if (status == EAGAIN || status == ENOMEM) {
+		bind_console(window, BIND_CONSOLE_WARN, "An object URL cannot be read by other threads: too many bytes are shared already.");
+		status = 0;
+	}
+	return status;
+}
+
+/* objectUrlDrop(url): lets go of the embedder's copy. */
+static int
+object_url_native_drop(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct wb_buffer url;
+	int is_string;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* A window that reaches no other shared nothing. */
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	if (window->host.worker == NULL || window->host.worker->url_drop == NULL)
+		return 0;
+
+	/* The URL. */
+	wb_buffer_init(&url);
+	is_string = 0;
+	status = object_url_argument(args, count, 0, &url, &is_string);
+	if (status == 0 && is_string)
+		window->host.worker->url_drop(window->host.worker_context, window, wb_buffer_string(&url));
+	wb_buffer_release(&url);
+	return status;
+}
+
+/* Copies an argument that is a string into UTF-8; *is_string says whether it is one. */
+static int
+object_url_argument(
+	const vm_value *args,
+	unsigned count,
+	unsigned index,
+	struct wb_buffer *text,
+	int *is_string)
+{
+	vm_value argument;
+	int status;
+
+	argument = js_argument(args, count, index);
+	*is_string = vm_value_is_string(argument);
+	if (!*is_string)
+		return 0;
+	status = vm_string_to_utf8((const struct vm_string *)vm_value_as_cell(argument), text);
+	return status;
 }
 
 /* setObjectUrlReader(function): the function bind_object_url_bytes and bind_object_url_type call (url, what). */

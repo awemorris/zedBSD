@@ -244,6 +244,13 @@ struct disk {
 	uint64_t d_flush_failed_at;
 	unsigned d_flush_failures;
 	/*
+	 * On a leaf, how many failed flushes may have lost writes the device had
+	 * taken (0: none, and never 0 again while the disk is there), and the
+	 * writes the last good flush covered.  d_lock.
+	 */
+	volatile unsigned d_flush_lost;
+	uint64_t d_flush_covered;
+	/*
 	 * Where the last buf_sync pass of this disk stopped for lack of time,
 	 * and the block after the first line of metadata it failed to write
 	 * (0: none).  The buffer cache's dirty-index guard.
@@ -271,6 +278,18 @@ struct disk {
 	char d_identity_label[DISK_IDENTITY_TEXT_MAX];
 	char d_identity_partuuid[DISK_IDENTITY_TEXT_MAX];
 	char d_identity_partlabel[DISK_IDENTITY_TEXT_MAX];
+
+	/*
+	 * The names of the hardware, which the driver of a whole disk writes
+	 * with disk_set_identity() before disk_create() and which never change
+	 * afterwards: the bytes the device reported, cut to fit and always
+	 * ending in a NUL.  d_table is the kind of partition table the last
+	 * scan found, "" for none; the registry lock protects it.
+	 */
+	char d_vendor[12];
+	char d_model[48];
+	char d_serial[32];
+	char d_table[8];
 	struct disk *d_next;
 
 	/*
@@ -339,9 +358,30 @@ struct bio {
 };
 
 void disk_set_stats_kind(struct disk *disk, uint32_t kind);
+
+/*
+ * The names of a disk's hardware, as raw bytes with their lengths; a NULL
+ * text leaves a field empty.  Longer texts are cut.
+ */
+struct disk_identity {
+	const void *vendor;
+	size_t vendor_length;
+	const void *model;
+	size_t model_length;
+	const void *serial;
+	size_t serial_length;
+};
+
+/* Names a disk's hardware before disk_create(). */
+void disk_set_identity(struct disk *disk, const struct disk_identity *identity);
+
+/* Records what partition table a scan found on a disk ("gpt", "dos"), "" for none. */
+void disk_set_table(struct disk *disk, const char *table);
 #ifndef KERN_HEADER_DRIVER_ONLY
 /* Transfers, claims and ranges; kernel only. */
 int disk_stats_copy(void *output, size_t capacity, size_t *needed);
+/* Copies the kind of partition table recorded on a disk, "" for none. */
+void disk_copy_table(const struct disk *disk, char *table, size_t size);
 
 int disk_write_context(struct disk *disk, uint64_t block, uint32_t count, const void *data, const struct io_context *context);
 int disk_write_filesystem_context(struct disk *disk, uint64_t block, uint32_t count, const void *data, const struct io_context *context);
@@ -528,9 +568,21 @@ disk_count(void);
 unsigned
 disk_inflight_count(void);
 
+struct system_block_info;
+
 struct disk *
 disk_at(
 	unsigned index);
+
+struct disk *
+disk_at_generation(
+	unsigned index,
+	uint32_t *generation);
+
+int
+block_table_describe(
+	const struct system_block_info *request,
+	struct system_block_info *response);
 
 /*
  * Collects referenced pointers to up to capacity live disks in registration
@@ -608,6 +660,37 @@ bio_wait(
 
 int
 bio_flush(
+	struct disk *disk);
+
+/* Flushes as bio_flush() does, but answers for this flush only. */
+int
+bio_flush_device(
+	struct disk *disk);
+
+/*
+ * Notes a flush the driver made by itself, and that failed.  A driver calls
+ * it before the next flush of the disk can be given: a flush that succeeds
+ * in between covers the writes this one lost, and the loss is not counted.
+ */
+void
+disk_flush_failed(
+	struct disk *disk,
+	int error);
+
+/*
+ * Notes a flush the driver made by itself, and that worked: a later failure
+ * does not count the writes it made safe.  It covers the writes completed
+ * when it is called, so a driver may call it only if no write has reached the
+ * device since before the flush was given to it, as when the driver still
+ * holds the port or takes no request.
+ */
+void
+disk_flush_succeeded(
+	struct disk *disk);
+
+/* Counts the failed flushes that may have lost writes of the disk's device. */
+unsigned
+disk_flush_lost(
 	struct disk *disk);
 
 /*
@@ -694,6 +777,11 @@ disk_resolve_range(
 
 int
 disk_sync(
+	struct disk *disk);
+
+/* Syncs as disk_sync() does, but answers for this sync's writes only. */
+int
+disk_sync_device(
 	struct disk *disk);
 #endif
 

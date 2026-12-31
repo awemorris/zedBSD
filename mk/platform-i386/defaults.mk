@@ -188,6 +188,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	objcopy \
 	od \
 	passkey-fido2 \
+	passkey-tpm \
 	passkey \
 	passwd \
 	paste \
@@ -255,6 +256,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	unget \
 	uniq \
 	unlink \
+	unzip \
 	useradd \
 	userdel \
 	usermod \
@@ -276,6 +278,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	accountd \
 	browser \
 	calendar \
+	calendarsync \
 	files \
 	imageview \
 	ime \
@@ -300,6 +303,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	libwayland \
 	libwoff \
 	mailer \
+	mailsync \
 	mediastorage \
 	monitor \
 	music \

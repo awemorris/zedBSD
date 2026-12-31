@@ -2390,7 +2390,6 @@ local_slot(
 	if (symbol->attrs.aligned > align)
 		align = symbol->attrs.aligned;
 
-	align = frame_slot_align(gen, align);
 	number = ir_slot_new(gen->func, size, align, symbol->name);
 	symbol->slot = number + 1;
 

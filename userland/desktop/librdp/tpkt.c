@@ -41,6 +41,8 @@ rdp_dimensions_valid(
 	/* Rejects values below the minimum or above the maximum side length. */
 	if (width < RDP_MIN_DIMENSION || width > RDP_MAX_DIMENSION)
 		return 0;
+
+	/* Rejects a height out of range. */
 	if (height < RDP_MIN_DIMENSION || height > RDP_MAX_DIMENSION)
 		return 0;
 
@@ -85,6 +87,8 @@ rdp_buf_wipe(
 	/* The capacity, not the length: the secret may lie past the used bytes. */
 	if (buf->data != NULL)
 		OPENSSL_cleanse(buf->data, buf->cap);
+
+	/* Frees the storage once it is erased. */
 	rdp_buf_free(buf);
 }
 
@@ -127,6 +131,8 @@ rdp_buf_reserve(
 			new_cap = RDP_MAX_PDU_SIZE;
 			break;
 		}
+
+		/* Doubles the capacity. */
 		new_cap *= 2U;
 	}
 
@@ -134,6 +140,8 @@ rdp_buf_reserve(
 	new_data = (uint8_t *)realloc(buf->data, new_cap);
 	if (new_data == NULL)
 		return RDP_ERR_NOMEM;
+
+	/* Keeps the grown array. */
 	buf->data = new_data;
 	buf->cap = new_cap;
 
@@ -503,6 +511,8 @@ rdp_stream_next_packet(
 		/* Waits until the full TPKT frame has arrived. */
 		if (rx->len < total_len)
 			return RDP_ERR_SHORT;
+
+		/* Describes the frame as a TPKT one. */
 		pkt->is_fastpath = 0;
 		pkt->event_count = 0;
 		pkt->payload = rx->data + TPKT_HDR_LEN;
@@ -529,6 +539,8 @@ rdp_stream_next_packet(
 	} else {
 		if (rx->len < 3U)
 			return RDP_ERR_SHORT;
+
+		/* Joins the two length bytes. */
 		total_len = (((size_t)(b1 & 0x7FU)) << 8) | (size_t)rx->data[2];
 		hdr_len = 3U;
 	}
@@ -546,9 +558,13 @@ rdp_stream_next_packet(
 	if (num_events == 0U) {
 		if (total_len < hdr_len + 1U)
 			return RDP_ERR_PROTO;
+
+		/* Takes the count from the byte after the length. */
 		num_events = rx->data[hdr_len];
 		hdr_len += 1U;
 	}
+
+	/* Describes the Fast-Path packet. */
 	pkt->is_fastpath = 1;
 	pkt->event_count = num_events;
 	pkt->payload = rx->data + hdr_len;
@@ -556,6 +572,81 @@ rdp_stream_next_packet(
 	*consumed = total_len;
 
 	/* Succeeded: complete Fast-Path packet extracted. */
+	return RDP_OK;
+}
+
+/*
+ * Extracts one complete TPKT or Fast-Path output packet that a server sent.
+ *
+ * A Fast-Path output header has no event count: its length, one or two bytes,
+ * follows the first byte, whose two low bits are zero; the other bits carry
+ * flags that are not read.  The payload is what follows the length.
+ */
+int
+rdp_stream_next_from_server(
+	struct rdp_buf *rx,
+	struct rdp_packet *pkt,
+	size_t *consumed)
+{
+	uint8_t b0;
+	uint8_t b1;
+	size_t total_len;
+	size_t hdr_len;
+	int error;
+
+	/* Waits for the first byte. */
+	if (rx->len == 0U)
+		return RDP_ERR_SHORT;
+
+	/* A TPKT frame is read as the other side reads it. */
+	b0 = rx->data[0];
+	if (b0 == TPKT_VERSION) {
+		error = rdp_stream_next_packet(rx, pkt, consumed);
+		if (error != RDP_OK)
+			return error;
+
+		/* Succeeded with that frame. */
+		return RDP_OK;
+	}
+
+	/* Refuses another action. */
+	if ((b0 & 0x03U) != 0x00U)
+		return RDP_ERR_PROTO;
+
+	/* The length, of one or two bytes. */
+	if (rx->len < 2U)
+		return RDP_ERR_SHORT;
+
+	/* Reads the length's first byte. */
+	b1 = rx->data[1];
+	if ((b1 & 0x80U) == 0U) {
+		total_len = (size_t)b1;
+		hdr_len = 2U;
+	} else {
+		if (rx->len < 3U)
+			return RDP_ERR_SHORT;
+
+		/* Joins the two length bytes. */
+		total_len = (((size_t)(b1 & 0x7FU)) << 8) | (size_t)rx->data[2];
+		hdr_len = 3U;
+	}
+
+	/* Refuses a length shorter than its header or too large. */
+	if (total_len < hdr_len || total_len > RDP_MAX_PDU_SIZE)
+		return RDP_ERR_PROTO;
+
+	/* Waits for the whole packet. */
+	if (rx->len < total_len)
+		return RDP_ERR_SHORT;
+
+	/* Describes the Fast-Path output packet. */
+	pkt->is_fastpath = 1;
+	pkt->event_count = 0U;
+	pkt->payload = rx->data + hdr_len;
+	pkt->payload_len = total_len - hdr_len;
+	*consumed = total_len;
+
+	/* Succeeded: complete Fast-Path output packet extracted. */
 	return RDP_OK;
 }
 
@@ -580,9 +671,13 @@ rdp_tpkt_wrap(
 	error = rdp_buf_append_u8(out, (uint8_t)TPKT_VERSION);
 	if (error != RDP_OK)
 		return error;
+
+	/* Writes the reserved byte. */
 	error = rdp_buf_append_u8(out, 0x00U);
 	if (error != RDP_OK)
 		return error;
+
+	/* Writes the frame length, header included. */
 	error = rdp_buf_append_u16_be(out, (uint16_t)total);
 	if (error != RDP_OK)
 		return error;
@@ -614,15 +709,23 @@ rdp_x224_encode_cr(
 	error = rdp_buf_append_u8(&tpdu, 14U);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Writes the TPDU code. */
 	error = rdp_buf_append_u8(&tpdu, X224_TPDU_CR);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Writes the destination reference, zero. */
 	error = rdp_buf_append_u16_be(&tpdu, 0U);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Writes the source reference, zero. */
 	error = rdp_buf_append_u16_be(&tpdu, 0U);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Writes the class, zero. */
 	error = rdp_buf_append_u8(&tpdu, 0U);
 	if (error != RDP_OK)
 		goto fail;
@@ -631,12 +734,18 @@ rdp_x224_encode_cr(
 	error = rdp_buf_append_u8(&tpdu, X224_NEG_TYPE_REQ);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Writes the negotiation flags, zero. */
 	error = rdp_buf_append_u8(&tpdu, 0U);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Writes the length of the negotiation record. */
 	error = rdp_buf_append_u16_le(&tpdu, X224_NEG_LEN);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Writes the protocols asked for. */
 	error = rdp_buf_append_u32_le(&tpdu, requested_protocols);
 	if (error != RDP_OK)
 		goto fail;
@@ -645,12 +754,15 @@ rdp_x224_encode_cr(
 	error = rdp_tpkt_wrap(out, tpdu.data, tpdu.len);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Releases the TPDU buffer. */
 	rdp_buf_free(&tpdu);
 
 	/* Succeeded: X.224 Connection Request encoded. */
 	return RDP_OK;
 
 fail:
+	/* Releases the TPDU buffer and reports the failure. */
 	rdp_buf_free(&tpdu);
 	return error;
 }
@@ -673,15 +785,23 @@ rdp_x224_encode_cc(
 	error = rdp_buf_append_u8(&tpdu, 14U);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Writes the TPDU code. */
 	error = rdp_buf_append_u8(&tpdu, X224_TPDU_CC);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Writes the destination reference, zero. */
 	error = rdp_buf_append_u16_be(&tpdu, 0U);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Writes the source reference. */
 	error = rdp_buf_append_u16_be(&tpdu, 0x1234U);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Writes the class, zero. */
 	error = rdp_buf_append_u8(&tpdu, 0U);
 	if (error != RDP_OK)
 		goto fail;
@@ -690,12 +810,18 @@ rdp_x224_encode_cc(
 	error = rdp_buf_append_u8(&tpdu, X224_NEG_TYPE_RSP);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Writes the negotiation flags, zero. */
 	error = rdp_buf_append_u8(&tpdu, 0U);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Writes the length of the negotiation record. */
 	error = rdp_buf_append_u16_le(&tpdu, X224_NEG_LEN);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Writes the protocol chosen. */
 	error = rdp_buf_append_u32_le(&tpdu, selected_protocol);
 	if (error != RDP_OK)
 		goto fail;
@@ -704,12 +830,15 @@ rdp_x224_encode_cc(
 	error = rdp_tpkt_wrap(out, tpdu.data, tpdu.len);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Releases the TPDU buffer. */
 	rdp_buf_free(&tpdu);
 
 	/* Succeeded: X.224 Connection Confirm encoded. */
 	return RDP_OK;
 
 fail:
+	/* Releases the TPDU buffer and reports the failure. */
 	rdp_buf_free(&tpdu);
 	return error;
 }
@@ -735,9 +864,13 @@ rdp_x224_encode_dt(
 	error = rdp_buf_append_u8(out, (uint8_t)TPKT_VERSION);
 	if (error != RDP_OK)
 		return error;
+
+	/* Writes the reserved byte. */
 	error = rdp_buf_append_u8(out, 0x00U);
 	if (error != RDP_OK)
 		return error;
+
+	/* Writes the frame length, header included. */
 	error = rdp_buf_append_u16_be(out, (uint16_t)total);
 	if (error != RDP_OK)
 		return error;
@@ -746,9 +879,13 @@ rdp_x224_encode_dt(
 	error = rdp_buf_append_u8(out, 0x02U);
 	if (error != RDP_OK)
 		return error;
+
+	/* Writes the TPDU code of data. */
 	error = rdp_buf_append_u8(out, X224_TPDU_DT);
 	if (error != RDP_OK)
 		return error;
+
+	/* Writes the end-of-TSDU mark. */
 	error = rdp_buf_append_u8(out, 0x80U);
 	if (error != RDP_OK)
 		return error;
@@ -786,6 +923,9 @@ rdp_x224_decode(
 	const uint8_t *var_data;
 	size_t var_len;
 	size_t i;
+	size_t rest;
+	int cookie;
+	int differs;
 	int error;
 
 	/* Initializes the reader and clears output fields. */
@@ -798,18 +938,28 @@ rdp_x224_decode(
 	error = rdp_read_u8(&r, &li);
 	if (error != RDP_OK)
 		return error;
+
+	/* Reads the TPDU code. */
 	error = rdp_read_u8(&r, &code);
 	if (error != RDP_OK)
 		return error;
+
+	/* Reports the code to the caller. */
 	neg->tpdu_code = code;
 
 	/* Handles X.224 Data TPDU by returning the trailing MCS slice. */
 	if (code == X224_TPDU_DT) {
-		if (li < 2U || rdp_reader_rem(&r) < (size_t)(li - 1U))
+		/* The length indicator counts the code, so it must leave that many bytes. */
+		rest = rdp_reader_rem(&r);
+		if (li < 2U || rest < (size_t)(li - 1U))
 			return RDP_ERR_PROTO;
+
+		/* Skips what is left of the header. */
 		error = rdp_skip_bytes(&r, (size_t)(li - 1U));
 		if (error != RDP_OK)
 			return error;
+
+		/* Points the caller at the data. */
 		*dt_payload = r.data + r.pos;
 		*dt_len = rdp_reader_rem(&r);
 
@@ -825,9 +975,13 @@ rdp_x224_decode(
 	error = rdp_read_u16_be(&r, &dst_ref);
 	if (error != RDP_OK)
 		return error;
+
+	/* Reads the source reference. */
 	error = rdp_read_u16_be(&r, &src_ref);
 	if (error != RDP_OK)
 		return error;
+
+	/* Reads the class option. */
 	error = rdp_read_u8(&r, &cls);
 	if (error != RDP_OK)
 		return error;
@@ -840,19 +994,31 @@ rdp_x224_decode(
 	var_len = rdp_reader_rem(&r);
 	if (var_len == 0)
 		return RDP_OK;
+
+	/* Takes the variable part. */
 	error = rdp_read_bytes(&r, &var_data, var_len);
 	if (error != RDP_OK)
 		return error;
 
-	/* Skips optional Cookie: ...\r\n prefix present in CR packets. */
+	/* Looks for the optional Cookie line that a Connection Request may carry. */
+	cookie = 0;
+	if (code == X224_TPDU_CR && var_len >= 7U) {
+		differs = memcmp(var_data, "Cookie:", 7U);
+		if (differs == 0)
+			cookie = 1;
+	}
+
+	/* Skips the Cookie line up to its CR LF. */
 	i = 0;
-	if (code == X224_TPDU_CR && var_len >= 7U &&
-	    memcmp(var_data, "Cookie:", 7U) == 0) {
+	if (cookie != 0) {
 		while (i + 1U < var_len) {
+			/* Ends after the line's CR LF. */
 			if (var_data[i] == '\r' && var_data[i + 1U] == '\n') {
 				i += 2U;
 				break;
 			}
+
+			/* Moves on by one byte. */
 			i++;
 		}
 	}
@@ -863,17 +1029,27 @@ rdp_x224_decode(
 		error = rdp_read_u8(&r, &neg_type);
 		if (error != RDP_OK)
 			return error;
+
+		/* Reads the negotiation flags. */
 		error = rdp_read_u8(&r, &neg_flags);
 		if (error != RDP_OK)
 			return error;
+
+		/* Reads the record length. */
 		error = rdp_read_u16_le(&r, &neg_len);
 		if (error != RDP_OK)
 			return error;
+
+		/* Reads the protocols. */
 		error = rdp_read_u32_le(&r, &protos);
 		if (error != RDP_OK)
 			return error;
+
+		/* Refuses a record of the wrong length. */
 		if (neg_len != X224_NEG_LEN)
 			return RDP_ERR_PROTO;
+
+		/* Reports the negotiation to the caller. */
 		neg->neg_type = neg_type;
 		neg->neg_flags = neg_flags;
 		neg->protocols = protos;

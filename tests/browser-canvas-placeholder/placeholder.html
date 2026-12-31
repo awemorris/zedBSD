@@ -1,0 +1,26 @@
+<!DOCTYPE html><body><script>
+const T=(n,v)=>console.log('TT '+n+': '+v),E=(n,f)=>{try{const v=f();T(n,v&&typeof v==='object'?v.constructor.name:v)}catch(e){T(n,e.name)}};
+const el=(w,h)=>{const c=document.createElement('canvas');if(w!==undefined){c.width=w;c.height=h}document.body.append(c);return c};
+const px=(s,x=1,y=1)=>{const c=document.createElement('canvas');c.width=c.height=80;const g=c.getContext('2d');try{g.drawImage(s,0,0)}catch(e){return e.name}return [...g.getImageData(x,y,1,1).data].join(',')};
+const size=c=>{const r=c.getBoundingClientRect();return c.width+'x'+c.height+' box '+r.width+'x'+r.height+' attr '+c.getAttribute('width')+'x'+c.getAttribute('height')};
+const frame=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>setTimeout(r,30))));
+const fill=(g,c)=>{g.fillStyle=c;g.fillRect(0,0,500,500)};
+onload=async()=>{
+const c=el(20,10),o=c.transferControlToOffscreen();T('made',o.constructor.name+' '+o.width+'x'+o.height);
+E('again',()=>c.transferControlToOffscreen());E('getContext',()=>c.getContext('2d'));E('getContext unknown',()=>c.getContext('nothing'));E('width set',()=>{c.width=20});E('height set',()=>{c.height=5});T('kept',size(c));
+const d=el(5,5);d.getContext('2d');E('after a context',()=>d.transferControlToOffscreen());const u=el();E('unknown first',()=>u.getContext('nothing'));E('then',()=>u.transferControlToOffscreen());T('default',u.width+'x'+u.height);
+T('empty',px(c));const g=o.getContext('2d');fill(g,'red');T('same task',px(c));await Promise.resolve();T('microtask',px(c));await frame();T('later',px(c));
+c.setAttribute('width',40);T('attribute',size(c)+' '+px(c)+' '+px(c,25,5)+' offscreen '+o.width);await frame();T('attribute later',size(c)+' '+px(c)+' '+px(c,25,5));
+fill(g,'blue');await frame();T('drawn after it',size(c)+' '+px(c)+' '+px(c,25,5));
+o.width=30;T('resized',size(c)+' '+px(c));await frame();T('resized later',size(c)+' '+px(c));fill(g,'lime');await frame();T('resized drawn',size(c)+' '+px(c)+' '+px(c,25,5));
+const b=o.transferToImageBitmap();T('taken',b.width+'x'+b.height);await frame();T('after the taking',px(c));fill(g,'red');await frame();T('drawn again',px(c));
+T('url',c.toDataURL().length>50);const m=await createImageBitmap(c);T('bitmap',m.width+'x'+m.height+' '+px(m));await new Promise(r=>c.toBlob(b=>{T('blob',b&&b.type);r()}));
+const n=c.cloneNode();T('clone',size(n)+' '+px(n));E('clone context',()=>n.getContext('2d'));
+const w=document.createElement('canvas');w.width=8;w.height=8;const wo=w.transferControlToOffscreen(),wg=wo.getContext('2d');fill(wg,'red');await frame();T('not in the document',px(w));document.body.append(w);await frame();T('put in',px(w));
+const h=el(8,8);h.style.display='none';const hg=h.transferControlToOffscreen().getContext('2d');fill(hg,'blue');await frame();T('not displayed',px(h));h.style.display='';await frame();T('displayed',px(h));
+const z=el(0,10),zo=z.transferControlToOffscreen();T('zero',zo.width+'x'+zo.height);E('zero url',()=>z.toDataURL());
+const r=el(12,12),ro=r.transferControlToOffscreen(),rg=ro.getContext('bitmaprenderer');const t=new OffscreenCanvas(6,6);fill(t.getContext('2d'),'red');rg.transferFromImageBitmap(t.transferToImageBitmap());await frame();T('renderer',size(r)+' '+px(r)+' '+px(r,9,9));
+const s=el(6,6),so=s.transferControlToOffscreen();so.width=9;await frame();T('size without a context',size(s));
+const q=el(6,6),qo=q.transferControlToOffscreen();const ch=new MessageChannel();const got=new Promise(r=>ch.port2.onmessage=e=>r(e.data));ch.port1.postMessage(qo,[qo]);T('transferred',qo.width+'x'+qo.height);E('transferred context',()=>qo.getContext('2d'));const qn=await got;T('arrived',qn.width+'x'+qn.height);fill(qn.getContext('2d'),'red');await frame();T('drawn from there',px(q));
+const k=el(6,6),ko=k.transferControlToOffscreen();ko.getContext('2d');E('transfer with a context',()=>{structuredClone(ko,{transfer:[ko]})});
+T('commit',typeof g.commit);T('done',1)}</script>

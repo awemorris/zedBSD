@@ -44,14 +44,14 @@ static struct vm_promise_job *promise_job_create(struct vm_realm *realm, uint32_
 static int promise_resolve_with(struct vm_realm *realm, vm_value promise, vm_value resolution);
 static int promise_settle(struct vm_realm *realm, vm_value promise, uint32_t state, vm_value value);
 static int promise_add_job(struct vm_realm *realm, struct vm_promise *promise, struct vm_promise_job *job);
-static int promise_run_reaction(struct vm_realm *realm, struct vm_promise_job *job, vm_value argument);
-static int promise_run_thenable(struct vm_realm *realm, struct vm_promise_job *job, vm_value argument);
+static int promise_run_reaction_covered(struct vm_cover cover, struct vm_realm *realm, struct vm_promise_job *job, vm_value argument);
+static int promise_run_thenable_covered(struct vm_cover cover, struct vm_realm *realm, struct vm_promise_job *job, vm_value argument);
 static int promise_resolve_function(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int promise_reject_function(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /* The cell type of promises: objects that also hold their result and their reactions. */
 const struct vm_cell_type vm_promise_type = {
-	"promise", promise_trace, NULL, VM_CELL_SIZED
+	"promise", promise_trace, NULL, VM_CELL_SIZED | VM_CELL_OBJECT
 };
 
 /* The cell type of a promise's jobs: they hold their handlers, the promise they settle and the run they resume. */
@@ -154,6 +154,37 @@ vm_promise_state(
 }
 
 /*
+ * Tells whether anything handles a promise's rejection.
+ */
+int
+vm_promise_handled(
+	vm_value promise)
+{
+	struct vm_promise *object;
+
+	/* A reaction added to it, or an await of it, handles it. */
+	object = vm_promise_of(promise);
+	return object->handled != 0U;
+}
+
+/*
+ * Records that a window told of a promise's rejection as unhandled.  A
+ * handler added later is then told of to that window (window is its number,
+ * vm_heap_rejection_number).
+ */
+void
+vm_promise_reported(
+	vm_value promise,
+	uint32_t window)
+{
+	struct vm_promise *object;
+
+	/* A plain number: the collector looks at nothing of it. */
+	object = vm_promise_of(promise);
+	object->reported = window;
+}
+
+/*
  * Makes the pair of resolving functions of a promise (what a Promise
  * executor receives): the first call of either settles or resolves the
  * promise, and every later call does nothing.
@@ -166,12 +197,14 @@ vm_promise_resolving_functions(
 	vm_value *reject)
 {
 	struct promise_record *record;
+	vm_value shared;
 	size_t mark;
 	struct vm_function *function;
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(realm->heap);
 	vm_pin_argument(realm->heap, &promise);
+	vm_pin_local(realm->heap, &shared);
 
 	/* The record the two share. */
 	record = vm_heap_alloc(realm->heap, &promise_record_type, sizeof(*record));
@@ -179,21 +212,22 @@ vm_promise_resolving_functions(
 		return vm_pin_return(realm->heap, mark, ENOMEM);
 	record->promise = promise;
 	record->already_resolved = 0;
+	shared = vm_value_cell(record);
 
 	/* The resolve function. */
 	function = vm_function_create_native(realm, "", 1, promise_resolve_function);
 	if (function == NULL)
 		return vm_pin_return(realm->heap, mark, ENOMEM);
-	function->data = vm_value_cell(record);
-	vm_heap_barrier(realm->heap, &function->object.cell, record);
+	function->data = shared;
+	vm_heap_barrier_value(realm->heap, &function->object.cell, shared);
 	*resolve = vm_value_cell(function);
 
 	/* The reject function. */
 	function = vm_function_create_native(realm, "", 1, promise_reject_function);
 	if (function == NULL)
 		return vm_pin_return(realm->heap, mark, ENOMEM);
-	function->data = vm_value_cell(record);
-	vm_heap_barrier(realm->heap, &function->object.cell, record);
+	function->data = shared;
+	vm_heap_barrier_value(realm->heap, &function->object.cell, shared);
 	*reject = vm_value_cell(function);
 
 	/* Succeeded: the pair. */
@@ -467,6 +501,24 @@ vm_promise_run_job(
 	vm_value job_value,
 	vm_value argument)
 {
+	int status;
+
+	/* Runs without a cover. */
+	status = vm_promise_run_job_covered(VM_COVER_NONE, realm, job_value, argument);
+	return status;
+}
+
+/*
+ * Runs a promise's job as vm_promise_run_job does, for C code that has a
+ * cover (vm/gc.h).
+ */
+int
+vm_promise_run_job_covered(
+	struct vm_cover cover,
+	struct vm_realm *realm,
+	vm_value job_value,
+	vm_value argument)
+{
 	struct vm_promise_job *job;
 	int how;
 	int status;
@@ -479,7 +531,7 @@ vm_promise_run_job(
 		how = VM_RESUME_NEXT;
 		if (job->rejected)
 			how = VM_RESUME_THROW;
-		status = vm_generator_continue(realm, job->generator, argument, how);
+		status = vm_generator_continue_covered(cover, realm, job->generator, argument, how);
 		break;
 	case VM_JOB_ASYNC_GEN_RETURN:
 		/* An async generator's return value settled: its request completes with it. */
@@ -490,10 +542,10 @@ vm_promise_run_job(
 		status = vm_async_unwrap_run(realm, job, argument);
 		break;
 	case VM_JOB_THENABLE:
-		status = promise_run_thenable(realm, job, argument);
+		status = promise_run_thenable_covered(cover, realm, job, argument);
 		break;
 	default:
-		status = promise_run_reaction(realm, job, argument);
+		status = promise_run_reaction_covered(cover, realm, job, argument);
 		break;
 	}
 
@@ -506,21 +558,30 @@ vm_promise_run_job(
 }
 
 /*
- * Marks the promises of a realm's list of rejections (the realm's tracer
- * calls this).
+ * Marks the promises and sources of a realm's records of rejections, those
+ * of the checkpoint and those left for the host (the realm's tracer calls
+ * this).
  */
 void
 vm_promise_trace_rejections(
 	struct vm_heap *heap,
 	struct vm_realm *realm)
 {
-	vm_value *promise;
+	struct vm_rejection *record;
 	size_t index;
 
-	/* Each promise rejected while unhandled. */
+	/* Each record the checkpoint takes. */
 	for (index = 0; index < realm->rejections.count; index++) {
-		promise = wb_vector_at(&realm->rejections, index);
-		vm_heap_visit_value(heap, promise);
+		record = wb_vector_at(&realm->rejections, index);
+		vm_heap_visit_value(heap, &record->promise);
+		vm_heap_visit_value(heap, &record->source);
+	}
+
+	/* Each record left for the host. */
+	for (index = 0; index < realm->notices.count; index++) {
+		record = wb_vector_at(&realm->notices, index);
+		vm_heap_visit_value(heap, &record->promise);
+		vm_heap_visit_value(heap, &record->source);
 	}
 }
 
@@ -565,6 +626,7 @@ promise_job_trace(
 	vm_visit_value(visitor, &job->derived);
 	vm_visit_value(visitor, &job->resolve);
 	vm_visit_value(visitor, &job->reject);
+	vm_visit_value(visitor, &job->task_state);
 
 	/* The async function's run. */
 	if (job->generator != NULL)
@@ -608,6 +670,7 @@ promise_job_create(
 	job->derived = VM_VALUE_UNDEFINED;
 	job->resolve = VM_VALUE_EMPTY;
 	job->reject = VM_VALUE_EMPTY;
+	job->task_state = VM_VALUE_UNDEFINED;
 
 	/* Succeeded: the job. */
 	return job;
@@ -724,7 +787,7 @@ promise_settle(
 	for (job = object->first; job != NULL; job = job->next) {
 		if (state == VM_PROMISE_REJECTED)
 			job->rejected = 1;
-		status = vm_enqueue_job_from(realm, vm_value_cell(job), value, job->incumbent);
+		status = vm_enqueue_job_from(realm, vm_value_cell(job), value, job->incumbent, job->task_state);
 		if (status != 0)
 			return status;
 	}
@@ -760,10 +823,20 @@ promise_add_job(
 	/* The promise in use: the caller may have one that was replaced. */
 	promise = vm_promise_now(promise);
 
+	/* A rejection told of as unhandled tells that a handler came, once. */
+	if (!promise->handled && promise->reported != 0U) {
+		status = vm_jobs_add_handled(realm, vm_value_cell(promise), promise->reported);
+		if (status != 0)
+			return status;
+		promise->reported = 0U;
+	}
+
 	/* Any reaction handles the promise (its rejection is not reported); the script that adds it is its incumbent. */
 	promise->handled = 1;
 	job->incumbent = vm_incumbent_realm(realm->heap);
 	vm_heap_barrier(realm->heap, &job->cell, job->incumbent);
+	job->task_state = realm->heap->task_state;
+	vm_heap_barrier_value(realm->heap, &job->cell, job->task_state);
 
 	/* A pending promise keeps the job until it settles. */
 	if (promise->state == VM_PROMISE_PENDING) {
@@ -783,7 +856,7 @@ promise_add_job(
 	/* A settled promise queues the job now, with its value or reason. */
 	if (promise->state == VM_PROMISE_REJECTED)
 		job->rejected = 1;
-	status = vm_enqueue_job_from(realm, vm_value_cell(job), promise->result, job->incumbent);
+	status = vm_enqueue_job_from(realm, vm_value_cell(job), promise->result, job->incumbent, job->task_state);
 	if (status != 0)
 		return status;
 
@@ -797,12 +870,14 @@ promise_add_job(
  * and the derived promise resolved or rejected with the outcome.
  */
 static int
-promise_run_reaction(
+promise_run_reaction_covered(
+	struct vm_cover cover,
 	struct vm_realm *realm,
 	struct vm_promise_job *job,
 	vm_value argument)
 {
 	vm_value handler;
+	vm_value callee;
 	vm_value value;
 	vm_value ignored;
 	int rejects;
@@ -818,6 +893,8 @@ promise_run_reaction(
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(realm->heap);
 	vm_pin_argument(realm->heap, &argument);
+	vm_pin_argument(realm->heap, &handler);
+	vm_pin_local(realm->heap, &callee);
 	vm_pin_local(realm->heap, &ignored);
 	job_value = vm_value_cell(job);
 	vm_pin_argument(realm->heap, &job_value);
@@ -829,7 +906,7 @@ promise_run_reaction(
 		rejects = (int)vm_promise_job_of(job_value)->rejected;
 	} else {
 		/* The handler's return value resolves, what it throws rejects. */
-		status = vm_call(realm, handler, VM_VALUE_UNDEFINED, &argument, 1, &value);
+		status = vm_function_call_covered(cover, realm, &handler, &vm_undefined_slot, &argument, 1, &value);
 		rejects = 0;
 		if (status == VM_THROWN) {
 			value = realm->exception;
@@ -858,9 +935,11 @@ promise_run_reaction(
 
 	/* Another's promise, through its resolving functions (what they throw is the job's). */
 	if (rejects) {
-		status = vm_call(realm, vm_promise_job_of(job_value)->reject, VM_VALUE_UNDEFINED, &value, 1, &ignored);
+		callee = vm_promise_job_of(job_value)->reject;
+		status = vm_function_call_covered(cover, realm, &callee, &vm_undefined_slot, &value, 1, &ignored);
 	} else {
-		status = vm_call(realm, vm_promise_job_of(job_value)->resolve, VM_VALUE_UNDEFINED, &value, 1, &ignored);
+		callee = vm_promise_job_of(job_value)->resolve;
+		status = vm_function_call_covered(cover, realm, &callee, &vm_undefined_slot, &value, 1, &ignored);
 	}
 
 	/* What failed goes back to the caller. */
@@ -877,12 +956,14 @@ promise_run_reaction(
  * rejects the promise unless it was resolved already.
  */
 static int
-promise_run_thenable(
+promise_run_thenable_covered(
+	struct vm_cover cover,
 	struct vm_realm *realm,
 	struct vm_promise_job *job,
 	vm_value argument)
 {
 	vm_value functions[2];
+	vm_value callee;
 	vm_value reason;
 	vm_value ignored;
 	vm_value job_value;
@@ -895,6 +976,7 @@ promise_run_thenable(
 	functions[0] = VM_VALUE_UNDEFINED;
 	functions[1] = VM_VALUE_UNDEFINED;
 	vm_pin_local_values(realm->heap, functions, 2U);
+	vm_pin_local(realm->heap, &callee);
 	vm_pin_local(realm->heap, &ignored);
 	job_value = vm_value_cell(job);
 	vm_pin_argument(realm->heap, &job_value);
@@ -906,11 +988,12 @@ promise_run_thenable(
 		return vm_pin_return(realm->heap, mark, status);
 
 	/* then, called on the thenable. */
-	status = vm_call(realm, vm_promise_job_of(job_value)->on_fulfilled, argument, functions, 2, &ignored);
+	callee = vm_promise_job_of(job_value)->on_fulfilled;
+	status = vm_function_call_covered(cover, realm, &callee, &argument, functions, 2, &ignored);
 	if (status == VM_THROWN) {
 		reason = realm->exception;
 		realm->exception = VM_VALUE_UNDEFINED;
-		status = vm_call(realm, functions[1], VM_VALUE_UNDEFINED, &reason, 1, &ignored);
+		status = vm_function_call_covered(cover, realm, &functions[1], &vm_undefined_slot, &reason, 1, &ignored);
 	}
 
 	/* What failed goes back to the caller. */

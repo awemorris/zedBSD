@@ -129,6 +129,12 @@ static const struct ol_word words_table[] = {
 		"Check with the organizer."
 	},
 	{
+		"unsafe",
+		OL_WORD_USER,
+		"The service will not share this file.",
+		"Check it at the service."
+	},
+	{
 		"stalled",
 		OL_WORD_AUTO,
 		"No progress for 5 minutes.",
@@ -151,6 +157,12 @@ static const struct ol_word words_table[] = {
 		OL_WORD_AUTO,
 		"Another person has this open.",
 		"Sync will continue automatically once it is closed."
+	},
+	{
+		"disk",
+		OL_WORD_AUTO,
+		"This computer is out of storage.",
+		"Free up some space on this computer."
 	},
 	{
 		"full",
@@ -181,6 +193,30 @@ static const struct ol_word words_table[] = {
 		OL_WORD_ACCOUNT,
 		"This record was created by a newer version and cannot sync here.",
 		"Update the system to continue. Nothing was erased."
+	},
+	{
+		"mount",
+		OL_WORD_ACCOUNT,
+		"A folder cannot be created in this location.",
+		"Check Settings."
+	},
+	{
+		"cloud_folder",
+		OL_WORD_ACCOUNT,
+		"~/Cloud is a link or a file, not a folder, so the cloud files cannot be shown.",
+		"Rename it or move it to another folder."
+	},
+	{
+		"cloud_access",
+		OL_WORD_ACCOUNT,
+		"The folder ~/Cloud cannot be created or changed, so the cloud files cannot be shown.",
+		"Check the permissions of the home folder and of ~/Cloud."
+	},
+	{
+		"crowded",
+		OL_WORD_ACCOUNT,
+		"There are too many files, so only some are shown.",
+		""
 	},
 	{
 		"service",

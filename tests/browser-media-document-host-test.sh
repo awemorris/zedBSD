@@ -29,7 +29,9 @@ ff() {
 	ffmpeg -hide_banner -loglevel error -nostdin -y "$@" || { echo "$name: FAIL (ffmpeg)"; exit 1; }
 }
 ff -f lavfi -i sine=frequency=440:duration=1 "$work/tone.wav"
-ff -f lavfi -i sine=frequency=440:duration=1 -c:a libmp3lame -write_id3v2 0 -f mp3 "$work/bare.mp3"
+ff -f lavfi -i sine=frequency=440:duration=1 -c:a flac "$work/tone.flac"
+ff -f lavfi -i sine=frequency=440:duration=1 -c:a libmp3lame -id3v2_version 0 -f mp3 "$work/bare.mp3"
+ff -f lavfi -i sine=frequency=440:duration=1 -c:a libmp3lame -metadata title=Tone -f mp3 "$work/tagged.mp3"
 ff -f lavfi -i color=c=0xff0000:s=160x120:r=10:d=1 -c:v libx264 -profile:v baseline -pix_fmt yuv420p "$work/clip.mp4"
 
 make -f apps/browser/linux/Makefile -j4 CC="${CC:-cc}" MIKUSCAPE_LINUX_BUILD="$build" \
@@ -88,6 +90,9 @@ def made(name):
 
 RED = png(40, 20)
 TONE = made("tone.wav")
+FLAC = made("tone.flac")
+BARE_MP3 = made("bare.mp3")
+TAGGED_MP3 = made("tagged.mp3")
 CLIP = made("clip.mp4")
 BIG = png(3000, 2000)
 JPEG = base64.b64decode(
@@ -129,10 +134,16 @@ PAGES = {
     "/tone.wav": ({"Content-Type": "audio/wav"}, TONE),
     "/clip.mp4": ({"Content-Type": "video/mp4"}, CLIP),
     "/bare-tone": ({}, TONE),
+    "/bare-mp3": ({}, BARE_MP3),
+    "/tagged-mp3": ({}, TAGGED_MP3),
+    "/tone.mp3": ({"Content-Type": "audio/mpeg"}, TAGGED_MP3),
     "/bare-clip": ({}, CLIP),
     "/tone.ogg": ({"Content-Type": "application/ogg"}, b"OggS nothing more"),
     "/csp.wav": ({"Content-Type": "audio/wav", "Content-Security-Policy": "sandbox; default-src 'none'"}, TONE),
     "/view.wav": ({"Content-Type": "audio/wav"}, TONE),
+    "/tone.flac": ({"Content-Type": "audio/flac"}, FLAC),
+    "/tone-x.flac": ({"Content-Type": "audio/x-flac"}, FLAC),
+    "/view.flac": ({"Content-Type": "audio/flac"}, FLAC),
     "/view.mp4": ({"Content-Type": "video/mp4"}, CLIP),
     "/framed.wav": ({"Content-Type": "audio/wav"}, TONE),
     "/empty.mp4": ({"Content-Type": "video/mp4"}, b""),
@@ -343,7 +354,10 @@ player() {
 	[ "$(grep -c '<video>$' "$work/$1.dom")" -eq 1 ] && grep -q '  controls=""$' "$work/$1.dom" &&
 	    grep -q '  autoplay=""$' "$work/$1.dom" && ! grep -q '<pre>\|<img>$' "$work/$1.dom"
 }
-for path in /tone.wav /clip.mp4 /bare-tone /bare-clip /tone.ogg /csp.wav; do
+# An MP3 with an ID3 tag and one without are told by their bytes.
+grep -q '^ID3' "$work/tagged.mp3" && ! head -c 3 "$work/bare.mp3" | grep -q ID3
+result $? "the MP3 files with and without a tag"
+for path in /tone.wav /clip.mp4 /bare-tone /bare-clip /tone.ogg /csp.wav /tone.mp3 /bare-mp3 /tagged-mp3 /tone.flac /tone-x.flac; do
 	id=media$(echo "$path" | tr '/.' '--')
 	dump "$id" "$base$path"
 	player "$id" && [ "$(requests GET "$path")" -eq 1 ]
@@ -365,7 +379,7 @@ done
 # Local media: found by the extension, also when nothing in the bytes says what they are.
 cp "$work/clip.mp4" "$work/$odd.mp4"
 cp "$work/red.png" "$work/broken-type.flac"
-for file in tone.wav bare.mp3 clip.mp4 "$odd.mp4" broken-type.flac; do
+for file in tone.wav bare.mp3 tone.flac clip.mp4 "$odd.mp4" broken-type.flac; do
 	dump local-media "$work/$file"
 	player local-media
 	result $? "a player for the local $file"
@@ -384,15 +398,18 @@ dump same-media "$base/same-media.html"
 result $? "a frame on the page's thread stays empty for a sound"
 
 # The engine's objects and the C checks.
+# WebGL's objects are left out: they need EGL.  bind/webgl-none.c answers what the others ask of them.
 objects=$(make -n -W userland/desktop/libbrowser/base/vector.c -f apps/browser/linux/Makefile CC="${CC:-cc}" \
     MIKUSCAPE_LINUX_BUILD="$build" MIKUSCAPE_LINUX_SANITIZE="$sanitize" browser |
-    grep -- '-soname,libbrowser.so' | tr ' ' '\n' | grep '\.o$')
+    grep -- '-soname,libbrowser.so' | tr ' ' '\n' | grep '\.o$' | grep -vE '/webgl/|/bind/webgl(-[a-z]+)?\.o$')
 [ -n "$objects" ] || { echo "$name: FAIL (the engine's objects were not found)"; exit 1; }
+. "$root/tests/browser-host-heap.sh"
+heap_flags=$(browser_host_heap_flags "$build") || { echo "$name: FAIL (heap)"; exit 1; }
 # The object list is split into words on purpose.
-${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror $extra \
+${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror $extra $heap_flags \
     -I. -Iapps/keiland/include -I"$build/include" -Iuserland/desktop/libbrowser -Iuserland/desktop/libmedia \
-    tests/browser-media-document-host-test.c userland/tests/browser-threads/threads-posix.c $objects \
-    -L"$build/lib" -ltruetype -ljpeg -lpng -lz -lgif -l:libvulkan.so.1 -Wl,-rpath,"$PWD/$build/lib" \
+    tests/browser-media-document-host-test.c userland/tests/browser-threads/threads-posix.c userland/desktop/libbrowser/bind/webgl-none.c $objects \
+    -L"$build/lib" -ltruetype -ljpeg -lpng -lz -lgif -lzed-egl -lzed-gles -l:libvulkan.so.1 -Wl,-rpath,"$PWD/$build/lib" \
     -Wl,-rpath-link,"$build/lib" -lm -ldl -lpthread -o "$work/test" 2>"$work/link.log" ||
 	{ echo "$name: FAIL (build, see $work/link.log)"; exit 1; }
 timeout 300 "$work/test" "$port" "$work" > "$work/c.out" 2>&1
@@ -404,7 +421,7 @@ result "$status" "the C checks"
 # Back was asked for once, and a POST's response was not asked for again.
 ! grep -q -- '?other-\|?frame-\|?opened-\|GET /kept' "$work/requests.log"
 result $? "no refused or given file was asked for"
-[ "$(requests GET /view.wav)" -eq 1 ] && [ "$(requests GET /view.mp4)" -eq 1 ]
+[ "$(requests GET /view.wav)" -eq 1 ] && [ "$(requests GET /view.mp4)" -eq 1 ] && [ "$(requests GET /view.flac)" -eq 1 ]
 result $? "one request for each media of a view"
 ! grep '^RANGE ' "$work/requests.log" | grep -v '?again ' | grep -q .
 result $? "no media was asked for in parts"

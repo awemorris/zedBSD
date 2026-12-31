@@ -19,8 +19,8 @@
  *
  * zedBSD also accepts -a sha256, which the installer uses: the SHA-256
  * digest in hexadecimal, two spaces and the name, with a backslash before
- * the digest and escapes in the name when the name holds a newline or a
- * backslash.  -a crc is the default.
+ * the digest and escapes in the name when the name holds a newline, a
+ * carriage return or a backslash.  -a crc is the default.
  *
  * Started by the name sha256sum the program takes -a sha256 as its default
  * and no -a.  With -c (only for sha256) each file operand is a list of
@@ -91,15 +91,6 @@ static int cksum_sha256;
  */
 static int cksum_check;
 
-/*
- * What the lists of -c came to, over all the lists.
- *
- * They are counted while the lists are read and written about at the end.
- */
-static unsigned long check_bad_lines;
-static unsigned long check_unreadable;
-static unsigned long check_mismatched;
-
 static int read_options(int argc, char **argv);
 static void fill_table(void);
 static int sum_operand(const char *path);
@@ -109,10 +100,10 @@ static int digest_sha256(int input, const char *name, uint8_t digest[CKSUM_DIGES
 static int name_needs_escape(const char *name);
 static void write_name(const char *name);
 static int check_list(const char *path);
-static int check_line(char *line);
+static int check_line(char *line, int from_stdin);
 static int unescape_name(char *name);
 static int hex_value(int digit);
-static void report_check_warnings(void);
+static void report_check_warnings(unsigned long bad, unsigned long unreadable, unsigned long mismatched);
 static void write_warning(unsigned long count, const char *one, const char *many);
 static int read_chunk(int input, unsigned char *buffer, size_t size, size_t *got);
 static void usage(void);
@@ -160,11 +151,6 @@ main(
 			if (status != 0)
 				failed = 1;
 		}
-
-		/* The lists that could not be checked all the way are told of. */
-		report_check_warnings();
-		if (check_unreadable != 0 || check_mismatched != 0)
-			failed = 1;
 	} else if (first >= argc) {
 		/* Standard input without files, with no name for a CRC. */
 		if (cksum_sha256)
@@ -374,7 +360,7 @@ sum_sha256(
 	if (status != 0)
 		return -1;
 
-	/* A name with a newline or a backslash is escaped, marked by a backslash. */
+	/* A name with a byte to escape is marked by a backslash. */
 	status = name_needs_escape(name);
 	if (status)
 		putchar('\\');
@@ -409,6 +395,7 @@ digest_sha256(
 	for (;;) {
 		status = read_chunk(input, buffer, sizeof(buffer), &got);
 		if (status != 0) {
+			fflush(stdout);
 			fprintf(stderr, "%s: %s: %s\n", program, name, strerror(errno));
 			return -1;
 		}
@@ -418,6 +405,7 @@ digest_sha256(
 			break;
 		status = command_sha256_update(&context, buffer, got);
 		if (status != 0) {
+			fflush(stdout);
 			fprintf(stderr, "%s: %s: %s\n", program, name, strerror(status));
 			return -1;
 		}
@@ -430,37 +418,35 @@ digest_sha256(
 	return 0;
 }
 
-/* Tells whether a name holds a newline or a backslash, which are escaped. */
+/* Tells whether a name holds a newline, a carriage return or a backslash, which are escaped. */
 static int
 name_needs_escape(
 	const char *name)
 {
-	const char *newline;
-	const char *backslash;
+	const char *found;
 
-	/* Either of the two marks the name. */
-	newline = strchr(name, '\n');
-	if (newline != NULL)
-		return 1;
-	backslash = strchr(name, '\\');
-	if (backslash != NULL)
+	/* Any of the three marks the name. */
+	found = strpbrk(name, "\n\r\\");
+	if (found != NULL)
 		return 1;
 
-	/* Neither: the name is written as it is. */
+	/* None: the name is written as it is. */
 	return 0;
 }
 
-/* Writes a name, a newline as \n and a backslash as \\. */
+/* Writes a name, a newline as \n, a carriage return as \r and a backslash as \\. */
 static void
 write_name(
 	const char *name)
 {
 	const char *cursor;
 
-	/* Escapes the two bytes the digest line would be taken wrongly by. */
+	/* Escapes the bytes the digest line would be taken wrongly by. */
 	for (cursor = name; *cursor != '\0'; cursor++) {
 		if (*cursor == '\n')
 			fputs("\\n", stdout);
+		else if (*cursor == '\r')
+			fputs("\\r", stdout);
 		else if (*cursor == '\\')
 			fputs("\\\\", stdout);
 		else
@@ -471,9 +457,9 @@ write_name(
 /*
  * Checks the files a list names; - is standard input.
  *
- * Returns 0 when the list was read and held at least one proper line, and
- * -1 when it could not be opened or held none.  What each line came to is
- * counted in the totals.
+ * Returns 0 when the list was read, held at least one proper line and every
+ * file it names matched, and -1 otherwise.  Lines of no form alone do not
+ * fail the list; they are told of after it.
  */
 static int
 check_list(
@@ -486,19 +472,25 @@ check_list(
 	FILE *list;
 	unsigned long proper;
 	unsigned long bad;
+	unsigned long unreadable;
+	unsigned long mismatched;
 	int outcome;
 	int compare;
+	int from_stdin;
 	int failed;
 
 	/* The list is the file, or standard input. */
 	shown = path;
 	list = stdin;
+	from_stdin = 0;
 	compare = strcmp(path, "-");
 	if (compare == 0) {
+		from_stdin = 1;
 		shown = "standard input";
 	} else {
 		list = fopen(path, "r");
 		if (list == NULL) {
+			fflush(stdout);
 			fprintf(stderr, "%s: %s: %s\n", program, path, strerror(errno));
 			return -1;
 		}
@@ -509,6 +501,8 @@ check_list(
 	capacity = 0;
 	proper = 0;
 	bad = 0;
+	unreadable = 0;
+	mismatched = 0;
 	for (;;) {
 		length = getline(&line, &capacity, list);
 		if (length < 0)
@@ -519,15 +513,15 @@ check_list(
 			line[--length] = '\0';
 		if (length > 0 && line[length - 1] == '\r')
 			line[--length] = '\0';
-		outcome = check_line(line);
+		outcome = check_line(line, from_stdin);
 		if (outcome == CHECK_BAD) {
 			bad++;
 		} else if (outcome != CHECK_SKIPPED) {
 			proper++;
 			if (outcome == CHECK_MISMATCH)
-				check_mismatched++;
+				mismatched++;
 			else if (outcome == CHECK_UNREADABLE)
-				check_unreadable++;
+				unreadable++;
 		}
 	}
 	free(line);
@@ -544,12 +538,17 @@ check_list(
 
 	/* A list with no proper line checks nothing, and its bad lines are not counted. */
 	if (proper == 0) {
+		fflush(stdout);
 		fprintf(stderr, "%s: %s: no properly formatted checksum lines found\n", program, shown);
 		return -1;
 	}
-	check_bad_lines += bad;
 
-	/* Succeeded: the list was checked. */
+	/* What the list came to is told after it, before the next one. */
+	report_check_warnings(bad, unreadable, mismatched);
+	if (unreadable != 0 || mismatched != 0)
+		return -1;
+
+	/* Succeeded: every file the list names matched. */
 	return 0;
 }
 
@@ -557,11 +556,14 @@ check_list(
  * Checks the file one line of a list names and writes what it came to.
  *
  * A line is a digest of 64 hexadecimal digits, a space, a space or *, and the
- * name; a backslash before the digest means that the name is escaped.
+ * name; a backslash before the digest means that the name is escaped.  Blanks
+ * before all of it are passed over.  The name - is standard input, which a
+ * list that is itself standard input cannot name.
  */
 static int
 check_line(
-	char *line)
+	char *line,
+	int from_stdin)
 {
 	uint8_t expected[CKSUM_DIGEST_BYTES];
 	uint8_t digest[CKSUM_DIGEST_BYTES];
@@ -580,12 +582,16 @@ check_line(
 	if (line[0] == '\0' || line[0] == '#')
 		return CHECK_SKIPPED;
 
+	/* Blanks may come first. */
+	start = line;
+	while (*start == ' ' || *start == '\t')
+		start++;
+
 	/* A backslash first means that the name is escaped. */
 	escaped = 0;
-	start = line;
-	if (line[0] == '\\') {
+	if (*start == '\\') {
 		escaped = 1;
-		start = line + 1;
+		start++;
 	}
 
 	/* The digest: 64 hexadecimal digits, in either case. */
@@ -617,9 +623,12 @@ check_line(
 	opened = 0;
 	input = STDIN_FILENO;
 	compare = strcmp(name, "-");
+	if (compare == 0 && from_stdin)
+		return CHECK_BAD;
 	if (compare != 0) {
 		input = open(name, O_RDONLY);
 		if (input < 0) {
+			fflush(stdout);
 			fprintf(stderr, "%s: %s: %s\n", program, name, strerror(errno));
 			status = name_needs_escape(name);
 			if (status)
@@ -660,7 +669,7 @@ check_line(
 	return CHECK_OK;
 }
 
-/* Turns \n and \\ in an escaped name back; any other backslash is an error. */
+/* Turns \n, \r and \\ in an escaped name back; any other backslash is an error. */
 static int
 unescape_name(
 	char *name)
@@ -679,9 +688,11 @@ unescape_name(
 			continue;
 		}
 
-		/* A backslash is followed by n or by a backslash. */
+		/* A backslash is followed by n, r or a backslash. */
 		if (from[1] == 'n')
 			*to = '\n';
+		else if (from[1] == 'r')
+			*to = '\r';
 		else if (from[1] == '\\')
 			*to = '\\';
 		else
@@ -712,17 +723,23 @@ hex_value(
 	return -1;
 }
 
-/* Writes what the lists came to, as the GNU sha256sum does. */
+/* Writes what one list came to, as the GNU sha256sum does. */
 static void
-report_check_warnings(void)
+report_check_warnings(
+	unsigned long bad,
+	unsigned long unreadable,
+	unsigned long mismatched)
 {
+	/* The results written so far come before what is told of them. */
+	fflush(stdout);
+
 	/* Lines of no form, files that could not be read, digests that differ. */
-	if (check_bad_lines != 0)
-		write_warning(check_bad_lines, "line is improperly formatted", "lines are improperly formatted");
-	if (check_unreadable != 0)
-		write_warning(check_unreadable, "listed file could not be read", "listed files could not be read");
-	if (check_mismatched != 0)
-		write_warning(check_mismatched, "computed checksum did NOT match", "computed checksums did NOT match");
+	if (bad != 0)
+		write_warning(bad, "line is improperly formatted", "lines are improperly formatted");
+	if (unreadable != 0)
+		write_warning(unreadable, "listed file could not be read", "listed files could not be read");
+	if (mismatched != 0)
+		write_warning(mismatched, "computed checksum did NOT match", "computed checksums did NOT match");
 }
 
 /* Writes one warning, with the form for one or the form for many. */

@@ -47,19 +47,27 @@ msg	{1} sent something this program does not understand.	{1} envió algo que est
 msg	There is not enough memory.	No hay memoria suficiente.
 # userland/desktop/locale/rdp.keys:26
 msg	{1} closed the connection.	{1} cerró la conexión.
-# userland/desktop/locale/rdp.keys:28, userland/desktop/rdp/hosts-view.c:1233, userland/desktop/rdp/hosts-view.c:1240
-msg	Cancel	Cancelar
+# userland/desktop/locale/rdp.keys:27
+msg	You were signed out of {1}.	
+# userland/desktop/locale/rdp.keys:28
+msg	{1} ended the session because of its time limit.	
 # userland/desktop/locale/rdp.keys:29
-msg	Close	Cerrar
+msg	Someone else connected to {1}, so this connection ended.	
 # userland/desktop/locale/rdp.keys:30
-msg	Try Again	Reintentar
-# userland/desktop/locale/rdp.keys:31, userland/desktop/rdp/hosts-view.c:1079
-msg	Connect	Conectar
-# userland/desktop/locale/rdp.keys:32
-msg	Remember and Connect	Recordar y conectar
+msg	{1} is shutting down or restarting.	
+# userland/desktop/locale/rdp.keys:32, userland/desktop/rdp/hosts-view.c:1233, userland/desktop/rdp/hosts-view.c:1240
+msg	Cancel	Cancelar
 # userland/desktop/locale/rdp.keys:33
-msg	Remember the New Certificate and Connect	Recordar el certificado nuevo y conectar
+msg	Close	Cerrar
 # userland/desktop/locale/rdp.keys:34
+msg	Try Again	Reintentar
+# userland/desktop/locale/rdp.keys:35, userland/desktop/rdp/hosts-view.c:1079
+msg	Connect	Conectar
+# userland/desktop/locale/rdp.keys:36
+msg	Remember and Connect	Recordar y conectar
+# userland/desktop/locale/rdp.keys:37
+msg	Remember the New Certificate and Connect	Recordar el certificado nuevo y conectar
+# userland/desktop/locale/rdp.keys:38
 msg	Do Not Connect	No conectar
 # userland/desktop/rdp/hosts-view.c:335
 msg	This text has characters that cannot be used.	Este texto contiene caracteres que no se pueden usar.
@@ -79,7 +87,7 @@ msg	User Name	Nombre de usuario
 msg	Domain	Dominio
 # userland/desktop/rdp/hosts-view.c:851
 msg	None (only when needed)	Ninguno (solo si es necesario)
-# userland/desktop/rdp/hosts-view.c:853, userland/desktop/rdp/session-view.c:359
+# userland/desktop/rdp/hosts-view.c:853, userland/desktop/rdp/session-view.c:360
 msg	Password	Contraseña
 # userland/desktop/rdp/hosts-view.c:864
 msg	The password is not saved.	La contraseña no se guarda.
@@ -117,36 +125,40 @@ msg	The connections could not be saved: {1}	No se pudieron guardar las conexione
 msg	The connections could not be read: {1}	No se pudieron leer las conexiones: {1}
 # userland/desktop/rdp/hosts-window.c:750
 msg	The list has more connections than this program can keep, so it cannot be changed.	La lista tiene más conexiones de las que este programa puede conservar, por lo que no se puede modificar.
-# userland/desktop/rdp/session-view.c:279
+# userland/desktop/rdp/session-view.c:280
 msg	Connecting to {1}...	Conectando a {1}...
-# userland/desktop/rdp/session-view.c:324
-msg	Could not sign in	No se pudo iniciar sesión
 # userland/desktop/rdp/session-view.c:325
+msg	Could not sign in	No se pudo iniciar sesión
+# userland/desktop/rdp/session-view.c:326
 msg	The user name or the password is wrong.	El nombre de usuario o la contraseña son incorrectos.
-# userland/desktop/rdp/session-view.c:327
+# userland/desktop/rdp/session-view.c:328
 msg	Sign in to {1}	Iniciar sesión en {1}
-# userland/desktop/rdp/session-view.c:345
+# userland/desktop/rdp/session-view.c:346
 msg	User name	Nombre de usuario
-# userland/desktop/rdp/session-view.c:385
-msg	This is the first connection to this computer	Esta es la primera conexión con este equipo
 # userland/desktop/rdp/session-view.c:386
+msg	This is the first connection to this computer	Esta es la primera conexión con este equipo
+# userland/desktop/rdp/session-view.c:387
 msg	Make sure that {1} is the computer you mean. It is safe to connect when that computer shows the same fingerprint.	Asegúrese de que {1} es el equipo al que quiere conectarse. Puede conectarse con seguridad si ese equipo muestra la misma huella digital.
-# userland/desktop/rdp/session-view.c:391
+# userland/desktop/rdp/session-view.c:392
 msg	You will not be asked again for the same fingerprint.	No se le volverá a preguntar por la misma huella digital.
-# userland/desktop/rdp/session-view.c:396
-msg	The certificate of this computer has changed	El certificado de este equipo ha cambiado
 # userland/desktop/rdp/session-view.c:397
+msg	The certificate of this computer has changed	El certificado de este equipo ha cambiado
+# userland/desktop/rdp/session-view.c:398
 msg	Another computer may be pretending to be {1}. Do not connect unless you know that its certificate was made again.	Es posible que otro equipo se esté haciendo pasar por {1}. No se conecte a menos que sepa que su certificado se ha vuelto a crear.
-# userland/desktop/rdp/session-view.c:402
+# userland/desktop/rdp/session-view.c:403
 msg	Before: {1}	Antes: {1}
-# userland/desktop/rdp/session-view.c:406
+# userland/desktop/rdp/session-view.c:407
 msg	Now: {1}	Ahora: {1}
-# userland/desktop/rdp/session-view.c:408
+# userland/desktop/rdp/session-view.c:409
 msg	Your password has not been sent.	Su contraseña no se ha enviado.
-# userland/desktop/rdp/session-view.c:433
+# userland/desktop/rdp/session-view.c:462
 msg	The remembered certificates could not be read or written: {1}	No se pudieron leer ni escribir los certificados recordados: {1}
-# userland/desktop/rdp/session-view.c:528
+# userland/desktop/rdp/session-view.c:561
 msg	Code: {1}	Código: {1}
+# userland/desktop/rdp/session-window.c:616
+msg	View	Ver
+# userland/desktop/rdp/session-window.c:623
+msg	Full Screen	Pantalla completa
 
 # Not asked for by the source any more (kept for a text that comes back):
 # msg	{1} asks for Network Level Authentication, which this version does not support yet.	{1} exige autenticación a nivel de red (NLA), que esta versión aún no admite.

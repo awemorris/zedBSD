@@ -18,6 +18,7 @@
 #include <strings.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 /* Machine records contain numeric fields and kernel device/GUID tokens only. */
@@ -30,10 +31,18 @@ static void show_machine(const struct dp_table *, const struct kern_block_info *
 /* The most active entries a written GPT may have, as add enforces. */
 #define BATCH_ACTIVE_MAX 16U
 
+/*
+ * The tries of the reload after a batch's write while the disk is busy, and
+ * the pause between them: under 3 seconds in all.
+ */
+#define BATCH_RELOAD_TRIES 6U
+#define BATCH_RELOAD_PAUSE_NS 500000000L
+
 /* What one operation of a batch does to its slot. */
 enum batch_kind {
 	BATCH_ADD,
 	BATCH_DELETE,
+	BATCH_DELETE_EXACT,
 	BATCH_SET
 };
 
@@ -84,8 +93,16 @@ static const char *type_name_of(const char *guid);
 static int batch_slot(const char *text, unsigned *slot);
 static int batch_parse(int argc, char **argv, struct batch_operation *operations, unsigned *operation_count);
 static int batch_apply(struct dp_table *table, const struct batch_operation *operations, unsigned operation_count);
+static int batch_delete_exact(struct dp_table *table, const struct batch_operation *operation);
 static int batch_confirm(const struct kern_block_info *info);
+static int batch_reserve_result(int error);
+static int batch_reread(void *context);
+static int batch_reload_written(int (*reload)(void *context), void *context);
 static int batch_disk(int argc, char **argv);
+static const char *repair_state_word(enum dp_copy_state state);
+static void repair_slots(const struct dp_repair *repair);
+static void repair_report(const struct dp_repair *repair, const char *disk, int offer);
+static int repair_disk(int argc, char **argv);
 
 static void
 machine_device(const struct kern_block_info *info)
@@ -149,7 +166,10 @@ static void help(void)
 	puts("       diskpart delete DISK SLOT");
 	puts("       diskpart init DISK DISKUUID [START COUNT TYPE PARTUUID NAME]...");
 	puts("       diskpart batch DISK OPERATION...");
+	puts("       diskpart repair DISK [from primary|backup]");
+	puts("repair: from names the copy that is kept; without it nothing is written.");
 	puts("OPERATION: add SLOT START COUNT TYPE PARTUUID NAME | delete SLOT |");
+	puts("           delete-exact SLOT START COUNT PARTUUID |");
 	puts("           set SLOT TYPE PARTUUID NAME ATTRIBUTES (GPT only, one write).");
 	puts("SLOT is one-based; START/COUNT are decimal logical sectors.");
 	puts("TYPE: GPT GUID (PARTUUID required), or hexadecimal primary-MBR type.");
@@ -420,7 +440,7 @@ int main(int argc, char **argv)
 	struct dp_table table;
 	struct dp_io io;
 	const char *verb;
-	int is_batch, status;
+	int is_batch, is_repair, status;
 	int error = 0, fd = -1, editing, started = 0;
 	uint64_t slot = 0, start = 0, count = 0;
 	machine_output = 0;
@@ -442,6 +462,15 @@ int main(int argc, char **argv)
 	}
 	if (!strcmp(verb, "init"))
 		return initialize_disk(argc, argv);
+
+	/* Hands a look at or a repair of a GPT's two copies to the repair command. */
+	is_repair = !strcmp(verb, "repair");
+	if (is_repair) {
+		status = repair_disk(argc, argv);
+
+		/* Reports the repair command's exit status. */
+		return status;
+	}
 
 	/* Hands a batch of edits to the batch command. */
 	is_batch = !strcmp(verb, "batch");
@@ -593,6 +622,7 @@ batch_parse(
 	int error;
 	int is_add;
 	int is_delete;
+	int is_delete_exact;
 	int is_set;
 
 	/* Reads the operations that follow the disk's name, one at a time. */
@@ -609,6 +639,7 @@ batch_parse(
 		word = argv[index];
 		is_add = strcmp(word, "add");
 		is_delete = strcmp(word, "delete");
+		is_delete_exact = strcmp(word, "delete-exact");
 		is_set = strcmp(word, "set");
 		if (is_add == 0) {
 			/* Reads add SLOT START COUNT TYPE PARTUUID NAME. */
@@ -637,6 +668,30 @@ batch_parse(
 			if (error != 0)
 				return EINVAL;
 			index += 2;
+		} else if (is_delete_exact == 0) {
+			/* Reads delete-exact SLOT START COUNT PARTUUID. */
+			if (argc - index < 5)
+				return EINVAL;
+
+			/* The exact delete, on the slot given next. */
+			operation->kind = BATCH_DELETE_EXACT;
+			error = batch_slot(argv[index + 1], &operation->slot);
+			if (error != 0)
+				return EINVAL;
+
+			/* Its first sector. */
+			error = decimal(argv[index + 2], &operation->start);
+			if (error != 0)
+				return EINVAL;
+
+			/* Its sector count. */
+			error = decimal(argv[index + 3], &operation->count);
+			if (error != 0)
+				return EINVAL;
+
+			/* Its PARTUUID, checked with the others below. */
+			operation->uuid = argv[index + 4];
+			index += 5;
 		} else if (is_set == 0) {
 			/* Reads set SLOT TYPE PARTUUID NAME ATTRIBUTES. */
 			if (argc - index < 6)
@@ -657,18 +712,24 @@ batch_parse(
 			return EINVAL;
 		}
 
-		/* Refuses a GUID that is not one, before the device is touched. */
-		if (operation->kind != BATCH_DELETE) {
+		/* Refuses a type that is not a GUID, before the device is touched. */
+		if (operation->kind == BATCH_ADD || operation->kind == BATCH_SET) {
 			error = dp_guid_parse(operation->type, guid);
 			if (error != 0)
 				return EINVAL;
+		}
+
+		/* Refuses a PARTUUID that is not a GUID, which every operation but delete names. */
+		if (operation->kind != BATCH_DELETE) {
 			error = dp_guid_parse(operation->uuid, guid);
 			if (error != 0)
 				return EINVAL;
 		}
 
-		/* Refuses an empty addition. */
-		if (operation->kind == BATCH_ADD && operation->count == 0)
+		/* Refuses an empty addition, and an exact delete of an empty range. */
+		if ((operation->kind == BATCH_ADD ||
+		     operation->kind == BATCH_DELETE_EXACT) &&
+		    operation->count == 0)
 			return EINVAL;
 
 		/* Counts the operation as taken. */
@@ -717,6 +778,9 @@ batch_apply(
 		case BATCH_DELETE:
 			error = dp_delete(table, operation->slot);
 			break;
+		case BATCH_DELETE_EXACT:
+			error = batch_delete_exact(table, operation);
+			break;
 		case BATCH_SET:
 			error = dp_modify(table, operation->slot, operation->type,
 			    operation->uuid, operation->name, operation->attributes);
@@ -739,6 +803,51 @@ batch_apply(
 		return ENOSPC;
 
 	/* Succeeded: the proposed table holds every operation. */
+	return 0;
+}
+
+/*
+ * Deletes the entry of a slot only when it is still the partition the caller
+ * named: its first sector, its size and its PARTUUID, so a table that changed
+ * since it was looked at loses no other partition.  Returns 0, or ESTALE when
+ * no entry is in the slot or it differs.
+ */
+static int
+batch_delete_exact(
+	struct dp_table *table,
+	const struct batch_operation *operation)
+{
+	const struct dp_part *part;
+	unsigned index;
+	int differs;
+	int error;
+
+	/* Finds the entry the slot holds now. */
+	part = NULL;
+	for (index = 0; index < table->count; index++) {
+		if (table->parts[index].slot == operation->slot)
+			part = &table->parts[index];
+	}
+
+	/* Refuses a slot that holds nothing. */
+	if (part == NULL)
+		return ESTALE;
+
+	/* Refuses an entry whose range is not the named one. */
+	if (part->start != operation->start || part->count != operation->count)
+		return ESTALE;
+
+	/* Refuses an entry whose PARTUUID is another, the case of the digits apart. */
+	differs = strcasecmp(part->uuid, operation->uuid);
+	if (differs != 0)
+		return ESTALE;
+
+	/* Deletes the entry, which changes only the table in memory. */
+	error = dp_delete(table, operation->slot);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the slot is free in the proposed table. */
 	return 0;
 }
 
@@ -782,12 +891,83 @@ batch_confirm(
 }
 
 /*
+ * Judges what BLKRESERVE said.  Returns 0 to go on with the write, or the
+ * errno value that refuses it.
+ */
+static int
+batch_reserve_result(
+	int error)
+{
+	/* A file-backed disk cannot be reserved; the compare before the write and the reload still guard it. */
+	if (error == EOPNOTSUPP)
+		return 0;
+
+	/* Refused. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the disk is reserved. */
+	return 0;
+}
+
+/* Asks the kernel to reread the table of the disk whose descriptor context points to. */
+static int
+batch_reread(
+	void *context)
+{
+	int requested;
+
+	/* The reload. */
+	requested = ioctl(*(int *)context, BLKREREADPART, 0);
+	if (requested < 0)
+		return errno;
+
+	/* Succeeded: the kernel uses the table. */
+	return 0;
+}
+
+/*
+ * Reloads the table a batch wrote, again a few times while the disk is busy
+ * for a moment; nothing is written again.  Returns what the last try said.
+ */
+static int
+batch_reload_written(
+	int (*reload)(void *context),
+	void *context)
+{
+	struct timespec pause;
+	unsigned tries;
+	int error;
+
+	/* The reload, tried again only for a busy disk. */
+	pause.tv_sec = 0;
+	pause.tv_nsec = BATCH_RELOAD_PAUSE_NS;
+	for (tries = 0;; tries++) {
+		error = reload(context);
+		if (error != EBUSY || tries + 1U >= BATCH_RELOAD_TRIES)
+			break;
+
+		/* A moment before the next try. */
+		(void)nanosleep(&pause, NULL);
+	}
+
+	/* A reload that did not work is reported as its last answer. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the kernel uses the table. */
+	return 0;
+}
+
+/*
  * Applies several GPT edits with one confirmation and one write.
  *
  * The disk's partitions must all be idle: the kernel must accept a reload
  * before the batch is shown and again right before it is written, so that
  * no mounted partition is changed and the new table is the one the kernel
- * uses afterwards.  The exit status is 0 when the table is written and
+ * uses afterwards.  The disk is then reserved until it is closed, so that no
+ * partition is opened or mounted between the write and its reload.  The
+ * exit status is 0 when the table is written and
  * reloaded, 3 when it is written but the reload failed, 2 for a bad
  * command line and 1 for anything else.
  */
@@ -806,6 +986,7 @@ batch_disk(
 	const char *advice;
 	unsigned operation_count;
 	int reloaded;
+	int reserved;
 	int loaded;
 	int started;
 	int closed;
@@ -905,6 +1086,22 @@ batch_disk(
 	if (error != 0)
 		goto out;
 
+	/*
+	 * Reserves the disk until it is closed: the kernel refuses it while a
+	 * partition is open or mounted, and refuses any new open afterwards.
+	 * This comes after the comparison above, which opens the partitions.  A
+	 * table written meanwhile is caught by the write's own compare.
+	 */
+	error = 0;
+	reserved = ioctl(fd, BLKRESERVE, &info);
+	if (reserved < 0)
+		error = errno;
+
+	/* Judges what BLKRESERVE said. */
+	error = batch_reserve_result(error);
+	if (error != 0)
+		goto out;
+
 	/* Writes both GPT copies and verifies them. */
 	error = dp_write(&table, &started);
 	if (error != 0) {
@@ -916,9 +1113,8 @@ batch_disk(
 	}
 
 	/* Makes the kernel use the new table; a failure leaves it written. */
-	reloaded = ioctl(fd, BLKREREADPART, 0);
-	if (reloaded < 0) {
-		error = errno;
+	error = batch_reload_written(batch_reread, &fd);
+	if (error != 0) {
 		advice = " No rollback attempted";
 		if (error == EBUSY)
 			advice = " Reboot required; live devices unchanged";
@@ -957,4 +1153,359 @@ out:
 
 	/* Succeeded: the batch is written and the kernel uses it. */
 	return 0;
+}
+
+/* Says in a word what dp_inspect found of a copy. */
+static const char *
+repair_state_word(
+	enum dp_copy_state state)
+{
+	/* Each state has its own words. */
+	switch (state) {
+	case DP_COPY_VALID:
+		return "valid";
+	case DP_COPY_HEADER_BAD:
+		return "damaged header";
+	case DP_COPY_ENTRIES_BAD:
+		return "damaged entries";
+	case DP_COPY_RECORDS_BAD:
+		return "invalid entries";
+	case DP_COPY_UNREADABLE:
+		return "cannot be read";
+	}
+
+	/* A state that does not exist. */
+	return "unknown";
+}
+
+/* Prints the slots in which the two valid copies' entries differ. */
+static void
+repair_slots(
+	const struct dp_repair *repair)
+{
+	uint8_t empty[128];
+	const uint8_t *primary;
+	const uint8_t *backup;
+	unsigned slots;
+	unsigned slot;
+	unsigned found;
+	int differs;
+
+	/* A slot past the end of one table counts as empty there. */
+	memset(empty, 0, sizeof(empty));
+	slots = repair->view[0].slots;
+	if (repair->view[1].slots > slots)
+		slots = repair->view[1].slots;
+
+	/* Names each slot whose 128 bytes are not the same in both. */
+	found = 0;
+	for (slot = 0; slot < slots; slot++) {
+		primary = empty;
+		if (slot < repair->view[0].slots)
+			primary = repair->view[0].edited + (size_t)slot * 128U;
+		backup = empty;
+		if (slot < repair->view[1].slots)
+			backup = repair->view[1].edited + (size_t)slot * 128U;
+		differs = memcmp(primary, backup, 128);
+		if (differs != 0) {
+			if (found == 0)
+				printf("Partition entries differ in slot(s):");
+			printf(" %u", slot + 1);
+			found++;
+		}
+	}
+
+	/* Ends the line, or says that only the headers differ. */
+	if (found != 0)
+		printf("\n");
+	else
+		puts("No partition entry differs; the headers do.");
+}
+
+/*
+ * Prints what the two copies are and what may be done about them.  offer adds
+ * the commands to type next, for a look that writes nothing.
+ */
+static void
+repair_report(
+	const struct dp_repair *repair,
+	const char *disk,
+	int offer)
+{
+	const struct dp_table *view;
+	const char *word;
+	char guid[37];
+	uint64_t lba;
+	unsigned index;
+
+	/* Each copy: where it lies, its state and, when valid, its table. */
+	for (index = 0; index < 2; index++) {
+		view = &repair->view[index];
+		lba = 1;
+		if (index == 1)
+			lba = view->io.sectors - 1;
+		word = repair_state_word(repair->state[index]);
+		printf("%s copy (sector %llu): %s", index == 0 ? "Primary" : "Backup",
+		    (unsigned long long)lba, word);
+		if (repair->state[index] == DP_COPY_UNREADABLE)
+			printf(" (%s)", strerror(repair->read_error[index]));
+		printf("\n");
+
+		/* A valid copy shows its disk GUID and its partitions. */
+		if (repair->state[index] == DP_COPY_VALID) {
+			dp_guid_text(view->copy[index].header + 56, guid);
+			printf("Disk GUID: %s\n", guid);
+			show(view);
+		}
+	}
+
+	/* What the two copies mean together. */
+	switch (repair->verdict) {
+	case DP_REPAIR_SAME:
+		puts("The two copies agree; there is nothing to repair.");
+		break;
+	case DP_REPAIR_ONE:
+		/* The valid copy is the only one that can be kept. */
+		index = 0;
+		if (repair->state[0] != DP_COPY_VALID)
+			index = 1;
+		printf("Only the %s copy is valid.\n", index == 0 ? "primary" : "backup");
+		if (offer) {
+			puts("\"from\" names the copy that is kept; the other is rewritten from it:");
+			printf("  diskpart repair %s from %s\n", disk, index == 0 ? "primary" : "backup");
+		}
+		break;
+	case DP_REPAIR_DIFFERENT:
+		puts("Both copies are valid and differ.");
+		repair_slots(repair);
+		puts("diskpart and the installer write the backup copy first, so after a write that stopped part way the backup is the newer one.");
+		if (offer) {
+			puts("\"from\" names the copy that is kept; the other is replaced:");
+			printf("  diskpart repair %s from primary\n", disk);
+			printf("  diskpart repair %s from backup\n", disk);
+		}
+		break;
+	case DP_REPAIR_REFUSED:
+		/* The caller prints the reason with the refusal. */
+		break;
+	}
+}
+
+/*
+ * Shows the two copies of a disk's GPT, or rewrites one from the other.
+ *
+ * Without "from" the disk is opened for reading only and nothing is written.
+ * With it the disk is reserved until it is closed, and only the copy that is
+ * not named is written, after the operator has named the disk.  The exit
+ * status is 0 when the copies agree or the repair is done, 1 for a refusal or
+ * a failure, 2 for a bad command line, 3 when the copy is written and verified
+ * but the kernel did not reread the table, and 4 when a repairable difference
+ * was found and nothing was written.
+ */
+static int
+repair_disk(
+	int argc,
+	char **argv)
+{
+	struct kern_block_info info;
+	struct dp_repair repair;
+	struct dp_table loaded;
+	struct dp_io io;
+	const char *busy;
+	uint64_t blocks;
+	uint64_t first;
+	uint64_t last;
+	unsigned source;
+	unsigned count;
+	int writing;
+	int looked;
+	int started;
+	int reserved;
+	int differs;
+	int closed;
+	int flushed;
+	int status;
+	int error;
+	int fd;
+
+	/* Takes "repair DISK" or "repair DISK from primary|backup". */
+	if (argc != 3 && argc != 5) {
+		help();
+		return 2;
+	}
+	writing = 0;
+	source = 0;
+	if (argc == 5) {
+		writing = 1;
+		differs = strcmp(argv[3], "from");
+		if (differs != 0) {
+			help();
+			return 2;
+		}
+
+		/* The word after "from" is the copy that is kept. */
+		differs = strcmp(argv[4], "primary");
+		if (differs != 0) {
+			source = 1;
+			differs = strcmp(argv[4], "backup");
+			if (differs != 0) {
+				help();
+				return 2;
+			}
+		}
+	}
+
+	/* Opens the whole disk, for writing only when "from" was given. */
+	fd = -1;
+	looked = 0;
+	started = 0;
+	status = 1;
+	busy = "";
+	memset(&repair, 0, sizeof(repair));
+	error = device_open(argv[2], writing, &fd, &info);
+	if (error != 0)
+		goto out;
+
+	/*
+	 * Reserves a disk that will be written before it is read, so nothing
+	 * else changes it until it is closed.  A disk that cannot be reserved is
+	 * not written.
+	 */
+	if (writing) {
+		reserved = ioctl(fd, BLKRESERVE, &info);
+		if (reserved < 0) {
+			error = errno;
+			busy = " The disk is in use. Unmount its partitions, or start from another medium.";
+			goto out;
+		}
+	}
+
+	/* Looks at both copies, without a way to write when nothing will be written. */
+	io.context = &fd;
+	io.sectors = info.sector_count;
+	io.sector_size = info.sector_size;
+	io.read = fd_read;
+	io.write = NULL;
+	io.flush = NULL;
+	if (writing) {
+		io.write = fd_write;
+		io.flush = fd_flush;
+	}
+	error = dp_inspect(&repair, &io);
+	if (error != 0)
+		goto out;
+	looked = 1;
+
+	/* A look, or a repair that can go on, shows what it found. */
+	if (!writing || repair.verdict != DP_REPAIR_REFUSED) {
+		printf("Target /dev/%s registration=%u sector-size=%u sectors=%llu\n", info.name,
+		    info.device, info.sector_size, (unsigned long long)info.sector_count);
+		repair_report(&repair, argv[2], !writing);
+	}
+
+	/* A refusal ends the command without a write. */
+	if (repair.verdict == DP_REPAIR_REFUSED) {
+		fprintf(stderr, "diskpart: %s\n", repair.reason);
+		error = repair.refusal;
+		goto out;
+	}
+
+	/* Copies that agree need nothing, whether or not "from" was given. */
+	if (repair.verdict == DP_REPAIR_SAME) {
+		status = 0;
+		goto out;
+	}
+
+	/* A look stops here, saying that a repair is possible. */
+	if (!writing) {
+		status = 4;
+		goto out;
+	}
+
+	/* Refuses to keep a copy that is not valid. */
+	if (repair.state[source] != DP_COPY_VALID) {
+		fprintf(stderr, "diskpart: The copy named by \"from\" is not valid.\n");
+		error = EINVAL;
+		goto out;
+	}
+
+	/* Says which sectors will be written, and which will not. */
+	blocks = repair.view[source].copy[source].bytes / info.sector_size;
+	first = 1;
+	last = 1 + blocks;
+	if (source == 0) {
+		first = info.sector_count - 1 - blocks;
+		last = info.sector_count - 1;
+	}
+	printf("This writes the %s copy (sectors %llu to %llu) from the %s copy. The %s copy, the protective MBR and all partition data are not written.\n",
+	    source == 0 ? "BACKUP" : "PRIMARY", (unsigned long long)first, (unsigned long long)last,
+	    source == 0 ? "primary" : "backup", source == 0 ? "primary" : "backup");
+	if (repair.verdict == DP_REPAIR_DIFFERENT)
+		puts("The other copy is replaced and cannot be brought back.");
+
+	/* Asks the operator to name the disk. */
+	error = batch_confirm(&info);
+	if (error != 0)
+		goto out;
+
+	/* Writes the other copy and reads it back. */
+	count = repair.view[source].count;
+	error = dp_repair_write(&repair, source, &started);
+	if (error != 0) {
+		if (started)
+			fprintf(stderr, "diskpart: Write/flush/verification failed. The copy the repair reads from is unchanged; run the repair again.\n");
+		else
+			fprintf(stderr, "diskpart: Write preflight failed; no table bytes written.\n");
+		goto out;
+	}
+
+	/* The whole table must now load, unrestricted, with the kept copy's partitions. */
+	error = dp_load(&loaded, &io);
+	if (error == 0) {
+		if (loaded.restrictions != 0 || loaded.count != count)
+			error = EIO;
+		dp_free(&loaded);
+	}
+	if (error != 0) {
+		fprintf(stderr, "diskpart: The repaired table does not load. The copy the repair reads from is unchanged; run the repair again.\n");
+		goto out;
+	}
+
+	/* Makes the kernel use the repaired table; a failure leaves it written. */
+	error = batch_reload_written(batch_reread, &fd);
+	if (error != 0) {
+		fprintf(stderr, "diskpart: Copy repaired and verified, but reload failed: %s. Reboot required.\n",
+		    strerror(error));
+		dp_repair_free(&repair);
+		close(fd);
+		return 3;
+	}
+
+	/* Tells the operator the table is in use. */
+	puts("Copy repaired, flushed, verified; kernel partition devices reloaded.");
+	status = 0;
+
+out:
+	/* Releases the copies and the disk, keeping the first error. */
+	if (looked)
+		dp_repair_free(&repair);
+	if (fd >= 0) {
+		closed = close(fd);
+		if (closed < 0 && error == 0)
+			error = errno;
+	}
+
+	/* Flushes the output, keeping the first error. */
+	flushed = fflush(stdout);
+	if (flushed != 0 && error == 0)
+		error = EIO;
+
+	/* Reports a failure. */
+	if (error != 0) {
+		fprintf(stderr, "diskpart: %s: %s.%s\n", argv[2], strerror(error), busy);
+		return 1;
+	}
+
+	/* Succeeded: the status says what was found or done. */
+	return status;
 }

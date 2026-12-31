@@ -22,6 +22,12 @@
 #include <string.h>
 
 /*
+ * The count a type's sampler uniforms stop at: far more than a program
+ * may have, so a count never wraps to none.
+ */
+#define TYPES_MOST_LEAVES	65536U
+
+/*
  * A built-in type's name and the versions it exists in.
  */
 struct types_name {
@@ -780,6 +786,33 @@ glsl_type_contains_sampler(
 }
 
 /*
+ * Reports whether a type is or contains an array.
+ */
+int
+glsl_type_contains_array(
+	const struct glsl_type *type)
+{
+	unsigned index;
+	int contains;
+
+	/* An array itself. */
+	if (type->kind == GLSL_KIND_ARRAY)
+		return 1;
+
+	/* A struct with a member containing one. */
+	if (type->kind == GLSL_KIND_STRUCT) {
+		for (index = 0U; index < type->field_count; index++) {
+			contains = glsl_type_contains_array(type->fields[index].type);
+			if (contains)
+				return 1;
+		}
+	}
+
+	/* Anything else has none. */
+	return 0;
+}
+
+/*
  * Returns how many texture units a uniform of a type takes: 1 for a
  * sampler, the length for an array of samplers (ws068-p004), 0 for any
  * other type (a struct with a sampler member is not supported).
@@ -797,6 +830,118 @@ glsl_type_sampler_units(
 		return type->length;
 
 	/* Anything else takes none. */
+	return 0U;
+}
+
+/*
+ * Reports whether a type has data: a part of it that a block or a local
+ * variable holds.  A sampler is none, so a struct of samplers only has
+ * none either.
+ */
+int
+glsl_type_has_data(
+	const struct glsl_type *type)
+{
+	unsigned index;
+	int has_data;
+
+	/* The shapes of scalars are data. */
+	switch (type->kind) {
+	case GLSL_KIND_SCALAR:
+	case GLSL_KIND_VECTOR:
+	case GLSL_KIND_MATRIX:
+		return 1;
+	case GLSL_KIND_ARRAY:
+		has_data = glsl_type_has_data(type->element);
+		return has_data;
+	case GLSL_KIND_STRUCT:
+		for (index = 0U; index < type->field_count; index++) {
+			has_data = glsl_type_has_data(type->fields[index].type);
+			if (has_data)
+				return 1;
+		}
+
+		/* A struct of samplers only. */
+		return 0;
+	default:
+		break;
+	}
+
+	/* A sampler, or nothing. */
+	return 0;
+}
+
+/*
+ * Returns the number a struct's field has among the members the SPIR-V
+ * struct keeps: the fields before it that have data.
+ */
+unsigned
+glsl_type_member(
+	const struct glsl_type *type,
+	unsigned field)
+{
+	unsigned member;
+	unsigned index;
+	int has_data;
+
+	/* Each field before it. */
+	member = 0U;
+	for (index = 0U; index < field; index++) {
+		has_data = glsl_type_has_data(type->fields[index].type);
+		if (has_data)
+			member++;
+	}
+
+	/* Succeeded: the member's number. */
+	return member;
+}
+
+/*
+ * Returns how many sampler uniforms a type is made of: one for a sampler
+ * or an array of samplers, the sum of its members' for a struct and of its
+ * elements' for an array of structs, none for any other type.
+ */
+unsigned
+glsl_type_leaves(
+	const struct glsl_type *type)
+{
+	unsigned leaves;
+	unsigned member;
+	unsigned index;
+
+	/* A sampler, or an array of them, is one. */
+	if (type->kind == GLSL_KIND_SAMPLER)
+		return 1U;
+	if (type->kind == GLSL_KIND_ARRAY && type->element->kind == GLSL_KIND_SAMPLER)
+		return 1U;
+
+	/* An array of anything else: its elements'. */
+	if (type->kind == GLSL_KIND_ARRAY) {
+		leaves = glsl_type_leaves(type->element);
+		if (leaves != 0U && type->length > TYPES_MOST_LEAVES / leaves)
+			return TYPES_MOST_LEAVES;
+
+		/* Succeeded: every element's. */
+		return leaves * type->length;
+	}
+
+	/* A struct: its members'. */
+	if (type->kind == GLSL_KIND_STRUCT) {
+		leaves = 0U;
+		for (index = 0U; index < type->field_count; index++) {
+			member = glsl_type_leaves(type->fields[index].type);
+			if (member > TYPES_MOST_LEAVES - leaves)
+				return TYPES_MOST_LEAVES;
+
+			/* The member's after the ones before it. */
+			leaves += member;
+		}
+
+		/* Succeeded: the struct's sum. */
+		return leaves;
+	}
+
+	/* Anything else has none. */
 	return 0U;
 }
 

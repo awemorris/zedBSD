@@ -35,19 +35,14 @@ static const char *const function_kind_names[] = { "Function", "GeneratorFunctio
 static const char *const function_kind_starts[] = { "(function", "(function*", "(async function", "(async function*" };
 static const unsigned function_kind_prototypes[] = { 0, VM_INTRINSIC_GENERATOR_FUNCTION_PROTOTYPE, VM_INTRINSIC_ASYNC_FUNCTION_PROTOTYPE, VM_INTRINSIC_ASYNC_GENERATOR_FUNCTION_PROTOTYPE };
 
-/* The portion of an apply argument buffer already published by getters. */
-struct function_apply_args {
-	vm_value *values;
-	uint32_t filled;
-};
-
-static void function_apply_args_trace(struct vm_heap *heap, void *context);
 static int function_source_text(struct vm_realm *realm, const struct vm_code *code, vm_value *result);
 static int function_has_instance(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int function_call_constructor(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int function_code_string(struct vm_realm *realm, vm_value value, vm_value *string, int *trusted);
 static int function_call(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int function_apply(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int function_bind(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int function_bound_data(struct vm_realm *realm, vm_value target, const vm_value *args, unsigned count, vm_value *array);
 static int function_to_string(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int function_bound_call(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int function_bound_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -175,21 +170,6 @@ cleanup:
 	return vm_pin_return(realm->heap, mark, 0);
 }
 
-/* Marks only argument values already returned by apply's indexed getters. */
-static void
-function_apply_args_trace(
-	struct vm_heap *heap,
-	void *context)
-{
-	struct function_apply_args *held;
-	uint32_t index;
-
-	/* Unfilled native slots have no VM value for the collector to mark. */
-	held = context;
-	for (index = 0; index < held->filled; index++)
-		vm_heap_mark_value(heap, held->values[index]);
-}
-
 /* Function(p1, ..., pn, body): a function of the constructor's kind made from the parameters and the body, in the global scope. */
 static int
 function_call_constructor(
@@ -207,23 +187,26 @@ function_call_constructor(
 	struct vm_function *made;
 	struct vm_object *fallback;
 	struct vm_object *prototype;
-	struct vm_string *part;
 	struct vm_string *text;
 	struct vm_string *display_text;
 	struct vm_string *anon_name;
 	vm_value new_target;
+	vm_value part_val;
 	vm_value text_val;
 	vm_value made_val;
 	vm_value display_val;
 	vm_value name_val;
 	vm_value name_key;
 	size_t mark;
+	size_t part_length;
 	size_t params_start;
 	size_t params_end;
 	size_t body_start;
 	unsigned index;
 	int kind;
 	int simple_params;
+	int trusted;
+	unsigned how;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -240,16 +223,18 @@ function_call_constructor(
 	wb_units_init(&source);
 	wb_units_init(&param_check);
 	wb_units_init(&display);
-	text_val = VM_VALUE_UNDEFINED;
-	made_val = VM_VALUE_UNDEFINED;
-	display_val = VM_VALUE_UNDEFINED;
-	name_val = VM_VALUE_UNDEFINED;
 	mark = vm_pin_enter(heap);
 	vm_pin_argument(heap, &new_target);
+	vm_pin_local(heap, &part_val);
 	vm_pin_local(heap, &text_val);
 	vm_pin_local(heap, &made_val);
 	vm_pin_local(heap, &display_val);
 	vm_pin_local(heap, &name_val);
+
+	/* Every part must stand for code by itself, and there must be one, for the host to take the whole as trusted. */
+	trusted = 0;
+	if (count > 0)
+		trusted = 1;
 
 	/* Builds an anonymous function expression without an inner name binding: (function (p1,...,pn\n) {\nbody\n}). */
 	status = function_append_text(&source, function_kind_starts[kind]);
@@ -266,13 +251,14 @@ function_call_constructor(
 		}
 
 		/* Each parameter is converted before the next one is observed. */
-		status = vm_to_string(realm, args[index], &part);
+		status = function_code_string(realm, args[index], &part_val, &trusted);
 		if (status != 0)
 			goto cleanup;
-		status = vm_string_room(realm, source.length, part->length);
+		part_length = vm_text_length(vm_text_of(part_val));
+		status = vm_string_room(realm, source.length, part_length);
 		if (status != 0)
 			goto cleanup;
-		status = vm_string_append_units(part, &source);
+		status = vm_text_append_units(vm_text_of(part_val), &source);
 		if (status != 0)
 			goto cleanup;
 	}
@@ -286,13 +272,14 @@ function_call_constructor(
 
 	/* Appends the function body when provided. */
 	if (count > 0) {
-		status = vm_to_string(realm, args[count - 1U], &part);
+		status = function_code_string(realm, args[count - 1U], &part_val, &trusted);
 		if (status != 0)
 			goto cleanup;
-		status = vm_string_room(realm, source.length, part->length);
+		part_length = vm_text_length(vm_text_of(part_val));
+		status = vm_string_room(realm, source.length, part_length);
 		if (status != 0)
 			goto cleanup;
-		status = vm_string_append_units(part, &source);
+		status = vm_text_append_units(vm_text_of(part_val), &source);
 		if (status != 0)
 			goto cleanup;
 	}
@@ -302,11 +289,16 @@ function_call_constructor(
 	if (status != 0)
 		goto cleanup;
 
-	/* Builds and pins the UTF-16 source string for evaluation. */
-	status = vm_units_string(realm, source.data, source.length, &text);
+	/* Builds and keeps a fixed UTF-16 source string for evaluation. */
+	status = vm_string_room(realm, source.length, 0);
 	if (status != 0)
 		goto cleanup;
-	text_val = vm_value_cell(text);
+	text = vm_string_fixed_units(heap, source.data, source.length);
+	if (text == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	vm_keep(&text_val, text);
 
 	/* Builds the source under the name "anonymous", which the policy's report and Function.prototype.toString show. */
 	status = function_append_text(&display, function_kind_starts[kind]);
@@ -316,14 +308,22 @@ function_call_constructor(
 		status = wb_units_append(&display, source.data + params_start, source.length - params_start);
 	if (status != 0)
 		goto cleanup;
-	status = vm_units_string(realm, display.data, display.length, &display_text);
+	status = vm_string_room(realm, display.length, 0);
 	if (status != 0)
 		goto cleanup;
-	display_val = vm_value_cell(display_text);
+	display_text = vm_string_fixed_units(heap, display.data, display.length);
+	if (display_text == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	vm_keep(&display_val, display_text);
 
 	/* Checks the host's compile-strings policy once, before parsing parameters and body. */
 	if (realm->compile_strings != NULL) {
-		status = realm->compile_strings(realm, display_text);
+		how = VM_COMPILE_FUNCTION;
+		if (trusted)
+			how |= VM_COMPILE_TRUSTED;
+		status = realm->compile_strings(realm, display_text, how);
 		if (status != 0)
 			goto cleanup;
 	}
@@ -347,7 +347,6 @@ function_call_constructor(
 		goto cleanup;
 
 	/* Evaluates the anonymous function expression in the global scope. */
-	text = (struct vm_string *)vm_value_as_cell(text_val);
 	status = js_builtin_evaluate_dynamic(realm, text, 0, &made_val);
 	if (status != 0)
 		goto cleanup;
@@ -375,7 +374,6 @@ function_call_constructor(
 
 	/* Attaches the display source text, without its outer parentheses, to the function's code unit. */
 	made = vm_function_of(made_val);
-	display_text = (struct vm_string *)vm_value_as_cell(display_val);
 	made->code->source = display_text;
 	made->code->source_start = 1U;
 	made->code->source_end = display_text->length - 1U;
@@ -414,6 +412,40 @@ cleanup:
 		return status;
 
 	/* Succeeded: the function. */
+	return 0;
+}
+
+/* The string of one argument of Function: the code the host says the value stands for (which the argument keeps), else its ToString, which clears *trusted. */
+static int
+function_code_string(
+	struct vm_realm *realm,
+	vm_value value,
+	vm_value *string,
+	int *trusted)
+{
+	vm_value code;
+	int is_string;
+	int is_code;
+	int status;
+
+	/* A value that stands for code gives it as it is, whatever its toString was made. */
+	is_string = vm_value_is_string(value);
+	is_code = 0;
+	code = VM_VALUE_UNDEFINED;
+	if (!is_string && realm->code_like != NULL)
+		is_code = realm->code_like(realm, value, &code);
+	if (is_code) {
+		*string = code;
+		return 0;
+	}
+
+	/* Anything else is converted. */
+	*trusted = 0;
+	status = vm_value_to_string(realm, value, string);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the string. */
 	return 0;
 }
 
@@ -479,6 +511,7 @@ function_call(
 	unsigned count,
 	vm_value *result)
 {
+	struct vm_cover cover;
 	int callable;
 	int status;
 
@@ -489,11 +522,15 @@ function_call(
 		return status;
 	}
 
+	/* Pins the callee slot and covers the call (args are already in the caller's pinned slots). */
+	cover = vm_cover_native(realm, function_call);
+	vm_pin_argument(realm->heap, &this_value);
+
 	/* The call with the rest of the arguments. */
 	if (count == 0) {
-		status = vm_call(realm, this_value, VM_VALUE_UNDEFINED, NULL, 0, result);
+		status = vm_function_call_covered(cover, realm, &this_value, &vm_undefined_slot, NULL, 0, result);
 	} else {
-		status = vm_call(realm, this_value, args[0], args + 1, count - 1U, result);
+		status = vm_function_call_covered(cover, realm, &this_value, &args[0], args + 1, count - 1U, result);
 	}
 
 	/* Reports a failed call. */
@@ -513,16 +550,19 @@ function_apply(
 	unsigned count,
 	vm_value *result)
 {
-	struct function_apply_args held;
+	struct vm_cover cover;
+	struct vm_pin_vector pin;
 	vm_value *list;
+	vm_value receiver;
 	vm_value array;
 	vm_value value;
 	size_t allocation_count;
+	size_t filled;
+	size_t mark;
 	uint32_t length;
 	uint32_t index;
 	int callable;
 	int is_object;
-	int tracer_registered;
 	int status;
 
 	/* Only a function can be called. */
@@ -533,14 +573,17 @@ function_apply(
 	}
 
 	/* Keeps in slots what is read after a call that may collect. */
+	cover = vm_cover_native(realm, function_apply);
+	receiver = js_argument(args, count, 0);
 	vm_pin_local(realm->heap, &array);
+	vm_pin_argument(realm->heap, &receiver);
 	vm_pin_argument(realm->heap, &this_value);
 	vm_pin_local(realm->heap, &value);
 
 	/* No array: no arguments. */
 	array = js_argument(args, count, 1);
 	if (array == VM_VALUE_UNDEFINED || array == VM_VALUE_NULL) {
-		status = vm_call(realm, this_value, js_argument(args, count, 0), NULL, 0, result);
+		status = vm_function_call_covered(cover, realm, &this_value, &receiver, NULL, 0, result);
 		return status;
 	}
 
@@ -564,13 +607,9 @@ function_apply(
 		return ENOMEM;
 
 	/* Returned getter values may have no other owner before the call. */
-	held.values = list;
-	held.filled = 0;
-	tracer_registered = 0;
-	status = vm_heap_add_tracer(realm->heap, function_apply_args_trace, &held);
-	if (status != 0)
-		goto cleanup;
-	tracer_registered = 1;
+	mark = vm_pin_enter(realm->heap);
+	filled = 0;
+	vm_pin_vector(realm->heap, &pin, &list, &filled);
 	for (index = 0; index < length; index++) {
 		status = vm_get(realm, array, vm_value_int32((int32_t)index), &value);
 		if (status != 0)
@@ -578,18 +617,15 @@ function_apply(
 
 		/* The list holds the value before the next getter, which may collect. */
 		list[index] = value;
-		held.filled = index + 1U;
+		filled = (size_t)index + 1U;
 	}
 
 	/* The call. */
-	status = vm_call(realm, this_value, js_argument(args, count, 0), list, length, result);
+	status = vm_function_call_covered(cover, realm, &this_value, &receiver, list, length, result);
 
 cleanup:
-	/* The tracer must stop before the native buffer is freed. */
-	if (tracer_registered)
-		vm_heap_remove_tracer(realm->heap, function_apply_args_trace, &held);
-
-	/* No registered collector callback retains the argument list. */
+	/* The list is no slot of the collector's before it is freed. */
+	vm_pin_leave(realm->heap, mark);
 	free(list);
 
 	/* A getter or call failure does not publish the function result. */
@@ -613,8 +649,6 @@ function_bind(
 	vm_value bound;
 	struct vm_cell *roots[5];
 	vm_native construct;
-	vm_value *data;
-	size_t allocation_count;
 	vm_value data_array;
 	vm_value prototype_value;
 	vm_value length;
@@ -634,21 +668,10 @@ function_bind(
 		return status;
 	}
 
-	/* The data: the target, the bound this and the bound arguments. */
+	/* How many arguments are bound: those after the this. */
 	bound_count = 0;
 	if (count > 1U)
 		bound_count = count - 1U;
-	allocation_count = (size_t)bound_count;
-	if (allocation_count > SIZE_MAX / sizeof(vm_value) - FUNCTION_BOUND_ARGS)
-		return EOVERFLOW;
-	allocation_count += FUNCTION_BOUND_ARGS;
-	data = calloc(allocation_count, sizeof(vm_value));
-	if (data == NULL)
-		return ENOMEM;
-	data[FUNCTION_BOUND_TARGET] = this_value;
-	data[FUNCTION_BOUND_THIS] = js_argument(args, count, 0);
-	for (index = 0; index < bound_count; index++)
-		data[FUNCTION_BOUND_ARGS + index] = args[index + 1U];
 
 	/* Keeps in slots what is read after a call that may collect. */
 	vm_pin_local(realm->heap, &bound);
@@ -677,13 +700,11 @@ function_bind(
 		registered++;
 	}
 
-	/* The data array owns every copied bound argument before native storage ends. */
-	status = js_builtin_array(realm, data, FUNCTION_BOUND_ARGS + bound_count, &data_array);
+	/* The data: the target, the bound this and the bound arguments. */
+	status = function_bound_data(realm, this_value, args, count, &data_array);
 	if (status != 0)
 		goto cleanup;
 	roots[1] = vm_value_as_cell(data_array);
-	free(data);
-	data = NULL;
 
 	/* BoundFunctionCreate observes the actual target prototype before length or name properties. */
 	status = vm_get_prototype(realm, vm_object_of(this_value), &prototype_value);
@@ -739,9 +760,6 @@ function_bind(
 	status = 0;
 
 cleanup:
-	/* A failed factory may still own its native temporary argument array. */
-	free(data);
-
 	/* No root points into this native frame after return. */
 	while (registered != 0) {
 		registered--;
@@ -754,6 +772,47 @@ cleanup:
 
 	/* Succeeded: the caller owns the fully bound function. */
 	return 0;
+}
+
+/* Makes the array a bound function keeps: its target, its this and the arguments of bind after the this. */
+static int
+function_bound_data(
+	struct vm_realm *realm,
+	vm_value target,
+	const vm_value *args,
+	unsigned count,
+	vm_value *array)
+{
+	struct vm_pin_vector pin;
+	vm_value *data;
+	size_t total;
+	size_t mark;
+	unsigned index;
+	int status;
+
+	/* Room for the two values and the bound arguments. */
+	total = FUNCTION_BOUND_ARGS;
+	if (count > 1U)
+		total += (size_t)count - 1U;
+	data = calloc(total, sizeof(*data));
+	if (data == NULL)
+		return ENOMEM;
+
+	/* The values. */
+	data[FUNCTION_BOUND_TARGET] = target;
+	data[FUNCTION_BOUND_THIS] = js_argument(args, count, 0);
+	for (index = 1; index < count; index++)
+		data[FUNCTION_BOUND_ARGS + index - 1U] = args[index];
+
+	/* The array of them, which are slots until it holds them. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_vector(realm->heap, &pin, &data, &total);
+	status = js_builtin_array(realm, data, (uint32_t)total, array);
+	vm_pin_leave(realm->heap, mark);
+	free(data);
+
+	/* Succeeded or not: the array's own result. */
+	return status;
 }
 
 /* Function.prototype.toString(): a script function's source text, native code for any other. */
@@ -861,15 +920,22 @@ function_bound_call(
 	unsigned count,
 	vm_value *result)
 {
+	struct vm_cover cover;
+	struct vm_pin_vector pin;
 	struct vm_function *bound;
 	struct vm_object *data;
+	vm_value target;
+	vm_value bound_this;
 	vm_value *all;
+	size_t listed;
+	size_t mark;
 	unsigned all_count;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
 
 	/* The bound function and its data. */
+	cover = vm_cover_native(realm, function_bound_call);
 	bound = js_builtin_callee(realm);
 	data = vm_object_of(bound->data);
 
@@ -877,7 +943,15 @@ function_bound_call(
 	status = function_bound_arguments(bound, args, count, &all, &all_count);
 	if (status != 0)
 		return status;
-	status = vm_call(realm, vm_object_elements(vm_object_now(data))[FUNCTION_BOUND_TARGET], vm_object_elements(vm_object_now(data))[FUNCTION_BOUND_THIS], all, all_count, result);
+	target = vm_object_elements(vm_object_now(data))[FUNCTION_BOUND_TARGET];
+	bound_this = vm_object_elements(vm_object_now(data))[FUNCTION_BOUND_THIS];
+	mark = vm_pin_enter(realm->heap);
+	listed = all_count;
+	vm_pin_argument(realm->heap, &target);
+	vm_pin_argument(realm->heap, &bound_this);
+	vm_pin_vector(realm->heap, &pin, &all, &listed);
+	status = vm_function_call_covered(cover, realm, &target, &bound_this, all, all_count, result);
+	vm_pin_leave(realm->heap, mark);
 	free(all);
 	if (status != 0)
 		return status;
@@ -895,17 +969,23 @@ function_bound_construct(
 	unsigned count,
 	vm_value *result)
 {
+	struct vm_cover cover;
+	struct vm_pin_vector pin;
 	struct vm_function *bound;
 	struct vm_object *data;
+	vm_value target;
 	vm_value new_target;
 	vm_value self;
 	vm_value *all;
+	size_t listed;
+	size_t mark;
 	unsigned all_count;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
 
 	/* The bound function, its data and new.target. */
+	cover = vm_cover_native(realm, function_bound_construct);
 	bound = js_builtin_callee(realm);
 	data = vm_object_of(bound->data);
 	new_target = realm->new_target;
@@ -917,7 +997,14 @@ function_bound_construct(
 	status = function_bound_arguments(bound, args, count, &all, &all_count);
 	if (status != 0)
 		return status;
-	status = vm_construct(realm, vm_object_elements(vm_object_now(data))[FUNCTION_BOUND_TARGET], all, all_count, new_target, result);
+	target = vm_object_elements(vm_object_now(data))[FUNCTION_BOUND_TARGET];
+	mark = vm_pin_enter(realm->heap);
+	listed = all_count;
+	vm_pin_argument(realm->heap, &target);
+	vm_pin_argument(realm->heap, &new_target);
+	vm_pin_vector(realm->heap, &pin, &all, &listed);
+	status = vm_function_construct_covered(cover, realm, &target, all, all_count, &new_target, result);
+	vm_pin_leave(realm->heap, mark);
 	free(all);
 	if (status != 0)
 		return status;
@@ -940,7 +1027,7 @@ function_bound_arguments(
 	unsigned bound_count;
 	unsigned index;
 
-	/* The list (the collector need not see it: the bound arguments are held by the data, the rest by the caller). */
+	/* The list, which the caller pins before it calls anything that may collect. */
 	data = vm_object_of(vm_function_now(bound)->data);
 	bound_count = data->length - FUNCTION_BOUND_ARGS;
 	if (count > UINT_MAX - bound_count)
@@ -1037,19 +1124,18 @@ function_bound_name(
 	vm_value target,
 	vm_value *name)
 {
-	struct vm_string *prefix;
-	struct vm_string *joined;
-	struct vm_cell *roots[2];
 	vm_value key;
 	vm_value value;
-	unsigned index;
-	unsigned registered;
+	vm_value prefix;
+	vm_value joined;
 	int is_string;
 	size_t mark;
 	int status;
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &joined);
+	vm_pin_local(realm->heap, &prefix);
 	vm_pin_local(realm->heap, &value);
 
 	/* The target's name, or the empty string. */
@@ -1066,48 +1152,16 @@ function_bound_name(
 			return vm_pin_return(realm->heap, mark, status);
 	}
 
-	/* Retain a getter-created target name and unpublished prefix during concat. */
-	roots[0] = vm_value_as_cell(value);
-	roots[1] = NULL;
-	registered = 0;
-	for (index = 0; index < 2U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
-		if (status != 0)
-			goto cleanup;
-
-		/* Only acquired registrations are released below. */
-		registered++;
-	}
-
-	/* With the prefix. */
-	prefix = vm_string_from_utf8(realm->heap, "bound ", 6);
-	if (prefix == NULL) {
-		status = ENOMEM;
-		goto cleanup;
-	}
-
-	/* The prefix stays alive until the joined name owns its characters. */
-	roots[1] = &prefix->cell;
-	status = vm_concat(realm, prefix, (struct vm_string *)vm_value_as_cell(value), &joined);
+	/* Joins the prefix with the target's name. */
+	status = vm_string_new_utf8(realm->heap, "bound ", 6, &prefix);
 	if (status != 0)
-		goto cleanup;
-
-	/* Succeeded: the name. */
-	*name = vm_value_cell(joined);
-	status = 0;
-
-cleanup:
-	/* Neither native root slot survives the function result. */
-	while (registered != 0) {
-		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
-	}
-
-	/* A failed prefix or concat cannot publish a partial name. */
+		return vm_pin_return(realm->heap, mark, status);
+	status = vm_value_concat(realm, prefix, value, &joined);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the caller receives the completed bound name. */
+	*name = joined;
 	return vm_pin_return(realm->heap, mark, 0);
 }
 

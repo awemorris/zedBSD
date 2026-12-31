@@ -61,6 +61,8 @@ main(
 		printf("rdp-known: FAIL (%u)\n", failures);
 		return 1;
 	}
+
+	/* Succeeded: every check held. */
 	printf("rdp-known: PASS\n");
 	return 0;
 }
@@ -78,14 +80,20 @@ expect_find(
 	size_t size;
 	unsigned number;
 	int error;
+	int differs;
 
 	/* Looks the server up both ways. */
 	size = 0U;
 	if (text != NULL)
 		size = strlen(text);
+
+	/* Looks it up, and the line it stands on. */
 	error = rdp_known_find(text, size, host, port, found, sizeof(found));
 	number = rdp_known_line(text, size, host, port);
-	if (error != 0 || strcmp(found, want) != 0 || number != line) {
+
+	/* The error, the digits and the line must all be as wanted. */
+	differs = strcmp(found, want);
+	if (error != 0 || differs != 0 || number != line) {
 		fprintf(stderr, "rdp-known: %s:%u in '%s': error %d '%s' line %u (want '%s' line %u)\n",
 			host, (unsigned)port, text == NULL ? "(none)" : text, error, found, number, want, line);
 		failures++;
@@ -104,22 +112,41 @@ expect_set(
 	char *out;
 	size_t out_size;
 	size_t size;
+	size_t want_length;
 	int error;
+	int differs;
+	int wrong;
 
 	/* Rewrites and compares byte for byte. */
 	size = 0U;
 	if (text != NULL)
 		size = strlen(text);
+
+	/* Rewrites it into a new text. */
 	out = NULL;
 	out_size = 0U;
 	error = rdp_known_set(text, size, host, port, fingerprint, &out, &out_size);
-	if (error != 0 || out == NULL || out_size != strlen(want) ||
-	    memcmp(out, want, out_size + 1U) != 0) {
+
+	/* The bytes are compared only when a text of the wanted length came. */
+	wrong = 1;
+	if (error == 0 && out != NULL) {
+		want_length = strlen(want);
+		if (out_size == want_length) {
+			differs = memcmp(out, want, out_size + 1U);
+			if (differs == 0)
+				wrong = 0;
+		}
+	}
+
+	/* A wrong text is shown beside the wanted one. */
+	if (wrong != 0) {
 		fprintf(stderr, "rdp-known: set %s:%u in '%s' gave %d '%s' (want '%s')\n",
 			host, (unsigned)port, text == NULL ? "(none)" : text, error,
 			out == NULL ? "" : out, want);
 		failures++;
 	}
+
+	/* The new text goes. */
 	free(out);
 }
 
@@ -213,13 +240,22 @@ refusals(
 	char *out;
 	size_t out_size;
 	size_t i;
+	unsigned line;
+	int errors[8];
+	int find_error;
+	int set_error;
+	int error;
+	int wrong;
 
 	/* Hosts no line can name. */
 	for (i = 0U; i < sizeof(hosts) / sizeof(hosts[0]); i++) {
 		out = NULL;
-		if (rdp_known_find("", 0U, hosts[i], 1U, found, sizeof(found)) != EINVAL ||
-		    rdp_known_set("", 0U, hosts[i], 1U, FP_A, &out, &out_size) != EINVAL ||
-		    rdp_known_line("", 0U, hosts[i], 1U) != 0U || out != NULL) {
+		find_error = rdp_known_find("", 0U, hosts[i], 1U, found, sizeof(found));
+		set_error = rdp_known_set("", 0U, hosts[i], 1U, FP_A, &out, &out_size);
+		line = rdp_known_line("", 0U, hosts[i], 1U);
+
+		/* Each of the three refuses it. */
+		if (find_error != EINVAL || set_error != EINVAL || line != 0U || out != NULL) {
 			fprintf(stderr, "rdp-known: host %u was taken\n", (unsigned)i);
 			failures++;
 		}
@@ -228,28 +264,41 @@ refusals(
 	/* 255 bytes are a host, 256 are not. */
 	memset(long_host, 'h', sizeof(long_host));
 	long_host[255] = '\0';
-	if (rdp_known_find("", 0U, long_host, 1U, found, sizeof(found)) != 0) {
+	error = rdp_known_find("", 0U, long_host, 1U, found, sizeof(found));
+	if (error != 0) {
 		fprintf(stderr, "rdp-known: a host of 255 bytes was refused\n");
 		failures++;
 	}
+
+	/* One byte more than the longest host. */
 	long_host[255] = 'h';
 	long_host[256] = '\0';
-	if (rdp_known_find("", 0U, long_host, 1U, found, sizeof(found)) != EINVAL) {
+	error = rdp_known_find("", 0U, long_host, 1U, found, sizeof(found));
+	if (error != EINVAL) {
 		fprintf(stderr, "rdp-known: a host of 256 bytes was taken\n");
 		failures++;
 	}
 
 	/* A missing host, port 0, a small room and bad digits. */
 	out = NULL;
-	if (rdp_known_find("", 0U, NULL, 1U, found, sizeof(found)) != EINVAL ||
-	    rdp_known_find("", 0U, "h", 0U, found, sizeof(found)) != EINVAL ||
-	    rdp_known_find("", 0U, "h", 1U, found, sizeof(found) - 1U) != EINVAL ||
-	    rdp_known_set("", 0U, "h", 0U, FP_A, &out, &out_size) != EINVAL ||
-	    rdp_known_set("", 0U, "h", 1U, NULL, &out, &out_size) != EINVAL ||
-	    rdp_known_set("", 0U, "h", 1U, "abc", &out, &out_size) != EINVAL ||
-	    rdp_known_set("", 0U, "h", 1U, FP_A "0", &out, &out_size) != EINVAL ||
-	    rdp_known_set("", 0U, "h", 1U, "0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef", &out, &out_size) != EINVAL ||
-	    out != NULL) {
+	errors[0] = rdp_known_find("", 0U, NULL, 1U, found, sizeof(found));
+	errors[1] = rdp_known_find("", 0U, "h", 0U, found, sizeof(found));
+	errors[2] = rdp_known_find("", 0U, "h", 1U, found, sizeof(found) - 1U);
+	errors[3] = rdp_known_set("", 0U, "h", 0U, FP_A, &out, &out_size);
+	errors[4] = rdp_known_set("", 0U, "h", 1U, NULL, &out, &out_size);
+	errors[5] = rdp_known_set("", 0U, "h", 1U, "abc", &out, &out_size);
+	errors[6] = rdp_known_set("", 0U, "h", 1U, FP_A "0", &out, &out_size);
+	errors[7] = rdp_known_set("", 0U, "h", 1U, "0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef", &out, &out_size);
+
+	/* All of them are refused, and no text is made. */
+	wrong = 0;
+	for (i = 0U; i < sizeof(errors) / sizeof(errors[0]); i++) {
+		if (errors[i] != EINVAL)
+			wrong = 1;
+	}
+
+	/* One accepted argument fails the group. */
+	if (wrong != 0 || out != NULL) {
 		fprintf(stderr, "rdp-known: a bad argument was taken\n");
 		failures++;
 	}
@@ -266,6 +315,10 @@ limits(
 	char *out;
 	size_t out_size;
 	size_t size;
+	unsigned line;
+	int error;
+	int differs;
+	int longer_error;
 
 	/* A text of exactly the limit, its first line the server's. */
 	size = RDP_KNOWN_FILE_MAX;
@@ -274,30 +327,42 @@ limits(
 		failures++;
 		return;
 	}
+
+	/* The server's line first, then a comment to the end. */
 	memset(text, '#', size + 1U);
 	memcpy(text, first, sizeof(first) - 1U);
 
 	/* It is read; one byte more is not. */
-	if (rdp_known_find(text, size, "h", 1U, found, sizeof(found)) != 0 || strcmp(found, FP_A) != 0 ||
-	    rdp_known_find(text, size + 1U, "h", 1U, found, sizeof(found)) != EFBIG ||
-	    rdp_known_line(text, size + 1U, "h", 1U) != 0U) {
+	error = rdp_known_find(text, size, "h", 1U, found, sizeof(found));
+	differs = strcmp(found, FP_A);
+	longer_error = rdp_known_find(text, size + 1U, "h", 1U, found, sizeof(found));
+	line = rdp_known_line(text, size + 1U, "h", 1U);
+	if (error != 0 || differs != 0 || longer_error != EFBIG || line != 0U) {
 		fprintf(stderr, "rdp-known: the read limit is wrong\n");
 		failures++;
 	}
 
 	/* Replacing a line by one as long stays within the limit; adding one does not. */
 	out = NULL;
-	if (rdp_known_set(text, size, "h", 1U, FP_B, &out, &out_size) != 0 || out_size != size) {
+	error = rdp_known_set(text, size, "h", 1U, FP_B, &out, &out_size);
+	if (error != 0 || out_size != size) {
 		fprintf(stderr, "rdp-known: the full text was not rewritten\n");
 		failures++;
 	}
+
+	/* The full text's rewrite goes. */
 	free(out);
+
+	/* Adding a line, or rewriting a longer text, is refused without a text. */
 	out = NULL;
-	if (rdp_known_set(text, size, "g", 1U, FP_B, &out, &out_size) != EFBIG || out != NULL ||
-	    rdp_known_set(text, size + 1U, "h", 1U, FP_B, &out, &out_size) != EFBIG || out != NULL) {
+	error = rdp_known_set(text, size, "g", 1U, FP_B, &out, &out_size);
+	longer_error = rdp_known_set(text, size + 1U, "h", 1U, FP_B, &out, &out_size);
+	if (error != EFBIG || longer_error != EFBIG || out != NULL) {
 		fprintf(stderr, "rdp-known: the write limit is wrong\n");
 		failures++;
 	}
+
+	/* The long text goes. */
 	free(text);
 }
 
@@ -326,6 +391,8 @@ random_texts(
 	uint32_t i;
 	uint32_t choice;
 	int error;
+	int differs;
+	int wrong;
 
 	/* Builds each text from pieces and single random bytes. */
 	for (n = 0U; n < RANDOM_TEXTS; n++) {
@@ -338,6 +405,8 @@ random_texts(
 				length++;
 				continue;
 			}
+
+			/* A piece as it is. */
 			piece = pieces[choice];
 			piece_length = strlen(piece);
 			memcpy(text + length, piece, piece_length);
@@ -350,9 +419,12 @@ random_texts(
 			failures++;
 			return;
 		}
+
+		/* The bytes in their own buffer. */
 		memcpy(exact, text, length);
 		host = "h";
-		if (random_below(2U) != 0U)
+		choice = random_below(2U);
+		if (choice != 0U)
 			host = "::1";
 
 		/* Finds, rewrites and finds again. */
@@ -363,13 +435,29 @@ random_texts(
 		error = rdp_known_set(exact, length, host, 3389U, FP_B, &once, &once_size);
 		if (error == 0)
 			error = rdp_known_find(once, once_size, host, 3389U, found, sizeof(found));
+
+		/* The server set is found again. */
 		if (error == 0)
 			error = rdp_known_set(once, once_size, host, 3389U, FP_B, &twice, &twice_size);
-		if (error != 0 || strcmp(found, FP_B) != 0 || once_size != twice_size ||
-		    memcmp(once, twice, once_size) != 0) {
+
+		/* The second rewrite changes nothing; the texts are compared only when both came. */
+		wrong = 1;
+		if (error == 0 && once_size == twice_size) {
+			differs = strcmp(found, FP_B);
+			if (differs == 0) {
+				differs = memcmp(once, twice, once_size);
+				if (differs == 0)
+					wrong = 0;
+			}
+		}
+
+		/* A text not rewritten well is told by its number. */
+		if (wrong != 0) {
 			fprintf(stderr, "rdp-known: random text %u was not rewritten well\n", n);
 			failures++;
 		}
+
+		/* The texts of this round go. */
 		free(once);
 		free(twice);
 		free(exact);

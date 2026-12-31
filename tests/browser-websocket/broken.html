@@ -1,0 +1,7 @@
+<!DOCTYPE html><meta charset="utf-8"><script src="lib.js"></script><script>
+// Frames of the server that break the protocol, in hexadecimal, and what the client answers.
+var bad = { 'bad utf8': '8102c328', 'cut utf8': '8101c3', 'rsv': 'c10161', 'masked': '81810000000061', 'op 3': '830161', 'op 11': '8b0161', 'cont first': '800161', 'text in frag': '01016181' + '0162', 'ping long': '897e007e' + '61'.repeat(126), 'ping frag': '090161', 'len 7 as 16': '817e000161', 'len as 64': '817f000000000000000161', 'len huge': '817f8000000000000000', 'close 1': '880103', 'close 1005': '880203ed', 'close 999': '880203e7', 'close 1016': '880203f8', 'close 5000': '88021388', 'close utf8': '880403e8c328', 'close 1003': '880203eb', 'data after close': '880203e8810161', 'surrogate': '8103eda080' };
+steps(Object.keys(bad).map((k, i) => n => watch(k, W + 'raw?k=r' + i + '&x=' + bad[k], undefined, null, () => setTimeout(() => {
+  var l = new WebSocket(W + 'log?of=r' + i); l.onmessage = e => { out(k + ' sent', e.data); l.close(); n(); };
+}, 50))));
+</script>

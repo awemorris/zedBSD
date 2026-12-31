@@ -1,0 +1,95 @@
+# PDF Viewer's texts in es (domain pdfviewer).
+# The menus and the context menu (menu.c's tables) and the titlebar's controls (titlebar.c).
+msg	File	Archivo
+msg	Open...	Abrir...
+msg	Annotate in Notes	Anotar en Notas
+msg	Print	Imprimir
+msg	Close	Cerrar
+msg	Quit PDF Viewer	Salir de Visor de PDF
+msg	Edit	Editar
+msg	Copy	Copiar
+msg	Select All	Seleccionar todo
+msg	Find...	Buscar...
+msg	Find Next	Buscar siguiente
+msg	Find Previous	Buscar anterior
+msg	View	Ver
+msg	Page Thumbnails	Miniaturas de página
+msg	Contents	Índice
+msg	Continuous Scroll	Desplazamiento continuo
+msg	Single Page	Una sola página
+msg	Fit Width	Ajustar al ancho
+msg	Fit Page	Ajustar a la página
+msg	Zoom In	Acercar
+msg	Zoom Out	Alejar
+msg	Reset Zoom	Restablecer zoom
+msg	Rotate Right	Girar a la derecha
+msg	Rotate Left	Girar a la izquierda
+msg	Go	Ir
+msg	Previous Page	Página anterior
+msg	Next Page	Página siguiente
+msg	First Page	Primera página
+msg	Last Page	Última página
+msg	Go to Page...	Ir a la página...
+msg	No document	Sin documento
+msg	Find	Buscar
+msg	Page {1} of {2}	Página {1} de {2}
+# The find field and the question before a print (bar.c), the sidebar's switch (contents.c).
+msg	Cancel	Cancelar
+msg	Page	Página
+msg	Pages	Páginas
+msg	Not a page	No es una página
+msg	of {1}	de {1}
+# The empty window, the notice and the password card (draw.c).
+msg	No document is open	No hay ningún documento abierto
+msg	Open a PDF with Ctrl+O, or from Files	Abra un PDF con Ctrl+O o desde Archivos
+msg	Open…	Abrir…
+msg	Some content could not be shown	Parte del contenido no se pudo mostrar
+msg	This document is protected	Este documento está protegido
+msg	Enter the password to open {1}.	Introduce la contraseña para abrir {1}.
+msg	The password is not correct.	La contraseña no es correcta.
+msg	Open	Abrir
+# Find's answers (find.c).
+msg	Not found (some text could not be read)	No encontrado (parte del texto no se pudo leer)
+msg	Not found	No encontrado
+msg	Match on page {1}	Coincidencia en la página {1}
+msg	Match {1} of {2}	Coincidencia {1} de {2}
+plural	Copied the first {1} pages	Copied the first {1} pages	Se copió la primera página ({1})	Se copiaron las primeras {1} páginas
+plural	{1} characters could not be read	{1} characters could not be read	No se pudo leer {1} carácter	No se pudieron leer {1} caracteres
+# The window's title, the application's name and the chooser's filters (main.c).
+msg	PDF Viewer	Visor de PDF
+msg	{1} — PDF Viewer	{1} — Visor de PDF
+msg	PDF Documents	Documentos PDF
+msg	All Files	Todos los archivos
+# The messages (main.c).
+msg	The file chooser could not be shown.	No se pudo mostrar el selector de archivos.
+msg	Notes is not installed on this system.	Notas no está instalada en este sistema.
+msg	Notes could not be started.	No se pudo iniciar Notas.
+msg	This desktop cannot print.	Este escritorio no puede imprimir.
+msg	No printer is set up. Add one in Settings.	No hay ninguna impresora configurada. Añade una en Ajustes.
+msg	The document could not be printed.	No se pudo imprimir el documento.
+msg	Print "{1}"?	¿Imprimir «{1}»?
+plural	{1} page will be sent to {2}.	{1} pages will be sent to {2}.	Se enviará {1} página a {2}.	Se enviarán {1} páginas a {2}.
+msg	Sending to the printer...	Enviando a la impresora...
+msg	No printer took it. Add a printer in Settings.	Ninguna impresora lo aceptó. Añade una impresora en Ajustes.
+msg	Printed.	Impreso.
+msg	The printing was cancelled.	Se canceló la impresión.
+msg	The printer could not print the document.	La impresora no pudo imprimir el documento.
+# A document that cannot be opened, and why (view.c).
+msg	Cannot open {1}: {2}.	No se puede abrir {1}: {2}.
+msg	it uses PDF features this version does not read yet	usa funciones PDF que esta versión aún no lee
+msg	the file is damaged or is not a PDF	el archivo está dañado o no es un PDF
+msg	there is no such file	no existe tal archivo
+msg	permission denied	permiso denegado
+msg	not enough memory	no hay memoria suficiente
+msg	the file is too large	el archivo es demasiado grande
+msg	the document has no pages	el documento no tiene páginas
+# The system's reasons (strerror), said after a failure.
+msg	No such file or directory	No existe el archivo o el directorio
+msg	Permission denied	Permiso denegado
+msg	No space left on device	No queda espacio en el dispositivo
+msg	Read-only file system	Sistema de archivos de solo lectura
+msg	Input/output error	Error de entrada/salida
+msg	File exists	El archivo ya existe
+msg	Is a directory	Es un directorio
+msg	Operation not permitted	Operación no permitida
+msg	Cannot allocate memory	No se puede reservar memoria

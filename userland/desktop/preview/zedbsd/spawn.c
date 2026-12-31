@@ -6,12 +6,10 @@
  */
 
 /*
- * Starting keiland-preview on zedBSD (WS168 p004; client.h,
- * plan/ws168/preview-sandbox-design.md sections 3 and 5): sandbox_spawn with the
- * program's image (a static one), the input as fd 0 and the output as fd
- * 1 and no other, the arguments, and the limits of memory, processor time
- * and size written.  The child is in its sandbox from its first
- * instruction.
+ * Starting keiland-preview on zedBSD (client.h): sandbox_spawn with the
+ * program's image (a static one), the input as fd 0 and the output as fd 1
+ * and no other, the arguments, and the limits of memory, processor time and
+ * size written.  The child is in its sandbox from its first instruction.
  */
 
 #include "../spawn.h"
@@ -70,7 +68,7 @@ preview_spawn(
 	count = 0;
 	argv[count++] = "keiland-preview";
 	if (request->info) {
-		/* What the file is (ws157-p013). */
+		/* What the file is. */
 		argv[count++] = "--info";
 	} else {
 		/* A picture of a size. */

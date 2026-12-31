@@ -211,6 +211,9 @@ extern void disk_cache_release(struct disk *) __attribute__((weak));
 extern void io_error_record(struct io_error_state *, int) __attribute__((weak));
 extern void io_error_snapshot(struct io_error_state *, struct io_error_snapshot *) __attribute__((weak));
 extern int io_error_observe(const struct io_error_snapshot *, volatile uint64_t *) __attribute__((weak));
+extern void io_error_told(struct io_error_state *, uint64_t) __attribute__((weak));
+extern uint64_t io_error_open(struct io_error_state *) __attribute__((weak));
+extern int io_error_passes(int) __attribute__((weak));
 extern int writeback_mount_admit(struct mount *, struct writeback_ticket *) __attribute__((weak));
 extern void writeback_pressure(struct writeback_budget *) __attribute__((weak));
 extern void writeback_ticket_release(struct writeback_ticket *) __attribute__((weak));
@@ -227,10 +230,16 @@ static int file_io_setid_prepare(struct file_io *io, size_t length);
 static int file_io_delayed_allocatable(struct file_io *io);
 static ssize_t file_io_delayed_allocate(struct file_io *io, off_t offset, size_t length);
 static void file_io_allocation_undo(struct file_io *io, off_t old_size);
+static int file_io_allocation_short(struct file_io *io, off_t *old_size, off_t end);
 static void file_io_resources_release(struct file_io *io);
 extern int vm_object_sync_inode(struct inode *) __attribute__((weak));
 extern int vm_object_inode_io_wait(struct inode *inode) __attribute__((weak));
 extern int vm_object_inode_resize_active(struct inode *inode)
+    __attribute__((weak));
+extern void vm_object_write_hold(struct inode *inode) __attribute__((weak));
+extern int vm_object_write_hold_wait(struct inode *inode)
+    __attribute__((weak));
+extern void vm_object_write_hold_end(struct inode *inode)
     __attribute__((weak));
 extern int vm_object_resize_begin(struct inode *inode, off_t size,
     struct vm_object_resize *resize) __attribute__((weak));
@@ -284,6 +293,7 @@ static int file_vm_content_available(void);
 static int file_regular_io_lock(struct inode *inode, unsigned internal_flags);
 static int file_io_regular_locks_reacquire(struct file_io *io);
 static void file_io_regular_locks_drop(struct file_io *io);
+static int file_io_wait_for_readers(struct file_io *io);
 static ssize_t file_io_once(struct file *file, enum file_io_kind kind, void *buffer, size_t length, off_t offset, unsigned internal_flags);
 static int file_io_start(struct file *file, enum file_io_kind kind, off_t offset, unsigned internal_flags, const struct ucred *credential, struct file_io *io, int position_held);
 static int file_mount_is_external(const struct mount *mountp);
@@ -291,6 +301,7 @@ static int file_openat_once(struct cwdinfo *context, const struct ucred *cred, c
 static int file_open_lookup_or_create(struct cwdinfo *context, const struct ucred *cred, const char *path, int flags, mode_t mode, struct path *found, int *created, int *external_stale);
 static int file_openat_common(struct cwdinfo *context, const struct ucred *cred, const char *path, int flags, mode_t mode, struct file **result, int exec_image);
 static int file_open_create_locked(const struct path *parent, const struct componentname *last, const struct ucred *cred, int flags, mode_t mode, struct path *found);
+static void file_init_error_cursors(struct file *file);
 
 /*
  * Reserves fixed-size formatting through an existing FAT file description.
@@ -720,8 +731,18 @@ file_openat_once(
 			file->f_keeper = NULL;
 			file->f_offset = 0;
 			atomic_store_release(&file->f_flags, 0U);
-			if (error == ESTALE && external_mount != 0)
-				*external_stale_out = 1;
+			/*
+			 * An exclusive creation is not tried again: the name the
+			 * next attempt would find taken may be the one this open
+			 * made, so a file that left before it was opened is
+			 * reported as gone.
+			 */
+			if (error == ESTALE && external_mount != 0) {
+				if (created != 0 && (flags & O_EXCL) != 0)
+					error = ENOENT;
+				else
+					*external_stale_out = 1;
+			}
 			goto fail_file;
 		}
 	}
@@ -738,6 +759,9 @@ file_openat_once(
 		*result = substitute;
 		return 0;
 	}
+
+	/* Starts error cursors past failures already reported to another opener. */
+	file_init_error_cursors(file);
 
 	*file_owned = 0;
 	*result = file;
@@ -836,6 +860,9 @@ file_open_resolved_class(
 		*result = substitute;
 		return 0;
 	}
+
+	/* Starts error cursors past failures already reported to another opener. */
+	file_init_error_cursors(file);
 
 	*result = file;
 	return 0;
@@ -1008,9 +1035,8 @@ file_open_lookup_or_create(
 	else
 		namei_flags = 0;
 
-	/* An open that can change nothing only looks the path up. */
-	if (!file_access_writable(flags) &&
-	    (flags & (O_CREAT | O_TRUNC | O_APPEND)) == 0) {
+	/* An open that makes no name only looks the path up. */
+	if ((flags & O_CREAT) == 0) {
 		error = namei_path_flags_at(context, path, namei_flags, found);
 		if (error != 0)
 			return error;
@@ -1044,7 +1070,7 @@ file_open_lookup_or_create(
 	/* The checks and the creation are one namespace transaction. */
 	mount_vfs_transaction_enter(parent.p_mount);
 
-	/* Creates the file unless the name is taken or the flags forbid it. */
+	/* Creates the file unless the name is taken. */
 	error = file_open_create_locked(&parent, &last, cred, flags, mode,
 	    found);
 
@@ -1107,10 +1133,6 @@ file_open_create_locked(
 	/* Any other failure of that lookup fails the open. */
 	if (error != ENOENT && error != EOPNOTSUPP)
 		return error;
-
-	/* Without O_CREAT the name stays missing. */
-	if ((flags & O_CREAT) == 0)
-		return ENOENT;
 
 	/* The regular file a creation makes cannot take O_DIRECT; nothing is created. */
 	if ((flags & O_DIRECT) != 0)
@@ -2236,6 +2258,7 @@ file_io_transfer(
 	uint64_t credit_bytes;
 	int allocate;
 	int allocated_blocks;
+	int cut;
 	off_t allocation_base;
 	ssize_t allocated;
 	ssize_t result;
@@ -2486,10 +2509,7 @@ transaction_retry:
 		end = (uint64_t)write_start + length;
 resize_retry:
 		if (vm_object_inode_resize_active(io->content_inode)) {
-			file_io_regular_locks_drop(io);
-			resize_error = vm_object_inode_io_wait(io->content_inode);
-			if (file_io_regular_locks_reacquire(io) != 0)
-				return -EINTR;
+			resize_error = file_io_wait_for_readers(io);
 			if (resize_error != 0)
 				return -resize_error;
 			if (io->append_requested)
@@ -2501,10 +2521,7 @@ resize_retry:
 			resize_error = vm_object_resize_begin(io->content_inode,
 			    (off_t)end, &resize);
 			if (resize_error == EBUSY || resize_error == EAGAIN) {
-				file_io_regular_locks_drop(io);
-				resize_error = vm_object_inode_io_wait(io->content_inode);
-				if (file_io_regular_locks_reacquire(io) != 0)
-					return -EINTR;
+				resize_error = file_io_wait_for_readers(io);
 				if (resize_error != 0)
 					return -resize_error;
 				if (io->append_requested)
@@ -2549,10 +2566,7 @@ resize_retry:
 		if (content_error == EBUSY || content_error == EAGAIN) {
 			if (resize.active)
 				vm_object_resize_abort(&resize);
-			file_io_regular_locks_drop(io);
-			content_error = vm_object_inode_io_wait(io->content_inode);
-			if (file_io_regular_locks_reacquire(io) != 0)
-				return -EINTR;
+			content_error = file_io_wait_for_readers(io);
 			if (content_error != 0)
 				return -content_error;
 			goto transaction_retry;
@@ -2815,6 +2829,14 @@ resize_retry:
 			vm_object_content_abort(&content);
 	}
 
+	/*
+	 * A write that stopped before the end it had allocated leaves the file
+	 * at what was written, or at its old end.
+	 */
+	cut = 0;
+	if (allocated_blocks && result > 0 && (size_t)result < length)
+		cut = file_io_allocation_short(io, &allocation_base, write_start + result);
+
 	if (resize.active) {
 		if (result > 0) {
 			actual_end = write_start + result;
@@ -2827,8 +2849,8 @@ resize_retry:
 		}
 	}
 
-	/* Cuts a write that allocated and then failed back to the file's old end. */
-	if (result <= 0 && allocated_blocks)
+	/* Cuts back a write that allocated and then failed or stopped short. */
+	if (allocated_blocks && (result <= 0 || cut))
 		file_io_allocation_undo(io, allocation_base);
 
 	if (length != 0 && file_io_is_write(io->kind) &&
@@ -3514,6 +3536,7 @@ file_fsync(
 	struct io_error_snapshot snapshot;
 	int error;
 	int observed;
+	int passes;
 
 	/* Serializes one open-description drain and its error acknowledgement. */
 	if (file == NULL)
@@ -3567,9 +3590,12 @@ file_fsync(
 	if (error == 0)
 		error = file_fsync_backend_locked(file);
 
-	/* Records storage failures without converting unsupported operations to history. */
+	/* Records storage failures without converting unsupported or passing errors to history. */
+	passes = 0;
+	if (error != 0 && io_error_passes != NULL)
+		passes = io_error_passes(error);
 	if (inode != NULL && error != 0 && error != EINVAL && error != EBADF &&
-	    error != EOPNOTSUPP && io_error_record != NULL) {
+	    error != EOPNOTSUPP && !passes && io_error_record != NULL) {
 		io_error_record(&inode->i_write_error, error);
 		if (inode->i_mount != NULL)
 			io_error_record(&inode->i_mount->m_write_error, error);
@@ -3580,6 +3606,8 @@ file_fsync(
 		io_error_snapshot(&inode->i_write_error, &snapshot);
 		if (error == 0 || error == snapshot.error) {
 			observed = io_error_observe(&snapshot, &file->f_write_error_cursor);
+			if (observed != 0 && io_error_told != NULL)
+				io_error_told(&inode->i_write_error, snapshot.sequence);
 			if (error == 0)
 				error = observed;
 		}
@@ -3591,6 +3619,8 @@ file_fsync(
 		io_error_snapshot(&inode->i_mount->m_metadata_error, &snapshot);
 		if (error == 0 || error == snapshot.error) {
 			observed = io_error_observe(&snapshot, &file->f_metadata_error_cursor);
+			if (observed != 0 && io_error_told != NULL)
+				io_error_told(&inode->i_mount->m_metadata_error, snapshot.sequence);
 			if (error == 0)
 				error = observed;
 		}
@@ -4545,6 +4575,38 @@ file_free(
 	file_pool_put(file);
 }
 
+/*
+ * Sets a newly opened file's error cursors to the failures already told to
+ * some open file description.  Runs after f_ops->open so stacking filesystems
+ * that redirect f_vm_inode to an underlying inode initialize from that inode.
+ */
+static void
+file_init_error_cursors(
+	struct file *file)
+{
+	struct inode *inode;
+	uint64_t seen;
+
+	/* Leaves zero cursors when the failure ledger is not linked in. */
+	if (io_error_open == NULL)
+		return;
+
+	/* Leaves zero cursors for a file with no backing inode. */
+	inode = file_vm_inode(file);
+	if (inode == NULL)
+		return;
+
+	/* Skips file write-back failures another description has already reported. */
+	seen = io_error_open(&inode->i_write_error);
+	atomic_u64_store_release(&file->f_write_error_cursor, seen);
+
+	/* Skips mount metadata failures another description has already reported. */
+	if (inode->i_mount != NULL) {
+		seen = io_error_open(&inode->i_mount->m_metadata_error);
+		atomic_u64_store_release(&file->f_metadata_error_cursor, seen);
+	}
+}
+
 /* Tests whether an operation carries its own offset. */
 static int
 file_io_is_positional(
@@ -4759,9 +4821,47 @@ file_io_allocation_undo(
 	if (inode == NULL || inode->i_op == NULL || inode->i_op->truncate == NULL)
 		return;
 	error = inode->i_op->truncate(inode, old_size);
-	if (error != 0)
+	if (error != 0) {
 		kern_logf("file: a write that failed after allocating could not cut its file back (error %d)\n",
 		    error);
+
+		/*
+		 * The file ends where it did all the same, so that no block the
+		 * write never filled lies inside it.
+		 */
+		if (inode->i_size > old_size)
+			inode->i_size = old_size;
+	}
+}
+
+/*
+ * Ends a file, in memory, at the end of a write that stopped short of what it
+ * had allocated, or at its old end when that is farther.
+ *
+ * Returns 1, with that end in old_size, when the file is now shorter and its
+ * blocks are to be cut back; 0 when the file has the right end already.
+ */
+static int
+file_io_allocation_short(
+	struct file_io *io,
+	off_t *old_size,
+	off_t end)
+{
+	struct inode *inode;
+
+	/* What was there before the write stays. */
+	if (end > *old_size)
+		*old_size = end;
+
+	/* A file that does not go past it is as it should be. */
+	inode = io->content_inode;
+	if (inode->i_size <= *old_size)
+		return 0;
+
+	inode->i_size = *old_size;
+
+	/* Succeeded: the caller cuts the blocks once its transactions end. */
+	return 1;
 }
 
 /*
@@ -4825,6 +4925,12 @@ file_vm_resize_available(
 	if (vm_object_inode_io_wait == NULL)
 		return 0;
 	if (vm_object_inode_resize_active == NULL)
+		return 0;
+	if (vm_object_write_hold == NULL)
+		return 0;
+	if (vm_object_write_hold_wait == NULL)
+		return 0;
+	if (vm_object_write_hold_end == NULL)
 		return 0;
 	if (vm_object_resize_begin == NULL)
 		return 0;
@@ -4930,6 +5036,47 @@ file_io_regular_locks_reacquire(
 		mutex_lock(&io->content_inode->i_io_lock);
 		mutex_unlock(&io->content_inode->i_io_lock);
 	}
+}
+
+/*
+ * Drops the inode I/O locks, waits until the content inode has no
+ * transaction and no reader, and takes the locks again.  A write that has
+ * written a part of its bytes holds everybody else off meanwhile, so that
+ * nobody comes between its chunks.  Returns zero or an errno.
+ */
+static int
+file_io_wait_for_readers(
+	struct file_io *io)
+{
+	int held;
+	int error;
+	int lock_error;
+
+	/* Raises the hold under the I/O lock, once bytes are written. */
+	held = 0;
+	if (io->transferred != 0) {
+		vm_object_write_hold(io->content_inode);
+		held = 1;
+	}
+
+	/* Waits with the locks dropped; its own hold does not keep the write. */
+	file_io_regular_locks_drop(io);
+	if (held != 0)
+		error = vm_object_write_hold_wait(io->content_inode);
+	else
+		error = vm_object_inode_io_wait(io->content_inode);
+
+	/* Takes the locks back before the others are let go. */
+	lock_error = file_io_regular_locks_reacquire(io);
+	if (held != 0)
+		vm_object_write_hold_end(io->content_inode);
+	if (lock_error != 0)
+		return EINTR;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the write may go on to its next chunk. */
+	return 0;
 }
 
 /* Drops the inode I/O locks a transaction holds. */

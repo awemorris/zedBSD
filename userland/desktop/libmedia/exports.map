@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: Zlib
  */
 
-/* Only the calls media.h, media-decoder.h, media-encoder.h, media-sbc.h, media-aac-encoder.h, mediafile.h and mediafile/fragments.h declare leave the library; format readers and native reconstruction stay private. */
+/* Only the calls media.h, media-decoder.h, media-encoder.h, media-sbc.h, media-aac-encoder.h, mediafile.h, mediafile/fragments.h, mediafile/webm-stream.h and mediafile/mp4-write.h declare leave the library; format readers and native reconstruction stay private. */
 {
 	global:
 		media_set_log;
@@ -13,8 +13,11 @@
 		media_engine_*;
 		media_file_*;
 		media_fragments_*;
+		media_webm_stream_*;
+		media_writer_*;
 		media_codec_load;
 		media_codec_reason;
+		media_codec_hardware;
 		media_decoder_*;
 		media_frame_*;
 		media_encoder_*;

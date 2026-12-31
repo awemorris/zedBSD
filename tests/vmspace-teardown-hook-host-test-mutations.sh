@@ -104,10 +104,14 @@ mutate v3 '	hook = vm->teardown_hook;
 	hook_argument = vm->teardown_argument;'
 # v4: the hook runs before the record is freed.
 mutate v4 '	kern_free(vm);
+	vmspace_destroy_step(VMSPACE_DESTROY_NONE, NULL);
+	(void)atomic_fetch_add_relaxed(&vmspace_destroy_active, (unsigned)-1);
 	if (hook != NULL)
 		hook(hook_argument);' '	if (hook != NULL)
 		hook(hook_argument);
-	kern_free(vm);'
+	kern_free(vm);
+	vmspace_destroy_step(VMSPACE_DESTROY_NONE, NULL);
+	(void)atomic_fetch_add_relaxed(&vmspace_destroy_active, (unsigned)-1);'
 # v5: the hook runs before the machine layer'"'"'s space is destroyed.
 mutate v5 '	hal_space_destroy(vm->space);' '	if (vm->teardown_hook != NULL)
 		vm->teardown_hook(vm->teardown_argument);

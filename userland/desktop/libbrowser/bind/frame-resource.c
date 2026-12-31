@@ -16,17 +16,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* What a window made to follow its frame is held by: its realm (NULL: none prepared), itself and the proxy. */
-struct frame_follow {
-	struct vm_heap *heap;
-	struct vm_realm *realm;
-	struct vm_cell *roots[3];
-	unsigned registered;
-};
-
-static void frame_follow_prepare(struct bind_window *parent, struct dom_element *element, struct bind_window *retired, struct frame_follow *follow);
-static void frame_follow_finish(struct dom_element *element, const struct frame_follow *follow);
-static void frame_follow_drop(struct frame_follow *follow);
+static void frame_follow_prepare(struct bind_window *parent, struct dom_element *element, struct bind_window *retired, struct vm_realm **follow_realm, vm_value *follow_proxy);
+static void frame_follow_finish(struct dom_element *element, struct vm_realm *realm, vm_value proxy);
 static struct vm_object *frame_kept_window(const struct dom_element *element);
 static void frame_hand_on(struct bind_window *parent, struct dom_element *element, struct vm_realm *previous, int reached, struct vm_realm *realm);
 static int frame_document_base(struct dom_document *document, struct wb_buffer *out);
@@ -55,6 +46,10 @@ bind_document_url(
 		if (window->base_url != NULL)
 			url = window->base_url;
 	}
+
+	/* A copy of a document has no window and keeps the base URL it took itself. */
+	if (use_base && window == NULL && document->fallback_base != NULL)
+		url = document->fallback_base;
 
 	/* Copy native strings without allocating VM objects or invoking script. */
 	if (url != NULL) {
@@ -384,18 +379,33 @@ bind_frame_retire(
 	struct dom_element *element)
 {
 	struct vm_realm *previous;
+	struct vm_realm *follow_realm;
 	struct bind_window *retired;
-	struct frame_follow follow;
+	vm_value follow_kept;
+	vm_value follow_proxy;
+	size_t mark;
 
 	/* The window, if there is one, goes as a replaced one does. */
 	previous = (struct vm_realm *)element->child_context;
 	if (previous == NULL)
 		return;
 
+	/* Keeps the retired realm and its following proxy pinned while the window detaches. */
+	mark = vm_pin_enter(parent->realm->heap);
+	vm_pin_local(parent->realm->heap, &follow_kept);
+	vm_pin_local(parent->realm->heap, &follow_proxy);
+	follow_realm = NULL;
+
 	/* The window the parent's scripts may hold is made ready to follow the frame. */
 	retired = previous->host;
-	frame_follow_prepare(parent, element, retired, &follow);
+	frame_follow_prepare(parent, element, retired, &follow_realm, &follow_proxy);
+	if (follow_realm != NULL)
+		vm_keep(&follow_kept, follow_realm);
 	element->child_context = NULL;
+
+	/* The size its SVG document told goes with the document. */
+	if (element->child_shape != NULL)
+		memset(element->child_shape, 0, sizeof(*element->child_shape));
 
 	/* A proxy the element's scripts were given goes on as the frame's window. */
 	if (element->frame_window == NULL && element->frame_proxy != NULL) {
@@ -405,12 +415,13 @@ bind_frame_retire(
 
 	element->frame_proxy = NULL;
 	if (retired != NULL) {
+		bind_window_fullscreen_gone(retired);
 		retired->frame = NULL;
 		retired->realm->job_target = parent->realm;
 		bind_window_detach(retired);
 	}
-	frame_follow_finish(element, &follow);
-	frame_follow_drop(&follow);
+	frame_follow_finish(element, follow_realm, follow_proxy);
+	vm_pin_leave(parent->realm->heap, mark);
 }
 
 /*
@@ -422,7 +433,8 @@ bind_frame_retire(
  * its load (policies, bind_csp_carry's lines; NULL: none were) are the
  * document's before it is published, so it is never seen under fewer; a blank
  * or srcdoc document takes its parent's too, but a navigated blank one only
- * when none were carried.  A failure publishes nothing.
+ * when none were carried.  base_url, when given, is the base URL the document
+ * takes in place of its parent's.  A failure publishes nothing.
  */
 int
 bind_frame_install(
@@ -432,6 +444,7 @@ bind_frame_install(
 	const struct bind_origin *initiator,
 	int blocked,
 	const char *policies,
+	const char *base_url,
 	struct bind_window **window)
 {
 	struct vm_cell *roots[5];
@@ -444,8 +457,11 @@ bind_frame_install(
 	struct bind_origin origin;
 	struct wb_buffer base;
 	const struct bind_frame_blank *kept;
-	struct frame_follow follow;
+	struct vm_realm *follow_realm;
 	struct vm_object *former;
+	vm_value follow_kept;
+	vm_value follow_proxy;
+	size_t mark;
 	unsigned index;
 	unsigned registered;
 	int reached;
@@ -462,6 +478,10 @@ bind_frame_install(
 
 	/* Prepare root slots before any allocation can collect the parent, frame or Document. */
 	heap = parent->realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &follow_kept);
+	vm_pin_local(heap, &follow_proxy);
+	follow_realm = NULL;
 	roots[0] = &parent->document->node.cell;
 	roots[1] = &element->node.cell;
 	roots[2] = &document->node.cell;
@@ -521,11 +541,14 @@ bind_frame_install(
 		host.context = parent->host.context;
 		host.console = parent->host.console;
 		host.node_box = parent->host.node_box;
+		host.layout_waiting = parent->host.layout_waiting;
 		host.user_states_settle = parent->host.user_states_settle;
 		host.pseudo_box = parent->host.pseudo_box;
 		host.grid_tracks = parent->host.grid_tracks;
 		host.node_scroll_box = parent->host.node_scroll_box;
 		host.node_local_point = parent->host.node_local_point;
+		host.node_svg_matrix = parent->host.node_svg_matrix;
+		host.node_svg_text = parent->host.node_svg_text;
 		host.intersections = parent->host.intersections;
 		host.frames_note = parent->host.frames_note;
 		host.node_rects = parent->host.node_rects;
@@ -543,10 +566,14 @@ bind_frame_install(
 		host.user_agent = parent->host.user_agent;
 		host.checkpoint = parent->host.checkpoint;
 		host.node_inserted = parent->host.node_inserted;
+		host.style_changed = parent->host.style_changed;
+		host.link_changed = parent->host.link_changed;
+		host.links_before_meta = parent->host.links_before_meta;
 		host.child_elements_at = parent->host.child_elements_at;
 		host.child_document_size = parent->host.child_document_size;
 		host.child_containers_sync = parent->host.child_containers_sync;
 		host.zero_refresh = parent->host.zero_refresh;
+		host.media_font_unit = parent->host.media_font_unit;
 		host.child_scroll_to = parent->host.child_scroll_to;
 		host.snap_place = parent->host.snap_place;
 		host.scroll_rest = parent->host.scroll_rest;
@@ -563,6 +590,11 @@ bind_frame_install(
 		host.authenticator = parent->host.authenticator;
 		host.clipboard = parent->host.clipboard;
 		host.window_opener = parent->host.window_opener;
+		host.before_unload = parent->host.before_unload;
+		host.download = parent->host.download;
+		host.saves_files = parent->host.saves_files;
+		host.pdf_viewer = parent->host.pdf_viewer;
+		host.program_fullscreen = parent->host.program_fullscreen;
 		host.import_module = parent->host.import_module;
 		host.link_sheet = parent->host.link_sheet;
 		host.link_sheet_state = parent->host.link_sheet_state;
@@ -575,6 +607,9 @@ bind_frame_install(
 		host.animation_time = parent->host.animation_time;
 		host.animation_elapsed = parent->host.animation_elapsed;
 		host.css_animations = parent->host.css_animations;
+		host.view_transition_pseudo_name = parent->host.view_transition_pseudo_name;
+		host.view_transition_keyframes = parent->host.view_transition_keyframes;
+		host.view_transition_rules = parent->host.view_transition_rules;
 		host.css_animation_sync = parent->host.css_animation_sync;
 		host.css_animation_control = parent->host.css_animation_control;
 		host.css_transition_endpoints = parent->host.css_transition_endpoints;
@@ -583,6 +618,9 @@ bind_frame_install(
 		host.child_motions = parent->host.child_motions;
 		host.child_rendering = parent->host.child_rendering;
 		host.child_animation_tick = parent->host.child_animation_tick;
+		host.timeline_tick = parent->host.timeline_tick;
+		host.script_timeline = parent->host.script_timeline;
+		host.script_timeline_source = parent->host.script_timeline_source;
 		host.child_animation_catch_up = parent->host.child_animation_catch_up;
 		host.child_node_removed = parent->host.child_node_removed;
 
@@ -596,6 +634,7 @@ bind_frame_install(
 		host.image = parent->host.image;
 		host.image_current = parent->host.image_current;
 		host.element_bitmap = parent->host.element_bitmap;
+		host.element_vector_draw = parent->host.element_vector_draw;
 
 		/* Its media are played by the page that shows it. */
 		host.media = parent->host.media;
@@ -607,6 +646,7 @@ bind_frame_install(
 		/* The page that keeps the parent's focus keeps the frame's too (the focus can go into its document). */
 		host.focused = parent->host.focused;
 		host.focus = parent->host.focus;
+		host.open_picker = parent->host.open_picker;
 		host.press_extends = parent->host.press_extends;
 
 		/* The text controls of a frame's document get their values back for an undo as the parent's do. */
@@ -616,12 +656,20 @@ bind_frame_install(
 		host.request = parent->host.request;
 		host.request_cancel = parent->host.request_cancel;
 		host.request_leave = parent->host.request_leave;
+		host.socket_open = parent->host.socket_open;
+		host.socket_drop = parent->host.socket_drop;
+		host.socket_send = parent->host.socket_send;
+		host.socket_close = parent->host.socket_close;
 		host.fetch_sync = parent->host.fetch_sync;
 		host.request_sync = parent->host.request_sync;
 
 		/* Its document's cookies are kept in the page's jar, for its own URL. */
 		host.cookie_get = parent->host.cookie_get;
 		host.cookie_set = parent->host.cookie_set;
+		host.cookie_list = parent->host.cookie_list;
+		host.cookie_watch = parent->host.cookie_watch;
+		host.cookie_changed = parent->host.cookie_changed;
+		host.cookie_changes = parent->host.cookie_changes;
 
 		/* Its Web Storage is the page's too, the areas of its document's origin. */
 		host.storage = parent->host.storage;
@@ -631,6 +679,11 @@ bind_frame_install(
 
 		/* And stops what its document still does once it is parsed. */
 		host.stop_parser = parent->host.stop_parser;
+		host.stop_loads = parent->host.stop_loads;
+
+		/* And handles javascript: URLs for this frame and its nested iframes. */
+		host.frame_script = parent->host.frame_script;
+		host.frame_made = parent->host.frame_made;
 
 		/* Where frames have threads of their own, its frames get threads too. */
 		if (parent->host.frame_attach != NULL) {
@@ -661,9 +714,14 @@ bind_frame_install(
 
 	/*
 	 * Blank and srcdoc contexts copy the parent's document base URL as it is now (one kept at the insertion: as it
-	 * was then); its later changes do not follow.
+	 * was then); its later changes do not follow.  A base the caller gives (that of an about: document the new one
+	 * replaces) is taken instead.
 	 */
-	if (error == 0 && kept != NULL) {
+	if (error == 0 && base_url != NULL) {
+		made->base_url = vm_string_from_utf8(heap, base_url, strlen(base_url));
+		if (made->base_url == NULL)
+			error = ENOMEM;
+	} else if (error == 0 && kept != NULL) {
 		made->base_url = vm_string_from_utf8(heap, kept->base, strlen(kept->base));
 		if (made->base_url == NULL)
 			error = ENOMEM;
@@ -691,10 +749,12 @@ bind_frame_install(
 		error = bind_csp_inherit(made, parent, parent->csp_count);
 
 	/* A window the parent's scripts hold of the document shown goes on into one the parent cannot reach. */
-	memset(&follow, 0, sizeof(follow));
 	previous = (struct vm_realm *)element->child_context;
-	if (error == 0 && previous != NULL && !bind_window_reachable(parent, made))
-		frame_follow_prepare(parent, element, previous->host, &follow);
+	if (error == 0 && previous != NULL && !bind_window_reachable(parent, made)) {
+		frame_follow_prepare(parent, element, previous->host, &follow_realm, &follow_proxy);
+		if (follow_realm != NULL)
+			vm_keep(&follow_kept, follow_realm);
+	}
 
 	/* Publish only after all fallible ownership initialization has succeeded. */
 	if (error == 0) {
@@ -710,6 +770,7 @@ bind_frame_install(
 		/* Initialize the child with the parent's current viewport and time base before publication. */
 		bind_window_set_viewport(made, parent->viewport_width, parent->viewport_height);
 		bind_window_set_color_scheme(made, parent->dark);
+		bind_window_set_window_fullscreen(made, parent->window_fullscreen);
 		bind_window_set_device_scale(made, parent->device_scale);
 		bind_window_set_screen(made, parent->screen_width, parent->screen_height);
 		bind_window_set_time(made, parent->now);
@@ -732,11 +793,16 @@ bind_frame_install(
 		if (previous != NULL) {
 			retired = previous->host;
 			if (retired != NULL) {
+				bind_window_fullscreen_gone(retired);
 				retired->frame = NULL;
 				retired->realm->job_target = parent->realm;
 				bind_window_detach(retired);
 			}
 		}
+
+		/* The size the last document told goes with it; the new one is measured before the next layout. */
+		if (element->child_shape != NULL)
+			memset(element->child_shape, 0, sizeof(*element->child_shape));
 
 		/* The native element now owns the new actual global and Document pair. */
 		element->child_context = &realm->cell;
@@ -749,7 +815,7 @@ bind_frame_install(
 			dom_note_change(&element->node, DOM_CHANGE_STATE, NULL, NULL);
 
 		/* The window kept of the former document now shows this one, through a proxy. */
-		frame_follow_finish(element, &follow);
+		frame_follow_finish(element, follow_realm, follow_proxy);
 
 		/* A document the parent reaches is the window those scripts hold from now on. */
 		if (bind_window_reachable(parent, made))
@@ -761,7 +827,7 @@ bind_frame_install(
 		bind_window_detach(made);
 
 	/* Unwind only successfully registered temporary roots on every exit. */
-	frame_follow_drop(&follow);
+	vm_pin_leave(heap, mark);
 	wb_buffer_release(&base);
 
 	/* Remove each registered slot in reverse order; zero means no temporary owner remains rooted. */
@@ -789,17 +855,19 @@ frame_follow_prepare(
 	struct bind_window *parent,
 	struct dom_element *element,
 	struct bind_window *retired,
-	struct frame_follow *follow)
+	struct vm_realm **follow_realm,
+	vm_value *follow_proxy)
 {
 	vm_value arguments[2];
+	vm_value kept_realm;
 	vm_value proxy;
 	int is_object;
 	size_t mark;
 	int status;
-	int error;
 
 	/* A frame followed already, or one whose proxy the scripts were given, keeps that. */
-	memset(follow, 0, sizeof(*follow));
+	*follow_realm = NULL;
+	*follow_proxy = VM_VALUE_UNDEFINED;
 	if (retired == NULL || parent->frame_proxy_maker == NULL || element->frame_window != NULL || element->frame_proxy != NULL)
 		return;
 
@@ -807,42 +875,32 @@ frame_follow_prepare(
 	if (!vm_same_object_at(retired->realm->shown, retired->realm->global) || !bind_window_reachable(parent, retired))
 		return;
 
-	/* The realm and its window are held while the proxy is made. */
-	follow->heap = parent->realm->heap;
-	follow->roots[0] = &retired->realm->cell;
-	follow->roots[1] = &vm_object_now(retired->realm->shown)->cell;
-	while (follow->registered < 3U) {
-		error = vm_heap_add_root(follow->heap, &follow->roots[follow->registered]);
-		if (error != 0)
-			return;
-		follow->registered++;
-	}
-
-	/* The maker's arguments and result are pinned while it is made. */
-	mark = vm_pin_enter(follow->heap);
-	vm_pin_local(follow->heap, &arguments[0]);
-	vm_pin_local(follow->heap, &arguments[1]);
-	vm_pin_local(follow->heap, &proxy);
+	/* Keeps the realm, the maker's arguments, and its result pinned while the proxy is made. */
+	mark = vm_pin_enter(parent->realm->heap);
+	vm_pin_local(parent->realm->heap, &kept_realm);
+	vm_pin_local(parent->realm->heap, &arguments[0]);
+	vm_pin_local(parent->realm->heap, &arguments[1]);
+	vm_pin_local(parent->realm->heap, &proxy);
+	vm_keep(&kept_realm, retired->realm);
 
 	/* The parent's prelude makes it, of the element and the window it follows. */
 	status = bind_wrap(parent, &element->node, &arguments[0]);
 	if (status == 0) {
-		arguments[1] = vm_value_cell(retired->realm->shown);
+		arguments[1] = vm_value_cell(vm_object_now(retired->realm->shown));
 		status = vm_call(parent->realm, vm_value_cell(parent->frame_proxy_maker), VM_VALUE_UNDEFINED, arguments, 2, &proxy);
 	}
 
 	/* The load goes on without it when it cannot be made. */
-	is_object = status == 0 && vm_value_is_object(proxy);
-	if (is_object)
-		follow->roots[2] = vm_value_as_cell(proxy);
-	vm_pin_leave(follow->heap, mark);
+	is_object = 0;
+	if (status == 0 && vm_value_is_object(proxy))
+		is_object = 1;
+	if (is_object) {
+		*follow_proxy = proxy;
+		*follow_realm = retired->realm;
+	}
+	vm_pin_leave(parent->realm->heap, mark);
 	if (status != 0)
 		parent->realm->exception = VM_VALUE_UNDEFINED;
-	if (!is_object)
-		return;
-
-	/* Succeeded: the window can be turned into the proxy. */
-	follow->realm = retired->realm;
 }
 
 /*
@@ -852,21 +910,22 @@ frame_follow_prepare(
 static void
 frame_follow_finish(
 	struct dom_element *element,
-	const struct frame_follow *follow)
+	struct vm_realm *realm,
+	vm_value proxy)
 {
 	int error;
 
 	/* Nothing was prepared. */
-	if (follow->realm == NULL)
+	if (realm == NULL)
 		return;
 
 	/* The realm keeps a new global with all it held, and the old cell becomes the proxy. */
-	error = vm_realm_give_over(follow->realm, vm_value_cell(follow->roots[2]));
+	error = vm_realm_give_over(realm, proxy);
 	if (error != 0)
 		return;
 
 	/* Succeeded: what held the old window now follows the frame. */
-	element->frame_window = &vm_object_now(follow->realm->shown)->cell;
+	element->frame_window = &vm_object_now(realm->shown)->cell;
 	dom_node_barrier(&element->node, element->frame_window);
 }
 
@@ -931,18 +990,6 @@ frame_hand_on(
 	/* Succeeded: what held the proxy holds the window, and the element keeps neither. */
 	element->frame_window = NULL;
 	element->frame_proxy = NULL;
-}
-
-/* Lets go of what a followed window was held by. */
-static void
-frame_follow_drop(
-	struct frame_follow *follow)
-{
-	/* The roots that were registered, the last first. */
-	while (follow->registered != 0U) {
-		follow->registered--;
-		vm_heap_remove_root(follow->heap, &follow->roots[follow->registered]);
-	}
 }
 
 /*

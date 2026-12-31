@@ -40,6 +40,10 @@ static const struct request_shape request_shapes[] = {
 	{ "auth-fido2", PASSKEY_OP_AUTH_FIDO2, 4U },
 	{ "key-owner", PASSKEY_OP_KEY_OWNER, 2U },
 	{ "set-methods", PASSKEY_OP_SET_METHODS, 4U },
+	{ "set-pin", PASSKEY_OP_SET_PIN, 4U },
+	{ "enroll-tpm", PASSKEY_OP_ENROLL_TPM, 4U },
+	{ "make-line", PASSKEY_OP_MAKE_LINE, 4U },
+	{ "chip-state", PASSKEY_OP_CHIP_STATE, 2U },
 };
 
 /*

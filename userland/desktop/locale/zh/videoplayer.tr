@@ -1,0 +1,46 @@
+# Video Player's texts in zh (domain videoplayer).
+# The menu (main.c's table).
+msg	File	文件
+msg	Open...	打开...
+msg	Close	关闭
+msg	Quit Video Player	退出视频播放器
+msg	Playback	播放
+msg	Play or Pause	播放或暂停
+msg	Stop	停止
+msg	Back 10 Seconds	后退 10 秒
+msg	Forward 10 Seconds	前进 10 秒
+msg	View	视图
+msg	Full Screen	全屏
+# The file chooser.
+msg	Videos	视频
+msg	All Files	所有文件
+msg	Open Video	打开视频
+# The window.
+msg	Video Player	视频播放器
+msg	{1} — Video Player	{1} — 视频播放器
+msg	Play	播放
+msg	Pause	暂停
+msg	Open…	打开…
+msg	Open a video with Ctrl+O, or from Files	按 Ctrl+O 或从“文件”中打开视频
+msg	Playback stopped because the media could not be decoded.	无法解码媒体，播放已停止。
+# The notices for a file that cannot be played.
+msg	Playing video needs FFmpeg's libavcodec, which is not installed.	播放视频需要 FFmpeg 的 libavcodec，但尚未安装。
+msg	This version of libavcodec is not supported.	不支持此版本的 libavcodec。
+msg	Video decoding is unavailable on this system.	此系统无法解码视频。
+msg	This media format is not supported.	不支持此媒体格式。
+msg	The video decoder is busy. Try again after closing another video.	视频解码器正忙。请关闭其他视频后重试。
+msg	The video's format is not supported.	不支持该视频的格式。
+msg	This file is not a video Video Player can play.	此文件不是视频播放器可以播放的视频。
+msg	The file is no longer there.	文件已不存在。
+msg	You do not have permission to open this file.	您没有打开此文件的权限。
+msg	The file could not be opened: {1}.	无法打开文件：{1}。
+# The system's reasons (strerror), said after a failure.
+msg	No such file or directory	没有该文件或目录
+msg	Permission denied	权限不足
+msg	No space left on device	设备上没有剩余空间
+msg	Read-only file system	只读文件系统
+msg	Input/output error	输入/输出错误
+msg	File exists	文件已存在
+msg	Is a directory	是一个目录
+msg	Operation not permitted	不允许的操作
+msg	Cannot allocate memory	无法分配内存

@@ -403,6 +403,8 @@ int disk_read(struct disk *disk, uint64_t lba, uint32_t blocks, void *buffer)
 	return fread(buffer, 512U, blocks, image) == blocks ? 0 : -1;
 }
 
+void disk_set_table(struct disk *disk, const char *table) { (void)disk; (void)table; }
+
 void *kern_malloc(size_t bytes) { return malloc(bytes); }
 void *kern_calloc(size_t count, size_t size) { return calloc(count, size); }
 void kern_free(void *memory) { free(memory); }

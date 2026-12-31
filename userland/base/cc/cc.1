@@ -47,6 +47,8 @@ the output of the link) is written completely and then put in place by
 renaming, so that a failure leaves no half-written file.
 A source that fails to translate is diagnosed, the other operands are still
 processed, and nothing is linked.
+The file that an earlier run wrote under the name of its output is removed, so
+that it is not taken for the result.
 .PP
 The language is C17 by default.
 Without
@@ -1099,33 +1101,58 @@ The names are
 .BR place ,
 .BR address ,
 .BR fold\-load ,
-.B loop\-test
+.BR test\-branch ,
+.BR loop\-test ,
+.BR schedule ,
+.BR place\-order
 and
-.BR schedule ;
+.BR compress ;
 .B \-O2
 runs
 .B short\-branch
 (the short forms of x86_64 jumps to a label),
 .B push\-saves
-(x86_64 saves of the preserved registers by push and pop),
+(x86_64 saves of the preserved registers by push and pop, and arm64
+adjacent same-class callee-saved pairs combined into stp and ldp),
 .B slot\-share
 (the local objects and temporaries of scopes that are not inside each other
 share their part of the stack frame),
 .B const\-arith
 (divisions by constants made of shifts and multiplications, and
 multiplications by powers of two made shifts),
+.B wide\-copy
+(full\-width register moves for narrow copies and truncations so
+register allocation can coalesce them),
+.B drop\-extend
+(redundant sign and zero extensions dropped when upper bits are already
+known, and extensions after loads folded into the load instruction),
 .B place
 (on riscv64, a conditional branch to the block that follows is inverted, so
 that the block is reached by falling through),
+.B address
+(constant address offsets folded into accesses on all targets, and
+base-plus-scaled-index and arm64 extended-index addressing),
+.B fold\-load
+(on x86_64, non-volatile single-use loads folded into their consumers and
+zero comparisons lowered with test; on arm64, shifted and extended ALU
+second operands and small constant multiplications),
+.B test\-branch
+(on arm64, comparisons against zero, sign-bit tests and single-bit tests
+lowered with cbz, cbnz, tbz and tbnz),
+.B place\-order
+(basic blocks are reordered to turn branches into fallthroughs and put loop
+tests at the bottom of loops),
 .B loop\-test
 (the test of a short loop is copied to the end of the loop, so that a round
 takes one conditional branch)
-and
 .B schedule
 (on riscv64, for a CPU whose issue rules
 .B cc
 knows, the instructions inside a block may be put in another order; see
-.BR \-mtune= );
+.BR \-mtune= )
+and
+.B compress
+(on riscv64, when the target allows compressed instructions, eligible fixed instructions are encoded in their 16-bit RV64C forms);
 .B \-Os
 runs these but
 .BR loop\-test ,
@@ -1336,7 +1363,9 @@ The words are the switches of
 .BR \-\-fatal\-warnings ,
 .BR \-\-noexecstack ,
 .BR \-g ,
+.BR \-\-32 ,
 .BR \-\-64 ,
+.BR \-I ,
 .B \-v
 and
 .BR \-\-version .
@@ -1773,7 +1802,9 @@ An ISA string without the
 .B c
 extension (and without an extension whose name begins with
 .BR zc )
-says that the CPU does not run compressed instructions: none is used, the
+says that the CPU does not run compressed instructions: none is used (even when
+.B compress
+is active), the
 sections that hold code are aligned to 4 bytes, and
 .B .option rvc
 (or an
@@ -3460,6 +3491,9 @@ In C89, C99.
 .TP
 .B "a flexible array member"
 .TQ
+.B "an array of size zero"
+In every revision, as a GNU C extension.
+.TP
 .B "a trailing comma in the list of enumerators"
 In C89.
 .TP
@@ -4749,11 +4783,16 @@ and
 forms);
 .IP \(bu 3
 .BR __builtin_alloca ,
+.BR __builtin_alloca_with_align ,
+.BR __builtin_launder ,
 .B __builtin_expect
 and
 .BR __builtin_constant_p ;
 .IP \(bu 3
 .BR __builtin_trap ,
+.BR __builtin_debugtrap ,
+.BR __builtin_ia32_pause ,
+.BR __builtin_flt_rounds ,
 .B __builtin_unreachable
 and
 .BR __builtin_complex ;
@@ -4779,22 +4818,38 @@ and the three
 .BR __builtin_add_overflow ,
 .B __builtin_sub_overflow
 and
-.BR __builtin_mul_overflow ;
+.B __builtin_mul_overflow
+(together with the eighteen typed
+.BR __builtin_ { s , u }{ add , sub , mul }{, l , ll } _overflow
+forms and the three
+.BR __builtin_ { add , sub , mul } _overflow_p
+forms);
 .IP \(bu 3
 .BR __builtin_clz ,
 .BR __builtin_ctz ,
 .BR __builtin_popcount ,
-.B __builtin_parity
-and
-.BR __builtin_ffs ,
-each with the
+.BR __builtin_parity ,
+.B __builtin_ffs
+(each with the
 .B l
 and
 .B ll
-forms;
+forms),
+.B __builtin_clrsb
+(with
+.B l
+and
+.BR ll ),
+and the fixed-width
+.BR __builtin_rotateleft { 8 , 16 , 32 , 64 },
+.BR __builtin_rotateright { 8 , 16 , 32 , 64 }
+and
+.BR __builtin_bitreverse { 8 , 16 , 32 , 64 }
+builtins;
 .IP \(bu 3
 the builtins of the functions of
-.IR <string.h> :
+.I <string.h>
+and standard C library routines:
 .BR __builtin_memcpy ,
 .BR __builtin_memmove ,
 .BR __builtin_memset ,
@@ -4813,7 +4868,31 @@ the builtins of the functions of
 .BR __builtin_strspn ,
 .B __builtin_strcspn
 and
-.BR __builtin_strpbrk ;
+.BR __builtin_strpbrk ,
+together with
+.BR __builtin_malloc ,
+.BR __builtin_calloc ,
+.BR __builtin_realloc ,
+.BR __builtin_free ,
+.BR __builtin_abort ,
+.BR __builtin_exit ,
+.BR __builtin__exit ,
+.BR __builtin_abs ,
+.BR __builtin_labs ,
+.BR __builtin_llabs ,
+.BR __builtin_printf ,
+.BR __builtin_fprintf
+(when
+.B fprintf
+is declared),
+.BR __builtin_sprintf ,
+.BR __builtin_snprintf ,
+.BR __builtin_vsnprintf ,
+.BR __builtin_puts ,
+.BR __builtin_putchar ,
+.B __builtin_strdup
+and
+.BR __builtin_strndup ;
 .IP \(bu 3
 the builtins of the functions of
 .IR <math.h> ,
@@ -4894,13 +4973,15 @@ structure (1 in a packed one).
 The compiler places an object of those i386 types that has static storage
 (outside a function, or static inside one) on 8 bytes, as GCC does, but one of
 automatic storage still on 4.
-An object of automatic storage cannot be aligned to more than 16, whether
+An object of automatic storage (other than a variable length array) can be
+aligned up to 4096 bytes, whether
 .BR _Alignas ,
 the
 .B aligned
-attribute or its type asks for it, nor can a parameter by the
+attribute or its type asks for it.
+A variable length array and a parameter by the
 .B aligned
-attribute: the compiler reports an error, where GCC and clang realign the stack.
+attribute cannot be aligned to more than 16: the compiler reports an error.
 A parameter of a type aligned to more than 16, and the copy of an argument or
 the returned value of such a type that a call makes, is placed at its full
 alignment on x86_64, but on 16 only on the other targets, with no diagnostic;
@@ -4936,9 +5017,26 @@ evaluated; every other target calls the function
 .B __clear_cache
 with the two addresses, which the C library of the target has to provide.
 The overflow builtins take two integers of any types up to 64 bits and a pointer to the
-integer that receives the result.
+integer that receives the result; the
+.B _p
+forms take an integer or bit-field whose value is not evaluated and fold constant
+operands.
 They give 1 when the result in mathematics does not fit that integer, and in any case store
-the result cut to its width.
+the result cut to its width (for the pointer forms).
+.B __builtin_alloca_with_align
+takes a byte count and a constant power-of-two bit alignment from 8 to 32768 bits,
+rounding stack allocations aligned beyond 16 bytes upward.
+.B __builtin_launder
+returns its object or void pointer unchanged.
+.B __builtin_debugtrap
+emits a resumable trap instruction on x86_64, i386, arm64 and riscv64, and
+.B __builtin_ia32_pause
+emits
+.B pause
+on x86_64 and i386 only.
+.B __builtin_flt_rounds
+reads the hardware floating-point rounding mode on x86_64, arm64 and riscv64, and
+returns 1 under soft float or on other targets.
 .B __builtin_constant_p
 gives the
 .B int
@@ -5078,7 +5176,6 @@ The plain word
 .B asm
 is not a keyword.
 .PP
-There is a single level of optimization, and
 .B \-fopenmp
 has no effect on the code.
 .PP

@@ -325,6 +325,7 @@ struct js_regexp_program {
 	uint32_t *string_points;
 	uint32_t *string_back;
 	size_t string_back_count;
+	size_t bytes;
 	size_t candidate_max;
 	int first_known;
 	int first_wide;
@@ -574,6 +575,16 @@ static const struct regexp_range regexp_spaces[] = {
 	{ 0xFEFF, 0xFEFF }
 };
 
+/* The characters that a simple case folding maps to another though neither has a simple case mapping (sorted). */
+static const struct wb_case_simple regexp_case_folding[] = {
+	{ 0x1FD3U, 0x0390U },
+	{ 0x1FE3U, 0x03B0U },
+	{ 0xFB05U, 0xFB06U }
+};
+
+/* The number of them. */
+#define REGEXP_CASE_FOLDING_COUNT	(sizeof(regexp_case_folding) / sizeof(regexp_case_folding[0]))
+
 /* The ranges of \w (under u and i, ſ and the Kelvin sign too, which fold into it). */
 static const struct regexp_range regexp_words[] = {
 	{ 0x30, 0x39 },
@@ -760,6 +771,16 @@ js_regexp_compile(
 	made->string_points = parser.string_points.items;
 	made->string_back = parser.string_back.items;
 	made->string_back_count = parser.string_back.count;
+	made->bytes = sizeof(*made) +
+	    compiler.code.capacity * compiler.code.item_size +
+	    parser.classes.capacity * parser.classes.item_size +
+	    parser.ranges.capacity * parser.ranges.item_size +
+	    parser.names.capacity * parser.names.item_size +
+	    parser.name_units.capacity * sizeof(*made->name_units) +
+	    parser.string_sets.capacity * parser.string_sets.item_size +
+	    parser.strings.capacity * parser.strings.item_size +
+	    parser.string_points.capacity * parser.string_points.item_size +
+	    parser.string_back.capacity * parser.string_back.item_size;
 	wb_vector_release(&parser.cache_ranges);
 	wb_vector_release(&parser.cache_strings);
 	wb_vector_release(&parser.nodes);
@@ -822,6 +843,17 @@ js_regexp_free(
 	free(program->string_points);
 	free(program->string_back);
 	free(program);
+}
+
+/* Reports the bytes allocated outside the GC heap for a compiled program. */
+size_t
+js_regexp_bytes(
+	const struct js_regexp_program *program)
+{
+	/* None for a missing program. */
+	if (program == NULL)
+		return 0U;
+	return program->bytes;
 }
 
 /* Reports a program's flags. */
@@ -3464,11 +3496,13 @@ regexp_charset_fold(
 	if (set->ranges.count == 0)
 		return 0;
 
-	/* The canonical forms of the members that change, from the two tables. */
+	/* The canonical forms of the members that change, from the tables. */
 	regexp_charset_init(&extra, set->points);
 	error = regexp_charset_fold_table(set, &extra, wb_case_upper, wb_case_upper_count);
 	if (error == 0)
 		error = regexp_charset_fold_table(set, &extra, wb_case_lower, wb_case_lower_count);
+	if (error == 0)
+		error = regexp_charset_fold_table(set, &extra, regexp_case_folding, REGEXP_CASE_FOLDING_COUNT);
 	if (error == 0) {
 		regexp_charset_normalize(&extra);
 		error = regexp_charset_combine_ranges(set, &extra, REGEXP_SET_UNION);
@@ -4579,6 +4613,8 @@ regexp_finish_class(
 	error = regexp_fold_class(parser, range_first, count, wb_case_upper, wb_case_upper_count);
 	if (error == 0 && parser->unicode)
 		error = regexp_fold_class(parser, range_first, count, wb_case_lower, wb_case_lower_count);
+	if (error == 0)
+		error = regexp_fold_class(parser, range_first, count, regexp_case_folding, REGEXP_CASE_FOLDING_COUNT);
 	if (error != 0)
 		return error;
 	ranges = wb_vector_at(&parser->ranges, range_first);
@@ -5386,7 +5422,8 @@ regexp_is_line_terminator(
 /*
  * Canonicalizes a character for case-insensitive matching: under u a
  * simple case folding (the simple lowercase of the simple uppercase; the
- * dotted and dotless i fold to nothing else), otherwise the one-unit
+ * dotted and dotless i fold to nothing else, and three characters without a
+ * simple case mapping fold to another), otherwise the one-unit
  * uppercase (never from beyond ASCII into it).
  */
 static uint32_t
@@ -5419,6 +5456,7 @@ regexp_canonicalize_slow(
 	if (unicode) {
 		if (code_point == 0x0130U || code_point == 0x0131U)
 			return code_point;
+		code_point = regexp_simple_map(regexp_case_folding, REGEXP_CASE_FOLDING_COUNT, code_point);
 		upper = regexp_simple_map(wb_case_upper, wb_case_upper_count, code_point);
 		upper = regexp_simple_map(wb_case_lower, wb_case_lower_count, upper);
 		return upper;

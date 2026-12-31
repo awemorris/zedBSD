@@ -1,0 +1,82 @@
+.TH CLOCK_GETCPUCLOCKID 3
+.SH NAME
+clock_getcpuclockid \- get the processor-time clock of a process
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <time.h>
+.PP
+.BI "int clock_getcpuclockid(pid_t " pid ", clockid_t *" clock_id );
+.fi
+.SH DESCRIPTION
+.B clock_getcpuclockid
+stores in
+.I clock_id
+the clock that counts the processor time of the process
+.IR pid .
+A
+.I pid
+of 0 means the calling process.
+The clock is read with
+.BR clock_gettime (2).
+.PP
+A process may read only its own clock:
+.I pid
+0 and the caller's own process ID give
+.BR CLOCK_PROCESS_CPUTIME_ID ,
+and another process is refused.
+.SH RETURN VALUE
+0 on success and an error number on failure.
+.I errno
+is not changed.
+.SH ERRORS
+.TP
+.B EPERM
+.I pid
+names another process.
+.TP
+.B ESRCH
+No process has the ID
+.IR pid .
+.SH STANDARDS
+POSIX.1-2008.
+.SH EXAMPLES
+The program prints the processor time of its process and of its only thread,
+after work and after a sleep.
+The time does not grow while it sleeps.
+.PP
+.nf
+#include <pthread.h>
+#include <stdio.h>
+#include <time.h>
+#include <unistd.h>
+
+static void show(const char *what, clockid_t id)
+{
+	struct timespec t;
+
+	clock_gettime(id, &t);
+	printf("%s: %ld.%09ld s\en", what, (long)t.tv_sec, t.tv_nsec);
+}
+
+int main(void)
+{
+	clockid_t process, thread;
+	volatile unsigned long spins;
+
+	clock_getcpuclockid(0, &process);
+	pthread_getcpuclockid(pthread_self(), &thread);
+	for (spins = 0; spins < 200000000UL; spins++)
+		;
+	show("process", process);
+	show("thread", thread);
+	usleep(200000);
+	show("thread after a sleep", thread);
+	return 0;
+}
+.fi
+.SH SEE ALSO
+.BR clock_gettime (2),
+.BR pthread_getcpuclockid (3),
+.BR clock (3)

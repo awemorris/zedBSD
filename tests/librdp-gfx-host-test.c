@@ -239,6 +239,8 @@ vec_push_u8(
 		new_data = (uint8_t *)realloc(v->data, new_cap);
 		if (new_data == NULL)
 			abort();
+
+		/* Keeps the grown buffer. */
 		v->data = new_data;
 		v->cap = new_cap;
 	}
@@ -960,8 +962,12 @@ mock_frame(
 		o->frame_copy = (uint32_t *)malloc(need * sizeof(uint32_t));
 		if (o->frame_copy == NULL)
 			return RDP_ERR_NOMEM;
+
+		/* Records the new room. */
 		o->frame_copy_pixels = need;
 	}
+
+	/* Keeps a copy of the frame's pixels. */
 	if (pixels != NULL && need > 0U) {
 		for (y = 0U; y < height; y++) {
 			memcpy(o->frame_copy + (size_t)y * (size_t)width,
@@ -1002,8 +1008,12 @@ mock_planar(
 		g_planar_owner->planar_count++;
 		if (g_planar_owner->codec_error != RDP_OK)
 			return g_planar_owner->codec_error;
+
+		/* A codec asked to do nothing draws nothing. */
 		if (g_planar_owner->codec_noop != 0)
 			return RDP_OK;
+
+		/* Takes the color the test chose. */
 		color = g_planar_owner->codec_fill_color;
 	} else {
 		color = 0xFF112233U;
@@ -1129,6 +1139,8 @@ make_test_gfx(
 		codecs.clear_state = (struct rdp_clear *)owner;
 		codecs.rfx_state = (struct rdp_rfx *)owner;
 	}
+
+	/* Lets the planar stub find its owner. */
 	g_planar_owner = owner;
 
 	/* Allocates the pipeline context under test. */
@@ -1162,9 +1174,11 @@ static int64_t
 monotonic_ns(void)
 {
 	struct timespec ts;
+	int result;
 
 	/* Queries CLOCK_MONOTONIC for elapsed wall time. */
-	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+	result = clock_gettime(CLOCK_MONOTONIC, &ts);
+	if (result != 0)
 		return 0;
 
 	/* Succeeded: returns nanoseconds since clock epoch. */
@@ -1238,6 +1252,8 @@ test_zgfx_spec_examples(void)
 		ex3_exp[i * 3U + 1U] = (uint8_t)'B';
 		ex3_exp[i * 3U + 2U] = (uint8_t)'C';
 	}
+
+	/* Expands example 3. */
 	zgfx = rdp_zgfx_new();
 	CHECK(zgfx != NULL);
 	err = rdp_zgfx_expand(zgfx, ex3_in, sizeof(ex3_in), &out, &out_len);
@@ -1264,6 +1280,8 @@ test_zgfx_spec_examples(void)
 	ex5_exp[47] = 0xF1U;
 	for (i = 48U; i < 1000U; i++)
 		ex5_exp[i] = (uint8_t)((i * 37U + 13U) & 0xFFU);
+
+	/* Builds example 5 as one segment. */
 	ex5_in[0] = 0xE0U;
 	ex5_in[1] = 0x24U;
 	ex5_in[2] = 0x88U;
@@ -1312,6 +1330,8 @@ test_zgfx_tokens_wrap_and_cross_message(void)
 		all_bytes[i] = (uint8_t)i;
 		bw_emit_literal(&bw, (uint8_t)i);
 	}
+
+	/* Sends every byte value as a literal in one segment. */
 	vec_push_u8(&msg, 0xE0U);
 	bw_finish_segment(&bw, &msg);
 	zgfx = rdp_zgfx_new();
@@ -1358,19 +1378,27 @@ test_zgfx_tokens_wrap_and_cross_message(void)
 		chunk = total_len - offset;
 		if (chunk > 65535U)
 			chunk = 65535U;
+
+		/* Starts a new bit stream for the segment. */
 		bw_free(&bw);
 		bw_init(&bw);
 		/* Emits the first 64 bytes as literals, then replicates via distance-64 matches. */
 		for (i = 0U; i < 64U && i < (uint32_t)chunk; i++)
 			bw_emit_literal(&bw, big_expected[offset + i]);
+
+		/* Fills the rest with matches. */
 		if (chunk > 64U)
 			bw_emit_match(&bw, 64U, (uint32_t)(chunk - 64U));
+
+		/* Appends the segment with its length. */
 		vec_clear(&seg);
 		bw_finish_segment(&bw, &seg);
 		vec_push_u32_le(&msg, (uint32_t)seg.len);
 		vec_push_bytes(&msg, seg.data, seg.len);
 		offset += chunk;
 	}
+
+	/* Expands all segments and compares. */
 	err = rdp_zgfx_expand(zgfx, msg.data, msg.len, &out, &out_len);
 	CHECK(err == RDP_OK);
 	CHECK(out_len == total_len);
@@ -1485,6 +1513,7 @@ test_zgfx_errors_and_limits(void)
 	err = rdp_zgfx_expand(zgfx, msg.data, msg.len, &out, &out_len);
 	CHECK(err == RDP_ERR_PROTO);
 
+	/* Starts a new message for the next case. */
 	bw_free(&bw);
 	bw_init(&bw);
 	vec_clear(&msg);
@@ -1599,6 +1628,8 @@ test_zgfx_errors_and_limits(void)
 		vec_push_u32_le(&msg, (uint32_t)seg.len);
 		vec_push_bytes(&msg, seg.data, seg.len);
 	}
+
+	/* A total past the limit is refused. */
 	err = rdp_zgfx_expand(zgfx, msg.data, msg.len, &out, &out_len);
 	CHECK(err == RDP_ERR_PROTO);
 
@@ -1736,6 +1767,8 @@ test_gfx_commands_and_overlap(void)
 						      (uint32_t)(x + 1U);
 			}
 		}
+
+		/* Predicts the copy in the reference picture. */
 		memcpy(expected, ref_px, sizeof(expected));
 		dx = (uint32_t)dirs[d][0];
 		dy = (uint32_t)dirs[d][1];
@@ -1775,6 +1808,8 @@ test_gfx_commands_and_overlap(void)
 			expected[(10U + sy) * 16U + (10U + sx)] = ref_px[(0U + sy) * 16U + (0U + sx)];
 		}
 	}
+
+	/* Copies the rectangle with the pipeline. */
 	rect.left = 0U;
 	rect.top = 0U;
 	rect.right = 16U;
@@ -2151,6 +2186,8 @@ test_gfx_multi_pdu_frame_and_ack(void)
 		raw_px[i * 4U + 2U] = 0x77U;
 		raw_px[i * 4U + 3U] = 0x00U;
 	}
+
+	/* Sends a frame with a raw picture. */
 	vec_clear(&msg);
 	build_start_frame(&msg, 1U, 42U);
 	rect.left = 0U;
@@ -2248,6 +2285,8 @@ test_gfx_limits(void)
 	vec_init(&avc_payload);
 	for (i = 0U; i < 256U; i++)
 		build_create_surface(&msg, (uint16_t)i, 1U, 1U);
+
+	/* The limit of surfaces is accepted. */
 	CHECK(rdp_gfx_feed(gfx, msg.data, msg.len) == RDP_OK);
 	vec_clear(&msg);
 	build_create_surface(&msg, 256U, 1U, 1U);
@@ -2282,6 +2321,8 @@ test_gfx_limits(void)
 	vec_clear(&msg);
 	for (i = 0U; i < 64U; i++)
 		build_create_surface(&msg, (uint16_t)i, 1024U, 1024U);
+
+	/* The limit of surface pixels is accepted. */
 	CHECK(rdp_gfx_feed(gfx, msg.data, msg.len) == RDP_OK);
 	vec_clear(&msg);
 	build_create_surface(&msg, 64U, 1U, 1U);
@@ -2377,10 +2418,14 @@ test_gfx_limits(void)
 		vec_push_u16_le(&avc_payload, 1U);
 		vec_push_u16_le(&avc_payload, 1U);
 	}
+
+	/* Adds a quant entry for every rectangle. */
 	for (i = 0U; i < 4096U; i++) {
 		vec_push_u8(&avc_payload, 22U);
 		vec_push_u8(&avc_payload, 100U);
 	}
+
+	/* Ends the payload. */
 	vec_push_u8(&avc_payload, 0x00U);
 	vec_clear(&msg);
 	build_wire_to_surface_1(&msg, 1U, 0x000BU, rect, avc_payload.data, avc_payload.len);
@@ -2389,6 +2434,8 @@ test_gfx_limits(void)
 	vec_push_u32_le(&avc_payload, 4097U);
 	for (i = 0U; i < 4097U * 10U; i++)
 		vec_push_u8(&avc_payload, 0U);
+
+	/* A rectangle count over the limit is refused. */
 	vec_clear(&msg);
 	build_wire_to_surface_1(&msg, 1U, 0x000BU, rect, avc_payload.data, avc_payload.len);
 	CHECK(rdp_gfx_feed(gfx, msg.data, msg.len) == RDP_ERR_PROTO);
@@ -2408,6 +2455,8 @@ test_gfx_limits(void)
 	vec_clear(&msg);
 	for (i = 0U; i < 64U; i++)
 		build_wire_to_surface_1(&msg, 1U, 0x000AU, rect, (const uint8_t *)"p", 1U);
+
+	/* The limit of calls is accepted. */
 	CHECK(rdp_gfx_feed(gfx, msg.data, msg.len) == RDP_OK);
 	rect.right = 1U;
 	rect.bottom = 1U;
@@ -2423,6 +2472,8 @@ test_gfx_limits(void)
 		many_rects[i].right = 4096U;
 		many_rects[i].bottom = 4096U;
 	}
+
+	/* A rectangle count over the limit is refused. */
 	vec_clear(&msg);
 	build_solidfill(&msg, 1U, 0x11U, 0x22U, 0x33U, 0x00U, 65U, many_rects);
 	CHECK(rdp_gfx_feed(gfx, msg.data, msg.len) == RDP_ERR_PROTO);
@@ -2484,6 +2535,7 @@ test_fuzz_corrupted(void)
 	int64_t t1;
 	int64_t max_zgfx_ns;
 	int64_t max_gfx_ns;
+	uint64_t cut_pick;
 
 	/* Prepares valid ZGFX corpus messages. */
 	zgfx_seeds[0] = zgfx_s0;
@@ -2506,6 +2558,8 @@ test_fuzz_corrupted(void)
 			zgfx = rdp_zgfx_new();
 			CHECK(zgfx != NULL);
 		}
+
+		/* Picks a seed and changes some of its bytes. */
 		idx = (size_t)(next_rand(&rng) % 4U);
 		slen = zgfx_seed_lens[idx];
 		memcpy(mut, zgfx_seeds[idx], slen);
@@ -2514,20 +2568,29 @@ test_fuzz_corrupted(void)
 			pos = (size_t)(next_rand(&rng) % slen);
 			mut[pos] = (uint8_t)(next_rand(&rng) & 0xFFU);
 		}
-		if ((next_rand(&rng) & 7U) == 0U && slen > 1U)
+
+		/* One round in eight also cuts the message short. */
+		cut_pick = next_rand(&rng);
+		if ((cut_pick & 7U) == 0U && slen > 1U)
 			slen = (size_t)(next_rand(&rng) % slen);
+
+		/* Times the expansion. */
 		t0 = monotonic_ns();
 		(void)rdp_zgfx_expand(zgfx, mut, slen, &out, &out_len);
 		t1 = monotonic_ns();
 		if (t1 - t0 > max_zgfx_ns)
 			max_zgfx_ns = t1 - t0;
 	}
+
+	/* Releases the decompressor and checks the time. */
 	rdp_zgfx_free(zgfx);
 	CHECK(max_zgfx_ns < FUZZ_MAX_NS);
 
 	/* Prepares a corpus of valid GFX PDU messages covering all commands. */
 	for (idx = 0U; idx < 6U; idx++)
 		vec_init(&gfx_seeds[idx]);
+
+	/* Makes one valid message of every command. */
 	build_caps_confirm(&gfx_seeds[0], 0x00080105U, 0x13U);
 	build_reset_graphics(&gfx_seeds[0], 200U, 200U, 1U);
 	build_create_surface(&gfx_seeds[1], 1U, 16U, 16U);
@@ -2577,24 +2640,35 @@ test_fuzz_corrupted(void)
 			(void)rdp_gfx_feed(gfx, gfx_seeds[0].data, gfx_seeds[0].len);
 			(void)rdp_gfx_feed(gfx, gfx_seeds[1].data, gfx_seeds[1].len);
 		}
+
+		/* Picks a seed and changes some of its bytes. */
 		idx = (size_t)(next_rand(&rng) % 6U);
 		slen = gfx_seeds[idx].len;
 		if (slen > sizeof(mut))
 			slen = sizeof(mut);
+
+		/* Copies the message and flips bytes. */
 		memcpy(mut, gfx_seeds[idx].data, slen);
 		flips = 1U + (size_t)(next_rand(&rng) % 8U);
 		for (k = 0U; k < flips; k++) {
 			pos = (size_t)(next_rand(&rng) % slen);
 			mut[pos] = (uint8_t)(next_rand(&rng) & 0xFFU);
 		}
-		if ((next_rand(&rng) & 7U) == 0U && slen > 1U)
+
+		/* One round in eight also cuts the message short. */
+		cut_pick = next_rand(&rng);
+		if ((cut_pick & 7U) == 0U && slen > 1U)
 			slen = (size_t)(next_rand(&rng) % slen);
+
+		/* Times the feed. */
 		t0 = monotonic_ns();
 		(void)rdp_gfx_feed(gfx, mut, slen);
 		t1 = monotonic_ns();
 		if (t1 - t0 > max_gfx_ns)
 			max_gfx_ns = t1 - t0;
 	}
+
+	/* No message may take too long. */
 	CHECK(max_gfx_ns < FUZZ_MAX_NS);
 
 	/* Releases fuzzing pipeline and corpus vectors. */

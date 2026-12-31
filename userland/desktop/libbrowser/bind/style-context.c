@@ -120,6 +120,9 @@ static unsigned style_context_change_scope(void *argument, struct dom_element *e
 static void style_context_change_removed(void *argument, struct dom_node *node);
 static void style_context_changed(void *context, struct dom_element *element);
 static int style_context_resolve_url(void *argument, const struct vm_string *url, struct vm_string **resolved);
+static int style_context_resolve_base_url(void *argument, const struct vm_string *base, const struct vm_string *url, struct vm_string **resolved);
+static int style_context_resolve_against(void *argument, const struct vm_string *url, struct vm_string **resolved);
+static int style_context_resolve_sheet(struct bind_style_context *context, struct css_sheet *sheet);
 static float style_context_viewport(double exact, double scale);
 
 /*
@@ -151,6 +154,7 @@ static int style_context_control_validity(void *argument, struct dom_element *el
 static int style_context_compute_for(struct bind_window *window, struct dom_element *element, int pseudo, const struct vm_string *name, struct css_style *style);
 static int style_context_compute_once(struct bind_window *window, struct dom_element *element, int pseudo, const struct vm_string *name, struct css_style *style, int *contained);
 static int style_context_compute_work(void *argument);
+static int style_context_highlight(struct style_context_args *args);
 static void style_context_sync(struct bind_window *window, struct bind_style_context *context, const char **why);
 static void style_context_sync_trees(struct style_context_gathering *gathering, const char **why);
 static int style_context_gather(struct style_context_gathering *gathering);
@@ -163,7 +167,7 @@ static int style_context_put(struct bind_style_context *context, const struct st
 static void style_context_note_wide(struct style_context_gathering *gathering, unsigned wide);
 static int style_context_media(struct bind_style_context *context, struct dom_element *element, const struct css_media **media);
 static int style_context_sheet(struct bind_style_context *context, struct dom_element *element, struct wb_units *units, struct css_sheet **sheet, int *mine);
-static struct css_sheet *style_context_shared_find(const struct bind_style_context *context, uint32_t hash, const struct wb_units *units);
+static struct css_sheet *style_context_shared_find(const struct bind_style_context *context, uint32_t hash, const struct wb_units *units, int quirks);
 static int style_context_shared_keep(struct bind_style_context *context, uint32_t hash, struct wb_units *units, struct css_sheet *sheet);
 static void style_context_shared_free(struct bind_shared_sheet *shared);
 static void style_context_shared_trim(struct bind_window *window);
@@ -685,6 +689,7 @@ style_context_create(
 	if (error == 0) {
 		context->has_base = 1;
 		css_engine_set_url_resolver(context->engine, style_context_resolve_url, context);
+		css_engine_set_base_url_resolver(context->engine, style_context_resolve_base_url, context);
 		error = net_url_serialize(&context->base, 1, &context->base_text);
 		if (error != 0) {
 			style_context_destroy(context);
@@ -983,9 +988,9 @@ style_context_change_removed(
 	struct bind_window *window;
 	struct bind_style_context *context;
 
-	/* The window's transitions and animations forget the subtree. */
+	/* The window's transitions, animations, and style policy flags forget the subtree. */
 	window = argument;
-	if (window->motions_state != NULL && window->host.child_node_removed != NULL)
+	if (window->host.child_node_removed != NULL)
 		window->host.child_node_removed(window->host.context, window, node);
 
 	/* Only an engine that keeps styles, and only elements have them. */
@@ -1009,6 +1014,7 @@ style_context_tell(
 	css_engine_set_viewport(context->engine, style_context_viewport(window->viewport_exact_width, window->device_scale),
 	    style_context_viewport(window->viewport_exact_height, window->device_scale));
 	css_engine_set_color_scheme(context->engine, window->dark);
+	css_engine_set_window_fullscreen(context->engine, window->window_fullscreen);
 	css_engine_set_page_color_scheme(context->engine, context->scheme_bits);
 	css_engine_set_scripting(context->engine, (window->sandbox & BIND_SANDBOX_SCRIPTS) == 0);
 	css_engine_set_screen(context->engine, (float)window->screen_width, (float)window->screen_height);
@@ -1147,6 +1153,7 @@ bind_style_context_query_engine(
 
 	/* What a selector may ask of the window, as the cascade is told it. */
 	css_engine_set_color_scheme(window->query_css, window->dark);
+	css_engine_set_window_fullscreen(window->query_css, window->window_fullscreen);
 	css_engine_set_screen(window->query_css, (float)window->screen_width, (float)window->screen_height);
 	css_engine_set_base_zoom(window->query_css, (float)window->device_scale);
 	*engine = window->query_css;
@@ -1262,6 +1269,8 @@ style_context_compute_once(
 	struct dom_element *ancestor;
 	struct css_style *inherited;
 	uint32_t doc_generation;
+	const uint16_t *rules;
+	size_t rules_length;
 	int error;
 
 	/* A retired or differently owned element has no resolved declaration. */
@@ -1314,6 +1323,16 @@ style_context_compute_once(
 		}
 	}
 
+	/* A view transition's pseudo-element is matched by the user agent's rules of the names the document's transition shows. */
+	if (pseudo >= CSS_PSEUDO_ELEMENT_VT_ROOT && pseudo <= CSS_PSEUDO_ELEMENT_VT_NEW && window->host.view_transition_rules != NULL) {
+		window->host.view_transition_rules(window->host.context, window->document, &rules, &rules_length);
+		error = css_engine_set_transition_rules(engine, rules, rules_length);
+		if (error != 0) {
+			wb_vector_release(&ancestors);
+			return error;
+		}
+	}
+
 	/* Keeps the previous ancestor's computed inheritance in checked C storage. */
 	inherited = malloc(sizeof(*inherited));
 	if (inherited == NULL) {
@@ -1360,6 +1379,7 @@ style_context_compute_work(
 	uint32_t met;
 	size_t index;
 	int contained;
+	int highlight;
 	int error;
 
 	/* The measure of the digit 0 (the style thread asks the text), and the styles a changed width makes stale. */
@@ -1387,6 +1407,11 @@ style_context_compute_work(
 	if (args->pseudo == CSS_PSEUDO_ELEMENT_NONE || parent == NULL)
 		return 0;
 
+	/* A highlight inherits from the same one of the elements above. */
+	highlight = css_pseudo_is_highlight(args->pseudo);
+	if (highlight)
+		return style_context_highlight(args);
+
 	/* The pseudo-element's style inherits from the element's, which the loop left in inherited. */
 	ancestor = *(struct dom_element **)wb_vector_at(args->ancestors, 0U);
 	lookups = css_engine_container_lookups(args->engine);
@@ -1404,6 +1429,38 @@ style_context_compute_work(
 
 	/* Succeeded: the pseudo-element's style. */
 	return 0;
+}
+
+/* Computes the style of a highlight pseudo-element of the last ancestor (the element), inheriting from the same one of those above. */
+static int
+style_context_highlight(
+	struct style_context_args *args)
+{
+	struct css_style *chain;
+	struct dom_element *ancestor;
+	const struct css_style *parent;
+	size_t index;
+	int error;
+
+	/* The element's style of each level, and the highlight above it. */
+	chain = malloc(3U * sizeof(*chain));
+	if (chain == NULL)
+		return ENOMEM;
+	parent = NULL;
+	error = 0;
+	for (index = args->ancestors->count; error == 0 && index != 0; index--) {
+		ancestor = *(struct dom_element **)wb_vector_at(args->ancestors, index - 1U);
+		error = css_engine_compute(args->engine, ancestor, parent, &chain[0]);
+		if (error != 0)
+			break;
+		chain[1] = chain[0];
+		parent = &chain[1];
+		error = css_engine_compute_highlight(args->engine, ancestor, args->pseudo, args->name, &chain[0], index == args->ancestors->count ? NULL : &chain[2], args->style);
+		if (error == 0)
+			chain[2] = *args->style;
+	}
+	free(chain);
+	return error;
 }
 
 /*
@@ -1805,8 +1862,12 @@ style_context_element(
 	if (!gathering->take)
 		return 0;
 
-	/* A style element contributes an author sheet only when its type is CSS. */
+	/* A style element contributes an author sheet only when its type is CSS and policy admitted it. */
 	if (style) {
+		/* A refused or unjudged parser-created style element contributes no sheet and triggers no @import fetches. */
+		if ((element->node.flags & (DOM_NODE_STYLE_REFUSED | DOM_NODE_STYLE_PENDING)) != 0U)
+			return 0;
+
 		/* Another type contributes nothing. */
 		css = bind_style_type_css(element);
 		if (!css)
@@ -1980,12 +2041,16 @@ style_context_sheet(
 {
 	struct css_sheet *made;
 	uint32_t hash;
+	int quirks;
 	int error;
 
 	/* A sheet parsed before from the same text against the same base. */
 	*mine = 0;
 	hash = wb_hash_units(units->data, units->length);
-	*sheet = style_context_shared_find(context, hash, units);
+	quirks = 0;
+	if (element->node.document->quirks == DOM_QUIRKS)
+		quirks = 1;
+	*sheet = style_context_shared_find(context, hash, units, quirks);
 	if (*sheet != NULL)
 		return 0;
 
@@ -1993,7 +2058,7 @@ style_context_sheet(
 	if (!context->verification)
 		wb_stats_add(WB_STAT_STYLE_FRAME_SHEETS_COUNT, 1);
 	made = NULL;
-	error = css_sheet_create(&made, element->node.document->heap, units->data, units->length);
+	error = css_sheet_create_quirks(&made, element->node.document->heap, units->data, units->length, quirks);
 	if (error != 0) {
 		css_sheet_destroy(made);
 
@@ -2007,7 +2072,7 @@ style_context_sheet(
 
 	/* Its url() values name what the document's base URL says, not the page's. */
 	if (context->has_base) {
-		error = css_sheet_resolve_urls(made, style_context_resolve_url, context);
+		error = style_context_resolve_sheet(context, made);
 		if (error != 0) {
 			css_sheet_destroy(made);
 			return error;
@@ -2035,12 +2100,14 @@ static struct css_sheet *
 style_context_shared_find(
 	const struct bind_style_context *context,
 	uint32_t hash,
-	const struct wb_units *units)
+	const struct wb_units *units,
+	int quirks)
 {
 	const struct bind_shared_sheet *shared;
 	const char *base;
 	size_t index;
 	int differs;
+	int mode;
 
 	/* Without a base URL the url() values stand as written. */
 	base = context->has_base ? wb_buffer_string(&context->base_text) : NULL;
@@ -2060,6 +2127,9 @@ style_context_shared_find(
 		if (units->length != 0)
 			differs = memcmp(shared[index].text, units->data, units->length * sizeof(uint16_t));
 		if (differs != 0)
+			continue;
+		mode = css_sheet_is_quirks(shared[index].sheet);
+		if (mode != quirks)
 			continue;
 		return shared[index].sheet;
 	}
@@ -2267,6 +2337,60 @@ bind_resolve_css_url(
 }
 
 /*
+ * Resolves the value of a -webkit-cross-fade(): a NUL, the fraction, and the
+ * two URLs each after a NUL, as values.c makes it.
+ */
+int
+bind_resolve_cross_fade(
+	struct vm_heap *heap,
+	const struct vm_string *url,
+	css_url_resolver resolve,
+	void *context,
+	struct vm_string **resolved)
+{
+	struct wb_units text;
+	struct wb_units made;
+	struct vm_string *part;
+	struct vm_string *absolute;
+	size_t start;
+	size_t end;
+	int error;
+
+	/* Each part with the NUL before it: the fraction, the first, is copied, and a URL resolved. */
+	*resolved = NULL;
+	wb_units_init(&text);
+	wb_units_init(&made);
+	error = vm_string_append_units(url, &text);
+	for (start = 0; error == 0 && start < text.length; start = end) {
+		end = start + 1U;
+		while (end < text.length && text.data[end] != 0)
+			end++;
+		absolute = NULL;
+		if (start != 0) {
+			part = vm_atom_from_units(heap, text.data + start + 1U, end - start - 1U);
+			error = part == NULL ? ENOMEM : resolve(context, part, &absolute);
+			if (error == ENOMEM)
+				break;
+			if (error != 0)
+				absolute = NULL;
+		}
+		error = wb_units_append(&made, text.data + start, absolute != NULL ? 1U : end - start);
+		if (error == 0 && absolute != NULL)
+			error = vm_string_append_units(absolute, &made);
+	}
+
+	/* The whole, as an atom again. */
+	if (error == 0) {
+		*resolved = vm_atom_from_units(heap, made.data, made.length);
+		if (*resolved == NULL)
+			error = ENOMEM;
+	}
+	wb_units_release(&text);
+	wb_units_release(&made);
+	return error;
+}
+
+/*
  * Makes a url() of the document's styling absolute against its base URL (an atom of the heap).  A value that is
  * empty, a fragment alone or cannot be resolved is left as it is (EINVAL and the like); only ENOMEM stops the caller.
  */
@@ -2279,13 +2403,93 @@ style_context_resolve_url(
 	struct bind_style_context *context;
 	int error;
 
+	/* A -webkit-cross-fade() names two URLs, each resolved here in its turn. */
 	context = argument;
+	if (url->length > 0 && vm_string_at(url, 0) == 0)
+		return bind_resolve_cross_fade(context->heap, url, style_context_resolve_url, argument, resolved);
 	error = bind_resolve_css_url(context->heap, &context->base, url, resolved);
 	if (error != 0)
 		return error;
 
 	/* Succeeded: the URL was resolved against the style context's base. */
 	return 0;
+}
+
+/* The base a var() value's URL is resolved against, parsed, and the heap its atom is made in. */
+struct style_context_against {
+	struct vm_heap *heap;
+	struct net_url url;
+};
+
+/* Resolves a URL against a parsed base (one of a var() value), as an atom. */
+static int
+style_context_resolve_against(
+	void *argument,
+	const struct vm_string *url,
+	struct vm_string **resolved)
+{
+	struct style_context_against *against;
+
+	/* A -webkit-cross-fade() names two URLs, each resolved here in its turn. */
+	against = argument;
+	if (url->length > 0 && vm_string_at(url, 0) == 0)
+		return bind_resolve_cross_fade(against->heap, url, style_context_resolve_against, argument, resolved);
+	return bind_resolve_css_url(against->heap, &against->url, url, resolved);
+}
+
+/* Resolves a URL a var() value ends with against the base of the declaration that used var() (EINVAL: as written). */
+static int
+style_context_resolve_base_url(
+	void *argument,
+	const struct vm_string *base,
+	const struct vm_string *url,
+	struct vm_string **resolved)
+{
+	struct bind_style_context *context;
+	struct style_context_against against;
+	struct wb_buffer text;
+	int error;
+
+	/* The base atom parsed. */
+	context = argument;
+	against.heap = context->heap;
+	memset(&against.url, 0, sizeof(against.url));
+	wb_buffer_init(&text);
+	error = vm_string_to_utf8(base, &text);
+	if (error == 0)
+		error = net_url_parse(wb_buffer_string(&text), text.length, NULL, &against.url);
+	if (error == 0)
+		error = style_context_resolve_against(&against, url, resolved);
+	net_url_release(&against.url);
+	wb_buffer_release(&text);
+	return error;
+}
+
+/* Resolves a sheet's URLs against the document's base URL, which its var() and custom declarations keep for theirs. */
+static int
+style_context_resolve_sheet(
+	struct bind_style_context *context,
+	struct css_sheet *sheet)
+{
+	struct wb_units units;
+	struct vm_string *base;
+	int error;
+
+	/* The base's text as an atom. */
+	base = NULL;
+	wb_units_init(&units);
+	error = wb_utf8_to_units((const unsigned char *)context->base_text.data, context->base_text.length, &units);
+	if (error == 0) {
+		base = vm_atom_from_units(context->heap, units.data, units.length);
+		if (base == NULL)
+			error = ENOMEM;
+	}
+	wb_units_release(&units);
+	if (error == ENOMEM)
+		return error;
+
+	/* The sheet's own URLs. */
+	return css_sheet_resolve_urls(sheet, base, style_context_resolve_url, context);
 }
 
 /*

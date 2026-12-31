@@ -19,6 +19,7 @@
 
 #include "vm/bytecode.h"
 #include "vm/internal.h"
+#include "vm/raw.h"
 
 #include <assert.h>
 #include <errno.h>
@@ -29,14 +30,19 @@ static void code_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void code_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static int code_check(const struct vm_code *code, uint32_t *bad_offset, int *raw);
 static int code_check_operands(const struct vm_code *code, uint32_t offset, const uint8_t *starts);
+static int code_create(struct vm_heap *heap, struct vm_code *model, int take, struct vm_code **code, uint32_t *bad_offset);
+static void *code_array(void **array, size_t size, int take);
 static int code_is_start(const uint8_t *starts, uint32_t word_count, uint32_t offset);
-static int code_falls_off(const struct vm_code *code, const uint8_t *starts);
+static int code_falls_off(const struct vm_code *code, uint32_t last);
 static int code_is_unit(vm_value value);
 static void code_make_caches(struct vm_code *code);
 static uint32_t code_cache_sites(const struct vm_code *code, uint32_t *offsets);
 static uint32_t code_cache_choose(const uint32_t *offsets, uint32_t count, uint8_t *taken, uint32_t size, uint32_t limit, uint32_t *multiplier);
 static uint32_t code_cache_shared(const uint32_t *offsets, uint32_t count, uint32_t multiplier, uint32_t mask, uint8_t *taken, uint32_t stop);
 static uint32_t code_cache_index(uint32_t offset, uint32_t multiplier, uint32_t mask);
+/* The least size of an array that a unit takes over rather than copies: a shorter one costs less to copy than to give back the room it was grown for. */
+#define CODE_TAKE_BYTES	65536U
+
 /* The flags a call reads before a stub is filled: the fill must not change them. */
 #define CODE_FILL_FLAGS	(VM_CODE_STRICT | VM_CODE_CONSTRUCTOR | VM_CODE_CLASS | VM_CODE_DERIVED | VM_CODE_GENERATOR | VM_CODE_ASYNC | VM_CODE_BROWSER)
 
@@ -52,6 +58,9 @@ static uint32_t code_cache_index(uint32_t offset, uint32_t multiplier, uint32_t 
 static int dump_collect(const struct vm_code *code, const struct vm_code ***list, uint32_t *count, uint32_t *capacity);
 static int dump_unit(const struct vm_code *code, uint32_t number, const struct vm_code **list, uint32_t count, struct wb_buffer *out);
 static int dump_text(const struct vm_string *string, struct wb_buffer *out);
+static int dump_raw(const struct vm_code *code, struct wb_buffer *out);
+static int dump_raw_words(const struct vm_code *code, uint32_t offset, uint32_t length, struct wb_buffer *out);
+static int code_fill_allowed(const struct vm_code *stub, const struct vm_code *model);
 static int dump_find(const struct vm_code **list, uint32_t count, const struct vm_code *code, uint32_t *number);
 
 /*
@@ -170,6 +179,9 @@ const struct vm_opcode_info vm_opcodes[VM_OPCODE_COUNT] = {
 	{ "set_home", 2, { VM_OPERAND_REGISTER, VM_OPERAND_REGISTER } },
 	{ "super_construct", 3, { VM_OPERAND_REGISTER, VM_OPERAND_REGISTER, VM_OPERAND_COUNT } },
 	{ "super_construct_array", 2, { VM_OPERAND_REGISTER, VM_OPERAND_REGISTER } },
+	{ "super_call", 4, { VM_OPERAND_REGISTER, VM_OPERAND_REGISTER, VM_OPERAND_REGISTER, VM_OPERAND_REGISTER } },
+	{ "check_unbound", 1, { VM_OPERAND_REGISTER } },
+	{ "bind_this", 1, { VM_OPERAND_REGISTER } },
 	{ "new_private_name", 2, { VM_OPERAND_REGISTER, VM_OPERAND_CONSTANT } },
 	{ "private_get", 3, { VM_OPERAND_REGISTER, VM_OPERAND_REGISTER, VM_OPERAND_REGISTER } },
 	{ "private_set", 3, { VM_OPERAND_REGISTER, VM_OPERAND_REGISTER, VM_OPERAND_REGISTER } },
@@ -197,6 +209,13 @@ const struct vm_opcode_info vm_opcodes[VM_OPCODE_COUNT] = {
 	{ "direct_eval", 5, { VM_OPERAND_REGISTER, VM_OPERAND_REGISTER, VM_OPERAND_REGISTER, VM_OPERAND_REGISTER, VM_OPERAND_CONSTANT } },
 	{ "load_script_base", 1, { VM_OPERAND_REGISTER } },
 	{ "load_import_loader", 1, { VM_OPERAND_REGISTER } },
+	{ "iter_skip", 1, { VM_OPERAND_REGISTER } },
+	{ "put_prop_strict", 3, { VM_OPERAND_REGISTER, VM_OPERAND_CONSTANT, VM_OPERAND_REGISTER } },
+	{ "put_elem_strict", 3, { VM_OPERAND_REGISTER, VM_OPERAND_REGISTER, VM_OPERAND_REGISTER } },
+	{ "put_global_strict", 2, { VM_OPERAND_CONSTANT, VM_OPERAND_REGISTER } },
+	{ "delete_prop_strict", 3, { VM_OPERAND_REGISTER, VM_OPERAND_REGISTER, VM_OPERAND_CONSTANT } },
+	{ "delete_elem_strict", 3, { VM_OPERAND_REGISTER, VM_OPERAND_REGISTER, VM_OPERAND_REGISTER } },
+	{ "put_super_strict", 4, { VM_OPERAND_REGISTER, VM_OPERAND_REGISTER, VM_OPERAND_REGISTER, VM_OPERAND_REGISTER } },
 	{ "i32.const", 2, { VM_OPERAND_REGISTER, VM_OPERAND_IMMEDIATE } },
 	{ "i32.add", 3, { VM_OPERAND_REGISTER, VM_OPERAND_REGISTER, VM_OPERAND_REGISTER } },
 	{ "i32.sub", 3, { VM_OPERAND_REGISTER, VM_OPERAND_REGISTER, VM_OPERAND_REGISTER } },
@@ -227,7 +246,51 @@ vm_code_create(
 	struct vm_code **code,
 	uint32_t *bad_offset)
 {
+	struct vm_code copied;
+	int error;
+
+	/* Every array is copied, so the model stays as it is. */
+	copied = *model;
+	error = code_create(heap, &copied, 0, code, bad_offset);
+	return error;
+}
+
+/*
+ * Makes a checked code unit from a model as vm_code_create does, whose
+ * arrays of words and of positions were allocated by malloc and are the
+ * caller's: a long one becomes the unit's own instead of being copied.  The
+ * pointer of an array that changed hands becomes NULL in the model, also
+ * when the unit then fails to be made (the unit's finalizer frees it then);
+ * an array whose pointer stays is still the caller's to free.
+ */
+int
+vm_code_create_taking(
+	struct vm_heap *heap,
+	struct vm_code *model,
+	struct vm_code **code,
+	uint32_t *bad_offset)
+{
+	int error;
+
+	/* The long arrays go to the unit. */
+	error = code_create(heap, model, 1, code, bad_offset);
+	return error;
+}
+
+/*
+ * Makes a checked code unit from a model, taking its long arrays when take
+ * is set (vm_code_create_taking says who owns them then).
+ */
+static int
+code_create(
+	struct vm_heap *heap,
+	struct vm_code *model,
+	int take,
+	struct vm_code **code,
+	uint32_t *bad_offset)
+{
 	struct vm_code *made;
+	void *array;
 	int error;
 	int raw;
 
@@ -258,12 +321,16 @@ vm_code_create(
 	made->source = model->source;
 	made->source_start = model->source_start;
 	made->source_end = model->source_end;
+	made->raw_numbers = model->raw_numbers;
+	made->raw_type = model->raw_type;
+	made->raw_shape = model->raw_shape;
 
-	/* A copy of the words. */
-	made->words = malloc((size_t)model->word_count * sizeof(uint32_t) + 1U);
+	/* The words. */
+	array = model->words;
+	made->words = code_array(&array, (size_t)model->word_count * sizeof(uint32_t), take);
+	model->words = array;
 	if (made->words == NULL)
 		return ENOMEM;
-	memcpy(made->words, model->words, (size_t)model->word_count * sizeof(uint32_t));
 
 	/* A copy of the constants. */
 	made->constants = malloc((size_t)model->constant_count * sizeof(vm_value) + 1U);
@@ -279,17 +346,49 @@ vm_code_create(
 	if (model->handler_count != 0)
 		memcpy(made->handlers, model->handlers, (size_t)model->handler_count * sizeof(struct vm_handler));
 
-	/* A copy of the source positions (a unit made by hand has none). */
+	/* The source positions (a unit made by hand has none). */
 	made->position_count = model->position_count;
-	made->positions = malloc((size_t)model->position_count * sizeof(struct vm_position) + 1U);
+	array = model->positions;
+	made->positions = code_array(&array, (size_t)model->position_count * sizeof(struct vm_position), take);
+	model->positions = array;
 	if (made->positions == NULL)
 		return ENOMEM;
-	if (model->position_count != 0)
-		memcpy(made->positions, model->positions, (size_t)model->position_count * sizeof(struct vm_position));
 
 	/* Succeeded: the code unit. */
 	*code = made;
 	return 0;
+}
+
+/*
+ * Gives a unit its own array of size bytes: a copy of *array, or, when it
+ * may be taken and is long, *array itself (without the room it was grown
+ * for), which becomes NULL.  Returns NULL, with *array as it was, when out
+ * of memory.
+ */
+static void *
+code_array(
+	void **array,
+	size_t size,
+	int take)
+{
+	void *made;
+
+	/* A long one changes hands; when its spare room cannot be given back, it keeps it. */
+	if (take && size >= CODE_TAKE_BYTES) {
+		made = realloc(*array, size);
+		if (made == NULL)
+			made = *array;
+		*array = NULL;
+		return made;
+	}
+
+	/* A copy. */
+	made = malloc(size + 1U);
+	if (made == NULL)
+		return NULL;
+	if (size != 0)
+		memcpy(made, *array, size);
+	return made;
 }
 
 /*
@@ -300,7 +399,10 @@ vm_code_create(
  * decide what a call to it does) and, as its first constant, the record of
  * the scopes around it (with no constant, none).  The stub has no words,
  * handlers or positions and one constant; vm_code_fill compiles it in.
- * A stub needs its source: it is what the first call reads again.
+ * A stub needs its source, which is what the first call reads again, but for
+ * one of WebAssembly's (VM_CODE_WASM): the embedder compiles that one from
+ * what it keeps itself, and only raw_type and lazy_state of the model are
+ * read besides the flags.
  */
 int
 vm_code_create_stub(
@@ -311,9 +413,9 @@ vm_code_create_stub(
 	struct vm_code *made;
 	vm_value *constants;
 
-	/* The stub reads its function from the source. */
+	/* The stub reads its function from the source, unless it is WebAssembly's. */
 	*code = NULL;
-	if (model->source == NULL)
+	if (model->source == NULL && (model->flags & VM_CODE_WASM) == 0U)
 		return EINVAL;
 
 	/* The one constant first, so that a failure makes no cell. */
@@ -343,6 +445,12 @@ vm_code_create_stub(
 	made->source_column = model->source_column;
 	made->lazy_state = model->lazy_state;
 
+	/* A stub of WebAssembly's has a type, and a shape that no call matches. */
+	if ((model->flags & VM_CODE_WASM) != 0U) {
+		made->raw_type = model->raw_type;
+		made->raw_shape = VM_RAW_SHAPE_NONE;
+	}
+
 	/* The constant, which the collector may now see. */
 	made->constants = constants;
 	made->constant_count = 1;
@@ -361,7 +469,8 @@ vm_code_create_stub(
  * before the fill (strict, constructor, class, derived, generator, async,
  * browser) must be the model's, else EINVAL.  No cell is made, so
  * the collector does not run in between.  The stub's name, source and its
- * range stay.
+ * range stay.  A unit of WebAssembly's is refused (vm_raw_function_fill
+ * fills those).
  */
 int
 vm_code_fill(
@@ -370,29 +479,61 @@ vm_code_fill(
 	const struct vm_code *model,
 	uint32_t *bad_offset)
 {
-	uint32_t *words;
-	vm_value *constants;
-	struct vm_handler *handlers;
-	struct vm_position *positions;
 	int error;
 	int raw;
+	int allowed;
 
-	/* Only a stub that was not filled is filled. */
+	/* Only a stub that was not filled, with the flags its callers read, is filled. */
 	*bad_offset = 0;
-	if ((stub->flags & VM_CODE_LAZY) == 0U)
+	allowed = code_fill_allowed(stub, model);
+	if (!allowed)
 		return EINVAL;
-
-	/* What a call reads before the fill (how it runs, suspends and constructs) must be what the compiled code says. */
-	if ((stub->flags & CODE_FILL_FLAGS) != (model->flags & CODE_FILL_FLAGS))
-		return EINVAL;
-
-	/* A stub has run nothing: it has no caches yet. */
-	assert(stub->caches == NULL && stub->cache_state == 0 && stub->literals == NULL && stub->jit == NULL);
 
 	/* The model must pass the check before anything is copied. */
 	error = code_check(model, bad_offset, &raw);
 	if (error != 0)
 		return error;
+
+	/* The model's copies take the stub's place. */
+	error = vm_code_fill_checked(heap, stub, model);
+	if (error != 0)
+		return error;
+
+	/* A unit with instructions of raw numbers is marked so. */
+	if (raw)
+		stub->flags |= VM_CODE_RAW;
+
+	/* Succeeded: the stub is a code unit. */
+	return 0;
+}
+
+/*
+ * Replaces a stub's words, constants, handlers and positions by copies of a
+ * model's, and its counts and flags by the model's, without checking the
+ * model: whoever calls this checked it (vm_code_fill, vm_raw_function_fill).
+ * All or nothing: EINVAL for a stub that was filled or whose flags are not the
+ * model's, ENOMEM when a copy cannot be made, the stub as it was in both.  It
+ * makes no cell, so the collector does not run.
+ */
+int
+vm_code_fill_checked(
+	struct vm_heap *heap,
+	struct vm_code *stub,
+	const struct vm_code *model)
+{
+	uint32_t *words;
+	vm_value *constants;
+	struct vm_handler *handlers;
+	struct vm_position *positions;
+	int allowed;
+
+	/* Only a stub that was not filled, with the flags its callers read, is filled. */
+	allowed = code_fill_allowed(stub, model);
+	if (!allowed)
+		return EINVAL;
+
+	/* A stub has run nothing: it has no caches yet. */
+	assert(stub->caches == NULL && stub->cache_state == 0 && stub->literals == NULL && stub->jit == NULL);
 
 	/* The copies, all of them before the stub is touched. */
 	constants = NULL;
@@ -432,8 +573,11 @@ vm_code_fill(
 	stub->register_count = model->register_count;
 	stub->parameter_count = model->parameter_count;
 	stub->arguments_register = model->arguments_register;
+	stub->raw_numbers = model->raw_numbers;
+	stub->raw_type = model->raw_type;
+	stub->raw_shape = model->raw_shape;
 	stub->flags = model->flags & ~(VM_CODE_LAZY | VM_CODE_SHARED);
-	if (raw)
+	if ((model->flags & VM_CODE_WASM) != 0U)
 		stub->flags |= VM_CODE_RAW;
 	vm_heap_barrier_owner(heap, &stub->cell);
 
@@ -524,8 +668,14 @@ vm_code_dump(
 	error = wb_buffer_printf(out, "code registers=%u parameters=%u constants=%u handlers=%u flags=%u\n",
 	    code->register_count, code->parameter_count, code->constant_count, code->handler_count, code->flags);
 
-	/* Each instruction: its offset, name and operands. */
+	/* A unit of WebAssembly's has operations of its own. */
 	offset = 0;
+	if (error == 0 && (code->flags & VM_CODE_WASM) != 0U) {
+		error = dump_raw(code, out);
+		offset = code->word_count;
+	}
+
+	/* Each instruction: its offset, name and operands. */
 	while (error == 0 && offset < code->word_count) {
 		info = &vm_opcodes[code->words[offset]];
 		error = wb_buffer_printf(out, "%5u %s", offset, info->name);
@@ -588,6 +738,84 @@ vm_code_dump_full(
 		return error;
 
 	/* Succeeded: the units are written. */
+	return 0;
+}
+
+/*
+ * Writes the instructions of a unit of WebAssembly's, one a line: each
+ * one's offset, its operation's name and its words.
+ */
+static int
+dump_raw(
+	const struct vm_code *code,
+	struct wb_buffer *out)
+{
+	uint32_t offset;
+	uint32_t length;
+	uint32_t operation;
+	int error;
+
+	/* Each instruction, whose length the operation or, for BR_TABLE, its second word says. */
+	offset = 0;
+	error = 0;
+	while (error == 0 && offset < code->word_count) {
+		operation = code->words[offset] & 0xFFFFU;
+		length = vm_raw_ops[operation].words;
+		if (operation == VM_RAW_BR_TABLE)
+			length = code->words[offset + 1U] + 3U;
+		error = wb_buffer_printf(out, "%5u %s", offset, vm_raw_ops[operation].name);
+		if (error == 0)
+			error = dump_raw_words(code, offset, length, out);
+		if (error == 0)
+			error = wb_buffer_append_string(out, "\n");
+		offset += length;
+	}
+
+	/* Reports a buffer that could not grow. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the instructions are written. */
+	return 0;
+}
+
+/* Writes the register of the first word and then the further words of an instruction: a register pair apart, a target by its offset. */
+static int
+dump_raw_words(
+	const struct vm_code *code,
+	uint32_t offset,
+	uint32_t length,
+	struct wb_buffer *out)
+{
+	const char *token;
+	uint32_t index;
+	uint32_t word;
+	int error;
+
+	/* The first word's register. */
+	error = wb_buffer_printf(out, " a=%u", code->words[offset] >> 16);
+
+	/* Each further word, by the operands of its operation (those with a check of their own print as numbers). */
+	token = vm_raw_ops[code->words[offset] & 0xFFFFU].operands;
+	for (index = 1; error == 0 && index < length; index++) {
+		word = code->words[offset + index];
+		while (*token != '\0' && *token != ' ')
+			token++;
+		if (*token == ' ')
+			token++;
+		if (*token == 'J')
+			error = wb_buffer_printf(out, " @%u", offset + word);
+		else if (*token == 'r' || *token == 'd' || *token == 's' || *token == 'e' || *token == '-')
+			error = wb_buffer_printf(out, " r%u r%u", word & 0xFFFFU, word >> 16);
+		else
+			error = wb_buffer_printf(out, " %u", word);
+	}
+
+	/* Reports a buffer that could not grow. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the words are written. */
 	return 0;
 }
 
@@ -834,6 +1062,24 @@ code_finalize(
 	vm_jit_code_free(heap, code);
 }
 
+/* Whether a model may fill a stub: the stub was not filled, and what a call reads before the fill (how it runs, suspends and constructs) is what the model says. */
+static int
+code_fill_allowed(
+	const struct vm_code *stub,
+	const struct vm_code *model)
+{
+	/* Only a stub is filled. */
+	if ((stub->flags & VM_CODE_LAZY) == 0U)
+		return 0;
+
+	/* The flags must agree, and WebAssembly's units fill its stubs only. */
+	if ((stub->flags & (CODE_FILL_FLAGS | VM_CODE_WASM)) != (model->flags & (CODE_FILL_FLAGS | VM_CODE_WASM)))
+		return 0;
+
+	/* Succeeded: the model may fill it. */
+	return 1;
+}
+
 /* Checks a model of a code unit; returns EINVAL with the fault's offset, or 0 and whether it has instructions of raw numbers. */
 static int
 code_check(
@@ -841,16 +1087,24 @@ code_check(
 	uint32_t *bad_offset,
 	int *raw)
 {
-	const struct vm_opcode_info *info;
+	const uint32_t *words;
 	uint8_t *starts;
+	uint32_t count;
 	uint32_t offset;
+	uint32_t last;
+	uint32_t opcode;
+	uint32_t next;
 	uint32_t index;
 	int start;
 	int falls;
 	int error;
 
-	/* A unit with no instruction, or with fewer registers than parameters, is refused. */
+	/* A unit of WebAssembly's is made only by filling a function's stub (vm/raw.c), which checks it against its instance. */
 	*raw = 0;
+	if ((code->flags & VM_CODE_WASM) != 0U)
+		return EINVAL;
+
+	/* A unit with no instruction, or with fewer registers than parameters, is refused. */
 	if (code->word_count == 0 || code->register_count < code->parameter_count)
 		return EINVAL;
 
@@ -859,42 +1113,47 @@ code_check(
 		return EINVAL;
 
 	/* One mark a word: whether an instruction starts there. */
-	starts = calloc(code->word_count, 1);
+	words = code->words;
+	count = code->word_count;
+	starts = calloc(count, 1);
 	if (starts == NULL)
 		return ENOMEM;
 
 	/* Walks the instructions: each opcode known and whole inside the code. */
 	offset = 0;
+	last = 0;
 	error = 0;
-	while (offset < code->word_count) {
-		if (code->words[offset] >= VM_OPCODE_COUNT) {
+	while (offset < count) {
+		opcode = words[offset];
+		if (opcode >= VM_OPCODE_COUNT) {
 			error = EINVAL;
 			break;
 		}
 
 		/* The instruction's operands are inside the code. */
-		info = &vm_opcodes[code->words[offset]];
-		if (offset + 1U + info->operand_count > code->word_count) {
+		next = offset + 1U + vm_opcodes[opcode].operand_count;
+		if (next > count) {
 			error = EINVAL;
 			break;
 		}
 
 		/* An instruction of raw numbers makes every register of the frame possibly raw. */
-		if (code->words[offset] >= VM_OP_I32_CONST && code->words[offset] <= VM_OP_BOX_F64)
+		if (opcode >= VM_OP_I32_CONST && opcode <= VM_OP_BOX_F64)
 			*raw = 1;
 
 		/* It starts here, and the next one after its operands. */
 		starts[offset] = 1;
-		offset += 1U + info->operand_count;
+		last = offset;
+		offset = next;
 	}
 
 	/* Checks each instruction's operands against the marks. */
 	offset = 0;
-	while (error == 0 && offset < code->word_count) {
+	while (error == 0 && offset < count) {
 		error = code_check_operands(code, offset, starts);
 		if (error != 0)
 			break;
-		offset += 1U + vm_opcodes[code->words[offset]].operand_count;
+		offset += 1U + vm_opcodes[words[offset]].operand_count;
 	}
 
 	/* Each handler's range and target. */
@@ -915,7 +1174,7 @@ code_check(
 
 	/* The code must not run off its end. */
 	if (error == 0) {
-		falls = code_falls_off(code, starts);
+		falls = code_falls_off(code, last);
 		if (falls) {
 			offset = code->word_count;
 			error = EINVAL;
@@ -1021,22 +1280,13 @@ code_is_start(
 	return 0;
 }
 
-/* Tells whether the code runs off its end: its last instruction goes on to the next one. */
+/* Tells whether the code runs off its end: its last instruction, at an offset, goes on to the next one. */
 static int
 code_falls_off(
 	const struct vm_code *code,
-	const uint8_t *starts)
+	uint32_t last)
 {
-	uint32_t offset;
-	uint32_t last;
 	uint32_t opcode;
-
-	/* The last instruction. */
-	last = 0;
-	for (offset = 0; offset < code->word_count; offset++) {
-		if (starts[offset])
-			last = offset;
-	}
 
 	/* Only an instruction that never goes on to the next ends the code. */
 	opcode = code->words[last];
@@ -1144,10 +1394,12 @@ code_cache_sites(
 		switch (opcode) {
 		case VM_OP_GET_PROP:
 		case VM_OP_PUT_PROP:
+		case VM_OP_PUT_PROP_STRICT:
 		case VM_OP_DEFINE_PROP:
 		case VM_OP_GET_GLOBAL:
 		case VM_OP_GET_GLOBAL_TYPEOF:
 		case VM_OP_PUT_GLOBAL:
+		case VM_OP_PUT_GLOBAL_STRICT:
 			if (offsets != NULL)
 				offsets[count] = offset;
 			count++;

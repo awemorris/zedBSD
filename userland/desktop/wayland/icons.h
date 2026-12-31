@@ -61,6 +61,10 @@ enum glass_icon {
 	GLASS_ICON_WIRED,
 	/* The system bar's Bluetooth (ws143-p006): the rune. */
 	GLASS_ICON_BLUETOOTH,
+	/* The system bar's online cloud storage: idle, syncing arrows and attention mark. */
+	GLASS_ICON_CLOUD,
+	GLASS_ICON_CLOUD_SYNC,
+	GLASS_ICON_CLOUD_ALERT,
 	/*
 	 * The system bar's virtual desktops (ws181-p006, the 2026-10-07 UAT):
 	 * silhouettes of a cat (the left desktop), a bird (the middle one) and
@@ -96,6 +100,8 @@ enum glass_icon {
 	GLASS_ICON_APP_INSTALLER,
 	/* Remote Desktop. */
 	GLASS_ICON_APP_REMOTE,
+	/* Calculator. */
+	GLASS_ICON_APP_CALCULATOR,
 	GLASS_ICON_COUNT
 };
 

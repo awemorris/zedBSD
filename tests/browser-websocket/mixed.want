@@ -1,0 +1,16 @@
+TT ws://h.invalid/ = THROW DOMException/SecurityError: Failed to construct 'WebSocket': An insecure WebSocket connection may not be initiated from a page loaded over HTTPS.
+TT http://h.invalid/ = THROW DOMException/SecurityError: Failed to construct 'WebSocket': An insecure WebSocket connection may not be initiated from a page loaded over HTTPS.
+TT ws://10.1.2.3:1/ = ws://10.1.2.3:1/
+TT ws://172.16.0.1:1/ = ws://172.16.0.1:1/
+TT ws://172.32.0.1:1/ = THROW DOMException/SecurityError: Failed to construct 'WebSocket': An insecure WebSocket connection may not be initiated from a page loaded over HTTPS.
+TT ws://192.168.0.1:1/ = ws://192.168.0.1:1/
+TT ws://169.254.0.1:1/ = ws://169.254.0.1:1/
+TT ws://127.0.0.1:1/ = ws://127.0.0.1:1/
+TT ws://127.9.9.9:1/ = ws://127.9.9.9:1/
+TT ws://localhost:1/ = ws://localhost:1/
+TT ws://a.localhost:1/ = ws://a.localhost:1/
+TT ws://[::1]:1/ = ws://[::1]:1/
+TT ws://printer:1/ = THROW DOMException/SecurityError: Failed to construct 'WebSocket': An insecure WebSocket connection may not be initiated from a page loaded over HTTPS.
+TT ws://printer.local:1/ = ws://printer.local:1/
+TT wss://h.invalid/ = wss://h.invalid/
+TT end = 1

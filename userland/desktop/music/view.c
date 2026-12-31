@@ -17,7 +17,9 @@
  * position with the times.
  *
  * The view asks the window for what it cannot do itself (playing, a
- * seek) as requests; the window tells it what plays.
+ * seek) as requests; the window tells it what plays.  Each frame keeps
+ * the places a right press can be on (the rows seen and the bar), by which
+ * the window opens its context menus.
  */
 
 #include "music.h"
@@ -40,6 +42,9 @@
 #define VIEW_HEADER		168
 #define VIEW_COVER		120
 #define VIEW_SONG_ROW		40
+
+/* The F key (evdev), for Ctrl+F. */
+#define VIEW_KEY_F		33U
 #define VIEW_BAR		80
 
 /* The text sizes: the title, an album's title, a name, a detail. */
@@ -47,6 +52,10 @@
 #define VIEW_TEXT_ALBUM		24U
 #define VIEW_TEXT_NAME		14U
 #define VIEW_TEXT_SMALL		12U
+
+/* Why nothing can play, in the bar: the most lines, and how far apart they are. */
+#define VIEW_PROBLEM_LINES	3
+#define VIEW_PROBLEM_LINE	15
 
 /* How long a notice shows, how long the slider keeps the user's value, the least time between two seeks. */
 #define VIEW_NOTICE_US		4000000U
@@ -73,14 +82,17 @@
 #define VIEW_ID_PLAY		8U
 #define VIEW_ID_NEXT		9U
 #define VIEW_ID_POSITION	10U
+#define VIEW_ID_SHUFFLE		11U
+#define VIEW_ID_REPEAT		12U
 #define VIEW_ID_PANES		0xfd00U
 
-/* The ground of an opaque window, and the cover of All Songs (yamabuki like the app's icon, the UAT of 2026-10-07). */
+/* The ground of an opaque window, and the cover of All Songs (yamabuki like the app's icon). */
 #define VIEW_COLOR_SURFACE	kl_theme_choose(KL_RGB(0xffffff), KL_RGB(0x23272f))
 #define VIEW_COLOR_SIDEBAR	kl_theme_choose(KL_RGB(0xf4f6f9), KL_RGB(0x1f232a))
 #define VIEW_COLOR_TILE		KL_RGB(0xf2a900)
 #define VIEW_COLOR_TILE_LIGHT	KL_RGB(0xffc933)
 #define VIEW_COLOR_WHITE	KL_RGB(0xffffff)
+#define VIEW_COLOR_PROBLEM	kl_theme_choose(KL_RGB(0xc93a40), KL_RGB(0xff8a8d))
 
 /* Where the three parts go. */
 struct view_layout {
@@ -109,16 +121,22 @@ static const struct pn_look *view_look(const struct mu_view *view);
 static int view_sidebar_default(int width);
 static void view_layout(const struct mu_view *view, int width, int height, struct view_layout *layout);
 static void view_request(struct mu_view *view, unsigned action, long song, double seconds);
+static void view_spot(struct mu_view *view, unsigned kind, long index, const struct kl_rect *rect, const struct kl_rect *clip);
+static void view_show_album(struct mu_view *view, long album, uint64_t now_us);
 static void view_sidebar(struct mu_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
 static void view_album_row(struct mu_view *view, const struct kl_style *style, long album, const struct kl_rect *row, int selected, uint64_t now_us);
 static void view_content(struct mu_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
 static void view_header(struct mu_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, const size_t *indices, size_t count, uint64_t now_us);
 static void view_song_row(const struct mu_view *view, const struct kl_style *style, size_t song, size_t place, const struct kl_rect *row, unsigned hit);
 static void view_bar(struct mu_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
+static void view_problem(const struct mu_view *view, const struct kl_style *style, int x, int baseline, int width);
+static void view_notice_show(struct mu_view *view, const char *words, uint64_t now_us);
 static unsigned view_round_button(struct mu_view *view, struct kl_ui *ui, const struct kl_style *style, uint32_t id, int cx, int cy, int radius, int filled, uint64_t now_us);
 static void view_glyph_play(struct kl_canvas *canvas, float cx, float cy, float size, kl_color color);
 static void view_glyph_pause(struct kl_canvas *canvas, float cx, float cy, float size, kl_color color);
 static void view_glyph_skip(struct kl_canvas *canvas, float cx, float cy, float size, int forward, kl_color color);
+static void view_glyph_shuffle(struct kl_canvas *canvas, float cx, float cy, float size, kl_color color);
+static void view_glyph_repeat(const struct kl_style *style, float cx, float cy, float size, int one, kl_color color);
 static void view_cover(struct mu_view *view, const struct kl_style *style, long album, int x, int y, int side, float radius, uint64_t now_us);
 static void view_time(double seconds, char *text, size_t size);
 static size_t view_shown(struct mu_view *view, size_t **indices);
@@ -200,8 +218,10 @@ mu_view_forget_pictures(
 	size_t count;
 	size_t index;
 
+	/* The last frame's places name songs and albums by numbers about to change. */
+	view->spot_count = 0U;
+
 	/* The pictures of the covers. */
-	(void)view;
 	albums = mu_albums(&count);
 	for (index = 0; index < count; index++) {
 		kl_image_release(&albums[index].picture);
@@ -219,11 +239,13 @@ mu_view_action(
 	unsigned action,
 	uint64_t now_us)
 {
+	const struct mu_song *songs;
 	size_t *indices;
 	size_t count;
+	size_t total;
+	long chosen;
 
 	/* Each action. */
-	(void)now_us;
 	switch (action) {
 	case MU_ACTION_PLAY:
 		/* Nothing playing yet: the song chosen, or the first shown. */
@@ -241,7 +263,34 @@ mu_view_action(
 		break;
 	case MU_ACTION_NEXT:
 	case MU_ACTION_PREVIOUS:
+	case MU_ACTION_SHUFFLE:
+	case MU_ACTION_REPEAT:
+	case MU_ACTION_REPEAT_OFF:
+	case MU_ACTION_REPEAT_ALL:
+	case MU_ACTION_REPEAT_ONE:
 		view_request(view, action, view->playing, 0.0);
+		break;
+	case MU_ACTION_PLAY_CHOSEN:
+		/* The song chosen, or the first shown (the context menu's Play). */
+		(void)mu_songs(&total);
+		if (view->chosen >= 0 && (size_t)view->chosen < total) {
+			view_request(view, MU_ACTION_SONG, view->chosen, 0.0);
+			break;
+		}
+
+		/* No song chosen: an album's first. */
+		count = view_shown(view, &indices);
+		if (count > 0U)
+			view_request(view, MU_ACTION_SONG, (long)indices[0], 0.0);
+		break;
+	case MU_ACTION_SHOW_ALBUM:
+		/* The chosen song's album shown, the song still chosen. */
+		songs = mu_songs(&total);
+		if (view->chosen < 0 || (size_t)view->chosen >= total)
+			break;
+		chosen = view->chosen;
+		view_show_album(view, (long)songs[chosen].album, now_us);
+		view->chosen = chosen;
 		break;
 	case MU_ACTION_QUIT:
 		view->quit = 1;
@@ -257,7 +306,7 @@ mu_view_action(
 /*
  * Takes a key no widget took: Space plays or pauses, Left and Right go
  * back and forward, Up and Down move through the songs shown, Enter plays
- * the one chosen.
+ * the one chosen, Ctrl+F goes to the search field.
  */
 void
 mu_view_key(
@@ -266,10 +315,17 @@ mu_view_key(
 	unsigned modifiers,
 	uint64_t now_us)
 {
+	struct kl_rect row;
 	size_t *indices;
 	size_t count;
 	size_t at;
 	size_t index;
+
+	/* Ctrl+F: the search field. */
+	if (key == VIEW_KEY_F && (modifiers & (KL_MOD_CTRL | KL_MOD_ALT | KL_MOD_SUPER)) == KL_MOD_CTRL) {
+		view->search_focus = 1;
+		return;
+	}
 
 	/* The keys with a modifier are the menu's. */
 	if ((modifiers & (KL_MOD_CTRL | KL_MOD_ALT | KL_MOD_SUPER)) != 0U)
@@ -316,6 +372,13 @@ mu_view_key(
 	else if (key == KL_KEY_DOWN && at + 1U < count)
 		at++;
 	view->chosen = (long)indices[at];
+
+	/* The list scrolls until its row is shown. */
+	row.x = 0;
+	row.y = (int)at * VIEW_SONG_ROW;
+	row.width = 1;
+	row.height = VIEW_SONG_ROW;
+	kl_scroll_reveal(&view->songs_scroll, &row, now_us);
 }
 
 /*
@@ -370,6 +433,9 @@ mu_view_draw(
 	struct kl_rect between;
 	int normal;
 
+	/* The places a right press can be on are made anew by this frame. */
+	view->spot_count = 0U;
+
 	/* Resolves the current albums column width for this frame before laying out cards. */
 	look = view_look(view);
 	normal = view_sidebar_default(width);
@@ -405,6 +471,7 @@ mu_view_draw(
 	pn_handle(&view->panes, ui, style, 0U, &between);
 	view_content(view, ui, style, &layout.content, now_us);
 	view_bar(view, ui, style, &layout.bar, now_us);
+	view_spot(view, MU_CONTEXT_BAR, 0, &layout.bar, &layout.bar);
 
 	/* The notice over the bottom of the songs while it shows. */
 	if (view->notice[0] != '\0' && now_us < view->notice_until)
@@ -445,6 +512,24 @@ mu_view_panels(
 }
 
 /*
+ * Gives the songs shown (the album chosen, filtered by the search) in the
+ * view's own list: what a song played from the view is queued with.
+ */
+size_t
+mu_view_shown(
+	struct mu_view *view,
+	size_t **indices)
+{
+	size_t count;
+
+	/* The view's list. */
+	count = view_shown(view, indices);
+
+	/* Succeeded: the list is given. */
+	return count;
+}
+
+/*
  * Takes the oldest request the view queued: 1 with it, 0 when none waits.
  */
 int
@@ -467,7 +552,62 @@ mu_view_take_request(
 }
 
 /*
- * Shows a notice for a while (its words copied).
+ * Takes a right press at a place (units) of the last frame: chooses the song
+ * or shows the album under it, and the bar stays as it is.  Returns what it
+ * was on (MU_CONTEXT_*); MU_CONTEXT_NONE for an album without songs too.
+ */
+unsigned
+mu_view_context(
+	struct mu_view *view,
+	double x,
+	double y,
+	uint64_t now_us)
+{
+	const struct mu_spot *spot;
+	const struct kl_rect *rect;
+	size_t *indices;
+	size_t count;
+	size_t index;
+	unsigned on;
+	long target;
+
+	/* The place drawn last over the point. */
+	on = MU_CONTEXT_NONE;
+	target = -1;
+	for (index = view->spot_count; index > 0U; index--) {
+		spot = &view->spots[index - 1U];
+		rect = &spot->rect;
+		if (x < (double)rect->x || y < (double)rect->y ||
+		    x >= (double)(rect->x + rect->width) || y >= (double)(rect->y + rect->height))
+			continue;
+		on = spot->kind;
+		target = spot->index;
+		break;
+	}
+
+	/* A song is chosen; an album is shown, with no song chosen. */
+	if (on == MU_CONTEXT_SONG) {
+		view->chosen = target;
+	} else if (on == MU_CONTEXT_ALBUM) {
+		if (view->album != target || view->search.length > 0U)
+			view_show_album(view, target, now_us);
+		count = view_shown(view, &indices);
+		if (count == 0U)
+			on = MU_CONTEXT_NONE;
+		else
+			view->chosen = -1;
+	}
+
+	/* The log line the tests read. */
+	mu_log("CONTEXT on=%u index=%ld", on, target);
+
+	/* Succeeded: what was pressed. */
+	return on;
+}
+
+/*
+ * Shows a notice for a while: the message, given in English, shown in the
+ * user's language.
  */
 void
 mu_view_notice(
@@ -475,10 +615,37 @@ mu_view_notice(
 	const char *message,
 	uint64_t now_us)
 {
-	/* The words and until when, told in the log as well (for the tests, ws177-p021). */
-	(void)snprintf(view->notice, sizeof(view->notice), "%s", message);
-	view->notice_until = now_us + VIEW_NOTICE_US;
+	/* The translated words, and the English in the log (for the tests). */
+	view_notice_show(view, kl_tr(message), now_us);
 	mu_log("NOTICE text=%s", message);
+}
+
+/* Shows the notice that more than one dropped file could not be added. */
+void
+mu_view_notice_refused(
+	struct mu_view *view,
+	unsigned refused,
+	uint64_t now_us)
+{
+	char words[MU_MESSAGE_MAX];
+	char number[16];
+
+	/* The count in the translated sentence. */
+	(void)snprintf(number, sizeof(number), "%u", refused);
+	(void)kl_tr_format(words, sizeof(words), kl_tr("{1} files could not be added."), number, (const char *)NULL);
+	view_notice_show(view, words, now_us);
+	mu_log("NOTICE text=%u files could not be added.", refused);
+}
+
+/* Copies a notice's words and says until when it shows. */
+static void
+view_notice_show(
+	struct mu_view *view,
+	const char *words,
+	uint64_t now_us)
+{
+	(void)snprintf(view->notice, sizeof(view->notice), "%s", words);
+	view->notice_until = now_us + VIEW_NOTICE_US;
 }
 
 /* Returns the card gap and corner radius for the current opaque or glass look. */
@@ -577,6 +744,67 @@ view_request(
 	view->request_count++;
 }
 
+/* Keeps the part of a place seen within its clip, for a right press; a place past the frame's room is dropped. */
+static void
+view_spot(
+	struct mu_view *view,
+	unsigned kind,
+	long index,
+	const struct kl_rect *rect,
+	const struct kl_rect *clip)
+{
+	struct mu_spot *spot;
+	int left;
+	int top;
+	int right;
+	int bottom;
+
+	/* The part inside the clip. */
+	left = rect->x;
+	if (left < clip->x)
+		left = clip->x;
+	top = rect->y;
+	if (top < clip->y)
+		top = clip->y;
+	right = rect->x + rect->width;
+	if (right > clip->x + clip->width)
+		right = clip->x + clip->width;
+	bottom = rect->y + rect->height;
+	if (bottom > clip->y + clip->height)
+		bottom = clip->y + clip->height;
+
+	/* Nothing of it is seen, or no room is left. */
+	if (right <= left || bottom <= top)
+		return;
+	if (view->spot_count >= MU_SPOTS_MAX)
+		return;
+
+	/* Kept after the ones drawn before it. */
+	spot = &view->spots[view->spot_count];
+	spot->kind = kind;
+	spot->index = index;
+	spot->rect.x = left;
+	spot->rect.y = top;
+	spot->rect.width = right - left;
+	spot->rect.height = bottom - top;
+	view->spot_count++;
+}
+
+/* Shows an album (-1 for All Songs) from its top, and ends a search, which would hide its songs. */
+static void
+view_show_album(
+	struct mu_view *view,
+	long album,
+	uint64_t now_us)
+{
+	/* All of the album is shown, with no song chosen. */
+	kl_field_set(&view->search, "");
+	view->album = album;
+	view->chosen = -1;
+	kl_scroll_move_to(&view->songs_scroll, 0.0, 0.0, 0, now_us);
+	mu_log("ALBUM index=%ld", album);
+}
+
 /*
  * Draws the albums' column: the title, the search field, All Songs and
  * the albums.
@@ -589,6 +817,7 @@ view_sidebar(
 	const struct kl_rect *area,
 	uint64_t now_us)
 {
+	const char *heading;
 	struct kl_rect field;
 	struct kl_rect list;
 	struct kl_rect edge;
@@ -609,18 +838,29 @@ view_sidebar(
 	}
 
 	/* The title. */
-	(void)kl_text_draw(style->text, style->canvas, area->x + 20, area->y + 38, "Music", strlen("Music"), VIEW_TEXT_TITLE, 1, style->theme->text);
+	heading = kl_tr("Music");
+	(void)kl_text_draw(style->text, style->canvas, area->x + 20, area->y + 38, heading, strlen(heading), VIEW_TEXT_TITLE, 1, style->theme->text);
+
+	/* Asked for with Ctrl+F: it takes the keyboard, and what is typed takes the place of its words. */
+	if (view->search_focus) {
+		view->search_focus = 0;
+		view->search.anchor = 0;
+		view->search.caret = view->search.length;
+		kl_ui_set_focus(ui, VIEW_ID_SEARCH, 0U);
+	}
 
 	/* The search field; what it holds filters the songs. */
 	field.x = area->x + 16;
 	field.y = area->y + 52;
 	field.width = area->width - 32;
 	field.height = 32;
-	changes = kl_field(ui, style, VIEW_ID_SEARCH, &field, &view->search, "Search");
-	if ((changes & KL_FIELD_CHANGED) != 0U)
+	changes = kl_field(ui, style, VIEW_ID_SEARCH, &field, &view->search, kl_tr("Search"));
+	if ((changes & KL_FIELD_CANCELLED) != 0U)
+		kl_field_set(&view->search, "");
+	if ((changes & (KL_FIELD_CHANGED | KL_FIELD_CANCELLED)) != 0U)
 		kl_scroll_move_to(&view->songs_scroll, 0.0, 0.0, 0, now_us);
 
-	/* Enter or Escape leaves the field: Space plays or pauses again (ws177-p021). */
+	/* Enter or Escape, which ends the search, leaves the field: Space plays or pauses again. */
 	if ((changes & (KL_FIELD_SUBMITTED | KL_FIELD_CANCELLED)) != 0U)
 		kl_ui_clear_focus(ui);
 
@@ -634,7 +874,7 @@ view_sidebar(
 	kl_ui_scroll_region(ui, VIEW_ID_ALBUMS, &list, &view->albums_scroll);
 	kl_canvas_clip_push(style->canvas, &list);
 
-	/* Each row: a click shows the album (-1 for All Songs). */
+	/* Each row: a click shows the album (-1 for All Songs) and ends a search. */
 	for (index = 0; index <= albums; index++) {
 		/* The row, inset; one out of the viewport is not drawn. */
 		row.x = list.x + 8;
@@ -644,14 +884,14 @@ view_sidebar(
 		if (row.y + row.height < list.y || row.y > list.y + list.height)
 			continue;
 
-		/* Its input. */
+		/* Its input, and its place for a right press. */
 		album = (long)index - 1;
 		hit = kl_ui_hit(ui, VIEW_ID_ALBUM, (uint32_t)index, &row);
-		if ((hit & KL_HIT_CLICKED) != 0U && view->album != album) {
-			view->album = album;
-			view->chosen = -1;
-			kl_scroll_move_to(&view->songs_scroll, 0.0, 0.0, 0, now_us);
-			mu_log("ALBUM index=%ld", album);
+		view_spot(view, MU_CONTEXT_ALBUM, album, &row, &list);
+		if ((hit & KL_HIT_CLICKED) != 0U && (view->album != album || view->search.length > 0U)) {
+			/* The album clicked shows, drawn again at once. */
+			view_show_album(view, album, now_us);
+			view->again = 1;
 		}
 
 		/* The ground under the pointer, and the row. */
@@ -678,7 +918,8 @@ view_album_row(
 	struct mu_album *albums;
 	const char *title;
 	const char *artist;
-	char count_text[32];
+	char count_text[64];
+	char number[24];
 	size_t count;
 	size_t songs;
 	int side;
@@ -695,8 +936,9 @@ view_album_row(
 	albums = mu_albums(&count);
 	if (album < 0) {
 		(void)mu_songs(&songs);
-		(void)snprintf(count_text, sizeof(count_text), "%lu songs", (unsigned long)songs);
-		title = "All Songs";
+		(void)snprintf(number, sizeof(number), "%lu", (unsigned long)songs);
+		(void)kl_tr_format(count_text, sizeof(count_text), kl_trn("{1} song", "{1} songs", (unsigned long)songs), number, (const char *)NULL);
+		title = kl_tr("All Songs");
 		artist = count_text;
 	} else {
 		/* An album: its title and artist. */
@@ -718,6 +960,7 @@ view_content(
 	const struct kl_rect *area,
 	uint64_t now_us)
 {
+	const char *words;
 	size_t *indices;
 	struct kl_rect header;
 	struct kl_rect list;
@@ -738,15 +981,15 @@ view_content(
 
 	/* No songs at all. */
 	if (total == 0U) {
-		(void)kl_text_draw(style->text, style->canvas, area->x + 28, area->y + VIEW_HEADER + 40, "Put m4a files in the Music folder to see them here.",
-		    strlen("Put m4a files in the Music folder to see them here."), VIEW_TEXT_NAME, 0, style->theme->text_faint);
+		words = kl_tr("Put songs in the Music folder to see them here.");
+		(void)kl_text_draw(style->text, style->canvas, area->x + 28, area->y + VIEW_HEADER + 40, words, strlen(words), VIEW_TEXT_NAME, 0, style->theme->text_faint);
 		return;
 	}
 
 	/* None that match. */
 	if (count == 0U) {
-		(void)kl_text_draw(style->text, style->canvas, area->x + 28, area->y + VIEW_HEADER + 40, "No songs match.", strlen("No songs match."), VIEW_TEXT_NAME, 0,
-		    style->theme->text_faint);
+		words = kl_tr("No songs match.");
+		(void)kl_text_draw(style->text, style->canvas, area->x + 28, area->y + VIEW_HEADER + 40, words, strlen(words), VIEW_TEXT_NAME, 0, style->theme->text_faint);
 		return;
 	}
 
@@ -769,8 +1012,9 @@ view_content(
 		if (row.y + row.height < list.y || row.y > list.y + list.height)
 			continue;
 
-		/* Its input. */
+		/* Its input, and its place for a right press. */
 		hit = kl_ui_hit(ui, VIEW_ID_SONG, (uint32_t)indices[index], &row);
+		view_spot(view, MU_CONTEXT_SONG, (long)indices[index], &row, &list);
 		if ((hit & KL_HIT_CLICKED) != 0U)
 			view->chosen = (long)indices[index];
 		if ((hit & KL_HIT_CLICKED) != 0U && (hit & (KL_HIT_DOUBLE | KL_HIT_TOUCHED)) != 0U) {
@@ -806,7 +1050,10 @@ view_header(
 	struct kl_rect button;
 	const char *title;
 	const char *artist;
-	char summary[64];
+	char summary[128];
+	char number[24];
+	char length_number[24];
+	const char *play;
 	int64_t length_ms;
 	size_t total;
 	size_t index;
@@ -814,6 +1061,7 @@ view_header(
 	long minutes;
 	int clicked;
 	int left;
+	int baseline;
 
 	/* The cover. */
 	(void)now_us;
@@ -821,13 +1069,13 @@ view_header(
 
 	/* The title and the artist: the album's, or All Songs (the search's words when there are some). */
 	albums = mu_albums(&total);
-	title = "All Songs";
+	title = kl_tr("All Songs");
 	artist = "";
 	if (view->album >= 0 && (size_t)view->album < total) {
 		title = albums[view->album].title;
 		artist = albums[view->album].artist;
 	} else if (view->search.length > 0U) {
-		title = "Search";
+		title = kl_tr("Search");
 		artist = view->search.text;
 	}
 
@@ -837,26 +1085,36 @@ view_header(
 	for (index = 0; index < count; index++)
 		length_ms += songs[indices[index]].duration_ms;
 	minutes = (long)((length_ms + 59999) / 60000);
-	if (count == 1U)
-		(void)snprintf(summary, sizeof(summary), "1 song, %ld min", minutes);
-	else
-		(void)snprintf(summary, sizeof(summary), "%lu songs, %ld min", (unsigned long)count, minutes);
+	(void)snprintf(number, sizeof(number), "%lu", (unsigned long)count);
+	(void)snprintf(length_number, sizeof(length_number), "%ld", minutes);
+	(void)kl_tr_format(summary, sizeof(summary), kl_trn("{1} song, {2} min", "{1} songs, {2} min", (unsigned long)count), number, length_number, (const char *)NULL);
 
 	/* The words beside the cover. */
 	left = area->x + 24 + VIEW_COVER + 24;
 	(void)kl_text_draw_fit(style->text, style->canvas, left, area->y + 62, title, VIEW_TEXT_ALBUM, 1, area->x + area->width - left - 24, style->theme->text);
-	(void)kl_text_draw_fit(style->text, style->canvas, left, area->y + 88, artist, VIEW_TEXT_NAME + 2U, 0, area->x + area->width - left - 24, style->theme->accent_text);
-	(void)kl_text_draw(style->text, style->canvas, left, area->y + 110, summary, strlen(summary), VIEW_TEXT_SMALL, 0, style->theme->text_secondary);
 
-	/* Play: the first song shown. */
+	/* The artist's line, which every song and an album without an artist do not have. */
+	baseline = area->y + 88;
+	if (artist[0] != '\0') {
+		(void)kl_text_draw_fit(style->text, style->canvas, left, baseline, artist, VIEW_TEXT_NAME + 2U, 0, area->x + area->width - left - 24, style->theme->accent_text);
+		baseline += 22;
+	}
+
+	/* How many songs, under them. */
+	(void)kl_text_draw(style->text, style->canvas, left, baseline, summary, strlen(summary), VIEW_TEXT_SMALL, 0, style->theme->text_secondary);
+
+	/* Play: the first song shown (the button wider when its word is). */
+	play = kl_tr("Play");
 	button.x = left;
 	button.y = area->y + 120;
-	button.width = 96;
+	button.width = kl_button_width(style, play);
+	if (button.width < 96)
+		button.width = 96;
 	button.height = 30;
 	flags = KL_BUTTON_PRIMARY;
 	if (count == 0U)
 		flags |= KL_BUTTON_DISABLED;
-	clicked = kl_button(ui, style, VIEW_ID_PLAY_ALBUM, &button, "Play", flags);
+	clicked = kl_button(ui, style, VIEW_ID_PLAY_ALBUM, &button, play, flags);
 	if (clicked && count > 0U) {
 		/* The keyboard is not left on the button: Space then plays or pauses, not starts again. */
 		kl_ui_clear_focus(ui);
@@ -964,6 +1222,7 @@ view_bar(
 	double length;
 	unsigned presses;
 	unsigned press;
+	kl_color ink;
 	int changed;
 	int middle;
 	int width;
@@ -978,8 +1237,27 @@ view_bar(
 		kl_canvas_fill(style->canvas, &edge, style->theme->separator);
 	}
 
-	/* The three buttons in the middle, over the position; each press is a request, two in one frame as well. */
+	/* The buttons in the middle, over the position; each press is a request, two in one frame as well. */
 	middle = area->x + area->width / 2;
+
+	/* Shuffle left of them, in the accent colour when on. */
+	presses = view_round_button(view, ui, style, VIEW_ID_SHUFFLE, middle - 96, area->y + 28, 14, 0, now_us);
+	ink = style->theme->text_secondary;
+	if (view->shuffle)
+		ink = style->theme->accent;
+	view_glyph_shuffle(style->canvas, (float)(middle - 96), (float)area->y + 28.0f, 16.0f, ink);
+	for (press = 0U; press < presses; press++)
+		mu_view_action(view, MU_ACTION_SHUFFLE, now_us);
+
+	/* Repeat right of them: off, all, or one song (a 1 in the loop). */
+	presses = view_round_button(view, ui, style, VIEW_ID_REPEAT, middle + 96, area->y + 28, 14, 0, now_us);
+	ink = style->theme->text_secondary;
+	if (view->repeat != MU_REPEAT_OFF)
+		ink = style->theme->accent;
+	view_glyph_repeat(style, (float)(middle + 96), (float)area->y + 28.0f, 18.0f, view->repeat == MU_REPEAT_ONE, ink);
+	for (press = 0U; press < presses; press++)
+		mu_view_action(view, MU_ACTION_REPEAT, now_us);
+
 	presses = view_round_button(view, ui, style, VIEW_ID_PREVIOUS, middle - 52, area->y + 28, 16, 0, now_us);
 	view_glyph_skip(style->canvas, (float)(middle - 52), (float)area->y + 28.0f, 14.0f, 0, style->theme->text);
 	for (press = 0U; press < presses; press++)
@@ -1027,10 +1305,16 @@ view_bar(
 		view_request(view, MU_ACTION_SEEK, view->playing, view->slider);
 	}
 
-	/* The times either side. */
-	view_time(view->slider, elapsed, sizeof(elapsed));
-	remaining[0] = '-';
-	view_time(view->length - view->slider, remaining + 1, sizeof(remaining) - 1U);
+	/* The times either side; there are none while nothing plays. */
+	(void)snprintf(elapsed, sizeof(elapsed), "--:--");
+	(void)snprintf(remaining, sizeof(remaining), "--:--");
+	if (view->playing >= 0) {
+		view_time(view->slider, elapsed, sizeof(elapsed));
+		remaining[0] = '-';
+		view_time(view->length - view->slider, remaining + 1, sizeof(remaining) - 1U);
+	}
+
+	/* Written before and after the position. */
 	words = kl_text_width(style->text, elapsed, strlen(elapsed), VIEW_TEXT_SMALL, 0);
 	(void)kl_text_draw(style->text, style->canvas, track.x - 10 - words, track.y + 15, elapsed, strlen(elapsed), VIEW_TEXT_SMALL, 0, style->theme->text_secondary);
 	(void)kl_text_draw(style->text, style->canvas, track.x + track.width + 10, track.y + 15, remaining, strlen(remaining), VIEW_TEXT_SMALL, 0, style->theme->text_secondary);
@@ -1040,13 +1324,13 @@ view_bar(
 	left = area->x + 16;
 	words = track.x - 60 - left - 64;
 	if (view->problem[0] != '\0') {
-		(void)kl_text_draw_fit(style->text, style->canvas, left, area->y + 46, view->problem, VIEW_TEXT_SMALL, 0, track.x - 70 - left, style->theme->danger);
+		view_problem(view, style, left, area->y + 46, track.x - 60 - left);
 		return;
 	}
 
 	/* Nothing playing. */
 	if (view->playing < 0 || (size_t)view->playing >= count) {
-		(void)kl_text_draw_fit(style->text, style->canvas, left, area->y + 46, "Not Playing", VIEW_TEXT_NAME, 0, track.x - 70 - left, style->theme->text_faint);
+		(void)kl_text_draw_fit(style->text, style->canvas, left, area->y + 46, kl_tr("Not Playing"), VIEW_TEXT_NAME, 0, track.x - 70 - left, style->theme->text_faint);
 		return;
 	}
 
@@ -1057,10 +1341,57 @@ view_bar(
 }
 
 /*
- * Draws a round button of the bar and reports how many times it was
- * pressed since the last frame: a click is one, and a double click is two
- * unless its first click was counted just before (both clicks came within
- * one frame, which the input keeps as one click, ws177-p021).
+ * Draws why nothing can play in up to VIEW_PROBLEM_LINES lines of a width,
+ * centered on the baseline one line has; the last line is cut to the width.
+ */
+static void
+view_problem(
+	const struct mu_view *view,
+	const struct kl_style *style,
+	int x,
+	int baseline,
+	int width)
+{
+	const char *starts[VIEW_PROBLEM_LINES];
+	size_t lengths[VIEW_PROBLEM_LINES];
+	const char *rest;
+	size_t length;
+	int count;
+	int line;
+	int y;
+
+	/* Each line's words, the spaces between two lines left out. */
+	rest = kl_tr(view->problem);
+	count = 0;
+	while (rest[0] != '\0' && count < VIEW_PROBLEM_LINES) {
+		length = kl_text_break(style->text, rest, VIEW_TEXT_SMALL, 0, width);
+		if (length == 0U)
+			break;
+		starts[count] = rest;
+		lengths[count] = length;
+		count++;
+		rest += length;
+		while (rest[0] == ' ')
+			rest++;
+	}
+
+	/* The lines but the last. */
+	y = baseline - (count - 1) * VIEW_PROBLEM_LINE / 2;
+	for (line = 0; line + 1 < count; line++) {
+		(void)kl_text_draw(style->text, style->canvas, x, y, starts[line], lengths[line], VIEW_TEXT_SMALL, 0, VIEW_COLOR_PROBLEM);
+		y += VIEW_PROBLEM_LINE;
+	}
+
+	/* The last one, with all that is left. */
+	if (count > 0)
+		(void)kl_text_draw_fit(style->text, style->canvas, x, y, starts[count - 1], VIEW_TEXT_SMALL, 0, width, VIEW_COLOR_PROBLEM);
+}
+
+/*
+ * Draws a round button of the bar and reports how many times it was pressed
+ * since the last frame: a click is one, and a double click is two unless its
+ * first click was counted just before (both clicks came within one frame,
+ * which the input keeps as one click).
  */
 static unsigned
 view_round_button(
@@ -1192,6 +1523,80 @@ view_glyph_skip(
 		kl_canvas_round(canvas, cx + half, cy - half, size * 0.12f, size, 1.0f, color);
 	else
 		kl_canvas_round(canvas, cx - half - size * 0.12f, cy - half, size * 0.12f, size, 1.0f, color);
+}
+
+/* Draws shuffle: two strokes crossing, each ending in an arrowhead, of a size centred on a point. */
+static void
+view_glyph_shuffle(
+	struct kl_canvas *canvas,
+	float cx,
+	float cy,
+	float size,
+	kl_color color)
+{
+	float points[6];
+	float half;
+	float quarter;
+	float tip;
+	float side;
+
+	half = size * 0.5f;
+	quarter = size * 0.25f;
+
+	/* The strokes, from the left to the heads. */
+	kl_canvas_line(canvas, cx - half, cy - quarter, cx - quarter * 0.6f, cy - quarter, 1.6f, color);
+	kl_canvas_line(canvas, cx - quarter * 0.6f, cy - quarter, cx + quarter * 0.6f, cy + quarter, 1.6f, color);
+	kl_canvas_line(canvas, cx + quarter * 0.6f, cy + quarter, cx + half - 3.0f, cy + quarter, 1.6f, color);
+	kl_canvas_line(canvas, cx - half, cy + quarter, cx - quarter * 0.6f, cy + quarter, 1.6f, color);
+	kl_canvas_line(canvas, cx - quarter * 0.6f, cy + quarter, cx + quarter * 0.6f, cy - quarter, 1.6f, color);
+	kl_canvas_line(canvas, cx + quarter * 0.6f, cy - quarter, cx + half - 3.0f, cy - quarter, 1.6f, color);
+
+	/* The heads at the right, above and below. */
+	tip = cx + half + 1.0f;
+	for (side = -1.0f; side <= 1.0f; side += 2.0f) {
+		points[0] = tip - 5.0f;
+		points[1] = cy + side * quarter - 3.5f;
+		points[2] = tip;
+		points[3] = cy + side * quarter;
+		points[4] = tip - 5.0f;
+		points[5] = cy + side * quarter + 3.5f;
+		kl_canvas_polygon(canvas, points, 3, color);
+	}
+}
+
+/* Draws repeat: a loop with an arrowhead, and a 1 in it for one song, of a size centred on a point. */
+static void
+view_glyph_repeat(
+	const struct kl_style *style,
+	float cx,
+	float cy,
+	float size,
+	int one,
+	kl_color color)
+{
+	float points[6];
+	float half;
+	float height;
+	int width;
+
+	half = size * 0.5f;
+	height = size * 0.72f;
+
+	/* The loop, and its head on the top stroke. */
+	kl_canvas_round_border(style->canvas, cx - half, cy - height * 0.5f, size, height, height * 0.45f, 1.6f, color);
+	points[0] = cx + 1.0f;
+	points[1] = cy - height * 0.5f - 3.5f;
+	points[2] = cx + 6.0f;
+	points[3] = cy - height * 0.5f + 0.8f;
+	points[4] = cx + 1.0f;
+	points[5] = cy - height * 0.5f + 5.0f;
+	kl_canvas_polygon(style->canvas, points, 3, color);
+
+	/* One song: the 1 in the middle. */
+	if (!one)
+		return;
+	width = kl_text_width(style->text, "1", 1U, VIEW_TEXT_SMALL - 2U, 1);
+	(void)kl_text_draw(style->text, style->canvas, (int)cx - width / 2, (int)cy + 4, "1", 1U, VIEW_TEXT_SMALL - 2U, 1, color);
 }
 
 /*

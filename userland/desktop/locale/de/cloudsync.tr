@@ -1,0 +1,11 @@
+# The cloud storage daemon's texts in German (domain cloudsync).
+# userland/desktop/cloudsync/run.c
+msg	{1} Recovered Files	Wiederhergestellte {1}-Dateien
+# userland/desktop/cloudsync/run.c: the files moved to this computer
+msg	Files Moved from {1}	Von {1} verschobene Dateien
+msg	Unnamed File {1}	Unbenannte Datei {1}
+# userland/desktop/cloudsync/run.c: the folder of files kept when an account goes
+msg	{1} Not Synced {2}	{1} nicht synchronisiert {2}
+# userland/desktop/cloudsync/run.c: the names of copies
+msg	Conflict	Konflikt
+msg	Restored	Wiederhergestellt

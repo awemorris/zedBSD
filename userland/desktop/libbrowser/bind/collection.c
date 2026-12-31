@@ -53,6 +53,13 @@ enum collection_kind {
 #define COLLECTION_CACHE_NODE 1U
 #define COLLECTION_CACHE_LENGTH 2U
 
+/*
+ * How many lists that scripts asked for by a name a node remembers: enough
+ * for the names a page goes on asking for, few enough to look through each
+ * time.
+ */
+#define COLLECTION_QUERIES 32U
+
 /* The members of a static NodeList, fixed when it was made. */
 struct collection_nodes {
 	struct vm_cell cell;
@@ -72,6 +79,11 @@ struct collection_state {
 	/* Per-name cached RadioNodeList wrappers owned by a form's controls collection (collected with the form). */
 	struct vm_object *radio_cache;
 	struct vm_object *radio_images_cache;
+	/*
+	 * In a node's children collection, the lists scripts asked the node for
+	 * by a name, the latest first; in such a list, the next one of its node.
+	 */
+	struct vm_object *queries;
 	/* A position remembered while what the members follow in the root's Document has not changed (collection_cached kinds). */
 	struct dom_document *cache_document;
 	struct dom_node *cache_node;
@@ -141,7 +153,7 @@ static const struct vm_native_operations collection_native = {
 	collection_own_keys,
 	collection_define,
 	collection_delete,
-	collection_prevent_extensions
+	collection_prevent_extensions, NULL, NULL
 };
 
 /* A form's wrapper shows its controls by index and its controls and images by name, before its prototype's members. */
@@ -150,7 +162,7 @@ const struct vm_native_operations bind_form_native = {
 	form_own_keys,
 	form_define,
 	form_delete,
-	collection_prevent_extensions
+	collection_prevent_extensions, NULL, NULL
 };
 
 /* A select's wrapper shows its options by index, as its options collection does, before its prototype's members. */
@@ -159,7 +171,7 @@ const struct vm_native_operations bind_select_native = {
 	select_own_keys,
 	select_define,
 	select_delete,
-	collection_prevent_extensions
+	collection_prevent_extensions, NULL, NULL
 };
 
 /* An HTML document's object shows the names of its images, forms, embeds, frames and objects before its prototype's members. */
@@ -168,7 +180,7 @@ const struct vm_native_operations bind_document_named_native = {
 	document_named_own_keys,
 	document_named_define,
 	document_named_delete,
-	NULL
+	NULL, NULL, NULL
 };
 
 /* Length is inherited, leaving named-member visibility to the legacy algorithm. */
@@ -352,6 +364,9 @@ const struct bind_interface bind_html_map_element_interface = {
 };
 
 static int collection_create(struct vm_realm *realm, struct dom_node *root, enum collection_kind kind, struct vm_string *name, struct vm_object **out);
+static int collection_children(struct vm_realm *realm, struct dom_node *node);
+static int collection_query(struct vm_realm *realm, struct dom_node *root, enum collection_kind kind, struct vm_string *name, vm_value filter, vm_value *result);
+static int collection_query_same(const struct collection_state *state, enum collection_kind kind, const struct vm_string *name, vm_value filter);
 static int collection_radio_cached(struct dom_node *root, enum collection_kind kind, struct vm_string *name, struct vm_object **out);
 static int collection_named_cached(struct vm_object **lists, struct dom_document *document, enum collection_kind kind, vm_value key, struct vm_string *name, struct vm_object **out);
 static int collection_this_document(struct vm_realm *realm, vm_value receiver, struct dom_document **document);
@@ -420,7 +435,6 @@ bind_children(
 	vm_value *result)
 {
 	struct dom_node *node;
-	struct vm_object *wrapper;
 	int status;
 
 	UNUSED_PARAMETER(args);
@@ -441,16 +455,10 @@ bind_children(
 		return VM_THROWN;
 	}
 
-	/* Publish the cache only after its complete native wrapper has been allocated. */
-	if (node->children_collection == NULL) {
-		status = collection_create(realm, node, COLLECTION_CHILDREN, NULL, &wrapper);
-		if (status != 0)
-			return status;
-
-		/* Publish only the successfully constructed complete wrapper into its traced cache. */
-		node->children_collection = wrapper;
-		dom_node_barrier(node, wrapper);
-	}
+	/* Makes the node's one list, the first time. */
+	status = collection_children(realm, node);
+	if (status != 0)
+		return status;
 
 	/* Succeeded: the node retains the identity of its live element list. */
 	*result = vm_value_cell(node->children_collection);
@@ -495,7 +503,7 @@ bind_child_nodes(
 }
 
 /*
- * Makes a live collection of the descendant elements with a qualified name.
+ * Reports the live collection of the descendant elements with a qualified name.
  */
 int
 bind_collection_tag_name(
@@ -505,25 +513,19 @@ bind_collection_tag_name(
 	struct vm_string *lower,
 	vm_value *result)
 {
-	struct collection_state *state;
-	struct vm_object *wrapper;
 	int status;
 
-	/* The folded spelling is stored before any further allocation can collect it. */
-	status = collection_create(realm, root, COLLECTION_TAG_NAME, name, &wrapper);
+	/* Both spellings tell one list of the node from another. */
+	status = collection_query(realm, root, COLLECTION_TAG_NAME, name, vm_value_cell(lower), result);
 	if (status != 0)
 		return status;
-	state = (struct collection_state *)vm_value_as_cell(wrapper->internal);
-	state->filter = &lower->cell;
-	vm_heap_barrier(realm->heap, &state->cell, lower);
 
-	/* Succeeded: the wrapper owns both spellings. */
-	*result = vm_value_cell(wrapper);
+	/* Succeeded: the list is reported. */
 	return 0;
 }
 
 /*
- * Makes a live collection of the descendant elements of a namespace and a local name.
+ * Reports the live collection of the descendant elements of a namespace and a local name.
  */
 int
 bind_collection_namespace_name(
@@ -533,25 +535,19 @@ bind_collection_namespace_name(
 	struct vm_string *space,
 	vm_value *result)
 {
-	struct collection_state *state;
-	struct vm_object *wrapper;
 	int status;
 
-	/* The namespace is stored before any further allocation can collect it. */
-	status = collection_create(realm, root, COLLECTION_NAMESPACE_NAME, local, &wrapper);
+	/* The local name and the namespace tell one list of the node from another. */
+	status = collection_query(realm, root, COLLECTION_NAMESPACE_NAME, local, vm_value_cell(space), result);
 	if (status != 0)
 		return status;
-	state = (struct collection_state *)vm_value_as_cell(wrapper->internal);
-	state->filter = &space->cell;
-	vm_heap_barrier(realm->heap, &state->cell, space);
 
-	/* Succeeded: the wrapper owns both strings. */
-	*result = vm_value_cell(wrapper);
+	/* Succeeded: the list is reported. */
 	return 0;
 }
 
 /*
- * Makes a live collection of the descendant elements that have every class of a list.
+ * Reports the live collection of the descendant elements that have every class of a list.
  */
 int
 bind_collection_class_name(
@@ -560,33 +556,19 @@ bind_collection_class_name(
 	struct vm_object *names,
 	vm_value *result)
 {
-	struct collection_state *state;
-	struct vm_object *wrapper;
-	vm_value names_value;
-	size_t mark;
 	int status;
 
-	/* Keeps in slots what is read after a call that may collect. */
-	mark = vm_pin_enter(realm->heap);
-	names_value = vm_value_cell(names);
-	vm_pin_argument(realm->heap, &names_value);
-
-	/* The class atoms are stored before any further allocation can collect them. */
-	status = collection_create(realm, root, COLLECTION_CLASS_NAME, NULL, &wrapper);
+	/* The classes, in the order they were given, tell one list of the node from another. */
+	status = collection_query(realm, root, COLLECTION_CLASS_NAME, NULL, vm_value_cell(names), result);
 	if (status != 0)
-		return vm_pin_return(realm->heap, mark, status);
-	state = (struct collection_state *)vm_value_as_cell(wrapper->internal);
-	names_value = vm_value_cell(vm_object_now(vm_object_of(names_value)));
-	state->filter = vm_value_as_cell(names_value);
-	vm_heap_barrier(realm->heap, &state->cell, vm_object_of(names_value));
+		return status;
 
-	/* Succeeded: the wrapper owns the atoms. */
-	*result = vm_value_cell(wrapper);
-	return vm_pin_return(realm->heap, mark, 0);
+	/* Succeeded: the list is reported. */
+	return 0;
 }
 
 /*
- * Makes a live NodeList of the HTML elements of a document that have a name attribute.
+ * Reports the live NodeList of the HTML elements of a document that have a name attribute.
  */
 int
 bind_collection_element_name(
@@ -595,16 +577,20 @@ bind_collection_element_name(
 	struct vm_string *name,
 	vm_value *result)
 {
-	struct vm_object *wrapper;
+	struct vm_string *atom;
 	int status;
 
-	/* The state keeps the exact name. */
-	status = collection_create(realm, root, COLLECTION_ELEMENT_NAME, name, &wrapper);
+	/* The name's one spelling in memory, by which a list of the name is found again. */
+	atom = vm_atom_from_text(realm->heap, vm_text_of_string(name));
+	if (atom == NULL)
+		return ENOMEM;
+
+	/* The list of the name. */
+	status = collection_query(realm, root, COLLECTION_ELEMENT_NAME, atom, VM_VALUE_UNDEFINED, result);
 	if (status != 0)
 		return status;
 
-	/* Succeeded: the wrapper owns the name. */
-	*result = vm_value_cell(wrapper);
+	/* Succeeded: the list is reported. */
 	return 0;
 }
 
@@ -1130,6 +1116,48 @@ bind_meter_labels_get(
 	return status;
 }
 
+/*
+ * Gives the labels of an element (the same list each time, or null when it
+ * takes none, as an input of the hidden state), for a getter that already
+ * checked its receiver.  Returns 0 or ENOMEM.
+ */
+int
+bind_element_labels(
+	struct vm_realm *realm,
+	struct dom_node *node,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct dom_control *control;
+	struct vm_object *wrapper;
+	int labelable;
+	int status;
+
+	/* An element that takes no label has none to list. */
+	element = (struct dom_element *)node;
+	labelable = dom_form_labelable(element);
+	if (!labelable) {
+		*result = VM_VALUE_NULL;
+		return 0;
+	}
+
+	/* The list is kept with the control's state. */
+	control = dom_control_of(element);
+	if (control == NULL)
+		return ENOMEM;
+	if (control->labels_collection == NULL) {
+		status = collection_create(realm, node, COLLECTION_LABELS, NULL, &wrapper);
+		if (status != 0)
+			return status;
+		control->labels_collection = wrapper;
+		dom_node_barrier(node, wrapper);
+	}
+
+	/* Succeeded: the list is live over the control's tree. */
+	*result = vm_value_cell(control->labels_collection);
+	return 0;
+}
+
 /* Reports the options a select has selected (selectedOptions), the same collection each time. */
 int
 bind_select_selected_options(
@@ -1479,6 +1507,7 @@ collection_trace(
 	vm_heap_visit(visitor->heap, &state->filter);
 	VM_HEAP_VISIT_FIELD(visitor->heap, state->radio_cache);
 	VM_HEAP_VISIT_FIELD(visitor->heap, state->radio_images_cache);
+	VM_HEAP_VISIT_FIELD(visitor->heap, state->queries);
 	if (state->cache_document != NULL)
 		vm_visit_fixed(visitor, &state->cache_document->node.cell);
 	if (state->cache_node != NULL)
@@ -1486,6 +1515,145 @@ collection_trace(
 
 	/* Succeeded: every collection-owned DOM edge is traced. */
 	return;
+}
+
+/* Makes a node's children collection, which the node keeps, unless it has it already. */
+static int
+collection_children(
+	struct vm_realm *realm,
+	struct dom_node *node)
+{
+	struct vm_object *wrapper;
+	int status;
+
+	/* It was asked for before. */
+	if (node->children_collection != NULL)
+		return 0;
+
+	/* The node keeps only a complete wrapper. */
+	status = collection_create(realm, node, COLLECTION_CHILDREN, NULL, &wrapper);
+	if (status != 0)
+		return status;
+	node->children_collection = wrapper;
+	dom_node_barrier(node, wrapper);
+
+	/* Succeeded: the node has its list. */
+	return 0;
+}
+
+/*
+ * Reports the list of a node's descendants that a script asked for by a name:
+ * the one the node remembers for the same question, so that a script gets one
+ * object for it, else a new one.  The name and a filter that is no list are
+ * atoms; a filter that is a list holds atoms.
+ */
+static int
+collection_query(
+	struct vm_realm *realm,
+	struct dom_node *root,
+	enum collection_kind kind,
+	struct vm_string *name,
+	vm_value filter,
+	vm_value *result)
+{
+	struct collection_state *state;
+	struct collection_state *first;
+	struct vm_object *wrapper;
+	struct vm_heap *heap;
+	vm_value held;
+	unsigned number;
+	size_t mark;
+	int same;
+	int status;
+
+	/* The name and the filter are used after calls that may collect. */
+	heap = root->document->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_argument(heap, &filter);
+	vm_pin_local(heap, &held);
+	if (name != NULL)
+		held = vm_value_cell(name);
+
+	/* The node's children collection leads to the lists it remembers. */
+	status = collection_children(realm, root);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+
+	/* The one of the same question; those past the most a node remembers are let go of. */
+	state = (struct collection_state *)vm_value_as_cell(vm_object_now(root->children_collection)->internal);
+	for (number = 0; state->queries != NULL; number++) {
+		if (number == COLLECTION_QUERIES) {
+			state->queries = NULL;
+			break;
+		}
+
+		/* The next list, and whether it answers this question. */
+		wrapper = vm_object_now(state->queries);
+		state = (struct collection_state *)vm_value_as_cell(wrapper->internal);
+		same = collection_query_same(state, kind, name, filter);
+		if (same) {
+			*result = vm_value_cell(wrapper);
+			return vm_pin_return(heap, mark, 0);
+		}
+	}
+
+	/* A new one, which keeps the name and the filter. */
+	status = collection_create(realm, root, kind, name, &wrapper);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+	state = (struct collection_state *)vm_value_as_cell(wrapper->internal);
+	if (filter != VM_VALUE_UNDEFINED) {
+		state->filter = vm_value_as_cell(filter);
+		vm_heap_barrier_value(heap, &state->cell, filter);
+	}
+
+	/* It goes in front of those the node remembers. */
+	first = (struct collection_state *)vm_value_as_cell(vm_object_now(root->children_collection)->internal);
+	state->queries = first->queries;
+	if (state->queries != NULL)
+		vm_heap_barrier(heap, &state->cell, state->queries);
+	first->queries = wrapper;
+	vm_heap_barrier(heap, &first->cell, wrapper);
+	*result = vm_value_cell(wrapper);
+
+	/* Succeeded: the list is new. */
+	return vm_pin_return(heap, mark, 0);
+}
+
+/* Tells whether a list a node remembers answers a question: the kind and the name are the same, and so is the filter (a list of classes class by class). */
+static int
+collection_query_same(
+	const struct collection_state *state,
+	enum collection_kind kind,
+	const struct vm_string *name,
+	vm_value filter)
+{
+	struct vm_object *asked;
+	struct vm_object *kept;
+	uint32_t index;
+
+	/* Another kind of question, or another name. */
+	if (state->kind != kind || state->name != name)
+		return 0;
+
+	/* No filter, or one that is an atom, is the same cell or another. */
+	if (kind == COLLECTION_ELEMENT_NAME)
+		return 1;
+	if (kind != COLLECTION_CLASS_NAME)
+		return state->filter == vm_value_as_cell(filter);
+
+	/* The classes are atoms: the same ones in the same order. */
+	asked = vm_object_of(filter);
+	kept = vm_object_of(vm_value_cell(state->filter));
+	if (asked->length != kept->length)
+		return 0;
+	for (index = 0; index < asked->length; index++) {
+		if (vm_object_elements(asked)[index] != vm_object_elements(kept)[index])
+			return 0;
+	}
+
+	/* Every class is the same. */
+	return 1;
 }
 
 /* Builds the wrapper in its root's relevant realm rather than a borrowed getter's realm. */
@@ -2162,6 +2330,8 @@ collection_matches(
 		element = (struct dom_element *)node;
 		if (element->ns != DOM_NS_HTML)
 			return 0;
+		if ((node->flags & DOM_NODE_FORM_CUSTOM) != 0U)
+			return 1;
 		switch (element->tag) {
 		case DOM_TAG_BUTTON:
 		case DOM_TAG_FIELDSET:
@@ -2424,6 +2594,7 @@ bind_legacy_name_visible(
 {
 	struct vm_object *prototype;
 	struct vm_property property;
+	vm_value prototype_value;
 	size_t mark;
 	int found;
 
@@ -2435,16 +2606,18 @@ bind_legacy_name_visible(
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(heap);
 	vm_pin_argument(heap, &key);
+	vm_pin_local(heap, &prototype_value);
 
 	/* An own property anywhere on the prototype chain wins over a legacy member name. */
-	for (prototype = vm_object_prototype(vm_object_now(object));
-	     prototype != NULL;
-	     prototype = vm_object_prototype(prototype)) {
+	prototype = vm_object_prototype(vm_object_now(object));
+	while (prototype != NULL) {
+		prototype_value = vm_value_cell(prototype);
 		found = vm_object_get_own(heap, prototype, key, &property);
 		if (found < 0)
 			return vm_pin_return(heap, mark, found);
 		if (found != 0)
 			return vm_pin_return(heap, mark, 0);
+		prototype = vm_object_prototype(vm_object_of(prototype_value));
 	}
 
 	/* Succeeded: absent ordinary properties allow the legacy name to become visible. */
@@ -2458,16 +2631,20 @@ collection_get_own(
 	vm_value key,
 	struct vm_property *property)
 {
+	struct vm_heap *heap;
 	struct collection_state *state;
 	struct dom_node *node;
+	vm_value object_value;
 	uint32_t index;
+	size_t mark;
 	int is_index;
 	int is_string;
 	int visible;
 	int status;
 
 	/* Supported indices take precedence; missing numeric indices never fall through to names. */
-	state = (struct collection_state *)vm_value_as_cell(vm_object_now(object)->internal);
+	object = vm_object_now(object);
+	state = (struct collection_state *)vm_value_as_cell(object->internal);
 	is_index = bind_legacy_index_key(key, &index);
 	if (is_index) {
 		status = collection_indexed_property(state, index, object, property);
@@ -2482,14 +2659,22 @@ collection_get_own(
 	is_string = vm_value_is_string(key);
 	if (!is_string)
 		return 0;
-	visible = bind_legacy_name_visible(state->root->document->heap, object, key);
+
+	/* Keeps the wrapper and key across the visibility walk and member wrapping. */
+	heap = state->root->document->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_argument(heap, &key);
+	object_value = vm_value_cell(object);
+	vm_pin_argument(heap, &object_value);
+
+	visible = bind_legacy_name_visible(heap, vm_object_of(object_value), key);
 	if (visible <= 0)
-		return visible;
+		return vm_pin_return(heap, mark, visible);
 
 	/* Returning missing lets the VM inspect its actual ordinary own storage. */
 	node = collection_named(state, (struct vm_string *)vm_value_as_cell(key));
 	if (node == NULL)
-		return 0;
+		return vm_pin_return(heap, mark, 0);
 
 	/* Node wrappers resolve the actual owner or private XML snapshot without a raw realm. */
 	if (state->kind == COLLECTION_CONTROLS) {
@@ -2499,14 +2684,16 @@ collection_get_own(
 	}
 
 	/* A failed member or duplicate wrapper never publishes a partial descriptor. */
-	if (status != 0)
-		return -status;
-	property->holder = object;
+	if (status != 0) {
+		status = -status;
+		return vm_pin_return(heap, mark, status);
+	}
+	property->holder = vm_object_of(object_value);
 	property->value = &property->temporary;
 	property->attributes = VM_PROPERTY_CONFIGURABLE;
 
 	/* Succeeded: this descriptor owns its temporary value until the caller consumes it. */
-	return 1;
+	return vm_pin_return(heap, mark, 1);
 }
 
 /* Appends a visible supported name; final native/ordinary key merging removes duplicates. */
@@ -3307,95 +3494,74 @@ collection_radio_cached(
 	struct vm_object *controls;
 	struct collection_state *controls_state;
 	struct vm_object *cache;
-	vm_value wrapper;
-	struct vm_cell *roots[4];
-	vm_value found;
-	unsigned registered;
-	unsigned slot;
 	struct vm_object *made;
+	vm_value cache_value;
+	vm_value found;
+	vm_value wrapper;
 	size_t mark;
 	int status;
-
-	/* Keeps in slots what is read after a call that may collect. */
-	mark = vm_pin_enter(root->document->heap);
-	vm_pin_local(root->document->heap, &found);
-	vm_pin_local(root->document->heap, &wrapper);
 
 	/* Only form elements cache per-name RadioNodeLists. */
 	if (root->type != DOM_ELEMENT) {
 		status = collection_create(NULL, root, kind, name, out);
-		return vm_pin_return(root->document->heap, mark, status);
+		return status;
 	}
+
+	/* Keeps in slots what is read after a call that may collect. */
 	form = (struct dom_element *)root;
 	heap = root->document->heap;
-	roots[0] = &root->cell;
-	roots[1] = &name->cell;
-	roots[2] = NULL;
-	roots[3] = NULL;
-	registered = 0;
-	status = 0;
-	for (slot = 0; slot < 4U; slot++) {
-		status = vm_heap_add_root(heap, &roots[slot]);
-		if (status != 0)
-			goto cleanup;
-		registered++;
-	}
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &cache_value);
+	vm_pin_local(heap, &found);
+	vm_pin_local(heap, &wrapper);
 
 	/* Ensures the form owns its controls collection so the cache dies with the form. */
 	if (form->controls_collection == NULL) {
 		status = collection_create(NULL, root, COLLECTION_CONTROLS, NULL, &controls);
 		if (status != 0)
-			goto cleanup;
+			return vm_pin_return(heap, mark, status);
 		form->controls_collection = controls;
 		dom_node_barrier(root, controls);
 	}
 	controls = form->controls_collection;
-	roots[2] = &vm_object_now(controls)->cell;
 	controls_state = (struct collection_state *)vm_value_as_cell(vm_object_now(controls)->internal);
 
 	/* Selects or creates the null-prototype map for controls or images. */
 	cache = kind == COLLECTION_RADIO_IMAGES ? controls_state->radio_images_cache : controls_state->radio_cache;
 	if (cache == NULL) {
 		cache = vm_object_create(heap, NULL);
-		if (cache == NULL) {
-			status = ENOMEM;
-			goto cleanup;
-		}
+		if (cache == NULL)
+			return vm_pin_return(heap, mark, ENOMEM);
 		if (kind == COLLECTION_RADIO_IMAGES)
 			controls_state->radio_images_cache = cache;
 		else
 			controls_state->radio_cache = cache;
 		vm_heap_barrier(heap, &controls_state->cell, &cache->cell);
 	}
-	roots[3] = &cache->cell;
+	cache_value = vm_value_cell(vm_object_now(cache));
 
 	/* Returns the existing cached RadioNodeList when present. */
 	found = VM_VALUE_UNDEFINED;
-	status = vm_object_get(heap, cache, vm_value_cell(roots[1]), &found);
+	status = vm_object_get(heap, vm_object_of(cache_value), vm_value_cell(name), &found);
 	if (status != 0)
-		goto cleanup;
+		return vm_pin_return(heap, mark, status);
 	if (vm_value_is_object(found)) {
 		*out = vm_object_of(found);
-		goto cleanup;
+		return vm_pin_return(heap, mark, 0);
 	}
 
 	/* Creates and caches a new live RadioNodeList for this form and name. */
-	status = collection_create(NULL, (struct dom_node *)roots[0], kind, (struct vm_string *)roots[1], &made);
+	status = collection_create(NULL, root, kind, name, &made);
 	if (status != 0)
-		goto cleanup;
+		return vm_pin_return(heap, mark, status);
 	wrapper = vm_value_cell(made);
-	cache = vm_object_of(vm_value_cell(roots[3]));
-	status = vm_object_define(heap, cache, vm_value_cell(roots[1]), wrapper, VM_PROPERTY_DEFAULT);
+	status = vm_object_define(heap, vm_object_of(cache_value), vm_value_cell(name), wrapper, VM_PROPERTY_DEFAULT);
 	if (status != 0)
-		goto cleanup;
+		return vm_pin_return(heap, mark, status);
 	*out = vm_object_of(wrapper);
 
-cleanup:
-	while (registered != 0) {
-		registered--;
-		vm_heap_remove_root(heap, &roots[registered]);
-	}
-	return vm_pin_return(root->document->heap, mark, status);
+	/* Succeeded: the cached live RadioNodeList is returned. */
+	return vm_pin_return(heap, mark, 0);
 }
 
 /*
@@ -3415,80 +3581,63 @@ collection_named_cached(
 	struct vm_object **out)
 {
 	struct vm_heap *heap;
+	struct vm_object *map;
 	struct vm_object *wrapper;
 	struct collection_state *state;
-	struct vm_cell *roots[3];
+	vm_value kept;
+	vm_value lists_value;
 	vm_value found;
-	unsigned registered;
-	unsigned slot;
+	vm_value wrapper_value;
 	size_t mark;
 	int status;
 
 	/* Keeps in slots what is read after a call that may collect. */
-	mark = vm_pin_enter(document->heap);
-	vm_pin_local(document->heap, &found);
-	vm_pin_argument(document->heap, &key);
-
-	/* The name, which may have been made now, the map and the list stay alive while cells are made. */
 	heap = document->heap;
-	roots[0] = &name->cell;
-	roots[1] = NULL;
-	roots[2] = NULL;
-	registered = 0;
-	for (slot = 0; slot < 3U; slot++) {
-		status = vm_heap_add_root(heap, &roots[slot]);
-		if (status != 0)
-			goto cleanup;
-		registered++;
-	}
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &kept);
+	vm_pin_local(heap, &lists_value);
+	vm_pin_local(heap, &found);
+	vm_pin_local(heap, &wrapper_value);
+	vm_pin_argument(heap, &key);
+	vm_keep(&kept, name);
 
 	/* The map of names, which has no prototype. */
-	if (*lists == NULL) {
-		*lists = vm_object_create(heap, NULL);
-		if (*lists == NULL) {
-			status = ENOMEM;
-			goto cleanup;
-		}
+	map = *lists;
+	if (map == NULL) {
+		map = vm_object_create(heap, NULL);
+		if (map == NULL)
+			return vm_pin_return(heap, mark, ENOMEM);
 	}
-	roots[1] = &vm_object_now(*lists)->cell;
+	lists_value = vm_value_cell(vm_object_now(map));
 
 	/* The list kept for the name, when it is of this document. */
 	found = VM_VALUE_UNDEFINED;
-	status = vm_object_get(heap, *lists, key, &found);
+	status = vm_object_get(heap, vm_object_of(lists_value), key, &found);
 	if (status != 0)
-		goto cleanup;
+		return vm_pin_return(heap, mark, status);
 	if (vm_value_is_object(found)) {
 		wrapper = vm_object_of(found);
 		state = (struct collection_state *)vm_value_as_cell(wrapper->internal);
 		if (state->root == &document->node) {
+			*lists = vm_object_of(lists_value);
 			*out = wrapper;
-			goto cleanup;
+			return vm_pin_return(heap, mark, 0);
 		}
 	}
 
 	/* A new live list, kept for the name. */
-	status = collection_create(NULL, &document->node, kind, (struct vm_string *)roots[0], &wrapper);
+	status = collection_create(NULL, &document->node, kind, name, &wrapper);
 	if (status != 0)
-		goto cleanup;
-	roots[2] = &wrapper->cell;
-	status = vm_object_define(heap, *lists, key, vm_value_cell(wrapper), VM_PROPERTY_DEFAULT);
+		return vm_pin_return(heap, mark, status);
+	wrapper_value = vm_value_cell(wrapper);
+	status = vm_object_define(heap, vm_object_of(lists_value), key, wrapper_value, VM_PROPERTY_DEFAULT);
 	if (status != 0)
-		goto cleanup;
-	*out = wrapper;
+		return vm_pin_return(heap, mark, status);
 
-cleanup:
-	/* No root is left pointing into this frame. */
-	while (registered != 0) {
-		registered--;
-		vm_heap_remove_root(heap, &roots[registered]);
-	}
-
-	/* Reports why no list could be given. */
-	if (status != 0)
-		return vm_pin_return(document->heap, mark, status);
-
-	/* Succeeded: *out is the list of the name. */
-	return vm_pin_return(document->heap, mark, 0);
+	/* Succeeded: *lists holds the current map and *out is the list of the name. */
+	*lists = vm_object_of(lists_value);
+	*out = vm_object_of(wrapper_value);
+	return vm_pin_return(heap, mark, 0);
 }
 
 /* Resolves a controls name to null, one member, or a live duplicate list. */
@@ -3555,7 +3704,8 @@ controls_named_item(
 {
 	struct collection_state *state;
 	struct vm_string *name;
-	struct vm_cell *state_root;
+	struct vm_cell *roots[2];
+	unsigned registered;
 	int status;
 
 	/* The more specific brand precedes argument count and every user conversion. */
@@ -3581,23 +3731,31 @@ controls_named_item(
 		return VM_THROWN;
 	}
 
-	/* The native callee retains genuine state through user conversion and result publication. */
-	state_root = &state->cell;
-	status = vm_heap_add_root(realm->heap, &state_root);
-	if (status != 0)
-		return status;
+	/* The native callee retains genuine state and converted name through result publication. */
+	roots[0] = &state->cell;
+	roots[1] = NULL;
+	registered = 0U;
+	for (registered = 0U; registered < 2U; registered++) {
+		status = vm_heap_add_root(realm->heap, &roots[registered]);
+		if (status != 0)
+			goto cleanup;
+	}
 
 	/* Conversion-time DOM changes are observed by the subsequent current-member search. */
-	status = vm_to_string(realm, args[0], &name);
+	status = bind_to_string(realm, args[0], &name);
 	if (status != 0)
 		goto cleanup;
+	roots[1] = &name->cell;
 	status = collection_named_value(state, name, result);
 	if (status != 0)
 		goto cleanup;
 
 cleanup:
 	/* Conversion errors, missing members and complete publication release the same native ownership. */
-	vm_heap_remove_root(realm->heap, &state_root);
+	while (registered != 0U) {
+		registered--;
+		vm_heap_remove_root(realm->heap, &roots[registered]);
+	}
 	if (status != 0)
 		return status;
 
@@ -3724,11 +3882,7 @@ collection_labels(
 	vm_value *result)
 {
 	struct dom_node *node;
-	struct dom_element *element;
-	struct dom_control *control;
-	struct vm_object *wrapper;
 	int actual;
-	int labelable;
 	int status;
 
 	/* The receiver is an actual HTML element of the getter's interface. */
@@ -3741,29 +3895,9 @@ collection_labels(
 		return status;
 	}
 
-	/* An element that takes no label has none to list. */
-	element = (struct dom_element *)node;
-	labelable = dom_form_labelable(element);
-	if (!labelable) {
-		*result = VM_VALUE_NULL;
-		return 0;
-	}
-
-	/* The list is kept with the control's state. */
-	control = dom_control_of(element);
-	if (control == NULL)
-		return ENOMEM;
-	if (control->labels_collection == NULL) {
-		status = collection_create(realm, node, COLLECTION_LABELS, NULL, &wrapper);
-		if (status != 0)
-			return status;
-		control->labels_collection = wrapper;
-		dom_node_barrier(node, wrapper);
-	}
-
-	/* Succeeded: the list is live over the control's tree. */
-	*result = vm_value_cell(control->labels_collection);
-	return 0;
+	/* The list of that element. */
+	status = bind_element_labels(realm, node, result);
+	return status;
 }
 
 /* Tells whether a control's tree can hold its labels: a document it is in, or a shadow tree. */
@@ -3971,8 +4105,11 @@ select_get_own(
 	vm_value key,
 	struct vm_property *property)
 {
+	struct dom_element *select;
 	struct collection_state *state;
+	vm_value object_value;
 	uint32_t index;
+	size_t mark;
 	int is_index;
 	int status;
 
@@ -3980,11 +4117,24 @@ select_get_own(
 	is_index = bind_legacy_index_key(key, &index);
 	if (!is_index)
 		return 0;
-	status = select_options_state(NULL, (struct dom_element *)vm_value_as_cell(vm_object_now(object)->internal), &state);
-	if (status != 0)
-		return -status;
-	status = collection_indexed_property(state, index, object, property);
-	return status;
+
+	/* Keeps the select wrapper across options collection creation. */
+	object = vm_object_now(object);
+	select = (struct dom_element *)vm_value_as_cell(object->internal);
+	mark = vm_pin_enter(select->node.document->heap);
+	object_value = vm_value_cell(object);
+	vm_pin_argument(select->node.document->heap, &object_value);
+
+	/* Resolves the options collection and builds the indexed property descriptor. */
+	status = select_options_state(NULL, select, &state);
+	if (status != 0) {
+		status = -status;
+		return vm_pin_return(select->node.document->heap, mark, status);
+	}
+	status = collection_indexed_property(state, index, vm_object_of(object_value), property);
+
+	/* Succeeded or out of range: reports the indexed option lookup outcome. */
+	return vm_pin_return(select->node.document->heap, mark, status);
 }
 
 /* A select's virtual keys are the indices of its options. */
@@ -4738,7 +4888,7 @@ collection_cached(
 	 * The lists follow the shape of their tree and their members' tags (an option's owner is decided by its
 	 * ancestors' tags alone).  A class, a name or a links list also follows those attributes, or href.  A form's
 	 * lists also follow form owners (the form attributes and the ids of the tree), names, ids and an input's type,
-	 * and a document's named members their names and ids.
+	 * a fieldset's the custom elements that become controls, and a document's named members their names and ids.
 	 */
 	document = state->root->document;
 
@@ -4748,6 +4898,7 @@ collection_cached(
 	case COLLECTION_ELEMENT_NAME:
 	case COLLECTION_LINKS:
 	case COLLECTION_CONTROLS:
+	case COLLECTION_FIELDSET:
 	case COLLECTION_RADIO:
 	case COLLECTION_RADIO_IMAGES:
 	case COLLECTION_DOCUMENT_NAMED:
@@ -4770,7 +4921,6 @@ collection_cached(
 	case COLLECTION_ROW_CELLS:
 	case COLLECTION_NAMESPACE_NAME:
 	case COLLECTION_EMBEDS:
-	case COLLECTION_FIELDSET:
 	case COLLECTION_DATALIST:
 		generation = document->shape_generation;
 		break;
@@ -4955,12 +5105,17 @@ form_get_own(
 	struct dom_element *form;
 	struct dom_node *node;
 	struct vm_property own;
+	struct vm_heap *heap;
+	vm_value object_value;
 	uint32_t index;
+	size_t mark;
 	int found;
 	int status;
 
 	/* An index is a member of form.elements, or nothing; it never is a name. */
-	form = (struct dom_element *)vm_value_as_cell(vm_object_now(object)->internal);
+	object = vm_object_now(object);
+	form = (struct dom_element *)vm_value_as_cell(object->internal);
+	heap = form->node.document->heap;
 	found = bind_legacy_index_key(key, &index);
 	if (found) {
 		/* The list form.elements gave, once there is one, remembers where the last read of it was. */
@@ -4973,13 +5128,20 @@ form_get_own(
 		node = collection_index(controls, index);
 		if (node == NULL)
 			return 0;
+
+		/* Keeps the form wrapper across control wrapping. */
+		mark = vm_pin_enter(heap);
+		object_value = vm_value_cell(object);
+		vm_pin_argument(heap, &object_value);
 		status = bind_wrap(NULL, node, &property->temporary);
-		if (status != 0)
-			return -status;
-		property->holder = object;
+		if (status != 0) {
+			status = -status;
+			return vm_pin_return(heap, mark, status);
+		}
+		property->holder = vm_object_of(object_value);
 		property->value = &property->temporary;
 		property->attributes = VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE;
-		return 1;
+		return vm_pin_return(heap, mark, 1);
 	}
 
 	/* Symbols and the form's own properties are ordinary. */
@@ -4988,15 +5150,20 @@ form_get_own(
 	found = vm_object_get_own_ordinary(object, key, &own);
 	if (found != 0)
 		return 0;
+
+	/* Keeps the form wrapper across named member resolution. */
+	mark = vm_pin_enter(heap);
+	object_value = vm_value_cell(object);
+	vm_pin_argument(heap, &object_value);
 	found = form_named(form, (struct vm_string *)vm_value_as_cell(key), &property->temporary);
 	if (found <= 0)
-		return found;
+		return vm_pin_return(heap, mark, found);
 
 	/* Succeeded: a named member, which assignment does not see. */
-	property->holder = object;
+	property->holder = vm_object_of(object_value);
 	property->value = &property->temporary;
 	property->attributes = VM_PROPERTY_CONFIGURABLE | VM_PROPERTY_NAMED;
-	return 1;
+	return vm_pin_return(heap, mark, 1);
 }
 
 /* Appends a form's name that no own property hides. */
@@ -5214,7 +5381,7 @@ document_named_name(
 		digits[start] = (char)('0' + index % 10U);
 		index /= 10U;
 	} while (index != 0U && start != 0U);
-	*name = vm_string_from_latin1(document->heap, (const unsigned char *)digits + start, sizeof(digits) - start);
+	*name = vm_string_fixed_latin1(document->heap, (const unsigned char *)digits + start, sizeof(digits) - start);
 	if (*name == NULL)
 		return -ENOMEM;
 	return 1;
@@ -5308,9 +5475,6 @@ document_named_get_own(
 	status = dom_document_named(document, name, &element, &count);
 	if (status != 0 || count == 0U)
 		return vm_pin_return(document->heap, mark, 0);
-	property->holder = vm_object_of(object_value);
-	property->value = &property->temporary;
-	property->attributes = VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE | VM_PROPERTY_NAMED;
 
 	/* Several: a live list of them, the one the document's window keeps for the name. */
 	if (count > 1U) {
@@ -5321,6 +5485,9 @@ document_named_get_own(
 			return vm_pin_return(document->heap, mark, found);
 		}
 		property->temporary = vm_value_cell(wrapper);
+		property->holder = vm_object_of(object_value);
+		property->value = &property->temporary;
+		property->attributes = VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE | VM_PROPERTY_NAMED;
 		return vm_pin_return(document->heap, mark, 1);
 	}
 
@@ -5337,7 +5504,9 @@ document_named_get_own(
 		if (accessor == NULL)
 			return vm_pin_return(document->heap, mark, -ENOMEM);
 		property->temporary = vm_value_cell(accessor);
-		property->attributes |= VM_PROPERTY_ACCESSOR;
+		property->holder = vm_object_of(object_value);
+		property->value = &property->temporary;
+		property->attributes = VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE | VM_PROPERTY_NAMED | VM_PROPERTY_ACCESSOR;
 		return vm_pin_return(document->heap, mark, 1);
 	}
 
@@ -5347,6 +5516,9 @@ document_named_get_own(
 		found = -status;
 		return vm_pin_return(document->heap, mark, found);
 	}
+	property->holder = vm_object_of(object_value);
+	property->value = &property->temporary;
+	property->attributes = VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE | VM_PROPERTY_NAMED;
 	return vm_pin_return(document->heap, mark, 1);
 }
 

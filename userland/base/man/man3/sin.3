@@ -80,7 +80,7 @@ only;
 .B cos
 returns 1 for small arguments without an error).
 .PP
-On an error the software exception flags are set as well:
+On an error the floating-point exception flags are set as well:
 .B FE_INVALID
 for a domain error, and
 .B FE_UNDERFLOW
@@ -104,7 +104,13 @@ The long double functions convert the argument to double, call the double
 function and convert the result back, so they have the precision of
 double.
 .PP
-The exception flags are kept in software by the library, see
+Transcendental functions in libm evaluate their core in round-to-nearest,
+restore the caller's rounding direction, merge any raised exception flags,
+and adjust overflowed or underflowed results to match the caller's
+rounding direction.
+On x86_64, arm64, and riscv64, exception flags use the hardware
+floating-point status registers; on all other architectures, they are kept
+in software by the library, see
 .BR fetestexcept (3).
 .SH SEE ALSO
 .BR asin (3),

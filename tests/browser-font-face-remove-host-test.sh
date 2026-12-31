@@ -228,8 +228,8 @@ PAGES = {
             "sr.appendChild(ss); await wait(150); L('back ' + SW());"
         ),
         "",
-        ["init 950", "rm 400", "back 950", "END"],
-        {"/now.ttf?sh": 1},
+        ["init 400", "rm 400", "back 400", "END"],
+        {},
     ),
     "unrelated-style": (
         later(

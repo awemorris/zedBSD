@@ -72,6 +72,7 @@ static int os_file_error_here(void);
 static int os_file_error_from_code(unsigned long code);
 static int os_is_directory(const wchar_t *path);
 static int os_open_error(const wchar_t *path);
+static int os_move(const wchar_t *from, const wchar_t *to);
 static void os_buffer_restore(struct wb_buffer *buffer, size_t length);
 static int os_append_text(struct wb_buffer *buffer, const char *text, size_t length);
 static int os_write_all(HANDLE handle, const void *bytes, size_t length);
@@ -167,6 +168,48 @@ wb_os_file_read(
 
 	/* Succeeded: the contents are appended and followed by a NUL. */
 	return 0;
+}
+
+/*
+ * Refuses to read a chosen file: this system chooses no files for a page.
+ */
+int
+wb_os_file_read_regular(
+	const char *path,
+	size_t limit,
+	struct wb_buffer *buffer,
+	int64_t *modified_ms)
+{
+	/* The limit and the time matter only where a file is read. */
+	UNUSED_PARAMETER(limit);
+	UNUSED_PARAMETER(modified_ms);
+
+	/* Refuses a call that names no buffer or no file. */
+	if (buffer == NULL || path == NULL)
+		return EINVAL;
+	if (path[0] == '\0')
+		return EINVAL;
+
+	/* This system has no reading of chosen files. */
+	return ENOTSUP;
+}
+
+/*
+ * Refuses to tell what a path names: this system walks no chosen folders.
+ */
+int
+wb_os_file_kind(
+	const char *path,
+	int *kind)
+{
+	/* Refuses a call that names no file or has nowhere to answer. */
+	if (path == NULL || kind == NULL)
+		return EINVAL;
+	if (path[0] == '\0')
+		return EINVAL;
+
+	/* This system has no walking of chosen folders. */
+	return ENOTSUP;
 }
 
 /*
@@ -370,8 +413,6 @@ wb_os_file_replace(
 	int close_error;
 	int flushed;
 	int closed;
-	int moved;
-	int directory;
 	unsigned long code;
 	HANDLE handle;
 	DWORD process;
@@ -465,43 +506,8 @@ wb_os_file_replace(
 		return error;
 	}
 
-	/*
-	 * Moves the new file over the old one.  Another program, such as a
-	 * virus scanner, may hold the old file for a moment, so a refusal or a
-	 * sharing violation is tried again after a short wait.
-	 */
-	error = EIO;
-	for (attempt = 0;
-	     attempt <= OS_MOVE_RETRIES;
-	     attempt++) {
-		/* Waits before every try but the first. */
-		if (attempt > 0)
-			Sleep(OS_MOVE_WAIT);
-
-		/* Moves the file; the move is on the disk when the call returns. */
-		moved = MoveFileExW(temporary, destination, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
-		if (moved != 0) {
-			error = 0;
-			break;
-		}
-
-		/* Keeps the failure of the move for the retry decision. */
-		code = GetLastError();
-		error = os_file_error_from_code(code);
-
-		/* A directory in the way will not go away; reports it as such. */
-		if (code == ERROR_ACCESS_DENIED) {
-			directory = os_is_directory(destination);
-			if (directory != 0) {
-				error = EISDIR;
-				break;
-			}
-		}
-
-		/* Tries again only for the failures another program's hold causes. */
-		if (error != EACCES && error != EBUSY)
-			break;
-	}
+	/* Moves the new file over the old one. */
+	error = os_move(temporary, destination);
 
 	/* Gives up when the move still failed after every try, removing the temporary file. */
 	if (error != 0) {
@@ -516,6 +522,108 @@ wb_os_file_replace(
 	free(destination);
 
 	/* Succeeded: the path now holds the new contents in full. */
+	return 0;
+}
+
+/*
+ * Gives a file another name in the same directory.
+ */
+int
+wb_os_file_move(
+	const char *from,
+	const char *to)
+{
+	wchar_t *source;
+	wchar_t *destination;
+	int error;
+
+	/* Converts the source for the W functions; NULL, empty and badly encoded paths are refused. */
+	error = wb_os_wide_path(from, &source);
+	if (error != 0)
+		return error;
+
+	/* Converts the destination the same way. */
+	error = wb_os_wide_path(to, &destination);
+	if (error != 0) {
+		free(source);
+		return error;
+	}
+
+	/* Moves the file, over whatever holds the new name. */
+	error = os_move(source, destination);
+	free(source);
+	free(destination);
+
+	/* Reports why the file could not be moved. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the file has its new name. */
+	return 0;
+}
+
+/*
+ * Reports the bytes this user may still write on a path's volume.
+ */
+int
+wb_os_file_space(
+	const char *path,
+	uint64_t *free_bytes)
+{
+	wchar_t *wide;
+	ULARGE_INTEGER available;
+	BOOL found;
+	int error;
+
+	/* Refuses a call with no place for the answer. */
+	if (free_bytes == NULL)
+		return EINVAL;
+	*free_bytes = 0;
+
+	/* Converts the path for the W function; NULL, empty and badly encoded paths are refused. */
+	error = wb_os_wide_path(path, &wide);
+	if (error != 0)
+		return error;
+
+	/* Asks for the bytes free to the caller, who may have a quota. */
+	found = GetDiskFreeSpaceExW(wide, &available, NULL, NULL);
+	error = 0;
+	if (found == 0)
+		error = os_file_error_here();
+	free(wide);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the free bytes. */
+	*free_bytes = available.QuadPart;
+	return 0;
+}
+
+/*
+ * Flushes a directory: nothing to do on Windows, where the move that puts a
+ * replaced file in place is written through (MOVEFILE_WRITE_THROUGH).
+ */
+int
+wb_os_directory_sync(
+	const char *path)
+{
+	/* Refuses a path that names nothing, as the POSIX layer does. */
+	if (path == NULL)
+		return EINVAL;
+	if (path[0] == '\0')
+		return EINVAL;
+
+	/* Succeeded: nothing is left to flush. */
+	return 0;
+}
+
+/*
+ * Counts the directory flushes a file system could not do: none on Windows.
+ */
+unsigned long
+wb_os_directory_sync_ignored(void)
+{
+	/* Nothing is ever skipped. */
 	return 0;
 }
 
@@ -1427,6 +1535,66 @@ os_open_error(
 
 	/* Reports the layer's value. */
 	return error;
+}
+
+/*
+ * Moves a file over another one, on the disk when the call returns.
+ *
+ * Another program, such as a virus scanner, may hold the old file for a
+ * moment, so a refusal or a sharing violation is tried again after a short
+ * wait.
+ */
+static int
+os_move(
+	const wchar_t *from,
+	const wchar_t *to)
+{
+	unsigned long code;
+	int attempt;
+	int error;
+	int moved;
+	int directory;
+
+	/* Asks for the move until it works or fails for good. */
+	error = EIO;
+	for (attempt = 0;
+	     attempt <= OS_MOVE_RETRIES;
+	     attempt++) {
+		/* Waits before every try but the first. */
+		if (attempt > 0)
+			Sleep(OS_MOVE_WAIT);
+
+		/* Moves the file; the move is on the disk when the call returns. */
+		moved = MoveFileExW(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+		if (moved != 0) {
+			error = 0;
+			break;
+		}
+
+		/* Keeps the failure of the move for the retry decision. */
+		code = GetLastError();
+		error = os_file_error_from_code(code);
+
+		/* A directory in the way will not go away; reports it as such. */
+		if (code == ERROR_ACCESS_DENIED) {
+			directory = os_is_directory(to);
+			if (directory != 0) {
+				error = EISDIR;
+				break;
+			}
+		}
+
+		/* Tries again only for the failures another program's hold causes. */
+		if (error != EACCES && error != EBUSY)
+			break;
+	}
+
+	/* Reports why the file could not be moved. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the file has its new name. */
+	return 0;
 }
 
 /*

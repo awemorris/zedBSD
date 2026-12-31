@@ -249,6 +249,7 @@ const struct cg_target_ops i386_cg_target_ops = {
 	i386_finish_frame,
 	i386_emit_body,
 	i386_register_name,
+	NULL,
 	NULL
 };
 
@@ -266,6 +267,7 @@ const struct cg_target_ops i386_cg_target_ops_pic = {
 	i386_finish_frame,
 	i386_emit_body,
 	i386_register_name,
+	NULL,
 	NULL
 };
 
@@ -2669,10 +2671,12 @@ i386_insert_got_base(
 }
 
 /*
- * Tells whether a symbol is defined in this module and bound here.
+ * Tells whether a symbol is bound in this module.
  *
  * Such a symbol cannot be replaced by another module's definition, so a call
- * to it needs no PLT entry in position-independent code.
+ * to it needs no PLT entry in position-independent code.  A non-weak undefined
+ * symbol with hidden or internal visibility must be defined in the same linked
+ * output, so it needs no GOT slot either.
  */
 static int
 i386_symbol_is_local(
@@ -2683,9 +2687,14 @@ i386_symbol_is_local(
 
 	definition = ir_symbol_at(module, symbol);
 
-	/* A symbol this module does not define is somebody else's. */
-	if (!definition->defined)
+	/* An undefined symbol is bound here only when it is non-weak and hidden or internal. */
+	if (!definition->defined) {
+		if (definition->weak)
+			return 0;
+		if (definition->visibility == ZC_STV_HIDDEN || definition->visibility == ZC_STV_INTERNAL)
+			return 1;
 		return 0;
+	}
 
 	/* A static definition and a definition that is not exported cannot be interposed. */
 	if (definition->linkage == IR_LINK_INTERNAL)
@@ -4493,6 +4502,8 @@ i386_asm_choose_registers(
 	uint64_t chosen_set;
 	cg_reg reg;
 	unsigned number;
+	unsigned pass;
+	int needs_byte;
 
 	description = inst->inline_asm;
 	table = i386_gpr_allocatable;
@@ -4545,25 +4556,33 @@ i386_asm_choose_registers(
 			input_set |= (uint64_t)1 << place[number];
 	}
 
-	/* The outputs that may be in any register (or a/b/c/d for Q) take one that nothing else is using. */
-	for (number = 0;
-	     number < description->output_count;
-	     number++) {
-		operand = &description->operands[number];
-		if ((operand->letter != 'r' && operand->letter != 'Q') || place[number] != CG_REG_NONE)
-			continue;
+	/* The outputs that may be in any register (or a/b/c/d for Q) take one that nothing else is using; byte-needing operands go first so plain 'r' does not exhaust a..d. */
+	for (pass = 0;
+	     pass < 2;
+	     pass++) {
+		for (number = 0;
+		     number < description->output_count;
+		     number++) {
+			operand = &description->operands[number];
+			if ((operand->letter != 'r' && operand->letter != 'Q') || place[number] != CG_REG_NONE)
+				continue;
 
-		reg = i386_asm_first_free(table, clobber_set | output_set | input_set);
-		if (reg == CG_REG_NONE && !i386_asm_needs_byte(description, number))
-			reg = i386_asm_first_free(i386_asm_extra, clobber_set | output_set | input_set);
+			needs_byte = i386_asm_needs_byte(description, number);
+			if ((pass == 0 && needs_byte == 0) || (pass != 0 && needs_byte != 0))
+				continue;
 
-		if (reg == CG_REG_NONE) {
-			zc_error(isel->diag, &inst->loc, "%s: no register is left for asm operand %u", isel->out->name, number);
-			return -1;
+			reg = i386_asm_first_free(table, clobber_set | output_set | input_set);
+			if (reg == CG_REG_NONE && !needs_byte)
+				reg = i386_asm_first_free(i386_asm_extra, clobber_set | output_set | input_set);
+
+			if (reg == CG_REG_NONE) {
+				zc_error(isel->diag, &inst->loc, "%s: no register is left for asm operand %u", isel->out->name, number);
+				return -1;
+			}
+
+			place[number] = reg;
+			output_set |= (uint64_t)1 << reg;
 		}
-
-		place[number] = reg;
-		output_set |= (uint64_t)1 << reg;
 	}
 
 	/* An input that matches an output is in the register of that output. */
@@ -4578,29 +4597,40 @@ i386_asm_choose_registers(
 		input_set |= (uint64_t)1 << place[number];
 	}
 
-	/* The other inputs and the memory operands take a register that no output, no fixed or matching input and no clobber uses. */
+	/* The other inputs and the memory operands take a register that no output, no fixed or matching input and no clobber uses, again byte-needing operands first. */
 	chosen_set = 0;
-	for (number = 0;
-	     number < description->operand_count;
-	     number++) {
-		operand = &description->operands[number];
-		if (place[number] != CG_REG_NONE)
-			continue;
+	for (pass = 0;
+	     pass < 2;
+	     pass++) {
+		for (number = 0;
+		     number < description->operand_count;
+		     number++) {
+			operand = &description->operands[number];
+			if (place[number] != CG_REG_NONE)
+				continue;
 
-		if (operand->letter != 'r' && operand->letter != 'Q' && operand->letter != 'm')
-			continue;
+			if (operand->letter != 'r' && operand->letter != 'Q' && operand->letter != 'm')
+				continue;
 
-		reg = i386_asm_first_free(table, clobber_set | output_set | input_set | chosen_set);
-		if (reg == CG_REG_NONE && !i386_asm_needs_byte(description, number))
-			reg = i386_asm_first_free(i386_asm_extra, clobber_set | output_set | input_set | chosen_set);
+			needs_byte = 0;
+			if (operand->letter != 'm')
+				needs_byte = i386_asm_needs_byte(description, number);
 
-		if (reg == CG_REG_NONE) {
-			zc_error(isel->diag, &inst->loc, "%s: no register is left for asm operand %u", isel->out->name, number);
-			return -1;
+			if ((pass == 0 && needs_byte == 0) || (pass != 0 && needs_byte != 0))
+				continue;
+
+			reg = i386_asm_first_free(table, clobber_set | output_set | input_set | chosen_set);
+			if (reg == CG_REG_NONE && !needs_byte)
+				reg = i386_asm_first_free(i386_asm_extra, clobber_set | output_set | input_set | chosen_set);
+
+			if (reg == CG_REG_NONE) {
+				zc_error(isel->diag, &inst->loc, "%s: no register is left for asm operand %u", isel->out->name, number);
+				return -1;
+			}
+
+			place[number] = reg;
+			chosen_set |= (uint64_t)1 << reg;
 		}
-
-		place[number] = reg;
-		chosen_set |= (uint64_t)1 << reg;
 	}
 
 	/* esi and edi have no byte form. */

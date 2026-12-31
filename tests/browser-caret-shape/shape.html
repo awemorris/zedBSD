@@ -1,0 +1,6 @@
+<!DOCTYPE html>
+<!-- Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib -->
+<style>body{margin:0}</style><div id=c><svg id=s width=100 height=100><circle id=ci cx=50 cy=50 r=40 /><g id=g><rect id=r x=60 y=60 width=30 height=30 /></g><text id=t x=10 y=20>Hello</text></svg></div><div id=d><canvas id=cv width=50 height=50></canvas><img id=im width=50 height=50><button id=b style="width:50px;height:50px">x</button></div><div id=e style="height:50px"></div><script>
+for(const [x,y] of [[50,50],[80,80],[20,120],[70,120],[20,180],[20,900]]){const p=document.caretPositionFromPoint(x,y),r=document.caretRangeFromPoint(x,y);
+const n=q=>q?(q.id||q.nodeName):'null';console.log('TT '+x+','+y+' '+(p?n(p.offsetNode)+' '+p.offset:'null')+' | '+(r?n(r.startContainer)+' '+r.startOffset:'null'))}
+</script>

@@ -28,6 +28,7 @@
  */
 
 #include "kwl.h"
+#include "confirm-ask.h"
 #include "keymap.h"
 #include "data.h"
 #include "tablet.h"
@@ -655,9 +656,10 @@ void
 kwl_input_rotated(
 	struct kwl_server *server)
 {
-	/* Neither the security key dialog nor the admin one holds anything over the turning. */
+	/* No system dialog holds anything over the turning. */
 	kwl_key_view_refit();
 	kwl_admin_ask_refit();
+	kwl_confirm_ask_refit();
 
 	/*
 	 * A drag and drop is given up first (a button let go below would drop
@@ -1080,6 +1082,7 @@ apply_touchpad_actions(
 	int secret;
 	int taken;
 	int held;
+	int logged;
 
 	/* Each action in order. */
 	actions = &pad->actions;
@@ -1120,7 +1123,14 @@ apply_touchpad_actions(
 			if (held)
 				break;
 
-			/* On the lock screen two fingers up may open it: their own way, the scrolling's direction turned back (ws187-p002). */
+			/* Two fingers come to the pad: the client under the pointer alone hears it, not the lock screen. */
+			if (action->rest != 0U) {
+				if (!server->locked)
+					kwl_seat_axis_rest(server, time);
+				break;
+			}
+
+			/* On the lock screen two fingers up may open it: their own way, the scrolling's direction turned back. */
 			if (server->locked) {
 				down_um = (int64_t)action->vertical * KWL_TOUCHPAD_NOTCH_UM;
 				if (pad->natural_scroll)
@@ -1129,13 +1139,13 @@ apply_touchpad_actions(
 				break;
 			}
 
-			/* The switcher or Wiseview, while it shows, takes the two fingers' swipe (shell.c, ws142-p009). */
+			/* The switcher or Wiseview, while it shows, takes the two fingers' swipe (shell.c). */
 			taken = kwl_glass_pad_scroll(server, action->vertical, action->horizontal, pad->natural_scroll);
 			if (taken)
 				break;
 
-			/* Otherwise the fingers' scrolling, in the wheel's units (vertical positive down, as the seat takes them). */
-			kwl_seat_axis_finger(server, time, action->vertical, action->horizontal, action->vertical_units, action->horizontal_units);
+			/* Otherwise the fingers' scrolling (vertical positive down, as the seat takes them). */
+			kwl_seat_axis_finger(server, time, action->vertical, action->horizontal, action->vertical_fixed, action->horizontal_fixed);
 			activity = 1;
 			break;
 		case KWL_TOUCHPAD_GESTURE:
@@ -1144,14 +1154,24 @@ apply_touchpad_actions(
 			if (held)
 				break;
 
-			/* On the lock screen a touch's end may be a gesture up far enough to open it (ws187-p002). */
+			/* On the lock screen a touch's end may be a gesture up far enough to open it. */
 			if (server->locked)
 				lock_pad_gesture(server, action);
 
-			/* A gesture is the shell's (ws142-p003); the end of two fingers' scroll also ends the client's scrolling (BUG-211). */
+			/* A gesture is the shell's; the end of two fingers' rest or scroll also ends the client's scrolling. */
 			kwl_glass_gesture(server, action->gesture, action->phase, action->travel_um, action->speed);
 			if (action->gesture == KWL_TOUCHPAD_GESTURE_SWIPE2 && action->phase == KWL_TOUCHPAD_PHASE_END)
 				kwl_seat_axis_stop(server, time);
+			break;
+		case KWL_TOUCHPAD_EDGE:
+			/* How a touch from the bottom or the top edge was decided is only told, with --log-frames. */
+			logged = kwl_log_frames(server);
+			if (logged) {
+				printf("KWL PAD edge=%s became=%s travel_um=%d rest_ms=%u\n",
+				       action->gesture == KWL_TOUCHPAD_GESTURE_TOP2 ? "top" : "bottom",
+				       action->became == KWL_TOUCHPAD_GESTURE_NONE ? "scroll" : "swipe",
+				       action->travel_um, action->rest_ms);
+			}
 			break;
 		default:
 			break;
@@ -1267,6 +1287,23 @@ attach_touchpad(
 
 	/* Succeeded: the event loop now reads this device. */
 	return 0;
+}
+
+/*
+ * Delivers a key that no device of the computer gave (the keyboard of an
+ * extended display) as a keyboard's key: the modifiers held and the locks
+ * follow it.  value is 1 for a press and 0 for a release; the caller
+ * leaves out a held key's repeat, as the devices' reader does.
+ */
+void
+kwl_input_key(
+	struct kwl_server *server,
+	uint32_t time,
+	uint32_t key,
+	int32_t value)
+{
+	/* The same path as a keyboard's own key. */
+	apply_key(server, time, key, value);
 }
 
 /* Tracks the modifier keys and delivers one key with any modifier change. */
@@ -1411,6 +1448,10 @@ update_capabilities(
 	/* Bound seats learn the new set. */
 	server->capabilities = capabilities;
 	kwl_seat_capabilities(server);
+
+	/* The login screen's and the lock screen's keypad comes and goes with a keyboard (greeter.c). */
+	if (server->greeter || server->locked)
+		server->dirty = 1;
 
 	/* Succeeded: every seat binding agrees with the open devices. */
 	return;
@@ -2153,6 +2194,7 @@ input_settings(
 	settings->touchpad_speed = server->touchpad_speed;
 	settings->touchpad_acceleration = server->touchpad_acceleration;
 	settings->touchpad_natural = server->touchpad_natural;
+	settings->touchpad_scroll_speed = server->touchpad_scroll_speed;
 
 	/* App Home showing, or on its way to. */
 	home = kwl_home_progress(server);

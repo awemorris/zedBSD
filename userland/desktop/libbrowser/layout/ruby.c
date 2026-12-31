@@ -57,6 +57,7 @@ layout_ruby_text_style(
 	style->overflow_y = CSS_OVERFLOW_VISIBLE;
 	style->vertical_align = CSS_VALIGN_BASELINE;
 	style->text_align = CSS_TEXT_ALIGN_START;
+	style->text_align_last = CSS_TEXT_ALIGN_AUTO;
 
 	/* It is not contained, skipped, set in columns or indented (contain's 8 is paint containment, which stays). */
 	style->contain &= 8U;
@@ -381,9 +382,7 @@ layout_ruby_ends_space(
 		return 0;
 
 	/* Preserved white space does not collapse. */
-	if (box->style->white_space == CSS_WHITE_SPACE_PRE ||
-	    box->style->white_space == CSS_WHITE_SPACE_PRE_WRAP ||
-	    box->style->white_space == CSS_WHITE_SPACE_BREAK_SPACES)
+	if (css_white_space_preserves(box->style->white_space))
 		return 0;
 
 	/* It ends with a space, a tab or a line feed. */

@@ -6,7 +6,7 @@
  */
 
 /*
- * The tabs of a window (spec §30, design §3).  A new tab opens beside the
+ * The tabs of a window.  A new tab opens beside the
  * one shown, at the place given; closing the last tab closes the window.
  * While the window has two tabs or more, a row of tabs runs across the top
  * of the content panel, which they switch: equal shares of its width, the
@@ -17,6 +17,7 @@
  */
 
 #include "files.h"
+#include "work.h"
 
 #include <keiland/keiland.h>
 
@@ -141,7 +142,7 @@ fm_tabs_close(
 
 	/* The tab and its listing go, and the tabs after it move down. */
 	tab = app->tabs[index];
-	fm_dir_free(&tab->listing);
+	fm_ui_unread(tab);
 	free(tab);
 	memmove(&app->tabs[index], &app->tabs[index + 1], sizeof(app->tabs[0]) * (size_t)(app->tab_count - index - 1));
 	app->tab_count--;
@@ -272,11 +273,24 @@ static void
 tabs_shown(
 	struct fm_app *app)
 {
-	/* What was open closes. */
+	struct fm_tab *tab;
+
+	/* What was open closes, and Today's keyboard ring of the tab left goes. */
 	tabs_leave(app);
+	fm_home_key_clear(app);
+
+	/* Paths waiting to be selected belonged to the tab left. */
+	fm_ui_select_drop(app);
+
+	/* A reading under way goes on; the search of a tab left stops. */
+	tab = fm_ui_tab(app);
+	if (tab->reading != NULL) {
+		fm_search_stop(&app->search);
+		return;
+	}
 
 	/* The tab's place read again (a search tab's search starts again, another's stops). */
-	fm_ui_reload(app, fm_ui_tab(app));
+	fm_ui_reload(app, tab);
 }
 
 /*
@@ -287,6 +301,19 @@ static void
 tabs_leave(
 	struct fm_app *app)
 {
+	int index;
+
+	/* A check and a count are let go: only the shown tab's are ever taken. */
+	for (index = 0; index < app->tab_count; index++) {
+		fm_work_drop(app->tabs[index]->check);
+		app->tabs[index]->check = NULL;
+		fm_work_drop(app->tabs[index]->counting);
+		app->tabs[index]->counting = NULL;
+	}
+
+	/* Folders asked about belonged to the tab left. */
+	fm_count_forget(app);
+
 	/* A name being changed keeps what was typed. */
 	if (app->focus == FM_FOCUS_RENAME)
 		fm_action_rename_end(app, 1);

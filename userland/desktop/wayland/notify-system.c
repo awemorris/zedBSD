@@ -12,7 +12,9 @@
  * body runs it (a command started, as the bar's buttons start one).  The
  * battery's warnings are here too: an urgent notification once at 10% and
  * once at 5% while on the battery, again only after charging or climbing
- * back above the mark.
+ * back above the mark.  A client that does not answer after its window was
+ * asked to close is offered to be ended here too: a click of that
+ * notification's body kills its process, unless it has answered or gone.
  */
 
 #include "kwl.h"
@@ -22,9 +24,12 @@
 
 #include <keiland/keiland.h>
 
+#include <errno.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 /* The battery's marks, in percent: low, then critically low. */
 #define NOTIFY_BATTERY_LOW	10
@@ -34,9 +39,14 @@
 #define NOTIFY_SYSTEM_ACTIONS	16U
 #define NOTIFY_SYSTEM_COMMAND	256U
 
-/* One notification's action: its number (0: a free entry) and the command its click starts. */
+/*
+ * One notification's action: its number (0: a free entry) and what its
+ * click does, a command started or, when client is not 0, the client of
+ * that number ended (the command is empty then).
+ */
 struct notify_system_action {
 	uint32_t id;
+	uint64_t client;
 	char command[NOTIFY_SYSTEM_COMMAND];
 };
 
@@ -49,6 +59,8 @@ static struct notify_system_action notify_system_actions[NOTIFY_SYSTEM_ACTIONS];
 static unsigned notify_system_next;
 
 static void notify_system_started(struct kwl_server *server, pid_t pid, int error, void *context);
+static int notify_client_pid(const struct kwl_client *client, pid_t *pid);
+static void notify_client_end(struct kwl_server *server, uint64_t number);
 
 /*
  * Whether the battery's low and critical warnings were given since it was
@@ -84,6 +96,7 @@ kwl_notify_system_post(
 	action = &notify_system_actions[notify_system_next];
 	notify_system_next = (notify_system_next + 1U) % NOTIFY_SYSTEM_ACTIONS;
 	action->id = id;
+	action->client = 0U;
 	(void)snprintf(action->command, sizeof(action->command), "%s", command);
 
 	/* Succeeded: its number. */
@@ -121,6 +134,7 @@ kwl_notify_app_post(
 	action = &notify_system_actions[notify_system_next];
 	notify_system_next = (notify_system_next + 1U) % NOTIFY_SYSTEM_ACTIONS;
 	action->id = id;
+	action->client = 0U;
 	(void)snprintf(action->command, sizeof(action->command), "%s", command);
 
 	/* Succeeded: its number. */
@@ -128,8 +142,78 @@ kwl_notify_app_post(
 }
 
 /*
+ * Offers to end a client that is not responding and whose window was asked
+ * to close: a notification whose body's click kills its process.  A client
+ * has one offer at a time; an earlier one is taken down and posted again,
+ * so that a press after it was dismissed brings it back.
+ */
+void
+kwl_notify_client_stuck(
+	struct kwl_client *client)
+{
+	char title[KWL_NOTIFY_TITLE_MAX + 1U];
+	const struct kwl_object *object;
+	struct notify_system_action *action;
+	const char *name;
+	pid_t pid;
+	uint32_t id;
+	unsigned index;
+	int error;
+
+	/* The input method is the compositor's own, and a failed client goes by itself. */
+	if (client->ime != 0U || client->fatal)
+		return;
+
+	/* The process behind the connection, which must be one that may be ended. */
+	error = notify_client_pid(client, &pid);
+	if (error != 0) {
+		printf("KWL STUCK client=%llu pid=-1 errno=%d\n", (unsigned long long)client->number, error);
+		return;
+	}
+
+	/* An earlier offer for this client is taken down. */
+	for (index = 0U; index < NOTIFY_SYSTEM_ACTIONS; index++) {
+		action = &notify_system_actions[index];
+		if (action->id == 0U || action->client != client->number)
+			continue;
+
+		/* A notification already gone is refused (ENOENT), which changes nothing. */
+		(void)kwl_notify_dismiss_id(client->server, action->id);
+		action->id = 0U;
+	}
+
+	/* The window's title names the client. */
+	name = NULL;
+	for (object = client->objects; object != NULL; object = object->next) {
+		if (object->kind == KWL_SURFACE && !object->dead && object->title[0] != '\0') {
+			name = object->title;
+			break;
+		}
+	}
+
+	/* A client whose windows have no title is called a window. */
+	if (name == NULL)
+		name = kl_tr("Window");
+
+	/* The offer. */
+	(void)kl_tr_format(title, sizeof(title), kl_tr("{1} is not responding"), name, (const char *)NULL);
+	id = kwl_notify_post_system(client->server, title, kl_tr("Click here to force it to quit. Unsaved work in it is lost."), KWL_NOTIFY_ACTION | KWL_NOTIFY_URGENT);
+	if (id == 0U)
+		return;
+
+	/* Its action, in the next entry. */
+	action = &notify_system_actions[notify_system_next];
+	notify_system_next = (notify_system_next + 1U) % NOTIFY_SYSTEM_ACTIONS;
+	action->id = id;
+	action->client = client->number;
+	action->command[0] = '\0';
+	printf("KWL STUCK client=%llu pid=%ld notification=%u\n", (unsigned long long)client->number, (long)pid, id);
+}
+
+/*
  * Runs the action of a compositor's notification whose body was clicked
- * (kwl_notify_activate): its command is started.
+ * (kwl_notify_activate): its command is started, or the client it offered
+ * to end is ended.
  */
 void
 kwl_notify_system_activated(
@@ -144,6 +228,14 @@ kwl_notify_system_activated(
 	for (index = 0U; index < NOTIFY_SYSTEM_ACTIONS; index++) {
 		if (notify_system_actions[index].id != id || id == 0U)
 			continue;
+
+		/* The offer to end a client that does not respond. */
+		if (notify_system_actions[index].client != 0U) {
+			notify_client_end(server, notify_system_actions[index].client);
+			notify_system_actions[index].id = 0U;
+			notify_system_actions[index].client = 0U;
+			return;
+		}
 
 		/* Its command, started once. */
 		line = malloc(strlen(notify_system_actions[index].command) + 64U);
@@ -228,4 +320,71 @@ notify_system_started(
 	else
 		printf("%s pid=%ld\n", line, (long)pid);
 	free(line);
+}
+
+/* Gives the process of a client's connection, refusing one that must not be ended (0 or an errno). */
+static int
+notify_client_pid(
+	const struct kwl_client *client,
+	pid_t *pid)
+{
+	int error;
+
+	/* What the kernel says of the connection's peer. */
+	error = kl_backend_peer_pid(client->fd, pid);
+	if (error != 0)
+		return error;
+
+	/* Neither the first process, nor a process group, nor the compositor itself. */
+	if (*pid <= 1 || *pid == getpid())
+		return EPERM;
+
+	/* Succeeded: the process may be ended. */
+	return 0;
+}
+
+/* Ends the client of a number whose offer was clicked, unless it has gone or answers again. */
+static void
+notify_client_end(
+	struct kwl_server *server,
+	uint64_t number)
+{
+	struct kwl_client *client;
+	pid_t pid;
+	int error;
+	int result;
+
+	/* The client, still connected. */
+	for (client = server->clients; client != NULL; client = client->next) {
+		if (client->number == number && !client->fatal)
+			break;
+	}
+
+	/* A client that has gone needs nothing. */
+	if (client == NULL)
+		return;
+
+	/* One that answers again is left running. */
+	if (client->unresponsive == 0U) {
+		printf("KWL STUCK end client=%llu responsive\n", (unsigned long long)number);
+		return;
+	}
+
+	/* The connection's process as it is now. */
+	error = notify_client_pid(client, &pid);
+	if (error != 0) {
+		printf("KWL STUCK end client=%llu pid=-1 errno=%d\n", (unsigned long long)number, error);
+		return;
+	}
+
+	/*
+	 * SIGKILL: a stuck or stopped process cannot act on SIGTERM.  The
+	 * connection closes with the process, and its windows go as they do
+	 * then.
+	 */
+	error = 0;
+	result = kill(pid, SIGKILL);
+	if (result != 0)
+		error = errno;
+	printf("KWL STUCK end client=%llu pid=%ld errno=%d\n", (unsigned long long)number, (long)pid, error);
 }

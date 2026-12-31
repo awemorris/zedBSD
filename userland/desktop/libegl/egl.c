@@ -16,11 +16,17 @@
  * through VK_KHR_display, for a program run without a compositor), or is
  * surfaceless.  A pbuffer is one off-screen colour image with a depth
  * buffer.  Pixmaps, EGLImage and fence syncs are not there.
+ *
+ * A surfaceless display can have a key (EGL_DISPLAY_KEY_ZEDBSD): each key
+ * is a display of its own, with its own Vulkan instance and device, so
+ * that threads drawing through different keys share nothing, and a device
+ * lost by one leaves the others working.
  */
 
 #include "zegl.h"
 
 #include "include/kern/os-name.h"
+#include "../portable.h"
 
 #include <dlfcn.h>
 #include <pthread.h>
@@ -32,11 +38,16 @@
 /* The client extensions, which eglQueryString reports for EGL_NO_DISPLAY. */
 #define EGL_CLIENT_EXTENSIONS_STRING \
 	"EGL_EXT_client_extensions EGL_EXT_platform_base EGL_KHR_platform_wayland " \
-	"EGL_EXT_platform_wayland EGL_MESA_platform_surfaceless"
+	"EGL_EXT_platform_wayland EGL_MESA_platform_surfaceless EGL_ZEDBSD_display_key"
 
 /* The display extensions. */
 #define EGL_DISPLAY_EXTENSIONS_STRING \
-	"EGL_KHR_create_context EGL_KHR_surfaceless_context EGL_KHR_no_config_context"
+	"EGL_KHR_create_context EGL_KHR_surfaceless_context EGL_KHR_no_config_context EGL_ZEDBSD_unwaited_swap"
+
+/* The name libGLESv2 is opened by (eglGetProcAddress); a build under another name of the library sets it. */
+#ifndef ZEGL_GLES_LIBRARY
+#define ZEGL_GLES_LIBRARY	"libGLESv2.so"
+#endif
 
 /* The number of the surfaceless platform (EGL_MESA_platform_surfaceless). */
 #define ZEGL_PLATFORM_SURFACELESS_MESA	0x31DD
@@ -51,10 +62,12 @@ struct egl_proc {
 
 /*
  * Every display made so far.  EGL has no call that frees a display, so the
- * list only grows; it is not locked (applications make their displays on
- * one thread in practice).
+ * list only grows; egl_displays_lock guards its head and links, which
+ * threads of different displays walk and add to.  A display once found
+ * stays for the process, so it is used without the lock.
  */
 static struct zegl_display *egl_displays;
+static pthread_mutex_t egl_displays_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /*
  * One thread's EGL state: its last error, its current context and display
@@ -74,7 +87,13 @@ struct egl_thread {
  */
 static pthread_key_t egl_key;
 static pthread_once_t egl_key_once = PTHREAD_ONCE_INIT;
-static struct egl_thread egl_fallback = { EGL_SUCCESS, NULL, NULL, EGL_OPENGL_ES_API };
+static PORTABLE_THREAD_LOCAL struct egl_thread egl_fallback = { EGL_SUCCESS, NULL, NULL, EGL_OPENGL_ES_API };
+
+/*
+ * The lock of the two handles below, which eglGetProcAddress opens on
+ * first use from whichever thread asks first.
+ */
+static pthread_mutex_t egl_handles_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /*
  * The program's global scope (dlopen of NULL), where eglGetProcAddress
@@ -91,6 +110,14 @@ static void *egl_program;
  */
 static void *egl_gles;
 
+/*
+ * Whether the steps of EGL are timed (ZEDBSD_GLES_COMPUTE_TRACE=2 or
+ * more), read once (egl_timing_once) and never changed after.
+ */
+static pthread_once_t egl_timing_once = PTHREAD_ONCE_INIT;
+static int egl_timing;
+
+static void egl_timing_read(void);
 static struct egl_thread *egl_thread(void);
 static uint64_t egl_time_begin(void);
 static void egl_time_end(const char *step, uint64_t started);
@@ -98,11 +125,13 @@ static EGLBoolean timed_initialize(EGLDisplay dpy, EGLint *major, EGLint *minor)
 static EGLSurface timed_create_pbuffer_surface(EGLDisplay dpy, EGLConfig config, const EGLint *attrib_list);
 static EGLContext timed_create_context(EGLDisplay dpy, EGLConfig config, EGLContext share_context, const EGLint *attrib_list);
 static EGLBoolean timed_make_current(EGLDisplay dpy, EGLSurface draw, EGLSurface read, EGLContext ctx);
+static void egl_settle(struct zegl_context *context);
 static void egl_key_make(void);
 static void egl_thread_free(void *state);
 static EGLBoolean egl_fail(EGLint error);
 static EGLBoolean egl_succeed(void);
-static struct zegl_display *egl_display_get(int platform, void *native);
+static struct zegl_display *egl_display_get(int platform, void *native, EGLAttrib key);
+static struct zegl_display *egl_display_find(int platform, void *native, EGLAttrib key);
 static struct zegl_display *egl_display_valid(EGLDisplay dpy);
 static void egl_configs(struct zegl_display *display);
 static int egl_config_matches(const struct zegl_config *config, const EGLint *attributes);
@@ -147,9 +176,9 @@ eglGetDisplay(
 
 	/* The default display is the screen itself; anything else is taken to be a wl_display. */
 	if (display_id == EGL_DEFAULT_DISPLAY) {
-		display = egl_display_get(ZEGL_PLATFORM_DISPLAY, NULL);
+		display = egl_display_get(ZEGL_PLATFORM_DISPLAY, NULL, 0);
 	} else {
-		display = egl_display_get(ZEGL_PLATFORM_WAYLAND, (void *)display_id);
+		display = egl_display_get(ZEGL_PLATFORM_WAYLAND, (void *)display_id, 0);
 	}
 
 	/* A display that could not be made. */
@@ -165,7 +194,8 @@ eglGetDisplay(
 
 /*
  * Returns the display of a native display on a named platform: Wayland or
- * surfaceless.
+ * surfaceless.  The one attribute taken is a surfaceless display's key
+ * (EGL_DISPLAY_KEY_ZEDBSD, whose value 0 is the display without one).
  */
 EGLDisplay EGLAPIENTRY
 eglGetPlatformDisplay(
@@ -174,18 +204,32 @@ eglGetPlatformDisplay(
 	const EGLAttrib *attrib_list)
 {
 	struct zegl_display *display;
+	EGLAttrib key;
+	size_t index;
 
-	/* No attributes are taken. */
-	(void)attrib_list;
+	/* Only the platforms this library has. */
+	if (platform != EGL_PLATFORM_WAYLAND_KHR && platform != ZEGL_PLATFORM_SURFACELESS_MESA) {
+		(void)egl_fail(EGL_BAD_PARAMETER);
+		return EGL_NO_DISPLAY;
+	}
+
+	/* The attributes: a surfaceless display's key, and nothing else. */
+	key = 0;
+	for (index = 0U; attrib_list != NULL && attrib_list[index] != EGL_NONE; index += 2U) {
+		if (platform != ZEGL_PLATFORM_SURFACELESS_MESA || attrib_list[index] != EGL_DISPLAY_KEY_ZEDBSD) {
+			(void)egl_fail(EGL_BAD_ATTRIBUTE);
+			return EGL_NO_DISPLAY;
+		}
+
+		/* The key asked for. */
+		key = attrib_list[index + 1U];
+	}
 
 	/* The platform named. */
 	if (platform == EGL_PLATFORM_WAYLAND_KHR) {
-		display = egl_display_get(ZEGL_PLATFORM_WAYLAND, native_display);
-	} else if (platform == ZEGL_PLATFORM_SURFACELESS_MESA) {
-		display = egl_display_get(ZEGL_PLATFORM_SURFACELESS, NULL);
+		display = egl_display_get(ZEGL_PLATFORM_WAYLAND, native_display, 0);
 	} else {
-		(void)egl_fail(EGL_BAD_PARAMETER);
-		return EGL_NO_DISPLAY;
+		display = egl_display_get(ZEGL_PLATFORM_SURFACELESS, NULL, key);
 	}
 
 	/* A display that could not be made. */
@@ -208,11 +252,30 @@ eglGetPlatformDisplayEXT(
 	void *native_display,
 	const EGLint *attrib_list)
 {
+	EGLAttrib attributes[3];
 	EGLDisplay display;
+	size_t count;
+	size_t index;
 
-	/* No attributes are taken, so the two attribute types need not be converted. */
-	(void)attrib_list;
-	display = eglGetPlatformDisplay(platform, native_display, NULL);
+	/* The same attribute (a surfaceless display's key) in EGL 1.5's type; any other is refused. */
+	count = 0U;
+	for (index = 0U; attrib_list != NULL && attrib_list[index] != EGL_NONE; index += 2U) {
+		if (attrib_list[index] != EGL_DISPLAY_KEY_ZEDBSD) {
+			(void)egl_fail(EGL_BAD_ATTRIBUTE);
+			return EGL_NO_DISPLAY;
+		}
+
+		/* The last key given counts. */
+		attributes[0] = EGL_DISPLAY_KEY_ZEDBSD;
+		attributes[1] = attrib_list[index + 1U];
+		count = 2U;
+	}
+
+	/* The list's end. */
+	attributes[count] = EGL_NONE;
+
+	/* The EGL 1.5 call. */
+	display = eglGetPlatformDisplay(platform, native_display, attributes);
 	return display;
 }
 
@@ -583,6 +646,7 @@ timed_create_pbuffer_surface(
 	struct zegl_surface *surface;
 	EGLint width;
 	EGLint height;
+	EGLint unwaited;
 	EGLint error;
 	unsigned index;
 
@@ -606,14 +670,23 @@ timed_create_pbuffer_surface(
 		return EGL_NO_SURFACE;
 	}
 
-	/* The size asked for. */
+	/* The size asked for, and whether its swaps are waited for. */
 	width = 0;
 	height = 0;
+	unwaited = EGL_FALSE;
 	for (index = 0U; attrib_list != NULL && attrib_list[index] != EGL_NONE; index += 2U) {
 		if (attrib_list[index] == EGL_WIDTH)
 			width = attrib_list[index + 1U];
 		if (attrib_list[index] == EGL_HEIGHT)
 			height = attrib_list[index + 1U];
+		if (attrib_list[index] == EGL_UNWAITED_SWAP_ZEDBSD)
+			unwaited = attrib_list[index + 1U];
+	}
+
+	/* The unwaited swap is on or off. */
+	if (unwaited != EGL_TRUE && unwaited != EGL_FALSE) {
+		(void)egl_fail(EGL_BAD_ATTRIBUTE);
+		return EGL_NO_SURFACE;
 	}
 
 	/* A negative or too large size is refused. */
@@ -640,6 +713,8 @@ timed_create_pbuffer_surface(
 	surface->config = chosen;
 	surface->kind = EGL_PBUFFER_BIT;
 	surface->interval = 1;
+	if (unwaited == EGL_TRUE)
+		surface->unwaited = 1;
 
 	/* Its image and frame. */
 	error = zegl_pbuffer_open(surface, (uint32_t)width, (uint32_t)height);
@@ -665,6 +740,7 @@ eglDestroySurface(
 {
 	struct zegl_display *display;
 	struct zegl_surface *destroyed;
+	struct zegl_context *context;
 	struct egl_thread *thread;
 
 	/* The calling thread's EGL state. */
@@ -681,6 +757,12 @@ eglDestroySurface(
 	destroyed = (struct zegl_surface *)surface;
 	if (thread->current != NULL && (thread->current->draw == destroyed || thread->current->read == destroyed))
 		return egl_fail(EGL_BAD_ACCESS);
+
+	/* What a context left recorded there goes with it. */
+	for (context = display->contexts; context != NULL; context = context->next) {
+		if (context->left == destroyed)
+			context->left = NULL;
+	}
 
 	/* Succeeded: its Vulkan objects and the surface go. */
 	zegl_surface_close(destroyed);
@@ -732,6 +814,11 @@ eglQuerySurface(
 		break;
 	case EGL_MULTISAMPLE_RESOLVE:
 		*value = EGL_MULTISAMPLE_RESOLVE_DEFAULT;
+		break;
+	case EGL_UNWAITED_SWAP_ZEDBSD:
+		*value = EGL_FALSE;
+		if (queried->unwaited)
+			*value = EGL_TRUE;
 		break;
 	default:
 		return egl_fail(EGL_BAD_ATTRIBUTE);
@@ -929,6 +1016,8 @@ timed_create_context(
 	context->display = display;
 	context->config = chosen;
 	context->version = version;
+	context->next = display->contexts;
+	display->contexts = context;
 	(void)egl_succeed();
 	return (EGLContext)context;
 }
@@ -944,6 +1033,7 @@ eglDestroyContext(
 	struct egl_thread *thread;
 	struct zegl_display *display;
 	struct zegl_context *context;
+	struct zegl_context **link;
 
 	/* The calling thread's EGL state. */
 	thread = egl_thread();
@@ -959,8 +1049,19 @@ eglDestroyContext(
 	if ((struct zegl_context *)ctx == thread->current)
 		return egl_fail(EGL_BAD_ACCESS);
 
-	/* libGLESv2's state goes first, then the context. */
+	/* What it recorded in a surface that stays is done while its objects live. */
 	context = (struct zegl_context *)ctx;
+	if (context->left != NULL)
+		egl_settle(context);
+
+	/* The display forgets it. */
+	link = &display->contexts;
+	while (*link != NULL && *link != context)
+		link = &(*link)->next;
+	if (*link != NULL)
+		*link = context->next;
+
+	/* libGLESv2's state goes first, then the context. */
 	if (context->gles.release != NULL)
 		context->gles.release(context);
 	free(context);
@@ -1001,7 +1102,9 @@ timed_make_current(
 	struct zegl_display *display;
 	struct zegl_context *context;
 	struct zegl_surface *surface;
+	struct zegl_context *leaving;
 	struct egl_thread *thread;
+	int changes;
 
 	/* The calling thread's EGL state. */
 	thread = egl_thread();
@@ -1009,6 +1112,21 @@ timed_make_current(
 	/* The context current so far closes what GLES keeps open in its draw surface's frame (a framebuffer object's pass). */
 	if (thread->current != NULL && thread->current->gles.frame_closing != NULL)
 		thread->current->gles.frame_closing(thread->current);
+
+	/* What it recorded into a draw surface it leaves is handed on first, ahead of what the next one records. */
+	leaving = thread->current;
+	if (leaving != NULL && leaving->draw != NULL && leaving->gles.surface_leaving != NULL) {
+		changes = 0;
+		if (draw != (EGLSurface)leaving->draw)
+			changes = 1;
+		if (changes || ctx != (EGLContext)leaving)
+			leaving->gles.surface_leaving(leaving, changes, 0);
+
+		/* What is still not submitted waits for the context's next surface. */
+		leaving->left = NULL;
+		if (leaving->draw->recorded)
+			leaving->left = leaving->draw;
+	}
 
 	/* Releasing: no context, no surfaces. */
 	if (ctx == EGL_NO_CONTEXT) {
@@ -1032,6 +1150,11 @@ timed_make_current(
 	context = (struct zegl_context *)ctx;
 	if ((draw == EGL_NO_SURFACE) != (read == EGL_NO_SURFACE))
 		return egl_fail(EGL_BAD_MATCH);
+
+	/* What it left in another surface is done before it records here; in the same one it goes on. */
+	if (context->left != NULL && context->left != (struct zegl_surface *)draw)
+		egl_settle(context);
+	context->left = NULL;
 	context->draw = (struct zegl_surface *)draw;
 	context->read = (struct zegl_surface *)read;
 
@@ -1308,6 +1431,8 @@ eglGetProcAddress(
 		{ "eglSwapInterval", (void (*)(void))eglSwapInterval }
 	};
 	void *address;
+	void *program;
+	void *gles;
 	size_t index;
 	int differs;
 
@@ -1322,21 +1447,34 @@ eglGetProcAddress(
 			return procs[index].address;
 	}
 
-	/* Any other function (GLES's among them) in the program's global scope. */
+	/* The handles are opened on first use, one thread at a time. */
+	(void)pthread_mutex_lock(&egl_handles_lock);
+
 	if (egl_program == NULL)
 		egl_program = dlopen(NULL, RTLD_NOW);
-	if (egl_program == NULL)
+	program = egl_program;
+
+	(void)pthread_mutex_unlock(&egl_handles_lock);
+
+	/* Any other function (GLES's among them) in the program's global scope. */
+	if (program == NULL)
 		return NULL;
-	address = dlsym(egl_program, procname);
+	address = dlsym(program, procname);
 	if (address != NULL)
 		return (__eglMustCastToProperFunctionPointerType)address;
 
 	/* Then in libGLESv2 itself: a program may have it only as a library of its own. */
+	(void)pthread_mutex_lock(&egl_handles_lock);
+
 	if (egl_gles == NULL)
-		egl_gles = dlopen("libGLESv2.so", RTLD_NOW | RTLD_LOCAL);
-	if (egl_gles == NULL)
+		egl_gles = dlopen(ZEGL_GLES_LIBRARY, RTLD_NOW | RTLD_LOCAL);
+	gles = egl_gles;
+
+	(void)pthread_mutex_unlock(&egl_handles_lock);
+
+	if (gles == NULL)
 		return NULL;
-	address = dlsym(egl_gles, procname);
+	address = dlsym(gles, procname);
 
 	/* The address, or NULL when neither has the name. */
 	return (__eglMustCastToProperFunctionPointerType)address;
@@ -1409,17 +1547,38 @@ egl_succeed(void)
 	return EGL_TRUE;
 }
 
-/* Returns the display of a platform and native display, making it the first time. */
+/* Returns the display of a platform, native display and key, making it the first time; NULL when there is no memory. */
 static struct zegl_display *
 egl_display_get(
 	int platform,
-	void *native)
+	void *native,
+	EGLAttrib key)
 {
 	struct zegl_display *display;
 
-	/* The same platform and native display give the same EGL display. */
+	/* The list is searched and added to as one step, so one key makes one display. */
+	(void)pthread_mutex_lock(&egl_displays_lock);
+
+	display = egl_display_find(platform, native, key);
+
+	(void)pthread_mutex_unlock(&egl_displays_lock);
+
+	/* Succeeded: the display, not initialized when new (NULL without memory). */
+	return display;
+}
+
+/* Finds or makes a display, with egl_displays_lock held; NULL when there is no memory. */
+static struct zegl_display *
+egl_display_find(
+	int platform,
+	void *native,
+	EGLAttrib key)
+{
+	struct zegl_display *display;
+
+	/* The same platform, native display and key give the same EGL display. */
 	for (display = egl_displays; display != NULL; display = display->next) {
-		if (display->platform == platform && display->native == native)
+		if (display->platform == platform && display->native == native && display->key == key)
 			return display;
 	}
 
@@ -1431,9 +1590,36 @@ egl_display_get(
 	/* Succeeded: the display, not initialized. */
 	display->platform = platform;
 	display->native = native;
+	display->key = key;
 	display->next = egl_displays;
 	egl_displays = display;
 	return display;
+}
+
+/*
+ * Submits what a context recorded in the surface it left (context->left, not
+ * NULL) and waits for it.  The calling thread's current context may record
+ * in that surface too: it closes what it keeps open there first.
+ */
+static void
+egl_settle(
+	struct zegl_context *context)
+{
+	struct zegl_context *current;
+	struct zegl_surface *kept;
+
+	/* The surface's passes and queries end. */
+	current = egl_thread()->current;
+	if (current != NULL && current->draw == context->left && current->gles.frame_closing != NULL)
+		current->gles.frame_closing(current);
+
+	/* Handed on as the context's draw surface, which it is no more afterwards. */
+	kept = context->draw;
+	context->draw = context->left;
+	context->left = NULL;
+	if (context->gles.surface_leaving != NULL)
+		context->gles.surface_leaving(context, 1, 1);
+	context->draw = kept;
 }
 
 /* Returns a display handle as a display this library made, or NULL. */
@@ -1443,14 +1629,18 @@ egl_display_valid(
 {
 	struct zegl_display *display;
 
-	/* One of the list's. */
+	/* One of the list's, which other threads may be adding to. */
+	(void)pthread_mutex_lock(&egl_displays_lock);
+
 	for (display = egl_displays; display != NULL; display = display->next) {
 		if ((EGLDisplay)display == dpy)
-			return display;
+			break;
 	}
 
-	/* Not one of ours. */
-	return NULL;
+	(void)pthread_mutex_unlock(&egl_displays_lock);
+
+	/* Succeeded: the display, or NULL when it is not one of ours. */
+	return display;
 }
 
 /* Fills a display's configs: 8-bit RGBA or RGB, with or without a 24-bit depth and 8-bit stencil buffer. */
@@ -1712,6 +1902,22 @@ egl_window_surface(
 	return (EGLSurface)surface;
 }
 
+/* Reads whether steps are timed from the environment (once). */
+static void
+egl_timing_read(void)
+{
+	const char *setting;
+	int level;
+
+	/* Level 2 or more times the steps. */
+	setting = getenv("ZEDBSD_GLES_COMPUTE_TRACE");
+	level = 0;
+	if (setting != NULL)
+		level = atoi(setting);
+	if (level >= 2)
+		egl_timing = 1;
+}
+
 /*
  * Starts timing a step when ZEDBSD_GLES_COMPUTE_TRACE is 2 or more
  * (ws101-p016): the monotonic time in microseconds, else 0.
@@ -1719,24 +1925,13 @@ egl_window_surface(
 static uint64_t
 egl_time_begin(void)
 {
-	static int timing = -1;
-	const char *setting;
 	struct timespec now;
-	int level;
 
 	/* The environment, read once. */
-	if (timing < 0) {
-		setting = getenv("ZEDBSD_GLES_COMPUTE_TRACE");
-		level = 0;
-		if (setting != NULL)
-			level = atoi(setting);
-		timing = 0;
-		if (level >= 2)
-			timing = 1;
-	}
+	(void)pthread_once(&egl_timing_once, egl_timing_read);
 
 	/* Nothing timed. */
-	if (!timing)
+	if (!egl_timing)
 		return 0U;
 
 	/* The monotonic time. */

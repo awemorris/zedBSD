@@ -172,6 +172,7 @@ struct rv_isel {
 	cg_reg *vreg_map;		/* IR vreg -> cg virtual register (GPR or FPR), CG_REG_NONE for F128 */
 	int32_t *f128_slot;		/* IR vreg -> 16-byte slot of a long double value, or -1 */
 	unsigned *use_count;
+	unsigned *def_count;
 	uint32_t block_base;		/* MIR block of IR block 0 (1) */
 	uint32_t current;		/* MIR block being appended to */
 	struct rv_call_layout params;
@@ -464,6 +465,12 @@ int rv_encode(const struct rv_asm_inst *inst, struct rv_encoded *out, const char
  * target, rounding mode, fence set): 0, or -1 after a diagnostic.
  */
 int rv_parse_operand(struct as_ctx *ctx, struct as_lexer *lex, struct rv_asm_operand *operand);
+
+/*
+ * Compresses one 32-bit riscv64 instruction word into its 16-bit RV64C form:
+ * 1 with *half set when eligible, 0 otherwise.
+ */
+unsigned rv_compress(uint32_t word, uint16_t *half);
 
 /* The tables the target layer registers. */
 extern const struct cg_target_ops rv_cg_target_ops;	/* rv_isel.c */

@@ -128,9 +128,10 @@ drv_i915_gfx_rect_prepare(
 		}
 
 		/* Says what both kernels came to. */
-		kern_logf("i915: vk: transfer kernels compiled by the executor: fill %u bytes, copy %u bytes\n",
-			  i915_blit_fill_kernel->code_bytes,
-			  i915_blit_copy_kernel->code_bytes);
+		kern_logf_debug(KERN_LOG_CLASS_I915,
+				"i915: vk: transfer kernels compiled by the executor: fill %u bytes, copy %u bytes\n",
+				i915_blit_fill_kernel->code_bytes,
+				i915_blit_copy_kernel->code_bytes);
 	}
 
 	/* Compiles the resolve kernel the first time. */
@@ -298,18 +299,33 @@ drv_i915_gfx_rect(
 			read_height = src_rect->h;
 		}
 
-		/* Says what the rectangle was and how it ended. */
-		kern_logf("i915: vk: GPU %s %ux%u -> %ux%u at (%d,%d) of a %ux%u surface: %d\n",
-			  what,
-			  read_width,
-			  read_height,
-			  dst_rect->w,
-			  dst_rect->h,
-			  dst_rect->x,
-			  dst_rect->y,
-			  dst->width,
-			  dst->height,
-			  error);
+		/* Says what the rectangle was and how it ended: a failure for everyone, a success only for a reader of the diagnostics. */
+		if (error != 0) {
+			kern_logf("i915: vk: GPU %s %ux%u -> %ux%u at (%d,%d) of a %ux%u surface: %d\n",
+				  what,
+				  read_width,
+				  read_height,
+				  dst_rect->w,
+				  dst_rect->h,
+				  dst_rect->x,
+				  dst_rect->y,
+				  dst->width,
+				  dst->height,
+				  error);
+		} else {
+			kern_logf_debug(KERN_LOG_CLASS_I915,
+					"i915: vk: GPU %s %ux%u -> %ux%u at (%d,%d) of a %ux%u surface: %d\n",
+					what,
+					read_width,
+					read_height,
+					dst_rect->w,
+					dst_rect->h,
+					dst_rect->x,
+					dst_rect->y,
+					dst->width,
+					dst->height,
+					error);
+		}
 	}
 
 	/* Reports why the rectangle failed. */

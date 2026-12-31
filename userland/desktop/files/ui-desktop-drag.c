@@ -7,7 +7,7 @@
 
 /*
  * Dragging the desktop's items, and the drops on the desktop (files
- * --desktop, ws094-p006, plan/ws094/design.md §4).
+ * --desktop).
  *
  * A left press held on an item that moves a few pixels drags the
  * selection as the compositor's drag and drop (dnd.c), from the start: the
@@ -79,6 +79,7 @@ fm_desktop_drag_motion(
 {
 	struct fm_desktop *desk;
 	struct fm_tab *tab;
+	uint64_t bytes;
 	int dx;
 	int dy;
 
@@ -109,10 +110,13 @@ fm_desktop_drag_motion(
 	/*
 	 * The compositor carries the selection from here (main.c starts it):
 	 * drag_outside says the drag is the desktop's own, so that its drop
-	 * back on the desktop is known as such, until the drag's end.
+	 * back on the desktop is known as such, until the drag's end.  The
+	 * pressed item and the count are what the drag's picture shows.
 	 */
 	desk->dragging = 1;
 	desk->click_index = -1;
+	app->press_index = desk->press_index;
+	app->drag_count = fm_select_count(tab, &bytes);
 	app->drag_outside = 1;
 	app->request = FM_REQUEST_DRAG_OUT;
 	app->dirty = 1;
@@ -176,7 +180,7 @@ fm_desktop_drop_event(
 		app->drop_files = event->focused;
 		app->drop_kinds = event->button;
 
-		/* A picture or text without file names becomes a new file on the desktop (ws189-p003). */
+		/* A picture or text without file names becomes a new file on the desktop. */
 		app->drop_content = 0;
 		if (!app->drop_self &&
 		    !app->drop_files &&
@@ -215,12 +219,12 @@ fm_desktop_drop_event(
 
 		/* The folder and the operation (a copy when the compositor chose one). */
 		snprintf(app->drop_folder, sizeof(app->drop_folder), "%s", app->drag_folder);
-		app->drop_operation = FM_TASK_MOVE;
+		app->drop_operation = FM_TASK_DROP;
 		if (app->drop_action == FM_DND_COPY)
 			app->drop_operation = FM_TASK_COPY;
 		app->request = FM_REQUEST_DROP;
 
-		/* A picture or text becomes a new file, a copy, with no choice to ask (ws189-p003). */
+		/* A picture or text becomes a new file, a copy, with no choice to ask. */
 		if (app->drop_content) {
 			app->drop_operation = FM_TASK_COPY;
 			fm_log("DESKTOP drop content kinds=%u column=%d row=%d", app->drop_kinds, desk->drop_column, desk->drop_row);

@@ -58,23 +58,23 @@ build cal "$B/cal/main.c"
 build cflow "$B/cflow/main.c" "$C/c_parser.c"
 build cxref "$B/cxref/main.c" "$C/c_parser.c"
 build echo "$B/echo/main.c" "$B/sh/printf.c" "$C/builtin-standalone.c"
-build ed "$B/ed/main.c" "$B/ed/buffer.c" "$C/multibyte.c"
+build ed "$B/ed/"*.c "$C/multibyte.c"
 build expr "$B/expr/main.c"
 build file "$B/file/main.c"
-build fmt "$B/fmt/main.c"
+build fmt "$B/fmt/main.c" "$C/multibyte.c"
 build grep "$B/grep/main.c" "$B/grep/search.c" "$C/multibyte.c"
 build head "$B/head/main.c"
 build hostname "$B/hostname/main.c"
 build iconv "$B/iconv/main.c"
 build infocmp "$B/infocmp/main.c" "$C/terminfo.c"
-build join "$B/join/main.c"
+build join "$B/join/main.c" "$C/multibyte.c"
 # The keywords are read with zedBSD's nl_items, which the host's C library does not
 # know, so every one of them is given as a period.
 printf 'char *host_langinfo(int item) { (void)item; return "."; }\n' >"$WORK/langinfo.c"
 build locale "$B/locale/main.c" "$WORK/langinfo.c" -Dnl_langinfo=host_langinfo
 build nm "$B/nm/main.c" "$C/archive.c" "$C/elf_symbols.c"
 build od "$B/od/main.c"
-build paste "$B/paste/main.c"
+build paste "$B/paste/main.c" "$C/multibyte.c"
 build printf "$B/printf/main.c" "$B/sh/printf.c" "$C/builtin-standalone.c"
 build prs "$B/sccs/main.c" "$C/sccs.c"
 ln -sf prs "$BIN/admin" || exit 2
@@ -82,12 +82,12 @@ build readlink "$B/readlink/main.c"
 build realpath "$B/realpath/main.c"
 build sed "$B/sed/main.c" "$B/sed/compile.c" "$B/sed/execute.c" "$C/multibyte.c"
 build seq "$B/seq/main.c"
-build sort "$B/sort/main.c"
+build sort "$B/sort/main.c" "$C/multibyte.c"
 build tac "$B/tac/main.c"
 build tail "$B/tail/main.c"
-build tr "$B/tr/main.c"
+build tr "$B/tr/main.c" "$C/multibyte.c"
 build tsort "$B/tsort/main.c"
-build uniq "$B/uniq/main.c"
+build uniq "$B/uniq/main.c" "$C/multibyte.c"
 build what "$B/sccs/main.c" "$C/sccs.c"
 build whoami "$B/whoami/main.c"
 
@@ -250,7 +250,7 @@ c" tsort pairs
 both uniq 0 1 "a
 b" uniq t2
 both uniq-version 0 1 "=uniq (" uniq --version
-both what 0 1 "$(printf '\tver 1.0 y')" what marked
+both what 0 1 "$(printf 'marked:\n\tver 1.0 y')" what marked
 both whoami 0 1 "$(id -un)" whoami
 
 # tr reads only its standard input.

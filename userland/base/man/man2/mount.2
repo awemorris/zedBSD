@@ -91,6 +91,7 @@ Only the superuser may call it.
 is 0 or
 .BR MNT_FORCE ,
 which discards a mount whose disk has been removed.
+What it had not written is lost.
 It does not guarantee that pending writes reach the device.
 Any other bit fails with
 .BR EINVAL .
@@ -143,6 +144,19 @@ With
 .BR MNT_FORCE ,
 the mount is not one that can be discarded.
 .TP
+.B EIO
+.RB ( unmount )
+The file system had stopped taking writes, and changes may be lost.
+The first unmount after that fails so, even when a
+.BR sync (2)
+was told of the loss before, and the file system stays mounted.
+The next one succeeds, unless something still uses the file system, and discards
+what the disk does not take.
+See
+.BR ufs (4)
+and
+.BR fat (4).
+.TP
 .B ELOOP
 More than 40 symbolic links were met while resolving
 .IR dir .
@@ -159,6 +173,11 @@ is longer than 255 bytes.
 .B ENOENT
 .I dir
 is empty, or a component of it does not exist.
+.TP
+.B ENOMEM
+.RB ( unmount )
+Memory was too short to write the last changes of a file system that had stopped
+taking writes; it stays mounted and the unmount can be tried again.
 .TP
 .B ENOSPC
 .RB ( mount )
@@ -181,7 +200,9 @@ was used without a disk.
 .B EOPNOTSUPP
 .RB ( mount )
 No file system matches
-.IR type .
+.IR type ,
+or it is one that only the kernel mounts, such as
+.BR overlay .
 .RB ( unmount )
 With
 .BR MNT_FORCE ,

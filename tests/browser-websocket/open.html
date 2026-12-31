@@ -1,0 +1,18 @@
+<!DOCTYPE html><meta charset="utf-8"><script src="lib.js"></script><script>
+var order = [];
+steps([
+  n => watch('header case', W + 'case', undefined, { open: s => s.close() }, n),
+  n => { var s = watch('echo', W + 'echo', undefined, { open: s => { s.send('a'); s.send('é€😀'); s.send(''); s.send(5); s.send(null); }, message: (s, e) => { if (e.data === 'null') s.close(); } }, n); out('sync', s.readyState + ' ' + s.url); },
+  n => watch('close code', W + 'echo', undefined, { open: s => { s.close(3001, 'bye é'); order.push(s.readyState); s.close(4000); s.send('late'); order.push(s.bufferedAmount); } }, () => { out('close state', order); n(); }),
+  n => watch('proto', W + 'echo?p=b', ['a', 'b'], { open: s => { out('proto name', s.protocol + ' ' + JSON.stringify(s.extensions)); s.close(1000); } }, n),
+  n => watch('early', W + 'early', undefined, { message: (s, e) => { if (e.data === 'é') s.close(1000, 'x'); } }, n),
+  n => watch('server close', W + 'close?s=4001&r=srv&m=hi', undefined, null, n),
+  n => watch('server close none', W + 'close', undefined, null, n),
+  n => watch('server close 1000', W + 'close?s=1000', undefined, { close: s => { s.close(); s.close(3000); out('after closed', s.readyState); s.send('q'); out('buffered closed', s.bufferedAmount); } }, n),
+  n => watch('late message', W + 'late', undefined, { open: s => s.close() }, n),
+  n => { var s = watch('close connecting', W + 'hang', undefined, null, n); s.close(); out('closing', s.readyState); },
+  n => { var m = watch('message event', W + 'early', undefined, { message: (s, e) => { if (e.data !== 'early') return; out('event', [e.constructor.name, e.origin, JSON.stringify(e.lastEventId), e.source, e.ports.length, e.isTrusted, e.bubbles, e.cancelable, e.target === s]); s.close(); }, open: (s, e) => out('open event', [e.constructor.name, e.isTrusted, e.bubbles]), close: (s, e) => out('close event', [e.constructor.name, e.isTrusted, e.bubbles, e.cancelable]) }, n); },
+  n => { var l = [], s = new WebSocket(W + 'many?n=3'); s.onmessage = e => { l.push('m' + e.data); Promise.resolve().then(() => l.push('p' + e.data)); }; s.onopen = () => { l.push('open'); Promise.resolve().then(() => l.push('po')); }; s.onclose = () => { out('tasks', l); n(); }; setTimeout(() => s.close(), 300); },
+  n => { var l = []; var s = new WebSocket(W + 'echo'); s.onopen = () => { s.send('1'); setTimeout(() => l.push('t'), 200); setTimeout(() => { s.onmessage = null; s.close(); }, 400); }; s.onmessage = function (e) { l.push(this === s, e.data); }; s.onclose = () => { out('handler', l); n(); }; }
+]);
+</script>

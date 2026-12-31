@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<body>
+<script src="lib.js"></script>
+<script>
+// What an input's value and value attribute are after its type changed from one to another.
+var TYPES = ['hidden', 'text', 'search', 'tel', 'url', 'email', 'password', 'date', 'month', 'number', 'range', 'color', 'checkbox', 'radio', 'submit', 'image', 'reset', 'button', 'file'];
+var from, to, i, line;
+for (from of ['hidden', 'text', 'url', 'email', 'number', 'color', 'checkbox', 'button', 'file']) {
+  line = [];
+  for (to of TYPES) {
+    if (to === from) continue;
+    i = document.createElement('input');
+    i.type = from;
+    if (from === 'number') i.value = '12'; else if (from === 'color') i.value = '#ff0000'; else if (from !== 'file') i.value = '  foo\rbar  ';
+    i.type = to;
+    line.push(to + ':' + JSON.stringify(i.value) + '/' + JSON.stringify(i.getAttribute('value')));
+  }
+  T('from ' + from, line.join(' '));
+}
+// The ways an attribute changes, and that the value is what the new type makes of it.
+i = document.createElement('input'); i.value = ' a '; i.setAttribute('type', 'url'); T('setAttribute', i.value);
+i = document.createElement('input'); i.type = 'button'; i.setAttribute('value', ' b '); i.removeAttribute('type'); i.setAttribute('value', 'c'); T('removeAttribute', i.value);
+i = document.createElement('input'); i.type = 'hidden'; i.value = ' d '; i.type = 'text'; i.setAttribute('value', 'e'); T('the value attribute still counts', i.value);
+i = document.createElement('input'); i.value = ' f '; i.type = 'TEXT'; T('the same type', i.value);
+i = document.createElement('input'); i.value = 'g'; i.type = 'nothing'; i.setAttribute('value', 'h'); T('an unknown type is text', i.value);
+// A type that comes to be a radio button takes the check of the others of its group.
+var f = document.createElement('form');
+f.innerHTML = '<input type=radio name=r checked id=one><input type=checkbox name=r checked id=two>';
+document.body.append(f);
+f.children[1].type = 'radio';
+T('radio', f.children[0].checked + ' ' + f.children[1].checked);
+f.remove();
+// The selection: kept within a shorter value, and at the start when the type before had none.
+i = document.createElement('input'); document.body.append(i);
+i.value = '  0123456789 '; i.setSelectionRange(10, 13, 'backward'); i.type = 'url';
+T('selection text to url', [i.value, i.selectionStart, i.selectionEnd, i.selectionDirection].join());
+i.type = 'color'; i.type = 'text';
+T('selection color to text', [i.value, i.selectionStart, i.selectionEnd, i.selectionDirection].join());
+i.type = 'email'; T('selection of email', i.selectionStart);
+for (var c of ['red', '#ABCDEF', ' #abcdef ', '#abc', 'rgb(1 2 3)', '']) { i.type = 'text'; i.value = c; i.type = 'color'; var now = i.value; i.type = 'text'; T('color from ' + c, now + ' ' + i.value); }
+i.remove();
+</script>

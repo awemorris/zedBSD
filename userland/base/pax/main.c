@@ -5578,6 +5578,7 @@ extract_regular(
 	size_t length;
 	int descriptor;
 	FILE *output;
+	int replaces;
 	int failed;
 	int error;
 
@@ -5587,13 +5588,34 @@ extract_regular(
 	/* Handles a failed make parents operation. */
 	if (make_parents(path) != 0)
 		return -1;
+
+	/*
+	 * A path that holds nothing takes the file under its own name, which
+	 * saves the rename.  What is there stays until its replacement is whole.
+	 */
+	descriptor = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, S_IRUSR | S_IWUSR);
+	if (descriptor < 0 && errno != EEXIST)
+		return -1;
+	replaces = 0;
+	if (descriptor < 0)
+		replaces = 1;
 	template = malloc(length);
 
 	/* Handles the template availability. */
-	if (template == NULL)
+	if (template == NULL) {
+		if (descriptor >= 0) {
+			close(descriptor);
+			unlink(path);
+		}
+
+		/* Reports operation failure. */
 		return -1;
-	(void)snprintf(template, length, "%s.pax.XXXXXX", path);
-	descriptor = mkstemp(template);
+	}
+
+	/* The name the data is written under: the path, or a temporary one beside it. */
+	(void)snprintf(template, length, "%s%s", path, replaces ? ".pax.XXXXXX" : "");
+	if (replaces)
+		descriptor = mkstemp(template);
 
 	/* Checks the file descriptor. */
 	if (descriptor < 0) {
@@ -5631,11 +5653,11 @@ extract_regular(
 		failed = 1;
 
 	/* Handles an operation failure. */
-	if (!failed && remove_existing(path, 0) != 0)
+	if (!failed && replaces && remove_existing(path, 0) != 0)
 		failed = 1;
 
 	/* Handles an operation failure. */
-	if (!failed && rename(template, path) != 0)
+	if (!failed && replaces && rename(template, path) != 0)
 		failed = 1;
 
 	/* Handles an operation failure. */

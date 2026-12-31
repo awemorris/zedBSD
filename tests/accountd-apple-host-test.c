@@ -1082,10 +1082,11 @@ run_daemon(
 	client = connect_daemon(daemon.socket);
 	CHECK(watcher >= 0 && client >= 0);
 
-	/* 1. LIST always advertises Apple in ACP_TAG_SERVICES. */
+	/* 1. LIST advertises Apple and the services that have a client identifier. */
 	services = -1;
 	CHECK(list_accounts(watcher, -1, list, 17U, &services, NULL) == 0);
-	CHECK(services == (1LL << KL_ONLINE_SERVICE_APPLE));
+	CHECK(services == ((1LL << KL_ONLINE_SERVICE_MICROSOFT_WORK) | (1LL << KL_ONLINE_SERVICE_MICROSOFT_PERSONAL) |
+			   (1LL << KL_ONLINE_SERVICE_GOOGLE) | (1LL << KL_ONLINE_SERVICE_APPLE)));
 
 	/* 2. Apple SIGN_IN rejects storage bit and control/UTF-8 passwords without contacting IMAP. */
 	c0 = read_int_field(imap_stats, "connections");

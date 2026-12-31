@@ -77,7 +77,9 @@ enum js_binding_kind {
 	JS_BINDING_WITH,
 	JS_BINDING_EVAL,
 	JS_BINDING_NEW_TARGET,
-	JS_BINDING_IMPORT_META
+	JS_BINDING_IMPORT_META,
+	JS_BINDING_SUPER_CALLEE,
+	JS_BINDING_SUPER_FIELDS
 };
 
 /*
@@ -145,6 +147,18 @@ extern const uint16_t js_home_name[JS_HOME_NAME_LENGTH];
 #define JS_THIS_NAME_LENGTH	11U
 extern const uint16_t js_this_name[JS_THIS_NAME_LENGTH];
 
+/*
+ * The names of the hidden bindings that a derived class's constructor keeps
+ * for the super(...) calls of the arrow functions inside it: its own
+ * function, whose prototype is the parent ("#super.callee"), and its
+ * instance fields' function, undefined without one ("#super.fields").  No
+ * identifier or private name can be either.
+ */
+#define JS_SUPER_CALLEE_NAME_LENGTH	13U
+extern const uint16_t js_super_callee_name[JS_SUPER_CALLEE_NAME_LENGTH];
+#define JS_SUPER_FIELDS_NAME_LENGTH	13U
+extern const uint16_t js_super_fields_name[JS_SUPER_FIELDS_NAME_LENGTH];
+
 /* The kinds of scope. */
 enum js_scope_kind {
 	JS_SCOPE_FUNCTION,
@@ -168,6 +182,13 @@ struct js_binding {
 	int in_env;
 	uint32_t location;
 	int plain_function;
+	/*
+	 * A binding that has no value when its function begins, and that other
+	 * code may read before it has one: a parameter that a function or a
+	 * direct eval in the parameters may read first, or the hidden this of
+	 * a derived class's constructor before super(...).
+	 */
+	int late;
 };
 
 /* The record of the scopes around a stub, and a scope restored from one (lazy.h). */
@@ -246,6 +267,24 @@ struct js_global_lexical {
 };
 
 /*
+ * The names of a list of global names, so that one is found without walking
+ * the list: a hash table that is probed from the name's hash to a free slot
+ * (one whose name is NULL), at most half full (slots NULL while it has no
+ * name; mask + 1 slots).  It lives in the arena with the list.
+ */
+struct js_name_slot {
+	const uint16_t *name;
+	size_t length;
+};
+
+/* The table and how many names it holds. */
+struct js_name_set {
+	struct js_name_slot *slots;
+	uint32_t count;
+	uint32_t mask;
+};
+
+/*
  * What the scope pass learned of one function (or of the program): its
  * scopes, the declarations to hoist, and whether it needs an environment.
  */
@@ -263,6 +302,9 @@ struct js_function_info {
 	struct js_global_name *global_vars;
 	struct js_global_name *global_vars_last;
 	struct js_global_lexical *global_lexicals;
+	/* The names of the two lists. */
+	struct js_name_set var_names;
+	struct js_name_set lexical_names;
 	struct js_node *rest;
 	struct js_node *class_node;
 	/* A class's constructor: the function that defines the instance fields (NULL without any). */
@@ -380,7 +422,11 @@ struct js_function_compiler {
 	struct js_label_name *pending_labels;
 	struct js_finally *finally;
 	uint32_t finally_depth;
+	/* Whether the code being written is strict: the function's own strictness, or a class's inside a sloppy function. */
+	int strict;
 	int released;
+	/* The first parameter whose names have no value yet while the prologue binds the parameters, or NULL. */
+	const struct js_node *pending_parameter;
 };
 
 /*
@@ -406,6 +452,9 @@ struct js_compiler {
 	int browser;
 	int builtin;
 	int has_with;
+	/* How many functions and direct evals the scope pass has met. */
+	uint32_t functions_seen;
+	uint32_t evals_seen;
 	/* Compiling so that a function that can be becomes a stub (a code unit its first call compiles): lazy, and with lazy_all each one that can, even where it is likely called at once. */
 	int lazy;
 	int lazy_all;
@@ -438,20 +487,23 @@ void js_compile_check_stack(struct js_compiler *compiler, const struct js_node *
 struct js_node **js_operator_chain(struct wb_arena *arena, struct js_node *node, size_t *count);
 
 /* Naming anonymous functions (infer.c): the names a call stack shows for them, kept in their nodes. */
-void js_infer_names(struct wb_arena *arena, const void *stack_start, struct js_node *node, const struct js_node *class_node, const uint16_t *name, size_t name_length);
+void js_infer_names(struct vm_heap *heap, struct wb_arena *arena, const void *stack_start, struct js_node *node, const struct js_node *class_node, const uint16_t *name, size_t name_length);
 const uint16_t *js_function_inferred_name(const struct js_node *node, size_t *length);
 
-/* A BigInt literal's decimal numeral, its property key (compile_expr.c). */
-const uint16_t *js_bigint_numeral(struct wb_arena *arena, const struct js_node *node, size_t *length);
+/* A BigInt literal's decimal numeral, its property key (compile_expr.c); NULL with ENOMEM or VM_TERMINATED. */
+const uint16_t *js_bigint_numeral(struct vm_heap *heap, struct wb_arena *arena, const struct js_node *node, size_t *length, int *error);
 
 /* The scope pass (scope.c). */
 struct js_function_info *js_scope_analyze(struct js_compiler *compiler, struct js_node *program);
 int js_scope_has_env_kind(const struct js_scope *scope);
 int js_scope_passes_env(const struct js_scope *scope);
 struct js_binding *js_scope_resolve(const struct js_function_compiler *fc, const uint16_t *name, size_t length, uint32_t *hops);
+int js_scope_parameter_pending(const struct js_function_compiler *fc, const struct js_binding *binding, const uint16_t *name, size_t length);
 struct js_binding *js_scope_resolve_var(const struct js_function_compiler *fc, const uint16_t *name, size_t length, uint32_t *hops);
 struct js_binding *js_scope_with(const struct js_function_compiler *fc, const uint16_t *name, size_t length, uint32_t index, uint32_t *hops);
 int js_is_direct_eval(const struct js_node *node);
+/* Tells whether a binding is a late parameter of a function around the running one, whose value may not be there yet. */
+int js_scope_binding_late(const struct js_function_compiler *fc, const struct js_binding *binding, const uint16_t *name, size_t length);
 uint32_t js_eval_record(struct js_function_compiler *fc, const struct js_node *call);
 int js_vars_are_global(const struct js_function_info *info);
 struct js_binding *js_scope_find(const struct js_scope *scope, const uint16_t *name, size_t length);
@@ -488,6 +540,7 @@ void js_load_value(struct js_function_compiler *fc, uint32_t target, vm_value va
 uint32_t js_temp(struct js_function_compiler *fc);
 struct vm_code *js_emit_finish(struct js_function_compiler *fc, const uint16_t *name, size_t name_length, uint32_t flags);
 struct vm_string *js_emit_source(struct js_compiler *compiler);
+struct vm_string *js_emit_name(struct js_compiler *compiler, const uint16_t *name, size_t name_length);
 struct vm_string *js_emit_inferred_name(struct js_compiler *compiler, const struct js_node *node, size_t name_length);
 
 /* Functions and statements (compile.c). */
@@ -509,6 +562,8 @@ void js_bind_pattern(struct js_function_compiler *fc, struct js_node *target, ui
 void js_compile_class(struct js_function_compiler *fc, struct js_node *node, uint32_t target, const uint16_t *name, size_t length);
 void js_compile_fields(struct js_function_compiler *fc, struct js_node *class_node, int statics);
 void js_compile_field_init_call(struct js_function_compiler *fc, uint32_t object);
+/* Puts the this of a constructor whose arrow functions call super(...) in its frame, before an instruction that reads it there. */
+void js_sync_this(struct js_function_compiler *fc);
 void js_scope_enter(struct js_function_compiler *fc, struct js_scope *scope, struct js_scope **saved_scope, uint32_t *saved_env);
 void js_scope_leave(struct js_function_compiler *fc, struct js_scope *saved_scope, uint32_t saved_env);
 const uint16_t *js_private_name(struct js_compiler *compiler, struct js_node *node, size_t *length);

@@ -41,6 +41,12 @@
 /* The highest LUN a Bulk-Only device may report (a 4-bit field of the CBW). */
 #define USB_MASS_STORAGE_LUN_MAX	15U
 
+/*
+ * The room for the serial number string, NUL included.  It is wider than the
+ * disk's field so that a long serial is cut there rather than refused.
+ */
+#define USB_STORAGE_SERIAL_MAX		128U
+
 #define BOT_CBW_SIGNATURE		0x43425355U
 #define BOT_CSW_SIGNATURE		0x53425355U
 #define BOT_DIRECTION_IN		0x80U
@@ -56,6 +62,9 @@
 #define BOT_FLUSH_TIMEOUT_MS		60000U
 #define STORAGE_CONTROL_POLL_MS		1000U
 #define STORAGE_CONTROL_STOP_MS		20000U
+
+/* How many times a partition table that cannot be read is tried. */
+#define STORAGE_TABLE_TRIES		3U
 
 #define SCSI_TEST_UNIT_READY		0x00U
 #define SCSI_REQUEST_SENSE		0x03U
@@ -135,6 +144,10 @@ struct usb_storage {
 	struct thread *control_worker;
 	volatile unsigned control_ready;
 	volatile unsigned control_stopping;
+	/* The answer to INQUIRY of the last successful probe, which names the disk. */
+	uint8_t inquiry[36];
+	/* The device's serial number string, "" when it has none or cannot be read; read once at attach. */
+	char serial[USB_STORAGE_SERIAL_MAX];
 	uint32_t next_tag;
 	uint32_t block_size;
 	size_t transfer_size;
@@ -152,12 +165,15 @@ struct usb_storage {
 	uint8_t dpofua;
 	int flush_error;
 	int transport_error;
+	/* The error of the last command that could not be sent, or 0, and how often it came again. */
+	int unsent_error;
+	unsigned unsent_repeats;
 	enum storage_media_state media_state;
 	struct drv_usb_scsi_sense last_sense;
 	unsigned media_retired;
 	/*
-	 * Set when a disk is published and its partition table has not been
-	 * read yet; the control worker reads it and clears this.
+	 * How many more times the reading of the published disk's partition
+	 * table may fail; the control worker reads it and sets this to 0.
 	 */
 	unsigned partitions_pending;
 	uint64_t command_deadline;
@@ -208,6 +224,8 @@ static int storage_transfer_reserve(struct usb_storage *storage);
 static void storage_urbs_free(struct usb_storage *storage);
 static int bot_reset(struct usb_storage *storage);
 static unsigned bot_stage_timeout(const void *cdb, size_t cdb_length);
+static void storage_unsent(struct usb_storage *storage, int error, size_t actual);
+static void storage_sent(struct usb_storage *storage);
 static int bot_command_locked(struct usb_storage *storage, const void *cdb, size_t cdb_length, void *buffer, size_t length, int input, size_t *transferred, int *command_failed, int report_command_failed);
 static int request_sense_locked(struct usb_storage *storage, struct drv_usb_scsi_sense *decoded);
 static int storage_reconfigure_locked(struct usb_storage *storage);
@@ -219,6 +237,7 @@ static const char *flush_policy_name(enum drv_usb_scsi_flush_policy policy);
 static void scsi_configure_flush_policy(struct usb_storage *storage);
 static int scsi_probe(struct usb_storage *storage, int *medium_absent);
 static int storage_probe_luns(struct usb_storage *storage, int *medium_absent);
+static void storage_read_serial(struct usb_storage *storage);
 static int storage_submit(struct disk *disk, struct bio *bio);
 static void storage_sched_enter(struct usb_storage *storage, int is_read);
 static void storage_sched_granted(struct usb_storage *storage, int is_read);
@@ -757,6 +776,47 @@ bot_stage_timeout(
 	return BOT_TIMEOUT_MS;
 }
 
+/*
+ * Says that a command could not be sent.  A device that is gone refuses every
+ * command the same way, so what comes again is only counted.
+ */
+static void
+storage_unsent(
+	struct usb_storage *storage,
+	int error,
+	size_t actual)
+{
+	/* The same error as the last time is said already. */
+	if (error != 0 && error == storage->unsent_error) {
+		storage->unsent_repeats++;
+		return;
+	}
+
+	/* Says how often the last one came, then what is new. */
+	storage_sent(storage);
+	storage->unsent_error = error;
+	kern_logf("usb-storage: BOT CBW error=%d actual=%u expected=%u\n",
+		  error,
+		  (unsigned)actual,
+		  (unsigned)sizeof(struct bot_cbw));
+}
+
+/* Ends a run of commands that could not be sent, and says how long it was. */
+static void
+storage_sent(
+	struct usb_storage *storage)
+{
+	/* One that did not come again was said whole. */
+	if (storage->unsent_repeats != 0) {
+		kern_logf("usb-storage: BOT CBW error=%d came %u more times\n",
+			  storage->unsent_error,
+			  storage->unsent_repeats);
+	}
+
+	storage->unsent_error = 0;
+	storage->unsent_repeats = 0;
+}
+
 static int
 bot_command_locked(
 	struct usb_storage *storage,
@@ -839,11 +899,12 @@ bot_command_locked(
 	error = storage_bulk(storage, storage->bulk_out, &cbw, sizeof(cbw),
 			     stage_timeout, &actual, NULL);
 	if (error != 0 || actual != sizeof(cbw)) {
-		kern_logf(
-			"usb-storage: BOT CBW error=%d actual=%u expected=%u\n",
-			error, (unsigned)actual, (unsigned)sizeof(cbw));
+		storage_unsent(storage, error, actual);
 		goto transport_error;
 	}
+
+	/* The device takes commands again. */
+	storage_sent(storage);
 
 	/* Checks the current data length. */
 	if (length != 0) {
@@ -1104,6 +1165,9 @@ bot_command_sense_locked(
 	struct drv_usb_scsi_sense local_sense;
 	enum drv_usb_scsi_recovery action;
 	unsigned reset_done = 0, ua_retried = 0, mode_retried = 0;
+	unsigned deferred_retried = 0;
+	uint64_t retry_now;
+	int retry;
 	uint8_t retry_cdb[16];
 	int command_failed, error;
 	int lost;
@@ -1213,6 +1277,20 @@ bot_command_sense_locked(
 			}
 
 			continue;
+		}
+
+		/*
+		 * Retries once when a deferred sense interrupted an eligible
+		 * command and the command deadline has not expired.
+		 */
+		if (action == DRV_USB_SCSI_RECOVERY_NONE &&
+		    deferred_retried == 0) {
+			retry_now = clock_ticks();
+			retry = drv_usb_scsi_deferred_retry_allowed(sense, retry_cdb[0]);
+			if (retry && retry_now < storage->command_deadline) {
+				deferred_retried = 1;
+				continue;
+			}
 		}
 
 		/*
@@ -1531,8 +1609,30 @@ scsi_probe(
 	storage->block_count = (uint64_t)last_block + 1U;
 	scsi_configure_flush_policy(storage);
 
+	/* Keeps the INQUIRY answer of this probe, which names the disk published next. */
+	kern_memcpy(storage->inquiry, inquiry, sizeof(storage->inquiry));
+
 	/* Succeeded. */
 	return 0;
+}
+
+/* Reads the device's serial number string, leaving it empty when there is none or the read fails. */
+static void
+storage_read_serial(
+	struct usb_storage *storage)
+{
+	const struct drv_usb_device_descriptor *descriptor;
+	int error;
+
+	/* A device without a serial number names no string. */
+	descriptor = drv_usb_device_descriptor(storage->device);
+	if (descriptor == NULL || descriptor->serial_string == 0U)
+		return;
+
+	/* A string that cannot be read leaves the name empty; the disk works without it. */
+	error = drv_usb_device_get_string(storage->device, descriptor->serial_string, 0U, storage->serial, sizeof(storage->serial));
+	if (error != 0)
+		storage->serial[0] = '\0';
 }
 
 /*
@@ -2013,6 +2113,7 @@ static int
 storage_publish_disk(
 	struct usb_storage *storage)
 {
+	struct disk_identity identity;
 	struct disk *disk;
 	int error;
 
@@ -2087,6 +2188,16 @@ storage_publish_disk(
 
 	/* hw.diskstats lists it as a USB mass storage disk. */
 	disk_set_stats_kind(disk, DISK_STATS_KIND_USB);
+
+	/* Names the disk with its INQUIRY vendor and product and the device's serial number. */
+	kern_memset(&identity, 0, sizeof(identity));
+	identity.vendor = storage->inquiry + 8;
+	identity.vendor_length = 8U;
+	identity.model = storage->inquiry + 16;
+	identity.model_length = 16U;
+	identity.serial = storage->serial;
+	identity.serial_length = kern_strlen(storage->serial);
+	disk_set_identity(disk, &identity);
 
 	/* Checks the operation status. */
 	error = disk_create(disk);
@@ -2200,6 +2311,13 @@ storage_refresh_partitions(
 	 */
 	if (error == EINVAL || error == EOPNOTSUPP)
 		return 0;
+
+	/* A disk in use or a lack of memory passes; another failure is the medium's, and is not tried for ever. */
+	if (error != 0 && error != EBUSY && error != ENOMEM) {
+		storage->partitions_pending--;
+		if (storage->partitions_pending == 0)
+			kern_logf("usb-storage: %s: the partition table could not be read (%d)\n", storage->disk->d_name, error);
+	}
 
 	/* Reports the failure. */
 	if (error != 0)
@@ -2317,7 +2435,7 @@ storage_control_step(
 		if (error != 0)
 			storage->media_state = STORAGE_REVALIDATE;
 		else
-			storage->partitions_pending = 1;
+			storage->partitions_pending = STORAGE_TABLE_TRIES;
 	}
 
 	mutex_unlock(&storage->lock);
@@ -2499,6 +2617,9 @@ storage_attach(
 	/* Every probe pass tries LUN 0 up to this one. */
 	storage->maximum_lun = maximum_lun;
 
+	/* Reads the serial number once, here on the attach thread, for the names of the disks. */
+	storage_read_serial(storage);
+
 	/* Says that the medium is looked for on every LUN. */
 	if (maximum_lun != 0) {
 		kern_logf("usb-storage: %u LUNs; probing each for a medium\n",
@@ -2532,7 +2653,7 @@ storage_attach(
 		 * scan of the disks is over.  Until this, a hot-plugged
 		 * stick with a table never got its partitions.
 		 */
-		storage->partitions_pending = 1;
+		storage->partitions_pending = STORAGE_TABLE_TRIES;
 	}
 
 	(void)drv_usb_interface_set_driver_data(interface, storage);
@@ -2673,6 +2794,10 @@ storage_detach(
 	error = storage_control_stop(storage);
 	if (error != 0)
 		return error;
+
+	/* Says how many commands were refused; none is sent after this. */
+	storage_sent(storage);
+
 	storage_urbs_free(storage);
 	kern_free(storage);
 

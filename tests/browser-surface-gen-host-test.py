@@ -174,20 +174,20 @@ def main():
 	# Maker 2, Tools 3, PlainAlias 4, Slide 5, Entry 6); Plain's members come first (5), then Kid's (1), Maker's (3), Tools' (1).
 	inc = accepts("the small table", CHROME, EXPOSE)
 	for line in (
-		'\t{ "size", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_LONG, 0, 0, 0.0, NULL, NULL, NULL },',
-		'\t{ "name", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_DOMSTRING, 0, 0, 0.0, NULL, NULL, NULL },',
-		'\t{ "go", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 2, 0.0, NULL, NULL, NULL },',
-		'\t{ "@@iterator", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_ITERATOR, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },',
-		'\t{ "when", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_DOUBLE, 1, 0, 0.0, NULL, NULL, NULL },',
-		'\t{ "onx", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_EVENT_HANDLER, 1, 0, 0.0, NULL, NULL, NULL },',
-		'\t{ "amount", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNSIGNED_LONG_LONG, 0, 0, 0.0, NULL, NULL, NULL },',
-		'\t{ "other", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 1, 0, 0.0, NULL, NULL, NULL },',
-		'\t{ "style", SURFACE_ATTRIBUTE_FORWARD, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, "cssText", NULL, NULL },',
-		'\t{ "LIMIT", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 7.0, NULL, NULL, NULL },',
-		'\t{ "value", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_DOUBLE, 0, 0, 0.0, NULL, maker_value, NULL },',
-		'\t{ "from", SURFACE_STATIC_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 1, 0.0, NULL, maker_from, NULL },',
-		'\t{ "ZERO", SURFACE_STATIC_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },',
-		'\t{ "make", SURFACE_STATIC_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, tools_make, NULL },',
+		'\t{ "size", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_LONG, 0, 0, 0, 0.0, NULL, NULL, NULL },',
+		'\t{ "name", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_DOMSTRING, 0, 0, 0, 0.0, NULL, NULL, NULL },',
+		'\t{ "go", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 2, 0.0, NULL, NULL, NULL },',
+		'\t{ "@@iterator", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_ITERATOR, SURFACE_IDL_NONE, 0, 0, 0, 0.0, NULL, NULL, NULL },',
+		'\t{ "when", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_DOUBLE, 1, 0, 0, 0.0, NULL, NULL, NULL },',
+		'\t{ "onx", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_EVENT_HANDLER, 1, 0, 0, 0.0, NULL, NULL, NULL },',
+		'\t{ "amount", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNSIGNED_LONG_LONG, 0, 0, 0, 0.0, NULL, NULL, NULL },',
+		'\t{ "other", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 1, 0, 0, 0.0, NULL, NULL, NULL },',
+		'\t{ "style", SURFACE_ATTRIBUTE_FORWARD, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0, 0.0, "cssText", NULL, NULL },',
+		'\t{ "LIMIT", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0, 7.0, NULL, NULL, NULL },',
+		'\t{ "value", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_DOUBLE, 0, 0, 0, 0.0, NULL, maker_value, NULL },',
+		'\t{ "from", SURFACE_STATIC_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 1, 0.0, NULL, maker_from, NULL },',
+		'\t{ "ZERO", SURFACE_STATIC_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0, 0.0, NULL, NULL, NULL },',
+		'\t{ "make", SURFACE_STATIC_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0, 0.0, NULL, tools_make, NULL },',
 		'\t{ "Plain", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, '
 		'SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 0, 9 }, /* 0 */',
 		'\t{ "Kid", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_SURFACE, 0, '
@@ -280,9 +280,21 @@ def main():
 	# A read-only attribute with a setter that forwards: it takes a getter only, and must have a setter in the observation.
 	refuses("a forwarding attribute with a setter function", CHROME, EXPOSE + "M\tCSSMarginRule\tstyle\tnative:get_style,set_style\n", "setter")
 	inc = accepts("a forwarding attribute with a getter", CHROME, EXPOSE + "M\tCSSMarginRule\tstyle\tnative:get_style\n")
-	check('"style", SURFACE_ATTRIBUTE_FORWARD, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, "cssText", get_style, NULL' in inc,
+	check('"style", SURFACE_ATTRIBUTE_FORWARD, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0, 0.0, "cssText", get_style, NULL' in inc,
 	      "a forwarding attribute is not written with its getter and the name it forwards to")
 	refuses("a forwarding attribute that has no setter in the observation", CHROME.replace("style\tattr-rw", "style\tattr"), EXPOSE, "forwards")
+	# A value iterable (an interface with a length attribute) takes the realm's Array.prototype methods.
+	iterable_chrome = CHROME.replace("P\tDot\tconstructor\top\t0\t-", "P\tDot\tconstructor\top\t0\t-\nP\tDot\tlength\tattr\t-\tunsigned long\n"
+	                                 "P\tDot\tentries\top\t0\t-\nP\tDot\t@@iterator\top\t0\t-")
+	iterable = EXPOSE + "M\tDot\tlength\tnative:dot_length\nM\tDot\tentries\tarray\nM\tDot\t@@iterator\tarray\n"
+	inc = accepts("a value iterable's array members", iterable_chrome, iterable)
+	check('{ "entries", SURFACE_OPERATION, SURFACE_ARRAY, SURFACE_SYMBOL_NONE,' in inc and
+	      '{ "@@iterator", SURFACE_OPERATION, SURFACE_ARRAY, SURFACE_SYMBOL_ITERATOR,' in inc, "an array member is not written as one")
+	refuses("array for an interface with no length", iterable_chrome.replace("P\tDot\tlength\tattr\t-\tunsigned long\n", ""),
+	        iterable.replace("M\tDot\tlength\tnative:dot_length\n", ""), "value iterable")
+	refuses("array for a member that is no operation", iterable_chrome, iterable.replace("native:dot_length", "array"), "array is for the operations")
+	refuses("rule 2: a value iterable's @@iterator has no M row", iterable_chrome, iterable.replace("M\tDot\t@@iterator\tarray\n", ""), "rule 2")
+
 	# Other inputs that are wrong.
 	refuses("an X row of a name that is not observed", CHROME, EXPOSE + "X\tNowhere\tlazy\tillegal\tnone\nR\tNowhere\tobject\n", "not a G row")
 	refuses("an interface with no R row", CHROME, EXPOSE.replace("R\tPlain\tobject\n", ""), "no R row")
@@ -321,7 +333,7 @@ P  SubNote  constructor  op  1  -
 	events = EXPOSE + ("X\tNote\tlazy\tevent:Event\twrap\nR\tNote\tbind:BIND_EVENT\nM\tNote\tabout\tnative:note_get\n"
 	                   "X\tSubNote\tlazy\tevent:Note\twrap\nR\tSubNote\tsurface:Note\n")
 	inc = accepts("rule 12: events built on Event and on an event of the table", events_chrome, events, internal=events_internal)
-	check('"about", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_ELEMENT, 1, 0, 0.0, NULL, note_get, NULL' in inc,
+	check('"about", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_ELEMENT, 1, 0, 0, 0.0, NULL, note_get, NULL' in inc,
 	      "an Element attribute is not written with its type")
 	check('SURFACE_CONSTRUCT_EVENT, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_SURFACE' in inc and 'NULL, "Note",' in inc,
 	      "an event built on a table interface is not written with its parent's name")
@@ -346,21 +358,28 @@ P  SubNote  constructor  op  1  -
 	refuses("a script group that names the global object", CHROME, scripted, "window", files={"surface-js/tools.js": "({ make: function () { return window; } })\n"})
 	inc = accepts("a script group", CHROME, scripted, files={"surface-js/tools.js": "({ make: function () { return 1; } })\n"})
 	check("#define SURFACE_GROUP_COUNT 1" in inc and '\t"tools",' in inc and
-	      '\t{ "make", SURFACE_STATIC_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },' in inc and
+	      '\t{ "make", SURFACE_STATIC_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 1, 0, 0.0, NULL, NULL, NULL },' in inc and
 	      "SURFACE_PARENT_OBJECT, 1, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 13, 1 }, /* 3 */" in inc, "a script group is not written as group 1")
-	refuses("two script groups in one interface", CHROME, scripted.replace("M\tMaker\tvalue\tnative:maker_value", "M\tMaker\tvalue\tscript:other").replace("X\tMaker\tlazy\tnative:make_maker", "X\tMaker\tlazy\tscript:tools"), "group",
-	        files={"surface-js/tools.js": "({})\n", "surface-js/other.js": "({})\n"})
+	# A member may be of another group than the one its interface's constructor uses.
+	mixed = scripted.replace("M\tMaker\tvalue\tnative:maker_value", "M\tMaker\tvalue\tscript:other").replace("X\tMaker\tlazy\tnative:make_maker",
+	                                                                                                "X\tMaker\tlazy\tscript:tools")
+	inc = accepts("two script groups in one interface", CHROME, mixed, files={"surface-js/tools.js": "({})\n", "surface-js/other.js": "({})\n"})
+	check('{ "value", SURFACE_ATTRIBUTE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_DOUBLE, 0, 1, ' in inc and
+	      "SURFACE_CONSTRUCT_SCRIPT, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 2, " in inc,
+	      "a member and a constructor of two groups are not written with their groups")
 
-	# Every interface's group number is one of the groups the table names, and the highest of them is the count.
+	# Every group number of a member or an interface is one of the groups the table names, and the highest of them is the count.
 	two = scripted.replace("M\tMaker\tvalue\tnative:maker_value", "M\tMaker\tvalue\tscript:alpha")
 	for groups, expose, files, names in (
 			(1, scripted, {"surface-js/tools.js": "({})\n"}, '\t"tools",\n};'),
 			(2, two, {"surface-js/tools.js": "({})\n", "surface-js/alpha.js": "({})\n"}, '\t"alpha",\n\t"tools",\n};')):
 		inc = accepts("%d script groups" % groups, CHROME, expose, files=files)
+		members = inc[inc.find("surface_members[] = {"):inc.find("surface_interfaces[] = {")]
 		interfaces = inc[inc.find("surface_interfaces[] = {"):inc.find("surface_svg_tags[]")]
-		numbers = [int(n) for n in re.findall(r'^\t\{ "\w+", \w+, \w+, \w+, \w+, \w+, (\d+), ', interfaces, re.MULTILINE)]
+		numbers = [int(n) for n in re.findall(r'^\t\{ "[^"]+", \w+, \w+, \w+, \w+, \d+, (\d+), ', members, re.MULTILINE)]
+		numbers += [int(n) for n in re.findall(r'^\t\{ "\w+", \w+, \w+, \w+, \w+, \w+, (\d+), ', interfaces, re.MULTILINE)]
 		check(("#define SURFACE_GROUP_COUNT %d\n" % groups) in inc and names in inc and max(numbers, default=0) == groups,
-		      "%d script groups: the count, the names or the interfaces' numbers %r differ" % (groups, numbers))
+		      "%d script groups: the count, the names or the numbers %r differ" % (groups, numbers))
 
 	# The committed table: the inputs write it again byte for byte, and a C compiler takes it.
 	status = subprocess.run(["/usr/bin/python3", "-I", TOOL, "--check"], capture_output=True, text=True, timeout=60)

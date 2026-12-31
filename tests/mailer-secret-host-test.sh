@@ -44,9 +44,10 @@ sh "$ROOT/tests/accountd-fake.sh" "$RUN/fake-bin" > "$RUN/fake-build.log"
 
 # 1. Scripted kl_secret_* fakes + wrapped read() for mid-read EIO.
 # shellcheck disable=SC2086
-"$CC" $ASAN_FLAGS -DTEST_MODE_FAKE -Wl,--wrap=read \
+"$CC" $ASAN_FLAGS -DTEST_MODE_FAKE -Wl,--wrap=read,--wrap=unlink,--wrap=fsync \
 	"$ROOT/tests/mailer-secret-host-test.c" \
-	"$MAILER/secret.c" "$MAILER/account.c" "$MAILER/store.c" \
+	"$MAILER/secret.c" "$MAILER/account.c" "$MAILER/store.c" "$MAILER/shown.c" "$MAILER/outbox.c" "$KEILAND/translate.c" "$ROOT/userland/desktop/libonline/words.c" \
+	"$ROOT/userland/desktop/libonline/json.c" "$ROOT/userland/desktop/mediastorage/json.c" \
 	-o "$RUN/fake/test"
 
 for scenario in \
@@ -55,7 +56,7 @@ for scenario in \
 	legacy-midread-eio unread-trust-pin short-circuit-16 unread-remove-one \
 	forget forget-legacy-unwritable save-legacy-unwritable address-255 \
 	interrupted-move retry-unwritable-legacy save-continue-on-error \
-	two-windows-empty-save; do
+	two-windows-empty-save removal-stopped tidy; do
 	scen_dir="$RUN/fake/$scenario"
 	mkdir -p "$scen_dir"
 	log="$scen_dir/run.log"
@@ -72,14 +73,17 @@ for scenario in \
 done
 
 # 2. End-to-end with real libkeiland kl_secret_* and accountd-fake.
-# pipe2 and thread naming need _GNU_SOURCE on Linux host.
+# pipe2, thread naming and SO_PEERCRED need _GNU_SOURCE on Linux host.
 # shellcheck disable=SC2086
 "$CC" $ASAN_FLAGS -D_GNU_SOURCE -c "$KEILAND/platform/platform-posix.c" -o "$RUN/d/platform-posix.o"
 # shellcheck disable=SC2086
+"$CC" $ASAN_FLAGS -D_GNU_SOURCE -c "$KEILAND/online-account/connection.c" -o "$RUN/d/connection.o"
+# shellcheck disable=SC2086
 "$CC" $ASAN_FLAGS -DTEST_MODE_DAEMON -pthread \
 	"$ROOT/tests/mailer-secret-host-test.c" \
-	"$MAILER/secret.c" "$MAILER/account.c" "$MAILER/store.c" \
-	"$KEILAND/online-account/secret.c" "$KEILAND/online-account/connection.c" \
+	"$MAILER/secret.c" "$MAILER/account.c" "$MAILER/store.c" "$MAILER/shown.c" "$MAILER/outbox.c" "$KEILAND/translate.c" "$ROOT/userland/desktop/libonline/words.c" \
+	"$ROOT/userland/desktop/libonline/json.c" "$ROOT/userland/desktop/mediastorage/json.c" \
+	"$KEILAND/online-account/secret.c" "$RUN/d/connection.o" \
 	"$KEILAND/online-account/answer.c" "$KEILAND/online-account/online-account.c" \
 	"$ROOT/userland/desktop/accountd/protocol.c" "$RUN/d/platform-posix.o" \
 	-o "$RUN/d/test"
@@ -135,13 +139,20 @@ fi
 # shellcheck disable=SC2086
 "$CC" $ASAN_FLAGS $MAIN_EXTRA_FLAGS -DTEST_MODE_MAIN -I"$MAILER" \
 	"$ROOT/tests/mailer-secret-host-test.c" \
-	"$MAILER/secret.c" "$MAILER/account.c" "$MAILER/store.c" \
+	"$MAILER/secret.c" "$MAILER/account.c" "$MAILER/store.c" "$MAILER/shown.c" "$MAILER/outbox.c" "$KEILAND/translate.c" \
+	"$ROOT/tests/mailer-feed-absent.c" "$ROOT/userland/desktop/libonline/words.c" \
+	"$ROOT/userland/desktop/libonline/json.c" "$ROOT/userland/desktop/mediastorage/json.c" \
 	-o "$RUN/main/test"
 
 for scenario in \
 	main-signed-in-save-fail main-edited-save-fail \
 	main-remove-erase-fail main-missing-password-status \
-	main-unread-auto-retry main-refresh-uses-job-password; do
+	main-unread-auto-retry main-refresh-uses-job-password \
+	main-retry-queue-fail main-remove-save-fail main-forget-after-save \
+	main-forget-address-used main-settings-save-fail \
+	main-status-selected main-status-first main-status-retry \
+	main-status-words main-status-form main-status-failed \
+	main-online-account; do
 	scen_dir="$RUN/main/$scenario"
 	mkdir -p "$scen_dir"
 	log="$scen_dir/run.log"

@@ -37,8 +37,8 @@ struct vm_private_page_slab;
 #define VM_PAGE_SLAB_SLOTS		32U
 #define VM_PRIVATE_PAGE_SLAB_SLOTS	24U
 #define VM_PRIVATE_PAGE_SLAB_FREE_MASK	((1U << VM_PRIVATE_PAGE_SLAB_SLOTS) - 1U)
-/* About two seconds of waiting for page-table memory, as for a frame. */
-#define VM_PAGE_MAP_RECLAIM_RETRIES	2000U
+/* How many times a fault reclaims for page-table memory before it reports the shortage. */
+#define VM_PAGE_MAP_RECLAIM_RETRIES	16U
 #define VM_PAGE_MAP_RESERVE_PAGES	4U
 
 /* The aligned group of pages one file fault maps from what is cached. */
@@ -152,10 +152,12 @@ void vm_page_unwire(struct vm_page *page);
 
 /*
  * Defined in vmspace-lock.c, the locked ranges of an address space.
- * vmspace_lock_covers() may be read with the metadata lock alone; destroy
- * takes the locks itself, and the others are called with both held.
+ * vmspace_lock_covers() and vmspace_lock_overlaps() may be read with the
+ * metadata lock alone; destroy takes the locks itself, and the others are
+ * called with both held.
  */
 int vmspace_lock_covers(const struct vmspace *vm, uintptr_t address);
+int vmspace_lock_overlaps(const struct vmspace *vm, uintptr_t start, uintptr_t end);
 int vmspace_lock_reserve_locked(struct vmspace *vm, uintptr_t start, uintptr_t end, struct vm_lock_range **spare);
 void vmspace_lock_forget_locked(struct vmspace *vm, uintptr_t start, uintptr_t end, struct vm_lock_range **spare);
 void vmspace_lock_destroy(struct vmspace *vm);

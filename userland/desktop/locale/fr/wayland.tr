@@ -3,101 +3,317 @@
 msg	Lock Screen	Verrouiller l'écran
 # userland/desktop/locale/wayland.keys:4, userland/desktop/wayland/power-dialog.c:634
 msg	Log Out	Se déconnecter
-# userland/desktop/locale/wayland.keys:7, userland/desktop/wayland/status-panel.c:1039
-msg	Network	Réseau
-# userland/desktop/locale/wayland.keys:8, userland/desktop/wayland/network.c:1132, userland/desktop/wayland/status-panel.c:1037
-msg	Wi-Fi	Wi-Fi
+# userland/desktop/locale/wayland.keys:6
+msg	Files	Fichiers
+# userland/desktop/locale/wayland.keys:7
+msg	Browser	Navigateur
+# userland/desktop/locale/wayland.keys:8
+msg	Mail	Courrier
 # userland/desktop/locale/wayland.keys:9
-msg	Ethernet	Ethernet
+msg	Calendar	Calendrier
 # userland/desktop/locale/wayland.keys:10
-msg	Interface	Interface
+msg	Phone	Téléphone
 # userland/desktop/locale/wayland.keys:11
-msg	Status	État
-# userland/desktop/locale/wayland.keys:12, userland/desktop/wayland/bluetooth-bar.c:943
-msg	Connected	Connecté
-# userland/desktop/locale/wayland.keys:13, userland/desktop/wayland/network.c:1324
-msg	Not connected	Non connecté
+msg	Notes	Notes
+# userland/desktop/locale/wayland.keys:12
+msg	Photos	Photos
+# userland/desktop/locale/wayland.keys:13
+msg	Music	Musique
 # userland/desktop/locale/wayland.keys:14
-msg	Network service not running	Service réseau non démarré
+msg	Text Editor	Éditeur de texte
 # userland/desktop/locale/wayland.keys:15
-msg	IPv4 address	Adresse IPv4
+msg	Remote Desktop	Bureau à distance
 # userland/desktop/locale/wayland.keys:16
-msg	Subnet mask	Masque de sous-réseau
+msg	Terminal	Terminal
 # userland/desktop/locale/wayland.keys:17
-msg	DNS	DNS
+msg	Remote Files	Fichiers distants
 # userland/desktop/locale/wayland.keys:18
-msg	MAC address	Adresse MAC
+msg	Calculator	Calculatrice
 # userland/desktop/locale/wayland.keys:19
-msg	MTU	MTU
+msg	Image Viewer	Visionneur d'images
 # userland/desktop/locale/wayland.keys:20
-msg	Signal	Signal
+msg	Video Player	Lecteur vidéo
 # userland/desktop/locale/wayland.keys:21
-msg	Received	Reçu
+msg	PDF Viewer	Visionneuse PDF
 # userland/desktop/locale/wayland.keys:22
-msg	Sent	Envoyé
-# userland/desktop/locale/wayland.keys:24
-msg	Looking for your security key...	Recherche de votre clé de sécurité...
-# userland/desktop/locale/wayland.keys:25
-msg	Insert your key	Insérez la clé
-# userland/desktop/locale/wayland.keys:26
-msg	Insert your key again	Insérez à nouveau la clé
-# userland/desktop/locale/wayland.keys:27
-msg	Insert your security key into a USB port.	Insérez votre clé de sécurité dans un port USB.
+msg	Installer	Installateur
+# userland/desktop/locale/wayland.keys:23
+msg	System Monitor	Moniteur système
+# userland/desktop/locale/wayland.keys:26, userland/desktop/wayland/status-panel.c:1112
+msg	Network	Réseau
+# userland/desktop/locale/wayland.keys:27, userland/desktop/wayland/network.c:1148, userland/desktop/wayland/status-panel.c:1110
+msg	Wi-Fi	Wi-Fi
 # userland/desktop/locale/wayland.keys:28
-msg	The key was removed. Insert it again to continue.	La clé a été retirée. Insérez-la à nouveau pour continuer.
+msg	Ethernet	Ethernet
 # userland/desktop/locale/wayland.keys:29
-msg	A security key is connected, but you do not have permission to use it on this computer. Ask the administrator.	Une clé de sécurité est branchée, mais vous n'avez pas l'autorisation de l'utiliser sur cet ordinateur. Demandez à l'administrateur.
+msg	Interface	Interface
 # userland/desktop/locale/wayland.keys:30
-msg	Touch your key	Touchez la clé
-# userland/desktop/locale/wayland.keys:31
-msg	Touch the key you want to use	Touchez la clé à utiliser
-# userland/desktop/locale/wayland.keys:32
-msg	Put a finger on its metal part or button.	Posez un doigt sur sa partie métallique ou son bouton.
+msg	Status	État
+# userland/desktop/locale/wayland.keys:31, userland/desktop/wayland/bluetooth-bar.c:970
+msg	Connected	Connecté
+# userland/desktop/locale/wayland.keys:32, userland/desktop/wayland/network.c:1362
+msg	Not connected	Non connecté
 # userland/desktop/locale/wayland.keys:33
-msg	You may need to touch it twice.	Il faudra peut-être la toucher deux fois.
+msg	Network service not running	Service réseau non démarré
 # userland/desktop/locale/wayland.keys:34
-msg	Enter your key's PIN	Saisissez le code PIN de la clé
+msg	IPv4 address	Adresse IPv4
 # userland/desktop/locale/wayland.keys:35
-msg	Checking the PIN...	Vérification du code PIN...
+msg	Subnet mask	Masque de sous-réseau
 # userland/desktop/locale/wayland.keys:36
-msg	Remove the key and insert it again	Retirez la clé et insérez-la à nouveau
+msg	DNS	DNS
 # userland/desktop/locale/wayland.keys:37
-msg	Too many wrong PINs.	Trop de codes PIN incorrects.
+msg	MAC address	Adresse MAC
 # userland/desktop/locale/wayland.keys:38
-msg	Insert another key	Insérez une autre clé
+msg	MTU	MTU
 # userland/desktop/locale/wayland.keys:39
-msg	This key is not registered with this site.	Cette clé n'est pas enregistrée auprès de ce site.
+msg	Signal	Signal
 # userland/desktop/locale/wayland.keys:40
-msg	Choose an account. The names come from the key.	Choisissez un compte. Les noms proviennent de la clé.
+msg	Received	Reçu
 # userland/desktop/locale/wayland.keys:41
-msg	This key is already registered with this site.	Cette clé est déjà enregistrée auprès de ce site.
-# userland/desktop/locale/wayland.keys:42
-msg	This key is locked after too many wrong PINs. It must be reset, which erases its registrations.	Cette clé est verrouillée après trop de codes PIN erronés. Elle doit être réinitialisée, ce qui efface ses enregistrements.
+msg	Sent	Envoyé
 # userland/desktop/locale/wayland.keys:43
-msg	This site needs a key with a PIN, and this key has none. Set one in Settings > Security Keys.	Ce site demande une clé avec un code PIN, et celle-ci n'en a pas. Définissez-en un dans Paramètres > Clés de sécurité.
+msg	Looking for your security key...	Recherche de votre clé de sécurité...
 # userland/desktop/locale/wayland.keys:44
-msg	This site needs a key with a PIN, and this key has none. Set one with "fidoctl set-pin".	Ce site demande une clé avec un code PIN, et celle-ci n'en a pas. Définissez-en un avec « fidoctl set-pin ».
+msg	Insert your key	Insérez la clé
 # userland/desktop/locale/wayland.keys:45
-msg	This key wants a new PIN before it can be used.	Cette clé exige un nouveau code PIN avant de pouvoir être utilisée.
+msg	Insert your key again	Insérez à nouveau la clé
 # userland/desktop/locale/wayland.keys:46
-msg	This key cannot be used for this request.	Cette clé ne peut pas être utilisée pour cette demande.
+msg	Insert your security key into a USB port.	Insérez votre clé de sécurité dans un port USB.
 # userland/desktop/locale/wayland.keys:47
-msg	This key has no room for another registration.	Cette clé n'a plus de place pour un autre enregistrement.
+msg	The key was removed. Insert it again to continue.	La clé a été retirée. Insérez-la à nouveau pour continuer.
 # userland/desktop/locale/wayland.keys:48
+msg	A security key is connected, but you do not have permission to use it on this computer. Ask the administrator.	Une clé de sécurité est branchée, mais vous n'avez pas l'autorisation de l'utiliser sur cet ordinateur. Demandez à l'administrateur.
+# userland/desktop/locale/wayland.keys:49
+msg	Touch your key	Touchez la clé
+# userland/desktop/locale/wayland.keys:50
+msg	Touch the key you want to use	Touchez la clé à utiliser
+# userland/desktop/locale/wayland.keys:51
+msg	Put a finger on its metal part or button.	Posez un doigt sur sa partie métallique ou son bouton.
+# userland/desktop/locale/wayland.keys:52
+msg	You may need to touch it twice.	Il faudra peut-être la toucher deux fois.
+# userland/desktop/locale/wayland.keys:53
+msg	Enter your key's PIN	Saisissez le code PIN de la clé
+# userland/desktop/locale/wayland.keys:54
+msg	Checking the PIN...	Vérification du code PIN...
+# userland/desktop/locale/wayland.keys:55
+msg	Remove the key and insert it again	Retirez la clé et insérez-la à nouveau
+# userland/desktop/locale/wayland.keys:56
+msg	Too many wrong PINs.	Trop de codes PIN incorrects.
+# userland/desktop/locale/wayland.keys:57
+msg	Insert another key	Insérez une autre clé
+# userland/desktop/locale/wayland.keys:58
+msg	This key is not registered with this site.	Cette clé n'est pas enregistrée auprès de ce site.
+# userland/desktop/locale/wayland.keys:59
+msg	Choose an account. The names come from the key.	Choisissez un compte. Les noms proviennent de la clé.
+# userland/desktop/locale/wayland.keys:60
+msg	This key is already registered with this site.	Cette clé est déjà enregistrée auprès de ce site.
+# userland/desktop/locale/wayland.keys:61
+msg	This key is locked after too many wrong PINs. It must be reset, which erases its registrations.	Cette clé est verrouillée après trop de codes PIN erronés. Elle doit être réinitialisée, ce qui efface ses enregistrements.
+# userland/desktop/locale/wayland.keys:62
+msg	This site needs a key with a PIN, and this key has none. Set one in Settings > Sign-in.	Ce site demande une clé avec un code PIN, et celle-ci n'en a pas. Définissez-en un dans Paramètres > Connexion.
+# userland/desktop/locale/wayland.keys:63
+msg	This site needs a key with a PIN, and this key has none. Set one with "fidoctl set-pin".	Ce site demande une clé avec un code PIN, et celle-ci n'en a pas. Définissez-en un avec « fidoctl set-pin ».
+# userland/desktop/locale/wayland.keys:64
+msg	This key wants a new PIN before it can be used.	Cette clé exige un nouveau code PIN avant de pouvoir être utilisée.
+# userland/desktop/locale/wayland.keys:65
+msg	This key cannot be used for this request.	Cette clé ne peut pas être utilisée pour cette demande.
+# userland/desktop/locale/wayland.keys:66
+msg	This key has no room for another registration.	Cette clé n'a plus de place pour un autre enregistrement.
+# userland/desktop/locale/wayland.keys:67
 msg	The security key could not be used.	La clé de sécurité n'a pas pu être utilisée.
-# userland/desktop/wayland/accounts.c:225
+# userland/desktop/locale/wayland.keys:69
+msg	The service gave an unexpected reply.	Le service a donné une réponse inattendue.
+# userland/desktop/locale/wayland.keys:70
+msg	Check the details and try again.	Vérifiez les détails et réessayez.
+# userland/desktop/locale/wayland.keys:71
+msg	This name cannot be used at the service.	Ce nom ne peut pas être utilisé sur le service.
+# userland/desktop/locale/wayland.keys:72
+msg	Rename it.	Renommez-le.
+# userland/desktop/locale/wayland.keys:73
+msg	The folder path and name are too long.	Le chemin du dossier et le nom sont trop longs.
+# userland/desktop/locale/wayland.keys:74
+msg	Shorten the name or move it to a higher folder.	Raccourcissez le nom ou déplacez-le dans un dossier plus haut.
+# userland/desktop/locale/wayland.keys:75
+msg	This is larger than the service allows.	C'est plus volumineux que ce que le service autorise.
+# userland/desktop/locale/wayland.keys:76
+msg	Split it or move it to a local folder.	Divisez-le ou déplacez-le dans un dossier local.
+# userland/desktop/locale/wayland.keys:77
+msg	Changes cannot be saved in this location.	Les modifications ne peuvent pas être enregistrées à cet emplacement.
+# userland/desktop/locale/wayland.keys:78
+msg	Move it to another folder.	Déplacez-le dans un autre dossier.
+# userland/desktop/locale/wayland.keys:79
+msg	The destination folder was deleted at the service.	Le dossier de destination a été supprimé sur le service.
+# userland/desktop/locale/wayland.keys:80
+msg	The file on this computer cannot be read.	Le fichier sur cet ordinateur ne peut pas être lu.
+# userland/desktop/locale/wayland.keys:81
+msg	Check the original file.	Vérifiez le fichier d'origine.
+# userland/desktop/locale/wayland.keys:82
+msg	This was also changed elsewhere.	Il a aussi été modifié ailleurs.
+# userland/desktop/locale/wayland.keys:83
+msg	Choose which version to keep.	Choisissez la version à conserver.
+# userland/desktop/locale/wayland.keys:84
+msg	An earlier change this depends on was discarded.	Une modification antérieure dont ceci dépend a été abandonnée.
+# userland/desktop/locale/wayland.keys:85
+msg	Try again or discard this change.	Réessayez ou abandonnez cette modification.
+# userland/desktop/locale/wayland.keys:86
+msg	This change was made while the account was removed.	Cette modification a été faite pendant que le compte était retiré.
+# userland/desktop/locale/wayland.keys:87
+msg	Choose whether to send or discard it.	Choisissez de l'envoyer ou de l'abandonner.
+# userland/desktop/locale/wayland.keys:88
+msg	It is not known whether it was sent.	On ne sait pas s'il a été envoyé.
+# userland/desktop/locale/wayland.keys:89
+msg	Check the service. Sending again may send it twice.	Vérifiez sur le service. Un nouvel envoi peut le doubler.
+# userland/desktop/locale/wayland.keys:90
+msg	The saved record is damaged.	L'enregistrement sauvegardé est endommagé.
+# userland/desktop/locale/wayland.keys:91
+msg	Check the contents and save again.	Vérifiez le contenu et enregistrez à nouveau.
+# userland/desktop/locale/wayland.keys:92
+msg	The address was refused.	L'adresse a été refusée.
+# userland/desktop/locale/wayland.keys:93
+msg	Check the address.	Vérifiez l'adresse.
+# userland/desktop/locale/wayland.keys:94
+msg	This occurrence cannot cross a neighboring one.	Cette occurrence ne peut pas dépasser une voisine.
+# userland/desktop/locale/wayland.keys:95
+msg	Choose another date or time.	Choisissez une autre date ou heure.
+# userland/desktop/locale/wayland.keys:96
+msg	This repeat rule cannot be used at the service.	Cette règle de répétition ne peut pas être utilisée sur le service.
+# userland/desktop/locale/wayland.keys:97
+msg	Change how it repeats.	Modifiez la répétition.
+# userland/desktop/locale/wayland.keys:98
+msg	You are not invited to this event.	Vous n'êtes pas invité à cet événement.
+# userland/desktop/locale/wayland.keys:99
+msg	Check with the organizer.	Contactez l'organisateur.
+# userland/desktop/locale/wayland.keys:100
+msg	The service will not share this file.	Le service ne partage pas ce fichier.
+# userland/desktop/locale/wayland.keys:101
+msg	Check it at the service.	Vérifiez-le sur le service.
+# userland/desktop/locale/wayland.keys:102
+msg	No progress for 5 minutes.	Aucune progression depuis 5 minutes.
+# userland/desktop/locale/wayland.keys:103
+msg	Sync will try again automatically. You can also start over.	La synchronisation réessaiera automatiquement. Vous pouvez aussi recommencer.
+# userland/desktop/locale/wayland.keys:104
+msg	Failed repeatedly.	Échecs répétés.
+# userland/desktop/locale/wayland.keys:105, userland/desktop/wayland/cloud-bar.c:2021
+msg	This item is still in use.	Cet élément est encore utilisé.
+# userland/desktop/locale/wayland.keys:106
+msg	Close the application using it to sync.	Fermez l'application qui l'utilise pour synchroniser.
+# userland/desktop/locale/wayland.keys:107
+msg	Another person has this open.	Une autre personne l'a ouvert.
+# userland/desktop/locale/wayland.keys:108
+msg	Sync will continue automatically once it is closed.	La synchronisation reprendra automatiquement après la fermeture.
+# userland/desktop/locale/wayland.keys:109, userland/desktop/wayland/cloud-bar.c:2025
+msg	This computer is out of storage.	Cet ordinateur n'a plus d'espace.
+# userland/desktop/locale/wayland.keys:110
+msg	Free up some space on this computer.	Libérez de l'espace sur cet ordinateur.
+# userland/desktop/locale/wayland.keys:111
+msg	The service is out of storage.	Le service n'a plus d'espace.
+# userland/desktop/locale/wayland.keys:112
+msg	Free up some space.	Libérez de l'espace.
+# userland/desktop/locale/wayland.keys:113
+msg	You need to sign in again.	Vous devez vous reconnecter.
+# userland/desktop/locale/wayland.keys:114
+msg	Sign in.	Connectez-vous.
+# userland/desktop/locale/wayland.keys:115
+msg	This cannot be used with this account.	Impossible avec ce compte.
+# userland/desktop/locale/wayland.keys:116
+msg	Check with your administrator.	Contactez votre administrateur.
+# userland/desktop/locale/wayland.keys:117
+msg	Offline.	Hors ligne.
+# userland/desktop/locale/wayland.keys:118
+msg	Sync will continue when connected.	La synchronisation reprendra à la connexion.
+# userland/desktop/locale/wayland.keys:119
+msg	This record was created by a newer version and cannot sync here.	Cet enregistrement a été créé par une version plus récente et ne peut pas être synchronisé ici.
+# userland/desktop/locale/wayland.keys:120
+msg	Update the system to continue. Nothing was erased.	Mettez le système à jour pour continuer. Rien n'a été effacé.
+# userland/desktop/locale/wayland.keys:121
+msg	A folder cannot be created in this location.	Impossible de créer un dossier à cet emplacement.
+# userland/desktop/locale/wayland.keys:122
+msg	Check Settings.	Vérifiez les réglages.
+# userland/desktop/locale/wayland.keys:123
+msg	~/Cloud is a link or a file, not a folder, so the cloud files cannot be shown.	~/Cloud est un lien ou un fichier, pas un dossier ; les fichiers du cloud ne peuvent pas être affichés.
+# userland/desktop/locale/wayland.keys:124
+msg	Rename it or move it to another folder.	Renommez-le ou déplacez-le dans un autre dossier.
+# userland/desktop/locale/wayland.keys:125
+msg	The folder ~/Cloud cannot be created or changed, so the cloud files cannot be shown.	Le dossier ~/Cloud ne peut pas être créé ou modifié ; les fichiers du cloud ne peuvent pas être affichés.
+# userland/desktop/locale/wayland.keys:126
+msg	Check the permissions of the home folder and of ~/Cloud.	Vérifiez les permissions du dossier personnel et de ~/Cloud.
+# userland/desktop/locale/wayland.keys:127
+msg	There are too many files, so only some are shown.	Il y a trop de fichiers, seuls certains sont affichés.
+# userland/desktop/locale/wayland.keys:128
+msg	The service is having trouble.	Le service rencontre des difficultés.
+# userland/desktop/locale/wayland.keys:129
+msg	Sync will try again automatically.	La synchronisation réessaiera automatiquement.
+# userland/desktop/locale/wayland.keys:131
+msg	Confirm it is you	Confirmez votre identité
+# userland/desktop/locale/wayland.keys:132
+msg	To change the PIN	Le code PIN va être modifié.
+# userland/desktop/locale/wayland.keys:133
+msg	To set the PIN	Le code PIN va être défini.
+# userland/desktop/locale/wayland.keys:134
+msg	To change the Secure PIN	Le Secure PIN va être modifié.
+# userland/desktop/locale/wayland.keys:135
+msg	To set up the Secure PIN	Le Secure PIN va être configuré.
+# userland/desktop/locale/wayland.keys:136
+msg	Choose four to six digits.	Choisissez de quatre à six chiffres.
+# userland/desktop/locale/wayland.keys:137
+msg	Choose four to six digits.\nThey take the place of the PIN you have now.	Choisissez de quatre à six chiffres.\nIls remplaceront le code PIN actuel.
+# userland/desktop/locale/wayland.keys:138
+msg	New PIN	Nouveau code PIN
+# userland/desktop/locale/wayland.keys:139
+msg	Type it once more.	Saisissez-le une nouvelle fois.
+# userland/desktop/locale/wayland.keys:140
+msg	The same again	À nouveau
+# userland/desktop/locale/wayland.keys:141
+msg	Choose a password. It is for SSH, the text screen, and when the PIN cannot be used.	Choisissez un mot de passe. Il sert pour SSH, l'écran texte et quand le code PIN est inutilisable.
+# userland/desktop/locale/wayland.keys:142
+msg	New password	Nouveau mot de passe
+# userland/desktop/locale/wayland.keys:143
+msg	Setting up the security chip. This can take a few seconds...	Configuration de la puce de sécurité. Cela peut prendre quelques secondes...
+# userland/desktop/locale/wayland.keys:144
+msg	Setting the PIN...	Définition du code PIN...
+# userland/desktop/locale/wayland.keys:145
+msg	Recovery code	Secours
+# userland/desktop/locale/wayland.keys:146, userland/desktop/wayland/greeter.c:3265
+msg	Secure PIN	Secure PIN
+# userland/desktop/locale/wayland.keys:147
+msg	Set up the PIN	Configurer le code PIN
+# userland/desktop/locale/wayland.keys:148
+msg	Set up the Secure PIN	Configurer le Secure PIN
+# userland/desktop/locale/wayland.keys:149
+msg	Too many wrong PINs. Use your password.	Trop de codes PIN incorrects. Utilisez votre mot de passe.
+# userland/desktop/locale/wayland.keys:150
+msg	Too many wrong PINs. Try again in 5 minutes.	Trop de codes PIN incorrects. Réessayez dans 5 minutes.
+# userland/desktop/locale/wayland.keys:151
+msg	The Secure PIN cannot be used now. Use your password.	Le Secure PIN ne peut pas être utilisé pour le moment. Utilisez votre mot de passe.
+# userland/desktop/locale/wayland.keys:152
+msg	The Secure PIN cannot be used now. Use your recovery code.	Le Secure PIN ne peut pas être utilisé pour le moment. Utilisez votre code de secours.
+# userland/desktop/locale/wayland.keys:153
+msg	The Secure PIN cannot be used now. Use another way to sign in.	Le Secure PIN ne peut pas être utilisé pour le moment. Connectez-vous d’une autre manière.
+# userland/desktop/locale/wayland.keys:154, userland/desktop/wayland/system.c:1509
+msg	The Secure PIN was set	Le Secure PIN a été défini
+# userland/desktop/locale/wayland.keys:155
+msg	That did not work. Try again.	Cela n'a pas fonctionné. Réessayez.
+# userland/desktop/locale/wayland.keys:156
+msg	That recovery code is wrong. Try again.	Code de secours incorrect. Réessayez.
+# userland/desktop/locale/wayland.keys:157
+msg	Use four to six digits.	Utilisez de quatre à six chiffres.
+# userland/desktop/locale/wayland.keys:158
+msg	The two do not match. Choose again.	Les deux saisies diffèrent. Choisissez à nouveau.
+# userland/desktop/locale/wayland.keys:159
+msg	Use at least 8 characters.	Utilisez au moins 8 caractères.
+# userland/desktop/wayland/accounts.c:226
 msg	Sign in to {1} again	Reconnectez-vous à {1}
-# userland/desktop/wayland/accounts.c:238, userland/desktop/wayland/accounts.c:255
+# userland/desktop/wayland/accounts.c:239, userland/desktop/wayland/accounts.c:256
 msg	Synchronizing has stopped.	La synchronisation est arrêtée.
-# userland/desktop/wayland/accounts.c:252
+# userland/desktop/wayland/accounts.c:253
 msg	{1} accounts need you to sign in again	{1} comptes demandent une nouvelle connexion
-# userland/desktop/wayland/admin-ask.c:992
+# userland/desktop/wayland/admin-ask.c:1001
 msg	Administrator permission	Autorisation administrateur
-# userland/desktop/wayland/admin-ask.c:1003, userland/desktop/wayland/bluetooth-ask.c:419, userland/desktop/wayland/key-ask-draw.c:361
+# userland/desktop/wayland/admin-ask.c:1012, userland/desktop/wayland/bluetooth-ask.c:419, userland/desktop/wayland/key-ask-draw.c:361
 msg	Asked by {1}	Demandé par {1}
-# userland/desktop/wayland/admin-ask.c:2032
+# userland/desktop/wayland/admin-ask.c:2022
 msg	Allow	Autoriser
-# userland/desktop/wayland/admin-ask.c:2042, userland/desktop/wayland/bluetooth-ask.c:646, userland/desktop/wayland/key-ask-draw.c:1092
+# userland/desktop/wayland/admin-ask.c:2032, userland/desktop/wayland/bluetooth-ask.c:646, userland/desktop/wayland/cloud-bar.c:1535
 msg	Cancel	Annuler
 # userland/desktop/wayland/bluetooth-ask.c:402
 msg	Pair with this device?	Jumeler avec cet appareil ?
@@ -109,110 +325,192 @@ msg	Type this number on the device, then press Enter.	Saisissez ce numéro sur l
 msg	Closes in {1} s	Ferme dans {1} s
 # userland/desktop/wayland/bluetooth-ask.c:636
 msg	Pair	Jumeler
-# userland/desktop/wayland/bluetooth-bar.c:329
+# userland/desktop/wayland/bluetooth-bar.c:334
 msg	On	Activé
-# userland/desktop/wayland/bluetooth-bar.c:486, userland/desktop/wayland/bluetooth-bar.c:728
+# userland/desktop/wayland/bluetooth-bar.c:491, userland/desktop/wayland/bluetooth-bar.c:755, userland/desktop/wayland/cloud-bar.c:2019
 msg	The request failed.	La demande a échoué.
-# userland/desktop/wayland/bluetooth-bar.c:612
+# userland/desktop/wayland/bluetooth-bar.c:617
 msg	No paired devices	Aucun appareil jumelé
-# userland/desktop/wayland/bluetooth-bar.c:615
-msg	{1} more in Settings	{1} de plus dans Réglages
-# userland/desktop/wayland/bluetooth-bar.c:621
-msg	Bluetooth Settings...	Réglages Bluetooth...
-# userland/desktop/wayland/bluetooth-bar.c:726
+# userland/desktop/wayland/bluetooth-bar.c:620
+msg	{1} more in Settings	{1} de plus dans Paramètres
+# userland/desktop/wayland/bluetooth-bar.c:626
+msg	Bluetooth Settings...	Paramètres Bluetooth...
+# userland/desktop/wayland/bluetooth-bar.c:753
 msg	Bluetooth is busy. Try again.	Bluetooth est occupé. Réessayez.
-# userland/desktop/wayland/bluetooth-bar.c:830
+# userland/desktop/wayland/bluetooth-bar.c:857
 msg	Bluetooth is off	Bluetooth est désactivé
-# userland/desktop/wayland/bluetooth-bar.c:832
+# userland/desktop/wayland/bluetooth-bar.c:859
 msg	Starting...	Démarrage...
-# userland/desktop/wayland/bluetooth-bar.c:834
-msg	The adapter's firmware is missing	Le micrologiciel de l'adaptateur est manquant
-# userland/desktop/wayland/bluetooth-bar.c:836
-msg	This adapter is not supported	Cet adaptateur n'est pas pris en charge
-# userland/desktop/wayland/bluetooth-bar.c:838
-msg	Bluetooth is not available	Bluetooth n'est pas disponible
-# userland/desktop/wayland/bluetooth-bar.c:945
+# userland/desktop/wayland/bluetooth-bar.c:861
+msg	Adapter firmware is missing	Micrologiciel manquant
+# userland/desktop/wayland/bluetooth-bar.c:863
+msg	Adapter not supported	Adaptateur non géré
+# userland/desktop/wayland/bluetooth-bar.c:865
+msg	Bluetooth is not available	Bluetooth indisponible
+# userland/desktop/wayland/bluetooth-bar.c:972
 msg	Disconnect	Déconnecter
-# userland/desktop/wayland/bluetooth-bar.c:947
+# userland/desktop/wayland/bluetooth-bar.c:974
 msg	Connect	Connecter
-# userland/desktop/wayland/greeter.c:796, userland/desktop/wayland/greeter.c:1613, userland/desktop/wayland/power-dialog.c:632
+# userland/desktop/wayland/cloud-bar.c:997, userland/desktop/wayland/cloud-bar.c:2023, userland/desktop/wayland/online-bar.c:309
+msg	Sync is not running	La synchronisation n'est pas en cours
+# userland/desktop/wayland/cloud-bar.c:998
+msg	Start	Démarrer
+# userland/desktop/wayland/cloud-bar.c:1011, userland/desktop/wayland/cloud-bar.c:1423
+msg	Moved to "{1}"	Déplacé vers « {1} »
+# userland/desktop/wayland/cloud-bar.c:1013, userland/desktop/wayland/cloud-bar.c:1426
+msg	Open	Ouvrir
+# userland/desktop/wayland/cloud-bar.c:1027
+msg	Cloud settings...	Paramètres du cloud…
+# userland/desktop/wayland/cloud-bar.c:1045
+msg	Cloud Storage Sync	Synchronisation cloud
+# userland/desktop/wayland/cloud-bar.c:1109
+msg	{1} - syncing {2} items	{1} : synchronisation de {2} éléments
+# userland/desktop/wayland/cloud-bar.c:1148
+msg	Files that could not be synced: {1}	Fichiers non synchronisés : {1}
+# userland/desktop/wayland/cloud-bar.c:1150, userland/desktop/wayland/cloud-bar.c:1151
+msg	Try all again	Tout réessayer
+# userland/desktop/wayland/cloud-bar.c:1212
+msg	Rename	Renommer
+# userland/desktop/wayland/cloud-bar.c:1215
+msg	Try Again	Réessayer
+# userland/desktop/wayland/cloud-bar.c:1273
+msg	Syncing: {1}	Synchronisation : {1}
+# userland/desktop/wayland/cloud-bar.c:1299
+msg	Waiting for {1} first	En attente de {1} d'abord
+# userland/desktop/wayland/cloud-bar.c:1342
+msg	Recently synced files	Fichiers synchronisés récemment
+# userland/desktop/wayland/cloud-bar.c:1363
+msg	Removed	Supprimé
+# userland/desktop/wayland/cloud-bar.c:1365
+msg	Restored file	Fichier restauré
+# userland/desktop/wayland/cloud-bar.c:1411
+msg	Back	Retour
+# userland/desktop/wayland/cloud-bar.c:1454
+msg	{1} items	{1} éléments
+# userland/desktop/wayland/cloud-bar.c:1459
+msg	Retrying automatically.	Nouvelle tentative automatique.
+# userland/desktop/wayland/cloud-bar.c:1493
+msg	Start Over	Recommencer
+# userland/desktop/wayland/cloud-bar.c:1500
+msg	Rename...	Renommer…
+# userland/desktop/wayland/cloud-bar.c:1502
+msg	Move to a local folder	Déplacer vers un dossier local
+# userland/desktop/wayland/cloud-bar.c:1508
+msg	Discard Changes...	Abandonner les modifications…
+# userland/desktop/wayland/cloud-bar.c:1534
+msg	Change	Modifier
+# userland/desktop/wayland/cloud-bar.c:1552
+msg	Discard the changes to "{1}"?	Abandonner les modifications de « {1} » ?
+# userland/desktop/wayland/cloud-bar.c:1558
+msg	It goes back to the version of {1}. Your changes on this computer are lost.	Il revient à la version du {1}. Vos modifications sur cet ordinateur sont perdues.
+# userland/desktop/wayland/cloud-bar.c:1560
+msg	This file is not kept anywhere.	Ce fichier n'est conservé nulle part.
+# userland/desktop/wayland/cloud-bar.c:1567
+msg	Discard	Abandonner
+# userland/desktop/wayland/cloud-bar.c:1617
+msg	Details	Détails
+# userland/desktop/wayland/cloud-bar.c:1618, userland/desktop/wayland/cloud-bar.c:1619
+msg	Copy	Copier
+# userland/desktop/wayland/cloud-bar.c:1958
+msg	{1} more	{1} de plus
+# userland/desktop/wayland/cloud-bar.c:1985
+msg	A file with no known name {1}	Fichier sans nom connu {1}
+# userland/desktop/wayland/cloud-bar.c:2027
+msg	This name is already used.	Ce nom est déjà utilisé.
+# userland/desktop/wayland/cloud-bar.c:2078
+msg	Google Drive	Google Drive
+# userland/desktop/wayland/cloud-bar.c:2102, userland/desktop/wayland/online-bar.c:336
+msg	Sign in again	Reconnectez-vous
+# userland/desktop/wayland/cloud-bar.c:2103
+msg	Sign in	Se connecter
+# userland/desktop/wayland/cloud-bar.c:2118, userland/desktop/wayland/status-panel.c:1163
+msg	Settings	Paramètres
+# userland/desktop/wayland/cloud-bar.c:2123, userland/desktop/wayland/online-bar.c:347
+msg	Offline	Hors ligne
+# userland/desktop/wayland/greeter.c:825, userland/desktop/wayland/greeter.c:1650, userland/desktop/wayland/power-dialog.c:632
 msg	Restart	Redémarrer
-# userland/desktop/wayland/greeter.c:797, userland/desktop/wayland/greeter.c:1616
+# userland/desktop/wayland/greeter.c:826, userland/desktop/wayland/greeter.c:1653
 msg	Shut Down	Éteindre
-# userland/desktop/wayland/greeter.c:1830
+# userland/desktop/wayland/greeter.c:1873
 msg	Starting session...	Démarrage de la session...
-# userland/desktop/wayland/greeter.c:1832
+# userland/desktop/wayland/greeter.c:1875
 msg	Touch your security key.	Touchez votre clé de sécurité.
-# userland/desktop/wayland/greeter.c:1834, userland/desktop/wayland/greeter.c:1908
+# userland/desktop/wayland/greeter.c:1877, userland/desktop/wayland/greeter.c:1954
 msg	Checking...	Vérification...
-# userland/desktop/wayland/greeter.c:1856
+# userland/desktop/wayland/greeter.c:1880
+msg	Caps Lock is on.	Verr. Maj. est activé.
+# userland/desktop/wayland/greeter.c:1902
 msg	Use your password	Utiliser votre mot de passe
-# userland/desktop/wayland/greeter.c:1858
+# userland/desktop/wayland/greeter.c:1927
+msg	Use your recovery code	Utiliser votre code de secours
+# userland/desktop/wayland/greeter.c:1904
 msg	Use your PIN	Utiliser votre code PIN
-# userland/desktop/wayland/greeter.c:1860
+# userland/desktop/wayland/greeter.c:1906
 msg	Use a security key	Utiliser une clé de sécurité
-# userland/desktop/wayland/greeter.c:1901
+# userland/desktop/wayland/greeter.c:1947
 msg	Try again	Réessayer
-# userland/desktop/wayland/greeter.c:1911
+# userland/desktop/wayland/greeter.c:1957
 msg	Checking your security key...	Vérification de votre clé de sécurité...
-# userland/desktop/wayland/greeter.c:1913
+# userland/desktop/wayland/greeter.c:1959
 msg	Touch your security key	Touchez votre clé de sécurité
-# userland/desktop/wayland/greeter.c:1914
+# userland/desktop/wayland/greeter.c:1960
 msg	or hold it to the reader.	ou approchez-la du lecteur.
-# userland/desktop/wayland/greeter.c:1934, userland/desktop/wayland/greeter.c:3046
+# userland/desktop/wayland/greeter.c:1980, userland/desktop/wayland/greeter.c:3166
 msg	Password	Mot de passe
-# userland/desktop/wayland/greeter.c:1936, userland/desktop/wayland/greeter.c:3048
-msg	PIN	Code PIN
-# userland/desktop/wayland/greeter.c:1938, userland/desktop/wayland/key-ask-draw.c:925
+# userland/desktop/wayland/greeter.c:1984, userland/desktop/wayland/key-ask-draw.c:925
 msg	Security key PIN	Code PIN de la clé de sécurité
-# userland/desktop/wayland/greeter.c:2169
+# userland/desktop/wayland/greeter.c:2215
 msg	Swipe up to unlock	Balayez vers le haut pour déverrouiller
-# userland/desktop/wayland/greeter.c:2358
+# userland/desktop/wayland/greeter.c:2404
 msg	A PIN has four to six digits.	Un code PIN comporte de quatre à six chiffres.
-# userland/desktop/wayland/greeter.c:2365
+# userland/desktop/wayland/greeter.c:2411
 msg	A security key's PIN has at least four characters.	Le code PIN d'une clé de sécurité comporte au moins quatre caractères.
-# userland/desktop/wayland/greeter.c:2510
-msg	The computer could not be turned off.	L'ordinateur n'a pas pu être éteint.
-# userland/desktop/wayland/greeter.c:2513
-msg	The computer could not be restarted.	L'ordinateur n'a pas pu redémarrer.
-# userland/desktop/wayland/greeter.c:2521, userland/desktop/wayland/greeter.c:2761, userland/desktop/wayland/power-dialog.c:364
-msg	Busy. Try again.	Occupé. Réessayez.
-# userland/desktop/wayland/greeter.c:2524
-msg	To turn it off, press and hold the power button. Recent changes may be lost.	Pour l'éteindre, maintenez le bouton Marche enfoncé. Des modifications récentes peuvent être perdues.
-# userland/desktop/wayland/greeter.c:2651
-msg	Shutting down...	Extinction...
-# userland/desktop/wayland/greeter.c:2654
-msg	Restarting...	Redémarrage...
-# userland/desktop/wayland/greeter.c:2763, userland/desktop/wayland/greeter.c:2807
+# userland/desktop/wayland/greeter.c:2441, userland/desktop/wayland/greeter.c:2814, userland/desktop/wayland/greeter.c:2866
 msg	The login failed.	Échec de la connexion.
-# userland/desktop/wayland/greeter.c:2785
+# userland/desktop/wayland/greeter.c:2560
+msg	The computer could not be turned off.	L'ordinateur n'a pas pu être éteint.
+# userland/desktop/wayland/greeter.c:2563
+msg	The computer could not be restarted.	L'ordinateur n'a pas pu redémarrer.
+# userland/desktop/wayland/greeter.c:2571, userland/desktop/wayland/greeter.c:2812, userland/desktop/wayland/power-dialog.c:364
+msg	Busy. Try again.	Occupé. Réessayez.
+# userland/desktop/wayland/greeter.c:2574
+msg	To turn it off, press and hold the power button. Recent changes may be lost.	Pour l'éteindre, maintenez le bouton Marche enfoncé. Des modifications récentes peuvent être perdues.
+# userland/desktop/wayland/greeter.c:2702
+msg	Shutting down...	Extinction...
+# userland/desktop/wayland/greeter.c:2705
+msg	Restarting...	Redémarrage...
+# userland/desktop/wayland/greeter.c:2837
 msg	Use your password.	Utilisez votre mot de passe.
-# userland/desktop/wayland/greeter.c:2793, userland/desktop/wayland/greeter.c:2821
+# userland/desktop/wayland/greeter.c:2845, userland/desktop/wayland/greeter.c:2880
 msg	That way to sign in is turned off. Use another.	Cette méthode de connexion est désactivée. Utilisez-en une autre.
-# userland/desktop/wayland/greeter.c:2800
+# userland/desktop/wayland/greeter.c:2852
 msg	This account is locked.	Ce compte est verrouillé.
-# userland/desktop/wayland/greeter.c:2814
+# userland/desktop/wayland/greeter.c:2873
 msg	That took too long. Try again.	L'opération a expiré. Réessayez.
-# userland/desktop/wayland/greeter.c:2834
+# userland/desktop/wayland/greeter.c:2893
 msg	Wrong PIN. Try again.	Code PIN incorrect. Réessayez.
-# userland/desktop/wayland/greeter.c:2840
+# userland/desktop/wayland/greeter.c:2899
 msg	Wrong password. Try again.	Mot de passe incorrect. Réessayez.
-# userland/desktop/wayland/greeter.c:3050
+# userland/desktop/wayland/greeter.c:3170
 msg	Security Key	Clé de sécurité
-# userland/desktop/wayland/greeter.c:3168
+# userland/desktop/wayland/greeter.c:3268
+msg	PIN	Code PIN
+# userland/desktop/wayland/greeter.c:3300
 msg	Wrong security key PIN. Try again.	Code PIN de clé de sécurité incorrect. Réessayez.
-# userland/desktop/wayland/greeter.c:3171
+# userland/desktop/wayland/greeter.c:3303
 msg	No registered security key is plugged in.	Aucune clé de sécurité enregistrée n'est branchée.
-# userland/desktop/wayland/greeter.c:3176
+# userland/desktop/wayland/greeter.c:3308
 msg	The security key is locked.	La clé de sécurité est verrouillée.
-# userland/desktop/wayland/greeter.c:3181
+# userland/desktop/wayland/greeter.c:3313
 msg	The security key did not answer.	La clé de sécurité n'a pas répondu.
-# userland/desktop/wayland/greeter.c:3186
+# userland/desktop/wayland/greeter.c:3318
 msg	This security key cannot be used.	Cette clé de sécurité ne peut pas être utilisée.
-# userland/desktop/wayland/greeter.c:3191
+# userland/desktop/wayland/greeter.c:3323
 msg	Enter your security key's PIN.	Saisissez le code PIN de votre clé de sécurité.
-# userland/desktop/wayland/greeter.c:3405
+# userland/desktop/wayland/greeter.c:3546
 msg	This security key is not registered here.	Cette clé de sécurité n'est pas enregistrée ici.
+# userland/desktop/wayland/home.c:3031
+msg	This app is not installed.	Cette application n'est pas installée.
 # userland/desktop/wayland/key-ask-draw.c:351
 msg	Sign in with a security key	Se connecter avec une clé de sécurité
 # userland/desktop/wayland/key-ask-draw.c:353
@@ -259,7 +557,7 @@ msg	OK	OK
 msg	The security key request was cancelled.	La demande à la clé de sécurité a été annulée.
 # userland/desktop/wayland/key-ask.c:1277
 msg	The security key request timed out.	La demande à la clé de sécurité a expiré.
-# userland/desktop/wayland/keyboard.c:2453
+# userland/desktop/wayland/keyboard.c:2460
 msg	Keyboard	Clavier
 # userland/desktop/wayland/language.c:149
 ctx	long date	{1}, {2} {3}	{1} {3} {2}
@@ -341,86 +639,110 @@ ctx	month	December	décembre
 ctx	month	Dec	déc.
 # userland/desktop/wayland/media.c:99
 msg	USB drive connected	Clé USB connectée
-# userland/desktop/wayland/network.c:822
-msg	Could not save the key of {1}	Impossible d'enregistrer la clé de {1}
-# userland/desktop/wayland/network.c:824
-msg	Could not join {1} ({2})	Impossible de rejoindre {1} ({2})
-# userland/desktop/wayland/network.c:1135, userland/desktop/wayland/network.c:1318
-msg	Connecting to {1}...	Connexion à {1}...
-# userland/desktop/wayland/network.c:1148
-msg	Looking for networks...	Recherche de réseaux...
-# userland/desktop/wayland/network.c:1150
-msg	No networks found	Aucun réseau trouvé
-# userland/desktop/wayland/network.c:1203
-msg	{1} more in Settings > Wi-Fi	{1} de plus dans Réglages > Wi-Fi
-# userland/desktop/wayland/network.c:1217
+# userland/desktop/wayland/network.c:656, userland/desktop/wayland/network.c:1233
 msg	Wired ({1}): connected	Filaire ({1}) : connecté
-# userland/desktop/wayland/network.c:1219
+# userland/desktop/wayland/network.c:658, userland/desktop/wayland/network.c:1235
 msg	Wired: not connected	Filaire : non connecté
-# userland/desktop/wayland/network.c:1275
+# userland/desktop/wayland/network.c:838
+msg	Could not save the key of {1}	Impossible d'enregistrer la clé de {1}
+# userland/desktop/wayland/network.c:840
+msg	Could not join {1} ({2})	Impossible de rejoindre {1} ({2})
+# userland/desktop/wayland/network.c:1151, userland/desktop/wayland/network.c:1356
+msg	Connecting to {1}...	Connexion à {1}...
+# userland/desktop/wayland/network.c:1164
+msg	Looking for networks...	Recherche de réseaux...
+# userland/desktop/wayland/network.c:1166
+msg	No networks found	Aucun réseau trouvé
+# userland/desktop/wayland/network.c:1219
+msg	{1} more in Settings > Wi-Fi	{1} de plus dans Paramètres > Wi-Fi
+# userland/desktop/wayland/network.c:1291
 msg	Key for {1}	Clé pour {1}
-# userland/desktop/wayland/network.c:1280
-msg	Enter: join   Esc: cancel	Entrée : rejoindre   Échap : annuler
 # userland/desktop/wayland/network.c:1296
-msg	Starting the network service...	Démarrage du service réseau...
-# userland/desktop/wayland/network.c:1302
-msg	Network service not available	Service réseau non disponible
-# userland/desktop/wayland/network.c:1309
+msg	Enter: join   Esc: cancel	Entrée : rejoindre   Échap : annuler
+# userland/desktop/wayland/network.c:1334
+msg	Starting the service...	Démarrage du service...
+# userland/desktop/wayland/network.c:1340
+msg	Service not available	Service indisponible
+# userland/desktop/wayland/network.c:1347
 msg	No Wi-Fi hardware	Aucun matériel Wi-Fi
-# userland/desktop/wayland/network.c:1312
+# userland/desktop/wayland/network.c:1350
 msg	Wi-Fi is off	Wi-Fi est désactivé
-# userland/desktop/wayland/network.c:1315
-msg	Searching for a known network	Recherche d'un réseau connu
-# userland/desktop/wayland/network.c:1321
+# userland/desktop/wayland/network.c:1353
+msg	Looking for a network...	Recherche d'un réseau...
+# userland/desktop/wayland/network.c:1359
 msg	Connected to {1}	Connecté à {1}
-# userland/desktop/wayland/network.c:1427, userland/desktop/wayland/network.c:2319
+# userland/desktop/wayland/network.c:1465, userland/desktop/wayland/network.c:2357
 msg	Could not {1} ({2})	Impossible de {1} ({2})
-# userland/desktop/wayland/network.c:1768
+# userland/desktop/wayland/network.c:1806
 msg	Connecting...	Connexion...
-# userland/desktop/wayland/network.c:2000
+# userland/desktop/wayland/network.c:2038
 ctx	network request	scan	analyser
-# userland/desktop/wayland/network.c:2002
+# userland/desktop/wayland/network.c:2040
 ctx	network request	join	rejoindre
-# userland/desktop/wayland/network.c:2004
+# userland/desktop/wayland/network.c:2042
 ctx	network request	disconnect	déconnecter
-# userland/desktop/wayland/network.c:2006
+# userland/desktop/wayland/network.c:2044
 ctx	network request	turn Wi-Fi on	activer le Wi-Fi
-# userland/desktop/wayland/network.c:2008
+# userland/desktop/wayland/network.c:2046
 ctx	network request	turn Wi-Fi off	désactiver le Wi-Fi
-# userland/desktop/wayland/network.c:2010
+# userland/desktop/wayland/network.c:2048
 ctx	network request	save the key	enregistrer la clé
-# userland/desktop/wayland/network.c:2012
+# userland/desktop/wayland/network.c:2050
 ctx	network request	configure wired	configurer le filaire
-# userland/desktop/wayland/network.c:2018
+# userland/desktop/wayland/network.c:2056
 ctx	network request	do that	faire cela
-# userland/desktop/wayland/network.c:2190
+# userland/desktop/wayland/network.c:2228
 msg	The key must be 8 to 63 characters	La clé doit comporter entre 8 et 63 caractères
-# userland/desktop/wayland/network.c:2199
+# userland/desktop/wayland/network.c:2237
 msg	Could not save the key ({1})	Impossible d'enregistrer la clé ({1})
-# userland/desktop/wayland/network.c:2229
+# userland/desktop/wayland/network.c:2267
 msg	Could not join {1}	Impossible de rejoindre {1}
-# userland/desktop/wayland/network.c:2293
+# userland/desktop/wayland/network.c:2331
 msg	Could not join {1}: no saved key	Impossible de rejoindre {1} : aucune clé enregistrée
-# userland/desktop/wayland/network.c:2298
+# userland/desktop/wayland/network.c:2336
 msg	Wi-Fi is off; turn it on to join	Wi-Fi est désactivé ; activez-le pour rejoindre
-# userland/desktop/wayland/network.c:2301
+# userland/desktop/wayland/network.c:2339
 msg	This account may not control Wi-Fi	Ce compte n'est pas autorisé à contrôler le Wi-Fi
-# userland/desktop/wayland/network.c:2310
+# userland/desktop/wayland/network.c:2348
 msg	{1} did not accept the key	{1} n'a pas accepté la clé
-# userland/desktop/wayland/network.c:2312
+# userland/desktop/wayland/network.c:2350
 msg	{1} did not accept the key. The saved key was removed.	{1} n'a pas accepté la clé. La clé enregistrée a été supprimée
-# userland/desktop/wayland/network.c:2316
+# userland/desktop/wayland/network.c:2354
 msg	The Wi-Fi device failed while joining {1}; the key was not checked and not saved	Le périphérique Wi-Fi a échoué en rejoignant {1} ; la clé n'a été ni vérifiée ni enregistrée
-# userland/desktop/wayland/notify-log.c:216
+# userland/desktop/wayland/notify-log.c:217, userland/desktop/wayland/status-panel.c:1152
 msg	No notifications	Aucune notification
-# userland/desktop/wayland/notify-log.c:232
+# userland/desktop/wayland/notify-log.c:234
 msg	Clear all notifications	Effacer toutes les notifications
-# userland/desktop/wayland/notify-system.c:192
+# userland/desktop/wayland/notify-shell.c:211
+msg	System	Système
+# userland/desktop/wayland/notify-system.c:196, userland/desktop/wayland/record-panel.c:1014, userland/desktop/wayland/shell.c:4918
+msg	Window	Fenêtre
+# userland/desktop/wayland/notify-system.c:199
+msg	{1} is not responding	{1} ne répond pas
+# userland/desktop/wayland/notify-system.c:200
+msg	Click here to force it to quit. Unsaved work in it is lost.	Cliquez ici pour forcer la fermeture. Le travail non enregistré sera perdu.
+# userland/desktop/wayland/notify-system.c:284
 msg	{1}% of the battery is left	{1}% de batterie restante
-# userland/desktop/wayland/notify-system.c:198
+# userland/desktop/wayland/notify-system.c:290
 msg	Battery critically low	Batterie critique
-# userland/desktop/wayland/notify-system.c:206
+# userland/desktop/wayland/notify-system.c:298
 msg	Battery low	Batterie faible
+# userland/desktop/wayland/online-bar.c:316
+msg	Off - {1} changes waiting	Désactivé - {1} modifications en attente
+# userland/desktop/wayland/online-bar.c:318
+msg	Off	Désactivé
+# userland/desktop/wayland/online-bar.c:328
+msg	{1} items could not be synced	{1} éléments n'ont pas pu être synchronisés
+# userland/desktop/wayland/online-bar.c:338
+msg	The cloud storage is full	Le stockage en nuage est plein
+# userland/desktop/wayland/online-bar.c:340
+msg	Needs your attention	Nécessite votre attention
+# userland/desktop/wayland/online-bar.c:354
+msg	Syncing {1} items	Synchronisation de {1} éléments
+# userland/desktop/wayland/online-bar.c:356
+msg	Syncing...	Synchronisation...
+# userland/desktop/wayland/online-bar.c:362
+msg	Up to date	À jour
 # userland/desktop/wayland/power-dialog.c:357
 msg	Could not turn off	Arrêt impossible
 # userland/desktop/wayland/power-dialog.c:359
@@ -437,89 +759,171 @@ msg	Power Saving	Économie d'énergie
 msg	Balanced	Équilibré
 # userland/desktop/wayland/power-menu.c:504, userland/desktop/wayland/power-menu.c:599
 msg	Performance	Performances
-# userland/desktop/wayland/screenshot.c:489
-msg	{1} A copy is in {2}.	{1} Une copie est dans {2}.
-# userland/desktop/wayland/screenshot.c:571
-msg	Screenshot saved	Capture enregistrée
-# userland/desktop/wayland/screenshot.c:581
-msg	Screenshot not saved	Échec de la capture
-# userland/desktop/wayland/screenshot.c:601, userland/desktop/wayland/screenshot.c:818, userland/desktop/wayland/screenshot.c:929
-msg	There is not enough memory.	Mémoire insuffisante.
-# userland/desktop/wayland/screenshot.c:605
-msg	The disk is full.	Le disque est plein.
-# userland/desktop/wayland/screenshot.c:608
-msg	The disk is read-only.	Le disque est en lecture seule.
-# userland/desktop/wayland/screenshot.c:614
-msg	The Pictures folder cannot be written to.	Impossible d'écrire dans Images.
-# userland/desktop/wayland/screenshot.c:616, userland/desktop/wayland/screenshot.c:619
-msg	Could not write the file ({1}).	Impossible d'écrire le fichier ({1}).
-# userland/desktop/wayland/screenshot.c:799, userland/desktop/wayland/screenshot.c:820, userland/desktop/wayland/screenshot.c:915
-msg	The screen could not be read.	L'écran n'a pas pu être lu.
-# userland/desktop/wayland/screenshot.c:806, userland/desktop/wayland/screenshot.c:907
+# userland/desktop/wayland/record-panel.c:803, userland/desktop/wayland/record.c:1202, userland/desktop/wayland/record.c:1269
 msg	This display cannot be captured.	Cet écran ne peut pas être capturé.
-# userland/desktop/wayland/shell.c:4737
-msg	Window	Fenêtre
-# userland/desktop/wayland/shell.c:4741
+# userland/desktop/wayland/record-panel.c:805, userland/desktop/wayland/record.c:1209, userland/desktop/wayland/record.c:1560
+msg	Screen recording is not available on this device yet.	L'enregistrement de l'écran n'est pas encore disponible sur cet appareil.
+# userland/desktop/wayland/record-panel.c:807, userland/desktop/wayland/record.c:1288
+msg	This window is too small to record.	Cette fenêtre est trop petite pour être enregistrée.
+# userland/desktop/wayland/record-panel.c:809, userland/desktop/wayland/record.c:1292
+msg	This window is too large to record.	Cette fenêtre est trop grande pour être enregistrée.
+# userland/desktop/wayland/record-panel.c:821, userland/desktop/wayland/record-panel.c:1049
+ctx	record	Start	Démarrer
+# userland/desktop/wayland/record-panel.c:903
+msg	Full resolution ({1} × {2})	Résolution complète ({1} × {2})
+# userland/desktop/wayland/record-panel.c:1005, userland/desktop/wayland/status-panel.c:1178
+msg	Screen Recording	Enregistrement de l’écran
+# userland/desktop/wayland/record-panel.c:1023
+msg	System sound	Son du système
+# userland/desktop/wayland/record-panel.c:1025
+msg	Microphone	Microphone
+# userland/desktop/wayland/record-panel.c:1152
+ctx	record	Screen	Écran
+# userland/desktop/wayland/record-panel.c:1153
+ctx	record	Window	Fenêtre
+# userland/desktop/wayland/record-panel.c:1154
+ctx	record	Area	Zone
+# userland/desktop/wayland/record.c:380, userland/desktop/wayland/record.c:1202, userland/desktop/wayland/record.c:1209
+msg	Recording not started	Enregistrement non démarré
+# userland/desktop/wayland/record.c:380, userland/desktop/wayland/record.c:1279, userland/desktop/wayland/record.c:2405
+msg	The window was closed.	La fenêtre a été fermée.
+# userland/desktop/wayland/record.c:1947, userland/desktop/wayland/record.c:2040, userland/desktop/wayland/record.c:2231
+msg	The recording stopped.	L'enregistrement s'est arrêté.
+# userland/desktop/wayland/record.c:2232, userland/desktop/wayland/record.c:2320, userland/desktop/wayland/record.c:2348
+msg	Recording not saved	Enregistrement non sauvegardé
+# userland/desktop/wayland/record.c:2319
+msg	The file was deleted while it was recorded.	Le fichier a été supprimé pendant l'enregistrement.
+# userland/desktop/wayland/record.c:2326, userland/desktop/wayland/record.c:2329
+msg	The file was moved or renamed while it was recorded.	Le fichier a été déplacé ou renommé pendant l'enregistrement.
+# userland/desktop/wayland/record.c:2327, userland/desktop/wayland/record.c:2383
+msg	Recording saved	Enregistrement sauvegardé
+# userland/desktop/wayland/record.c:2330, userland/desktop/wayland/record.c:2365
+msg	The recording stopped	L'enregistrement s'est arrêté
+# userland/desktop/wayland/record.c:2339, userland/desktop/wayland/record.c:2401
+msg	The disk is almost full.	Le disque est presque plein.
+# userland/desktop/wayland/record.c:2360
+msg	The first {1} was saved.	Le début ({1}) a été enregistré.
+# userland/desktop/wayland/record.c:2376
+msg	The sound of this device is missing or incomplete.	Le son de cet appareil manque ou est incomplet.
+# userland/desktop/wayland/record.c:2380
+msg	The microphone is missing or incomplete.	Le son du microphone manque ou est incomplet.
+# userland/desktop/wayland/record.c:2393
+msg	The screen was locked.	L'écran a été verrouillé.
+# userland/desktop/wayland/record.c:2395
+msg	The computer went to sleep.	L'ordinateur s'est mis en veille.
+# userland/desktop/wayland/record.c:2397
+msg	The display changed.	L'affichage a changé.
+# userland/desktop/wayland/record.c:2399
+msg	The graphics device was reset.	Le périphérique graphique a été réinitialisé.
+# userland/desktop/wayland/record.c:2403
+msg	The window changed its size.	La taille de la fenêtre a changé.
+# userland/desktop/wayland/record.c:2457
+msg	The disk is almost full	Le disque est presque plein
+# userland/desktop/wayland/record.c:2457
+msg	The recording stops when 300 MB are left.	L'enregistrement s'arrêtera quand il restera 300 Mo.
+# userland/desktop/wayland/record.c:2546
+msg	The recording is not smooth	L'enregistrement n'est pas fluide
+# userland/desktop/wayland/record.c:2546
+msg	This device cannot keep up with the screen.	Cet appareil n'arrive pas à suivre l'écran.
+# userland/desktop/wayland/record.c:2558
+msg	Nothing was recorded.	Rien n'a été enregistré.
+# userland/desktop/wayland/record.c:2561, userland/desktop/wayland/screenshot.c:622
+msg	The disk is full.	Le disque est plein.
+# userland/desktop/wayland/record.c:2563, userland/desktop/wayland/screenshot.c:625
+msg	The disk is read-only.	Le disque est en lecture seule.
+# userland/desktop/wayland/record.c:2565, userland/desktop/wayland/screenshot.c:618, userland/desktop/wayland/screenshot.c:835
+msg	There is not enough memory.	Mémoire insuffisante.
+# userland/desktop/wayland/record.c:2567
+msg	The file reached the largest size this disk allows.	Le fichier a atteint la taille maximale permise par ce disque.
+# userland/desktop/wayland/screenshot.c:495
+msg	{1} A copy is in {2}.	{1} Une copie est dans {2}.
+# userland/desktop/wayland/screenshot.c:588
+msg	Screenshot saved	Capture enregistrée
+# userland/desktop/wayland/screenshot.c:598
+msg	Screenshot not saved	Échec de la capture
+# userland/desktop/wayland/screenshot.c:631
+msg	The Pictures folder cannot be written to.	Impossible d'écrire dans Images.
+# userland/desktop/wayland/screenshot.c:633, userland/desktop/wayland/screenshot.c:636
+msg	Could not write the file ({1}).	Impossible d'écrire le fichier ({1}).
+# userland/desktop/wayland/screenshot.c:816, userland/desktop/wayland/screenshot.c:837, userland/desktop/wayland/screenshot.c:932
+msg	The screen could not be read.	L'écran n'a pas pu être lu.
+# userland/desktop/wayland/shell.c:4922
 msg	Administrator: {1}	Administrateur : {1}
-# userland/desktop/wayland/shell.c:4747
+# userland/desktop/wayland/shell.c:4928
 msg	{1} (not responding)	{1} (ne répond pas)
-# userland/desktop/wayland/shell.c:9117
+# userland/desktop/wayland/shell.c:9597
 msg	No other windows	Aucune autre fenêtre
-# userland/desktop/wayland/shell.c:9123
+# userland/desktop/wayland/shell.c:9604
 msg	Swipe left or right to choose · Swipe down to open	Balayez à gauche ou à droite pour choisir · Balayez vers le bas pour ouvrir
-# userland/desktop/wayland/sleep.c:725
+# userland/desktop/wayland/sleep.c:738
 msg	This computer cannot sleep.	Cet ordinateur ne peut pas se mettre en veille.
-# userland/desktop/wayland/sleep.c:728
+# userland/desktop/wayland/sleep.c:741
 msg	Sleep was cancelled: Wi-Fi could not be turned off.	Mise en veille annulée : le Wi-Fi n'a pas pu être désactivé.
-# userland/desktop/wayland/sleep.c:731
+# userland/desktop/wayland/sleep.c:744
 msg	Sleep was cancelled: the disk was busy.	Mise en veille annulée : le disque était occupé.
-# userland/desktop/wayland/sleep.c:734
-msg	Sleep was cancelled: a USB device was busy.	Mise en veille annulée : un périphérique USB était occupé.
-# userland/desktop/wayland/sleep.c:737
-msg	Sleep was cancelled: the display was busy.	Mise en veille annulée : l'écran était occupé.
-# userland/desktop/wayland/sleep.c:740
-msg	Sleep was cancelled: {1} was busy.	Mise en veille annulée : {1} était occupé.
-# userland/desktop/wayland/sleep.c:743
-msg	Sleep was cancelled: {1} cannot sleep yet.	Mise en veille annulée : {1} ne peut pas encore se mettre en veille.
 # userland/desktop/wayland/sleep.c:747
-msg	Sleep was cancelled ({1}, error {2}).	Mise en veille annulée ({1}, erreur {2}).
-# userland/desktop/wayland/sleep.c:749, userland/desktop/wayland/sleep.c:765
-msg	Sleep was cancelled (error {1}).	Mise en veille annulée (erreur {1}).
+msg	Sleep was cancelled: a USB device was busy.	Mise en veille annulée : un périphérique USB était occupé.
+# userland/desktop/wayland/sleep.c:750
+msg	Sleep was cancelled: the display was busy.	Mise en veille annulée : l'écran était occupé.
+# userland/desktop/wayland/sleep.c:753
+msg	Sleep was cancelled: {1} was busy.	Mise en veille annulée : {1} était occupé.
 # userland/desktop/wayland/sleep.c:756
+msg	Sleep was cancelled: {1} cannot sleep yet.	Mise en veille annulée : {1} ne peut pas encore se mettre en veille.
+# userland/desktop/wayland/sleep.c:760
+msg	Sleep was cancelled ({1}, error {2}).	Mise en veille annulée ({1}, erreur {2}).
+# userland/desktop/wayland/sleep.c:762, userland/desktop/wayland/sleep.c:778
+msg	Sleep was cancelled (error {1}).	Mise en veille annulée (erreur {1}).
+# userland/desktop/wayland/sleep.c:769
 msg	A device did not come back after sleep (error {1}).	Un périphérique n'est pas revenu après la veille (erreur {1}).
-# userland/desktop/wayland/sleep.c:759
+# userland/desktop/wayland/sleep.c:772
 msg	Sleep was cancelled: a network change is waiting to be confirmed.	Mise en veille annulée : une modification réseau attend d'être confirmée.
-# userland/desktop/wayland/sleep.c:762
+# userland/desktop/wayland/sleep.c:775
 msg	Sleep was cancelled: Wi-Fi was busy.	Mise en veille annulée : le Wi-Fi était occupé.
-# userland/desktop/wayland/sleep.c:787
+# userland/desktop/wayland/sleep.c:800
 msg	Sleep	Mettre en veille
-# userland/desktop/wayland/status-panel.c:1045
+# userland/desktop/wayland/status-panel.c:1118
 msg	Bluetooth	Bluetooth
-# userland/desktop/wayland/status-panel.c:1053, userland/desktop/wayland/volume.c:1669
+# userland/desktop/wayland/status-panel.c:1123
+msg	Cloud Storage	Stockage en nuage
+# userland/desktop/wayland/status-panel.c:1131, userland/desktop/wayland/volume.c:1701
 msg	Input	Saisie
-# userland/desktop/wayland/status-panel.c:1054
+# userland/desktop/wayland/status-panel.c:1132
 msg	Tap to switch the language	Touchez pour changer de langue
-# userland/desktop/wayland/status-panel.c:1063
+# userland/desktop/wayland/status-panel.c:1141
 msg	Battery	Batterie
-# userland/desktop/wayland/status-panel.c:1065
+# userland/desktop/wayland/status-panel.c:1143
 msg	Charging	En charge
-# userland/desktop/wayland/status-panel.c:1067
+# userland/desktop/wayland/status-panel.c:1145
 msg	Plugged in	Branché
-# userland/desktop/wayland/status-panel.c:1073
-msg	Settings	Paramètres
-# userland/desktop/wayland/status-panel.c:1144, userland/desktop/wayland/volume.c:717
+# userland/desktop/wayland/status-panel.c:1156
+plural	{1} notification	{1} notifications	{1} notification	{1} notifications
+# userland/desktop/wayland/status-panel.c:1158
+msg	Notifications	Notifications
+# userland/desktop/wayland/status-panel.c:1168
+msg	The microphone is in use	Le microphone est utilisé
+# userland/desktop/wayland/status-panel.c:1172
+msg	The sound of this device is being recorded	Le son de cet appareil est enregistré
+# userland/desktop/wayland/status-panel.c:1182
+msg	Saving the recording…	Sauvegarde de l’enregistrement…
+# userland/desktop/wayland/status-panel.c:1185
+msg	Stop Recording	Arrêter l’enregistrement
+# userland/desktop/wayland/status-panel.c:1263, userland/desktop/wayland/volume.c:721, userland/desktop/wayland/volume.c:1557
 msg	Sound	Son
-# userland/desktop/wayland/status-panel.c:1147, userland/desktop/wayland/volume.c:722
+# userland/desktop/wayland/status-panel.c:1266, userland/desktop/wayland/volume.c:726
 msg	Muted	Muet
-# userland/desktop/wayland/status-panel.c:1149
+# userland/desktop/wayland/status-panel.c:1268
 msg	No sound	Aucun son
-# userland/desktop/wayland/volume.c:744
+# userland/desktop/wayland/system.c:1507
+msg	The PIN was set	Le code PIN a été défini
+# userland/desktop/wayland/system.c:1510
+msg	If this was not you, look at Sign-in in Settings.	Si ce n'est pas vous, vérifiez « Méthodes de connexion » dans les Paramètres.
+# userland/desktop/wayland/volume.c:748
 msg	Mute	Muet
-# userland/desktop/wayland/volume.c:751
+# userland/desktop/wayland/volume.c:755, userland/desktop/wayland/volume.c:1556
 msg	Sound service is not running	Le service audio ne fonctionne pas
-# userland/desktop/wayland/volume.c:753
+# userland/desktop/wayland/volume.c:757, userland/desktop/wayland/volume.c:1554
 msg	No sound output	Aucune sortie audio
-# userland/desktop/wayland/volume.c:793
+# userland/desktop/wayland/volume.c:797
 msg	Sound Settings...	Paramètres audio...
-# userland/desktop/wayland/volume.c:1668
+# userland/desktop/wayland/volume.c:1700
 msg	Output	Sortie

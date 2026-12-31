@@ -13,13 +13,13 @@
  * options.session_descriptor).  Every message is a line:
  *
  *   READY                   GO: the display may be taken
- *   STYLES name             STYLES password[ pin][ fido2] (login screen; a
- *                           session's STYLES has no name)
+ *   STYLES name             STYLES password[ pin|secure-pin][ fido2] (login
+ *                           screen; a session's STYLES has no name)
  *   AUTH name style         then the secret's line: OK, the user is in;
  *                           FAIL reason; ERROR (login screen)
  *   UNLOCK style            then the secret's line: OK; FAIL reason (a
  *                           session's lock screen)
- *   ENROLLED                ENROLLED pin=0|1 fido2=N[ key=REF/LABEL...]
+ *   ENROLLED                ENROLLED pin=0|1|3 fido2=N[ key=REF/LABEL...]
  *                           (a session; the label's bytes in hexadecimal)
  *   ENROLL pin / REMOVE pin then the password's line (and the PIN's for
  *                           ENROLL): OK; FAIL reason (a session)
@@ -38,7 +38,11 @@
  *   LOGOUT                  QUIT: the greeter is up, the session ends
  *   LOCKED, UNLOCKED        (none): the session's lock screen shows, or has
  *                           gone (a session that crashes starts again with
- *                           it then)
+ *                           it then); the login screen says LOCKED once,
+ *                           after OK, when the person asks for the session
+ *                           to start locked
+ *   LOCK                    (said by sessiond to a session, before GO): the
+ *                           session is to lock at once
  *   RELEASED                (none): the display has been given back
  *   ADMIN ASK id client locale streams action [word...]
  *                           ADMIN TITLE, ADMIN MESSAGE and ADMIN SHOW (the
@@ -48,6 +52,14 @@
  *   ADMIN ALLOW id          (with the connection lent to a program of the
  *                           desktop): ADMIN STARTED; ADMIN FAILED
  *   ADMIN CANCEL id, ADMIN FORGET client   (none)
+ *   CHANGE ORIGIN WHAT      a change of the PIN; ASK id ways..., AGAIN id
+ *                           reason ways..., NEED id pin|account, then
+ *                           CHANGE OK, CHANGE FAIL reason or CHANGE ERROR
+ *                           (a session)
+ *   CONFIRM id style        then the secret's line (answers ASK or AGAIN)
+ *   GIVE id pin|account     then the new PIN's line, and the new
+ *                           password's for account (answers NEED)
+ *   CHANGE CANCEL           (none): the person does not go on
  *
  * READY is said just before the compositor first takes the display, when
  * everything slow is done, and GO is awaited: sessiond sends it once the
@@ -75,6 +87,10 @@
  * descriptors the manager sends with a line (a program's streams) are read
  * with recvmsg and kept in their order until the STARTED line that names
  * them; any other is closed.
+ *
+ * The change's lines (the whole set is in sessiond's confirm-rules.h) are
+ * one change under way at a time, beside every other request: they answer
+ * no other request, and the other requests do not wait for them.
  */
 
 #include "userland/desktop/wayland/backend/backend-private.h"
@@ -108,6 +124,12 @@
 #define SESSION_ADMIN_WORD_COUNT 8U
 #define SESSION_ADMIN_LOCALE_MAX 16U
 
+/* The room for a change's reason word, with its NUL: a longer word is cut to fit. */
+#define SESSION_CHANGE_REASON_MAX 32U
+
+/* The node of the first security chip. */
+#define SESSION_CHIP_NODE "/dev/security0"
+
 /* What a line of sessiond's answers (but QUIT and TOUCH). */
 enum session_answer {
 	SESSION_ANSWER_UNKNOWN,
@@ -138,6 +160,34 @@ static const struct session_word session_words[] = {
 	{ "FAIL", SESSION_ANSWER_FAIL },
 	{ "ERROR busy", SESSION_ANSWER_BUSY },
 	{ "ERROR", SESSION_ANSWER_ERROR },
+};
+
+/* A way to confirm who one is: its word in the lines, and its KL_BACKEND_STYLE_* bit. */
+struct session_change_way {
+	const char *word;
+	unsigned style;
+};
+
+/* The ways the change's lines name; a security key is none of them. */
+static const struct session_change_way session_change_ways[] = {
+	{ "password", KL_BACKEND_STYLE_PASSWORD },
+	{ "pin", KL_BACKEND_STYLE_PIN },
+	{ "recovery", KL_BACKEND_STYLE_RECOVERY },
+};
+
+/* CHANGE's words for who a change comes from, by KL_BACKEND_ORIGIN_*. */
+static const char *const session_change_origins[] = {
+	"-",
+	"stale",
+	"other-program",
+};
+
+/* CHANGE's words for what is changed, by KL_BACKEND_CHANGE_* (0 is none). */
+static const char *const session_change_kinds[] = {
+	NULL,
+	"pin",
+	"secure-pin",
+	"secure-pin-changed",
 };
 
 static int session_descriptor(const struct kl_backend *backend);
@@ -181,6 +231,13 @@ static void session_admin_give(struct kl_backend *backend, struct kl_backend_adm
 static void session_admin_late(struct kl_backend *backend, struct kl_backend_admin_answer *answer);
 static void session_admin_fail(struct kl_backend *backend, int error);
 static void session_admin_drop(struct kl_backend *backend);
+static int session_change_line(struct kl_backend *backend, const char *line);
+static void session_change_result(struct kl_backend *backend, const char *rest);
+static void session_change_question(struct kl_backend *backend, unsigned kind, const char *rest);
+static void session_change_end(struct kl_backend *backend, unsigned kind, int error, const char *reason);
+static void session_change_read_ways(const char *words, unsigned *styles, unsigned *first);
+static const char *session_change_way_word(unsigned style);
+static int session_change_error(const char *word);
 
 /*
  * Says READY and waits for GO, before the display is first taken.
@@ -317,7 +374,8 @@ kl_backend_session_logout(
 
 /*
  * Tells sessiond that the session's lock screen shows (LOCKED) or has gone
- * (UNLOCKED); it has no answer.
+ * (UNLOCKED); it has no answer.  The login screen says LOCKED alone, for the
+ * session that is starting.
  */
 int
 kl_backend_session_lock_state(
@@ -326,15 +384,25 @@ kl_backend_session_lock_state(
 {
 	int error;
 
-	/* Only a session sessiond started and still listens to. */
+	/* Only a compositor sessiond started and still listens to. */
 	if (backend == NULL)
 		return EINVAL;
-	if (backend->options.session_descriptor < 0 || backend->session_gone)
+	if (backend->session_gone)
+		return ENOTSUP;
+	if (backend->options.greeter_descriptor < 0 && backend->options.session_descriptor < 0)
+		return ENOTSUP;
+
+	/* The login screen has no lock screen to take away. */
+	if (backend->options.greeter_descriptor >= 0 && !locked)
 		return ENOTSUP;
 
 	/* The word, which asks for nothing. */
 	error = session_send(backend, KL_BACKEND_SESSION_NONE, locked ? "LOCKED\n" : "UNLOCKED\n");
-	return error;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: sessiond has the word, or will. */
+	return 0;
 }
 
 /*
@@ -555,6 +623,27 @@ kl_backend_session_enrolled_get(
 	/* The last answer. */
 	*pin = backend->session_pin;
 	*keys = backend->session_keys;
+}
+
+/*
+ * Tells whether the machine has a security chip that may keep a Secure PIN:
+ * the kernel gives the chip a node when it has taken it.
+ */
+int
+kl_backend_session_chip(
+	const struct kl_backend *backend)
+{
+	int status;
+
+	(void)backend;
+
+	/* The node of the chip; only root opens it, its being there is enough. */
+	status = access(SESSION_CHIP_NODE, F_OK);
+	if (status != 0)
+		return 0;
+
+	/* Reports the chip. */
+	return 1;
 }
 
 /*
@@ -1073,6 +1162,191 @@ kl_backend_session_managed(
 }
 
 /*
+ * Asks sessiond for a change of the session user's PIN (CHANGE); its words
+ * come as session_change.
+ */
+int
+kl_backend_session_change(
+	struct kl_backend *backend,
+	unsigned origin,
+	unsigned what)
+{
+	char line[SESSION_REQUEST_MAX];
+	size_t origins;
+	size_t kinds;
+	int usable;
+	int length;
+	int error;
+
+	/* Only a session sessiond started and still listens to. */
+	if (backend == NULL)
+		return EINVAL;
+	usable = session_admin_usable(backend);
+	if (!usable)
+		return ENOTSUP;
+
+	/* A known origin and a known change. */
+	origins = sizeof(session_change_origins) / sizeof(session_change_origins[0]);
+	kinds = sizeof(session_change_kinds) / sizeof(session_change_kinds[0]);
+	if (origin >= origins || what == 0U || what >= kinds)
+		return EINVAL;
+
+	/* One change is under way at a time. */
+	if (backend->change_under_way != 0U)
+		return EBUSY;
+
+	/* The request, which awaits no single answer. */
+	length = snprintf(line, sizeof(line), "CHANGE %s %s\n", session_change_origins[origin], session_change_kinds[what]);
+	error = session_ask(backend, KL_BACKEND_SESSION_NONE, line, length);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the change is under way until its end comes. */
+	backend->change_under_way = 1U;
+	backend->change_id = 0U;
+	backend->change_asked = 0U;
+	return 0;
+}
+
+/*
+ * Answers the question of who the person is (CONFIRM, then the secret);
+ * nothing of the secret is kept once it is sent.
+ */
+int
+kl_backend_session_confirm(
+	struct kl_backend *backend,
+	uint32_t id,
+	unsigned style,
+	const char *secret)
+{
+	char line[SESSION_REQUEST_MAX];
+	const char *word;
+	int usable;
+	int valid;
+	int length;
+	int error;
+
+	/* Only a session sessiond started and still listens to. */
+	if (backend == NULL || secret == NULL)
+		return EINVAL;
+	usable = session_admin_usable(backend);
+	if (!usable)
+		return ENOTSUP;
+
+	/* A way to confirm, and a secret of one line that is not empty. */
+	word = session_change_way_word(style);
+	if (word == NULL)
+		return EINVAL;
+	valid = session_secret_valid(secret);
+	if (!valid || secret[0] == '\0')
+		return EINVAL;
+
+	/* Only the question under way is answered. */
+	if (backend->change_under_way == 0U || id != backend->change_id)
+		return ENOENT;
+	if (backend->change_asked != KL_BACKEND_CHANGE_ASK && backend->change_asked != KL_BACKEND_CHANGE_AGAIN)
+		return ENOENT;
+
+	/* The answer and its secret; nothing of the secret is kept once it is sent. */
+	length = snprintf(line, sizeof(line), "CONFIRM %lu %s\n%s\n", (unsigned long)id, word, secret);
+	error = session_ask(backend, KL_BACKEND_SESSION_NONE, line, length);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the question is answered; the next word says what it led to. */
+	backend->change_asked = 0U;
+	return 0;
+}
+
+/*
+ * Gives the new PIN, and the new password where the account was asked for
+ * (GIVE); nothing of the secrets is kept once they are sent.
+ */
+int
+kl_backend_session_give(
+	struct kl_backend *backend,
+	uint32_t id,
+	const char *pin,
+	const char *password)
+{
+	char line[SESSION_REQUEST_MAX];
+	int usable;
+	int valid;
+	int length;
+	int error;
+
+	/* Only a session sessiond started and still listens to. */
+	if (backend == NULL || pin == NULL)
+		return EINVAL;
+	usable = session_admin_usable(backend);
+	if (!usable)
+		return ENOTSUP;
+
+	/* The secrets, each one line that is not empty. */
+	valid = session_secret_valid(pin);
+	if (!valid || pin[0] == '\0')
+		return EINVAL;
+	if (password != NULL) {
+		valid = session_secret_valid(password);
+		if (!valid || password[0] == '\0')
+			return EINVAL;
+	}
+
+	/* Only the question for the new secrets is answered. */
+	if (backend->change_under_way == 0U || id != backend->change_id)
+		return ENOENT;
+	if (backend->change_asked != KL_BACKEND_CHANGE_NEED)
+		return ENOENT;
+
+	/* The answer and its secrets; nothing of them is kept once they are sent. */
+	if (password == NULL) {
+		length = snprintf(line, sizeof(line), "GIVE %lu pin\n%s\n", (unsigned long)id, pin);
+	} else {
+		length = snprintf(line, sizeof(line), "GIVE %lu account\n%s\n%s\n", (unsigned long)id, pin, password);
+	}
+
+	/* Sent. */
+	error = session_ask(backend, KL_BACKEND_SESSION_NONE, line, length);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the question is answered; the change's end says what came of it. */
+	backend->change_asked = 0U;
+	return 0;
+}
+
+/*
+ * Says that the person does not go on (CHANGE CANCEL); the change's end
+ * still comes from sessiond.
+ */
+int
+kl_backend_session_change_cancel(
+	struct kl_backend *backend)
+{
+	int usable;
+	int error;
+
+	/* Only a session sessiond started and still listens to. */
+	if (backend == NULL)
+		return EINVAL;
+	usable = session_admin_usable(backend);
+	if (!usable)
+		return ENOTSUP;
+
+	/* Only a change under way is given up. */
+	if (backend->change_under_way == 0U)
+		return ENOENT;
+
+	/* The line; the change stays under way until its end comes. */
+	error = session_send(backend, KL_BACKEND_SESSION_NONE, "CHANGE CANCEL\n");
+	if (error != 0)
+		return error;
+
+	/* Succeeded: said. */
+	return 0;
+}
+
+/*
  * Asks sessiond for an admin action (ADMIN ASK); its answer comes as session_admin.
  */
 int
@@ -1318,6 +1592,8 @@ kl_backend_session_tick(
 		if (backend->admin_awaited != 0U)
 			session_admin_fail(backend, EPIPE);
 		session_admin_drop(backend);
+		if (backend->change_under_way != 0U)
+			session_change_end(backend, KL_BACKEND_CHANGE_FAILED, EPIPE, "");
 		return;
 	}
 
@@ -1631,6 +1907,7 @@ session_answered(
 	unsigned request;
 	int same;
 	int error;
+	int changes;
 
 	/* An admin request's answer names its request: it answers no other (not a SERVICE's nor a sleep's). */
 	same = strncmp(line, "ADMIN ", 6U);
@@ -1638,6 +1915,11 @@ session_answered(
 		session_admin_line(backend, line + 6);
 		return;
 	}
+
+	/* The words of a change of the PIN answer no other request either. */
+	changes = session_change_line(backend, line);
+	if (changes)
+		return;
 
 	/* One-shot RDP extend credential response. */
 	if (strncmp(line, "EXTEND_OK ", 10U) == 0) {
@@ -1705,6 +1987,14 @@ session_answered(
 	if (same == 0) {
 		if (backend->host.session_answer != NULL)
 			backend->host.session_answer(backend->host.data, KL_BACKEND_SESSION_REPLUG, 0);
+		return;
+	}
+
+	/* LOCK: a lock asked for on the login screen; the session locks at once, and no request is answered. */
+	same = strcmp(line, "LOCK");
+	if (same == 0 && backend->options.greeter_descriptor < 0) {
+		if (backend->host.session_answer != NULL)
+			backend->host.session_answer(backend->host.data, KL_BACKEND_SESSION_LOCK, 0);
 		return;
 	}
 
@@ -1833,7 +2123,8 @@ session_kind(
 
 /*
  * Takes STYLES' list ("password pin fido2", or part of it: the password may
- * be turned off): the KL_BACKEND_STYLE_* bits; an empty list leaves
+ * be turned off; "recovery" stands first for an account without a
+ * password): the KL_BACKEND_STYLE_* bits; an empty list leaves
  * none (kl_backend_session_styles_get then gives the password).
  */
 static void
@@ -1858,16 +2149,22 @@ session_take_styles(
 			rest++;
 		}
 
-		/* The password, the PIN, or a security key. */
+		/* The password, the PIN, the Secure PIN (a PIN of its own kind), a security key, or the recovery code. */
 		same = strcmp(word, "password");
 		if (same == 0)
 			styles |= KL_BACKEND_STYLE_PASSWORD;
 		same = strcmp(word, "pin");
 		if (same == 0)
 			styles |= KL_BACKEND_STYLE_PIN;
+		same = strcmp(word, "secure-pin");
+		if (same == 0)
+			styles |= KL_BACKEND_STYLE_PIN | KL_BACKEND_STYLE_SECURE_PIN;
 		same = strcmp(word, "fido2");
 		if (same == 0)
 			styles |= KL_BACKEND_STYLE_KEY;
+		same = strcmp(word, "recovery");
+		if (same == 0)
+			styles |= KL_BACKEND_STYLE_RECOVERY;
 
 		/* The next word. */
 		word = rest;
@@ -1877,7 +2174,7 @@ session_take_styles(
 	backend->session_styles = styles;
 }
 
-/* Takes ENROLLED's list ("pin=1 fido2=2 key=REF/LABEL ..."): whether a PIN is set, the number of keys and the keys. */
+/* Takes ENROLLED's list ("pin=1 fido2=2 key=REF/LABEL ..."): the PIN there is, the number of keys and the keys. */
 static void
 session_take_enrolled(
 	struct kl_backend *backend,
@@ -1900,10 +2197,12 @@ session_take_enrolled(
 		keys = 0U;
 	}
 
-	/* What is enrolled, kept. */
-	backend->session_pin = 0U;
-	if (pin != 0U)
-		backend->session_pin = 1U;
+	/* What is enrolled, kept: 3 is the Secure PIN, any other number but 0 a PIN. */
+	backend->session_pin = KL_BACKEND_PIN_NONE;
+	if (pin == 3U)
+		backend->session_pin = KL_BACKEND_PIN_SECURE;
+	else if (pin != 0U)
+		backend->session_pin = KL_BACKEND_PIN_SET;
 	backend->session_keys = keys;
 
 	/* The key's options: asked unless said otherwise. */
@@ -2170,6 +2469,10 @@ session_style_word(
 	/* A security key. */
 	if (style == KL_BACKEND_STYLE_KEY)
 		return "fido2";
+
+	/* The recovery code of an account without a password. */
+	if (style == KL_BACKEND_STYLE_RECOVERY)
+		return "recovery";
 
 	/* Not a style. */
 	return NULL;
@@ -3012,4 +3315,311 @@ session_admin_drop(
 		(void)close(backend->admin_held[index]);
 	backend->admin_held_count = 0U;
 	backend->admin_lost = 0U;
+}
+
+/*
+ * Takes a line of sessiond's about a change of the PIN (ASK, AGAIN, NEED,
+ * CHANGE).  Returns 1 when the line was one of them, taken or not, else 0.
+ */
+static int
+session_change_line(
+	struct kl_backend *backend,
+	const char *line)
+{
+	const char *rest;
+	unsigned kind;
+	int same;
+
+	/* Which of the four verbs, each with the space that ends it. */
+	kind = 0U;
+	rest = NULL;
+	same = strncmp(line, "ASK ", 4U);
+	if (same == 0) {
+		kind = KL_BACKEND_CHANGE_ASK;
+		rest = line + 4;
+	}
+
+	/* AGAIN. */
+	same = strncmp(line, "AGAIN ", 6U);
+	if (same == 0) {
+		kind = KL_BACKEND_CHANGE_AGAIN;
+		rest = line + 6;
+	}
+
+	/* NEED. */
+	same = strncmp(line, "NEED ", 5U);
+	if (same == 0) {
+		kind = KL_BACKEND_CHANGE_NEED;
+		rest = line + 5;
+	}
+
+	/* CHANGE, the end or a refused line. */
+	same = strncmp(line, "CHANGE ", 7U);
+	if (same == 0)
+		rest = line + 7;
+
+	/* Another line is another's. */
+	if (rest == NULL)
+		return 0;
+
+	/* Without a change under way there is nothing they are about. */
+	if (backend->change_under_way == 0U) {
+		printf("KWL SYSTEM change line without a change\n");
+		return 1;
+	}
+
+	/* The end of the change, or a question. */
+	if (kind == 0U)
+		session_change_result(backend, rest);
+	else
+		session_change_question(backend, kind, rest);
+
+	/* Succeeded: the line was the change's. */
+	return 1;
+}
+
+/* Takes what follows "CHANGE ": OK, FAIL and its word, or ERROR (which ends nothing). */
+static void
+session_change_result(
+	struct kl_backend *backend,
+	const char *rest)
+{
+	char reason[SESSION_CHANGE_REASON_MAX];
+	const char *word;
+	size_t length;
+	int same;
+	int error;
+
+	/* Changed. */
+	same = strcmp(rest, "OK");
+	if (same == 0) {
+		session_change_end(backend, KL_BACKEND_CHANGE_DONE, 0, "");
+		return;
+	}
+
+	/* Not changed, with why. */
+	same = strncmp(rest, "FAIL ", 5U);
+	if (same == 0) {
+		word = rest + 5;
+		length = strcspn(word, " ");
+		if (length != 0U) {
+			/* The word, cut where it does not fit, and the error it stands for. */
+			if (length >= sizeof(reason))
+				length = sizeof(reason) - 1U;
+			memcpy(reason, word, length);
+			reason[length] = '\0';
+			error = session_change_error(reason);
+			session_change_end(backend, KL_BACKEND_CHANGE_FAILED, error, reason);
+			return;
+		}
+	}
+
+	/* ERROR: the last line was not taken, and the change goes on; anything else is not read. */
+	same = strcmp(rest, "ERROR");
+	if (same == 0) {
+		printf("KWL SYSTEM change line refused id=%lu\n", (unsigned long)backend->change_id);
+		return;
+	}
+
+	/* A line that does not read. */
+	printf("KWL SYSTEM change line not read id=%lu\n", (unsigned long)backend->change_id);
+}
+
+/*
+ * Takes an ASK, AGAIN or NEED (what follows the verb): keeps the question
+ * and tells the host.  A line that does not read tells nothing.
+ */
+static void
+session_change_question(
+	struct kl_backend *backend,
+	unsigned kind,
+	const char *rest)
+{
+	struct kl_backend_change_answer answer;
+	char reason[SESSION_CHANGE_REASON_MAX];
+	size_t length;
+	size_t kept;
+	int same;
+	int account;
+	int error;
+
+	/* Nothing known of the answer yet. */
+	memset(&answer, 0, sizeof(answer));
+	answer.kind = kind;
+	answer.reason = "";
+
+	/* The question's number. */
+	error = session_admin_id(rest, &answer.id, &rest);
+	if (error != 0 || *rest != ' ') {
+		printf("KWL SYSTEM change question not read kind=%u\n", kind);
+		return;
+	}
+
+	/* What follows the number. */
+	rest++;
+
+	/* NEED asks for the PIN, or for the PIN and a password. */
+	if (kind == KL_BACKEND_CHANGE_NEED) {
+		account = -1;
+		same = strcmp(rest, "pin");
+		if (same == 0)
+			account = 0;
+		same = strcmp(rest, "account");
+		if (same == 0)
+			account = 1;
+
+		/* Another word is no question. */
+		if (account < 0) {
+			printf("KWL SYSTEM change question not read kind=%u id=%lu\n", kind, (unsigned long)answer.id);
+			return;
+		}
+
+		/* What is needed. */
+		answer.account = (unsigned)account;
+	}
+
+	/* AGAIN says first what was wrong. */
+	if (kind == KL_BACKEND_CHANGE_AGAIN) {
+		length = strcspn(rest, " ");
+		kept = length;
+		if (kept >= sizeof(reason))
+			kept = sizeof(reason) - 1U;
+		memcpy(reason, rest, kept);
+		reason[kept] = '\0';
+		answer.reason = reason;
+		rest += length;
+	}
+
+	/* ASK and AGAIN list the ways to confirm; with none known it is no question. */
+	if (kind != KL_BACKEND_CHANGE_NEED) {
+		session_change_read_ways(rest, &answer.styles, &answer.first);
+		if (answer.styles == 0U) {
+			printf("KWL SYSTEM change question not read kind=%u id=%lu\n", kind, (unsigned long)answer.id);
+			return;
+		}
+	}
+
+	/* The question under way, kept before the host hears it: it may answer from inside. */
+	backend->change_id = answer.id;
+	backend->change_asked = kind;
+	printf("KWL SYSTEM change question kind=%u id=%lu reason=%s\n", kind, (unsigned long)answer.id, answer.reason);
+	if (backend->host.session_change != NULL)
+		backend->host.session_change(backend->host.data, &answer);
+}
+
+/* Ends the change under way and tells the host its end. */
+static void
+session_change_end(
+	struct kl_backend *backend,
+	unsigned kind,
+	int error,
+	const char *reason)
+{
+	struct kl_backend_change_answer answer;
+
+	/* The end of it, which has no question's number. */
+	memset(&answer, 0, sizeof(answer));
+	answer.kind = kind;
+	answer.error = error;
+	answer.reason = reason;
+
+	/* Over before the host hears it: it may ask for another from inside. */
+	backend->change_under_way = 0U;
+	backend->change_id = 0U;
+	backend->change_asked = 0U;
+	printf("KWL SYSTEM change end kind=%u error=%d reason=%s\n", kind, error, reason);
+	if (backend->host.session_change != NULL)
+		backend->host.session_change(backend->host.data, &answer);
+}
+
+/* Reads the ways an ASK or AGAIN lists, separated by spaces: their bits, and the first known one; unknown words are passed by. */
+static void
+session_change_read_ways(
+	const char *words,
+	unsigned *styles,
+	unsigned *first)
+{
+	size_t length;
+	size_t index;
+	size_t known;
+	size_t word_length;
+	int same;
+
+	/* None until one is read. */
+	*styles = 0U;
+	*first = 0U;
+	known = sizeof(session_change_ways) / sizeof(session_change_ways[0]);
+
+	/* Each word of the list. */
+	while (*words != '\0') {
+		if (*words == ' ') {
+			words++;
+			continue;
+		}
+
+		/* The word, compared with each known way's. */
+		length = strcspn(words, " ");
+		for (index = 0U; index < known; index++) {
+			word_length = strlen(session_change_ways[index].word);
+			if (word_length != length)
+				continue;
+			same = strncmp(words, session_change_ways[index].word, length);
+			if (same != 0)
+				continue;
+			if (*styles == 0U)
+				*first = session_change_ways[index].style;
+			*styles |= session_change_ways[index].style;
+		}
+
+		/* The next word. */
+		words += length;
+	}
+}
+
+/* Gives a way's word in CONFIRM, or NULL for a style that confirms nothing here. */
+static const char *
+session_change_way_word(
+	unsigned style)
+{
+	size_t index;
+	size_t known;
+
+	/* The way of that bit. */
+	known = sizeof(session_change_ways) / sizeof(session_change_ways[0]);
+	for (index = 0U; index < known; index++) {
+		if (session_change_ways[index].style == style)
+			return session_change_ways[index].word;
+	}
+
+	/* None. */
+	return NULL;
+}
+
+/* Gives the errno value a CHANGE FAIL's word stands for. */
+static int
+session_change_error(
+	const char *word)
+{
+	int same;
+
+	/* The person, the lock or the time ended it. */
+	same = strcmp(word, "canceled");
+	if (same == 0)
+		return ECANCELED;
+
+	/* Another change is under way, or the screen is locked. */
+	same = strcmp(word, "busy");
+	if (same == 0)
+		return EBUSY;
+	same = strcmp(word, "locked");
+	if (same == 0)
+		return EBUSY;
+
+	/* The manager could not do it. */
+	same = strcmp(word, "internal");
+	if (same == 0)
+		return EIO;
+
+	/* Succeeded: every other word is a refusal. */
+	return EACCES;
 }

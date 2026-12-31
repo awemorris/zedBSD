@@ -412,11 +412,12 @@ drv_xe_backlight_init(
 		kern_logf("xe: backlight: the device could not be registered: %d; the display still turns the light off and on\n", error);
 	}
 
-	kern_logf("xe: backlight: panel %u, %s, brightness %u%%\n",
-	    light.panel_type,
-	    (backlight->kind == XE_LIGHT_PWM) ? "the display's PWM" :
-	    (backlight->kind == XE_LIGHT_INTEL) ? "the panel's Intel AUX brightness" : "the panel's AUX brightness",
-	    (unsigned)backlight->percent);
+	kern_logf_debug(KERN_LOG_CLASS_XE,
+			"xe: backlight: panel %u, %s, brightness %u%%\n",
+			light.panel_type,
+			(backlight->kind == XE_LIGHT_PWM) ? "the display's PWM" :
+			(backlight->kind == XE_LIGHT_INTEL) ? "the panel's Intel AUX brightness" : "the panel's AUX brightness",
+			(unsigned)backlight->percent);
 
 	/* Succeeded: the light is offered. */
 	return 0;
@@ -1078,14 +1079,16 @@ xe_backlight_report_dpcd(
 	probe->edp_read = (edp_error == 0);
 	probe->intel_read = (intel_error == 0);
 	if (edp_error == 0) {
-		kern_logf("xe: backlight: port %c eDP DPCD 0x700: %02x %02x %02x %02x\n",
-		    'A' + (int)port, (unsigned)edp[0], (unsigned)edp[1], (unsigned)edp[2], (unsigned)edp[3]);
+		kern_logf_debug(KERN_LOG_CLASS_XE,
+				"xe: backlight: port %c eDP DPCD 0x700: %02x %02x %02x %02x\n",
+				'A' + (int)port, (unsigned)edp[0], (unsigned)edp[1], (unsigned)edp[2], (unsigned)edp[3]);
 	} else {
 		kern_logf("xe: backlight: port %c eDP DPCD 0x700 not read: %d\n", 'A' + (int)port, edp_error);
 	}
 	if (intel_error == 0) {
-		kern_logf("xe: backlight: port %c Intel DPCD 0x340: %02x %02x %02x %02x\n",
-		    'A' + (int)port, (unsigned)intel[0], (unsigned)intel[1], (unsigned)intel[2], (unsigned)intel[3]);
+		kern_logf_debug(KERN_LOG_CLASS_XE,
+				"xe: backlight: port %c Intel DPCD 0x340: %02x %02x %02x %02x\n",
+				'A' + (int)port, (unsigned)intel[0], (unsigned)intel[1], (unsigned)intel[2], (unsigned)intel[3]);
 	} else {
 		kern_logf("xe: backlight: port %c Intel DPCD 0x340 not read: %d\n", 'A' + (int)port, intel_error);
 	}
@@ -1253,10 +1256,19 @@ xe_backlight_luminance(
 		}
 	}
 
-	kern_logf("xe: backlight: Intel AUX interface, %u..%u nits (%s)\n",
-	    (unsigned)backlight->nits_min,
-	    (unsigned)backlight->nits_max,
-	    from_edid ? "the EDID's HDR static metadata" : (length != 0U) ? "the EDID has none" : "the EDID was not read");
+	/* An EDID that was not read is for everyone; the range only for a reader of the diagnostics. */
+	if (length == 0U) {
+		kern_logf("xe: backlight: Intel AUX interface, %u..%u nits (%s)\n",
+		    (unsigned)backlight->nits_min,
+		    (unsigned)backlight->nits_max,
+		    from_edid ? "the EDID's HDR static metadata" : (length != 0U) ? "the EDID has none" : "the EDID was not read");
+	} else {
+		kern_logf_debug(KERN_LOG_CLASS_XE,
+				"xe: backlight: Intel AUX interface, %u..%u nits (%s)\n",
+				(unsigned)backlight->nits_min,
+				(unsigned)backlight->nits_max,
+				from_edid ? "the EDID's HDR static metadata" : (length != 0U) ? "the EDID has none" : "the EDID was not read");
+	}
 
 	/* The panel's range: minimum then maximum, two bytes each, low byte first. */
 	range[0] = (uint8_t)backlight->nits_min;

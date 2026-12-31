@@ -1,0 +1,19 @@
+<!-- Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib -->
+<!DOCTYPE html><style>
+body{margin:0} .g{display:grid;position:relative;width:200px;justify-content:start;align-content:start}
+.v{writing-mode:vertical-lr} .r{writing-mode:vertical-rl} b{display:inline-block;width:20px;height:20px;vertical-align:top} .n{line-height:0;font-size:0}
+</style><body class="n"><script>
+const five='<b></b><b></b><b></b><b></b><b></b>';
+function t(name,css,kids){const d=document.createElement('div');d.className='g';d.style.cssText=css;d.innerHTML=kids;document.body.append(d);const o=d.getBoundingClientRect(),s=getComputedStyle(d);
+console.log('TT '+name+' '+o.width+'x'+o.height+' ['+s.gridTemplateColumns+'/'+s.gridTemplateRows+'] '+[...d.children].map(c=>{const r=c.getBoundingClientRect();return (r.x-o.x)+','+(r.y-o.y)+' '+r.width+'x'+r.height}).join(' | '))}
+for(const wm of ['v','r']){const k=(css,s)=>'<div class="'+wm+'" style="'+css+'">'+(s||five)+'</div>',s='<div style="width:30px;height:30px"></div>';
+for(const row of ['auto','min-content','max-content','60px','30px','fit-content(50px)','fit-content(200px)','minmax(auto,50px)','minmax(min-content,50px)','minmax(0,50px)','minmax(10px,max-content)','minmax(10px,min-content)','1fr','minmax(0,1fr)'])t(wm+' row '+row,'grid-template-rows:'+row,k(''));
+for(const row of ['auto','min-content','minmax(auto,50px)','1fr','fit-content(50px)','1fr 1fr','auto 40px'])t(wm+' h70 '+row,'height:70px;grid-template-rows:'+row,k('grid-row:1')+(row.includes(' ')?s:''));
+for(const col of ['auto','min-content','max-content','60px','30px','fit-content(50px)','minmax(auto,30px)','1fr','auto auto'])t(wm+' col '+col,'grid-template-columns:'+col,k('')+(col.includes(' ')?s:''));
+for(const col of ['auto','min-content','max-content','1fr'])t(wm+' col '+col+' in row 60','grid-template-rows:60px;grid-template-columns:'+col,k(''));
+for(const c of ['height:50%','height:100%','max-height:50%','min-height:50%','width:50%','width:100%','max-width:100%','padding:10%','padding-top:50%','margin-top:10px;margin-left:5px','height:40px','width:50px','max-height:40px','min-height:150px','height:min-content','height:max-content','height:fit-content','width:min-content','width:max-content','min-height:min-content','align-self:start','align-self:end','justify-self:start','justify-self:end','justify-self:start;align-self:start','box-sizing:border-box;padding:5px;height:50%','overflow:hidden','direction:rtl','direction:rtl;align-self:start','margin:auto']){t(wm+' '+c,'',k(c));t(wm+' '+c+' in 80','grid-template:80px/70px',k(c));}
+t(wm+' span','grid-template-rows:auto auto',k('grid-row:span 2')+s+s);t(wm+' inline','display:inline-grid;width:auto',k('')+s);t(wm+' min','width:min-content',k('')+s);t(wm+' max','width:max-content;height:60px',k('')+s);
+t(wm+' fill','width:200px;height:70px;grid-template-columns:repeat(auto-fill,minmax(auto,40px))',k('')+s);
+t(wm+' overflow row','grid-template-rows:minmax(auto,50px)',k('overflow:hidden'));
+}
+</script>

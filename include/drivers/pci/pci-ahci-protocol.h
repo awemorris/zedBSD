@@ -145,6 +145,7 @@
 
 #define DRV_AHCI_PX_TFD_ERR		0x00000001U
 #define DRV_AHCI_PX_TFD_DRQ		0x00000008U
+#define DRV_AHCI_PX_TFD_DF		0x00000020U
 #define DRV_AHCI_PX_TFD_BSY		0x00000080U
 
 #define DRV_AHCI_PX_SSTS_DET_MASK	0x0000000fU
@@ -676,9 +677,9 @@ drv_ahci_identify_text(
 /*
  * Classifies a port's interrupt status and task file for one issued slot.
  *
- * A device error (TFES or the ERR bit) ends the command; a link or HBA fault
- * means the port must be reset; a cleared command-issue bit with neither
- * means the command finished.
+ * A device error (TFES, or the ERR or DF bit) ends the command; a link or
+ * HBA fault means the port must be reset; a cleared command-issue bit with
+ * neither means the command finished.
  */
 static __inline unsigned
 drv_ahci_command_result(
@@ -699,8 +700,8 @@ drv_ahci_command_result(
 	if ((command_issue & slot_mask) != 0U)
 		return DRV_AHCI_RESULT_RUNNING;
 
-	/* The slot came back, but the final status still carries ERR. */
-	if ((task_file & DRV_AHCI_PX_TFD_ERR) != 0U)
+	/* The slot came back, but the final status carries ERR or a device fault. */
+	if ((task_file & (DRV_AHCI_PX_TFD_ERR | DRV_AHCI_PX_TFD_DF)) != 0U)
 		return DRV_AHCI_RESULT_DEVICE_ERROR;
 
 	/* Succeeded: the command finished without an error. */

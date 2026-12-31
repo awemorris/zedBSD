@@ -1,0 +1,21 @@
+<!DOCTYPE html><meta charset=utf-8><style>body{margin:0;font:0/0 monospace}</style><div id=r></div><script>
+// each item is written as its placement; the grid's tracks and the items' places are printed
+function P(style,items){
+ r.innerHTML='<div style="display:inline-grid;position:relative;grid-auto-rows:10px;grid-auto-columns:10px;'+style+'">'+items.map(function(x){return '<div style="'+x+'"></div>'}).join('')+'</div>';
+ var c=r.firstChild,o=c.getBoundingClientRect(),s=getComputedStyle(c);
+ console.log('TT '+style+' ['+items.join(' | ')+'] = '+s.gridTemplateRows.split(' ').length+' rows '+s.gridTemplateColumns.split(' ').length+' cols '+[].map.call(c.children,function(e){var b=e.getBoundingClientRect();return (b.x-o.x)/10+','+(b.y-o.y)/10+' '+b.width/10+'x'+b.height/10}).join(' | '))}
+var R='grid-row:1',R2='grid-row:2',S='grid-row:1/span 2',A='grid-area:1/1',B='grid-area:2/1',N='';
+var SETS=[[R,R,R],[A,R],[A,B,S],[A,B,R,R2],['grid-area:1/2',R,R],['grid-area:1/2',R+';grid-column:span 2',R],['grid-area:1/3',R,R+';grid-column:span 2',R],[S,R2,R],[R,S,R2],[R,N,N,N],[N,R,N,R,N],[N,R2,R2,N],['grid-row:3',R,'grid-row:3'],['grid-area:1/3/2/5',R,R,R],['grid-column:2',R,R],['grid-column:1',R,R+';grid-column:span 3'],['grid-row:-1',R,'grid-row:-1'],['grid-row:1/4',R2,'grid-row:3/span 2',R]];
+for(var f of ['','grid-auto-flow:dense;','grid-template-columns:10px 10px;','grid-template-columns:10px 10px;grid-auto-flow:dense;','grid-template:10px 10px/10px 10px 10px;'])for(var s of SETS)P(f,s);
+// the same with the axes exchanged
+function X(x){return x.replace(/grid-area:([^;]*)/,function(m,v){v=v.split('/');return 'grid-area:'+v[1]+'/'+v[0]+(v[2]?'/'+v[3]+'/'+v[2]:'')}).replace(/grid-(row|column)/g,function(m,v){return v=='row'?'grid-column':'grid-row'})}
+for(var f of ['grid-auto-flow:column;','grid-auto-flow:column dense;','grid-auto-flow:column;grid-template-rows:10px 10px;'])for(var s of SETS)P(f,s.map(X));
+// without the exchange
+for(var s of SETS)P('grid-auto-flow:column;',s);
+// a subgrid has no tracks of its own: what has no room is on the last one
+function Sub(items){
+ r.innerHTML='<div style="display:inline-grid;grid-template:10px 10px/10px 10px"><div style="display:grid;grid-area:1/1/3/3;grid-template:subgrid/subgrid">'+items.map(function(x){return '<b style="'+x+'"></b>'}).join('')+'</div></div>';
+ var o=r.firstChild.getBoundingClientRect();
+ console.log('TT subgrid ['+items.join(' | ')+'] = '+o.width+'x'+o.height+' '+[].map.call(r.querySelectorAll('b'),function(e){var b=e.getBoundingClientRect();return (b.x-o.x)/10+','+(b.y-o.y)/10+' '+b.width/10+'x'+b.height/10}).join(' | '))}
+Sub([N,N,N,N]);Sub([R,R]);Sub([R,R,R]);Sub(['grid-column:1','grid-column:1','grid-column:1']);Sub([N,N,N,N,N]);Sub(['grid-area:2/2/4/5']);Sub([S,S]);
+</script>

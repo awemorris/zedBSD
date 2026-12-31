@@ -6,14 +6,13 @@
  */
 
 /*
- * The window's titlebar in the compositor (WS070's CONTROLS presentation, the
- * file manager's way, ws071-p014): Back, Forward and Home, the breadcrumb
- * (Settings and the page), the search field (ws089-p008) and the list of
- * pages' switch, drawn by the compositor in the floating titlebar, or in the
- * system bar while the window is docked, from the table given to
- * libkeiland's window (kl_window_set_controls, WS131 p019).  A control
- * chosen and a field's text come among the window's inputs (window.c) and
- * are queued here for the main loop.
+ * The window's titlebar in the compositor (its CONTROLS presentation, the
+ * file manager's way): Back, Forward and Home, the breadcrumb (Settings and
+ * the page), the search field and the list of pages' switch, drawn by the
+ * compositor in the floating titlebar, or in the system bar while the window
+ * is docked, from the table given to libkeiland's window
+ * (kl_window_set_controls).  A control chosen and a field's text come among
+ * the window's inputs (window.c) and are queued here for the main loop.
  */
 
 #include "window.h"
@@ -42,8 +41,8 @@ static void titlebar_action_state(struct se_titlebar *titlebar, uint32_t control
  * Gives the compositor the window's titlebar, showing a state; the window's
  * controls' inputs come here from then on.
  *
- * Returns 0, or an errno value (ENOTSUP for a compositor without the
- * titlebar) when the titlebar could not be made.
+ * Returns 0, also when the compositor has no titlebar presentation, or an
+ * errno value when the titlebar could not be made.
  */
 int
 se_titlebar_open(
@@ -57,8 +56,14 @@ se_titlebar_open(
 	memset(titlebar, 0, sizeof(*titlebar));
 	titlebar->window = window;
 
-	/* The controls. */
+	/* The controls; a compositor without the titlebar leaves the menus and the keys. */
 	error = kl_window_set_controls(window->kui, titlebar_controls, sizeof(titlebar_controls) / sizeof(titlebar_controls[0]));
+	if (error == ENOTSUP) {
+		se_log("TITLEBAR none errno=%d", error);
+		return 0;
+	}
+
+	/* Another failure is told; the controls are shown. */
 	if (error != 0)
 		return error;
 	titlebar->controls = 1;

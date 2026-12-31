@@ -258,6 +258,75 @@ bind_replace_children(
 }
 
 /*
+ * Moves a node inside the tree of an Element, a Document or a
+ * DocumentFragment, keeping its state (moveBefore).
+ */
+int
+bind_move_before(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *parent;
+	struct dom_node *node;
+	struct dom_node *reference;
+	const char *interface_name;
+	char message[128];
+	int status;
+
+	/* Only the receivers that have children. */
+	*result = VM_VALUE_UNDEFINED;
+	status = bind_this_node(realm, this_value, &parent);
+	if (status != 0)
+		return status;
+	if (parent->type != DOM_ELEMENT &&
+	    parent->type != DOM_DOCUMENT &&
+	    parent->type != DOM_DOCUMENT_FRAGMENT) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+
+	/* Both arguments are required. */
+	interface_name = bind_move_interface(parent);
+	if (count < 2U) {
+		snprintf(message, sizeof(message),
+		    "Failed to execute 'moveBefore' on '%s': 2 arguments required, but only %u present.",
+		    interface_name, count);
+		status = vm_throw_type_error(realm, message);
+		return status;
+	}
+
+	/* The node to move. */
+	node = bind_node_of(args[0]);
+	if (node == NULL) {
+		snprintf(message, sizeof(message), "Failed to execute 'moveBefore' on '%s': parameter 1 is not of type 'Node'.", interface_name);
+		status = vm_throw_type_error(realm, message);
+		return status;
+	}
+
+	/* The reference child: null (or undefined) is the end. */
+	reference = NULL;
+	if (args[1] != VM_VALUE_NULL && args[1] != VM_VALUE_UNDEFINED) {
+		reference = bind_node_of(args[1]);
+		if (reference == NULL) {
+			snprintf(message, sizeof(message), "Failed to execute 'moveBefore' on '%s': parameter 2 is not of type 'Node'.", interface_name);
+			status = vm_throw_type_error(realm, message);
+			return status;
+		}
+	}
+
+	/* The move. */
+	status = bind_move(realm, parent, node, reference);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the node is in its new place. */
+	return 0;
+}
+
+/*
  * Removes a node from its parent (remove).
  */
 int
@@ -547,6 +616,9 @@ bind_get_elements_by_tag_name(
 	struct vm_string *name;
 	struct vm_string *lower;
 	struct vm_cell *roots[3];
+	struct wb_units units;
+	size_t pos;
+	uint16_t unit;
 	unsigned index;
 	unsigned registered;
 	int status;
@@ -555,6 +627,14 @@ bind_get_elements_by_tag_name(
 	status = bind_this_node(realm, this_value, &root);
 	if (status != 0)
 		return status;
+
+	/* The argument is required. */
+	if (count == 0) {
+		status = vm_throw_type_error(realm, root->type == DOM_ELEMENT ?
+		    "Failed to execute 'getElementsByTagName' on 'Element': 1 argument required, but only 0 present." :
+		    "Failed to execute 'getElementsByTagName' on 'Document': 1 argument required, but only 0 present.");
+		return status;
+	}
 
 	/* Retain the query strings across the collection allocation. */
 	roots[0] = NULL;
@@ -572,14 +652,33 @@ bind_get_elements_by_tag_name(
 		registered++;
 	}
 
-	/* Both query spellings stay live until the collection holds them. */
-	status = bind_to_atom(realm, js_argument(args, count, 0), 0, &name);
-	if (status != 0)
+	/* Converts the tag name once, keeping both its exact and ASCII-folded atoms. */
+	wb_units_init(&units);
+	status = bind_value_to_units(realm, js_argument(args, count, 0), &units);
+	if (status != 0) {
+		wb_units_release(&units);
 		goto cleanup;
+	}
+	name = vm_atom_from_units(realm->heap, units.data, units.length);
+	if (name == NULL) {
+		wb_units_release(&units);
+		status = ENOMEM;
+		goto cleanup;
+	}
 	roots[1] = &name->cell;
-	status = bind_to_atom(realm, js_argument(args, count, 0), 1, &lower);
-	if (status != 0)
+
+	/* Folds A to Z to a to z for HTML document matching. */
+	for (pos = 0; pos < units.length; pos++) {
+		unit = units.data[pos];
+		if (unit >= 'A' && unit <= 'Z')
+			units.data[pos] = (uint16_t)(unit + 0x20U);
+	}
+	lower = vm_atom_from_units(realm->heap, units.data, units.length);
+	wb_units_release(&units);
+	if (lower == NULL) {
+		status = ENOMEM;
 		goto cleanup;
+	}
 	roots[2] = &lower->cell;
 
 	/* The collection looks at the tree each time it is read. */
@@ -617,6 +716,7 @@ bind_get_elements_by_tag_name_ns(
 	struct vm_string *space;
 	struct vm_string *local;
 	struct vm_cell *roots[3];
+	struct wb_units units;
 	const char *receiver;
 	char message[160];
 	vm_value value;
@@ -665,16 +765,34 @@ bind_get_elements_by_tag_name_ns(
 			goto cleanup;
 		}
 	} else {
-		status = bind_to_atom(realm, value, 0, &space);
-		if (status != 0)
+		wb_units_init(&units);
+		status = bind_value_to_units(realm, value, &units);
+		if (status != 0) {
+			wb_units_release(&units);
 			goto cleanup;
+		}
+		space = vm_atom_from_units(realm->heap, units.data, units.length);
+		wb_units_release(&units);
+		if (space == NULL) {
+			status = ENOMEM;
+			goto cleanup;
+		}
 	}
 
 	/* The local name keeps its case. */
 	roots[1] = &space->cell;
-	status = bind_to_atom(realm, args[1], 0, &local);
-	if (status != 0)
+	wb_units_init(&units);
+	status = bind_value_to_units(realm, args[1], &units);
+	if (status != 0) {
+		wb_units_release(&units);
 		goto cleanup;
+	}
+	local = vm_atom_from_units(realm->heap, units.data, units.length);
+	wb_units_release(&units);
+	if (local == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
 	roots[2] = &local->cell;
 
 	/* The collection looks at the tree each time it is read. */
@@ -721,6 +839,14 @@ bind_get_elements_by_class_name(
 	status = bind_this_node(realm, this_value, &root);
 	if (status != 0)
 		return status;
+
+	/* The argument is required. */
+	if (count == 0) {
+		status = vm_throw_type_error(realm, root->type == DOM_ELEMENT ?
+		    "Failed to execute 'getElementsByClassName' on 'Element': 1 argument required, but only 0 present." :
+		    "Failed to execute 'getElementsByClassName' on 'Document': 1 argument required, but only 0 present.");
+		return status;
+	}
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(realm->heap);

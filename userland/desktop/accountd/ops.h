@@ -36,6 +36,12 @@ void op_send_end(struct ac_connection *connection, uint32_t request, uint32_t re
 /* Sends an ACP_OP_END reply carrying an account identifier (for a completed sign-in). */
 void op_send_end_id(struct ac_connection *connection, uint32_t request, uint32_t result, const char *id);
 
+/* Sends an ACP_OP_OPEN with the page of a sign-in, and the administrator's page when there is one. */
+void op_send_open(struct ac_connection *connection, uint32_t request, const char *url, const char *admin_url);
+
+/* Sends the ACP_OP_END of a sign-in that an administrator has to approve; admin_url may be NULL. */
+void op_send_end_admin(struct ac_connection *connection, uint32_t request, const char *detail, const char *admin_url);
+
 /* Sends an ACP_OP_SECRET reply for a token (user == NULL) or password (user != NULL). */
 void op_send_secret(struct ac_connection *connection, uint32_t request, const char *secret, size_t length, const char *user, uint64_t serial, uint32_t valid);
 

@@ -20,14 +20,38 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 /* The longest record dhcp_record_format writes, and the most one read may hold. */
-#define DHCP_RECORD_TEXT_MAX 512U
+#define DHCP_RECORD_TEXT_MAX 1024U
 
-/* The longest line of a record, with its name, its value and its newline. */
-#define DHCP_RECORD_LINE_MAX 48U
+/* The longest line of a record, with its name, its value and its newline (the search list's). */
+#define DHCP_RECORD_LINE_MAX 264U
+
+/*
+ * The most option 119 data a message carries once its parts are joined
+ * (RFC 3396), the longest domain name as text, the longest label, and
+ * the most compression pointers followed for one name.
+ */
+#define DHCP_SEARCH_DATA_MAX 1024U
+#define DHCP_NAME_MAX 253U
+#define DHCP_LABEL_MAX 63U
+#define DHCP_SEARCH_JUMPS_MAX 128U
+
+/*
+ * The areas of a message that carry options (RFC 2131 figure 1): the options
+ * behind the magic number, and, when option 52 lends them (RFC 2132 section
+ * 9.3), the boot file's name (bit 0) and the server's name (bit 1).
+ */
+#define DHCP_OPTIONS_AT 240U
+#define DHCP_FILE_AT 108U
+#define DHCP_FILE_SIZE 128U
+#define DHCP_SNAME_AT 44U
+#define DHCP_SNAME_SIZE 64U
+#define DHCP_OVERLOAD_FILE 1U
+#define DHCP_OVERLOAD_SNAME 2U
 
 /* The lines of a lease record: its numbers first, then its addresses. */
 enum record_field {
@@ -41,7 +65,18 @@ enum record_field {
 	RECORD_SERVER,
 	RECORD_ROUTER,
 	RECORD_DNS,
+	RECORD_SEARCH,
 	RECORD_UNKNOWN
+};
+
+/* What the options of a message say that is read only once all of them are in. */
+struct option_texts {
+	uint8_t search_data[DHCP_SEARCH_DATA_MAX];	/* The joined parts of option 119. */
+	size_t search_length;				/* The bytes of SEARCH_DATA in use. */
+	int search_lost;				/* Nonzero when the parts did not fit. */
+	const uint8_t *domain_name;			/* Option 15, the last one given, or NULL. */
+	size_t domain_length;				/* The length of DOMAIN_NAME. */
+	unsigned overload;				/* The areas option 52 lends to options. */
 };
 
 /* The name each line of a lease record starts with, in record_field's order. */
@@ -55,17 +90,23 @@ static const char *const record_names[RECORD_UNKNOWN] = {
 	"broadcast",
 	"server",
 	"router",
-	"dns"
+	"dns",
+	"search"
 };
 
 static int build_message(uint8_t *packet, size_t capacity, size_t *length, uint8_t type, uint32_t xid, const uint8_t mac[6], uint32_t client_address, int broadcast, uint32_t requested, uint32_t server_identifier);
 static void write32(uint8_t *p, uint32_t v);
 static void write16(uint8_t *p, uint16_t v);
 static int option(uint8_t *packet, size_t capacity, size_t *offset, uint8_t code, const void *value, uint8_t length);
+static int read_options(const uint8_t *area, size_t length, struct dhcp_lease *lease, struct option_texts *texts);
 static uint32_t read32(const uint8_t *p);
 static int record_address(char *text, size_t capacity, size_t *used, const char *name, uint32_t address);
 static int record_number(char *text, size_t capacity, size_t *used, const char *name, unsigned long long value);
 static int record_line(const char *line, struct dhcp_lease *lease, uint64_t *obtained, unsigned *seen);
+static void search_from_list(const uint8_t *data, size_t length, char *search);
+static void search_from_name(const uint8_t *value, size_t length, char *search);
+static void search_add(char *search, const char *name);
+static int search_name_valid(const char *name, size_t length);
 
 /*
  * Builds a DHCPDISCOVER, or a DHCPREQUEST answering an offer.
@@ -155,7 +196,8 @@ dhcp_build_request(
 }
 
 /*
- * Implements the dhcp parse operation.
+ * Reads a server's answer to the client of XID and MAC into LEASE.  Returns 0,
+ * or -1 when it is not such an answer.
  */
 int
 dhcp_parse(
@@ -165,11 +207,8 @@ dhcp_parse(
 	const uint8_t mac[6],
 	struct dhcp_lease *lease)
 {
-	uint8_t code, size;
-	unsigned i;
-	size_t offset;
-
-	offset = 240;
+	struct option_texts texts;
+	int status;
 
 	/* Handles a failed read32 operation. */
 	if (length < 241U || packet[0] != 2 || packet[1] != 1 ||
@@ -180,93 +219,27 @@ dhcp_parse(
 		/* Reports operation failure. */
 		return -1;
 	memset(lease, 0, sizeof(*lease));
+	memset(&texts, 0, sizeof(texts));
 	memcpy(&lease->address, packet + 16, 4U);
 
-	/* Process each remaining element. */
-	while (offset < length) {
-		code = packet[offset++];
-
-		/* Handles the code condition. */
-		if (code == 0)
-			continue;
-
-		/* Handles the code condition. */
-		if (code == 255)
-			break;
-
-		/* Checks the current offset. */
-		if (offset >= length)
-			return -1;
-		size = packet[offset++];
-
-		/* Checks the current offset. */
-		if (offset + size > length)
-			return -1;
-
-		/* Dispatch the selected operation case. */
-		switch (code) {
-		case 1:
-			/* Checks the current data size. */
-			if (size == 4)
-				memcpy(&lease->netmask, packet + offset, 4U);
-			break;
-		case 3:
-			/* Process each remaining element. */
-			for (i = 0; i + 4U <= size && lease->router_count < 4U;
-			     i += 4U) {
-				memcpy(&lease->routers[lease->router_count++],
-				       packet + offset + i, 4U);
-			}
-			break;
-		case 6:
-			/* Process each remaining element. */
-			for (i = 0; i + 4U <= size && lease->dns_count < 3U;
-			     i += 4U) {
-				memcpy(&lease->dns_servers[lease->dns_count++],
-				       packet + offset + i, 4U);
-			}
-			break;
-		case 28:
-			/* Checks the current data size. */
-			if (size == 4)
-				memcpy(&lease->broadcast, packet + offset, 4U);
-			break;
-		case 51:
-			/* Checks the current data size. */
-			if (size == 4)
-				lease->lease_time = read32(packet + offset);
-			break;
-		case 53:
-			/* Checks the current data size. */
-			if (size == 1)
-				lease->message_type = packet[offset];
-			break;
-		case 54:
-			/* Checks the current data size. */
-			if (size == 4) {
-				memcpy(&lease->server_identifier,
-				       packet + offset, 4U);
-			}
-			break;
-		case 58:
-			/* Checks the current data size. */
-			if (size == 4)
-				lease->renewal_time = read32(packet + offset);
-			break;
-		case 59:
-			/* Checks the current data size. */
-			if (size == 4)
-				lease->rebinding_time = read32(packet + offset);
-			break;
-		default:
-			break;
-		}
-		offset += size;
-	}
+	/* The options, and then the areas they say hold more of them (RFC 3396 section 5 gives the order). */
+	status = read_options(packet + DHCP_OPTIONS_AT, length - DHCP_OPTIONS_AT, lease, &texts);
+	if (status == 0 && (texts.overload & DHCP_OVERLOAD_FILE) != 0U)
+		status = read_options(packet + DHCP_FILE_AT, DHCP_FILE_SIZE, lease, &texts);
+	if (status == 0 && (texts.overload & DHCP_OVERLOAD_SNAME) != 0U)
+		status = read_options(packet + DHCP_SNAME_AT, DHCP_SNAME_SIZE, lease, &texts);
+	if (status != 0)
+		return -1;
 
 	/* A message without a type is not DHCP. */
 	if (lease->message_type == 0)
 		return -1;
+
+	/* The search list, or the domain name when the list gives none. */
+	if (!texts.search_lost && texts.search_length != 0U)
+		search_from_list(texts.search_data, texts.search_length, lease->search);
+	if (lease->search[0] == '\0' && texts.domain_name != NULL)
+		search_from_name(texts.domain_name, texts.domain_length, lease->search);
 
 	/* A NAK offers no address (RFC 2131 table 3: yiaddr 0); every other answer names one. */
 	if (lease->address == 0 && lease->message_type != DHCP_NAK)
@@ -362,6 +335,10 @@ dhcp_lease_same(
 		if (before->dns_servers[index] != after->dns_servers[index])
 			return 0;
 	}
+
+	/* The search list. */
+	if (strcmp(before->search, after->search) != 0)
+		return 0;
 
 	/* Succeeded: the interface would be configured the same way. */
 	return 1;
@@ -476,6 +453,7 @@ dhcp_record_format(
 	unsigned index;
 	size_t used;
 	int failed;
+	int length;
 
 	/* The configuration the lease gives the interface. */
 	used = 0;
@@ -492,6 +470,15 @@ dhcp_record_format(
 		failed = record_address(text, capacity, &used, "router", lease->routers[index]);
 	for (index = 0; failed == 0 && index < lease->dns_count; index++)
 		failed = record_address(text, capacity, &used, "dns", lease->dns_servers[index]);
+
+	/* The search list, when the lease has one. */
+	if (failed == 0 && lease->search[0] != '\0') {
+		length = snprintf(text + used, capacity - used, "search %s\n", lease->search);
+		if (length < 0 || (size_t)length >= capacity - used)
+			failed = -1;
+		else
+			used += (size_t)length;
+	}
 
 	/* The lease's times, T1 and T2 as they are to be kept. */
 	dhcp_lease_times(lease, &renew, &rebind);
@@ -1024,7 +1011,7 @@ build_message(
 {
 	uint8_t value[4];
 	static const uint8_t client_prefix = 1;
-	static const uint8_t parameters[] = {1, 3, 6, 28, 51, 58, 59};
+	static const uint8_t parameters[] = {1, 3, 6, 15, 28, 51, 58, 59, 119};
 	uint8_t client[7], max_size[2];
 	size_t offset;
 	int failed;
@@ -1134,6 +1121,131 @@ option(
 	memcpy(packet + *offset, value, length);
 	*offset += length;
 	/* Reports successful completion. */
+	return 0;
+}
+
+/*
+ * Reads the options of one AREA of a message into LEASE, and what has to
+ * wait for the other areas into TEXTS.  Returns 0, or -1 when an option
+ * runs past the area's end.
+ */
+static int
+read_options(
+	const uint8_t *area,
+	size_t length,
+	struct dhcp_lease *lease,
+	struct option_texts *texts)
+{
+	size_t offset;
+	uint8_t code;
+	uint8_t size;
+	unsigned i;
+
+	offset = 0;
+
+	/* Process each remaining element. */
+	while (offset < length) {
+		code = area[offset++];
+
+		/* Handles the code condition. */
+		if (code == 0)
+			continue;
+
+		/* Handles the code condition. */
+		if (code == 255)
+			break;
+
+		/* Checks the current offset. */
+		if (offset >= length)
+			return -1;
+		size = area[offset++];
+
+		/* Checks the current offset. */
+		if (offset + size > length)
+			return -1;
+
+		/* Dispatch the selected operation case. */
+		switch (code) {
+		case 1:
+			/* Checks the current data size. */
+			if (size == 4)
+				memcpy(&lease->netmask, area + offset, 4U);
+			break;
+		case 3:
+			/* Process each remaining element. */
+			for (i = 0; i + 4U <= size && lease->router_count < 4U;
+			     i += 4U) {
+				memcpy(&lease->routers[lease->router_count++],
+				       area + offset + i, 4U);
+			}
+			break;
+		case 6:
+			/* Process each remaining element. */
+			for (i = 0; i + 4U <= size && lease->dns_count < 3U;
+			     i += 4U) {
+				memcpy(&lease->dns_servers[lease->dns_count++],
+				       area + offset + i, 4U);
+			}
+			break;
+		case 15:
+			/* The domain name, the last one given. */
+			texts->domain_name = area + offset;
+			texts->domain_length = size;
+			break;
+		case 28:
+			/* Checks the current data size. */
+			if (size == 4)
+				memcpy(&lease->broadcast, area + offset, 4U);
+			break;
+		case 51:
+			/* Checks the current data size. */
+			if (size == 4)
+				lease->lease_time = read32(area + offset);
+			break;
+		case 52:
+			/* The areas that hold options of their own. */
+			if (size == 1)
+				texts->overload = area[offset];
+			break;
+		case 53:
+			/* Checks the current data size. */
+			if (size == 1)
+				lease->message_type = area[offset];
+			break;
+		case 54:
+			/* Checks the current data size. */
+			if (size == 4) {
+				memcpy(&lease->server_identifier,
+				       area + offset, 4U);
+			}
+			break;
+		case 58:
+			/* Checks the current data size. */
+			if (size == 4)
+				lease->renewal_time = read32(area + offset);
+			break;
+		case 59:
+			/* Checks the current data size. */
+			if (size == 4)
+				lease->rebinding_time = read32(area + offset);
+			break;
+		case 119:
+			/* The parts of the search list are joined in their order (RFC 3396). */
+			if (texts->search_length + size > sizeof(texts->search_data)) {
+				texts->search_lost = 1;
+				break;
+			}
+
+			memcpy(texts->search_data + texts->search_length, area + offset, size);
+			texts->search_length += size;
+			break;
+		default:
+			break;
+		}
+		offset += size;
+	}
+
+	/* Succeeded: the whole area is read. */
 	return 0;
 }
 
@@ -1260,7 +1372,7 @@ record_line(
 		return -1;
 
 	/* An address's line refuses a value that is not an address. */
-	if (field > RECORD_OBTAINED && field < RECORD_UNKNOWN && parsed != 1)
+	if (field > RECORD_OBTAINED && field <= RECORD_DNS && parsed != 1)
 		return -1;
 
 	/* Stores the value where the name says. */
@@ -1303,6 +1415,11 @@ record_line(
 		if (lease->dns_count < 3U)
 			lease->dns_servers[lease->dns_count++] = address.s_addr;
 		break;
+	case RECORD_SEARCH:
+		/* The search list as dhcp_parse kept it; one too long is not taken. */
+		if (strlen(value) < sizeof(lease->search))
+			(void)snprintf(lease->search, sizeof(lease->search), "%s", value);
+		break;
 	default:
 		/* A line a later dhcpc may write is passed over. */
 		break;
@@ -1310,4 +1427,233 @@ record_line(
 
 	/* Succeeded: the line is taken. */
 	return 0;
+}
+
+/*
+ * Takes the names of a Domain Search option (RFC 3397: DNS's label form,
+ * a name ending in a zero label or in a pointer to an earlier part of the
+ * joined data) into SEARCH.  Data that is not well formed gives nothing at
+ * all; a name with a label that is not a host name's is left out alone.
+ */
+static void
+search_from_list(
+	const uint8_t *data,
+	size_t length,
+	char *search)
+{
+	char name[DHCP_NAME_MAX + 2U];
+	size_t position;
+	size_t cursor;
+	size_t next;
+	size_t used;
+	size_t pointer;
+	unsigned label;
+	unsigned jumps;
+	int jumped;
+	int valid;
+
+	/* Each name from where the one before ended. */
+	position = 0;
+	while (position < length) {
+		cursor = position;
+		next = 0;
+		jumps = 0;
+		jumped = 0;
+		valid = 1;
+		used = 0;
+		for (;;) {
+			/* Data that ends inside a name is not well formed. */
+			if (cursor >= length) {
+				search[0] = '\0';
+				return;
+			}
+			label = data[cursor];
+
+			/* The zero label ends the name. */
+			if (label == 0U) {
+				if (!jumped)
+					next = cursor + 1U;
+				break;
+			}
+
+			/* A pointer, only to an earlier place and bounded in hops, so that it cannot loop. */
+			if ((label & 0xc0U) == 0xc0U) {
+				if (cursor + 1U >= length) {
+					search[0] = '\0';
+					return;
+				}
+				pointer = ((size_t)(label & 0x3fU) << 8) | data[cursor + 1U];
+				if (pointer >= cursor) {
+					search[0] = '\0';
+					return;
+				}
+
+				jumps++;
+				if (jumps > DHCP_SEARCH_JUMPS_MAX) {
+					search[0] = '\0';
+					return;
+				}
+				if (!jumped)
+					next = cursor + 2U;
+				jumped = 1;
+				cursor = pointer;
+				continue;
+			}
+
+			/* The other two forms of the top bits are not DNS's. */
+			if ((label & 0xc0U) != 0U || cursor + 1U + label > length) {
+				search[0] = '\0';
+				return;
+			}
+
+			/* The label, after a dot; a name too long is read to its end and left out. */
+			if (used + label + 1U > DHCP_NAME_MAX)
+				valid = 0;
+			if (valid) {
+				if (used != 0U)
+					name[used++] = '.';
+				memcpy(name + used, data + cursor + 1U, label);
+				used += label;
+			}
+			cursor += 1U + label;
+		}
+
+		/* The name, when it is one a resolver can be given. */
+		name[used] = '\0';
+		if (valid && used != 0U && search_name_valid(name, used))
+			search_add(search, name);
+		position = next;
+	}
+}
+
+/*
+ * Takes the Domain Name option (RFC 2132 section 3.17) into SEARCH: its
+ * text without the NULs some servers end it with, each word of it a name
+ * (as a search line of it would give).
+ */
+static void
+search_from_name(
+	const uint8_t *value,
+	size_t length,
+	char *search)
+{
+	char name[DHCP_NAME_MAX + 2U];
+	size_t index;
+	size_t used;
+	int too_long;
+
+	/* The text without its ending NULs. */
+	while (length != 0U && value[length - 1U] == 0U)
+		length--;
+
+	/* Each word. */
+	used = 0;
+	too_long = 0;
+	for (index = 0; index <= length; index++) {
+		if (index < length && value[index] != ' ' && value[index] != '\t') {
+			if (used < DHCP_NAME_MAX + 1U)
+				name[used++] = (char)value[index];
+			else
+				too_long = 1;
+			continue;
+		}
+
+		/* The end of a word: one ending in a dot loses it. */
+		if (used != 0U && name[used - 1U] == '.')
+			used--;
+		name[used] = '\0';
+		if (used != 0U && !too_long && search_name_valid(name, used))
+			search_add(search, name);
+		used = 0;
+		too_long = 0;
+	}
+}
+
+/*
+ * Puts a name at the end of the search list unless it is there (letters'
+ * case aside), the list has six, or "search", the list and the name would
+ * not fit in a line of 256 bytes.
+ */
+static void
+search_add(
+	char *search,
+	const char *name)
+{
+	const char *word;
+	size_t used;
+	size_t length;
+	size_t size;
+	unsigned count;
+
+	/* The names there: the same one is not put twice. */
+	count = 0;
+	word = search;
+	while (*word != '\0') {
+		size = strcspn(word, " ");
+		length = strlen(name);
+		if (size == length && strncasecmp(word, name, size) == 0)
+			return;
+		count++;
+		word += size;
+		if (*word == ' ')
+			word++;
+	}
+
+	/* Six at most, and only what fits. */
+	used = strlen(search);
+	length = strlen(name);
+	if (count >= DHCP_SEARCH_NAMES)
+		return;
+	if (used + (used != 0U ? 1U : 0U) + length >= DHCP_SEARCH_MAX)
+		return;
+
+	/* After a space when there are names. */
+	if (used != 0U)
+		search[used++] = ' ';
+	memcpy(search + used, name, length + 1U);
+}
+
+/*
+ * Tells whether a name may go in resolv.conf: labels of 1 to 63 letters,
+ * digits, '-' and '_', 253 characters in all.
+ */
+static int
+search_name_valid(
+	const char *name,
+	size_t length)
+{
+	size_t index;
+	size_t label;
+	unsigned char character;
+
+	/* The whole name's length. */
+	if (length == 0U || length > DHCP_NAME_MAX)
+		return 0;
+
+	/* Each label, checking every byte including embedded NULs. */
+	label = 0;
+	for (index = 0; index < length; index++) {
+		character = (unsigned char)name[index];
+		if (character == '.') {
+			if (label == 0U)
+				return 0;
+			label = 0;
+			continue;
+		}
+		if (!((character >= 'a' && character <= 'z') ||
+		    (character >= 'A' && character <= 'Z') ||
+		    (character >= '0' && character <= '9') ||
+		    character == '-' || character == '_'))
+			return 0;
+		label++;
+		if (label > DHCP_LABEL_MAX)
+			return 0;
+	}
+
+	/* The last label is not empty. */
+	if (label == 0U)
+		return 0;
+
+	/* Succeeded: the name is valid. */
+	return 1;
 }

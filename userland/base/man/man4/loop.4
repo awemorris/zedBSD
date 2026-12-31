@@ -55,6 +55,19 @@ A disk that is open or mounted, or that is already being detached, fails with
 .BR EBUSY .
 After a failure the disk stays attached and in use as before, and the detach
 can be tried again.
+When it was the flush that failed, the file may have lost what the disk had
+written to it, so from then on every
+.BR fsync (2)
+on the disk fails with
+.B EROFS
+and it cannot be mounted read-write, as
+.BR disk (4)
+says; detaching it and attaching the file again ends that.
+A flush of the disk is a flush of the file, so a file system that is full can
+fail it as well.
+When the disk under the file has itself lost writes, or the file system of the
+file has stopped, every flush of the file fails, and the read-write disk cannot
+be detached until the restart.
 While a detach is under way, opening the disk fails with
 .BR ENXIO .
 .PP
@@ -62,8 +75,14 @@ A loop disk is read-only when attached read-only; writes fail with
 .BR EROFS .
 A request that would run past the end of the file fails with
 .BR EOVERFLOW ,
-and a write that the file cannot take completely fails with
-.BR ENOSPC .
+and a write that the file cannot take completely fails with the error of the
+file, such as
+.B ENOSPC
+or
+.BR EDQUOT ,
+or with
+.B EIO
+when the file gives none.
 One request carries at most 128 blocks (64 KiB).
 A flush of the disk flushes the backing file.
 .PP

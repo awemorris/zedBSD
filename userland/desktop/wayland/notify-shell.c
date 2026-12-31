@@ -47,6 +47,8 @@
 #include "userland/desktop/wayland/backend/keiland-backend.h"
 #include "userland/desktop/typed-log.h"
 
+#include <keiland/keiland.h>
+
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -206,7 +208,7 @@ kwl_notify_post_system(
 	uint32_t id;
 
 	/* As the System's, nothing on the lock screen. */
-	id = kwl_notify_post_as(server, "System", title, body, flags, NULL);
+	id = kwl_notify_post_as(server, kl_tr("System"), title, body, flags, NULL);
 	return id;
 }
 

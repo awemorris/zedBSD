@@ -111,7 +111,7 @@ drv_i915_xd_start(
 	/* Records and reports the choice; the screens are described by it. */
 	xd->chosen = 1;
 	drv_i915_xd_pictures_platform(&xd->pictures, xd->choice.platform);
-	kern_logf("i915: xd: platform %s, display %u, stepping %u (south display %s assumed until the PCH is read)\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd: platform %s, display %u, stepping %u (south display %s assumed until the PCH is read)\n",
 	    xd->choice.platform->name,
 	    (unsigned)xd->choice.platform->display_ver,
 	    (unsigned)xd->choice.step,
@@ -154,12 +154,12 @@ drv_i915_xd_south(
 
 	/* Reports a description that changed with the PCH. */
 	if (choice.platform != xd->choice.platform)
-		kern_logf("i915: xd: the PCH changed the description from %s to %s\n", xd->choice.platform->name, choice.platform->name);
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd: the PCH changed the description from %s to %s\n", xd->choice.platform->name, choice.platform->name);
 
 	/* Keeps the choice, which describes the screens, and reports the south display. */
 	xd->choice = choice;
 	drv_i915_xd_pictures_platform(&xd->pictures, choice.platform);
-	kern_logf("i915: xd: platform %s, south display %s (%s, PCH 0x%04x)\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd: platform %s, south display %s (%s, PCH 0x%04x)\n",
 	    choice.platform->name,
 	    i915_xd_south_name(choice.pch_kind),
 	    choice.pch_assumed ? "assumed" : "read",
@@ -206,7 +206,7 @@ drv_i915_xd_read_opregion(
 		    (unsigned)read->where.minor,
 		    read->raw_status);
 	} else {
-		kern_logf("i915: xd-vbt: OpRegion at 0x%08x version %u.%u mailboxes 0x%x: VBT from %s, %u bytes, sha256 %02x%02x%02x%02x%02x%02x%02x%02x.. (raw VBT status %u)\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd-vbt: OpRegion at 0x%08x version %u.%u mailboxes 0x%x: VBT from %s, %u bytes, sha256 %02x%02x%02x%02x%02x%02x%02x%02x.. (raw VBT status %u)\n",
 		    asls,
 		    (unsigned)read->where.major,
 		    (unsigned)read->where.minor,
@@ -608,13 +608,25 @@ drv_i915_xd_takeover(
 		error = drv_i915_xd_takeover_stop(&xd->io, xd->choice.platform, &xd->dmc, &xd->firmware, pipe, &hooks, &report);
 		i915_xd_takeover_port_release(&ctx, pipe);
 		i915_xd_takeover_link_release(&ctx, pipe);
-		kern_logf("i915: takeover: pipe %c stopped: DDI %d mode %u, PLL %d, late 0x%x (rc %d)\n",
-		    'A' + (int)pipe,
-		    report.ddi,
-		    report.mode,
-		    report.pll,
-		    report.late,
-		    error);
+		/* Logs how the stop went: one that failed is for everyone. */
+		if (error != 0) {
+			kern_logf("i915: takeover: pipe %c stopped: DDI %d mode %u, PLL %d, late 0x%x (rc %d)\n",
+			    'A' + (int)pipe,
+			    report.ddi,
+			    report.mode,
+			    report.pll,
+			    report.late,
+			    error);
+		} else {
+			kern_logf_debug(KERN_LOG_CLASS_I915, "i915: takeover: pipe %c stopped: DDI %d mode %u, PLL %d, late 0x%x (rc %d)\n",
+			    'A' + (int)pipe,
+			    report.ddi,
+			    report.mode,
+			    report.pll,
+			    report.late,
+			    error);
+		}
+
 		if (error != 0) {
 			if (outcome->error == 0)
 				outcome->error = error;

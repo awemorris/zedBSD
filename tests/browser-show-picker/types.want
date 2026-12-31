@@ -1,0 +1,42 @@
+TT button  false
+TT button readonly  false
+TT checkbox  false
+TT checkbox readonly  false
+TT color  false
+TT color readonly  false
+TT date  false
+TT date readonly InvalidStateError true
+TT datetime-local  false
+TT datetime-local readonly InvalidStateError true
+TT email  false
+TT email readonly InvalidStateError true
+TT hidden  false
+TT hidden readonly  false
+TT image  false
+TT image readonly  false
+TT month  false
+TT month readonly InvalidStateError true
+TT number  false
+TT number readonly InvalidStateError true
+TT password  false
+TT password readonly InvalidStateError true
+TT radio  false
+TT radio readonly  false
+TT range  false
+TT range readonly  false
+TT reset  false
+TT reset readonly  false
+TT search  false
+TT search readonly InvalidStateError true
+TT submit  false
+TT submit readonly  false
+TT tel  false
+TT tel readonly InvalidStateError true
+TT text  false
+TT text readonly InvalidStateError true
+TT time  false
+TT time readonly InvalidStateError true
+TT url  false
+TT url readonly InvalidStateError true
+TT week  false
+TT week readonly InvalidStateError true

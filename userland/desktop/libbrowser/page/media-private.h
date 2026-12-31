@@ -22,6 +22,7 @@
 #include "page/mse.h"
 #include "base/audio.h"
 #include "base/ranges.h"
+#include "webaudio/tap.h"
 
 #include "userland/desktop/libmedia/media.h"
 
@@ -131,6 +132,9 @@ struct page_media;
  */
 struct media_keep {
 	struct vm_cell cell;
+#if VM_HEAP_NEW
+	vm_value native_object;
+#endif
 	struct page_media *media;
 };
 
@@ -152,6 +156,9 @@ struct page_media {
 	struct dom_element *element;
 	/* Whether the element was in its document at the round before (page_media_process pauses one that left it). */
 	int connected;
+	/* Whether it left its document and is not back, and the page's layout_serial when that was seen: the layout of that time may still hold the element. */
+	int left;
+	uint32_t left_layout;
 	char *location;
 	struct net_request *request;
 	unsigned char *bytes;
@@ -167,6 +174,10 @@ struct page_media {
 	int local;
 	int answered;
 	int foreign;
+	/* PAGE_CORS_*: how the crossorigin attribute asks for the resource now loading (read once when its fetching starts). */
+	int cors;
+	/* The redirect of this fetching was told to the policies already (a ranged fetching is redirected at every block). */
+	int policy_told;
 	/* The controls the page's list was last made again for (media_overlay_moved): shown, usable, paused, muted, size, played, quarter-second tick, and displayed time seconds. */
 	int overlay_shown;
 	int overlay_usable;
@@ -187,8 +198,17 @@ struct page_media {
 	struct media_fetch fetches[MEDIA_RANGE_REQUESTS];
 	struct page *page;
 
+	/* The <track> children the element had when its script side was last told of them. */
+	unsigned tracks;
+
+	/* The cues the video's captions show (NULL for none), one allocation with their words after them, and their count. */
+	struct layout_caption *captions;
+	size_t caption_count;
+
 	/* The cell that keeps the element (a root of the page's heap), NULL once the record let the element go. */
 	struct media_keep *keep;
+	/* The bytes outside the heap that the heap was told of for the record (media_told_follow). */
+	size_t told;
 	/* The work under way on the record (a round, an answer of the loader): the element is kept while it is not 0. */
 	unsigned held;
 	/* &bitmap was given to the layout (stored by its threads, read atomically): a lost record waits until nothing draws it. */
@@ -202,9 +222,11 @@ struct page_media {
 	int paused;
 	int seeking;
 	int autoplaying;
+	int poster_done;		/* it played or was sought since the load: the poster is shown no more once there is a picture */
 	int loaded_data;		/* loadeddata fired since the load */
 	int ended_seen;			/* the engine ended and no seek or load came since (the ended attribute) */
 	double current_time;		/* the official playback position */
+	double cue_at;			/* the next time a text track cue starts or ends, NaN for none */
 	double default_start;		/* the default playback start position */
 	double duration;		/* NaN unknown, +inf unbounded */
 	double playback_rate;
@@ -235,10 +257,22 @@ struct page_media {
 	char *current_src;		/* malloc'd, NULL for "" */
 	struct wb_audio_source *sound;
 	struct media_sound sink;
+	struct webaudio_tap *tap;		/* held; the sound goes to it, not the mixer, from then on (NULL for none) */
 	struct media_mse *mse;		/* the MediaSource attached, NULL for none */
 	int readying;			/* the ready state is being moved (set_ready is under way) */
 	uint64_t quality_decoded;	/* the pictures decoded by the engines closed since the load */
 	uint64_t quality_dropped;	/* the pictures those engines dropped unseen */
+
+	/*
+	 * requestVideoFrameCallback: whether a script waits for new pictures, the number (since the load) of the latest one
+	 * told or passed over, its time in the media, when the page saw it (ms, the window's clock), and the pictures the
+	 * engines closed since the load took.
+	 */
+	int frames_wanted;
+	uint64_t frame_told;
+	double frame_time;
+	double frame_seen;
+	uint64_t frames_before;
 
 	/* While the page is not seen: when to look again for the next picture let go, in milliseconds; 0 when not known. */
 	int let_go_wait;
@@ -316,6 +350,9 @@ int media_attribute(struct page *page, const struct dom_element *element, const 
 struct bind_window *media_window(const struct page_media *media);
 int media_resolve(struct page_media *media, const char *href, struct wb_buffer *location);
 int media_fetch_start(struct page_media *media, const char *location);
+void media_blob_start(struct page_media *media, const char *location);
+/* Whether the media-src of the element's window refuses a source (reached: where a redirect came to, or NULL); tells of it. */
+int media_policy_refused(struct page_media *media, const char *location, const char *reached);
 void media_engine_stop(struct page_media *media);
 void media_fetch_clear(struct page_media *media);
 int media_sound_open(struct page_media *media);
@@ -324,5 +361,6 @@ void media_engine_rate(struct page_media *media);
 struct page_media *media_find(const struct page *page, const struct dom_element *element);
 int media_open_feed(struct page_media *media, const struct media_feed *feed);
 int media_seek_pictured(struct page_media *media);
+void media_poster_end(struct page_media *media);
 
 #endif

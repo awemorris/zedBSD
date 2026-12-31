@@ -6,7 +6,7 @@
  */
 
 /*
- * The list view of files (spec §12): a header of columns and one
+ * The list view of files: a header of columns and one
  * row an item.
  *
  * The name column takes what the others leave.  Which columns show is the
@@ -14,7 +14,7 @@
  * many folders (search, recent files, the trash) add where each item is.
  * Clicking a column's title sorts by it, clicking again reverses.
  * Dragging the edge before a column changes the widths of the columns on
- * either side of it (BUG-220); the widths are kept for the next run in
+ * either side of it; the widths are kept for the next run in
  * Files' own settings (files.column-width.<column>, libkeiland's
  * kl_settings_* in ~/.config/keiland/files.conf; 0 is the column's own
  * width).
@@ -129,8 +129,8 @@ fm_list_draw(
 }
 
 /*
- * Writes a time the way the lists show it: "Today 16:20", "Yesterday
- * 20:18", "Sep 21 14:03" in this year, "Sep 21, 2025" before.
+ * Writes a time the way the lists show it, in the language: "Today 16:20",
+ * "Yesterday 20:18", "Sep 21 14:03" in this year, "Sep 21, 2025" before.
  */
 void
 fm_time_text(
@@ -145,6 +145,10 @@ fm_time_text(
 	struct tm moment;
 	struct tm today;
 	struct tm *converted;
+	const char *month;
+	char clock[16];
+	char date[16];
+	char year[16];
 	long days;
 
 	/* The time and today, in local time. */
@@ -170,26 +174,32 @@ fm_time_text(
 	if (moment.tm_year == today.tm_year)
 		days = (long)today.tm_yday - (long)moment.tm_yday;
 
+	/* The words that go into the language's pattern. */
+	month = kl_trc("month", months[moment.tm_mon]);
+	snprintf(clock, sizeof(clock), "%02d:%02d", moment.tm_hour, moment.tm_min);
+	snprintf(date, sizeof(date), "%d", moment.tm_mday);
+	snprintf(year, sizeof(year), "%d", moment.tm_year + 1900);
+
 	/* Today and yesterday are named. */
 	if (days == 0) {
-		snprintf(text, size, "Today %02d:%02d", moment.tm_hour, moment.tm_min);
+		(void)kl_tr_format(text, size, kl_tr("Today {1}"), clock, (const char *)NULL);
 		return;
 	}
 
 	/* Yesterday is named too. */
 	if (days == 1) {
-		snprintf(text, size, "Yesterday %02d:%02d", moment.tm_hour, moment.tm_min);
+		(void)kl_tr_format(text, size, kl_tr("Yesterday {1}"), clock, (const char *)NULL);
 		return;
 	}
 
 	/* Earlier this year: the day and the time. */
 	if (moment.tm_year == today.tm_year) {
-		snprintf(text, size, "%s %d %02d:%02d", months[moment.tm_mon], moment.tm_mday, moment.tm_hour, moment.tm_min);
+		(void)kl_tr_format(text, size, kl_trc("date and time", "{1} {2} {3}"), month, date, clock, (const char *)NULL);
 		return;
 	}
 
 	/* Another year: the date. */
-	snprintf(text, size, "%s %d, %d", months[moment.tm_mon], moment.tm_mday, moment.tm_year + 1900);
+	(void)kl_tr_format(text, size, kl_trc("date", "{1} {2}, {3}"), month, date, year, (const char *)NULL);
 }
 
 /*
@@ -212,7 +222,7 @@ fm_list_sort_at(
 }
 
 /*
- * Starts a drag of the edge before a column (a press on it, BUG-220): the
+ * Starts a drag of the edge before a column: the
  * widths of the columns on either side of it then.
  */
 void
@@ -307,7 +317,7 @@ fm_list_edge_release(
 }
 
 /*
- * Reads the widths kept by an earlier run (BUG-220); a width under the
+ * Reads the widths kept by an earlier run; a width under the
  * least a dragged column keeps, or none, leaves the column at its own.
  */
 void
@@ -425,7 +435,7 @@ list_layout(
 	return count;
 }
 
-/* Draws the header with libkeiland's (ws090-p024): each column's title, the sorted one with its direction; records the titles and the edges. */
+/* Draws the header with libkeiland's: each column's title, the sorted one with its direction; records the titles and the edges. */
 static void
 list_header(
 	struct fm_app *app,
@@ -504,13 +514,15 @@ list_row(
 	kl_color faint;
 	unsigned state;
 	unsigned flags;
+	unsigned cloud_mark;
 	int renaming;
 	int match;
 	int baseline;
 	int column;
 	int width;
+	int name_width;
 
-	/* The ground for the row's state (libkeiland's, ws090-p024), with the inks of its text. */
+	/* The ground for the row's state (from libkeiland), with the inks of its text. */
 	state = 0U;
 	if (entry->selected != 0)
 		state |= KL_ITEM_SELECTED;
@@ -534,15 +546,19 @@ list_row(
 			renaming = 1;
 	}
 
-	/* The field where the name was, or the name. */
+	/* The field where the name was, or the name followed by any cloud mark. */
+	cloud_mark = fm_cloud_mark(app, entry);
 	if (renaming != 0) {
 		field.x = columns[0].x + 26;
 		field.y = row->y + 3;
 		field.width = width + 4;
 		field.height = row->height - 6;
 		fm_rename_draw(app, canvas, &field);
-	} else {
+	} else if (cloud_mark == FM_CLOUD_NONE) {
 		(void)kl_text_draw_fit(app->text, canvas, columns[0].x + 30, baseline, entry->name, LIST_TEXT, 0, width, ink);
+	} else {
+		name_width = kl_text_draw_fit(app->text, canvas, columns[0].x + 30, baseline, entry->name, LIST_TEXT, 0, width - 22, ink);
+		fm_cloud_draw_badge(canvas, (float)(columns[0].x + 30 + name_width + 6), (float)row->y + ((float)row->height - 16.0f) * 0.5f, 16.0f, cloud_mark);
 	}
 
 	/* The other columns' cells. */
@@ -571,13 +587,25 @@ list_cell_text(
 {
 	/* Each column's text. */
 	text[0] = '\0';
+
+	/* The figures of an item still being asked about are left blank. */
+	if (entry->known == 0 &&
+	    (column == FM_COLUMN_SIZE ||
+	     column == FM_COLUMN_MODIFIED ||
+	     column == FM_COLUMN_CHANGED ||
+	     column == FM_COLUMN_OWNER))
+		return;
+
 	switch (column) {
 	case FM_COLUMN_KIND:
-		snprintf(text, size, "%s", entry->mime->kind);
+		snprintf(text, size, "%s", kl_tr(entry->mime->kind));
 		break;
 	case FM_COLUMN_SIZE:
 		if (entry->folder != 0)
 			snprintf(text, size, "--");
+		else if (entry->mime != NULL && entry->mime->category == FM_CATEGORY_LINK &&
+			 fm_cloud_inside(app, entry->path) != 0)
+			snprintf(text, size, "%s", kl_tr("Open in cloud"));
 		else
 			fm_dir_size_text(entry->size, text, size);
 		break;

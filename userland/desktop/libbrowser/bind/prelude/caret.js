@@ -74,8 +74,10 @@
       if (!doc.defaultView || !doc.documentElement) return null;
       if (x < 0 || y < 0 || x >= doc.documentElement.clientWidth || y >= doc.documentElement.clientHeight) return null;
       p = native.positionAt ? native.positionAt(null, x, y) : null;
-      if (p) return RETARGET_POINT(p[0], p[1], allowed, false);
+      if (p && p[0].nodeType === 3) return RETARGET_POINT(p[0], p[1], allowed, false);
       el = doc.elementFromPoint(x, y);
+      // On a shape of a drawing, or a canvas, the point is the start of that element and not a place beside the drawing.
+      if (p && !(el && (el.ownerSVGElement || el.localName === 'canvas'))) return RETARGET_POINT(p[0], p[1], allowed, false);
       return el ? RETARGET_POINT(el, 0, allowed, false) : null;
     }
     def(g.Document.prototype, 'caretPositionFromPoint', function caretPositionFromPoint(x, y, options = undefined) {

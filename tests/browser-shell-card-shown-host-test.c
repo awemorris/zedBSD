@@ -42,6 +42,7 @@ static void wait_drawn(int count);
 static int show(void);
 static void test_cpu(void);
 static void test_gpu(int copy);
+static void test_place(void);
 
 /* The view's frame; while the test holds them, each waits for its turn. */
 int
@@ -70,6 +71,7 @@ shell_present_frame(
 	struct shell_present *target,
 	struct browser_view *view,
 	const struct shell_overlay *strip,
+	const struct shell_overlay *bar,
 	const struct shell_overlay *overlay,
 	struct shell_video *video,
 	uint64_t *serial)
@@ -77,6 +79,7 @@ shell_present_frame(
 	(void)target;
 	(void)view;
 	(void)strip;
+	(void)bar;
 	(void)overlay;
 	(void)video;
 	*serial = 1U;
@@ -256,7 +259,7 @@ test_cpu(void)
 	check(show() && shell_render_card_us(&render) == 0U, "no card, none shown");
 
 	/* A card: not shown when it is given, nor when its frame is drawn, but when that is presented. */
-	shell_render_overlay(&render, card, TEST_CARD, TEST_CARD);
+	shell_render_overlay(&render, card, TEST_CARD, TEST_CARD, SHELL_OVERLAY_MIDDLE);
 	check(shell_render_card_us(&render) == 0U, "a card given is not shown yet");
 	wait_drawn(2);
 	check(shell_render_card_us(&render) == 0U, "a card drawn is not shown yet");
@@ -265,7 +268,7 @@ test_cpu(void)
 	check(fresh && first != 0U, "a card presented is shown");
 
 	/* Drawn again (a button's light): the same card, shown since then. */
-	shell_render_overlay(&render, card, TEST_CARD, TEST_CARD);
+	shell_render_overlay(&render, card, TEST_CARD, TEST_CARD, SHELL_OVERLAY_MIDDLE);
 	wait_drawn(3);
 	check(show() && shell_render_card_us(&render) == first, "the card drawn again is the same card");
 
@@ -274,8 +277,8 @@ test_cpu(void)
 	shell_render_frame_wake(&render, tab);
 	for (waited = 0U; waited < TEST_WAIT_MS && !portable_atomic_load(&drawing, PORTABLE_ACQUIRE); waited++)
 		kl_thread_sleep(1U);
-	shell_render_overlay(&render, NULL, 0U, 0U);
-	shell_render_overlay(&render, card, TEST_CARD, TEST_CARD);
+	shell_render_overlay(&render, NULL, 0U, 0U, SHELL_OVERLAY_MIDDLE);
+	shell_render_overlay(&render, card, TEST_CARD, TEST_CARD, SHELL_OVERLAY_MIDDLE);
 	portable_atomic_store(&turns, 1, PORTABLE_RELEASE);
 	wait_drawn(4);
 	check(show() && shell_render_card_us(&render) == 0U, "a frame with the card before does not show the new one");
@@ -309,7 +312,7 @@ test_gpu(
 	wait_drawn(1);
 	check(shell_render_card_us(&render) == 0U, "no card, none shown by the GPU");
 	portable_atomic_store(&render.told, 0, PORTABLE_RELEASE);
-	shell_render_overlay(&render, card, TEST_CARD, TEST_CARD);
+	shell_render_overlay(&render, card, TEST_CARD, TEST_CARD, SHELL_OVERLAY_MIDDLE);
 	wait_drawn(2);
 	shown_us = shell_render_card_us(&render);
 	if (copy) {
@@ -323,9 +326,29 @@ test_gpu(
 	shell_render_close(&render);
 }
 
+/* Where a bar held to the right edge goes: below the row's rows, cut to a narrow frame from its left. */
+static void
+test_place(void)
+{
+	struct shell_overlay bar;
+	struct kl_rect place;
+
+	memset(&bar, 0, sizeof(bar));
+	bar.width = 300U;
+	bar.height = 40U;
+	bar.right = 0;
+	bar.top = 36;
+	shell_render_place_overlay(&bar, 800U, 600U, &place);
+	check(place.x == 500 && place.y == 36 && place.width == 300 && place.height == 40, "a bar is at the right below the row");
+	bar.width = 900U;
+	shell_render_place_overlay(&bar, 800U, 600U, &place);
+	check(place.x == 0 && place.width == 800, "a wider bar is cut to the frame");
+}
+
 int
 main(void)
 {
+	test_place();
 	test_cpu();
 	test_gpu(1);
 	test_gpu(0);

@@ -217,11 +217,17 @@ struct kwl_backdrop_target {
 };
 
 /*
- * The backdrop of the glass (backdrop.c, ws035-p057): the scene under a
- * window drawn small and blurred.  state says whether it was tried, is
- * ready or cannot be made on this device; the two images take turns in the
- * blur; pass draws them (compose->pass_load takes the output's pass up again).  It is
+ * The backdrop of the glass (backdrop.c): the scene under a window drawn
+ * small and blurred.  state says whether it was tried, is ready or cannot
+ * be made on this device; the two images take turns in the blur; pass
+ * draws them (compose->pass_load takes the output's pass up again).  It is
  * made the first time a frame needs it and lives as long as the output.
+ *
+ * The first image keeps the last scene drawn and blurred: key tells what
+ * it was made from, while key_valid; it is cleared when a drawing that may
+ * have made it did not reach the image.  mark, batch_used and counts hold,
+ * while a scene is being recorded, where it began in the list, to take it
+ * back when the image already holds it.
  */
 struct kwl_backdrop {
 	unsigned state;
@@ -229,6 +235,11 @@ struct kwl_backdrop {
 	uint32_t height;
 	VkRenderPass pass;
 	struct kwl_backdrop_target targets[2];
+	uint64_t key;
+	unsigned key_valid;
+	struct kwl_list_mark mark;
+	uint32_t batch_used;
+	struct kwl_draw_counts counts;
 };
 
 /*
@@ -408,13 +419,17 @@ struct kwl_layers {
  * wallpaper image it shows.  `in_frame` and `image` say that it acquired
  * an image for the frame being recorded.  `lost` marks a head whose
  * display went (an acquire or a present said so): the next look closes
- * it.  `global` is its wl_output global's name (0: none).
+ * it.  `retiming` marks one being opened again at another mode (a
+ * resolution's trial): it is `lost` while it has no picture, and the look
+ * keeps it while the trial goes on.  `global` is its wl_output global's
+ * name (0: none).
  */
 struct kwl_rdp_ext;
 
 struct kwl_head {
 	unsigned open;
 	unsigned lost;
+	unsigned retiming;
 	unsigned virtual_rdp;
 	struct kwl_rdp_ext *rdp_ext;
 	VkDisplayKHR display;
@@ -525,15 +540,19 @@ struct kwl_display_list {
 /*
  * A head to be made on a display (heads.c): the head chosen for it
  * (slot), the display's place in the last enumeration (index), the
- * display and its name; and what the display thread made: the display's
- * size and refresh, the swapchain's record, and 0 or the errno of making
- * it (kwl_heads_make).
+ * display and its name; the mode asked for (want_width 0: the display's
+ * own choice); and what the display thread made: the display's size and
+ * refresh, the swapchain's record, and 0 or the errno of making it
+ * (kwl_heads_make).
  */
 struct kwl_head_opening {
 	unsigned slot;
 	unsigned index;
 	VkDisplayKHR display;
 	char name[KWL_COMPOSE_NAME];
+	uint32_t want_width;
+	uint32_t want_height;
+	uint32_t want_refresh;
 	uint32_t width;
 	uint32_t height;
 	uint32_t refresh;
@@ -640,10 +659,13 @@ struct kwl_frame_slot {
 	uint64_t number;
 	uint64_t start_cycles;
 	uint64_t start_ms;
+	uint64_t start_us;		/* the drawing's start in microseconds, for KWL PERF pace */
 	unsigned bake;
 	uint64_t layers_generation;
 	unsigned scene_written;
 	unsigned flying;
+	/* The screen recording's grab the frame copied into, plus 1 (record.c), 0 for none. */
+	unsigned recorded;
 
 	/*
 	 * The fence is still signalled: its reset after the last job found no
@@ -690,6 +712,9 @@ struct kwl_frame_told {
 	struct kwl_object *callbacks;
 	unsigned output;
 	unsigned heads;
+	/* The window's answer this frame shows, and the frame's time (0 until it completes), for KWL PERF pace. */
+	struct kwl_frame_pace_sample sample;
+	uint64_t cost_us;
 };
 
 /*
@@ -800,6 +825,8 @@ struct kwl_compose {
 	struct kwl_object *overlay_pending_buffer;
 	uint32_t overlay_pending_surface;
 	unsigned walk_slot;
+	/* The screen recording's grab the frame being drawn copies into, plus 1 (record.c), 0 for none. */
+	unsigned recorded;
 	/*
 	 * The display list the drawing writes (draw-list.c, ws213-p003): reset
 	 * when a frame's or a layer's drawing begins, and replayed into command
@@ -1108,6 +1135,8 @@ struct kwl_compose {
 	struct kwl_frame_told *told_tail;
 	unsigned showing;
 	unsigned head_missed;
+	/* What the measurement of the windows' answers keeps between the frames (frame-pace.h).  The main thread's alone. */
+	struct kwl_frame_pace pace;
 	enum kwl_render_kind want_kind;
 	uint64_t want_number;
 	unsigned want_head_count;
@@ -1260,6 +1289,9 @@ struct kwl_compose {
 	int32_t output_x;
 	int32_t output_y;
 	struct kwl_head heads[KWL_HEADS];
+	/* The head whose new mode's first frames are awaited (its number plus one, 0 for none), and how many more must show. */
+	unsigned head_proving;
+	unsigned head_proving_frames;
 	struct kwl_display_config config;
 	unsigned config_loaded;
 	VkDisplayKHR kept_off;
@@ -1312,6 +1344,7 @@ void kwl_admin_ask_draw_head(struct kwl_server *server, struct kwl_list *command
 void kwl_key_ask_draw(struct kwl_server *server, struct kwl_list *command);
 void kwl_key_ask_draw_head(struct kwl_server *server, struct kwl_list *command);
 void kwl_compose_cursor(struct kwl_server *server, struct kwl_list *command);
+void kwl_compose_arrow(struct kwl_server *server, struct kwl_list *command);
 void kwl_compose_count_draw(struct kwl_server *server, VkPipeline pipeline, VkDescriptorSet set, unsigned shape);
 
 /* Counts the pixels a draw covers inside the pass's area, blended or not, for the frame's log; returns them. */
@@ -1432,7 +1465,7 @@ VkResult kwl_compose_load_pass(struct kwl_compose *compose);
 /* The backdrop of the glass (backdrop.c). */
 int kwl_backdrop_begin(struct kwl_server *server, struct kwl_list *command);
 uint32_t kwl_backdrop_reach(void);
-void kwl_backdrop_end(struct kwl_server *server, struct kwl_list *command);
+void kwl_backdrop_end(struct kwl_server *server, struct kwl_list *command, uint64_t scene);
 void kwl_backdrop_reset(struct kwl_server *server);
 void kwl_backdrop_destroy(struct kwl_compose *compose);
 
@@ -1529,6 +1562,8 @@ void kwl_heads_close_display(struct kwl_server *server, VkDisplayKHR display);
 void kwl_heads_close_all(struct kwl_server *server, struct kwl_head_rest *rests, unsigned *count);
 void kwl_heads_rest_destroy(struct kwl_server *server, struct kwl_head_rest *rests, unsigned count);
 void kwl_heads_make(struct kwl_server *server, struct kwl_head_opening *opening);
+int kwl_heads_reopen_mode(struct kwl_server *server, VkDisplayKHR display, const struct kwl_resolution_mode *mode, kwl_display_fn *then, void *context);
+int kwl_heads_mode(struct kwl_server *server, VkDisplayKHR display, struct kwl_resolution_mode *mode);
 int kwl_heads_sync_later(struct kwl_server *server);
 int kwl_displays_anchor_follow_later(struct kwl_server *server);
 int kwl_heads_lost(struct kwl_server *server);
@@ -1539,7 +1574,7 @@ void kwl_heads_presented(struct kwl_server *server, const struct kwl_render_outc
 void kwl_heads_frame_skipped(struct kwl_server *server);
 int kwl_displays_apply(struct kwl_server *server, const struct kwl_display_config *wanted, int *saved);
 int kwl_displays_set_shown(struct kwl_server *server, const char *key, unsigned shown, int *saved);
-void kwl_displays_anchor_follow(struct kwl_server *server);
+int kwl_displays_anchor_follow(struct kwl_server *server);
 void kwl_displays_move_failed(struct kwl_server *server, const char *back);
 size_t kwl_displays_describe(struct kwl_server *server, char *text, size_t size);
 

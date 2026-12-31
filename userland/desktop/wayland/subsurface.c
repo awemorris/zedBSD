@@ -28,6 +28,7 @@
 
 #include <errno.h>
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -69,6 +70,7 @@ static void draw_group(struct kwl_server *server, struct kwl_list *command, stru
 static struct kwl_object *tree_at(struct kwl_object *surface, int32_t x, int32_t y, unsigned depth);
 static struct kwl_object *group_at(struct kwl_object *parent, int32_t x, int32_t y, unsigned above, unsigned depth);
 static struct kwl_object *tree_root(struct kwl_object *surface);
+static uint64_t mark_tree(uint64_t mark, const struct kwl_object *surface, int32_t x, int32_t y, unsigned depth);
 static uint32_t subsurface_word(const unsigned char *bytes, size_t offset);
 
 /*
@@ -359,6 +361,23 @@ kwl_subsurface_collect(
 
 	/* Succeeded: the sub-surfaces the frame holds. */
 	return count;
+}
+
+/*
+ * Mixes a surface drawn at a place, and its sub-surfaces at theirs, into a
+ * mark (kwl_mark_word): their commits, the images they are sampled from,
+ * their places and sizes.  A picture that is drawn again only when this
+ * changes compares it (record-window.c, backdrop.c).
+ */
+uint64_t
+kwl_subsurface_mark(
+	uint64_t mark,
+	const struct kwl_object *surface,
+	int32_t x,
+	int32_t y)
+{
+	/* Succeeded: the tree from its top. */
+	return mark_tree(mark, surface, x, y, 0U);
 }
 
 /*
@@ -788,6 +807,7 @@ video_plane_place(
 	struct kwl_scale_rect pixels;
 	float plane[4];
 	int boxed;
+	int cut;
 
 	/* A head draws at its own scale. */
 	if (server->view_width != 0U)
@@ -803,7 +823,7 @@ video_plane_place(
 	if (!boxed)
 		return 0;
 
-	/* The plane's pixels in the desktop's units. */
+	/* The whole place in the desktop's units, which the drawing is compared with. */
 	pixels.x = destination.x;
 	pixels.y = destination.y;
 	pixels.width = destination.width;
@@ -814,6 +834,18 @@ video_plane_place(
 	if (fabsf(x - plane[0]) > 1.0f || fabsf(y - plane[1]) > 1.0f ||
 	    fabsf(width - plane[2]) > 1.0f || fabsf(height - plane[3]) > 1.0f)
 		return 0;
+
+	/* A place partly off the output is cut as the plane's is, so that the picture does not move between them. */
+	cut = 0;
+	if (server->compose != NULL)
+		cut = kwl_overlay_clip(&source, &destination, server->compose->mode_width, server->compose->mode_height);
+	if (cut) {
+		pixels.x = destination.x;
+		pixels.y = destination.y;
+		pixels.width = destination.width;
+		pixels.height = destination.height;
+		kwl_scale_unsnap_rect(&pixels, server->scale120, plane);
+	}
 
 	/* The place, and the part of the picture the plane takes. */
 	memcpy(place, plane, sizeof(plane));
@@ -1008,4 +1040,57 @@ subsurface_word(
 
 	/* Succeeded: the word. */
 	return word;
+}
+
+/* Mixes one surface of a tree and the sub-surfaces under it into a mark. */
+static uint64_t
+mark_tree(
+	uint64_t mark,
+	const struct kwl_object *surface,
+	int32_t x,
+	int32_t y,
+	unsigned depth)
+{
+	const struct kwl_object *child;
+	const struct kwl_object *buffer;
+	uint32_t width;
+	uint32_t height;
+
+	/* The surface, its latest commit, its place and size. */
+	kwl_surface_size(surface, &width, &height);
+	mark = kwl_mark_word(mark, (uint64_t)(uintptr_t)surface);
+	mark = kwl_mark_word(mark, surface->adoptions);
+	mark = kwl_mark_word(mark, (uint32_t)x);
+	mark = kwl_mark_word(mark, (uint32_t)y);
+	mark = kwl_mark_word(mark, width);
+	mark = kwl_mark_word(mark, height);
+
+	/* Its buffer's image, told apart from a later one at the same address. */
+	buffer = surface->current;
+	mark = kwl_mark_word(mark, (uint64_t)(uintptr_t)buffer);
+	if (buffer != NULL && buffer->import != NULL)
+		mark = kwl_mark_word(mark, buffer->import->generation);
+
+	/* A wl_shm surface's copy, whose content changes as its rows are written. */
+	if (surface->shm_image != NULL) {
+		mark = kwl_mark_word(mark, surface->shm_image->generation);
+		mark = kwl_mark_word(mark, surface->shm_image->version);
+	}
+
+	/* No tree is walked deeper than sub-surfaces nest. */
+	if (depth >= SUBSURFACE_DEPTH)
+		return mark;
+
+	/* Its sub-surfaces in their order, each on its side. */
+	for (child = surface->sub_children; child != NULL; child = child->sub_next) {
+		if (child->dead || child->current == NULL)
+			continue;
+
+		/* Its side of the parent. */
+		mark = kwl_mark_word(mark, child->sub_above);
+		mark = mark_tree(mark, child, x + child->sub_x, y + child->sub_y, depth + 1U);
+	}
+
+	/* Succeeded: the mark with them. */
+	return mark;
 }

@@ -6,25 +6,26 @@
  */
 
 /*
- * PDF Viewer (ws079-p006): a PDF document in a Wayland window, drawn on
- * the CPU with libpdf and shown with Vulkan.
+ * PDF Viewer: a PDF document in a Wayland window, drawn on the CPU with
+ * libpdf and shown with Vulkan.
  *
  *   pdfviewer [--display=NAME] [--font=PATH] [--width=N] [--height=N]
  *             [--mode=scroll|page] [--timeout-s=N] [FILE]
  *
- * The file is opened from the command line (Files' Open With runs this
- * with the file), or with File > Open (Ctrl+O).  "Annotate in Notes"
- * (Ctrl+E) starts /usr/bin/notes on the file.  The outcome is one line on
- * standard error: PDFVIEWER DONE with the reason, or PDFVIEWER FAILED
- * naming what failed; PDFVIEWER READY says the first frame is shown.
- * ws081-p012: the touch screen scrolls with inertia, zooms with two
- * fingers and swipes pages (touch.c).  ws090-p008: the window, its input
- * and the frames shown with Vulkan are libkeiland's (kl_window).
+ * The file is opened from the command line (Files' Open With runs this with
+ * the file), or with File > Open (Ctrl+O).  "Annotate in Notes" (Ctrl+E)
+ * starts /usr/bin/notes on the file.  The outcome is one line on standard
+ * error: PDFVIEWER DONE with the reason, or PDFVIEWER FAILED naming what
+ * failed; PDFVIEWER READY says the first frame is shown.  The touch screen
+ * scrolls with inertia, zooms with two fingers and swipes pages (touch.c).
+ * The window, its input and the frames shown with Vulkan are libkeiland's
+ * (kl_window).
  */
 
 #include "window.h"
 #include "../picture/png-write.h"
 
+#include "userland/desktop/drop-path/drop-path.h"
 #include "userland/desktop/paths.h"
 #include "userland/desktop/typed-log.h"
 
@@ -33,6 +34,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 /* The font used unless told otherwise. */
@@ -54,7 +56,10 @@
 /* The application's identity in the compositor and the recent files. */
 #define MAIN_APPLICATION	"pdfviewer"
 
-/* An image dragged out of the window: drawn at twice the page's points, its longer side at most this (ws189-p003). */
+/* The most bytes of a file's name the question before a print shows. */
+#define MAIN_ASK_NAME		80U
+
+/* An image dragged out of the window: drawn at twice the page's points, its longer side at most this. */
 #define MAIN_DRAG_SCALE		2.0
 #define MAIN_DRAG_SIDE		2048.0
 
@@ -110,7 +115,7 @@ static struct pv_titlebar main_titlebar;
 /* The touch screen's gestures and scroller, made with the viewer (without them fingers do nothing). */
 static struct pv_touch main_touch;
 
-/* The find field inside the window where the compositor shows no titlebar (ws177-p043), made with the window. */
+/* The find field inside the window where the compositor shows no titlebar, made with the window. */
 static struct pv_bar main_bar;
 
 /*
@@ -119,15 +124,17 @@ static struct pv_bar main_bar;
  */
 static struct kl_file_chooser *main_chooser;
 
+/* Whether the drag now over the window is the window's own, which is not taken; set when it enters. */
+static int main_drop_own;
+
 /*
- * The application (WS131 p017, libkeiland's kl_app): the connection, its
- * one queue of inputs (the window's, the actions of its menus and
- * controls), and the desktop's appearance, which the viewer draws in
- * (draw.c, ws089-p017).
+ * The application (libkeiland's kl_app): the connection, its one queue of
+ * inputs (the window's, the actions of its menus and controls), and the
+ * desktop's appearance, which the viewer draws in (draw.c).
  */
 static struct kl_app *main_kl;
 
-/* The print under way (ws145-p007): its request until it is answered, then its job until it ends (0 for none). */
+/* The print under way: its request until it is answered, then its job until it ends (0 for none). */
 static uint32_t main_print_request;
 static uint32_t main_print_job;
 
@@ -156,6 +163,7 @@ static int main_loop(const struct main_options *options);
 static int main_frame(void);
 static int main_resize(void);
 static void main_window_event(const struct kl_window_event *event);
+static void main_drop(const struct kl_window_event *event);
 static void main_event(enum pv_event_type type, const struct kl_window_event *event, struct pv_event *input);
 static int main_keyboard_inset(void *data, int right, int bottom, unsigned reason);
 static void main_choose(void);
@@ -164,7 +172,11 @@ static void main_turn_frame(uint64_t started, uint64_t shown);
 static int main_canvas_make(void);
 static void main_state(struct pv_state *state);
 static void main_opened(void);
+static void main_title_refresh(void);
+static void main_words_open(const char *language);
+static void main_language(const char *language);
 static void main_annotate(void);
+static void main_print_ask(void);
 static void main_print(void);
 static void main_print_follow(void);
 static void main_appearance_changed(void);
@@ -211,9 +223,12 @@ main(
 		return 1;
 	}
 
+	/* The viewer's words in the desktop's language, before anything is named. */
+	main_words_open(kl_app_language(main_kl));
+
 	/* The window, its frames shown with Vulkan. */
 	memset(&window_options, 0, sizeof(window_options));
-	window_options.title = "PDF Viewer";
+	window_options.title = kl_tr("PDF Viewer");
 	window_options.width = options.width;
 	window_options.height = options.height;
 	window_options.present = KL_PRESENT_VULKAN;
@@ -242,6 +257,11 @@ main(
 	if (options.file != NULL)
 		(void)pv_app_open(&main_app, options.file);
 
+	/* Files dragged from other windows are taken and the first one opened. */
+	error = kl_window_accept_drops(main_window.kui, KL_DROP_URIS);
+	if (error != 0)
+		pv_log("DND none errno=%d", error);
+
 	/* The accent of the desktop's theme (the application's); the viewer's other colours follow the theme by themselves (draw.c). */
 	main_accent();
 
@@ -253,7 +273,7 @@ main(
 	if (error != 0)
 		pv_log("TOUCH failed errno=%d", error);
 
-	/* The find field inside the window (ws177-p043); without memory for it Ctrl+F does nothing without a titlebar. */
+	/* The find field inside the window; without memory for it Ctrl+F does nothing without a titlebar. */
 	error = pv_bar_open(&main_bar, options.font);
 	if (error != 0)
 		pv_log("BAR failed errno=%d", error);
@@ -491,9 +511,9 @@ main_loop(
 		}
 
 		/*
-		 * Waits; a lost connection ends the run.  A key held repeats within,
-		 * after the compositor's input, so that its release is seen first
-		 * (BUG-111).
+		 * Waits; a lost connection ends the run.  A key held repeats
+		 * within, after the compositor's input, so that its release
+		 * is seen first.
 		 */
 		status = kl_app_dispatch(main_kl, timeout);
 		if (status != 0) {
@@ -510,6 +530,8 @@ main_loop(
 			taken = kl_app_take(main_kl, &app_event);
 			if (taken == 0)
 				break;
+			if (app_event.kind == KL_APP_LANGUAGE)
+				main_language(app_event.language);
 			if (app_event.kind == KL_APP_THEME)
 				main_appearance_changed();
 			if (app_event.kind == KL_APP_WINDOW && app_event.window == main_window.kui)
@@ -526,19 +548,24 @@ main_loop(
 			main_annotate();
 		}
 
-		/* A print asked for (ws145-p007), and the one under way followed. */
+		/* A print asked for is asked about first; answered Print, it is sent. */
 		if (main_app.want_print) {
 			main_app.want_print = 0;
+			main_print_ask();
+		}
+		if (main_app.want_print_now) {
+			main_app.want_print_now = 0;
 			main_print();
 		}
 
 		/* The print under way followed. */
 		main_print_follow();
 
-		/* The find field asked for (Ctrl+F, ws128-p004): the titlebar's, or without it the one inside the window (ws177-p043). */
+		/* The find field asked for (Ctrl+F): the titlebar's, or without it the one inside the window. */
 		if (main_app.want_find_focus) {
 			main_app.want_find_focus = 0;
 			if (main_titlebar.shown) {
+				pv_page_bar_close(&main_app);
 				pv_titlebar_focus_find(&main_titlebar);
 			} else {
 				pv_find_bar_open(&main_app);
@@ -551,7 +578,7 @@ main_loop(
 			pv_bar_focus(&main_bar, &main_app);
 		}
 
-		/* A drag out of the window the view asked for: the selection's words or an image (ws189-p003). */
+		/* A drag out of the window the view asked for: the selection's words or an image. */
 		if (main_app.drag_request != PV_DRAG_NONE)
 			main_drag();
 
@@ -567,6 +594,14 @@ main_loop(
 		(void)pv_touch_tick(&main_touch, &main_app, kl_clock_us());
 		main_state(&state);
 		pv_menu_refresh(&main_menu, &state);
+
+		/* The context menu asked for opens after the states it shows were sent. */
+		if (main_app.want_context) {
+			main_app.want_context = 0;
+			pv_menu_context(&main_menu, main_app.context_x, main_app.context_y);
+		}
+
+		/* The titlebar shows the same state. */
 		pv_titlebar_refresh(&main_titlebar, &state);
 
 		/* The close button, Quit, or Close on an empty window end the run. */
@@ -614,7 +649,7 @@ main_frame(void)
 		started = pv_clock();
 		pv_draw(&main_app, &main_canvas);
 
-		/* The find field inside the window over it (ws177-p043), which may want the next frame. */
+		/* The find field inside the window over it, which may want the next frame. */
 		again = pv_bar_draw(&main_bar, &main_app, main_window.kui, main_pixels, (size_t)main_width, (int)main_width, (int)main_height,
 				    kl_clock_us());
 		if (again)
@@ -654,9 +689,9 @@ main_frame(void)
 }
 
 /*
- * Follows a page turn's frames (ws079-p016): the longest frame while the
- * page changes, and once it rests, the time from the action to its frame
- * shown ("TURN done", which the demo's test reads).
+ * Follows a page turn's frames: the longest frame while the page changes, and
+ * once it rests, the time from the action to its frame shown ("TURN done",
+ * which the demo's test reads).
  */
 static void
 main_turn_frame(
@@ -721,7 +756,16 @@ main_window_event(
 	struct pv_event input;
 	int taken;
 
-	/* The find field inside the window takes its inputs first (ws177-p043). */
+	/* A drag from another window is the window's, whatever is shown over the pages. */
+	if (event->kind == KL_WINDOW_DROP_ENTER ||
+	    event->kind == KL_WINDOW_DROP_MOTION ||
+	    event->kind == KL_WINDOW_DROP_LEAVE ||
+	    event->kind == KL_WINDOW_DROP) {
+		main_drop(event);
+		return;
+	}
+
+	/* The find field inside the window takes its inputs first. */
 	taken = pv_bar_input(&main_bar, &main_app, event);
 	if (taken)
 		return;
@@ -744,7 +788,7 @@ main_window_event(
 		pv_app_event(&main_app, &input);
 		break;
 	case KL_WINDOW_AXIS:
-		/* A touch pad's fingers scroll the view as fingers do, with libkeiland's scroller (ws090-p019). */
+		/* A touch pad's fingers scroll the view as fingers do, with libkeiland's scroller. */
 		if (event->axis_source == KL_AXIS_SOURCE_FINGER) {
 			pv_touch_pad(&main_touch, &main_app, event);
 			break;
@@ -784,7 +828,7 @@ main_window_event(
 		break;
 	case KL_WINDOW_CONTROL_TEXT:
 	case KL_WINDOW_CONTROL_DONE:
-		/* The titlebar's find field's text (ws128-p004). */
+		/* The titlebar's find field's text. */
 		pv_titlebar_input(&main_titlebar, &main_app, event);
 		break;
 	case KL_WINDOW_RESIZE:
@@ -792,6 +836,85 @@ main_window_event(
 		break;
 	case KL_WINDOW_CLOSE:
 		main_closed = 1;
+		break;
+	default:
+		break;
+	}
+}
+
+/*
+ * Takes drag and drop's inputs: a drag of files is taken as a copy, unless
+ * a question, the password card or the chooser is up or the drag is the
+ * window's own, and a drop opens the first file in this window.  A folder
+ * is refused.
+ */
+static void
+main_drop(
+	const struct kl_window_event *event)
+{
+	struct stat status;
+	char path[PV_PATH_MAX];
+	char *list;
+	size_t length;
+	unsigned type;
+	unsigned files;
+	int refused;
+	int error;
+	int found;
+
+	/* Whose drag it is, told when it comes. */
+	if (event->kind == KL_WINDOW_DROP_ENTER)
+		main_drop_own = event->pressed;
+	refused = 0;
+	if (main_drop_own || main_app.choosing || main_app.ask_print || main_app.asking_password)
+		refused = 1;
+
+	/* Each of the drag and drop inputs. */
+	switch (event->kind) {
+	case KL_WINDOW_DROP_ENTER:
+	case KL_WINDOW_DROP_MOTION:
+		if (refused) {
+			kl_window_answer_drop(main_window.kui, 0U, 0U);
+		} else {
+			kl_window_answer_drop(main_window.kui, KL_DND_COPY, KL_DND_COPY);
+		}
+
+		/* Answered. */
+		break;
+	case KL_WINDOW_DROP_LEAVE:
+		main_drop_own = 0;
+		break;
+	case KL_WINDOW_DROP:
+		/* The list of files dropped. */
+		error = kl_window_receive_drop(main_window.kui, &list, &length, &type);
+		if (refused || error != 0 || type != KL_DROP_URIS) {
+			pv_log("DND drop refused errno=%d type=%u", error, type);
+			free(list);
+			kl_window_finish_drop(main_window.kui, 0U);
+			break;
+		}
+
+		/* The first file of this machine it names. */
+		error = dp_first_path(list, length, path, sizeof(path), &files);
+		free(list);
+		pv_log("DROP files=%u error=%d", files, error);
+		if (error != 0) {
+			kl_window_finish_drop(main_window.kui, 0U);
+			break;
+		}
+
+		/* A folder or anything else that is not a file is refused; a path with nothing there is left to the open to tell. */
+		found = stat(path, &status);
+		if (found == 0 && !S_ISREG(status.st_mode)) {
+			pv_log("DND drop refused errno=%d type=%u", EISDIR, type);
+			kl_window_finish_drop(main_window.kui, 0U);
+			break;
+		}
+
+		/* The source is let go before the document is read, then it is opened. */
+		kl_window_finish_drop(main_window.kui, KL_DND_COPY);
+		(void)pv_app_open(&main_app, path);
+		main_app.dirty = 1;
 		break;
 	default:
 		break;
@@ -877,6 +1000,8 @@ main_choose(void)
 	static const struct kl_file_chooser_listener listener = {
 		main_chosen
 	};
+	struct kl_file_filter filters[sizeof(main_filters) / sizeof(main_filters[0])];
+	size_t index;
 
 	/* A chooser the viewer no longer waits for goes. */
 	if (!main_app.choosing) {
@@ -898,8 +1023,13 @@ main_choose(void)
 	options.mode = KL_FILE_CHOOSER_OPEN;
 	options.application = MAIN_APPLICATION;
 	options.folder = main_app.chooser_folder;
-	options.filters = main_filters;
-	options.filter_count = sizeof(main_filters) / sizeof(main_filters[0]);
+
+	/* The filters' names in the desktop's language (the chooser copies them). */
+	memcpy(filters, main_filters, sizeof(filters));
+	for (index = 0; index < sizeof(filters) / sizeof(filters[0]); index++)
+		filters[index].label = kl_tr(filters[index].label);
+	options.filters = filters;
+	options.filter_count = sizeof(filters) / sizeof(filters[0]);
 	options.filter = 0;
 	options.font = main_font;
 
@@ -940,13 +1070,17 @@ main_state(
 {
 	/* A clean state, so that states compare by their bytes. */
 	memset(state, 0, sizeof(*state));
-	state->has_document = main_app.has_document;
+
+	/* The document shown, which nothing acts on while the password card is over it. */
+	state->has_document = main_app.has_document && !main_app.asking_password;
 	state->count = main_app.document.count;
 	state->page = pv_app_current_page(&main_app);
 	state->mode = (int)main_app.mode;
 	state->fit = (int)main_app.fit;
 	state->thumbnails = main_app.thumbnails;
 	state->has_selection = main_app.has_selection;
+	state->has_contents = state->has_document && main_app.document.outline != NULL;
+	state->contents = main_app.thumbnails && main_app.contents;
 }
 
 /* After a document opened: the window's title names it, and it joins the recent files. */
@@ -954,8 +1088,6 @@ static void
 main_opened(void)
 {
 	char resolved[PATH_MAX];
-	char title[PV_PATH_MAX + 32];
-	const char *name;
 	char *absolute;
 	int error;
 
@@ -964,17 +1096,8 @@ main_opened(void)
 		return;
 	main_app.opened = 0;
 
-	/* The title: the file's name and the application's. */
-	name = strrchr(main_app.document.path, '/');
-	if (name == NULL) {
-		name = main_app.document.path;
-	} else {
-		name++;
-	}
-
-	/* The window's title. */
-	snprintf(title, sizeof(title), "%s \xe2\x80\x94 PDF Viewer", name);
-	kl_window_set_title(main_window.kui, title);
+	/* The window's title names it. */
+	main_title_refresh();
 
 	/* The recent files, by the absolute path. */
 	absolute = realpath(main_app.document.path, resolved);
@@ -985,13 +1108,70 @@ main_opened(void)
 		pv_log("RECENT failed errno=%d", error);
 }
 
+/* Names the window in the desktop's language: the document's file and the application, or the application alone. */
+static void
+main_title_refresh(void)
+{
+	char title[PV_PATH_MAX + 256];
+	const char *name;
+
+	/* Without a document, the application's name. */
+	if (!main_app.has_document) {
+		kl_window_set_title(main_window.kui, kl_tr("PDF Viewer"));
+		return;
+	}
+
+	/* The file's name: the part of the path after its last slash. */
+	name = strrchr(main_app.document.path, '/');
+	if (name == NULL) {
+		name = main_app.document.path;
+	} else {
+		name++;
+	}
+
+	/* The title: the file's name and the application's. */
+	(void)kl_tr_format(title, sizeof(title), kl_tr("{1} \xe2\x80\x94 PDF Viewer"), name, (const char *)NULL);
+	kl_window_set_title(main_window.kui, title);
+}
+
+/* Opens the viewer's catalog and the shared one for a language (English when there is none). */
+static void
+main_words_open(
+	const char *language)
+{
+	int error;
+
+	/* The words; a failure leaves the English ones. */
+	error = kl_tr_open("pdfviewer", language);
+	if (error != 0)
+		pv_log("LANGUAGE error=%d", error);
+}
+
+/* The desktop's language changed: the words, the title, the menus, the find field and the frame follow. */
+static void
+main_language(
+	const char *language)
+{
+	/* The words. */
+	main_words_open(language);
+
+	/* The window's title, its menus and the find field's hint. */
+	main_title_refresh();
+	pv_menu_language(&main_menu);
+	pv_titlebar_language(&main_titlebar, &main_app);
+
+	/* A new frame with the new words. */
+	main_app.dirty = 1;
+}
+
 /* Starts Notes on the open document ("Annotate in Notes"). */
 static void
 main_annotate(void)
 {
 	struct kl_launch_options options;
 	char resolved[PATH_MAX];
-	const char *arguments[3];
+	const char *arguments[4];
+	char page[32];
 	char *absolute;
 	int usable;
 	int error;
@@ -1009,10 +1189,12 @@ main_annotate(void)
 	if (absolute == NULL)
 		snprintf(resolved, sizeof(resolved), "%s", main_app.document.path);
 
-	/* Starts Notes with the path. */
+	/* Starts Notes with the path, on the page shown here. */
+	(void)snprintf(page, sizeof(page), "--page=%lu", (unsigned long)pv_app_current_page(&main_app) + 1UL);
 	arguments[0] = MAIN_NOTES;
-	arguments[1] = resolved;
-	arguments[2] = NULL;
+	arguments[1] = page;
+	arguments[2] = resolved;
+	arguments[3] = NULL;
 	memset(&options, 0, sizeof(options));
 	options.argv = arguments;
 	options.from = main_window.kui;
@@ -1040,7 +1222,7 @@ main_appearance_changed(void)
 	pv_log("APPEARANCE appearance=%u accent=%u", appearance, kl_accent_get());
 }
 
-/* Gives the frame the accent the user chose and its ink, as libkeiland's theme has them (ws179-p002). */
+/* Gives the frame the accent the user chose and its ink, as libkeiland's theme has them. */
 static void
 main_accent(void)
 {
@@ -1052,8 +1234,103 @@ main_accent(void)
 }
 
 /*
- * Prints the document on the default printer (ws145-p007): the desktop is
- * given its file; the answer and the job's end come later as messages.
+ * Asks whether to print the document, naming the default printer and the
+ * pages (a press of Ctrl+P by mistake sends no paper); without a printer it
+ * says so.
+ */
+static void
+main_print_ask(void)
+{
+	struct kl_printer printers[KL_PRINTERS_MAX];
+	struct kl_system *system;
+	const struct kl_printer *printer;
+	const char *name;
+	const char *slash;
+	const char *where;
+	const char *more;
+	char shortened[MAIN_ASK_NAME + 8];
+	char number[24];
+	unsigned long pages;
+	unsigned capabilities;
+	unsigned changed;
+	size_t length;
+	size_t count;
+	size_t index;
+
+	/* A document to print, and no question asked already. */
+	if (!main_app.has_document || main_app.ask_print)
+		return;
+
+	/* The desktop's printers. */
+	system = kl_app_system(main_kl);
+	capabilities = 0U;
+	if (system != NULL)
+		capabilities = kl_system_capabilities(system);
+	if ((capabilities & KL_SYSTEM_HAS_PRINTERS) == 0U) {
+		pv_app_message(&main_app, "This desktop cannot print.", 4000U);
+		pv_log("PRINT none");
+		return;
+	}
+
+	/* As the compositor has them now (a print under way keeps them fresh, and its changes are its own to take). */
+	if (main_print_request == 0U && main_print_job == 0U)
+		(void)kl_system_dispatch(system, &changed);
+	count = kl_system_printers_get(system, printers, KL_PRINTERS_MAX);
+	if (count == 0U) {
+		pv_app_message(&main_app, "No printer is set up. Add one in Settings.", 4000U);
+		pv_log("PRINT no-printer");
+		return;
+	}
+
+	/* A question that cannot be drawn is not asked, and nothing is sent without it. */
+	if (!main_bar.text_ready) {
+		pv_app_message(&main_app, "The document could not be printed.", 4000U);
+		return;
+	}
+
+	/* The default printer, else the first. */
+	printer = &printers[0];
+	for (index = 0U; index < count; index++) {
+		if ((printers[index].flags & KL_PRINTER_DEFAULT) != 0U) {
+			printer = &printers[index];
+			break;
+		}
+	}
+	where = printer->name;
+	if (where[0] == '\0')
+		where = printer->host;
+
+	/* The file's name, a long one cut at a character's start. */
+	name = main_app.document.path;
+	slash = strrchr(name, '/');
+	if (slash != NULL)
+		name = slash + 1;
+	length = strlen(name);
+	more = "";
+	if (length > MAIN_ASK_NAME) {
+		length = MAIN_ASK_NAME;
+		while (length > 0U && ((unsigned char)name[length] & 0xc0U) == 0x80U)
+			length--;
+		more = "\xe2\x80\xa6";
+	}
+
+	/* The question's words, in the desktop's language. */
+	(void)snprintf(shortened, sizeof(shortened), "%.*s%s", (int)length, name, more);
+	(void)kl_tr_format(main_app.ask_title, sizeof(main_app.ask_title), kl_tr("Print \"{1}\"?"), shortened, (const char *)NULL);
+	pages = (unsigned long)main_app.document.count;
+	(void)snprintf(number, sizeof(number), "%lu", pages);
+	(void)kl_tr_format(main_app.ask_body, sizeof(main_app.ask_body), kl_trn("{1} page will be sent to {2}.", "{1} pages will be sent to {2}.", pages),
+			   number, where, (const char *)NULL);
+
+	/* Asked. */
+	main_app.ask_print = 1;
+	main_app.dirty = 1;
+	pv_log("PRINT ask");
+}
+
+/*
+ * Prints the document on the default printer: the desktop is given its file;
+ * the answer and the job's end come later as messages.
  */
 static void
 main_print(void)
@@ -1090,7 +1367,7 @@ main_print(void)
 	}
 
 	/* Answered later. */
-	pv_app_message(&main_app, "Sending to the printer...", 0U);
+	pv_app_tell(&main_app, "Sending to the printer...", 0U);
 }
 
 /* Follows the print under way: its answer, then its job to its end. */
@@ -1146,19 +1423,19 @@ main_print_follow(void)
 		pv_log("PRINT job=%u state=%u detail=%s", jobs[index].job, jobs[index].state, jobs[index].detail);
 		main_print_job = 0U;
 		if (jobs[index].state == KL_PRINT_DONE)
-			pv_app_message(&main_app, "Printed.", 4000U);
+			pv_app_tell(&main_app, "Printed.", 4000U);
 		else if (jobs[index].state == KL_PRINT_CANCELLED)
-			pv_app_message(&main_app, "The printing was cancelled.", 4000U);
+			pv_app_tell(&main_app, "The printing was cancelled.", 4000U);
 		else
 			pv_app_message(&main_app, "The printer could not print the document.", 5000U);
 	}
 }
 
 /*
- * Starts the drag out of the window the view asked for (ws189-p003): the
- * selection's words as text, or the image under a press held still as a
- * picture (the page drawn within its corners, a PNG), with the picture
- * under the pointer.  The press is the drag's from here.
+ * Starts the drag out of the window the view asked for: the selection's words
+ * as text, or the image under a press held still as a picture (the page drawn
+ * within its corners, a PNG), with the picture under the pointer.  The press
+ * is the drag's from here.
  */
 static void
 main_drag(void)

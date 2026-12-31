@@ -6,13 +6,12 @@
  */
 
 /*
- * The frame of Text Editor, drawn on the CPU (plan/ws092/design.md
- * section 4): the card, the line numbers, the rows of text with the
- * selection, the places found and the cursor, the scroll bar, the status
- * chip and the message, and over them a dialog.
+ * The frame of Text Editor, drawn on the CPU: the card, the line numbers, the
+ * rows of text with the selection, the places found and the cursor, the
+ * scroll bar, the status chip and the message, and over them a dialog.
  *
- * Only the rows in view are drawn.  The window is glass when the compositor has
- * glass: the frame is then clear around the card, whose white lets the
+ * Only the rows in view are drawn.  The window is glass when the compositor
+ * has glass: the frame is then clear around the card, whose white lets the
  * frosted desktop show a little.
  */
 
@@ -85,7 +84,7 @@ static void draw_glyph(struct te_app *app, struct te_canvas *canvas, int x, int 
 static void draw_numbers(struct te_app *app, struct te_canvas *canvas, const struct te_rect *text);
 static void draw_drop(struct te_app *app, struct te_canvas *canvas, const struct te_rect *text);
 static void draw_cursor(struct te_app *app, struct te_canvas *canvas, const struct te_rect *text);
-static int draw_block(struct te_app *app, struct te_canvas *canvas, int x, int top, size_t row, unsigned column);
+static int draw_block(struct te_app *app, struct te_canvas *canvas, int x, int top, size_t row, unsigned column, const char *composed);
 static void draw_scroll(struct te_app *app, struct te_canvas *canvas, const struct te_rect *text);
 static void draw_status(struct te_app *app, struct te_canvas *canvas);
 static void draw_chip(struct te_app *app, struct te_canvas *canvas, int x, int y, const char *text, uint32_t fill, uint32_t color);
@@ -149,8 +148,10 @@ draw_rows(
 	/* Only the text area is drawn in (the rows scroll under its edges). */
 	te_canvas_clip(canvas, text->x, text->y, text->width, text->height);
 
-	/* From the first row in view until below the area. */
-	first = (size_t)(app->scroll_y / (double)app->row_height);
+	/* From the first row in view until below the area; the first of all while the text is pulled down past its top. */
+	first = 0U;
+	if (app->scroll_y > 0.0)
+		first = (size_t)(app->scroll_y / (double)app->row_height);
 	for (row = first; row < app->layout.total; row++) {
 		top = text->y + (int)((double)row * (double)app->row_height - app->scroll_y);
 		if (top >= text->y + text->height)
@@ -352,8 +353,8 @@ draw_glyphs(
 
 /*
  * Draws the text being composed from a column of a row in the body's cells
- * and size, on a tinted ground, its segment being converted on a deeper one
- * (artwork/compose.h); gives the cells it takes.
+ * and size, on a tinted ground, its segment being converted on a deeper one,
+ * or on none, in the body's ink (artwork/compose.h); gives the cells it takes.
  */
 static unsigned
 draw_preedit(
@@ -374,6 +375,7 @@ draw_preedit(
 	unsigned cells;
 	unsigned used;
 	int baseline;
+	int light;
 	int x;
 
 	/* The baseline in the row. */
@@ -382,7 +384,8 @@ draw_preedit(
 	/* The segment being converted, and the set that suits the body's text. */
 	length = strlen(app->preedit);
 	ka_compose_range_of(app->preedit, length, app->preedit_begin, app->preedit_end, &range);
-	colors = ka_compose_colors_of(ka_compose_light(DRAW_TEXT));
+	light = ka_compose_light(DRAW_TEXT);
+	colors = ka_compose_colors_of(light);
 
 	/* Each character of the composed text, in the cells it takes after the ones before it. */
 	used = 0;
@@ -396,13 +399,22 @@ draw_preedit(
 		/* The ground and the ink: the segment being converted's, or the rest's. */
 		ground = colors->ground;
 		ink = colors->ink;
-		if (range.focused && before >= range.begin && before < range.end) {
+		if (range.focused &&
+		    before >= range.begin &&
+		    before < range.end) {
 			ground = colors->focus_ground;
 			ink = colors->focus_ink;
 		}
 
+		/* A text on no ground is written as the body's text is. */
+		if (range.bare)
+			ink = DRAW_TEXT;
+
 		/* The character over its ground, and the cells used. */
-		te_canvas_fill(canvas, x, top, (int)cells * app->cell, app->row_height, ground);
+		if (!range.bare)
+			te_canvas_fill(canvas, x, top, (int)cells * app->cell, app->row_height, ground);
+
+		/* The character over it. */
 		draw_glyph(app, canvas, x, baseline, codepoint, cells, ink);
 		used += cells;
 	}
@@ -469,8 +481,10 @@ draw_numbers(
 	te_canvas_clip(canvas, 0, text->y, text->x, text->height);
 	cursor_line = te_buffer_line_of(&app->buffer, app->cursor);
 
-	/* Each row in view that starts a line. */
-	first = (size_t)(app->scroll_y / (double)app->row_height);
+	/* Each row in view that starts a line, from the first of all while the text is pulled down past its top. */
+	first = 0U;
+	if (app->scroll_y > 0.0)
+		first = (size_t)(app->scroll_y / (double)app->row_height);
 	for (row = first; row < app->layout.total; row++) {
 		top = text->y + (int)((double)row * (double)app->row_height - app->scroll_y);
 		if (top >= text->y + text->height)
@@ -492,9 +506,9 @@ draw_numbers(
 /*
  * Draws the cursor (blinking) when the window has the keyboard: a block over
  * the next character in kana input, else a bar.  While text is composed
- * (drawn with the row, draw_glyphs), the bar is the input method's cursor in
- * the composed text's ink, and none while a segment is being converted or the
- * input method hides its cursor.
+ * (drawn with the row, draw_glyphs), it is at the input method's cursor (the
+ * bar in the composed text's ink there), and none while a segment is being
+ * converted or the input method hides its cursor.
  */
 static void
 draw_cursor(
@@ -506,6 +520,7 @@ draw_cursor(
 	size_t row;
 	size_t column;
 	size_t length;
+	const char *composed;
 	uint32_t color;
 	uint64_t since;
 	unsigned cells;
@@ -515,6 +530,7 @@ draw_cursor(
 	int top;
 	int x;
 	int drawn;
+	int light;
 
 	/* No cursor without the keyboard, or under a dialog or the chooser. */
 	if (!app->focused || app->dialog != TE_DIALOG_NONE || app->choosing)
@@ -527,16 +543,30 @@ draw_cursor(
 	top = text->y + (int)((double)row * (double)app->row_height - app->scroll_y);
 	x = text->x + (int)((double)column * (double)app->cell - app->scroll_x);
 
-	/* While text is composed, the bar is the input method's cursor, in the composed text's ink. */
+	/*
+	 * While text is composed, the cursor is at the input method's, the bar
+	 * in the composed text's ink; what follows it in the composed text is
+	 * what the block covers.
+	 */
 	color = DRAW_CURSOR;
+	composed = NULL;
 	length = strlen(app->preedit);
 	if (length > 0U) {
 		ka_compose_range_of(app->preedit, length, app->preedit_begin, app->preedit_end, &range);
 		if (!range.caret)
 			return;
+
+		/* Moves to the composed text's cursor. */
 		cells = te_app_preedit_cells(app, (unsigned)column, range.begin);
 		x += (int)cells * app->cell;
-		color = ka_compose_colors_of(ka_compose_light(DRAW_TEXT))->ink;
+		column += cells;
+		composed = app->preedit + range.begin;
+
+		/* The bar in the composed text's ink, on a ground. */
+		if (!range.bare) {
+			light = ka_compose_light(DRAW_TEXT);
+			color = ka_compose_colors_of(light)->ink;
+		}
 	}
 
 	/* The cursor, in the shown half of the blink. */
@@ -544,23 +574,26 @@ draw_cursor(
 	if ((since / DRAW_BLINK_MS) % 2U != 0U)
 		return;
 
-	/* In kana input with nothing composed, a block over the next character. */
-	if (app->kana && length == 0U) {
-		drawn = draw_block(app, canvas, x, top, row, (unsigned)column);
+	/* In kana input, a block over the next character. */
+	if (app->kana) {
+		drawn = draw_block(app, canvas, x, top, row, (unsigned)column, composed);
 		if (drawn)
 			return;
 	}
 
+	/* The bar. */
 	width = te_app_px(app, DRAW_CURSOR_WIDTH);
 	room = te_app_px(app, DRAW_CURSOR_ROOM);
 	te_canvas_fill(canvas, x - width / 2, top + room, width, app->row_height - 2 * room, color);
 }
 
 /*
- * Draws the cursor of kana input as a block at x over the next character of
- * the row, with the character again inside it in the row's ground colour; two
- * cells (a full-width character) past the row's end.  Returns 0, drawing
- * nothing, for a selection (the bar then).
+ * Draws the cursor of kana input as a block at x over the next character,
+ * with the character again inside it in the row's ground colour; two cells (a
+ * full-width character) past the row's end.  composed is NULL, or the
+ * composed text from the input method's cursor on, whose first character is
+ * the next one (the document's at the cursor when it is empty).  Returns 0,
+ * drawing nothing, for a selection with nothing composed (the bar then).
  */
 static int
 draw_block(
@@ -569,32 +602,46 @@ draw_block(
 	int x,
 	int top,
 	size_t row,
-	unsigned column)
+	unsigned column,
+	const char *composed)
 {
 	size_t selection_start;
 	size_t selection_end;
 	size_t start;
 	size_t end;
 	size_t next;
+	size_t index;
+	size_t length;
 	uint32_t codepoint;
 	unsigned cells;
 	int room;
 
-	/* A selection keeps the bar. */
+	/* A selection keeps the bar; a composed text takes the selection's place. */
 	te_edit_selection(app, &selection_start, &selection_end);
-	if (selection_start != selection_end)
+	if (composed == NULL && selection_start != selection_end)
 		return 0;
 
-	/* The character the right arrow passes, when the row still has one; a tab counts two cells at most. */
+	/*
+	 * The next character: the composed text's from the cursor on, else the
+	 * one the right arrow passes when the row still has one; past both, a
+	 * full-width one.  A tab counts two cells at most.
+	 */
 	codepoint = ' ';
 	cells = 2U;
 	te_layout_row_range(&app->layout, &app->buffer, row, &start, &end);
-	if (app->cursor < end) {
+	if (composed != NULL && composed[0] != '\0') {
+		length = strlen(composed);
+		index = 0U;
+		codepoint = te_utf8_next(composed, length, &index);
+		cells = te_layout_cells(codepoint, column, app->layout.tab);
+	} else if (app->cursor < end) {
 		codepoint = te_buffer_char(&app->buffer, app->cursor, &next);
 		cells = te_layout_cells(codepoint, column, app->layout.tab);
-		if (codepoint == '\t' && cells > 2U)
-			cells = 2U;
 	}
+
+	/* A tab counts two cells at most. */
+	if (codepoint == '\t' && cells > 2U)
+		cells = 2U;
 
 	/* The block where the bar would stand, the character inside it. */
 	room = te_app_px(app, DRAW_CURSOR_ROOM);
@@ -604,10 +651,9 @@ draw_block(
 }
 
 /*
- * Draws where a drag of text from another window would go (ws189-p003):
- * the drop's caret, as every application draws it (libkeiland's
- * kl_drop_caret: the accent KL_DROP_CARET wide with a soft glow, not
- * blinking).
+ * Draws where a drag of text from another window would go: the drop's caret,
+ * as every application draws it (libkeiland's kl_drop_caret: the accent
+ * KL_DROP_CARET wide with a soft glow, not blinking).
  */
 static void
 draw_drop(
@@ -683,7 +729,10 @@ draw_status(
 	struct te_canvas *canvas)
 {
 	struct te_rect card;
-	char status[96];
+	char status[256];
+	char line_number[24];
+	char column_number[24];
+	char count_number[24];
 	size_t line;
 	size_t line_start;
 	size_t column;
@@ -691,7 +740,7 @@ draw_status(
 	size_t selected;
 	unsigned pixels;
 	int width;
-	int length;
+	size_t length;
 	int x;
 	int y;
 
@@ -703,12 +752,20 @@ draw_status(
 		position = te_buffer_next_char(&app->buffer, position);
 
 	/* The words, with the selection's length and CR LF when there are. */
-	length = snprintf(status, sizeof(status), "Ln %lu, Col %lu", (unsigned long)(line + 1U), (unsigned long)column);
+	snprintf(line_number, sizeof(line_number), "%lu", (unsigned long)(line + 1U));
+	snprintf(column_number, sizeof(column_number), "%lu", (unsigned long)column);
+	(void)kl_tr_format(status, sizeof(status), kl_tr("Ln {1}, Col {2}"), line_number, column_number, (const char *)NULL);
+	length = strlen(status);
 	selected = draw_count(app);
-	if (selected > 0U && length > 0 && (size_t)length < sizeof(status))
-		length += snprintf(status + length, sizeof(status) - (size_t)length, "  (%lu selected)", (unsigned long)selected);
-	if (app->file.crlf && length > 0 && (size_t)length < sizeof(status))
-		(void)snprintf(status + length, sizeof(status) - (size_t)length, "  CRLF");
+	if (selected > 0U) {
+		snprintf(count_number, sizeof(count_number), "%lu", (unsigned long)selected);
+		(void)kl_tr_format(status + length, sizeof(status) - length, kl_tr("  ({1} selected)"), count_number, (const char *)NULL);
+		length = strlen(status);
+	}
+
+	/* CR LF line ends are said too (a name, not a word). */
+	if (app->file.crlf)
+		(void)snprintf(status + length, sizeof(status) - length, "  CRLF");
 
 	/* The chip at the bottom right of the card. */
 	te_app_card(app, &card);

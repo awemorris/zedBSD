@@ -1,0 +1,11 @@
+<!DOCTYPE html><meta charset=utf-8><title>userActivation</title><script src=lib.js></script><body>
+<script>
+t('typeof', () => typeof navigator.userActivation + ' ' + navigator.userActivation);
+t('same', () => navigator.userActivation === navigator.userActivation);
+t('new', () => new UserActivation());
+t('names', () => Object.getOwnPropertyNames(UserActivation.prototype).sort().join());
+t('start', () => navigator.userActivation.isActive + ',' + navigator.userActivation.hasBeenActive);
+t('describe', () => { var d = Object.getOwnPropertyDescriptor(Navigator.prototype, 'userActivation'); return d.enumerable + ',' + typeof d.set; });
+t('illegal', () => Object.getOwnPropertyDescriptor(UserActivation.prototype, 'isActive').get.call({}));
+t('script click', () => { document.body.click(); return navigator.userActivation.isActive; });
+</script>

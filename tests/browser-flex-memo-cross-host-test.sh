@@ -1,7 +1,7 @@
 #!/bin/sh
 # Checks cross-tree flex memo reuse:
 #   1. Byte-exact layout_dump equality between BROWSER_LAYOUT_MEMO_CROSS=0 and =1
-#      under BROWSER_LAYOUT_PARALLEL=0, 1, and shuffle.
+#      under BROWSER_LAYOUT_PARALLEL=0, on, and shuffle.
 #   2. BROWSER_LAYOUT_MEMO_VERIFY=1 with 0 aborts/mismatches across parallel modes.
 #   3. 3-generation @font-face width change page (T0 -> T1 font load -> T2 width query).
 #   4. 3-generation <li> marker 9 -> 10 -> 9 width change page (T0 -> T1 -> T2 -> T3 -> T4).
@@ -158,7 +158,7 @@ for page in page-multi page-font-3gen page-marker-3gen; do
 		echo "browser-flex-memo-cross-host-test: FAIL ($page dump off exit $rc)"
 		exit 1
 	fi
-	for par in 0 1 shuffle; do
+	for par in 0 on shuffle; do
 		BROWSER_LAYOUT_MEMO_CROSS=1 BROWSER_LAYOUT_PARALLEL="$par" \
 		    timeout 60 "$browser" --dump=layout --settle-ms=350 --width=500 --height=600 "$work/$page.html" \
 		    > "$work/$page.dump.$par" 2> "$work/$page.err.$par"

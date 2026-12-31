@@ -6,14 +6,14 @@
  */
 
 /*
- * The Storage page's analysis and Trash cards (ws089-p023), under the
- * disks' cards (page-look.c):
+ * The Storage page's analysis and Trash cards, under the disks' cards
+ * (page-look.c):
  *
  *   Folder use  Analyze (Stop while it counts) and Up, the folder analysed,
  *               what is counted so far, and the folders in it the largest
  *               first, each with a bar; a click on a folder analyses it.
  *   Trash       its size, and Empty Trash, which asks to be confirmed.
- *   Recent items  Keep recent items (q824, WS148 p001, in the git history): the
+ *   Recent items  Keep recent items: the
  *               desktop's list of the files applications opened, which
  *               Files shows as Recents; off empties the list and stops it.
  */
@@ -149,6 +149,7 @@ storage_use_card(
 	const struct se_scan_view *view;
 	const struct se_scan_group *group;
 	struct kl_rect hit;
+	char number[32];
 	char line[SE_MESSAGE];
 	char size[32];
 	const char *label;
@@ -227,7 +228,8 @@ storage_use_card(
 
 	/* The folders that could not be read. */
 	if (view->unreadable != 0U) {
-		(void)snprintf(line, sizeof(line), "%llu folders could not be read and are not counted.", (unsigned long long)view->unreadable);
+		(void)snprintf(number, sizeof(number), "%llu", (unsigned long long)view->unreadable);
+		(void)kl_tr_format(line, sizeof(line), kl_trn("{1} folder could not be read and is not counted.", "{1} folders could not be read and are not counted.", (unsigned long)view->unreadable), number, (const char *)NULL);
 		(void)kl_text_draw_fit(app->text, canvas, x + STORAGE_PAD, y + 14, line, STORAGE_TEXT_SUB, 0, width - 2 * STORAGE_PAD, SE_COLOR_TEXT_FAINT);
 	}
 
@@ -412,7 +414,7 @@ storage_recent_toggle(
 
 	/* A failure is said and the switch stays. */
 	if (error != 0) {
-		(void)snprintf(storage->recent_message, sizeof(storage->recent_message), "The recent list could not be changed (%s).", strerror(error));
+		(void)kl_tr_format(storage->recent_message, sizeof(storage->recent_message), kl_tr("The recent list could not be changed ({1})."), strerror(error), (const char *)NULL);
 		storage->recent_bad = 1;
 		return;
 	}
@@ -422,7 +424,7 @@ storage_recent_toggle(
 	storage->recent_bad = 0;
 	storage->recent_message[0] = '\0';
 	if (!keep)
-		(void)snprintf(storage->recent_message, sizeof(storage->recent_message), "%s", "The recent list was cleared and is not kept.");
+		(void)snprintf(storage->recent_message, sizeof(storage->recent_message), "%s", kl_tr("The recent list was cleared and is not kept."));
 }
 
 /* Gives the folder above a path ("/" for the top). */

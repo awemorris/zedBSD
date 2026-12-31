@@ -138,7 +138,7 @@ static const struct kl_menu_entry menu_items[] = {
 	{ MENU_THEME_LIGHT, MENU_THEME, KL_MENU_ITEM_RADIO, "Light", TERMINAL_ACTION_THEME_LIGHT, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_THEME_CONTRAST, MENU_THEME, KL_MENU_ITEM_RADIO, "High Contrast", TERMINAL_ACTION_THEME_CONTRAST, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_VIEW_LINE, MENU_VIEW, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
-	{ MENU_FULLSCREEN, MENU_VIEW, KL_MENU_ITEM_CHECKBOX, "Fullscreen", TERMINAL_ACTION_FULLSCREEN, KL_MENU_ROLE_FULLSCREEN, 0U, MENU_KEY_F11 },
+	{ MENU_FULLSCREEN, MENU_VIEW, KL_MENU_ITEM_CHECKBOX, "Full Screen", TERMINAL_ACTION_FULLSCREEN, KL_MENU_ROLE_FULLSCREEN, 0U, MENU_KEY_F11 },
 	{ MENU_AMBIGUOUS_WIDE, MENU_VIEW, KL_MENU_ITEM_CHECKBOX, "Treat Ambiguous-Width Characters as Wide", TERMINAL_ACTION_AMBIGUOUS_WIDE, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_HIDE_X11_KEYBOARD, MENU_VIEW, KL_MENU_ITEM_CHECKBOX, "Hide keyboard for X11 tabs", TERMINAL_ACTION_HIDE_X11_KEYBOARD, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_SESSION, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "Session", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
@@ -151,6 +151,17 @@ static const struct kl_menu_entry menu_items[] = {
 	{ MENU_RESET, MENU_SESSION, KL_MENU_ITEM_NORMAL, "Reset Terminal", TERMINAL_ACTION_RESET, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_HELP, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "Help", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_ABOUT, MENU_HELP, KL_MENU_ITEM_NORMAL, "About Terminal", TERMINAL_ACTION_ABOUT, KL_MENU_ROLE_ABOUT, 0U, 0U }
+};
+
+/* The context menu's items (terminal_menu_context), by their IDs in menu_items. */
+static const uint32_t menu_context_ids[] = {
+	MENU_COPY,
+	MENU_PASTE,
+	MENU_EDIT_LINE,
+	MENU_SELECT_ALL,
+	MENU_FIND,
+	MENU_FIND_LINE,
+	MENU_CLEAR
 };
 
 /*
@@ -166,6 +177,7 @@ static const struct kl_menu_entry menu_items[] = {
 static struct kl_menu_entry menu_shown_items[sizeof(menu_items) / sizeof(menu_items[0])];
 static size_t menu_shown_count;
 
+static void menu_words(void);
 static int menu_state(struct terminal_window *window, const struct terminal_menu_state *state);
 static void menu_action_state(struct terminal_window *window, uint32_t action, int enabled, int checked);
 static int menu_same(unsigned value, unsigned named);
@@ -234,6 +246,9 @@ terminal_menu_open(
 		menu_shown_count++;
 	}
 
+	/* The items' labels, in the user's language. */
+	menu_words();
+
 	/* The table; a compositor without the System Menu leaves the terminal without menus. */
 	error = kl_window_set_menu(window->kui, menu_shown_items, menu_shown_count);
 	if (error == ENOTSUP) {
@@ -256,6 +271,27 @@ terminal_menu_open(
 	/* Succeeded: the menus are the compositor's to show. */
 	printf("ZTERM MENU ready items=%u\n", (unsigned)menu_shown_count);
 	return 0;
+}
+
+/*
+ * Sends the menus again with their labels in the language now loaded (the
+ * window keeps the actions' states).
+ */
+void
+terminal_menu_language(
+	struct terminal_window *window)
+{
+	int error;
+
+	/* Without menus nothing is sent. */
+	if (!window->menu_shown)
+		return;
+
+	/* The same items with the new words. */
+	menu_words();
+	error = kl_window_set_menu(window->kui, menu_shown_items, menu_shown_count);
+	if (error != 0)
+		printf("ZTERM MENU update-failed errno=%d\n", error);
 }
 
 /*
@@ -330,6 +366,42 @@ terminal_menu_chosen(
 }
 
 /*
+ * Opens the context menu at a place of the window (surface pixels), for its
+ * last press.  Its items are the menus' own as shown, so their words, states
+ * and shortcuts are the same.  A compositor without the System Menu opens
+ * none, and the log says so.
+ */
+void
+terminal_menu_context(
+	struct terminal_window *window,
+	int x,
+	int y)
+{
+	struct kl_menu_entry entries[sizeof(menu_context_ids) / sizeof(menu_context_ids[0])];
+	size_t count;
+	size_t index;
+	size_t item;
+	int error;
+
+	/* The menus' items, in the user's language, in this menu's order and at its top level. */
+	count = 0U;
+	for (index = 0U; index < sizeof(menu_context_ids) / sizeof(menu_context_ids[0]); index++) {
+		for (item = 0U; item < menu_shown_count; item++) {
+			if (menu_shown_items[item].id != menu_context_ids[index])
+				continue;
+			entries[count] = menu_shown_items[item];
+			entries[count].parent = KL_MENU_ROOT;
+			count++;
+		}
+	}
+
+	/* The compositor shows it at the press; the log line the tests read. */
+	error = kl_window_popup_menu(window->kui, entries, count, x, y);
+	printf("ZTERM MENU context x=%d y=%d errno=%d\n", x, y, error);
+	fflush(stdout);
+}
+
+/*
  * Takes the menus away from the compositor (before the window goes).
  */
 void
@@ -340,6 +412,28 @@ terminal_menu_close(
 	if (window->menu_shown)
 		(void)kl_window_set_menu(window->kui, NULL, 0U);
 	window->menu_shown = 0;
+}
+
+/*
+ * Gives each shown item its label in the language loaded, from the item of
+ * menu_items with its ID (the labels of an earlier language are gone with
+ * its catalog).  A separator has no label.
+ */
+static void
+menu_words(void)
+{
+	size_t shown;
+	size_t index;
+
+	for (shown = 0U; shown < menu_shown_count; shown++) {
+		for (index = 0U; index < sizeof(menu_items) / sizeof(menu_items[0]); index++) {
+			if (menu_items[index].id != menu_shown_items[shown].id)
+				continue;
+			if (menu_items[index].label[0] != '\0')
+				menu_shown_items[shown].label = kl_tr(menu_items[index].label);
+			break;
+		}
+	}
 }
 
 /*

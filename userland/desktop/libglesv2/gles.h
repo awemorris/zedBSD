@@ -10,7 +10,8 @@
  * state of a context, and the translation of both into Vulkan.
  *
  * Every GL object keeps its contents on the CPU (a buffer's bytes, a
- * texture's levels as RGBA8) and a device copy that a draw brings up to
+ * texture's levels as RGBA8; a colour texture's large levels only until
+ * its image has them) and a device copy that a draw brings up to
  * date when the CPU copy changed.  A device copy that a draw of the
  * frame being recorded already uses is never written again: a new one is
  * made and the old one waits in the garbage until the frame is done.
@@ -310,6 +311,9 @@
 #define GLES_UNITS		16U
 #define GLES_LEVELS		15U
 
+/* A colour texture's level of this many bytes or more is let go on the CPU once its image has it. */
+#define GLES_LEVEL_KEEP		(64U * 1024U)
+
 /*
  * The buffer objects' device copies kept for reuse (ws101-p017): at most
  * GLES_SPARES of them and GLES_SPARE_BYTES in all; one not reused within
@@ -420,8 +424,16 @@
 #define GLES_IMAGE_UNITS	8U
 #define GLES_IMAGE_FIRST_BINDING 64U
 
-/* The longest name of an attribute or a uniform, with its terminator. */
-#define GLES_NAME		64U
+/*
+ * The longest name of an attribute or a uniform, with its terminator: 256
+ * characters (the longest a web page's WebGL 1.0 shader may give) and the
+ * NUL, with room to spare for the "[0]" an array's name is reported with,
+ * rounded up to a multiple of 8.
+ */
+#define GLES_NAME		264U
+
+/* The most names glBindAttribLocation records for one program. */
+#define GLES_BOUND_NAMES	1024U
 
 /* The size of one piece of the per-frame stream memory. */
 #define GLES_STREAM_CHUNK	(4U * 1024U * 1024U)
@@ -606,10 +618,16 @@ struct gles_query {
 
 /*
  * A fence sync (glFenceSync): the frame being recorded when it was made,
- * in the context's list of them.
+ * in the context's list of them.  One made on a surface of unwaited swaps
+ * also names that surface and the submission that carries what came
+ * before it, whose fence answers it.
  */
 struct gles_sync {
 	uint64_t frame;
+
+	/* The surface (only compared, never followed), NULL for any other; the number of its submission. */
+	const struct zegl_surface *surface;
+	uint64_t submit;
 	struct gles_sync *next;
 };
 
@@ -623,6 +641,37 @@ struct gles_depth_resolve;
 struct gles_sampler_object {
 	GLuint name;
 	struct gles_sampling sampling;
+};
+
+/*
+ * A memory object (GL_EXT_memory_object): the device memory another device
+ * of the same driver exported, once imported.  fd is the descriptor given
+ * (-1 once the device took it) and bytes its size; memory is allocated
+ * when a texture's image first needs it, with the type chosen then.
+ * textures counts the textures whose image is bound to it: the memory
+ * outlives its name (deleted) until the last one is gone.
+ */
+struct gles_memory {
+	GLuint name;
+	int fd;
+	uint64_t bytes;
+	VkDeviceMemory memory;
+	uint32_t type;
+	unsigned textures;
+	int deleted;
+};
+
+/*
+ * A box of a level's texels (its end excluded), in x, y and z, the slices
+ * of a 3D texture or the layers of an array; empty while x0 >= x1.
+ */
+struct gles_dirty {
+	uint32_t x0;
+	uint32_t y0;
+	uint32_t z0;
+	uint32_t x1;
+	uint32_t y1;
+	uint32_t z1;
 };
 
 /*
@@ -651,14 +700,34 @@ struct gles_texture {
 	int immutable;
 	GLint immutable_levels;
 
-	/* Nonzero when the levels changed since the image was made. */
+	/* Nonzero when the levels changed so that the image is to be made again. */
 	int dirty;
 
-	/* The device image, its memory and view, how many levels it has, the frame that last sampled it, and its format. */
+	/*
+	 * The texels changed since the image was written, a box a level (face
+	 * * GLES_LEVELS + level), which are copied into the image before its
+	 * next use; and the next texture with such boxes (state->updated).
+	 */
+	struct gles_dirty boxes[GLES_FACES * GLES_LEVELS];
+	int partial;
+	struct gles_texture *next_updated;
+
+	/*
+	 * The surface whose frame last recorded a use of the image (only
+	 * compared, never followed) and how many submissions it had made then;
+	 * and the frame of an earlier use on another surface, whose recording
+	 * may still be waiting to be submitted.
+	 */
+	const struct zegl_surface *use_surface;
+	uint64_t use_submit;
+	uint64_t spread;
+
+	/* The device image, its memory and view, how many levels it has from which of the texture's, the frame that last used it, and its format. */
 	VkImage image;
 	VkDeviceMemory memory;
 	VkImageView view;
 	uint32_t level_count;
+	uint32_t image_base;
 	uint64_t used;
 	const struct gles_format *image_format;
 
@@ -689,9 +758,10 @@ struct gles_texture {
 	struct gles_attach_view *attach_views;
 
 	/*
-	 * The levels framebuffer objects drew into since they were last read,
-	 * by face (bit l: level l, with every layer): their texels on the CPU
-	 * are stale, and are read back before the CPU changes the texture
+	 * The levels newer on the device than on the CPU, by face (bit l: level
+	 * l, with every layer): drawn into by framebuffer objects, or let go on
+	 * the CPU once the image had them.  Their texels on the CPU are stale
+	 * or none, and are read back before the CPU changes the texture
 	 * (gles_texture_fetch).
 	 */
 	uint32_t gpu_levels[GLES_FACES];
@@ -728,6 +798,20 @@ struct gles_texture {
 	 */
 	GLenum stencil_mode;
 	VkImageView stencil_view;
+
+	/*
+	 * A texture of a memory object's image (glTexStorageMem2DEXT; NULL for
+	 * any other).  Its texels are on the device only.  The image is taken
+	 * from outside before a recording first uses it and handed back before
+	 * the recording is submitted: acquired whether it was taken since the
+	 * import (then it is taken with its contents), held whether this
+	 * recording has not handed it back yet, and next_acquired the next one
+	 * held.
+	 */
+	struct gles_memory *imported;
+	int acquired;
+	int held;
+	struct gles_texture *next_acquired;
 };
 
 /*
@@ -756,6 +840,13 @@ struct gles_attach_view {
 /* How many colour attachments a framebuffer object has, and draw buffers a fragment shader writes. */
 #define GLES_COLOR_ATTACHMENTS	4U
 #define GLES_DRAW_BUFFERS	4U
+
+/* The kinds of program a masked clear draws with: float, signed and unsigned integer colours, and the stencil. */
+#define GLES_CLEAR_FLOAT	0U
+#define GLES_CLEAR_INT		1U
+#define GLES_CLEAR_UINT		2U
+#define GLES_CLEAR_STENCIL	3U
+#define GLES_CLEAR_KINDS	4U
 
 /*
  * A renderbuffer: an image a framebuffer object draws into and nothing
@@ -936,6 +1027,9 @@ struct gles_target {
 struct gles_read {
 	struct zegl_surface *surface;
 	VkImage image;
+
+	/* The texture the image is of, NULL for a surface's or a renderbuffer's. */
+	struct gles_texture *texture;
 	uint32_t layer;
 	uint32_t slice;
 	uint32_t level;
@@ -977,6 +1071,14 @@ struct gles_shader {
 };
 
 /*
+ * One attribute location glBindAttribLocation gave, for the next link.
+ */
+struct gles_bound {
+	char name[GLES_NAME];
+	GLuint location;
+};
+
+/*
  * One active attribute of a linked program.
  */
 struct gles_attribute {
@@ -994,10 +1096,11 @@ struct gles_attribute {
  * the application writes it into a buffer).
  */
 struct gles_uniform {
-	/* The GL name (arrays without "[0]"), its GL type and how many elements it has. */
+	/* The GL name (arrays without "[0]"), its GL type, how many elements it has, and whether it is an array (also one of one element). */
 	char name[GLES_NAME];
 	GLenum type;
 	GLint size;
+	int array;
 
 	/* 0 float, 1 int, 2 unsigned, 3 bool, 4 double (8 bytes a component); the components of a column, and the columns (1 unless a matrix). */
 	unsigned base;
@@ -1191,10 +1294,10 @@ struct gles_program {
 	struct gles_shader *tess_control;
 	struct gles_shader *tess_evaluation;
 
-	/* The locations glBindAttribLocation gave, by name, for the next link. */
-	char bound_names[GLES_ATTRIBS][GLES_NAME];
-	GLuint bound_locations[GLES_ATTRIBS];
+	/* The locations glBindAttribLocation gave, by name, for the next link: an allocated list that grows. */
+	struct gles_bound *bound;
 	unsigned bound_count;
+	unsigned bound_capacity;
 
 	/* Whether the last link succeeded, and its log. */
 	int linked;
@@ -1655,6 +1758,9 @@ struct gles_raster {
 	/* The samples a fragment may cover (desktop GL's GL_SAMPLE_MASK: its value; every sample otherwise). */
 	uint32_t sample_mask;
 
+	/* GL_SAMPLE_ALPHA_TO_COVERAGE: the fragment's alpha thins the samples it covers. */
+	uint32_t alpha_to_coverage;
+
 	/* A patch list's vertices a patch (desktop GL 4.0's tessellation; 0 for another topology). */
 	uint32_t patch_vertices;
 
@@ -2028,15 +2134,32 @@ struct gles_state {
 	/* The window surface whose presented frame may still run (only compared, never followed: a closed surface waited for its frames). */
 	const struct zegl_surface *flight;
 
+	/* The frame in which a glFlush last left a submission running (a surface of unwaited swaps), 0 for none. */
+	uint64_t flushed_frame;
+
 	/* The upload command buffer, its pool and fence. */
 	VkCommandPool upload_pool;
 	VkCommandBuffer upload;
 	VkFence upload_fence;
 
+	/* The textures with changed boxes not yet copied into their images. */
+	struct gles_texture *updated;
+
 	/* The stream memory, the descriptor pools and the garbage of the frames not yet done. */
 	struct gles_chunk *chunks;
 	struct gles_pool *pools;
 	struct gles_garbage *garbage;
+
+	/*
+	 * The memory objects (GL_EXT_memory_object); the textures of theirs
+	 * whose images the recording of acquired_surface's frame holds, and
+	 * the frame that last wrote one of them (glFlush submits it while that
+	 * frame is the one being recorded).
+	 */
+	struct gles_names memories;
+	struct gles_texture *acquired_textures;
+	struct zegl_surface *acquired_surface;
+	uint64_t external_written;
 
 	/* The buffer objects' device copies kept for reuse (ws101-p017, gles_spare). */
 	struct gles_spare spares[GLES_SPARES];
@@ -2098,6 +2221,14 @@ struct gles_state {
 
 	/* What a blit resolves a multisampled depth and stencil buffer with (framebuffer.c), made at the first such blit. */
 	struct gles_depth_resolve *depth_resolve;
+
+	/*
+	 * The library's own programs a clear draws with when a mask keeps
+	 * some channels or stencil bits (draw.c), by GLES_CLEAR_* and colour
+	 * attachment (GLES_CLEAR_STENCIL uses the first), each made at its
+	 * first use and freed with the context.
+	 */
+	struct gles_program *clear_programs[GLES_CLEAR_KINDS][GLES_COLOR_ATTACHMENTS];
 };
 
 /*
@@ -2155,6 +2286,7 @@ uint32_t gles_memory_type(struct gles_state *state, uint32_t bits, VkMemoryPrope
 int gles_device_buffer(struct gles_state *state, size_t size, VkBufferUsageFlags usage, VkBuffer *buffer, VkDeviceMemory *memory, void **mapped);
 void *gles_stream(struct gles_state *state, size_t size, size_t alignment, VkBuffer *buffer, VkDeviceSize *offset);
 void *gles_stream_read(struct gles_state *state, size_t size, size_t alignment, VkBuffer *buffer, VkDeviceSize *offset);
+void *gles_staging(struct gles_state *state, size_t size, size_t alignment, VkBuffer *buffer, VkDeviceSize *offset, VkDeviceMemory *memory);
 void gles_throw_away(struct gles_state *state, VkBuffer buffer, VkImage image, VkImageView view, VkDeviceMemory memory);
 void gles_garbage_keep(struct gles_state *state, const struct gles_garbage *objects);
 void gles_garbage_destroy(struct gles_state *state, const struct gles_garbage *objects);
@@ -2172,6 +2304,13 @@ int gles_upload_end(struct gles_state *state);
 
 /* texture.c: textures, samplers and sampler objects. */
 int gles_texture_sync(struct gles_state *state, struct gles_texture *texture);
+void gles_texture_used(struct gles_state *state, struct gles_texture *texture);
+void gles_record_level_copies(VkCommandBuffer command, VkImage from, VkImage to, VkImageAspectFlags aspects, uint32_t count,
+			      const VkImageCopy *copies);
+void gles_record_copy(VkCommandBuffer command, const struct gles_read *source, VkImage to, const VkImageCopy *region);
+void gles_record_mipmaps(VkCommandBuffer command, VkImage image, uint32_t levels, uint32_t layers, int width, int height, int depth);
+void gles_texture_touch(struct gles_state *state, struct gles_texture *texture, uint32_t face, uint32_t level, const struct gles_dirty *box);
+void gles_textures_update(struct gles_state *state);
 int gles_texture_complete(struct gles_texture *texture, const struct gles_sampling *sampling);
 int gles_texture_reads_stencil(const struct gles_texture *texture);
 VkImageView gles_texture_stencil_view(struct gles_state *state, struct gles_texture *texture);
@@ -2185,6 +2324,13 @@ void gles_texture_free(struct gles_state *state, struct gles_texture *texture);
 void gles_texture_define(struct gles_texture *texture, unsigned face, GLint level, int width, int height, unsigned char *pixels, const struct gles_format *format);
 void gles_texture_define_volume(struct gles_texture *texture, GLint level, int width, int height, int depth, unsigned char *pixels, const struct gles_format *format);
 void gles_samplers_release(struct gles_state *state);
+int gles_texture_adopt(struct gles_state *state, struct gles_texture *texture, VkImage image, const struct gles_format *format, int width, int height, VkImageUsageFlags usage);
+
+/* memory.c: memory objects and the textures of their images (GL_EXT_memory_object). */
+int gles_memory_acquire(struct zegl_context *context, struct gles_texture *texture);
+void gles_memory_release(struct gles_state *state);
+void gles_memory_forget(struct gles_state *state, struct gles_texture *texture);
+void gles_memory_objects_release(struct gles_state *state);
 
 /* format.c: texture formats and texel conversions. */
 const struct gles_format *gles_format_find(struct gles_state *state, GLenum internal, GLenum type);
@@ -2265,6 +2411,7 @@ void gles_queries_draw(struct gles_state *state, const struct gles_target *targe
 void gles_queries_suspend(struct gles_state *state);
 void gles_queries_release(struct gles_state *state);
 int gles_frame_wait(struct zegl_context *context, struct gles_state *state, uint64_t frame);
+int gles_frame_cut(struct zegl_context *context, struct gles_state *state, int wait);
 void gles_query_primitives(struct gles_state *state, GLuint stream, GLuint primitives);
 void gles_query_generated(struct gles_state *state, GLuint stream, GLuint primitives);
 int gles_queries_generating(const struct gles_state *state);
@@ -2278,6 +2425,7 @@ int gles_query_timestamp(struct zegl_context *context, struct gles_state *state,
 
 /* program.c: shaders and programs. */
 void gles_program_release(struct gles_state *state, struct gles_program *program);
+struct gles_program *gles_program_internal(struct gles_state *state, const char *vertex_source, const char *fragment_source);
 struct gles_program *gles_program_named(struct zegl_context *context, GLuint name);
 struct gles_program *gles_program_current(struct zegl_context *context, struct gles_state *state);
 struct gles_program *gles_pipeline_program(struct zegl_context *context, struct gles_state *state, struct gles_pipeline_object *pipeline);
@@ -2301,6 +2449,7 @@ GLsizei gles_vertex_binding_stride(const struct gles_state *state, GLuint bindin
 int gles_read_rgba(struct zegl_context *context, GLint x, GLint y, GLsizei width, GLsizei height, unsigned char *rows);
 int gles_read_pixels(struct zegl_context *context, GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, int clamped, unsigned char *rows);
 uint32_t *gles_expand(GLenum mode, const uint32_t *indices, uint32_t first, GLsizei count, int rotate, uint32_t *expanded);
+void gles_draw_opaque(struct zegl_context *context, struct gles_state *state, const GLint *box);
 int gles_draw_blocks(struct zegl_context *context, struct gles_state *state, VkDescriptorBufferInfo *blocks);
 VkDescriptorSet gles_descriptor_set(struct gles_state *state, VkDescriptorSetLayout layout);
 VkDescriptorSet gles_draw_descriptors(struct gles_state *state, const struct gles_target *target, const VkDescriptorBufferInfo *blocks, const VkDescriptorBufferInfo *capture, const VkDescriptorBufferInfo *storages, const VkDescriptorImageInfo *images, uint32_t *offset);
@@ -2335,10 +2484,10 @@ struct gles_spirv {
 	/* The stage: 0 vertex, 4 fragment, 5 compute (SPIR-V's execution models). */
 	uint32_t model;
 
-	/* The inputs and outputs by location (built-ins left out). */
-	struct gles_spirv_variable inputs[GLES_ATTRIBS * 2U];
+	/* The inputs and outputs by location (built-ins left out), GLES_ATTRIBS * 2 of each allocated. */
+	struct gles_spirv_variable *inputs;
 	unsigned input_count;
-	struct gles_spirv_variable outputs[GLES_ATTRIBS * 2U];
+	struct gles_spirv_variable *outputs;
 	unsigned output_count;
 
 	/* The default uniform block's leaves and samplers, its binding and size (0 when none). */
@@ -2352,11 +2501,11 @@ struct gles_spirv {
 	/*
 	 * The bindings of the uniform blocks other than the default one
 	 * (GLSL's named blocks), their descriptors (an array of blocks' length,
-	 * else 1), and their blocks' type names.
+	 * else 1), and their blocks' type names (GLES_NAMED_BLOCKS allocated).
 	 */
 	uint32_t named_bindings[GLES_NAMED_BLOCKS];
 	uint32_t named_counts[GLES_NAMED_BLOCKS];
-	char named_names[GLES_NAMED_BLOCKS][GLES_NAME];
+	char (*named_names)[GLES_NAME];
 	unsigned named_count;
 };
 

@@ -1,0 +1,137 @@
+.TH USERFS-SAMPLE 8
+.SH NAME
+userfs-sample \- show a directory tree through userfs
+.SH SYNOPSIS
+.B userfs-sample
+\fB\-c\fR \fIcache\fR [\fB\-b\fR \fIboot-file\fR] [\fB\-d\fR \fImicroseconds\fR] [\fB\-f\fR \fIfailures\fR] [\fB\-t\fR \fIthreads\fR] \fIsource\fR \fIdirectory\fR
+.br
+.B userfs-sample
+\fB\-r\fR [\fB\-c\fR \fIcache\fR] [\fB\-d\fR \fImicroseconds\fR] [\fB\-f\fR \fIfailures\fR] [\fB\-t\fR \fIthreads\fR] \fIsource\fR \fIdirectory\fR
+.SH DESCRIPTION
+.B userfs-sample
+is an example daemon of
+.BR userfs (4).
+It mounts on
+.I directory
+a view of the regular files and directories under
+.IR source ,
+which it treats as if they were far away: names and attributes are answered
+from the source, and the bytes of a file are copied into a local file only when
+they are read.
+Symbolic links and special files are not shown, and nothing outside
+.I source
+is reached.
+.PP
+Files and directories made, removed, renamed or given another mode or times in
+the mount are changed in
+.I source
+at once.
+The bytes written to a file go to a local file in
+.IR cache ;
+.I source
+keeps the old contents until the last close, when a complete copy is renamed
+into its place, so that a reader of
+.I source
+sees either the old file or the new one.
+A change of the source file made by others meanwhile is overwritten.
+.PP
+.I directory
+must be empty; it is given mode 0500.
+A mount left by an earlier daemon that no longer answers is taken over.
+The program stays in the foreground, and unmounts and ends on
+.B SIGINT
+or
+.BR SIGTERM ,
+or when the file system is unmounted.
+.SH RECOVERY
+.B userfs-sample
+records each file it is changing in the file
+.B journal
+of
+.IR cache .
+When it starts, after the mount, it puts back what an earlier daemon left.
+A change left by a daemon of the same boot is complete and is copied over its
+source file.
+A change left when the machine stopped may be half written: the source file is
+left as it is, and the change is put beside it as
+.IR name .recovered\- number .
+A change that cannot be copied back is reported, stays in
+.IR cache ,
+and is tried again at the next start.
+.PP
+Whether the machine stopped is told by a random value in the boot file, which
+is kept on a file system that is emptied at boot; when the file is missing or
+cannot be written, the machine is taken to have stopped.
+.PP
+The number of each file and directory shown is kept in the file
+.B numbers
+of
+.IR cache .
+A daemon of the same boot that takes a mount over gives the same numbers to
+the same paths, so that a program whose current directory is inside the mount
+goes on using it.
+When the file is of another boot, is damaged or cannot be written, such a
+program has to change into the directory again.
+A read-only mount keeps no numbers.
+.PP
+.I cache
+must be a directory of this daemon alone, not shared with another one and not
+inside the mount:
+files in it whose names are
+.B c\-
+and six more characters are removed when no record needs them.
+After a daemon died while copying, a file named
+.BI .userfs\-upload. ...
+may be left at the top of
+.IR source ;
+it is not shown in the mount and can be removed.
+.SH OPTIONS
+.TP
+\fB\-c\fR \fIcache\fR
+The directory of the local files and of the record; needed unless
+.B \-r
+is given.
+It must exist, on UFS.
+.TP
+\fB\-b\fR \fIboot-file\fR
+The boot file;
+.BI /run/user/ uid /userfs\-sample.boot
+by default.
+.TP
+\fB\-r\fR
+Mount read-only.
+.TP
+\fB\-d\fR \fImicroseconds\fR
+Wait this long before each 64 KiB unit that is fetched, like a slow network.
+.TP
+\fB\-f\fR \fIfailures\fR
+Fail this many of every 100 units with
+.BR ENETUNREACH ,
+like a network that is down.
+.TP
+\fB\-t\fR \fIthreads\fR
+The threads that serve requests; 4 by default, at most 64.
+.SH ENVIRONMENT
+.TP
+.B TMPDIR
+Where the local files and the directory lists of a read-only mount are made
+when
+.B \-c
+is not given,
+.B /tmp
+by default.
+It must be on UFS or tmpfs.
+On live media, where the root is an overlay, set it to a directory on tmpfs.
+.SH EXIT STATUS
+.TP
+0
+The daemon ended after being told to, or after the mount was removed.
+.TP
+1
+It could not start.
+.TP
+2
+The command line was wrong.
+.SH SEE ALSO
+.BR userfs (4),
+.BR umount (8)

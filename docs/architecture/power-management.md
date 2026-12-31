@@ -115,10 +115,62 @@ frozen.
 | Wi-Fi | Stopped before sleep (networkd disconnects and turns the radio off). | Started again. |
 | Audio | Suspended by the drivers (`audiod` does nothing before sleep). HDA (`pci-hda`) saves each stream's programming, stops and resets the streams, masks interrupts, stops its command rings, and holds the controller in reset while keeping `/dev/dsp` published. Intel ACE (`ace-pci`) quiesces its setup worker, parks running streams as stalled (voiding prepared streams), suspends amplifiers, powers off the codec, and holds the controller and SoundWire link in reset. USB audio (`usb-audio`) only provides `quiesce` (stopping streams and resetting alternate 0 on USB shutdown) and has no sleep suspend callback; an active isochronous stream causes xHCI suspend to refuse sleep with `EBUSY`, while an idle device sleeps with its USB port. | HDA takes the controller out of reset, restores its command rings and codec configuration, writes back the saved streams, and restarts those that were running (with DMA position restarting at the beginning of the ring). ACE brings the controller and SoundWire link out of reset and schedules its worker to rebuild the peripheral side (re-enumerating the codec, restoring route and volume, and unparking stalled streams; hardware bring-up failures are retried by the worker). USB audio has no driver resume path; an idle device returns with its USB port (or re-enumerates if the port does not recover). |
 | Embedded controller | Keeps running: it is a wake source. | — |
+| Security chip (TPM 2.0), see [below](#the-security-chip) | A command under way is cancelled, and the chip saves its state. | The chip is started again; keys and sessions it lost are reported to its user. |
 
 Required for sleep: display, NVMe, xHCI, and the PCI audio drivers (HDA or
 ACE). Wi-Fi only needs to be stopped; an active USB audio stream refuses
 sleep at xHCI.
+
+### The security chip
+
+The security chip is not a PCI device, so the kernel's sleep and shutdown call
+its class directly
+([`include/drivers/generic/security.h`](../../include/drivers/generic/security.h)):
+`drv_security_suspend_all()` before the PCI devices are suspended,
+`drv_security_resume_all()` after they were resumed and at the end of every way
+back out of a sleep that did not happen, and `drv_security_shutdown_all()` after
+the disks were flushed and before the network and the PCI devices stop. A sleep
+that suspends and resumes the devices only does nothing to the chip.
+
+Before the sleep, for each chip, in this order:
+
+1. The node's state becomes "suspended". No new command begins (`EAGAIN`).
+2. A command under way sees that state and is cancelled. Freezing the user
+   processes does not end it: a thread inside a system call goes on until it
+   returns.
+3. The class waits for it, at most 3 seconds.
+4. The chip is told to save its state. One that did not stop in time is marked
+   stuck instead, is told nothing, and the sleep goes on.
+
+| | The longest time for one chip |
+| --- | --- |
+| Waiting for a command to stop (step 3) | 3 s |
+| Before the sleep, all of it | 5 s |
+| After the wake | 3 s |
+| At the shutdown, all of it | 3 s |
+
+The end of a cancelled command of the driver's own may add 2 seconds to each.
+
+A failure of the chip is written to the log and never stops a sleep or a
+shutdown. All of the times are far below the 60 seconds after which the sleep's
+watch acts.
+
+At the shutdown the steps are the same with the state "down", from which there
+is no way back. The chip is then told that its power goes away; a chip that
+loses its power without that may count it as a wrong try.
+
+After the wake the chip is asked to go on with the saved state. Whether it lost
+its power depends on the machine: when it did, the keys and sessions loaded in
+it are gone, the node's generation grows, and a program that was using it gets
+`ESTALE`. While the system goes back to sleep after a spurious wake, the chip is
+left as it is.
+
+What the chip answers when it is asked to go on:
+
+- Already started: it did not lose its power; nothing changes.
+- Success: it lost its power and took up the saved state; its keys and sessions are gone.
+- No saved state: it is started afresh; its keys and sessions are gone.
+- Failure: the chip is broken until a restart.
 
 ## Interface: `/dev/system`
 

@@ -20,19 +20,18 @@
  * graphical login (login=graphical), when there is no greeter or no display,
  * and when the graphical login fails to start (fallback-rules.c says what a
  * failure is): after six failures in a row, the waits between the tries
- * growing from 1 to 16 seconds (a GPU that a crashed compositor
- * left behind may take a while to be usable again), or once failures in a
- * row have kept the screen for a minute and a half.  The automatic login's session
- * at boot that does not take the display within a minute is ended and is
- * the first of them.  sessiond then exits 0, and init starts the console's
- * getty that the greeter service replaces.  When the graphical login was
- * asked for, it first gives the screen back to the text console through
- * /dev/system: the kernel's messages go to the console again,
- * as with kmsg=console, the boot logo goes, and a line on the console says
- * why the console's login came.  A GPU driver may publish the display
- * (/dev/gpu0) a moment after init has started the services; while the
- * kernel reports a GPU device still attaching (hw.gpu.attaching), sessiond
- * waits for the display for a bounded time.
+ * growing from 1 to 16 seconds (a GPU that a crashed compositor left behind
+ * may take a while to be usable again), or once failures in a row have kept
+ * the screen for a minute and a half.  The automatic login's session at boot
+ * that does not take the display within a minute is ended and is the first of
+ * them.  sessiond then exits 0, and init starts the console's getty that the
+ * greeter service replaces.  When the graphical login was asked for, it first
+ * gives the screen back to the text console through /dev/system: the kernel's
+ * messages go to the console again, as with kmsg=console, the boot logo goes,
+ * and a line on the console says why the console's login came.  A GPU driver
+ * may publish the display (/dev/gpu0) a moment after init has started the
+ * services; while the kernel reports a GPU device still attaching
+ * (hw.gpu.attaching), sessiond waits for the display for a bounded time.
  *
  * A user's session that crashes is not a new login: the same user's
  * session starts again at once, without the login screen, and with the
@@ -42,6 +41,7 @@
 
 #include "sessiond.h"
 #include "fallback-rules.h"
+#include "../../base/common/account.h"
 #include "userland/base/service/service-config.h"
 
 #include <errno.h>
@@ -106,7 +106,7 @@
 /* The probe child's exit code when it could not become the greeter's account. */
 #define MAIN_GPU_PROBE_NOACCOUNT	255
 
-/* The file naming the account logged in by itself at boot (2026-09-29 user decision); without it, the greeter. */
+/* The file naming the account logged in by itself at boot (user decision); without it, the greeter. */
 #define MAIN_AUTOLOGIN_PATH	"/etc/keiland/autologin"
 
 /* The room of the automatic login's shadow entry. */
@@ -165,6 +165,7 @@ static enum main_gpu main_gpu_decide(unsigned recoveries);
 static int main_gpu_probe(void);
 static int main_probe_open(const char *path, int flags);
 static int main_stop_wait(long long milliseconds);
+static int main_read_line(int descriptor, char *line, size_t size, int timeout_ms, int serve_seat);
 
 /*
  * Runs the session manager until it is stopped or gives the console back.
@@ -217,6 +218,9 @@ main(
 	main_open_log();
 	openlog("sessiond", LOG_PID, LOG_AUTH);
 
+	/* Nothing of the graphical login is on the display yet: a mark an earlier run left goes. */
+	sessiond_login_gone(NULL);
+
 	/* The boot parameters choose the console login unless an option says which. */
 	if (!graphical && !console)
 		graphical = main_boot_graphical();
@@ -230,6 +234,7 @@ main(
 	/* Without a greeter or a display there is no graphical login either: the console takes the screen back. */
 	ready = main_ready(&daemon);
 	if (!ready) {
+		sessiond_seat_restore();
 		main_console_back("there is no greeter or no display");
 		return 0;
 	}
@@ -259,10 +264,13 @@ main(
 	sessiond_streak_clear(&streak);
 	recoveries = 0U;
 
+	/* A session a sessiond before this one left running holds the display: it ends first. */
+	sessiond_session_left();
+
 	/* The account /etc/keiland/autologin names is logged in once at boot; its Log Out brings the greeter. */
 	memset(&account, 0, sizeof(account));
 	error = main_autologin(&account);
-	if (error == 0) {
+	if (error == 0 && !sessiond_stopping) {
 		sessiond_log("SESSIOND AUTOLOGIN user=%s", account.passwd.pw_name);
 		syslog(LOG_NOTICE, "automatic login of %s", account.passwd.pw_name);
 		autologin_ms = sessiond_milliseconds();
@@ -285,6 +293,10 @@ main(
 		/* A greeter, its start noted for the time failures in a row keep the screen. */
 		attempt_ms = sessiond_milliseconds();
 		end = sessiond_greeter_run(&daemon, &account);
+
+		/* But for a login, the greeter has left the display. */
+		if (end != SESSIOND_GREETER_LOGIN)
+			sessiond_login_gone(NULL);
 
 		/* sessiond is being stopped. */
 		if (end == SESSIOND_GREETER_STOP)
@@ -339,9 +351,10 @@ main(
 		memset(&account, 0, sizeof(account));
 	}
 
-	/* Stopped: a greeter a Log Out left goes, and the devices go back to root. */
-	sessiond_greeter_finish(&daemon);
+	/* Stopped: the devices go back to root first, within init's grace, then a greeter a Log Out left goes. */
 	sessiond_seat_restore();
+	sessiond_greeter_finish(&daemon);
+	sessiond_login_gone(NULL);
 	sessiond_log("SESSIOND STOP");
 
 	/* Succeeded: sessiond ended its greeter or session. */
@@ -377,6 +390,9 @@ main_session(
 	daemon->session_start_locked = 0;
 	for (;;) {
 		error = sessiond_session_run(daemon, account);
+
+		/* A session that ended, or never started, shows nothing (a Log Out's greeter may). */
+		sessiond_login_gone(daemon);
 		if (daemon->session_ready)
 			took = 1;
 		if (!daemon->session_crashed || sessiond_stopping)
@@ -429,12 +445,13 @@ sessiond_log(
 }
 
 /*
- * Leaves the mark that a desktop has taken the display, once a boot.
+ * Leaves the marks that the login screen or a desktop has taken the display.
  *
- * init waits for it before it starts the services the desktop does not need
- * at once (the network, sound, sshd), so that they do not compete with the
- * desktop's start.  A mark that cannot be made only makes init wait its
- * bound.
+ * The first one of a boot is what init waits for before it starts the
+ * services the desktop does not need at once (the network, sound, sshd), so
+ * that they do not compete with the desktop's start; a mark that cannot be
+ * made only makes init wait its bound.  The other, KERN_LOGIN_SHOWN, is
+ * there only while something is on the display (login-mark.c).
  */
 void
 sessiond_desktop_shown(
@@ -442,6 +459,9 @@ sessiond_desktop_shown(
 {
 	/* The mark, with the word the log has always had for it. */
 	main_desktop_mark("shown");
+
+	/* And the one that says something is on the display now. */
+	sessiond_login_shown();
 }
 
 /*
@@ -487,50 +507,35 @@ sessiond_read_line(
 	size_t size,
 	int timeout_ms)
 {
-	struct pollfd entry;
-	long long deadline;
-	long long left;
-	size_t used;
-	ssize_t count;
-	char byte;
-	int ready;
+	int got;
 
-	/* Byte after byte until the line ends. */
-	deadline = sessiond_milliseconds() + timeout_ms;
-	used = 0;
-	for (;;) {
-		/* The time left. */
-		left = deadline - sessiond_milliseconds();
-		if (left <= 0)
-			return 0;
+	/* The line alone; the seat's sockets are not heard meanwhile. */
+	got = main_read_line(descriptor, line, size, timeout_ms, 0);
 
-		/* A byte, or the end of the wait. */
-		entry.fd = descriptor;
-		entry.events = POLLIN;
-		entry.revents = 0;
-		ready = poll(&entry, 1, (int)left);
-		if (ready < 0 && errno == EINTR)
-			continue;
-		if (ready < 0)
-			return -1;
-		if (ready == 0)
-			return 0;
-		count = read(descriptor, &byte, 1U);
-		if (count < 0 && (errno == EINTR || errno == EAGAIN))
-			continue;
-		if (count <= 0)
-			return -1;
+	/* Succeeded: what the read found. */
+	return got;
+}
 
-		/* The line ends, or grows while there is room. */
-		if (byte == '\n')
-			break;
-		if (used + 1U < size)
-			line[used++] = byte;
-	}
+/*
+ * Reads one line as sessiond_read_line, answering the compositors'
+ * requests on the seat sockets (seat.c) while it waits, for a wait in which
+ * a compositor asks for its input devices: at a sign in, the session's
+ * asks while the greeter still holds the display.
+ */
+int
+sessiond_read_line_serving(
+	int descriptor,
+	char *line,
+	size_t size,
+	int timeout_ms)
+{
+	int got;
 
-	/* Succeeded: a whole line. */
-	line[used] = '\0';
-	return 1;
+	/* The line, and the seat's sockets meanwhile. */
+	got = main_read_line(descriptor, line, size, timeout_ms, 1);
+
+	/* Succeeded: what the read found. */
+	return got;
 }
 
 /* Returns a monotonic time in milliseconds (0 when the clock cannot be read). */
@@ -561,6 +566,75 @@ sessiond_stop_fd(
 {
 	/* The pipe's read end, or -1. */
 	return main_stop_pipe[0];
+}
+
+/* Reads one line as sessiond_read_line does; serve_seat also answers the seat's sockets while it waits. */
+static int
+main_read_line(
+	int descriptor,
+	char *line,
+	size_t size,
+	int timeout_ms,
+	int serve_seat)
+{
+	struct pollfd entries[1 + SESSIOND_SEAT_SOCKETS];
+	long long deadline;
+	long long left;
+	size_t used;
+	nfds_t sockets;
+	ssize_t count;
+	char byte;
+	int ready;
+
+	/* Byte after byte until the line ends. */
+	deadline = sessiond_milliseconds() + timeout_ms;
+	used = 0;
+	for (;;) {
+		/* The time left. */
+		left = deadline - sessiond_milliseconds();
+		if (left <= 0)
+			return 0;
+
+		/* The line's descriptor, and the seat's sockets when they are answered meanwhile. */
+		entries[0].fd = descriptor;
+		entries[0].events = POLLIN;
+		entries[0].revents = 0;
+		sockets = 0;
+		if (serve_seat)
+			sockets = sessiond_seat_poll_fill(entries + 1, SESSIOND_SEAT_SOCKETS);
+
+		/* A byte, a request of the seat's, or the end of the wait. */
+		ready = poll(entries, 1 + sockets, (int)left);
+		if (ready < 0 && errno == EINTR)
+			continue;
+		if (ready < 0)
+			return -1;
+		if (ready == 0)
+			return 0;
+
+		/* The seat's requests are answered. */
+		if (serve_seat)
+			sessiond_seat_poll_done(entries + 1, sockets);
+
+		/* Nothing on the line yet. */
+		if (entries[0].revents == 0)
+			continue;
+		count = read(descriptor, &byte, 1U);
+		if (count < 0 && (errno == EINTR || errno == EAGAIN))
+			continue;
+		if (count <= 0)
+			return -1;
+
+		/* The line ends, or grows while there is room. */
+		if (byte == '\n')
+			break;
+		if (used + 1U < size)
+			line[used++] = byte;
+	}
+
+	/* Succeeded: a whole line. */
+	line[used] = '\0';
+	return 1;
 }
 
 /* Reads the options: which greeter and session, and whether to go graphical regardless of the boot parameters. */
@@ -708,9 +782,9 @@ main_wait_display(
 			break;
 
 		/*
-		 * No GPU device is on its way, so the display will not come.  A
-		 * node published between the look and the count is taken by a
-		 * last look.
+		 * No GPU device is on its way, so the display will not come.
+		 * A node published between the look and the count is taken by
+		 * a last look.
 		 */
 		if (step == SESSIOND_DISPLAY_NONE) {
 			error = stat(MAIN_DISPLAY_PATH, &status);
@@ -877,8 +951,10 @@ main_autologin(
 /*
  * Says whether the account the automatic login names may log in without
  * the greeter: its shadow entry is there, not locked ('!' or '*' before
- * the hash; usermod -L, or an account made without a password), and not
- * expired.  An empty hash is not a lock.  A refusal is said in the log.
+ * the hash; usermod -L, or an account made without a password and not
+ * given a PIN or a key), and not expired.  An empty hash is not a lock, nor
+ * is *passkey (an account that signs in with a PIN or a key).  A refusal
+ * is said in the log.
  */
 static int
 main_autologin_allowed(
@@ -888,6 +964,7 @@ main_autologin_allowed(
 	struct spwd shadow;
 	struct spwd *found;
 	volatile char *byte;
+	enum account_kind kind;
 	size_t index;
 	long today;
 	int allowed;
@@ -902,8 +979,9 @@ main_autologin_allowed(
 	}
 
 	/* A lock before the hash. */
+	kind = account_password_kind(shadow.sp_pwdp, strlen(shadow.sp_pwdp));
 	allowed = 1;
-	if (shadow.sp_pwdp[0] == '!' || shadow.sp_pwdp[0] == '*') {
+	if (kind == ACCOUNT_KIND_LOCKED) {
 		sessiond_log("SESSIOND AUTOLOGIN refused account=%s locked", name);
 		allowed = 0;
 	}
@@ -962,6 +1040,9 @@ main_console_back(
 	int descriptor;
 	int error;
 	int length;
+
+	/* The graphical login leaves the display. */
+	sessiond_login_gone(NULL);
 
 	/* The kernel's messages to the console, the logo gone. */
 	descriptor = open(MAIN_SYSTEM_PATH, O_RDONLY | O_CLOEXEC);

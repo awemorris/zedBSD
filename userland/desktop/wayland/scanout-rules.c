@@ -16,7 +16,7 @@
 
 /* The answers' words, by their number. */
 static const char *const scanout_reason_names[] = {
-	"direct", "no-window", "not-fullscreen", "content", "buffer", "size", "overlay", "shot", "pointer", "refused", "rotated"
+	"direct", "no-window", "not-fullscreen", "content", "buffer", "size", "overlay", "shot", "pointer", "refused", "rotated", "heads"
 };
 
 /*
@@ -59,6 +59,14 @@ kwl_scanout_decide(
 		return KWL_SCANOUT_OVERLAY;
 	if (facts->shot)
 		return KWL_SCANOUT_SHOT;
+
+	/*
+	 * No other display shows the desktop: the composed frames draw it, a
+	 * mirror's copy and the extended desktop's part alike, and it would go
+	 * dark with them.
+	 */
+	if (facts->heads)
+		return KWL_SCANOUT_HEADS;
 
 	/*
 	 * The pointer still (a moving one is drawn over a video), and a

@@ -296,4 +296,5 @@ The number of cylinders is the image's size in bytes divided by 69,632
 
 `LICENSES.md` on the release page lists every component in the image and its
 license. Inside the running system, the license texts are under
-`/usr/share/licenses/`, and `/usr/share/licenses/INDEX` lists them.
+`/usr/share/licenses/<name>/`, each directory with a `+LICENSE` index
+(`licenses(5)`).

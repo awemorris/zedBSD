@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  Web Audio: the nodes that shape sound (DelayNode, ChannelSplitterNode, ChannelMergerNode, StereoPannerNode,
+  BiquadFilterNode, WaveShaperNode, AnalyserNode), after the Web Audio API: their attributes, options, limits and
+  exceptions, what an analyser reads, the destination's output, and an echo a page forgot before it was rendered.
+  Without BROWSER_WEBAUDIO=1 the page only checks that the interfaces are not there ("hidden ..." checks).  Prints
+  WEBAUDIO PASS name / WEBAUDIO FAIL name why, and WEBAUDIO DONE.
+-->
+<html><body>
+<script>
+function check(name, ok, why) {
+  if (ok) console.log('WEBAUDIO PASS ' + name);
+  else console.log('WEBAUDIO FAIL ' + name + ' ' + (why || ''));
+}
+function equal(name, got, expected) {
+  check(name, got === expected, 'got ' + got + ' expected ' + expected);
+}
+function thrown(f) {
+  try { f(); } catch (e) { return e.name; }
+  return 'nothing';
+}
+function throws(name, f, expected) {
+  equal(name, thrown(f), expected);
+}
+function settings(node) {
+  return [node.numberOfInputs, node.numberOfOutputs, node.channelCount, node.channelCountMode,
+    node.channelInterpretation].join();
+}
+function parameter(name, param, value, least, most) {
+  equal(name + ' value', param.value, value);
+  equal(name + ' default', param.defaultValue, value);
+  equal(name + ' least', param.minValue, Math.fround(least));
+  equal(name + ' most', param.maxValue, Math.fround(most));
+  equal(name + ' rate', param.automationRate, 'a-rate');
+}
+
+var names = ['DelayNode', 'ChannelSplitterNode', 'ChannelMergerNode', 'StereoPannerNode', 'BiquadFilterNode',
+  'WaveShaperNode', 'AnalyserNode'];
+var factories = ['createDelay', 'createChannelSplitter', 'createChannelMerger', 'createStereoPanner',
+  'createBiquadFilter', 'createWaveShaper', 'createAnalyser'];
+
+function hidden() {
+  names.forEach(function (name) {
+    check('hidden ' + name, !(name in window) && window[name] === undefined, 'it is on the global object');
+  });
+}
+
+function context(channels, length) {
+  return new OfflineAudioContext(channels || 2, length || 128, 8000);
+}
+
+function classes() {
+  var c = context();
+  factories.forEach(function (factory, index) {
+    var constructor = window[names[index]];
+    var made = c[factory]();
+    var built = new constructor(c);
+    check('e1 class ' + names[index], made instanceof constructor && built instanceof constructor && made instanceof AudioNode);
+    equal('e1 same settings ' + names[index], settings(built), settings(made));
+    throws('e1 no context ' + names[index], function () { new constructor(); }, 'TypeError');
+    throws('e1 not a context ' + names[index], function () { new constructor({}); }, 'TypeError');
+    throws('e1 options not an object ' + names[index], function () { new constructor(c, 5); }, 'TypeError');
+    equal('e1 to destination ' + names[index], made.connect(c.destination), c.destination);
+  });
+}
+
+function delay() {
+  var c = context();
+  var d = c.createDelay();
+  equal('e2 settings', settings(d), '1,1,2,max,speakers');
+  parameter('e2 delayTime', d.delayTime, 0, 0, 1);
+  equal('e2 createDelay most', c.createDelay(5).delayTime.maxValue, 5);
+  equal('e2 createDelay undefined', c.createDelay(undefined).delayTime.maxValue, 1);
+  throws('e2 longest 0', function () { c.createDelay(0); }, 'NotSupportedError');
+  throws('e2 longest negative', function () { c.createDelay(-1); }, 'NotSupportedError');
+  throws('e2 longest 180', function () { c.createDelay(180); }, 'NotSupportedError');
+  throws('e2 longest 179', function () { c.createDelay(179); }, 'nothing');
+  throws('e2 longest NaN', function () { c.createDelay(NaN); }, 'TypeError');
+  throws('e2 options longest 180', function () { new DelayNode(c, {maxDelayTime: 180}); }, 'NotSupportedError');
+  var built = new DelayNode(c, {delayTime: 0.5, maxDelayTime: 2, channelCount: 1});
+  equal('e2 options delayTime', built.delayTime.value, 0.5);
+  equal('e2 options most', built.delayTime.maxValue, 2);
+  equal('e2 options channelCount', built.channelCount, 1);
+}
+
+function splitter() {
+  var c = context();
+  var s = c.createChannelSplitter();
+  equal('e3 settings', settings(s), '1,6,6,explicit,discrete');
+  equal('e3 outputs', c.createChannelSplitter(3).numberOfOutputs, 3);
+  equal('e3 options outputs', new ChannelSplitterNode(c, {numberOfOutputs: 2}).channelCount, 2);
+  throws('e3 outputs 0', function () { c.createChannelSplitter(0); }, 'IndexSizeError');
+  throws('e3 outputs 33', function () { c.createChannelSplitter(33); }, 'IndexSizeError');
+  throws('e3 outputs 32', function () { c.createChannelSplitter(32); }, 'nothing');
+  throws('e3 options outputs 0', function () { new ChannelSplitterNode(c, {numberOfOutputs: 0}); }, 'IndexSizeError');
+  throws('e3 count', function () { s.channelCount = 2; }, 'InvalidStateError');
+  throws('e3 count same', function () { s.channelCount = 6; }, 'nothing');
+  throws('e3 mode', function () { s.channelCountMode = 'max'; }, 'InvalidStateError');
+  throws('e3 mode same', function () { s.channelCountMode = 'explicit'; }, 'nothing');
+  throws('e3 interpretation', function () { s.channelInterpretation = 'speakers'; }, 'InvalidStateError');
+  throws('e3 options count', function () { new ChannelSplitterNode(c, {numberOfOutputs: 3, channelCount: 2}); }, 'InvalidStateError');
+  throws('e3 options count same', function () { new ChannelSplitterNode(c, {channelCount: 6}); }, 'nothing');
+  equal('e3 kept', settings(s), '1,6,6,explicit,discrete');
+}
+
+function merger() {
+  var c = context();
+  var m = c.createChannelMerger();
+  equal('e4 settings', settings(m), '6,1,1,explicit,speakers');
+  equal('e4 inputs', c.createChannelMerger(32).numberOfInputs, 32);
+  throws('e4 inputs 0', function () { c.createChannelMerger(0); }, 'IndexSizeError');
+  throws('e4 inputs 33', function () { new ChannelMergerNode(c, {numberOfInputs: 33}); }, 'IndexSizeError');
+  throws('e4 count', function () { m.channelCount = 2; }, 'InvalidStateError');
+  throws('e4 count same', function () { m.channelCount = 1; }, 'nothing');
+  throws('e4 mode', function () { m.channelCountMode = 'clamped-max'; }, 'InvalidStateError');
+  throws('e4 interpretation', function () { m.channelInterpretation = 'discrete'; }, 'nothing');
+  throws('e4 options count', function () { new ChannelMergerNode(c, {channelCount: 2}); }, 'InvalidStateError');
+  throws('e4 options mode', function () { new ChannelMergerNode(c, {channelCountMode: 'max'}); }, 'InvalidStateError');
+}
+
+function panner() {
+  var c = context();
+  var p = c.createStereoPanner();
+  equal('e5 settings', settings(p), '1,1,2,clamped-max,speakers');
+  parameter('e5 pan', p.pan, 0, -1, 1);
+  equal('e5 options pan', new StereoPannerNode(c, {pan: -0.5}).pan.value, -0.5);
+  throws('e5 count 3', function () { p.channelCount = 3; }, 'NotSupportedError');
+  throws('e5 count 0', function () { p.channelCount = 0; }, 'NotSupportedError');
+  throws('e5 count 1', function () { p.channelCount = 1; }, 'nothing');
+  throws('e5 mode max', function () { p.channelCountMode = 'max'; }, 'NotSupportedError');
+  throws('e5 mode explicit', function () { p.channelCountMode = 'explicit'; }, 'nothing');
+  throws('e5 options count', function () { new StereoPannerNode(c, {channelCount: 3}); }, 'NotSupportedError');
+  throws('e5 options mode', function () { new StereoPannerNode(c, {channelCountMode: 'max'}); }, 'NotSupportedError');
+}
+
+function biquad() {
+  var c = context();
+  var b = c.createBiquadFilter();
+  equal('e6 settings', settings(b), '1,1,2,max,speakers');
+  equal('e6 type', b.type, 'lowpass');
+  parameter('e6 frequency', b.frequency, 350, 0, 4000);
+  parameter('e6 detune', b.detune, 0, -153600, 153600);
+  equal('e6 Q', b.Q.value, 1);
+  equal('e6 gain', b.gain.value, 0);
+  equal('e6 gain most', b.gain.maxValue, 1541.273681640625);
+  b.type = 'notch';
+  equal('e6 type set', b.type, 'notch');
+  b.type = 'nothing';
+  equal('e6 type unknown', b.type, 'notch');
+  var built = new BiquadFilterNode(c, {type: 'highpass', frequency: 1000, detune: 5, Q: 2, gain: 3});
+  equal('e6 options', [built.type, built.frequency.value, built.detune.value, built.Q.value, built.gain.value].join(),
+    'highpass,1000,5,2,3');
+  throws('e6 options type', function () { new BiquadFilterNode(c, {type: 'nothing'}); }, 'TypeError');
+
+  // A lowpass passes 0 Hz whole and in phase, a highpass none of it; outside 0 to half the rate there is no response.
+  var frequency = new Float32Array([0, -1, 4001]);
+  var magnitude = new Float32Array(3);
+  var phase = new Float32Array(3);
+  c.createBiquadFilter().getFrequencyResponse(frequency, magnitude, phase);
+  check('e6 response lowpass', Math.abs(magnitude[0] - 1) < 1e-6 && Math.abs(phase[0]) < 1e-6, magnitude[0] + ' ' + phase[0]);
+  check('e6 response outside', isNaN(magnitude[1]) && isNaN(phase[1]) && isNaN(magnitude[2]) && isNaN(phase[2]),
+    [magnitude[1], phase[1], magnitude[2], phase[2]].join());
+  built.getFrequencyResponse(frequency, magnitude, phase);
+  check('e6 response highpass', Math.abs(magnitude[0]) < 1e-6, magnitude[0]);
+  throws('e6 response lengths', function () { b.getFrequencyResponse(frequency, new Float32Array(2), phase); },
+    'InvalidAccessError');
+  throws('e6 response phase length', function () { b.getFrequencyResponse(frequency, magnitude, new Float32Array(4)); },
+    'InvalidAccessError');
+  throws('e6 response array', function () { b.getFrequencyResponse([0], magnitude, phase); }, 'TypeError');
+  throws('e6 response float64', function () { b.getFrequencyResponse(frequency, new Float64Array(3), phase); }, 'TypeError');
+  throws('e6 response arguments', function () { b.getFrequencyResponse(frequency, magnitude); }, 'TypeError');
+}
+
+function shaper() {
+  var c = context();
+  var w = c.createWaveShaper();
+  equal('e7 settings', settings(w), '1,1,2,max,speakers');
+  equal('e7 curve', w.curve, null);
+  equal('e7 oversample', w.oversample, 'none');
+  throws('e7 curve 1', function () { w.curve = new Float32Array(1); }, 'InvalidStateError');
+  throws('e7 curve 0', function () { w.curve = new Float32Array(0); }, 'InvalidStateError');
+  throws('e7 curve array', function () { w.curve = [1, 2]; }, 'TypeError');
+  throws('e7 curve float64', function () { w.curve = new Float64Array(2); }, 'TypeError');
+  var given = new Float32Array([-1, 0, 1]);
+  w.curve = given;
+  var kept = w.curve;
+  check('e7 curve copy', kept !== given && kept === w.curve && kept instanceof Float32Array && kept.join() === '-1,0,1', kept);
+  given[0] = 5;
+  equal('e7 curve kept', w.curve[0], -1);
+  w.curve = null;
+  equal('e7 curve null', w.curve, null);
+  w.oversample = '4x';
+  equal('e7 oversample 4x', w.oversample, '4x');
+  w.oversample = '8x';
+  equal('e7 oversample unknown', w.oversample, '4x');
+  var built = new WaveShaperNode(c, {curve: [0, 1], oversample: '2x'});
+  equal('e7 options curve', built.curve.join(), '0,1');
+  equal('e7 options oversample', built.oversample, '2x');
+  throws('e7 options short curve', function () { new WaveShaperNode(c, {curve: [1]}); }, 'InvalidStateError');
+  throws('e7 options oversample', function () { new WaveShaperNode(c, {oversample: '8x'}); }, 'TypeError');
+  throws('e7 options curve number', function () { new WaveShaperNode(c, {curve: 5}); }, 'TypeError');
+}
+
+function analyser() {
+  var c = context();
+  var a = c.createAnalyser();
+  equal('e8 settings', settings(a), '1,1,2,max,speakers');
+  equal('e8 defaults', [a.fftSize, a.frequencyBinCount, a.minDecibels, a.maxDecibels, a.smoothingTimeConstant].join(),
+    '2048,1024,-100,-30,0.8');
+  [100, 16, 65536, 0].forEach(function (size) {
+    throws('e8 size ' + size, function () { a.fftSize = size; }, 'IndexSizeError');
+  });
+  a.fftSize = 32;
+  a.fftSize = 32768;
+  a.fftSize = 1024;
+  equal('e8 bins', a.frequencyBinCount, 512);
+  throws('e8 least', function () { a.minDecibels = -30; }, 'IndexSizeError');
+  throws('e8 most', function () { a.maxDecibels = -100; }, 'IndexSizeError');
+  throws('e8 smoothing high', function () { a.smoothingTimeConstant = 1.5; }, 'IndexSizeError');
+  throws('e8 smoothing low', function () { a.smoothingTimeConstant = -0.1; }, 'IndexSizeError');
+  throws('e8 smoothing NaN', function () { a.smoothingTimeConstant = NaN; }, 'TypeError');
+  a.smoothingTimeConstant = 0;
+  a.smoothingTimeConstant = 1;
+  var built = new AnalyserNode(c, {minDecibels: -10, maxDecibels: 0, fftSize: 64, smoothingTimeConstant: 0.5});
+  equal('e8 options', [built.fftSize, built.minDecibels, built.maxDecibels, built.smoothingTimeConstant].join(),
+    '64,-10,0,0.5');
+  throws('e8 options order', function () { new AnalyserNode(c, {minDecibels: 0, maxDecibels: -10}); }, 'IndexSizeError');
+  throws('e8 options size', function () { new AnalyserNode(c, {fftSize: 100}); }, 'IndexSizeError');
+  throws('e8 float type', function () { a.getFloatTimeDomainData(new Uint8Array(4)); }, 'TypeError');
+  throws('e8 byte type', function () { a.getByteFrequencyData(new Float32Array(4)); }, 'TypeError');
+  throws('e8 float spectrum type', function () { a.getFloatFrequencyData([0]); }, 'TypeError');
+  throws('e8 byte wave type', function () { a.getByteTimeDomainData(); }, 'TypeError');
+}
+
+// What an analyser reads of a constant of 0.5, what a destination gives on, and a mono mix at a destination that
+// counts the channels of what comes in.
+function readings() {
+  var c = context(2, 256);
+  var source = c.createConstantSource();
+  var analyser = c.createAnalyser();
+  var after = c.createAnalyser();
+  var shaped = c.createWaveShaper();
+  source.offset.value = 0.5;
+  analyser.fftSize = 32;
+  after.fftSize = 32;
+  c.destination.channelCountMode = 'max';
+  shaped.curve = new Float32Array([0, 0.25, 1]);
+  source.connect(analyser).connect(c.destination);
+  equal('e9 destination to node', c.destination.connect(after), after);
+  source.connect(shaped);
+  var probe = c.createAnalyser();
+  probe.fftSize = 32;
+  shaped.connect(probe);
+  source.start();
+  return c.startRendering().then(function (buffer) {
+    var floats = new Float32Array(40).fill(7);
+    var short = new Float32Array(4);
+    var bytes = new Uint8Array(40).fill(9);
+    analyser.getFloatTimeDomainData(floats);
+    analyser.getFloatTimeDomainData(short);
+    analyser.getByteTimeDomainData(bytes);
+    equal('e9 wave', floats[0] + ',' + floats[31] + ',' + floats[32] + ',' + floats[39], '0.5,0.5,7,7');
+    equal('e9 wave short', short.join(), '0.5,0.5,0.5,0.5');
+    equal('e9 wave bytes', bytes[0] + ',' + bytes[31] + ',' + bytes[32], '192,192,9');
+    var spectrum = new Float32Array(20).fill(7);
+    var levels = new Uint8Array(20).fill(9);
+    analyser.getFloatFrequencyData(spectrum);
+    analyser.getByteFrequencyData(levels);
+    check('e9 spectrum', spectrum[0] !== 7 && spectrum[15] !== 7 && spectrum[16] === 7 && spectrum[19] === 7, spectrum.join());
+    check('e9 spectrum bytes', levels[16] === 9 && levels[19] === 9, levels.join());
+    var left = buffer.getChannelData(0);
+    var right = buffer.getChannelData(1);
+    equal('e9 mono destination both sides', left[200] + ',' + right[200], '0.5,0.5');
+    after.getFloatTimeDomainData(short);
+    equal('e9 destination gives on', short.join(), '0.5,0.5,0.5,0.5');
+    probe.getFloatTimeDomainData(short);
+    equal('e9 shaped', short.join(), '0.625,0.625,0.625,0.625');
+  });
+}
+
+// An echo built and forgotten in a function, collected before it is rendered: an impulse comes back every 256 frames,
+// half as loud each time.
+function buildEcho(c) {
+  var buffer = c.createBuffer(1, 1, 8192);
+  var source = c.createBufferSource();
+  var delayed = c.createDelay(1);
+  var half = c.createGain();
+  buffer.getChannelData(0)[0] = 1;
+  source.buffer = buffer;
+  delayed.delayTime.value = 256 / 8192;
+  half.gain.value = 0.5;
+  source.connect(delayed);
+  delayed.connect(half).connect(delayed);
+  delayed.connect(c.destination);
+  source.start();
+}
+
+function echo() {
+  var c = new OfflineAudioContext(1, 4096, 8192);
+  var index, junk;
+  buildEcho(c);
+  for (index = 0; index < 2000; index++) junk = {index: index, list: [index]};
+  return c.startRendering().then(function (buffer) {
+    var samples = buffer.getChannelData(0);
+    var wrong = -1;
+    var frame, expected;
+    for (frame = 0; frame < samples.length && wrong < 0; frame++) {
+      expected = frame > 0 && frame % 256 === 0 ? Math.pow(0.5, frame / 256 - 1) : 0;
+      if (Math.abs(samples[frame] - expected) > 1e-6) wrong = frame;
+    }
+    check('e10 echo', wrong < 0, 'frame ' + wrong + ' is ' + samples[wrong]);
+  });
+}
+
+function run() {
+  if (!('OfflineAudioContext' in window)) {
+    hidden();
+    console.log('WEBAUDIO DONE');
+    return;
+  }
+  [classes, delay, splitter, merger, panner, biquad, shaper, analyser].forEach(function (step) {
+    try { step(); } catch (e) { check('step ' + step.name, false, e.name + ' ' + e.message); }
+  });
+  readings().then(echo).then(function () { console.log('WEBAUDIO DONE'); }, function (e) {
+    check('promise', false, e.name + ' ' + e.message);
+    console.log('WEBAUDIO DONE');
+  });
+}
+
+run();
+</script>
+</body></html>

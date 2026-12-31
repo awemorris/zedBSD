@@ -130,7 +130,13 @@ extern "C" {
  * each view it makes; a library of another version refuses the view
  * (ENOTSUP) rather than read options laid out differently.
  */
-#define BROWSER_API_VERSION		12
+#define BROWSER_API_VERSION		27
+
+/* What can be done now with the text where the menu is asked for (context_menu). */
+#define BROWSER_EDIT_COPY		1U
+#define BROWSER_EDIT_CUT		2U
+#define BROWSER_EDIT_PASTE		4U
+#define BROWSER_EDIT_SELECT_ALL		8U
 
 /* A view, opaque to the program. */
 struct browser_view;
@@ -282,26 +288,65 @@ int browser_audio_set(const struct browser_audio *audio);
 int browser_language_set(const char *language);
 
 /*
- * What an instance is made with: the interface's version
- * (BROWSER_API_VERSION), its storage backend (its table and context, or
- * NULL to remember nothing; the context is the instance's from the
- * creation on, and the table's close frees it), and the bytes its
- * persistent HTTP cache may take (0 for 256 MiB).
- */
-struct browser_instance_options {
-	int version;
-	const struct browser_storage_calls *storage;
-	void *storage_context;
-	size_t cache_limit;
-};
-
-/*
  * The program's wake (version 3): called from one of the library's threads
  * when the view has work for browser_view_process, once until the program
  * has called it.  It must not call into the view; it only makes the
  * program's own thread call browser_view_process soon.
  */
 typedef void (*browser_wake)(void *context);
+
+/*
+ * What an instance is made with: the interface's version
+ * (BROWSER_API_VERSION), its storage backend (its table and context, or
+ * NULL to remember nothing; the context is the instance's from the
+ * creation on, and the table's close frees it), and the bytes its
+ * persistent HTTP cache may take (0 for 256 MiB).
+ *
+ * (BROWSER_API_VERSION 24: the options gained the downloads.)  download_folder
+ * is the folder files are saved to (made when it is not there; NULL: nothing
+ * is saved, and a response that would be saved is told on the console as
+ * before).  download_wake, when not NULL, is called with download_wake_context
+ * when the list of downloads changes (a download begins or ends, and while one
+ * is written no more often than every quarter of a second), once until the
+ * program has called browser_downloads_read; it comes from one of the
+ * library's threads and must not call into the library, only make the
+ * program's own thread read the list soon.
+ */
+struct browser_instance_options {
+	int version;
+	const struct browser_storage_calls *storage;
+	void *storage_context;
+	size_t cache_limit;
+	const char *download_folder;
+	browser_wake download_wake;
+	void *download_wake_context;
+};
+
+/* How a download stands. */
+enum browser_download_state {
+	BROWSER_DOWNLOAD_GOING,
+	BROWSER_DOWNLOAD_DONE,
+	BROWSER_DOWNLOAD_FAILED,
+	BROWSER_DOWNLOAD_CANCELED
+};
+
+/*
+ * One download, as browser_downloads_read tells of it; the strings are valid
+ * only during the call of each.
+ */
+struct browser_download {
+	uint64_t id;
+	enum browser_download_state state;
+	const char *name;	/* until it ends, the name it is going to have */
+	const char *path;	/* the file now (".part" while going); "" when it failed or was canceled */
+	const char *origin;	/* "https://example.com", or ""; never the path or the query of the URL */
+	uint64_t received;	/* the bytes written */
+	uint64_t total;		/* 0 when not known */
+	int error;		/* why it FAILED, an errno value */
+};
+
+/* Called once for each download by browser_downloads_read. */
+typedef void (*browser_download_each)(void *context, const struct browser_download *download);
 
 /* An offscreen image of the engine's own, opaque to the program. */
 struct browser_offscreen;
@@ -310,7 +355,9 @@ struct browser_offscreen;
 enum browser_load_state {
 	BROWSER_LOAD_STARTED,
 	BROWSER_LOAD_STOPPED,
-	BROWSER_LOAD_FAILED
+	BROWSER_LOAD_FAILED,
+	/* (BROWSER_API_VERSION 24) The load became a download; the page shown stays as it was. */
+	BROWSER_LOAD_DOWNLOADED
 };
 
 /* What a link callback decides. */
@@ -354,6 +401,12 @@ enum browser_dump {
 #define BROWSER_BUTTON_SECONDARY	2
 #define BROWSER_BUTTON_BACK		3
 #define BROWSER_BUTTON_FORWARD		4
+
+/* What the person asks of the program's history and bookmarks with a key (the library_ask callback). */
+#define BROWSER_LIBRARY_HISTORY		1	/* Ctrl+H: show the history */
+#define BROWSER_LIBRARY_ADD		2	/* Ctrl+D: bookmark the page */
+#define BROWSER_LIBRARY_BOOKMARKS	3	/* Ctrl+Shift+O: show the bookmarks */
+#define BROWSER_LIBRARY_BAR		4	/* Ctrl+Shift+B: show or hide the bar of bookmarks */
 
 /*
  * The fonts a view draws with: paths of TrueType files for the sans-serif
@@ -624,6 +677,10 @@ struct browser_authenticator_result {
  *   innerWidth, height or innerHeight), in CSS pixels; 0 where they ask for
  *   none.  They are the page's own words, up to 1000000: the program keeps
  *   the window within the screen.
+ * - background: nonzero when the person asked for a link in a tab behind the
+ *   page (Control with the click, or the middle button): the program keeps
+ *   the page that asked in front.  (BROWSER_API_VERSION 21: the request
+ *   gained background.)
  * (BROWSER_API_VERSION 12: the request gained popup, width and height.)
  */
 struct browser_open_request {
@@ -640,6 +697,7 @@ struct browser_open_request {
 	int popup;
 	unsigned width;
 	unsigned height;
+	int background;
 };
 
 /* What the clipboard callback is asked (struct browser_clipboard_request's operation). */
@@ -703,6 +761,66 @@ struct browser_clipboard_request {
 	size_t limit;
 };
 
+/* What the choose_file callback is asked (struct browser_file_request's operation). */
+enum browser_file_operation {
+	/* Let the person choose a file to give the page (more than one when multiple is set and the program can). */
+	BROWSER_FILE_OPEN,
+	/* Let the person choose a folder, whose files are given: the answer is the folder's path. */
+	BROWSER_FILE_FOLDER,
+	/* The request of that number is over without its answer (the page went away); this is not answered. */
+	BROWSER_FILE_CANCEL
+};
+
+/*
+ * A page's request for the person's files (an <input type=file> was
+ * pressed).  Every pointer is valid during the call only.
+ *
+ * - id: the request's number, which its answer names (never 0).  A view has
+ *   one request out at a time.
+ * - multiple: nonzero when the page takes more than one file.
+ * - extensions: the file name extensions the page would like, in lower case
+ *   without their dots, separated by spaces ("png jpg"); NULL for any file.
+ *   It is a hint: the person may choose any other file.
+ */
+struct browser_file_request {
+	uint64_t id;
+	enum browser_file_operation operation;
+	int multiple;
+	const char *extensions;
+};
+
+/*
+ * A drag the page begins (drag_start): the data as other programs are given
+ * it (count may be 0: a drag that only this page understands still goes on,
+ * so the program gives it some type of its own), the operations the source
+ * allows (BROWSER_DRAG_* together; 0: it is dropped nowhere), and what to
+ * show under the pointer, with the point of it the pointer is at (NULL: the
+ * page has none).  Every pointer is valid during the call only.
+ */
+struct browser_drag {
+	const struct browser_clipboard_item *items;
+	size_t count;
+	unsigned actions;
+	const struct browser_image *picture;
+	int hot_x;
+	int hot_y;
+};
+
+/* Compares the characters as they were typed (browser_view_find): without it, letters of either case, of either width, hiragana and katakana, and letters with and without accents are the same. */
+#define BROWSER_FIND_MATCH_CASE		0x01U
+
+/*
+ * What a search in the page has found: how many places, which of them is the
+ * one marked (from 1; 0: none), whether the whole page was looked at, and
+ * whether there are more places, or more text, than a search takes.
+ */
+struct browser_find {
+	unsigned count;
+	unsigned current;
+	int done;
+	int capped;
+};
+
 /*
  * The program's callbacks (any may be NULL) and the pointer they get back.
  *
@@ -722,7 +840,7 @@ struct browser_clipboard_request {
  * - link: a click or Enter opens a link (href as the document has it);
  *   the program allows the view to follow it, or denies it (and may open
  *   it some other way).
- * - console: a script wrote to the console (level 0 log, 1 warn, 2 error).
+ * - console: a script wrote to the console (level 0 log, 1 info, 2 warn, 3 error).
  * - script_error: a timer's script failed (error is an errno value).
  * - image: the answer to browser_view_request_image: 0 with the image
  *   (valid during the call: a program that keeps it copies the record and
@@ -763,6 +881,79 @@ struct browser_clipboard_request {
  *   and answers the request (browser_view_clipboard_answer), or returns an
  *   errno value, which is the answer unless it gave one already.  NULL:
  *   nothing is copied or cut, and a paste finds nothing.
+ * - focus_left: Tab (or, backward 1, Shift+Tab) went past the last (first)
+ *   element of the page: nothing in the page has the focus.  The program may
+ *   give the keyboard to a control of its own, and tells the view with
+ *   browser_view_focus.  NULL: the next Tab starts from that end of the
+ *   page.  (BROWSER_API_VERSION 13: the callbacks gained focus_left.)
+ * - drag_text: the person moved the pointer from a press of the mouse's main
+ *   button inside the page's selection: the program may drag the selected
+ *   text out, while the button is held.  items are its forms (text/plain
+ *   always, text/html when it has one), as a copy would give them, valid
+ *   during the call only.  The selection stays, and the page does no more
+ *   with that press: a program that starts a drag lets go of the button it
+ *   holds, and one that does not loses nothing.  NULL: a move from a press
+ *   inside the selection begins a new selection.  (BROWSER_API_VERSION 14:
+ *   the callbacks gained drag_text.)  A program that does not start a drag
+ *   of them calls browser_view_drag_end(view, BROWSER_DRAG_NONE).
+ * - drag_answer: what a drop of the drag over the page would do where the
+ *   pointer is (a BROWSER_DRAG_*), after browser_view_drag_over; in a view
+ *   of its own threads, only when it changed.  (BROWSER_API_VERSION 15: the
+ *   callbacks gained drag_answer.)
+ * - choose_file: a page asks for the person's files (see struct
+ *   browser_file_request): the program answers with
+ *   browser_view_files_answer, from inside the callback or later.  NULL:
+ *   pressing a file input does nothing.  (BROWSER_API_VERSION 18: the
+ *   callbacks gained choose_file.)
+ * - context_menu: after a press of the secondary button, or a tap with it,
+ *   whose contextmenu event the page did not cancel.  x and y are the place
+ *   of the press in the view, and edits is the sum of the BROWSER_EDIT_* that
+ *   can be carried out now.  The program may show a menu, and gives what the
+ *   person chooses to the page as Control with C, X, V or A
+ *   (browser_view_key).  A menu that takes the pointer, so that the button's
+ *   release never comes, calls browser_view_cancel_press.  NULL: nothing is
+ *   shown.  (BROWSER_API_VERSION 16: the callbacks gained context_menu.)
+ *   link is the absolute URL of the link the press landed on, valid during
+ *   the call only, or NULL for none, or for one the view cannot tell (a
+ *   frame's).  (BROWSER_API_VERSION 23: context_menu gained link.)
+ * - drag_start: the pointer drags a draggable element or the selected text
+ *   of the page out, with the main button held.  The program starts its
+ *   drag and reports 0, or an errno value when it starts none (the page is
+ *   then told that the drag is over).  From then on the drag has the
+ *   pointer: the program gives back what comes over the view, and its end,
+ *   with browser_view_drag_*.  In place of drag_text when both are given;
+ *   NULL: elements are not dragged.  (BROWSER_API_VERSION 19: the callbacks
+ *   gained drag_start.)
+ * - resubmit: the program's reload (browser_view_go by 0) of a page a form's
+ *   POST brought would send the POST again: the program asks the person and
+ *   answers with browser_view_resubmit_answer, from inside the callback or
+ *   later, and returns 0, or an errno value when it cannot ask (nothing is
+ *   then sent, and the console says why).  Nothing is sent, and the page
+ *   hears nothing, until the answer; a second reload asks nothing more.  id
+ *   numbers the question; a call with id 0 says the question asked before no
+ *   longer holds (the page or its step of the history went), except at the
+ *   view's end.  NULL: the program's reload sends no POST again.
+ *   (BROWSER_API_VERSION 20: the callbacks gained resubmit.)
+ * - zoom: the person asks for the page larger (step 1), smaller (-1) or at
+ *   its own size (0), with Control and the plus, the minus or the zero, or
+ *   Control with the wheel over it, and neither the page's scripts nor a
+ *   PDF's viewer took it.  The program lays the view out at another scale
+ *   (browser_view_resize_scaled).  NULL: the keys do nothing, and the wheel
+ *   scrolls the page.  (BROWSER_API_VERSION 22: the callbacks gained zoom.)
+ * - library_ask: the person asks for the program's history or bookmarks with
+ *   a key (what is a BROWSER_LIBRARY_ value), and the page's scripts did not
+ *   take the key.  NULL: the keys do nothing.  (BROWSER_API_VERSION 25: the
+ *   callbacks gained library_ask.)
+ * - find_told: what the search browser_view_find asked for has found so
+ *   far: once it is done, now and then while it goes on, and again when the
+ *   page changed or another page came and that is not what was told last.
+ *   (BROWSER_API_VERSION 26: the callbacks gained find_told.)
+ * - find_ask: the person asks to look for words in the page with Control
+ *   and F (step 0), or for the next place (step 1: F3, Control and G) or
+ *   the one before (step -1: those with Shift), and the page did not take
+ *   the key.  The program shows a field for the words and calls
+ *   browser_view_find and browser_view_find_next.  NULL: the keys do
+ *   nothing.  (BROWSER_API_VERSION 26: the callbacks gained find_ask.)
  *
  * In a view of its own threads (BROWSER_THREADING_OWN) every callback but
  * link is called on the program's thread, from browser_view_process; link
@@ -785,6 +976,17 @@ struct browser_callbacks {
 	int (*open_window)(void *context, struct browser_view *view, const struct browser_open_request *request);
 	int (*fullscreen)(void *context, struct browser_view *view, int on);
 	int (*clipboard)(void *context, struct browser_view *view, const struct browser_clipboard_request *request);
+	void (*focus_left)(void *context, struct browser_view *view, int backward);
+	void (*drag_text)(void *context, struct browser_view *view, const struct browser_clipboard_item *items, size_t count);
+	void (*drag_answer)(void *context, struct browser_view *view, unsigned action);
+	void (*choose_file)(void *context, struct browser_view *view, const struct browser_file_request *request);
+	void (*context_menu)(void *context, struct browser_view *view, float x, float y, unsigned edits, const char *link);
+	int (*drag_start)(void *context, struct browser_view *view, const struct browser_drag *drag);
+	int (*resubmit)(void *context, struct browser_view *view, uint64_t id);
+	void (*zoom)(void *context, struct browser_view *view, int step);
+	void (*library_ask)(void *context, struct browser_view *view, int what);
+	void (*find_told)(void *context, struct browser_view *view, const struct browser_find *found);
+	void (*find_ask)(void *context, struct browser_view *view, int step);
 };
 
 /*
@@ -794,13 +996,24 @@ struct browser_callbacks {
  * queue, from the thread that draws, and waits for it, to make the images it
  * made for the frame usable: the program uses queue 0 from no other thread
  * meanwhile.
+ *
+ * flags says what else the device was made with.  BROWSER_GPU_SHARED_IMAGES:
+ * it has the extensions that read images made on another device
+ * (VK_KHR_external_memory and VK_KHR_external_memory_fd, on an instance made
+ * with VK_KHR_get_physical_device_properties2 and
+ * VK_KHR_external_memory_capabilities).  Without it the view draws such an
+ * image as nothing.  (BROWSER_API_VERSION 27: the GPU gained flags.)
  */
 struct browser_gpu {
 	VkInstance instance;
 	VkPhysicalDevice physical;
 	VkDevice device;
 	uint32_t queue_family;
+	uint32_t flags;
 };
+
+/* The device reads images made on another device (struct browser_gpu's flags). */
+#define BROWSER_GPU_SHARED_IMAGES	0x1U
 
 /*
  * An image of the program's the view draws into: the image, a 2D view of
@@ -1147,6 +1360,17 @@ int browser_view_request_image(struct browser_view *view, float x, float y);
 int browser_view_authenticator_answer(struct browser_view *view, uint64_t id, const struct browser_authenticator_result *result);
 
 /*
+ * Answers a request of the choose_file callback: id is the request's
+ * number, paths the count absolute paths chosen (the folder's alone for a
+ * BROWSER_FILE_FOLDER), copied; count 0 says that the person cancelled.  The
+ * page reads the files, and learns no more of a path than the file's name.
+ * In a view of its own threads the answer is queued and returns at once.
+ * Reports 0, ENOENT for a number the view does not wait for, EINVAL (count
+ * is not 0 and a path is NULL or not absolute), or ENOMEM.
+ */
+int browser_view_files_answer(struct browser_view *view, uint64_t id, const char *const *paths, size_t count);
+
+/*
  * Answers a request of the clipboard callback, on the program's thread: id
  * is the request's number, and error 0 or why it could not be done (ENOENT:
  * nothing of the types asked for, EFBIG, ETIMEDOUT, EBUSY, ...).
@@ -1167,6 +1391,16 @@ int browser_view_authenticator_answer(struct browser_view *view, uint64_t id, co
  * call.)
  */
 int browser_view_clipboard_answer(struct browser_view *view, uint64_t id, int error, const struct browser_clipboard_item *items, size_t count);
+
+/*
+ * Answers the resubmit callback's question of the number id: again nonzero
+ * posts the page's form again as it was posted first (after beforeunload),
+ * in the same step of the history; 0 leaves the page as it is.  The answer to
+ * a question that no longer holds, or that never was, does nothing and
+ * reports 0.  Returns 0 or ENOMEM (nothing is then sent).
+ * (BROWSER_API_VERSION 20.)
+ */
+int browser_view_resubmit_answer(struct browser_view *view, uint64_t id, int again);
 
 /*
  * A page that does not respond (the program's question "this page isn't
@@ -1243,6 +1477,25 @@ int browser_instance_create(const struct browser_instance_options *options, stru
  */
 int browser_instance_destroy(struct browser_instance *instance);
 
+/*
+ * The downloads of an instance (BROWSER_API_VERSION 24), for the thread that
+ * made it.  A file is saved as "name.part" and moved to "name" when all of it
+ * is there, never over a file that is there ("name (1).zip"); a download that
+ * fails or is canceled leaves no file.  Destroying the instance cancels those
+ * under way.  The list keeps the newest hundred; no history is kept on disk.
+ *
+ * browser_downloads_read calls each with every download, the newest first,
+ * and lets the wake sound again.  Returns 0 (also for an instance without a
+ * download folder, which has none), EINVAL or ENOMEM.
+ * browser_download_cancel stops one under way (one that has ended stays);
+ * browser_download_remove takes an ended one out of the list and leaves its
+ * file.  Both return 0, EINVAL, ENOENT (no such download), and remove EBUSY
+ * for one under way.
+ */
+int browser_downloads_read(struct browser_instance *instance, browser_download_each each, void *context);
+int browser_download_cancel(struct browser_instance *instance, uint64_t id);
+int browser_download_remove(struct browser_instance *instance, uint64_t id);
+
 /* Frees memory the engine handed to the program (browser_view_dump's text); NULL does nothing. */
 void browser_free(void *memory);
 
@@ -1277,6 +1530,15 @@ void browser_view_stop(struct browser_view *view);
  * (the page shown is the last one loaded).
  */
 int browser_view_load_progress(const struct browser_view *view);
+
+/*
+ * A number that changes each time the view comes to a new entry of its
+ * history: another page (one that replaced its entry too), a pushState or a
+ * fragment's.  Back and Forward, a reload and a replaceState leave it.  A
+ * program that keeps a history of visits compares it with the one it saw
+ * last.  0 before the first page.
+ */
+uint64_t browser_view_visit(const struct browser_view *view);
 
 /* The size in pixels. */
 int browser_view_resize(struct browser_view *view, unsigned width, unsigned height);
@@ -1451,6 +1713,7 @@ int browser_view_focus(struct browser_view *view, int focused);
 #define BROWSER_TEXT_MODE_KANA		1U
 #define BROWSER_TEXT_MODE_COMPOSE	2U
 
+/* Tells the view what the keys type now. */
 int browser_view_text_mode(struct browser_view *view, unsigned mode);
 
 /*
@@ -1462,6 +1725,66 @@ int browser_view_text_mode(struct browser_view *view, unsigned mode);
  * The view's options and BROWSER_API_VERSION are unchanged (a call added).
  */
 int browser_view_cancel_press(struct browser_view *view);
+
+/*
+ * Dragging over the view and dropping into the page.  A program that takes
+ * drags (drag_text) drags what it was given out of its window, and gives back
+ * what comes over the view: browser_view_drag_over at each place of the
+ * pointer (in the view's pixels from its top left, with the modifiers held),
+ * whose answer is the drag_answer callback; browser_view_drag_leave when the
+ * drag left the view; browser_view_drag_drop when it was dropped on it; and
+ * browser_view_drag_end when the drag is over, with what was done with it
+ * (BROWSER_DRAG_NONE: it was not dropped, or was not started).  flags has
+ * BROWSER_DRAG_OWN for the drag the view itself started, still on the same
+ * page; any other drag is told of first with browser_view_drag_offer.  Each
+ * call reports 0, or an errno value as the calls above do.  (BROWSER_API_VERSION 15: these calls.)
+ */
+#define BROWSER_DRAG_NONE	0U
+#define BROWSER_DRAG_COPY	1U
+#define BROWSER_DRAG_MOVE	2U
+#define BROWSER_DRAG_LINK	4U
+
+/* A flag of browser_view_drag_over and browser_view_drag_drop. */
+#define BROWSER_DRAG_OWN	1U
+
+/*
+ * What a drag from outside the view's page brings.  Every pointer is valid
+ * during the call only.
+ *
+ * - types, type_count: the names of the types the drag offers, as its
+ *   source gives them, told when it comes over the view.  The page sees the
+ *   ones it can be given, without what they hold.
+ * - items, count: what was dropped, told before browser_view_drag_drop.
+ * - files, file_count: the absolute paths of the files dropped, in place of
+ *   items.  The view reads them on another thread, and the page hears of the
+ *   drop once they are read.
+ */
+struct browser_drop {
+	const char *const *types;
+	size_t type_count;
+	const struct browser_clipboard_item *items;
+	size_t count;
+	const char *const *files;
+	size_t file_count;
+};
+
+/*
+ * Tells the view of a drag from outside its page (another program's, or
+ * another view's): with types when it comes over the view, before the first
+ * browser_view_drag_over (each time it comes back too), and with items when
+ * it was dropped, before browser_view_drag_drop.  The calls that follow for
+ * it have no BROWSER_DRAG_OWN.  It is over when it leaves the view or was
+ * dropped; browser_view_drag_end is not called for it.  What the page
+ * answers is a copy for the source whatever the page says, since the page
+ * cannot take the source's data away.  Reports 0, EINVAL (a NULL list with a
+ * count), ENOMEM, or an errno value as the calls below do.  The view's
+ * options and BROWSER_API_VERSION are unchanged (a call added).
+ */
+int browser_view_drag_offer(struct browser_view *view, const struct browser_drop *drop);
+int browser_view_drag_over(struct browser_view *view, float x, float y, uint32_t modifiers, unsigned flags);
+int browser_view_drag_leave(struct browser_view *view);
+int browser_view_drag_drop(struct browser_view *view, float x, float y, uint32_t modifiers, unsigned flags);
+int browser_view_drag_end(struct browser_view *view, unsigned action);
 
 /*
  * A finger on the view, apart from the pointer: the finger the program calls contact (a number it gives each
@@ -1591,6 +1914,37 @@ int browser_view_text_target(struct browser_view *view, float caret[4]);
 int browser_view_focus_field(struct browser_view *view, const char *autocomplete);
 
 /*
+ * Looks for words in the page shown, its shadow trees and the frames of its
+ * own agent: text is UTF-8, and flags the sum of BROWSER_FIND_*.  The search
+ * goes on in browser_view_process, a little at a time, and find_told tells
+ * what it finds; it follows the page as it changes and the pages that come
+ * after it, until browser_view_find_end.  The places found are painted, and
+ * the first from the top of what is shown is marked and scrolled into view.
+ * Words of no length find nothing.  Asking again looks for the new words
+ * instead.  Reports 0, EINVAL without
+ * text, E2BIG for more than 1024 UTF-16 units, or ENOMEM (the search before
+ * then goes on).
+ */
+int browser_view_find(struct browser_view *view, const char *text, unsigned flags);
+
+/* Ends the search of browser_view_find, when there is one.  Reports 0 or an errno value. */
+int browser_view_find_end(struct browser_view *view);
+
+/*
+ * Marks the next place browser_view_find found, or the one before
+ * (backward nonzero), going round at the ends, and scrolls it into view.
+ * While the search goes on it waits for its end.  find_told tells which it
+ * is.  Reports 0 or an errno value; without a search nothing happens.
+ */
+int browser_view_find_next(struct browser_view *view, int backward);
+
+/*
+ * Ends the search as browser_view_find_end does, and makes the place marked
+ * the document's selection, when there is one.
+ */
+int browser_view_find_select(struct browser_view *view);
+
+/*
  * What an input method reads around the caret: when the focused
  * element takes its text (as browser_view_text_target says), its
  * value as UTF-8 into text (a NUL-ended room of size bytes; a longer
@@ -1617,7 +1971,14 @@ int browser_view_focus_field(struct browser_view *view, const char *autocomplete
 #define BROWSER_TEXT_HINT_SENSITIVE	0x80U
 #define BROWSER_TEXT_HINT_MULTILINE	0x200U
 
+/* Gives what is read around the caret of the focused element, as said above. */
 int browser_view_text_context(struct browser_view *view, char *text, size_t size, size_t *cursor, int *purpose, unsigned *hints);
+
+/*
+ * The composed text at the focus: its cursor or segment (byte offsets, -1
+ * when hidden); an end of -2 (KL_WINDOW_PREEDIT_BARE) is a cursor at begin
+ * in text shown without a ground.
+ */
 int browser_view_compose(struct browser_view *view, const char *preedit, int begin, int end);
 int browser_view_commit_text(struct browser_view *view, const char *text, uint32_t delete_before, uint32_t delete_after);
 
@@ -1681,6 +2042,15 @@ int browser_view_prepare(struct browser_view *view);
 int browser_view_draw(struct browser_view *view, const struct browser_target *target, VkSemaphore wait, VkSemaphore signal);
 int browser_view_record(struct browser_view *view, const struct browser_target *target, VkCommandBuffer commands);
 void browser_view_gpu_failure(const struct browser_view *view, struct browser_gpu_failure *failure);
+
+/*
+ * Says that the program is about to give a view of the process a device
+ * (nonzero), or that none comes after all (0), so that a script that asks for
+ * a GPU context before the window is open waits a moment for it instead of
+ * being refused.  browser_view_set_gpu ends the wait.  Any thread.  The
+ * view's options and BROWSER_API_VERSION are unchanged (a call added).
+ */
+void browser_expect_gpu(int expected);
 
 /*
  * Makes the view's renderer ready, on the GPU browser_view_set_gpu gave,

@@ -1,0 +1,46 @@
+# Video Player's texts in es (domain videoplayer).
+# The menu (main.c's table).
+msg	File	Archivo
+msg	Open...	Abrir...
+msg	Close	Cerrar
+msg	Quit Video Player	Salir de Visor de vídeo
+msg	Playback	Reproducción
+msg	Play or Pause	Reproducir o pausar
+msg	Stop	Detener
+msg	Back 10 Seconds	Retroceder 10 segundos
+msg	Forward 10 Seconds	Avanzar 10 segundos
+msg	View	Ver
+msg	Full Screen	Pantalla completa
+# The file chooser.
+msg	Videos	Vídeos
+msg	All Files	Todos los archivos
+msg	Open Video	Abrir vídeo
+# The window.
+msg	Video Player	Visor de vídeo
+msg	{1} — Video Player	{1} — Visor de vídeo
+msg	Play	Reproducir
+msg	Pause	Pausa
+msg	Open…	Abrir…
+msg	Open a video with Ctrl+O, or from Files	Abra un vídeo con Ctrl+O o desde Archivos
+msg	Playback stopped because the media could not be decoded.	La reproducción se detuvo porque no se pudo decodificar el medio.
+# The notices for a file that cannot be played.
+msg	Playing video needs FFmpeg's libavcodec, which is not installed.	Para reproducir vídeo se necesita libavcodec de FFmpeg, que no está instalado.
+msg	This version of libavcodec is not supported.	Esta versión de libavcodec no es compatible.
+msg	Video decoding is unavailable on this system.	La decodificación de vídeo no está disponible en este sistema.
+msg	This media format is not supported.	Este formato multimedia no es compatible.
+msg	The video decoder is busy. Try again after closing another video.	El decodificador de vídeo está ocupado. Cierre otro vídeo e inténtelo de nuevo.
+msg	The video's format is not supported.	El formato del vídeo no es compatible.
+msg	This file is not a video Video Player can play.	Este archivo no es un vídeo que Visor de vídeo pueda reproducir.
+msg	The file is no longer there.	El archivo ya no está.
+msg	You do not have permission to open this file.	No tiene permiso para abrir este archivo.
+msg	The file could not be opened: {1}.	No se pudo abrir el archivo: {1}.
+# The system's reasons (strerror), said after a failure.
+msg	No such file or directory	No existe el archivo o el directorio
+msg	Permission denied	Permiso denegado
+msg	No space left on device	No queda espacio en el dispositivo
+msg	Read-only file system	Sistema de archivos de solo lectura
+msg	Input/output error	Error de entrada/salida
+msg	File exists	El archivo ya existe
+msg	Is a directory	Es un directorio
+msg	Operation not permitted	Operación no permitida
+msg	Cannot allocate memory	No se puede reservar memoria

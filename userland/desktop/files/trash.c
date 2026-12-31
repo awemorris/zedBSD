@@ -22,16 +22,18 @@
  * and -._~/ as %XX), the date is local time.
  *
  * An item on another file system than the home trash's goes to the trash
- * at the top of its own volume (ws127-p003, F-041), so that it is renamed
+ * at the top of its own volume, so that it is renamed
  * rather than copied: $topdir/.Trash/$uid when the administrator made a
  * sticky $topdir/.Trash, else $topdir/.Trash-$uid.  Those trashes record
  * the path relative to $topdir, so the volume may be mounted elsewhere
  * later.  When neither can be used the home trash takes the item (a copy).
  *
- * The system's own mounts get no trash of their own (ws127-p008, as GIO
+ * The system's own mounts get no trash of their own (as GIO
  * leaves its system-internal mounts alone): the root, /tmp, /var/tmp and
  * /var, and anything under /dev, /proc, /sys, /run, /boot, /snap and
- * /var/lib.  An item there goes to the home trash.
+ * /var/lib.  An item there goes to the home trash.  So does an item on a
+ * file system a program serves (userfs): the list of trashes does not look
+ * into those, whose server may not answer.
  */
 
 #include "ops.h"
@@ -43,6 +45,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 
 /* The tops of the system's mounts that get no trash of their own (the whole path). */
@@ -248,7 +251,8 @@ fm_trash_info_write(
 	const char *original,
 	time_t deleted)
 {
-	struct tm *moment;
+	struct tm moment;
+	struct tm *told;
 	char escaped[FM_OPS_PATH_MAX * 3];
 	char text[FM_OPS_PATH_MAX * 3 + 128];
 	char date[64];
@@ -264,11 +268,11 @@ fm_trash_info_write(
 	int root;
 	int match;
 
-	/* The date in local time. */
-	moment = localtime(&deleted);
-	if (moment == NULL)
+	/* The date in local time, in this call's own record: the operations' thread writes it while the window formats its dates. */
+	told = localtime_r(&deleted, &moment);
+	if (told == NULL)
 		return EINVAL;
-	snprintf(date, sizeof(date), "%04d-%02d-%02dT%02d:%02d:%02d", moment->tm_year + 1900, moment->tm_mon + 1, moment->tm_mday, moment->tm_hour, moment->tm_min, moment->tm_sec);
+	snprintf(date, sizeof(date), "%04d-%02d-%02dT%02d:%02d:%02d", moment.tm_year + 1900, moment.tm_mon + 1, moment.tm_mday, moment.tm_hour, moment.tm_min, moment.tm_sec);
 
 	/*
 	 * A trash at the top of a volume records the path relative to that
@@ -491,11 +495,15 @@ fm_trash_list(
 	if (error != 0)
 		return 0;
 
-	/* The trashes at the top of each volume that are there. */
+	/* The trashes at the top of each volume that are there (never inside cloud mounts). */
 	for (;;) {
 		available = fm_mounts_next(table, &mount);
 		if (available <= 0)
 			break;
+		if (mount.type != NULL && strcmp(mount.type, "userfs") == 0)
+			continue;
+		if (fm_mounts_is_cloud(mount.path) != 0)
+			continue;
 		error = trash_list_volume(trashes, count, mount.path);
 		if (error != 0)
 			break;
@@ -994,7 +1002,7 @@ trash_list_add(
 
 /*
  * Frees a list of trashes (as fm_paths_free does; this file keeps its own
- * so that Image Viewer can build it without the clipboard, ws128-p005).
+ * so that Image Viewer can build it without the clipboard).
  */
 static void
 trash_list_free(
@@ -1104,6 +1112,10 @@ trash_elsewhere(
 	int written;
 	int error;
 
+	/* Cloud folders never create .Trash-$uid; callers fall back to the home trash. */
+	if (fm_mounts_is_cloud(item) != 0)
+		return EXDEV;
+
 	/* The file system the item is on. */
 	error = lstat(item, &item_status);
 	if (error != 0)
@@ -1126,9 +1138,9 @@ trash_elsewhere(
 	if (error != 0)
 		return error;
 
-	/* A system's mount gets no trash of its own. */
+	/* A system or cloud mount gets no trash of its own. */
 	system = trash_system_top(topdir);
-	if (system != 0)
+	if (system != 0 || fm_mounts_is_cloud(topdir) != 0)
 		return EXDEV;
 
 	/* The trash there, made when missing. */
@@ -1145,8 +1157,10 @@ static int
 trash_system_top(
 	const char *topdir)
 {
+	struct statvfs volume;
 	size_t index;
 	size_t length;
+	int error;
 	int match;
 
 	/* The tops named whole. */
@@ -1167,6 +1181,16 @@ trash_system_top(
 		if (topdir[length] == '\0' || topdir[length] == '/')
 			return 1;
 	}
+
+	/* A userfs, asked of itself: the mounts the desktop told may lack a new one.  Only zedBSD names the type. */
+	match = 1;
+	error = statvfs(topdir, &volume);
+#ifdef LIBC_SYS_STATVFS_H
+	if (error == 0)
+		match = strcmp(volume.f_basetype, "userfs");
+#endif
+	if (error == 0 && match == 0)
+		return 1;
 
 	/* A volume of the user's. */
 	return 0;

@@ -9,7 +9,7 @@
  * Host test for same-process iframe pointer capture during an active button
  * press: press inside an iframe and release outside (and the reverse), 3-level
  * nested iframes, scrolled and CSS-transformed iframes, two-button sequences,
- * explicit setPointerCapture precedence, single-document click distance, and
+ * explicit setPointerCapture precedence, the click of a far release, and
  * lifetime cleanup (iframe removal with GC, iframe navigation, document.open,
  * parent navigation, release outside window, pointer leave, and focus loss).
  *
@@ -149,7 +149,7 @@ main(
 	turn(view);
 	check_contains("case2:after-release-inner", "in:pointermove@in(70,30|70,30)");
 
-	/* Case 3: single-document click distance rule unchanged (press and release > 4px apart in outer). */
+	/* Case 3: a release far from its press (more than 4px) in the one document clicks what both are in. */
 	log_reset();
 	(void)browser_view_pointer_move(view, 300.0f, 50.0f, 0U);
 	turn(view);
@@ -161,7 +161,7 @@ main(
 	(void)browser_view_pointer_button(view, 360.0f, 50.0f, BROWSER_BUTTON_PRIMARY, 0, 0U);
 	turn(view);
 	check_contains("case3:same-doc-up", "out:mouseup@out(360,50|360,50)");
-	check_absent("case3:same-doc-no-click", "out:click");
+	check_contains("case3:same-doc-click", "out:click@out(360,50|360,50)");
 
 	/* Case 4: explicit setPointerCapture takes precedence over pressed document fallback. */
 	error = load_page(view, dir, "capture.html");
@@ -624,10 +624,11 @@ write_all_pages(
 		"hook(gdoc, 'g');"
 		"</script></body></html>";
 
+	/* The scrolled frame's text is not selectable: a selection's drag out of the frame would scroll it further. */
 	static const char scroll_scale_html[] =
 		"<!DOCTYPE html><html><body style=\"margin:0\">"
 		"<iframe id=\"fs\" style=\"position:absolute;left:20px;top:20px;width:200px;height:100px;border:0\" "
-		"srcdoc=\"<!DOCTYPE html><html><body style='margin:0'><div id='tall' style='width:400px;height:400px'>tall</div></body></html>\"></iframe>"
+		"srcdoc=\"<!DOCTYPE html><html><body style='margin:0;user-select:none'><div id='tall' style='width:400px;height:400px'>tall</div></body></html>\"></iframe>"
 		"<iframe id=\"ft\" style=\"position:absolute;left:20px;top:200px;width:100px;height:100px;border:0;transform:scale(2);transform-origin:0 0\" "
 		"srcdoc=\"<!DOCTYPE html><html><body style='margin:0'><div id='sc' style='width:100px;height:100px'>sc</div></body></html>\"></iframe>"
 		"<script>"

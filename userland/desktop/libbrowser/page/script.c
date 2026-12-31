@@ -20,6 +20,7 @@
 #include "page/page.h"
 #include "base/encoding.h"
 #include "bind/internal.h"
+#include "bind/webgl.h"
 #include "canvas/canvas.h"
 #include "base/os-file.h"
 #include "base/os-time.h"
@@ -184,6 +185,8 @@ struct script_access {
 	int credentials;
 	int redirect;
 	int cache;
+	/* An EventSource's request. */
+	int event_source;
 	char origin[SCRIPT_ORIGIN_MAX];
 	/* The site for cookies of a frame's document that makes the request ("": the page's). */
 	char site[SCRIPT_ORIGIN_MAX];
@@ -211,6 +214,16 @@ struct script_hop {
 	int tainted;
 	int origin_null;
 	int opaque_redirect;
+	/* It fetches a dedicated worker's script: worker-src is asked about it, not connect-src. */
+	int worker;
+	int track;
+
+	/*
+	 * The connect-src of the window that asked, as it was at the start: the rules each next location is asked
+	 * against before it is followed (NULL: none), and the one they stopped (NULL: none did).
+	 */
+	char *rules;
+	char *stopped;
 };
 
 /* Where a synchronous GET copies its response: the error, the body and the final URL (NULL: not wanted). */
@@ -246,6 +259,9 @@ struct page_fetch_request {
 
 	/* Whether the page's own document asked (a frame's request is its frame's, and not the page's resource timeline's). */
 	int timing_own;
+
+	/* The window that asked, whose policies are told of its redirects (read only while page is set: a window that goes lets its requests go). */
+	struct bind_window *window;
 
 	/*
 	 * What tells the script of a response as it comes (NULL when it asked for none), whether it was told of the
@@ -330,18 +346,22 @@ static const char *const script_types[] = {
 };
 
 static void script_share_symbols(struct page *page);
-static int script_settle_network(struct page *page, double wait, double *elapsed);
+static int script_settle_network(struct page *page, double wait, double *elapsed, int uncovered);
 static int script_settle_pause(double wait, double *elapsed);
 static int script_settle_rounds(struct page *page, double budget);
 static int script_motions_running(const struct page *page);
 static int script_requests_waiting(const struct page *page);
-static int page_fire_load_events(struct page *page);
+static struct vm_cover page_load_cover(struct vm_cover given, struct vm_cover task);
+static int page_fire_load_covered(struct vm_cover cover, struct page *page);
+static int page_fire_load_events(struct vm_cover cover, struct page *page);
 static void script_layout_fonts(struct page *page);
 static int script_needs_layout(struct page *page, int frames_too, int allow_control_only);
 static int script_prefetched_same_sheet(const struct page *page, const struct page_prefetched *entry);
 static void script_console(void *context, int level, const char *text, size_t length);
 static void script_time(void *context, const char *name, int known_inline, int64_t microseconds);
+static int script_saves_files(void *context);
 static int script_window_opener(void *context);
+static int script_pdf_viewer(void *context);
 static int script_program_fullscreen(void *context);
 static int script_authenticator_available(void *context);
 static int script_authenticator_start(void *context, struct bind_window *window, struct browser_authenticator_request *request);
@@ -351,11 +371,17 @@ static int script_url_set(void *context, const char *href, size_t length);
 static int script_cookie_url(struct page *page, const char *text, size_t length, struct net_url *url);
 static int script_cookie_get(void *context, struct bind_window *window, const char *url, size_t url_length, struct wb_buffer *out);
 static int script_cookie_set(void *context, struct bind_window *window, const char *url, size_t url_length, const char *text, size_t length);
+static int script_cookie_list(void *context, struct bind_window *window, const char *url, size_t url_length, struct wb_buffer *out);
+static int script_cookie_watch(void *context, struct bind_window *window, int on);
+static void script_wake(void *context);
+static uint64_t script_cookie_changed(void *context);
+static int script_cookie_changes(void *context, struct bind_window *window, const char *url, size_t url_length, uint64_t *since, struct wb_buffer *out);
 static int script_attribute(struct page *page, const struct dom_element *element, const char *name, struct dom_attribute **attribute);
-static int script_run_file(struct page *page, struct dom_element *element, const struct vm_string *src, const char *integrity, int *failed);
+static int script_run_file(struct vm_cover cover, struct page *page, struct dom_element *element, const struct vm_string *src, const char *integrity, int *failed);
 static int script_range_equal_folded(const struct vm_string *string, size_t start, size_t end, const char *ascii);
 static int script_kind(const struct dom_element *script);
 static int script_request(void *context, const struct bind_request *request, bind_request_done done, void *done_context, void **handle);
+static int script_open_picker(void *context, struct dom_element *element);
 static void script_request_cancel(void *context, void *handle);
 static void script_request_leave(void *context, void *handle);
 static struct page_fetch_request *script_request_find(struct page *page, void *handle);
@@ -397,9 +423,11 @@ static struct page_prefetched *script_prefetched_find(const struct page *page, c
 static int script_fetch_sync(void *context, const char *href, struct wb_buffer *bytes, struct wb_buffer *final_url);
 static void script_fetch_sync_done(void *context, int error, int status, const char *url, const char *headers, const unsigned char *bytes, size_t length, int type);
 static int script_request_sync(void *context, const struct bind_request *request, bind_request_done done, void *done_context);
+static int script_import(void *context, struct bind_window *window, const char *href, struct wb_buffer *bytes, struct wb_buffer *final_url,
+    struct wb_buffer *mime, int *status, int *disclosure);
 static int script_local_headers(const char *url, const char *mime, struct wb_buffer *out);
 static int script_blob_range(const char *value, size_t length, size_t *first, size_t *count);
-static int script_request_blob(struct page *page, const struct bind_request *request, const char *location, bind_request_done done, void *done_context);
+static int script_request_blob(const struct bind_request *request, const char *location, bind_request_done done, void *done_context);
 static void script_fetch_arrived(void *context, struct net_request *request);
 static void script_fetch_progress(void *context, struct net_request *request);
 static int script_access_readable(struct page *page, const struct script_access *access, const struct script_hop *hop, const char *url, const char *headers, size_t length, int *opaque, int *cors);
@@ -421,17 +449,20 @@ static int script_no_cors_lines(const char *lines, struct wb_buffer *out);
 static int script_name_equal(const char *left, const char *right, size_t length);
 static int script_lines_joined(const char *lines, const char *line, size_t name_length, struct wb_buffer *out);
 static int script_lines_repeat(const char *lines, const char *line, size_t name_length);
-static int script_preflight_names(const char *lines, struct wb_buffer *names);
+static int script_preflight_names(const char *lines, int event_source, struct wb_buffer *names);
 static int script_preflight_lines(struct page *page, const struct script_access *access, const struct script_hop *hop, const char *names, struct wb_buffer *out);
 static int script_cors_method_listed(const char *method, const char *list, size_t list_length);
 static int script_preflight_check(struct page *page, const struct script_access *access, const struct script_hop *hop, const char *names, const struct net_response *response);
 static int script_preflight_now(struct page *page, const struct script_access *access, const struct script_hop *hop, const char *names);
 static void script_preflight_send(struct page *page, const struct script_access *access, const char *lines, struct net_send *send);
 static int script_cors_send(struct page *page, struct bind_window *window, int cors, const char *location, struct wb_buffer *origin, struct wb_buffer *header, struct net_send *send);
-static int script_request_origin(struct page *page, struct bind_window *window, struct wb_buffer *origin);
 static int script_cors_check(struct page *page, int cors, const char *origin, const char *url, int origin_changes, int origin_tainted, const char *headers, size_t length);
 static void script_preflight_arrived(void *context, struct net_request *request);
 static int script_hop_init(struct script_hop *hop, const char *location, const struct bind_request *request);
+static int script_url_refused(struct bind_window *window, enum bind_csp_kind kind, const char *location, const char *reached);
+static enum bind_csp_kind script_hop_kind(const struct script_hop *hop);
+static int script_hop_govern(const struct bind_window *window, struct script_hop *hop);
+static int script_hop_tell(struct bind_window *window, const struct script_hop *hop);
 static void script_hop_release(struct script_hop *hop);
 static int script_hop_origin(struct page *page, const struct script_access *access, const struct script_hop *hop, struct wb_buffer *out);
 static int script_hop_build(struct page *page, const struct script_access *access, struct script_hop *hop, struct wb_buffer *lines, struct wb_buffer *names, struct net_send *send, int *preflight);
@@ -444,11 +475,21 @@ static void script_fetch_unlink(struct page_fetch_request *entry);
 static void script_fetch_end(struct page_fetch_request *entry, int error, int status, const char *url, const char *headers, const unsigned char *bytes, size_t length, int type);
 static int script_node_inserted(void *context, struct dom_node *node);
 static void script_node_removed(void *context, struct dom_node *node);
+static int script_style_changed(void *context, struct dom_element *element, int prior_removed);
+static int script_link_changed(void *context, struct dom_element *element);
+static int script_render_blocked(void *context);
+static void script_parser_unblock(void *context);
+static int script_parser_resume(void *context);
+static int script_parser_waits_for(struct page *page, struct dom_element *script, const struct vm_string *src, int *waits);
+static int script_block_parser(struct page *page, struct dom_element *script, const struct vm_string *src);
+static int script_parser_pending(const struct page *page);
+static void script_blocking_changed(void *context, struct dom_element *element);
+static int script_links_before_meta(void *context, struct dom_document *document, struct dom_element *meta);
 static int script_checkpoint(void *context);
-static int script_document_write(void *context, const uint16_t *units, size_t length);
+static int script_document_write(struct vm_cover cover, void *context, const uint16_t *units, size_t length);
 static int script_document_open(void *context, int *replace);
 static int script_document_stream_start(void *context, struct bind_window *window, struct html_parser *parser);
-static int script_document_stream_end(void *context);
+static int script_document_stream_end(struct vm_cover cover, void *context);
 static int script_inserted_push(struct script_inserted_list *list, struct dom_node *node);
 static int script_collect_inserted(struct dom_node *node, int include_meta, int depth, struct script_inserted_list *list);
 static int script_walk_inserted(struct page *page, struct bind_window *window, struct dom_node *node);
@@ -459,7 +500,7 @@ static void script_give_up(struct page_script *entry);
 static void script_mark_inert(struct dom_node *node, int inert, int depth);
 static int script_prepare_dynamic(struct page *page, struct bind_window *window, struct dom_element *script);
 static int script_prepare_external(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src, int kind, struct page_script **made);
-static int script_prepare_module(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src);
+static int script_prepare_module(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src, const struct wb_units *given);
 static int script_entry_queue(struct page *page, struct page_script *entry);
 static int script_entry_keep(struct page *page, struct page_script *entry);
 static int script_import_map_refuse(struct page *page, struct dom_element *script);
@@ -475,6 +516,8 @@ static int script_ordered_waits(struct page *page, size_t index, const struct do
 static void script_ring(struct page *page, void *runner);
 static void script_complete(struct page_script *entry);
 static int script_stop_parser(void *context, struct bind_window *window);
+static int script_stop_loads(void *context, struct bind_window *window, int *dropped);
+static void script_cancel_fetch(struct page_script *entry);
 static void script_arrived(void *context, struct net_request *request);
 static void script_release(struct page_script *entry);
 static int script_take_ahead(struct page_script *entry, struct page_prefetched *ahead);
@@ -490,6 +533,7 @@ page_scripts_init(
 {
 	wb_vector_init(&page->scripts, sizeof(struct page_script *));
 	wb_vector_init(&page->fetches, sizeof(struct page_fetch_request *));
+	wb_vector_init(&page->sockets, sizeof(void *));
 	wb_vector_init(&page->prefetched, sizeof(struct page_prefetched *));
 	wb_vector_init(&page->prefetch_coming, sizeof(char *));
 }
@@ -525,6 +569,35 @@ page_script_left_release(
 	}
 }
 
+/*
+ * Moves the requests left behind by a thread that is over to another list,
+ * whose thread sends their next hops through client from now on.
+ */
+void
+page_script_left_move(
+	struct script_left *from,
+	struct script_left *to,
+	struct net_loader_client *client)
+{
+	struct page_fetch_request *entry;
+	struct page_fetch_request *first;
+
+	/* The whole list comes off first: it may be the one they go onto. */
+	first = from->first;
+	from->first = NULL;
+
+	/* Each onto the other list, its request with it. */
+	while (first != NULL) {
+		entry = first;
+		first = entry->left_next;
+		entry->left = to;
+		entry->client = client;
+		net_request_move(entry->request, client);
+		entry->left_next = to->first;
+		to->first = entry;
+	}
+}
+
 /* Cancels and frees the page's dynamic external scripts. */
 void
 page_scripts_release(
@@ -546,6 +619,9 @@ page_scripts_release(
 		fetch = *(struct page_fetch_request **)wb_vector_at(&page->fetches, page->fetches.count - 1U);
 		script_fetch_leave(fetch);
 	}
+
+	/* The WebSockets are dropped (no callback runs). */
+	page_sockets_release(page);
 
 	/* The scripts fetched ahead own their location and bytes; one still on its way is cancelled, and the view told it is gone. */
 	for (index = 0; index < page->prefetched.count; index++) {
@@ -639,6 +715,7 @@ page_scan_feed(
 	size_t preloads;
 	size_t modules;
 	size_t templates;
+	int admitted;
 	int based;
 	int has_src;
 	int has_type;
@@ -863,6 +940,8 @@ page_scan_feed(
 				error = script_scan_add(use, &src, NET_FETCH_STYLE, policy != 0 ? policy : meta, locations, kinds, policies, &known);
 				if (error == 0)
 					error = script_scan_note(count, known, tag_at, 0, cors, locations, offsets, late, modes, &scan->refused, &scan->rules);
+				if (error == 0)
+					error = script_scan_refuse(scan, bytes, length, attributes, count, known, cors, NET_FETCH_STYLE);
 			}
 			if (error != 0)
 				break;
@@ -924,7 +1003,12 @@ page_scan_feed(
 				based = 1;
 				wb_buffer_clear(&scan->scan_base);
 				error = page_resolve_location(base, wb_buffer_string(&src), &scan->scan_base);
-				if (error == 0 && scan->scan_base.length != 0 && strncmp(wb_buffer_string(&scan->scan_base), "data:", 5U) != 0 &&
+
+				/* A base the policies read ahead refuse resolves nothing fetched ahead. */
+				admitted = 1;
+				if (error == 0 && scan->scan_base.length != 0)
+					error = bind_csp_set_check(scan->csp, BIND_CSP_BASE, wb_buffer_string(&scan->scan_base), "", 0U, &admitted, NULL);
+				if (error == 0 && admitted && scan->scan_base.length != 0 && strncmp(wb_buffer_string(&scan->scan_base), "data:", 5U) != 0 &&
 				    strncmp(wb_buffer_string(&scan->scan_base), "javascript:", 11U) != 0) {
 					use = wb_buffer_string(&scan->scan_base);
 					scan->rebased = 1;
@@ -1274,11 +1358,21 @@ script_scan_refuse(
 	int has_nonce;
 	int has_unused;
 	int allowed;
+	enum bind_csp_kind csp_kind;
 	int error;
 
-	/* Only a script is asked of a policy that is there. */
-	if (scan->csp == NULL || kind != NET_FETCH_SCRIPT)
+	/* Only scripts, stylesheets, and preloaded fonts are checked against pre-parse policies. */
+	if (scan->csp == NULL)
 		return 0;
+	if (kind == NET_FETCH_SCRIPT) {
+		csp_kind = BIND_CSP_SCRIPT_ELEM;
+	} else if (kind == NET_FETCH_STYLE) {
+		csp_kind = BIND_CSP_STYLE_ELEM;
+	} else if (kind == NET_FETCH_FONT) {
+		csp_kind = BIND_CSP_FONT;
+	} else {
+		return 0;
+	}
 
 	/* The one added, or the refused one named again in the same mode. */
 	index = count;
@@ -1288,16 +1382,19 @@ script_scan_refuse(
 		index = known;
 	}
 
-	/* The tag's nonce, and what the policy says of the script with it. */
+	/* The tag's nonce (for script/style), and what the policy says of the resource with it. */
 	wb_buffer_init(&nonce);
 	wb_buffer_init(&unused);
 	wb_buffer_init(&rules);
-	at = attributes;
-	error = script_scan_tag(bytes, length, &at, "nonce", &nonce, &has_nonce, "nonce", &unused, &has_unused);
+	error = 0;
+	if (kind == NET_FETCH_SCRIPT || kind == NET_FETCH_STYLE) {
+		at = attributes;
+		error = script_scan_tag(bytes, length, &at, "nonce", &nonce, &has_nonce, "nonce", &unused, &has_unused);
+	}
 	location = *(const char *const *)wb_vector_at(&scan->locations, index);
 	allowed = 1;
 	if (error == 0)
-		error = bind_csp_set_script(scan->csp, location, wb_buffer_string(&nonce), nonce.length, &allowed, &rules);
+		error = bind_csp_set_check(scan->csp, csp_kind, location, wb_buffer_string(&nonce), nonce.length, &allowed, &rules);
 	wb_buffer_release(&nonce);
 	wb_buffer_release(&unused);
 
@@ -2014,11 +2111,18 @@ page_start_scripts(
 	host.url_set = script_url_set;
 	host.cookie_get = script_cookie_get;
 	host.cookie_set = script_cookie_set;
+	host.cookie_list = script_cookie_list;
+	host.cookie_watch = script_cookie_watch;
+	host.cookie_changed = script_cookie_changed;
+	host.cookie_changes = script_cookie_changes;
 	host.selector_engine = page_selector_engine;
 	host.user_states_settle = page_user_states_settle;
 	host.node_box = page_node_box;
+	host.node_size = page_node_size;
 	host.node_scroll_box = page_node_scroll_box;
 	host.node_local_point = page_node_local_point;
+	host.node_svg_matrix = page_node_svg_matrix;
+	host.node_svg_text = page_node_svg_text;
 	host.intersections = page_intersections;
 	host.frames_note = page_frames_note;
 	host.pseudo_box = page_pseudo_box;
@@ -2026,9 +2130,9 @@ page_start_scripts(
 	host.frame_view_transition = page_frame_view_transition;
 	host.frame_removed = page_frame_removed;
 	host.object_url_leaves = page_object_url_leaves;
-	host.frame_view_transition_duration = page_frame_view_transition_duration;
 	host.node_rects = page_node_rects;
 	host.paint_candidates = page_paint_candidates;
+	host.layout_waiting = page_layout_waiting;
 	host.caret_rect = page_caret_rect;
 	host.position_at = page_position_at;
 	host.text_rects = page_text_rects;
@@ -2045,22 +2149,38 @@ page_start_scripts(
 	host.snap_place = page_snap_place;
 	host.scroll_rest = page_snap_rest;
 	host.scroll_script = page_scroll_motion_script;
-	host.scroll_motion = page_scroll_motion_step;
+	host.scroll_smooth = page_scroll_motion_document;
+	host.scroll_motion = page_motion_step;
 	host.rendering = page_rendering;
 	host.yield = page_yield;
 	host.frame_count = page_frame_count;
+	host.parser_unblock = script_parser_unblock;
+	host.parser_resume = script_parser_resume;
+	host.render_blocked = script_render_blocked;
+	host.blocking_changed = script_blocking_changed;
 	host.frame_tally = page->frame_tally;
 	host.node_inserted = script_node_inserted;
 	host.node_removed = script_node_removed;
+	host.style_changed = script_style_changed;
+	host.link_changed = script_link_changed;
+	host.links_before_meta = script_links_before_meta;
 	host.checkpoint = script_checkpoint;
+	host.thread_wake = script_wake;
 	host.script_time = script_time;
 	host.request = script_request;
 	host.request_cancel = script_request_cancel;
 	host.request_leave = script_request_leave;
+	host.socket_open = page_socket_open;
+	host.socket_drop = page_socket_drop;
+	host.socket_send = page_socket_send;
+	host.socket_close = page_socket_close;
 	host.fetch_sync = script_fetch_sync;
 	host.request_sync = script_request_sync;
+	host.import_script = script_import;
 	host.focused = page_focused_host;
 	host.focus = page_focus_host;
+	host.open_picker = script_open_picker;
+	host.validation_message = page_bubble_open;
 	host.press_extends = page_press_extends;
 	host.control_restore = page_control_restore;
 	host.elements_at = page_elements_at;
@@ -2068,6 +2188,7 @@ page_start_scripts(
 	host.child_document_size = page_child_document_size;
 	host.child_containers_sync = page_child_containers_sync;
 	host.zero_refresh = page_zero_refresh;
+	host.media_font_unit = page_media_font_unit;
 	host.child_scroll_to = page_child_scroll_to;
 	host.child_motions = page_child_motions;
 	host.child_rendering = page_child_rendering;
@@ -2080,14 +2201,23 @@ page_start_scripts(
 	host.document_stream_start = script_document_stream_start;
 	host.document_stream_end = script_document_stream_end;
 	host.stop_parser = script_stop_parser;
+	host.stop_loads = script_stop_loads;
+	host.before_unload = page_frame_before_unload;
+	host.frame_script = page_frame_script;
+	host.frame_made = page_frame_made;
 	host.media = page_media_host;
 	host.media_ranges = page_media_ranges;
 	host.media_text = page_media_text;
+	host.media_captions = page_media_captions_host;
+	host.media_tap = page_media_tap_host;
 	host.mse = &page_mse_calls;
 	host.sounding = page_media_sounding;
 	host.authenticator = &page_authenticator_calls;
 	host.clipboard = &page_clipboard_calls;
+	host.download = page_download;
+	host.saves_files = script_saves_files;
 	host.window_opener = script_window_opener;
+	host.pdf_viewer = script_pdf_viewer;
 	host.program_fullscreen = script_program_fullscreen;
 	host.image = page_image_host;
 	host.image_current = page_image_current;
@@ -2097,11 +2227,11 @@ page_start_scripts(
 	if (page->shared != NULL)
 		host.canvas_reclaim = &page->shared->canvas_reclaim;
 	host.element_bitmap = page_element_bitmap;
+	host.element_vector_draw = page_element_vector_draw;
 	host.text_system = page_text_system;
 	host.vt_pseudo_style = page_vt_pseudo_style;
 	host.view_transition_active = page_view_transition_active;
 	host.view_transition = page_view_transition;
-	host.view_transition_duration = page_view_transition_duration;
 	host.view_transition_style = page_view_transition_style;
 	host.fonts_load = page_fonts_load;
 	host.fonts_declare = page_fonts_declare;
@@ -2111,8 +2241,10 @@ page_start_scripts(
 	host.fonts_describe = page_fonts_describe;
 	host.fonts_matching = page_fonts_matching;
 	host.fonts_watch = page_fonts_watch;
-	host.view_transition_time = page_view_transition_time;
 	host.animation_tick = page_animation_tick;
+	host.timeline_tick = page_timeline_tick;
+	host.script_timeline = page_timeline_script;
+	host.script_timeline_source = page_timeline_script_source;
 	host.animation_catch_up = page_animation_catch_up;
 	host.animation_time = page_animation_time;
 	host.animation_elapsed = page_animation_elapsed;
@@ -2122,10 +2254,11 @@ page_start_scripts(
 	host.css_transition_endpoints = page_css_transition_endpoints;
 	host.script_animation = page_script_animation;
 	host.transition_change = page_transition_change;
-	host.view_transition_time_of = page_view_transition_time_of;
 	host.import_module = page_import_module;
 	host.textarea_wrapped_value = page_textarea_wrapped_value;
-	host.view_transition_names = page_view_transition_names;
+	host.view_transition_pseudo_name = page_view_transition_pseudo_name;
+	host.view_transition_keyframes = page_view_transition_keyframes;
+	host.view_transition_rules = page_view_transition_rules_shown;
 	host.link_sheet = page_sheets_link;
 	host.link_sheet_state = page_sheets_link_state;
 	host.import_sheet_state = page_sheets_import_state;
@@ -2173,8 +2306,11 @@ static int
 script_settle_network(
 	struct page *page,
 	double wait,
-	double *elapsed)
+	double *elapsed,
+	int uncovered)
 {
+	struct vm_agent *agent;
+	struct vm_segment_call call;
 	uint64_t before;
 	uint64_t after;
 	int timeout;
@@ -2195,8 +2331,18 @@ script_settle_network(
 	/* The news of the calling thread's client, waited for without advancing any virtual timer first. */
 	net_loader_client_wait(page_client(page), timeout);
 
-	/* A borrowed completion callback copies C metadata; outer Page timing drains child scripts and events later. */
+	/*
+	 * A borrowed completion callback copies C metadata; outer Page timing drains child scripts and events later.
+	 * When outer C code holds cells across the wait, callbacks dispatched here must not begin a covered task.
+	 */
+	agent = NULL;
+	if (page->heap != NULL)
+		agent = vm_heap_agent(page->heap);
+	if (uncovered && agent != NULL)
+		vm_segment_enter(agent, VM_COVER_NONE, __func__, &call);
 	(void)net_loader_client_dispatch_until(page_client(page), UINT64_MAX);
+	if (uncovered && agent != NULL)
+		vm_segment_leave(agent, &call);
 	after = wb_os_monotonic_ns();
 
 	/* Monotonic elapsed duration, rather than a fabricated fixed tick, advances pending child waits. */
@@ -2384,6 +2530,7 @@ script_access_start(
 	}
 	access->mode = request->mode;
 	access->preflight = request->preflight != 0;
+	access->event_source = request->event_source != 0;
 	access->redirect = request->redirect;
 	/* The BIND_CACHE_* and the NET_CACHE_* modes have the same values. */
 	access->cache = request->cache;
@@ -3027,11 +3174,12 @@ script_no_cors_lines(
  * Writes into names the CORS-unsafe request-header names of a script's header lines (each "Name: value" ending in
  * CR LF; NULL for none): those of the lines that are not CORS-safelisted, and those of all the safelisted ones when
  * their values together pass 1024 bytes; in lower case, sorted, each once, joined by commas ("" for none).  The
- * Referer the binding added is not the script's.  Returns 0 or ENOMEM.
+ * Referer the binding added is not the script's, nor the Last-Event-ID of an EventSource.  Returns 0 or ENOMEM.
  */
 static int
 script_preflight_names(
 	const char *lines,
+	int event_source,
 	struct wb_buffer *names)
 {
 	struct wb_buffer folded;
@@ -3068,7 +3216,8 @@ script_preflight_names(
 		length = end != NULL ? (size_t)(end - line) : strlen(line);
 		value_length = length != 0 && line[length - 1U] == '\r' ? length - 1U : length;
 		colon = memchr(line, ':', value_length);
-		if (colon != NULL && colon != line && !script_cors_listed(line, (size_t)(colon - line), "referer", 7U)) {
+		if (colon != NULL && colon != line && !script_cors_listed(line, (size_t)(colon - line), "referer", 7U) &&
+		    !(event_source && script_cors_listed(line, (size_t)(colon - line), "last-event-id", 13U))) {
 			name_length = (size_t)(colon - line);
 			token.bytes = (const char *)folded.data + (line - lines);
 			token.length = name_length;
@@ -3275,15 +3424,15 @@ script_cors_send(
 	int error;
 
 	/* The origin the request is made from. */
-	error = script_request_origin(page, window, origin);
+	error = page_request_origin(page, window, origin);
 	if (error != 0)
 		return error;
 	return page_script_cors_fill(wb_buffer_string(origin), cors, location, header, send);
 }
 
 /* Serializes the origin a script's request is made from: the window's own when it names one, else the document's. */
-static int
-script_request_origin(
+int
+page_request_origin(
 	struct page *page,
 	struct bind_window *window,
 	struct wb_buffer *origin)
@@ -3429,7 +3578,7 @@ page_script_integrity(
 		readable = 0;
 		if (origin_changes == 0) {
 			wb_buffer_init(&origin);
-			error = script_request_origin(page, window, &origin);
+			error = page_request_origin(page, window, &origin);
 			if (error == 0)
 				readable = page_origin_owns(wb_buffer_string(&origin), url);
 			wb_buffer_release(&origin);
@@ -3596,6 +3745,8 @@ script_hop_init(
 	memset(hop, 0, sizeof(*hop));
 	hop->first = strdup(location);
 	hop->location = strdup(location);
+	hop->worker = request->worker;
+	hop->track = request->track;
 	if (request->method != NULL)
 		hop->method = strdup(request->method);
 	if (request->headers != NULL && request->headers[0] != '\0')
@@ -3626,7 +3777,144 @@ script_hop_release(
 	free(hop->method);
 	free(hop->lines);
 	free(hop->body);
+	free(hop->rules);
+	free(hop->stopped);
 	memset(hop, 0, sizeof(*hop));
+}
+
+/*
+ * Asks the connect-src of the window that makes a request about its location
+ * (reached: where a redirect came to, or NULL), telling of a refusal as the
+ * policies report it; a check that cannot be made refuses.  1 when the
+ * request is refused.
+ */
+int
+page_connect_refused(
+	struct bind_window *window,
+	const char *location,
+	const char *reached)
+{
+	/* The same question as of a script's request, of connect-src. */
+	return script_url_refused(window, BIND_CSP_CONNECT, location, reached);
+}
+
+/* Asks the policies of window about the location of a request of a kind (reached: as page_connect_refused): 1 when refused. */
+static int
+script_url_refused(
+	struct bind_window *window,
+	enum bind_csp_kind kind,
+	const char *location,
+	const char *reached)
+{
+	struct bind_csp_request check;
+	struct wb_buffer from_path;
+	int allowed;
+	int error;
+
+	/* A window with no policy asks nothing. */
+	if (window == NULL || window->csp_count == 0)
+		return 0;
+
+	/* A local file's path is named by its file: URL. */
+	wb_buffer_init(&from_path);
+	memset(&check, 0, sizeof(check));
+	check.kind = kind;
+	check.url = location;
+	error = 0;
+	if (wb_os_path_is_absolute(location)) {
+		error = net_url_from_file_path(location, &from_path);
+		if (error == 0)
+			check.url = wb_buffer_string(&from_path);
+	}
+
+	/* After a redirect the URL reached is judged, and the report shows the one asked for. */
+	if (reached != NULL) {
+		check.asked = check.url;
+		check.url = reached;
+		check.redirected = 1;
+	}
+	allowed = 0;
+	if (error == 0)
+		error = bind_csp_check(window, &check, &allowed, NULL);
+	wb_buffer_release(&from_path);
+	if (error != 0 || !allowed)
+		return 1;
+
+	/* Succeeded: the request may be made. */
+	return 0;
+}
+
+/* The directive a request's redirects are judged by: worker-src for a worker's script, media-src for a track's file, else connect-src. */
+static enum bind_csp_kind
+script_hop_kind(
+	const struct script_hop *hop)
+{
+	/* The request's kind, as it was made. */
+	if (hop->worker)
+		return BIND_CSP_WORKER;
+	if (hop->track)
+		return BIND_CSP_MEDIA;
+
+	/* Succeeded: a script's request. */
+	return BIND_CSP_CONNECT;
+}
+
+/*
+ * Gives a request's hops the rules of the window's connect-src (of its
+ * worker-src for a worker's script, its media-src for a track's file) for its
+ * redirects.  0 or ENOMEM.
+ */
+static int
+script_hop_govern(
+	const struct bind_window *window,
+	struct script_hop *hop)
+{
+	struct wb_buffer rules;
+	enum bind_csp_kind kind;
+	int error;
+
+	/* A window with no policy asks nothing. */
+	if (window == NULL || window->csp_count == 0)
+		return 0;
+
+	/* The rules of the enforced policies, when they have any. */
+	wb_buffer_init(&rules);
+	kind = script_hop_kind(hop);
+	error = bind_csp_hop_rules(window, kind, &rules);
+	if (error == 0 && rules.length != 0) {
+		hop->rules = strdup(wb_buffer_string(&rules));
+		if (hop->rules == NULL)
+			error = ENOMEM;
+	}
+	wb_buffer_release(&rules);
+	return error;
+}
+
+/*
+ * Tells the policies of the redirects a request took, once it has ended: one
+ * they stopped, or where it came to (for the policies that only report).
+ * 1 when the response is refused.
+ */
+static int
+script_hop_tell(
+	struct bind_window *window,
+	const struct script_hop *hop)
+{
+	enum bind_csp_kind kind;
+
+	/* Which directive judges the request. */
+	kind = script_hop_kind(hop);
+
+	/* A redirect stopped before it was followed. */
+	if (hop->stopped != NULL) {
+		(void)script_url_refused(window, kind, hop->first, hop->stopped);
+		return 1;
+	}
+
+	/* A request that was not redirected, or whose redirect is its response, was asked about at its start. */
+	if (hop->redirects == 0 || hop->opaque_redirect)
+		return 0;
+	return script_url_refused(window, kind, hop->first, hop->location);
 }
 
 /* Writes the origin a hop of a script's request goes out from: "null" once a redirect has crossed origins away from the request's. */
@@ -3690,7 +3978,7 @@ script_hop_build(
 
 	/* A tainted CORS hop with an unsafe method or header, or of a request that asked for it, asks leave first. */
 	if (error == 0 && access->mode == BIND_MODE_CORS && hop->tainted) {
-		error = script_preflight_names(hop->lines, names);
+		error = script_preflight_names(hop->lines, access->event_source, names);
 		*preflight = error == 0 && (access->preflight || !script_method_safelisted(hop->method) || names->length != 0);
 	}
 
@@ -3708,6 +3996,8 @@ script_hop_build(
 		send->credentials = access->credentials;
 	send->redirect = NET_REDIRECT_MANUAL;
 	send->cache = access->cache;
+	send->worker = hop->worker;
+	send->track = hop->track;
 	script_access_cookie_send(page, access, send);
 	send->mode = access->mode == BIND_MODE_NO_CORS ? NET_MODE_NO_CORS : access->mode == BIND_MODE_SAME_ORIGIN ? NET_MODE_SAME_ORIGIN : NET_MODE_CORS;
 	return error;
@@ -3920,6 +4210,11 @@ script_hop_redirect(
 	    (hop->tainted || !script_access_owns(page, access, wb_buffer_string(&text)))) {
 		script_access_refused(page, access, hop->location, "the redirect location includes credentials");
 		error = EACCES;
+	}
+	/* A location the connect-src of the request refuses is not followed: nothing is sent to it. */
+	if (error == 0 && hop->rules != NULL && bind_csp_hop_refused(hop->rules, &next)) {
+		hop->stopped = strdup(wb_buffer_string(&text));
+		error = hop->stopped == NULL ? ENOMEM : EACCES;
 	}
 	same = net_url_same_origin(&current, &next);
 	net_url_release(&next);
@@ -4168,21 +4463,18 @@ script_blob_range(
 
 /*
  * Answers a script's request of an object URL (blob:...) with the Blob it
- * captured when the request was constructed: only a GET, which the connect-src
- * of the document that asks has to allow, and with an optional single byte
+ * captured when the request was constructed: only a GET (the caller has asked
+ * the connect-src of the document that asks), with an optional single byte
  * Range header answered as 206 Partial Content.  Any other location is left to
  * the caller.  Returns whether done was called.
  */
 static int
 script_request_blob(
-	struct page *page,
 	const struct bind_request *request,
 	const char *location,
 	bind_request_done done,
 	void *done_context)
 {
-	struct bind_csp_request check;
-	struct bind_window *window;
 	struct wb_buffer headers;
 	struct wb_buffer range;
 	struct wb_buffer url;
@@ -4192,7 +4484,6 @@ script_request_blob(
 	size_t count;
 	size_t url_length;
 	int differs;
-	int allowed;
 	int ranged;
 	int status;
 	int error;
@@ -4202,17 +4493,9 @@ script_request_blob(
 	if (differs != 0)
 		return 0;
 
-	/* Checks the requesting document's connect-src policy. */
-	window = request->window != NULL ? request->window : page->window;
-	memset(&check, 0, sizeof(check));
-	check.kind = BIND_CSP_CONNECT;
-	check.url = location;
-	error = bind_csp_check(window, &check, &allowed, NULL);
-	if (error == 0 && !allowed)
-		error = EACCES;
-
 	/* Only GET may read an object URL. */
-	if (error == 0 && request->method != NULL) {
+	error = 0;
+	if (request->method != NULL) {
 		differs = strcmp(request->method, "GET");
 		if (differs != 0)
 			error = ENOTSUP;
@@ -4301,10 +4584,13 @@ script_request_sync(
 	struct net_send send;
 	struct script_access access;
 	struct script_hop hop;
+	struct bind_window *window;
 	struct wb_buffer location;
 	struct wb_buffer exposed;
+	enum bind_csp_kind kind;
 	int64_t begun;
 	int answered;
+	int refused;
 	int opaque;
 	int cors;
 	int remote;
@@ -4317,15 +4603,27 @@ script_request_sync(
 	wb_buffer_init(&location);
 	error = page_resolve_href(page, request->href, &location);
 	remote = error == 0 && net_loader_takes(wb_buffer_string(&location));
+	window = request->window != NULL ? request->window : page->window;
+	kind = BIND_CSP_CONNECT;
+	if (request->worker)
+		kind = BIND_CSP_WORKER;
+	refused = error == 0 && !request->track && script_url_refused(window, kind, wb_buffer_string(&location), NULL);
+	if (refused) {
+		done(done_context, EACCES, 0, NULL, "", NULL, 0, BIND_RESPONSE_BASIC);
+		wb_buffer_release(&location);
+		return 0;
+	}
 	memset(&access, 0, sizeof(access));
 	memset(&hop, 0, sizeof(hop));
 	if (error == 0 && remote)
 		error = script_access_start(page, request, wb_buffer_string(&location), &access);
 	if (error == 0 && remote)
 		error = script_hop_init(&hop, wb_buffer_string(&location), request);
+	if (error == 0 && remote)
+		error = script_hop_govern(window, &hop);
 	answered = 0;
 	if (error == 0)
-		answered = script_request_blob(page, request, wb_buffer_string(&location), done, done_context);
+		answered = script_request_blob(request, wb_buffer_string(&location), done, done_context);
 	if (error != 0 || answered) {
 		wb_buffer_release(&location);
 		return error;
@@ -4348,6 +4646,11 @@ script_request_sync(
 	}
 	opaque = 0;
 	cors = 0;
+	if (remote) {
+		refused = (error == 0 || hop.stopped != NULL) && script_hop_tell(window, &hop);
+		if (refused)
+			error = EACCES;
+	}
 	if (error == 0 && remote) {
 		error = script_access_check(page, &access, &hop, wb_buffer_string(&location), wb_buffer_string(&response.url),
 		    wb_buffer_string(&response.headers), response.headers.length, &opaque, &cors);
@@ -4393,10 +4696,13 @@ script_request(
 	struct page *page;
 	struct page_fetch_request *entry;
 	struct script_access access;
+	struct bind_window *window;
 	struct wb_buffer location;
 	struct net_response local_response;
+	enum bind_csp_kind kind;
 	const char *response_url;
 	int response_status;
+	int refused;
 	int answered;
 	int kept;
 	int remote;
@@ -4412,6 +4718,16 @@ script_request(
 	error = page_resolve_href(page, request->href, &location);
 	remote = error == 0 && net_loader_takes(wb_buffer_string(&location));
 	plain = request->method == NULL || strcmp(request->method, "GET") == 0;
+	window = request->window != NULL ? request->window : page->window;
+	kind = BIND_CSP_CONNECT;
+	if (request->worker)
+		kind = BIND_CSP_WORKER;
+	refused = error == 0 && !request->track && script_url_refused(window, kind, wb_buffer_string(&location), NULL);
+	if (refused) {
+		done(done_context, EACCES, 0, NULL, "", NULL, 0, BIND_RESPONSE_BASIC);
+		wb_buffer_release(&location);
+		return 0;
+	}
 	memset(&access, 0, sizeof(access));
 	if (error == 0 && remote)
 		error = script_access_start(page, request, wb_buffer_string(&location), &access);
@@ -4419,7 +4735,7 @@ script_request(
 	/* An object URL's Blob is read at once, so that one revoked after the script asked still answers. */
 	answered = 0;
 	if (error == 0)
-		answered = script_request_blob(page, request, wb_buffer_string(&location), done, done_context);
+		answered = script_request_blob(request, wb_buffer_string(&location), done, done_context);
 	if (answered) {
 		wb_buffer_release(&location);
 		return 0;
@@ -4440,10 +4756,13 @@ script_request(
 			entry->sent = request->sent;
 			entry->access = access;
 			entry->timing_own = request->window == NULL || request->window == page->window;
+			entry->window = window;
 			entry->began = wb_os_monotonic_ns();
 			if (request->keepalive)
 				entry->keepalive = script_access_keep(page, &entry->access);
 			error = script_hop_init(&entry->hop, wb_buffer_string(&location), request);
+			if (error == 0)
+				error = script_hop_govern(window, &entry->hop);
 			if (error == 0)
 				error = wb_vector_push(&page->fetches, &entry);
 			if (error == 0) {
@@ -4476,9 +4795,14 @@ script_request(
 		begun = wb_stats_now_us();
 		error = script_hop_init(&hop, wb_buffer_string(&location), request);
 		if (error == 0)
+			error = script_hop_govern(window, &hop);
+		if (error == 0)
 			error = script_hops_now(page, &access, &hop, &response);
 		else
 			net_response_init(&response);
+		refused = (error == 0 || hop.stopped != NULL) && script_hop_tell(window, &hop);
+		if (refused)
+			error = EACCES;
 		opaque = 0;
 		cors = 0;
 		if (error == 0 && !hop.opaque_redirect) {
@@ -4542,6 +4866,120 @@ script_request(
 	net_response_release(&local_response);
 	wb_buffer_release(&location);
 	return 0;
+}
+
+/*
+ * Reads a script a worker imports (bind_host.import_script; the context is the
+ * worker's page): no CORS, a web one with cookies through the loader, waited
+ * for.  A web response must be a JavaScript one.  EACCES for a window with a
+ * policy (not judged here) and for what may not be read.
+ */
+static int
+script_import(
+	void *context,
+	struct bind_window *window,
+	const char *href,
+	struct wb_buffer *bytes,
+	struct wb_buffer *final_url,
+	struct wb_buffer *mime,
+	int *status,
+	int *disclosure)
+{
+	struct page *page;
+	struct wb_buffer location;
+	struct wb_buffer rules;
+	size_t start;
+	size_t end;
+	int origin_changes;
+	int blob;
+	int remote;
+	int allowed;
+	int trusted;
+	int refused;
+	int judged;
+	int javascript;
+	int error;
+
+	/* Nothing is read yet. */
+	page = context;
+	*status = 0;
+	*disclosure = BIND_SCRIPT_BY_URL;
+	if (page->base == NULL)
+		return EINVAL;
+
+	/* The policies of the worker, as of a script's source. */
+	error = bind_csp_check_script(window, NULL, href, NULL, 0, 0, &allowed, &trusted);
+	if (error != 0)
+		return error;
+	if (!allowed)
+		return EACCES;
+
+	/* An object URL names a Blob the script side holds. */
+	blob = strncmp(href, "blob:", 5U);
+	if (blob == 0) {
+		error = page_script_fetch_blob(page, window, href, bytes, final_url, mime, status);
+		return error;
+	}
+
+	/* A local file is read only by what may open it. */
+	wb_buffer_init(&location);
+	error = page_resolve_href(page, href, &location);
+	remote = error == 0 && net_loader_takes(wb_buffer_string(&location));
+	wb_buffer_release(&location);
+	if (error != 0)
+		return error;
+	allowed = remote || page_may_open(page->base, href);
+	if (!allowed)
+		return EACCES;
+
+	/* The bytes, the URL they came from, their type and status, the policies' rules for its redirects with them. */
+	origin_changes = 0;
+	wb_buffer_init(&rules);
+	error = bind_csp_script_rules(window, NULL, &rules);
+	if (error == 0)
+		error = page_window_fetch_now(page, NULL, href, NET_FETCH_SCRIPT, wb_buffer_string(&rules), bytes, final_url, mime, status, &origin_changes);
+
+	/* What its redirects reached, or were refused at. */
+	refused = 0;
+	judged = 0;
+	if (remote && (error == 0 || error == EPERM))
+		judged = bind_csp_script_redirected(window, NULL, wb_buffer_string(&rules), href, wb_buffer_string(final_url), &refused);
+	wb_buffer_release(&rules);
+	if (judged != 0)
+		return judged;
+	if (refused)
+		return EACCES;
+	if (error != 0)
+		return error;
+
+	/* A local or data: one has no other URL than the one asked for. */
+	if (final_url->length == 0) {
+		error = wb_buffer_append_string(final_url, href);
+		if (error != 0)
+			return error;
+	}
+	*disclosure = page_script_disclosure(PAGE_CORS_NONE, wb_buffer_string(final_url), origin_changes);
+
+	/* A web response of another type than JavaScript's is not run. */
+	if (remote) {
+		javascript = 0;
+		if (mime->length != 0 && page_mime_essence(wb_buffer_string(mime), mime->length, &start, &end) == 0)
+			javascript = page_script_mime_javascript(wb_buffer_string(mime) + start, end - start);
+		if (!javascript)
+			return EACCES;
+	}
+
+	/* Succeeded: the script is read. */
+	return 0;
+}
+
+/* Opens a control's picker for its script's showPicker() (bind_host.open_picker; the context is the page). */
+static int
+script_open_picker(
+	void *context,
+	struct dom_element *element)
+{
+	return page_picker_open(context, element);
 }
 
 /* Cancels a request the page still holds (its callback is not called). */
@@ -4637,6 +5075,10 @@ script_fetch_arrived(
 		script_fetch_left_drop(entry);
 		return;
 	}
+
+	/* The policies of the window that asked hear of its redirects. */
+	if ((error == 0 || entry->hop.stopped != NULL) && script_hop_tell(entry->window, &entry->hop))
+		error = EACCES;
 
 	/* The last response of the request is a resource of the page's own document. */
 	if (entry->timing_own)
@@ -4735,7 +5177,7 @@ script_fetch_progress(
 		/* The script ended the request in its callback (the entry may be gone), or its window went and left it. */
 		if (net_request_cancelled(request) || entry->page == NULL) {
 			net_progress_release(&progress);
-			(void)bind_checkpoint(page->window);
+			(void)page_task_checkpoint(page);
 			return;
 		}
 	}
@@ -4750,9 +5192,20 @@ script_fetch_progress(
 		if (error != 0 || opaque) {
 			entry->progress_off = 1;
 			wb_buffer_release(&exposed);
+
+			/* A refused EventSource stream may never end, so it ends here with the refusal, which the console is told of. */
+			if (error != 0 && entry->access.event_source) {
+				(void)script_access_check(page, &entry->access, &entry->hop, entry->hop.location, wb_buffer_string(&progress.url),
+				    wb_buffer_string(&progress.headers), progress.headers.length, &opaque, &cors);
+				net_progress_release(&progress);
+				net_request_cancel(request);
+				entry->request = NULL;
+				script_fetch_end(entry, EACCES, 0, NULL, "", NULL, 0U, BIND_RESPONSE_BASIC);
+				return;
+			}
 			net_progress_release(&progress);
 			if (told)
-				(void)bind_checkpoint(page->window);
+				(void)page_task_checkpoint(page);
 			return;
 		}
 		headers = cors ? wb_buffer_string(&exposed) : wb_buffer_string(&progress.headers);
@@ -4773,7 +5226,7 @@ script_fetch_progress(
 
 	/* Promise jobs the script's callbacks queued run now, as at the request's end. */
 	if (told)
-		(void)bind_checkpoint(page->window);
+		(void)page_task_checkpoint(page);
 }
 
 /*
@@ -4793,6 +5246,7 @@ script_fetch_end(
 	int type)
 {
 	struct page *page;
+	struct vm_cover cover;
 	size_t size;
 
 	/* A request left behind by its page (its preflight failed) has no one to tell. */
@@ -4806,7 +5260,9 @@ script_fetch_end(
 	if (!page->put_away) {
 		script_fetch_unlink(entry);
 		entry->done(entry->done_context, error, status, url, headers, bytes, length, type);
-		(void)bind_checkpoint(page->window);
+		cover = vm_cover_task_begin(page->heap);
+		(void)bind_checkpoint_covered(cover, page->window);
+		vm_cover_task_end(page->heap, cover);
 		script_fetch_free(entry);
 		return;
 	}
@@ -4843,6 +5299,7 @@ page_bring_back(
 {
 	struct page_fetch_request *entry;
 	struct page_fetch_request *first;
+	struct vm_cover cover;
 	size_t index;
 
 	/* The first held, each time (a script may cancel the others, or put the page away again). */
@@ -4860,7 +5317,9 @@ page_bring_back(
 		script_fetch_unlink(first);
 		first->done(first->done_context, first->held_error, first->held_status, first->held_url,
 		    wb_buffer_string(&first->held_headers), first->held_body.data, first->held_body.length, first->held_type);
-		(void)bind_checkpoint(page->window);
+		cover = vm_cover_task_begin(page->heap);
+		(void)bind_checkpoint_covered(cover, page->window);
+		vm_cover_task_end(page->heap, cover);
 		script_fetch_free(first);
 	}
 }
@@ -4945,6 +5404,7 @@ script_fetch_go(
 	if (error == 0 && entry->page == NULL) {
 		net_request_expire(entry->request, entry->expires);
 		net_request_uncount(entry->request);
+		net_request_keep(entry->request);
 	}
 	wb_buffer_release(&asked);
 	wb_buffer_release(&names);
@@ -5018,6 +5478,7 @@ script_fetch_detach(
 	entry->expires = now + SCRIPT_KEPT_NS;
 	net_request_expire(entry->request, entry->expires);
 	net_request_uncount(entry->request);
+	net_request_keep(entry->request);
 
 	/* On the list until it ends. */
 	entry->left_next = entry->left->first;
@@ -5082,10 +5543,12 @@ script_fetch_free(
 
 /*
  * Runs a script element the parser has reached (the parser's script
- * hook; context is the page): its src file, or its text.
+ * hook; context is the page): its src file, or its text.  It runs with the
+ * cover of the script that wrote it, or as a piece of the host's work.
  */
 int
 page_run_script_element(
+	struct vm_cover cover,
 	void *context,
 	struct dom_element *script,
 	uint32_t line,
@@ -5099,9 +5562,11 @@ page_run_script_element(
 	const struct dom_character_data *data;
 	struct wb_units text;
 	struct bind_script_scope scope;
+	struct vm_cover task;
 	const char *name;
 	char *owned;
 	char *integrity;
+	int present;
 	int runs;
 	int module;
 	int importmap;
@@ -5111,10 +5576,29 @@ page_run_script_element(
 	int canceled;
 	int allowed;
 	int trusted;
+	int script_rooted;
+	int src_rooted;
+	int waits;
 	int error;
 
-	/* An empty script or one of another type is given up by the parser: a later change can prepare it. */
+	/* The blank iframes before the script tell their load first. */
 	page = context;
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&script);
+	if (error != 0)
+		return error;
+	error = page_frames_parsed(page, script->node.document);
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&script);
+	if (error != 0)
+		return error;
+
+	/* Then the microtasks of what the parser put in run; a callback may take the script out. */
+	error = bind_script_checkpoint(cover, page->window, script, &present);
+	if (error != 0)
+		return error;
+	if (!present)
+		return 0;
+
+	/* An empty script or one of another type is given up by the parser: a later change can prepare it. */
 	runs = page_script_classic(script);
 	module = !runs && page_script_module(script);
 	importmap = page_script_importmap(script);
@@ -5139,18 +5623,37 @@ page_run_script_element(
 
 	/* Modules wait until parsing ends; classic scripts keep parser order. */
 	script->node.flags |= DOM_NODE_SCRIPT_STARTED;
-	if (module)
+	if (module) {
+		page_render_block_script(page, script, 0);
 		return page_module_enqueue(page, NULL, script);
+	}
 
 	/* An import map is in force at once, for the modules after it. */
 	if (importmap) {
-		error = page_import_map_prepare(page, page->window, script);
+		error = page_import_map_prepare(page, page->window, script, NULL);
 		return error;
 	}
 
 	/* A classic script for browsers without modules does not run (nomodule means nothing on an SVG one). */
 	if (!svg && dom_attribute_ascii(script, "nomodule") != NULL)
 		return 0;
+
+	/* The element and its src are rooted before any allocation, wait, or script execution so callbacks cannot move or release them. */
+	wb_units_init(&text);
+	owned = NULL;
+	integrity = NULL;
+	script_rooted = 0;
+	src_rooted = 0;
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&script);
+	if (error != 0)
+		goto cleanup;
+	script_rooted = 1;
+	if (src != NULL) {
+		error = vm_heap_add_root(page->heap, (struct vm_cell **)&src);
+		if (error != 0)
+			goto cleanup;
+		src_rooted = 1;
+	}
 
 	/* For an external one whether it is deferred or async (an SVG one is never deferred). */
 	error = 0;
@@ -5162,79 +5665,67 @@ page_run_script_element(
 		if (error == 0)
 			error = script_attribute(page, script, "async", &async);
 		if (error != 0)
-			return error;
-	}
-
-	/* The src is rooted until the script is through with it: a listener that runs in the wait for the sheets may change the attribute. */
-	if (src != NULL) {
-		error = vm_heap_add_root(page->heap, (struct vm_cell **)&src);
-		if (error != 0)
-			return error;
+			goto cleanup;
 	}
 
 	/* A parser-blocking one asks for the integrity it has now: a listener that runs in the wait may change the attribute. */
-	integrity = NULL;
 	if (src != NULL && defer == NULL && async == NULL) {
 		error = page_integrity_attribute(script, &integrity);
-		if (error != 0) {
-			vm_heap_remove_root(page->heap, (struct vm_cell **)&src);
-			return error;
-		}
+		if (error != 0)
+			goto cleanup;
 	}
 
 	/* The style sheets linked before it block a parser-blocking one (a deferred one waits for them after the parse, an async one for none). */
 	if (defer == NULL && async == NULL) {
 		error = page_wait_sheets(page);
-		if (error != 0) {
-			if (src != NULL)
-				vm_heap_remove_root(page->heap, (struct vm_cell **)&src);
-			free(integrity);
-			return error;
-		}
+		if (error != 0)
+			goto cleanup;
 	}
 
 	/* A script with a src runs the file. */
 	if (src != NULL) {
+		/* A deferred or async one marked blocking=render holds the rendering back until it ran. */
+		if (defer != NULL || async != NULL)
+			page_render_block_script(page, script, 0);
+
 		/* A parser-inserted external classic script with defer (and not async) waits until parsing ends. */
 		if (defer != NULL && async == NULL) {
 			error = page_script_defer(page, page->window, script, src);
-			vm_heap_remove_root(page->heap, (struct vm_cell **)&src);
-			return error;
+			goto cleanup;
 		}
 
 		/* A parser-inserted external classic script with async is fetched while the parse goes on and runs after it. */
 		if (async != NULL) {
 			error = script_prepare_external(page, page->window, script, src, PAGE_SCRIPT_ASYNC, NULL);
-			vm_heap_remove_root(page->heap, (struct vm_cell **)&src);
-			return error;
+			goto cleanup;
 		}
 
-		/* The element hears error when its script could not be fetched, otherwise load after it ran; it is rooted, as the script may remove it. A fatal external-script failure must also stop the parser. */
-		error = vm_heap_add_root(page->heap, (struct vm_cell **)&script);
-		if (error != 0) {
-			vm_heap_remove_root(page->heap, (struct vm_cell **)&src);
-			free(integrity);
-			return error;
+		/* One whose bytes are not here yet makes the parser wait, so that timers and frames go on meanwhile. */
+		error = script_parser_waits_for(page, script, src, &waits);
+		if (error != 0)
+			goto cleanup;
+		if (waits) {
+			error = script_block_parser(page, script, src);
+			goto cleanup;
 		}
+
+		/* The element hears error when its script could not be fetched, otherwise load after it ran; a fatal failure stops the parser. */
 		error = bind_window_enter_script(page->window, script, &scope);
 		if (error == 0) {
-			error = script_run_file(page, script, src, integrity, &failed);
+			error = script_run_file(cover, page, script, src, integrity, &failed);
 			bind_window_leave_script(page->window, &scope);
 		}
-		if (error == 0 && !page->window->detached)
-			error = bind_fire_event(page->window, &script->node, failed ? "error" : "load", 0, &canceled);
-		vm_heap_remove_root(page->heap, (struct vm_cell **)&script);
-		vm_heap_remove_root(page->heap, (struct vm_cell **)&src);
-		free(integrity);
-		if (error != 0)
-			return error;
-
-		/* Succeeded: the parser-blocking file has run. */
-		return 0;
+		if (error == 0 && !page->window->detached) {
+			task = vm_cover_task_begin(page->heap);
+			if (task.segment != 0U)
+				cover = task;
+			error = bind_fire_event_covered(cover, page->window, &script->node, failed ? "error" : "load", 0, &canceled);
+			vm_cover_task_end(page->heap, task);
+		}
+		goto cleanup;
 	}
 
 	/* Otherwise its text (its text children's) runs, named after the page's file. */
-	wb_units_init(&text);
 	error = 0;
 	for (child = script->node.first_child; child != NULL && error == 0; child = child->next) {
 		if (child->type != DOM_TEXT && child->type != DOM_CDATA_SECTION)
@@ -5245,7 +5736,6 @@ page_run_script_element(
 
 	/* The text runs, named after a copy of the page's file: the script may change the page's URL. */
 	name = "(inline)";
-	owned = NULL;
 	if (error == 0 && page->base != NULL) {
 		owned = strdup(page->base);
 		if (owned == NULL)
@@ -5260,11 +5750,23 @@ page_run_script_element(
 	if (error == 0 && allowed)
 		error = bind_window_enter_script(page->window, script, &scope);
 	if (error == 0 && allowed) {
-		error = bind_run_script_at(page->window, text.data, text.length, name, 1, trusted, line, column);
+		task = vm_cover_task_begin(page->heap);
+		if (task.segment != 0U)
+			cover = task;
+		error = bind_run_script_at_covered(cover, page->window, text.data, text.length, name, 1, trusted, line, column);
+		vm_cover_task_end(page->heap, task);
 		bind_window_leave_script(page->window, &scope);
 	}
+
+cleanup:
+	/* Releases temporary copies and removes the roots in reverse registration order. */
 	wb_units_release(&text);
 	free(owned);
+	free(integrity);
+	if (src_rooted)
+		vm_heap_remove_root(page->heap, (struct vm_cell **)&src);
+	if (script_rooted)
+		vm_heap_remove_root(page->heap, (struct vm_cell **)&script);
 	if (error != 0)
 		return error;
 
@@ -5284,9 +5786,258 @@ script_node_removed(
 	page = (struct page *)context;
 	if (page == NULL || node == NULL)
 		return;
-	if (node->parent != NULL && node->parent->type == DOM_ELEMENT && dom_is_connected(node))
-		(void)page_sheets_style_changed(page, (struct dom_element *)node->parent);
 	page_focus_node_removed(page, node);
+
+	/* What leaves the document holds its rendering back no more. */
+	page_render_block_removed(page, node);
+}
+
+/* Updates a connected <style> element after its children, text, or type changed. */
+static int
+script_style_changed(
+	void *context,
+	struct dom_element *element,
+	int prior_removed)
+{
+	struct page *page;
+	int error;
+
+	/* Routes to the page owning the element's document. */
+	if (context == NULL || element == NULL)
+		return 0;
+
+	/* Uses the replacement entry point when prior children were removed before inserting new ones. */
+	page = page_of_document(context, element->node.document);
+	if (prior_removed != 0) {
+		error = page_sheets_style_replaced(page, element);
+	} else {
+		error = page_sheets_style_changed(page, element);
+	}
+	if (error != 0)
+		return error;
+
+	/* A marked one a script added may hold the rendering back, or no longer. */
+	page_render_block_judge(page, element);
+
+	/* Succeeded: the style element was re-evaluated. */
+	return 0;
+}
+
+/* Re-judges a connected <link> element after its request attributes changed. */
+static int
+script_link_changed(
+	void *context,
+	struct dom_element *element)
+{
+	struct page *page;
+	int error;
+
+	/* Routes to the page owning the element's document. */
+	if (context == NULL || element == NULL)
+		return 0;
+	page = page_of_document(context, element->node.document);
+	error = page_sheets_link_judge(page, element);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the link's request decision was updated. */
+	return 0;
+}
+
+/* Lets the page's own parser go on to the script it waited for, which runs next. */
+static void
+script_parser_unblock(
+	void *context)
+{
+	struct page *page;
+	int blocked;
+
+	/* Only a parse under way that waits. */
+	page = context;
+	if (page->parser == NULL)
+		return;
+	blocked = html_parser_blocked(page->parser);
+	if (blocked)
+		html_parser_unblock(page->parser);
+}
+
+/* Parses on in the page's own document after the script its parser waited for. */
+static int
+script_parser_resume(
+	void *context)
+{
+	struct page *page;
+	int running;
+	int error;
+
+	/* A parse that was aborted or given up takes nothing more. */
+	page = context;
+	if (page->parser == NULL || page->parse_aborted)
+		return 0;
+
+	/* As a feed: the parse is under way while it reads. */
+	running = page->parse_running;
+	page->parse_running = 1;
+	error = html_parser_resume(page->parser);
+	page->parse_running = running;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: it read what came, or waits for the next script. */
+	return 0;
+}
+
+/*
+ * Tells whether the page's own parser is to wait for a parser-blocking
+ * script rather than fetch it at once: a web one that was not fetched ahead.
+ * One read at once (a file, a data: or blob: URL, one fetched ahead) runs
+ * where the parser is, as before.
+ */
+static int
+script_parser_waits_for(
+	struct page *page,
+	struct dom_element *script,
+	const struct vm_string *src,
+	int *waits)
+{
+	struct page_prefetched *ahead;
+	struct wb_buffer href;
+	struct wb_buffer location;
+	int running;
+	int remote;
+	int blank;
+	int cors;
+	int error;
+
+	/* Only in a script hook of the page's own parser, with a loader that can fetch while the page goes on. */
+	*waits = 0;
+	if (page->parser == NULL || page->loader == NULL)
+		return 0;
+	running = html_parser_running_script(page->parser);
+	if (!running)
+		return 0;
+
+	/* The location; one that names nothing fails where the parser is. */
+	wb_buffer_init(&href);
+	wb_buffer_init(&location);
+	error = vm_string_to_utf8(src, &href);
+	blank = 0;
+	if (error == 0)
+		blank = page_url_blank(wb_buffer_string(&href));
+	if (error == 0 && !blank)
+		error = page_resolve_href(page, wb_buffer_string(&href), &location);
+
+	/* A web one not fetched ahead. */
+	if (error == 0 && !blank) {
+		remote = net_loader_takes(wb_buffer_string(&location));
+		if (remote) {
+			cors = page_cors_mode(script);
+			ahead = script_prefetched_find(page, wb_buffer_string(&location), cors);
+			if (ahead == NULL || ahead->pending)
+				*waits = 1;
+		}
+	}
+
+	/* A location that cannot be resolved fails as the script run at once reports it. */
+	wb_buffer_release(&href);
+	wb_buffer_release(&location);
+	if (error == ENOMEM)
+		return error;
+	return 0;
+}
+
+/* Fetches a parser-blocking script of the page's own parser, which waits for it. */
+static int
+script_block_parser(
+	struct page *page,
+	struct dom_element *script,
+	const struct vm_string *src)
+{
+	struct page_script *made;
+	int error;
+
+	/* The entry fetches it and runs it where the parser stopped. */
+	made = NULL;
+	error = script_prepare_external(page, page->window, script, src, PAGE_SCRIPT_BLOCKING, &made);
+	if (error != 0)
+		return error;
+
+	/* One that needs no fetch (refused, or preloaded) runs in a task of its own, as nothing else would run it. */
+	if (made != NULL && made->ready) {
+		made->ready = 0;
+		made->queued = 1;
+		page->scripts_queued++;
+	}
+
+	/* The parser waits, holding the rendering as a script in its head does. */
+	html_parser_block(page->parser);
+	page_render_block_script(page, script, 1);
+
+	/* Succeeded: it waits. */
+	return 0;
+}
+
+/* Tells whether a script the page's own parser waits for is still to run. */
+static int
+script_parser_pending(
+	const struct page *page)
+{
+	const struct page_script *entry;
+	size_t index;
+
+	/* The parser waits for one entry of its document. */
+	for (index = 0; index < page->scripts.count; index++) {
+		entry = *(struct page_script *const *)wb_vector_at(&page->scripts, index);
+		if (!entry->done && entry->blocks_parser && entry->document == page->document)
+			return 1;
+	}
+
+	/* None: it was given up. */
+	return 0;
+}
+
+/* Tells a window's timers whether the document's rendering is held back. */
+static int
+script_render_blocked(
+	void *context)
+{
+	int blocked;
+
+	/* The page's own document's elements. */
+	blocked = page_render_blocked(context);
+	return blocked;
+}
+
+/* Judges an element's part in holding the rendering back again after an attribute of it changed. */
+static void
+script_blocking_changed(
+	void *context,
+	struct dom_element *element)
+{
+	/* The page judges only its own document's elements. */
+	page_render_block_judge(context, element);
+}
+
+/* Freezes connected <link> elements under the current policies before a <meta> policy takes effect. */
+static int
+script_links_before_meta(
+	void *context,
+	struct dom_document *document,
+	struct dom_element *meta)
+{
+	struct page *page;
+	int error;
+
+	/* Routes to the page owning the document. */
+	if (context == NULL || document == NULL)
+		return 0;
+	page = page_of_document(context, document);
+	error = page_sheets_links_before_meta(page, document, meta);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: existing links were snapshotted under the pre-meta policies. */
+	return 0;
 }
 
 /* A DOM operation inserted a subtree; connected script elements in it are prepared in tree order. */
@@ -5340,6 +6091,11 @@ script_node_inserted(
 			if (error != 0)
 				return error;
 		}
+
+		/* A video or an audio, or a source put into one, chooses what it plays, in the document's tree or not. */
+		error = page_media_inserted(page, node);
+		if (error != 0)
+			return error;
 	}
 
 	/* Only a subtree that went into its document's tree, or a shadow tree in it, is connected. */
@@ -5348,15 +6104,21 @@ script_node_inserted(
 	if (window != NULL && document != page->document && window->frame == NULL)
 		return 0;
 
-	/* A node inserted into a script element prepares that script first: its children changed. */
-	if (node->parent != NULL && node->parent->type == DOM_ELEMENT) {
-		error = page_sheets_style_changed(page, (struct dom_element *)node->parent);
-		if (error != 0)
-			return error;
-	}
+	/* Any <style> elements inside the newly inserted subtree update their style blocks. */
 	error = page_sheets_style_inserted(page, node);
 	if (error != 0)
 		return error;
+
+	/* In policy-governed documents, newly inserted <link> elements capture their one-time request judgment now. */
+	if (document->style_elem_governed) {
+		error = page_sheets_link_inserted(page, node);
+		if (error != 0)
+			return error;
+	}
+
+	/* Marked links and styles may hold the rendering back, and a new element may be one a rel=expect link waits for. */
+	page_render_block_inserted(page, node);
+
 	script = 0;
 	if (node->parent != NULL)
 		script = script_element_node(node->parent);
@@ -5374,11 +6136,14 @@ script_node_inserted(
 /* Inserts a document write into the parser owned by the current load. */
 static int
 script_document_write(
+	struct vm_cover cover,
 	void *context,
 	const uint16_t *units,
 	size_t length)
 {
 	struct page *page;
+	int blocked;
+	int running;
 	int error;
 
 	/* A script whose ignore-destructive-writes counter is active ignores document.write. */
@@ -5392,8 +6157,16 @@ script_document_write(
 	if (page->parser == NULL)
 		return ENOTSUP;
 
+	/* A write while the parser waits for a script (a timer's) goes where it stopped. */
+	blocked = html_parser_blocked(page->parser);
+	running = html_parser_running_script(page->parser);
+	if (blocked && !running) {
+		error = html_parser_write_waiting(cover, page->parser, units, length);
+		return error;
+	}
+
 	/* The parser keeps the written prefix ahead of its unread source. */
-	error = html_parser_write(page->parser, units, length);
+	error = html_parser_write_covered(cover, page->parser, units, length);
 
 	/* The same script, run while the parse waits for what is fetched ahead, has no insertion point: ignored too. */
 	if (error == ENOTSUP && page->ignore_writes > 0) {
@@ -5453,9 +6226,13 @@ script_document_stream_start(
 	/* Its scripts and images go as the page's own parser's do. */
 	html_parser_set_script_hook(parser, page_run_script_element, page);
 	html_parser_set_image_hook(parser, page_image_parsed, page);
+	html_parser_set_style_hook(parser, page_style_parsed, page);
 
 	/* Opened while the window's load is being dispatched, the end of its input fires no load of its own. */
 	page->stream_in_load = !page->window->load_ended && strcmp(page->window->ready_state, "complete") == 0;
+
+	/* A stop of the parse before the open does not take the load of the written document. */
+	page->load_stopped = 0;
 
 	/* The deferred scripts and modules of the replaced parse that have not run never do; the page's own end not at its events yet stops. */
 	error = page_stream_drop(page, window);
@@ -5469,10 +6246,12 @@ script_document_stream_start(
 /*
  * Runs the end of a script-created parse of the page's document: it is interactive, its deferred and ready
  * scripts and modules run, then DOMContentLoaded and the window's load as after the page's own parse.  Opened
- * in a listener of the window's load, only DOMContentLoaded fires here: that dispatch runs the rest.
+ * in a listener of the window's load, only DOMContentLoaded fires here: that dispatch runs the rest.  cover is
+ * that of the close that ended the input (vm/gc.h), or none.
  */
 static int
 script_document_stream_end(
+	struct vm_cover cover,
 	void *context)
 {
 	struct page *page;
@@ -5481,15 +6260,15 @@ script_document_stream_end(
 	/* The written text is parsed: the document is interactive. */
 	page = context;
 	page->stream_ends++;
-	error = bind_window_update_ready_state(page->window, "interactive");
+	error = bind_window_update_ready_state_covered(cover, page->window, "interactive");
 	if (error != 0)
 		return error;
 
 	/* The window's load being dispatched runs the rest. */
 	if (!page->window->load_ended && page->stream_in_load) {
-		error = bind_fire_dom_content_loaded(page->window);
+		error = bind_fire_dom_content_loaded_covered(cover, page->window);
 		if (error == 0 && page->stream_in_load)
-			error = bind_window_update_ready_state(page->window, "complete");
+			error = bind_window_update_ready_state_covered(cover, page->window, "complete");
 		if (error == 0)
 			error = page_update_styles(page);
 		return error;
@@ -5505,10 +6284,57 @@ script_document_stream_end(
 	if (error == 0)
 		error = page_modules_run(page, NULL);
 	if (error == 0)
-		error = page_fire_load(page);
+		error = page_fire_load_covered(cover, page);
 	if (error == 0)
 		error = page_update_styles(page);
 	return error;
+}
+
+/* Tells whether the page's own parser waits for a script still to run (one given up leaves it to go on). */
+int
+page_parse_blocked(
+	const struct page *page)
+{
+	int blocked;
+	int pending;
+
+	/* Only a parse under way waits. */
+	if (page->parser == NULL)
+		return 0;
+	blocked = html_parser_blocked(page->parser);
+	if (!blocked)
+		return 0;
+	pending = script_parser_pending(page);
+	return pending;
+}
+
+/*
+ * Waits, in a parse that cannot be left to go on later (a document read in
+ * one piece), for the scripts the page's parser waits for: the page's timers
+ * and tasks go on meanwhile, on the time that went by.
+ */
+int
+page_scripts_wait_parser(
+	struct page *page)
+{
+	double elapsed;
+	int blocked;
+	int error;
+
+	/* Until the parser goes on, or the script it waited for is given up. */
+	for (;;) {
+		blocked = page_parse_blocked(page);
+		if (!blocked || page->parse_aborted)
+			return 0;
+
+		/* The network brings it (and its arrival runs it), then the timers due run, as between a document's pieces. */
+		error = script_settle_network(page, 10, &elapsed, 0);
+		if (error != 0)
+			return error;
+		error = page_set_time(page, page->now + elapsed);
+		if (error < 0)
+			return ENOMEM;
+	}
 }
 
 /*
@@ -5530,7 +6356,7 @@ page_wait_sheets(
 	if (page->loader == NULL) {
 		error = page_update_styles(page);
 		if (error == 0)
-			error = page_sheets_fire_links(page);
+			error = page_sheets_fire_links(VM_COVER_NONE, page);
 		return error;
 	}
 
@@ -5544,7 +6370,7 @@ page_wait_sheets(
 	blocking = page_sheets_blocking_for(page, client);
 	waited = 0;
 	while (blocking && waited < 30000) {
-		error = script_settle_network(page, 10, &elapsed);
+		error = script_settle_network(page, 10, &elapsed, 1);
 		if (error != 0)
 			return error;
 		waited += elapsed;
@@ -5556,7 +6382,7 @@ page_wait_sheets(
 	/* The sheets that came are styled in, and their links' events (some a script's style query left) fire before what follows. */
 	error = page_update_styles(page);
 	if (error == 0)
-		error = page_sheets_fire_links(page);
+		error = page_sheets_fire_links(VM_COVER_NONE, page);
 	if (error != 0)
 		return error;
 
@@ -5915,9 +6741,9 @@ script_prepare_dynamic(
 	struct bind_window *window,
 	struct dom_element *script)
 {
+	const struct wb_units *given;
 	struct vm_string *src;
-	struct dom_node *child;
-	const struct dom_character_data *data;
+	struct vm_cell *root;
 	struct wb_units text;
 	struct bind_script_scope scope;
 	const char *name;
@@ -5928,6 +6754,8 @@ script_prepare_dynamic(
 	int allowed;
 	int trusted;
 	int connected;
+	int rooted;
+	int judged;
 	int error;
 
 	/* A disconnected script does not run. */
@@ -5939,85 +6767,109 @@ script_prepare_dynamic(
 	if ((script->node.flags & (DOM_NODE_SCRIPT_STARTED | DOM_NODE_PARSER_CREATED)) != 0)
 		return 0;
 
+	/* What the rest of the function owns and lets go. */
+	wb_units_init(&text);
+	owned = NULL;
+	rooted = 0;
+	judged = 0;
+	error = 0;
+
+	/* A window that requires trusted values judges a text that was not judged or parsed; a script may run then and take the element away. */
+	if (window != NULL && window->trusted_required) {
+		root = &script->node.cell;
+		error = vm_heap_add_root(page->heap, &root);
+		if (error != 0)
+			goto cleanup;
+		rooted = 1;
+		error = bind_child_text_content(&script->node, &text);
+		if (error != 0)
+			goto cleanup;
+		allowed = 1;
+		error = bind_trusted_script_text(window, script, &text, &allowed);
+		if (error != 0 || !allowed)
+			goto cleanup;
+
+		/* The element and its window are looked at again. */
+		connected = dom_is_connected(&script->node);
+		if (!connected || window->detached)
+			goto cleanup;
+		judged = 1;
+	}
+
 	/* The file it names (src, or an SVG one's href), and otherwise its child text: an empty inline script waits for text. */
 	src = dom_script_source(script);
-	error = 0;
-	wb_units_init(&text);
-	for (child = script->node.first_child; src == NULL && child != NULL && error == 0; child = child->next) {
-		if (child->type != DOM_TEXT && child->type != DOM_CDATA_SECTION)
-			continue;
-		data = (const struct dom_character_data *)child;
-		error = wb_units_append(&text, data->data.data, data->data.length);
-	}
-	if (error != 0 || (src == NULL && text.length == 0)) {
-		wb_units_release(&text);
-		return error;
-	}
+	if (!judged && src == NULL)
+		error = bind_child_text_content(&script->node, &text);
+	if (error != 0 || (src == NULL && text.length == 0))
+		goto cleanup;
 
 	/* A type that is neither a classic script, a module nor an import map leaves it unstarted. */
 	runs = page_script_classic(script);
 	module = !runs && page_script_module(script);
 	importmap = page_script_importmap(script);
-	if (!runs && !module && !importmap) {
-		wb_units_release(&text);
-		return 0;
-	}
+	if (!runs && !module && !importmap)
+		goto cleanup;
 	script->node.flags |= DOM_NODE_SCRIPT_STARTED;
 
 	/* A document without a window, or whose sandbox (its own or inherited) lacks allow-scripts, runs none. */
-	if (window == NULL || (window->sandbox & BIND_SANDBOX_SCRIPTS) != 0) {
-		wb_units_release(&text);
-		return 0;
-	}
+	if (window == NULL || (window->sandbox & BIND_SANDBOX_SCRIPTS) != 0)
+		goto cleanup;
 
-	/* An import map is in force at once; its text is read again from the children. */
+	/* A judged text is what runs; otherwise an import map and a module read it from the children. */
+	given = NULL;
+	if (judged)
+		given = &text;
+
+	/* An import map is in force at once. */
 	if (importmap) {
-		wb_units_release(&text);
-		error = page_import_map_prepare(page, window, script);
-		return error;
+		error = page_import_map_prepare(page, window, script, given);
+		goto cleanup;
 	}
 
-	/* A module (nomodule does not stop it) runs as a task of its own; its source is read again from the children. */
+	/* A module (nomodule does not stop it) runs as a task of its own, holding the rendering back when it is marked. */
 	if (module) {
-		wb_units_release(&text);
-		return script_prepare_module(page, window, script, src);
+		page_render_block_script(page, script, 0);
+		error = script_prepare_module(page, window, script, src, given);
+		goto cleanup;
 	}
 
 	/* A classic script for browsers without modules does not run (nomodule means nothing on an SVG one). */
-	if (script->ns != DOM_NS_SVG && dom_attribute_ascii(script, "nomodule") != NULL) {
-		wb_units_release(&text);
-		return 0;
-	}
+	if (script->ns != DOM_NS_SVG && dom_attribute_ascii(script, "nomodule") != NULL)
+		goto cleanup;
 
 	/* External dynamic scripts are fetched now and run in a later task. */
 	if (src != NULL) {
-		wb_units_release(&text);
-		return script_prepare_external(page, window, script, src, PAGE_SCRIPT_ADDED, NULL);
+		page_render_block_script(page, script, 0);
+		error = script_prepare_external(page, window, script, src, PAGE_SCRIPT_ADDED, NULL);
+		goto cleanup;
 	}
 
 	/* An inline dynamic script runs synchronously during its insertion, under a copy of the page's name. */
 	/* The inline source runs under a copy of the page's name: the script may change the page's URL. */
 	name = "(inline)";
-	owned = NULL;
-	if (error == 0 && page->base != NULL) {
+	if (page->base != NULL) {
 		owned = strdup(page->base);
-		if (owned == NULL)
+		if (owned == NULL) {
 			error = ENOMEM;
-		else
-			name = owned;
+			goto cleanup;
+		}
+		name = owned;
 	}
 	allowed = 1;
 	trusted = 0;
-	if (error == 0)
-		error = bind_csp_check_script(window, script, NULL, text.data, text.length, 0, &allowed, &trusted);
+	error = bind_csp_check_script(window, script, NULL, text.data, text.length, 0, &allowed, &trusted);
 	if (error == 0 && allowed)
 		error = bind_window_enter_script(window, script, &scope);
 	if (error == 0 && allowed) {
 		error = bind_run_script_source(window, text.data, text.length, name, 1, trusted);
 		bind_window_leave_script(window, &scope);
 	}
+
+cleanup:
 	wb_units_release(&text);
 	free(owned);
+	if (rooted)
+		vm_heap_remove_root(page->heap, &root);
 
 	/* Succeeded, or memory ran out. */
 	return error;
@@ -6415,7 +7267,7 @@ script_prepare_external(
 	error = page_integrity_attribute(script, &entry->integrity);
 	if (error == 0)
 		error = vm_string_to_utf8(src, &href);
-	/* A source that names nothing is fetched from nowhere and fails at the next checkpoint. */
+	/* A source that names nothing is fetched from nowhere and fails in a later task. */
 	blank = error == 0 && page_url_blank(wb_buffer_string(&href));
 	if (blank) {
 		/* Nothing to resolve. */
@@ -6507,13 +7359,18 @@ script_prepare_external(
 		ahead = page_prefetched_find(page, entry->location);
 	if (ahead == NULL && !blank && window == page->window) {
 		wb_buffer_init(&origin);
-		status = cors != PAGE_CORS_NONE ? script_request_origin(page, window, &origin) : 0;
+		status = cors != PAGE_CORS_NONE ? page_request_origin(page, window, &origin) : 0;
 		if (status == 0)
 			taken = page_preload_take(page, entry->location, NET_FETCH_SCRIPT, cors, cors != PAGE_CORS_NONE ? wb_buffer_string(&origin) : NULL, 1);
 		wb_buffer_release(&origin);
 		ahead = taken;
 	}
-	if (blank) {
+	if (blank && kind == PAGE_SCRIPT_ADDED) {
+		/* Its error event is a task of its own, after what the parser or the running script still has to run. */
+		entry->failed = 1;
+		entry->queued = 1;
+		page->scripts_queued++;
+	} else if (blank) {
 		entry->failed = 1;
 		entry->ready = 1;
 	} else if (taken != NULL && taken->pending) {
@@ -6605,7 +7462,8 @@ script_prepare_module(
 	struct page *page,
 	struct bind_window *window,
 	struct dom_element *script,
-	const struct vm_string *src)
+	const struct vm_string *src,
+	const struct wb_units *given)
 {
 	struct page_script *entry;
 	int error;
@@ -6625,7 +7483,7 @@ script_prepare_module(
 	/* The root is saved with the page's modules (an empty src fetches nothing and is an error). */
 	error = 0;
 	if (src == NULL || src->length != 0)
-		error = page_module_prepare(page, window, script, &entry->location);
+		error = page_module_prepare(page, window, script, &entry->location, given);
 
 	/* A src that names no URL is an error event, not a run. */
 	if (error == 0 && entry->location == NULL)
@@ -6772,7 +7630,8 @@ page_script_prepare_inline(
  * Prepares a script element that is an import map, whose text is in force at
  * once for the modules of its window that have not resolved yet; a src is not
  * fetched, and the element hears error in a task.  The caller has marked it
- * started.
+ * started.  The text is given, or else read from the children when given is
+ * NULL.
  *
  * Returns 0, or an errno value.
  */
@@ -6780,7 +7639,8 @@ int
 page_import_map_prepare(
 	struct page *page,
 	struct bind_window *window,
-	struct dom_element *script)
+	struct dom_element *script,
+	const struct wb_units *given)
 {
 	struct page_modules *m;
 	struct dom_node *child;
@@ -6803,11 +7663,15 @@ page_import_map_prepare(
 	wb_units_init(&text);
 	wb_buffer_init(&base);
 	error = 0;
-	for (child = script->node.first_child; child != NULL && error == 0; child = child->next) {
-		if (child->type != DOM_TEXT && child->type != DOM_CDATA_SECTION)
-			continue;
-		data = (const struct dom_character_data *)child;
-		error = wb_units_append(&text, data->data.data, data->data.length);
+	if (given != NULL) {
+		error = wb_units_append(&text, given->data, given->length);
+	} else {
+		for (child = script->node.first_child; child != NULL && error == 0; child = child->next) {
+			if (child->type != DOM_TEXT && child->type != DOM_CDATA_SECTION)
+				continue;
+			data = (const struct dom_character_data *)child;
+			error = wb_units_append(&text, data->data.data, data->data.length);
+		}
 	}
 	allowed = 1;
 	trusted = 0;
@@ -7009,8 +7873,12 @@ script_run_ready(
 			if (waiting != NULL && waiting->document_parser_depth != 0)
 				continue;
 
-			/* It waits for the sheets before it (stays ready, and is asked again at the next checkpoint). */
-			if (waiting != NULL && !waiting->parser_aborted) {
+			/* The page's own parser waits for it: not while it is still on the stack. */
+			if (waiting == page->window && page->parse_running)
+				continue;
+
+			/* It waits for the sheets before it (stays ready, and is asked again at the next checkpoint); the page's own parser waited for them already. */
+			if (waiting != NULL && !waiting->parser_aborted && !(waiting == page->window && page->parser != NULL)) {
 				error = page_sheets_frame_blocking(page, entry->document, &blocking);
 				if (error != 0)
 					break;
@@ -7052,7 +7920,7 @@ script_run_ready(
 	return error;
 }
 
-/* Promotes module scripts queued for a separate task and runs them. */
+/* Promotes the scripts queued for a separate task and runs them. */
 static int
 script_run_queued(
 	struct page *page)
@@ -7063,7 +7931,7 @@ script_run_queued(
 	int found;
 	int error;
 
-	/* Nothing to do when no module script waits for a task turn. */
+	/* Nothing to do when no script waits for a task turn. */
 	if (page->scripts_queued == 0)
 		return 0;
 
@@ -7089,7 +7957,7 @@ script_run_queued(
 	if (error != 0)
 		return error;
 
-	/* Succeeded: queued module scripts ran. */
+	/* Succeeded: the queued scripts ran. */
 	return 0;
 }
 
@@ -7179,6 +8047,8 @@ script_complete(
 {
 	entry->done = 1;
 	entry->ready = 0;
+	if (entry->page != NULL && entry->element != NULL)
+		page_render_block_done(entry->page, entry->element);
 	if (entry->queued) {
 		entry->queued = 0;
 		if (entry->page != NULL && entry->page->scripts_queued != 0)
@@ -7244,14 +8114,25 @@ script_finish_inline(
 	struct bind_window *window)
 {
 	struct bind_script_scope scope;
+	struct vm_cover cover;
+	vm_value kept_realm;
+	size_t mark;
 	int status;
 	int error;
+
+	/* Keeps a managed child realm alive across the script's run. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &kept_realm);
+	if (window->realm->managed)
+		vm_keep(&kept_realm, window->realm);
 
 	/* The parser is at the script again. */
 	bind_stream_script_begin(window);
 	error = bind_window_enter_script(window, entry->element, &scope);
 	if (error == 0) {
-		error = bind_run_script_at(window, entry->source.data, entry->source.length, "(document stream)", 1, entry->csp_trusted, entry->line, entry->column);
+		cover = vm_cover_task_begin(window->realm->heap);
+		error = bind_run_script_at_covered(cover, window, entry->source.data, entry->source.length, "(document stream)", 1, entry->csp_trusted, entry->line, entry->column);
+		vm_cover_task_end(window->realm->heap, cover);
 		bind_window_leave_script(window, &scope);
 	}
 
@@ -7261,6 +8142,7 @@ script_finish_inline(
 		error = status;
 
 	/* Completion releases the text and the roots. */
+	vm_pin_leave(window->realm->heap, mark);
 	script_complete(entry);
 	return error;
 }
@@ -7273,7 +8155,10 @@ script_finish(
 {
 	struct wb_buffer url;
 	struct bind_script_scope scope;
+	struct vm_cover cover;
+	vm_value kept_realm;
 	const char *event_type;
+	size_t mark;
 	unsigned opens;
 	int canceled;
 	int waited;
@@ -7306,6 +8191,12 @@ script_finish(
 		return error;
 	}
 
+	/* Keeps a managed child realm alive across the script and its load/error event. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &kept_realm);
+	if (window->realm->managed)
+		vm_keep(&kept_realm, window->realm);
+
 	/* A script its parser waits for runs, and its element hears it, where the parser stopped. */
 	waited = entry->blocks_parser;
 	if (waited)
@@ -7325,12 +8216,14 @@ script_finish(
 			error = bind_window_enter_script(window, entry->element, &scope);
 			if (error == 0) {
 				/* What was prepared from its bytes, else its source. */
+				cover = vm_cover_task_begin(window->realm->heap);
 				if (entry->prepared != NULL)
-					error = bind_run_script_prepared(window, entry->prepared, wb_buffer_string(&url), entry->csp_trusted,
+					error = bind_run_script_prepared_covered(cover, window, entry->prepared, wb_buffer_string(&url), entry->csp_trusted,
 					    page_script_disclosure(entry->cors, entry->location, entry->origin_changes));
 				else
-					error = bind_run_script_external(window, entry->source.data, entry->source.length, wb_buffer_string(&url), entry->csp_trusted,
+					error = bind_run_script_external_covered(cover, window, entry->source.data, entry->source.length, wb_buffer_string(&url), entry->csp_trusted,
 					    page_script_disclosure(entry->cors, entry->location, entry->origin_changes));
+				vm_cover_task_end(window->realm->heap, cover);
 				bind_window_leave_script(window, &scope);
 			}
 			if (!waited) {
@@ -7339,8 +8232,8 @@ script_finish(
 			}
 		}
 		wb_buffer_release(&url);
-	} else if (entry->module == 0) {
-		/* The console says which script could not load, and why. */
+	} else if (entry->module == 0 && entry->fail_error != ECANCELED) {
+		/* The console says which script could not load, and why (not one a stop cancelled). */
 		wb_buffer_init(&url);
 		if (wb_buffer_printf(&url, "Failed to load the script %s: %s", entry->location, wb_os_error_text(entry->fail_error != 0 ? entry->fail_error : EINVAL)) == 0)
 			bind_console(window, BIND_CONSOLE_ERROR, wb_buffer_string(&url));
@@ -7352,8 +8245,11 @@ script_finish(
 
 	/* A script that took its own frame away has no window to hear it, and a deferred one that opened its document no listener. */
 	reopened = entry->deferred && window->stream_opens != opens;
-	if (error == 0 && !window->detached && !reopened)
-		error = bind_fire_event(window, &entry->element->node, event_type, 0, &canceled);
+	if (error == 0 && !window->detached && !reopened) {
+		cover = vm_cover_task_begin(window->realm->heap);
+		error = bind_fire_event_covered(cover, window, &entry->element->node, event_type, 0, &canceled);
+		vm_cover_task_end(window->realm->heap, cover);
+	}
 
 	/* The parser goes on after it, however the script ended. */
 	if (waited) {
@@ -7363,6 +8259,7 @@ script_finish(
 	}
 
 	/* Completion releases the source and the roots. */
+	vm_pin_leave(window->realm->heap, mark);
 	script_complete(entry);
 	return error;
 }
@@ -7620,6 +8517,10 @@ page_scripts_unfinished(
 		if ((*(struct page_prefetched *const *)wb_vector_at(&page->prefetched, index))->pending)
 			return 1;
 	}
+
+	/* An import() whose module has not run. */
+	if (page_modules_importing(page, 0))
+		return 1;
 	return 0;
 }
 
@@ -7680,9 +8581,11 @@ page_stream_drop(
 }
 
 /*
- * Stops what the window's document still does after its parse has no parser:
- * the page's own parse, or a frame's wait for what runs after its parse.  1
- * when something was stopped.
+ * Stops what the window's document still does after its parse has no parser
+ * (the page's own parse, or a frame's wait for what runs after its parse),
+ * drops queued deferred scripts and modules when stopped, and cancels pending
+ * fetches of its document's child frames.  Returns 1 when this window's own
+ * parse or end was stopped.
  */
 static int
 script_stop_parser(
@@ -7690,19 +8593,103 @@ script_stop_parser(
 	struct bind_window *window)
 {
 	struct page *page;
-	int waits;
+	int stopped;
 
-	/* A child window shares the host, but its parse is not the page's. */
+	/* Top-level document: aborts its own parse, drops queued scripts if stopped, and stops child fetches. */
 	page = context;
-	if (window == page->window)
-		return page_parse_abort(page);
-	waits = page_frame_stop(page, window);
-	if (!waits)
-		return 0;
+	if (window == page->window) {
+		stopped = page_parse_abort(page);
+		if (stopped || window->parser_aborted)
+			(void)page_stream_drop(page, window);
+		page_frames_stop(page, window);
+		return stopped;
+	}
 
-	/* Its deferred scripts and modules go with it (without memory they are given up at the next checkpoint). */
-	(void)page_stream_drop(page, window);
-	return 1;
+	/* Child window: stops its frame wait, drops queued deferred scripts and modules if stopped, and stops nested fetches. */
+	stopped = page_frame_stop(page, window);
+	if (stopped || window->parser_aborted)
+		(void)page_stream_drop(page, window);
+	page_frames_stop(page, window);
+	return stopped;
+}
+
+/*
+ * Gives up the fetches of the scripts of the window's document for its stop,
+ * each of which then hears error in a task of its own.  A module a script
+ * added that waits for its task fetches nothing yet, but its fetch is what
+ * the stop takes.  The page's own parsed document whose load has not come
+ * loses it, and *dropped says so.  A frame's load goes on as it would.
+ */
+static int
+script_stop_loads(
+	void *context,
+	struct bind_window *window,
+	int *dropped)
+{
+	struct page_script *entry;
+	struct page *page;
+	size_t index;
+	int fetching;
+	int interactive;
+
+	/* Each script of the document still on its way. */
+	page = context;
+	*dropped = 0;
+	for (index = 0; index < page->scripts.count; index++) {
+		entry = *(struct page_script **)wb_vector_at(&page->scripts, index);
+		if (entry->done || entry->document != window->document)
+			continue;
+
+		/* One the parse waits for, or runs at its end, is dropped with the parse. */
+		if (entry->blocks_parser || entry->deferred)
+			continue;
+
+		/* One that came runs as it would have. */
+		fetching = entry->request != NULL || entry->waiting_on != NULL;
+		if (entry->module == SCRIPT_MODULE_EXTERNAL && entry->queued)
+			fetching = 1;
+		if (!fetching)
+			continue;
+		script_cancel_fetch(entry);
+	}
+
+	/* The page's own load, when its document is parsed and it has not come: it is not to fire. */
+	if (window != page->window || window->load_ended)
+		return 0;
+	interactive = strcmp(window->ready_state, "interactive");
+	if (interactive != 0)
+		return 0;
+	page->load_stopped = 1;
+	page->load_pending = 0;
+	*dropped = 1;
+
+	/* The document is shown all the same: its leaving is heard from here on. */
+	page->showing = 1;
+	return 0;
+}
+
+/* Cancels the fetch a script waits for and queues it to hear error in a task of its own. */
+static void
+script_cancel_fetch(
+	struct page_script *entry)
+{
+	/* The request, or the preload it waited for (left for a later script of its URL). */
+	net_request_cancel(entry->request);
+	entry->request = NULL;
+	if (entry->waiting_on != NULL) {
+		entry->waiting_on->waiter = NULL;
+		entry->waiting_on->used = 0;
+		entry->waiting_on = NULL;
+	}
+
+	/* It failed as a cancelled fetch, and waits for its task. */
+	entry->failed = 1;
+	entry->fail_error = ECANCELED;
+	entry->ready = 0;
+	if (!entry->queued) {
+		entry->queued = 1;
+		entry->page->scripts_queued++;
+	}
 }
 
 /* Releases one dynamic script entry. */
@@ -7746,6 +8733,45 @@ int
 page_fire_load(
 	struct page *page)
 {
+	int error;
+
+	/* No script waits for this end. */
+	error = page_fire_load_covered(VM_COVER_NONE, page);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the load's end ran as far as it could. */
+	return 0;
+}
+
+/*
+ * The cover an event of the load's end is told with: that of the piece of the
+ * host's work begun for it, or, under a script, where that piece gets none,
+ * the one the caller was given.
+ */
+static struct vm_cover
+page_load_cover(
+	struct vm_cover given,
+	struct vm_cover task)
+{
+	/* A piece of work of its own. */
+	if (task.segment != 0U)
+		return task;
+
+	/* Succeeded: what the caller has, which may be none. */
+	return given;
+}
+
+/*
+ * page_fire_load for a caller that has a cover of its own (vm/gc.h): the end
+ * of a script's stream, which runs while the script that closed it waits.
+ */
+static int
+page_fire_load_covered(
+	struct vm_cover cover,
+	struct page *page)
+{
+	struct vm_cover task;
 	unsigned ends;
 	int present;
 	int error;
@@ -7761,10 +8787,17 @@ page_fire_load(
 	/* The document is interactive (an HTML one since its parse ended), and its DOMContentLoaded bubbles to the window. */
 	page->end_events = 1;
 	ends = page->stream_ends;
-	error = bind_window_update_ready_state(page->window, "interactive");
-	if (error != 0)
-		return error;
-	error = bind_fire_dom_content_loaded(page->window);
+	if (!page->load_stopped) {
+		/* A stop left the document complete, which it stays. */
+		task = vm_cover_task_begin(page->heap);
+		error = bind_window_update_ready_state_covered(page_load_cover(cover, task), page->window, "interactive");
+		vm_cover_task_end(page->heap, task);
+		if (error != 0)
+			return error;
+	}
+	task = vm_cover_task_begin(page->heap);
+	error = bind_fire_dom_content_loaded_covered(page_load_cover(cover, task), page->window);
+	vm_cover_task_end(page->heap, task);
 
 	/* The time DOMContentLoaded was dispatched, for the view's marks. */
 	page->dcl_us = wb_stats_now_us();
@@ -7776,11 +8809,11 @@ page_fire_load(
 		return 0;
 
 	/* The document is parsed and its DOMContentLoaded listeners ran: the URL's fragment is scrolled to. */
-	error = bind_scroll_to_url_fragment(page->window, &present);
+	error = bind_scroll_to_url_fragment(page->window, 0, &present);
 	if (error != 0)
 		return error;
 	page->fragment_pending = present;
-	page->fragment_y = page->scroll_y;
+	page->fragment_y = page_scroll_goal_y(page);
 
 	/* The frames, and with the loader the style sheets, fonts and images the document embeds, start loading now. */
 	error = page_frames_checkpoint(page);
@@ -7793,12 +8826,18 @@ page_fire_load(
 	}
 
 	/* The links whose sheets are in fire before the window's load (one a script's style query styled in waited). */
-	error = page_sheets_fire_links(page);
+	task = vm_cover_task_begin(page->heap);
+	error = page_sheets_fire_links(page_load_cover(cover, task), page);
+	vm_cover_task_end(page->heap, task);
 	if (error != 0)
 		return error;
 
 	/* The text the document shows asks for its web fonts before the load is decided. */
 	script_layout_fonts(page);
+
+	/* window.stop() after the parse took the window's load away. */
+	if (page->load_stopped)
+		return 0;
 
 	/* A resource still on its way holds the window's load back. */
 	if (page_load_waiting(page)) {
@@ -7807,7 +8846,7 @@ page_fire_load(
 	}
 
 	/* Then it is complete, and the window's load fires. */
-	error = page_fire_load_events(page);
+	error = page_fire_load_events(cover, page);
 	if (error != 0)
 		return error;
 
@@ -7841,6 +8880,7 @@ int
 page_fire_load_resume(
 	struct page *page)
 {
+	struct vm_cover cover;
 	int error;
 
 	/* Nothing waits. */
@@ -7855,9 +8895,12 @@ page_fire_load_resume(
 		return 0;
 
 	/* The style sheets that came, styled in: their fonts start loading.  Their links' events (and any a script's style query left) fire before the window's load. */
-	error = page_update_styles(page);
-	if (error == 0)
-		error = page_sheets_fire_links(page);
+	error = page_task_update_styles(page);
+	if (error == 0) {
+		cover = vm_cover_task_begin(page->heap);
+		error = page_sheets_fire_links(cover, page);
+		vm_cover_task_end(page->heap, cover);
+	}
 	if (error != 0)
 		return error;
 
@@ -7870,11 +8913,44 @@ page_fire_load_resume(
 
 	/* The held-back load fires now. */
 	page->load_pending = 0;
-	error = page_fire_load_events(page);
+	error = page_fire_load_events(VM_COVER_NONE, page);
 	if (error != 0)
 		return error;
 
 	/* Succeeded: the load events have run. */
+	return 0;
+}
+
+/*
+ * Tells the page, about to be left for next (NULL: none it may know of), of
+ * the navigation: pageswap at its window, of session history type 0 push,
+ * 1 replace, 2 reload or 3 traverse, telling where it goes only when shared
+ * (the same origin, with no other one on the way).  A page without a window
+ * hears nothing.  Returns 0, ENOMEM or VM_TERMINATED.
+ */
+int
+page_page_swap(
+	struct page *page,
+	struct page *next,
+	int type,
+	int shared)
+{
+	struct bind_window *window;
+	int error;
+
+	/* No window, no listener. */
+	if (page->window == NULL)
+		return 0;
+	window = NULL;
+	if (next != NULL)
+		window = next->window;
+
+	/* The event. */
+	error = bind_fire_page_swap(page->window, window, type, shared);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the page was told. */
 	return 0;
 }
 
@@ -7899,12 +8975,16 @@ page_page_transition(
 	int not_hide;
 	int error;
 
+	/* A page that is put away or left closes its select's picker. */
+	not_hide = strcmp(type, "pagehide");
+	if (not_hide == 0)
+		(void)page_picker_close(page, 0);
+
 	/* A page without a window has no listeners. */
 	if (page->window == NULL)
 		return 0;
 
 	/* Only a page that is showing is hidden, and it is showing from its pageshow on. */
-	not_hide = strcmp(type, "pagehide");
 	if (not_hide == 0) {
 		if (!page->showing)
 			return 0;
@@ -7944,6 +9024,10 @@ page_page_transition(
 	error = bind_checkpoint(page->window);
 	if (error != 0)
 		return error;
+
+	/* Back from the kept pages, the document's pagereveal is due again (after its pageshow). */
+	if (not_hide != 0 && persisted)
+		bind_window_reveal_arm(page->window);
 
 	/* Put in or shown again from the kept pages: the documents of its frames hear it too, each before its own frames'. */
 	if (persisted) {
@@ -7993,6 +9077,9 @@ page_set_visible(
 	if (page->background == background)
 		return 0;
 	page->background = background;
+
+	/* A page seen again decodes the pictures near its viewport, which one not seen leaves (images.c). */
+	page->images_tiers_dirty = 1;
 
 	/* A page without a window has no listeners; its window is made with the state. */
 	if (page->window == NULL)
@@ -8117,9 +9204,12 @@ page_close(
 /* The document is complete: load, then pageshow, last of the loading's events. */
 static int
 page_fire_load_events(
+	struct vm_cover cover,
 	struct page *page)
 {
+	struct vm_cover task;
 	int present;
+	int scroll;
 	double moved;
 	int error;
 
@@ -8129,19 +9219,28 @@ page_fire_load_events(
 	/* The fragment is scrolled to again for the layout as it is now, unless the scroll moved since (by a script or the user). */
 	if (page->fragment_pending) {
 		page->fragment_pending = 0;
-		moved = page->scroll_y - page->fragment_y;
+		moved = page_scroll_goal_y(page) - page->fragment_y;
 		if (moved < 1.0 && moved > -1.0) {
-			error = bind_scroll_to_url_fragment(page->window, &present);
+			error = bind_scroll_to_url_fragment(page->window, 1, &present);
 			if (error != 0)
 				return error;
 		}
 	}
 
-	/* The document is complete, and the window's load fires. */
-	error = bind_window_update_ready_state(page->window, "complete");
+	/* The text a directive names is marked though nothing is scrolled to: the reader keeps the place, or the history put it back. */
+	error = bind_text_target_apply(page->window, 1, &scroll);
 	if (error != 0)
 		return error;
-	error = bind_fire_window_load(page->window);
+
+	/* The document is complete, and the window's load fires. */
+	task = vm_cover_task_begin(page->heap);
+	error = bind_window_update_ready_state_covered(page_load_cover(cover, task), page->window, "complete");
+	vm_cover_task_end(page->heap, task);
+	if (error != 0)
+		return error;
+	task = vm_cover_task_begin(page->heap);
+	error = bind_fire_window_load_covered(page_load_cover(cover, task), page->window);
+	vm_cover_task_end(page->heap, task);
 	bind_window_set_load_ended(page->window);
 
 	/* The scripts prepared ahead that nothing took by now are not likely to be. */
@@ -8154,7 +9253,11 @@ page_fire_load_events(
 
 	/* The document is shown, not from the kept pages: pageshow, and from then on its page is showing. */
 	page->showing = 1;
-	error = bind_fire_page_transition(page->window, "pageshow", 0);
+	page->window->in_pageshow = 1;
+	task = vm_cover_task_begin(page->heap);
+	error = bind_fire_page_transition_covered(page_load_cover(cover, task), page->window, "pageshow", 0);
+	vm_cover_task_end(page->heap, task);
+	page->window->in_pageshow = 0;
 	if (error != 0)
 		return error;
 
@@ -8174,6 +9277,7 @@ page_set_time(
 	struct page *page,
 	double now)
 {
+	struct vm_cover cover;
 	int error;
 
 	/* The clock only moves forward. */
@@ -8197,19 +9301,29 @@ page_set_time(
 	if (error != 0)
 		return error;
 
-	/* The timers due by then, and the steps of a list box's scroll and of a text control's selection under a drag. */
-	error = bind_run_timers(page->window);
+	/* The timers due by then, and the steps of a list box's scroll, of a text control's selection and of the page's under a drag. */
+	cover = vm_cover_task_begin(page->heap);
+	error = bind_run_timers_covered(cover, page->window);
+	vm_cover_task_end(page->heap, cover);
 	if (error == 0 && page->list_scroll_due != 0.0 && page->list_scroll_due <= page->now)
 		error = page_list_box_scroll(page);
 	if (error == 0 && page->text_drag.due != 0.0 && page->text_drag.due <= page->now)
 		error = page_text_scroll(page);
+	if (error == 0 && page->selecting.scroll_due != 0.0 && page->selecting.scroll_due <= page->now)
+		error = page_selecting_scroll(page);
 	if (error == 0 && page->scroll_shown_due != 0.0 && page->scroll_shown_due <= page->now)
 		page_scroll_shown_expire(page);
+	if (error == 0 && page->active_due != 0.0 && page->active_due <= page->now)
+		page_active_set(page, NULL, 0);
+	if (error == 0 && page->bubble.due != 0.0 && page->bubble.due <= page->now)
+		page_bubble_close(page);
 	if (error != 0)
 		return error;
 
 	/* What the layouts left to run a script: the load events of the links they styled in, then document.fonts.ready (before the window's load). */
-	error = page_sheets_fire_links(page);
+	cover = vm_cover_task_begin(page->heap);
+	error = page_sheets_fire_links(cover, page);
+	vm_cover_task_end(page->heap, cover);
 	if (error != 0)
 		return error;
 
@@ -8220,8 +9334,11 @@ page_set_time(
 	if (page->fonts_ready_due) {
 		page->fonts_ready_due = 0;
 		error = bind_document_fonts_settle(page->document);
-		if (error == 0)
-			error = bind_checkpoint(page->window);
+		if (error == 0) {
+			cover = vm_cover_task_begin(page->heap);
+			error = bind_checkpoint_covered(cover, page->window);
+			vm_cover_task_end(page->heap, cover);
+		}
 		if (error != 0)
 			return error;
 	}
@@ -8283,6 +9400,7 @@ page_next_timer(
 	double *due)
 {
 	double font_due;
+	int blocked;
 	int found;
 
 	/* The window keeps the timers. */
@@ -8306,14 +9424,39 @@ page_next_timer(
 		found = 1;
 	}
 
+	/* The next step of the scroll of a selection's drag held at an edge. */
+	if (page->selecting.scroll_due != 0.0 && (!found || page->selecting.scroll_due < *due)) {
+		*due = page->selecting.scroll_due;
+		found = 1;
+	}
+
 	/* The end of the time a scroller's place stays shown. */
 	if (page->scroll_shown_due != 0.0 && (!found || page->scroll_shown_due < *due)) {
 		*due = page->scroll_shown_due;
 		found = 1;
 	}
 
+	/* The end of the time what a tap pressed stays pressed to :active. */
+	if (page->active_due != 0.0 && (!found || page->active_due < *due)) {
+		*due = page->active_due;
+		found = 1;
+	}
+
+	/* The end of the time a validation bubble stays. */
+	if (page->bubble.due != 0.0 && (!found || page->bubble.due < *due)) {
+		*due = page->bubble.due;
+		found = 1;
+	}
+
+	/* A rendering held back runs again at the limit of the wait, whatever has not come. */
+	blocked = page_render_blocked(page);
+	if (blocked && (!found || PAGE_RENDER_WAIT_MS < *due)) {
+		*due = PAGE_RENDER_WAIT_MS;
+		found = 1;
+	}
+
 	/* What a layout or queued module script left for page_set_time is due at once. */
-	if (page->link_events.count != 0 || page->fonts_ready_due || page->frame_fonts_due ||
+	if (page->link_events.count != 0 || page->sheet_violations.count != 0 || page->fonts_ready_due || page->frame_fonts_due ||
 	    page->fonts_held || page->fonts_start_due || page->scripts_queued != 0) {
 		if (!found || *due > page->now)
 			*due = page->now;
@@ -8430,6 +9573,11 @@ script_settle_rounds(
 	network_waited = 0;
 	timed = page->now;
 	for (rounds = 0; rounds < SCRIPT_SETTLE_ROUNDS; rounds++) {
+#if VM_HEAP_NEW
+		/* No script and no C code of the round before runs any more, as in the window's rounds. */
+		vm_pin_round_end(page->heap);
+#endif
+
 		/* Discover newly connected sources and dispatch already copied native response tasks. */
 		error = page_frames_checkpoint(page);
 		if (error != 0)
@@ -8445,6 +9593,8 @@ script_settle_rounds(
 		if (error != 0)
 			return error;
 		page_media_process(page);
+		bind_web_audio_process(page);
+		bind_webgl_process(page->heap);
 
 		/*
 		 * A document changed since its layout, whose styles may start an animation or a transition, is laid out in
@@ -8459,7 +9609,7 @@ script_settle_rounds(
 			motions_running = script_motions_running(page);
 		if (!page->frames_presented && page->window != NULL && page->css != NULL && page_needs_layout(page) &&
 		    (!page->motions_none || motions_running || page->fonts.count != 0 || page->styled_sheets != page->sheets_generation || dom_change_needs_sheets(page->document) ||
-		     css_engine_has_keyframes(page->css, NULL) || css_engine_has_starting(page->css))) {
+		     css_engine_has_keyframes(page->css, NULL, NULL) || css_engine_has_starting(page->css))) {
 			error = bind_rendering_request(page->window);
 			if (error != 0)
 				return error;
@@ -8485,8 +9635,11 @@ script_settle_rounds(
 		/* A script's request on its way is waited for past the clock's bound, as the window's clock does. */
 		requests = page->loader != NULL && script_requests_waiting(page);
 
-		/* A media's engine opening its file on its own thread is waited for within the bound too. */
-		opening = page_media_opening(page) && page->now < budget && network_waited < SCRIPT_SETTLE_NETWORK_MS;
+		/*
+		 * A media's engine opening its file on its own thread, an audio context computing and a WebGL picture running
+		 * on the device are waited for within the bound too: the clock's leaps would pass by what takes real time.
+		 */
+		opening = (page_media_opening(page) || bind_web_audio_busy(page) || bind_webgl_busy(page)) && page->now < budget && network_waited < SCRIPT_SETTLE_NETWORK_MS;
 
 		/* The frames the document's end started load after the timers due now, in a round of their own with no wait. */
 		if (page->frames_held && page->frame_loads.count != 0) {
@@ -8518,7 +9671,7 @@ script_settle_rounds(
 			if (page->loader == NULL && page->frame_loads.count == 0)
 				error = script_settle_pause(wait, &elapsed);
 			else
-				error = script_settle_network(page, wait, &elapsed);
+				error = script_settle_network(page, wait, &elapsed, 0);
 			if (error != 0)
 				return error;
 
@@ -8566,6 +9719,10 @@ script_requests_waiting(
 	if (page->fetches.count != 0)
 		return 1;
 
+	/* A WebSocket that is not over. */
+	if (page->sockets.count != 0)
+		return 1;
+
 	/* An inserted script that came and is being prepared. */
 	if (page_scripts_preparing(page))
 		return 1;
@@ -8576,6 +9733,10 @@ script_requests_waiting(
 		if (entry->request != NULL)
 			return 1;
 	}
+
+	/* A module import() asked for that is on its way. */
+	if (page_modules_importing(page, 1))
+		return 1;
 
 	/* None. */
 	return 0;
@@ -8596,6 +9757,9 @@ script_needs_layout(
 	uint32_t generation;
 	int pending;
 
+	/* The sizes the SVG documents of objects and embeds give their boxes are current before the generations are compared. */
+	page_frame_shapes_sync(page);
+
 	/* A page never laid out needs it. */
 	if (!page->laid_out)
 		return 1;
@@ -8609,6 +9773,10 @@ script_needs_layout(
 			return 1;
 	}
 	if (page->laid_out_visits != page->visits_generation)
+		return 1;
+
+	/* Another viewport, color scheme, screen or full screen: the document is the same, its media queries may not answer the same. */
+	if (page->laid_out_environment != page->environment_generation)
 		return 1;
 
 	/* A frame's document that changed (a document of no iframe, unchanged since the layout, still has none to walk). */
@@ -8734,6 +9902,34 @@ script_window_opener(
 
 	page = context;
 	return page->window_opener;
+}
+
+/* Whether the page saves files (bind_host.saves_files). */
+static int
+script_saves_files(
+	void *context)
+{
+	int saves;
+
+	/* A page of an instance with a download folder does. */
+	saves = page_downloads(context);
+	return saves;
+}
+
+/* Whether a PDF is shown in the viewer here (navigator.pdfViewerEnabled). */
+static int
+script_pdf_viewer(
+	void *context)
+{
+	int shown;
+
+	UNUSED_PARAMETER(context);
+
+	/* The system and the helper decide, the same for every page. */
+	shown = page_pdf_available();
+
+	/* Succeeded: the answer is reported. */
+	return shown;
 }
 
 /* Whether the program can make its window fullscreen for this page's requests. */
@@ -8993,6 +10189,120 @@ script_cookie_set(
 	return 0;
 }
 
+/* Writes the cookies a script may see for a URL, with their attributes (the window's host callback). */
+static int
+script_cookie_list(
+	void *context,
+	struct bind_window *window,
+	const char *location,
+	size_t location_length,
+	struct wb_buffer *out)
+{
+	struct net_url url;
+	int error;
+
+	/* A document without a URL has no cookies. */
+	error = script_cookie_url(context, location, location_length, &url);
+	if (error == ENOMEM)
+		return error;
+	if (error != 0)
+		return 0;
+
+	/* The jar's cookies for the URL. */
+	error = net_cookie_list(page_cookies(context), &url, page_cookie_context(context, window, &url), out);
+	net_url_release(&url);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the cookies are written. */
+	return 0;
+}
+
+/* Starts or stops a window's watch of the cookies: the page watches its jar while any of its windows does. */
+static int
+script_cookie_watch(
+	void *context,
+	struct bind_window *window,
+	int on)
+{
+	struct page *page;
+	int error;
+
+	UNUSED_PARAMETER(window);
+	page = context;
+
+	/* One window less, and the page stops with the last. */
+	if (!on) {
+		if (page->cookie_watchers == 0U)
+			return 0;
+		page->cookie_watchers--;
+		if (page->cookie_watchers == 0U)
+			page_cookie_unwatch(page);
+		return 0;
+	}
+
+	/* The page's first window that watches starts the watch. */
+	if (page->cookie_watchers == 0U) {
+		page->cookie_watch_jar = page_cookies(page);
+		error = net_cookie_watch_add(page->cookie_watch_jar, script_wake, page, &page->cookie_watch);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: one window more. */
+	page->cookie_watchers++;
+	return 0;
+}
+
+/* Wakes a page's thread (context is the page) from any thread, under a lock: at a change of the cookies or news of an audio context. */
+static void
+script_wake(
+	void *context)
+{
+	page_wake(context);
+}
+
+/* The number of the jar's last change (the window's host callback). */
+static uint64_t
+script_cookie_changed(
+	void *context)
+{
+	uint64_t changed;
+
+	changed = net_cookie_changed(page_cookies(context));
+	return changed;
+}
+
+/* Writes the changes of the cookies a script may see for a URL (the window's host callback). */
+static int
+script_cookie_changes(
+	void *context,
+	struct bind_window *window,
+	const char *location,
+	size_t location_length,
+	uint64_t *since,
+	struct wb_buffer *out)
+{
+	struct net_url url;
+	int error;
+
+	/* A document without a URL has no cookies. */
+	error = script_cookie_url(context, location, location_length, &url);
+	if (error == ENOMEM)
+		return error;
+	if (error != 0)
+		return 0;
+
+	/* The jar's changes for the URL. */
+	error = net_cookie_changes(page_cookies(context), &url, page_cookie_context(context, window, &url), since, out);
+	net_url_release(&url);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the changes are written. */
+	return 0;
+}
+
 /* Decides what a script element's type (or language) says it is: a classic script, a module, or neither (a data block). */
 static int
 script_kind(
@@ -9155,9 +10465,10 @@ script_csp_allowed(
 	return error;
 }
 
-/* Runs the script file a src names, resolved against the page's file; a failure goes to the console. */
+/* Runs the script file a src names, resolved against the page's file, with the cover given or as a piece of the host's work; a failure goes to the console. */
 static int
 script_run_file(
+	struct vm_cover cover,
 	struct page *page,
 	struct dom_element *element,
 	const struct vm_string *src,
@@ -9174,6 +10485,7 @@ script_run_file(
 	struct wb_buffer rules;
 	struct wb_units units;
 	struct js_prepared *prepared;
+	struct vm_cover task;
 	int origin_changes;
 	int disclosure;
 	int allowed;
@@ -9263,9 +10575,17 @@ script_run_file(
 	if (error == 0 && blocked) {
 		/* A script the policy refused has said so already. */
 	} else if (error == 0 && prepared != NULL) {
-		error = bind_run_script_prepared(page->window, prepared, wb_buffer_string(&path), trusted, disclosure);
+		task = vm_cover_task_begin(page->heap);
+		if (task.segment != 0U)
+			cover = task;
+		error = bind_run_script_prepared_covered(cover, page->window, prepared, wb_buffer_string(&path), trusted, disclosure);
+		vm_cover_task_end(page->heap, task);
 	} else if (error == 0) {
-		error = bind_run_script_external(page->window, units.data, units.length, wb_buffer_string(&path), trusted, disclosure);
+		task = vm_cover_task_begin(page->heap);
+		if (task.segment != 0U)
+			cover = task;
+		error = bind_run_script_external_covered(cover, page->window, units.data, units.length, wb_buffer_string(&path), trusted, disclosure);
+		vm_cover_task_end(page->heap, task);
 	} else if (error != ENOMEM) {
 		*failed = 1;
 		error = wb_buffer_printf(&line, "Failed to load the script %s: %s", wb_buffer_string(&href), wb_os_error_text(error));
@@ -10415,7 +11735,7 @@ page_script_defer(
 				error = net_url_serialize(&parsed, 0, &location);
 		}
 		if (error == 0) {
-			entry->src = vm_string_from_utf8(page->heap, wb_buffer_string(&location), location.length);
+			entry->src = vm_string_fixed_utf8(page->heap, wb_buffer_string(&location), location.length);
 			if (entry->src == NULL)
 				error = ENOMEM;
 		} else if (error != ENOMEM) {
@@ -10462,6 +11782,7 @@ script_deferred_drop(
 		if (entry->dropped)
 			continue;
 		entry->dropped = 1;
+		page_render_block_done(m->page, entry->element);
 
 		/* Its fetch is given up with it (one dropped before ran or was given up). */
 		if (entry->fetch != NULL && !entry->fetch->done)
@@ -10580,9 +11901,9 @@ script_deferred_advance(
 		if (next == SIZE_MAX)
 			return 0;
 
-		/* One that opened the document or removed its frame ends the run. */
+		/* One that opened the document, stopped loading, or removed its frame ends the run. */
 		error = page_modules_run_before(page, window, next + 1U);
-		if (error != 0 || window->detached || window->stream_opens != opens)
+		if (error != 0 || window->detached || window->parser_aborted || window->stream_opens != opens)
 			return error;
 	}
 }
@@ -10640,7 +11961,11 @@ page_deferred_run(
 	struct page_deferred *entry;
 	struct dom_element *script;
 	struct bind_script_scope scope;
+	struct vm_cover cover;
+	vm_value kept_realm;
+	vm_value kept_script;
 	char *integrity;
+	size_t mark;
 	unsigned opens;
 	size_t index;
 	int own;
@@ -10662,20 +11987,23 @@ page_deferred_run(
 	m->busy++;
 
 	/* Each runs the file its src named when the parser reached it, even if the attribute was changed or removed since. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &kept_realm);
+	vm_pin_local(window->realm->heap, &kept_script);
 	own = window == page->window;
 	opens = window->stream_opens;
 	waits = 0;
-	for (index = 0; error == 0 && !window->detached && index < m->deferred.count; index++) {
+	for (index = 0; error == 0 && !window->detached && !window->parser_aborted && index < m->deferred.count; index++) {
 		entry = *(struct page_deferred **)wb_vector_at(&m->deferred, index);
 		if (entry->dropped)
 			continue;
 
-		/* The modules the parser queued before it run first; one that opened the document stops the run. */
+		/* The modules the parser queued before it run first; one that opened or stopped the document ends the run. */
 		if (waiting == NULL)
 			error = page_modules_run_before(page, window, entry->modules_before);
 		else
 			error = script_deferred_advance(page, m, window, entry, entry->modules_before, opens, &waits);
-		if (error != 0 || window->detached || window->stream_opens != opens || waits)
+		if (error != 0 || window->detached || window->parser_aborted || window->stream_opens != opens || waits)
 			break;
 		script = entry->element;
 		entry->dropped = 1;
@@ -10684,6 +12012,7 @@ page_deferred_run(
 		if (script->node.document != window->document || script_inert(&script->node)) {
 			if (entry->fetch != NULL && !entry->fetch->done)
 				script_give_up(entry->fetch);
+			page_render_block_done(page, script);
 			continue;
 		}
 
@@ -10693,7 +12022,7 @@ page_deferred_run(
 				continue;
 			entry->fetch->running = 1;
 			error = script_finish(entry->fetch, window);
-			if (window->stream_opens != opens)
+			if (window->stream_opens != opens || window->parser_aborted)
 				break;
 			if (error != ENOMEM)
 				error = 0;
@@ -10712,9 +12041,9 @@ page_deferred_run(
 		error = bind_window_enter_script(window, script, &scope);
 		if (error == 0) {
 			if (own)
-				error = script_run_file(page, script, entry->src, integrity, &failed);
+				error = script_run_file(VM_COVER_NONE, page, script, entry->src, integrity, &failed);
 			else
-				error = page_frame_script_run(page, window, script, entry->src, integrity, &failed);
+				error = page_frame_script_run(VM_COVER_NONE, page, window, script, entry->src, integrity, &failed);
 			bind_window_leave_script(window, &scope);
 		}
 		free(integrity);
@@ -10722,19 +12051,33 @@ page_deferred_run(
 		if (own)
 			page->ignore_writes--;
 
-		/* One that opened the document stops the run (the end of that parse may have let the entries go). */
-		if (window->stream_opens != opens)
+		/* One that opened or stopped the document ends the run (the end of that parse may have let the entries go). */
+		if (window->stream_opens != opens || window->parser_aborted)
 			break;
-		if (error == 0 && !window->detached)
-			error = bind_fire_event(window, &script->node, failed ? "error" : "load", 0, &canceled);
+		if (error == 0 && !window->detached) {
+			kept_realm = VM_VALUE_UNDEFINED;
+			kept_script = VM_VALUE_UNDEFINED;
+			vm_keep(&kept_script, script);
+			if (window->realm->managed)
+				vm_keep(&kept_realm, window->realm);
+			cover = vm_cover_task_begin(window->realm->heap);
+			error = bind_fire_event_covered(cover, window, &script->node, failed ? "error" : "load", 0, &canceled);
+			vm_cover_task_end(window->realm->heap, cover);
+			kept_realm = VM_VALUE_UNDEFINED;
+			kept_script = VM_VALUE_UNDEFINED;
+		}
+
+		/* It ran or failed: the rendering waits for it no more. */
+		page_render_block_done(page, script);
 
 		/* A frame's script that fails is only that script's failure. */
 		if (!own && error != ENOMEM)
 			error = 0;
 	}
+	vm_pin_leave(window->realm->heap, mark);
 
 	/* The modules the parser queued after the last of them. */
-	if (error == 0 && !waits && !window->detached && window->stream_opens == opens) {
+	if (error == 0 && !waits && !window->detached && !window->parser_aborted && window->stream_opens == opens) {
 		if (waiting == NULL)
 			error = page_modules_run(page, window);
 		else

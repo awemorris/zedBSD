@@ -52,7 +52,7 @@ struct mu_player {
 	int failure;
 };
 
-/* Why a song stopped while it played (ws177-p021): its sound did not decode, or its file could not be read. */
+/* Why a song stopped while it played: its sound did not decode, or its file could not be read. */
 #define MU_FAIL_DECODE		1
 #define MU_FAIL_READ		2
 

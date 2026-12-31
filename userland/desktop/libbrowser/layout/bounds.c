@@ -56,10 +56,12 @@ struct bounds_gap {
 	struct layout_rect end;
 };
 
-static void bounds_walk(const struct layout_box *box, const struct dom_node *node, struct layout_rect *rect, int *found, int depth);
+static void bounds_walk(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node, struct layout_rect *rect, int *found, int depth);
 static int bounds_inside(const struct layout_box *box, const struct dom_node *node);
 static int bounds_boxed_in(const struct layout_box *box, const struct layout_box *own);
-static void bounds_lines(const struct layout_box *box, const struct dom_node *node, struct layout_rect *rect, int *found);
+static void bounds_lines(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node, struct layout_rect *rect, int *found);
+static void bounds_down(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, const struct layout_fragment *fragment, const struct dom_node *node,
+    layout_unit start, layout_unit length, struct layout_rect *rect, int *found);
 static void bounds_add(struct layout_rect *rect, int *found, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
 static layout_unit bounds_hang_pulled(const struct layout_line *line);
 static layout_unit bounds_hang_step(const struct layout_fragment *fragment, layout_unit *pushed, layout_unit *pulled);
@@ -93,6 +95,8 @@ static int bounds_wbr_between(struct bounds_memo *memo, const struct layout_box 
 static void bounds_line_end(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, struct layout_rect *rect);
 static void bounds_list(struct layout_rect *rects, size_t max, size_t *count, const struct layout_rect *rect);
 static layout_unit bounds_inside_marker_shift(const struct layout_tree *tree, const struct layout_box *holder, const struct layout_line *line);
+static int bounds_clone_edge(const struct layout_box *holder, size_t line_index, const struct layout_box *owner, int edge);
+static int bounds_collapsed_space_before(const struct layout_fragment *at, const struct layout_box *box, const struct layout_box *holder);
 static void bounds_empty_place(struct bounds_memo *memo, const struct layout_box *box, struct layout_rect *rects, size_t max, size_t *count);
 static layout_unit bounds_empty_line_x(const struct layout_box *block);
 static layout_unit bounds_empty_shift(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, const struct layout_box *box);
@@ -120,7 +124,7 @@ layout_node_bounds(
 
 	/* The whole box tree. */
 	if (tree->root != NULL)
-		bounds_walk(tree->root, node, rect, &found, 0);
+		bounds_walk(tree, tree->root, node, rect, &found, 0);
 
 	/* No native box is different from a first empty rectangle preserved by the walk. */
 	if (found == 0)
@@ -193,7 +197,7 @@ layout_node_bounds_from(
 	/* The part of the box tree that holds the node's boxes. */
 	start = bounds_start(tree, box, node);
 	if (start != NULL)
-		bounds_walk(start, node, rect, &found, 0);
+		bounds_walk(tree, start, node, rect, &found, 0);
 
 	/* Succeeded: whether any native box exists. */
 	if (found == 0)
@@ -256,6 +260,7 @@ bounds_find(
 /* Adds a box's part of a node's rectangle (its border box, or its lines' fragments), and its children's. */
 static void
 bounds_walk(
+	const struct layout_tree *tree,
 	const struct layout_box *box,
 	const struct dom_node *node,
 	struct layout_rect *rect,
@@ -299,13 +304,13 @@ bounds_walk(
 
 	/* A block of lines adds the fragments of the node's text. */
 	if (box->children_inline)
-		bounds_lines(box, node, rect, found);
+		bounds_lines(tree, box, node, rect, found);
 
 	/* The children, which may hold more of the node (floats and positioned boxes among inline content too). */
 	for (child = box->first_child;
 	     child != NULL;
 	     child = child->next)
-		bounds_walk(child, node, rect, found, depth + 1);
+		bounds_walk(tree, child, node, rect, found, depth + 1);
 
 	/* Succeeded: every bounded descendant supplied its native box or line geometry. */
 	return;
@@ -371,6 +376,7 @@ bounds_boxed_in(
 /* Adds the fragments of a block's lines that belong to a node or its descendants. */
 static void
 bounds_lines(
+	const struct layout_tree *tree,
 	const struct layout_box *box,
 	const struct dom_node *node,
 	struct layout_rect *rect,
@@ -414,16 +420,7 @@ bounds_lines(
 			/* Vertical lines advance in physical y and occupy their line's physical x band. */
 			length = bounds_edge_trim(fragment, node, box->vertical_inline, &shift);
 			if (box->vertical_inline) {
-				x = left + line->y;
-				y = top + line->left + fragment->x + shift;
-				if (fragment->box != NULL && fragment->box->kind == LAYOUT_REPLACED && fragment->box->node == node) {
-					piece = fragment->box;
-					bounds_add(rect, found, x + piece->margin[CSS_LEFT], y + piece->margin[CSS_TOP],
-					    piece->border[CSS_LEFT] + piece->padding[CSS_LEFT] + piece->width + piece->padding[CSS_RIGHT] + piece->border[CSS_RIGHT],
-					    piece->border[CSS_TOP] + piece->padding[CSS_TOP] + piece->height + piece->padding[CSS_BOTTOM] + piece->border[CSS_BOTTOM]);
-					continue;
-				}
-				bounds_add(rect, found, x, y, line->height, length);
+				bounds_down(tree, box, line, fragment, node, line->left + fragment->x + shift, length, rect, found);
 				continue;
 			}
 
@@ -445,6 +442,72 @@ bounds_lines(
 
 	/* Succeeded: all actual line fragments were considered without creating boxes. */
 	return;
+}
+
+/*
+ * Unions the rectangle of a piece of a vertical line, which starts at a place along the line and is as long as length.  Across
+ * the line it reaches from its font's descent to its ascent beside the line's baseline, as it is painted.
+ */
+static void
+bounds_down(
+	const struct layout_tree *tree,
+	const struct layout_box *block,
+	const struct layout_line *line,
+	const struct layout_fragment *fragment,
+	const struct dom_node *node,
+	layout_unit start,
+	layout_unit length,
+	struct layout_rect *rect,
+	int *found)
+{
+	const struct layout_box *piece;
+	layout_unit x;
+	layout_unit y;
+	layout_unit width;
+	layout_unit natural;
+	layout_unit shown;
+	int combined;
+	int error;
+
+	/* The ascent is toward the right and the line runs down, except in sideways-lr, whose lines run up. */
+	x = block->x + block->border[CSS_LEFT] + block->padding[CSS_LEFT] + line->y;
+	y = block->y + block->border[CSS_TOP] + block->padding[CSS_TOP];
+	if (block->vertical_inline == 2) {
+		x += line->baseline + fragment->shift - fragment->ascent;
+		y += block->height - start - length;
+	} else {
+		x += line->height - line->baseline - fragment->shift - fragment->descent;
+		y += start;
+	}
+	width = fragment->ascent + fragment->descent;
+	piece = fragment->box;
+
+	/* An inline replaced box's piece is its margin box: the box itself is inside the margins. */
+	if (piece != NULL && piece->kind == LAYOUT_REPLACED && piece->node == node) {
+		x += piece->margin[CSS_LEFT];
+		y += piece->margin[CSS_TOP];
+		width -= piece->margin[CSS_LEFT] + piece->margin[CSS_RIGHT];
+		length = piece->border[CSS_TOP] + piece->padding[CSS_TOP] + piece->height + piece->padding[CSS_BOTTOM] + piece->border[CSS_BOTTOM];
+	}
+
+	/* An inline box's side is as wide as its border box. */
+	if (piece != NULL && piece->kind == LAYOUT_INLINE && (fragment->edge == 1 || fragment->edge == 2)) {
+		x -= piece->border[CSS_LEFT] + piece->padding[CSS_LEFT];
+		width += piece->border[CSS_LEFT] + piece->padding[CSS_LEFT] + piece->padding[CSS_RIGHT] + piece->border[CSS_RIGHT];
+	}
+
+	/* A combined text is as wide as its characters are shown, in the middle of the line's band. */
+	combined = 0;
+	if (piece != NULL && piece->node == node && fragment->edge == 0 && fragment->text != NULL)
+		combined = layout_combines(piece);
+	if (combined) {
+		error = layout_combined_width(tree->text, fragment, &natural, &shown);
+		if (error == 0) {
+			x += (width - shown) / 2;
+			width = shown;
+		}
+	}
+	bounds_add(rect, found, x, y, width, length);
 }
 
 /* Unions positive rectangles while preserving the first actual empty rectangle as a fallback. */
@@ -753,7 +816,9 @@ bounds_inside_marker_shift(
 	const struct layout_line *line)
 {
 	const struct layout_fragment *marker;
+	struct layout_marker_symbol symbol;
 	struct text_glyph glyph;
+	int symbolic;
 	layout_unit gap;
 	size_t index;
 
@@ -779,10 +844,151 @@ bounds_inside_marker_shift(
 	/* Includes the space gap placed between the inside marker and following content. */
 	gap = 0;
 	if (tree != NULL && tree->text != NULL && text_glyph(tree->text, &marker->font, 0x20U, 0, &glyph) == 0)
-		gap = glyph.advance_units;
+		gap = layout_glyph_advance(tree->text, holder, &marker->font, 0x20U, &glyph);
+
+	/* A bullet or a triangle has a room of its own. */
+	if (tree != NULL && tree->text != NULL) {
+		symbolic = layout_marker_symbol(tree, holder, &marker->font, &symbol);
+		if (symbolic)
+			gap = symbol.gap;
+	}
 
 	/* Reports the marker advance plus its trailing space. */
 	return marker->width + gap;
+}
+
+/* Reports whether an ancestor's opening or closing edge on a line is a cloned continuation edge. */
+static int
+bounds_clone_edge(
+	const struct layout_box *holder,
+	size_t line_index,
+	const struct layout_box *owner,
+	int edge)
+{
+	const struct layout_line *line;
+	size_t check;
+	size_t item;
+	int inside;
+
+	/* Only box-decoration-break: clone repeats edges across wrapped lines. */
+	if (owner->style->box_decoration_break != CSS_BOX_DECORATION_CLONE)
+		return 0;
+
+	/* A cloned opening edge follows an earlier line that already holds part of the same box. */
+	if (edge == 1) {
+		for (check = line_index; check > 0; check--) {
+			line = &holder->lines[check - 1U];
+			if (line->fragment_count == 0)
+				continue;
+			for (item = 0; item < line->fragment_count; item++) {
+				inside = bounds_boxed_in(line->fragments[item].box, owner);
+				if (inside)
+					return 1;
+			}
+			return 0;
+		}
+		return 0;
+	}
+
+	/* A cloned closing edge precedes a later line that still holds part of the same box. */
+	if (edge == 2) {
+		for (check = line_index + 1U; check < holder->line_count; check++) {
+			line = &holder->lines[check];
+			if (line->fragment_count == 0)
+				continue;
+			for (item = 0; item < line->fragment_count; item++) {
+				inside = bounds_boxed_in(line->fragments[item].box, owner);
+				if (inside)
+					return 1;
+			}
+			return 0;
+		}
+		return 0;
+	}
+
+	/* Any other edge kind is not a cloned boundary. */
+	return 0;
+}
+
+/* Reports whether only collapsible whitespace separates the end of a fragment from an empty inline box. */
+static int
+bounds_collapsed_space_before(
+	const struct layout_fragment *at,
+	const struct layout_box *box,
+	const struct layout_box *holder)
+{
+	const struct layout_box *walk;
+	size_t pos;
+	int ws;
+	int collapses;
+	int space;
+	int has_space;
+
+	/* Starts by checking trailing text left inside the fragment's own text box after the fragment. */
+	has_space = 0;
+	if (at->edge == 0 && at->box != NULL && at->box->kind == LAYOUT_TEXT &&
+	    at->box->text != NULL && at->unit != SIZE_MAX) {
+		ws = at->box->style->white_space;
+		collapses = !css_white_space_preserves(ws);
+		for (pos = at->unit + at->length; pos < at->box->text_length; pos++) {
+			if (!collapses)
+				return 0;
+			space = text_is_space(at->box->text[pos]);
+			if (!space)
+				return 0;
+			if (at->box->text[pos] == 0x0aU && css_white_space_breaks(ws))
+				return 0;
+			has_space = 1;
+		}
+	}
+
+	/* Walks boxes in tree order between the fragment and the empty inline box. */
+	walk = bounds_after(at->box, holder, at->edge == 1);
+	while (walk != NULL && walk != box) {
+		/* Floats and out-of-flow boxes do not participate in the inline break opportunity. */
+		if (walk->out_of_flow || walk->floating) {
+			walk = bounds_after(walk, holder, 0);
+			continue;
+		}
+
+		/* Atomic inline content, replaced boxes and forced breaks are not collapsible whitespace. */
+		if (walk->atomic || walk->kind == LAYOUT_REPLACED || walk->kind == LAYOUT_LINE_BREAK)
+			return 0;
+
+		/* Enters inline wrappers to inspect any whitespace or empty inline descendants. */
+		if (walk->kind == LAYOUT_INLINE) {
+			walk = bounds_after(walk, holder, 1);
+			continue;
+		}
+
+		/* Accepts text boxes whose characters are all collapsible whitespace. */
+		if (walk->kind == LAYOUT_TEXT) {
+			ws = walk->style->white_space;
+			collapses = !css_white_space_preserves(ws);
+			for (pos = 0; pos < walk->text_length; pos++) {
+				if (!collapses)
+					return 0;
+				space = text_is_space(walk->text[pos]);
+				if (!space)
+					return 0;
+				if (walk->text[pos] == 0x0aU && css_white_space_breaks(ws))
+					return 0;
+				has_space = 1;
+			}
+			walk = bounds_after(walk, holder, 0);
+			continue;
+		}
+
+		/* Any other box kind breaks the whitespace-only span. */
+		return 0;
+	}
+
+	/* Requires reaching the target box with at least one collapsed whitespace character before it. */
+	if (walk != box || !has_space)
+		return 0;
+
+	/* Succeeded: a collapsed space immediately precedes the empty inline box. */
+	return 1;
 }
 
 /*
@@ -823,6 +1029,8 @@ bounds_empty_place(
 	size_t index;
 	size_t item;
 	int reordered;
+	int cloned;
+	int space_break;
 	int outer;
 	int right;
 	int solid;
@@ -865,6 +1073,14 @@ bounds_empty_place(
 				continue;
 			for (up = box->parent; up != holder && up != fragment->box; up = up->parent)
 				;
+
+			/* Ignores cloned opening or closing edges repeated on continuation lines of an ancestor. */
+			if (up == fragment->box && (fragment->edge == 1 || fragment->edge == 2)) {
+				cloned = bounds_clone_edge(holder, index, up, fragment->edge);
+				if (cloned)
+					continue;
+			}
+
 			if (bounds_before(box, fragment->box, holder) || (up == fragment->box && fragment->edge == 2)) {
 				if (!solid)
 					solid = bounds_solid(fragment);
@@ -920,9 +1136,12 @@ bounds_empty_place(
 			memo->from_item = (size_t)(at - at_line->fragments);
 	}
 
-	/* It goes with the content before it, else with that after it. */
+	/* It goes with the content before it, else with that after it (also after a trailing space that wrapped to the next line). */
 	end = 1;
-	if (at == NULL && after != NULL) {
+	space_break = 0;
+	if (at != NULL && after != NULL && (size_t)(after_line - holder->lines) > (size_t)(at_line - holder->lines))
+		space_break = bounds_collapsed_space_before(at, box, holder);
+	if ((at == NULL || space_break) && after != NULL) {
 		at = after;
 		at_line = after_line;
 		end = 0;
@@ -1073,12 +1292,10 @@ bounds_empty_line_x(
 	if (room < 0)
 		room = 0;
 
-	/* The alignment, with start and end on their sides. */
-	align = block->style->text_align;
-	if (align == CSS_TEXT_ALIGN_START || align == CSS_TEXT_ALIGN_JUSTIFY)
+	/* The alignment of a last line (an empty one is), a justified one at its start. */
+	align = css_text_align_line(block->style, 1);
+	if (align == CSS_TEXT_ALIGN_JUSTIFY)
 		align = rtl ? CSS_TEXT_ALIGN_RIGHT : CSS_TEXT_ALIGN_LEFT;
-	else if (align == CSS_TEXT_ALIGN_END)
-		align = rtl ? CSS_TEXT_ALIGN_LEFT : CSS_TEXT_ALIGN_RIGHT;
 	if (align == CSS_TEXT_ALIGN_CENTER)
 		return left + room / 2;
 	if (align == CSS_TEXT_ALIGN_RIGHT)
@@ -1224,7 +1441,7 @@ bounds_inline_boxed(
 	return 0;
 }
 
-/* Tells whether two styles choose the same font: the same size, family, weight, slant and language. */
+/* Tells whether two styles choose the same font: the same size and size adjustment, family, weight, slant and language. */
 static int
 bounds_same_font(
 	const struct css_style *a,
@@ -1237,6 +1454,11 @@ bounds_same_font(
 	if (a->font_size != b->font_size || a->generic_family != b->generic_family || a->font_weight != b->font_weight ||
 	    a->font_italic != b->font_italic || a->language != b->language || a->family_count != b->family_count ||
 	    a->family_generics != b->family_generics)
+		return 0;
+	if (a->font_adjust_metric != b->font_adjust_metric || a->font_adjust != b->font_adjust)
+		return 0;
+	if (a->font_stretch != b->font_stretch || a->font_variation_settings != b->font_variation_settings ||
+	    (a->font_non_shorthand & CSS_FONT_OPTICAL_NONE) != (b->font_non_shorthand & CSS_FONT_OPTICAL_NONE))
 		return 0;
 	for (index = 0; index < a->family_count; index++) {
 		if (a->families[index] != b->families[index])
@@ -1999,15 +2221,7 @@ bounds_line_walk(
 				previous = unit;
 				length = bounds_edge_trim(fragment, node, box->vertical_inline, &shift);
 				if (box->vertical_inline) {
-					x = left + line->y;
-					y = top + line->left + fragment->x + shift;
-					if (fragment->box != NULL && fragment->box->kind == LAYOUT_REPLACED && fragment->box->node == node) {
-						bounds_add(&rect, &found, x + fragment->box->margin[CSS_LEFT], y + fragment->box->margin[CSS_TOP],
-						    fragment->box->border[CSS_LEFT] + fragment->box->padding[CSS_LEFT] + fragment->box->width + fragment->box->padding[CSS_RIGHT] + fragment->box->border[CSS_RIGHT],
-						    fragment->box->border[CSS_TOP] + fragment->box->padding[CSS_TOP] + fragment->box->height + fragment->box->padding[CSS_BOTTOM] + fragment->box->border[CSS_BOTTOM]);
-						continue;
-					}
-					bounds_add(&rect, &found, x, y, line->height, length);
+					bounds_down(tree, box, line, fragment, node, line->left + fragment->x + shift, length, &rect, &found);
 					continue;
 				}
 				x = left + line->left + fragment->x + shift;

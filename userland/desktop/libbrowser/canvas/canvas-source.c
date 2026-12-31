@@ -32,16 +32,8 @@
 #include "canvas/canvas.h"
 
 #include <errno.h>
-#include <math.h>
 #include <stdlib.h>
 #include <string.h>
-
-/* The most the offsets of a coordinate in a picture may be, past which a pixel is taken as outside. */
-#define CANVAS_PATTERN_LIMIT 1.0e9
-
-static uint32_t canvas_straight_color(uint32_t premultiplied);
-static uint32_t canvas_pattern_pixel(const struct canvas_shading *shading, long x, long y, int *inside);
-static uint32_t canvas_pattern_color(const struct canvas_shading *shading, double u, double v);
 
 /* Makes an empty source of a kind: no stops, no picture, the identity transform. */
 void
@@ -52,6 +44,7 @@ canvas_source_init(
 	memset(source, 0, sizeof(*source));
 	source->kind = kind;
 	source->origin_clean = 1;
+	source->opaque = -1;
 	vec_matrix_identity(&source->matrix);
 }
 
@@ -61,6 +54,8 @@ canvas_source_release(
 	struct canvas_source *source)
 {
 	free(source->stops);
+	canvas_ramp_release(source->ramp);
+	source->ramp = NULL;
 	source->stops = NULL;
 	source->stop_count = 0;
 	source->stop_capacity = 0;
@@ -106,13 +101,18 @@ canvas_source_add_stop(
 	source->stops[place].color = color;
 	source->stops[place].has_offset = 1;
 	source->stop_count++;
+
+	/* The ramp of the stops before is no longer theirs. */
+	canvas_ramp_release(source->ramp);
+	source->ramp = NULL;
 	return 0;
 }
 
 /*
- * Gives a pattern its picture: a copy of the whole bitmap (the pattern
- * does not change when the picture does), and the directions it repeats
- * in.  origin_clean says whether the picture may be read back out of a
+ * Gives a pattern its picture, which does not change when the bitmap's does,
+ * and the directions it repeats in: the bitmap's own pixels held where a hold
+ * keeps them (every drawer of pixels another holds draws into others, so that
+ * patterns made of one picture share it), a copy of them otherwise.  origin_clean says whether the picture may be read back out of a
  * canvas painted with it.
  *
  * Returns 0, or ENOMEM.
@@ -127,10 +127,20 @@ canvas_source_set_image(
 {
 	int error;
 
-	error = img_bitmap_create(&source->image, image->width, image->height);
-	if (error != 0)
-		return error == ENOMEM ? ENOMEM : EINVAL;
-	memcpy(source->image.pixels, image->pixels, (size_t)image->width * (size_t)image->height * sizeof(*image->pixels));
+	if (image->hold != NULL && image->serial != 0U && image->pixels != NULL) {
+		/* Held pixels, without the record or frame of a canvas they may be. */
+		source->image = *image;
+		source->image.record = NULL;
+		source->image.drawn = NULL;
+		img_hold_retain(&source->image);
+	} else {
+		/* A copy of pixels nothing holds. */
+		error = img_bitmap_create(&source->image, image->width, image->height);
+		if (error != 0)
+			return error == ENOMEM ? ENOMEM : EINVAL;
+		memcpy(source->image.pixels, image->pixels, (size_t)image->width * (size_t)image->height * sizeof(*image->pixels));
+	}
+	source->opaque = -1;
 	source->repeat_x = repeat_x;
 	source->repeat_y = repeat_y;
 	source->origin_clean = origin_clean;
@@ -156,10 +166,39 @@ canvas_source_set_blank(
 	error = img_bitmap_create(&source->image, width, height);
 	if (error != 0)
 		return error == ENOMEM ? ENOMEM : EINVAL;
+	source->opaque = -1;
 	source->repeat_x = repeat_x;
 	source->repeat_y = repeat_y;
 	source->origin_clean = 1;
 	return 0;
+}
+
+/* Tells whether every pixel of a pattern's picture is opaque; read once. */
+int
+canvas_source_opaque(
+	struct canvas_source *source)
+{
+	size_t count;
+	size_t index;
+
+	/* Read before. */
+	if (source->opaque >= 0)
+		return source->opaque;
+
+	/* Every pixel's alpha, up to the first that is not opaque. */
+	count = 0U;
+	if (source->image.pixels != NULL)
+		count = (size_t)source->image.width * (size_t)source->image.height;
+	for (index = 0; index < count; index++) {
+		if ((source->image.pixels[index] >> 24) != 0xffU)
+			break;
+	}
+
+	/* Succeeded: opaque when there is a picture and every pixel passed. */
+	source->opaque = 0;
+	if (count != 0U && index == count)
+		source->opaque = 1;
+	return source->opaque;
 }
 
 /* Makes a shading that paints nothing yet. */
@@ -175,7 +214,7 @@ void
 canvas_shading_release(
 	struct canvas_shading *shading)
 {
-	free(shading->ramp);
+	canvas_ramp_release(shading->ramp);
 	shading->ramp = NULL;
 }
 
@@ -219,10 +258,15 @@ canvas_paint_shader(
 		if (!source->origin_clean)
 			surface->origin_clean = 0;
 		vec_matrix_multiply(&total, &source->matrix, &surface->state.matrix);
-		error = canvas_matrix_invert_single(&shading->inverse, &total, 1.0);
+		memset(&shading->sampling, 0, sizeof(shading->sampling));
+		error = canvas_matrix_invert_single(&shading->sampling.inverse, &total, 1.0);
 		if (error != 0)
 			return EINVAL;
-		shading->smooth = surface->state.smoothing;
+		shading->sampling.part[2] = source->image.width;
+		shading->sampling.part[3] = source->image.height;
+		shading->sampling.repeat_x = source->repeat_x;
+		shading->sampling.repeat_y = source->repeat_y;
+		shading->sampling.smooth = surface->state.smoothing;
 		return 0;
 	}
 
@@ -277,15 +321,15 @@ canvas_paint_shader(
 		shading->gradient.start_angle = (float)(source->r0 + 1.57079632679489661923);
 	}
 
-	/* The ramp of the stops, the widest there is: a pixel then takes the color of its own position to within a thousandth of the gradient's length. */
-	shading->ramp_width = VEC_RAMP_WIDTH_MAX;
-	free(shading->ramp);
-	shading->ramp = malloc((size_t)shading->ramp_width * sizeof(*shading->ramp));
-	if (shading->ramp == NULL)
-		return ENOMEM;
-	error = vec_gradient_ramp(&shading->gradient, shading->ramp_width, shading->ramp);
-	if (error != 0)
-		return EINVAL;
+	/* The ramp of the stops, made once for all the drawings that paint from them. */
+	if (paint->source->ramp == NULL) {
+		paint->source->ramp = canvas_ramp_create(&shading->gradient);
+		if (paint->source->ramp == NULL)
+			return ENOMEM;
+	}
+	canvas_ramp_retain(paint->source->ramp);
+	canvas_ramp_release(shading->ramp);
+	shading->ramp = paint->source->ramp;
 	return 0;
 }
 
@@ -297,155 +341,19 @@ canvas_shading_color(
 	int y)
 {
 	const struct canvas_shading *shading;
-	struct vec_point point;
+	const struct img_bitmap *image;
 	uint32_t color;
 
 	shading = context;
 	if (shading->source == NULL || shading->empty)
 		return 0;
+
+	/* A pattern: the whole picture is its part. */
 	if (shading->source->kind == CANVAS_SOURCE_PATTERN) {
-		point.x = (float)x + 0.5f;
-		point.y = (float)y + 0.5f;
-		point = vec_matrix_apply(&shading->inverse, point);
-		return canvas_pattern_color(shading, (double)point.x, (double)point.y);
+		image = &shading->source->image;
+		color = canvas_sampling_color(&shading->sampling, image->pixels, (size_t)image->width, x, y);
+		return color;
 	}
-	color = vec_gradient_sample(&shading->gradient, shading->ramp, shading->ramp_width, (float)x + 0.5f, (float)y + 0.5f);
-	return canvas_straight_color(color);
-}
-
-/* Makes a premultiplied color straight. */
-static uint32_t
-canvas_straight_color(
-	uint32_t premultiplied)
-{
-	uint32_t alpha;
-	uint32_t red;
-	uint32_t green;
-	uint32_t blue;
-
-	alpha = premultiplied >> 24;
-	if (alpha == 0U)
-		return 0;
-	if (alpha == 255U)
-		return premultiplied;
-	red = (((premultiplied >> 16) & 0xffU) * 255U + alpha / 2U) / alpha;
-	green = (((premultiplied >> 8) & 0xffU) * 255U + alpha / 2U) / alpha;
-	blue = ((premultiplied & 0xffU) * 255U + alpha / 2U) / alpha;
-	if (red > 255U)
-		red = 255U;
-	if (green > 255U)
-		green = 255U;
-	if (blue > 255U)
-		blue = 255U;
-	return (alpha << 24) | (red << 16) | (green << 8) | blue;
-}
-
-/*
- * Reads the pattern's pixel (x, y) of the repeated picture: wrapped in a
- * direction that repeats, transparent outside the picture in one that does
- * not (*inside is then 0).
- */
-static uint32_t
-canvas_pattern_pixel(
-	const struct canvas_shading *shading,
-	long x,
-	long y,
-	int *inside)
-{
-	const struct canvas_source *source;
-	long width;
-	long height;
-
-	source = shading->source;
-	width = source->image.width;
-	height = source->image.height;
-	*inside = 1;
-	if (x < 0 || x >= width) {
-		if (!source->repeat_x) {
-			*inside = 0;
-			return 0;
-		}
-		x %= width;
-		if (x < 0)
-			x += width;
-	}
-	if (y < 0 || y >= height) {
-		if (!source->repeat_y) {
-			*inside = 0;
-			return 0;
-		}
-		y %= height;
-		if (y < 0)
-			y += height;
-	}
-	return source->image.pixels[(size_t)y * (size_t)width + (size_t)x];
-}
-
-/*
- * Gives the pattern's color at a point of the picture (in its pixels, the
- * pixel (i, j) covering i to i + 1 and j to j + 1): the nearest pixel, or
- * the four around the point by the weights of their distances, each also
- * weighted by its alpha so that a transparent pixel gives no color.  A
- * pixel outside a picture that does not repeat is transparent and counts
- * in the weights.
- */
-static uint32_t
-canvas_pattern_color(
-	const struct canvas_shading *shading,
-	double u,
-	double v)
-{
-	double fx;
-	double fy;
-	double tx;
-	double ty;
-	double weight;
-	double alpha;
-	double red;
-	double green;
-	double blue;
-	uint32_t pixel;
-	long x0;
-	long y0;
-	int corner;
-	int inside;
-
-	if (!(fabs(u) < CANVAS_PATTERN_LIMIT) || !(fabs(v) < CANVAS_PATTERN_LIMIT))
-		return 0;
-
-	/* Without smoothing, the pixel the point is in. */
-	if (!shading->smooth) {
-		pixel = canvas_pattern_pixel(shading, (long)floor(u), (long)floor(v), &inside);
-		return inside ? pixel : 0;
-	}
-
-	/* The pixel centers are the half points: the point is between the pixels x0 and x0 + 1. */
-	fx = u - 0.5;
-	fy = v - 0.5;
-	x0 = (long)floor(fx);
-	y0 = (long)floor(fy);
-	tx = fx - (double)x0;
-	ty = fy - (double)y0;
-	alpha = 0.0;
-	red = 0.0;
-	green = 0.0;
-	blue = 0.0;
-	for (corner = 0; corner < 4; corner++) {
-		weight = ((corner & 1) != 0 ? tx : 1.0 - tx) * ((corner >> 1) != 0 ? ty : 1.0 - ty);
-		if (weight <= 0.0)
-			continue;
-		pixel = canvas_pattern_pixel(shading, x0 + (corner & 1), y0 + (corner >> 1), &inside);
-		if (!inside || (pixel >> 24) == 0U)
-			continue;
-		alpha += weight * (double)(pixel >> 24);
-		red += weight * (double)(pixel >> 24) * (double)((pixel >> 16) & 0xffU);
-		green += weight * (double)(pixel >> 24) * (double)((pixel >> 8) & 0xffU);
-		blue += weight * (double)(pixel >> 24) * (double)(pixel & 0xffU);
-	}
-	if (alpha <= 0.0)
-		return 0;
-	red /= alpha;
-	green /= alpha;
-	blue /= alpha;
-	return ((uint32_t)(alpha + 0.5) << 24) | ((uint32_t)(red + 0.5) << 16) | ((uint32_t)(green + 0.5) << 8) | (uint32_t)(blue + 0.5);
+	color = canvas_gradient_color(&shading->gradient, shading->ramp, x, y);
+	return color;
 }

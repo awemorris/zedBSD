@@ -6,16 +6,17 @@
  */
 
 /*
- * The menus of Image Viewer in the compositor's System Menu: File (Open, Close,
- * Quit), View (the fit, 100 %, the zoom, the turns, the full screen), Go
- * (the images of the folder) and Help; and the context menu of a right
- * press or a long press on the image, given to libkeiland as tables (WS131
- * p017: kl_window_set_menu, kl_window_popup_menu).  The viewer's state is
- * the actions' state (kl_window_set_action_state), which every item and
- * titlebar control of an action shows.  The compositor draws them and chooses an
- * item for its shortcut; the choice comes back as a KL_WINDOW_ACTION input
- * among the window's.  A compositor without the System Menu leaves the
- * viewer without menus, and the keys work as they do with them.
+ * The menus of Image Viewer in the compositor's System Menu: File (Open,
+ * Close, Quit), Edit (Undo Move to Trash, Copy), View (the fit, 100 %, the
+ * zoom, the turns, the full screen), Go (the images of the folder) and Help;
+ * and the context menu of a right press or a long press on the image, given
+ * to libkeiland as tables (kl_window_set_menu, kl_window_popup_menu).  The
+ * viewer's state is the actions' state (kl_window_set_action_state), which
+ * every item and titlebar control of an action shows.  The compositor draws
+ * them and chooses an item for its shortcut; the choice comes back as a
+ * KL_WINDOW_ACTION input among the window's.  A compositor without the System
+ * Menu leaves the viewer without menus, and the keys work as they do with
+ * them.
  */
 
 #include "window.h"
@@ -29,6 +30,7 @@
 #define MENU_VIEW		2U
 #define MENU_GO			3U
 #define MENU_HELP		4U
+#define MENU_EDIT		5U
 
 /* The items of File. */
 #define MENU_OPEN		10U
@@ -38,11 +40,11 @@
 #define MENU_OPEN_WITH		14U
 #define MENU_TRASH		15U
 #define MENU_TRASH_LINE		16U
+#define MENU_WALLPAPER		17U
 
 /*
- * The items of File > Open With (ws128-p005): one slot for each
- * application, the first's ID and each further one's the next, labelled
- * and shown for the image shown.
+ * The items of File > Open With: one slot for each application, the first's
+ * ID and each further one's the next, labelled and shown for the image shown.
  */
 #define MENU_OPENER_FIRST	60U
 
@@ -58,6 +60,11 @@
 #define MENU_PLAY		28U
 #define MENU_FULLSCREEN		29U
 #define MENU_SLIDESHOW		35U
+
+/* The items of Edit. */
+#define MENU_UNDO		36U
+#define MENU_EDIT_LINE		37U
+#define MENU_COPY		38U
 
 /* The items of Go. */
 #define MENU_PREVIOUS		30U
@@ -79,6 +86,8 @@
 #define CONTEXT_OPEN		56U
 #define CONTEXT_TRASH		57U
 #define CONTEXT_TRASH_LINE	58U
+#define CONTEXT_WALLPAPER	59U
+#define CONTEXT_COPY		49U
 
 /* The menus, in the order they are shown. */
 static const struct kl_menu_entry menu_items[] = {
@@ -93,11 +102,16 @@ static const struct kl_menu_entry menu_items[] = {
 	{ MENU_OPENER_FIRST + 5U, MENU_OPEN_WITH, KL_MENU_ITEM_NORMAL, "-", IV_ACTION_OPEN_WITH_FIRST + 5U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_OPENER_FIRST + 6U, MENU_OPEN_WITH, KL_MENU_ITEM_NORMAL, "-", IV_ACTION_OPEN_WITH_FIRST + 6U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_OPENER_FIRST + 7U, MENU_OPEN_WITH, KL_MENU_ITEM_NORMAL, "-", IV_ACTION_OPEN_WITH_FIRST + 7U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ MENU_WALLPAPER, MENU_FILE, KL_MENU_ITEM_NORMAL, "Set as Wallpaper", IV_ACTION_WALLPAPER, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_FILE_LINE, MENU_FILE, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_TRASH, MENU_FILE, KL_MENU_ITEM_NORMAL, "Move to Trash", IV_ACTION_TRASH, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_TRASH_LINE, MENU_FILE, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_CLOSE, MENU_FILE, KL_MENU_ITEM_NORMAL, "Close", IV_ACTION_CLOSE, KL_MENU_ROLE_CLOSE, KL_MENU_CTRL, 'w' },
 	{ MENU_QUIT, MENU_FILE, KL_MENU_ITEM_NORMAL, "Quit Image Viewer", IV_ACTION_QUIT, KL_MENU_ROLE_QUIT, KL_MENU_CTRL, 'q' },
+	{ MENU_EDIT, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "Edit", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ MENU_UNDO, MENU_EDIT, KL_MENU_ITEM_NORMAL, "Undo Move to Trash", IV_ACTION_UNDO, KL_MENU_ROLE_UNDO, KL_MENU_CTRL, 'z' },
+	{ MENU_EDIT_LINE, MENU_EDIT, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ MENU_COPY, MENU_EDIT, KL_MENU_ITEM_NORMAL, "Copy", IV_ACTION_COPY, KL_MENU_ROLE_COPY, KL_MENU_CTRL, 'c' },
 	{ MENU_VIEW, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "View", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_FIT, MENU_VIEW, KL_MENU_ITEM_CHECKBOX, "Fit to Window", IV_ACTION_FIT, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_ACTUAL, MENU_VIEW, KL_MENU_ITEM_NORMAL, "Actual Size", IV_ACTION_ACTUAL, KL_MENU_ROLE_NONE, 0U, 0U },
@@ -127,8 +141,10 @@ static const struct kl_menu_entry context_items[] = {
 	{ CONTEXT_ROTATE_RIGHT, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Rotate Right", IV_ACTION_ROTATE_RIGHT, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ CONTEXT_ROTATE_LEFT, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Rotate Left", IV_ACTION_ROTATE_LEFT, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ CONTEXT_FULLSCREEN, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Full Screen", IV_ACTION_FULLSCREEN, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ CONTEXT_COPY, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Copy", IV_ACTION_COPY, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ CONTEXT_LINE, KL_MENU_ROOT, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ CONTEXT_OPEN, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Open...", IV_ACTION_OPEN, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ CONTEXT_WALLPAPER, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Set as Wallpaper", IV_ACTION_WALLPAPER, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ CONTEXT_TRASH_LINE, KL_MENU_ROOT, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ CONTEXT_TRASH, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Move to Trash", IV_ACTION_TRASH, KL_MENU_ROLE_NONE, 0U, 0U }
 };
@@ -137,6 +153,7 @@ static const struct kl_menu_entry context_items[] = {
 #define MENU_OPENER_INDEX	3U
 
 static int menu_send(struct iv_menu *menu);
+static void menu_translate(struct kl_menu_entry *entries, size_t count);
 static void menu_action_state(struct iv_menu *menu, uint32_t action, int enabled, int checked);
 
 /*
@@ -219,6 +236,7 @@ iv_menu_refresh(
 	menu_action_state(menu, IV_ACTION_ROTATE_RIGHT, state->can_show, 0);
 	menu_action_state(menu, IV_ACTION_ROTATE_LEFT, state->can_show, 0);
 	menu_action_state(menu, IV_ACTION_PLAY, state->animated, state->playing);
+	menu_action_state(menu, IV_ACTION_COPY, state->can_show, 0);
 	menu_action_state(menu, IV_ACTION_FULLSCREEN, 1, state->fullscreen);
 
 	/* The folder's. */
@@ -227,10 +245,16 @@ iv_menu_refresh(
 	menu_action_state(menu, IV_ACTION_FIRST, can_go, 0);
 	menu_action_state(menu, IV_ACTION_LAST, can_go, 0);
 
-	/* Open With, Move to Trash and the slideshow need an image (ws128-p005). */
+	/* Open With, Move to Trash and the slideshow need an image. */
 	menu_action_state(menu, IV_ACTION_OPEN_WITH_MENU, state->has_image, 0);
 	menu_action_state(menu, IV_ACTION_TRASH, state->has_image, 0);
 	menu_action_state(menu, IV_ACTION_SLIDESHOW, state->has_image, state->slideshow);
+
+	/* Undo needs an image moved to the trash, whatever is shown. */
+	menu_action_state(menu, IV_ACTION_UNDO, state->can_undo, 0);
+
+	/* Only a PNG or a JPEG that was decoded can be a wallpaper. */
+	menu_action_state(menu, IV_ACTION_WALLPAPER, state->wallpaper, 0);
 
 	/* Shown. */
 	menu->shown = *state;
@@ -248,14 +272,19 @@ iv_menu_context(
 	int x,
 	int y)
 {
+	struct kl_menu_entry entries[sizeof(context_items) / sizeof(context_items[0])];
 	int error;
 
 	/* Without an image nothing opens. */
 	if (!state->has_image)
 		return;
 
+	/* The items in the desktop's language. */
+	memcpy(entries, context_items, sizeof(entries));
+	menu_translate(entries, sizeof(entries) / sizeof(entries[0]));
+
 	/* The compositor shows it at the press (one still open is replaced); without the System Menu nothing opens. */
-	error = kl_window_popup_menu(menu->window->kui, context_items, sizeof(context_items) / sizeof(context_items[0]), x, y);
+	error = kl_window_popup_menu(menu->window->kui, entries, sizeof(entries) / sizeof(entries[0]), x, y);
 	if (error != 0) {
 		iv_log("CONTEXT-MENU none errno=%d", error);
 		return;
@@ -266,9 +295,9 @@ iv_menu_context(
 }
 
 /*
- * Shows the applications of File > Open With for the image shown: each
- * slot takes an application's name and is shown, the slots left over are
- * hidden (ws128-p005).  The same names again send nothing.
+ * Shows the applications of File > Open With for the image shown: each slot
+ * takes an application's name and is shown, the slots left over are hidden.
+ * The same names again send nothing.
  */
 void
 iv_menu_openers(
@@ -325,6 +354,25 @@ iv_menu_openers(
 }
 
 /*
+ * Sends the menus again in the desktop's language, which changed.
+ */
+void
+iv_menu_language(
+	struct iv_menu *menu)
+{
+	int error;
+
+	/* Without the System Menu there is none to send. */
+	if (!menu->shown_once)
+		return;
+
+	/* The same items with their new words. */
+	error = menu_send(menu);
+	if (error != 0)
+		iv_log("MENU language-failed errno=%d", error);
+}
+
+/*
  * Takes the menus away from the compositor (before the window goes).
  */
 void
@@ -337,7 +385,7 @@ iv_menu_close(
 	memset(menu, 0, sizeof(*menu));
 }
 
-/* Gives libkeiland the window's menu, Open With's slots named as the image's applications are; 0 or an errno value. */
+/* Gives libkeiland the window's menu in the desktop's language, Open With's slots named as the image's applications are; 0 or an errno value. */
 static int
 menu_send(
 	struct iv_menu *menu)
@@ -351,6 +399,9 @@ menu_send(
 	for (index = 0; index < IV_OPENERS && menu->opener_count >= 0; index++)
 		entries[MENU_OPENER_INDEX + (unsigned)index].label = menu->openers[index];
 
+	/* The words of the desktop's language (an application's name as Files says it). */
+	menu_translate(entries, sizeof(entries) / sizeof(entries[0]));
+
 	/* libkeiland sends what changed. */
 	error = kl_window_set_menu(menu->window->kui, entries, sizeof(entries) / sizeof(entries[0]));
 	if (error != 0)
@@ -358,6 +409,23 @@ menu_send(
 
 	/* Succeeded. */
 	return 0;
+}
+
+/* Puts each label of a menu's items in the desktop's language; a separator and an empty slot have no word. */
+static void
+menu_translate(
+	struct kl_menu_entry *entries,
+	size_t count)
+{
+	size_t index;
+	int empty;
+
+	/* Each item's word. */
+	for (index = 0; index < count; index++) {
+		empty = strcmp(entries[index].label, "-");
+		if (entries[index].label[0] != '\0' && empty != 0)
+			entries[index].label = kl_tr(entries[index].label);
+	}
 }
 
 /* Sets an action's state: enabled or greyed, checked or not (a refusal is logged). */

@@ -39,6 +39,8 @@ int rdp_nla_client_start(struct rdp_nla_client *nla, struct rdp_buf *out);
 int rdp_nla_client_feed(struct rdp_nla_client *nla, const uint8_t *data,
 			size_t len, struct rdp_buf *out,
 			enum rdp_nla_step *step, struct rdp_failure *failure);
+/* Returns the CredSSP version of the server's last answer, or 0 before any (NULL allowed). */
+uint32_t rdp_nla_client_server_version(const struct rdp_nla_client *nla);
 void rdp_nla_client_free(struct rdp_nla_client *nla);
 
 #endif

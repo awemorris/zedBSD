@@ -598,6 +598,9 @@ irq_take(
 		return error;
 	}
 
+	/* Names the line for lsirq. */
+	kern_irq_name(search.irq, irq_interrupt, &irq_controller, "intel-gpio");
+
 	/* The line's trigger mode and polarity as the _CRS says. */
 	trigger = KERN_IRQ_TRIGGER_EDGE;
 	if (search.level)

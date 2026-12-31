@@ -22,6 +22,9 @@
 /* The passes a list's summary describes one by one (KWL PASSES); the rest are only counted. */
 #define KWL_LIST_PASS_DETAIL	8U
 
+/* The start of a mark (FNV-1a, 64 bits) that says what a picture is drawn from. */
+#define KWL_MARK_START		0xcbf29ce484222325ULL
+
 /*
  * A host-written image's copy that a frame records first (shm.c): its
  * staging and sampled images, its width, and the rows (first to last,
@@ -196,6 +199,21 @@ struct kwl_list {
 };
 
 /*
+ * A place in a list: how much of each of its parts was written by then, so
+ * that what was written after it can be taken back (kwl_list_rewind) or
+ * told apart (kwl_list_hash).
+ */
+struct kwl_list_mark {
+	size_t op_count;
+	size_t data_used;
+	uint32_t vertex_used;
+	unsigned copy_count;
+	unsigned draws;
+	unsigned joined;
+	unsigned joined_draws;
+};
+
+/*
  * What a frame's list asks of the GPU (KWL PASSES, --log-frames,
  * ws270-p007): its render passes, the render jobs they take when a job
  * holds at most a given number of draws (a pass of more goes on in a
@@ -223,6 +241,10 @@ void kwl_list_reset(struct kwl_list *list);
 void kwl_list_free(struct kwl_list *list);
 void kwl_list_replay(const struct kwl_list *list, VkCommandBuffer command);
 unsigned kwl_list_things(const struct kwl_list *list);
+void kwl_list_mark(const struct kwl_list *list, struct kwl_list_mark *mark);
+void kwl_list_rewind(struct kwl_list *list, const struct kwl_list_mark *mark);
+int kwl_list_hash(const struct kwl_list *list, const struct kwl_list_mark *mark, uint64_t *hash);
+uint64_t kwl_mark_word(uint64_t mark, uint64_t word);
 void kwl_list_count_passes(const struct kwl_list *list, const VkRenderPass *loading, unsigned loading_count, unsigned job_draws, struct kwl_list_passes *passes);
 void kwl_list_add_vertices(struct kwl_list *list, const void *vertices, uint32_t bytes);
 void kwl_list_add_copy(struct kwl_list *list, const struct kwl_list_copy *copy);

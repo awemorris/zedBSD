@@ -1,0 +1,33 @@
+TT define = x new | x in form#f | x form form#ftrue | lg new | lg in form#f | lg form form#ftrue | y new | y in form#f | y form form#ftrue | y disabled truetrue | z new | z attr form null>g | z attr disabled null> | z in form#g | z disabled truetrue | z form form#gtrue
+TT create =  new
+TT append to body = n in null
+TT move to form = n out form#f | n in form#f | n form form#ftrue
+TT move in form = n out form#f | n form nullfalse | n in form#f | n form form#ftrue
+TT move to other form = n out form#g | n form nullfalse | n in form#g | n form form#gtrue
+TT move into disabled = n out form#f | n form nullfalse | n in form#f | n form form#ftrue | n disabled truetrue
+TT remove = n out null | n form nulltrue | n disabled falsefalse
+TT detached form = n form form#htrue | then | n form nulltrue
+TT detached fieldset = n disabled truetrue | then | n disabled falsefalse
+TT form attr = n in null | then | n attr form null>g | n form form#gtrue | then | n attr form g>none | n form nulltrue | then | n attr form none>null
+TT form attr in form = n out form#f | n in form#f | n form form#ftrue | then | n attr form null>f | then | n attr form f>g | n form form#gtrue | then | n attr form g>null | n form form#ftrue
+TT id change = z form nulltrue | then | z form form#gtrue
+TT id taken = z form nulltrue | then | z form form#gtrue
+TT form removed = z form nulltrue | then | z form form#gtrue
+TT owner removed = x out form#f | lg out form#f | y out form#f | n out form#f | then | x in form#f | lg in form#f | y in form#f | n in form#f
+TT disabled attr = x attr disabled null> | x disabled truetrue | then | x attr disabled >a | then | x attr disabled a>null | x disabled falsefalse
+TT fieldset on = y disabled falsefalse | then | y disabled truetrue
+TT both = y attr disabled null> | then | then | y attr disabled >null | y disabled falsefalse | y disabled truetrue
+TT legend moved = lg out null | lg form nulltrue | then | lg in form#f | lg form form#ftrue
+TT second legend = lg disabled truetrue | then | lg disabled falsefalse
+TT reset = x reset a=1 args0 | lg reset a=1 args0 | y reset a=1 args0 | n reset a=1 args0
+TT reset canceled = event
+TT reset outside = z reset a=1 args0
+TT parse = k1 new | k1 attr disabled null> | k1 in form#k | k1 disabled truetrue | k1 form form#ktrue | k2 new | k2 in form#k | k2 form form#ktrue | k2 disabled truetrue
+TT parse detached = m1 new | m1 attr disabled null> | m1 disabled truetrue | m1 form form#mtrue | m2 new | m2 form form#mtrue | m2 disabled truetrue | then | m1 in form#m | m2 in form#m
+TT order = x attr q null>1 | x out form#f | x form nullfalse | x in form#f | x form form#ftrue | x attr disabled null> | x disabled truetrue | x attr q 1>2 | x out null | x form nulltrue | x attr disabled >null | x disabled falsefalse
+TT inside callback =  new | e in form#f | e form form#ftrue | e attr disabled null> | e disabled truetrue
+TT throws = t | Uncaught Error: from callback | after
+TT not associated = lg reset a=1 args0 | y reset a=1 args0 | n reset a=1 args0 | e reset a=1 args0
+TT shadow = s1 new | s1 in form#s | s1 form form#strue | then | s1 out form#s | s1 in form#s | s1 reset a=1 args0
+TT later = n out null | n form nulltrue | n in null | n out form#f | n in form#f | n form form#ftrue | n out null | n form nulltrue
+TT reset button = lg reset a=1 args0 | y reset a=1 args0 | e reset a=1 args0

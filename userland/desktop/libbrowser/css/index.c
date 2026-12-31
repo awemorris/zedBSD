@@ -894,6 +894,13 @@ index_has_make(
 		return 0;
 	}
 
+	/* What decides a :dir() is anywhere below the element it is asked of, so the way to the anchor has no known length. */
+	if ((flags & CSS_HAS_DIR) != 0U) {
+		all_sibling = 0;
+		all_child = 0;
+		child_lead = 0;
+	}
+
 	/* Where the anchor stands from what changes, and whether its following siblings depend on it. */
 	if (all_sibling)
 		flags |= CSS_HAS_SIBLINGS_ONLY;
@@ -1039,10 +1046,12 @@ index_has_arguments(
 				case CSS_PSEUDO_READ_WRITE:
 				case CSS_PSEUDO_READ_ONLY:
 				case CSS_PSEUDO_DEFINED:
+				case CSS_PSEUDO_STATE:
 				case CSS_PSEUDO_LANG:
 				case CSS_PSEUDO_POPOVER_OPEN:
 				case CSS_PSEUDO_MODAL:
 				case CSS_PSEUDO_FULLSCREEN:
+				case CSS_PSEUDO_FULLSCREEN_ANCESTOR:
 				case CSS_PSEUDO_OPEN:
 				case CSS_PSEUDO_VALID:
 				case CSS_PSEUDO_INVALID:
@@ -1057,6 +1066,10 @@ index_has_arguments(
 				case CSS_PSEUDO_INDETERMINATE:
 					/* Those of the element and of the other controls of its form or its group. */
 					*flags |= CSS_HAS_ANYATTR | CSS_HAS_STATE | CSS_HAS_PEERS;
+					break;
+				case CSS_PSEUDO_DIR:
+					/* The dir of the element or of one above it, and under an auto one the text and the values of controls. */
+					*flags |= CSS_HAS_DIR;
 					break;
 				case CSS_PSEUDO_HOVER:
 				case CSS_PSEUDO_ACTIVE:
@@ -1364,12 +1377,14 @@ index_pseudo_reads_state(
 	case CSS_PSEUDO_READ_WRITE:
 	case CSS_PSEUDO_READ_ONLY:
 	case CSS_PSEUDO_DEFINED:
+	case CSS_PSEUDO_STATE:
 	case CSS_PSEUDO_LANG:
 	case CSS_PSEUDO_DIR:
 	case CSS_PSEUDO_TARGET:
 	case CSS_PSEUDO_POPOVER_OPEN:
 	case CSS_PSEUDO_MODAL:
 	case CSS_PSEUDO_FULLSCREEN:
+	case CSS_PSEUDO_FULLSCREEN_ANCESTOR:
 	case CSS_PSEUDO_OPEN:
 	case CSS_PSEUDO_DEFAULT:
 	case CSS_PSEUDO_INDETERMINATE:

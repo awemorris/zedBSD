@@ -38,6 +38,7 @@
 #include "kern/process.h"
 #include "kern/signal.h"
 #include "kern/klog.h"
+#include "kern/atomic.h"
 #include <uapi/signal.h>
 #include <kern/kcrt.h>
 #include "reclaim-internal.h"
@@ -46,15 +47,8 @@
 #define VM_OBJECT_FAULT_RESERVE_PAGES	4U
 
 /*
- * How long a fault waits with no frame at all before the out-of-memory
- * killer runs, in seconds.  Commit guarantees the memory exists in RAM or
- * swap, so this is reached only when swap cannot be written.
- */
-#define VM_OOM_WAIT_SECONDS		10U
-
-/*
- * How many pages a file system's data allocation reclaims before it gives
- * up (vm_reclaim_frame_private()); each pass frees one page or stops.
+ * How many pages a frame allocation reclaims before it gives up
+ * (vm_reclaim_frame()); each pass frees one page or stops.
  */
 #define VM_PRIVATE_FRAME_ATTEMPTS	64U
 
@@ -97,6 +91,16 @@ static struct vm_private_page *wired_queue;
 struct mutex reclaim_lock;
 
 /*
+ * The walks reclaim has made over the private pages, the pages they looked
+ * at, and the microseconds they held the locks, in all and at the longest.
+ * Written under reclaim_lock and read without it.
+ */
+static uint64_t scan_count;
+static uint64_t scan_pages;
+static uint64_t scan_total_us;
+static uint64_t scan_longest_us;
+
+/*
  * The reclaim statistics, published for the sysctl that reports them.
  */
 struct vm_reclaim_stats vm_reclaim_counters;
@@ -117,6 +121,7 @@ static void backing_clear_accessed(struct vm_private_page *backing);
 static int backing_hold_spaces(struct vm_private_page *backing);
 static void backing_release_spaces(struct vm_private_page *backing);
 static int reclaim_take_candidate(struct vm_private_page *backing);
+static void reclaim_count_scan(unsigned walked, bool timed, uint64_t started);
 static void pin_backing_mappings(struct vm_private_page *backing);
 static void unpin_backing_mappings(struct vm_private_page *backing);
 static int unmap_backing_ptes(struct vm_private_page *backing, uint32_t *pte_flags);
@@ -149,6 +154,7 @@ vm_reclaim_init(
 	spin_init(&pageout_lock, LOCK_RANK_VM_OBJECT, "VM page-out");
 	waitq_init(&pageout_waitq, "VM page-out");
 	waitq_init(&free_waitq, "VM free memory");
+	waitq_init(&retry_waitq, "vm retry");
 	pageout_started = 0;
 	pageout_requested = 0;
 
@@ -158,26 +164,56 @@ vm_reclaim_init(
 }
 
 /*
+ * Takes one page back without writing back a file's object page and without
+ * waiting for memory: disposable cache first, then one private page, swapped
+ * out or dropped as a clean copy of its file.
+ *
+ * Reports 0 when a page was given back, EAGAIN when no private page could be
+ * taken, and otherwise why the reclaim of one failed.
+ */
+int
+vm_reclaim_direct(
+	struct vm_page *avoid)
+{
+	size_t released;
+	int error;
+
+	/* Returns disposable cache before initiating private-page swap. */
+	released = 0;
+	if (cache_memory_reclaim != NULL)
+		released = cache_memory_reclaim(PAGE_SIZE);
+	if (released != 0)
+		return 0;
+
+	/* Reclaims one private page. */
+	error = vm_reclaim_private_one(avoid);
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
  * Reclaims clean cache first, then private or writeback-backed pages.
+ *
+ * Only the page-out worker calls this: writing a file's page back can need
+ * a lock that another caller holds.
  */
 int
 vm_reclaim_one(
-	struct vm_page *avoid)
+	void)
 {
 	int result;
 
-	/* Returns disposable cache before initiating private-page swap or writeback. */
-	if (cache_memory_reclaim != NULL && cache_memory_reclaim(PAGE_SIZE) != 0)
-		return 0;
-
-	/* A private page is the first choice. */
-	result = vm_reclaim_private_one(avoid);
+	/* Disposable cache and private pages are the first choice. */
+	result = vm_reclaim_direct(NULL);
 	if (result == 0)
 		return 0;
-	if (result != EAGAIN)
-		return result;
 
 	/*
+	 * A file's page is next, whatever stopped the private ones: without
+	 * swap none of those may be taken while a file's page still can.
 	 * Object writeback can sleep in VFS I/O.  It must not inherit either the
 	 * private-page queue lock or the global cross-VM metadata lock from the
 	 * candidate scan above.
@@ -198,113 +234,42 @@ vm_reclaim_one(
 }
 
 /*
- * Allocates one page frame for a fault, reclaiming until one is free.
+ * Allocates one page frame, reclaiming private pages until one is free.
  *
- * A user frame is taken only while the free count is above the reserve,
- * so the page tables and records the same fault needs next can still be
- * allocated.  Below it the fault wakes the page-out worker, reclaims a
- * page itself, and when nothing could be reclaimed sleeps until memory is
- * freed.  It does not give up: commit guarantees the memory.  After a long
- * wait with nothing freed the out-of-memory killer picks a victim.
+ * A frame is taken only while the free count is above the reserve, so the
+ * page tables and records the same fault needs next can still be
+ * allocated.  Below it the caller wakes the page-out worker and gives back
+ * disposable cache or swaps out one private page itself.  It never writes
+ * back a file's page, which could need a lock the caller holds, and it
+ * never sleeps: when nothing can be reclaimed it reports ENOMEM, and the
+ * outermost caller, which holds nothing, waits and tries again.
  */
 int
 vm_reclaim_frame(
 	struct kern_pmem *memory,
 	struct vm_page *avoid)
 {
-	uint64_t started;
-	uint64_t now;
-	uint64_t oom_wait;
+	struct thread *thread;
 	size_t free_pages;
 	size_t minimum;
-	unsigned long irq;
-	uint64_t sequence;
-	int error;
-	int owned;
-	int killed;
-
-	/*
-	 * A caller inside the metadata lock must not sleep while others wait
-	 * on it.  The wait is timed from the first time nothing could be
-	 * reclaimed, so a frame taken at once costs no read of the clock.
-	 */
-	owned = vm_metadata_owned();
-	minimum = vm_free_min_pages();
-	started = 0;
-
-	/* Tries, reclaims and waits until a frame is taken. */
-	for (;;) {
-		/* Takes a free frame while the reserve stays intact. */
-		free_pages = vm_free_pages();
-		if (free_pages > minimum || owned) {
-			error = vm_private_page_alloc(memory);
-			if (error == HAL_OK) {
-				if (free_pages < 2U * minimum)
-					vm_reclaim_pageout_kick();
-				return 0;
-			}
-		}
-
-		/* Asks the worker to refill and reclaims a page directly. */
-		vm_reclaim_pageout_kick();
-		error = vm_reclaim_one(avoid);
-		if (error == 0)
-			continue;
-
-		/* A caller that cannot sleep reports the shortage. */
-		if (owned)
-			return ENOMEM;
-
-		/* Starts timing the wait. */
-		if (started == 0)
-			started = sched_ticks();
-
-		/* Sleeps until the worker or a free makes room, briefly. */
-		irq = spin_lock_irqsave(&pageout_lock);
-		sequence = waitq_sequence(&free_waitq);
-		(void)waitq_sleep(&free_waitq, &pageout_lock, sequence,
-		    sched_ticks() + kern_ms_to_ticks(VM_FREE_WAIT_MS), 0);
-		spin_unlock_irqrestore(&pageout_lock, irq);
-
-		/* A thread that was killed while waiting stops waiting. */
-		killed = signal_kill_pending(thread_current());
-		if (killed)
-			return ENOMEM;
-
-		/* Kills the largest process when nothing has been freed for long. */
-		now = sched_ticks();
-		oom_wait = kern_ms_to_ticks((uint64_t)VM_OOM_WAIT_SECONDS * 1000U);
-		if (now - started < oom_wait)
-			continue;
-		killed = vm_oom_kill();
-		if (!killed)
-			return ENOMEM;
-		started = now;
-	}
-}
-
-/*
- * Allocates one page frame for file system data, reclaiming private pages.
- *
- * It is vm_reclaim_frame() for a caller inside a file system's write path:
- * the frame is taken only while the free count is above the reserve the
- * faults need, and below it the caller gives back disposable cache or swaps
- * out one private page itself.  It never writes back a file's page, which
- * could need the very inode lock the caller holds, and it never sleeps:
- * when nothing can be reclaimed it reports ENOMEM, having asked the
- * page-out worker to refill.
- */
-int
-vm_reclaim_frame_private(
-	struct kern_pmem *memory)
-{
-	size_t free_pages;
-	size_t minimum;
-	size_t released;
 	unsigned attempt;
 	int error;
+	int owned;
 
-	/* The reserve a data frame must leave for the faults. */
+	/*
+	 * A caller inside the metadata lock takes a page or gives up: reclaim
+	 * needs that lock.
+	 */
+	owned = vm_metadata_owned();
+	if (owned) {
+		error = vm_private_page_alloc(memory);
+		if (error == HAL_OK)
+			return 0;
+		vm_reclaim_pageout_kick();
+		return ENOMEM;
+	}
+
+	/* The reserve a frame must leave for what the same fault needs next. */
 	minimum = vm_free_min_pages();
 
 	/* Tries, then reclaims one page, a bounded number of times. */
@@ -320,24 +285,47 @@ vm_reclaim_frame_private(
 			}
 		}
 
-		/* Asks the worker to refill. */
+		/* Asks the worker to refill and reclaims a page directly. */
 		vm_reclaim_pageout_kick();
-
-		/* Disposable cache is given back first. */
-		released = 0;
-		if (cache_memory_reclaim != NULL)
-			released = cache_memory_reclaim(PAGE_SIZE);
-		if (released != 0)
-			continue;
-
-		/* Then one private page is swapped out; none left ends the attempts. */
-		error = vm_reclaim_private_one(NULL);
+		error = vm_reclaim_direct(avoid);
 		if (error != 0)
 			break;
 	}
 
-	/* Nothing could be reclaimed without writing back a file. */
+	/*
+	 * A thread that is ending may take below the reserve, down to the
+	 * floor of the kernel: what it needs is what lets the others that
+	 * wait on it go on.
+	 */
+	thread = thread_current();
+	if (thread != NULL && thread->vm_exit_deadline != 0) {
+		error = vm_private_page_alloc(memory);
+		if (error == HAL_OK)
+			return 0;
+	}
+
+	/* Nothing could be taken. */
 	return ENOMEM;
+}
+
+/*
+ * Allocates one page frame for file system data, reclaiming private pages.
+ *
+ * It is vm_reclaim_frame() for a caller inside a file system's write path.
+ */
+int
+vm_reclaim_frame_private(
+	struct kern_pmem *memory)
+{
+	int error;
+
+	/* Takes a frame as a fault does: the reclaim writes no file back. */
+	error = vm_reclaim_frame(memory, NULL);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the frame is the caller's. */
+	return 0;
 }
 
 /*
@@ -364,6 +352,20 @@ vm_reclaim_class_update_locked(
 {
 	/* Moves the counters by the difference. */
 	vm_reclaim_class_update(&stats, backing);
+}
+
+/*
+ * Copies what the walks over the private pages have cost; no lock keeps the
+ * counts still.
+ */
+void
+vm_reclaim_copy_scan_stats(
+	struct vm_shortage_stats *output)
+{
+	output->scans = atomic_u64_load_acquire(&scan_count);
+	output->scanned = atomic_u64_load_acquire(&scan_pages);
+	output->scan_us = atomic_u64_load_acquire(&scan_total_us);
+	output->scan_us_max = atomic_u64_load_acquire(&scan_longest_us);
 }
 
 /*
@@ -561,6 +563,9 @@ vm_reclaim_drain_swap_source(
  * without one, the first usable page it passed is taken instead, so memory
  * that was all touched at once is still reclaimed in constant time per
  * page rather than by walking every page twice.
+ * With no swap to write to, only a clean page is taken, the walk is short
+ * and rotates the pages it passes over, and with no clean page at all
+ * nothing is walked.
  * Reports EAGAIN when no candidate is available.
  */
 int
@@ -572,10 +577,17 @@ vm_reclaim_private_one(
 	struct vm_private_page *previous;
 	int file_candidate;
 	struct vm_private_page *backing;
+	uint64_t started;
+	uint64_t frequency;
 	unsigned state_flags;
+	unsigned state_class;
 	unsigned long irq;
-	unsigned scanned;
+	unsigned walked;
+	unsigned limit;
 	uint32_t flags;
+	uint32_t clean;
+	int storable;
+	bool timed;
 	int error;
 	int busy;
 
@@ -583,24 +595,56 @@ vm_reclaim_private_one(
 	fallback = NULL;
 	file_candidate = 0;
 
+	/* Whether a page can be written out decides what may be taken. */
+	storable = swap_can_store();
+
+	/* Without that only a clean page can go; with none, nothing is walked. */
+	if (!storable) {
+		clean = __atomic_load_n(&stats.clean, __ATOMIC_RELAXED);
+		if (clean == 0)
+			return EAGAIN;
+	}
+
+	/* And the walk is short. */
+	limit = VM_RECLAIM_SCAN_MAX;
+	if (!storable)
+		limit = VM_RECLAIM_SCAN_NOSWAP;
+
 	/* Walks the queue from its oldest end under the reclaim lock. */
 	vm_metadata_enter();
 	mutex_lock(&reclaim_lock);
 
+	timed = kern_rtc_read_counter(&started, &frequency);
+
 	/* Moves the hand from the oldest page toward the newest. */
 	backing = page_queue_tail;
-	for (scanned = 0; backing != NULL && scanned < VM_RECLAIM_SCAN_MAX; scanned++) {
+	walked = 0;
+	while (backing != NULL && walked < limit) {
+		walked++;
 		previous = backing->queue_prev;
 
 		/* Skips a backing that is absent, busy, wired or avoided. */
 		irq = spin_lock_irqsave(&backing->state_lock);
 		state_flags = backing->flags;
+		state_class = vm_reclaim_class_of(backing->flags,
+		    backing->stat_file, backing->wired_mappings);
 		spin_unlock_irqrestore(&backing->state_lock, irq);
 		busy = (state_flags & VM_PAGE_RESIDENT) == 0 ||
 		    (state_flags & VM_PAGE_BUSY) != 0;
 		if (!busy)
 			busy = backing_wired_or_avoided(backing, avoid);
 		if (busy) {
+			backing = previous;
+			continue;
+		}
+
+		/*
+		 * A page that would have to be written out, and cannot be, goes to
+		 * the newest end with its mappings left as they are.
+		 */
+		if (!storable && (state_class & VM_STAT_DIRTY) != 0) {
+			vm_reclaim_queue_remove(backing);
+			vm_reclaim_queue_insert(backing);
 			backing = previous;
 			continue;
 		}
@@ -624,7 +668,15 @@ vm_reclaim_private_one(
 			break;
 		}
 
-		/* Moves on past a page another reclaim owns. */
+		/*
+		 * Moves on past a page another reclaim owns.  Without swap it is
+		 * rotated too, so that pinned pages at the old end do not fill the
+		 * short walk for ever.
+		 */
+		if (!storable) {
+			vm_reclaim_queue_remove(backing);
+			vm_reclaim_queue_insert(backing);
+		}
 		backing = previous;
 	}
 
@@ -642,6 +694,8 @@ vm_reclaim_private_one(
 		pin_backing_mappings(selected);
 		backing_release_spaces(selected);
 	}
+
+	reclaim_count_scan(walked, timed, started);
 
 	mutex_unlock(&reclaim_lock);
 	vm_metadata_leave();
@@ -775,6 +829,43 @@ vm_reclaim_object_fault_reserve(
 	}
 
 	return reclaimed;
+}
+
+/*
+ * Counts a walk over the private pages and, with a counter to read, the time
+ * it held the locks.  The caller holds reclaim_lock.
+ */
+static void
+reclaim_count_scan(
+	unsigned walked,
+	bool timed,
+	uint64_t started)
+{
+	uint64_t finished;
+	uint64_t frequency;
+	uint64_t micros;
+	uint64_t longest;
+	bool ended;
+
+	atomic_u64_fetch_add_relaxed(&scan_count, 1U);
+	atomic_u64_fetch_add_relaxed(&scan_pages, walked);
+
+	/* Without a counter only the walk is counted. */
+	ended = false;
+	if (timed)
+		ended = kern_rtc_read_counter(&finished, &frequency);
+	if (!ended || frequency == 0U)
+		return;
+
+	/* A count read on another processor may be behind the one at the start. */
+	if (finished < started)
+		return;
+
+	micros = (finished - started) * 1000000U / frequency;
+	atomic_u64_fetch_add_relaxed(&scan_total_us, micros);
+	longest = atomic_u64_load_acquire(&scan_longest_us);
+	if (micros > longest)
+		atomic_u64_store_release(&scan_longest_us, micros);
 }
 
 /* Reports the protection a mapping should carry, read-only when copy-on-write. */
@@ -1210,6 +1301,15 @@ swap_out_backing_owned(
 
 		if (error != ENOSPC)
 			stats.io_errors++;
+
+		/*
+		 * A page that could not be written goes to the newest end, so
+		 * that the next reclaim takes another one.
+		 */
+		if (backing->queue_kind == VM_QUEUE_RECLAIM) {
+			vm_reclaim_queue_remove(backing);
+			vm_reclaim_queue_insert(backing);
+		}
 
 		mutex_unlock(&reclaim_lock);
 		vm_metadata_leave();

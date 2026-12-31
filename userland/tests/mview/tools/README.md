@@ -1,5 +1,45 @@
 # mview build-host tools
 
+## glb2mview.py
+
+Converts a binary glTF 2.0 (`.glb`) file into `model.txt` (`mview 1`),
+`rig.txt` (`mview-rig 2`), uncompressed PAM textures (`tex/*.pam`) and
+`provenance.json` as described in `../models/README.md`. It runs on the build
+host only using Python 3 standard library modules and Pillow; nothing it uses
+enters the OS image.
+
+```
+python3 userland/tests/mview/tools/glb2mview.py <file.glb> <model directory> \
+    [--max-texture-side 1024] [--date <YYYY-MM-DD>] [--keep-source]
+```
+
+Regenerating the committed `aurora` model (the exact command is also recorded
+in `models/aurora/provenance.json`):
+
+```
+python3 userland/tests/mview/tools/glb2mview.py \
+    userland/tests/mview/models/aurora/source/aurora_256.glb \
+    userland/tests/mview/models/aurora \
+    --max-texture-side 1024 --date 2026-12-29 --keep-source
+```
+
+What the converter does:
+
+- Parses the glTF 2.0 JSON and binary chunks, reads mesh positions, normals,
+  UVs, triangle indices, per-vertex `JOINTS_0` / `WEIGHTS_0`, materials
+  (`KHR_materials_unlit`, `alphaMode`, `alphaCutoff`, `doubleSided`,
+  `baseColorFactor`, `baseColorTexture`), embedded PNG textures, skin
+  hierarchies (in topological parent order with rest TRS and inverse bind
+  matrices) and all animation clips (`LINEAR` and `STEP` tracks for
+  translation, rotation and scale).
+- Computes the union axis-aligned bounding box across the bind pose and every
+  animation clip sample so the viewer's initial camera fit keeps the character
+  inside the viewport through every animation.
+- Decodes embedded textures to RGBA PAM (optionally downscaling with Pillow
+  LANCZOS if a side exceeds `--max-texture-side`) and writes `model.txt`,
+  `rig.txt`, `tex/*.pam` and `provenance.json` atomically. Repeated runs on the
+  same input produce byte-identical output.
+
 ## fbx2mview.py
 
 Converts a binary FBX 7.x file (7.4 32-bit and 7.5+ 64-bit record headers,
@@ -83,3 +123,41 @@ When `model.txt` already exists in the output directory, `fbx2rig.py` checks
 that every welded vertex line matches `model.txt` line for line before writing
 `rig.txt` atomically. Only bones referenced with nonzero weight are exported,
 and repeated runs produce byte-identical output.
+
+## mview2lite.py
+
+Builds a lightweight `mview 1` model, 2-bone `mview-rig 1` rig and downscaled
+PAM textures from an existing full model directory (`model.txt`, `rig.txt` and
+`tex/*.pam`). It runs on the build host using only Python 3 standard library
+modules and Pillow.
+
+```
+python3 userland/tests/mview/tools/mview2lite.py <source dir> <output dir> \
+    [--max-texture-side 512] [--max-bones 2] [--date <YYYY-MM-DD>]
+```
+
+Regenerating the committed `qs40-lite` model:
+
+```
+python3 userland/tests/mview/tools/mview2lite.py \
+    userland/tests/mview/models/qs40 \
+    userland/tests/mview/models/qs40-lite \
+    --max-texture-side 512 --max-bones 2 --date 2026-12-29
+```
+
+What the tool does:
+
+- Removes occluded geometry first: body skin hidden beneath clothing and
+  shoes, inner mouth geometry behind the closed lips, skull-facing inner hair
+  faces, and sub-pixel bag logo/zipper details while keeping stitched strap
+  plates intact.
+- Decimates each surface with a deterministic quadric error metric (QEM) that
+  preserves open boundaries, UV and material seams, face nose/mouth shading
+  normals, hair crown curvature and strand tips, shoe sole contact, and
+  animated joint edge loops (knees, elbows, wrists and shirt hem).
+- Compresses vertex skinning weights to at most two bones per vertex using
+  per-vertex least-squares fitting over the walk clip and reuses the source
+  clip's keyframe matrices verbatim for all referenced bones.
+- Shrinks any texture whose longer side exceeds 512 pixels (Pillow LANCZOS on
+  RGBA) and writes `model.txt`, `rig.txt`, `tex/*.pam` and `provenance.json`
+  atomically. Repeated runs produce byte-identical output.

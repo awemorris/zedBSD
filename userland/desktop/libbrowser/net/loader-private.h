@@ -20,6 +20,7 @@
 #include "net/net.h"
 #include "net/h2.h"
 #include "net/h2-message.h"
+#include "net/ws.h"
 #include "base/os-net.h"
 #include "base/os-system.h"
 #include "base/thread.h"
@@ -39,6 +40,12 @@
 
 /* The largest response a request reads, in bytes. */
 #define LOADER_MAX_RESPONSE	((size_t)256U * 1024U * 1024U)
+
+/*
+ * The most body bytes a request given away to be streamed (net_request_give) holds for its client to take, before the
+ * loader stops reading it until they are taken.
+ */
+#define LOADER_STREAM_WAIT	((size_t)64U * 1024U * 1024U)
 
 /* The bytes read from a connection at a time. */
 #define LOADER_CHUNK		16384U
@@ -124,6 +131,8 @@
 /*
  * A request's states.  LOADER_EXCHANGING is a request whose stream an
  * HTTP/2 connection (a link) carries: it has no socket of its own.
+ * LOADER_CHANNEL is a WebSocket whose opening the server accepted: its
+ * connection carries frames until it closes (loader-ws.c).
  */
 enum loader_state {
 	LOADER_READY,
@@ -134,6 +143,7 @@ enum loader_state {
 	LOADER_SENDING,
 	LOADER_RECEIVING,
 	LOADER_EXCHANGING,
+	LOADER_CHANNEL,
 	LOADER_ENDED
 };
 
@@ -332,6 +342,58 @@ struct loader_decode {
 };
 
 /*
+ * What a request that opens a WebSocket keeps (a request's channel; NULL
+ * for any other): the Origin it names, the subprotocols asked (NULL for
+ * none), the key of the handshake, whether the server accepted it (the
+ * client was told then), and, under the loader's lock, the news for the
+ * client, first to last, which its dispatch takes (net_request_take_socket).
+ * Then the frames: what is read of the server's (reader), what is to be
+ * written (the network thread's own urgent frames, a pong or the answer to a
+ * close, before those the client queued in out; wire is the one being
+ * written and wire_sent how much of it went), whether a close frame went
+ * (close_sent) and came (close_got, with its code, 0 for none, and reason),
+ * whether a close is waiting to be written (closing), asked: the client
+ * queued something since the network thread looked, and close_asked: a close
+ * among it.  news_bytes is how many bytes of messages the client has not
+ * taken yet, and paused: there are too many, so nothing is read until it
+ * takes them.  out, asked, close_asked, the news, news_bytes, paused and
+ * opened are under the loader's lock; the rest is
+ * the network thread's once the request is handed over, and read by the
+ * callback of the request's end.
+ */
+struct loader_socket {
+	char *origin;
+	char *protocols;
+	char key[25];
+	int opened;
+	struct net_socket_event *news;
+	struct net_socket_event *news_last;
+	struct ws_reader reader;
+	struct loader_socket_chunk *urgent;
+	struct loader_socket_chunk *wire;
+	size_t wire_sent;
+	int close_sent;
+	int close_got;
+	int closing;
+	int code;
+	struct wb_buffer reason;
+	struct loader_socket_chunk *out;
+	struct loader_socket_chunk *out_last;
+	int asked;
+	int close_asked;
+	size_t news_bytes;
+	int paused;
+};
+
+/* One frame on its way out: its bytes, how much of a message's payload it holds, and whether it is the close frame. */
+struct loader_socket_chunk {
+	struct loader_socket_chunk *next;
+	size_t payload;
+	int closes;
+	struct wb_buffer bytes;
+};
+
+/*
  * One request: its number, the URL it asks for now (after the redirects so
  * far), its state and connection (the addresses and the index of the one
  * tried now, the socket,
@@ -347,9 +409,9 @@ struct loader_decode {
  * the network thread through the loader's incoming list; from then on the
  * network thread alone runs it (the state, the connection, cancelled and
  * retired), until it hands it back through the completed list.  The
- * caller's thread alone reads delivered, dropped and uncounted (the
- * request does not count among its client's pending ones), and frees the
- * request.  asked_cancel is under the loader's lock.  queue_next links the
+ * caller's thread alone reads delivered, dropped, uncounted (the
+ * request does not count among its client's pending ones) and kept (it
+ * goes on when what made it goes), and frees the request.  asked_cancel is under the loader's lock.  queue_next links the
  * request in whichever of the incoming, ended and completed lists holds
  * it.  The client it belongs to, the navigation's epoch it was made in and
  * whether it is waited for are fixed when it is made; its links in the
@@ -412,11 +474,14 @@ struct loader_decode {
  * to wait for it.
  *
  * Of the response handed over in parts (net_loader_client_send_progress):
- * on_progress is the callback (NULL for none; fixed when it is made) and
+ * on_progress is the callback (NULL for none; fixed when it is made, and
+ * read by the network thread), teller the one the dispatch calls (the same
+ * until the request is given to another client, net_request_give) and
  * decode what the network thread keeps for it.  Under the loader's lock:
  * progress_queued says the request is on its client's progressed list
  * (linked by progress_next), given_head says the head is waiting (1) or was
- * taken (2) with given_status, given_headers, given_url and given_timing
+ * taken (2) with given_status, given_redirects, given_opener_policy_hops,
+ * given_origin_changes, given_headers, given_url and given_timing
  * (the request's times when the head was handed over), and given_bytes the
  * body bytes that came since the callback last took them.
  * Of the request's own body that went out: sent_told is how many bytes of it
@@ -431,6 +496,8 @@ struct net_request {
 	struct net_request *live_next;
 	uint64_t epoch;
 	int waited;
+	/* Its client's thread is in net_request_wait for it (the loader's lock); a client that refuses waits ends it too. */
+	int waiting;
 	int finished;
 	int aborted;
 	struct net_request *next;
@@ -443,6 +510,7 @@ struct net_request {
 	int delivered;
 	int dropped;
 	int uncounted;
+	int kept;
 	struct net_url url;
 	int redirects;
 	/* What each redirect's next URL is asked of before it is followed (net_send), and the URL one was refused at. */
@@ -492,11 +560,15 @@ struct net_request {
 	int mode;
 	int frame;
 	int scripted;
+	int worker;
+	int track;
 	/* Whether it waits for a place behind the others (net_send; the network thread clears it once urged), and whether its urge was asked (under lock). */
 	int speculative;
-	/* Whether an image waits for a place behind the other images (net_send; the network thread clears it once urged). */
-	int background;
 	int asked_urge;
+	/* How far behind the other images an image waits for a place (net_send; the network thread's), and what was asked since and whether anything was (under lock). */
+	int background;
+	int asked_background;
+	int asked_place;
 	/* The time on the loader's clock by which it ends (0: none): as asked (under lock), and the network thread's copy (net_request_expire). */
 	uint64_t asked_expiry;
 	uint64_t expiry;
@@ -541,11 +613,15 @@ struct net_request {
 	int heard;
 	int unkept;
 	net_request_progress on_progress;
+	net_request_progress teller;
 	struct loader_decode decode;
 	struct net_request *progress_next;
 	int progress_queued;
 	int given_head;
 	int given_status;
+	int given_redirects;
+	int given_opener_policy_hops;
+	int given_origin_changes;
 	struct wb_buffer given_headers;
 	struct wb_buffer given_url;
 	struct wb_buffer given_bytes;
@@ -553,6 +629,16 @@ struct net_request {
 	size_t sent_told;
 	size_t given_sent;
 	int given_sent_moved;
+	/*
+	 * A request given away to be streamed (streaming, under lock): what of its body is decoded is dropped from raw, the
+	 * end gives no body, and while its client has too much to take (paused, under lock) the network thread holds it back
+	 * (held, the network thread's).
+	 */
+	int streaming;
+	int paused;
+	int held;
+	/* The WebSocket it opens (NULL for any other request). */
+	struct loader_socket *channel;
 };
 
 /*
@@ -668,9 +754,14 @@ struct net_loader {
 	struct net_loader_client *clients;
 	size_t client_count;
 	int cancel_asked;
+	/* Whether a client queued something to write on a WebSocket, or asked for news it has left to be told again. */
+	int socket_asked;
+	int news_asked;
 	int urge_asked;
 	int expiry_asked;
 	int rung;
+	/* Whether a client took what a paused request held, for the network thread to read it on. */
+	int resume_asked;
 	int stopping;
 	struct wb_os_waker *control;
 	struct net_loader_client own;
@@ -692,6 +783,7 @@ struct net_loader {
  *   ended, or started again at a redirect's Location); 0, EAGAIN (started
  *   again), or why it failed (the caller ends the request).
  * loader_end: ends a request with an outcome and hands it back.
+ * loader_poke: wakes the network thread from its wait (any thread calls it).
  * loader_prepare: makes a request's text and clears what it read.
  * loader_method_safe: whether a request is a GET or a HEAD, which asks the
  *   server to change nothing and does no harm sent twice.
@@ -703,10 +795,14 @@ struct net_loader {
  *   their order, until one has to wait again.
  */
 uint64_t loader_clock(void);
+int loader_lines_next(const char **cursor, const char *name, size_t name_length, const char **value, size_t *length);
+int loader_lines_token(const char *lines, const char *name, const char *token);
+int loader_start(struct net_loader_client *client, const char *url, int kind, const struct net_send *send, int waited, net_request_done done, net_request_progress progress, void *context, const struct net_socket_open *channel, struct net_request **request);
 int loader_begin(struct net_request *request);
 void loader_heard(struct net_request *request, const unsigned char *raw, size_t length);
 int loader_finish(struct net_request *request);
 void loader_end(struct net_request *request, int error);
+void loader_poke(struct net_loader *loader);
 int loader_prepare(struct net_request *request);
 int loader_method_safe(const struct net_request *request);
 void loader_wait(struct net_request *request, int counted);
@@ -731,9 +827,31 @@ void loader_release_waiters(struct net_loader *loader, const char *key);
  * loader_progress_release: lets go of what a request keeps for it.
  */
 int loader_progress(struct net_request *request, size_t body_start);
+void loader_progress_queue(struct net_request *request, struct net_loader_client *client);
 void loader_progress_sent(struct net_request *request, size_t sent);
 int loader_progress_reset(struct net_request *request);
 void loader_progress_release(struct net_request *request);
+
+/*
+ * What loader-ws.c does for loader.c (the network thread calls them; the
+ * channel is the request's).
+ *
+ * loader_ws_open: makes the channel of a new request, with the key of its
+ *   handshake; 0 or why not.
+ * loader_ws_prepare: writes the request that opens the WebSocket.
+ * loader_ws_answer: judges the head of the server's answer; 0 (the
+ *   connection carries frames from now on) or why the opening failed, told
+ *   in the request's reason.
+ * loader_ws_step: moves the frames of an open WebSocket on.
+ * loader_ws_leave: says goodbye on an open one that is about to be closed.
+ * loader_ws_release: lets go of the channel.
+ */
+int loader_ws_open(struct net_request *request, const struct net_socket_open *open);
+int loader_ws_prepare(struct net_request *request, struct wb_buffer *out);
+int loader_ws_answer(struct net_request *request);
+int loader_ws_step(struct net_request *request);
+void loader_ws_leave(struct net_request *request);
+void loader_ws_release(struct net_request *request);
 
 /*
  * What loader-h2.c does for loader.c (the network thread calls them).
@@ -787,6 +905,7 @@ size_t loader_h2_links(const struct net_loader *loader, const char *key);
 int loader_h2_promote(struct net_request *request);
 int loader_h2_attach(struct net_request *request, struct loader_link *link);
 void loader_h2_detach(struct net_request *request, int cancel);
+void loader_h2_unpause(struct net_request *request);
 void loader_h2_reprioritize(struct net_request *request);
 size_t loader_h2_gather(struct net_loader *loader, size_t count, int *cut);
 void loader_h2_resume(struct net_loader *loader);

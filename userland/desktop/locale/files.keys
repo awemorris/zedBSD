@@ -1,4 +1,4 @@
-# Files' texts that reach kl_tr through a variable (mk/tools/tr.py reads this with the source, WS158 p004).
+# Files' texts that reach kl_tr through a variable (mk/tools/tr.py reads this with the source).
 # The sidebar's places (places.c places_folders and places_add), drawn with kl_tr(place->label).
 msg	Today
 msg	Home
@@ -15,3 +15,276 @@ msg	Computer
 msg	Favorites
 msg	Locations
 msg	Devices
+msg	Cloud
+msg	Servers
+# Cloud synchronization labels.
+msg	Not on this computer yet
+msg	Syncing
+msg	Could not be synced
+msg	This file is not on this computer yet. Opening it will download it from the cloud.
+msg	Download Now
+msg	Could not download this file.
+msg	Cloud documents cannot be moved. Open them from the cloud website.
+# The months of the lists' times (ui-list.c fm_time_text), drawn with kl_trc("month", months[month]).
+ctx	month	Jan
+ctx	month	Feb
+ctx	month	Mar
+ctx	month	Apr
+ctx	month	May
+ctx	month	Jun
+ctx	month	Jul
+ctx	month	Aug
+ctx	month	Sep
+ctx	month	Oct
+ctx	month	Nov
+ctx	month	Dec
+# The status pill's messages (fm_ui_message, actions_error), drawn with kl_tr.
+msg	Nothing to paste
+msg	The trash is empty
+msg	Already in the Trash
+msg	Path is too long
+msg	That name can't be used
+msg	Name is too long
+msg	Nothing to undo or redo
+msg	Can't do that: the items were moved or deleted, or their places are taken
+msg	Too many operations at once; wait for one to finish
+msg	Answer the question first
+msg	These items are already being moved
+msg	It is already in the sidebar
+msg	The recent list could not be cleared
+msg	Recents cleared
+msg	A new window can't be opened.
+msg	Devices are not available on this desktop.
+msg	Another device is being mounted or ejected.
+msg	The device could not be asked for.
+msg	Only the user of this session can mount the device.
+msg	The device could not be mounted.
+msg	The device can be taken out safely.
+msg	Some data could not be written to the device. Check the files on it, then eject it again.
+msg	The device could not be ejected.
+msg	The items could not be moved
+msg	Couldn't clean up the desktop
+msg	Couldn't change the sidebar
+msg	Select an item to get its information.
+msg	The checksum can't be computed.
+msg	Couldn't change the default app.
+msg	A window holds at most 8 tabs.
+msg	There is not enough memory for a new tab.
+msg	Couldn't use the clipboard
+msg	There is no trash
+msg	Couldn't make a folder
+msg	Couldn't rename
+msg	Couldn't redo
+msg	Couldn't undo
+msg	Couldn't merge
+# What a task could not do, before the item's name (actions.c actions_failed_words).
+msg	Couldn't copy
+msg	Couldn't move
+msg	Couldn't trash
+msg	Couldn't restore
+msg	Couldn't delete
+msg	Couldn't duplicate
+msg	Couldn't link
+msg	Couldn't task
+# The buttons of the questions (ui-overlay.c overlay_button) and the running operations' verbs.
+msg	Cancel
+msg	Merge
+msg	Keep Both
+msg	Skip
+msg	Replace
+msg	Mount
+msg	Copying
+msg	Moving
+msg	Moving to the Trash
+msg	Putting back
+msg	Deleting
+msg	Duplicating
+msg	Linking
+# The menus (menu.c menu_items and the columns) and the context menus (ui-context.c), given to the compositor with kl_tr.
+msg	File
+msg	New Window
+msg	New Tab
+msg	New Folder
+msg	Open
+msg	Open With
+msg	Always Open With
+msg	Get Info
+msg	Move to Trash
+msg	Close Tab
+msg	Close Window
+msg	Edit
+msg	Undo
+msg	Redo
+msg	Cut
+msg	Copy
+msg	Paste
+msg	Duplicate
+msg	Select All
+msg	Rename
+msg	View
+msg	Icons
+msg	List
+msg	Columns
+msg	Gallery
+msg	Sort By
+msg	List Columns
+msg	Show Sidebar
+msg	Show Preview
+msg	Show Hidden Files
+msg	Go
+msg	Back
+msg	Forward
+msg	Enclosing Folder
+msg	Network
+msg	Go to Location...
+msg	Find
+msg	Window
+msg	Minimize
+msg	Zoom
+msg	Previous Tab
+msg	Next Tab
+msg	Help
+msg	File Manager Help
+msg	Keyboard Shortcuts
+msg	About Files
+msg	Changed
+msg	Use System Default
+msg	as Icons
+msg	as List
+msg	Change Wallpaper…
+msg	Clean Up
+msg	Copy Here
+msg	Move Here
+msg	Link Here
+msg	Delete Immediately
+msg	Empty Trash
+msg	Move To
+msg	Open in New Tab
+msg	Open in New Window
+msg	Put Back
+msg	Remove from Sidebar
+msg	Set as Wallpaper
+msg	Show Desktop in Files
+msg	Show in Files
+# The information card's and the preview's rows (ui-info.c info_add, ui-preview.c preview_row), drawn with kl_tr(label).
+msg	Where
+msg	MIME type
+msg	Can't read
+msg	Contains
+msg	Created
+msg	Modified
+msg	Accessed
+msg	Group
+msg	Permissions
+msg	Links
+msg	Link to
+msg	Attributes
+# The kinds of files (mime.c), drawn with kl_tr(mime->kind).
+msg	Folder
+msg	Document
+msg	Program
+msg	Plain Text
+msg	Script
+msg	Log
+msg	Assembly Source
+msg	Shell Script
+msg	GLSL Shader
+msg	Vertex Shader
+msg	Fragment Shader
+msg	Design
+msg	Disk Image
+msg	Text Document
+msg	Spreadsheet
+msg	Presentation
+msg	Web link
+msg	PNG Image
+msg	JPEG Image
+msg	GIF Image
+msg	PPM Image
+msg	BMP Image
+msg	WebP Image
+msg	SVG Image
+msg	PGM Image
+msg	MP3 Audio
+msg	WAVE Audio
+msg	FLAC Audio
+msg	Ogg Audio
+msg	AAC Audio
+msg	MPEG-4 Movie
+msg	Matroska Movie
+msg	QuickTime Movie
+msg	WebM Movie
+msg	AVI Movie
+msg	MPEG-TS Movie
+msg	Ogg Movie
+msg	ZIP Archive
+msg	Gzip Archive
+msg	XZ Archive
+msg	Tar Archive
+msg	Bzip2 Archive
+msg	Zstandard Archive
+msg	PDF Document
+msg	CSV Document
+msg	HTML Document
+msg	Word Document
+msg	C Source
+msg	C++ Source
+msg	Rust Source
+msg	Go Source
+msg	Java Source
+msg	C Header
+msg	C++ Header
+msg	Python Script
+msg	NoctLang Script
+msg	TrueType Font
+msg	OpenType Font
+msg	7-Zip Archive
+msg	3D Model
+# the help, the titlebar, the headings, the apps in Open With (open-with.c) and the reasons of failures
+msg	Files shows the folders of this computer and what they hold.
+msg	Today is a dashboard: your folders, and the files you opened last; Home is your home folder.
+msg	The sidebar leads to your favorite folders and the trash.
+msg	Double-click a folder to open it, a file to open it with its application.
+msg	Space shows a file large (Quick Look); Get Info shows everything about it, its owner and permissions, its attributes and its checksum.
+msg	Deleted items go to the Trash, from which they can be put back.
+msg	Almost everything can be undone with Undo in the Edit menu.
+msg	Type in the search field to find items by name, kind (kind:image) or extension (.png).
+msg	New window
+msg	New tab, close tab
+msg	Next tab, previous tab
+msg	New folder
+msg	Go to a location
+msg	Copy, cut, paste
+msg	Undo, redo
+msg	Move to the Trash, delete for good
+msg	Quick Look
+msg	Enclosing folder
+msg	Icons, list
+msg	Show hidden files
+msg	Show the preview
+msg	The file manager of {1}.
+msg	Zlib license
+msg	Run in Terminal
+msg	PDF Viewer
+msg	Image Viewer
+msg	Video Player
+msg	Browser
+msg	Text Editor
+msg	Terminal (less)
+msg	Terminal (ed)
+msg	Preview
+msg	Operations
+msg	Clear Recents
+msg	This Folder
+msg	Projects
+msg	No such file or directory
+msg	Permission denied
+msg	No space left on device
+msg	Read-only file system
+msg	Device or resource busy
+msg	Input/output error
+msg	File exists
+msg	Is a directory
+msg	Operation not permitted
+msg	Cannot allocate memory
+msg	Delete and Replace

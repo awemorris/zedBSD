@@ -55,8 +55,6 @@
 #include "userland/desktop/libmedia/media.h"
 #include "userland/desktop/portable.h"
 
-#include <uapi/gpu.h>
-
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -81,7 +79,7 @@ struct browser_video_picture {
 	struct media_frame *frame;
 	struct media_gpu_picture gpu;
 	struct media_gpu_scanout scanout;
-	struct gpu_image_descriptor image;
+	struct media_gpu_description image;
 };
 
 /*
@@ -427,6 +425,12 @@ view_video_picture_new(
 	    media_frame_gpu_scanout(frame, &picture->scanout) != 0 ||
 	    media_frame_gpu_scanout_image(frame, &picture->image) != 0 ||
 	    picture->scanout.scanout_fd < 0) {
+		free(picture);
+		return NULL;
+	}
+
+	/* A turned picture is not shown in a layer: the compositor would show its samples as they are stored. */
+	if (picture->gpu.turn != 0U) {
 		free(picture);
 		return NULL;
 	}
@@ -935,6 +939,7 @@ view_video_cpu_planes(
 	planes->height = found.height;
 	planes->full_range = found.full_range;
 	planes->serial = cpu->serial;
+	planes->turn = found.turn;
 
 	/* The colour matrix in the renderers' numbers. */
 	switch (found.colour) {
@@ -1722,8 +1727,8 @@ browser_video_picture_scanout(
 	/* What the picture's image is. */
 	memset(scanout, 0, sizeof(*scanout));
 	scanout->fd = picture->scanout.scanout_fd;
-	scanout->description = &picture->image;
-	scanout->description_size = sizeof(picture->image);
+	scanout->description = picture->image.data;
+	scanout->description_size = picture->image.size;
 	scanout->image_width = picture->gpu.image_width;
 	scanout->image_height = picture->gpu.image_height;
 	scanout->x = picture->gpu.x;

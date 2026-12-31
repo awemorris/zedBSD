@@ -6,19 +6,20 @@
  */
 
 /*
- * Splitting a reading into segments, and each segment's candidates
- * (plan/ws095/design.md section 7.2).
+ * Splitting a reading into segments, and each segment's candidates.
  *
  * A segment is a word and the particles after it: a noun from a
  * dictionary, a verb or an adjective with its okurigana (ja-inflect.c),
- * する or 来る, a noun with する, a run of kana no dictionary knows, or a
- * run of literals.  The split is found by dynamic programming from left to
- * right, comparing the costs of the ways to reach each place in this
- * order: the fewest kana no dictionary knows and one-kana nouns counted
- * together (い 胃 and き 木 would otherwise swallow kana), then the fewest
- * segments, then the most kana in everyday words (the user's, the engine's
- * own and the supplement's) and particles together, then the most kana read
- * as particles, then the most kana found in a dictionary.
+ * する or 来る, a noun with する, an honorific word made by rule of お or ご
+ * and a verb's continuative or a noun (お聞かせください, ご確認いただく), a
+ * run of kana no dictionary knows, or a run of literals.  The split is
+ * found by dynamic programming from left to right, comparing the costs of
+ * the ways to reach each place in this order: the fewest kana no dictionary
+ * knows and one-kana nouns counted together (い 胃 and き 木 would otherwise
+ * swallow kana), then the fewest segments, then the most kana in everyday
+ * words (the user's, the engine's own and the supplement's) and particles
+ * together, then the most kana read as particles, then the most kana found
+ * in a dictionary.
  */
 
 #include "ja.h"
@@ -28,6 +29,10 @@
 
 /* The letters a verb's or an adjective's headword can end with. */
 #define SEGMENT_CONSONANTS	"abdeghijkmnoprstuwyz"
+
+/* The honorifics: お before a verb or a noun, ご before a noun. */
+#define SEGMENT_HONORIFIC_O	0x304aU
+#define SEGMENT_HONORIFIC_GO	0x3054U
 
 /*
  * A word the dictionaries lack or get wrong that the engine always knows.
@@ -63,6 +68,35 @@ struct segment_item {
 };
 
 /*
+ * One search for the honorific words that start at a unit: the
+ * dictionaries without the user's words, the one whose entries are walked,
+ * and where the results go.  ends, when not NULL, is marked at every end a
+ * word reaches; segment, when not NULL, takes the candidates of the segment
+ * that ends at end and whose word ends at core_end.
+ */
+struct segment_honorific {
+	const struct ja_lexicon *lexicon;
+	const struct ja_text *text;
+	size_t number;
+	size_t start;
+	size_t core_end;
+	size_t end;
+	bool *ends;
+	struct ja_segment *segment;
+};
+
+/*
+ * The beginnings of the writings of the things counted: a noun after ご that
+ * can be written with one of them (ご十, ご週間) is a number, not an
+ * honorific.
+ */
+static const char *const segment_counters[] = {
+	"時", "週", "番", "枚", "十", "百", "千", "億", "歳", "秒", "万円", "年間", "年生", "年目", "日間",
+	"分間", "人前", "人目", "人分", "回目", "本目", "度目", "か月", "カ月", "ヶ月", "箇月",
+	NULL
+};
+
+/*
  * The words the engine knows without a dictionary.
  */
 static const struct segment_builtin segment_builtins[] = {
@@ -87,6 +121,13 @@ static void segment_add_dict_nouns(const struct ja_dict *dict, const char *key, 
 static void segment_add_dict_verbs(const struct ja_lexicon *lexicon, const struct ja_dict *dict, const struct ja_text *text, size_t start, size_t core_end, size_t end, struct ja_segment *segment);
 static void segment_add_conjugated_entry(const struct ja_lexicon *lexicon, const struct ja_dict_entry *entry, const struct ja_text *text, const char *key, size_t stem_length, size_t stem_end, size_t core_end, size_t end, struct ja_segment *segment);
 static void segment_add_dict_suru(const struct ja_dict *dict, const struct ja_text *text, size_t start, size_t core_end, size_t end, struct ja_segment *segment);
+static void segment_honorifics(const struct segment_honorific *search);
+static void segment_add_honorific_entry(const struct segment_honorific *search, const struct ja_dict_entry *entry, const char *key, size_t key_length, size_t reading_end);
+static void segment_add_honorific(const struct segment_honorific *search, const char *word, size_t word_length, size_t reading_end, size_t stem);
+static bool segment_join_honorific(const struct segment_honorific *search, const char *word, size_t word_length, size_t reading_end, size_t end, char *out, size_t out_size, size_t *length);
+static bool segment_has_writing(const struct ja_lexicon *lexicon, const char *key, size_t length, const char *writing, size_t writing_length);
+static bool segment_counts(const struct ja_lexicon *lexicon, const char *key, size_t length);
+static bool segment_is_counter(const char *word, size_t length);
 static void segment_add_entry(const struct ja_dict_entry *entry, const char *suffix, size_t suffix_length, struct ja_segment *segment);
 static void segment_add_joined(struct ja_segment *segment, const char *word, size_t word_length, const char *suffix, size_t suffix_length);
 static void segment_add_tier(const struct ja_lexicon *lexicon, const struct ja_text *text, size_t start, size_t core_end, size_t end, size_t tier, struct ja_segment *segment);
@@ -595,7 +636,7 @@ segment_entry_ends(
 	bool *ends)
 {
 	enum ja_conjugation conjugation;
-	bool named[JA_CONJUGATION_ADJECTIVE + 1];
+	bool named[JA_CONJUGATION_SURU + 1];
 	const char *word;
 	size_t word_length;
 	size_t position;
@@ -621,7 +662,7 @@ segment_entry_ends(
 	}
 
 	/* Each conjugation named takes its own rules. */
-	for (kind = JA_CONJUGATION_GODAN; kind <= JA_CONJUGATION_ADJECTIVE; kind++) {
+	for (kind = JA_CONJUGATION_GODAN; kind <= JA_CONJUGATION_SURU; kind++) {
 		/* A conjugation no candidate names adds no okurigana. */
 		if (named[kind])
 			ja_inflect_conjugated_ends(text, stem_end, key[stem_length], (enum ja_conjugation)kind, ends);
@@ -904,6 +945,8 @@ segment_cores(
 	bool *valid)
 {
 	struct segment_item item;
+	struct segment_honorific honorific;
+	struct ja_lexicon dictionaries;
 	bool ends[JA_UNITS_MAX + 1U];
 	bool everyday_ends[JA_UNITS_MAX + 1U];
 	char key[JA_HEADWORD_MAX * 4U + 2U];
@@ -953,6 +996,32 @@ segment_cores(
 	ja_inflect_suru_ends(text, start, ends);
 	ja_inflect_kuru_ends(text, start, ends);
 	ja_inflect_kana_verb_ends(text, start, ends);
+	for (end = start + 1U; end <= run_end; end++) {
+		if (!ends[end])
+			continue;
+
+		item.unknown = 0;
+		item.single = 0;
+		item.everyday = (unsigned int)(end - start);
+		item.dictionary = (unsigned int)(end - start);
+		segment_item_better(&cores[end], &valid[end], &item);
+	}
+
+	/* The honorific words of every dictionary; the user's words are not looked in. */
+	dictionaries = *lexicon;
+	dictionaries.user = NULL;
+	memset(ends, 0, sizeof(ends));
+	memset(&honorific, 0, sizeof(honorific));
+	honorific.lexicon = &dictionaries;
+	honorific.text = text;
+	honorific.start = start;
+	honorific.ends = ends;
+	for (i = 0; i < lexicon->dict_count; i++) {
+		honorific.number = i;
+		segment_honorifics(&honorific);
+	}
+
+	/* An honorific word is an everyday one, whichever dictionary has the word inside it. */
 	for (end = start + 1U; end <= run_end; end++) {
 		if (!ends[end])
 			continue;
@@ -1152,8 +1221,8 @@ segment_add_joined(
  * ありません, します) just before the last one, the system dictionary, so that the
  * supplement's words come before them and the system dictionary's after.
  * A dictionary's words are a noun that is the whole word, a verb or an
- * adjective whose okurigana ends it (the longest stem first), and a noun
- * with a form of する.
+ * adjective whose okurigana ends it (the longest stem first), an honorific
+ * word made with one of its words, and a noun with a form of する.
  */
 static void
 segment_add_tier(
@@ -1166,6 +1235,8 @@ segment_add_tier(
 	struct ja_segment *segment)
 {
 	struct ja_lexicon learned_only;
+	struct ja_lexicon dictionaries;
+	struct segment_honorific honorific;
 	bool ends[JA_UNITS_MAX + 1U];
 	const char *start_bytes;
 	const char *after_word;
@@ -1174,6 +1245,7 @@ segment_add_tier(
 	size_t after_length;
 	size_t kana_stem;
 	size_t kana_tier;
+	size_t number;
 	bool short_enough;
 
 	start_bytes = text->bytes + text->offsets[start];
@@ -1228,18 +1300,34 @@ segment_add_tier(
 
 	/* The dictionaries before the last are the sources before the kana verbs; the last one comes after them. */
 	if (tier < kana_tier) {
-		dict = lexicon->dicts[tier - 1U];
+		number = tier - 1U;
 	} else if (tier == kana_tier + 1U && lexicon->dict_count > 0U) {
-		dict = lexicon->dicts[lexicon->dict_count - 1U];
+		number = lexicon->dict_count - 1U;
 	} else {
 		return;
 	}
+
+	dict = lexicon->dicts[number];
 
 	/* The dictionary's words. */
 	if (short_enough)
 		segment_add_dict_nouns(dict, start_bytes, word_length, after_word, after_length, segment);
 
 	segment_add_dict_verbs(lexicon, dict, text, start, core_end, end, segment);
+
+	/* The honorific words made with this dictionary's words. */
+	dictionaries = *lexicon;
+	dictionaries.user = NULL;
+	memset(&honorific, 0, sizeof(honorific));
+	honorific.lexicon = &dictionaries;
+	honorific.text = text;
+	honorific.number = number;
+	honorific.start = start;
+	honorific.core_end = core_end;
+	honorific.end = end;
+	honorific.segment = segment;
+	segment_honorifics(&honorific);
+
 	segment_add_dict_suru(dict, text, start, core_end, end, segment);
 }
 
@@ -1356,6 +1444,332 @@ segment_add_dict_suru(
 		segment_add_dict_nouns(dict, text->bytes + text->offsets[start], text->offsets[noun_end] - text->offsets[start],
 				       text->bytes + text->offsets[noun_end], text->offsets[end] - text->offsets[noun_end], segment);
 	}
+}
+
+/*
+ * Looks for the honorific words that start at the search's unit: お before a
+ * verb's continuative or a noun, ご before a noun, with the words of one
+ * dictionary.
+ */
+static void
+segment_honorifics(
+	const struct segment_honorific *search)
+{
+	const struct ja_text *text;
+	const struct ja_dict *dict;
+	const struct ja_dict_entry *entry;
+	char key[JA_HEADWORD_MAX * 4U + 2U];
+	size_t inner;
+	size_t length;
+	size_t key_length;
+	size_t i;
+	uint32_t first;
+
+	text = search->text;
+	first = segment_code_at(text, search->start);
+	if (first != SEGMENT_HONORIFIC_O && first != SEGMENT_HONORIFIC_GO)
+		return;
+
+	/* Each reading after the honorific that a headword can hold. */
+	dict = search->lexicon->dicts[search->number];
+	inner = search->start + 1U;
+	for (length = 1; length <= JA_HEADWORD_MAX && inner + length <= text->unit_count; length++) {
+		if (!text->kana[inner + length - 1U])
+			break;
+
+		key_length = text->offsets[inner + length] - text->offsets[inner];
+		memcpy(key, text->bytes + text->offsets[inner], key_length);
+
+		/* ご goes before a noun alone, whose headword is the reading. */
+		if (first == SEGMENT_HONORIFIC_GO) {
+			entry = ja_dict_find(dict, key, key_length);
+			if (entry != NULL)
+				segment_add_honorific_entry(search, entry, key, key_length, inner + length);
+
+			continue;
+		}
+
+		/* お goes before a verb, whose headword ends with a letter. */
+		for (i = 0; SEGMENT_CONSONANTS[i] != '\0'; i++) {
+			key[key_length] = SEGMENT_CONSONANTS[i];
+			entry = ja_dict_find(dict, key, key_length + 1U);
+			if (entry != NULL)
+				segment_add_honorific_entry(search, entry, key, key_length + 1U, inner + length);
+		}
+	}
+}
+
+/*
+ * Makes the honorific words of one entry whose reading ends before
+ * reading_end: a verb's continuative after お, a noun of three kana or more
+ * after ご unless it counts something.
+ */
+static void
+segment_add_honorific_entry(
+	const struct segment_honorific *search,
+	const struct ja_dict_entry *entry,
+	const char *key,
+	size_t key_length,
+	size_t reading_end)
+{
+	const struct ja_text *text;
+	enum ja_conjugation conjugation;
+	const char *word;
+	bool stems[JA_UNITS_MAX + 3U];
+	size_t word_length;
+	size_t position;
+	size_t stem;
+	uint32_t first;
+	bool more;
+	bool counted;
+	bool kana;
+
+	text = search->text;
+	first = segment_code_at(text, search->start);
+	position = 0;
+	for (;;) {
+		more = ja_dict_next_conjugated(entry, &position, &word, &word_length, &conjugation);
+		if (!more)
+			break;
+
+		/* Where the word inside can end. */
+		memset(stems, 0, sizeof(stems));
+		if (first == SEGMENT_HONORIFIC_O) {
+			ja_inflect_continuative_ends(text, reading_end, key[key_length - 1U], conjugation, stems);
+		} else if (reading_end - search->start - 1U >= 3U) {
+			counted = segment_counts(search->lexicon, key, key_length);
+			if (!counted)
+				stems[reading_end] = true;
+		}
+
+		/* A word inside is two kana or more, and ends at most two units past the reading. */
+		for (stem = search->start + 3U; stem <= reading_end + 2U && stem <= text->unit_count; stem++) {
+			if (!stems[stem])
+				continue;
+
+			kana = segment_all_kana(text, search->start, stem);
+			if (!kana)
+				continue;
+
+			segment_add_honorific(search, word, word_length, reading_end, stem);
+		}
+	}
+}
+
+/*
+ * Takes one honorific word, whose word inside ends before stem: the ends
+ * what follows it reaches, and itself alone when it stands alone, unless a
+ * noun headword over the same kana keeps them.
+ */
+static void
+segment_add_honorific(
+	const struct segment_honorific *search,
+	const char *word,
+	size_t word_length,
+	size_t reading_end,
+	size_t stem)
+{
+	const struct ja_text *text;
+	const char *key;
+	bool forms[JA_UNITS_MAX + 1U];
+	char joined[IME_CANDIDATE_MAX];
+	size_t key_length;
+	size_t length;
+	size_t to;
+	uint32_t first;
+	uint32_t second;
+	bool noun;
+	bool built;
+	bool written;
+
+	text = search->text;
+	key = text->bytes + text->offsets[search->start];
+	key_length = text->offsets[stem] - text->offsets[search->start];
+	built = segment_join_honorific(search, word, word_length, reading_end, stem, joined, sizeof(joined), &length);
+	if (!built)
+		return;
+
+	/*
+	 * A noun headword over お or ご and the word keeps its writing (大人,
+	 * not お隣); only when it has this writing too do the forms that go on
+	 * stand beside it (お話しします, and お話を stays the noun's).
+	 */
+	noun = segment_has_noun(search->lexicon, key, key_length);
+	written = false;
+	if (noun)
+		written = segment_has_writing(search->lexicon, key, key_length, joined, length);
+
+	memset(forms, 0, sizeof(forms));
+	if (!noun || written)
+		ja_inflect_honorific_ends(text, stem, forms);
+
+	/*
+	 * A verb of a dictionary before the last one also stands alone (お送り),
+	 * except a short one after お that begins with お (お置き would take おお
+	 * apart).
+	 */
+	first = segment_code_at(text, search->start);
+	second = segment_code_at(text, search->start + 1U);
+	if (first == SEGMENT_HONORIFIC_O &&
+	    !noun &&
+	    search->number + 1U < search->lexicon->dict_count &&
+	    (stem > search->start + 3U || second != SEGMENT_HONORIFIC_O))
+		forms[stem] = true;
+
+	/* Each end the word reaches, and the candidate of the segment's word. */
+	for (to = stem; to <= text->unit_count; to++) {
+		if (!forms[to])
+			continue;
+
+		if (search->ends != NULL)
+			search->ends[to] = true;
+
+		if (search->segment == NULL || to != search->core_end)
+			continue;
+
+		built = segment_join_honorific(search, word, word_length, reading_end, search->end, joined, sizeof(joined), &length);
+		if (built)
+			(void)ja_segment_add_candidate(search->segment, joined, length);
+	}
+}
+
+/*
+ * Writes an honorific word: お or ご as typed, the dictionary's word, and
+ * what is typed from the end of its reading to end.  Returns false when it
+ * does not fit.
+ */
+static bool
+segment_join_honorific(
+	const struct segment_honorific *search,
+	const char *word,
+	size_t word_length,
+	size_t reading_end,
+	size_t end,
+	char *out,
+	size_t out_size,
+	size_t *length)
+{
+	const struct ja_text *text;
+	size_t lead;
+	size_t tail;
+
+	text = search->text;
+	lead = text->offsets[search->start + 1U] - text->offsets[search->start];
+	tail = text->offsets[end] - text->offsets[reading_end];
+	if (lead + word_length + tail >= out_size)
+		return false;
+
+	memcpy(out, text->bytes + text->offsets[search->start], lead);
+	memcpy(out + lead, word, word_length);
+	memcpy(out + lead + word_length, text->bytes + text->offsets[reading_end], tail);
+
+	/* Succeeded: the writing and its length. */
+	*length = lead + word_length + tail;
+	return true;
+}
+
+/*
+ * Tells whether a headword of some dictionary has a writing.
+ */
+static bool
+segment_has_writing(
+	const struct ja_lexicon *lexicon,
+	const char *key,
+	size_t length,
+	const char *writing,
+	size_t writing_length)
+{
+	const struct ja_dict_entry *entry;
+	const char *word;
+	size_t word_length;
+	size_t position;
+	size_t i;
+	bool more;
+	bool same;
+
+	for (i = 0; i < lexicon->dict_count; i++) {
+		entry = ja_dict_find(lexicon->dicts[i], key, length);
+		if (entry == NULL)
+			continue;
+
+		position = 0;
+		for (;;) {
+			more = ja_dict_next_candidate(entry, &position, &word, &word_length);
+			if (!more)
+				break;
+
+			same = ja_bytes_equal(word, word_length, writing, writing_length);
+			if (same)
+				return true;
+		}
+	}
+
+	/* No headword has it. */
+	return false;
+}
+
+/*
+ * Tells whether a noun headword can be written as a thing counted.
+ */
+static bool
+segment_counts(
+	const struct ja_lexicon *lexicon,
+	const char *key,
+	size_t length)
+{
+	const struct ja_dict_entry *entry;
+	const char *word;
+	size_t word_length;
+	size_t position;
+	size_t i;
+	bool more;
+	bool counter;
+
+	for (i = 0; i < lexicon->dict_count; i++) {
+		entry = ja_dict_find(lexicon->dicts[i], key, length);
+		if (entry == NULL)
+			continue;
+
+		position = 0;
+		for (;;) {
+			more = ja_dict_next_candidate(entry, &position, &word, &word_length);
+			if (!more)
+				break;
+
+			counter = segment_is_counter(word, word_length);
+			if (counter)
+				return true;
+		}
+	}
+
+	/* None of its writings counts anything. */
+	return false;
+}
+
+/*
+ * Tells whether a writing begins with a thing counted.
+ */
+static bool
+segment_is_counter(
+	const char *word,
+	size_t length)
+{
+	size_t counter_length;
+	size_t i;
+	bool same;
+
+	for (i = 0; segment_counters[i] != NULL; i++) {
+		counter_length = strlen(segment_counters[i]);
+		if (length < counter_length)
+			continue;
+
+		same = ja_bytes_equal(word, counter_length, segment_counters[i], counter_length);
+		if (same)
+			return true;
+	}
+
+	/* It counts nothing. */
+	return false;
 }
 
 /*

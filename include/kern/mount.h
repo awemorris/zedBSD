@@ -67,6 +67,14 @@ _Static_assert(KERN_MOUNT_PATH_MAX <= KERN_MOUNT_INFO_PATH_MAX,
 #define MOUNT_NOEXEC		0x00000010U
 #define MOUNT_PRIVATE_INTERNAL	0x00000002U
 #define FILESYSTEM_NODEV	0x00000001U
+
+/*
+ * What the sync of a stopped file system does while an unmount writes what is
+ * left of it: nothing on the disk, or the closed transaction's seal once more.
+ */
+#define UNMOUNT_LAST_QUIET	1
+#define UNMOUNT_LAST_JOURNAL	2
+
 /*
  * The inodes of the filesystem are the files themselves: each one stays in
  * memory for as long as its file exists and is never evicted, so it takes no
@@ -134,6 +142,12 @@ struct filesystem_type {
 	 * the file system's locks.  NULL when the file system cannot stop.
 	 */
 	void (*stop)(struct mount *, const char *reason, int error);
+	/*
+	 * Optional: 1 when the volume was mounted to be written and has stopped
+	 * taking writes; a read-only mount has not stopped.  The caller holds
+	 * none of the file system's locks.
+	 */
+	int (*stopped)(struct mount *);
 	int (*statvfs)(struct mount *, struct statvfs *);
 	int (*quotactl)(struct mount *, struct quota_control *);
 	int (*snapshotctl)(struct mount *, struct snapshot_control *);
@@ -144,8 +158,9 @@ struct filesystem_type {
 	int (*prepare_unmount)(struct mount *);
 	/*
 	 * Optional revoked-media preflight, before any destructive cache discard.
-	 * Caller closes admission and joins I/O owners. Must not mutate state or
-	 * issue backend I/O; NULL means revoked teardown is unsupported.
+	 * Caller closes admission and joins I/O owners. Must not issue backend
+	 * I/O, nor mutate state when it refuses: a refused mount is live again.
+	 * The commit follows at once. NULL means revoked teardown is unsupported.
 	 */
 	int (*prepare_unmount_revoked)(struct mount *);
 	/* No-fail/no-I/O commit after all owners pass preflight, before file close. */
@@ -235,9 +250,23 @@ struct mount {
 	/* What a shutdown charged the volume for failing writes; the preparing thread's alone. */
 	struct shutdown_limit m_shutdown;
 
+	/* An unmount has said that the volume stopped, so the next one goes on. */
+	int m_unmount_told;
+
+	/* What a stopped volume's sync does for the unmount that runs it (UNMOUNT_LAST_*), or 0. */
+	int m_unmount_last;
+
 	char m_label[32];		/* the source shown for a mount without a disk; empty shows what it showed before */
 	uid_t m_owner_uid;		/* who may unmount it besides the superuser */
 	unsigned m_owner_set;
+
+	/*
+	 * The registry generation of the last object a recorded mount sync
+	 * stopped on after spending its failing-file budget; 0 when the next
+	 * pass starts from the beginning.  Protected by the VM object
+	 * registry lock.
+	 */
+	uint64_t m_sync_resume;
 };
 
 /*
@@ -357,6 +386,9 @@ mount_is_private(
 int mount_sync_backend(struct mount *mountp);
 int mount_sync_buffer(struct mount *mountp, void *scratch, size_t capacity);
 
+/* Tells whether a mounted volume has stopped taking writes. */
+int mount_stopped(struct mount *mountp);
+
 int
 mount_sync(
 	struct mount *mountp);
@@ -404,7 +436,7 @@ mount(
 struct cwdinfo;
 int mount_context(struct cwdinfo *context, const char *type_name, const char *directory, int flags, void *data);
 int unmount_context(struct cwdinfo *context, const char *directory);
-int unmount_context_flags(struct cwdinfo *, const char *, int);
+int unmount_context_flags(struct cwdinfo *, const char *, int, const struct ucred *);
 
 int
 unmount(

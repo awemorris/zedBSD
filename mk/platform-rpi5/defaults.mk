@@ -19,6 +19,7 @@ CONFIG_DRIVER_LOOP                := y
 CONFIG_DRIVER_FS_UFS              := y
 CONFIG_DRIVER_FS_FAT              := y
 CONFIG_DRIVER_FS_OVERLAYFS        := y
+CONFIG_DRIVER_FS_USERFS           := y
 CONFIG_KERN_NET                   := y
 CONFIG_KERN_NET_IPV4              := y
 CONFIG_KERN_NET_IPV6              := y
@@ -157,8 +158,12 @@ CONFIG_USERLAND_PROGRAMS          += \
 	ls \
 	lsblk \
 	lscpu \
+	lsfd \
 	lsipc \
+	lsirq \
+	lslocks \
 	lsmem \
+	lsof \
 	lspci \
 	lsusb \
 	m4 \
@@ -192,6 +197,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	objcopy \
 	od \
 	passkey-fido2 \
+	passkey-tpm \
 	passkey \
 	passwd \
 	paste \
@@ -261,6 +267,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	unget \
 	uniq \
 	unlink \
+	unzip \
 	useradd \
 	userdel \
 	usermod \
@@ -281,7 +288,10 @@ CONFIG_USERLAND_PROGRAMS          += \
 	zcat \
 	accountd \
 	browser \
+	calculator \
 	calendar \
+	calendarsync \
+	cloudsync \
 	dispsink \
 	files \
 	imageview \
@@ -308,6 +318,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	libwayland \
 	libwoff \
 	mailer \
+	mailsync \
 	mediastorage \
 	monitor \
 	music \
@@ -319,6 +330,9 @@ CONFIG_USERLAND_PROGRAMS          += \
 	preview \
 	printd \
 	rdp \
+	recorder \
+	remotefiles \
+	remotefilesd \
 	sessiond \
 	settings \
 	terminal \

@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  Web Audio: an AudioContext before and after the user's first click (the test gives the click with --run --click, and
+  no BROWSER_AUTOPLAY).  The checks are grouped by what they test: g3 nothing plays before, g4 the promise of
+  resume() waits, g5 a resume() or a source's start() after the click runs a context, g6 a click alone does not, g7
+  start() does not run a context the page suspended, g8 close() rejects the promises that wait.  Prints WEBAUDIO PASS
+  name / WEBAUDIO FAIL name why, and WEBAUDIO DONE.
+-->
+<html><body>
+<p>Click to start the sound.</p>
+<script>
+function check(name, ok, why) {
+  if (ok) console.log('WEBAUDIO PASS ' + name);
+  else console.log('WEBAUDIO FAIL ' + name + ' ' + (why || ''));
+}
+function equal(name, got, expected) {
+  check(name, got === expected, 'got ' + got + ' expected ' + expected);
+}
+function sleep(ms) {
+  return new Promise(function (r) { setTimeout(r, ms); });
+}
+function source(c) {
+  var s = new ConstantSourceNode(c, {offset: 0.001});
+  s.connect(c.destination);
+  return s;
+}
+function track(promise) {
+  var told = {state: 'pending'};
+  promise.then(function () { told.state = 'resolved'; }, function (e) { told.state = e.name; });
+  return told;
+}
+
+var resumed = new AudioContext();
+var started = new AudioContext();
+var suspended = new AudioContext();
+var shut = new AudioContext();
+var clicked = new AudioContext();
+var waited = new AudioContext();
+var events = [];
+resumed.onstatechange = function () { events.push(resumed.state); };
+var first = track(resumed.resume());
+source(resumed).start();
+source(clicked).start();
+var beforeSuspend = track(suspended.suspend());
+var closedResume = track(shut.resume());
+var closing = track(shut.close());
+var waiting = track(waited.resume());
+
+async function before() {
+  await sleep(100);
+  equal('g3 state', resumed.state, 'suspended');
+  equal('g3 time', resumed.currentTime, 0);
+  equal('g3 heard', resumed.getOutputTimestamp().contextTime, 0);
+  equal('g3 no statechange', events.length, 0);
+  equal('g3 started source', clicked.state, 'suspended');
+  equal('g4 resume waits', first.state, 'pending');
+  equal('g8 closed resume', closedResume.state, 'InvalidStateError');
+  equal('g8 closed', closing.state, 'resolved');
+  equal('g7 suspend before', beforeSuspend.state, 'resolved');
+  console.log('WEBAUDIO READY');
+}
+before();
+
+document.addEventListener('click', async function () {
+  var second = track(resumed.resume());
+  source(started).start();
+  source(suspended).start();
+  source(waited).start();
+  await sleep(200);
+  equal('g5 resume', resumed.state, 'running');
+  equal('g5 first promise', first.state, 'resolved');
+  equal('g5 second promise', second.state, 'resolved');
+  equal('g5 statechange', events.join(), 'running');
+  equal('g5 start', started.state, 'running');
+  equal('g5 start resolves the waiting resume', waiting.state, 'resolved');
+  check('g5 time', resumed.currentTime > 0.05, 'time ' + resumed.currentTime);
+  equal('g6 a click alone', clicked.state, 'suspended');
+  equal('g6 time', clicked.currentTime, 0);
+  equal('g7 start after suspend', suspended.state, 'suspended');
+  equal('g7 time', suspended.currentTime, 0);
+  await resumed.close();
+  await started.close();
+  await suspended.close();
+  await clicked.close();
+  await waited.close();
+  console.log('WEBAUDIO DONE');
+});
+</script>
+</body></html>

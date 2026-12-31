@@ -108,6 +108,10 @@ The speed of the pointer, in percent.
 Number, 0 to 3, default 3 for the mouse and 2 for the touchpad.
 The level of the acceleration of the pointer: 0 none, 1 mild, 2 medium, 3 strong.
 .TP
+.B touchpad.scroll\-speed
+Number, 25 to 300, default 100.
+The speed of scrolling with two fingers on the touchpad, in percent.
+.TP
 .BR mouse.natural ", " touchpad.natural
 Switch, default 0 for the mouse and 1 for the touchpad.
 1 for scrolling in the natural direction.
@@ -144,6 +148,14 @@ it.
 .BR notify.allow.mailer ", " notify.allow.calendar ", " notify.allow.phone ", " notify.allow.browser
 Switch, default 1.
 Whether the notifications of the application are shown.
+.TP
+.B calendar.background
+Switch, default 1.
+1 keeps the synchronization of calendars running without an online account,
+so that the alarms of the events of this computer are told while Calendar is
+closed.
+Calendar sets it as it has alarms to come, and the synchronization sets it to 0
+when none is left.
 .TP
 .B phone.backend
 Number, 0 to 2, default 0.

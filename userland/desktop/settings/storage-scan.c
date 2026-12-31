@@ -6,7 +6,7 @@
  */
 
 /*
- * The Storage page's analysis of a folder's use (ws089-p023).
+ * The Storage page's analysis of a folder's use.
  *
  * The root's entries are read first: each folder becomes a group (beyond
  * SE_SCAN_GROUPS - 2 of them, "Other folders" takes the rest), and the

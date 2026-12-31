@@ -6,12 +6,12 @@
  */
 
 /*
- * The decoding add-in of the player (WS122 p004): FFmpeg's libavcodec,
- * libavutil and libswscale, when the system has them, opened with dlopen
- * and called through dlsym.  The player is built without FFmpeg's headers
- * (the 2026-10-05 user decisions: libavcodec is an add-in a dynamic link
- * may use when it is there; the add-in uses only the layout of the public
- * structures it touches and copies no code).
+ * The decoding add-in of the player: FFmpeg's libavcodec, libavutil and
+ * libswscale, when the system has them, opened with dlopen and called through
+ * dlsym.  The player is built without FFmpeg's headers:
+ * libavcodec is an add-in a dynamic link may use when it is there; the add-in
+ * uses only the layout of the public structures it touches and copies no
+ * code.
  *
  * What the add-in relies on, all of FFmpeg's public interface:
  *   - functions found by name with dlsym, their declarations written here
@@ -24,8 +24,7 @@
  *   - the first fields of AVPacket (pts, dts, data, size, flags) and of
  *     AVFrame (data, linesize, extended_data, width, height, nb_samples,
  *     format), whose layout is checked for each major version the add-in
- *     knows (plan/tools/media/host-layout.c compiles the check against
- *     each version's headers).  A major version not in add_versions is
+ *     knows (against each version's headers).  A major version not in add_versions is
  *     refused: playing then says the version is not supported.
  *
  * The decoders get no extradata (that is a field of the context): the
@@ -175,7 +174,8 @@ static const struct codec_name codec_names[] = {
 	{ MEDIA_CODEC_MP3, "mp3" },
 	{ MEDIA_CODEC_VORBIS, "vorbis" },
 	{ MEDIA_CODEC_THEORA, "theora" },
-	{ MEDIA_CODEC_MJPEG, "mjpeg" }
+	{ MEDIA_CODEC_MJPEG, "mjpeg" },
+	{ MEDIA_CODEC_FLAC, "flac" }
 };
 
 /*
@@ -236,8 +236,8 @@ const struct app_decoder_ops app_avcodec_ops = {
 
 /*
  * Loads the add-in once.  Returns 0 when it can decode, MEDIA_PROBLEM_MISSING
- * when libavcodec is not installed, MEDIA_PROBLEM_VERSION for a version it does
- * not know (addin_reason says more).
+ * when libavcodec is not installed, MEDIA_PROBLEM_VERSION for a version it
+ * does not know (addin_reason says more).
  */
 static int
 addin_load(void)
@@ -265,8 +265,8 @@ addin_reason(void)
 
 /*
  * Opens a decoder for a track.  Returns 0, MEDIA_PROBLEM_MISSING or
- * MEDIA_PROBLEM_VERSION (the add-in did not load), MEDIA_PROBLEM_FORMAT (no decoder
- * for the track's codec, or it would not open), or ENOMEM.
+ * MEDIA_PROBLEM_VERSION (the add-in did not load), MEDIA_PROBLEM_FORMAT (no
+ * decoder for the track's codec, or it would not open), or ENOMEM.
  */
 static int
 addin_open(
@@ -330,9 +330,11 @@ addin_open(
 		return ENOMEM;
 	}
 
-	/* Vorbis and Theora read their three headers from the extradata, which the stream does not repeat. */
+	/* Vorbis and Theora read their headers, and FLAC its STREAMINFO, from the extradata, which the stream does not repeat. */
 	needs_extradata = 0;
-	if (track->codec == MEDIA_CODEC_VORBIS || track->codec == MEDIA_CODEC_THEORA)
+	if (track->codec == MEDIA_CODEC_VORBIS ||
+	    track->codec == MEDIA_CODEC_THEORA ||
+	    track->codec == MEDIA_CODEC_FLAC)
 		needs_extradata = 1;
 	if (needs_extradata && track->private_size != 0) {
 		status = addin_extradata(decoder, found, track);
@@ -918,7 +920,7 @@ codec_find_all(void)
 	if (status == 0)
 		status = codec_find(codec.swscale, "sws_freeContext", &codec.sws_freeContext);
 
-	/* The codec parameters that carry a decoder's extradata (ws177-p031: Vorbis, Theora). */
+	/* The codec parameters that carry a decoder's extradata (Vorbis, Theora, FLAC). */
 	if (status == 0)
 		status = codec_find(codec.avcodec, "avcodec_parameters_alloc", &codec.avcodec_parameters_alloc);
 	if (status == 0)

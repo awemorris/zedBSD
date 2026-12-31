@@ -166,6 +166,24 @@ PAGES = {'/first': (full('first'), False), '/second': (full('second'), False), '
          '/tall': (full('tall', tall=True), True), '/other': (OTHER, False),
          '/a.html': (SHORT % {'name': 'a'}, False), '/b.html': (SHORT % {'name': 'b'}, False), '/k.html': (NUMBERED, False)}
 visits = {}
+posts = 0
+
+# The pages of the program's reload of a form's POST: the other site's cookie, the first site's form, and the answer, which
+# says what was sent and how many POSTs have arrived since the cookie was given.
+RSET = """<!DOCTYPE html><script>console.log('rset');</script>"""
+RFORM = """<!DOCTYPE html><meta charset="utf-8"><title>rform</title><form method="post" action="%(to)s"><input name="v" value="1"></form><script>
+console.log('rform');
+addEventListener('keydown', function (e) { if (e.key === 'o') document.forms[0].submit(); });
+</script>"""
+RPOSTED = """<!DOCTYPE html><meta charset="utf-8"><title>rposted</title><script>
+var kept = null;
+console.log('rposted %(sent)s n=%(count)d len=' + history.length + ' nav=' + performance.getEntriesByType('navigation')[0].type);
+addEventListener('keydown', function (e) {
+	if (e.key === 'm') kept = 'set';
+	if (e.key === 'c') console.log('kept ' + kept);
+	if (e.key === 'n') location.href = 'http://127.0.0.1:%(first)d/a.html';
+});
+</script>"""
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def answer(self, page, *headers):
@@ -187,18 +205,32 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.answer(POSTED % {'sent': sent, 'first': server.server_port}, ('Cache-Control', 'no-store'), *headers)
 
     def do_POST(self):
+        global posts
         body = self.rfile.read(int(self.headers.get('Content-Length', '0'))).decode()
-        if self.path.startswith('/posted'):
+        if self.path == '/rposted':
+            posts += 1
+            sent = '%s cookie=%s origin=%s referer=%s' % (body, self.headers.get('Cookie', '-'), self.headers.get('Origin', '-'), self.headers.get('Referer', '-'))
+            sent = sent.replace(str(server.server_port), 'A').replace(str(second.server_port), 'B')
+            self.answer(RPOSTED % {'sent': sent, 'count': posts, 'first': server.server_port}, ('Cache-Control', 'no-store'))
+        elif self.path.startswith('/posted'):
             self.posted(body, *([('Refresh', '0')] if self.path.endswith('refreshed') else []))
         else:
             self.send_error(404)
 
     def do_GET(self):
+        global posts
         path = self.path.split('?')[0]
         visits[path] = visits.get(path, 0) + 1
         if path == '/set':
             self.answer('<!DOCTYPE html><script>location.href = "http://127.0.0.1:%d/form";</script>' % server.server_port,
                 ('Set-Cookie', 'k=strict; SameSite=Strict; Path=/'))
+            return
+        if path == '/rset':
+            posts = 0
+            self.answer(RSET, ('Set-Cookie', 'k=strict; SameSite=Strict; Path=/'))
+            return
+        if path == '/rform':
+            self.answer(RFORM % {'to': 'http://localhost:%d/rposted' % second.server_port}, ('Cache-Control', 'no-store'))
             return
         if path == '/form':
             self.answer(FORM % {'to': 'http://localhost:%d/posted' % second.server_port}, ('Cache-Control', 'no-store'))
@@ -218,6 +250,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if path == '/twice' and visits[path] == 2:
                 page += EARLY % ''
             self.answer(page)
+            return
+        # A page with a frame of another site, which has an agent of its own in a view of its own threads.
+        if path == '/framed':
+            self.answer(full('first') + '<iframe src="http://localhost:%d/inner"></iframe>' % second.server_port)
+            return
+        if path == '/inner':
+            self.answer('<!DOCTYPE html><p>inner')
             return
         if path == '/reloader':
             self.answer(RELOADER)
@@ -273,7 +312,7 @@ restart_server() {
 start_server
 
 failed=0
-timeout 400 "$work/view-test" "http://127.0.0.1:$port" > "$work/view.out" 2>&1 || failed=1
+timeout 400 "$work/view-test" "http://127.0.0.1:$port" "http://localhost:$second" > "$work/view.out" 2>&1 || failed=1
 cat "$work/view.out"
 
 # Gives a page keys, one after the other, and compares what the pages say with the lines expected, with a server that has
@@ -301,6 +340,8 @@ check across n,p,alt+ArrowLeft,z,alt+ArrowLeft,z,alt+ArrowRight,z,alt+ArrowRight
 # The page before is left at its last entry; there is nothing before its first.
 check before p,n,alt+ArrowLeft,z,alt+ArrowLeft,z,alt+ArrowLeft,z,alt+ArrowRight,z,alt+ArrowRight,z "$read1,second script null - 3,first shown one ?one 3,first popstate null - 3,first popstate one ?one 3,second shown null - 3"
 
+# The frame of another site of a kept page loads again as the page is shown, which is no new step: Forward still goes on.
+check framed n,z,alt+ArrowLeft,z,alt+ArrowRight,z,alt+ArrowLeft,z "$read1,second script null - 2,first shown null - 2,second shown null - 2,first shown null - 2" /framed
 
 # A kept page left at its third entry is shown, then goes to the first.
 check go3_kept a,p,q,n,g,z,f,z "$read1,second script null - 4,first shown two ?two 4,first popstate zero - 4,first popstate one ?one 4"

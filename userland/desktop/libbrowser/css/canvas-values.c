@@ -143,7 +143,10 @@ css_canvas_color(
 {
 	struct wb_arena arena;
 	struct css_token *tokens;
+	struct css_token *extended;
 	size_t count;
+	size_t open;
+	size_t index;
 	uint32_t parsed;
 	int error;
 
@@ -157,6 +160,36 @@ css_canvas_color(
 	}
 	if (count > 0 && tokens[count - 1U].type == CSS_TOKEN_EOF)
 		count--;
+
+	/* Counts unclosed function and parenthesis openings so EOF closes them as CSS Syntax specifies. */
+	open = 0U;
+	for (index = 0U; index < count; index++) {
+		if (tokens[index].type == CSS_TOKEN_FUNCTION || tokens[index].type == CSS_TOKEN_OPEN_PAREN) {
+			open++;
+		} else if (tokens[index].type == CSS_TOKEN_CLOSE_PAREN && open > 0U) {
+			open--;
+		}
+	}
+
+	/* Appends closing parentheses for any functions or groups left open at the end of input. */
+	if (open > 0U) {
+		if (open > ((size_t)-1) - count || count + open > ((size_t)-1) / sizeof(*extended)) {
+			wb_arena_release(&arena);
+			return ENOMEM;
+		}
+		extended = wb_arena_alloc(&arena, (count + open) * sizeof(*extended));
+		if (extended == NULL) {
+			wb_arena_release(&arena);
+			return ENOMEM;
+		}
+		if (count > 0U)
+			memcpy(extended, tokens, count * sizeof(*extended));
+		memset(extended + count, 0, open * sizeof(*extended));
+		for (index = 0U; index < open; index++)
+			extended[count + index].type = CSS_TOKEN_CLOSE_PAREN;
+		tokens = extended;
+		count += open;
+	}
 
 	/* The tokens are one color or nothing. */
 	error = css_parse_color(tokens, count, &parsed);
@@ -487,8 +520,8 @@ canvas_font_size(
  * shorthand: [italic | oblique [angle]] [small-caps] [weight] [stretch] size
  * [/ line-height] family[, family...], with white space allowed around it.
  * The line height and the stretch a canvas does not use are read and
- * dropped (small-caps is kept in the reading but not drawn with).  relative is what an em of the size stands for (the canvas's
- * own font size), root what a rem stands for.
+ * dropped.  relative is what an em of the size stands for (the canvas's own
+ * font size), root what a rem stands for.
  *
  * Returns 0 with the font, or EINVAL for text that is not a font, or
  * ENOMEM.
@@ -523,11 +556,9 @@ css_canvas_font(
 	int faced;
 	int pieces;
 	int ignored;
-	int small_caps;
 	int error;
 
 	/* The text as tokens, without the end that every list has. */
-	small_caps = 0;
 	wb_arena_init(&arena, 0);
 	error = css_tokenize(&arena, units, length, &tokens, &count);
 	if (error != 0) {
@@ -576,7 +607,7 @@ css_canvas_font(
 				ignored = 1;
 		}
 		if (canvas_token_is(token, "small-caps"))
-			small_caps = 1;
+			made.small_caps = 1;
 		if (!ignored)
 			break;
 		index++;
@@ -608,7 +639,7 @@ css_canvas_font(
 	prefix[0] = '\0';
 	if (made.italic)
 		strcat(prefix, "italic ");
-	if (small_caps)
+	if (made.small_caps)
 		strcat(prefix, "small-caps ");
 	if (made.weight == 700)
 		strcat(prefix, "bold ");
@@ -629,6 +660,17 @@ css_canvas_font(
 				name_length--;
 			if (name_length == 0)
 				goto done;
+
+			/* Rejects unquoted single-identifier CSS-wide keywords and default as family names. */
+			if (!quoted && pieces == 1) {
+				if (canvas_name_is(name, name_length, "initial") ||
+				    canvas_name_is(name, name_length, "inherit") ||
+				    canvas_name_is(name, name_length, "unset") ||
+				    canvas_name_is(name, name_length, "revert") ||
+				    canvas_name_is(name, name_length, "revert-layer") ||
+				    canvas_name_is(name, name_length, "default"))
+					goto done;
+			}
 			canvas_font_family_add(&made, name, name_length, quoted, &faced, families, &used);
 			name_length = 0;
 			quoted = 0;
@@ -876,9 +918,11 @@ canvas_filter_pixels(
 		unit = canvas_units[CSS_CANVAS_UNIT_Q].pixels;
 		break;
 	case CSS_DUNIT_EM:
+	case CSS_DUNIT_IC:
 		unit = (double)em;
 		break;
 	case CSS_DUNIT_REM:
+	case CSS_DUNIT_RIC:
 		unit = (double)rem;
 		break;
 	case CSS_DUNIT_EX:
@@ -886,6 +930,7 @@ canvas_filter_pixels(
 		unit = (double)em * (double)CSS_FONT_EX_RATIO;
 		break;
 	case CSS_DUNIT_REX:
+	case CSS_DUNIT_RCH:
 		unit = (double)rem * (double)CSS_FONT_EX_RATIO;
 		break;
 	case CSS_DUNIT_CAP:

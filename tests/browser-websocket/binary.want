@@ -1,0 +1,13 @@
+TT arraybuffer = ArrayBuffer(1 2 3) ArrayBuffer(8 7) ArrayBuffer(5 6) ArrayBuffer(3 4) ArrayBuffer(97 98 255) "t" ArrayBuffer(2 1) ArrayBuffer() "1,2" ArrayBuffer()
+TT blob = Blob,2,""
+TT switched = ArrayBuffer
+TT buffered = 0,2,1002,1005,8001005,true,0
+TT fragments = open rs1 | message "aébc" rs1 | message [object Blob]3 rs1 | message "" rs1 | message [object Blob]0 rs1 | message "pong in" rs1 | close 1005,"",true rs3
+TT pong of fragments = ["fin1 rsv0 op10 masked 2 in", "close none "]
+TT byte by byte = open rs1 | message "€" rs1 | message [object Blob]200 rs1 | close 4000,"é",true rs3
+TT client of bytes = ["fin1 rsv0 op10 masked 2 xy", "close 4000 \u00e9"]
+TT big = 5000000 true
+TT many = true
+TT surrogate = a%uFFFDb
+TT surrogate sent = open rs1 | message "a�b" rs1 | close 1005,"",true rs3
+TT end = 1

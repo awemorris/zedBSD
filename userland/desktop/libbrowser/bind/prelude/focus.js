@@ -14,6 +14,7 @@
   var NODE_PARENT = g.Node ? UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Node.prototype, 'parentNode').get) : null;
   var NODE_KIND = g.Node ? UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Node.prototype, 'nodeType').get) : null;
   var ELEMENT_ATTRIBUTE = g.Element ? UNCURRY(g.Element.prototype.getAttribute) : null;
+  var DESIGN_MODE = g.Document ? UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Document.prototype, 'designMode').get) : null;
   // The state of the contenteditable attribute: 'true' (also the empty value), 'false', 'plaintext-only', or 'inherit'
   // (absent or any other value).  The keywords are matched in ASCII case-insensitively.
   function editableState(el) {
@@ -29,7 +30,7 @@
   }
   // Whether an HTML element is editable or an editing host: the nearest of it and its ancestors with a state of its own
   // decides, and the walk ends (not editable) at a parent that is not an HTML element (an SVG or MathML element, a
-  // shadow root, a fragment or the document).
+  // shadow root, a fragment or the document, which is editable as a whole in designMode).
   function isEditable(el) {
     var e, state;
     for (e = el; e && NODE_KIND(e) === 1 && ELEMENT_NAMESPACE(e) === EDIT_NS_HTML; e = NODE_PARENT(e)) {
@@ -37,12 +38,13 @@
       if (state === 'true' || state === 'plaintext-only') return true;
       if (state === 'false') return false;
     }
-    return false;
+    return !!e && NODE_KIND(e) === 9 && DESIGN_MODE(e) === 'on';
   }
   // An editing host that focus() takes: an HTML element that is made editable by its own attribute, inside no editable
-  // HTML parent (a host nested in an editable region is part of it, as in Chromium).
+  // HTML parent (a host nested in an editable region is part of it, as in Chromium).  In designMode it is the document's body.
   function isEditingHost(el) {
-    var state = editableState(el), p = NODE_PARENT(el);
+    var state = editableState(el), p = NODE_PARENT(el), top = p && NODE_PARENT(p);
+    if (top && NODE_KIND(top) === 9 && DESIGN_MODE(top) === 'on') return state !== 'false' && ELEMENT_LOCAL_NAME(el) === 'body';
     if (state !== 'true' && state !== 'plaintext-only') return false;
     return !(p && NODE_KIND(p) === 1 && ELEMENT_NAMESPACE(p) === EDIT_NS_HTML && isEditable(p));
   }

@@ -41,9 +41,39 @@
 #define I915_F32_32767		0x46fffe00U	/* 32767.0f */
 #define I915_F32_255_875	0x437fe000U	/* 255.875f */
 
+/*
+ * The fewest storage buffers of one stage, and the fewest colour targets,
+ * storage buffers and storage images together of one fragment shader, a
+ * device names: what a device of an unlisted generation, or none, names.
+ */
+#define I915_INSTANCE_STORAGE_BUFFERS		4U
+#define I915_INSTANCE_OUTPUT_RESOURCES		8U
+
 /* The sample counts an attachment may have: one, two or four (vk-image.c). */
 #define I915_INSTANCE_ATTACHMENT_SAMPLES \
 	(VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_2_BIT | VK_SAMPLE_COUNT_4_BIT)
+
+/*
+ * The numbers one graphics generation names for the storage buffers of one
+ * stage and for the output resources of a fragment shader: the numbers
+ * checked on that generation's hardware, which may be fewer than the
+ * compiler takes.
+ */
+struct i915_instance_reported {
+	unsigned graphics_ver;
+	uint32_t storage_buffers;
+	uint32_t output_resources;
+};
+
+/*
+ * A row for each graphics generation the driver runs, read when the limits
+ * are filled; it is constant.
+ */
+static const struct i915_instance_reported i915_instance_reported[] = {
+	{ 9U, 4U, 8U },
+	{ 11U, 4U, 8U },
+	{ 12U, 4U, 8U },
+};
 
 /*
  * What the object table records for an instance, a physical device, a
@@ -68,7 +98,7 @@ static int i915_instance_properties(struct i915_render_session *session, struct 
 static int i915_instance_properties2(struct i915_render_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static VkPhysicalDeviceProperties *i915_instance_describe(struct i915_render_session *session, struct i915_wire_reader *reader);
 static uint32_t i915_instance_ratio_bits(uint64_t numerator, uint64_t denominator);
-static void i915_instance_limits(VkPhysicalDeviceLimits *limits);
+static void i915_instance_limits(VkPhysicalDeviceLimits *limits, unsigned graphics_ver);
 static int i915_instance_features(struct i915_render_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static VkPhysicalDeviceFeatures *i915_instance_feature_record(struct i915_render_session *session, struct i915_wire_reader *reader);
 static int i915_instance_features2(struct i915_render_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
@@ -476,6 +506,7 @@ i915_instance_describe(
 	static const char name_gen9[] = "zedBSD i915 (Gen9)";
 	static const char name_gen11[] = "zedBSD i915 (Gen11)";
 	VkPhysicalDeviceProperties *properties;
+	unsigned graphics_ver;
 	uint32_t hz;
 
 	/* Takes the zeroed record from the arena. */
@@ -503,8 +534,11 @@ i915_instance_describe(
 		properties->deviceID = 0U;
 	}
 
-	/* Fills the limits. */
-	i915_instance_limits(&properties->limits);
+	/* Fills the limits of the device's graphics generation; an executor without a device has none. */
+	graphics_ver = 0U;
+	if (session->vk->i915 != NULL)
+		graphics_ver = session->vk->i915->gt.graphics_ver;
+	i915_instance_limits(&properties->limits, graphics_ver);
 
 	/*
 	 * The timestamps a vkCmdWriteTimestamp takes are the command
@@ -562,8 +596,23 @@ i915_instance_ratio_bits(
  */
 static void
 i915_instance_limits(
-	VkPhysicalDeviceLimits *limits)
+	VkPhysicalDeviceLimits *limits,
+	unsigned graphics_ver)
 {
+	uint32_t storage_buffers;
+	uint32_t output_resources;
+	uint32_t index;
+
+	/* Takes the numbers this generation names, the fewest where it has no row. */
+	storage_buffers = I915_INSTANCE_STORAGE_BUFFERS;
+	output_resources = I915_INSTANCE_OUTPUT_RESOURCES;
+	for (index = 0U; index < sizeof(i915_instance_reported) / sizeof(i915_instance_reported[0]); index++) {
+		if (i915_instance_reported[index].graphics_ver == graphics_ver) {
+			storage_buffers = i915_instance_reported[index].storage_buffers;
+			output_resources = i915_instance_reported[index].output_resources;
+		}
+	}
+
 	/* Image, buffer and allocation sizes. */
 	limits->maxImageDimension1D = 16384U;
 	limits->maxImageDimension2D = 16384U;
@@ -588,7 +637,7 @@ i915_instance_limits(
 	limits->maxBoundDescriptorSets = 4U;
 	limits->maxPerStageDescriptorSamplers = 16U;
 	limits->maxPerStageDescriptorUniformBuffers = 12U;
-	limits->maxPerStageDescriptorStorageBuffers = 4U;
+	limits->maxPerStageDescriptorStorageBuffers = storage_buffers;
 	limits->maxPerStageDescriptorSampledImages = 16U;
 	limits->maxPerStageDescriptorStorageImages = 4U;
 	limits->maxPerStageDescriptorInputAttachments = 4U;
@@ -622,7 +671,7 @@ i915_instance_limits(
 	limits->maxFragmentInputComponents = 64U;
 	limits->maxFragmentOutputAttachments = 4U;
 	limits->maxFragmentDualSrcAttachments = 1U;
-	limits->maxFragmentCombinedOutputResources = 8U;
+	limits->maxFragmentCombinedOutputResources = output_resources;
 
 	/* Compute. */
 	limits->maxComputeSharedMemorySize = 16384U;

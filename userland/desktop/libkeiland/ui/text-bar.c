@@ -35,8 +35,8 @@
 #define BAR_KNOB		KL_TEXT_HANDLE
 
 /*
- * The buttons in the order they stand, from the left, each with its label
- * (the library's widgets' text is English).
+ * The buttons in the order they stand, from the left, each with its English
+ * label, which bar_label gives in the language.
  */
 static const unsigned bar_kinds[KL_TEXT_BAR_BUTTONS] = {
 	KL_TEXT_BAR_CUT,
@@ -128,6 +128,7 @@ kl_text_bar_layout(
 	const struct kl_rect *bounds)
 {
 	struct kl_rect shown;
+	const char *label;
 	size_t index;
 	int widths[KL_TEXT_BAR_BUTTONS];
 	int label_width;
@@ -143,7 +144,8 @@ kl_text_bar_layout(
 	for (index = 0; index < KL_TEXT_BAR_BUTTONS; index++) {
 		if ((buttons & bar_kinds[index]) == 0U)
 			continue;
-		label_width = kl_text_width(text, bar_labels[index], strlen(bar_labels[index]), BAR_TEXT, 0);
+		label = bar_label(bar_kinds[index]);
+		label_width = kl_text_width(text, label, strlen(label), BAR_TEXT, 0);
 		widths[bar->count] = label_width + 2 * KL_TEXT_BAR_MARGIN;
 		bar->kinds[bar->count] = bar_kinds[index];
 		width += widths[bar->count];
@@ -390,7 +392,7 @@ bar_label(
 	/* The button's place in the order. */
 	for (index = 0; index < KL_TEXT_BAR_BUTTONS; index++) {
 		if (bar_kinds[index] == kind)
-			return bar_labels[index];
+			return kl_tr(bar_labels[index]);
 	}
 
 	/* An unknown button has no label. */

@@ -116,13 +116,14 @@ struct ui_record {
 
 	/*
 	 * A handle of the fingers' selection (UI_KIND_HANDLE): the
-	 * text box its touch's content is in (rect is the knob's reach), and
-	 * the knob's centre, around which a finger finds it.  index is the end
-	 * (KL_TEXT_HANDLE_ANCHOR or _CARET).
+	 * text box its touch's content is in (rect is the knob's reach), the
+	 * knob's centre and the distance from it within which a finger finds
+	 * it.  index is the end (KL_TEXT_HANDLE_ANCHOR or _CARET).
 	 */
 	struct kl_rect view;
 	double centre_x;
 	double centre_y;
+	double reach;
 };
 
 /*
@@ -350,6 +351,9 @@ struct kl_ui {
 
 	/* Gives what the keys type in the window's text input (keiui_ui_set_window_extras); NULL until the window is tied. */
 	unsigned (*text_mode)(const struct kl_window *window);
+	/* The scrolls of the text areas (keiui_ui_area_scroll), made as they are first used and released with the input. */
+	struct keiui_area_scroll areas[KEIUI_AREA_SCROLLS];
+
 	struct keiui_select select;
 	int select_made;
 	int select_off;
@@ -390,6 +394,9 @@ static int ui_rects_near(const struct kl_rect *first, const struct kl_rect *seco
 static void ui_rect_union(struct kl_rect *into, const struct kl_rect *rect);
 static long ui_rect_area(const struct kl_rect *rect);
 static int ui_scroll_shown(const struct kl_ui *ui, const struct kl_scroll *scroll);
+static int ui_scroll_glides(const struct kl_scroll *scroll);
+static int ui_scroll_recorded(const struct kl_ui *ui, const struct kl_scroll *scroll);
+static struct keiui_area_scroll *ui_area_free(struct kl_ui *ui);
 static int ui_inside(const struct kl_rect *rect, double x, double y);
 static int ui_same(const struct ui_key *key, uint32_t id, uint32_t index);
 static int ui_target(const struct ui_key *target, uint32_t id, uint32_t index);
@@ -410,6 +417,8 @@ static const struct ui_record *ui_find_handle(const struct kl_ui *ui, double x, 
 static void ui_select_overlay(struct kl_ui *ui);
 static int ui_select_covered(const struct kl_ui *ui);
 static void ui_select_handles(struct kl_ui *ui);
+static void ui_record_handles(struct kl_ui *ui, struct kl_text_touch *touch, struct kl_scroll *scroll, const struct kl_rect *box, const struct kl_rect *visible, double factor);
+static const struct ui_record *ui_pressed_handle(const struct kl_ui *ui);
 static void ui_select_bar(struct kl_ui *ui);
 static void ui_select_bounds(const struct kl_ui *ui, struct kl_rect *bounds);
 static void ui_select_command(struct kl_ui *ui);
@@ -475,6 +484,68 @@ kl_ui_create(void)
 }
 
 /*
+ * Gives the scroll of a text area: the one of its id, else a free one, else
+ * one the frames no longer point at.  A new one, or one now of another
+ * widget, is as if it had never been drawn.
+ *
+ * Returns NULL when more areas show at once than there are scrolls or
+ * memory is short; the area then keeps to the caret on its own.
+ */
+struct keiui_area_scroll *
+keiui_ui_area_scroll(
+	struct kl_ui *ui,
+	uint32_t id,
+	const void *widget)
+{
+	struct keiui_area_scroll *slot;
+	size_t index;
+	int error;
+
+	/* The scroll of the id. */
+	slot = NULL;
+	for (index = 0; index < KEIUI_AREA_SCROLLS; index++) {
+		if (ui->areas[index].used && ui->areas[index].id == id) {
+			slot = &ui->areas[index];
+			break;
+		}
+	}
+
+	/* Else one for a new id. */
+	if (slot == NULL) {
+		slot = ui_area_free(ui);
+		if (slot == NULL)
+			return NULL;
+		slot->used = 0;
+	}
+
+	/* The scroll itself is made at its first use. */
+	if (!slot->made) {
+		error = kl_scroll_init(&slot->scroll, KL_SCROLL_Y);
+		if (error != 0)
+			return NULL;
+		slot->made = 1;
+	}
+
+	/* A new one, or another widget under the id: nothing of it has been drawn yet. */
+	if (!slot->used || slot->widget != widget) {
+		slot->used = 1;
+		slot->id = id;
+		slot->widget = widget;
+		slot->written = 0;
+		slot->length = 0;
+		slot->caret = 0;
+		slot->focus_end = 0;
+		slot->preedit_length = 0;
+		slot->width = 0;
+		slot->height = 0;
+		slot->content = 0;
+	}
+
+	/* Succeeded: the area's scroll. */
+	return slot;
+}
+
+/*
  * Sets the scale of the window the widgets are on (KL_VERSION 114), in
  * 96ths: kl_ui_window_input turns the window's pixels into units by it.
  * 0 is taken for KL_SCALE_BASE.
@@ -517,9 +588,17 @@ void
 kl_ui_destroy(
 	struct kl_ui *ui)
 {
+	size_t index;
+
 	/* No state, nothing to free. */
 	if (ui == NULL)
 		return;
+
+	/* The text areas' scrolls that were made. */
+	for (index = 0; index < KEIUI_AREA_SCROLLS; index++) {
+		if (ui->areas[index].made)
+			kl_scroll_release(&ui->areas[index].scroll);
+	}
 
 	/* The fingers' selection's scroll and a text area's lines. */
 	if (ui->select_made)
@@ -874,8 +953,10 @@ kl_ui_wheel(
  * axis event glides the scroll under the pointer as kl_ui_wheel does; a
  * touch pad's fingers hold the scroll under the pointer when they began
  * and move it at once, and their end (KL_WINDOW_AXIS_STOP) lets it fly on.
- * Scrolling with nothing to scroll is the application's wheel.  Returns 1
- * when the input was taken (or queued for the application).
+ * Two fingers that only came to the pad (nothing on either axis) stop the
+ * content that glides under the pointer and do nothing else.  Scrolling with
+ * nothing to scroll is the application's wheel.  Returns 1 when the input was
+ * taken (or queued for the application).
  */
 int
 kl_ui_axis(
@@ -887,6 +968,8 @@ kl_ui_axis(
 	struct kl_scroll *scroll;
 	int shown;
 	int taken;
+	int resting;
+	int gliding;
 
 	/* The fingers' end: the scroll they held flies on, if the frame still has it. */
 	if (event->kind == KL_WINDOW_AXIS_STOP) {
@@ -913,6 +996,11 @@ kl_ui_axis(
 		return taken;
 	}
 
+	/* Fingers that came to the pad and have not moved. */
+	resting = 0;
+	if (event->dx == 0.0 && event->dy == 0.0)
+		resting = 1;
+
 	/* The fingers: the scroll they already hold, while the frame has it, else the one under the pointer. */
 	scroll = ui->axis_scroll;
 	if (scroll != NULL) {
@@ -926,6 +1014,15 @@ kl_ui_axis(
 		record = ui_find(ui, ui->pointer_x, ui->pointer_y, 1);
 		if (record != NULL)
 			scroll = record->scroll;
+	}
+
+	/* Fingers that only rest there stop content that glides, and leave content at rest alone. */
+	if (resting) {
+		gliding = 0;
+		if (scroll != NULL)
+			gliding = ui_scroll_glides(scroll);
+		if (!gliding)
+			return 0;
 	}
 
 	/* Nothing scrolls there: the application's wheel. */
@@ -975,6 +1072,10 @@ kl_ui_touch_down(
 		ui->caught = 0;
 		record = ui_find(ui, x, y, 1);
 		handle = ui_find_handle(ui, x, y);
+
+		/* A touch on flying content only stops it: no handle is held. */
+		if (handle != NULL && record != NULL && record->scroll->touched && record->scroll->released)
+			handle = NULL;
 		if (record != NULL && handle == NULL) {
 			ui->touch_region = *record;
 			ui->touch_has_region = 1;
@@ -1204,7 +1305,8 @@ kl_ui_scroll_region(
 
 /*
  * Records a view of editable text of the frame being drawn: its scroll
- * takes the wheel and two fingers, its touch takes one finger.
+ * takes the wheel and the fingers, its touch takes the taps, the long press
+ * and the handles of the selection the fingers made.
  */
 void
 kl_ui_text_region(
@@ -1214,8 +1316,29 @@ kl_ui_text_region(
 	struct kl_scroll *scroll,
 	struct kl_text_touch *touch)
 {
+	struct kl_rect visible;
+	double factor;
+	int around;
+
 	/* The record. */
 	ui_record(ui, UI_KIND_TEXT, id, 0U, 0U, rect, scroll, touch);
+
+	/* Handles only for a selection the fingers made, not a caret. */
+	if (!touch->handles || touch->anchor == touch->caret)
+		return;
+
+	/* The fingers feed the window's pixels unless the window's input turned them into units. */
+	factor = 1.0;
+	if (!ui->window_input_used)
+		factor = (double)ui->scale / (double)KL_SCALE_BASE;
+
+	/* Where the handles show: the view widened by a knob to the sides and below. */
+	around = (int)ceil((double)KL_TEXT_HANDLE * factor);
+	visible.x = rect->x - around;
+	visible.y = rect->y;
+	visible.width = rect->width + 2 * around;
+	visible.height = rect->height + around;
+	ui_record_handles(ui, touch, scroll, rect, &visible, factor);
 }
 
 /*
@@ -1267,6 +1390,8 @@ kl_ui_end(
 	ui->surrounding_shown = 0;
 	if (ui->text_drawing == UI_TEXT_ORDINARY)
 		ui->surrounding_shown = ui->surrounding_drawing;
+
+	/* Keeps the text told with that caret. */
 	if (ui->surrounding_shown) {
 		memcpy(ui->surrounding_shown_text, ui->surrounding_drawing_text, sizeof(ui->surrounding_shown_text));
 		ui->surrounding_shown_cursor = ui->surrounding_drawing_cursor;
@@ -2263,6 +2388,7 @@ keiui_ui_text_caret(
 	if (secret)
 		ui->text_drawing = UI_TEXT_SECRET;
 
+	/* Where the caret is drawn. */
 	ui->text_drawing_caret = *caret;
 
 	/* A secret field's text is never kept. */
@@ -2280,10 +2406,13 @@ keiui_ui_text_caret(
 	 */
 	if (anchor < start)
 		anchor = start;
+
+	/* From the start of the part. */
 	anchor -= start;
 	if (anchor > length)
 		anchor = length;
 
+	/* Keeps the caret and the anchor in the part. */
 	ui->surrounding_drawing_cursor = cursor;
 	ui->surrounding_drawing_anchor = anchor;
 	ui->surrounding_drawing = 1;
@@ -2303,6 +2432,8 @@ keiui_ui_surrounding(
 	/* No widget has the focus any more, or it takes no ordinary text. */
 	if (!ui->focus.valid)
 		return NULL;
+
+	/* Nor for a secret field, or a field with no text to tell. */
 	if (ui->text_shown != UI_TEXT_ORDINARY || !ui->surrounding_shown)
 		return NULL;
 
@@ -2328,10 +2459,13 @@ keiui_ui_text_waiting(
 	for (slot = 0; slot < ui->key_count; slot++) {
 		if (ui->keys[slot].taken)
 			continue;
+
+		/* A commit or a deletion. */
 		if (ui->keys[slot].kind != KEIUI_INPUT_KEY)
 			return 1;
 	}
 
+	/* Only keys, or nothing. */
 	return 0;
 }
 
@@ -2364,13 +2498,21 @@ keiui_text_cut(
 	if (length > room) {
 		if (*cursor > room / 2U)
 			start = *cursor - room / 2U;
+
+		/* The room after it ends at the text's end. */
 		if (start + room > length)
 			start = length - room;
+
+		/* From a character's start. */
 		while (start < *cursor && ((unsigned char)text[start] & 0xc0U) == 0x80U)
 			start++;
+
+		/* And to one's start at the end. */
 		length = start + room;
 		while (length > *cursor && ((unsigned char)text[length] & 0xc0U) == 0x80U)
 			length--;
+
+		/* The length of the part. */
 		length -= start;
 	}
 
@@ -3153,6 +3295,7 @@ ui_gesture(
 	uint64_t now_us)
 {
 	const struct ui_record *owner;
+	const struct ui_record *handle;
 	struct kl_scroll *scroll;
 	struct kl_event *event;
 	double x;
@@ -3220,6 +3363,10 @@ ui_gesture(
 		/* The tap is carried out. */
 		break;
 	case KL_GESTURE_LONG_PRESS:
+		/* A long press that caught flying content only stops it. */
+		if (ui->caught)
+			break;
+
 		/* A long press on a handle of the fingers' selection is nothing. */
 		if (ui->touch_has_region && ui->touch_region.kind == UI_KIND_HANDLE)
 			break;
@@ -3257,11 +3404,27 @@ ui_gesture(
 			event->region = ui->touch_hit.id;
 		break;
 	case KL_GESTURE_DRAG_BEGIN:
-		/* One finger in a text view selects; otherwise a region scrolls; with no region the drag is the application's. */
+		/* A handle drags its end; otherwise a region scrolls; with no region the drag is the application's. */
 		ui->finger_x = gesture->x;
 		ui->finger_y = gesture->y;
 		ui->edge_us = now_us;
-		if (ui->touch_has_region && ui->touch_region.kind == UI_KIND_HANDLE && gesture->fingers == 1U) {
+		handle = NULL;
+		if (gesture->after_long_press && gesture->fingers == 1U && !ui->caught)
+			handle = ui_pressed_handle(ui);
+		if (handle != NULL) {
+			/* The finger goes on after the long press: it drags the selection's far end. */
+			if (scroll != NULL)
+				kl_scroll_fling(scroll, 0.0, 0.0, now_us);
+			ui->touch_hit.valid = 0;
+			ui->touch_region = *handle;
+			ui->touch_region.rect = handle->view;
+			ui->touch_has_region = 1;
+			ui->touch_has_below = 0;
+			(void)kl_scroll_press(ui->touch_region.scroll, now_us);
+			ui->drag = UI_DRAG_SELECT;
+			ui_content(ui, gesture->x, gesture->y, &x, &y);
+			keiui_text_touch_hold(ui->touch_region.touch, (int)ui->touch_region.index, x, y);
+		} else if (ui->touch_has_region && ui->touch_region.kind == UI_KIND_HANDLE && gesture->fingers == 1U) {
 			/* One finger on a handle of the fingers' selection drags that end. */
 			ui->drag = UI_DRAG_SELECT;
 			ui_content(ui, gesture->x, gesture->y, &x, &y);
@@ -3283,10 +3446,6 @@ ui_gesture(
 			ui->active = ui->touch_hit;
 			ui->pointer_x = gesture->x;
 			ui->pointer_y = gesture->y;
-		} else if (ui->touch_has_region && ui->touch_region.kind == UI_KIND_TEXT && gesture->fingers == 1U) {
-			ui->drag = UI_DRAG_SELECT;
-			ui_content(ui, gesture->x, gesture->y, &x, &y);
-			keiui_text_touch_drag_begin(ui->touch_region.touch, x, y, ui->window_input_used ? KL_SCALE_BASE : ui->scale);
 		} else if (ui->touch_has_region) {
 			ui->drag = UI_DRAG_SCROLL;
 		} else {
@@ -3797,6 +3956,55 @@ ui_inset_center(
 	return 1;
 }
 
+/* Gives a text area's scroll for a new id: an unused one, else one no frame points at; NULL when every one is shown. */
+static struct keiui_area_scroll *
+ui_area_free(
+	struct kl_ui *ui)
+{
+	size_t index;
+	int recorded;
+
+	/* One never taken. */
+	for (index = 0; index < KEIUI_AREA_SCROLLS; index++) {
+		if (!ui->areas[index].used)
+			return &ui->areas[index];
+	}
+
+	/* One whose area shows in neither the frame on the screen nor the one being drawn. */
+	for (index = 0; index < KEIUI_AREA_SCROLLS; index++) {
+		recorded = ui_scroll_recorded(ui, &ui->areas[index].scroll);
+		if (!recorded)
+			return &ui->areas[index];
+	}
+
+	/* All show. */
+	return NULL;
+}
+
+/* Tells whether a scroll is recorded in the frame on the screen or in the one being drawn. */
+static int
+ui_scroll_recorded(
+	const struct kl_ui *ui,
+	const struct kl_scroll *scroll)
+{
+	size_t index;
+	int shown;
+
+	/* The frame on the screen. */
+	shown = ui_scroll_shown(ui, scroll);
+	if (shown)
+		return 1;
+
+	/* The frame being drawn. */
+	for (index = 0; index < ui->drawing_count; index++) {
+		if (ui->drawing[index].scroll == scroll)
+			return 1;
+	}
+
+	/* Neither. */
+	return 0;
+}
+
 /* Tells whether a scroll is one of the frame on the screen's (an application's scroll may have gone since). */
 static int
 ui_scroll_shown(
@@ -3812,6 +4020,21 @@ ui_scroll_shown(
 	}
 
 	/* Not among them. */
+	return 0;
+}
+
+/* Tells whether a scroll's content moves by itself: a wheel's glide, or the flight after a finger lifted. */
+static int
+ui_scroll_glides(
+	const struct kl_scroll *scroll)
+{
+	/* A wheel's or a key's glide. */
+	if (scroll->gliding)
+		return 1;
+
+	/* A finger's or a touch pad's flight: the scroller still has the content after the lift. */
+	if (scroll->touched && scroll->released)
+		return 1;
 	return 0;
 }
 
@@ -3899,8 +4122,8 @@ ui_word_byte(
 
 /*
  * Finds the handle of the fingers' selection a finger at a point touches:
- * within the reach of its knob's centre, under no bar's button.  NULL for
- * none.
+ * the nearest of those within their knob's reach, under no bar's button.
+ * NULL for none.
  */
 static const struct ui_record *
 ui_find_handle(
@@ -3909,32 +4132,75 @@ ui_find_handle(
 	double y)
 {
 	const struct ui_record *record;
+	const struct ui_record *nearest;
 	size_t index;
 	double dx;
 	double dy;
-	double reach;
+	double distance;
+	double best;
 	int inside;
 
 	/* From the last drawn (on top) down: a widget over the point (the bar) hides the handles under it. */
-	reach = (double)KL_TEXT_HANDLE_REACH / 2.0;
+	nearest = NULL;
+	best = 0.0;
 	for (index = ui->shown_count; index > 0U; index--) {
 		record = &ui->shown[index - 1U];
 		inside = ui_inside(&record->rect, x, y);
 		if (!inside)
 			continue;
 		if (record->kind == UI_KIND_HIT)
-			return NULL;
+			break;
 		if (record->kind != UI_KIND_HANDLE)
 			continue;
 
-		/* Within the knob's reach. */
+		/* Within the knob's reach, and nearer than the ones found. */
 		dx = x - record->centre_x;
 		dy = y - record->centre_y;
-		if (dx * dx + dy * dy <= reach * reach)
+		distance = dx * dx + dy * dy;
+		if (distance > record->reach * record->reach)
+			continue;
+		if (nearest != NULL && distance >= best)
+			continue;
+		nearest = record;
+		best = distance;
+	}
+
+	/* Reports the handle, if any. */
+	return nearest;
+}
+
+/* Gives the handle a finger that long-pressed goes on to drag, the selection's far end; NULL for none. */
+static const struct ui_record *
+ui_pressed_handle(
+	const struct kl_ui *ui)
+{
+	const struct ui_record *record;
+	const struct kl_text_touch *touch;
+	size_t index;
+
+	/* The touch of the press: a text view's, or that of the text widget's selection the press began. */
+	touch = NULL;
+	if (ui->touch_hit.valid) {
+		if (ui->select.active && ui->touch_hit.id == ui->select.id && ui->touch_hit.index == ui->select.index)
+			touch = &ui->select.touch;
+	} else if (ui->touch_has_region && ui->touch_region.kind == UI_KIND_TEXT) {
+		touch = ui->touch_region.touch;
+	}
+
+	/* A press on empty space selected nothing: the finger scrolls. */
+	if (touch == NULL || !touch->handles)
+		return NULL;
+
+	/* Its selection's far end, as recorded by the frame on the screen. */
+	for (index = 0; index < ui->shown_count; index++) {
+		record = &ui->shown[index];
+		if (record->kind != UI_KIND_HANDLE || record->index != KL_TEXT_HANDLE_CARET)
+			continue;
+		if (record->touch == touch)
 			return record;
 	}
 
-	/* No handle there. */
+	/* The handle does not show. */
 	return NULL;
 }
 
@@ -4021,17 +4287,10 @@ ui_select_handles(
 	struct kl_ui *ui)
 {
 	struct keiui_select *select;
-	struct ui_record *record;
-	struct kl_rect place;
 	struct kl_rect grown;
 	struct kl_rect visible;
-	struct kl_rect reach;
-	struct kl_rect kept;
-	size_t ends[2];
 	double origin_x;
 	double origin_y;
-	int sides[2];
-	int index;
 	int meet;
 
 	/* Handles only for a selection, not a caret. */
@@ -4048,41 +4307,89 @@ ui_select_handles(
 	if (!meet)
 		return;
 
-	/* Each end's knob, recorded with its reach. */
+	/* Each end's knob, recorded with its reach (the field is in units). */
+	ui_record_handles(ui, &select->touch, &select->scroll, &select->box, &visible, 1.0);
+
+	/* The knobs, drawn where the handles may show. */
 	origin_x = (double)select->box.x - select->scroll.x;
 	origin_y = (double)select->box.y - select->scroll.y;
-	ends[0] = select->touch.anchor;
-	ends[1] = select->touch.caret;
+	kl_canvas_clip_push(select->style.canvas, &visible);
+	kl_text_touch_draw_handles(&select->touch, select->style.canvas, origin_x, origin_y, select->style.theme);
+	kl_canvas_clip_pop(select->style.canvas);
+}
+
+/* Records the handles of a selection's ends in a text box, for the fingers: those whose knob shows. */
+static void
+ui_record_handles(
+	struct kl_ui *ui,
+	struct kl_text_touch *touch,
+	struct kl_scroll *scroll,
+	const struct kl_rect *box,
+	const struct kl_rect *visible,
+	double factor)
+{
+	struct ui_record *record;
+	struct kl_rect place;
+	struct kl_rect knob;
+	struct kl_rect reach;
+	struct kl_rect kept;
+	size_t ends[2];
+	double origin_x;
+	double origin_y;
+	double centre_x;
+	double centre_y;
+	double radius;
+	double half;
+	int sides[2];
+	int index;
+	int meet;
+
+	/* Where the content's 0, 0 is, and the knob's size and reach in the input's coordinates. */
+	origin_x = (double)box->x - scroll->x;
+	origin_y = (double)box->y - scroll->y;
+	half = (double)KL_TEXT_HANDLE / 2.0 * factor;
+	radius = (double)KL_TEXT_HANDLE_REACH / 2.0 * factor;
+
+	/* Each end's knob, recorded with its reach. */
+	ends[0] = touch->anchor;
+	ends[1] = touch->caret;
 	sides[0] = KL_TEXT_HANDLE_ANCHOR;
 	sides[1] = KL_TEXT_HANDLE_CARET;
 	for (index = 0; index < 2; index++) {
-		select->touch.view->caret_rect(select->touch.data, ends[index], &place);
+		touch->view->caret_rect(touch->data, ends[index], &place);
+		centre_x = origin_x + (double)place.x;
+		centre_y = origin_y + (double)(place.y + place.height) + half;
+
+		/* A knob that does not show is not held. */
+		knob.x = (int)floor(centre_x - half);
+		knob.y = (int)floor(centre_y - half);
+		knob.width = (int)ceil(centre_x + half) - knob.x;
+		knob.height = (int)ceil(centre_y + half) - knob.y;
+		meet = keiui_rect_intersect(&knob, visible, &kept);
+		if (!meet)
+			continue;
 
 		/* The reach around the knob's centre, within where the handles show. */
-		reach.x = (int)(origin_x + (double)place.x) - KL_TEXT_HANDLE_REACH / 2;
-		reach.y = (int)(origin_y + (double)(place.y + place.height)) + KL_TEXT_HANDLE / 2 - KL_TEXT_HANDLE_REACH / 2;
-		reach.width = KL_TEXT_HANDLE_REACH;
-		reach.height = KL_TEXT_HANDLE_REACH;
-		meet = keiui_rect_intersect(&reach, &visible, &kept);
+		reach.x = (int)floor(centre_x - radius);
+		reach.y = (int)floor(centre_y - radius);
+		reach.width = (int)ceil(centre_x + radius) - reach.x;
+		reach.height = (int)ceil(centre_y + radius) - reach.y;
+		meet = keiui_rect_intersect(&reach, visible, &kept);
 		if (!meet)
 			continue;
 
 		/* The record, with the text box and the knob's centre. */
-		ui_record(ui, UI_KIND_HANDLE, KEIUI_TEXT_HANDLE_ID, (uint32_t)sides[index], 0U, &kept, &select->scroll, &select->touch);
+		ui_record(ui, UI_KIND_HANDLE, KEIUI_TEXT_HANDLE_ID, (uint32_t)sides[index], 0U, &kept, scroll, touch);
 		if (ui->drawing_count == 0U)
 			continue;
 		record = &ui->drawing[ui->drawing_count - 1U];
 		if (record->kind != UI_KIND_HANDLE)
 			continue;
-		record->view = select->box;
-		record->centre_x = origin_x + (double)place.x;
-		record->centre_y = origin_y + (double)(place.y + place.height) + (double)KL_TEXT_HANDLE / 2.0;
+		record->view = *box;
+		record->centre_x = centre_x;
+		record->centre_y = centre_y;
+		record->reach = radius;
 	}
-
-	/* The knobs, drawn where the handles may show. */
-	kl_canvas_clip_push(select->style.canvas, &visible);
-	kl_text_touch_draw_handles(&select->touch, select->style.canvas, origin_x, origin_y, select->style.theme);
-	kl_canvas_clip_pop(select->style.canvas);
 }
 
 /*

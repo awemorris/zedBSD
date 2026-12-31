@@ -1,0 +1,26 @@
+#!/bin/sh
+# Builds and runs tests/photos-pick-host-test.c, Photos' selection of several
+# photos (userland/desktop/photos/pick.c alone), under ASan and UBSan.
+#
+#   sh tests/photos-pick-host-test.sh [OUTDIR]
+#
+# The last line is `photos-pick-host-test: PASS` or FAIL; exits 2 if it
+# cannot build.
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+set -u
+ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
+OUT=${1:-$ROOT/build/tmp/photos-pick-host-test}
+CC=${CC:-cc}
+
+mkdir -p "$OUT/inc/truetype" "$OUT/inc/keiland" || exit 2
+cp "$ROOT/include/libc/truetype/truetype.h" "$OUT/inc/truetype/" || exit 2
+cp "$ROOT"/include/libc/keiland/keiland*.h "$OUT/inc/keiland/" || exit 2
+
+cd "$ROOT" || exit 2
+U=userland/desktop
+timeout 120 "$CC" -std=c11 -D_DEFAULT_SOURCE -g -O1 -Wall -Wextra -Werror -Wdeclaration-after-statement \
+	-fsanitize=address,undefined -fno-sanitize-recover=all \
+	-I"$OUT/inc" -I. -I$U/photos -I$U/libkeiland \
+	tests/photos-pick-host-test.c $U/photos/pick.c \
+	-o "$OUT/photos-pick-host-test" || exit 2
+timeout 120 "$OUT/photos-pick-host-test"

@@ -1,0 +1,766 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The host check of two fingers' scrolling on a touch pad: the real touch
+ * pad layer (touchpad.c), its speed's gain (pointer-accel.c) and the real
+ * carrying out of its actions (input.c), with the seat faked.
+ *
+ * A scroll's distance is the fingers' travel times a gain that grows with
+ * their speed, times the user's scroll speed; two fingers coming to the pad are told as a scroll of
+ * nothing, which stops what still glides, and their lifting is told even
+ * when they never scrolled.  The expected distances are worked out from
+ * the curve's formulas.
+ *
+ * Two fingers from the bottom or the top edge are that edge's gesture only
+ * when they rested half a second where they landed; others scroll, by the
+ * travel held back too.
+ *
+ * Run by tests/wayland-pad-scroll-host-test.sh.
+ */
+
+#include "userland/desktop/wayland/input.c"
+#include "userland/desktop/wayland/pointer-accel.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* The pad's units a millimetre, its size for the cases with edges, and the time between reports (ms). */
+#define TEST_RESOLUTION		10
+#define TEST_WIDTH		1000
+#define TEST_HEIGHT		600
+#define TEST_REPORT_MS		8U
+
+/* The compositor, the pad, the clock and the tracking identifiers. */
+static struct kwl_server test_server;
+static struct kwl_touchpad test_pad;
+static uint64_t test_now = 1000U;
+static int32_t test_tracking;
+
+/* Whether a system dialog holds the input. */
+static int test_dialog;
+
+/* What the reports of one case gave: the scroll's sums (24.8 and notches), and the actions' counts. */
+static long long test_fixed_x;
+static long long test_fixed_y;
+static long long test_notches_x;
+static long long test_notches_y;
+static unsigned test_scrolls;
+static unsigned test_rests;
+static unsigned test_ends;
+
+/* The gesture the last case began, and how many it began; how many edges' decisions were told, and how long the last one rested (ms). */
+static uint32_t test_gesture;
+static unsigned test_begins;
+static unsigned test_edges;
+static unsigned test_edge_rest;
+
+/* The place of each finger, in the pad's units (the third is only for a finger more). */
+static int32_t test_x[3];
+static int32_t test_y[3];
+
+/* What the seat heard: rests, scrolls, their ends and the switcher's swipes. */
+static unsigned test_seat_rests;
+static unsigned test_seat_scrolls;
+static unsigned test_seat_stops;
+static unsigned test_glass_scrolls;
+static long long test_seat_fixed_y;
+
+/* The checks done and failed. */
+static unsigned test_checks;
+static unsigned test_failures;
+
+/* The fakes of the compositor's parts the actions reach. */
+int kwl_log_frames(struct kwl_server *server) { (void)server; return 0; }
+int kwl_system_dialog_holds(struct kwl_server *server) { (void)server; return test_dialog; }
+void kwl_seat_frame(struct kwl_server *server) { (void)server; }
+void kwl_seat_button(struct kwl_server *server, uint32_t time, uint32_t button, uint32_t state) { (void)server; (void)time; (void)button; (void)state; }
+void kwl_greeter_pad_scroll(struct kwl_server *server, int64_t down_um) { (void)server; (void)down_um; }
+void kwl_greeter_pad_end(struct kwl_server *server, int64_t gesture_up_um) { (void)server; (void)gesture_up_um; }
+void kwl_glass_gesture(struct kwl_server *server, uint32_t gesture, uint32_t phase, int32_t travel_um, int32_t speed) { (void)server; (void)gesture; (void)phase; (void)travel_um; (void)speed; }
+void kwl_seat_axis_rest(struct kwl_server *server, uint32_t time) { (void)server; (void)time; test_seat_rests++; }
+void kwl_seat_axis_stop(struct kwl_server *server, uint32_t time) { (void)server; (void)time; test_seat_stops++; }
+
+/* The switcher's taking of a scroll: it takes none. */
+int
+kwl_glass_pad_scroll(
+	struct kwl_server *server,
+	int32_t vertical,
+	int32_t horizontal,
+	int natural)
+{
+	(void)server;
+	(void)vertical;
+	(void)horizontal;
+	(void)natural;
+	test_glass_scrolls++;
+	return 0;
+}
+
+/* The seat's scrolling of the fingers. */
+void
+kwl_seat_axis_finger(
+	struct kwl_server *server,
+	uint32_t time,
+	int32_t vertical,
+	int32_t horizontal,
+	int32_t vertical_fixed,
+	int32_t horizontal_fixed)
+{
+	(void)server;
+	(void)time;
+	(void)vertical;
+	(void)horizontal;
+	(void)horizontal_fixed;
+	test_seat_scrolls++;
+	test_seat_fixed_y += vertical_fixed;
+}
+
+/* Counts a check, and says which failed. */
+static void
+check(
+	int passed,
+	const char *what,
+	double got)
+{
+	test_checks++;
+	if (!passed) {
+		test_failures++;
+		fprintf(stderr, "FAIL %s (got %.3f)\n", what, got);
+	}
+}
+
+/* Checks a sum in 24.8 fixed point against an expected distance in pixels, within a tolerance. */
+static void
+check_pixels(
+	const char *what,
+	long long fixed,
+	double expected,
+	double tolerance)
+{
+	double pixels;
+
+	pixels = (double)fixed / 256.0;
+	check(fabs(pixels - expected) <= tolerance, what, pixels);
+}
+
+/* Ends a report: counts what it gave and carries it out on the faked seat. */
+static void
+report(void)
+{
+	struct kwl_input_pad pad;
+	struct kwl_touchpad_actions actions;
+	const struct kwl_touchpad_action *action;
+	unsigned index;
+
+	kwl_touchpad_frame(&test_pad, test_now, &actions);
+	for (index = 0U; index < actions.count; index++) {
+		action = &actions.actions[index];
+		if (action->kind == KWL_TOUCHPAD_SCROLL && action->rest != 0U) {
+			test_rests++;
+		} else if (action->kind == KWL_TOUCHPAD_SCROLL) {
+			test_scrolls++;
+			test_fixed_x += action->horizontal_fixed;
+			test_fixed_y += action->vertical_fixed;
+			test_notches_x += action->horizontal;
+			test_notches_y += action->vertical;
+		}
+		if (action->kind == KWL_TOUCHPAD_GESTURE &&
+		    action->gesture == KWL_TOUCHPAD_GESTURE_SWIPE2)
+			test_ends++;
+		if (action->kind == KWL_TOUCHPAD_GESTURE &&
+		    action->phase == KWL_TOUCHPAD_PHASE_BEGIN) {
+			test_gesture = action->gesture;
+			test_begins++;
+		}
+		if (action->kind == KWL_TOUCHPAD_EDGE) {
+			test_edges++;
+			test_edge_rest = action->rest_ms;
+		}
+	}
+	memset(&pad, 0, sizeof(pad));
+	pad.actions = actions;
+	pad.natural_scroll = 1;
+	apply_touchpad_actions(&test_server, &pad, 0U);
+	test_now += TEST_REPORT_MS;
+}
+
+/* Sets one finger down at a place, its own slot. */
+static void
+finger_down(
+	int slot,
+	int32_t x,
+	int32_t y)
+{
+	test_x[slot] = x;
+	test_y[slot] = y;
+	kwl_touchpad_event(&test_pad, 3U, 0x2fU, slot);
+	kwl_touchpad_event(&test_pad, 3U, 0x39U, ++test_tracking);
+	kwl_touchpad_event(&test_pad, 3U, 0x35U, x);
+	kwl_touchpad_event(&test_pad, 3U, 0x36U, y);
+}
+
+/* Lifts one finger. */
+static void
+finger_up(
+	int slot)
+{
+	kwl_touchpad_event(&test_pad, 3U, 0x2fU, slot);
+	kwl_touchpad_event(&test_pad, 3U, 0x39U, -1);
+}
+
+/* Moves both fingers alike by so many units, and ends the report. */
+static void
+move_both(
+	int32_t dx,
+	int32_t dy)
+{
+	int slot;
+
+	for (slot = 0; slot < 2; slot++) {
+		test_x[slot] += dx;
+		test_y[slot] += dy;
+		kwl_touchpad_event(&test_pad, 3U, 0x2fU, slot);
+		kwl_touchpad_event(&test_pad, 3U, 0x35U, test_x[slot]);
+		kwl_touchpad_event(&test_pad, 3U, 0x36U, test_y[slot]);
+	}
+	report();
+}
+
+/* Clears what was counted. */
+static void
+counts_clear(void)
+{
+	test_fixed_x = 0;
+	test_fixed_y = 0;
+	test_notches_x = 0;
+	test_notches_y = 0;
+	test_scrolls = 0U;
+	test_rests = 0U;
+	test_ends = 0U;
+	test_gesture = KWL_TOUCHPAD_GESTURE_NONE;
+	test_begins = 0U;
+	test_edges = 0U;
+	test_edge_rest = 0U;
+	test_seat_rests = 0U;
+	test_seat_scrolls = 0U;
+	test_seat_stops = 0U;
+	test_glass_scrolls = 0U;
+	test_seat_fixed_y = 0;
+}
+
+/* Starts a case: a fresh pad, with the edges when the pad's size is given. */
+static void
+begin(
+	int sized)
+{
+	kwl_touchpad_init(&test_pad, TEST_RESOLUTION, TEST_RESOLUTION);
+	if (sized)
+		kwl_touchpad_set_size(&test_pad, TEST_WIDTH, TEST_HEIGHT);
+	test_now += 5000U;
+	counts_clear();
+}
+
+/* Puts two fingers in the middle of the pad in one report, and counts afresh. */
+static void
+begin_two(void)
+{
+	begin(0);
+	finger_down(0, 300, 300);
+	finger_down(1, 400, 300);
+	report();
+	counts_clear();
+}
+
+/* Lifts both fingers in one report. */
+static void
+lift_two(void)
+{
+	finger_up(0);
+	finger_up(1);
+	report();
+}
+
+/* The curve itself at the places its pieces meet, and at rest. */
+static void
+test_curve(void)
+{
+	check(fabs(kwl_scroll_gain(0.0) - 3.5) < 1e-9, "gain at rest", kwl_scroll_gain(0.0));
+	check(fabs(kwl_scroll_gain(215.0) * 215.0 - 3627.695) < 0.001, "gain at 215 mm/s", kwl_scroll_gain(215.0) * 215.0);
+	check(fabs(kwl_scroll_gain(215.001) * 215.001 - 3627.7) < 0.1, "gain just past 215 mm/s", kwl_scroll_gain(215.001) * 215.001);
+	check(fabs(kwl_scroll_gain(410.0) * 410.0 - 9525.665) < 0.001, "gain at 410 mm/s", kwl_scroll_gain(410.0) * 410.0);
+	check(fabs(kwl_scroll_gain(410.001) * 410.001 - 9525.7) < 0.1, "gain just past 410 mm/s", kwl_scroll_gain(410.001) * 410.001);
+}
+
+/* Twenty reports of the same move, at five speeds: the distances of the curve, and the notches unchanged. */
+static void
+test_speeds(void)
+{
+	static const int32_t units[5] = { 1, 4, 16, 24, 48 };
+	static const double pixels[5] = { 8.56, 52.88, 510.08, 991.8, 2264.0 };
+	char name[64];
+	unsigned index;
+	int step;
+	long long notches;
+
+	for (index = 0U; index < 5U; index++) {
+		/* Down with the fingers: the natural direction gives a negative scroll. */
+		begin_two();
+		for (step = 0; step < 20; step++)
+			move_both(0, units[index]);
+		snprintf(name, sizeof(name), "%d units a report", (int)units[index]);
+		check_pixels(name, -test_fixed_y, pixels[index], 1.0);
+		check(test_fixed_x == 0, "no sideways scroll", (double)test_fixed_x);
+
+		/* The notches are the travel's, one for every 2.5 mm, whatever the speed. */
+		notches = 20LL * units[index] * 100LL / 2500LL;
+		check(-test_notches_y == notches, "notches of the travel", (double)-test_notches_y);
+		check(test_notches_x == 0, "no sideways notch", (double)test_notches_x);
+		lift_two();
+	}
+}
+
+/*
+ * The user's scroll speed, a percentage of the plain distance (52.88 pixels
+ * for twenty reports of 4 units), kept from 25 to 300; the notches stay the
+ * travel's.
+ */
+static void
+test_scroll_speed(void)
+{
+	static const int32_t percent[4] = { 200, 50, 0, 1000 };
+	static const double pixels[4] = { 105.76, 26.44, 13.22, 158.64 };
+	char name[64];
+	unsigned index;
+	int step;
+
+	for (index = 0U; index < 4U; index++) {
+		begin_two();
+		kwl_touchpad_set_feel(&test_pad, KWL_ACCEL_MEDIUM, 1, percent[index]);
+		for (step = 0; step < 20; step++)
+			move_both(0, 4);
+		snprintf(name, sizeof(name), "scroll speed %d%%", (int)percent[index]);
+		check_pixels(name, -test_fixed_y, pixels[index], 1.0);
+		check(-test_notches_y == 3, "notches of the travel at a scroll speed", (double)-test_notches_y);
+		lift_two();
+	}
+}
+
+/* A diagonal move: one gain from the length of the move, on both axes. */
+static void
+test_diagonal(void)
+{
+	int step;
+
+	begin_two();
+	for (step = 0; step < 20; step++)
+		move_both(3, 4);
+	check_pixels("diagonal across", -test_fixed_x, 44.325, 0.1);
+	check_pixels("diagonal down", -test_fixed_y, 59.1, 0.1);
+}
+
+/* A reversal, a pause and a change of the fingers' count each count the speed afresh. */
+static void
+test_afresh(void)
+{
+	int step;
+
+	/* Fast down, then slow up: the first report up is gained at its own speed alone. */
+	begin_two();
+	for (step = 0; step < 5; step++)
+		move_both(0, 48);
+	counts_clear();
+	move_both(0, -4);
+	check_pixels("reversal", test_fixed_y, 2.644, 0.01);
+
+	/* A pause of 200 ms: the report after it counts 150 ms of its own. */
+	begin_two();
+	for (step = 0; step < 5; step++)
+		move_both(0, 48);
+	test_now += 200U;
+	counts_clear();
+	move_both(0, 4);
+	check_pixels("after a pause", -test_fixed_y, 1.46635, 0.01);
+
+	/* One finger lifts and comes back: the speed counts from the fingers together again, not from the still report that brought it. */
+	begin_two();
+	for (step = 0; step < 5; step++)
+		move_both(0, 48);
+	finger_up(1);
+	report();
+	finger_down(1, 400, test_y[0]);
+	report();
+	counts_clear();
+	move_both(0, 4);
+	check_pixels("after a finger lifts and returns", -test_fixed_y, 2.644, 0.01);
+}
+
+/* A movement held back while the touch was undecided scrolls over the time it was gathered in. */
+static void
+test_held_back(void)
+{
+	int step;
+
+	/* Both beside the left edge, moving up: no gesture, decided at 4 mm; 4 mm over 32 ms is 125 mm/s. */
+	begin(1);
+	finger_down(0, 30, 400);
+	finger_down(1, 40, 400);
+	report();
+	counts_clear();
+	for (step = 0; step < 3; step++)
+		move_both(0, -10);
+	check(test_scrolls == 0U, "held back while undecided", (double)test_scrolls);
+	move_both(0, -10);
+	check(test_scrolls == 1U, "scrolls once decided", (double)test_scrolls);
+	check_pixels("the held travel", test_fixed_y, 45.1, 0.01);
+
+	/* The next report's speed is 125 mm/s too, over the held report and itself. */
+	counts_clear();
+	move_both(0, -10);
+	check_pixels("the report after the held travel", test_fixed_y, 11.275, 0.01);
+}
+
+/* Two fingers coming to the pad are told once, and their lifting even without a scroll. */
+static void
+test_rest(void)
+{
+	int step;
+
+	/* Down and up together. */
+	begin(0);
+	finger_down(0, 300, 300);
+	finger_down(1, 400, 300);
+	report();
+	lift_two();
+	check(test_rests == 1U, "two fingers rest once", (double)test_rests);
+	check(test_scrolls == 0U, "a rest scrolls nothing", (double)test_scrolls);
+	check(test_ends == 1U, "the rest ends once", (double)test_ends);
+	check(test_seat_rests == 1U && test_seat_stops == 1U, "the seat hears the rest and the end", (double)test_seat_rests);
+	check(test_glass_scrolls == 0U && test_seat_scrolls == 0U, "the switcher and the scroll hear no rest", (double)test_glass_scrolls);
+
+	/* One after the other, then one lifts after the other. */
+	begin(0);
+	finger_down(0, 300, 300);
+	report();
+	check(test_rests == 0U, "one finger does not rest", (double)test_rests);
+	finger_down(1, 400, 300);
+	report();
+	check(test_rests == 1U, "the second finger rests", (double)test_rests);
+	finger_up(1);
+	report();
+	check(test_ends == 1U, "one finger lifting ends the rest", (double)test_ends);
+	finger_up(0);
+	report();
+	check(test_rests == 1U && test_ends == 1U, "nothing more", (double)test_ends);
+
+	/* A system dialog and the lock screen hear no rest. */
+	test_dialog = 1;
+	begin(0);
+	finger_down(0, 300, 300);
+	finger_down(1, 400, 300);
+	report();
+	lift_two();
+	check(test_rests == 1U && test_seat_rests == 0U && test_seat_stops == 0U, "a dialog hears nothing", (double)test_seat_rests);
+	test_dialog = 0;
+	test_server.locked = 1;
+	begin(0);
+	finger_down(0, 300, 300);
+	finger_down(1, 400, 300);
+	report();
+	lift_two();
+	check(test_seat_rests == 0U, "the lock screen hears no rest", (double)test_seat_rests);
+	test_server.locked = 0;
+
+	/* A gesture from the bottom edge: a rest, then one end; a finger more during it rests no more. */
+	begin(1);
+	finger_down(0, 400, 599);
+	finger_down(1, 500, 599);
+	report();
+	test_now += 600U;
+	for (step = 0; step < 16; step++)
+		move_both(0, -3);
+	finger_down(2, 600, 300);
+	report();
+	finger_up(2);
+	report();
+	finger_up(0);
+	finger_up(1);
+	report();
+	check(test_rests == 1U, "a gesture's two fingers rest once", (double)test_rests);
+	check(test_ends == 1U, "and end once", (double)test_ends);
+	check(test_scrolls == 0U, "without a scroll", (double)test_scrolls);
+}
+
+/* A scroll reaches the seat in 24.8 fixed point, the switcher asked first. */
+static void
+test_seat(void)
+{
+	begin_two();
+	move_both(0, 4);
+	move_both(0, 4);
+	check(test_seat_scrolls == 2U && test_glass_scrolls == 2U, "the scrolls reach the seat", (double)test_seat_scrolls);
+	check(test_seat_fixed_y == test_fixed_y && test_fixed_y < 0, "with the fixed distance", (double)test_seat_fixed_y);
+}
+
+/* The edges and what two fingers from them do: the bottom edge moving up, the top edge moving down. */
+struct edge_case {
+	const char *name;
+	int32_t start;
+	int32_t way;
+	uint32_t gesture;
+};
+
+/* The two edges; places in a tenth of a millimetre. */
+static const struct edge_case edge_cases[2] = {
+	{ "bottom", 600, -1, KWL_TOUCHPAD_GESTURE_BOTTOM2 },
+	{ "top", 0, 1, KWL_TOUCHPAD_GESTURE_TOP2 }
+};
+
+/*
+ * One touch of two fingers from an edge: they rest there for rest_ms, speed
+ * up evenly to a speed (mm/s) in rise_ms, keep it to 20 mm and lift; the
+ * pad reports every report_ms, resting or not.  down says whether App Home
+ * shows.
+ */
+static void
+edge_swipe(
+	const struct edge_case *edge,
+	double speed,
+	double rise_ms,
+	unsigned rest_ms,
+	unsigned report_ms,
+	int down)
+{
+	double travel;
+	double moved_ms;
+	int32_t place;
+	int32_t next;
+	unsigned at;
+
+	/* The pad's place is told in hundredths of a millimetre here, so that a slow move is even. */
+	kwl_touchpad_init(&test_pad, 100, 100);
+	kwl_touchpad_set_size(&test_pad, 11000, 6000);
+	kwl_touchpad_set_down(&test_pad, down);
+	test_now += 5000U;
+	counts_clear();
+	place = edge->start * 10;
+	finger_down(0, 4000, place);
+	finger_down(1, 5500, place);
+	report();
+
+	/* Each report: how far the fingers have come. */
+	travel = 0.0;
+	for (at = report_ms; travel < 20.0; at += report_ms) {
+		moved_ms = 0.0;
+		if (at > rest_ms)
+			moved_ms = (double)(at - rest_ms);
+		travel = speed * (moved_ms - rise_ms / 2.0) / 1000.0;
+		if (moved_ms < rise_ms)
+			travel = speed * moved_ms * moved_ms / (2.0 * rise_ms) / 1000.0;
+		next = edge->start * 10 + edge->way * (int32_t)(travel * 100.0);
+		test_now = test_now + report_ms - TEST_REPORT_MS;
+		move_both(0, next - place);
+		place = next;
+	}
+	lift_two();
+}
+
+/* Checks what an edge's touch became: the gesture, or a scroll of all its travel (20 mm, and what the last report adds). */
+static void
+check_edge(
+	const struct edge_case *edge,
+	const char *what,
+	uint32_t gesture)
+{
+	char name[128];
+
+	/* One gesture and no scroll, or the other way round. */
+	snprintf(name, sizeof(name), "%s edge, %s", edge->name, what);
+	if (gesture != KWL_TOUCHPAD_GESTURE_NONE) {
+		check(test_begins == 1U && test_gesture == gesture, name, (double)test_edge_rest);
+		check(test_scrolls == 0U, name, (double)test_scrolls);
+	} else {
+		check(test_begins == 0U, name, (double)test_edge_rest);
+		check(-test_notches_y * edge->way >= 8 && -test_notches_y * edge->way <= 10, name, (double)test_notches_y);
+		check(test_ends == 1U, name, (double)test_ends);
+	}
+
+	/* The decision was told once. */
+	check(test_edges == 1U, name, (double)test_edges);
+}
+
+/* Fingers that rested half a second at the bottom or the top edge swipe at any speed; others scroll at any speed. */
+static void
+test_edge_rests(void)
+{
+	static const unsigned reports[4] = { 7U, 8U, 9U, 12U };
+	static const double speeds[4] = { 30.0, 62.0, 250.0, 600.0 };
+	const struct edge_case *edge;
+	unsigned index;
+	unsigned quick;
+	unsigned side;
+	unsigned ms;
+
+	for (side = 0U; side < 2U; side++) {
+		edge = &edge_cases[side];
+		for (index = 0U; index < 4U; index++) {
+			ms = reports[index];
+			for (quick = 0U; quick < 4U; quick++) {
+				/* At once, after 0.4 s, and after 0.6 s. */
+				edge_swipe(edge, speeds[quick], 0.0, 0U, ms, 0);
+				check_edge(edge, "moved at once", KWL_TOUCHPAD_GESTURE_NONE);
+				check(test_edge_rest < 100U, "the rest told is short", (double)test_edge_rest);
+				edge_swipe(edge, speeds[quick], 0.0, 400U, ms, 0);
+				check_edge(edge, "rested 0.4 s", KWL_TOUCHPAD_GESTURE_NONE);
+				check(test_edge_rest >= 390U && test_edge_rest < 500U, "the rest told is 0.4 s", (double)test_edge_rest);
+				edge_swipe(edge, speeds[quick], 0.0, 600U, ms, 0);
+				check_edge(edge, "rested 0.6 s", edge->gesture);
+				check(test_edge_rest >= 500U && test_edge_rest <= 620U, "the rest told is at least 0.5 s", (double)test_edge_rest);
+			}
+
+			/* Speeding up evenly after the rest. */
+			edge_swipe(edge, 200.0, 200.0, 600U, ms, 0);
+			check_edge(edge, "rested 0.6 s, then to 200 mm/s", edge->gesture);
+		}
+	}
+}
+
+/* A touch once decided stays so, and what counts is where and how the fingers landed. */
+static void
+test_edge_stays(void)
+{
+	unsigned step;
+
+	/* A scroll that begins at the edge, stops there for a second and goes on: a scroll to its end. */
+	begin(1);
+	finger_down(0, 400, 0);
+	finger_down(1, 500, 0);
+	report();
+	for (step = 0U; step < 3U; step++)
+		move_both(0, 20);
+	test_now += 1000U;
+	for (step = 0U; step < 40U; step++)
+		move_both(0, 2);
+	lift_two();
+	check(test_begins == 0U && test_scrolls > 30U, "a scroll that stops: the scroll", (double)test_scrolls);
+
+	/* A scroll that comes to the bottom edge from above, stops there for a second and turns up. */
+	begin(1);
+	finger_down(0, 400, 300);
+	finger_down(1, 500, 300);
+	report();
+	for (step = 0U; step < 15U; step++)
+		move_both(0, 20);
+	test_now += 1000U;
+	for (step = 0U; step < 10U; step++)
+		move_both(0, -20);
+	lift_two();
+	check(test_begins == 0U && test_edges == 0U && test_scrolls >= 24U, "into the edge from elsewhere: the scroll", (double)test_scrolls);
+
+	/* Fingers that shake a millimetre while they rest, then swipe; the pad reports nothing between. */
+	begin(1);
+	finger_down(0, 400, 600);
+	finger_down(1, 500, 600);
+	report();
+	move_both(6, 0);
+	move_both(0, -8);
+	test_now += 600U;
+	for (step = 0U; step < 5U; step++)
+		move_both(0, -20);
+	lift_two();
+	check(test_begins == 1U && test_gesture == KWL_TOUCHPAD_GESTURE_BOTTOM2 && test_scrolls == 0U, "a shaking rest: the gesture", (double)test_scrolls);
+
+	/* The rest is counted from the second finger: the first one alone for 0.4 s, both for 0.3 s. */
+	begin(1);
+	finger_down(0, 400, 600);
+	report();
+	test_now += 400U;
+	finger_down(1, 500, 600);
+	report();
+	test_now += 300U;
+	for (step = 0U; step < 5U; step++)
+		move_both(0, -20);
+	lift_two();
+	check(test_begins == 0U && test_scrolls == 4U && test_notches_y == 4, "rested since the second finger", (double)test_scrolls);
+
+	/* A rest and then along the edge: a scroll. */
+	begin(1);
+	finger_down(0, 400, 0);
+	finger_down(1, 500, 0);
+	report();
+	test_now += 600U;
+	for (step = 0U; step < 5U; step++)
+		move_both(20, 0);
+	lift_two();
+	check(test_begins == 0U && test_scrolls > 0U, "rested, then along the edge: a scroll", (double)test_scrolls);
+	check(test_fixed_y == 0, "along the edge only", (double)test_fixed_y);
+}
+
+/* While App Home shows a swipe down from the top edge without a rest is its swipe down, as from anywhere on the pad; one up scrolls. */
+static void
+test_edge_home(void)
+{
+	edge_swipe(&edge_cases[1], 250.0, 0.0, 600U, 8U, 1);
+	check_edge(&edge_cases[1], "Home, rested", KWL_TOUCHPAD_GESTURE_TOP2);
+	edge_swipe(&edge_cases[1], 250.0, 0.0, 0U, 8U, 1);
+	check_edge(&edge_cases[1], "Home, at once", KWL_TOUCHPAD_GESTURE_DOWN2);
+	edge_swipe(&edge_cases[0], 250.0, 0.0, 600U, 8U, 1);
+	check_edge(&edge_cases[0], "Home, rested", KWL_TOUCHPAD_GESTURE_BOTTOM2);
+	edge_swipe(&edge_cases[0], 250.0, 0.0, 0U, 8U, 1);
+	check_edge(&edge_cases[0], "Home, at once", KWL_TOUCHPAD_GESTURE_NONE);
+}
+
+/* The left and the right edges' gestures are made at any speed and without a rest. */
+static void
+test_edge_sides(void)
+{
+	static const int32_t units[2] = { 3, 30 };
+	unsigned index;
+	unsigned step;
+
+	for (index = 0U; index < 2U; index++) {
+		begin(1);
+		finger_down(0, 20, 300);
+		finger_down(1, 30, 400);
+		report();
+		for (step = 0U; step < 20U; step++)
+			move_both(units[index], 0);
+		lift_two();
+		check(test_begins == 1U && test_gesture == KWL_TOUCHPAD_GESTURE_LEFT2 && test_edges == 0U, "the left edge at any speed", (double)units[index]);
+		begin(1);
+		finger_down(0, 980, 300);
+		finger_down(1, 970, 400);
+		report();
+		for (step = 0U; step < 20U; step++)
+			move_both(-units[index], 0);
+		lift_two();
+		check(test_begins == 1U && test_gesture == KWL_TOUCHPAD_GESTURE_RIGHT2 && test_edges == 0U, "the right edge at any speed", (double)units[index]);
+	}
+}
+
+int
+main(void)
+{
+	test_curve();
+	test_speeds();
+	test_scroll_speed();
+	test_diagonal();
+	test_afresh();
+	test_held_back();
+	test_rest();
+	test_seat();
+	test_edge_rests();
+	test_edge_stays();
+	test_edge_home();
+	test_edge_sides();
+
+	/* The result. */
+	printf("wayland-pad-scroll: %u checks, %u failures\n", test_checks, test_failures);
+	return test_failures != 0U;
+}

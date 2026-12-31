@@ -23,4 +23,7 @@ KEILAND_PREVIEW_SOURCES := \
 	$(wildcard $(REPO_ROOT)/userland/desktop/libjpeg/parts/*.c) \
 	$(wildcard $(REPO_ROOT)/userland/desktop/libgif/*.c)
 
+# The sandbox ends the program at the first file it opens, so libpdf reads no substitute font file; the fonts are in the program.
+STANDALONE_PROGRAM_CFLAGS += -DPDF_FONT_FILES=0
+
 $(eval $(call USERLAND_PACKAGE,keiland-preview,keiland-preview - Preview maker,x86_64,n,static,$(KEILAND_PREVIEW_SOURCES),y,desktop,desktop/preview,,0755,program,,,usr/libexec))

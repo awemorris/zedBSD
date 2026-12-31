@@ -50,6 +50,9 @@
 #define LAYER_IDLE_US		2000000
 #define LAYER_IDLE_FRAMES	2U
 
+/* A group's picture that no frame has found again after this many is drawn over, not kept beside a new one. */
+#define LAYER_UNFOUND_FRAMES	4U
+
 /*
  * The most pictures the pool keeps (and so the most descriptor sets it makes):
  * a frame's, the intermediate ones of its filters, and older ones kept for the
@@ -62,7 +65,7 @@
  * corner's place in the parent's pixels and in the picture, and the clip that
  * cuts it (its rectangle and its corners' two radii).
  */
-#define LAYER_VERTEX_BYTES	64U
+#define LAYER_VERTEX_BYTES	80U
 
 /*
  * The uniform buffer holds blocks a shader reads by dynamic offset (a blur's
@@ -200,8 +203,9 @@ struct paint_gpu_stage {
  * only its composition is drawn.  origin_x and origin_y are the picture's top
  * left in its parent's pixels before the map, width and height its size in
  * texels, scale the pixels a texel stands for along each axis (1 but for a
- * wide blur's picture and one too large to draw whole), map the group's map (a, b, c, d: x' = a x + c y,
- * y' = b x + d y) about the point map_x and map_y in the parent's pixels.
+ * wide blur's picture and one too large to draw whole), map the group's map about the point map_x and map_y
+ * in the parent's pixels (a, b, c, d, e, f, g, h: w = 1 + g x + h y, x' = (a x + c y + e) / w and
+ * y' = (b x + d y + f) / w, e to h 0 but in perspective).
  * The composition is cut to the scissor (the parent's clip in whole pixels)
  * and by the rounded corners of clip (its rectangle) with its radii.  commands
  * are what draws the picture (struct paint_gpu_command), the compositions of
@@ -243,7 +247,7 @@ struct paint_gpu_job {
 	uint32_t width;
 	uint32_t height;
 	uint32_t scale;
-	float map[4];
+	float map[8];
 	float map_x;
 	float map_y;
 	int scissor[4];
@@ -253,6 +257,11 @@ struct paint_gpu_job {
 	struct wb_vector commands;
 	struct wb_vector stages;
 	int functions;
+	/*
+	 * Set by layer_filters when a count of the frame's (blocks, quads or pass pictures) refused it: a smaller picture
+	 * would not pass either, so the group is drawn another way rather than shrunk.
+	 */
+	int over_count;
 	uint32_t block;
 	size_t quad;
 	int backdrop;
@@ -321,6 +330,8 @@ struct paint_gpu_layer {
 	int temp;
 	/* A pass picture that the frame's filters draw in turn: a later group's passes may draw over it. */
 	int shared;
+	/* Whether a later frame found it by its key (one that is never found is of a group that changes with each frame). */
+	int found;
 };
 
 /*

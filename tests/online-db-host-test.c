@@ -108,6 +108,7 @@ static int scenario_blocks(const char *dir);
 static int scenario_foreign_header(const char *dir);
 static int scenario_version(const char *dir);
 static int scenario_edge_fixes(const char *dir);
+static int verify_reader_refuses_garbage(const char *dir);
 static int scenario_file_max(const char *dir);
 static int scenario_concurrent(const char *dir);
 static void *tsan_reader_worker(void *arg);
@@ -3644,6 +3645,76 @@ scenario_version(
 	return 0;
 }
 
+/* A file that is no table is an error to a reader, not an empty table, until the writer has put a table there; the writer keeps its bytes. */
+static int
+verify_reader_refuses_garbage(
+	const char *dir)
+{
+	unsigned char garbage[4096];
+	unsigned char *now;
+	struct ol_db *reader;
+	struct ol_db *writer;
+	size_t size;
+	size_t i;
+	uint32_t seed;
+	unsigned damaged;
+	unsigned changed;
+	char path[1024];
+	int same;
+	int error;
+
+	/* Bytes that carry no header. */
+	seed = 77U;
+	for (i = 0U; i < sizeof(garbage); i++)
+		garbage[i] = (unsigned char)next_rand(&seed);
+	(void)snprintf(path, sizeof(path), "%s/garbage", dir);
+	(void)mkdir(path, 0700);
+	(void)snprintf(path, sizeof(path), "%s/garbage/data.db", dir);
+	reader = NULL;
+	writer = NULL;
+
+	/* A reader that has the file open since it was empty. */
+	if (write_entire_file(path, garbage, 0U) != 0 || ol_db_open(path, 0U, &reader, NULL) != 0)
+		return 1;
+	if (write_entire_file(path, garbage, sizeof(garbage)) != 0)
+		return 1;
+	error = ol_db_refresh(reader, &changed);
+	ol_db_close(reader);
+	if (error != EBADMSG) {
+		fprintf(stderr, "garbage: reader refresh err=%d\n", error);
+		return 1;
+	}
+
+	/* One that opens it now, which leaves the file as it is. */
+	reader = NULL;
+	error = ol_db_open(path, 0U, &reader, NULL);
+	if (error != EBADMSG || reader != NULL) {
+		fprintf(stderr, "garbage: reader open err=%d\n", error);
+		ol_db_close(reader);
+		return 1;
+	}
+	if (read_entire_file(path, &now, &size) != 0)
+		return 1;
+	same = size == sizeof(garbage) && memcmp(now, garbage, size) == 0;
+	free(now);
+	if (!same)
+		return 1;
+
+	/* The writer says the damage, keeps the bytes, and a reader reads again. */
+	error = ol_db_open(path, OL_DB_WRITE, &writer, &damaged);
+	if (error != 0 || damaged != 1U || ol_db_count(writer, "") != 0U)
+		return 1;
+	ol_db_close(writer);
+	(void)snprintf(path, sizeof(path), "%s/garbage", dir);
+	if (count_bad_files(path, "data.db") != 1)
+		return 1;
+	(void)snprintf(path, sizeof(path), "%s/garbage/data.db", dir);
+	reader = NULL;
+	error = ol_db_open(path, 0U, &reader, NULL);
+	ol_db_close(reader);
+	return error;
+}
+
 /* Exercises N1, N3, N4, N6, N7 and N8 edge-case fixes. */
 static int
 scenario_edge_fixes(
@@ -3680,6 +3751,13 @@ scenario_edge_fixes(
 	int wfd;
 	int i;
 	int error;
+
+	/* A file that is no table at all. */
+	error = verify_reader_refuses_garbage(dir);
+	if (error != 0) {
+		fprintf(stderr, "edge_fixes: a reader of garbage\n");
+		return 1;
+	}
 
 	/* N1a: 200-entry DB with last 4 KiB flipped -> damaged = 1. */
 	(void)snprintf(sub, sizeof(sub), "%s/n1_4k", dir);
@@ -4012,21 +4090,23 @@ scenario_edge_fixes(
 	}
 	ol_db_close(db);
 
-	/* N8: Reader refresh on unreadable header returns changed=0 until writer repairs it. */
+	/* N8: a reader's refresh on an unreadable header is an error, with nothing changed, until the writer repairs it. */
 	(void)snprintf(sub, sizeof(sub), "%s/n8_badhdr", dir);
 	(void)mkdir(sub, 0700);
 	(void)snprintf(path, sizeof(path), "%s/data.db", sub);
 	memset(garbage64, 0x77, sizeof(garbage64));
-	if (write_entire_file(path, garbage64, sizeof(garbage64)) != 0)
+	if (write_entire_file(path, garbage64, 0U) != 0)
 		return 1;
 	reader = NULL;
 	if (ol_db_open(path, 0U, &reader, &damaged) != 0)
 		return 1;
+	if (write_entire_file(path, garbage64, sizeof(garbage64)) != 0)
+		return 1;
 	for (i = 0; i < 3; i++) {
 		changed = 99U;
 		error = ol_db_refresh(reader, &changed);
-		if (error != 0 || changed != 0U) {
-			fprintf(stderr, "edge [N8]: refresh %d err=%d changed=%u expected 0\n",
+		if (error != EBADMSG || changed != 0U) {
+			fprintf(stderr, "edge [N8]: refresh %d err=%d changed=%u expected EBADMSG\n",
 				i, error, changed);
 			ol_db_close(reader);
 			return 1;

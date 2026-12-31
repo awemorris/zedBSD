@@ -142,6 +142,7 @@ static int i915_dp_ext_ddc_probe(void *ctx);
 static int i915_dp_ext_edid_read(void *ctx, uint8_t *buffer, unsigned max_blocks, unsigned *extensions);
 static int i915_dp_ext_edid_block(void *context, unsigned segment, unsigned offset, uint8_t *buffer, unsigned size);
 static void i915_dp_ext_log(void *ctx, const char *format, ...) __attribute__((format(printf, 2, 3)));
+static void i915_dp_ext_warn(void *ctx, const char *format, ...) __attribute__((format(printf, 2, 3)));
 static long i915_dp_ext_emit_dpcd_read(void *ctx, unsigned offset, uint8_t *buffer, size_t size);
 static long i915_dp_ext_emit_dpcd_write(void *ctx, unsigned offset, const uint8_t *buffer, size_t size);
 static int i915_dp_ext_emit_read_caps(void *ctx, uint8_t dpcd[15]);
@@ -172,7 +173,7 @@ drv_i915_dp_ext_start(
 	/* Without bound Type-C ports there is no external DP port. */
 	tc = drv_i915_tc_port_ports(display);
 	if (tc == NULL) {
-		kern_logf("i915: DP-ext: no Type-C ports: no external DP port\n");
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: DP-ext: no Type-C ports: no external DP port\n");
 		return;
 	}
 
@@ -210,7 +211,7 @@ drv_i915_dp_ext_start(
 	/* The ports can be probed from here on. */
 	ext->live = 1;
 	display->dp_ext = ext;
-	kern_logf("i915: DP-ext: %u external DP port(s) bound\n", bound);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: DP-ext: %u external DP port(s) bound\n", bound);
 }
 
 /*
@@ -244,13 +245,24 @@ drv_i915_dp_ext_stop(
 		/* Takes the port's lock, which a running probe holds, and logs the port's tally. */
 		mutex_lock(&p->lock);
 
-		kern_logf("i915: DP-ext %s: stopped after %u probe(s), last %s (AUX tries %u, no answers %u, refused %u)\n",
-		    p->name,
-		    p->probes,
-		    drv_i915_xd_dp_probe_status_name(p->sink.status),
-		    p->aux.tries,
-		    p->aux.no_answers,
-		    p->refused);
+		/* Logs the port's tally: one with refused accesses is for everyone. */
+		if (p->refused != 0U) {
+			kern_logf("i915: DP-ext %s: stopped after %u probe(s), last %s (AUX tries %u, no answers %u, refused %u)\n",
+			    p->name,
+			    p->probes,
+			    drv_i915_xd_dp_probe_status_name(p->sink.status),
+			    p->aux.tries,
+			    p->aux.no_answers,
+			    p->refused);
+		} else {
+			kern_logf_debug(KERN_LOG_CLASS_I915, "i915: DP-ext %s: stopped after %u probe(s), last %s (AUX tries %u, no answers %u, refused %u)\n",
+			    p->name,
+			    p->probes,
+			    drv_i915_xd_dp_probe_status_name(p->sink.status),
+			    p->aux.tries,
+			    p->aux.no_answers,
+			    p->refused);
+		}
 
 		mutex_unlock(&p->lock);
 	}
@@ -377,7 +389,7 @@ drv_i915_dp_ext_pulse(
 	drv_i915_xd_tc_ports_get_link(ext->tc, p->tc_port, I915_DP_EXT_KERN_PROBE_LANES);
 	handled = drv_i915_xd_dp_probe_short_pulse(&p->env, &p->sink);
 	drv_i915_xd_tc_ports_put_link(ext->tc, p->tc_port);
-	kern_logf("i915: DP-ext %s: short pulse %s\n", p->name, handled ? "handled" : "asks for a detection");
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: DP-ext %s: short pulse %s\n", p->name, handled ? "handled" : "asks for a detection");
 
 	mutex_unlock(&p->lock);
 
@@ -670,6 +682,7 @@ i915_dp_ext_bind_port(
 	p->env.ddc_probe = i915_dp_ext_ddc_probe;
 	p->env.edid_read = i915_dp_ext_edid_read;
 	p->env.log = i915_dp_ext_log;
+	p->env.warn = i915_dp_ext_warn;
 
 	/* The access a screen of the sink takes, refused once the ports stop. */
 	p->aux_emit.ctx = p;
@@ -684,7 +697,7 @@ i915_dp_ext_bind_port(
 	p->declared = 1;
 
 	/* Logs the binding. */
-	kern_logf("i915: DP-ext %s: bound (DDI %c, AUX channel %u, VBT max rate %d lanes %d)\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: DP-ext %s: bound (DDI %c, AUX channel %u, VBT max rate %d lanes %d)\n",
 	    p->name,
 	    (char)('A' + port),
 	    p->aux.channel,
@@ -739,7 +752,7 @@ i915_dp_ext_probe_locked(
 
 	/* Logs what the probe found and how the port was left. */
 	drv_i915_xd_dp_probe_log(&p->env, &p->sink, p->name);
-	kern_logf("i915: DP-ext %s: probe %u held the port in %s mode (FIA lanes %d), %s after it | AUX tries %u no answers %u\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: DP-ext %s: probe %u held the port in %s mode (FIA lanes %d), %s after it | AUX tries %u no answers %u\n",
 	    p->name,
 	    p->probes,
 	    drv_i915_xd_tc_mode_name(mode),
@@ -1110,9 +1123,28 @@ i915_dp_ext_edid_block(
 	return 0;
 }
 
-/* Writes a line of the probe's log to the kernel log. */
+/* Writes a line of the probe's log to the kernel log as a diagnostic. */
 static void
 i915_dp_ext_log(
+	void *ctx,
+	const char *format,
+	...)
+{
+	char line[I915_DP_EXT_KERN_LOG_LINE];
+	va_list arguments;
+
+	UNUSED_PARAMETER(ctx);
+
+	/* Formats the line and writes it. */
+	va_start(arguments, format);
+	(void)kern_vsnprintf(line, sizeof(line), format, arguments);
+	va_end(arguments);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "%s", line);
+}
+
+/* Writes a failure or a fault of the probe's log to the kernel log, for the console too. */
+static void
+i915_dp_ext_warn(
 	void *ctx,
 	const char *format,
 	...)

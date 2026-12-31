@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  WebGL: each setter of the state, read back with getParameter, and the types
+  the parameters come back as.  The numbers are those of the WebGL 1.0
+  specification.  Prints WEBGL PASS / WEBGL FAIL, and WEBGL DONE.
+-->
+<html><body>
+<script>
+var group = 'state';
+
+function check(name, run) {
+  var answer;
+  try {
+    answer = run();
+  } catch (error) {
+    answer = 'threw ' + error;
+  }
+  console.log(answer === true ? 'WEBGL PASS ' + group + ' ' + name : 'WEBGL FAIL ' + group + ' ' + name + ' ' + answer);
+}
+
+var gl = document.createElement('canvas').getContext('webgl', { stencil: true });
+
+function is(name, parameter, expected) {
+  check(name, function () {
+    var got = gl.getParameter(parameter);
+    return got === expected || String(got);
+  });
+}
+
+function list(name, parameter, type, expected) {
+  check(name, function () {
+    var got = gl.getParameter(parameter);
+    var same = got instanceof type && got.length === expected.length &&
+      expected.every(function (value, index) { return got[index] === value; });
+    return same || Object.prototype.toString.call(got) + ' ' + String(got);
+  });
+}
+
+gl.blendColor(0.25, 0.5, 0.75, 1);
+list('blend color', gl.BLEND_COLOR, Float32Array, [0.25, 0.5, 0.75, 1]);
+gl.blendEquation(gl.FUNC_SUBTRACT);
+is('blend equation rgb', gl.BLEND_EQUATION_RGB, 32778);
+is('blend equation alpha', gl.BLEND_EQUATION_ALPHA, 32778);
+gl.blendEquationSeparate(gl.FUNC_ADD, gl.FUNC_REVERSE_SUBTRACT);
+is('blend separate rgb', gl.BLEND_EQUATION_RGB, 32774);
+is('blend separate alpha', gl.BLEND_EQUATION_ALPHA, 32779);
+gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+is('blend source', gl.BLEND_SRC_RGB, 1);
+is('blend destination', gl.BLEND_DST_RGB, 771);
+is('blend source alpha', gl.BLEND_SRC_ALPHA, 1);
+is('blend destination alpha', gl.BLEND_DST_ALPHA, 771);
+gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE, gl.ZERO, gl.DST_COLOR);
+is('func rgb source', gl.BLEND_SRC_RGB, 770);
+is('func rgb destination', gl.BLEND_DST_RGB, 1);
+is('func alpha source', gl.BLEND_SRC_ALPHA, 0);
+is('func alpha destination', gl.BLEND_DST_ALPHA, 774);
+gl.clearColor(0.5, 0.25, 0, 1);
+list('clear color', gl.COLOR_CLEAR_VALUE, Float32Array, [0.5, 0.25, 0, 1]);
+gl.clearDepth(0.5);
+is('clear depth', gl.DEPTH_CLEAR_VALUE, 0.5);
+gl.clearStencil(7);
+is('clear stencil', gl.STENCIL_CLEAR_VALUE, 7);
+gl.colorMask(true, false, true, false);
+check('color mask', function () {
+  var got = gl.getParameter(gl.COLOR_WRITEMASK);
+  return (Array.isArray(got) && got.join() === 'true,false,true,false' && typeof got[0] === 'boolean') || String(got);
+});
+gl.cullFace(gl.FRONT);
+is('cull face', gl.CULL_FACE_MODE, 1028);
+gl.depthFunc(gl.GREATER);
+is('depth func', gl.DEPTH_FUNC, 516);
+gl.depthMask(false);
+is('depth mask', gl.DEPTH_WRITEMASK, false);
+gl.depthRange(0.25, 0.75);
+list('depth range', gl.DEPTH_RANGE, Float32Array, [0.25, 0.75]);
+
+[gl.BLEND, gl.CULL_FACE, gl.DEPTH_TEST, gl.DITHER, gl.POLYGON_OFFSET_FILL, gl.SCISSOR_TEST, gl.STENCIL_TEST].forEach(function (cap) {
+  gl.enable(cap);
+  check('enable ' + cap, function () { return gl.isEnabled(cap) === true && gl.getParameter(cap) === true; });
+  gl.disable(cap);
+  check('disable ' + cap, function () { return gl.isEnabled(cap) === false && gl.getParameter(cap) === false; });
+});
+
+gl.frontFace(gl.CW);
+is('front face', gl.FRONT_FACE, 2304);
+gl.hint(gl.GENERATE_MIPMAP_HINT, gl.NICEST);
+is('hint', gl.GENERATE_MIPMAP_HINT, 4354);
+gl.lineWidth(1);
+is('line width', gl.LINE_WIDTH, 1);
+gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+is('unpack alignment', gl.UNPACK_ALIGNMENT, 1);
+gl.pixelStorei(gl.PACK_ALIGNMENT, 2);
+is('pack alignment', gl.PACK_ALIGNMENT, 2);
+gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+is('flip y', gl.UNPACK_FLIP_Y_WEBGL, true);
+gl.polygonOffset(1, 2);
+is('offset factor', gl.POLYGON_OFFSET_FACTOR, 1);
+is('offset units', gl.POLYGON_OFFSET_UNITS, 2);
+gl.sampleCoverage(0.5, true);
+is('coverage value', gl.SAMPLE_COVERAGE_VALUE, 0.5);
+is('coverage invert', gl.SAMPLE_COVERAGE_INVERT, true);
+gl.scissor(1, 2, 3, 4);
+list('scissor', gl.SCISSOR_BOX, Int32Array, [1, 2, 3, 4]);
+gl.viewport(5, 6, 7, 8);
+list('viewport', gl.VIEWPORT, Int32Array, [5, 6, 7, 8]);
+
+gl.stencilFunc(gl.LESS, 3, 0xff);
+is('func', gl.STENCIL_FUNC, 513);
+is('ref', gl.STENCIL_REF, 3);
+is('value mask', gl.STENCIL_VALUE_MASK, 255);
+is('back func', gl.STENCIL_BACK_FUNC, 513);
+is('back ref', gl.STENCIL_BACK_REF, 3);
+is('back value mask', gl.STENCIL_BACK_VALUE_MASK, 255);
+gl.stencilFuncSeparate(gl.BACK, gl.EQUAL, 5, 0x0f);
+is('front kept', gl.STENCIL_FUNC, 513);
+is('separate back func', gl.STENCIL_BACK_FUNC, 514);
+is('separate back ref', gl.STENCIL_BACK_REF, 5);
+is('separate back mask', gl.STENCIL_BACK_VALUE_MASK, 15);
+gl.stencilMask(0x3c);
+is('writemask', gl.STENCIL_WRITEMASK, 60);
+is('back writemask', gl.STENCIL_BACK_WRITEMASK, 60);
+gl.stencilMaskSeparate(gl.FRONT, 0x11);
+is('separate writemask', gl.STENCIL_WRITEMASK, 17);
+is('separate back writemask', gl.STENCIL_BACK_WRITEMASK, 60);
+gl.stencilOp(gl.KEEP, gl.INCR, gl.DECR);
+is('fail op', gl.STENCIL_FAIL, 7680);
+is('depth fail op', gl.STENCIL_PASS_DEPTH_FAIL, 7682);
+is('pass op', gl.STENCIL_PASS_DEPTH_PASS, 7683);
+is('back fail op', gl.STENCIL_BACK_FAIL, 7680);
+gl.stencilOpSeparate(gl.BACK, gl.ZERO, gl.REPLACE, gl.INVERT);
+is('separate back fail', gl.STENCIL_BACK_FAIL, 0);
+is('separate back depth fail', gl.STENCIL_BACK_PASS_DEPTH_FAIL, 7681);
+is('separate back pass', gl.STENCIL_BACK_PASS_DEPTH_PASS, 5386);
+is('front op kept', gl.STENCIL_FAIL, 7680);
+
+check('compressed formats', function () {
+  var got = gl.getParameter(gl.COMPRESSED_TEXTURE_FORMATS);
+  return (got instanceof Uint32Array && got.length === 0) || String(got);
+});
+check('version', function () {
+  var got = gl.getParameter(gl.VERSION);
+  return (typeof got === 'string' && got.indexOf('WebGL 1.0') === 0) || got;
+});
+check('max attributes', function () {
+  var got = gl.getParameter(gl.MAX_VERTEX_ATTRIBS);
+  return (typeof got === 'number' && got >= 8) || got;
+});
+check('new array each time', function () {
+  return gl.getParameter(gl.VIEWPORT) !== gl.getParameter(gl.VIEWPORT) && gl.getParameter(gl.COLOR_WRITEMASK) !== gl.getParameter(gl.COLOR_WRITEMASK);
+});
+check('array of this realm', function () { return Object.getPrototypeOf(gl.getParameter(gl.VIEWPORT)) === Int32Array.prototype; });
+check('finish and flush', function () { gl.finish(); gl.flush(); return true; });
+check('no error', function () { var e = gl.getError(); return e === 0 || e; });
+check('unknown parameter', function () { var got = gl.getParameter(1); var e = gl.getError(); return (got === null && e === 1280) || got + ' ' + e; });
+console.log('WEBGL DONE');
+</script>
+</body></html>

@@ -111,6 +111,7 @@ clamp_u8(int v)
 	return (uint8_t)v;
 }
 
+/* BGRA pixels to BT.709 full-range I420, the chroma the rounded mean of 2 by 2. */
 static void
 bgra_to_i420(
 	const uint8_t *bgra,
@@ -132,7 +133,7 @@ bgra_to_i420(
 			int b = row[x * 4U + 0U];
 			int g = row[x * 4U + 1U];
 			int r = row[x * 4U + 2U];
-			ydst[x] = clamp_u8(((66 * r + 129 * g + 25 * b + 128) >> 8) + 16);
+			ydst[x] = clamp_u8((13933 * r + 46871 * g + 4732 * b + 32768) >> 16);
 		}
 		if ((y & 1U) == 0U && y + 1U < height) {
 			const uint8_t *row2 = bgra + (size_t)(y + 1U) * stride;
@@ -140,13 +141,13 @@ bgra_to_i420(
 			uint8_t *vdst = v_plane + (size_t)(y / 2U) * uv_w;
 			for (x = 0U; x + 1U < width; x += 2U) {
 				int b = (row[x * 4U + 0U] + row[(x + 1U) * 4U + 0U] +
-				    row2[x * 4U + 0U] + row2[(x + 1U) * 4U + 0U]) >> 2;
+				    row2[x * 4U + 0U] + row2[(x + 1U) * 4U + 0U] + 2) >> 2;
 				int g = (row[x * 4U + 1U] + row[(x + 1U) * 4U + 1U] +
-				    row2[x * 4U + 1U] + row2[(x + 1U) * 4U + 1U]) >> 2;
+				    row2[x * 4U + 1U] + row2[(x + 1U) * 4U + 1U] + 2) >> 2;
 				int r = (row[x * 4U + 2U] + row[(x + 1U) * 4U + 2U] +
-				    row2[x * 4U + 2U] + row2[(x + 1U) * 4U + 2U]) >> 2;
-				udst[x / 2U] = clamp_u8(((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128);
-				vdst[x / 2U] = clamp_u8(((112 * r - 94 * g - 18 * b + 128) >> 8) + 128);
+				    row2[x * 4U + 2U] + row2[(x + 1U) * 4U + 2U] + 2) >> 2;
+				udst[x / 2U] = clamp_u8((-7509 * r - 25259 * g + 32768 * b + (128 << 16) + 32768) >> 16);
+				vdst[x / 2U] = clamp_u8((32768 * r - 29763 * g - 3005 * b + (128 << 16) + 32768) >> 16);
 			}
 		}
 	}
@@ -161,9 +162,10 @@ fill_standby_i420(
 	uint8_t *u_plane,
 	uint8_t *v_plane)
 {
-	static const uint8_t bar_y[8] = { 235U, 210U, 170U, 145U, 106U, 81U, 41U, 16U };
-	static const uint8_t bar_u[8] = { 128U,  16U, 166U,  54U, 202U, 90U, 240U, 128U };
-	static const uint8_t bar_v[8] = { 128U, 146U,  16U,  34U, 222U, 240U, 110U, 128U };
+	/* White, yellow, cyan, green, magenta, red, blue and black in BT.709 full range. */
+	static const uint8_t bar_y[8] = { 255U, 237U, 201U, 182U,  73U,  54U,  18U,   0U };
+	static const uint8_t bar_u[8] = { 128U,   1U, 157U,  30U, 226U,  99U, 255U, 128U };
+	static const uint8_t bar_v[8] = { 128U, 140U,   1U,  12U, 244U, 255U, 116U, 128U };
 	uint32_t y;
 	uint32_t x;
 	uint32_t uv_w = width / 2U;
@@ -176,7 +178,7 @@ fill_standby_i420(
 			uint32_t idx = (x * 8U) / (width > 0U ? width : 1U);
 			if (idx > 7U)
 				idx = 7U;
-			ydst[x] = in_band ? 235U : bar_y[idx];
+			ydst[x] = in_band ? 255U : bar_y[idx];
 		}
 		if ((y & 1U) == 0U && y + 1U < height) {
 			uint8_t *udst = u_plane + (size_t)(y / 2U) * uv_w;
@@ -585,6 +587,13 @@ extdisp_resize_staging_encoder(
 	ecfg.output = MEDIA_ENCODER_ANNEX_B;
 	ecfg.rate_control = MEDIA_ENCODER_RATE_CQP;
 	ecfg.qp = 26U;
+
+	/* The stream says it is sRGB sent as BT.709 in full range (the H.273 code points). */
+	ecfg.colour_description = 1;
+	ecfg.full_range = 1;
+	ecfg.primaries = 1U;
+	ecfg.transfer = 13U;
+	ecfg.matrix = 1U;
 	if (media_encoder_create(&ecfg, &new_enc) != 0) {
 		free(ny);
 		free(nu);
@@ -732,6 +741,13 @@ extdisp_session_thread(LPVOID param)
 	ecfg.output = MEDIA_ENCODER_ANNEX_B;
 	ecfg.rate_control = MEDIA_ENCODER_RATE_CQP;
 	ecfg.qp = 26U;
+
+	/* The stream says it is sRGB sent as BT.709 in full range (the H.273 code points). */
+	ecfg.colour_description = 1;
+	ecfg.full_range = 1;
+	ecfg.primaries = 1U;
+	ecfg.transfer = 13U;
+	ecfg.matrix = 1U;
 	if (media_encoder_create(&ecfg, &s->encoder) != 0) {
 		EnterCriticalSection(&extdisp.lock);
 		(void)snprintf(extdisp.status_text, sizeof(extdisp.status_text),

@@ -21,7 +21,14 @@
 #include <math.h>
 #include <string.h>
 
+/* The longest value a date or time input keeps. */
+#define SANITIZE_DATETIME_MAX 64U
+
 static void sanitize_lines(struct wb_units *units);
+static void sanitize_strip(struct wb_units *units);
+static void sanitize_list(struct wb_units *units);
+static size_t sanitize_item(struct wb_units *units, size_t start, size_t end, size_t kept);
+static int sanitize_space(uint16_t unit);
 static int sanitize_round(double number, double *out);
 static int sanitize_range(const struct dom_element *element, struct wb_units *units);
 static void sanitize_local(struct wb_units *units);
@@ -48,6 +55,18 @@ dom_input_sanitize(
 	case DOM_INPUT_PASSWORD:
 		sanitize_lines(units);
 		return 0;
+	case DOM_INPUT_URL:
+		sanitize_lines(units);
+		sanitize_strip(units);
+		return 0;
+	case DOM_INPUT_EMAIL:
+		/* With multiple, the value is a list whose items are each trimmed. */
+		sanitize_lines(units);
+		if (dom_attribute_ascii(element, "multiple") != NULL)
+			sanitize_list(units);
+		else
+			sanitize_strip(units);
+		return 0;
 	case DOM_INPUT_RANGE:
 		error = sanitize_range(element, units);
 		return error;
@@ -57,6 +76,12 @@ dom_input_sanitize(
 	case DOM_INPUT_WEEK:
 	case DOM_INPUT_TIME:
 	case DOM_INPUT_DATETIME_LOCAL:
+		/* No date or time is written in more units than this: a longer value is not parsed at all. */
+		if (type != DOM_INPUT_NUMBER && units->length > SANITIZE_DATETIME_MAX) {
+			wb_units_clear(units);
+			return 0;
+		}
+
 		/* A value that is not valid for the type is empty. */
 		error = dom_input_number(type, units->data, units->length, &number);
 		if (error == EINVAL)
@@ -126,6 +151,83 @@ sanitize_lines(
 			units->data[kept++] = units->data[index];
 	}
 	units->length = kept;
+}
+
+/* Drops the ASCII white space at both ends of a value. */
+static void
+sanitize_strip(
+	struct wb_units *units)
+{
+	units->length = sanitize_item(units, 0, units->length, 0);
+}
+
+/* Drops the ASCII white space around each item of a comma-separated value; an empty item stays. */
+static void
+sanitize_list(
+	struct wb_units *units)
+{
+	size_t start;
+	size_t index;
+	size_t kept;
+
+	kept = 0;
+	start = 0;
+	for (index = 0; index <= units->length; index++) {
+		if (index < units->length && units->data[index] != ',')
+			continue;
+
+		/* The item up to the comma or the end, and the comma after it. */
+		kept = sanitize_item(units, start, index, kept);
+		if (index < units->length)
+			units->data[kept++] = ',';
+		start = index + 1;
+	}
+	units->length = kept;
+}
+
+/*
+ * Moves the units from start to end, without the white space at both ends, to
+ * kept (never after start), and returns where they end.
+ */
+static size_t
+sanitize_item(
+	struct wb_units *units,
+	size_t start,
+	size_t end,
+	size_t kept)
+{
+	size_t length;
+	int space;
+
+	/* The white space before and after the item. */
+	while (start < end) {
+		space = sanitize_space(units->data[start]);
+		if (!space)
+			break;
+		start++;
+	}
+	while (end > start) {
+		space = sanitize_space(units->data[end - 1]);
+		if (!space)
+			break;
+		end--;
+	}
+
+	/* The rest moves down in place. */
+	length = end - start;
+	if (length != 0)
+		memmove(units->data + kept, units->data + start, length * sizeof(units->data[0]));
+
+	/* Succeeded: the item ends here. */
+	return kept + length;
+}
+
+/* Tells whether a unit is ASCII white space. */
+static int
+sanitize_space(
+	uint16_t unit)
+{
+	return unit == '\t' || unit == '\n' || unit == '\f' || unit == '\r' || unit == ' ';
 }
 
 /* Rounds to 15 significant digits, so that decimal steps do not show binary rounding errors (0.1 * 3 is 0.3). */

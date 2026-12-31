@@ -63,18 +63,20 @@ extensions in the next table.
 | `VK_KHR_video_queue` | Sessions, session parameters, coding scopes. |
 | `VK_KHR_video_decode_queue` | Decode. |
 | `VK_KHR_video_decode_h264`, `VK_KHR_video_decode_h265` | Per-codec decode. |
+| `VK_KHR_video_decode_vp9` | VP9 decode, on `i915` only (capability set bit 128). |
 | `VK_KHR_video_encode_queue`, `VK_KHR_video_encode_h264` | H.264 encode. |
 
 Each extension needs the ones above it; enable them together. The device
 exposes two queue families: family 0 is graphics, compute and transfer; family
 1 has one queue with `VK_QUEUE_VIDEO_DECODE_BIT_KHR` and
 `VK_QUEUE_VIDEO_ENCODE_BIT_KHR`, no timestamps (`timestampValidBits` 0), and the
-operations H.264 decode, H.265 decode and H.264 encode. Video commands submitted
-on family 0 lose the device (`VK_ERROR_DEVICE_LOST`).
+operations H.264 decode, H.265 decode, VP9 decode and H.264 encode. Video
+commands submitted on family 0 lose the device (`VK_ERROR_DEVICE_LOST`).
 
-`xe` offers the same two families. Family 1 has one queue with both bits, the
-three operations above and no timestamps. A video command submitted on family
-0 loses the device, and the submission is refused before anything runs.
+`xe` offers the same two families. Family 1 has one queue with both bits,
+H.264 decode, H.265 decode and H.264 encode, and no timestamps. A video command
+submitted on family 0 loses the device, and the submission is refused before
+anything runs.
 
 ### 1.3 What decodes
 
@@ -97,6 +99,15 @@ memory (row stores and motion-vector buffers, 4 KiB aligned) is reported by
 `vkGetVideoSessionMemoryRequirementsKHR`. Interlaced H.264 (fields, MBAFF,
 PAFF), 4:2:2, 4:4:4, more than 8 bits and AV1 are not supported. H.265 decode
 exists in the driver; its finer limits are not covered here.
+
+VP9 decode (`i915` only): profile 0 (4:2:0, 8 bits), 8 x 8 to 4096 x 4096,
+access granularity 64 x 64, up to 16 DPB slots and 3 active references, level
+5.1, `vulkan_video_codec_vp9_decode` 1.0.0. There are no session parameters.
+Output and references are optimal (Y-tiled) NV12 images, and the output must be
+a different picture from every reference. The session memory also holds the
+probability contexts and the segment map the decoder keeps between pictures;
+after a skipped or failed picture they start over, so the pictures that follow
+are only right from the next key frame.
 
 ### 1.4 Encode
 
@@ -341,6 +352,14 @@ cannot work or does not take the codec passes it on:
    capabilities; a GPU without them is skipped.
 2. A software H.264 decoder.
 3. The native AAC-LC decoder.
+4. The native MP3 (MPEG audio Layer III) decoder.
+5. The native FLAC decoder.
+6. The native Opus decoder.
+7. The PCM decoder (uncompressed sound, as a WAVE file holds it).
+
+In `userland/desktop/libmedia/`, `h264/` and `h265/` hold each codec's CPU and Vulkan Video paths, `video/` what
+the two share, `aac/` the AAC codec, `mp3/` the MP3 decoder, `flac/` the FLAC decoder, `opus/` the Opus decoder, `pcm/` PCM and `audio/` the converter the sound codecs
+share.
 
 Decoded video becomes CPU NV12 pictures through `vkCmdCopyImageToBuffer`, or,
 when a program asks for GPU-held pictures and the device allows it, sampled
@@ -357,8 +376,35 @@ Limits:
 - AAC support is AAC-LC only. The decoder accepts one to eight channels and
   produces stereo; the LFE channel is left out of the downmix. HE-AAC, SBR and
   Parametric Stereo are rejected, including SBR signalled inside a packet.
+- MP3 support is Layer III of MPEG-1, MPEG-2 and MPEG-2.5. Layers I and II
+  and the free format (no declared bit rate) are not taken. A frame that is
+  damaged, or whose main data is missing, plays as silence of its length.
+- FLAC support is native FLAC files (RFC 9639), up to 192 kHz and eight
+  channels, 4 to 32 bits; a stream whose rate, channels or sample size change
+  in the middle is not taken, and FLAC in Ogg, Matroska or MP4 is not read. A
+  damaged frame is left out.
+- Opus support is RFC 6716 in Ogg, Matroska, WebM and MP4, with the header of
+  RFC 7845: mapping family 0 only (one or two channels), with the header's
+  output gain. A lost or broken frame is filled in from the sound before it, and
+  the error correction a stream carries (LBRR) is read past and not used. The
+  browser's `canPlayType` does not answer yes for Opus yet.
 - The MP4 reader applies edit-list start and end trimming. `iTunSMPB` metadata
   is not read.
+
+### Writing MP4 files
+
+`mediafile/mp4-write.h` (`media_writer_*`, part of `libmedia`) writes H.264
+pictures and AAC-LC sound to an MP4 file as they are made, through a sink the
+caller gives (writes at an offset and syncs; the writer opens no file). The file
+starts with `ftyp`, a 16-byte `free` box and a movie box without samples
+(`mvex`), then a movie fragment and its `mdat` about every two seconds (or once
+8 MiB is kept), so a file cut anywhere plays up to its last complete fragment.
+The finish appends the movie box of the whole file (always `co64`), syncs, then
+turns the `free` box into the head of an `mdat` over everything before that movie
+box with one 16-byte write, and syncs again; the result is an ordinary MP4. The
+pictures come from an encoder opened with 4-byte lengths, and their `avcC` from
+`media_encoder_codec_data` (`MEDIA_CODEC_DATA_AVCC`: the profile, compatibility
+and level of the first SPS, then the SPS and PPS units).
 
 ### Optional software codecs in the applications
 

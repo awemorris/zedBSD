@@ -190,6 +190,41 @@ account_password_hash(
 }
 
 /*
+ * Tells what the password field of a shadow line stands for.
+ *
+ * The field is read by its length, so it need not end with a NUL (a field
+ * that is part of a line of the file is read where it is).  The expiry and
+ * the user ID are not looked at: what they allow is the caller's to say.
+ */
+enum account_kind
+account_password_kind(
+	const char *field,
+	size_t length)
+{
+	size_t passkey_length;
+	int differs;
+
+	/* Nothing: the empty password. */
+	if (length == 0U)
+		return ACCOUNT_KIND_EMPTY;
+
+	/* Just *passkey: no password; a longer or a shorter field is not it. */
+	passkey_length = sizeof(ACCOUNT_SHADOW_PASSKEY) - 1U;
+	if (length == passkey_length) {
+		differs = memcmp(field, ACCOUNT_SHADOW_PASSKEY, passkey_length);
+		if (differs == 0)
+			return ACCOUNT_KIND_PASSKEY;
+	}
+
+	/* Anything else that begins with '!' or '*' is a lock. */
+	if (field[0] == '!' || field[0] == '*')
+		return ACCOUNT_KIND_LOCKED;
+
+	/* Succeeded: a password's hash. */
+	return ACCOUNT_KIND_HASH;
+}
+
+/*
  * Replaces a user's hash in the text of a shadow file: the line whose
  * first field is name gets hash as its second field and day (days since
  * 1970) as its third; every other byte is copied.  Returns 0 with the new

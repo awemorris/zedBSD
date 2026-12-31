@@ -32,6 +32,34 @@
 #include <ctype.h>
 #include <assert.h>
 
+/*
+ * Shared glyph compositing forward declarations
+ */
+static void draw_glyph_func(
+	unsigned char * RESTRICT font,
+	int font_width,
+	int font_height,
+	int margin_left,
+	int margin_top,
+	hal_pixel_t * RESTRICT image,
+	int image_width,
+	int image_height,
+	int image_x,
+	int image_y,
+	hal_pixel_t color);
+static void draw_glyph_dim_func(
+	unsigned char * RESTRICT font,
+	int font_width,
+	int font_height,
+	int margin_left,
+	int margin_top,
+	hal_pixel_t * RESTRICT image,
+	int image_width,
+	int image_height,
+	int image_x,
+	int image_y,
+	hal_pixel_t color);
+
 #if !defined(HAL_USE_OWN_FONT)
 
 /*
@@ -84,34 +112,25 @@ static bool draw_glyph_without_outline(
 	int *ret_w,
 	int *ret_h,
 	bool is_dim);
-static void draw_glyph_func(
-	unsigned char * RESTRICT font,
-	int font_width,
-	int font_height,
-	int margin_left,
-	int margin_top,
-	hal_pixel_t * RESTRICT image,
-	int image_width,
-	int image_height,
-	int image_x,
-	int image_y,
-	hal_pixel_t color);
-static void draw_glyph_dim_func(
-	unsigned char * RESTRICT font,
-	int font_width,
-	int font_height,
-	int margin_left,
-	int margin_top,
-	hal_pixel_t * RESTRICT image,
-	int image_width,
-	int image_height,
-	int image_x,
-	int image_y,
-	hal_pixel_t color);
 
 #else
 
+#include "fontstroke.h"
+
+#include <truetype/truetype.h>
+
+#include <stdlib.h>
 #include <string.h>
+
+/* Font slots and cached pixel size per slot. */
+static struct truetype_face *face[HAL_GLYPH_DATA_COUNT];
+static uint8_t *file_content[HAL_GLYPH_DATA_COUNT];
+static int last_pixel_size[HAL_GLYPH_DATA_COUNT];
+
+/* Forward declarations for the own-font renderer. */
+static bool own_draw_glyph_with_outline(struct hal_image *img, int font_index, int font_size, int base_font_size, int outline_size, int x, int y, hal_pixel_t color, hal_pixel_t outline_color, unsigned glyph_index, int *ret_w, int *ret_h, bool is_dim);
+static bool own_draw_glyph_without_outline(struct hal_image *img, int font_index, int font_size, int base_font_size, int x, int y, hal_pixel_t color, unsigned glyph_index, int *ret_w, int *ret_h, bool is_dim);
+static void draw_missing_glyph_box(struct hal_image *img, int font_size, int base_font_size, int outline_size, int x, int y, hal_pixel_t color, hal_pixel_t outline_color, int *ret_w, int *ret_h, bool is_dim);
 
 #endif /* !defined(HAL_USE_OWN_FONT) */
 
@@ -218,41 +237,107 @@ hal_destroy_glyph_data(
 #else
 
 /*
- * The tree's own font renderer is not joined yet: no font is loaded and no
- * glyph is drawn.
+ * Initialize the font renderer.
  */
 bool
 hal_init_glyph(void)
 {
+	/* Reports successful initialization. */
 	return true;
 }
 
+/*
+ * Cleanup the font renderer.
+ */
 void
 hal_cleanup_glyph(void)
 {
+	int i;
+
+	/* Releases every loaded font slot in order. */
+	for (i = 0; i < HAL_GLYPH_DATA_COUNT; i++)
+		hal_destroy_glyph_data(i);
 }
 
+/*
+ * Load a font file into a glyph slot.
+ */
 bool
 hal_load_glyph_data(
 	int index,
 	const uint8_t *data,
 	size_t len)
 {
-	UNUSED_PARAMETER(index);
-	UNUSED_PARAMETER(data);
-	UNUSED_PARAMETER(len);
+	int error;
 
-	hal_log_error("Fonts are not supported yet.");
-	return false;
+	assert(index >= 0 && index < HAL_GLYPH_DATA_COUNT);
+
+	/* Rejects out-of-range slots and empty font buffers. */
+	if (index < 0 || index >= HAL_GLYPH_DATA_COUNT ||
+	    data == NULL || len == 0) {
+		hal_log_error("Invalid font data arguments.");
+		return false;
+	}
+
+	/* Releases any font already bound to this slot. */
+	hal_destroy_glyph_data(index);
+
+	/* Copies the caller's font bytes so the face outlives the call. */
+	file_content[index] = malloc(len);
+	if (file_content[index] == NULL) {
+		hal_log_out_of_memory();
+		return false;
+	}
+
+	memcpy(file_content[index], data, len);
+
+	/* Opens the face over the owned font memory. */
+	error = truetype_open(file_content[index], len, 0U, &face[index]);
+	if (error != 0) {
+		hal_log_error("Failed to load a font file.");
+		free(file_content[index]);
+		file_content[index] = NULL;
+		face[index] = NULL;
+		return false;
+	}
+
+	last_pixel_size[index] = 0;
+
+	/* Preloads an ASCII glyph as the FreeType branch does. */
+	hal_get_glyph_width(index, 8, 'A');
+
+	/* Reports successful font loading. */
+	return true;
 }
 
+/*
+ * Destroy a font slot.
+ */
 void
 hal_destroy_glyph_data(
 	int index)
 {
-	UNUSED_PARAMETER(index);
+	/* Ignores out-of-range slot indices safely. */
+	if (index < 0 || index >= HAL_GLYPH_DATA_COUNT)
+		return;
+
+	/* Closes the face before freeing the memory buffer it points into. */
+	if (face[index] != NULL) {
+		truetype_close(face[index]);
+		face[index] = NULL;
+	}
+
+	if (file_content[index] != NULL) {
+		free(file_content[index]);
+		file_content[index] = NULL;
+	}
+
+	last_pixel_size[index] = 0;
 }
 
+/*
+ * Draw a glyph with or without an outline.
+ */
 bool
 hal_draw_glyph(
 	struct hal_image *img,
@@ -269,21 +354,451 @@ hal_draw_glyph(
 	int *ret_h,
 	bool is_dim)
 {
-	UNUSED_PARAMETER(img);
-	UNUSED_PARAMETER(font_index);
-	UNUSED_PARAMETER(font_size);
-	UNUSED_PARAMETER(base_font_size);
-	UNUSED_PARAMETER(outline_size);
-	UNUSED_PARAMETER(x);
-	UNUSED_PARAMETER(y);
-	UNUSED_PARAMETER(color);
-	UNUSED_PARAMETER(outline_color);
-	UNUSED_PARAMETER(codepoint);
-	UNUSED_PARAMETER(is_dim);
+	unsigned glyph_index;
+	int error;
+	bool ok;
 
-	*ret_w = 0;
-	*ret_h = 0;
-	return false;
+	/* Validates output pointers and font slot state. */
+	if (ret_w == NULL || ret_h == NULL)
+		return false;
+	if (font_index < 0 || font_index >= HAL_GLYPH_DATA_COUNT ||
+	    face[font_index] == NULL || font_size <= 0) {
+		*ret_w = 0;
+		*ret_h = 0;
+		return false;
+	}
+
+	/* Updates the face pixel size only when it differs from the last size. */
+	if (last_pixel_size[font_index] != font_size) {
+		error = truetype_set_pixel_size(face[font_index], (unsigned)font_size);
+		if (error != 0) {
+			hal_log_error("truetype_set_pixel_size() failed.");
+			*ret_w = 0;
+			*ret_h = 0;
+			return false;
+		}
+		last_pixel_size[font_index] = font_size;
+	}
+
+	/* Maps the Unicode codepoint to a glyph index (0 for missing glyphs). */
+	glyph_index = truetype_glyph_index(face[font_index], codepoint);
+
+	/* Draws with or without outline depending on outline_size. */
+	if (outline_size <= 0) {
+		ok = own_draw_glyph_without_outline(img,
+						    font_index,
+						    font_size,
+						    base_font_size,
+						    x,
+						    y,
+						    color,
+						    glyph_index,
+						    ret_w,
+						    ret_h,
+						    is_dim);
+	} else {
+		ok = own_draw_glyph_with_outline(img,
+						 font_index,
+						 font_size,
+						 base_font_size,
+						 outline_size,
+						 x,
+						 y,
+						 color,
+						 outline_color,
+						 glyph_index,
+						 ret_w,
+						 ret_h,
+						 is_dim);
+	}
+
+	/* Reports whether glyph rendering succeeded. */
+	return ok;
+}
+
+/* Draws an outlined glyph by compositing the stroke and then the body. */
+static bool
+own_draw_glyph_with_outline(
+	struct hal_image *img,
+	int font_index,
+	int font_size,
+	int base_font_size,
+	int outline_size,
+	int x,
+	int y,
+	hal_pixel_t color,
+	hal_pixel_t outline_color,
+	unsigned glyph_index,
+	int *ret_w,
+	int *ret_h,
+	bool is_dim)
+{
+	struct truetype_glyph stroke_box;
+	struct truetype_glyph body_box;
+	unsigned char *stroke_bitmap;
+	unsigned char *body_bitmap;
+	size_t stroke_size;
+	size_t body_size;
+	int descent;
+	int error;
+
+	/* Queries the stroked bounding box and advance without rasterizing yet. */
+	error = strato_font_stroke(face[font_index],
+				   glyph_index,
+				   font_size,
+				   (float)outline_size,
+				   &stroke_box,
+				   NULL,
+				   0U,
+				   0U);
+	if (error != 0) {
+		hal_log_error("strato_font_stroke() failed.");
+		*ret_w = 0;
+		*ret_h = 0;
+		return false;
+	}
+
+	/* Synthesizes a missing-glyph mark when glyph 0 has no outline. */
+	if (glyph_index == 0U &&
+	    (stroke_box.width == 0U || stroke_box.height == 0U)) {
+		draw_missing_glyph_box(img,
+				       font_size,
+				       base_font_size,
+				       outline_size,
+				       x,
+				       y,
+				       color,
+				       outline_color,
+				       ret_w,
+				       ret_h,
+				       is_dim);
+		return true;
+	}
+
+	/* Draws the outline silhouette and the body when a target image is given. */
+	if (img != NULL && stroke_box.width > 0U && stroke_box.height > 0U) {
+		stroke_size = (size_t)stroke_box.width * (size_t)stroke_box.height;
+		stroke_bitmap = malloc(stroke_size);
+		if (stroke_bitmap == NULL) {
+			hal_log_out_of_memory();
+			*ret_w = 0;
+			*ret_h = 0;
+			return false;
+		}
+
+		error = strato_font_stroke(face[font_index],
+					   glyph_index,
+					   font_size,
+					   (float)outline_size,
+					   &stroke_box,
+					   stroke_bitmap,
+					   (size_t)stroke_box.width,
+					   stroke_size);
+		if (error != 0) {
+			free(stroke_bitmap);
+			hal_log_error("strato_font_stroke() failed.");
+			*ret_w = 0;
+			*ret_h = 0;
+			return false;
+		}
+
+		if (!is_dim) {
+			draw_glyph_func(stroke_bitmap,
+					(int)stroke_box.width,
+					(int)stroke_box.height,
+					stroke_box.left,
+					font_size - stroke_box.top,
+					img->pixels,
+					img->width,
+					img->height,
+					x,
+					y - (font_size - base_font_size),
+					outline_color);
+		} else {
+			draw_glyph_dim_func(stroke_bitmap,
+					    (int)stroke_box.width,
+					    (int)stroke_box.height,
+					    stroke_box.left,
+					    font_size - stroke_box.top,
+					    img->pixels,
+					    img->width,
+					    img->height,
+					    x,
+					    y - (font_size - base_font_size),
+					    outline_color);
+		}
+		free(stroke_bitmap);
+
+		error = truetype_glyph_metrics(face[font_index], glyph_index, &body_box);
+		if (error != 0) {
+			hal_log_error("truetype_glyph_metrics() failed.");
+			*ret_w = 0;
+			*ret_h = 0;
+			return false;
+		}
+
+		if (body_box.width > 0U && body_box.height > 0U) {
+			body_size = (size_t)body_box.width * (size_t)body_box.height;
+			body_bitmap = malloc(body_size);
+			if (body_bitmap == NULL) {
+				hal_log_out_of_memory();
+				*ret_w = 0;
+				*ret_h = 0;
+				return false;
+			}
+
+			error = truetype_render_glyph(face[font_index],
+						      glyph_index,
+						      &body_box,
+						      body_bitmap,
+						      (size_t)body_box.width,
+						      body_size);
+			if (error != 0) {
+				free(body_bitmap);
+				hal_log_error("truetype_render_glyph() failed.");
+				*ret_w = 0;
+				*ret_h = 0;
+				return false;
+			}
+
+			if (!is_dim) {
+				draw_glyph_func(body_bitmap,
+						(int)body_box.width,
+						(int)body_box.height,
+						body_box.left,
+						font_size - body_box.top,
+						img->pixels,
+						img->width,
+						img->height,
+						x,
+						y - (font_size - base_font_size),
+						color);
+			} else {
+				draw_glyph_dim_func(body_bitmap,
+						    (int)body_box.width,
+						    (int)body_box.height,
+						    body_box.left,
+						    font_size - body_box.top,
+						    img->pixels,
+						    img->width,
+						    img->height,
+						    x,
+						    y - (font_size - base_font_size),
+						    color);
+			}
+			free(body_bitmap);
+		}
+
+		hal_notify_image_update(img);
+	}
+
+	/* Reports advance width and total height including descent below baseline. */
+	descent = (int)stroke_box.height - stroke_box.top;
+	*ret_w = stroke_box.advance;
+	*ret_h = font_size + descent;
+
+	return true;
+}
+
+/* Draws an unstroked glyph into img and reports its advance and height. */
+static bool
+own_draw_glyph_without_outline(
+	struct hal_image *img,
+	int font_index,
+	int font_size,
+	int base_font_size,
+	int x,
+	int y,
+	hal_pixel_t color,
+	unsigned glyph_index,
+	int *ret_w,
+	int *ret_h,
+	bool is_dim)
+{
+	struct truetype_glyph metrics;
+	unsigned char *bitmap;
+	size_t bitmap_size;
+	int descent;
+	int error;
+
+	/* Measures the glyph's box and advance at the current face size. */
+	error = truetype_glyph_metrics(face[font_index], glyph_index, &metrics);
+	if (error != 0) {
+		hal_log_error("truetype_glyph_metrics() failed.");
+		*ret_w = 0;
+		*ret_h = 0;
+		return false;
+	}
+
+	/* Synthesizes a missing-glyph mark when glyph 0 has no outline. */
+	if (glyph_index == 0U &&
+	    (metrics.width == 0U || metrics.height == 0U)) {
+		draw_missing_glyph_box(img,
+				       font_size,
+				       base_font_size,
+				       0,
+				       x,
+				       y,
+				       color,
+				       0U,
+				       ret_w,
+				       ret_h,
+				       is_dim);
+		return true;
+	}
+
+	/* Rasterizes and composites the glyph when a target image is supplied. */
+	if (img != NULL && metrics.width > 0U && metrics.height > 0U) {
+		if (metrics.width > STRATO_FONT_STROKE_MAX_DIM ||
+		    metrics.height > STRATO_FONT_STROKE_MAX_DIM) {
+			hal_log_error("Glyph dimensions exceed maximum.");
+			*ret_w = 0;
+			*ret_h = 0;
+			return false;
+		}
+
+		bitmap_size = (size_t)metrics.width * (size_t)metrics.height;
+		bitmap = malloc(bitmap_size);
+		if (bitmap == NULL) {
+			hal_log_out_of_memory();
+			*ret_w = 0;
+			*ret_h = 0;
+			return false;
+		}
+
+		error = truetype_render_glyph(face[font_index],
+					      glyph_index,
+					      &metrics,
+					      bitmap,
+					      (size_t)metrics.width,
+					      bitmap_size);
+		if (error != 0) {
+			free(bitmap);
+			hal_log_error("truetype_render_glyph() failed.");
+			*ret_w = 0;
+			*ret_h = 0;
+			return false;
+		}
+
+		if (!is_dim) {
+			draw_glyph_func(bitmap,
+					(int)metrics.width,
+					(int)metrics.height,
+					metrics.left,
+					font_size - metrics.top,
+					img->pixels,
+					img->width,
+					img->height,
+					x,
+					y - (font_size - base_font_size),
+					color);
+		} else {
+			draw_glyph_dim_func(bitmap,
+					    (int)metrics.width,
+					    (int)metrics.height,
+					    metrics.left,
+					    font_size - metrics.top,
+					    img->pixels,
+					    img->width,
+					    img->height,
+					    x,
+					    y - (font_size - base_font_size),
+					    color);
+		}
+		free(bitmap);
+
+		hal_notify_image_update(img);
+	}
+
+	/* Reports advance width and total height including descent below baseline. */
+	descent = (int)metrics.height - metrics.top;
+	*ret_w = metrics.advance;
+	*ret_h = font_size + descent;
+
+	return true;
+}
+
+/* Draws a fallback hollow rectangle when glyph 0 lacks an outline in the font. */
+static void
+draw_missing_glyph_box(
+	struct hal_image *img,
+	int font_size,
+	int base_font_size,
+	int outline_size,
+	int x,
+	int y,
+	hal_pixel_t color,
+	hal_pixel_t outline_color,
+	int *ret_w,
+	int *ret_h,
+	bool is_dim)
+{
+	unsigned char *bitmap;
+	int box_w;
+	int box_h;
+	int row;
+	int col;
+	int advance;
+	hal_pixel_t draw_color;
+
+	UNUSED_PARAMETER(outline_size);
+	UNUSED_PARAMETER(outline_color);
+
+	/* Chooses a compact box size scaled to font_size. */
+	box_w = font_size / 2;
+	if (box_w < 4)
+		box_w = 4;
+	box_h = (font_size * 3) / 4;
+	if (box_h < 4)
+		box_h = 4;
+	advance = box_w + 2;
+
+	/* Draws the hollow rectangle into img when requested. */
+	if (img != NULL && box_w <= (int)STRATO_FONT_STROKE_MAX_DIM &&
+	    box_h <= (int)STRATO_FONT_STROKE_MAX_DIM) {
+		bitmap = calloc((size_t)box_w * (size_t)box_h, 1U);
+		if (bitmap != NULL) {
+			for (row = 0; row < box_h; row++) {
+				for (col = 0; col < box_w; col++) {
+					if (row == 0 || row == box_h - 1 ||
+					    col == 0 || col == box_w - 1)
+						bitmap[(size_t)row * (size_t)box_w + (size_t)col] = 255U;
+				}
+			}
+
+			draw_color = color;
+			if (!is_dim) {
+				draw_glyph_func(bitmap,
+						box_w,
+						box_h,
+						1,
+						font_size - box_h,
+						img->pixels,
+						img->width,
+						img->height,
+						x,
+						y - (font_size - base_font_size),
+						draw_color);
+			} else {
+				draw_glyph_dim_func(bitmap,
+						    box_w,
+						    box_h,
+						    1,
+						    font_size - box_h,
+						    img->pixels,
+						    img->width,
+						    img->height,
+						    x,
+						    y - (font_size - base_font_size),
+						    draw_color);
+			}
+			free(bitmap);
+			hal_notify_image_update(img);
+		}
+	}
+
+	*ret_w = advance;
+	*ret_h = font_size;
 }
 
 #endif /* !defined(HAL_USE_OWN_FONT) */
@@ -890,8 +1405,6 @@ hal_isgraph_extended(
 	return false;
 }
 
-#if !defined(HAL_USE_OWN_FONT)
-
 /* Draw a glyph to an image. */
 static void
 draw_glyph_func(
@@ -1083,5 +1596,3 @@ draw_glyph_dim_func(
 		src_ptr += font_width - font_real_width;
 	}
 }
-
-#endif /* !defined(HAL_USE_OWN_FONT) */

@@ -59,6 +59,7 @@ extern void disk_cache_release(struct disk *) __attribute__((weak));
 extern int vmspace_object_page_revoke(struct vm_object_page *, uint32_t *) __attribute__((weak));
 extern struct file *file_object_file(struct file *file) __attribute__((weak));
 
+static int inode_io_quiet(struct inode *inode, int own_hold);
 static void vm_object_content_finish(struct vm_object_content *content, const void *buffer, size_t committed, int commit);
 static void vm_object_resize_finish(struct vm_object_resize *resize, off_t logical_size, int commit);
 static uint64_t content_first_position(uint64_t start);
@@ -67,73 +68,27 @@ static void content_page_commit_locked(const struct vm_object_content *content, 
 static int resize_grow_keep_eof_page(struct vm_object *object, off_t old_size);
 
 /*
- * Waits until an inode has no resize, content, or read transaction and
- * no object in final teardown.
+ * Waits until an inode has no resize, content, or read transaction, no
+ * write holding it, and no object in final teardown.
  */
 int
 vm_object_inode_io_wait(
 	struct inode *inode)
 {
-	struct vm_object *object;
-	unsigned long irq;
-	bool enabled;
 	int error;
-	uint64_t sequence;
 
-	/* Rejects a missing inode. */
-	if (inode == NULL)
-		return EINVAL;
+	/* Waits for every transaction and hold to go. */
+	error = inode_io_quiet(inode, 0);
+	if (error != 0)
+		return error;
 
-	/* Retries until both the inode and its object are quiet. */
-	for (;;) {
-		irq = spin_lock_irqsave(&inode->i_vm_lock);
-		if (inode->i_vm_resize_active ||
-		    inode->i_vm_content_active ||
-		    inode->i_vm_content_readers != 0) {
-			sequence = waitq_sequence(&inode->i_vm_waitq);
-			error = waitq_sleep(&inode->i_vm_waitq, &inode->i_vm_lock,
-			    sequence, 0, 0);
-			spin_unlock_irqrestore(&inode->i_vm_lock, irq);
-			if (error != 0 && error != EAGAIN)
-				return error;
-			continue;
-		}
-
-		spin_unlock_irqrestore(&inode->i_vm_lock, irq);
-
-		/*
-		 * A resize cannot join an object while its final writeback owns
-		 * the DETACHING transition.  Wait here, outside
-		 * inode->i_io_lock.
-		 */
-		enabled = vm_object_registry_lock();
-
-		object = vm_object_find_by_inode_locked(inode);
-		if (object == NULL ||
-		    (object->flags & VM_OBJECT_DETACHING) == 0) {
-			vm_object_registry_unlock(enabled);
-
-			/* Succeeded: no teardown stands in the way. */
-			return 0;
-		}
-
-		sequence = waitq_sequence(&object->registry_waitq);
-
-		object->registry_waiters++;
-		if (object->registry_waiters == 0)
-			HAL_FATAL("VM object registry waiter overflow");
-
-		refcount_get(&object->refs);
-		vm_object_registry_unlock(enabled);
-
-		error = vm_object_wait_registry_transition(object, sequence);
-		if (error != 0 && error != EAGAIN)
-			return error;
-	}
+	/* Succeeded: the inode is quiet. */
+	return 0;
 }
 
 /*
- * Tests whether an inode has a resize, content, or read transaction.
+ * Tests whether an inode has a resize, content, or read transaction, or a
+ * write holding it.
  */
 int
 vm_object_inode_resize_active(
@@ -146,19 +101,93 @@ vm_object_inode_resize_active(
 	if (inode == NULL)
 		return 0;
 
-	/* Samples the three gates together. */
+	/* Samples the gates together. */
 	irq = spin_lock_irqsave(&inode->i_vm_lock);
 
 	active = 0;
 	if (inode->i_vm_resize_active != 0 ||
 	    inode->i_vm_content_active != 0 ||
-	    inode->i_vm_content_readers != 0)
+	    inode->i_vm_content_readers != 0 ||
+	    inode->i_vm_write_held != 0)
 		active = 1;
 
 	spin_unlock_irqrestore(&inode->i_vm_lock, irq);
 
 	/* Reports the sampled state. */
 	return active;
+}
+
+/*
+ * Holds an inode for a write that has written a part of its bytes and is
+ * about to drop the I/O lock to wait.
+ *
+ * Nobody else begins a read, a write or a resize until the hold ends.  The
+ * caller holds the inode's I/O lock.
+ *
+ * A write that has written a part of its bytes and comes back from waiting
+ * for the device to take dirty data can pass another write's hold, and ends
+ * that hold with its own.
+ */
+void
+vm_object_write_hold(
+	struct inode *inode)
+{
+	unsigned long irq;
+
+	/* Ignores a missing inode. */
+	if (inode == NULL)
+		return;
+
+	/* Raises the hold. */
+	irq = spin_lock_irqsave(&inode->i_vm_lock);
+
+	inode->i_vm_write_held = 1;
+
+	spin_unlock_irqrestore(&inode->i_vm_lock, irq);
+}
+
+/*
+ * Waits as vm_object_inode_io_wait() does, for the write that holds the
+ * inode: its own hold does not keep it.
+ */
+int
+vm_object_write_hold_wait(
+	struct inode *inode)
+{
+	int error;
+
+	/* Waits for the transactions and the readers to go. */
+	error = inode_io_quiet(inode, 1);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: only the hold remains. */
+	return 0;
+}
+
+/*
+ * Ends a write's hold and wakes those it kept waiting.
+ *
+ * The write calls this after it has taken the inode's I/O lock again, so
+ * that nobody takes the lock before it.
+ */
+void
+vm_object_write_hold_end(
+	struct inode *inode)
+{
+	unsigned long irq;
+
+	/* Ignores a missing inode. */
+	if (inode == NULL)
+		return;
+
+	/* Lowers the hold and wakes the waiters. */
+	irq = spin_lock_irqsave(&inode->i_vm_lock);
+
+	inode->i_vm_write_held = 0;
+	waitq_wake_all(&inode->i_vm_waitq);
+
+	spin_unlock_irqrestore(&inode->i_vm_lock, irq);
 }
 
 /*
@@ -177,9 +206,11 @@ vm_object_content_read_begin(
 
 	/* Counts the reader unless a transaction is in progress. */
 
-	/* Refuses a reader while a resize or a write owns the inode. */
+	/* Refuses a reader while a resize or a write owns or holds the inode. */
 	irq = spin_lock_irqsave(&inode->i_vm_lock);
-	if (inode->i_vm_resize_active || inode->i_vm_content_active) {
+	if (inode->i_vm_resize_active ||
+	    inode->i_vm_content_active ||
+	    inode->i_vm_write_held) {
 		spin_unlock_irqrestore(&inode->i_vm_lock, irq);
 		return EBUSY;
 	}
@@ -306,7 +337,9 @@ vm_object_content_begin(
 	enabled = vm_object_registry_lock();
 	inode_irq = spin_lock_irqsave(&inode->i_vm_lock);
 
-	if (inode->i_vm_content_active || inode->i_vm_content_readers != 0) {
+	if (inode->i_vm_content_active ||
+	    inode->i_vm_content_readers != 0 ||
+	    inode->i_vm_write_held) {
 		spin_unlock_irqrestore(&inode->i_vm_lock, inode_irq);
 		vm_object_registry_unlock(enabled);
 		return EBUSY;
@@ -675,12 +708,15 @@ vm_object_read_coherent_useful(
 	int handled;
 	int stop;
 	size_t consumed;
+	uint64_t started;
+	int waited;
 
 	if (useful != NULL)
 		*useful = 0;
 	bytes = buffer;
 	done = 0;
 	error = 0;
+	started = 0;
 
 	/* Rejects a missing inode, result, or buffer, or a negative offset. */
 	if (inode == NULL ||
@@ -759,6 +795,7 @@ retry_lookup:
 			done += (size_t)populated;
 			if (stop || populated == 0)
 				break;
+			started = 0;
 			continue;
 		}
 
@@ -767,6 +804,19 @@ retry_lookup:
 		 * it; a page under write-back is read without waiting for it.
 		 */
 		error = vm_object_fault(object, page_offset, 0, &page);
+		if (error == ENOMEM) {
+			/*
+			 * The fault gave up its frame and holds nothing: waits
+			 * for memory and faults the page again, rather than
+			 * cutting the read short.
+			 */
+			waited = vm_reclaim_wait_retry(&started,
+			    VM_STALL_OBJECT_FRAME, 0);
+			if (waited == 0) {
+				error = 0;
+				continue;
+			}
+		}
 		if (error != 0)
 			break;
 		irq = spin_lock_irqsave(&object->lock);
@@ -785,6 +835,7 @@ retry_lookup:
 		waitq_wake_all(&object->page_waitq);
 		spin_unlock_irqrestore(&object->lock, irq);
 		done += chunk;
+		started = 0;
 	}
 
 	/* Releases the device admission and the object this read held. */
@@ -834,11 +885,12 @@ vm_object_resize_begin(
 	/* Only one transaction runs, and never under a read lease. */
 	enabled = vm_object_registry_lock();
 
-	/* Refuses a resize while another transaction or a reader owns the inode. */
+	/* Refuses a resize under another transaction, a reader or a hold. */
 	inode_irq = spin_lock_irqsave(&inode->i_vm_lock);
 	if (inode->i_vm_resize_active ||
 	    inode->i_vm_content_active ||
-	    inode->i_vm_content_readers != 0) {
+	    inode->i_vm_content_readers != 0 ||
+	    inode->i_vm_write_held) {
 		spin_unlock_irqrestore(&inode->i_vm_lock, inode_irq);
 		vm_object_registry_unlock(enabled);
 		return EBUSY;
@@ -1643,4 +1695,73 @@ content_page_commit_locked(
 
 	/* Publishes the page as dirty for the syncer. */
 	vm_object_page_dirty_mark(page);
+}
+
+/*
+ * Waits until an inode has no resize, content, or read transaction and no
+ * object in final teardown; a write's hold counts unless the caller is the
+ * write that has it.
+ */
+static int
+inode_io_quiet(
+	struct inode *inode,
+	int own_hold)
+{
+	struct vm_object *object;
+	unsigned long irq;
+	bool enabled;
+	int error;
+	uint64_t sequence;
+
+	/* Rejects a missing inode. */
+	if (inode == NULL)
+		return EINVAL;
+
+	/* Retries until both the inode and its object are quiet. */
+	for (;;) {
+		irq = spin_lock_irqsave(&inode->i_vm_lock);
+		if (inode->i_vm_resize_active ||
+		    inode->i_vm_content_active ||
+		    inode->i_vm_content_readers != 0 ||
+		    (!own_hold && inode->i_vm_write_held)) {
+			sequence = waitq_sequence(&inode->i_vm_waitq);
+			error = waitq_sleep(&inode->i_vm_waitq, &inode->i_vm_lock,
+			    sequence, 0, 0);
+			spin_unlock_irqrestore(&inode->i_vm_lock, irq);
+			if (error != 0 && error != EAGAIN)
+				return error;
+			continue;
+		}
+
+		spin_unlock_irqrestore(&inode->i_vm_lock, irq);
+
+		/*
+		 * A resize cannot join an object while its final writeback owns
+		 * the DETACHING transition.  Wait here, outside
+		 * inode->i_io_lock.
+		 */
+		enabled = vm_object_registry_lock();
+
+		object = vm_object_find_by_inode_locked(inode);
+		if (object == NULL ||
+		    (object->flags & VM_OBJECT_DETACHING) == 0) {
+			vm_object_registry_unlock(enabled);
+
+			/* Succeeded: no teardown stands in the way. */
+			return 0;
+		}
+
+		sequence = waitq_sequence(&object->registry_waitq);
+
+		object->registry_waiters++;
+		if (object->registry_waiters == 0)
+			HAL_FATAL("VM object registry waiter overflow");
+
+		refcount_get(&object->refs);
+		vm_object_registry_unlock(enabled);
+
+		error = vm_object_wait_registry_transition(object, sequence);
+		if (error != 0 && error != EAGAIN)
+			return error;
+	}
 }

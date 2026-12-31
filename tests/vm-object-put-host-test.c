@@ -56,6 +56,7 @@
  */
 
 #include "../src/kern/vm/object.c"
+#include "../src/kern/vm/vm-lock-table.h"
 
 int printf(const char *, ...);
 void abort(void);
@@ -251,7 +252,7 @@ begin_sync(struct vm_object *object)
  * vm_object_sync_inode_end(), and leaves the writer handle to it.
  */
 int
-vm_object_sync_inode(struct inode *inode)
+vm_object_sync_inode_background(struct inode *inode)
 {
 	(void)inode;
 	sync_inode_calls++;
@@ -1925,6 +1926,29 @@ test_sync_overlap_real_failure(void)
 }
 
 /*
+ * R21a: a sync whose failure nobody is told of keeps the object for another
+ * pass as a failed one, and records nothing.
+ */
+static void
+test_sync_unrecorded_failure(void)
+{
+	struct vm_object *object;
+
+	reset();
+	object = make_object(0, 0);
+	make_unnamed(object);
+	begin_sync(object);
+	stub_dirty = 1;
+	vm_object_put(object);
+	vm_object_sync_inode_end_unrecorded(object, ENOMEM);
+	CHECK(freed_objects == 0);
+	CHECK(object->writeback_error == 0);
+	CHECK((object->flags & VM_OBJECT_RETAINED_WRITEBACK) != 0);
+	CHECK((object->flags & VM_OBJECT_SYNC_QUEUED) == 0);
+	CHECK(refcount_load(&object->refs) == 1);
+}
+
+/*
  * R22: an object without the mark that a writer dirtied again before the end
  * of a successful sync is retained without a failure, and the next sync that
  * leaves it clean takes it out.
@@ -2347,9 +2371,22 @@ step_destroy_file_busy(void)
 	vm_object_put(object);
 }
 
+static void
+step_destroy_locked(void)
+{
+	static struct vm_lock_range record;
+	struct vm_object *object;
+
+	/* A range holds the object through its region, so none may be left. */
+	object = make_anonymous(0);
+	object->lock_tree = &record;
+	vm_object_put(object);
+}
+
 /*
  * B7: freeing an object with a busy, written-back or held page stops in any
- * build, and an idle page is freed as before.
+ * build, as does one that a locked range still names, and an idle page is
+ * freed as before.
  */
 static void
 test_destroy_busy_is_fatal(void)
@@ -2364,6 +2401,7 @@ test_destroy_busy_is_fatal(void)
 	CHECK(step_stops(step_destroy_file_busy, DESTROY_MESSAGE));
 	CHECK(step_stops(step_destroy_orphan_busy, DESTROY_ORPHAN_MESSAGE));
 	CHECK(step_stops(step_destroy_orphan_held, DESTROY_ORPHAN_MESSAGE));
+	CHECK(step_stops(step_destroy_locked, "VM object freed with a locked range"));
 
 	/* An idle page, live and orphaned, is freed without a stop. */
 	reset();
@@ -2719,6 +2757,7 @@ main(void)
 	test_sync_overlap_busy();
 	test_idle_end_with_work();
 	test_sync_overlap_real_failure();
+	test_sync_unrecorded_failure();
 	test_sync_unmarked_retained();
 	test_sync_cached_retained();
 	test_sync_real_failure_kept();

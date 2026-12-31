@@ -11,6 +11,7 @@
 WAYLAND_MAKEFILE_DIR := $(dir $(lastword $(MAKEFILE_LIST)))
 
 include $(WAYLAND_MAKEFILE_DIR)../package.mk
+include $(WAYLAND_MAKEFILE_DIR)../libonline/sources.mk
 include $(WAYLAND_MAKEFILE_DIR)backend/zedbsd/sources.mk
 include $(WAYLAND_MAKEFILE_DIR)backend/security-key/sources.mk
 
@@ -27,6 +28,7 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/protocol.c \
 	userland/desktop/wayland/display.c \
 	$(KL_BACKEND_ZEDBSD_SOURCES) \
+	$(LIBONLINE_CORE_SOURCES) \
 	userland/desktop/wayland/gpu-host.c \
 	userland/desktop/wayland/seat.c \
 	userland/desktop/wayland/input.c \
@@ -48,6 +50,8 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/edge.c \
 	userland/desktop/wayland/arrange.c \
 	userland/desktop/wayland/arrange-shell.c \
+	userland/desktop/wayland/half.c \
+	userland/desktop/wayland/half-shell.c \
 	userland/desktop/wayland/power-layout.c \
 	userland/desktop/wayland/lock-clock.c \
 	userland/desktop/wayland/dnd-state.c \
@@ -113,6 +117,7 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/scanout-rules.c \
 	userland/desktop/wayland/overlay.c \
 	userland/desktop/wayland/overlay-state.c \
+	userland/desktop/wayland/frame-pace.c \
 	userland/desktop/wayland/activation.c \
 	userland/desktop/wayland/theme.c \
 	userland/desktop/wayland/panels.c \
@@ -140,12 +145,23 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/volume.c \
 	userland/desktop/wayland/media.c \
 	userland/desktop/wayland/accounts.c \
+	userland/desktop/wayland/online-daemons.c \
+	userland/desktop/wayland/online-bar.c \
+	userland/desktop/wayland/recording-bar.c \
+	userland/desktop/wayland/cloud-bar.c \
 	userland/desktop/wayland/media-library.c \
 	userland/desktop/wayland/language.c \
 	userland/desktop/wayland/settings.c \
 	userland/desktop/wayland/settings-store.c \
 	$(KEILAND_SHOT_SOURCE) \
 	userland/desktop/wayland/screenshot.c \
+	userland/desktop/wayland/record-nv12.c \
+	userland/desktop/wayland/record-pictures.c \
+	userland/desktop/wayland/record-area.c \
+	userland/desktop/wayland/record.c \
+	userland/desktop/wayland/record-panel.c \
+	userland/desktop/wayland/record-window.c \
+	userland/desktop/recorder/record-wire.c \
 	userland/desktop/wayland/system.c \
 	userland/desktop/wayland/sysmon.c \
 	userland/desktop/wayland/notify.c \
@@ -161,6 +177,10 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/audio-stream.c \
 	userland/desktop/wayland/bluetooth-ask.c \
 	userland/desktop/wayland/admin-ask.c \
+	userland/desktop/wayland/confirm-form.c \
+	userland/desktop/wayland/pin-words.c \
+	userland/desktop/wayland/confirm-ask.c \
+	userland/desktop/wayland/confirm-draw.c \
 	userland/desktop/wayland/system-dialog.c \
 	$(KL_BACKEND_SECURITY_KEY_SOURCES) \
 	userland/base/libpasskey/os-zedbsd.c \
@@ -190,6 +210,7 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/language-file.c \
 	userland/desktop/settings-keys/settings-keys.c \
 	userland/desktop/wayland/text-input.c \
+	userland/desktop/wayland/client-lend.c \
 	userland/desktop/wayland/input-method.c \
 	userland/desktop/wayland/desktop.c \
 	userland/desktop/wayland/inset.c \
@@ -199,6 +220,7 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/rdp-headless.c \
 	userland/desktop/wayland/rdp-headless-proto.c \
 	userland/desktop/wayland/rdp-headless-out.c \
+	userland/desktop/wayland/remote-encoder.c \
 	userland/desktop/wayland/bridge.c \
 	userland/desktop/wayland/bridge-rules.c \
 	userland/desktop/wayland/plain-bar-layout.c \

@@ -70,12 +70,27 @@ the target design; the implementation follows ([rules](../style.md)).
 - [The browser's JavaScript JIT](browser-jit.md): How a function of the browser
   engine comes to run as machine code, the contract between that code and the
   interpreter, the files, and the rules a change to the compiler must keep.
+- [The browser's WebAssembly](browser-wasm.md): What the engine runs, how a
+  module goes from bytes to a call, what scripts see of it, the streaming forms,
+  the Content Security Policy and the limits.
+- [The browser's Web Audio](browser-webaudio.md): The graph and its lock, the
+  threads that compute, the way to the mixer, offline rendering, buffers and
+  decoding.
 - [The browser's style engine and shadow trees](browser-style.md): When a kept
   style engine is brought up to a document's changes and when it is made again,
   and the rules a change to it must keep.
+- [The browser's scrolls that move by themselves](browser-scroll.md): Who holds
+  a scroll's place, how a smooth scroll moves, where `scroll-behavior` is read,
+  and what stops one under way.
 - [Calendar](calendar.md):
   Calendar's standalone core library (time zones, recurrence, iCalendar
   preservation, event models and alarms) and desktop/sync boundaries.
+- [Calculator](calculator.md):
+  The calculator's layers, its decimal numbers, the expression as a list of
+  items, and the history's file.
+- [Mail](mail.md):
+  The resident that talks to the mail services, the table of an account the
+  window reads, and the records of messages and folders in it.
 
 ---
 
@@ -97,10 +112,23 @@ the target design; the implementation follows ([rules](../style.md)).
 - [Security keys and account sign-in](passkey.md):
   `passkey`, `passkey-fido2`, `libpasskey`, `fidoctl` and the compositor's
   security key dialog: what works, the rules, and which of them a new program
-  uses.
+  uses; the parts of the Secure PIN, which are not implemented yet.
+- [External online accounts](online-accounts.md):
+  The `accountd` daemon that keeps the users' online accounts and their
+  secrets: its processes and users, what is protected, the sign-in and the
+  tokens a program receives.
 - [Online service synchronization](online-sync.md):
   The shared `libonline` store (`ol_db`), JSON helpers and synchronization
   building blocks used by external mail, calendar and cloud storage daemons.
+- [Cloud storage synchronization](cloud-storage.md):
+  Pure synchronization building blocks (`hash`, `names`, `ranges`, `item`),
+  metadata serialization, naming rules, and host tests for `cloudsync`.
+- [Remote Files](remote-files.md):
+  Servers (SFTP, SMB) shown as folders of the home: the processes, the backend
+  port and its errno table, names and URLs, and the node tree.
+- [SMB client](smb-client.md):
+  The SMB 2.1 and 3.x client that Remote Files uses: its shape without I/O,
+  names on the wire, and keys, signatures and encryption.
 
 ---
 

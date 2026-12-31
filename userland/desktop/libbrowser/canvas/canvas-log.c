@@ -9,7 +9,8 @@
  * The record of a canvas's drawing and the frames of it.
  *
  * The drawing is recorded as runs of quads of whole pixels, each run drawn
- * in one way (over the pixels, or taking from them) or showing a picture.
+ * in one way (over the pixels, or taking from them), painted by a gradient,
+ * showing a picture, or sampling a picture drawImage placed.
  * Runs have numbers from the canvas's beginning, which a full clear also
  * takes one of, so that whoever has drawn up to a number draws only the runs
  * after it.  A full clear, or an opaque rectangle over the whole canvas,
@@ -28,6 +29,7 @@
 
 #include "canvas/canvas.h"
 #include "base/stats.h"
+#include "paint/shared-image.h"
 #include "userland/desktop/portable.h"
 
 #include <assert.h>
@@ -52,10 +54,21 @@
  */
 static uint64_t canvas_log_next_mark = 1;
 
+/* The smallest capacity of a table of keys. */
+#define CANVAS_KEYS_MIN		64U
+
 static uint64_t canvas_log_mark(void);
+static int canvas_log_count_key(struct canvas_log *log, uint64_t serial, int source_width, int source_height, int width, int height, const int part[4]);
+static size_t canvas_key_hash(const struct canvas_key *key);
+static int canvas_key_same(const struct canvas_key *first, const struct canvas_key *second);
+static void canvas_keys_insert(struct canvas_key_slot *slots, size_t capacity, const struct canvas_key_slot *slot);
+static int canvas_keys_rebuild(struct canvas_keys *keys, size_t capacity, size_t keep);
 static void canvas_log_forget(struct canvas_log *log);
 static struct canvas_batch *canvas_log_open_batch(struct canvas_log *log, int *opened);
 static int canvas_log_covers(const struct canvas_log *log, int kind, const struct canvas_quad *quads, size_t count);
+static int canvas_log_add(struct canvas_log *log, int kind, struct canvas_fill *fill, const struct canvas_quad *quads, size_t count, struct canvas_mask *const *masks, size_t mask_count);
+static struct canvas_ramp *canvas_log_find_ramp(const struct canvas_log *log, const struct canvas_ramp *ramp);
+static void canvas_log_drop_ramps(struct canvas_log *log);
 static void canvas_log_count_mask(struct canvas_log *log, struct canvas_mask *mask);
 static void canvas_log_give_up(struct canvas_log *log, struct canvas_batch *batch, int opened, size_t quads_before, size_t masks_before);
 static void canvas_log_join(struct canvas_log *log);
@@ -132,6 +145,8 @@ canvas_log_destroy(
 	/* The batches and the answer go with their last holder. */
 	wb_stats_add(WB_STAT_CANVAS_RECORD_BYTES, -(int64_t)log->bytes);
 	canvas_log_forget(log);
+	canvas_log_drop_ramps(log);
+	canvas_keys_release(&log->keys);
 	wb_vector_release(&log->batches);
 	canvas_answer_release(log->answer);
 	log->bitmap->record = NULL;
@@ -164,6 +179,11 @@ canvas_log_clear(
 	log->tile_bytes = 0;
 	log->picture_bytes = 0;
 	log->oversized = 0;
+	canvas_log_drop_ramps(log);
+	canvas_keys_empty(&log->keys);
+	log->placed_bytes = 0;
+	log->placed_count = 0;
+	log->source_bytes = 0;
 	log->count_mark = canvas_log_mark();
 	log->current = 0;
 }
@@ -183,20 +203,8 @@ canvas_log_quads(
 	struct canvas_mask *const *masks,
 	size_t mask_count)
 {
-	struct canvas_batch *batch;
-	struct canvas_run run;
-	struct canvas_run *last;
-	struct canvas_quad quad;
 	uint32_t ground;
-	size_t quads_before;
-	size_t masks_before;
-	size_t counted_before;
-	size_t bytes;
-	size_t index;
-	int bounds[4];
-	int opened;
 	int covers;
-	int extends;
 	int error;
 
 	/* No quads make no run. */
@@ -212,6 +220,114 @@ canvas_log_quads(
 		canvas_log_clear(log, ground);
 		return 0;
 	}
+
+	/* The quads in the open batch, in their colors. */
+	error = canvas_log_add(log, kind, NULL, quads, count, masks, mask_count);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the quads are recorded. */
+	return 0;
+}
+
+/*
+ * Records quads painted by a gradient's or a pattern's fill, in a run of their
+ * own, their masks as canvas_log_quads takes them.  A ramp of the same content
+ * as one the record holds is that one again; one past what the record takes
+ * makes it full, as too much of the pictures sampled does.  The record holds the fill and the masks once more.  Returns 0, or
+ * ENOMEM (the record is as it was).
+ */
+int
+canvas_log_fill(
+	struct canvas_log *log,
+	struct canvas_fill *fill,
+	const struct canvas_quad *quads,
+	size_t count,
+	struct canvas_mask *const *masks,
+	size_t mask_count)
+{
+	struct canvas_ramp *held;
+	struct canvas_fill *recorded;
+	size_t bytes;
+	int error;
+
+	/* No quads make no run. */
+	if (count == 0U)
+		return 0;
+
+	/* A sampled picture's quads are a run of the fill's own too, its part counted as a placed one's. */
+	if (fill->ramp == NULL) {
+		error = canvas_log_count_key(log, fill->picture.serial, fill->source_width, fill->source_height, fill->picture.width, fill->picture.height, fill->sampling.part);
+		if (error != 0)
+			return error;
+		error = canvas_log_add(log, CANVAS_RUN_OVER, fill, quads, count, masks, mask_count);
+		return error;
+	}
+
+	/* The fill with the record's ramp of that content, when it has one. */
+	held = canvas_log_find_ramp(log, fill->ramp);
+	recorded = fill;
+	if (held != NULL && held != fill->ramp) {
+		recorded = canvas_fill_create(&fill->gradient, fill->alpha, held);
+		if (recorded == NULL)
+			return ENOMEM;
+	} else {
+		canvas_fill_retain(recorded);
+	}
+
+	/* The quads in a run of the fill's own. */
+	error = canvas_log_add(log, CANVAS_RUN_OVER, recorded, quads, count, masks, mask_count);
+	canvas_fill_release(recorded);
+	if (error != 0)
+		return error;
+
+	/* A ramp the record did not have is held and counted once. */
+	if (held == NULL) {
+		bytes = (size_t)fill->ramp->width * sizeof(*fill->ramp->texels);
+		log->bytes += bytes;
+		log->fresh_bytes += bytes;
+		wb_stats_add(WB_STAT_CANVAS_RECORD_BYTES, (int64_t)bytes);
+		if (log->ramp_count < CANVAS_LOG_RAMPS_MAX) {
+			canvas_ramp_retain(fill->ramp);
+			log->ramps[log->ramp_count] = fill->ramp;
+			log->ramp_count++;
+		} else {
+			log->ramps_over = 1;
+		}
+	}
+
+	/* Succeeded: the quads are recorded. */
+	return 0;
+}
+
+/*
+ * Adds quads of one kind to the open batch, in their colors or (fill not
+ * NULL) painted by a gradient.  Returns 0, or ENOMEM (the record is as it
+ * was).
+ */
+static int
+canvas_log_add(
+	struct canvas_log *log,
+	int kind,
+	struct canvas_fill *fill,
+	const struct canvas_quad *quads,
+	size_t count,
+	struct canvas_mask *const *masks,
+	size_t mask_count)
+{
+	struct canvas_batch *batch;
+	struct canvas_run run;
+	struct canvas_run *last;
+	struct canvas_quad quad;
+	size_t quads_before;
+	size_t masks_before;
+	size_t counted_before;
+	size_t bytes;
+	size_t index;
+	int bounds[4];
+	int opened;
+	int extends;
+	int error;
 
 	/* The batch that takes the new quads. */
 	batch = canvas_log_open_batch(log, &opened);
@@ -256,12 +372,12 @@ canvas_log_quads(
 			bounds[3] = quad.bottom;
 	}
 
-	/* The open batch's last run goes on when it draws the same way; a picture's run never does. */
+	/* The open batch's last run goes on when it draws the same way; a picture's run and a gradient's never do. */
 	extends = 0;
 	last = NULL;
 	if (batch->runs.count > 0U) {
 		last = wb_vector_at(&batch->runs, batch->runs.count - 1U);
-		if (last->kind == kind && last->picture.hold == NULL)
+		if (last->kind == kind && last->picture.hold == NULL && last->fill == NULL && fill == NULL)
 			extends = 1;
 	}
 
@@ -272,11 +388,13 @@ canvas_log_quads(
 		run.first = quads_before;
 		run.count = count;
 		memcpy(run.bounds, bounds, sizeof(run.bounds));
+		run.fill = fill;
 		error = wb_vector_push(&batch->runs, &run);
 		if (error != 0) {
 			canvas_log_give_up(log, batch, opened, quads_before, masks_before);
 			return ENOMEM;
 		}
+		canvas_fill_retain(fill);
 		log->end++;
 	} else {
 		last->count += count;
@@ -294,6 +412,8 @@ canvas_log_quads(
 	bytes = count * sizeof(struct canvas_quad) + mask_count * sizeof(struct canvas_mask *);
 	if (!extends)
 		bytes += sizeof(struct canvas_run);
+	if (fill != NULL)
+		bytes += sizeof(struct canvas_fill);
 	canvas_batch_account(batch, bytes);
 	counted_before = log->bytes;
 	log->bytes += bytes;
@@ -310,7 +430,8 @@ canvas_log_quads(
 }
 
 /*
- * Records a picture shown with its top left at (x, y), as a run of its own.
+ * Records a picture laid with its top left at (x, y) by a kind, as a run of
+ * its own.
  * The picture is one whose pixels are held, cut to the canvas by the caller;
  * the record holds its pixels once more.  Returns 0, or ENOMEM (the record
  * is as it was).
@@ -318,6 +439,7 @@ canvas_log_quads(
 int
 canvas_log_picture(
 	struct canvas_log *log,
+	int kind,
 	const struct img_bitmap *picture,
 	int x,
 	int y)
@@ -356,7 +478,7 @@ canvas_log_picture(
 
 	/* The run that shows the picture's pixels. */
 	memset(&run, 0, sizeof(run));
-	run.kind = CANVAS_RUN_OVER;
+	run.kind = kind;
 	run.first = quads_before;
 	run.count = 1U;
 	run.bounds[0] = quad.left;
@@ -390,6 +512,183 @@ canvas_log_picture(
 
 	/* Succeeded: the picture is recorded. */
 	return 0;
+}
+
+/*
+ * Records a picture drawImage placed, as a run of its own that holds the
+ * picture's pixels (picture is the source's own bitmap, or a smaller copy of
+ * it that its hold keeps) and its placement.  Returns 0, or ENOMEM (the
+ * record is as it was).
+ */
+int
+canvas_log_placed(
+	struct canvas_log *log,
+	const struct img_bitmap *source,
+	const struct img_bitmap *picture,
+	const struct canvas_placement *placement)
+{
+	struct canvas_batch *batch;
+	struct canvas_run run;
+	struct canvas_quad quad;
+	size_t quads_before;
+	size_t bytes;
+	int opened;
+	int error;
+
+	/* Pixels the record keeps by their hold. */
+	assert(picture->pixels != NULL && picture->hold != NULL);
+
+	/* The part of the picture, and the picture, counted once each. */
+	error = canvas_log_count_key(log, source->serial, source->width, source->height, picture->width, picture->height, placement->source);
+	if (error != 0)
+		return error;
+
+	/* The batch that takes the new run. */
+	batch = canvas_log_open_batch(log, &opened);
+	if (batch == NULL)
+		return ENOMEM;
+	quads_before = batch->quads.count;
+
+	/* One quad of the pixels drawn. */
+	memset(&quad, 0, sizeof(quad));
+	quad.left = placement->area[0];
+	quad.top = placement->area[1];
+	quad.right = placement->area[2];
+	quad.bottom = placement->area[3];
+	quad.color = 0xffffffffU;
+	quad.coverage = 255U;
+	error = wb_vector_push(&batch->quads, &quad);
+	if (error != 0) {
+		canvas_log_give_up(log, batch, opened, quads_before, batch->masks.count);
+		return ENOMEM;
+	}
+
+	/* The run that samples the picture. */
+	memset(&run, 0, sizeof(run));
+	run.kind = CANVAS_RUN_OVER;
+	run.first = quads_before;
+	run.count = 1U;
+	memcpy(run.bounds, placement->area, sizeof(run.bounds));
+	run.picture = *picture;
+	run.placed = 1;
+	run.placement = *placement;
+	error = wb_vector_push(&batch->runs, &run);
+	if (error != 0) {
+		canvas_log_give_up(log, batch, opened, quads_before, batch->masks.count);
+		return ENOMEM;
+	}
+	img_hold_retain(picture);
+	log->end++;
+
+	/* The record grew by the arrays it keeps, and by the quad to send (the pixels stay with the GPU once sent). */
+	bytes = sizeof(struct canvas_quad) + sizeof(struct canvas_run);
+	canvas_batch_account(batch, bytes);
+	log->bytes += bytes;
+	wb_stats_add(WB_STAT_CANVAS_RECORD_BYTES, (int64_t)bytes);
+	log->fresh_bytes += CANVAS_LOG_INSTANCE_BYTES;
+	log->current = 0;
+
+	/* Succeeded: the placement is recorded. */
+	return 0;
+}
+
+/* Finds the slot of a key; NULL when the table does not hold it. */
+struct canvas_key_slot *
+canvas_keys_find(
+	const struct canvas_keys *keys,
+	const struct canvas_key *key)
+{
+	size_t at;
+	int same;
+
+	/* No table yet. */
+	if (keys->capacity == 0U)
+		return NULL;
+
+	/* The slots from the key's, up to an empty one. */
+	for (at = canvas_key_hash(key) & (keys->capacity - 1U); keys->slots[at].key.serial != 0U; at = (at + 1U) & (keys->capacity - 1U)) {
+		same = canvas_key_same(&keys->slots[at].key, key);
+		if (same)
+			return &keys->slots[at];
+	}
+	return NULL;
+}
+
+/* Adds a key the table does not hold, with what is kept with it.  Returns 0, or ENOMEM (the table is as it was). */
+int
+canvas_keys_add(
+	struct canvas_keys *keys,
+	const struct canvas_key *key,
+	uint32_t x,
+	uint32_t y)
+{
+	struct canvas_key_slot slot;
+	size_t capacity;
+	int error;
+
+	/* A table at most half full. */
+	if (2U * (keys->count + 1U) > keys->capacity) {
+		capacity = keys->capacity == 0U ? CANVAS_KEYS_MIN : 2U * keys->capacity;
+		error = canvas_keys_rebuild(keys, capacity, keys->count);
+		if (error != 0)
+			return error;
+	}
+
+	/* The key. */
+	slot.key = *key;
+	slot.x = x;
+	slot.y = y;
+	slot.order = keys->count;
+	canvas_keys_insert(keys->slots, keys->capacity, &slot);
+	keys->count++;
+
+	/* Succeeded: the table holds the key. */
+	return 0;
+}
+
+/*
+ * Forgets the keys added after the first keep.  Returns 0, or ENOMEM (the
+ * table is then empty).
+ */
+int
+canvas_keys_forget(
+	struct canvas_keys *keys,
+	size_t keep)
+{
+	int error;
+
+	/* Nothing to forget. */
+	if (keep >= keys->count)
+		return 0;
+
+	/* A table with the keys kept, or none. */
+	error = canvas_keys_rebuild(keys, keys->capacity, keep);
+	if (error != 0) {
+		canvas_keys_empty(keys);
+		return error;
+	}
+
+	/* Succeeded: the later keys are gone. */
+	return 0;
+}
+
+/* Forgets every key; the table keeps its size. */
+void
+canvas_keys_empty(
+	struct canvas_keys *keys)
+{
+	if (keys->slots != NULL)
+		memset(keys->slots, 0, keys->capacity * sizeof(*keys->slots));
+	keys->count = 0U;
+}
+
+/* Frees a table of keys and leaves it empty. */
+void
+canvas_keys_release(
+	struct canvas_keys *keys)
+{
+	free(keys->slots);
+	memset(keys, 0, sizeof(*keys));
 }
 
 /*
@@ -479,6 +778,7 @@ canvas_shown(
 	struct img_bitmap *shown)
 {
 	const struct img_bitmap *pixels;
+	uint32_t *blank;
 	int error;
 
 	/* The frame up to date. */
@@ -486,6 +786,16 @@ canvas_shown(
 	if (error != 0)
 		return error;
 	*shown = *bitmap;
+
+	/* A shared image is read by the GPU renderer only: pixels of its size that show nothing stand for it here. */
+	if (bitmap->shared != NULL) {
+		blank = paint_shared_image_blank(bitmap->shared);
+		if (blank == NULL)
+			return ENOMEM;
+		shown->pixels = blank;
+		shown->shared = NULL;
+		return 0;
+	}
 	if (bitmap->drawn == NULL)
 		return 0;
 
@@ -503,7 +813,8 @@ canvas_shown(
 /*
  * Tells whether a record holds more than it may: more than the canvas's own
  * pixels (at least 1 MiB), more to send than one picture of the canvas, too
- * many masks or pictures, or a picture too large.
+ * many masks, pictures, gradient ramps or placed pictures, or a picture too
+ * large.
  */
 int
 canvas_log_full(
@@ -530,6 +841,12 @@ canvas_log_full(
 	if (log->tile_bytes > CANVAS_LOG_TILE_BYTES_MAX)
 		return 1;
 	if (log->picture_bytes > CANVAS_LOG_PICTURE_BYTES_MAX)
+		return 1;
+	if (log->ramps_over)
+		return 1;
+	if (log->placed_bytes > CANVAS_LOG_PLACED_BYTES_MAX || log->placed_count > CANVAS_LOG_PLACED_COUNT_MAX)
+		return 1;
+	if (log->source_bytes > CANVAS_LOG_SOURCES_BYTES_MAX)
 		return 1;
 
 	/* Succeeded: the record may go on. */
@@ -675,6 +992,172 @@ canvas_log_mark(void)
 	/* A mark no other record had. */
 	mark = portable_atomic_fetch_add(&canvas_log_next_mark, 1U, PORTABLE_RELAXED);
 	return mark;
+}
+
+/*
+ * Counts a part (left, top, right, bottom) of a picture of a serial that the
+ * record points at, width by height (its own size, or a smaller copy's), and
+ * the whole picture it is of, when the record does not hold them yet.
+ * Returns 0, or ENOMEM.
+ */
+static int
+canvas_log_count_key(
+	struct canvas_log *log,
+	uint64_t serial,
+	int source_width,
+	int source_height,
+	int width,
+	int height,
+	const int part[4])
+{
+	struct canvas_key key;
+	struct canvas_key whole;
+	struct canvas_key_slot *slot;
+	int error;
+
+	/* The whole picture, by its serial and size. */
+	memset(&whole, 0, sizeof(whole));
+	whole.serial = serial;
+	whole.width = source_width;
+	whole.height = source_height;
+	slot = canvas_keys_find(&log->keys, &whole);
+	if (slot == NULL) {
+		error = canvas_keys_add(&log->keys, &whole, 0U, 0U);
+		if (error != 0)
+			return error;
+		log->source_bytes += (size_t)source_width * (size_t)source_height * sizeof(uint32_t);
+	}
+
+	/* The part sampled. */
+	memset(&key, 0, sizeof(key));
+	key.serial = serial;
+	key.width = width;
+	key.height = height;
+	memcpy(key.part, part, sizeof(key.part));
+	slot = canvas_keys_find(&log->keys, &key);
+	if (slot == NULL) {
+		error = canvas_keys_add(&log->keys, &key, 0U, 0U);
+		if (error != 0)
+			return error;
+		log->placed_bytes += (size_t)(key.part[2] - key.part[0]) * (size_t)(key.part[3] - key.part[1]) * sizeof(uint32_t);
+		log->placed_count++;
+	}
+
+	/* Succeeded: both are counted. */
+	return 0;
+}
+
+/* The number a key starts looking at. */
+static size_t
+canvas_key_hash(
+	const struct canvas_key *key)
+{
+	uint64_t mixed;
+	int index;
+
+	/* Each number of it, mixed by a multiplication. */
+	mixed = key->serial * 0x9e3779b97f4a7c15ULL;
+	mixed = (mixed ^ (uint64_t)(uint32_t)key->width) * 0x9e3779b97f4a7c15ULL;
+	mixed = (mixed ^ (uint64_t)(uint32_t)key->height) * 0x9e3779b97f4a7c15ULL;
+	for (index = 0; index < 4; index++)
+		mixed = (mixed ^ (uint64_t)(uint32_t)key->part[index]) * 0x9e3779b97f4a7c15ULL;
+	return (size_t)(mixed >> 32);
+}
+
+/* Tells whether two keys are one. */
+static int
+canvas_key_same(
+	const struct canvas_key *first,
+	const struct canvas_key *second)
+{
+	int same;
+
+	if (first->serial != second->serial || first->width != second->width || first->height != second->height)
+		return 0;
+	same = memcmp(first->part, second->part, sizeof(first->part));
+	return same == 0;
+}
+
+/* Puts a slot into the first empty one from its key's. */
+static void
+canvas_keys_insert(
+	struct canvas_key_slot *slots,
+	size_t capacity,
+	const struct canvas_key_slot *slot)
+{
+	size_t at;
+
+	/* The table is never full. */
+	at = canvas_key_hash(&slot->key) & (capacity - 1U);
+	while (slots[at].key.serial != 0U)
+		at = (at + 1U) & (capacity - 1U);
+	slots[at] = *slot;
+}
+
+/* Makes a table anew with a capacity, keeping the first keep keys added.  Returns 0, or ENOMEM (the table is as it was). */
+static int
+canvas_keys_rebuild(
+	struct canvas_keys *keys,
+	size_t capacity,
+	size_t keep)
+{
+	struct canvas_key_slot *slots;
+	size_t at;
+
+	/* A new table with the keys kept. */
+	slots = calloc(capacity, sizeof(*slots));
+	if (slots == NULL)
+		return ENOMEM;
+	for (at = 0; at < keys->capacity; at++) {
+		if (keys->slots[at].key.serial != 0U && keys->slots[at].order < keep)
+			canvas_keys_insert(slots, capacity, &keys->slots[at]);
+	}
+	free(keys->slots);
+	keys->slots = slots;
+	keys->capacity = capacity;
+	keys->count = keep;
+
+	/* Succeeded: the table holds them. */
+	return 0;
+}
+
+/* Finds a ramp of the record with the same content (the ramp itself included); NULL when it holds none. */
+static struct canvas_ramp *
+canvas_log_find_ramp(
+	const struct canvas_log *log,
+	const struct canvas_ramp *ramp)
+{
+	struct canvas_ramp *held;
+	size_t index;
+	int same;
+
+	/* The hash first, then every texel. */
+	for (index = 0; index < log->ramp_count; index++) {
+		held = log->ramps[index];
+		if (held == ramp)
+			return held;
+		if (held->hash != ramp->hash || held->width != ramp->width ||
+		    held->first_color != ramp->first_color || held->last_color != ramp->last_color)
+			continue;
+		same = memcmp(held->texels, ramp->texels, (size_t)ramp->width * sizeof(*ramp->texels));
+		if (same == 0)
+			return held;
+	}
+	return NULL;
+}
+
+/* Lets go of the ramps a record holds. */
+static void
+canvas_log_drop_ramps(
+	struct canvas_log *log)
+{
+	size_t index;
+
+	/* Each held once. */
+	for (index = 0; index < log->ramp_count; index++)
+		canvas_ramp_release(log->ramps[index]);
+	log->ramp_count = 0U;
+	log->ramps_over = 0;
 }
 
 /* Lets go of every batch of a record, open and closed. */
@@ -900,11 +1383,12 @@ canvas_batch_release(
 	if (refs != 0U)
 		return;
 
-	/* The pictures the runs show. */
+	/* The pictures the runs show and the fills that paint them. */
 	runs = batch->runs.items;
 	for (index = 0; index < batch->runs.count; index++) {
 		if (runs[index].picture.hold != NULL)
 			img_hold_release(runs[index].picture.hold);
+		canvas_fill_release(runs[index].fill);
 	}
 
 	/* The masks the quads name. */
@@ -922,7 +1406,7 @@ canvas_batch_release(
 
 /*
  * Appends the runs, quads and masks of a batch to another, which holds the
- * masks and pictures once more.  The runs keep their number and their order.
+ * masks, pictures and fills once more.  The runs keep their number and their order.
  * Returns 0, or ENOMEM (the batch is then only fit to be released).
  */
 static int
@@ -954,6 +1438,7 @@ canvas_batch_append(
 			return ENOMEM;
 		if (run.picture.hold != NULL)
 			img_hold_retain(&run.picture);
+		canvas_fill_retain(run.fill);
 	}
 
 	/* The quads, their masks numbered in this batch's. */
@@ -992,6 +1477,7 @@ canvas_batch_paint(
 	const struct canvas_run *runs;
 	const struct canvas_quad *quads;
 	struct canvas_mask *const *masks;
+	const struct img_bitmap *picture;
 	size_t index;
 	size_t at;
 
@@ -1000,13 +1486,18 @@ canvas_batch_paint(
 	quads = batch->quads.items;
 	masks = batch->masks.items;
 
-	/* Each run: its quads with their colors, or the picture they show. */
+	/* Each run: its quads with their colors, by their gradient, or the picture they show or sample. */
 	for (index = 0; index < batch->runs.count; index++) {
-		if (runs[index].picture.hold == NULL) {
-			canvas_quads_paint(out, (enum canvas_run_kind)runs[index].kind, quads + runs[index].first, runs[index].count, masks);
-		} else {
+		if (runs[index].placed) {
+			picture = &runs[index].picture;
+			canvas_placed_paint(out, picture->pixels + (size_t)runs[index].placement.source[1] * (size_t)picture->width + (size_t)runs[index].placement.source[0], (size_t)picture->width, &runs[index].placement);
+		} else if (runs[index].picture.hold != NULL) {
 			for (at = 0; at < runs[index].count; at++)
 				canvas_picture_paint(&runs[index], &quads[runs[index].first + at], out);
+		} else if (runs[index].fill != NULL) {
+			canvas_fill_paint(out, runs[index].fill, quads + runs[index].first, runs[index].count, masks);
+		} else {
+			canvas_quads_paint(out, (enum canvas_run_kind)runs[index].kind, quads + runs[index].first, runs[index].count, masks);
 		}
 	}
 }
@@ -1070,6 +1561,13 @@ canvas_picture_paint(
 			texel = texels[column - run->picture_x];
 			if ((texel >> 24) == 0U)
 				continue;
+
+			/* A mode's picture carries its coverage in its alpha; its quad covers every pixel. */
+			if (run->kind != CANVAS_RUN_OVER) {
+				pixels[column - out->left] = canvas_mode_pixel(pixels[column - out->left], texel, run->kind);
+				continue;
+			}
+
 			pixels[column - out->left] = canvas_composite_pixel(pixels[column - out->left], texel, quad->coverage);
 		}
 	}

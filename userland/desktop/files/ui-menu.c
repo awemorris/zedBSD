@@ -6,7 +6,7 @@
  */
 
 /*
- * What the menus of files do (spec §36, §37): the action each
+ * What the menus of files do: the action each
  * item reports, carried out on the window, and the state the menus show
  * (which items do something now, which are checked, the names of the ways
  * to open the selection).
@@ -19,6 +19,7 @@
  */
 
 #include "files.h"
+#include "mounts.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -28,6 +29,8 @@ static void menu_go_folder(struct fm_app *app, const char *name);
 static void menu_go_kind(struct fm_app *app, unsigned kind, const char *path);
 static void menu_openers(struct fm_app *app, struct fm_menu_state *state);
 static int menu_in_field(struct fm_app *app);
+static int menu_extractable(const struct fm_tab *tab);
+static void menu_extract(struct fm_app *app);
 static void menu_always(struct fm_app *app, int item, int opener);
 static void menu_system_default(struct fm_app *app, int item);
 
@@ -62,7 +65,7 @@ fm_ui_action(
 		return;
 	}
 
-	/* A way made the default of the selection's type, and the selection opened with it (ws093-p003). */
+	/* A way made the default of the selection's type, and the selection opened with it. */
 	if (action >= FM_ACTION_ALWAYS_WITH_FIRST && action < FM_ACTION_ALWAYS_WITH_FIRST + FM_OPENERS) {
 		item = fm_preview_item(app);
 		menu_always(app, item, (int)(action - FM_ACTION_ALWAYS_WITH_FIRST));
@@ -118,6 +121,9 @@ fm_ui_action(
 		break;
 	case FM_ACTION_DUPLICATE:
 		fm_action_duplicate(app);
+		break;
+	case FM_ACTION_EXTRACT:
+		menu_extract(app);
 		break;
 	case FM_ACTION_SELECT_ALL:
 		if (app->focus == FM_FOCUS_LOCATION)
@@ -289,8 +295,66 @@ fm_ui_menu_state(
 	state->preview = app->show_preview;
 	state->hidden = app->show_hidden;
 
+	/* Extract: when every item selected is an archive, outside the trash. */
+	if (state->selection > 0 && state->trash == 0)
+		state->extractable = menu_extractable(tab);
+
 	/* The ways to open the selection. */
 	menu_openers(app, state);
+}
+
+/* Tells whether every selected item is an archive by its name (the file itself is looked at when it is extracted). */
+static int
+menu_extractable(
+	const struct fm_tab *tab)
+{
+	const struct fm_entry *entry;
+	size_t index;
+	size_t suffix;
+
+	/* A folder, or a name without an archive's ending, ends it. */
+	for (index = 0; index < tab->listing.count; index++) {
+		entry = &tab->listing.entries[index];
+		if (entry->selected == 0)
+			continue;
+		if (entry->folder != 0)
+			return 0;
+		suffix = fm_extract_suffix(entry->name);
+		if (suffix == 0U)
+			return 0;
+	}
+
+	/* Succeeded: all of them are archives. */
+	return 1;
+}
+
+/* Extracts every selected archive, in the listing's order. */
+static void
+menu_extract(
+	struct fm_app *app)
+{
+	char **paths;
+	size_t count;
+	size_t index;
+	int archive;
+	int error;
+
+	/* The selected items' paths, taken before anything changes. */
+	paths = NULL;
+	count = 0;
+	error = fm_selected_paths(app, &paths, &count);
+	if (error != 0) {
+		fm_ui_message(app, kl_tr("Out of memory"));
+		return;
+	}
+
+	/* Each archive waits its turn. */
+	for (index = 0; index < count; index++) {
+		archive = fm_extract_is_archive(paths[index]);
+		if (archive != 0)
+			fm_extract_add(app, paths[index]);
+	}
+	fm_paths_free(paths, count);
 }
 
 /* Goes to a folder under the home folder by its name, saying so when it is not there. */
@@ -301,7 +365,8 @@ menu_go_folder(
 {
 	struct stat status;
 	char path[FM_PATH_MAX];
-	char message[128];
+	char message[512];
+	int served;
 	int written;
 	int error;
 
@@ -310,10 +375,13 @@ menu_go_folder(
 	if (written < 0 || (size_t)written >= sizeof(path))
 		return;
 
-	/* A folder that is not there is not made; the pill says so. */
-	error = stat(path, &status);
+	/* A folder that is not there is not made; the pill says so.  A server is not asked: its page says when it cannot be opened. */
+	served = fm_mounts_served(path);
+	error = 0;
+	if (served == 0)
+		error = stat(path, &status);
 	if (error != 0) {
-		snprintf(message, sizeof(message), "%s does not exist", name);
+		(void)kl_tr_format(message, sizeof(message), kl_tr("{1} does not exist"), kl_tr(name), (const char *)NULL);
 		fm_ui_message(app, message);
 		return;
 	}
@@ -352,6 +420,7 @@ menu_openers(
 	const struct fm_mime *mime;
 	struct fm_entry *entry;
 	struct fm_tab *tab;
+	int away;
 	int item;
 	int index;
 	int match;
@@ -365,10 +434,14 @@ menu_openers(
 	if (entry->folder != 0)
 		return;
 
-	/* The ways, read again for another file. */
+	/* The ways, read again for another file (without sniffing away files). */
 	match = strcmp(entry->path, app->menu_openers_path);
 	if (match != 0 || entry->modified != app->menu_openers_modified) {
-		mime = fm_mime_sniff(entry->path, entry->mime);
+		away = fm_cloud_away(app, entry);
+		if (away != 0)
+			mime = entry->mime;
+		else
+			mime = fm_mime_sniff(entry->path, entry->mime);
 		app->menu_opener_count = fm_apps_for(entry->path, mime, entry->mode, app->menu_openers, FM_OPENERS);
 		app->menu_user_default = fm_apps_has_default(mime->type);
 		snprintf(app->menu_openers_path, sizeof(app->menu_openers_path), "%s", entry->path);
@@ -409,11 +482,12 @@ menu_always(
 	int item,
 	int opener)
 {
-	struct fm_opener openers[FM_OPENERS];
+	struct ow_way openers[FM_OPENERS];
 	const struct fm_mime *mime;
 	struct fm_entry *entry;
 	struct fm_tab *tab;
-	char message[192];
+	char message[512];
+	int away;
 	int count;
 	int error;
 
@@ -428,7 +502,11 @@ menu_always(
 		return;
 
 	/* The item's type and its ways, of which the one chosen. */
-	mime = fm_mime_sniff(entry->path, entry->mime);
+	away = fm_cloud_away(app, entry);
+	if (away != 0)
+		mime = entry->mime;
+	else
+		mime = fm_mime_sniff(entry->path, entry->mime);
 	count = fm_apps_for(entry->path, mime, entry->mode, openers, FM_OPENERS);
 	if (opener < 0 || opener >= count)
 		return;
@@ -447,7 +525,7 @@ menu_always(
 	fm_open_entry(app, item, 0);
 
 	/* The pill says which files open with the way from now on. */
-	snprintf(message, sizeof(message), "%s files now open with %s", mime->kind, openers[opener].name);
+	(void)kl_tr_format(message, sizeof(message), kl_tr("{1} files now open with {2}"), kl_tr(mime->kind), kl_tr(openers[opener].name), (const char *)NULL);
 	fm_ui_message(app, message);
 }
 
@@ -460,7 +538,8 @@ menu_system_default(
 	const struct fm_mime *mime;
 	struct fm_entry *entry;
 	struct fm_tab *tab;
-	char message[192];
+	char message[512];
+	int away;
 	int error;
 
 	/* Only an item of the listing. */
@@ -474,7 +553,11 @@ menu_system_default(
 		return;
 
 	/* The user's choice for the item's type leaves the list; a list that cannot be written says so. */
-	mime = fm_mime_sniff(entry->path, entry->mime);
+	away = fm_cloud_away(app, entry);
+	if (away != 0)
+		mime = entry->mime;
+	else
+		mime = fm_mime_sniff(entry->path, entry->mime);
 	error = fm_apps_clear_default(mime->type);
 	if (error != 0) {
 		fm_ui_message(app, "Couldn't change the default app.");
@@ -485,6 +568,6 @@ menu_system_default(
 	app->menu_openers_path[0] = '\0';
 
 	/* The pill says the type opens as the system has it. */
-	snprintf(message, sizeof(message), "%s files open with the system's default again", mime->kind);
+	(void)kl_tr_format(message, sizeof(message), kl_tr("{1} files open with the system's default again"), kl_tr(mime->kind), (const char *)NULL);
 	fm_ui_message(app, message);
 }

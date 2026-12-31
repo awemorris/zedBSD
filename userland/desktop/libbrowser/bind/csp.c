@@ -55,8 +55,11 @@ enum csp_directive {
 	CSP_OBJECT,
 	CSP_FRAME,
 	CSP_CHILD,
+	CSP_WORKER,
 	CSP_BASE,
 	CSP_FORM,
+	CSP_TRUSTED_TYPES,
+	CSP_REQUIRE_TRUSTED,
 	CSP_COUNT
 };
 
@@ -68,6 +71,8 @@ enum csp_directive {
 #define CSP_REPORT_SAMPLE	0x10U
 #define CSP_HAS_NONCE		0x20U
 #define CSP_HAS_HASH		0x40U
+#define CSP_FOR_SCRIPT		0x80U
+#define CSP_WASM_UNSAFE_EVAL	0x100U
 
 /* The longest chain of directives that answer one kind of action (the first one the policy has decides). */
 #define CSP_CHAIN_MAX		4
@@ -142,17 +147,18 @@ struct csp_event_values {
 /* The names of the directives a policy keeps, in the order of enum csp_directive. */
 static const char *const csp_names[CSP_COUNT] = {
 	"default-src", "script-src", "script-src-elem", "script-src-attr", "style-src", "style-src-elem", "style-src-attr",
-	"img-src", "font-src", "media-src", "connect-src", "object-src", "frame-src", "child-src", "base-uri", "form-action"
+	"img-src", "font-src", "media-src", "connect-src", "object-src", "frame-src", "child-src", "worker-src",
+	"base-uri", "form-action", "trusted-types", "require-trusted-types-for"
 };
 
 /*
- * The directives that are known and need nothing here: a report's, the Trusted Types', the upgrades', the ones for
+ * The directives that are known and need nothing here: a report's, the upgrades', the ones for
  * workers, manifests and the like that this engine has no use for, and frame-ancestors and sandbox, which the
  * navigation reads from the headers itself.
  */
 static const char *const csp_ignored[] = {
-	"report-uri", "report-to", "require-trusted-types-for", "trusted-types", "upgrade-insecure-requests",
-	"block-all-mixed-content", "worker-src", "manifest-src", "prefetch-src", "navigate-to", "fenced-frame-src",
+	"report-uri", "report-to", "upgrade-insecure-requests",
+	"block-all-mixed-content", "manifest-src", "prefetch-src", "navigate-to", "fenced-frame-src",
 	"plugin-types", "require-sri-for", "webrtc", "frame-ancestors", "sandbox", NULL
 };
 
@@ -176,7 +182,11 @@ static const struct csp_kind csp_kinds[] = {
 	{ "frame-src", { CSP_FRAME, CSP_CHILD, CSP_DEFAULT, -1 } },
 	{ "base-uri", { CSP_BASE, -1, -1, -1 } },
 	{ "form-action", { CSP_FORM, -1, -1, -1 } },
-	{ "script-src-elem", { CSP_SCRIPT_ELEM, CSP_SCRIPT, CSP_DEFAULT, -1 } }
+	{ "script-src-elem", { CSP_SCRIPT_ELEM, CSP_SCRIPT, CSP_DEFAULT, -1 } },
+	{ "trusted-types", { CSP_TRUSTED_TYPES, -1, -1, -1 } },
+	{ "require-trusted-types-for", { CSP_REQUIRE_TRUSTED, -1, -1, -1 } },
+	{ "worker-src", { CSP_WORKER, CSP_CHILD, CSP_SCRIPT, CSP_DEFAULT } },
+	{ "script-src", { CSP_SCRIPT, CSP_DEFAULT, -1, -1 } }
 };
 
 static int csp_lower(int c);
@@ -204,6 +214,7 @@ static int csp_console(struct bind_window *window, int level, const char *first,
 static int csp_parse(struct bind_window *window, const char *text, size_t length, int report_only, int from_meta, const char *self, struct bind_csp_policy **out);
 static int csp_append(struct bind_csp_policy ***table, size_t *count, struct bind_csp_policy *policy);
 static void csp_govern(struct bind_window *window);
+static int csp_requires_trusted(const struct bind_window *window);
 static int csp_styles_walk(struct dom_node *node);
 static int csp_carry_text(const char *text, struct wb_buffer *out);
 static int csp_add_value(struct bind_window *window, struct bind_csp_policy ***table, size_t *table_count, const char *text, size_t length, int report_only, int from_meta, const char *self);
@@ -220,9 +231,13 @@ static int csp_nonce_matches(struct csp_check *check, const char *list, size_t l
 static int csp_hash_matches(struct csp_check *check, const char *list, size_t length, int *matches);
 static int csp_policy_decide(struct csp_check *check, const struct bind_csp_policy *policy, const struct csp_entry *entry, int *allowed);
 static int csp_pick(const struct bind_csp_policy *policy, const struct csp_kind *kind, int *position);
+static void csp_policy_name_decide(const struct bind_csp_request *request, const char *list, size_t length, int *allowed);
+static int csp_name_listed(const struct bind_csp_request *request, const char *token, size_t length);
 static int csp_message(struct csp_check *check, const struct bind_csp_policy *policy, const struct csp_kind *kind, int position, struct wb_buffer *message);
 static int csp_blocked_uri(struct csp_check *check, struct wb_buffer *out);
 static int csp_report_uri(struct csp_check *check, struct wb_buffer *out);
+static int csp_report_url(const struct net_url *url, int query, struct wb_buffer *out);
+static int csp_report_text(const char *text, size_t length, int query, struct wb_buffer *out);
 static int csp_frame_uri(struct csp_check *check, int console, struct wb_buffer *out);
 static int csp_event_string(struct bind_window *window, struct csp_event_values *event, const char *text, size_t length);
 static void csp_event_trace(struct vm_heap *heap, void *context);
@@ -359,17 +374,20 @@ bind_csp_set_add(
 }
 
 /*
- * Tells whether a set's enforced policies let a parser's script element load url with the nonce its tag names, as far
- * as can be told from the tag alone.
+ * Tells whether a set's enforced policies let a parser's resource of kind load
+ * url with the nonce its tag names, as far as can be told from the tag alone.
  *
- * allowed is 0 only when some policy surely refuses it: a hash in the list may name the script's text, which is not
- * there yet, so it allows; so does a URL that cannot be read.  Nothing is told of the answer.  When rules is given,
- * an allowed script gets in it what the redirects of its fetch are asked of (empty for one that no policy asks, and
- * for a refused one).  Returns 0, or ENOMEM.
+ * allowed is 0 only when some policy surely refuses it: for scripts, a hash in
+ * the list may name the script's text, which is not there yet, so it allows; so
+ * does a URL that cannot be read.  Nothing is told of the answer.  When rules is
+ * given, an allowed resource gets in it what the redirects of its fetch are
+ * asked of (empty for one that no policy asks, and for a refused one).
+ * Returns 0, or ENOMEM.
  */
 int
-bind_csp_set_script(
+bind_csp_set_check(
 	const struct bind_csp_set *set,
+	enum bind_csp_kind kind_id,
 	const char *url,
 	const char *nonce,
 	size_t nonce_length,
@@ -387,6 +405,7 @@ bind_csp_set_script(
 	int position;
 	int picked;
 	int matches;
+	int takes_nonce;
 	int error;
 
 	/* No set refuses nothing. */
@@ -404,8 +423,13 @@ bind_csp_set_script(
 		return 0;
 	}
 
-	/* Asks each enforced policy that has a directive for script elements. */
-	kind = &csp_kinds[BIND_CSP_SCRIPT_ELEM];
+	/* Only script and style elements can be exempted by a tag nonce. */
+	takes_nonce = 0;
+	if (kind_id == BIND_CSP_SCRIPT_ELEM || kind_id == BIND_CSP_STYLE_ELEM)
+		takes_nonce = 1;
+
+	/* Asks each enforced policy that has a directive for the resource kind. */
+	kind = &csp_kinds[kind_id];
 	error = 0;
 	for (index = 0; index < set->count && *allowed; index++) {
 		policy = set->policies[index];
@@ -415,17 +439,19 @@ bind_csp_set_script(
 		entry = &policy->entries[kind->chain[position]];
 		list = csp_list(entry, &length);
 
-		/* The tag's nonce lets it in, and so may a hash, before 'strict-dynamic' refuses a parser's script or the hosts are looked at. */
-		if ((entry->flags & CSP_HAS_NONCE) != 0U) {
+		/* The tag's nonce lets it in; for scripts, a hash may match later and 'strict-dynamic' refuses parser scripts. */
+		if (takes_nonce && (entry->flags & CSP_HAS_NONCE) != 0U) {
 			matches = csp_list_nonce(list, length, nonce, nonce_length);
 			if (matches)
 				continue;
 		}
-		if ((entry->flags & CSP_HAS_HASH) != 0U)
-			continue;
-		if ((entry->flags & CSP_STRICT_DYNAMIC) != 0U) {
-			*allowed = 0;
-			continue;
+		if (kind_id == BIND_CSP_SCRIPT_ELEM) {
+			if ((entry->flags & CSP_HAS_HASH) != 0U)
+				continue;
+			if ((entry->flags & CSP_STRICT_DYNAMIC) != 0U) {
+				*allowed = 0;
+				continue;
+			}
 		}
 
 		/* The list covers the URL or not. */
@@ -447,6 +473,29 @@ bind_csp_set_script(
 		wb_buffer_clear(rules);
 
 	/* Reports a failure (memory). */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the answer is in allowed. */
+	return 0;
+}
+
+/*
+ * Tells whether a set's enforced policies let a parser's script element load url with the nonce its tag names.
+ */
+int
+bind_csp_set_script(
+	const struct bind_csp_set *set,
+	const char *url,
+	const char *nonce,
+	size_t nonce_length,
+	int *allowed,
+	struct wb_buffer *rules)
+{
+	int error;
+
+	/* Delegates to the kind-parameterized pre-parse check for script elements. */
+	error = bind_csp_set_check(set, BIND_CSP_SCRIPT_ELEM, url, nonce, nonce_length, allowed, rules);
 	if (error != 0)
 		return error;
 
@@ -551,6 +600,22 @@ bind_csp_meta(
 		    "' was delivered via a <meta> element, which is disallowed. The policy has been ignored.");
 		wb_buffer_release(&content);
 		return error;
+	}
+
+	/* A base element already in place was taken under the policies before this one. */
+	error = bind_base_policy_settle(window);
+	if (error != 0) {
+		wb_buffer_release(&content);
+		return error;
+	}
+
+	/* Freezes existing connected <link> elements under the policies in force before this meta policy takes effect. */
+	if (window->host.links_before_meta != NULL) {
+		error = window->host.links_before_meta(window->host.context, window->document, meta);
+		if (error != 0) {
+			wb_buffer_release(&content);
+			return error;
+		}
 	}
 
 	/* What 'self' stands for, then the policy itself. */
@@ -690,6 +755,68 @@ bind_csp_style_attribute(
 }
 
 /*
+ * Asks the policies of a window whether a connected <style> element may apply
+ * its inline text as a style sheet.
+ *
+ * The text is the element's child text content, which a hash source may name.
+ * A report-only policy admits it and only tells of it.  Returns 0, or ENOMEM.
+ */
+int
+bind_csp_style_element(
+	struct bind_window *window,
+	struct dom_element *element,
+	int *admitted)
+{
+	static const uint16_t empty_text[1] = { 0U };
+	struct bind_csp_request request;
+	struct wb_units units;
+	struct vm_heap *heap;
+	struct vm_cell *root;
+	int error;
+
+	/* Without a live window under a policy, nothing refuses. */
+	*admitted = 1;
+	if (window == NULL || window->detached || window->csp_count == 0)
+		return 0;
+
+	/* Collects the element's direct text children, whose hash a policy may match. */
+	wb_units_init(&units);
+	error = bind_child_text_content(&element->node, &units);
+	if (error != 0) {
+		wb_units_release(&units);
+		*admitted = 0;
+		return error;
+	}
+
+	/* Roots the element across nonce reading and violation event allocation. */
+	heap = element->node.document->heap;
+	root = &element->node.cell;
+	error = vm_heap_add_root(heap, &root);
+	if (error != 0) {
+		wb_units_release(&units);
+		*admitted = 0;
+		return error;
+	}
+
+	/* Asks the policies, which tell of a violation with the style element as its target. */
+	memset(&request, 0, sizeof(request));
+	request.kind = BIND_CSP_STYLE_ELEM;
+	request.text = units.length != 0U ? units.data : empty_text;
+	request.text_length = units.length;
+	request.element = element;
+	error = bind_csp_check(window, &request, admitted, NULL);
+	vm_heap_remove_root(heap, &root);
+	wb_units_release(&units);
+	if (error != 0) {
+		*admitted = 0;
+		return error;
+	}
+
+	/* Succeeded: the answer is in admitted. */
+	return 0;
+}
+
+/*
  * Asks the policy about the style attributes of an element tree made without a
  * parser that asks them: the node, then every node after it to the end of its
  * tree, and the shadow trees and template contents of the elements on the way.
@@ -774,6 +901,8 @@ csp_check_run(
 	*allowed = 1;
 	if (trusted != NULL)
 		*trusted = 1;
+	if (request->by_nonce != NULL)
+		*request->by_nonce = 0;
 	if (window == NULL || window->csp_count == 0) {
 		if (trusted != NULL)
 			*trusted = 0;
@@ -810,6 +939,8 @@ csp_check_run(
 		if (error != 0)
 			break;
 		if (permitted) {
+			if (check.via_trust && request->by_nonce != NULL)
+				*request->by_nonce = 1;
 			if (trusted != NULL && !check.via_trust && !policy->report_only)
 				*trusted = 0;
 			continue;
@@ -1098,6 +1229,7 @@ bind_csp_release(
 	free(window->csp);
 	window->csp = NULL;
 	window->csp_count = 0;
+	window->trusted_required = 0;
 }
 
 /*
@@ -1191,6 +1323,10 @@ bind_csp_hop_rules(
 		if (!picked)
 			continue;
 		entry = &policy->entries[csp_kinds[kind].chain[position]];
+
+		/* What 'strict-dynamic' trusts is not looked at by its host. */
+		if (kind == BIND_CSP_WORKER && (entry->flags & CSP_STRICT_DYNAMIC) != 0U)
+			continue;
 		error = csp_hop_lines(policy, entry, out);
 		if (error != 0)
 			return error;
@@ -1201,15 +1337,126 @@ bind_csp_hop_rules(
 }
 
 /*
- * Appends to a text the rules that the redirects of a script a window asks for are asked of.
- *
- * element is the script element (NULL: an import, which no nonce lets in).  A policy that only reports stops nothing;
- * one that lets the script in by its nonce, or that trusts what 'strict-dynamic' trusts, does not look at hosts and
- * gives no line.  Nothing is added when no policy looks at the URL.  Returns 0, or ENOMEM.
+ * Reads an element's current nonce (from its JS nonce property slot if set,
+ * else its nonce content attribute) into out as UTF-8.  Returns 0, or ENOMEM.
  */
 int
-bind_csp_script_rules(
+bind_csp_element_nonce(
 	struct bind_window *window,
+	struct dom_element *element,
+	struct wb_buffer *out)
+{
+	struct bind_csp_request request;
+	struct csp_check check;
+	int error;
+
+	/* Without a live window or element, the nonce is empty. */
+	if (window == NULL || window->detached || element == NULL)
+		return 0;
+
+	/* Reads the nonce through the standard element-nonce path once. */
+	memset(&request, 0, sizeof(request));
+	request.element = element;
+	csp_check_open(&check, window, &request);
+	error = csp_element_nonce(&check);
+	if (error == 0 && check.nonce.length != 0U)
+		error = wb_buffer_append(out, check.nonce.data, check.nonce.length);
+	csp_check_close(&check);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: out holds the element's nonce (empty when absent). */
+	return 0;
+}
+
+/*
+ * Appends to a text the rules that the redirects of an element's resource of
+ * kind_id are asked of, using a pre-read nonce snapshot when has_nonce is set.
+ *
+ * A policy that only reports stops nothing; one that lets the resource in by
+ * its nonce, or (for scripts) trusts what 'strict-dynamic' trusts, does not
+ * look at hosts and gives no line.  Nothing is added when no policy looks at
+ * the URL.  Returns 0, or ENOMEM.
+ */
+int
+bind_csp_element_rules_nonce(
+	struct bind_window *window,
+	enum bind_csp_kind kind_id,
+	int has_nonce,
+	const char *nonce,
+	struct wb_buffer *out)
+{
+	struct bind_csp_request request;
+	struct csp_check check;
+	const struct bind_csp_policy *policy;
+	const struct csp_entry *entry;
+	const char *list;
+	size_t length;
+	size_t index;
+	int matches;
+	int position;
+	int picked;
+	int takes_nonce;
+	int error;
+
+	/* A window under no policy asks nothing of a redirect. */
+	if (window == NULL || window->csp_count == 0)
+		return 0;
+
+	/* Only script and style elements can be exempted by a nonce. */
+	takes_nonce = 0;
+	if (kind_id == BIND_CSP_SCRIPT_ELEM || kind_id == BIND_CSP_STYLE_ELEM)
+		takes_nonce = 1;
+
+	/* Uses the caller's nonce snapshot without entering JS again. */
+	memset(&request, 0, sizeof(request));
+	request.kind = kind_id;
+	request.has_nonce = has_nonce;
+	request.nonce = nonce;
+	csp_check_open(&check, window, &request);
+	error = 0;
+
+	/* Each enforced policy whose source list looks at the resource's URL. */
+	for (index = 0; index < window->csp_count && error == 0; index++) {
+		policy = window->csp[index];
+		if (policy->report_only)
+			continue;
+		picked = csp_pick(policy, &csp_kinds[kind_id], &position);
+		if (!picked)
+			continue;
+		entry = &policy->entries[csp_kinds[kind_id].chain[position]];
+		if (kind_id == BIND_CSP_SCRIPT_ELEM && (entry->flags & CSP_STRICT_DYNAMIC) != 0U)
+			continue;
+		if (takes_nonce && (entry->flags & CSP_HAS_NONCE) != 0U) {
+			list = csp_list(entry, &length);
+			error = csp_nonce_matches(&check, list, length, &matches);
+			if (error != 0 || matches)
+				continue;
+		}
+		error = csp_hop_lines(policy, entry, out);
+	}
+	csp_check_close(&check);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the rules are in the text. */
+	return 0;
+}
+
+/*
+ * Appends to a text the rules that the redirects of an element's resource of
+ * kind_id are asked of.
+ *
+ * element is the requesting element (NULL: an import, which no nonce lets in).
+ * A policy that only reports stops nothing; one that lets the resource in by
+ * its nonce, or (for scripts) trusts what 'strict-dynamic' trusts, does not
+ * look at hosts and gives no line.  Nothing is added when no policy looks at
+ * the URL.  Returns 0, or ENOMEM.
+ */
+int
+bind_csp_element_rules(
+	struct bind_window *window,
+	enum bind_csp_kind kind_id,
 	struct dom_element *element,
 	struct wb_buffer *out)
 {
@@ -1223,31 +1470,37 @@ bind_csp_script_rules(
 	int matches;
 	int position;
 	int picked;
+	int takes_nonce;
 	int error;
 
 	/* A window under no policy asks nothing of a redirect. */
 	if (window == NULL || window->csp_count == 0)
 		return 0;
 
+	/* Only script and style elements can be exempted by a nonce. */
+	takes_nonce = 0;
+	if (kind_id == BIND_CSP_SCRIPT_ELEM || kind_id == BIND_CSP_STYLE_ELEM)
+		takes_nonce = 1;
+
 	/* The element's nonce is read through a request of its own. */
 	memset(&request, 0, sizeof(request));
-	request.kind = BIND_CSP_SCRIPT_ELEM;
+	request.kind = kind_id;
 	request.element = element;
 	csp_check_open(&check, window, &request);
 	error = 0;
 
-	/* Each enforced policy whose source list looks at the script's URL. */
+	/* Each enforced policy whose source list looks at the resource's URL. */
 	for (index = 0; index < window->csp_count && error == 0; index++) {
 		policy = window->csp[index];
 		if (policy->report_only)
 			continue;
-		picked = csp_pick(policy, &csp_kinds[BIND_CSP_SCRIPT_ELEM], &position);
+		picked = csp_pick(policy, &csp_kinds[kind_id], &position);
 		if (!picked)
 			continue;
-		entry = &policy->entries[csp_kinds[BIND_CSP_SCRIPT_ELEM].chain[position]];
-		if ((entry->flags & CSP_STRICT_DYNAMIC) != 0U)
+		entry = &policy->entries[csp_kinds[kind_id].chain[position]];
+		if (kind_id == BIND_CSP_SCRIPT_ELEM && (entry->flags & CSP_STRICT_DYNAMIC) != 0U)
 			continue;
-		if ((entry->flags & CSP_HAS_NONCE) != 0U) {
+		if (takes_nonce && (entry->flags & CSP_HAS_NONCE) != 0U) {
 			list = csp_list(entry, &length);
 			error = csp_nonce_matches(&check, list, length, &matches);
 			if (error != 0 || matches)
@@ -1256,6 +1509,26 @@ bind_csp_script_rules(
 		error = csp_hop_lines(policy, entry, out);
 	}
 	csp_check_close(&check);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the rules are in the text. */
+	return 0;
+}
+
+/*
+ * Appends to a text the rules that the redirects of a script a window asks for are asked of.
+ */
+int
+bind_csp_script_rules(
+	struct bind_window *window,
+	struct dom_element *element,
+	struct wb_buffer *out)
+{
+	int error;
+
+	/* Delegates to the element redirect rules helper for script elements. */
+	error = bind_csp_element_rules(window, BIND_CSP_SCRIPT_ELEM, element, out);
 	if (error != 0)
 		return error;
 
@@ -1622,13 +1895,17 @@ bind_csp_form_redirected(
 int
 bind_csp_compile_strings(
 	struct vm_realm *realm,
-	const struct vm_string *source)
+	const struct vm_string *source,
+	unsigned how)
 {
 	struct bind_window *window;
 	struct bind_csp_request request;
 	struct wb_units units;
 	struct wb_buffer directive;
 	struct wb_buffer message;
+	vm_value kept;
+	size_t mark;
+	int function;
 	int allowed;
 	int error;
 
@@ -1636,6 +1913,24 @@ bind_csp_compile_strings(
 	window = realm->host;
 	if (window == NULL || window->csp_count == 0)
 		return 0;
+
+	/* A document that requires trusted values judges the string first. */
+	if (window->trusted_required && (how & VM_COMPILE_TRUSTED) == 0U) {
+		function = (how & VM_COMPILE_FUNCTION) != 0U;
+		mark = vm_pin_enter(realm->heap);
+		vm_pin_local(realm->heap, &kept);
+		kept = vm_value_cell(source);
+		error = bind_trusted_compile(realm, window->document, source, function);
+		source = (const struct vm_string *)vm_value_as_cell(kept);
+		vm_pin_leave(realm->heap, mark);
+		if (error != 0)
+			return error;
+
+		/* The default policy's script may have taken the window away. */
+		window = realm->host;
+		if (window == NULL || window->csp_count == 0)
+			return 0;
+	}
 
 	/* The source's characters, which the sample and the hashes read. */
 	wb_units_init(&units);
@@ -1676,6 +1971,63 @@ bind_csp_compile_strings(
 		return error;
 	}
 	error = vm_throw_error(realm, VM_ERROR_EVAL, wb_buffer_string(&message));
+	wb_buffer_release(&message);
+
+	/* Succeeded in refusing: the error is thrown. */
+	return error;
+}
+
+/*
+ * Checks that bytes may be compiled as a WebAssembly module.
+ *
+ * A policy that allows neither 'wasm-unsafe-eval' nor 'unsafe-eval' makes the compile throw a CompileError, whose
+ * message who heads.  Returns 0 to let the bytes through, VM_THROWN when the error was thrown, or ENOMEM.
+ */
+int
+bind_csp_compile_wasm(
+	struct vm_realm *realm,
+	const char *who)
+{
+	struct bind_window *window;
+	struct bind_csp_request request;
+	struct wb_buffer directive;
+	struct wb_buffer message;
+	int allowed;
+	int error;
+
+	/* A realm with no window, or a window under no policy, compiles any bytes. */
+	window = realm->host;
+	if (window == NULL || window->csp_count == 0)
+		return 0;
+
+	/* Asks the policies. */
+	memset(&request, 0, sizeof(request));
+	request.kind = BIND_CSP_WASM;
+	wb_buffer_init(&directive);
+	allowed = 1;
+	error = bind_csp_check(window, &request, &allowed, &directive);
+	if (error != 0) {
+		wb_buffer_release(&directive);
+		return error;
+	}
+	if (allowed) {
+		wb_buffer_release(&directive);
+		return 0;
+	}
+
+	/* The script gets the error that says which directive refused. */
+	wb_buffer_init(&message);
+	error = wb_buffer_printf(&message, "%s: Compiling or instantiating WebAssembly module violates the following Content Security policy directive because 'unsafe-eval' is not an allowed source of script in the following Content Security Policy directive: \"", who);
+	if (error == 0)
+		error = wb_buffer_append(&message, directive.data, directive.length);
+	if (error == 0)
+		error = wb_buffer_append_string(&message, "\".");
+	wb_buffer_release(&directive);
+	if (error != 0) {
+		wb_buffer_release(&message);
+		return error;
+	}
+	error = vm_throw_error(realm, VM_ERROR_WASM_COMPILE, wb_buffer_string(&message));
 	wb_buffer_release(&message);
 
 	/* Succeeded in refusing: the error is thrown. */
@@ -2173,6 +2525,7 @@ csp_scan_flags(
 	size_t token_length;
 	size_t inner_length;
 	unsigned flags;
+	int differs;
 
 	/* Goes token by token. */
 	flags = 0;
@@ -2185,11 +2538,18 @@ csp_scan_flags(
 		inner = token + 1;
 		inner_length = token_length - 2U;
 
-		/* The keywords are matched in any case; the nonce and hash sources by their prefix. */
+		/* 'script', the one keyword of require-trusted-types-for, is matched as written. */
+		differs = 1;
+		if (inner_length == 6U)
+			differs = memcmp(inner, "script", 6U);
+
+		/* The other keywords are matched in any case; the nonce and hash sources by their prefix. */
 		if (csp_equal(inner, inner_length, "unsafe-inline"))
 			flags |= CSP_UNSAFE_INLINE;
 		else if (csp_equal(inner, inner_length, "unsafe-eval"))
 			flags |= CSP_UNSAFE_EVAL;
+		else if (csp_equal(inner, inner_length, "wasm-unsafe-eval"))
+			flags |= CSP_WASM_UNSAFE_EVAL;
 		else if (csp_equal(inner, inner_length, "unsafe-hashes"))
 			flags |= CSP_UNSAFE_HASHES;
 		else if (csp_equal(inner, inner_length, "strict-dynamic"))
@@ -2200,6 +2560,8 @@ csp_scan_flags(
 			flags |= CSP_HAS_NONCE;
 		else if (csp_prefix(inner, inner_length, "sha256-") || csp_prefix(inner, inner_length, "sha384-") || csp_prefix(inner, inner_length, "sha512-"))
 			flags |= CSP_HAS_HASH;
+		else if (!differs)
+			flags |= CSP_FOR_SCRIPT;
 	}
 
 	/* Succeeded: the flags of the list. */
@@ -2476,21 +2838,57 @@ csp_append(
 	return 0;
 }
 
-/* Makes a window's document ask the policies of its style attributes, once one of them has a directive for them. */
+/*
+ * Makes a window's document record policy governance for its style attributes and style elements, and the window
+ * whether its sinks require trusted values.
+ */
 static void
 csp_govern(
 	struct bind_window *window)
 {
-	uint64_t governed;
+	uint64_t attr_governed;
+	uint64_t elem_governed;
 
-	/* A window whose policies say nothing of style attributes leaves the document as it was. */
-	governed = bind_csp_governs(window, BIND_CSP_STYLE_ATTR);
-	if (governed == 0U)
+	/* The sinks ask one field, not the policies. */
+	window->trusted_required = csp_requires_trusted(window);
+
+	/* The document's parsers keep the text of the scripts they leave unstarted, its templates' parsers too. */
+	if (window->document != NULL) {
+		window->document->script_texts_kept = window->trusted_required;
+		dom_document_hooks_follow(window->document);
+	}
+
+	/* Checks whether any policy covers style attributes or style elements. */
+	attr_governed = bind_csp_governs(window, BIND_CSP_STYLE_ATTR);
+	elem_governed = bind_csp_governs(window, BIND_CSP_STYLE_ELEM);
+	if (attr_governed == 0U && elem_governed == 0U)
 		return;
 
-	/* The hook, which the document of the templates' contents takes as well. */
-	window->document->style_admitted = bind_csp_style_attribute;
+	/* Installs the attribute hook and element flag, propagating to the template document as well. */
+	if (attr_governed != 0U)
+		window->document->style_admitted = bind_csp_style_attribute;
+	if (elem_governed != 0U)
+		window->document->style_elem_governed = 1;
 	dom_document_hooks_follow(window->document);
+}
+
+/* Tells whether a policy of a window, one that only reports included, requires trusted values at the script sinks. */
+static int
+csp_requires_trusted(
+	const struct bind_window *window)
+{
+	const struct csp_entry *entry;
+	size_t index;
+
+	/* One policy with the directive and its one keyword is enough. */
+	for (index = 0; index < window->csp_count; index++) {
+		entry = &window->csp[index]->entries[CSP_REQUIRE_TRUSTED];
+		if (entry->text != NULL && (entry->flags & CSP_FOR_SCRIPT) != 0U)
+			return 1;
+	}
+
+	/* Succeeded: none does. */
+	return 0;
 }
 
 /*
@@ -2762,6 +3160,16 @@ csp_element_nonce(
 	if (check->nonce_read)
 		return 0;
 	check->nonce_read = 1;
+
+	/* Uses a pre-read nonce snapshot without querying the element's live nonce slot or attribute. */
+	if (check->request->has_nonce) {
+		if (check->request->nonce != NULL && check->request->nonce[0] != '\0') {
+			error = wb_buffer_append_string(&check->nonce, check->request->nonce);
+			if (error != 0)
+				return error;
+		}
+		return 0;
+	}
 	if (check->request->element == NULL)
 		return 0;
 
@@ -2993,9 +3401,29 @@ csp_policy_decide(
 	    check->request->kind == BIND_CSP_JAVASCRIPT_URL)
 		script = 1;
 
+	/* A Trusted Types policy: its name must be listed. */
+	if (check->request->kind == BIND_CSP_TRUSTED_POLICY) {
+		csp_policy_name_decide(check->request, list, length, allowed);
+		return 0;
+	}
+
+	/* A string given to a sink: only a directive with the keyword refuses it. */
+	if (check->request->kind == BIND_CSP_TRUSTED_SINK) {
+		if ((flags & CSP_FOR_SCRIPT) == 0U)
+			*allowed = 1;
+		return 0;
+	}
+
 	/* A string made into code needs 'unsafe-eval'. */
 	if (check->request->kind == BIND_CSP_EVAL) {
 		if ((flags & CSP_UNSAFE_EVAL) != 0U)
+			*allowed = 1;
+		return 0;
+	}
+
+	/* A module compiled from bytes needs 'wasm-unsafe-eval', or 'unsafe-eval', which covers it. */
+	if (check->request->kind == BIND_CSP_WASM) {
+		if ((flags & (CSP_UNSAFE_EVAL | CSP_WASM_UNSAFE_EVAL)) != 0U)
 			*allowed = 1;
 		return 0;
 	}
@@ -3037,6 +3465,10 @@ csp_policy_decide(
 		if (script && (flags & CSP_STRICT_DYNAMIC) != 0U) {
 			/* A source with no element behind it is taken as the parser's, which is the side that closes. */
 			parser_created = 1;
+
+			/* A worker's imports have no element and are made by its script, which is trusted. */
+			if (check->window != NULL && check->window->worker)
+				parser_created = 0;
 			if (check->request->element != NULL && (check->request->element->node.flags & DOM_NODE_PARSER_CREATED) == 0U)
 				parser_created = 0;
 
@@ -3070,6 +3502,12 @@ csp_policy_decide(
 			return 0;
 	}
 
+	/* A worker is made by a script, which 'strict-dynamic' trusts. */
+	if (check->request->kind == BIND_CSP_WORKER && (flags & CSP_STRICT_DYNAMIC) != 0U) {
+		*allowed = 1;
+		return 0;
+	}
+
 	/* The rest names a URL, which the list covers or not. */
 	error = csp_request_url(check);
 	if (error != 0)
@@ -3097,6 +3535,88 @@ csp_policy_decide(
 
 	/* Succeeded: the directive's answer is in allowed. */
 	return 0;
+}
+
+/*
+ * Judges the making of a Trusted Types policy by a trusted-types directive's
+ * list: '*' or the policy's name lets it in, 'none' alone lets nothing in, and
+ * a name made before needs 'allow-duplicates'.
+ */
+static void
+csp_policy_name_decide(
+	const struct bind_csp_request *request,
+	const char *list,
+	size_t length,
+	int *allowed)
+{
+	const char *cursor;
+	const char *token;
+	size_t token_length;
+	size_t tokens;
+	int listed;
+	int duplicates;
+	int none;
+	int equal;
+	int more;
+
+	/* What the list says about the name. */
+	cursor = list;
+	tokens = 0;
+	listed = 0;
+	duplicates = 0;
+	none = 0;
+	for (;;) {
+		more = csp_next_token(&cursor, list + length, &token, &token_length);
+		if (!more)
+			break;
+		tokens++;
+		equal = csp_equal(token, token_length, "'none'");
+		if (equal) {
+			none = 1;
+			continue;
+		}
+		equal = csp_equal(token, token_length, "'allow-duplicates'");
+		if (equal) {
+			duplicates = 1;
+			continue;
+		}
+		equal = csp_equal(token, token_length, "*");
+		if (equal) {
+			listed = 1;
+			continue;
+		}
+		equal = csp_name_listed(request, token, token_length);
+		if (equal)
+			listed = 1;
+	}
+
+	/* 'none' counts only when it is alone. */
+	*allowed = listed;
+	if (none && tokens == 1U)
+		*allowed = 0;
+	if (request->duplicate && !duplicates)
+		*allowed = 0;
+}
+
+/* Whether a name a directive lists is the policy's (the letters' case counts). */
+static int
+csp_name_listed(
+	const struct bind_csp_request *request,
+	const char *token,
+	size_t length)
+{
+	size_t index;
+
+	/* The same characters, one for one. */
+	if (length != request->text_length)
+		return 0;
+	for (index = 0; index < length; index++) {
+		if (request->text[index] != (unsigned char)token[index])
+			return 0;
+	}
+
+	/* Succeeded: the name is listed. */
+	return 1;
 }
 
 /*
@@ -3146,6 +3666,7 @@ csp_message(
 	struct wb_buffer shown;
 	enum bind_csp_kind action;
 	int inline_source;
+	int whole;
 	int error;
 
 	/* The directive that answered, and what the action was. */
@@ -3166,10 +3687,29 @@ csp_message(
 			ending = " The request has been blocked.";
 	}
 
-	/* A string made into code. */
+	/* A Trusted Types policy, by its name. */
 	error = 0;
-	if (action == BIND_CSP_EVAL) {
-		error = wb_buffer_printf(message, "Evaluating a string as JavaScript violates the following Content Security Policy directive because 'unsafe-eval' is not an allowed source of script: \"%s\".", entry->text);
+	if (action == BIND_CSP_TRUSTED_POLICY) {
+		error = wb_buffer_append_string(message, "Refused to create a TrustedTypePolicy named '");
+		if (error == 0 && check->request->text != NULL)
+			error = wb_units_to_utf8(check->request->text, check->request->text_length, message);
+		if (error == 0)
+			error = wb_buffer_printf(message, "' because it violates the following Content Security Policy directive: \"%s\".%s", entry->text, ending);
+		return error;
+	}
+
+	/* A string given to a sink, in the words of the sink's caller. */
+	if (action == BIND_CSP_TRUSTED_SINK) {
+		error = wb_buffer_printf(message, "%s%s", check->request->requirement, ending);
+		return error;
+	}
+
+	/* A string made into code, or a module compiled from bytes: each has its own first sentence, and the same rest. */
+	if (action == BIND_CSP_EVAL || action == BIND_CSP_WASM) {
+		if (action == BIND_CSP_WASM)
+			error = wb_buffer_printf(message, "Compiling or instantiating a WebAssembly module violates the following Content Security policy directive because 'unsafe-eval' is not an allowed source of script: \"%s\".", entry->text);
+		else
+			error = wb_buffer_printf(message, "Evaluating a string as JavaScript violates the following Content Security Policy directive because 'unsafe-eval' is not an allowed source of script: \"%s\".", entry->text);
 		if (error != 0)
 			return error;
 		if (position > 0) {
@@ -3222,6 +3762,8 @@ csp_message(
 	} else {
 		/* An action with a URL. */
 		what = "Loading the script";
+		if (action == BIND_CSP_WORKER)
+			what = "Creating a worker from";
 		if (action == BIND_CSP_STYLE_ELEM)
 			what = "Loading the stylesheet";
 		else if (action == BIND_CSP_IMG)
@@ -3241,9 +3783,15 @@ csp_message(
 		else if (action == BIND_CSP_FRAME)
 			what = "Framing";
 
-		/* A URL is shown as its event shows it (a frame's with a slash after an origin), but a form's, which is told whole. */
+		/*
+		 * A URL is shown as its event shows it (a frame's with a slash after an origin), but a form's, and a worker's
+		 * that was not redirected, which are told whole.
+		 */
 		wb_buffer_init(&shown);
-		if (action != BIND_CSP_FORM) {
+		whole = action == BIND_CSP_FORM;
+		if (action == BIND_CSP_WORKER && !check->request->redirected)
+			whole = 1;
+		if (!whole) {
 			if (action == BIND_CSP_FRAME)
 				error = csp_frame_uri(check, 1, &shown);
 			else
@@ -3268,6 +3816,10 @@ csp_message(
 	/* Which directive stood in for the one the kind is named by. */
 	if (position > 0) {
 		previous = csp_names[kind->chain[position - 1]];
+
+		/* A worker's is named by worker-src, whichever stood between it and the one that answered. */
+		if (action == BIND_CSP_WORKER)
+			previous = "worker-src";
 		if (kind->chain[position] == CSP_DEFAULT)
 			error = wb_buffer_printf(message, " Note also that '%s' was not explicitly set, so '%s' is used as a fallback.", previous, used);
 		else
@@ -3299,6 +3851,24 @@ csp_blocked_uri(
 		return error;
 	}
 
+	/* A module compiled from bytes. */
+	if (check->request->kind == BIND_CSP_WASM) {
+		error = wb_buffer_append_string(out, "wasm-eval");
+		return error;
+	}
+
+	/* A Trusted Types policy. */
+	if (check->request->kind == BIND_CSP_TRUSTED_POLICY) {
+		error = wb_buffer_append_string(out, "trusted-types-policy");
+		return error;
+	}
+
+	/* A string given to a sink. */
+	if (check->request->kind == BIND_CSP_TRUSTED_SINK) {
+		error = wb_buffer_append_string(out, "trusted-types-sink");
+		return error;
+	}
+
 	/* A source that has no URL is inline. */
 	if (check->request->url == NULL) {
 		error = wb_buffer_append_string(out, "inline");
@@ -3321,7 +3891,7 @@ csp_blocked_uri(
 }
 
 /*
- * Gives what the violation of an action that has a URL shows of it (CSP 3 5.4): a web URL without
+ * Gives what the violation of an action that has a URL shows of it (CSP 3 5.4): a web or WebSocket URL without
  * its credentials and fragment, and only the scheme of any other (javascript:, data:, mailto:).  A redirected action
  * shows the URL it asked for: the one reached may tell the page what another origin answered.
  */
@@ -3332,9 +3902,6 @@ csp_report_uri(
 {
 	struct csp_check asked;
 	struct bind_csp_request request;
-	struct net_url shown;
-	char empty[1];
-	int web;
 	int error;
 
 	/* A redirected action's is the URL it asked for. */
@@ -3355,19 +3922,81 @@ csp_report_uri(
 	if (!check->url_valid)
 		return 0;
 
+	/* The URL as a report shows one. */
+	error = csp_report_url(&check->url, 1, out);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the URL is written. */
+	return 0;
+}
+
+/*
+ * Writes a URL as a violation shows one (CSP 3 5.4): a web or WebSocket URL
+ * without its credentials and fragment, and with query 0 without its query
+ * too; only the scheme of any other.
+ */
+static int
+csp_report_url(
+	const struct net_url *url,
+	int query,
+	struct wb_buffer *out)
+{
+	struct net_url shown;
+	char empty[1];
+	int differs;
+	int web;
+	int error;
+
 	/* One of no network scheme says its scheme only. */
-	web = net_http_is_web(check->url.scheme);
+	web = net_http_is_web(url->scheme);
 	if (!web) {
-		error = wb_buffer_append_string(out, check->url.scheme);
+		differs = strcmp(url->scheme, "ws");
+		if (differs != 0)
+			differs = strcmp(url->scheme, "wss");
+		web = differs == 0;
+	}
+	if (!web) {
+		error = wb_buffer_append_string(out, url->scheme);
 		return error;
 	}
 
-	/* A web URL, its credentials and fragment left out. */
+	/* A web or WebSocket URL, its credentials and fragment left out. */
 	empty[0] = '\0';
-	shown = check->url;
+	shown = *url;
 	shown.username = empty;
 	shown.password = empty;
+	if (!query)
+		shown.query = NULL;
 	error = net_url_serialize(&shown, 1, out);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the URL is written. */
+	return 0;
+}
+
+/* Writes a URL given as text as csp_report_url does; one that cannot be read shows nothing. */
+static int
+csp_report_text(
+	const char *text,
+	size_t length,
+	int query,
+	struct wb_buffer *out)
+{
+	struct net_url parsed;
+	int error;
+
+	/* Reads the URL. */
+	error = net_url_parse(text, length, NULL, &parsed);
+	if (error == EINVAL)
+		return 0;
+	if (error != 0)
+		return error;
+
+	/* Writes it as a report shows one. */
+	error = csp_report_url(&parsed, query, out);
+	net_url_release(&parsed);
 	if (error != 0)
 		return error;
 
@@ -3436,7 +4065,7 @@ csp_event_string(
 	return 0;
 }
 
-/* Marks the values an event has so far. */
+/* Visits the values an event has so far. */
 static void
 csp_event_trace(
 	struct vm_heap *heap,
@@ -3448,7 +4077,7 @@ csp_event_trace(
 	/* Each value made. */
 	event = context;
 	for (index = 0; index < event->filled; index++)
-		vm_heap_mark_value(heap, event->values[index]);
+		vm_heap_visit_value(heap, &event->values[index]);
 }
 
 /*
@@ -3467,10 +4096,15 @@ csp_event_queue(
 	struct bind_window *window;
 	struct csp_event_values event;
 	struct wb_buffer text;
+	struct wb_buffer shown;
 	struct bind_timer task;
 	const struct vm_script_source *source;
 	size_t sample_length;
+	double numbers[3];
 	size_t position;
+	uint32_t line;
+	uint32_t column;
+	int sampled;
 	vm_value target;
 	vm_value fields;
 	vm_value arguments;
@@ -3500,11 +4134,14 @@ csp_event_queue(
 		return vm_pin_return(window->realm->heap, mark, error);
 	traced = 1;
 	wb_buffer_init(&text);
+	wb_buffer_init(&shown);
 
-	/* The document's URL. */
+	/* The document's URL, as a report shows one. */
 	error = bind_document_url(window->document, 0, &text);
 	if (error == 0)
-		error = csp_event_string(window, &event, wb_buffer_string(&text), text.length);
+		error = csp_report_text(wb_buffer_string(&text), text.length, 1, &shown);
+	if (error == 0)
+		error = csp_event_string(window, &event, wb_buffer_string(&shown), shown.length);
 
 	/* The referrer is empty. */
 	if (error == 0)
@@ -3528,21 +4165,38 @@ csp_event_queue(
 	if (error == 0)
 		error = csp_event_string(window, &event, policy->source, strlen(policy->source));
 
-	/* The script that did it, when one was running. */
+	/* The script that did it, and where it stands, when one was running. */
+	line = 0;
+	column = 0;
 	if (error == 0) {
 		wb_buffer_clear(&text);
 		source = vm_script_source_of(vm_running_source(window->realm));
 		if (source != NULL && source->url != NULL)
 			error = vm_string_to_utf8(source->url, &text);
+		if (text.length != 0)
+			vm_incumbent_frame_position(window->realm->heap, &line, &column);
 	}
-	if (error == 0)
-		error = csp_event_string(window, &event, wb_buffer_string(&text), text.length);
 
-	/* The start of the source, when the directive asks for a sample. */
+	/* The script's URL as a report shows one, without its query, as other browsers leave it out. */
+	wb_buffer_clear(&shown);
+	if (error == 0 && text.length != 0)
+		error = csp_report_text(wb_buffer_string(&text), text.length, 0, &shown);
+	if (error == 0)
+		error = csp_event_string(window, &event, wb_buffer_string(&shown), shown.length);
+
+	/* The start of the source, when the directive asks for a sample; a policy's name and a sink's string are told always. */
 	if (error == 0) {
 		wb_buffer_clear(&text);
 		sample_length = 0;
-		if ((entry->flags & CSP_REPORT_SAMPLE) != 0U && check->request->text != NULL) {
+		sampled = 0;
+		if ((entry->flags & CSP_REPORT_SAMPLE) != 0U || check->request->kind == BIND_CSP_TRUSTED_POLICY ||
+		    check->request->kind == BIND_CSP_TRUSTED_SINK)
+			sampled = 1;
+
+		/* A sink's sample starts with the sink's name. */
+		if (check->request->kind == BIND_CSP_TRUSTED_SINK)
+			error = wb_buffer_printf(&text, "%s|", check->request->sink);
+		if (error == 0 && sampled && check->request->text != NULL) {
 			sample_length = check->request->text_length;
 			if (sample_length > CSP_SAMPLE_LENGTH)
 				sample_length = CSP_SAMPLE_LENGTH;
@@ -3560,15 +4214,18 @@ csp_event_queue(
 			error = csp_event_string(window, &event, "enforce", 7U);
 	}
 
-	/* The status code of the document's response; the line and the column are not known. */
+	/* The status code of the document's response, and the script's line and column (0 when no script did it). */
+	numbers[0] = (double)window->response_status;
+	numbers[1] = (double)line;
+	numbers[2] = (double)column;
 	for (position = 0; position < 3U && error == 0; position++) {
-		event.values[event.filled] = vm_value_number(position == 0 ? (double)window->response_status : 0.0);
+		event.values[event.filled] = vm_value_number(numbers[position]);
 		event.filled++;
 	}
 
 	/* The fields as an array, with the target before them: the arguments of the hook. */
 	target = VM_VALUE_NULL;
-	if (error == 0 && check->request->element != NULL)
+	if (error == 0 && check->request->element != NULL && !check->request->target_document)
 		error = bind_wrap(window, &check->request->element->node, &target);
 	if (error == 0) {
 		event.values[event.filled] = target;
@@ -3593,6 +4250,8 @@ csp_event_queue(
 		task.sequence = window->next_sequence;
 		task.callback = vm_value_cell(window->violation_hook);
 		task.arguments = arguments;
+		if (check->request->kind == BIND_CSP_STYLE_ELEM)
+			task.style_violation = 1;
 		error = bind_timer_push(window, &task);
 		if (error == 0)
 			window->next_sequence++;
@@ -3602,6 +4261,7 @@ csp_event_queue(
 	if (traced)
 		vm_heap_remove_tracer(window->realm->heap, csp_event_trace, &event);
 	wb_buffer_release(&text);
+	wb_buffer_release(&shown);
 	if (error != 0)
 		return vm_pin_return(window->realm->heap, mark, error);
 

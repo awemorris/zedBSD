@@ -101,6 +101,16 @@ drv_xe_tc_connect(
 	unsigned live,
 	unsigned required_lanes);
 
+/*
+ * Records a port the firmware owns as connected, so that
+ * drv_xe_tc_disconnect() gives it back.  Nothing is written.  Returns 0,
+ * ENOENT when the display does not own the PHY, or ENOTSUP when the port
+ * carries Thunderbolt.
+ */
+int
+drv_xe_tc_adopt(
+	struct xe_tc *tc);
+
 /* Gives the ownership back and lets the power go; nothing when the port is not connected. */
 void
 drv_xe_tc_disconnect(

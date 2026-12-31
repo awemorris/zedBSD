@@ -41,6 +41,7 @@ userland/base/common/lstable.c
 userland/base/lscpu/summary.c
 userland/base/lscpu/x86-cpuid.c
 userland/base/lsipc/posix.c
+userland/base/lsipc/mqueue.c
 userland/base/lsblk/collect.c
 "
 

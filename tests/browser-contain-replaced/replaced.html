@@ -1,0 +1,46 @@
+<!-- Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib -->
+<!DOCTYPE html>
+<title>Size containment on replaced elements and controls</title>
+<style>
+body { margin: 0; font: 16px/20px monospace; }
+#host { width: 500px; }
+#host > * { padding: 0; border: 0; margin: 0; background: #ccf; }
+</style>
+<div id="host"></div>
+<script>
+const host = document.getElementById("host");
+const picture = "data:image/svg+xml," + encodeURIComponent("<svg xmlns='http://www.w3.org/2000/svg' width='60' height='30'><rect width='60' height='30'/></svg>");
+const makers = [
+	["img", () => { const e = new Image(); e.src = picture; return e; }],
+	["canvas", () => { const e = document.createElement("canvas"); e.width = 40; e.height = 20; return e; }],
+	["svg", () => { const e = document.createElementNS("http://www.w3.org/2000/svg", "svg"); e.setAttribute("viewBox", "0 0 4 1"); return e; }],
+	["svg sized", () => { const e = document.createElementNS("http://www.w3.org/2000/svg", "svg"); e.setAttribute("width", "50"); e.setAttribute("height", "25"); return e; }],
+	["iframe", () => document.createElement("iframe")],
+	["video", () => document.createElement("video")],
+];
+const styles = [
+	"", "contain: size", "contain: inline-size",
+	"contain: size; contain-intrinsic-size: 100px 70px", "contain: inline-size; contain-intrinsic-size: 100px 70px",
+	"contain: size; contain-intrinsic-width: 100px", "contain: size; contain-intrinsic-height: 70px",
+	"contain: size; width: 80px", "contain: size; height: 80px", "contain: size; contain-intrinsic-size: 100px 70px; width: 80px",
+	"contain: size; aspect-ratio: 2; width: 80px", "contain: size; aspect-ratio: auto 2; height: 40px",
+	"contain: size; contain-intrinsic-size: 100px 70px; writing-mode: vertical-lr", "contain: inline-size; writing-mode: vertical-lr",
+	"contain: size; contain-intrinsic-size: 100px 70px; max-width: 50%; width: 50%",
+	"contain: size; contain-intrinsic-size: 100px 70px; display: block", "content-visibility: hidden; contain-intrinsic-size: 100px 70px",
+];
+addEventListener("load", async () => {
+	for (const [name, make] of makers) {
+		for (const style of styles) {
+			const e = make();
+			e.style.cssText = style;
+			host.appendChild(e);
+			if (e.decode)
+				await e.decode().catch(() => 0);
+			const r = e.getBoundingClientRect();
+			console.log("TT " + name + " [" + style + "] " + Math.round(r.width) + "x" + Math.round(r.height));
+			e.remove();
+		}
+	}
+	console.log("TT end");
+});
+</script>

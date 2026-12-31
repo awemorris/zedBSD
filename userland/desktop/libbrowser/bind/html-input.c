@@ -126,7 +126,6 @@ static int input_number_now(struct dom_element *element, const char *type, int k
 static int input_step(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, int up, vm_value *result);
 static int input_sanitize(const struct dom_element *element, const char *type, struct wb_units *units);
 static int input_dimension_get(struct vm_realm *realm, vm_value receiver, const char *name, vm_value *result);
-static int input_has_list(const char *type);
 
 /* Reads the input's name content attribute through its native brand. */
 static int
@@ -289,11 +288,20 @@ input_value_get(
 	type = input_type(element);
 	mode = input_mode(type);
 
-	/* No selected-file service exists; script cannot synthesize a filename. */
+	/* A file input's value is made of its chosen files, never of the value attribute. */
 	if (mode == INPUT_FILENAME) {
-		status = bind_string(realm, "", result);
+		wb_units_init(&units);
+		status = dom_input_file_value(element, &units);
+		if (status != 0) {
+			wb_units_release(&units);
+			return status;
+		}
+		status = bind_units(realm, units.data, units.length, result);
+		wb_units_release(&units);
 		if (status != 0)
 			return status;
+
+		/* Succeeded: the chosen file's value is given. */
 		return 0;
 	}
 
@@ -383,7 +391,12 @@ input_value_set(
 			return status;
 		}
 
-		/* Empty file value has no selected files or owned text to expose. */
+		/* The empty value takes the chosen files out. */
+		status = dom_input_set_files(element, NULL, 0U, NULL, 0U);
+		if (status != 0)
+			return status;
+
+		/* Succeeded: no file is chosen. */
 		return 0;
 	}
 
@@ -619,14 +632,7 @@ input_list_get(
 	vm_value *result)
 {
 	struct dom_element *element;
-	struct dom_element *candidate;
-	struct dom_node *root;
-	struct dom_node *walk;
-	struct vm_string *reference;
-	struct vm_string *id;
-	const char *type;
-	int listed;
-	int same;
+	struct dom_element *list;
 	int status;
 
 	UNUSED_PARAMETER(args);
@@ -637,36 +643,12 @@ input_list_get(
 	if (status != 0)
 		return status;
 	*result = VM_VALUE_NULL;
-	type = input_type(element);
-	listed = input_has_list(type);
-	if (!listed)
-		return 0;
-	reference = dom_attribute_ascii(element, "list");
-	if (reference == NULL || reference->length == 0)
-		return 0;
-
-	/* The first element in tree order with the id decides, whether it is a datalist or not. */
-	for (root = &element->node; root->parent != NULL; root = root->parent)
-		;
-	for (walk = root; walk != NULL; walk = bind_following(walk, root)) {
-		if (walk->type != DOM_ELEMENT)
-			continue;
-		candidate = (struct dom_element *)walk;
-		id = dom_attribute_ascii(candidate, "id");
-		if (id == NULL)
-			continue;
-		same = vm_string_equal(id, reference);
-		if (same)
-			break;
-	}
-	if (walk == NULL)
-		return 0;
-	candidate = (struct dom_element *)walk;
-	if (candidate->ns != DOM_NS_HTML || candidate->tag != DOM_TAG_DATALIST)
+	list = dom_input_datalist(element);
+	if (list == NULL)
 		return 0;
 
 	/* Succeeded: the datalist. */
-	status = bind_wrap(NULL, walk, result);
+	status = bind_wrap(NULL, &list->node, result);
 	return status;
 }
 
@@ -858,28 +840,6 @@ input_dimension_get(
 	return vm_pin_return(realm->heap, mark, status);
 }
 
-/* Tells whether an input of a type offers the suggestions of a datalist. */
-static int
-input_has_list(
-	const char *type)
-{
-	static const char *const types[] = {
-		"text", "search", "url", "tel", "email", "date", "month", "week", "time", "datetime-local", "number", "range", "color"
-	};
-	size_t index;
-	int different;
-
-	/* The type's keyword is one of them, or not. */
-	for (index = 0; index < sizeof(types) / sizeof(types[0]); index++) {
-		different = strcmp(type, types[index]);
-		if (!different)
-			return 1;
-	}
-
-	/* Succeeded: it offers none. */
-	return 0;
-}
-
 /* Finds the exact ASCII-insensitive type keyword, preserving text fallback for invalid input. */
 static const char *
 input_type(
@@ -964,8 +924,8 @@ input_mode(
 }
 
 /* The color state's value sanitization: a CSS color as #rrggbb in lower case (alpha dropped), anything else #000000. */
-static int
-input_sanitize_color(
+int
+bind_color_sanitize(
 	struct wb_units *units)
 {
 	static const char digits[] = "0123456789abcdef";
@@ -998,7 +958,7 @@ input_sanitize(
 	struct wb_units *units)
 {
 	if (strcmp(type, "color") == 0)
-		return input_sanitize_color(units);
+		return bind_color_sanitize(units);
 	return dom_input_sanitize(element, units);
 }
 
@@ -1568,21 +1528,19 @@ text_kind(
 	const struct dom_element *element,
 	int textarea)
 {
-	static const char *const all[] = { "text", "search", "url", "tel", "password" };
-	const char *type;
-	size_t index;
+	int type;
+	int selects;
 
 	/* A textarea has all of it. */
 	if (textarea)
 		return TEXT_ALL;
 
 	/* The text types have all of it; email and number only select(). */
-	type = input_type(element);
-	for (index = 0; index < sizeof(all) / sizeof(all[0]); index++) {
-		if (strcmp(type, all[index]) == 0)
-			return TEXT_ALL;
-	}
-	if (strcmp(type, "email") == 0 || strcmp(type, "number") == 0)
+	type = dom_input_type(element);
+	selects = dom_input_type_selects(type);
+	if (selects)
+		return TEXT_ALL;
+	if (type == DOM_INPUT_EMAIL || type == DOM_INPUT_NUMBER)
 		return TEXT_SELECT;
 
 	/* The others have none. */
@@ -1914,7 +1872,8 @@ text_set_range_text(
 	if (status != 0)
 		goto done;
 	memmove(value.data + start + replacement.length, value.data + end, (value.length - end) * sizeof(uint16_t));
-	memcpy(value.data + start, replacement.data, replacement.length * sizeof(uint16_t));
+	if (replacement.length != 0)
+		memcpy(value.data + start, replacement.data, replacement.length * sizeof(uint16_t));
 	value.length = value.length - old_length + replacement.length;
 	new_end = start + replacement.length;
 
@@ -1978,10 +1937,10 @@ text_select(
 	size_t length;
 	int status;
 
-	/* The focus, which the page keeps (a frame's window has none to move). */
+	/* The focus, which the page keeps (a frame's window has none to move), without scrolling to the control. */
 	window = bind_window_of(realm);
 	if (window->host.focus != NULL && element->node.document == window->document) {
-		status = window->host.focus(window->host.context, element, BIND_FOCUS_SCRIPT);
+		status = window->host.focus(window->host.context, element, BIND_FOCUS_SCRIPT | BIND_FOCUS_KEEP_SCROLL);
 		if (status != 0)
 			return status;
 	}

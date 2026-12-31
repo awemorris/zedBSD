@@ -251,6 +251,8 @@ struct i386_modifier_name {
 	unsigned number;
 };
 
+static char i386_ambiguous_message[128];
+
 static const struct i386_register_name *i386_register_lookup(const char *text, size_t length);
 static int i386_condition_lookup(const char *text, unsigned *code);
 static int i386_is_gpr(cg_reg reg);
@@ -290,6 +292,8 @@ static const char *i386_fold_word(const char *written, char *lowered, size_t siz
 static unsigned i386_segment_number(const char *name);
 static unsigned i386_prefix_word(const char *word, unsigned *bits);
 static const struct i386_form *i386_find_form(const struct i386_asm_inst *inst, const char *mnemonic);
+static const struct i386_form *i386_find_suffixed_form(const struct i386_asm_inst *inst, const char *mnemonic, char letter);
+static const char *i386_ambiguous_size_message(const struct i386_asm_inst *inst, const char *base);
 static int i386_operand_matches(const struct i386_asm_operand *operand, unsigned form_operand, int relax_short);
 static int i386_immediate_fits(const struct as_expr *expr, unsigned form_operand, int relax_short);
 static unsigned i386_register_field(const struct i386_asm_operand *operand);
@@ -795,12 +799,16 @@ static const struct i386_form i386_forms[] = {
 	{ "sarl", 1, { I386F_RM32, I386F_NONE, I386F_NONE }, I386_SZ_32, 1, { 0xD1, 0x00 }, 7, -1, 0, -1 },
 	{ "shldw", 3, { I386F_IMM8U, I386F_R16, I386F_RM16 }, I386_SZ_16, 2, { 0x0F, 0xA4 }, I386_MODRM_REG, 1, 2, 0 },
 	{ "shldw", 3, { I386F_CL, I386F_R16, I386F_RM16 }, I386_SZ_16, 2, { 0x0F, 0xA5 }, I386_MODRM_REG, 1, 2, -1 },
+	{ "shldw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, I386_SZ_16, 2, { 0x0F, 0xA5 }, I386_MODRM_REG, 0, 1, -1 },
 	{ "shldl", 3, { I386F_IMM8U, I386F_R32, I386F_RM32 }, I386_SZ_32, 2, { 0x0F, 0xA4 }, I386_MODRM_REG, 1, 2, 0 },
 	{ "shldl", 3, { I386F_CL, I386F_R32, I386F_RM32 }, I386_SZ_32, 2, { 0x0F, 0xA5 }, I386_MODRM_REG, 1, 2, -1 },
+	{ "shldl", 2, { I386F_R32, I386F_RM32, I386F_NONE }, I386_SZ_32, 2, { 0x0F, 0xA5 }, I386_MODRM_REG, 0, 1, -1 },
 	{ "shrdw", 3, { I386F_IMM8U, I386F_R16, I386F_RM16 }, I386_SZ_16, 2, { 0x0F, 0xAC }, I386_MODRM_REG, 1, 2, 0 },
 	{ "shrdw", 3, { I386F_CL, I386F_R16, I386F_RM16 }, I386_SZ_16, 2, { 0x0F, 0xAD }, I386_MODRM_REG, 1, 2, -1 },
+	{ "shrdw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, I386_SZ_16, 2, { 0x0F, 0xAD }, I386_MODRM_REG, 0, 1, -1 },
 	{ "shrdl", 3, { I386F_IMM8U, I386F_R32, I386F_RM32 }, I386_SZ_32, 2, { 0x0F, 0xAC }, I386_MODRM_REG, 1, 2, 0 },
 	{ "shrdl", 3, { I386F_CL, I386F_R32, I386F_RM32 }, I386_SZ_32, 2, { 0x0F, 0xAD }, I386_MODRM_REG, 1, 2, -1 },
+	{ "shrdl", 2, { I386F_R32, I386F_RM32, I386F_NONE }, I386_SZ_32, 2, { 0x0F, 0xAD }, I386_MODRM_REG, 0, 1, -1 },
 
 	/* Values referenced: [SDM2] Vol.2 BT, BTC, BTR and BTS instruction pages, Opcode tables (0F A3, 0F AB, 0F B3, 0F BB, 0F BA /4 to /7 ib). */
 	{ "btw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, I386_SZ_16, 2, { 0x0F, 0xA3 }, I386_MODRM_REG, 0, 1, -1 },
@@ -1331,6 +1339,10 @@ i386_encode(
 	/* Finds the first form of the mnemonic that takes these operands. */
 	form = i386_find_form(inst, base);
 	if (form == NULL) {
+		*message = i386_ambiguous_size_message(inst, base);
+		if (*message != NULL)
+			return -1;
+
 		known = i386_mnemonic_known(base);
 		*message = "operand combination not supported";
 		if (!known)
@@ -2387,6 +2399,90 @@ i386_x64_fixup(
 }
 
 /*
+ * Finds the first form of mnemonic with size suffix letter whose operands match.
+ */
+static const struct i386_form *
+i386_find_suffixed_form(
+	const struct i386_asm_inst *inst,
+	const char *mnemonic,
+	char letter)
+{
+	const struct i386_form *form;
+	char suffixed[I386_MNEMONIC_SIZE];
+	size_t length;
+	int different;
+	int matched;
+
+	length = strlen(mnemonic);
+	if (letter == '\0' || length + 2U > sizeof(suffixed))
+		return NULL;
+
+	memcpy(suffixed, mnemonic, length);
+	suffixed[length] = letter;
+	suffixed[length + 1U] = '\0';
+
+	for (form = i386_forms;
+	     form->mnemonic != NULL;
+	     form++) {
+		different = strcmp(form->mnemonic, suffixed);
+		if (different != 0)
+			continue;
+		matched = i386_form_matches(form, inst);
+		if (matched)
+			return form;
+	}
+
+	return NULL;
+}
+
+/*
+ * Returns a message naming the valid size suffixes when an unsized mnemonic
+ * lacks a register operand and matches multiple sizes, or NULL.
+ */
+static const char *
+i386_ambiguous_size_message(
+	const struct i386_asm_inst *inst,
+	const char *base)
+{
+	const struct i386_sized_instruction *sized;
+	char letter;
+	int has_b;
+	int has_w;
+	int has_l;
+
+	sized = i386_sized_lookup(base);
+	if (sized == NULL)
+		return NULL;
+
+	letter = i386_size_letter(sized, inst);
+	if (letter != '\0')
+		return NULL;
+
+	has_b = i386_find_suffixed_form(inst, base, 'b') != NULL;
+	has_w = i386_find_suffixed_form(inst, base, 'w') != NULL;
+	has_l = i386_find_suffixed_form(inst, base, 'l') != NULL;
+
+	if (has_b && has_w && has_l) {
+		sprintf(i386_ambiguous_message, "ambiguous operand size: write '%sb', '%sw' or '%sl'", base, base, base);
+		return i386_ambiguous_message;
+	}
+	if (has_w && has_l) {
+		sprintf(i386_ambiguous_message, "ambiguous operand size: write '%sw' or '%sl'", base, base);
+		return i386_ambiguous_message;
+	}
+	if (has_b && has_w) {
+		sprintf(i386_ambiguous_message, "ambiguous operand size: write '%sb' or '%sw'", base, base);
+		return i386_ambiguous_message;
+	}
+	if (has_b && has_l) {
+		sprintf(i386_ambiguous_message, "ambiguous operand size: write '%sb' or '%sl'", base, base);
+		return i386_ambiguous_message;
+	}
+
+	return NULL;
+}
+
+/*
  * Finds the first form of a mnemonic whose operands match.
  */
 static const struct i386_form *
@@ -2396,8 +2492,6 @@ i386_find_form(
 {
 	const struct i386_form *form;
 	const struct i386_sized_instruction *sized;
-	char suffixed[I386_MNEMONIC_SIZE];
-	size_t length;
 	char letter;
 	int different;
 	int matched;
@@ -2418,22 +2512,8 @@ i386_find_form(
 	sized = i386_sized_lookup(mnemonic);
 	if (sized != NULL) {
 		letter = i386_size_letter(sized, inst);
-		length = strlen(mnemonic);
-		if (letter != '\0' && length + 2U <= sizeof(suffixed)) {
-			memcpy(suffixed, mnemonic, length);
-			suffixed[length] = letter;
-			suffixed[length + 1U] = '\0';
-			for (form = i386_forms;
-			     form->mnemonic != NULL;
-			     form++) {
-				different = strcmp(form->mnemonic, suffixed);
-				if (different != 0)
-					continue;
-				matched = i386_form_matches(form, inst);
-				if (matched)
-					return form;
-			}
-		}
+		if (letter != '\0')
+			return i386_find_suffixed_form(inst, mnemonic, letter);
 	}
 
 	/* No form of the mnemonic takes these operands. */

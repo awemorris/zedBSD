@@ -378,14 +378,12 @@ fm_ui_message(
 void
 fm_ui_message_typed(
 	struct fm_app *window,
-	const char *before,
-	const char *typed,
-	const char *after)
+	const char *pattern,
+	const char *typed)
 {
 	(void)window;
-	(void)before;
+	(void)pattern;
 	(void)typed;
-	(void)after;
 }
 
 void
@@ -1083,7 +1081,7 @@ answer(void)
 		} else if (number < 6) {
 			fm_action_collision_all(app);
 		} else {
-			fm_action_collision(app, (unsigned)draw(4));
+			fm_action_collision(app, (unsigned)draw(5));
 		}
 	}
 }

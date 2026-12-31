@@ -1,0 +1,103 @@
+<!-- Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib -->
+<!DOCTYPE html>
+<title>The last remembered size of contain-intrinsic-size: auto</title>
+<style>
+body { margin: 0; }
+.t { width: max-content; height: max-content; }
+.t > i { display: block; width: 100px; height: 50px; }
+.auto { contain-intrinsic-size: auto 1px auto 2px; }
+.width { contain-intrinsic-width: auto 3px; contain-intrinsic-height: 4px; }
+.none { contain-intrinsic-size: auto none; }
+.hide { content-visibility: hidden; }
+.size { contain: size; }
+.vertical { writing-mode: vertical-rl; }
+.flex { display: flex; }
+.gone { display: none; }
+.pad { padding: 5px; border: 2px solid; }
+.zoom { zoom: 2; }
+</style>
+<div id="host"></div>
+<script>
+const host = document.getElementById("host");
+const frame = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+function make(names) {
+	const t = document.createElement("div");
+	t.className = "t " + names;
+	t.appendChild(document.createElement("i"));
+	host.appendChild(t);
+	return t;
+}
+function show(name, t) {
+	console.log("TT " + name + " " + t.clientWidth + "x" + t.clientHeight);
+}
+async function run() {
+	const cases = ["auto", "width", "none", "", "auto size", "auto vertical", "width vertical", "auto flex", "auto pad", "auto zoom"];
+	let t;
+	for (const names of cases) {
+		t = make(names);
+		const before = t.clientWidth + "x" + t.clientHeight;
+		await frame();
+		t.classList.add("hide");
+		show("[" + names + "] " + before + " hidden", t);
+		t.firstChild.style.width = "75px";
+		t.classList.toggle("vertical");
+		show("[" + names + "] turned", t);
+		t.remove();
+	}
+
+	/* Without an update between, nothing is remembered. */
+	t = make("auto");
+	show("made", t);
+	t.classList.add("hide");
+	show("hidden at once", t);
+	t.classList.remove("hide");
+	await frame();
+	t.firstChild.style.height = "30px";
+	show("changed", t);
+	t.classList.add("hide");
+	show("hidden with the older size", t);
+
+	/* Without auto the size goes at the next layout; while there is no box it stays. */
+	t.classList.add("gone");
+	t.classList.remove("auto");
+	t.offsetWidth;
+	t.classList.add("auto");
+	t.classList.remove("gone");
+	show("after display none", t);
+	t.classList.remove("auto");
+	show("without auto", t);
+	t.classList.add("auto");
+	show("with auto again", t);
+	t.remove();
+
+	/* Out of the document for no update, and for one. */
+	t = make("auto");
+	await frame();
+	t.classList.add("hide");
+	t.remove();
+	host.appendChild(t);
+	show("put back at once", t);
+	t.remove();
+	await frame();
+	host.appendChild(t);
+	show("put back later", t);
+	t.remove();
+
+	/* No script asks for a frame. */
+	t = make("auto");
+	await new Promise((done) => setTimeout(done, 300));
+	t.classList.add("hide");
+	show("after a while", t);
+	t.remove();
+
+	/* The size containment gives is remembered too, and used when the content is skipped only. */
+	t = make("auto size");
+	await frame();
+	t.style.containIntrinsicSize = "auto 7px auto 8px";
+	show("contained", t);
+	t.classList.add("hide");
+	show("contained and hidden", t);
+	console.log("TT end");
+}
+run();
+</script>

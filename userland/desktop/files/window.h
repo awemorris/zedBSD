@@ -6,7 +6,7 @@
  */
 
 /*
- * The parts of files that speak to the compositor (WS131 p020: through
+ * The parts of files that speak to the compositor (through
  * libkeiland's application and window): the window or the desktop's
  * surface and its input (window.c), drag and drop (dnd.c), the frames
  * shown (present.c), the menus (menu.c), the titlebar (titlebar.c) and the
@@ -27,7 +27,7 @@
 /* How many inputs wait for the main loop at most. */
 #define FM_WINDOW_EVENTS	256U
 
-/* How many touch inputs wait for the main loop at most (ws081-p010). */
+/* How many touch inputs wait for the main loop at most. */
 #define FM_WINDOW_TOUCHES	256U
 
 /*
@@ -60,12 +60,12 @@ struct fm_window {
 	struct fm_titlebar *titlebar;
 	struct fm_menu *menu;
 
-	/* The touch inputs not yet taken by the main loop, oldest first (ws081-p010; a full queue drops the newest). */
+	/* The touch inputs not yet taken by the main loop, oldest first (a full queue drops the newest). */
 	struct fm_touch_event touches[FM_WINDOW_TOUCHES];
 	unsigned touch_count;
 
 	/*
-	 * Drag and drop (dnd.c, ws035-p084): whether this window's own drag is
+	 * Drag and drop (dnd.c): whether this window's own drag is
 	 * under way, whether a drag is over the window, and the serial a
 	 * context menu after a drop answers (the drop's).
 	 */
@@ -73,7 +73,7 @@ struct fm_window {
 	int drop_over;
 	uint32_t drop_serial;
 
-	/* Whether this is the desktop's surface (files --desktop, ws094-p003) instead of a window. */
+	/* Whether this is the desktop's surface (files --desktop) instead of a window. */
 	int desktop;
 
 	/*
@@ -169,6 +169,7 @@ int fm_window_open_desktop(struct fm_window *window, const char *display, const 
 int fm_window_dispatch(struct fm_window *window, int timeout);
 int fm_window_take(struct fm_window *window, struct fm_event *event);
 void fm_window_close(struct fm_window *window);
+void fm_window_hide(struct fm_window *window);
 void fm_window_action(struct fm_window *window, uint32_t action);
 void fm_window_minimize(struct fm_window *window);
 void fm_window_zoom(struct fm_window *window);
@@ -177,7 +178,7 @@ struct fm_event *fm_window_push(struct fm_window *window, unsigned type);
 uint64_t fm_clock(void);
 
 /* Drag and drop (dnd.c). */
-int fm_dnd_start(struct fm_window *window, char *const *paths, size_t count);
+int fm_dnd_start(struct fm_window *window, char *const *paths, size_t count, const struct kl_drag_icon *icon);
 void fm_dnd_answer(struct fm_window *window, int accept, uint32_t preferred);
 void fm_dnd_answer_content(struct fm_window *window, int accept);
 int fm_dnd_receive_content(struct fm_window *window, const char *folder, char *path, size_t size);
@@ -187,6 +188,7 @@ void fm_dnd_abort(struct fm_window *window);
 
 /* The menus (menu.c). */
 int fm_menu_open(struct fm_menu *menu, struct fm_window *window, const struct fm_menu_state *state);
+void fm_menu_language(struct fm_menu *menu);
 void fm_menu_refresh(struct fm_menu *menu, const struct fm_menu_state *state);
 void fm_menu_close(struct fm_menu *menu);
 void fm_menu_context(struct fm_menu *menu, const struct fm_context *context, int x, int y, uint32_t context_serial);
@@ -194,6 +196,7 @@ void fm_menu_chosen(struct fm_menu *menu, const struct kl_window_event *event);
 
 /* The window's titlebar in the compositor (titlebar.c). */
 int fm_titlebar_open(struct fm_titlebar *titlebar, struct fm_window *window, const struct fm_titlebar_state *state);
+void fm_titlebar_language(struct fm_titlebar *titlebar);
 void fm_titlebar_refresh(struct fm_titlebar *titlebar, const struct fm_titlebar_state *state);
 void fm_titlebar_input(struct fm_titlebar *titlebar, const struct kl_window_event *event);
 int fm_titlebar_take(struct fm_titlebar *titlebar, struct fm_titlebar_event *event);

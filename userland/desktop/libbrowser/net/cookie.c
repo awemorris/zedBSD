@@ -56,6 +56,7 @@
 #include "base/os-time.h"
 #include "storage/queue.h"
 #include "storage/records.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <stdint.h>
@@ -91,6 +92,9 @@
 #define COOKIE_SECOND		INT64_C(1000)
 #define COOKIE_DAY		INT64_C(86400000)
 
+/* The most changes a jar keeps for its watches; past that the oldest goes. */
+#define COOKIE_CHANGES		256U
+
 /*
  * One cookie of a jar: malloc'd strings, its flags, its times and the key
  * of its record in the storage.
@@ -111,16 +115,46 @@ struct cookie {
 };
 
 /*
+ * One change of a jar's cookies, kept while somebody watches: the cookie as
+ * it is now, or as it was when it was removed, and the change's number.
+ */
+struct cookie_change {
+	struct cookie cookie;
+	uint64_t serial;
+	int removed;
+};
+
+/* One that is told of a jar's changes; it is on the jar's list from net_cookie_watch_add to net_cookie_watch_remove. */
+struct net_cookie_watch {
+	struct net_cookie_watch *next;
+	void (*wake)(void *context);
+	void *context;
+};
+
+/*
  * An instance's cookie jar: the cookies in the order they were first set
- * (one set again keeps its place), under the lock, and the storage queue their
- * records go to.  It lives as long as its instance; the instance's views
- * (and their loaders) are gone before it is closed.
+ * (one set again keeps its place), under the lock, the record keys whose
+ * startup reads failed (up to COOKIE_MAX, dynamically grown), and the
+ * storage queue their records go to.  It lives as long as its instance;
+ * the instance's views (and their loaders) are gone before it is closed.
  */
 struct net_cookie_jar {
 	struct cookie cookies[COOKIE_MAX];
 	size_t count;
+	char **unread_keys;
+	size_t unread_count;
+	size_t unread_capacity;
 	struct wb_mutex lock;
 	struct wb_storage_queue *queue;
+
+	/* The watches, and the changes made while there is one, oldest at change_first (under the lock). */
+	struct net_cookie_watch *watches;
+	struct cookie_change changes[COOKIE_CHANGES];
+	size_t change_first;
+	size_t change_count;
+
+	/* The number of the last change; read without the lock. */
+	uint64_t serial;
 };
 
 /*
@@ -151,6 +185,15 @@ static size_t cookie_domain_victim(const struct net_cookie_jar *jar, const char 
 static void cookie_trim_domain(struct net_cookie_jar *jar, const char *domain, int64_t now);
 static int cookie_store(struct net_cookie_jar *jar, const struct net_url *url, int context, const char *header, size_t length, int from_script);
 static int cookie_pairs(struct net_cookie_jar *jar, const struct net_url *url, int context, int for_script, struct wb_buffer *out);
+static int cookie_fits(const struct cookie *cookie, const struct net_url *url, int context, int for_script, int64_t now);
+static int cookie_list(struct net_cookie_jar *jar, const struct net_url *url, int context, struct wb_buffer *out);
+static int cookie_write(const struct cookie *cookie, const char *unset_same_site, struct wb_buffer *out);
+static int cookie_changes_write(struct net_cookie_jar *jar, const struct net_url *url, int context, uint64_t since, struct wb_buffer *out);
+static void cookie_change_add(struct net_cookie_jar *jar, struct cookie *cookie, int removed);
+static void cookie_changes_clear(struct net_cookie_jar *jar);
+static int cookie_duplicate(const struct cookie *from, struct cookie *to);
+static int cookie_unchanged(const struct cookie *old, const struct cookie *cookie);
+static void cookie_order_by_path(struct cookie **chosen, size_t count);
 static int cookie_sent(const struct cookie *cookie, int context, int64_t now);
 static const char *cookie_site_scheme(const char *scheme);
 static int64_t cookie_now(void);
@@ -165,7 +208,11 @@ static int cookie_days_in_month(int year, int month);
 static void cookie_record(const struct cookie *cookie, struct wb_storage_cookie *record);
 static void cookie_choose_key(struct net_cookie_jar *jar, struct cookie *cookie);
 static int cookie_key_used(const struct net_cookie_jar *jar, const char *key);
-static void cookie_save(struct net_cookie_jar *jar, const struct cookie *cookie);
+static int cookie_save(struct net_cookie_jar *jar, const struct cookie *cookie);
+static void cookie_unread_add(struct net_cookie_jar *jar, const char *key);
+static size_t cookie_unread_index(const struct net_cookie_jar *jar, const char *key);
+static void cookie_unread_take(struct net_cookie_jar *jar, const char *key);
+static void cookie_unread_remove_for(struct net_cookie_jar *jar, const struct cookie *cookie);
 static char *cookie_copy(const char *text, size_t length);
 static void cookie_free(struct cookie *cookie);
 static void cookie_remove(struct net_cookie_jar *jar, size_t index, int forget);
@@ -188,9 +235,10 @@ static int cookie_shadows_secure(const struct net_cookie_jar *jar, const struct 
  *        nothing); borrowed until net_cookie_jar_close.
  * Records that do not decode, that have expired, that repeat a cookie
  * read before or that would pass the jar's limit are removed from the
- * storage.  A list or a read that fails leaves the jar with what was read
- * (an empty jar at worst).  Waits for the storage; the caller holds no
- * lock.  Returns 0, or ENOMEM (nothing is left open).
+ * storage.  A record whose read fails is skipped without removing it.
+ * A list or a read that fails leaves the jar with what was read (an empty
+ * jar at worst).  Waits for the storage; the caller holds no lock.
+ * Returns 0, or ENOMEM (nothing is left open).
  */
 int
 net_cookie_jar_open(
@@ -244,6 +292,14 @@ net_cookie_jar_close(
 	/* Each cookie's strings. */
 	for (index = 0; index < jar->count; index++)
 		cookie_free(&jar->cookies[index]);
+
+	/* Each remembered unread startup record key. */
+	for (index = 0; index < jar->unread_count; index++)
+		free(jar->unread_keys[index]);
+	free(jar->unread_keys);
+
+	/* The changes kept for watches (the watches themselves are removed by their owners). */
+	cookie_changes_clear(jar);
 
 	/* Then the lock and the jar. */
 	wb_mutex_destroy(&jar->lock);
@@ -392,6 +448,172 @@ net_cookie_string(
 	return 0;
 }
 
+/*
+ * Appends the cookies document.cookie reads on a document of a URL, each
+ * with its attributes and in its order: the fields name, value, domain
+ * (empty for a host-only cookie), path, expiry in milliseconds since 1970
+ * UTC (empty for a session cookie), Secure ("0" or "1") and SameSite ("s",
+ * "l" or "n"; an unset one reads as "l"), with a unit separator (0x1f)
+ * between them and a record separator (0x1e) after each cookie.  No cookie
+ * holds either byte (nor a NULL jar any cookie).
+ */
+int
+net_cookie_list(
+	struct net_cookie_jar *jar,
+	const struct net_url *url,
+	int context,
+	struct wb_buffer *out)
+{
+	int error;
+
+	/* Without a jar a script sees no cookie. */
+	if (jar == NULL)
+		return 0;
+
+	/* The cookies a script may see. */
+	wb_mutex_lock(&jar->lock);
+
+	error = cookie_list(jar, url, context, out);
+
+	wb_mutex_unlock(&jar->lock);
+
+	/* The list could not be written. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the list is written. */
+	return 0;
+}
+
+/*
+ * Starts watching a jar: from now on its changes are kept (net_cookie_changes
+ * reads them) and wake is called with context at each, on whichever thread
+ * made it and with the jar's lock held, so it must not call the jar.  A NULL
+ * jar has no changes (*watch is NULL).  Returns 0 or ENOMEM.
+ */
+int
+net_cookie_watch_add(
+	struct net_cookie_jar *jar,
+	void (*wake)(void *context),
+	void *context,
+	struct net_cookie_watch **watch)
+{
+	struct net_cookie_watch *made;
+
+	/* Without a jar there is nothing to watch. */
+	*watch = NULL;
+	if (jar == NULL)
+		return 0;
+
+	/* The watch. */
+	made = calloc(1, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+	made->wake = wake;
+	made->context = context;
+
+	/* Puts it on the jar's list. */
+	wb_mutex_lock(&jar->lock);
+
+	made->next = jar->watches;
+	jar->watches = made;
+
+	wb_mutex_unlock(&jar->lock);
+
+	/* Succeeded: the jar is watched. */
+	*watch = made;
+	return 0;
+}
+
+/*
+ * Stops a watch: once this returns its wake is not called again.  The last
+ * watch takes the kept changes with it.  NULL does nothing.
+ */
+void
+net_cookie_watch_remove(
+	struct net_cookie_jar *jar,
+	struct net_cookie_watch *watch)
+{
+	struct net_cookie_watch **link;
+
+	/* Nothing to stop. */
+	if (jar == NULL || watch == NULL)
+		return;
+
+	/* Takes it off the list, and the changes with the last one. */
+	wb_mutex_lock(&jar->lock);
+
+	for (link = &jar->watches; *link != NULL; link = &(*link)->next) {
+		if (*link == watch) {
+			*link = watch->next;
+			break;
+		}
+	}
+	if (jar->watches == NULL)
+		cookie_changes_clear(jar);
+
+	wb_mutex_unlock(&jar->lock);
+
+	/* Succeeded: the watch is gone. */
+	free(watch);
+}
+
+/* Reports the number of a jar's last change (0 for none, and for a NULL jar). */
+uint64_t
+net_cookie_changed(
+	struct net_cookie_jar *jar)
+{
+	uint64_t serial;
+
+	/* Without a jar nothing changes. */
+	if (jar == NULL)
+		return 0;
+
+	/* The number, without the lock. */
+	serial = portable_atomic_load(&jar->serial, PORTABLE_ACQUIRE);
+
+	/* Succeeded: the last change's number. */
+	return serial;
+}
+
+/*
+ * Appends the changes after *since that a script may see for a URL, oldest
+ * first, and moves *since to the jar's last one: each is the field "+" (the
+ * cookie was set) or "-" (it was removed), a unit separator and the cookie in
+ * the form of net_cookie_list, but with an empty SameSite for a removed cookie
+ * that had none.  Changes older than the ones kept are lost.
+ */
+int
+net_cookie_changes(
+	struct net_cookie_jar *jar,
+	const struct net_url *url,
+	int context,
+	uint64_t *since,
+	struct wb_buffer *out)
+{
+	int error;
+
+	/* Without a jar there are none. */
+	if (jar == NULL)
+		return 0;
+
+	/* Those after *since, and the new *since. */
+	wb_mutex_lock(&jar->lock);
+
+	error = cookie_changes_write(jar, url, context, *since, out);
+	if (error == 0)
+		*since = portable_atomic_load(&jar->serial, PORTABLE_RELAXED);
+
+	wb_mutex_unlock(&jar->lock);
+
+	/* The changes could not be written. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the changes are written. */
+	return 0;
+}
+
 /* Reads every cookie record of the jar's storage into the jar, oldest first. */
 static int
 cookie_load(
@@ -466,10 +688,10 @@ cookie_load_one(
 		return ENOMEM;
 	}
 
-	/* A record that could not be read is taken as absent and removed. */
+	/* A record that could not be read is skipped so a transient I/O error does not erase it, and its key is remembered. */
 	if (error != 0) {
+		cookie_unread_add(jar, key);
 		wb_buffer_release(&bytes);
-		(void)wb_storage_queue_remove(jar->queue, BROWSER_STORAGE_COOKIES, key);
 		return 0;
 	}
 
@@ -752,6 +974,14 @@ cookie_store(
 	int expired;
 	int matches;
 	int found;
+	int replaced;
+	int save_error;
+	struct cookie gone;
+	struct cookie set;
+	int removed_copied;
+	int unchanged;
+	int watched;
+	int duplicated;
 
 	/* A cookie with a control byte anywhere is ignored (RFC 6265bis, step 1 of the parsing of a Set-Cookie). */
 	if (cookie_has_control(header, length))
@@ -956,6 +1186,10 @@ cookie_store(
 	}
 
 	/* A cookie of the same name, domain and path is replaced (or only removed when expired). */
+	replaced = 0;
+	removed_copied = 0;
+	unchanged = 0;
+	watched = jar->watches != NULL;
 	for (index = 0; index < jar->count; index++) {
 		matches = cookie_same(&jar->cookies[index], &cookie);
 		if (!matches)
@@ -975,18 +1209,42 @@ cookie_store(
 		 * left in its place must not come back after a restart).
 		 */
 		cookie.created = jar->cookies[index].created;
+
+		/* What a watch is told of: the cookie that goes (for one removed), or whether anything changed. */
+		if (watched) {
+			if (expired) {
+				duplicated = cookie_duplicate(&jar->cookies[index], &gone);
+				if (duplicated == 0)
+					removed_copied = 1;
+			} else {
+				unchanged = cookie_unchanged(&jar->cookies[index], &cookie);
+			}
+		}
 		if (!expired && cookie.expires != COOKIE_SESSION && jar->cookies[index].key[0] != '\0') {
 			strcpy(cookie.key, jar->cookies[index].key);
 			cookie_remove(jar, index, 0);
 		} else {
 			cookie_remove(jar, index, 1);
 		}
+		replaced = 1;
 		break;
+	}
+
+	/*
+	 * When no loaded cookie matched and an expired or session cookie arrived,
+	 * remove any unreadable startup record with the same key so it cannot
+	 * come back on the next startup.
+	 */
+	if (replaced == 0 && jar->unread_count > 0) {
+		if (expired != 0 || cookie.expires == COOKIE_SESSION)
+			cookie_unread_remove_for(jar, &cookie);
 	}
 
 	/* An expired cookie is only removed. */
 	if (expired) {
 		cookie_free(&cookie);
+		if (removed_copied)
+			cookie_change_add(jar, &gone, 1);
 		return 0;
 	}
 
@@ -1007,9 +1265,19 @@ cookie_store(
 	kept = &jar->cookies[index];
 	jar->count++;
 
-	/* Its record is queued (a failure leaves it in memory only). */
-	if (kept->key[0] != '\0')
-		cookie_save(jar, kept);
+	/* Its record is queued (a failure leaves it in memory only); a queued write forgets any remembered unread key. */
+	if (kept->key[0] != '\0') {
+		save_error = cookie_save(jar, kept);
+		if (save_error == 0 && jar->unread_count > 0)
+			cookie_unread_take(jar, kept->key);
+	}
+
+	/* Tells the watches, unless the cookie is as it was (a copy that cannot be made loses only this news). */
+	if (watched && !unchanged) {
+		duplicated = cookie_duplicate(kept, &set);
+		if (duplicated == 0)
+			cookie_change_add(jar, &set, 0);
+	}
 
 	/* Enforces the per-domain limit, removing excess cookies from memory and storage. */
 	cookie_trim_domain(jar, kept->domain, now);
@@ -1020,8 +1288,9 @@ cookie_store(
 
 /*
  * Appends the name and value pairs of the cookies for a URL, separated by
- * "; " (only the ones a script may see when for_script is set).  An
- * expired cookie is removed instead; each one written is marked used.
+ * "; " (only the ones a script may see when for_script is set), the ones
+ * with the longer paths first.  An expired cookie is removed instead; each
+ * one written is marked used.
  */
 static int
 cookie_pairs(
@@ -1031,25 +1300,29 @@ cookie_pairs(
 	int for_script,
 	struct wb_buffer *out)
 {
+	struct cookie **chosen;
 	struct cookie *cookie;
-	const char *host;
 	size_t index;
+	size_t count;
 	int64_t now;
-	int secure_url;
 	int written;
 	int matches;
 	int error;
 
-	/* Each cookie whose domain, path and security fit the URL. */
-	host = url->host;
-	if (host == NULL)
+	/* A URL without a host, or an empty jar, has no cookie. */
+	if (url->host == NULL || jar->count == 0)
 		return 0;
+
+	/* Room to hold every cookie of the jar. */
+	chosen = malloc(jar->count * sizeof(*chosen));
+	if (chosen == NULL)
+		return ENOMEM;
+
+	/* Each cookie whose domain, path and security fit the URL, in the jar's order. */
 	now = cookie_now();
-	secure_url = cookie_secure_url(url);
-	written = 0;
-	error = 0;
+	count = 0;
 	index = 0;
-	while (error == 0 && index < jar->count) {
+	while (index < jar->count) {
 		cookie = &jar->cookies[index];
 
 		/* An expired cookie goes, the next one moving into its place. */
@@ -1058,26 +1331,25 @@ cookie_pairs(
 			continue;
 		}
 
-		/* The domain. */
+		/* Whether the URL is for it. */
 		index++;
-		if (cookie->host_only) {
-			matches = !strcmp(host, cookie->domain);
-		} else {
-			matches = cookie_domain_matches(host, cookie->domain);
-		}
-
-		/* The path and the security must fit too. */
+		matches = cookie_fits(cookie, url, context, for_script, now);
 		if (!matches)
 			continue;
-		matches = cookie_path_matches(url->path, cookie->path);
-		if (!matches || (cookie->secure && !secure_url))
-			continue;
 
-		/* A script does not see an HttpOnly cookie; SameSite keeps it from some requests. */
-		if (for_script && cookie->http_only)
-			continue;
-		if (!cookie_sent(cookie, context, now))
-			continue;
+		/* It goes; a removal later only moves the entries after it, so the pointer stays. */
+		chosen[count] = cookie;
+		count++;
+	}
+
+	/* The longer paths are listed first (RFC 6265 section 5.4). */
+	cookie_order_by_path(chosen, count);
+
+	/* The pairs are written. */
+	written = 0;
+	error = 0;
+	for (index = 0; error == 0 && index < count; index++) {
+		cookie = chosen[index];
 
 		/* "; " between them. */
 		if (written)
@@ -1091,6 +1363,7 @@ cookie_pairs(
 		if (error == 0)
 			error = wb_buffer_append_string(out, cookie->value);
 	}
+	free(chosen);
 
 	/* Reports a buffer that could not grow. */
 	if (error != 0)
@@ -1098,6 +1371,322 @@ cookie_pairs(
 
 	/* Succeeded: the pairs are written (or there was none). */
 	return 0;
+}
+
+/*
+ * Tells whether a cookie is for a URL (its domain, path and Secure fit it),
+ * whether a script may see it when for_script is set, and whether its
+ * SameSite lets it go in the context.  Its expiry is not looked at.
+ */
+static int
+cookie_fits(
+	const struct cookie *cookie,
+	const struct net_url *url,
+	int context,
+	int for_script,
+	int64_t now)
+{
+	int matches;
+	int secure_url;
+
+	/* The domain: the host itself, or a host below it. */
+	if (url->host == NULL)
+		return 0;
+	if (cookie->host_only) {
+		matches = !strcmp(url->host, cookie->domain);
+	} else {
+		matches = cookie_domain_matches(url->host, cookie->domain);
+	}
+
+	/* The path must fit too. */
+	if (!matches)
+		return 0;
+	matches = cookie_path_matches(url->path, cookie->path);
+	if (!matches)
+		return 0;
+
+	/* A Secure cookie goes to a secure URL only. */
+	if (cookie->secure) {
+		secure_url = cookie_secure_url(url);
+		if (!secure_url)
+			return 0;
+	}
+
+	/* A script does not see an HttpOnly cookie; SameSite keeps it from some requests. */
+	if (for_script && cookie->http_only)
+		return 0;
+	return cookie_sent(cookie, context, now);
+}
+
+/*
+ * Appends the cookies a script may see for a URL, in the form of
+ * net_cookie_list.  An expired cookie is removed instead; each one written
+ * is marked used.
+ */
+static int
+cookie_list(
+	struct net_cookie_jar *jar,
+	const struct net_url *url,
+	int context,
+	struct wb_buffer *out)
+{
+	struct cookie *cookie;
+	size_t index;
+	int64_t now;
+	int matches;
+	int error;
+
+	/* A URL without a host has no cookies. */
+	if (url->host == NULL)
+		return 0;
+
+	/* Each cookie for the URL, in the jar's order. */
+	now = cookie_now();
+	error = 0;
+	index = 0;
+	while (error == 0 && index < jar->count) {
+		cookie = &jar->cookies[index];
+
+		/* An expired cookie goes, the next one moving into its place. */
+		if (cookie->expires != COOKIE_SESSION && cookie->expires <= now) {
+			cookie_remove(jar, index, 1);
+			continue;
+		}
+
+		/* Whether the URL is for it. */
+		index++;
+		matches = cookie_fits(cookie, url, context, 1, now);
+		if (!matches)
+			continue;
+
+		/* Its record; the use is kept in memory, not written to the storage. */
+		cookie->used = now;
+		error = cookie_write(cookie, "l", out);
+	}
+
+	/* Reports a buffer that could not grow. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the list is written. */
+	return 0;
+}
+
+/* Appends one cookie in the form of net_cookie_list (unset_same_site for one without SameSite). */
+static int
+cookie_write(
+	const struct cookie *cookie,
+	const char *unset_same_site,
+	struct wb_buffer *out)
+{
+	const char *domain;
+	const char *same_site;
+	int error;
+
+	/* A host-only cookie has no domain to show. */
+	domain = cookie->domain;
+	if (cookie->host_only)
+		domain = "";
+
+	/* SameSite, or what stands for none. */
+	same_site = unset_same_site;
+	if (cookie->same_site == WB_STORAGE_COOKIE_SAME_SITE_LAX)
+		same_site = "l";
+	if (cookie->same_site == WB_STORAGE_COOKIE_SAME_SITE_STRICT)
+		same_site = "s";
+	if (cookie->same_site == WB_STORAGE_COOKIE_SAME_SITE_NONE)
+		same_site = "n";
+
+	/* The name, the value, the domain and the path. */
+	error = wb_buffer_printf(out, "%s\x1f%s\x1f%s\x1f%s\x1f", cookie->name, cookie->value, domain, cookie->path);
+	if (error != 0)
+		return error;
+
+	/* The expiry, empty for a session cookie. */
+	if (cookie->expires != COOKIE_SESSION) {
+		error = wb_buffer_printf(out, "%lld", (long long)cookie->expires);
+		if (error != 0)
+			return error;
+	}
+
+	/* The flags, and the end of the record. */
+	error = wb_buffer_printf(out, "\x1f%d\x1f%s\x1e", cookie->secure != 0, same_site);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the cookie is written. */
+	return 0;
+}
+
+/* Appends the kept changes after since that a script may see for a URL, in the form of net_cookie_changes. */
+static int
+cookie_changes_write(
+	struct net_cookie_jar *jar,
+	const struct net_url *url,
+	int context,
+	uint64_t since,
+	struct wb_buffer *out)
+{
+	const struct cookie_change *change;
+	const char *unset;
+	const char *sign;
+	size_t index;
+	int64_t now;
+	int matches;
+	int error;
+
+	/* Each change from the oldest kept. */
+	now = cookie_now();
+	error = 0;
+	for (index = 0; index < jar->change_count && error == 0; index++) {
+		change = &jar->changes[(jar->change_first + index) % COOKIE_CHANGES];
+		if (change->serial <= since)
+			continue;
+
+		/* Whether the URL is for it. */
+		matches = cookie_fits(&change->cookie, url, context, 1, now);
+		if (!matches)
+			continue;
+
+		/* A removed cookie tells no SameSite it never had. */
+		sign = "+";
+		unset = "l";
+		if (change->removed) {
+			sign = "-";
+			unset = "";
+		}
+		error = wb_buffer_printf(out, "%s\x1f", sign);
+		if (error == 0)
+			error = cookie_write(&change->cookie, unset, out);
+	}
+
+	/* Reports a buffer that could not grow. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the changes are written. */
+	return 0;
+}
+
+/*
+ * Keeps one change for the watches and wakes each of them.  The cookie's
+ * strings become the jar's; a full ring drops its oldest change.
+ */
+static void
+cookie_change_add(
+	struct net_cookie_jar *jar,
+	struct cookie *cookie,
+	int removed)
+{
+	struct cookie_change *change;
+	struct net_cookie_watch *watch;
+	uint64_t serial;
+
+	/* The place after the newest, the oldest's when the ring is full. */
+	if (jar->change_count == COOKIE_CHANGES) {
+		cookie_free(&jar->changes[jar->change_first].cookie);
+		jar->change_first = (jar->change_first + 1U) % COOKIE_CHANGES;
+		jar->change_count--;
+	}
+	change = &jar->changes[(jar->change_first + jar->change_count) % COOKIE_CHANGES];
+	jar->change_count++;
+
+	/* The change and its number. */
+	serial = portable_atomic_load(&jar->serial, PORTABLE_RELAXED) + 1U;
+	change->cookie = *cookie;
+	change->serial = serial;
+	change->removed = removed;
+	portable_atomic_store(&jar->serial, serial, PORTABLE_RELEASE);
+
+	/* Each watch hears of it. */
+	for (watch = jar->watches; watch != NULL; watch = watch->next)
+		watch->wake(watch->context);
+}
+
+/* Frees the kept changes. */
+static void
+cookie_changes_clear(
+	struct net_cookie_jar *jar)
+{
+	size_t index;
+
+	/* Each one's strings. */
+	for (index = 0; index < jar->change_count; index++)
+		cookie_free(&jar->changes[(jar->change_first + index) % COOKIE_CHANGES].cookie);
+	jar->change_first = 0;
+	jar->change_count = 0;
+}
+
+/* Copies a cookie with strings of its own.  0, or ENOMEM (nothing is left). */
+static int
+cookie_duplicate(
+	const struct cookie *from,
+	struct cookie *to)
+{
+	/* The plain fields, then the strings. */
+	*to = *from;
+	to->name = cookie_copy(from->name, strlen(from->name));
+	to->value = cookie_copy(from->value, strlen(from->value));
+	to->domain = cookie_copy(from->domain, strlen(from->domain));
+	to->path = cookie_copy(from->path, strlen(from->path));
+	if (to->name == NULL || to->value == NULL || to->domain == NULL || to->path == NULL) {
+		cookie_free(to);
+		return ENOMEM;
+	}
+
+	/* Succeeded: the copy is made. */
+	return 0;
+}
+
+/* Tells whether a cookie set over another of its name, domain and path changes nothing a script could tell. */
+static int
+cookie_unchanged(
+	const struct cookie *old,
+	const struct cookie *cookie)
+{
+	int differs;
+
+	/* The value. */
+	differs = strcmp(old->value, cookie->value);
+	if (differs != 0)
+		return 0;
+
+	/* The attributes. */
+	if (old->secure != cookie->secure || old->http_only != cookie->http_only)
+		return 0;
+	if (old->same_site != cookie->same_site || old->expires != cookie->expires)
+		return 0;
+
+	/* Succeeded: it is the same. */
+	return 1;
+}
+
+/* Orders cookies to be written by the length of their paths, the longest first (an insertion sort keeps equal ones in place). */
+static void
+cookie_order_by_path(
+	struct cookie **chosen,
+	size_t count)
+{
+	struct cookie *moving;
+	size_t index;
+	size_t place;
+	size_t length;
+	size_t before;
+
+	/* Each cookie moves down past the shorter-pathed ones before it. */
+	for (index = 1; index < count; index++) {
+		moving = chosen[index];
+		length = strlen(moving->path);
+		place = index;
+		while (place > 0) {
+			before = strlen(chosen[place - 1U]->path);
+			if (before >= length)
+				break;
+			chosen[place] = chosen[place - 1U];
+			place--;
+		}
+		chosen[place] = moving;
+	}
 }
 
 /* Tells whether a cookie's SameSite lets it go with a request (or a script) in a context (a NET_COOKIE_*). */
@@ -1704,9 +2293,9 @@ cookie_key_used(
  * Queues the write of a cookie's record under its key.  A record that
  * cannot be made or queued leaves the cookie in memory (it is written
  * again when it is set again); the queue keeps a backend's error for the
- * view to tell.
+ * view to tell.  Returns 0 when queued, or an errno value on failure.
  */
-static void
+static int
 cookie_save(
 	struct net_cookie_jar *jar,
 	const struct cookie *cookie)
@@ -1722,8 +2311,154 @@ cookie_save(
 
 	/* Queued for the storage thread, which writes it behind. */
 	if (error == 0)
-		(void)wb_storage_queue_write(jar->queue, BROWSER_STORAGE_COOKIES, cookie->key, bytes.data, bytes.length);
+		error = wb_storage_queue_write(jar->queue, BROWSER_STORAGE_COOKIES, cookie->key, bytes.data, bytes.length);
 	wb_buffer_release(&bytes);
+
+	/* Reports why the record could not be encoded or queued. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the record write is queued. */
+	return 0;
+}
+
+/*
+ * Remembers the key of a startup cookie record that could not be read,
+ * up to COOKIE_MAX keys.  Out-of-memory skips remembering without failing.
+ */
+static void
+cookie_unread_add(
+	struct net_cookie_jar *jar,
+	const char *key)
+{
+	char **grown;
+	char *copy;
+	size_t index;
+	size_t capacity;
+
+	/* Enforces the jar's cookie count cap on remembered unread keys. */
+	if (jar->unread_count >= COOKIE_MAX)
+		return;
+
+	/* Ignores a key already remembered. */
+	index = cookie_unread_index(jar, key);
+	if (index != jar->unread_count)
+		return;
+
+	/* Grows the key pointer array when full; lack of memory skips remembering. */
+	if (jar->unread_count == jar->unread_capacity) {
+		capacity = 16U;
+		if (jar->unread_capacity > 0)
+			capacity = jar->unread_capacity * 2U;
+		if (capacity > COOKIE_MAX)
+			capacity = COOKIE_MAX;
+		grown = realloc(jar->unread_keys, capacity * sizeof(*grown));
+		if (grown == NULL)
+			return;
+		jar->unread_keys = grown;
+		jar->unread_capacity = capacity;
+	}
+
+	/* Stores a copy of the key string; lack of memory skips remembering. */
+	copy = cookie_copy(key, strlen(key));
+	if (copy == NULL)
+		return;
+	jar->unread_keys[jar->unread_count] = copy;
+	jar->unread_count++;
+}
+
+/* Reports where key is among the jar's remembered unread keys (unread_count when it is not there). */
+static size_t
+cookie_unread_index(
+	const struct net_cookie_jar *jar,
+	const char *key)
+{
+	size_t index;
+	int differs;
+
+	/* The first remembered key that is the same. */
+	for (index = 0; index < jar->unread_count; index++) {
+		differs = strcmp(jar->unread_keys[index], key);
+		if (differs == 0)
+			return index;
+	}
+
+	/* Key was not among the remembered unread records. */
+	return jar->unread_count;
+}
+
+/* Forgets key from the jar's remembered unread keys, if present. */
+static void
+cookie_unread_take(
+	struct net_cookie_jar *jar,
+	const char *key)
+{
+	size_t index;
+
+	/* Nothing to forget for a key that is not remembered. */
+	index = cookie_unread_index(jar, key);
+	if (index == jar->unread_count)
+		return;
+
+	/* The last entry takes the forgotten one's slot. */
+	free(jar->unread_keys[index]);
+	jar->unread_count--;
+	if (index != jar->unread_count)
+		jar->unread_keys[index] = jar->unread_keys[jar->unread_count];
+}
+
+/*
+ * Computes the storage record key for cookie and, if that key was unreadable
+ * at startup and is not held by a loaded cookie, queues its removal.  The
+ * key is forgotten only when the removal is queued, so a refused removal is
+ * asked again by a later call.
+ */
+static void
+cookie_unread_remove_for(
+	struct net_cookie_jar *jar,
+	const struct cookie *cookie)
+{
+	struct wb_storage_cookie record;
+	struct wb_buffer original;
+	char key[BROWSER_STORAGE_KEY_MAX + 1];
+	unsigned collision;
+	unsigned max_collisions;
+	size_t index;
+	int used;
+	int error;
+
+	/* Builds the cookie's original key (domain, path, name). */
+	cookie_record(cookie, &record);
+	wb_buffer_init(&original);
+	error = wb_storage_cookie_original_key(&record, &original);
+	if (error != 0) {
+		wb_buffer_release(&original);
+		return;
+	}
+
+	/* Short keys encode uniquely at collision 0; long hashed keys probe up to COOKIE_COLLISIONS. */
+	max_collisions = COOKIE_COLLISIONS;
+	if (original.length <= BROWSER_STORAGE_KEY_MAX / 2U)
+		max_collisions = 1U;
+
+	/* Removes the first matching remembered unread key not owned by a loaded cookie. */
+	for (collision = 0; collision < max_collisions; collision++) {
+		error = wb_storage_key_text(original.data, original.length, collision, key);
+		if (error != 0)
+			break;
+		used = cookie_key_used(jar, key);
+		if (used != 0)
+			continue;
+		index = cookie_unread_index(jar, key);
+		if (index == jar->unread_count)
+			continue;
+		error = wb_storage_queue_remove(jar->queue, BROWSER_STORAGE_COOKIES, key);
+		if (error == 0)
+			cookie_unread_take(jar, key);
+		break;
+	}
+
+	wb_buffer_release(&original);
 }
 
 /* Copies a text into a new string. */

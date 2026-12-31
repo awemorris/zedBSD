@@ -26,6 +26,7 @@
 #include "base/os.h"
 
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 
 /*
@@ -61,6 +62,33 @@ typedef int (*wb_os_list_each)(void *context, const char *name);
  * wb_os_file_replace of the same path.
  */
 int wb_os_file_read(const char *path, struct wb_buffer *buffer);
+
+/*
+ * Appends the whole contents of a regular file to buffer, for a file the
+ * person chose: whatever else the path names (a directory, a pipe, a device)
+ * is refused without waiting for it.
+ *
+ * limit:       the most bytes taken.
+ * modified_ms: receives when the file was last changed, in milliseconds
+ *              since 1970 (may be NULL).
+ * Returns 0, EFBIG (longer than limit, also when it grew meanwhile), EINVAL
+ * (an argument NULL, path empty, or not a regular file), or the errors of
+ * wb_os_file_read; the path need not be UTF-8 on POSIX.  A failure leaves
+ * the buffer's length as it was.  Windows: ENOTSUP.
+ */
+int wb_os_file_read_regular(const char *path, size_t limit, struct wb_buffer *buffer, int64_t *modified_ms);
+
+/* What a path names: a regular file (through a symbolic link too), a directory itself, or anything else (a link to a directory, a device, a pipe). */
+#define WB_OS_FILE_OTHER	0
+#define WB_OS_FILE_REGULAR	1
+#define WB_OS_FILE_DIRECTORY	2
+
+/*
+ * Tells which it is (a link that reaches nothing is something else).  The path
+ * need not be UTF-8 on POSIX.  Returns 0, EINVAL, ENOENT, EACCES,
+ * ENAMETOOLONG or EIO.  Windows: ENOTSUP.
+ */
+int wb_os_file_kind(const char *path, int *kind);
 
 /*
  * Maps the whole contents of a file for reading, without copying them.
@@ -113,6 +141,52 @@ int wb_os_file_write(const char *path, const void *bytes, size_t length);
  * mode 0600 (records such as cookies are private to the user).
  */
 int wb_os_file_replace(const char *path, const void *bytes, size_t length);
+
+/*
+ * Gives a file another name in the same directory, replacing the file that
+ * holds that name.
+ *
+ * from, to: not NULL, not empty.  Both are in the same directory.
+ * Returns 0, EINVAL, ENOENT (from is missing), EACCES, EISDIR (to is a
+ * directory), EBUSY, ENOSPC, EILSEQ, ENAMETOOLONG, ENOMEM, EIO.  A failure
+ * leaves both names as they were.  POSIX: rename.  Windows: MoveFileExW
+ * with MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH, retried as
+ * wb_os_file_replace retries its move.
+ */
+int wb_os_file_move(const char *from, const char *to);
+
+/*
+ * Flushes a directory to the disk, so a file renamed into it, or a directory
+ * made in it, is still there after a power loss (wb_os_file_replace flushes
+ * the file's bytes, not the directory's entry).
+ *
+ * path: an existing directory; not NULL, not empty.
+ * Returns 0, EINVAL, ENOENT, EACCES, EILSEQ, ENAMETOOLONG, ENOSPC, EIO.
+ * POSIX: open and fsync; a file system that cannot flush a directory
+ * (fsync's EINVAL, ENOTSUP or EOPNOTSUPP) is taken as flushed, and counted
+ * in wb_os_directory_sync_ignored.  Windows: 0 (the replace's move is
+ * written through).
+ */
+int wb_os_directory_sync(const char *path);
+
+/*
+ * How often wb_os_directory_sync took a directory as flushed because its file
+ * system cannot flush one; for the tests, which expect 0 on the usual file
+ * systems.
+ */
+unsigned long wb_os_directory_sync_ignored(void);
+
+/*
+ * Reports how many bytes this user may still write on the file system of a
+ * path.
+ *
+ * path:       an existing file or directory; not NULL, not empty.
+ * free_bytes: receives them (0 on failure), at most UINT64_MAX.
+ * Returns 0, EINVAL, ENOENT, EACCES, EILSEQ, ENAMETOOLONG, ENOMEM, EIO.
+ * POSIX: statvfs, f_bavail times f_frsize.  Windows: GetDiskFreeSpaceExW's
+ * bytes free to the caller.
+ */
+int wb_os_file_space(const char *path, uint64_t *free_bytes);
 
 /*
  * Removes a file (not a directory).

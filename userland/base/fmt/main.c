@@ -20,7 +20,28 @@
 #include <stdlib.h>
 #include <string.h>
 
-static int read_next_unit(struct multibyte_reader *reader, struct multibyte_unit *lookahead, int *has_lookahead, struct multibyte_unit *unit);
+/* What has been read and not written, and where the output stands. */
+struct fmt_state {
+	/* The word being read: its bytes and its width in columns. */
+	char *word;
+	size_t length;
+	size_t capacity;
+	size_t word_width;
+
+	/* The columns of the output line, 0 at its start. */
+	size_t column;
+
+	/* The most columns a line may have. */
+	unsigned long long width;
+
+	/* Whether the input line being read has held a word. */
+	int line_has_word;
+};
+
+static int read_text(FILE *stream, struct fmt_state *state);
+static int add_to_word(struct fmt_state *state, const struct multibyte_unit *unit);
+static void write_word(struct fmt_state *state);
+static void end_line(struct fmt_state *state);
 
 /*
  * Runs the fmt command.
@@ -30,144 +51,71 @@ main(
 	int argc,
 	char **argv)
 {
-	struct multibyte_reader reader;
-	struct multibyte_unit unit;
-	struct multibyte_unit lookahead;
-	int has_lookahead;
-	int read_status;
-	int read_failed;
-	int status;
-	FILE *f;
+	struct fmt_state state;
+	FILE *stream;
 	const char *name;
-	unsigned long long width;
-	unsigned long long col;
-	int i;
-	int inword;
-	int saved_errno;
-	unsigned char byte;
+	int index;
+	int differs;
+	int status;
+	int error;
 
 	/* Enables the user's locale for character decoding and display width. */
 	(void)setlocale(LC_ALL, "");
 
-	/* Sets the default width and loop state. */
-	width = 75;
-	col = 0;
-	i = 1;
-	inword = 0;
+	/* Starts at the beginning of a line of the default width. */
+	memset(&state, 0, sizeof(state));
+	state.width = 75;
+	index = 1;
 	status = 0;
 
 	/* Parses the optional -w width argument. */
-	if (i < argc && !strcmp(argv[i], "-w") && ++i < argc) {
-		if (command_parse_ull(argv[i++], &width) || !width)
-			return 2;
+	if (argc > 2) {
+		differs = strcmp(argv[1], "-w");
+		if (differs == 0) {
+			error = command_parse_ull(argv[2], &state.width);
+			if (error != 0 || state.width == 0)
+				return 2;
+			index = 3;
+		}
 	}
 
 	/* Reformats each input file, or standard input when none is given. */
 	do {
-		if (i == argc || !strcmp(argv[i], "-")) {
-			name = "standard input";
-			f = stdin;
-		} else {
-			name = argv[i];
-			f = fopen(argv[i], "r");
-		}
+		name = "-";
+		if (index < argc)
+			name = argv[index];
+		index++;
 
-		/* Reports an input that could not be opened and moves on. */
-		if (!f) {
-			command_error("fmt", argv[i]);
+		/* Opens the input. */
+		differs = strcmp(name, "-");
+		stream = stdin;
+		if (differs != 0)
+			stream = fopen(name, "r");
+		if (stream == NULL) {
+			command_error("fmt", name);
 			status = 1;
-			++i;
 			continue;
 		}
+		if (stream == stdin)
+			name = "standard input";
 
-		/* Initializes the multibyte stream reader and one-unit lookahead. */
-		memset(&reader, 0, sizeof(reader));
-		reader.stream = f;
-		has_lookahead = 0;
-		read_failed = 0;
-		saved_errno = 0;
-
-		/* Reads one locale character or invalid byte at a time. */
-		for (;;) {
-			read_status = read_next_unit(&reader, &lookahead, &has_lookahead, &unit);
-			if (read_status < 0) {
-				saved_errno = errno;
-				read_failed = 1;
-				break;
-			}
-			if (read_status == 0)
-				break;
-
-			/* A newline inspects the next unit to detect a blank-line paragraph break. */
-			if (unit.length == 1U && unit.bytes[0] == '\n') {
-				read_status = multibyte_read(&reader, &lookahead);
-				if (read_status < 0) {
-					saved_errno = errno;
-					read_failed = 1;
-					break;
-				}
-				if (read_status == 1 && lookahead.length == 1U && lookahead.bytes[0] == '\n') {
-					putchar('\n');
-					putchar('\n');
-					col = 0;
-					inword = 0;
-				} else {
-					if (read_status == 1)
-						has_lookahead = 1;
-					if (inword) {
-						putchar(' ');
-						col++;
-						inword = 0;
-					}
-				}
-				continue;
-			}
-
-			/* ASCII white space ends a word; non-ASCII spaces stay part of a word. */
-			if (unit.length == 1U) {
-				byte = (unsigned char)unit.bytes[0];
-				if (byte < 0x80U && isspace(byte)) {
-					if (inword) {
-						putchar(' ');
-						col++;
-						inword = 0;
-					}
-					continue;
-				}
-			}
-
-			/* Breaks the line before a new word when the width has been reached. */
-			if (col >= width && inword == 0) {
-				putchar('\n');
-				col = 0;
-			}
-
-			/* Writes the character and advances the column by its display width. */
-			if (unit.length == 1U) {
-				putchar((unsigned char)unit.bytes[0]);
-			} else {
-				fwrite(unit.bytes, 1, unit.length, stdout);
-			}
-			col = (unsigned long long)multibyte_advance((size_t)col, unit.character, unit.valid);
-			inword = 1;
-		}
-
-		/* Reports a read failure before closing the stream. */
-		if (read_failed) {
-			fprintf(stderr, "fmt: %s: %s\n", name,
-				strerror(saved_errno));
+		/* Reformats its text; the end of a file ends a word too. */
+		error = read_text(stream, &state);
+		write_word(&state);
+		state.line_has_word = 0;
+		if (error != 0) {
+			fprintf(stderr, "fmt: %s: %s\n", name, strerror(error));
 			status = 1;
 		}
 
-		/* Closes regular input files after reading. */
-		if (f != stdin)
-			fclose(f);
-		++i;
-	} while (i < argc);
+		/* Closes a file this command opened. */
+		if (stream != stdin)
+			fclose(stream);
+	} while (index < argc);
 
-	/* Ends the final non-empty line with a newline. */
-	if (col)
-		putchar('\n');
+	/* Ends the last line. */
+	end_line(&state);
+	free(state.word);
 
 	/* Writes the text out, reporting output that could not be written. */
 	status = command_finish_output(status);
@@ -176,30 +124,120 @@ main(
 	return status;
 }
 
-/* Returns a buffered lookahead unit if present, otherwise reads the next unit. */
+/* Reads a stream to its end and writes its words; 0, or the errno of what failed. */
 static int
-read_next_unit(
-	struct multibyte_reader *reader,
-	struct multibyte_unit *lookahead,
-	int *has_lookahead,
-	struct multibyte_unit *unit)
+read_text(
+	FILE *stream,
+	struct fmt_state *state)
 {
-	int read_status;
+	struct multibyte_reader reader;
+	struct multibyte_unit unit;
+	unsigned char byte;
+	int status;
+	int space;
 
-	/* Consumes the saved lookahead unit first. */
-	if (*has_lookahead) {
-		*unit = *lookahead;
-		*has_lookahead = 0;
-		return 1;
+	/* Reads one locale character or invalid byte at a time. */
+	memset(&reader, 0, sizeof(reader));
+	reader.stream = stream;
+	for (;;) {
+		status = multibyte_read(&reader, &unit);
+		if (status < 0)
+			return errno;
+		if (status == 0)
+			break;
+
+		/* ASCII white space ends a word; a non-ASCII space stays part of one. */
+		space = 0;
+		byte = (unsigned char)unit.bytes[0];
+		if (unit.length == 1U && byte < 0x80U)
+			space = isspace(byte);
+		if (!space) {
+			status = add_to_word(state, &unit);
+			if (status != 0)
+				return status;
+			continue;
+		}
+
+		/* The word is complete. */
+		write_word(state);
+		if (byte != '\n')
+			continue;
+
+		/* A line without a word ends the paragraph and is kept. */
+		if (!state->line_has_word) {
+			end_line(state);
+			putchar('\n');
+		}
+		state->line_has_word = 0;
 	}
 
-	/* Reads the next unit from the stream. */
-	read_status = multibyte_read(reader, unit);
-	if (read_status < 0)
-		return -1;
-	if (read_status == 0)
-		return 0;
+	/* Succeeded: the stream is at its end. */
+	return 0;
+}
 
-	/* Succeeded: one unit was read. */
-	return 1;
+/* Adds a character to the word being read; 0 or ENOMEM. */
+static int
+add_to_word(
+	struct fmt_state *state,
+	const struct multibyte_unit *unit)
+{
+	char *larger;
+	size_t capacity;
+
+	/* Makes room for the longest character. */
+	if (state->capacity - state->length < sizeof(unit->bytes)) {
+		capacity = state->capacity * 2U + 64U;
+		larger = realloc(state->word, capacity);
+		if (larger == NULL)
+			return ENOMEM;
+		state->word = larger;
+		state->capacity = capacity;
+	}
+
+	/* Adds its bytes and its columns. */
+	memcpy(state->word + state->length, unit->bytes, unit->length);
+	state->length += unit->length;
+	state->word_width = multibyte_advance(state->word_width, unit->character, unit->valid);
+	state->line_has_word = 1;
+
+	/* Succeeded: the word is longer. */
+	return 0;
+}
+
+/* Writes the word that was read, if any, on this line or on a new one when it does not fit. */
+static void
+write_word(
+	struct fmt_state *state)
+{
+	/* Nothing was read since the last one. */
+	if (state->length == 0)
+		return;
+
+	/* A word that does not fit after a space starts a line; a longer one than a line stands alone. */
+	if (state->column != 0) {
+		if (state->column + 1U + state->word_width > state->width) {
+			end_line(state);
+		} else {
+			putchar(' ');
+			state->column++;
+		}
+	}
+
+	/* Writes the word and forgets it. */
+	fwrite(state->word, 1, state->length, stdout);
+	state->column += state->word_width;
+	state->length = 0;
+	state->word_width = 0;
+}
+
+/* Ends the output line, if it holds anything. */
+static void
+end_line(
+	struct fmt_state *state)
+{
+	/* An empty line is only written for one of the input. */
+	if (state->column == 0)
+		return;
+	putchar('\n');
+	state->column = 0;
 }

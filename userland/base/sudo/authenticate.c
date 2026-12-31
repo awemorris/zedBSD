@@ -79,6 +79,7 @@ int
 account_state_of(
 	const struct spwd *shadow)
 {
+	enum account_kind kind;
 	int expired;
 
 	/* No line at all. */
@@ -90,11 +91,18 @@ account_state_of(
 	if (expired)
 		return ACCOUNT_STATE_REFUSED;
 
+	/* What the password field stands for, *passkey told apart from the locks. */
+	kind = account_password_kind(shadow->sp_pwdp, strlen(shadow->sp_pwdp));
+
 	/* A locked password takes nothing. */
-	if (shadow->sp_pwdp[0] == '!' || shadow->sp_pwdp[0] == '*')
+	if (kind == ACCOUNT_KIND_LOCKED)
 		return ACCOUNT_STATE_NO_PASSWORD;
 
-	/* Succeeded: the account may authenticate. */
+	/* No password at all: a PIN or a security key alone signs it in. */
+	if (kind == ACCOUNT_KIND_PASSKEY)
+		return ACCOUNT_STATE_PASSKEY;
+
+	/* Succeeded: a hash, or the empty password, which the account may give. */
 	return ACCOUNT_STATE_GOOD;
 }
 
@@ -140,11 +148,17 @@ authenticate(
 			authenticate_failed(record, "no password given");
 			if (failure == ENOTTY)
 				return ENOTTY;
+
+			/* Any other failure to read refuses. */
 			return EACCES;
 		}
 
 		/* The check erases the password whatever it answers. */
-		empty = password[0] == '\0';
+		empty = 0;
+		if (password[0] == '\0')
+			empty = 1;
+
+		/* Checked, and both copies of the secret erased. */
 		error = login_verify(name, password, &account, buffer, sizeof(buffer));
 		explicit_bzero(buffer, sizeof(buffer));
 		explicit_bzero(password, sizeof(password));
@@ -155,6 +169,8 @@ authenticate(
 		reason = "wrong password";
 		if (empty)
 			reason = "no password given";
+
+		/* The log says which it was. */
 		authenticate_failed(record, reason);
 		(void)sleep(AUTHENTICATE_PAUSE);
 		if (index + 1 < tries)

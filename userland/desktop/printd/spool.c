@@ -6,13 +6,12 @@
  */
 
 /*
- * The spool (plan/ws145/design.md §5.2): $XDG_RUNTIME_DIR/keiland-print/
- * holds a directory for each daemon, named by its pid and a random number,
- * beside a lock file the daemon holds with flock while it lives.  At the
- * start the directories whose lock nobody holds (left by a daemon that
- * died) are removed.  A job's document is copied into job-<job>.pdf, at
- * most its size when it came and 256 MiB, and must start with "%PDF-" in
- * its first 1024 bytes.
+ * The spool: $XDG_RUNTIME_DIR/keiland-print/ holds a directory for each
+ * daemon, named by its pid and a random number, beside a lock file the daemon
+ * holds with flock while it lives.  At the start the directories whose lock
+ * nobody holds (left by a daemon that died) are removed.  A job's document is
+ * copied into job-<job>.pdf, at most its size when it came and 256 MiB, and
+ * must start with "%PDF-" in its first 1024 bytes.
  */
 
 #include "printd.h"

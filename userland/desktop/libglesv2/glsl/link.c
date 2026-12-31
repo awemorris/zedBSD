@@ -45,6 +45,9 @@
 /* The most leaves the API lists of a program's uniforms. */
 #define LINK_MAX_LEAVES		1024U
 
+/* The longest name of what a link lists ("s[2].member"), with its terminator: as many as libGLESv2 keeps of a name. */
+#define LINK_NAME		264U
+
 /*
  * A link in progress: its arena, where failures jump to, its log, and the
  * program's uniforms.
@@ -77,12 +80,17 @@ struct link_state {
 
 static void link_error(struct link_state *state, const char *format, ...);
 static int link_same_type(const struct glsl_type *left, const struct glsl_type *right);
+static int link_same_precision(const struct glsl_type *left, const struct glsl_type *right);
 static void link_uniforms(struct link_state *state, struct glsl_shader *shader);
+static int link_samplers(struct link_state *state, const struct glsl_type *type, const char *name, unsigned precision);
 static void link_layout(struct link_state *state);
 static void link_blocks(struct link_state *state, struct glsl_shader **stages, unsigned count);
 static const char *link_block_name(const struct glsl_symbol *symbol);
 static void link_attributes(struct link_state *state, struct glsl_shader *vertex, const struct glsl_binding *bindings, unsigned binding_count);
 static void link_varyings(struct link_state *state, struct glsl_shader *producer, struct glsl_shader *consumer);
+static void link_invariance(struct link_state *state, struct glsl_shader *vertex, struct glsl_shader *fragment);
+static void link_packing(struct link_state *state, const struct glsl_shader *vertex, const struct glsl_shader *fragment);
+static void link_fits(struct link_state *state, const struct glsl_shader *shader, unsigned where, unsigned rows, const char *what);
 static const struct glsl_type *link_input_type(const struct glsl_shader *consumer, const struct glsl_symbol *input);
 static const struct glsl_type *link_output_type(const struct glsl_shader *producer, const struct glsl_symbol *output);
 static unsigned link_place_outputs(struct glsl_shader *producer, unsigned patch, unsigned location);
@@ -253,10 +261,10 @@ glsl_link_pipeline(
 	case 0:
 		break;
 	default:
-		/* The link failed: what it made goes, and the log (if any) tells why. */
+		/* The link failed: what it made goes, and the log tells why. */
 		glsl_program_free(program);
+		*log = glsl_failure_log(&state->arena, state->log.data);
 		link_release(state);
-		*log = state->log.data;
 		free(state);
 		return -1;
 	}
@@ -276,6 +284,8 @@ glsl_link_pipeline(
 		link_error(state, "a tessellation evaluation shader without a control shader is not supported");
 	if (vertex->es != fragment->es)
 		link_error(state, "OpenGL ES and desktop GLSL shaders cannot be linked together");
+	if (vertex->webgl != fragment->webgl)
+		link_error(state, "a web page's shader is linked only with another of the same version");
 	if (state->errors != 0U)
 		longjmp(state->failure, 1);
 
@@ -311,6 +321,8 @@ glsl_link_pipeline(
 	link_attributes(state, vertex, bindings, binding_count);
 	for (index = 0U; index + 1U < count; index++)
 		link_varyings(state, stages[index], stages[index + 1U]);
+	link_invariance(state, vertex, fragment);
+	link_packing(state, vertex, fragment);
 
 	/* The fragment outputs and the captured outputs. */
 	link_outputs(state, fragment);
@@ -653,6 +665,40 @@ link_same_type(
 	return 1;
 }
 
+/* Reports whether two types of the same shape give every struct member the same precision, where both give one. */
+static int
+link_same_precision(
+	const struct glsl_type *left,
+	const struct glsl_type *right)
+{
+	unsigned index;
+	int same;
+
+	/* An array's element. */
+	if (left->kind == GLSL_KIND_ARRAY) {
+		left = left->element;
+		right = right->element;
+	}
+
+	/* Only a struct has members. */
+	if (left->kind != GLSL_KIND_STRUCT)
+		return 1;
+
+	/* Each member, and the members of its struct. */
+	for (index = 0U; index < left->field_count; index++) {
+		if (left->fields[index].precision != GLSL_PRECISION_NONE &&
+		    right->fields[index].precision != GLSL_PRECISION_NONE &&
+		    left->fields[index].precision != right->fields[index].precision)
+			return 0;
+		same = link_same_precision(left->fields[index].type, right->fields[index].type);
+		if (!same)
+			return 0;
+	}
+
+	/* Succeeded: the same. */
+	return 1;
+}
+
 /* Adds a stage's used uniforms to the program's (one of a name, which both stages must agree on). */
 static void
 link_uniforms(
@@ -661,8 +707,12 @@ link_uniforms(
 {
 	struct glsl_symbol *symbol;
 	unsigned index;
+	unsigned root;
+	unsigned leaves;
 	int differs;
 	int same;
+	int alike;
+	int status;
 
 	/* Each uniform the stage uses. */
 	for (symbol = shader->globals; symbol != NULL; symbol = symbol->next_global) {
@@ -676,11 +726,24 @@ link_uniforms(
 				break;
 		}
 
-		/* One the other stage has: the same type. */
+		/* One the other stage has: the same type, and in a web page's program the same precision. */
 		if (index < state->uniform_count) {
 			same = link_same_type(state->uniforms[index].type, symbol->type);
 			if (!same)
 				link_error(state, "uniform '%s' has different types in the two shaders", symbol->name);
+			if (shader->webgl != 0U &&
+			    symbol->precision != GLSL_PRECISION_NONE &&
+			    state->uniforms[index].precision != GLSL_PRECISION_NONE &&
+			    symbol->precision != state->uniforms[index].precision)
+				link_error(state, "uniform '%s' has different precisions in the two shaders", symbol->name);
+
+			/* A web page's 1.00 uniform struct has members of the same precisions too. */
+			if (same && shader->webgl != 0U && shader->version < GLSL_VERSION_ES300) {
+				alike = link_same_precision(state->uniforms[index].type, symbol->type);
+				if (!alike)
+					link_error(state, "uniform '%s' has members of different precisions in the two shaders", symbol->name);
+			}
+
 			symbol->uniform = index;
 			continue;
 		}
@@ -695,9 +758,96 @@ link_uniforms(
 		state->uniforms[state->uniform_count].name = symbol->name;
 		state->uniforms[state->uniform_count].type = symbol->type;
 		state->uniforms[state->uniform_count].sampler = glsl_type_sampler_units(symbol->type);
+		state->uniforms[state->uniform_count].precision = symbol->precision;
+		state->uniforms[state->uniform_count].first_leaf = 0U;
+		state->uniforms[state->uniform_count].leaf = 0U;
 		symbol->uniform = state->uniform_count;
 		state->uniform_count++;
+
+		/* A struct's samplers are uniforms of their own, right after it. */
+		root = symbol->uniform;
+		leaves = glsl_type_leaves(symbol->type);
+		if (state->uniforms[root].sampler == 0U && leaves != 0U) {
+			state->uniforms[root].first_leaf = state->uniform_count;
+			status = link_samplers(state, symbol->type, symbol->name, symbol->precision);
+			if (status != 0)
+				return;
+		}
 	}
+}
+
+/*
+ * Adds one uniform for each sampler (or array of samplers) a type holds,
+ * in the order and with the names link_leaves lists them.  Returns 0, or
+ * -1 when there are too many.
+ */
+static int
+link_samplers(
+	struct link_state *state,
+	const struct glsl_type *type,
+	const char *name,
+	unsigned precision)
+{
+	struct glsl_link_uniform *uniform;
+	char member[LINK_NAME];
+	char *kept;
+	unsigned leaves;
+	unsigned index;
+	size_t length;
+	int status;
+
+	/* A struct: each member that holds a sampler. */
+	if (type->kind == GLSL_KIND_STRUCT) {
+		for (index = 0U; index < type->field_count; index++) {
+			leaves = glsl_type_leaves(type->fields[index].type);
+			if (leaves == 0U)
+				continue;
+			(void)snprintf(member, sizeof(member), "%s.%s", name, type->fields[index].name);
+			status = link_samplers(state, type->fields[index].type, member, precision);
+			if (status != 0)
+				return -1;
+		}
+
+		/* The members are in. */
+		return 0;
+	}
+
+	/* An array of structs: each element. */
+	if (type->kind == GLSL_KIND_ARRAY && type->element->kind == GLSL_KIND_STRUCT) {
+		for (index = 0U; index < type->length; index++) {
+			(void)snprintf(member, sizeof(member), "%s[%u]", name, index);
+			status = link_samplers(state, type->element, member, precision);
+			if (status != 0)
+				return -1;
+		}
+
+		/* The elements are in. */
+		return 0;
+	}
+
+	/* A sampler, or an array of them: a uniform. */
+	if (state->uniform_count == LINK_MAX_UNIFORMS) {
+		link_error(state, "too many uniforms");
+		return -1;
+	}
+
+	/* Its name, kept as long as the link. */
+	length = strlen(name);
+	kept = glsl_alloc(&state->arena, length + 1U);
+	memcpy(kept, name, length + 1U);
+
+	/* The uniform. */
+	uniform = &state->uniforms[state->uniform_count];
+	uniform->name = kept;
+	uniform->type = type;
+	uniform->sampler = glsl_type_sampler_units(type);
+	uniform->precision = precision;
+	uniform->first_leaf = 0U;
+	uniform->leaf = 1U;
+	state->uniform_count++;
+
+	/* Succeeded: the sampler is a uniform. */
+	return 0;
 }
 
 /*
@@ -853,10 +1003,13 @@ link_attributes(
 			continue;
 		}
 
-		/* The location, taken. */
+		/* The location, taken (a web page's attributes may not share one). */
 		symbol->location = symbol->explicit_location;
-		for (slot = 0U; slot < locations; slot++)
+		for (slot = 0U; slot < locations; slot++) {
+			if (vertex->webgl != 0U && taken[symbol->location + slot])
+				link_error(state, "attribute '%s' is at a location another attribute has", symbol->name);
 			taken[symbol->location + slot] = 1U;
+		}
 	}
 
 	/* Then the bound attributes. */
@@ -877,10 +1030,13 @@ link_attributes(
 				break;
 			}
 
-			/* The bound location, taken. */
+			/* The bound location, taken (a web page's attributes may not share one). */
 			symbol->location = bindings[index].location;
-			for (slot = 0U; slot < locations; slot++)
+			for (slot = 0U; slot < locations; slot++) {
+				if (vertex->webgl != 0U && taken[symbol->location + slot])
+					link_error(state, "attribute '%s' is bound to a location another attribute has", symbol->name);
 				taken[symbol->location + slot] = 1U;
+			}
 			break;
 		}
 	}
@@ -983,6 +1139,95 @@ link_varyings(
 		if (output->interpolation == GLSL_INTERP_FLAT)
 			symbol->interpolation = GLSL_INTERP_FLAT;
 	}
+}
+
+/*
+ * In a web page's 1.00 program, holds the invariance of the two stages to
+ * each other (GLSL ES 1.00, section 4.6.4): a varying both declare is
+ * invariant in both or in neither, and an invariant gl_FragCoord or
+ * gl_PointCoord needs an invariant gl_Position or gl_PointSize.  Errors go
+ * to the log.
+ */
+static void
+link_invariance(
+	struct link_state *state,
+	struct glsl_shader *vertex,
+	struct glsl_shader *fragment)
+{
+	struct glsl_symbol *symbol;
+	struct glsl_symbol *output;
+	const char *needs;
+
+	/* Only a web page's 1.00 program has the rule here. */
+	if (fragment->webgl == 0U || !fragment->es || fragment->version >= GLSL_VERSION_ES300)
+		return;
+
+	/* Each input the fragment shader declares, used or not. */
+	for (symbol = fragment->globals; symbol != NULL; symbol = symbol->next_global) {
+		if (symbol->where != GLSL_VAR_INPUT)
+			continue;
+
+		/* A varying of the two is compared with the vertex shader's. */
+		if (symbol->builtin == GLSL_BUILTIN_NONE) {
+			output = link_find(vertex, symbol->name, GLSL_VAR_OUTPUT);
+			if (output != NULL && output->invariant != symbol->invariant)
+				link_error(state, "varying '%s' is invariant in one shader only", symbol->name);
+			continue;
+		}
+
+		/* An invariant gl_FragCoord or gl_PointCoord needs its source in the vertex shader. */
+		needs = NULL;
+		if (symbol->invariant && symbol->builtin == GLSL_BUILTIN_FRAG_COORD)
+			needs = "gl_Position";
+		if (symbol->invariant && symbol->builtin == GLSL_BUILTIN_POINT_COORD)
+			needs = "gl_PointSize";
+		if (needs == NULL)
+			continue;
+		output = link_find(vertex, needs, GLSL_VAR_OUTPUT);
+		if (output != NULL && !output->invariant)
+			link_error(state, "%s is invariant in the fragment shader and %s is not invariant", symbol->name, needs);
+	}
+}
+
+/*
+ * In a web page's 1.00 program, holds what the stages use to the vectors
+ * libGLESv2 reports, packed as GLSL ES 1.00 packs them (Appendix A,
+ * section 7).  Errors go to the log.
+ */
+static void
+link_packing(
+	struct link_state *state,
+	const struct glsl_shader *vertex,
+	const struct glsl_shader *fragment)
+{
+	/* Only a web page's 1.00 program has the rule here. */
+	if (fragment->webgl == 0U || !fragment->es || fragment->version >= GLSL_VERSION_ES300)
+		return;
+
+	/* The uniforms of each stage, and the varyings the fragment shader reads. */
+	link_fits(state, vertex, GLSL_VAR_UNIFORM, GLSL_MAX_UNIFORM_VECTORS, "the vertex shader's uniforms");
+	link_fits(state, fragment, GLSL_VAR_UNIFORM, GLSL_MAX_UNIFORM_VECTORS, "the fragment shader's uniforms");
+	link_fits(state, fragment, GLSL_VAR_INPUT, GLSL_MAX_VARYING_VECTORS, "the varyings");
+}
+
+/* Reports the variables of a kind that do not fit in their rows; what names them in the log. */
+static void
+link_fits(
+	struct link_state *state,
+	const struct glsl_shader *shader,
+	unsigned where,
+	unsigned rows,
+	const char *what)
+{
+	int fits;
+	int status;
+
+	/* Packed, and the answer. */
+	status = glsl_pack_fits(shader, where, rows, &fits);
+	if (status != 0)
+		longjmp(state->failure, 1);
+	if (!fits)
+		link_error(state, "%s do not fit in %u vectors", what, rows);
 }
 
 /*
@@ -1240,8 +1485,12 @@ link_info(
 	program->uniforms = infos;
 
 	/* Each uniform's leaves, counted as they are named so that a failure frees every name. */
-	for (index = 0U; index < state->uniform_count; index++)
+	for (index = 0U; index < state->uniform_count; index++) {
+		/* A struct's sampler is listed with its struct. */
+		if (state->uniforms[index].leaf != 0U)
+			continue;
 		link_leaves(state, state->uniforms[index].type, state->uniforms[index].name, infos, &program->uniform_count, LINK_MAX_LEAVES);
+	}
 
 	/* None of them is in a named block. */
 	for (index = 0U; index < program->uniform_count; index++)
@@ -1365,7 +1614,7 @@ link_block_element(
 	struct glsl_program *program)
 {
 	struct glsl_block_info *block;
-	char name[256];
+	char name[LINK_NAME];
 	unsigned index;
 
 	/* A block listed already (the vertex stage's) gains the stage. */
@@ -1502,7 +1751,7 @@ link_member_leaves(
 {
 	struct glsl_uniform_info *info;
 	const struct glsl_type *leaf;
-	char member[256];
+	char member[LINK_NAME];
 	unsigned alignment;
 	unsigned stride;
 	unsigned index;
@@ -1797,7 +2046,7 @@ link_leaves(
 {
 	struct glsl_uniform_info *info;
 	const struct glsl_type *leaf;
-	char member[256];
+	char member[LINK_NAME];
 	unsigned index;
 	size_t length;
 
@@ -1920,10 +2169,10 @@ glsl_link_compute(
 	case 0:
 		break;
 	default:
-		/* The link failed: what it made goes, and the log (if any) tells why. */
+		/* The link failed: what it made goes, and the log tells why. */
 		glsl_program_free(program);
+		*log = glsl_failure_log(&state->arena, state->log.data);
 		glsl_arena_free(&state->arena);
-		*log = state->log.data;
 		free(state);
 		return -1;
 	}
@@ -1988,7 +2237,7 @@ link_storages(
 	struct glsl_symbol *symbol;
 	const struct glsl_type *type;
 	const struct glsl_type *last;
-	char member[256];
+	char member[LINK_NAME];
 	unsigned taken;
 	unsigned offset;
 	unsigned alignment;
@@ -2068,7 +2317,7 @@ link_buffer_top(
 	unsigned block,
 	struct glsl_program *program)
 {
-	char element[256];
+	char element[LINK_NAME];
 
 	/* An array of an aggregate type: its first element. */
 	if (type->kind == GLSL_KIND_ARRAY &&
@@ -2102,7 +2351,7 @@ link_buffer_leaves(
 {
 	struct glsl_buffer_info *info;
 	const struct glsl_type *leaf;
-	char member[256];
+	char member[LINK_NAME];
 	unsigned alignment;
 	unsigned stride;
 	unsigned index;
@@ -2195,6 +2444,7 @@ link_images(
 	unsigned taken;
 	unsigned units;
 	unsigned count;
+	unsigned array;
 
 	/* Room for every unit. */
 	infos = calloc(GLSL_IMAGE_UNITS, sizeof(*infos));
@@ -2211,9 +2461,11 @@ link_images(
 		/* Its images: one, or an array's elements (the check kept them below GLSL_IMAGE_UNITS). */
 		type = symbol->type;
 		count = 1U;
+		array = 0U;
 		if (type->kind == GLSL_KIND_ARRAY) {
 			count = type->length;
 			type = type->element;
+			array = 1U;
 		}
 		if (count == 0U || count > GLSL_IMAGE_UNITS - symbol->layout_binding)
 			continue;
@@ -2232,6 +2484,7 @@ link_images(
 		info->name = link_name(state, symbol->name);
 		info->unit = symbol->layout_binding;
 		info->count = count;
+		info->array = array;
 		info->dimension = type->sampler;
 		info->arrayed = type->arrayed;
 		info->base = GLSL_INFO_FLOAT;

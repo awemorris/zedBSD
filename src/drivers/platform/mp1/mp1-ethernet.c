@@ -490,6 +490,9 @@ drv_mp1_ethernet_attach(
 	if (error != 0)
 		goto fail;
 
+	/* Names the line for lsirq. */
+	kern_irq_name((int)device->irq, mp1_ethernet_interrupt, device, "ethernet");
+
 	/* Records that the handler reaches the device. */
 	device->irq_registered = true;
 

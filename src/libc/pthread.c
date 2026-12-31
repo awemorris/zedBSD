@@ -36,6 +36,8 @@
 #define ATFORK_MAX 16U
 /* The bytes of a thread's name with its NUL, as the BSD and GNU libraries keep it. */
 #define THREAD_NAME_MAX 16U
+/* How long pthread_join() waits before it asks again when the kernel is short of memory. */
+#define JOIN_RETRY_NS 10000000L
 
 struct atfork_handler {
 	void (*prepare)(void);
@@ -69,7 +71,10 @@ struct pthread_tcb {
 	int error;
 	const void *locale_value;
 	uint32_t multibyte_state[8];
+	fenv_t start_environment;
+#ifndef __ZED_FENV_HARDWARE
 	fenv_t floating_environment;
+#endif
 	char ptsname_buffer[32];
 	/*
 	 * The name pthread_setname_np gave the thread, empty when it has none.
@@ -585,6 +590,7 @@ __pthread_mbstate(
 	return &tcb->multibyte_state[which * 2U];
 }
 
+#ifndef __ZED_FENV_HARDWARE
 /*
  * Implements the libc fenv location operation.
  */
@@ -592,23 +598,25 @@ fenv_t *
 __libc_fenv_location(
 	void)
 {
-#if defined(KERN_DYNAMIC_LIBC) || defined(KERN_STATIC_TLS)
-	static _Thread_local fenv_t environment = {0U, FE_TONEAREST};
+#ifdef KERN_DYNAMIC_LIBC
+	static _Thread_local fenv_t environment;
 
-	/* Returns the computed result. */
+	/* Returns the thread-local environment cell. */
 	return &environment;
 #else
-	static fenv_t bootstrap = {0U, FE_TONEAREST};
-	struct pthread_tcb *tcb = self_tcb();
+	static fenv_t bootstrap;
+	struct pthread_tcb *tcb;
 
-	/* Handles the tcb availability. */
-	if (tcb != NULL && tcb->floating_environment.rounding == 0)
-		tcb->floating_environment.rounding = FE_TONEAREST;
+	/* Resolves the caller's thread control block when one exists. */
+	tcb = self_tcb();
+	if (tcb != NULL)
+		return &tcb->floating_environment;
 
-	/* Returns the computed result. */
-	return tcb != NULL ? &tcb->floating_environment : &bootstrap;
+	/* Falls back to the single-thread bootstrap cell. */
+	return &bootstrap;
 #endif
 }
+#endif
 
 /*
  * Implements the pthread ptsname buffer operation.
@@ -640,7 +648,7 @@ int *
 __libc_errno_location(
 	void)
 {
-#if defined(KERN_DYNAMIC_LIBC) || defined(KERN_STATIC_TLS)
+#ifdef KERN_DYNAMIC_LIBC
 	static _Thread_local int dynamic_errno;
 
 	/* Returns the computed result. */
@@ -800,6 +808,9 @@ pthread_create(
 	__atomic_store_n(&threads_created, 1U, __ATOMIC_SEQ_CST);
 	(void)__atomic_add_fetch(&__libc_program_threads, 1U, __ATOMIC_ACQ_REL);
 
+	/* Captures the creator's floating-point environment before starting the thread. */
+	(void)fegetenv(&tcb->start_environment);
+
 	/*
 	 * Starts the trampoline with its architecture's ordinary function-entry
 	 * stack.  The lock keeps the thread, which may run at once, and everyone
@@ -954,8 +965,11 @@ pthread_join(
 {
 	struct pthread_tcb *tcb;
 	struct pthread_tcb *self;
+	struct timespec pause;
 	intptr_t result;
 
+	pause.tv_sec = 0;
+	pause.tv_nsec = JOIN_RETRY_NS;
 	pthread_testcancel();
 	tcb = registry_find(thread);
 
@@ -963,7 +977,7 @@ pthread_join(
 	if (tcb != NULL && tcb->detached)
 		return EINVAL;
 	self = self_tcb();
-	do {
+	for (;;) {
 		result = call(KERN_SYS_thread_join, thread, (uintptr_t)value,
 			      self != NULL && self->cancel_state ==
 						  PTHREAD_CANCEL_ENABLE
@@ -971,14 +985,24 @@ pthread_join(
 				  : 0,
 			      0, 0, 0);
 
-		/* Handles the reported system error. */
-		if (result < 0 && errno == EINTR)
-			pthread_testcancel();
-	} while (result < 0 && errno == EINTR);
+		/* The thread is joined, or there is none to join. */
+		if (result >= 0)
+			break;
+		if (errno != EINTR && errno != ENOMEM)
+			return errno;
 
-	/* Checks the operation result. */
-	if (result < 0)
-		return errno;
+		/*
+		 * Without memory to write the value into, the thread is not
+		 * joined and may still run.  A caller knows of no such failure and
+		 * would free what the thread uses, so the call is made again after
+		 * a moment.
+		 */
+		if (errno == ENOMEM)
+			(void)nanosleep(&pause, NULL);
+		pthread_testcancel();
+	}
+
+	/* Takes the joined thread out of the table. */
 	tcb = registry_remove(thread);
 
 	/* Handles the tcb availability. */
@@ -1134,10 +1158,12 @@ __pthread_fork_prepare(
 
 	/*
 	 * Holds the environment and heap locks across fork() so the child
-	 * inherits consistent tables and allocator state.  Environment precedes
-	 * heap because setenv/putenv allocate under environment_lock.  Only
-	 * leaf libc spin-lock hooks (__stdlib_fork_prepare() and
-	 * __libc_atomic_fork_prepare()) run after heap_lock is taken.
+	 * inherits consistent tables and allocator state.  setenv and putenv
+	 * allocate outside environment_lock, so neither lock nests inside
+	 * the other; environment_lock still precedes heap_lock here to match
+	 * the reverse unlock order below.  Only leaf libc spin-lock hooks
+	 * (__stdlib_fork_prepare() and __libc_atomic_fork_prepare()) run after
+	 * heap_lock is taken.
 	 *
 	 * A process that never created a thread takes neither: nothing changes
 	 * the tables meanwhile, and a signal handler that forks may have
@@ -1379,6 +1405,35 @@ pthread_getname_np(
 		return error;
 
 	/* Succeeded: the name is in the buffer. */
+	return 0;
+}
+
+/*
+ * Gives the CPU-time clock of a thread of the calling process
+ * (pthread_getcpuclockid of POSIX).
+ *
+ * The clock's number carries the thread's, so nothing is kept here; the
+ * kernel says whether the thread is still there.  errno is left as it was.
+ */
+int
+pthread_getcpuclockid(
+	pthread_t thread,
+	clockid_t *clock_id)
+{
+	clockid_t id;
+	int saved;
+	int result;
+
+	/* Asks the kernel whether the thread's clock exists. */
+	id = KERN_CLOCK_THREAD_CPUTIME | (clockid_t)thread;
+	saved = errno;
+	result = clock_getres(id, NULL);
+	errno = saved;
+	if (result != 0)
+		return ESRCH;
+
+	/* Succeeded: the clock of the thread. */
+	*clock_id = id;
 	return 0;
 }
 
@@ -4727,7 +4782,12 @@ thread_trampoline(
 	struct pthread_tcb *tcb;
 	void *result;
 
+	/* Installs the floating-point environment inherited from pthread_create. */
 	tcb = self_tcb();
+	if (tcb != NULL)
+		(void)fesetenv(&tcb->start_environment);
+
+	/* Runs the thread's start routine and exits with its return value. */
 	result = tcb != NULL ? tcb->start(tcb->argument) : NULL;
 	pthread_exit(result);
 }

@@ -22,6 +22,8 @@ memory).
 .PP
 If writing a file system fails, the path and type of the mount are logged by
 the kernel and the other file systems are still written.
+When many files on a mount fail to write, one call may stop short and leave
+the remaining files for the next call.
 .PP
 A file system that stopped taking writes, such as a UFS volume (see
 .BR ufs (4)),
@@ -29,6 +31,9 @@ reports the loss to every
 .BR sync ,
 unmount or shutdown that was under way when it happened, or else to the next
 one; those after it succeed.
+The first unmount after the stop fails in any case, even when a
+.B sync
+or a shutdown was told before.
 Since
 .B sync
 does not report failure, a program that has to know that its data is safe uses

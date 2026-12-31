@@ -8,9 +8,9 @@
 /*
  * Shutdown preparation.
  *
- * The first caller flushes the disks and quiesces the network, USB, and PCI
- * layers in dependency order; every later caller waits until that
- * preparation has finished.
+ * The first caller flushes the disks, tells the security chip that the power
+ * goes away, and quiesces the network, USB, and PCI layers in dependency
+ * order; every later caller waits until that preparation has finished.
  *
  * A volume whose writes keep failing holds a preparation only for the limit
  * kern/shutdown-limit.h gives it, and no volume keeps another from being
@@ -43,6 +43,7 @@
 extern int net_shutdown_for_boot(void) __attribute__((weak));
 extern void drv_usb_shutdown(void) __attribute__((weak));
 extern void drv_pci_shutdown(void) __attribute__((weak));
+extern void drv_security_shutdown_all(void) __attribute__((weak));
 
 extern int writeback_shutdown_begin(void) __attribute__((weak));
 extern void writeback_shutdown_finish(int) __attribute__((weak));
@@ -119,6 +120,14 @@ system_shutdown_prepare(
 	/* A long wait is said until here; the devices are stopped from now on. */
 	shutdown_limit_end(0);
 	kern_logf("shutdown: the disks were told to flush; stopping the network\n");
+
+	/*
+	 * Tells the security chip that the power goes away, which it wants to
+	 * hear before it loses it.  A network that does not stop leaves the
+	 * PCI devices up, so this comes before it.
+	 */
+	if (drv_security_shutdown_all != NULL)
+		drv_security_shutdown_all();
 
 	/*
 	 * Stops the platform's device threads first, so none publishes a

@@ -17,10 +17,10 @@
  * configuration to libmedia's software encoders.
  */
 
-#include "h265sw-ps.h"
+#include "userland/desktop/libmedia/h265/h265sw-ps.h"
 #include "media-private.h"
-#include "vcodec-bitreader.h"
-#include "vcodec-nal.h"
+#include "userland/desktop/libmedia/video/vcodec-bitreader.h"
+#include "userland/desktop/libmedia/video/vcodec-nal.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -52,6 +52,20 @@
 #define ENCODER_LENGTH_BYTES	4U
 #define ENCODER_HVCC_NAL_BYTES	2U
 
+/* The H.264 NAL unit types of the parameter sets (Table 7-1). */
+#define ENCODER_H264_SPS	7U
+#define ENCODER_H264_PPS	8U
+
+/*
+ * The bytes of an AVCDecoderConfigurationRecord before its SPS units, of
+ * each unit's length, of the High profiles' extension, and the most SPS
+ * units it counts (ISO/IEC 14496-15 5.3.3.1).
+ */
+#define ENCODER_AVCC_HEADER	6U
+#define ENCODER_AVCC_NAL_BYTES	2U
+#define ENCODER_AVCC_EXTENSION	4U
+#define ENCODER_AVCC_MAX_SPS	31U
+
 /* The largest magnitude a back end's negative errno value is taken to have. */
 #define ENCODER_ERRNO_MAX	4095
 
@@ -60,7 +74,8 @@
  * and what this file keeps around it.
  *
  * config is the configuration as the back end got it (checked and
- * resolved; set_rate keeps bitrate and max_bitrate current).  lost is 1
+ * resolved; set_rate keeps bitrate and max_bitrate current, set_quantizer
+ * qp).  lost is 1
  * once the device was lost (every call but close answers
  * MEDIA_PROBLEM_LOST).  draining is 1 once the drain was sent.  timed is 1
  * once a picture was sent, last_time_us that picture's time.  sent and
@@ -121,6 +136,8 @@ static int encoder_length_prefixed(const uint8_t *data, size_t size, uint8_t *ou
 static int encoder_hvcc(const uint8_t *sets, size_t size, uint8_t *output, size_t room, size_t *length);
 static int encoder_hvcc_read_sps(const uint8_t *nal, size_t size, struct encoder_hvcc_sps *sps);
 static size_t encoder_hvcc_array(const uint8_t *sets, size_t size, unsigned type, uint8_t *output);
+static int encoder_avcc(const uint8_t *sets, size_t size, uint8_t *output, size_t room, size_t *length);
+static size_t encoder_avcc_units(const uint8_t *sets, size_t size, unsigned type, uint8_t *output);
 
 /*
  * Lists the encoders of a codec over the built-in back ends.
@@ -498,6 +515,53 @@ media_encoder_set_rate(
 }
 
 /*
+ * Changes the quantizer of an encoder opened with CQP.
+ */
+int
+media_encoder_set_quantizer(
+	struct media_encoder *encoder,
+	unsigned qp)
+{
+	int status;
+
+	/* Refuses a missing encoder. */
+	if (encoder == NULL)
+		return EINVAL;
+
+	/* A lost encoder takes nothing more. */
+	if (encoder->lost)
+		return MEDIA_PROBLEM_LOST;
+
+	/* A back end without the change cannot do it whatever the rate control. */
+	if (encoder->ops->set_quantizer == NULL)
+		return ENOTSUP;
+
+	/* Only an encoder that keeps a quantizer can change it. */
+	if (encoder->config.rate_control != MEDIA_ENCODER_RATE_CQP)
+		return EINVAL;
+
+	/* No codec has a quantizer above this; the back end checks its own range. */
+	if (qp > ENCODER_MAX_QP)
+		return EINVAL;
+
+	/* Asks the back end to use the quantizer from the next picture. */
+	status = encoder->ops->set_quantizer(encoder->state, qp);
+	status = encoder_answer(status);
+	if (status == MEDIA_PROBLEM_LOST)
+		encoder->lost = 1;
+
+	/* Any failure leaves the configuration as it was. */
+	if (status != 0)
+		return status;
+
+	/* Keeps the configuration as the back end now has it. */
+	encoder->config.qp = qp;
+
+	/* Succeeded: the next picture sent has the new quantizer. */
+	return 0;
+}
+
+/*
  * Writes the codec data of a form for a container.
  */
 int
@@ -523,13 +587,17 @@ media_encoder_codec_data(
 		return MEDIA_PROBLEM_LOST;
 
 	/* Refuses a form that does not exist, then one the codec has no such data in. */
-	if (form != MEDIA_CODEC_DATA_PARAMETER_SETS && form != MEDIA_CODEC_DATA_HVCC && form != MEDIA_CODEC_DATA_AVCC)
+	if (form != MEDIA_CODEC_DATA_PARAMETER_SETS &&
+	    form != MEDIA_CODEC_DATA_HVCC &&
+	    form != MEDIA_CODEC_DATA_AVCC)
 		return EINVAL;
+
+	/* HEVC's record for HEVC alone. */
 	if (form == MEDIA_CODEC_DATA_HVCC && encoder->config.codec != MEDIA_CODEC_HEVC)
 		return ENOTSUP;
 
-	/* The AVCDecoderConfigurationRecord is built with the first H.264 back end. */
-	if (form == MEDIA_CODEC_DATA_AVCC)
+	/* H.264's record for H.264 alone. */
+	if (form == MEDIA_CODEC_DATA_AVCC && encoder->config.codec != MEDIA_CODEC_H264)
 		return ENOTSUP;
 
 	/* Takes the parameter sets the back end made when it opened. */
@@ -543,6 +611,16 @@ media_encoder_codec_data(
 	/* An HEVCDecoderConfigurationRecord is built from the parameter sets. */
 	if (form == MEDIA_CODEC_DATA_HVCC) {
 		status = encoder_hvcc(sets, sets_size, buffer, size, length);
+		if (status != 0)
+			return status;
+
+		/* Succeeded: the record is in buffer. */
+		return 0;
+	}
+
+	/* An AVCDecoderConfigurationRecord is built from the parameter sets too. */
+	if (form == MEDIA_CODEC_DATA_AVCC) {
+		status = encoder_avcc(sets, sets_size, buffer, size, length);
 		if (status != 0)
 			return status;
 
@@ -1622,5 +1700,173 @@ encoder_hvcc_array(
 	output[2] = (uint8_t)count;
 
 	/* The bytes of the array. */
+	return written;
+}
+
+/*
+ * Builds an AVCDecoderConfigurationRecord (ISO/IEC 14496-15, 5.3.3.1) for
+ * packets with 4-byte lengths from H.264 parameter sets in Annex B: the
+ * profile, compatibility and level bytes of the first SPS, then the SPS and
+ * the PPS NAL units, and for the High profiles the extension that says 8-bit
+ * 4:2:0 (the pictures every back end makes) and no SPS extension.
+ *
+ * Returns 0 and *length; ENOBUFS with *length the size needed when room is
+ * too small; EINVAL for parameter sets without an SPS and a PPS, with more
+ * of them than the record counts, or with an SPS shorter than 4 bytes.
+ */
+static int
+encoder_avcc(
+	const uint8_t *sets,
+	size_t size,
+	uint8_t *output,
+	size_t room,
+	size_t *length)
+{
+	const uint8_t *first_sps;
+	const uint8_t *nal;
+	size_t nal_size;
+	size_t cursor;
+	size_t needed;
+	unsigned sps_count;
+	unsigned pps_count;
+	unsigned profile;
+	unsigned type;
+	size_t written;
+	int high;
+	int found;
+
+	/* Counts the parameter sets of each kind and measures them. */
+	first_sps = NULL;
+	sps_count = 0;
+	pps_count = 0;
+	needed = 0;
+	cursor = 0;
+	for (;;) {
+		/* Finds the next NAL unit; none is the end of the parameter sets. */
+		found = vcodec_nal_find(sets, size, &cursor, &nal, &nal_size);
+		if (!found)
+			break;
+
+		/* Only the SPS and the PPS go into the record. */
+		type = nal[0] & 0x1fU;
+		if (type != ENCODER_H264_SPS && type != ENCODER_H264_PPS)
+			continue;
+
+		/* A unit's length is 16 bits in the record. */
+		if (nal_size > UINT16_MAX)
+			return EINVAL;
+
+		/* The record holds it after its length. */
+		needed += ENCODER_AVCC_NAL_BYTES + nal_size;
+		if (type == ENCODER_H264_PPS) {
+			pps_count++;
+			continue;
+		}
+
+		/* An SPS has its profile, compatibility and level bytes; the first one describes the stream. */
+		if (nal_size < 4U)
+			return EINVAL;
+
+		/* The first one is kept for the header. */
+		sps_count++;
+		if (first_sps == NULL)
+			first_sps = nal;
+	}
+
+	/* Both kinds, in the record's counts of 5 and 8 bits. */
+	if (first_sps == NULL || pps_count == 0U)
+		return EINVAL;
+
+	/* No more than the counts can say. */
+	if (sps_count > ENCODER_AVCC_MAX_SPS || pps_count > UINT8_MAX)
+		return EINVAL;
+
+	/* The header, the PPS count and, for a High profile, the extension. */
+	profile = first_sps[1];
+	high = 0;
+	if (profile == 100U ||
+	    profile == 110U ||
+	    profile == 122U ||
+	    profile == 144U)
+		high = 1;
+	needed += ENCODER_AVCC_HEADER + 1U;
+	if (high)
+		needed += ENCODER_AVCC_EXTENSION;
+
+	/* Reports the size the record needs when it does not fit. */
+	*length = needed;
+	if (output == NULL || room < needed)
+		return ENOBUFS;
+
+	/* configurationVersion 1, the SPS's profile, compatibility and level, lengthSizeMinusOne 3, and the SPS count. */
+	output[0] = 1;
+	output[1] = first_sps[1];
+	output[2] = first_sps[2];
+	output[3] = first_sps[3];
+	output[4] = 0xff;
+	output[5] = (uint8_t)(0xe0U | sps_count);
+
+	/* The SPS units, the PPS count and the PPS units. */
+	written = ENCODER_AVCC_HEADER;
+	written += encoder_avcc_units(sets, size, ENCODER_H264_SPS, output + written);
+	output[written] = (uint8_t)pps_count;
+	written++;
+	written += encoder_avcc_units(sets, size, ENCODER_H264_PPS, output + written);
+
+	/* chroma_format 1 (4:2:0), 8-bit luma and chroma, no SPS extension. */
+	if (high) {
+		output[written] = 0xfd;
+		output[written + 1U] = 0xf8;
+		output[written + 2U] = 0xf8;
+		output[written + 3U] = 0;
+		written += ENCODER_AVCC_EXTENSION;
+	}
+
+	/* The two walks agree on every byte. */
+	if (written != needed)
+		return EINVAL;
+
+	/* Succeeded: the record is in output. */
+	return 0;
+}
+
+/*
+ * Writes the NAL units of one type, each after its 16-bit length.  The
+ * caller made room for them.  Returns the bytes written.
+ */
+static size_t
+encoder_avcc_units(
+	const uint8_t *sets,
+	size_t size,
+	unsigned type,
+	uint8_t *output)
+{
+	const uint8_t *nal;
+	size_t nal_size;
+	size_t cursor;
+	size_t written;
+	int found;
+
+	/* Writes every unit of the type. */
+	written = 0;
+	cursor = 0;
+	for (;;) {
+		/* Finds the next NAL unit; none is the end of the parameter sets. */
+		found = vcodec_nal_find(sets, size, &cursor, &nal, &nal_size);
+		if (!found)
+			break;
+
+		/* Units of other types go elsewhere. */
+		if ((nal[0] & 0x1fU) != type)
+			continue;
+
+		/* The unit after its big-endian length. */
+		output[written] = (uint8_t)(nal_size >> 8);
+		output[written + 1U] = (uint8_t)nal_size;
+		memcpy(output + written + ENCODER_AVCC_NAL_BYTES, nal, nal_size);
+		written += ENCODER_AVCC_NAL_BYTES + nal_size;
+	}
+
+	/* The bytes of the units. */
 	return written;
 }

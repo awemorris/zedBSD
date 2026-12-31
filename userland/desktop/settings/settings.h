@@ -6,7 +6,7 @@
  */
 
 /*
- * The model of Settings (WS089): its pages, the window's layout, the
+ * The model of Settings: its pages, the window's layout, the
  * clickable regions of a frame, the history of pages and what the titlebar
  * and the menus show.
  *
@@ -14,7 +14,7 @@
  * (window.h) hand inputs to the interface and show the frames it draws;
  * the host tests drive the same interface and draw its frames into
  * pictures.  The drawing surface is libkeiland's canvas, text and icons
- * (kl_canvas, kl_text, kl_icon; ws090-p009 replaced the file manager's
+ * (kl_canvas, kl_text, kl_icon; these replaced the file manager's
  * copies that were compiled in before).
  */
 
@@ -23,6 +23,7 @@
 
 #include "storage-scan.h"
 #include "storage-trash.h"
+#include "wallpaper-own.h"
 #include "arrange.h"
 #include "rotate.h"
 #include "resolution.h"
@@ -30,10 +31,14 @@
 #include "timezone.h"
 #include "licenses-load.h"
 
+#include "userland/desktop/open-with/open-with.h"
+#include "userland/desktop/libonline/control.h"
+
 #include <keiland/keiland.h>
 
 #include <stddef.h>
 #include <stdint.h>
+#include <time.h>
 
 struct kl_online_answer;
 
@@ -64,7 +69,7 @@ struct kl_online_answer;
 #define SE_PANELS		2
 
 /*
- * The colours of the interface, the file manager's (ws071) so that the two
+ * The colours of the interface, the file manager's so that the two
  * windows look alike: quiet slate text, the accent for what is chosen.
  * They are libkeiland's theme of the appearance the compositor told last,
  * with a few of Settings' own (palette.c), and every colour is read through
@@ -116,7 +121,7 @@ struct se_palette {
 	kl_color faded;
 	kl_color pressed;
 
-	/* The accent as the colour of text on the page (ws179-p001). */
+	/* The accent as the colour of text on the page. */
 	kl_color accent_text;
 };
 
@@ -205,7 +210,7 @@ enum se_event_type {
 /* The longest text an input method sends at once, with its NUL (KL_WINDOW_TEXT_MAX). */
 #define SE_TEXT_INPUT_MAX	256U
 
-/* What a scroll came from (se_event's source, BUG-211): a wheel, or a touch pad's fingers. */
+/* What a scroll came from (se_event's source): a wheel, or a touch pad's fingers. */
 #define SE_SOURCE_WHEEL		0U
 #define SE_SOURCE_FINGER	1U
 
@@ -213,9 +218,15 @@ enum se_event_type {
  * One input: where the pointer is, which button or key, the modifiers
  * held, and a menu's action; a scroll's source and the compositor's time
  * of it (axis_ms, milliseconds: the touch pad's moves keep their own
- * spacing however late they are read, BUG-211).  serial is the compositor's serial of a
+ * spacing however late they are read).  A wheel's scroll is in scroll
+ * (whole units); a touch pad's fingers moved by distance (units, with its
+ * fraction, 0 for fingers that have come to the pad and not moved), and
+ * scroll is its whole part.  serial is the compositor's serial of a
  * button press.  touch is 1 for the pointer's moves and presses a finger
- * on the touch screen made (a drag of the finger scrolls a pane, ws089-p012).
+ * on the touch screen made (a drag of the finger scrolls a pane); touch_us
+ * is then when the finger was there (kl_window_event's time, microseconds),
+ * and cancelled is 1 for a release the compositor made by taking the finger
+ * away (it throws nothing and clicks nothing).
  */
 struct se_event {
 	unsigned type;
@@ -223,7 +234,11 @@ struct se_event {
 	int y;
 	uint32_t button;
 	int pressed;
+
+	/* A key press that is a held key's repeat. */
+	int repeat;
 	int scroll;
+	double distance;
 	uint32_t key;
 	uint32_t modifiers;
 	uint32_t serial;
@@ -231,6 +246,12 @@ struct se_event {
 	int focused;
 	uint32_t action;
 	int touch;
+	int cancelled;
+	uint64_t touch_us;
+
+	/* Where a finger that landed or moved is, x and y not rounded to whole units. */
+	double touch_x;
+	double touch_y;
 	unsigned source;
 	uint32_t axis_ms;
 	char text[SE_TEXT_INPUT_MAX];
@@ -251,11 +272,11 @@ enum se_page_id {
 	SE_PAGE_WIFI,
 	SE_PAGE_ETHERNET,
 	SE_PAGE_BLUETOOTH,
-	SE_PAGE_VPN,
 	SE_PAGE_NETWORK,
 	SE_PAGE_APPEARANCE,
 	SE_PAGE_WALLPAPER,
 	SE_PAGE_NOTIFICATIONS,
+	SE_PAGE_APPS,
 	SE_PAGE_SOUND,
 	SE_PAGE_DISPLAY,
 	SE_PAGE_LANGUAGES,
@@ -326,8 +347,7 @@ struct se_app;
  * words, and how it is drawn.
  *
  * The table of pages lives in pages.c for the whole run.  word names the
- * page on the command line (settings network).  ready is 0 for a page
- * that shows only its frame and "coming in a later version".  draw lays
+ * page on the command line (settings network).  draw lays
  * the page's cards out from a top edge within a column and returns the
  * bottom edge of what it drew; press carries out a click on one of the
  * page's own controls (its hit index); key takes a key press first and
@@ -343,7 +363,6 @@ struct se_page {
 	const char *summary;
 	const char *word;
 	const char *keywords;
-	int ready;
 	int (*draw)(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 	void (*press)(struct se_app *app, int index);
 	int (*key)(struct se_app *app, const struct se_event *event);
@@ -381,6 +400,13 @@ struct se_hit {
 	struct kl_rect rect;
 	unsigned kind;
 	int index;
+
+	/* A slider's place, for the keyboard: how many steps it has (0 for another control), and its knob's middle across the window. */
+	int slider;
+	int knob;
+
+	/* 1 for a control a finger's drag moves (a slider, a display's card); the finger scrolls the page from any other. */
+	int drags;
 };
 
 /*
@@ -413,7 +439,7 @@ struct se_panel {
 
 /*
  * The network's requests Settings makes: none, the daemon's (KL_NETWORK_JOIN
- * to KL_NETWORK_WIFI_OFF; no scan, ws089-p021), and a key saved and its
+ * to KL_NETWORK_WIFI_OFF; no scan), and a key saved and its
  * network joined, which the compositor carries out as one request.
  */
 #define SE_NETWORK_NONE		0U
@@ -429,7 +455,7 @@ struct se_panel {
 /*
  * What a join is: none, a join of a network whose key is saved, or a join
  * with a key just typed (the compositor saves the key, tells the daemon and
- * joins, WS131 p011).
+ * joins).
  */
 enum se_join_step {
 	SE_JOIN_NONE,
@@ -452,18 +478,18 @@ enum se_join_step {
  * included: a switch, a disconnect or a join asked for while another
  * request is out waits in one slot -- pending_request (NONE when empty),
  * the join's step and its network -- and is sent when that one is
- * answered (ws089-p012 C1, as the system bar does since ws005-p019); one
+ * answered (as the system bar does); one
  * the compositor answered busy (the system bar's request was out) waits
  * there until retry_at.  scan_received tells that a scan's report arrived,
  * so an empty list means no network is in reach rather than none looked
  * for yet.  scanning is 1 while the compositor was asked to keep the
  * radios scanning, which it is while a page that lists the networks
- * around is shown (ws089-p021; there is no Scan button), and scanning_at
+ * around is shown (there is no Scan button), and scanning_at
  * is when it was last asked (asked again every 30 seconds: the compositor
  * lets an asking go after a minute).
  * key_ssid names the network whose key is being typed (empty when the key
  * form is closed); key_reveal asks the next frame to scroll the page so
- * that the form, under its network's row, is in sight (BUG-160).  The
+ * that the form, under its network's row, is in sight.  The
  * usage ring holds the bytes a second received and sent, newest at
  * usage_next - 1.
  */
@@ -514,7 +540,7 @@ struct se_network {
 
 /*
  * The Ethernet page's editor of a wired interface's IPv4 configuration
- * (wired.c, page-wired.c, ws089-p022): the interface being edited (empty
+ * (wired.c, page-wired.c): the interface being edited (empty
  * while none is), DHCP or a static address (KL_WIRED_*), the fields
  * (address, netmask, router, DNS 1, DNS 2; only the DNS servers count with
  * DHCP), the field with the keyboard, whether an Apply is waiting for its
@@ -538,14 +564,13 @@ struct se_wired {
 };
 
 /*
- * The Storage page's analysis and Trash (storage.c, page-storage.c,
- * ws089-p023): the folder analysed (the home unless the user went into a
- * folder) and its scan with the view last copied, the home; the trash's
- * folder, the scan of its files (its size) and its emptying, whether the
- * Empty button waits for its confirmation, the last message about it, and
- * when the page was last drawn again for a new count; whether the
- * desktop's recent list is kept (read once, q824) and the last message
- * about it (red for a failure).
+ * The Storage page's analysis and Trash (storage.c, page-storage.c): the
+ * folder analysed (the home unless the user went into a folder) and its scan
+ * with the view last copied, the home; the trash's folder, the scan of its
+ * files (its size) and its emptying, whether the Empty button waits for its
+ * confirmation, the last message about it, and when the page was last drawn
+ * again for a new count; whether the desktop's recent list is kept (read
+ * once) and the last message about it (red for a failure).
  */
 struct se_storage {
 	char home[SE_SCAN_PATH];
@@ -569,7 +594,7 @@ struct se_storage {
 };
 
 /*
- * The Sharing page's Remote Login (page-sharing.c, ws089-p025): its state
+ * The Sharing page's Remote Login (page-sharing.c): its state
  * as the desktop last told it, whether it was asked for since the page was
  * shown, the request awaited (0 for none), and the last message (red when
  * it tells of a failure).
@@ -579,6 +604,48 @@ struct se_storage {
 #define SE_CLOUD_ID		33U
 #define SE_CLOUD_ADDRESS	256U
 #define SE_CLOUD_NAME		129U
+
+/* The sync daemons the Cloud page follows (mail, calendar, cloud), in the order of an account's uses. */
+#define SE_CLOUD_KINDS		3U
+
+/* The most requests to the daemons the page awaits, and how long it says that one failed. */
+#define SE_CLOUD_SENT		8U
+#define SE_CLOUD_FAILED_MS	5000U
+
+/* How an account's sync line is drawn (se_cloud_sync_line). */
+#define SE_CLOUD_LINE_NONE	0
+#define SE_CLOUD_LINE_PLAIN	1
+#define SE_CLOUD_LINE_BAD	2
+
+/* The most accounts whose copies are left behind that the page shows, and the most bytes of the names of copies made. */
+#define SE_CLOUD_ORPHANS	8U
+#define SE_CLOUD_KEPT		512U
+
+/* The most bytes of a "leave the copy" token of an account's directory. */
+#define SE_CLOUD_TOKEN		65U
+
+/* What a removal under way takes away: an account, one use of it, or copies no account uses any more. */
+enum se_cloud_leave_mode {
+	SE_CLOUD_LEAVE_REMOVE,
+	SE_CLOUD_LEAVE_OFF,
+	SE_CLOUD_LEAVE_ERASE
+};
+
+/* Where a removal under way is (cloud-leave.c). */
+enum se_cloud_leave_state {
+	SE_CLOUD_LEAVE_NONE,
+	SE_CLOUD_LEAVE_CHECK,
+	SE_CLOUD_LEAVE_CHOOSE,
+	SE_CLOUD_LEAVE_HOLD,
+	SE_CLOUD_LEAVE_RECOUNT,
+	SE_CLOUD_LEAVE_KEEP,
+	SE_CLOUD_LEAVE_FORGET,
+	SE_CLOUD_LEAVE_ACCOUNT,
+	SE_CLOUD_LEAVE_VERIFY,
+	SE_CLOUD_LEAVE_STAY,
+	SE_CLOUD_LEAVE_FAILED,
+	SE_CLOUD_LEAVE_DONE
+};
 
 /* Where the list of the online accounts is. */
 enum se_cloud_listing {
@@ -634,7 +701,8 @@ struct se_cloud_popup {
  * One online account as the Cloud page shows it: what the system last
  * listed, and the change of its uses that waits for an answer (request 0:
  * none) with the uses asked, or what the last change ended with when it
- * failed (note 0: nothing to say).
+ * failed (note 0: nothing to say); and until when the card says that a
+ * request to the sync daemons failed (0: it does not).
  */
 struct se_cloud_account {
 	char id[SE_CLOUD_ID];
@@ -648,14 +716,224 @@ struct se_cloud_account {
 	uint32_t request;
 	unsigned wanted;
 	unsigned note;
+	uint64_t failed_until;
+};
+
+/* One request to a sync daemon that is awaited: its number and the account it is for. */
+struct se_cloud_sent {
+	uint32_t request;
+	char id[SE_CLOUD_ID];
+};
+
+/*
+ * What the Cloud page follows of the sync daemons (cloud-sync.c): the watcher of
+ * the daemons installed (NULL before the page is first shown, and where none
+ * is installed or it cannot be opened), which uses have their daemon (bits
+ * by use), the use of each slot of the watcher, each use's last status (not
+ * running until a daemon answers) and the requests awaited, the oldest
+ * overwritten.
+ */
+struct se_cloud_sync {
+	struct ol_watch *watch;
+	unsigned opened;
+	unsigned installed;
+	unsigned count;
+	unsigned parts[SE_CLOUD_KINDS];
+	struct ol_status status[SE_CLOUD_KINDS];
+	struct se_cloud_sent sent[SE_CLOUD_SENT];
+	unsigned next;
+};
+
+/*
+ * What one sync daemon answered about the items of an account that have not
+ * reached the service: its error (0: none), how far it counted, the "leave
+ * the copy" token it read, and how many items can be copied, how many are
+ * lost, and the bytes of the copies.
+ */
+struct se_cloud_count {
+	int error;
+	int64_t through;
+	char stay[SE_CLOUD_TOKEN];
+	uint64_t copy;
+	uint64_t lost;
+	uint64_t bytes;
+};
+
+/*
+ * A removal under way (cloud-leave.c): where it is, what it takes away, the
+ * daemons asked (bits by use) and the use turned off (0: the account), the
+ * account, the answers awaited, what each daemon counted, what the popup
+ * last showed, what the user chose, the daemons holding and marked, the
+ * names of the copies made, when to give up or ask again, and the request
+ * of the account service awaited.
+ */
+struct se_cloud_leave {
+	unsigned state;
+	unsigned mode;
+	unsigned parts;
+	unsigned use;
+	unsigned service;
+	char id[SE_CLOUD_ID];
+	char address[SE_CLOUD_ADDRESS];
+	unsigned waiting;
+	uint32_t request[SE_CLOUD_KINDS];
+	struct se_cloud_count counts[SE_CLOUD_KINDS];
+	uint64_t shown_copy;
+	uint64_t shown_lost;
+	int with_copy;
+	int copied;
+	int after_busy;
+	int leaving;
+	unsigned held;
+	unsigned forgot;
+	char kept[SE_CLOUD_KEPT];
+	uint64_t deadline;
+	uint64_t busy_until;
+	uint64_t retry;
+	uint64_t alarm;
+	uint32_t accounts;
+};
+
+/*
+ * The files that could not be synced (cloud-files.c): at most so many are
+ * kept, the bytes of a row's key, the requests awaiting their answers and
+ * the controls of the last frame remembered.
+ */
+#define SE_CLOUD_FILES_MAX	10000U
+#define SE_CLOUD_FILE_KEY	32U
+#define SE_CLOUD_FILES_SENT	16U
+#define SE_CLOUD_FILES_HITS	256U
+
+/* The Cloud page's control that opens the files view, and the first control of the view itself. */
+#define SE_CLOUD_FILES_SHOW	320
+#define SE_CLOUD_FILES_FIRST	20000
+
+/* What may be done with such a file (bits). */
+#define SE_CLOUD_CAN_RETRY	1U
+#define SE_CLOUD_CAN_RENAME	2U
+#define SE_CLOUD_CAN_MOVE	4U
+#define SE_CLOUD_CAN_DISCARD	8U
+#define SE_CLOUD_CAN_OPEN	16U
+
+/* The controls of the files view, in the order a row's stand in. */
+enum se_cloud_file_part {
+	SE_CLOUD_FILE_NONE,
+	SE_CLOUD_FILE_BACK,
+	SE_CLOUD_FILE_ALL,
+	SE_CLOUD_FILE_OPEN_MOVED,
+	SE_CLOUD_FILE_HEAD,
+	SE_CLOUD_FILE_BUTTON,
+	SE_CLOUD_FILE_AGAIN,
+	SE_CLOUD_FILE_RENAME,
+	SE_CLOUD_FILE_MOVE,
+	SE_CLOUD_FILE_DISCARD,
+	SE_CLOUD_FILE_OPEN,
+	SE_CLOUD_FILE_COPY
+};
+
+/*
+ * One file that could not be synced, as its daemon tells it: its account and
+ * key (by which every request names it), its name ("" when not known) and
+ * place, the path of its folder on this machine ("" when there is none),
+ * what it waits behind, the service's detail lines, the reason and
+ * next step (English keys for kl_tr), whether it is tried again by itself,
+ * its size and the date of the version at the service (0: none), how many
+ * items the row stands for and how many wait for it, and what may be done.
+ */
+struct se_cloud_file {
+	char account[SE_CLOUD_ID];
+	char key[SE_CLOUD_FILE_KEY];
+	char *name;
+	char *place;
+	char *folder;
+	char *behind;
+	char *detail;
+	const char *reason;
+	const char *next;
+	int64_t size;
+	int64_t old;
+	uint32_t count;
+	uint32_t holding;
+	unsigned trying;
+	unsigned can;
+	unsigned automatic;
+	unsigned renaming;
+	unsigned in_use;
+};
+
+/* A control of the files view: which one, and of which row (by account and key). */
+struct se_cloud_file_target {
+	unsigned part;
+	char account[SE_CLOUD_ID];
+	char key[SE_CLOUD_FILE_KEY];
+};
+
+/* A request about files awaiting its answer: its number, its operation, and the row ("" for all of the account). */
+struct se_cloud_files_sent {
+	uint32_t request;
+	unsigned op;
+	char account[SE_CLOUD_ID];
+	char key[SE_CLOUD_FILE_KEY];
+};
+
+/*
+ * The files that could not be synced (cloud-files.c, page-cloud-files.c):
+ * whether their view is shown, whether a list has arrived, and whether it
+ * is out of date; the row a popup asks about; the fetch under way (its request, its start, the rows
+ * collected) and the list shown (in daemon order, and the order they are
+ * drawn in, those the user must act on first); the daemons' total; the row
+ * opened, the keyboard's control, the controls of the last frame, whether
+ * the keyboard's control is to be scrolled into view; the requests
+ * awaiting answers, the last refusal and the folder files were moved to;
+ * and the layout of the last frame, by which a refresh keeps the scroll.
+ */
+struct se_cloud_files {
+	unsigned view;
+	unsigned loaded;
+	unsigned stale;
+	unsigned fetching;
+	unsigned full;
+	uint32_t request;
+	uint64_t started;
+	uint64_t page_asked;
+	struct se_cloud_file *next;
+	size_t next_count;
+	size_t next_room;
+	struct se_cloud_file *rows;
+	size_t count;
+	size_t *order;
+	size_t automatic_from;
+	size_t total;
+	size_t next_total;
+	struct se_cloud_file_target open;
+	struct se_cloud_file_target focus;
+	struct se_cloud_file_target asked;
+	struct se_cloud_file_target hits[SE_CLOUD_FILES_HITS];
+	unsigned hit_count;
+	int reveal;
+	struct se_cloud_files_sent sent[SE_CLOUD_FILES_SENT];
+	char failed_account[SE_CLOUD_ID];
+	char failed_key[SE_CLOUD_FILE_KEY];
+	const char *failed;
+	char moved[256];
+	int width;
+	int list_top;
+	int open_height;
+};
+
+/* Copies of an account that is no longer listed: its identity, its address as its directory records it, and the daemons that keep copies. */
+struct se_cloud_orphan {
+	char id[SE_CLOUD_ID];
+	char address[SE_CLOUD_ADDRESS];
+	unsigned parts;
 };
 
 /*
  * The Cloud page's online accounts (cloud.c): the connection (opened when
  * the page is first shown, NULL before and where it cannot be), the
  * accounts listed, the services that can be added (bits 1 << service), the
- * list asked for (0: none), the popup's state, and the control the keyboard
- * is on (0: none).
+ * list asked for (0: none), the popup's state, the control the keyboard is
+ * on (0: none) and the sync daemons followed.
  */
 struct se_cloud {
 	struct kl_online_accounts *handle;
@@ -665,7 +943,13 @@ struct se_cloud {
 	unsigned services;
 	uint32_t list_request;
 	struct se_cloud_popup popup;
+	unsigned adding;	/* the service whose popup opens once the list is in (0: none) */
 	int focus;
+	struct se_cloud_sync sync;
+	struct se_cloud_leave leave;
+	struct se_cloud_orphan orphans[SE_CLOUD_ORPHANS];
+	unsigned orphan_count;
+	struct se_cloud_files files;
 };
 
 struct se_sharing {
@@ -694,16 +978,16 @@ struct se_remote_desktop {
 };
 
 /*
- * The Display page (ws113-p006, page-display.c): the displays and the mode
+ * The Display page (page-display.c): the displays and the mode
  * the desktop last told, the draft the page edits (the places and the mode
  * the user arranged, apart from the desktop's until Apply), whether the
  * draft differs, a card being dragged (its index, the pointer's offset in
  * it in the plane's units), the plane's mapping onto the arrangement's box
  * in the last frame (arrange.h), the light's slider (its rectangle, being
  * dragged, the light shown and when it was last sent), the requests
- * awaited (0 for none; a display turned off or on too, ws113-p014), the
+ * awaited (0 for none; a display turned off or on too), the
  * last answer (red for a failure), and whether the first snapshot was
- * taken.  Each display's angle (ws217-p004), at its index: whether the
+ * taken.  Each display's angle, at its index: whether the
  * desktop told it, the angle chosen, the angles it may take now and why
  * not; and the angle's request awaited.  Each display's resolution, at
  * its index: whether the desktop told it, the modes it offers, its trial
@@ -778,14 +1062,14 @@ struct se_display {
 	uint32_t netdisp_request;
 };
 
-/* The Printers page's fields (ws145-p004): the address, the port, the path or queue; an edit's name and path or queue (ws177-p025). */
+/* The Printers page's fields: the address, the port, the path or queue; an edit's name and path or queue. */
 #define SE_PRINTER_FIELDS	3
 #define SE_PRINTER_EDIT_FIELDS	2
 
 /*
- * The Printers page (ws145-p004): the protocol chosen for an addition
+ * The Printers page: the protocol chosen for an addition
  * (KL_PRINTER_IPP or _LPD, 0 for IPP), the fields, the printer being
- * edited (0 for none) and its fields (ws177-p025), the field with the
+ * edited (0 for none) and its fields, the field with the
  * keyboard (0 to 2 the addition's, 3 and 4 the edit's) and whether one has
  * it, the request asked (0 for none) and its kind, and the last answer
  * (red for a failure).
@@ -804,15 +1088,14 @@ struct se_printers {
 };
 
 /*
- * The Bluetooth page (ws143-p006): whether its state was logged once
- * (T1-438: the log says it even when no change comes), whether the desktop was told to watch,
- * when the scan was last asked (0: not scanning), the devices as last
- * drawn (the clicks name them by their place), the request asked (0 for
- * none) and its kind, and the last answer (red for a failure).  The
- * phone's switch (ws197-p004c, "Use as phone"): whether its link is
- * watched, the link as last told (phone_known 0 before), and the switch
- * under way: the step (SE_PHONE_STEP_*), on or off, the phone's address,
- * and the link_set asked (0 for none).
+ * The Bluetooth page: whether its state was logged once (the log says it even
+ * when no change comes), whether the desktop was told to watch, when the scan
+ * was last asked (0: not scanning), the devices as last drawn (the clicks
+ * name them by their place), the request asked (0 for none) and its kind, and
+ * the last answer (red for a failure).  The phone's switch ("Use as phone"):
+ * whether its link is watched, the link as last told (phone_known 0 before),
+ * and the switch under way: the step (SE_PHONE_STEP_*), on or off, the
+ * phone's address, and the link_set asked (0 for none).
  */
 struct se_bluetooth {
 	int state_logged;
@@ -839,7 +1122,7 @@ struct se_bluetooth {
 #define SE_PHONE_STEP_LINK	2U
 
 /*
- * The Languages page's system language (ws158-p004): the language of the
+ * The Languages page's system language: the language of the
  * login screen as /etc/keiland/language holds it (whether it was read, and
  * -1 not set, else 0 English, 1 Japanese), the one an administrator chose
  * to set (the system's when it is read), their password, whether the
@@ -855,8 +1138,8 @@ struct se_languages {
 	int asked;
 	uint32_t request;
 	/*
-	 * The reading of the computer asked after a change was made (ws188-p002;
-	 * 0 for none) and the change's request it reports, so that the change's
+	 * The reading of the computer asked after a change was made (0
+	 * for none) and the change's request it reports, so that the change's
 	 * log line carries the language read after it.
 	 */
 	uint32_t reload_request;
@@ -867,15 +1150,16 @@ struct se_languages {
 
 /*
  * The Time zone card's state (page-date-time.c), shared by the Date & Time
- * page and the Welcome's step: whether /etc/timezone was read (it is read
- * again after a change), the name it held ("" when none), the region whose
- * zones are listed, the zone an administrator chose (its index in
- * se_timezone_zones, -1 for none), the admin action's process while a
- * change is under way with the answer line it wrote, and the last message
- * (red for a failure).
+ * page and the Welcome's step: whether the card was initialized (or a
+ * desktop answer was copied), whether the user has picked a zone row yet,
+ * the name the desktop reported ("" when none), the region whose zones are
+ * listed, the zone an administrator chose (its index in se_timezone_zones,
+ * -1 for none), the admin action's process while a change is under way
+ * with the answer line it wrote, and the last message (red for a failure).
  */
 struct se_timezone {
 	int loaded;
+	int picked;
 	char now[SE_TIMEZONE_NAME_MAX + 1];
 	int region;
 	int chosen;
@@ -887,17 +1171,17 @@ struct se_timezone {
 
 /*
  * Whose fields have the Users page's keyboard: none of the page's (the
- * password is changed in the popup since WS200, page-users-password.c),
+ * password is changed in the popup, page-users-password.c),
  * or the administration's.
  */
 #define SE_USERS_KEYBOARD_PASSWORD	0
 #define SE_USERS_KEYBOARD_ADMIN		1
 
-/* The most users the Users page lists (ws089-p026). */
+/* The most users the Users page lists. */
 #define SE_USERS_LIST_MAX	64
 
 /*
- * One user of the list (ws089-p026): the name, the full name, whether the
+ * One user of the list: the name, the full name, whether the
  * user is an administrator (a member of wheel), may control Wi-Fi (a
  * member of network), and whether it is the user Settings runs as.
  */
@@ -910,8 +1194,7 @@ struct se_user_row {
 };
 
 /*
- * The administrator's changes of the Users page (ws089-p026,
- * page-users-admin.c): none chosen, adding a user, resetting the chosen
+ * The administrator's changes of the Users page (page-users-admin.c): none chosen, adding a user, resetting the chosen
  * user's password, removing the chosen user, and turning the chosen user's
  * administrator or Wi-Fi membership on or off.
  */
@@ -924,19 +1207,20 @@ enum se_admin_mode {
 	SE_ADMIN_NETWORK
 };
 
-/* The administration's fields: the new user's name and full name, a new password, and the administrator's own. */
-#define SE_ADMIN_FIELDS		4
+/* The administration's fields: the new user's name and full name, a new password, the new user's PIN, and the administrator's own password. */
+#define SE_ADMIN_FIELDS		5
 #define SE_ADMIN_NAME		0
 #define SE_ADMIN_FULL_NAME	1
 #define SE_ADMIN_PASSWORD	2
-#define SE_ADMIN_YOURS		3
+#define SE_ADMIN_PIN		3
+#define SE_ADMIN_YOURS		4
 
 /*
- * The Users page (page-users.c, ws160-p002): the account as the passwd
+ * The Users page (page-users.c): the account as the passwd
  * database has it (read once: read).  The change of the password and of
- * the sign-in methods are popups since WS200 (struct se_password).
+ * the sign-in methods are popups (struct se_password).
  *
- * The administration (ws089-p026): the user chosen in the list (its row
+ * The administration: the user chosen in the list (its row
  * plus one, 0 for none), whose fields have the keyboard
  * (SE_USERS_KEYBOARD_*), the change being made, its fields (wiped when it
  * is asked or cancelled) and the one with the keyboard, its switch (the
@@ -944,8 +1228,8 @@ enum se_admin_mode {
  * asked and its request's number, and the last answer (bad when it
  * failed).
  *
- * The PIN and the security keys have their own page since ws199-p001
- * (struct se_keys).
+ * The PIN and the security keys have their own page (struct
+ * se_keys).
  */
 struct se_users {
 	int read;
@@ -969,7 +1253,7 @@ struct se_users {
 };
 
 /*
- * The popup (dialog.c, ws199-p001 section 3.2): whether it is open, its
+ * The popup (dialog.c): whether it is open, its
  * step's title, place among the steps, text and button, whether Back is
  * offered, its one-line box of text to read or copy, its switches (each
  * with a label and a note, and the one with the keyboard, -1: none), its
@@ -987,7 +1271,8 @@ struct se_users {
 
 /* The most bytes of a step's texts, each cut at a character when longer. */
 #define SE_DIALOG_TITLE_BYTES	320
-#define SE_DIALOG_BODY_BYTES	1024
+#define SE_DIALOG_BODY_BYTES	4096
+#define SE_DIALOG_NOTE_BYTES	512
 #define SE_DIALOG_ERROR_BYTES	512
 #define SE_DIALOG_SHOWN_BYTES	1024
 #define SE_DIALOG_BUTTON_BYTES	64
@@ -998,7 +1283,8 @@ enum se_dialog_action {
 	SE_DIALOG_LINK,
 	SE_DIALOG_IDLE,
 	SE_DIALOG_OTHER,
-	SE_DIALOG_ALARM
+	SE_DIALOG_ALARM,
+	SE_DIALOG_CHOICE
 };
 struct se_dialog {
 	int open;
@@ -1028,6 +1314,10 @@ struct se_dialog {
 	int final;
 	char busy_text[SE_MESSAGE];
 	char cancel[SE_DIALOG_BUTTON_BYTES];
+	char choice[SE_DIALOG_BUTTON_BYTES];
+	char note[SE_DIALOG_NOTE_BYTES];
+	int deliberate;
+	int button_focus;
 	int apart;
 	uint64_t alarm_ms;
 	uint64_t input_ms;
@@ -1036,7 +1326,7 @@ struct se_dialog {
 };
 
 /*
- * The Users page's popups (WS200, page-users-password.c): the change of
+ * The Users page's popups (page-users-password.c): the change of
  * the password (the current one kept from its step to the one that sends
  * it, wiped then, when the popup closes and when it is left alone) and the
  * change of the sign-in methods (the methods asked for and the one turned
@@ -1058,7 +1348,7 @@ struct se_password {
 };
 
 /*
- * The Security Keys page's wizards (ws199-p001, page-users-keys.c and
+ * The Sign-in page's wizards (page-users-keys.c and
  * page-users-pin.c): the one under way and its step, the account's
  * password kept between the steps that ask it and the one that sends it
  * (wiped then, when the popup closes, and when it is left alone), the new
@@ -1067,14 +1357,16 @@ struct se_password {
  * keys' own operations (i03): a new PIN kept from its step to the
  * registration that uses it, what the keys there are (asked, its request,
  * known), the part of an addition under way (its first PIN, or the
- * registration), and how many registrations a reset removed.
+ * registration), and how many registrations a reset removed; for the PIN
+ * card, which change (KL_ACCOUNT_CHANGE_*) was asked, and whether the
+ * security chip was refused as not the one used before (kept until a change
+ * goes through or the window ends).
  */
 enum se_keys_flow {
 	SE_KEYS_FLOW_NONE,
 	SE_KEYS_FLOW_ADD,
 	SE_KEYS_FLOW_REMOVE,
 	SE_KEYS_FLOW_PIN_SET,
-	SE_KEYS_FLOW_PIN_REMOVE,
 	SE_KEYS_FLOW_KEY_PIN,
 	SE_KEYS_FLOW_RESET,
 	SE_KEYS_FLOW_OPTIONS
@@ -1099,20 +1391,23 @@ struct se_keys {
 	unsigned option_pin;
 	unsigned option_touch;
 	int weaker;
+	unsigned change;
+	int chip_changed;
 };
 
 /*
- * The readings of the computer Settings asks the desktop for (machine.c,
- * ws188-p002, plan/ws188/phase001/phase.md section D6), one slot a part
- * (About's names, the file systems, the users, the login screen's
- * language): the request asked and when (0: none asked), when the last
- * one failed (0: it did not), when the part was last copied and its serial
- * then.  wanted has the KL_MACHINE_* parts the pages want known, and
+ * The readings of the computer Settings asks the desktop for (machine.c),
+ * one slot a part (About's names, the file systems, the users, the login
+ * screen's language, the time zone, and the install state): the request
+ * asked and when (0: none asked), when the last one failed (0: it did
+ * not), when the part was last copied and its serial then.  wanted has the
+ * KL_MACHINE_* parts the pages want known, unsupported has the parts the
+ * compositor refused with ENOTSUP so they are not asked again, and
  * filesystems_ms when Home or Storage last wanted the file systems.
  * recent keeps the last queries' numbers, so that an answer to one a
  * newer query replaced is still recognised as the computer's.
  */
-#define SE_MACHINE_PARTS	4
+#define SE_MACHINE_PARTS	6
 #define SE_MACHINE_RECENT	8
 struct se_machine {
 	uint32_t asked[SE_MACHINE_PARTS];
@@ -1121,6 +1416,7 @@ struct se_machine {
 	uint64_t copied_ms[SE_MACHINE_PARTS];
 	uint32_t serials[SE_MACHINE_PARTS];
 	unsigned wanted;
+	unsigned unsupported;
 	uint64_t filesystems_ms;
 	uint32_t recent[SE_MACHINE_RECENT];
 	unsigned recent_next;
@@ -1128,10 +1424,10 @@ struct se_machine {
 
 /*
  * What About shows of the machine: the system's names as the desktop read
- * them (machine.c, ws188-p002), the graphics device and the screen as the
+ * them (machine.c), the graphics device and the screen as the
  * window learned them, and the memory as the monitor tells it.  An empty text is a value that could not be read, and the
  * row is not shown; system is the version's name of /etc/os-release
- * (PRETTY_NAME, ws089-p027), shown as the operating system, which is
+ * (PRETTY_NAME), shown as the operating system, which is
  * the build's name of the system (ZEDBSD_OS_NAME) when it is empty.
  */
 struct se_about {
@@ -1180,7 +1476,7 @@ enum se_request {
 };
 
 /*
- * The controls of the window's titlebar (WS070's CONTROLS presentation,
+ * The controls of the window's titlebar (the CONTROLS presentation,
  * drawn by the compositor): their IDs in the model titlebar.c gives the compositor.
  */
 enum se_control {
@@ -1258,7 +1554,7 @@ struct se_search_result {
 };
 
 /*
- * The search of the titlebar (search.c, ws089-p008): the query as typed,
+ * The search of the titlebar (search.c): the query as typed,
  * and what it found.
  *
  * While the query has a word in it (active), the page pane shows the
@@ -1276,7 +1572,7 @@ struct se_search {
 	unsigned focus_serial;
 
 	/*
-	 * The result the keys have chosen (ws089-p012): the first of a new list,
+	 * The result the keys have chosen: the first of a new list,
 	 * moved by Up and Down, and opened by Enter.  reveal asks the next frame
 	 * to scroll it into sight after the keys moved it.
 	 */
@@ -1284,8 +1580,11 @@ struct se_search {
 	int reveal;
 };
 
-/* How many pictures the Wallpaper page offers at most, the default included, and the bytes of a path. */
-#define SE_WALLPAPERS		16U
+/*
+ * How many pictures the Wallpaper page offers at most (the default, 8 of the
+ * user's own and 15 shipped), and the bytes of a path.
+ */
+#define SE_WALLPAPERS		24U
 #define SE_PATH			256U
 
 /* How many file systems the Storage page shows. */
@@ -1349,23 +1648,30 @@ struct se_volume {
 };
 
 /*
+ * The places of se_look.sliders: the input pages' sliders, each at its
+ * control less the first one's (the places of the pages' other controls
+ * stay unused).
+ */
+#define SE_INPUT_SLIDERS	17
+
+/*
  * The desktop's look and settings as Settings shows them
- * (look.c, ws089-p004).
+ * (look.c).
  *
- * settings are the desktop's settings (libkeiland's kl_settings, WS135;
+ * settings are the desktop's settings (libkeiland's kl_settings;
  * NULL, with open_error, without memory), and writable says the
  * compositor's can be changed here (Keiland's extension); a change made
  * elsewhere comes to a watch.  opacity
  * is the windows' opacity shown (a drag moves it before it is written),
  * and so are a mouse's and the touch pads' speed (percent), acceleration
- * (0 none to 3 strong) and natural scrolling (ws089-p024) and the
+ * (0 none to 3 strong) and natural scrolling and the
  * keyboards' repeat (keys a second, milliseconds before it starts);
- * accent is the accent colour chosen (KL_ACCENT_*, ws179-p001);
+ * accent is the accent colour chosen (KL_ACCENT_*);
  * wallpaper is the settings' picture (empty for the default).  The
  * pictures are found and read when the Wallpaper page is first shown; the
  * default's (the session's --wallpaper) is wallpapers[0] when it exists.
  * The sliders' rectangles are the last frame's, for a drag (slider for
- * the opacity, sliders[] for the input pages' by their order).  The volumes are
+ * the opacity, sliders[] for the input pages' by their controls).  The volumes are
  * read when the Storage page is shown.  loader reads the pictures' small
  * copies while the page is already shown.
  */
@@ -1380,6 +1686,7 @@ struct se_look {
 	int touchpad_speed;
 	int touchpad_acceleration;
 	int touchpad_natural;
+	int touchpad_scroll_speed;
 	int repeat_rate;
 	int repeat_delay;
 	int swap_ctrl_caps;
@@ -1389,28 +1696,25 @@ struct se_look {
 	int ui_language;
 	int dark;
 	int accent;
-	/*
-	 * The accent swatch that has the keyboard, plus one (ws177-p004): 0
-	 * while none has it, as the page starts; Tab gives it the chosen one's.
-	 */
-	int accent_focus;
 	int frosted;
 	/* The look chosen for the next sign-in: 0 glass, 1 solid. */
 	int solid;
-	/* The minutes without input before a sleep, on the adapter and on battery (0 never; ws052-p013). */
+	/* The minutes without input before a sleep, on the adapter and on battery (0 never). */
 	int sleep_ac;
 	int sleep_battery;
 	/* The minutes without input before the screen locks (0 never). */
 	int lock_minutes;
 	int dragging;
 	struct kl_rect slider;
-	struct kl_rect sliders[8];
+	struct kl_rect sliders[SE_INPUT_SLIDERS];
 	char wallpaper[SE_PATH];
 	struct se_wallpaper wallpapers[SE_WALLPAPERS];
 	unsigned wallpaper_count;
 	int has_default;
 	int scanned;
 	struct se_look_loader loader;
+	/* The file chooser of a picture of the user's own, while it is open; NULL otherwise. */
+	struct kl_file_chooser *chooser;
 	struct se_volume volumes[SE_VOLUMES];
 	unsigned volume_count;
 	char message[SE_MESSAGE];
@@ -1418,13 +1722,12 @@ struct se_look {
 };
 
 /*
- * The sound's volume as the Sound page shows and sets it (ws100-p005,
- * sound.c): live when the desktop offers the sound (Keiland's system
+ * The sound's volume as the Sound page shows and sets it (sound.c): live when the desktop offers the sound (Keiland's system
  * extension), what the compositor last reported of the sound service, the
  * volume and mute shown (the service's, or the one being set), a drag in
  * progress, a volume held back (at most one every 50 milliseconds while
  * dragging, as the system bar does; the feedback sound plays only when a
- * change is final, BUG-170), and the slider's place in the last frame.
+ * change is final), and the slider's place in the last frame.
  */
 struct se_sound {
 	int live;
@@ -1449,10 +1752,14 @@ struct se_sound {
 };
 
 /*
- * A touch pad's two fingers scrolling a pane, and its flight after they
- * lift (BUG-211, ws090-p019): whether they hold a pane and which
- * (SE_KINETIC_*), and whether it flies.  libkeiland's scroller does the
- * rest, as for every program: their velocity and the flight's slowing.
+ * The panes' scrolling by a touch pad's two fingers or a finger on the
+ * screen, and its flight after they lift: whether the touch pad's fingers
+ * hold a pane, the pane (SE_KINETIC_*) the scroller has, and whether it
+ * flies.  libkeiland's scroller does the rest, as for every program: the
+ * flight's slowing and the way back.  past is how far past an end the pane
+ * shows (below 0 past its top), which its own scroll never is; started and
+ * from are when and where a flight began, for its line in the log.  device
+ * and motion find a finger's speed when it lifts, made at the first finger.
  */
 #define SE_KINETIC_NONE		0
 #define SE_KINETIC_PAGE		1
@@ -1462,22 +1769,28 @@ struct se_kinetic {
 	int holding;
 	int pane;
 	int flying;
+	int past;
+	uint64_t started;
+	int from;
 	struct kl_scroller *scroller;
+	struct kl_motion_device *device;
+	struct kl_motion *motion;
 };
 
 /*
- * A finger on the touch screen held on a pane, which a drag of it scrolls
- * (ws089-p012): where it touched, the pane and its scroll then, and whether
- * it has moved far enough to be a scroll rather than a tap.  held is 0 when
- * no finger is down (or the finger is on a slider, which it drags instead).
+ * A finger on the touch screen held on a pane (se_kinetic's), which a drag
+ * of it scrolls: where it touched, and whether it has moved far enough to be
+ * a scroll rather than a tap.  held is 0 when no finger is down (or the
+ * finger is on a control it drags instead, which is then at drag_x, drag_y:
+ * the finger's place without its trembling).
  */
 struct se_touch_scroll {
 	int held;
 	int scrolling;
-	unsigned pane;
-	int start_x;
-	int start_y;
-	int start_scroll;
+	double start_x;
+	double start_y;
+	double drag_x;
+	double drag_y;
 };
 
 /*
@@ -1570,6 +1883,33 @@ struct se_licenses {
 	int line_height;
 };
 
+/* The rows of the Default Apps page. */
+#define SE_APPS_KINDS		6
+
+/*
+ * One row of Default Apps as last read: the applications its buttons name
+ * (its sample type's, and the choice when no list has it), the one in use
+ * (-1 none), and whether the row's other types open with another.
+ */
+struct se_apps_row {
+	struct ow_way ways[OW_WAYS + 1];
+	int count;
+	int current;
+	int differs;
+};
+
+/*
+ * The Default Apps page (page-apps.c): its rows, whether they are read
+ * (cleared when the page is left or the window comes forward), whether any
+ * type has a choice, and the error of the last change (0 none).
+ */
+struct se_apps {
+	struct se_apps_row rows[SE_APPS_KINDS];
+	int loaded;
+	int chosen;
+	int failed;
+};
+
 /*
  * Settings in one window: the page shown and its history, the list's and
  * the page's scroll, what the last frame drew, and what the pointer is
@@ -1608,14 +1948,14 @@ struct se_app {
 	/* Whether the list is to scroll the page shown into sight at the next frame (after the page changed). */
 	int reveal;
 
-	/* A finger held on a pane, which a drag of it scrolls (ws089-p012). */
+	/* A finger held on a pane, which a drag of it scrolls. */
 	struct se_touch_scroll touch;
 
-	/* A touch pad's scrolling, which flies on after the fingers lift (BUG-211). */
+	/* A touch pad's scrolling, which flies on after the fingers lift. */
 	struct se_kinetic kinetic;
 
 	/*
-	 * A change of the lit regions alone (BUG-226): the frame needs drawing
+	 * A change of the lit regions alone: the frame needs drawing
 	 * only within the hover_pending parts of hover_damage (at most
 	 * SE_DAMAGE_PARTS; regions far apart stay apart), which se_ui_draw
 	 * draws clipped to each in turn rather than the whole window.  Any
@@ -1626,7 +1966,7 @@ struct se_app {
 
 	/*
 	 * The region lit when the last frame was drawn, and whether the region
-	 * under the pointer changed since (ws210-p014 (a)): a frame draws the
+	 * under the pointer changed since: a frame draws the
 	 * region lit then and the one lit now (se_ui_hover_settle), not the
 	 * rows the pointer crossed while the frame before was being drawn.
 	 */
@@ -1635,7 +1975,7 @@ struct se_app {
 	int hover_moved;
 
 	/*
-	 * What the last frame drawn changed (BUG-226): the frame_part_count
+	 * What the last frame drawn changed: the frame_part_count
 	 * parts of frame_parts when it was drawn only within them (the lit
 	 * regions), and the window is then shown by those parts alone
 	 * (kl_window_present_parts); 0 for a frame drawn whole.
@@ -1656,6 +1996,10 @@ struct se_app {
 	struct se_hit logged[SE_HITS];
 	int logged_count;
 
+	/* The page's control the keyboard is on (its index), and whether there is one (drawn with a ring). */
+	int key_control;
+	int key_shown;
+
 	/* The region under the pointer (lit), and the one a press started on (a click lands on the same one). */
 	unsigned hover_kind;
 	int hover_index;
@@ -1668,6 +2012,9 @@ struct se_app {
 	/* The minute of the clock last drawn (About shows how long the machine has run). */
 	uint64_t minute;
 
+	/* The minute of the time of day the Date & Time page last showed, in minutes since the epoch. */
+	time_t wall_minute;
+
 	/* What the window is asked to do (SE_REQUEST_*), taken by the main loop. */
 	unsigned request;
 
@@ -1677,11 +2024,14 @@ struct se_app {
 	/* About's Licenses view (page-licenses.c). */
 	struct se_licenses licenses;
 
+	/* The Default Apps page (page-apps.c). */
+	struct se_apps apps;
+
 	/* The titlebar's search and what it found. */
 	struct se_search search;
 
 	/*
-	 * The desktop's system (libkeiland's kl_system, WS131 p011; NULL on a
+	 * The desktop's system (libkeiland's kl_system; NULL on a
 	 * desktop without Keiland's system extension) and what its last
 	 * dispatch found changed (KL_SYSTEM_CHANGED_*), for the network and
 	 * the sound to follow.
@@ -1689,10 +2039,10 @@ struct se_app {
 	struct kl_system *system;
 	unsigned system_changed;
 
-	/* The readings of the computer asked of the desktop (machine.c, ws188-p002). */
+	/* The readings of the computer asked of the desktop (machine.c). */
 	struct se_machine machine;
 
-	/* The machine's monitor while About is shown (ws089-p013: its memory; NULL before About or without one). */
+	/* The machine's monitor while About is shown (its memory; NULL before About or without one). */
 	struct kl_system_monitor *monitor;
 
 	/* What the network pages show and have asked of the daemon. */
@@ -1701,10 +2051,10 @@ struct se_app {
 	/* The desktop's look and settings. */
 	struct se_look look;
 
-	/* The sound's volume (ws100-p005). */
+	/* The sound's volume. */
 	struct se_sound sound;
 
-	/* The Users page's account and password fields (ws160-p002). */
+	/* The Users page's account and password fields. */
 	struct se_users users;
 
 	/* The Cloud page's online accounts (cloud.c, page-cloud.c). */
@@ -1714,24 +2064,24 @@ struct se_app {
 	struct se_keys keys;
 	struct se_password password;
 
-	/* The Ethernet page's editor of a wired interface (ws089-p022). */
+	/* The Ethernet page's editor of a wired interface. */
 	struct se_wired wired;
 
-	/* The Storage page's analysis and Trash (ws089-p023). */
+	/* The Storage page's analysis and Trash. */
 	struct se_storage storage;
 
-	/* The Sharing page's Remote Login (ws089-p025). */
+	/* The Sharing page's Remote Login. */
 	struct se_sharing sharing;
 	struct se_remote_desktop remote_desktop;
 	struct se_display display;
 
-	/* The Printers page (ws145-p004). */
+	/* The Printers page. */
 	struct se_printers printers;
 
-	/* The Bluetooth page (ws143-p006). */
+	/* The Bluetooth page. */
 	struct se_bluetooth bluetooth;
 
-	/* The Languages page's system language (ws158-p004). */
+	/* The Languages page's system language. */
 	struct se_languages languages;
 
 	/* The Time zone card (page-date-time.c). */
@@ -1745,9 +2095,9 @@ struct se_app {
 	struct se_updates updates;
 
 	/*
-	 * The Welcome (welcome.c, ws164-p002): whether the window shows it, the
+	 * The Welcome (welcome.c): whether the window shows it, the
 	 * step shown, and whether Files is to be opened as the window closes
-	 * (its last step), which the main loop carries out.  ws177-p007: what
+	 * (its last step), which the main loop carries out; what
 	 * went wrong at its end, said over its bar (empty: nothing), whether
 	 * welcome.done could not be set (the next Start or Skip closes all the
 	 * same), and whether Files could not be opened (Start then only
@@ -1761,15 +2111,16 @@ struct se_app {
 	int welcome_files_failed;
 
 	/*
-	 * Whether the Welcome offers "Install to this PC": the installer is
-	 * there and the system runs from its install image (media.c, read
-	 * once at the start; 0 when not).
+	 * Install information from the desktop (machine.c) and whether the
+	 * Welcome offers "Install to this PC" (media.c; 0 until known or when
+	 * not running from install media).
 	 */
+	struct kl_machine_install install;
 	int install_offered;
 };
 
 /*
- * The Welcome's controls (ws164-p002), numbered apart from the pages' own
+ * The Welcome's controls, numbered apart from the pages' own
  * so that a step showing a page's controls keeps them: Back, Next, Skip,
  * About's "Show Welcome again", and the Welcome step's "Install to this PC".
  */
@@ -1814,6 +2165,7 @@ int se_row_value_left(int x, int width);
 void se_mark_draw(struct kl_canvas *canvas, int x, int y, unsigned pixels, float opacity);
 void se_toggle_draw(struct se_app *app, struct kl_canvas *canvas, int x, int y, int on, int enabled, int index);
 int se_button_draw(struct se_app *app, struct kl_canvas *canvas, int x, int y, const char *label, int primary, int enabled, int index);
+void se_wide_button_draw(struct se_app *app, struct kl_canvas *canvas, int x, int y, int width, const char *label, unsigned flags, int enabled, int index);
 void se_icon_button_draw(struct se_app *app, struct kl_canvas *canvas, int x, int y, enum kl_icon icon, int index);
 int se_button_width(struct se_app *app, const char *label);
 void se_dot_draw(struct kl_canvas *canvas, float cx, float cy, kl_color color);
@@ -1853,12 +2205,24 @@ int se_sharing_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top
 void se_cloud_open(struct se_app *app);
 void se_cloud_poll(struct se_app *app);
 void se_cloud_close(struct se_app *app);
+unsigned se_cloud_add_word(const char *request);	/* the service of "cloud add SERVICE"; 0: not such a request */
+void se_cloud_add_show(struct se_app *app, unsigned service);
 void se_cloud_set_use(struct se_app *app, unsigned index, unsigned use);
+void se_cloud_sync_open(struct se_app *app);
+void se_cloud_sync_poll(struct se_app *app);
+void se_cloud_sync_close(struct se_app *app);
+void se_cloud_sync_now(struct se_app *app, unsigned index);
+void se_cloud_sync_pause(struct se_app *app, unsigned index);
+int se_cloud_sync_running(const struct se_app *app, const struct se_cloud_account *account);
+int se_cloud_sync_paused(const struct se_app *app, const struct se_cloud_account *account);
+int se_cloud_sync_line(const struct se_cloud_account *account, unsigned part, const struct ol_status *status, int64_t now, char *text, size_t size);
+void se_cloud_tick(struct se_app *app, uint64_t now);
+int se_cloud_wait(const struct se_app *app, uint64_t now);
 int se_cloud_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 void se_cloud_press(struct se_app *app, int index);
 int se_cloud_key(struct se_app *app, const struct se_event *event);
 int se_cloud_welcome_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
-const struct se_page *se_cloud_header(void);
+const struct se_page *se_cloud_header(const struct se_app *app);
 const char *se_cloud_service_name(unsigned service);
 void se_cloud_dialog_add(struct se_app *app, unsigned service);
 void se_cloud_dialog_sign_in(struct se_app *app, unsigned index);
@@ -1867,6 +2231,36 @@ void se_cloud_dialog_more(struct se_app *app, unsigned index, unsigned uses);
 void se_cloud_dialog_answer(struct se_app *app, const struct kl_online_answer *answer);
 void se_cloud_dialog_lost(struct se_app *app);
 void se_cloud_dialog_end(struct se_app *app);
+void se_cloud_dialog_vendor_text(unsigned service, char *text, size_t size);
+const char *se_cloud_sync_kind(unsigned part);
+const char *se_cloud_use_name(unsigned part);
+int se_cloud_sync_ask(struct se_app *app, unsigned part, unsigned op, const char *json, uint32_t *request);
+unsigned se_cloud_leave_found(const char *id);
+void se_cloud_leave_begin(struct se_app *app, unsigned mode, const char *id, const char *address, unsigned service, unsigned parts, unsigned use);
+int se_cloud_leave_reply(struct se_app *app, unsigned part, uint32_t request, const char *json);
+int se_cloud_leave_online(struct se_app *app, const struct kl_online_answer *answer);
+void se_cloud_leave_lost(struct se_app *app);
+void se_cloud_leave_refresh(struct se_app *app);
+void se_cloud_leave_end(struct se_app *app);
+unsigned se_cloud_leave_copies(const struct se_app *app, const struct se_cloud_account *account);
+void se_cloud_files_changed(struct se_app *app);
+void se_cloud_files_tick(struct se_app *app, uint64_t now);
+int se_cloud_files_wait(const struct se_app *app, uint64_t now);
+int se_cloud_files_reply(struct se_app *app, unsigned part, uint32_t request, const char *json);
+void se_cloud_files_send(struct se_app *app, unsigned part, const struct se_cloud_file *file, const char *name);
+void se_cloud_files_send_all(struct se_app *app);
+unsigned se_cloud_files_sent_for(const struct se_app *app, const struct se_cloud_file *file);
+struct se_cloud_file *se_cloud_files_find(struct se_app *app, const char *account, const char *key);
+void se_cloud_files_free(struct se_app *app);
+void se_cloud_files_show(struct se_app *app);
+void se_cloud_files_leave(struct se_app *app);
+int se_cloud_files_anchor(const struct se_app *app, struct se_cloud_file_target *anchor, int *offset);
+void se_cloud_files_restore(struct se_app *app, const struct se_cloud_file_target *anchor, int offset);
+int se_cloud_files_back(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
+int se_cloud_files_card(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
+int se_cloud_files_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
+void se_cloud_files_press(struct se_app *app, int index);
+int se_cloud_files_key(struct se_app *app, const struct se_event *event);
 void se_sharing_press(struct se_app *app, int index);
 int se_languages_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 int se_languages_display_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, int base_index);
@@ -1878,6 +2272,7 @@ int se_date_time_draw(struct se_app *app, struct kl_canvas *canvas, int x, int t
 void se_date_time_press(struct se_app *app, int index);
 int se_timezone_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 void se_timezone_press(struct se_app *app, int index);
+void se_timezone_copy(struct se_app *app);
 void se_timezone_process_event(struct se_app *app, struct kl_process *process, unsigned ready);
 void se_timezone_close(struct se_app *app);
 void se_sharing_poll(struct se_app *app);
@@ -1893,7 +2288,7 @@ void se_printers_press(struct se_app *app, int index);
 int se_printers_key(struct se_app *app, const struct se_event *event);
 void se_printers_poll(struct se_app *app);
 
-/* The Display page (page-display.c, ws113-p006). */
+/* The Display page (page-display.c). */
 int se_display_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 int se_display_scale_choosable(const struct se_app *app);
 int se_display_scale_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
@@ -1904,7 +2299,7 @@ int se_display_wait(const struct se_app *app);
 int se_display_result(struct se_app *app, uint32_t request, int error);
 int se_printers_result(struct se_app *app, uint32_t request, int error);
 
-/* The Bluetooth page (page-bluetooth.c, ws143-p006). */
+/* The Bluetooth page (page-bluetooth.c). */
 int se_bluetooth_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 void se_bluetooth_press(struct se_app *app, int index);
 void se_bluetooth_poll(struct se_app *app);
@@ -1929,7 +2324,7 @@ int se_wired_card(struct se_app *app, struct kl_canvas *canvas, const struct kl_
 
 /* The text fields (widgets.c). */
 /*
- * The text fields (widgets.c, ws090-p007): libkeiland's kl_field under one
+ * The text fields (widgets.c): libkeiland's kl_field under one
  * kl_ui for every page.  A field's text is wiped when it is closed
  * (se_field_clear).
  */
@@ -1959,6 +2354,8 @@ void se_look_set_number(struct se_app *app, const char *key, int value, int fall
 void se_look_set_wallpaper(struct se_app *app, int index);
 int se_look_set(struct se_app *app, const char *key, const char *value);
 void se_look_scan(struct se_app *app);
+void se_look_choose_picture(struct se_app *app);
+void se_look_set_picture(struct se_app *app, const char *path);
 void se_look_volumes(struct se_app *app);
 void se_look_wallpaper_name(const struct se_app *app, char *name, size_t size);
 
@@ -1967,7 +2364,6 @@ int se_appearance_draw(struct se_app *app, struct kl_canvas *canvas, int x, int 
 int se_wallpaper_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 int se_storage_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 void se_look_press(struct se_app *app, int index);
-int se_look_key(struct se_app *app, const struct se_event *event);
 void se_look_drag(struct se_app *app, int index, int x, unsigned phase);
 
 /* The input and sound pages (page-input.c). */
@@ -1981,9 +2377,11 @@ void se_input_drag(struct se_app *app, int index, int x, unsigned phase);
 int se_power_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 int se_notifications_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 void se_notifications_press(struct se_app *app, int index);
+int se_apps_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
+void se_apps_press(struct se_app *app, int index);
 void se_power_drag(struct se_app *app, int index, int x, unsigned phase);
 
-/* The sound's volume (sound.c, ws100-p005), and its page's controls (hit indices). */
+/* The sound's volume (sound.c), and its page's controls (hit indices). */
 #define SE_SOUND_VOLUME		6
 #define SE_SOUND_MUTE		7
 #define SE_SOUND_OUTPUT_BASE	100
@@ -2002,6 +2400,7 @@ int se_sound_running(const struct se_app *app);
 /* A slider (widgets.c). */
 void se_slider_draw(struct se_app *app, struct kl_canvas *canvas, int x, int y, int width, float fraction, int enabled, int index, struct kl_rect *rect);
 float se_slider_fraction(const struct kl_rect *rect, int x);
+void se_slider_steps(struct se_app *app, int steps);
 
 /* The search (search.c). */
 void se_search_set(struct se_app *app, const char *query);
@@ -2012,7 +2411,7 @@ void se_search_step(struct se_app *app, int direction);
 int se_search_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 void se_search_press(struct se_app *app, int index);
 
-/* The pages' drawing (page-home.c, page-about.c, page-soon.c). */
+/* The pages' drawing (page-home.c, page-about.c). */
 int se_home_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 int se_about_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 void se_about_press(struct se_app *app, int index);
@@ -2029,7 +2428,7 @@ void se_licenses_poll(struct se_app *app);
 int se_licenses_wait(const struct se_app *app);
 void se_licenses_close(struct se_app *app);
 
-/* The Welcome (welcome.c, ws164-p002). */
+/* The Welcome (welcome.c). */
 void se_welcome_start(struct se_app *app);
 int se_welcome_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 void se_welcome_bar(struct se_app *app, struct kl_canvas *canvas, const struct kl_rect *panel);
@@ -2040,11 +2439,10 @@ void se_welcome_files_failed(struct se_app *app, int error);
 void se_welcome_install_failed(struct se_app *app, int error);
 int se_welcome_offline(const struct se_app *app);
 
-/* Whether the system runs from its install image with the installer in it (media.c). */
-int se_install_offered(void);
-int se_soon_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
+/* Whether the system runs from its install media with the installer in it (media.c). */
+int se_install_offered(const struct kl_machine_install *install);
 
-/* The Users page (page-users.c, ws160-p002). */
+/* The Users page (page-users.c). */
 int se_users_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 void se_users_press(struct se_app *app, int index);
 int se_users_key(struct se_app *app, const struct se_event *event);
@@ -2058,13 +2456,13 @@ int se_users_admin_key(struct se_app *app, const struct se_event *event);
 int se_users_admin_result(struct se_app *app, uint32_t request, int error);
 void se_users_admin_wipe(struct se_users *users);
 
-/* The Users page's password and sign-in methods (page-users-password.c, WS200). */
+/* The Users page's password and sign-in methods (page-users-password.c). */
 int se_password_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 int se_password_press(struct se_app *app, int index);
 int se_password_result(struct se_app *app, uint32_t request, int error);
 void se_password_end(struct se_app *app);
 
-/* The Security Keys page (page-users-keys.c and page-users-pin.c, ws199-p001). */
+/* The Sign-in page (page-users-keys.c and page-users-pin.c). */
 int se_keys_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 void se_keys_press(struct se_app *app, int index);
 int se_keys_result(struct se_app *app, uint32_t request, int error);
@@ -2076,12 +2474,11 @@ void se_keys_end(struct se_app *app);
 int se_keys_soft_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 int se_keys_soft_press(struct se_app *app, int index);
 void se_keys_soft_act(struct se_app *app, unsigned action);
-int se_keys_soft_ready(const struct se_app *app);
 void se_keys_soft_result(struct se_app *app, int error);
 const char *se_keys_refusal(struct se_app *app, uint32_t request);
 void se_keys_keep_password(struct se_app *app);
 
-/* The popup (dialog.c, ws199-p001). */
+/* The popup (dialog.c). */
 void se_dialog_open(struct se_app *app, void (*act)(struct se_app *app, unsigned action), int (*ready)(const struct se_app *app));
 void se_dialog_close(struct se_app *app);
 void se_dialog_dismiss(struct se_app *app);
@@ -2102,6 +2499,8 @@ void se_dialog_show(struct se_app *app, const char *text);
 void se_dialog_switch(struct se_app *app, const char *label, const char *note, int on);
 int se_dialog_switched(const struct se_app *app, unsigned index);
 void se_dialog_apart(struct se_app *app, const char *word);
+void se_dialog_choice(struct se_app *app, const char *word, const char *note);
+void se_dialog_deliberate(struct se_app *app);
 void se_dialog_alarm(struct se_app *app, uint64_t at);
 void se_dialog_draw(struct se_app *app, struct kl_canvas *canvas);
 int se_dialog_press(struct se_app *app, int index);
@@ -2113,7 +2512,7 @@ void se_users_copy(struct se_app *app);
 void se_languages_copy(struct se_app *app);
 void se_languages_reloaded(struct se_app *app, int error);
 
-/* The readings of the computer asked of the desktop (machine.c, ws188-p002). */
+/* The readings of the computer asked of the desktop (machine.c). */
 void se_machine_open(struct se_app *app);
 void se_machine_want(struct se_app *app, unsigned parts);
 uint32_t se_machine_ask_now(struct se_app *app, unsigned parts);
@@ -2128,6 +2527,7 @@ int se_machine_wait(const struct se_app *app);
 /* The Updates page (page-updates.c). */
 int se_updates_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 void se_updates_press(struct se_app *app, int index);
+void se_updates_copy(struct se_app *app);
 void se_updates_process_event(struct se_app *app, struct kl_process *process, unsigned ready);
 void se_updates_close(struct se_app *app);
 

@@ -28,21 +28,29 @@
 #define PARSER_DEPTH_LIMIT	512U
 
 static void parser_trace(struct vm_heap *heap, void *context);
-static int parser_run(struct html_parser *p);
+static int parser_run(struct vm_cover cover, struct html_parser *p);
+static int parser_script_waits(const struct html_parser *p, const struct dom_element *script);
+static void parser_run_script(struct vm_cover cover, struct html_parser *p, struct dom_element *script);
+static int parser_custom_asked(struct html_parser *p, const struct tb_token *token, int ns, const struct dom_node *parent, struct vm_object **registry);
+static int parser_registry_named(const struct tb_token *token);
+static void parser_connect_custom(struct vm_cover cover, struct html_parser *p);
+static int parser_keep_script_text(struct html_parser *p, struct dom_element *script);
 static void parser_dispatch_characters(struct html_parser *p, const struct html_token *raw);
 static int parser_text_kind(uint16_t unit);
 static int parser_scope_boundary(const struct dom_element *element, int scope);
 static int parser_is_implied(const struct dom_element *element, int thorough);
 static struct dom_node *parser_insertion_parent(struct html_parser *p, struct dom_element *override, size_t depth, struct dom_node **before);
-static void parser_insert_before(struct dom_node *parent, struct dom_node *node, struct dom_node *before);
+static void parser_insert_before(struct html_parser *p, struct dom_node *parent, struct dom_node *node, struct dom_node *before);
+static void parser_tell_children(struct html_parser *p, struct dom_node *parent, struct dom_node *node, int removed, struct dom_node *previous, struct dom_node *next);
 static struct dom_node *parser_template_contents(struct dom_node *parent);
 static int parser_script_connected(struct html_parser *p, struct dom_element *script);
+static void parser_style_closed(struct html_parser *p, struct dom_element *element);
 static void parser_clear_open(struct html_parser *p);
 static void parser_set_open(struct html_parser *p, size_t index, struct dom_element *element);
 static void parser_insert_open(struct html_parser *p, size_t index, struct dom_element *element);
 static void parser_set_formatting(struct html_parser *p, size_t index, struct dom_element *element);
 static void parser_insert_formatting(struct html_parser *p, size_t index, struct dom_element *element);
-static struct dom_element *parser_clone_element(struct html_parser *p, const struct dom_element *element);
+static struct dom_element *parser_clone_element(struct html_parser *p, const struct dom_element *element, const struct dom_node *parent);
 static void parser_nomem(struct html_parser *p);
 static int parser_note_written(struct html_parser *p, size_t at, size_t length);
 static int parser_fragment_state(const struct dom_element *context, int scripting);
@@ -174,6 +182,36 @@ html_parser_create_fragment(
 }
 
 /*
+ * Gives a fragment parser's nodes the custom element registry of place, the
+ * node the fragment goes into (NULL: the context), which its root takes and
+ * passes on to what is built in it.  A template element's fragment (one not
+ * put in its contents, which take none) has the null registry.
+ */
+void
+html_parser_set_registry_place(
+	struct html_parser *parser,
+	const struct dom_node *place)
+{
+	int template;
+
+	/* Only a fragment parser has a root. */
+	if (parser->fragment_root == NULL)
+		return;
+	if (place == NULL)
+		place = &parser->context->node;
+
+	/* What is read in a template element's own context has the null registry. */
+	template = dom_element_is(place, DOM_NS_HTML, DOM_TAG_TEMPLATE);
+	if (template) {
+		dom_registry_set(&parser->fragment_root->node, NULL, 0);
+		return;
+	}
+
+	/* The root takes the registry of the place. */
+	dom_registry_inherit(&parser->fragment_root->node, place);
+}
+
+/*
  * Finds the root html element a fragment parser built the fragment in
  * (its children are the fragment), or NULL for a document's parser.
  */
@@ -183,6 +221,18 @@ html_parser_fragment_root(
 {
 	/* The root, kept apart from the stack, which a stopped parse empties. */
 	return p->fragment_root;
+}
+
+/*
+ * Marks the document as one without a browsing context (DOMParser's): the
+ * parser gives no control a form that is not around it.
+ */
+void
+html_parser_set_detached(
+	struct html_parser *p)
+{
+	/* Read as each control is inserted. */
+	p->detached = 1;
 }
 
 /*
@@ -225,6 +275,7 @@ html_parser_begin_text(
 
 	/* The markup is the browser's own, so the page's policy is not asked of its style attribute. */
 	p->document->style_admitted = NULL;
+	p->document->style_elem_governed = 0;
 
 	/* The element, with the line feed that is dropped after its tag (so that the text's own first one is kept). */
 	for (index = 0; index < sizeof(units) / sizeof(units[0]); index++)
@@ -281,6 +332,58 @@ html_parser_set_meta_hook(
 	/* The hook and what it is given. */
 	p->meta_hook = hook;
 	p->meta_context = context;
+}
+
+/*
+ * Sets what updates each style element when the parser closes it.
+ */
+void
+html_parser_set_style_hook(
+	struct html_parser *p,
+	html_style_hook hook,
+	void *context)
+{
+	/* The hook and what it is given. */
+	p->style_hook = hook;
+	p->style_context = context;
+}
+
+/*
+ * Sets what is told of each element the parser closes.
+ */
+void
+html_parser_set_close_hook(
+	struct html_parser *p,
+	html_close_hook hook,
+	void *context)
+{
+	/* The hook and what it is given. */
+	p->close_hook = hook;
+	p->close_context = context;
+}
+
+/*
+ * Tells whether an element is on the stack of open elements.
+ */
+int
+html_parser_is_open(
+	const struct html_parser *p,
+	const struct dom_element *element)
+{
+	struct dom_element *open;
+	size_t index;
+
+	/* From the current node down, where a recent element is. */
+	index = p->open.count;
+	while (index != 0) {
+		index--;
+		open = tb_open_at(p, index);
+		if (open == element)
+			return 1;
+	}
+
+	/* Not open. */
+	return 0;
 }
 
 /*
@@ -359,6 +462,21 @@ html_parser_feed(
 {
 	int error;
 
+	/* The scripts it runs get no cover from here. */
+	error = html_parser_feed_covered(VM_COVER_NONE, p, units, length);
+	return error;
+}
+
+/* Feeds decoded text as html_parser_feed does, for C code that has a cover (vm/gc.h). */
+int
+html_parser_feed_covered(
+	struct vm_cover cover,
+	struct html_parser *p,
+	const uint16_t *units,
+	size_t length)
+{
+	int error;
+
 	/* Input given after an abort is thrown away. */
 	if (p->aborted)
 		return 0;
@@ -369,7 +487,7 @@ html_parser_feed(
 		return error;
 
 	/* Runs the tokenizer and the tree construction until the input runs out. */
-	error = parser_run(p);
+	error = parser_run(cover, p);
 	if (error != 0)
 		return error;
 
@@ -436,9 +554,11 @@ parser_note_written(
  *
  * The unread suffix stays owned while the tokenizer runs the inserted prefix.
  * Partial tokens remain in the tokenizer for the next write or source bytes.
+ * The scripts in the text run with the cover (vm/gc.h).
  */
 int
-html_parser_write(
+html_parser_write_covered(
+	struct vm_cover cover,
 	struct html_parser *p,
 	const uint16_t *units,
 	size_t length)
@@ -496,7 +616,7 @@ html_parser_write(
 		/* Keeps the boundary after partial tokens that await further writes. */
 		p->insertion_point = p->input.units.length;
 		p->write_depth++;
-		error = parser_run(p);
+		error = parser_run(cover, p);
 		p->write_depth--;
 	}
 
@@ -520,41 +640,16 @@ html_parser_write(
 }
 
 /*
- * Gives a parser script its insertion point and restores the enclosing writer.
+ * Notes that a script element ended.  It runs once the token is processed,
+ * where no function of the tree construction is left that holds a cell.
  */
 void
-tb_run_script(
+tb_script_ended(
 	struct html_parser *p,
 	struct dom_element *script)
 {
-	size_t previous_point;
-	size_t previous_length;
-	int error;
-
-	/* A parser without script execution needs no insertion scope. */
-	if (p->script_hook == NULL)
-		return;
-
-	/* A script outside the document's tree (in a template's contents, or under a removed node) is left for a later insertion. */
-	if (!parser_script_connected(p, script)) {
-		script->node.flags &= ~(uint32_t)DOM_NODE_PARSER_CREATED;
-		return;
-	}
-
-	/* Publishes the point immediately after this script's end tag. */
-	previous_point = p->insertion_point;
-	previous_length = p->input.units.length;
-	p->insertion_point = p->input.position;
-	error = p->script_hook(p->script_context, script, p->script_line, p->script_column);
-	if (error != 0)
-		p->failed = 1;
-
-	/* Nested text shifted the outer script's still-unread boundary. */
-	if (previous_point != (size_t)-1 && !p->failed)
-		previous_point += p->input.units.length - previous_length;
-
-	/* The outer writer, or normal source parser, owns the input again. */
-	p->insertion_point = previous_point;
+	/* The token loop runs it (parser_run_script). */
+	p->ended_script = script;
 }
 
 /*
@@ -637,6 +732,54 @@ tb_script_started(
 }
 
 /*
+ * Makes the form of the form element pointer the owner of a control or an
+ * img element just inserted, when the form is not around it (a form in a
+ * table is left empty).  A fragment, a template's contents, a form attribute
+ * and a form in another tree give no owner.
+ */
+void
+tb_form_owns(
+	struct html_parser *p,
+	struct dom_element *element)
+{
+	struct vm_string *reference;
+	struct dom_node *form_tree;
+	struct dom_node *tree;
+	int image;
+	int listed;
+	int template_open;
+
+	/* A form element pointer in a document's parser. */
+	if (p->form == NULL || p->context != NULL || p->detached || element->ns != DOM_NS_HTML)
+		return;
+
+	/* A built-in control, or an img; a custom element takes no form from the parser. */
+	listed = dom_form_listed(element);
+	if ((element->node.flags & DOM_NODE_FORM_CUSTOM) != 0U)
+		listed = 0;
+	image = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IMG);
+	if (!listed && !image)
+		return;
+
+	/* Template contents have no owner, and a form attribute names its own. */
+	template_open = tb_template_on_stack(p);
+	if (template_open)
+		return;
+	reference = NULL;
+	if (listed)
+		reference = dom_attribute_ascii(element, "form");
+	if (reference != NULL)
+		return;
+
+	/* A script can have taken the form, or the place the element went, out of the tree. */
+	tree = dom_tree_root(&element->node);
+	form_tree = dom_tree_root(&p->form->node);
+	if (tree != form_tree)
+		return;
+	dom_form_parser_owns(p->form, element);
+}
+
+/*
  * Tells the page of an img element the parser inserted, so that its image
  * starts loading.
  */
@@ -661,11 +804,71 @@ tb_meta_inserted(
 	struct html_parser *p,
 	struct dom_element *meta)
 {
+	struct dom_element *open_element;
+	size_t index;
+	int was_governed;
+	int marked;
+
 	/* A meta element in a template's contents, or under a node a script took out, gives nothing. */
 	if (p->meta_hook == NULL || meta == NULL || !parser_script_connected(p, meta))
 		return;
+	was_governed = p->document->style_elem_governed;
 	if (p->meta_hook(p->meta_context, meta) != 0)
 		p->failed = 1;
+
+	/* Any open <style> element on the stack awaits judgment once a meta introduces a style-elem policy. */
+	if (!was_governed && p->document->style_elem_governed && p->open_tags[DOM_TAG_STYLE] != 0U) {
+		marked = 0;
+		for (index = 0; index < p->open.count; index++) {
+			open_element = tb_open_at(p, index);
+			if (open_element->tag == DOM_TAG_STYLE) {
+				tb_style_opened(p, open_element);
+				if ((open_element->node.flags & DOM_NODE_STYLE_PENDING) != 0U) {
+					dom_element_reset_style_imports(open_element);
+					marked = 1;
+				}
+			}
+		}
+		if (marked)
+			dom_note_change(&p->document->node, DOM_CHANGE_SHEETS, NULL, NULL);
+	}
+}
+
+/*
+ * Marks a newly inserted parser-created <style> element as pending judgment
+ * until it closes when the document is governed by a style-elem policy.
+ */
+void
+tb_style_opened(
+	struct html_parser *p,
+	struct dom_element *element)
+{
+	int is_style;
+	int connected;
+
+	/* Policy-less documents, fragment parses, and browser-generated markup leave style elements unmarked. */
+	if (p->style_hook == NULL || p->own_markup || p->context != NULL || element == NULL)
+		return;
+	if (!p->document->style_elem_governed)
+		return;
+
+	/* Only HTML <style> and exact-case SVG <style> elements are subject to style-elem judgment. */
+	is_style = 0;
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_STYLE) {
+		is_style = 1;
+	} else if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_STYLE) {
+		is_style = vm_string_equal_ascii(element->local_name, "style");
+	}
+	if (!is_style)
+		return;
+
+	/* Skips elements inserted into inert template contents or detached subtrees. */
+	connected = parser_script_connected(p, element);
+	if (!connected)
+		return;
+
+	/* Holds the style element out of sheets and CSSOM until parser_style_closed judges its complete text. */
+	element->node.flags |= DOM_NODE_STYLE_PENDING;
 }
 
 /*
@@ -683,7 +886,7 @@ html_parser_finish(
 
 	/* Closes the input and runs to end of file. */
 	html_input_close(&p->input);
-	error = parser_run(p);
+	error = parser_run(VM_COVER_NONE, p);
 	if (error != 0)
 		return error;
 
@@ -766,6 +969,39 @@ html_parser_block(
 {
 	/* The loop sees it once the hook returns. */
 	p->blocked = 1;
+	p->wait_point = (size_t)-1;
+}
+
+/*
+ * Takes text written while the parser waits for a script by code that is not
+ * a script of its own (a timer, a listener): it goes where the parser
+ * stopped, after what was written there before, and is parsed when the
+ * parser goes on.  Returns 0, ENOTSUP when the parser does not wait, or the
+ * write's errno value.
+ */
+int
+html_parser_write_waiting(
+	struct vm_cover cover,
+	struct html_parser *p,
+	const uint16_t *units,
+	size_t length)
+{
+	int error;
+
+	/* Only a parser that waits, with no script of it running. */
+	if (!p->blocked || p->insertion_point != (size_t)-1)
+		return ENOTSUP;
+
+	/* At the point the wait's earlier writes ended. */
+	if (p->wait_point == (size_t)-1)
+		p->wait_point = p->input.position;
+	p->insertion_point = p->wait_point;
+	error = html_parser_write_covered(cover, p, units, length);
+	p->wait_point = p->insertion_point;
+	p->insertion_point = (size_t)-1;
+
+	/* Succeeded or not: the point is withdrawn. */
+	return error;
 }
 
 /* Tells whether the parser waits for a script. */
@@ -813,7 +1049,7 @@ html_parser_resume(
 	p->insertion_point = (size_t)-1;
 
 	/* The input kept while the parser waited is parsed. */
-	error = parser_run(p);
+	error = parser_run(VM_COVER_NONE, p);
 	if (error != 0)
 		return error;
 
@@ -1041,6 +1277,13 @@ tb_pop(
 	assert(p->open_tags[current->tag] > 0U);
 	p->open_tags[current->tag]--;
 	wb_vector_pop(&p->open);
+
+	/* Notifies the host once a document-level style element closes with its text complete. */
+	parser_style_closed(p, current);
+
+	/* Tells of the closed element of a whole document's parse. */
+	if (p->close_hook != NULL && !p->own_markup && p->context == NULL)
+		p->close_hook(p->close_context, current);
 }
 
 /*
@@ -1497,7 +1740,10 @@ tb_create_element(
 	struct vm_string *name;
 	struct vm_string *value;
 	struct vm_cell *element_root;
+	struct vm_object *registry;
+	struct dom_node *parent;
 	size_t index;
+	int custom;
 	int error;
 
 	/* A tag the parser made itself has only its tag number. */
@@ -1513,8 +1759,49 @@ tb_create_element(
 		return NULL;
 	}
 
-	/* Makes the element, of the document of the place it goes (a template's contents are of their own). */
-	element = dom_element_create(tb_intended_document(p), ns, local_name, NULL);
+	/* The node the element goes under, which gives it its document and its custom element registry. */
+	parent = tb_intended_parent(p);
+
+	/* A custom element of the page's own parser is built by its definition at once, before its attributes are put on. */
+	element = NULL;
+	element_root = NULL;
+	registry = NULL;
+	custom = parser_custom_asked(p, token, ns, parent, &registry);
+	if (custom) {
+		error = p->document->custom_parsed(p->cover, p->document, DOM_CUSTOM_PARSE_MAKE, local_name, registry, &element);
+		if (error != 0) {
+			parser_nomem(p);
+			return NULL;
+		}
+		custom = element != NULL;
+
+		/* The element the constructor made may be held by nothing else, so it is a root before anything more is allocated. */
+		if (element != NULL) {
+			element_root = &element->node.cell;
+			error = vm_heap_add_root(p->heap, &element_root);
+			if (error != 0) {
+				parser_nomem(p);
+				return NULL;
+			}
+		}
+
+		/* Its microtasks and constructor ran, so the place and the name are taken anew. */
+		parent = tb_intended_parent(p);
+		local_name = vm_atom_from_units(p->heap, token->raw->name.data, token->raw->name.length);
+		if (local_name == NULL) {
+			parser_nomem(p);
+			if (element_root != NULL)
+				vm_heap_remove_root(p->heap, &element_root);
+			return NULL;
+		}
+	}
+
+	/* Makes the element, of the document of the place it goes (a template's contents are of their own), with its registry. */
+	if (element == NULL) {
+		element = dom_element_create(parent->document, ns, local_name, NULL);
+		if (element != NULL)
+			tb_element_registry(element, parent, token);
+	}
 	if (element == NULL) {
 		parser_nomem(p);
 		return NULL;
@@ -1523,11 +1810,13 @@ tb_create_element(
 		element->node.flags |= DOM_NODE_PARSER_CREATED;
 
 	/* The element is detached while its attributes and contents are allocated. */
-	element_root = &element->node.cell;
-	error = vm_heap_add_root(p->heap, &element_root);
-	if (error != 0) {
-		parser_nomem(p);
-		return NULL;
+	if (element_root == NULL) {
+		element_root = &element->node.cell;
+		error = vm_heap_add_root(p->heap, &element_root);
+		if (error != 0) {
+			parser_nomem(p);
+			return NULL;
+		}
 	}
 
 	/* Keeps the detached element alive while allocating its attribute values. */
@@ -1543,8 +1832,8 @@ tb_create_element(
 			goto cleanup;
 		}
 
-		/* Makes the value. */
-		value = vm_string_from_units(p->heap, attribute->value.data, attribute->value.length);
+		/* Makes the fixed value string for DOM attribute storage. */
+		value = vm_string_fixed_units(p->heap, attribute->value.data, attribute->value.length);
 		if (value == NULL) {
 			parser_nomem(p);
 			goto cleanup;
@@ -1583,6 +1872,15 @@ tb_create_element(
 	if (error != 0)
 		parser_nomem(p);
 
+	/* A custom element's definition hears of the attributes while the element is still out of the tree. */
+	if (custom && element->attribute_count != 0U) {
+		error = p->document->custom_parsed(p->cover, p->document, DOM_CUSTOM_PARSE_ATTRIBUTES, NULL, NULL, &element);
+		if (error != 0)
+			parser_nomem(p);
+	}
+	if (custom)
+		p->custom = element;
+
 cleanup:
 	/* The caller takes the detached element; an attempted parse failure stays recorded. */
 	vm_heap_remove_root(p->heap, &element_root);
@@ -1602,6 +1900,7 @@ tb_create_element_for_tag(
 	struct dom_element *element;
 	struct vm_string *local_name;
 	struct vm_cell *element_root;
+	struct dom_node *parent;
 	int error;
 
 	/* Interns the tag's name. */
@@ -1611,12 +1910,14 @@ tb_create_element_for_tag(
 		return NULL;
 	}
 
-	/* Makes the element, of the document of the place it goes. */
-	element = dom_element_create(tb_intended_document(p), DOM_NS_HTML, local_name, NULL);
+	/* Makes the element, of the document of the place it goes, with that place's registry. */
+	parent = tb_intended_parent(p);
+	element = dom_element_create(parent->document, DOM_NS_HTML, local_name, NULL);
 	if (element == NULL) {
 		parser_nomem(p);
 		return NULL;
 	}
+	tb_element_registry(element, parent, NULL);
 	if (p->context == NULL)
 		element->node.flags |= DOM_NODE_PARSER_CREATED;
 
@@ -1670,6 +1971,8 @@ tb_insert_element(
 
 	/* Inserts it and makes it the current node. */
 	tb_insert_node(p, &element->node, NULL, stays_open);
+	tb_form_owns(p, element);
+	tb_style_opened(p, element);
 	tb_push(p, element);
 
 	/* An open details closes when another of its name group is open already. */
@@ -1729,7 +2032,45 @@ tb_insert_node(
 		return;
 
 	/* Links the node at the resolved position. */
-	parser_insert_before(parent, node, before);
+	parser_insert_before(p, parent, node, before);
+}
+
+/*
+ * Appends a node as the last child of parent (the root element or the
+ * doctype of the document).
+ */
+void
+tb_append(
+	struct html_parser *p,
+	struct dom_node *parent,
+	struct dom_node *node)
+{
+	/* Links the node at the end. */
+	parser_insert_before(p, parent, node, NULL);
+}
+
+/*
+ * Takes a node out of its parent.
+ */
+void
+tb_detach(
+	struct html_parser *p,
+	struct dom_node *node)
+{
+	struct dom_node *parent;
+	struct dom_node *previous;
+	struct dom_node *next;
+
+	/* A node that has no parent is already out. */
+	parent = node->parent;
+	if (parent == NULL)
+		return;
+
+	/* Unlinks the node, remembering where it was for the observers. */
+	previous = node->previous;
+	next = node->next;
+	dom_remove(node);
+	parser_tell_children(p, parent, node, 1, previous, next);
 }
 
 /*
@@ -1776,7 +2117,7 @@ tb_insert_characters(
 	}
 
 	/* Puts the new text node at the place. */
-	parser_insert_before(parent, node, before);
+	parser_insert_before(p, parent, node, before);
 }
 
 /*
@@ -1800,7 +2141,7 @@ tb_insert_comment(
 
 	/* Puts it where it goes; a comment never stays on the open stack. */
 	if (parent != NULL) {
-		parser_insert_before(parent, comment, NULL);
+		parser_insert_before(p, parent, comment, NULL);
 	} else {
 		tb_insert_node(p, comment, NULL, 0);
 	}
@@ -1823,6 +2164,7 @@ tb_add_missing_attributes(
 	size_t index;
 	int styled;
 	int is_style;
+	int connected;
 	int error;
 
 	/* A tag the parser made has no attributes. */
@@ -1848,8 +2190,8 @@ tb_add_missing_attributes(
 		if (existing != NULL)
 			continue;
 
-		/* Adds it. */
-		value = vm_string_from_units(p->heap, attribute->value.data, attribute->value.length);
+		/* Makes the fixed value string for DOM attribute storage. */
+		value = vm_string_fixed_units(p->heap, attribute->value.data, attribute->value.length);
 		if (value == NULL) {
 			parser_nomem(p);
 			return;
@@ -1866,6 +2208,16 @@ tb_add_missing_attributes(
 		is_style = vm_string_equal_ascii(name, "style");
 		if (is_style)
 			styled = 1;
+
+		/* The page's watchers of an element already in the tree hear of the new attribute. */
+		connected = p->context == NULL && p->document->attribute_changed != NULL && dom_is_connected(&element->node);
+		if (connected) {
+			error = p->document->attribute_changed(p->document, element, name, DOM_NS_NONE, NULL, NULL);
+			if (error != 0) {
+				parser_nomem(p);
+				return;
+			}
+		}
 	}
 
 	/* Asks the document's policy about a style attribute this tag gave; one the element had is not asked again. */
@@ -2038,6 +2390,7 @@ tb_reconstruct_formatting(
 	size_t index;
 	size_t unused;
 	int open;
+	int kept;
 
 	/* Nothing to do for an empty list, or when the last entry is a marker or open. */
 	if (p->formatting.count == 0)
@@ -2062,10 +2415,15 @@ tb_reconstruct_formatting(
 
 	/* Advances, reopening each entry as a new element that replaces it. */
 	for (; index < p->formatting.count; index++) {
-		clone = parser_clone_element(p, entries[index].element);
+		kept = (entries[index].element->node.flags & DOM_NODE_REGISTRY_KEEP) != 0U;
+		clone = parser_clone_element(p, entries[index].element, NULL);
 		if (clone == NULL)
 			return;
 		tb_insert_node(p, &clone->node, NULL, 1);
+
+		/* The place it went to gives it its custom element registry. */
+		if (clone->node.parent != NULL)
+			dom_registry_parsed(clone, clone->node.parent, kept);
 		tb_push(p, clone);
 		entries = p->formatting.items;
 		entries[index].element = clone;
@@ -2269,7 +2627,7 @@ tb_adoption_agency(
 			}
 
 			/* The node is replaced by a new element in the list and the stack. */
-			clone = parser_clone_element(p, node);
+			clone = parser_clone_element(p, node, &common_ancestor->node);
 			if (clone == NULL)
 				return 0;
 			parser_set_formatting(p, list_index, clone);
@@ -2281,28 +2639,28 @@ tb_adoption_agency(
 				bookmark = list_index + 1U;
 
 			/* The last node moves into the node. */
-			parser_insert_before(&node->node, &last_node->node, NULL);
+			parser_insert_before(p, &node->node, &last_node->node, NULL);
 			last_node = node;
 		}
 
 		/* Detaches the last node from its parent before inserting it into the common ancestor. */
 		if (last_node->node.parent != NULL)
-			dom_remove(&last_node->node);
+			tb_detach(p, &last_node->node);
 
 		/* Inserts the moved subtree into the common ancestor without lifting. */
 		tb_insert_node(p, &last_node->node, common_ancestor, 1);
 
 		/* A new formatting element takes the furthest block's children and goes into it. */
-		clone = parser_clone_element(p, formatting_element);
+		clone = parser_clone_element(p, formatting_element, &furthest_block->node);
 		if (clone == NULL)
 			return 0;
 		while (furthest_block->node.first_child != NULL) {
 			child = furthest_block->node.first_child;
-			parser_insert_before(&clone->node, child, NULL);
+			parser_insert_before(p, &clone->node, child, NULL);
 		}
 
 		/* The new element becomes the furthest block's only child. */
-		parser_insert_before(&furthest_block->node, &clone->node, NULL);
+		parser_insert_before(p, &furthest_block->node, &clone->node, NULL);
 
 		/* The new element replaces the formatting element in the list, at the bookmark. */
 		tb_formatting_index(p, formatting_element, &list_index);
@@ -2492,6 +2850,12 @@ void
 tb_stop(
 	struct html_parser *p)
 {
+	/* Closes remaining open elements on normal end-of-file so unclosed SVG style elements are judged once. */
+	if (!p->aborted && !p->failed) {
+		while (p->open.count > 0 && !p->aborted && !p->failed)
+			tb_pop(p);
+	}
+
 	/* Pops everything and stops. */
 	parser_clear_open(p);
 	p->stopped = 1;
@@ -2551,6 +2915,12 @@ parser_trace(
 		vm_heap_mark(heap, &p->context->node.cell);
 	if (p->fragment_root != NULL)
 		vm_heap_mark(heap, &p->fragment_root->node.cell);
+	if (p->ended_script != NULL)
+		vm_heap_mark(heap, &p->ended_script->node.cell);
+	if (p->pending_script != NULL)
+		vm_heap_mark(heap, &p->pending_script->node.cell);
+	if (p->custom != NULL)
+		vm_heap_mark(heap, &p->custom->node.cell);
 
 	/* Marks the open elements and the formatting elements. */
 	for (index = 0; index < p->open.count; index++)
@@ -2562,21 +2932,37 @@ parser_trace(
 	}
 }
 
-/* Pulls tokens and processes them until the tokenizer waits for input or parsing stops. */
+/* Pulls tokens and processes them until the tokenizer waits for input or parsing stops; the scripts they end run with the cover. */
 static int
 parser_run(
+	struct vm_cover cover,
 	struct html_parser *p)
 {
 	const struct html_token *raw;
 	struct tb_token token;
 	struct dom_element *adjusted;
+	struct dom_element *script;
+	struct vm_cover previous;
 	enum html_token_type type;
+	int waits;
 
 	/* Counts the nesting, so an abort inside a hook waits for the outer run. */
 	p->run_depth++;
+	previous = p->cover;
+	p->cover = cover;
 
 	/* Takes one token after another, until a script the parser waits for stops it. */
 	while (!p->stopped && !p->failed && !p->blocked) {
+		/* A script that a script now over wrote runs where the parser stopped (also when the parse goes on after a wait). */
+		if (p->pending_script != NULL) {
+			if (p->write_depth != 0)
+				break;
+			script = p->pending_script;
+			p->pending_script = NULL;
+			parser_run_script(cover, p, script);
+			continue;
+		}
+
 		/* A CDATA section may only open in foreign content. */
 		adjusted = tb_adjusted_current(p);
 		p->tokenizer.allow_cdata = 0;
@@ -2604,12 +2990,28 @@ parser_run(
 			token.tag = dom_tag_lookup(raw->name.data, raw->name.length);
 		tb_process(p, &token);
 
+		/* A custom element the token put in hears that it is in the tree, before a script the token ended runs. */
+		if (p->custom != NULL)
+			parser_connect_custom(cover, p);
+
+		/* A script that ended runs, while the parser waits; one it writes ends in a run of its own. */
+		script = p->ended_script;
+		if (script != NULL) {
+			p->ended_script = NULL;
+			waits = parser_script_waits(p, script);
+			if (waits)
+				p->pending_script = script;
+			else
+				parser_run_script(cover, p, script);
+		}
+
 		/* End of file ends the run. */
 		if (type == HTML_TOKEN_EOF)
 			break;
 	}
 
 	/* The outermost run empties the stack of an aborted parse. */
+	p->cover = previous;
 	p->run_depth--;
 	if (p->aborted && p->run_depth == 0)
 		parser_clear_open(p);
@@ -2619,6 +3021,229 @@ parser_run(
 		return ENOMEM;
 
 	/* Succeeded: the input is used up. */
+	return 0;
+}
+
+/*
+ * Tells whether a script that ended must wait for the script that wrote it to
+ * be over: a classic one with a file, which the parser alone would wait for.
+ */
+static int
+parser_script_waits(
+	const struct html_parser *p,
+	const struct dom_element *script)
+{
+	const struct vm_string *type;
+	const struct vm_string *source;
+	const struct vm_string *async;
+	const struct vm_string *defer;
+	const struct vm_string *nomodule;
+	int classic;
+
+	/* Only within a write, and only one with a file. */
+	if (p->write_depth == 0)
+		return 0;
+	source = dom_script_source(script);
+	if (source == NULL)
+		return 0;
+
+	/* One that is async, deferred or not for this browser makes no one wait. */
+	async = dom_attribute_ascii(script, "async");
+	defer = dom_attribute_ascii(script, "defer");
+	nomodule = dom_attribute_ascii(script, "nomodule");
+	if (async != NULL || defer != NULL || nomodule != NULL)
+		return 0;
+
+	/* A module, or a type that is no script, does not either. */
+	type = dom_attribute_ascii(script, "type");
+	if (type == NULL || type->length == 0)
+		return 1;
+	classic = vm_string_equal_ascii(type, "text/javascript");
+	if (!classic)
+		classic = vm_string_equal_ascii(type, "application/javascript");
+
+	/* Succeeded: whether it is one that runs. */
+	return classic;
+}
+
+/*
+ * Whether a custom element definition is asked to build the element of a tag: an HTML element of a hyphenated name, of the
+ * page's own parser, that goes under parent in the page's document and is given a registry.  registry receives the one
+ * it is given when that is a scoped one of the place (NULL: the document's global one).
+ */
+static int
+parser_custom_asked(
+	struct html_parser *p,
+	const struct tb_token *token,
+	int ns,
+	const struct dom_node *parent,
+	struct vm_object **registry)
+{
+	size_t index;
+	int named;
+
+	/* The cheap answers first: the namespace, the parser and the name. */
+	if (ns != DOM_NS_HTML || p->context != NULL || p->document->custom_parsed == NULL)
+		return 0;
+	for (index = 0; index < token->raw->name.length; index++) {
+		if (token->raw->name.data[index] == '-')
+			break;
+	}
+	if (index == token->raw->name.length)
+		return 0;
+
+	/* A template's contents are of another document. */
+	if (parent->document != p->document)
+		return 0;
+
+	/* The null registry of the place, or of the tag, has no definition. */
+	*registry = NULL;
+	if ((parent->flags & DOM_NODE_REGISTRY_OWN) != 0U) {
+		*registry = dom_registry_of(parent);
+		if (*registry == NULL)
+			return 0;
+	}
+	named = parser_registry_named(token);
+	if (named)
+		return 0;
+
+	/* Succeeded: the definition is asked. */
+	return 1;
+}
+
+/* Tells the custom element the token put in that it is in the tree. */
+static void
+parser_connect_custom(
+	struct vm_cover cover,
+	struct html_parser *p)
+{
+	struct dom_element *element;
+	struct vm_cell *root;
+	int error;
+
+	/* Taken before the call: a nested run (a written one) has its own. */
+	element = p->custom;
+	p->custom = NULL;
+	root = &element->node.cell;
+	error = vm_heap_add_root(p->heap, &root);
+	if (error != 0) {
+		p->failed = 1;
+		return;
+	}
+	error = p->document->custom_parsed(cover, p->document, DOM_CUSTOM_PARSE_CONNECT, NULL, NULL, &element);
+	if (error != 0)
+		p->failed = 1;
+	vm_heap_remove_root(p->heap, &root);
+}
+
+/* Runs a script with its insertion point and restores the enclosing writer's. */
+static void
+parser_run_script(
+	struct vm_cover cover,
+	struct html_parser *p,
+	struct dom_element *script)
+{
+	struct vm_cell *root;
+	size_t previous_point;
+	size_t previous_length;
+	int connected;
+	int kept;
+	int error;
+
+	/* A parser without script execution needs no insertion scope. */
+	if (p->script_hook == NULL) {
+		error = parser_keep_script_text(p, script);
+		if (error != 0)
+			p->failed = 1;
+		return;
+	}
+
+	/* A script outside the document's tree (in a template's contents, or under a removed node) is left for a later insertion. */
+	connected = parser_script_connected(p, script);
+	if (!connected) {
+		script->node.flags &= ~(uint32_t)DOM_NODE_PARSER_CREATED;
+		error = parser_keep_script_text(p, script);
+		if (error != 0)
+			p->failed = 1;
+		return;
+	}
+
+	/* The script's run may take the element away, and its text is looked at afterwards. */
+	kept = p->document->script_texts_kept;
+	root = &script->node.cell;
+	if (kept) {
+		error = vm_heap_add_root(p->heap, &root);
+		if (error != 0) {
+			p->failed = 1;
+			return;
+		}
+	}
+
+	/* Publishes the point immediately after this script's end tag. */
+	previous_point = p->insertion_point;
+	previous_length = p->input.units.length;
+	p->insertion_point = p->input.position;
+	error = p->script_hook(cover, p->script_context, script, p->script_line, p->script_column);
+	if (error != 0)
+		p->failed = 1;
+
+	/* A script the hook did not start keeps its text. */
+	if (kept) {
+		error = parser_keep_script_text(p, script);
+		if (error != 0)
+			p->failed = 1;
+		vm_heap_remove_root(p->heap, &root);
+	}
+
+	/* Nested text shifted the outer script's still-unread boundary. */
+	if (previous_point != (size_t)-1 && !p->failed)
+		previous_point += p->input.units.length - previous_length;
+
+	/* The outer writer, or normal source parser, owns the input again. */
+	p->insertion_point = previous_point;
+}
+
+/* Keeps the text of a script the parser leaves unstarted, which a document requiring trusted values then does not judge (0 or ENOMEM). */
+static int
+parser_keep_script_text(
+	struct html_parser *p,
+	struct dom_element *script)
+{
+	const struct dom_character_data *data;
+	const struct dom_node *child;
+	struct wb_units units;
+	struct vm_string *text;
+	int error;
+
+	/* Only a document that requires trusted values keeps one, and only for a script that has not started. */
+	if (!p->document->script_texts_kept)
+		return 0;
+	if ((script->node.flags & DOM_NODE_SCRIPT_STARTED) != 0U)
+		return 0;
+
+	/* The text of the script's children. */
+	wb_units_init(&units);
+	error = 0;
+	for (child = script->node.first_child; error == 0 && child != NULL; child = child->next) {
+		if (child->type != DOM_TEXT && child->type != DOM_CDATA_SECTION)
+			continue;
+		data = (const struct dom_character_data *)child;
+		error = wb_units_append(&units, data->data.data, data->data.length);
+	}
+	if (error != 0) {
+		wb_units_release(&units);
+		return error;
+	}
+
+	/* A string that never moves, which the element holds. */
+	text = vm_string_fixed_units(p->heap, units.data, units.length);
+	wb_units_release(&units);
+	if (text == NULL)
+		return ENOMEM;
+	script->script_text = text;
+	dom_node_barrier(&script->node, text);
+
+	/* Succeeded: the element keeps its text. */
 	return 0;
 }
 
@@ -2917,21 +3542,71 @@ parser_insertion_parent(
 	return parent;
 }
 
-/* Reports the document of the appropriate place for inserting a node (the intended parent's). */
-struct dom_document *
-tb_intended_document(
+/* Reports the appropriate place for inserting a node (the intended parent); the document when there is none. */
+struct dom_node *
+tb_intended_parent(
 	struct html_parser *p)
 {
 	struct dom_node *parent;
 	struct dom_node *before;
 
-	/* Resolves the intended parent without depth lifting to pick the owner document. */
+	/* Resolves the intended parent without depth lifting. */
 	parent = parser_insertion_parent(p, NULL, 0, &before);
 	if (parent == NULL)
-		return p->document;
+		return &p->document->node;
 
-	/* Reports the intended parent's document. */
+	/* Succeeded: the intended parent. */
+	return parent;
+}
+
+/* Reports the document of the appropriate place for inserting a node (the intended parent's). */
+struct dom_document *
+tb_intended_document(
+	struct html_parser *p)
+{
+	const struct dom_node *parent;
+
+	/* The intended parent picks the owner document. */
+	parent = tb_intended_parent(p);
 	return parent->document;
+}
+
+/*
+ * Gives an element the parser made the custom element registry of parent, the
+ * node it is built under; one of a tag with the customelementregistry
+ * attribute (token, NULL for a tag the parser made itself) has the null one.
+ */
+void
+tb_element_registry(
+	struct dom_element *element,
+	const struct dom_node *parent,
+	const struct tb_token *token)
+{
+	int named;
+
+	/* Only an HTML element's tag is looked at for the attribute. */
+	named = 0;
+	if (token != NULL && element->ns == DOM_NS_HTML)
+		named = parser_registry_named(token);
+
+	/* The registry of the place, unless the attribute names the null one. */
+	dom_registry_parsed(element, parent, named);
+}
+
+/* Whether a tag has the customelementregistry attribute, which gives its element the null custom element registry. */
+static int
+parser_registry_named(
+	const struct tb_token *token)
+{
+	const struct html_token_attribute *attribute;
+
+	/* A tag without attributes is the common case. */
+	if (token->raw == NULL || token->raw->attribute_count == 0)
+		return 0;
+
+	/* Looks for the attribute. */
+	attribute = tb_token_attribute(token, "customelementregistry");
+	return attribute != NULL;
 }
 
 /* Redirects an insertion into a template to the template's contents. */
@@ -2952,6 +3627,45 @@ parser_template_contents(
 
 	/* Anything else takes the node itself. */
 	return parent;
+}
+
+/* Notifies the host when a document-level HTML/SVG <style> closes or a policy-governed <link> is inserted. */
+static void
+parser_style_closed(
+	struct html_parser *p,
+	struct dom_element *element)
+{
+	int is_style;
+	int is_link;
+	int connected;
+	int error;
+
+	/* Only whole-document parses of untrusted markup notify on <style> close or governed <link> insert. */
+	if (p->style_hook == NULL || p->own_markup || p->context != NULL || element == NULL)
+		return;
+
+	/* Checks whether the popped element is an HTML/SVG <style> or a policy-governed HTML <link>. */
+	is_style = 0;
+	is_link = 0;
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_STYLE) {
+		is_style = 1;
+	} else if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_STYLE) {
+		is_style = vm_string_equal_ascii(element->local_name, "style");
+	} else if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_LINK && p->document->style_elem_governed) {
+		is_link = 1;
+	}
+	if (!is_style && !is_link)
+		return;
+
+	/* Skips elements inside templates or detached by an earlier script. */
+	connected = parser_script_connected(p, element);
+	if (!connected)
+		return;
+
+	/* Runs the host's style-block or link-judgment hook (never runs user script). */
+	error = p->style_hook(p->style_context, element);
+	if (error != 0)
+		parser_nomem(p);
 }
 
 /* Empties the stack of open elements and zeroes its per-tag counts. */
@@ -3053,11 +3767,15 @@ parser_insert_formatting(
 	entries[index] = entry;
 }
 
-/* Creates a new element like an existing one (for the token it was created for). */
+/*
+ * Creates a new element like an existing one (for the token it was created for), built under parent, whose custom
+ * element registry it takes (NULL: the caller gives it once it is in).
+ */
 static struct dom_element *
 parser_clone_element(
 	struct html_parser *p,
-	const struct dom_element *element)
+	const struct dom_element *element,
+	const struct dom_node *parent)
 {
 	struct dom_element *clone;
 	struct vm_cell *clone_root;
@@ -3072,6 +3790,8 @@ parser_clone_element(
 	}
 	if (p->context == NULL)
 		clone->node.flags |= DOM_NODE_PARSER_CREATED;
+	if (parent != NULL)
+		dom_registry_parsed(clone, parent, (element->node.flags & DOM_NODE_REGISTRY_KEEP) != 0U);
 
 	/* The clone is detached while its attributes are copied and the policy is asked. */
 	clone_root = &clone->node.cell;
@@ -3193,6 +3913,7 @@ parser_script_connected(
 /* Inserts a node under parent before a sibling, refusing to create an ancestor cycle. */
 static void
 parser_insert_before(
+	struct html_parser *p,
 	struct dom_node *parent,
 	struct dom_node *node,
 	struct dom_node *before)
@@ -3212,6 +3933,53 @@ parser_insert_before(
 		}
 	}
 
-	/* Inserts the node into parent. */
+	/* A node that has a parent leaves it first. */
+	tb_detach(p, node);
+
+	/* Inserts the node into parent, and the observers hear of it with the siblings it got. */
 	dom_insert_before(parent, node, before);
+	if (node->parent == parent)
+		parser_tell_children(p, parent, node, 0, node->previous, node->next);
+}
+
+/*
+ * Tells the document of a node the page's parser put into or took out of a parent (struct dom_document
+ * children_parsed); a fragment's parser and a node of another document, a template's contents, tell nothing.
+ */
+static void
+parser_tell_children(
+	struct html_parser *p,
+	struct dom_node *parent,
+	struct dom_node *node,
+	int removed,
+	struct dom_node *previous,
+	struct dom_node *next)
+{
+	struct vm_cell *roots[2];
+	size_t registered;
+	int status;
+
+	/* Only the page's own tree is watched. */
+	if (p->context != NULL || parent->document != p->document || p->document->children_parsed == NULL)
+		return;
+
+	/* A node the parser took out may be held by nothing else while the records are made. */
+	roots[0] = &parent->cell;
+	roots[1] = &node->cell;
+	status = 0;
+	for (registered = 0; registered < 2U; registered++) {
+		status = vm_heap_add_root(p->heap, &roots[registered]);
+		if (status != 0)
+			break;
+	}
+
+	/* The records are queued; no script runs here. */
+	if (status == 0)
+		status = p->document->children_parsed(p->document, parent, node, removed, previous, next);
+	while (registered != 0U) {
+		registered--;
+		vm_heap_remove_root(p->heap, &roots[registered]);
+	}
+	if (status != 0)
+		parser_nomem(p);
 }

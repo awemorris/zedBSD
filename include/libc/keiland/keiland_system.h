@@ -20,6 +20,7 @@ extern "C" {
 #endif
 
 struct wl_display;
+struct kl_window;
 
 /*
  * The desktop's system for applications: the network, the sound, the power
@@ -110,6 +111,7 @@ struct wl_display;
 #define KL_SYSTEM_HAS_PHONE_SYNC	0x100000U	/* kl_system_phone_listen, _link, _watch_link, _link_set, _sync, _page_end, _send_text, _mark_read, kl_system_take_phone_item (KL_VERSION 79) */
 #define KL_SYSTEM_HAS_PHONE_CONTACTS	0x200000U	/* kl_system_phone_sync of KL_PHONE_CONTACTS and KL_PHONE_CALLS, kl_phone_link's contacts and record (KL_VERSION 80) */
 #define KL_SYSTEM_HAS_PHONE_HF		0x800000U	/* kl_system_phone_calls, _hf and _control, the paired phone's calls (KL_VERSION 87) */
+#define KL_SYSTEM_HAS_SIGN_IN		0x1000000U	/* kl_system_account_pin_state and _change (KL_VERSION 142) */
 
 /* What a kl_system_dispatch found changed. */
 #define KL_SYSTEM_CHANGED_NETWORK	0x1U	/* the network's state */
@@ -515,9 +517,9 @@ int kl_system_take_mail_event(struct kl_system *system, struct kl_mail_event *ev
  * KL_VERSION 65: whether the user lets this reader hear the arrivals now,
  * told after its listen is taken and whenever the setting changes (each a
  * KL_SYSTEM_CHANGED_MAIL): 1 allowed, 0 not, -1 not told yet.  Since then
- * only the mail program (its windows' app_id "mailer") is heard by
- * kl_system_mail_arrived; another program's is refused (EINVAL as the
- * request's result).
+ * only the mail program is heard by kl_system_mail_arrived: the mail daemon
+ * the compositor started, or a program whose windows have the app_id
+ * "mailer"; another program's is refused (EINVAL as the request's result).
  */
 int kl_system_mail_allowed(const struct kl_system *system);
 
@@ -985,9 +987,10 @@ int kl_system_displays_set_rotation(struct kl_system *system, const char *key, u
  * running, the trial, the way back running), the time left to keep it (ms,
  * counted down from when it was told), and why its mode cannot be chosen
  * now (KL_DISPLAY_RESOLUTION_WHY_*: it offers one mode, another display is
- * shown beside it, a game is shown, it is not the display the desktop is
- * on; 0 when it can); it returns 0, ENODEV for a key not in the snapshot,
- * or ENOTSUP from a compositor before them.
+ * shown beside it, a game is shown, it has no desktop of its own now: it
+ * is neither the display the desktop is on nor one of the extended mode's
+ * others, which change on their own; 0 when it can); it returns 0, ENODEV
+ * for a key not in the snapshot, or ENOTSUP from a compositor before them.
  *
  * kl_system_displays_set_resolution shows one of the modes offered at once
  * (refresh_mhz 0: the refresh shown now, else the fastest of that size) as
@@ -1017,7 +1020,7 @@ int kl_system_displays_set_rotation(struct kl_system *system, const char *key, u
 #define KL_DISPLAY_RESOLUTION_WHY_FIXED		0x1U	/* the display offers one mode */
 #define KL_DISPLAY_RESOLUTION_WHY_ALONE		0x2U	/* another display is shown beside it */
 #define KL_DISPLAY_RESOLUTION_WHY_GAME		0x4U	/* a game is shown */
-#define KL_DISPLAY_RESOLUTION_WHY_ANCHOR	0x8U	/* it is not the display the desktop is on */
+#define KL_DISPLAY_RESOLUTION_WHY_ANCHOR	0x8U	/* it has no desktop of its own now */
 struct kl_display_mode {
 	uint32_t width;
 	uint32_t height;
@@ -1085,32 +1088,43 @@ int kl_system_displays_set_scale(struct kl_system *system, const char *key, unsi
 /*
  * What Settings reads of the computer (KL_VERSION 69): the system's names
  * (About), the file systems' sizes (Storage), the people's accounts and the
- * program's own (Users), and the login screen's language (Languages).  The
- * compositor reads them when asked, on a thread of its own, and answers the
- * parts asked.
+ * program's own (Users), the login screen's language (Languages), the
+ * mounted file systems (KL_VERSION 71), and (KL_VERSION 135) the system's
+ * time zone (Date & Time) and installed release tag and whether the system
+ * runs from install media (Updates and Welcome).  The compositor reads them
+ * when asked, on a thread of its own, and answers the parts asked.
  *
  * kl_system_machine_query asks for the KL_MACHINE_* parts; it returns 0
  * when asked (a request number, as every request), ENOTSUP without
- * KL_SYSTEM_HAS_MACHINE, or EINVAL.  The answer is a result
- * (kl_system_take_result): 0 when the parts came, EBUSY when too many
- * queries wait, ENODEV when the program's queue had no room for the whole
- * answer, EINVAL or EIO; a part that came is a KL_SYSTEM_CHANGED_MACHINE
- * before the result, and its serial (kl_system_machine_serial) grows by
- * one, so that a program copies only the parts that changed.  A part never
- * answered is not known (kl_system_machine_known): kl_system_machine_about
- * and kl_system_machine_login_language then answer ENOENT, and the lists
- * copy none.  The lists are whole: each answer replaces the last.  A user
- * is a person's account (KL_MACHINE_USER_PERSON: a user ID from 1000 and a
- * shell to log in with), the program's own (KL_MACHINE_USER_SELF, the only
- * one with its home), or both, with whether it is an administrator and may
+ * KL_SYSTEM_HAS_MACHINE (or when the compositor is older than a requested
+ * part), or EINVAL.  The answer is a result (kl_system_take_result): 0 when
+ * the parts came, EBUSY when too many queries wait, ENODEV when the
+ * program's queue had no room for the whole answer, EINVAL or EIO; a part
+ * that came is a KL_SYSTEM_CHANGED_MACHINE before the result, and its
+ * serial (kl_system_machine_serial) grows by one, so that a program copies
+ * only the parts that changed.  A part never answered is not known
+ * (kl_system_machine_known): kl_system_machine_about,
+ * kl_system_machine_login_language, kl_system_machine_time_zone and
+ * kl_system_machine_install then answer ENOENT, and the lists copy none.
+ * kl_system_machine_time_zone returns ERANGE when the name does not fit
+ * size.  The lists are whole: each answer replaces the last.  A user is a
+ * person's account (KL_MACHINE_USER_PERSON: a user ID from 1000 and a shell
+ * to log in with), the program's own (KL_MACHINE_USER_SELF, the only one
+ * with its home), or both, with whether it is an administrator and may
  * control Wi-Fi.  The login language is "en", "ja", or "" when it is not
- * set.
+ * set.  The time zone is an Olson name, or "" when none is set.  install's
+ * release is the installed release tag ("" when none is known) and flags has
+ * KL_MACHINE_INSTALL_MEDIUM when running from install media.
  */
 #define KL_MACHINE_ABOUT		0x1U
 #define KL_MACHINE_FILESYSTEMS		0x2U
 #define KL_MACHINE_USERS		0x4U
 #define KL_MACHINE_LOGIN_LANGUAGE	0x8U
 #define KL_MACHINE_MOUNTS		0x10U	/* KL_VERSION 71: ENOTSUP from a compositor without it */
+#define KL_MACHINE_TIME_ZONE		0x20U	/* KL_VERSION 135: ENOTSUP from a compositor without it */
+#define KL_MACHINE_INSTALL		0x40U	/* KL_VERSION 135: ENOTSUP from a compositor without it */
+#define KL_MACHINE_TIME_ZONE_MAX	65U	/* with the NUL */
+#define KL_MACHINE_INSTALL_MEDIUM	0x1U	/* runs from the medium a system is installed from */
 #define KL_MACHINE_USER_PERSON		0x1U
 #define KL_MACHINE_USER_SELF		0x2U
 #define KL_MACHINE_USER_ADMIN		0x4U
@@ -1151,6 +1165,12 @@ struct kl_machine_mount {
 	char type[32];
 };
 
+/* The installed release tag (empty when none is known) and KL_MACHINE_INSTALL_* flags (KL_VERSION 135). */
+struct kl_machine_install {
+	char release[128];
+	unsigned flags;
+};
+
 int kl_system_machine_query(struct kl_system *system, unsigned what, uint32_t *request);
 unsigned kl_system_machine_known(const struct kl_system *system);
 uint32_t kl_system_machine_serial(const struct kl_system *system, unsigned part);
@@ -1159,6 +1179,8 @@ size_t kl_system_machine_filesystems(const struct kl_system *system, struct kl_m
 size_t kl_system_machine_users(const struct kl_system *system, struct kl_machine_user *list, size_t capacity);
 int kl_system_machine_login_language(const struct kl_system *system, char *code, size_t size);
 size_t kl_system_machine_mounts(const struct kl_system *system, struct kl_machine_mount *list, size_t capacity);
+int kl_system_machine_time_zone(const struct kl_system *system, char *name, size_t size);
+int kl_system_machine_install(const struct kl_system *system, struct kl_machine_install *install);
 
 /*
  * KL_VERSION 72: Bluetooth, which the compositor keeps (a pairing's questions
@@ -1391,7 +1413,7 @@ int kl_system_account_set_password(struct kl_system *system, const char *current
  * Asks for an administrator's change of the people's accounts (KL_VERSION 31;
  * docs/architecture/security.md): password is the caller's own, operation the
  * request's lines after it, each ended by a line end
- * ("add\nNAME\nDISPLAY\nPASSWORD\nadmin|user\n", "remove\nNAME\n
+ * ("add\nNAME\nDISPLAY\nPASSWORD\nPIN\nadmin|user\n", "remove\nNAME\n
  * keep-home|remove-home\n", "reset-password\nNAME\nPASSWORD\n",
  * "group-add\nNAME\nwheel|network\n", "group-remove\n..."), answered by a
  * result (kl_system_take_result): 0, EPERM when the caller is not an
@@ -1526,6 +1548,40 @@ int kl_system_account_set_key_options(struct kl_system *system, const char *pass
 #define KL_SYSTEM_METHODS_ALL		0x7U
 int kl_system_account_methods(const struct kl_system *system, unsigned *methods);
 int kl_system_account_set_methods(struct kl_system *system, const char *password, unsigned methods, uint32_t *request);
+
+/* What kl_system_account_change changes (KL_VERSION 142). */
+#define KL_ACCOUNT_CHANGE_SET_PIN		1U	/* a PIN, new or in place of the one there */
+#define KL_ACCOUNT_CHANGE_SET_SECURE_PIN	2U	/* a Secure PIN, kept by the security chip */
+#define KL_ACCOUNT_CHANGE_RENEW_SECURE_PIN	3U	/* the same, in place of one another chip made */
+
+/* The PIN of the desktop's user, as kl_system_account_pin_state tells it. */
+#define KL_ACCOUNT_PIN_NONE	0U
+#define KL_ACCOUNT_PIN_SET	1U
+#define KL_ACCOUNT_PIN_SECURE	2U
+#define KL_ACCOUNT_PIN_AGAIN	3U	/* a Secure PIN whose chip was reset or replaced */
+
+/*
+ * Copies the state of the user's PIN (KL_ACCOUNT_PIN_*), whether the
+ * computer can hold a Secure PIN (1), and whether the user has a password
+ * (1), as the desktop last told them (KL_VERSION 142;
+ * KL_SYSTEM_CHANGED_ENROLLED says they changed).  Returns 0, EAGAIN before
+ * the desktop told them, ENOTSUP without KL_SYSTEM_HAS_SIGN_IN, or EINVAL.
+ */
+int kl_system_account_pin_state(const struct kl_system *system, unsigned *state, int *secure, int *password);
+
+/*
+ * Asks for a change (KL_ACCOUNT_CHANGE_*) of the PIN the desktop's user
+ * signs in with (KL_VERSION 142).  The system decides whether the person has
+ * to confirm who they are, and asks for everything secret in a dialog of its
+ * own: no program is given a secret, nor gives one here.  window is the one
+ * the person used; it has the keyboard.  Answered by a result
+ * (kl_system_take_result): 0 when it was changed; ECANCELED when the person
+ * did not go on; EPERM for a refusal, its word through
+ * kl_system_account_refusal; EBUSY while another change or a dialog is under
+ * way, or the screen is locked; EINVAL; ENOTSUP; EIO when it failed.
+ * Returns 0 when asked, ENOTSUP without KL_SYSTEM_HAS_SIGN_IN, or EINVAL.
+ */
+int kl_system_account_change(struct kl_system *system, struct kl_window *window, uint32_t what, uint32_t *request);
 
 /*
  * Copies the word of a refused kl_system_account_administer request

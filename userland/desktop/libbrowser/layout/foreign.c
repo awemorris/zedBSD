@@ -34,12 +34,16 @@
 #include "svg/svg-values.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
 /* How deep the groups of an svg are walked, and how many elements one svg's walk looks at. */
 #define FOREIGN_DEPTH_MAX	64
 #define FOREIGN_VISITS_MAX	20000
+
+/* The furthest a filter of a covered foreignObject reaches out of its box (CSS pixels) as its cover spans it. */
+#define LAYOUT_COVER_REACH	1024.0f
 
 /* What the walk carries. */
 struct foreign_run {
@@ -450,6 +454,57 @@ layout_url_names_fragment(
 
 	/* Succeeded: no fragment. */
 	return 0;
+}
+
+/*
+ * Gives how far the blur() and drop-shadow() of a covered foreignObject's box
+ * reach out of its border box (CSS pixels: left, top, right, bottom), each
+ * kept within LAYOUT_COVER_REACH.  Its cover covers that much around the box,
+ * so a shadow that leaves the box is masked as the svg masks it and not cut.
+ */
+void
+layout_svg_cover_reach(
+	const struct layout_box *box,
+	float reach[4])
+{
+	const struct css_filter *filter;
+	float spread;
+	float shift_x;
+	float shift_y;
+	int index;
+	int side;
+
+	/* Each filter that spreads what it draws adds its own reach. */
+	memset(reach, 0, 4U * sizeof(*reach));
+	for (index = 0; index < box->style->filter_count && box->style->filters != NULL; index++) {
+		filter = &box->style->filters[index];
+		shift_x = 0.0f;
+		shift_y = 0.0f;
+		if (filter->kind == CSS_FILTER_BLUR) {
+			spread = 3.0f * filter->amount;
+		} else if (filter->kind == CSS_FILTER_DROP_SHADOW) {
+			spread = 3.0f * filter->blur;
+			shift_x = filter->dx;
+			shift_y = filter->dy;
+		} else {
+			continue;
+		}
+		if (spread - shift_x > 0.0f)
+			reach[CSS_LEFT] += spread - shift_x;
+		if (spread - shift_y > 0.0f)
+			reach[CSS_TOP] += spread - shift_y;
+		if (spread + shift_x > 0.0f)
+			reach[CSS_RIGHT] += spread + shift_x;
+		if (spread + shift_y > 0.0f)
+			reach[CSS_BOTTOM] += spread + shift_y;
+	}
+
+	/* A reach past the limit (or not a number) stops there. */
+	for (side = 0; side < 4; side++) {
+		if (!(reach[side] < LAYOUT_COVER_REACH))
+			reach[side] = LAYOUT_COVER_REACH;
+		reach[side] = ceilf(reach[side]);
+	}
 }
 
 /*

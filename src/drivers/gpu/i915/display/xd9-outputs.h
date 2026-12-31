@@ -23,6 +23,8 @@
 
 #include <stdint.h>
 
+#include <drivers/gpu/display/modes.h>
+
 #include "display-internal.h"
 #include "xd-dbuf.h"
 #include "xd-ddi.h"
@@ -60,9 +62,10 @@ struct i915_xd9_panel {
 /*
  * One external DDI: whether a sink is attached, its kind (0 for none,
  * I915_XD9_OUTPUT_DP or I915_XD9_OUTPUT_HDMI) and the generation of its
- * attachment; its EDID and the mode chosen from it; a DisplayPort sink's
- * port (with its capabilities) and link limits; and whether it is lit,
- * with what.
+ * attachment; its EDID, the mode it is shown in and the modes it can be
+ * shown in (the default first; a count of 0 means the one mode only); a
+ * DisplayPort sink's port (with its capabilities) and link limits; and
+ * whether it is lit, with what.
  */
 struct i915_xd9_ext {
 	unsigned ddi;
@@ -72,6 +75,7 @@ struct i915_xd9_ext {
 	uint8_t edid[I915_XD9_OUTPUT_EDID_BYTES];
 	unsigned edid_bytes;
 	struct i915_display_mode mode;
+	struct gpu_mode_list modes;
 	struct i915_xd9_dp_port dp;
 	uint32_t sink_max_khz;
 	unsigned sink_lanes;

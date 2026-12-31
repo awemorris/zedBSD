@@ -96,12 +96,28 @@ enum {
 	ENVIRONMENT_ENTRY_NAVIGATION,
 	ENVIRONMENT_ENTRY_MEASURE,
 	ENVIRONMENT_ENTRY_VISIBILITY,
-	ENVIRONMENT_ENTRY_PAINT
+	ENVIRONMENT_ENTRY_PAINT,
+	ENVIRONMENT_ENTRY_EVENT,
+	ENVIRONMENT_ENTRY_FIRST_INPUT
 };
 
 /* The kinds of entry a member reads (environment_mark_of), a bit (1 << ENVIRONMENT_ENTRY_*) each: every kind, and those that tell of a fetch. */
 #define ENVIRONMENT_ENTRIES_ALL		(-1)
 #define ENVIRONMENT_ENTRIES_FETCHED	((1 << ENVIRONMENT_ENTRY_RESOURCE) | (1 << ENVIRONMENT_ENTRY_NAVIGATION))
+#define ENVIRONMENT_ENTRIES_TIMED	((1 << ENVIRONMENT_ENTRY_EVENT) | (1 << ENVIRONMENT_ENTRY_FIRST_INPUT))
+
+/*
+ * Event Timing: an entry of an event is told to an observer when it lasted at least the observer's threshold (104 ms unless it asks,
+ * never less than 16) and is kept for later observers when it lasted 104 ms (150 entries at most).  Durations are told in steps
+ * of 8 ms.  A window holds 256 events that wait for its next rendering update; one of a move over elements whose listeners ran
+ * for less than 96 ms waits only when an observer of events is there.
+ */
+#define ENVIRONMENT_EVENT_THRESHOLD	104.0
+#define ENVIRONMENT_EVENT_MINIMUM	16.0
+#define ENVIRONMENT_EVENT_BUFFER	150U
+#define ENVIRONMENT_EVENT_WAITING	256U
+#define ENVIRONMENT_EVENT_HOVER		96.0
+#define ENVIRONMENT_EVENT_GRAIN		8.0
 
 /* The default size of the resource timing buffer. */
 #define ENVIRONMENT_RESOURCE_LIMIT 250U
@@ -153,9 +169,30 @@ struct environment_visibility {
 	int hidden;
 };
 
+/*
+ * A trusted event of a counted type that waits for the window's next rendering update to become an entry: its type (the
+ * number among the counted ones), its times on the window's clock and the target the document saw.  A pointerdown also
+ * waits while held, its serial, is not 0 (its interaction is not known); presented is the time of the update it was
+ * shown in, 0 before.
+ */
+struct environment_event_record {
+	int type;
+	int cancelable;
+	double start;
+	double processing_start;
+	double processing_end;
+	vm_value target;
+	uint64_t interaction;
+	uint32_t held;
+	double presented;
+};
+
 /* A performance wrapper owns this managed buffer; its entries retain no native Window pointer. */
 struct environment_timeline {
 	struct vm_cell cell;
+#if VM_HEAP_NEW
+	vm_value native_object;
+#endif
 	struct wb_vector entries;
 	/* The anchor of the window the timeline measures. */
 	struct vm_object *owner_global;
@@ -182,11 +219,25 @@ struct environment_timeline {
 	struct vm_object *navigation_record;
 	/* performance.eventCounts (NULL until a page reads it). */
 	struct vm_object *event_counts_record;
+	/* Event Timing: the events that wait (struct environment_event_record), the entries kept for later observers, and whether the first input has its entry. */
+	struct wb_vector event_records;
+	struct wb_vector event_buffer;
+	int first_input_made;
 };
+
+#if VM_HEAP_NEW
+_Static_assert(offsetof(struct environment_timeline, cell) == offsetof(struct vm_native, cell),
+	"environment_timeline cell matches struct vm_native");
+_Static_assert(offsetof(struct environment_timeline, native_object) == offsetof(struct vm_native, object),
+	"environment_timeline native_object matches struct vm_native");
+#endif
 
 /* A saved mark independently retains its immutable name, primitive detail and original timestamp. */
 struct environment_mark {
 	struct vm_cell cell;
+#if VM_HEAP_NEW
+	vm_value native_object;
+#endif
 	struct vm_string *name;
 	vm_value detail;
 	double start;
@@ -205,7 +256,19 @@ struct environment_mark {
 	int status;
 	int cached;
 	int blocking;
+	/* The times, cancelability and interaction of an event or first-input entry, whose detail is the event's target. */
+	double processing_start;
+	double processing_end;
+	int cancelable;
+	uint64_t interaction;
 };
+
+#if VM_HEAP_NEW
+_Static_assert(offsetof(struct environment_mark, cell) == offsetof(struct vm_native, cell),
+	"environment_mark cell matches struct vm_native");
+_Static_assert(offsetof(struct environment_mark, native_object) == offsetof(struct vm_native, object),
+	"environment_mark native_object matches struct vm_native");
+#endif
 
 /*
  * A genuine observer owns callback and pending mark references through its independently collectible wrapper.
@@ -213,6 +276,9 @@ struct environment_mark {
  */
 struct environment_performance_observer {
 	struct vm_cell cell;
+#if VM_HEAP_NEW
+	vm_value native_object;
+#endif
 	struct environment_timeline *timeline;
 	struct vm_object *wrapper;
 	vm_value callback;
@@ -222,14 +288,33 @@ struct environment_performance_observer {
 	int dropped_required;
 	/* The kinds of entry it observes, a bit (1 << ENVIRONMENT_ENTRY_*) each. */
 	int types;
+	/* The shortest duration of an event entry it is told of, in milliseconds. */
+	double event_threshold;
 	struct vm_realm *incumbent;
 };
+
+#if VM_HEAP_NEW
+_Static_assert(offsetof(struct environment_performance_observer, cell) == offsetof(struct vm_native, cell),
+	"environment_performance_observer cell matches struct vm_native");
+_Static_assert(offsetof(struct environment_performance_observer, native_object) == offsetof(struct vm_native, object),
+	"environment_performance_observer native_object matches struct vm_native");
+#endif
 
 /* A delivered EntryList owns detached actual mark identities independently of its former observer. */
 struct environment_performance_list {
 	struct vm_cell cell;
+#if VM_HEAP_NEW
+	vm_value native_object;
+#endif
 	struct wb_vector entries;
 };
+
+#if VM_HEAP_NEW
+_Static_assert(offsetof(struct environment_performance_list, cell) == offsetof(struct vm_native, cell),
+	"environment_performance_list cell matches struct vm_native");
+_Static_assert(offsetof(struct environment_performance_list, native_object) == offsetof(struct vm_native, object),
+	"environment_performance_list native_object matches struct vm_native");
+#endif
 
 /* The boxes a ResizeObserver can watch. */
 enum {
@@ -254,24 +339,29 @@ struct environment_resize_observation {
  * An IntersectionObserver or ResizeObserver: its callback, its object, which of the two it is (1 or 2), the targets
  * it watches and the entries that wait for their task (or, for a ResizeObserver, for the callback).  An
  * IntersectionObserver keeps watching, and reports a target when the threshold its share of the root has reached
- * changes; a ResizeObserver keeps watching, and reports a target when the size of the box it watches differs from
+ * changes (or, for one that tracks visibility, whether the target is seen); a ResizeObserver keeps watching, and
+ * reports a target when the size of the box it watches differs from
  * the last one reported.  The window lists it while something waits.
  *
- * It does not keep its targets, except while a rendering update serves it: each
+ * It does not keep its targets, except while a rendering update serves it and
+ * until each was reported once (its window keeps those): each
  * target keeps it, and a target the collector is about to free leaves it.  A
  * script's reference to its object, or entries that wait to be delivered, keep
  * it as well.
  *
  * A ResizeObserver's also: what it keeps of each target (environment_resize_observation, parallel to targets).
  *
- * An IntersectionObserver's also: the threshold index each target last reported (int, parallel to targets; -1 before
- * the first), its root (an Element or a Document; VM_VALUE_NULL for the implicit root), the margins of the root and
+ * An IntersectionObserver's also: what it keeps of each target (environment_intersection_state, parallel to targets),
+ * the least time between two looks at a target (delay, milliseconds), whether it tracks visibility, its root (an Element or a Document; VM_VALUE_NULL for the implicit root), the margins of the root and
  * of the scroll containers on the way, and its thresholds (double, ascending).
  *
  * incumbent is the realm of the script that made it (NULL for none), the incumbent while its callback runs.
  */
 struct environment_layout_observer {
 	struct vm_cell cell;
+#if VM_HEAP_NEW
+	vm_value native_object;
+#endif
 	vm_value callback;
 	struct vm_object *wrapper;
 	struct wb_vector targets;
@@ -286,24 +376,60 @@ struct environment_layout_observer {
 	struct bind_margins root_margin;
 	struct bind_margins scroll_margin;
 	struct wb_vector thresholds;
+	double delay;
+	int track_visibility;
 	struct vm_realm *incumbent;
 };
+
+#if VM_HEAP_NEW
+_Static_assert(offsetof(struct environment_layout_observer, cell) == offsetof(struct vm_native, cell),
+	"environment_layout_observer cell matches struct vm_native");
+_Static_assert(offsetof(struct environment_layout_observer, native_object) == offsetof(struct vm_native, object),
+	"environment_layout_observer native_object matches struct vm_native");
+#endif
+
+/*
+ * What an IntersectionObserver keeps of one target: the threshold index it last reported (-1 before the first),
+ * whether it was seen then, and when it was last looked at (or when it began to be watched).
+ */
+struct environment_intersection_state {
+	int level;
+	int visible;
+	double looked;
+};
+
+/* The most targets whose visibility one rendering update looks at; the rest wait for the next. */
+#define ENVIRONMENT_VISIBILITY_MOST 1000U
 
 /* What an IntersectionObserverEntry keeps: its numbers, its target and its three rectangles (DOMRects). */
 struct environment_intersection_entry {
 	struct vm_cell cell;
+#if VM_HEAP_NEW
+	vm_value native_object;
+#endif
 	double time;
 	double ratio;
 	int intersecting;
+	int visible;
 	vm_value target;
 	vm_value root_bounds;
 	vm_value bounding;
 	vm_value intersection;
 };
 
+#if VM_HEAP_NEW
+_Static_assert(offsetof(struct environment_intersection_entry, cell) == offsetof(struct vm_native, cell),
+	"environment_intersection_entry cell matches struct vm_native");
+_Static_assert(offsetof(struct environment_intersection_entry, native_object) == offsetof(struct vm_native, object),
+	"environment_intersection_entry native_object matches struct vm_native");
+#endif
+
 /* What a ResizeObserverEntry keeps: its target, its content rectangle (a DOMRect) and its three size arrays. */
 struct environment_resize_entry {
 	struct vm_cell cell;
+#if VM_HEAP_NEW
+	vm_value native_object;
+#endif
 	vm_value target;
 	vm_value content_rect;
 	vm_value border_box_size;
@@ -311,12 +437,29 @@ struct environment_resize_entry {
 	vm_value device_box_size;
 };
 
+#if VM_HEAP_NEW
+_Static_assert(offsetof(struct environment_resize_entry, cell) == offsetof(struct vm_native, cell),
+	"environment_resize_entry cell matches struct vm_native");
+_Static_assert(offsetof(struct environment_resize_entry, native_object) == offsetof(struct vm_native, object),
+	"environment_resize_entry native_object matches struct vm_native");
+#endif
+
 /* What a ResizeObserverSize keeps: the inline and the block size of a box. */
 struct environment_resize_size {
 	struct vm_cell cell;
+#if VM_HEAP_NEW
+	vm_value native_object;
+#endif
 	double inline_size;
 	double block_size;
 };
+
+#if VM_HEAP_NEW
+_Static_assert(offsetof(struct environment_resize_size, cell) == offsetof(struct vm_native, cell),
+	"environment_resize_size cell matches struct vm_native");
+_Static_assert(offsetof(struct environment_resize_size, native_object) == offsetof(struct vm_native, object),
+	"environment_resize_size native_object matches struct vm_native");
+#endif
 
 /* The sizes of an element's boxes a ResizeObserver reports: inline and block of each box, and the content rectangle. */
 struct environment_resize_sizes {
@@ -324,8 +467,13 @@ struct environment_resize_sizes {
 	double border[2];
 	double device[2];
 	double rect[4];		/* padding-left, padding-top, content width, content height (physical) */
+	/* Whether the element is in skipped content (it is not observed then). */
+	int skipped;
 };
 
+static void environment_source_changed(struct dom_element *element, const struct vm_string *name);
+static int environment_blocking_attribute(struct bind_window *window, const struct dom_element *element, const struct vm_string *name);
+static int environment_value_changed(const struct dom_element *element, const char *name, const struct vm_string *old_value);
 static void environment_layout_observer_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void environment_intersection_entry_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void environment_resize_entry_trace(struct vm_visitor *visitor, struct vm_cell *cell);
@@ -340,28 +488,44 @@ static int environment_intersection_root_get(struct vm_realm *realm, vm_value th
 static int environment_intersection_root_margin_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_intersection_scroll_margin_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_intersection_thresholds_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_intersection_delay_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_intersection_track_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_entry_time_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_entry_root_bounds_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_entry_bounding_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_entry_intersection_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_entry_intersecting_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_entry_visible_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_entry_ratio_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_entry_target_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_intersection_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_visibility_notify(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_resize_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_layout_observe(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_layout_unobserve(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_layout_disconnect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+#if VM_HEAP_NEW
+static void environment_layout_observer_finalize_native(struct vm_heap *heap, struct vm_native *native);
+#else
 static void environment_layout_observer_finalize(struct vm_heap *heap, struct vm_cell *cell);
-static void environment_layout_remove(struct bind_window *window, struct environment_layout_observer *observer, size_t position);
 static void environment_layout_weak_visit(struct vm_heap *heap, struct vm_cell *cell);
 static void environment_layout_weak_clear(struct vm_heap *heap, struct vm_cell *cell);
 static void environment_layout_weak_update(struct vm_heap *heap, struct vm_cell *cell);
+#endif
+static void environment_layout_remove(struct bind_window *window, struct environment_layout_observer *observer, size_t position);
 static int environment_layout_take_records(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static void environment_performance_observer_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+#if VM_HEAP_NEW
+static void environment_performance_observer_finalize_native(struct vm_heap *heap, struct vm_native *native);
+#else
 static void environment_performance_observer_finalize(struct vm_heap *heap, struct vm_cell *cell);
+#endif
 static void environment_performance_list_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+#if VM_HEAP_NEW
+static void environment_performance_list_finalize_native(struct vm_heap *heap, struct vm_native *native);
+#else
 static void environment_performance_list_finalize(struct vm_heap *heap, struct vm_cell *cell);
+#endif
 static int environment_performance_observer_construct(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int environment_performance_observe(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int environment_performance_disconnect(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
@@ -370,7 +534,11 @@ static int environment_performance_list_entries(struct vm_realm *realm, vm_value
 static int environment_performance_list_by_type(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int environment_performance_list_by_name(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static void environment_timeline_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+#if VM_HEAP_NEW
+static void environment_timeline_finalize_native(struct vm_heap *heap, struct vm_native *native);
+#else
 static void environment_timeline_finalize(struct vm_heap *heap, struct vm_cell *cell);
+#endif
 static void environment_mark_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static int environment_mark_construct(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int environment_performance_mark(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
@@ -393,12 +561,14 @@ static int environment_navigator_list(struct vm_realm *realm, vm_value this_valu
 static int environment_navigator_processors(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_navigator_device_memory(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_navigator_java_enabled(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_navigator_pdf_viewer(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_navigator_constant(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_navigator_check(struct vm_realm *realm, vm_value this_value);
 static int environment_performance_now(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_performance_time_origin(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_performance_timing(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int environment_performance_navigation(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int environment_performance_interaction_count(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int environment_performance_event_counts(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int environment_performance_json(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int environment_performance_measure(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
@@ -441,10 +611,10 @@ static const struct environment_part environment_location_parts[] = {
  * attribute is an enumerable accessor that throws for anything but a
  * navigator, and each operation an enumerable method.  The values that never
  * change: cookies are kept, the network is taken to be there, nothing drives
- * the browser, there are no touch points and no PDF is shown in a page
+ * the browser and there are no touch points.  Whether a PDF is shown in a page
  * (pdfViewerEnabled, which the prelude reads to decide whether navigator.plugins
- * and navigator.mimeTypes list the PDF viewer).  The table is constant for the
- * life of the program.
+ * and navigator.mimeTypes list the PDF viewer) is what the host says.  The
+ * table is constant for the life of the program.
  */
 static const struct environment_navigator_member environment_navigator_members[] = {
 	{ "vendorSub", ENVIRONMENT_NAVIGATOR_TEXT, "", 0.0, NULL },
@@ -466,7 +636,7 @@ static const struct environment_navigator_member environment_navigator_members[]
 	{ "webdriver", ENVIRONMENT_NAVIGATOR_FLAG, NULL, 0.0, NULL },
 	{ "plugins", ENVIRONMENT_NAVIGATOR_HOST, NULL, 0.0, environment_navigator_list },
 	{ "mimeTypes", ENVIRONMENT_NAVIGATOR_HOST, NULL, 0.0, environment_navigator_list },
-	{ "pdfViewerEnabled", ENVIRONMENT_NAVIGATOR_FLAG, NULL, 0.0, NULL },
+	{ "pdfViewerEnabled", ENVIRONMENT_NAVIGATOR_HOST, NULL, 0.0, environment_navigator_pdf_viewer },
 	{ "javaEnabled", ENVIRONMENT_NAVIGATOR_METHOD, NULL, 0.0, environment_navigator_java_enabled },
 	{ NULL, 0, NULL, 0.0, NULL }
 };
@@ -540,6 +710,25 @@ const struct bind_interface bind_screen_interface = {
 	"Screen", BIND_EVENT_TARGET, 0, NULL, NULL, NULL, NULL
 };
 
+#if VM_HEAP_NEW
+/* Observer native bodies retain their actual callback, relevant timeline and pending records until collection. */
+static const struct vm_native_class environment_performance_observer_class = {
+	{ "performance-observer", environment_performance_observer_trace, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
+	NULL,
+	environment_performance_observer_finalize_native,
+	NULL,
+	0U
+};
+
+/* Delivered snapshots retain and release their own detached native mark vector. */
+static const struct vm_native_class environment_performance_list_class = {
+	{ "performance-entry-list", environment_performance_list_trace, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
+	NULL,
+	environment_performance_list_finalize_native,
+	NULL,
+	0U
+};
+#else
 /* Observer payloads retain their actual callback, relevant timeline and pending records until collection. */
 static const struct vm_cell_type environment_performance_observer_type = {
 	"performance-observer", environment_performance_observer_trace, environment_performance_observer_finalize, VM_CELL_FIXED
@@ -549,22 +738,37 @@ static const struct vm_cell_type environment_performance_observer_type = {
 static const struct vm_cell_type environment_performance_list_type = {
 	"performance-entry-list", environment_performance_list_trace, environment_performance_list_finalize, VM_CELL_FIXED
 };
+#endif
 
 /* Only genuine native observer wrappers carry this private operation identity. */
 static const struct vm_native_operations environment_performance_observer_native = {
-	NULL, NULL, NULL, NULL, NULL
+	NULL, NULL, NULL, NULL, NULL, NULL, NULL
 };
 
 /* EntryList identity is independent of mutable JS prototypes and constructor properties. */
 static const struct vm_native_operations environment_performance_list_native = {
-	NULL, NULL, NULL, NULL, NULL
+	NULL, NULL, NULL, NULL, NULL, NULL, NULL
 };
 
 /* Only the window's navigator carries this operation identity, which its members' natives check. */
 static const struct vm_native_operations environment_navigator_native = {
-	NULL, NULL, NULL, NULL, NULL
+	NULL, NULL, NULL, NULL, NULL, NULL, NULL
 };
 
+#if VM_HEAP_NEW
+/*
+ * Layout observers keep their callback through this native body of their
+ * object.  They are never moved: a window's list and watched elements hold
+ * their addresses.
+ */
+static const struct vm_native_class environment_layout_observer_class = {
+	{ "layout-observer", environment_layout_observer_trace, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
+	NULL,
+	environment_layout_observer_finalize_native,
+	NULL,
+	0U
+};
+#else
 /*
  * Layout observers keep their callback through this payload of their object.
  * They are never moved: a window's list and the collection's weak cells hold
@@ -582,20 +786,32 @@ static const struct vm_cell_type environment_layout_observer_type = {
 static const struct vm_weak_type environment_layout_weak_part = {
 	environment_layout_weak_visit, environment_layout_weak_clear, environment_layout_weak_update
 };
+#endif
 
 /* Only the object a layout observer's constructor made carries this operation identity. */
 static const struct vm_native_operations environment_layout_observer_native = {
-	NULL, NULL, NULL, NULL, NULL
+	NULL, NULL, NULL, NULL, NULL, NULL, NULL
 };
 
+#if VM_HEAP_NEW
+/* An entry keeps its target and rectangles through this native body of its object. */
+static const struct vm_native_class environment_intersection_entry_class = {
+	{ "intersection-entry", environment_intersection_entry_trace, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
+	NULL,
+	NULL,
+	NULL,
+	0U
+};
+#else
 /* An entry keeps its target and rectangles through this payload of its object. */
 static const struct vm_cell_type environment_intersection_entry_type = {
 	"intersection-entry", environment_intersection_entry_trace, NULL, VM_CELL_FIXED
 };
+#endif
 
 /* Only the object an observer's update made carries this operation identity. */
 static const struct vm_native_operations environment_intersection_entry_native = {
-	NULL, NULL, NULL, NULL, NULL
+	NULL, NULL, NULL, NULL, NULL, NULL, NULL
 };
 
 /* IntersectionObserver reports a target when the threshold its share of the root has reached changes (and once at first); unobserve and disconnect stop it. */
@@ -613,6 +829,8 @@ static const struct bind_attribute environment_intersection_attributes[] = {
 	{ "rootMargin", environment_intersection_root_margin_get, NULL },
 	{ "scrollMargin", environment_intersection_scroll_margin_get, NULL },
 	{ "thresholds", environment_intersection_thresholds_get, NULL },
+	{ "delay", environment_intersection_delay_get, NULL },
+	{ "trackVisibility", environment_intersection_track_get, NULL },
 	{ NULL, NULL, NULL }
 };
 
@@ -623,11 +841,31 @@ static const struct bind_attribute environment_entry_attributes[] = {
 	{ "boundingClientRect", environment_entry_bounding_get, NULL },
 	{ "intersectionRect", environment_entry_intersection_get, NULL },
 	{ "isIntersecting", environment_entry_intersecting_get, NULL },
+	{ "isVisible", environment_entry_visible_get, NULL },
 	{ "intersectionRatio", environment_entry_ratio_get, NULL },
 	{ "target", environment_entry_target_get, NULL },
 	{ NULL, NULL, NULL }
 };
 
+#if VM_HEAP_NEW
+/* A ResizeObserverEntry keeps its target, its rectangle and its sizes through this native body of its object. */
+static const struct vm_native_class environment_resize_entry_class = {
+	{ "resize-entry", environment_resize_entry_trace, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
+	NULL,
+	NULL,
+	NULL,
+	0U
+};
+
+/* A ResizeObserverSize holds two numbers and no other value. */
+static const struct vm_native_class environment_resize_size_class = {
+	{ "resize-size", NULL, NULL, VM_CELL_NATIVE | VM_CELL_LEAF, NULL, NULL, NULL },
+	NULL,
+	NULL,
+	NULL,
+	0U
+};
+#else
 /* A ResizeObserverEntry keeps its target, its rectangle and its sizes through this payload of its object. */
 static const struct vm_cell_type environment_resize_entry_type = {
 	"resize-entry", environment_resize_entry_trace, NULL, VM_CELL_FIXED
@@ -635,17 +873,18 @@ static const struct vm_cell_type environment_resize_entry_type = {
 
 /* A ResizeObserverSize holds two numbers and no other value. */
 static const struct vm_cell_type environment_resize_size_type = {
-	"resize-size", NULL, NULL, VM_CELL_FIXED
+	"resize-size", NULL, NULL, VM_CELL_FIXED | VM_CELL_LEAF
 };
+#endif
 
 /* Only the object a ResizeObserver's update made carries this operation identity. */
 static const struct vm_native_operations environment_resize_entry_native = {
-	NULL, NULL, NULL, NULL, NULL
+	NULL, NULL, NULL, NULL, NULL, NULL, NULL
 };
 
 /* Only the object a ResizeObserver's update made carries this operation identity. */
 static const struct vm_native_operations environment_resize_size_native = {
-	NULL, NULL, NULL, NULL, NULL
+	NULL, NULL, NULL, NULL, NULL, NULL, NULL
 };
 
 /* The members of a ResizeObserverEntry; only an update of an observer makes one. */
@@ -724,6 +963,25 @@ const struct bind_interface bind_performance_observer_entry_list_interface = {
 	"PerformanceObserverEntryList", BIND_NO_PARENT, 0, NULL, NULL, environment_performance_list_operations, NULL
 };
 
+#if VM_HEAP_NEW
+/* The private timeline's native class traces buffered wrappers and releases native vector storage. */
+static const struct vm_native_class environment_timeline_class = {
+	{ "performance-timeline", environment_timeline_trace, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
+	NULL,
+	environment_timeline_finalize_native,
+	NULL,
+	0U
+};
+
+/* A mark's independently managed native class remains readable after its owner frame retires. */
+static const struct vm_native_class environment_mark_class = {
+	{ "performance-mark", environment_mark_trace, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
+	NULL,
+	NULL,
+	NULL,
+	0U
+};
+#else
 /* The private timeline's type traces buffered wrappers and releases native vector storage. */
 static const struct vm_cell_type environment_timeline_type = {
 	"performance-timeline", environment_timeline_trace, environment_timeline_finalize, VM_CELL_FIXED
@@ -733,89 +991,90 @@ static const struct vm_cell_type environment_timeline_type = {
 static const struct vm_cell_type environment_mark_type = {
 	"performance-mark", environment_mark_trace, NULL, VM_CELL_FIXED
 };
+#endif
 
 /* Distinct private native-operation identities brand ordinary extensible wrappers without virtual properties. */
 static const struct vm_native_operations environment_timeline_native = {
-	NULL, NULL, NULL, NULL, NULL
+	NULL, NULL, NULL, NULL, NULL, NULL, NULL
 };
 
 /* Entry branding cannot be obtained through a mutable JS prototype or constructor property. */
 static const struct vm_native_operations environment_mark_native = {
-	NULL, NULL, NULL, NULL, NULL
+	NULL, NULL, NULL, NULL, NULL, NULL, NULL
 };
 
 /* The brands of performance.timing and performance.navigation, whose state is the timeline of their window. */
 static const struct vm_native_operations environment_timing_record_native = {
-	NULL, NULL, NULL, NULL, NULL
+	NULL, NULL, NULL, NULL, NULL, NULL, NULL
 };
 
 /* performance.navigation's, apart from performance.timing's so that neither passes for the other. */
 static const struct vm_native_operations environment_navigation_record_native = {
-	NULL, NULL, NULL, NULL, NULL
+	NULL, NULL, NULL, NULL, NULL, NULL, NULL
 };
 
 /* performance.eventCounts's brand, whose state is the timeline of its window. */
 static const struct vm_native_operations environment_event_counts_native = {
-	NULL, NULL, NULL, NULL, NULL
+	NULL, NULL, NULL, NULL, NULL, NULL, NULL
 };
 
 /* Getter part order is shared only by native installation and the immutable entry reader. */
 static const char *const environment_entry_parts[] = {
 	"name", "entryType", "startTime", "duration", "detail",
-	"paintTime", "presentationTime"
+	"paintTime", "presentationTime", "navigationId"
 };
 
 /* The members a resource entry adds, in the order toJSON gives them. */
 static const char *const environment_resource_parts[] = {
-	"initiatorType", "nextHopProtocol", "deliveryType", "workerStart", "redirectStart", "redirectEnd",
-	"fetchStart", "domainLookupStart", "domainLookupEnd", "connectStart", "connectEnd", "secureConnectionStart",
-	"requestStart", "responseStart", "responseEnd", "transferSize", "encodedBodySize", "decodedBodySize",
-	"serverTiming", "renderBlockingStatus", "responseStatus", "contentType", "contentEncoding",
-	"finalResponseHeadersStart", "firstInterimResponseStart", "workerRouterEvaluationStart",
-	"workerCacheLookupStart", "workerMatchedSourceType", "workerFinalSourceType", NULL
+	"initiatorType", "deliveryType", "nextHopProtocol", "renderBlockingStatus", "contentType", "contentEncoding",
+	"workerStart", "workerRouterEvaluationStart", "workerCacheLookupStart", "workerMatchedSourceType",
+	"workerFinalSourceType", "redirectStart", "redirectEnd", "fetchStart", "domainLookupStart", "domainLookupEnd",
+	"connectStart", "secureConnectionStart", "connectEnd", "requestStart", "responseStart",
+	"firstInterimResponseStart", "finalResponseHeadersStart", "responseEnd", "transferSize", "encodedBodySize",
+	"decodedBodySize", "responseStatus", "serverTiming", NULL
 };
 
 /* The indexes of environment_resource_parts. */
 enum {
 	ENVIRONMENT_PART_INITIATOR_TYPE,
-	ENVIRONMENT_PART_NEXT_HOP_PROTOCOL,
 	ENVIRONMENT_PART_DELIVERY_TYPE,
+	ENVIRONMENT_PART_NEXT_HOP_PROTOCOL,
+	ENVIRONMENT_PART_RENDER_BLOCKING_STATUS,
+	ENVIRONMENT_PART_CONTENT_TYPE,
+	ENVIRONMENT_PART_CONTENT_ENCODING,
 	ENVIRONMENT_PART_WORKER_START,
+	ENVIRONMENT_PART_WORKER_ROUTER_EVALUATION_START,
+	ENVIRONMENT_PART_WORKER_CACHE_LOOKUP_START,
+	ENVIRONMENT_PART_WORKER_MATCHED_SOURCE_TYPE,
+	ENVIRONMENT_PART_WORKER_FINAL_SOURCE_TYPE,
 	ENVIRONMENT_PART_REDIRECT_START,
 	ENVIRONMENT_PART_REDIRECT_END,
 	ENVIRONMENT_PART_FETCH_START,
 	ENVIRONMENT_PART_DOMAIN_LOOKUP_START,
 	ENVIRONMENT_PART_DOMAIN_LOOKUP_END,
 	ENVIRONMENT_PART_CONNECT_START,
-	ENVIRONMENT_PART_CONNECT_END,
 	ENVIRONMENT_PART_SECURE_CONNECTION_START,
+	ENVIRONMENT_PART_CONNECT_END,
 	ENVIRONMENT_PART_REQUEST_START,
 	ENVIRONMENT_PART_RESPONSE_START,
+	ENVIRONMENT_PART_FIRST_INTERIM_RESPONSE_START,
+	ENVIRONMENT_PART_FINAL_RESPONSE_HEADERS_START,
 	ENVIRONMENT_PART_RESPONSE_END,
 	ENVIRONMENT_PART_TRANSFER_SIZE,
 	ENVIRONMENT_PART_ENCODED_BODY_SIZE,
 	ENVIRONMENT_PART_DECODED_BODY_SIZE,
-	ENVIRONMENT_PART_SERVER_TIMING,
-	ENVIRONMENT_PART_RENDER_BLOCKING_STATUS,
 	ENVIRONMENT_PART_RESPONSE_STATUS,
-	ENVIRONMENT_PART_CONTENT_TYPE,
-	ENVIRONMENT_PART_CONTENT_ENCODING,
-	ENVIRONMENT_PART_FINAL_RESPONSE_HEADERS_START,
-	ENVIRONMENT_PART_FIRST_INTERIM_RESPONSE_START,
-	ENVIRONMENT_PART_WORKER_ROUTER_EVALUATION_START,
-	ENVIRONMENT_PART_WORKER_CACHE_LOOKUP_START,
-	ENVIRONMENT_PART_WORKER_MATCHED_SOURCE_TYPE,
-	ENVIRONMENT_PART_WORKER_FINAL_SOURCE_TYPE
+	ENVIRONMENT_PART_SERVER_TIMING
 };
 
 /* The entryType of each kind of entry, by its ENVIRONMENT_ENTRY_*.  The table is constant for the life of the program. */
 static const char *const environment_entry_types[] = {
-	"mark", "resource", "navigation", "measure", "visibility-state", "paint", NULL
+	"mark", "resource", "navigation", "measure", "visibility-state", "paint", "event", "first-input", NULL
 };
 
 /* What PerformanceObserver.supportedEntryTypes lists, in its order.  The table is constant for the life of the program. */
 static const char *const environment_supported_entry_types[] = {
-	"mark", "measure", "navigation", "paint", "resource", "visibility-state", NULL
+	"event", "first-input", "mark", "measure", "navigation", "paint", "resource", "visibility-state", NULL
 };
 
 /*
@@ -902,6 +1161,7 @@ static const struct bind_attribute environment_performance_attributes[] = {
 	{ "timing", environment_performance_timing, NULL },
 	{ "navigation", environment_performance_navigation, NULL },
 	{ "eventCounts", environment_performance_event_counts, NULL },
+	{ "interactionCount", environment_performance_interaction_count, NULL },
 	{ NULL, NULL, NULL }
 };
 
@@ -949,11 +1209,24 @@ const struct bind_interface bind_location_interface = {
 };
 
 /* Helpers not referenced by constant initializers follow the file-scope tables. */
+static size_t environment_layout_find(const struct environment_layout_observer *observer, const struct dom_node *node);
+static struct dom_node *environment_layout_target_node(const struct environment_layout_observer *observer, size_t index);
+static vm_value environment_layout_target_value(const struct environment_layout_observer *observer, size_t index);
+static void environment_layout_remove_at(struct bind_window *window, struct environment_layout_observer *observer, size_t position);
+#if VM_HEAP_NEW
+static void environment_layout_unwatch_all(struct environment_layout_observer *observer);
+static void environment_layout_target_lost(struct vm_cell *cell, struct dom_element *element);
+#endif
 static int environment_performance_observer_of(struct vm_realm *realm, vm_value receiver, struct environment_performance_observer **observer);
 static int environment_performance_list_of(struct vm_realm *realm, vm_value receiver, struct environment_performance_list **list);
 static int environment_performance_entry_types(struct vm_realm *realm, vm_value sequence, int *types);
 static int environment_performance_schedule(struct environment_timeline *timeline);
 static int environment_performance_queue_entry(struct vm_heap *heap, struct environment_timeline *timeline, vm_value entry, int kind);
+static int environment_event_hover(int type);
+static int environment_event_wanted(const struct environment_timeline *timeline, double duration);
+static int environment_event_entry(struct bind_window *window, struct environment_timeline *timeline, size_t index, double duration, int kind, vm_value *entry);
+static void environment_event_present(struct bind_window *window, struct environment_timeline *timeline, size_t index, double now);
+static void environment_event_drop(struct environment_timeline *timeline, size_t index);
 static int environment_timeline_insert(struct vm_heap *heap, struct environment_timeline *timeline, vm_value value);
 static int environment_resource_value(struct vm_realm *realm, const struct environment_mark *mark, int part, vm_value *value);
 static void environment_resource_times(const struct bind_resource_timing *resource, double end, int64_t end_us, double *times);
@@ -979,11 +1252,11 @@ static int environment_navigation_number(const struct environment_timeline *time
 static int environment_record_make(struct environment_timeline *timeline, const char *name, const struct vm_native_operations *brand, struct vm_object **record);
 static int environment_timeline_clear(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, int kind, vm_value *result);
 static int environment_detail_clone(struct vm_realm *realm, const struct bind_window *window, vm_value detail, vm_value *result);
-static int environment_measure_options(struct vm_realm *realm, vm_value options, struct vm_cell **roots, vm_value *detail, int *has_duration, double *duration, vm_value *end, vm_value *start);
-static int environment_measure_mark(struct vm_realm *realm, vm_value value, struct vm_cell **root, vm_value *mark);
+static int environment_measure_options(struct vm_realm *realm, vm_value options, vm_value *detail, int *has_duration, double *duration, vm_value *end, vm_value *start);
+static int environment_measure_mark(struct vm_realm *realm, vm_value value, vm_value *mark);
 static int environment_measure_time(struct vm_realm *realm, const struct environment_timeline *timeline, const struct vm_string *measure, vm_value value, double *time);
 static int environment_measure_legacy(struct vm_realm *realm, const struct environment_timeline *timeline, size_t index, double *time);
-static int environment_measure_throw(struct vm_realm *realm, const char *exception, const char *before, const struct vm_string *name, const char *after);
+static int environment_measure_throw(struct vm_realm *realm, const char *exception, const char *before, vm_value name, const char *after);
 static const char *environment_entry_type_name(int kind);
 static void environment_performance_list_sort(struct wb_vector *buffer);
 static int environment_performance_list_create(struct vm_realm *realm, struct environment_timeline *timeline, struct wb_vector *records, vm_value *result);
@@ -997,9 +1270,10 @@ static int environment_timeline_of(struct vm_realm *realm, vm_value receiver, st
 static int environment_timeline_branded(struct vm_realm *realm, vm_value receiver, const struct vm_native_operations *brand, struct environment_timeline **timeline);
 static int environment_event_counts_of(struct vm_realm *realm, vm_value receiver, struct bind_window **window);
 static int environment_event_counts_snapshot(struct vm_realm *realm, vm_value receiver, int part, vm_value *result);
-static int environment_counted_type_index(const struct vm_string *type);
+static int environment_counted_type_index(const struct vm_text *type);
 static uint32_t environment_event_count(const struct bind_window *window, size_t index);
 static int environment_mark_of(struct vm_realm *realm, vm_value receiver, int kinds, struct environment_mark **mark);
+static vm_value environment_navigation_id(struct vm_realm *realm);
 static int environment_entry_json(struct vm_realm *realm, const struct environment_mark *mark, vm_value *result);
 static int environment_mark_create(struct vm_realm *realm, const vm_value *args, unsigned count, struct environment_timeline *timeline, int construct, vm_value *result);
 static int environment_mark_part(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
@@ -1018,8 +1292,11 @@ static int environment_name_get(struct vm_realm *realm, vm_value this_value, con
 static int environment_name_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_device_pixel_ratio(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_location_part(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int environment_fragment_target(struct bind_window *window, const struct wb_buffer *fragment, struct dom_node **target);
+static int environment_fragment_find(struct bind_window *window, const char *bytes, size_t length, struct dom_node **target);
 static int environment_reveal_target(struct bind_window *window, struct dom_node *target);
+static struct dom_node *environment_reveal_parent(const struct dom_node *node);
+static int environment_scroll_to_element(struct bind_window *window, const struct wb_buffer *fragment, int stay, int *found);
+static int environment_scroll_to_text(struct bind_window *window, int stay, int loading, int still, int *shown);
 static int environment_hidden_until_found(const struct vm_string *value);
 static int environment_open_details(struct vm_realm *realm, struct dom_element *element);
 static int environment_image_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1028,9 +1305,7 @@ static int environment_outer_size(struct vm_realm *realm, vm_value this_value, c
 static int environment_atob(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_btoa(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_base64_value(uint16_t unit);
-static int environment_clone_transfer_kind(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int environment_clone_transfer_copy(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int environment_clone_transfer_detach(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_layout_unreported(const struct environment_layout_observer *observer, size_t index);
 
 /*
  * Marks observer state retained by a window rather than by permanent roots.
@@ -1042,9 +1317,14 @@ bind_environment_trace(
 {
 	struct environment_layout_observer *observer;
 	struct vm_cell **pending;
+#if VM_HEAP_NEW
+	struct vm_cell *target_cell;
+#else
 	vm_value *targets;
+#endif
 	size_t index;
 	size_t target;
+	int unreported;
 
 	/* Observers with records or transient registrations to settle belong to the window until the checkpoint. */
 	bind_mutation_trace(heap, window);
@@ -1053,15 +1333,34 @@ bind_environment_trace(
 	VM_HEAP_VISIT_FIELD(heap, window->performance_timeline);
 	VM_HEAP_VISIT_FIELD(heap, window->structured_clone);
 
-	/* A layout observer with entries waits for their delivery; one that only watches is kept by its targets.  From the last, as the clear of one handed over may put the last one in its place. */
+	/* A layout observer with entries waits for their delivery; one that only watches is kept by its targets. */
 	pending = window->layout_pending.items;
 	for (index = window->layout_pending.count; index > 0; index--) {
 		observer = (struct environment_layout_observer *)pending[index - 1U];
 		if (observer->records.count != 0) {
 			vm_heap_visit(heap, &pending[index - 1U]);
-		} else {
+		}
+#if !VM_HEAP_NEW
+		else {
 			/* The cell may not be marked yet: it may be handed over, as its clear runs before the sweep. */
 			vm_heap_add_weak(heap, pending[index - 1U], &environment_layout_weak_part);
+		}
+#endif
+
+		/* A target not reported yet is reported by the next update even when nothing else holds it: observing it promised that. */
+#if !VM_HEAP_NEW
+		targets = observer->targets.items;
+#endif
+		for (target = 0; target < observer->targets.count; target++) {
+			unreported = environment_layout_unreported(observer, target);
+			if (!unreported)
+				continue;
+#if VM_HEAP_NEW
+			target_cell = &environment_layout_target_node(observer, target)->cell;
+			vm_heap_visit(heap, &target_cell);
+#else
+			vm_heap_visit_value(heap, &targets[target]);
+#endif
 		}
 	}
 
@@ -1070,13 +1369,22 @@ bind_environment_trace(
 	for (index = 0; index < window->layout_serving.count; index++) {
 		observer = (struct environment_layout_observer *)pending[index];
 		vm_heap_visit(heap, &pending[index]);
+#if VM_HEAP_NEW
+		for (target = 0; target < observer->targets.count; target++) {
+			target_cell = &environment_layout_target_node(observer, target)->cell;
+			vm_heap_visit(heap, &target_cell);
+		}
+#else
 		targets = observer->targets.items;
 		for (target = 0; target < observer->targets.count; target++)
 			vm_heap_visit_value(heap, &targets[target]);
+#endif
 	}
 
 	/* The function of the task that delivers the entries, and the pending scroll events. */
 	vm_heap_visit(heap, &window->intersection_notify);
+	vm_heap_visit(heap, &window->visibility_notify);
+	vm_heap_visit(heap, &window->intersection_wake);
 	bind_scroll_trace(heap, window);
 
 	/* Succeeded: every pending observer's references are visible. */
@@ -1094,6 +1402,9 @@ bind_environment_disconnect(
 	struct vm_cell **pending;
 	size_t index;
 
+	/* A detached window hears of no more changes of the cookies. */
+	bind_cookie_watch_end(window);
+
 	/* Saved observer objects can still inspect or change their backend later, but nothing waits for delivery. */
 	bind_mutation_disconnect(window);
 
@@ -1101,6 +1412,9 @@ bind_environment_disconnect(
 	pending = window->layout_pending.items;
 	for (index = 0; index < window->layout_pending.count; index++) {
 		observer = (struct environment_layout_observer *)pending[index];
+#if VM_HEAP_NEW
+		environment_layout_unwatch_all(observer);
+#endif
 		wb_vector_clear(&observer->targets);
 		wb_vector_clear(&observer->previous);
 		wb_vector_clear(&observer->observations);
@@ -1117,6 +1431,8 @@ bind_environment_disconnect(
 	wb_vector_clear(&window->frame_callbacks);
 	window->rendering_requested = 0;
 	window->intersection_task_queued = 0;
+	window->intersection_wake_queued = 0;
+	window->intersection_wake = NULL;
 
 	/* Succeeded: there are no pending records to deliver. */
 	return;
@@ -1307,6 +1623,94 @@ bind_picture_images_restart(
 	return 0;
 }
 
+/* Drops the submission planned for the document an iframe shows when its src or srcdoc changes. */
+static void
+environment_source_changed(
+	struct dom_element *element,
+	const struct vm_string *name)
+{
+	struct bind_window *child;
+	int source;
+	int srcdoc;
+
+	/* Only the attributes that say what the frame shows. */
+	source = vm_string_equal_ascii(name, "src");
+	srcdoc = vm_string_equal_ascii(name, "srcdoc");
+	if (!source && !srcdoc)
+		return;
+
+	/* A frame that shows no document of this agent has none planned. */
+	child = bind_frame_child(&element->node);
+	if (child == NULL)
+		return;
+	child->navigation_serial++;
+	child->planned_form = 0;
+}
+
+/*
+ * Tells whether an attribute of an HTML element may change what holds the
+ * rendering back: a link's or a style's own attributes, and, while something
+ * is waited for, an id or a name a rel=expect link may name.
+ */
+static int
+environment_blocking_attribute(
+	struct bind_window *window,
+	const struct dom_element *element,
+	const struct vm_string *name)
+{
+	int matched;
+	int blocked;
+
+	/* What a link says it is, and where from. */
+	if (element->tag == DOM_TAG_LINK) {
+		matched = vm_string_equal_ascii(name, "rel") || vm_string_equal_ascii(name, "href") ||
+		    vm_string_equal_ascii(name, "disabled");
+		if (matched)
+			return 1;
+	}
+
+	/* What either says of blocking, and for which media. */
+	if (element->tag == DOM_TAG_LINK || element->tag == DOM_TAG_STYLE) {
+		matched = vm_string_equal_ascii(name, "media") || vm_string_equal_ascii(name, "blocking");
+		if (matched)
+			return 1;
+	}
+
+	/* A script's mark, which may end its wait. */
+	if (element->tag == DOM_TAG_SCRIPT) {
+		matched = vm_string_equal_ascii(name, "blocking");
+		if (matched)
+			return 1;
+	}
+
+	/* A name an expect link may wait for. */
+	matched = vm_string_equal_ascii(name, "id") || vm_string_equal_ascii(name, "name");
+	if (!matched || window->host.render_blocked == NULL)
+		return 0;
+	blocked = window->host.render_blocked(window->host.context);
+	return blocked;
+}
+
+/* Tells whether an attribute of an element (of no namespace) is now other than it was (old_value NULL: it was not there). */
+static int
+environment_value_changed(
+	const struct dom_element *element,
+	const char *name,
+	const struct vm_string *old_value)
+{
+	const struct vm_string *value;
+	int same;
+
+	/* It came or went, or did neither. */
+	value = dom_attribute_ascii(element, name);
+	if (value == NULL || old_value == NULL)
+		return value != old_value;
+
+	/* Its value against the one of before. */
+	same = vm_string_equal(old_value, value);
+	return !same;
+}
+
 /*
  * Queues ordinary attribute snapshots for the native observer registrations
  * of a Document, with or without an active window.
@@ -1322,12 +1726,18 @@ bind_environment_attribute_mutation(
 {
 	struct bind_window *window;
 	struct bind_window *toggle_window;
+	struct vm_cell *roots[4];
+	unsigned registered;
 	int handler_type;
 	int existed;
 	int toggled;
 	int exclusive;
 	int linked;
 	int named;
+	int reload;
+	int source;
+	int cross;
+	int blocks;
 	int status;
 
 	window = document->view;
@@ -1336,6 +1746,10 @@ bind_environment_attribute_mutation(
 	toggle_window = bind_document_window(document);
 	if (toggle_window != NULL && toggle_window->detached)
 		toggle_window = NULL;
+
+	/* A new source of an iframe navigates it, which drops a submission planned for the document it shows. */
+	if (ns == DOM_NS_NONE && element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME)
+		environment_source_changed(element, name);
 
 	/* Whether it is an event handler content attribute, decided before anything allocates. */
 	handler_type = -1;
@@ -1430,20 +1844,82 @@ bind_environment_attribute_mutation(
 			return status;
 	}
 
-	/* A media element whose source changed loads again (taking the attribute away does not). */
+	/*
+	 * A media element whose source changed loads again (taking the attribute away does not), and so does one whose
+	 * crossorigin attribute came, went or got another value: its resource is asked for as the attribute now says.
+	 */
 	if (window != NULL && ns == DOM_NS_NONE &&
 	    element->ns == DOM_NS_HTML &&
 	    (element->tag == DOM_TAG_VIDEO || element->tag == DOM_TAG_AUDIO) &&
-	    window->host.media != NULL &&
+	    window->host.media != NULL) {
+		reload = 0;
+		source = vm_string_equal_ascii(name, "src");
+		cross = vm_string_equal_ascii(name, "crossorigin");
+		if (source)
+			reload = dom_element_find_attribute(element, DOM_NS_NONE, name) != NULL;
+		else if (cross)
+			reload = environment_value_changed(element, "crossorigin", old_value);
+		if (reload) {
+			status = window->host.media(window->host.context, element, BIND_MEDIA_LOAD, -1.0, NULL);
+			if (status != 0)
+				return status;
+		}
+	}
+
+	/* A source given again, the same value too, is one an iframe, object or embed loads from (the javascript: step below takes its own). */
+	if (ns == DOM_NS_NONE && element->ns == DOM_NS_HTML && element->child_load_seen) {
+		named = dom_embedder_source_named(element, name);
+		if (named)
+			element->child_set = 1;
+	}
+
+	/*
+	 * A connected iframe whose src attribute was set without srcdoc notifies
+	 * the host so a javascript: URL queues a task without advancing child_epoch
+	 * or running script synchronously.  All borrowed snapshots stay rooted in
+	 * case queuing allocates (console warning or pending-load policy check).
+	 */
+	if (window != NULL && ns == DOM_NS_NONE &&
+	    element->ns == DOM_NS_HTML &&
+	    element->tag == DOM_TAG_IFRAME &&
+	    window->host.frame_script != NULL &&
 	    vm_string_equal_ascii(name, "src") &&
-	    dom_element_find_attribute(element, DOM_NS_NONE, name) != NULL) {
-		status = window->host.media(window->host.context, element, BIND_MEDIA_LOAD, -1.0, NULL);
+	    dom_element_find_attribute(element, DOM_NS_NONE, name) != NULL &&
+	    dom_attribute_ascii(element, "srcdoc") == NULL &&
+	    element->node.document == window->document &&
+	    dom_is_connected(&element->node)) {
+		roots[0] = &element->node.cell;
+		roots[1] = &name->cell;
+		roots[2] = namespace_uri != NULL ? &namespace_uri->cell : NULL;
+		roots[3] = old_value != NULL ? &old_value->cell : NULL;
+		status = 0;
+		for (registered = 0; registered < 4U; registered++) {
+			status = vm_heap_add_root(document->heap, &roots[registered]);
+			if (status != 0)
+				break;
+		}
+		if (status == 0)
+			status = window->host.frame_script(window->host.context, (struct dom_element *)roots[0], (struct vm_string *)roots[3]);
+		while (registered != 0U) {
+			registered--;
+			vm_heap_remove_root(document->heap, &roots[registered]);
+		}
+		element = (struct dom_element *)roots[0];
+		name = (struct vm_string *)roots[1];
+		namespace_uri = (struct vm_string *)roots[2];
+		old_value = (struct vm_string *)roots[3];
+		document = element->node.document;
 		if (status != 0)
 			return status;
 	}
 
 	/* The observers registered on the element and on the ancestors that watch its subtree get their records. */
 	status = bind_mutation_attribute(document, element, name, ns, namespace_uri, old_value);
+	if (status != 0)
+		return status;
+
+	/* Form-associated custom elements hear of what the attribute changes for them, after their attribute records. */
+	status = bind_mutation_forms_attribute(toggle_window, element, name, ns);
 	if (status != 0)
 		return status;
 
@@ -1454,6 +1930,40 @@ bind_environment_attribute_mutation(
 		status = bind_csp_meta(window, element);
 		if (status != 0)
 			return status;
+	}
+
+	/* A style element whose type attribute changed re-evaluates its style block. */
+	if (window != NULL && ns == DOM_NS_NONE && element->tag == DOM_TAG_STYLE &&
+	    vm_string_equal_ascii(name, "type")) {
+		status = bind_notify_style_parent(&element->node);
+		if (status != 0)
+			return status;
+	}
+
+	/* A connected link in a policy-governed document whose request attributes changed judges its resource anew. */
+	if (window != NULL && !window->detached && ns == DOM_NS_NONE &&
+	    element->ns == DOM_NS_HTML && element->tag == DOM_TAG_LINK &&
+	    document->style_elem_governed && window->host.link_changed != NULL &&
+	    dom_is_connected(&element->node) &&
+	    (vm_string_equal_ascii(name, "href") ||
+	     vm_string_equal_ascii(name, "rel") ||
+	     vm_string_equal_ascii(name, "as") ||
+	     vm_string_equal_ascii(name, "disabled") ||
+	     vm_string_equal_ascii(name, "crossorigin") ||
+	     vm_string_equal_ascii(name, "integrity") ||
+	     vm_string_equal_ascii(name, "referrerpolicy") ||
+	     (vm_string_equal_ascii(name, "title") && element->link_sheet_judge == NULL))) {
+		status = window->host.link_changed(window->host.context, element);
+		if (status != 0)
+			return status;
+	}
+
+	/* What an attribute changes of the rendering's blocking elements is judged again. */
+	if (window != NULL && !window->detached && ns == DOM_NS_NONE && window->host.blocking_changed != NULL &&
+	    element->ns == DOM_NS_HTML && dom_is_connected(&element->node)) {
+		blocks = environment_blocking_attribute(window, element, name);
+		if (blocks)
+			window->host.blocking_changed(window->host.context, element);
 	}
 
 	/* A script element whose src is set is prepared, through the insertion hook; one in a document without a window is only marked started, by the window the document is of. */
@@ -1502,6 +2012,13 @@ bind_environment_attribute_mutation(
 	/* At most one details of a name group stays open; the one that closes tells of it in its own toggle task. */
 	if (exclusive >= 0) {
 		status = dom_details_exclusive(element, exclusive);
+		if (status != 0)
+			return status;
+	}
+
+	/* A shown popover whose popover attribute now says another kind, or is gone, is hidden. */
+	if (ns == DOM_NS_NONE && element->popover_open != 0 && vm_string_equal_ascii(name, "popover")) {
+		status = bind_popover_changed(element);
 		if (status != 0)
 			return status;
 	}
@@ -1588,22 +2105,66 @@ bind_location_part(
 }
 
 /*
- * Scrolls to the element a fragment names, revealing its hidden ancestors.
+ * Scrolls to what a navigation within the document names: the text of a
+ * waiting text directive, or else the element the fragment names, revealing
+ * its hidden ancestors.
  *
  * The fragment is UTF-8 text with or without its leading number sign; *found
  * says whether an element has the fragment, or else the decoded fragment, as
- * its id, or an a element as its name.
+ * its id, or an a element as its name, or whether text was scrolled to (or
+ * is still looked for).  With stay, a frame's document is scrolled and the
+ * documents above it are left where they are.
  */
 int
 bind_scroll_to_fragment(
 	struct bind_window *window,
 	const struct wb_buffer *fragment,
+	int stay,
+	int *found)
+{
+	int incomplete;
+	int shown;
+	int pending;
+	int error;
+
+	/* A later navigation takes over what the load would have scrolled to again. */
+	*found = 0;
+	if (window->text_target != NULL)
+		window->text_target->seek = 0;
+
+	/* The text a waiting directive names goes first; while it is still looked for, no element is scrolled to. */
+	incomplete = strcmp(window->ready_state, "complete");
+	error = environment_scroll_to_text(window, stay, incomplete != 0, 0, &shown);
+	if (error != 0)
+		return error;
+	pending = window->text_target != NULL && window->text_target->pending && window->text_target->allowed == BIND_TEXT_SCROLL;
+	if (shown || pending) {
+		*found = 1;
+		return 0;
+	}
+
+	/* The element the fragment names. */
+	error = environment_scroll_to_element(window, fragment, stay, found);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the fragment is scrolled to, if anything is named. */
+	return 0;
+}
+
+/* Scrolls to the element a fragment names, revealing its hidden ancestors (bind_scroll_to_fragment tells how). */
+static int
+environment_scroll_to_element(
+	struct bind_window *window,
+	const struct wb_buffer *fragment,
+	int stay,
 	int *found)
 {
 	struct dom_node *target;
 	struct vm_cell *target_root;
 	struct bind_box box;
 	int placed;
+	int moved;
 	int error;
 
 	*found = 0;
@@ -1618,18 +2179,14 @@ bind_scroll_to_fragment(
 	}
 
 	/* The element the fragment names, which becomes the document's target (none when it names nothing). */
-	error = environment_fragment_target(window, fragment, &target);
-	if (error != 0)
+	target = window->document->target;
+	error = bind_mark_fragment(window, fragment, found);
+	if (error != 0 || !*found)
 		return error;
-	if (window->document->target != target) {
-		window->document->target = target;
-		dom_note_change(&window->document->node, DOM_CHANGE_DOCUMENT, NULL, NULL);
-	}
-	if (target == NULL)
-		return 0;
+	moved = !stay || window->document->target != target;
+	target = window->document->target;
 
 	/* The target stays alive while revealing runs scripts' toggle handlers. */
-	*found = 1;
 	target_root = &target->cell;
 	error = vm_heap_add_root(window->realm->heap, &target_root);
 	if (error != 0)
@@ -1642,8 +2199,13 @@ bind_scroll_to_fragment(
 	if (error == 0 &&
 	    dom_is_inclusive_ancestor(&window->document->node, target) &&
 	    window->host.node_box != NULL &&
-	    window->host.node_box(window->host.context, target, &box))
-		bind_window_scroll_move(window, 0.0, box.y);
+	    window->host.node_box(window->host.context, target, &box) &&
+	    target->type == DOM_ELEMENT)
+		bind_scroll_target_into_view(window, (struct dom_element *)target, stay);
+
+	/* Tab goes on from where the navigation went (a document that scrolls to the same target again as it loads moves nothing). */
+	if (error == 0 && moved && target->type == DOM_ELEMENT && window->host.focus != NULL)
+		error = window->host.focus(window->host.context, (struct dom_element *)target, BIND_FOCUS_FRAGMENT | BIND_FOCUS_KEEP_SCROLL);
 	vm_heap_remove_root(window->realm->heap, &target_root);
 	if (error != 0)
 		return error;
@@ -1653,14 +2215,141 @@ bind_scroll_to_fragment(
 }
 
 /*
- * Scrolls to the fragment of the document's URL, as a document that has just been parsed does: the element it names
- * becomes the target, is revealed and scrolled to; an empty fragment or "top" (ASCII case-insensitively, once
- * decoded) that names no element scrolls to the top.  *present says whether the URL has a fragment at all (one
- * without changes nothing).
+ * Makes the element a fragment names (bind_scroll_to_fragment tells how) the document's target, and nothing the target when it
+ * names none, without a scroll; *found says whether it names one.
+ */
+int
+bind_mark_fragment(
+	struct bind_window *window,
+	const struct wb_buffer *fragment,
+	int *found)
+{
+	struct dom_node *target;
+	int error;
+
+	/* The element the fragment names. */
+	*found = 0;
+	error = bind_fragment_target(window, fragment, &target);
+	if (error != 0)
+		return error;
+
+	/* Another target than the one before changes what :target matches. */
+	if (window->document->target != target) {
+		window->document->target = target;
+		dom_note_change(&window->document->node, DOM_CHANGE_DOCUMENT, NULL, NULL);
+	}
+	if (target != NULL)
+		*found = 1;
+
+	/* Succeeded: the target is the fragment's. */
+	return 0;
+}
+
+/*
+ * Finds the element a fragment names, with or without its leading number
+ * sign: as it is written first, then percent-decoded.  *target is NULL when
+ * it names none.
+ */
+int
+bind_fragment_target(
+	struct bind_window *window,
+	const struct wb_buffer *fragment,
+	struct dom_node **target)
+{
+	struct wb_buffer decoded;
+	const char *hash;
+	size_t length;
+	int error;
+
+	/* Nothing names nothing. */
+	*target = NULL;
+	if (window->document == NULL || fragment->length == 0U)
+		return 0;
+	hash = wb_buffer_string(fragment);
+	length = fragment->length;
+	if (hash[0] == '#') {
+		hash++;
+		length--;
+	}
+	if (length == 0U)
+		return 0;
+
+	/* As it is written. */
+	error = environment_fragment_find(window, hash, length, target);
+	if (error != 0 || *target != NULL)
+		return error;
+
+	/* Else decoded. */
+	wb_buffer_init(&decoded);
+	error = net_percent_decode(hash, length, &decoded);
+	if (error == 0)
+		error = environment_fragment_find(window, (const char *)decoded.data, decoded.length, target);
+	wb_buffer_release(&decoded);
+	return error;
+}
+
+/*
+ * Tells how a fragment's bytes name an element: by its id, by the name of an
+ * a element, or not at all (*match is a BIND_FRAGMENT_*).
+ */
+int
+bind_fragment_match(
+	const struct dom_element *element,
+	const char *bytes,
+	size_t length,
+	int *match)
+{
+	const struct vm_string *value;
+	struct wb_buffer text;
+	int same;
+	int error;
+
+	/* The id first. */
+	*match = BIND_FRAGMENT_NONE;
+	value = dom_attribute_ascii(element, "id");
+	if (value != NULL) {
+		wb_buffer_init(&text);
+		error = vm_string_to_utf8(value, &text);
+		same = error == 0 && text.length == length && memcmp(text.data, bytes, length) == 0;
+		wb_buffer_release(&text);
+		if (error != 0)
+			return error;
+		if (same) {
+			*match = BIND_FRAGMENT_ID;
+			return 0;
+		}
+	}
+
+	/* Then an a element's name. */
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_A)
+		return 0;
+	value = dom_attribute_ascii(element, "name");
+	if (value == NULL)
+		return 0;
+	wb_buffer_init(&text);
+	error = vm_string_to_utf8(value, &text);
+	same = error == 0 && text.length == length && memcmp(text.data, bytes, length) == 0;
+	wb_buffer_release(&text);
+	if (error != 0)
+		return error;
+	if (same)
+		*match = BIND_FRAGMENT_NAME;
+
+	/* Succeeded: *match says how it is named. */
+	return 0;
+}
+
+/*
+ * Scrolls to the fragment of the document's URL, as a document that has just been parsed does: the text its
+ * directive names, or else the element it names, which becomes the target, is revealed and scrolled to; an empty
+ * fragment or "top" (ASCII case-insensitively, once decoded) that names no element scrolls to the top.  Without
+ * `last`, a later call of the load follows: text not yet found is looked for again then, and until then nothing else
+ * is scrolled to.  *present says whether the URL has a fragment at all (one without changes nothing).
  */
 int
 bind_scroll_to_url_fragment(
 	struct bind_window *window,
+	int last,
 	int *present)
 {
 	struct wb_buffer text;
@@ -1668,6 +2357,8 @@ bind_scroll_to_url_fragment(
 	struct wb_buffer decoded;
 	struct net_url url;
 	int found;
+	int shown;
+	int pending;
 	int top;
 	int error;
 
@@ -1686,8 +2377,9 @@ bind_scroll_to_url_fragment(
 	if (error != 0)
 		return error;
 	if (url.fragment == NULL) {
+		/* A URL that lost its fragment since may still have the text its history entry names. */
 		net_url_release(&url);
-		return 0;
+		return environment_scroll_to_text(window, 1, !last, window->load_at_top, &shown);
 	}
 	*present = 1;
 	wb_buffer_init(&fragment);
@@ -1698,9 +2390,30 @@ bind_scroll_to_url_fragment(
 		return error;
 	}
 
-	/* The element it names becomes the target and is scrolled to. */
+	/* The text a waiting directive names, or the one found at the first call of the load. */
+	error = environment_scroll_to_text(window, 1, !last, window->load_at_top, &shown);
+	pending = window->text_target != NULL && window->text_target->pending && window->text_target->allowed == BIND_TEXT_SCROLL;
+	if (error != 0 || shown || pending) {
+		wb_buffer_release(&fragment);
+		return error;
+	}
+
+	/* A directive leaves an empty fragment behind: it names no place, and going to the top would lay the page out for it. */
+	if (fragment.length == 0U && window->text_target != NULL && window->text_target->arrived != NULL) {
+		wb_buffer_release(&fragment);
+		return 0;
+	}
+
+	/* A document that loads at its top has its target and no scroll. */
 	found = 0;
-	error = bind_scroll_to_fragment(window, &fragment, &found);
+	if (window->load_at_top) {
+		error = bind_mark_fragment(window, &fragment, &found);
+		wb_buffer_release(&fragment);
+		return error;
+	}
+
+	/* The element it names becomes the target and is scrolled to. */
+	error = environment_scroll_to_element(window, &fragment, 1, &found);
 	if (error != 0) {
 		wb_buffer_release(&fragment);
 		return error;
@@ -1879,7 +2592,11 @@ environment_install_performance(
 		return error;
 
 	/* Allocate one empty, independently collectible native timeline per Window. */
+#if VM_HEAP_NEW
+	timeline = (struct environment_timeline *)vm_native_new(realm->heap, &environment_timeline_class, sizeof(*timeline));
+#else
 	timeline = vm_heap_alloc(realm->heap, &environment_timeline_type, sizeof(*timeline));
+#endif
 	if (timeline == NULL)
 		return ENOMEM;
 
@@ -1906,6 +2623,9 @@ environment_install_performance(
 	timeline->timing_record = NULL;
 	timeline->navigation_record = NULL;
 	timeline->event_counts_record = NULL;
+	wb_vector_init(&timeline->event_records, sizeof(struct environment_event_record));
+	wb_vector_init(&timeline->event_buffer, sizeof(vm_value));
+	timeline->first_input_made = 0;
 	window->performance_timeline = &timeline->cell;
 	performance->native_operations = &environment_timeline_native;
 
@@ -1995,7 +2715,7 @@ environment_install_factory(
 /*
  * structuredClone (the clone of the plain data a page keeps): written in the
  * page's own language.  It is a function of a prototype-less table of natives
- * (detach, detached, transferKind, transferCopy, transferDetach, brand,
+ * (detach, detached, held, transferKind, transferCopy, transferDetach, brand,
  * platform, readRect, makeRect, readException, readGeometry, makeGeometry and
  * clonePrelude) and the realm's captured built-ins.  transferKind reports 0
  * for no such object, 1 for an ImageBitmap, 2 for an OffscreenCanvas, 3 for a
@@ -2007,23 +2727,28 @@ static const char environment_structured_clone[] =
 	"  'use strict';\n"
 	"  var brand = native.brand, indexOf = B.ArrayIndexOf;\n"
 	"  var NONE = 0, ARRAY = 1, DATE = 2, REGEXP = 3, BOOLEAN = 4, NUMBER = 5,\n"
-	"    STRING = 6, BIGINT = 7, ERROR = 8, BUFFER = 9, TYPED = 10, DATA_VIEW = 11, MAP = 12, SET = 13, PLATFORM = 14;\n"
+	"    STRING = 6, BIGINT = 7, ERROR = 8, BUFFER = 9, TYPED = 10, DATA_VIEW = 11, MAP = 12, SET = 13, PLATFORM = 14, WEBASSEMBLY = 24;\n"
 	"  var pre = \"Failed to execute 'structuredClone' on 'Window': \";\n"
-	"  function fail(what) { return new B.DOMException(what + ' could not be cloned.', 'DataCloneError'); }\n"
+	"  function fail(what) { return new B.DOMException(pre + what + ' could not be cloned.', 'DataCloneError'); }\n"
 	"  function own(o, k, v) { B.ObjectDefineProperty(o, k, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); }\n"
 	"  return function structuredClone(value) {\n"
 	"    var options = arguments[1];\n"
 	"    var seen = new B.Map(), list = [], i, t;\n"
 	"    function copy(x) {\n"
-	"      var r, is, kind, name, i, n, keys, C, b, v, p, info;\n"
+	"      var r, is, kind, name, i, n, m, keys, C, b, v, p, info;\n"
 	"      if (typeof x === 'function') throw fail(B.String(x));\n"
 	"      if (typeof x === 'symbol') throw fail('Symbol()');\n"
 	"      if (x === null || typeof x !== 'object') return x;\n"
 	"      if (B.mapHas(seen, x)) return B.mapGet(seen, x);\n"
 	"      is = brand(x);\n"
 	"      if (is === ARRAY) {\n"
+	"        // The keys are taken before any element is read, so that a getter of one adds no property to the copy.\n"
+	"        keys = B.ObjectKeys(x);\n"
+	"        // The indices lead the keys and the other names follow the last of them; 4294967295 is such a name.\n"
+	"        for (m = keys.length; m > 0; m--) { i = keys[m - 1] >>> 0; if ('' + i === keys[m - 1] && i !== 4294967295) break; }\n"
 	"        n = x.length; r = new B.Array(n); B.mapSet(seen, x, r);\n"
 	"        for (i = 0; i < n; i++) if (B.hasOwn(x, i)) own(r, i, copy(x[i]));\n"
+	"        for (i = m; i < keys.length; i++) { name = keys[i]; if (B.hasOwn(x, name)) own(r, name, copy(x[name])); }\n"
 	"        return r;\n"
 	"      }\n"
 	"      if (is === DATE) { r = new B.Date(B.dateGetTime(x)); B.mapSet(seen, x, r); return r; }\n"
@@ -2034,7 +2759,10 @@ static const char environment_structured_clone[] =
 	"      if (is === BIGINT) { r = B.Object(B.bigintValue(x)); B.mapSet(seen, x, r); return r; }\n"
 	"      if (is === BUFFER) {\n"
 	"        if (native.detached(x)) throw new B.DOMException(pre + 'An ArrayBuffer is detached and could not be cloned.', 'DataCloneError');\n"
-	"        r = B.abSlice(x, 0); B.mapSet(seen, x, r); return r;\n"
+	"        v = new B.Uint8Array(x);\n"
+	"        if (B.abResizable(x)) { r = new B.ArrayBuffer(B.taLength(v), { __proto__: null, maxByteLength: B.abMaxByteLength(x) }); B.taSet(new B.Uint8Array(r), v); }\n"
+	"        else r = B.taBuffer(new B.Uint8Array(v));\n"
+	"        B.mapSet(seen, x, r); return r;\n"
 	"      }\n"
 	"      if (is === DATA_VIEW) {\n"
 	"        b = B.dvBuffer(x);\n"
@@ -2046,6 +2774,7 @@ static const char environment_structured_clone[] =
 	"        if (!C) throw fail('#<' + name + '>');\n"
 	"        b = B.taBuffer(x);\n"
 	"        if (native.detached(b)) throw new B.DOMException(pre + 'An ArrayBuffer is detached and could not be cloned.', 'DataCloneError');\n"
+	"        if (native.detached(x)) throw fail('#<' + name + '>');\n"
 	"        r = new C(copy(b), B.taByteOffset(x), B.taLength(x)); B.mapSet(seen, x, r); return r;\n"
 	"      }\n"
 	"      if (is === MAP) {\n"
@@ -2064,6 +2793,7 @@ static const char environment_structured_clone[] =
 	"        r = B.hasOwn(x, 'message') ? new C(B.String(x.message)) : new C();\n"
 	"        B.mapSet(seen, x, r);\n"
 	"        if (x.stack !== undefined) B.ObjectDefineProperty(r, 'stack', { __proto__: null, value: x.stack, writable: true, configurable: true });\n"
+	"        if (B.hasOwn(x, 'cause')) B.ObjectDefineProperty(r, 'cause', { __proto__: null, value: copy(x.cause), writable: true, configurable: true });\n"
 	"        return r;\n"
 	"      }\n"
 	"      if (is === PLATFORM) {\n"
@@ -2086,11 +2816,17 @@ static const char environment_structured_clone[] =
 	"          if (!info || brand(info.bytes) !== TYPED || B.taTag(info.bytes) !== 'Uint8Array') throw fail('#<' + name + '>');\n"
 	"          if (name === 'File') {\n"
 	"            n = B.mathTrunc(info.modified);\n"
-	"            r = p.makeFile(info.bytes, B.String(info.name), B.String(info.type), B.isFinite(n) ? n : 0);\n"
+	"            r = p.makeFile(info.bytes, B.String(info.name), B.String(info.type), B.isFinite(n) ? n + 0 : 0);\n"
 	"          } else {\n"
 	"            r = p.makeBlob(info.bytes, B.String(info.type));\n"
 	"          }\n"
 	"          B.mapSet(seen, x, r); return r;\n"
+	"        }\n"
+	"        if (name === 'FileList') {\n"
+	"          p = native.clonePrelude(); info = p && p.readFileList ? p.readFileList(x) : null;\n"
+	"          if (!info) throw fail('#<FileList>');\n"
+	"          v = []; for (i = 0; i < info.length; i++) own(v, i, copy(info[i]));\n"
+	"          r = p.makeFileList(v); B.mapSet(seen, x, r); return r;\n"
 	"        }\n"
 	"        if (name === 'ImageData') {\n"
 	"          p = native.clonePrelude(); info = p && p.readImageData ? p.readImageData(x) : null;\n"
@@ -2112,12 +2848,15 @@ static const char environment_structured_clone[] =
 	"          if (r === null) throw fail('#<' + name + '>');\n"
 	"          B.mapSet(seen, x, r); return r;\n"
 	"        }\n"
-	"        throw fail('#<' + (name || 'Object') + '>');\n"
+	"        throw fail(name ? name + ' object' : '#<Object>');\n"
 	"      }\n"
+	"      // An object of WebAssembly's holds what a copy cannot carry, and is refused rather than copied empty.\n"
+	"      if (is === WEBASSEMBLY) throw fail('#<' + native.platform(x) + '>');\n"
 	"      if (is !== NONE) throw fail('#<Object>');\n"
 	"      r = {}; B.mapSet(seen, x, r);\n"
 	"      keys = B.ObjectKeys(x);\n"
-	"      for (i = 0; i < keys.length; i++) own(r, keys[i], copy(x[keys[i]]));\n"
+	"      // A getter read before may have deleted the property.\n"
+	"      for (i = 0; i < keys.length; i++) if (B.hasOwn(x, keys[i])) own(r, keys[i], copy(x[keys[i]]));\n"
 	"      return r;\n"
 	"    }\n"
 	"    if (arguments.length === 0) throw new B.TypeError(\"Failed to execute 'structuredClone' on 'Window': 1 argument required, but only 0 present.\");\n"
@@ -2139,6 +2878,7 @@ static const char environment_structured_clone[] =
 	"        if (kind === 0) throw new B.DOMException(pre + 'Value at index ' + i + ' does not have a transferable type.', 'DataCloneError');\n"
 	"        if (indexOf(list, item) !== i) throw new B.DOMException(pre + (kind === -1 ? 'ArrayBuffer at index ' + i + ' is a duplicate of an earlier ArrayBuffer.' : 'Value at index ' + i + ' is a duplicate of an earlier one.'), 'DataCloneError');\n"
 	"        if (kind === -1 && native.detached(item)) throw new B.DOMException(pre + 'ArrayBuffer at index ' + i + ' is already detached.', 'DataCloneError');\n"
+	"        if (kind === -1 && native.held(item)) throw new B.TypeError(pre + 'ArrayBuffer at index ' + i + ' is not detachable and could not be transferred.');\n"
 	"        if (kind === 3) throw new B.DOMException(pre + 'Value at index ' + i + ' is already detached.', 'DataCloneError');\n"
 	"        if (kind === 4) throw new B.DOMException(pre + 'OffscreenCanvas at index ' + i + ' has a rendering context and cannot be transferred.', 'InvalidStateError');\n"
 	"        if (kind === 5) throw new B.DOMException(pre + 'ImageBitmap at index ' + i + ' is not origin-clean and cannot be transferred.', 'DataCloneError');\n"
@@ -2179,15 +2919,40 @@ environment_clone_detached(
 	unsigned count,
 	vm_value *result)
 {
+	vm_value value;
+
 	UNUSED_PARAMETER(realm);
 	UNUSED_PARAMETER(this_value);
-	*result = js_typed_detached(js_argument(args, count, 0)) ? VM_VALUE_TRUE : VM_VALUE_FALSE;
+	value = js_argument(args, count, 0);
+	*result = js_typed_detached(value) || js_typed_view_detached(value) ? VM_VALUE_TRUE : VM_VALUE_FALSE;
+	return 0;
+}
+
+/* held(value): whether a value is an ArrayBuffer a script cannot transfer (the buffer of a WebAssembly memory). */
+int
+bind_clone_buffer_held(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int held;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+
+	/* The mark of the buffer, when the value is one. */
+	held = js_typed_buffer_held(js_argument(args, count, 0));
+	*result = vm_value_boolean(held);
+
+	/* Succeeded: the answer. */
 	return 0;
 }
 
 /* transferKind(value): what transferable platform object a value is, as environment_structured_clone's comment numbers them. */
-static int
-environment_clone_transfer_kind(
+int
+bind_clone_transfer_kind(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
@@ -2227,8 +2992,8 @@ environment_clone_transfer_kind(
 }
 
 /* transferCopy(value): the clone of an ImageBitmap (its picture again) or of an OffscreenCanvas (a new one of its size). */
-static int
-environment_clone_transfer_copy(
+int
+bind_clone_transfer_copy(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
@@ -2270,8 +3035,8 @@ environment_clone_transfer_copy(
 }
 
 /* transferDetach(value): a transferred ImageBitmap has no picture and a transferred OffscreenCanvas no size. */
-static int
-environment_clone_transfer_detach(
+int
+bind_clone_transfer_detach(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
@@ -2406,9 +3171,10 @@ environment_install_structured_clone(
 	} natives[] = {
 		{ "detach", 1, environment_clone_detach },
 		{ "detached", 1, environment_clone_detached },
-		{ "transferKind", 1, environment_clone_transfer_kind },
-		{ "transferCopy", 1, environment_clone_transfer_copy },
-		{ "transferDetach", 1, environment_clone_transfer_detach },
+		{ "held", 1, bind_clone_buffer_held },
+		{ "transferKind", 1, bind_clone_transfer_kind },
+		{ "transferCopy", 1, bind_clone_transfer_copy },
+		{ "transferDetach", 1, bind_clone_transfer_detach },
 		{ "brand", 1, bind_clone_brand },
 		{ "platform", 1, bind_clone_platform },
 		{ "readRect", 1, bind_clone_read_rect },
@@ -2570,35 +3336,29 @@ environment_instance(
 	struct vm_object **object)
 {
 	struct vm_realm *realm;
-	struct vm_cell *root;
+	vm_value instance;
+	size_t mark;
 	int error;
 
-	/* The wrapper must survive allocating its first global property key. */
+	/* Keeps the instance in a slot until the global object holds it. */
 	realm = window->realm;
-	root = NULL;
-	error = vm_heap_add_root(realm->heap, &root);
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &instance);
+
+	/* The ordinary native instance of the interface. */
+	instance = vm_value_cell(vm_object_create(realm->heap, window->prototypes[interface]));
+	if (instance == VM_VALUE_EMPTY)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	vm_object_of(instance)->kind = VM_KIND_PLATFORM;
+
+	/* The global's property of the name. */
+	error = bind_window_global_value(realm, global, instance, VM_PROPERTY_CONFIGURABLE, replaceable);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
-	/* Register temporary ownership before constructing the ordinary native instance. */
-	*object = vm_object_create(realm->heap, window->prototypes[interface]);
-	if (*object == NULL) {
-		vm_heap_remove_root(realm->heap, &root);
-		return ENOMEM;
-	}
-	(*object)->kind = VM_KIND_PLATFORM;
-
-	/* A reentrant collection during global publication cannot orphan the newborn wrapper. */
-	root = &vm_object_now(*object)->cell;
-	error = bind_window_global_value(realm, global, vm_value_cell(*object), VM_PROPERTY_CONFIGURABLE, replaceable);
-	vm_heap_remove_root(realm->heap, &root);
-
-	/* Failed publication leaves environment installation incomplete. */
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the actual global object owns the wrapper before temporary roots end. */
-	return 0;
+	/* Succeeded: the global object holds the instance, which the caller is given where it is now. */
+	*object = vm_object_of(instance);
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -2684,9 +3444,7 @@ environment_part_accessor(
 	struct vm_accessor *accessor;
 	char getter_name[80];
 	char setter_name[80];
-	struct vm_cell *roots[3];
 	vm_value set_value;
-	unsigned registered;
 	struct vm_function *made;
 	vm_value object_value;
 	size_t mark;
@@ -2705,12 +3463,6 @@ environment_part_accessor(
 		return vm_pin_return(realm->heap, mark, error);
 	function = vm_value_cell(made);
 	vm_function_of(function)->data = vm_value_int32(part);
-	roots[0] = vm_value_as_cell(function);
-	registered = 0U;
-	error = vm_heap_add_root(realm->heap, &roots[0]);
-	if (error != 0)
-		return vm_pin_return(realm->heap, mark, error);
-	registered++;
 
 	/* A second function allocation must retain the first until publication. */
 	set_value = VM_VALUE_UNDEFINED;
@@ -2718,36 +3470,20 @@ environment_part_accessor(
 		snprintf(setter_name, sizeof(setter_name), "set %s", name);
 		error = js_builtin_function(realm, setter_name, 1, setter, NULL, &set_function);
 		if (error != 0)
-			goto cleanup;
-		roots[1] = &set_function->object.cell;
-		error = vm_heap_add_root(realm->heap, &roots[1]);
-		if (error != 0)
-			goto cleanup;
-		registered++;
+			return vm_pin_return(realm->heap, mark, error);
 		set_value = vm_value_cell(set_function);
 	}
 
 	/* The accessor, with a setter only when this part changes. */
 	accessor = vm_accessor_create(realm->heap, function, set_value);
-	if (accessor == NULL) {
-		error = ENOMEM;
-		goto cleanup;
-	}
-	roots[registered] = &accessor->cell;
-	error = vm_heap_add_root(realm->heap, &roots[registered]);
-	if (error != 0)
-		goto cleanup;
-	registered++;
+	if (accessor == NULL)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 	error = js_builtin_value(realm, vm_object_of(object_value), name, vm_value_cell(accessor), VM_PROPERTY_ACCESSOR | VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
-
-cleanup:
-	while (registered > 0U) {
-		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
-	}
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* Succeeded: the accessor is defined. */
-	return vm_pin_return(realm->heap, mark, error);
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Makes a new empty array (a list with nothing in it). */
@@ -3252,6 +3988,40 @@ environment_navigator_java_enabled(
 	return 0;
 }
 
+/* Reports navigator.pdfViewerEnabled: whether the host shows a PDF in a viewer. */
+static int
+environment_navigator_pdf_viewer(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	int shown;
+	int error;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only a navigator has the member. */
+	error = environment_navigator_check(realm, this_value);
+	if (error != 0)
+		return error;
+
+	/* A window whose host does not say, or one that is detached, shows none. */
+	window = bind_window_of(realm);
+	shown = 0;
+	if (window->host.pdf_viewer != NULL)
+		shown = window->host.pdf_viewer(window->host.context);
+
+	/* Succeeded: the answer is reported. */
+	*result = VM_VALUE_FALSE;
+	if (shown != 0)
+		*result = VM_VALUE_TRUE;
+	return 0;
+}
+
 /* Reports the window's name (window.name). */
 static int
 environment_name_get(
@@ -3450,6 +4220,8 @@ environment_timeline_trace(
 	struct vm_cell *cell)
 {
 	struct environment_timeline *timeline;
+	struct environment_event_record *record;
+	size_t index;
 
 	/* Every buffered wrapper owns its immutable entry state. */
 	timeline = (struct environment_timeline *)cell;
@@ -3467,10 +4239,41 @@ environment_timeline_trace(
 	/* Active registrations retain their genuine callback-owning observer wrappers. */
 	vm_visit_values(visitor, timeline->observers.items, timeline->observers.count);
 
+	/* The events that wait keep their targets, and the kept entries stay for later observers. */
+	for (index = 0; index < timeline->event_records.count; index++) {
+		record = wb_vector_at(&timeline->event_records, index);
+		vm_visit_value(visitor, &record->target);
+	}
+	vm_visit_values(visitor, timeline->event_buffer.items, timeline->event_buffer.count);
+
 	/* Succeeded: the timeline's relevant realm and current marks remain reachable. */
 	return;
 }
 
+#if VM_HEAP_NEW
+/* Releases the native buffer when its performance timeline becomes unreachable. */
+static void
+environment_timeline_finalize_native(
+	struct vm_heap *heap,
+	struct vm_native *native)
+{
+	struct environment_timeline *timeline;
+
+	UNUSED_PARAMETER(heap);
+
+	/* No Window or DOM ownership is borrowed by the buffer. */
+	timeline = (struct environment_timeline *)(void *)native;
+	wb_vector_release(&timeline->entries);
+	wb_vector_release(&timeline->observers);
+	wb_vector_release(&timeline->visibility);
+	wb_vector_release(&timeline->event_records);
+	wb_vector_release(&timeline->event_buffer);
+	free(timeline->navigation.name);
+
+	/* Succeeded: no native vector allocation survives the dead timeline. */
+	return;
+}
+#else
 /* Releases the native buffer when its performance wrapper becomes unreachable. */
 static void
 environment_timeline_finalize(
@@ -3486,11 +4289,14 @@ environment_timeline_finalize(
 	wb_vector_release(&timeline->entries);
 	wb_vector_release(&timeline->observers);
 	wb_vector_release(&timeline->visibility);
+	wb_vector_release(&timeline->event_records);
+	wb_vector_release(&timeline->event_buffer);
 	free(timeline->navigation.name);
 
 	/* Succeeded: no native vector allocation survives the dead timeline. */
 	return;
 }
+#endif
 
 /* Retains the name and primitive detail of a separately saved native mark. */
 static void
@@ -3568,7 +4374,11 @@ environment_timeline_branded(
 		cell = bind_window_of(((struct bind_listeners *)cell)->home)->performance_timeline;
 
 	/* A malformed wrapper cannot become a native state pointer. */
+#if VM_HEAP_NEW
+	if (cell == NULL || cell->type != &environment_timeline_class.cell) {
+#else
 	if (cell == NULL || cell->type != &environment_timeline_type) {
+#endif
 		status = bind_throw_illegal(realm);
 		return status;
 	}
@@ -3616,7 +4426,11 @@ environment_mark_of(
 
 	/* A foreign managed cell is never interpreted as entry storage. */
 	cell = vm_value_as_cell(object->internal);
+#if VM_HEAP_NEW
+	if (cell->type != &environment_mark_class.cell) {
+#else
 	if (cell->type != &environment_mark_type) {
+#endif
 		status = bind_throw_illegal(realm);
 		return status;
 	}
@@ -3694,7 +4508,7 @@ environment_mark_create(
 	}
 
 	/* DOMString conversion precedes the dictionary's member reads. */
-	status = vm_to_string(realm, args[0], &name);
+	status = bind_to_string(realm, args[0], &name);
 	if (status != 0)
 		goto cleanup;
 
@@ -3985,6 +4799,8 @@ environment_mark_part(
 			return status;
 		}
 		*result = vm_value_number(mark->start);
+	} else if (part == 7) {
+		*result = environment_navigation_id(realm);
 	} else {
 		/* presentationTime reads paint timing entries only and stays null without presentation feedback. */
 		if (mark->kind != ENVIRONMENT_ENTRY_PAINT) {
@@ -4050,6 +4866,20 @@ environment_paint_json(
 
 	/* Succeeded: the caller holds the serialized paint entry dictionary. */
 	return 0;
+}
+
+/* The number the entries of a window's document have in common: another one for each document (0 where there is no window). */
+static vm_value
+environment_navigation_id(
+	struct vm_realm *realm)
+{
+	const struct bind_window *window;
+
+	/* It means nothing by itself, so the time the document's navigation began picks it. */
+	window = bind_window_of(realm);
+	if (window == NULL)
+		return vm_value_int32(0);
+	return vm_value_int32((int32_t)(100 + (uint64_t)window->time_origin % 9900U));
 }
 
 /* Makes the dictionary an entry's toJSON returns; the caller keeps the entry alive. */
@@ -4127,6 +4957,28 @@ environment_entry_json(
 	status = js_builtin_value(realm, vm_object_of(object), "duration", value, VM_PROPERTY_DEFAULT);
 	if (status != 0)
 		goto cleanup;
+
+	/* The navigation the document came from. */
+	status = js_builtin_value(realm, vm_object_of(object), "navigationId", environment_navigation_id(realm), VM_PROPERTY_DEFAULT);
+	if (status != 0)
+		goto cleanup;
+
+	/* An event or first-input entry also serializes what Event Timing adds to it (not the target). */
+	if (mark->kind == ENVIRONMENT_ENTRY_EVENT || mark->kind == ENVIRONMENT_ENTRY_FIRST_INPUT) {
+		status = js_builtin_value(realm, vm_object_of(object), "interactionId", vm_value_number((double)mark->interaction), VM_PROPERTY_DEFAULT);
+		if (status != 0)
+			goto cleanup;
+		status = js_builtin_value(realm, vm_object_of(object), "processingStart", vm_value_number(mark->processing_start), VM_PROPERTY_DEFAULT);
+		if (status != 0)
+			goto cleanup;
+		status = js_builtin_value(realm, vm_object_of(object), "processingEnd", vm_value_number(mark->processing_end), VM_PROPERTY_DEFAULT);
+		if (status != 0)
+			goto cleanup;
+		value = mark->cancelable ? VM_VALUE_TRUE : VM_VALUE_FALSE;
+		status = js_builtin_value(realm, vm_object_of(object), "cancelable", value, VM_PROPERTY_DEFAULT);
+		if (status != 0)
+			goto cleanup;
+	}
 
 	/* A paint timing entry also serializes its PaintTimingMixin attributes. */
 	if (mark->kind == ENVIRONMENT_ENTRY_PAINT) {
@@ -4206,14 +5058,12 @@ environment_entries_snapshot(
 	struct environment_mark *mark;
 	vm_value object;
 	struct vm_object *entry;
-	struct vm_string *name;
-	struct vm_string *type;
-	struct vm_cell *roots[3];
+	vm_value name;
+	vm_value type;
 	vm_value *entries;
 	vm_value value;
 	size_t index;
 	uint32_t output;
-	unsigned registered;
 	int matches;
 	size_t height;
 	int status;
@@ -4227,69 +5077,41 @@ environment_entries_snapshot(
 		return status;
 	}
 
-	/* Names and types returned by conversion survive later conversions and allocation. */
-	registered = 0U;
-	for (index = 0; index < 3U; index++) {
-		roots[index] = NULL;
-	}
-
 	/* Keeps in slots what is read after a call that may collect. */
 	height = vm_pin_enter(realm->heap);
 	vm_pin_local(realm->heap, &object);
-
-	/* Register every slot before constructing either filter or the output array. */
-	for (index = 0; index < 3U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
-		if (status != 0)
-			goto cleanup;
-
-		/* The unwind count records ownership of each registered slot. */
-		registered++;
-	}
+	vm_pin_local(realm->heap, &name);
+	vm_pin_local(realm->heap, &type);
 
 	/* getEntriesByName converts its required name before its optional type. */
-	name = NULL;
-	type = NULL;
 	if (mode == 2) {
-		status = vm_to_string(realm, args[0], &name);
+		status = bind_value_to_string(realm, args[0], &name);
 		if (status != 0)
-			goto cleanup;
-
-		/* The type getter can collect a newly converted name. */
-		roots[0] = &name->cell;
+			return vm_pin_return(realm->heap, height, status);
 	}
 
 	/* getEntriesByType always converts its first argument, including undefined. */
 	if (mode == 1) {
-		status = vm_to_string(realm, args[0], &type);
+		status = bind_value_to_string(realm, args[0], &type);
 		if (status != 0)
-			goto cleanup;
-
-		/* Keep this filter through snapshot construction. */
-		roots[1] = &type->cell;
+			return vm_pin_return(realm->heap, height, status);
 	}
 
 	/* An omitted or explicitly undefined optional type leaves name matching unfiltered. */
 	if (mode == 2 &&
 	    count > 1U &&
 	    args[1] != VM_VALUE_UNDEFINED) {
-		status = vm_to_string(realm, args[1], &type);
+		status = bind_value_to_string(realm, args[1], &type);
 		if (status != 0)
-			goto cleanup;
-
-		/* A second converted string has independent temporary ownership. */
-		roots[1] = &type->cell;
+			return vm_pin_return(realm->heap, height, status);
 	}
 
 	/* A real array remains rooted until the native snapshot is complete. */
 	object = vm_value_cell(vm_array_create(realm->heap, realm->array_prototype));
-	if (object == VM_VALUE_EMPTY) {
-		status = ENOMEM;
-		goto cleanup;
-	}
+	if (object == VM_VALUE_EMPTY)
+		return vm_pin_return(realm->heap, height, ENOMEM);
 
 	/* No later snapshot step calls script or keeps a pointer across user conversion. */
-	roots[2] = vm_value_as_cell(object);
 	entries = buffer->items;
 	output = 0U;
 	for (index = 0; index < buffer->count; index++) {
@@ -4298,15 +5120,15 @@ environment_entries_snapshot(
 		mark = (struct environment_mark *)vm_value_as_cell(entry->internal);
 
 		/* A type filter selects the entries of that kind. */
-		if (type != NULL) {
-			matches = vm_string_equal_ascii(type, environment_entry_type_name(mark->kind));
+		if (type != VM_VALUE_UNDEFINED) {
+			matches = vm_text_equal_ascii(vm_text_of(type), environment_entry_type_name(mark->kind));
 			if (!matches)
 				continue;
 		}
 
 		/* Name matching observes complete converted strings rather than object identity. */
-		if (name != NULL) {
-			matches = vm_string_equal(name, mark->name);
+		if (name != VM_VALUE_UNDEFINED) {
+			matches = vm_text_equal(vm_text_of(name), vm_text_of_string(mark->name));
 			if (!matches)
 				continue;
 		}
@@ -4314,28 +5136,14 @@ environment_entries_snapshot(
 		/* Own data definitions cannot invoke an inherited Array index setter. */
 		status = vm_object_define(realm->heap, vm_object_of(object), vm_value_int32((int32_t)output), value, VM_PROPERTY_DEFAULT);
 		if (status != 0)
-			goto cleanup;
+			return vm_pin_return(realm->heap, height, status);
 
 		/* Advance the output only after its current element has been published. */
 		output++;
 	}
 
-	/* The source supplies chronological query storage or raw takeRecords order as appropriate. */
-	*result = object;
-	status = 0;
-
-cleanup:
-	/* Every registered root is released even after a user conversion throws. */
-	while (registered > 0U) {
-		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
-	}
-
-	/* An incomplete snapshot never becomes a successful result. */
-	if (status != 0)
-		return vm_pin_return(realm->heap, height, status);
-
 	/* Succeeded: the caller owns an independent array of real entry identities. */
+	*result = object;
 	return vm_pin_return(realm->heap, height, 0);
 }
 
@@ -4505,7 +5313,11 @@ environment_entry_alloc(
 	size_t index;
 
 	/* The managed payload. */
+#if VM_HEAP_NEW
+	mark = (struct environment_mark *)vm_native_new(heap, &environment_mark_class, sizeof(*mark));
+#else
 	mark = vm_heap_alloc(heap, &environment_mark_type, sizeof(*mark));
+#endif
 	if (mark == NULL)
 		return NULL;
 
@@ -4528,6 +5340,10 @@ environment_entry_alloc(
 	mark->status = 0;
 	mark->cached = 0;
 	mark->blocking = 0;
+	mark->processing_start = 0.0;
+	mark->processing_end = 0.0;
+	mark->cancelable = 0;
+	mark->interaction = 0U;
 
 	/* Succeeded: the payload waits for its wrapper. */
 	return mark;
@@ -4810,14 +5626,14 @@ environment_install_mark_fields(
 
 	/* Part selection stays private to each native getter's function data. */
 	realm = window->realm;
-	for (part = 0; part < 7; part++) {
+	for (part = 0; part < 8; part++) {
 		prototype = vm_value_cell(window->prototypes[BIND_PERFORMANCE_ENTRY]);
 		name = environment_entry_parts[part];
 
 		/* Subclass attributes belong to their own interface prototypes. */
 		if (part == 4)
 			prototype = vm_value_cell(window->prototypes[BIND_PERFORMANCE_MARK]);
-		else if (part >= 5)
+		else if (part == 5 || part == 6)
 			prototype = vm_value_cell(window->prototypes[BIND_PERFORMANCE_PAINT_TIMING]);
 
 		/* Existing accessor construction roots getter and accessor allocations. */
@@ -5029,7 +5845,58 @@ bind_performance_resource_get(
 	return status;
 }
 
-/* Serializes a resource or navigation entry (toJSON of the two interfaces). */
+/* Reads one attribute of PerformanceEventTiming, the one the table made the running getter for. */
+int
+bind_performance_event_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct environment_mark *mark;
+	const struct dom_node *node;
+	const char *interface;
+	const char *member;
+	int connected;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only an event or first-input entry has the members. */
+	status = environment_mark_of(realm, this_value, ENVIRONMENT_ENTRIES_TIMED, &mark);
+	if (status != 0)
+		return status;
+	status = environment_member_called(realm, &interface, &member);
+	if (status != 0)
+		return status;
+
+	/* The member this getter was made for. */
+	if (strcmp(member, "processingStart") == 0) {
+		*result = vm_value_number(mark->processing_start);
+	} else if (strcmp(member, "processingEnd") == 0) {
+		*result = vm_value_number(mark->processing_end);
+	} else if (strcmp(member, "cancelable") == 0) {
+		*result = mark->cancelable ? VM_VALUE_TRUE : VM_VALUE_FALSE;
+	} else if (strcmp(member, "interactionId") == 0) {
+		*result = vm_value_number((double)mark->interaction);
+	} else if (strcmp(member, "target") == 0) {
+		/* The target while it is a node in a document. */
+		node = bind_node_of(mark->detail);
+		connected = 0;
+		if (node != NULL)
+			connected = dom_is_connected(node);
+		*result = connected ? mark->detail : VM_VALUE_NULL;
+	} else {
+		return EINVAL;
+	}
+
+	/* Succeeded: the member's value. */
+	return 0;
+}
+
+/* Serializes a resource, navigation or event entry (toJSON of the three interfaces). */
 int
 bind_performance_entry_json(
 	struct vm_realm *realm,
@@ -5047,13 +5914,15 @@ bind_performance_entry_json(
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
-	/* The navigation interface's serializer takes no plain resource entry. */
+	/* The navigation interface's serializer takes no plain resource entry, and the events' only theirs. */
 	status = environment_member_called(realm, &interface, &member);
 	if (status != 0)
 		return status;
 	kinds = ENVIRONMENT_ENTRIES_FETCHED;
 	if (strcmp(interface, "PerformanceNavigationTiming") == 0)
 		kinds = 1 << ENVIRONMENT_ENTRY_NAVIGATION;
+	if (strcmp(interface, "PerformanceEventTiming") == 0)
+		kinds = ENVIRONMENT_ENTRIES_TIMED;
 	status = environment_mark_of(realm, this_value, kinds, &mark);
 	if (status != 0)
 		return status;
@@ -5217,7 +6086,7 @@ bind_performance_resource(
 	}
 
 	/* The URL, and the content type when the origin lets the page see it. */
-	name = vm_string_from_utf8(realm->heap, resource->name, strlen(resource->name));
+	name = vm_string_fixed_utf8(realm->heap, resource->name, strlen(resource->name));
 	if (name == NULL) {
 		status = ENOMEM;
 		goto cleanup;
@@ -5225,7 +6094,7 @@ bind_performance_resource(
 	roots[0] = &name->cell;
 	type = NULL;
 	if (resource->timing_allowed && resource->content_type != NULL && resource->content_type[0] != '\0') {
-		type = vm_string_from_latin1(realm->heap, (const unsigned char *)resource->content_type, strlen(resource->content_type));
+		type = vm_string_fixed_latin1(realm->heap, (const unsigned char *)resource->content_type, strlen(resource->content_type));
 		if (type == NULL) {
 			status = ENOMEM;
 			goto cleanup;
@@ -5961,7 +6830,7 @@ environment_navigation_ensure(
 
 	/* The URL the fetch told of, or else the document's. */
 	if (navigation->given) {
-		name = vm_string_from_utf8(realm->heap, navigation->name, strlen(navigation->name));
+		name = vm_string_fixed_utf8(realm->heap, navigation->name, strlen(navigation->name));
 		if (name == NULL) {
 			status = ENOMEM;
 			goto cleanup;
@@ -5970,14 +6839,18 @@ environment_navigation_ensure(
 		status = bind_location_part(window, BIND_LOCATION_HREF, &location);
 		if (status != 0)
 			goto cleanup;
-		name = (struct vm_string *)vm_value_as_cell(location);
+		name = vm_string_fix(realm->heap, location);
+		if (name == NULL) {
+			status = ENOMEM;
+			goto cleanup;
+		}
 	}
 	roots[0] = &name->cell;
 
 	/* The content type, when the response told one. */
 	type = NULL;
 	if (navigation->content_type[0] != '\0') {
-		type = vm_string_from_latin1(realm->heap, (const unsigned char *)navigation->content_type, strlen(navigation->content_type));
+		type = vm_string_fixed_latin1(realm->heap, (const unsigned char *)navigation->content_type, strlen(navigation->content_type));
 		if (type == NULL) {
 			status = ENOMEM;
 			goto cleanup;
@@ -6185,6 +7058,35 @@ environment_performance_navigation(
 	*result = vm_value_cell(timeline->navigation_record);
 
 	/* Succeeded: every read gives the same object. */
+	return 0;
+}
+
+/* performance.interactionCount: how many interactions the window's events had. */
+static int
+environment_performance_interaction_count(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct environment_timeline *timeline;
+	struct vm_realm *owner;
+	const struct bind_window *window;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only a genuine performance has the timeline of a window. */
+	status = environment_timeline_of(realm, receiver, &timeline);
+	if (status != 0)
+		return status;
+	owner = (struct vm_realm *)vm_value_as_cell(vm_object_now(timeline->owner_global)->internal);
+	window = bind_window_of(owner);
+	*result = vm_value_number(window == NULL ? 0.0 : (double)bind_interaction_count(window));
+
+	/* Succeeded: the count is reported. */
 	return 0;
 }
 
@@ -6513,10 +7415,11 @@ environment_navigation_number(
 
 /*
  * Counts a trusted event the window dispatches, when performance.eventCounts
- * lists its type.  The counts are made at the first one; without memory the
+ * lists its type, and gives the number of its type among the listed ones (-1
+ * for any other).  The counts are made at the first one; without memory the
  * event is not counted.
  */
-void
+int
 bind_performance_count_event(
 	struct bind_window *window,
 	const struct vm_string *type)
@@ -6524,20 +7427,349 @@ bind_performance_count_event(
 	int index;
 
 	/* Only the listed types are counted. */
-	index = environment_counted_type_index(type);
+	index = environment_counted_type_index(vm_text_of_string(type));
 	if (index < 0)
-		return;
+		return -1;
 
 	/* The counts are made at the first counted event. */
 	if (window->event_counts == NULL) {
 		window->event_counts = calloc(ENVIRONMENT_COUNTED_TYPES, sizeof(*window->event_counts));
 		if (window->event_counts == NULL)
-			return;
+			return index;
 	}
 	window->event_counts[index]++;
 
 	/* Succeeded: the event is counted. */
-	return;
+	return index;
+}
+
+/*
+ * The listeners of a counted event (type: its number) have run: the event waits for the window's next rendering update,
+ * which is asked for, to become an entry.  held is a pointerdown's serial while its interaction is not known.  Without
+ * memory it makes none.
+ */
+void
+bind_performance_event_dispatched(
+	struct bind_window *window,
+	int type,
+	const struct bind_event *event,
+	double processing_start,
+	uint64_t interaction,
+	uint32_t held)
+{
+	struct environment_timeline *timeline;
+	struct environment_event_record record;
+	const struct environment_event_record *held_record;
+	size_t index;
+	int hover;
+	int observed;
+	int error;
+
+	/* A window that is gone or has no buffer keeps nothing. */
+	if (window == NULL || window->detached || window->performance_timeline == NULL)
+		return;
+	timeline = (struct environment_timeline *)window->performance_timeline;
+
+	/* What the entry will say. */
+	record.type = type;
+	record.cancelable = event->cancelable;
+	record.start = event->time_stamp;
+	record.processing_start = processing_start;
+	record.processing_end = bind_window_current_time(window);
+	record.target = event->target;
+	record.interaction = interaction;
+	record.held = held;
+	record.presented = 0.0;
+
+	/* A quick move over the elements that no observer of events waits for is left out. */
+	hover = environment_event_hover(type);
+	if (hover && record.processing_end - record.start < ENVIRONMENT_EVENT_HOVER) {
+		observed = environment_timeline_observed(timeline, ENVIRONMENT_ENTRY_EVENT);
+		if (!observed)
+			return;
+	}
+	/* A full list makes room: the oldest pointerdown still held goes without an interaction. */
+	if (timeline->event_records.count >= ENVIRONMENT_EVENT_WAITING) {
+		held_record = NULL;
+		for (index = 0; index < timeline->event_records.count; index++) {
+			held_record = wb_vector_at(&timeline->event_records, index);
+			if (held_record->held != 0U)
+				break;
+		}
+		if (index == timeline->event_records.count)
+			return;
+		bind_performance_event_released(window, held_record->held, 0U);
+		if (timeline->event_records.count >= ENVIRONMENT_EVENT_WAITING)
+			return;
+	}
+
+	/* It waits for the rendering update. */
+	error = wb_vector_push(&timeline->event_records, &record);
+	if (error != 0)
+		return;
+	vm_heap_barrier_value(window->realm->heap, &timeline->cell, record.target);
+	(void)bind_rendering_request(window);
+}
+
+/*
+ * The interaction of the pointerdown held under a serial is known (0 for none).  One already shown in an update becomes
+ * its entry now, with that update's time; otherwise at the next one.
+ */
+void
+bind_performance_event_released(
+	struct bind_window *window,
+	uint32_t serial,
+	uint64_t interaction)
+{
+	struct environment_timeline *timeline;
+	struct environment_event_record *record;
+	double presented;
+	size_t index;
+
+	/* A window that is gone or has no buffer keeps nothing. */
+	if (window == NULL || window->detached || window->performance_timeline == NULL)
+		return;
+	timeline = (struct environment_timeline *)window->performance_timeline;
+
+	/* The record held under the serial (one that was never kept has none). */
+	for (index = 0; index < timeline->event_records.count; index++) {
+		record = wb_vector_at(&timeline->event_records, index);
+		if (record->held != serial)
+			continue;
+		record->held = 0U;
+		record->interaction = interaction;
+		presented = record->presented;
+		if (presented != 0.0) {
+			environment_event_present(window, timeline, index, presented);
+			environment_event_drop(timeline, index);
+		} else {
+			(void)bind_rendering_request(window);
+		}
+		return;
+	}
+}
+
+/* A rendering update of the window ended: the events that waited for it become entries, for those who want them. */
+void
+bind_performance_event_presented(
+	struct bind_window *window)
+{
+	struct environment_timeline *timeline;
+	struct environment_event_record *record;
+	struct environment_event_record *records;
+	double now;
+	size_t index;
+	size_t kept;
+
+	/* Nothing waited. */
+	if (window == NULL || window->detached || window->performance_timeline == NULL)
+		return;
+	timeline = (struct environment_timeline *)window->performance_timeline;
+	if (timeline->event_records.count == 0U)
+		return;
+
+	/*
+	 * Every waiting event lasted until now; the vector keeps them (and their targets) while their entries are made.  A
+	 * held pointerdown stays, noting the update it was shown in.
+	 */
+	now = bind_window_current_time(window);
+	for (index = 0; index < timeline->event_records.count; index++) {
+		record = wb_vector_at(&timeline->event_records, index);
+		if (record->held != 0U) {
+			if (record->presented == 0.0)
+				record->presented = now;
+			continue;
+		}
+		environment_event_present(window, timeline, index, now);
+	}
+
+	/* The held ones move to the front of the same vector (their targets stay with the same cell). */
+	records = timeline->event_records.items;
+	kept = 0U;
+	for (index = 0; index < timeline->event_records.count; index++) {
+		if (records[index].held == 0U)
+			continue;
+		records[kept] = records[index];
+		kept++;
+	}
+	timeline->event_records.count = kept;
+}
+
+/* Takes a waiting event out of the list, the ones after it moving up (their targets stay with the same cell). */
+static void
+environment_event_drop(
+	struct environment_timeline *timeline,
+	size_t index)
+{
+	struct environment_event_record *records;
+
+	/* The rest moves up one place. */
+	records = timeline->event_records.items;
+	memmove(&records[index], &records[index + 1U], (timeline->event_records.count - index - 1U) * sizeof(*records));
+	timeline->event_records.count--;
+}
+
+/* Tells whether a counted type is of a pointer or mouse moving over elements. */
+static int
+environment_event_hover(
+	int type)
+{
+	static const char *const names[] = {
+		"pointerover", "pointerout", "pointerenter", "pointerleave", "mouseover", "mouseout", "mouseenter", "mouseleave", NULL
+	};
+	int index;
+
+	/* The name of the type among them. */
+	index = environment_name_index(names, environment_counted_types[type]);
+	return index >= 0;
+}
+
+/* Tells whether an entry of a duration is wanted by an observer of events or by the buffer kept for later ones. */
+static int
+environment_event_wanted(
+	const struct environment_timeline *timeline,
+	double duration)
+{
+	const struct environment_performance_observer *observer;
+	const struct vm_object *object;
+	const vm_value *items;
+	size_t index;
+
+	/* The buffer takes a long one while it has room. */
+	if (duration >= ENVIRONMENT_EVENT_THRESHOLD && timeline->event_buffer.count < ENVIRONMENT_EVENT_BUFFER)
+		return 1;
+
+	/* An observer whose threshold it reaches. */
+	items = timeline->observers.items;
+	for (index = 0; index < timeline->observers.count; index++) {
+		object = vm_object_of(items[index]);
+		observer = (const struct environment_performance_observer *)vm_value_as_cell(object->internal);
+		if ((observer->types & (1 << ENVIRONMENT_ENTRY_EVENT)) != 0 && duration >= observer->event_threshold)
+			return 1;
+	}
+
+	/* Failed: nobody wants it. */
+	return 0;
+}
+
+/* Makes the entry (of a kind: an event or a first input) of a waiting event that lasted a duration. */
+static int
+environment_event_entry(
+	struct bind_window *window,
+	struct environment_timeline *timeline,
+	size_t index,
+	double duration,
+	int kind,
+	vm_value *entry)
+{
+	const struct environment_event_record *record;
+	struct environment_mark *mark;
+	struct vm_heap *heap;
+	struct vm_object *made;
+	struct vm_object *object;
+	struct vm_string *name;
+	vm_value prototype;
+	vm_value mark_value;
+	size_t height;
+	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	heap = window->realm->heap;
+	height = vm_pin_enter(heap);
+	vm_pin_local(heap, &prototype);
+	vm_pin_local(heap, &mark_value);
+
+	/* The interface of the entry and the name of the event (an atom stays where it is). */
+	status = environment_interface_prototype(window, "PerformanceEventTiming", &made);
+	if (status != 0)
+		return vm_pin_return(heap, height, status);
+	prototype = vm_value_cell(made);
+	record = wb_vector_at(&timeline->event_records, index);
+	name = vm_atom_from_ascii(heap, environment_counted_types[record->type]);
+	if (name == NULL)
+		return vm_pin_return(heap, height, ENOMEM);
+
+	/* The payload, then its facts (the record is read again: the allocations may move the target). */
+	mark = environment_entry_alloc(heap, name, kind);
+	if (mark == NULL)
+		return vm_pin_return(heap, height, ENOMEM);
+	mark_value = vm_value_cell(mark);
+	record = wb_vector_at(&timeline->event_records, index);
+	mark->start = record->start;
+	mark->duration = duration;
+	mark->processing_start = record->processing_start;
+	mark->processing_end = record->processing_end;
+	mark->cancelable = record->cancelable;
+	mark->interaction = record->interaction;
+	mark->detail = record->target;
+	vm_heap_barrier_value(heap, &mark->cell, mark->detail);
+
+	/* The wrapper. */
+	object = environment_entry_wrap(heap, vm_object_of(prototype), (struct environment_mark *)vm_value_as_cell(mark_value));
+	if (object == NULL)
+		return vm_pin_return(heap, height, ENOMEM);
+	*entry = vm_value_cell(object);
+
+	/* Succeeded: the caller keeps the entry before it allocates again. */
+	return vm_pin_return(heap, height, 0);
+}
+
+/*
+ * Makes a waiting event's entries: the event's for the observers that want it and the buffer, and for the window's first
+ * keydown or pointerdown with an interaction a first-input entry of the same values.  Without memory an entry is left out.
+ */
+static void
+environment_event_present(
+	struct bind_window *window,
+	struct environment_timeline *timeline,
+	size_t index,
+	double now)
+{
+	const struct environment_event_record *record;
+	struct vm_heap *heap;
+	const char *type;
+	vm_value entry;
+	double duration;
+	size_t height;
+	int wanted;
+	int first;
+	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	heap = window->realm->heap;
+	height = vm_pin_enter(heap);
+	vm_pin_local(heap, &entry);
+
+	/* How long it lasted, in steps of 8 ms, and whether it is the window's first input. */
+	record = wb_vector_at(&timeline->event_records, index);
+	duration = floor((now - record->start) / ENVIRONMENT_EVENT_GRAIN + 0.5) * ENVIRONMENT_EVENT_GRAIN;
+	type = environment_counted_types[record->type];
+	first = !timeline->first_input_made &&
+	    (strcmp(type, "keydown") == 0 || (strcmp(type, "pointerdown") == 0 && record->interaction != 0U));
+
+	/* The event's entry, told to the observers and kept when it is long. */
+	wanted = environment_event_wanted(timeline, duration);
+	if (wanted) {
+		status = environment_event_entry(window, timeline, index, duration, ENVIRONMENT_ENTRY_EVENT, &entry);
+		if (status == 0)
+			status = environment_performance_queue_entry(heap, timeline, entry, ENVIRONMENT_ENTRY_EVENT);
+		if (status == 0 && duration >= ENVIRONMENT_EVENT_THRESHOLD && timeline->event_buffer.count < ENVIRONMENT_EVENT_BUFFER) {
+			status = wb_vector_push(&timeline->event_buffer, &entry);
+			if (status == 0)
+				vm_heap_barrier_value(heap, &timeline->cell, entry);
+		}
+	}
+
+	/* The first input's, whatever its duration, in the timeline and told to the observers. */
+	if (first) {
+		timeline->first_input_made = 1;
+		status = environment_event_entry(window, timeline, index, duration, ENVIRONMENT_ENTRY_FIRST_INPUT, &entry);
+		if (status == 0)
+			status = environment_timeline_insert(heap, timeline, entry);
+		if (status == 0)
+			(void)environment_performance_queue_entry(heap, timeline, entry, ENVIRONMENT_ENTRY_FIRST_INPUT);
+	}
+	vm_pin_leave(heap, height);
 }
 
 /* EventCounts.size: how many types are counted. */
@@ -6575,7 +7807,7 @@ bind_event_counts_get(
 	vm_value *result)
 {
 	struct bind_window *window;
-	struct vm_string *type;
+	vm_value type;
 	int index;
 	size_t mark;
 	int status;
@@ -6583,6 +7815,7 @@ bind_event_counts_get(
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(realm->heap);
 	vm_pin_argument(realm->heap, &this_value);
+	vm_pin_local(realm->heap, &type);
 
 	/* Only a genuine EventCounts has counts, and the type is required. */
 	status = environment_event_counts_of(realm, this_value, &window);
@@ -6592,7 +7825,7 @@ bind_event_counts_get(
 		status = vm_throw_type_error(realm, "Failed to execute 'get' on 'EventCounts': 1 argument required, but only 0 present.");
 		return vm_pin_return(realm->heap, mark, status);
 	}
-	status = vm_to_string(realm, args[0], &type);
+	status = bind_value_to_string(realm, args[0], &type);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
@@ -6601,7 +7834,7 @@ bind_event_counts_get(
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 	*result = VM_VALUE_UNDEFINED;
-	index = environment_counted_type_index(type);
+	index = environment_counted_type_index(vm_text_of(type));
 	if (index >= 0)
 		*result = vm_value_number((double)environment_event_count(window, (size_t)index));
 
@@ -6637,7 +7870,7 @@ bind_event_counts_has(
 
 	/* Listed or not. */
 	*result = VM_VALUE_FALSE;
-	index = environment_counted_type_index(type);
+	index = environment_counted_type_index(vm_text_of_string(type));
 	if (index >= 0)
 		*result = VM_VALUE_TRUE;
 
@@ -6906,22 +8139,22 @@ cleanup:
 /* Gives the index of a type among the counted ones, or -1; the first letter rules out most without comparing. */
 static int
 environment_counted_type_index(
-	const struct vm_string *type)
+	const struct vm_text *type)
 {
 	uint16_t first;
 	size_t index;
 	int equal;
 
 	/* No counted type is empty. */
-	if (type->length == 0U)
+	if (vm_text_length(type) == 0U)
 		return -1;
 
 	/* Compares the ones that start as the type does. */
-	first = vm_string_at(type, 0);
+	first = vm_text_at(type, 0);
 	for (index = 0U; index < ENVIRONMENT_COUNTED_TYPES; index++) {
 		if (first != (unsigned char)environment_counted_types[index][0])
 			continue;
-		equal = vm_string_equal_ascii(type, environment_counted_types[index]);
+		equal = vm_text_equal_ascii(type, environment_counted_types[index]);
 		if (equal)
 			return (int)index;
 	}
@@ -7038,7 +8271,7 @@ environment_performance_measure(
 	}
 
 	/* The name. */
-	status = vm_to_string(realm, args[0], &name);
+	status = bind_to_string(realm, args[0], &name);
 	if (status != 0)
 		goto cleanup;
 	roots[0] = &name->cell;
@@ -7054,11 +8287,11 @@ environment_performance_measure(
 	second = js_argument(args, count, 1);
 	is_object = vm_value_is_object(second);
 	if (is_object) {
-		status = environment_measure_options(realm, second, &roots[1], &detail, &has_duration, &duration, &end_value, &start_value);
+		status = environment_measure_options(realm, second, &detail, &has_duration, &duration, &end_value, &start_value);
 		if (status != 0)
 			goto cleanup;
 	} else if (second != VM_VALUE_UNDEFINED && second != VM_VALUE_NULL) {
-		status = environment_measure_mark(realm, second, &roots[4], &start_mark);
+		status = environment_measure_mark(realm, second, &start_mark);
 		if (status != 0)
 			goto cleanup;
 	}
@@ -7066,7 +8299,7 @@ environment_performance_measure(
 	/* The end mark's name, when given. */
 	third = js_argument(args, count, 2);
 	if (third != VM_VALUE_UNDEFINED) {
-		status = environment_measure_mark(realm, third, &roots[5], &end_mark);
+		status = environment_measure_mark(realm, third, &end_mark);
 		if (status != 0)
 			goto cleanup;
 	}
@@ -7176,15 +8409,13 @@ cleanup:
 
 /*
  * Reads a PerformanceMeasureOptions in the order WebIDL converts it (detail,
- * duration, end, start), keeping what it reads in roots[0] to roots[2].  end
- * and start are a number or the name of a mark; a member that is not given
- * stays undefined.
+ * duration, end, start) into caller-pinned slots.  end and start are a number
+ * or the name of a mark; a member that is not given stays undefined.
  */
 static int
 environment_measure_options(
 	struct vm_realm *realm,
 	vm_value options,
-	struct vm_cell **roots,
 	vm_value *detail,
 	int *has_duration,
 	double *duration,
@@ -7214,16 +8445,12 @@ environment_measure_options(
 	status = bind_get_option(realm, options, "detail", &present, detail);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
-	if (vm_value_is_cell(*detail))
-		roots[0] = vm_value_as_cell(*detail);
 
 	/* The duration, a finite number. */
 	status = bind_get_option(realm, options, "duration", &present, &value);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 	if (present) {
-		if (vm_value_is_cell(value))
-			roots[1] = vm_value_as_cell(value);
 		status = vm_to_number(realm, value, duration);
 		if (status != 0)
 			return vm_pin_return(realm->heap, mark, status);
@@ -7254,9 +8481,7 @@ environment_measure_options(
 			*member = value;
 			continue;
 		}
-		if (vm_value_is_cell(value))
-			roots[1U + index] = vm_value_as_cell(value);
-		status = environment_measure_mark(realm, value, &roots[1U + index], member);
+		status = environment_measure_mark(realm, value, member);
 		if (status != 0)
 			return vm_pin_return(realm->heap, mark, status);
 	}
@@ -7265,12 +8490,11 @@ environment_measure_options(
 	return vm_pin_return(realm->heap, mark, 0);
 }
 
-/* Converts a value to the name of a mark, kept in the root. */
+/* Converts a value to the name of a mark, written into the caller-pinned slot. */
 static int
 environment_measure_mark(
 	struct vm_realm *realm,
 	vm_value value,
-	struct vm_cell **root,
 	vm_value *mark)
 {
 	struct vm_string *name;
@@ -7280,7 +8504,6 @@ environment_measure_mark(
 	status = vm_to_string(realm, value, &name);
 	if (status != 0)
 		return status;
-	*root = &name->cell;
 	*mark = vm_value_cell(name);
 
 	/* Succeeded: the name stands for the moment. */
@@ -7302,7 +8525,7 @@ environment_measure_time(
 {
 	const struct environment_mark *mark;
 	const struct vm_object *object;
-	const struct vm_string *name;
+	const struct vm_text *name;
 	const vm_value *entries;
 	double number;
 	size_t index;
@@ -7315,7 +8538,7 @@ environment_measure_time(
 	if (is_number) {
 		number = vm_value_as_number(value);
 		if (number < 0.0) {
-			status = environment_measure_throw(realm, NULL, "'", measure, "' cannot have a negative time stamp.");
+			status = environment_measure_throw(realm, NULL, "'", vm_value_cell(measure), "' cannot have a negative time stamp.");
 			return status;
 		}
 		*time = number;
@@ -7323,9 +8546,9 @@ environment_measure_time(
 	}
 
 	/* A legacy timing name. */
-	name = (const struct vm_string *)vm_value_as_cell(value);
+	name = vm_text_of(value);
 	for (index = 0; environment_timing_names[index] != NULL; index++) {
-		equal = vm_string_equal_ascii(name, environment_timing_names[index]);
+		equal = vm_text_equal_ascii(name, environment_timing_names[index]);
 		if (equal) {
 			status = environment_measure_legacy(realm, timeline, index, time);
 			return status;
@@ -7339,7 +8562,7 @@ environment_measure_time(
 		mark = (const struct environment_mark *)vm_value_as_cell(object->internal);
 		if (mark->kind != ENVIRONMENT_ENTRY_MARK)
 			continue;
-		equal = vm_string_equal(name, mark->name);
+		equal = vm_text_equal(name, vm_text_of_string(mark->name));
 		if (equal) {
 			*time = mark->start;
 			return 0;
@@ -7347,7 +8570,7 @@ environment_measure_time(
 	}
 
 	/* Failed: no mark of that name. */
-	status = environment_measure_throw(realm, "SyntaxError", "The mark '", name, "' does not exist.");
+	status = environment_measure_throw(realm, "SyntaxError", "The mark '", value, "' does not exist.");
 	return status;
 }
 
@@ -7435,7 +8658,7 @@ environment_measure_throw(
 	struct vm_realm *realm,
 	const char *exception,
 	const char *before,
-	const struct vm_string *name,
+	vm_value name,
 	const char *after)
 {
 	struct wb_buffer message;
@@ -7448,7 +8671,7 @@ environment_measure_throw(
 	if (error == 0)
 		error = wb_buffer_append_string(&message, before);
 	if (error == 0)
-		error = vm_string_to_utf8(name, &message);
+		error = vm_text_to_utf8(vm_text_of(name), &message);
 	if (error == 0)
 		error = wb_buffer_append_string(&message, after);
 	if (error != 0) {
@@ -7610,10 +8833,10 @@ environment_open_details(
 	error = vm_heap_add_root(realm->heap, &root);
 	if (error != 0)
 		return error;
-	value = vm_string_from_utf8(realm->heap, "", 0U);
-	if (value == NULL)
+	value = vm_string_fixed_latin1(realm->heap, (const unsigned char *)"", 0U);
+	if (value == NULL) {
 		error = ENOMEM;
-	else {
+	} else {
 		error = dom_element_set_attribute(element, name, value);
 		if (error == 0)
 			error = bind_details_queue_toggle(bind_window_of(realm), element);
@@ -7636,8 +8859,7 @@ environment_fragment_find(
 	struct dom_node *walk;
 	struct dom_node *named;
 	struct dom_element *element;
-	struct vm_string *value;
-	struct wb_buffer text;
+	int match;
 	int error;
 
 	*target = NULL;
@@ -7649,76 +8871,21 @@ environment_fragment_find(
 			continue;
 		element = (struct dom_element *)walk;
 
-		/* An id that is the fragment ends the search. */
-		value = dom_attribute_ascii(element, "id");
-		if (value != NULL) {
-			wb_buffer_init(&text);
-			error = vm_string_to_utf8(value, &text);
-			if (error == 0 && text.length == length && memcmp(text.data, bytes, length) == 0)
-				*target = walk;
-			wb_buffer_release(&text);
-			if (error != 0)
-				return error;
-			if (*target != NULL)
-				return 0;
-		}
-
-		/* The first a element whose name is the fragment is kept in case no id is. */
-		if (named != NULL || element->ns != DOM_NS_HTML || element->tag != DOM_TAG_A)
-			continue;
-		value = dom_attribute_ascii(element, "name");
-		if (value == NULL)
-			continue;
-		wb_buffer_init(&text);
-		error = vm_string_to_utf8(value, &text);
-		if (error == 0 && text.length == length && memcmp(text.data, bytes, length) == 0)
-			named = walk;
-		wb_buffer_release(&text);
+		/* An id that is the fragment ends the search; the first a element named by it is kept in case no id is. */
+		error = bind_fragment_match(element, bytes, length, &match);
 		if (error != 0)
 			return error;
+		if (match == BIND_FRAGMENT_ID) {
+			*target = walk;
+			return 0;
+		}
+		if (match == BIND_FRAGMENT_NAME && named == NULL)
+			named = walk;
 	}
 
 	/* Succeeded: the a element, or none. */
 	*target = named;
 	return 0;
-}
-
-/* Finds the element a fragment names: as it is written first, then percent-decoded. */
-static int
-environment_fragment_target(
-	struct bind_window *window,
-	const struct wb_buffer *fragment,
-	struct dom_node **target)
-{
-	struct wb_buffer decoded;
-	const char *hash;
-	size_t length;
-	int error;
-
-	*target = NULL;
-	if (window->document == NULL || fragment->length == 0U)
-		return 0;
-	hash = wb_buffer_string(fragment);
-	length = fragment->length;
-	if (hash[0] == '#') {
-		hash++;
-		length--;
-	}
-	if (length == 0U)
-		return 0;
-
-	/* As it is written. */
-	error = environment_fragment_find(window, hash, length, target);
-	if (error != 0 || *target != NULL)
-		return error;
-
-	/* Else decoded. */
-	wb_buffer_init(&decoded);
-	error = net_percent_decode(hash, length, &decoded);
-	if (error == 0)
-		error = environment_fragment_find(window, (const char *)decoded.data, decoded.length, target);
-	wb_buffer_release(&decoded);
-	return error;
 }
 
 /* Reveals the target's original ancestors from the target outward. */
@@ -7737,10 +8904,11 @@ environment_reveal_target(
 	size_t rooted;
 	int error;
 	int canceled;
+	int connected;
 
 	/* Freeze the ancestor path before any event handler can reparent a node. */
 	count = 0U;
-	for (walk = target; walk != NULL && walk != &window->document->node; walk = walk->parent) {
+	for (walk = target; walk != NULL && walk != &window->document->node; walk = environment_reveal_parent(walk)) {
 		if (walk->type == DOM_ELEMENT)
 			count++;
 	}
@@ -7750,7 +8918,7 @@ environment_reveal_target(
 	if (entries == NULL)
 		return ENOMEM;
 	index = 0U;
-	for (walk = target; walk != NULL && walk != &window->document->node; walk = walk->parent) {
+	for (walk = target; walk != NULL && walk != &window->document->node; walk = environment_reveal_parent(walk)) {
 		if (walk->type != DOM_ELEMENT)
 			continue;
 		element = (struct dom_element *)walk;
@@ -7775,7 +8943,8 @@ environment_reveal_target(
 		if (!entries[index].details && !entries[index].hidden)
 			continue;
 		walk = (struct dom_node *)entries[index].node;
-		if (!dom_is_inclusive_ancestor(&window->document->node, walk))
+		connected = dom_is_connected(walk);
+		if (!connected || walk->document != window->document)
 			break;
 		element = (struct dom_element *)walk;
 		if (entries[index].details && dom_attribute_ascii(element, "open") == NULL) {
@@ -7793,7 +8962,8 @@ environment_reveal_target(
 			break;
 
 		/* Only a removal from the document aborts; a handler that revealed the element itself leaves nothing to remove. */
-		if (!dom_is_inclusive_ancestor(&window->document->node, walk))
+		connected = dom_is_connected(walk);
+		if (!connected || walk->document != window->document)
 			break;
 		if (!environment_hidden_until_found(dom_attribute_ascii(element, "hidden")))
 			continue;
@@ -7810,6 +8980,121 @@ environment_reveal_target(
 		vm_heap_remove_root(window->realm->heap, &entries[index - 1U].node);
 	free(entries);
 	return error;
+}
+
+/* Gives the node above a node for revealing: its parent, or past a shadow tree's root its host. */
+static struct dom_node *
+environment_reveal_parent(
+	const struct dom_node *node)
+{
+	struct dom_shadow_root *shadow;
+
+	/* The parent in its own tree. */
+	if (node->parent != NULL)
+		return node->parent;
+
+	/* A shadow tree goes on at its host. */
+	shadow = dom_shadow_of(node);
+	if (shadow == NULL)
+		return NULL;
+
+	/* Succeeded: the host. */
+	return &shadow->host->node;
+}
+
+/*
+ * Puts a waiting text directive to the document and, when its first place is
+ * to be scrolled to now (found now, or at the first call of the load), makes
+ * the element around the place the target, opens what hides it and scrolls
+ * it to the middle, and Tab goes on from there.  With loading, a later call
+ * of the load scrolls there again.  With still (a document that loads at its
+ * top), the element is the target and nothing is opened or scrolled.  *shown
+ * says whether the text was shown so.
+ */
+static int
+environment_scroll_to_text(
+	struct bind_window *window,
+	int stay,
+	int loading,
+	int still,
+	int *shown)
+{
+	struct bind_highlight_range range;
+	struct dom_node *common;
+	struct dom_node *holder;
+	struct vm_cell *holder_root;
+	int parsed;
+	int inside;
+	int scroll;
+	int found;
+	int moved;
+	int error;
+
+	/* The directive is put to the document; a parse or a load that goes on looks again later. */
+	*shown = 0;
+	parsed = strcmp(window->ready_state, "loading") != 0;
+	error = bind_text_target_apply(window, parsed && !loading, &scroll);
+	if (error != 0)
+		return error;
+	if (!scroll && window->text_target != NULL)
+		scroll = window->text_target->seek;
+	if (!scroll)
+		return 0;
+	found = bind_text_target_range(window, 0U, &range);
+	if (!found)
+		return 0;
+
+	/* The first element that holds both ends becomes the document's target. */
+	inside = 0;
+	for (common = range.start; common != NULL; common = environment_reveal_parent(common)) {
+		inside = dom_shadow_including_ancestor(common, range.end);
+		if (inside && common->type == DOM_ELEMENT)
+			break;
+	}
+	if (common == NULL)
+		return 0;
+	moved = !stay || window->document->target != common;
+	if (window->document->target != common) {
+		window->document->target = common;
+		dom_note_change(&window->document->node, DOM_CHANGE_DOCUMENT, NULL, NULL);
+	}
+
+	/* A document that loads at its top stays there; a later call of the load leaves the target as it is. */
+	if (still) {
+		window->text_target->seek = loading;
+		*shown = 1;
+		return 0;
+	}
+
+	/* What hides the text is opened, but not while the parser still adds to it; the listeners may change the document. */
+	if (parsed) {
+		error = environment_reveal_target(window, range.start);
+		if (error != 0)
+			return error;
+		found = bind_text_target_range(window, 0U, &range);
+		if (!found)
+			return 0;
+	}
+	bind_scroll_range_into_view(window, range.start, range.start_offset, range.end, range.end_offset, stay);
+	window->text_target->seek = loading;
+	*shown = 1;
+
+	/* Tab goes on from the element around the start of the text. */
+	for (holder = range.start; holder != NULL && holder->type != DOM_ELEMENT; holder = dom_flat_parent(holder))
+		continue;
+	if (holder == NULL || !moved || window->host.focus == NULL)
+		return 0;
+	holder_root = &holder->cell;
+	error = vm_heap_add_root(window->realm->heap, &holder_root);
+	if (error != 0)
+		return error;
+	error = window->host.focus(window->host.context, (struct dom_element *)holder, BIND_FOCUS_START | BIND_FOCUS_KEEP_SCROLL);
+	vm_heap_remove_root(window->realm->heap, &holder_root);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the text is shown. */
+	return 0;
 }
 
 /* Reports location.toString(): the whole URL. */
@@ -7851,7 +9136,6 @@ environment_image_construct(
 	struct vm_string *value;
 	struct vm_object *object;
 	struct vm_object *prototype;
-	struct vm_cell *root;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -7895,16 +9179,11 @@ environment_image_construct(
 	status = bind_wrap(window, &element->node, result);
 	if (status != 0)
 		return status;
-	root = vm_value_as_cell(*result);
-	status = vm_heap_add_root(realm->heap, &root);
-	if (status != 0)
-		return status;
-	object = vm_object_now((struct vm_object *)root);
+	object = vm_object_of(*result);
 	status = vm_construct_prototype(realm, realm->new_target, vm_object_prototype(object), &prototype);
-	object = vm_object_now((struct vm_object *)root);
-	vm_heap_remove_root(realm->heap, &root);
 	if (status != 0)
 		return status;
+	object = vm_object_of(*result);
 	vm_object_put_prototype(realm->heap, object, prototype);
 	*result = vm_value_cell(&object->cell);
 
@@ -8031,11 +9310,10 @@ environment_option_construct(
 	/* Its object, with new.target's prototype when subclassed. */
 	status = bind_wrap(window, &element->node, result);
 	if (status == 0) {
-		roots[0] = vm_value_as_cell(*result);
-		object = vm_object_now((struct vm_object *)roots[0]);
+		object = vm_object_of(*result);
 		status = vm_construct_prototype(realm, realm->new_target, vm_object_prototype(object), &prototype);
 		if (status == 0) {
-			object = vm_object_now((struct vm_object *)roots[0]);
+			object = vm_object_of(*result);
 			vm_object_put_prototype(realm->heap, object, prototype);
 			*result = vm_value_cell(&object->cell);
 		}
@@ -8228,8 +9506,18 @@ void
 bind_environment_release(
 	struct bind_window *window)
 {
+#if VM_HEAP_NEW
+	struct environment_layout_observer *observer;
+	struct vm_cell **pending;
+	size_t index;
+#endif
+
+	/* A window that watched the cookies stops watching. */
+	bind_cookie_watch_end(window);
+
 	/* Each remaining host request has already been cancelled by the page. */
 	bind_requests_release(window);
+	bind_sockets_release(window);
 
 	/* The program is told the window's WebAuthn requests are over. */
 	bind_webauthn_end(window, 1);
@@ -8239,6 +9527,16 @@ bind_environment_release(
 
 	/* The window's list of observers waiting for a checkpoint is C storage; the observers are not read. */
 	bind_mutation_release(window);
+
+#if VM_HEAP_NEW
+	/* Detaches listed layout observers from this window before it is freed, so later finalizers never touch it. */
+	pending = window->layout_pending.items;
+	for (index = 0; index < window->layout_pending.count; index++) {
+		observer = (struct environment_layout_observer *)pending[index];
+		observer->listed = 0;
+		observer->window = NULL;
+	}
+#endif
 	wb_vector_release(&window->layout_pending);
 	wb_vector_release(&window->layout_serving);
 	wb_vector_release(&window->scroll_pending);
@@ -8261,10 +9559,20 @@ bind_environment_children_mutation(
 	struct dom_node *previous,
 	struct dom_node *next)
 {
+	struct bind_window *forms;
 	int status;
 
 	/* The observers registered on the parent and on the ancestors that watch its subtree get their records. */
 	status = bind_mutation_children(window, parent, added, added_count, removed, removed_count, previous, next);
+	if (status != 0)
+		return status;
+
+	/* Form-associated custom elements hear of the change after the elements' own records, a removal before an insertion. */
+	forms = bind_document_window(parent->document);
+	status = bind_mutation_forms_children(forms, parent, removed, removed_count);
+	if (status != 0)
+		return status;
+	status = bind_mutation_forms_children(forms, parent, added, added_count);
 	if (status != 0)
 		return status;
 
@@ -8291,13 +9599,116 @@ environment_layout_observer_trace(
 	/* The entries wait for the task that delivers them, and keep their targets. */
 	vm_visit_values(visitor, observer->records.items, observer->records.count);
 
+#if !VM_HEAP_NEW
 	/* The watched targets are settled after the strong marks. */
 	vm_heap_add_weak(visitor->heap, cell, &environment_layout_weak_part);
+#endif
 
 	/* Succeeded: what the observer keeps is reachable. */
 	return;
 }
 
+#if VM_HEAP_NEW
+/* Tells every watched element that this observer no longer watches it. */
+static void
+environment_layout_unwatch_all(
+	struct environment_layout_observer *observer)
+{
+	struct dom_node *const *targets;
+	size_t index;
+
+	/* Every target in the list is an element that registered this observer. */
+	targets = observer->targets.items;
+	for (index = 0; index < observer->targets.count; index++)
+		dom_element_unwatch_layout((struct dom_element *)targets[index], &observer->cell);
+
+	/* Succeeded: no element still lists this observer. */
+	return;
+}
+
+/* Drops a watched element that the collector is finalizing from an observer's target list. */
+static void
+environment_layout_target_lost(
+	struct vm_cell *cell,
+	struct dom_element *element)
+{
+	struct environment_layout_observer *observer;
+	size_t position;
+
+	/* An observer that was already finalized or disconnected has no targets left. */
+	observer = (struct environment_layout_observer *)cell;
+	if (observer->targets.count == 0U)
+		return;
+
+	/* Removes the dying element without calling dom_element_unwatch_layout on it. */
+	position = environment_layout_find(observer, &element->node);
+	if (position < observer->targets.count)
+		environment_layout_remove_at(observer->window, observer, position);
+
+	/* Succeeded: the dead target is no longer recorded by the observer. */
+	return;
+}
+
+/* Detaches a dead layout observer from its targets and window before freeing its C storage. */
+static void
+environment_layout_observer_finalize_native(
+	struct vm_heap *heap,
+	struct vm_native *native)
+{
+	struct environment_layout_observer *observer;
+	struct bind_window *window;
+	struct wb_vector *pending;
+	struct vm_cell **items;
+	size_t index;
+
+	UNUSED_PARAMETER(heap);
+
+	/* Unwatches every target still recorded; safe if a target already finalized and cleared its list. */
+	observer = (struct environment_layout_observer *)(void *)native;
+	environment_layout_unwatch_all(observer);
+
+	/* Removes this observer from its window's pending list and adjusts the window's active target count. */
+	window = observer->window;
+	if (observer->listed && window != NULL) {
+		pending = &window->layout_pending;
+		items = pending->items;
+		for (index = 0; index < pending->count; index++) {
+			if (items[index] != &observer->cell)
+				continue;
+			items[index] = items[pending->count - 1U];
+			wb_vector_pop(pending);
+			break;
+		}
+
+		/* Subtracts any targets that had not already left before finalization. */
+		if (observer->type == 1) {
+			if (window->intersection_count >= observer->targets.count)
+				window->intersection_count -= observer->targets.count;
+			else
+				window->intersection_count = 0U;
+		} else {
+			if (window->resize_count >= observer->targets.count)
+				window->resize_count -= observer->targets.count;
+			else
+				window->resize_count = 0U;
+		}
+
+		/* Clears the window link now that the observer is unlisted. */
+		observer->listed = 0;
+		observer->window = NULL;
+	}
+
+	/* Releases all C vectors; zeroing targets.count stops any later element finalizer from touching them. */
+	wb_vector_release(&observer->targets);
+	wb_vector_release(&observer->records);
+	wb_vector_release(&observer->previous);
+	wb_vector_release(&observer->observations);
+	wb_vector_release(&observer->thresholds);
+
+	/* Succeeded: the observer is detached and its storage is released. */
+	return;
+}
+#else
 /* Frees the C storage of a layout observer. */
 static void
 environment_layout_observer_finalize(
@@ -8410,6 +9821,88 @@ environment_layout_weak_update(
 	/* Succeeded: the slots name the targets where they are. */
 	return;
 }
+#endif
+
+/* Tells whether the first report of an observer's target at an index is still to come. */
+static int
+environment_layout_unreported(
+	const struct environment_layout_observer *observer,
+	size_t index)
+{
+	const struct environment_intersection_state *states;
+	const struct environment_resize_observation *observations;
+
+	/* An IntersectionObserver has reached no threshold index before its first report. */
+	if (observer->type == 1) {
+		states = observer->previous.items;
+		if (states[index].level < 0)
+			return 1;
+		return 0;
+	}
+
+	/* A ResizeObserver has no size before its first report. */
+	observations = observer->observations.items;
+	if (observations[index].inline_size < 0.0)
+		return 1;
+
+	/* The target was reported. */
+	return 0;
+}
+
+/* Reports the element node of an observer's watched target at an index. */
+static struct dom_node *
+environment_layout_target_node(
+	const struct environment_layout_observer *observer,
+	size_t index)
+{
+#if VM_HEAP_NEW
+	struct dom_node *const *targets;
+
+	/* The vector stores fixed node addresses directly. */
+	targets = observer->targets.items;
+	return targets[index];
+#else
+	const vm_value *targets;
+	struct dom_node *node;
+
+	/* The vector stores each element's wrapper value. */
+	targets = observer->targets.items;
+	node = bind_node_of(vm_value_newest(targets[index]));
+	return node;
+#endif
+}
+
+/* Reports the current script wrapper of an observer's watched target at an index. */
+static vm_value
+environment_layout_target_value(
+	const struct environment_layout_observer *observer,
+	size_t index)
+{
+#if VM_HEAP_NEW
+	struct dom_node *const *targets;
+	struct dom_node *node;
+	vm_value value;
+	int is_cell;
+
+	/* Every observed element already has a wrapper tied to it by observe. */
+	targets = observer->targets.items;
+	node = targets[index];
+	assert(node->native_object != VM_VALUE_EMPTY);
+	is_cell = vm_value_is_cell(node->native_object);
+	if (!is_cell)
+		return VM_VALUE_UNDEFINED;
+
+	/* Follows any replaced wrapper to the current script object. */
+	value = vm_value_newest(node->native_object);
+	return value;
+#else
+	const vm_value *targets;
+
+	/* The vector holds each watched element's wrapper directly. */
+	targets = observer->targets.items;
+	return targets[index];
+#endif
+}
 
 /* Reports the layout observer a receiver stands for, or throws the error of a receiver that is not one. */
 static int
@@ -8433,7 +9926,11 @@ environment_layout_of(
 		return status;
 	}
 	cell = vm_value_as_cell(object->internal);
+#if VM_HEAP_NEW
+	if (cell->type != &environment_layout_observer_class.cell) {
+#else
 	if (cell->type != &environment_layout_observer_type) {
+#endif
 		status = bind_throw_illegal(realm);
 		return status;
 	}
@@ -8498,14 +9995,22 @@ environment_layout_construct(
 			roots[1] = &prototype->cell;
 
 			/* The payload that keeps the callback and what waits to be reported. */
+#if VM_HEAP_NEW
+			observer = (struct environment_layout_observer *)vm_native_new(realm->heap, &environment_layout_observer_class, sizeof(*observer));
+#else
 			observer = vm_heap_alloc(realm->heap, &environment_layout_observer_type, sizeof(*observer));
+#endif
 			if (observer == NULL) {
 				status = ENOMEM;
 				break;
 			}
+#if VM_HEAP_NEW
+			wb_vector_init(&observer->targets, sizeof(struct dom_node *));
+#else
 			wb_vector_init(&observer->targets, sizeof(vm_value));
+#endif
 			wb_vector_init(&observer->records, sizeof(vm_value));
-			wb_vector_init(&observer->previous, sizeof(int));
+			wb_vector_init(&observer->previous, sizeof(struct environment_intersection_state));
 			wb_vector_init(&observer->observations, sizeof(struct environment_resize_observation));
 			wb_vector_init(&observer->thresholds, sizeof(double));
 			observer->root = VM_VALUE_NULL;
@@ -8687,6 +10192,7 @@ environment_margin_option(
 	struct bind_margins *margins)
 {
 	struct vm_string *text;
+	char message[160];
 	vm_value value;
 	int present;
 	size_t mark;
@@ -8709,7 +10215,9 @@ environment_margin_option(
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 	if (!environment_margin_parse(text, margins)) {
-		status = bind_throw_dom(realm, "SyntaxError", "The margin is not valid.");
+		snprintf(message, sizeof(message),
+		    "Failed to construct 'IntersectionObserver': %s must be specified in absolute length units or percent.", name);
+		status = bind_throw_dom(realm, "SyntaxError", message);
 		return vm_pin_return(realm->heap, mark, status);
 	}
 
@@ -8765,7 +10273,8 @@ environment_threshold_add(
 }
 
 /*
- * Reads the options of an IntersectionObserver (root, rootMargin, scrollMargin, threshold) into the observer.
+ * Reads the options of an IntersectionObserver (delay, root, rootMargin, scrollMargin, threshold, trackVisibility)
+ * into the observer.  Tracking visibility needs a delay of at least 100 milliseconds.
  * The observer is rooted by the caller.
  */
 static int
@@ -8796,6 +10305,17 @@ environment_intersection_options(
 	vm_pin_local(realm->heap, &item);
 	vm_pin_argument(realm->heap, &options);
 	vm_pin_local(realm->heap, &value);
+
+	/* The delay: a whole number of milliseconds, 0 when absent. */
+	status = bind_get_option(realm, options, "delay", &present, &value);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	if (present) {
+		status = vm_to_number(realm, value, &zero);
+		if (status != 0)
+			return vm_pin_return(realm->heap, mark, status);
+		observer->delay = isfinite(zero) ? trunc(zero) + 0.0 : 0.0;
+	}
 
 	/* The root: an Element or a Document; absent or null is the viewport. */
 	status = bind_get_option(realm, options, "root", &present, &value);
@@ -8851,6 +10371,21 @@ environment_intersection_options(
 			return vm_pin_return(realm->heap, mark, status);
 	}
 	qsort(observer->thresholds.items, observer->thresholds.count, sizeof(double), environment_threshold_compare);
+
+	/* Whether it looks at what is drawn over its targets, which is not looked at more often than the delay allows. */
+	status = bind_get_option(realm, options, "trackVisibility", &present, &value);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	if (present)
+		observer->track_visibility = vm_to_boolean(value);
+	if (observer->track_visibility && observer->delay < 100.0) {
+		status = bind_throw_dom(realm, "NotSupportedError",
+		    "Failed to construct 'IntersectionObserver': To enable the 'trackVisibility' option, you must also use a 'delay' option "
+		    "with a value of at least 100. Visibility is more expensive to compute than the basic intersection; enabling this option "
+		    "may negatively affect your page's performance. Please make sure you *really* need visibility tracking before enabling "
+		    "the 'trackVisibility' option.");
+		return vm_pin_return(realm->heap, mark, status);
+	}
 
 	/* Succeeded: the options are kept. */
 	return vm_pin_return(realm->heap, mark, 0);
@@ -8985,6 +10520,56 @@ environment_intersection_scroll_margin_get(
 	return 0;
 }
 
+/* Reports an observer's delay. */
+static int
+environment_intersection_delay_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct environment_layout_observer *observer;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only an IntersectionObserver has a delay. */
+	status = environment_intersection_of(realm, this_value, &observer);
+	if (status != 0)
+		return status;
+	*result = vm_value_number(observer->delay);
+
+	/* Succeeded: the delay. */
+	return 0;
+}
+
+/* Reports whether an observer tracks visibility. */
+static int
+environment_intersection_track_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct environment_layout_observer *observer;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only an IntersectionObserver tracks visibility. */
+	status = environment_intersection_of(realm, this_value, &observer);
+	if (status != 0)
+		return status;
+	*result = vm_value_boolean(observer->track_visibility);
+
+	/* Succeeded: whether it does. */
+	return 0;
+}
+
 /* Reports an observer's thresholds: a new frozen array each time. */
 static int
 environment_intersection_thresholds_get(
@@ -9083,8 +10668,13 @@ environment_entry_of(
 	if (object->native_operations != &environment_intersection_entry_native || !vm_value_is_cell(object->internal))
 		return bind_throw_illegal(realm);
 	cell = vm_value_as_cell(object->internal);
+#if VM_HEAP_NEW
+	if (cell->type != &environment_intersection_entry_class.cell)
+		return bind_throw_illegal(realm);
+#else
 	if (cell->type != &environment_intersection_entry_type)
 		return bind_throw_illegal(realm);
+#endif
 
 	/* Succeeded: the receiver's entry. */
 	*entry = (struct environment_intersection_entry *)cell;
@@ -9216,6 +10806,31 @@ environment_entry_intersecting_get(
 	return 0;
 }
 
+/* Reports whether an entry's target was seen (false for an observer that does not track visibility). */
+static int
+environment_entry_visible_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct environment_intersection_entry *entry;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only an entry says. */
+	status = environment_entry_of(realm, this_value, &entry);
+	if (status != 0)
+		return status;
+	*result = vm_value_boolean(entry->visible);
+
+	/* Succeeded: whether it does. */
+	return 0;
+}
+
 /* Reports the share of an entry's target that meets the root. */
 static int
 environment_entry_ratio_get(
@@ -9276,6 +10891,7 @@ environment_intersection_entry_make(
 	vm_value target,
 	double ratio,
 	int intersecting,
+	int visible,
 	const double root_rect[4],
 	const double target_rect[4],
 	const double rect[4],
@@ -9284,15 +10900,22 @@ environment_intersection_entry_make(
 	struct environment_intersection_entry *entry;
 	struct vm_object *wrapper;
 	struct vm_cell *root;
+	vm_value made;
+	size_t mark;
 	int status;
 
 	/* The state: kept alive while the rectangles and the object are made. */
+#if VM_HEAP_NEW
+	entry = (struct environment_intersection_entry *)vm_native_new(window->realm->heap, &environment_intersection_entry_class, sizeof(*entry));
+#else
 	entry = vm_heap_alloc(window->realm->heap, &environment_intersection_entry_type, sizeof(*entry));
+#endif
 	if (entry == NULL)
 		return ENOMEM;
 	entry->time = window->now;
 	entry->ratio = ratio;
 	entry->intersecting = intersecting;
+	entry->visible = visible;
 	entry->target = target;
 	root = &entry->cell;
 	status = vm_heap_add_root(window->realm->heap, &root);
@@ -9300,20 +10923,23 @@ environment_intersection_entry_make(
 		return status;
 
 	/* The three rectangles, each made once (the getters give the same object). */
-	status = 0;
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &made);
 	entry->root_bounds = VM_VALUE_NULL;
 	if (root_rect != NULL) {
-		status = bind_rect_create(window, root_rect[0], root_rect[1], root_rect[2], root_rect[3], &entry->root_bounds);
-		vm_heap_barrier_value(window->realm->heap, &entry->cell, entry->root_bounds);
+		status = bind_rect_create(window, root_rect[0], root_rect[1], root_rect[2], root_rect[3], &made);
+		if (status == 0)
+			vm_write(window->realm->heap, entry, &entry->root_bounds, made);
 	}
-	if (status == 0) {
-		status = bind_rect_create(window, target_rect[0], target_rect[1], target_rect[2], target_rect[3], &entry->bounding);
-		vm_heap_barrier_value(window->realm->heap, &entry->cell, entry->bounding);
-	}
-	if (status == 0) {
-		status = bind_rect_create(window, rect[0], rect[1], rect[2], rect[3], &entry->intersection);
-		vm_heap_barrier_value(window->realm->heap, &entry->cell, entry->intersection);
-	}
+	if (status == 0)
+		status = bind_rect_create(window, target_rect[0], target_rect[1], target_rect[2], target_rect[3], &made);
+	if (status == 0)
+		vm_write(window->realm->heap, entry, &entry->bounding, made);
+	if (status == 0)
+		status = bind_rect_create(window, rect[0], rect[1], rect[2], rect[3], &made);
+	if (status == 0)
+		vm_write(window->realm->heap, entry, &entry->intersection, made);
+	vm_pin_leave(window->realm->heap, mark);
 
 	/* The object of the interface. */
 	wrapper = NULL;
@@ -9399,13 +11025,11 @@ environment_layout_find(
 	const struct environment_layout_observer *observer,
 	const struct dom_node *node)
 {
-	const vm_value *targets;
 	size_t index;
 
-	/* A target is the wrapper of its element. */
-	targets = observer->targets.items;
+	/* Compares each watched target's element node with the requested node. */
 	for (index = 0; index < observer->targets.count; index++) {
-		if (bind_node_of(targets[index]) == node)
+		if (environment_layout_target_node(observer, index) == node)
 			break;
 	}
 
@@ -9464,6 +11088,7 @@ environment_resize_box(
 	struct vm_string *name;
 	vm_value key;
 	vm_value value;
+	size_t mark;
 	int status;
 
 	/* No options, or no box in them, watch the content box. */
@@ -9475,14 +11100,17 @@ environment_resize_box(
 	key = vm_key_from_ascii(realm->heap, "box");
 	if (key == VM_VALUE_EMPTY)
 		return ENOMEM;
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &value);
 	status = vm_get(realm, options, key, &value);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	if (value == VM_VALUE_UNDEFINED)
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 
 	/* One of the three names. */
 	status = vm_to_string(realm, value, &name);
+	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
 	if (vm_string_equal_ascii(name, "content-box"))
@@ -9498,16 +11126,20 @@ environment_resize_box(
 	return 0;
 }
 
-/* Takes the target at a position off an observer, with what the observer keeps of it, and off the window's count. */
+/* Removes the target at a position from an observer's vectors and adjusts the window's active count. */
 static void
-environment_layout_remove(
+environment_layout_remove_at(
 	struct bind_window *window,
 	struct environment_layout_observer *observer,
 	size_t position)
 {
 	struct environment_resize_observation *observations;
+#if VM_HEAP_NEW
+	struct dom_node **targets;
+#else
 	vm_value *targets;
-	int *levels;
+#endif
+	struct environment_intersection_state *states;
 
 	/* The target leaves the ones that wait. */
 	targets = observer->targets.items;
@@ -9516,18 +11148,38 @@ environment_layout_remove(
 
 	/* What the observer reported of it goes with it. */
 	if (observer->type == 1) {
-		levels = observer->previous.items;
-		memmove(levels + position, levels + position + 1U, (observer->previous.count - position - 1U) * sizeof(*levels));
+		states = observer->previous.items;
+		memmove(states + position, states + position + 1U, (observer->previous.count - position - 1U) * sizeof(*states));
 		observer->previous.count--;
-		if (window->intersection_count != 0)
+		if (window != NULL && window->intersection_count != 0U)
 			window->intersection_count--;
 	} else {
 		observations = observer->observations.items;
 		memmove(observations + position, observations + position + 1U, (observer->observations.count - position - 1U) * sizeof(*observations));
 		observer->observations.count--;
-		if (window->resize_count != 0)
+		if (window != NULL && window->resize_count != 0U)
 			window->resize_count--;
 	}
+
+	/* Succeeded: the target is gone. */
+	return;
+}
+
+/* Takes the target at a position off an observer, with what the observer keeps of it, and off the window's count. */
+static void
+environment_layout_remove(
+	struct bind_window *window,
+	struct environment_layout_observer *observer,
+	size_t position)
+{
+#if VM_HEAP_NEW
+	struct dom_node *node;
+
+	/* Detaches this observer from the element before dropping it from the observer's list. */
+	node = environment_layout_target_node(observer, position);
+	dom_element_unwatch_layout((struct dom_element *)node, &observer->cell);
+#endif
+	environment_layout_remove_at(window, observer, position);
 
 	/* Succeeded: the target is gone. */
 	return;
@@ -9588,17 +11240,33 @@ environment_layout_observe(
 	}
 
 	/* The target waits on the observer, which waits on the window. */
+#if VM_HEAP_NEW
+	status = dom_element_watch_layout((struct dom_element *)node, &observer->cell, environment_layout_target_lost);
+	if (status != 0)
+		return status;
+	status = wb_vector_push(&observer->targets, &node);
+	if (status != 0) {
+		dom_element_unwatch_layout((struct dom_element *)node, &observer->cell);
+		return status;
+	}
+#else
 	status = wb_vector_push(&observer->targets, &target);
 	if (status != 0)
 		return status;
 	vm_heap_barrier_value(window->realm->heap, &observer->cell, target);
+#endif
 	if (observer->type == 1) {
-		int first;
+		struct environment_intersection_state first;
 
-		/* An IntersectionObserver remembers what it reported of each target: nothing yet. */
-		first = -1;
+		/* An IntersectionObserver remembers what it reported of each target: nothing yet.  A delayed one looks after the delay. */
+		first.level = -1;
+		first.visible = 0;
+		first.looked = window->now;
 		status = wb_vector_push(&observer->previous, &first);
 		if (status != 0) {
+#if VM_HEAP_NEW
+			dom_element_unwatch_layout((struct dom_element *)node, &observer->cell);
+#endif
 			observer->targets.count--;
 			return status;
 		}
@@ -9611,6 +11279,9 @@ environment_layout_observe(
 		observation.active = 0;
 		status = wb_vector_push(&observer->observations, &observation);
 		if (status != 0) {
+#if VM_HEAP_NEW
+			dom_element_unwatch_layout((struct dom_element *)node, &observer->cell);
+#endif
 			observer->targets.count--;
 			return status;
 		}
@@ -9702,6 +11373,9 @@ environment_layout_disconnect(
 		else
 			window->resize_count = 0;
 	}
+#if VM_HEAP_NEW
+	environment_layout_unwatch_all(observer);
+#endif
 	wb_vector_clear(&observer->targets);
 	wb_vector_clear(&observer->previous);
 	wb_vector_clear(&observer->observations);
@@ -9831,15 +11505,21 @@ environment_layout_compact(
 /* Calls an observer's callback with the entries it holds and the observer (its this too), then runs the microtask checkpoint. */
 static int
 environment_layout_deliver(
+	struct vm_cover cover,
 	struct bind_window *window,
 	struct environment_layout_observer *observer)
 {
 	struct vm_incumbent_saved saved;
 	struct vm_realm *realm;
+	struct vm_realm *incumbent;
 	struct vm_cell *root;
 	vm_value arguments[2];
 	vm_value array;
+	vm_value callee;
+	vm_value kept_incumbent;
+	vm_value kept_observer;
 	vm_value ignored;
+	int kind;
 	size_t mark;
 	int status;
 
@@ -9849,10 +11529,15 @@ environment_layout_deliver(
 	arguments[1] = VM_VALUE_UNDEFINED;
 	vm_pin_local_values(window->realm->heap, arguments, 2U);
 	vm_pin_local(window->realm->heap, &array);
+	vm_pin_local(window->realm->heap, &callee);
 	vm_pin_local(window->realm->heap, &ignored);
+	vm_pin_local(window->realm->heap, &kept_incumbent);
+	vm_pin_local(window->realm->heap, &kept_observer);
 
 	/* The entries leave the observer as one array. */
 	realm = window->realm;
+	kind = observer->type;
+	vm_keep(&kept_observer, observer);
 	status = js_builtin_array(realm, observer->records.items, (uint32_t)observer->records.count, &array);
 	if (status != 0)
 		return vm_pin_return(window->realm->heap, mark, status);
@@ -9865,20 +11550,24 @@ environment_layout_deliver(
 	/* The callback gets the entries and the observer, which is its this; the script that made the observer is the incumbent. */
 	arguments[0] = array;
 	arguments[1] = vm_value_cell(observer->wrapper);
-	if (observer->incumbent != NULL)
-		vm_incumbent_enter(realm->heap, observer->incumbent, &saved);
-	status = vm_call(realm, observer->callback, arguments[1], arguments, 2, &ignored);
-	if (observer->incumbent != NULL)
+	callee = observer->callback;
+	incumbent = observer->incumbent;
+	if (incumbent != NULL && incumbent->managed)
+		vm_keep(&kept_incumbent, incumbent);
+	if (incumbent != NULL)
+		vm_incumbent_enter(realm->heap, incumbent, &saved);
+	status = vm_function_call_covered(cover, realm, &callee, &arguments[1], arguments, 2, &ignored);
+	if (incumbent != NULL)
 		vm_incumbent_leave(realm->heap, &saved);
 	vm_heap_remove_root(realm->heap, &root);
 
 	/* What it throws, or an error the engine could not report, is said; running out of memory or a request to end stops. */
-	status = bind_callback_status(window, status, observer->type == 2 ? "a ResizeObserver" : "an IntersectionObserver");
+	status = bind_callback_status(window, status, kind == 2 ? "a ResizeObserver" : "an IntersectionObserver");
 	if (status != 0)
 		return vm_pin_return(window->realm->heap, mark, status);
 
 	/* The microtasks the callback queued. */
-	status = bind_checkpoint(window);
+	status = bind_checkpoint_covered(cover, window);
 	if (status != 0)
 		return vm_pin_return(window->realm->heap, mark, status);
 
@@ -9939,8 +11628,13 @@ environment_resize_entry_of(
 	if (object->native_operations != &environment_resize_entry_native || !vm_value_is_cell(object->internal))
 		return bind_throw_illegal(realm);
 	cell = vm_value_as_cell(object->internal);
+#if VM_HEAP_NEW
+	if (cell->type != &environment_resize_entry_class.cell)
+		return bind_throw_illegal(realm);
+#else
 	if (cell->type != &environment_resize_entry_type)
 		return bind_throw_illegal(realm);
+#endif
 
 	/* Succeeded: the receiver's entry. */
 	*entry = (struct environment_resize_entry *)cell;
@@ -10089,8 +11783,13 @@ environment_resize_size_of(
 	if (object->native_operations != &environment_resize_size_native || !vm_value_is_cell(object->internal))
 		return bind_throw_illegal(realm);
 	cell = vm_value_as_cell(object->internal);
+#if VM_HEAP_NEW
+	if (cell->type != &environment_resize_size_class.cell)
+		return bind_throw_illegal(realm);
+#else
 	if (cell->type != &environment_resize_size_type)
 		return bind_throw_illegal(realm);
+#endif
 
 	/* Succeeded: the receiver's size. */
 	*size = (struct environment_resize_size *)cell;
@@ -10174,6 +11873,7 @@ environment_resize_measure(
 	found = 0;
 	if (window->host.node_box != NULL)
 		found = window->host.node_box(window->host.context, node, &box);
+	sizes->skipped = box.skipped;
 	if (!found || !box.block)
 		return;
 
@@ -10282,7 +11982,11 @@ environment_resize_size_array(
 	wrapper = VM_VALUE_EMPTY;
 
 	/* The size's cell, then its object and the array, are kept alive while the next is made. */
+#if VM_HEAP_NEW
+	size = (struct environment_resize_size *)vm_native_new(window->realm->heap, &environment_resize_size_class, sizeof(*size));
+#else
 	size = vm_heap_alloc(window->realm->heap, &environment_resize_size_type, sizeof(*size));
+#endif
 	if (size == NULL)
 		return vm_pin_return(window->realm->heap, mark, ENOMEM);
 	size->inline_size = inline_size;
@@ -10353,10 +12057,16 @@ environment_resize_entry_make(
 	struct environment_resize_entry *entry;
 	struct vm_object *wrapper;
 	struct vm_cell *root;
+	vm_value made;
+	size_t mark;
 	int status;
 
 	/* The state: kept alive while the rectangle, the sizes and the object are made. */
+#if VM_HEAP_NEW
+	entry = (struct environment_resize_entry *)vm_native_new(window->realm->heap, &environment_resize_entry_class, sizeof(*entry));
+#else
 	entry = vm_heap_alloc(window->realm->heap, &environment_resize_entry_type, sizeof(*entry));
+#endif
 	if (entry == NULL)
 		return ENOMEM;
 	entry->target = target;
@@ -10370,20 +12080,24 @@ environment_resize_entry_make(
 		return status;
 
 	/* The rectangle and the three arrays, each made once (the attributes give the same object). */
-	status = bind_rect_create(window, sizes->rect[0], sizes->rect[1], sizes->rect[2], sizes->rect[3], &entry->content_rect);
-	vm_heap_barrier_value(window->realm->heap, &entry->cell, entry->content_rect);
-	if (status == 0) {
-		status = environment_resize_size_array(window, sizes->border[0], sizes->border[1], &entry->border_box_size);
-		vm_heap_barrier_value(window->realm->heap, &entry->cell, entry->border_box_size);
-	}
-	if (status == 0) {
-		status = environment_resize_size_array(window, sizes->content[0], sizes->content[1], &entry->content_box_size);
-		vm_heap_barrier_value(window->realm->heap, &entry->cell, entry->content_box_size);
-	}
-	if (status == 0) {
-		status = environment_resize_size_array(window, sizes->device[0], sizes->device[1], &entry->device_box_size);
-		vm_heap_barrier_value(window->realm->heap, &entry->cell, entry->device_box_size);
-	}
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &made);
+	status = bind_rect_create(window, sizes->rect[0], sizes->rect[1], sizes->rect[2], sizes->rect[3], &made);
+	if (status == 0)
+		vm_write(window->realm->heap, entry, &entry->content_rect, made);
+	if (status == 0)
+		status = environment_resize_size_array(window, sizes->border[0], sizes->border[1], &made);
+	if (status == 0)
+		vm_write(window->realm->heap, entry, &entry->border_box_size, made);
+	if (status == 0)
+		status = environment_resize_size_array(window, sizes->content[0], sizes->content[1], &made);
+	if (status == 0)
+		vm_write(window->realm->heap, entry, &entry->content_box_size, made);
+	if (status == 0)
+		status = environment_resize_size_array(window, sizes->device[0], sizes->device[1], &made);
+	if (status == 0)
+		vm_write(window->realm->heap, entry, &entry->device_box_size, made);
+	vm_pin_leave(window->realm->heap, mark);
 
 	/* The object of the interface. */
 	wrapper = NULL;
@@ -10422,7 +12136,6 @@ environment_resize_gather(
 	struct environment_resize_sizes sizes;
 	struct vm_cell **serving;
 	struct dom_node *node;
-	vm_value *targets;
 	double inline_size;
 	double block_size;
 	size_t index;
@@ -10441,11 +12154,14 @@ environment_resize_gather(
 	for (index = 0; index < window->layout_serving.count; index++) {
 		observer = (struct environment_layout_observer *)serving[index];
 		observations = observer->observations.items;
-		targets = observer->targets.items;
 		for (target = 0; target < observer->targets.count; target++) {
 			observations[target].active = 0;
-			node = bind_node_of(targets[target]);
+			node = environment_layout_target_node(observer, target);
 			environment_resize_measure(window, node, &sizes);
+
+			/* One in skipped content is reported when that content is shown. */
+			if (sizes.skipped)
+				continue;
 			environment_resize_pair(&sizes, observations[target].box, &inline_size, &block_size);
 			if (inline_size == observations[target].inline_size && block_size == observations[target].block_size)
 				continue;
@@ -10469,6 +12185,7 @@ environment_resize_gather(
  */
 static int
 environment_resize_broadcast(
+	struct vm_cover cover,
 	struct bind_window *window,
 	int *skipped)
 {
@@ -10477,7 +12194,7 @@ environment_resize_broadcast(
 	struct environment_resize_sizes sizes;
 	struct vm_cell **serving;
 	struct dom_node *node;
-	vm_value *targets;
+	vm_value target_value;
 	vm_value entry;
 	size_t shallowest;
 	size_t depth;
@@ -10521,10 +12238,10 @@ environment_resize_broadcast(
 				if (!observations[target].active)
 					continue;
 				observations[target].active = 0;
-				targets = observer->targets.items;
-				node = bind_node_of(targets[target]);
+				node = environment_layout_target_node(observer, target);
 				environment_resize_measure(window, node, &sizes);
-				status = environment_resize_entry_make(window, targets[target], &sizes, &entry);
+				target_value = environment_layout_target_value(observer, target);
+				status = environment_resize_entry_make(window, target_value, &sizes, &entry);
 				if (status == 0) {
 					status = wb_vector_push(&observer->records, &entry);
 					vm_heap_barrier_value(window->realm->heap, &observer->cell, entry);
@@ -10541,7 +12258,7 @@ environment_resize_broadcast(
 			}
 			if (observer->records.count == 0)
 				continue;
-			status = environment_layout_deliver(window, observer);
+			status = environment_layout_deliver(cover, window, observer);
 			if (status != 0) {
 				wb_vector_clear(&window->layout_serving);
 				return vm_pin_return(window->realm->heap, mark, status);
@@ -10575,6 +12292,7 @@ environment_intersection_notify(
 	unsigned count,
 	vm_value *result)
 {
+	struct vm_cover cover;
 	struct environment_layout_observer *observer;
 	struct bind_window *window;
 	struct vm_cell **serving;
@@ -10586,6 +12304,7 @@ environment_intersection_notify(
 	UNUSED_PARAMETER(count);
 
 	/* The window whose observers wait; a window that is gone has none. */
+	cover = vm_cover_native(realm, environment_intersection_notify);
 	*result = VM_VALUE_UNDEFINED;
 	window = bind_window_of(realm);
 	if (window == NULL)
@@ -10603,7 +12322,7 @@ environment_intersection_notify(
 		observer = (struct environment_layout_observer *)serving[index];
 		if (observer->records.count == 0)
 			continue;
-		status = environment_layout_deliver(window, observer);
+		status = environment_layout_deliver(cover, window, observer);
 	}
 	wb_vector_clear(&window->layout_serving);
 	if (!window->detached)
@@ -10652,6 +12371,170 @@ environment_intersection_schedule(
 	window->intersection_task_queued = 1;
 
 	/* Succeeded: the entries are delivered by the next round of the timers. */
+	return 0;
+}
+
+/* Fires contentvisibilityautostatechange at the element the task was queued for, when its content is not what the last event told. */
+static int
+environment_visibility_notify(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_cover cover;
+	struct bind_window *window;
+	struct dom_element *element;
+	struct dom_node *node;
+	vm_value target;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The window and the element; one that left the document hears nothing. */
+	cover = vm_cover_native(realm, environment_visibility_notify);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	target = js_argument(args, count, 0);
+	node = bind_node_of(target);
+	if (window == NULL || window->detached || node == NULL || !dom_is_connected(node))
+		return 0;
+
+	/* It went back to what the last event told before this task ran. */
+	element = (struct dom_element *)node;
+	if (element->auto_state == element->auto_told)
+		return 0;
+
+	/* Tells the page. */
+	element->auto_told = element->auto_state;
+	status = bind_fire_visibility_event(cover, window, target, element->auto_state == DOM_AUTO_SKIPPED);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the page heard of the element. */
+	return 0;
+}
+
+/* Queues the task that tells the page whether the content of an element with content-visibility auto is skipped now. */
+int
+bind_visibility_changed(
+	struct bind_window *window,
+	struct dom_element *element)
+{
+	struct vm_function *notify;
+	struct bind_timer task;
+	vm_value target;
+	vm_value arguments;
+	size_t mark;
+	int status;
+
+	/* Nothing runs in a retired window. */
+	if (window->detached)
+		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &target);
+	vm_pin_local(window->realm->heap, &arguments);
+
+	/* The function is made once for the window. */
+	if (window->visibility_notify == NULL) {
+		status = js_builtin_function(window->realm, "notify", 1, environment_visibility_notify, NULL, &notify);
+		if (status != 0)
+			return vm_pin_return(window->realm->heap, mark, status);
+		window->visibility_notify = (struct vm_cell *)notify;
+	}
+
+	/* Its argument is the element. */
+	status = bind_wrap(window, &element->node, &target);
+	if (status == 0)
+		status = js_builtin_array(window->realm, &target, 1U, &arguments);
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+
+	/* Private identifier zero cannot be canceled by the public positive-id timer API. */
+	memset(&task, 0, sizeof(task));
+	task.id = 0U;
+	task.due = window->now;
+	task.sequence = window->next_sequence;
+	task.callback = vm_value_cell(window->visibility_notify);
+	task.arguments = arguments;
+	status = bind_timer_push(window, &task);
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+	window->next_sequence++;
+
+	/* Succeeded: the next round of the timers tells the page. */
+	return vm_pin_return(window->realm->heap, mark, 0);
+}
+
+/* Asks for the rendering update a delayed IntersectionObserver is due in. */
+static int
+environment_intersection_woken(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The window whose observers wait; a window that is gone has none. */
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	if (window == NULL || window->detached)
+		return 0;
+	window->intersection_wake_queued = 0;
+	status = bind_rendering_request(window);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the next frame looks again. */
+	return 0;
+}
+
+/* Sets a task that asks for a rendering update at a time (milliseconds of the window's clock), unless an earlier one waits. */
+static int
+environment_intersection_wake(
+	struct bind_window *window,
+	double due)
+{
+	struct vm_function *woken;
+	struct bind_timer task;
+	int status;
+
+	if (window->intersection_wake_queued && window->intersection_wake_due <= due)
+		return 0;
+
+	/* The function is made once for the window. */
+	if (window->intersection_wake == NULL) {
+		status = js_builtin_function(window->realm, "wake", 0, environment_intersection_woken, NULL, &woken);
+		if (status != 0)
+			return status;
+		window->intersection_wake = (struct vm_cell *)woken;
+	}
+
+	/* Private identifier zero cannot be canceled by the public positive-id timer API. */
+	memset(&task, 0, sizeof(task));
+	task.id = 0U;
+	task.due = due;
+	task.sequence = window->next_sequence;
+	task.callback = vm_value_cell(window->intersection_wake);
+	task.arguments = VM_VALUE_UNDEFINED;
+	status = bind_timer_push(window, &task);
+	if (status != 0)
+		return status;
+	window->next_sequence++;
+	window->intersection_wake_queued = 1;
+	window->intersection_wake_due = due;
+
+	/* Succeeded: the update is asked for then. */
 	return 0;
 }
 
@@ -10779,13 +12662,25 @@ environment_threshold_index(
 	return (int)index;
 }
 
-/* Measures one IntersectionObserver's targets and makes an entry for each whose threshold index changed. */
+/*
+ * Measures one IntersectionObserver's targets that are due and makes an entry for each whose threshold index, or
+ * whether it is seen, changed.  A target looked at less than the delay ago waits, and a rendering update is asked
+ * for when it is due; budget counts the targets whose visibility may still be looked at in this update.
+ */
 static int
 environment_intersection_measure(
 	struct bind_window *window,
 	struct environment_layout_observer *observer,
-	int *made)
+	int *made,
+	unsigned *budget)
 {
+	struct environment_intersection_state *state;
+	unsigned char *due;
+	double wake;
+	int waits;
+	int deferred;
+	int visible;
+	int looks;
 	struct bind_intersection *items;
 	struct dom_document *document;
 	struct dom_node *root_node;
@@ -10794,7 +12689,7 @@ environment_intersection_measure(
 	int same;
 	int root_given;
 	int depth;
-	vm_value *targets;
+	vm_value target_value;
 	vm_value entry;
 	double root_rect[4];
 	double area_target;
@@ -10802,7 +12697,6 @@ environment_intersection_measure(
 	double ratio;
 	size_t count;
 	size_t index;
-	int *previous;
 	int level;
 	size_t mark;
 	int status;
@@ -10810,11 +12704,39 @@ environment_intersection_measure(
 	/* The targets, and the document they are measured in: the window's, or the root's. */
 	count = observer->targets.count;
 	items = calloc(count, sizeof(*items));
-	if (items == NULL)
+	due = calloc(count != 0 ? count : 1U, sizeof(*due));
+	if (items == NULL || due == NULL) {
+		free(items);
+		free(due);
 		return ENOMEM;
-	targets = observer->targets.items;
+	}
 	for (index = 0; index < count; index++)
-		items[index].target = bind_node_of(targets[index]);
+		items[index].target = environment_layout_target_node(observer, index);
+
+	/* The ones due: all without a delay; else those looked at longer ago than it, the earliest of the others kept. */
+	wake = 0.0;
+	waits = 0;
+	deferred = 0;
+	looks = 0;
+	for (index = 0; index < count; index++) {
+		state = wb_vector_at(&observer->previous, index);
+		if (observer->delay > 0.0 && window->now - state->looked < observer->delay) {
+			if (!waits || state->looked + observer->delay < wake)
+				wake = state->looked + observer->delay;
+			waits = 1;
+			continue;
+		}
+		if (observer->track_visibility) {
+			if (*budget == 0U) {
+				deferred = 1;
+				continue;
+			}
+			--*budget;
+			items[index].want_visible = 1;
+		}
+		due[index] = 1U;
+		looks = 1;
+	}
 	document = window->document;
 	root_node = NULL;
 	if (observer->root != VM_VALUE_NULL) {
@@ -10835,24 +12757,26 @@ environment_intersection_measure(
 	memset(&none, 0, sizeof(none));
 	root_given = 1;
 
-	/* The page measures them (a window without it finds none). */
+	/* The page measures them (a window without it finds none), unless none is due. */
 	memset(root_rect, 0, sizeof(root_rect));
 	status = 0;
-	if (window->host.intersections != NULL && document != NULL)
+	if (looks && window->host.intersections != NULL && document != NULL)
 		status = window->host.intersections(window->host.context, document, root_node, same ? &observer->root_margin : &none,
 		    &observer->scroll_margin, root_rect, &root_given, items, count);
 	if (status != 0 || window->detached || observer->targets.count != count) {
 		free(items);
+		free(due);
 		return status;
 	}
-	targets = observer->targets.items;
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(window->realm->heap);
 	vm_pin_local(window->realm->heap, &entry);
 
-	/* An entry for each target whose share moved past a threshold (or the first report). */
+	/* An entry for each target whose share moved past a threshold or whose visibility changed (or the first report). */
 	for (index = 0; index < count && status == 0; index++) {
+		if (!due[index])
+			continue;
 		area_target = items[index].target_rect[2] * items[index].target_rect[3];
 		area_meet = items[index].rect[2] * items[index].rect[3];
 		ratio = 0.0;
@@ -10863,10 +12787,13 @@ environment_intersection_measure(
 				ratio = 1.0;
 			level = environment_threshold_index(observer, ratio);
 		}
-		previous = wb_vector_at(&observer->previous, index);
-		if (*previous == level)
+		visible = observer->track_visibility && items[index].intersects && items[index].visible;
+		state = wb_vector_at(&observer->previous, index);
+		state->looked = window->now;
+		if (state->level == level && state->visible == visible)
 			continue;
-		status = environment_intersection_entry_make(window, targets[index], ratio, level > 0, root_given && same ? root_rect : NULL,
+		target_value = environment_layout_target_value(observer, index);
+		status = environment_intersection_entry_make(window, target_value, ratio, level > 0, visible, root_given && same ? root_rect : NULL,
 		    items[index].target_rect, items[index].rect, &entry);
 		if (status == 0) {
 			status = wb_vector_push(&observer->records, &entry);
@@ -10875,18 +12802,34 @@ environment_intersection_measure(
 
 		/* The level is remembered once its entry waits, so a failure leaves the change to be reported again. */
 		if (status == 0) {
-			*previous = level;
+			state = wb_vector_at(&observer->previous, index);
+			state->level = level;
+			state->visible = visible;
 			*made = 1;
 		}
 	}
-
-	/* Succeeded: the entries wait for their task. */
 	free(items);
+	free(due);
 
 	/* Gives the slots back. */
 	vm_pin_leave(window->realm->heap, mark);
+	if (status != 0)
+		return status;
 
-	return status;
+	/* The targets left for later are looked at in an update of their own: at once, or when the delay is over. */
+	if (deferred) {
+		status = bind_rendering_request(window);
+		if (status != 0)
+			return status;
+	}
+	if (waits) {
+		status = environment_intersection_wake(window, wake);
+		if (status != 0)
+			return status;
+	}
+
+	/* Succeeded: the entries wait for their task. */
+	return 0;
 }
 
 /* Makes the IntersectionObservers' entries of the targets whose share of the root changed, and queues the task that delivers them. */
@@ -10897,10 +12840,12 @@ environment_intersection_update(
 	struct environment_layout_observer *observer;
 	struct vm_cell **serving;
 	size_t index;
+	unsigned budget;
 	int made;
 	int status;
 
 	/* Each observer's targets are measured, in the order the observers were made in. */
+	budget = ENVIRONMENT_VISIBILITY_MOST;
 	status = environment_layout_collect(window, 1, 0);
 	if (status != 0)
 		return status;
@@ -10910,7 +12855,7 @@ environment_intersection_update(
 			break;
 		serving = window->layout_serving.items;
 		observer = (struct environment_layout_observer *)serving[index];
-		status = environment_intersection_measure(window, observer, &made);
+		status = environment_intersection_measure(window, observer, &made, &budget);
 	}
 	wb_vector_clear(&window->layout_serving);
 	if (status != 0)
@@ -10939,6 +12884,14 @@ int
 bind_environment_rendering(
 	struct bind_window *window)
 {
+	return bind_environment_rendering_covered(VM_COVER_NONE, window);
+}
+
+int
+bind_environment_rendering_covered(
+	struct vm_cover cover,
+	struct bind_window *window)
+{
 	int skipped;
 	int status;
 
@@ -10947,7 +12900,7 @@ bind_environment_rendering(
 		return 0;
 
 	/* The ResizeObservers, then the IntersectionObservers. */
-	status = environment_resize_broadcast(window, &skipped);
+	status = environment_resize_broadcast(cover, window, &skipped);
 	if (status != 0)
 		return status;
 	if (window->detached)
@@ -11044,6 +12997,25 @@ environment_performance_observer_trace(
 	return;
 }
 
+#if VM_HEAP_NEW
+/* Releases only native vector storage when an observer's managed state becomes unreachable. */
+static void
+environment_performance_observer_finalize_native(
+	struct vm_heap *heap,
+	struct vm_native *native)
+{
+	struct environment_performance_observer *observer;
+
+	UNUSED_PARAMETER(heap);
+
+	/* Finalization never dereferences another possibly finalized owner object. */
+	observer = (struct environment_performance_observer *)(void *)native;
+	wb_vector_release(&observer->records);
+
+	/* Succeeded: no native pending-record allocation survives the dead observer. */
+	return;
+}
+#else
 /* Releases only native vector storage when an observer's managed state becomes unreachable. */
 static void
 environment_performance_observer_finalize(
@@ -11061,6 +13033,7 @@ environment_performance_observer_finalize(
 	/* Succeeded: no native pending-record allocation survives the dead observer. */
 	return;
 }
+#endif
 
 /* Retains the immutable entry references owned by a delivered native EntryList. */
 static void
@@ -11078,6 +13051,25 @@ environment_performance_list_trace(
 	return;
 }
 
+#if VM_HEAP_NEW
+/* Releases an EntryList's detached native vector without consulting its former observer. */
+static void
+environment_performance_list_finalize_native(
+	struct vm_heap *heap,
+	struct vm_native *native)
+{
+	struct environment_performance_list *list;
+
+	UNUSED_PARAMETER(heap);
+
+	/* Snapshot ownership ends independently of Window and observer finalization order. */
+	list = (struct environment_performance_list *)(void *)native;
+	wb_vector_release(&list->entries);
+
+	/* Succeeded: the dead snapshot owns no native storage. */
+	return;
+}
+#else
 /* Releases an EntryList's detached native vector without consulting its former observer. */
 static void
 environment_performance_list_finalize(
@@ -11095,6 +13087,7 @@ environment_performance_list_finalize(
 	/* Succeeded: the dead snapshot owns no native storage. */
 	return;
 }
+#endif
 
 /* Validates the native observer brand before reading any private state. */
 static int
@@ -11132,7 +13125,11 @@ environment_performance_observer_of(
 
 	/* A foreign payload cannot be interpreted using the observer representation. */
 	cell = vm_value_as_cell(object->internal);
+#if VM_HEAP_NEW
+	if (cell->type != &environment_performance_observer_class.cell) {
+#else
 	if (cell->type != &environment_performance_observer_type) {
+#endif
 		status = bind_throw_illegal(realm);
 		return status;
 	}
@@ -11178,7 +13175,11 @@ environment_performance_list_of(
 
 	/* Distinct managed types prevent accidental cross-interpretation of native payloads. */
 	cell = vm_value_as_cell(object->internal);
+#if VM_HEAP_NEW
+	if (cell->type != &environment_performance_list_class.cell) {
+#else
 	if (cell->type != &environment_performance_list_type) {
+#endif
 		status = bind_throw_illegal(realm);
 		return status;
 	}
@@ -11252,7 +13253,11 @@ environment_performance_observer_construct(
 
 	/* The prototype getter may have returned a newborn object. */
 	roots[1] = &prototype->cell;
+#if VM_HEAP_NEW
+	observer = (struct environment_performance_observer *)vm_native_new(realm->heap, &environment_performance_observer_class, sizeof(*observer));
+#else
 	observer = vm_heap_alloc(realm->heap, &environment_performance_observer_type, sizeof(*observer));
+#endif
 	if (observer == NULL) {
 		status = ENOMEM;
 		goto cleanup;
@@ -11267,6 +13272,7 @@ environment_performance_observer_construct(
 	observer->active = 0;
 	observer->dropped_required = 0;
 	observer->types = 0;
+	observer->event_threshold = ENVIRONMENT_EVENT_THRESHOLD;
 	wb_vector_init(&observer->records, sizeof(vm_value));
 	roots[2] = &observer->cell;
 
@@ -11426,6 +13432,9 @@ environment_performance_observe(
 	int present;
 	int types_present;
 	int type_present;
+	int threshold_present;
+	double threshold;
+	int finite;
 	int is_object;
 	int is_cell;
 	int buffered;
@@ -11477,6 +13486,22 @@ environment_performance_observe(
 
 	/* Boolean conversion does not call user code. */
 	buffered = vm_to_boolean(value);
+
+	/* durationThreshold is converted whatever it is used for, and must be a finite number. */
+	status = bind_get_option(realm, options, "durationThreshold", &threshold_present, &value);
+	if (status != 0)
+		goto cleanup;
+	threshold = 0.0;
+	if (threshold_present) {
+		status = vm_to_number(realm, value, &threshold);
+		if (status != 0)
+			goto cleanup;
+		finite = isfinite(threshold);
+		if (!finite) {
+			status = vm_throw_type_error(realm, "durationThreshold must be a finite number");
+			goto cleanup;
+		}
+	}
 	status = bind_get_option(realm, options, "entryTypes", &types_present, &value);
 	if (status != 0)
 		goto cleanup;
@@ -11559,6 +13584,13 @@ environment_performance_observe(
 	else
 		observer->types |= added;
 
+	/* The newest registration's threshold is the observer's: only the single type form sets one. */
+	if ((added & (1 << ENVIRONMENT_ENTRY_EVENT)) != 0) {
+		observer->event_threshold = ENVIRONMENT_EVENT_THRESHOLD;
+		if (mode == 2 && threshold_present)
+			observer->event_threshold = threshold > ENVIRONMENT_EVENT_MINIMUM ? threshold : ENVIRONMENT_EVENT_MINIMUM;
+	}
+
 	/* Publish the actual observer identity only after all dictionary and mode checks succeeded. */
 	timeline = observer->timeline;
 	if (!observer->active) {
@@ -11605,6 +13637,21 @@ environment_performance_observe(
 			if (status != 0)
 				goto cleanup;
 			vm_heap_barrier_value(realm->heap, &observer->cell, entries[position]);
+		}
+
+		/* The event entries kept for later observers, those the observer's threshold lets through. */
+		if ((added & (1 << ENVIRONMENT_ENTRY_EVENT)) != 0) {
+			for (position = 0; position < timeline->event_buffer.count; position++) {
+				entries = timeline->event_buffer.items;
+				object = vm_object_of(entries[position]);
+				mark = (struct environment_mark *)vm_value_as_cell(object->internal);
+				if (mark->duration < observer->event_threshold)
+					continue;
+				status = wb_vector_push(&observer->records, &entries[position]);
+				if (status != 0)
+					goto cleanup;
+				vm_heap_barrier_value(realm->heap, &observer->cell, entries[position]);
+			}
 		}
 
 		/* Existing mark records become asynchronous notifications through the same actual task source. */
@@ -11734,10 +13781,20 @@ environment_performance_queue_entry(
 	int kind)
 {
 	struct environment_performance_observer *observer;
+	const struct environment_mark *entry;
 	struct vm_object *object;
 	vm_value *items;
+	double duration;
 	size_t index;
 	int status;
+
+	/* An event entry has a duration the observers choose by. */
+	duration = 0.0;
+	if (kind == ENVIRONMENT_ENTRY_EVENT) {
+		object = vm_object_of(mark);
+		entry = (const struct environment_mark *)vm_value_as_cell(object->internal);
+		duration = entry->duration;
+	}
 
 	/* Registration retains only observers that actually selected the supported mark producer. */
 	items = timeline->observers.items;
@@ -11745,6 +13802,8 @@ environment_performance_queue_entry(
 		object = vm_object_of(items[index]);
 		observer = (struct environment_performance_observer *)vm_value_as_cell(object->internal);
 		if ((observer->types & (1 << kind)) == 0)
+			continue;
+		if (kind == ENVIRONMENT_ENTRY_EVENT && duration < observer->event_threshold)
 			continue;
 		status = wb_vector_push(&observer->records, &mark);
 		if (status != 0)
@@ -11832,7 +13891,11 @@ environment_performance_list_create(
 	}
 
 	/* Allocation failure leaves the observer's original queue untouched. */
+#if VM_HEAP_NEW
+	list = (struct environment_performance_list *)vm_native_new(realm->heap, &environment_performance_list_class, sizeof(*list));
+#else
 	list = vm_heap_alloc(realm->heap, &environment_performance_list_type, sizeof(*list));
+#endif
 	if (list == NULL) {
 		status = ENOMEM;
 		goto cleanup;
@@ -11895,6 +13958,7 @@ environment_performance_dispatch(
 	vm_value snapshot;
 	vm_value list;
 	vm_value wrapper;
+	struct vm_realm *incumbent;
 	struct vm_incumbent_saved saved;
 	vm_value callback_args[3];
 	vm_value returned;
@@ -12000,10 +14064,11 @@ environment_performance_dispatch(
 		callback_args[0] = list;
 		callback_args[1] = wrapper;
 		callback_args[2] = options;
-		if (observer->incumbent != NULL)
-			vm_incumbent_enter(realm->heap, observer->incumbent, &saved);
+		incumbent = observer->incumbent;
+		if (incumbent != NULL)
+			vm_incumbent_enter(realm->heap, incumbent, &saved);
 		status = vm_call(realm, observer->callback, wrapper, callback_args, 3U, &returned);
-		if (observer->incumbent != NULL)
+		if (incumbent != NULL)
 			vm_incumbent_leave(realm->heap, &saved);
 		status = bind_callback_status(window, status, "a PerformanceObserver");
 

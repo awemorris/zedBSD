@@ -821,7 +821,7 @@ xe_engine_first_job(
 		return error;
 	}
 
-	kern_logf("xe: %s GT: first job on %s ran through the GuC\n", gt->name, engine->info->name);
+	kern_logf_debug(KERN_LOG_CLASS_XE, "xe: %s GT: first job on %s ran through the GuC\n", gt->name, engine->info->name);
 
 	/* Succeeded: the GuC schedules the driver's work. */
 	return 0;
@@ -903,11 +903,12 @@ xe_engine_record_class(
 	(void)drv_xe_context_destroy(primed);
 	gt->submission.golden[hw_class] = image;
 
-	kern_logf("xe: %s GT: golden image of class %u recorded on %s (%u setup words)\n",
-	    gt->name,
-	    hw_class,
-	    engine->info->name,
-	    count);
+	kern_logf_debug(KERN_LOG_CLASS_XE,
+			"xe: %s GT: golden image of class %u recorded on %s (%u setup words)\n",
+			gt->name,
+			hw_class,
+			engine->info->name,
+			count);
 
 	/* Succeeded: the class's later contexts start from the image. */
 	return 0;

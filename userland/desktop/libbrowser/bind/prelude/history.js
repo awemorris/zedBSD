@@ -4,6 +4,8 @@
 
   // Captured HTMLDialogElement.prototype.close for dialog form submission (set by dialog.js).
   var SUBMIT_DIALOG_CLOSE = null;
+  // Makes the NavigationActivation a pageswap tells of (view-transitions.js).
+  var PAGE_SWAP_ACTIVATION = null;
 
   // ---- Session history: History, Location's navigation and the Navigation API
   // (https://html.spec.whatwg.org/multipage/nav-history-apis.html).  Every entry is of this document: a navigation to
@@ -14,6 +16,18 @@
     function docURL() { return REFLECT_APPLY(hrefGetter, g.location, []); }
     function noFrag(u) { var i = u.indexOf('#'); return i < 0 ? u : u.slice(0, i); }
     function frag(u) { var i = u.indexOf('#'); return i < 0 ? null : u.slice(i + 1); }
+    // A fragment directive is what follows the first ":~:" of a URL's fragment (https://wicg.github.io/scroll-to-text-fragment/).  It
+    // is no part of the URL a script or a document sees: it goes with the history entry.  Gives [the URL without it, the directive, or
+    // null when there is none or it is empty].
+    function takeDirective(url) {
+      var hash = STRING_INDEX_OF(url, '#'), mark;
+      if (hash < 0) return [url, null];
+      mark = STRING_INDEX_OF(url, ':~:', hash + 1);
+      if (mark < 0) return [url, null];
+      return [STRING_SLICE(url, 0, mark), mark + 3 < url.length ? STRING_SLICE(url, mark + 3) : null];
+    }
+    // The URL with a directive put back, for the request that leaves this document.
+    function withDirective(url, directive) { return url + (STRING_INDEX_OF(url, '#') < 0 ? '#' : '') + ':~:' + directive; }
     // The errors the browser makes (not a script's) are told apart for navigateerror's filename.
     var browserErrors = new WeakSet();
     function domError(name, message) { var e = new DOMException(message, name); browserErrors.add(e); return e; }
@@ -121,7 +135,32 @@
     function makeEntry(url, navState, classic, from) {
       return { url: url, key: uuid(), id: uuid(), navState: navState, classic: classic, scroll: null,
         scrollMode: from ? from.scrollMode : 'auto', nhe: null, docId: docId, noRef: false, origin: 'null', h: native.historyHandle(), hidden: false,
-        rewritten: false };
+        rewritten: false, dir: null };
+    }
+    // The directive state of an entry is { value: string or null }, which entries share while pushState() and replaceState() change
+    // no more than the fragment; a fragment navigation goes to another place of the document and has a state of its own.  A
+    // value is a directive that may be marked: one a navigation was not allowed to use is kept as null.  An entry with none
+    // (dir null) has the state the document came with, read when first asked for (the window is given it after this prelude
+    // runs); a kept entry of the document's brings the one it was saved with.  shownDir is the state the document last took a
+    // directive from (null: the one it came with).
+    var arrivedDir = null, keptDirective = null, shownDir = null;
+    function arrivedState() {
+      var value;
+      if (arrivedDir === null) {
+        value = native.takeTextDirective();
+        arrivedDir = { __proto__: null, value: value !== null ? value : keptDirective };
+      }
+      return arrivedDir;
+    }
+    function dirOf(e) { if (e.dir === null) e.dir = arrivedState(); return e.dir; }
+    // An entry of another state than the one the document shows puts its directive to the document (null takes the marks away;
+    // waiting says to leave a directive the document has still to be given).
+    function applyDirective(entry, allowed, waiting) {
+      var state = dirOf(entry);
+      if (shownDir === null) shownDir = arrivedState();
+      if (state === shownDir) return;
+      shownDir = state;
+      native.setTextDirective(state.value, allowed, waiting === true);
     }
     // The origin of this document ("null" for an opaque one and for a local file; it is not known yet while this runs).  An entry
     // of another document keeps the origin of that document, which wrote it in the entries it handed over.
@@ -148,19 +187,10 @@
       if (entry.url === null) { entry.url = docURL(); loadedURL = entry.url; }
       saveScroll(entry);
     }
-    // The referrer policy the document has now: the last valid <meta name=referrer>.
+    // The entries of a document whose policy keeps its URL from the requests it makes hide it from the documents after it.
     function censorEntries() {
-      var metas, i, policy = '', value;
-      try {
-        metas = g.document.querySelectorAll('meta[name]');
-        for (i = 0; i < metas.length; i++) {
-          if (String(metas[i].getAttribute('name')).toLowerCase() !== 'referrer') continue;
-          value = String(metas[i].getAttribute('content') || '').trim().toLowerCase();
-          if (['no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin', 'strict-origin', 'origin-when-cross-origin',
-            'strict-origin-when-cross-origin', 'unsafe-url'].indexOf(value) >= 0) policy = value;
-        }
-      } catch (e) { policy = ''; }
-      for (i = 0; i < entries.length; i++) if (entries[i].docId === docId) entries[i].noRef = policy === 'no-referrer';
+      var hides = native.hidesURL(), i;
+      for (i = 0; i < entries.length; i++) if (entries[i].docId === docId) entries[i].noRef = hides;
     }
     function findHandle(h) {
       for (var i = 0; i < entries.length; i++) if (entries[i].h === h) return entries[i];
@@ -180,7 +210,7 @@
         super();
         this.#e = entry;
       }
-      // The url of an entry of a document that was left under a no-referrer policy is hidden from the documents after it.
+      // The url of an entry of a document that was left under a no-referrer or origin policy is hidden from the documents after it.
       get url() { var e = this.#e; return !active() ? '' : e.noRef && e.docId !== docId ? null : urlOf(e); }
       get key() { var e = this.#e; return active() ? e.key : ''; }
       get id() { var e = this.#e; return active() ? e.id : ''; }
@@ -205,24 +235,27 @@
       get url() { return this._d.url; }
       get key() { return this._d.entry && active() ? this._d.entry.key : ''; }
       get id() { return this._d.entry && active() ? this._d.entry.id : ''; }
-      get index() { return active() ? this._d.index : -1; }
+      get index() { return active() && this._d.entry ? apiIndex(this._d.entry) : -1; }
       get sameDocument() { return this._d.sameDocument; }
       getState() { return deserialize(this._d.navState); }
     }
     tag(NavigationDestination, 'NavigationDestination');
 
     class NavigationTransition {
-      constructor(key = undefined, type, from) {
+      constructor(key = undefined, type, from, to) {
         if (key !== KEY) throw new TypeError('Illegal constructor');
         BRAND_PLATFORM(this, 'NavigationTransition');
         hidden(this, '_type', type);
         hidden(this, '_from', from);
+        hidden(this, '_to', to);
         hidden(this, '_c', deferred());
         hidden(this, '_f', deferred());
+        markHandled(this._c.promise);
         markHandled(this._f.promise);
       }
       get navigationType() { return this._type; }
       get from() { return this._from; }
+      get to() { return this._to; }
       get committed() { return this._c.promise; }
       get finished() { return this._f.promise; }
     }
@@ -244,13 +277,18 @@
 
     var TYPES = ['push', 'replace', 'reload', 'traverse'];
     // A navigate event's init and, for one the browser fired, its navigation's state are in private fields.
-    var navOf, setNav;
+    var navOf, setNav, changeEvent;
     class NavigateEvent extends Event {
       #i;
       #n = null;
       static {
         navOf = function (event) { return event.#n; };
         setNav = function (event, n) { event.#n = n; };
+        // What a redirect changes of what the event says of its navigation; undefined leaves a member as it is.
+        changeEvent = function (event, navigationType, info) {
+          if (navigationType !== undefined) event.#i.navigationType = navigationType;
+          if (info !== undefined) event.#i.info = info;
+        };
       }
       constructor(type, init) {
         if (arguments.length < 2) throw new TypeError("Failed to construct 'NavigateEvent': 2 arguments required.");
@@ -286,17 +324,25 @@
       get hasUAVisualTransition() { return this.#i.hasUAVisualTransition; }
       get sourceElement() { return this.#i.sourceElement; }
       intercept(options = undefined) {
-        var n = this.#n, handler, focusReset, scroll;
+        var n = this.#n, handler, precommitHandler, focusReset, scroll;
         options = dictionary(options, 'NavigationInterceptOptions');
         handler = options.handler;
         if (handler !== undefined && typeof handler !== 'function') throw new TypeError("Failed to execute 'intercept' on 'NavigateEvent': The handler is not a function.");
+        precommitHandler = options.precommitHandler;
+        if (precommitHandler !== undefined && typeof precommitHandler !== 'function')
+          throw new TypeError("Failed to execute 'intercept' on 'NavigateEvent': The precommitHandler is not a function.");
         focusReset = options.focusReset === undefined ? undefined : enumValue(options.focusReset, ['after-transition', 'manual'], 'NavigationFocusReset');
         scroll = options.scroll === undefined ? undefined : enumValue(options.scroll, ['after-transition', 'manual'], 'NavigationScrollBehavior');
         sharedChecks(this, 'intercept');
         if (!this.#i.canIntercept) throw domError('SecurityError', "Failed to execute 'intercept' on 'NavigateEvent': The navigation cannot be intercepted.");
         if (!n.dispatching) throw domError('InvalidStateError', "Failed to execute 'intercept' on 'NavigateEvent': intercept() may only be called while the navigate event is being dispatched.");
+        // A navigation that cannot be canceled cannot be held back before it commits.
+        if (precommitHandler !== undefined) {
+          if (!n.cancelable) throw domError('InvalidStateError', "Failed to execute 'intercept' on 'NavigateEvent': precommitHandler may only be given to a cancelable event.");
+          listAdd(n.precommit, precommitHandler);
+        }
         n.state = 'intercepted';
-        if (handler !== undefined) n.handlers.push(handler);
+        if (handler !== undefined) listAdd(n.handlers, handler);
         if (focusReset !== undefined) n.focusReset = focusReset;
         if (scroll !== undefined) n.scroll = scroll;
       }
@@ -313,6 +359,60 @@
       if (!active()) throw domError('InvalidStateError', "Failed to execute '" + method + "' on 'NavigateEvent': The document is not fully active.");
       if (event.defaultPrevented || n.canceled) throw domError('InvalidStateError', "Failed to execute '" + method + "' on 'NavigateEvent': The event was canceled.");
     }
+
+    // redirect() and addHandler() work only until their navigation commits.
+    function precommitChecks(event, method) {
+      sharedChecks(event, method);
+      if (navOf(event).state !== 'intercepted')
+        throw domError('InvalidStateError', "Failed to execute '" + method + "' on 'NavigationPrecommitController': The navigation has committed.");
+    }
+
+    // What a precommitHandler is given: it changes the navigation before it commits.
+    class NavigationPrecommitController {
+      #event;
+      constructor(key = undefined, event) {
+        if (key !== KEY) throw new TypeError('Illegal constructor');
+        BRAND_PLATFORM(this, 'NavigationPrecommitController');
+        this.#event = event;
+      }
+      // Sends a push or replace navigation to another URL of the document's, with another type, state or info.
+      redirect(url, options = undefined) {
+        var event = this.#event, n, history, info, state, u;
+        if (arguments.length < 1) throw new TypeError("Failed to execute 'redirect' on 'NavigationPrecommitController': 1 argument required.");
+        precommitChecks(event, 'redirect');
+        n = navOf(event);
+        if (n.type !== 'push' && n.type !== 'replace')
+          throw domError('InvalidStateError', "Failed to execute 'redirect' on 'NavigationPrecommitController': Only a push or replace navigation can be redirected.");
+        options = dictionary(options, 'NavigationNavigateOptions');
+        history = options.history === undefined ? 'auto' : enumValue(options.history, ['auto', 'push', 'replace'], 'NavigationHistoryBehavior');
+        info = options.info;
+        state = options.state;
+        u = resolveURL(url);
+        if (u === null) throw domError('SyntaxError', "Failed to execute 'redirect' on 'NavigationPrecommitController': Invalid URL '" + String(url) + "'.");
+        if (!canRewrite(u)) throw domError('SecurityError', "Failed to execute 'redirect' on 'NavigationPrecommitController': The document cannot be given the URL '" + u + "'.");
+        u = takeDirective(u);
+        // A state that cannot be copied is refused before anything changes.
+        if (state !== undefined) state = serialize(state);
+        if (history !== 'auto') n.type = history;
+        changeEvent(event, history === 'auto' ? undefined : history, info);
+        if (state !== undefined) {
+          n.navState = state;
+          n.destination.navState = state;
+          if (n.tracker) n.tracker.navState = state;
+        }
+        n.url = u[0];
+        n.directive = u[1];
+        n.destination.url = u[0];
+      }
+      // Adds a handler to run once the navigation has committed, after those intercept() was given.
+      addHandler(handler) {
+        if (arguments.length < 1) throw new TypeError("Failed to execute 'addHandler' on 'NavigationPrecommitController': 1 argument required.");
+        precommitChecks(this.#event, 'addHandler');
+        if (typeof handler !== 'function') throw new TypeError("Failed to execute 'addHandler' on 'NavigationPrecommitController': The handler is not a function.");
+        listAdd(navOf(this.#event).handlers, handler);
+      }
+    }
+    tag(NavigationPrecommitController, 'NavigationPrecommitController');
 
     class NavigationCurrentEntryChangeEvent extends Event {
       constructor(type, init) {
@@ -336,7 +436,10 @@
     var ongoingTracker = null;
     var upcomingTracker = null;
     var upcomingTraverse = new SAFE_MAP();
+    var MAP_FOR_EACH = UNCURRY(Map.prototype.forEach), MAP_CLEAR = UNCURRY(Map.prototype.clear);
     var transition = null;
+    // Runs the handlers of the intercepted navigation that is committing, once its current entry has changed.
+    var pendingHandlers = null;
     var focusChanged = false;
     var suppressScroll = false;
     function makeTracker(info, navState, key) {
@@ -364,8 +467,13 @@
     // The events the browser fires are trusted.  A browser error is the document's; a script error's script is not
     // known, so the document as it was loaded stands for it, at line 1 column 1 (the engine keeps no position for an Error).
     function fire(target, event, type) { return native.fire(target, event, type); }
+    // A browser error that a script's own call raised (window.stop(), the removal of a frame) has that script's place.
     function fireError(e) {
-      var filename = browserErrors.has(e) || loadedURL === null ? docURL() : loadedURL;
+      var caller, filename = loadedURL === null ? docURL() : loadedURL;
+      if (browserErrors.has(e)) {
+        caller = native.callerURL();
+        filename = caller !== undefined && native.ownsURL(caller) ? caller : docURL();
+      }
       fire(navigation, new EVENT_INTERFACES.ErrorEvent('navigateerror', { __proto__: null, error: e, message: errorMessage(e), filename: filename, lineno: 1, colno: 1 }), 'navigateerror');
     }
 
@@ -384,6 +492,26 @@
         transition._c.reject(e);
         transition._f.reject(e);
         transition = null;
+      }
+    }
+
+    // Aborts the navigations under way until none is left, as a new navigation does.  What is told of an abort may start
+    // another one, which is aborted as well; a page that does so every time would never let this end, so past
+    // ABORT_ROUNDS_MAX aborts (counted over the loops one inside another) what is started meanwhile is refused.
+    var ABORT_ROUNDS_MAX = 32;
+    var abortLoops = 0, abortRounds = 0, refusingNavigations = false;
+    function abortAll() {
+      abortLoops++;
+      try {
+        while (ongoingEvent) {
+          if (++abortRounds > ABORT_ROUNDS_MAX) refusingNavigations = true;
+          abortOngoing();
+        }
+      } finally {
+        if (--abortLoops === 0) {
+          abortRounds = 0;
+          refusingNavigations = false;
+        }
       }
     }
 
@@ -414,7 +542,7 @@
     function processScroll(event) {
       var n = navOf(event);
       n.state = 'scrolled';
-      if (n.type === 'traverse' || n.type === 'reload') restoreScroll(entries[current]);
+      if (n.type === 'traverse') restoreScroll(entries[current]);
       else scrollToFragment(docURL(), true);
     }
 
@@ -434,6 +562,9 @@
       }
       active = document.activeElement;
       if (active && active !== document.body && typeof active.blur === 'function') active.blur();
+      // The next Tab starts at the body, as a fragment navigation to it would leave it (native.focus: the fragment, without a scroll).
+      active = document.activeElement;
+      if (document.body && (!active || active === document.body)) native.focus(document.body, 8 | 256);
     }
     function finish(event, fulfilled) {
       var n = navOf(event);
@@ -448,61 +579,89 @@
     // The joint session history of the top-level page: the pushes its frames make, so that its history.back() and length see them.
     // A frame's step goes to the top-level window's prelude through the natives (jointHook below keeps it); the top-level
     // window's own push is a step of that sequence too (with no frame), so that its steps stay in the order they were made.
+    // Gives what trimFrames() takes once the pushing window's history has changed (null: nothing).
     function jointRecord(prev, key) {
-      if (initialBlank()) return;
-      if (isTopLevel()) jointPush({ frame: null, prev: prev, key: key });
-      else native.jointRecord(prev, key);
+      if (initialBlank()) return null;
+      if (isTopLevel()) return jointPush({ frame: null, prev: prev, key: key });
+      native.jointRecord(prev, key);
+      return null;
     }
     function isTopLevel() { return !framed; }
-    function putEntry(entry, handling) {
+    // The entries after the one at index are dropped from the session history; gives the objects to dispose of.
+    function dropEntriesAfter(index) {
       var disposed = [], i;
+      for (i = index + 1; i < entries.length; i++) if (entries[i].nhe) listAdd(disposed, entries[i].nhe);
+      if (entries.length > index + 1) entries.length = index + 1;
+      return disposed;
+    }
+    function disposeAll(disposed) {
+      for (var i = 0; i < disposed.length; i++) fire(disposed[i], new SAFE_EVENT('dispose'), 'dispose');
+    }
+    function putEntry(entry, handling) {
+      var disposed = [], trims;
       if (handling === 'push') {
-        jointRecord(entries[current].h, entry.h);
-        for (i = current + 1; i < entries.length; i++) if (entries[i].nhe) listAdd(disposed, entries[i].nhe);
-        entries.length = current + 1;
+        trims = jointRecord(entries[current].h, entry.h);
+        disposed = dropEntriesAfter(current);
         listAdd(entries, entry);
         current = entries.length - 1;
         noteHistory(true);
+        trimFrames(trims);
       } else {
         entry.key = entries[current].key;
+        // The steps of the joint session history name the entry by its handle, which stays with its place.
+        entry.h = entries[current].h;
         if (entries[current].nhe) listAdd(disposed, entries[current].nhe);
         entries[current] = entry;
       }
       return disposed;
     }
     function entriesChanged(from, type, disposed) {
-      var i;
+      var run;
       if (ongoingTracker) notifyCommitted(ongoingTracker, nhe(entries[current]));
       if (transition) transition._c.resolve();
       // A frame still on its initial about:blank has entries and events disabled.
       if (!initialBlank()) fire(navigation, new NavigationCurrentEntryChangeEvent('currententrychange', { __proto__: null, navigationType: type, from: from }), 'currententrychange');
-      for (i = 0; i < disposed.length; i++) fire(disposed[i], new SAFE_EVENT('dispose'), 'dispose');
+      disposeAll(disposed);
+      // Taken before it is called: a handler may start the next navigation, which sets its own.
+      run = pendingHandlers;
+      pendingHandlers = null;
+      if (run) run();
     }
     function queueHashChange(oldURL, newURL) {
       SET_TIMEOUT(function () { fire(g, new EVENT_INTERFACES.HashChangeEvent('hashchange', { __proto__: null, oldURL: oldURL, newURL: newURL }), 'hashchange'); }, 0);
     }
-    // The URL and history update steps: pushState(), replaceState() and intercepted navigations.
-    function updateURLAndHistory(url, classic, handling) {
-      var old = entries[current], from = nhe(old), entry, disposed;
+    // The URL and history update steps: pushState(), replaceState() and intercepted navigations.  navState is the state a
+    // redirect gave the new entry (null or absent: none); moved says an intercepted navigation goes to a fragment.
+    function updateURLAndHistory(url, classic, handling, navState, directive, moved) {
+      var old = entries[current], from = nhe(old), oldURL = docURL(), entry, disposed;
       leave(old);
-      entry = makeEntry(url, null, classic !== null ? classic : old.classic, old);
+      entry = makeEntry(url, navState || null, classic !== null ? classic : old.classic, old);
       entry.rewritten = true;
+      // A URL that differs in more than its fragment, one with a directive, or a navigation to a fragment has a state of its own.
+      entry.dir = directive === null && !moved && noFrag(url) === noFrag(oldURL) ? dirOf(old) : { __proto__: null, value: null };
       disposed = putEntry(entry, handling);
       nhe(entry);
       if (classic !== null) classicState = deserialize(classic);
       native.setURL(url);
+      // pushState() and replaceState() take away marks already shown, but a page that tidies its URL while it loads keeps
+      // the directive it has not been given yet; a navigation to a fragment does not.
+      applyDirective(entry, false, !moved);
       entriesChanged(from, handling, disposed);
     }
     // A navigation to a fragment of this document.
-    function navigateToFragment(url, handling, navState) {
+    // directive is the one the URL came with (null: none, and the marks of the last one go); allowed says whether it may
+    // scroll: the window that started the navigation is of the document's origin.
+    function navigateToFragment(url, handling, navState, directive, allowed) {
       var old = entries[current], from = nhe(old), oldURL = docURL(), entry, disposed;
       leave(old);
       entry = makeEntry(url, navState !== null ? navState : old.navState, null, old);
       entry.rewritten = old.rewritten;
+      entry.dir = { __proto__: null, value: allowed ? directive : null };
       disposed = putEntry(entry, handling);
       nhe(entry);
       classicState = null;
       native.setURL(url);
+      applyDirective(entry, allowed);
       entriesChanged(from, handling, disposed);
       fire(g, new EVENT_INTERFACES.PopStateEvent('popstate', { __proto__: null, state: classicState, hasUAVisualTransition: false }), 'popstate');
       scrollToFragment(url, false);
@@ -516,9 +675,13 @@
       jointSync();
       noteHistory(false);
       native.setURL(entry.url);
+      // A step of the history marks the text its entry names and leaves the place to the history.
+      applyDirective(entry, false);
       classicState = entry.classic ? deserialize(entry.classic) : null;
       entriesChanged(from, 'traverse', []);
       fire(g, new EVENT_INTERFACES.PopStateEvent('popstate', { __proto__: null, state: classicState, hasUAVisualTransition: false }), 'popstate');
+      // The element the entry's fragment names is the target, and none is when it has no fragment, wherever the page is scrolled.
+      native.scrollToFragment(frag(entry.url) || '', true);
       if (entry.scrollMode === 'auto' && !suppressScroll) restoreScroll(entry);
       if (frag(oldURL) !== frag(entry.url)) queueHashChange(oldURL, entry.url);
     }
@@ -534,6 +697,10 @@
     // document, such as 204, leaves it as it was, and a later navigation replaces the one under way); one that is still
     // on its initial about:blank has no navigate events, activation or entry state of its own.
     function active() { return native.fullyActive(); }
+    // The navigation API starts nothing while the document is being left (beforeunload, pagehide, visibilitychange, unload).
+    function leavingError(method) {
+      return domError('InvalidStateError', "Failed to execute '" + method + "' on 'Navigation': The document is being unloaded.");
+    }
     // A document with an opaque origin has no navigation API: its calls return promises that never settle and fire nothing.
     function neverSettles() { return { committed: new SAFE_PROMISE(function () {}), finished: new SAFE_PROMISE(function () {}) }; }
     function initialBlank() { return native.initialBlank(); }
@@ -541,7 +708,7 @@
     // any other (the frame keeps those).
     function writeEntry(e) {
       if (e.hidden || e.docId !== docId) return e.h;
-      return [e.h, urlOf(e), e.key, e.id, e.scrollMode === 'manual', e.noRef, e.classic, e.navState, !e.rewritten];
+      return [e.h, urlOf(e), e.key, e.id, e.scrollMode === 'manual', e.noRef, e.classic, e.navState, !e.rewritten, dirOf(e).value];
     }
     // The step a navigation under way adds to the top-level page's joint session history, recorded once this document is
     // left for it (a navigation replaced by another, or one whose response brings no document, adds none).
@@ -561,17 +728,33 @@
       for (i = 0; i < entries.length; i++) listAdd(list, writeEntry(entries[i]));
       return native.historyLeave(type, list, current, navState, target, initialBlank());
     }
+    function saveLink(url, name) {
+      if (native.sandboxFlags() & SANDBOX_SAVING) {
+        console.error("a download was refused: the frame is sandboxed without 'allow-downloads'");
+        return false;
+      }
+      return native.download(url, name) === true;
+    }
+    var SANDBOX_SAVING = 0x100;
     function leaveForDocument(o) {
-      var old, made, started, state = null, post, formData;
+      var old, made, started, state = null, post, formData, to;
+      // The request that loads the other document has the directive back on its URL.
+      to = OBJECT_HAS_OWN(o, 'directive') && o.directive !== null ? withDirective(o.url, o.directive) : o.url;
       // Read as the navigation's own members: a page's Object.prototype has no part in it.
       post = OBJECT_HAS_OWN(o, 'post') ? o.post : null;
       formData = OBJECT_HAS_OWN(o, 'formData') ? o.formData : null;
+      // A refresh of the URL shown is a reload to its navigate event alone: the document is asked for as a replacement's,
+      // which sends no POST again.
+      if (OBJECT_HAS_OWN(o, 'refresh')) o = { __proto__: null, type: 'replace', url: o.url, navState: o.navState };
       // A submission's entries with no body to post (an address that is not posted to) load nothing: they may not go as a GET in its place.
-      if ((formData && !post) || (o.downloadRequest !== undefined && o.downloadRequest !== null)) return false;
+      if (formData && !post) return false;
+      // A download link loads no document: what it names is saved, unless the sandbox of this document keeps it from saving files.
+      if (OBJECT_HAS_OWN(o, 'downloadRequest') && o.downloadRequest !== undefined && o.downloadRequest !== null)
+        return saveLink(o.url, o.downloadRequest);
       // A refresh waiting to run does not outlive a navigation that leaves the document, even one that then brings nothing.
       native.dropRefresh(refreshAccepted);
       // A top-level window: the program loads the other document in its place (a traversal is the program's history's own).
-      if (!framed) return o.type !== 'traverse' && native.navigateTop(o.url, o.type !== 'push', linkReferrerPolicy(o.sourceElement), o.sourceElement || null,
+      if (!framed) return o.type !== 'traverse' && native.navigateTop(to, o.type !== 'push', linkReferrerPolicy(o.sourceElement), o.sourceElement || null,
           post ? post.body : undefined, post ? post.type : undefined, refreshRevalidates || o.type === 'reload', o.type === 'reload');
       old = entries[current];
       leave(old);
@@ -587,12 +770,21 @@
       pendingJoint = made && o.type === 'push' && !remoteFrame ? [old.h, made] : null;
       // The frame's element sets the source: the document loads from the attribute.
       if (o.attribute) return true;
-      started = o.type === 'traverse' ? native.historyNavigate(o.entry.h) : native.navigateFrame(o.url, linkReferrerPolicy(o.sourceElement), o.sourceElement || null,
+      started = o.type === 'traverse' ? native.historyNavigate(o.entry.h) : native.navigateFrame(to, linkReferrerPolicy(o.sourceElement), o.sourceElement || null,
           o.type === 'reload', post ? post.body : undefined, post ? post.type : undefined);
       if (started) return true;
       native.handoverClear();
       pendingJoint = null;
       return false;
+    }
+    // The frame's element leaves the page: the navigation under way is aborted and the traversals still to be run are
+    // rejected, with no event of their own.
+    function abortForRemoval() {
+      var waiting = [];
+      if (ongoingEvent) abortOngoing();
+      MAP_FOR_EACH(upcomingTraverse, function (t) { listAdd(waiting, t); });
+      MAP_CLEAR(upcomingTraverse);
+      for (var i = 0; i < waiting.length; i++) rejectFinished(waiting[i], abortError());
     }
     // The frame's element sets another source (the src or srcdoc attribute): the document that loads there gets a new entry, as for a
     // navigation of its own (the old document learns of it when it is paged out).
@@ -601,6 +793,12 @@
       var old, made;
       // Only the browser's own pagehide leaves the document: one a page made and dispatched is no step and hands nothing over.
       if (!native.eventTrusted(e)) return;
+      if (native.frameRemoved()) abortForRemoval();
+      // A navigation left under way for another document ends with this one, quietly.
+      if (ongoingEvent && navOf(ongoingEvent).leaving) {
+        ongoingEvent = null;
+        ongoingTracker = null;
+      }
       if (pendingJoint) { jointRecord(pendingJoint[0], pendingJoint[1]); pendingJoint = null; }
       if (e.persisted) return;
       if (!framed || native.handoverPending() || initialBlank()) return;
@@ -617,24 +815,50 @@
     function viewEntry(r) {
       if (typeof r === 'number') {
         return { url: '', key: null, id: null, navState: null, classic: null, scroll: null, scrollMode: 'auto', nhe: null, docId: -r, noRef: false,
-          origin: 'null', h: r, hidden: true, rewritten: false };
+          origin: 'null', h: r, hidden: true, rewritten: false, dir: { __proto__: null, value: null } };
       }
       return { url: r[1], key: r[2], id: r[3], navState: r[8], classic: r[7], scroll: null, scrollMode: r[5] ? 'manual' : 'auto', nhe: null,
-        docId: r[4], noRef: r[6], origin: r[9], h: r[0], hidden: false, rewritten: r[10] };
+        docId: r[4], noRef: r[6], origin: r[9], h: r[0], hidden: false, rewritten: r[10],
+        dir: { __proto__: null, value: typeof r[11] === 'string' ? r[11] : null } };
     }
+    // The activation of the pageswap of the navigation of a type that goes to the document whose current entry is record
+    // (viewEntry's form; another document's); null where this document has none to tell.
+    PAGE_SWAP_ACTIVATION = function (record, type) {
+      var from, entry, found;
+      if (record === null || !active() || initialBlank() || ownOrigin() === 'null') return null;
+      from = nhe(entries[current]);
+      if (TYPES[type] === 'reload') return new NavigationActivation(KEY, from, from, 'reload');
+      found = TYPES[type] === 'traverse' ? findEntry(record[2]) : null;
+      if (found) {
+        entry = found;
+      } else {
+        entry = viewEntry(record);
+        entry.docId = uuid();
+        // A frame's replacement comes with no key: it keeps that of the entry it replaces.
+        if (entry.key === '') entry.key = entries[current].key;
+      }
+      return new NavigationActivation(KEY, from, nhe(entry), TYPES[type]);
+    };
     // An entry this document's URL cannot become without a load is another document's.
     function adoptSession(h) {
-      var i, e, url = docURL(), own, fromEntry = null, list = h[2], type = h[0], lo, hi;
+      var i, e, url, own, fromEntry = null, list = h[2], type = h[0], lo, hi;
       // The entries are empty here (its callers have just made them so).
       for (i = 0; i < list.length; i++) listAdd(entries, viewEntry(list[i]));
       current = h[1];
       own = entries[current].origin;
       docId = entries[current].docId;
+      // The document's URL is not set yet while this runs: its entry has it.
+      url = entries[current].url;
       for (i = 0; i < entries.length; i++) {
         e = entries[i];
         if (i !== current && !e.hidden && e.docId === docId && !rewritable(e.url, url)) e.docId = uuid();
       }
       entries[current].url = null;
+      // The current entry has the state the document came with (the window is given it after this runs).
+      keptDirective = entries[current].dir.value;
+      entries[current].dir = null;
+      // A document loaded again for a step of the history, or reloaded, has the marks of its entry.
+      if (keptDirective !== null) native.setTextDirective(keptDirective, false);
       classicState = entries[current].classic ? deserialize(entries[current].classic) : null;
       if (typeof h[3] === 'number') {
         for (i = 0; i < entries.length; i++) if (entries[i].h === h[3] && !entries[i].hidden) fromEntry = entries[i];
@@ -654,11 +878,70 @@
       return new NavigationActivation(KEY, fromEntry ? nhe(fromEntry) : null, nhe(entries[current]), type);
     }
 
+    // Commits an intercepted navigation: the URL and the entries change, and the handlers run as soon as the current entry
+    // has changed.  One aborted while its precommit handlers ran commits nothing.
+    function commitNavigation(event, o) {
+      var n = navOf(event), run;
+      if (!active() || n.controller.signal.aborted) return;
+      n.state = 'committed';
+      pendingHandlers = function () { runHandlers(event); };
+      if (n.type === 'push' || n.type === 'replace')
+        updateURLAndHistory(n.url, o.classic || serialize(null), n.type, n.navState, n.directive, !o.classic && frag(n.url) !== null);
+      else if (n.type === 'reload') entriesChanged(nhe(entries[current]), 'reload', []);
+      else o.commit();
+      // A commit that did not reach the change of the current entry has not run them.
+      run = pendingHandlers;
+      pendingHandlers = null;
+      if (run) run();
+    }
+    // Runs a navigation's handlers, and settles it when what they return has.
+    function runHandlers(event) {
+      var n = navOf(event), promises = [], i, handler;
+      if (n.controller.signal.aborted) return;
+      for (i = 0; i < n.handlers.length; i++) {
+        handler = n.handlers[i];
+        try { listAdd(promises, PROMISE_RESOLVE(handler())); } catch (e) { listAdd(promises, PROMISE_REJECT(e)); }
+      }
+      if (!promises.length) listAdd(promises, PROMISE_RESOLVE());
+      waitForAll(promises, function () {
+        if (n.controller.signal.aborted || !active()) return;
+        if (ongoingEvent === event) ongoingEvent = null;
+        finish(event, true);
+        fire(navigation, new SAFE_EVENT('navigatesuccess'), 'navigatesuccess');
+        if (n.tracker) resolveFinished(n.tracker);
+        // The navigation's own transition: a listener of navigatesuccess may have started the next one.
+        if (n.transition) {
+          n.transition._f.resolve();
+          if (transition === n.transition) transition = null;
+        }
+      }, function (reason) { interceptFailed(event, reason); });
+    }
+    // One of an intercepted navigation's promises rejected, before it committed or after.
+    function interceptFailed(event, reason) {
+      var n = navOf(event);
+      if (n.controller.signal.aborted || !active()) return;
+      if (ongoingEvent === event) ongoingEvent = null;
+      n.controller.abort(reason);
+      // A navigation that has not committed moved neither the focus nor the scroll.
+      if (n.state === 'intercepted') n.state = 'finished';
+      else finish(event, false);
+      fireError(reason);
+      if (n.tracker) rejectFinished(n.tracker, reason);
+      if (n.transition) {
+        n.transition._c.reject(reason);
+        n.transition._f.reject(reason);
+        if (transition === n.transition) transition = null;
+      }
+    }
+
     // Fires the navigate event of a navigation; o has the navigation's type, url, destination entry (a traversal),
     // navigation API state, classic history state (pushState), sameDocument, hashChange, the source element and
     // commit(), which carries out a navigation of this document that no listener intercepted.
     function fireNavigate(o) {
-      var t, controller, event, n, dispatched, intercepted, from, promises, i, listed;
+      var t, controller, event, destination, cancelable, n, dispatched, intercepted, download, left, precommit, promises, i, handler, listed;
+      // Nothing is started while the aborts are being cut short: navigate() and reload() find their tracker untaken and
+      // reject with AbortError.
+      if (refusingNavigations) return;
       // A document with an opaque origin has no navigate events: a navigation is only carried out.
       if (native.isOpaque()) {
         upcomingTracker = null;
@@ -671,24 +954,32 @@
         if (o.type !== 'reload' && o.type !== 'traverse') leaveForDocument(o);
         return;
       }
-      if (ongoingEvent) abortOngoing();
+      // The tracker of this navigation is taken before the abort: a listener of the abort that calls navigate() sets the
+      // upcoming one for its own.
+      if (o.type !== 'traverse') {
+        t = upcomingTracker;
+        upcomingTracker = null;
+      }
+      abortAll();
       if (o.type === 'traverse') {
         t = MAP_GET(upcomingTraverse, o.entry.key) || null;
         if (t) MAP_DELETE(upcomingTraverse, o.entry.key);
-      } else {
-        t = upcomingTracker;
-        upcomingTracker = null;
       }
       ongoingTracker = t;
       // An entry that is not in the entries this document is shown (one past an entry of another origin) has no key, id or state here.
       listed = o.entry && apiIndex(o.entry) >= 0 ? o.entry : null;
       controller = new AbortController();
+      // A traversal tells whether it was canceled by its signal.
+      if (o.type === 'traverse') o.controller = controller;
+      // The traversal of a frame is one of the whole page, which the page's own window alone may cancel.
+      cancelable = o.type !== 'traverse' || (o.sameDocument && !framed);
+      // What the event's destination reads: a redirect changes it.
+      destination = { url: o.url, entry: listed, navState: listed || o.type !== 'traverse' ? o.navState : null, sameDocument: o.sameDocument };
       event = new NavigateEvent('navigate', {
         __proto__: null,
-        cancelable: o.type !== 'traverse' || o.sameDocument,
+        cancelable: cancelable,
         navigationType: o.type,
-        destination: new NavigationDestination(KEY, { url: o.url, entry: listed, index: listed ? apiIndex(listed) : -1,
-          navState: listed || o.type !== 'traverse' ? o.navState : null, sameDocument: o.sameDocument }),
+        destination: new NavigationDestination(KEY, destination),
         canIntercept: canRewrite(o.url) && (o.type !== 'traverse' || o.sameDocument),
         userInitiated: !!o.user,
         hashChange: !!o.hashChange,
@@ -698,7 +989,10 @@
         info: t ? t.info : undefined,
         sourceElement: o.sourceElement || null
       });
-      n = { state: 'none', handlers: [], focusReset: null, scroll: null, controller: controller, dispatching: true, canceled: false, type: o.type };
+      // url, type and navState are what the navigation commits with; leaving says it was left under way for another document.
+      n = { state: 'none', precommit: [], handlers: [], focusReset: null, scroll: null, controller: controller, dispatching: true, canceled: false,
+        cancelable: cancelable, type: o.type, url: o.url, directive: OBJECT_HAS_OWN(o, 'directive') ? o.directive : null, navState: null,
+        destination: destination, tracker: t, transition: null, leaving: false };
       setNav(event, n);
       ongoingEvent = event;
       focusChanged = false;
@@ -715,43 +1009,45 @@
       intercepted = n.state !== 'none';
       if (!intercepted && !o.sameDocument) {
         // Another document: a frame loads it, and the document that comes carries on the entries; a top-level
-        // window asks the program to load it.
-        if (t) cleanUp(t);
-        leaveForDocument(o);
+        // window asks the program to load it.  The event and its tracker stay under way until this document is left, so
+        // that a navigation or window.stop() before then aborts them.
+        download = OBJECT_HAS_OWN(o, 'downloadRequest') && o.downloadRequest !== undefined && o.downloadRequest !== null;
+        // A frame's documents hear beforeunload now, as a script's navigation asks them at once; a link's or a form's wait
+        // for the load to start.  A listener may take the frame away or start another navigation.
+        if (!download && !o.attribute && o.type !== 'traverse' && !o.sourceElement && !o.formData && !o.post) {
+          native.askUnload(true);
+          if (!active() || controller.signal.aborted) return;
+        }
+        n.leaving = true;
+        left = leaveForDocument(o);
+        if (!left) native.askUnload(false);
+        // A download leaves nothing, nor does what could not start.
+        if ((download || !left) && ongoingEvent === event) {
+          ongoingEvent = null;
+          if (t) cleanUp(t);
+        }
         return;
       }
-      if (intercepted) {
-        from = nhe(entries[current]);
-        transition = new NavigationTransition(KEY, o.type, from);
-        if (o.type === 'traverse') suppressScroll = true;
-        if (o.type === 'push' || o.type === 'replace') updateURLAndHistory(o.url, o.classic || serialize(null), o.type);
-        else if (o.type === 'reload') entriesChanged(from, 'reload', []);
-        else o.commit();
-        n.state = 'committed';
-      } else {
+      if (!intercepted) {
         o.commit();
+        runHandlers(event);
+        return;
       }
+      transition = new NavigationTransition(KEY, o.type, nhe(entries[current]), event.destination);
+      n.transition = transition;
+      if (o.type === 'traverse') suppressScroll = true;
+      if (!n.precommit.length) {
+        commitNavigation(event, o);
+        return;
+      }
+      // The navigation commits once every precommit handler is done; nothing of the entries changes before.
+      precommit = new NavigationPrecommitController(KEY, event);
       promises = [];
-      for (i = 0; i < n.handlers.length; i++) {
-        try { promises.push(PROMISE_RESOLVE(n.handlers[i]())); } catch (e) { promises.push(PROMISE_REJECT(e)); }
+      for (i = 0; i < n.precommit.length; i++) {
+        handler = n.precommit[i];
+        try { listAdd(promises, PROMISE_RESOLVE(handler(precommit))); } catch (e) { listAdd(promises, PROMISE_REJECT(e)); }
       }
-      if (!promises.length) promises.push(PROMISE_RESOLVE());
-      waitForAll(promises, function () {
-        if (controller.signal.aborted) return;
-        if (ongoingEvent === event) ongoingEvent = null;
-        finish(event, true);
-        fire(navigation, new SAFE_EVENT('navigatesuccess'), 'navigatesuccess');
-        if (t) resolveFinished(t);
-        if (transition) { transition._f.resolve(); transition = null; }
-      }, function (reason) {
-        if (controller.signal.aborted) return;
-        if (ongoingEvent === event) ongoingEvent = null;
-        controller.abort(reason);
-        finish(event, false);
-        fireError(reason);
-        if (t) rejectFinished(t, reason);
-        if (transition) { transition._f.reject(reason); transition = null; }
-      });
+      waitForAll(promises, function () { commitNavigation(event, o); }, function (reason) { interceptFailed(event, reason); });
     }
 
     // A javascript: URL runs the rest of the URL, percent-decoded, as a script of this window in a task of its own
@@ -775,11 +1071,19 @@
       }
       return out + STRING_SLICE(s, from);
     }
+    // What writes the string a javascript: URL gave in place of a top-level window's document.
+    var OPEN_DOCUMENT = document.open, WRITE_DOCUMENT = document.write, CLOSE_DOCUMENT = document.close;
     function runJavascriptURL(url) {
       var source = percentDecode(STRING_SLICE(url, STRING_INDEX_OF(url, ':') + 1));
       // Inline code: a policy that does not allow it stops the URL, quietly (the policy has said so).
       if (!native.javascriptURLAllowed('javascript:' + source)) return;
-      SET_TIMEOUT(function () { native.javascriptURLRun(source); }, 0);
+      SET_TIMEOUT(function () {
+        var made = native.javascriptURLRun(source);
+        if (typeof made !== 'string') return;
+        REFLECT_APPLY(OPEN_DOCUMENT, document, []);
+        REFLECT_APPLY(WRITE_DOCUMENT, document, [made]);
+        REFLECT_APPLY(CLOSE_DOCUMENT, document, []);
+      }, 0);
     }
     // Whether the policy of this window lets a URL it navigates another window to run: a javascript: URL runs in the window it is navigated in,
     // but the window that started the navigation is the one whose policy says (the other window's own check stays, as well).
@@ -790,7 +1094,7 @@
     // The navigate algorithm for a URL: a fragment of this document is navigated to here; another document only
     // gets its navigate event.
     function navigateTo(url, o) {
-      var handling = o.history, now = docURL(), f, given, source, formData, post;
+      var handling = o.history, now = docURL(), f, given, source, formData, post, reload, taken, directive, allowed;
       // What a link or a form of another window sends here is kept by the native for the one navigation it makes (no page
       // reads or makes it); the caller's own members are read as its own, never through a prototype.
       given = native.takeNavigation();
@@ -800,22 +1104,31 @@
       formData = OBJECT_HAS_OWN(o, 'formData') ? o.formData : given ? given.formData : undefined;
       post = OBJECT_HAS_OWN(o, 'post') ? o.post : given ? given.post : null;
       if (REGEXP_TEST(/^javascript:/i, url)) { runJavascriptURL(url); return; }
+      // A document that is being left is not navigated.
+      if (native.leavingDocument()) return;
       // A page that is not a local file cannot navigate to one: the page whose script asked, as a frame's initial
       // about:blank document is not one, though its parent may be.
       if (/^file:/i.test(url) && !native.navigatorLocal()) return;
       if (handling === 'auto') handling = url === now && !post ? 'replace' : 'push';
+      // Push or replace is told from the URL as it came; what follows compares and shows it without its directive.
+      taken = takeDirective(url);
+      url = taken[0];
+      directive = taken[1];
       if (handling === 'reload') {
-        fireNavigate({ type: 'reload', url: url, navState: o.navState, sameDocument: false, sourceElement: source });
+        reload = { type: 'reload', url: url, navState: o.navState, sameDocument: false, sourceElement: source, directive: directive };
+        if (OBJECT_HAS_OWN(o, 'refresh')) reload.refresh = true;
+        fireNavigate(reload);
         return;
       }
       f = frag(url);
       if (f !== null && !post && noFrag(url) === noFrag(now)) {
-        fireNavigate({ type: handling, url: url, navState: o.navState, sameDocument: true, hashChange: f !== frag(now),
-          sourceElement: source, user: o.user, commit: function () { navigateToFragment(url, handling, o.navState); } });
+        allowed = directive !== null && native.sameOriginNavigator();
+        fireNavigate({ type: handling, url: url, navState: o.navState, sameDocument: true, hashChange: f !== frag(now), directive: directive,
+          sourceElement: source, user: o.user, commit: function () { navigateToFragment(url, handling, o.navState, directive, allowed); } });
         return;
       }
-      fireNavigate({ type: handling, url: url, navState: o.navState, sameDocument: false, sourceElement: source,
-        formData: formData, post: post, downloadRequest: o.downloadRequest, user: o.user });
+      fireNavigate({ type: handling, url: url, navState: o.navState, sameDocument: false, sourceElement: source, directive: directive,
+        formData: formData, post: post, downloadRequest: OBJECT_HAS_OWN(o, 'downloadRequest') ? o.downloadRequest : undefined, user: o.user });
     }
     // Why a sandboxed window whose script set this window's location may not navigate it (bind/internal.h's BIND_NAVIGATION_REFUSED_*).
     var NAVIGATION_REFUSALS = [null,
@@ -910,7 +1223,11 @@
         SET_TIMEOUT(function () {
           if (native.refreshDropped()) return;
           refreshRevalidates = target === docURL() && STRING_INDEX_OF(target, '#') < 0;
-          try { locationNavigate(target, 'replace', 'Failed to navigate for a declarative refresh'); } finally { refreshRevalidates = false; }
+          try {
+            // A refresh of the URL shown is a reload to the navigate event, as in other browsers.
+            if (refreshRevalidates && !initialBlank()) navigateTo(target, { history: 'reload', navState: entries[current].navState, refresh: true });
+            else locationNavigate(target, 'replace', 'Failed to navigate for a declarative refresh');
+          } finally { refreshRevalidates = false; }
         }, delay);
       }
       if (native.loadEnded()) startTimer();
@@ -921,22 +1238,76 @@
     // A traversal runs as a task, like the browser's own back and forward.
     function traverse(find) {
       SET_TIMEOUT(function () {
-        var entry = find(), t, same;
-        if (!entry) return;
-        t = MAP_GET(upcomingTraverse, entry.key) || null;
-        if (entry === entries[current]) { if (t) resolveFinished(t); return; }
-        same = entry.docId === docId;
-        if (!shown(entry, ownOrigin())) {
-          // A document of another origin: it is loaded with no navigate event, which would tell its URL and key.
-          if (t) { MAP_DELETE(upcomingTraverse, entry.key); cleanUp(t); }
-          if (ongoingEvent) abortOngoing();
-          leaveForDocument({ type: 'traverse', url: '', entry: entry, navState: null });
-          return;
-        }
-        fireNavigate({ type: 'traverse', url: entry.url, entry: entry, navState: entry.navState, sameDocument: same,
-          hashChange: same && noFrag(entry.url) === noFrag(docURL()) && frag(entry.url) !== frag(docURL()),
-          commit: function () { commitTraverse(entry); } });
+        var entry = find();
+        if (entry) traverseNow(entry);
       }, 0);
+    }
+    // Traverses this window to one of its entries now.  False says the traversal was canceled before it was committed.
+    function traverseNow(entry) {
+      var t, same, step, committed = false;
+      t = MAP_GET(upcomingTraverse, entry.key) || null;
+      if (entry === entries[current]) { if (t) resolveFinished(t); return true; }
+      same = entry.docId === docId;
+      if (!shown(entry, ownOrigin())) {
+        // A document of another origin: it is loaded with no navigate event, which would tell its URL and key.
+        if (t) { MAP_DELETE(upcomingTraverse, entry.key); cleanUp(t); }
+        if (ongoingEvent) abortOngoing();
+        leaveForDocument({ type: 'traverse', url: '', entry: entry, navState: null });
+        return true;
+      }
+      // Another document: a frame's documents hear beforeunload before the navigate event.  A listener may take the frame
+      // away, or the entry out of the history.
+      if (!same) {
+        native.askUnload(true);
+        if (!active()) return false;
+        if (entryIndex(entry) < 0) {
+          native.askUnload(false);
+          if (t && MAP_GET(upcomingTraverse, entry.key) === t) rejectFinished(t, domError('InvalidStateError', 'The entry to traverse to is no longer in the session history.'));
+          return false;
+        }
+      }
+      step = { __proto__: null, type: 'traverse', url: entry.url, entry: entry, navState: entry.navState, sameDocument: same,
+        hashChange: same && noFrag(entry.url) === noFrag(docURL()) && frag(entry.url) !== frag(docURL()),
+        commit: function () { committed = true; commitTraverse(entry); }, controller: null };
+      fireNavigate(step);
+      // A traversal that was not left to happen asks again next time.
+      if (!same && !(ongoingEvent && navOf(ongoingEvent).leaving)) native.askUnload(false);
+      return committed || step.controller === null || !step.controller.signal.aborted;
+    }
+    // Rejects the traversal to the entry of a key that is not made here: the frame may not make it, or the page canceled it.
+    function refuseTraversal(t, key, name, message) {
+      if (MAP_GET(upcomingTraverse, key) === t) rejectFinished(t, domError(name, message));
+    }
+    // A frame's navigation.back() and the like step the whole page: the top-level window is asked first (its own navigate
+    // event goes before the frame's).  Gives the entry this window then goes to, or null when it goes nowhere.
+    function askPage(t, target, key) {
+      var answer;
+      if (remoteFrame) return target;
+      answer = native.jointTraverseTo(target.h);
+      // The frame was taken away meanwhile: its traversals are rejected already.
+      if (!active()) return null;
+      if (answer === 1) {
+        refuseTraversal(t, key, 'SecurityError', 'The traversal would navigate a window this frame may not navigate.');
+        return null;
+      }
+      if (answer === 2) {
+        refuseTraversal(t, key, 'AbortError', 'The navigation was aborted.');
+        return null;
+      }
+      return target;
+    }
+    // The page's own traversal to an entry: its frames go to where they were at its step.  Gives the entry to go to alone,
+    // or null when the frames go with it (or the page canceled it).
+    function movePage(target) {
+      var position, plan, before;
+      if (target === entries[current]) return target;
+      position = entryStep(null, target);
+      if (position === undefined) return target;
+      plan = jointPlan(position);
+      if (plan.n === 0 || plan.remote) return target;
+      before = jointPos;
+      jointMove(plan, position, null, target, before);
+      return null;
     }
     function traverseToKey(key, options) {
       var entry = entries[current], t;
@@ -947,8 +1318,11 @@
       MAP_SET(upcomingTraverse, key, t);
       traverse(function () {
         var target = findEntry(key);
-        if (!target && MAP_GET(upcomingTraverse, key) === t) rejectFinished(t, domError('InvalidStateError', 'The entry to traverse to is no longer in the session history.'));
-        return target;
+        if (!target) {
+          if (MAP_GET(upcomingTraverse, key) === t) rejectFinished(t, domError('InvalidStateError', 'The entry to traverse to is no longer in the session history.'));
+          return null;
+        }
+        return framed ? askPage(t, target, key) : movePage(target);
       });
       return trackerResult(t);
     }
@@ -963,13 +1337,28 @@
     }
 
     // The frame's element is about to load a source from an attribute: the navigate event fires, and false says a listener
-    // cancelled the navigation.
-    function attributeNavigate(url) {
-      var frame = native.frameElement();
+    // cancelled the navigation; a fragment of the document shown is gone to in place, and 2 says so.
+    // how, for a fragment a frame outside asks for: 1 a new entry, 2 the entry replaced; without it as for the document's own.
+    function attributeNavigate(url, how) {
+      var frame, full = url, taken = takeDirective(url), directive = taken[1], fragment, now = docURL(), handling, hashChange, allowed, moved = 3;
+      url = taken[0];
+      fragment = frag(url);
+      if (native.fullyActive() && !initialBlank() && fragment !== null && noFrag(url) === noFrag(now)) {
+        handling = full === now || !native.loadEnded() ? 'replace' : 'push';
+        if (how === 1) handling = 'push';
+        if (how === 2) handling = 'replace';
+        hashChange = fragment !== frag(now);
+        // The parent that set the source reaches this window (without how, or how 0); another origin's does not.
+        allowed = how === undefined || how === 0;
+        fireNavigate({ type: handling, url: url, navState: null, sameDocument: true, hashChange: hashChange, directive: directive,
+          commit: function () { moved = 2; navigateToFragment(url, handling, null, directive, allowed); } });
+        return moved;
+      }
+      frame = native.frameElement();
       if (!frame || !native.fullyActive()) return true;
       native.handoverClear();
       pendingJoint = null;
-      fireNavigate({ type: 'push', url: url, navState: null, sameDocument: false, attribute: true });
+      fireNavigate({ type: full === now ? 'replace' : 'push', url: url, navState: null, sameDocument: false, attribute: true });
       return native.handoverPending() || initialBlank();
     }
     class Navigation extends EventTarget {
@@ -997,12 +1386,13 @@
       }
       entries() {
         var out = [], r, i;
-        if (!native.fullyActive() || native.isOpaque()) return out;
+        if (!native.fullyActive() || native.isOpaque() || initialBlank()) return out;
         r = shownRange();
         for (i = r[0]; i <= r[1]; i++) listAdd(out, nhe(entries[i]));
         return out;
       }
-      get currentEntry() { return native.fullyActive() && !native.isOpaque() ? nhe(entries[current]) : null; }
+      // A frame that is being removed still reads it while its listeners are told of the abort.
+      get currentEntry() { return (native.fullyActive() || native.frameRemoved()) && !native.isOpaque() && !initialBlank() ? nhe(entries[current]) : null; }
       updateCurrentEntry(options) {
         var state;
         if (native.isOpaque()) throw domError('InvalidStateError', "Failed to execute 'updateCurrentEntry' on 'Navigation': The document has an opaque origin.");
@@ -1016,7 +1406,7 @@
         fire(this, new NavigationCurrentEntryChangeEvent('currententrychange', { __proto__: null, navigationType: null, from: nhe(entries[current]) }), 'currententrychange');
       }
       get transition() { return transition; }
-      get activation() { return activation; }
+      get activation() { return native.isOpaque() ? null : activation; }
       get canGoBack() { return native.fullyActive() && !native.isOpaque() && shownRange()[0] < current; }
       get canGoForward() { return native.fullyActive() && !native.isOpaque() && shownRange()[1] > current; }
       navigate(url, options = undefined) {
@@ -1031,6 +1421,7 @@
           try { state = serialize(options.state); } catch (e) { return earlyError(e); }
         }
         if (!active()) return earlyError(domError('InvalidStateError', "Failed to execute 'navigate' on 'Navigation': The document is not fully active."));
+        if (native.leavingDocument()) return earlyError(leavingError('navigate'));
         // The initial about:blank document cannot get a new entry.
         if (handling === 'push' && initialBlank()) return earlyError(domError('NotSupportedError', "Failed to execute 'navigate' on 'Navigation': A push navigation is not possible from the initial about:blank document."));
         t = makeTracker(options.info, state, null);
@@ -1049,6 +1440,7 @@
           try { state = serialize(options.state); } catch (e) { return earlyError(e); }
         }
         if (!active()) return earlyError(domError('InvalidStateError', "Failed to execute 'reload' on 'Navigation': The document is not fully active."));
+        if (native.leavingDocument()) return earlyError(leavingError('reload'));
         t = makeTracker(options.info, state, null);
         upcomingTracker = t;
         navigateTo(docURL(), { history: 'reload', navState: state });
@@ -1061,6 +1453,7 @@
         key = String(key);
         options = dictionary(options, 'NavigationOptions');
         if (!active()) return earlyError(domError('InvalidStateError', "Failed to execute 'traverseTo' on 'Navigation': The document is not fully active."));
+        if (native.leavingDocument()) return earlyError(leavingError('traverseTo'));
         if (!findShown(key)) return earlyError(domError('InvalidStateError', "Failed to execute 'traverseTo' on 'Navigation': Invalid key."));
         return traverseToKey(key, options);
       }
@@ -1068,6 +1461,7 @@
         if (native.isOpaque()) return earlyError(domError('InvalidStateError', "Failed to execute 'back' on 'Navigation': The document has an opaque origin."));
         options = dictionary(options, 'NavigationOptions');
         if (!active()) return earlyError(domError('InvalidStateError', "Failed to execute 'back' on 'Navigation': The document is not fully active."));
+        if (native.leavingDocument()) return earlyError(leavingError('back'));
         if (shownRange()[0] >= current) return earlyError(domError('InvalidStateError', "Failed to execute 'back' on 'Navigation': Cannot go back."));
         return traverseToKey(entries[current - 1].key, options);
       }
@@ -1075,6 +1469,7 @@
         if (native.isOpaque()) return earlyError(domError('InvalidStateError', "Failed to execute 'forward' on 'Navigation': The document has an opaque origin."));
         options = dictionary(options, 'NavigationOptions');
         if (!active()) return earlyError(domError('InvalidStateError', "Failed to execute 'forward' on 'Navigation': The document is not fully active."));
+        if (native.leavingDocument()) return earlyError(leavingError('forward'));
         if (shownRange()[1] <= current) return earlyError(domError('InvalidStateError', "Failed to execute 'forward' on 'Navigation': Cannot go forward."));
         return traverseToKey(entries[current + 1].key, options);
       }
@@ -1089,19 +1484,137 @@
     // page's own entries before the first step kept, so that the page's own steps done are always the entries it is at.
     var JOINT_MAX = 50;
     var jointSteps = OBJECT_CREATE(null), jointLength = 0, jointPos = 0, jointBase = 0;
+    // Whether older steps were dropped (the first one kept is then not where the history began), and how many were pushed.
+    var jointCut = false, jointPushes = 0;
+    // Adds a step.  Gives the frames whose undone steps it ends, each with the handle of the entry it stays at (frame
+    // and handle of a null-prototype list), for trimFrames() once this window's history has changed.
     function jointPush(step) {
-      var i;
+      var i, j, dropped, trims = OBJECT_CREATE(null), n = 0;
       if (jointLength === 0) jointBase = current;
       // A new step ends the ones that were undone (they and any older leftovers are dropped).
-      for (i = jointPos; i < jointLength; i++) delete jointSteps[i];
+      for (i = jointPos; i < jointLength; i++) {
+        dropped = jointSteps[i];
+        for (j = 0; j < n; j++) if (trims[j].frame === dropped.frame) break;
+        if (j === n && dropped.frame !== null && dropped.frame !== step.frame && !dropped.remote) trims[n++] = dropped;
+        delete jointSteps[i];
+      }
+      jointPushes++;
       jointSteps[jointPos++] = step;
       jointLength = jointPos;
       if (jointLength > JOINT_MAX) {
+        jointCut = true;
         if (jointSteps[0].frame === null) jointBase++;
         for (i = 1; i < jointLength; i++) jointSteps[i - 1] = jointSteps[i];
         delete jointSteps[--jointLength];
         jointPos = jointLength;
       }
+      trims.length = n;
+      return trims;
+    }
+    // The frames whose forward steps a push ended drop their entries after the one they stay at, as a push does.
+    function trimFrames(trims) {
+      var i;
+      if (trims === null) return;
+      for (i = 0; i < trims.length; i++) native.jointTraverse(trims[i].frame, trims[i].prev, true);
+    }
+    // The position in the steps (how many are done) at which a frame shows its entry of a handle (frame null: the page
+    // shows its entry, given itself, as the page's entries have no handle): the one nearest the current position of those
+    // at which it does (undefined: not among the steps kept).
+    function entryStep(frame, handle) {
+      var i, j, low = -1, high = jointLength, count, target;
+      if (jointLength === 0) return undefined;
+      if (frame === null) {
+        target = entryIndex(handle);
+        if (target < 0) return undefined;
+        if (target < jointBase) return jointCut ? undefined : 0;
+        // The page is at its entry of index jointBase plus the number of its own steps done.
+        for (i = 0, count = jointBase; i <= jointLength; i++) {
+          if (count === target) {
+            if (low < 0) low = i;
+            high = i;
+          }
+          if (i < jointLength && jointSteps[i].frame === null) count++;
+        }
+        if (low < 0) return undefined;
+      } else {
+        // The entry a step of the frame made, else the one its first step left (where the frame was shown first).
+        for (i = 0; i < jointLength; i++) if (jointSteps[i].frame === frame && jointSteps[i].key === handle) low = i + 1;
+        if (low < 0) {
+          for (i = 0; i < jointLength; i++) if (jointSteps[i].frame === frame) break;
+          if (i === jointLength || jointSteps[i].prev !== handle || jointCut) return undefined;
+          for (j = i - 1; j >= 0; j--) if (jointSteps[j].frame !== null && native.frameInside(jointSteps[j].frame, frame)) break;
+          low = j + 1;
+        }
+        // It shows the entry until its next step.
+        for (i = low; i < jointLength; i++) if (jointSteps[i].frame === frame) { high = i; break; }
+      }
+      return jointPos < low ? low : jointPos > high ? high : jointPos;
+    }
+    // What going from the current position to another takes: the frames that move, each with the handle of the entry it
+    // goes to, the number of the page's own entries (negative: back), and whether a frame of another agent is among them.
+    function jointPlan(position) {
+      var back = position < jointPos, pos = jointPos, own = 0, n = 0, step, i, remote = false;
+      var frames = OBJECT_CREATE(null), keys = OBJECT_CREATE(null);
+      while (pos !== position) {
+        step = back ? jointSteps[--pos] : jointSteps[pos++];
+        if (step.frame === null) { own++; continue; }
+        if (step.remote) remote = true;
+        for (i = 0; i < n; i++) if (frames[i] === step.frame) break;
+        if (i === n) frames[n++] = step.frame;
+        keys[i] = back ? step.prev : step.key;
+      }
+      return { __proto__: null, frames: frames, keys: keys, n: n, own: back ? -own : own, remote: remote };
+    }
+    // Makes a move: the page's own traversal to entry first (null: the page does not move), which may be canceled, then the
+    // frames' (but for the one that asked, which goes on by itself).  before is the position a cancel goes back to.  False
+    // says the move was canceled.
+    function jointMove(plan, position, asker, entry, before) {
+      var i, pushes = jointPushes;
+      jointPos = position;
+      if (entry && !traverseNow(entry)) {
+        // A push made meanwhile has set the position it leaves.
+        if (jointPushes === pushes) jointPos = before;
+        noteHistory(false);
+        return false;
+      }
+      for (i = 0; i < plan.n; i++) if (plan.frames[i] !== asker) jointTraverseLater(plan.frames[i], plan.keys[i]);
+      noteHistory(false);
+      return true;
+    }
+    // A frame asks to go to its entry of a handle (restrictions: 1 its sandbox keeps it from navigating other windows,
+    // 2 from leaving the top-level document).  Gives 1 refused, 2 canceled by the page, 3 done for the rest of the page, or
+    // undefined where there is nothing to do here.
+    function jointAsk(asker, handle, restrictions) {
+      var position, plan, i, frame, entry = null;
+      if (!native.fullyActive()) return undefined;
+      position = entryStep(asker, handle);
+      if (position === undefined) return undefined;
+      plan = jointPlan(position);
+      if (plan.remote) return undefined;
+      for (i = 0; i < plan.n; i++) {
+        frame = plan.frames[i];
+        if (frame !== asker && !native.frameInside(asker, frame) && restrictions % 2 === 1) return 1;
+      }
+      if (plan.own !== 0) {
+        if (restrictions >= 2) return 1;
+        entry = entries[current + plan.own] || null;
+        if (!entry) return undefined;
+      }
+      return jointMove(plan, position, asker, entry, jointPos) ? 3 : 2;
+    }
+    // The steps of a frame whose element left its document can be neither undone nor done again: they go, and the history is as
+    // long as the steps left make it.
+    function jointForget(frame) {
+      var i, n = 0, pos = jointPos;
+      for (i = 0; i < jointLength; i++) {
+        if (jointSteps[i].frame !== frame) { jointSteps[n++] = jointSteps[i]; continue; }
+        if (i < jointPos) pos--;
+      }
+      if (n === jointLength) return;
+      for (i = n; i < jointLength; i++) delete jointSteps[i];
+      jointLength = n;
+      jointPos = pos;
+      noteHistory(false);
     }
     // How many of the steps done are of a frame or of the page itself.
     function jointDone(ofFrame) {
@@ -1160,26 +1673,33 @@
     // this document moves nothing here: the top-level page asks the program's history to go to another document, unless
     // held says the step must stay in this one (the sandbox of the frame that asked).
     function goJoint(delta, held) {
-      var back = delta < 0, left = back ? -delta : delta, pos = jointPos, own = 0, n = 0, step, i;
-      var frames = OBJECT_CREATE(null), keys = OBJECT_CREATE(null);
-      while (left > 0 && (back ? pos > 0 : pos < jointLength)) {
-        step = back ? jointSteps[--pos] : jointSteps[pos++];
-        left--;
-        if (step.frame === null) { own++; continue; }
-        for (i = 0; i < n; i++) if (frames[i] === step.frame) break;
-        if (i === n) frames[n++] = step.frame;
-        keys[i] = back ? step.prev : step.key;
-      }
-      own = back ? -(own + left) : own + left;
+      var back = delta < 0, left = back ? -delta : delta, position, own, extra, plan, before, i;
+      if (back) position = jointPos > left ? jointPos - left : 0;
+      else position = jointLength - jointPos > left ? jointPos + left : jointLength;
+      // What is past the steps kept is the page's own entries.
+      extra = left - (back ? jointPos - position : position - jointPos);
+      plan = jointPlan(position);
+      own = plan.own + (back ? -extra : extra);
       if (current + own < 0 || current + own >= entries.length) {
         if (!framed && !held) native.historyGo(back ? current + own : current + own - (entries.length - 1));
         return;
       }
-      jointPos = pos;
-      for (i = 0; i < n; i++) jointTraverseLater(frames[i], keys[i]);
+      // The page moves: it goes first, as a task, and its cancel keeps the frames and the position where they are (the
+      // position moves now, so that the next step goes on from there).
+      if (own !== 0 && !plan.remote) {
+        before = jointPos;
+        jointPos = position;
+        SET_TIMEOUT(function () {
+          var entry = entries[current + own] || null;
+          if (entry) jointMove(plan, position, null, entry, before);
+        }, 0);
+        return;
+      }
+      jointPos = position;
+      for (i = 0; i < plan.n; i++) jointTraverseLater(plan.frames[i], plan.keys[i]);
       if (own !== 0) traverse(function () { return entries[current + own] || null; });
       // The frames' steps moved now, before the frames reach their entries.
-      if (n !== 0) noteHistory(false);
+      if (plan.n !== 0) noteHistory(false);
     }
     // The frame of another agent's window takes the history once the frame has attached it (the embedder calls the joint hook (3)): its
     // entries as the document sees them, the step the frame of another agent left for a push (recorded here, where it can reach the top).
@@ -1195,7 +1715,7 @@
       try { activated = adoptSession(s); } catch (e) { entries = []; current = 0; docId = uuid(); classicState = null; activated = null; }
       if (!entries.length) {
         listAdd(entries, makeEntry(null, null, null, null));
-        activated = initialBlank() ? null : new NavigationActivation(KEY, null, nhe(entries[0]), 'push');
+        activated = initialBlank() ? null : new NavigationActivation(KEY, null, nhe(entries[0]), 'replace');
       }
       activation = activated;
       if (s[4]) jointRecord(s[4][0], s[4][1]);
@@ -1206,14 +1726,14 @@
     // those after it, for a step of their own (their current one is then the one nearest the entry left, and null is none).
     // At most LENGTH_MAX entries are handed, the current one (or the one nearest it) among them; states false leaves
     // their states out.
-    // An entry is [url, key, id, classic state, navigation state, manual, noRef, rewritten, scroll, atTarget].
+    // An entry is [url, key, id, classic state, navigation state, manual, noRef, rewritten, scroll, atTarget, directive].
     function giveHistory(states, side) {
       var from = 0, to = entries.length, list = [], i, e;
       if (framed) return null;
       if (side < 0) to = current;
       else if (side > 0) from = current + 1;
       e = entries[current];
-      if (!side && entries.length === 1 && e.classic === null && e.navState === null && e.scrollMode === 'auto') return null;
+      if (!side && entries.length === 1 && e.classic === null && e.navState === null && e.scrollMode === 'auto' && dirOf(e).value === null) return null;
       if (from >= to) return null;
       if (side < 0 && to - from > LENGTH_MAX) from = to - LENGTH_MAX;
       if (!side && current >= LENGTH_MAX) from = current - (LENGTH_MAX - 1);
@@ -1221,7 +1741,7 @@
       for (i = from; i < to; i++) {
         e = entries[i];
         listAdd(list, [urlOf(e), e.key, e.id, states ? e.classic : null, states ? e.navState : null, e.scrollMode === 'manual', e.noRef,
-          e.rewritten, e.scroll, e.atTarget === true]);
+          e.rewritten, e.scroll, e.atTarget === true, dirOf(e).value]);
       }
       if (side) return [side < 0 ? list.length - 1 : 0, list, 0];
       return [current - from, list, from];
@@ -1251,6 +1771,7 @@
           e.rewritten = r[7];
           e.scroll = r[8];
           e.atTarget = r[9];
+          e.dir = { __proto__: null, value: typeof r[10] === 'string' ? r[10] : null };
           listAdd(made, e);
         }
         // All are made before any takes the place of the document's own, whose current one follows its URL.
@@ -1258,31 +1779,50 @@
         current = k;
         e = entries[current];
         e.url = null;
+        keptDirective = e.dir.value;
+        e.dir = null;
+        if (keptDirective !== null) native.setTextDirective(keptDirective, false);
         classicState = e.classic ? deserialize(e.classic) : null;
         noteHistory(false);
       }
       e = entries[current];
       activation = new NavigationActivation(KEY, type === 'reload' ? nhe(e) : null, nhe(e), type);
     }
-    // The natives call this: (0, frame, prev, key) in a top-level window for a step one of its frames made, (1, handle) in a
+    // The natives call this: (0, frame, prev, key, remote) in a top-level window for a step one of its frames made, (1, handle) in a
     // frame for a step its top-level window undoes or does again (the entry may be of another origin), (2) in a top-level window
     // for the length of the joint session history, (3) in the window of a frame of another agent for its history, (4, delta) in a
     // top-level window for a frame's history.go(delta) (held: within this document), (5, number) in a top-level window
     // shown again from the program's history at its entry of that number, (6) in one left for a new step of it, (7) for
     // the number of its entries up to the current one, (8) for whether its current entry restores the scroll by hand
     // (scrollRestoration 'manual'), (9, states, side) for what a document loaded in this one's place is handed (side: -1 the
-    // entries before the current one, 1 those after it, 0 all), (10, handed,
+    // entries before the current one, 1 those after it, 0 all), (11, frame) for a frame's element that leaves its document, (10, handed,
     // traversed, whole, at) in that document, to take it (traversed: it is a step of the history gone to, not a reload;
-    // whole false: only its scroll restoration mode; at: the entry among those handed it is at, or -1).
+    // whole false: only its scroll restoration mode; at: the entry among those handed it is at, or -1), (12, frame, handle,
+    // restrictions) in a top-level window for a frame's traversal to its entry (the answer is jointAsk()'s), (13, handle) in a
+    // frame whose forward steps a push of another window ended, to drop its entries after that one, (14) in a window that
+    // replaces another, for its current entry as the one replaced reads it.
     native.setJointHook(function (op, a, b, c, d) {
-      var e;
+      var e, trims, disposed;
       if (op === 3) {
         adoptRemote();
         return;
       }
       if (op === 0) {
-        jointPush({ frame: a, prev: b, key: c });
+        trims = jointPush({ frame: a, prev: b, key: c, remote: d === true });
+        // A frame's push ends the page's forward entries too.
+        disposed = dropEntriesAfter(current);
         noteHistory(true);
+        trimFrames(trims);
+        disposeAll(disposed);
+        return;
+      }
+      if (op === 12) return jointAsk(a, b, c);
+      if (op === 13) {
+        // The entries after the one the steps left this window at (or after the current one, when it is further on) go.
+        e = findHandle(a);
+        if (!e) return;
+        e = entryIndex(e);
+        disposeAll(dropEntriesAfter(e > current ? e : current));
         return;
       }
       if (op === 2) return historyLength();
@@ -1300,7 +1840,17 @@
       }
       if (op === 7) return current + jointDone(true) + 1;
       if (op === 8) return entries[current].scrollMode === 'manual';
+      // (14) The current entry as the window this one replaces reads it, for its pageswap.
+      if (op === 14) {
+        e = entries[current];
+        if (initialBlank() || ownOrigin() === 'null') return null;
+        return [0, urlOf(e), e.key, e.id, 0, e.scrollMode === 'manual', e.noRef, e.classic, e.navState, ownOrigin(), e.rewritten];
+      }
       if (op === 9) return giveHistory(a === true, b);
+      if (op === 11) {
+        jointForget(a);
+        return;
+      }
       if (op === 10) {
         takeHistory(a, b === true ? 'traverse' : 'reload', c === true, d);
         return;
@@ -1376,7 +1926,7 @@
     }
     tag(History, 'History');
     function pushOrReplace(data, url, handling) {
-      var classic = serialize(data), target = docURL();
+      var classic = serialize(data), target = docURL(), taken, directive;
       if (url !== undefined && url !== null) {
         target = resolveURL(url);
         if (target === null) throw domError('SyntaxError', "Failed to execute '" + handling + "State' on 'History': Invalid URL '" + String(url) + "'.");
@@ -1385,8 +1935,11 @@
             "' cannot be given the URL '" + target + "'.");
         }
       }
-      fireNavigate({ type: handling, url: target, navState: null, classic: classic, sameDocument: true, hashChange: false,
-        commit: function () { updateURLAndHistory(target, classic, handling); } });
+      taken = takeDirective(target);
+      target = taken[0];
+      directive = taken[1];
+      fireNavigate({ type: handling, url: target, navState: null, classic: classic, sameDocument: true, hashChange: false, directive: directive,
+        commit: function () { updateURLAndHistory(target, classic, handling, null, directive); } });
     }
 
     // Location's setters and methods navigate (the getters read the document's URL), as entries that know which window's script called them.
@@ -1436,21 +1989,11 @@
     }));
     def(LocationProto, 'reload', function reload() { locationReload(); });
     (function () {
-      var loc = g.location, d = Object.getOwnPropertyDescriptor(g, 'location'), proto, dd;
+      var loc = g.location, d = Object.getOwnPropertyDescriptor(g, 'location');
       if (d && d.configurable) {
         OBJECT_DEFINE_PROPERTY(g, 'location', { get: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR({ get location() { return loc; } }, 'location').get,
           set: navigationEntry('set location', function (v) { setHref(String(v)); }),
           configurable: false, enumerable: true });
-      }
-      for (proto = document; proto && !Object.prototype.hasOwnProperty.call(proto, 'location'); proto = Object.getPrototypeOf(proto));
-      dd = proto ? Object.getOwnPropertyDescriptor(proto, 'location') : null;
-      if (dd && dd.get && dd.configurable) {
-        OBJECT_DEFINE_PROPERTY(proto, 'location', { get: dd.get, set: navigationEntry('set location', function (v) {
-            var l = REFLECT_APPLY(dd.get, this, []);
-            if (l === loc) setHref(String(v));
-            else if (l) l.href = v;
-          }),
-          configurable: true, enumerable: dd.enumerable });
       }
     })();
 
@@ -1516,7 +2059,8 @@
       if (f & SANDBOX_POPUPS) return popupRefused("the frame that asked is sandboxed without 'allow-popups'", u);
       if (native.canOpenWindow())
         return native.openWindow(u, name, false, extra.rel, extra.policy, null,
-            post ? post.body : undefined, post ? post.type : undefined) === true;
+            post ? post.body : undefined, post ? post.type : undefined,
+            OBJECT_HAS_OWN(extra, 'background') && extra.background === true) === true;
       // A program that opens no windows: in place of the top-level page (a user's click), as before.
       if (!user) return false;
       if (!topAllowed(true)) return popupRefused("this browser has no new window to give it, and the sandboxed frame may not put it in place of the top-level page, having neither 'allow-top-navigation' nor 'allow-top-navigation-by-user-activation'", u);
@@ -1607,6 +2151,67 @@
       });
     })();
 
+  // The running CSS animations and transitions whose Animation objects a script may control (pause, play, seek, finish, cancel), by element
+  // and serial.  A control holds or moves the state's time (on the script's clock) and drops its timers at once; one step after it (and after
+  // the object's own events) sends the events of the change of phase it made (0 idle, 1 before, 2 active, 3 after) and sets the timers again.
+  var motionStates = new SAFE_WEAK_MAP(), motionAsks = 0;
+  function motionClock() { return PERFORMANCE_NOW ? PERFORMANCE_NOW() : 0; }
+  function motionForget(element, state) {
+    var states = WEAK_MAP_GET(motionStates, element);
+    if (states && MAP_GET(states, state.serial) === state) MAP_DELETE(states, state.serial);
+  }
+  function motionKnow(element, state, serial) {
+    var states;
+    motionForget(element, state);
+    state.serial = serial;
+    if (!serial) return;
+    states = WEAK_MAP_GET(motionStates, element);
+    if (!states) { states = new SAFE_MAP(); WEAK_MAP_SET(motionStates, element, states); }
+    MAP_SET(states, serial, state);
+  }
+  // The time the step takes: the native clock's, which the object's current time follows (it can stand behind the script's clock while no
+  // frame is made), taken over by the state; the state's own when the native has none.
+  function motionTime(state) {
+    var live = state.off ? null : native.cssAnimationControl(state.element, state.serial, 0, 0);
+    if (typeof live === 'number') {
+      if (state.held >= 0) state.held = live;
+      else state.origin = motionClock() - live;
+    }
+    return state.held >= 0 ? state.held : motionClock() - state.origin;
+  }
+  // Queues the cancel event of one the layout stopped; after its object's, for one a script controlled (whose object is told first).
+  function motionSend(state, send) {
+    if (state.over === 0) SET_TIMEOUT(send, 0);
+    else SET_TIMEOUT(function () { SET_TIMEOUT(send, 0); }, 0);
+  }
+  // Calls send for each event a change from phase p to phase n sends, in order: 'run', 'start', 'end' or 'cancel', with the elapsed time of
+  // the start of the active part (a) or of its end (z).
+  function motionPhases(p, n, a, z, send) {
+    if (n === 0) { if (p === 1 || p === 2) send('cancel', 0); return; }
+    if (p === 0) { send('run', a); if (n >= 2) send('start', a); if (n === 3) send('end', z); return; }
+    if (p === 1) { if (n >= 2) send('start', a); if (n === 3) send('end', z); return; }
+    if (p === 2) { if (n === 1) send('end', a); else if (n === 3) send('end', z); return; }
+    if (n < 3) send('start', z);
+    if (n === 1) send('end', a);
+  }
+  cssMotionControlled = function cssMotionControlled(element, serial, how, time) {
+    var states = WEAK_MAP_GET(motionStates, element), state = states ? MAP_GET(states, serial) : undefined;
+    if (!state) return;
+    time = +time;
+    if (time !== time) time = 0;
+    state.off = how === 'idle';
+    state.over = how === 'paused' ? 1 : (how === 'running' ? 2 : 0);
+    if (how === 'running') { state.held = -1; state.origin = motionClock() - time; }
+    else state.held = time;
+    state.wait = 0;
+    state.control(state);
+    // Each control asks for a step of its own, queued after the object's event of it; only the last one's runs.
+    var asked = state.ask = ++motionAsks;
+    PROMISE_THEN(PROMISE_RESOLVE(undefined), function () {
+      SET_TIMEOUT(function () { if (state.ask !== asked) return; state.ask = 0; state.decide(state); }, 0);
+    });
+  };
+
   // CSS animation events (animationstart, animationiteration, animationend, animationcancel): the page tells, after each layout, which
   // elements have an animation (a name with @keyframes) and for how long; the events come at the animation's times, on the page's timers.
   if (!g.AnimationEvent) {
@@ -1625,6 +2230,13 @@
     tag(AnimationEvent, 'AnimationEvent');
     def(g, 'AnimationEvent', AnimationEvent);
   }
+  // The name of the pseudo-element a number of the page's stands for (css.h's: ::before, ::after and the view transition's of a name), ''
+  // for the element itself.
+  function motionPseudoName(element, pseudo) {
+    if (pseudo === 1) return '::before';
+    if (pseudo === 2) return '::after';
+    return (pseudo & 255) >= 4 && (pseudo & 255) <= 8 ? native.viewTransitionPseudoName(element, pseudo) : '';
+  }
   (function () {
     var SAFE_ANIMATION_EVENT = g.AnimationEvent;
     var MAP_DELETE = UNCURRY(Map.prototype.delete), MAP_FOR_EACH = UNCURRY(Map.prototype.forEach), FLOOR = Math.floor;
@@ -1632,9 +2244,16 @@
     // list has the number of its place after it).  The hook runs in the layout, so it calls no method the page can replace and sets no index of
     // an array (a setter the page put on Array.prototype would run); its timers are fields of the state.
     var active = new SAFE_MAP(), pass = 0, waits = 0;
-    function fire(element, type, name, seconds) {
+    // An animation of an element's ::before or ::after has its events sent to the element, naming the pseudo-element (the state's).
+    function fire(element, type, state, seconds) {
+      // While the rendering waits for a view transition's new state so do the events: a frame callback runs at the first update after.
+      if (renderingHeld) {
+        REQUEST_ANIMATION_FRAME(function () { fire(element, type, state, seconds); });
+        return;
+      }
       native.animationCatchUp();
-      native.fire(element, new SAFE_ANIMATION_EVENT(type, { __proto__: null, bubbles: true, animationName: name, elapsedTime: seconds }), type);
+      native.fire(element, new SAFE_ANIMATION_EVENT(type, { __proto__: null, bubbles: true, animationName: state.name, elapsedTime: seconds,
+        pseudoElement: state.pseudo }), type);
     }
     // The frame that sends an animation's end also shows its element without it before the next task runs, so what a later task changes
     // starts its transitions from the value under the animation; a timer sends it here, in no frame, so an element with a transition is
@@ -1655,9 +2274,17 @@
       MAP_DELETE(state.own.states, state.key);
       state.own.count--;
       if (state.own.count === 0 && MAP_GET(active, element) === state.own) MAP_DELETE(active, element);
-      if (!state.ended) {
+      motionForget(element, state);
+      state.gone = true;
+      // One a script cancelled has its cancel event from the control.
+      if (state.off) {
         if (typeof cssAnimLifecycleHook === 'function') cssAnimLifecycleHook(element, 'cancel');
-        SET_TIMEOUT(function () { fire(element, 'animationcancel', state.name, seconds); }, 0);
+        return;
+      }
+      if (!state.ended) {
+        state.phase = 0;
+        if (typeof cssAnimLifecycleHook === 'function') cssAnimLifecycleHook(element, 'cancel');
+        motionSend(state, function () { fire(element, 'animationcancel', state, seconds); });
       } else if (typeof cssAnimLifecycleHook === 'function') {
         cssAnimLifecycleHook(element, 'gone');
       }
@@ -1668,13 +2295,15 @@
     // The time of all its iterations (none for an infinite count), and the iteration it is in at a time it has run (0 before its delay).
     function span(state) { return state.duration === 0 ? 0 : (state.iterations >= 0 ? state.duration * state.iterations : Infinity); }
     function iteration(state, at) { return at > state.delay && state.duration > 0 ? FLOOR((at - state.delay) / state.duration) : 0; }
+    // Whether it stands still: a script's pause or play wins over the style's animation-play-state until that changes.
+    function stands(state) { return state.over === 1 || (state.over === 0 && state.paused); }
     // Sets the timer of the next iteration a started animation begins while it runs: the one after the last told, or at once the one it is
     // in when its time went past more than one (one event for them).
     function iterate(element, state) {
       var at, next;
       CLEAR_TIMEOUT(state.iteration);
       state.iteration = 0;
-      if (state.paused || !state.started || state.ended || !(state.duration > 0))
+      if (stands(state) || state.ask || state.off || !state.started || state.ended || !(state.duration > 0))
         return;
       at = elapsed(state);
       next = iteration(state, at);
@@ -1684,7 +2313,7 @@
       at = state.delay + state.duration * next - at;
       state.iteration = SET_PAGE_TIMEOUT(function () {
         state.iter = next;
-        fire(element, 'animationiteration', state.name, state.duration * next / 1000);
+        fire(element, 'animationiteration', state, state.duration * next / 1000);
         iterate(element, state);
       }, at > 0 ? at : 0);
     }
@@ -1693,32 +2322,36 @@
     // negative delay starts it at once, that far into its iterations.
     function arm(element, state) {
       var at = elapsed(state), wait;
+      // A control's step sets them; a cancelled one has none.
+      if (state.ask || state.off) return;
       CLEAR_TIMEOUT(state.start);
       CLEAR_TIMEOUT(state.end);
       state.start = 0;
       state.end = 0;
       if (!state.started) {
         wait = state.delay - at;
-        if (!state.paused || wait <= 0)
+        if (!stands(state) || wait <= 0)
           state.start = SET_PAGE_TIMEOUT(function () {
             var seconds = state.delay < 0 ? (-state.delay < span(state) ? -state.delay : span(state)) / 1000 : 0;
             if (state.again) seconds = span(state) / 1000;
             state.started = true;
             state.again = false;
+            state.phase = 2;
             state.iter = iteration(state, elapsed(state));
-            fire(element, 'animationstart', state.name, seconds);
+            fire(element, 'animationstart', state, seconds);
             iterate(element, state);
           }, wait > 0 ? wait : 0);
       }
-      if (!state.paused && !state.ended && span(state) < Infinity) {
+      if (!stands(state) && !state.ended && span(state) < Infinity) {
         wait = state.delay + span(state) - at;
         state.end = SET_PAGE_TIMEOUT(function () {
           state.ended = true;
+          state.phase = 3;
           CLEAR_TIMEOUT(state.iteration);
           // Asked for before the event, so that it comes before any task its listeners ask for.
           SET_TIMEOUT(function () { settle(element); }, 0);
-          if (typeof cssAnimLifecycleHook === 'function') cssAnimLifecycleHook(element, 'end', 0, state.name);
-          fire(element, 'animationend', state.name, span(state) / 1000);
+          if (!state.pseudo && typeof cssAnimLifecycleHook === 'function') cssAnimLifecycleHook(element, 'end', 0, state.name);
+          fire(element, 'animationend', state, span(state) / 1000);
         }, wait > 0 ? wait : 0);
       }
       iterate(element, state);
@@ -1729,10 +2362,51 @@
     // comes before the next frame, as the frame that starts it sends it) and again from the next frame's time, which its style starts at
     // (its time is pending until then), unless it is held.
     var fresh = null, freshLast = null;
-    function begin(element, holder, key, name, delay, duration, iterations, paused) {
-      var state = { name: name, key: key, own: holder, pass: pass, start: 0, end: 0, iteration: 0, iter: 0, started: false, ended: false, again: false,
-        delay: delay, duration: duration, iterations: iterations, paused: paused, origin: now(), held: paused ? 0 : -1, wait: 0 };
+    // Drops the timers of one a script controls, until its step.
+    function halt(state) {
+      CLEAR_TIMEOUT(state.start);
+      CLEAR_TIMEOUT(state.iteration);
+      CLEAR_TIMEOUT(state.end);
+      state.start = state.iteration = state.end = 0;
+    }
+    // The step after a script's controls: the events of the change of phase (and of the iteration), then the timers again.
+    function decide(state) {
+      var element = state.element, phase = state.phase, total = span(state), at, next, a, turn = -1;
+      if (state.gone && !state.off) return;
+      at = motionTime(state);
+      next = state.off ? 0 : (at < state.delay ? 1 : (at >= state.delay + total ? 3 : 2));
+      a = state.delay < 0 ? -state.delay : 0;
+      if (a > total) a = total;
+      state.phase = next;
+      if (!state.off) {
+        if (phase === 2 && next === 2 && iteration(state, at) !== state.iter) turn = iteration(state, at);
+        state.started = next >= 2;
+        state.ended = next === 3;
+        state.again = false;
+        if (next >= 2) state.iter = iteration(state, at);
+      }
+      if (turn >= 0) fire(element, 'animationiteration', state, state.duration * turn / 1000);
+      motionPhases(phase, next, a, total, function (kind, ms) {
+        if (kind === 'start') fire(element, 'animationstart', state, ms / 1000);
+        else if (kind === 'end') {
+          SET_TIMEOUT(function () { settle(element); }, 0);
+          if (!state.pseudo && typeof cssAnimLifecycleHook === 'function') cssAnimLifecycleHook(element, 'end', 0, state.name);
+          fire(element, 'animationend', state, ms / 1000);
+        } else if (kind === 'cancel') {
+          var active = at - state.delay;
+          fire(element, 'animationcancel', state, (active < 0 ? 0 : (active > total ? total : active)) / 1000);
+        }
+      });
+      if (state.gone || state.off || state.ask || MAP_GET(state.own.states, state.key) !== state) return;
+      arm(element, state);
+      if (!state.pseudo && typeof cssAnimLifecycleHook === 'function') cssAnimLifecycleHook(element, 'rearm', 0, state.name);
+    }
+    function begin(element, holder, key, name, delay, duration, iterations, paused, serial, pseudo) {
+      var state = { name: name, pseudo: pseudo, key: key, own: holder, pass: pass, start: 0, end: 0, iteration: 0, iter: 0, started: false, ended: false, again: false,
+        delay: delay, duration: duration, iterations: iterations, paused: paused, origin: now(), held: paused ? 0 : -1, wait: 0,
+        element: element, serial: 0, phase: 0, over: 0, off: false, gone: false, ask: 0, control: halt, decide: decide };
       var item = { element: element, state: state, next: null };
+      motionKnow(element, state, serial);
       MAP_SET(holder.states, key, state);
       holder.count++;
       if (freshLast === null) fresh = item; else freshLast.next = item;
@@ -1742,6 +2416,7 @@
       var frame = native.frameTime(), token;
       if (frame >= 0) {
         if (state.held < 0) state.origin = frame;
+        if (state.phase === 0 && elapsed(state) < state.delay) state.phase = 1;
         arm(element, state);
         return;
       }
@@ -1752,6 +2427,7 @@
         state.wait = 0;
         if (state.held >= 0) return;
         state.origin = time;
+        if (state.phase === 0 && elapsed(state) < state.delay) state.phase = 1;
         arm(element, state);
       });
     }
@@ -1790,8 +2466,12 @@
       else if (rest) resting = SET_TIMEOUT(wake, rest);
       else pumping = false;
     }
-    native.setAnimationHook(function (op, element, name, delay, duration, iterations) {
-      var state, holder, key, n, flag, paused = op >= 8;
+    native.setAnimationHook(function (op, element, name, delay, duration, iterations, serial) {
+      var state, holder, key, prefix, n, flag, pseudo, paused;
+      // The pseudo-element the animation is of stands above the op.
+      pseudo = element ? motionPseudoName(element, op >> 4) : '';
+      op &= 15;
+      paused = op >= 8;
       if (paused) op -= 8;
       // The times come from single floats: they are taken to the microsecond, as the page wrote them.
       delay = FLOOR(delay * 1000 + 0.5) / 1000;
@@ -1818,24 +2498,32 @@
           MAP_SET(active, element, holder);
         }
         // The animation of the name: the first not yet named in this layout (a name twice in a list has the number of its place after it).
+        // A pseudo-element's are apart from the element's of the same name.
         n = 0;
-        key = name;
+        prefix = pseudo ? pseudo + '\u0001' : '';
+        key = prefix + name;
         state = MAP_GET(holder.states, key);
         while (state && state.pass === pass) {
           n++;
-          key = name + '\u0000' + n;
+          key = prefix + name + '\u0000' + n;
           state = MAP_GET(holder.states, key);
         }
         if (state) {
           state.pass = pass;
+          // A new clock of the same name is one no script has controlled.
+          if (serial && serial !== state.serial) {
+            if (state.serial) { state.off = false; state.over = 0; }
+            motionKnow(element, state, serial);
+          }
           // Paused, its time is held; running again, it goes on from there.  A new delay, duration or count is taken from the time it has
           // run (one that had ended and now has time left starts again).  Its timers are set again for the time it has run.
           if (state.paused !== paused || state.delay !== delay || state.duration !== duration || state.iterations !== iterations) {
             flag = undefined;
             if (state.paused !== paused) {
               flag = paused;
-              if (paused) state.held = now() - state.origin;
-              else { state.origin = now() - state.held; state.held = -1; }
+              state.over = 0;
+              if (paused) { if (state.held < 0) state.held = now() - state.origin; }
+              else if (state.held >= 0) { state.origin = now() - state.held; state.held = -1; }
               state.paused = paused;
             }
             state.delay = delay;
@@ -1843,11 +2531,11 @@
             state.iterations = iterations;
             if (state.ended && elapsed(state) < delay + span(state)) { state.ended = false; state.started = false; state.again = true; }
             arm(element, state);
-            if (typeof cssAnimLifecycleHook === 'function') cssAnimLifecycleHook(element, 'sync', flag, state.name);
+            if (!state.pseudo && typeof cssAnimLifecycleHook === 'function') cssAnimLifecycleHook(element, 'sync', flag, state.name);
           }
           return;
         }
-        begin(element, holder, key, name, delay, duration, iterations, paused);
+        begin(element, holder, key, name, delay, duration, iterations, paused, serial, pseudo);
         return;
       }
       // The transitions of the layout have started, whose events come before an animation's of the same time: the animations it named anew start.
@@ -1883,9 +2571,10 @@
     var MAP_SIZE = UNCURRY(Object.getOwnPropertyDescriptor(Map.prototype, 'size').get);
     // The transitions that run: the element, to the properties (by number) of it, to the state of the transition.
     var running = new SAFE_MAP(), runningCount = 0, waits = 0;
-    function fire(element, type, property, seconds) {
+    function fire(element, type, state, seconds) {
       native.animationCatchUp();
-      native.fire(element, new SAFE_TRANSITION_EVENT(type, { __proto__: null, bubbles: true, propertyName: property, elapsedTime: seconds }), type);
+      native.fire(element, new SAFE_TRANSITION_EVENT(type, { __proto__: null, bubbles: true, propertyName: state.name, elapsedTime: seconds,
+        pseudoElement: state.pseudo }), type);
     }
     function setLive() { native.setTransitionLive(runningCount > 0); }
     // Takes a transition out of the ones that run.
@@ -1905,8 +2594,7 @@
     }
     // The elapsedTime of transitioncancel: active time elapsed since the end of delay, clamped to [0, duration], in seconds.
     function cancelElapsed(state) {
-      var now = PERFORMANCE_NOW ? PERFORMANCE_NOW() : 0;
-      var active = now - state.origin - state.delay;
+      var active = (state.held >= 0 ? state.held : motionClock() - state.origin) - state.delay;
       if (active < 0) active = 0;
       if (active > state.duration) active = state.duration;
       return active / 1000;
@@ -1919,40 +2607,108 @@
       CLEAR_TIMEOUT(state.end);
       state.run = state.start = state.end = state.wait = 0;
       remove(element, number);
+      motionForget(element, state);
+      state.gone = true;
       if (typeof cssAnimLifecycleHook === 'function') cssAnimLifecycleHook(element, 'cancel');
-      SET_TIMEOUT(function () { fire(element, 'transitioncancel', state.name, seconds); }, 0);
+      // One a script cancelled has its cancel event from the control.
+      if (state.off) return;
+      state.phase = 0;
+      motionSend(state, function () { fire(element, 'transitioncancel', state, seconds); });
+    }
+    // Drops the timers of one a script controls, until its step; the run, and a start with no delay, still come.
+    function halt(state) {
+      CLEAR_TIMEOUT(state.end);
+      state.end = 0;
+      if (state.delay > 0 && state.start !== -1) { CLEAR_TIMEOUT(state.start); state.start = 0; }
+      state.due = state.held >= 0 ? Infinity : state.origin + state.delay + state.duration;
+    }
+    // Puts a transition among the ones that run (unless a newer one of the property does).
+    function keep(element, number, state) {
+      var properties = MAP_GET(running, element);
+      if (!properties) { properties = new SAFE_MAP(); MAP_SET(running, element, properties); }
+      if (MAP_GET(properties, number)) return;
+      MAP_SET(properties, number, state);
+      runningCount++;
+      if (runningCount === 1) setLive();
+    }
+    // The step after a script's controls: the events of the change of phase, then the timers again.
+    function decide(state) {
+      var element = state.element, number = state.number, phase = state.phase, at, next, properties;
+      if (state.gone && !state.off) return;
+      at = motionTime(state);
+      next = state.off ? 0 : (at < state.delay ? 1 : (at >= state.delay + state.duration ? 3 : 2));
+      state.phase = next;
+      if (!state.gone) {
+        properties = MAP_GET(running, element);
+        if (state.off || next === 3) {
+          if (properties && MAP_GET(properties, number) === state) remove(element, number);
+        } else keep(element, number, state);
+        if (next === 3) {
+          motionForget(element, state);
+          CLEAR_TIMEOUT(state.start);
+          state.start = state.end = -1;
+        } else if (!state.off) {
+          state.start = next >= 2 ? -1 : 0;
+          state.end = 0;
+        }
+      }
+      motionPhases(phase, next, initialElapsed(state.delay, state.duration) * 1000, state.duration, function (kind, ms) {
+        if (kind === 'run') {
+          CLEAR_TIMEOUT(state.run);
+          state.run = 0;
+          fire(element, 'transitionrun', state, ms / 1000);
+        } else if (kind === 'start') fire(element, 'transitionstart', state, ms / 1000);
+        else if (kind === 'end') {
+          if (!state.pseudo && typeof cssAnimLifecycleHook === 'function') cssAnimLifecycleHook(element, 'end', 1, state.name);
+          fire(element, 'transitionend', state, ms / 1000);
+        } else {
+          var active = at - state.delay;
+          fire(element, 'transitioncancel', state, (active < 0 ? 0 : (active > state.duration ? state.duration : active)) / 1000);
+        }
+      });
+      properties = MAP_GET(running, element);
+      if (state.gone || state.off || state.ask || next === 3 || state.held >= 0 || !properties || MAP_GET(properties, number) !== state)
+        return;
+      arm(element, number, state, state.delay, state.duration, at);
+      if (!state.pseudo && typeof cssAnimLifecycleHook === 'function') cssAnimLifecycleHook(element, 'rearm', 1, state.name);
     }
     // It runs at once.  Begun in a frame's rendering update, its start and end are timed from that frame's time, which its style starts
     // at; begun in another layout, at once (a start with no delay comes before the next frame, as the frame that starts it sends it) and
     // again from the next frame's time, which its style starts at (its time is pending until then).
-    function begin(element, name, number, delay, duration) {
-      var properties = MAP_GET(running, element), state = { name: name, delay: delay, duration: duration, origin: 0, run: 0, start: 0, end: 0, wait: 0 }, token, frame, initial = initialElapsed(delay, duration);
+    function begin(element, name, number, delay, duration, serial) {
+      var properties = MAP_GET(running, element), state = { name: name, pseudo: motionPseudoName(number >> 16), delay: delay, duration: duration, origin: 0, run: 0, start: 0, end: 0, wait: 0, due: 0,
+        held: -1, element: element, number: number, serial: 0, phase: 0, over: 0, off: false, gone: false, ask: 0, control: halt, decide: decide },
+        token, frame, initial = initialElapsed(delay, duration), states = WEAK_MAP_GET(motionStates, element);
+      // A cancelled transition of the property is not brought back any more.
+      if (states) MAP_FOR_EACH(states, function (other) { if (other.number === number && other.off) MAP_DELETE(states, other.serial); });
+      motionKnow(element, state, serial);
       if (!properties) { properties = new SAFE_MAP(); MAP_SET(running, element, properties); }
       MAP_SET(properties, number, state);
       runningCount++;
       if (runningCount === 1) setLive();
-      state.run = SET_TIMEOUT(function () { fire(element, 'transitionrun', name, initial); }, 0);
+      state.run = SET_TIMEOUT(function () { if (state.phase === 0) state.phase = 1; fire(element, 'transitionrun', state, initial); }, 0);
       frame = native.frameTime();
       if (frame >= 0) {
-        arm(element, name, number, state, delay, duration, PERFORMANCE_NOW ? PERFORMANCE_NOW() - frame : 0);
+        arm(element, number, state, delay, duration, PERFORMANCE_NOW ? PERFORMANCE_NOW() - frame : 0);
         return;
       }
-      arm(element, name, number, state, delay, duration, 0);
+      arm(element, number, state, delay, duration, 0);
       token = state.wait = ++waits;
       REQUEST_ANIMATION_FRAME(function (frame) {
         if (state.wait !== token) return;
         state.wait = 0;
-        arm(element, name, number, state, delay, duration, PERFORMANCE_NOW ? PERFORMANCE_NOW() - frame : 0);
+        arm(element, number, state, delay, duration, PERFORMANCE_NOW ? PERFORMANCE_NOW() - frame : 0);
       });
     }
     // Sets the timers of a transition's start and end for the time it has run (past), the ones that have not come (-1 is one that has):
     // a start with no delay is kept where it was set first.
-    function arm(element, name, number, state, delay, duration, past) {
+    function arm(element, number, state, delay, duration, past) {
       var now = PERFORMANCE_NOW ? PERFORMANCE_NOW() : 0, initial = initialElapsed(delay, duration);
+      if (state.ask || state.off || state.held >= 0) return;
       state.origin = now - past;
       if (state.start === 0 || (state.start !== -1 && delay > 0)) {
         CLEAR_TIMEOUT(state.start);
-        state.start = SET_PAGE_TIMEOUT(function () { state.start = -1; fire(element, 'transitionstart', name, initial); }, delay - past > 0 ? delay - past : 0);
+        state.start = SET_PAGE_TIMEOUT(function () { state.start = -1; state.phase = 2; fire(element, 'transitionstart', state, initial); }, delay - past > 0 ? delay - past : 0);
       }
       if (state.end === -1)
         return;
@@ -1961,18 +2717,20 @@
       state.due = now + delay + duration - past;
       state.end = SET_PAGE_TIMEOUT(function () {
         state.end = -1;
+        state.phase = 3;
         remove(element, number);
-        if (typeof cssAnimLifecycleHook === 'function') cssAnimLifecycleHook(element, 'end', 1, name);
-        fire(element, 'transitionend', name, duration / 1000);
+        motionForget(element, state);
+        if (!state.pseudo && typeof cssAnimLifecycleHook === 'function') cssAnimLifecycleHook(element, 'end', 1, state.name);
+        fire(element, 'transitionend', state, duration / 1000);
       }, delay + duration - past > 0 ? delay + duration - past : 0);
     }
-    native.setTransitionHook(function (op, element, name, number, delay, duration) {
+    native.setTransitionHook(function (op, element, name, number, delay, duration, serial) {
       var properties, state, first, last, item;
       if (op === 1) {
         properties = MAP_GET(running, element);
         state = properties ? MAP_GET(properties, number) : undefined;
         if (state) stop(element, number, state);
-        begin(element, name, number, delay, duration);
+        begin(element, name, number, delay, duration, serial);
         return;
       }
       // The end of a layout: the transitions whose property the layout did not give are gone (taken first, in a list of their own, then stopped).
@@ -1983,7 +2741,7 @@
           if (native.transitionSeen(element, number)) return;
           // One whose end has come (within a millisecond: its timer is of the script's clock, the layout's of the frames') ends by
           // its timer: a display that went to none at the end of its transition is no cancellation.
-          if (state.end !== -1 && state.wait === 0 && PERFORMANCE_NOW && PERFORMANCE_NOW() + 1 >= state.due) return;
+          if (state.held < 0 && state.end !== -1 && state.wait === 0 && PERFORMANCE_NOW && PERFORMANCE_NOW() + 1 >= state.due) return;
           item = { element: element, number: number, state: state, next: null };
           if (last === null) first = item; else last.next = item;
           last = item;
@@ -2196,8 +2954,21 @@
       native.setWindowWrapper(wrap);
       if (!('origin' in g)) OBJECT_DEFINE_PROPERTY(g, 'origin', { get: function () { return String(native.origin()); }, configurable: true, enumerable: true });
     })();
-    // A link a script clicks (an a or area element, or SVG's a) navigates; a download link only fires its navigate event.
-    native.setHyperlinkFollower(function (link, user) {
+    // Whether a link with the download attribute to u is saved: only where the browser saves files, and only a blob: or data: URL
+    // or one of the document's own origin (a link to another origin is followed as any link).
+    var LINK_HAS_ATTRIBUTE = UNCURRY(Element.prototype.hasAttribute), LINK_GET_ATTRIBUTE = UNCURRY(Element.prototype.getAttribute);
+    function savable(u) {
+      var parts, own;
+      if (!native.downloads()) return false;
+      parts = parseURL(u);
+      if (!parts) return false;
+      if (parts[2] === 'blob:' || parts[2] === 'data:') return true;
+      own = SAFE_STRING(native.origin());
+      return own !== 'null' && parts[1] === own;
+    }
+    // A link a script or a user clicks (an a or area element, or SVG's a) navigates; a download link fires its navigate event and,
+    // unless that was cancelled, saves what it names.
+    native.setHyperlinkFollower(function (link, user, apart) {
       var svg = link.namespaceURI === 'http://www.w3.org/2000/svg', href, target, u, download;
       href = link.getAttribute('href');
       if (href === null && svg) href = link.getAttributeNS('http://www.w3.org/1999/xlink', 'href');
@@ -2207,9 +2978,18 @@
       target = native.elementTarget(link, null);
       u = resolveURL(href);
       if (u === null) return;
-      download = !svg && link.hasAttribute('download') && !/^javascript:/i.test(u) ? link.getAttribute('download') : null;
+      // The person asked for the link in a window behind the page: whatever its target and download say, and only where the program opens
+      // windows (nothing is put in place of this page).
+      if (apart === true) {
+        if (/^javascript:/i.test(u) || !native.canOpenWindow()) return;
+        openNew('', u, true,
+            { rel: OPEN_GET_ATTRIBUTE(link, 'rel'), policy: svg ? null : OPEN_GET_ATTRIBUTE(link, 'referrerpolicy'), background: true });
+        return;
+      }
+      download = !svg && LINK_HAS_ATTRIBUTE(link, 'download') && !/^javascript:/i.test(u) ? LINK_GET_ATTRIBUTE(link, 'download') : null;
+      if (download !== null && !savable(u)) download = null;
       if (download !== null) {
-        fireNavigate({ type: 'push', url: u, navState: null, sameDocument: false, sourceElement: link, downloadRequest: download });
+        fireNavigate({ type: 'push', url: takeDirective(u)[0], navState: null, sameDocument: false, sourceElement: link, downloadRequest: download });
         return;
       }
       if (target !== null && !/^\s*(_self)?\s*$/i.test(target) && !(/^\s*_(top|parent)\s*$/i.test(target) && g.top === g)) {
@@ -2255,7 +3035,13 @@
       for (i = 0; i < list.length; i++) { e = list[i]; pairs[i] = [e[0], typeof e[1] === 'string' ? e[1] : e[1].name]; }
       return native.formQuery(form, pairs);
     }
-    function submitForm(form, submitter, user) {
+    // A submission through the form's submit event (a button, the keyboard, requestSubmit()) replaces what the form had
+    // planned, even for another window, as browsers do when a click's listener calls submit() before the button's own
+    // submission; submit() replaces only what was planned for the same window, so one form may send to several frames
+    // (https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#form-submission-algorithm, the form's planned
+    // navigation).
+    var FORM_TURNS = new SAFE_WEAK_MAP();
+    function submitForm(form, submitter, user, evented = false) {
       function attr(name, own) {
         return submitter && SUBMIT_HAS_ATTRIBUTE(submitter, name) ? SUBMIT_GET_ATTRIBUTE(submitter, name) : SUBMIT_GET_ATTRIBUTE(form, own);
       }
@@ -2273,7 +3059,15 @@
         }
         return { body: entriesQuery(form, list), type: 'application/x-www-form-urlencoded' };
       }
-      var action, method, target, u, data, list, source, handling, post = null, rules;
+      // The window of this origin the submission navigates, which it is planned for (null: a new one, or another origin's).
+      function plannedWindow() {
+        if (target === null || /^\s*(_self)?\s*$/i.test(target)) return g;
+        if (/^\s*_top\s*$/i.test(target)) return sameOriginWindow(g.top);
+        if (/^\s*_parent\s*$/i.test(target)) return sameOriginWindow(WINDOW_PARENT(g));
+        if (/^\s*_blank\s*$/i.test(target)) return null;
+        return sameOriginWindow(namedFrame(target, { navigated: false }, null, null));
+      }
+      var action, method, target, u, data, list, source, handling, post = null, rules, planWindow, plan = 0, turn;
       if (native.entryListBusy(form)) return;
       action = attr('formaction', 'action');
       method = SUBMIT_LOWER(SUBMIT_STRING(attr('formmethod', 'method') || 'get'));
@@ -2299,7 +3093,8 @@
         return;
       }
       list = formEntries(form, submitter);
-      if (list === null) return;
+      // A formdata listener may have taken the form out of its document: it is not sent then.
+      if (list === null || !SUBMIT_IS_CONNECTED(form)) return;
       data = null;
       // A POST's entries go in its body, which only an http or https address is sent.  A GET's are the query of the action, but a
       // javascript: action runs as it is: the entries are not a query on a script.
@@ -2313,9 +3108,18 @@
       // what the redirects of the send are asked of; the native keeps it for the navigation of the task that sends.
       rules = native.formActionAllowed(form, u);
       if (!rules) return;
+      // Until its task runs it is the window's planned navigation: a later one drops it, and the window's load waits for it.
+      // A javascript: URL leaves no document, so it is planned for none.
+      planWindow = /^\s*javascript:/i.test(u) ? null : plannedWindow();
+      if (planWindow) plan = native.planForm(planWindow);
+      if (evented) WEAK_MAP_SET(FORM_TURNS, form, {});
+      turn = WEAK_MAP_GET(FORM_TURNS, form);
       if (target !== null && !/^\s*(_self)?\s*$/i.test(target) && !(/^\s*_(top|parent)\s*$/i.test(target) && g.top === g)) {
         // Another window's navigation: a GET goes there with the entries as the query, and a POST with its body in the enctype asked.
         SUBMIT_SET_TIMEOUT(function () {
+          // The window's plan is taken first, so that it does not stay planned when the form has since sent elsewhere.
+          if (plan && !native.planTake(planWindow, plan)) return;
+          if (WEAK_MAP_GET(FORM_TURNS, form) !== turn) return;
           native.sendForm(form, rules, u, function () {
             navigateTarget(target, u, submitter || form, data, user === true,
                 { rel: SUBMIT_GET_ATTRIBUTE(form, 'rel'), policy: null, post: post });
@@ -2326,6 +3130,8 @@
       source = submitter || form;
       handling = native.loadEnded() ? 'auto' : 'replace';
       SUBMIT_SET_TIMEOUT(function () {
+        if (plan && !native.planTake(planWindow, plan)) return;
+        if (WEAK_MAP_GET(FORM_TURNS, form) !== turn) return;
         native.sendForm(form, rules, u, function () {
           navigateTo(u, { history: handling, navState: null, sourceElement: source, formData: data, post: post, user: user === true });
         });
@@ -2333,10 +3139,11 @@
     }
     // A submission the user started (its submit event fired and not canceled) is carried out here, by the form's window.
     // Without a form it is a clicked button's: the place an image button was clicked at (user and y), or else its popover is
-    // shown or hidden.
+    // shown or hidden; or it is a popover whose attribute changed (user is false).
     native.setFormSubmitter(function (form, submitter, user, y) {
-      if (form !== null) submitForm(form, submitter, user);
+      if (form !== null) submitForm(form, submitter, user, true);
       else if (user === null) activateInvoker(submitter);
+      else if (user === false) popoverChanged(submitter);
       else if (typeof shared.imageClicked === 'function') shared.imageClicked(submitter, user, y);
     });
     if (g.HTMLFormElement && !g.HTMLFormElement.prototype.submit) {
@@ -2391,7 +3198,8 @@
     }
     if (!entries.length) {
       listAdd(entries, makeEntry(null, null, null, null));
-      activation = initialBlank() ? null : new NavigationActivation(KEY, null, nhe(entries[0]), 'push');
+      // A frame's first document takes the place of its initial about:blank.
+      activation = initialBlank() ? null : new NavigationActivation(KEY, null, nhe(entries[0]), framed ? 'replace' : 'push');
     }
     noteHistory(false);
     native.setAttributeNavigator(attributeNavigate);
@@ -2399,6 +3207,7 @@
     windowValue('history', new History(KEY));
     [['Navigation', Navigation], ['NavigationHistoryEntry', NavigationHistoryEntry], ['NavigationDestination', NavigationDestination],
       ['NavigationTransition', NavigationTransition], ['NavigationActivation', NavigationActivation], ['NavigateEvent', NavigateEvent],
+      ['NavigationPrecommitController', NavigationPrecommitController],
       ['NavigationCurrentEntryChangeEvent', NavigationCurrentEntryChangeEvent], ['History', History]].forEach(function (p) {
       def(g, p[0], p[1]);
     });

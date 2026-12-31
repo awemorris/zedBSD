@@ -23,6 +23,23 @@
 #define MF_TAG_CONFIG		4U
 #define MF_TAG_SPECIFIC		5U
 
+/* An OpusHead's length without its channel mapping, and with the longest one (two counts and 255 channels). */
+#define MF_OPUS_HEAD		19U
+#define MF_OPUS_HEAD_MAX	(MF_OPUS_HEAD + 2U + 255U)
+
+/*
+ * Where a track header's matrix starts in its payload, by the header's
+ * version, and its length: nine words, a b u c d v x y w (ISO/IEC
+ * 14496-12:2015, 8.3.2 and 6.2.2).
+ */
+#define MF_TKHD_MATRIX_0	40U
+#define MF_TKHD_MATRIX_1	52U
+#define MF_TKHD_MATRIX_SIZE	36U
+
+/* One and minus one in the matrix's 16.16 fixed point. */
+#define MF_MATRIX_ONE		0x00010000U
+#define MF_MATRIX_MINUS_ONE	0xffff0000U
+
 /* A sample entry's type and the codec it carries. */
 struct mf_entry_codec {
 	const char *type;
@@ -49,6 +66,7 @@ static const struct mf_entry_codec entry_codecs[] = {
 
 static int read_visual_entry(const struct mf_box *entry, struct media_track *info);
 static int read_audio_entry(const struct mf_box *entry, struct media_track *info);
+static int keep_opus_head(const struct mf_box *dops, struct media_track *info);
 static int read_esds(const struct mf_box *esds, struct media_track *info);
 static int descriptor_next(const unsigned char *data, size_t size, size_t *offset, unsigned *tag, size_t *length);
 static void codec_of(struct media_track *info, const char *type);
@@ -336,6 +354,67 @@ mf_mp4_track_id(
 
 	/* A header too short to hold an ID. */
 	return ENOENT;
+}
+
+/*
+ * Reads how a track's picture is turned from its header's matrix.
+ *
+ * The matrix (a, b, c, d) takes a stored point to a shown one; the four
+ * turns are the only ones read, the translation (x, y) being what keeps the
+ * turned picture in view.
+ */
+unsigned
+mf_mp4_track_turn(
+	const struct mf_box *trak)
+{
+	struct mf_box tkhd;
+	uint32_t a;
+	uint32_t b;
+	uint32_t c;
+	uint32_t d;
+	size_t start;
+	int error;
+
+	/* The track header; without one the picture is not turned. */
+	error = mf_box_find(trak->payload, trak->size, "tkhd", &tkhd);
+	if (error != 0)
+		return 0U;
+
+	/* Where the matrix is, by the header's version, which its first byte says. */
+	if (tkhd.size < 1U)
+		return 0U;
+	if (tkhd.payload[0] == 0U) {
+		start = MF_TKHD_MATRIX_0;
+	} else if (tkhd.payload[0] == 1U) {
+		start = MF_TKHD_MATRIX_1;
+	} else {
+		return 0U;
+	}
+
+	/* A header too short to hold the matrix. */
+	if (tkhd.size < start + MF_TKHD_MATRIX_SIZE)
+		return 0U;
+
+	/* Reads a, b, c and d: the words 0, 1, 3 and 4. */
+	a = mf_be32(tkhd.payload + start);
+	b = mf_be32(tkhd.payload + start + 4U);
+	c = mf_be32(tkhd.payload + start + 12U);
+	d = mf_be32(tkhd.payload + start + 16U);
+
+	/* A quarter turn clockwise: the width goes down, the height goes left. */
+	if (a == 0U && b == MF_MATRIX_ONE && c == MF_MATRIX_MINUS_ONE && d == 0U)
+		return 1U;
+
+	/* A half turn: both are reversed. */
+	if (a == MF_MATRIX_MINUS_ONE && b == 0U && c == 0U && d == MF_MATRIX_MINUS_ONE)
+		return 2U;
+
+	/* Three quarter turns: the width goes up, the height goes right. */
+	if (a == 0U && b == MF_MATRIX_MINUS_ONE && c == MF_MATRIX_ONE && d == 0U)
+		return 3U;
+
+	/* The identity, and every other matrix, which is not turned. */
+	return 0U;
 }
 
 /*
@@ -659,7 +738,8 @@ mf_mp4_trun_sample(
 
 /*
  * Reads a visual sample entry: the picture's size, then its child boxes
- * (avcC, hvcC, av1C, vpcC or esds) for the codec's private data.
+ * (avcC, hvcC, av1C, vpcC or esds) for the codec's private data.  A colr
+ * box's colour numbers win over a vpcC box's, in either order.
  */
 static int
 read_visual_entry(
@@ -668,6 +748,10 @@ read_visual_entry(
 {
 	struct mf_box child;
 	size_t offset;
+	unsigned vpcc_matrix;
+	int vpcc_full_range;
+	int vpcc_read;
+	int colr_read;
 	int configuration;
 	int compared;
 	int error;
@@ -682,11 +766,15 @@ read_visual_entry(
 
 	/* The child boxes after the fixed part. */
 	offset = 78U;
+	vpcc_matrix = 0U;
+	vpcc_full_range = 0;
+	vpcc_read = 0;
+	colr_read = 0;
 	for (;;) {
 		/* The next child; the end or a damaged one ends the search. */
 		error = mf_box_next(entry->payload, entry->size, &offset, &child);
 		if (error != 0)
-			return 0;
+			break;
 
 		/* An MPEG-4 Part 2 stream keeps its configuration in an esds. */
 		compared = memcmp(child.type, "esds", 4);
@@ -718,11 +806,13 @@ read_visual_entry(
 				info->colour_present = 1;
 				info->colour_matrix = mf_be16(child.payload + 8U);
 				info->full_range = (child.payload[10] >> 7U) & 1U;
+				colr_read = 1;
 			} else {
 				compared = memcmp(child.payload, "nclc", 4U);
 				if (compared == 0) {
 					info->colour_present = 1;
 					info->colour_matrix = mf_be16(child.payload + 8U);
+					colr_read = 1;
 				}
 			}
 
@@ -735,15 +825,40 @@ read_visual_entry(
 			error = mf_keep_private(info, child.payload, child.size);
 			if (error != 0)
 				return error;
+
+			/* A VP9 configuration of version 1 also says the range and the matrix. */
+			compared = memcmp(child.type, "vpcC", 4U);
+			if (compared == 0 &&
+			    child.size >= 10U &&
+			    child.payload[0] == 1U) {
+				vpcc_full_range = child.payload[6] & 1U;
+				vpcc_matrix = child.payload[9];
+				vpcc_read = 1;
+			}
+
 			continue;
 		}
 	}
+
+	/* The vpcC's numbers, when no colr said its own. */
+	if (vpcc_read && !colr_read) {
+		info->full_range = vpcc_full_range;
+
+		/* A matrix of 2 is unspecified. */
+		if (vpcc_matrix != 2U) {
+			info->colour_present = 1;
+			info->colour_matrix = vpcc_matrix;
+		}
+	}
+
+	/* Succeeded: the entry is read. */
+	return 0;
 }
 
 /*
  * Reads a sound sample entry (versions 0, 1 and 2 of QuickTime's layout):
  * the channels and rate, then its child boxes (esds, dOps) for the codec's
- * private data.
+ * private data.  A dOps is kept as the OpusHead the other containers hold.
  */
 static int
 read_audio_entry(
@@ -801,17 +916,91 @@ read_audio_entry(
 			return 0;
 		}
 
-		/* Opus keeps its header in dOps, kept whole. */
+		/* Opus keeps its header in dOps. */
 		compared = memcmp(child.type, "dOps", 4);
 		if (compared == 0) {
-			error = mf_keep_private(info, child.payload, child.size);
-			if (error != 0)
+			error = keep_opus_head(&child, info);
+			if (error == ENOMEM)
 				return error;
+
+			/* A damaged header leaves the sound without a codec; the file's other tracks still play. */
+			if (error != 0)
+				info->codec = MEDIA_CODEC_UNKNOWN;
 
 			/* Succeeded: the dOps is the last box read. */
 			return 0;
 		}
 	}
+}
+
+/*
+ * Keeps an Opus track's header as OpusHead (RFC 7845, section 5.1), made
+ * from a dOps box, whose numbers are big-endian and whose version is 0.
+ * Returns 0, EINVAL for a box of another version, one too short, or a count
+ * of channels its mapping family does not allow, or ENOMEM.
+ */
+static int
+keep_opus_head(
+	const struct mf_box *dops,
+	struct media_track *info)
+{
+	unsigned char head[MF_OPUS_HEAD_MAX];
+	const unsigned char *data;
+	unsigned channels;
+	unsigned family;
+	size_t length;
+	int error;
+
+	/* The version, channels, pre-skip, rate, gain and family. */
+	data = dops->payload;
+	if (dops->size < 11U || data[0] != 0U)
+		return EINVAL;
+
+	/* Family 0 is mono or stereo; every family has a channel. */
+	channels = data[1];
+	family = data[10];
+	if (channels == 0U ||
+	    (family == 0U && channels > 2U))
+		return EINVAL;
+
+	/* Another family's mapping: the stream and coupled counts and a byte a channel. */
+	if (family != 0U && dops->size < 13U + channels)
+		return EINVAL;
+
+	/* The magic, version 1 and the channels. */
+	memcpy(head, "OpusHead", 8U);
+	head[8] = 1U;
+	head[9] = (unsigned char)channels;
+
+	/* The pre-skip, little-endian. */
+	head[10] = data[3];
+	head[11] = data[2];
+
+	/* The input's sampling rate, little-endian. */
+	head[12] = data[7];
+	head[13] = data[6];
+	head[14] = data[5];
+	head[15] = data[4];
+
+	/* The output gain, little-endian, and the family. */
+	head[16] = data[9];
+	head[17] = data[8];
+	head[18] = (unsigned char)family;
+	length = MF_OPUS_HEAD;
+
+	/* The channel mapping, as it is. */
+	if (family != 0U) {
+		memcpy(head + length, data + 11, 2U + channels);
+		length += 2U + channels;
+	}
+
+	/* Kept as the track's private data. */
+	error = mf_keep_private(info, head, length);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the header is kept. */
+	return 0;
 }
 
 /*

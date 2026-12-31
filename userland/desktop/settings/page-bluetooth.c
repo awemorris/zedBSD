@@ -6,9 +6,8 @@
  */
 
 /*
- * The Bluetooth page (ws143-p006, plan/ws143/phase006/phase.md section 7):
- * Bluetooth through the desktop (kl_system_bluetooth_*), never the service
- * itself.
+ * The Bluetooth page: Bluetooth through the desktop (kl_system_bluetooth_*),
+ * never the service itself.
  *
  *   Bluetooth      the switch (when the service can turn the controller
  *                  off), the state in words, and why there is none (no
@@ -21,8 +20,7 @@
  *   Other Devices  while the page shows and the controller is on, the
  *                  devices a scan finds, with Pair.  A pairing's question
  *                  is the desktop's own window's, not this page's.
- *   Use as phone   (ws197-p004c, plan/ws197/phase004/phase.md section
- *                  4.3) a phone's button: on pairs it as the user's phone
+ *   Use as phone   a phone's button: on pairs it as the user's phone
  *                  when it is not yet (PAIR phone=1), turns its switch on
  *                  (kl_system_phone_link_set) and then the desktop's
  *                  phone.backend to 2; off turns the switch off, then
@@ -49,7 +47,7 @@
 #define BLUETOOTH_PHONE_FIRST	400
 #define BLUETOOTH_CONTACTS_FIRST 500
 
-/* The desktop's setting of the phone's backend: none, and the paired phone (ws197-p004c). */
+/* The desktop's setting of the phone's backend: none, and the paired phone. */
 #define BLUETOOTH_PHONE_SETTING		"phone.backend"
 #define BLUETOOTH_PHONE_NONE		0
 #define BLUETOOTH_PHONE_BLUETOOTH	2
@@ -186,7 +184,7 @@ se_bluetooth_press(
 		return;
 	}
 
-	/* A phone's "Use as phone" (ws197-p004c). */
+	/* A phone's "Use as phone". */
 	if (index >= BLUETOOTH_PHONE_FIRST) {
 		bluetooth_phone_press(app, (size_t)(index - BLUETOOTH_PHONE_FIRST));
 		return;
@@ -232,7 +230,7 @@ se_bluetooth_poll(
 	if (!available)
 		return;
 
-	/* A change, or the state not logged yet (a service that is not running sends no change: T1-438). */
+	/* A change, or the state not logged yet (a service that is not running sends no change). */
 	if ((app->system_changed & KL_SYSTEM_CHANGED_BLUETOOTH) != 0U || !app->bluetooth.state_logged) {
 		app->bluetooth.state_logged = 1;
 		(void)kl_system_bluetooth_state(app->system, &state);
@@ -342,7 +340,7 @@ se_bluetooth_result(
 	int phone;
 	int same;
 
-	/* The phone's switch (ws197-p004c). */
+	/* The phone's switch. */
 	phone = bluetooth_phone_result(app, request, error);
 	if (phone)
 		return 1;
@@ -355,7 +353,7 @@ se_bluetooth_result(
 	se_log("BLUETOOTH result kind=%s errno=%d", bluetooth->doing, error);
 	app->dirty = 1;
 
-	/* The pairing of the user's phone: its switch next (ws197-p004c). */
+	/* The pairing of the user's phone: its switch next. */
 	same = strcmp(bluetooth->doing, "pair-phone");
 	if (same == 0 && bluetooth->phone_step == SE_PHONE_STEP_PAIR) {
 		if (error == 0) {
@@ -389,7 +387,7 @@ se_bluetooth_result(
 			(void)snprintf(bluetooth->message, sizeof(bluetooth->message), "%s", kl_tr(failed[index].words));
 	}
 
-	/* A connection that failed is not a pairing refused: its own words (ws143-p007, T1-593). */
+	/* A connection that failed is not a pairing refused: its own words. */
 	same = strcmp(bluetooth->doing, "connect");
 	if (same == 0) {
 		for (index = 0; index < sizeof(connect_failed) / sizeof(connect_failed[0]); index++) {
@@ -398,7 +396,7 @@ se_bluetooth_result(
 		}
 	}
 
-	/* A phone that did not take the pairing may keep an old one of this computer (BUG-287). */
+	/* A phone that did not take the pairing may keep an old one of this computer. */
 	same = strcmp(bluetooth->doing, "pair-phone");
 	if (same == 0 && (error == ECONNREFUSED || error == ETIMEDOUT)) {
 		(void)snprintf(bluetooth->message, sizeof(bluetooth->message), "%s",
@@ -576,7 +574,7 @@ bluetooth_list(
 		if (!paired)
 			written = snprintf(line, sizeof(line), "%s  %s", bluetooth_kind_words(device->kind), device->address);
 
-		/* The user's phone: its messages' state (ws197-p004c). */
+		/* The user's phone: its messages' state. */
 		used = bluetooth_phone_used(app, device);
 		if (used)
 			written = snprintf(line, sizeof(line), "%s%s  %s", bluetooth_kind_words(device->kind), connected, bluetooth_phone_words(app));
@@ -593,7 +591,7 @@ bluetooth_list(
 			(void)se_button_draw(app, canvas, right - button, y + 10, kl_tr("Pair"), 1, enabled, BLUETOOTH_PAIR_FIRST + (int)drawn);
 			right -= button + 10;
 
-			/* A phone may be paired as the user's at once (ws197-p004c). */
+			/* A phone may be paired as the user's at once. */
 			if (phone_offered && device->kind == KL_BLUETOOTH_KIND_PHONE && device->type == KL_BLUETOOTH_BREDR) {
 				button = se_button_width(app, kl_tr("Use as phone"));
 				(void)se_button_draw(app, canvas, right - button, y + 10, kl_tr("Use as phone"), 0, enabled, BLUETOOTH_PHONE_FIRST + (int)drawn);
@@ -613,7 +611,7 @@ bluetooth_list(
 				right -= button + 10;
 			}
 
-			/* A phone's switch: used for messages or not (ws197-p004c). */
+			/* A phone's switch: used for messages or not. */
 			label = kl_tr("Use as phone");
 			if (used && app->bluetooth.phone_link.enabled)
 				label = kl_tr("Stop using as phone");
@@ -622,7 +620,7 @@ bluetooth_list(
 				(void)se_button_draw(app, canvas, right - button, y + 10, label, 0, enabled && bluetooth->phone_step == SE_PHONE_STEP_NONE,
 						     BLUETOOTH_PHONE_FIRST + (int)drawn);
 				right -= button + 10;
-				/* Existing phones acquire contacts, then calls (ws197-p006), only through this explicit action. */
+				/* Existing phones acquire contacts, then calls, only through this explicit action. */
 				more = NULL;
 				if ((capabilities & KL_SYSTEM_HAS_PHONE_CONTACTS) != 0U && (bluetooth->phone_link.profiles & KL_PHONE_PROFILE_CONTACTS) == 0U)
 					more = kl_tr("Also use contacts");
@@ -661,7 +659,7 @@ bluetooth_follow(
 		se_log("BLUETOOTH watch on=%d errno=%d", shown, error);
 	}
 
-	/* The phone's link too, where the desktop offers it (ws197-p004c). */
+	/* The phone's link too, where the desktop offers it. */
 	offered = bluetooth_phone_available(app);
 	if (offered && shown != bluetooth->phone_watching) {
 		error = kl_system_phone_watch_link(app->system, (unsigned)shown);
@@ -782,10 +780,10 @@ bluetooth_kind_words(
 }
 
 /*
- * Tells whether Connect may be offered for a device: Connect and
- * Disconnect are the HID host's (ws143-p005), so a phone, a computer or a
- * headset is not offered them (BUG-287: a phone's Connect tried HID and
- * timed out); a device of no known kind may be a HID device.
+ * Tells whether Connect may be offered for a device: Connect and Disconnect
+ * are the HID host's, so a phone, a computer or a headset is not offered them
+ * (a phone's Connect tried HID and timed out); a device of no known kind may
+ * be a HID device.
  */
 static int
 bluetooth_hid_kind(
@@ -799,7 +797,7 @@ bluetooth_hid_kind(
 	return 1;
 }
 
-/* Tells whether the desktop offers the phone's switch (KL_SYSTEM_HAS_PHONE_SYNC, ws197-p004c). */
+/* Tells whether the desktop offers the phone's switch (KL_SYSTEM_HAS_PHONE_SYNC). */
 static int
 bluetooth_phone_available(
 	const struct se_app *app)
@@ -839,8 +837,8 @@ bluetooth_phone_used(
 }
 
 /*
- * Carries out a phone's "Use as phone" or "Stop using as phone" (section
- * 4.3): on pairs it as the user's first when it is not the user's phone
+ * Carries out a phone's "Use as phone" or "Stop using as phone":
+ * on pairs it as the user's first when it is not the user's phone
  * yet, then turns its switch on; off turns the switch off.
  */
 static void

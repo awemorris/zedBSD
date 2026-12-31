@@ -87,6 +87,7 @@ KERN_ASM += \
 KERN_SOURCES += \
 	src/kern/platform/pcat.c \
 	src/drivers/platform/pcat/pcat-ide.c \
+	src/drivers/platform/pcat/cmos-clock.c \
 	src/drivers/platform/pcat/cpu-x86/cpux86.c \
 	src/drivers/platform/pcat/cpu-x86/cpux86-cpuid.c \
 	src/drivers/platform/pcat/cpu-x86/cpu-x86.c \
@@ -102,7 +103,7 @@ KERN_SOURCES += \
 	src/drivers/isa/ne2000.c \
 	src/drivers/ethernet/dp8390.c
 # The manual pages (man4/NAME.4) of the drivers above.
-KERN_MANPAGES += ide cpu-x86 serial-console ps2 ne2000
+KERN_MANPAGES += ide cmos-clock cpu-x86 serial-console ps2 ne2000
 # A driver this file takes in on its own may also be in a block of mk/kernel.mk,
 # so each page is named once.
 KERN_MANPAGES := $(sort $(KERN_MANPAGES))

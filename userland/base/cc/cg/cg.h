@@ -56,14 +56,20 @@ enum cg_sym_ref {
 	CG_REF_TLS_GD		/* general-dynamic (or TLS descriptor) for -fPIC / -shared */
 };
 
+/* Index register extension modes for cg_mem.extend. */
+#define CG_MEM_EXT_NONE		0U
+#define CG_MEM_EXT_SXTW		1U
+#define CG_MEM_EXT_UXTW		2U
+
 /*
- * A memory operand: base, index, scale, displacement, and a frame slot or a
- * symbol that is resolved later.
+ * A memory operand: base, index, scale, extension, displacement, and a frame
+ * slot or a symbol that is resolved later.
  */
 struct cg_mem {
 	cg_reg base;		/* CG_REG_NONE when absent */
 	cg_reg index;		/* CG_REG_NONE when absent */
 	unsigned scale;		/* 1, 2, 4, 8 */
+	unsigned extend;	/* CG_MEM_EXT_*: 0 none, 1 sxtw, 2 uxtw */
 	int64_t disp;
 	int32_t slot;		/* frame slot whose offset is added to disp after frame layout; -1 none */
 	uint32_t symbol;	/* module symbol + disp, PC-relative; 0 none (index + 1) */
@@ -233,8 +239,9 @@ struct cg_target_ops {
 	 * Lowers one IR function (calling convention + instruction selection) into MIR with virtual registers.
 	 * Values that need a fixed register are copied into it,
 	 * tied operands use the same virtual register, and one instruction reads at most two virtual
-	 * registers of one class (the spill scratch registers are two per class; a def-only register
-	 * reuses one of them after the reads).
+	 * registers of one class, or three when address_code is provided and two of them are the base
+	 * and index of one memory operand (the spill scratch registers are two per class; a def-only
+	 * register reuses one of them after the reads).
 	 */
 	int (*lower_function)(struct cg_func *out, const struct ir_module *module, const struct ir_func *func, struct zc_diag *diag);
 	void (*operand_info)(const struct cg_inst *inst, struct cg_operand_info *info);
@@ -249,6 +256,8 @@ struct cg_target_ops {
 	const char *(*register_name)(cg_reg reg, unsigned size);
 	/* Reorders the instructions inside the blocks of an allocated function for the CPU tune names; NULL when the target has no such pass. */
 	void (*schedule)(struct cg_func *func, enum zc_tune tune);
+	/* Appends instructions that compute the effective address of memory into reg; NULL when not needed. */
+	void (*address_code)(struct cg_func *func, struct zc_vec *insts, cg_reg reg, const struct cg_operand *memory);
 };
 
 
@@ -590,5 +599,50 @@ const struct cg_target_ops *cg_target_ops_for_module(const struct ir_module *mod
  * internal definition is written only when something written refers to it.
  */
 int cg_compile(const struct ir_module *module, int optimize, struct zc_buf *out, struct zc_diag *diag);
+
+/* Value bit-width analysis (cg_width.c) */
+/*
+ * Target-dependent bit counts left in a 64-bit register by loads and narrow
+ * operations: load_bits_* give the count after a load of each narrow integer
+ * type, narrow_bits gives the count after a 32-bit operation, and subword_bits
+ * gives the count after an 8-bit or 16-bit operation.
+ */
+struct cg_width_rules {
+	unsigned load_bits_8;	/* bits left by a load of I8: 8 when the load clears the rest, 64 when it does not */
+	unsigned load_bits_16;
+	unsigned load_bits_32;
+	unsigned narrow_bits;	/* bits left by an operation of I32: 32 when it clears the upper half */
+	unsigned subword_bits;	/* bits left by an operation of I8 or I16: 32 when it clears the upper half, 64 when it does not */
+};
+
+/*
+ * Computes for each virtual register of func (1 .. func->vreg_count) an upper
+ * bound (1..64) on the number of low bits that may be nonzero in the whole
+ * 64-bit machine register; free() by the caller.
+ */
+unsigned char *cg_width_compute(const struct ir_func *func, const struct cg_width_rules *rules);
+
+/* Address-mode recognition (cg_address.c) */
+/*
+ * Base, index, scale, index extension and displacement folded into one memory
+ * instruction.
+ */
+struct cg_mem_form {
+	ir_vreg base;
+	ir_vreg index;
+	unsigned scale;			/* 0 when not folded; else 1, 2, 4, or 8 */
+	unsigned extend;		/* CG_MEM_EXT_* */
+	int64_t disp;
+};
+
+/* Target callback reporting whether (access_type, scale, extend, disp) fits one memory operand. */
+typedef int (*cg_address_allow_fn)(enum ir_type access_type, unsigned scale, unsigned extend, int64_t disp, void *ctx);
+
+/*
+ * Recognizes base + index * scale + disp (with optional index extension)
+ * addressing forms within each block, populates mem_form and folded_inst,
+ * and updates register use counts.
+ */
+void cg_address_find(const struct ir_func *func, const uint32_t *block_inst_base, const unsigned *definition_count, const struct ir_inst *const *definition, const uint32_t *definition_block, const uint32_t *definition_pos, unsigned *use_count, struct cg_mem_form *mem_form, unsigned char *folded_inst, cg_address_allow_fn allow, void *ctx);
 
 #endif

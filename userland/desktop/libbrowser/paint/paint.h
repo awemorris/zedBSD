@@ -25,6 +25,7 @@
 #define KEILAND_BROWSER_PAINT_H
 
 #include "layout/layout.h"
+#include "paint/blend.h"
 
 struct layout_pin;
 struct vec_rrect;
@@ -70,24 +71,6 @@ enum paint_kind {
  */
 #define PAINT_PIN_TRANSITION	0x200U	/* a view transition is shown (its items are in the viewport's coordinates) */
 
-/* The blend of a group with what is under it (paint_item.blend): 0 is normal, and the others are a style's mix_blend_mode numbers. */
-#define PAINT_BLEND_PLUS_LIGHTER	1
-#define PAINT_BLEND_MULTIPLY		2
-#define PAINT_BLEND_SCREEN		3
-#define PAINT_BLEND_OVERLAY		4
-#define PAINT_BLEND_DARKEN		5
-#define PAINT_BLEND_LIGHTEN		6
-#define PAINT_BLEND_COLOR_DODGE		7
-#define PAINT_BLEND_COLOR_BURN		8
-#define PAINT_BLEND_HARD_LIGHT		9
-#define PAINT_BLEND_SOFT_LIGHT		10
-#define PAINT_BLEND_DIFFERENCE		11
-#define PAINT_BLEND_EXCLUSION		12
-#define PAINT_BLEND_HUE			13
-#define PAINT_BLEND_SATURATION		14
-#define PAINT_BLEND_COLOR		15
-#define PAINT_BLEND_LUMINOSITY		16
-
 /* The deepest nesting of clips the renderers keep (deeper clips are ignored). */
 #define PAINT_CLIP_DEPTH	64
 
@@ -97,6 +80,9 @@ enum paint_kind {
 /* The axes a clip item leaves open (paint_item.open). */
 #define PAINT_CLIP_OPEN_X	0x1U
 #define PAINT_CLIP_OPEN_Y	0x2U
+
+/* Another bit of paint_item.open: the clip is a shape of its own (a clip-path), whose edges are not put on whole pixels. */
+#define PAINT_CLIP_EXACT	0x4U
 
 /* How many standard deviations past its shape a blurred box shadow is drawn (the Gaussian holds 0.13% beyond). */
 #define PAINT_SHADOW_REACH	3
@@ -208,16 +194,26 @@ struct paint_item {
 	int filter_count;
 	/*
 	 * A group with a filter's program (PAINT_GROUP): its box's border box's top left from the item's (x, y), from
-	 * which the program's lengths are measured, and the opacity its filtered pixels are drawn with (the items in it
-	 * are not faded by it).
+	 * which the program's lengths are measured.
 	 */
 	layout_unit filter_x;
 	layout_unit filter_y;
-	float filter_fade;
+	/*
+	 * A group whose picture is drawn with an opacity, after its filters and before its mask (PAINT_GROUP, faded 1; the
+	 * items in it are not faded by it), and that opacity, 0 to 1.
+	 */
+	uint8_t faded;
+	float fade;
 	/* A backdrop's, a clip's or a rectangle's rounded corners (a rounded rectangle does not cover outside its curves; horizontal and vertical radius of each, clockwise from the top left), when it has any. */
 	int rounded;
 	layout_unit radius[4][2];
-	/* A frame item's frame number (PAINT_FRAME). */
+	/* A rounded rectangle's ring: it covers only this far in from its edge (a border of one width and color); 0: the whole. */
+	layout_unit ring;
+	/*
+	 * A frame item's frame number (PAINT_FRAME), or with PAINT_FRAME_HELD the address of a scene the list holds.  The
+	 * scene's rectangle (fill_x, fill_y, fill_width, fill_height) is then drawn over the item's, scaled to it, and
+	 * faded by fade when faded is set.
+	 */
 	uint64_t frame;
 	/* A video item's layer number, whether a layer may show it, and the video's size in pixels (PAINT_VIDEO). */
 	uint32_t layer;
@@ -229,9 +225,13 @@ struct paint_item {
 	/* A group's blend with what is under it (PAINT_GROUP): 0 normal, 1 plus-lighter, 2 and up css_blend_names; and whether it is drawn apart over nothing (isolate), so that blends inside see only what it holds. */
 	uint8_t blend;
 	uint8_t isolate;
-	/* A group of a transformed box (PAINT_GROUP): what is in it is mapped by map (a, b, c, d: x' = a x + c y, y' = b x + d y) about the point (map_x, map_y). */
+	/*
+	 * A group of a transformed box (PAINT_GROUP): what is in it is mapped about the point (map_x, map_y) by map, which is
+	 * a, b, c, d, e, f, g, h: w = 1 + g x + h y, x' = (a x + c y + e) / w, y' = (b x + d y + f) / w.  e to h are 0 but
+	 * under a perspective (e and f in layout units, g and h for each layout unit).
+	 */
 	int transformed;
-	float map[4];
+	float map[8];
 	layout_unit map_x;
 	layout_unit map_y;
 	/* The box of the list's own tree whose transform a transformed group's map is (NULL: none, such as a group copied from a frame's list). */
@@ -245,7 +245,8 @@ struct paint_item {
 	/*
 	 * A text item whose glyphs show an image (image set) in place of its color: one tile of the image, its top left
 	 * (fill_x, fill_y) from the item's (x, y) and its size, repeated on both axes (a clip around the item bounds an
-	 * axis that does not repeat).  The color's alpha fades it.
+	 * axis that does not repeat).  The color's alpha fades it.  A frame item that holds a scene (PAINT_FRAME_HELD):
+	 * the rectangle of the scene drawn over the item's, which a scale of the list leaves as it is.
 	 */
 	layout_unit fill_x;
 	layout_unit fill_y;
@@ -460,8 +461,9 @@ struct paint_box {
  * item points to them: they live in the list's arena, or in the arena of a
  * frame's list, which the list keeps (frames) as long as its items.  Scaling
  * or copying a group makes its own copy in the arena of the list it goes
- * into, and a snapshot keeps its own (struct paint_snapshot), so nothing of
- * a list released is pointed to by another list or a drawing.
+ * into, and a view transition's picture is a scene of its own, which each list
+ * that draws it keeps, so nothing of a list released is pointed to by another
+ * list or a drawing.
  */
 struct paint_list {
 	struct wb_arena arena;
@@ -483,6 +485,8 @@ struct paint_list {
 	size_t stats_bytes;
 	/* Why the drawing may not scroll the list's items by a scroll other than the committed one (PAINT_PIN_*; 0: it may). */
 	unsigned pin_flags;
+	/* Moving the items by their pins would not draw what painting the page again draws. */
+	int pins_apart;
 	/* How far the boxes that stay with the viewport move for another scroll, by the items' pin (in the arena; pins[0] is none; a drawing's resolved list has none: the scene's list is the one to read). */
 	const struct layout_pin *pins;
 	uint32_t pin_count;
@@ -644,6 +648,17 @@ struct paint_scene_live {
  */
 typedef struct paint_scene *(*paint_frame_lookup)(void *context, uint64_t frame, layout_unit *scroll_x, layout_unit *scroll_y);
 
+/* A frame item whose frame is a scene the list holds (a view transition's picture): the rest of the number is its address. */
+#define PAINT_FRAME_HELD	(UINT64_C(1) << 63)
+
+/*
+ * Takes a picture of what is painted of a box (NULL: the page's live content without its named boxes), with the latest
+ * scenes of the frames of other agents it shows (lookup, NULL: none), which may hold at most room bytes.  Reports 0,
+ * E2BIG (more than room), ENOMEM or the painting's error.
+ */
+int paint_transition_capture(const struct layout_tree *tree, const struct layout_transition *transition, const struct layout_box *box, paint_frame_lookup lookup, void *context, size_t room, struct paint_picture **out);
+void paint_picture_release(struct paint_picture *picture);
+
 /*
  * What one drawing of a scene draws (paint_frames_resolve): when the
  * scene has frame items (resolved), a list of its items with each frame
@@ -690,7 +705,8 @@ struct paint_video_layer {
  * (height + 1) / 2 rows of (width + 1) / 2 pairs (Cb, then Cr), both pitch
  * bytes apart.  colour is PAINT_VIDEO_*.  serial tells one picture from
  * another (no bitmap has it either); the pointers live until the drawing
- * ends.
+ * ends.  The planes are stored as the stream has them and shown turned by
+ * turn quarter turns clockwise (0 to 3).
  */
 struct paint_video_planes {
 	const uint8_t *luma;
@@ -701,6 +717,7 @@ struct paint_video_planes {
 	int colour;
 	int full_range;
 	uint64_t serial;
+	unsigned turn;
 };
 
 /*
@@ -795,29 +812,19 @@ struct paint_clips {
 };
 
 /*
- * What was painted of an element (or of the page without its named elements) for a view transition: the items
- * with their glyphs, where they were and the size of the border box they belong to.  The items point only at
- * what the snapshot owns: every image record is one of images (items that showed the same bitmap share one) and
- * keeps its pixels by a hold (a record without a hold has no pixels either: a video's stand-in), every filter
- * list is a part of filters, every filter's program is a block of programs, every blurred shadow is one of
- * shadows.
+ * A picture of what was painted of an element (or of the page without its named elements) for a view transition,
+ * which outlives the page it was taken of: a scene of its own (held), the border box it is of and the rectangle
+ * its items cover (ink, which may reach past the box: shadows, blurs), in the coordinates it was painted in, and
+ * the memory it holds.  A list draws it by a frame item whose frame is the scene (PAINT_FRAME_HELD).
  */
-struct paint_snapshot {
-	struct paint_item *items;
-	size_t count;
-	struct paint_glyph *glyphs;
-	size_t glyph_count;
-	struct img_bitmap *images;
-	size_t image_count;
-	struct css_filter *filters;
-	size_t filter_count;
-	unsigned char *programs;
-	struct paint_shadow *shadows;
-	size_t shadow_count;
+struct paint_picture {
+	struct paint_scene *scene;
 	layout_unit x;
 	layout_unit y;
 	layout_unit width;
 	layout_unit height;
+	struct layout_rect ink;
+	size_t bytes;
 };
 
 /*
@@ -839,7 +846,9 @@ struct paint_scroll {
 /*
  * What is opened around a box's drawing over a list (paint_around_begin):
  * for each box, the outermost first, where its items start, its group's item
- * (one that turns what is in it) and whether it clips or scales.
+ * (one that turns or filters what is in it) and whether it clips or scales;
+ * and where the first box's items start and the opacity of all the boxes, which
+ * fades what is drawn inside.
  */
 struct paint_around_box {
 	const struct layout_box *box;
@@ -853,11 +862,105 @@ struct paint_around_box {
 struct paint_around {
 	struct paint_around_box boxes[PAINT_AROUND_DEPTH];
 	int count;
+	size_t first;
+	float fade;
 };
 
 /* The one axis a linear gradient's color changes along (paint_gradient_axis; its bitmap may be one pixel across the other), 0 for both. */
 #define PAINT_GRADIENT_ALONG_X	1
 #define PAINT_GRADIENT_ALONG_Y	2
+
+/* One row an open select picker shows: its text (UTF-16, as shown), the room before it, and how it is drawn. */
+struct paint_picker_row {
+	const uint16_t *text;
+	size_t length;
+	layout_unit indent;
+	int bold;		/* an optgroup's label */
+	int disabled;
+	int active;		/* the highlighted row */
+	const uint16_t *aside;	/* a suggestion's label, at the right in grey (NULL: none) */
+	size_t aside_length;
+	layout_unit aside_width;
+	layout_unit text_width;	/* the text's, which the aside keeps clear of */
+	int has_swatch;		/* a colour's row has a swatch of it before the text */
+	uint32_t swatch;
+};
+
+/*
+ * The open picker of a select, as the page placed it: its border box, a row's
+ * height, the frame's and the scroll thumb's width (0: every row shows), the
+ * rows that show, and where they are among all: the first of them (first),
+ * how much of it is above the list (offset), how many whole rows fit (shown)
+ * and all of them (total).  With an offset the rows include a part of one more.
+ */
+struct paint_picker {
+	layout_unit x;
+	layout_unit y;
+	layout_unit width;
+	layout_unit height;
+	layout_unit row;
+	layout_unit border;
+	layout_unit thumb;
+	float zoom;
+	struct text_font plain;
+	struct text_font bold;
+	int rtl;
+	const struct paint_picker_row *rows;
+	long count;
+	long first;
+	long total;
+	layout_unit offset;
+	long shown;
+};
+
+/* How one cell of a calendar is drawn. */
+#define PAINT_CALENDAR_ACTIVE	1U	/* the chosen or highlighted one */
+#define PAINT_CALENDAR_HOVER	2U	/* under the pointer, or held down */
+#define PAINT_CALENDAR_DISABLED	4U
+#define PAINT_CALENDAR_DIM	8U	/* a day of another month, a title */
+#define PAINT_CALENDAR_TODAY	16U	/* a thin frame */
+#define PAINT_CALENDAR_FOCUS	32U	/* the keys are on it */
+
+/* The most UTF-16 units a cell shows. */
+#define PAINT_CALENDAR_UNITS	24
+
+/* One cell of the calendar of a date input: its place from the calendar's corner, its text from the cell's left, and how it is drawn. */
+struct paint_calendar_cell {
+	layout_unit x;
+	layout_unit y;
+	layout_unit width;
+	layout_unit height;
+	layout_unit text_x;
+	uint16_t text[PAINT_CALENDAR_UNITS];
+	size_t length;
+	unsigned flags;
+};
+
+/*
+ * The bubble of an invalid control's message, as the page placed it: its card,
+ * a line's height, the room around the text, the icon and the gap after it,
+ * the arrow and where it points from, whether the card is above the control,
+ * and the lines of the message.
+ */
+struct paint_bubble {
+	layout_unit x;
+	layout_unit y;
+	layout_unit width;
+	layout_unit height;
+	layout_unit row;
+	layout_unit pad;
+	layout_unit icon;
+	layout_unit gap;
+	layout_unit arrow;
+	layout_unit arrow_x;
+	int above;
+	float zoom;
+	struct text_font font;
+	const uint16_t *units;
+	size_t length;
+	const struct layout_text_line *lines;
+	long count;
+};
 
 /* The display list (list.c) and its scenes (scene.c). */
 layout_unit paint_item_scroll(const struct paint_scroll *scroll, const struct paint_item *item);
@@ -878,8 +981,6 @@ struct paint_mask_area {
 };
 /* Finds that area: the border box grown to where its shadows and outline reach; 0 for an inline box whose spans are not found. */
 int paint_mask_area(const struct layout_box *box, struct paint_mask_area *area);
-int paint_transition_capture(const struct layout_tree *tree, const struct layout_transition *transition, const struct layout_box *box, struct paint_snapshot **out);
-void paint_snapshot_release(struct paint_snapshot *snapshot);
 int paint_build(struct paint_list *list, const struct layout_tree *tree);
 void paint_release(struct paint_list *list);
 void paint_list_init(struct paint_list *list);
@@ -896,7 +997,7 @@ void paint_region_release(struct paint_region *region);
 int paint_scene_make(struct paint_list *list, const struct text_system *text, struct paint_scene **out);
 int paint_scene_renew(const struct paint_scene *old, const struct text_system *text, struct paint_scene **out);
 int paint_scene_reframe(const struct paint_scene *old, const struct text_system *text, struct paint_frame *const *frames,
-    const struct layout_box *const *boxes, size_t box_count, const struct wb_vector *regions, struct paint_scene **out);
+    const struct layout_box *const *boxes, size_t box_count, const struct wb_vector *regions, const struct layout_tree *tree, struct paint_scene **out);
 /*
  * How long the caller may wait before paint_scene_spare_sweep lets the rooms kept for the next scenes go (ms), or -1 for
  * none, and the sweep, both on the thread that makes the scenes (NULL is no scene).
@@ -908,8 +1009,8 @@ void paint_scene_spare_sweep(const struct paint_scene *scene);
  * items may be gone (items.count 0) when no one draws that scene any longer: ask only for the cuts and the slots.
  */
 const struct paint_list *paint_scene_root(const struct paint_scene *scene);
-/* Gives groups the maps of the boxes that turn them; the items it changes are noted in edits (struct paint_edit), and the list's runs, when it has them, are to be those of its kinds of items. */
-int paint_list_remap(struct paint_list *list, const struct layout_box *const *boxes, size_t count, struct wb_vector *edits);
+/* Gives groups the maps of the boxes that turn them, at the list's places (tree is the one the boxes are in); the items it changes are noted in edits (struct paint_edit), and the list's runs, when it has them, are to be those of its kinds of items. */
+int paint_list_remap(struct paint_list *list, const struct layout_tree *tree, const struct layout_box *const *boxes, size_t count, struct wb_vector *edits);
 /* Notes items of a scene being made that are changed (struct paint_edit).  0 or ENOMEM. */
 int paint_edit_add(struct wb_vector *edits, size_t first, size_t end, int slot);
 size_t paint_frame_count(const struct paint_frame_slot *slot, const struct paint_frame *frame);
@@ -918,10 +1019,11 @@ int paint_frame_items(struct wb_vector *items, const struct paint_frame_slot *sl
 int paint_spans_hold(const struct paint_list *list);
 /*
  * Names the first thing a scene made again differs in from the page painted whole, the item's index in *at (SIZE_MAX:
- * not an item), or NULL when they draw the same.  *grown counts the groups let through with a larger rectangle than the
- * whole painting gives (a map given again grows a group around it and never shrinks it).
+ * not an item), or NULL when they draw the same at scroll_y (items are compared where their pins put them).  *grown
+ * counts the groups let through with a larger rectangle than the whole painting gives (a map given again grows a group
+ * around it and never shrinks it).
  */
-const char *paint_scene_differs(const struct paint_scene *scene, const struct paint_list *whole, size_t *at, size_t *grown);
+const char *paint_scene_differs(const struct paint_scene *scene, const struct paint_list *whole, layout_unit scroll_y, size_t *at, size_t *grown);
 
 /* The comparison of lists (compare.c). */
 /* Names the first field two items differ in, or NULL when they draw the same.  same_tree: both were painted of one layout tree (the boxes they name are compared too). */
@@ -936,21 +1038,32 @@ void paint_scene_retain(struct paint_scene *scene);
 void paint_scene_release(struct paint_scene *scene);
 void paint_drawing_init(struct paint_drawing *drawing);
 int paint_frames_resolve(const struct paint_scene *scene, paint_frame_lookup lookup, void *context, struct paint_drawing *drawing);
+/* Resolves the pictures a list holds into a drawing (its faces text's and the pictures'); a list holding none is left as it is (not resolved). */
+int paint_list_open_held(const struct paint_list *list, const struct text_system *text, struct paint_drawing *drawing);
 const struct paint_list *paint_drawing_list(const struct paint_scene *scene, const struct paint_drawing *drawing);
 void paint_drawing_release(struct paint_drawing *drawing);
+/* Scales a list's items from an index on about a point, as a box's scale does (what it changes copied into the list's arena). */
+int paint_list_scale(struct paint_list *list, size_t first, float scale_x, float scale_y, layout_unit origin_x, layout_unit origin_y);
 int paint_add_ring(struct paint_list *list, layout_unit x, layout_unit y, layout_unit width, layout_unit height, layout_unit thickness, uint32_t color);
 int paint_add_rect(struct paint_list *list, layout_unit x, layout_unit y, layout_unit width, layout_unit height, uint32_t color);
 int paint_add_round_rect(struct paint_list *list, layout_unit x, layout_unit y, layout_unit width, layout_unit height, layout_unit radius, uint32_t color);
 int paint_add_box_clip(struct paint_list *list, const struct layout_tree *tree, const struct layout_box *box);
 int paint_add_unclip(struct paint_list *list, uint32_t pin);
+int paint_add_select_picker(struct paint_list *list, struct text_system *text, const struct paint_picker *picker);
+int paint_add_calendar_picker(struct paint_list *list, struct text_system *text, const struct paint_picker *picker,
+    const struct paint_calendar_cell *cells, size_t count);
+int paint_add_validation_bubble(struct paint_list *list, struct text_system *text, const struct paint_bubble *bubble);
 int paint_around_begin(struct paint_list *list, const struct layout_tree *tree, const struct layout_box *box, int own, struct paint_around *around);
 int paint_around_end(struct paint_list *list, struct paint_around *around, uint32_t pin);
 int paint_gradient_render(struct wb_arena *arena, const struct css_gradient *gradient, int width, int height, struct img_bitmap *bitmap);
 int paint_gradient_ramp_render(struct wb_arena *arena, const struct css_gradient *gradient, int width, int height, struct img_bitmap *bitmap);
 int paint_gradient_axis(const struct css_gradient *gradient);
+void paint_gradient_scale(const struct css_gradient *gradient, float factor, struct css_gradient *scaled);
 int paint_dump(const struct paint_list *list, struct wb_buffer *out);
 void paint_clips_init(struct paint_clips *clips, int width, int height);
 void paint_shadow_shape(const struct paint_item *item, layout_unit scroll_y, struct vec_rrect *shape);
+/* The whole pixels of a rounded rectangle's ring as a shape of a width and height (on whole pixels) draws it (0: it covers the whole). */
+float paint_ring_pixels(const struct paint_item *item, float width, float height);
 void paint_clips_push(struct paint_clips *clips, const struct paint_item *item, layout_unit scroll_y);
 void paint_clips_pop(struct paint_clips *clips);
 const struct paint_clip *paint_clips_top(const struct paint_clips *clips);
@@ -1007,6 +1120,7 @@ void paint_budget_release(struct paint_budget *budget);
 /* The CPU reference renderer (software.c). */
 int paint_bitmap_create(struct paint_bitmap *bitmap, int width, int height);
 void paint_bitmap_release(struct paint_bitmap *bitmap);
+int paint_glyph_failed(const struct paint_item *item, uint32_t code_point, int error);
 int paint_software(const struct paint_list *list, struct text_system *text, layout_unit scroll_y, struct paint_bitmap *bitmap, struct paint_video_state *video);
 int paint_software_at(const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, struct paint_video_state *video);
 int paint_software_part(const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, struct paint_video_state *video, const struct paint_clip *part);
@@ -1015,10 +1129,16 @@ int paint_video_hole_meets(const struct paint_item *item, layout_unit scroll_y, 
 int paint_group_shows_layer(const struct paint_list *list, size_t start, size_t end, const struct paint_video_state *video);
 const struct img_bitmap *paint_video_picture(const struct paint_item *item, layout_unit scroll_y, struct paint_video_state *video);
 int paint_group_draws(const struct paint_item *group);
+int paint_group_only_fades(const struct paint_item *group);
+/* Tells whether a group (start to end, its PAINT_GROUP_END) only masks and fades what it holds and holds a backdrop filter, which then works on the page under the group. */
+int paint_group_masks_backdrop(const struct paint_list *list, size_t start, size_t end);
+void paint_item_fade(struct paint_item *item, float opacity);
 size_t paint_group_end(const struct paint_list *list, size_t start, size_t last);
 int paint_software_group(const struct paint_list *list, struct text_system *text, size_t start, size_t end, const struct paint_scroll *scroll, int target_width, int target_height, const struct paint_clip *clip, const struct paint_video_state *video, struct paint_group_picture *out);
 int paint_software_blended(const struct paint_list *list, struct text_system *text, size_t start, size_t end, const struct paint_scroll *scroll, int target_width, int target_height, const struct paint_clip *clip, const struct paint_video_state *video, struct paint_group_picture *out);
 int paint_software_backdrop(const struct paint_list *list, struct text_system *text, size_t at, const struct paint_scroll *scroll, int target_width, int target_height, const struct paint_clip *clip, const struct paint_video_state *video, struct paint_group_picture *out);
+/* Draws the page up to and with a group (start to end) inside its rectangle cut to the clip into an opaque picture, as paint_software_backdrop does a backdrop item. */
+int paint_software_page(const struct paint_list *list, struct text_system *text, size_t start, size_t end, const struct paint_scroll *scroll, int target_width, int target_height, const struct paint_clip *clip, const struct paint_video_state *video, struct paint_group_picture *out);
 int paint_write_ppm(const struct paint_bitmap *bitmap, const char *path);
 uint32_t paint_canvas_pixel(uint32_t color);
 

@@ -95,7 +95,10 @@ heap's configuration directly with `vm_jit_heap_set_config`.
 | `BROWSER_JIT_SEAL_BYTES` | 16384 | Written code that is enough to seal it. |
 | `BROWSER_JIT_SEAL_MS` | 50 | Time after which written code is sealed. |
 | `BROWSER_JIT_SEAL_MISSES` | 512 | Attempts to run unsealed code after which it is sealed. |
-| `BROWSER_JIT_FLUSH_GAP_MS` | 1000 | Shortest time between flushes of a full region; it grows when flushes repeat. |
+| `BROWSER_JIT_FLUSH_GAP_MS` | 1000 | Shortest time between flushes of a full region; it grows when flushes repeat. 0 flushes a full region at the next chance, so that the flushes follow from the code written alone, not from the time it took. |
+| `BROWSER_JIT_WASM` | 0 | 1 compiles WebAssembly's functions too (see *WebAssembly's units*). |
+| `BROWSER_JIT_WASM_TASK_WORDS` | 30000 | Bytecode words of WebAssembly's units that one task compiles (0: no limit). |
+| `BROWSER_JIT_WASM_SHARE` | 50 | Share of the code memory, in percent (1 to 100), that WebAssembly's code may take. |
 
 | Variable (mode 2) | Default | Meaning |
 |---|---|---|
@@ -133,6 +136,10 @@ names that begin with `js.jit.`.
 | `vm/jit/jit.c`, `jit.h` | Configuration, the per-heap and per-unit state, the budget, and `vm_jit_hot`, where a hot unit goes. |
 | `vm/jit/baseline.c`, `baseline.h` | The baseline compiler's driver, the dispatcher `vm_jit_run`, the way from one unit's code into another's, and the helpers templates are written with. |
 | `vm/jit/baseline-control.c` | Templates of moves, constants, jumps, the loop head, call and return. |
+| `vm/jit/baseline-raw.c` | Templates of WebAssembly's moves, constants, branches, plain integer operations and comparisons, and the step that has the interpreter's code run any other of its instructions. |
+| `vm/jit/baseline-raw-number.c` | Templates of WebAssembly's integer multiplications, divisions, remainders, rotations and i64 shifts. |
+| `vm/jit/baseline-raw-float.c` | Templates of WebAssembly's floating-point arithmetic, square roots, comparisons, minimum, maximum, abs, neg, copysign, roundings and conversions. |
+| `vm/jit/baseline-raw-memory.c` | Templates of WebAssembly's loads, stores, memory size and globals. |
 | `vm/jit/baseline-number.c` | Templates of arithmetic, bit operations, comparisons and tests. |
 | `vm/jit/baseline-property.c` | Templates of named property and global instructions. |
 | `vm/jit/property.c`, `property.h` | The short C functions those templates call: what the instruction's inline cache answers, else its cached read or write. |
@@ -175,7 +182,8 @@ out of reach.
 **Compiling.** `vm_jit_baseline_hot` compiles the unit, places the code in
 the heap's code region and links its calls. A unit is left to the interpreter
 if the machine has no assembler, if it is not compiled yet (`VM_CODE_LAZY`),
-if it works on raw numbers (`VM_CODE_RAW`), if it is empty or longer than the
+if it works on raw numbers (`VM_CODE_RAW`) and is not one of WebAssembly's
+units as below, if it is empty or longer than the
 limit, or if an instruction has neither a template nor a function of its own.
 Such a refusal is remembered. A shortage of memory is not: the unit is tried
 again after a longer and longer wait.
@@ -192,6 +200,84 @@ machine code in the middle of that call (on-stack replacement).
 
 `vm_jit_hot` creates no cell, never starts a flush and never fails: whatever
 goes wrong, the interpreter can run on.
+
+## WebAssembly's units
+
+With `BROWSER_JIT_WASM=1` and a baseline compiler in effect, the units of
+WebAssembly's functions (`VM_CODE_WASM`: raw numbers and references,
+`vm/raw.h`) count against the same budget and are compiled like JavaScript's.
+Their frames are the interpreter's, so a run can move between it and machine
+code at the head of any instruction. A unit of more than 100,000 words
+(`VM_JIT_RAW_MAX_WORDS`), or one the module has not compiled yet, is left to
+the interpreter.
+
+The meaning of each instruction is in one place, `vm/raw.c`. Machine code has
+templates for moves, constants and branches, for `ENTER` of up to 8
+registers, the i32 add, sub, and, or, xor and shifts (of two registers or with
+an immediate), the i32 and i64 comparisons and `eqz`, the i64 add, sub, and, or
+and xor, the wrap and the 32-bit extensions, `select`, `ref.null` and
+`ref.is_null` (`vm/jit/baseline-raw.c`), for the multiplications, divisions,
+remainders and rotations of i32 and i64 and the i64 shifts
+(`vm/jit/baseline-raw-number.c`), for the f32 and f64 arithmetic, `sqrt`,
+comparisons, `min`, `max`, `abs`, `neg`, `copysign`, `ceil`, `floor`,
+`trunc`, `nearest` and the conversions between f32, f64 and the integers,
+saturating truncations too (`vm/jit/baseline-raw-float.c`), and for the loads
+and stores of 1, 4
+and 8 bytes, `memory.size` and the globals of numbers
+(`vm/jit/baseline-raw-memory.c`). For every other instruction it calls a C
+function that runs that one instruction in the interpreter's loop
+(`vm_raw_one`). Machine code then goes on at the next one, or, after a branch
+table, a call, a return or a trap, leaves through the exit, and the dispatcher
+goes on wherever the run is. So machine code traps nothing itself: the C code
+decides when an operation traps and what its result is. A division by zero, or
+a signed one by -1, goes to a cold path that has the interpreter run it: it
+traps with its own words or gives the answer (the remainder by -1 is 0), and
+the machines would differ there.
+
+An operation on floating-point values whose result is a NaN gives the one
+canonical NaN with the sign clear (`7fc00000` for f32, `7ff8000000000000` for
+f64), whatever NaNs went in. This covers the arithmetic, `sqrt`, `min`, `max`,
+`ceil`, `floor`, `trunc`, `nearest`, `promote` and `demote`; `abs`, `neg`,
+`copysign`, `reinterpret`, loads and stores keep every bit. The rule is in
+`vm/raw-float.h`, so the interpreter's copies, the compilers and the machines
+give the same bits. The templates do not build a NaN: an arithmetic result, or
+a `min` or `max` operand, that is a NaN sends the instruction to a cold path
+where the interpreter writes it. A comparison with a NaN is answered by the
+templates themselves. A truncation whose number its type does not hold, an
+int64 that the machine may have given for one out of range, an unsigned i64
+with its high bit set converted to a number, and a rounding of a number of 2^52
+or more, an infinity or a NaN go to the cold path too.
+
+A load or a store checks the whole access in 64 bits (the i32 address plus the
+unsigned offset) against the size the memory has at that moment, and reads the
+memory's bytes anew, so a memory that grew, through this instance or another,
+needs nothing. An access that is not wholly in the memory, or, on riscv64, an
+address that is not a multiple of the width, goes to a cold path that has the
+interpreter run the instruction; nothing is written before the checks. The
+unit's constant table holds only addresses that never change while the
+instance lives: its memory's and its globals' places.
+
+The loop of `vm_raw_run` is compiled for three uses: the plain loop, which
+runs while the variable is unset and pays nothing for the others; the loop
+that counts budgets and offers frames to machine code; and one instruction.
+
+A large module can make many units hot at once, so what is compiled of them is
+limited. One task of the agent compiles their words only up to
+`BROWSER_JIT_WASM_TASK_WORDS`: after that a unit that becomes hot stays with
+the interpreter and is looked at again after one new unit's budget, so that the
+next task compiles it, and a unit put off three times is compiled all the same,
+so that a task that computes for seconds does not stay slow. The count is of the
+words compiled before, so a task's first unit is compiled however large it is.
+Outside a task, and with `BROWSER_JIT_EAGER=1`, there is no limit. Their machine
+code takes at most `BROWSER_JIT_WASM_SHARE` percent of the code memory, which
+leaves the rest for JavaScript's: past it they are not compiled until a flush,
+and the region is not marked full. The limits count words and bytes and read no
+clock.
+
+A backward branch in machine code looks first for a request to end the task.
+When there is one, its cold path has the interpreter run the branch again,
+which sees the request. `BROWSER_JIT=2` makes the same code: these units get
+no type feedback and no optimized version.
 
 ## The contract between the interpreter and machine code
 

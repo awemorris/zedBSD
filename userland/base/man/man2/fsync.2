@@ -21,13 +21,14 @@ does exactly the same;
 it does not skip the metadata.
 .PP
 An error that happened while earlier cached data of the file was being
-written back is reported to the first
+written back is reported once to the first
 .B fsync
 or
 .B fdatasync
-call on each open file description that follows the error, once.
-The error is recorded for the file and the file system, so a descriptor
-opened by another process on the same file also sees it.
+call on every open file description that was already open when the error
+occurred.
+A description opened afterward sees the error only if no open file
+description has been told of it yet.
 .SH RETURN VALUE
 On success, 0 is returned.
 On failure, \-1 is returned and
@@ -50,6 +51,10 @@ The file does not support synchronization.
 The file system of the file stopped taking writes, and the file cannot be made
 durable; see
 .BR ufs (4).
+Or the disk failed a flush and may have lost writes; every later
+.B fsync
+on it fails, on a volume mounted read-only too; see
+.BR disk (4).
 .PP
 The file system can return other errors, such as
 .B EIO

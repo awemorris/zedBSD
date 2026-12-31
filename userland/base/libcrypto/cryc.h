@@ -17,9 +17,10 @@
  * on it.  Their public faces are subsets of OpenSSL's libcrypto and
  * libssl interfaces, in <crypto/...> and <ssl/...>
  * (include/libc/).  Everything named cryc_ is libcrypto's
- * internal interface: libcrypto exports it to libssl under
- * a private version node, with no promise to any other program; sslc_
- * names are libssl's own and are not exported.
+ * internal interface: libcrypto exports it for libssl and the
+ * other parts of the system that need it, with no promise to any
+ * program outside the tree; sslc_ names are libssl's own and are not
+ * exported.
  *
  * Two forms of build.  On zedBSD (and POSIX hosts) each library is a
  * shared object.  On Windows both are static libraries linked into the

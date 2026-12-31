@@ -54,6 +54,10 @@ static void check_stayed(void);
 static void check_failures_told(void);
 static void check_pair_answers(void);
 static void check_release_replace(void);
+static void check_replace_forever_dialog(void);
+static void check_long_error_message(void);
+static void check_mounts_told(void);
+static const char *told(unsigned kind, unsigned errors, unsigned mounts, const char *path);
 
 /* The window's and the log's calls, which do nothing here. */
 void
@@ -76,12 +80,11 @@ fm_ui_message(
 void
 fm_ui_message_typed(
 	struct fm_app *window,
-	const char *before,
-	const char *typed,
-	const char *after)
+	const char *pattern,
+	const char *typed)
 {
 	(void)window;
-	snprintf(message, sizeof(message), "%s%s%s", before, typed, after);
+	(void)kl_tr_format(message, sizeof(message), pattern, typed, (const char *)NULL);
 }
 
 void
@@ -244,6 +247,9 @@ main(
 	check_failures_told();
 	check_pair_answers();
 	check_release_replace();
+	check_replace_forever_dialog();
+	check_long_error_message();
+	check_mounts_told();
 
 	/* Tells how it went. */
 	if (failures != 0) {
@@ -475,6 +481,155 @@ check_release_replace(void)
 	free(sources[0]);
 	free(app);
 	app = NULL;
+}
+
+/* Replacing without a trash prompts a permanent-delete dialog, keeps both on Enter, and deletes on confirmation. */
+static void
+check_replace_forever_dialog(void)
+{
+	char *sources[2];
+	struct stat st;
+
+	/* First confirm Enter defaults to Keep Both on the second dialog screen. */
+	begin("replace-forever-enter");
+	put("dst/x", "old enter");
+	put("a/x", "new enter");
+	chmod(at("home"), 0500);
+	sources[0] = strdup(at("a/x"));
+	fm_action_transfer(app, FM_TASK_COPY, sources, 1U, at("dst"));
+	expect(app->dialog == FM_DIALOG_COLLISION && app->collision_forever == 0, "first screen shown");
+	fm_action_collision(app, FM_COLLISION_REPLACE);
+	expect(app->dialog == FM_DIALOG_COLLISION && app->collision_forever == 1 && app->task_count == 0, "second screen shown before starting");
+	fm_action_confirm(app, 1);
+	finish();
+	chmod(at("home"), 0755);
+	expect(holds("dst/x", "old enter") && holds("dst/x 2", "new enter"), "Enter keeps both on second screen");
+	free(sources[0]);
+
+	/* Confirm Delete and Replace on move, and undo moves new back without restoring deleted old. */
+	begin("replace-forever-move-undo");
+	put("dst/x", "old move");
+	put("a/x", "new move");
+	chmod(at("home"), 0500);
+	sources[0] = strdup(at("a/x"));
+	fm_action_transfer(app, FM_TASK_MOVE, sources, 1U, at("dst"));
+	fm_action_collision(app, FM_COLLISION_REPLACE);
+	expect(app->collision_forever == 1, "switched to permanent-delete screen");
+	fm_action_collision(app, FM_COLLISION_REPLACE);
+	finish();
+	chmod(at("home"), 0755);
+	expect(holds("dst/x", "new move"), "moved item replaced old");
+	expect(app->undo.undo_count == 1 && app->undo.undo[0].replaced == NULL, "move recorded without replaced item");
+	fm_action_undo(app, 0);
+	finish();
+	expect(holds("a/x", "new move") && lstat(at("dst/x"), &st) != 0, "undo moves item back and does not restore deleted");
+	free(sources[0]);
+
+	/* Copy onto a disk with no trash records no undo when no trash exists anywhere. */
+	begin("replace-forever-copy-no-undo");
+	put("dst/x", "old copy");
+	put("dst/y", "old y");
+	put("a/x", "new copy");
+	put("a/y", "new y");
+	chmod(at("home"), 0500);
+	sources[0] = strdup(at("a/x"));
+	sources[1] = strdup(at("a/y"));
+	fm_action_transfer(app, FM_TASK_COPY, sources, 2U, at("dst"));
+	fm_action_collision_all(app);
+	fm_action_collision(app, FM_COLLISION_REPLACE);
+	expect(app->collision_forever == 1 && app->collision_all == 1, "apply-to-all kept on second screen");
+	fm_action_collision(app, FM_COLLISION_REPLACE);
+	finish();
+	chmod(at("home"), 0755);
+	expect(holds("dst/x", "new copy") && holds("dst/y", "new y"), "apply-to-all replaced both items");
+	expect(app->undo.undo_count == 0, "copy without trash records no undo");
+	free(sources[0]);
+	free(sources[1]);
+}
+
+/* Long paths in failure status messages are shortened in the middle so the failure reason stays visible. */
+static void
+check_long_error_message(void)
+{
+	char long_dir[512];
+	char long_file[560];
+	char *sources[1];
+	const char *reason;
+
+	begin("long-error-message");
+	memset(long_dir, 'x', 200U);
+	long_dir[200] = '\0';
+	mkdir(at(long_dir), 0755);
+	snprintf(long_file, sizeof(long_file), "%s/locked_target_file.txt", long_dir);
+	put(long_file, "secret");
+	chmod(at(long_file), 0000);
+	sources[0] = strdup(at(long_file));
+	fm_action_transfer(app, FM_TASK_COPY, sources, 1U, at("dst"));
+	finish();
+	chmod(at(long_file), 0644);
+	reason = strerror(EACCES);
+	expect(strlen(message) < 160U, "status message fits in 160 bytes");
+	expect(strstr(message, "\xe2\x80\xa6") != NULL, "long path shortened with UTF-8 ellipsis");
+	expect(strstr(message, reason) != NULL, "failure reason remains visible");
+	free(sources[0]);
+}
+
+/* What stayed because it is on another disk is told by its name and the reason; any other refusal keeps its words. */
+static void
+check_mounts_told(void)
+{
+	char name[256];
+	char path[300];
+	const char *text;
+
+	begin("mounts-told");
+	expect(strcmp(told(FM_TASK_DELETE, 1U, 1U, "/a/inside"), "\"inside\" is on another disk and was not deleted.") == 0, "one not deleted");
+	expect(strcmp(told(FM_TASK_DELETE, 3U, 3U, "/a/inside"), "\"inside\" and 2 more are on other disks and were not deleted.") == 0, "three not deleted");
+	expect(strcmp(told(FM_TASK_MOVE, 1U, 1U, "/a/inside"), "\"inside\" is on another disk and is still in its old place.") == 0, "one not moved");
+	expect(strcmp(told(FM_TASK_TRASH, 2U, 2U, "/a/inside"), "\"inside\" and 1 more are on other disks and are still in their old places.") == 0, "two not trashed");
+	expect(strcmp(told(FM_TASK_DELETE, 2U, 1U, "/a/inside"), "Couldn't finish: 2 problems, first inside: it is on another disk") == 0, "a mount and another failure");
+
+	/* The same error from anything else. */
+	text = told(FM_TASK_DELETE, 1U, 0U, "/a/inside");
+	expect(strstr(text, strerror(EBUSY)) != NULL && strstr(text, "disk") == NULL, "a busy item keeps its words");
+
+	/* A long name gives way to the words. */
+	memset(name, 'x', 255U);
+	name[255] = '\0';
+	snprintf(path, sizeof(path), "/a/%s", name);
+	text = told(FM_TASK_DELETE, 2U, 2U, path);
+	expect(strlen(text) < 160U && strstr(text, "\xe2\x80\xa6") != NULL, "a long name is shortened");
+	expect(strstr(text, "and 1 more are on other disks and were not deleted.") != NULL, "its words stay whole");
+}
+
+/* The message of an operation that ends with failures of EBUSY, so many of them mounts. */
+static const char *
+told(
+	unsigned kind,
+	unsigned errors,
+	unsigned mounts,
+	const char *path)
+{
+	struct fm_task *task;
+	char *sources[1];
+
+	/* An operation about a file (a link takes a free name, so none is asked about), with the failures put in it before it ends. */
+	put("a/one", "1");
+	sources[0] = strdup(at("a/one"));
+	message[0] = '\0';
+	fm_action_transfer(app, FM_TASK_LINK, sources, 1U, at("dst"));
+	task = app->tasks[0];
+	while (task->state == FM_TASK_PLANNING)
+		fm_task_step(task, 0U);
+	task->kind = kind;
+	task->error = EBUSY;
+	task->error_count = errors;
+	task->mount_count = mounts;
+	task->error_mount = mounts != 0U;
+	snprintf(task->error_path, sizeof(task->error_path), "%s", path);
+	finish();
+	free(sources[0]);
+	return message;
 }
 
 /* Makes a new directory for a case, with HOME and the folders in it, and a new window. */

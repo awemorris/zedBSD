@@ -43,13 +43,27 @@ panic.action= panic.wait= panic.test=
 file.limit=
 logo=                  (the boot loader's; passed over unchecked)
 uefi-runtime=          (the boot loader's; passed over unchecked)
+cpus=                  (the arm64 and RISC-V HALs read it; passed over unchecked)
+amd64.nmi-test=        (a kernel built with the NMI test reads it; passed over)
+vf2.fb=                (the VisionFive 2 board code reads it; passed over)
 desktop_balancer=      (only in a kernel built with the desktop thread balancer)
 ```
 
-`logo=` belongs to the amd64 UEFI loader, which draws the picture it names
-and leaves the token in the line it hands over. The parser knows the name so
-that it is not counted as unknown, and passes it over without checking it,
-keeping it or refusing a second one.
+`logo=` belongs to the boot loader, which draws the picture it names
+and leaves the token in the line it hands over. The x86_64 PC/AT HAL looks for
+it there before it starts the ring of dots of a quiet boot
+([section 7](#7-console-and-login)). The parser knows the name so that it is not
+counted as unknown, and passes it over without checking it, keeping it or
+refusing a second one.
+
+`logo=firmware` is a reserved word of the amd64 UEFI loader, not a file name:
+the loader reads no file and keeps the picture the firmware left on the screen
+(the maker's logo) as the logo. It asks for no splash size, so the picture
+stays unless `video=` or the monitor's own size changes the GOP mode, which
+clears the screen; once the loader's first screen (section 8) or the boot menu
+was shown, or text was written to the screen, the screen is black instead. A quiet boot turns its ring of dots over
+it, as over any logo. The BIOS loaders take the word as a file name and, with
+no such file, draw nothing.
 
 `uefi-runtime=off` also belongs to the amd64 UEFI loader. It keeps the
 firmware's runtime services where they are: the loader does not call
@@ -61,10 +75,15 @@ does `logo=`.
 
 A driver, or the network stack when it starts, may also read further tokens
 from the loader's raw line (`fpga.no-pl-wait=`, `pci.vmd=`, `usbhid.dump=`,
-`usb.timeout-test=`, `xe.safe=`, `amd64.nmi-test=SECONDS,ROUNDS` of a kernel built with the NMI test option,
+`usb.timeout-test=`, `xe.safe=`,
 and the tokens of [section 12](#12-network-and-tcp)); the parser
 does not know them, does not check them, and counts them as unknown. The old
 names `boot=`, `root=` and a singular `swap=` do not exist.
+
+`cpus=N` caps the number of CPUs the arm64 and RISC-V kernels start; without it
+every usable CPU is started. `vf2.fb=nocache` has the early console of the
+VisionFive 2 draw without writing the processor's cache back, to find out
+whether the display sees it.
 
 `usb.timeout-test=1` is for testing the USB core. It replaces the time limit
 of every USB transfer that has a completion callback and a limit with a
@@ -256,8 +275,10 @@ lines too; the diagnostic records of a driver are an exception unless
 the log buffer (`dmesg`, `sysctl kern.msgbuf`) and the platform debug port
 (the serial line on the boards that have one; nothing on the PC/AT and the
 PC-98);
-the text console keeps what is written but does not draw it, so a boot logo
-stays on the screen. The console is shown again when a process first reads it
+the text console keeps what is written but does not draw it. With `logo=` the
+boot logo then stays on the screen, and on the x86_64 PC/AT kernel a ring of
+dots turns over it; without `logo=` the screen is black, with neither.
+The console is shown again when a process first reads it
 (a login prompt), when a halt, power-off or reboot that init asked for cannot be
 carried out (the shutdown preparation failed, or the power could not be cut),
 when such a preparation still writes the disks after 5 seconds (the kernel then
@@ -277,7 +298,10 @@ when there is no display node or no compositor binary, when the greeter fails
 six times in a row, or when failing greeters have kept the screen from the
 console for 90 seconds. A greeter has failed when it exits before it reports
 ready, or exits with an error or a signal within 20 seconds of starting.
-Serial and SSH logins are not affected. Any other value is an error.
+Serial and SSH logins are not affected. devfs also reads it: with `graphical`
+the input event nodes (`/dev/input/event*`) are mode `0600`, root's alone, from
+the start; otherwise they are `0640`, group `wheel`. Any other value is an
+error.
 
 **`kmsg.debug=NAME[,NAME...]`.** Which diagnostic records the console draws.
 A diagnostic record tells how a driver or the kernel went about its work: the
@@ -297,6 +321,7 @@ not a diagnostic record and is drawn as before.
 | `amdrdna` | the AMD RDNA GPU driver |
 | `boot` | what the log measured of the boot (see below) |
 | `hal` | what the HAL read and measured while it brought the machine up (see below) |
+| `ucsi` | the UCSI (USB Type-C) driver |
 | `gpu` | the four GPU drivers above (not `boot`) |
 | `all` | every class |
 | `off` | no class (it adds nothing to a list) |
@@ -339,7 +364,7 @@ not a diagnostic record and is drawn as before.
   class `boot` (it is drawn only with `kmsg.debug=boot` or `all`):
 
   ```text
-  kmsg: init is starting: console drew 412 records, 31204 bytes in 52113 us; waited 80 us; debug port 9400 us; kept off the console 330 records, 25120 bytes (i915 330, xe 0, nvrtx 0, amdrdna 0, boot 0, hal 0); 0 records not timed
+  kmsg: init is starting: console drew 412 records, 31204 bytes in 52113 us; waited 80 us; debug port 9400 us; kept off the console 330 records, 25120 bytes (i915 330, xe 0, nvrtx 0, amdrdna 0, boot 0, hal 0, ucsi 0); 0 records not timed
   ```
 
   The counts are totals since the log started. The first two numbers are the
@@ -354,21 +379,26 @@ not a diagnostic record and is drawn as before.
   counter unreadable). The times are counted on the amd64 kernel only; the
   line of the other platforms has no times and no last count.
 
-The amd64 image's `zedbsd.cfg` gets `logo=logo.ppm`, `login=graphical` and
-`kmsg=quiet` when the image build options ask for the boot logo, graphical
-login and quiet boot; the default image build options of x86_64 ask for the
-graphical login only, so the file has no `logo=` and no `kmsg=`: the console is
-loud, without the diagnostic records. A machine installed earlier may still have
-`kmsg=quiet` in its `zedbsd.cfg`. For kernel development, remove those tokens or write
-`kmsg=console login=console` in `zedbsd.cfg` on the boot FAT32 partition
-(labelled `ZEDBSD`; the running system shows it as
-`/boot/boot0/zedbsd.cfg`), or use the boot keys of section 8.
+The amd64 image's `zedbsd.cfg` gets `login=graphical` and `kmsg=quiet` when the
+image build options ask for graphical login and quiet boot; the default image
+build options of x86_64 ask for the graphical login only, so the file has no
+`kmsg=`: the console is loud, without the diagnostic records. With
+`CONFIG_BOOT_SPLASH=y`, an image that starts by UEFI gets `kmsg=quiet`,
+`logo=firmware` and `menu.wait=0`. No other image has a `logo=` line, and no
+image has a logo file. The installer writes neither `logo=` nor `kmsg=`. A machine
+installed earlier may still have `logo=` and `kmsg=quiet` in its `zedbsd.cfg`.
+For kernel development, remove those tokens or write
+the two lines `kmsg=console` and `login=console` in `zedbsd.cfg` on the FAT
+partition that holds it (the FAT32 partition labelled `BOOT` on the built
+amd64 UEFI and BIOS images, the EFI system partition of an installed UEFI
+system; the running system shows it as `/boot/boot0/zedbsd.cfg`), or use the
+boot keys of section 8.
 
 ## 8. Boot keys (amd64 UEFI)
 
-The amd64 UEFI loader reads two keys while it runs and rewrites the record it
-hands the kernel for that one boot. The configuration file and its format do
-not change. The code is in
+The amd64 UEFI loader reads three keys while it runs and changes what it
+starts for that one boot. The configuration file and its format do not
+change. The code is in
 [`bootloader/uefi/boot-keys.c`](../../bootloader/uefi/boot-keys.c) and
 [`bootloader/uefi/bootx64.c`](../../bootloader/uefi/bootx64.c). The BIOS
 loaders do not read these keys.
@@ -377,14 +407,15 @@ loaders do not read these keys.
 | --- | --- | --- |
 | Ctrl (either) | every `kmsg=` and `logo=` token removed, `panic.action=halt` appended unless the record has a `panic.action=`, then `kmsg=console` appended | no logo; 640x480 is requested when `video=` names no mode |
 | Shift (either) | every `login=` token removed, `login=console` appended | logo as configured |
-| both | both rewrites | no logo |
-| neither | unchanged | unchanged |
+| Alt (either) | `.old` appended to the path of the `kernel=` line: the kernel before is started | unchanged |
+| several | each key's change | no logo when Ctrl is among them |
+| none | unchanged | unchanged |
 
 - Press: turn the machine on, hold the modifier and tap Space repeatedly until
-  the logo or kernel messages appear. The loader never waits for a key; it
-  reads the firmware's key queue and held-modifier state when it starts and
-  again after reading `zedbsd.cfg`. A modifier held alone is seen only by
-  firmware that reports held state, and Shift with a letter may not be
+  the logo or kernel messages appear. The loader reads the firmware's key
+  queue and held-modifier state when it starts, again after reading
+  `zedbsd.cfg` and while its first screen waits. A modifier held alone is seen
+  only by firmware that reports held state, and Shift with a letter may not be
   reported as Shift, so Space is used.
 - Ctrl shows kernel messages from the start, so the last message before a
   stop stays on the screen. It adds `kmsg=console`, which names every class of
@@ -401,8 +432,14 @@ loaders do not read these keys.
   3071 bytes is left out; the kernel's default for an absent `kmsg=` or
   `login=` is `console`, so the meaning holds. `panic.action=halt` is
   appended before `kmsg=console`, so a record with little room keeps it first.
+- Alt changes only which file is loaded, not the parameter record. With
+  `kernel=rootpart:/boot/vmunix` the kernel before is `/boot/vmunix.old`, where
+  `sysinst upgrade` keeps the kernel it replaces. A path that already ends in
+  `.old` is left as it is. When no such file is there, the loader shows the
+  failure screen (section 9).
 - The loader prints `Boot: kernel messages (Ctrl)`, `Boot: console login
-  (Shift)` and `loader: parameter override <record>` to the firmware console;
+  (Shift)`, `Boot: previous kernel (Alt)` and
+  `loader: parameter override <record>` to the firmware console;
   on screen these are best effort. `dmesg` keeps the record the
   kernel received.
 - The keys need the firmware's extended text input (UEFI 2.1 and later);
@@ -411,15 +448,89 @@ loaders do not read these keys.
   initialization in its fastest boot mode, and some warns of a stuck key when
   a key is held from power-on; tapping Space after POST avoids both.
 
+**The first screen.** Before it reads the kernel the amd64 UEFI loader shows
+what it is about to start and waits for a key. Return opens the boot menu's
+command line, and any other plain key the menu; a modifier, or a key with one,
+opens nothing and only changes the boot as above. Return and the other keys
+count from the moment the loader begins to draw the screen. A key typed while
+the loader runs, before that, opens the menu without the screen, except Return,
+which is dropped. The wait is `menu.wait=N` seconds in the configuration, 0 to
+30 and 1 when the line is absent. With 0 there is no first screen and the
+loader does not stop to wait for a key: it boots, and the menu opens only when
+a key was typed while the loader ran. A `menu.` line is read by the loader
+alone and is not passed to the kernel. A notice on the screen (`zedbsd.bak` is
+booted, or `zedonce.cfg` is rejected) makes the wait at least 10 s. The screen
+is described in [`bootloader/uefi/README.md`](../../bootloader/uefi/README.md).
+
 ## 9. Loader configuration and handoff
 
-All four x86 loaders require a FAT configuration file; they stop visibly if it
-is missing, malformed or names a missing kernel, and have no embedded
+All four x86 loaders require a FAT configuration file and have no embedded
 parameter or fixed-kernel fallback. i386 PC/AT and amd64 BIOS read
-`/zedbsd.cfg`; PC-98 reads `/BOOTZBSD.CFG`; amd64 UEFI searches the FAT16/FAT32
-filesystems of its own physical disk for `/zedbsd.cfg`, considering its own
-filesystem first (several candidates warn and the first is used; none is
-fatal). UEFI `LoadOptions` is ignored.
+`/zedbsd.cfg` and PC-98 reads `/BOOTZBSD.CFG`; these BIOS loaders stop visibly
+when the file is missing, malformed or names a missing kernel. The amd64 UEFI
+loader keeps the settings before the current ones and, instead of stopping,
+chooses among the files of the table below. UEFI `LoadOptions` is ignored.
+
+**Which settings the amd64 UEFI loader reads.** It searches the FAT16/FAT32
+filesystems of its own physical disk, its own filesystem first, for
+`/zedbsd.cfg` or for confirmed saved settings (`zedtry.cfg` with the
+`zedtry.ok` that names it); only when no filesystem has either does it search
+for `/zedbsd.bak`. Several candidates warn and the first is used. The
+filesystem found is the configuration FAT of the rest of this section. There
+the loader takes, in this order:
+
+1. a one-time `zedonce.cfg`, for this boot only;
+2. the confirmed saved settings;
+3. `zedbsd.cfg`, unless it cannot be used (or a copy into it may have been cut
+   short and `zedbsd.bak` can be used);
+4. `zedbsd.bak`;
+5. when none of the files above can be used, the copy of the usual settings on a
+   zedBSD partition of the boot disk (`/boot/zedbsd.cfg`), when exactly one
+   partition holds a copy whose `rootpart=PARTUUID=` names that partition. The
+   first screen says `zedbsd.cfg cannot be used. Its copy on the zedBSD
+   partition is used.`
+
+When no filesystem has `zedbsd.cfg`, confirmed saved settings or
+`zedbsd.bak`, the loader takes its own filesystem as the configuration FAT, and
+only the copy remains. When none of these can be used, or when the video mode,
+root partition or kernel that the chosen settings name cannot be used, the
+loader shows its failure screen and starts nothing by itself. After a failed
+boot of `zedonce.cfg` it restarts the machine with the usual settings in 60 s
+unless a key is pressed. The failure screen offers the boot menu, and the
+kernel before and the settings before where they exist. The Recovery start in
+the menu is only taken when a person chooses it (see
+[`bootloader/uefi/README.md`](../../bootloader/uefi/README.md)).
+
+The files at the top of the configuration FAT:
+
+| File | What it holds | Who writes it |
+| --- | --- | --- |
+| `zedbsd.cfg` | the usual settings | the image build or the installer; `bootconfirm` |
+| `zedbsd.bak` | the settings before the usual ones | `bootconfirm` |
+| `zedtry.cfg` | settings saved in the boot menu, on trial | the loader; removed by `bootconfirm` |
+| `zedtry.ok` | the mark that confirms `zedtry.cfg` (the FNV-1a hash of its bytes) | `bootconfirm` |
+| `zedbsd.bad` | a `zedbsd.cfg` that could not be used and was replaced; never read | `bootconfirm` |
+| `zedonce.cfg` | settings for one boot; the loader deletes it as it reads it | a person |
+
+The copy `/boot/zedbsd.cfg` is a file of a zedBSD (UFS) partition, not of the
+configuration FAT. `bootconfirm` writes it after a start that reached the
+login; the loader reads it only in the case above and never writes it.
+
+The saving and confirming of settings, and the copy, are described in
+[`bootconfirm(8)`](../../userland/base/bootconfirm/bootconfirm.8) and
+[the boot and storage guide](../howto/boot-and-storage.md).
+
+Lines of the amd64 UEFI settings whose names start with `menu.` are for the
+loader and are taken out before the kernel gets the parameters:
+
+| Line | Meaning |
+| --- | --- |
+| `menu.wait=N` | seconds the first screen waits for a key, 0 to 30; 1 when absent |
+| `menu.option=NAME=VALUE` | an option offered in the boot menu; repeatable |
+| `menu.kernel=`, `menu.logo=`, `menu.rootpart=`, `menu.swap0=` to `menu.swap3=` | lines the boot menu sets aside while a system image is booted |
+
+The BIOS and riscv64 loaders pass `menu.` lines to the kernel, which counts
+them as unknown.
 
 The configuration is one directive per line. Exactly one `kernel=PATH` line
 names the kernel (a safe path on the configuration FAT) and is consumed by the
@@ -439,12 +550,13 @@ printable ASCII, and it needs a name, an `=` and a value. The loader rejects the
 whole file for one such line rather than guess what was meant: a line such as
 `panic.wait=3 panic.test=20` (two parameters, the form of a command line) or
 `panic.test=60  # note` is rejected, and nothing the file says takes effect,
-the `kernel=` line included. A rejected `zedbsd.cfg` stops the boot and the
-loader shows `zedbsd.cfg rejected: REASON (line N)`, N being the file's first
-line as 1. On the UEFI loader a rejected `zedonce.cfg` shows `zedonce.cfg
-rejected: REASON (line N)` and holds the screen for 10 s; the file is already
-deleted, and the boot then goes on with `zedbsd.cfg`, so a one-time file that
-is written wrongly boots the usual kernel. The one-line form with blanks between
+the `kernel=` line included. A BIOS loader stops at a rejected `zedbsd.cfg`
+and shows `zedbsd.cfg rejected: REASON (line N)`, N being the file's first
+line as 1. The UEFI loader prints the same line, uses `zedbsd.bak` when that
+is good, and otherwise shows the failure screen. On the UEFI loader a rejected `zedonce.cfg` shows `zedonce.cfg
+rejected: REASON (line N)` on its first screen, which then waits at least 10 s;
+the file is already deleted, and the boot then goes on with `zedbsd.cfg`, so a
+one-time file that is written wrongly boots the usual kernel. The one-line form with blanks between
 parameters belongs to `cmdline.txt` and to the kernel's own parameter string,
 not to these files.
 
@@ -458,6 +570,9 @@ kernel=rootpart:/boot/vmunix
 logo=rootpart:/boot/logo.ppm
 ```
 
+`logo=` is optional: the logo, and the ring of dots a quiet boot turns over it,
+are on the screen only when the file has the line.
+
 The loader removes the prefix before the shared path check. It needs exactly
 one `rootpart=` and only the `PARTUUID=` form. It takes the GPT partition on
 its own physical disk whose signature matches; none, or several, stop it, and
@@ -465,8 +580,9 @@ the same PARTUUID on another disk also stops it. It reads native
 little-endian UFS read-only: direct and indirect blocks, holes as zeros and
 directories; symbolic links are not followed and no journal is replayed.
 Byte-swapped volumes and volumes larger than their partition are refused.
-Every failure prints `loader: kernel UFS <reason>` and stops; there is no fallback to
-a kernel on the FAT. The BIOS loaders do not read UFS and reject such a path.
+Every failure prints `loader: kernel UFS <reason>` and leads to the failure
+screen, which names the cause; there is no fallback to a kernel on the FAT.
+The BIOS loaders do not read UFS and reject such a path.
 
 Older x86 handoff forms that carry no parameter record, or an empty i386
 Multiboot string, get a built-in default text from the HAL

@@ -120,16 +120,26 @@ def kind_of(path):
     return "file"
 
 
-def index_lines(path, kinds, faults):
+def index_lines(path, kinds, faults, index_path=None):
     """The lines of a directory's index, or None when it cannot be used at all."""
-    kind = kinds.get(INDEX_NAME)
-    if kind is None:
-        faults.errors.append(f"no index ({INDEX_NAME})")
-        return None
-    if kind != "file":
-        faults.errors.append(f"{INDEX_NAME} is not a file that can be read ({kind})")
-        return None
-    with open(os.path.join(path, INDEX_NAME), "rb") as stream:
+    if index_path is None:
+        kind = kinds.get(INDEX_NAME)
+        if kind is None:
+            faults.errors.append(f"no index ({INDEX_NAME})")
+            return None
+        if kind != "file":
+            faults.errors.append(f"{INDEX_NAME} is not a file that can be read ({kind})")
+            return None
+        index_path = os.path.join(path, INDEX_NAME)
+    else:
+        if not os.path.lexists(index_path):
+            faults.errors.append(f"no index ({INDEX_NAME})")
+            return None
+        kind = kind_of(index_path)
+        if kind != "file":
+            faults.errors.append(f"{INDEX_NAME} is not a file that can be read ({kind})")
+            return None
+    with open(index_path, "rb") as stream:
         data = stream.read(INDEX_MAX + 1)
     if len(data) > INDEX_MAX:
         faults.errors.append(f"{INDEX_NAME} is longer than {INDEX_MAX} bytes")
@@ -182,7 +192,7 @@ def read_blocks(lines, faults):
 
 
 def check_item(block, kinds, empty, faults, named):
-    """Checks one item.  named collects the files that the items name."""
+    """Checks one item and returns its parsed fields.  named collects the files that the items name."""
     where = f"{INDEX_NAME} item at line {block['line']}"
     values = {}
     for number, key, value in block["pairs"]:
@@ -205,53 +215,92 @@ def check_item(block, kinds, empty, faults, named):
         faults.errors.append(f"{where}: the license is not an SPDX expression: {shown(license_text)}")
 
     given = set()
+    parsed_files = {"files": [], "extra": []}
     for key in ("files", "extra"):
         for name in values.get(key, "").split(" "):
             if not name:
                 continue
             named.add(name)
+            parsed_files[key].append(name)
             if "/" in name or name in (".", "..", INDEX_NAME):
                 faults.errors.append(f"{where} may not name {shown(name)}")
             elif name in given:
                 faults.errors.append(f"{where} names {shown(name)} twice")
-            elif name not in kinds:
+            elif kinds is not None and name not in kinds:
                 faults.errors.append(f"{where} names {shown(name)}, which is not there")
-            elif kinds[name] != "file":
+            elif kinds is not None and kinds[name] != "file":
                 faults.errors.append(f"{where} names {shown(name)}, which cannot be shown ({kinds[name]})")
             elif key == "files" and name in empty:
                 faults.errors.append(f"{where} names {shown(name)}, which is empty")
             given.add(name)
 
+    return {
+        "line": block["line"],
+        "name": values.get("name", ""),
+        "version": values.get("version", ""),
+        "license": values.get("license", ""),
+        "www": values.get("www", ""),
+        "note": values.get("note", ""),
+        "files": parsed_files["files"],
+        "extra": parsed_files["extra"],
+        "values": values,
+        "wrong": block["wrong"],
+    }
 
-def check_directory(path):
-    """The faults of one directory of licenses."""
+
+def _read_blocks_and_check(lines, kinds, empty, faults):
+    """Parses blocks from lines, checks items and unlisted entries, and returns the item list."""
+    blocks = read_blocks(lines, faults)
+    if len(blocks) > ITEM_MAX:
+        faults.errors.append(f"{INDEX_NAME} has more than {ITEM_MAX} items")
+        return []
+    if not blocks:
+        faults.errors.append(f"{INDEX_NAME} has no item")
+
+    items = []
+    named = set()
+    for block in blocks:
+        items.append(check_item(block, kinds, empty, faults, named))
+
+    if kinds is not None:
+        for name in sorted(kinds):
+            if name != INDEX_NAME and name not in named:
+                slash = "/" if kinds[name] == "directory" else ""
+                faults.errors.append(f"{shown(name)}{slash} is named by no item")
+    return items
+
+
+def read_index_file(index_path, kinds=None, empty=None):
+    """Reads and checks one +LICENSE file; returns (items, Faults)."""
+    faults = Faults()
+    lines = index_lines(None, kinds or {}, faults, index_path=index_path)
+    if lines is None:
+        return [], faults
+    items = _read_blocks_and_check(lines, kinds, empty or set(), faults)
+    return items, faults
+
+
+def read_directory(path):
+    """Reads and checks one directory of licenses; returns (items, Faults)."""
     faults = Faults()
     try:
         names = os.listdir(path)
     except OSError as error:
         faults.errors.append(f"cannot be read: {error.strerror}")
-        return faults
+        return [], faults
     kinds = {name: kind_of(os.path.join(path, name)) for name in names}
     empty = {name for name in names if kinds[name] == "file" and os.lstat(os.path.join(path, name)).st_size == 0}
 
     lines = index_lines(path, kinds, faults)
     if lines is None:
-        return faults
-    blocks = read_blocks(lines, faults)
-    if len(blocks) > ITEM_MAX:
-        faults.errors.append(f"{INDEX_NAME} has more than {ITEM_MAX} items")
-        return faults
-    if not blocks:
-        faults.errors.append(f"{INDEX_NAME} has no item")
+        return [], faults
+    items = _read_blocks_and_check(lines, kinds, empty, faults)
+    return items, faults
 
-    named = set()
-    for block in blocks:
-        check_item(block, kinds, empty, faults, named)
 
-    for name in sorted(names):
-        if name != INDEX_NAME and name not in named:
-            slash = "/" if kinds[name] == "directory" else ""
-            faults.errors.append(f"{shown(name)}{slash} is named by no item")
+def check_directory(path):
+    """The faults of one directory of licenses."""
+    _, faults = read_directory(path)
     return faults
 
 

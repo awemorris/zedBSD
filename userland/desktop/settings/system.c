@@ -6,11 +6,11 @@
  */
 
 /*
- * The desktop's system as Settings follows it (WS131 p011): libkeiland's
- * kl_system_* on the window's display, which the network pages (network.c)
- * and the Sound page (sound.c) read and ask through.  Settings speaks to no
- * daemon itself: the compositor holds the network, the sound and the
- * power, and tells every change (plan/ws131/design.md section 4).
+ * The desktop's system as Settings follows it: libkeiland's kl_system_* on
+ * the window's display, which the network pages (network.c) and the Sound
+ * page (sound.c) read and ask through.  Settings speaks to no daemon itself:
+ * the compositor holds the network, the sound and the power, and tells every
+ * change.
  *
  * Each round of the main loop dispatches the system once, after the
  * window's display was read: what changed is kept for the network and the
@@ -70,27 +70,27 @@ se_system_poll(
 	if (status != 0)
 		se_log("SYSTEM dispatch errno=%d", status);
 
-	/* What the user has enrolled shows on the Users and Security Keys pages (ws172-p002), drawn again while one of them is shown. */
+	/* What the user has enrolled shows on the Users and Sign-in pages, drawn again while one of them is shown. */
 	if ((app->system_changed & KL_SYSTEM_CHANGED_ENROLLED) != 0U) {
 		if (app->page == SE_PAGE_USERS || app->page == SE_PAGE_SECURITY_KEYS)
 			app->dirty = 1;
 		se_log("USERS enrolled changed");
 	}
 
-	/* A security key waits to be touched for the Security Keys page's addition (ws172-p003, ws199-p001). */
+	/* A security key waits to be touched for the Sign-in page's addition. */
 	if ((app->system_changed & KL_SYSTEM_CHANGED_TOUCH) != 0U)
 		se_keys_touched(app);
 
-	/* A key's reset waits for the key to come back, and a key came or went (ws199-p001). */
+	/* A key's reset waits for the key to come back, and a key came or went. */
 	if ((app->system_changed & KL_SYSTEM_CHANGED_REPLUG) != 0U)
 		se_keys_replugged(app);
 	if ((app->system_changed & KL_SYSTEM_CHANGED_KEYS) != 0U)
 		se_keys_changed(app);
 
-	/* The machine's memory for About (ws089-p013): the newest frame of the monitor, when one came. */
+	/* The machine's memory for About: the newest frame of the monitor, when one came. */
 	se_about_follow(app);
 
-	/* The parts of the computer an answer changed (ws188-p002), copied before their answers are taken. */
+	/* The parts of the computer an answer changed, copied before their answers are taken. */
 	if ((app->system_changed & KL_SYSTEM_CHANGED_MACHINE) != 0U)
 		se_machine_follow(app);
 
@@ -130,11 +130,11 @@ void
 se_system_close(
 	struct se_app *app)
 {
-	/* No password typed stays (ws160-p002). */
+	/* No password typed stays. */
 	se_users_close(app);
 	se_remote_desktop_close(app);
 
-	/* The monitor before its system (ws089-p013), then the system, once. */
+	/* The monitor before its system, then the system, once. */
 	if (app->monitor != NULL)
 		kl_system_monitor_close(app->monitor);
 	app->monitor = NULL;

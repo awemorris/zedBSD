@@ -53,8 +53,18 @@ struct terminal_connection;
 #define TERMINAL_MAX_COLUMNS	240U
 #define TERMINAL_MAX_ROWS	100U
 
-/* How many lines that scrolled off the top of the screen the terminal keeps to scroll back to. */
+/*
+ * The scrollback holds this many lines that scrolled off the top of the
+ * screen at the greatest width, more on a narrower grid (its cells are
+ * packed at the grid's width), and at most TERMINAL_HISTORY_ROWS.
+ */
 #define TERMINAL_HISTORY	1000U
+#define TERMINAL_HISTORY_ROWS	8000U
+
+/* How a row goes on in the next one (terminal_screen_line_wrap). */
+#define TERMINAL_WRAP_NONE	0	/* it does not: a line break, or nothing, follows */
+#define TERMINAL_WRAP_FULL	1	/* its last cell was written and the text went on */
+#define TERMINAL_WRAP_SHORT	2	/* a wide character did not fit in its last cell, which is no text */
 
 /* How many numeric parameters one control sequence keeps. */
 #define TERMINAL_PARAMETERS	16
@@ -143,11 +153,19 @@ struct terminal_connection;
 #define TERMINAL_PICTURE_TOUCH_UP	10U
 #define TERMINAL_PICTURE_TOUCH_CANCEL	11U
 
-/* The kinds of pointer events the main loop takes: the left button pressed or released, a motion. */
+/*
+ * The kinds of pointer events the main loop takes: the left button pressed or
+ * released, a motion, the middle button's press, the second press of a finger's
+ * long press (a double click held, whose drag grows by words), and the left
+ * button given up for the context menu (its hold ends and what is selected
+ * stays).
+ */
 #define TERMINAL_POINTER_PRESS		1U
 #define TERMINAL_POINTER_RELEASE	2U
 #define TERMINAL_POINTER_MOTION		3U
 #define TERMINAL_POINTER_MIDDLE		4U
+#define TERMINAL_POINTER_HOLD		5U
+#define TERMINAL_POINTER_LET_GO		6U
 
 /* What the titlebar asks of the tabs (tabs.c): none, a new tab, one chosen, one to close. */
 #define TERMINAL_TAB_NONE	0U
@@ -295,14 +313,48 @@ struct terminal_cell {
 	uint16_t marks;
 };
 
+/*
+ * A cell the caller follows through a change of the grid's size: the
+ * column and the line, numbered as the screen's lines are.
+ */
+struct terminal_place {
+	unsigned column;
+	unsigned long line;
+
+	/* Set when the cell's text is no longer kept. */
+	int gone;
+};
+
 /* A cell stays 16 bytes, as the grids and the scrollback hold very many: a larger one does not compile. */
 typedef char terminal_cell_size_check[sizeof(struct terminal_cell) == 16U ? 1 : -1];
 
 /*
+ * What the main screen has to itself while a program has the alternate one:
+ * its cells (as many as the grid has, row after row), its cursor, the place
+ * ESC 7 saved and the colours of new characters.
+ */
+struct terminal_aside {
+	struct terminal_cell cells[TERMINAL_MAX_COLUMNS * TERMINAL_MAX_ROWS];
+	unsigned cursor_column;
+	unsigned cursor_row;
+	unsigned saved_column;
+	unsigned saved_row;
+	int wrap_pending;
+	uint32_t foreground;
+	uint32_t background;
+	int inverse;
+	int bold;
+
+	/* How each row goes on in the next. */
+	uint8_t row_wraps[TERMINAL_MAX_ROWS];
+};
+
+/*
  * The character grid and the state of the byte stream that fills it.
  *
- * One lives for the terminal's whole run; a resize keeps the cells that
- * still fit.
+ * One lives for the terminal's whole run; a change of the width lays the
+ * rows that go on in the next one out again, and the rows the screen has
+ * no room for go to the scrollback.
  */
 struct terminal_screen {
 	/* The grid's size in cells and its cells, row after row. */
@@ -327,6 +379,14 @@ struct terminal_screen {
 
 	/* Whether the cursor is shown (DECTCEM, CSI ? 25 h / l). */
 	int cursor_visible;
+
+	/*
+	 * Whether a program has the alternate screen (CSI ? 1049, ? 47, ? 1047),
+	 * whose rows are never kept in the scrollback, and, while it does, the
+	 * main screen that it left: it comes back when the program leaves.
+	 */
+	int alternate;
+	struct terminal_aside aside;
 
 	/*
 	 * The keys' modes the program set: the cursor keys send ESC O, not
@@ -393,9 +453,9 @@ struct terminal_screen {
 
 	/*
 	 * The scrollback: the lines that scrolled off the top of
-	 * the whole screen, a ring of TERMINAL_HISTORY lines of
-	 * TERMINAL_MAX_COLUMNS cells each, where the oldest line is in the
-	 * ring and how many are kept.  scrolled counts every line that ever
+	 * the whole screen, a ring of lines of as many cells as the grid is
+	 * wide (TERMINAL_HISTORY, TERMINAL_HISTORY_ROWS), where the oldest
+	 * line is in the ring and how many are kept.  scrolled counts every line that ever
 	 * scrolled off, so the screen's row r is line scrolled + r and the
 	 * oldest line kept is line scrolled - history_count.  view is how many
 	 * lines back from the live screen the window shows (0: the live
@@ -406,6 +466,9 @@ struct terminal_screen {
 	 * the keys set it back to 0.
 	 */
 	struct terminal_cell history[TERMINAL_HISTORY * TERMINAL_MAX_COLUMNS];
+	/* How each row of the screen, and each line of the scrollback in its slot of the ring, goes on in the next. */
+	uint8_t row_wraps[TERMINAL_MAX_ROWS];
+	uint8_t history_wraps[TERMINAL_HISTORY_ROWS];
 	unsigned history_first;
 	unsigned history_count;
 	unsigned long scrolled;
@@ -761,6 +824,9 @@ struct terminal_window {
 	int32_t preedit_end;
 	int preedit_changed;
 
+	/* The user's language changed; the main loop draws the bars over the grid in the new words. */
+	int language_changed;
+
 	/*
 	 * Whether the keys type kana (kl_window_text_mode, read once a round):
 	 * the cursor is then a blue block over the next character.
@@ -809,8 +875,11 @@ struct terminal_window {
 	 * next older match, -1 to the next newer, 0 none).  The main loop
 	 * answers with the match it found (search_found; its line, its first
 	 * column and how many cells it covers), which the drawing marks.
+	 * search_kept is set while the bar shows the text of the search before,
+	 * selected: what is typed takes its place.
 	 */
 	int search_open;
+	int search_kept;
 	char search_query[TERMINAL_SEARCH_BYTES];
 	size_t search_length;
 	int search_edited;
@@ -819,6 +888,18 @@ struct terminal_window {
 	unsigned long search_line;
 	unsigned search_column;
 	unsigned search_cells;
+
+	/*
+	 * The question before closing a tab or the window while a program runs
+	 * in it (run.c): whether its bar is shown (the keys then answer it
+	 * instead of going to the shell), whether the answer was to close, and
+	 * what is to close: the whole window, or the tab of the ID (which is
+	 * also the tab the bar is shown on).
+	 */
+	int close_open;
+	int close_answer;
+	int close_whole;
+	uint32_t close_tab;
 
 	/*
 	 * The tabs in the titlebar (tabs.c): the tabs and the active one as
@@ -920,6 +1001,8 @@ size_t terminal_primary_receive(struct terminal_window *window, char *text, size
 void terminal_screen_init(struct terminal_screen *screen, unsigned columns, unsigned rows);
 void terminal_screen_set_ambiguous_wide(struct terminal_screen *screen, int ambiguous_wide);
 void terminal_screen_resize(struct terminal_screen *screen, unsigned columns, unsigned rows);
+void terminal_screen_resize_places(struct terminal_screen *screen, unsigned columns, unsigned rows, struct terminal_place *places, unsigned count);
+int terminal_screen_line_wrap(const struct terminal_screen *screen, unsigned long line);
 void terminal_screen_write(struct terminal_screen *screen, const unsigned char *bytes, size_t length);
 struct terminal_cell *terminal_screen_cell(struct terminal_screen *screen, unsigned column, unsigned row);
 struct terminal_cell *terminal_screen_line_cell(struct terminal_screen *screen, unsigned column, unsigned long line);
@@ -989,6 +1072,8 @@ int terminal_menu_open(struct terminal_window *window, const struct terminal_men
 void terminal_menu_refresh(struct terminal_window *window, const struct terminal_menu_state *state);
 uint32_t terminal_menu_take(struct terminal_window *window);
 void terminal_menu_chosen(struct terminal_window *window, const struct kl_window_event *event);
+void terminal_menu_context(struct terminal_window *window, int x, int y);
 void terminal_menu_close(struct terminal_window *window);
+void terminal_menu_language(struct terminal_window *window);
 
 #endif

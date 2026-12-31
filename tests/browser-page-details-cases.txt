@@ -1,0 +1,983 @@
+# The pages of browser-page-details-host-test.sh: "@@ name", the page's HTML, then the lines it logs, each after "= ".
+#
+@@ flex-wrap-minimum
+<style>.w{display:flex;flex-wrap:wrap}.w>*{height:10px}i{display:block;height:10px;width:60px}</style>
+<div class=w style="width:100px"><div id=a style="flex:0 1 10px"><i></i></div><div id=b style="flex:1 1 0"><i></i></div></div>
+<div class=w style="width:200px"><div style="flex:1"><i></i></div><div style="flex:1"><i></i></div><div id=e style="flex:1"><i></i></div><div id=f style="flex:1"><i></i></div></div>
+<div class=w style="width:100px"><div style="flex:1;min-width:0"><i></i></div><div id=h style="flex:1;overflow:hidden"><i></i></div></div>
+<script>t(box('a'), box('b')); t(box('e').split(',')[1], box('f')); t(box('h'))</script>
+= 0,0,60,10 0,10,100,10
+= 20 0,30,200,10
+= 50,40,50,10
+@@ overflow-clip-floats
+<div id=a style="overflow:clip"><div style="float:left;width:5px;height:50px"></div></div>
+<div id=b style="overflow:clip visible"><div style="float:left;width:5px;height:50px"></div></div>
+<div id=c style="overflow:clip hidden"><div style="float:left;width:5px;height:50px"></div></div>
+<script>t($('a').offsetHeight, $('b').offsetHeight, $('c').offsetHeight)</script>
+= 0 0 50
+@@ sticky-translate
+<div style="height:100px;overflow:auto" id=s><div style="height:50px"></div><div id=a style="position:sticky;top:0;height:10px;transform:translate(0,30px)"></div><div style="height:500px"></div></div>
+<div id=b style="position:sticky;top:5px;height:10px;transform:translate(10px,-50%)"></div><div style="height:5000px"></div>
+<script>t(box('a').split(',')[1]); $('s').scrollTop = 100; t(box('a').split(',')[1]); t(box('b').slice(0, 5)); scrollTo(0, 300); t(box('b').slice(0, 4))</script>
+= 80
+= 30
+= 10,95
+= 10,0
+@@ sizes-in-shadow
+<div id=h></div><script>var r = $('h').attachShadow({mode: 'open'}); r.innerHTML = '<img style="width:30px;height:20px"><svg><text>abc</text></svg>';
+t(r.querySelector('img').width, r.querySelector('img').height, r.querySelector('text').getComputedTextLength() > 5)</script>
+= 30 20 true
+@@ storage-arguments
+<script>function m(f) { try { f(); return 'ok'; } catch (e) { return e.name + ': ' + e.message; } }
+t(m(function () { localStorage.setItem('a'); })); t(m(function () { sessionStorage.getItem(); }));
+t(why(function () { localStorage.removeItem(); }), why(function () { localStorage.key(); }), why(function () { localStorage.setItem('b', 1); return localStorage.b; }))</script>
+= TypeError: Failed to execute 'setItem' on 'Storage': 2 arguments required, but only 1 present.
+= TypeError: Failed to execute 'getItem' on 'Storage': 1 argument required, but only 0 present.
+= TypeError TypeError 1
+@@ popover-focus-back
+<button id=b>x</button><button id=o>o</button><div popover id=p><button id=q autofocus>x</button><div popover id=n><button id=m autofocus>y</button></div></div>
+<script>function a() { t(document.activeElement.id); }
+$('b').focus(); $('p').showPopover(); a(); $('p').hidePopover(); a();
+$('p').showPopover(); $('n').showPopover(); a(); $('p').hidePopover(); a();
+$('p').showPopover(); $('o').focus(); $('p').hidePopover(); a()</script>
+= q
+= b
+= m
+= b
+= o
+@@ style-null
+<p id=a style="color:red">x<script>var s = $('a').style; s.setProperty('color', null); t('1', s.cssText); s.setProperty('color', 'red', null); t('2', s.cssText);
+s.setProperty('color', 'blue', 'IMPORTANT'); t('3', s.cssText); t(why(function () { s.setProperty('color'); }), s.cssText)</script>
+= 1
+= 2 color: red;
+= 3 color: blue !important;
+= TypeError color: blue !important;
+@@ title-records
+<title>a</title><script>var o = new MutationObserver(function (r) { t(r.map(function (x) { return x.target.nodeName + '+' + x.addedNodes.length + '-' + x.removedNodes.length; })); });
+o.observe(document, {subtree: true, childList: true}); document.title = 'b'; t(document.title); document.title = ''; t($('x') === null, document.querySelector('title').childNodes.length); document.title = 'c'; o.takeRecords().forEach(function (x) { t(x.target.nodeName, x.addedNodes.length, x.removedNodes.length); }); o.disconnect()</script>
+= b
+= true 0
+= TITLE 1 1
+= TITLE 0 1
+= TITLE 1 0
+@@ svg-pointer-none
+<svg width=300 height=100 style="display:block"><rect id=b width=300 height=50 /><rect width=50 height=50 pointer-events=none /><g style="pointer-events:none"><circle cx=80 cy=20 r=10 /><rect id=u x=100 width=20 height=20 pointer-events=auto /></g><text x=150 y=20 style="pointer-events:none">abc</text><text id=w x=200 y=20>abc</text><g clip-path="url(#c)"><rect id=z y=60 width=50 height=20 /></g><clipPath id=c pointer-events=none><rect y=60 width=50 height=20 /></clipPath></svg>
+<script>function h(x, y) { return document.elementFromPoint(x, y).id; } t(h(10, 10), h(80, 20), h(110, 10), h(160, 15), h(210, 15), h(10, 70))</script>
+= b b u b w z
+@@ steps-positions
+<script>t(['steps(1,jump-none)', 'steps(2,jump-none)', 'steps(2,foo)', 'steps(2,end)', 'steps(2, jump-end)', 'steps(1)', 'steps(3,start)'].map(function (x) { return +CSS.supports('transition-timing-function', x); }))</script>
+= 0,1,0,1,1,1,1
+@@ xhr-sync-type
+<script>var x = new XMLHttpRequest, y = new XMLHttpRequest; x.open('GET', 'a', false); t(why(function () { x.responseType = 'json'; }));
+y.responseType = 'json'; t(why(function () { y.open('GET', 'a', false); }), why(function () { y.open('GET', 'a'); y.responseType = 'text'; return y.responseType; }))</script>
+= InvalidAccessError
+= InvalidAccessError text
+@@ xhr-events-trusted
+<script>var x = new XMLHttpRequest; x.onload = function (e) { t(e.type, e.isTrusted); }; x.open('GET', 'data:text/plain,a'); x.send()</script>
+= load true
+@@ events-trusted
+<div popover id=p>x</div><p id=a>x<script>$('p').addEventListener('beforetoggle', function (e) { t(e.type, e.isTrusted); }); $('p').showPopover();
+var m = new MessageChannel; m.port1.onmessage = function (e) { t(e.type, e.isTrusted); var n = $('a').animate({width: ['1px', '2px']}, 10); n.onfinish = function (e) { t(e.type, e.isTrusted); }; }; m.port2.postMessage(1)</script>
+= beforetoggle true
+= message true
+= finish true
+@@ image-stays-while-loading http
+<div style="font-size:0"><img id=a src="a.svg"></div><div id=b>x</div>
+<script>function s() { t($('a').complete, $('a').width, box('b').split(',')[1]); }
+function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+onload = async function () { s(); $('a').src = 'b.svg?delay=300'; s(); await wait(100); s(); await wait(400); s();
+$('a').removeAttribute('src'); await wait(20); s(); $('a').src = 'a.svg?delay=100'; await wait(30); s() }</script>
+%% a.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"/>
+%% b.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="40" height="60"/>
+= true 20 20
+= false 20 20
+= false 20 20
+= true 40 60
+= true 0 0
+= false 0 0
+@@ design-mode
+<iframe id=f></iframe><script>var d = $('f').contentDocument; d.designMode = 'on'; d.body.innerHTML = 'abc'; $('f').contentWindow.focus(); d.getSelection().collapse(d.body, 0);
+t(d.execCommand('insertText', false, 'z'), d.body.innerHTML, d.body.isContentEditable, d.body.contentEditable);
+d.getSelection().selectAllChildren(d.body); t(d.execCommand('bold'), d.body.innerHTML, d.queryCommandState('bold'));
+d.designMode = 'off'; t(d.execCommand('insertText', false, 'n'), d.body.innerHTML, d.body.isContentEditable)</script>
+= true zabc true inherit
+= true <b>zabc</b> true
+= false <b>zabc</b> false
+@@ computed-names
+<p id=a>x<script>var s = getComputedStyle($('a')), n = [].slice.call(s);
+t(['background', 'font', 'gap', 'mask', 'outline', 'place-items'].filter(function (p) { return n.indexOf(p) >= 0 }).join() || 'none', new Set(n).size === n.length, n.indexOf('background-color') >= 0, s.font !== '')</script>
+= none true true true
+@@ computed-background
+<p id=a style="background:red">x<p id=b style="background:linear-gradient(red,blue) 10px 20%/auto 5px no-repeat, none fixed content-box, #0f08">x<p id=c>x<script>
+t(css('a', 'background')); t(css('b', 'background')); t(css('c', 'background')); t(getComputedStyle($('a')).background === css('a', 'background'))</script>
+= rgb(255, 0, 0) none repeat scroll 0% 0% / auto padding-box border-box
+= linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255)) no-repeat scroll 10px 20% / auto 5px padding-box border-box, none repeat fixed 0% 0% / auto content-box content-box, rgba(0, 255, 0, 0.533) none repeat scroll 0% 0% / auto padding-box border-box
+= rgba(0, 0, 0, 0) none repeat scroll 0% 0% / auto padding-box border-box
+= true
+@@ fixed-in-frame http
+<iframe id=f height=100 srcdoc="<div style='height:900px'></div><div id=x style='position:fixed;top:50px;height:10px'>x</div><p id=y>y"></iframe><div style=height:3000px></div><script>onload = function () { var d = $('f').contentDocument;
+$('f').style.marginTop = '1000px'; d.getElementById('x').scrollIntoView(); t(scrollY); d.getElementById('y').scrollIntoView(); t(scrollY > 900) }</script>
+= 0
+= true
+@@ transition-long-list http
+<p id=a style="transition:a1 1s,a2 1s,a3 1s,a4 1s,a5 1s,a6 1s,a7 1s,a8 1s,a9 1s,b1 1s,b2 1s,b3 1s,b4 1s,b5 1s,b6 1s,b7 1s,b8 1s,b9 1s,c1 1s,c2 1s,c3 1s,c4 1s,width 1s;width:10px">x<script>onload = function () { requestAnimationFrame(function () { $('a').offsetWidth; $('a').style.width = '500px';
+t($('a').offsetWidth < 100, document.getAnimations().length) }) }</script>
+= true 1
+@@ supports-font
+<script>['font-tech(color-COLRv1)', 'font-tech(variations)', 'font-tech(color-SVG)', 'font-tech(color-COLRv0, variations)', 'font-tech("variations")', 'font-tech()', 'font-format(woff2)', 'font-format("woff2")', 'font-format(svg)', 'font-format()', 'font-format(a b)', 'not font-format(svg)', 'font-format(woff2) and (color:red)'].forEach(function (s) { t(s, CSS.supports(s)) })</script>
+= font-tech(color-COLRv1) true
+= font-tech(variations) true
+= font-tech(color-SVG) false
+= font-tech(color-COLRv0, variations) false
+= font-tech("variations") false
+= font-tech() false
+= font-format(woff2) true
+= font-format("woff2") false
+= font-format(svg) false
+= font-format() false
+= font-format(a b) false
+= not font-format(svg) true
+= font-format(woff2) and (color:red) true
+@@ bidi-override
+<style>div { white-space: pre } .r { unicode-bidi: bidi-override; direction: rtl }</style><div>mail: <span class=r id=a>moc.elpmaxe@ofni</span> or</div><div class=r id=b style="float:left">olleh 12</div><br clear=all><div><p class=r id=c style="margin:0;width:max-content">a<i id=d>b</i>cd</p></div><div dir=rtl>אב <span id=e style="unicode-bidi:embed;direction:ltr">+1 (55) 2</span></div><div>ab <span id=f style="unicode-bidi:embed;direction:rtl">אב 12!</span> cd</div>
+<script>['a', 'b', 'c', 'd', 'e', 'f'].forEach(function (i) { var n = $(i).firstChild, r = document.createRange(), o = []; for (var k = 0; k < n.length; k++) { r.setStart(n, k); r.setEnd(n, k + 1); o.push(r.getBoundingClientRect().x) }
+t(i, o.map(function (x) { return o.filter(function (y) { return y < x }).length }).join(' ')) }); t($('d').getBoundingClientRect().x > 15)</script>
+= a 15 14 13 12 11 10 9 8 7 6 5 4 3 2 1 0
+= b 7 6 5 4 3 2 1 0
+= c 0
+= d 0
+= e 0 1 2 3 4 5 6 7 8
+= f 5 4 3 1 2 0
+= true
+@@ table-rowspan
+<style>table{border-spacing:0}td{padding:0;width:20px;height:10px}</style>
+<table id=a><thead><tr><td rowspan=2>a<td>b</thead><tbody><tr><td id=a1>c<td>d</tbody></table>
+<table id=b><tr><td rowspan=0 id=b0><td><tr><td id=b1><tr><td id=b2></table>
+<table id=c><tr><td><td rowspan=2 id=c0><tr><td colspan=2 id=c1><td id=c2></table>
+<table id=d style="border-collapse:collapse"><tr><td rowspan=70000 id=d0><td><tr><td id=d1></table>
+<script>function at(t,c){t=$(t).getBoundingClientRect();c=$(c).getBoundingClientRect();return [c.left-t.left,c.width,(c.top-t.top)/(c.height||1)].join()}
+t($('a').offsetWidth, at('a','a1').split(',')[0]); t(at('b','b0'), at('b','b1'), at('b','b2'), $('b').offsetHeight==$('b0').offsetHeight);
+t(at('c','c0'), at('c','c1'), at('c','c2'), $('c').offsetWidth); t($('d').offsetHeight==$('d0').offsetHeight, at('d','d1'))</script>
+= 40 0
+= 0,20,0 20,20,1 20,20,2 true
+= 20,20,0 0,40,1 40,20,1 60
+= true 20,20,1
+@@ caption-widens-table
+<table id=a style="width:20px"><caption><div style="width:90px;height:5px"></div></caption><tr><td>a</table>
+<table id=b style="width:20px;table-layout:fixed"><caption><div style="width:90px;height:5px"></div></caption><tr><td>a</table>
+<div style="width:50px"><table id=c><caption><div style="width:90px;height:5px"></div></caption><tr><td>a</table></div>
+<script>t($('a').offsetWidth, $('b').offsetWidth, $('c').offsetWidth)</script>
+= 90 90 90
+@@ smooth-scrolls-together
+<style>div.s{width:100px;height:100px;overflow:auto}div.s>div{height:3000px}</style><div class=s id=a><div></div></div><div class=s id=b><div></div></div>
+<script>onload = function () {
+  $('a').scrollTo({top: 900, behavior: 'smooth'}); $('b').scrollTo({top: 900, behavior: 'smooth'}); t($('a').scrollTop, $('b').scrollTop);
+  setTimeout(function () { t($('a').scrollTop < 900, $('b').scrollTop < 900); }, 60); }</script>
+= 0 0
+= true true
+@@ popover-attribute-changed
+<div id=a popover>a</div><div id=c popover=manual>c</div><script>
+['a', 'c'].forEach(function (x) { $(x).ontoggle = function (e) { t(x, e.oldState, e.newState); }; $(x).onbeforetoggle = function (e) { t(x, 'before', e.newState); }; });
+$('a').showPopover(); $('a').removeAttribute('popover'); t($('a').matches(':popover-open'));
+$('c').showPopover(); $('c').popover = 'manual'; t($('c').matches(':popover-open')); $('c').popover = 'auto'; t($('c').matches(':popover-open'));</script>
+= a before open
+= a before closed
+= false
+= c before open
+= true
+= c before closed
+= false
+= a closed closed
+= c closed closed
+@@ filter-many-functions
+<div id=a style="filter:brightness(1) contrast(1) saturate(1) invert(0) opacity(1) sepia(0) blur(1px) grayscale(0) brightness(2) contrast(3)">x</div>
+<script>t(css('a', 'filter'))</script>
+= brightness(1) contrast(1) saturate(1) invert(0) opacity(1) sepia(0) blur(1px) grayscale(0) brightness(2) contrast(3)
+@@ card-flip
+<style>.s{position:relative;width:100px;height:30px;perspective:600px}.c{width:100%;height:100%;position:relative;transform-style:preserve-3d}.f{position:absolute;inset:0;backface-visibility:hidden}.b{transform:rotateY(180deg)}</style><div class=s><div class=c id=c0 style=""><div class=f id=f0 style="">f</div><div class="f b" id=b0 style="">b</div></div></div><div class=s><div class=c id=c1 style="transform:rotateY(180deg)"><div class=f id=f1 style="">f</div><div class="f b" id=b1 style="">b</div></div></div><div class=s><div class=c id=c2 style="transform:rotateY(60deg)"><div class=f id=f2 style="">f</div><div class="f b" id=b2 style="">b</div></div></div><div class=s><div class=c id=c3 style="transform:rotateY(120deg)"><div class=f id=f3 style="">f</div><div class="f b" id=b3 style="">b</div></div></div><div class=s><div class=c id=c4 style="transform:rotateY(180deg);transform-style:flat"><div class=f id=f4 style="">f</div><div class="f b" id=b4 style="">b</div></div></div><div class=s><div class=c id=c5 style="transform:rotateX(180deg)"><div class=f id=f5 style="">f</div><div class="f b" id=b5 style="transform:rotateX(180deg)">b</div></div></div><div class=s><div class=c id=c6 style="transform:scaleX(-1)"><div class=f id=f6 style="">f</div><div class="f b" id=b6 style="">b</div></div></div><div class=s><div class=c id=c7 style="rotate:y 180deg"><div class=f id=f7 style="">f</div><div class="f b" id=b7 style="">b</div></div></div><div class=s><div class=c id=c8 style=""><div class=f id=f8 style="transform:scaleX(-1)">f</div><div class="f b" id=b8 style="transform:scaleX(-1) rotateY(180deg)">b</div></div></div><div class=s><div class=c id=c9 style="transform:rotateY(360deg)"><div class=f id=f9 style="">f</div><div class="f b" id=b9 style="">b</div></div></div><div class=s><div class=c id=c10 style="transform:rotateY(180deg)"><div class=f id=f10 style="">f</div><div class="f b" id=b10 style=""><i id=i style=position:relative>z</i></div></div></div><div class=s><div class=c id=c11 style=""><div class=f id=f11 style="">f</div><div class="f b" id=b11 style="transform:matrix3d(-1,0,0,0,0,1,0,0,0,0,-1,0,0,0,0,1)">b</div></div></div><div class=s><div class=c id=c12 style="transform:rotateY(180deg);opacity:.5"><div class=f id=f12 style="">f</div><div class="f b" id=b12 style="">b</div></div></div><div class=s><div class=c id=c13 style="transform:rotateY(180deg);overflow:hidden"><div class=f id=f13 style="">f</div><div class="f b" id=b13 style="">b</div></div></div><script>function at(i) { var r = $('c' + i).parentNode.getBoundingClientRect(), e = document.elementFromPoint(50, r.y + 15); return e ? e.id || e.className : 'none' }
+var o = []; for (var i = 0; i < 14; i++) o.push(at(i)); t(o.join(' '));
+t(document.elementFromPoint(3, $('i').parentNode.parentNode.parentNode.getBoundingClientRect().y + 8).id); t(css('f0', 'backface-visibility'), css('c0', 'transform-style'), css('c4', 'transform-style'), css('c0', 'backface-visibility'), css('i', 'backface-visibility'));
+$('c0').style.transform = 'rotateY(180deg)'; t(at(0)); $('c0').style.transform = 'rotateY(10deg)'; t(at(0)); $('f0').style.backfaceVisibility = 'visible'; $('c0').style.transform = 'rotateY(180deg)'; $('b0').style.display = 'none'; t(at(0));
+['hidden', 'visible', 'inherit', 'none'].forEach(function (v) { t(v, CSS.supports('backface-visibility', v), CSS.supports('-webkit-backface-visibility', v)) }); ['flat', 'preserve-3d', 'none'].forEach(function (v) { t(v, CSS.supports('transform-style', v), CSS.supports('-webkit-transform-style', v)) })</script>
+= f0 b1 f2 b3 f4 b5 f6 b7 f8 f9 b10 f11 f12 f13
+= i
+= hidden preserve-3d flat visible visible
+= b0
+= f0
+= f0
+= hidden true true
+= visible true true
+= inherit true true
+= none false false
+= flat true true
+= preserve-3d true true
+= none false false
+@@ preserve-3d-contains
+<div style="transform-style:preserve-3d;margin:20px;height:5px;width:50px"><div id=c style="position:fixed;top:0;left:0">x</div></div><div style="transform-style:flat;margin:20px;height:5px"><div id=d style="position:fixed;top:0;left:0">x</div></div><div style="backface-visibility:hidden;margin:20px;height:5px"><div id=e style="position:fixed;top:0;left:0">x</div></div><script>t(['c','d','e'].map(function(i){var r=$(i).getBoundingClientRect();return r.x+','+r.y}).join(' '))</script>
+= 20,20 0,0 0,0
+@@ easing-linear-parse
+<p id=a>x<script>["linear(0, 1)","linear(0, 0.5 20%, 1)","linear(0,.25 25% 75%,1)","linear(0 50%, 1 20%, 2)","linear(0, 0.2, 0.4, 1)","linear(50% 0.5, 1)","linear(-0.5, 1.5)","linear(calc(1/2), 1 calc(10% + 20%), 2)","LINEAR(0, 1)","linear(0 -20%, 1 120%)","linear(0,0.1 10% 5%,1)","linear(0.00012345,1)","linear(0 0%, 0 0%, 1)",
+"linear()","linear(0)","linear(0 0%)","linear(0, 1,)","linear(0 10% 20% 30%, 1)","linear(0 10px, 1)","linear(0 1)","linear(,0,1)","linear(0 0, 1)"].forEach(function (e) { var s = $('a').style; s.transition = s.animation = ''; s.transitionTimingFunction = e; var x = s.transitionTimingFunction; s.animation = 'k 1s ' + e + ' 2s'; s.transition = 'width 1s ' + e + ', height 2s ease-in';
+t(e + ' => ' + x + '; ' + css('a', 'animation-timing-function') + '; ' + css('a', 'transition-timing-function') + '; ' + CSS.supports('animation-timing-function', e)) })</script>
+= linear(0, 1) => linear(0 0%, 1 100%); linear(0 0%, 1 100%); linear(0 0%, 1 100%), ease-in; true
+= linear(0, 0.5 20%, 1) => linear(0 0%, 0.5 20%, 1 100%); linear(0 0%, 0.5 20%, 1 100%); linear(0 0%, 0.5 20%, 1 100%), ease-in; true
+= linear(0,.25 25% 75%,1) => linear(0 0%, 0.25 25%, 0.25 75%, 1 100%); linear(0 0%, 0.25 25%, 0.25 75%, 1 100%); linear(0 0%, 0.25 25%, 0.25 75%, 1 100%), ease-in; true
+= linear(0 50%, 1 20%, 2) => linear(0 50%, 1 50%, 2 100%); linear(0 50%, 1 50%, 2 100%); linear(0 50%, 1 50%, 2 100%), ease-in; true
+= linear(0, 0.2, 0.4, 1) => linear(0 0%, 0.2 33.3333%, 0.4 66.6667%, 1 100%); linear(0 0%, 0.2 33.3333%, 0.4 66.6667%, 1 100%); linear(0 0%, 0.2 33.3333%, 0.4 66.6667%, 1 100%), ease-in; true
+= linear(50% 0.5, 1) => linear(0.5 50%, 1 100%); linear(0.5 50%, 1 100%); linear(0.5 50%, 1 100%), ease-in; true
+= linear(-0.5, 1.5) => linear(-0.5 0%, 1.5 100%); linear(-0.5 0%, 1.5 100%); linear(-0.5 0%, 1.5 100%), ease-in; true
+= linear(calc(1/2), 1 calc(10% + 20%), 2) => linear(0.5 0%, 1 30%, 2 100%); linear(0.5 0%, 1 30%, 2 100%); linear(0.5 0%, 1 30%, 2 100%), ease-in; true
+= LINEAR(0, 1) => linear(0 0%, 1 100%); linear(0 0%, 1 100%); linear(0 0%, 1 100%), ease-in; true
+= linear(0 -20%, 1 120%) => linear(0 -20%, 1 120%); linear(0 -20%, 1 120%); linear(0 -20%, 1 120%), ease-in; true
+= linear(0,0.1 10% 5%,1) => linear(0 0%, 0.1 10%, 0.1 10%, 1 100%); linear(0 0%, 0.1 10%, 0.1 10%, 1 100%); linear(0 0%, 0.1 10%, 0.1 10%, 1 100%), ease-in; true
+= linear(0.00012345,1) => linear(0.00012345 0%, 1 100%); linear(0.00012345 0%, 1 100%); linear(0.00012345 0%, 1 100%), ease-in; true
+= linear(0 0%, 0 0%, 1) => linear(0 0%, 0 0%, 1 100%); linear(0 0%, 0 0%, 1 100%); linear(0 0%, 0 0%, 1 100%), ease-in; true
+= linear() => ; ease; ease; false
+= linear(0) => ; ease; ease; false
+= linear(0 0%) => ; ease; ease; false
+= linear(0, 1,) => ; ease; ease; false
+= linear(0 10% 20% 30%, 1) => ; ease; ease; false
+= linear(0 10px, 1) => ; ease; ease; false
+= linear(0 1) => ; ease; ease; false
+= linear(,0,1) => ; ease; ease; false
+= linear(0 0, 1) => ; ease; ease; false
+@@ easing-linear-animate
+<p id=a style="width:0">x<script>function v(e, k) { t(e, k ? 'frame' : 'effect', [0, 10, 25, 50, 75, 90, 100].map(function (p) { return why(function () { var a = $('a').animate(k ? [{ width: '0px', easing: e }, { width: '1000px' }] : { width: ['0px', '1000px'] }, { duration: 1000, fill: 'both', easing: k ? 'linear' : e }); a.pause(); a.currentTime = p * 10; var w = css('a', 'width'); a.cancel(); return w }) }).join(' ')) }
+["linear(0,0.8 50%,1)","linear(0,.25 25% 75%,1)","linear(0 50%, 1 20%, 2)","linear(0 10%, 1 90%)","linear(0, 0.2, 0.4, 1)","linear(0.5, 1)","linear(0, 1 50%, 0 50%, 1)","linear(0)","linear()","linear(0 1)"].forEach(function (e) { v(e, 0); v(e, 1) });
+var a = $('a').animate({ width: ['0px', '1px'] }, { duration: 1000, easing: 'linear(0, .5 20%, 1)' }); t(a.effect.getTiming().easing); t(a.effect.getComputedTiming().easing); a.effect.updateTiming({ easing: 'linear(0,1)' }); t(a.effect.getTiming().easing);
+a = $('a').animate([{ width: '0px', easing: 'linear(0, .5 20%, 1)' }, { width: '1px' }], 10); t(a.effect.getKeyframes()[0].easing); t(why(function () { new KeyframeEffect($('a'), [{ width: '0px', easing: 'linear(0 1)' }], 10); return 'ok' }))</script>
+= linear(0,0.8 50%,1) effect 0px 160px 400px 800px 900px 960px 1000px
+= linear(0,0.8 50%,1) frame 0px 160px 400px 800px 900px 960px 1000px
+= linear(0,.25 25% 75%,1) effect 0px 100px 250px 250px 250px 700px 1000px
+= linear(0,.25 25% 75%,1) frame 0px 100px 250px 250px 250px 700px 1000px
+= linear(0 50%, 1 20%, 2) effect 1000px 1000px 1000px 1000px 1500px 1800px 2000px
+= linear(0 50%, 1 20%, 2) frame 1000px 1000px 1000px 1000px 1500px 1800px 2000px
+= linear(0 10%, 1 90%) effect 0px 0px 187.5px 500px 812.5px 1000px 1125px
+= linear(0 10%, 1 90%) frame 0px 0px 187.5px 500px 812.5px 1000px 1125px
+= linear(0, 0.2, 0.4, 1) effect 0px 60px 150px 300px 550px 820px 1000px
+= linear(0, 0.2, 0.4, 1) frame 0px 60px 150px 300px 550px 820px 1000px
+= linear(0.5, 1) effect 500px 550px 625px 750px 875px 950px 1000px
+= linear(0.5, 1) frame 500px 550px 625px 750px 875px 950px 1000px
+= linear(0, 1 50%, 0 50%, 1) effect 0px 200px 500px 0px 500px 800px 1000px
+= linear(0, 1 50%, 0 50%, 1) frame 0px 200px 500px 0px 500px 800px 1000px
+= linear(0) effect TypeError TypeError TypeError TypeError TypeError TypeError TypeError
+= linear(0) frame TypeError TypeError TypeError TypeError TypeError TypeError TypeError
+= linear() effect TypeError TypeError TypeError TypeError TypeError TypeError TypeError
+= linear() frame TypeError TypeError TypeError TypeError TypeError TypeError TypeError
+= linear(0 1) effect TypeError TypeError TypeError TypeError TypeError TypeError TypeError
+= linear(0 1) frame TypeError TypeError TypeError TypeError TypeError TypeError TypeError
+= linear(0 0%, 0.5 20%, 1 100%)
+= linear(0 0%, 0.5 20%, 1 100%)
+= linear(0 0%, 1 100%)
+= linear(0 0%, 0.5 20%, 1 100%)
+= TypeError
+@@ easing-linear-css http
+<style>@keyframes k{from{width:0;animation-timing-function:linear(0,0.8 50%,1)}to{width:1000px}}@keyframes m{from{width:0}to{width:1000px}}#a{animation:k 1s paused -.25s both}#b{animation:m 1s linear(0,0.8 50%,1) paused -.25s both}#c{transition:height 1s linear(0,0.8 50%,1);height:0}#d{transition:margin-left 1s linear(0,1.2 50%,1);margin-left:0}</style><p id=a>x<p id=b>x<p id=c>x<p id=d>x<script>t(css('a', 'width'), css('b', 'width'));
+onload = function () { requestAnimationFrame(function () { $('c').offsetWidth; $('c').style.height = '1000px'; $('d').style.marginLeft = '1000px'; var l = document.getAnimations().filter(function (a) { return a.transitionProperty });
+l.forEach(function (a) { a.pause(); a.currentTime = a.transitionProperty == 'height' ? 250 : 500 }); t(css('c', 'height'), css('d', 'margin-left')); l.forEach(function (a) { t(a.transitionProperty, a.effect.getTiming().easing) }) }) }</script>
+= 400px 400px
+= 400px 1200px
+= height linear(0 0%, 0.8 50%, 1 100%)
+= margin-left linear(0 0%, 1.2 50%, 1 100%)
+@@ easing-linear-long
+<p id=a>x<script>var pts = []; for (var i = 0; i <= 120; i++) pts.push((i / 120 * i / 120).toFixed(4)); var e = 'linear(' + pts.join(', ') + ')'; $('a').style.transition = 'width 1s ' + e; var c = css('a', 'transition-timing-function'); t(c.length, c.slice(0, 60), c.slice(-40));
+$('a').style.cssText = 'width:0'; var a = $('a').animate({ width: ['0px', '1000px'] }, { duration: 1000, easing: e }); a.pause(); a.currentTime = 750; t(css('a', 'width'))</script>
+= 1868 linear(0 0%, 0.0001 0.833333%, 0.0003 1.66667%, 0.0006 2.5%, .9669 98.3333%, 0.9834 99.1667%, 1 100%)
+= 562.5px
+@@ waapi-rate-state
+<div id=a style="width:10px;height:10px"></div><script>
+function E(f){try{return f()}catch(e){return e.name}}
+var K={width:['0px','100px']},w=function(){return Math.round(parseFloat(getComputedStyle(a).width))},n;
+function mk(o){if(n)n.cancel();o=o||{};o.duration=o.duration||1000;n=a.animate(K,o);n.pause();return n}
+mk();t('init',n.playbackRate,E(function(){n.playbackRate=2;return n.playbackRate}),n.currentTime,n.playState);
+n.currentTime=250;n.playbackRate=-1;t('neg keeps time',n.currentTime,w());
+mk();n.currentTime=0;n.reverse();t('rev at 0',n.playbackRate,n.currentTime,n.playState,n.pending);
+mk();n.currentTime=400;n.reverse();t('rev at 400',n.playbackRate,n.currentTime,n.playState);n.pause();t('w',w());
+n.reverse();t('rev twice',n.playbackRate,n.currentTime);
+mk();n.finish();n.reverse();t('rev finished',n.playbackRate,n.currentTime,n.playState,w());n.finish();t('fin back',n.currentTime,n.playState,w());
+mk({iterations:Infinity});t('inf',E(function(){n.reverse();return 'ok'}),n.playbackRate,E(function(){n.playbackRate=-1;n.currentTime=null;n.cancel();n.play();return 'ok'}));
+mk();n.playbackRate=0;t('zero',E(function(){n.finish();return 'ok'}),n.playState);
+mk();n.updatePlaybackRate(3);t('upd',n.playbackRate,n.playState);
+t('nan',E(function(){n.playbackRate='x'}),E(function(){n.updatePlaybackRate(NaN)}),E(function(){n.playbackRate='2';return typeof n.playbackRate}));</script>
+= init 1 2 0 paused
+= neg keeps time 250 25
+= rev at 0 1 1000 running true
+= rev at 400 1 400 running
+= w 40
+= rev twice 1 400
+= rev finished 1 1000 running 10
+= fin back 0 finished 10
+= inf InvalidStateError 1 TypeError
+= zero InvalidStateError paused
+= upd 1 paused
+= nan TypeError TypeError number
+@@ waapi-rate-turn http
+<div id=a style="width:10px;height:10px"></div><script>
+var n=a.animate({width:['0px','100px']},{duration:200,fill:'both'}),L=[],w=function(){return Math.round(parseFloat(getComputedStyle(a).width))};
+n.onfinish=function(){L.push('fin '+n.playbackRate+' '+n.currentTime+' '+w());if(L.length==1)n.reverse();else t(L.join(' | '),n.playState,n.startTime!==null)}</script>
+= fin 1 200 100 | fin -1 0 0 finished true
+@@ waapi-rate-fast
+<div id=a style="width:10px;height:10px"></div><script>
+var n=a.animate({width:['0px','100px']},{duration:1000,fill:'both'}),s;n.playbackRate=4;n.ready.then(function(){s=performance.now()});n.finished.then(function(){var e=performance.now()-s;t(e>180&&e<400,n.currentTime)});
+setTimeout(function(){var c=n.currentTime,x=parseFloat(getComputedStyle(a).width);t(Math.abs(c/10-x)<12)},130)</script>
+= true
+= true 1000
+@@ waapi-rate-values
+<div id=a style="width:10px;height:10px"></div><script>
+var n=a.animate({width:['0px','100px']},{duration:1000,delay:200,endDelay:100,iterations:1.5,direction:'alternate',fill:'both'}),w=function(){return Math.round(parseFloat(getComputedStyle(a).width))};n.pause();n.playbackRate=-1;var o=[];[1800,1700,1500,1200,900,200,100,0].forEach(function(t){n.currentTime=t;o.push(w())});t(o.join());
+n.currentTime=5000;t(n.currentTime,n.playState);n.play();t(n.currentTime);n.currentTime=-50;t(n.playState,n.currentTime);
+n.currentTime=600;n.playbackRate=2;t(n.playState,n.currentTime);
+n.commitStyles();t(a.style.width)</script>
+= 50,50,70,100,70,0,0,0
+= 5000 paused
+= 1800
+= finished -50
+= running 600
+= 40px
+@@ card-turned-through-its-edge
+<style>body{margin:0}#c{position:absolute;left:50px;top:20px;width:100px;height:60px;background:red}#s{position:absolute;left:0;top:0;width:3000px;height:3000px;background:blue;z-index:1}</style>
+<div id=c><p style="margin:0">front <b>text</b></p><i id=s></i></div><script>
+var out=[];
+[0,60,89,89.9,90,91,120,180].forEach(function(deg){$('c').style.transform='rotateY('+deg+'deg)';var r=$('c').getBoundingClientRect();var b=document.elementFromPoint(101,40),d=document.elementFromPoint(400,300);
+t(deg+' '+Math.round(r.left)+' '+Math.round(r.width)+' '+[b,d].map(function(e){return e?e.id||e.tagName:'none'}).join(' '));});
+</script>
+= 0 50 100 s s
+= 60 75 50 s s
+= 89 99 2 s HTML
+= 89.9 100 0 s HTML
+= 90 100 0 HTML HTML
+= 91 99 2 HTML HTML
+= 120 75 50 s HTML
+= 180 50 100 s HTML
+@@ navigation-frame-first-entries
+<iframe id=f></iframe><iframe id=g srcdoc="<script>parent.t('srcdoc',navigation.activation.navigationType,navigation.activation.from,navigation.activation.entry===navigation.currentEntry)</script>"></iframe>
+<script>t(navigation.activation.navigationType,String(navigation.activation.from));var n=$('f').contentWindow.navigation;t(n.entries().length,String(n.currentEntry),String(n.activation),n.canGoBack);</script>
+<iframe id=d src="data:text/html,<script>parent.postMessage(navigation.activation+' '+navigation.entries().length+' '+navigation.currentEntry+' '+(navigation.activation&&navigation.activation.navigationType),'*')</script>"></iframe><script>onmessage=function(e){t('data',e.data)}</script>
+= push null
+= 0 null null false
+= srcdoc replace  true
+= data null 0 null null
+@@ navigation-frame-first-is-replace
+<iframe id=f srcdoc="<a id=a href='#x'>x</a>"></iframe><script>onload=function(){var w=$('f').contentWindow;t(w.navigation.activation.navigationType,w.navigation.entries().length);w.location.reload();$('f').onload=function(){t('reload',$('f').contentWindow.navigation.activation.navigationType)}}</script>
+= replace 1
+= reload reload
+@@ navigation-blank-has-no-entries
+<script>onload=function(){var f=document.createElement('iframe');document.body.append(f);var w=f.contentWindow;t(w.navigation.entries().length,String(w.navigation.currentEntry));w.document.open();w.document.write('<p>x');w.document.close();t(w.navigation.entries().length,String(w.navigation.activation));why(function(){w.navigation.updateCurrentEntry({state:1})});t(why(function(){w.navigation.updateCurrentEntry({state:1})}))}</script>
+= 0 null
+= 0 null
+= InvalidStateError
+@@ performance-navigation-id
+<img src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200'><rect width='200' height='200'/></svg>"><p>text text</p><script>performance.mark('m');performance.measure('q');
+var id=performance.getEntriesByName('m')[0].navigationId;t(id===performance.getEntriesByName('q')[0].navigationId,id>=100,Object.keys(performance.getEntriesByName('q')[0].toJSON()).join());
+t(why(function(){PerformanceEntry.prototype.navigationId}));</script>
+= true true name,entryType,startTime,duration,navigationId
+= TypeError
+@@ replaced-overflow-clips
+<style>.v{overflow:visible}.r{border-radius:50%}img,video,canvas{width:60px;height:40px;object-fit:cover}</style><img id=a src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'><rect width='100' height='100' fill='red'/></svg>"><video id=v></video><canvas id=c width=10 height=10></canvas><iframe id=f></iframe><embed id=e><object id=o></object><br><svg id=s width=10 height=10></svg><img class=v id=w><audio id=u></audio><iframe id=g style="overflow:hidden"></iframe><svg id=y style="overflow:visible"></svg><picture id=p></picture>
+<script>'avcfeoswugyp'.split('').forEach(function(x){t(x,css(x,'overflow'),css(x,'overflow-x'),css(x,'overflow-clip-margin'))})</script>
+= a clip clip content-box
+= v clip clip content-box
+= c clip clip content-box
+= f clip clip content-box
+= e clip clip content-box
+= o clip clip content-box
+= s hidden hidden content-box
+= w visible visible content-box
+= u visible visible 0px
+= g clip clip content-box
+= y visible visible content-box
+= p visible visible 0px
+@@ slider-track-aspect-ratio
+<style>input{-webkit-appearance:none;margin:0;display:block}.a::-webkit-slider-runnable-track{aspect-ratio:2}#b::-webkit-slider-runnable-track{height:10px}#c::-webkit-slider-runnable-track{max-height:30px}#d::-webkit-slider-runnable-track{min-height:90px}#e::-webkit-slider-runnable-track{padding:5px 10px;box-sizing:border-box}#f{width:60px}#g::-webkit-slider-runnable-track{padding:5px 10px}#h::-webkit-slider-runnable-track{margin:0 20px}#i{height:30px}#j{writing-mode:vertical-lr}#k::-webkit-slider-runnable-track{aspect-ratio:auto 4}#l::-webkit-slider-thumb{-webkit-appearance:none;height:80px;width:5px}</style>
+<script>'abcdefghijkl'.split('').forEach(function(x){document.write('<input type=range class=a id='+x+'>')});'abcdefghijkl'.split('').forEach(function(x){t(x,box(x))})</script>
+= a 0,0,129,65
+= b 0,65,129,10
+= c 0,75,129,30
+= d 0,105,129,90
+= e 0,195,129,65
+= f 0,259,60,30
+= g 0,289,129,65
+= h 0,354,129,45
+= i 0,398,129,30
+= j 0,428,258,129
+= k 0,557,129,32
+= l 0,589,129,80
+@@ function-zeros-have-units
+<div id=a></div><script>function s(p,v){var e=$('a');e.style.cssText='';e.style.setProperty(p,v);t(v,'=>',e.style.getPropertyValue(p))}
+s('transform','translate(0)');s('transform','translate3D(0,0,0) perspective(0)');s('transform','translateX(0) rotate(0) skewX(0) rotate3d(0,0,1,0) scale(0) matrix(1,0,0,1,0,0)');s('clip','rect(0,1px,0,0)');s('grid-template-columns','repeat(2, 0)');s('grid-template-columns','repeat(2, minmax(0,1fr)) 0');s('grid-template-columns','fit-content(0)');s('background-image','linear-gradient(red 0,blue)');s('background-image','linear-gradient(0,red 0,rgb(0,0,0) 0)');s('background-image','radial-gradient(0 at 0 0,red,blue)');s('background-image','conic-gradient(at 0 0,red 0,blue 0 0)');s('background-image','repeating-linear-gradient(to left, hsl(0 0% 0%) 0, blue calc(0 * 1px))');s('--x','translate(0)');s('grid-template-columns','[a] 0 [b] minmax(min(0px,1px),0)');s('transition-timing-function','cubic-bezier(0,0,1,1)');s('transform','translate(var(--q),0)')</script>
+= translate(0) => translate(0px)
+= translate3D(0,0,0) perspective(0) => translate3d(0px, 0px, 0px) perspective(0px)
+= translateX(0) rotate(0) skewX(0) rotate3d(0,0,1,0) scale(0) matrix(1,0,0,1,0,0) => translateX(0px) rotate(0deg) skewX(0deg) rotate3d(0, 0, 1, 0deg) scale(0) matrix(1, 0, 0, 1, 0, 0)
+= rect(0,1px,0,0) => rect(0px, 1px, 0px, 0px)
+= repeat(2, 0) => repeat(2, 0px)
+= repeat(2, minmax(0,1fr)) 0 => repeat(2, minmax(0px, 1fr)) 0px
+= fit-content(0) => fit-content(0px)
+= linear-gradient(red 0,blue) => linear-gradient(red 0px, blue)
+= linear-gradient(0,red 0,rgb(0,0,0) 0) => linear-gradient(0deg, red 0px, rgb(0, 0, 0) 0px)
+= radial-gradient(0 at 0 0,red,blue) => radial-gradient(0px at 0px 0px, red, blue)
+= conic-gradient(at 0 0,red 0,blue 0 0) => conic-gradient(at 0px 0px, red 0deg, blue 0deg, blue 0deg)
+= repeating-linear-gradient(to left, hsl(0 0% 0%) 0, blue calc(0 * 1px)) => repeating-linear-gradient(to left, rgb(0, 0, 0) 0px, blue calc(0px))
+= translate(0) => translate(0)
+= [a] 0 [b] minmax(min(0px,1px),0) => [a] 0px [b] minmax(calc(0px), 0px)
+= cubic-bezier(0,0,1,1) => cubic-bezier(0, 0, 1, 1)
+= translate(var(--q),0) => translate(var(--q),0)
+@@ post-message-origin-schemes
+<script>window.onmessage=function(e){t('got',e.data)};['http://a.test','ws://a.test','wss://a.test/x','ftp://a.test','foo://a.test','data:text/plain,x','about:blank','*','/',' http://a.test:80/x ','ws:'].forEach(function(o,i){t(o,why(function(){window.postMessage(i,o)})||'ok')})</script>
+= http://a.test undefined
+= ws://a.test undefined
+= wss://a.test/x undefined
+= ftp://a.test undefined
+= foo://a.test SyntaxError
+= data:text/plain,x SyntaxError
+= about:blank SyntaxError
+= * undefined
+= / undefined
+=  http://a.test:80/x  undefined
+= ws: SyntaxError
+= got 7
+= got 8
+@@ animation-cancel-event-times
+<style>@keyframes k{from{width:1px}to{width:9px}}#a,#b{animation:k 5s}</style><div id=a></div><div id=b></div><div id=c></div><script>var l=[];function on(n,a){a.oncancel=function(e){l.push([n,e.constructor.name,e.currentTime,typeof e.timelineTime,e.type,e.bubbles].join())}}
+on('removed',$('a').getAnimations()[0]);var b=$('b').getAnimations()[0];on('css',b);var c=$('c').animate({width:['1px','9px']},5000);on('script',c);$('a').remove();b.cancel();c.cancel();setTimeout(function(){t(l.sort().join(' '))},150)</script>
+= css,AnimationPlaybackEvent,,number,cancel,false removed,AnimationPlaybackEvent,,number,cancel,false script,AnimationPlaybackEvent,,number,cancel,false
+@@ animation-finish-event-times
+<style>@keyframes k{from{width:1px}to{width:9px}}#a{animation:k .04s}</style><div id=a></div><div id=c></div><script>var l=[];function on(m,a){a.onfinish=function(e){l.push([m,e.constructor.name,e.currentTime,typeof e.timelineTime].join())}}
+var a=$('a').getAnimations()[0];on('css',a);a.finish();var d=$('c').animate({width:['1px','9px']},5000);on('called',d);d.finish();setTimeout(function(){t(l.sort().join(' '))},150)</script>
+= called,AnimationPlaybackEvent,5000,number css,AnimationPlaybackEvent,40,number
+@@ js-parameter-read-before-it-is-bound
+<script>t(why(function(){(function(a=b,b=1){})()}));t(why(function(){(function(a=a){})()}));t(why(function(){(function(a=1,{x}={x:y},y=2){})()}));t(why(function(){(function(a=typeof b,...b){})()}));t(why(function(){(function(a=b,b){var b})()}));(function({x,y=x}={x:4},[z=y]=[],w=z){t(x,y,z,w)})();(function(a,b=a){t(a,b)})(3);(function(a=()=>b,b=2){t(a())})();(function(a=function(b){return b}(7),b){t(a,typeof b)})();var g=(a=(b=>b)(5),b=a)=>a+b;t(g());(function(a=b,b=1){t(a,b)})(1);(function(a=1,b=a){var a=9;t(a,b)})()</script>
+= ReferenceError
+= ReferenceError
+= ReferenceError
+= ReferenceError
+= ReferenceError
+= 4 4 4 4
+= 3 3
+= 2
+= 7 undefined
+= 10
+= 1 1
+= 9 1
+@@ svg-pointer-values
+<svg width=300 height=120 style="display:block"><rect id=b width=300 height=50 /><rect id=n x=0 width=30 height=30 fill=none pointer-events=all /><rect id=f x=40 width=30 height=30 fill=none style="pointer-events:fill" /><rect id=s x=80 y=5 width=30 height=30 stroke=red stroke-width=10 pointer-events=stroke /><rect id=v x=120 width=30 height=30 fill=none pointer-events=visible /><rect id=o x=160 width=30 height=30 fill=none pointer-events=visiblePainted /></svg>
+<script>function h(x, y) { return document.elementFromPoint(x, y).id; } t(h(10, 10), h(50, 10), h(95, 20), h(80, 20), h(130, 10), h(170, 10)); t(css('n', 'pointerEvents'), css('f', 'pointerEvents'), css('o', 'pointerEvents'), css('b', 'pointerEvents'))</script>
+= n f b s v b
+= all fill visiblepainted auto
+@@ keyframes-past-ends
+<div id=a style="width:0;height:5px"></div><script>
+function at(frames, easing, time, prop) { var a = $('a').animate(frames, { duration: 1000, fill: 'both', easing: easing }); a.pause(); a.currentTime = time; var v = css('a', prop); a.cancel(); return v }
+var over = 'cubic-bezier(0.3,1.8,0.7,1.8)', under = 'cubic-bezier(0.3,-0.8,0.7,-0.8)';
+t(at({ width: ['0px', '1000px'] }, over, 500, 'width'), at({ marginLeft: ['0px', '1000px'] }, under, 500, 'margin-left'), at({ width: ['100px', '1000px'] }, under, 500, 'width'));
+t(at({ opacity: [0, 0.8] }, over, 500, 'opacity'), at({ color: ['rgb(0, 0, 0)', 'rgb(200, 0, 0)'] }, over, 500, 'color'));
+t(at([{ offset: 0, marginLeft: '10px', easing: 'ease' }, { offset: 0, marginLeft: '20px' }, { marginLeft: '1000px' }], under, 500, 'margin-left'), at([{ marginLeft: '0px' }, { offset: 1, marginLeft: '500px', easing: 'ease' }, { offset: 1, marginLeft: '700px' }], over, 500, 'margin-left'));
+t(at([{ width: '0px', easing: 'steps(2, jump-both)' }, { width: '900px' }], 'linear', 1000, 'width'), at([{ width: '0px', easing: 'steps(2, jump-none)' }, { width: '900px' }], 'linear', 1000, 'width'))</script>
+= 1475px -475px 0px
+= 1 rgb(255, 0, 0)
+= 10px 700px
+= 900px 900px
+@@ perspective-rects
+<style>.p{perspective:600px;width:150px;height:90px;margin:20px 0 0 40px}.p>div{width:150px;height:90px}</style>
+<div class=p><div id=a style="transform:rotateY(50deg)"></div></div>
+<div class=p style="perspective-origin:0 0"><div id=b style="transform:rotateX(40deg) translateZ(30px)"></div></div>
+<div class=p style="perspective:200px"><div id=c style="transform:translate(20px,10px) translateZ(100px)"></div></div>
+<div style="margin:20px 0 0 40px;width:150px;height:90px"><div id=d style="width:150px;height:90px;transform:perspective(300px) rotateY(50deg);transform-origin:0 0"></div></div>
+<div class=p><div id=e style="transform:rotateY(50deg)"><p id=f style="margin:0;width:50px;height:20px"></p></div></div>
+<div class=p style="padding:10px;border:5px solid"><div id=g style="transform:rotateY(50deg)"></div></div>
+<div class=p><div><div id=h style="width:150px;height:90px;transform:rotateY(50deg)"></div></div></div>
+<script>['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'].forEach(function (x) { t(x, box(x)); })</script>
+= a 62,15,97,100
+= b 40,121,164,75
+= c 5,215,300,180
+= d 40,350,70,90
+= e 62,455,97,100
+= f 62,455,37,24
+= g 77,580,97,100
+= h 67,710,96,90
+@@ perspective-hit
+<style>body{margin:0}.p{perspective:200px;width:200px;height:200px;margin:50px}.p>div{width:200px;height:200px;transform:rotateY(60deg)}</style>
+<div class=p><div id=a></div></div>
+<script>function at(x, y) { var e = document.elementFromPoint(x, y); return e ? e.id || e.tagName : null; }
+t(box('a')); [[110, 60], [110, 20], [60, 60], [175, 60], [175, 90], [180, 150], [95, 150], [70, 150]].forEach(function (p) { t(p, at(p[0], p[1])); })</script>
+= 62,-26,123,353
+= 110,60 a
+= 110,20 a
+= 60,60 DIV
+= 175,60 DIV
+= 175,90 a
+= 180,150 a
+= 95,150 a
+= 70,150 a
+@@ perspective-none-changes-nothing
+<style>.p{width:150px;height:90px}.p>div{width:150px;height:90px}</style>
+<div class=p><div id=a style="transform:translateZ(100px)"></div></div><div class=p style="perspective:600px"><div id=b style="transform:rotate(30deg)"></div></div>
+<div class=p style="perspective:600px"><div id=c></div></div><div class=p style="perspective:0"><div id=d style="transform:rotateY(30deg)"></div></div>
+<script>['a', 'b', 'c', 'd'].forEach(function (x) { t(x, box(x)); })</script>
+= a 0,0,150,90
+= b -12,59,175,153
+= c 0,180,150,90
+= d 77,314,0,2
+@@ perspective-origin-changed-with-a-transform
+<style>.p{perspective:200px;width:200px;height:200px;transform:rotate(0deg)}.p>div{width:200px;height:200px;transform:rotateY(60deg)}</style>
+<div class=p id=p><div id=a></div></div>
+<script>t(box('a')); $('p').style.cssText = 'transform:rotate(0.001deg);perspective-origin:0 0'; t(box('a'));</script>
+= 12,-76,123,353
+= 88,0,16,353
+@@ contents-element-animation-events
+<style>#a,#c,#d{display:contents}#a{animation:k .05s}#c{animation:k .05s,j .05s}#d>b{animation:j .05s}@keyframes k{from{color:red}to{color:blue}}@keyframes j{from{top:0}to{top:1px}}</style><div id=a>x<i>y</i>z<p>p</p>q</div><div id=c><div id=d><b id=e>x</b></div><u>k</u></div><script>var l=[];['animationstart','animationend'].forEach(function(n){document.addEventListener(n,function(e){l.push(n+':'+e.target.id+':'+e.animationName)})});onload=function(){t($('a').getAnimations().length,$('c').getAnimations().length);setTimeout(function(){l=l.filter(function(x){return x[9]==='s'});t(l.sort().join(' '))},120)}</script>
+= 1 2
+= animationstart:a:k animationstart:c:j animationstart:c:k animationstart:e:j
+@@ calc-product-of-many-factors
+<div id=a></div><script>function s(v){var e=$('a');e.style.cssText='';e.style.setProperty('width',v);t(v,'=>',e.style.width)}
+s('calc(2 * min(1px,1em) * 3)');s('calc(2 * 3 * min(1px,1em))');s('calc(min(1px,1em) / 2)');s('calc(2 * (1px + 1em) * 3)');s('calc(min(1px,1em) * 2 / 4)');s('calc(1px + 2 * min(1px,1em) * 3)');s('calc(6 / 2 * 1px)');s('calc(1px * 6 / 2 / 3)');s('calc(10% - 2 * 3 * min(1px,1em))');s('calc(0 * 2 * min(1px,1em))');s('calc(2 * (3 * min(1px,1em) * 4))');s('calc((1px + 10%) / 2 * 4)');s('calc(2 * 3 * 4px + 1em)')</script>
+= calc(2 * min(1px,1em) * 3) => calc(6 * min(1px, 1em))
+= calc(2 * 3 * min(1px,1em)) => calc(6 * min(1px, 1em))
+= calc(min(1px,1em) / 2) => calc(0.5 * min(1px, 1em))
+= calc(2 * (1px + 1em) * 3) => calc(6em + 6px)
+= calc(min(1px,1em) * 2 / 4) => calc(0.5 * min(1px, 1em))
+= calc(1px + 2 * min(1px,1em) * 3) => calc(1px + (6 * min(1px, 1em)))
+= calc(6 / 2 * 1px) => calc(3px)
+= calc(1px * 6 / 2 / 3) => calc(1px)
+= calc(10% - 2 * 3 * min(1px,1em)) => calc(10% - (6 * min(1px, 1em)))
+= calc(0 * 2 * min(1px,1em)) => calc(0 * min(1px, 1em))
+= calc(2 * (3 * min(1px,1em) * 4)) => calc(24 * min(1px, 1em))
+= calc((1px + 10%) / 2 * 4) => calc(20% + 2px)
+= calc(2 * 3 * 4px + 1em) => calc(1em + 24px)
+@@ svg-size-attribute-math-and-references
+<div id=h style="width:200px"></div><script>onload=function(){function s(m){$('h').innerHTML=m;return [].map.call($('h').children,function(e){var r=e.getBoundingClientRect();return r.width+'x'+r.height}).join(' ')}['calc(40)','min(40,50)','calc(40px)','calc(-5)','clamp(1,2,3)','max(10px,5)','calc(var(--a))','calc(50%)'].forEach(function(x){t(x,s('<svg style="--a:7" width="'+x+'" height=10></svg>'))});['50%','min-content','auto','stretch','20','foo'].forEach(function(x){t(x,s('<svg style="--p:'+x+'" width=30 height="var(--p)"></svg><svg style="--p:'+x+'" height=30 width="var(--p)"></svg><svg style="--p:'+x+'" height="var(--p)" viewBox="0 0 20 10"></svg>'),s('<svg height=30 width="var(--p)" style="--p:'+x+';width:min-content"></svg>'))})}</script>
+= calc(40) 40x10
+= min(40,50) 40x10
+= calc(40px) 40x10
+= calc(-5) 0x10
+= clamp(1,2,3) 2x10
+= max(10px,5) 200x10
+= calc(var(--a)) 7x10
+= calc(50%) 100x10
+= 50% 30x0 100x30 0x0 0x30
+= min-content 30x0 0x30 0x0 0x30
+= auto 30x0 0x30 0x0 0x30
+= stretch 30x0 200x30 0x0 0x30
+= 20 30x20 20x30 40x20 20x30
+= foo 30x0 0x30 0x0 0x30
+@@ preserve-3d-rects
+<style>.p{perspective:600px;width:100px;height:100px;margin:30px}.c{width:100px;height:100px;position:relative;transform-style:preserve-3d;transform:rotateX(-20deg) rotateY(30deg)}.c>div{position:absolute;inset:0}</style>
+<div class=p><div class=c><div id=a style="transform:translateZ(50px)"></div><div id=b style="transform:rotateY(90deg) translateZ(50px)"></div><div id=c style="transform:rotateX(90deg) translateZ(50px)"></div><div id=d></div></div></div>
+<script>['a', 'b', 'c', 'd'].forEach(function (x) { t(x, box(x)); })</script>
+= a 59,37,94,120
+= b 96,15,56,118
+= c 12,15,141,38
+= d 34,25,89,111
+@@ preserve-3d-cube
+<style>.p{perspective:300px;width:160px;height:110px;margin:30px}.c{width:160px;height:110px;position:relative;transform-style:preserve-3d;transform:rotateX(-25deg) rotateY(35deg)}.c{pointer-events:none}.c>i{position:absolute;left:30px;top:5px;width:100px;height:100px;pointer-events:auto}</style>
+<div class=p><div class=c><i id=f style="transform:translateZ(50px)">front</i><i id=r style="transform:rotateY(90deg) translateZ(50px)">right</i><i id=u style="transform:rotateX(90deg) translateZ(50px)">top</i></div></div>
+<script>['f', 'r', 'u'].forEach(function (x) { t(x, box(x)); });
+function at(x, y) { var e = document.elementFromPoint(x, y); return e && e.id || (e && e.localName) || '-'; }
+t('hit', at(100, 80), at(170, 90), at(110, 30), at(90, 120), at(160, 60), at(140, 40), at(90, 40), at(60, 60))</script>
+= f 93,40,95,132
+= r 120,19,68,114
+= u 38,19,150,43
+= hit f f u div f u u div
+@@ preserve-3d-nested
+<style>.p{perspective:500px;width:120px;height:120px;margin:40px}.a,.b{width:120px;height:120px;position:relative;transform-style:preserve-3d}.a{transform:rotateY(30deg)}.b{transform:rotateX(20deg) translateZ(20px)}.c{position:absolute;left:20px;top:20px;width:80px;height:80px;transform:rotateY(40deg) translateZ(40px)}</style>
+<div class=p><div class=a id=a><div class=b id=b><div class=c id=c></div></div></div></div>
+<script>['a', 'b', 'c'].forEach(function (x) { t(x, box(x)); })</script>
+= a 45,36,104,128
+= b 44,33,128,124
+= c 128,29,40,101
+@@ preserve-3d-flat
+<style>.p{perspective:600px;width:100px;height:100px;margin:30px;float:left}.c{width:100px;height:100px;position:relative;transform-style:preserve-3d;transform:rotateY(40deg)}.c>div{position:absolute;inset:0;transform:translateZ(50px) rotateY(60deg)}</style>
+<div class=p><div class=c style="opacity:.9"><div id=o></div></div></div><div class=p><div class=c style="overflow:hidden"><div id=v></div></div></div><div class=p><div class=c style="filter:blur(1px)"><div id=f></div></div></div><div class=p><div class=c style="clip-path:inset(-200px)"><div id=k></div></div></div><div class=p><div class=c><div id=n></div></div></div>
+<script>['o', 'v', 'f', 'k', 'n'].forEach(function (x) { t(x, box(x)); })</script>
+= o 60,29,38,103
+= v 220,29,38,103
+= f 380,29,38,103
+= k 540,29,38,103
+= n 743,21,25,117
+@@ preserve-3d-order
+<style>body{margin:0}.c{position:relative;width:200px;height:200px;transform-style:preserve-3d;margin:20px}.c>div{position:absolute;width:100px;height:100px}</style>
+<div class=c><div id=near style="left:0;top:0;transform:translateZ(10px)">n</div><div id=far style="left:50px;top:0;transform:translateZ(-10px)">f</div><div id=same style="left:100px;top:0;transform:translateZ(0px)">s</div><div id=z1 style="left:0;top:120px;transform:translateZ(0px);z-index:1">z1</div><div id=z0 style="left:50px;top:120px;transform:translateZ(0px)">z0</div></div>
+<script>function at(x, y) { var e = document.elementFromPoint(x, y); return e && e.id || (e && e.localName) || '-'; }
+t(at(80, 40), at(130, 40), at(80, 160))</script>
+= near same z1
+@@ preserve-3d-backface
+<style>.p{perspective:600px;width:100px;height:100px;margin:30px}.c{width:100px;height:100px;position:relative;transform-style:preserve-3d;transform:rotateY(35deg)}.c>div{position:absolute;inset:0;backface-visibility:hidden}</style>
+<div class=p><div class=c id=c><div id=a style="transform:translateZ(50px)"></div><div id=b style="transform:rotateY(90deg) translateZ(50px)"></div><div id=l style="transform:rotateY(-90deg) translateZ(50px)"></div><div id=k style="transform:rotateY(180deg) translateZ(50px)"></div></div></div>
+<script>function at(x, y) { var e = document.elementFromPoint(x, y); return e && e.id || (e && e.localName) || '-'; }
+t(at(80, 80), at(30, 80), at(130, 80), at(150, 80), at(48, 80))</script>
+= a l a a l
+@@ preserve-3d-changed
+<style>.p{perspective:600px;width:100px;height:100px;margin:30px}.c{width:100px;height:100px;position:relative;transform-style:preserve-3d;transform:rotateY(10deg);pointer-events:none}.c>div{position:absolute;inset:0;backface-visibility:hidden;pointer-events:auto}</style>
+<div class=p><div class=c id=c><div id=a style="transform:translateZ(1px)"></div><div id=b style="transform:rotateY(180deg)"></div></div></div>
+<script>function at() { var e = document.elementFromPoint(80, 80); return e && e.id || (e && e.localName) || '-'; }
+t(at(), box('a'), box('b')); $('c').style.transform = 'rotateY(170deg)'; t(at(), box('a'), box('b')); $('a').style.transform = 'rotateY(180deg) translateZ(40px)'; t(at(), box('a'))</script>
+= a 30,29,99,102 30,29,99,101
+= b 32,29,98,101 31,29,99,101
+= a 21,26,105,109
+@@ preserve-3d-moved
+<style>.c{width:100px;height:100px;position:relative;margin:40px;transform-style:preserve-3d;transform:translate(30px,10px) rotateY(30deg)}.c>div{position:absolute;inset:0;transform:translate(10px,20px) translateZ(40px)}</style>
+<div class=c id=c><div id=a></div></div>
+<script>t(box('c'), box('a'))</script>
+= 77,50,87,100 105,70,87,100
+@@ preserve-3d-inline-img
+<style>.c{width:200px;height:100px;margin:40px;transform-style:preserve-3d;transform:rotateY(40deg)}canvas{width:60px;height:60px;transform:translateZ(60px);vertical-align:top;background:#000}</style>
+<div class=c>x <canvas id=a width=60 height=60></canvas> y</div>
+<script>t(box('a'))</script>
+= 117,40,46,60
+@@ very-long-radius
+<style>p{margin:0;width:100px;height:40px;background:#48c}div{height:44px}</style><div id=a><p style="border-radius:calc(infinity*1px)"></div><div id=b><p style="border-radius:1e9px 1e8px"></div><div id=c><p style="border-radius:0 1e9px 0 0"></div><script>function at(i,x,y){var r=$(i).getBoundingClientRect(),e=document.elementFromPoint(r.x+x,r.y+y);return e?e.localName+(e.parentNode.id||e.id||''):'-'}['a','b','c'].forEach(function(i){t(i,at(i,2,2),at(i,50,2),at(i,98,2),at(i,98,38),at(i,2,20))})</script>
+= a diva pa diva diva pa
+= b divb pb divb divb pb
+= c pc pc divc pc pc
+@@ very-long-boxes
+<style>div>p{margin:0;width:100px;height:40px;background:#48c}div{height:44px}</style><div id=c style="overflow:clip"><p style="width:calc(infinity*1px)"></div><div id=g><p style="position:relative;left:calc(infinity*1px)"></div><div id=h style="overflow:auto;width:100px"><p style="padding-right:calc(infinity*1px)"></div><div id=i style="display:grid;gap:calc(infinity*1px);width:100px"><p></div><div id=j style="display:flex;width:300px"><p style="flex:1 1 calc(infinity*1px)"><p style="flex:1 1 100px"></div><div id=k style="overflow:hidden;position:relative"><p style="position:absolute;inset:-1e9px;width:auto;height:auto"></div><script>['c','g','h','i','j','k'].forEach(function(i){var p=$(i).querySelector('p'),r=p.getBoundingClientRect();t(i,r.x>1e6,r.y-$(i).getBoundingClientRect().y<-1e6,r.width>1e6||Math.round(r.width),r.height>1e6||r.height,i==='k'||$(i).scrollWidth>1e6)});t(document.documentElement.scrollWidth>1e6)</script>
+= c false false true 40 true
+= g true false 100 40 true
+= h false false true 40 true
+= i false false 100 40 false
+= j false false 300 40 false
+= k false true true true true
+= true 
+@@ flat-transform-z-move
+<style>p{margin:0;width:80px;height:40px;position:absolute;left:100px;top:50px}</style><p id=a style="transform:rotateY(60deg) translateZ(50px)"><p id=b style="transform:rotateX(60deg) translateZ(50px)"><p id=c style="transform:rotateY(90deg) translateZ(50px)"><p id=d style="transform:rotateY(45deg) translateZ(30px) rotateX(30deg)"><p id=e style="transform:translateZ(50px) rotateY(60deg)"><p id=f style="transform-origin:50% 50% 40px;transform:rotateY(60deg)"><p id=g style="rotate:y 60deg;transform:translateZ(50px)"><p id=h style="transform:rotateY(60deg) translateZ(50px);will-change:transform"><script>'abcdefgh'.split('').forEach(function(i){t(i,box(i),css(i,'transform').slice(0,60))});t(document.elementFromPoint(100+40+43,70).id)</script>
+= a 163,50,40,40 matrix3d(0.5, 0, -0.866025, 0, 0, 1, 0, 0, 0.866025, 0, 0.5,
+= b 100,17,80,20 matrix3d(1, 0, 0, 0, 0, 0.5, 0.866025, 0, 0, -0.866025, 0.5,
+= c 190,50,0,40 matrix3d(0, 0, -1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 50, 0, 0, 1)
+= d 126,53,71,35 matrix3d(0.707107, 0, -0.707107, 0, 0.353553, 0.866025, 0.35
+= e 120,50,40,40 matrix3d(0.5, 0, -0.866025, 0, 0, 1, 0, 0, 0.866025, 0, 0.5,
+= f 85,50,40,40 matrix3d(0.5, 0, -0.866025, 0, 0, 1, 0, 0, 0.866025, 0, 0.5,
+= g 163,50,40,40 matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 50, 1)
+= h 163,50,40,40 matrix3d(0.5, 0, -0.866025, 0, 0, 1, 0, 0, 0.866025, 0, 0.5,
+= h
+@@ pseudo-element-animation-events
+<style>#a::before{content:'x';animation:k .05s}#b::after{content:'y';transition:color .05s;color:red}#b.on::after{color:blue}#c::before{content:'z';animation:k .05s infinite paused}#d::before{animation:k .05s}li::marker{animation:k .05s}@keyframes k{from{color:red}to{color:blue}}</style><div id=a>1</div><div id=b>2</div><div id=c>3</div><div id=d>4</div><script>var l=[];['animationstart','animationend','transitionrun','transitionstart'].forEach(function(n){document.addEventListener(n,function(e){l.push(n+':'+e.target.id+e.pseudoElement+':'+(e.animationName||e.propertyName))})});onload=function(){getComputedStyle($('b'),'::after').color;$('b').className='on';t(document.getAnimations().length,$('a').getAnimations().length,$('a').getAnimations({subtree:true}).length,$('b').getAnimations({subtree:true}).map(function(a){return a.effect.pseudoElement+a.transitionProperty}).join());setTimeout(function(){t(l.filter(function(x){return !/end/.test(x)}).sort().join(' '))},120)}</script>
+= 3 0 1 ::aftercolor
+= animationstart:a::before:k animationstart:c::before:k transitionrun:b::after:color transitionstart:b::after:color
+@@ pseudo-element-motion-as-element http
+<style>.p::before,.e b::before{content:'x'}.p::before,.e b{transition:color .4s;color:red}.p.on::before,.e.on b{color:blue}.p.none::before{content:none}.e.none b{display:none}.p.back::before,.e.back b{color:red}.p.k::before,.e.k b{animation:k .4s}@keyframes k{from{opacity:0}to{opacity:1}}</style><div id=w></div><script>var l={p:[],e:[]};['animationstart','animationend','animationcancel','transitionrun','transitionstart','transitionend','transitioncancel'].forEach(function(n){document.addEventListener(n,function(e){var h=e.target.closest('[data-n]');l[h.className[0]].push(h.dataset.n+n)})});onload=function(){var s='';['none','back','stay','k','gone'].forEach(function(n){['p','e'].forEach(function(c){s+='<div class="'+c+(n==='k'||n==='gone'?' k':'')+'" data-n='+n+'>'+(c==='e'?'<b></b>':'')+'</div>'})});$('w').innerHTML=s;function all(n,f){document.querySelectorAll('[data-n='+n+']').forEach(f)}setTimeout(function(){['none','back','stay'].forEach(function(n){all(n,function(d){d.className+=' on'})});setTimeout(function(){all('none',function(d){d.className+=' none'});all('back',function(d){d.className+=' back'});all('gone',function(d){d.remove()});setTimeout(function(){var p=l.p.sort().join(' '),e=l.e.sort().join(' ');t(p===e,e.split(' ').length>8,p===e?'':p+' / '+e)},800)},100)},50)}</script>
+= true true 
+@@ long-lengths-in-order
+<div style="overflow:clip;height:200px;width:200px"><div id=a style="height:20px"></div><div id=b style="height:20px;width:20px"></div></div><script>var last=0,order=true;[7e6,8.3e6,8.5e6,9e6,12e6,16e6,16.5e6,16.6e6,17e6,20e6,33e6,34e6,1e9,Infinity].forEach(function(n){$('a').style.width='calc('+n+' * 1px)';if(n==Infinity)$('a').style.width='calc(infinity * 1px)';var w=$('a').offsetWidth;order=order&&w>=last;last=w});t(order,last>16e6);$('a').style.width='9000000px';t($('a').offsetWidth);['9000000px','16000000px','33000000px','calc(infinity*1px)'].forEach(function(l){$('b').style.padding='0 '+l;t($('b').offsetWidth>1.7e7)});$('b').style.cssText='position:relative;left:calc(infinity*1px);width:calc(infinity*1px)';t($('b').getBoundingClientRect().right>3e7)</script>
+= true true
+= 9000000
+= true
+= true
+= true
+= true
+= true
+@@ document-constructor
+<script>
+const made = new Document(), root = made.createElement('Root');
+t(made, made.contentType, made.URL, made.childNodes.length, made.defaultView === null, Object.getPrototypeOf(made) === Document.prototype);
+made.appendChild(root);
+t(new XMLSerializer().serializeToString(made), root.namespaceURI === null, root.ownerDocument === made);
+class Own extends Document { answer() { return 5; } }
+const own = new Own();
+t(own instanceof Own, own.answer(), own.nodeType);
+try { Document(); } catch (error) { t(error.name); }
+</script>
+= [object Document] application/xml about:blank 0 true true
+= <Root/> true true
+= true 5 9
+= TypeError
+@@ node-subclasses
+<script>
+class Label extends Text { shout() { return this.data.toUpperCase(); } }
+class Note extends Comment { shout() { return this.data.toUpperCase(); } }
+class Part extends DocumentFragment { fill() { this.append('x', 'y'); return this.childNodes.length; } }
+t(new Label('ab').shout(), new Note('cd').shout(), new Part().fill());
+const kept = new Label('ef');
+document.body.append(kept);
+t(document.body.lastChild.shout(), Object.getPrototypeOf(new Text('')) === Text.prototype, new Label('q').splitText(0) instanceof Label);
+</script>
+= AB CD 2
+= EF true false
+@@ input-type-keeps-value
+<form id=f></form><script>
+const make = (type, value) => { const made = document.createElement('input'); made.type = type; if (value !== undefined) made.setAttribute('value', value); return made; };
+let field = make('color'); field.type = 'text'; t(field.value, field.defaultValue === '', field.cloneNode().value);
+field.setAttribute('value', 'later'); t(field.value);
+field = make('range', 'abc'); field.type = 'number'; field.stepUp(); t(field.value);
+field = make('range', '500'); field.type = 'text'; t(field.value); field.type = 'color'; field.type = 'text'; t(field.value); field.type = 'hidden'; t(field.value);
+field = make('date', '7'); field.type = 'text'; t(field.value === '', field.getAttribute('value'));
+field = make('color'); $('f').append(field); field.type = 'text'; $('f').reset(); t(field.value === '');
+</script>
+= #000000 true #000000
+= later
+= 51
+= 100
+= #000000
+= 500
+= true 7
+= true
+@@ value-closed-by-its-end
+<style>#a{color:red;width:calc(1px*(3 + 2</style><div id=a></div><div id=b></div><svg id=c width="20" height="calc(1px*3"></svg><script>
+t(getComputedStyle($('a')).width);
+t($('c').getBoundingClientRect().height);
+for (const text of ['width:calc(1px*3', 'width:min(1px,max(3px,2px', 'grid-template-columns:repeat(2,[a] 1fr', 'color:rgb(1,2,3 !important', 'width:calc(1px*3]', 'width:calc(1px;color:red']) {
+$('b').style.cssText = text; t($('b').style.cssText, CSS.supports(text)); }
+</script>
+= 5px
+= 3
+= width: calc(3px); true
+= width: calc(1px); true
+= grid-template-columns: repeat(2, [a] 1fr); true
+=  false
+=  false
+=  false
+@@ srcdoc-reload-navigation-type
+<iframe id=f srcdoc="<script>parent.tell(performance.getEntriesByType('navigation')[0].type, performance.navigation.type, performance.getEntriesByType('navigation')[0].name)</script>"></iframe><script>
+let told = 0;
+window.tell = (...given) => { t(...given); if (told++ === 0) setTimeout(() => $('f').contentWindow.location.reload(), 0); };
+</script>
+= navigate 0 about:srcdoc
+= reload 1 about:srcdoc
+@@ container-style-text
+<style>@container style( --z : 1 ){a{b:c}}@container  n  style(--z:1)  and (width>10px){a{b:c}}@container style(--z){a{b:c}}@container style(--n: ){a{b:c}}@container style((--z:1) and (--y:A  B)){a{b:c}}@container style(color:red){a{b:c}}@container style(--a) or style(--b){a{b:c}}@container style(--A:"x" 1.0px /*c*/ red){a{b:c}}</style>
+<script>var r=document.styleSheets[document.styleSheets.length-1].cssRules;for(var i=0;i<r.length;i++)t(JSON.stringify(r[i].conditionText));</script>
+= "style(--z: 1)"
+= "n style(--z: 1) and (width > 10px)"
+= "style(--z)"
+= "style(--n: )"
+= "style((--z: 1) and (--y: A  B))"
+= "style(color:red)"
+= "style(--a) or style(--b)"
+= "style(--A: \"x\" 1.0px /*c*/ red)"
+@@ container-style-pick
+<style>#g{--z:1;--w:5;container-name:g}#p{--z:2;container-type:inline-size;width:200px}#q{--z:3}.x{color:red}
+@container g style(--z:1){#a{color:rgb(1,2,3)}}@container style(--z:3){#b{color:rgb(1,2,3)}}@container style(--z:2) and (width>100px){#c{color:rgb(1,2,3)}}@container (width>100px) and (not style(--z:3)){#d{color:rgb(1,2,3)}}@container style(--z:var(--k)){#e{color:rgb(1,2,3)}}@container style(--z:9) or (width>100px){#f{color:rgb(1,2,3)}}@container style(--w: 5 ){#h::before{content:'x';color:rgb(1,2,3)}}@container style(--Z:3){#h{color:rgb(9,9,9)}}@container (style(--z:3)) and (style(--w:5)){#i{color:rgb(1,2,3)}}@container style(--z:3) and (foo){#j{color:red}}@container style(--z:3) or foo(1){#j{color:rgb(1,2,3)}}#q{--k:3}</style>
+<div id=g><div id=p><div id=q><p id=a><p id=b><p id=c><p id=d><p id=e><p id=f><p id=h><p id=i><p id=j></div></div></div>
+<script>t(['a','b','c','d','e','f','h','i','j'].map(function(x){return css(x,'color').replace(/[rgb() ]/g,'')}).join(' '));t(css('h','color','::before'));$('g').style.setProperty('--z','4');$('g').style.setProperty('--w','6');$('q').style.setProperty('--z','5');t(css('a','color'),css('b','color'),css('h','color','::before'),css('i','color'));t(CSS.supports('at-rule(@container)'))</script>
+= 1,2,3 1,2,3 1,2,3 1,2,3 1,2,3 1,2,3 0,0,0 1,2,3 0,0,0
+= rgb(1, 2, 3)
+= rgb(0, 0, 0) rgb(0, 0, 0) rgb(0, 0, 0) rgb(0, 0, 0)
+= true
+@@ focused-element-leaves-the-document
+<input id=i><div id=w><textarea id=a></textarea></div><button id=b>x</button><div id=s tabindex=0></div><script>
+onload=function(){var L=[];['change','input','blur','focusout','focus','focusin','beforeinput'].forEach(function(n){document.addEventListener(n,function(e){L.push(n+':'+(e.target.id||e.target.nodeName)+':'+(e.relatedTarget&&e.relatedTarget.id)+':'+e.target.isConnected+':'+(document.activeElement&&(document.activeElement.id||document.activeElement.nodeName))+':'+e.isTrusted)},true)});
+function say(k){t(k,L.join(' ')||'-');L=[]}
+var i=$('i');i.focus();document.execCommand('insertText',false,'x');say('typed');i.remove();say('remove-input');
+$('a').focus();document.execCommand('insertText',false,'y');L=[];$('w').innerHTML='';say('innerHTML');
+$('b').focus();L=[];$('b').replaceWith('z');say('replace');
+$('s').focus();L=[];$('s').remove();say('tabindex');
+var f=document.createElement('input');f.id='f';document.body.append(f);f.focus();L=[];document.body.prepend(f);say('move');t(document.activeElement.nodeName);
+f.focus();L=[];f.style.display='none';f.offsetTop;say('display-none');
+requestAnimationFrame(function(){setTimeout(function(){say('after-frame');t(document.activeElement.nodeName);
+f.style.display='';f.focus();L=[];f.disabled=true;say('disabled');
+f.disabled=false;f.focus();L=[];f.addEventListener('blur',function(){L.push('handler');document.body.append(f)});f.remove();say('reinsert-in-blur');t(f.isConnected,document.activeElement.nodeName)},50)})}
+</script>
+= typed focus:i:null:true:i:true focusin:i:null:true:i:true input:i:undefined:true:i:true
+= remove-input change:i:undefined:true:BODY:true blur:i:null:true:BODY:true focusout:i:null:true:BODY:true
+= innerHTML change:a:undefined:true:BODY:true blur:a:null:true:BODY:true focusout:a:null:true:BODY:true
+= replace blur:b:null:true:BODY:true focusout:b:null:true:BODY:true
+= tabindex blur:s:null:true:BODY:true focusout:s:null:true:BODY:true
+= move blur:f:null:true:BODY:true focusout:f:null:true:BODY:true
+= BODY
+= display-none -
+= after-frame blur:f:null:true:BODY:true focusout:f:null:true:BODY:true
+= BODY
+= disabled -
+= reinsert-in-blur blur:f:null:true:BODY:true handler focusout:f:null:true:BODY:true
+= false BODY
+@@ focused-element-leaves-the-document-2
+<div id=w></div><div id=v></div><script>
+onload=function(){var L=[],w=$('w'),v=$('v');function log(n,o){o.addEventListener(n,function(e){L.push(n+':'+(e.target.id||e.target.nodeName))},true)}['change','blur','focusout','focus'].forEach(function(n){log(n,document)});
+function put(p){p.innerHTML='<input id=i>';$('i').focus();document.execCommand('insertText',false,'x');L=[]}
+function say(k,x){t(k,L.join(' ')||'-',x,document.activeElement.nodeName);L=[]}
+put(w);w.removeChild($('i'));say('removeChild');put(w);w.replaceChildren();say('replaceChildren');put(w);w.textContent='';say('textContent');put(w);w.outerHTML='<div id=w></div>';say('outerHTML');w=$('w');
+put(w);v.appendChild(w.firstChild);say('move',$('i').value);v.textContent='';L=[];
+put(w);w.removeAttribute('id');v.moveBefore&&v.moveBefore($('i'),null);say('moveBefore');v.textContent='';L=[];
+put(w);$('i').addEventListener('blur',function(){v.appendChild(this)});var i=$('i');t(why(function(){w.removeChild(i);return 'ok'}));say('moved in blur',i.parentNode&&i.parentNode.id);v.textContent='';w.textContent='';L=[];
+var h=document.createElement('div');w.appendChild(h);h.attachShadow({mode:'open'}).innerHTML='<input>';h.shadowRoot.firstChild.focus();L=[];h.remove();say('host');
+put(w);var o=$('i');o.remove();v.appendChild(o);o.focus();L=[];o.blur();say('again',o.value)}
+</script>
+= removeChild change:i blur:i focusout:i  BODY
+= replaceChildren change:i blur:i focusout:i  BODY
+= textContent change:i blur:i focusout:i  BODY
+= outerHTML change:i blur:i focusout:i  BODY
+= move change:i blur:i focusout:i x BODY
+= moveBefore -  INPUT
+= NotFoundError
+= moved in blur change:i blur:i focusout:i v BODY
+= host blur:DIV focusout:DIV  BODY
+= again blur:i focusout:i x BODY
+@@ js-super-property-in-direct-eval
+<script>class A{m(){return 'am'}get g(){return 'ag'+this.n}static s(){return 'as'}}class B extends A{n=1;m(){return eval('super.m()')+eval('(()=>super.g)()')+(()=>eval('super["g"]'))()+eval("eval('super.m()')")}static s(){return eval('super.s()')}f=eval('super.m()');static k=eval('super.s()');w(){eval('super.z=5');return this.z}get h(){return eval('super.g')}async a(){return eval('super.m()')}}var b=new B;t(b.m());t(B.s(),B.k,b.f,b.w(),b.h);b.a().then(function(v){t('a',v)});var o={__proto__:{q(){return 'oq'}},q(){return eval('super.q()')},r:function(){return why(function(){eval('super.q()')})}};t(o.q(),o.r());</script>
+= amag1ag1am
+= as as am 5 ag1
+= oq SyntaxError
+= a am
+@@ js-super-property-in-eval-refused
+<script>t(why(function(){eval('super.x')}));t(why(function(){(0,eval)('super.x')}));class A{m(){return why(function(){(0,eval)('super.x')})}n(){return why(function(){eval('super.x')})}o(){return why(()=>eval('super()'))}p(){return why(()=>eval('(function(){super.x})'))}q(){return why(()=>eval('new Function("super.x")'))}}var a=new A;t(a.m(),a.n(),a.o(),a.p(),a.q())</script>
+= SyntaxError
+= SyntaxError
+= SyntaxError SyntaxError SyntaxError SyntaxError SyntaxError
+@@ super-arrow
+<script>function E(f){try{return f()}catch(e){return e.name}}
+class A{constructor(...v){this.v=v.join('/');this.t=new.target.name}m(){return 'm'}}
+t(E(function(){class Q extends A{constructor(){var f=()=>super(3);f();this.z=this.v}}return new Q().z}));
+t(E(function(){class Q extends A{constructor(){var f=()=>{super(4)};f()}}var q=new Q();return [q.v,q.t,q instanceof Q].join()}));
+t(E(function(){class Q extends A{constructor(){const h=()=>()=>super(6);h()()}}return new Q().v}));
+t(E(function(){class Q extends A{x=1;#p=2;y=this.v+this.#p;constructor(a){var s=(...args)=>{super(...args);return this};if(a)s(1,2);else s(3)}}var q=new Q(1),r=new Q(0);return [q.x,q.y,r.y].join()}));
+t(E(function(){class Q extends A{constructor(){var f=()=>super(1);f();f()}}return new Q().v}));
+t(E(function(){class Q extends A{constructor(){super(1);(()=>super(2))()}}return new Q().v}));
+t(E(function(){class Q extends A{constructor(){var f=()=>super(1);this.a=1}}return new Q().v}));
+t(E(function(){class Q extends A{constructor(){var f=()=>super(1)}}return new Q().v}));
+t(E(function(){class Q extends A{constructor(){var f=()=>super(1);return {v:'own'}}}return new Q().v}));
+t(E(function(){class Q extends A{constructor(){var f=()=>super(8);try{f();return}finally{this.w=this.v+1}}}return new Q().w}));
+t(E(function(){class Q extends A{constructor(){var f=()=>super(9);f();this.a=eval('this.v')}}return new Q().a}));
+t(E(function(){class P extends A{constructor(){(()=>super(7))()}}class Q extends P{}return [new Q().t,new Q().v].join()}));
+t(E(function(){class Q extends A{constructor(){var f=(a=super(5))=>a.v;f();this.k=this.m()}}return new Q().k}));
+t(E(function(){var n=0;class P{constructor(f){if(f)f();n++}}try{class Q extends P{constructor(){var f=()=>super();super(f)}}new Q()}catch(e){return e.name+n}}));</script>
+= 3
+= 4,Q,true
+= 6
+= 1,1/22,32
+= ReferenceError
+= ReferenceError
+= ReferenceError
+= ReferenceError
+= own
+= 81
+= 9
+= Q,7
+= m
+= ReferenceError2
+@@ this-arrow-before-super
+<script>function E(f){try{return f()}catch(e){return e.name}}
+class P{constructor(){this.k=1}}
+t(E(function(){class Q extends P{constructor(){var f=()=>this;f();super()}}new Q;return 'none'}));
+t(E(function(){class Q extends P{constructor(){var f=()=>{this.z=1};f();super()}}new Q;return 'none'}));
+t(E(function(){class Q extends P{constructor(){var f=()=>super.toString;f();super()}}new Q;return 'none'}));
+t(E(function(){class Q extends P{constructor(){(()=>()=>this)()();super()}}new Q;return 'none'}));
+t(E(function(){class Q extends P{constructor(){var f=()=>eval('this');f();super()}}new Q;return 'none'}));
+t(E(function(){class Q extends P{constructor(a=(()=>this)()){super()}}new Q;return 'none'}));
+t(E(function(){class Q extends P{constructor(){var f=()=>{this;super()};f()}}new Q;return 'none'}));
+t(E(function(){class Q extends P{constructor(){var f=()=>this;return {f}}}new Q().f();return 'none'}));
+t(E(function(){class Q extends P{constructor(){var f=()=>eval('1+1');var v=f();super();this.v=v}}return new Q().v}));
+t(E(function(){class Q extends P{constructor(a=()=>this){var c=0;try{a()}catch(e){c=1}super();this.a=a;this.c=c}}var q=new Q;return [q.a()===q,q.c,q.k].join()}));
+t(E(function(){class Q extends P{f=()=>this;static s=(()=>this)();}var q=new Q;return [q.f()===q,Q.s===Q].join()}));</script>
+= ReferenceError
+= ReferenceError
+= ReferenceError
+= ReferenceError
+= ReferenceError
+= ReferenceError
+= ReferenceError
+= ReferenceError
+= 2
+= true,1,1
+= true,true
+@@ column-min-width
+<style>table{border-spacing:0}td{padding:0}.f{table-layout:fixed;width:400px}i{display:block;width:10px}</style>
+<table><col style="min-width:200px"><tr><td id=a><i></i></td><td id=b><i></i></td></tr></table>
+<table><col style="min-width:200px;width:50px"><tr><td id=c><i></i></td></tr></table>
+<table><col style="max-width:20px;width:200px"><tr><td id=d><i></i></td></tr></table>
+<table><colgroup style="min-width:200px"><col><col></colgroup><tr><td id=e><i></i></td><td id=f><i></i></td></tr></table>
+<table><colgroup style="min-width:200px" span=2></colgroup><tr><td id=g><i></i></td><td id=h><i></i></td></tr></table>
+<table style="width:400px"><col style="min-width:200px;width:30%"><tr><td id=i><i></i></td><td id=j><i></i></td></tr></table>
+<table class=f><col style="min-width:300px"><tr><td id=k>x</td><td id=l>x</td></tr></table>
+<table class=f><col style="min-width:300px;width:50px"><tr><td id=m>x</td><td id=n>x</td></tr></table>
+<table class=f><col style="min-width:300px;width:10%"><tr><td id=o>x</td><td id=p>x</td></tr></table>
+<table><col id=late><tr><td id=q><i></i></td></tr></table>
+<script>function w(names) { return names.split('').map(function (id) { return $(id).offsetWidth; }).join(' '); }
+t(w('abcdefghij')); t(w('klmnop')); t(w('q')); $('late').style.minWidth = '90px'; t(w('q')); $('late').style.minWidth = ''; t(w('q'));</script>
+= 200 10 200 200 10 10 200 200 200 200
+= 200 200 300 100 300 100
+= 10
+= 90
+= 10
+@@ frames-in-order-of-coming http
+<object id=o data=o.html></object><iframe id=a></iframe><iframe id=b src=o.html></iframe>
+<script>function names() { var list = []; for (var i = 0; i < frames.length; i++) list.push(frames[i].frameElement.id); return list.join(' '); }
+onload = function () {
+	t(names()); var c = document.createElement('iframe'); c.id = 'c'; document.body.prepend(c); t(names());
+	document.body.append($('a')); t(names()); $('b').remove(); t(names(), frames.length);
+	var box = document.createElement('div'); box.innerHTML = '<iframe id=d></iframe><iframe id=e></iframe>'; document.body.prepend(box); t(names());
+	t(frames[0] === $('o').contentWindow, frames[1] === c.contentWindow, frames[5] === undefined);
+}</script>
+%% o.html
+x
+= a b o
+= a b o c
+= b o c a
+= o c a 3
+= o c a d e
+= true true true
+@@ namespace-rules-and-selectors
+<style>@namespace svg url(http://www.w3.org/2000/svg);@namespace h "http://www.w3.org/1999/xhtml";svg|a{color:rgb(1,2,3)}h|a{color:rgb(4,5,6)}*|b{color:rgb(7,8,9)}|i{color:red}nope|i{color:red}svg|*{fill:rgb(5,5,5)}p{h|u{color:rgb(1,1,1)}*|s{color:rgb(1,1,1)}|b{color:red}}:is(svg|b,h|q){color:rgb(2,2,2)}</style><a id=a>x</a><svg id=v><a id=b><text>x</text></a></svg><b id=c>x</b><i id=d>x</i><p><u id=e>x</u><s id=f>x</s><q id=g>x</q></p>
+<script>t(css('a','color'),css('b','color'),css('c','color'));t(css('d','color'),css('e','color'),css('f','color'),css('g','color'),css('v','fill'),css('a','fill'))</script>
+= rgb(4, 5, 6) rgb(1, 2, 3) rgb(7, 8, 9)
+= rgb(0, 0, 0) rgb(1, 1, 1) rgb(1, 1, 1) rgb(2, 2, 2) rgb(5, 5, 5) rgb(0, 0, 0)
+@@ namespace-default
+<style>@namespace url(http://www.w3.org/2000/svg);a{color:rgb(1,2,3)}*{fill:rgb(9,9,9)}:not(a){stroke:red}.k{color:rgb(3,3,3)}*|p{color:rgb(4,4,4)}:not(.k){font-size:20px}</style><a id=a>x</a><svg><a id=b><text>x</text></a></svg><i class=k id=c>x</i><p id=d>x</p>
+<script>t(css('a','color'),css('b','color'),css('a','fill'),css('b','fill'),css('a','stroke'));t(css('c','color'),css('d','color'),css('d','fontSize'),css('c','fontSize'))</script>
+= rgb(0, 0, 0) rgb(1, 2, 3) rgb(0, 0, 0) rgb(9, 9, 9) none
+= rgb(0, 0, 0) rgb(4, 4, 4) 16px 16px
+@@ namespace-order
+<style>a{top:0}@namespace svg url(http://www.w3.org/2000/svg);svg|a{color:red}</style><style>@charset "x";@namespace a url(x);@namespace a "http://www.w3.org/2000/svg";@layer q;a|a{color:rgb(1,2,3)}</style><style>@namespace b;b|a{color:red}@namespace c url(y) z;c|a{color:red}</style><svg><a id=b><text>x</text></a></svg><script>t(css('b','color'))</script>
+= rgb(1, 2, 3)
+@@ namespace-query
+<a>x</a><svg><a><text>x</text></a></svg><script>['*|a','|a','svg|a','*|*','|*','x|*','*|a:not(|b)','[|href]','[x|href]',':is(svg|a,a)'].forEach(function(s){t(s,why(function(){return document.querySelectorAll(s).length}))});t(document.createElementNS('','a').matches('|a'),document.createElementNS('','a').matches('*|a'),document.createElement('a').matches('|a'))</script>
+= *|a 2
+= |a 0
+= svg|a SyntaxError
+= *|* 11
+= |* 0
+= x|* SyntaxError
+= *|a:not(|b) 2
+= [|href] 0
+= [x|href] SyntaxError
+= :is(svg|a,a) 2
+= true true false
+@@ namespace-attributes
+<style>@namespace x "http://www.w3.org/1999/xlink";@namespace e "";[x|href]{color:rgb(1,2,3)}[e|title]{color:rgb(4,5,6)}[href]{position:relative;top:1px}div:has([x|href="b"]){color:rgb(7,8,9)}</style>
+<div id=d><i id=a>x</i></div><i id=b title=t>x</i>
+<script>var X = 'http://www.w3.org/1999/xlink'; $('a').setAttributeNS(X, 'xlink:href', 'a'); t(css('a','color'), css('b','color'), css('a','top'), css('d','color'));
+$('a').setAttributeNS(X, 'xlink:href', 'b'); t(css('d','color'))</script>
+= rgb(1, 2, 3) rgb(4, 5, 6) auto rgb(0, 0, 0)
+= rgb(7, 8, 9)
+@@ namespace-default-exceptions
+<style>@namespace url(http://www.w3.org/2000/svg);@namespace h url(http://www.w3.org/1999/xhtml);h|div{&.k{color:rgb(9,9,9)} & .k{font-size:30px}} P|b{color:red}@media all{@namespace m url(http://www.w3.org/1999/xhtml);}m|b{color:red}</style>
+<div class=k id=a><i class=k id=b>x</i></div><b id=c>x</b><div id=h><b class=s id=s>x</b></div>
+<script>$('h').attachShadow({mode: 'open'}).innerHTML = '<style>@namespace url(http://www.w3.org/2000/svg);:host{top:2px;position:relative}::slotted(.s){color:rgb(3,3,3)}</style><slot></slot>';
+t(css('a','color'), css('b','fontSize'), css('c','color'), css('h','top'), css('s','color'))</script>
+= rgb(9, 9, 9) 16px rgb(0, 0, 0) 2px rgb(3, 3, 3)
+@@ namespace-foreign-uris
+<style>@namespace a url(urn:a);a|x{color:rgb(1,2,3)}y[a|k]{color:rgb(4,5,6)}</style><div id=d></div><div id=f></div>
+<script>var all = [], att = [];
+function make(u) { var e = document.createElementNS(u, 'x'); e.textContent = 'x'; $('d').appendChild(e); all.push(e) }
+function mark(u) { var e = document.createElement('y'); e.setAttributeNS(u, 'p:k', '1'); $('f').appendChild(e); att.push(e) }
+for (var i = 0; i < 600; i++) { make(i % 2 ? 'urn:b' : 'urn:a'); mark(i % 2 ? 'urn:b' : 'urn:a') }
+function tally(list) { var n = [0, 0]; list.forEach(function (e, i) { if (getComputedStyle(e).color !== 'rgb(0, 0, 0)') n[i % 2]++ }); return n.join(',') }
+t(tally(all), tally(att))</script>
+= 300,0 300,0
+@@ namespace-cssom
+<style>@namespace svg url(http://www.w3.org/2000/svg);@namespace "http://www.w3.org/1999/xhtml";svg|a , *|b,|i,svg|*,c,*|*,*{color:red}nope|i{color:red}[svg|href],[*|x],[|y]{color:red}p{svg|u,*|s,|b{color:red}}</style><script>var S=document.styleSheets[document.styleSheets.length-1];for(var i=0;i<S.cssRules.length;i++)t(S.cssRules[i].constructor.name,S.cssRules[i].cssText.replace(/\s+/g,' '));var r=S.cssRules[2];r.selectorText='svg|q';t(r.selectorText);r.selectorText='zz|q';t(r.selectorText);t(why(function(){return S.insertRule('svg|k{}',3)}),why(function(){return S.insertRule('zz|k{}',3)}),why(function(){return S.insertRule('@namespace f "x"',0)}));t(S.cssRules[0].prefix,S.cssRules[0].namespaceURI,S.cssRules[1].prefix===''?'empty':S.cssRules[1].prefix)</script>
+= CSSNamespaceRule @namespace svg url("http://www.w3.org/2000/svg");
+= CSSNamespaceRule @namespace url("http://www.w3.org/1999/xhtml");
+= CSSStyleRule svg|a, *|b, |i, svg|*, c, *|*, * { color: red; }
+= CSSStyleRule [svg|href], [*|x], [y] { color: red; }
+= CSSStyleRule p { & svg|u, & *|s, & |b { color: red; } }
+= svg|q
+= svg|q
+= 3 SyntaxError InvalidStateError
+= svg http://www.w3.org/2000/svg empty
+@@ namespace-cssom-probe
+<style>@namespace svg url(http://www.w3.org/2000/svg);@media all{}</style><script>var M=document.styleSheets[document.styleSheets.length-1].cssRules[1];function add(s){t(why(function(){M.insertRule(s+'{}',M.cssRules.length);return 'ok'}))}add('[title="zz|q"] svg|a');add('[zz|=x]');add('/*zz|q*/svg|a');add('s\\76g|a');add('[svg|href]');add('zz|a');add('[zz|href]');add('SVG|a');add('svg\\7c a|b');add('svg||a')</script>
+= ok
+= ok
+= ok
+= ok
+= ok
+= SyntaxError
+= SyntaxError
+= SyntaxError
+= SyntaxError
+= SyntaxError
+@@ namespace-cssom-undeclared
+<style>@namespace svg url(http://www.w3.org/2000/svg);p{svg|a{color:red}zz|b{color:red}}@media all{}</style><script>var S=document.styleSheets[document.styleSheets.length-1],P=S.cssRules[1],n=P.cssRules[0];t(P.cssRules.length,n.selectorText);n.selectorText='zz|q';t(n.selectorText);t(why(function(){return S.cssRules[2].insertRule('zz|k{}')}));t(why(function(){return S.insertRule('zz|k{}',1)}),S.cssRules.length)</script>
+= 1 & svg|a
+= & svg|a
+= SyntaxError
+= SyntaxError 3

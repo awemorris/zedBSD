@@ -1,0 +1,73 @@
+# The calculator domain's texts in es (mk/tools/tr.py update).
+# userland/desktop/locale/calculator.keys:3
+msg	File	Archivo
+# userland/desktop/locale/calculator.keys:4
+msg	Quit Calculator	Salir de Calculadora
+# userland/desktop/locale/calculator.keys:5
+msg	Edit	Editar
+# userland/desktop/locale/calculator.keys:6
+msg	Undo	Deshacer
+# userland/desktop/locale/calculator.keys:7
+msg	Redo	Rehacer
+# userland/desktop/locale/calculator.keys:8
+msg	Copy	Copiar
+# userland/desktop/locale/calculator.keys:9
+msg	Copy Expression	Copiar la operación
+# userland/desktop/locale/calculator.keys:10
+msg	Paste	Pegar
+# userland/desktop/locale/calculator.keys:11, userland/desktop/calculator/history-view.c:212, userland/desktop/calculator/history-view.c:353
+msg	Clear	Borrar
+# userland/desktop/locale/calculator.keys:12
+msg	View	Ver
+# userland/desktop/locale/calculator.keys:13, userland/desktop/calculator/menu.c:244
+msg	Basic	Básica
+# userland/desktop/locale/calculator.keys:14, userland/desktop/calculator/menu.c:250
+msg	Scientific	Científica
+# userland/desktop/locale/calculator.keys:15
+msg	Degrees	Grados
+# userland/desktop/locale/calculator.keys:16
+msg	Radians	Radianes
+# userland/desktop/locale/calculator.keys:17, userland/desktop/calculator/history-view.c:333, userland/desktop/calculator/menu.c:255
+msg	History	Historial
+# userland/desktop/locale/calculator.keys:18
+msg	Show History	Mostrar historial
+# userland/desktop/locale/calculator.keys:19
+msg	Clear History...	Borrar historial...
+# userland/desktop/locale/calculator.keys:20
+msg	Keep History When Closed	Conservar el historial al cerrar
+# userland/desktop/locale/calculator.keys:21
+msg	Insert	Insertar
+# userland/desktop/locale/calculator.keys:22
+msg	Delete	Eliminar
+# userland/desktop/locale/calculator.keys:24
+msg	Today	Hoy
+# userland/desktop/locale/calculator.keys:25
+msg	Yesterday	Ayer
+# userland/desktop/locale/calculator.keys:26
+msg	Earlier	Anteriores
+# userland/desktop/locale/calculator.keys:28
+msg	Cannot divide by zero	No se puede dividir entre cero
+# userland/desktop/locale/calculator.keys:29
+msg	Not a real number	No es un número real
+# userland/desktop/locale/calculator.keys:30
+msg	Too large	Demasiado grande
+# userland/desktop/locale/calculator.keys:31
+msg	Unfinished	Incompleta
+# userland/desktop/locale/calculator.keys:32
+msg	Not defined	No definido
+# userland/desktop/locale/calculator.keys:34
+msg	Nothing to paste	No hay nada que pegar
+# userland/desktop/locale/calculator.keys:35
+msg	Not a calculation	No es una operación
+# userland/desktop/locale/calculator.keys:36
+msg	The history could not be saved	No se pudo guardar el historial
+# userland/desktop/calculator/history-view.c:213
+msg	Cancel	Cancelar
+# userland/desktop/calculator/history-view.c:214
+msg	Clear the history?	¿Borrar el historial?
+# userland/desktop/calculator/history-view.c:215
+msg	Every calculation in it is removed.	Se eliminarán todas sus operaciones.
+# userland/desktop/calculator/history-view.c:380
+msg	No calculations yet	Todavía no hay operaciones
+# userland/desktop/calculator/window.c:249, userland/desktop/calculator/window.c:561
+msg	Calculator	Calculadora

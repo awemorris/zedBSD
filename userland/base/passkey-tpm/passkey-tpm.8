@@ -1,0 +1,113 @@
+.TH PASSKEY-TPM 8
+.SH NAME
+passkey-tpm \- check and set up a PIN kept by the security chip
+.SH SYNOPSIS
+\fB/usr/libexec/passkey\-tpm\fR < \fIrequest\fR
+.SH DESCRIPTION
+\fBpasskey\-tpm\fR is the Secure PIN part of \fBpasskey\fR: a PIN of four to six digits that a key in the machine's TPM 2.0 checks, instead of a hash in a file. It is started by \fBpasskey\fR alone, with the same request on its standard input, and its answer goes to the standard output. It is not started by a user. It runs only as root, and reads nothing from its arguments or its environment.
+.PP
+The root side reads the account and its line of \fB/etc/passkey\fR, makes a new challenge and checks the signature of it with the public key of that line. A helper process that runs as \fB_passkey\fR in an empty root holds the open node of the chip and speaks to it. Nothing is stored in the chip, and none of its settings is changed.
+.SH REQUEST
+One field on each line, every line ended by a newline, as for \fBpasskey\fR. The first line is the operation.
+.SH OPERATIONS
+.TP
+\fBauth\fR \fIname\fR \fBpin\fR \fIpin\fR
+Sign in with the PIN. The account must be able to sign in and have a line of the chip's key; when it has a line of an ordinary PIN too, that PIN is the later one and the chip's is not used.
+.TP
+\fBenroll\-tpm\fR \fIname\fR \fIpin\fR \fIchip\fR
+Make a new key for the PIN and write the account's line in the place of its lines of the ordinary and of the chip's PIN. Any digits are accepted. \fIchip\fR is \fBsame\fR, or \fBchanged\fR when the user was told that the chip is another one than before and goes on. With \fBsame\fR, a chip other than the one the account's key, or without one the other accounts' keys, were made with is refused before anything made from the PIN is sent. The file is written once, so a lost power leaves the old lines or the new one.
+.TP
+\fBmake\-line\fR \fIname\fR \fIuid\fR \fIpin\fR
+Make a new key and answer the line for an account of the name and the user ID (1000 or more), without reading or changing any file. It is for the installer, whose account is in another root. The chip is not compared with other accounts'.
+.TP
+\fBchip\-state\fR \fIname\fR
+Tell what the chip is and can do for an account, also for one that may not sign in. It takes no PIN and no password, changes nothing, and does not count as a try.
+.SH ANSWER
+One line: \fBok uid=\fR\fIn\fR after \fBauth\fR and \fBenroll\-tpm\fR, \fBok line=\fR\fIline\fR after \fBmake\-line\fR, the fields below after \fBchip\-state\fR, or \fBfail \fR\fIreason\fR.
+.PP
+The answer to \fBchip\-state\fR is one line:
+.PP
+.nf
+ok uid=N chip=C key=K owner-auth=0|1 lockout-auth=0|1 weak=0|1 tries=N max=N interval=N
+.fi
+.PP
+It is for showing only: whether a sign\-in succeeds is decided by the sign\-in.
+.TP
+\fBchip\fR
+\fBready\fR, the chip can be used; \fBunfit\fR, its settings are too weak for a new key (told only when the account has no line of a key); \fBowned\fR, another system holds the chip's owner, which is a guess from the chip's marks unless the chip refused to make the parent key; \fBlocked\fR, no wrong try is left for zedBSD; \fBnone\fR, there is no TPM 2.0 node; \fBsilent\fR, the chip did not answer. The first of unfit, owned, locked and ready that holds is given.
+.TP
+\fBkey\fR
+\fBnone\fR, the account has no line of a key; \fBmatch\fR, its key was made under this chip's parent key; \fBgone\fR, it was made under another (the chip was cleared or replaced) or the line does not read, so the Secure PIN must be set up again; \fBunknown\fR, the chip did not make its parent key in time or could not be asked.
+.TP
+\fBowner\-auth\fR, \fBlockout\-auth\fR
+Whether the chip's owner and lockout authorizations have been set.
+.TP
+\fBweak\fR
+1 when the chip's settings are weaker than a new key asks for. An existing key still signs in.
+.TP
+\fBtries\fR, \fBmax\fR, \fBinterval\fR
+The chip's count of wrong tries, the count at which it refuses everybody, and the seconds with the power on after which one is forgotten.
+.PP
+The numbers, \fBowner\-auth\fR, \fBlockout\-auth\fR and \fBweak\fR are 0 when the chip did not tell them. \fBchip\-state\fR answers \fBfail\fR only with \fBbusy\fR (another program held the chip for 3 seconds), \fBno\-such\-user\fR, \fBinternal\fR (the files could not be read) or \fBbad\-request\fR.
+.SH REASONS
+A wrong PIN and an answer that was lost after the signature was asked for count as a try. The words where the chip did not judge the PIN do not. A failed enrolment is no try.
+.TP
+\fBbad\-secret\fR (counted)
+The PIN is wrong.
+.TP
+\fBinternal\fR (counted)
+Nobody knows what the chip judged, because the answer was lost after the signature was asked for, or the program or its files failed.
+.TP
+\fBchip\-gone\fR (not counted)
+There is no node, the key does not open although the chip is the same, or the line does not read. It may come back.
+.TP
+\fBchip\-changed\fR (not counted)
+The chip is not the one the key was made with: cleared, replaced, or another machine. It does not come back.
+.TP
+\fBchip\-locked\fR (not counted)
+Too many wrong tries, here or in another system of the machine.
+.TP
+\fBchip\-owned\fR (not counted)
+Another system holds the chip's owner.
+.TP
+\fBdevice\fR (not counted)
+The chip did not answer as it should, before the signature was asked for.
+.TP
+\fBbusy\fR (not counted)
+Another program holds the chip.
+.TP
+\fBchip\-unfit\fR, \fBchip\-none\fR, \fBchanged\-meanwhile\fR (not counted)
+Enrolment only: the chip cannot make a fit key; there is no TPM 2.0; the account changed while the key was made.
+.PP
+\fBbad\-request\fR, \fBno\-such\-user\fR, \fBlocked\-account\fR and \fBnot\-enrolled\fR are given before the chip is asked.
+.SH TIMES
+A sign\-in is answered within 7.5 seconds of the start, the wait for the chip (at most 3 seconds) included. An enrolment and \fBmake\-line\fR take up to 35 seconds, the wait for the chip (at most 6 seconds) included. \fBchip\-state\fR gives the chip back 2 seconds after it got it.
+.SH THE CHIP'S COUNT
+The chip counts wrong tries for all systems of the machine together. zedBSD stops by itself while a reserve remains, the smaller of 8 and a third of the chip's limit, so that the other systems and a lost power have room. It never resets the count and never changes the limit. A chip whose settings would allow all numbers of four digits to be tried within a week, that never forgets a try or forgets less than one a day, or that would stop before five wrong tries of one account, is refused at the enrolment.
+.SH FILES
+.TP
+/etc/passkey
+The lines of the accounts; the chip's key is in the line of kind \fBtpm\fR. It must be root's alone.
+.TP
+/dev/security\fIN\fR
+The chip's node.
+.TP
+/etc/shadow
+Whether the account may sign in.
+.SH EXIT STATUS
+.TP
+0
+\fBok\fR.
+.TP
+1
+\fBfail\fR.
+.TP
+2
+An internal error, or it was not run by root.
+.SH NOTES
+A system whose \fBpasskey\fR does not know the line of kind \fBtpm\fR, such as an older one that the machine was taken back to, cannot sign in with the Secure PIN an account that has no other PIN; the account's password, if it has one, still signs it in.
+.PP
+The hash of an earlier PIN of an account may remain in free blocks of the disk after \fBenroll\-tpm\fR. Whoever is concerned about that chooses digits other than before.
+.SH SEE ALSO
+.BR passkey (8),
+.BR security (4)

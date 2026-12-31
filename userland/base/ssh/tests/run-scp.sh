@@ -42,7 +42,7 @@ check() {
 	fi
 }
 
-flags="-std=c89 -O1 -g -Wall -Wextra -Wpedantic -Werror -D_DEFAULT_SOURCE -fsanitize=address,undefined -fno-sanitize-recover=all"
+flags="-std=c89 -O1 -g -Wall -Wextra -Wpedantic -Werror -D_DEFAULT_SOURCE -D_XOPEN_SOURCE=700 -fsanitize=address,undefined -fno-sanitize-recover=all"
 
 mkdir -p "$work/include/crypto" "$work/bin" || exit 1
 for header in crypto evp rand; do
@@ -475,6 +475,19 @@ for sig in (signal.SIGINT, signal.SIGTERM):
         time.sleep(0.6)
     status = finish(p)
     print("signal", int(sig), "status", status)
+    ok = ok and status == 1
+# One signal stops a listing that does not end.
+slow = os.path.join(work, "slow-server")
+with open(slow, "w") as f:
+    f.write('#!/bin/sh\nASAN_OPTIONS=detect_leaks=0 exec "%s" slow-list x\n' % bad)
+os.chmod(slow, 0o755)
+os.mkdir(os.path.join(work, "listed"))
+for source in ("h:v", "h:v/n*"):
+    p = subprocess.Popen([scp, "-q", "-r", "-D", slow, source, os.path.join(work, "listed")], stderr=subprocess.PIPE)
+    time.sleep(1.5)
+    p.send_signal(signal.SIGINT)
+    status = finish(p)
+    print("listing", source, "status", status)
     ok = ok and status == 1
 # One signal while data flows stops the copy, keeps a whole start and starts no further source.
 dst = os.path.join(work, "stopped")

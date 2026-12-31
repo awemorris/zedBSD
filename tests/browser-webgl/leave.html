@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  WebGL: a context of a frame held after the frame went, and a hundred
+  contexts made and let go before another is made.  Prints WEBGL PASS /
+  WEBGL FAIL, and WEBGL DONE.
+-->
+<html><body>
+<script>
+function check(name, run) {
+  var answer;
+  try {
+    answer = run();
+  } catch (error) {
+    answer = 'threw ' + error;
+  }
+  console.log(answer === true ? 'WEBGL PASS leave ' + name : 'WEBGL FAIL leave ' + name + ' ' + answer);
+}
+
+var frame = document.createElement('iframe');
+document.body.appendChild(frame);
+var held = frame.contentDocument.createElement('canvas');
+frame.contentDocument.body.appendChild(held);
+var gl = held.getContext('webgl');
+check('made', function () { return gl !== null; });
+gl.clearColor(0, 1, 0, 1);
+gl.clear(gl.COLOR_BUFFER_BIT);
+frame.remove();
+
+check('operations', function () {
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.clearColor(1, 0, 0, 1);
+  gl.viewport(0, 0, 1, 1);
+  var e = gl.getError();
+  return e === 0 || e;
+});
+check('lost', function () { return gl.isContextLost() === true; });
+check('attributes', function () { return gl.getContextAttributes() === null; });
+check('extensions', function () { return gl.getSupportedExtensions() === null && gl.getExtension('a') === null; });
+check('size', function () { return (gl.drawingBufferWidth === 0 && gl.drawingBufferHeight === 0) || gl.drawingBufferWidth; });
+check('canvas', function () { return gl.canvas === held; });
+check('width set', function () { held.width = 10; return gl.drawingBufferWidth === 0 || gl.drawingBufferWidth; });
+
+function make() {
+  for (var i = 0; i < 100; i++) {
+    var c = document.createElement('canvas');
+    c.width = 16;
+    c.height = 16;
+    var made = c.getContext('webgl');
+    if (made === null) return i;
+    made.clear(made.COLOR_BUFFER_BIT);
+  }
+  return 100;
+}
+
+check('hundred', function () { var n = make(); return n === 100 || n; });
+
+setTimeout(function () {
+  var waste = [];
+  for (var i = 0; i < 200000; i++) waste.push({ i: i });
+  waste = null;
+  setTimeout(function () {
+    check('one more', function () {
+      var last = document.createElement('canvas').getContext('webgl');
+      if (last === null) return 'null';
+      last.clear(last.COLOR_BUFFER_BIT);
+      var e = last.getError();
+      return e === 0 || e;
+    });
+    console.log('WEBGL DONE');
+  }, 20);
+}, 20);
+</script>
+</body></html>

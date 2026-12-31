@@ -1,0 +1,5 @@
+<!DOCTYPE html><meta charset="utf-8"><script src="lib.js"></script><script>
+steps([
+  n => watch('mute', W + 'mute?k=mu', undefined, { open: s => { s.send('one'); s.close(3000, 'r'); out('mute at', 1); window.t0 = performance.now(); } }, () => { out('mute waited', Math.round((performance.now() - t0) / 1000) + ' s'); n(); })
+]);
+</script>

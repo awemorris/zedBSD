@@ -58,10 +58,93 @@ int pdf_view_apply(struct page_pdf *first);
 
 /*
  * Brings the viewers up to where their screens are: whether each shows (for a
- * frame's, seen(context, frame) says so), and the tiles it asks.  Returns 1
- * when a list is to be painted again.
+ * frame's, seen(context, frame) says so), the number of the page at the top
+ * (not written while its field is the focused element), and the tiles it
+ * asks.  Returns 1 when a list is to be painted again.
  */
-int pdf_view_step(struct page_pdf *first, int (*seen)(void *context, const struct dom_element *frame), void *context);
+int pdf_view_step(struct page_pdf *first, int (*seen)(void *context, const struct dom_element *frame), void *context, const struct dom_element *focused);
+
+/*
+ * Does what a button of a viewer does, or goes to the page its number's field
+ * holds (Enter in it).  Nothing else of the viewer's controls does anything.
+ */
+void pdf_view_activate(struct page_pdf *pdf, struct dom_element *element);
+
+/* What a finger did, for pdf_view_finger (the numbers of PAGE_TOUCH_*). */
+#define PDF_VIEW_FINGER_DOWN	0
+#define PDF_VIEW_FINGER_MOVE	1
+#define PDF_VIEW_FINGER_UP	2
+#define PDF_VIEW_FINGER_CANCEL	3
+
+/* The password field of a viewer of the page's own document that is to be focused (given once), or NULL. */
+struct dom_element *pdf_view_focus_take(struct page_pdf *first);
+
+/*
+ * Takes what a finger did on a viewer's window, at a place of its viewport in
+ * device pixels; on_pages says that one going down went down on the box of the
+ * pages.  Two fingers pinch (the zoom follows their distance, around the point
+ * between them; taken away, it goes back), and two taps in a row on the pages
+ * switch between the window's width and 200 %.  Returns 1 when another finger
+ * of the viewer's is down too: the fingers are then not to scroll the page.
+ */
+int pdf_view_finger(struct page_pdf *pdf, int what, uint32_t contact, double x, double y, int on_pages);
+
+/* The document whose viewer follows a finger of the number, or NULL. */
+struct dom_document *pdf_view_finger_document(const struct page_pdf *first, uint32_t contact);
+
+/* Zooms for a turn of the wheel under Control, around the pointer (device pixels of the viewport; delta_y as the wheel event's). */
+void pdf_view_wheel(struct page_pdf *pdf, double x, double y, double delta_y);
+
+/* How long in milliseconds until a viewer's zoom has rested and its tiles are asked, or -1. */
+int pdf_view_timeout(const struct page_pdf *first);
+
+/*
+ * Takes a key the viewer of the focused document has an action for: zooming
+ * with Control, and the left and right arrows when the pages are wider than
+ * the window.  modifiers are BIND_MOD_*.  Returns 1 when it took it.
+ */
+int pdf_view_key(struct page_pdf *pdf, const char *key, unsigned modifiers);
+
+/*
+ * Carries out a click or a tap at a place of the viewer's viewport, in device
+ * pixels, on the box of the pages: a link into the document moves to its
+ * place, and one to an http or https URL puts it in url for the caller to
+ * open.  Returns 1 when a link was there, 0 when none was.
+ */
+int pdf_view_click(struct page_pdf *pdf, double x, double y, struct wb_buffer *url);
+
+/*
+ * Takes a press on the box of the pages, at a place of the viewer's viewport
+ * in device pixels: the selection begins there (by words on the second press
+ * in a row, by lines on the third), or with extend its end moves there from
+ * where it began.
+ */
+void pdf_view_select_press(struct page_pdf *pdf, double x, double y, int clicks, int extend);
+
+/* Moves the selection's end to a place of the viewer's viewport, in device pixels, as a drag after a press goes. */
+void pdf_view_select_drag(struct page_pdf *pdf, double x, double y);
+
+/* Selects the whole document, as far as its pages are shown. */
+void pdf_view_select_all(struct page_pdf *pdf);
+
+/* Says whether text of the viewer is selected: 1 or 0. */
+int pdf_view_selected(const struct page_pdf *pdf);
+
+/* Begins a copy of the selection: its pages not read yet are asked for, and pdf_view_copy_take gives the text once all are. */
+void pdf_view_copy(struct page_pdf *pdf);
+
+/*
+ * Gives the text of a copy whose pages are all read, once: 1 with it in text,
+ * or 0.  A copy too long is given up with a note in its viewer.
+ */
+int pdf_view_copy_take(struct page_pdf *first, struct wb_buffer *text);
+
+/*
+ * Whether a viewer's window has a size or scale other than the one its pages
+ * were arranged for (a frame's box after its parent's layout): 1 or 0.  The
+ * next pdf_view_process arranges them anew.
+ */
+int pdf_view_resized(const struct page_pdf *first);
 
 /* Whether a tile that came waits to be put into its record. */
 int pdf_view_waiting(const struct page_pdf *first);
@@ -70,8 +153,8 @@ int pdf_view_waiting(const struct page_pdf *first);
 void pdf_view_suspend(struct page_pdf *first);
 
 /*
- * Whether a document of the page lost its bytes for other documents (or found no room for them), so that the page
- * has to be loaded again: 1 or 0.
+ * Whether the page's own document lost its bytes for other documents (or found no room for them), so that the page
+ * has to be loaded again: 1 or 0.  A frame's that lost its bytes says so in its viewer and keeps the page's.
  */
 int pdf_view_lost(const struct page_pdf *first);
 

@@ -24,6 +24,13 @@
       return x;
     }
     function finite(x) { x = +x; if (x !== x || x === 1 / 0 || x === -1 / 0) throw new SAFE_TYPE_ERROR('The provided double value is non-finite.'); return x; }
+    function track(x) {
+      if (x === null) return null;
+      if (!isTextTrack(x)) {
+        throw new SAFE_TYPE_ERROR("Failed to construct 'TrackEvent': Failed to read the 'track' property from 'TrackEventInit': The provided value is not of type '(AudioTrack or TextTrack or VideoTrack)'.");
+      }
+      return x;
+    }
     function storage(x) {
       if (x === undefined || x === null) return null;
       if (STORAGE_LENGTH) try { STORAGE_LENGTH(x); return x; } catch (e) { }
@@ -64,6 +71,7 @@
       EVENT_INTERFACES[name] = C;
     }
     make('ErrorEvent', [['colno', ulong, 0], ['error', any, undefined], ['filename', usv, ''], ['lineno', ulong, 0], ['message', text, '']]);
+    make('TrackEvent', [['track', track, null]]);
     make('ProgressEvent', [['lengthComputable', bool, false], ['loaded', finite, 0], ['total', finite, 0]]);
     make('AnimationPlaybackEvent', [['currentTime', time, null], ['timelineTime', time, null]]);
     make('HashChangeEvent', [['newURL', usv, ''], ['oldURL', usv, '']]);
@@ -76,13 +84,13 @@
       ['sample', text, ''], ['sourceFile', text, ''], ['statusCode', ushort, 0], ['violatedDirective', text, '']]);
   })();
 
-  // createEvent's legacy names of the interfaces above, which the native factory does not know. Any other call goes to the native as it
+  // createEvent's legacy names of the interfaces above and of DragEvent (clipboard.js), which the native factory does not know. Any other call goes to the native as it
   // is (it checks the receiver and the name), the name is converted once, and an event made here is left uninitialized as the native's are.
   (function () {
     var D = g.Document && g.Document.prototype, d = D ? REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(D, 'createEvent') : undefined;
     if (!d || typeof d.value !== 'function') return;
     var CREATE = d.value, NODE_TYPE = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Node.prototype, 'nodeType').get);
-    var NAMES = { __proto__: null, hashchangeevent: 'HashChangeEvent', storageevent: 'StorageEvent' };
+    var NAMES = { __proto__: null, dragevent: 'DragEvent', hashchangeevent: 'HashChangeEvent', storageevent: 'StorageEvent' };
     function isDocument(v) { try { return NODE_TYPE(v) === 9; } catch (e) { return false; } }
     d.value = { createEvent(name) {
       var text, key, event;
@@ -100,11 +108,12 @@
 
   // The violation of a policy comes as a task, with the target (or null for the document) and the fields in the order below.  An element that is
   // not in the document (one not inserted yet, or in another document) is not reached by the document's listeners, so the document is fired at instead.
+  // A worker's global is fired at, having no document.
   (function () {
     var C = EVENT_INTERFACES.SecurityPolicyViolationEvent, ROOT = UNCURRY(g.Node.prototype.getRootNode);
     native.setViolationHook(function (target, f) {
-      var connected = target !== null && ROOT(target, { __proto__: null, composed: true }) === g.document;
-      native.fire(connected ? target : g.document, new C('securitypolicyviolation', { __proto__: null, bubbles: true, composed: true, documentURI: f[0], referrer: f[1], blockedURI: f[2],
+      var worker = native.scopeBase() !== null, connected = !worker && target !== null && ROOT(target, { __proto__: null, composed: true }) === g.document;
+      native.fire(worker ? g : connected ? target : g.document, new C('securitypolicyviolation', { __proto__: null, bubbles: true, composed: true, documentURI: f[0], referrer: f[1], blockedURI: f[2],
         violatedDirective: f[3], effectiveDirective: f[4], originalPolicy: f[5], sourceFile: f[6], sample: f[7], disposition: f[8], statusCode: f[9],
         lineNumber: f[10], columnNumber: f[11] }), 'securitypolicyviolation');
     });

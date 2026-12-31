@@ -9,7 +9,7 @@
  * The host check of where the fingers of a touch screen go: with the real
  * touch.c and the rest of the compositor faked, a second finger goes to the
  * window under it on the desktop, and nowhere while the lock screen or a
- * system dialog holds the input.
+ * system dialog holds the input, or App Home or Wiseview covers the window.
  *
  * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. \
  *    -Iuserland/desktop/wayland -Iapps/keiland/include -no-pie \
@@ -29,8 +29,9 @@ static struct kwl_object test_window;
 static struct kwl_object test_touch;
 static struct kwl_input_device test_input;
 
-/* Whether the faked system dialog holds the input, and the downs the client heard. */
+/* Whether the faked system dialog holds the input, what covers the desktop, and the downs the client heard. */
 static int test_dialog;
+static unsigned test_covers;
 static unsigned test_downs;
 
 /* The checks done and failed. */
@@ -42,6 +43,8 @@ struct kwl_object *kwl_glass_body_at(struct kwl_server *server, int32_t x, int32
 struct kwl_object *kwl_glass_title_at(struct kwl_server *server, int32_t x, int32_t y) { (void)server; (void)x; (void)y; return NULL; }
 struct kwl_object *kwl_subsurface_at(struct kwl_object *surface, int32_t x, int32_t y) { (void)surface; (void)x; (void)y; return NULL; }
 int kwl_system_dialog_holds(struct kwl_server *server) { (void)server; return test_dialog; }
+int kwl_record_panel_covers(void) { return 0; }
+unsigned kwl_glass_covers(struct kwl_server *server) { (void)server; return test_covers; }
 int kwl_keyboard_at(int32_t x, int32_t y) { (void)x; (void)y; return 0; }
 void kwl_surface_size(const struct kwl_object *surface, uint32_t *width, uint32_t *height) { (void)surface; *width = 1900U; *height = 1100U; }
 int kwl_seat_button_shell(struct kwl_server *server, uint32_t time, uint32_t button, uint32_t state) { (void)server; (void)time; (void)button; (void)state; return 1; }
@@ -124,6 +127,11 @@ main(void)
 	test_server.locked = 1U;
 	check(two_fingers() == 0U, "lock screen: no window hears a finger");
 	test_server.locked = 0U;
+	test_covers = KWL_EDGE_COVER_HOME;
+	check(two_fingers() == 0U, "App Home: no window hears a finger");
+	test_covers = KWL_EDGE_COVER_WISEVIEW;
+	check(two_fingers() == 0U, "Wiseview: no window hears a finger");
+	test_covers = 0U;
 	check(two_fingers() == 1U, "desktop again");
 
 	fprintf(stderr, "touch-held host test: %u checks, %u failures\n", test_checks, test_failures);

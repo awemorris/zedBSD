@@ -9,9 +9,10 @@
  * Store-side worker job scheduling, coalescing and result ingestion (state.h).
  *
  * Handles OAuth token refreshes (ACP_OP_JOB_REFRESH), Apple rejected-password
- * re-verifications (ACP_OP_JOB_PASSWORD) and Apple password sign-ins
- * (ACP_OP_JOB_PASSWORD).  At most one refresh or re-verification job runs or
- * waits per account (concurrent token requests coalesce onto it), and at most
+ * re-verifications (ACP_OP_JOB_PASSWORD), Apple password sign-ins
+ * (ACP_OP_JOB_PASSWORD) and sign-ins on a service's page
+ * (ACP_OP_JOB_SIGN_IN, which also hands back the page to open).  At most one
+ * refresh or re-verification job runs or waits per account (concurrent token requests coalesce onto it), and at most
  * one sign-in job runs per user (a new sign-in cancels any earlier one).
  * Across the whole daemon at most AC_JOBS_MAX (8) jobs run at once and at most
  * AC_JOBS_USER_MAX (4) per user; additional jobs wait in a FIFO queue of up to
@@ -26,6 +27,7 @@
  * token is cached and handed to waiting clients.
  */
 
+#include "keep.h"
 #include "ops.h"
 #include "privsep.h"
 #include "protocol.h"
@@ -46,6 +48,13 @@
 /* Time limit handed to the worker parent for one refresh job, in seconds. */
 #define AC_REFRESH_TIMEOUT_SEC	60U
 
+/*
+ * Time limit for a sign-in on a page, in seconds: longer than the worker's own
+ * wait for the browser, the token exchange and the profile page together, so
+ * that the worker reports a late user itself.
+ */
+#define AC_SIGN_IN_TIMEOUT_SEC	970U
+
 /* Poll retry delay when the store-to-net channel temporarily returns EAGAIN. */
 #define AC_RETRY_SEND_MS	100
 
@@ -53,7 +62,8 @@
 enum ac_job_kind {
 	AC_JOB_KIND_REFRESH,
 	AC_JOB_KIND_APPLE_CHECK,
-	AC_JOB_KIND_APPLE_SIGN_IN
+	AC_JOB_KIND_APPLE_SIGN_IN,
+	AC_JOB_KIND_PAGE_SIGN_IN
 };
 
 /* Lifecycle state of one worker job entry. */
@@ -77,7 +87,7 @@ struct ac_waiter {
 
 /*
  * One worker job tracked by the store (OAuth refresh, Apple password check,
- * or Apple sign-in).  Running jobs own their non-blocking job socket and
+ * Apple sign-in or sign-in on a page).  Running jobs own their non-blocking job socket and
  * outgoing/incoming frame buffers; sign-in jobs hold the password only while
  * queued.  All secret-bearing buffers are wiped before release.
  */
@@ -93,6 +103,9 @@ struct ac_refresh_job {
 	char subject[ACP_SUBJECT_MAX + 1U];
 	char *password;
 	size_t password_length;
+	unsigned service;		/* of a sign-in on a page */
+	char page[ACP_PAGE_MAX + 1U];	/* what the browser is shown at its end */
+	int opened;			/* 1 once the page's URL was handed to the client */
 	uint64_t live_generation;
 	uint32_t account_version;
 	int for_rejected;
@@ -125,6 +138,13 @@ struct ac_job_outcome {
 	char detail[129];
 	uint32_t retry_after;
 	int forget;
+	char scopes[ACP_SCOPES_MAX + 1U];
+	uint32_t uses;
+	int has_uses;
+	char subject[ACP_SUBJECT_MAX + 1U];
+	char address[ACP_ADDRESS_MAX + 1U];
+	char name[ACP_NAME_MAX + 1U];
+	char admin_url[ACP_ADMIN_URL_MAX + 1U];
 };
 
 /*
@@ -170,6 +190,14 @@ static void finish_job_offline(struct ac_store *store, struct ac_refresh_job *jo
 static void finish_job_outcome(struct ac_store *store, struct ac_refresh_job *job, const struct ac_job_outcome *outcome);
 static void finish_apple_check_outcome(struct ac_store *store, struct ac_refresh_job *job, const struct ac_job_outcome *outcome);
 static void finish_apple_sign_in_outcome(struct ac_store *store, struct ac_refresh_job *job, const struct ac_job_outcome *outcome);
+static void finish_page_sign_in_outcome(struct ac_store *store, struct ac_refresh_job *job, const struct ac_job_outcome *outcome);
+static int kind_is_sign_in(enum ac_job_kind kind);
+static struct ac_refresh_job *sign_in_begin(struct ac_store *store, struct ac_connection *connection, uint32_t request);
+static void sign_in_enqueue(struct ac_store *store, struct ac_connection *connection, uint32_t request, struct ac_refresh_job *job, const char *target_id, uint32_t uses);
+static void job_end_waiters(struct ac_store *store, struct ac_refresh_job *job, uint32_t result);
+static void answer_waiters_admin(struct ac_waiter *waiters, const char *detail, const char *admin_url);
+static int build_page_job_frame(const struct ac_refresh_job *job, const struct ac_account *account, unsigned char **out_buf, size_t *out_length);
+static int job_open_page(struct ac_refresh_job *job, const struct acp_header *header);
 static void job_read_in(struct ac_store *store, struct ac_refresh_job *job);
 
 /*
@@ -386,103 +414,62 @@ ac_apple_sign_in_request(
 	const char *subject,
 	const char *password)
 {
-	struct ac_jobs *jobs;
-	struct ac_refresh_job *existing;
 	struct ac_refresh_job *job;
-	struct ac_waiter *waiters;
 	size_t pass_length;
-	unsigned running_total;
-	unsigned running_uid;
-	unsigned queued;
-	int error;
 
-	/* Rejects a client that already has the maximum pending requests. */
-	error = ac_connection_wait(connection, request);
-	if (error != 0) {
-		op_send_end(connection, request, KL_ONLINE_FAILED, NULL, 0U);
+	/* Takes the user's one sign-in slot. */
+	job = sign_in_begin(store, connection, request);
+	if (job == NULL)
 		return;
-	}
 
-	/* Initializes the store's job tracker on first use. */
-	jobs = jobs_ensure(store);
-	if (jobs == NULL) {
-		(void)ac_connection_done(connection, request);
-		op_send_end(connection, request, KL_ONLINE_FAILED, NULL, 0U);
-		return;
-	}
-
-	/* At most one sign-in runs per user: cancel any earlier one immediately. */
-	existing = job_find_sign_in(jobs, connection->uid);
-	if (existing != NULL) {
-		waiters = existing->waiters;
-		existing->waiters = NULL;
-		existing->waiters_tail = NULL;
-		job_unlink(jobs, existing);
-		job_free(existing);
-		answer_waiters_end(waiters, KL_ONLINE_CANCELLED, NULL, 0U);
-	}
-
-	/* Enforces the global 64-entry job waiting queue cap when no worker slot is free now. */
-	running_total = count_running_total(jobs);
-	running_uid = count_running_uid(jobs, connection->uid);
-	if (running_total >= AC_JOBS_MAX || running_uid >= AC_JOBS_USER_MAX) {
-		queued = count_queued(jobs);
-		if (queued >= AC_JOBS_QUEUE_MAX) {
-			(void)ac_connection_done(connection, request);
-			op_send_end(connection, request, KL_ONLINE_SERVER, NULL, 60U);
-			return;
-		}
-	}
-
-	/* Allocates the sign-in job and copies the validated credentials. */
-	job = calloc(1U, sizeof(*job));
-	if (job == NULL) {
-		(void)ac_connection_done(connection, request);
-		op_send_end(connection, request, KL_ONLINE_FAILED, NULL, 0U);
-		return;
-	}
+	/* Copies the validated credentials. */
 	pass_length = strlen(password);
 	job->password = malloc(pass_length + 1U);
 	if (job->password == NULL) {
-		free(job);
+		job_free(job);
 		(void)ac_connection_done(connection, request);
 		op_send_end(connection, request, KL_ONLINE_FAILED, NULL, 0U);
 		return;
 	}
 	memcpy(job->password, password, pass_length + 1U);
 	job->password_length = pass_length;
-
-	jobs->next_serial++;
-	if (jobs->next_serial == 0U)
-		jobs->next_serial++;
 	job->kind = AC_JOB_KIND_APPLE_SIGN_IN;
-	job->state = AC_JOB_QUEUED;
-	job->serial = jobs->next_serial;
-	job->uid = connection->uid;
-	if (target_id != NULL && target_id[0] != '\0') {
-		job->has_target_id = 1;
-		memcpy(job->account_id, target_id, ACP_ID_LEN + 1U);
-	}
-	job->sign_in_uses = uses;
 	memcpy(job->address, address, strlen(address) + 1U);
 	memcpy(job->subject, subject, strlen(subject) + 1U);
-	job->descriptor = -1;
 
-	error = job_add_waiter(job, connection, request, job->account_id, uses, 0U);
-	if (error != 0) {
-		job_free(job);
-		(void)ac_connection_done(connection, request);
-		op_send_end(connection, request, KL_ONLINE_FAILED, NULL, 0U);
+	/* Queues the job. */
+	sign_in_enqueue(store, connection, request, job, target_id, uses);
+}
+
+/*
+ * Starts a sign-in to a service on its page, cancelling any earlier in-flight
+ * sign-in belonging to the same user.  target_id names the account signed in
+ * again, or is NULL; page is what the browser shows at the end.
+ */
+void
+ac_page_sign_in_request(
+	struct ac_store *store,
+	struct ac_connection *connection,
+	uint32_t request,
+	const char *target_id,
+	unsigned service,
+	uint32_t uses,
+	const char *page)
+{
+	struct ac_refresh_job *job;
+
+	/* Takes the user's one sign-in slot. */
+	job = sign_in_begin(store, connection, request);
+	if (job == NULL)
 		return;
-	}
-	if (jobs->tail == NULL)
-		jobs->head = job;
-	else
-		jobs->tail->next = job;
-	jobs->tail = job;
 
-	/* Launches immediately when a worker slot is available. */
-	launch_queued(store);
+	/* The service and the words of the browser's last page. */
+	job->kind = AC_JOB_KIND_PAGE_SIGN_IN;
+	job->service = service;
+	memcpy(job->page, page, strlen(page) + 1U);
+
+	/* Queues the job. */
+	sign_in_enqueue(store, connection, request, job, target_id, uses);
 }
 
 /*
@@ -519,7 +506,7 @@ ac_refresh_remove_account(
 				differs = strcmp(job->account_id, account_id);
 				if (differs == 0)
 					match = 1;
-			} else if (job->kind == AC_JOB_KIND_APPLE_SIGN_IN && job->has_target_id != 0) {
+			} else if (job->has_target_id != 0) {
 				differs = strcmp(job->account_id, account_id);
 				if (differs == 0)
 					match = 1;
@@ -557,6 +544,7 @@ ac_refresh_cancel_request(
 	struct ac_waiter **link;
 	struct ac_waiter *waiter;
 	struct ac_waiter *prev;
+	int sign_in;
 
 	/* Nothing to remove when no jobs exist. */
 	if (store->jobs == NULL)
@@ -575,7 +563,8 @@ ac_refresh_cancel_request(
 				if (job->waiters_tail == waiter)
 					job->waiters_tail = prev;
 				free(waiter);
-				if (job->kind == AC_JOB_KIND_APPLE_SIGN_IN) {
+				sign_in = kind_is_sign_in(job->kind);
+				if (sign_in != 0) {
 					/* Closes the sign-in worker socket so no account is created after cancel. */
 					job_unlink(store->jobs, job);
 					job_free(job);
@@ -607,6 +596,7 @@ ac_refresh_drop_connection(
 	struct ac_waiter *prev;
 	int dropped_sign_in;
 	int closed_any;
+	int sign_in;
 
 	/* Nothing to detach when no jobs exist. */
 	if (store->jobs == NULL)
@@ -627,7 +617,8 @@ ac_refresh_drop_connection(
 				if (job->waiters_tail == waiter)
 					job->waiters_tail = prev;
 				free(waiter);
-				if (job->kind == AC_JOB_KIND_APPLE_SIGN_IN)
+				sign_in = kind_is_sign_in(job->kind);
+				if (sign_in != 0)
 					dropped_sign_in = 1;
 				continue;
 			}
@@ -845,10 +836,12 @@ job_find_sign_in(
 	uid_t uid)
 {
 	struct ac_refresh_job *job;
+	int sign_in;
 
 	/* Scans for an active sign-in job of uid. */
 	for (job = jobs->head; job != NULL; job = job->next) {
-		if (job->uid == uid && job->kind == AC_JOB_KIND_APPLE_SIGN_IN)
+		sign_in = kind_is_sign_in(job->kind);
+		if (job->uid == uid && sign_in != 0)
 			return job;
 	}
 
@@ -1248,6 +1241,7 @@ job_launch(
 	struct ac_live *live;
 	const struct ac_account *account;
 	struct ac_waiter *waiters;
+	uint32_t limit;
 	int pair[2];
 	int status;
 	int error;
@@ -1265,7 +1259,24 @@ job_launch(
 	}
 
 	/* Builds the outgoing job frame according to the job kind. */
-	if (job->kind == AC_JOB_KIND_APPLE_SIGN_IN) {
+	limit = AC_REFRESH_TIMEOUT_SEC;
+	if (job->kind == AC_JOB_KIND_PAGE_SIGN_IN) {
+		/* The account signed in again may have gone or changed while the job waited. */
+		account = NULL;
+		if (job->has_target_id != 0) {
+			account = ac_account_find(&live->user, job->account_id);
+			if (account == NULL) {
+				job_end_waiters(store, job, KL_ONLINE_GONE);
+				return;
+			}
+			if (account->service != job->service) {
+				job_end_waiters(store, job, KL_ONLINE_FAILED);
+				return;
+			}
+		}
+		limit = AC_SIGN_IN_TIMEOUT_SEC;
+		error = build_page_job_frame(job, account, &job->out_buf, &job->out_length);
+	} else if (job->kind == AC_JOB_KIND_APPLE_SIGN_IN) {
 		if (job->has_target_id != 0) {
 			account = ac_account_find(&live->user, job->account_id);
 			if (account == NULL || account->service != KL_ONLINE_SERVICE_APPLE) {
@@ -1331,8 +1342,8 @@ job_launch(
 	(void)fcntl(pair[0], F_SETFD, FD_CLOEXEC);
 	(void)fcntl(pair[1], F_SETFD, FD_CLOEXEC);
 
-	/* Passes the worker's end over the store-to-net channel with the 60-second limit. */
-	error = ac_job_send(store->channel, job->serial, AC_REFRESH_TIMEOUT_SEC, pair[1]);
+	/* Passes the worker's end over the store-to-net channel with the job's time limit. */
+	error = ac_job_send(store->channel, job->serial, limit, pair[1]);
 	(void)close(pair[1]);
 	if (error == EAGAIN || error == EWOULDBLOCK) {
 		/* Leaves the job queued and wipes its temporary buffers until the channel drains. */
@@ -1458,7 +1469,7 @@ parse_outcome(
 		if (status == 0)
 			break;
 
-		/* Extracts each tag relevant to refresh and password worker results. */
+		/* Extracts each tag relevant to refresh, password and sign-in results. */
 		switch (item.tag) {
 		case ACP_TAG_RESULT:
 			error = acp_u32(&item, &outcome->result);
@@ -1514,6 +1525,37 @@ parse_outcome(
 				return error;
 			outcome->forget = value != 0U ? 1 : 0;
 			break;
+		case ACP_TAG_SCOPES:
+			error = acp_text(&item, outcome->scopes, sizeof(outcome->scopes));
+			if (error != 0)
+				return error;
+			break;
+		case ACP_TAG_USES:
+			error = acp_u32(&item, &outcome->uses);
+			if (error != 0)
+				return error;
+			outcome->has_uses = 1;
+			break;
+		case ACP_TAG_SUBJECT:
+			error = acp_text(&item, outcome->subject, sizeof(outcome->subject));
+			if (error != 0)
+				return error;
+			break;
+		case ACP_TAG_ADDRESS:
+			error = acp_text(&item, outcome->address, sizeof(outcome->address));
+			if (error != 0)
+				return error;
+			break;
+		case ACP_TAG_NAME:
+			error = acp_text(&item, outcome->name, sizeof(outcome->name));
+			if (error != 0)
+				return error;
+			break;
+		case ACP_TAG_ADMIN_URL:
+			error = acp_text(&item, outcome->admin_url, sizeof(outcome->admin_url));
+			if (error != 0)
+				return error;
+			break;
 		default:
 			break;
 		}
@@ -1523,6 +1565,14 @@ parse_outcome(
 	if (outcome->result == KL_ONLINE_OK) {
 		if (kind == AC_JOB_KIND_REFRESH) {
 			if (outcome->access_length == 0U || outcome->valid == 0U)
+				return EPROTO;
+		} else if (kind == AC_JOB_KIND_PAGE_SIGN_IN) {
+			if (outcome->access_length == 0U || outcome->valid == 0U || outcome->has_refresh == 0 ||
+			    outcome->has_uses == 0 || outcome->scopes[0] == '\0' || outcome->subject[0] == '\0' ||
+			    outcome->address[0] == '\0' || outcome->name[0] == '\0')
+				return EPROTO;
+			nul_byte = memchr(outcome->access, '\0', outcome->access_length);
+			if (nul_byte != NULL)
 				return EPROTO;
 		} else {
 			if (outcome->access_length == 0U ||
@@ -1548,15 +1598,12 @@ finish_job_offline(
 {
 	struct ac_job_outcome outcome;
 	struct ac_waiter *waiters;
+	int sign_in;
 
 	/* Premature EOF on a sign-in job always finishes as FAILED without recording a hold. */
-	if (job->kind == AC_JOB_KIND_APPLE_SIGN_IN) {
-		waiters = job->waiters;
-		job->waiters = NULL;
-		job->waiters_tail = NULL;
-		job_unlink(store->jobs, job);
-		job_free(job);
-		answer_waiters_end(waiters, KL_ONLINE_FAILED, NULL, 0U);
+	sign_in = kind_is_sign_in(job->kind);
+	if (sign_in != 0) {
+		job_end_waiters(store, job, KL_ONLINE_FAILED);
 		return;
 	}
 
@@ -2066,6 +2113,364 @@ finish_apple_sign_in_outcome(
 	answer_waiters_end_id(waiters, KL_ONLINE_OK, saved_id);
 }
 
+/* Keeps what a finished page sign-in brought, or tells why it failed. */
+static void
+finish_page_sign_in_outcome(
+	struct ac_store *store,
+	struct ac_refresh_job *job,
+	const struct ac_job_outcome *outcome)
+{
+	struct ac_signed_in signed_in;
+	struct ac_waiter *waiters;
+	char target_id[ACP_ID_LEN + 1U];
+	char saved_id[ACP_ID_LEN + 1U];
+	uid_t uid;
+	uint32_t uses;
+	uint32_t retry_after;
+	unsigned service;
+	unsigned result;
+	int has_target_id;
+
+	/* Detaches job and copies what keeping it needs before releasing it. */
+	uid = job->uid;
+	has_target_id = job->has_target_id;
+	uses = job->sign_in_uses;
+	service = job->service;
+	memcpy(target_id, job->account_id, sizeof(target_id));
+	waiters = job->waiters;
+	job->waiters = NULL;
+	job->waiters_tail = NULL;
+	job_unlink(store->jobs, job);
+	job_free(job);
+
+	/* An administrator has to approve the program. */
+	if (outcome->result == KL_ONLINE_ADMIN) {
+		answer_waiters_admin(waiters, outcome->detail, outcome->admin_url);
+		return;
+	}
+
+	/* Any other failure changes nothing. */
+	if (outcome->result != KL_ONLINE_OK) {
+		retry_after = 0U;
+		if (outcome->result == KL_ONLINE_SERVER) {
+			retry_after = outcome->retry_after;
+			if (retry_after < ACP_RETRY_AFTER_MIN)
+				retry_after = 60U;
+			if (retry_after > ACP_RETRY_AFTER_MAX)
+				retry_after = ACP_RETRY_AFTER_MAX;
+		}
+		answer_waiters_end(waiters, outcome->result, outcome->detail, retry_after);
+		return;
+	}
+
+	/* A use nobody asked for means the worker's reply cannot be trusted. */
+	if ((outcome->uses & ~uses) != 0U) {
+		answer_waiters_end(waiters, KL_ONLINE_FAILED, NULL, 0U);
+		return;
+	}
+
+	/* Keeps the account. */
+	memset(&signed_in, 0, sizeof(signed_in));
+	if (has_target_id != 0)
+		signed_in.target_id = target_id;
+	signed_in.service = service;
+	signed_in.uses = outcome->uses;
+	signed_in.subject = outcome->subject;
+	signed_in.address = outcome->address;
+	signed_in.name = outcome->name;
+	signed_in.scopes = outcome->scopes;
+	signed_in.refresh = outcome->refresh;
+	signed_in.access = outcome->access;
+	signed_in.access_length = outcome->access_length;
+	signed_in.valid = outcome->valid;
+	result = ac_sign_in_keep(store, uid, &signed_in, saved_id);
+	if (result == KL_ONLINE_OK)
+		answer_waiters_end_id(waiters, result, saved_id);
+	else
+		answer_waiters_end(waiters, result, NULL, 0U);
+}
+
+/* Reports 1 for the kinds that are a user's sign-in. */
+static int
+kind_is_sign_in(
+	enum ac_job_kind kind)
+{
+	/* A password sign-in or a sign-in on a page. */
+	if (kind == AC_JOB_KIND_APPLE_SIGN_IN || kind == AC_JOB_KIND_PAGE_SIGN_IN)
+		return 1;
+
+	/* A job that serves tokens. */
+	return 0;
+}
+
+/*
+ * Takes the user's one sign-in slot: holds the client's request as waiting,
+ * ends any earlier sign-in of the same user and returns a new empty job, or
+ * NULL after answering the request.
+ */
+static struct ac_refresh_job *
+sign_in_begin(
+	struct ac_store *store,
+	struct ac_connection *connection,
+	uint32_t request)
+{
+	struct ac_jobs *jobs;
+	struct ac_refresh_job *existing;
+	struct ac_refresh_job *job;
+	struct ac_waiter *waiters;
+	unsigned running_total;
+	unsigned running_uid;
+	unsigned queued;
+	int error;
+
+	/* Rejects a client that already has the maximum pending requests. */
+	error = ac_connection_wait(connection, request);
+	if (error != 0) {
+		op_send_end(connection, request, KL_ONLINE_FAILED, NULL, 0U);
+		return NULL;
+	}
+
+	/* Initializes the store's job tracker on first use. */
+	jobs = jobs_ensure(store);
+	if (jobs == NULL) {
+		(void)ac_connection_done(connection, request);
+		op_send_end(connection, request, KL_ONLINE_FAILED, NULL, 0U);
+		return NULL;
+	}
+
+	/* At most one sign-in runs per user: cancel any earlier one immediately. */
+	existing = job_find_sign_in(jobs, connection->uid);
+	if (existing != NULL) {
+		waiters = existing->waiters;
+		existing->waiters = NULL;
+		existing->waiters_tail = NULL;
+		job_unlink(jobs, existing);
+		job_free(existing);
+		answer_waiters_end(waiters, KL_ONLINE_CANCELLED, NULL, 0U);
+	}
+
+	/* Enforces the global 64-entry job waiting queue cap when no worker slot is free now. */
+	running_total = count_running_total(jobs);
+	running_uid = count_running_uid(jobs, connection->uid);
+	if (running_total >= AC_JOBS_MAX || running_uid >= AC_JOBS_USER_MAX) {
+		queued = count_queued(jobs);
+		if (queued >= AC_JOBS_QUEUE_MAX) {
+			(void)ac_connection_done(connection, request);
+			op_send_end(connection, request, KL_ONLINE_SERVER, NULL, 60U);
+			return NULL;
+		}
+	}
+
+	/* Allocates the sign-in job. */
+	job = calloc(1U, sizeof(*job));
+	if (job == NULL) {
+		(void)ac_connection_done(connection, request);
+		op_send_end(connection, request, KL_ONLINE_FAILED, NULL, 0U);
+		return NULL;
+	}
+	job->descriptor = -1;
+
+	/* Succeeded: the caller fills the job and queues it. */
+	return job;
+}
+
+/* Attaches the client's request to a new sign-in job and puts it in the queue. */
+static void
+sign_in_enqueue(
+	struct ac_store *store,
+	struct ac_connection *connection,
+	uint32_t request,
+	struct ac_refresh_job *job,
+	const char *target_id,
+	uint32_t uses)
+{
+	struct ac_jobs *jobs;
+	int error;
+
+	/* Numbers the job and records who asks for what. */
+	jobs = store->jobs;
+	jobs->next_serial++;
+	if (jobs->next_serial == 0U)
+		jobs->next_serial++;
+	job->state = AC_JOB_QUEUED;
+	job->serial = jobs->next_serial;
+	job->uid = connection->uid;
+	if (target_id != NULL && target_id[0] != '\0') {
+		job->has_target_id = 1;
+		memcpy(job->account_id, target_id, ACP_ID_LEN + 1U);
+	}
+	job->sign_in_uses = uses;
+
+	/* The client's request waits on the job. */
+	error = job_add_waiter(job, connection, request, job->account_id, uses, 0U);
+	if (error != 0) {
+		job_free(job);
+		(void)ac_connection_done(connection, request);
+		op_send_end(connection, request, KL_ONLINE_FAILED, NULL, 0U);
+		return;
+	}
+	if (jobs->tail == NULL)
+		jobs->head = job;
+	else
+		jobs->tail->next = job;
+	jobs->tail = job;
+
+	/* Launches immediately when a worker slot is available. */
+	launch_queued(store);
+}
+
+/* Drops a job and answers all its requests with one result. */
+static void
+job_end_waiters(
+	struct ac_store *store,
+	struct ac_refresh_job *job,
+	uint32_t result)
+{
+	struct ac_waiter *waiters;
+
+	/* Detaches the waiting requests before the job goes. */
+	waiters = job->waiters;
+	job->waiters = NULL;
+	job->waiters_tail = NULL;
+	job_unlink(store->jobs, job);
+	job_free(job);
+	answer_waiters_end(waiters, result, NULL, 0U);
+}
+
+/* Answers every waiting request that an administrator has to approve, and frees the list. */
+static void
+answer_waiters_admin(
+	struct ac_waiter *waiters,
+	const char *detail,
+	const char *admin_url)
+{
+	struct ac_waiter *waiter;
+	struct ac_waiter *next;
+
+	/* Answers each connected waiter and releases its waiting slot. */
+	waiter = waiters;
+	while (waiter != NULL) {
+		next = waiter->next;
+		if (waiter->connection->descriptor >= 0 && !waiter->connection->broken) {
+			(void)ac_connection_done(waiter->connection, waiter->request);
+			op_send_end_admin(waiter->connection, waiter->request, detail, admin_url);
+		}
+		free(waiter);
+		waiter = next;
+	}
+}
+
+/* Encodes an ACP_OP_JOB_SIGN_IN frame into an allocated buffer; account is the one signed in again, or NULL. */
+static int
+build_page_job_frame(
+	const struct ac_refresh_job *job,
+	const struct ac_account *account,
+	unsigned char **out_buf,
+	size_t *out_length)
+{
+	struct acp_writer writer;
+	unsigned char *buffer;
+	size_t length;
+
+	/* Allocates one protocol frame buffer for the outgoing sign-in job. */
+	buffer = malloc(ACP_FRAME_MAX);
+	if (buffer == NULL)
+		return ENOMEM;
+
+	/* Encodes the service and uses; the known account names itself and sends back its claims. */
+	acp_begin(&writer, buffer, ACP_FRAME_MAX, ACP_OP_JOB_SIGN_IN, job->serial);
+	acp_put_u32(&writer, ACP_TAG_SERVICE, job->service);
+	acp_put_u32(&writer, ACP_TAG_USES, job->sign_in_uses);
+	if (job->page[0] != '\0')
+		acp_put_text(&writer, ACP_TAG_PAGE, job->page);
+	if (account != NULL && account->subject[0] != '\0')
+		acp_put_text(&writer, ACP_TAG_SUBJECT, account->subject);
+	if (account != NULL && account->address[0] != '\0')
+		acp_put_text(&writer, ACP_TAG_ADDRESS, account->address);
+	if (account != NULL && account->claims[0] != '\0')
+		acp_put_text(&writer, ACP_TAG_CLAIMS, account->claims);
+	length = acp_end(&writer);
+	if (length == 0U) {
+		pk_crypto_wipe(buffer, ACP_FRAME_MAX);
+		free(buffer);
+		return ENOSPC;
+	}
+
+	/* Succeeded: outgoing job frame ready. */
+	*out_buf = buffer;
+	*out_length = length;
+	return 0;
+}
+
+/*
+ * Hands the page a sign-in worker asked for to the waiting client and empties
+ * the input for the worker's next frame: 0, or an errno value when the frame
+ * was not one the job may send.
+ */
+static int
+job_open_page(
+	struct ac_refresh_job *job,
+	const struct acp_header *header)
+{
+	struct acp_reader reader;
+	struct acp_item item;
+	struct ac_waiter *waiter;
+	char *urls;
+	char *admin_url;
+	size_t body_length;
+	int status;
+	int error;
+
+	/* Only a sign-in on a page opens one, and only once. */
+	if (job->kind != AC_JOB_KIND_PAGE_SIGN_IN || job->opened != 0)
+		return EPROTO;
+	body_length = header->length - ACP_HEADER_SIZE;
+	error = acp_check(header->op, job->in_buf + ACP_HEADER_SIZE, body_length);
+	if (error != 0)
+		return error;
+
+	/* Copies the two URLs off the frame; both may be long. */
+	urls = calloc(2U, ACP_URL_MAX + 1U);
+	if (urls == NULL)
+		return ENOMEM;
+	admin_url = urls + ACP_URL_MAX + 1U;
+	acp_read(&reader, job->in_buf + ACP_HEADER_SIZE, body_length);
+	error = 0;
+	for (;;) {
+		status = acp_next(&reader, &item);
+		if (status != 1)
+			break;
+		if (item.tag == ACP_TAG_URL)
+			error = acp_text(&item, urls, ACP_URL_MAX + 1U);
+		else if (item.tag == ACP_TAG_ADMIN_URL)
+			error = acp_text(&item, admin_url, ACP_URL_MAX + 1U);
+		if (error != 0)
+			break;
+	}
+	if (status < 0)
+		error = EPROTO;
+
+	/* Gives the page to the client; its request stays waiting for the end. */
+	if (error == 0) {
+		for (waiter = job->waiters; waiter != NULL; waiter = waiter->next) {
+			if (waiter->connection->descriptor >= 0 && !waiter->connection->broken)
+				op_send_open(waiter->connection, waiter->request, urls, admin_url);
+		}
+		job->opened = 1;
+		pk_crypto_wipe(job->in_buf, header->length);
+		job->in_have = 0U;
+	}
+	pk_crypto_wipe(urls, 2U * (ACP_URL_MAX + 1U));
+	free(urls);
+
+	/* Reports whether the frame was taken. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the client has the page. */
+	return 0;
+}
+
 /* Reads incoming bytes from one running worker socket and applies a complete JOB_RESULT. */
 static void
 job_read_in(
@@ -2111,6 +2516,14 @@ job_read_in(
 	if (job->in_have < header.length)
 		return;
 
+	/* A sign-in's page comes before its result; the job goes on. */
+	if (header.op == ACP_OP_JOB_OPEN) {
+		error = job_open_page(job, &header);
+		if (error != 0)
+			finish_job_offline(store, job, 1);
+		return;
+	}
+
 	/* Validates the complete worker reply frame. */
 	if (header.op != ACP_OP_JOB_RESULT) {
 		finish_job_offline(store, job, 1);
@@ -2139,6 +2552,8 @@ job_read_in(
 		finish_apple_check_outcome(store, job, outcome);
 	else if (job->kind == AC_JOB_KIND_APPLE_SIGN_IN)
 		finish_apple_sign_in_outcome(store, job, outcome);
+	else if (job->kind == AC_JOB_KIND_PAGE_SIGN_IN)
+		finish_page_sign_in_outcome(store, job, outcome);
 	else
 		finish_job_outcome(store, job, outcome);
 	pk_crypto_wipe(outcome, sizeof(*outcome));

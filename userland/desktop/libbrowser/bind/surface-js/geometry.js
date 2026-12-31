@@ -683,10 +683,36 @@
       m[14], m[15]);
   }
 
+  // ---- What the groups built on the matrices use.
+
+  // The record of a matrix (of any frame of the tree), or null; the caller does not change it.
+  function readMatrix(value) {
+    var record = call(weakMapGet, records, value);
+    return record !== undefined && record.kind === MATRIX ? record : null;
+  }
+
+  // A new DOMMatrix with the numbers of m, which it keeps (the caller copies them when it keeps them too).
+  function newMatrix(m, flat) {
+    return makeMatrix('DOMMatrix', m, flat);
+  }
+
   // ---- What the table's members call.
 
   var implementation = {
     __proto__: null,
+
+    internals: {
+      __proto__: null,
+      read: readMatrix,
+      give: newMatrix,
+      identity: identity,
+      translation: translation,
+      scaling: scaling,
+      rotation: rotation,
+      skewing: skewing,
+      multiplied: multiplied,
+      is2DValues: is2DValues
+    },
 
     DOMPointReadOnly: {
       __proto__: null,

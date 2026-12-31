@@ -12,6 +12,8 @@ KEILAND_LINUX_BACKEND_SOURCES := \
 	userland/desktop/wayland/backend/machine/users.c \
 	userland/desktop/wayland/backend/machine/mounts.c \
 	userland/desktop/wayland/backend/machine/mounts-mntent.c \
+	userland/desktop/wayland/backend/machine/time-zone.c \
+	userland/desktop/wayland/backend/unsupported/install-unsupported.c \
 	apps/keiland/linux/backend/users-linux.c \
 	apps/keiland/linux/backend/wpa/network-wpa.c \
 	apps/keiland/linux/backend/wpa/network-config-wpa.c \
@@ -26,6 +28,7 @@ KEILAND_LINUX_BACKEND_SOURCES := \
 	apps/keiland/linux/backend/unsupported/backlight-unsupported.c \
 	apps/keiland/linux/backend/unsupported/volume-unsupported.c \
 	apps/keiland/linux/backend/unsupported/accounts-unsupported.c \
+	apps/keiland/linux/backend/unsupported/online-unsupported.c \
 	apps/keiland/linux/backend/bluetooth-linux.c \
 	apps/keiland/linux/backend/unsupported/phone-unsupported.c \
 	apps/keiland/linux/backend/unsupported/sharing-unsupported.c \
@@ -39,6 +42,7 @@ KEILAND_LINUX_BACKEND_SOURCES := \
 	apps/keiland/linux/backend/peer-linux.c \
 	userland/desktop/wayland/backend/zedbsd/gpu-zedbsd.c \
 	userland/desktop/wayland/backend/zedbsd/gpu-buffer-zedbsd.c \
-	userland/desktop/wayland/backend/zedbsd/overlay-zedbsd.c
+	userland/desktop/wayland/backend/zedbsd/overlay-zedbsd.c \
+	apps/keiland/linux/backend/shared-memory-linux.c
 
 $(eval $(call KEILAND_LINUX_STATIC,keiland-backend,libkeiland-backend.a,$(KEILAND_LINUX_BACKEND_SOURCES)))

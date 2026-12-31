@@ -16,6 +16,7 @@
  * of fetching them again.
  */
 
+#include "page/find.h"
 #include "page/page.h"
 #include "base/encoding.h"
 #include "base/os-file.h"
@@ -26,9 +27,11 @@
 #include "base/watch.h"
 #include "bind/internal.h"
 #include "bind/webauthn-core.h"
+#include "bind/webgl.h"
 #include "canvas/canvas.h"
 #include "html/encoding.h"
 #include "net/net.h"
+#include "paint/mapping.h"
 #include "pdf/pdf-client.h"
 #include "pdf/pdf-view.h"
 #include "vm/jit/jit.h"
@@ -64,6 +67,9 @@
 /* How many times more a layout is made at most for the query containers' sizes (nested containers settle one level a time). */
 #define PAGE_CONTAINER_PASSES	8
 
+/* The same for containers nested deeper than that, as long as each layout more settles the outermost ones that moved in the one before. */
+#define PAGE_CONTAINER_DEEP_PASSES	64
+
 /* The deepest element nesting the style dump descends (the parser caps nesting too). */
 #define PAGE_DUMP_DEPTH		512
 
@@ -79,19 +85,22 @@
 /*
  * The markup of the document made around a picture or a media, before the title's text, after it, and around the
  * element: it stands in the middle of the window, made no larger than it, on a dark ground (a frame's picture is at the
- * frame's corner in its own size, on what is behind the frame).  Its style is inline, and being the browser's own markup
- * it is not asked of the page's style-src (as a text document's <pre style> is not).
+ * frame's corner in its own size, on what is behind the frame; a frame's media stands in the middle of the frame on a
+ * black ground).  Its style is inline, and being the browser's own markup it is not asked of the page's style-src (as
+ * a text document's <pre style> is not).
  */
 static const char page_media_head[] = "<head><meta name=\"viewport\" content=\"width=device-width\"><title>";
 static const char page_media_body[] = "</title></head><body style=\"margin:0;height:100vh;background:#0e0e0e;color:#ccc;"
     "display:grid;place-content:center;justify-items:center\">";
 static const char page_media_frame_body[] = "</title></head><body style=\"margin:0px;height:100%\">";
+static const char page_media_frame_media_body[] = "</title></head><body style=\"background:#000\">";
 static const char page_media_image_open[] = "<img src=\"";
 static const char page_media_image_close[] = "\" style=\"max-width:100vw;max-height:100vh\">";
 static const char page_media_frame_image_close[] = "\" style=\"display:block\">";
 static const char page_media_video_open[] = "<video controls autoplay src=\"";
 static const char page_media_video_close[] = "\" style=\"max-width:100vw;max-height:100vh\"></video>"
     "<p hidden>This file cannot be played: ";
+static const char page_media_frame_video_close[] = "\" style=\"position:absolute;inset:0;margin:auto;max-width:100%;max-height:100%\"></video>";
 
 /* The side the canvases of a page may record at where BROWSER_CANVAS asks for it, with or without a GPU (page_set_canvas_record). */
 static const unsigned page_canvas_record_edge = PAGE_CANVAS_RECORD_EDGE;
@@ -125,6 +134,15 @@ struct page_layout_args {
 	int height;
 	/* Where a verification of the tree the layout stood for tells that a whole one took its place (NULL: nobody asks). */
 	int *replaced;
+};
+
+/* A size answered from the tree that stands, to be compared with a layout made whole. */
+struct page_size_args {
+	struct page_layout_args layout;
+	const struct dom_node *node;
+	layout_unit width;
+	layout_unit height;
+	unsigned axes;
 };
 
 /* The style computed again of a moving pseudo-element, and its box in the tree that stands. */
@@ -207,19 +225,28 @@ struct page_tree_lookups {
 	layout_frame_paint frame_paint;
 	layout_frame_remote frame_remote;
 	layout_clip_lookup clip_lookup;
+	layout_clip_cover clip_cover;
+	layout_clip_outline clip_outline;
 	layout_filter_lookup filter_lookup;
 	layout_overlay_lookup overlay_lookup;
+	layout_caption_lookup caption_lookup;
 };
 
 struct page_paint_args {
+	struct page *page;
 	struct paint_list *list;
-	const struct layout_tree *tree;
+	struct layout_tree *tree;
+	struct css_engine *engine;
+	struct bind_window *window;
 };
 
 struct page_sticky_args {
 	struct page *page;
 	layout_unit scroll_y;
 };
+
+/* What page_paint_reframe lends (defined with it). */
+struct page_reframe_args;
 
 static void page_choose_young(struct vm_heap *heap);
 static int page_make_heap(struct vm_heap **heap, const void *stack_base, size_t limit, int small);
@@ -234,16 +261,25 @@ static void page_pdf_wake(void *context);
 static int page_pdf_seen(void *context, const struct dom_element *frame);
 static void page_pdf_timed(uint64_t began);
 static void page_pdf_look(void *argument);
+static void page_pdf_point(struct page *page, const struct dom_document *document, const struct page_pointer *pointer, double *x, double *y);
+static void page_pdf_copy_take(struct page *page);
 static int page_local_pdf(const char *name, int url, const unsigned char *bytes, size_t length);
-static int page_gather_styles(struct page *page, const char *why);
+static int page_gather_styles(struct vm_cover cover, struct page *page, const char *why);
+static int page_update_styles_covered(struct vm_cover cover, struct page *page);
+static int page_boxes_animated(const struct layout_box *box, int depth);
 static const char *page_styles_again(struct page *page, unsigned *asks);
 static int page_sheets_anew(void);
 static int page_layout_run(struct page *page, int width, int height);
 static void page_viewport_publish(struct page *page, int width, int height);
 static void page_viewport_engine(struct page *page);
+static void page_environment_changed(struct page *page);
 static int page_blank_response(const char *location, struct net_response *response);
 static int page_layout_work(void *argument);
 static int page_restyle_work(void *argument);
+static int page_restyle_standing_work(void *argument);
+static int page_verify_size_work(void *argument);
+static int page_style_timed(const struct page *page, const struct dom_element *element, const struct css_style *style);
+static void page_style_new(struct page *page, struct dom_element *element);
 static int page_child_restyle_work(void *argument);
 static void page_update_color_scheme(struct page *page);
 static void page_touch_actions_scan(struct page *page);
@@ -251,9 +287,9 @@ static int page_layout_verify(struct page *page, const struct page_layout_args *
 static int page_unskip_work(void *argument);
 static int page_layout_whole(struct page *page, const struct page_layout_args *args, struct layout_tree *given, int serial, struct layout_tree *whole, struct css_engine **made);
 static int page_layout_parallel_verify(struct page *page, const struct page_layout_args *args);
+static int page_gate_boxless(void *context, const struct dom_node *node);
 static int page_layout_gate(struct page *page, int width, int height, uint64_t *frames, size_t *iframes);
 static int page_reframe_work(void *argument);
-static int page_reframe_verify(struct page *page, const struct paint_scene *scene);
 static int page_reframe_regions(struct page *page, const struct paint_scene *old, const struct layout_box *const *boxes, size_t count, struct wb_vector *regions);
 static int page_paint_marks_over(struct page *page, const struct layout_box *const *boxes, size_t count);
 static int page_paint_node_inside(const struct page *page, const struct dom_node *node, const struct layout_box *const *boxes, size_t count);
@@ -281,6 +317,8 @@ struct page_paint_clip_box {
  * layout coordinates to viewport-relative layout coordinates
  * (x' = a * x + c * y + tx, y' = b * x + d * y + ty), together with the outer
  * viewport clip depth active when the outermost transformed group was entered.
+ * unknown is set inside a group seen in perspective, which the affine transform
+ * does not describe: everything there is taken to be seen.
  */
 struct page_paint_transform {
 	double a;
@@ -290,6 +328,7 @@ struct page_paint_transform {
 	double tx;
 	double ty;
 	unsigned outer_clip;
+	int unknown;
 };
 
 /*
@@ -324,6 +363,10 @@ static int page_paint_item_visible(const struct paint_item *item, const struct p
 static int page_gate_verify_work(void *argument);
 static struct layout_tree *page_layout_previous(struct page *page);
 static void page_layout_count(struct page *page);
+
+/* The boxes the walks for animations and transitions go into (layout_box.within); the others have nothing for them. */
+#define PAGE_WALK_MOTIONS	(LAYOUT_WITHIN_MOTION | LAYOUT_WITHIN_CONTENTS | LAYOUT_WITHIN_UNKNOWN)
+
 /* The document the animations of a pass are of (the page's own, or a frame's), with what the pass reads and marks of it. */
 struct page_motion_scope {
 	struct page *page;
@@ -335,6 +378,10 @@ struct page_motion_scope {
 	int *none;
 	int *syncing;
 	uint32_t *cancels;
+	/* Set when the bits of the boxes must be combined again before the next walk (page.motions_walk_whole). */
+	int *whole;
+	/* The engine of the document's styles, which the restyle hook of a frame has too (css may be NULL there). */
+	struct css_engine *styles;
 };
 
 static int page_mask_owners(const struct layout_tree *tree, struct wb_vector *owners);
@@ -349,6 +396,7 @@ static struct bind_motions *page_child_motions_make(struct page *page, struct bi
 static void page_child_motion_scope(struct bind_motions *state, struct css_engine *engine, const struct layout_tree *layout, int *none, struct page_motion_scope *scope);
 static void page_child_restyling(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after, int ticked);
 static int page_motion_none_shown(void *context, const struct dom_element *element);
+static int page_element_boxed(struct css_engine *css, const struct dom_element *element);
 static void page_transitions_drop_tree(struct dom_node *root, unsigned depth, uint32_t unloaded);
 static int page_control_validity(void *context, struct dom_element *element);
 static const char *page_styles_refusal(const struct page *page);
@@ -390,6 +438,7 @@ static int page_img_patchable(struct page *page, struct layout_tree *tree, const
 static int page_img_length(const struct css_length *length);
 static int page_img_bounded(const struct css_style *style);
 static void page_style_restyling(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after, int ticked);
+static void page_restyle_flow(const struct page_motion_scope *scope, const struct dom_element *element, const struct css_style *before, const struct css_style *after);
 static void page_restyle_note(const struct page_motion_scope *scope, struct dom_element *element, const struct css_style *before, const struct css_style *after, int ticked);
 static int page_svg_paint_def_kind(const struct dom_element *element);
 static void page_svg_paint_def_changed(struct dom_element *element);
@@ -405,22 +454,35 @@ static void page_tree_lookups_restore(struct layout_tree *tree, const struct pag
 static unsigned page_bits_count(unsigned bits);
 static int page_list_work(void *argument);
 static int page_paint_work(void *argument);
+static int page_paint_make(struct page *page);
+static layout_unit page_paint_whole_enter(struct page *page);
+static void page_paint_whole_leave(struct page *page, layout_unit scroll);
+static int page_reframe_make(struct page_reframe_args *args);
+static void page_paint_note(struct page *page);
+static int page_paint_verify_work(void *argument);
+static int page_paint_pins_held(const struct page *page);
+static int page_paint_follows(const struct page *page);
 static int page_sticky_work(void *argument);
 static void page_motion_scope_of(struct page *page, struct page_motion_scope *scope);
 static void page_animations_sync(const struct page_motion_scope *scope);
+static void page_animations_pump(const struct page_motion_scope *scope);
+static void page_animations_tell(struct page *page);
+static int page_animations_told(const struct page *page);
 static double page_motion_clock(void *context);
 static void page_turn_measure_begin(struct page *page, int alone, int64_t spent);
 static void page_turn_measure_check(struct page *page);
 static void page_turn_measure_ends(struct page *page, int64_t spent);
 static void page_transition_cache_release(struct page *page);
-static int page_load_xml(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
+static int page_load_xml(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice, int *finish);
 static int page_svg_fallback(struct page *page, const uint16_t *units, size_t length, struct dom_document **parsed);
 static int page_xhtml_eligible(const struct dom_node *node, const struct dom_document *document);
 static int page_script_has_source(const struct dom_element *script);
 static int page_load_document(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
 static void page_file_choose(const char *mime, const unsigned char *bytes, size_t length, struct page_document_choice *choice);
 static int page_load_chosen(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
-static int page_parse_html(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
+static int page_set_base(struct page *page, const char *location);
+static int page_give_text_arrival(struct page *page, const struct page_document_choice *choice);
+static int page_parse_html(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice, int *waits);
 static int page_parse_media(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
 static int page_media_url(const struct page *page, struct wb_buffer *url);
 static int page_media_name(const char *url, struct wb_buffer *name);
@@ -438,6 +500,7 @@ static int page_link_visited(void *context, struct dom_element *element);
 static int page_tree_settle(struct page_tree_args *args, struct wb_vector *sizes);
 static int page_containers_note(struct wb_vector *sizes, const struct layout_tree *tree);
 static int page_containers_same(const struct wb_vector *first, const struct wb_vector *second);
+static size_t page_containers_depth(const struct wb_vector *before, const struct wb_vector *after);
 static int page_containers_walk(struct wb_vector *sizes, const struct layout_box *box, int depth);
 static int page_containers_order(const void *left, const void *right);
 static struct css_container_size *page_containers_find(struct page *page, const struct dom_element *element);
@@ -570,7 +633,15 @@ page_make_heap(
 	int error;
 
 	/* The heap and its limit. */
+#if VM_HEAP_NEW
+	if (small) {
+		error = vm_heap_create_small(heap, limit);
+	} else {
+		error = vm_heap_create(heap, limit);
+	}
+#else
 	error = vm_heap_create(heap, limit);
+#endif
 	if (error != 0)
 		return error;
 
@@ -671,12 +742,14 @@ page_create_in(
 	page_images_init(created);
 	page_media_init(created);
 	page_sheets_init(created);
+	page_render_block_init(created);
 	page_fonts_init(created);
 	page_scripts_init(created);
 	page_modules_init(created);
 	page_frames_init(created);
 	wb_vector_init(&created->visited_urls, sizeof(char *));
 	wb_vector_init(&created->containers, sizeof(struct css_container_size));
+	wb_vector_init(&created->painted_pins, sizeof(struct layout_pin));
 	wb_vector_init(&created->base_marks, sizeof(struct page_base_mark));
 	wb_units_init(&created->editing.composed);
 
@@ -714,6 +787,7 @@ page_create_in(
 	page_autofocus_init(created);
 
 	/* A page starts in a view that has its program's focus (the view says otherwise). */
+	created->picker_press = -1;
 	created->window_focused = 1;
 
 	/* The tally of its frames, and the list of its canvases that have a spare picture. */
@@ -726,6 +800,7 @@ page_create_in(
 	}
 
 	/* The canvases record their drawing where the process asks for it; a view sets the side its GPU takes. */
+	created->canvas_spares->fills = page_canvas_fills();
 	canvas = page_canvas_mode();
 	if (canvas == PAGE_CANVAS_RECORD)
 		page_set_canvas_record(created, &page_canvas_record_edge);
@@ -809,15 +884,18 @@ page_trace(
 {
 	struct page_pointer_state *pointer;
 	struct page_link_event *events;
+	struct page_snap_record *record;
 	struct page *page;
 	size_t index;
 	size_t chain;
+	int axis;
 
 	/* The document, its realm in a shared heap, and the focus. */
 	page = context;
 	page_trace_slot(heap, (struct vm_cell **)&page->document);
 	page_trace_slot(heap, &page->realm_cell);
 	page_trace_slot(heap, (struct vm_cell **)&page->focused);
+	page_trace_slot(heap, (struct vm_cell **)&page->anchor.node);
 	page_trace_slot(heap, (struct vm_cell **)&page->focus_dropped);
 	page_trace_slot(heap, (struct vm_cell **)&page->tab_from);
 	page_trace_slot(heap, (struct vm_cell **)&page->tab_from_prev);
@@ -826,21 +904,41 @@ page_trace(
 	page_trace_slot(heap, (struct vm_cell **)&page->editing.host);
 	page_trace_slot(heap, (struct vm_cell **)&page->selecting.node);
 	page_trace_slot(heap, (struct vm_cell **)&page->text_drag.element);
+	page_trace_slot(heap, (struct vm_cell **)&page->drag.source);
+	page_trace_slot(heap, (struct vm_cell **)&page->drag.node);
+	page_trace_slot(heap, &page->drag.store);
+	page_trace_slot(heap, (struct vm_cell **)&page->drag.target);
 
 	/* What the input scrolls and presses. */
 	page_trace_slot(heap, (struct vm_cell **)&page->scroll_latch);
 	page_trace_slot(heap, (struct vm_cell **)&page->snap.scroller);
-	page_trace_slot(heap, (struct vm_cell **)&page->motion.scroller);
+	for (record = page->snap_records; record != NULL; record = record->next) {
+		page_trace_slot(heap, (struct vm_cell **)&record->scroller);
+		for (axis = 0; axis < 2; axis++) {
+			for (index = 0; index < record->counts[axis]; index++)
+				page_trace_slot(heap, (struct vm_cell **)&record->targets[axis][index].node);
+		}
+	}
+	for (index = 0; index < PAGE_SCROLL_MOTIONS; index++)
+		page_trace_slot(heap, (struct vm_cell **)&page->scroll_motions[index].scroller);
 	page_trace_slot(heap, (struct vm_cell **)&page->scroll_shown);
+	page_trace_slot(heap, (struct vm_cell **)&page->bubble.owner);
 	page_trace_slot(heap, (struct vm_cell **)&page->scroll_from);
 	page_trace_slot(heap, (struct vm_cell **)&page->list_pressed);
+	page_trace_slot(heap, (struct vm_cell **)&page->bar_pressed);
+	page_trace_slot(heap, (struct vm_cell **)&page->grip_pressed);
 	page_trace_slot(heap, (struct vm_cell **)&page->list_anchor);
 	page_trace_slot(heap, (struct vm_cell **)&page->list_end);
 	page_trace_slot(heap, (struct vm_cell **)&page->range_pressed);
+	page_trace_slot(heap, (struct vm_cell **)&page->picker.owner);
+	page_trace_slot(heap, (struct vm_cell **)&page->picker.highlight);
+	page_trace_slot(heap, (struct vm_cell **)&page->picker.pending);
+	page_trace_slot(heap, (struct vm_cell **)&page->suggest_for);
 
-	/* The elements the mouse's :hover was given to, and the ones the states of the focus were. */
+	/* The elements the mouse's :hover and a press's :active were given to, and the ones the states of the focus were. */
 	for (chain = 0; chain < PAGE_POINTER_CHAIN_MAX; chain++) {
 		page_trace_slot(heap, (struct vm_cell **)&page->hover.items[chain]);
+		page_trace_slot(heap, (struct vm_cell **)&page->active.items[chain]);
 		page_trace_slot(heap, (struct vm_cell **)&page->focus_within.items[chain]);
 	}
 
@@ -881,6 +979,9 @@ page_trace(
 		page_trace_boxes(heap, page->trace_pending, page->layout.root, 0U);
 	if (page->previous_laid_out)
 		page_trace_boxes(heap, page->trace_pending, page->previous_layout.root, 0U);
+
+	/* The documents and nodes of the search in the page. */
+	page_find_trace(heap, page);
 }
 
 /*
@@ -925,8 +1026,29 @@ page_destroy(
 	if (page->shared != NULL)
 		page_record_url(page);
 
-	/* The document a paste was for is no root of a heap that lasts. */
+	/* A change of the cookies would wake a page that is going: its watch ends first. */
+	page_cookie_unwatch(page);
+
+	/* Nor do its audio contexts and its WebGL contexts, which end. */
+	bind_web_audio_leave(page);
+	bind_webgl_leave(page);
+
+	/* The input a request for files waits for is no root either, and the program hears that the request is over. */
+	page_files_abandon(page);
+
+	/* A drag's files being read would tell a page that is gone. */
+	page_drag_forget(page);
+
+	/* The search in the page and its copy of the text go with it. */
+	page_find_release(page);
+
+	/* The document a paste was for is no root of a heap that lasts, nor are what rests on a snap position. */
 	page_clipboard_drop(page);
+	page_snap_forget(page);
+
+	/* An open select picker's table and text, and a validation bubble's. */
+	page_picker_release(page);
+	page_bubble_release(page);
 
 	/* A parse that was not ended goes first (its parser reads the document the heap frees). */
 	page_load_abort(page);
@@ -940,12 +1062,14 @@ page_destroy(
 	if (page->previous_laid_out)
 		layout_release(&page->previous_layout);
 	wb_vector_release(&page->containers);
+	wb_vector_release(&page->painted_pins);
 	page_child_tree_release(page);
 	page_unskipped_release(page);
 	if (page->transition_on)
 		layout_transition_release(&page->transition);
 	if (page->text_open)
 		text_system_close(&page->text);
+	page_download_release(page);
 	page_media_release(page);
 	page_images_release(page);
 	pdf_view_release_all(&page->pdfs);
@@ -965,8 +1089,10 @@ page_destroy(
 	page_styles_retired_release(page);
 	css_engine_destroy(page->query_css);
 	css_motions_destroy(page->motions);
+	page_timeline_table_release(&page->timelines);
 	page_box_index_release(page);
 	page_sheets_release(page);
+	page_render_block_release(page);
 	page_fonts_release(page);
 	page_frames_release(page);
 
@@ -995,6 +1121,7 @@ page_destroy(
 	free(page->base);
 	free(page->base_url);
 	free(page->base_url_location);
+	free(page->text_directive);
 	free(page);
 }
 
@@ -1114,7 +1241,8 @@ page_load_pdf(
 
 	/* The viewer's styles are the browser's own, so no policy is asked about them. */
 	page->document->style_admitted = NULL;
-	error = pdf_view_attach(page->window, page->document, body, location, &page->pdfs, page, page_pdf_wake, page);
+	page->document->style_elem_governed = 0;
+	error = pdf_view_attach(page->window, page->document, body, page->base, &page->pdfs, page, page_pdf_wake, page);
 	page->origin = *bind_window_origin(page->window);
 	if (error != 0)
 		return error;
@@ -1132,16 +1260,339 @@ page_load_pdf(
 }
 
 /*
+ * Makes a frame's window the viewer of a PDF, as page_load_pdf makes the
+ * page's own.
+ */
+int
+page_frame_pdf(
+	struct page *page,
+	struct bind_window *window,
+	struct wb_buffer *body,
+	const char *location)
+{
+	int error;
+
+	/* The viewer's styles are the browser's own, so no policy is asked about them. */
+	window->document->style_admitted = NULL;
+	window->document->style_elem_governed = 0;
+	error = pdf_view_attach(window, window->document, body, location, &page->pdfs, page, page_pdf_wake, page);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the frame holds the viewer. */
+	return 0;
+}
+
+/*
+ * Does what a control of a PDF viewer does.
+ */
+void
+page_pdf_activate(
+	struct dom_element *element)
+{
+	/* The viewer of the element's document. */
+	pdf_view_activate(element->node.document->pdf, element);
+}
+
+/*
+ * Gives the focused document's PDF viewer a key.
+ */
+int
+page_pdf_key(
+	struct page *page,
+	const char *key,
+	unsigned modifiers)
+{
+	struct dom_document *document;
+	int taken;
+
+	/* The keys of a frame's viewer are taken only while the frame has the focus. */
+	document = page_focused_document(page);
+	if (document == NULL || document->pdf == NULL)
+		return 0;
+	taken = pdf_view_key(document->pdf, key, modifiers);
+
+	/* Reports whether the viewer took it. */
+	return taken;
+}
+
+/*
+ * Gives a finger to the PDF viewers of the page.
+ */
+int
+page_pdf_finger(
+	struct page *page,
+	const struct dom_node *node,
+	int what,
+	uint32_t contact,
+	const struct page_pointer *pointer)
+{
+	struct dom_document *document;
+	double x;
+	double y;
+	int on_pages;
+	int others;
+
+	/* A finger that goes down is the viewer's of the document it goes down in; a later one is the viewer's that has it. */
+	if (page->pdfs == NULL)
+		return 0;
+	if (what == PAGE_TOUCH_DOWN)
+		document = node != NULL ? node->document : NULL;
+	else
+		document = pdf_view_finger_document(page->pdfs, contact);
+	if (document == NULL || document->pdf == NULL)
+		return 0;
+
+	/* Its place in the viewer's viewport. */
+	page_pdf_point(page, document, pointer, &x, &y);
+	on_pages = node != NULL && document->pdf_box != NULL && node == &document->pdf_box->node;
+	others = pdf_view_finger(document->pdf, what, contact, x, y, on_pages);
+	return others;
+}
+
+/*
+ * Gives a turn of the wheel under Control to the PDF viewer of a node's
+ * document.
+ */
+int
+page_pdf_wheel(
+	struct page *page,
+	const struct dom_node *node,
+	const struct page_pointer *pointer)
+{
+	struct dom_document *document;
+	double x;
+	double y;
+
+	/* The viewer of the document under the pointer. */
+	document = node != NULL ? node->document : NULL;
+	if (document == NULL || document->pdf == NULL)
+		return 0;
+	page_pdf_point(page, document, pointer, &x, &y);
+	pdf_view_wheel(document->pdf, x, y, pointer->delta_y);
+
+	/* Succeeded: the viewer took the turn. */
+	return 1;
+}
+
+/*
+ * Carries out a click or a tap on the box of a PDF viewer's pages: *taken says
+ * a link was there.  A URL the page itself is to follow is left in href with
+ * *follow 1; a frame's viewer points its frame at it.  Returns 0 or ENOMEM.
+ */
+int
+page_pdf_click(
+	struct page *page,
+	const struct dom_node *node,
+	const struct page_pointer *pointer,
+	struct wb_buffer *href,
+	int *follow,
+	int *taken)
+{
+	struct dom_document *document;
+	struct wb_buffer url;
+	double x;
+	double y;
+	int across;
+	int along;
+	int started;
+	int error;
+
+	/* Only the box of the pages of a viewer's document. */
+	*taken = 0;
+	document = node->document;
+	if (document == NULL || document->pdf == NULL || document->pdf_box == NULL || node != &document->pdf_box->node)
+		return 0;
+
+	/* A mouse that moved away from where it was pressed did not click. */
+	if (pointer->contact == 0U) {
+		across = abs(pointer->x - page->pointers[0].down_x);
+		along = abs(pointer->y - page->pointers[0].down_y);
+		if (across > PAGE_DRAG_SLOP || along > PAGE_DRAG_SLOP)
+			return 0;
+	}
+
+	/* The viewer carries out a link into the document and hands back the URL of another. */
+	wb_buffer_init(&url);
+	page_pdf_point(page, document, pointer, &x, &y);
+	*taken = pdf_view_click(document->pdf, x, y, &url);
+
+	/* The page follows its own; a frame's viewer points the frame at it, with no referrer. */
+	error = 0;
+	if (url.length != 0 && document == page->document) {
+		error = wb_buffer_append_string(href, wb_buffer_string(&url));
+		if (error == 0)
+			*follow = 1;
+	} else if (url.length != 0) {
+		error = bind_frame_navigate(document->view, bind_window_origin(document->view), NULL, 0, wb_buffer_string(&url), url.length, NULL, NULL, &started);
+	}
+	wb_buffer_release(&url);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the click was looked at. */
+	return 0;
+}
+
+/*
+ * Begins a selection in a PDF's text for a press on a viewer's pages.
+ */
+int
+page_pdf_select_press(
+	struct page *page,
+	const struct dom_node *node,
+	const struct page_pointer *pointer,
+	int *taken)
+{
+	struct dom_document *document;
+	double x;
+	double y;
+	int clicks;
+	int extend;
+
+	/* Only the box of the pages of a viewer's document. */
+	*taken = 0;
+	document = node->document;
+	if (document == NULL || document->pdf == NULL || document->pdf_box == NULL || node != &document->pdf_box->node)
+		return 0;
+	*taken = 1;
+
+	/* The mouse's shift extends and its second and third presses take a word and a line; a finger presses once. */
+	clicks = 1;
+	extend = 0;
+	if (pointer->contact == 0U) {
+		clicks = pointer->clicks;
+		if ((pointer->modifiers & BIND_MOD_SHIFT) != 0U)
+			extend = 1;
+	}
+
+	/* A press that asks for a menu keeps what is selected. */
+	if (pointer->button == BROWSER_BUTTON_SECONDARY && clicks < 2)
+		return 0;
+
+	/* The place in the viewer's viewport. */
+	page_pdf_point(page, document, pointer, &x, &y);
+	pdf_view_select_press(document->pdf, x, y, clicks, extend);
+
+	/* Succeeded: the viewer has the press. */
+	return 0;
+}
+
+/*
+ * Extends the selection of the PDF pressed to a place of the document.
+ */
+void
+page_pdf_select_to(
+	struct page *page,
+	int x,
+	int y)
+{
+	struct page_pointer pointer;
+	struct dom_node *node;
+	double at_x;
+	double at_y;
+
+	/* The viewer of the pages pressed, which the page may have lost since. */
+	node = page->selecting.node;
+	if (node == NULL || node->document == NULL || node->document->pdf == NULL)
+		return;
+
+	/* The place as a pointer in the view would be there. */
+	memset(&pointer, 0, sizeof(pointer));
+	pointer.x = x;
+	pointer.y = y;
+	pointer.client_x = x - page->selecting.shift_x;
+	pointer.client_y = y - (int)page->scroll_y;
+	page_pdf_point(page, node->document, &pointer, &at_x, &at_y);
+	pdf_view_select_drag(node->document->pdf, at_x, at_y);
+}
+
+/*
+ * Carries out a copy or a select all for a PDF viewer's pages.
+ */
+int
+page_pdf_command(
+	struct page *page,
+	struct dom_document *document,
+	int command,
+	int *taken)
+{
+	/* Only a viewer's document. */
+	*taken = 0;
+	if (document->pdf == NULL)
+		return 0;
+	*taken = 1;
+
+	/* A copy waits for the pages not read yet; with all read, it goes now. */
+	if (command == BIND_CLIPBOARD_COPY) {
+		pdf_view_copy(document->pdf);
+		page_pdf_copy_take(page);
+	} else if (command == BIND_CLIPBOARD_SELECT_ALL) {
+		pdf_view_select_all(document->pdf);
+	}
+
+	/* Succeeded: the command is carried out; a viewer has nothing to cut. */
+	return 0;
+}
+
+/*
+ * Reports how long until a PDF viewer's zoom has rested.
+ */
+int
+page_pdf_timeout(
+	const struct page *page)
+{
+	int timeout;
+
+	/* The soonest of the viewers'. */
+	timeout = pdf_view_timeout(page->pdfs);
+	return timeout;
+}
+
+/* Places a pointer in the viewport of a document the page shows (its own, or an iframe's), in device pixels. */
+static void
+page_pdf_point(
+	struct page *page,
+	const struct dom_document *document,
+	const struct page_pointer *pointer,
+	double *x,
+	double *y)
+{
+	struct bind_mouse mouse;
+
+	/* The page's own viewport, unless the document is an iframe's. */
+	memset(&mouse, 0, sizeof(mouse));
+	mouse.client_x = (double)pointer->client_x;
+	mouse.client_y = (double)pointer->client_y;
+	if (document->pdf_box != NULL)
+		page_input_frame_point(page, &document->pdf_box->node, pointer->x, pointer->y, &mouse);
+	*x = mouse.client_x;
+	*y = mouse.client_y;
+}
+
+/* Puts the text of a copy of a PDF whose pages are all read on the clipboard; a program that takes none is left alone. */
+static void
+page_pdf_copy_take(
+	struct page *page)
+{
+	struct wb_buffer text;
+	int taken;
+
+	/* What a viewer has ready, if anything. */
+	wb_buffer_init(&text);
+	taken = pdf_view_copy_take(page->pdfs, &text);
+	if (taken)
+		(void)page_clipboard_put_text(page, wb_buffer_string(&text), text.length);
+	wb_buffer_release(&text);
+}
+
+/*
  * Reports whether a PDF is shown in the viewer here.
  */
 int
 page_pdf_available(
 	void)
 {
-	/* A build that does not let it in shows none. */
-	if (WB_PDF_ENTRY == 0)
-		return 0;
-
 	/* What the system has is looked at once. */
 	wb_once_run(&page_pdf_once, page_pdf_look, NULL);
 
@@ -1166,6 +1617,7 @@ page_pdf_process(
 	/* Each viewer of the page; then one tile a frame: the next waits for the list or its scene to show the last one. */
 	began = wb_os_thread_ns();
 	pdf_view_process(page->pdfs);
+	page_pdf_copy_take(page);
 	if (!page->painted || page->painted_images_pixels == page->images_pixels_generation) {
 		changed = pdf_view_apply(page->pdfs);
 		if (changed)
@@ -1181,8 +1633,10 @@ void
 page_pdf_frame(
 	struct page *page)
 {
+	struct dom_element *field;
 	uint64_t began;
 	int repaint;
+	int resized;
 	int waiting;
 
 	/* A page with no viewer has nothing to bring up. */
@@ -1191,9 +1645,21 @@ page_pdf_frame(
 	began = wb_os_thread_ns();
 
 	/* The tiles asked for the screen; a list that no longer serves it is painted again. */
-	repaint = pdf_view_step(page->pdfs, page_pdf_seen, page);
+	repaint = pdf_view_step(page->pdfs, page_pdf_seen, page, page_focused_element(page));
 	if (repaint)
 		page->pdf_generation++;
+
+	/* A frame whose box took another size has its pages arranged anew: the next round reads the new width. */
+	resized = pdf_view_resized(page->pdfs);
+	if (resized)
+		page_wake(page);
+
+	/* A password wanted: its field has the focus, so that it is typed at once. */
+	field = pdf_view_focus_take(page->pdfs);
+	if (field != NULL) {
+		(void)page_focus_control(page, field);
+		page_wake(page);
+	}
 
 	/* A tile still waiting for its frame asks for the next one, once the last shows. */
 	waiting = pdf_view_waiting(page->pdfs);
@@ -1339,7 +1805,7 @@ page_load_html_typed(
 	int error;
 
 	/* The parse, then what follows it once the sheets came. */
-	error = page_parse_html(page, bytes, length, choice);
+	error = page_parse_html(page, bytes, length, choice, NULL);
 	if (error != 0)
 		return error;
 	error = page_finish_html(page, 0);
@@ -1350,15 +1816,22 @@ page_load_html_typed(
 	return 0;
 }
 
-/* Parses an HTML document's bytes into the page's document, running the scripts the parser reaches. */
+/*
+ * Parses an HTML document's bytes into the page's document, running the
+ * scripts the parser reaches.  When waits is given and the parser waits for a
+ * script, the parse is left under way with the bytes kept (*waits), for
+ * page_load_end once the script ran; else it is waited for here.
+ */
 static int
 page_parse_html(
 	struct page *page,
 	const unsigned char *bytes,
 	size_t length,
-	const struct page_document_choice *choice)
+	const struct page_document_choice *choice,
+	int *waits)
 {
 	int pieces;
+	int blocked;
 	int error;
 
 	/* A picture, a sound or a video opened by itself is shown by a document the page makes around it. */
@@ -1369,8 +1842,24 @@ page_parse_html(
 		return error;
 	}
 
-	/* The parse in one piece: it starts, takes all the bytes and ends. */
+	/* The parse in one piece: it starts and takes all the bytes. */
 	error = page_parse_start(page, bytes, length, choice, &pieces);
+	if (error == 0)
+		error = page_parse_feed(page, bytes, length);
+
+	/* A parser that waits for a script goes on later, when the caller can: it keeps the bytes. */
+	blocked = 0;
+	if (error == 0 && waits != NULL)
+		blocked = page_parse_blocked(page);
+	if (blocked) {
+		error = wb_buffer_append(&page->parse_source, bytes, length);
+		if (error == 0) {
+			*waits = 1;
+			return 0;
+		}
+	}
+
+	/* Then it ends. */
 	if (error == 0)
 		error = page_parse_end(page, bytes, length);
 	if (error != 0)
@@ -1424,20 +1913,20 @@ page_parse_media(
 			shown = 1;
 	}
 
-	/* A media gets an element unless the response had no byte of it: the element would ask for it again. */
+	/* A picture or a media is laid out otherwise in a frame, whose page has the documents around it above. */
+	framed = 0;
+	if (page->embedder_origins.length != 0)
+		framed = 1;
+
+	/* A media gets an element unless a top-level response had no byte of it: the element would ask for it again. */
 	player = media;
-	if (!local && length == 0U)
+	if (!framed && !local && length == 0U)
 		player = 0;
 
-	/* The bytes are kept for a picture that can be shown, and for a media that is not read from its file. */
+	/* The bytes are kept for a picture that can be shown, and for a non-empty media that is not read from its file. */
 	keep = shown;
-	if (player && !local)
+	if (player && !local && length != 0U)
 		keep = 1;
-
-	/* A picture is laid out otherwise in a frame, whose page has the documents around it above. */
-	framed = 0;
-	if (!media && page->embedder_origins.length != 0)
-		framed = 1;
 
 	/* The markup around the URL the document is at. */
 	wb_buffer_init(&url);
@@ -1548,8 +2037,8 @@ page_media_name(
 }
 
 /*
- * Writes the markup of the document made around a picture or a media; framed tells a frame's picture.  The URL, the name
- * and the type are the only text from outside that goes into it, and each is escaped.
+ * Writes the markup of the document made around a picture or a media; framed tells a frame's picture or media.  The
+ * URL, the name and the type are the only text from outside that goes into it, and each is escaped.
  */
 int
 page_media_markup(
@@ -1566,13 +2055,22 @@ page_media_markup(
 	char size[64];
 	const char *body;
 	const char *close;
+	const char *video_close;
 	const char *space;
+	int frame_player;
 	int error;
 
 	/* How the element stands in the window, or in the frame. */
+	frame_player = 0;
+	if (framed && player)
+		frame_player = 1;
 	body = page_media_body;
 	close = page_media_image_close;
-	if (framed) {
+	video_close = page_media_video_close;
+	if (frame_player) {
+		body = page_media_frame_media_body;
+		video_close = page_media_frame_video_close;
+	} else if (framed) {
 		body = page_media_frame_body;
 		close = page_media_frame_image_close;
 	}
@@ -1581,10 +2079,10 @@ page_media_markup(
 	wb_buffer_init(&name);
 	error = page_media_name(url, &name);
 
-	/* The head: the title, with the picture's size when it is shown. */
+	/* The head: the title, empty for a frame's media, with the picture's size when it is shown. */
 	if (error == 0)
 		error = wb_buffer_append_string(markup, page_media_head);
-	if (error == 0)
+	if (error == 0 && !frame_player)
 		error = page_markup_escape(markup, name.data, name.length);
 	if (error == 0 && shown) {
 		space = "";
@@ -1602,7 +2100,7 @@ page_media_markup(
 		if (error == 0)
 			error = page_markup_escape(markup, (const unsigned char *)url, strlen(url));
 		if (error == 0)
-			error = wb_buffer_append_string(markup, page_media_video_close);
+			error = wb_buffer_append_string(markup, video_close);
 	} else if (error == 0 && shown) {
 		error = wb_buffer_append_string(markup, page_media_image_open);
 		if (error == 0)
@@ -1615,8 +2113,8 @@ page_media_markup(
 		error = wb_buffer_append_string(markup, "<p>This picture cannot be shown: ");
 	}
 
-	/* The end of a message's line: a media's is hidden until it fails, a shown picture has none. */
-	if (error == 0 && !shown) {
+	/* The end of a message's line: a top-level media's is hidden until it fails; a shown picture or framed media has none. */
+	if (error == 0 && !shown && !frame_player) {
 		error = page_markup_escape(markup, name.data, name.length);
 		if (error == 0)
 			error = wb_buffer_append_string(markup, " (");
@@ -1761,6 +2259,8 @@ page_parse_start(
 	html_parser_set_script_hook(parser, page_run_script_element, page);
 	html_parser_set_image_hook(parser, page_image_parsed, page);
 	html_parser_set_meta_hook(parser, bind_csp_meta_parsed, page->window);
+	html_parser_set_style_hook(parser, page_style_parsed, page);
+	html_parser_set_close_hook(parser, page_render_block_closed, page);
 	page->parser = parser;
 
 	/* The markup the browser made around a picture or a media keeps its own style. */
@@ -1865,6 +2365,47 @@ page_parse_abort(
 	return 1;
 }
 
+/*
+ * Runs a microtask checkpoint of the page as a piece of the host's work, unless it runs inside one or under a script:
+ * the cells nothing has are freed while its scripts run, so that the caller keeps none over it but in a root or a pin.
+ */
+int
+page_task_checkpoint(
+	struct page *page)
+{
+	struct vm_cover cover;
+	int error;
+
+	/* The jobs, and what the host goes on with after them. */
+	cover = vm_cover_task_begin(page->heap);
+	error = bind_checkpoint_covered(cover, page->window);
+	vm_cover_task_end(page->heap, cover);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the microtasks ran. */
+	return 0;
+}
+
+/* Tells the scripts that the page's document is interactive, as a piece of the host's work as page_task_checkpoint is one. */
+int
+page_tell_interactive(
+	struct page *page)
+{
+	struct vm_cover cover;
+	int error;
+
+	/* The state, and readystatechange when it is a new one. */
+	cover = vm_cover_task_begin(page->heap);
+	error = bind_window_update_ready_state_covered(cover, page->window, "interactive");
+	vm_cover_task_end(page->heap, cover);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the document is interactive. */
+	return 0;
+}
+
 /* Gives the parser the text of the bytes up to end that it was not given yet (bytes is the whole document). */
 static int
 page_parse_feed(
@@ -1902,7 +2443,16 @@ page_parse_feed(
 	error = html_parser_feed(page->parser, units.data, units.length);
 	page->parse_running = running;
 	wb_units_release(&units);
-	return error;
+	if (error != 0)
+		return error;
+
+	/* The parser has read what came: the observers hear of what it put in. */
+	error = page_task_checkpoint(page);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the new bytes are in the document. */
+	return 0;
 }
 
 /* Gives the parser the rest of the document and finishes the parse, which ends. */
@@ -1916,14 +2466,18 @@ page_parse_end(
 	int running;
 	int error;
 
-	/* The rest, then the end of the input. */
+	/* The rest, then the end of the input, each once the scripts the parser waits for ran. */
 	error = page_parse_feed(page, bytes, length);
+	if (error == 0)
+		error = page_scripts_wait_parser(page);
 	if (error == 0) {
 		running = page->parse_running;
 		page->parse_running = 1;
 		error = html_parser_finish(page->parser);
 		page->parse_running = running;
 	}
+	if (error == 0)
+		error = page_scripts_wait_parser(page);
 	if (error != 0)
 		return error;
 
@@ -1932,6 +2486,9 @@ page_parse_end(
 	page->parser = NULL;
 	html_parser_destroy(parser);
 
+	/* Nothing more of the document comes, so no rel=expect link waits on. */
+	page_render_block_parsed(page);
+
 	/* The time the parse ended, for the view's marks. */
 	page->parse_end_us = wb_stats_now_us();
 
@@ -1939,8 +2496,13 @@ page_parse_end(
 	if (page->parse_aborted)
 		return 0;
 
+	/* The observers hear of the last of what the parser put in before the document is told to be read. */
+	error = page_task_checkpoint(page);
+	if (error != 0)
+		return error;
+
 	/* The parse is over: the document is interactive before its deferred and async scripts run. */
-	error = bind_window_update_ready_state(page->window, "interactive");
+	error = page_tell_interactive(page);
 	if (error != 0)
 		return error;
 
@@ -1977,8 +2539,11 @@ page_load_start(
 	if (choice.kind == PAGE_DOCUMENT_XML || choice.kind == PAGE_DOCUMENT_IMAGE || choice.kind == PAGE_DOCUMENT_MEDIA)
 		return EINVAL;
 
-	/* The location. */
+	/* The location, and its directive for the window. */
 	error = page_note_location(page, location);
+	if (error != 0)
+		return error;
+	error = page_give_text_arrival(page, &choice);
 	if (error != 0)
 		return error;
 
@@ -2069,7 +2634,7 @@ page_load_feed(
 	error = page_parse_feed(page, page->parse_source.data, end);
 	if (error != 0)
 		return error;
-	return page_update_styles(page);
+	return page_task_update_styles(page);
 }
 
 /* Gives the parser the rest of the document, ends the parse, and starts loading the sheets it links. */
@@ -2093,7 +2658,7 @@ page_load_end(
 		fetch_error = page_modules_fetch(page);
 	else
 		page_modules_fetch_end(page);
-	error = page_update_styles(page);
+	error = page_task_update_styles(page);
 
 	/* The sheets the document links were taken: the parses begun ahead that none used go. */
 	page_sheet_jobs_end(page);
@@ -2109,6 +2674,7 @@ page_load_abort(
 	if (page->parser != NULL) {
 		html_parser_destroy(page->parser);
 		page->parser = NULL;
+		page_render_block_parsed(page);
 	}
 	wb_buffer_release(&page->parse_source);
 }
@@ -2151,14 +2717,14 @@ page_finish_html(
 
 	/* The document is parsed: DOMContentLoaded, then the window's load.  The sheets it links block its deferred scripts. */
 	if (started)
-		error = page_update_styles(page);
+		error = page_task_update_styles(page);
 	else
 		error = page_wait_sheets(page);
 	page_sheet_jobs_end(page);
 
 	/* An aborted parse has no end: no deferred script, no event, no load of what the document refers to. */
 	if (error == 0 && page->parse_aborted)
-		return page_gather_styles(page, "load");
+		return page_gather_styles(VM_COVER_NONE, page, "load");
 	if (error == 0 && !page->end_dropped)
 		error = page_deferred_run(page, page->window, NULL);
 	if (error == 0 && !page->end_dropped)
@@ -2173,22 +2739,12 @@ page_finish_html(
 		return error;
 
 	/* The style sheets of the document as the scripts left it. */
-	error = page_gather_styles(page, "load");
+	error = page_gather_styles(VM_COVER_NONE, page, "load");
 	if (error != 0)
 		return error;
 
 	/* Succeeded: the page holds the document and its styles. */
 	return 0;
-}
-
-/* Tells whether a document at a URL is in a secure context: about:blank and about:srcdoc are (they take their parent's), https, a file, and http to the machine itself are. */
-static int
-page_url_trustworthy(
-	const struct net_url *url)
-{
-	if (strcmp(url->scheme, "about") == 0)
-		return url->path != NULL && (strcmp(url->path, "blank") == 0 || strcmp(url->path, "srcdoc") == 0);
-	return webauthn_secure_context(url->scheme, url->host != NULL ? url->host : "");
 }
 
 /*
@@ -2235,6 +2791,10 @@ page_origin_note(
 	page->origin = origin;
 	if (page->window != NULL)
 		bind_window_set_origin(page->window, &origin);
+
+	/* A view's top-level document being loaded lifts its site's first refusal of WebGL (before its first script). */
+	if (page->view_top && page->window != NULL)
+		bind_webgl_page_loaded(page->window);
 	return 0;
 }
 
@@ -2244,10 +2804,11 @@ page_note_location(
 	struct page *page,
 	const char *location)
 {
-	free(page->base);
-	page->base = strdup(location);
-	if (page->base == NULL)
-		return ENOMEM;
+	int error;
+
+	error = page_set_base(page, location);
+	if (error != 0)
+		return error;
 	return page_origin_note(page);
 }
 
@@ -2267,11 +2828,7 @@ page_load_bytes(
 	int error;
 
 	/* The location. */
-	free(page->base);
-	page->base = strdup(location);
-	if (page->base == NULL)
-		return ENOMEM;
-	error = page_origin_note(page);
+	error = page_note_location(page, location);
 	if (error != 0)
 		return error;
 
@@ -2325,9 +2882,11 @@ page_load_worker(
 
 /*
  * Starts loading a document from its bytes as page_load_bytes does, up to
- * where an HTML document would wait for its style sheets: *finish says
- * that page_load_finish is left to do (when page_sheets_blocking says none
- * is on its way), or that the page is loaded (another kind of document).
+ * where the document would wait for its style sheets (an XML document's
+ * scripts have run by then): *finish says that page_load_finish is left to
+ * do (when page_sheets_blocking says none is on its way), or that the page
+ * is loaded (a source shown as text that the XML parser could not read,
+ * or a document whose window went).
  */
 int
 page_load_begin(
@@ -2340,6 +2899,7 @@ page_load_begin(
 	int *finish)
 {
 	struct page_document_choice choice;
+	int waits;
 	int error;
 
 	/* The location. */
@@ -2348,26 +2908,32 @@ page_load_begin(
 	if (error != 0)
 		return error;
 
-	/* An XML document is loaded at once. */
+	/* An XML document is read and its scripts run at once; the rest of its end is the caller's to finish. */
 	page_document_choose(mime, mime_length, page->window->nosniff, bytes, length, &choice);
+	error = page_give_text_arrival(page, &choice);
+	if (error != 0)
+		return error;
 	if (choice.kind == PAGE_DOCUMENT_XML) {
-		error = page_load_xml(page, bytes, length, &choice);
+		error = page_load_xml(page, bytes, length, &choice, finish);
 		if (error != 0)
 			return error;
 
-		/* Succeeded: the document is loaded. */
+		/* Succeeded: the document is loaded, or left to be finished. */
 		return 0;
 	}
 
 	/* An HTML document is parsed, and the sheets it links so far start loading; the rest waits for them. */
-	error = page_parse_html(page, bytes, length, &choice);
+	waits = 0;
+	error = page_parse_html(page, bytes, length, &choice, &waits);
 	if (error == 0)
 		error = page_update_styles(page);
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the rest is the caller's to finish. */
+	/* Succeeded: the rest is the caller's to finish (a parser that waits goes on first). */
 	*finish = 1;
+	if (waits)
+		*finish = PAGE_LOAD_PARSING;
 	return 0;
 }
 
@@ -2516,11 +3082,8 @@ page_load_location(
 		error = page_resolve_document(wb_buffer_string(&response.url), wb_buffer_string(&response.url), &where);
 	free(page->base);
 	page->base = NULL;
-	if (error == 0) {
-		page->base = strdup(wb_buffer_string(&where));
-		if (page->base == NULL)
-			error = ENOMEM;
-	}
+	if (error == 0)
+		error = page_set_base(page, wb_buffer_string(&where));
 	if (error == 0)
 		error = page_origin_note(page);
 
@@ -2603,21 +3166,27 @@ page_xml_scripts_run(
 	struct wb_vector scripts;
 	struct dom_node *walk;
 	struct dom_node **entry;
+	struct dom_node **later_entry;
 	struct dom_element *element;
 	struct vm_cell **roots;
 	struct vm_heap *heap;
 	unsigned char *ready;
 	size_t index;
+	size_t later;
 	size_t registered;
 	size_t total;
 	int eligible;
 	int meta;
+	int style;
+	int link;
+	int later_style;
 	int module;
 	int classic;
 	int source;
 	int connected;
 	int inert;
 	int governed;
+	int style_governed;
 	int error;
 
 	/* The XML parser asked no policy: the style attributes of the tree are asked first, scripts or none. */
@@ -2689,6 +3258,22 @@ page_xml_scripts_run(
 			(*entry)->flags |= DOM_NODE_META_PENDING;
 			continue;
 		}
+
+		/* A style element awaits its turn in document order so prior meta policies apply to it. */
+		style = dom_element_is(*entry, DOM_NS_HTML, DOM_TAG_STYLE) ||
+		    (dom_element_is(*entry, DOM_NS_SVG, DOM_TAG_STYLE) &&
+		    vm_string_equal_ascii(((struct dom_element *)*entry)->local_name, "style"));
+		if (style) {
+			(*entry)->flags |= DOM_NODE_PARSER_CREATED;
+			if (document->style_elem_governed)
+				(*entry)->flags |= DOM_NODE_STYLE_PENDING;
+			continue;
+		}
+
+		/* A link element captures its request judgment in document order when policy-governed. */
+		link = dom_element_is(*entry, DOM_NS_HTML, DOM_TAG_LINK);
+		if (link)
+			continue;
 		(*entry)->flags |= DOM_NODE_PARSER_CREATED;
 
 		/* A module is marked started: an XML document never runs one. */
@@ -2705,6 +3290,7 @@ page_xml_scripts_run(
 
 	/* All registered storage remains fixed throughout arbitrary inline DOM mutation and GC. */
 	if (error == 0) {
+		document->xml_scripts_running = 1;
 		for (index = 0; index < scripts.count; index++) {
 			/* A script that retired this owner cannot trigger further old-document execution. */
 			if (window->detached)
@@ -2713,6 +3299,10 @@ page_xml_scripts_run(
 			/* Prior callbacks may remove, adopt or dynamically prepare a saved candidate. */
 			entry = wb_vector_at(&scripts, index);
 			meta = dom_element_is(*entry, DOM_NS_HTML, DOM_TAG_META);
+			style = dom_element_is(*entry, DOM_NS_HTML, DOM_TAG_STYLE) ||
+			    (dom_element_is(*entry, DOM_NS_SVG, DOM_TAG_STYLE) &&
+			    vm_string_equal_ascii(((struct dom_element *)*entry)->local_name, "style"));
+			link = dom_element_is(*entry, DOM_NS_HTML, DOM_TAG_LINK);
 			eligible = page_xhtml_eligible(*entry, document);
 			if (!eligible) {
 				/*
@@ -2724,6 +3314,14 @@ page_xml_scripts_run(
 					(*entry)->flags &= ~(uint32_t)DOM_NODE_META_PENDING;
 					continue;
 				}
+				if (style) {
+					connected = dom_is_connected(*entry);
+					if (!connected)
+						(*entry)->flags &= ~(uint32_t)DOM_NODE_STYLE_PENDING;
+					continue;
+				}
+				if (link)
+					continue;
 				if (window->csp_count != 0U)
 					continue;
 				if (((*entry)->flags & DOM_NODE_SCRIPT_STARTED) != 0U)
@@ -2745,6 +3343,7 @@ page_xml_scripts_run(
 				governed = 0;
 				if (document->style_admitted != NULL)
 					governed = 1;
+				style_governed = document->style_elem_governed;
 				error = bind_csp_meta(window, (struct dom_element *)*entry);
 				if (error != 0)
 					break;
@@ -2752,6 +3351,38 @@ page_xml_scripts_run(
 				/* The first policy a meta brings governs the elements after it, whose styles the parser did not ask about. */
 				if (!governed && document->style_admitted != NULL) {
 					error = bind_csp_styles_made(*entry);
+					if (error != 0)
+						break;
+				}
+
+				/* Later unjudged XML style elements wait for their document-order turn under the new style-elem policy. */
+				if (!style_governed && document->style_elem_governed) {
+					for (later = index + 1U; later < scripts.count; later++) {
+						later_entry = wb_vector_at(&scripts, later);
+						later_style = dom_element_is(*later_entry, DOM_NS_HTML, DOM_TAG_STYLE) ||
+						    (dom_element_is(*later_entry, DOM_NS_SVG, DOM_TAG_STYLE) &&
+						    vm_string_equal_ascii(((struct dom_element *)*later_entry)->local_name, "style"));
+						if (later_style)
+							(*later_entry)->flags |= DOM_NODE_STYLE_PENDING;
+					}
+				}
+				continue;
+			}
+
+			/* A style element updates its style block in document order, under the policies in force at its place. */
+			if (style) {
+				if (window->host.context != NULL) {
+					error = page_sheets_style_changed(page_of_document(window->host.context, document), (struct dom_element *)*entry);
+					if (error != 0)
+						break;
+				}
+				continue;
+			}
+
+			/* A link element captures its one-time request judgment in document order when policy-governed. */
+			if (link) {
+				if (document->style_elem_governed && window->host.context != NULL) {
+					error = page_sheets_link_judge(page_of_document(window->host.context, document), (struct dom_element *)*entry);
 					if (error != 0)
 						break;
 				}
@@ -2767,7 +3398,7 @@ page_xml_scripts_run(
 			}
 
 			/* The script runs as one the HTML parser reached (which a policy asks): its file or text, a deferred or async one later. */
-			error = hook(context, element, 1U, 1U);
+			error = hook(VM_COVER_NONE, context, element, 1U, 1U);
 			if (error != 0)
 				break;
 
@@ -2775,6 +3406,7 @@ page_xml_scripts_run(
 			if (window->csp_count != 0U && ready[index] != 0U && ((*entry)->flags & DOM_NODE_SCRIPT_STARTED) == 0U)
 				(*entry)->flags |= DOM_NODE_PARSER_CREATED;
 		}
+		document->xml_scripts_running = 0;
 	}
 
 	/* Clears any pending meta flag left if execution stopped early. */
@@ -2849,6 +3481,20 @@ page_origin_sandboxed(
 }
 
 /*
+ * Tells whether a document at a URL is in a secure context: about:blank and
+ * about:srcdoc are (they take their parent's), https, a file, and http to the
+ * machine itself are.
+ */
+int
+page_url_trustworthy(
+	const struct net_url *url)
+{
+	if (strcmp(url->scheme, "about") == 0)
+		return url->path != NULL && (strcmp(url->path, "blank") == 0 || strcmp(url->path, "srcdoc") == 0);
+	return webauthn_secure_context(url->scheme, url->host != NULL ? url->host : "");
+}
+
+/*
  * Tells the page's scripts the size of the viewport the page is shown in
  * (before the page is laid out at it).
  */
@@ -2884,6 +3530,10 @@ page_viewport_publish(
 	page->images_view_width = (double)width / scale;
 	page->images_view_height = (double)height / scale;
 	page->images_view_scale = scale;
+
+	/* Another size makes the layout stale (another scale is noted as a change of the document). */
+	if (width != page->viewport_width || height != page->viewport_height)
+		page_environment_changed(page);
 	page->viewport_width = width;
 	page->viewport_height = height;
 	bind_window_set_viewport_exact(page->window, (int)lround((double)width / scale), (int)lround((double)height / scale),
@@ -2906,6 +3556,18 @@ page_viewport_engine(
 		return;
 	zoom = css_engine_base_zoom(page->css);
 	css_engine_set_viewport(page->css, (float)page->viewport_width / zoom, (float)page->viewport_height / zoom);
+}
+
+/*
+ * Counts a change of what the view shows the page in: the page is laid out again before its boxes answer a script or
+ * are drawn, and the change is a style change event of its own for the transitions.
+ */
+static void
+page_environment_changed(
+	struct page *page)
+{
+	page->environment_generation++;
+	css_motions_generation_advance(page->motions);
 }
 
 /*
@@ -2945,6 +3607,35 @@ page_set_device_scale(
 }
 
 /*
+ * Tells the page whether its view's window is fullscreen (for the page or
+ * by itself): its display-mode media queries, its frames' and its scripts'
+ * matchMedia see it, and the styles computed in the other mode are
+ * forgotten.
+ */
+void
+page_set_window_fullscreen(
+	struct page *page,
+	int fullscreen)
+{
+	int mode;
+
+	/* As 0 or 1, the window objects' too; another mode makes the layout stale. */
+	mode = 0;
+	if (fullscreen)
+		mode = 1;
+	if (mode != page->window_fullscreen)
+		page_environment_changed(page);
+	page->window_fullscreen = mode;
+	bind_window_set_window_fullscreen_tree(page->window, page->window_fullscreen);
+
+	/* The engines made already test the new mode. */
+	if (page->css != NULL)
+		css_engine_set_window_fullscreen(page->css, page->window_fullscreen);
+	if (page->query_css != NULL)
+		css_engine_set_window_fullscreen(page->query_css, page->window_fullscreen);
+}
+
+/*
  * Tells the page its view's color scheme (dark nonzero for the dark one):
  * its media queries and its scripts' matchMedia see it, and the styles
  * computed in the other scheme are forgotten.
@@ -2954,10 +3645,15 @@ page_set_color_scheme(
 	struct page *page,
 	int dark)
 {
-	/* The scheme as 0 or 1, the window object's too. */
-	page->dark = 0;
+	int scheme;
+
+	/* The scheme as 0 or 1, the window object's too; another scheme makes the layout stale. */
+	scheme = 0;
 	if (dark)
-		page->dark = 1;
+		scheme = 1;
+	if (scheme != page->dark)
+		page_environment_changed(page);
+	page->dark = scheme;
 	bind_window_set_color_scheme(page->window, page->dark);
 
 	/* The engines made already test the new scheme. */
@@ -2982,6 +3678,10 @@ page_set_screen(
 		width = 0;
 		height = 0;
 	}
+
+	/* Another size makes the layout stale. */
+	if (width != page->screen_width || height != page->screen_height)
+		page_environment_changed(page);
 	page->screen_width = width;
 	page->screen_height = height;
 	bind_window_set_screen_tree(page->window, width, height);
@@ -3113,14 +3813,34 @@ page_set_scroll(
 	double y,
 	int user)
 {
+	struct page_scroll_motion *motion;
 	int moved;
+	int noted;
 
 	/* The two distances. */
 	moved = x != page->scroll_x || y != page->scroll_y;
 	page->scroll_x = x;
 	page->scroll_y = y;
-	if (moved)
-		(void)bind_note_scroll(&page->document->node, user);
+	if (moved) {
+		/*
+		 * A person takes the page from a scroll that moves by itself, which stops where the person put it; the view's
+		 * own keeping of the scroll within its range is a step of that scroll, whose last one brings the scrollend.
+		 */
+		noted = user;
+		motion = page_scroll_motion_find(page, &page->document->node);
+		if (motion != NULL) {
+			if (user != 0) {
+				motion->scroller = NULL;
+			} else {
+				noted = 3;
+			}
+		}
+		(void)bind_note_scroll(&page->document->node, noted);
+
+		/* An open select picker and a validation bubble are placed again. */
+		if (page->picker.owner != NULL || page->bubble.owner != NULL)
+			page->focus_generation++;
+	}
 
 	/* A person who scrolls before a reload put the old place back keeps the place they chose. */
 	if (moved && user)
@@ -3219,7 +3939,7 @@ page_load_resources(
 	int error;
 
 	/* The sheets the document links, and the images it shows. */
-	error = page_gather_styles(page, "load");
+	error = page_gather_styles(VM_COVER_NONE, page, "load");
 	if (error != 0)
 		return error;
 	error = page_load_images(page);
@@ -3315,26 +4035,56 @@ page_layout(
 {
 	int64_t started;
 	int error;
+	int seen;
+	int moved;
 
 	/* None inside another (a script the prelude runs asked a geometry question): the tree that stands answers. */
 	if (page->laying_out)
 		return 0;
+
+	/* The boxes of objects and embeds that show SVG documents are sized by what the documents tell now. */
+	page_frame_shapes_sync(page);
 
 	/* The layout, whose time counts for the step of the animations that turn when it is made for that alone. */
 	page_turn_measure_check(page);
 	started = wb_stats_now_us();
 	page->laying_out = 1;
 	page->images_epoch++;
+
+	/* The element the person sees is found in the layout that stands, before the new one takes its boxes. */
+	page_auto_anchor(page, &page->anchor);
 	error = page_layout_run(page, width, height);
 	page->turn_cost_us += wb_stats_now_us() - started;
+
+	/* The scrolls the new layout held at an end are the elements' now, and the page's moves with what it moved above the anchor. */
+	if (error == 0 && !page->layout_gated && page->laid_out) {
+		page_scroll_settle(page, &page->layout);
+		page_auto_hold(page, &page->anchor);
+		page->document->scroll_anchor_off = 0;
+	}
+	page->anchor.node = NULL;
+
+	/*
+	 * A scroller that rests on a snap position stays with it through a new
+	 * layout; one that moved for it is laid out once more (and not moved again).
+	 */
+	seen = css_snap_seen();
+	if (seen && error == 0 && !page->layout_gated && page->laid_out) {
+		moved = page_snap_settle(page, page->document, &page->layout, (double)page->viewport_width, (double)page->viewport_height, 1.0);
+		if (moved) {
+			error = page_layout_run(page, width, height);
+			if (error == 0 && !page->layout_gated && page->laid_out)
+				page_scroll_settle(page, &page->layout);
+		}
+	}
+
+	/* A marquee that got a box or another room moves with the next rendering update, even when nothing else asks for one. */
+	if (error == 0 && page->document != NULL && page->document->marquee_seen && page->window != NULL)
+		(void)bind_rendering_request(page->window);
 
 	/* The inline svg pictures no box or item points at any more go (a layout the gate let stand made none). */
 	if (error == 0 && !page->layout_gated)
 		page_images_sweep(page);
-
-	/* The scrolls the new layout held at an end are the elements' now. */
-	if (error == 0 && !page->layout_gated && page->laid_out)
-		page_scroll_settle(page, &page->layout);
 	page->laying_out = 0;
 	return error;
 }
@@ -3359,6 +4109,7 @@ page_layout_run(
 	uint32_t old_laid_out_fonts_whole;
 	uint32_t old_gathered;
 	uint32_t old_generation;
+	uint32_t old_environment;
 	uint64_t old_frames;
 	size_t old_iframes;
 	size_t marked_fonts;
@@ -3366,10 +4117,10 @@ page_layout_run(
 	uint32_t old_visits;
 	const struct layout_auto *listed;
 	struct page_paint_patch patch;
-	struct page_motion_scope scope;
 	int patched;
 	int gated;
 	int stuck;
+	int told;
 	int frames_moved;
 	uint32_t shape;
 
@@ -3384,7 +4135,11 @@ page_layout_run(
 	page->layout_gated = 0;
 	page->motions_control_clean = 0;
 	if (page->motions != NULL) {
+		/* The layout's own step of the revision is no change to tell the prelude of (page_animations_told). */
+		told = page->motions_told_revision == css_motions_revision(page->motions);
 		css_motions_layout_begin(page->motions);
+		if (told)
+			page->motions_told_revision = css_motions_revision(page->motions);
 		page->motions_generation = page_generation(page);
 	}
 
@@ -3425,6 +4180,11 @@ page_layout_run(
 
 	/* The window's size for the scripts, and the size their questions lay the page out at. */
 	page_viewport_publish(page, width, height);
+
+	/* The web fonts again when the size changed what the media of their rules answer (their boxes are marked below). */
+	error = page_fonts_media_update(page);
+	if (error != 0)
+		goto cleanup;
 
 	/* The images the document names, fetched and decoded when they are new. */
 	error = page_load_images(page);
@@ -3485,11 +4245,11 @@ page_layout_run(
 	}
 	if (gated) {
 		/* Every sheet and font is in: document.fonts.ready is resolved at the page's next turn (it may run a script). */
-		if (!page->document->fonts_settled && !page_sheets_pending(page) && !page_fonts_pending(page))
-			page->fonts_ready_due = 1;
+		page_fonts_check(page);
 
 		/* What the page was laid out with, kept for a verify that fails. */
 		old_generation = page->laid_out_generation;
+		old_environment = page->laid_out_environment;
 		old_frames = page->laid_out_frames;
 		old_iframes = page->laid_out_iframes;
 		old_transition = page->laid_out_transition;
@@ -3506,6 +4266,7 @@ page_layout_run(
 		page->laid_out_auto = page->auto_generation;
 		page->laid_out_gathered = page->gathered;
 		page->laid_out_generation = page_generation(page);
+		page->laid_out_environment = page->environment_generation;
 		page->laid_out_frames = frames;
 		page->laid_out_iframes = iframes;
 		page->laid_out_transition = page->transition_generation;
@@ -3513,15 +4274,12 @@ page_layout_run(
 		page->laid_out_visits = page->visits_generation;
 
 		/*
-		 * The boxes that stay with the viewport go where a layout at this scroll would put them.  The display list
-		 * has them where they were, and what an observer watches moved, as it does with a new layout.
+		 * The boxes that stay with the viewport go where a layout at this scroll would put them (the sync keeps or drops
+		 * the display list, which has them where they were), and what an observer watches moved, as it does with a new layout.
 		 */
 		stuck = page_sticky_sync(page, layout_from_px((float)page->scroll_y));
-		if (stuck) {
-			if (page->painted)
-				page_paint_drop(page);
+		if (stuck)
 			page_observers_note(page, NULL, PAGE_OBSERVERS_LAYOUT);
-		}
 
 		/*
 		 * The display list was made of the boxes as they were painted before some took new values, or of the documents
@@ -3554,6 +4312,7 @@ page_layout_run(
 				page->laid_out_auto = old_laid_out_auto;
 				page->laid_out_gathered = old_gathered;
 				page->laid_out_generation = old_generation;
+				page->laid_out_environment = old_environment;
 				page->laid_out_frames = old_frames;
 				page->laid_out_iframes = old_iframes;
 				page->laid_out_transition = old_transition;
@@ -3571,6 +4330,7 @@ page_layout_run(
 				page_paint_drop(page);
 			page->layout_serial++;
 			page->motions_none = 0;
+			page->motions_told = 0;
 		}
 
 		/*
@@ -3583,8 +4343,7 @@ page_layout_run(
 		page_styles_settle(page);
 		if ((patched && !page->motions_none) || css_motions_running(page->motions) ||
 		    css_motions_cancels(page->motions) != page->motions_cancels) {
-			page_motion_scope_of(page, &scope);
-			page_animations_sync(&scope);
+			page_animations_tell(page);
 		}
 
 		/*
@@ -3596,6 +4355,7 @@ page_layout_run(
 		else if (frames_moved)
 			page_observers_note(page, NULL, PAGE_OBSERVERS_CHANGED);
 		dom_changes_clear_layout(page->document);
+		page->timed_changes = 0;
 		page_fonts_changed_consume(page, marked_fonts);
 		page->layout_gated = 1;
 		page->cache.gated++;
@@ -3614,6 +4374,9 @@ page_layout_run(
 	/* The box tree, built on the style thread with the fonts that arrived, the images there are now and the styles gathered last. */
 	page->motions_none = 0;
 	shape = page->document->shape_generation;
+
+	/* The web fonts that left the choice make room (here, as frames' layouts no longer needed may go). */
+	page_fonts_collect(page);
 	started = wb_stats_now_us();
 	error = page_lend(page, page_layout_work, &args);
 	wb_stats_add(WB_STAT_LAYOUT_US, wb_stats_now_us() - started);
@@ -3622,8 +4385,7 @@ page_layout_run(
 		goto cleanup;
 
 	/* Every sheet and font is in: document.fonts.ready is resolved at the page's next turn (it may run a script). */
-	if (!page->document->fonts_settled && !page_sheets_pending(page) && !page_fonts_pending(page))
-		page->fonts_ready_due = 1;
+	page_fonts_check(page);
 
 	/* The old layout is no longer needed. */
 	if (page->previous_laid_out) {
@@ -3637,23 +4399,29 @@ page_layout_run(
 
 	/* Only a complete layout advances observable generation and geometry caches. */
 	page->laid_out_shape = shape;
+	page->laid_out_scale = page->device_scale;
 	page->laid_out_generation = page_generation(page);
+	page->laid_out_environment = page->environment_generation;
 	page->laid_out_frames = page_frames_generation_count(page, &page->laid_out_iframes);
 	page_frames_fonts_unpainted(page, page->document, &page->layout);
 	page_styles_settle(page);
 
 	/* A new layout from here on: the indexes made of the old one's boxes are not to be read by what follows. */
 	page->layout_serial++;
-	page_motion_scope_of(page, &scope);
-	page_animations_sync(&scope);
+	if (page->box_index != NULL && page->box_index_tree == page->layout.serial)
+		page->box_index_serial = page->layout_serial;
+	page->motions_told = 0;
+	page_animations_tell(page);
 	page->laid_out_transition = page->transition_generation;
 	page->laid_out_transition_frame = page->transition_frame;
 	page->laid_out_visits = page->visits_generation;
 
 	/* The elements with content-visibility auto it has: a scroll and a layout ask for an update that judges them. */
 	page->auto_count = 0;
-	for (listed = page->layout.auto_first; listed != NULL; listed = listed->next)
-		page->auto_count++;
+	for (listed = page->layout.auto_first; listed != NULL; listed = listed->next) {
+		if (listed->box->style->content_visibility == 1)
+			page->auto_count++;
+	}
 	page_publish_waiting(page);
 
 	/* A new layout moves what an observer watches, in this window and in the frames below it (a failure for memory only loses this evaluation). */
@@ -3661,6 +4429,7 @@ page_layout_run(
 
 	/* The changes recorded so far are in this layout (a style pass has taken the style ones already). */
 	dom_changes_clear_layout(page->document);
+	page->timed_changes = 0;
 
 	/* What it was made with (the images the work saw, not the ones its lend decided after it), for the next one to take content from it. */
 	page->reuse_engine = page->css;
@@ -3708,6 +4477,9 @@ cleanup:
 
 	/* The sizes noted may be of a tree that went, so none is known until the next layout. */
 	wb_vector_release(&page->containers);
+
+	/* So may the boxes of the page's index of boxes (a pass made again frees the tree it was made of), which is made again when next asked for. */
+	page_box_index_release(page);
 
 	/* Failed layout attempts consume no new image generation, gathering of styles, web font or judgement of content-visibility auto. */
 	page->laid_out_images = old_laid_out_images;
@@ -4211,19 +4983,28 @@ page_lend_layout_unskipped(
 	return 0;
 }
 
-/* Paints a laid out tree into a list of the caller's, on the style thread; reports 0 or paint_build's error. */
+/*
+ * Paints a laid out tree into a list of the caller's, on the style thread;
+ * reports 0 or paint_build's error.  With an engine, the custom highlights of
+ * the window's document are painted over it, styled by that engine.
+ */
 int
 page_lend_paint(
 	struct page *page,
 	struct paint_list *list,
-	const struct layout_tree *tree)
+	struct layout_tree *tree,
+	struct css_engine *engine,
+	struct bind_window *window)
 {
 	struct page_paint_args args;
 	int error;
 
 	/* The list's arguments, lent. */
+	args.page = page;
 	args.list = list;
 	args.tree = tree;
+	args.engine = engine;
+	args.window = window;
 	page->painting++;
 	error = page_lend(page, page_list_work, &args);
 	page->painting--;
@@ -4252,6 +5033,9 @@ page_layout_work(
 	struct wb_vector before;
 	struct page *page;
 	size_t retired;
+	size_t deepest;
+	size_t depth;
+	int limit;
 	int aimable;
 	int aimed;
 	int missed;
@@ -4288,8 +5072,11 @@ page_layout_work(
 	page->layout.frame_paint = page_frame_paint;
 	page->layout.frame_remote = page_frame_remote;
 	page->layout.clip_lookup = page_svg_clip_shape;
+	page->layout.clip_cover = page_svg_clip_cover;
+	page->layout.clip_outline = page_svg_clip_outline;
 	page->layout.filter_lookup = page_svg_filter_lookup;
 	page->layout.overlay_lookup = page_media_overlay;
+	page->layout.caption_lookup = page_media_captions;
 	page_layout_count(page);
 	if (error != 0)
 		return error;
@@ -4314,7 +5101,9 @@ page_layout_work(
 	if (page->restyled && previous != NULL)
 		aimable = 1;
 	settled = 0;
-	for (pass = 0; pass < PAGE_CONTAINER_PASSES; pass++) {
+	limit = PAGE_CONTAINER_PASSES;
+	deepest = 0;
+	for (pass = 0; pass < limit; pass++) {
 		aimed = 0;
 		if (aimable && !css_engine_container_unkept(page->css))
 			aimed = 1;
@@ -4371,8 +5160,11 @@ page_layout_work(
 		page->layout.frame_paint = page_frame_paint;
 		page->layout.frame_remote = page_frame_remote;
 		page->layout.clip_lookup = page_svg_clip_shape;
+		page->layout.clip_cover = page_svg_clip_cover;
+		page->layout.clip_outline = page_svg_clip_outline;
 		page->layout.filter_lookup = page_svg_filter_lookup;
 		page->layout.overlay_lookup = page_media_overlay;
+		page->layout.caption_lookup = page_media_captions;
 		page_layout_count(page);
 		if (error != 0)
 			return error;
@@ -4384,6 +5176,14 @@ page_layout_work(
 		settled = 0;
 		if (error == 0)
 			settled = page_containers_same(&before, &page->containers);
+
+		/* The last layout goes on to another when the containers it moved are all deeper than those the one before moved. */
+		if (error == 0 && !settled && pass + 1 == limit && limit < PAGE_CONTAINER_DEEP_PASSES) {
+			depth = page_containers_depth(&before, &page->containers);
+			if (depth > deepest)
+				limit++;
+			deepest = depth;
+		}
 		wb_vector_release(&before);
 		if (error != 0)
 			return error;
@@ -4391,10 +5191,16 @@ page_layout_work(
 
 	/* With the cache being verified, the tree is compared with one made whole, and the whole one is used. */
 	if (page_cache_mode() == PAGE_CACHE_VERIFY) {
-		error = page_layout_verify(page, args, &page->layout, 0, NULL);
+		error = page_layout_verify(page, args, &page->layout, 1, NULL);
 		if (error != 0)
 			return error;
 	}
+
+	/*
+	 * The page's index of boxes is of the tree before this one, whose boxes may have moved here or gone: it is brought up
+	 * to this tree, or released to be made of it, as what asks for a box from here on is to find this one's.
+	 */
+	page_box_index_update(page);
 
 	/* With the parallel layout being verified, the document is laid out whole twice (as the mode says, and on one thread) and the two are compared. */
 	if (page_parallel_mode() >= PAGE_PARALLEL_VERIFY) {
@@ -4463,6 +5269,154 @@ page_restyle_work(
 		page->restyled = 1;
 		page->cache.restyles++;
 	}
+	return 0;
+}
+
+/*
+ * Makes the styles current as a layout would, with the page's layout left
+ * standing, for a question the tree that stands may answer: the elements that
+ * come out different are marked for the next layout.  Returns whether they are
+ * current and everything else the standing layout was made with (the engine and
+ * its sheets, the images, the fonts, the visited links, the view transition,
+ * the judged content, the viewport) is what the next one would be made with.
+ */
+int
+page_restyle_standing(
+	struct page *page)
+{
+	const struct layout_tree *tree;
+	uint32_t lookups;
+	int moving;
+	int missed;
+	int error;
+
+	/* What the layout was made with. */
+	tree = &page->layout;
+	if (page_cache_mode() == PAGE_CACHE_OFF || !page->laid_out || !page->reuse_valid)
+		return 0;
+	if (page->images_generation != page->laid_out_images || page->images_whole_generation != page->reuse_images_whole)
+		return 0;
+	if (page->fonts_generation != page->reuse_fonts || page->fonts_whole_generation != page->reuse_fonts_whole)
+		return 0;
+	if (page->visits_generation != page->reuse_visits || page->transition_generation != page->reuse_transition ||
+	    page->transition_frame != page->reuse_transition_frame || page->auto_generation != page->laid_out_auto)
+		return 0;
+	if (tree->viewport_width != (layout_unit)page->viewport_width * LAYOUT_UNIT || tree->viewport_height != (layout_unit)page->viewport_height * LAYOUT_UNIT)
+		return 0;
+
+	/* Animations that are to be brought to the page's time first. */
+	if (page->motions != NULL && page->motion_time != page->motions_now) {
+		moving = css_motions_running(page->motions);
+		if (moving)
+			return 0;
+	}
+
+	/* A query container, whose size only a layout tells. */
+	if (page->css == NULL)
+		return 0;
+	lookups = css_engine_container_lookups(page->css);
+	if (lookups != 0U)
+		return 0;
+
+	/* The styles. */
+	error = page_update_styles(page);
+	if (error != 0 || page->css != page->reuse_engine || page->gathered != page->reuse_gathered)
+		return 0;
+	page->restyled = 0;
+	error = page_lend(page, page_restyle_standing_work, page);
+	if (error != 0 || !page->restyled)
+		return 0;
+
+	/* Succeeded: whether the styles met no query container. */
+	lookups = css_engine_container_lookups(page->css);
+	missed = css_engine_container_missed(page->css);
+	return lookups == 0U && !missed;
+}
+
+/* Makes the styles current with the sizes of the page's layout for the query containers (a work lent by page_restyle_standing). */
+static int
+page_restyle_standing_work(
+	void *argument)
+{
+	struct page *page;
+	int error;
+
+	page = argument;
+	css_engine_set_container_lookup(page->css, page_container_size_in, &page->layout);
+	page_update_color_scheme(page);
+	error = layout_restyle(page->css, page->document);
+	if (error == 0) {
+		page->restyled = 1;
+		page->cache.restyles++;
+	}
+	css_engine_set_container_lookup(page->css, page_container_size, page);
+	return 0;
+}
+
+/*
+ * Compares a size answered from the tree that stands with the one of the
+ * document laid out whole, with an engine that kept nothing; a difference is
+ * told on standard error and counted.  The page keeps its tree and its marks.
+ */
+int
+page_verify_size(
+	struct page *page,
+	const struct dom_node *node,
+	layout_unit width,
+	layout_unit height,
+	unsigned axes)
+{
+	struct page_size_args args;
+	int error;
+
+	args.layout.page = page;
+	args.layout.width = page->viewport_width;
+	args.layout.height = page->viewport_height;
+	args.layout.replaced = NULL;
+	args.node = node;
+	args.width = width;
+	args.height = height;
+	args.axes = axes;
+	error = page_lend(page, page_verify_size_work, &args);
+
+	/* Succeeded or not: what the comparison says. */
+	return error;
+}
+
+/* Lays the document out whole and compares the size of a node's box (a work lent by page_verify_size). */
+static int
+page_verify_size_work(
+	void *argument)
+{
+	const struct page_size_args *args;
+	const struct layout_box *box;
+	struct layout_tree whole;
+	struct css_engine *fresh;
+	struct page *page;
+	layout_unit width;
+	layout_unit height;
+	int error;
+
+	args = argument;
+	page = args->layout.page;
+	error = page_layout_whole(page, &args->layout, &page->layout, 1, &whole, &fresh);
+	if (error != 0)
+		return error;
+	box = layout_box_of(&whole, args->node);
+	width = -1;
+	height = -1;
+	if (box != NULL) {
+		width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
+		height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+	}
+	if (((args->axes & LAYOUT_STEADY_WIDTH) != 0U && width != args->width) || ((args->axes & LAYOUT_STEADY_HEIGHT) != 0U && height != args->height)) {
+		page->cache.mismatches++;
+		fprintf(stderr, "layout-cache: size mismatch axes=%u kept=%ld,%ld whole=%ld,%ld\n", args->axes, (long)args->width, (long)args->height,
+		    (long)width, (long)height);
+	}
+	page_images_engine_moved(page, fresh, page->css);
+	layout_release(&whole);
+	css_engine_destroy(fresh);
 	return 0;
 }
 
@@ -4573,8 +5527,8 @@ page_touch_actions_find(
  * again for another (the caller has them placed); the styles of every
  * element are current (page_restyle_work) and none came out different, and
  * no change of the document since reaches what
- * a box is made of (its layout bits are all clear; a style that came out
- * different set one).  Then nothing a box is made of can be different: they
+ * a box is made of (its layout bits are all clear, but those in elements
+ * without boxes, a head's; a style that came out different set one).  Then nothing a box is made of can be different: they
  * are the style, the element's attributes the layout reads, its state, its
  * children and text, the resources and the sizes, and each of them leaves a
  * mark (a pseudo-element's rules are told by the element's style).  The
@@ -4595,6 +5549,7 @@ page_layout_gate(
 	const struct layout_tree *previous;
 	const struct dom_document *document;
 	int scrolled;
+	int outside;
 
 	/* Only with the cache on and the styles made current for this layout. */
 	if (page_cache_mode() == PAGE_CACHE_OFF || !page->restyled)
@@ -4622,7 +5577,8 @@ page_layout_gate(
 
 	/* No change of the document that reaches a box (a style that came out different set its bit), and no style that asked for a container's size that was not known. */
 	document = page->document;
-	if (document->change_full_layout != 0U || (document->node.change & (DOM_CHANGED_LAYOUT | DOM_CHANGED_LAYOUT_BELOW)) != 0U)
+	outside = dom_changes_boxless(document, page_gate_boxless, page);
+	if (!outside)
 		return 0;
 	if (css_engine_container_missed(page->css))
 		return 0;
@@ -4632,6 +5588,22 @@ page_layout_gate(
 	if (*iframes != page->laid_out_iframes)
 		return 0;
 	return 1;
+}
+
+/* Tells whether an element makes no box now: its style, which is current, is of display: none (a dom_changes_boxless of page_layout_gate). */
+static int
+page_gate_boxless(
+	void *context,
+	const struct dom_node *node)
+{
+	const struct css_style *style;
+	struct page *page;
+
+	page = context;
+	if (node->type != DOM_ELEMENT)
+		return 0;
+	style = css_engine_kept_style(page->css, (const struct dom_element *)node);
+	return style != NULL && style->display == CSS_DISPLAY_NONE;
 }
 
 /* Verifies the tree a layout stood for, with the display list made of it (a work lent by page_layout; the page is laid out with that tree when it runs). */
@@ -4924,12 +5896,14 @@ page_engine_fresh(
 		css_engine_set_control_check(page->css, bind_control_check, NULL);
 		css_engine_set_view_transition(page->css, page->vt_active, page->vt_types, page->vt_type_count);
 		css_engine_set_color_scheme(page->css, page->dark);
+		css_engine_set_window_fullscreen(page->css, page->window_fullscreen);
 		page_update_color_scheme(page);
 		css_engine_set_screen(page->css, (float)page->screen_width, (float)page->screen_height);
 		css_engine_set_base_zoom(page->css, (float)page->device_scale);
 		css_engine_set_container_lookup(page->css, page_container_size, page);
 		css_engine_set_zero_lookup(page->css, page_zero_width, page);
 		css_engine_set_element_url_resolver(page->css, page_style_url, page);
+		css_engine_set_base_url_resolver(page->css, page_style_base_url, page);
 		css_engine_set_motions(page->css, page->motions);
 
 		/* Its shadow trees are noted apart: the page's table says what page->css has, which a verification must not set right. */
@@ -5034,7 +6008,7 @@ page_layout_whole(
 	css_engine_set_container_lookup(fresh, page_container_size_in, given);
 	error = layout_build(whole, page->css, &page->text, page->document, page_image_of, page_image_by_url, page, args->width, args->height,
 	    layout_from_px((float)page->scroll_x), layout_from_px((float)page->scroll_y), page->transition_on ? &page->transition : NULL);
-	for (pass = 0; error == 0 && pass < PAGE_CONTAINER_PASSES; pass++) {
+	for (pass = 0; error == 0 && pass < PAGE_CONTAINER_DEEP_PASSES; pass++) {
 		if (!css_engine_container_missed(fresh) && !page_containers_moved(fresh, whole))
 			break;
 		css_engine_set_container_lookup(fresh, page_container_size_in, whole);
@@ -5059,8 +6033,11 @@ page_layout_whole(
 	whole->frame_paint = page_frame_paint;
 	whole->frame_remote = page_frame_remote;
 	whole->clip_lookup = page_svg_clip_shape;
+	whole->clip_cover = page_svg_clip_cover;
+	whole->clip_outline = page_svg_clip_outline;
 	whole->filter_lookup = page_svg_filter_lookup;
 	whole->overlay_lookup = page_media_overlay;
+	whole->caption_lookup = page_media_captions;
 
 	/* Succeeded: the tree and its engine are the caller's. */
 	*made = fresh;
@@ -5418,15 +6395,21 @@ page_tree_lookups_plain(
 	kept->frame_paint = tree->frame_paint;
 	kept->frame_remote = tree->frame_remote;
 	kept->clip_lookup = tree->clip_lookup;
+	kept->clip_cover = tree->clip_cover;
+	kept->clip_outline = tree->clip_outline;
 	kept->filter_lookup = tree->filter_lookup;
 	kept->overlay_lookup = tree->overlay_lookup;
+	kept->caption_lookup = tree->caption_lookup;
 	tree->image_variant = NULL;
 	tree->image_pending = NULL;
 	tree->frame_paint = NULL;
 	tree->frame_remote = NULL;
 	tree->clip_lookup = page_svg_clip_shape;
+	tree->clip_cover = page_svg_clip_cover;
+	tree->clip_outline = page_svg_clip_outline;
 	tree->filter_lookup = page_svg_filter_lookup;
 	tree->overlay_lookup = NULL;
+	tree->caption_lookup = NULL;
 }
 
 /* Gives a tree back what page_tree_lookups_plain set aside. */
@@ -5440,8 +6423,11 @@ page_tree_lookups_restore(
 	tree->frame_paint = kept->frame_paint;
 	tree->frame_remote = kept->frame_remote;
 	tree->clip_lookup = kept->clip_lookup;
+	tree->clip_cover = kept->clip_cover;
+	tree->clip_outline = kept->clip_outline;
 	tree->filter_lookup = kept->filter_lookup;
 	tree->overlay_lookup = kept->overlay_lookup;
+	tree->caption_lookup = kept->caption_lookup;
 }
 
 /* Counts the bits set. */
@@ -5509,6 +6495,9 @@ page_tree_settle(
 	struct wb_vector before;
 	uint32_t lookups;
 	size_t retired;
+	size_t deepest;
+	size_t depth;
+	int limit;
 	int pass;
 	int same;
 	int unkept;
@@ -5516,6 +6505,8 @@ page_tree_settle(
 	int error;
 
 	/* Until the sizes stand. */
+	limit = PAGE_CONTAINER_PASSES;
+	deepest = 0;
 	for (pass = 0; ; pass++) {
 		/* A frame none of whose styles ever asked for a query container stands as it is. */
 		lookups = css_engine_container_lookups(args->engine);
@@ -5529,13 +6520,19 @@ page_tree_settle(
 		same = 0;
 		if (error == 0 && pass != 0)
 			same = page_containers_same(&before, sizes);
+		if (error == 0 && !same && pass == limit && limit < PAGE_CONTAINER_DEEP_PASSES) {
+			depth = page_containers_depth(&before, sizes);
+			if (depth > deepest)
+				limit++;
+			deepest = depth;
+		}
 		wb_vector_release(&before);
 		if (error != 0)
 			return error;
 		error = css_engine_set_container_sizes(args->engine, sizes->items, sizes->count);
 		if (error != 0)
 			return error;
-		if (pass == PAGE_CONTAINER_PASSES)
+		if (pass == limit)
 			return 0;
 
 		/* What the styles that are not kept were made with is read before the retiring below forgets it. */
@@ -5575,9 +6572,13 @@ page_list_work(
 	struct page_paint_args *args;
 	int error;
 
-	/* The list. */
+	/* The highlights and the selection of the tree's document, made for this painting only; without an engine there are none. */
 	args = argument;
+	page_highlights_make(args->page, args->engine, args->tree, args->window);
+
+	/* The list. */
 	error = paint_build(args->list, args->tree);
+	page_highlights_release(args->tree);
 	if (error != 0)
 		return error;
 
@@ -5586,14 +6587,42 @@ page_list_work(
 }
 
 /*
- * Tells the prelude of the animations of an element's style (a name with @keyframes): an element that went out of the document since it
- * was last named is named so that its animation starts anew, and a paused one is named so (8 added to the op).
+ * Gives the element whose ::before or ::after a box is (NULL for any other box): the box stands in the element's box, or
+ * in an anonymous box that wraps the element's inline content.
+ */
+static struct dom_element *
+page_box_pseudo_owner(
+	const struct layout_box *box)
+{
+	const struct layout_box *parent;
+
+	/* A ::before's or ::after's box itself, not a part cut from one or a transition's picture. */
+	if (box->pseudo != CSS_PSEUDO_ELEMENT_BEFORE && box->pseudo != CSS_PSEUDO_ELEMENT_AFTER)
+		return NULL;
+	if (box->split_of != NULL || box->continuation != 0 || box->vt_tree)
+		return NULL;
+
+	/* The element's box, past the anonymous ones. */
+	for (parent = box->parent; parent != NULL; parent = parent->parent) {
+		if (parent->node != NULL || parent->pseudo != CSS_PSEUDO_ELEMENT_NONE)
+			break;
+	}
+	if (parent == NULL || parent->node == NULL || parent->node->type != DOM_ELEMENT)
+		return NULL;
+	return (struct dom_element *)parent->node;
+}
+
+/*
+ * Tells the prelude of the animations of the style of an element or of a pseudo-element of it (pseudo, a name with
+ * @keyframes; the prelude is told it in the op, shifted by 4): an element that went out of the document since it was last
+ * named is named so that its animations start anew, and a paused one is named so (8 added to the op).
  */
 static void
 page_animations_name(
 	const struct page_motion_scope *scope,
 	struct dom_element *element,
-	const struct css_style *style)
+	const struct css_style *style,
+	int pseudo)
 {
 	struct css_animation animation;
 	int count;
@@ -5605,10 +6634,11 @@ page_animations_name(
 	sent = 0;
 	for (index = 0; index < count; index++) {
 		css_animation_at(style, index, &animation);
-		if (animation.name == NULL || animation.duration < 0.0f || !css_engine_has_keyframes(scope->css, animation.name))
+		if (animation.name == NULL || animation.duration < 0.0f || !css_engine_has_keyframes(scope->css, style->animation_tree, animation.name))
 			continue;
-		bind_animation_sync(scope->window, (sent == 0 && element->animation_left ? 4 : 1) + (animation.paused ? 8 : 0), element,
-		    animation.name, (double)animation.delay * 1000.0, (double)animation.duration * 1000.0, (double)animation.iterations);
+		bind_animation_sync(scope->window, (sent == 0 && element->animation_left ? 4 : 1) + (animation.paused ? 8 : 0) + (pseudo << 4), element,
+		    animation.name, (double)animation.delay * 1000.0, (double)animation.duration * 1000.0, (double)animation.iterations,
+		    css_motions_clock_serial(scope->motions, element, pseudo, index));
 		sent = 1;
 	}
 	if (sent)
@@ -5645,8 +6675,45 @@ page_animations_svg(
 		if (element->transition_count != 0U || css_style_animates(kept) || kept->transition_duration != NULL)
 			*found = 1;
 		if (css_style_animates(kept))
-			page_animations_name(scope, element, kept);
+			page_animations_name(scope, element, kept, CSS_PSEUDO_ELEMENT_NONE);
 		page_animations_svg(scope, element, depth + 1, found);
+	}
+}
+
+/*
+ * Tells the prelude of the animations of the elements of display: contents above a node that has a box, the outermost first: they have no
+ * box of their own.  *found is set as the walk sets it for a box.
+ */
+static void
+page_animations_contents(
+	const struct page_motion_scope *scope,
+	struct dom_node *up,
+	int depth,
+	int *found)
+{
+	const struct css_style *kept;
+	struct dom_element *element;
+	uint32_t pass;
+	int animates;
+
+	/* Only an element of display: contents, up to the first that is not. */
+	if (depth > LAYOUT_DEPTH_MAX || up == NULL || up->type != DOM_ELEMENT)
+		return;
+	element = (struct dom_element *)up;
+	kept = css_engine_kept_style(scope->css, element);
+	if (kept == NULL || kept->display != CSS_DISPLAY_CONTENTS)
+		return;
+
+	/* The ones above it come first. */
+	page_animations_contents(scope, up->parent, depth + 1, found);
+
+	/* Its own animations, told once in a pass (the pass of the transitions that comes after this walk numbers it). */
+	pass = scope->window->transition_pass + 1U;
+	animates = css_style_animates(kept);
+	if (animates && element->animation_contents_pass != pass) {
+		element->animation_contents_pass = pass;
+		*found = 1;
+		page_animations_name(scope, element, kept, CSS_PSEUDO_ELEMENT_NONE);
 	}
 }
 
@@ -5662,11 +6729,25 @@ page_animations_walk(
 	int *found)
 {
 	const struct layout_box *child;
+	const struct dom_node *climbed;
 	struct dom_element *element;
 
 	if (depth > LAYOUT_DEPTH_MAX)
 		return;
+	climbed = NULL;
 	for (child = box; child != NULL; child = child->next) {
+		/* Passes by a box with nothing for the walk in it or below it. */
+		if ((child->within & PAGE_WALK_MOTIONS) == 0U)
+			continue;
+
+		/* Counts the box the walk looks at. */
+		wb_stats_add(WB_STAT_LAYOUT_WALK_BOXES_COUNT, 1);
+
+		/* The elements of display: contents above the first of the boxes that follow each other under one parent. */
+		if (child->node != NULL && !child->vt_tree && child->node->parent != climbed) {
+			climbed = child->node->parent;
+			page_animations_contents(scope, child->node->parent, 0, found);
+		}
 		if (child->node != NULL && child->node->type == DOM_ELEMENT && (((const struct dom_element *)child->node)->transition_count != 0U ||
 		    (child->style != NULL && (css_style_animates(child->style) || child->style->transition_duration != NULL))))
 			*found = 1;
@@ -5674,9 +6755,26 @@ page_animations_walk(
 		    child->split_of == NULL) {
 			element = (struct dom_element *)child->node;
 			if (css_style_animates(child->style))
-				page_animations_name(scope, element, child->style);
+				page_animations_name(scope, element, child->style, CSS_PSEUDO_ELEMENT_NONE);
 			if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG)
 				page_animations_svg(scope, element, depth + 1, found);
+		}
+
+		/* A view transition's box is the root element's, under the number of its pseudo-element. */
+		if (child->vt_tree && child->vt_pseudo != 0 && css_style_animates(child->style)) {
+			*found = 1;
+			if (scope->layout->root->node != NULL && scope->layout->root->node->type == DOM_ELEMENT)
+				page_animations_name(scope, (struct dom_element *)scope->layout->root->node, child->style, child->vt_pseudo);
+		}
+
+		/* A ::before or ::after box has no node: its animations and transitions are its element's. */
+		if (child->node == NULL) {
+			element = page_box_pseudo_owner(child);
+			if (element != NULL && (css_style_animates(child->style) || child->style->transition_duration != NULL)) {
+				*found = 1;
+				if (css_style_animates(child->style))
+					page_animations_name(scope, element, child->style, child->pseudo);
+			}
 		}
 		page_animations_walk(scope, child->first_child, depth + 1, found);
 	}
@@ -5688,7 +6786,7 @@ page_animations_walk(
 #define PAGE_TRANSITION_ENTRIES	8U
 #define PAGE_TRANSITION_SLOTS	64U
 #define PAGE_TRANSITION_PROBES	4U
-#define PAGE_TRANSITION_ALL	86U
+#define PAGE_TRANSITION_ALL	114U
 
 /*
  * One property of a transition: its name (the engine's table has it), its number (bind_computed_property's), the channel of the
@@ -5744,12 +6842,32 @@ struct page_transition_cache {
 	struct page_transition_plan plans[PAGE_TRANSITION_SLOTS];
 };
 
-/* The pass of the layouts being reported, and whether an element of display: contents or inside an svg it reported has a transition (it has no box to tell). */
+/* How many styles a pass of the transitions keeps the keys of. */
+#define PAGE_TRANSITION_KEYED	8U
+
+/*
+ * The keys of a style's values and their kinds for a transition (bind_computed_key's and bind_computed_smooth's), as a pass worked
+ * them out: many elements of a page have the same style, and a transition of "all" asks over a hundred keys of each.  They stand at
+ * the places of a plan's entries; property is the number of the one a place holds, plus 1 (0: none yet).
+ */
+struct page_transition_keyed {
+	struct css_style style;
+	int used;
+	int property[PAGE_TRANSITION_ALL];
+	double key[PAGE_TRANSITION_ALL];
+	uint32_t smooth[PAGE_TRANSITION_ALL];
+};
+
+/*
+ * The pass of the layouts being reported, the styles it keeps the keys of (NULL until the first report, or without memory; keyed_next
+ * is the one the next style takes), and whether an element of display: contents or inside an svg it reported has a transition (it has no box to tell). */
 struct page_transition_pass {
 	const struct page_motion_scope *scope;
 	uint32_t number;
 	struct page_transition_cache *cache;
 	struct page_transition_bases *bases;
+	struct page_transition_keyed *keyed;
+	size_t keyed_next;
 	int contents_found;
 };
 
@@ -5823,7 +6941,11 @@ page_transition_cache_of(
 		"fill", "stroke", "stroke-width", "stroke-miterlimit", "fill-opacity", "stroke-opacity", "stop-color", "stop-opacity",
 		"flood-color", "flood-opacity", "lighting-color", "column-count", "flex-grow", "flex-shrink", "flex-basis", "order", "orphans",
 		"widows", "shape-margin", "clip", "backdrop-filter", "column-width", "display", "float", "clear", "position", "overflow-x",
-		"overflow-y", "overlay"
+		"overflow-y", "overlay", "text-underline-offset", "text-decoration-thickness", "stroke-dashoffset", "tab-size", "font-stretch",
+		"aspect-ratio", "border-spacing", "column-rule-width", "vertical-align", "caret-color", "accent-color", "-webkit-text-fill-color",
+		"-webkit-text-stroke-color", "column-rule-color", "offset-path", "offset-distance", "offset-rotate", "offset-anchor",
+		"offset-position", "clip-path", "shape-outside", "border-image-slice", "border-image-width", "border-image-outset", "font-size-adjust", "contain-intrinsic-width",
+		"contain-intrinsic-height", "mask-image"
 	};
 	struct page_transition_cache *cache;
 	const char *name;
@@ -6009,9 +7131,13 @@ static const char *const page_transition_shorthands[][2] = {
 	{ "background", "background-color background-image background-repeat background-attachment background-position-x "
 	    "background-position-y background-size background-origin background-clip" },
 	{ "background-position", "background-position-x background-position-y" },
-	{ "font", "font-style font-weight font-size line-height font-family" },
+	{ "font", "font-style font-weight font-size line-height font-family font-stretch" },
+	{ "offset", "offset-position offset-path offset-distance offset-rotate offset-anchor" },
+	{ "column-rule", "column-rule-width column-rule-style column-rule-color" },
 	{ "text-decoration", "text-decoration-line text-decoration-style text-decoration-color text-decoration-thickness" },
 	{ "text-emphasis", "text-emphasis-style text-emphasis-color" },
+	{ "text-wrap", "text-wrap-mode text-wrap-style" },
+	{ "white-space", "white-space-collapse text-wrap-mode" },
 	{ "-webkit-text-stroke", "-webkit-text-stroke-width -webkit-text-stroke-color" },
 	{ "columns", "column-width column-count" },
 	{ "overflow", "overflow-x overflow-y" },
@@ -6307,7 +7433,10 @@ page_transition_record(
 	return &element->transitions[element->transition_count++];
 }
 
-/* Drops the records the pass did not report (the properties that no longer have a transition). */
+/*
+ * Drops the element's own records the pass did not report (the properties that no longer have a transition).  A
+ * pseudo-element's stay: one the pass did not reach is stale, which is as if there were none.
+ */
 static void
 page_transition_forget(
 	struct dom_element *element,
@@ -6318,7 +7447,7 @@ page_transition_forget(
 
 	kept = 0U;
 	for (index = 0; index < element->transition_count; index++) {
-		if (element->transitions[index].pass == pass)
+		if (element->transitions[index].pass == pass || (element->transitions[index].property >> DOM_TRANSITION_PSEUDO_SHIFT) != 0)
 			element->transitions[kept++] = element->transitions[index];
 	}
 	element->transition_count = kept;
@@ -6537,6 +7666,10 @@ page_transition_bases_collect(
 	if (depth > LAYOUT_DEPTH_MAX)
 		return;
 	for (child = box; child != NULL; child = child->next) {
+		/* Passes by a box with no transition in it or below it. */
+		if ((child->within & PAGE_WALK_MOTIONS) == 0U)
+			continue;
+
 		if (child->node != NULL && child->node->type == DOM_ELEMENT && !child->vt_tree && child->continuation == 0 && child->split_of == NULL &&
 		    child->style->transition_duration != NULL && css_style_animates(child->style)) {
 			element = (struct dom_element *)child->node;
@@ -6553,6 +7686,72 @@ page_transition_bases_collect(
 }
 
 /*
+ * Finds the keys the pass keeps of a style with the same values, or begins them in the place of the oldest ones; NULL when there is no
+ * memory.  Styles are the same when their bytes are: what they point to does not change within a pass.  The keys the caller uses
+ * besides (in_use, NULL for none) stay.
+ */
+static struct page_transition_keyed *
+page_transition_keyed_find(
+	struct page_transition_pass *pass,
+	const struct css_style *style,
+	const struct page_transition_keyed *in_use)
+{
+	struct page_transition_keyed *keyed;
+	size_t index;
+
+	/* Made by the first report that asks. */
+	if (pass->keyed == NULL)
+		pass->keyed = calloc(PAGE_TRANSITION_KEYED, sizeof(*pass->keyed));
+	if (pass->keyed == NULL)
+		return NULL;
+
+	/* A style seen lately. */
+	for (index = 0; index < PAGE_TRANSITION_KEYED && pass->keyed[index].used; index++) {
+		if (memcmp(&pass->keyed[index].style, style, sizeof(*style)) == 0)
+			return &pass->keyed[index];
+	}
+
+	/* A new one, with no key yet; the place after the oldest when the caller uses that one. */
+	if (&pass->keyed[pass->keyed_next] == in_use)
+		pass->keyed_next = (pass->keyed_next + 1U) % PAGE_TRANSITION_KEYED;
+	keyed = &pass->keyed[pass->keyed_next];
+	pass->keyed_next = (pass->keyed_next + 1U) % PAGE_TRANSITION_KEYED;
+	memcpy(&keyed->style, style, sizeof(*style));
+	memset(keyed->property, 0, sizeof(keyed->property));
+	keyed->used = 1;
+	return keyed;
+}
+
+/* Gives the key and the kind of the value of a property (the plan's entry at index) in a style, from its kept keys (NULL: none); 0 when it has none. */
+static int
+page_transition_key(
+	struct page_transition_keyed *keyed,
+	const struct css_style *style,
+	size_t index,
+	int property,
+	double *key,
+	uint32_t *smooth)
+{
+	/* The kept one. */
+	if (keyed != NULL && index < PAGE_TRANSITION_ALL && keyed->property[index] == property + 1) {
+		*key = keyed->key[index];
+		*smooth = keyed->smooth[index];
+		return 1;
+	}
+
+	/* Worked out, and kept. */
+	if (!bind_computed_key(style, property, key))
+		return 0;
+	*smooth = bind_computed_smooth(style, property);
+	if (keyed != NULL && index < PAGE_TRANSITION_ALL) {
+		keyed->property[index] = property + 1;
+		keyed->key[index] = *key;
+		keyed->smooth[index] = *smooth;
+	}
+	return 1;
+}
+
+/*
  * Reports the properties of one element's transition (with the style its box was given, or the element's own when it has no box): a
  * property that was reported by the pass before and has another value now starts its events; the others are only remembered.  Gives the
  * status of the prelude's call, or ENOMEM when a record cannot be kept.
@@ -6566,6 +7765,8 @@ page_transition_report(
 {
 	const struct page_transition_entry *entry;
 	struct dom_transition_record *record;
+	struct page_transition_keyed *given_keys;
+	struct page_transition_keyed *cascaded_keys;
 	const struct css_style *cascaded;
 	struct css_style unmoved;
 	const struct css_style *style;
@@ -6582,6 +7783,7 @@ page_transition_report(
 	double compared_key;
 	double taken_key;
 	uint32_t smooth;
+	uint32_t style_smooth;
 	uint32_t how;
 	int ticked;
 	int animating;
@@ -6598,6 +7800,8 @@ page_transition_report(
 
 	/* A value a running transition moves is the cascade's here: the transition's own frames are no change. */
 	cascaded = NULL;
+	cascaded_keys = NULL;
+	given_keys = page_transition_keyed_find(pass, given, NULL);
 
 	/*
 	 * So are the frames of an @keyframes animation, which cover the value they give: the value without them (the base) is the one
@@ -6615,10 +7819,12 @@ page_transition_report(
 	ticked = page_transition_ticked(element, pass->number);
 	for (index = 0; index < plan->count; index++) {
 		entry = &plan->entries[index];
-		if (entry->motion >= 0 && cascaded == NULL)
+		if (entry->motion >= 0 && cascaded == NULL) {
 			cascaded = css_motions_cascade_style(pass->scope->motions, element, given, &unmoved) ? &unmoved : given;
+			cascaded_keys = cascaded == given ? given_keys : page_transition_keyed_find(pass, cascaded, given_keys);
+		}
 		style = entry->motion >= 0 ? cascaded : given;
-		if (!bind_computed_key(style, entry->property, &key))
+		if (!page_transition_key(entry->motion >= 0 ? cascaded_keys : given_keys, style, index, entry->property, &key, &style_smooth))
 			continue;
 		record = page_transition_record(element, entry->property, index, &added);
 		if (record == NULL) {
@@ -6697,7 +7903,7 @@ page_transition_report(
 			changed = record->animated == PAGE_KEY_SHOWN;
 			shown = 1;
 		}
-		smooth = bind_computed_smooth(compared, entry->property);
+		smooth = compared == style ? style_smooth : bind_computed_smooth(compared, entry->property);
 		changed = changed && !added && !ticked && record->pass + 1U == pass->number && record->key != compared_key &&
 		    record->zoom == compared->zoom_base;
 		if (changed && !entry->discrete && !bind_computed_smooth_between(entry->property, record->smooth, smooth))
@@ -6709,7 +7915,7 @@ page_transition_report(
 		 * the new one already.  The value jumps (or stays) then, and the transition that ran is cancelled.
 		 */
 		if (changed && shown && entry->motion >= 0 && pass->scope->motions != NULL &&
-		    !css_motions_channel_runs(pass->scope->motions, element, entry->motion))
+		    !css_motions_channel_runs(pass->scope->motions, element, CSS_PSEUDO_ELEMENT_NONE, entry->motion))
 			record->born = pass->number;
 
 		/*
@@ -6718,7 +7924,7 @@ page_transition_report(
 		 * transition from that style, and its events start as the change's would.
 		 */
 		started = (added || record->pass + 1U != pass->number) && entry->motion >= 0 && !moving &&
-		    css_motions_channel_runs(pass->scope->motions, element, entry->motion);
+		    css_motions_channel_runs(pass->scope->motions, element, CSS_PSEUDO_ELEMENT_NONE, entry->motion);
 		record->key = taken_key;
 		record->smooth = taken == compared ? smooth : bind_computed_smooth(taken, entry->property);
 		record->zoom = taken->zoom_base;
@@ -6730,9 +7936,10 @@ page_transition_report(
 			continue;
 
 		/* One that goes back takes a part of the time, and of a delay that begins it part of the way. */
-		shorten = css_motions_channel_shorten(pass->scope->motions, element, entry->motion);
+		shorten = css_motions_channel_shorten(pass->scope->motions, element, CSS_PSEUDO_ELEMENT_NONE, entry->motion);
 		status = bind_transition_start(pass->scope->window, element, entry->name, entry->property,
-		    entry->delay < 0.0 ? entry->delay * shorten : entry->delay, entry->duration * shorten);
+		    entry->delay < 0.0 ? entry->delay * shorten : entry->delay, entry->duration * shorten,
+		    css_motions_channel_serial(pass->scope->motions, element, CSS_PSEUDO_ELEMENT_NONE, entry->motion));
 		if (status != 0)
 			break;
 	}
@@ -6740,6 +7947,63 @@ page_transition_report(
 	if (status != 0)
 		return status;
 	page_transition_forget(element, pass->number);
+	return 0;
+}
+
+/*
+ * Reports the transitions of an element's ::before or ::after (its box's style gave the plan): one starts its events when
+ * the motions started a run of it since the pass before, and one whose run went is cancelled or ends.  No value is
+ * compared: a new run is the change.  Gives the status of the prelude's call, or ENOMEM when a record cannot be kept.
+ */
+static int
+page_transition_pseudo_report(
+	struct page_transition_pass *pass,
+	struct dom_element *element,
+	int pseudo,
+	const struct page_transition_plan *plan)
+{
+	const struct page_transition_entry *entry;
+	struct dom_transition_record *record;
+	struct css_motions *motions;
+	double shorten;
+	uint32_t serial;
+	uint32_t before;
+	size_t index;
+	int number;
+	int added;
+	int status;
+
+	motions = pass->scope->motions;
+	for (index = 0; index < plan->count; index++) {
+		entry = &plan->entries[index];
+		if (entry->motion < 0)
+			continue;
+		serial = css_motions_channel_serial(motions, element, pseudo, entry->motion);
+		number = entry->property | (pseudo << DOM_TRANSITION_PSEUDO_SHIFT);
+		record = page_transition_record(element, number, index, &added);
+		if (record == NULL)
+			return ENOMEM;
+		if (record->pass == pass->number)
+			continue;
+
+		/* The run the pass before saw; none when it did not report the property. */
+		before = added || record->pass + 1U != pass->number ? 0U : (uint32_t)record->key;
+
+		/* The record is written before the call: the prelude's code runs in it. */
+		record->pass = pass->number;
+		record->key = (double)serial;
+		if (serial == 0U && before != 0U)
+			record->born = pass->number;
+		if (serial == 0U || serial == before)
+			continue;
+
+		/* A new run: its events start, with the delay and the duration the element's would have. */
+		shorten = css_motions_channel_shorten(motions, element, pseudo, entry->motion);
+		status = bind_transition_start(pass->scope->window, element, entry->name, number,
+		    entry->delay < 0.0 ? entry->delay * shorten : entry->delay, entry->duration * shorten, serial);
+		if (status != 0)
+			return status;
+	}
 	return 0;
 }
 
@@ -6832,6 +8096,55 @@ page_script_changes(
 }
 
 /*
+ * When a change of style takes a displayed element out of the flow or back into it, the page itself moved what is around it: the next
+ * layout does not hold the place of what the nearest scroller around the element shows (css-scroll-anchoring, the suppression
+ * triggers).  An inline element is none of them, as elsewhere on the web.
+ */
+static void
+page_restyle_flow(
+	const struct page_motion_scope *scope,
+	const struct dom_element *element,
+	const struct css_style *before,
+	const struct css_style *after)
+{
+	const struct css_style *style;
+	const struct css_style *flowed;
+	const struct dom_node *node;
+	struct dom_document *document;
+	size_t index;
+	int was;
+	int is;
+
+	/* Out of the flow or into it, of an element with a box before and after. */
+	was = before->position == CSS_POSITION_ABSOLUTE || before->position == CSS_POSITION_FIXED;
+	is = after->position == CSS_POSITION_ABSOLUTE || after->position == CSS_POSITION_FIXED;
+	flowed = was ? after : before;
+	if (was == is || before->display == CSS_DISPLAY_NONE || after->display == CSS_DISPLAY_NONE || flowed->display == CSS_DISPLAY_INLINE)
+		return;
+
+	/* The nearest scroller around it, whose note of what it shows goes; one that is not scrolled has none. */
+	document = element->node.document;
+	for (node = dom_flat_parent(&element->node); node != NULL; node = dom_flat_parent(node)) {
+		for (index = 0; index < document->scroll_anchor_count; index++) {
+			if (document->scroll_anchors[index].scroller == node) {
+				document->scroll_anchors[index] = document->scroll_anchors[--document->scroll_anchor_count];
+				return;
+			}
+		}
+
+		/* The overflow of the root and of the body is the viewport's. */
+		if (node->type != DOM_ELEMENT || node->parent == &document->node || (node->parent != NULL && node->parent->parent == &document->node))
+			continue;
+		style = scope->css != NULL ? css_engine_kept_style(scope->css, (const struct dom_element *)node) : NULL;
+		if (style != NULL && style->overflow_y != CSS_OVERFLOW_VISIBLE && style->overflow_y != CSS_OVERFLOW_CLIP)
+			return;
+	}
+
+	/* The viewport of the page. */
+	document->scroll_anchor_off = 1;
+}
+
+/*
  * The style of an element changes (told by the engine, with the style it kept and the one that takes its place): the properties that
  * have a transition in the new style and a different value from the old one are recorded with the old value as the last pass's, so
  * that the next pass starts their events.  Only an element the last layout showed is looked at (it had a box, or it is of display:
@@ -6860,6 +8173,7 @@ page_restyle_note(
 	int moved;
 	int added;
 	int gated;
+	int shown;
 	int begun;
 
 	/* A change the animations alone made (their own or inherited) starts no transition. */
@@ -6871,6 +8185,7 @@ page_restyle_note(
 	}
 	if (ticked)
 		return;
+	page_restyle_flow(scope, element, before, after);
 	page_script_changes(scope, element, before, after);
 	if (after->transition_duration == NULL)
 		return;
@@ -6884,8 +8199,12 @@ page_restyle_note(
 
 	/* Elements not shown by the previous layout pass only record properties whose motions already began a pending run. */
 	gated = 0;
-	if (element->transition_box_pass != pass && element->transition_box_pass != 0U)
-		gated = 1;
+	if (element->transition_box_pass != pass && element->transition_box_pass != 0U) {
+		/* The walks pass by boxes with nothing for them and mark no element there: one the styles still give a box is shown. */
+		shown = page_element_boxed(scope->styles, element);
+		if (!shown)
+			gated = 1;
+	}
 	if (gated) {
 		begun = css_motions_begun(scope->motions, element);
 		if (!begun)
@@ -6925,6 +8244,8 @@ page_restyle_note(
 		record = page_transition_record(element, entry->property, index, &added);
 		if (record == NULL)
 			return;
+		if (added && element->transition_count == 1U)
+			*scope->whole = 1;
 		if (!added && record->pass == pass) {
 			record->zoom = after->zoom_base;
 			continue;
@@ -6946,6 +8267,21 @@ page_style_restyling(
 	int ticked)
 {
 	struct page_motion_scope scope;
+	struct page *page;
+	int timed;
+
+	/* A change of an element that has a transition or an animation is one only a layout can tell the events of. */
+	page = context;
+	page->restyling_last = element;
+	if (!ticked)
+		page->motions_told = 0;
+	if (!ticked && !page->timed_changes) {
+		timed = page_style_timed(page, element, before);
+		if (!timed)
+			timed = page_style_timed(page, element, after);
+		if (timed)
+			page->timed_changes = 1;
+	}
 
 	page_motion_scope_of(context, &scope);
 	page_restyle_note(&scope, element, before, after, ticked);
@@ -7060,6 +8396,13 @@ page_transitions_walk(
 	if (depth > LAYOUT_DEPTH_MAX)
 		return 0;
 	for (child = box; child != NULL; child = child->next) {
+		/* Passes by a box with nothing for the walk in it or below it. */
+		if ((child->within & PAGE_WALK_MOTIONS) == 0U)
+			continue;
+
+		/* Counts the box the walk looks at. */
+		wb_stats_add(WB_STAT_LAYOUT_WALK_BOXES_COUNT, 1);
+
 		if (child->node != NULL && !child->vt_tree && child->continuation == 0 && child->split_of == NULL) {
 			status = page_transitions_contents(pass, child->node);
 			if (status != 0)
@@ -7085,6 +8428,18 @@ page_transitions_walk(
 					return status;
 			}
 		}
+
+		/* A ::before's or ::after's transitions are its element's. */
+		if (child->node == NULL && child->style->transition_duration != NULL) {
+			element = page_box_pseudo_owner(child);
+			if (element != NULL) {
+				status = page_transition_plan(pass->cache, child->style, &plan);
+				if (status == 0)
+					status = page_transition_pseudo_report(pass, element, child->pseudo, plan);
+				if (status != 0)
+					return status;
+			}
+		}
 		status = page_transitions_walk(pass, child->first_child, depth + 1);
 		if (status != 0)
 			return status;
@@ -7096,7 +8451,8 @@ page_transitions_walk(
  * Whether an element is shown by the layout the transition pass walked (the pass is the context): it had a box in the walk, or it is of
  * display: contents (no box of its own, its children's boxes go to its parent's) or an element inside an svg (the svg's box draws it)
  * and the element above it is shown.  An element above
- * that has a shadow tree, or a parent that is not an element, gives no answer the walk can tell and counts as not shown.
+ * that has a shadow tree, or a parent that is not an element, gives no answer the walk can tell.  The walk passes by boxes with
+ * nothing for it, so an element it did not mark that an earlier walk marked is shown when its styles still give it a box.
  */
 static int
 page_motion_shown(
@@ -7104,24 +8460,110 @@ page_motion_shown(
 	const struct dom_element *element)
 {
 	const struct page_transition_pass *pass;
+	const struct dom_element *asked;
 	const struct css_style *kept;
 	const struct dom_node *up;
+	int boxed;
 	int depth;
 
 	pass = context;
+	asked = element;
 	for (depth = 0; depth <= LAYOUT_DEPTH_MAX; depth++) {
 		if (element->transition_box_pass == pass->number)
 			return 1;
 		kept = css_engine_kept_style(pass->scope->css, element);
 		up = element->node.parent;
 		if (kept == NULL || up == NULL || up->type != DOM_ELEMENT || ((const struct dom_element *)up)->shadow_root != NULL)
-			return 0;
+			break;
 
 		/* An element inside an svg has no box (the svg's box draws it): it is shown when the svg is, but not one of display: none. */
 		if (kept->display != CSS_DISPLAY_CONTENTS &&
 		    (element->ns != DOM_NS_SVG || ((const struct dom_element *)up)->ns != DOM_NS_SVG || kept->display == CSS_DISPLAY_NONE))
-			return 0;
+			break;
 		element = (const struct dom_element *)up;
+	}
+
+	/* An element a walk marked before, in a part the walk passed by now. */
+	if (asked->transition_box_pass == 0U)
+		return 0;
+	kept = css_engine_kept_style(pass->scope->css, asked);
+	if (kept == NULL || kept->display == CSS_DISPLAY_NONE)
+		return 0;
+	boxed = page_element_boxed(pass->scope->css, asked);
+	return boxed;
+}
+
+/*
+ * Tells whether the styles give an element a box: no element above it in the
+ * flat tree is of display: none, has no boxes for its children or skips them,
+ * or is a closed details whose content it is (the walk that computes the
+ * styles goes down by the same rules).  The element's own display is the
+ * caller's to judge.
+ */
+static int
+page_element_boxed(
+	struct css_engine *css,
+	const struct dom_element *element)
+{
+	const struct css_style *above;
+	const struct css_style *grand_style;
+	const struct dom_node *node;
+	const struct dom_node *child;
+	struct dom_element *parent;
+	struct dom_node *up;
+	struct dom_node *grand;
+	int childless;
+	int contents;
+	int closed;
+	int skips;
+	int summary;
+	int depth;
+	int error;
+
+	/* Up the flat tree to the document. */
+	if (css == NULL)
+		return 1;
+	node = &element->node;
+	for (depth = 0; depth <= LAYOUT_DEPTH_MAX; depth++) {
+		up = dom_flat_parent_assigned(node);
+		if (up == NULL)
+			return 0;
+		if (up->type == DOM_DOCUMENT)
+			return 1;
+		if (up->type != DOM_ELEMENT)
+			return 0;
+		parent = (struct dom_element *)up;
+		above = css_engine_kept_style(css, parent);
+		if (above == NULL || above->display == CSS_DISPLAY_NONE)
+			return 0;
+
+		/* The parent's style and its own parent's say whether its children have boxes. */
+		grand = dom_flat_parent_assigned(up);
+		grand_style = NULL;
+		if (grand != NULL && grand->type == DOM_ELEMENT)
+			grand_style = css_engine_kept_style(css, (const struct dom_element *)grand);
+		contents = above->display == CSS_DISPLAY_CONTENTS && grand_style != NULL;
+		childless = layout_element_restyle_childless(parent, contents);
+		if (childless)
+			return 0;
+		skips = layout_element_skips(parent, above, grand_style);
+		if (skips)
+			return 0;
+
+		/* A closed details has boxes for its first summary alone. */
+		closed = 0;
+		error = layout_details_closed(css, parent, above, &closed);
+		if (error == 0 && closed) {
+			summary = 0;
+			for (child = parent->node.first_child; child != NULL; child = child->next) {
+				summary = dom_element_is(child, DOM_NS_HTML, DOM_TAG_SUMMARY);
+				if (summary)
+					break;
+			}
+			if (child != node)
+				return 0;
+		}
+		node = up;
 	}
 	return 0;
 }
@@ -7141,6 +8583,8 @@ page_motion_scope_of(
 	scope->none = &page->motions_none;
 	scope->syncing = &page->animations_syncing;
 	scope->cancels = &page->motions_cancels;
+	scope->whole = &page->motions_walk_whole;
+	scope->styles = page->css;
 }
 
 /*
@@ -7195,6 +8639,8 @@ page_child_motions(
 		return;
 
 	/* The engine computes styles with them, and tells the changes they start. */
+	if (!verification)
+		state->engine = engine;
 	css_engine_set_motions(engine, state->motions);
 	if (!verification)
 		css_engine_set_restyling(engine, page_child_restyling, state);
@@ -7229,6 +8675,7 @@ page_child_motions_make(
 
 	/* Connects the frame's motions table to the page clock. */
 	css_motions_set_clock(state->motions, page_motion_clock, page);
+	css_motions_watch_timelines(state->motions, page_child_timelines_changed, state);
 	window->motions_state = state;
 
 	/* Succeeded: the window keeps it. */
@@ -7273,6 +8720,8 @@ page_child_motion_scope(
 	scope->none = none;
 	scope->syncing = &state->syncing;
 	scope->cancels = &state->cancels;
+	scope->whole = &state->walk_whole;
+	scope->styles = state->engine;
 }
 
 /* The restyling hook of a frame's engine (css_engine_set_restyling): as the page's, and the next rendering update tells it. */
@@ -7330,8 +8779,8 @@ page_child_animations_hidden(
 	css_motions_forget_unshown(state->motions, page_motion_none_shown, NULL);
 
 	/* The events of the ones that went, as a layout showing none of them tells them. */
-	bind_animation_sync(window, 0, NULL, NULL, 0.0, 0.0, 0.0);
-	bind_animation_sync(window, 2, NULL, NULL, 0.0, 0.0, 0.0);
+	bind_animation_sync(window, 0, NULL, NULL, 0.0, 0.0, 0.0, 0U);
+	bind_animation_sync(window, 2, NULL, NULL, 0.0, 0.0, 0.0, 0U);
 	if (bind_transition_enabled(window)) {
 		(void)bind_transition_begin(window);
 		bind_transition_end(window);
@@ -7415,10 +8864,9 @@ page_child_node_removed(
 	struct dom_node *node)
 {
 	UNUSED_PARAMETER(context);
-	if (window->motions_state == NULL)
-		return;
-	css_motions_drop_tree(window->motions_state->motions, node);
-	page_transitions_drop_tree(node, 0U, 0U);
+	if (window->motions_state != NULL)
+		css_motions_drop_tree(window->motions_state->motions, node);
+	page_transitions_drop_tree(node, 0U, DOM_NODE_LINK_LOADED | DOM_NODE_STYLE_REFUSED | DOM_NODE_STYLE_PENDING);
 }
 
 /* Starts and stops the animation and transition events for the elements the layout shows animated. */
@@ -7434,12 +8882,18 @@ page_animations_sync(
 	*scope->none = 0;
 	if (scope->css == NULL || scope->layout->root == NULL)
 		return;
+
+	/* A record a restyle made may be on an element whose box does not tell of it: the boxes' bits are combined again. */
+	if (*scope->whole) {
+		layout_within_refresh(scope->css, scope->layout);
+		*scope->whole = 0;
+	}
 	*scope->cancels = css_motions_cancels(scope->motions);
 	*scope->syncing = 1;
-	bind_animation_sync(scope->window, 0, NULL, NULL, 0.0, 0.0, 0.0);
+	bind_animation_sync(scope->window, 0, NULL, NULL, 0.0, 0.0, 0.0, 0U);
 	found = 0;
 	page_animations_walk(scope, scope->layout->root, 0, &found);
-	bind_animation_sync(scope->window, 2, NULL, NULL, 0.0, 0.0, 0.0);
+	bind_animation_sync(scope->window, 2, NULL, NULL, 0.0, 0.0, 0.0, 0U);
 
 	pass.cache = bind_transition_enabled(scope->window) ? page_transition_cache_of(scope->page) : NULL;
 	if (pass.cache != NULL) {
@@ -7447,16 +8901,20 @@ page_animations_sync(
 		pass.number = bind_transition_begin(scope->window);
 		pass.contents_found = 0;
 
-		/* The bases the walk will want, made in one lend (a failed lend leaves them for the walk to make). */
+		/* The bases the walk will want, of the elements with an animation too, made in one lend (a failed lend leaves them for the walk to make). */
 		memset(&bases, 0, sizeof(bases));
 		bases.page = scope->page;
 		bases.css = scope->css;
 		pass.bases = &bases;
-		page_transition_bases_collect(&pass, scope->layout->root, 0);
+		pass.keyed = NULL;
+		pass.keyed_next = 0U;
+		if (found)
+			page_transition_bases_collect(&pass, scope->layout->root, 0);
 		if (bases.count != 0U)
 			(void)page_lend(scope->page, page_transition_bases_work, &bases);
 		walked = page_transitions_walk(&pass, scope->layout->root, 0);
 		page_transition_bases_clear(&bases);
+		free(pass.keyed);
 		if (walked == 0) {
 			bind_transition_end(scope->window);
 			if (pass.contents_found)
@@ -7470,17 +8928,73 @@ page_animations_sync(
 	}
 
 	/* The animations that begin start after the transitions that do: of the events of one time, a transition's come before an animation's. */
-	bind_animation_sync(scope->window, 6, NULL, NULL, 0.0, 0.0, 0.0);
+	bind_animation_sync(scope->window, 6, NULL, NULL, 0.0, 0.0, 0.0, 0U);
 
 	/* No box (nor element of display: contents) has an animation or a transition: a tree whose boxes only take new painted values has none to tell either. */
 	*scope->none = !found;
 
-	/* A transition or animation that runs needs a frame after each one, until it ends; one that only turns, a frame at each step (the frame's tick tells whether it is in sight). */
-	if (css_motions_running(scope->motions))
-		bind_animation_sync(scope->window, 3, NULL, NULL, 0.0, 0.0, 0.0);
-	else if (css_motions_turn_rest(scope->motions, NULL, NULL) != 0)
-		bind_animation_sync(scope->window, 5, NULL, NULL, 0.0, 0.0, 0.0);
+	/* The frames of what runs. */
+	page_animations_pump(scope);
 	*scope->syncing = 0;
+}
+
+/* Asks for the frames of what runs: a transition or an animation needs one after each, until it ends; one that only turns, a frame at each step (the frame's tick tells whether it is in sight). */
+static void
+page_animations_pump(
+	const struct page_motion_scope *scope)
+{
+	if (css_motions_running(scope->motions))
+		bind_animation_sync(scope->window, 3, NULL, NULL, 0.0, 0.0, 0.0, 0U);
+	else if (css_motions_turn_rest(scope->motions, NULL, NULL) != 0)
+		bind_animation_sync(scope->window, 5, NULL, NULL, 0.0, 0.0, 0.0, 0U);
+}
+
+/*
+ * Tells the prelude the animations and transitions of the page's layout.  When it was told them of this tree and nothing since
+ * could change them, which is so of most frames of an animation, only the next frame is asked for: the walks look at every box
+ * several times, and the prelude keeps the time of what runs itself.
+ */
+static void
+page_animations_tell(
+	struct page *page)
+{
+	struct page_motion_scope scope;
+	uint32_t generation;
+	uint32_t revision;
+	int told;
+
+	/* Nothing to tell but that frames are needed. */
+	page_motion_scope_of(page, &scope);
+	told = page_animations_told(page);
+	if (told) {
+		page_animations_pump(&scope);
+		return;
+	}
+
+	/* What the walks look at is as it is before them (a change they make is told by the next). */
+	generation = page->document->shape_generation;
+	revision = css_motions_revision(page->motions);
+	page->motions_told = 1;
+	page->motions_told_generation = generation;
+	page->motions_told_revision = revision;
+	page_animations_sync(&scope);
+}
+
+/*
+ * Whether the prelude knows all the walks of page_animations_sync would tell of the page's layout: they walked this tree, no style
+ * changed since but by the animations' own steps, nor the document, nor what the motions have going, and no transition runs.
+ */
+static int
+page_animations_told(
+	const struct page *page)
+{
+	if (!page->motions_told || page->window == NULL || page->window->transition_live)
+		return 0;
+	if (page->motions_told_generation != page->document->shape_generation)
+		return 0;
+	if (page->motions_told_revision != css_motions_revision(page->motions))
+		return 0;
+	return css_motions_cancels(page->motions) == page->motions_cancels;
 }
 
 /*
@@ -7594,7 +9108,7 @@ page_turn_measure_check(
 		return;
 
 	/* A script, a load or an input changed the document. */
-	generation = page_generation(page);
+	generation = page->document->shape_generation;
 	if (generation != page->turn_generation)
 		page->turn_alone = 0;
 
@@ -7741,7 +9255,7 @@ page_animation_elapsed(
 }
 
 /*
- * Sets an element's animation a script gave it (state 1 running, 2 held at current) from the block of an @keyframes rule, or ends it
+ * Sets an element's animation a script gave it (state 1 running at rate, 2 held at current) from the block of an @keyframes rule, or ends it
  * (state 0).  A frame's document keeps them in its window's table; an element of any other document has none; one of its
  * document out of its tree keeps it (it shows when it comes back).  0 or ENOMEM.
  */
@@ -7755,6 +9269,7 @@ page_script_animation(
 	const struct css_animation *timing,
 	const char *easing,
 	double current,
+	double rate,
 	int state)
 {
 	static const char head[] = "@keyframes a{";
@@ -7820,7 +9335,7 @@ page_script_animation(
 		css_sheet_destroy(sheet);
 		return error == ENOMEM ? error : 0;
 	}
-	error = css_motions_scripted_set(motions, element, id, sheet, timing, easing, current, state == 1);
+	error = css_motions_scripted_set(motions, element, id, sheet, timing, easing, current, rate, state == 1);
 	if (error != 0)
 		return error;
 
@@ -7828,13 +9343,15 @@ page_script_animation(
 	if (frames != NULL && frames->motions_state != NULL)
 		frames->motions_state->wake = 1;
 	else
-		page->motions_none = 0;
+		page->motions_none = page->motions_told = 0;
 	return window != NULL ? bind_rendering_request(window) : 0;
 }
 
 /*
  * Moves the sticky boxes of the layout for the page's scroll; reports
- * whether any moved (the display list is then built again).
+ * whether any moved.  The display list is kept when the drawing can move
+ * its items there by their pins, and dropped to be painted again when not
+ * (page_paint_scrolled).
  */
 int
 page_sticky_sync(
@@ -7860,6 +9377,9 @@ page_sticky_sync(
 	args.page = page;
 	args.scroll_y = scroll_y;
 	moved = page_lend(page, page_sticky_work, &args);
+
+	/* The list is kept or dropped (a scroll that moved none may still have left it behind the pins' places). */
+	page_paint_scrolled(page, moved);
 
 	/* Whether any moved. */
 	return moved;
@@ -7897,6 +9417,13 @@ page_paint(
 	/* A page that is not laid out has nothing to paint. */
 	if (!page->laid_out)
 		return EINVAL;
+
+	/* An open select picker and a validation bubble take their place from the layout, before the style thread is lent the page. */
+	page_picker_place(page);
+	page_bubble_place(page);
+
+	/* The copies of the custom highlights are made by script, so they are brought up to date before the style thread is lent the page. */
+	page_highlights_refresh(page);
 
 	/* Throws the old display list away. */
 	if (page->painted)
@@ -8066,6 +9593,7 @@ page_paint_list_scan(
 	int64_t bx1;
 	int64_t by1;
 	double det;
+	int divides;
 	double la;
 	double lb;
 	double lc;
@@ -8128,6 +9656,7 @@ page_paint_list_scan(
 	tx_stack[0].tx = -(double)scroll_x;
 	tx_stack[0].ty = -(double)scroll_y;
 	tx_stack[0].outer_clip = 0U;
+	tx_stack[0].unknown = 0;
 
 	/* Caches direct array pointers, child frame slot cursor, and optional scene span cursor. */
 	items = (const struct paint_item *)list->items.items;
@@ -8330,10 +9859,12 @@ page_paint_list_scan(
 
 			/* Composes transformed groups and culls degenerate or offscreen groups whole. */
 			if (item->transformed) {
+				/* A map seen in perspective is not an affine one: its group and what is inside it are not culled by it. */
+				divides = paint_map_divides(item->map);
 				det = (double)item->map[0] * (double)item->map[3] - (double)item->map[1] * (double)item->map[2];
 				if (det < 0.0)
 					det = -det;
-				if (det <= 1e-6 || item->width <= 0 || item->height <= 0) {
+				if ((!divides && det <= 1e-6) || item->width <= 0 || item->height <= 0) {
 					*has_candidate = 1;
 					index = paint_group_end(list, index, item_end);
 					break;
@@ -8355,6 +9886,7 @@ page_paint_list_scan(
 					next_tx.tx = ltx - (double)scroll_x;
 					next_tx.ty = lty - (double)item_scroll;
 					next_tx.outer_clip = clip_depth;
+					next_tx.unknown = divides;
 				} else {
 					parent_tx = &tx_stack[transformed_depth];
 					next_tx.a = parent_tx->a * la + parent_tx->c * lb;
@@ -8364,11 +9896,12 @@ page_paint_list_scan(
 					next_tx.tx = parent_tx->a * ltx + parent_tx->c * lty + parent_tx->tx;
 					next_tx.ty = parent_tx->b * ltx + parent_tx->d * lty + parent_tx->ty;
 					next_tx.outer_clip = parent_tx->outer_clip;
+					next_tx.unknown = divides || parent_tx->unknown;
 				}
 
 				/* Culls the transformed group when its transformed bounds miss the outer clip. */
 				programmed = paint_filters_programmed(item->filters, item->filter_count);
-				if (!programmed) {
+				if (!programmed && !next_tx.unknown) {
 					g_left = (int64_t)item->x;
 					g_top = (int64_t)item->y;
 					g_right = g_left + (int64_t)item->width;
@@ -8499,13 +10032,11 @@ static int
 page_paint_filter_invisible(
 	const struct paint_item *group)
 {
-	int programmed;
 	int zero_alpha;
 	int index;
 
-	/* Rejects programmed filter groups faded completely out. */
-	programmed = paint_filters_programmed(group->filters, group->filter_count);
-	if (programmed && group->filter_fade <= 0.0f)
+	/* Rejects groups faded completely out. */
+	if (group->faded && group->fade <= 0.0f)
 		return 1;
 
 	/* Tracks opacity(0) across the filter chain unless a later SVG filter program can synthesize alpha. */
@@ -8864,6 +10395,11 @@ page_paint_timing_record(
 	if (blocking)
 		return;
 
+	/* Nor while the rendering is held back: the first paint comes after the wait. */
+	blocking = page_render_blocked(page);
+	if (blocking)
+		return;
+
 	/* Checks the page's own display list once when still unrecorded and not already verified empty. */
 	if (main_needed && list != NULL) {
 		if (page->window->hidden || frame_hidden) {
@@ -9194,6 +10730,7 @@ page_paint_glyph_space(
 		code_point -= TEXT_GLYPH_UPRIGHT;
 	if (TEXT_GLYPH_IS_PLAIN(code_point))
 		code_point -= TEXT_GLYPH_PLAIN;
+	code_point = text_glyph_unsmall(code_point);
 
 	/* Matches ASCII whitespace quickly. */
 	if (code_point <= 0x20U) {
@@ -9286,6 +10823,10 @@ page_paint_item_visible(
 	outer_clip = &clip_stack[tx->outer_clip];
 	if (outer_clip->right <= outer_clip->left || outer_clip->bottom <= outer_clip->top)
 		return 0;
+
+	/* Inside a group seen in perspective, where it lands is not worked out: it is taken to be seen. */
+	if (tx->unknown)
+		return 1;
 	page_paint_transform_bounds(tx, left, top, right, bottom, &vx0, &vy0, &vx1, &vy1);
 	if (vx1 <= outer_clip->left || vx0 >= outer_clip->right)
 		return 0;
@@ -9295,6 +10836,12 @@ page_paint_item_visible(
 	/* Succeeded: the item intersects the active clip and viewport. */
 	return 1;
 }
+
+/* What page_paint_verify_kept lends: the page and the scene of its kept list. */
+struct page_verify_args {
+	struct page *page;
+	const struct paint_scene *scene;
+};
 
 /* What page_paint_reframe lends: the page, the scene its list went into, and the scene made again. */
 struct page_reframe_args {
@@ -9381,6 +10928,24 @@ page_reframe_work(
 	void *argument)
 {
 	struct page_reframe_args *args;
+	layout_unit scroll;
+	int error;
+
+	/* The runs are painted where a whole paint would paint them, the boxes moved back after. */
+	args = argument;
+	scroll = page_paint_whole_enter(args->page);
+	error = page_reframe_make(args);
+	page_paint_whole_leave(args->page, scroll);
+
+	/* Succeeded or not: what making the scene gave. */
+	return error;
+}
+
+/* Makes the scene of page_reframe_work, the boxes placed for it. */
+static int
+page_reframe_make(
+	struct page_reframe_args *args)
+{
 	const struct paint_frame_slot *slot;
 	struct paint_frame **frames;
 	const struct layout_box *turned[PAGE_MOVED_MAX];
@@ -9398,7 +10963,6 @@ page_reframe_work(
 	int regions_candidate;
 	int error;
 
-	args = argument;
 	wb_vector_init(&regions, sizeof(struct paint_region *));
 	page = args->page;
 	count = args->old->list.slots.count;
@@ -9457,7 +11021,7 @@ page_reframe_work(
 
 	/* The scene with the new paintings, maps and runs (the scene holds what it keeps). */
 	if (error == 0 && (changed || page_paint_moves(page)))
-		error = paint_scene_reframe(args->old, &page->text, frames, turned, turned_count, &regions, &args->made);
+		error = paint_scene_reframe(args->old, &page->text, frames, turned, turned_count, &regions, &page->layout, &args->made);
 	for (index = 0; index < count; index++)
 		paint_frame_release(frames[index]);
 	free(frames);
@@ -9465,7 +11029,7 @@ page_reframe_work(
 	/* With the cache being verified, a scene made again is compared with the page painted whole, which takes its place when they differ. */
 	mode = page_cache_mode();
 	if (error == 0 && args->made != NULL && mode == PAGE_CACHE_VERIFY) {
-		error = page_reframe_verify(page, args->made);
+		error = page_paint_verify_scene(page, args->made);
 		if (error != 0) {
 			paint_scene_release(args->made);
 			args->made = NULL;
@@ -9531,6 +11095,7 @@ page_reframe_regions(
 
 	/* The runs. */
 	error = paint_regions_make(listed, &page->layout, boxes, count, regions);
+	page_highlights_release(&page->layout);
 	if (error != 0)
 		return error;
 
@@ -9593,17 +11158,24 @@ page_paint_node_inside(
 
 /*
  * Compares a scene made again with the page painted whole into a list of its own, without changing what the page painted
- * (a verify).  Reports 0 when they draw the same, EAGAIN when they differ (told on standard error and counted), or an error.
+ * (a verify).  The two are compared where the drawing puts their items at the scroll the page is laid out for.  Reports 0
+ * when they draw the same, EAGAIN when they differ (told on standard error and counted), or an error.
  */
-static int
-page_reframe_verify(
+int
+page_paint_verify_scene(
 	struct page *page,
 	const struct paint_scene *scene)
 {
 	struct paint_list whole;
+	const struct paint_item *item;
 	const char *name;
+	layout_unit scroll_y;
+	layout_unit painted_scroll;
+	layout_unit scene_baked;
+	layout_unit whole_baked;
 	size_t at;
 	size_t grown;
+	uint32_t pin;
 	int was_verifying;
 	int error;
 
@@ -9614,6 +11186,7 @@ page_reframe_verify(
 	page->gate_verifying = 1;
 	page->images_svg_list = 1;
 	error = paint_build(&whole, &page->layout);
+	page_highlights_release(&page->layout);
 	page->images_svg_list = 0;
 	page->gate_verifying = was_verifying;
 	if (error != 0)
@@ -9626,11 +11199,26 @@ page_reframe_verify(
 		return error;
 	}
 
-	/* The two, item by item. */
+	/* The two, item by item, where the drawing puts them at the scroll the tree is placed for. */
 	page->cache.scenes++;
+	scroll_y = page->layout.sticky_scroll;
+	painted_scroll = page->painted_scroll_y;
 	grown = 0;
-	name = paint_scene_differs(scene, &whole, &at, &grown);
+	name = paint_scene_differs(scene, &whole, scroll_y, &at, &grown);
 	page->cache.scene_grown += grown;
+
+	/* The pin of the item that differs and how far each side had moved its box, for the line that tells it. */
+	pin = 0;
+	scene_baked = 0;
+	whole_baked = 0;
+	if (name != NULL && at < scene->list.items.count) {
+		item = wb_vector_at(&scene->list.items, at);
+		pin = item->pin;
+		if (pin < scene->list.pin_count)
+			scene_baked = scene->list.pins[pin].baked;
+		if (pin < whole.pin_count)
+			whole_baked = whole.pins[pin].baked;
+	}
 	paint_release(&whole);
 	if (name == NULL)
 		return 0;
@@ -9638,10 +11226,55 @@ page_reframe_verify(
 	/* A difference, told and counted. */
 	page->cache.mismatches++;
 	if (at == SIZE_MAX)
-		fprintf(stderr, "layout-cache: scene mismatch at=- field=%s\n", name);
+		fprintf(stderr, "layout-cache: scene mismatch at=- field=%s pin=%u baked=%d/%d scroll=%d/%d\n",
+		    name, pin, scene_baked, whole_baked, painted_scroll, scroll_y);
 	else
-		fprintf(stderr, "layout-cache: scene mismatch at=%zu field=%s\n", at, name);
+		fprintf(stderr, "layout-cache: scene mismatch at=%zu field=%s pin=%u baked=%d/%d scroll=%d/%d\n",
+		    at, name, pin, scene_baked, whole_baked, painted_scroll, scroll_y);
 	return EAGAIN;
+}
+
+/*
+ * Compares the scene of a list kept over a scroll with the page painted whole
+ * (page_paint_verify_scene), on the style thread, as a paint is made.
+ */
+int
+page_paint_verify_kept(
+	struct page *page,
+	const struct paint_scene *scene)
+{
+	struct page_verify_args args;
+	int error;
+
+	/* The copies of the custom highlights are made by script, before the style thread is lent the page. */
+	page_highlights_refresh(page);
+
+	/* The page painted apart there. */
+	args.page = page;
+	args.scene = scene;
+	page->painting++;
+	error = page_lend(page, page_paint_verify_work, &args);
+	page->painting--;
+
+	/* Whether the two draw the same. */
+	return error;
+}
+
+/* Compares a kept scene with the page painted whole (a work lent by page_paint_verify_kept). */
+static int
+page_paint_verify_work(
+	void *argument)
+{
+	struct page_verify_args *args;
+	layout_unit scroll;
+	int error;
+
+	/* The comparison, the boxes placed as a whole paint places them. */
+	args = argument;
+	scroll = page_paint_whole_enter(args->page);
+	error = page_paint_verify_scene(args->page, args->scene);
+	page_paint_whole_leave(args->page, scroll);
+	return error;
 }
 
 /*
@@ -9778,26 +11411,237 @@ page_paint_drop(
 }
 
 /*
- * Builds the display list of the laid out page with its focus ring and
- * caret (a work lent by page_paint).
+ * Asks that the display list be kept when a scroll only moves the boxes that
+ * stay with the viewport, for a view whose drawing moves them by their pins.
+ * To be told before the page is first painted.
+ */
+void
+page_set_paint_follow(
+	struct page *page,
+	int follow)
+{
+	/* The next paintings note their pins. */
+	page->paint_follow = follow;
+}
+
+/*
+ * Takes a move of the boxes that stay with the viewport (moved says whether
+ * the sticky pass moved any): the display list stands when the drawing can
+ * move its items there by their pins, and is dropped to be painted again
+ * when not (a list painted again places its boxes at the whole scroll, so
+ * that a fraction of the scroll is left to the pins).
+ */
+void
+page_paint_scrolled(
+	struct page *page,
+	int moved)
+{
+	int held;
+	int follows;
+
+	/* Without a list nothing is left behind. */
+	if (!page->painted)
+		return;
+
+	/* No box moved, and the list stands where it was: it has its boxes where they are. */
+	if (!moved) {
+		if (!page->paint_follow)
+			return;
+		held = page_paint_pins_held(page);
+		if (held)
+			return;
+	}
+
+	/* The drawing moves the list's items to where the boxes are now. */
+	follows = page_paint_follows(page);
+	if (follows) {
+		wb_stats_add(WB_STAT_PAINT_FOLLOW_COUNT, 1);
+		return;
+	}
+
+	/* It cannot: the list is painted again. */
+	if (page->paint_follow)
+		wb_stats_add(WB_STAT_PAINT_FOLLOW_REFUSED_COUNT, 1);
+	page_paint_drop(page);
+}
+
+/* Notes what the list just painted stands for, for the scrolls that only move the boxes that stay with the viewport. */
+static void
+page_paint_note(
+	struct page *page)
+{
+	uint32_t index;
+	int error;
+
+	/* Why its items may not be moved, and the scroll its boxes were placed for. */
+	page->painted_pin_flags = page->paint.pin_flags;
+	page->painted_apart = page->paint.pins_apart;
+	page->painted_scroll_x = page->layout.sticky_scroll_x;
+	page->painted_scroll_y = page->layout.sticky_scroll;
+
+	/* The pins it was painted with (a list that is never kept needs none). */
+	wb_vector_clear(&page->painted_pins);
+	if (!page->paint_follow)
+		return;
+	for (index = 0; index < page->layout.pin_count; index++) {
+		error = wb_vector_push(&page->painted_pins, &page->layout.pins[index]);
+		if (error != 0) {
+			page->painted_apart = 1;
+			return;
+		}
+	}
+}
+
+/* Tells whether every box that stays with the viewport is still moved as it was when the list was painted. */
+static int
+page_paint_pins_held(
+	const struct page *page)
+{
+	const struct layout_pin *painted;
+	uint32_t index;
+
+	/* As many pins, each with its box where the painting had it. */
+	if (page->painted_pins.count != page->layout.pin_count)
+		return 0;
+	painted = page->painted_pins.items;
+	for (index = 0; index < page->layout.pin_count; index++) {
+		if (painted[index].baked != page->layout.pins[index].baked)
+			return 0;
+	}
+
+	/* Succeeded: none moved since. */
+	return 1;
+}
+
+/* Tells whether the drawing, moving the list's items by their pins, draws what painting the page again would. */
+static int
+page_paint_follows(
+	const struct page *page)
+{
+	int follows;
+
+	/* A list that may be moved at all, painted with pins to move it by, and no scroll across since. */
+	if (!page->paint_follow || page->painted_pin_flags != 0U || page->painted_apart)
+		return 0;
+	if (page->painted_scroll_x != page->layout.sticky_scroll_x)
+		return 0;
+	if (page->painted_pins.count != page->layout.pin_count)
+		return 0;
+
+	/* Each pin moves its box to where the tree has it now. */
+	follows = layout_pins_follow(page->painted_pins.items, page->layout.pins, page->layout.pin_count, page->layout.sticky_scroll);
+	return follows;
+}
+
+/*
+ * Builds the display list of the laid out page (a work lent by page_paint).
+ * A list that may be kept over scrolls is painted with the boxes that stay
+ * with the viewport placed at the whole pixel at or above the scroll
+ * (layout_whole_scroll), so that what the painting puts on whole pixels
+ * stands as at a scroll of 0; the drawing moves them on by the fraction by
+ * their pins.  A list whose pins turn out not to move it is painted again
+ * with the boxes where they are.
  */
 static int
 page_paint_work(
 	void *argument)
 {
 	struct page *page;
+	layout_unit scroll;
+	layout_unit at;
+	int whole;
+	int shown;
+	int picker;
+	int bubble;
+	int error;
+
+	/* Whether the boxes are placed at a whole scroll to be painted: only for a list that may be moved by its pins. */
+	page = argument;
+	scroll = page->layout.sticky_scroll;
+	whole = 0;
+	if (page->paint_follow && page->layout.sticky_count != 0 && page->layout.pin_flags == 0U && !page->painted_apart &&
+	    scroll % LAYOUT_UNIT != 0) {
+		/* Not while a view transition, a select's picker or a validation bubble is drawn at the page's own scroll. */
+		shown = page->layout.transition != NULL && page->layout.transition->show;
+		picker = page_picker_shown(page);
+		bubble = page_bubble_shown(page);
+		whole = !shown && !picker && !bubble;
+	}
+
+	/* The painting, the boxes moved back after it whether it was made or not. */
+	if (whole) {
+		at = layout_whole_scroll(scroll);
+		(void)layout_sticky_apply(&page->layout, page->layout.sticky_scroll_x, at);
+	}
+	error = page_paint_make(page);
+	if (!whole)
+		return error;
+	(void)layout_sticky_apply(&page->layout, page->layout.sticky_scroll_x, scroll);
+
+	/* A list its pins may not move is painted again with the boxes where they are now. */
+	if (error == 0 && page->painted_apart) {
+		paint_release(&page->paint);
+		page->painted = 0;
+		error = page_paint_make(page);
+	}
+	return error;
+}
+
+/*
+ * Moves the boxes that stay with the viewport to the whole scroll to paint a
+ * part of a list that was painted so (one painted at the page's scroll has
+ * them stay), and gives the scroll they are moved back to
+ * (page_paint_whole_leave).
+ */
+static layout_unit
+page_paint_whole_enter(
+	struct page *page)
+{
+	layout_unit scroll;
+	layout_unit at;
+
+	/* The boxes of a list kept at another scroll. */
+	scroll = page->layout.sticky_scroll;
+	if (page->paint_follow && page->painted_scroll_y != scroll) {
+		at = layout_whole_scroll(scroll);
+		(void)layout_sticky_apply(&page->layout, page->layout.sticky_scroll_x, at);
+	}
+
+	/* The scroll the boxes stood at. */
+	return scroll;
+}
+
+/* Moves the boxes back to the scroll page_paint_whole_enter found them at. */
+static void
+page_paint_whole_leave(
+	struct page *page,
+	layout_unit scroll)
+{
+	/* Nothing to move when they never left. */
+	(void)layout_sticky_apply(&page->layout, page->layout.sticky_scroll_x, scroll);
+}
+
+/*
+ * Walks the layout into a new list with its focus ring, caret and the marks
+ * over them, and notes it as the page's.
+ */
+static int
+page_paint_make(
+	struct page *page)
+{
 	int error;
 
 	/* Walks the layout into a new list. */
-	page = argument;
 	page->images_variant_clock++;
 	page->images_svg_list = 1;
 	page_paint_states(page);
 	error = paint_build(&page->paint, &page->layout);
 	page->images_svg_list = 0;
+	page_highlights_release(&page->layout);
 	if (error != 0)
 		return error;
 	page->painted = 1;
+	page_paint_note(page);
 	page->paint_generation = portable_atomic_add_fetch(&page_paint_next, 1U, PORTABLE_RELAXED);
 	page->paint_taken = 0;
 	page->paint_frames_stale = 0;
@@ -9808,6 +11652,7 @@ page_paint_work(
 	page->painted_images_pixels = page->images_pixels_generation;
 	page->painted_fonts_hidden = page->fonts_hidden_generation;
 	page->painted_pdf = page->pdf_generation;
+	page->paint_pixels_dropped = 0;
 
 	/* The focus ring over it, when the keyboard put the focus somewhere. */
 	error = page_paint_focus(page);
@@ -9829,6 +11674,16 @@ page_paint_work(
 	if (error != 0)
 		return error;
 
+	/* The picker of a select, over the page and all that is drawn on it. */
+	error = page_picker_paint(page);
+	if (error != 0)
+		return error;
+
+	/* The message of an invalid control, over everything. */
+	error = page_bubble_paint(page);
+	if (error != 0)
+		return error;
+
 	/* Succeeded: the page has its display list. */
 	return 0;
 }
@@ -9838,6 +11693,9 @@ static void
 page_paint_states(
 	struct page *page)
 {
+	/* A list that may be kept over scrolls says whether its pins may move it. */
+	page->layout.check_pins = page->paint_follow;
+
 	/* The element the focus is on. */
 	page->layout.focused = NULL;
 	if (page->window_focused)
@@ -9849,6 +11707,9 @@ page_paint_states(
 	/* What an input method composes in an editing host, and the caret of a kana input. */
 	page_compose_marks(page, &page->layout, page->document);
 	page_caret_block(page, &page->layout, page->document);
+
+	/* The custom highlights over the texts, until the painting that asked releases them. */
+	page_highlights_make(page, page->css, &page->layout, page->window);
 }
 
 /*
@@ -10059,6 +11920,52 @@ page_containers_same(
 }
 
 /*
+ * Tells how many nodes deep the outermost container is that two tables of
+ * containers' sizes, ordered by element, do not name at the same size
+ * (SIZE_MAX when they are the same).
+ */
+static size_t
+page_containers_depth(
+	const struct wb_vector *before,
+	const struct wb_vector *after)
+{
+	const struct css_container_size *one;
+	const struct css_container_size *other;
+	const struct dom_node *node;
+	size_t first;
+	size_t index;
+	size_t least;
+	size_t depth;
+
+	/* Each container of the second table, with the first's entry of the same element; one gone from the first moved nothing. */
+	least = SIZE_MAX;
+	first = 0;
+	for (index = 0; index < after->count; index++) {
+		other = wb_vector_at(after, index);
+		one = NULL;
+		while (first < before->count) {
+			one = wb_vector_at(before, first);
+			if ((uintptr_t)one->element >= (uintptr_t)other->element)
+				break;
+			one = NULL;
+			first++;
+		}
+		if (one != NULL && one->element == other->element && one->width == other->width && one->height == other->height)
+			continue;
+
+		/* How deep it is. */
+		depth = 0;
+		for (node = &other->element->node; node != NULL; node = dom_flat_parent(node))
+			depth++;
+		if (depth < least)
+			least = depth;
+	}
+
+	/* Reports the outermost's. */
+	return least;
+}
+
+/*
  * Notes the sizes of the query containers of a layout's tree in sizes (struct
  * css_container_size), ordered by the element's address.  The first box of an
  * element in tree order gives its size, as layout_box_of takes it.  Without
@@ -10123,6 +12030,13 @@ page_containers_walk(
 	/* Stops at the depth the layout stops at. */
 	if (depth > LAYOUT_DEPTH_MAX)
 		return 0;
+
+	/* Passes by a box with no query container in it or below it. */
+	if ((box->within & (LAYOUT_WITHIN_CONTAINER | LAYOUT_WITHIN_UNKNOWN)) == 0U)
+		return 0;
+
+	/* Counts the box the walk looks at. */
+	wb_stats_add(WB_STAT_LAYOUT_WALK_BOXES_COUNT, 1);
 
 	/* An element's box whose style makes it a container (a part of a split box stands for the split box). */
 	if (box->style != NULL && box->style->container_type != CSS_CONTAINER_NORMAL && box->node != NULL && box->node->type == DOM_ELEMENT) {
@@ -10259,8 +12173,9 @@ page_container_size(
 }
 
 /*
- * Measures the digit 0 of a font of a document's for the ch unit (the
- * context is the page); negative while the page's fonts are not open.
+ * Measures a font of a document's for the ch, ex, cap and ic units (the key
+ * names which; the context is the page); negative while the page's fonts are
+ * not open.
  */
 static float
 page_zero_width(
@@ -10276,16 +12191,19 @@ page_zero_width(
 	if (!page->text_open)
 		return -1.0f;
 
-	/* The font the text would be drawn with. */
-	width = layout_zero_width(&page->text, document->font_scope, font);
+	/* The measure of the font the text would be drawn with. */
+	if (font->measure == CSS_FONT_MEASURE_ZERO)
+		width = layout_zero_width(&page->text, document->font_scope, font);
+	else
+		width = layout_font_measure(&page->text, document->font_scope, font);
 
-	/* Succeeded: the width of its 0. */
+	/* Succeeded: the measure. */
 	return width;
 }
 
 /*
- * Gives a style engine of a document's how the digit 0 is measured, and
- * forgets the styles it keeps when a font that arrived changed a width of it
+ * Gives a style engine of a document's how a font is measured, and
+ * forgets the styles it keeps when a font that arrived changed a measure
  * (context is the page; the style thread calls it).  Returns 1 when the styles
  * were forgotten, else 0.
  */
@@ -10388,6 +12306,31 @@ page_canvas_mode(
 		made = PAGE_CANVAS_CPU;
 	portable_atomic_store(&mode, made, PORTABLE_RELAXED);
 	return (enum page_canvas_mode)made;
+}
+
+/*
+ * Tells whether a canvas's record keeps a gradient or a picture as what it
+ * paints from, for the GPU to color, rather than the pixels it makes: always,
+ * unless BROWSER_CANVAS_FILLS (read once) is "off".
+ */
+int
+page_canvas_fills(
+	void)
+{
+	static int fills = -1;
+	const char *value;
+	int made;
+
+	/* Read once (a race writes the same value). */
+	made = portable_atomic_load(&fills, PORTABLE_RELAXED);
+	if (made >= 0)
+		return made;
+	made = 1;
+	value = getenv("BROWSER_CANVAS_FILLS");
+	if (value != NULL && strcmp(value, "off") == 0)
+		made = 0;
+	portable_atomic_store(&fills, made, PORTABLE_RELAXED);
+	return made;
 }
 
 /*
@@ -10540,16 +12483,18 @@ page_cache_report(
 
 	/* The styles of the engine that is still there too. */
 	page_cache_fold(page);
-	fprintf(stderr, "layout-cache: mode=%s engines=%llu styles=%llu style_hits=%llu invalidated=%llu layouts=%llu roots=%llu grafts=%llu graft_boxes=%llu intrinsic=%llu mismatches=%llu restyles=%llu restyle_hits=%llu gated=%llu parallel_verified=%llu parallel_differ=%llu scenes=%llu scene_grown=%llu frames=%llu frame_engines=%llu frame_verified=%llu frame_mismatches=%llu frame_gated=%llu frame_grafts=%llu\n",
+	fprintf(stderr, "layout-cache: mode=%s engines=%llu styles=%llu style_hits=%llu invalidated=%llu layouts=%llu roots=%llu grafts=%llu graft_boxes=%llu intrinsic=%llu mismatches=%llu restyles=%llu restyle_hits=%llu gated=%llu parallel_verified=%llu parallel_differ=%llu scenes=%llu scene_grown=%llu frames=%llu frame_engines=%llu frame_verified=%llu frame_mismatches=%llu frame_gated=%llu frame_grafts=%llu sizes_kept=%llu sizes_laid=%llu\n",
 	    names[page_cache_mode()], (unsigned long long)page->cache.engines, (unsigned long long)page->cache.styles,
 	    (unsigned long long)page->cache.style_hits, (unsigned long long)page->cache.invalidated, (unsigned long long)page->cache.layouts,
 	    (unsigned long long)page->cache.roots, (unsigned long long)page->cache.grafts, (unsigned long long)page->cache.graft_boxes,
 	    (unsigned long long)page->cache.intrinsic, (unsigned long long)page->cache.mismatches,
 	    (unsigned long long)page->cache.restyles, (unsigned long long)page->cache.restyle_hits, (unsigned long long)page->cache.gated,
 	    (unsigned long long)page->cache.parallel_verified, (unsigned long long)page->cache.parallel_differ,
-	    (unsigned long long)page->cache.scenes, (unsigned long long)page->cache.scene_grown, (unsigned long long)page->cache.frames,
+	    (unsigned long long)page->cache.scenes, (unsigned long long)page->cache.scene_grown,
+	    (unsigned long long)page->cache.frames,
 	    (unsigned long long)wb_stats_get(WB_STAT_STYLE_FRAME_ENGINES_COUNT), (unsigned long long)page->cache.frame_verified,
-	    (unsigned long long)page->cache.frame_mismatches, (unsigned long long)page->cache.frame_gated, (unsigned long long)page->cache.frame_grafts);
+	    (unsigned long long)page->cache.frame_mismatches, (unsigned long long)page->cache.frame_gated, (unsigned long long)page->cache.frame_grafts,
+	    (unsigned long long)page->cache.sizes_kept, (unsigned long long)page->cache.sizes_laid);
 }
 
 /*
@@ -10599,8 +12544,36 @@ int
 page_update_styles(
 	struct page *page)
 {
+	return page_update_styles_covered(VM_COVER_NONE, page);
+}
+
+int
+page_task_update_styles(
+	struct page *page)
+{
+	struct vm_cover cover;
+	int error;
+
+	/* The sheets, and what their links' handlers do. */
+	cover = vm_cover_task_begin(page->heap);
+	error = page_update_styles_covered(cover, page);
+	vm_cover_task_end(page->heap, cover);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the styles are the document's. */
+	return 0;
+}
+
+static int
+page_update_styles_covered(
+	struct vm_cover cover,
+	struct page *page)
+{
+	const struct layout_tree *stands;
 	const char *why;
 	unsigned asks;
+	int animates;
 	int synced;
 	int pending;
 	int sheets_changed;
@@ -10624,7 +12597,7 @@ page_update_styles(
 	if (page->css != NULL && !page_sheets_pending(page) &&
 	    (css_engine_calc_crowded(page->css) || css_motions_calc_crowded(page->motions))) {
 		css_motions_rehold(page->motions);
-		return page_gather_styles(page, "calc");
+		return page_gather_styles(cover, page, "calc");
 	}
 
 	/* Styles that are up to date stay. */
@@ -10667,7 +12640,7 @@ page_update_styles(
 
 	/* A new engine with the sheets as they are now. */
 	if (why != NULL) {
-		error = page_gather_styles(page, why);
+		error = page_gather_styles(cover, page, why);
 		return error;
 	}
 
@@ -10685,10 +12658,16 @@ page_update_styles(
 
 	/*
 	 * An @keyframes that came or went starts and ends animations of styles that come out the same (a pseudo-element's
-	 * among them), which only a layout finds.
+	 * among them), which only a layout finds.  One that no style has an animation for reaches nothing.
 	 */
-	if ((asks & CSS_SHEET_WIDE_KEYFRAMES) != 0U)
-		dom_changes_mark_layout(&page->document->node);
+	if ((asks & CSS_SHEET_WIDE_KEYFRAMES) != 0U) {
+		stands = page->laid_out ? &page->layout : &page->previous_layout;
+		animates = css_engine_keeps_animated(page->css) || (!page->laid_out && !page->previous_laid_out);
+		if (!animates)
+			animates = page_boxes_animated(stands->root, 0);
+		if (animates)
+			dom_changes_mark_layout(&page->document->node);
+	}
 	page->styled_generation = page_generation(page);
 	if (!synced)
 		return 0;
@@ -10697,8 +12676,30 @@ page_update_styles(
 	page->document->user_states = css_engine_user_states(page->css);
 
 	/* The new style elements tell their scripts, once everything is brought up (a handler may change the document). */
-	error = page_sheets_fire_links(page);
+	error = page_sheets_fire_links(cover, page);
 	return error;
+}
+
+/* Tells whether a box of a list of siblings, or one below them, has a style that names an animation (too deep a tree says yes). */
+static int
+page_boxes_animated(
+	const struct layout_box *box,
+	int depth)
+{
+	int animates;
+
+	if (box != NULL && depth > LAYOUT_DEPTH_MAX)
+		return 1;
+	for (; box != NULL; box = box->next) {
+		animates = box->style != NULL && css_style_animates(box->style);
+		if (!animates)
+			animates = page_boxes_animated(box->first_child, depth + 1);
+		if (animates)
+			return 1;
+	}
+
+	/* None does. */
+	return 0;
 }
 
 /*
@@ -10935,6 +12936,56 @@ page_svg_paint_def_changed(
 		dom_changes_mark_layout(&element->node.document->node);
 }
 
+/*
+ * Tells whether a style has a transition or an animation, or a pseudo-element
+ * of its element one that is being followed: a layout tells their events from
+ * the values it finds, so one a script forced between two changes is not left
+ * out.
+ */
+static int
+page_style_timed(
+	const struct page *page,
+	const struct dom_element *element,
+	const struct css_style *style)
+{
+	int moves;
+
+	if (style->transition_duration != NULL || style->transition_delay != NULL || style->animation_name != NULL || style->animation_more != NULL)
+		return 1;
+	if (page->motions == NULL || style->pseudo_elements == 0)
+		return 0;
+	moves = css_motions_pseudo_moves(page->motions, element, CSS_PSEUDO_ELEMENT_BEFORE);
+	if (!moves)
+		moves = css_motions_pseudo_moves(page->motions, element, CSS_PSEUDO_ELEMENT_AFTER);
+
+	/* Succeeded: whether a pseudo-element of it moves. */
+	return moves != 0;
+}
+
+/* Notes an element that was given a style: one the engine told no style before of is a new one (page_style_restyling has looked at the others). */
+static void
+page_style_new(
+	struct page *page,
+	struct dom_element *element)
+{
+	const struct css_style *kept;
+	int timed;
+
+	/* One page_style_restyling was told of just before (only once: another element may come to have its address). */
+	if (page->restyling_last == element) {
+		page->restyling_last = NULL;
+		return;
+	}
+	if (page->timed_changes || page->css == NULL)
+		return;
+	kept = css_engine_kept_style(page->css, element);
+	timed = kept == NULL;
+	if (!timed)
+		timed = page_style_timed(page, element, kept);
+	if (timed)
+		page->timed_changes = 1;
+}
+
 /* Marks an element whose style came out different (or new) for a new layout of its box. */
 static void
 page_style_changed(
@@ -10946,7 +12997,7 @@ page_style_changed(
 	page = context;
 	dom_changes_mark_layout(&element->node);
 	page_svg_paint_def_changed(element);
-	(void)page;
+	page_style_new(page, element);
 }
 
 /* Marks an element whose style came out different only in what is painted of its box, for the box to take the new values (page_paint_patch_work). */
@@ -10960,7 +13011,7 @@ page_style_painted(
 	page = context;
 	dom_changes_mark_paint(&element->node);
 	page_svg_paint_def_changed(element);
-	(void)page;
+	page_style_new(page, element);
 }
 
 /*
@@ -10987,7 +13038,6 @@ page_paint_patch_work(
 	size_t marked;
 	size_t contents;
 	size_t index;
-	int anchored;
 	int error;
 
 	/* How many elements are marked. */
@@ -11011,8 +13061,13 @@ page_paint_patch_work(
 	if (walk->found != marked)
 		goto cleanup;
 	if (walk->moving != 0U || walk->shown != 0U) {
-		anchored = page_paint_anchored(tree);
-		if (anchored)
+		/* The layout alone anchors a box: a tree is looked through once, however many frames move its boxes. */
+		if (!page->anchored_known || page->anchored_serial != page->layout_serial) {
+			page->anchored = page_paint_anchored(tree);
+			page->anchored_serial = page->layout_serial;
+			page->anchored_known = 1;
+		}
+		if (page->anchored)
 			goto cleanup;
 	}
 
@@ -11180,9 +13235,12 @@ page_paint_patch_walk(
 	seen[0] = NULL;
 	box = tree->root;
 	while (box != NULL) {
-		/* A box of a child of the parent box's element, marked or with a mark below it: one fewer of them is left to see. */
+		/*
+		 * A box of a child of the parent box's element, marked or with a mark below it: one fewer of them is left to see.
+		 * An inline box cut around blocks with a part after them is not counted: that part, past the box, has boxes of the child too.
+		 */
 		node = box->node;
-		if (left[depth] != PAGE_PAINT_ALL && left[depth] != 0U && node != NULL && node != seen[depth] && box->parent != NULL &&
+		if (left[depth] != PAGE_PAINT_ALL && left[depth] != 0U && node != NULL && node != seen[depth] && box->parent != NULL && box->split_tail == NULL &&
 		    node->parent == box->parent->node && (node->change & (DOM_CHANGED_PAINT | DOM_CHANGED_PAINT_BELOW)) != 0U) {
 			left[depth]--;
 			seen[depth] = node;
@@ -11246,6 +13304,7 @@ page_paint_patch_walk(
 				error = layout_box_patch_paint(tree, box, from);
 				if (error != 0)
 					return error;
+				layout_within_unknown(box);
 				if (recolored)
 					page_paint_patch_fragments(box, from->paint_color);
 			}
@@ -11481,6 +13540,7 @@ page_paint_pseudo_patch(
 	int differs;
 	int alike;
 	int turned;
+	int flips;
 	int error;
 
 	/* The style the look computed of the box's pseudo-element: the next one, as this walk meets the boxes in the look's order. */
@@ -11497,6 +13557,9 @@ page_paint_pseudo_patch(
 	alike = layout_box_paint_alike(child, style);
 	if (!differs && alike)
 		return 0;
+
+	/* One that keeps depth or hides its back may show or lose a side: painted again, not turned. */
+	flips = child->style->transform_3d || style->transform_3d || child->style->backface_hidden || style->backface_hidden;
 
 	/* The text boxes first, compared with the box's values before it takes the new ones. */
 	error = page_paint_patch_texts(tree, child, child, style, 0);
@@ -11515,12 +13578,13 @@ page_paint_pseudo_patch(
 	error = layout_box_patch_paint(tree, child, style);
 	if (error != 0)
 		return error;
+	layout_within_unknown(child);
 	if (recolored)
 		page_paint_patch_box_lines(child);
 
 	/* Whether only its transform changed, the box standing where it was. */
 	turned = 0;
-	if (differs && alike)
+	if (differs && alike && !flips)
 		turned = 1;
 	if (child->x != x || child->y != y || child->width != width || child->height != height)
 		turned = 0;
@@ -11583,9 +13647,13 @@ page_paint_patch_one(
 	int turned;
 	int error;
 
-	/* Whether the transform alone differs, on a box whose <img> is not looked up again. */
+	/*
+	 * Whether the transform alone differs, on a box whose <img> is not looked up again.  One that keeps the depth of its
+	 * children or hides its back may change which sides are seen, so it is painted again.
+	 */
 	turned = layout_box_transform_differs(box, from) && layout_box_paint_alike(box, from) &&
-	    !dom_element_is(box->node, DOM_NS_HTML, DOM_TAG_IMG);
+	    !dom_element_is(box->node, DOM_NS_HTML, DOM_TAG_IMG) && !box->style->transform_3d && !from->transform_3d &&
+	    !box->style->backface_hidden && !from->backface_hidden;
 	picture = box->image;
 	serial = 0;
 	if (picture != NULL)
@@ -11602,6 +13670,7 @@ page_paint_patch_one(
 	error = page_paint_patch_box(page, tree, box, from);
 	if (error != 0)
 		return error;
+	layout_within_unknown(box);
 
 	/* A picture drawn again (an inline svg's) is painted again, not turned. */
 	if (box->image != picture || (picture != NULL && picture->serial != serial))
@@ -11848,7 +13917,7 @@ page_paint_patch_texts(
 	if (depth > LAYOUT_DEPTH_MAX)
 		return 0;
 	for (child = box->first_child; child != NULL; child = child->next) {
-		if (child->kind == LAYOUT_ANONYMOUS_BLOCK && child->node == NULL) {
+		if ((child->kind == LAYOUT_ANONYMOUS_BLOCK && child->node == NULL) || child->bidi_control) {
 			/* Its style has the element's color (box_anonymous_style), and so the marker and the ellipses of its lines. */
 			if (child->style->paint_color != from->paint_color || child->style->color != from->color) {
 				child->own_style->color = from->color;
@@ -12187,6 +14256,10 @@ page_transitions_drop_tree(
 			element->transition_box_pass = 0U;
 			element->animation_left = 1U;
 			element->node.flags &= ~unloaded;
+			if ((unloaded & DOM_NODE_LINK_LOADED) != 0U) {
+				dom_element_reset_link_judge(element);
+				dom_element_reset_style_imports(element);
+			}
 
 			if (element->shadow_root != NULL && depth < PAGE_SHADOW_DEPTH_MAX)
 				page_transitions_drop_tree(element->shadow_root, depth + 1U, unloaded);
@@ -12219,7 +14292,8 @@ page_change_removed(
 		page_user_sweep(page);
 	if (page->motions != NULL)
 		css_motions_drop_tree(page->motions, node);
-	page_transitions_drop_tree(node, 0U, DOM_NODE_LINK_LOADED);
+	page->timelines.serial = 0;
+	page_transitions_drop_tree(node, 0U, DOM_NODE_LINK_LOADED | DOM_NODE_STYLE_REFUSED | DOM_NODE_STYLE_PENDING);
 	page_containers_drop(page, node);
 	if (page->css != NULL && node->type == DOM_ELEMENT)
 		css_engine_invalidate(page->css, (struct dom_element *)node, CSS_RESTYLE_SUBTREE | CSS_RESTYLE_DROP);
@@ -12306,7 +14380,8 @@ page_load_xml(
 	struct page *page,
 	const unsigned char *bytes,
 	size_t length,
-	const struct page_document_choice *choice)
+	const struct page_document_choice *choice,
+	int *finish)
 {
 	struct xml_document *model;
 	struct dom_document *parsed;
@@ -12421,9 +14496,23 @@ page_load_xml(
 		return 0;
 
 	/* The document is parsed: the deferred and async scripts, the load events and the style sheets follow, as after an HTML parse. */
-	error = bind_window_update_ready_state(page->window, "interactive");
-	if (error == 0)
-		error = page_finish_html(page, 0);
+	error = page_tell_interactive(page);
+	if (error != 0)
+		return error;
+
+	/* A caller that finishes later does not wait here for the sheets: the styles are computed so far, as after an HTML parse. */
+	if (finish != NULL) {
+		error = page_update_styles(page);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the rest is the caller's to finish. */
+		*finish = 1;
+		return 0;
+	}
+
+	/* A caller that does not finish later has it all done now. */
+	error = page_finish_html(page, 0);
 	if (error != 0)
 		return error;
 
@@ -12543,10 +14632,14 @@ page_xhtml_eligible(
 	if (!html && element->ns != DOM_NS_SVG)
 		return 0;
 
-	/* Uppercase script-looking tags are not script elements, and only an HTML meta gives a pragma. */
+	/* Uppercase script-looking tags are not script elements, and only HTML meta or link elements join document order. */
 	same = vm_string_equal_ascii(element->local_name, "script");
-	if (!same && html)
-		same = vm_string_equal_ascii(element->local_name, "meta");
+	if (!same && html) {
+		same = vm_string_equal_ascii(element->local_name, "meta") ||
+		    vm_string_equal_ascii(element->local_name, "link");
+	}
+	if (!same)
+		same = vm_string_equal_ascii(element->local_name, "style");
 	if (!same)
 		return 0;
 
@@ -12635,9 +14728,14 @@ page_load_chosen(
 {
 	int error;
 
+	/* The window learns the directive before a script of the document runs. */
+	error = page_give_text_arrival(page, choice);
+	if (error != 0)
+		return error;
+
 	/* An XML document is loaded whole; HTML and a text go through the HTML parser. */
 	if (choice->kind == PAGE_DOCUMENT_XML)
-		error = page_load_xml(page, bytes, length, choice);
+		error = page_load_xml(page, bytes, length, choice, NULL);
 	else
 		error = page_load_html_typed(page, bytes, length, choice);
 	if (error != 0)
@@ -12647,8 +14745,87 @@ page_load_chosen(
 	return 0;
 }
 
+/*
+ * Takes a location as the page's URL, without its fragment directive, which is
+ * kept for the window the document is given to.  A file's path is left as it
+ * is: its '#' is a character of the name.
+ */
+static int
+page_set_base(
+	struct page *page,
+	const char *location)
+{
+	char *base;
+	char *directive;
+	int path;
+	int error;
+
+	/* A copy of the location (which may be the URL held now), and the directive of the last one let go. */
+	base = strdup(location);
+	free(page->base);
+	page->base = base;
+	free(page->text_directive);
+	page->text_directive = NULL;
+	if (base == NULL)
+		return ENOMEM;
+
+	/* A path has no directive. */
+	path = wb_os_path_is_absolute(base);
+	if (path)
+		return 0;
+
+	/* The directive comes off the URL. */
+	error = net_url_take_directive(page->base, &directive);
+	if (error != 0)
+		return error;
+	page->text_directive = directive;
+
+	/* Succeeded: the page is at the location. */
+	return 0;
+}
+
+/*
+ * Gives the window the fragment directive the document came with (none, most
+ * often), and how the load that makes it was started; before any script of it
+ * runs.
+ */
+static int
+page_give_text_arrival(
+	struct page *page,
+	const struct page_document_choice *choice)
+{
+	struct bind_text_arrival arrival;
+	int html;
+	int plain;
+	int error;
+
+	/* How the load was started (view.c noted it). */
+	memset(&arrival, 0, sizeof(arrival));
+	arrival.directive = page->text_directive;
+	if (page->text_arrival.has_initiator)
+		arrival.initiator = page->text_arrival.initiator;
+	arrival.user = page->text_arrival.user;
+	arrival.program = page->text_arrival.program;
+	arrival.history = page->text_arrival.history;
+	arrival.alone = page->text_arrival.alone;
+
+	/* Only text can be looked through: HTML and plain text. */
+	html = strcmp(choice->type, "text/html");
+	plain = strcmp(choice->type, "text/plain");
+	arrival.scrollable_type = html == 0 || plain == 0;
+
+	/* The window keeps it. */
+	error = bind_window_set_text_arrival(page->window, &arrival);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the window holds the directive. */
+	return 0;
+}
+
 static int
 page_gather_styles(
+	struct vm_cover cover,
 	struct page *page,
 	const char *why)
 {
@@ -12710,6 +14887,7 @@ page_gather_styles(
 	css_engine_set_control_check(page->css, bind_control_check, NULL);
 	css_engine_set_view_transition(page->css, page->vt_active, page->vt_types, page->vt_type_count);
 	css_engine_set_color_scheme(page->css, page->dark);
+	css_engine_set_window_fullscreen(page->css, page->window_fullscreen);
 	page_update_color_scheme(page);
 	css_engine_set_screen(page->css, (float)page->screen_width, (float)page->screen_height);
 	css_engine_set_base_zoom(page->css, (float)page->device_scale);
@@ -12719,11 +14897,17 @@ page_gather_styles(
 	css_engine_set_marks(page->css, 1);
 	css_engine_set_previous(page->css, page->retired_css);
 	css_engine_set_element_url_resolver(page->css, page_style_url, page);
+	css_engine_set_base_url_resolver(page->css, page_style_base_url, page);
 
 	/* The transitions that run go on through the new engine (without the table the styles are the cascade's alone). */
 	if (page->motions == NULL) {
-		if (css_motions_create(&page->motions) == 0)
+		if (css_motions_create(&page->motions) == 0) {
 			css_motions_set_clock(page->motions, page_motion_clock, page);
+			css_motions_watch_timelines(page->motions, page_timelines_changed, page);
+
+			/* A view transition's tree is laid out at every frame by page_view_transition_tick. */
+			css_motions_transition_framed(page->motions);
+		}
 	}
 	css_engine_set_motions(page->css, page->motions);
 
@@ -12764,7 +14948,7 @@ page_gather_styles(
 	}
 
 	/* The links whose sheets have arrived tell their scripts (a handler may change the document); a layout or a script leaves them to page_set_time. */
-	return page_sheets_fire_links(page);
+	return page_sheets_fire_links(cover, page);
 }
 
 /* A visited paint lookup cannot consult any history outside this page. */

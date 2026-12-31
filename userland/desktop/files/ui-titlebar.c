@@ -6,8 +6,7 @@
  */
 
 /*
- * The window's titlebar (WS070's CONTROLS presentation,
- * plan/ws070/titlebar-design.md §11): what it shows of the window's state,
+ * The window's titlebar: what it shows of the window's state,
  * and what the window does when it is used.
  *
  * The compositor draws the controls (back, forward, home, the path, the search
@@ -42,7 +41,7 @@ fm_ui_titlebar_state(
 {
 	static struct fm_crumb crumbs[FM_CRUMBS];
 	const struct fm_location *location;
-	const struct fm_task *task;
+	struct fm_task_progress progress;
 	struct fm_tab *tab;
 	uint64_t total;
 	uint64_t done;
@@ -79,21 +78,24 @@ fm_ui_titlebar_state(
 	/* The first operation's share of its bytes and items, while operations run. */
 	state->progress = FM_TITLEBAR_NO_PROGRESS;
 	if (app->task_count > 0) {
-		task = app->tasks[0];
-		total = task->bytes_total + task->files_total * 4096U;
-		done = task->bytes_done + task->files_done * 4096U;
+		fm_task_told(app->tasks[0], &progress);
+		total = progress.bytes_total + progress.files_total * 4096U;
+		done = progress.bytes_done + progress.files_done * 4096U;
 		state->progress = (int)KL_PROGRESS_UNKNOWN;
 		if (total != 0U && done >= total)
 			state->progress = 1000;
 		else if (total != 0U)
 			state->progress = (int)(done * 1000U / total);
+	} else if (app->extract.process != NULL) {
+		/* An extraction tells no total. */
+		state->progress = (int)KL_PROGRESS_UNKNOWN;
 	}
 
 	/* The text control the window last asked the keyboard for. */
 	state->focus = app->control_focus;
 	state->focus_serial = app->control_focus_serial;
 
-	/* The path's field's suggestions, the last list made (ws127-p010). */
+	/* The path's field's suggestions, the last list made. */
 	state->suggest_serial = app->suggest_serial;
 	state->suggest_count = app->suggest_count;
 	for (index = 0; index < app->suggest_count; index++) {
@@ -184,7 +186,7 @@ titlebar_activated(
 		fm_ui_forward(app);
 		break;
 	case FM_CONTROL_HOME:
-		/* The home folder itself (ws127-p011; Today is the dashboard's place of its own). */
+		/* The home folder itself (Today is the dashboard's place of its own). */
 		memset(&location, 0, sizeof(location));
 		location.kind = FM_LOCATION_FOLDER;
 		snprintf(location.path, sizeof(location.path), "%s", app->home);
@@ -193,8 +195,7 @@ titlebar_activated(
 	case FM_CONTROL_PATH:
 		/*
 		 * A part before the last goes there; the last, the place shown, makes
-		 * the path a field to type a path in, all of it selected (ws127-p010,
-		 * as Ctrl+L does).
+		 * the path a field to type a path in, all of it selected (as Ctrl+L does).
 		 */
 		count = fm_ui_crumbs(app, crumbs, FM_CRUMBS);
 		if ((int)detail < count - 1) {
@@ -238,8 +239,9 @@ titlebar_changed(
 		return;
 	}
 
-	/* The path's field: kept for its Enter, and its suggestions made a second after the typing rests (ws127-p010). */
+	/* The path's field: kept for its Enter, and its suggestions made a second after the typing rests (the ones being looked for are of the text before). */
 	if (event->id == FM_CONTROL_PATH) {
+		fm_location_unsuggest(app);
 		fm_field_set(&app->location, event->text);
 		app->focus = FM_FOCUS_LOCATION;
 		app->location_typed_at = app->now;
@@ -270,6 +272,7 @@ titlebar_done(
 	if (event->id == FM_CONTROL_PATH) {
 		app->focus = FM_FOCUS_CONTENT;
 		app->location_typed_at = 0;
+		fm_location_unsuggest(app);
 		if (event->detail != KL_TEXT_SUBMITTED)
 			return;
 		fm_field_set(&app->location, event->text);

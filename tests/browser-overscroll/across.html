@@ -1,0 +1,38 @@
+<!DOCTYPE html><meta charset=utf-8>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<style>
+body { margin: 0; width: 3000px; height: 3000px; }
+.case { position: absolute; width: 200px; height: 160px; }
+.outer { width: 180px; height: 140px; overflow: auto; }
+.inner { width: 120px; height: 90px; overflow: auto; }
+.big { width: 400px; height: 400px; }
+</style><body><script>
+// Each case is an outer scroller with an inner one in it; the wheel turns over the inner one, and the case prints where both are.
+const kinds = [
+  ['auto', ''], ['contain', 'overscroll-behavior:contain'], ['none', 'overscroll-behavior:none'], ['y only', 'overscroll-behavior-y:contain'],
+  ['x only', 'overscroll-behavior-x:contain'], ['chain', 'overscroll-behavior:chain'], ['no overflow', 'overscroll-behavior:contain', 50], ['hidden', 'overscroll-behavior:contain;overflow:hidden'],
+  ['visible', 'overscroll-behavior:contain;overflow:visible', 50], ['clip', 'overscroll-behavior:contain;overflow:clip'], ['x clip', 'overscroll-behavior:contain;overflow-x:clip;overflow-y:auto', 50], ['inline', 'overscroll-behavior-inline:contain'],
+];
+const at = [];
+kinds.forEach(([name, style, size], i) => {
+  const c = document.createElement('div');
+  c.className = 'case'; c.style.left = i % 4 * 220 + 'px'; c.style.top = (i >> 2) * 180 + 'px';
+  c.innerHTML = `<div class=outer><div class=big><div class=inner style="${style}"><div class=big ${size ? `style="width:${size}px;height:${size}px"` : ''}></div></div></div></div>`;
+  document.body.append(c);
+  const outer = c.firstChild, inner = outer.firstChild.firstChild;
+  inner.scrollTop = 1000; inner.scrollLeft = 1000;
+  at.push([name, outer, inner, inner.scrollTop, inner.scrollLeft]);
+});
+// A key writes where every scroller is, and puts it back.
+addEventListener('keydown', e => {
+  if (e.key !== 'q') return;
+  for (const [name, outer, inner, y, x] of at) {
+    console.log('TT ' + name + ' = outer ' + outer.scrollLeft + ',' + outer.scrollTop + ' inner ' + (inner.scrollLeft - x) + ',' + (inner.scrollTop - y));
+    outer.scrollTop = outer.scrollLeft = 0; inner.scrollTop = y; inner.scrollLeft = x;
+  }
+  console.log('TT page = ' + scrollX + ',' + scrollY);
+  scrollTo(0, 0);
+});
+</script>

@@ -61,6 +61,10 @@ WHATWG-encoding.txt
     The labels and indexes of the text encodings in the browser's engine,
     from the WHATWG Encoding Standard.
 
+W3C-MathML-Core.txt
+    The table of MathML operators in the browser's engine, from MathML
+    Core's operator dictionary: the W3C Software and Document License.
+
 Unicode-License-V3.txt
     The Unicode data in the browser's engine (the case mappings, and the
     time zones' names from CLDR): the Unicode License v3.

@@ -1146,6 +1146,22 @@ kwl_arrange_key_swap(
 }
 
 /*
+ * Tells whether a window's arrangement is being changed by a swap that has
+ * not ended (a window dragged to another slot).
+ */
+int
+kwl_arrange_swapping(
+	void)
+{
+	/* A window is held for a swap. */
+	if (arrange_swap.window != NULL)
+		return 1;
+
+	/* Succeeded: no swap is on. */
+	return 0;
+}
+
+/*
  * Tells whether the arrangement menu shows on the output the pass draws:
  * open, or fading out after it closed (ws181-p007), on the output it
  * opened for (ws113-p015).  shell.c draws the scene under it blurred for

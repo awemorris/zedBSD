@@ -19,7 +19,9 @@
 #ifndef GLSL_INTERNAL_H
 #define GLSL_INTERNAL_H
 
+#include "arena.h"
 #include "glsl.h"
+#include "../../portable.h"
 
 #include <setjmp.h>
 #include <stdarg.h>
@@ -404,15 +406,18 @@ enum glsl_node_kind {
 #define GLSL_NODE_SUBROUTINE_CALL 0x1000U
 
 /*
- * A memory arena: the blocks one compile or one link allocates from, all
- * freed together.  An allocation that fails jumps to `failure`.
+ * The most rounds of all its loops one run of a web page's shader (a
+ * vertex, a fragment) makes: past them every loop is left and the code
+ * goes on.  It keeps a shader from running for ever, not from being slow:
+ * each vertex and fragment of a draw may run that long.
  */
-struct glsl_arena_block;
+#define GLSL_WEBGL_LOOP_MOST	1000000U
 
-struct glsl_arena {
-	struct glsl_arena_block *blocks;
-	jmp_buf *failure;
-};
+/* A node of a long chain in a web page's shader that was checked before the node above it. */
+#define GLSL_NODE_PREPARED	0x2000U
+
+/* A switch that a continue inside it leaves for the loop around it. */
+#define GLSL_NODE_CONTINUED	0x4000U
 
 /*
  * A growing text: an info log or a name being built.
@@ -471,6 +476,12 @@ struct glsl_field {
 	const struct glsl_type *type;
 	unsigned row_major;
 	unsigned interpolation;
+
+	/* In a web page's shader, the member's precision (GLSL_PRECISION_*): its qualifier's, or the default where the struct is declared. */
+	unsigned precision;
+
+	/* In a web page's shader, on a struct's first member: how deep the struct nests structs, itself counted. */
+	unsigned nesting;
 };
 
 /*
@@ -627,6 +638,12 @@ struct glsl_node {
 	/* The value of an expression that is constant. */
 	struct glsl_constant *constant;
 
+	/* In a web page's shader, the most nodes under this one on a way down the expression. */
+	unsigned height;
+
+	/* In a web page's shader, the most rounds a loop runs each time it is reached (UINT32_MAX: not known). */
+	uint32_t rounds;
+
 	/* A selection: the member of a struct, or the components of a swizzle. */
 	unsigned field;
 	unsigned swizzle[4];
@@ -662,12 +679,21 @@ struct glsl_symbol {
 	struct glsl_constant *constant;
 	struct glsl_constant *initial;
 
+	/*
+	 * A web page's 1.00 global started from other globals or uniforms:
+	 * the expression, computed where main starts (NULL: none).
+	 */
+	struct glsl_node *initializer;
+
 	/* A function's overloads. */
 	struct glsl_function *functions;
 
 	/* Whether the code main reaches reads or writes it, and whether it is written. */
 	unsigned used;
 	unsigned written;
+
+	/* A parameter declared const, which the function cannot write. */
+	unsigned const_parameter;
 
 	/*
 	 * An array of uniform blocks: the elements the code main reaches
@@ -725,6 +751,26 @@ struct glsl_symbol {
 	/* While emitting: the SPIR-V id of the variable, and its storage class. */
 	uint32_t id;
 	unsigned id_storage;
+
+	/* A sampler parameter given an element of an array at a computed subscript: the subscript's id, and the array's length (0: none). */
+	uint32_t sampler_index;
+	unsigned sampler_count;
+
+	/*
+	 * A parameter whose argument holds samplers of structs: the program's
+	 * uniform of the first of them (0: none).
+	 */
+	unsigned leaf;
+
+	/*
+	 * When computed subscripts of arrays of structs led to its argument:
+	 * how far each sampler they can name is from leaf (offsets,
+	 * offset_count of them; 0: none did), and the id of the number, a uint,
+	 * of the one they name.
+	 */
+	const unsigned *offsets;
+	unsigned offset_count;
+	uint32_t offset_choice;
 };
 
 /*
@@ -746,12 +792,30 @@ struct glsl_function {
 	/* The next overload of the name. */
 	struct glsl_function *next;
 
+	/* Whether a prototype (a declaration without a body) has been seen: OpenGL ES 1.00 takes one only. */
+	unsigned prototyped;
+
 	/* Whether it returns other than as its body's last statement (the emitter needs a loop to leave it). */
 	unsigned early_return;
 
 	/* Set while main's call graph walks through it (static recursion), and once it has been walked. */
 	unsigned visiting;
 	unsigned visited;
+
+	/*
+	 * In a web page's shader: the levels of calls below the function, and
+	 * the calls one run of it makes once they are inlined.
+	 */
+	unsigned depth;
+	unsigned calls;
+
+	/*
+	 * In a web page's shader, once the emitter counted them: the rounds of
+	 * every loop one run of the function makes, stopping above
+	 * GLSL_WEBGL_LOOP_MOST.
+	 */
+	uint64_t rounds;
+	unsigned rounds_counted;
 
 	/*
 	 * A subroutine function: the subroutine types it is one of (their
@@ -948,6 +1012,15 @@ struct glsl_builtin {
 #define GLSL_SPECIAL_IMAGE_ATOMIC_COMP_SWAP 68U
 #define GLSL_SPECIAL_MEMORY_BARRIER_IMAGE 69U
 
+/* OpenGL ES 3.00's projective, gradient and offset lookups together, and texelFetch at an offset. */
+#define GLSL_SPECIAL_TEXTURE_PROJ_OFFSET 70U
+#define GLSL_SPECIAL_TEXTURE_PROJ_OFFSET_BIAS 71U
+#define GLSL_SPECIAL_TEXTURE_PROJ_LOD_OFFSET 72U
+#define GLSL_SPECIAL_TEXTURE_GRAD_OFFSET 73U
+#define GLSL_SPECIAL_TEXTURE_PROJ_GRAD 74U
+#define GLSL_SPECIAL_TEXTURE_PROJ_GRAD_OFFSET 75U
+#define GLSL_SPECIAL_TEXEL_FETCH_OFFSET 76U
+
 /* The layout qualifiers of a declaration (glsl_node.layout). */
 #define GLSL_LAYOUT_STD140	0x01U
 #define GLSL_LAYOUT_SHARED	0x02U
@@ -1003,6 +1076,31 @@ struct glsl_shader {
 
 	/* The optional device features the shader may use (GLSL_FEATURE_*). */
 	unsigned features;
+
+	/* The WebGL version of a web page's shader (1 or 2), 0 for any other. */
+	unsigned webgl;
+
+	/* The GLSL_WEBGL_* extensions the page enabled. */
+	unsigned webgl_extensions;
+
+	/* While a web page's shader is emitted: main's variable counting the rounds of its loops (0: none does). */
+	uint32_t loop_counter;
+
+	/* The levels of a web page's shader being read right now. */
+	unsigned nesting;
+
+	/* A web page's "#pragma STDGL invariant(all)": every output of the vertex shader is invariant. */
+	unsigned invariant_all;
+
+	/*
+	 * The function whose body the walk of main is in, and how many
+	 * functions it is below main.
+	 */
+	struct glsl_function *walking;
+	unsigned walk_depth;
+
+	/* The tokens the macros' expansions have made. */
+	unsigned expanded;
 
 	/* The info log and the errors reported so far. */
 	struct glsl_text log;
@@ -1146,12 +1244,13 @@ struct glsl_scope {
 	struct glsl_scope_entry *entries;
 	struct glsl_scope *parent;
 	unsigned float_precision;
+	unsigned int_precision;
 };
 
-/* arena.c: memory, text and the info log. */
-void *glsl_alloc(struct glsl_arena *arena, size_t size);
-void glsl_arena_free(struct glsl_arena *arena);
-char *glsl_strndup(struct glsl_arena *arena, const char *text, size_t length);
+/* arena.c: text and the info log (the arena itself is arena.h's). */
+/* arena.c: the log of a compile or a link that gave up: the text it has, or a new one with the reason. */
+char *glsl_failure_log(const struct glsl_arena *arena, char *log);
+
 void glsl_text_append(struct glsl_text *text, const char *data, size_t length, jmp_buf *failure);
 void glsl_text_printf(struct glsl_text *text, jmp_buf *failure, const char *format, ...);
 void glsl_text_vprintf(struct glsl_text *text, jmp_buf *failure, const char *format, va_list arguments);
@@ -1163,11 +1262,41 @@ void glsl_fatal(struct glsl_shader *shader, unsigned line, const char *format, .
 unsigned glsl_lex(struct glsl_shader *shader, const char *source, size_t length, unsigned first_line, struct glsl_token **tokens);
 int glsl_token_is(const struct glsl_token *token, const char *text);
 
+/* webgl.c: the rules a web page's shader keeps beyond the language's. */
+void glsl_webgl_source(struct glsl_shader *shader, const char *source);
+int glsl_webgl_version(struct glsl_shader *shader, unsigned version, unsigned es, unsigned line);
+int glsl_webgl_extension(struct glsl_shader *shader, const struct glsl_token *name, int enabled);
+void glsl_webgl_name(struct glsl_shader *shader, const char *name, unsigned line);
+void glsl_webgl_name_length(struct glsl_shader *shader, const struct glsl_token *token);
+void glsl_webgl_enter(struct glsl_shader *shader, unsigned line);
+void glsl_webgl_leave(struct glsl_shader *shader);
+void glsl_webgl_node(struct glsl_shader *shader, struct glsl_node *node);
+void glsl_webgl_parts(struct glsl_shader *shader, unsigned parts, unsigned line);
+void glsl_webgl_struct(struct glsl_shader *shader, struct glsl_type *type, unsigned line);
+void glsl_webgl_walk(struct glsl_shader *shader, unsigned line);
+void glsl_webgl_call(struct glsl_shader *shader, struct glsl_function *caller, const struct glsl_function *callee, unsigned line);
+void glsl_webgl_expanded(struct glsl_shader *shader, unsigned line);
+
+/*
+ * limits.c: what OpenGL ES 2 lets a shader do in its loops and subscripts
+ * (the GLSL ES 1.00 specification's Appendix A), which WebGL 1 makes the
+ * most a page may do.  Called once a function's body is checked, and for a
+ * global's initializer that is computed where main starts.
+ */
+void glsl_limits_function(struct glsl_shader *shader, struct glsl_function *function);
+void glsl_limits_expression(struct glsl_shader *shader, const struct glsl_node *expression);
+
 /* preprocess.c: the preprocessed tokens of a source. */
 void glsl_preprocess(struct glsl_shader *shader, const char *source, unsigned default_version);
 
 /* parse.c: the syntax tree of the tokens. */
 void glsl_parse(struct glsl_shader *shader);
+
+/*
+ * pack.c: whether the variables of a kind (GLSL_VAR_UNIFORM, _INPUT or
+ * _OUTPUT) a shader uses fit into rows of four components; 0, or ENOMEM.
+ */
+int glsl_pack_fits(const struct glsl_shader *shader, unsigned where, unsigned rows, int *fits);
 
 /* types.c: types. */
 const struct glsl_type *glsl_type_void(void);
@@ -1188,7 +1317,11 @@ const struct glsl_type *glsl_type_with_base(const struct glsl_type *type, unsign
 int glsl_type_equal(const struct glsl_type *left, const struct glsl_type *right);
 int glsl_type_numeric(const struct glsl_type *type);
 int glsl_type_contains_sampler(const struct glsl_type *type);
+int glsl_type_contains_array(const struct glsl_type *type);
 unsigned glsl_type_sampler_units(const struct glsl_type *type);
+int glsl_type_has_data(const struct glsl_type *type);
+unsigned glsl_type_member(const struct glsl_type *type, unsigned field);
+unsigned glsl_type_leaves(const struct glsl_type *type);
 unsigned glsl_type_scalars(const struct glsl_type *type);
 unsigned glsl_type_locations(const struct glsl_type *type);
 void glsl_type_name(const struct glsl_type *type, char *out, size_t size);

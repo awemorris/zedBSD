@@ -51,6 +51,7 @@
  *                       two more requests where files are left to try
  *   slow-recovery-flush the same with the flush
  *   unmount-stuck       an unmount that never ends
+ *   unmount-stopped     the unmount of a stopped volume does not sync it under the policy
  *   unmount-in-sync     an unmount that writes its volume when the shutdown comes
  *   readers-stuck       the speculative readers cannot be stopped
  *   sync-only           sync(2) gives nothing up
@@ -472,6 +473,7 @@ static void shut_down_meanwhile(void);
 static int volume_mount(struct mount *mountp);
 static int volume_sync(struct mount *mountp);
 static void volume_stop(struct mount *mountp, const char *reason, int error);
+static int volume_stopped(struct mount *mountp);
 static int volume_writeback(struct file *file, off_t offset, size_t length);
 static int volume_wants_writer(struct mount *mountp);
 static void hand_to(int who);
@@ -486,7 +488,7 @@ static int pass(struct mount *mountp, int barrier);
 
 static const struct filesystem_type volume_type = {
 	.fs_name = "volume", .mount = volume_mount, .sync = volume_sync, .stop = volume_stop,
-	.writeback_range = volume_writeback, .writeback_default = volume_wants_writer
+	.stopped = volume_stopped, .writeback_range = volume_writeback, .writeback_default = volume_wants_writer
 };
 
 static const struct filesystem_type plain_type = {
@@ -854,6 +856,20 @@ unmount_stuck(void)
 
 	writeback_unmount_finish(&token, 0);
 	CHECK(system_shutdown_prepare() == 0);
+}
+
+/* The unmount of a stopped volume does not sync it while it holds the policy. */
+static void
+unmount_stopped(void)
+{
+	struct writeback_unmount token;
+
+	add(TEST_ONE, "one", 1);
+	volumes[TEST_ONE].stopped = 1;
+	kern_memset(&token, 0, sizeof(token));
+	CHECK(writeback_unmount_begin(roots[TEST_ONE].i_mount, &token) == 0);
+	CHECK(token.mount == roots[TEST_ONE].i_mount);
+	writeback_unmount_finish(&token, 0);
 }
 
 /*
@@ -2757,6 +2773,7 @@ static const struct scenario scenarios[] = {
 	{ "slow-recovery", slow_recovery, 1, 0 },
 	{ "slow-recovery-flush", slow_recovery_flush, 1, 0 },
 	{ "unmount-stuck", unmount_stuck, 1, 0 },
+	{ "unmount-stopped", unmount_stopped, 1, 0 },
 	{ "unmount-in-sync", unmount_in_sync, 1, 0 },
 	{ "readers-stuck", readers_stuck, 1, 0 },
 	{ "sync-only", sync_only, 1, 0 },
@@ -3510,6 +3527,7 @@ vm_object_clear_page_dirty_locked(
 
 int vm_object_has_dirty_pages_locked(struct vm_object *object) { return object->dirty_pages != NULL; }
 void vm_object_sync_inode_end(struct vm_object *object, int error) { (void)error; vm_object_operation_end(object); if (refcount_put(&object->refs)) vm_object_destroy(object); }
+void vm_object_sync_inode_end_unrecorded(struct vm_object *object, int error) { vm_object_sync_inode_end(object, error); }
 int vm_object_operation_begin(struct vm_object *object) { object->active_operations++; return 0; }
 void vm_object_operation_end(struct vm_object *object) { CHECK(object->active_operations != 0); object->active_operations--; }
 unsigned vm_object_operation_end_locked(struct vm_object *object) { vm_object_operation_end(object); return 0; }
@@ -3524,7 +3542,6 @@ int vm_object_inode_unnamed(const struct inode *target) { (void)target; return 0
 int vm_object_mount_reserved(const struct vm_object *object) { (void)object; return 0; }
 void vm_object_prefetch_retire(struct vm_object_page *page) { (void)page; }
 void vm_object_page_isync_drop(struct vm_object_page *page) { (void)page; }
-int vm_object_range_has_wired_mapping(struct vm_object *object, uint64_t start, uint64_t end) { (void)object; (void)start; (void)end; return 0; }
 int vfs_clear_setid_on_writeback(struct inode *target) { (void)target; return 0; }
 void vfs_note_mapped_store(struct inode *target) { (void)target; }
 void vm_metadata_enter(void) { }
@@ -3642,6 +3659,13 @@ volume_stop(
 		pass_ms(volume->stop_ms);
 		shutdown_limit_request(started, EIO);
 	}
+}
+
+static int
+volume_stopped(
+	struct mount *mountp)
+{
+	return volumes[number_of(mountp)].stopped;
 }
 
 static int
@@ -4255,6 +4279,7 @@ void disk_ref(struct disk *disk) { if (disk != NULL) refcount_get(&disk->d_refs)
 void disk_release(struct disk *disk) { if (disk != NULL) (void)refcount_put_not_last(&disk->d_refs); }
 void disk_cache_release(struct disk *token) { disk_release(token); }
 int disk_open(struct disk *disk) { disk->d_open_count++; return 0; }
+unsigned disk_flush_lost(struct disk *disk) { (void)disk; return 0; }
 void disk_close(struct disk *disk) { CHECK(disk->d_open_count != 0); disk->d_open_count--; }
 int loop_backing_disk_ref(struct disk *disk, struct disk **backing) { (void)disk; (void)backing; return EOPNOTSUPP; }
 int backing_claim_check_mount(struct disk *disk, unsigned flags) { (void)disk; (void)flags; return 0; }

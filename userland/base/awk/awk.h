@@ -408,21 +408,16 @@ struct buffer {
 };
 
 /*
- * Bytes read from a stream and given back, which are read again before the
- * rest of it: those of bytes from position on.
- */
-struct record_pushback {
-	struct buffer bytes;
-	size_t position;
-};
-
-/*
- * What is kept from one record of a stream to the next: whether one was
- * read, and the bytes given back.  All zero for a stream not read yet.
+ * What was read from a stream and is not used yet: the bytes from position
+ * on.  It is kept from one record to the next.  All zero for a stream not
+ * read yet.
  */
 struct record_reader {
-	int started;
-	struct record_pushback pushback;
+	struct buffer bytes;
+	size_t position;
+	int started;	/* a record was read */
+	int ended;	/* the end was read */
+	int error;	/* the errno of a failed read, or 0 */
 };
 
 /*
@@ -534,6 +529,8 @@ void record_set_field_count(size_t count);
 void field_read(size_t index, struct value *value);
 void field_write(size_t index, const struct value *value);
 int record_read(FILE *stream, struct buffer *buffer, struct record_reader *reader);
+struct record_reader *record_input_of(FILE *stream, struct record_reader *reader);
+int record_error(FILE *stream, struct record_reader *reader);
 int input_next(struct buffer *buffer);
 void input_skip_file(void);
 size_t split_text(const char *text, size_t length, const char *separator, size_t separator_length, regex_t *regex, struct array *array);

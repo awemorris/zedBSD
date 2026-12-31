@@ -584,10 +584,11 @@ amdrdna_sink_ready(
 }
 
 /*
- * Reports the index-th mode the output offers (index 0 is the current
- * one, then the sink's modes the output carries, without the current
- * one's double); returns false past the last.  count gets how many there
- * are.
+ * Reports the index-th mode the output offers: index 0 is the output's
+ * default (the one the sink prefers, else the current one), then the
+ * sink's other modes the output carries, then the current one when the
+ * sink does not list it; returns false past the last.  count gets how
+ * many there are.
  */
 bool
 amdrdna_sink_mode(
@@ -599,37 +600,57 @@ amdrdna_sink_mode(
 	unsigned *count)
 {
 	const struct amdrdna_sink *sink;
-	const struct amdrdna_display *display;
 	const struct amdrdna_timing *mode;
+	struct amdrdna_timing current;
+	struct amdrdna_timing first;
 	unsigned listed;
 	unsigned at;
-	bool current;
+	bool preferred;
+	bool carried;
 
-	/* The current mode is always the first. */
-	display = &device->display;
+	/* The mode shown now. */
+	kern_memset(&current, 0, sizeof(current));
+	current.width = device->display.width;
+	current.height = device->display.height;
+	current.refresh_millihz = device->display.refresh_millihz;
+
+	/* The default is the first, whatever is shown now: the mode the sink prefers, else the current one. */
 	sink = amdrdna_sink_ready(device);
+	first = current;
+	preferred = false;
+	if (sink != NULL)
+		preferred = amdrdna_sink_preferred(sink, &first);
 	listed = 1U;
 	if (index == 0U) {
-		*width = display->width;
-		*height = display->height;
-		*refresh_millihz = display->refresh_millihz;
+		*width = first.width;
+		*height = first.height;
+		*refresh_millihz = first.refresh_millihz;
 	}
 
-	/* The sink's modes the output carries, each but the current one's double. */
-	for (at = 0U; sink != NULL && at < sink->edid.mode_count; at++) {
+	/* The sink's modes the output carries, each but the default's double. */
+	for (at = 0U; preferred && at < sink->edid.mode_count; at++) {
 		mode = &sink->edid.modes[at];
 		if (!sink->carried[at])
 			continue;
-		current = false;
-		if (mode->width == display->width && mode->height == display->height) {
-			current = sink_same_refresh(mode->refresh_millihz, display->refresh_millihz);
-		}
-		if (current)
+		if (mode->width == first.width && mode->height == first.height && sink_same_refresh(mode->refresh_millihz, first.refresh_millihz))
 			continue;
 		if (listed == index) {
 			*width = mode->width;
 			*height = mode->height;
 			*refresh_millihz = mode->refresh_millihz;
+		}
+		listed++;
+	}
+
+	/* The mode shown now, when the sink does not list it (the firmware's). */
+	carried = true;
+	if (preferred)
+		carried = amdrdna_sink_carries(sink, &current);
+	if (!carried) {
+		if (listed == index) {
+			*width = current.width;
+			*height = current.height;
+			*refresh_millihz = current.refresh_millihz;
 		}
 		listed++;
 	}

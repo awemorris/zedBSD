@@ -13,8 +13,9 @@ Without operands, \fBmount\fR writes the table of mounted file systems from the 
 With \fB\-t\fR, mount a file system of \fItype\fR at \fIdirectory\fR. The \fIdisk\fR operand is the device name, with or without the \fB/dev/\fR prefix; it may be left out for file systems that need none.
 .PP
 \fBumount\fR (the same program under another name) unmounts the file system mounted at \fIdirectory\fR.
+Only the superuser may unmount a file system, except that a userfs mount may also be unmounted by the user who mounted it.
 .PP
-The unmount of a file system that lost data because it stopped taking writes fails with an input/output error, once or twice, and the one after succeeds. When a \fBsync\fR(2) was told of the loss before, the unmount succeeds at once; see \fBufs\fR(4).
+The unmount of a file system that stopped taking writes fails with an input/output error at least once, even when a \fBsync\fR(2) was told of the loss before, and leaves the file system mounted. The next unmount succeeds, unless something still uses the file system: it tries once more to write what is left, for about a minute on a failing disk, and discards what the disk does not take. When memory is too short to write it, that unmount fails too, nothing is discarded, and it can be tried again. See \fBufs\fR(4) and \fBfat\fR(4).
 .SH OPTIONS
 .TP
 \fB\-t\fR \fItype\fR
@@ -25,9 +26,15 @@ Mount read\-only.
 .TP
 \fB\-o\fR \fIoptions\fR
 A comma\-separated list: \fBro\fR, \fBrw\fR, \fBnosuid\fR, \fBnoexec\fR, \fBwritethru\fR, \fBnojournal\fR, and \fBfspec=\fR\fIdisk\fR.
+Without the journal a UFS volume writes zeroes to each new block of a growing
+file before its data, so that a power cut shows nothing the block held before;
+a file grows more slowly there.
 .TP
 \fB\-f\fR
 With \fBumount\fR, force the unmount.
+A file system is forced only when its medium is gone, or when a program serves it through
+.BR userfs (4);
+what it had not written is discarded.
 .SH FILES
 .TP
 /dev/system

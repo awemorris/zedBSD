@@ -25,7 +25,7 @@ VARIANT                           ?=
 CONFIG_ROOTFS_DEVELOPMENT         ?= n
 
 # [Boot Splash]
-#  - Description: Show boot splash screen.
+#  - Description: Keep the firmware's logo on the screen and turn dots over it (x86_64 UEFI images).
 CONFIG_BOOT_SPLASH                ?= n
 
 # [Quiet Boot]
@@ -99,6 +99,10 @@ CONFIG_DRIVER_FS_FAT              ?= n
 # [OverlayFS] 
 # - OverlayFS mounts a read-onlye rootfs and a writable data images that exists on a boot FAT partition.
 CONFIG_DRIVER_FS_OVERLAYFS        ?= n
+
+# [Userfs]
+#  - Description: Allow user programs to implement filesystems over /dev/userfs.
+CONFIG_DRIVER_FS_USERFS           ?= n
 
 ########################
 # Options
@@ -596,6 +600,19 @@ CONFIG_DRIVER_CAMERA              ?= n
 CONFIG_DRIVER_SMARTCARD           ?= n
 
 ################################################
+# Security Chip
+################################################
+
+########################
+# Drivers
+########################
+
+# [TPM 2.0 driver] (/dev/security)
+#  - Note: Start methods 2, 6, 7 and 8 of the firmware's table.
+#  - Depends: CONFIG_DRIVER_ACPI
+CONFIG_DRIVER_TPM                 ?= n
+
+################################################
 # ACPI
 ################################################
 
@@ -690,6 +707,11 @@ CONFIG_USERLAND_STATIC            ?= n
 #    share one text in memory and one file on the disk.  The packages are
 #    selected as well; a set-user-ID program stays a program of its own.
 CONFIG_USERLAND_SINGLEBINARY      ?=
+
+# [SSH Root Login]
+#  - Description: Let root log in over SSH (PermitRootLogin of
+#    /etc/ssh/sshd_config): y for yes, anything else for no.
+CONFIG_SSHD_ROOT_LOGIN            ?= n
 
 # [Image Packages]
 #  - Description: The packages the image is made with (for example chromium):

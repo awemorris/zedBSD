@@ -656,14 +656,14 @@ i915_execlists_report(
 	/* The last eight entries, oldest first. */
 	for (index = 0U; index < 8U; index++) {
 		slot = (el->csb_history_next + index) % 8U;
-		kern_logf("i915: execlists: CSB history %u: %08x:%08x\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: execlists: CSB history %u: %08x:%08x\n",
 		    index,
 		    (uint32_t)(el->csb_history[slot] >> 32),
 		    (uint32_t)el->csb_history[slot]);
 	}
 
 	/* The engine's registers. */
-	kern_logf("i915: execlists: status %08x:%08x csb_ptr %08x head %08x tail %08x acthd %08x ipehr %08x eir %08x esr %08x\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: execlists: status %08x:%08x csb_ptr %08x head %08x tail %08x acthd %08x ipehr %08x eir %08x esr %08x\n",
 	    drv_i915_read32(mmio, I915_GT_RING_EXECLIST_STATUS_HI(base)),
 	    drv_i915_read32(mmio, I915_GT_RING_EXECLIST_STATUS_LO(base)),
 	    drv_i915_read32(mmio, I915_GT_RING_CONTEXT_STATUS_PTR(base)),

@@ -75,7 +75,9 @@ of the table.  `TZ` set to a POSIX string of the user's is read as before.
 
 ## Adding or changing a zone
 
-Write the zone in its file, run `python3 src/libc/timezone/gen-zones.py`, and
+Write the zone in its file, run `python3 src/libc/timezone/gen-zones.py`, run
+`python3 userland/desktop/libbrowser/tools/gen-intl-zones.py` (the browser's
+`Intl` reads the same zones through its own committed table), and
 run `tests/timezone-gen-host-test.sh` and `tests/timezone-system-host-test.sh`.
 The second compares every name of the table with the host's C library from
 1970 to 2100, so a wrong instant is found.

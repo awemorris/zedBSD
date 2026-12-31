@@ -79,7 +79,7 @@ enum a64_op {
 	A64_CMP, A64_CSET, A64_REV16, A64_REV,
 	A64_ADRP, A64_ADD_LO12, A64_LDR_GOT,
 	A64_LDR, A64_STR, A64_LDR_FP, A64_STR_FP, A64_LDP, A64_STP,
-	A64_B, A64_BCOND, A64_CBNZ, A64_BL, A64_RET, A64_JMP_TABLE, A64_JT_TARGET,
+	A64_B, A64_BCOND, A64_CBZ, A64_CBNZ, A64_TBZ, A64_TBNZ, A64_BL, A64_RET, A64_JMP_TABLE, A64_JT_TARGET,
 	A64_SUB_SP, A64_ALLOCA_ADDR, A64_MOV_FROM_SP, A64_MOV_TO_SP,
 	A64_FMOV, A64_FMOV_TO_GPR, A64_FMOV_FROM_GPR, A64_FMOV_ZERO,
 	A64_FADD, A64_FSUB, A64_FMUL, A64_FDIV, A64_FNEG, A64_FCMP,
@@ -90,6 +90,7 @@ enum a64_op {
 	A64_ASM,		/* an inline assembly statement: the description is cg_inst.inline_asm; no operands */
 	A64_TRAP,		/* brk #1: no operands */
 	A64_UMULH, A64_SMULH,
+	A64_ROR,
 	A64_OP_LIMIT
 };
 
@@ -187,6 +188,11 @@ void a64_finish_frame(struct cg_func *func);
  * Appends the load or store of a physical register from or to a spill slot.
  */
 void a64_spill_code(struct cg_func *func, struct zc_vec *insts, cg_reg reg, unsigned reg_class, int32_t slot, int is_load);
+
+/*
+ * Appends instructions that compute the effective address of memory into reg.
+ */
+void a64_address_code(struct cg_func *func, struct zc_vec *insts, cg_reg reg, const struct cg_operand *memory);
 
 /*
  * Instruction selection (a64_isel.c)
@@ -438,8 +444,12 @@ struct a64_isel {
 	cg_reg *vreg_map;		/* IR vreg -> cg virtual register (GPR or FPR), or CG_REG_NONE for F128 */
 	int32_t *f128_slot;		/* IR vreg -> cg slot of a long double value, or -1 */
 	unsigned *use_count;		/* IR vreg -> number of uses in the function */
+	unsigned *def_count;		/* IR vreg -> number of definitions in the function */
+	unsigned char *vreg_widths;	/* IR vreg -> upper bound on nonzero low bits (1..64), or NULL */
 	uint32_t block_base;		/* MIR block of IR block 0 (1: block 0 is the entry block) */
 	uint32_t current;		/* MIR block being appended to */
+	uint32_t *block_inst_base;	/* IR block index -> starting flat instruction index */
+	uint32_t current_inst_id;	/* flat index of the IR instruction currently being lowered */
 	struct a64_call_layout params;	/* layout of the function's own parameters */
 	cg_reg indirect_result;		/* vreg holding x8 (the caller's result address), or CG_REG_NONE */
 	int32_t gr_save_slot;		/* variadic GR save area, or -1 */
@@ -448,7 +458,19 @@ struct a64_isel {
 	unsigned jump_table_count;
 	int32_t entry_args_slot;	/* zero-size slot standing for the first stack argument of this function (finish_frame places it), or -1 when none was needed */
 	const struct ir_inst **folded_address;	/* IR vreg -> the slotaddr that defines it when its one use is the address of a load or store in the same block and is folded into it, else NULL */
+	struct cg_mem_form *mem_form;	/* flat IR instruction index -> folded base + index * scale + extend */
+	unsigned char *folded_inst;	/* flat IR instruction index -> 1 when folded and not emitted */
+	unsigned char *alu_mod_kind;	/* flat IR instruction index -> 0 none, 1 lsl, 2 sxtw, 3 uxtw */
+	unsigned char *alu_mod_shift;	/* flat IR instruction index -> shift amount for lsl */
+	ir_vreg *alu_mod_rhs;		/* flat IR instruction index -> folded second-operand source vreg */
+	unsigned char *alu_swap;	/* flat IR instruction index -> 1 when commutative operands swap */
 };
+
+/*
+ * Returns the MIR memory operand for a LOAD or STORE at inst_id, using its
+ * folded base + index * scale + extend form when present.
+ */
+struct cg_operand a64_load_store_address(struct a64_isel *isel, const struct ir_inst *inst, uint32_t inst_id, unsigned size);
 
 /*
  * Floating point (a64_fp.c)

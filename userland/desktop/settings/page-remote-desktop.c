@@ -189,7 +189,7 @@ se_remote_desktop_press(
 		rdp->message[0] = '\0';
 		if (error != 0) {
 			rdp->request = 0U;
-			(void)snprintf(rdp->message, sizeof(rdp->message), "%s", "This desktop cannot change Remote Desktop.");
+			(void)snprintf(rdp->message, sizeof(rdp->message), "%s", kl_tr("This desktop cannot change Remote Desktop."));
 			rdp->message_bad = 1;
 		}
 		app->dirty = 1;
@@ -376,7 +376,7 @@ rdp_submit_user(
 	if (rdp->user_request != 0U || app->system == NULL)
 		return;
 	if (rdp->password.length == 0U || rdp->password.text[0] == '\0') {
-		(void)snprintf(rdp->user_message, sizeof(rdp->user_message), "%s", "Enter your account password.");
+		(void)snprintf(rdp->user_message, sizeof(rdp->user_message), "%s", kl_tr("Enter your account password."));
 		rdp->user_message_bad = 1;
 		app->dirty = 1;
 		return;
@@ -387,7 +387,7 @@ rdp_submit_user(
 	if (error != 0) {
 		rdp->user_request = 0U;
 		se_field_clear(&rdp->password);
-		(void)snprintf(rdp->user_message, sizeof(rdp->user_message), "%s", "This desktop cannot register Remote Desktop users.");
+		(void)snprintf(rdp->user_message, sizeof(rdp->user_message), "%s", kl_tr("This desktop cannot register Remote Desktop users."));
 		rdp->user_message_bad = 1;
 	} else {
 		rdp->user_message[0] = '\0';
@@ -421,7 +421,7 @@ rdp_connect_address(
 			address = network->links[index].address;
 	}
 	if (address == NULL) {
-		(void)snprintf(text, size, "%s", "Not connected to a network");
+		(void)snprintf(text, size, "%s", kl_tr("Not connected to a network"));
 		return;
 	}
 	if (port == 3389U)

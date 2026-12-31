@@ -16,7 +16,25 @@
 
 #include "js/compile.h"
 
+#include <errno.h>
 #include <string.h>
+
+/* The digits of a BigInt literal taken at a time while its decimal numeral is made (their value fits a uint32_t in any radix up to 16). */
+#define NUMERAL_GROUP		7U
+
+/* The decimal digits a part of the numeral has, and one more than its largest value. */
+#define NUMERAL_PART_DIGITS	9U
+#define NUMERAL_PART		1000000000U
+
+/* The parts worked on between two looks for a request to stop. */
+#define NUMERAL_POLL_PARTS	65536U
+
+/* A property evaluated and not yet written: the registers of its object and key, and for super of its base. */
+struct expr_reference {
+	uint32_t object;
+	uint32_t key;
+	uint32_t base;
+};
 
 /*
  * The empty name an anonymous class's constructor is compiled with, so
@@ -24,7 +42,17 @@
  */
 static const uint16_t expr_no_name[1] = { 0 };
 
+/*
+ * The word this, which the error of reading a this that is not bound yet
+ * names instead of the hidden binding.  A constant for the life of the
+ * program.
+ */
+#define EXPR_THIS_WORD_LENGTH	4U
+static const uint16_t expr_this_word[EXPR_THIS_WORD_LENGTH] = { 't', 'h', 'i', 's' };
+
 static void expr_bigint(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
+static const uint16_t *expr_bigint_key(struct js_function_compiler *fc, const struct js_node *key, size_t *length);
+static vm_value expr_bigint_value(struct vm_heap *heap, const char *digits, size_t count, int radix, int *error);
 static void expr_function(struct js_function_compiler *fc, struct js_node *node, uint32_t target, const uint16_t *name, size_t length);
 static void expr_array(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static void expr_object(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
@@ -64,8 +92,12 @@ static uint32_t expr_arguments(struct js_function_compiler *fc, struct js_node *
 static struct js_node *expr_unwrap(struct js_node *node);
 static void expr_template(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static void expr_this(struct js_function_compiler *fc, uint32_t target);
+static void expr_raw_this(struct js_function_compiler *fc, uint32_t target);
+static void expr_put_raw_this(struct js_function_compiler *fc, uint32_t source);
+static int expr_binds_super(const struct js_function_compiler *fc);
 static void expr_home(struct js_function_compiler *fc, const struct js_node *node, uint32_t target);
 static void expr_super_call(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
+static void expr_super_call_shared(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static void expr_new_target(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static void expr_class_method(struct js_function_compiler *fc, struct js_node *member, uint32_t constructor, uint32_t prototype);
 static void expr_private_names(struct js_function_compiler *fc, struct js_node *class_node);
@@ -75,6 +107,12 @@ static void expr_bind_leaf(struct js_function_compiler *fc, struct js_node *targ
 static void expr_bind_default(struct js_function_compiler *fc, struct js_node *pattern, uint32_t value, int mode);
 static void expr_bind_object(struct js_function_compiler *fc, struct js_node *pattern, uint32_t value, int mode);
 static void expr_bind_array(struct js_function_compiler *fc, struct js_node *pattern, uint32_t value, int mode);
+static uint32_t expr_strict_opcode(const struct js_function_compiler *fc, uint32_t opcode);
+static int expr_list_yields(struct js_compiler *compiler, const struct js_node *node);
+static struct js_node *expr_pattern_member(struct js_node *target, int mode);
+static void expr_member_reference(struct js_function_compiler *fc, struct js_node *member, struct expr_reference *reference);
+static void expr_store_member(struct js_function_compiler *fc, struct js_node *member, const struct expr_reference *reference, uint32_t source, enum js_store_place where);
+static void expr_bind_reference(struct js_function_compiler *fc, struct js_node *target, struct js_node *member, const struct expr_reference *reference, uint32_t value);
 static int expr_has_spread(const struct js_node *list);
 static void expr_spread_list(struct js_function_compiler *fc, struct js_node *list, uint32_t array);
 static void expr_optional_chain(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
@@ -267,6 +305,8 @@ expr_load_binding_plain(
 	uint32_t object;
 	uint32_t global;
 	uint32_t end;
+	int pending;
+	int late;
 
 	/* A global (or a script's top-level let or const, which the global lookup checks). */
 	binding = js_scope_resolve(fc, name, length, &hops);
@@ -302,6 +342,15 @@ expr_load_binding_plain(
 		return;
 	}
 
+	/* A parameter that is not bound yet reads as a let before its declaration. */
+	pending = js_scope_parameter_pending(fc, binding, name, length);
+	if (pending) {
+		key = js_constant_key(fc, name, length);
+		js_emit1(fc, VM_OP_LOAD_EMPTY, target);
+		js_emit2(fc, VM_OP_CHECK_INIT, target, key);
+		return;
+	}
+
 	/* A captured binding in an environment, or a binding of this function's frame. */
 	if (binding->in_env) {
 		js_emit4(fc, VM_OP_GET_ENV, target, fc->env_register, hops, binding->location);
@@ -309,9 +358,15 @@ expr_load_binding_plain(
 		js_emit2(fc, VM_OP_MOV, target, binding->location);
 	}
 
-	/* A let or const cannot be read before its declaration runs. */
-	if (binding->kind == JS_BINDING_LET || binding->kind == JS_BINDING_CONST) {
-		key = js_constant_key(fc, name, length);
+	/* A let or const cannot be read before its declaration runs, nor another function's late parameter or this before its turn. */
+	late = js_scope_binding_late(fc, binding, name, length);
+	if (binding->kind == JS_BINDING_LET || binding->kind == JS_BINDING_CONST || late) {
+		/* The error names what the script wrote, not the hidden binding. */
+		if (binding->kind == JS_BINDING_THIS) {
+			key = js_constant_key(fc, expr_this_word, EXPR_THIS_WORD_LENGTH);
+		} else {
+			key = js_constant_key(fc, name, length);
+		}
 		js_emit2(fc, VM_OP_CHECK_INIT, target, key);
 	}
 }
@@ -383,10 +438,10 @@ expr_with_search(
 			js_emit3(fc, VM_OP_GET_PROP, target, object, key);
 			break;
 		case EXPR_WITH_PUT:
-			js_emit3(fc, VM_OP_PUT_PROP, object, key, target);
+			js_emit3(fc, expr_strict_opcode(fc, VM_OP_PUT_PROP), object, key, target);
 			break;
 		case EXPR_WITH_DELETE:
-			js_emit3(fc, VM_OP_DELETE_PROP, target, object, key);
+			js_emit3(fc, expr_strict_opcode(fc, VM_OP_DELETE_PROP), target, object, key);
 			break;
 		default:
 			/* A with's object is this; a name an eval declared is called with undefined. */
@@ -547,6 +602,7 @@ expr_store_resolved(
 	uint32_t key;
 	uint32_t mark;
 	uint32_t current;
+	int late;
 
 	UNUSED_PARAMETER(node);
 
@@ -554,7 +610,7 @@ expr_store_resolved(
 	if (binding == NULL) {
 		key = js_constant_key(fc, name, length);
 		if (!fc->compiler->scoped) {
-			js_emit2(fc, VM_OP_PUT_GLOBAL, key, source);
+			js_emit2(fc, expr_strict_opcode(fc, VM_OP_PUT_GLOBAL), key, source);
 			return;
 		}
 
@@ -565,10 +621,10 @@ expr_store_resolved(
 		end = js_label_new(fc);
 		js_emit2(fc, VM_OP_FIND_SCOPE, current, key);
 		js_emit_jump(fc, VM_OP_JUMP_IF_FALSE, current, global);
-		js_emit3(fc, VM_OP_PUT_PROP, current, key, source);
+		js_emit3(fc, expr_strict_opcode(fc, VM_OP_PUT_PROP), current, key, source);
 		js_emit_jump(fc, VM_OP_JUMP, 0, end);
 		js_label_place(fc, global);
-		js_emit2(fc, VM_OP_PUT_GLOBAL, key, source);
+		js_emit2(fc, expr_strict_opcode(fc, VM_OP_PUT_GLOBAL), key, source);
 		js_label_place(fc, end);
 		fc->temp_top = mark;
 		return;
@@ -580,13 +636,14 @@ expr_store_resolved(
 
 	/* A function expression's own name stays the function. */
 	if (binding->kind == JS_BINDING_CALLEE) {
-		if (fc->info->strict)
+		if (fc->strict)
 			js_emit_throw_error(fc, VM_ERROR_TYPE, "Assignment to constant variable.");
 		return;
 	}
 
-	/* A let or const: its declaration must have run, and a const is never assigned. */
-	if (binding->kind == JS_BINDING_LET || binding->kind == JS_BINDING_CONST) {
+	/* A let or const: its declaration must have run, and a const is never assigned; another function's late parameter must have its value. */
+	late = js_scope_binding_late(fc, binding, name, length);
+	if (binding->kind == JS_BINDING_LET || binding->kind == JS_BINDING_CONST || late) {
 		mark = fc->temp_top;
 		current = js_temp(fc);
 		expr_load_binding_plain(fc, name, length, current, 0);
@@ -698,6 +755,11 @@ js_compile_class(
 	uint32_t prototype;
 	uint32_t statics;
 	uint32_t constant;
+	int strict;
+
+	/* All of a class is strict, its heading and computed keys in a sloppy function too. */
+	strict = fc->strict;
+	fc->strict = 1;
 
 	/* The heritage, or the empty value without one. */
 	mark = fc->temp_top;
@@ -781,6 +843,7 @@ js_compile_class(
 	if (node->scope != NULL)
 		js_scope_leave(fc, saved_scope, saved_env);
 	fc->temp_top = mark;
+	fc->strict = strict;
 }
 
 /*
@@ -963,11 +1026,9 @@ js_store_target(
 	enum js_store_place where)
 {
 	struct js_node *place;
-	struct js_node *object_node;
+	struct expr_reference reference;
 	uint32_t mark;
 	uint32_t object;
-	uint32_t key;
-	uint32_t base;
 	uint32_t saved_line;
 	uint32_t saved_column;
 
@@ -986,29 +1047,11 @@ js_store_target(
 		return;
 	}
 
-	/*
-	 * A property: its object and key, then the write.  An element's or a
-	 * head's write takes what its parts gave, else an element's its
-	 * object's name, else the key's place.
-	 */
+	/* A property: its object and key, then the write. */
 	if (place->kind == JS_NODE_MEMBER) {
 		mark = fc->temp_top;
-		object = js_temp(fc);
-		key = js_temp(fc);
-		base = expr_member_base(fc, place);
-		expr_member_parts(fc, place, object, key, base);
-		object_node = expr_unwrap(place->first);
-		if (where == JS_STORE_HERE) {
-			/* At the current position. */
-		} else if (expr_target_has_place(place)) {
-			expr_inherit(fc);
-		} else if (where == JS_STORE_ELEMENT && object_node->kind == JS_NODE_IDENTIFIER && object_node->line != 0) {
-			fc->line = object_node->line;
-			fc->column = object_node->column;
-		} else {
-			expr_member_at(fc, place);
-		}
-		expr_member_put(fc, place, object, key, base, source);
+		expr_member_reference(fc, place, &reference);
+		expr_store_member(fc, place, &reference, source, where);
 		fc->line = saved_line;
 		fc->column = saved_column;
 		fc->temp_top = mark;
@@ -1029,20 +1072,113 @@ js_store_target(
 	fc->temp_top = mark;
 }
 
+/*
+ * Puts the this of a constructor whose arrow functions call super(...) in
+ * its frame: those calls bind the hidden binding, which the frame does not
+ * see until this copies it there, before an instruction that reads this
+ * from the frame.
+ */
+void
+js_sync_this(
+	struct js_function_compiler *fc)
+{
+	uint32_t mark;
+	uint32_t value;
+	int binds;
+
+	/* Only such a constructor. */
+	binds = expr_binds_super(fc);
+	if (!binds)
+		return;
+
+	/* The hidden this, the empty value while none is bound. */
+	mark = fc->temp_top;
+	value = js_temp(fc);
+	expr_raw_this(fc, value);
+	js_emit1(fc, VM_OP_BIND_THIS, value);
+	fc->temp_top = mark;
+}
+
 /* Reads this: an arrow function's is the one of the function around it (its hidden binding). */
 static void
 expr_this(
 	struct js_function_compiler *fc,
 	uint32_t target)
 {
+	uint16_t flags;
+
 	/* An arrow function reads the this of the function around it. */
 	if ((fc->info->node->flags & JS_FLAG_ARROW) != 0U && !fc->info->program) {
 		js_load_binding(fc, js_this_name, JS_THIS_NAME_LENGTH, target);
 		return;
 	}
 
-	/* Any other function its own. */
+	/* So does a direct eval's code that may call super(), which binds it. */
+	if (fc->info->program && fc->compiler->eval_record != NULL) {
+		flags = vm_string_at(fc->compiler->eval_record, 0);
+		if ((flags & VM_EVAL_RECORD_SUPER_CALL) != 0U) {
+			js_load_binding(fc, js_this_name, JS_THIS_NAME_LENGTH, target);
+			return;
+		}
+	}
+
+	/* Any other function its own (which its arrow functions' super(...) may have bound). */
+	js_sync_this(fc);
 	js_emit1(fc, VM_OP_LOAD_THIS, target);
+}
+
+/* Reads the hidden this, the empty value included (this not bound yet), with no check. */
+static void
+expr_raw_this(
+	struct js_function_compiler *fc,
+	uint32_t target)
+{
+	struct js_binding *binding;
+	uint32_t hops;
+
+	/* The binding, which the scope pass declared where super(...) is called. */
+	binding = js_scope_resolve(fc, js_this_name, JS_THIS_NAME_LENGTH, &hops);
+	if (binding->in_env)
+		js_emit4(fc, VM_OP_GET_ENV, target, fc->env_register, hops, binding->location);
+	else
+		js_emit2(fc, VM_OP_MOV, target, binding->location);
+}
+
+/* Writes the hidden this, whatever it holds (the caller saw to it that it may be bound now). */
+static void
+expr_put_raw_this(
+	struct js_function_compiler *fc,
+	uint32_t source)
+{
+	struct js_binding *binding;
+	uint32_t hops;
+
+	/* The binding, which the scope pass declared where super(...) is called. */
+	binding = js_scope_resolve(fc, js_this_name, JS_THIS_NAME_LENGTH, &hops);
+	if (binding->in_env) {
+		js_emit4(fc, VM_OP_PUT_ENV, fc->env_register, hops, binding->location, source);
+	} else {
+		js_emit2(fc, VM_OP_MOV, binding->location, source);
+	}
+}
+
+/* Tells whether a function is a constructor whose arrow functions call super(...), which bind its this for it. */
+static int
+expr_binds_super(
+	const struct js_function_compiler *fc)
+{
+	const struct js_binding *binding;
+
+	/* An arrow function and a program have no constructor's this of their own. */
+	if (fc->info->program || (fc->info->node->flags & JS_FLAG_ARROW) != 0U)
+		return 0;
+
+	/* The function's own hidden binding of itself, which the scope pass declares for such a super(...). */
+	for (binding = fc->info->scope->bindings; binding != NULL; binding = binding->next) {
+		if (binding->kind == JS_BINDING_SUPER_CALLEE)
+			return 1;
+	}
+	return 0;
 }
 
 /* Reads the home object for super: a method's own, or for an arrow function the method's around it. */
@@ -1056,6 +1192,12 @@ expr_home(
 
 	/* An arrow function reads the hidden binding of the method around it. */
 	if ((fc->info->node->flags & JS_FLAG_ARROW) != 0U && !fc->info->program) {
+		js_load_binding(fc, js_home_name, JS_HOME_NAME_LENGTH, target);
+		return;
+	}
+
+	/* A direct eval's code reads that of the method around its call. */
+	if (fc->info->program && fc->compiler->eval_record != NULL) {
 		js_load_binding(fc, js_home_name, JS_HOME_NAME_LENGTH, target);
 		return;
 	}
@@ -1083,7 +1225,19 @@ expr_super_call(
 	uint32_t hops;
 	int spread;
 
-	/* Only a derived class's constructor itself (an arrow function's super call comes later). */
+	/* An arrow function's call, and that of a constructor whose arrow functions call too, goes through the hidden bindings. */
+	if (!fc->info->program && ((fc->info->node->flags & JS_FLAG_ARROW) != 0U || expr_binds_super(fc))) {
+		expr_super_call_shared(fc, node, target);
+		return;
+	}
+
+	/* So does a direct eval's code, for the constructor around its call. */
+	if (fc->info->program && fc->compiler->eval_record != NULL) {
+		expr_super_call_shared(fc, node, target);
+		return;
+	}
+
+	/* Else only a derived class's constructor itself. */
 	if (fc->info->class_node == NULL || fc->info->class_node->first == NULL)
 		js_compile_unsupported(fc->compiler, node, "super outside a derived class's constructor");
 
@@ -1110,6 +1264,61 @@ expr_super_call(
 	/* The instance fields, on the object just made. */
 	if (fc->info->field_init != NULL)
 		js_compile_field_init_call(fc, target);
+}
+
+/*
+ * Compiles super(...) where the constructor's this is kept in the hidden
+ * binding: in an arrow function inside a derived class's constructor, in a
+ * direct eval's code there, and in that constructor itself.  The parent
+ * constructs with the constructor's function and new.target; then, unless
+ * this is bound already, the object becomes this and the instance fields
+ * are defined on it.
+ */
+static void
+expr_super_call_shared(
+	struct js_function_compiler *fc,
+	struct js_node *node,
+	uint32_t target)
+{
+	uint32_t mark;
+	uint32_t arguments;
+	uint32_t callee;
+	uint32_t new_target;
+	uint32_t so_far;
+	uint32_t fields;
+	uint32_t test;
+	uint32_t first;
+	uint32_t done;
+
+	/* The arguments in an array, then what the constructor keeps of itself. */
+	mark = fc->temp_top;
+	arguments = js_temp(fc);
+	expr_spread_list(fc, node->second, arguments);
+	callee = js_temp(fc);
+	new_target = js_temp(fc);
+	js_load_binding(fc, js_super_callee_name, JS_SUPER_CALLEE_NAME_LENGTH, callee);
+	js_load_binding(fc, js_new_target_name, JS_NEW_TARGET_NAME_LENGTH, new_target);
+	js_emit4(fc, VM_OP_SUPER_CALL, target, callee, new_target, arguments);
+
+	/* this is bound once: what it holds is read after the construction, which may have bound it. */
+	so_far = js_temp(fc);
+	expr_raw_this(fc, so_far);
+	js_emit1(fc, VM_OP_CHECK_UNBOUND, so_far);
+	expr_put_raw_this(fc, target);
+
+	/* The instance fields, when the class has some, on the object just made. */
+	fields = js_temp(fc);
+	test = js_temp(fc);
+	first = js_temp(fc);
+	done = js_label_new(fc);
+	js_load_binding(fc, js_super_fields_name, JS_SUPER_FIELDS_NAME_LENGTH, fields);
+	js_emit2(fc, VM_OP_IS_NULLISH, test, fields);
+	js_emit_jump(fc, VM_OP_JUMP_IF_TRUE, test, done);
+	js_emit5(fc, VM_OP_CALL, fields, fields, target, first, 0);
+	js_label_place(fc, done);
+
+	/* The temporaries are free again. */
+	fc->temp_top = mark;
 }
 
 /* Reads new.target, or import.meta. */
@@ -1582,11 +1791,15 @@ expr_bind_object(
 	int mode)
 {
 	struct js_node *property;
+	struct js_node *member;
+	struct expr_reference reference;
 	uint32_t mark;
 	uint32_t excluded;
 	uint32_t key;
 	uint32_t part;
 	uint32_t constant;
+	uint32_t held;
+	int computed;
 	int has_rest;
 
 	/* undefined and null have no properties to take. */
@@ -1609,20 +1822,41 @@ expr_bind_object(
 
 	/* Each property in order. */
 	for (property = pattern->first; property != NULL; property = property->next) {
-		/* The rest: the properties not taken. */
+		/* The rest: the properties not taken (a property it is assigned to is evaluated first). */
 		if (property->kind == JS_NODE_REST) {
+			held = fc->temp_top;
+			member = expr_pattern_member(property->first, mode);
+			if (member != NULL)
+				expr_member_reference(fc, member, &reference);
 			js_emit3(fc, VM_OP_OBJECT_REST, part, value, excluded);
+			if (member != NULL) {
+				expr_bind_reference(fc, property->first, member, &reference, part);
+				fc->temp_top = held;
+				continue;
+			}
 			js_bind_pattern(fc, property->first, part, mode);
 			continue;
 		}
 
 		/* The key: computed into a register, or a constant. */
-		if ((property->flags & JS_FLAG_COMPUTED) != 0U) {
+		computed = (property->flags & JS_FLAG_COMPUTED) != 0U;
+		if (computed) {
 			js_compile_expression(fc, property->first, key);
 			js_emit2(fc, VM_OP_TO_PROPERTY_KEY, key, key);
-			js_emit3(fc, VM_OP_GET_ELEM, part, value, key);
 		} else {
 			constant = expr_property_key(fc, property->first);
+		}
+
+		/* A property assigned to is evaluated before the value is read. */
+		held = fc->temp_top;
+		member = expr_pattern_member(property->second, mode);
+		if (member != NULL)
+			expr_member_reference(fc, member, &reference);
+
+		/* The property's value. */
+		if (computed) {
+			js_emit3(fc, VM_OP_GET_ELEM, part, value, key);
+		} else {
 			js_emit2(fc, VM_OP_LOAD_CONST, key, constant);
 			js_emit3(fc, VM_OP_GET_PROP, part, value, constant);
 		}
@@ -1632,7 +1866,12 @@ expr_bind_object(
 			js_emit2(fc, VM_OP_ARRAY_PUSH, excluded, key);
 
 		/* The property's target takes its value. */
-		js_bind_pattern(fc, property->second, part, mode);
+		if (member != NULL) {
+			expr_bind_reference(fc, property->second, member, &reference, part);
+			fc->temp_top = held;
+		} else {
+			js_bind_pattern(fc, property->second, part, mode);
+		}
 	}
 
 	/* The temporaries are free again. */
@@ -1642,7 +1881,8 @@ expr_bind_object(
 /*
  * Binds an array pattern: the value is iterated, each element's target
  * takes the next value (undefined past the end), a hole skips one, and a
- * rest takes an array of the values left.
+ * rest takes an array of the values left.  A property assigned to is
+ * evaluated before the iteration moves on for it.
  */
 static void
 expr_bind_array(
@@ -1652,6 +1892,10 @@ expr_bind_array(
 	int mode)
 {
 	struct js_node *element;
+	struct js_node *member;
+	struct expr_reference reference;
+	struct js_finally *handler;
+	uint32_t held;
 	uint32_t mark;
 	uint32_t iterator;
 	uint32_t part;
@@ -1660,6 +1904,8 @@ expr_bind_array(
 	uint32_t end;
 	uint32_t after;
 	uint32_t landing;
+	int generator;
+	int yields;
 
 	/* The iteration of the value. */
 	mark = fc->temp_top;
@@ -1667,28 +1913,75 @@ expr_bind_array(
 	part = js_temp(fc);
 	caught = js_temp(fc);
 	js_emit2(fc, VM_OP_ITER_START, iterator, value);
+
+	/* Only a generator has a yield, at which a return may leave the pattern. */
+	yields = 0;
+	generator = !fc->info->program && (fc->info->node->flags & JS_FLAG_GENERATOR) != 0U;
+	if (generator)
+		yields = expr_list_yields(fc->compiler, pattern->first);
+
+	/* Such a return closes the iteration, so it goes through here as through a finally block. */
+	handler = NULL;
+	if (yields) {
+		handler = wb_arena_zalloc(fc->compiler->arena, sizeof(*handler));
+		if (handler == NULL)
+			js_compile_out_of_memory(fc->compiler);
+		handler->outer = fc->finally;
+		handler->entry_label = js_label_new(fc);
+		handler->kind_register = js_temp(fc);
+		handler->value_register = js_temp(fc);
+		handler->next_code = JS_COMPLETION_JUMPS;
+		fc->finally = handler;
+		fc->finally_depth++;
+	}
 	start = js_here(fc);
 
 	/* Each element in order. */
 	for (element = pattern->first; element != NULL; element = element->next) {
 		/* The rest: an array of the values left. */
 		if (element->kind == JS_NODE_REST) {
+			held = fc->temp_top;
+			member = expr_pattern_member(element->first, mode);
+			if (member != NULL)
+				expr_member_reference(fc, member, &reference);
 			js_emit2(fc, VM_OP_ITER_REST, part, iterator);
+			if (member != NULL) {
+				expr_bind_reference(fc, element->first, member, &reference, part);
+				fc->temp_top = held;
+				continue;
+			}
 			js_bind_pattern(fc, element->first, part, mode);
 			continue;
 		}
 
-		/* The next value, which a hole skips. */
-		js_emit2(fc, VM_OP_ITER_NEXT, part, iterator);
-		if (element->kind == JS_NODE_HOLE)
+		/* A hole moves on without reading the value. */
+		if (element->kind == JS_NODE_HOLE) {
+			js_emit1(fc, VM_OP_ITER_SKIP, iterator);
 			continue;
+		}
 
-		/* The element's target takes it. */
+		/* A property assigned to is evaluated before the value is taken. */
+		held = fc->temp_top;
+		member = expr_pattern_member(element, mode);
+		if (member != NULL)
+			expr_member_reference(fc, member, &reference);
+
+		/* The element's target takes the next value. */
+		js_emit2(fc, VM_OP_ITER_NEXT, part, iterator);
+		if (member != NULL) {
+			expr_bind_reference(fc, element, member, &reference, part);
+			fc->temp_top = held;
+			continue;
+		}
 		js_bind_pattern(fc, element, part, mode);
 	}
 
 	/* The end of what the targets did. */
 	end = js_here(fc);
+	if (handler != NULL) {
+		fc->finally = handler->outer;
+		fc->finally_depth--;
+	}
 
 	/* An iteration the pattern did not finish is closed (ws074-p087). */
 	js_emit2(fc, VM_OP_ITER_CLOSE, iterator, 0);
@@ -1701,10 +1994,51 @@ expr_bind_array(
 	js_emit_handler(fc, start, end, landing, caught);
 	js_emit2(fc, VM_OP_ITER_CLOSE, iterator, 1);
 	js_emit1(fc, VM_OP_THROW, caught);
+
+	/* A return at a yield closes it, then returns (through the finally blocks further out). */
+	if (handler != NULL) {
+		js_label_place(fc, handler->entry_label);
+		js_emit2(fc, VM_OP_ITER_CLOSE, iterator, 0);
+		js_emit_return(fc, handler->value_register);
+	}
 	js_label_place(fc, after);
 
 	/* The temporaries are free again. */
 	fc->temp_top = mark;
+}
+
+/*
+ * Tells whether a yield is among the nodes of a list or under them. A list
+ * too deep to walk is taken to have one.
+ */
+static int
+expr_list_yields(
+	struct js_compiler *compiler,
+	const struct js_node *node)
+{
+	int deep;
+	int yields;
+
+	/* The walk goes no deeper than a compile may. */
+	deep = js_stack_is_deep(compiler->stack_start);
+	if (deep)
+		return 1;
+
+	/* Each node of the list, with what is under it. */
+	yields = 0;
+	for (; node != NULL && !yields; node = node->next) {
+		if (node->kind == JS_NODE_YIELD)
+			yields = 1;
+		if (!yields)
+			yields = expr_list_yields(compiler, node->first);
+		if (!yields)
+			yields = expr_list_yields(compiler, node->second);
+		if (!yields)
+			yields = expr_list_yields(compiler, node->third);
+		if (!yields)
+			yields = expr_list_yields(compiler, node->fourth);
+	}
+	return yields;
 }
 
 /* Tells whether a list of arguments has a spread. */
@@ -1937,7 +2271,7 @@ expr_property_key(
 	struct js_function_compiler *fc,
 	const struct js_node *key)
 {
-	vm_value property_key;
+	vm_key property_key;
 	const uint16_t *numeral;
 	uint32_t constant;
 	size_t length;
@@ -1951,14 +2285,12 @@ expr_property_key(
 
 	/* A BigInt is its decimal numeral's key. */
 	if (key->kind == JS_NODE_BIGINT) {
-		numeral = js_bigint_numeral(fc->compiler->arena, key, &length);
-		if (numeral == NULL)
-			js_compile_out_of_memory(fc->compiler);
+		numeral = expr_bigint_key(fc, key, &length);
 		constant = js_constant_key(fc, numeral, length);
 		return constant;
 	}
 
-	/* A number is its string's key. */
+	/* A number is its string's key, which never moves and needs no pin. */
 	if (key->kind != JS_NODE_NUMBER)
 		js_compile_unsupported(fc->compiler, key, "this kind of property key");
 	status = vm_to_key(fc->compiler->realm, vm_value_number(key->number), &property_key);
@@ -2005,9 +2337,7 @@ expr_key_function_name(
 		if (key->kind == JS_NODE_PRIVATE_NAME) {
 			text = js_private_name(fc->compiler, key, &text_length);
 		} else if (key->kind == JS_NODE_BIGINT) {
-			text = js_bigint_numeral(fc->compiler->arena, key, &text_length);
-			if (text == NULL)
-				js_compile_out_of_memory(fc->compiler);
+			text = expr_bigint_key(fc, key, &text_length);
 		} else {
 			text = key->text;
 			text_length = key->text_length;
@@ -2213,10 +2543,10 @@ expr_delete(
 		if ((place->flags & JS_FLAG_COMPUTED) != 0U) {
 			key = js_temp(fc);
 			js_compile_expression(fc, place->second, key);
-			js_emit3(fc, VM_OP_DELETE_ELEM, target, object, key);
+			js_emit3(fc, expr_strict_opcode(fc, VM_OP_DELETE_ELEM), target, object, key);
 		} else {
 			constant = js_constant_key(fc, place->second->text, place->second->text_length);
-			js_emit3(fc, VM_OP_DELETE_PROP, target, object, constant);
+			js_emit3(fc, expr_strict_opcode(fc, VM_OP_DELETE_PROP), target, object, constant);
 		}
 
 		/* The temporaries are free again. */
@@ -2273,7 +2603,7 @@ expr_delete_name(
 		end = js_label_new(fc);
 		js_emit2(fc, VM_OP_FIND_SCOPE, object, constant);
 		js_emit_jump(fc, VM_OP_JUMP_IF_FALSE, object, global);
-		js_emit3(fc, VM_OP_DELETE_PROP, target, object, constant);
+		js_emit3(fc, expr_strict_opcode(fc, VM_OP_DELETE_PROP), target, object, constant);
 		js_emit_jump(fc, VM_OP_JUMP, 0, end);
 		js_label_place(fc, global);
 		js_emit2(fc, VM_OP_DELETE_GLOBAL, target, constant);
@@ -2999,7 +3329,7 @@ expr_member_put(
 
 	/* super: [[Set]] on the super base, with this (the object) as the receiver. */
 	if (member->first->kind == JS_NODE_SUPER) {
-		js_emit4(fc, VM_OP_PUT_SUPER, base, key, source, object);
+		js_emit4(fc, expr_strict_opcode(fc, VM_OP_PUT_SUPER), base, key, source, object);
 		return;
 	}
 
@@ -3011,13 +3341,174 @@ expr_member_put(
 
 	/* A computed key is in its register; a name is a constant. */
 	if ((member->flags & JS_FLAG_COMPUTED) != 0U) {
-		js_emit3(fc, VM_OP_PUT_ELEM, object, key, source);
+		js_emit3(fc, expr_strict_opcode(fc, VM_OP_PUT_ELEM), object, key, source);
 		return;
 	}
 
 	/* A name is a constant. */
 	constant = js_constant_key(fc, member->second->text, member->second->text_length);
-	js_emit3(fc, VM_OP_PUT_PROP, object, constant, source);
+	js_emit3(fc, expr_strict_opcode(fc, VM_OP_PUT_PROP), object, constant, source);
+}
+
+/*
+ * The opcode of a write or a deletion: the STRICT one where the code is
+ * strict but its function is not (a class's heading or computed key).
+ */
+static uint32_t
+expr_strict_opcode(
+	const struct js_function_compiler *fc,
+	uint32_t opcode)
+{
+	uint32_t strict;
+
+	/* A function's own instructions already follow its strictness. */
+	if (!fc->strict || fc->info->strict)
+		return opcode;
+
+	/* The STRICT one of each. */
+	switch (opcode) {
+	case VM_OP_PUT_PROP:
+		strict = VM_OP_PUT_PROP_STRICT;
+		break;
+	case VM_OP_PUT_ELEM:
+		strict = VM_OP_PUT_ELEM_STRICT;
+		break;
+	case VM_OP_PUT_GLOBAL:
+		strict = VM_OP_PUT_GLOBAL_STRICT;
+		break;
+	case VM_OP_DELETE_PROP:
+		strict = VM_OP_DELETE_PROP_STRICT;
+		break;
+	case VM_OP_DELETE_ELEM:
+		strict = VM_OP_DELETE_ELEM_STRICT;
+		break;
+	case VM_OP_PUT_SUPER:
+		strict = VM_OP_PUT_SUPER_STRICT;
+		break;
+	default:
+		strict = opcode;
+		break;
+	}
+	return strict;
+}
+
+/*
+ * The property an assignment pattern's target writes, through parentheses
+ * and a default; NULL for any other target, and for a declaration.
+ */
+static struct js_node *
+expr_pattern_member(
+	struct js_node *target,
+	int mode)
+{
+	struct js_node *place;
+
+	/* Only an assignment writes properties. */
+	if (mode != JS_BIND_ASSIGN)
+		return NULL;
+
+	/* The target itself, or the one a default is given for. */
+	place = expr_unwrap(target);
+	if (place->kind == JS_NODE_ASSIGNMENT_PATTERN)
+		place = expr_unwrap(place->first);
+	if (place->kind != JS_NODE_MEMBER)
+		return NULL;
+
+	/* Succeeded: the property. */
+	return place;
+}
+
+/* Evaluates a property's object, key and super base into temporaries, keeping the source position. */
+static void
+expr_member_reference(
+	struct js_function_compiler *fc,
+	struct js_node *member,
+	struct expr_reference *reference)
+{
+	uint32_t saved_line;
+	uint32_t saved_column;
+
+	/* The registers the parts stay in until the write. */
+	reference->object = js_temp(fc);
+	reference->key = js_temp(fc);
+	reference->base = expr_member_base(fc, member);
+
+	/* The parts, leaving the position as it was for what follows. */
+	saved_line = fc->line;
+	saved_column = fc->column;
+	expr_member_parts(fc, member, reference->object, reference->key, reference->base);
+	fc->line = saved_line;
+	fc->column = saved_column;
+}
+
+/*
+ * Writes a value to a property already evaluated.  An element's or a head's
+ * write takes what its parts gave, else an element's its object's name, else
+ * the key's place.
+ */
+static void
+expr_store_member(
+	struct js_function_compiler *fc,
+	struct js_node *member,
+	const struct expr_reference *reference,
+	uint32_t source,
+	enum js_store_place where)
+{
+	struct js_node *object_node;
+
+	/* The position the write stands at. */
+	object_node = expr_unwrap(member->first);
+	if (where == JS_STORE_HERE) {
+		/* At the current position. */
+	} else if (expr_target_has_place(member)) {
+		expr_inherit(fc);
+	} else if (where == JS_STORE_ELEMENT && object_node->kind == JS_NODE_IDENTIFIER && object_node->line != 0) {
+		fc->line = object_node->line;
+		fc->column = object_node->column;
+	} else {
+		expr_member_at(fc, member);
+	}
+
+	/* The write. */
+	expr_member_put(fc, member, reference->object, reference->key, reference->base, source);
+}
+
+/* Gives a pattern's property target, evaluated before, the value taken for it (its default's when that is undefined). */
+static void
+expr_bind_reference(
+	struct js_function_compiler *fc,
+	struct js_node *target,
+	struct js_node *member,
+	const struct expr_reference *reference,
+	uint32_t value)
+{
+	struct js_node *place;
+	uint32_t mark;
+	uint32_t test;
+	uint32_t given;
+	uint32_t saved_line;
+	uint32_t saved_column;
+
+	/* Only undefined takes the default. */
+	place = expr_unwrap(target);
+	if (place->kind == JS_NODE_ASSIGNMENT_PATTERN) {
+		mark = fc->temp_top;
+		test = js_temp(fc);
+		given = js_label_new(fc);
+		js_load_value(fc, test, VM_VALUE_UNDEFINED);
+		js_emit3(fc, VM_OP_STRICT_EQ, test, value, test);
+		js_emit_jump(fc, VM_OP_JUMP_IF_FALSE, test, given);
+		js_compile_expression(fc, place->second, value);
+		js_label_place(fc, given);
+		fc->temp_top = mark;
+	}
+
+	/* The write, at a pattern element's place. */
+	saved_line = fc->line;
+	saved_column = fc->column;
+	expr_store_member(fc, member, reference, value, JS_STORE_ELEMENT);
+	fc->line = saved_line;
+	fc->column = saved_column;
 }
 
 /* Compiles a property access. */
@@ -3292,14 +3783,15 @@ expr_direct_eval(
 		js_emit2(fc, VM_OP_MOV, source, first);
 	}
 
-	/* An arrow function passes the this of the function around it; any other's is the frame's. */
+	/* An arrow function passes the this of the function around it, bound or not (the code checks it); any other's is the frame's. */
 	eval_this = target;
 	if (!fc->info->program && (fc->info->node->flags & JS_FLAG_ARROW) != 0U) {
 		eval_this = js_temp(fc);
-		js_load_binding(fc, js_this_name, JS_THIS_NAME_LENGTH, eval_this);
+		expr_raw_this(fc, eval_this);
 	}
 
-	/* The direct eval. */
+	/* The direct eval, which reads the frame's this: a constructor's arrow functions may have bound it. */
+	js_sync_this(fc);
 	record = js_eval_record(fc, node);
 	js_emit5(fc, VM_OP_DIRECT_EVAL, target, source, eval_this, fc->env_register, record);
 	js_emit_jump(fc, VM_OP_JUMP, 0, end);
@@ -3714,6 +4206,58 @@ expr_unsupported(
 	js_compile_unsupported(fc->compiler, node, what);
 }
 
+/* Gives the numeral of a BigInt literal that is a key; the compile ends when it cannot. */
+static const uint16_t *
+expr_bigint_key(
+	struct js_function_compiler *fc,
+	const struct js_node *key,
+	size_t *length)
+{
+	const uint16_t *numeral;
+	int error;
+
+	/* The numeral. */
+	numeral = js_bigint_numeral(fc->compiler->realm->heap, fc->compiler->arena, key, length, &error);
+	if (numeral == NULL && error == VM_TERMINATED) {
+		/* The task was asked to end: the compile stops with that, not as out of memory. */
+		fc->compiler->status = VM_TERMINATED;
+		longjmp(fc->compiler->failure, 1);
+	}
+	if (numeral == NULL)
+		js_compile_out_of_memory(fc->compiler);
+
+	/* Succeeded: the numeral. */
+	return numeral;
+}
+
+/* Allocates a BigInt constant's value while keeping its pin outside compiler longjmp paths. */
+static vm_value
+expr_bigint_value(
+	struct vm_heap *heap,
+	const char *digits,
+	size_t count,
+	int radix,
+	int *error)
+{
+	vm_value value;
+	size_t mark;
+	int status;
+
+	/* Keeps the result slot registered while BigInt allocation may collect. */
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &value);
+	status = vm_bigint_from_digits(heap, digits, count, radix, 0, &value);
+	*error = status;
+	if (status != 0) {
+		vm_pin_leave(heap, mark);
+		return VM_VALUE_EMPTY;
+	}
+
+	/* Succeeded: returns the new BigInt before any further collection can run. */
+	vm_pin_leave(heap, mark);
+	return value;
+}
+
 /* Loads a BigInt literal: its digits (a 0x, 0o or 0b prefix, separators, the final n) become a BigInt constant. */
 static void
 expr_bigint(
@@ -3756,7 +4300,9 @@ expr_bigint(
 			continue;
 		digits[count++] = (char)node->text[index];
 	}
-	error = vm_bigint_from_digits(fc->compiler->realm->heap, digits, count, radix, 0, &value);
+
+	/* Allocates the BigInt value without pinning inside this longjmp-capable function. */
+	value = expr_bigint_value(fc->compiler->realm->heap, digits, count, radix, &error);
 	if (error == VM_TERMINATED) {
 		/* The task was asked to end: the compile stops with that, not as out of memory. */
 		fc->compiler->status = VM_TERMINATED;
@@ -3769,26 +4315,36 @@ expr_bigint(
 
 /*
  * Gives a BigInt literal's value as a decimal numeral (what it is as a
- * property key), in an arena; NULL when the arena is out of memory.
+ * property key), in an arena.  Reports NULL when there is none, with
+ * *error ENOMEM, or VM_TERMINATED when the task was asked to end meanwhile
+ * (the work grows with the square of the digits).
  */
 const uint16_t *
 js_bigint_numeral(
+	struct vm_heap *heap,
 	struct wb_arena *arena,
 	const struct js_node *node,
-	size_t *length)
+	size_t *length,
+	int *error)
 {
 	uint16_t *units;
-	uint16_t swap;
+	uint32_t *parts;
 	uint32_t radix;
-	uint32_t carry;
-	uint32_t digit;
+	uint32_t scale;
+	uint32_t group;
+	uint32_t part;
+	uint64_t carry;
 	size_t end;
 	size_t index;
 	size_t count;
 	size_t place;
+	size_t work;
+	size_t written;
+	unsigned digit;
 	uint16_t c;
 
 	/* The digits: without the final n, after a 0x, 0o or 0b prefix. */
+	*error = 0;
 	end = node->text_length;
 	if (end > 0 && node->text[end - 1] == 'n')
 		end--;
@@ -3805,42 +4361,75 @@ js_bigint_numeral(
 			index = 2;
 	}
 
-	/* Room for the decimal digits (fewer than two for each digit in any radix up to 16). */
-	units = wb_arena_alloc(arena, (2U * (end - index) + 1U) * sizeof(uint16_t));
-	if (units == NULL)
+	/* Room for the value in parts of nine decimal digits, lowest first (a digit in any radix up to 16 is fewer than two of them). */
+	parts = wb_arena_alloc(arena, ((end - index) / 4U + 2U) * sizeof(*parts));
+	if (parts == NULL) {
+		*error = ENOMEM;
 		return NULL;
+	}
 
-	/* Each digit (separators left out) multiplies the decimal digits so far, lowest first, by the radix and adds itself. */
+	/* Each group of up to NUMERAL_GROUP digits (separators left out) multiplies the parts so far and adds itself. */
 	count = 0;
-	for (; index < end; index++) {
-		c = node->text[index];
-		if (c == '_')
-			continue;
-		digit = c <= '9' ? (uint32_t)(c - '0') : (uint32_t)((c | 0x20U) - 'a' + 10U);
-		carry = digit;
+	work = 0;
+	while (index < end) {
+		/* The group's value, and what one so long multiplies by. */
+		scale = 1U;
+		group = 0U;
+		for (digit = 0; digit < NUMERAL_GROUP && index < end; index++) {
+			c = node->text[index];
+			if (c == '_')
+				continue;
+			if (c <= '9')
+				group = group * radix + (uint32_t)(c - '0');
+			else
+				group = group * radix + (uint32_t)((c | 0x20U) - 'a' + 10U);
+			scale *= radix;
+			digit++;
+		}
+
+		/* The parts by it. */
+		carry = group;
 		for (place = 0; place < count; place++) {
-			carry += (uint32_t)units[place] * radix;
-			units[place] = (uint16_t)(carry % 10U);
-			carry /= 10U;
+			carry += (uint64_t)parts[place] * scale;
+			parts[place] = (uint32_t)(carry % NUMERAL_PART);
+			carry /= NUMERAL_PART;
 		}
-		while (carry != 0U) {
-			units[count++] = (uint16_t)(carry % 10U);
-			carry /= 10U;
-		}
+		if (carry != 0U)
+			parts[count++] = (uint32_t)carry;
+
+		/* Now and then, a look for a request to stop. */
+		work += count + 1U;
+		if (work < NUMERAL_POLL_PARTS)
+			continue;
+		work = 0;
+		*error = vm_heap_check_termination(heap);
+		if (*error != 0)
+			return NULL;
 	}
 	if (count == 0)
-		units[count++] = 0;
+		parts[count++] = 0U;
 
-	/* The digits as characters, highest first. */
-	for (place = 0; place < count / 2U; place++) {
-		swap = units[place];
-		units[place] = units[count - 1U - place];
-		units[count - 1U - place] = swap;
+	/* The digits as characters, lowest first from the end of their room. */
+	units = wb_arena_alloc(arena, count * NUMERAL_PART_DIGITS * sizeof(*units));
+	if (units == NULL) {
+		*error = ENOMEM;
+		return NULL;
 	}
-	for (place = 0; place < count; place++)
-		units[place] = (uint16_t)(units[place] + '0');
+	written = count * NUMERAL_PART_DIGITS;
+	for (place = 0; place < count; place++) {
+		part = parts[place];
+		for (digit = 0; digit < NUMERAL_PART_DIGITS; digit++) {
+			units[--written] = (uint16_t)('0' + part % 10U);
+			part /= 10U;
+		}
+	}
+
+	/* The highest part's leading zeros are no digits of the numeral (one is left of a zero). */
+	end = count * NUMERAL_PART_DIGITS;
+	while (written + 1U < end && units[written] == '0')
+		written++;
 
 	/* Succeeded: the numeral. */
-	*length = count;
-	return units;
+	*length = end - written;
+	return units + written;
 }

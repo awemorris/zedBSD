@@ -1,0 +1,60 @@
+TT plain mover ok
+TT plain munder ok
+TT plain both ok
+TT plain mover low ok
+TT plain mover wide base ok
+TT plain mover accent ok
+TT plain mover accent high ok
+TT plain munder accent ok
+TT plain both accent ok
+TT plain one ok
+TT plain multi 1 ok
+TT plain multi 3 ok
+TT plain multi 5 ok
+TT plain multi pre ok
+TT plain multi pre2 ok
+TT plain multi both ok
+TT plain multi none ok
+TT plain multi bad ok
+TT plain multi bad pre ok
+TT plain multi tall ok
+TT plain subsup ok
+TT table mover ok
+TT table munder ok
+TT table both ok
+TT table mover low ok
+TT table mover wide base ok
+TT table mover accent ok
+TT table mover accent high ok
+TT table munder accent ok
+TT table both accent ok
+TT table sum false ok
+TT table sum under false ok
+TT table sum over false ok
+TT table int false ok
+TT table lim false ok
+TT table sum nomov false ok
+TT table sum largeop=false false ok
+TT table sum mi false ok
+TT table sum row false ok
+TT table sum true ok
+TT table sum under true ok
+TT table sum over true ok
+TT table int true ok
+TT table lim true ok
+TT table sum nomov true ok
+TT table sum largeop=false true ok
+TT table sum mi true ok
+TT table sum row true ok
+TT table one ok
+TT table multi 1 ok
+TT table multi 3 ok
+TT table multi 5 ok
+TT table multi pre ok
+TT table multi pre2 ok
+TT table multi both ok
+TT table multi none ok
+TT table multi bad ok
+TT table multi bad pre ok
+TT table multi tall ok
+TT table subsup ok

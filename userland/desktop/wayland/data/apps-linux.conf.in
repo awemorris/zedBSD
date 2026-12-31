@@ -7,6 +7,7 @@ Terminal|@PREFIX@/bin/terminal|term shell console sh|323a4e|terminal
 PDF Viewer|@PREFIX@/bin/pdfviewer|pdf viewer document reader|d9534f|pdf
 Image Viewer|@PREFIX@/bin/imageview|image picture photo viewer png jpeg gif|3fa36b|image
 Text Editor|@PREFIX@/bin/textedit|text editor edit txt notepad write|1f9e9a|text
-System Monitor|@PREFIX@/bin/monitor|monitor system activity cpu memory disk network process|4a6a8f|
+Calculator|@PREFIX@/bin/calculator|calculator calc math arithmetic percent scientific|7fb83a|calculator
+System Monitor|@PREFIX@/bin/monitor|monitor system activity cpu memory disk network process|4a6a8f|monitor
 Model viewer|@PREFIX@/bin/mview --windowed --size=960x640|3d mview model vulkan viewer|e07a5a|model
 Widget Demo|@PREFIX@/bin/kuidemo|widgets controls demo sample|3fa36b|settings

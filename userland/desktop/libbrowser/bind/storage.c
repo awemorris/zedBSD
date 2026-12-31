@@ -28,6 +28,7 @@ static int storage_object(struct bind_window *window, int area, vm_value *result
 static int storage_area_of(struct vm_realm *realm, vm_value this_value, int *area);
 static int storage_where(struct vm_realm *realm, struct bind_window *window, const struct bind_origin **origin, int *usable);
 static int storage_units(struct vm_realm *realm, vm_value value, struct wb_units *units);
+static int storage_needs(struct vm_realm *realm, const char *method, unsigned wanted, unsigned count);
 static int storage_length(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int storage_key(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int storage_item_read(struct vm_realm *realm, int area, const struct vm_string *name, vm_value *result);
@@ -58,7 +59,7 @@ static const struct vm_native_operations storage_native = {
 	storage_native_own_keys,
 	storage_native_define,
 	storage_native_delete,
-	storage_native_prevent_extensions
+	storage_native_prevent_extensions, NULL, NULL
 };
 
 /*
@@ -347,6 +348,25 @@ storage_length(
 	return 0;
 }
 
+/* Throws the TypeError of a method called with fewer arguments than it needs. */
+static int
+storage_needs(
+	struct vm_realm *realm,
+	const char *method,
+	unsigned wanted,
+	unsigned count)
+{
+	char message[128];
+
+	/* Enough of them. */
+	if (count >= wanted)
+		return 0;
+
+	/* The method and the two numbers. */
+	snprintf(message, sizeof(message), "Failed to execute '%s' on 'Storage': %u argument%s required, but only %u present.", method, wanted, wanted == 1U ? "" : "s", count);
+	return vm_throw_type_error(realm, message);
+}
+
 /* Reports the key at a place of the area, or null past its end (key). */
 static int
 storage_key(
@@ -368,6 +388,9 @@ storage_key(
 	/* The area and the place. */
 	window = bind_window_of(realm);
 	status = storage_area_of(realm, this_value, &area);
+	if (status != 0)
+		return status;
+	status = storage_needs(realm, "key", 1U, count);
 	if (status != 0)
 		return status;
 	status = vm_to_uint32(realm, js_argument(args, count, 0), &index);
@@ -415,6 +438,9 @@ storage_get_item(
 
 	/* The area and the key. */
 	status = storage_area_of(realm, this_value, &area);
+	if (status != 0)
+		return status;
+	status = storage_needs(realm, "getItem", 1U, count);
 	if (status != 0)
 		return status;
 	status = bind_to_string(realm, js_argument(args, count, 0), &name);
@@ -503,6 +529,9 @@ storage_set_item(
 	status = storage_area_of(realm, this_value, &area);
 	if (status != 0)
 		return status;
+	status = storage_needs(realm, "setItem", 2U, count);
+	if (status != 0)
+		return status;
 	wb_units_init(&key);
 	wb_units_init(&value);
 	status = storage_units(realm, js_argument(args, count, 0), &key);
@@ -551,6 +580,9 @@ storage_remove_item(
 	/* The area and the key. */
 	*result = VM_VALUE_UNDEFINED;
 	status = storage_area_of(realm, this_value, &area);
+	if (status != 0)
+		return status;
+	status = storage_needs(realm, "removeItem", 1U, count);
 	if (status != 0)
 		return status;
 	status = bind_to_string(realm, js_argument(args, count, 0), &name);
@@ -748,7 +780,7 @@ storage_key_string(
 		wb_units_release(&units);
 		return status;
 	}
-	*name = vm_string_from_units(heap, units.data, units.length);
+	*name = vm_string_fixed_units(heap, units.data, units.length);
 	wb_units_release(&units);
 	if (*name == NULL)
 		return ENOMEM;

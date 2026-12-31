@@ -1,0 +1,126 @@
+# Photos's texts in es (domain photos).
+# The menus (main.c's tables).
+msg	File	Archivo
+msg	Import Photo...	Importar foto...
+msg	Import Folder...	Importar carpeta...
+msg	Refresh	Actualizar
+msg	Quit Photos	Salir de Fotos
+msg	Photo	Foto
+msg	Favorite	Favorito
+msg	Rotate Left	Girar a la izquierda
+msg	Rotate Right	Girar a la derecha
+msg	Add to Album...	Añadir a un álbum...
+msg	Slideshow	Presentación
+msg	Show in Files	Mostrar en Archivos
+msg	Back to Photos	Volver a Fotos
+msg	Delete...	Eliminar...
+msg	Zoom In	Acercar
+msg	Zoom Out	Alejar
+msg	Fit to Window	Ajustar a la ventana
+msg	Album	Álbum
+msg	New Album...	Álbum nuevo...
+msg	Rename Album...	Cambiar nombre del álbum...
+msg	Delete Album...	Eliminar álbum...
+msg	Remove from Album	Quitar del álbum
+# The file chooser.
+msg	Photos and Videos	Fotos y vídeos
+msg	All files	Todos los archivos
+msg	Import Photo	Importar foto
+msg	Import Folder	Importar carpeta
+# The notices (main.c and view.c).
+msg	The media library is unavailable.	La biblioteca multimedia no está disponible.
+msg	A media operation is already running. Try again when it finishes.	Ya hay una operación multimedia en curso. Inténtelo de nuevo cuando termine.
+msg	The media import could not be started.	No se pudo iniciar la importación de los medios.
+msg	Importing media in the background...	Importando medios en segundo plano...
+msg	The media operation could not be completed.	No se pudo completar la operación multimedia.
+msg	Media deleted from the library.	Medios eliminados de la biblioteca.
+msg	Only the first 256 files were imported.	Solo se importaron los primeros 256 archivos.
+msg	Media imported into the library.	Medios importados a la biblioteca.
+msg	Select a photo to show in Files.	Seleccione una foto para mostrarla en Archivos.
+msg	Files could not be opened.	No se pudo abrir Archivos.
+msg	The file chooser could not be shown.	No se pudo mostrar el selector de archivos.
+msg	Too many photos to drag.	Demasiadas fotos para arrastrar.
+msg	The media changes could not be prepared.	No se pudieron preparar los cambios de los medios.
+msg	The media changes could not be saved.	No se pudieron guardar los cambios de los medios.
+msg	The media deletion could not be started.	No se pudo iniciar la eliminación de los medios.
+msg	Deleting media in the background...	Eliminando medios en segundo plano...
+msg	Select media to delete.	Seleccione los medios que quiere eliminar.
+msg	Up to {1} items can be deleted at once.	Se pueden eliminar hasta {1} elementos a la vez.
+msg	Added to Favorites	Añadida a favoritos
+msg	Removed from Favorites	Quitada de favoritos
+msg	Added {1} photos to Favorites	{1} fotos añadidas a favoritos
+msg	Removed {1} photos from Favorites	{1} fotos quitadas de favoritos
+msg	The album could not be deleted.	No se pudo eliminar el álbum.
+msg	That name cannot be an album's.	Ese nombre no puede usarse para un álbum.
+msg	The album could not be changed.	No se pudo cambiar el álbum.
+msg	Added to {1}	Añadida a «{1}»
+msg	Added {1} photos to {2}	{1} fotos añadidas a «{2}»
+msg	Choose an album first.	Elija primero un álbum.
+msg	Select photos to remove from the album.	Seleccione las fotos que quiere quitar del álbum.
+msg	Some photos could not be removed from the album.	No se pudieron quitar algunas fotos del álbum.
+msg	Removed 1 photo from {1}	1 foto quitada de «{1}»
+msg	Removed {1} photos from {2}	{1} fotos quitadas de «{2}»
+# The confirmations (main.c).
+msg	Delete	Eliminar
+msg	Cancel	Cancelar
+msg	Delete media?	¿Eliminar los medios?
+msg	Permanently delete this item from the library? The original import source is kept.	¿Eliminar definitivamente este elemento de la biblioteca? El original importado se conserva.
+msg	Delete {1} items?	¿Eliminar {1} elementos?
+msg	Permanently delete these items from the library? The original import sources are kept.	¿Eliminar definitivamente estos elementos de la biblioteca? Los originales importados se conservan.
+msg	Delete the album "{1}"?	¿Eliminar el álbum «{1}»?
+msg	The photos stay in the library.	Las fotos permanecen en la biblioteca.
+# The window (view.c).
+msg	Photos	Fotos
+msg	Albums	Álbumes
+msg	Timeline	Cronología
+msg	Favorites	Favoritos
+plural	{1} photo	{1} photos	{1} foto	{1} fotos
+msg	{1} of {2} selected	{1} de {2} seleccionadas
+msg	Import	Importar
+msg	Done	Hecho
+msg	No photos yet. Drop photos or folders here, or press Import to choose a folder.	Todavía no hay fotos. Suelte fotos o carpetas aquí, o pulse Importar para elegir una carpeta.
+msg	No favorites yet. Select a photo and press F to add it.	Todavía no hay favoritos. Seleccione una foto y pulse F para añadirla.
+msg	No photos in this album yet. Select a photo in Timeline and press A to add it.	Todavía no hay fotos en este álbum. Seleccione una foto en Cronología y pulse A para añadirla.
+msg	Import My Pictures Folder	Importar la carpeta Pictures
+msg	This photo cannot be shown.	Esta foto no se puede mostrar.
+msg	Back	Atrás
+msg	Unfavorite	Quitar de favoritos
+msg	Stop	Detener
+msg	{1} of {2}	{1} de {2}
+msg	Add to Album	Añadir a un álbum
+msg	Add {1} Photos to Album	Añadir {1} fotos a un álbum
+msg	New Album	Álbum nuevo
+msg	New album name	Nombre del álbum nuevo
+msg	Create	Crear
+msg	Rename Album	Cambiar nombre del álbum
+msg	Rename	Renombrar
+msg	Album name	Nombre del álbum
+# The months: heading of the grid (month and year).
+msg	January	Enero
+msg	February	Febrero
+msg	March	Marzo
+msg	April	Abril
+msg	May	Mayo
+msg	June	Junio
+msg	July	Julio
+msg	August	Agosto
+msg	September	Septiembre
+msg	October	Octubre
+msg	November	Noviembre
+msg	December	Diciembre
+# The month as part of a date.
+ctx	day	January	enero
+ctx	day	February	febrero
+ctx	day	March	marzo
+ctx	day	April	abril
+ctx	day	May	mayo
+ctx	day	June	junio
+ctx	day	July	julio
+ctx	day	August	agosto
+ctx	day	September	septiembre
+ctx	day	October	octubre
+ctx	day	November	noviembre
+ctx	day	December	diciembre
+# Dates: {1} month name, {2} year; {1} month name, {2} day, {3} year.
+ctx	date	{1} {2}	{1} {2}
+ctx	date	{1} {2}, {3}	{2} de {1} de {3}

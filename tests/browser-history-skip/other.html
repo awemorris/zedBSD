@@ -1,0 +1,5 @@
+<!DOCTYPE html><script>
+// A frame of another origin, which tells its parent the number its address has as it is loaded or shown.
+if (location.search=="?top") top.location="http://127.0.0.1:"+location.port+"/last.html";
+document.write(location.search.slice(1)); onload=()=>parent.postMessage(location.search.slice(1),"*");
+</script>

@@ -219,6 +219,7 @@ struct pn_panes {
 int pn_init(struct pn_panes *panes, const struct pn_spec *specs, unsigned count, int main_least, uint32_t id);
 void pn_layout(struct pn_panes *panes, int width, int gap, const int *normal, unsigned shown);
 int pn_width(const struct pn_panes *panes, unsigned index);
+unsigned pn_cursor(const struct pn_panes *panes);
 void pn_handle(struct pn_panes *panes, struct kl_ui *ui, const struct kl_style *style, unsigned index, const struct kl_rect *between);
 void pn_over(struct pn_panes *panes, const struct kl_style *style);
 unsigned pn_input(struct pn_panes *panes, struct kl_ui *ui, const struct kl_window_event *event, unsigned scale);

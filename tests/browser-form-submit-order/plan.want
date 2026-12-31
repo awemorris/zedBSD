@@ -1,0 +1,31 @@
+TT submit in parse: a.html? | +0
+TT submit in load: inner.html?how=submit&when=load > a.html? | +0
+TT submit in pageshow: inner.html?how=submit&when=pageshow > a.html? | +0
+TT submit in later: inner.html?how=submit&when=later > a.html? | +1
+TT requestSubmit in parse: a.html? | +0
+TT requestSubmit in load: inner.html?how=requestSubmit&when=load > a.html? | +0
+TT requestSubmit in pageshow: inner.html?how=requestSubmit&when=pageshow > a.html? | +0
+TT requestSubmit in later: inner.html?how=requestSubmit&when=later > a.html? | +1
+TT click in parse: a.html? | +0
+TT click in load: inner.html?how=click&when=load > a.html? | +0
+TT click in pageshow: inner.html?how=click&when=pageshow > a.html? | +0
+TT click in later: inner.html?how=click&when=later > a.html? | +1
+TT location in parse: a.html | +0
+TT location in load: inner.html?how=location&when=load > a.html | +0
+TT location in pageshow: inner.html?how=location&when=pageshow > a.html | +0
+TT location in later: inner.html?how=location&when=later > a.html | +1
+TT submit, then location: about:blank > b.html | +0
+TT location, then submit: about:blank > a.html? | +0
+TT submit, then src: about:blank > b.html | +0
+TT submit, then a fragment: b.html > a.html? | +2
+TT two submits: about:blank > b.html? | +0
+TT two forms: about:blank > b.html? | +0
+TT one form, two frames: about:blank > a.html? | +0
+TT submit in a click, then the button to another frame: about:blank | +0
+TT submit, then the frame goes: about:blank > about:blank | +0
+TT submit, then the form goes: about:blank > a.html? | +0
+TT submit, then an entry changes: about:blank > a.html?n=1 | +0
+TT formdata takes the form away: about:blank | +0
+TT submit takes the form away: about:blank | +0
+TT event: true true true
+TT done: 1

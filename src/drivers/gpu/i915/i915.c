@@ -216,7 +216,7 @@ drv_i915_publish(
 	}
 
 	/* Names the backend without claiming any rendering works. */
-	kern_logf("i915: registered native GPU node (storage, native streams, jobs)\n");
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: registered native GPU node (storage, native streams, jobs)\n");
 
 	/* The node is there: the graphical login no longer waits for this device. */
 	drv_i915_device_attach_settled(device);
@@ -316,7 +316,7 @@ i915_attach(
 		return error;
 	}
 
-	kern_logf("i915: device 8086:%04x rev %02x attached\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: device 8086:%04x rev %02x attached\n",
 	    (unsigned)device->product,
 	    (unsigned)device->revision);
 
@@ -438,7 +438,7 @@ i915_suspend(
 		drv_i915_xd9_backlight_suspend(device);
 		device->suspended = 1U;
 		device->suspended_d0 = 1U;
-		kern_logf("i915: suspend: a Gen9 device sleeps in D0 (the display keeps its state; the panel's light and the external displays are off)\n");
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: suspend: a Gen9 device sleeps in D0 (the display keeps its state; the panel's light and the external displays are off)\n");
 		return 0;
 	}
 
@@ -482,7 +482,7 @@ i915_resume(
 		drv_i915_worker_unpark(device);
 		device->suspended = 0U;
 		device->suspended_d0 = 0U;
-		kern_logf("i915: resume: the Gen9 display is back\n");
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resume: the Gen9 display is back\n");
 		return 0;
 	}
 

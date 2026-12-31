@@ -52,9 +52,10 @@
 #define GLASS_PANEL_WORDS		6U
 #define GLASS_PANEL_BYTES		(GLASS_PANEL_WORDS * 4U)
 
-/* How white the glass is, how bright its rim, and how far a card's shadow reaches and how dark it is. */
+/* How white the glass is, how bright its rim (and over a dark window's image: as faint as glass.c draws it on dark glass), and how far a card's shadow reaches and how dark it is. */
 #define GLASS_WHITE			0.34f
 #define GLASS_RIM			0.70f
+#define GLASS_DARK_RIM			0.245f
 #define GLASS_SHADOW_SOFT		16.0f
 #define GLASS_SHADOW_DROP		6.0f
 #define GLASS_SHADOW_ALPHA		0.16f
@@ -63,7 +64,7 @@ static int panels_create(struct kwl_object *manager, const unsigned char *bytes,
 static int panels_set(struct kwl_object *glass, struct kwl_object *surface, const unsigned char *bytes, size_t size);
 static int panels_check(const struct kwl_panel *panel);
 static void panels_shadow(struct kwl_server *server, struct kwl_list *command, const struct kwl_panel *panel, const float *place, float opacity, const float (*holes)[4], unsigned hole_count);
-static void panels_glass(struct kwl_server *server, struct kwl_list *command, const struct kwl_panel *panel, const float *place, float opacity, unsigned light);
+static void panels_glass(struct kwl_server *server, struct kwl_list *command, const struct kwl_panel *panel, const float *place, float opacity, unsigned light, float edge);
 static void panels_gaps(struct kwl_server *server, struct kwl_list *command, const struct kwl_panels *panels, const float *place, float opacity, unsigned light, const float (*holes)[4], unsigned hole_count);
 static uint32_t panels_word(const unsigned char *bytes, size_t offset);
 
@@ -324,6 +325,7 @@ kwl_panels_draw(
 	unsigned hole_count;
 	unsigned index;
 	unsigned light;
+	float edge;
 
 	/* A surface without panels has no glass. */
 	panels = surface->panels;
@@ -351,10 +353,84 @@ kwl_panels_draw(
 
 	/*
 	 * The glass of each panel: in the dark appearance dark, unless the
-	 * client does not know the appearance and draws light (ws089-p017).
+	 * client does not know the appearance and draws light.  A window's dark
+	 * glass gets its edge over its image (kwl_panels_rims), not here.
 	 */
+	edge = GLASS_RIM;
+	if (server->dark != 0 && light == 0U && shadows != 0U)
+		edge = 0.0f;
 	for (index = 0; index < panels->count; index++)
-		panels_glass(server, command, &panels->current[index], place, opacity, light);
+		panels_glass(server, command, &panels->current[index], place, opacity, light, edge);
+}
+
+/*
+ * Draws the edges of a window's panels over its image in the dark
+ * appearance (place and opacity as kwl_panels_draw's).  An application may
+ * draw an opaque ground over the whole of a panel; the glass's own edge
+ * would be under it, and a dark window over another dark one could not be
+ * told from it.
+ */
+void
+kwl_panels_rims(
+	struct kwl_server *server,
+	struct kwl_list *command,
+	const struct kwl_object *surface,
+	const float *place,
+	float opacity)
+{
+	const struct kwl_panel *panel;
+	float box[4];
+	unsigned index;
+
+	/* Light glass, and that of a client that does not know the appearance, has its edge already. */
+	if (server->dark == 0 || surface->panels == NULL || surface->client->theme_bound == 0U)
+		return;
+
+	/* Each panel's place on the output, and its line. */
+	for (index = 0; index < surface->panels->count; index++) {
+		panel = &surface->panels->current[index];
+		box[0] = place[0] + (float)panel->x * place[2];
+		box[1] = place[1] + (float)panel->y * place[3];
+		box[2] = (float)panel->width * place[2];
+		box[3] = (float)panel->height * place[3];
+		kwl_panels_rim(server, command, box, (float)panel->radius * place[2], 0.0f, opacity);
+	}
+}
+
+/*
+ * Draws the faint white line of dark glass's edge along the inside of a box
+ * on the output (left, top, width and height).  With a raise (a sheet's
+ * body) its rounding reaches that far above the box and the top has no line.
+ */
+void
+kwl_panels_rim(
+	struct kwl_server *server,
+	struct kwl_list *command,
+	const float *box,
+	float radius,
+	float raise,
+	float opacity)
+{
+	struct glass_shape shape;
+
+	/* Half a pixel in from the box, where the glass's own edge lies. */
+	glass_shape_init(&shape, box[0], box[1], box[2], box[3]);
+	shape.box[0] += 0.5f;
+	shape.box[1] += 0.5f - raise;
+	shape.box[2] -= 1.0f;
+	shape.box[3] -= 1.0f - raise;
+	shape.mode = MODE_RING;
+	shape.radius = radius > 0.5f ? radius - 0.5f : 0.0f;
+	shape.soft = 1.0f;
+
+	/* White, as given: the dark appearance would turn it. */
+	shape.color[0] = 1.0f;
+	shape.color[1] = 1.0f;
+	shape.color[2] = 1.0f;
+	shape.color[3] = GLASS_DARK_RIM;
+	shape.light = 1U;
+	shape.opacity = opacity;
+	glass_shape_draw(server, command, &shape);
 }
 
 /* Gives a surface its kl_glass_v1 (one per surface) and the record of its panels. */
@@ -531,7 +607,8 @@ panels_glass(
 	const struct kwl_panel *panel,
 	const float *place,
 	float opacity,
-	unsigned light)
+	unsigned light,
+	float edge)
 {
 	struct glass_shape shape;
 	float x;
@@ -558,7 +635,7 @@ panels_glass(
 	shape.color[3] = GLASS_WHITE;
 	if (server->panels_opaque != 0U)
 		shape.color[3] = 1.0f;
-	shape.edge = GLASS_RIM;
+	shape.edge = edge;
 	shape.opacity = opacity;
 	shape.light = light;
 	glass_shape_draw(server, command, &shape);

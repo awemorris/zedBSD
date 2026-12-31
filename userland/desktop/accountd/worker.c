@@ -10,9 +10,10 @@
  *
  * Each worker runs in its own short-lived process with only its job socket
  * open, reads one job frame from the store, executes that single network
- * operation (token refresh via ACP_OP_JOB_REFRESH or Apple IMAP password
- * verification via ACP_OP_JOB_PASSWORD), replies with one ACP_OP_JOB_RESULT
- * frame and exits.  All secret-bearing buffers are wiped before returning.
+ * operation (token refresh via ACP_OP_JOB_REFRESH, Apple IMAP password
+ * verification via ACP_OP_JOB_PASSWORD or a sign-in via ACP_OP_JOB_SIGN_IN,
+ * see signin.h), replies with one ACP_OP_JOB_RESULT frame and exits.  All
+ * secret-bearing buffers are wiped before returning.
  */
 
 #include "worker.h"
@@ -20,6 +21,7 @@
 #include "oauth.h"
 #include "protocol.h"
 #include "provider.h"
+#include "signin.h"
 #include "userland/base/libpasskey/crypto.h"
 
 #include <errno.h>
@@ -33,9 +35,7 @@
 #include <keiland/keiland_online_account.h>
 
 static int read_all(int job, unsigned char *bytes, size_t length);
-static int send_all(int job, const unsigned char *bytes, size_t length);
 static int read_job_frame(int job, unsigned char *buffer, struct acp_header *header);
-static int find_item(const void *body, size_t length, uint16_t tag, struct acp_item *item);
 static int run_refresh_job(int job, uint32_t request, const void *body, size_t length);
 static int run_password_job(int job, uint32_t request, const void *body, size_t length);
 static int send_simple_result(int job, uint32_t request, uint32_t result);
@@ -75,8 +75,10 @@ ac_worker_run(
 		status = run_refresh_job(job, header.request, frame + ACP_HEADER_SIZE, header.length - ACP_HEADER_SIZE);
 	} else if (header.op == ACP_OP_JOB_PASSWORD) {
 		status = run_password_job(job, header.request, frame + ACP_HEADER_SIZE, header.length - ACP_HEADER_SIZE);
+	} else if (header.op == ACP_OP_JOB_SIGN_IN) {
+		status = ac_sign_in_run(job, header.request, frame + ACP_HEADER_SIZE, header.length - ACP_HEADER_SIZE);
 	} else {
-		/* Sign-in and unknown jobs are not implemented yet. */
+		/* An operation the worker does not know. */
 		status = send_simple_result(job, header.request, KL_ONLINE_FAILED);
 	}
 
@@ -89,6 +91,58 @@ ac_worker_run(
 		return 1;
 
 	/* Succeeded: the store has the job's result. */
+	return 0;
+}
+
+/*
+ * Finds one item of a checked job's body: 1 with item, 0 when it is absent.
+ */
+int
+ac_worker_item(
+	const void *body,
+	size_t length,
+	uint16_t tag,
+	struct acp_item *item)
+{
+	struct acp_reader reader;
+	int found;
+
+	/* Walks the items. */
+	acp_read(&reader, body, length);
+	for (;;) {
+		found = acp_next(&reader, item);
+		if (found != 1)
+			return 0;
+		if (item->tag == tag)
+			return 1;
+	}
+}
+
+/*
+ * Sends a whole frame to the store: 0 or errno.
+ */
+int
+ac_worker_send(
+	int job,
+	const unsigned char *bytes,
+	size_t length)
+{
+	size_t done;
+	ssize_t sent;
+
+	/* As much as the socket takes each time. */
+	done = 0U;
+	while (done < length) {
+		sent = send(job, bytes + done, length - done, MSG_NOSIGNAL);
+		if (sent < 0) {
+			if (errno == EINTR)
+				continue;
+			return errno;
+		}
+		done += (size_t)sent;
+	}
+
+	/* Succeeded: the whole frame is sent. */
 	return 0;
 }
 
@@ -117,32 +171,6 @@ read_all(
 	}
 
 	/* Succeeded: all bytes read. */
-	return 0;
-}
-
-/* Sends a whole frame over the job's socket. */
-static int
-send_all(
-	int job,
-	const unsigned char *bytes,
-	size_t length)
-{
-	size_t done;
-	ssize_t sent;
-
-	/* As much as the socket takes each time. */
-	done = 0U;
-	while (done < length) {
-		sent = send(job, bytes + done, length - done, MSG_NOSIGNAL);
-		if (sent < 0) {
-			if (errno == EINTR)
-				continue;
-			return errno;
-		}
-		done += (size_t)sent;
-	}
-
-	/* Succeeded. */
 	return 0;
 }
 
@@ -177,28 +205,6 @@ read_job_frame(
 
 	/* Succeeded: valid job frame received. */
 	return 0;
-}
-
-/* Finds one TLV item by tag in a validated frame body; 1 found, 0 absent. */
-static int
-find_item(
-	const void *body,
-	size_t length,
-	uint16_t tag,
-	struct acp_item *item)
-{
-	struct acp_reader reader;
-	int found;
-
-	/* Walks the TLV items. */
-	acp_read(&reader, body, length);
-	for (;;) {
-		found = acp_next(&reader, item);
-		if (found != 1)
-			return 0;
-		if (item->tag == tag)
-			return 1;
-	}
 }
 
 /* Runs one ACP_OP_JOB_REFRESH job and sends ACP_OP_JOB_RESULT back to the store. */
@@ -250,19 +256,19 @@ run_refresh_job(
 	memset(scopes, 0, sizeof(scopes));
 
 	/* Decodes the required SERVICE, REFRESH and SCOPES items from the validated job body. */
-	found = find_item(body, length, ACP_TAG_SERVICE, &item);
+	found = ac_worker_item(body, length, ACP_TAG_SERVICE, &item);
 	error = EPROTO;
 	if (found != 0)
 		error = acp_u32(&item, &service);
 	if (error == 0) {
-		found = find_item(body, length, ACP_TAG_REFRESH, &item);
+		found = ac_worker_item(body, length, ACP_TAG_REFRESH, &item);
 		if (found == 0)
 			error = EPROTO;
 		else
 			error = acp_text(&item, refresh_token, ACP_REFRESH_MAX + 1U);
 	}
 	if (error == 0) {
-		found = find_item(body, length, ACP_TAG_SCOPES, &item);
+		found = ac_worker_item(body, length, ACP_TAG_SCOPES, &item);
 		if (found == 0)
 			error = EPROTO;
 		else
@@ -363,7 +369,7 @@ run_password_job(
 	memset(user, 0, sizeof(user));
 
 	/* Decodes the required ADDRESS item from the validated job body. */
-	found = find_item(body, length, ACP_TAG_ADDRESS, &item);
+	found = ac_worker_item(body, length, ACP_TAG_ADDRESS, &item);
 	error = EPROTO;
 	if (found != 0)
 		error = acp_text(&item, address, sizeof(address));
@@ -373,7 +379,7 @@ run_password_job(
 	}
 
 	/* Decodes raw SECRET bytes and rejects embedded NUL locally as BAD_PASSWORD. */
-	found = find_item(body, length, ACP_TAG_SECRET, &item);
+	found = ac_worker_item(body, length, ACP_TAG_SECRET, &item);
 	if (found == 0 || item.length == 0U || item.length > ACP_NAMED_SECRET_MAX) {
 		send_error = send_simple_result(job, request, KL_ONLINE_BAD_PASSWORD);
 		goto cleanup;
@@ -439,7 +445,7 @@ send_simple_result(
 		return ENOSPC;
 
 	/* Delivers the frame over the job socket. */
-	error = send_all(job, frame, length);
+	error = ac_worker_send(job, frame, length);
 	if (error != 0)
 		return error;
 
@@ -479,7 +485,7 @@ send_refresh_ok(
 	}
 
 	/* Delivers the result and wipes the frame buffer immediately. */
-	error = send_all(job, frame, length);
+	error = ac_worker_send(job, frame, length);
 	pk_crypto_wipe(frame, ACP_FRAME_MAX);
 	free(frame);
 	if (error != 0)
@@ -525,7 +531,7 @@ send_refresh_failure(
 	}
 
 	/* Delivers the result and wipes the frame buffer. */
-	error = send_all(job, frame, length);
+	error = ac_worker_send(job, frame, length);
 	pk_crypto_wipe(frame, ACP_FRAME_MAX);
 	free(frame);
 	if (error != 0)
@@ -566,7 +572,7 @@ send_password_ok(
 	}
 
 	/* Delivers the result and wipes the frame buffer immediately. */
-	error = send_all(job, frame, length);
+	error = ac_worker_send(job, frame, length);
 	pk_crypto_wipe(frame, ACP_FRAME_MAX);
 	free(frame);
 	if (error != 0)
@@ -598,7 +604,7 @@ send_password_failure(
 		return ENOSPC;
 
 	/* Delivers the frame over the job socket. */
-	error = send_all(job, frame, length);
+	error = ac_worker_send(job, frame, length);
 	if (error != 0)
 		return error;
 

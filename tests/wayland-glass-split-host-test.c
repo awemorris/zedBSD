@@ -34,9 +34,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The size of the picture the shapes are drawn into. */
+/* The size of the picture the shapes are drawn into (wayland-glass-gaps-host-test.c, which includes this file, has its own). */
+#if !defined(TEST_WIDTH)
 #define TEST_WIDTH	512U
 #define TEST_HEIGHT	400U
+#endif
 
 /* The side of the picture under the shapes and of the one they show. */
 #define TEST_SIDE	64U
@@ -113,6 +115,7 @@ static uint32_t memory_type(uint32_t bits, VkMemoryPropertyFlags wanted);
 static void buffer_create(struct test_buffer *buffer, VkDeviceSize size, VkBufferUsageFlags usage);
 static void image_create(struct test_image *image, uint32_t width, uint32_t height, VkImageUsageFlags usage);
 static void image_fill(struct test_image *image, unsigned seed, int see_through);
+static void image_upload(struct test_image *image, uint32_t width, uint32_t height, const uint8_t *texels);
 static void image_set(struct test_image *image);
 static void open_device(void);
 static void open_pass(void);
@@ -632,9 +635,7 @@ image_fill(
 	unsigned seed,
 	int see_through)
 {
-	struct test_buffer staging;
-	VkImageMemoryBarrier barrier;
-	VkBufferImageCopy copy;
+	static uint8_t texels[TEST_SIDE * TEST_SIDE * 4U];
 	uint8_t *texel;
 	double alpha;
 	double value;
@@ -643,10 +644,9 @@ image_fill(
 	unsigned channel;
 
 	/* The texels: waves across and down, one phase for each channel. */
-	buffer_create(&staging, (VkDeviceSize)TEST_SIDE * TEST_SIDE * 4U, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
 	for (y = 0U; y < TEST_SIDE; y++) {
 		for (x = 0U; x < TEST_SIDE; x++) {
-			texel = (uint8_t *)staging.bytes + ((size_t)y * TEST_SIDE + x) * 4U;
+			texel = texels + ((size_t)y * TEST_SIDE + x) * 4U;
 			alpha = 1.0;
 			if (see_through)
 				alpha = 0.5 + 0.4 * sin(0.13 * x + 0.21 * y);
@@ -657,6 +657,26 @@ image_fill(
 			texel[3] = (uint8_t)(alpha * 255.0 + 0.5);
 		}
 	}
+
+	/* Into the image, which is then sampled. */
+	image_upload(image, TEST_SIDE, TEST_SIDE, texels);
+}
+
+/* Copies texels (four bytes each, premultiplied) into a sampled image of a size; it may be done again. */
+static void
+image_upload(
+	struct test_image *image,
+	uint32_t width,
+	uint32_t height,
+	const uint8_t *texels)
+{
+	struct test_buffer staging;
+	VkImageMemoryBarrier barrier;
+	VkBufferImageCopy copy;
+
+	/* The texels where the device copies them from. */
+	buffer_create(&staging, (VkDeviceSize)width * height * 4U, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+	memcpy(staging.bytes, texels, (size_t)width * height * 4U);
 
 	/* Copied into the image, which is then sampled. */
 	command_begin();
@@ -675,8 +695,8 @@ image_fill(
 	memset(&copy, 0, sizeof(copy));
 	copy.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 	copy.imageSubresource.layerCount = 1U;
-	copy.imageExtent.width = TEST_SIDE;
-	copy.imageExtent.height = TEST_SIDE;
+	copy.imageExtent.width = width;
+	copy.imageExtent.height = height;
 	copy.imageExtent.depth = 1U;
 	vkCmdCopyBufferToImage(vulkan.command, staging.buffer, image->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1U, &copy);
 	barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;

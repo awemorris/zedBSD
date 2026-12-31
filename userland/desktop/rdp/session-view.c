@@ -78,6 +78,7 @@ static enum session_action view_content(struct session_view *view, struct view_l
 static enum session_action view_sign_in(struct session_view *view, struct view_layout *layout);
 static void view_certificate(struct session_view *view, struct view_layout *layout);
 static void view_ended(struct session_view *view, struct view_layout *layout);
+static const char *view_closed_words(uint32_t error_info);
 static void view_buttons_of(const struct session_view *view, struct view_buttons *buttons);
 static enum session_action view_buttons_draw(struct view_layout *layout, const struct view_buttons *buttons);
 static void view_title(struct view_layout *layout, const char *string, kl_color color);
@@ -100,6 +101,7 @@ session_view_show(
 {
 	uint32_t focus;
 
+	/* The card, and when it came up. */
 	view->card = card;
 	view->shown_us = now_us;
 
@@ -117,6 +119,8 @@ session_view_show(
 		    view->user.length == 0U)
 			focus = VIEW_ID_USER;
 	}
+
+	/* The keyboard goes there. */
 	kl_ui_set_focus(ui, focus, 0U);
 }
 
@@ -145,6 +149,8 @@ session_view_draw(
 	card_width = VIEW_CARD_WIDTH;
 	if (card_width > width - 2 * VIEW_CARD_MARGIN)
 		card_width = width - 2 * VIEW_CARD_MARGIN;
+
+	/* No narrower than a button and the padding. */
 	if (card_width < 2 * VIEW_CARD_PADDING + VIEW_BUTTON_MIN)
 		card_width = 2 * VIEW_CARD_PADDING + VIEW_BUTTON_MIN;
 
@@ -164,6 +170,8 @@ session_view_draw(
 	top = (height - card_height) / 2;
 	if (top < VIEW_CARD_MARGIN)
 		top = VIEW_CARD_MARGIN;
+
+	/* The card's place, which the window asks for. */
 	view->panel.x = left;
 	view->panel.y = top;
 	view->panel.width = card_width;
@@ -207,8 +215,12 @@ session_view_key(
 	/* A held key and a key pressed as the card came up choose nothing. */
 	if (repeated || now_us - view->shown_us < SESSION_VIEW_GUARD_US)
 		return SESSION_ACTION_NONE;
+
+	/* Esc closes. */
 	if (key == KL_KEY_ESC)
 		return SESSION_ACTION_CLOSE;
+
+	/* Of the other keys only Enter chooses. */
 	if (key != KL_KEY_ENTER && key != KL_KEY_KPENTER)
 		return SESSION_ACTION_NONE;
 
@@ -218,6 +230,8 @@ session_view_key(
 
 	/* Every other card's Enter takes the default button, whatever has the keyboard. */
 	view_buttons_of(view, &buttons);
+
+	/* Succeeded: the default button's choice. */
 	return buttons.right_action;
 }
 
@@ -235,17 +249,30 @@ session_view_holds(
 	/* Nothing while the card is new. */
 	if (now_us - view->shown_us < SESSION_VIEW_GUARD_US)
 		return 1;
+
+	/* Esc is the view's. */
 	if (key == KL_KEY_ESC)
 		return 1;
 
 	/* Enter is the view's, but on the sign-in card a fresh one goes to the field. */
-	if (key == KL_KEY_ENTER || key == KL_KEY_KPENTER)
-		return repeated || view->card != SESSION_CARD_SIGN_IN;
+	if (key == KL_KEY_ENTER || key == KL_KEY_KPENTER) {
+		/* A held Enter chooses nothing. */
+		if (repeated)
+			return 1;
+
+		/* No other card has a field to take it. */
+		if (view->card != SESSION_CARD_SIGN_IN)
+			return 1;
+
+		/* A fresh Enter on the sign-in card is the field's. */
+		return 0;
+	}
 
 	/* A held Space would press a button again and again. */
 	if (key == KL_KEY_SPACE && repeated && view->card != SESSION_CARD_SIGN_IN)
 		return 1;
 
+	/* Succeeded: the widgets take the key. */
 	return 0;
 }
 
@@ -268,18 +295,17 @@ view_content(
 	struct view_buttons buttons;
 	enum session_action field_action;
 	enum session_action button_action;
+	char title[VIEW_TEXT];
 
+	/* Only a field gives an action before the buttons. */
 	field_action = SESSION_ACTION_NONE;
 
 	/* The part above the buttons. */
 	switch (view->card) {
-	case SESSION_CARD_CONNECTING: {
-		char title[VIEW_TEXT];
-
+	case SESSION_CARD_CONNECTING:
 		(void)kl_tr_format(title, sizeof(title), kl_tr("Connecting to {1}..."), view->target->host_name, (const char *)NULL);
 		view_title(layout, title, layout->style->theme->text);
 		break;
-	}
 	case SESSION_CARD_SIGN_IN:
 		field_action = view_sign_in(view, layout);
 		break;
@@ -316,6 +342,7 @@ view_sign_in(
 	unsigned changes;
 	enum session_action action;
 
+	/* The computer signed in to; nothing is chosen yet. */
 	target = view->target;
 	action = SESSION_ACTION_NONE;
 
@@ -334,6 +361,8 @@ view_sign_in(
 			(void)snprintf(who, sizeof(who), "%s\\%s@%s", target->domain, target->user, target->host_name);
 		else
 			(void)snprintf(who, sizeof(who), "%s@%s", target->user, target->host_name);
+
+		/* The line under the title. */
 		view_wrapped(layout, who, layout->style->theme->text_body, 0, layout->style->theme->text_secondary);
 		layout->y += VIEW_GAP;
 	} else {
@@ -346,6 +375,8 @@ view_sign_in(
 			if ((changes & KL_FIELD_SUBMITTED) != 0U)
 				action = SESSION_ACTION_RETRY;
 		}
+
+		/* The field's room, drawn or not. */
 		layout->y += VIEW_FIELD_HEIGHT + VIEW_GAP;
 	}
 
@@ -360,8 +391,11 @@ view_sign_in(
 		if ((changes & KL_FIELD_SUBMITTED) != 0U)
 			action = SESSION_ACTION_RETRY;
 	}
+
+	/* The password field's room. */
 	layout->y += VIEW_FIELD_HEIGHT + VIEW_GAP;
 
+	/* Succeeded: whether Enter in a field asked to connect. */
 	return action;
 }
 
@@ -378,6 +412,7 @@ view_certificate(
 	char groups[96];
 	char tail[32];
 
+	/* The colours of the theme. */
 	theme = layout->style->theme;
 
 	/* A server seen for the first time: its whole fingerprint in two lines. */
@@ -408,6 +443,37 @@ view_certificate(
 	view_note(layout, kl_tr("Your password has not been sent."));
 }
 
+/*
+ * The words for the number a server gave when it ended the session (Set Error
+ * Info, MS-RDPBCGR 2.2.5.1.1), or NULL for a number with none of its own.
+ */
+static const char *
+view_closed_words(
+	uint32_t error_info)
+{
+	/* The numbers that have words of their own. */
+	switch (error_info) {
+	case 0x00000001U:	/* Disconnected by an administrator. */
+	case 0x00000002U:	/* Logged off by an administrator. */
+	case 0x0000000BU:	/* Disconnected by the user's request. */
+	case 0x0000000CU:	/* Logged off by the user. */
+		return "You were signed out of {1}.";
+	case 0x00000003U:	/* The idle time limit. */
+	case 0x00000004U:	/* The logon time limit. */
+		return "{1} ended the session because of its time limit.";
+	case 0x00000005U:	/* Another connection took the session. */
+		return "Someone else connected to {1}, so this connection ended.";
+	case 0x00000019U:	/* The server is shutting down. */
+	case 0x0000001AU:	/* The server is restarting. */
+		return "{1} is shutting down or restarting.";
+	default:
+		break;
+	}
+
+	/* The number has no words of its own. */
+	return NULL;
+}
+
 /* The card of a session that could not start or ended, with the reason in words. */
 static void
 view_ended(
@@ -422,6 +488,7 @@ view_ended(
 	char code[32];
 	int show_code;
 
+	/* The computer's name and port; most cards are of a connection not made. */
 	host = view->target->host_name;
 	(void)snprintf(port, sizeof(port), "%u", (unsigned)view->target->port);
 	title = "Could not connect";
@@ -459,6 +526,7 @@ view_ended(
 		pattern = "{1} does not offer a secure connection, so nothing was sent to it.";
 		break;
 	case RDP_END_ACCOUNT:
+		/* The NTSTATUS says what is wrong with the account. */
 		switch (view->end.error_info) {
 		case 0xC0000071U:
 		case 0xC0000224U:
@@ -482,6 +550,7 @@ view_ended(
 			show_code = 1;
 			break;
 		}
+
 		break;
 	case RDP_END_DENIED:
 		pattern = "This account is not allowed to use Remote Desktop on {1}.";
@@ -494,6 +563,7 @@ view_ended(
 			pattern = "The connection to {1} may have been tampered with. Your password was sent. If you did not expect this, change it.";
 		else
 			pattern = "The connection to {1} may have been tampered with. Your password was not sent.";
+
 		break;
 	case RDP_END_LICENSE:
 		pattern = "{1} needs a Remote Desktop license that this program cannot provide.";
@@ -511,13 +581,21 @@ view_ended(
 		pattern = "There is not enough memory.";
 		break;
 	default:
-		pattern = "{1} closed the connection.";
-		show_code = 1;
+		/* The server's own reason for ending, when it gave one known. */
+		pattern = view_closed_words(view->end.error_info);
+		if (pattern == NULL) {
+			pattern = "{1} closed the connection.";
+			show_code = 1;
+		}
+
+		/* A desktop that had arrived did connect. */
 		if (view->connected)
 			title = "The connection has ended";
+
 		break;
 	}
 
+	/* The title, then the reason. */
 	view_title(layout, kl_tr(title), layout->style->theme->text);
 	(void)kl_tr_format(text, sizeof(text), kl_tr(pattern), host, port, (const char *)NULL);
 	view_body(layout, text);
@@ -537,6 +615,8 @@ view_buttons_of(
 	struct view_buttons *buttons)
 {
 	memset(buttons, 0, sizeof(*buttons));
+
+	/* The words and choices of each card. */
 	switch (view->card) {
 	case SESSION_CARD_CONNECTING:
 		buttons->right = "Cancel";
@@ -592,6 +672,7 @@ view_buttons_draw(
 	int stacked;
 	int pressed;
 
+	/* No button is pressed yet. */
 	style = layout->style;
 	action = SESSION_ACTION_NONE;
 	height = style->theme->control_height;
@@ -600,17 +681,25 @@ view_buttons_draw(
 	right_width = kl_button_width(style, kl_tr(buttons->right));
 	if (right_width < VIEW_BUTTON_MIN)
 		right_width = VIEW_BUTTON_MIN;
+
+	/* The left button's, when the card has one. */
 	left_width = 0;
 	if (buttons->left != NULL) {
 		left_width = kl_button_width(style, kl_tr(buttons->left));
 		if (left_width < VIEW_BUTTON_MIN)
 			left_width = VIEW_BUTTON_MIN;
 	}
+
+	/* Side by side unless both do not fit. */
 	stacked = 0;
 	if (buttons->left != NULL && left_width + VIEW_BUTTON_GAP + right_width > layout->width)
 		stacked = 1;
+
+	/* No button is wider than the card. */
 	if (right_width > layout->width)
 		right_width = layout->width;
+
+	/* Nor the left one. */
 	if (left_width > layout->width)
 		left_width = layout->width;
 
@@ -624,11 +713,15 @@ view_buttons_draw(
 		right.y = layout->y + height + VIEW_BUTTON_GAP;
 		layout->y += height + VIEW_BUTTON_GAP;
 	}
+
+	/* The row's height. */
 	layout->y += height;
 	left.width = left_width;
 	left.height = height;
 	right.width = right_width;
 	right.height = height;
+
+	/* The measuring pass draws nothing. */
 	if (!layout->drawing)
 		return SESSION_ACTION_NONE;
 
@@ -639,11 +732,14 @@ view_buttons_draw(
 		if (pressed)
 			action = buttons->left_action;
 	}
+
+	/* The default one, drawn last. */
 	(void)kl_text_fit(style->text, kl_tr(buttons->right), VIEW_BUTTON_TEXT, 1, right.width - VIEW_BUTTON_INSET, right_label, sizeof(right_label));
 	pressed = kl_button(layout->ui, style, VIEW_ID_DEFAULT, &right, right_label, KL_BUTTON_PRIMARY);
 	if (pressed)
 		action = buttons->right_action;
 
+	/* Succeeded: the button pressed, if one was. */
 	return action;
 }
 
@@ -705,6 +801,7 @@ view_block(
 	int height;
 	size_t index;
 
+	/* The theme, and the lines in their order. */
 	theme = layout->style->theme;
 	lines[0] = first;
 	lines[1] = second;
@@ -720,6 +817,8 @@ view_block(
 		if (lines[index] != NULL)
 			view_wrapped(&inner, lines[index], theme->text_body, 0, theme->text);
 	}
+
+	/* The height the lines take, with the padding. */
 	height = inner.y + 2 * VIEW_BLOCK_PADDING - VIEW_LINE_EXTRA;
 
 	/* The ground, then the lines on it. */
@@ -732,6 +831,8 @@ view_block(
 				view_wrapped(&inner, lines[index], theme->text_body, 0, theme->text);
 		}
 	}
+
+	/* The next part starts under the block. */
 	layout->y += height + VIEW_GAP;
 }
 
@@ -750,21 +851,30 @@ view_fingerprint(
 	unsigned digit;
 	char c;
 
+	/* Only the groups that are whole in the fingerprint. */
 	length = strlen(fingerprint);
 	used = 0U;
 	for (group = first; group < first + count && (size_t)(group + 1U) * 4U <= length; group++) {
 		if (used + 7U >= size)
 			break;
+
+		/* Two spaces between groups. */
 		if (group > first) {
 			out[used++] = ' ';
 			out[used++] = ' ';
 		}
+
+		/* The four digits, in capitals. */
 		for (digit = 0U; digit < 4U; digit++) {
 			c = fingerprint[group * 4U + digit];
 			if (c >= 'a' && c <= 'f')
 				c = (char)(c - 'a' + 'A');
+
+			/* The digit, in its capital. */
 			out[used++] = c;
 		}
 	}
+
+	/* The text ends. */
 	out[used] = '\0';
 }

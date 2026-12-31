@@ -14,6 +14,8 @@
 
 #include "probe.h"
 
+#include "layout.h"
+
 #include "userland/base/common/sha256.h"
 #include "userland/base/diskpart/table.h"
 
@@ -38,6 +40,11 @@
 /* The longest selector the kernel keeps for the ESP the loader came from. */
 #define PROBE_SELECTOR_MAX	160U
 
+/* The system files the probe reads, and the most accounts it passes on. */
+#define PROBE_OS_RELEASE	"/etc/os-release"
+#define PROBE_PASSWD		"/etc/passwd"
+#define PROBE_ACCOUNTS_MAX	128U
+
 /* The answers about a FAT's files. */
 enum probe_answer {
 	PROBE_NO = 0,
@@ -59,12 +66,15 @@ static void probe_mark_swaps(struct probe_scan *scan);
 static void probe_mark_firmware(struct probe_scan *scan, int *uefi);
 static struct probe_device *probe_by_name(struct probe_scan *scan, const char *name);
 static void probe_mark_live(struct probe_scan *scan, struct probe_device *device);
+static int probe_device_open(const struct probe_device *disk, int *fd, struct dp_io *io);
 static int probe_device_read(void *context, uint64_t offset, void *data, size_t size);
 static void probe_print_text(FILE *output, const char *text);
 static const char *probe_answer_text(enum probe_answer answer);
 static enum probe_answer probe_file_answer(const char *root, const char *path);
 static void probe_look_into_fat(const struct probe_device *device, struct probe_fat *fat);
 static void probe_report_memory(FILE *output);
+static void probe_report_system(FILE *output);
+static void probe_report_accounts(FILE *output);
 static void probe_report_disk(FILE *output, const struct probe_scan *scan, const struct probe_device *disk);
 
 /*
@@ -196,23 +206,16 @@ probe_table_load(
 	struct dp_table *table)
 {
 	struct dp_io io;
-	char path[KERN_BLOCK_NAME_MAX + 8U];
 	int fd;
 	int error;
 
 	/* The disk, read-only. */
-	snprintf(path, sizeof(path), "/dev/%s", disk->info.name);
-	fd = open(path, O_RDONLY | O_CLOEXEC);
-	if (fd < 0)
-		return errno;
+	error = probe_device_open(disk, &fd, &io);
+	if (error != 0)
+		return error;
 
 	/* The table. */
 	memset(table, 0, sizeof(*table));
-	memset(&io, 0, sizeof(io));
-	io.context = &fd;
-	io.sectors = disk->info.sector_count;
-	io.sector_size = disk->info.sector_size;
-	io.read = probe_device_read;
 	error = dp_load(table, &io);
 	close(fd);
 	table->io.context = NULL;
@@ -220,6 +223,62 @@ probe_table_load(
 		return error;
 
 	/* Succeeded: the table is the caller's to free. */
+	return 0;
+}
+
+/*
+ * Reports whether a disk bears the marks of a GPT (layout.h), which tells a
+ * table that cannot be read from no table.  A disk that cannot be opened
+ * shows none.
+ */
+int
+probe_table_marked(
+	const struct probe_device *disk)
+{
+	struct dp_io io;
+	int marked;
+	int fd;
+	int error;
+
+	/* The disk, read-only. */
+	error = probe_device_open(disk, &fd, &io);
+	if (error != 0)
+		return 0;
+
+	/* Its marks. */
+	marked = layout_gpt_marked(&io);
+	close(fd);
+
+	/* Reports what the sectors showed. */
+	return marked;
+}
+
+/*
+ * Opens a disk read-only for diskpart's codec.  The descriptor is the
+ * caller's to close, and io reads through the int that fd points to.
+ */
+static int
+probe_device_open(
+	const struct probe_device *disk,
+	int *fd,
+	struct dp_io *io)
+{
+	char path[KERN_BLOCK_NAME_MAX + 8U];
+
+	/* The disk, read-only. */
+	snprintf(path, sizeof(path), "/dev/%s", disk->info.name);
+	*fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (*fd < 0)
+		return errno;
+
+	/* The codec's view of it. */
+	memset(io, 0, sizeof(*io));
+	io->context = fd;
+	io->sectors = disk->info.sector_count;
+	io->sector_size = disk->info.sector_size;
+	io->read = probe_device_read;
+
+	/* Succeeded: the disk is open. */
 	return 0;
 }
 
@@ -290,12 +349,14 @@ probe_report(
 		return error;
 	}
 
-	/* The firmware the system started from, and the memory. */
+	/* The firmware the system started from, the memory, the system's name and its accounts. */
 	if (scan->uefi)
 		fprintf(output, "firmware\tuefi\n");
 	else
 		fprintf(output, "firmware\tother\n");
 	probe_report_memory(output);
+	probe_report_system(output);
+	probe_report_accounts(output);
 
 	/* Each disk, with its partitions. */
 	for (i = 0; i < scan->count; i++) {
@@ -697,6 +758,125 @@ probe_report_memory(
 	fprintf(output, "memory\t%llu\n", (unsigned long long)stats.physical_managed_bytes);
 }
 
+/* Writes the running system's NAME from /etc/os-release when present. */
+static void
+probe_report_system(
+	FILE *output)
+{
+	FILE *release;
+	char line[256];
+	char name[256];
+	char *text;
+	char *value;
+	size_t length;
+	int same;
+
+	/* Opens the release file; nothing is written when it cannot be opened. */
+	release = fopen(PROBE_OS_RELEASE, "r");
+	if (release == NULL)
+		return;
+
+	/* Finds the last non-empty NAME= value, with outer quotes removed. */
+	name[0] = '\0';
+	for (;;) {
+		text = fgets(line, sizeof(line), release);
+		if (text == NULL)
+			break;
+		same = strncmp(line, "NAME=", 5U);
+		if (same != 0)
+			continue;
+		value = line + 5;
+		if (*value == '"')
+			value++;
+		length = strcspn(value, "\"\n");
+		value[length] = '\0';
+		if (length > 0U)
+			(void)snprintf(name, sizeof(name), "%s", value);
+	}
+
+	/* Closes the file before writing the record. */
+	(void)fclose(release);
+
+	/* Writes the system name through the control-character filter. */
+	if (name[0] != '\0') {
+		fputs("system\t", output);
+		probe_print_text(output, name);
+		fputc('\n', output);
+	}
+}
+
+/* Writes up to PROBE_ACCOUNTS_MAX valid NAME/UID pairs from /etc/passwd. */
+static void
+probe_report_accounts(
+	FILE *output)
+{
+	FILE *passwd;
+	char line[512];
+	char *text;
+	char *newline;
+	char *colon;
+	char *uid_field;
+	char *end;
+	long uid;
+	unsigned count;
+	int eof;
+	int ch;
+
+	/* Opens the account table; nothing is written when it cannot be opened. */
+	passwd = fopen(PROBE_PASSWD, "r");
+	if (passwd == NULL)
+		return;
+
+	/* Emits each well-formed account name and decimal uid, up to the limit. */
+	count = 0U;
+	while (count < PROBE_ACCOUNTS_MAX) {
+		text = fgets(line, sizeof(line), passwd);
+		if (text == NULL)
+			break;
+
+		/* Drops lines longer than the buffer so their tails are not misparsed. */
+		newline = strchr(line, '\n');
+		eof = feof(passwd);
+		if (newline == NULL && !eof) {
+			do {
+				ch = fgetc(passwd);
+			} while (ch != '\n' && ch != EOF);
+			continue;
+		}
+
+		/* Extracts the non-empty account name before the first colon. */
+		colon = strchr(line, ':');
+		if (colon == NULL || colon == line)
+			continue;
+		*colon = '\0';
+
+		/* Locates the uid field after the password separator. */
+		uid_field = strchr(colon + 1, ':');
+		if (uid_field == NULL)
+			continue;
+		uid_field++;
+		if (uid_field[0] < '0' || uid_field[0] > '9')
+			continue;
+
+		/* Parses a non-negative decimal uid terminated by a field or line boundary. */
+		errno = 0;
+		uid = strtol(uid_field, &end, 10);
+		if (errno != 0 || end == uid_field || uid < 0L)
+			continue;
+		if (*end != ':' && *end != '\n' && *end != '\r' && *end != '\0')
+			continue;
+
+		/* Writes the sanitized name and decimal uid. */
+		fputs("account\t", output);
+		probe_print_text(output, line);
+		fprintf(output, "\t%ld\n", uid);
+		count++;
+	}
+
+	/* Closes the account table. */
+	(void)fclose(passwd);
+}
+
 /* Writes a disk's record, its partitions' and its FATs'. */
 static void
 probe_report_disk(
@@ -717,6 +897,7 @@ probe_report_disk(
 	const char *label_text;
 	unsigned restrictions;
 	unsigned entries;
+	int marked;
 	int esp;
 	int esp_diff;
 	int fs_fat;
@@ -732,13 +913,14 @@ probe_report_disk(
 	if (disk_diff == 0)
 		kind = "nvme";
 
-	/* Its table: GPT, MBR, or none the codec reads. */
+	/* Its table: GPT, MBR, a GPT the codec cannot read, or none. */
 	error = probe_table_load(disk, &table);
-	format = "none";
-	if (error == 0 && table.format == DP_GPT)
-		format = "gpt";
-	else if (error == 0 && table.format == DP_MBR)
-		format = "mbr";
+	marked = 0;
+	if (error != 0)
+		marked = probe_table_marked(disk);
+
+	/* The word the screens read. */
+	format = layout_table_format(&table, error, marked);
 	memset(digest, 0, sizeof(digest));
 	if (error == 0)
 		probe_table_digest(&table, digest);

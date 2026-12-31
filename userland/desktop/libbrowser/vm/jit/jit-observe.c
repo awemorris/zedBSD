@@ -32,6 +32,7 @@
 #include "vm/jit/opt.h"
 #include "vm/bytecode.h"
 #include "vm/internal.h"
+#include "vm/raw.h"
 #include "base/base.h"
 #include "base/os-file.h"
 #include "base/os-system.h"
@@ -183,6 +184,13 @@ vm_jit_observe_name(
 	uint16_t unit;
 	size_t length;
 	size_t index;
+
+	/* A function of WebAssembly's without a name is named by its number. */
+	if ((code->flags & VM_CODE_WASM) != 0U &&
+	    (code->name == NULL || code->name->length == 0U)) {
+		snprintf(name, VM_JIT_OBSERVE_NAME_MAX, "wasm[%" PRIu32 "]", code->lazy_state);
+		return;
+	}
 
 	/* A unit without a name (a script's, or an anonymous function's). */
 	if (code->name == NULL || code->name->length == 0U) {
@@ -380,6 +388,7 @@ jit_observe_text(
 	const char *name)
 {
 	char path[JIT_OBSERVE_PATH_MAX];
+	const char *operation;
 	const char *mark;
 	FILE *file;
 	size_t size;
@@ -408,7 +417,12 @@ jit_observe_text(
 		mark = "";
 		if ((entry & VM_JIT_PC_STEP) != 0U)
 			mark = " step";
-		fprintf(file, "%" PRIu32 " %s %" PRIu32 "%s\n", pc, vm_opcodes[code->words[pc]].name, entry >> VM_JIT_PC_SHIFT, mark);
+		/* The instruction's name, from the table of the kind of unit it is. */
+		if ((code->flags & VM_CODE_WASM) != 0U)
+			operation = vm_raw_ops[code->words[pc] & 0xFFFFU].name;
+		else
+			operation = vm_opcodes[code->words[pc]].name;
+		fprintf(file, "%" PRIu32 " %s %" PRIu32 "%s\n", pc, operation, entry >> VM_JIT_PC_SHIFT, mark);
 	}
 
 	/* What was written is on its way. */

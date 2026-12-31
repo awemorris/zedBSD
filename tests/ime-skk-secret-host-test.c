@@ -16,6 +16,8 @@
 
 #include "skk.h"
 
+#include "userland/desktop/artwork/compose.h"
+
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -53,6 +55,7 @@ static void send_key(struct ime_engine *engine, uint32_t code, uint32_t characte
 static void send_keys(struct ime_engine *engine, const char *keys, struct ime_output *out);
 static bool user_has(const struct ime_engine *engine, const char *reading);
 static bool state_has_bytes(const struct skk_state *state, const char *needle);
+static void case_no_ground(void);
 static void case_secret_choosing_then_plain(void);
 static void case_secret_reading_then_plain(void);
 static void case_secret_register_then_plain(void);
@@ -94,6 +97,9 @@ main(
 	if (!ok)
 		return 1;
 
+	/* What SKK composes stands on no ground. */
+	case_no_ground();
+
 	/* Runs every secret-field learning and wiping scenario. */
 	case_secret_choosing_then_plain();
 	case_secret_reading_then_plain();
@@ -113,6 +119,38 @@ main(
 
 	/* Succeeded: every check passed. */
 	return 0;
+}
+
+/*
+ * Every composed text SKK shows (a consonant, a reading, a candidate) says
+ * its cursor is at the end on no ground; with nothing composed the offsets
+ * are zero.
+ */
+static void
+case_no_ground(void)
+{
+	struct ime_engine engine;
+	struct ime_output out;
+	char user_path[TEST_PATH_MAX];
+	bool ok;
+
+	ok = open_engine(&engine, user_path, sizeof(user_path));
+	check(ok, "no ground: engine");
+	if (!ok)
+		return;
+
+	/* A consonant, then its kana committed. */
+	send_keys(&engine, "k", &out);
+	check(out.preedit_length == 1U && out.cursor_begin == 1 && out.cursor_end == KA_COMPOSE_BARE, "no ground: a consonant");
+	send_keys(&engine, "a", &out);
+	check(out.preedit_length == 0U && out.cursor_begin == 0 && out.cursor_end == 0, "no ground: nothing composed");
+
+	/* A reading, then a candidate. */
+	send_keys(&engine, "Kanji", &out);
+	check(out.preedit_length != 0U && out.cursor_begin == (int32_t)out.preedit_length && out.cursor_end == KA_COMPOSE_BARE, "no ground: a reading");
+	send_keys(&engine, " ", &out);
+	check(out.preedit_length != 0U && out.cursor_end == KA_COMPOSE_BARE, "no ground: a candidate");
+	engine.ops->destroy(&engine);
 }
 
 /*

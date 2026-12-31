@@ -37,8 +37,8 @@
 /* The editor's buttons in the panel, and its "All day" switch. */
 #define TEST_SAVE_X		1226
 #define TEST_CANCEL_X		(TEST_SAVE_X - 78)
-#define TEST_DELETE_X		(TEST_CANCEL_X - 78)
-#define TEST_BUTTON_Y		360
+#define TEST_DELETE_X		(TEST_SAVE_X - 192)
+#define TEST_BUTTON_Y		770
 #define TEST_SWITCH_X		1230
 #define TEST_SWITCH_Y		126
 
@@ -82,7 +82,7 @@ static void test_drop_on(int kind, const struct cal_cell *cell);
 static void test_editor_cancel(void);
 static size_t test_count(void);
 static const struct cal_item *test_item(size_t index);
-static int test_event_on(long index, enum cal_list list, int year, int month, int day);
+static int test_event_on(long index, unsigned list, int year, int month, int day);
 static int test_file_has(const struct cal_item *item, const char *words);
 static int test_file_exists(const struct cal_item *item);
 static void test_item_path(const struct cal_item *item, char *path, size_t size);
@@ -215,11 +215,17 @@ test_frame(void)
 {
 	struct kl_event event;
 	int taken;
+	int turns;
 
-	/* The frame. */
-	kl_ui_begin(test_ui, test_now);
-	cal_view_draw(&test_view, test_ui, &test_style, TEST_WIDTH, TEST_HEIGHT, test_now);
-	(void)kl_ui_end(test_ui, test_now);
+	/* The frame, and one more when what was drawn is old. */
+	for (turns = 0; turns < 3; turns++) {
+		test_view.again = 0;
+		kl_ui_begin(test_ui, test_now);
+		cal_view_draw(&test_view, test_ui, &test_style, TEST_WIDTH, TEST_HEIGHT, test_now);
+		(void)kl_ui_end(test_ui, test_now);
+		if (!test_view.again)
+			break;
+	}
 
 	/* The keys no widget took. */
 	for (;;) {
@@ -433,7 +439,7 @@ test_item(
 static int
 test_event_on(
 	long index,
-	enum cal_list list,
+	unsigned list,
 	int year,
 	int month,
 	int day)

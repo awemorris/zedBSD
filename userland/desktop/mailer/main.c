@@ -33,6 +33,9 @@
  */
 
 #include "mailer.h"
+#include "userland/desktop/mailer/account-read.h"
+#include "userland/desktop/mailer/feed.h"
+#include "userland/desktop/libonline/words.h"
 
 #include "userland/desktop/paths.h"
 
@@ -52,11 +55,28 @@
 #define ML_IDLE_MS		1000
 #define ML_MOVING_MS		10
 
+/* The menu's action that opens the online accounts in Settings (the window's own: the view does not know it). */
+#define ML_ACTION_ONLINE_ACCOUNT	100U
+
+/* How long, with no account by hand, the form waits for the resident's accounts to be listed, in us. */
+#define ML_LOOK_US		1000000ULL
+
+/* How long the end waits for what is being written to be stored. */
+#define ML_QUIT_WAIT_US		(5ULL * 1000000ULL)
+
 /* The most glass panels of a frame. */
 #define ML_PANELS_MAX		4U
 
 /* The key Q, which quits with Ctrl. */
 #define ML_KEY_Q		16U
+
+/* How long after Check Sent Mail its end is waited for. */
+#ifndef ML_CHECK_MS
+#define ML_CHECK_MS		30000
+#endif
+
+/* How long after the start an Outbox never seen is opened, while nothing was pressed. */
+#define ML_STARTUP_US		(5ULL * 1000000ULL)
 
 /* The desktop's setting that lets the browser hear the sign-in codes (ws169-p002). */
 #define ML_CODES_SETTING	"mail.codes.browser"
@@ -65,14 +85,14 @@
 #define ML_PASSWORD_RETRY_FIRST_US	(30ULL * 1000000ULL)
 #define ML_PASSWORD_RETRY_NEXT_US	(5ULL * 60ULL * 1000000ULL)
 
-/* Status shown while one or more accounts have an unreadable saved password. */
-#define ML_PASSWORDS_UNREAD_TEXT	"The saved passwords could not be read. Mail will try again."
-
-/* Status shown while one or more accounts have no saved password. */
-#define ML_PASSWORD_MISSING_TEXT	"The account has no saved password. Enter it in Edit Account."
-
 /* Notice shown when an account's password could not be saved. */
 #define ML_PASSWORD_SAVE_FAILED_TEXT	"The password could not be saved. Mail will ask for it again after it is closed."
+
+/* Notice shown when the settings file could not be written after a change. */
+#define ML_SETTINGS_SAVE_FAILED_TEXT	"The change could not be saved. Mail will go back to the settings before it when it is opened again."
+
+/* Notice shown when an account could not be removed for the settings file; the reason follows. */
+#define ML_REMOVE_FAILED_TEXT		"The account could not be removed. ({1})"
 
 /* Notice shown when removing an account failed to erase its saved password. */
 #define ML_PASSWORD_ERASE_FAILED_TEXT	"The account is removed, but its saved password could not be erased."
@@ -104,6 +124,17 @@ struct ml_window {
 	int dirty;
 
 	/*
+	 * The status line: what the mail's work last said, the accounts (a bit
+	 * each) whose saved password could not be read and those with none as
+	 * the line last knew them, and whether a change of those is still to be
+	 * told (until the work says something new).
+	 */
+	char status[512];
+	unsigned status_unread;
+	unsigned status_missing;
+	int status_told;
+
+	/*
 	 * Only the lit widget changed since the last frame (BUG-226): the next
 	 * frame is drawn within the parts kl_ui_take_frame gives, when nothing
 	 * else changed (dirty draws the whole window).
@@ -132,6 +163,15 @@ struct ml_window {
 	struct kl_settings *settings;
 
 	/*
+	 * The addresses whose saved passwords are to be erased: an address an
+	 * account no longer has, or a removed account's.  Each is kept in this
+	 * run until a save of the settings and the passwords goes through; no
+	 * entry is empty.
+	 */
+	char forget[ML_ACCOUNTS_MAX][ML_TEXT_MAX];
+	size_t forget_count;
+
+	/*
 	 * The certificate the user is asked to trust (ws177-p015): the account
 	 * (-1 for the form's), whether it is the SMTP server's, and its
 	 * fingerprint (empty while nothing is asked); and the last one the
@@ -143,12 +183,74 @@ struct ml_window {
 	char declined[ML_PIN_MAX];
 
 	/*
-	 * Attach... (ws189-p004): the file chooser while it is open, whether it
-	 * answered, and the file chosen (empty when it was cancelled).
+	 * Attach...: the file chooser while it is open, and
+	 * whether it answered (its files are read from it before it goes).
 	 */
 	struct kl_file_chooser *chooser;
 	int chooser_answered;
-	char chosen[ML_PATH_MAX];
+
+	/*
+	 * The accounts the resident keeps: the feed that reads them (NULL
+	 * when it could not start), their ids in order, the folder it was
+	 * last told is shown, the body of the message last chosen (shown again
+	 * after its account is read again), and what the resident last said
+	 * of its work (nothing until said_known).
+	 */
+	struct ml_feed *feed;
+	char (*listed)[33];
+	size_t listed_count;
+	char told_id[33];
+	char told_stream[17];
+	char body_key[MB_KEY_ROOM];
+
+	/* A draft that could not be kept: since the end was last asked, and whether the end was held for one. */
+	int save_failed;
+	int quit_held;
+	struct mr_body body;
+	struct ol_status said;
+	int said_known;
+
+	/*
+	 * With no account by hand: when the form is shown if the resident's
+	 * accounts are not known by then (while view.looking), and whether the
+	 * form shows only for there being no account (it closes when one of
+	 * the resident's comes and nothing was written in it).
+	 */
+	uint64_t look_until;
+	int form_for_none;
+
+	/*
+	 * While the page of a new account shows: the id of the account the
+	 * resident listed that it did not list before ("" for none), shown once
+	 * it was read; and whether the resident has listed its accounts yet.
+	 */
+	char arrived[33];
+	int listed_known;
+
+	/*
+	 * The system's online accounts, for the rows of the page of a new
+	 * account: the connection, made when the page first shows, and whether
+	 * it was tried.
+	 */
+	struct ml_offers_link *offers_link;
+	int offers_tried;
+
+	/*
+	 * The Outbox: the message whose Check Sent Mail is awaited ("" for
+	 * none) and its account, whether the resident's answer came, and when
+	 * the wait ends; the directory of the mail and the messages of the
+	 * Outbox seen; and until when an Outbox never seen is opened at the
+	 * start (0: no more).
+	 */
+	char check_uuid[37];
+	char check_id[33];
+	int check_answered;
+	uint64_t check_until;
+	/* The account whose message moved into Drafts is shown there once its drafts folder is known ("" for none). */
+	char moving_id[33];
+	char online_directory[ML_PATH_MAX];
+	struct ml_seen seen;
+	uint64_t startup_until;
 };
 
 /* The window's menu. */
@@ -172,13 +274,21 @@ static const struct kl_menu_entry ml_menu[] = {
 
 int main(int argc, char **argv);
 static int ml_parse(int argc, char **argv, unsigned *width, unsigned *height, unsigned *timeout);
+static void ml_menu_set(struct ml_window *mailer);
+static void ml_language(struct ml_window *mailer, const char *language);
+static void ml_failed_reason(int error, const char *said, char *reason, size_t size);
 static int ml_loop(struct ml_window *mailer, unsigned timeout);
+static void ml_action(struct ml_window *mailer, unsigned action);
+static int ml_settings_open(struct ml_window *mailer, const char *word);
+static void ml_add_service(struct ml_window *mailer, unsigned service);
 static void ml_input(struct ml_window *mailer, const struct kl_window_event *event);
 static int ml_resize(struct ml_window *mailer);
 static double ml_units(unsigned scale, double pixels);
 static int ml_pixel(int units, unsigned scale);
 static void ml_logical_size(struct ml_window *mailer);
 static void ml_part_pixels(const struct ml_window *mailer, const struct kl_rect *logical, unsigned count, struct kl_rect *pixels);
+static void ml_panes_report(struct ml_window *mailer);
+static void ml_panes_save(struct ml_window *mailer, uint64_t now_us, int all);
 static void ml_draw(struct ml_window *mailer, uint64_t now_us);
 static int ml_wait(const struct ml_window *mailer, uint64_t now_us);
 static void ml_servers_start(struct ml_window *mailer);
@@ -190,15 +300,22 @@ static void ml_request_move(struct ml_window *mailer, long index, enum ml_folder
 static void ml_request_sign_in(struct ml_window *mailer);
 static void ml_refresh_all(struct ml_window *mailer);
 static int ml_retry_passwords(struct ml_window *mailer, int *recovered_accounts);
+static void ml_password_sets(unsigned *unread, unsigned *missing);
 static int ml_any_password_unread(void);
-static int ml_any_password_missing(void);
-static void ml_status_time(struct ml_window *mailer, const char *what);
+static int ml_any_password_ready(void);
+static void ml_status_set(struct ml_window *mailer, const char *text);
+static void ml_status_show(struct ml_window *mailer);
+static void ml_password_text(char *text, size_t size, unsigned set, int first, int unread);
+static void ml_status_time(struct ml_window *mailer);
 static void ml_codes_changed(void *data, const char *key, const char *value, unsigned flags);
 static void ml_sync_begin(struct ml_window *mailer);
 static int ml_sync_ready(void *context);
 static void ml_servers_restart(struct ml_window *mailer);
 static int ml_form_config(struct ml_window *mailer, struct ml_account_config *config);
 static void ml_request_check(struct ml_window *mailer);
+static const char *ml_accounts_keep(struct ml_window *mailer);
+static void ml_forget_add(struct ml_window *mailer, const char *address);
+static void ml_forget_passwords(struct ml_window *mailer);
 static void ml_edited(struct ml_window *mailer, int index);
 static void ml_remove_account(struct ml_window *mailer, int index);
 static void ml_ask_trust(struct ml_window *mailer, const struct ml_result *result);
@@ -213,6 +330,49 @@ static void ml_drop_take(struct ml_window *mailer);
 static const char *ml_attach_type(const char *name);
 static int ml_uri_path(const char *line, size_t length, char *path, size_t size);
 static int ml_hex_digit(char character);
+static void ml_feed_start(struct ml_window *mailer);
+static int ml_feed_ready(void *context);
+static void ml_feed_news(struct ml_window *mailer);
+static void ml_kept_hand(struct ml_window *mailer);
+static void ml_draft_news(struct ml_window *mailer, struct ml_feed_news *news);
+static void ml_draft_back(struct ml_window *mailer, struct ml_kept *kept, int current, uint64_t now);
+static void ml_draft_failed(struct ml_window *mailer, int error);
+static void ml_online_send(struct ml_window *mailer);
+static void ml_sent_news(struct ml_window *mailer, struct ml_feed_news *news);
+static void ml_send_asked(struct ml_window *mailer, const struct ml_request *request);
+static void ml_send_done(struct ml_window *mailer, const struct ml_feed_news *news);
+static void ml_moving_shown(struct ml_window *mailer, const char *id);
+static void ml_moved_news(struct ml_window *mailer, const struct ml_feed_news *news);
+static void ml_check_conclude(struct ml_window *mailer, const struct ml_shown *account);
+static void ml_check_end(struct ml_window *mailer, const char *note);
+static void ml_outbox_shown(struct ml_window *mailer, const char *id);
+static void ml_outbox_drawn(struct ml_window *mailer);
+static const char *ml_online_address(const char *id);
+static void ml_draft_opened(struct ml_window *mailer, struct ml_feed_news *news);
+static int ml_quit_hold(struct ml_window *mailer);
+static void ml_list_news(struct ml_window *mailer, char (*ids)[33], size_t count);
+static void ml_shown_news(struct ml_window *mailer, struct ml_shown *shown);
+static void ml_arrived_find(struct ml_window *mailer, char (*ids)[33], size_t count);
+static void ml_arrived_show(struct ml_window *mailer);
+static void ml_offers_begin(struct ml_window *mailer);
+static void ml_offers_news(struct ml_window *mailer);
+static void ml_body_news(struct ml_window *mailer, const char *key, struct mr_body *body);
+static void ml_body_show(struct ml_window *mailer, const char *key);
+static void ml_body_wanted(struct ml_window *mailer, const struct ml_request *request);
+static void ml_online_change(struct ml_window *mailer, const struct ml_request *request);
+static void ml_online_shown(struct ml_window *mailer, const struct ml_request *request, unsigned change, const char *to);
+static const struct ml_shown *ml_online_of(const char *id);
+static void ml_change_failed(struct ml_window *mailer, int error);
+static void ml_ask_refused(struct ml_window *mailer);
+static void ml_feed_place(struct ml_window *mailer);
+static void ml_show_hand(struct ml_window *mailer);
+static void ml_look_end(struct ml_window *mailer);
+static void ml_form_if_none(struct ml_window *mailer);
+static int ml_form_untouched(const struct ml_view *view);
+static const struct ol_status_account *ml_online_account(const struct ml_window *mailer);
+static void ml_online_status(const struct ml_window *mailer, char *words, size_t size);
+static void ml_online_progress(const struct ol_status_account *account, char *words, size_t size);
+static void ml_thousands(int64_t number, char *text, size_t size);
 
 /*
  * Runs Mail.
@@ -260,9 +420,14 @@ main(
 		return 1;
 	}
 
+	/* The words of the desktop's language. */
+	error = kl_tr_open("mailer", kl_app_language(mailer.app));
+	if (error != 0)
+		ml_log("LANGUAGE error=%d", error);
+
 	/* Its window. */
 	memset(&window_options, 0, sizeof(window_options));
-	window_options.title = "Mail";
+	window_options.title = kl_tr("Mail");
 	window_options.width = width;
 	window_options.height = height;
 	window_options.present = KL_PRESENT_VULKAN;
@@ -318,7 +483,7 @@ main(
 		ml_log("DND none errno=%d", error);
 
 	/* The menu and the style (opaque until the first frame finds whether the window can stand on glass). */
-	(void)kl_window_set_menu(mailer.window, ml_menu, sizeof(ml_menu) / sizeof(ml_menu[0]));
+	ml_menu_set(&mailer);
 	mailer.style.text = &mailer.text;
 	mailer.style.theme = kl_theme_default();
 	mailer.style.glass = 0;
@@ -327,11 +492,29 @@ main(
 	/* The accounts, the desktop's settings and the thread that gets the mail. */
 	ml_servers_start(&mailer);
 
+	/* The accounts the resident keeps, read by a thread of their own. */
+	ml_feed_start(&mailer);
+
+	/* Loads saved pane widths before the first frame is drawn. */
+	pn_keep_load(&mailer.view.panes, "mailer");
+
 	/* The loop until the window closes. */
 	status = ml_loop(&mailer, timeout);
 
-	/* Everything goes: the thread first (it ends its sessions), the chooser, then the window. */
+	/* Logs any remaining drag report and saves pending pane widths before exit. */
+	ml_panes_report(&mailer);
+	ml_panes_save(&mailer, kl_clock_us(), 1);
+
+	/* What is being written is kept, however the loop ended. */
+	(void)ml_view_writing_leave(&mailer.view);
+	ml_kept_hand(&mailer);
+
+	/* Everything goes: the threads first (the feed posts no more, the thread ends its sessions), the chooser, then the window. */
+	ml_feed_close(mailer.feed);
+	mailer.feed = NULL;
 	ml_sync_stop(mailer.sync);
+	ml_offers_close(mailer.offers_link);
+	mailer.offers_link = NULL;
 	if (mailer.chooser != NULL)
 		kl_file_chooser_destroy(mailer.chooser);
 	if (mailer.settings != NULL)
@@ -345,6 +528,8 @@ main(
 	ml_view_release(&mailer.view);
 	kl_text_close(&mailer.text);
 	explicit_bzero(&mailer.pending, sizeof(mailer.pending));
+	mr_body_clear(&mailer.body);
+	free(mailer.listed);
 	ml_store_release();
 
 	/* Reports how the loop ended. */
@@ -427,6 +612,46 @@ ml_parse(
 	return 0;
 }
 
+/* Gives the window its menu, with the words of the language. */
+static void
+ml_menu_set(
+	struct ml_window *mailer)
+{
+	struct kl_menu_entry entries[sizeof(ml_menu) / sizeof(ml_menu[0])];
+	size_t index;
+	size_t count;
+
+	/* The entries, their words translated. */
+	memcpy(entries, ml_menu, sizeof(entries));
+	count = sizeof(entries) / sizeof(entries[0]);
+	for (index = 0; index < count; index++) {
+		if (entries[index].label[0] != '\0')
+			entries[index].label = kl_tr(ml_menu[index].label);
+	}
+	(void)kl_window_set_menu(mailer->window, entries, count);
+}
+
+/* Writes the window's words again in the language the desktop changed to. */
+static void
+ml_language(
+	struct ml_window *mailer,
+	const char *language)
+{
+	int error;
+
+	/* The catalogs of the language; without them the words are English. */
+	error = kl_tr_open("mailer", language);
+	if (error != 0)
+		ml_log("LANGUAGE error=%d", error);
+
+	/* The title, the menu, the dates and the status line; the rest is drawn again. */
+	kl_window_set_title(mailer->window, kl_tr("Mail"));
+	ml_menu_set(mailer);
+	ml_store_words(time(NULL));
+	ml_status_show(mailer);
+	mailer->dirty = 1;
+}
+
 /*
  * Runs the window until it closes, Quit or the timeout; nonzero when
  * something failed.
@@ -439,7 +664,10 @@ ml_loop(
 	struct kl_app_event event;
 	uint64_t started;
 	uint64_t now;
+	unsigned pane_flags;
+	unsigned cursor;
 	int redated;
+	int held;
 	int status;
 	int taken;
 	int wait;
@@ -474,10 +702,28 @@ ml_loop(
 				continue;
 			}
 
+			/* The desktop's language changed: the words are written again in it. */
+			if (event.kind == KL_APP_LANGUAGE) {
+				ml_language(mailer, event.language);
+				continue;
+			}
+
 			/* The thread's results (a thread stopped since may have posted for none). */
 			if (event.kind == KL_APP_POST && event.code == ML_POST_RESULTS) {
 				if (mailer->sync != NULL)
 					ml_results(mailer);
+				continue;
+			}
+
+			/* What the feed read of the resident's accounts. */
+			if (event.kind == KL_APP_POST && event.code == ML_POST_FEED) {
+				ml_feed_news(mailer);
+				continue;
+			}
+
+			/* The online accounts answered. */
+			if (event.kind == KL_APP_POST && event.code == ML_POST_OFFERS) {
+				ml_offers_news(mailer);
 				continue;
 			}
 
@@ -487,7 +733,7 @@ ml_loop(
 
 			/* An action of the menu, or input. */
 			if (event.input.kind == KL_WINDOW_ACTION) {
-				ml_view_action(&mailer->view, event.input.code, kl_clock_us());
+				ml_action(mailer, event.input.code);
 				mailer->dirty = 1;
 			} else {
 				ml_input(mailer, &event.input);
@@ -497,6 +743,9 @@ ml_loop(
 		/* The desktop's settings: a change of the sign-in codes' setting comes to ml_codes_changed. */
 		if (mailer->settings != NULL)
 			(void)kl_settings_dispatch(mailer->settings);
+
+		/* What is being written is kept a while after it changed. */
+		(void)ml_view_writing_due(&mailer->view, kl_clock_us(), 0);
 
 		/* What the view asked of the servers. */
 		ml_requests(mailer);
@@ -513,8 +762,11 @@ ml_loop(
 		/* The end: the window closed or Quit. */
 		now = kl_clock_us();
 		if (mailer->view.quit) {
-			ml_log("DONE reason=close");
-			return 0;
+			held = ml_quit_hold(mailer);
+			if (!held) {
+				ml_log("DONE reason=close");
+				return 0;
+			}
 		}
 
 		/* The timeout, when one was given. */
@@ -531,6 +783,16 @@ ml_loop(
 				return -1;
 		}
 
+		/* Check Sent Mail not ended in time. */
+		if (mailer->check_answered && now >= mailer->check_until) {
+			ml_check_end(mailer, "Could not check now.");
+			mailer->dirty = 1;
+		}
+
+		/* The resident's accounts not listed in time: the form, when there is none by hand. */
+		if (mailer->view.looking && now >= mailer->look_until)
+			ml_look_end(mailer);
+
 		/* Another day: the dates' words from today ("Yesterday" for what was today). */
 		redated = ml_store_redate(time(NULL));
 		if (redated)
@@ -542,16 +804,134 @@ ml_loop(
 			mailer->dirty = 1;
 		}
 
+		/* Advances pane timers (delayed saves, watch timeout, Enter/Space redraw). */
+		pane_flags = pn_tick(&mailer->view.panes, mailer->ui, now);
+		if ((pane_flags & PN_WHOLE) != 0U)
+			mailer->dirty = 1;
+		if ((pane_flags & PN_PART) != 0U)
+			mailer->lit_changed = 1;
+
+		/* The pointer's shape follows the gap under it; the same shape again sends nothing. */
+		cursor = pn_cursor(&mailer->view.panes);
+		(void)kl_window_set_cursor(mailer->window, cursor);
+
 		/* Retries unreadable saved passwords once the scheduled delay elapses. */
 		if (mailer->password_retry_at != 0U && now >= mailer->password_retry_at)
 			(void)ml_retry_passwords(mailer, NULL);
 
+		/* The status line as the selected account and the passwords now ask. */
+		ml_status_show(mailer);
+
+		/* The page of a new account asks the system which services it can add. */
+		ml_offers_begin(mailer);
+
 		/* A frame. */
 		ml_draw(mailer, now);
+
+		/* Logs any completed drag report and saves due pane widths. */
+		ml_panes_report(mailer);
+		ml_panes_save(mailer, kl_clock_us(), 0);
 
 		/* What the frame's buttons asked. */
 		ml_requests(mailer);
 	}
+}
+
+/* Carries out an action of the menu: Edit Account of an account of the resident and the online accounts open Settings, every other is the view's. */
+static void
+ml_action(
+	struct ml_window *mailer,
+	unsigned action)
+{
+	/* A choice of the menu ends the start. */
+	mailer->startup_until = 0U;
+
+	/* An account of the resident is changed in Settings. */
+	if (action == ML_ACTION_ONLINE_ACCOUNT ||
+	    (action == ML_ACTION_EDIT_ACCOUNT && mailer->view.online[0] != '\0')) {
+		(void)ml_settings_open(mailer, NULL);
+		return;
+	}
+
+	/* The view's own. */
+	ml_view_action(&mailer->view, action, kl_clock_us());
+}
+
+/*
+ * Starts Settings on the page of the online accounts, adding the service of a
+ * word there when one is given; returns 0, or the launch's error (which the
+ * window tells).
+ */
+static int
+ml_settings_open(
+	struct ml_window *mailer,
+	const char *word)
+{
+	struct kl_launch_options options;
+	const char *arguments[5];
+	int error;
+
+	/* The page of the accounts, and the service to add there. */
+	arguments[0] = KEILAND_BINDIR "/settings";
+	arguments[1] = "cloud";
+	arguments[2] = NULL;
+	arguments[3] = NULL;
+	arguments[4] = NULL;
+	if (word != NULL) {
+		arguments[2] = "add";
+		arguments[3] = word;
+	}
+	memset(&options, 0, sizeof(options));
+	options.argv = arguments;
+	options.from = mailer->window;
+	error = kl_launch(mailer->app, &options);
+	ml_log("SETTINGS cloud add=%d error=%d", word != NULL, error);
+	if (error != 0) {
+		ml_view_notice(&mailer->view, "Settings could not be opened.", kl_clock_us());
+		return error;
+	}
+
+	/* Succeeded: Settings was started. */
+	return 0;
+}
+
+/* Starts Settings to add an account of a service, and says on the page that it did. */
+static void
+ml_add_service(
+	struct ml_window *mailer,
+	unsigned service)
+{
+	const char *word;
+	int error;
+
+	/* An account of it already signed in with its mail off is turned on there. */
+	if (service <= KL_ONLINE_SERVICE_APPLE && mailer->view.offers.off[service][0] != '\0') {
+		(void)ml_settings_open(mailer, NULL);
+		return;
+	}
+
+	/* The word Settings takes for the service. */
+	switch (service) {
+	case KL_ONLINE_SERVICE_MICROSOFT_WORK:
+		word = "microsoft-work";
+		break;
+	case KL_ONLINE_SERVICE_MICROSOFT_PERSONAL:
+		word = "microsoft-personal";
+		break;
+	case KL_ONLINE_SERVICE_GOOGLE:
+		word = "google";
+		break;
+	case KL_ONLINE_SERVICE_APPLE:
+		word = "apple";
+		break;
+	default:
+		return;
+	}
+
+	/* Settings, on that service. */
+	error = ml_settings_open(mailer, word);
+	if (error == 0)
+		mailer->view.asked = 1;
 }
 
 /*
@@ -564,8 +944,40 @@ ml_input(
 	const struct kl_window_event *event)
 {
 	struct kl_ui *ui;
+	struct kl_window_event axis;
+	unsigned pane_flags;
 	int redraw;
 	int taken;
+
+	/* What the user presses ends the start: nothing is opened over what they do. */
+	if (event->kind == KL_WINDOW_TOUCH_DOWN || ((event->kind == KL_WINDOW_KEY || event->kind == KL_WINDOW_BUTTON) && event->pressed))
+		mailer->startup_until = 0U;
+
+	/* A question not to be answered with Enter never sees it; Esc closes the details. */
+	if (event->kind == KL_WINDOW_KEY && event->pressed && mailer->view.question != ML_QUESTION_NONE) {
+		if (mailer->view.question_deliberate && (event->code == KL_KEY_ENTER || event->code == KL_KEY_KPENTER))
+			return;
+		if (mailer->view.question == ML_QUESTION_DETAILS && event->code == KL_KEY_ESC) {
+			mailer->view.question = ML_QUESTION_NONE;
+			mailer->dirty = 1;
+			return;
+		}
+	}
+
+	/* Lets the panes handle gap input first; ends any active drag while a question shows. */
+	if (mailer->view.question != ML_QUESTION_NONE) {
+		pane_flags = pn_let_go(&mailer->view.panes, mailer->ui);
+	} else {
+		pane_flags = pn_input(&mailer->view.panes, mailer->ui, event, mailer->scale);
+	}
+
+	/* Applies pane redraw requests and stops early if the panes consumed the event. */
+	if ((pane_flags & PN_WHOLE) != 0U)
+		mailer->dirty = 1;
+	if ((pane_flags & PN_PART) != 0U)
+		mailer->lit_changed = 1;
+	if ((pane_flags & PN_TOOK) != 0U)
+		return;
 
 	/*
 	 * Any input may change the view, but a motion of the pointer only when
@@ -610,7 +1022,13 @@ ml_input(
 	case KL_WINDOW_AXIS:
 	case KL_WINDOW_AXIS_STOP:
 		/* The wheel glides; a touch pad's fingers hold the content, and it flies on when they lift (BUG-211). */
-		taken = kl_ui_axis(ui, event);
+		/* A touch pad's distances are the window's pixels, which kl_ui takes in logical ones; a wheel's are as they were. */
+		axis = *event;
+		if (axis.axis_source == KL_AXIS_SOURCE_FINGER) {
+			axis.dx = ml_units(mailer->scale, axis.dx);
+			axis.dy = ml_units(mailer->scale, axis.dy);
+		}
+		taken = kl_ui_axis(ui, &axis);
 		if (taken == KL_UI_AXIS_FLUNG)
 			ml_log("KINETIC fling source=finger");
 		break;
@@ -643,6 +1061,10 @@ ml_input(
 		break;
 	case KL_WINDOW_RESIZE:
 		mailer->resized = 1;
+		break;
+	case KL_WINDOW_FOCUS:
+		/* While the window is in front, the resident keeps the folder shown fresh. */
+		ml_feed_front(mailer->feed, event->pressed);
 		break;
 	case KL_WINDOW_SCALE:
 		mailer->scale = kl_window_scale(mailer->window);
@@ -739,9 +1161,13 @@ ml_draw(
 	struct kl_glass_panel panels[ML_PANELS_MAX];
 	struct kl_event event;
 	struct kl_rect parts[KL_FRAME_PARTS_MAX];
+	uint64_t draw_started;
+	uint64_t draw_ended;
+	unsigned pane_flags;
 	unsigned part_count;
 	unsigned index;
 	size_t count;
+	int whole;
 	int status;
 	int error;
 	int taken;
@@ -780,6 +1206,12 @@ ml_draw(
 	}
 	mailer->lit_changed = 0;
 
+	/* Records when drawing begins and whether this frame draws the whole window. */
+	draw_started = kl_clock_us();
+	whole = 0;
+	if (part_count == 0U)
+		whole = 1;
+
 	/* The view, all of it. */
 	mailer->dirty = 0;
 	if (part_count == 0U) {
@@ -796,6 +1228,9 @@ ml_draw(
 		mailer->moving = kl_ui_end(mailer->ui, now_us);
 		kl_canvas_clip_pop(&mailer->canvas);
 	}
+
+	/* The Outbox drawn is seen. */
+	ml_outbox_drawn(mailer);
 
 	/* The question over it. */
 	ml_draw_question(mailer, now_us);
@@ -843,11 +1278,24 @@ ml_draw(
 	if (mailer->present_busy)
 		mailer->dirty = 1;
 
+	/* Reports frame duration from before drawing through present for drag pacing. */
+	draw_ended = kl_clock_us();
+	pn_drawn(&mailer->view.panes, draw_started, draw_ended, whole);
+
 	/* The keys no widget took, and the input that met no widget. */
 	for (;;) {
 		taken = kl_ui_take(mailer->ui, &event);
 		if (!taken)
 			break;
+
+		/* Lets a focused pane gap take navigation and reset keys before the view. */
+		pane_flags = pn_key(&mailer->view.panes, mailer->ui, &event, draw_ended);
+		if ((pane_flags & PN_WHOLE) != 0U)
+			mailer->dirty = 1;
+		if ((pane_flags & PN_PART) != 0U)
+			mailer->lit_changed = 1;
+		if ((pane_flags & PN_TOOK) != 0U)
+			continue;
 
 		/* A key is the view's; it draws again. */
 		if (event.kind == KL_EVENT_KEY) {
@@ -868,7 +1316,10 @@ ml_wait(
 	uint64_t now_us)
 {
 	uint64_t retry_left;
+	uint64_t look_left;
+	uint64_t check_left;
 	int pace;
+	int pane_wait;
 	int wait;
 
 	/* A frame wanted: whether it may be drawn now, or how long the compositor's answer is waited for at most (-1: until it comes, ws210-p014 F2.6). */
@@ -890,6 +1341,29 @@ ml_wait(
 	wait = ml_view_wait(&mailer->view, now_us);
 	if (wait < 0 || wait > ML_IDLE_MS)
 		wait = ML_IDLE_MS;
+
+	/* Wakes when the wait for Check Sent Mail ends. */
+	if (mailer->check_answered) {
+		if (now_us >= mailer->check_until)
+			return 0;
+		check_left = (mailer->check_until - now_us + 999U) / 1000U;
+		if (check_left < (uint64_t)wait)
+			wait = (int)check_left;
+	}
+
+	/* Wakes when the look for the resident's accounts ends. */
+	if (mailer->view.looking) {
+		if (now_us >= mailer->look_until)
+			return 0;
+		look_left = (mailer->look_until - now_us + 999U) / 1000U;
+		if (look_left < (uint64_t)wait)
+			wait = (int)look_left;
+	}
+
+	/* Wakes in time for a pending pane redraw or delayed keyboard save. */
+	pane_wait = pn_wait(&mailer->view.panes, now_us);
+	if (pane_wait >= 0 && pane_wait < wait)
+		wait = pane_wait;
 
 	/* Wakes promptly when a scheduled password retry is due. */
 	if (mailer->password_retry_at != 0U) {
@@ -933,8 +1407,11 @@ ml_servers_start(
 		(void)ml_store_add_account(&accounts[index]);
 	explicit_bzero(accounts, sizeof(accounts));
 	ml_log("ACCOUNTS count=%zu", count);
-	if (count == 0U)
+	if (count == 0U) {
 		mailer->view.adding = 1;
+		mailer->view.choosing = 1;
+		mailer->view.choice = -1;
+	}
 
 	/* The desktop's settings: whether the browser may fill in sign-in codes, and its changes. */
 	mailer->settings = kl_settings_open(kl_app_display(mailer->app), NULL);
@@ -954,9 +1431,11 @@ ml_sync_begin(
 	struct ml_window *mailer)
 {
 	const struct ml_account_config *accounts;
+	char words[512];
+	char number[16];
 	size_t count;
 	int unread;
-	int missing;
+	int ready;
 	int error;
 
 	/* The thread. */
@@ -964,26 +1443,30 @@ ml_sync_begin(
 	error = ml_sync_start(accounts, count, ml_sync_ready, mailer->app, &mailer->sync);
 	if (error != 0) {
 		ml_log("SYNC failed error=%d", error);
-		(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "Mail cannot reach the servers (%d).", error);
+		(void)snprintf(number, sizeof(number), "%d", error);
+		(void)kl_tr_format(words, sizeof(words), kl_tr("Mail cannot reach the servers ({1})."), number, (const char *)NULL);
+		ml_status_set(mailer, words);
 		mailer->sync = NULL;
 		return;
 	}
 
-	/* Shows the password status while any account lacks a usable saved password. */
+	/* An unread password is read again later. */
 	unread = ml_any_password_unread();
-	missing = ml_any_password_missing();
-	if (unread) {
-		if (mailer->password_retry_at == 0U)
-			mailer->password_retry_at = kl_clock_us() + ML_PASSWORD_RETRY_FIRST_US;
-		(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "%s", ML_PASSWORDS_UNREAD_TEXT);
-	} else {
+	if (!unread) {
 		mailer->password_retry_at = 0U;
-		if (missing) {
-			(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "%s", ML_PASSWORD_MISSING_TEXT);
-		} else if (count != 0U) {
-			(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "Getting mail...");
-		}
+	} else if (mailer->password_retry_at == 0U) {
+		mailer->password_retry_at = kl_clock_us() + ML_PASSWORD_RETRY_FIRST_US;
 	}
+
+	/* The lacking accounts are told anew: removing one moves the others' bits. */
+	mailer->status_unread = 0U;
+	mailer->status_missing = 0U;
+
+	/* Says the mail is got when an account can be, and tells the lacking ones. */
+	ready = ml_any_password_ready();
+	if (ready)
+		ml_status_set(mailer, "Getting mail...");
+	ml_status_show(mailer);
 }
 
 /*
@@ -1030,6 +1513,1450 @@ ml_sync_ready(
 	return 0;
 }
 
+/*
+ * Starts the feed of the accounts the resident keeps; without it Mail shows
+ * only its own.  With none by hand the form waits a little for them.
+ */
+static void
+ml_feed_start(
+	struct ml_window *mailer)
+{
+	char directory[ML_PATH_MAX];
+	size_t count;
+	int error;
+
+	/* The directory of the mail of the resident, and its feed. */
+	error = ol_kind_directory("mail", directory, sizeof(directory));
+	if (error == 0) {
+		(void)snprintf(mailer->online_directory, sizeof(mailer->online_directory), "%s", directory);
+		ml_seen_read(&mailer->seen, directory);
+		mailer->startup_until = kl_clock_us() + ML_STARTUP_US;
+		error = ml_feed_open(directory, ml_feed_ready, mailer->app, &mailer->feed);
+	}
+	if (error != 0) {
+		ml_log("FEED failed error=%d", error);
+		mailer->feed = NULL;
+		return;
+	}
+
+	/* No account by hand: nothing is shown until the resident's are known. */
+	(void)ml_accounts(&count);
+	if (count != 0U)
+		return;
+	mailer->view.adding = 0;
+	mailer->view.looking = 1;
+	mailer->look_until = kl_clock_us() + ML_LOOK_US;
+}
+
+/*
+ * Connects to the online accounts when the page of a new account first
+ * shows; a system without them offers IMAP alone, and any other failure
+ * leaves the page as before an answer.
+ */
+static void
+ml_offers_begin(
+	struct ml_window *mailer)
+{
+	int shown;
+	int error;
+
+	/* Once, and only when the page shows. */
+	if (mailer->offers_tried)
+		return;
+	shown = ml_view_services_shown(&mailer->view);
+	if (!shown)
+		return;
+	mailer->offers_tried = 1;
+
+	/* The connection and the list. */
+	error = ml_offers_open(mailer->app, &mailer->offers_link);
+	if (error == ENOTSUP) {
+		mailer->view.offers.known = 1;
+		mailer->view.offers.services = 0U;
+		mailer->dirty = 1;
+		return;
+	}
+	if (error != 0)
+		ml_log("OFFERS failed error=%d", error);
+}
+
+/* Takes the online accounts' answers into the page. */
+static void
+ml_offers_news(
+	struct ml_window *mailer)
+{
+	int changed;
+
+	/* None without a connection. */
+	if (mailer->offers_link == NULL)
+		return;
+
+	/* Drawn again when the rows may be others. */
+	changed = ml_offers_take(mailer->offers_link, &mailer->view.offers);
+	if (changed)
+		mailer->dirty = 1;
+}
+
+/* Tells the window the feed has news; on the feed's thread. */
+static int
+ml_feed_ready(
+	void *context)
+{
+	struct kl_app *app;
+	int error;
+
+	/* The post (refused only for want of memory). */
+	app = context;
+	error = kl_app_post(app, ML_POST_FEED, NULL);
+	if (error != 0) {
+		ml_log("FEED post error=%d", error);
+		return error;
+	}
+
+	/* Succeeded: the window was told. */
+	return 0;
+}
+
+/* Takes the feed's news into the store and the view. */
+static void
+ml_feed_news(
+	struct ml_window *mailer)
+{
+	struct ml_feed_news news;
+	char id[33];
+	int taken;
+
+	/* Each piece of news. */
+	for (;;) {
+		taken = ml_feed_take(mailer->feed, &news);
+		if (!taken)
+			break;
+		mailer->dirty = 1;
+
+		/* Each kind. */
+		switch (news.kind) {
+		case ML_FEED_LIST:
+			ml_list_news(mailer, news.ids, news.count);
+			break;
+		case ML_FEED_SHOWN:
+			(void)snprintf(id, sizeof(id), "%s", news.shown->id);
+			ml_shown_news(mailer, news.shown);
+			ml_outbox_shown(mailer, id);
+			ml_moving_shown(mailer, id);
+			break;
+		case ML_FEED_BODY:
+			ml_body_news(mailer, news.key, &news.body);
+			break;
+		case ML_FEED_STATUS:
+			mailer->said = news.status;
+			mailer->said_known = 1;
+			mailer->view.resident_away = !news.status.running;
+			break;
+		case ML_FEED_FAILED:
+			ml_change_failed(mailer, news.error);
+			break;
+		case ML_FEED_DRAFT:
+			ml_draft_news(mailer, &news);
+			break;
+		case ML_FEED_SENT:
+			ml_sent_news(mailer, &news);
+			break;
+		case ML_FEED_DRAFT_OPENED:
+			ml_draft_opened(mailer, &news);
+			break;
+		case ML_FEED_SEND_DONE:
+			ml_send_done(mailer, &news);
+			break;
+		case ML_FEED_MOVED:
+			ml_moved_news(mailer, &news);
+			break;
+		default:
+			break;
+		}
+	}
+}
+
+/* Hands what is to be kept to the feed, which stores it. */
+static void
+ml_kept_hand(
+	struct ml_window *mailer)
+{
+	struct ml_kept *kept;
+	int error;
+
+	for (;;) {
+		kept = ml_view_take_kept(&mailer->view);
+		if (kept == NULL)
+			break;
+
+		/* Without a feed there are no accounts of the resident. */
+		if (mailer->feed == NULL) {
+			ml_kept_free(kept);
+			continue;
+		}
+
+		/* Without memory it waits for the next round. */
+		error = ml_feed_keep(mailer->feed, kept);
+		if (error != 0) {
+			ml_view_return_kept(&mailer->view, kept);
+			ml_draft_failed(mailer, error);
+			break;
+		}
+	}
+}
+
+/* Takes how keeping a draft went. */
+static void
+ml_draft_news(
+	struct ml_window *mailer,
+	struct ml_feed_news *news)
+{
+	struct ml_kept *kept;
+	uint64_t now;
+	int current;
+	int differs;
+
+	/* Whether it is of what is being written now. */
+	now = kl_clock_us();
+	differs = strcmp(mailer->view.writing.draft.uuid, news->key);
+	current = mailer->view.composing && differs == 0;
+
+	/* Stored: in the account, or on this computer as the account goes. */
+	if (news->error == 0) {
+		mailer->quit_held = 0;
+		if (current)
+			mailer->view.writing.done = news->serial;
+		if (news->removed) {
+			if (current)
+				mailer->view.writing.stored = 0;
+		} else if (news->local) {
+			ml_view_notice(&mailer->view, "The account was removed. The draft was saved on this computer.", now);
+			if (current)
+				mailer->view.writing.gone = 1;
+		} else if (current) {
+			mailer->view.writing.stored = 1;
+		}
+		return;
+	}
+
+	/* A file's bytes are nowhere: the window gives all of it. */
+	if (news->error == ENOENT && !news->local && news->kept == NULL) {
+		if (current) {
+			(void)ml_view_writing_due(&mailer->view, now, 1);
+			mailer->view.writing.gone = 1;
+		}
+		return;
+	}
+
+	/* Not stored: what is being written stays and is kept again. */
+	ml_draft_failed(mailer, news->error);
+	kept = news->kept;
+	news->kept = NULL;
+	ml_draft_back(mailer, kept, current, now);
+}
+
+/*
+ * Brings back a writing that could not be stored (kept, taken; NULL when the
+ * window still has it); current: it is the one being written now.
+ */
+static void
+ml_draft_back(
+	struct ml_window *mailer,
+	struct ml_kept *kept,
+	int current,
+	uint64_t now)
+{
+	int restored;
+	int error;
+
+	if (kept == NULL) {
+		ml_view_writing_failed(&mailer->view, now);
+		return;
+	}
+
+	/* The writing is still that draft: it is newer than what failed. */
+	if (current) {
+		ml_view_writing_failed(&mailer->view, now);
+		ml_kept_free(kept);
+		return;
+	}
+
+	/* The one the window let go of comes back, or is given once more. */
+	restored = ml_view_writing_restore(&mailer->view, kept, now);
+	if (restored)
+		return;
+	if (!kept->tried) {
+		kept->tried = 1;
+		error = ml_feed_keep(mailer->feed, kept);
+		if (error == 0)
+			return;
+	}
+	ml_kept_free(kept);
+}
+
+/* Sends the message being written for an account of the resident; a second press while it goes does nothing. */
+static void
+ml_online_send(
+	struct ml_window *mailer)
+{
+	struct ml_letter *letter;
+	const char *address;
+	char notice[512];
+	uint64_t now;
+	int error;
+
+	now = kl_clock_us();
+	if (!mailer->view.composing || mailer->view.writing.sending || mailer->feed == NULL)
+		return;
+
+	/* An account that went: what is written is kept on this computer instead. */
+	address = ml_online_address(mailer->view.writing.id);
+	if (address == NULL) {
+		(void)ml_view_writing_due(&mailer->view, now, 1);
+		ml_kept_hand(mailer);
+		return;
+	}
+
+	/* The message and its receivers. */
+	error = ml_view_letter(&mailer->view, address, time(NULL), &letter, notice, sizeof(notice));
+	if (error != 0) {
+		ml_view_notice(&mailer->view, notice, now);
+		ml_log("SEND refused error=%d", error);
+		return;
+	}
+
+	/* What waits to be kept goes first, so that no older form comes after the send. */
+	ml_kept_hand(mailer);
+	error = ENOMEM;
+	if (mailer->view.kept == NULL)
+		error = ml_feed_send(mailer->feed, letter);
+	if (error != 0) {
+		ml_letter_free(letter);
+		ml_view_writing_failed(&mailer->view, now);
+		ml_view_notice(&mailer->view, "The message could not be sent.", now);
+		return;
+	}
+	mailer->view.writing.sending = 1;
+	ml_log("SEND queued online");
+}
+
+/* Takes how sending went. */
+static void
+ml_sent_news(
+	struct ml_window *mailer,
+	struct ml_feed_news *news)
+{
+	const struct ol_status_account *account;
+	struct ml_kept *kept;
+	const char *words;
+	size_t index;
+	uint64_t now;
+	int current;
+	int differs;
+
+	/* Whether it is the one being written, on its way. */
+	now = kl_clock_us();
+	differs = strcmp(mailer->view.writing.draft.uuid, news->key);
+	current = mailer->view.composing && mailer->view.writing.sending && differs == 0;
+
+	/* Sent: the resident has it, and sends it once it reaches the service. */
+	if (news->error == 0) {
+		words = "The message is being sent.";
+		for (index = 0; index < mailer->said.count; index++) {
+			account = &mailer->said.accounts[index];
+			differs = strcmp(account->id, news->id);
+			if (differs == 0)
+				differs = strcmp(account->error, "offline");
+			if (differs == 0)
+				words = "The message will be sent when the network is back.";
+		}
+		ml_view_notice(&mailer->view, words, now);
+		mailer->quit_held = 0;
+		if (current)
+			ml_view_writing_sent(&mailer->view);
+		return;
+	}
+
+	/* Kept on this computer as its account goes. */
+	if (news->local) {
+		ml_view_notice(&mailer->view, "The account was removed. The draft was saved on this computer.", now);
+		if (current)
+			ml_view_writing_unsent(&mailer->view, now, news->serial, 1, 1);
+		return;
+	}
+
+	/* Not sent: the writing stays; one closed meanwhile whose draft was not stored comes back. */
+	if (news->error != EALREADY)
+		mailer->save_failed = 1;
+	kept = news->kept;
+	news->kept = NULL;
+	if (current)
+		ml_view_writing_unsent(&mailer->view, now, news->serial, kept == NULL, 0);
+	if (kept != NULL)
+		ml_draft_back(mailer, kept, current, now);
+
+	/* A version that may wait to be sent is looked for before the next Send. */
+	differs = strcmp(mailer->view.writing.draft.uuid, news->key);
+	if (mailer->view.composing && differs == 0)
+		ml_view_writing_send_state(&mailer->view, news, now);
+	words = "The message could not be sent.";
+	if (news->error == ENOSPC || news->error == EDQUOT)
+		words = "The message could not be sent: the disk is full.";
+	if (news->error == EALREADY && news->earlier == ML_EARLIER_WAITS)
+		words = "An earlier version of this message is already waiting to be sent. Discard it in Outbox to send this one.";
+	if (news->error == EALREADY && news->earlier == ML_EARLIER_SENT)
+		words = "An earlier version of this message was already sent. Send again to send this one too.";
+	ml_view_notice(&mailer->view, words, now);
+	ml_log("SEND failed error=%d", news->error);
+}
+
+/* Asks the feed what the view asked of a message of the Outbox. */
+static void
+ml_send_asked(
+	struct ml_window *mailer,
+	const struct ml_request *request)
+{
+	unsigned what;
+	int error;
+
+	/* Tried again, sent again though it may arrive twice, moved into Drafts, or discarded. */
+	what = ML_SEND_CHECK;
+	if (request->action == ML_ACTION_SEND_TWICE)
+		what = ML_SEND_TWICE;
+	if (request->action == ML_ACTION_SEND_DISCARD)
+		what = ML_SEND_DISCARD;
+	if (request->action == ML_ACTION_SEND_TO_DRAFT)
+		what = ML_SEND_TO_DRAFT;
+	if (mailer->feed == NULL)
+		return;
+	error = ml_feed_send_ask(mailer->feed, what, request->online, request->key);
+	if (error != 0) {
+		ml_view_notice(&mailer->view, "That could not be asked.", kl_clock_us());
+		return;
+	}
+	ml_log("SEND ask what=%u", what);
+
+	/* The Drafts it goes to are shown. */
+	if (request->action == ML_ACTION_SEND_TO_DRAFT) {
+		(void)snprintf(mailer->moving_id, sizeof(mailer->moving_id), "%s", request->online);
+		ml_moving_shown(mailer, mailer->moving_id);
+	}
+
+	/* Check Sent Mail tells what became of it; only the last one asked. */
+	if (request->action != ML_ACTION_SEND_CHECK)
+		return;
+	(void)snprintf(mailer->check_uuid, sizeof(mailer->check_uuid), "%.36s", request->key);
+	(void)snprintf(mailer->check_id, sizeof(mailer->check_id), "%s", request->online);
+	mailer->check_answered = 0;
+	(void)snprintf(mailer->view.checking, sizeof(mailer->view.checking), "%.36s", request->key);
+	mailer->view.checked_uuid[0] = '\0';
+}
+
+/* Takes the answer about a message of the Outbox. */
+static void
+ml_send_done(
+	struct ml_window *mailer,
+	const struct ml_feed_news *news)
+{
+	const char *words;
+	int differs;
+
+	/* Check Sent Mail: the account's next forms tell what became of it; one gone tells it was sent. */
+	differs = strcmp(mailer->check_uuid, news->key);
+	if (news->change == ML_SEND_CHECK && differs == 0 && !mailer->check_answered) {
+		if (news->error != 0 && news->error != ENOENT) {
+			ml_check_end(mailer, "Could not check now.");
+			return;
+		}
+		mailer->check_answered = 1;
+		mailer->check_until = kl_clock_us() + (uint64_t)ML_CHECK_MS * 1000U;
+		return;
+	}
+
+	/* Done, or a message no longer there or no longer one to send twice: its row says. */
+	if (news->error == 0 || news->error == ENOENT || news->error == EINVAL)
+		return;
+	words = "The message could not be sent again.";
+	if (news->change == ML_SEND_DISCARD)
+		words = "The message could not be discarded.";
+	if (news->change == ML_SEND_DISCARD && news->error == EBUSY)
+		words = "The message is being sent now.";
+	if (news->error == ENOTCONN)
+		words = "Mail is not being updated right now.";
+	ml_view_notice(&mailer->view, words, kl_clock_us());
+}
+
+/*
+ * Shows the Drafts of the account whose message is moving there, once they are
+ * among its folders, unless the user went elsewhere meanwhile.
+ */
+static void
+ml_moving_shown(
+	struct ml_window *mailer,
+	const char *id)
+{
+	const struct ml_shown *account;
+	size_t at;
+	int differs;
+
+	/* The account asked, still shown in its Outbox. */
+	differs = strcmp(id, mailer->moving_id);
+	if (mailer->moving_id[0] == '\0' || differs != 0)
+		return;
+	differs = strcmp(mailer->view.online, mailer->moving_id);
+	if (differs == 0)
+		differs = strcmp(mailer->view.stream, MR_OUTBOX);
+	if (differs != 0) {
+		mailer->moving_id[0] = '\0';
+		return;
+	}
+
+	/* Its folder of drafts, when it has one now. */
+	account = ml_online_of(id);
+	if (account == NULL)
+		return;
+	for (at = 0; at < account->place_count; at++) {
+		if (account->places[at].role != MB_ROLE_DRAFTS)
+			continue;
+		mailer->moving_id[0] = '\0';
+		ml_view_place(&mailer->view, account->id, account->places[at].stream);
+		mailer->view.opened = 0;
+		return;
+	}
+}
+
+/*
+ * Takes how a move into Drafts ended: the draft this window asked for is
+ * written again, unless something else is being written.
+ */
+static void
+ml_moved_news(
+	struct ml_window *mailer,
+	const struct ml_feed_news *news)
+{
+	const char *words;
+	int error;
+
+	if (news->error == 0) {
+		if (news->change != ML_SEND_TO_DRAFT)
+			return;
+		if (mailer->view.composing) {
+			ml_view_notice(&mailer->view, "The message was moved to Drafts.", kl_clock_us());
+			return;
+		}
+		error = ml_feed_draft_open(mailer->feed, news->id, news->key);
+		if (error != 0)
+			ml_view_notice(&mailer->view, "The draft could not be opened.", kl_clock_us());
+		return;
+	}
+
+	words = "The message could not be moved to Drafts.";
+	if (news->error == EALREADY)
+		words = "The message had been sent.";
+	if (news->error == EBUSY)
+		words = "The message is being sent now.";
+	ml_view_notice(&mailer->view, words, kl_clock_us());
+}
+
+/* What became of the message Check Sent Mail was asked of, as its account now shows it. */
+static void
+ml_check_conclude(
+	struct ml_window *mailer,
+	const struct ml_shown *account)
+{
+	const struct mr_send *send;
+	struct tm parts;
+	time_t now;
+	char note[512];
+	char clock[16];
+	int differs;
+
+	/* Gone: the service had it. */
+	send = ml_send_find(account, mailer->check_uuid);
+	if (send == NULL) {
+		ml_view_notice(&mailer->view, "It had been sent.", kl_clock_us());
+		ml_check_end(mailer, "");
+		return;
+	}
+
+	/* Still not known to be sent: it was looked for and not found. */
+	differs = strcmp(send->word, "unknown");
+	if (send->state == MR_SEND_BLOCKED && differs == 0) {
+		now = time(NULL);
+		memset(&parts, 0, sizeof(parts));
+		(void)localtime_r(&now, &parts);
+		(void)snprintf(clock, sizeof(clock), "%02d:%02d", parts.tm_hour, parts.tm_min);
+		(void)kl_tr_format(note, sizeof(note), kl_tr("Not found in Sent yet. Checked at {1}."), clock, (const char *)NULL);
+		ml_check_end(mailer, note);
+		return;
+	}
+
+	/* Blocked for another reason, or a try that failed: it could not be looked for. */
+	if (send->state == MR_SEND_BLOCKED ||
+	    ((send->state == MR_SEND_CHECKS || send->state == MR_SEND_WAITS) && send->word[0] != '\0'))
+		ml_check_end(mailer, "Could not check now.");
+}
+
+/* Ends the wait for Check Sent Mail, with what stands under the reason ("" for nothing). */
+static void
+ml_check_end(
+	struct ml_window *mailer,
+	const char *note)
+{
+	(void)snprintf(mailer->view.checked_uuid, sizeof(mailer->view.checked_uuid), "%s", mailer->check_uuid);
+	(void)snprintf(mailer->view.checked, sizeof(mailer->view.checked), "%s", note);
+	mailer->view.checking[0] = '\0';
+	mailer->check_uuid[0] = '\0';
+	mailer->check_answered = 0;
+}
+
+/* Takes what a new form of an account says of its Outbox. */
+static void
+ml_outbox_shown(
+	struct ml_window *mailer,
+	const char *id)
+{
+	const struct ml_shown *account;
+	int differs;
+	int unseen;
+
+	account = ml_online_of(id);
+	if (account == NULL)
+		return;
+
+	/* What became of the message looked for. */
+	differs = strcmp(id, mailer->check_id);
+	if (differs == 0 && mailer->check_answered)
+		ml_check_conclude(mailer, account);
+
+	/* At the start, an Outbox with a message the user never saw is opened in place of the inbox. */
+	if (kl_clock_us() >= mailer->startup_until)
+		return;
+	unseen = ml_seen_new(&mailer->seen, account);
+	if (!unseen)
+		return;
+	mailer->startup_until = 0U;
+	ml_view_place(&mailer->view, account->id, MR_OUTBOX);
+	mailer->view.opened = 0;
+	ml_log("OUTBOX opened at the start");
+}
+
+/* Notes the messages of the Outbox shown that wait for the user as seen. */
+static void
+ml_outbox_drawn(
+	struct ml_window *mailer)
+{
+	const struct ml_shown *account;
+	int differs;
+	int added;
+	int error;
+
+	/* Only the Outbox, drawn. */
+	differs = strcmp(mailer->view.stream, MR_OUTBOX);
+	if (mailer->view.online[0] == '\0' || differs != 0 || mailer->view.composing || mailer->view.adding)
+		return;
+	account = ml_online_of(mailer->view.online);
+	if (account == NULL)
+		return;
+	added = ml_seen_note(&mailer->seen, account);
+	if (!added || mailer->online_directory[0] == '\0')
+		return;
+
+	error = ml_seen_write(&mailer->seen, mailer->online_directory);
+	if (error != 0)
+		ml_log("OUTBOX seen not kept error=%d", error);
+}
+
+/* The address of an account of the resident, or NULL when it is not there. */
+static const char *
+ml_online_address(
+	const char *id)
+{
+	const struct ml_shown *shown;
+	size_t count;
+	size_t index;
+	int differs;
+
+	count = ml_online_count();
+	for (index = 0; index < count; index++) {
+		shown = ml_online(index);
+		differs = strcmp(shown->id, id);
+		if (differs == 0)
+			return shown->address;
+	}
+
+	/* Not one of the resident's accounts now. */
+	return NULL;
+}
+
+/* Tells the user a draft could not be saved. */
+static void
+ml_draft_failed(
+	struct ml_window *mailer,
+	int error)
+{
+	const char *words;
+
+	words = "The draft could not be saved.";
+	if (error == ENOSPC || error == EDQUOT)
+		words = "The draft could not be saved: the disk is full.";
+	ml_view_notice(&mailer->view, words, kl_clock_us());
+	mailer->save_failed = 1;
+	mailer->dirty = 1;
+	ml_log("DRAFT failed error=%d", error);
+}
+
+/* Writes a draft read back again. */
+static void
+ml_draft_opened(
+	struct ml_window *mailer,
+	struct ml_feed_news *news)
+{
+	size_t index;
+	int differs;
+
+	/* It could not be read, or it is being written already. */
+	differs = strcmp(mailer->view.writing.draft.uuid, news->key);
+	if (news->error != 0) {
+		ml_view_notice(&mailer->view, "The draft could not be opened.", kl_clock_us());
+		ml_log("DRAFT open error=%d", news->error);
+	} else if (!mailer->view.composing || differs != 0) {
+		ml_view_write_draft(&mailer->view, news->id, news->draft, news->files);
+	}
+
+	/* What the writing did not take goes. */
+	if (news->files != NULL && news->draft != NULL) {
+		for (index = 0; index < news->draft->file_count; index++)
+			free(news->files[index].data);
+	}
+	free(news->files);
+	news->files = NULL;
+	if (news->draft != NULL)
+		mb_draft_clear(news->draft);
+	free(news->draft);
+	news->draft = NULL;
+}
+
+/*
+ * Keeps what is being written before the end, and waits a while for it to be
+ * stored; returns 1 to hold the end once when it could not be.
+ */
+static int
+ml_quit_hold(
+	struct ml_window *mailer)
+{
+	struct timespec pause;
+	uint64_t started;
+	uint64_t now;
+	int busy;
+
+	mailer->save_failed = 0;
+	(void)ml_view_writing_leave(&mailer->view);
+	if (mailer->view.composing && mailer->view.writing.id[0] != '\0')
+		mailer->save_failed = 1;
+	ml_kept_hand(mailer);
+
+	/* Its news is queued before the feed stops being busy. */
+	started = kl_clock_us();
+	for (;;) {
+		busy = ml_feed_busy(mailer->feed);
+		if (mailer->feed != NULL)
+			ml_feed_news(mailer);
+		now = kl_clock_us();
+		if (!busy || now - started >= ML_QUIT_WAIT_US)
+			break;
+		pause.tv_sec = 0;
+		pause.tv_nsec = 10000000L;
+		(void)nanosleep(&pause, NULL);
+	}
+
+	/* Held once: asked again, the window closes. */
+	if (!mailer->save_failed || mailer->quit_held)
+		return 0;
+	mailer->quit_held = 1;
+	mailer->view.quit = 0;
+	mailer->dirty = 1;
+
+	/* Held: the writing is back. */
+	return 1;
+}
+
+/* Takes which accounts the resident keeps (ids, taken). */
+static void
+ml_list_news(
+	struct ml_window *mailer,
+	char (*ids)[33],
+	size_t count)
+{
+	size_t index;
+	int differs;
+	int made;
+	int gone;
+
+	/* An account that was not listed before, while the page of a new account shows. */
+	ml_arrived_find(mailer, ids, count);
+
+	/* The list kept, and the accounts not in it gone. */
+	free(mailer->listed);
+	mailer->listed = ids;
+	mailer->listed_count = count;
+	mailer->listed_known = 1;
+	ml_online_keep((const char (*)[33])mailer->listed, mailer->listed_count);
+	ml_log("ONLINE accounts=%zu", count);
+
+	/* What is written for an account that went is kept on this computer now. */
+	gone = mailer->view.composing && mailer->view.writing.id[0] != '\0' && !mailer->view.writing.gone;
+	for (index = 0; gone && index < count; index++) {
+		differs = strcmp(ids[index], mailer->view.writing.id);
+		if (differs == 0)
+			gone = 0;
+	}
+	if (gone) {
+		made = ml_view_writing_due(&mailer->view, kl_clock_us(), 1);
+		if (made)
+			mailer->view.writing.gone = 1;
+	}
+
+	/* The new one is there already: the page gives way to it. */
+	ml_arrived_show(mailer);
+
+	/* None: the form, when there is none by hand either. */
+	if (count != 0U)
+		return;
+	mailer->view.looking = 0;
+	ml_form_if_none(mailer);
+}
+
+/* Takes an account of the resident as it is now (shown, taken). */
+static void
+ml_shown_news(
+	struct ml_window *mailer,
+	struct ml_shown *shown)
+{
+	struct ml_message *message;
+	char key[MB_KEY_ROOM];
+	char id[33];
+	size_t index;
+	long found;
+	int differs;
+	int draft;
+	int error;
+
+	/* The message chosen, by its key, before its place in the list changes. */
+	key[0] = '\0';
+	if (mailer->view.online[0] != '\0' && mailer->view.selected >= 0) {
+		message = ml_store_at(mailer->view.selected);
+		if (message != NULL && message->key != NULL)
+			(void)snprintf(key, sizeof(key), "%s", message->key);
+	}
+
+	/* In place of the one before, in the list's order when it is in it. */
+	(void)snprintf(id, sizeof(id), "%s", shown->id);
+	error = ml_online_put(shown);
+	if (error != 0)
+		ml_log("ONLINE put error=%d", error);
+	for (index = 0; index < mailer->listed_count; index++) {
+		differs = strcmp(mailer->listed[index], id);
+		if (differs == 0) {
+			ml_online_keep((const char (*)[33])mailer->listed, mailer->listed_count);
+			break;
+		}
+	}
+	ml_online_choose(mailer->view.online, mailer->view.stream);
+
+	/* The same message stays chosen, with its body (a draft has none to ask for); one gone leaves none. */
+	if (key[0] != '\0') {
+		found = ml_online_find(key);
+		mailer->view.selected = found;
+		if (found < 0 && !mailer->view.composing)
+			mailer->view.opened = 0;
+		draft = key[0] == 'd';
+		if (found >= 0 && !draft)
+			ml_body_show(mailer, key);
+	}
+
+	/* The account that came while the page of a new account showed. */
+	ml_arrived_show(mailer);
+
+	/* The first of the resident's: a form that was there for none goes. */
+	mailer->view.looking = 0;
+	if (mailer->form_for_none) {
+		mailer->form_for_none = 0;
+		differs = ml_form_untouched(&mailer->view);
+		if (differs)
+			mailer->view.adding = 0;
+	}
+}
+
+/* Keeps the id of an account the resident lists that it did not list before, while the page of a new account shows. */
+static void
+ml_arrived_find(
+	struct ml_window *mailer,
+	char (*ids)[33],
+	size_t count)
+{
+	size_t index;
+	size_t before;
+	int differs;
+
+	/* The first list tells no account as new, and only the page asks. */
+	if (!mailer->listed_known || !mailer->view.adding || !mailer->view.choosing)
+		return;
+
+	/* The first id the list before has not. */
+	for (index = 0; index < count; index++) {
+		for (before = 0; before < mailer->listed_count; before++) {
+			differs = strcmp(mailer->listed[before], ids[index]);
+			if (differs == 0)
+				break;
+		}
+		if (before == mailer->listed_count) {
+			(void)snprintf(mailer->arrived, sizeof(mailer->arrived), "%s", ids[index]);
+			return;
+		}
+	}
+}
+
+/* Shows the new account's inbox in place of the page, once it was read. */
+static void
+ml_arrived_show(
+	struct ml_window *mailer)
+{
+	const struct ml_shown *account;
+	size_t count;
+	size_t index;
+	int differs;
+
+	/* No new account waits. */
+	if (mailer->arrived[0] == '\0')
+		return;
+
+	/* Still to be read. */
+	count = ml_online_count();
+	differs = 1;
+	for (index = 0; index < count; index++) {
+		account = ml_online(index);
+		differs = strcmp(account->id, mailer->arrived);
+		if (differs == 0)
+			break;
+	}
+	if (differs != 0)
+		return;
+
+	/* The page gives way to its inbox, unless the user left it since. */
+	if (mailer->view.adding && mailer->view.choosing) {
+		ml_view_place(&mailer->view, mailer->arrived, "");
+		mailer->view.adding = 0;
+		mailer->view.choosing = 0;
+		mailer->view.opened = 0;
+		mailer->form_for_none = 0;
+		mailer->dirty = 1;
+		ml_log("ONLINE added account shown");
+	}
+	mailer->arrived[0] = '\0';
+}
+
+/* Takes the body of a message; only the one chosen gets it. */
+static void
+ml_body_news(
+	struct ml_window *mailer,
+	const char *key,
+	struct mr_body *body)
+{
+	struct ml_message *message;
+	int differs;
+
+	/* The message chosen. */
+	message = NULL;
+	if (mailer->view.online[0] != '\0' && mailer->view.selected >= 0)
+		message = ml_store_at(mailer->view.selected);
+	differs = 1;
+	if (message != NULL && message->key != NULL)
+		differs = strcmp(message->key, key);
+	if (differs != 0) {
+		mr_body_clear(body);
+		return;
+	}
+
+	/* Kept for the account's next reading, and shown. */
+	mr_body_clear(&mailer->body);
+	mailer->body = *body;
+	memset(body, 0, sizeof(*body));
+	(void)snprintf(mailer->body_key, sizeof(mailer->body_key), "%s", key);
+	ml_body_show(mailer, key);
+}
+
+/*
+ * Gives the message chosen the body kept when it is its; else asks for its
+ * body.
+ */
+static void
+ml_body_show(
+	struct ml_window *mailer,
+	const char *key)
+{
+	int differs;
+	int error;
+
+	/* Another message's body is kept: this one's is asked for. */
+	differs = strcmp(mailer->body_key, key);
+	if (differs != 0) {
+		mr_body_clear(&mailer->body);
+		memset(&mailer->body, 0, sizeof(mailer->body));
+		(void)snprintf(mailer->body_key, sizeof(mailer->body_key), "%s", key);
+		ml_feed_body(mailer->feed, mailer->view.online, key);
+		return;
+	}
+
+	/* Its own, once it came. */
+	if (mailer->body.state == MB_BODY_NOT_ASKED)
+		return;
+	error = ml_online_body(key, &mailer->body);
+	if (error != 0)
+		ml_log("ONLINE body error=%d", error);
+}
+
+/* The view asked for the body of a message (opening it, or Try Again). */
+static void
+ml_body_wanted(
+	struct ml_window *mailer,
+	const struct ml_request *request)
+{
+	struct ml_message *message;
+	char key[MB_KEY_ROOM];
+	long index;
+
+	/* By its key: the list may have changed since it was asked. */
+	index = request->message;
+	if (request->key[0] != '\0')
+		index = ml_online_find(request->key);
+
+	/* A message of the resident. */
+	message = ml_store_at(index);
+	if (mailer->view.online[0] == '\0' || message == NULL || message->key == NULL)
+		return;
+	(void)snprintf(key, sizeof(key), "%s", message->key);
+
+	/* The one kept shows at once; the feed is asked either way (an opened mail is told to the resident). */
+	ml_body_show(mailer, key);
+	ml_feed_body(mailer->feed, mailer->view.online, key);
+}
+
+/*
+ * Saves what the user did with a message of the resident (read, moved or
+ * deleted), and shows it at once: the feed writes the change, the resident
+ * sends it.
+ */
+static void
+ml_online_change(
+	struct ml_window *mailer,
+	const struct ml_request *request)
+{
+	const struct ml_shown *account;
+	const char *from;
+	const char *to;
+	unsigned change;
+	unsigned role;
+	size_t index;
+	int error;
+
+	/* The account it was asked on, and the message. */
+	account = ml_online_of(request->online);
+	if (account == NULL || request->key[0] == '\0')
+		return;
+
+	/* What kind of change; a move names where from and where to. */
+	change = ML_CHANGE_SEEN;
+	from = NULL;
+	to = NULL;
+	if (request->action == ML_ACTION_REMOVE_MESSAGE)
+		change = ML_CHANGE_REMOVE;
+	if (request->action == ML_ACTION_ARCHIVE || request->action == ML_ACTION_DELETE) {
+		change = ML_CHANGE_MOVE;
+		role = MB_ROLE_TRASH;
+		if (request->action == ML_ACTION_ARCHIVE)
+			role = MB_ROLE_ARCHIVE;
+		for (index = 0; index < account->place_count && to == NULL; index++) {
+			if (account->places[index].role == role)
+				to = account->places[index].stream;
+		}
+		if (to == NULL)
+			return;
+		from = request->stream;
+	}
+
+	/* Saved on the feed's thread; without memory nothing changes. */
+	error = ml_feed_change(mailer->feed, change, request->online, request->key, from, to);
+	if (error != 0) {
+		ml_change_failed(mailer, error);
+		return;
+	}
+	ml_log("CHANGE kind=%u", change);
+
+	/* The screen first; the folders' streams are the account's, still there. */
+	ml_online_shown(mailer, request, change, to);
+}
+
+/* Shows a change at once in the account on the screen: the read mark, or the message gone. */
+static void
+ml_online_shown(
+	struct ml_window *mailer,
+	const struct ml_request *request,
+	unsigned change,
+	const char *to)
+{
+	struct ml_message *message;
+	char selected[MB_KEY_ROOM];
+	long found;
+	int unread;
+	int differs;
+
+	/* Another account on the screen: its next reading tells. */
+	differs = strcmp(mailer->view.online, request->online);
+	if (differs != 0)
+		return;
+	found = ml_online_find(request->key);
+	message = NULL;
+	if (found >= 0)
+		message = ml_store_at(found);
+
+	/* Read: the mark off, one unread fewer. */
+	if (change == ML_CHANGE_SEEN) {
+		if (message != NULL)
+			message->flags &= ~ML_UNREAD;
+		ml_online_unread(request->stream, -1);
+		return;
+	}
+
+	/* The message chosen, by its key, before the list changes. */
+	selected[0] = '\0';
+	if (mailer->view.selected >= 0) {
+		message = ml_store_at(mailer->view.selected);
+		if (message != NULL && message->key != NULL)
+			(void)snprintf(selected, sizeof(selected), "%s", message->key);
+	}
+
+	/* Gone from the list; an unread one takes its number with it. */
+	unread = 0;
+	if (found >= 0) {
+		message = ml_store_at(found);
+		if ((message->flags & ML_UNREAD) != 0U)
+			unread = 1;
+	}
+	(void)ml_online_hide(request->key);
+	if (unread) {
+		ml_online_unread(request->stream, -1);
+		if (to != NULL)
+			ml_online_unread(to, 1);
+	}
+
+	/* The message chosen stays chosen; one gone leaves none. */
+	if (selected[0] == '\0')
+		return;
+	mailer->view.selected = ml_online_find(selected);
+	if (mailer->view.selected < 0)
+		mailer->view.opened = 0;
+}
+
+/* The account of the resident of an id, or NULL. */
+static const struct ml_shown *
+ml_online_of(
+	const char *id)
+{
+	const struct ml_shown *shown;
+	size_t count;
+	size_t index;
+	int differs;
+
+	/* Each account. */
+	count = ml_online_count();
+	for (index = 0; index < count; index++) {
+		shown = ml_online(index);
+		differs = strcmp(shown->id, id);
+		if (differs == 0)
+			return shown;
+	}
+
+	return NULL;
+}
+
+/* Tells that a change could not be saved; the account's next form puts the message back. */
+static void
+ml_change_failed(
+	struct ml_window *mailer,
+	int error)
+{
+	const char *words;
+
+	/* The words of why. */
+	words = "The change could not be saved.";
+	if (error == ENOSPC || error == EDQUOT)
+		words = "The change could not be saved: the disk is full.";
+	if (error == ENOENT || error == EBUSY)
+		words = "This account is being removed.";
+	ml_view_notice(&mailer->view, words, kl_clock_us());
+	mailer->dirty = 1;
+	ml_log("CHANGE failed error=%d", error);
+}
+
+/* Asks, when the account shown has changes the service refused, whether they were seen. */
+static void
+ml_ask_refused(
+	struct ml_window *mailer)
+{
+	const struct ml_shown *shown;
+	const char *pattern;
+	char title[ML_TEXT_MAX];
+	char number[32];
+
+	/* Refused changes of the account shown. */
+	shown = ml_online_of(mailer->view.online);
+	if (shown == NULL || shown->refused == 0U)
+		return;
+
+	/* Their number, and that the mail shows as the server has it. */
+	(void)snprintf(number, sizeof(number), "%zu", shown->refused);
+	pattern = kl_trn("{1} change could not be made", "{1} changes could not be made", (unsigned long)shown->refused);
+	(void)kl_tr_format(title, sizeof(title), pattern, number, (const char *)NULL);
+	ml_view_ask(&mailer->view, ML_QUESTION_REFUSED, title, "The mail is shown as the server has it.");
+}
+
+/* Tells the feed the folder shown, when it changed. */
+static void
+ml_feed_place(
+	struct ml_window *mailer)
+{
+	int account;
+	int stream;
+
+	/* Told before. */
+	account = strcmp(mailer->told_id, mailer->view.online);
+	stream = strcmp(mailer->told_stream, mailer->view.stream);
+	if (account == 0 && stream == 0)
+		return;
+
+	/* The new one ("" and "": a folder by hand). */
+	(void)snprintf(mailer->told_id, sizeof(mailer->told_id), "%s", mailer->view.online);
+	(void)snprintf(mailer->told_stream, sizeof(mailer->told_stream), "%s", mailer->view.stream);
+	ml_feed_show(mailer->feed, mailer->told_id, mailer->told_stream);
+}
+
+/* Shows the accounts by hand again. */
+static void
+ml_show_hand(
+	struct ml_window *mailer)
+{
+	mailer->view.online[0] = '\0';
+	mailer->view.stream[0] = '\0';
+	ml_online_choose("", "");
+}
+
+/* The resident's accounts did not come in time: nothing waits for them any more. */
+static void
+ml_look_end(
+	struct ml_window *mailer)
+{
+	mailer->view.looking = 0;
+	mailer->dirty = 1;
+	ml_form_if_none(mailer);
+}
+
+/* Shows the form of a new account when there is no account at all. */
+static void
+ml_form_if_none(
+	struct ml_window *mailer)
+{
+	size_t hand_count;
+	size_t online_count;
+
+	/* Either kind. */
+	(void)ml_accounts(&hand_count);
+	online_count = ml_online_count();
+	if (hand_count != 0U || online_count != 0U)
+		return;
+
+	/* The page of a new account, unless one is being added already; it closes when one of the resident's comes. */
+	if (!mailer->view.adding) {
+		mailer->view.adding = 1;
+		mailer->view.choosing = 1;
+		mailer->view.choice = -1;
+	}
+	mailer->form_for_none = 1;
+}
+
+/* Whether nothing was written in the form of a new account. */
+static int
+ml_form_untouched(
+	const struct ml_view *view)
+{
+	/* An account edited is not such a form. */
+	if (view->editing >= 0)
+		return 0;
+
+	/* Each field empty. */
+	if (view->setup_name.length != 0U || view->setup_address.length != 0U || view->setup_password.length != 0U)
+		return 0;
+	if (view->setup_imap.length != 0U || view->setup_smtp.length != 0U)
+		return 0;
+
+	return 1;
+}
+
+/* What the resident says of the account shown, or NULL. */
+static const struct ol_status_account *
+ml_online_account(
+	const struct ml_window *mailer)
+{
+	size_t index;
+	int differs;
+
+	/* Each account it names. */
+	for (index = 0; index < mailer->said.count; index++) {
+		differs = strcmp(mailer->said.accounts[index].id, mailer->view.online);
+		if (differs == 0)
+			return &mailer->said.accounts[index];
+	}
+
+	return NULL;
+}
+
+/*
+ * The status line of the account of the resident shown: the resident away,
+ * then the account's trouble, then a first getting of its mail, then the
+ * messages not sent and the changes refused, then when it was last brought
+ * up to date.
+ */
+static void
+ml_online_status(
+	const struct ml_window *mailer,
+	char *words,
+	size_t size)
+{
+	const struct ol_status_account *account;
+	const struct ml_shown *shown;
+	const struct ol_word *word;
+	const char *pattern;
+	char number[32];
+	struct tm parts;
+	time_t last;
+	size_t count;
+	size_t index;
+	size_t refused;
+	size_t unsent;
+	int syncing;
+	int differs;
+
+	words[0] = '\0';
+	if (!mailer->said_known)
+		return;
+	if (!mailer->said.running) {
+		(void)snprintf(words, size, "%s", kl_tr("Mail is not being updated right now."));
+		return;
+	}
+	account = ml_online_account(mailer);
+	if (account == NULL)
+		return;
+
+	/* Its trouble. */
+	if (account->error[0] != '\0') {
+		differs = strcmp(account->error, "offline");
+		if (differs == 0) {
+			(void)snprintf(words, size, "%s", kl_tr("Offline"));
+			return;
+		}
+		word = ol_word_find(account->error);
+		(void)snprintf(words, size, "%s", kl_tr(word->reason));
+		return;
+	}
+
+	/* Its mail being got for the first time, or a part of it still to come. */
+	syncing = strcmp(account->phase, "syncing") == 0;
+	if (syncing && (account->last == 0 || (account->total > 0 && account->done < account->total))) {
+		ml_online_progress(account, words, size);
+		return;
+	}
+
+	/* Messages the service refused to send, then changes it refused. */
+	refused = 0;
+	unsent = 0;
+	count = ml_online_count();
+	for (index = 0; index < count; index++) {
+		shown = ml_online(index);
+		differs = strcmp(shown->id, mailer->view.online);
+		if (differs == 0) {
+			refused = shown->refused;
+			unsent = shown->unsent;
+		}
+	}
+	if (unsent != 0U) {
+		(void)snprintf(number, sizeof(number), "%zu", unsent);
+		pattern = kl_trn("{1} message could not be sent", "{1} messages could not be sent", (unsigned long)unsent);
+		(void)kl_tr_format(words, size, pattern, number, (const char *)NULL);
+		return;
+	}
+	if (refused != 0U) {
+		(void)snprintf(number, sizeof(number), "%zu", refused);
+		pattern = kl_trn("{1} change could not be made", "{1} changes could not be made", (unsigned long)refused);
+		(void)kl_tr_format(words, size, pattern, number, (const char *)NULL);
+		return;
+	}
+
+	/* When it was last up to date. */
+	if (account->last <= 0)
+		return;
+	last = (time_t)account->last;
+	(void)localtime_r(&last, &parts);
+	(void)snprintf(number, sizeof(number), "%02d:%02d", parts.tm_hour, parts.tm_min);
+	(void)kl_tr_format(words, size, kl_tr("Updated {1}"), number, (const char *)NULL);
+}
+
+/* "Getting mail: 1,204 of 5,000", or without the numbers when the whole is not known. */
+static void
+ml_online_progress(
+	const struct ol_status_account *account,
+	char *words,
+	size_t size)
+{
+	char done[32];
+	char total[32];
+
+	if (account->total <= 0) {
+		(void)snprintf(words, size, "%s", kl_tr("Getting mail..."));
+		return;
+	}
+
+	ml_thousands(account->done, done, sizeof(done));
+	ml_thousands(account->total, total, sizeof(total));
+	(void)kl_tr_format(words, size, kl_tr("Getting mail: {1} of {2}"), done, total, (const char *)NULL);
+}
+
+/* A number with a comma between each three digits. */
+static void
+ml_thousands(
+	int64_t number,
+	char *text,
+	size_t size)
+{
+	char digits[32];
+	size_t length;
+	size_t used;
+	size_t at;
+
+	if (number < 0)
+		number = 0;
+	(void)snprintf(digits, sizeof(digits), "%lld", (long long)number);
+	length = strlen(digits);
+
+	/* A comma before each group of three from the end. */
+	used = 0;
+	for (at = 0; at < length && used + 2U < size; at++) {
+		if (at != 0U && (length - at) % 3U == 0U)
+			text[used++] = ',';
+		text[used++] = digits[at];
+	}
+	text[used] = '\0';
+}
+
 /* Takes the thread's results into the store and the view. */
 static void
 ml_results(
@@ -1037,12 +2964,13 @@ ml_results(
 {
 	struct ml_account_config config;
 	struct ml_result result;
-	size_t count;
+	const char *notice;
+	char words[512];
+	unsigned unread;
+	unsigned missing;
+	unsigned lacking;
 	int taken;
 	int index;
-	int unread;
-	int missing;
-	int error;
 
 	/* Each result. */
 	for (;;) {
@@ -1058,20 +2986,16 @@ ml_results(
 			break;
 		case ML_RESULT_REFRESHED:
 			ml_log("REFRESHED account=%d", result.account);
-			unread = ml_any_password_unread();
-			missing = ml_any_password_missing();
-			if (unread) {
-				(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "%s", ML_PASSWORDS_UNREAD_TEXT);
-			} else if (missing) {
-				(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "%s", ML_PASSWORD_MISSING_TEXT);
-			} else {
-				ml_status_time(mailer, "Updated");
-			}
+			ml_status_time(mailer);
 			break;
 		case ML_RESULT_SENT:
 			ml_log("SENT account=%d", result.account);
-			mailer->view.composing = 0;
-			ml_view_attach_clear(&mailer->view);
+
+			/* The message by hand being written closes; one of the resident's opened meanwhile stays. */
+			if (mailer->view.writing.id[0] == '\0') {
+				mailer->view.composing = 0;
+				ml_view_attach_clear(&mailer->view);
+			}
 			ml_view_notice(&mailer->view, "Message sent.", kl_clock_us());
 			break;
 		case ML_RESULT_SIGNED_IN:
@@ -1080,26 +3004,16 @@ ml_results(
 			index = ml_store_add_account(&config);
 			explicit_bzero(&config, sizeof(config));
 			ml_log("SIGNED-IN account=%d", index);
-			(void)ml_accounts(&count);
 			if (index >= 0) {
-				error = ml_accounts_save(mailer->folder, ml_accounts(&count), count);
-				if (error != 0) {
-					ml_log("ACCOUNTS save-failed error=%d", error);
-					ml_view_notice(&mailer->view, ML_PASSWORD_SAVE_FAILED_TEXT, kl_clock_us());
-				}
+				notice = ml_accounts_keep(mailer);
+				if (notice != NULL)
+					ml_view_notice(&mailer->view, notice, kl_clock_us());
+				ml_show_hand(mailer);
 				mailer->view.account = index;
 				mailer->view.folder = ML_INBOX;
 				mailer->view.selected = -1;
 				mailer->view.adding = 0;
-				unread = ml_any_password_unread();
-				missing = ml_any_password_missing();
-				if (unread) {
-					(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "%s", ML_PASSWORDS_UNREAD_TEXT);
-				} else if (missing) {
-					(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "%s", ML_PASSWORD_MISSING_TEXT);
-				} else {
-					(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "Getting mail...");
-				}
+				ml_status_set(mailer, "Getting mail...");
 			}
 
 			/* The tried account is not needed after (its password goes). */
@@ -1112,8 +3026,16 @@ ml_results(
 		case ML_RESULT_FAILED:
 			/* What failed, in the status and as a notice; a certificate the user may trust is asked about. */
 			ml_log("FAILED account=%d error=%d", result.account, result.error);
-			(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "%s", result.text);
-			ml_view_notice(&mailer->view, result.text, kl_clock_us());
+
+			/* A lacking account's mail cannot be got: the line names it itself, and only a failed send is told there. */
+			ml_password_sets(&unread, &missing);
+			lacking = 0U;
+			if (result.account >= 0 && (unsigned)result.account < ML_ACCOUNTS_MAX)
+				lacking = ((unread | missing) >> result.account) & 1U;
+			ml_failed_words(&result, words, sizeof(words));
+			if (result.smtp || lacking == 0U)
+				ml_status_set(mailer, words);
+			ml_view_notice(&mailer->view, words, kl_clock_us());
 			if (result.error == ML_ERROR_UNTRUSTED)
 				ml_ask_trust(mailer, &result);
 			break;
@@ -1138,7 +3060,7 @@ ml_result_message(
 	struct kl_mail_arrival arrival;
 	struct kl_system *system;
 	const struct ml_account_config *accounts;
-	char title[ML_TEXT_MAX + 16U];
+	char title[ML_TEXT_MAX + 64U];
 	size_t count;
 	long found;
 	int error;
@@ -1163,7 +3085,7 @@ ml_result_message(
 		return;
 
 	/* A notification. */
-	(void)snprintf(title, sizeof(title), "New mail from %s", result->parsed.from_name);
+	(void)kl_tr_format(title, sizeof(title), kl_tr("New mail from {1}"), result->parsed.from_name, (const char *)NULL);
 	(void)kl_app_notify(mailer->app, title, result->parsed.subject);
 
 	/* Its sign-in code to the compositor, for the readers the user allows. */
@@ -1193,7 +3115,15 @@ ml_requests(
 	struct ml_request request;
 	struct ml_message *message;
 	struct ml_job job;
+	const struct ol_status_account *account;
+	const struct ml_shown *shown;
+	char id[33];
+	int differs;
+	int placed;
 	int taken;
+
+	/* What is to be kept goes first, so that a draft asked for after it is read as kept. */
+	ml_kept_hand(mailer);
 
 	/* Each request. */
 	for (;;) {
@@ -1220,6 +3150,80 @@ ml_requests(
 			ml_trust(mailer, (int)request.message);
 			continue;
 		}
+
+		/* A service chosen on the page of a new account is added in Settings. */
+		if (request.action == ML_ACTION_ADD_SERVICE) {
+			ml_add_service(mailer, (unsigned)request.message);
+			continue;
+		}
+
+		/* What the resident's accounts are asked. */
+		if (request.action == ML_ACTION_PLACE) {
+			ml_feed_place(mailer);
+			continue;
+		}
+		if (request.action == ML_ACTION_BODY) {
+			ml_body_wanted(mailer, &request);
+			continue;
+		}
+
+		/* A draft of the resident's account to be written again. */
+		if (request.action == ML_ACTION_DRAFT) {
+			if (request.key[0] == 'd' && request.key[1] == '/')
+				(void)ml_feed_draft_open(mailer->feed, request.online, request.key + 2);
+			continue;
+		}
+
+		/* A message of the resident's account goes through the resident. */
+		if (request.action == ML_ACTION_SEND && mailer->view.writing.id[0] != '\0') {
+			ml_online_send(mailer);
+			continue;
+		}
+
+		/* What was done with a message of the resident needs no server of Mail's own. */
+		if (request.action == ML_ACTION_REMOVE_MESSAGE ||
+		    (request.online[0] != '\0' && (request.action == ML_ACTION_ARCHIVE || request.action == ML_ACTION_DELETE || request.action == ML_ACTION_SEEN))) {
+			ml_online_change(mailer, &request);
+			continue;
+		}
+		if (request.action == ML_ACTION_SEND_CHECK || request.action == ML_ACTION_SEND_AGAIN ||
+		    request.action == ML_ACTION_SEND_TWICE || request.action == ML_ACTION_SEND_DISCARD ||
+		    request.action == ML_ACTION_SEND_TO_DRAFT) {
+			ml_send_asked(mailer, &request);
+			continue;
+		}
+		if (request.action == ML_ACTION_SEND_COPY) {
+			kl_window_copy(mailer->window, mailer->view.details, strlen(mailer->view.details));
+			continue;
+		}
+		if (request.action == ML_ACTION_DROP_REFUSED) {
+			ml_feed_drop_refused(mailer->feed, request.online);
+			continue;
+		}
+		if (request.action == ML_ACTION_ONLINE_STATUS) {
+			account = ml_online_account(mailer);
+			if (account == NULL)
+				continue;
+			differs = strcmp(account->error, "sign_in");
+			if (differs != 0)
+				differs = strcmp(account->error, "denied");
+			shown = ml_online_of(mailer->view.online);
+			if (differs == 0) {
+				ml_action(mailer, ML_ACTION_ONLINE_ACCOUNT);
+			} else {
+				/* Messages not sent are looked at in the Outbox; changes refused are asked about besides. */
+				placed = account->error[0] == '\0' && shown != NULL && shown->unsent != 0U;
+				if (placed) {
+					(void)snprintf(id, sizeof(id), "%s", shown->id);
+					ml_view_place(&mailer->view, id, MR_OUTBOX);
+				}
+				if (!placed || shown->refused != 0U)
+					ml_ask_refused(mailer);
+			}
+			continue;
+		}
+		if (request.action == ML_ACTION_GET)
+			ml_feed_sync(mailer->feed);
 
 		/* Without the thread nothing reaches a server. */
 		if (mailer->sync == NULL) {
@@ -1267,6 +3271,9 @@ ml_requests(
 			break;
 		}
 	}
+
+	/* The folder shown, when the view moved to another side or account. */
+	ml_feed_place(mailer);
 }
 
 /* Writes the message of the view and asks the thread to send it from the account shown. */
@@ -1314,7 +3321,7 @@ ml_request_send(
 	}
 
 	/* The status while it is sent. */
-	(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "Sending...");
+	ml_status_set(mailer, "Sending...");
 	ml_log("SEND queued bytes=%zu", job.length);
 }
 
@@ -1400,7 +3407,7 @@ ml_request_sign_in(
 	explicit_bzero(&job, sizeof(job));
 	if (error != 0)
 		return;
-	(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "Signing in...");
+	ml_status_set(mailer, "Signing in...");
 	ml_log("SIGN-IN queued");
 }
 
@@ -1445,7 +3452,7 @@ ml_request_check(
 	explicit_bzero(&job, sizeof(job));
 	if (error != 0)
 		return;
-	(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "Checking the account...");
+	ml_status_set(mailer, "Checking the account...");
 	ml_log("CHECK queued account=%d", mailer->view.editing);
 }
 
@@ -1504,10 +3511,120 @@ ml_form_config(
 }
 
 /*
+ * Writes the accounts in the store to the settings file and their passwords
+ * to their stores, and once both went through erases the passwords waiting to
+ * be.  Returns the words to tell the user on a failure, else NULL.
+ */
+static const char *
+ml_accounts_keep(
+	struct ml_window *mailer)
+{
+	const struct ml_account_config *accounts;
+	size_t count;
+	int error;
+
+	/* The settings; without them the passwords stay as they are. */
+	accounts = ml_accounts(&count);
+	error = ml_accounts_save_settings(mailer->folder, accounts, count);
+	if (error != 0) {
+		ml_log("ACCOUNTS save-failed error=%d", error);
+		return ML_SETTINGS_SAVE_FAILED_TEXT;
+	}
+
+	/* The passwords. */
+	error = ml_accounts_save_passwords(mailer->folder, accounts, count);
+	if (error != 0) {
+		ml_log("ACCOUNTS password-save-failed error=%d", error);
+		return ML_PASSWORD_SAVE_FAILED_TEXT;
+	}
+
+	/* Succeeded: everything is kept, so the passwords no account needs go. */
+	ml_forget_passwords(mailer);
+	return NULL;
+}
+
+/* Remembers an address whose saved password is to be erased; the oldest one waiting is given up when there is no room. */
+static void
+ml_forget_add(
+	struct ml_window *mailer,
+	const char *address)
+{
+	size_t index;
+	int same;
+
+	/* Nothing is saved for no address. */
+	if (address[0] == '\0')
+		return;
+
+	/* Already waiting. */
+	for (index = 0; index < mailer->forget_count; index++) {
+		same = strcmp(mailer->forget[index], address);
+		if (same == 0)
+			return;
+	}
+
+	/* Room for one more. */
+	if (mailer->forget_count == ML_ACCOUNTS_MAX) {
+		memmove(mailer->forget[0], mailer->forget[1], (ML_ACCOUNTS_MAX - 1U) * sizeof(mailer->forget[0]));
+		mailer->forget_count--;
+		ml_log("ACCOUNTS forget-list-full");
+	}
+
+	(void)snprintf(mailer->forget[mailer->forget_count], sizeof(mailer->forget[0]), "%s", address);
+	mailer->forget_count++;
+}
+
+/*
+ * Erases the saved passwords waiting to be.  An address an account uses now
+ * keeps its password and waits no longer; one that cannot be erased waits for
+ * the next time.
+ */
+static void
+ml_forget_passwords(
+	struct ml_window *mailer)
+{
+	const struct ml_account_config *accounts;
+	size_t count;
+	size_t index;
+	size_t account;
+	size_t kept;
+	int used;
+	int same;
+	int error;
+
+	/* Each address waiting. */
+	accounts = ml_accounts(&count);
+	kept = 0;
+	for (index = 0; index < mailer->forget_count; index++) {
+		used = 0;
+		for (account = 0; account < count; account++) {
+			same = strcmp(accounts[account].address, mailer->forget[index]);
+			if (same == 0)
+				used = 1;
+		}
+		if (used)
+			continue;
+
+		/* Its password is erased. */
+		error = ml_secret_save(mailer->folder, mailer->forget[index], "");
+		if (error == 0)
+			continue;
+
+		/* It waits, moved up over those done. */
+		ml_log("ACCOUNTS secret-erase-failed error=%d", error);
+		if (kept != index)
+			memcpy(mailer->forget[kept], mailer->forget[index], sizeof(mailer->forget[0]));
+		kept++;
+	}
+
+	mailer->forget_count = kept;
+}
+
+/*
  * Takes the new settings of an account edited that work: kept in place of
  * the old ones, its messages got again from its servers (the thread is
- * started again), and the password of an address it no longer has
- * forgotten.
+ * started again), and the password of an address it no longer has erased
+ * once everything is saved.
  */
 static void
 ml_edited(
@@ -1516,9 +3633,9 @@ ml_edited(
 {
 	struct ml_account_config old;
 	const struct ml_account_config *accounts;
+	const char *notice;
 	size_t count;
 	int same;
-	int error;
 
 	/* The account as it was. */
 	accounts = ml_accounts(&count);
@@ -1531,50 +3648,52 @@ ml_edited(
 	ml_store_drop_messages(index);
 	explicit_bzero(&mailer->pending, sizeof(mailer->pending));
 
-	/* Kept on the disk; a changed address's password forgotten only when the save succeeded. */
+	/* A changed address's old password waits to be erased; everything is kept on the disk. */
 	accounts = ml_accounts(&count);
-	error = ml_accounts_save(mailer->folder, accounts, count);
-	if (error != 0) {
-		ml_log("ACCOUNTS save-failed error=%d", error);
-	} else {
-		same = strcmp(old.address, accounts[index].address);
-		if (same != 0)
-			(void)ml_secret_save(mailer->folder, old.address, "");
-	}
+	same = strcmp(old.address, accounts[index].address);
+	if (same != 0)
+		ml_forget_add(mailer, old.address);
 	explicit_bzero(&old, sizeof(old));
+	notice = ml_accounts_keep(mailer);
 
 	/* The view: the form closed and emptied (the password goes from it), the account's inbox. */
 	ml_view_action(&mailer->view, ML_ACTION_CANCEL, kl_clock_us());
+	ml_show_hand(mailer);
 	mailer->view.account = index;
 	mailer->view.folder = ML_INBOX;
 	mailer->view.selected = -1;
 	ml_log("EDITED account=%d", index);
 
 	/* Notifies the user whether the updated account and its password were saved. */
-	if (error != 0) {
-		ml_view_notice(&mailer->view, ML_PASSWORD_SAVE_FAILED_TEXT, kl_clock_us());
-	} else {
-		ml_view_notice(&mailer->view, "The account is changed.", kl_clock_us());
-	}
+	if (notice == NULL)
+		notice = "The account is changed.";
+	ml_view_notice(&mailer->view, notice, kl_clock_us());
 
 	/* Its mail got again. */
 	ml_servers_restart(mailer);
 }
 
 /*
- * Removes an account: from the store with its messages, from the disk
- * with its password, and from the thread (started again without it).
+ * Removes an account: from the disk with its password, from the store with
+ * its messages, and from the thread (started again without it).  Nothing
+ * changes when the settings file cannot be written without it.
  */
 static void
 ml_remove_account(
 	struct ml_window *mailer,
 	int index)
 {
+	struct ml_account_config kept[ML_ACCOUNTS_MAX];
 	char address[ML_TEXT_MAX];
+	char words[512];
 	const struct ml_account_config *accounts;
+	const char *reason;
 	size_t count;
+	size_t kept_count;
+	size_t at;
+	int waits;
+	int same;
 	int error;
-	int erase_error;
 
 	/* The account. */
 	accounts = ml_accounts(&count);
@@ -1582,31 +3701,54 @@ ml_remove_account(
 		return;
 	(void)snprintf(address, sizeof(address), "%s", accounts[index].address);
 
-	/* Gone from the store, with its messages. */
-	error = ml_store_remove_account(index);
-	if (error != 0)
-		return;
-
-	/* Gone from the disk, and its password forgotten. */
-	accounts = ml_accounts(&count);
-	error = ml_accounts_save(mailer->folder, accounts, count);
-	if (error != 0)
+	/* The settings without it are written first. */
+	kept_count = 0;
+	for (at = 0; at < count; at++) {
+		if (at == (size_t)index)
+			continue;
+		kept[kept_count] = accounts[at];
+		kept_count++;
+	}
+	error = ml_accounts_save_settings(mailer->folder, kept, kept_count);
+	if (error != 0) {
+		explicit_bzero(kept, sizeof(kept));
 		ml_log("ACCOUNTS save-failed error=%d", error);
-	erase_error = ml_secret_save(mailer->folder, address, "");
-	if (erase_error != 0)
-		ml_log("ACCOUNTS secret-erase-failed error=%d", erase_error);
+		reason = strerror(error);
+		(void)kl_tr_format(words, sizeof(words), kl_tr(ML_REMOVE_FAILED_TEXT), kl_tr(reason), (const char *)NULL);
+		ml_view_notice(&mailer->view, words, kl_clock_us());
+		return;
+	}
+
+	/* Gone from the store, with its messages; the others' passwords are saved again. */
+	(void)ml_store_remove_account(index);
+	error = ml_accounts_save_passwords(mailer->folder, kept, kept_count);
+	if (error != 0)
+		ml_log("ACCOUNTS password-save-failed error=%d", error);
+	explicit_bzero(kept, sizeof(kept));
+
+	/* Its password is erased, or waits to be. */
+	ml_forget_add(mailer, address);
+	ml_forget_passwords(mailer);
+	waits = 0;
+	for (at = 0; at < mailer->forget_count; at++) {
+		same = strcmp(mailer->forget[at], address);
+		if (same == 0)
+			waits = 1;
+	}
+	(void)ml_accounts(&count);
 
 	/* The view: the form closed and emptied, the first account's inbox, or the form of a new one when none is left. */
 	ml_view_action(&mailer->view, ML_ACTION_CANCEL, kl_clock_us());
+	ml_show_hand(mailer);
 	mailer->view.account = 0;
 	mailer->view.folder = ML_INBOX;
 	mailer->view.selected = -1;
 	if (count == 0U)
-		mailer->view.adding = 1;
+		ml_form_if_none(mailer);
 	ml_log("REMOVED account=%d count=%zu", index, count);
 
 	/* Notifies the user whether the removed account's saved password was erased. */
-	if (erase_error != 0) {
+	if (waits) {
 		ml_view_notice(&mailer->view, ML_PASSWORD_ERASE_FAILED_TEXT, kl_clock_us());
 	} else {
 		ml_view_notice(&mailer->view, "The account is removed.", kl_clock_us());
@@ -1627,8 +3769,13 @@ ml_ask_trust(
 	const struct ml_result *result)
 {
 	char grouped[ML_PIN_MAX + ML_PIN_MAX / 2U];
-	char body[ML_TEXT_MAX * 2U];
-	char title[ML_TEXT_MAX + 32U];
+	char body[1536];
+	char title[512];
+	char words[512];
+	char why[512];
+	char host[204];
+	const char *language;
+	int limit;
 	size_t index;
 	size_t at;
 	int same;
@@ -1664,10 +3811,19 @@ ml_ask_trust(
 	grouped[at] = '\0';
 
 	/* The question. */
-	(void)snprintf(title, sizeof(title), "Trust the certificate of %.200s?", result->host);
-	(void)snprintf(body, sizeof(body),
-	    "Mail cannot verify it: %.200s Trust it only for a server you know, such as your own. SHA-256 %s",
-	    result->text, grouped);
+	(void)snprintf(host, sizeof(host), "%.200s", result->host);
+	(void)kl_tr_format(title, sizeof(title), kl_tr("Trust the certificate of {1}?"), host, (const char *)NULL);
+
+	/* Why; in English its first 200 bytes, in another language (not cut within a letter) all of it. */
+	ml_failed_words(result, words, sizeof(words));
+	language = kl_tr_language();
+	limit = (int)sizeof(why) - 1;
+	if (strcmp(language, "en") == 0)
+		limit = 200;
+	(void)snprintf(why, sizeof(why), "%.*s", limit, words);
+	(void)kl_tr_format(body, sizeof(body),
+	    kl_tr("Mail cannot verify it: {1} Trust it only for a server you know, such as your own. SHA-256 {2}"),
+	    why, grouped, (const char *)NULL);
 	ml_view_ask(&mailer->view, ML_QUESTION_TRUST, title, body);
 }
 
@@ -1686,6 +3842,10 @@ ml_trust(
 	const struct ml_account_config *accounts;
 	struct ml_server *server;
 	struct ml_job job;
+	const char *notice;
+	const char *again;
+	const char *between;
+	char words[512];
 	size_t count;
 	int error;
 
@@ -1732,16 +3892,23 @@ ml_trust(
 	/* Kept, on the disk too. */
 	(void)ml_store_set_account(mailer->trust_account, &config);
 	explicit_bzero(&config, sizeof(config));
-	accounts = ml_accounts(&count);
-	error = ml_accounts_save(mailer->folder, accounts, count);
-	if (error != 0)
-		ml_log("ACCOUNTS save-failed error=%d", error);
+	notice = ml_accounts_keep(mailer);
 	ml_log("TRUST trusted=1 account=%d smtp=%d", mailer->trust_account, mailer->trust_smtp);
 	mailer->trust_fingerprint[0] = '\0';
 
-	/* A message that could not be sent is sent again by the user. */
-	if (mailer->trust_smtp)
+	/* What could not be kept; a message that could not be sent is sent again by the user. */
+	if (notice != NULL) {
+		again = "";
+		between = "";
+		if (mailer->trust_smtp) {
+			again = kl_tr("Send the message again.");
+			between = " ";
+		}
+		(void)snprintf(words, sizeof(words), "%s%s%s", again, between, kl_tr(notice));
+		ml_view_notice(&mailer->view, words, kl_clock_us());
+	} else if (mailer->trust_smtp) {
 		ml_view_notice(&mailer->view, "The certificate is trusted. Send the message again.", kl_clock_us());
+	}
 
 	/* The thread with it. */
 	ml_servers_restart(mailer);
@@ -1789,8 +3956,7 @@ ml_refresh_all(
 	struct ml_job job;
 	size_t count;
 	size_t index;
-	int unread;
-	int missing;
+	int ready;
 
 	/* Retries loading saved passwords first; recovered accounts receive ML_JOB_PASSWORD directly. */
 	(void)ml_retry_passwords(mailer, recovered);
@@ -1806,16 +3972,10 @@ ml_refresh_all(
 		(void)ml_sync_queue(mailer->sync, &job);
 	}
 
-	/* Preserves the password status message while any account lacks a usable password. */
-	unread = ml_any_password_unread();
-	missing = ml_any_password_missing();
-	if (unread) {
-		(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "%s", ML_PASSWORDS_UNREAD_TEXT);
-	} else if (missing) {
-		(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "%s", ML_PASSWORD_MISSING_TEXT);
-	} else if (count != 0U) {
-		(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "Getting mail...");
-	}
+	/* Says the mail is got when an account can be. */
+	ready = ml_any_password_ready();
+	if (ready)
+		ml_status_set(mailer, "Getting mail...");
 }
 
 /*
@@ -1837,7 +3997,6 @@ ml_retry_passwords(
 	size_t index;
 	int recovered;
 	int unread;
-	int missing;
 	int error;
 
 	/* Clears the caller's optional recovered-account table. */
@@ -1869,15 +4028,13 @@ ml_retry_passwords(
 	if (error != 0)
 		ml_log("ACCOUNTS passwords-failed error=%d", error);
 
-	/* Stores recovered accounts and hands them to the running sync thread without restarting it. */
+	/* Hands recovered accounts to the running sync thread without restarting it, and stores them. */
 	recovered = 0;
 	for (index = 0; index < retry_count; index++) {
 		if (retry[index].password_unread)
 			continue;
-		(void)ml_store_set_account(indices[index], &retry[index]);
-		recovered = 1;
-		if (recovered_accounts != NULL)
-			recovered_accounts[indices[index]] = 1;
+
+		/* The thread gets it first: an account it could not be handed to stays unread and is tried again. */
 		if (mailer->sync != NULL) {
 			memset(&job, 0, sizeof(job));
 			job.kind = ML_JOB_PASSWORD;
@@ -1885,28 +4042,33 @@ ml_retry_passwords(
 			job.config = retry[index];
 			error = ml_sync_queue(mailer->sync, &job);
 			explicit_bzero(&job, sizeof(job));
-			if (error != 0)
+			if (error != 0) {
 				ml_log("SYNC password-queue error=%d", error);
+				continue;
+			}
 		}
+
+		(void)ml_store_set_account(indices[index], &retry[index]);
+		recovered = 1;
+		if (recovered_accounts != NULL)
+			recovered_accounts[indices[index]] = 1;
 	}
 
 	/* Wipes the temporary password copies. */
 	explicit_bzero(retry, sizeof(retry));
 
-	/* Schedules the next periodic retry while any account stays unreadable and updates status. */
+	/* Schedules the next periodic retry while any account stays unreadable. */
 	unread = ml_any_password_unread();
-	missing = ml_any_password_missing();
 	if (unread) {
 		mailer->password_retry_at = kl_clock_us() + ML_PASSWORD_RETRY_NEXT_US;
-		(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "%s", ML_PASSWORDS_UNREAD_TEXT);
 	} else {
 		mailer->password_retry_at = 0U;
-		if (missing) {
-			(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "%s", ML_PASSWORD_MISSING_TEXT);
-		} else if (recovered) {
-			(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "Getting mail...");
-		}
 	}
+
+	/* A recovered account's mail is got; the line tells the ones still lacking. */
+	if (recovered)
+		ml_status_set(mailer, "Getting mail...");
+	ml_status_show(mailer);
 
 	/* Redraws the window when at least one account recovered. */
 	if (recovered)
@@ -1916,57 +4078,216 @@ ml_retry_passwords(
 	return recovered;
 }
 
+/*
+ * Takes the accounts lacking a password as bits of their numbers: those
+ * whose saved password could not be read, and those with none saved.
+ */
+static void
+ml_password_sets(
+	unsigned *unread,
+	unsigned *missing)
+{
+	const struct ml_account_config *accounts;
+	size_t count;
+	size_t index;
+
+	/* Sorts every stored account. */
+	accounts = ml_accounts(&count);
+	*unread = 0U;
+	*missing = 0U;
+	for (index = 0; index < count && index < ML_ACCOUNTS_MAX; index++) {
+		if (accounts[index].password_unread) {
+			*unread |= 1U << index;
+		} else if (accounts[index].password[0] == '\0') {
+			*missing |= 1U << index;
+		}
+	}
+}
+
 /* Reports whether any account in the store has an unreadable saved password. */
 static int
 ml_any_password_unread(void)
 {
-	const struct ml_account_config *accounts;
-	size_t count;
-	size_t index;
+	unsigned unread;
+	unsigned missing;
 
-	/* Inspects every stored account's flag. */
-	accounts = ml_accounts(&count);
-	for (index = 0; index < count; index++) {
-		if (accounts[index].password_unread)
-			return 1;
-	}
-
-	/* Every account's password is available or confirmed absent. */
-	return 0;
+	/* The unread ones' bits. */
+	ml_password_sets(&unread, &missing);
+	return unread != 0U;
 }
 
-/* Reports whether any account in the store has no saved password (confirmed absent). */
+/* Reports whether any account in the store has its password, so that its mail can be got. */
 static int
-ml_any_password_missing(void)
+ml_any_password_ready(void)
+{
+	unsigned unread;
+	unsigned missing;
+	unsigned every;
+	size_t count;
+
+	/* An account outside both sets. */
+	(void)ml_accounts(&count);
+	ml_password_sets(&unread, &missing);
+	every = (1U << count) - 1U;
+	return (unread | missing) != every;
+}
+
+/*
+ * Keeps what the mail's work says now.  A form shows it as it is; else the
+ * status line is written again, a change of the lacking accounts told
+ * before being done with.
+ */
+static void
+ml_status_set(
+	struct ml_window *mailer,
+	const char *text)
+{
+	/* The words, newer than any change of the passwords. */
+	(void)snprintf(mailer->status, sizeof(mailer->status), "%s", text);
+	mailer->status_told = 0;
+
+	/* The form's line takes them as they are (drawn in the window's language). */
+	if (mailer->view.adding) {
+		(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "%s", text);
+		return;
+	}
+
+	/* Else the line follows the rules. */
+	ml_status_show(mailer);
+}
+
+/*
+ * Writes the status line: the password words of the selected account when
+ * it lacks one, those of a change of the lacking accounts still to be told,
+ * and else what the mail's work last said.  A form keeps its own words.
+ */
+static void
+ml_status_show(
+	struct ml_window *mailer)
+{
+	char words[512];
+	unsigned unread;
+	unsigned missing;
+	unsigned bit;
+	size_t count;
+	int same;
+
+	/* An account of the resident says its own work (the form, when open, keeps its words). */
+	if (mailer->view.online[0] != '\0' && !mailer->view.adding) {
+		ml_online_status(mailer, words, sizeof(words));
+		same = strcmp(words, mailer->view.status);
+		if (same == 0)
+			return;
+		(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "%s", words);
+		mailer->dirty = 1;
+		return;
+	}
+
+	/* Takes the lacking accounts as they are now; a change of them is to be told. */
+	ml_password_sets(&unread, &missing);
+	if (unread != mailer->status_unread || missing != mailer->status_missing) {
+		mailer->status_unread = unread;
+		mailer->status_missing = missing;
+		mailer->status_told = (unread | missing) != 0U;
+	}
+
+	/* The form keeps its words. */
+	if (mailer->view.adding)
+		return;
+
+	/* The selected account's bit (none when no account is selected). */
+	(void)ml_accounts(&count);
+	bit = 0U;
+	if (mailer->view.account >= 0 && (size_t)mailer->view.account < count)
+		bit = 1U << mailer->view.account;
+
+	/* The selected account first, then a change still to be told (the unread ones before the missing). */
+	if ((unread & bit) != 0U) {
+		ml_password_text(words, sizeof(words), unread, mailer->view.account, 1);
+	} else if ((missing & bit) != 0U) {
+		ml_password_text(words, sizeof(words), missing, mailer->view.account, 0);
+	} else if (mailer->status_told && unread != 0U) {
+		ml_password_text(words, sizeof(words), unread, -1, 1);
+	} else if (mailer->status_told) {
+		ml_password_text(words, sizeof(words), missing, -1, 0);
+	} else {
+		(void)snprintf(words, sizeof(words), "%s", kl_tr(mailer->status));
+	}
+
+	/* Draws again only when the line changes. */
+	same = strcmp(words, mailer->view.status);
+	if (same == 0)
+		return;
+	(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "%s", words);
+	mailer->dirty = 1;
+}
+
+/*
+ * Writes the words for the accounts of a set (not empty) that lack a
+ * password, naming the given one, or the lowest of the set when it is -1.
+ */
+static void
+ml_password_text(
+	char *text,
+	size_t size,
+	unsigned set,
+	int first,
+	int unread)
 {
 	const struct ml_account_config *accounts;
+	const char *address;
+	const char *pattern;
+	char name[152];
+	char number[16];
 	size_t count;
-	size_t index;
+	unsigned more;
+	int index;
 
-	/* Inspects every stored account that is not marked unreadable. */
-	accounts = ml_accounts(&count);
-	for (index = 0; index < count; index++) {
-		if (!accounts[index].password_unread && accounts[index].password[0] == '\0')
-			return 1;
+	/* Counts the others of the set. */
+	more = 0U;
+	for (index = 0; index < (int)ML_ACCOUNTS_MAX; index++) {
+		if ((set & (1U << index)) == 0U)
+			continue;
+		if (first < 0)
+			first = index;
+		if (index != first)
+			more++;
 	}
 
-	/* Every readable account has a non-empty password. */
-	return 0;
+	/* The address leads, for the line is narrow and its end is cut. */
+	accounts = ml_accounts(&count);
+	address = accounts[first].address;
+	(void)snprintf(name, sizeof(name), "%.150s", address);
+	(void)snprintf(number, sizeof(number), "%u", more);
+	if (more == 0U) {
+		pattern = kl_tr("{1}: no saved password. Enter it in Edit Account.");
+		if (unread)
+			pattern = kl_tr("{1}: the saved password could not be read. Mail will try again.");
+		(void)kl_tr_format(text, size, pattern, name, (const char *)NULL);
+	} else {
+		pattern = kl_tr("{1} and {2} more: no saved passwords. Enter them in Edit Account.");
+		if (unread)
+			pattern = kl_tr("{1} and {2} more: the saved passwords could not be read. Mail will try again.");
+		(void)kl_tr_format(text, size, pattern, name, number, (const char *)NULL);
+	}
 }
 
-/* Sets the status to a word and the time now ("Updated 09:41"). */
+/* Sets the status to "Updated" and the time now ("Updated 09:41"). */
 static void
 ml_status_time(
-	struct ml_window *mailer,
-	const char *what)
+	struct ml_window *mailer)
 {
+	char words[ML_TEXT_MAX];
+	char clock[16];
 	struct tm parts;
 	time_t now;
 
 	/* The local time. */
 	now = time(NULL);
 	(void)localtime_r(&now, &parts);
-	(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "%s %02d:%02d", what, parts.tm_hour, parts.tm_min);
+	(void)snprintf(clock, sizeof(clock), "%02d:%02d", parts.tm_hour, parts.tm_min);
+	(void)kl_tr_format(words, sizeof(words), kl_tr("Updated {1}"), clock, (const char *)NULL);
+	ml_status_set(mailer, words);
 }
 
 /* Follows a change of the sign-in codes' setting (made here or in another program). */
@@ -2000,10 +4321,10 @@ ml_attach_choose(
 	if (mailer->chooser != NULL || !mailer->view.composing)
 		return;
 
-	/* A file to open. */
+	/* One file or more to open. */
 	memset(&options, 0, sizeof(options));
-	options.mode = KL_FILE_CHOOSER_OPEN;
-	options.title = "Attach File";
+	options.mode = KL_FILE_CHOOSER_OPEN | KL_FILE_CHOOSER_MULTIPLE;
+	options.title = kl_tr("Attach Files");
 	options.application = "mailer";
 	options.font = ML_FONT;
 	mailer->chooser = kl_file_chooser_open(kl_app_display(mailer->app), kl_window_toplevel(mailer->window), &options, &listener, mailer);
@@ -2012,7 +4333,7 @@ ml_attach_choose(
 		ml_view_notice(&mailer->view, "The file chooser could not be shown.", kl_clock_us());
 }
 
-/* Takes the chooser's answer: the file, attached later in the loop (not from inside the chooser's own call). */
+/* Takes the chooser's answer: the files are attached later in the loop (not from inside the chooser's own call). */
 static void
 ml_attach_chooser_done(
 	void *data,
@@ -2023,34 +4344,41 @@ ml_attach_chooser_done(
 {
 	struct ml_window *mailer;
 
-	/* The path chosen, or none. */
+	/* Only that it answered: the files are read from the chooser. */
 	(void)chooser;
+	(void)result;
+	(void)path;
 	(void)filter;
 	mailer = data;
-	mailer->chosen[0] = '\0';
-	if (result == KL_FILE_CHOOSER_CHOSEN && path != NULL)
-		(void)snprintf(mailer->chosen, sizeof(mailer->chosen), "%s", path);
 	mailer->chooser_answered = 1;
 }
 
-/* Attaches the file the chooser chose, once it answered; the chooser goes. */
+/* Attaches the files the chooser chose, once it answered; the chooser goes. */
 static void
 ml_attach_chosen(
 	struct ml_window *mailer)
 {
+	size_t count;
+	size_t index;
+	int error;
+
 	/* Only an answer. */
 	if (!mailer->chooser_answered)
 		return;
 	mailer->chooser_answered = 0;
+
+	/* Each file chosen, in order (none when cancelled), stopping at the first that cannot be attached. */
+	count = kl_file_chooser_count(mailer->chooser);
+	for (index = 0; index < count; index++) {
+		error = ml_attach_file(mailer, kl_file_chooser_path(mailer->chooser, index));
+		if (error != 0)
+			break;
+	}
+
+	/* The chooser goes, its paths read. */
 	kl_file_chooser_destroy(mailer->chooser);
 	mailer->chooser = NULL;
 	mailer->dirty = 1;
-
-	/* The file, unless it was cancelled. */
-	if (mailer->chosen[0] == '\0')
-		return;
-	(void)ml_attach_file(mailer, mailer->chosen);
-	mailer->chosen[0] = '\0';
 }
 
 /*
@@ -2468,4 +4796,218 @@ ml_part_pixels(
 		pixels[index].width = right > left ? right - left : 0;
 		pixels[index].height = bottom > top ? bottom - top : 0;
 	}
+}
+
+/* Logs one summary line when a pane drag has finished. */
+static void
+ml_panes_report(
+	struct ml_window *mailer)
+{
+	struct pn_report report;
+	int ready;
+
+	/* Takes at most one pending drag summary. */
+	ready = pn_take_report(&mailer->view.panes, &report);
+	if (ready == 0)
+		return;
+
+	/* Writes the drag timing summary to the application log. */
+	ml_log("PANE index=%u from=%d to=%d way=%s frames=%u longest_us=%llu whole_us=%llu",
+	       report.index,
+	       report.from,
+	       report.to,
+	       report.way,
+	       report.frames,
+	       (unsigned long long)report.longest_us,
+	       (unsigned long long)report.whole_us);
+}
+
+/* Saves due pane width changes to the application's settings file, logging any failure. */
+static void
+ml_panes_save(
+	struct ml_window *mailer,
+	uint64_t now_us,
+	int all)
+{
+	int error;
+
+	/* Writes due widths; returns immediately when nothing is pending. */
+	error = pn_keep_save(&mailer->view.panes, "mailer", now_us, all);
+	if (error != 0)
+		ml_log("PANES save-failed error=%d", error);
+}
+
+/*
+ * Writes what failed with a server in the window's language, from what the
+ * thread said: what could not be done, on which server, and why.  In
+ * English these are the result's own words.
+ */
+void
+ml_failed_words(
+	const struct ml_result *result,
+	char *words,
+	size_t size)
+{
+	const char *pattern;
+	char reason[ML_TEXT_MAX];
+	char host[84];
+
+	/* The sentence of what failed; the password ones need no server. */
+	switch (result->what) {
+	case ML_FAILED_LOST:
+		pattern = kl_tr("Lost the connection to {1}: {2}.");
+		break;
+	case ML_FAILED_ADD:
+		pattern = kl_tr("Cannot add {1}: {2}.");
+		break;
+	case ML_FAILED_SIGN_IN:
+		pattern = kl_tr("Cannot sign in to {1}: {2}.");
+		break;
+	case ML_FAILED_MARK:
+		pattern = kl_tr("Cannot mark the message read on {1}: {2}.");
+		break;
+	case ML_FAILED_MOVE:
+		pattern = kl_tr("Cannot move the message on {1}: {2}.");
+		break;
+	case ML_FAILED_DELETE:
+		pattern = kl_tr("Cannot delete the message on {1}: {2}.");
+		break;
+	case ML_FAILED_FOLDERS:
+		pattern = kl_tr("Cannot read the folders on {1}: {2}.");
+		break;
+	case ML_FAILED_SEND:
+		pattern = kl_tr("Cannot send through {1}: {2}.");
+		break;
+	case ML_FAILED_GET:
+		pattern = kl_tr("Cannot get mail from {1}: {2}.");
+		break;
+	case ML_FAILED_GET_LARGE:
+		pattern = kl_tr("Cannot get a large message from {1}: {2}.");
+		break;
+	case ML_FAILED_UNREAD:
+		(void)snprintf(words, size, "%s", kl_tr("The saved passwords could not be read. Mail will try again."));
+		return;
+	case ML_FAILED_MISSING:
+		(void)snprintf(words, size, "%s", kl_tr("The account has no saved password. Enter it in Edit Account."));
+		return;
+	case ML_FAILED_NOTHING:
+	default:
+		(void)snprintf(words, size, "%s", result->text);
+		return;
+	}
+
+	/* The server and why, put into it. */
+	ml_failed_reason(result->error, result->said, reason, sizeof(reason));
+	(void)snprintf(host, sizeof(host), "%.80s", result->host);
+	(void)kl_tr_format(words, size, pattern, host, reason, (const char *)NULL);
+}
+
+/*
+ * Says why something failed, as the thread does in English: the server's or
+ * the TLS library's words when there are any (ours of them translated), else
+ * the failure's meaning.  TLS that is not offered or cannot be set up is
+ * always the meaning: the words said of it are ours, in English.
+ */
+static void
+ml_failed_reason(
+	int error,
+	const char *said,
+	char *reason,
+	size_t size)
+{
+	const char *meaning;
+	const char *translated;
+	const char *detail;
+	const char *pattern;
+	char cut[124];
+	char number[16];
+	int differs;
+	int own;
+
+	/* An untrusted certificate, with the TLS library's words. */
+	if (error == ML_ERROR_UNTRUSTED) {
+		(void)snprintf(cut, sizeof(cut), "%.120s", said);
+		(void)kl_tr_format(reason, size, kl_tr("its certificate is not trusted ({1})"), cut, (const char *)NULL);
+		return;
+	}
+
+	/* A connection whose TLS did not start (tls.c's word before the colon is ours), with the TLS library's words. */
+	detail = NULL;
+	differs = strncmp(said, "handshake: ", 11U);
+	if (differs == 0)
+		detail = said + 11;
+	differs = strncmp(said, "setup: ", 7U);
+	if (differs == 0)
+		detail = said + 7;
+	if (error == EPROTO && detail != NULL) {
+		(void)snprintf(cut, sizeof(cut), "%.120s", detail);
+		(void)kl_tr_format(reason, size, kl_tr("the TLS connection could not be made ({1})"), cut, (const char *)NULL);
+		return;
+	}
+
+	/* A server that sent us off: what it did in our words, and its own as they are. */
+	pattern = NULL;
+	differs = strncmp(said, ML_SAID_TURNED_AWAY, sizeof(ML_SAID_TURNED_AWAY) - 1U);
+	if (differs == 0) {
+		pattern = kl_tr("the server turned the connection away ({1})");
+		detail = said + sizeof(ML_SAID_TURNED_AWAY) - 1U;
+	}
+	differs = strncmp(said, ML_SAID_ENDED, sizeof(ML_SAID_ENDED) - 1U);
+	if (differs == 0) {
+		pattern = kl_tr("the server ended the session ({1})");
+		detail = said + sizeof(ML_SAID_ENDED) - 1U;
+	}
+	if (pattern != NULL) {
+		detail += strspn(detail, " ");
+		(void)snprintf(cut, sizeof(cut), "%.120s", detail);
+		(void)kl_tr_format(reason, size, pattern, cut, (const char *)NULL);
+		return;
+	}
+
+	/* The words said, unless the failure's meaning says them: a server's stay as they are. */
+	own = error == ML_ERROR_NO_TLS || error == EPROTONOSUPPORT;
+	if (said[0] != '\0' && !own) {
+		translated = kl_tr(said);
+		differs = strcmp(translated, said);
+		if (differs == 0)
+			(void)snprintf(reason, size, "%.150s", said);
+		else
+			(void)snprintf(reason, size, "%s", translated);
+		return;
+	}
+
+	/* The meaning of the failure. */
+	switch (error) {
+	case ML_ERROR_NO_TLS:
+		meaning = kl_tr("the server does not offer TLS, so the password is not sent");
+		break;
+	case ENOENT:
+		meaning = kl_tr("the server's name was not found");
+		break;
+	case ETIMEDOUT:
+		meaning = kl_tr("the server did not answer in time");
+		break;
+	case ECONNREFUSED:
+		meaning = kl_tr("the server refused the connection");
+		break;
+	case ENETUNREACH:
+	case EHOSTUNREACH:
+		meaning = kl_tr("the network cannot reach the server");
+		break;
+	case EPIPE:
+	case ECONNRESET:
+		meaning = kl_tr("the server closed the connection");
+		break;
+	case EPROTONOSUPPORT:
+		meaning = kl_tr("TLS cannot be set up");
+		break;
+	case EACCES:
+		meaning = kl_tr("the server refused the user name or the password");
+		break;
+	default:
+		(void)snprintf(number, sizeof(number), "%d", error);
+		(void)kl_tr_format(reason, size, kl_tr("it failed ({1})"), number, (const char *)NULL);
+		return;
+	}
+	(void)snprintf(reason, size, "%s", meaning);
 }

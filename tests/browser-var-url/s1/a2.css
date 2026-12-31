@@ -1,0 +1,5 @@
+@import "in/i.css";
+@property --reg{syntax:"<url>";inherits:true;initial-value:url(ini.png)}
+@property --img{syntax:"<image>";inherits:true;initial-value:none}
+div{--u:url(x.png);--ab:url(../s2/x.png);--v:"x.png";--reg:url(x.png);--img:url(x.png);--d:url("data:,a");--h:url(#h);--e:url();--q:url(?q);--iu:url(y.png);--su:url(z.png);--au:url(w.png);--hu:url(v.png);--ku:url(t.png)}
+@keyframes k{from,to{background-image:var(--ku)}}

@@ -22,7 +22,9 @@
 
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 /*
  * A shorthand's canonical value cut at its top-level slashes: its text,
@@ -37,6 +39,13 @@ struct grid_text_split {
 	size_t first[4];
 	size_t last[4];
 	int count;
+};
+
+/* One component of a written track list: a track, a repeat() or a group of line names in brackets. */
+struct grid_text_written {
+	const char *start;
+	size_t length;
+	int names;
 };
 
 static int grid_text_ascii(const char *ascii, struct wb_units *out);
@@ -56,6 +65,14 @@ static int grid_text_line_part(struct vm_heap *heap, const struct grid_text_spli
 static int grid_text_template_part(const struct grid_text_split *split, int grid, int part, struct wb_units *out, int *found);
 static int grid_text_flow_sizes(const struct grid_text_split *split, int side, struct wb_units *out);
 static int grid_text_template_side(const struct grid_text_split *split, int part, struct wb_units *out, int *found);
+static int grid_text_next(const char **cursor, struct grid_text_written *written);
+static int grid_text_next_track(const char **cursor, struct grid_text_written *written);
+static int grid_text_is(const struct grid_text_written *written, const char *function);
+static int grid_text_repeat(const struct grid_text_written *written, long *times, const char **inside);
+static long grid_text_count(const char *inside);
+static int grid_text_written_track(const struct grid_text_written *written, const struct css_track *track, struct wb_units *out);
+static int grid_text_written_breadth(const struct css_track *track, struct wb_units *out);
+static int grid_text_written_length(const struct css_length *length, struct wb_units *out);
 
 /*
  * Writes an identifier as CSSOM serializes one (css_serialize_ident_units).
@@ -211,6 +228,55 @@ css_line_names_serialize(
 }
 
 /*
+ * Gives the name of a cell of grid-template-areas, or NULL for a cell of no
+ * area and for one outside the areas.
+ */
+struct vm_string *
+css_grid_area_at(
+	const struct css_grid_areas *areas,
+	int row,
+	int column)
+{
+	/* A cell outside the areas has no name. */
+	if (areas == NULL)
+		return NULL;
+	if (row < 0 || row >= areas->rows)
+		return NULL;
+	if (column < 0 || column >= areas->columns)
+		return NULL;
+
+	/* Succeeded: the cell's name. */
+	return areas->cells[(size_t)row * (size_t)areas->columns + (size_t)column];
+}
+
+/*
+ * Gives the names of a template's line (index from 0), or NULL where the
+ * template names none there.
+ */
+const struct css_line_names *
+css_name_line(
+	const struct css_name_lines *names,
+	int line)
+{
+	/* A template that names no line. */
+	if (names == NULL)
+		return NULL;
+
+	/* A line outside the template. */
+	if (line < 0)
+		return NULL;
+	if (line >= names->count)
+		return NULL;
+
+	/* A line with no name. */
+	if (names->lines[line].count == 0)
+		return NULL;
+
+	/* Succeeded: the line's names. */
+	return &names->lines[line];
+}
+
+/*
  * Writes one grid line of a place (its end when end is nonzero).
  *
  * auto, a number, a name, a number and a name, or span with its count
@@ -240,7 +306,9 @@ css_grid_line_serialize(
 
 	/* A span: span, its count unless it is one with a name, then its name. */
 	if (span > 0) {
-		if (span != 1 || name == NULL) {
+		if (line < 0) {
+			snprintf(text, sizeof(text), "span calc(%d)", line + 1);
+		} else if (span != 1 || name == NULL) {
 			snprintf(text, sizeof(text), "span %d", span);
 		} else {
 			snprintf(text, sizeof(text), "span");
@@ -434,7 +502,7 @@ css_grid_areas_serialize(
 				if (error != 0)
 					return error;
 			}
-			name = areas->cells[row * CSS_AREA_TRACKS + column];
+			name = css_grid_area_at(areas, row, column);
 			if (name == NULL) {
 				error = grid_text_ascii(".", out);
 			} else {
@@ -1560,4 +1628,377 @@ css_subgrid_lines(
 			}
 		}
 	}
+}
+
+/*
+ * Whether two written track lists have the same tracks and repeats: as many components besides their line names, a repeat() at
+ * the same places with the same count and as many tracks inside.  An automatic repeat matches nothing.
+ */
+int
+css_grid_declared_alike(
+	const char *a,
+	const char *b)
+{
+	struct grid_text_written first;
+	struct grid_text_written second;
+	const char *inside_a;
+	const char *inside_b;
+	long times_a;
+	long times_b;
+	long tracks_a;
+	long tracks_b;
+	int more_a;
+	int more_b;
+	int repeats_a;
+	int repeats_b;
+
+	for (;;) {
+		/* The next track or repeat() of each; both lists end together. */
+		more_a = grid_text_next_track(&a, &first);
+		more_b = grid_text_next_track(&b, &second);
+		if (!more_a || !more_b)
+			return more_a == more_b;
+
+		/* A repeat() stands where the other has one. */
+		repeats_a = grid_text_is(&first, "repeat(");
+		repeats_b = grid_text_is(&second, "repeat(");
+		if (repeats_a != repeats_b)
+			return 0;
+		if (!repeats_a)
+			continue;
+
+		/* The same count, and as many tracks inside. */
+		if (!grid_text_repeat(&first, &times_a, &inside_a) || !grid_text_repeat(&second, &times_b, &inside_b))
+			return 0;
+		tracks_a = grid_text_count(inside_a);
+		tracks_b = grid_text_count(inside_b);
+		if (times_a != times_b || tracks_a != tracks_b)
+			return 0;
+	}
+}
+
+/*
+ * Writes a written track list again with tracks (the list with its repeats written out, count of them) in place of its own: the
+ * line names stay as written, and a repeat() keeps its count and takes the tracks of its first round.  Returns 0; EINVAL for a
+ * list the tracks do not fit (an automatic repeat among them), ENOTSUP for a length that is not pixels or a percentage, ENOMEM.
+ */
+int
+css_grid_declared_mixed(
+	const char *declared,
+	const struct css_track *tracks,
+	int count,
+	struct wb_units *out)
+{
+	struct grid_text_written written;
+	struct grid_text_written inner;
+	const char *inside;
+	char repeat[48];
+	long times;
+	long inner_count;
+	long index;
+	int first;
+	int inner_first;
+	int more;
+	int repeats;
+	int error;
+
+	/* Each component of the list, with single spaces between them. */
+	index = 0;
+	first = 1;
+	for (;;) {
+		more = grid_text_next(&declared, &written);
+		if (!more)
+			break;
+		if (!first) {
+			error = grid_text_ascii(" ", out);
+			if (error != 0)
+				return error;
+		}
+		first = 0;
+
+		/* Line names as written. */
+		if (written.names) {
+			error = wb_utf8_to_units((const unsigned char *)written.start, written.length, out);
+			if (error != 0)
+				return error;
+			continue;
+		}
+
+		/* A track takes the next one of the mixed list. */
+		repeats = grid_text_is(&written, "repeat(");
+		if (!repeats) {
+			if (index >= count)
+				return EINVAL;
+			error = grid_text_written_track(&written, &tracks[index], out);
+			if (error != 0)
+				return error;
+			index++;
+			continue;
+		}
+
+		/* A repeat() keeps its count, which the mixed list has written out. */
+		if (!grid_text_repeat(&written, &times, &inside))
+			return EINVAL;
+		inner_count = grid_text_count(inside);
+		snprintf(repeat, sizeof(repeat), "repeat(%ld, ", times);
+		error = grid_text_ascii(repeat, out);
+		if (error != 0)
+			return error;
+
+		/* The components of one round. */
+		for (inner_first = 1;; inner_first = 0) {
+			more = grid_text_next(&inside, &inner);
+			if (!more)
+				break;
+			if (!inner_first) {
+				error = grid_text_ascii(" ", out);
+				if (error != 0)
+					return error;
+			}
+			if (inner.names) {
+				error = wb_utf8_to_units((const unsigned char *)inner.start, inner.length, out);
+			} else if (index < count) {
+				error = grid_text_written_track(&inner, &tracks[index], out);
+				index++;
+			} else {
+				error = EINVAL;
+			}
+			if (error != 0)
+				return error;
+		}
+		error = grid_text_ascii(")", out);
+		if (error != 0)
+			return error;
+
+		/* The other rounds are the same tracks. */
+		index += (times - 1L) * inner_count;
+	}
+
+	/* A list of other tracks than the mixed one is not this one's. */
+	if (index != count)
+		return EINVAL;
+
+	/* Succeeded: the list is written. */
+	return 0;
+}
+
+/*
+ * The next component of a written list, up to the end of the list or of the repeat() the cursor is inside: a group of names in
+ * brackets, or a word or a function with its arguments.  0 at the end.
+ */
+static int
+grid_text_next(
+	const char **cursor,
+	struct grid_text_written *written)
+{
+	const char *at;
+	int depth;
+
+	/* The start of the next one. */
+	at = *cursor;
+	while (*at == ' ')
+		at++;
+	if (*at == '\0' || *at == ')')
+		return 0;
+	written->start = at;
+	written->names = *at == '[';
+
+	/* A group of names ends with its bracket; a word at a space or a bracket, a function at its closing parenthesis. */
+	depth = 0;
+	if (written->names) {
+		while (*at != '\0' && *at != ']')
+			at++;
+		if (*at == ']')
+			at++;
+	} else {
+		while (*at != '\0') {
+			if (depth == 0 && (*at == ' ' || *at == '[' || *at == ')'))
+				break;
+			if (*at == '(')
+				depth++;
+			if (*at == ')') {
+				depth--;
+				if (depth == 0) {
+					at++;
+					break;
+				}
+			}
+			at++;
+		}
+	}
+	written->length = (size_t)(at - written->start);
+	*cursor = at;
+
+	/* A component. */
+	return 1;
+}
+
+/* The next track or repeat() of a written list, the line names passed by; 0 at the end. */
+static int
+grid_text_next_track(
+	const char **cursor,
+	struct grid_text_written *written)
+{
+	int more;
+
+	for (;;) {
+		more = grid_text_next(cursor, written);
+		if (!more || !written->names)
+			return more;
+	}
+}
+
+/* Whether a component is a function of a name (written with its parenthesis). */
+static int
+grid_text_is(
+	const struct grid_text_written *written,
+	const char *function)
+{
+	int differs;
+
+	differs = strncasecmp(written->start, function, strlen(function));
+	return differs == 0;
+}
+
+/* The count of a repeat() and what is inside it; 0 for an automatic repeat (auto-fill, auto-fit). */
+static int
+grid_text_repeat(
+	const struct grid_text_written *written,
+	long *times,
+	const char **inside)
+{
+	const char *at;
+	char *end;
+
+	/* The count after "repeat(", then a comma. */
+	at = written->start + strlen("repeat(");
+	*times = strtol(at, &end, 10);
+	if (end == at || *times < 1L)
+		return 0;
+	while (*end == ' ')
+		end++;
+	if (*end != ',')
+		return 0;
+	*inside = end + 1;
+
+	/* A count and its tracks. */
+	return 1;
+}
+
+/* How many tracks a repeat() has in one round. */
+static long
+grid_text_count(
+	const char *inside)
+{
+	struct grid_text_written written;
+	long count;
+	int more;
+
+	for (count = 0;; count++) {
+		more = grid_text_next_track(&inside, &written);
+		if (!more)
+			return count;
+	}
+}
+
+/* Writes one mixed track in the form its written one has (minmax() and fit-content() stay functions). */
+static int
+grid_text_written_track(
+	const struct grid_text_written *written,
+	const struct css_track *track,
+	struct wb_units *out)
+{
+	const char *keyword;
+	int bounded;
+	int error;
+
+	/* fit-content() of its limit. */
+	if (track->maximum_rule == CSS_TRACK_MAXIMUM_FIT_CONTENT) {
+		error = grid_text_ascii("fit-content(", out);
+		if (error == 0)
+			error = grid_text_written_length(&track->size, out);
+		if (error == 0)
+			error = grid_text_ascii(")", out);
+		return error;
+	}
+
+	/* The minimum of a track written as minmax(). */
+	bounded = grid_text_is(written, "minmax(");
+	if (bounded) {
+		error = grid_text_ascii("minmax(", out);
+		if (error != 0)
+			return error;
+		keyword = "auto";
+		if (track->minimum_rule == CSS_TRACK_MINIMUM_MIN_CONTENT)
+			keyword = "min-content";
+		if (track->minimum_rule == CSS_TRACK_MINIMUM_MAX_CONTENT)
+			keyword = "max-content";
+		if (track->minimum_rule == CSS_TRACK_MINIMUM_LENGTH)
+			error = grid_text_written_length(&track->minimum, out);
+		else
+			error = grid_text_ascii(keyword, out);
+		if (error == 0)
+			error = grid_text_ascii(", ", out);
+		if (error != 0)
+			return error;
+	}
+
+	/* The maximum, or the track itself. */
+	error = grid_text_written_breadth(track, out);
+	if (error == 0 && bounded)
+		error = grid_text_ascii(")", out);
+	return error;
+}
+
+/* Writes the breadth of a track: an fr share, a length or percentage, or a keyword. */
+static int
+grid_text_written_breadth(
+	const struct css_track *track,
+	struct wb_units *out)
+{
+	const char *keyword;
+	char number[48];
+
+	/* A share of the free space. */
+	if (track->kind == CSS_TRACK_FR) {
+		snprintf(number, sizeof(number), "%.6gfr", (double)track->fr + 0.0);
+		return grid_text_ascii(number, out);
+	}
+
+	/* A length, the computed one where an explicit minimum holds the used one up. */
+	if (track->kind == CSS_TRACK_LENGTH) {
+		if (track->minimum_rule == CSS_TRACK_MINIMUM_LENGTH)
+			return grid_text_written_length(&track->computed_maximum, out);
+		return grid_text_written_length(&track->size, out);
+	}
+
+	/* The content's. */
+	keyword = "auto";
+	if (track->maximum_rule == CSS_TRACK_MAXIMUM_MIN_CONTENT)
+		keyword = "min-content";
+	if (track->maximum_rule == CSS_TRACK_MAXIMUM_MAX_CONTENT)
+		keyword = "max-content";
+	return grid_text_ascii(keyword, out);
+}
+
+/* Writes a length in pixels or a percentage (with the pixels it adds); ENOTSUP for another. */
+static int
+grid_text_written_length(
+	const struct css_length *length,
+	struct wb_units *out)
+{
+	char text[96];
+
+	/* Pixels, a percentage, or a percentage and pixels. */
+	if (length->unit == CSS_UNIT_PX) {
+		snprintf(text, sizeof(text), "%.6gpx", (double)length->value + 0.0);
+	} else if (length->unit == CSS_UNIT_PERCENT && length->offset == 0.0f) {
+		snprintf(text, sizeof(text), "%.6g%%", (double)length->value + 0.0);
+	} else if (length->unit == CSS_UNIT_PERCENT) {
+		snprintf(text, sizeof(text), "calc(%.6g%% %c %.6gpx)", (double)length->value + 0.0,
+		    length->offset < 0.0f ? '-' : '+', (double)(length->offset < 0.0f ? -length->offset : length->offset));
+	} else {
+		return ENOTSUP;
+	}
+	return grid_text_ascii(text, out);
 }

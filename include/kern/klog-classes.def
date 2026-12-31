@@ -1,0 +1,57 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The classes of the kernel log's diagnostic records.
+ *
+ *   KERN_LOG_CLASS_ROW(key, name, menu)
+ *	one class: the end of its KERN_LOG_CLASS_ constant, its name in
+ *	kmsg.debug=, and 1 when the boot loader's menu offers it.
+ *
+ *   KERN_LOG_CLASS_GROUP(name, bits, menu)
+ *	one name for several classes: its name in kmsg.debug=, the set of
+ *	classes, and 1 when the boot loader's menu offers it.  Only the
+ *	kernel log expands the set.
+ *
+ * A row that is not defined is empty.  Both are undefined at the end.
+ */
+
+#ifndef KERN_LOG_CLASS_ROW
+#define KERN_LOG_CLASS_ROW(key, name, menu)
+#endif
+
+#ifndef KERN_LOG_CLASS_GROUP
+#define KERN_LOG_CLASS_GROUP(name, bits, menu)
+#endif
+
+/* "i915": the Intel i915 GPU driver. */
+KERN_LOG_CLASS_ROW(I915, "i915", 1)
+
+/* "xe": the Intel xe GPU driver. */
+KERN_LOG_CLASS_ROW(XE, "xe", 1)
+
+/* "nvrtx": the NVIDIA RTX GPU driver. */
+KERN_LOG_CLASS_ROW(NVRTX, "nvrtx", 1)
+
+/* "amdrdna": the AMD RDNA GPU driver. */
+KERN_LOG_CLASS_ROW(AMDRDNA, "amdrdna", 1)
+
+/* "boot": what the log measured of the boot (kern_log_console_report()). */
+KERN_LOG_CLASS_ROW(BOOT, "boot", 0)
+
+/* "hal": what the HAL measured and found while it brought the machine up. */
+KERN_LOG_CLASS_ROW(HAL, "hal", 0)
+
+/* "ucsi": the UCSI (USB Type-C) driver. */
+KERN_LOG_CLASS_ROW(UCSI, "ucsi", 0)
+
+KERN_LOG_CLASS_GROUP("gpu", KLOG_CLASSES_GPU, 1)
+KERN_LOG_CLASS_GROUP("all", KLOG_CLASSES_ALL, 1)
+KERN_LOG_CLASS_GROUP("off", 0U, 0)
+
+#undef KERN_LOG_CLASS_ROW
+#undef KERN_LOG_CLASS_GROUP

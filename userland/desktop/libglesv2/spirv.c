@@ -231,6 +231,17 @@ gles_spirv_reflect(
 	/* The stage. */
 	out->model = module.model;
 
+	/* The lists of the inputs, the outputs and the named blocks' names (too large for a stack with them). */
+	out->inputs = calloc(GLES_ATTRIBS * 2U, sizeof(*out->inputs));
+	out->outputs = calloc(GLES_ATTRIBS * 2U, sizeof(*out->outputs));
+	out->named_names = calloc(GLES_NAMED_BLOCKS, sizeof(*out->named_names));
+	if (out->inputs == NULL || out->outputs == NULL || out->named_names == NULL) {
+		(void)snprintf(log, log_size, "out of memory\n");
+		spirv_close(&module);
+		gles_spirv_free(out);
+		return -1;
+	}
+
 	/* Each global variable: an input, an output, the uniform block or a sampler. */
 	for (at = SPIRV_HEADER; at < words; at += length) {
 		opcode = code[at] & 0xffffU;
@@ -267,6 +278,17 @@ gles_spirv_free(
 	spirv->uniforms = NULL;
 	spirv->uniform_count = 0U;
 	spirv->uniform_capacity = 0U;
+
+	/* The inputs, the outputs and the named blocks' names. */
+	free(spirv->inputs);
+	spirv->inputs = NULL;
+	spirv->input_count = 0U;
+	free(spirv->outputs);
+	spirv->outputs = NULL;
+	spirv->output_count = 0U;
+	free(spirv->named_names);
+	spirv->named_names = NULL;
+	spirv->named_count = 0U;
 }
 
 /*
@@ -1028,6 +1050,7 @@ spirv_flatten(
 		}
 
 		/* Leaves: one uniform with the length and stride. */
+		leaf.array = 1;
 		leaf.size = (GLint)length;
 		leaf.array_stride = stride;
 		type = element_type;
@@ -1096,6 +1119,7 @@ spirv_variable(
 	uint32_t pointee;
 	uint32_t element;
 	uint32_t length;
+	int array;
 	int status;
 
 	/* The variable, its storage class and type. */
@@ -1229,9 +1253,11 @@ spirv_variable(
 	/* A sampler, or an array of them (ws068-p004: one binding, a descriptor an element): set 0, its binding. */
 	if (storage == STORAGE_UNIFORM_CONSTANT) {
 		length = 1U;
+		array = 0;
 		if ((code[module->defs[pointee]] & 0xffffU) == OP_TYPE_ARRAY) {
 			length = spirv_constant(module, code[module->defs[pointee] + 3U]);
 			pointee = code[module->defs[pointee] + 2U];
+			array = 1;
 		}
 
 		/* One to sixteen samplers of a kind GL names. */
@@ -1249,6 +1275,7 @@ spirv_variable(
 		*uniform = leaf;
 		(void)snprintf(uniform->name, sizeof(uniform->name), "%s", name);
 		uniform->size = (GLint)length;
+		uniform->array = array;
 		uniform->binding = module->bindings[id];
 		if (uniform->binding == SPIRV_NONE)
 			uniform->binding = 1U;

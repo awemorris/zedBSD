@@ -1,0 +1,8 @@
+TT open s false auto, d false auto, m false auto, n false, c false auto
+TT 1 r -, o -, t -, v - | s false auto, d false auto, m false auto, n false, c false auto
+TT 2 r invalid, o -, t -, v - | s false auto, d false auto, m false auto, n false, c false auto
+TT 3 r invalid, o valid, t -, v - | s false auto, d false auto, m false auto, n false, c false auto
+TT 4 r invalid, o valid, t invalid, v - | s false auto, d false auto, m false auto, n false, c false auto
+TT 5 r invalid, o valid, t invalid, v - | s false auto, d false auto, m false auto, n false, c false auto
+TT change v v valid
+TT 6 r invalid, o valid, t invalid, v valid | s false auto, d false auto, m false auto, n false, c false auto

@@ -2,13 +2,17 @@
 // Copyright (C) 2026 Awe Morris
 // SPDX-License-Identifier: Zlib
 
-  // ---- Range.getClientRects() and getBoundingClientRect(): the rectangles of the text the range covers, one for each line of each text node (only the part of a node the range holds), and a collapsed range in a text is the caret's place (zero wide)
+  // ---- Range.getClientRects() and getBoundingClientRect(): the rectangles of the text the range covers, one for each line of each text node (only the part of a node the range holds), the boxes of the outermost elements the whole of which it holds, and a collapsed range in a text is the caret's place (zero wide)
   if (typeof g.Range === 'function' && typeof g.DOMRect === 'function' && !g.Range.prototype.getBoundingClientRect) (function () {
+    var boxesOf = g.Element.prototype.getClientRects, BEFORE = g.Range.START_TO_START, AFTER = g.Range.END_TO_END;
     function rects(range) {
-      var out = [], start = range.startContainer, end = range.endContainer, root, walker, node, probe, from, to;
+      var out = [], start = range.startContainer, end = range.endContainer, root, walker, node, probe, from, to, held = null, list, i;
       function add(text, first, last) {
         var list = native.textRects ? native.textRects(text, first, last) : null, i, r;
         if (!list) {
+          // Preserved line feeds alone are in no line's text: their place is the caret's before them, zero wide.
+          r = native.caretRect && /^\n+$/.test(text.data.substring(first, last)) ? native.caretRect(text, first) : null;
+          if (r) { out.push(new g.DOMRect(r[0], r[1], 0, r[2])); return; }
           r = native.nodeRect(text);
           if (r) out.push(new g.DOMRect(r[0], r[1], r[2], r[3]));
           return;
@@ -28,19 +32,28 @@
       }
       root = range.commonAncestorContainer;
       if (root.nodeType === 3) { add(root, range.startOffset, range.endOffset); return out; }
-      walker = document.createTreeWalker(root, 4);
+      walker = document.createTreeWalker(root, 5);
       probe = document.createRange();
       while ((node = walker.nextNode())) {
+        if (node.nodeType === 1) {
+          if (node === root || (held && held.contains(node))) continue;
+          probe.selectNode(node);
+          if (range.compareBoundaryPoints(BEFORE, probe) > 0 || range.compareBoundaryPoints(AFTER, probe) < 0) continue;
+          held = node;
+          list = boxesOf.call(node);
+          for (i = 0; i < list.length; i++) out.push(list[i]);
+          continue;
+        }
         from = 0;
         to = node.data.length;
         if (node === start) {
           from = range.startOffset;
         } else if (node !== end) {
           probe.selectNodeContents(node);
-          if (range.compareBoundaryPoints(g.Range.START_TO_START, probe) > 0 || range.compareBoundaryPoints(g.Range.END_TO_END, probe) < 0) continue;
+          if (range.compareBoundaryPoints(BEFORE, probe) > 0 || range.compareBoundaryPoints(AFTER, probe) < 0) continue;
         } else {
           probe.selectNodeContents(node);
-          if (range.compareBoundaryPoints(g.Range.START_TO_START, probe) > 0) continue;
+          if (range.compareBoundaryPoints(BEFORE, probe) > 0) continue;
         }
         if (node === end) to = range.endOffset;
         if (to > from) add(node, from, to);

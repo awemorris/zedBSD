@@ -115,8 +115,13 @@
 #define VM_JIT_C_CALL		(VM_JIT_C_PROP_GET + 5U)	/* vm_jit_call */
 #define VM_JIT_C_RETURN		(VM_JIT_C_PROP_GET + 6U)	/* vm_jit_return */
 #define VM_JIT_C_LEAVE		(VM_JIT_C_PROP_GET + 7U)	/* vm_jit_leave (opt.h) */
-#define VM_JIT_C_TYPED		(VM_JIT_C_LEAVE + 1U)	/* the typed operations' functions, in the order of their nodes' ops */
+#define VM_JIT_C_RAW_NEXT	(VM_JIT_C_LEAVE + 1U)	/* vm_jit_raw_next */
+#define VM_JIT_C_RAW_GO		(VM_JIT_C_LEAVE + 2U)	/* vm_jit_raw_go */
+#define VM_JIT_C_TYPED		(VM_JIT_C_LEAVE + 3U)	/* the typed operations' functions, in the order of their nodes' ops */
 #define VM_JIT_C_COUNT		(VM_JIT_C_TYPED + (uint32_t)(VM_JIT_IR_OP_COUNT - VM_JIT_IR_CHECK_INT32))
+
+/* The most words of a unit of WebAssembly's that is compiled. */
+#define VM_JIT_RAW_MAX_WORDS	100000U
 
 /* What a template did with an instruction. */
 #define VM_JIT_BL_DONE		0	/* emitted: it falls through to the next instruction or jumps */
@@ -241,6 +246,9 @@ struct vm_jit_bl {
 	uint32_t stress_seed;
 	uint32_t unwind;		/* vm_masm_unwind's, once the code is written */
 	uint8_t no_fuse;		/* a comparison does not jump on through the conditional jump after it (the optimizing compiler's) */
+	uint8_t raw;			/* a unit of WebAssembly's: its words are vm/raw-ops.inc's */
+	const struct vm_raw_instance *instance;	/* the raw unit's, while it is compiled: only addresses that never change are taken from it */
+	uint32_t raw_memory;		/* the constant table's entry of its memory (0 until one is asked for) */
 	const struct vm_jit_feedback *feedback;	/* the unit's table to record into, or NULL when the code records nothing */
 };
 
@@ -273,6 +281,8 @@ void VM_JIT_ABI vm_jit_observe_inside(struct interpreter *run);
  * cold paths that wait.  vm_jit_bl_emit_enter writes the way into another
  * unit (baseline.c).  vm_jit_bl_callee gives the address of the C function
  * that machine code calls by its number.
+ * vm_jit_bl_length gives the length in words of the instruction at a head, of
+ * either kind of unit.
  */
 int vm_jit_bl_refused(const struct vm_heap *heap, const struct vm_code *code);
 int vm_jit_bl_begin(struct vm_jit_bl *bl, struct vm_heap *heap, struct vm_code *code);
@@ -282,6 +292,7 @@ void vm_jit_bl_force_island(struct vm_jit_bl *bl);
 void vm_jit_bl_flush_slows(struct vm_jit_bl *bl);
 void vm_jit_bl_emit_enter(struct vm_jit_bl *bl, uint32_t slots, vm_masm_label bare);
 uint64_t vm_jit_bl_callee(uint32_t number);
+uint32_t vm_jit_bl_length(const struct vm_jit_bl *bl, uint32_t pc);
 
 /* What the templates share (baseline.c). */
 
@@ -322,6 +333,29 @@ void vm_jit_bl_truth(struct vm_jit_bl *bl, vm_masm_label is_true, vm_masm_label 
  */
 const void *VM_JIT_ABI vm_jit_call(struct interpreter *run, uint64_t *out, const uint32_t *op);
 const void *VM_JIT_ABI vm_jit_return(struct interpreter *run, uint64_t *out, const uint32_t *op);
+
+/*
+ * The units of WebAssembly's (baseline-raw.c).  vm_jit_raw_template writes one
+ * instruction: VM_JIT_BL_DONE, or VM_JIT_BL_STEP with nothing written.
+ * vm_jit_raw_step has the instruction run by the interpreter's own code, and
+ * vm_jit_raw_ends tells whether nothing falls through to the next one.
+ */
+int vm_jit_raw_template(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);
+void vm_jit_raw_step(struct vm_jit_bl *bl, uint32_t pc);
+int vm_jit_raw_ends(uint32_t operation);
+
+/* The templates of the memory's instructions and of the globals (baseline-raw-memory.c): as vm_jit_raw_template. */
+int vm_jit_raw_memory(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);
+
+/* The templates of the integer multiplications, divisions, rotations and i64 shifts (baseline-raw-number.c): as vm_jit_raw_template. */
+int vm_jit_raw_number(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);
+
+/* The templates of floating point's operations (baseline-raw-float.c): as vm_jit_raw_template. */
+int vm_jit_raw_float(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);
+
+/* The C functions their machine code calls: the instruction at run->pc, which goes on at the next one, or wherever the run is then (INTERPRETER_AGAIN). */
+int VM_JIT_ABI vm_jit_raw_next(struct interpreter *run);
+int VM_JIT_ABI vm_jit_raw_go(struct interpreter *run);
 
 /* The templates of named properties (baseline-property.c). */
 int vm_jit_bl_property(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);

@@ -24,6 +24,8 @@
 #include "bind/surface.h"
 
 #include <errno.h>
+#include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 /* The most interfaces of the table an interface and its table parents are together. */
@@ -36,8 +38,10 @@ static int surface_event_named(uint32_t number, const char *name, uint32_t *slot
 static int surface_event_this(struct vm_realm *realm, vm_value this_value, uint32_t number, struct bind_event **event);
 static int surface_event_init(struct vm_realm *realm, vm_value init, uint32_t number, struct bind_event *event);
 static int surface_event_init_entry(struct vm_realm *realm, vm_value init, const struct surface_interface *entry, uint32_t first_slot, struct bind_event *event);
-static int surface_event_convert(struct vm_realm *realm, const struct surface_member *member, vm_value given, vm_value *value);
+static int surface_event_convert(struct vm_realm *realm, const struct surface_interface *entry, const struct surface_member *member, vm_value given, vm_value *value);
+static int surface_event_task_priority(struct vm_realm *realm, const struct surface_interface *entry, const struct surface_member *member, vm_value given, vm_value *value);
 static int surface_event_default(struct vm_realm *realm, const struct surface_member *member, vm_value *value);
+static int surface_event_audio_buffer(vm_value value);
 static int surface_event_retarget(struct vm_realm *realm, const struct bind_event *event, vm_value *value);
 static int surface_event_range_seen(const struct bind_event *event);
 static int surface_event_legacy_init(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, const char *missing);
@@ -58,13 +62,11 @@ bind_surface_event_construct(
 	unsigned count,
 	vm_value *result)
 {
-	struct bind_window *window;
-	struct bind_event *event;
-	struct vm_object *prototype;
-	struct vm_cell *event_root;
+	const struct surface_interface *entry;
+	char text[192];
 	uint32_t number;
 	uint32_t index;
-	int ancestor;
+	int is_object;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -73,6 +75,58 @@ bind_surface_event_construct(
 	status = bind_surface_callee(realm, &number, &index);
 	if (status != 0)
 		return status;
+	entry = bind_surface_entry(number);
+	if (entry == NULL)
+		return EINVAL;
+
+	/* An interface whose init has a required member requires the init too. */
+	if (entry->length >= 2U && count < entry->length) {
+		snprintf(text, sizeof(text), "Failed to construct '%s': %u arguments required, but only %u present.", entry->name, (unsigned)entry->length, count);
+		status = vm_throw_type_error(realm, text);
+		return status;
+	}
+
+	/* A required member's init is an object: null and undefined are not one either. */
+	if (entry->length >= 2U) {
+		is_object = vm_value_is_object(args[1]);
+		if (!is_object) {
+			snprintf(text, sizeof(text), "Failed to construct '%s': The provided value is not of type '%sInit'.", entry->name, entry->name);
+			status = vm_throw_type_error(realm, text);
+			return status;
+		}
+	}
+
+	/* The event, as any other use makes it. */
+	status = bind_surface_event_make(realm, number, args, count, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the event is made. */
+	return 0;
+}
+
+/*
+ * Makes an event of the table's interface of a surface number from the
+ * arguments of its constructor (the type and the init), in the realm's
+ * window.  The arguments are pinned by the caller; new.target is the
+ * realm's.
+ */
+int
+bind_surface_event_make(
+	struct vm_realm *realm,
+	uint32_t number,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct bind_event *event;
+	struct vm_object *prototype;
+	struct vm_cell *event_root;
+	int ancestor;
+	int status;
+
+	/* The ancestor of the interface the binding makes the event of. */
 	status = bind_surface_bind_ancestor(number, &ancestor);
 	if (status != 0)
 		return status;
@@ -205,7 +259,7 @@ bind_surface_event_set(
 	vm_pin_local(realm->heap, &value);
 
 	/* The value as the attribute's type, and nothing else happens (the event is not canceled by it). */
-	status = surface_event_convert(realm, member, js_argument(args, count, 0), &value);
+	status = surface_event_convert(realm, entry, member, js_argument(args, count, 0), &value);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 	event->surface_value[slot] = value;
@@ -357,6 +411,176 @@ bind_surface_event_attach(
 }
 
 /*
+ * Makes a trusted PromiseRejectionEvent of a window, unhandledrejection or
+ * rejectionhandled by its type, with its promise and reason.  The caller
+ * keeps the slot of *value the event is put in alive (pinned); *event is
+ * the event's state, good while the value is.  Nothing is dispatched.
+ */
+int
+bind_surface_rejection_event(
+	struct bind_window *window,
+	const char *type,
+	int cancelable,
+	vm_value promise,
+	vm_value reason,
+	vm_value *value,
+	struct bind_event **event)
+{
+	struct vm_string *atom;
+	struct vm_heap *heap;
+	uint32_t number;
+	size_t mark;
+	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	heap = window->realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_argument(heap, &promise);
+	vm_pin_argument(heap, &reason);
+
+	/* The interface the event is of, and its type. */
+	status = bind_surface_number("PromiseRejectionEvent", &number);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+	atom = vm_atom_from_ascii(heap, type);
+	if (atom == NULL)
+		return vm_pin_return(heap, mark, ENOMEM);
+
+	/* The Event the binding makes, then of the table's interface. */
+	status = bind_event_create(window, BIND_EVENT, atom, value, event);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+	(*event)->trusted = 1;
+	(*event)->cancelable = cancelable;
+	status = bind_surface_event_attach(window, number, *value, *event);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+
+	/* What was rejected, and why. */
+	status = surface_event_put(window, *event, "promise", promise);
+	if (status == 0)
+		status = surface_event_put(window, *event, "reason", reason);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+
+	/* Succeeded: the event is made. */
+	return vm_pin_return(heap, mark, 0);
+}
+
+/*
+ * Makes a trusted WebGLContextEvent of a window, webglcontextlost or the
+ * others by its type, with its status message.  It does not bubble.  The
+ * caller keeps the slot of *value the event is put in alive (pinned); *event
+ * is the event's state, good while the value is.  Nothing is dispatched.
+ */
+int
+bind_surface_webgl_event(
+	struct bind_window *window,
+	const char *type,
+	int cancelable,
+	const char *message,
+	vm_value *value,
+	struct bind_event **event)
+{
+	struct vm_string *atom;
+	struct vm_heap *heap;
+	vm_value text;
+	uint32_t number;
+	size_t mark;
+	int status;
+
+	/* Keeps in a slot the message, read after calls that may collect. */
+	heap = window->realm->heap;
+	mark = vm_pin_enter(heap);
+	text = VM_VALUE_UNDEFINED;
+	vm_pin_local(heap, &text);
+
+	/* The interface the event is of, and its type. */
+	status = bind_surface_number("WebGLContextEvent", &number);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+	atom = vm_atom_from_ascii(heap, type);
+	if (atom == NULL)
+		return vm_pin_return(heap, mark, ENOMEM);
+
+	/* The Event the binding makes, then of the table's interface. */
+	status = bind_event_create(window, BIND_EVENT, atom, value, event);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+	(*event)->trusted = 1;
+	(*event)->cancelable = cancelable;
+	status = bind_surface_event_attach(window, number, *value, *event);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+
+	/* The status message. */
+	status = bind_string(window->realm, message, &text);
+	if (status == 0)
+		status = surface_event_put(window, *event, "statusMessage", text);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+
+	/* Succeeded: the event is made. */
+	return vm_pin_return(heap, mark, 0);
+}
+
+/*
+ * Fires contentvisibilityautostatechange, a ContentVisibilityAutoStateChangeEvent that bubbles, at an element's wrapper:
+ * skipped says whether the element's content is skipped now.  The caller keeps the wrapper alive.
+ */
+int
+bind_fire_visibility_event(
+	struct vm_cover cover,
+	struct bind_window *window,
+	vm_value target,
+	int skipped)
+{
+	struct bind_event *event;
+	struct vm_string *atom;
+	struct vm_heap *heap;
+	vm_value value;
+	uint32_t number;
+	size_t mark;
+	int canceled;
+	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	heap = window->realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_argument(heap, &target);
+	vm_pin_local(heap, &value);
+
+	/* The interface the event is of, and its type. */
+	status = bind_surface_number("ContentVisibilityAutoStateChangeEvent", &number);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+	atom = vm_atom_from_ascii(heap, "contentvisibilityautostatechange");
+	if (atom == NULL)
+		return vm_pin_return(heap, mark, ENOMEM);
+
+	/* The Event the binding makes, then of the table's interface. */
+	status = bind_event_create(window, BIND_EVENT, atom, &value, &event);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+	event->trusted = 1;
+	event->bubbles = 1;
+	event->cancelable = 1;
+	status = bind_surface_event_attach(window, number, value, event);
+	if (status == 0)
+		status = surface_event_put(window, event, "skipped", vm_value_boolean(skipped));
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+
+	/* The dispatch (canceling does nothing). */
+	status = bind_dispatch_covered(cover, window, target, value, &canceled);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+
+	/* Succeeded: the page heard of the element. */
+	return vm_pin_return(heap, mark, 0);
+}
+
+/*
  * Fires beforeinput or input for an edit of the user's: an InputEvent that
  * bubbles and is composed, with the kind of the edit, the text put in (NULL:
  * none), the DataTransfer of a paste into rich text and whether an input
@@ -377,6 +601,8 @@ bind_fire_input_event(
 	struct vm_cell *target_root;
 	vm_value event_value;
 	vm_value target_value;
+	vm_value transfer;
+	vm_value target_range;
 	vm_value kind;
 	vm_value text;
 	unsigned flags;
@@ -387,8 +613,16 @@ bind_fire_input_event(
 	mark = vm_pin_enter(target->document->heap);
 	vm_pin_local(target->document->heap, &event_value);
 	vm_pin_local(target->document->heap, &kind);
+	vm_pin_local(target->document->heap, &target_range);
 	vm_pin_local(target->document->heap, &target_value);
 	vm_pin_local(target->document->heap, &text);
+	vm_pin_local(target->document->heap, &transfer);
+
+	/* Copies optional caller objects into pinned slots before preparation can collect. */
+	if (input->transfer != NULL)
+		transfer = vm_value_cell(input->transfer);
+	if (input->target_range != NULL)
+		target_range = vm_value_cell(input->target_range);
 
 	/* The event; its view stays null, as browsers leave it for the user's edits. */
 	*canceled = 0;
@@ -424,15 +658,15 @@ bind_fire_input_event(
 		status = surface_event_put(window, event, "data", text);
 
 	/* The forms of a paste into rich text, or null. */
-	if (status == 0 && input->transfer != NULL)
-		status = surface_event_put(window, event, "dataTransfer", vm_value_cell(input->transfer));
+	if (status == 0 && transfer != VM_VALUE_UNDEFINED)
+		status = surface_event_put(window, event, "dataTransfer", transfer);
 
 	/* The range of an editing host's edit. */
 	start = NULL;
-	if (status == 0 && input->target_range != NULL) {
-		event->target_range = input->target_range;
-		vm_heap_barrier(window->realm->heap, &event->cell, input->target_range);
-		status = bind_editing_range_start(window, target, input->target_range, &start);
+	if (status == 0 && target_range != VM_VALUE_UNDEFINED) {
+		event->target_range = vm_value_as_cell(target_range);
+		vm_heap_barrier(window->realm->heap, &event->cell, event->target_range);
+		status = bind_editing_range_start(window, target, vm_value_as_cell(target_range), &start);
 	}
 
 	/* The tree the range starts in, as it is when the event is made, tells who may be given the range. */
@@ -857,6 +1091,7 @@ surface_event_init_entry(
 	const struct surface_member *member;
 	const struct surface_member *next;
 	const char *last;
+	char text[256];
 	vm_value given;
 	vm_value value;
 	uint32_t position;
@@ -901,11 +1136,21 @@ surface_event_init_entry(
 		status = bind_get_option(realm, init, next->name, &present, &given);
 		if (status != 0)
 			return vm_pin_return(realm->heap, mark, status);
-		if (!present)
+		if (!present) {
+			/* A TaskPriority, promise, AudioBuffer or double member of an init is a required one (the generator takes a
+			 * double of an event only when its member is required). */
+			if (next->idl == SURFACE_IDL_TASK_PRIORITY || next->idl == SURFACE_IDL_PROMISE || next->idl == SURFACE_IDL_AUDIO_BUFFER ||
+			    next->idl == SURFACE_IDL_DOUBLE) {
+				snprintf(text, sizeof(text), "Failed to construct '%s': Failed to read the '%s' property from '%sInit': Required member is undefined.",
+				    entry->name, next->name, entry->name);
+				status = vm_throw_type_error(realm, text);
+				return vm_pin_return(realm->heap, mark, status);
+			}
 			continue;
+		}
 
 		/* The value of its type, kept by the event. */
-		status = surface_event_convert(realm, next, given, &value);
+		status = surface_event_convert(realm, entry, next, given, &value);
 		if (status != 0)
 			return vm_pin_return(realm->heap, mark, status);
 		event->surface_value[next_slot] = value;
@@ -920,6 +1165,7 @@ surface_event_init_entry(
 static int
 surface_event_convert(
 	struct vm_realm *realm,
+	const struct surface_interface *entry,
 	const struct surface_member *member,
 	vm_value given,
 	vm_value *value)
@@ -927,6 +1173,7 @@ surface_event_convert(
 	struct vm_string *text;
 	struct dom_node *node;
 	uint32_t number;
+	double real;
 	int flag;
 	int nullish;
 	int status;
@@ -958,6 +1205,39 @@ surface_event_convert(
 			return status;
 		*value = vm_value_cell(text);
 		break;
+	case SURFACE_IDL_TASK_PRIORITY:
+		status = surface_event_task_priority(realm, entry, member, given, value);
+		if (status != 0)
+			return status;
+		break;
+	case SURFACE_IDL_ANY:
+		*value = given;
+		break;
+	case SURFACE_IDL_PROMISE:
+		/* The engine's own Promise, never the one a page may have put in its place. */
+		status = vm_promise_coerce(realm, given, value);
+		if (status != 0)
+			return status;
+		break;
+	case SURFACE_IDL_AUDIO_BUFFER:
+		flag = surface_event_audio_buffer(given);
+		if (!flag) {
+			status = vm_throw_type_error(realm, "Failed to construct the event: The provided value is not of type 'AudioBuffer'.");
+			return status;
+		}
+		*value = given;
+		break;
+	case SURFACE_IDL_DOUBLE:
+		status = vm_to_number(realm, given, &real);
+		if (status != 0)
+			return status;
+		flag = isfinite(real);
+		if (!flag) {
+			status = vm_throw_type_error(realm, "Failed to construct the event: The provided double value is non-finite.");
+			return status;
+		}
+		*value = vm_value_number(real);
+		break;
 	case SURFACE_IDL_UNSIGNED_SHORT:
 		status = vm_to_uint32(realm, given, &number);
 		if (status != 0)
@@ -984,6 +1264,100 @@ surface_event_convert(
 	return 0;
 }
 
+/* Tells whether a value is an AudioBuffer of any window: a platform object the web-audio group branded so. */
+static int
+surface_event_audio_buffer(
+	vm_value value)
+{
+	struct vm_object *object;
+	struct vm_string *name;
+	int matched;
+
+	/* Only objects carry a brand. */
+	matched = vm_value_is_object(value);
+	if (!matched)
+		return 0;
+	object = vm_object_of(value);
+	if (object->kind != VM_KIND_PLATFORM)
+		return 0;
+
+	/* The brand is the interface's name. */
+	matched = vm_value_is_string(object->internal);
+	if (!matched)
+		return 0;
+	name = (struct vm_string *)vm_value_as_cell(object->internal);
+	matched = vm_string_equal_ascii(name, "AudioBuffer");
+
+	/* Reports whether it is one. */
+	return matched;
+}
+
+/* Converts a value of a member of the type TaskPriority: its string, which must be one of the three names. */
+static int
+surface_event_task_priority(
+	struct vm_realm *realm,
+	const struct surface_interface *entry,
+	const struct surface_member *member,
+	vm_value given,
+	vm_value *value)
+{
+	static const char *const priorities[] = { "user-blocking", "user-visible", "background" };
+	struct vm_string *string;
+	struct wb_units units;
+	struct wb_buffer text;
+	size_t index;
+	int matched;
+	int status;
+
+	/* The value's string, as WebIDL converts an enumeration's. */
+	status = bind_to_string(realm, given, &string);
+	if (status != 0)
+		return status;
+	*value = vm_value_cell(string);
+
+	/* Compares it with each name. */
+	matched = 0;
+	for (index = 0; index < sizeof(priorities) / sizeof(priorities[0]) && !matched; index++)
+		matched = vm_string_equal_ascii(string, priorities[index]);
+
+	/* A name of the enumeration. */
+	if (matched)
+		return 0;
+
+	/* The refused value's units, which the message quotes. */
+	wb_units_init(&units);
+	status = vm_string_append_units(string, &units);
+	if (status != 0) {
+		wb_units_release(&units);
+		return status;
+	}
+
+	/* The message quotes the value, in UTF-8. */
+	wb_buffer_init(&text);
+	status = wb_buffer_append_string(&text, "Failed to construct '");
+	if (status == 0)
+		status = wb_buffer_append_string(&text, entry->name);
+	if (status == 0)
+		status = wb_buffer_append_string(&text, "': Failed to read the '");
+	if (status == 0)
+		status = wb_buffer_append_string(&text, member->name);
+	if (status == 0)
+		status = wb_buffer_append_string(&text, "' property from '");
+	if (status == 0)
+		status = wb_buffer_append_string(&text, entry->name);
+	if (status == 0)
+		status = wb_buffer_append_string(&text, "Init': The provided value '");
+	if (status == 0)
+		status = wb_units_to_utf8(units.data, units.length, &text);
+	if (status == 0)
+		status = wb_buffer_append_string(&text, "' is not a valid enum value of type TaskPriority.");
+	if (status == 0)
+		status = vm_throw_type_error(realm, wb_buffer_string(&text));
+	wb_buffer_release(&text);
+	wb_units_release(&units);
+	return status;
+}
+
 /* Gives what an attribute reads when no value was given: false, the empty text, 0 or null by its type. */
 static int
 surface_event_default(
@@ -1006,12 +1380,20 @@ surface_event_default(
 		break;
 	case SURFACE_IDL_DOMSTRING:
 	case SURFACE_IDL_USVSTRING:
+	case SURFACE_IDL_TASK_PRIORITY:
 		status = bind_string(realm, "", value);
 		if (status != 0)
 			return status;
 		break;
 	case SURFACE_IDL_UNSIGNED_SHORT:
 		*value = vm_value_int32(0);
+		break;
+	case SURFACE_IDL_ANY:
+	case SURFACE_IDL_PROMISE:
+		*value = VM_VALUE_UNDEFINED;
+		break;
+	case SURFACE_IDL_AUDIO_BUFFER:
+		*value = VM_VALUE_NULL;
 		break;
 	default:
 		return EINVAL;
@@ -1112,6 +1494,7 @@ surface_event_legacy_init(
 	struct bind_event *event;
 	struct vm_string *type;
 	struct vm_string *text;
+	struct wb_units type_units;
 	vm_value view;
 	vm_value given;
 	vm_value data;
@@ -1146,9 +1529,16 @@ surface_event_legacy_init(
 	vm_pin_local(realm->heap, &view);
 
 	/* The arguments in their order, each converted once. */
-	status = bind_to_atom(realm, args[0], 0, &type);
-	if (status != 0)
+	wb_units_init(&type_units);
+	status = bind_value_to_units(realm, args[0], &type_units);
+	if (status != 0) {
+		wb_units_release(&type_units);
 		return vm_pin_return(realm->heap, mark, status);
+	}
+	type = vm_atom_from_units(realm->heap, type_units.data, type_units.length);
+	wb_units_release(&type_units);
+	if (type == NULL)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 	bubbles = vm_to_boolean(js_argument(args, count, 1));
 	cancelable = vm_to_boolean(js_argument(args, count, 2));
 	status = bind_event_window_value(realm, js_argument(args, count, 3), &view);

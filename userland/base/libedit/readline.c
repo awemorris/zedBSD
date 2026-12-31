@@ -236,6 +236,14 @@ static size_t display_end_col;
 static size_t display_length;
 
 /*
+ * The terminal's width the rows and columns above were counted in, and the
+ * byte of the line the cursor was put at.  A terminal that changes its width
+ * lays the long line out again, so they are counted again from these.
+ */
+static size_t display_width;
+static size_t display_point;
+
+/*
  * Whether the key before this one was a Tab, and whether this one is.
  * readline() moves the second to the first before each key; a Tab that
  * leaves the line as it was lists the matches when the first is set.
@@ -249,10 +257,15 @@ static int completion_this_tab;
  */
 static int completion_bell;
 
+/* The output gathered since the last write, which goes out before a key is waited for. */
+static char output_pending[1024];
+static size_t output_used;
+
 static void history_drop_oldest(void);
 static int history_grow(void);
 static char *duplicate(const char *text);
 static int write_all(const char *bytes, size_t size);
+static int write_pending(void);
 static enum line_result emacs_key(const struct edit_line *edit, unsigned char byte);
 static enum edit_key control_key(unsigned char byte);
 static enum edit_key escape_key(void);
@@ -265,7 +278,9 @@ static void line_changed(size_t position);
 static void update_display(const char *line, size_t length, size_t point, size_t changed_from);
 static void redraw(const char *line, size_t length, size_t point, size_t from);
 static void prompt_drawn(void);
+static void display_follow(const char *line);
 static void line_position(const char *line, size_t upto, size_t width, size_t *row, size_t *col);
+static void cursor_position(const char *line, size_t point, size_t width, size_t *row, size_t *col);
 static void text_advance(const char *text, size_t size, size_t width, size_t *row, size_t *col);
 static size_t char_width(const unsigned char *bytes, size_t size, size_t *used);
 static int char_listed(const struct columns_range *table, size_t count, unsigned long value);
@@ -559,6 +574,7 @@ readline(
 	/* Each key edits the line until one ends it. */
 	read_error = 0;
 	for (;;) {
+		(void)write_pending();
 		received = read(STDIN_FILENO, &byte, 1);
 		if (received < 0 && errno == EINTR)
 			continue;
@@ -570,6 +586,9 @@ readline(
 			result = LINE_END;
 			break;
 		}
+
+		/* The rows and columns are those of the width the terminal has now, before the key moves anything. */
+		display_follow(line);
 
 		/* The key edits the line in the current mode; a Tab marks itself as one. */
 		line_changed_from = (size_t)-1;
@@ -613,7 +632,8 @@ readline(
 		(void)write_all("^C\n", 3);
 	}
 
-	/* The terminal goes back to how the caller had it. */
+	/* All of it is out before the caller writes and before the terminal goes back to how the caller had it. */
+	(void)write_pending();
 	if (terminal)
 		(void)tcsetattr(STDIN_FILENO, TCSANOW, &saved);
 
@@ -707,13 +727,52 @@ duplicate(
 	return copy;
 }
 
-/* Writes bytes to standard output; returns 1, or 0 when the write fails. */
+/*
+ * Gathers bytes for standard output; returns 1, or 0 when a write fails.
+ *
+ * What a key changes on the screen is several pieces (the cursor back, the
+ * text again, the rest cleared, the cursor to its place).  They go out in
+ * one write when the next key is waited for, so that the terminal does not
+ * show the line half drawn.
+ */
 static int
 write_all(
 	const char *bytes,
 	size_t size)
 {
+	size_t at;
+	int written;
+
+	/* A full buffer goes out before the next byte. */
+	for (at = 0; at < size; at++) {
+		if (output_used == sizeof(output_pending)) {
+			written = write_pending();
+			if (!written)
+				return 0;
+		}
+
+		/* The byte waits in the buffer. */
+		output_pending[output_used] = bytes[at];
+		output_used++;
+	}
+
+	/* Succeeded. */
+	return 1;
+}
+
+/* Writes the gathered bytes to standard output; returns 1, or 0 when the write fails. */
+static int
+write_pending(
+	void)
+{
+	const char *bytes;
+	size_t size;
 	ssize_t done;
+
+	/* The buffer starts again whether the write works or not. */
+	bytes = output_pending;
+	size = output_used;
+	output_used = 0;
 
 	/* Writes until every byte is out; a signal only interrupts a write. */
 	while (size != 0) {
@@ -1124,8 +1183,10 @@ update_display(
 
 	/* Only the cursor moves. */
 	if (changed_from == (size_t)-1) {
-		line_position(line, point, terminal_columns(), &row, &col);
+		display_width = terminal_columns();
+		cursor_position(line, point, display_width, &row, &col);
 		cursor_to(row, col);
+		display_point = point;
 		return;
 	}
 
@@ -1138,7 +1199,9 @@ update_display(
  * was drawn): the text, the rest of the screen below it cleared when the
  * line became shorter, and the cursor at point.  A line that ends exactly
  * at the terminal's right edge goes on to the next row, so that the cursor
- * is never left in the pending wrap.
+ * is never left in the pending wrap: a blank is written past the edge, which
+ * the terminal takes as the line going on (so that a wider one joins the two
+ * rows again), and a carriage return comes back to the next row's start.
  */
 static void
 redraw(
@@ -1185,7 +1248,7 @@ redraw(
 	text_advance(completion_prompt, strlen(completion_prompt), width, &row, &col);
 	text_advance(line, length, width, &row, &col);
 	if (col >= width) {
-		(void)write_all("\r\n", 2);
+		(void)write_all(" \r", 2);
 		row++;
 		col = 0;
 	}
@@ -1202,8 +1265,10 @@ redraw(
 	display_length = length;
 
 	/* The cursor at point. */
-	line_position(line, point, terminal_columns(), &row, &col);
+	cursor_position(line, point, width, &row, &col);
 	cursor_to(row, col);
+	display_width = width;
+	display_point = point;
 }
 
 /*
@@ -1224,7 +1289,7 @@ prompt_drawn(
 
 	/* A prompt that filled its last row leaves the cursor on the next one. */
 	if (display_col >= width) {
-		(void)write_all("\r\n", 2);
+		(void)write_all(" \r", 2);
 		display_row++;
 		display_col = 0;
 	}
@@ -1233,6 +1298,33 @@ prompt_drawn(
 	display_end_row = display_row;
 	display_end_col = display_col;
 	display_length = 0;
+	display_width = width;
+	display_point = 0;
+}
+
+/*
+ * Counts the cursor's place and the end of the text drawn again when the
+ * terminal's width changed since they were counted: the terminal laid the
+ * long line out again, so they are where the new width puts them.  Nothing
+ * is written.
+ */
+static void
+display_follow(
+	const char *line)
+{
+	size_t width;
+
+	/* The width as it was counted: nothing to do. */
+	width = terminal_columns();
+	if (width == display_width)
+		return;
+
+	/* The cursor's place, and the end of the text drawn, at the new width. */
+	cursor_position(line, display_point, width, &display_row, &display_col);
+	line_position(line, display_length, width, &display_end_row, &display_end_col);
+
+	/* The width counted from now on. */
+	display_width = width;
 }
 
 /*
@@ -1255,6 +1347,41 @@ line_position(
 
 	/* The pending wrap is the next row's start. */
 	if (*col >= width) {
+		(*row)++;
+		*col = 0;
+	}
+}
+
+/*
+ * Tells the row and column the cursor is put at for a byte offset of the
+ * line: line_position's, except before a character too wide for what is left
+ * of its row, where it is that character's place at the next row's start.  A
+ * terminal that lays the line out again in a new width takes the cursor with
+ * the character it is on, not with a cell left over beside it.
+ */
+static void
+cursor_position(
+	const char *line,
+	size_t point,
+	size_t width,
+	size_t *row,
+	size_t *col)
+{
+	size_t length;
+	size_t used;
+	size_t cells;
+
+	/* The place after the text before the offset. */
+	line_position(line, point, width, row, col);
+
+	/* At the line's end nothing follows it there. */
+	length = strlen(line);
+	if (point >= length)
+		return;
+
+	/* A character with no room left is on the next row. */
+	cells = char_width((const unsigned char *)line + point, length - point, &used);
+	if (*col + cells > width) {
 		(*row)++;
 		*col = 0;
 	}
@@ -1819,6 +1946,7 @@ complete_ask(
 		(void)write_all(question, (size_t)length);
 
 	/* One key answers it, and the list or the line starts below the question. */
+	(void)write_pending();
 	do
 		received = read(STDIN_FILENO, &answer, 1);
 	while (received < 0 && errno == EINTR);

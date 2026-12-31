@@ -54,7 +54,10 @@ static double canvas_clamp_coordinate(double value);
 static void canvas_ensure_subpath(struct vec_path *path, const struct vec_matrix *matrix, double x, double y);
 static void canvas_arc_segments(struct vec_path *path, const struct vec_matrix *matrix, double x, double y, double radius_x, double radius_y, double rotation, double start, double sweep);
 static void canvas_arc_point(double x, double y, double radius_x, double radius_y, double sine, double cosine, double angle, double *out_x, double *out_y);
-static int canvas_flatten(struct canvas_surface *surface, const struct vec_path *path);
+static int canvas_flatten(struct canvas_surface *surface, const struct vec_path *path, double half_width);
+static double canvas_stroke_half_width(const struct canvas_state *state);
+static void canvas_round_rect_clockwise(struct vec_path *path, const struct vec_matrix *matrix, double x, double y, double width, double height, const double r[8]);
+static void canvas_round_rect_counterclockwise(struct vec_path *path, const struct vec_matrix *matrix, double x, double y, double width, double height, const double r[8]);
 static int canvas_rasterize(struct canvas_surface *surface, enum vec_fill_rule rule);
 static int canvas_rasterize_lines(struct canvas_surface *surface, const struct vec_lines *lines, enum vec_fill_rule rule);
 static int canvas_lines_contain(const struct vec_lines *lines, double x, double y, enum vec_fill_rule rule);
@@ -63,6 +66,9 @@ static void canvas_localize_lines(struct vec_lines *lines, const struct canvas_i
 static void canvas_stroke_paint(struct canvas_surface *surface, int *note);
 static void canvas_composite_paint(struct canvas_surface *surface, enum canvas_operation operation, const struct canvas_paint *paint, int *note);
 static void canvas_prune_lines(struct vec_lines *lines);
+static void canvas_path_fill_shape(struct canvas_surface *surface, const struct vec_path *path, enum vec_fill_rule rule, int *note);
+static void canvas_path_stroke_shape(struct canvas_surface *surface, const struct vec_path *path, int *note);
+static int canvas_path_has_length(const struct vec_path *path);
 static void canvas_push_rect(struct canvas_surface *surface, const double rect[4]);
 static int canvas_path_pixel_rect(const struct vec_path *path, double rect[4]);
 static int canvas_point_near(const struct vec_point *point, const struct vec_point *other);
@@ -459,7 +465,7 @@ canvas_path_ellipse(
 	double first_y;
 	double turn;
 
-	/* How far round the arc goes, from its start. */
+	/* How far round the arc goes, from its start; distinct multiples of a full turn sweep once around. */
 	turn = 2.0 * CANVAS_PI;
 	if (!anticlockwise) {
 		if (end - start >= turn) {
@@ -468,6 +474,8 @@ canvas_path_ellipse(
 			sweep = fmod(end - start, turn);
 			if (sweep < 0.0)
 				sweep += turn;
+			if (sweep == 0.0 && start > end)
+				sweep = turn;
 		}
 	} else {
 		if (start - end >= turn) {
@@ -476,6 +484,8 @@ canvas_path_ellipse(
 			sweep = fmod(end - start, turn);
 			if (sweep > 0.0)
 				sweep -= turn;
+			if (sweep == 0.0 && end > start)
+				sweep = -turn;
 		}
 	}
 
@@ -524,10 +534,18 @@ canvas_path_round_rect(
 	const double radii[8])
 {
 	double r[8];
+	double start_x;
+	double start_y;
 	double scale;
 	double ratio;
 	double swap;
+	int reversed;
 	size_t index;
+
+	/* Remembers the original corner for the trailing subpath and whether opposite signs reverse the winding. */
+	start_x = x;
+	start_y = y;
+	reversed = (width < 0.0) != (height < 0.0);
 
 	/* A negative side moves the origin and turns the corners round with it. */
 	memcpy(r, radii, sizeof(r));
@@ -583,6 +601,25 @@ canvas_path_round_rect(
 			r[index] *= scale;
 	}
 
+	/* Draws the closed rounded rectangle in its required winding, then opens a subpath at the original corner. */
+	if (reversed)
+		canvas_round_rect_counterclockwise(path, matrix, x, y, width, height, r);
+	else
+		canvas_round_rect_clockwise(path, matrix, x, y, width, height, r);
+	canvas_path_move_to(path, matrix, start_x, start_y);
+}
+
+/* Draws a normalized rounded rectangle clockwise from its upper-left top edge. */
+static void
+canvas_round_rect_clockwise(
+	struct vec_path *path,
+	const struct vec_matrix *matrix,
+	double x,
+	double y,
+	double width,
+	double height,
+	const double r[8])
+{
 	/* Clockwise from the top side: the side, the corner, the next side. */
 	canvas_path_move_to(path, matrix, x + r[0], y);
 	canvas_path_line_to(path, matrix, x + width - r[2], y);
@@ -598,7 +635,33 @@ canvas_path_round_rect(
 	if (r[0] > 0.0 && r[1] > 0.0)
 		canvas_arc_segments(path, matrix, x + r[0], y + r[1], r[0], r[1], 0.0, CANVAS_PI, CANVAS_PI / 2.0);
 	canvas_path_close(path);
-	canvas_path_move_to(path, matrix, x, y);
+}
+
+/* Draws a normalized rounded rectangle counterclockwise from its upper-left top edge. */
+static void
+canvas_round_rect_counterclockwise(
+	struct vec_path *path,
+	const struct vec_matrix *matrix,
+	double x,
+	double y,
+	double width,
+	double height,
+	const double r[8])
+{
+	/* Counterclockwise around the same four corners and four edges. */
+	canvas_path_move_to(path, matrix, x + r[0], y);
+	if (r[0] > 0.0 && r[1] > 0.0)
+		canvas_arc_segments(path, matrix, x + r[0], y + r[1], r[0], r[1], 0.0, -CANVAS_PI / 2.0, -CANVAS_PI / 2.0);
+	canvas_path_line_to(path, matrix, x, y + height - r[7]);
+	if (r[6] > 0.0 && r[7] > 0.0)
+		canvas_arc_segments(path, matrix, x + r[6], y + height - r[7], r[6], r[7], 0.0, CANVAS_PI, -CANVAS_PI / 2.0);
+	canvas_path_line_to(path, matrix, x + width - r[4], y + height);
+	if (r[4] > 0.0 && r[5] > 0.0)
+		canvas_arc_segments(path, matrix, x + width - r[4], y + height - r[5], r[4], r[5], 0.0, CANVAS_PI / 2.0, -CANVAS_PI / 2.0);
+	canvas_path_line_to(path, matrix, x + width, y + r[3]);
+	if (r[2] > 0.0 && r[3] > 0.0)
+		canvas_arc_segments(path, matrix, x + width - r[2], y + r[3], r[2], r[3], 0.0, 0.0, -CANVAS_PI / 2.0);
+	canvas_path_close(path);
 }
 
 /*
@@ -704,9 +767,38 @@ canvas_path_place(
 	return &surface->placed;
 }
 
-/* Fills the path with the fill color (fill): its coverage under the rule, composited. */
+/*
+ * Fills the path with the fill color (fill) by the compositing.  A path of
+ * two points at most (none, or one line) is no drawing; another without
+ * area is a drawing of nothing.
+ */
 void
 canvas_path_fill(
+	struct canvas_surface *surface,
+	const struct vec_path *path,
+	enum vec_fill_rule rule,
+	int *note)
+{
+	struct canvas_apart apart;
+	int drawn;
+
+	/* A path that cannot be a drawing. */
+	*note = CANVAS_NOTE_NONE;
+	if (surface->state.composite != CANVAS_COMPOSITE_SOURCE_OVER && (path->error != 0 || path->point_count <= 2U))
+		return;
+
+	/* The shape, by the compositing. */
+	drawn = canvas_apart_begin(surface, &apart, &surface->state.fill);
+	if (!drawn)
+		return;
+	path = canvas_apart_path(&apart, path);
+	canvas_path_fill_shape(surface, path, rule, note);
+	canvas_apart_end(surface, &apart, note);
+}
+
+/* Fills the path: its coverage under the rule, composited. */
+static void
+canvas_path_fill_shape(
 	struct canvas_surface *surface,
 	const struct vec_path *path,
 	enum vec_fill_rule rule,
@@ -716,7 +808,7 @@ canvas_path_fill(
 
 	/* A path with no area, or one that cannot be drawn, paints nothing. */
 	*note = CANVAS_NOTE_NONE;
-	usable = canvas_flatten(surface, path);
+	usable = canvas_flatten(surface, path, 0.0);
 	if (!usable)
 		return;
 	usable = canvas_rasterize(surface, rule);
@@ -728,8 +820,8 @@ canvas_path_fill(
 }
 
 /*
- * Strokes the path with the stroke color and the line's style (stroke): the
- * outline of the stroke, composited under the nonzero rule.
+ * Strokes the path with the stroke color and the line's style (stroke) by the
+ * compositing.  A path that is empty or all one point is no drawing.
  */
 void
 canvas_path_stroke(
@@ -737,11 +829,68 @@ canvas_path_stroke(
 	const struct vec_path *path,
 	int *note)
 {
+	struct canvas_apart apart;
+	int has_length;
+	int drawn;
+
+	/* A path that cannot be a drawing. */
+	*note = CANVAS_NOTE_NONE;
+	if (surface->state.composite != CANVAS_COMPOSITE_SOURCE_OVER) {
+		has_length = canvas_path_has_length(path);
+		if (!has_length)
+			return;
+	}
+
+	/* The stroke, by the compositing. */
+	drawn = canvas_apart_begin(surface, &apart, &surface->state.stroke);
+	if (!drawn)
+		return;
+	path = canvas_apart_path(&apart, path);
+	canvas_path_stroke_shape(surface, path, note);
+	canvas_apart_end(surface, &apart, note);
+}
+
+/* Tells whether a path has two points that differ. */
+static int
+canvas_path_has_length(
+	const struct vec_path *path)
+{
+	size_t index;
+
+	/* A path that failed has none. */
+	if (path->error != 0)
+		return 0;
+
+	/* Succeeded: whether a point differs from the first. */
+	for (index = 1; index < path->point_count; index++) {
+		if (path->points[index].x != path->points[0].x || path->points[index].y != path->points[0].y)
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * Strokes the path: the outline of the stroke, composited under the nonzero
+ * rule.  Lines along the canvas's axes are drawn as the rectangles they are
+ * where that gives the same.
+ */
+static void
+canvas_path_stroke_shape(
+	struct canvas_surface *surface,
+	const struct vec_path *path,
+	int *note)
+{
+	int drawn;
 	int usable;
 
-	/* A path with no length, or one that cannot be drawn, paints nothing. */
+	/* Straight lines along the canvas's axes, as rectangles. */
 	*note = CANVAS_NOTE_NONE;
-	usable = canvas_flatten(surface, path);
+	drawn = canvas_stroke_segments(surface, path, note);
+	if (drawn)
+		return;
+
+	/* A path with no length, or one that cannot be drawn, paints nothing. */
+	usable = canvas_flatten(surface, path, canvas_stroke_half_width(&surface->state));
 	if (!usable)
 		return;
 	canvas_stroke_paint(surface, note);
@@ -972,7 +1121,7 @@ canvas_path_clip(
 	/* The region the path covers; none when the path has no area. */
 	vec_coverage_reset(&surface->cover);
 	if (path->verb_count != 0U && path->error == 0) {
-		usable = canvas_flatten(surface, path);
+		usable = canvas_flatten(surface, path, 0.0);
 		if (usable) {
 			usable = canvas_rasterize(surface, rule);
 			if (!usable)
@@ -1219,7 +1368,7 @@ canvas_path_contains(
 	int usable;
 
 	/* A path with no area contains nothing. */
-	usable = canvas_flatten(surface, path);
+	usable = canvas_flatten(surface, path, 0.0);
 	if (!usable)
 		return 0;
 	return canvas_lines_contain(&surface->lines, x, y, rule);
@@ -1240,7 +1389,7 @@ canvas_path_stroke_contains(
 	int usable;
 
 	/* A path with no stroke contains nothing. */
-	usable = canvas_flatten(surface, path);
+	usable = canvas_flatten(surface, path, canvas_stroke_half_width(&surface->state));
 	if (!usable)
 		return 0;
 	usable = canvas_stroke_outline(surface);
@@ -1377,13 +1526,13 @@ canvas_composite_paint(
 	/* A color, or a clear. */
 	*note = CANVAS_NOTE_NONE;
 	if (paint == NULL) {
-		canvas_composite_coverage(surface, operation, 0, NULL, NULL, &surface->cover, note);
+		canvas_composite_coverage(surface, operation, 0, NULL, NULL, &surface->cover, NULL, note);
 		return;
 	}
 	canvas_shading_init(&shading);
 	error = canvas_paint_shader(surface, paint, &shading, &shader);
 	if (error == 0)
-		canvas_composite_coverage(surface, operation, paint->color, shader, &shading, &surface->cover, note);
+		canvas_composite_coverage(surface, operation, paint->color, shader, &shading, &surface->cover, NULL, note);
 	canvas_shading_release(&shading);
 }
 
@@ -1535,6 +1684,20 @@ canvas_arc_segments(
 	}
 }
 
+/* Computes the stroke's half-width in canvas pixels, clamped to valid coordinates. */
+static double
+canvas_stroke_half_width(
+	const struct canvas_state *state)
+{
+	double half_width;
+
+	/* Scales half the line width by the transform's maximum stretch. */
+	half_width = canvas_clamp_coordinate((double)state->line_width * 0.5 * (double)vec_matrix_scale_max(&state->matrix));
+	if (half_width < 0.0)
+		half_width = 0.0;
+	return half_width;
+}
+
 /*
  * Flattens a path of canvas pixels into the surface's polylines.  Returns 0
  * for a path with nothing to draw (no commands, an error, no contour).
@@ -1542,7 +1705,8 @@ canvas_arc_segments(
 static int
 canvas_flatten(
 	struct canvas_surface *surface,
-	const struct vec_path *path)
+	const struct vec_path *path,
+	double half_width)
 {
 	struct vec_path_view view;
 	int error;
@@ -1552,7 +1716,10 @@ canvas_flatten(
 		return 0;
 	vec_path_view_of(path, &view);
 	vec_lines_reset(&surface->lines);
-	error = vec_flatten(&view, NULL, VEC_TOLERANCE_DEFAULT, &surface->lines);
+	if (half_width > 0.0)
+		error = vec_flatten_wide(&view, NULL, VEC_TOLERANCE_DEFAULT, (float)half_width, &surface->lines);
+	else
+		error = vec_flatten(&view, NULL, VEC_TOLERANCE_DEFAULT, &surface->lines);
 	if (error != 0)
 		return 0;
 	return surface->lines.contour_count != 0U;

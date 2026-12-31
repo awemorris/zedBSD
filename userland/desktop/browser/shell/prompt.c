@@ -43,6 +43,15 @@
  * half a second is not taken.
  * The answer is told exactly once as the card goes, however it goes; one that
  * goes for another tab, question or window was not closed by the person.
+ *
+ * The same card asks, of a reload of a page a form's POST brought, whether to
+ * send the form again (shell_prompt_resubmit), with the keys and the guard of
+ * the clipboard card.  It answers the view itself as it goes: sent again only
+ * for its main button.  One the view takes back goes with no answer.
+ *
+ * And it asks, of a program about to end with downloads still going, whether
+ * to stop them (shell_prompt_quit), with Keep Browsing (the main button,
+ * which Enter and Esc choose) and Quit.  It takes the place of any other card.
  */
 
 #include "shell/internal.h"
@@ -75,6 +84,9 @@
 #define PROMPT_BODY_LINE	20
 #define PROMPT_LINES		4
 
+/* The most lines of the resubmit card's explanation, which is longer: a narrow card's words take more than the others'. */
+#define PROMPT_RESUBMIT_LINES	8
+
 /* The ids of the card's buttons for libkeiland's widgets. */
 #define PROMPT_ID_WAIT		1U
 #define PROMPT_ID_STOP		2U
@@ -102,6 +114,19 @@ enum prompt_text {
 	PROMPT_TEXT_CLIPBOARD_BODY,
 	PROMPT_TEXT_ALLOW,
 	PROMPT_TEXT_BLOCK,
+	PROMPT_TEXT_RESUBMIT_TITLE,
+	PROMPT_TEXT_RESUBMIT_BODY,
+	PROMPT_TEXT_SEND_AGAIN,
+	PROMPT_TEXT_CANCEL,
+	PROMPT_TEXT_QUIT_TITLE,
+	PROMPT_TEXT_QUIT_BODY,
+	PROMPT_TEXT_KEEP_BROWSING,
+	PROMPT_TEXT_QUIT,
+	PROMPT_TEXT_BOOKMARK_ADDED,
+	PROMPT_TEXT_BOOKMARK_KNOWN,
+	PROMPT_TEXT_BOOKMARK_FAILED,
+	PROMPT_TEXT_DONE,
+	PROMPT_TEXT_REMOVE,
 	PROMPT_TEXTS
 };
 
@@ -115,10 +140,23 @@ static const char *const prompt_english[PROMPT_TEXTS] = {
 	"{1} wants to read your clipboard",
 	"Copied text and images will be given to this site.",
 	"Allow",
-	"Block"
+	"Block",
+	"Send the form again?",
+	"This page is the answer to a form you sent. Loading it again sends the form again, which may repeat what it did.",
+	"Send again",
+	"Cancel",
+	"Downloads are still going",
+	"If you quit now, they will be stopped.",
+	"Keep Browsing",
+	"Quit",
+	"Bookmark added",
+	"Already a bookmark",
+	"The bookmark could not be saved.",
+	"Done",
+	"Remove"
 };
 
-/* What a drawing of the card says was chosen: nothing, its main button (Wait, OK, Allow) or the other (Stop script, Block). */
+/* What a drawing of the card says was chosen: nothing, its main button (Wait, OK, Allow, Send again, Keep Browsing, Done) or the other (Stop script, Block, Cancel, Quit, Remove). */
 enum prompt_choice {
 	PROMPT_NONE,
 	PROMPT_WAIT,
@@ -144,8 +182,12 @@ static void prompt_name(struct browser_view *view, char *name, size_t size);
 static void prompt_host_name(struct browser_view *view, char *name, size_t size);
 static size_t prompt_host(const char *url, const char **host);
 static const char *prompt_tr(enum prompt_text text);
-static void prompt_fill(char *out, size_t size, const char *pattern, const char *first, const char *second);
 static int prompt_inside(const struct shell_prompt *prompt, int x, int y);
+static int prompt_asks(enum shell_prompt_kind kind);
+static int prompt_one_button(const struct shell_prompt *prompt);
+static int prompt_ask(struct shell_prompt *prompt, struct shell_render *render, enum shell_prompt_kind kind,
+    void (*asked)(void *context, int error), void *context, uint64_t now_ms);
+static void prompt_resubmit_asked(void *context, int error);
 static int prompt_pixels(const struct shell_prompt *prompt, int units);
 static void prompt_pixel_rect(const struct shell_prompt *prompt, const struct kl_rect *units, struct kl_rect *pixels);
 static double prompt_unit_of(const struct shell_prompt *prompt, int pixels);
@@ -288,8 +330,8 @@ shell_prompt_round(
 /*
  * Takes an input of the window while a card shows: the pointer over the card
  * to its buttons (over the rest of the content it is dropped), and Enter and
- * Esc to Wait (the About card's OK); on the clipboard card Enter does nothing
- * and Esc closes it.
+ * Esc to Wait (the About card's OK, the bookmark card's Done); on an asking card (the clipboard's and
+ * the resubmit's) Enter does nothing and Esc closes it.
  * Returns 1 when the input was the card's (taken or dropped), 0 when the
  * window goes on with it (a key the shell's shortcuts may take, the focus,
  * a later start's location).
@@ -307,6 +349,7 @@ shell_prompt_input(
 	int changed;
 	int pressed;
 	int inside;
+	int asks;
 
 	/* No question, nothing taken. */
 	if (!prompt->shown)
@@ -329,9 +372,10 @@ shell_prompt_input(
 
 		/* A left button over the card presses or lets go of what is under it. */
 		if (event->type == SHELL_EVENT_BUTTON && inside && event->button == SHELL_BUTTON_LEFT) {
-			/* A press before the clipboard card was seen, or just after, may be one meant for the page. */
+			/* A press before an asking card was seen, or just after, may be one meant for the page. */
 			shown_us = shell_render_card_us(render);
-			if (prompt->kind == SHELL_PROMPT_CLIPBOARD && event->pressed &&
+			asks = prompt_asks(prompt->kind);
+			if (asks && event->pressed &&
 			    (shown_us == 0U || now_ms < shown_us / 1000U + PROMPT_ASK_GUARD_MS))
 				break;
 
@@ -355,7 +399,8 @@ shell_prompt_input(
 		/* Enter and Esc choose Wait; the other keys go to the shell's shortcuts. */
 		if (event->key != KL_KEY_ENTER && event->key != KL_KEY_ESC)
 			return 0;
-		if (prompt->kind == SHELL_PROMPT_CLIPBOARD) {
+		asks = prompt_asks(prompt->kind);
+		if (asks) {
 			/* Enter chooses nothing; Esc closes with no answer. */
 			if (event->key == KL_KEY_ESC && event->pressed) {
 				prompt->asked_error = ECANCELED;
@@ -534,37 +579,15 @@ shell_prompt_clipboard(
 {
 	struct kl_rect allow;
 	struct kl_rect block;
+	int error;
 
-	/* A card that cannot be drawn asks nothing. */
-	if (prompt->ui == NULL)
-		return EPERM;
-
-	/* The question about a page comes first, and one card asks at a time. */
-	if (prompt->shown && prompt->kind != SHELL_PROMPT_ABOUT)
-		return EPERM;
-
-	/* A card that goes for something else is not followed by one its answer asks for. */
-	if (prompt->giving_way)
-		return EPERM;
-
-	/* The About card gives its place. */
-	prompt_hide(prompt, render, "replaced");
-
-	/* Who waits for the answer, which is that nobody answered until a button is chosen or the card is closed. */
-	prompt->kind = SHELL_PROMPT_CLIPBOARD;
-	prompt->asked = asked;
-	prompt->asked_context = context;
-	prompt->asked_error = EPERM;
-
-	/* The host, the card's words and its place. */
+	/* The host the card names. */
 	prompt_host_name(view, prompt->name, sizeof(prompt->name));
-	prompt_compose(prompt);
-	prompt_layout(prompt);
 
-	/* The card, drawn with nothing under the pointer yet, and shown. */
-	(void)kl_ui_pointer_leave(prompt->ui);
-	prompt->shown = 1;
-	(void)prompt_draw(prompt, render, now_ms);
+	/* The card, unless another has its place. */
+	error = prompt_ask(prompt, render, SHELL_PROMPT_CLIPBOARD, asked, context, now_ms);
+	if (error != 0)
+		return error;
 
 	/* The line the tests read: the card and its buttons in the window, in its pixels. */
 	prompt_pixel_rect(prompt, &prompt->wait, &allow);
@@ -576,6 +599,126 @@ shell_prompt_clipboard(
 
 	/* Succeeded: the person is asked. */
 	return 0;
+}
+
+/*
+ * Asks in the card whether to send again the form whose answer the view's
+ * page is (browser_callbacks.resubmit, of the number id), and answers the view
+ * as the card goes (browser_view_resubmit_answer): again only for Send again.
+ * The view must live until the card goes (shell_prompt_switch as its tab
+ * leaves).  The About card gives its place; while another card shows, or
+ * without a font, nothing is asked and EPERM is returned.
+ *
+ * Returns 0 when the card shows, or EPERM.
+ */
+int
+shell_prompt_resubmit(
+	struct shell_prompt *prompt,
+	struct browser_view *view,
+	struct shell_render *render,
+	uint64_t id,
+	uint64_t now_ms)
+{
+	struct kl_rect send;
+	struct kl_rect cancel;
+	int error;
+
+	/* The card, unless another has its place. */
+	error = prompt_ask(prompt, render, SHELL_PROMPT_RESUBMIT, prompt_resubmit_asked, prompt, now_ms);
+	if (error != 0)
+		return error;
+
+	/* The view and the question its answer goes to. */
+	prompt->resubmit_view = view;
+	prompt->resubmit_id = id;
+
+	/* The line the tests read: the card and its buttons in the window, in its pixels. */
+	prompt_pixel_rect(prompt, &prompt->wait, &send);
+	prompt_pixel_rect(prompt, &prompt->stop, &cancel);
+	printf("ZBROWSER ASK resubmit shown x=%d y=%d width=%d height=%d again=%d,%d,%d,%d cancel=%d,%d,%d,%d\n", prompt->x,
+	    prompt->y, prompt->pixel_width, prompt->pixel_height, prompt->x + send.x, prompt->y + send.y, send.width, send.height,
+	    prompt->x + cancel.x, prompt->y + cancel.y, cancel.width, cancel.height);
+	fflush(stdout);
+
+	/* Succeeded: the person is asked. */
+	return 0;
+}
+
+/*
+ * Asks in the card whether to end the program with downloads still going:
+ * Quit sets *quit, Keep Browsing (and Enter and Esc) only takes the card
+ * away.  Any other card gives its place.  Without a font nothing is asked
+ * and EPERM is returned.
+ *
+ * Returns 0 when the card shows, or EPERM.
+ */
+int
+shell_prompt_quit(
+	struct shell_prompt *prompt,
+	struct shell_render *render,
+	int *quit,
+	uint64_t now_ms)
+{
+	struct kl_rect keep;
+	struct kl_rect end;
+
+	/* A card that cannot be drawn asks nothing. */
+	if (prompt->ui == NULL)
+		return EPERM;
+
+	/* The card that shows gives its place (an asking card's asker hears that nobody answered). */
+	prompt_hide(prompt, render, "replaced");
+
+	/* The card's words and its place. */
+	prompt->kind = SHELL_PROMPT_QUIT;
+	prompt->quit = quit;
+	prompt_compose(prompt);
+	prompt_layout(prompt);
+
+	/* The card, drawn with nothing under the pointer yet, and shown. */
+	(void)kl_ui_pointer_leave(prompt->ui);
+	prompt->shown = 1;
+	(void)prompt_draw(prompt, render, now_ms);
+
+	/* The line the tests read: the card and its buttons in the window, in its pixels. */
+	prompt_pixel_rect(prompt, &prompt->wait, &keep);
+	prompt_pixel_rect(prompt, &prompt->stop, &end);
+	printf("ZBROWSER QUIT asked x=%d y=%d width=%d height=%d keep=%d,%d,%d,%d quit=%d,%d,%d,%d\n", prompt->x, prompt->y,
+	    prompt->pixel_width, prompt->pixel_height, prompt->x + keep.x, prompt->y + keep.y, keep.width, keep.height,
+	    prompt->x + end.x, prompt->y + end.y, end.width, end.height);
+	fflush(stdout);
+
+	/* Succeeded: the person is asked. */
+	return 0;
+}
+
+/*
+ * Takes away the resubmit card about a view (NULL: any view), while it shows:
+ * with no answer when the view took its question back (withdrawn), and else
+ * answering that the form is not sent again (the window goes).
+ */
+void
+shell_prompt_resubmit_dismiss(
+	struct shell_prompt *prompt,
+	struct shell_render *render,
+	const struct browser_view *view,
+	int withdrawn)
+{
+	const char *reason;
+
+	/* Only that card, about that view. */
+	if (!prompt->shown || prompt->kind != SHELL_PROMPT_RESUBMIT)
+		return;
+	if (view != NULL && view != prompt->resubmit_view)
+		return;
+
+	/* A question taken back is not answered. */
+	reason = "dismissed";
+	if (withdrawn) {
+		prompt->resubmit_id = 0;
+		reason = "withdrawn";
+	}
+	prompt_hide(prompt, render, reason);
 }
 
 /*
@@ -592,6 +735,73 @@ shell_prompt_dismiss(
 		return;
 
 	/* It goes; the answer says that there was none. */
+	prompt_hide(prompt, render, "dismissed");
+}
+
+/*
+ * Says in the card that the page of title was bookmarked (known: that it was
+ * bookmarked already) with Done and Remove, or, with error, that it could not
+ * be, with OK alone.  asked (NULL: nobody) is called once as the card goes,
+ * with context: 0 for Done, Enter and Esc, EACCES for Remove, and EPERM when
+ * the card went for another reason.  While another card than the About card
+ * shows, or without a font, nothing is shown and EPERM is returned.
+ *
+ * Returns 0 when the card shows, or EPERM.
+ */
+int
+shell_prompt_bookmark(
+	struct shell_prompt *prompt,
+	struct shell_render *render,
+	const char *title,
+	int known,
+	int error,
+	void (*asked)(void *context, int error),
+	void *context,
+	uint64_t now_ms)
+{
+	struct kl_rect done;
+	struct kl_rect remove;
+	int shown;
+
+	/* Another card keeps its words. */
+	if (prompt->shown && prompt->kind != SHELL_PROMPT_ABOUT)
+		return EPERM;
+
+	/* What the card says. */
+	(void)snprintf(prompt->bookmark_title, sizeof(prompt->bookmark_title), "%s", title);
+	prompt->bookmark_known = known;
+	prompt->bookmark_failed = 0;
+	if (error != 0)
+		prompt->bookmark_failed = 1;
+
+	/* The card, as an asking one is shown. */
+	shown = prompt_ask(prompt, render, SHELL_PROMPT_BOOKMARK, asked, context, now_ms);
+	if (shown != 0)
+		return shown;
+
+	/* The line the tests read: the card and its buttons in the window, in its pixels. */
+	prompt_pixel_rect(prompt, &prompt->wait, &done);
+	prompt_pixel_rect(prompt, &prompt->stop, &remove);
+	printf("ZBROWSER ASK bookmark shown x=%d y=%d width=%d height=%d done=%d,%d,%d,%d remove=%d,%d,%d,%d\n", prompt->x,
+	    prompt->y, prompt->pixel_width, prompt->pixel_height, prompt->x + done.x, prompt->y + done.y, done.width, done.height,
+	    prompt->x + remove.x, prompt->y + remove.y, remove.width, remove.height);
+	fflush(stdout);
+
+	/* Succeeded: the card shows. */
+	return 0;
+}
+
+/* Takes the bookmark card away, while it shows (the page it is about has gone). */
+void
+shell_prompt_bookmark_dismiss(
+	struct shell_prompt *prompt,
+	struct shell_render *render)
+{
+	/* Only that card. */
+	if (!prompt->shown || prompt->kind != SHELL_PROMPT_BOOKMARK)
+		return;
+
+	/* It goes, and nothing is taken away. */
 	prompt_hide(prompt, render, "dismissed");
 }
 
@@ -656,16 +866,16 @@ shell_prompt_language(
 
 /*
  * The window shows another page from now on: a question about the page
- * before goes away (the About card stays), and the rule starts over for the
- * page shown next.
+ * before goes away (the About card and the question whether to quit stay),
+ * and the rule starts over for the page shown next.
  */
 void
 shell_prompt_switch(
 	struct shell_prompt *prompt,
 	struct shell_render *render)
 {
-	/* The About card is not about a page. */
-	if (prompt->kind == SHELL_PROMPT_ABOUT)
+	/* The About card and the question whether to quit are not about a page. */
+	if (prompt->kind == SHELL_PROMPT_ABOUT || prompt->kind == SHELL_PROMPT_QUIT)
 		return;
 
 	/* The question (or the clipboard card) and what the rule watched. */
@@ -690,6 +900,49 @@ shell_prompt_close(
 
 	/* Nothing is held any more. */
 	memset(prompt, 0, sizeof(*prompt));
+}
+
+/*
+ * Writes a pattern with its places {1} and {2} filled (as kl_tr_format, which
+ * a system without the translations lacks).
+ */
+void
+shell_text_fill(
+	char *out,
+	size_t size,
+	const char *pattern,
+	const char *first,
+	const char *second)
+{
+	const char *with;
+	size_t used;
+	size_t length;
+
+	/* Each byte of the pattern, or a place's string, while there is room (and one byte for the end). */
+	used = 0U;
+	while (*pattern != '\0' && used + 1U < size) {
+		/* A place: its string, cut to the room left. */
+		with = NULL;
+		if (pattern[0] == '{' && pattern[1] == '1' && pattern[2] == '}')
+			with = first;
+		if (pattern[0] == '{' && pattern[1] == '2' && pattern[2] == '}')
+			with = second;
+		if (with != NULL) {
+			length = strlen(with);
+			if (length > size - 1U - used)
+				length = size - 1U - used;
+			memcpy(out + used, with, length);
+			used += length;
+			pattern += 3;
+			continue;
+		}
+
+		/* A byte of the pattern. */
+		out[used++] = *pattern++;
+	}
+
+	/* The end. */
+	out[used] = '\0';
 }
 
 /* Shows the question for the task the rule watches, which has run so long. */
@@ -727,7 +980,7 @@ prompt_show(
 	fflush(stdout);
 }
 
-/* Takes the card away, says why in the line the tests read, and gives the clipboard card's answer. */
+/* Takes the card away, says why in the line the tests read, and gives an asking card's answer. */
 static void
 prompt_hide(
 	struct shell_prompt *prompt,
@@ -736,8 +989,10 @@ prompt_hide(
 {
 	void (*asked)(void *context, int error);
 	enum shell_prompt_kind kind;
+	const char *name;
 	void *context;
 	int error;
+	int asks;
 
 	/* The drawing thread draws the page alone again. */
 	if (!prompt->shown)
@@ -748,7 +1003,7 @@ prompt_hide(
 
 	/* Nor a press a button of it holds: the next card's button under the pointer is not clicked by its release. */
 	(void)kl_ui_pointer_cancel(prompt->ui);
-	shell_render_overlay(render, NULL, 0U, 0U);
+	shell_render_overlay(render, NULL, 0U, 0U, SHELL_OVERLAY_MIDDLE);
 
 	/* No card is of a kind any more. */
 	kind = prompt->kind;
@@ -761,9 +1016,34 @@ prompt_hide(
 		return;
 	}
 
-	/* The clipboard card's line, and its answer last: what the answer does may show another card. */
-	if (kind == SHELL_PROMPT_CLIPBOARD) {
-		printf("ZBROWSER ASK clipboard hidden reason=%s\n", reason);
+	/* The line of the question whether to quit. */
+	if (kind == SHELL_PROMPT_QUIT) {
+		printf("ZBROWSER QUIT hidden reason=%s\n", reason);
+		fflush(stdout);
+		return;
+	}
+
+	/* The bookmark card's line, and whether its bookmark is taken away. */
+	if (kind == SHELL_PROMPT_BOOKMARK) {
+		printf("ZBROWSER ASK bookmark hidden reason=%s\n", reason);
+		fflush(stdout);
+		asked = prompt->asked;
+		context = prompt->asked_context;
+		error = prompt->asked_error;
+		prompt->asked = NULL;
+		prompt->asked_context = NULL;
+		if (asked != NULL)
+			asked(context, error);
+		return;
+	}
+
+	/* An asking card's line, and its answer last: what the answer does may show another card. */
+	asks = prompt_asks(kind);
+	if (asks) {
+		name = "clipboard";
+		if (kind == SHELL_PROMPT_RESUBMIT)
+			name = "resubmit";
+		printf("ZBROWSER ASK %s hidden reason=%s\n", name, reason);
 		fflush(stdout);
 		asked = prompt->asked;
 		context = prompt->asked_context;
@@ -783,6 +1063,23 @@ prompt_hide(
 	fflush(stdout);
 }
 
+/* Whether the card has its main button alone: the About card's OK, and the OK of a bookmark that was not saved. */
+static int
+prompt_one_button(
+	const struct shell_prompt *prompt)
+{
+	/* The About card. */
+	if (prompt->kind == SHELL_PROMPT_ABOUT)
+		return 1;
+
+	/* A bookmark that could not be written has nothing to take away. */
+	if (prompt->kind == SHELL_PROMPT_BOOKMARK && prompt->bookmark_failed)
+		return 1;
+
+	/* Succeeded: it has two. */
+	return 0;
+}
+
 /* Carries out the button chosen: Wait asks again later, Stop script ends the task; either takes the card away. */
 static void
 prompt_answer(
@@ -795,6 +1092,7 @@ prompt_answer(
 	uint32_t task;
 	int busy;
 	int error;
+	int asks;
 
 	/* The About card's button only takes it away: no task and no rule are about it. */
 	if (prompt->kind == SHELL_PROMPT_ABOUT) {
@@ -802,8 +1100,17 @@ prompt_answer(
 		return;
 	}
 
-	/* Allow or Block: the answer goes with the card. */
-	if (prompt->kind == SHELL_PROMPT_CLIPBOARD) {
+	/* The question whether to quit: Quit says so, Keep Browsing only takes the card away. */
+	if (prompt->kind == SHELL_PROMPT_QUIT) {
+		if (choice == PROMPT_STOP && prompt->quit != NULL)
+			*prompt->quit = 1;
+		prompt_hide(prompt, render, "answered");
+		return;
+	}
+
+	/* An asking card's button, or the bookmark card's: the answer goes with the card. */
+	asks = prompt_asks(prompt->kind);
+	if (asks || prompt->kind == SHELL_PROMPT_BOOKMARK) {
 		if (choice == PROMPT_STOP) {
 			prompt->asked_error = EACCES;
 		} else {
@@ -838,6 +1145,7 @@ static void
 prompt_compose(
 	struct shell_prompt *prompt)
 {
+	enum prompt_text text;
 	char seconds[16];
 	const char *name;
 
@@ -846,16 +1154,52 @@ prompt_compose(
 	if (name[0] == '\0')
 		name = prompt_tr(PROMPT_TEXT_THIS_PAGE);
 
+	/* The words of the question whether to quit. */
+	if (prompt->kind == SHELL_PROMPT_QUIT) {
+		(void)snprintf(prompt->title, sizeof(prompt->title), "%s", prompt_tr(PROMPT_TEXT_QUIT_TITLE));
+		(void)snprintf(prompt->body, sizeof(prompt->body), "%s", prompt_tr(PROMPT_TEXT_QUIT_BODY));
+		(void)snprintf(prompt->wait_label, sizeof(prompt->wait_label), "%s", prompt_tr(PROMPT_TEXT_KEEP_BROWSING));
+		(void)snprintf(prompt->stop_label, sizeof(prompt->stop_label), "%s", prompt_tr(PROMPT_TEXT_QUIT));
+		return;
+	}
+
+	/* The resubmit card's words. */
+	if (prompt->kind == SHELL_PROMPT_RESUBMIT) {
+		(void)snprintf(prompt->title, sizeof(prompt->title), "%s", prompt_tr(PROMPT_TEXT_RESUBMIT_TITLE));
+		(void)snprintf(prompt->body, sizeof(prompt->body), "%s", prompt_tr(PROMPT_TEXT_RESUBMIT_BODY));
+		(void)snprintf(prompt->wait_label, sizeof(prompt->wait_label), "%s", prompt_tr(PROMPT_TEXT_SEND_AGAIN));
+		(void)snprintf(prompt->stop_label, sizeof(prompt->stop_label), "%s", prompt_tr(PROMPT_TEXT_CANCEL));
+		return;
+	}
+
+	/* The bookmark card's words: what happened, and the page's title unless it could not be saved. */
+	if (prompt->kind == SHELL_PROMPT_BOOKMARK) {
+		text = PROMPT_TEXT_BOOKMARK_ADDED;
+		if (prompt->bookmark_known)
+			text = PROMPT_TEXT_BOOKMARK_KNOWN;
+		if (prompt->bookmark_failed)
+			text = PROMPT_TEXT_BOOKMARK_FAILED;
+		(void)snprintf(prompt->title, sizeof(prompt->title), "%s", prompt_tr(text));
+		prompt->body[0] = '\0';
+		if (!prompt->bookmark_failed)
+			(void)snprintf(prompt->body, sizeof(prompt->body), "%s", prompt->bookmark_title);
+		(void)snprintf(prompt->wait_label, sizeof(prompt->wait_label), "%s", prompt_tr(PROMPT_TEXT_DONE));
+		if (prompt->bookmark_failed)
+			(void)snprintf(prompt->wait_label, sizeof(prompt->wait_label), "%s", "OK");
+		(void)snprintf(prompt->stop_label, sizeof(prompt->stop_label), "%s", prompt_tr(PROMPT_TEXT_REMOVE));
+		return;
+	}
+
 	/* The clipboard card's words, which name the host in the title. */
 	if (prompt->kind == SHELL_PROMPT_CLIPBOARD) {
-		prompt_fill(prompt->title, sizeof(prompt->title), prompt_tr(PROMPT_TEXT_CLIPBOARD_TITLE), name, "");
+		shell_text_fill(prompt->title, sizeof(prompt->title), prompt_tr(PROMPT_TEXT_CLIPBOARD_TITLE), name, "");
 		(void)snprintf(prompt->body, sizeof(prompt->body), "%s", prompt_tr(PROMPT_TEXT_CLIPBOARD_BODY));
 		(void)snprintf(prompt->wait_label, sizeof(prompt->wait_label), "%s", prompt_tr(PROMPT_TEXT_ALLOW));
 		(void)snprintf(prompt->stop_label, sizeof(prompt->stop_label), "%s", prompt_tr(PROMPT_TEXT_BLOCK));
 		return;
 	}
 	(void)snprintf(seconds, sizeof(seconds), "%u", (unsigned)prompt->seconds);
-	prompt_fill(prompt->body, sizeof(prompt->body), prompt_tr(PROMPT_TEXT_BODY), name, seconds);
+	shell_text_fill(prompt->body, sizeof(prompt->body), prompt_tr(PROMPT_TEXT_BODY), name, seconds);
 
 	/* The title and the buttons. */
 	(void)snprintf(prompt->title, sizeof(prompt->title), "%s", prompt_tr(PROMPT_TEXT_TITLE));
@@ -880,9 +1224,11 @@ prompt_layout(
 	int window_width;
 	int window_height;
 	int lines;
+	int most;
 	int width;
 	int side;
 	int spare;
+	int one;
 
 	/* The window's size in units. */
 	window_width = (int)(((uint64_t)prompt->window_width * KL_SCALE_BASE) / prompt->scale);
@@ -895,14 +1241,31 @@ prompt_layout(
 	if (width < PROMPT_WIDTH_MIN)
 		width = PROMPT_WIDTH_MIN;
 
-	/* The title is one line, cut where too long, but the clipboard card's, which names a host and takes the lines it needs. */
+	/*
+	 * The title is one line, cut where too long, but an asking card's and the bookmark card's, which take the lines they
+	 * need: the clipboard's names a host, and the resubmit's explanation is longer too.
+	 */
 	prompt->title_lines = 1;
+	most = PROMPT_LINES;
 	if (prompt->kind == SHELL_PROMPT_CLIPBOARD)
 		prompt_fit_title(prompt, width, PROMPT_TITLE_LINES);
+	if (prompt->kind == SHELL_PROMPT_RESUBMIT) {
+		most = PROMPT_RESUBMIT_LINES;
+		lines = prompt_title_fits(prompt, width, PROMPT_TITLE_LINES);
+		if (lines > 0)
+			prompt->title_lines = lines;
+	}
+
+	/* The bookmark card's title, which says what happened. */
+	if (prompt->kind == SHELL_PROMPT_BOOKMARK) {
+		lines = prompt_title_fits(prompt, width, PROMPT_TITLE_LINES);
+		if (lines > 0)
+			prompt->title_lines = lines;
+	}
 
 	/* How many lines the explanation takes at that width; the About card's lines under its title are one each. */
 	done = 0U;
-	for (lines = 0; prompt->kind != SHELL_PROMPT_ABOUT && prompt->body[done] != '\0' && lines < PROMPT_LINES; lines++) {
+	for (lines = 0; prompt->kind != SHELL_PROMPT_ABOUT && prompt->body[done] != '\0' && lines < most; lines++) {
 		length = kl_text_break(&prompt->text, prompt->body + done, PROMPT_BODY_PX, 0, width - 2 * PROMPT_PAD);
 		if (length == 0U)
 			break;
@@ -949,8 +1312,9 @@ prompt_layout(
 		spare = 0;
 	}
 
-	/* About has the first alone. */
-	if (prompt->kind != SHELL_PROMPT_ABOUT && spare < 2 * side)
+	/* About, and a bookmark that was not saved, have the first alone. */
+	one = prompt_one_button(prompt);
+	if (!one && spare < 2 * side)
 		side = spare / 2;
 
 	/* Their places. */
@@ -992,6 +1356,9 @@ prompt_fit_low(
 		} else if (prompt->pad != PROMPT_LOW_PAD) {
 			prompt->pad = PROMPT_LOW_PAD;
 			prompt->gap = PROMPT_LOW_GAP;
+		} else if (prompt->title_lines > 1 &&
+		    (prompt->kind == SHELL_PROMPT_RESUBMIT || prompt->kind == SHELL_PROMPT_BOOKMARK)) {
+			prompt->title_lines = 1;
 		} else if (prompt->title_lines > 1) {
 			prompt_fit_title(prompt, prompt->width, prompt->title_lines - 1);
 		} else {
@@ -1042,7 +1409,7 @@ prompt_fit_title(
 	/* The title with the name, or with a shorter end of it, until it takes no more lines than it may. */
 	for (offset = 0U; offset <= shortest;) {
 		offset = prompt_name_end(name, offset, end, sizeof(end));
-		prompt_fill(prompt->title, sizeof(prompt->title), prompt_tr(PROMPT_TEXT_CLIPBOARD_TITLE), end, "");
+		shell_text_fill(prompt->title, sizeof(prompt->title), prompt_tr(PROMPT_TEXT_CLIPBOARD_TITLE), end, "");
 		lines = prompt_title_fits(prompt, width, most);
 		if (lines > 0) {
 			prompt->title_lines = lines;
@@ -1142,6 +1509,7 @@ prompt_draw(
 	int line;
 	int top;
 	int error;
+	int one;
 
 	/* Memory for the card at its size in pixels. */
 	count = (size_t)prompt->pixel_width * (size_t)prompt->pixel_height;
@@ -1183,8 +1551,8 @@ prompt_draw(
 	/* The title, bold, on its line under the padding. */
 	kl_text_metrics(&prompt->text, PROMPT_TITLE_PX, &title);
 	kl_text_metrics(&prompt->text, PROMPT_BODY_PX, &body);
-	if (prompt->kind == SHELL_PROMPT_CLIPBOARD) {
-		/* The clipboard card's title, broken into its lines. */
+	if (prompt->kind == SHELL_PROMPT_CLIPBOARD || prompt->title_lines > 1) {
+		/* An asking card's title, broken into its lines. */
 		done = 0U;
 		for (line = 0; line < prompt->title_lines; line++) {
 			length = kl_text_break(&prompt->text, prompt->title + done, PROMPT_TITLE_PX, 1, prompt->width - 2 * PROMPT_PAD);
@@ -1226,7 +1594,8 @@ prompt_draw(
 	choice = PROMPT_NONE;
 	kl_ui_begin(prompt->ui, now_ms * 1000U);
 	clicked = 0;
-	if (prompt->kind != SHELL_PROMPT_ABOUT)
+	one = prompt_one_button(prompt);
+	if (!one)
 		clicked = kl_button(prompt->ui, &style, PROMPT_ID_STOP, &prompt->stop, prompt->stop_label, 0U);
 	if (clicked)
 		choice = PROMPT_STOP;
@@ -1237,7 +1606,8 @@ prompt_draw(
 	kl_canvas_release(&canvas);
 
 	/* The card, to the drawing thread. */
-	shell_render_overlay(render, prompt->pixels, (uint32_t)prompt->pixel_width, (uint32_t)prompt->pixel_height);
+	shell_render_overlay(render, prompt->pixels, (uint32_t)prompt->pixel_width, (uint32_t)prompt->pixel_height,
+	    SHELL_OVERLAY_MIDDLE);
 
 	/* Succeeded: what was clicked, if anything. */
 	return choice;
@@ -1416,46 +1786,6 @@ prompt_tr(
 	return translated;
 }
 
-/* Writes a pattern with its places {1} and {2} filled (as kl_tr_format, which a system without the translations lacks). */
-static void
-prompt_fill(
-	char *out,
-	size_t size,
-	const char *pattern,
-	const char *first,
-	const char *second)
-{
-	const char *with;
-	size_t used;
-	size_t length;
-
-	/* Each byte of the pattern, or a place's string, while there is room (and one byte for the end). */
-	used = 0U;
-	while (*pattern != '\0' && used + 1U < size) {
-		/* A place: its string, cut to the room left. */
-		with = NULL;
-		if (pattern[0] == '{' && pattern[1] == '1' && pattern[2] == '}')
-			with = first;
-		if (pattern[0] == '{' && pattern[1] == '2' && pattern[2] == '}')
-			with = second;
-		if (with != NULL) {
-			length = strlen(with);
-			if (length > size - 1U - used)
-				length = size - 1U - used;
-			memcpy(out + used, with, length);
-			used += length;
-			pattern += 3;
-			continue;
-		}
-
-		/* A byte of the pattern. */
-		out[used++] = *pattern++;
-	}
-
-	/* The end. */
-	out[used] = '\0';
-}
-
 /* Reports whether a place of the window is on the card. */
 static int
 prompt_inside(
@@ -1471,6 +1801,100 @@ prompt_inside(
 
 	/* Succeeded: on the card. */
 	return 1;
+}
+
+/* Reports whether a card of a kind asks the person something its asked callback is told: a guarded press, Enter nothing, Esc close. */
+static int
+prompt_asks(
+	enum shell_prompt_kind kind)
+{
+	/* The clipboard card and the resubmit card. */
+	if (kind == SHELL_PROMPT_CLIPBOARD || kind == SHELL_PROMPT_RESUBMIT)
+		return 1;
+
+	/* Succeeded: it asks nothing. */
+	return 0;
+}
+
+/*
+ * Shows an asking card of a kind, whose words are of the name and kind set
+ * now: asked is called exactly once with context as it goes.  Reports EPERM
+ * where it cannot ask (no font, another card's place, a card giving way).
+ */
+static int
+prompt_ask(
+	struct shell_prompt *prompt,
+	struct shell_render *render,
+	enum shell_prompt_kind kind,
+	void (*asked)(void *context, int error),
+	void *context,
+	uint64_t now_ms)
+{
+	/* A card that cannot be drawn asks nothing. */
+	if (prompt->ui == NULL)
+		return EPERM;
+
+	/* The question about a page comes first, and one card asks at a time. */
+	if (prompt->shown && prompt->kind != SHELL_PROMPT_ABOUT)
+		return EPERM;
+
+	/* A card that goes for something else is not followed by one its answer asks for. */
+	if (prompt->giving_way)
+		return EPERM;
+
+	/* The About card gives its place. */
+	prompt_hide(prompt, render, "replaced");
+
+	/* Who waits for the answer, which is that nobody answered until a button is chosen or the card is closed. */
+	prompt->kind = kind;
+	prompt->asked = asked;
+	prompt->asked_context = context;
+	prompt->asked_error = EPERM;
+
+	/* The card's words and its place. */
+	prompt_compose(prompt);
+	prompt_layout(prompt);
+
+	/* The card, drawn with nothing under the pointer yet, and shown. */
+	(void)kl_ui_pointer_leave(prompt->ui);
+	prompt->shown = 1;
+	(void)prompt_draw(prompt, render, now_ms);
+
+	/* Succeeded: the card shows. */
+	return 0;
+}
+
+/* Answers the view as the resubmit card goes: the form again only when Send again was chosen. */
+static void
+prompt_resubmit_asked(
+	void *context,
+	int error)
+{
+	struct shell_prompt *prompt;
+	struct browser_view *view;
+	uint64_t id;
+	int again;
+
+	/* The question the card was about, which it answers once. */
+	prompt = context;
+	view = prompt->resubmit_view;
+	id = prompt->resubmit_id;
+	prompt->resubmit_view = NULL;
+	prompt->resubmit_id = 0;
+
+	/* One the view took back. */
+	if (id == 0)
+		return;
+
+	/* The answer (a lack of memory sends nothing, which a person can try again). */
+	again = 0;
+	if (error == 0)
+		again = 1;
+	error = browser_view_resubmit_answer(view, id, again);
+	if (error != 0) {
+		printf("ZBROWSER ERROR resubmit-answer error=%d\n", error);
+		fflush(stdout);
+	}
 }
 
 /* Turns a length in units into pixels at the card's scale, up to the next pixel. */

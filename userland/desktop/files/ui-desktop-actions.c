@@ -7,7 +7,7 @@
 
 /*
  * What the desktop's context menus and keys do to its items (files
- * --desktop, ws094-p005, plan/ws094/design.md §4).
+ * --desktop).
  *
  * Most actions are the file manager's own (fm_ui_action: the ways to
  * open, the clipboard, Duplicate, the trash, New Folder, undo);
@@ -81,6 +81,27 @@ fm_desktop_action(
 
 	/* Succeeded: the chosen action has been dispatched. */
 	return;
+}
+
+/*
+ * Asks Settings to set an image as the wallpaper: it keeps a copy of its own
+ * and shows how it went on its Wallpaper page.
+ */
+void
+fm_desktop_set_wallpaper(
+	const char *path)
+{
+	char *arguments[5];
+	int error;
+
+	/* Settings, on the page, with the picture. */
+	arguments[0] = DESKTOP_SETTINGS;
+	arguments[1] = DESKTOP_WALLPAPER_PAGE;
+	arguments[2] = "set";
+	arguments[3] = (char *)path;
+	arguments[4] = NULL;
+	error = fm_apps_spawn(arguments);
+	fm_log("DESKTOP set-wallpaper path=%s error=%d", path, error);
 }
 
 /*

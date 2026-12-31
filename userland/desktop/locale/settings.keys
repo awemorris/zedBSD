@@ -1,4 +1,4 @@
-# Settings' texts that reach kl_tr through a variable (mk/tools/tr.py reads this with the source, WS158 p004).
+# Settings' texts that reach kl_tr through a variable (mk/tools/tr.py reads this with the source).
 # The pages' names and summaries (pages.c se_pages), drawn with kl_tr(page->name) and kl_tr(page->summary).
 msg	Settings
 msg	Change how {1} looks and works.
@@ -8,16 +8,18 @@ msg	Ethernet
 msg	Wired connections and their addresses.
 msg	Bluetooth
 msg	Pair and connect wireless devices.
-msg	VPN
-msg	Connect securely to other networks.
 msg	Network
 msg	Manage connections and internet settings.
+msg	Remote Desktop
+msg	Connect to this computer over RDP.
 msg	Appearance
 msg	The look of windows and the desktop.
 msg	Wallpaper
 msg	The picture behind your windows.
 msg	Notifications
 msg	Choose which applications may notify you.
+msg	Default Apps
+msg	Choose which app opens each kind of file.
 msg	Sound
 msg	Volume and the sound output.
 msg	Display
@@ -41,7 +43,6 @@ msg	Date & Time
 msg	The time zone of this computer.
 msg	Users
 msg	Accounts on this computer.
-msg	Cloud
 msg	The accounts you use for mail, calendars and files.
 msg	Online Accounts
 msg	Updates
@@ -50,6 +51,36 @@ msg	About
 msg	This computer and the version of {1}.
 # The search's header (search.c, a page of its own drawn by se_page_header).
 msg	Search Results
+# The names of the settings the search lists (search.c search_settings), drawn with kl_tr(result->setting).
+msg	Wi-Fi radio
+msg	Networks around
+msg	Network key
+msg	Disconnect
+msg	IP address
+msg	Netmask
+msg	MAC address
+msg	MTU
+msg	Bytes received and sent
+msg	Connection status
+msg	DNS servers
+msg	Network activity
+msg	Solid look
+msg	Window opacity
+msg	Desktop picture
+msg	Resolution
+msg	Scale
+msg	Disk usage
+msg	Natural scrolling
+msg	Touchpad speed
+msg	Touchpad acceleration
+msg	Touchpad scrolling
+msg	Key repeat rate
+msg	System version
+msg	Processor
+msg	Graphics
+msg	Screen
+msg	Computer name
+msg	Uptime
 # The input methods' choices on the Languages page (page-languages.c languages_choices).
 msg	Japanese
 msg	{1}'s input method: romaji to kana, converted a phrase at a time.
@@ -57,7 +88,7 @@ msg	SKK
 msg	Emacs's SKK: an upper-case letter starts a word, Space converts it.
 msg	None (English)
 msg	The keys type as they are; no input method.
-# The Welcome's steps' headers and the keys it lists (welcome.c, ws164-p002), drawn with kl_tr through se_page_header and se_row_value.
+# The Welcome's steps' headers and the keys it lists (welcome.c), drawn with kl_tr through se_page_header and se_row_value.
 msg	Choose the size of text
 msg	Pick the scale that is comfortable to read. It applies at once; Settings > Display changes it later.
 msg	Connect to a network
@@ -71,7 +102,7 @@ msg	How you type, and the language of the desktop's words.
 msg	Your time zone
 msg	The time for everyone on this computer.
 msg	Add your accounts
-msg	Use your mail, calendars and files here. You can also add accounts later, under Cloud in Settings.
+msg	Use your mail, calendars and files here. You can also add accounts later, under Online Accounts in Settings.
 msg	Keys to know
 msg	{1} is quick to use from the keyboard.
 msg	You are all set
@@ -82,7 +113,7 @@ msg	Switch between windows
 msg	Lock the screen
 msg	Move between desktops
 msg	Switch the input language
-# The accent colours' names (page-look.c look_accent_names, ws179-p001), drawn with kl_tr(look_accent_names[chosen]).
+# The accent colours' names (page-look.c look_accent_names), drawn with kl_tr(look_accent_names[chosen]).
 msg	Blue
 msg	Purple
 msg	Pink
@@ -91,7 +122,7 @@ msg	Orange
 msg	Yellow
 msg	Green
 msg	Graphite
-# The applications of the Notifications page (page-notifications.c notifications_apps, ws177-p026).
+# The applications of the Notifications page (page-notifications.c notifications_apps).
 msg	Mail
 msg	Calendar
 msg	Phone
@@ -111,6 +142,7 @@ msg	Chinese (Pinyin)
 msg	Simple Pinyin input method: type pinyin and choose a character.
 # Input pages (page-input.c).
 msg	Pointer speed
+msg	Scroll speed
 msg	Slow
 msg	Fast
 msg	Repeat rate
@@ -180,3 +212,192 @@ msg	Auckland
 msg	Cairo
 msg	Johannesburg
 msg	UTC
+# The reasons the accounts cannot sync, said on the Cloud page (libonline words.c, drawn with kl_tr(word->reason)).
+msg	This record was created by a newer version and cannot sync here.
+msg	Update the system to continue. Nothing was erased.
+msg	A folder cannot be created in this location.
+msg	Check Settings.
+msg	~/Cloud is a link or a file, not a folder, so the cloud files cannot be shown.
+msg	Rename it or move it to another folder.
+msg	The folder ~/Cloud cannot be created or changed, so the cloud files cannot be shown.
+msg	Check the permissions of the home folder and of ~/Cloud.
+msg	There are too many files, so only some are shown.
+# The reasons and next steps of a file that could not be synced (cloud-files.c keeps libonline's words; page-cloud-files.c draws them with kl_tr).
+msg	The service gave an unexpected reply.
+msg	Check the details and try again.
+msg	This name cannot be used at the service.
+msg	Rename it.
+msg	The folder path and name are too long.
+msg	Shorten the name or move it to a higher folder.
+msg	This is larger than the service allows.
+msg	Split it or move it to a local folder.
+msg	Changes cannot be saved in this location.
+msg	Move it to another folder.
+msg	The destination folder was deleted at the service.
+msg	The file on this computer cannot be read.
+msg	Check the original file.
+msg	This was also changed elsewhere.
+msg	Choose which version to keep.
+msg	An earlier change this depends on was discarded.
+msg	Try again or discard this change.
+msg	This change was made while the account was removed.
+msg	Choose whether to send or discard it.
+msg	It is not known whether it was sent.
+msg	Check the service. Sending again may send it twice.
+msg	The saved record is damaged.
+msg	Check the contents and save again.
+msg	The address was refused.
+msg	Check the address.
+msg	This occurrence cannot cross a neighboring one.
+msg	Choose another date or time.
+msg	This repeat rule cannot be used at the service.
+msg	Change how it repeats.
+msg	You are not invited to this event.
+msg	Check with the organizer.
+msg	The service will not share this file.
+msg	Check it at the service.
+msg	No progress for 5 minutes.
+msg	Sync will try again automatically. You can also start over.
+msg	Failed repeatedly.
+msg	This item is still in use.
+msg	Close the application using it to sync.
+msg	Another person has this open.
+msg	Sync will continue automatically once it is closed.
+msg	This computer is out of storage.
+msg	Free up some space on this computer.
+msg	The service is out of storage.
+msg	Free up some space.
+msg	You need to sign in again.
+msg	Sign in.
+msg	This cannot be used with this account.
+msg	Check with your administrator.
+msg	Offline.
+msg	Sync will continue when connected.
+msg	The service is having trouble.
+msg	Sync will try again automatically.
+msg	This item is still in use.
+msg	Sync is not running
+msg	This computer is out of storage.
+msg	This name is already used.
+msg	The request failed.
+msg	Files that could not be synced
+# The Sign-in page's summary (pages.c se_pages).
+msg	How you sign in to this computer and unlock it.
+# What a pairing, a removal or a connection came to (page-bluetooth.c).
+msg	The device is paired.
+msg	The phone is paired.
+msg	The device is removed.
+msg	The device is connected.
+msg	The device is disconnected.
+msg	Bluetooth is busy. Try again in a moment.
+msg	The device did not answer.
+msg	The pairing was refused.
+msg	Bluetooth is off or not available.
+msg	This account may not change Bluetooth.
+msg	The device did not take the pairing. Try again, and confirm on both.
+msg	The device did not answer in time.
+msg	Bluetooth cannot do that here yet.
+msg	That device is not known.
+msg	The device refused the connection.
+msg	This computer cannot connect to this kind of device.
+msg	The device did not answer. Check that it is on and nearby.
+msg	The device could not be connected.
+# The Default Apps page's rows (page-apps.c), drawn with kl_trc("file kind", title).
+ctx	file kind	Documents (PDF)
+ctx	file kind	Pictures
+ctx	file kind	Videos
+ctx	file kind	Music
+ctx	file kind	Web Pages
+ctx	file kind	Text
+# The built-in applications' names (open-with.c), drawn with kl_tr(way->name).
+msg	PDF Viewer
+msg	Image Viewer
+msg	Video Player
+msg	Music
+msg	Browser
+msg	Text Editor
+msg	Quick Look
+msg	Terminal (less)
+msg	Terminal (ed)
+# The Users page's administration (page-users-admin.c) and the users list (page-users.c).
+msg	User name
+msg	Full name
+msg	New password
+msg	New PIN
+msg	Your password
+msg	Lower-case letters and digits
+msg	The name shown
+msg	At least 8 characters
+msg	Four to six digits
+msg	To confirm the change
+msg	Only an administrator can change the users.
+msg	Your password is wrong.
+msg	That user no longer exists.
+msg	That user name is already taken.
+msg	Use a user name of lower-case letters, digits, - and _, starting with a letter; no : in the full name.
+msg	The new password is not accepted: use at least 8 characters.
+msg	The PIN is not accepted: use four to six digits.
+msg	The computer must keep at least one administrator.
+msg	You cannot do that to your own account here.
+msg	System accounts cannot be changed here.
+msg	That user is logged in or has programs running. Log them out first.
+msg	A home folder of that name is already there. It must be moved away first.
+msg	The request was not understood.
+msg	Done.
+msg	The change could not be made.
+msg	This desktop cannot change the users.
+msg	Administrator (can change the computer and its users)
+msg	Also delete the home folder and its files
+msg	Add User...
+msg	Reset Password...
+msg	Remove...
+msg	Make Administrator
+msg	Remove Administrator
+msg	Allow Wi-Fi Control
+msg	Stop Wi-Fi Control
+msg	Add a user
+msg	Set a new password for the chosen user
+msg	Remove the chosen user
+msg	Change whether the chosen user is an administrator
+msg	Change whether the chosen user may control Wi-Fi
+msg	Add User
+msg	Set Password
+msg	Remove User
+msg	Change
+# The password's and the sign-in methods' popups (page-users-password.c), the PIN's (page-users-pin.c) and a popup's steps (dialog.c).
+msg	Password
+msg	PIN
+msg	Security Key
+msg	Not set up: set a PIN on the Sign-in page.
+msg	No key registered: add one on the Sign-in page.
+msg	The password or a security key must stay on.
+# Remote Desktop, Storage, the look's pages and the network displays.
+msg	Tokyo Morning
+# The security keys' page and popups (page-users-keys.c): the refusals' lines, the waits and the ways to sign in.
+msg	The password is wrong.
+msg	The key's PIN is wrong.
+msg	Too many wrong attempts. Wait, then try again.
+msg	No security key was found. Plug it in, or hold it to the reader.
+msg	More than one key is there. Leave only the one key.
+msg	The key's PIN is locked: too many wrong PINs. Reset the key to use it again.
+msg	Too many wrong PINs for now. Unplug the key, plug it in again, and try again.
+msg	The key has no PIN yet. Set one first.
+msg	The key already has a PIN.
+msg	The key does not take that PIN.
+msg	The key came back too late for its reset. Try again, and touch it at once.
+msg	The key was not touched in time.
+msg	Cancelled.
+msg	Your account is locked: it cannot have a security key.
+msg	That key is no longer registered.
+msg	The security key did not answer.
+msg	Touch your security key, or hold it to the reader.
+msg	Unplug the key, then plug it back in (or take it away from the reader and hold it there again).
+msg	PIN and touch
+msg	Touch only (no PIN)
+msg	No PIN, and no touch to unlock
+# The PIN card's refusals (page-users-pin.c soft_refusals), drawn with kl_tr(soft_refusals[i].message).
+msg	The security chip did not answer. Nothing was changed.
+msg	Another system has locked the security chip, so the Secure PIN cannot be used.
+msg	This security chip cannot hold a Secure PIN.
+msg	The security chip takes no new PIN for now, after too many wrong tries. Leave the computer on and try again later.
+msg	Your account is locked: it cannot have a PIN.

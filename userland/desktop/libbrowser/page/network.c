@@ -778,6 +778,8 @@ page_document_set_referrer(
 		document->referrer = vm_string_from_utf8(page->heap, wb_buffer_string(&text), text.length);
 		if (document->referrer == NULL)
 			error = ENOMEM;
+		else
+			dom_node_barrier(&document->node, document->referrer);
 	}
 	net_url_release(&target);
 	wb_buffer_release(&text);
@@ -956,6 +958,17 @@ page_cookie_initiator(
 	memset(&send, 0, sizeof(send));
 	page_cookie_send(page, NULL, &send);
 	return send.cookie_initiator;
+}
+
+/* Ends the page's watch of the cookies, when it has one: nothing wakes it for a change after this. */
+void
+page_cookie_unwatch(
+	struct page *page)
+{
+	net_cookie_watch_remove(page->cookie_watch_jar, page->cookie_watch);
+	page->cookie_watch = NULL;
+	page->cookie_watch_jar = NULL;
+	page->cookie_watchers = 0U;
 }
 
 /* Tells whether a header line of the response names the page's origin, or any origin, in a Timing-Allow-Origin. */

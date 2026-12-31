@@ -18,7 +18,8 @@
  *   - the appender writes its first chunk, and then its second;
  *   - a reader of the cached file begins between the two chunks, which it can
  *     do without the file's I/O lock, and stays until everybody waits;
- *   - the other user, through an open file of its own, appends or truncates.
+ *   - the other user, through an open file of its own, appends, truncates or
+ *     reads.
  *
  * One thread runs at a time.  Whenever a thread has to wait, the other user
  * goes first if it can, then the appender, and the reader ends only when
@@ -30,27 +31,30 @@
  *   - alone: the append lands whole at the end when only the reader is there;
  *   - append-kept: every byte of both appends is in the file, each append's
  *     in order;
- *   - truncate-hole: a truncation to nothing leaves no hole before the
- *     second chunk;
- *   - limit: with the other append in between, the second chunk is judged by
- *     the file's new end: it is refused past the limit of the file's size,
+ *   - truncate-hole: a truncation to nothing leaves no hole in the file;
+ *   - limit: with other bytes at the end by then, the second chunk is judged
+ *     by the file's new end: it is refused past the limit of the file's size,
  *     and reported so, rather than written over the other bytes;
  *   - limit-cut: a second chunk that crosses the limit is cut there;
  *   - short: a second chunk of which the file takes a part ends the append
  *     after that part;
  *   - error: a second chunk the file refuses changes neither the file nor
- *     its end.
- *
- * In every scenario the appender's position ends after the last of its own
- * bytes, whatever its second chunk was answered.
- *
- * Two more scenarios ask for what the kernel does not promise yet, that
- * nobody comes between the two chunks at all.  They fail, and run only when
- * they are named:
- *
+ *     its end;
  *   - append-whole: nothing stands between the two chunks of the append;
  *   - truncate-whole: the truncation comes before the whole append, or
- *     after it.
+ *     after it;
+ *   - reader-waits: a read that begins while the appender waits for the
+ *     first reader begins after the second chunk, and reads all of the
+ *     append.
+ *
+ * In limit, short and error no other thread writes: the test itself puts
+ * other bytes at the end between the two chunks, to check that a later chunk
+ * is placed at the end the file has by then.  A write that waited for the
+ * device to take dirty data can meet such an end.
+ *
+ * In every scenario the appender's position ends after the last of its own
+ * bytes, whatever its second chunk was answered.  A truncation that comes
+ * after the append leaves that position where it was.
  *
  * Build and run it with tests/file-append-chunks-host-test.sh.
  */
@@ -70,6 +74,7 @@
 #include "kern/lock.h"
 #include "kern/mount.h"
 #include "kern/vm-object.h"
+#include "kern/vm-reclaim.h"
 #include "kern/waitq.h"
 #include "vm/object-internal.h"
 
@@ -133,6 +138,10 @@ static ssize_t first_result;
 static ssize_t second_result;
 static ssize_t other_result;
 
+/* The bytes the other user read, and the file's size when its read began. */
+static char read_bytes[FILE_BYTES];
+static off_t size_at_read;
+
 /* The limit of the file's size the appender runs under, and whether its second chunk hit it. */
 static uint64_t size_limit = UINT64_MAX;
 static int limit_hit;
@@ -141,14 +150,19 @@ static int limit_hit;
 static ssize_t second_answer = (ssize_t)CHUNK_BYTES;
 static int answer_second;
 
+/* Whether other bytes come to stand at the end between the two chunks. */
+static int bytes_between;
+
 /* What the appender's second chunk is to be answered. */
 static ssize_t second_expected = (ssize_t)CHUNK_BYTES;
 
 static void run_scenario(void (*action)(void));
 static void appender_main(void);
+static void append_between(void);
 static void other_main(void);
 static void other_append(void);
 static void other_truncate(void);
+static void other_read(void);
 static void set_limit(void);
 static void set_limit_cut(void);
 static void set_short(void);
@@ -171,33 +185,31 @@ static int check_limit(void);
 static int check_limit_cut(void);
 static int check_short(void);
 static int check_error(void);
+static int check_reader_waits(void);
 static void check_position(void);
 
-/*
- * The scenarios, by the names the command line takes, and whether the kernel
- * promises what each asks for.
- */
+/* The scenarios, by the names the command line takes. */
 static const struct {
 	const char *name;
 	void (*action)(void);
 	int (*check)(void);
 	void (*prepare)(void);
-	int promised;
 } scenarios[] = {
-	{ "alone", NULL, check_alone, NULL, 1 },
-	{ "append-kept", other_append, check_append_kept, NULL, 1 },
-	{ "truncate-hole", other_truncate, check_truncate_hole, NULL, 1 },
-	{ "limit", other_append, check_limit, set_limit, 1 },
-	{ "limit-cut", NULL, check_limit_cut, set_limit_cut, 1 },
-	{ "short", other_append, check_short, set_short, 1 },
-	{ "error", other_append, check_error, set_error, 1 },
-	{ "append-whole", other_append, check_append_whole, NULL, 0 },
-	{ "truncate-whole", other_truncate, check_truncate_whole, NULL, 0 }
+	{ "alone", NULL, check_alone, NULL },
+	{ "append-kept", other_append, check_append_kept, NULL },
+	{ "truncate-hole", other_truncate, check_truncate_hole, NULL },
+	{ "limit", NULL, check_limit, set_limit },
+	{ "limit-cut", NULL, check_limit_cut, set_limit_cut },
+	{ "short", NULL, check_short, set_short },
+	{ "error", NULL, check_error, set_error },
+	{ "append-whole", other_append, check_append_whole, NULL },
+	{ "truncate-whole", other_truncate, check_truncate_whole, NULL },
+	{ "reader-waits", other_read, check_reader_waits, NULL }
 };
 
 #define SCENARIOS	(sizeof(scenarios) / sizeof(scenarios[0]))
 
-/* Names the scenarios to run by default, or runs the one named. */
+/* Names the scenarios, or runs the one named. */
 int
 main(
 	int argc,
@@ -206,12 +218,10 @@ main(
 	size_t i;
 	int good;
 
-	/* Without a name, lists those the kernel promises. */
+	/* Without a name, lists them all. */
 	if (argc < 2) {
-		for (i = 0; i < SCENARIOS; i++) {
-			if (scenarios[i].promised)
-				printf("%s\n", scenarios[i].name);
-		}
+		for (i = 0; i < SCENARIOS; i++)
+			printf("%s\n", scenarios[i].name);
 		return 0;
 	}
 
@@ -304,6 +314,10 @@ appender_main(void)
 	file_io_set_growth_limit(&io, size_limit);
 	first_result = file_io_transfer(&io, first, sizeof(first));
 
+	/* Other bytes come to stand at the end, where the scenario asks for them. */
+	if (bytes_between)
+		append_between();
+
 	/* A reader begins here, and the other user is not held back either. */
 	reader_begin();
 	if (other_action != NULL)
@@ -316,6 +330,14 @@ appender_main(void)
 	(void)file_io_complete(&io, second_result);
 	waiters[THREAD_APPENDER].finished = 1;
 	schedule(1);
+}
+
+/* Puts another writer's bytes at the end of the file, without a call of the kernel's. */
+static void
+append_between(void)
+{
+	kern_memset(contents + inode.i_size, 'b', OTHER_BYTES);
+	inode.i_size += (off_t)OTHER_BYTES;
 }
 
 /* Does the other user's one call. */
@@ -350,6 +372,7 @@ set_limit(void)
 {
 	size_limit = OLD_BYTES + 2U * CHUNK_BYTES;
 	second_expected = -EFBIG;
+	bytes_between = 1;
 }
 
 /* Limits the size to 100 bytes into the second chunk. */
@@ -366,6 +389,7 @@ set_short(void)
 {
 	second_answer = 70;
 	second_expected = 70;
+	bytes_between = 1;
 }
 
 /* Lets the file refuse the second chunk. */
@@ -374,6 +398,21 @@ set_error(void)
 {
 	second_answer = -EIO;
 	second_expected = -EIO;
+	bytes_between = 1;
+}
+
+/* Reads the whole file through an open file of its own. */
+static void
+other_read(void)
+{
+	struct file_io io;
+	int error;
+
+	error = file_io_begin(&other_file, FILE_IO_READ, 0, 0, &io);
+	CHECK(error == 0);
+	size_at_read = inode.i_size;
+	other_result = file_io_transfer(&io, read_bytes, sizeof(read_bytes));
+	(void)file_io_complete(&io, other_result);
 }
 
 /* Begins a read of the cached file, which takes its lease on the contents. */
@@ -465,18 +504,30 @@ memory_write(
 	return (ssize_t)length;
 }
 
-/* The reader only holds the file; it asks for no bytes. */
+/*
+ * The file system: reads the other user's bytes.  The first reader only holds
+ * the file; it asks for none.
+ */
 static ssize_t
 memory_read(
 	struct file *file,
 	void *buffer,
 	size_t length)
 {
-	(void)file;
-	(void)buffer;
-	(void)length;
-	CHECK(!"the reader reads nothing");
-	return 0;
+	off_t offset;
+	size_t left;
+
+	CHECK(file == &other_file);
+	offset = file->f_offset;
+	CHECK(offset >= 0);
+	if (offset >= inode.i_size)
+		return 0;
+	left = (size_t)(inode.i_size - offset);
+	if (length > left)
+		length = left;
+	kern_memcpy(buffer, contents + offset, length);
+	file->f_offset = offset + (off_t)length;
+	return (ssize_t)length;
 }
 
 /* The file system: clears what a truncation cuts off, so that a hole reads as zeroes. */
@@ -593,6 +644,22 @@ check_truncate_whole(void)
 	    run_of(CHUNK_BYTES, '2') == CHUNK_BYTES;
 }
 
+/* The other user's read began after the whole append, and saw every byte of it. */
+static int
+check_reader_waits(void)
+{
+	size_t total;
+
+	total = OLD_BYTES + 2U * CHUNK_BYTES;
+	if (size_at_read != (off_t)total)
+		return 0;
+	if (other_result != (ssize_t)total)
+		return 0;
+	if (kern_memcmp(read_bytes, contents, total) != 0)
+		return 0;
+	return check_alone();
+}
+
 /* The append follows the old bytes. */
 static int
 check_alone(void)
@@ -644,7 +711,10 @@ check_error(void)
 	    run_of(OLD_BYTES + CHUNK_BYTES, 'b') == OTHER_BYTES;
 }
 
-/* The appender's position: after what it wrote last, or after its first chunk. */
+/*
+ * The appender's position: after what it wrote last, or after its first chunk.
+ * A truncation comes after the whole append, and does not move it.
+ */
 static void
 check_position(void)
 {
@@ -655,6 +725,10 @@ check_position(void)
 		return;
 	}
 	at = (size_t)appender_file.f_offset;
+	if (other_action == other_truncate) {
+		CHECK(at == OLD_BYTES + CHUNK_BYTES + (size_t)second_result);
+		return;
+	}
 	CHECK(at >= (size_t)second_result && at <= (size_t)inode.i_size);
 	CHECK(run_of(at - (size_t)second_result, '2') == (unsigned)second_result);
 }
@@ -861,6 +935,19 @@ vfs_clear_setid_on_writeback(
 {
 	(void)file_inode;
 	return 0;
+}
+
+/* No case here runs short of memory: a wait gives up at once. */
+int
+vm_reclaim_wait_retry(
+	uint64_t *started,
+	enum vm_stall_site site,
+	unsigned flags)
+{
+	(void)started;
+	(void)site;
+	(void)flags;
+	return ENOMEM;
 }
 
 /* The counters, the clock and the reports. */

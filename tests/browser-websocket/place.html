@@ -1,0 +1,13 @@
+<!DOCTYPE html><meta charset="utf-8"><script src="lib.js"></script><script>
+steps([
+  n => { document.cookie = 'j=1'; document.cookie = 'st=1; SameSite=Strict'; var s = new WebSocket(W + 'headers?c=ck=5', ['a', 'b']); s.onmessage = null; n(); },
+  n => { var s = new WebSocket(W + 'headers?p=a&c=ck%3D5', ['a', 'b']); s.onmessage = e => { e.data.split('\n').filter(l => !/^(user-agent|accept-|sec-websocket-ext)/i.test(l)).forEach(l => out('h', l.replace(/(Key: ).*/, '$124'))); s.close(); setTimeout(() => { var r = new WebSocket(W + 'headers'); r.onmessage = e => { out('cookie sent', e.data.split('\n').filter(l => /^cookie/i.test(l))); r.close(); n(); }; }, 100); }; },
+  n => { var s = new WebSocket('ws://localhost:' + location.port + '/ws/headers'); s.onmessage = e => { out('cross', e.data.split('\n').filter(l => /^(host|origin|cookie)/i.test(l)).join(' ').split(':' + location.port).join(':PORT')); s.close(); n(); }; },
+  n => { var f = document.createElement('iframe'); f.srcdoc = '<script src="lib.js"><\/script><script>var s=new WebSocket("' + W + 'headers");s.onmessage=e=>{out("srcdoc",e.data.split("\\n").filter(l=>/^origin/i.test(l))+" "+s.url);s.onclose=()=>parent.postMessage(1,"*");s.close()}<\/script>'; onmessage = () => n(); document.body.appendChild(f); },
+  n => { var f = document.createElement('iframe'); f.sandbox = 'allow-scripts'; f.srcdoc = '<script src="lib.js"><\/script><script>var s=new WebSocket("' + W + 'headers");s.onmessage=e=>{out("sandbox",e.data.split("\\n").filter(l=>/^(origin|cookie)/i.test(l)));s.onclose=()=>parent.postMessage(1,"*");s.close()}<\/script>'; onmessage = () => n(); document.body.appendChild(f); },
+  n => { var f = document.createElement('iframe'); f.src = 'csp.html'; onmessage = () => n(); document.body.appendChild(f); },
+  n => { var f = document.createElement('iframe'); f.srcdoc = '<script>var s=new WebSocket("' + W + 'mute?k=gone");s.onopen=()=>parent.postMessage(1,"*")<\/script>'; onmessage = () => { f.remove(); setTimeout(() => { var l = new WebSocket(W + 'log?of=gone'); l.onmessage = e => { out('frame gone', e.data); l.close(); n(); }; }, 300); }; document.body.appendChild(f); },
+  n => { var f = document.createElement('iframe'); document.body.appendChild(f); var C = f.contentWindow.WebSocket; f.remove(); t('detached', () => new C(W + 'echo').readyState); n(); },
+  n => { var k = new Worker('worker.js'); k.onmessage = e => { if (e.data === 'end') { n(); } else out('worker', e.data.split(location.host).join('HOST')); }; k.onerror = e => { out('worker error', e.message); n(); }; }
+]);
+</script>

@@ -7,9 +7,9 @@
 
 /*
  * What files draws over its window: the question asked before
- * an action that cannot be undone (spec §23: delete for good, empty the
- * trash) or before a removable medium is mounted (ws132-p009), and the list of running operations opened from the titlebar's
- * progress ring (spec §33).
+ * an action that cannot be undone (delete for good, empty the
+ * trash) or before a removable medium is mounted, and the list of running operations opened from the titlebar's
+ * progress ring.
  */
 
 #include "files.h"
@@ -23,7 +23,7 @@
 #define OVERLAY_BUTTON_WIDTH	104
 #define OVERLAY_BUTTON_HEIGHT	32
 
-/* The question about a taken name's card, wider for a folder's four answers (ws035-p115), and the "apply to all" box. */
+/* The question about a taken name's card, wider for a folder's four answers, and the "apply to all" box. */
 #define OVERLAY_COLLISION_WIDTH		460
 #define OVERLAY_MERGE_WIDTH		520
 #define OVERLAY_COLLISION_HEIGHT	200
@@ -36,12 +36,13 @@
 #define OVERLAY_TASKS_WIDTH	320
 #define OVERLAY_TASK_ROW	58
 
-static void overlay_button(struct fm_app *app, struct kl_canvas *canvas, int x, int y, const char *label, int index, int primary);
+static int overlay_button(struct fm_app *app, struct kl_canvas *canvas, int right, int y, const char *label, int index, int primary);
 static void overlay_card(struct fm_app *app, struct kl_canvas *canvas, int x, int y, int width, int height);
 static void overlay_collision(struct fm_app *app, struct kl_canvas *canvas);
 static void overlay_mount(struct fm_app *app, struct kl_canvas *canvas);
 static void overlay_check(struct fm_app *app, struct kl_canvas *canvas, int x, int y, const char *label, int checked);
 static void overlay_task_text(const struct fm_task *task, char *text, size_t size);
+static void overlay_extract_row(struct fm_app *app, struct kl_canvas *canvas, int left, int row);
 
 /*
  * Draws what is over the window now: the question, when one is asked.
@@ -52,11 +53,12 @@ fm_overlay_draw(
 	struct kl_canvas *canvas)
 {
 	struct kl_rect whole;
-	char title[128];
-	char detail[256];
+	char title[512];
+	char detail[512];
 	char items[32];
 	const char *action;
 	const char *name;
+	int right;
 	int x;
 	int y;
 
@@ -87,25 +89,25 @@ fm_overlay_draw(
 	/* The question's words: what is deleted, and that it cannot be undone (or that the files stay, for Recents). */
 	fm_dir_items_text((long)app->dialog_count, items, sizeof(items));
 	if (app->dialog == FM_DIALOG_CLEAR_RECENTS) {
-		snprintf(title, sizeof(title), "Clear Recents?");
-		snprintf(detail, sizeof(detail), "The %s leave the recent list; the files stay.", items);
+		snprintf(title, sizeof(title), "%s", kl_tr("Clear Recents?"));
+		(void)kl_tr_format(detail, sizeof(detail), kl_tr("The {1} leave the recent list; the files stay."), items, (const char *)NULL);
 	} else if (app->dialog == FM_DIALOG_EMPTY_TRASH) {
-		snprintf(title, sizeof(title), "Empty the Trash?");
-		snprintf(detail, sizeof(detail), "The %s in the Trash will be deleted for good.", items);
+		snprintf(title, sizeof(title), "%s", kl_tr("Empty the Trash?"));
+		(void)kl_tr_format(detail, sizeof(detail), kl_tr("The {1} in the Trash will be deleted for good."), items, (const char *)NULL);
 	} else if (app->dialog_count == 1U) {
 		name = strrchr(app->dialog_paths[0], '/');
 		if (name == NULL)
 			name = app->dialog_paths[0];
 		else
 			name++;
-		snprintf(title, sizeof(title), "Delete \"%s\" for good?", name);
-		snprintf(detail, sizeof(detail), "It will not go to the Trash and can't be brought back.");
+		(void)kl_tr_format(title, sizeof(title), kl_tr("Delete \"{1}\" for good?"), name, (const char *)NULL);
+		snprintf(detail, sizeof(detail), "%s", kl_tr("It will not go to the Trash and can't be brought back."));
 	} else {
-		snprintf(title, sizeof(title), "Delete %s for good?", items);
-		snprintf(detail, sizeof(detail), "They will not go to the Trash and can't be brought back.");
+		(void)kl_tr_format(title, sizeof(title), kl_tr("Delete {1} for good?"), items, (const char *)NULL);
+		snprintf(detail, sizeof(detail), "%s", kl_tr("They will not go to the Trash and can't be brought back."));
 	}
 
-	/* The card in the middle of the window: libkeiland's white panel (ws090-p023). */
+	/* The card in the middle of the window: libkeiland's white panel. */
 	x = (app->width - OVERLAY_DIALOG_WIDTH) / 2;
 	y = (app->height - OVERLAY_DIALOG_HEIGHT) / 2;
 	overlay_card(app, canvas, x, y, OVERLAY_DIALOG_WIDTH, OVERLAY_DIALOG_HEIGHT);
@@ -115,13 +117,13 @@ fm_overlay_draw(
 	(void)kl_text_draw_fit(app->text, canvas, x + 24, y + 70, detail, 13U, 0, OVERLAY_DIALOG_WIDTH - 48, FM_COLOR_TEXT_SECONDARY);
 
 	/* Cancel, and the action in red. */
-	action = "Delete";
+	action = kl_tr("Delete");
 	if (app->dialog == FM_DIALOG_EMPTY_TRASH)
-		action = "Empty";
+		action = kl_tr("Empty");
 	if (app->dialog == FM_DIALOG_CLEAR_RECENTS)
-		action = "Clear";
-	overlay_button(app, canvas, x + OVERLAY_DIALOG_WIDTH - 24 - 2 * OVERLAY_BUTTON_WIDTH - 10, y + OVERLAY_DIALOG_HEIGHT - 24 - OVERLAY_BUTTON_HEIGHT, "Cancel", FM_BUTTON_CANCEL, 0);
-	overlay_button(app, canvas, x + OVERLAY_DIALOG_WIDTH - 24 - OVERLAY_BUTTON_WIDTH, y + OVERLAY_DIALOG_HEIGHT - 24 - OVERLAY_BUTTON_HEIGHT, action, FM_BUTTON_CONFIRM, 1);
+		action = kl_tr("Clear");
+	right = overlay_button(app, canvas, x + OVERLAY_DIALOG_WIDTH - 24, y + OVERLAY_DIALOG_HEIGHT - 24 - OVERLAY_BUTTON_HEIGHT, action, FM_BUTTON_CONFIRM, 1);
+	(void)overlay_button(app, canvas, right - 10, y + OVERLAY_DIALOG_HEIGHT - 24 - OVERLAY_BUTTON_HEIGHT, "Cancel", FM_BUTTON_CANCEL, 0);
 }
 
 /*
@@ -137,16 +139,21 @@ fm_tasks_draw(
 	int y)
 {
 	const struct fm_task *task;
+	struct fm_task_progress progress;
 	struct kl_rect cancel;
-	char text[160];
+	char text[512];
 	float fraction;
+	int extracting;
 	int height;
 	int left;
 	int row;
 	int index;
 
-	/* The card, as tall as the tasks. */
+	/* The card, as tall as the tasks and the archive being extracted. */
 	height = 16 + app->task_count * OVERLAY_TASK_ROW;
+	extracting = fm_extract_text(app, text, sizeof(text));
+	if (extracting != 0)
+		height += OVERLAY_TASK_ROW;
 	left = x - OVERLAY_TASKS_WIDTH;
 	overlay_card(app, canvas, left, y, OVERLAY_TASKS_WIDTH, height);
 
@@ -158,9 +165,10 @@ fm_tasks_draw(
 		(void)kl_text_draw_fit(app->text, canvas, left + 16, row + 22, text, 13U, 0, OVERLAY_TASKS_WIDTH - 64, FM_COLOR_TEXT);
 
 		/* The bar: the bytes and the items done over all of them. */
+		fm_task_told(task, &progress);
 		fraction = 0.0f;
-		if (task->bytes_total + task->files_total != 0U)
-			fraction = (float)(task->bytes_done + task->files_done * 4096U) / (float)(task->bytes_total + task->files_total * 4096U);
+		if (progress.bytes_total + progress.files_total != 0U)
+			fraction = (float)(progress.bytes_done + progress.files_done * 4096U) / (float)(progress.bytes_total + progress.files_total * 4096U);
 		if (fraction > 1.0f)
 			fraction = 1.0f;
 		kl_canvas_round(canvas, (float)left + 16.0f, (float)row + 34.0f, OVERLAY_TASKS_WIDTH - 64.0f, 6.0f, 3.0f, FM_COLOR_RAIL);
@@ -174,6 +182,49 @@ fm_tasks_draw(
 		fm_icon_button(app, canvas, FM_WIDGET_ICON, FM_BUTTON_TASK_CANCEL + index, &cancel, KL_ICON_CLOSE, 16, KL_BUTTON_ROUND | KL_BUTTON_QUIET);
 		fm_ui_hit(app, &cancel, FM_HIT_BUTTON, FM_BUTTON_TASK_CANCEL + index);
 	}
+
+	/* The archive being extracted, last. */
+	if (extracting != 0)
+		overlay_extract_row(app, canvas, left, y + 8 + app->task_count * OVERLAY_TASK_ROW);
+}
+
+/*
+ * Draws the row of the archive being extracted: what it is, how many items
+ * the program has named (there is no total to draw a bar of) and a cancel
+ * button.
+ */
+static void
+overlay_extract_row(
+	struct fm_app *app,
+	struct kl_canvas *canvas,
+	int left,
+	int row)
+{
+	struct kl_rect cancel;
+	char number[32];
+	char count[64];
+	char text[512];
+	size_t length;
+	int width;
+
+	/* What is being extracted. */
+	(void)fm_extract_text(app, text, sizeof(text));
+	(void)kl_text_draw_fit(app->text, canvas, left + 16, row + 22, text, 13U, 0, OVERLAY_TASKS_WIDTH - 64, FM_COLOR_TEXT);
+
+	/* The items so far, at the right of the line below. */
+	snprintf(number, sizeof(number), "%lu", app->extract.lines);
+	(void)kl_tr_format(count, sizeof(count), kl_trn("{1} item", "{1} items", app->extract.lines), number, (const char *)NULL);
+	length = strlen(count);
+	width = kl_text_width(app->text, count, length, 12U, 0);
+	(void)kl_text_draw(app->text, canvas, left + OVERLAY_TASKS_WIDTH - 16 - width, row + 44, count, length, 12U, 0, FM_COLOR_TEXT_SECONDARY);
+
+	/* The cancel button at the row's right. */
+	cancel.x = left + OVERLAY_TASKS_WIDTH - 40;
+	cancel.y = row + 12;
+	cancel.width = 26;
+	cancel.height = 26;
+	fm_icon_button(app, canvas, FM_WIDGET_ICON, FM_BUTTON_EXTRACT_CANCEL, &cancel, KL_ICON_CLOSE, 16, KL_BUTTON_ROUND | KL_BUTTON_QUIET);
+	fm_ui_hit(app, &cancel, FM_HIT_BUTTON, FM_BUTTON_EXTRACT_CANCEL);
 }
 
 /*
@@ -189,12 +240,17 @@ fm_task_text(
 	overlay_task_text(task, text, size);
 }
 
-/* Draws a button of the question: a light one, or the primary one in red. */
-static void
+/*
+ * Draws a button of the question ending at a right edge: a light one, or
+ * the primary one in red (1) or the default (2), with its label in the
+ * display language, of the dialog's button width or wider when the label
+ * needs it.  Returns its left edge.
+ */
+static int
 overlay_button(
 	struct fm_app *app,
 	struct kl_canvas *canvas,
-	int x,
+	int right,
 	int y,
 	const char *label,
 	int index,
@@ -203,25 +259,32 @@ overlay_button(
 	struct kl_rect rect;
 	unsigned flags;
 
-	/* libkeiland's button (1: danger, the action that loses something; 2: primary, the default), ws090-p023. */
-	rect.x = x;
+	/* The width the label needs, at least the dialog's. */
+	label = kl_tr(label);
+	rect.width = fm_button_width(app, label);
+	if (rect.width < OVERLAY_BUTTON_WIDTH)
+		rect.width = OVERLAY_BUTTON_WIDTH;
+	rect.x = right - rect.width;
 	rect.y = y;
-	rect.width = OVERLAY_BUTTON_WIDTH;
 	rect.height = OVERLAY_BUTTON_HEIGHT;
+
+	/* libkeiland's button (1: danger, the action that loses something; 2: primary, the default). */
 	flags = 0U;
 	if (primary == 1)
 		flags = KL_BUTTON_DANGER;
 	else if (primary == 2)
 		flags = KL_BUTTON_PRIMARY;
 	fm_button(app, canvas, &rect, label, index, flags);
+
+	/* Reports where it starts. */
+	return rect.x;
 }
 
 /*
- * Draws the question about a taken name (F-041): which name, where, and
+ * Draws the question about a taken name: which name, where, and
  * the answers Skip, Keep Both (the default, Enter) and Replace (red), with
  * "apply to all" when more names of the operation are taken.  When a
- * folder meets a folder, Merge is offered too and is the default
- * (ws035-p115, F-050).
+ * folder meets a folder, Merge is offered too and is the default.
  */
 static void
 overlay_collision(
@@ -231,11 +294,11 @@ overlay_collision(
 	const struct fm_task *task;
 	const char *name;
 	const char *folder;
-	const char *verb;
 	char title[FM_PATH_MAX + 32];
 	char where[FM_PATH_MAX + 64];
-	char question[128];
-	char all[64];
+	char question[512];
+	char all[512];
+	char number[24];
 	size_t left;
 	int merge;
 	int doubled;
@@ -262,29 +325,30 @@ overlay_collision(
 	else
 		folder++;
 
-	/* The words: the name, the folder, and what the operation does; two folders can be merged. */
-	verb = "copying";
-	if (task->kind == FM_TASK_MOVE)
-		verb = "moving";
-	merge = fm_task_can_merge(task, app->collision_index);
-	doubled = fm_task_doubled(task, app->collision_index);
-	if (doubled != 0) {
-		snprintf(title, sizeof(title), "Two items named \"%s\"", name);
-		snprintf(where, sizeof(where), "Another item you're %s goes into \"%s\" under this name.", verb, folder);
-		snprintf(question, sizeof(question), "Keep both, or skip this one?");
+	/* The words: permanent delete confirmation, or normal collision question (as the look found them; drawing asks no file system). */
+	merge = app->collision_merge;
+	doubled = app->collision_doubled;
+	if (app->collision_forever != 0) {
+		(void)kl_tr_format(title, sizeof(title), kl_tr("\"{1}\" can't be moved to the Trash"), name, (const char *)NULL);
+		snprintf(where, sizeof(where), "%s", kl_tr("The disk it is on has no Trash. Replacing it deletes it now."));
+		snprintf(question, sizeof(question), "%s", kl_tr("This can't be undone."));
+	} else if (doubled != 0) {
+		(void)kl_tr_format(title, sizeof(title), kl_tr("Two items named \"{1}\""), name, (const char *)NULL);
+		(void)kl_tr_format(where, sizeof(where), kl_tr("Another item goes into \"{1}\" under this name."), folder, (const char *)NULL);
+		snprintf(question, sizeof(question), "%s", kl_tr("Keep both, or skip this one?"));
 	} else if (merge != 0) {
-		snprintf(title, sizeof(title), "A folder named \"%s\" already exists", name);
-		snprintf(where, sizeof(where), "There is already a folder with this name in \"%s\".", folder);
-		snprintf(question, sizeof(question), "Merge the folders, or replace it with the one you're %s?", verb);
+		(void)kl_tr_format(title, sizeof(title), kl_tr("A folder named \"{1}\" already exists"), name, (const char *)NULL);
+		(void)kl_tr_format(where, sizeof(where), kl_tr("There is already a folder with this name in \"{1}\"."), folder, (const char *)NULL);
+		snprintf(question, sizeof(question), "%s", kl_tr("Merge the folders, or replace it with the new one?"));
 	} else {
-		snprintf(title, sizeof(title), "\"%s\" already exists", name);
-		snprintf(where, sizeof(where), "An item with this name is already in \"%s\".", folder);
-		snprintf(question, sizeof(question), "Replace it with the one you're %s, or keep both?", verb);
+		(void)kl_tr_format(title, sizeof(title), kl_tr("\"{1}\" already exists"), name, (const char *)NULL);
+		(void)kl_tr_format(where, sizeof(where), kl_tr("An item with this name is already in \"{1}\"."), folder, (const char *)NULL);
+		snprintf(question, sizeof(question), "%s", kl_tr("Replace it with the new one, or keep both?"));
 	}
 
-	/* The card in the middle of the window, wider when there are four answers. */
+	/* The card in the middle of the window, wider for four answers or permanent delete wording. */
 	width = OVERLAY_COLLISION_WIDTH;
-	if (merge != 0)
+	if (merge != 0 || app->collision_forever != 0)
 		width = OVERLAY_MERGE_WIDTH;
 	x = (app->width - width) / 2;
 	y = (app->height - OVERLAY_COLLISION_HEIGHT) / 2;
@@ -298,37 +362,41 @@ overlay_collision(
 	/* "Apply to all" when more names than this one are taken. */
 	left = fm_action_collision_left(app);
 	if (left > 1U) {
-		snprintf(all, sizeof(all), "Apply to all %lu conflicts", (unsigned long)left);
+		snprintf(number, sizeof(number), "%lu", (unsigned long)left);
+		(void)kl_tr_format(all, sizeof(all), kl_tr("Apply to all {1} conflicts"), number, (const char *)NULL);
 		overlay_check(app, canvas, x + 24, y + 110, all, app->collision_all);
 	}
 
 	/*
-	 * From the right: for two folders Merge (the default), Replace (red),
-	 * Keep Both and Skip; for two items of the operation Keep Both (the
-	 * default) and Skip; otherwise Replace, Keep Both (the default) and
-	 * Skip.
+	 * From the right: on the permanent-delete confirmation screen Delete and
+	 * Replace (red), Keep Both (the default) and Skip; otherwise for two
+	 * folders Merge (the default), Replace (red), Keep Both and Skip; for
+	 * two items of the operation Keep Both (the default) and Skip;
+	 * otherwise Replace, Keep Both (the default) and Skip.
 	 */
 	buttons_y = y + OVERLAY_COLLISION_HEIGHT - 24 - OVERLAY_BUTTON_HEIGHT;
 	right = x + width - 24;
+	if (app->collision_forever != 0) {
+		right = overlay_button(app, canvas, right, buttons_y, "Delete and Replace", FM_BUTTON_REPLACE, 1) - 10;
+		right = overlay_button(app, canvas, right, buttons_y, "Keep Both", FM_BUTTON_KEEP_BOTH, 2) - 10;
+		(void)overlay_button(app, canvas, right, buttons_y, "Skip", FM_BUTTON_SKIP, 0);
+		return;
+	}
+
 	if (merge != 0) {
-		overlay_button(app, canvas, right - OVERLAY_BUTTON_WIDTH, buttons_y, "Merge", FM_BUTTON_MERGE, 2);
-		right -= OVERLAY_BUTTON_WIDTH + 10;
-		overlay_button(app, canvas, right - OVERLAY_BUTTON_WIDTH, buttons_y, "Replace", FM_BUTTON_REPLACE, 1);
-		right -= OVERLAY_BUTTON_WIDTH + 10;
-		overlay_button(app, canvas, right - OVERLAY_BUTTON_WIDTH, buttons_y, "Keep Both", FM_BUTTON_KEEP_BOTH, 0);
+		right = overlay_button(app, canvas, right, buttons_y, "Merge", FM_BUTTON_MERGE, 2) - 10;
+		right = overlay_button(app, canvas, right, buttons_y, "Replace", FM_BUTTON_REPLACE, 1) - 10;
+		right = overlay_button(app, canvas, right, buttons_y, "Keep Both", FM_BUTTON_KEEP_BOTH, 0) - 10;
 	} else {
-		if (doubled == 0) {
-			overlay_button(app, canvas, right - OVERLAY_BUTTON_WIDTH, buttons_y, "Replace", FM_BUTTON_REPLACE, 1);
-			right -= OVERLAY_BUTTON_WIDTH + 10;
-		}
+		if (doubled == 0)
+			right = overlay_button(app, canvas, right, buttons_y, "Replace", FM_BUTTON_REPLACE, 1) - 10;
 
 		/* Keep Both, the default. */
-		overlay_button(app, canvas, right - OVERLAY_BUTTON_WIDTH, buttons_y, "Keep Both", FM_BUTTON_KEEP_BOTH, 2);
+		right = overlay_button(app, canvas, right, buttons_y, "Keep Both", FM_BUTTON_KEEP_BOTH, 2) - 10;
 	}
 
 	/* Skip, leftmost of the answers. */
-	right -= OVERLAY_BUTTON_WIDTH + 10;
-	overlay_button(app, canvas, right - OVERLAY_BUTTON_WIDTH, buttons_y, "Skip", FM_BUTTON_SKIP, 0);
+	(void)overlay_button(app, canvas, right, buttons_y, "Skip", FM_BUTTON_SKIP, 0);
 }
 
 /* Draws a check box with its label at (x, y), clickable as FM_BUTTON_APPLY_ALL. */
@@ -379,12 +447,22 @@ overlay_task_text(
 	char *text,
 	size_t size)
 {
+	struct fm_task_progress progress;
 	const char *verb;
 	char done[32];
 	char total[32];
 
+	/* How far it is; a task at work tells only that much. */
+	fm_task_told(task, &progress);
+
+	/* While fetching away cloud files, say so instead of copying bytes. */
+	if (progress.cloud_fetching != 0 || (progress.kind == FM_TASK_TRASH && progress.has_away != 0 && progress.state == FM_TASK_PLANNING)) {
+		snprintf(text, size, "%s", kl_tr("Fetching from the cloud..."));
+		return;
+	}
+
 	/* The verb of each kind, as the status says it. */
-	switch (task->kind) {
+	switch (progress.kind) {
 	case FM_TASK_COPY:
 		verb = "Copying";
 		break;
@@ -409,22 +487,23 @@ overlay_task_text(
 	}
 
 	/* While planning, only the verb; then how many items are done of how many. */
-	if (task->state == FM_TASK_PLANNING) {
-		snprintf(text, size, "%s...", verb);
+	if (progress.state == FM_TASK_PLANNING) {
+		snprintf(text, size, "%s...", kl_tr(verb));
 		return;
 	}
 
 	/* A large copy counts its bytes. */
-	if (task->bytes_total >= OVERLAY_BYTES_SHOWN) {
-		fm_dir_size_text(task->bytes_done, done, sizeof(done));
-		fm_dir_size_text(task->bytes_total, total, sizeof(total));
-		snprintf(text, size, "%s %s of %s", verb, done, total);
+	if (progress.bytes_total >= OVERLAY_BYTES_SHOWN) {
+		fm_dir_size_text(progress.bytes_done, done, sizeof(done));
+		fm_dir_size_text(progress.bytes_total, total, sizeof(total));
+		(void)kl_tr_format(text, size, kl_tr("{1} {2} of {3}"), kl_tr(verb), done, total, (const char *)NULL);
 		return;
 	}
 
 	/* Otherwise its items. */
-	fm_dir_items_text((long)task->files_total, total, sizeof(total));
-	snprintf(text, size, "%s %llu of %s", verb, (unsigned long long)task->files_done, total);
+	fm_dir_items_text((long)progress.files_total, total, sizeof(total));
+	snprintf(done, sizeof(done), "%llu", (unsigned long long)progress.files_done);
+	(void)kl_tr_format(text, size, kl_tr("{1} {2} of {3}"), kl_tr(verb), done, total, (const char *)NULL);
 }
 
 /*
@@ -437,11 +516,12 @@ overlay_mount(
 	struct kl_canvas *canvas)
 {
 	const struct fm_device *device;
-	char title[128];
-	char detail[192];
+	char title[512];
+	char detail[512];
 	char size[32];
 	const char *system;
 	int same;
+	int right;
 	int x;
 	int y;
 
@@ -450,7 +530,7 @@ overlay_mount(
 	title[0] = '\0';
 	detail[0] = '\0';
 	if (device != NULL) {
-		snprintf(title, sizeof(title), "Mount \"%s\"?", device->name);
+		(void)kl_tr_format(title, sizeof(title), kl_tr("Mount \"{1}\"?"), device->name, (const char *)NULL);
 
 		/* Its size and file system, as far as the desktop told them. */
 		size[0] = '\0';
@@ -464,11 +544,11 @@ overlay_mount(
 		if (same == 0)
 			system = "UFS";
 		if (size[0] != '\0' && system[0] != '\0') {
-			snprintf(detail, sizeof(detail), "%s, %s. Programs on it can't be run.", size, system);
+			snprintf(detail, sizeof(detail), "%s, %s. %s", size, system, kl_tr("Programs on it can't be run."));
 		} else if (size[0] != '\0') {
-			snprintf(detail, sizeof(detail), "%s. Programs on it can't be run.", size);
+			snprintf(detail, sizeof(detail), "%s. %s", size, kl_tr("Programs on it can't be run."));
 		} else {
-			snprintf(detail, sizeof(detail), "Programs on it can't be run.");
+			snprintf(detail, sizeof(detail), "%s", kl_tr("Programs on it can't be run."));
 		}
 	}
 
@@ -482,11 +562,11 @@ overlay_mount(
 	(void)kl_text_draw_fit(app->text, canvas, x + 24, y + 70, detail, 13U, 0, OVERLAY_DIALOG_WIDTH - 48, FM_COLOR_TEXT_SECONDARY);
 
 	/* Cancel, and Mount in blue, the default (not red: mounting loses nothing). */
-	overlay_button(app, canvas, x + OVERLAY_DIALOG_WIDTH - 24 - 2 * OVERLAY_BUTTON_WIDTH - 10, y + OVERLAY_DIALOG_HEIGHT - 24 - OVERLAY_BUTTON_HEIGHT, "Cancel", FM_BUTTON_CANCEL, 0);
-	overlay_button(app, canvas, x + OVERLAY_DIALOG_WIDTH - 24 - OVERLAY_BUTTON_WIDTH, y + OVERLAY_DIALOG_HEIGHT - 24 - OVERLAY_BUTTON_HEIGHT, "Mount", FM_BUTTON_CONFIRM, 2);
+	right = overlay_button(app, canvas, x + OVERLAY_DIALOG_WIDTH - 24, y + OVERLAY_DIALOG_HEIGHT - 24 - OVERLAY_BUTTON_HEIGHT, "Mount", FM_BUTTON_CONFIRM, 2);
+	(void)overlay_button(app, canvas, right - 10, y + OVERLAY_DIALOG_HEIGHT - 24 - OVERLAY_BUTTON_HEIGHT, "Cancel", FM_BUTTON_CANCEL, 0);
 }
 
-/* Draws a question's or the operations' card: libkeiland's white panel with its shadow and edge (ws090-p023). */
+/* Draws a question's or the operations' card: libkeiland's white panel with its shadow and edge. */
 static void
 overlay_card(
 	struct fm_app *app,

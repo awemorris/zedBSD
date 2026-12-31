@@ -98,8 +98,10 @@ paint_items_differ(
 		return "filter_x";
 	else if (first->filter_y != second->filter_y)
 		return "filter_y";
-	else if (first->filter_fade != second->filter_fade)
-		return "filter_fade";
+	else if (first->faded != second->faded)
+		return "faded";
+	else if (first->fade != second->fade)
+		return "fade";
 	else if (first->live != second->live)
 		return "live";
 
@@ -121,6 +123,8 @@ paint_items_differ(
 	/* The rounded corners. */
 	if (first->rounded != second->rounded)
 		return "rounded";
+	if (first->ring != second->ring)
+		return "ring";
 	for (corner = 0; corner < 4; corner++) {
 		if (first->radius[corner][0] != second->radius[corner][0])
 			return "radius";
@@ -236,6 +240,14 @@ compare_font(
 		return "font.pixels";
 	else if (first->font.bold != second->font.bold)
 		return "font.bold";
+	else if (first->font.slant != second->font.slant)
+		return "font.slant";
+	else if (first->font.ink != second->font.ink)
+		return "font.ink";
+	else if (first->font.palette != second->font.palette)
+		return "font.palette";
+	else if (first->font.font_adjust_metric != second->font.font_adjust_metric || first->font.font_adjust != second->font.font_adjust)
+		return "font.adjust";
 	else if (first->font.japanese != second->font.japanese)
 		return "font.japanese";
 	else if (first->font.stroke != second->font.stroke)
@@ -315,8 +327,8 @@ compare_image(
 		return NULL;
 	}
 
-	/* A canvas's record or its frame stands for a picture, which only the serial tells apart. */
-	if (first->record != NULL || first->drawn != NULL || second->record != NULL || second->drawn != NULL) {
+	/* A canvas's record, its frame or a shared image stands for a picture, which only the serial tells apart. */
+	if (first->record != NULL || first->drawn != NULL || first->shared != NULL || second->record != NULL || second->drawn != NULL || second->shared != NULL) {
 		if (first->serial != second->serial)
 			return "image.serial";
 		return NULL;
@@ -445,7 +457,7 @@ compare_group(
 		return "magnify";
 
 	/* The map of a turned group. */
-	for (index = 0; index < 4; index++) {
+	for (index = 0; index < 8; index++) {
 		if (first->map[index] != second->map[index])
 			return "map";
 	}
@@ -468,7 +480,7 @@ compare_group(
 	return NULL;
 }
 
-/* Names what two pins differ in. */
+/* Names what two pins differ in, apart from how far each had moved its box (the items are compared where they are drawn). */
 static const char *
 compare_pin(
 	const struct layout_pin *first,
@@ -489,8 +501,6 @@ compare_pin(
 		return "pin.low";
 	else if (first->high != second->high)
 		return "pin.high";
-	else if (first->baked != second->baked)
-		return "pin.baked";
 
 	/* Succeeded: the same pin. */
 	return NULL;

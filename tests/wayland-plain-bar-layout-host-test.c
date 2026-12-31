@@ -42,6 +42,9 @@ static void case_layout_narrow(void);
 static void case_layout_ime_battery(void);
 static void case_layout_no_status(void);
 static void case_layout_bridge(void);
+static void case_layout_online(void);
+static void case_layout_recording(void);
+static void case_layout_record(void);
 static void case_hit(void);
 static void case_route(void);
 static void case_pick(void);
@@ -60,6 +63,9 @@ main(void)
 	case_layout_ime_battery();
 	case_layout_no_status();
 	case_layout_bridge();
+	case_layout_online();
+	case_layout_recording();
+	case_layout_record();
 	case_hit();
 	case_route();
 	case_pick();
@@ -494,6 +500,139 @@ case_layout_bridge(void)
 }
 
 /*
+ * L9: adding the Cloud Storage slot widens the status pill by one slot and
+ * places online_x just before bluetooth_x while keeping every slot after it
+ * aligned identically to the right edge.
+ */
+static void
+case_layout_online(void)
+{
+	struct kwl_plain_bar_inputs in;
+	struct kwl_plain_bar_layout without_online;
+	struct kwl_plain_bar_layout with_online;
+
+	make_inputs(&in, 1280, 100, 1U, 1U, 1U, 1U, 1U, 1U, 1U, 3U);
+	kwl_plain_bar_layout(&in, &without_online);
+	in.online = 1U;
+	kwl_plain_bar_layout(&in, &with_online);
+
+	check_int(with_online.status_width, without_online.status_width + KWL_PLAIN_SLOT, "L9 online adds one slot");
+	check_int(with_online.status_x, without_online.status_x - KWL_PLAIN_SLOT, "L9 status_x shifts left by one slot");
+	check_int(with_online.ime_x, without_online.ime_x - KWL_PLAIN_SLOT, "L9 ime_x shifts left by one slot");
+	check_int(with_online.media_x, without_online.media_x - KWL_PLAIN_SLOT, "L9 media_x shifts left by one slot");
+	check_int(with_online.online_x, without_online.media_x, "L9 online_x sits before bluetooth_x");
+	check_int(with_online.bluetooth_x, without_online.bluetooth_x, "L9 bluetooth_x unchanged");
+	check_int(with_online.signal_x, without_online.signal_x, "L9 signal_x unchanged");
+	check_int(with_online.volume_x, without_online.volume_x, "L9 volume_x unchanged");
+	check_int(with_online.battery_x, without_online.battery_x, "L9 battery_x unchanged");
+}
+
+/*
+ * L10: the recording mark takes one or two slots at the left of the status
+ * pill, and nothing moves without it.
+ *
+ * The L1 inputs.  Without it (L1): status width 230, x 900, ime 912, media
+ * 949, bluetooth 983, signal 1017, volume 1051, battery 1082, applications'
+ * right 884; recording_x is where it would be, 908 + 7 = 915.  One slot:
+ * slots 214 + 34 = 248, width 264, x 1140 - 10 - 264 = 866, place 874,
+ * recording_x 881, then place 908: the other icons stay where they were; the
+ * applications' right 866 - 16 = 850.  Two slots: slots 282, width 298, x
+ * 832, place 840, recording_x 847, then place 908; right 816.  A count above
+ * 2 is 2.
+ */
+static void
+case_layout_recording(void)
+{
+	struct kwl_plain_bar_inputs in;
+	struct kwl_plain_bar_layout layout;
+
+	/* None: every place is L1's. */
+	make_inputs(&in, 1280, 100, 1U, 1U, 1U, 1U, 1U, 1U, 1U, 3U);
+	kwl_plain_bar_layout(&in, &layout);
+	check_int(layout.status_width, 230, "L10 none status width");
+	check_int(layout.status_x, 900, "L10 none status x");
+	check_int(layout.recording_x, 915, "L10 none recording x");
+	check_int(layout.ime_x, 912, "L10 none ime x");
+	check_int(layout.battery_x, 1082, "L10 none battery x");
+	check_int(layout.apps_right, 884, "L10 none apps right");
+
+	/* One slot. */
+	in.recording = 1U;
+	kwl_plain_bar_layout(&in, &layout);
+	check_int(layout.status_width, 264, "L10 one status width");
+	check_int(layout.status_x, 866, "L10 one status x");
+	check_int(layout.recording_x, 881, "L10 one recording x");
+	check_int(layout.ime_x, 912, "L10 one ime x");
+	check_int(layout.media_x, 949, "L10 one media x");
+	check_int(layout.bluetooth_x, 983, "L10 one bluetooth x");
+	check_int(layout.signal_x, 1017, "L10 one signal x");
+	check_int(layout.volume_x, 1051, "L10 one volume x");
+	check_int(layout.battery_x, 1082, "L10 one battery x");
+	check_int(layout.apps_right, 850, "L10 one apps right");
+
+	/* Two slots. */
+	in.recording = 2U;
+	kwl_plain_bar_layout(&in, &layout);
+	check_int(layout.status_width, 298, "L10 two status width");
+	check_int(layout.status_x, 832, "L10 two status x");
+	check_int(layout.recording_x, 847, "L10 two recording x");
+	check_int(layout.ime_x, 912, "L10 two ime x");
+	check_int(layout.volume_x, 1051, "L10 two volume x");
+	check_int(layout.apps_right, 816, "L10 two apps right");
+
+	/* More than two is two. */
+	in.recording = 7U;
+	kwl_plain_bar_layout(&in, &layout);
+	check_int(layout.status_width, 298, "L10 many status width");
+	check_int(layout.recording_x, 847, "L10 many recording x");
+}
+
+/*
+ * L11: the screen recording's mark takes its own width at the left of the
+ * status pill; 0 (or less) leaves every place of L10's as it was.
+ */
+static void
+case_layout_record(void)
+{
+	struct kwl_plain_bar_inputs in;
+	struct kwl_plain_bar_layout layout;
+
+	/* None: the places of L1's, the mark's where the first icon's slot starts. */
+	make_inputs(&in, 1280, 100, 1U, 1U, 1U, 1U, 1U, 1U, 1U, 3U);
+	kwl_plain_bar_layout(&in, &layout);
+	check_int(layout.status_width, 230, "L11 none status width");
+	check_int(layout.status_x, 900, "L11 none status x");
+	check_int(layout.record_x, 908, "L11 none record x");
+	check_int(layout.recording_x, 915, "L11 none recording x");
+	check_int(layout.apps_right, 884, "L11 none apps right");
+
+	/* 70 wide: the pill 70 wider, the icons after it where they were. */
+	in.record = 70;
+	kwl_plain_bar_layout(&in, &layout);
+	check_int(layout.status_width, 300, "L11 record status width");
+	check_int(layout.status_x, 830, "L11 record status x");
+	check_int(layout.record_x, 838, "L11 record x");
+	check_int(layout.recording_x, 915, "L11 record recording x");
+	check_int(layout.ime_x, 912, "L11 record ime x");
+	check_int(layout.battery_x, 1082, "L11 record battery x");
+	check_int(layout.apps_right, 814, "L11 record apps right");
+
+	/* With a sound mark too: the mark, then the sound's slot. */
+	in.recording = 1U;
+	kwl_plain_bar_layout(&in, &layout);
+	check_int(layout.status_x, 796, "L11 both status x");
+	check_int(layout.record_x, 804, "L11 both record x");
+	check_int(layout.recording_x, 881, "L11 both recording x");
+
+	/* A negative width is none. */
+	in.recording = 0U;
+	in.record = -5;
+	kwl_plain_bar_layout(&in, &layout);
+	check_int(layout.status_width, 230, "L11 negative status width");
+	check_int(layout.status_x, 900, "L11 negative status x");
+}
+
+/*
  * H1: hits.  Each point is checked against the layouts worked out above.
  *
  * L1: the launcher is [0, 46), the clock's pill [1140, 1272), the status
@@ -811,6 +950,9 @@ case_random(void)
 		    (unsigned)(next_random() & 1U),
 		    (unsigned)(next_random() & 1U),
 		    (unsigned)(next_random() % 65U));
+		in.online = (unsigned)((next_random() >> 10) & 1U);
+		in.recording = (unsigned)((next_random() >> 20) & 3U);
+		in.record = (int32_t)((next_random() >> 30) % 121U);
 		kwl_plain_bar_layout(&in, &layout);
 
 		/* A part shown stays on the output. */

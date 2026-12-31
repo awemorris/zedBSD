@@ -74,6 +74,10 @@ static void store(struct audiod_stream *stream, uint64_t position, const int64_t
 static int32_t clamp32(int64_t value);
 static int32_t sample_from_float(float value);
 static void audiod_played_store(struct audiod_stream *stream, uint64_t position, int64_t time_ns);
+static void played_pair_store(struct audiod_shm_header *shm, uint64_t position, int64_t time_ns);
+static void record_stream(struct audiod_stream *stream, const int32_t *frames, uint32_t count, int64_t end_ns);
+static void monitor_take(struct audiod_device *device, const int64_t *mix, uint32_t frames);
+static int64_t monitor_end_ns(const struct audiod_device *device);
 static void device_to_stereo(const struct audiod_device *device, const uint8_t *in, uint32_t frames, int32_t *out);
 static void feedback_mix(struct audiod_device *device, int64_t *mix, uint32_t frames);
 static void soft_volume(const struct audiod_device *device, int64_t *mix, uint32_t frames);
@@ -117,17 +121,30 @@ audiod_stream_rates(
 	uint64_t from;
 	uint64_t to;
 
-	/* Playback reads the stream at its rate for the device; capture the reverse, from the capture's rate. */
+	/*
+	 * Playback reads the stream at its rate for the device; capture the
+	 * reverse, from the capture's rate, and a monitor from the mix's.
+	 */
 	from = stream->rate;
 	to = device->rate;
 	if (stream->direction == AUDIOD_CAPTURE) {
 		from = device->capture_rate;
 		to = stream->rate;
 	}
+
+	/* A monitor's frames come at the device's playback rate. */
+	if (stream->direction == AUDIOD_MONITOR) {
+		from = device->rate;
+		to = stream->rate;
+	}
+
+	/* Source frames a device frame, in 32.32. */
 	stream->step = (from << 32) / to;
 
-	/* Capture starts at the first real device frame; index 0 is the carry. */
-	stream->phase = stream->direction == AUDIOD_CAPTURE ? (uint64_t)1 << 32 : 0;
+	/* A recording starts at the first real frame; index 0 is the carry. */
+	stream->phase = 0;
+	if (stream->direction != AUDIOD_PLAYBACK)
+		stream->phase = (uint64_t)1 << 32;
 	stream->carry[0] = 0;
 	stream->carry[1] = 0;
 
@@ -407,6 +424,9 @@ audiod_mix_period(
 		}
 	}
 
+	/* What the streams play, before the feedback sound, the routes and the device volume, to the monitor streams. */
+	monitor_take(device, mix, frames);
+
 	/*
 	 * The feedback sound over the streams, the period taken where the
 	 * routes say (a daemon's sink, a call's legs), then the
@@ -473,17 +493,9 @@ audiod_capture_period(
 {
 	struct audiod_client *client;
 	struct audiod_stream *stream;
-	struct audiod_shm_header *shm;
 	const int32_t *frames;
-	int64_t a[2];
-	int64_t b[2];
-	uint64_t write_position;
-	uint64_t read_position;
-	uint64_t index;
-	uint64_t fraction;
+	int64_t now_ns;
 	uint32_t count;
-	uint32_t channel;
-	int overran;
 
 	count = device->capture_period_frames;
 	device_to_stereo(device, in, count, device->capture_frames);
@@ -497,86 +509,224 @@ audiod_capture_period(
 	audiod_flow_input(device, device->capture_frames, count);
 	frames = device->capture_frames;
 
+	/* Every running capture stream of every client, the period having come in now. */
+	now_ns = audiod_now_ns();
 	for (client = audiod_clients; client != NULL; client = client->next) {
 		for (stream = client->streams; stream != NULL; stream = stream->next) {
 			if (stream->direction != AUDIOD_CAPTURE ||
 			    !stream->running || stream->broken)
 				continue;
-			shm = stream->shm;
-			if (sigsetjmp(audiod_bus_jump, 1) != 0) {
-				audiod_bus_armed = 0;
-				stream->broken = 1;
-				continue;
-			}
-			audiod_bus_armed = 1;
-
-			write_position = audiod_position_load(&shm->write_position, &shm->write_sequence);
-			read_position = audiod_position_load(&shm->read_position,
-			    &shm->read_sequence);
-			if (read_position > write_position ||
-			    write_position - read_position > stream->capacity_frames) {
-				audiod_bus_armed = 0;
-				stream->broken = 1;
-				continue;
-			}
-
-			/* Through the converter when the rates differ; otherwise source frame 0 is the previous period's last frame. */
-			overran = 0;
-			if (stream->converter != NULL) {
-				overran = capture_converted(stream, frames, count, &write_position, read_position);
-			} else {
-				for (;;) {
-					index = stream->phase >> 32;
-					fraction = stream->phase & 0xffffffffULL;
-					if (index + (fraction != 0) > count)
-						break;
-					for (channel = 0; channel < 2; channel++) {
-						a[channel] = index == 0 ? stream->carry[channel] :
-						    frames[(index - 1) * 2 + channel];
-						if (fraction != 0) {
-							b[channel] = frames[index * 2 + channel];
-							a[channel] += ((b[channel] - a[channel]) *
-							    (int64_t)(fraction >> 16)) >> 16;
-						}
-					}
-					if (write_position - read_position < stream->capacity_frames) {
-						store(stream, write_position, a);
-						write_position++;
-					} else {
-						overran = 1;
-					}
-					stream->phase += stream->step;
-				}
-				stream->phase -= (uint64_t)count << 32;
-				stream->carry[0] = frames[(count - 1) * 2];
-				stream->carry[1] = frames[(count - 1) * 2 + 1];
-			}
-			audiod_position_store(&shm->write_position, &shm->write_sequence,
-			    write_position);
-			audiod_bus_armed = 0;
-
-			if (overran) {
-				shm->overruns++;
-				if (shm->overruns != stream->overruns_reported) {
-					stream->overruns_reported = shm->overruns;
-					audiod_send_event(stream, AUDIOD_OVERRUN, shm->overruns);
-				}
-			}
-
-			/* Tells the reader once a period has arrived since the last word. */
-			if (write_position - stream->last_request >= stream->period_frames) {
-				stream->last_request = write_position;
-				audiod_send_event(stream, AUDIOD_REQUEST, 0);
-			}
+			record_stream(stream, frames, count, now_ns);
 		}
 	}
 }
 
 /*
+ * Records stereo frames at the device's rate into a stream that records,
+ * in its format and at its rate, and publishes the position reached with
+ * end_ns, the time of that position.  A reader that has fallen a whole
+ * ring behind loses the new frames and counts an overrun; a fault in the
+ * stream's memory, or positions that cannot be, end this stream only.
+ */
+static void
+record_stream(
+	struct audiod_stream *stream,
+	const int32_t *frames,
+	uint32_t count,
+	int64_t end_ns)
+{
+	struct audiod_shm_header *shm;
+	int64_t a[2];
+	int64_t b[2];
+	uint64_t write_position;
+	uint64_t read_position;
+	uint64_t index;
+	uint64_t fraction;
+	uint32_t channel;
+	int overran;
+
+	/*
+	 * A fault comes back here; sigsetjmp stays in the condition, as the
+	 * C standard allows it only there or as a statement of its own.
+	 */
+	shm = stream->shm;
+	if (sigsetjmp(audiod_bus_jump, 1) != 0) {
+		audiod_bus_armed = 0;
+		stream->broken = 1;
+		return;
+	}
+
+	/* A fault from here ends the stream. */
+	audiod_bus_armed = 1;
+
+	/* The reader's position is checked, not trusted. */
+	write_position = audiod_position_load(&shm->write_position, &shm->write_sequence);
+	read_position = audiod_position_load(&shm->read_position,
+	    &shm->read_sequence);
+	if (read_position > write_position ||
+	    write_position - read_position > stream->capacity_frames) {
+		audiod_bus_armed = 0;
+		stream->broken = 1;
+		return;
+	}
+
+	/* Through the converter when the rates differ; otherwise source frame 0 is the previous period's last frame. */
+	overran = 0;
+	if (stream->converter != NULL) {
+		overran = capture_converted(stream, frames, count, &write_position, read_position);
+	} else {
+		for (;;) {
+			index = stream->phase >> 32;
+			fraction = stream->phase & 0xffffffffULL;
+			if (index + (fraction != 0) > count)
+				break;
+
+			/* Each channel, between the two source frames. */
+			for (channel = 0; channel < 2; channel++) {
+				if (index == 0)
+					a[channel] = stream->carry[channel];
+				else
+					a[channel] = frames[(index - 1) * 2 + channel];
+
+				/* Between them, by the phase's fraction. */
+				if (fraction != 0) {
+					b[channel] = frames[index * 2 + channel];
+					a[channel] += ((b[channel] - a[channel]) *
+					    (int64_t)(fraction >> 16)) >> 16;
+				}
+			}
+
+			/* Stored where there is room, else the reader is behind. */
+			if (write_position - read_position < stream->capacity_frames) {
+				store(stream, write_position, a);
+				write_position++;
+			} else {
+				overran = 1;
+			}
+
+			/* The next output frame's place. */
+			stream->phase += stream->step;
+		}
+
+		/* The phase counts from the next period, its last frame kept. */
+		stream->phase -= (uint64_t)count << 32;
+		stream->carry[0] = frames[(count - 1) * 2];
+		stream->carry[1] = frames[(count - 1) * 2 + 1];
+	}
+
+	/* The pair before the position, so that a reader the position wakes sees it. */
+	played_pair_store(shm, write_position, end_ns);
+	audiod_position_store(&shm->write_position, &shm->write_sequence,
+	    write_position);
+	audiod_bus_armed = 0;
+
+	/* An overrun is counted and told once. */
+	if (overran) {
+		shm->overruns++;
+		if (shm->overruns != stream->overruns_reported) {
+			stream->overruns_reported = shm->overruns;
+			audiod_send_event(stream, AUDIOD_OVERRUN, shm->overruns);
+		}
+	}
+
+	/* Tells the reader once a period has arrived since the last word. */
+	if (write_position - stream->last_request >= stream->period_frames) {
+		stream->last_request = write_position;
+		audiod_send_event(stream, AUDIOD_REQUEST, 0);
+	}
+}
+
+/*
+ * Records the period's mix of the streams into every running monitor
+ * stream.  Without one, nothing is done.
+ */
+static void
+monitor_take(
+	struct audiod_device *device,
+	const int64_t *mix,
+	uint32_t frames)
+{
+	struct audiod_client *client;
+	struct audiod_stream *stream;
+	int64_t end_ns;
+	uint32_t index;
+	unsigned wanted;
+
+	/* Whether any monitor stream runs. */
+	wanted = 0U;
+	for (client = audiod_clients; client != NULL; client = client->next) {
+		for (stream = client->streams; stream != NULL; stream = stream->next) {
+			if (stream->direction == AUDIOD_MONITOR &&
+			    stream->running &&
+			    !stream->broken)
+				wanted = 1U;
+		}
+	}
+
+	/* Nobody records the mix. */
+	if (wanted == 0U)
+		return;
+
+	/* The mix, saturated to 32 bits. */
+	for (index = 0U; index < frames * 2U; index++)
+		device->monitor[index] = clamp32(mix[index]);
+
+	/* To each of them, with the time its last sample is heard. */
+	end_ns = monitor_end_ns(device);
+	for (client = audiod_clients; client != NULL; client = client->next) {
+		for (stream = client->streams; stream != NULL; stream = stream->next) {
+			if (stream->direction != AUDIOD_MONITOR ||
+			    !stream->running ||
+			    stream->broken)
+				continue;
+
+			/* The period into its ring. */
+			record_stream(stream, device->monitor, frames, end_ns);
+		}
+	}
+}
+
+/*
+ * Gives the time the last sample of the period being mixed is heard where
+ * the streams play: after a daemon's sink's delay, with a device or not;
+ * after what waits in the device's ring; or on audiod's clock without
+ * either.
+ */
+static int64_t
+monitor_end_ns(
+	const struct audiod_device *device)
+{
+	uint64_t ahead;
+	double period;
+	double seconds;
+	int64_t now_ns;
+	int to_sink;
+
+	/* Into a daemon's sink, after the sink's delay (the period in it). */
+	to_sink = audiod_route_streams_to_sink();
+	if (to_sink) {
+		seconds = audiod_route_output_delay();
+	} else if (device->dsp < 0) {
+		/* Without a device the period due at timer_next_ns is heard one period later. */
+		period = (double)device->period_frames / (double)device->rate;
+		return device->timer_next_ns + (int64_t)(period * 1000000000.0);
+	} else {
+		/* Into the device, after what it has not taken yet, this period and its lead. */
+		ahead = device->written + device->fragment_bytes - device->consumed + device->lead_bytes;
+		seconds = (double)(ahead / device->frame_bytes) / (double)device->rate;
+	}
+
+	/* Succeeded: from now. */
+	now_ns = audiod_now_ns();
+	return now_ns + (int64_t)(seconds * 1000000000.0);
+}
+
+/*
  * Publishes where playback has got to and when, as one pair: a reader
  * retries while the sequence is odd or changed.  The position is what is
- * heard now: what was read less the output's delay,
- * never going back (an output that changed holds it until it catches up).
+ * heard now: what was read, the period being mixed included, less the
+ * output's delay, never going back (an output that changed holds it until
+ * it catches up).
  */
 static void
 audiod_played_store(
@@ -586,7 +736,6 @@ audiod_played_store(
 {
 	struct audiod_shm_header *shm;
 	uint64_t delay;
-	uint32_t current;
 
 	/* Heard now, monotonic. */
 	shm = stream->shm;
@@ -600,6 +749,19 @@ audiod_played_store(
 	stream->played_last = position;
 
 	/* The pair. */
+	played_pair_store(shm, position, time_ns);
+}
+
+/* Publishes a position and its time as one pair: the sequence is odd while they change. */
+static void
+played_pair_store(
+	struct audiod_shm_header *shm,
+	uint64_t position,
+	int64_t time_ns)
+{
+	uint32_t current;
+
+	/* The two values between an odd sequence and the next even one. */
 	current = shm->played_sequence;
 	__atomic_store_n(&shm->played_sequence, current + 1U, __ATOMIC_RELAXED);
 	__atomic_thread_fence(__ATOMIC_RELEASE);

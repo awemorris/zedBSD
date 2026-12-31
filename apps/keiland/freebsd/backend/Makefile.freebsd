@@ -11,6 +11,8 @@ KEILAND_FREEBSD_BACKEND_SOURCES := \
 	userland/desktop/wayland/backend/machine/filesystems.c \
 	userland/desktop/wayland/backend/machine/users.c \
 	userland/desktop/wayland/backend/machine/mounts.c \
+	userland/desktop/wayland/backend/machine/time-zone.c \
+	userland/desktop/wayland/backend/unsupported/install-unsupported.c \
 	apps/keiland/freebsd/backend/mounts-freebsd.c \
 	apps/keiland/freebsd/backend/users-freebsd.c \
 	apps/keiland/freebsd/backend/wpa/network-wpa.c \
@@ -26,6 +28,7 @@ KEILAND_FREEBSD_BACKEND_SOURCES := \
 	apps/keiland/freebsd/backend/unsupported/backlight-unsupported.c \
 	apps/keiland/freebsd/backend/unsupported/volume-unsupported.c \
 	apps/keiland/freebsd/backend/unsupported/accounts-unsupported.c \
+	apps/keiland/freebsd/backend/unsupported/online-unsupported.c \
 	apps/keiland/freebsd/backend/unsupported/bluetooth-unsupported.c \
 	apps/keiland/freebsd/backend/unsupported/phone-unsupported.c \
 	apps/keiland/freebsd/backend/unsupported/sharing-unsupported.c \
@@ -39,6 +42,7 @@ KEILAND_FREEBSD_BACKEND_SOURCES := \
 	apps/keiland/freebsd/backend/peer-freebsd.c \
 	apps/keiland/freebsd/backend/dmabuf/gpu-dmabuf.c \
 	apps/keiland/freebsd/backend/unsupported/overlay-unsupported.c \
+	userland/desktop/wayland/backend/shared-memory/shared-memory-posix.c \
 	apps/keiland/freebsd/backend/sync-freebsd.c
 
 $(eval $(call KEILAND_FREEBSD_STATIC,keiland-backend,libkeiland-backend.a,$(KEILAND_FREEBSD_BACKEND_SOURCES)))

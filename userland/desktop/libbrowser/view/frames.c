@@ -39,6 +39,7 @@
 #include "view/worker.h"
 #include "page/page.h"
 #include "bind/internal.h"
+#include "bind/webgl.h"
 #include "base/base.h"
 #include "base/os-time.h"
 #include "base/thread.h"
@@ -136,6 +137,7 @@ static uint64_t frames_deadline(struct view_frames *frames, struct view_frame *f
 static void frames_reap(struct view_frames *frames);
 static void frames_remove(struct wb_vector *list, struct view_frame *frame);
 static void frames_free(struct view_frame *frame);
+static struct paint_scene *frames_remote_scene(void *context, uint64_t frame, layout_unit *scroll_x, layout_unit *scroll_y);
 
 /* The calls the pages of a view give their iframes threads through. */
 static const struct page_frame_calls frames_calls = {
@@ -148,7 +150,9 @@ static const struct page_frame_calls frames_calls = {
 	&view_remote_parent_calls,
 	view_remotes_before_unload,
 	view_remotes_seen,
-	view_remotes_layers
+	view_remotes_layers,
+	view_remotes_fragment,
+	frames_remote_scene
 };
 
 /* Makes the frames of a view (none yet). */
@@ -229,11 +233,12 @@ view_frames_close(
 	wb_cond_broadcast(&frames->freed);
 	wb_mutex_unlock(&frames->lock);
 
-	/* Each dead one joined and let go, its requests with its client. */
+	/* Each dead one joined and let go, its requests with its client but those kept alive, which go to the loader's own. */
 	for (index = 0; index < frames->dead.count; index++) {
 		frame = *(struct view_frame **)wb_vector_at(&frames->dead, index);
 		if (!frame->joined)
 			wb_thread_join(&frame->thread);
+		net_loader_client_keep(frame->client);
 		frames_free(frame);
 	}
 
@@ -495,6 +500,58 @@ view_frames_busy(
 
 	/* Succeeded: every frame's thread is at rest by budget. */
 	return 0;
+}
+
+/*
+ * Reports how many milliseconds it is until an iframe's thread needs the agent
+ * (the agent is held): 0 when one waits for it, or has news or a timer due, the
+ * time until the first timer of the frames otherwise, or -1 when they have
+ * nothing to do.
+ */
+int
+view_frames_wait(
+	struct view_frames *frames)
+{
+	struct view_frame *frame;
+	uint64_t deadline;
+	uint64_t least;
+	uint64_t now;
+	size_t index;
+	int waited;
+	int rung;
+
+	/* One that waits already. */
+	waited = view_frames_waited(frames);
+	if (waited)
+		return 0;
+
+	/* Each live frame's news and next timer. */
+	least = FRAMES_NO_DEADLINE;
+	for (index = 0; index < frames->live.count; index++) {
+		frame = *(struct view_frame **)wb_vector_at(&frames->live, index);
+
+		/* News or work left for its thread. */
+		wb_mutex_lock(&frame->lock);
+		rung = frame->rung;
+		wb_mutex_unlock(&frame->lock);
+		if (rung)
+			return 0;
+
+		/* The sooner timer. */
+		deadline = frames_deadline(frames, frame);
+		if (deadline < least)
+			least = deadline;
+	}
+
+	/* None has a timer. */
+	if (least == FRAMES_NO_DEADLINE)
+		return -1;
+
+	/* The time left until the first (frames_deadline looks an hour ahead at most, so it fits). */
+	now = wb_os_monotonic_ns();
+	if (least <= now)
+		return 0;
+	return (int)((least - now) / 1000000U);
 }
 
 /* Reports the calls a page gives its iframes their threads (and its frames of other agents) through. */
@@ -766,9 +823,12 @@ frames_round(
 	struct view_frames *frames;
 	struct bind_window *window;
 	struct vm_heap *heap;
+	struct vm_cover cover;
+	vm_value kept_realm;
 	const void *saved;
 	uint64_t deadline;
 	uint64_t now;
+	size_t mark;
 	int ending;
 	int left;
 	int status;
@@ -803,9 +863,16 @@ frames_round(
 		window = bind_frame_child(&frame->element->node);
 	if (window != NULL && !window->detached) {
 		bind_window_set_time(window, view_page_time(frames->view, frame->page));
-		status = bind_run_timers(window);
+		mark = vm_pin_enter(heap);
+		vm_pin_local(heap, &kept_realm);
+		if (window->realm->managed)
+			vm_keep(&kept_realm, window->realm);
+		cover = vm_cover_task_begin(heap);
+		status = bind_run_timers_covered(cover, window);
 		if (status == 0)
-			status = bind_checkpoint(window);
+			status = bind_checkpoint_covered(cover, window);
+		vm_cover_task_end(heap, cover);
+		vm_pin_leave(heap, mark);
 	} else {
 		/* A frame without a window runs its page's checkpoint, unless it was told to end meanwhile. */
 		ending = portable_atomic_load(&frame->ending, PORTABLE_ACQUIRE);
@@ -894,6 +961,12 @@ static void
 frames_release(
 	struct view_frames *frames)
 {
+	/* No task cover may remain open when the agent is handed back. */
+	VM_COVER_CHECK(frames->agent->task_segment.number == 0U);
+
+	/* The WebGL context drawn with last: the next holder may draw with it too, or end it. */
+	bind_webgl_turn_end();
+
 	/* The frames' due work, the page's own thread after a frame's round. */
 	frames_wake_due(frames);
 	if (frames_current != NULL)
@@ -1055,4 +1128,18 @@ frames_free(
 	wb_cond_destroy(&frame->changed);
 	wb_mutex_destroy(&frame->lock);
 	free(frame);
+}
+
+/* The latest scene of a frame of another agent by its number, held, and its scroll (NULL: none). */
+static struct paint_scene *
+frames_remote_scene(
+	void *context,
+	uint64_t frame,
+	layout_unit *scroll_x,
+	layout_unit *scroll_y)
+{
+	struct view_frames *frames;
+
+	frames = context;
+	return view_remotes_scene(frames->remotes, frame, scroll_x, scroll_y);
 }

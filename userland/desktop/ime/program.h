@@ -6,10 +6,9 @@
  */
 
 /*
- * The input method program's Wayland side (ws095-p004, plan/ws095/design.md
- * section 5): the connection the compositor gave it, the input method, its
- * keyboard grab and virtual keyboard, the compositor's status, and the language
- * engines (engine.h) it drives.
+ * The input method program's Wayland side: the connection the compositor gave
+ * it, the input method, its keyboard grab and virtual keyboard, the
+ * compositor's status, and the language engines (engine.h) it drives.
  */
 
 #ifndef IME_PROGRAM_H
@@ -31,9 +30,8 @@
 #define PROGRAM_SURROUNDING_MAX	4001U
 
 /*
- * How long no key may come before the engines save what they learned
- * (BUG-143, 2026-10-04 user: save when there has been no input for three
- * minutes, not at each commit).
+ * How long no key may come before the engines save what they learned (save
+ * when there has been no input for three minutes, not at each commit).
  */
 #define PROGRAM_SAVE_IDLE_MS	180000ULL
 

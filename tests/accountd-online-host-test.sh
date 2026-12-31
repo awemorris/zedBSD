@@ -1,0 +1,141 @@
+#!/bin/sh
+# Builds tests/accountd-online-host-test.c, an application that uses
+# libkeiland's online account functions, and an accountd with the test
+# provider table for the host with AddressSanitizer and
+# UndefinedBehaviorSanitizer, generates a temporary test CA and server
+# certificate with openssl under OUTDIR, runs accountd-stub-server.py on an
+# ephemeral 127.0.0.1 port and runs the application against them, with
+# tests/accountd-browser.py as the browser.  The logs are searched for tokens
+# and addresses afterwards.
+#
+#   sh tests/accountd-online-host-test.sh OUTDIR
+#
+# Nothing is removed; each run works in a new directory under OUTDIR.  The last
+# line is "accountd-online: PASS" or "accountd-online: FAIL (number)".
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+set -eu
+if [ $# -ne 1 ]; then
+	echo "usage: $0 OUTDIR" >&2
+	exit 2
+fi
+ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
+mkdir -p "$1"
+OUT=$(cd "$1" && pwd -P)
+CC=${CC:-cc}
+PYTHON=/usr/bin/python3
+
+# Build-time header shims mapping <crypto/*.h> and <ssl/*.h> to host OpenSSL.
+mkdir -p "$OUT/shim/crypto" "$OUT/shim/ssl"
+for header in core_names crypto err evp hmac kdf params rand x509; do
+	printf '#include <openssl/%s.h>\n' "$header" > "$OUT/shim/crypto/$header.h"
+done
+printf '#include <openssl/ssl.h>\n' > "$OUT/shim/ssl/ssl.h"
+
+RUN=$(mktemp -d "$OUT/r.XXXXXX")
+mkdir "$RUN/certs" "$RUN/work"
+
+# Generate the test CA and a certificate for 127.0.0.1/localhost.
+C="$RUN/certs"
+cat > "$C/good.ext" <<'END'
+basicConstraints=CA:FALSE
+keyUsage=critical,digitalSignature,keyEncipherment
+extendedKeyUsage=serverAuth
+subjectAltName=IP:127.0.0.1,DNS:localhost
+END
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$C/ca.key" 2>>"$C/openssl.log"
+openssl req -new -x509 -key "$C/ca.key" -subj "/CN=Test CA" -days 7 \
+	-addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" \
+	-out "$C/ca.pem" 2>>"$C/openssl.log"
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$C/good.key" 2>>"$C/openssl.log"
+openssl req -new -key "$C/good.key" -subj "/CN=localhost" -out "$C/good.csr" 2>>"$C/openssl.log"
+openssl x509 -req -in "$C/good.csr" -CA "$C/ca.pem" -CAkey "$C/ca.key" -CAcreateserial \
+	-days 7 -extfile "$C/good.ext" -out "$C/good.pem" 2>>"$C/openssl.log"
+
+cat > "$RUN/providers.conf" <<'END'
+microsoft.client_id=test-ms-client
+google.client_id=test-google-client
+google.client_secret=g-test-secret-val
+END
+
+# Track the stub server and stop it on exit.
+PIDS=""
+cleanup() {
+	for pid in $PIDS; do
+		kill "$pid" 2>/dev/null || true
+	done
+	for pid in $PIDS; do
+		wait "$pid" 2>/dev/null || true
+	done
+}
+trap cleanup EXIT
+
+wait_port() {
+	i=0
+	while [ ! -s "$1" ]; do
+		i=$((i + 1))
+		if [ "$i" -ge 100 ]; then
+			echo "stub server failed to write $1" >&2
+			exit 1
+		fi
+		sleep 0.05
+	done
+	tr -d '\r\n' < "$1"
+}
+
+"$PYTHON" -I "$ROOT/tests/accountd-stub-server.py" --cert "$C/good.pem" --key "$C/good.key" \
+	--port-file "$RUN/oauth.port" --mode-file "$RUN/mode.json" --stats-file "$RUN/stats.json" \
+	--log-file "$RUN/stub-oauth.log" &
+PIDS="$PIDS $!"
+PORT=$(wait_port "$RUN/oauth.port")
+# A port nobody listens on, for the Apple server.
+CLOSED_PORT=$("$PYTHON" -I -c "import socket; s=socket.socket(); s.bind(('127.0.0.1', 0)); p=s.getsockname()[1]; s.close(); print(p)")
+
+A="$ROOT/userland/desktop/accountd"
+KEILAND="$ROOT/userland/desktop/libkeiland"
+FLAGS="-std=c11 -D_DEFAULT_SOURCE -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all"
+INCLUDES="-I$ROOT -I$ROOT/apps/keiland/include -I$OUT/shim -idirafter $ROOT/include/libc"
+FILES="$A/records.c $A/vault.c $A/key.c $A/protocol.c $ROOT/userland/base/libpasskey/crypto-openssl.c"
+DAEMON="$A/main.c $A/privsep.c $A/state.c $A/ops.c $A/refresh.c $A/keep.c $A/worker.c $A/signin.c $A/loopback.c $A/authorize.c $A/identity.c $A/apple.c $A/oauth.c $A/https.c $ROOT/userland/desktop/libonline/tls.c $ROOT/userland/desktop/libonline/http.c $A/provider.c $ROOT/userland/desktop/mediastorage/json.c"
+
+# The daemon with the test table.
+# shellcheck disable=SC2086
+"$CC" $FLAGS $INCLUDES "-DAC_TEST_PORT=${PORT}U" "-DAC_TEST_IMAP_PORT=${CLOSED_PORT}U" "-DAC_TEST_CA=\"$C/ca.pem\"" \
+	-c "$ROOT/tests/accountd-test-table.c" -o "$RUN/test-table.o"
+# shellcheck disable=SC2086
+"$CC" $FLAGS -D_GNU_SOURCE $INCLUDES -include "$ROOT/tests/accountd-peer-host.h" -c "$A/store.c" -o "$RUN/store.o"
+# shellcheck disable=SC2086
+"$CC" $FLAGS $INCLUDES $DAEMON "$RUN/store.o" "$RUN/test-table.o" $FILES -o "$RUN/accountd-test" -lssl -lcrypto -pthread
+
+# The application, with libkeiland's side of the connection.
+# shellcheck disable=SC2086
+"$CC" $FLAGS -D_GNU_SOURCE $INCLUDES -c "$KEILAND/platform/platform-posix.c" -o "$RUN/platform-posix.o"
+# shellcheck disable=SC2086
+"$CC" $FLAGS -D_GNU_SOURCE $INCLUDES -c "$KEILAND/online-account/connection.c" -o "$RUN/connection.o"
+# shellcheck disable=SC2086
+"$CC" $FLAGS $INCLUDES -pthread "$ROOT/tests/accountd-online-host-test.c" \
+	"$KEILAND/online-account/online-account.c" "$KEILAND/online-account/answer.c" "$KEILAND/online-account/secret.c" \
+	"$RUN/connection.o" "$RUN/platform-posix.o" $FILES -o "$RUN/accountd-online-host-test" -lssl -lcrypto -pthread
+
+failed=0
+if ! timeout 200 "$RUN/accountd-online-host-test" "$RUN/accountd-test" "$RUN/work" "$RUN/mode.json" "$RUN/stats.json" \
+	"$C/ca.pem" "$RUN/providers.conf" "$ROOT/tests/accountd-browser.py" > "$RUN/test.log" 2>&1; then
+	failed=$((failed + 1))
+fi
+cat "$RUN/test.log"
+
+# No sanitizer fault, and no token, code or address may be written.
+if grep -qE 'AddressSanitizer|runtime error' "$RUN/test.log" "$RUN/work/daemon.log"; then
+	echo "logs: a sanitizer fault was reported"
+	failed=$((failed + 1))
+fi
+if grep -qE 'stub-access-|stub-code-|rt-signin-|rt-rotated-|contoso|hanako' \
+	"$RUN/test.log" "$RUN/work/daemon.log" "$RUN/stub-oauth.log"; then
+	echo "logs: a secret or an address was written to a log"
+	failed=$((failed + 1))
+fi
+
+if [ "$failed" -ne 0 ]; then
+	echo "accountd-online: FAIL ($failed)"
+	exit 1
+fi
+echo "accountd-online: PASS"

@@ -1,0 +1,73 @@
+# The calculator domain's texts in zh (mk/tools/tr.py update).
+# userland/desktop/locale/calculator.keys:3
+msg	File	文件
+# userland/desktop/locale/calculator.keys:4
+msg	Quit Calculator	退出计算器
+# userland/desktop/locale/calculator.keys:5
+msg	Edit	编辑
+# userland/desktop/locale/calculator.keys:6
+msg	Undo	撤销
+# userland/desktop/locale/calculator.keys:7
+msg	Redo	重做
+# userland/desktop/locale/calculator.keys:8
+msg	Copy	复制
+# userland/desktop/locale/calculator.keys:9
+msg	Copy Expression	复制算式
+# userland/desktop/locale/calculator.keys:10
+msg	Paste	粘贴
+# userland/desktop/locale/calculator.keys:11, userland/desktop/calculator/history-view.c:212, userland/desktop/calculator/history-view.c:353
+msg	Clear	清除
+# userland/desktop/locale/calculator.keys:12
+msg	View	视图
+# userland/desktop/locale/calculator.keys:13, userland/desktop/calculator/menu.c:244
+msg	Basic	标准
+# userland/desktop/locale/calculator.keys:14, userland/desktop/calculator/menu.c:250
+msg	Scientific	科学
+# userland/desktop/locale/calculator.keys:15
+msg	Degrees	角度
+# userland/desktop/locale/calculator.keys:16
+msg	Radians	弧度
+# userland/desktop/locale/calculator.keys:17, userland/desktop/calculator/history-view.c:333, userland/desktop/calculator/menu.c:255
+msg	History	历史记录
+# userland/desktop/locale/calculator.keys:18
+msg	Show History	显示历史记录
+# userland/desktop/locale/calculator.keys:19
+msg	Clear History...	清除历史记录...
+# userland/desktop/locale/calculator.keys:20
+msg	Keep History When Closed	关闭时保留历史记录
+# userland/desktop/locale/calculator.keys:21
+msg	Insert	插入
+# userland/desktop/locale/calculator.keys:22
+msg	Delete	删除
+# userland/desktop/locale/calculator.keys:24
+msg	Today	今天
+# userland/desktop/locale/calculator.keys:25
+msg	Yesterday	昨天
+# userland/desktop/locale/calculator.keys:26
+msg	Earlier	更早
+# userland/desktop/locale/calculator.keys:28
+msg	Cannot divide by zero	不能除以零
+# userland/desktop/locale/calculator.keys:29
+msg	Not a real number	不是实数
+# userland/desktop/locale/calculator.keys:30
+msg	Too large	数值过大
+# userland/desktop/locale/calculator.keys:31
+msg	Unfinished	算式不完整
+# userland/desktop/locale/calculator.keys:32
+msg	Not defined	未定义
+# userland/desktop/locale/calculator.keys:34
+msg	Nothing to paste	没有可粘贴的项目
+# userland/desktop/locale/calculator.keys:35
+msg	Not a calculation	不是算式
+# userland/desktop/locale/calculator.keys:36
+msg	The history could not be saved	无法保存历史记录
+# userland/desktop/calculator/history-view.c:213
+msg	Cancel	取消
+# userland/desktop/calculator/history-view.c:214
+msg	Clear the history?	清除历史记录？
+# userland/desktop/calculator/history-view.c:215
+msg	Every calculation in it is removed.	其中的所有计算都将被删除。
+# userland/desktop/calculator/history-view.c:380
+msg	No calculations yet	还没有计算记录
+# userland/desktop/calculator/window.c:249, userland/desktop/calculator/window.c:561
+msg	Calculator	计算器

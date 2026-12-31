@@ -405,6 +405,13 @@ struct nvme_controller {
 	struct drv_dma_buffer identify_dma;
 
 	/*
+	 * The drive's serial number and model as Identify Controller gives
+	 * them, blank-padded and with no NUL.
+	 */
+	uint8_t serial[20];
+	uint8_t model[40];
+
+	/*
 	 * The Host Memory Buffer: what Identify Controller asked for, the
 	 * chunks and their descriptor list, and where it stands.  Changed only
 	 * by the probe, a recovery or a resume, which own the controller then;
@@ -2529,6 +2536,7 @@ static int
 nvme_suspend_stop(
 	struct nvme_controller *controller)
 {
+	unsigned enabled;
 	int error;
 
 	/*
@@ -2546,9 +2554,20 @@ nvme_suspend_stop(
 		return error;
 
 	/* Shuts the controller down normally, which writes its cache back. */
+	enabled = controller->controller_enabled;
 	error = nvme_controller_shutdown_normal(controller);
 	if (error != 0)
 		return error;
+
+	/*
+	 * Tells the disk layer, which does not see this write-back, that the
+	 * writes so far are on the medium.  Admission has been closed and the
+	 * admitted requests have ended since before the shutdown was asked, so
+	 * no write has reached the controller since.  A controller that was not
+	 * enabled wrote nothing back.
+	 */
+	if (enabled && controller->namespace_disk != NULL)
+		disk_flush_succeeded(controller->namespace_disk);
 
 	/* Disables it, which proves it no longer touches its queues. */
 	error = nvme_controller_disable(controller, controller->ready_timeout_ticks);
@@ -2857,6 +2876,10 @@ nvme_wait_shutdown_complete(
 			/* Failed. */
 			return ETIMEDOUT;
 		}
+
+		/* Lets other threads run during a wait that can be long. */
+		if (clock_running)
+			kern_thread_yield();
 
 		kern_compiler_barrier();
 	}
@@ -5676,6 +5699,15 @@ nvme_io_wait_completion(
 	if (slot->state == NVME_IO_SLOT_CQ_DONE ||
 	    slot->state == NVME_IO_SLOT_FAULTED) {
 		error = slot->error;
+
+		/*
+		 * An error the device answered to a flush is a failed flush,
+		 * whatever its status says: it must not read as a queue that was
+		 * reset, which is tried again, nor as a flush never given.
+		 */
+		if (error != 0 && slot->state == NVME_IO_SLOT_CQ_DONE &&
+		    operation == BIO_FLUSH)
+			error = EIO;
 		slot->state = NVME_IO_SLOT_COPYING;
 	} else if (error == 0) {
 		error = EIO;
@@ -6547,6 +6579,8 @@ nvme_probe_namespace(
 {
 	struct drv_nvme_controller_profile controller_profile;
 	struct drv_nvme_namespace_profile namespace_profile;
+	struct disk_identity identity;
+	const uint8_t *page;
 	struct disk *disk;
 	uint32_t namespace_id;
 	uint32_t reasons;
@@ -6571,6 +6605,11 @@ nvme_probe_namespace(
 		/* Failed. */
 		return EOPNOTSUPP;
 	}
+
+	/* Keeps the serial number (bytes 4 to 23) and the model (24 to 63) while the page holds Identify Controller. */
+	page = controller->identify_dma.address;
+	kern_memcpy(controller->serial, page + 4, sizeof(controller->serial));
+	kern_memcpy(controller->model, page + 24, sizeof(controller->model));
 
 	/* Reads the power states while the page is Identify Controller; a page too short describes none. */
 	parsed = drv_nvme_power_parse(controller->identify_dma.address, controller->identify_dma.size, &controller->power_profile);
@@ -6682,6 +6721,14 @@ nvme_probe_namespace(
 
 	/* hw.diskstats lists the namespace as an NVMe disk (ws134-p006). */
 	disk_set_stats_kind(disk, DISK_STATS_KIND_NVME);
+
+	/* Names the drive with what Identify Controller reported; NVMe has no vendor text. */
+	kern_memset(&identity, 0, sizeof(identity));
+	identity.model = controller->model;
+	identity.model_length = sizeof(controller->model);
+	identity.serial = controller->serial;
+	identity.serial_length = sizeof(controller->serial);
+	disk_set_identity(disk, &identity);
 
 	/* Checks the operation status. */
 	error = disk_create(disk);

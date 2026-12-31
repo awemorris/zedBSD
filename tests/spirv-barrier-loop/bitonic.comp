@@ -1,0 +1,35 @@
+#version 450
+// A bitonic sort whose nested loops have constant bounds.
+// Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) buffer O { uint o[]; };
+shared uint s[64];
+
+void sync()
+{
+	memoryBarrierShared();
+	barrier();
+}
+
+void main()
+{
+	uint l = gl_LocalInvocationIndex;
+
+	s[l] = o[l];
+	sync();
+	for (uint k = 2u; k <= 64u; k <<= 1)
+	{
+		for (uint j = k >> 1; j > 0u; j >>= 1)
+		{
+			uint p = l ^ j;
+			uint a = s[l];
+			uint b = s[p];
+			sync();
+			bool up = (l & k) == 0u;
+			bool lo = l < p;
+			s[l] = (lo == up) ? min(a, b) : max(a, b);
+			sync();
+		}
+	}
+	o[l] = s[l];
+}

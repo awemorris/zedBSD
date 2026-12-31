@@ -6,13 +6,12 @@
  */
 
 /*
- * keiland-preview (WS168 p003, plan/ws168/preview-sandbox-design.md section 4):
- * makes the preview (a small picture) of a picture or a PDF document, in
- * a process that can do nothing but compute.  The caller opens the input
- * file as fd 0 and the output file as fd 1 and starts the program in a
- * sandbox (zedBSD's sandbox_spawn: no other descriptor, no path, no
- * network, no new process); on Linux the program confines itself with
- * seccomp before it reads a byte (confine.c of each system's directory).
+ * keiland-preview: makes the preview (a small picture) of a picture or a PDF
+ * document, in a process that can do nothing but compute.  The caller opens
+ * the input file as fd 0 and the output file as fd 1 and starts the program
+ * in a sandbox (zedBSD's sandbox_spawn: no other descriptor, no path, no
+ * network, no new process); on Linux the program confines itself with seccomp
+ * before it reads a byte (confine.c of each system's directory).
  *
  *   keiland-preview --width=N --height=N [--fit=contain|cover] [--stamp=TEXT]
  *   keiland-preview --info
@@ -25,9 +24,9 @@
  * fd 1 with write(2) (the C library's stdio is not used: its first use
  * asks whether the descriptor is a terminal).
  *
- * --info (ws157-p013, info.c) reads only the input's first
- * PREVIEW_INFO_MAX bytes and writes, instead of a picture, what the file
- * is: its kind, a picture's size and a JPEG's date, as text.
+ * --info (info.c) reads only the input's first PREVIEW_INFO_MAX bytes and
+ * writes, instead of a picture, what the file is: its kind, a picture's size
+ * and a JPEG's date, as text.
  */
 
 #ifndef KEILAND_PREVIEW_H
@@ -36,7 +35,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* The exit statuses (section 4.1). */
+/* The exit statuses. */
 #define PREVIEW_OK		0
 #define PREVIEW_UNKNOWN		1	/* not a kind the program reads */
 #define PREVIEW_DAMAGED		2	/* the kind's, but it cannot be decoded */
@@ -47,12 +46,11 @@
 #define PREVIEW_NO_SANDBOX	70	/* the system's confinement could not be entered (Linux, FreeBSD) */
 
 /*
- * The largest input read, the largest side asked for, and the largest
- * picture decoded: Photos' own limits since its pictures are made here
- * (ws157-p015, the user's decision L1 of 2026-10-11), within the child's
- * 1 GiB of memory and 10 s of processor time (client.h).  A JPEG is
- * decoded scaled down as far as the size asked allows (ws157-p017), and
- * the picture limits apply to its scaled size.
+ * The largest input read, the largest side asked for, and the largest picture
+ * decoded: Photos' own limits since its pictures are made here, within the
+ * child's 1 GiB of memory and 10 s of processor time (client.h).  A JPEG is
+ * decoded scaled down as far as the size asked allows, and the picture limits
+ * apply to its scaled size.
  */
 #define PREVIEW_INPUT_MAX	(96UL * 1024UL * 1024UL)
 #define PREVIEW_SIDE_MAX	4096
@@ -76,7 +74,7 @@ struct preview_image {
  * A test build (PREVIEW_TEST_ESCAPE 1, never installed) takes
  * --test-escape=open|socket|fork: after the confinement and the reading
  * of the input it tries the call, as code planted in a file would, so the
- * tests see the confinement end the process (section 6).
+ * tests see the confinement end the process.
  */
 #ifndef PREVIEW_TEST_ESCAPE
 #define PREVIEW_TEST_ESCAPE	0
@@ -113,7 +111,7 @@ int preview_info(int input, int output);
 int preview_make(int input, int output, const struct preview_request *request);
 int preview_write_ppm(int fd, const struct preview_image *image, const char *stamp);
 
-/* The substitute fonts carried in the program (fonts.c, ws177-p010). */
+/* The substitute fonts carried in the program (fonts.c). */
 int preview_fonts_register(void);
 
 /* The system's confinement (each system's confine.c). */

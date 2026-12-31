@@ -6,7 +6,8 @@
  */
 
 /*
- * Host test of the choice between GPT and legacy MBR.
+ * Host test of the choice between GPT and legacy MBR, and of the kind of
+ * table each records on the disk.
  *
  * The real pcat.c, gpt.c and mbr.c read disks held in memory.  Each disk has
  * 32768 blocks of 512 bytes: the GPT is made of a protective MBR, the header
@@ -36,6 +37,9 @@ static uint8_t image[(size_t)BLOCKS * BLOCK];
 static uint64_t unreadable;
 static unsigned failures;
 
+/* The kind of partition table the reader of the last scan recorded. */
+static char recorded[8];
+
 /* The kernel's block read, from the disk of the case. */
 int
 disk_read(
@@ -53,6 +57,16 @@ disk_read(
 	/* Gives the blocks. */
 	memcpy(buffer, image + lba * BLOCK, (size_t)count * BLOCK);
 	return 0;
+}
+
+/* The kernel's record of a disk's partition table kind, kept for the case. */
+void
+disk_set_table(
+	struct disk *disk,
+	const char *table)
+{
+	(void)disk;
+	snprintf(recorded, sizeof(recorded), "%s", table);
 }
 
 /* The kernel's memory, from the host. */
@@ -203,13 +217,15 @@ make_mbr(void)
 
 /*
  * Scans the disk and compares the result and the partitions with blocks, to
- * "start count start count ..." of the entries that hold blocks.
+ * "start count start count ..." of the entries that hold blocks, and the
+ * recorded kind of table with table.
  */
 static void
 expect(
 	const char *name,
 	int result,
-	const char *blocks)
+	const char *blocks,
+	const char *table)
 {
 	struct partition entries[CAPACITY];
 	struct disk disk;
@@ -223,6 +239,7 @@ expect(
 	disk.d_block_count = BLOCKS;
 	memset(entries, 0, sizeof(entries));
 	found[0] = '\0';
+	recorded[0] = '\0';
 
 	count = drv_partition_scheme_pcat_auto.scan(&drv_partition_scheme_pcat_auto, &disk, entries, CAPACITY);
 	for (index = 0U; count > 0 && index < (unsigned)count; index++) {
@@ -235,6 +252,12 @@ expect(
 
 	if (count != result || strcmp(found, blocks) != 0) {
 		printf("FAIL %s: result %d \"%s\", not %d \"%s\"\n", name, count, found, result, blocks);
+		failures++;
+		return;
+	}
+
+	if (strcmp(recorded, table) != 0) {
+		printf("FAIL %s: table \"%s\", not \"%s\"\n", name, recorded, table);
 		failures++;
 		return;
 	}
@@ -252,39 +275,46 @@ main(void)
 	/* A disk that held a GPT: its backup header is still in the last block. */
 	make_gpt();
 	make_mbr();
-	expect("MBR over an old GPT", 4, mbr_blocks);
+	expect("MBR over an old GPT", 4, mbr_blocks, "dos");
 
 	/* The last block of an MBR disk cannot be read. */
 	memset(image, 0, sizeof(image));
 	make_mbr();
 	unreadable = BLOCKS - 1U;
-	expect("MBR with an unreadable last block", 4, mbr_blocks);
+	expect("MBR with an unreadable last block", 4, mbr_blocks, "dos");
 
 	/* A plain MBR disk. */
 	memset(image, 0, sizeof(image));
 	make_mbr();
-	expect("MBR", 4, mbr_blocks);
+	expect("MBR", 4, mbr_blocks, "dos");
 
 	/* A plain GPT disk. */
 	make_gpt();
-	expect("GPT", 1, "2048 4096");
+	expect("GPT", 1, "2048 4096", "gpt");
 
 	/* A damaged primary header behind the EE entry: the backup is used. */
 	make_gpt();
 	image[BLOCK + 40U] ^= 0xffU;
-	expect("GPT with a damaged primary header", 1, "2048 4096");
+	expect("GPT with a damaged primary header", 1, "2048 4096", "gpt");
 
 	/* The same when the primary header cannot be read. */
 	make_gpt();
 	unreadable = 1U;
-	expect("GPT with an unreadable primary header", 1, "2048 4096");
+	expect("GPT with an unreadable primary header", 1, "2048 4096", "gpt");
 
 	/* A new MBR in block 0 alone: the old header and entries stay behind it. */
 	make_gpt();
 	memset(image, 0, BLOCK);
 	mbr_entry(0U, 0x0cU, 2048U, 4096U);
 	mbr_entry(1U, 0x83U, 6144U, 2048U);
-	expect("MBR over an old GPT header at block 1", 4, mbr_blocks);
+	expect("MBR over an old GPT header at block 1", 4, mbr_blocks, "dos");
+
+	/* A signature with no usable entry, as a FAT volume without a table has, names no table. */
+	memset(image, 0, sizeof(image));
+	unreadable = UINT64_MAX;
+	image[510] = 0x55U;
+	image[511] = 0xaaU;
+	expect("a signature without partitions", 4, "", "");
 
 	if (failures != 0U) {
 		printf("disklabel-pcat: FAIL (%u)\n", failures);

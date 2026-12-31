@@ -1,0 +1,18 @@
+#version 450
+// A sample under each side of a branch.
+// Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0, std430) buffer O { vec4 o[]; } o;
+layout(set = 0, binding = 1) uniform sampler2D s;
+void main()
+{
+	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	vec2 t = (vec2(p) + 0.5) / 64.0;
+	uint x = gl_GlobalInvocationID.y * 64u + gl_GlobalInvocationID.x;
+	vec4 r = vec4(0.0);
+	if ((p.x & 1) == 0)
+		r = texelFetch(s, p, 0);
+	else
+		r = textureLod(s, t, 0.0);
+	o.o[x] = r;
+}

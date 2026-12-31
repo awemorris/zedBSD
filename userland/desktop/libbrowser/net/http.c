@@ -34,6 +34,7 @@
 #include <zlib/zlib.h>
 
 #include <errno.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -49,6 +50,13 @@
 
 /* The largest response a fetch reads, in bytes. */
 #define NET_HTTP_MAX_RESPONSE	((size_t)256U * 1024U * 1024U)
+
+/*
+ * The longest body a Content-Length or a chunk's size tells: larger ones are
+ * taken as this.  A reader that keeps the body refuses it past its own limit
+ * long before; one that streams it (the loader's) reads all of it.
+ */
+#define HTTP_LENGTH_MAX		(SIZE_MAX / 4U)
 
 /*
  * The most room taken at once for bytes that a response only says will come:
@@ -751,7 +759,15 @@ http_fetch_lines(
 	switch (kind) {
 	case NET_FETCH_DOCUMENT:
 		mode = "navigate";
-		destination = frame ? "iframe" : "document";
+
+		/* The element that holds the document names the destination. */
+		destination = "document";
+		if (frame == NET_NESTED_IFRAME)
+			destination = "iframe";
+		else if (frame == NET_NESTED_OBJECT)
+			destination = "object";
+		else if (frame == NET_NESTED_EMBED)
+			destination = "embed";
 		break;
 	case NET_FETCH_IMAGE:
 		destination = "image";
@@ -773,6 +789,10 @@ http_fetch_lines(
 		mode = "cors";
 		break;
 	}
+	if (send != NULL && send->worker)
+		destination = "worker";
+	if (send != NULL && send->track)
+		destination = "track";
 	if (send != NULL && send->mode != 0) {
 		switch (send->mode) {
 		case NET_MODE_CORS:
@@ -1184,6 +1204,240 @@ net_http_referrer_policy_header(
 	return policy;
 }
 
+/*
+ * Tells whether a response's header lines give it a Cross-Origin-Opener-Policy
+ * other than the single value unsafe-none: an unknown value and more than one
+ * line count as one.  headers is the response's header lines ("Name: value",
+ * LF each).
+ */
+int
+net_http_opener_policy_present(
+	const char *headers,
+	size_t length)
+{
+	static const char name[] = "cross-origin-opener-policy:";
+	static const char unsafe[] = "unsafe-none";
+	const char *line;
+	const char *end;
+	const char *value;
+	size_t line_length;
+	size_t value_length;
+	size_t count;
+	int named;
+	int differ;
+	int unsafe_value;
+
+	/* Counts the header's lines and remembers whether the last one says unsafe-none. */
+	count = 0U;
+	unsafe_value = 0;
+	line = headers;
+	while (line != NULL && length != 0U) {
+		end = memchr(line, '\n', length);
+		if (end == NULL) {
+			line_length = length;
+		} else {
+			line_length = (size_t)(end - line);
+		}
+
+		/* The header's name, whatever its case. */
+		named = 0;
+		if (line_length >= sizeof(name) - 1U)
+			named = http_policy_word(line, sizeof(name) - 1U, name);
+		if (named) {
+			/* The value without the blanks around it. */
+			value = line + sizeof(name) - 1U;
+			value_length = line_length - (sizeof(name) - 1U);
+			while (value_length != 0U && (*value == ' ' || *value == '\t')) {
+				value++;
+				value_length--;
+			}
+			while (value_length != 0U && (value[value_length - 1U] == ' ' || value[value_length - 1U] == '\t'))
+				value_length--;
+
+			/* The value is compared with its case. */
+			unsafe_value = 0;
+			if (value_length == sizeof(unsafe) - 1U) {
+				differ = memcmp(value, unsafe, value_length);
+				if (differ == 0)
+					unsafe_value = 1;
+			}
+			count++;
+		}
+
+		/* The next line. */
+		if (end == NULL)
+			break;
+		length -= line_length + 1U;
+		line = end + 1;
+	}
+
+	/* No header at all, or the single value unsafe-none, is no policy. */
+	if (count == 0U)
+		return 0;
+	if (count == 1U && unsafe_value)
+		return 0;
+
+	/* Succeeded: the response has a policy. */
+	return 1;
+}
+
+/*
+ * Tells whether a response's Cross-Origin-Resource-Policy lets a document of
+ * an origin (its text; "null" for an opaque one) use what is at its URL.  No
+ * header, more than one, or a value that is neither same-origin nor same-site
+ * (the case counts) lets every origin use it.  same-site keeps out another
+ * origin at an IP address.
+ * https://fetch.spec.whatwg.org/#cross-origin-resource-policy-header
+ */
+int
+net_http_resource_allows(
+	const char *headers,
+	size_t headers_length,
+	const char *origin,
+	const char *url,
+	size_t url_length)
+{
+	static const char name[] = "cross-origin-resource-policy:";
+	struct net_url from;
+	struct net_url to;
+	const char *line;
+	const char *end;
+	const char *value;
+	size_t line_length;
+	size_t value_length;
+	size_t length;
+	unsigned count;
+	int named;
+	int differs;
+	int same;
+	int origin_only;
+	int site_only;
+	int allowed;
+	int error;
+	char last;
+
+	/* Counts the header's lines, and remembers which of the two values that restrict the last one says. */
+	count = 0U;
+	origin_only = 0;
+	site_only = 0;
+	line = headers;
+	length = headers_length;
+	while (line != NULL && length != 0U) {
+		end = memchr(line, '\n', length);
+		line_length = end == NULL ? length : (size_t)(end - line);
+		named = 0;
+		if (line_length >= sizeof(name) - 1U)
+			named = http_policy_word(line, sizeof(name) - 1U, name);
+		if (named) {
+			value = line + sizeof(name) - 1U;
+			value_length = line_length - (sizeof(name) - 1U);
+			while (value_length != 0U && (*value == ' ' || *value == '\t')) {
+				value++;
+				value_length--;
+			}
+			while (value_length != 0U && (value[value_length - 1U] == ' ' || value[value_length - 1U] == '\t'))
+				value_length--;
+			/* The values that restrict are told with their case. */
+			origin_only = 0;
+			if (value_length == sizeof("same-origin") - 1U) {
+				differs = memcmp(value, "same-origin", value_length);
+				origin_only = !differs;
+			}
+			site_only = 0;
+			if (value_length == sizeof("same-site") - 1U) {
+				differs = memcmp(value, "same-site", value_length);
+				site_only = !differs;
+			}
+			count++;
+		}
+		if (end == NULL)
+			break;
+		length -= line_length + 1U;
+		line = end + 1;
+	}
+
+	/* Several headers make a joined value, which is no known one. */
+	if (count != 1U || (!origin_only && !site_only))
+		return 1;
+
+	/* What it is and who asks: an address or an origin that does not parse (an opaque one is "null") is kept out. */
+	memset(&from, 0, sizeof(from));
+	memset(&to, 0, sizeof(to));
+	allowed = 0;
+	error = net_url_parse(url, url_length, NULL, &to);
+	if (error != 0)
+		goto release_urls;
+	error = net_url_parse(origin, strlen(origin), NULL, &from);
+	if (error != 0)
+		goto release_urls;
+
+	/* The same origin may always use it. */
+	same = net_url_same_origin(&from, &to);
+	if (same) {
+		allowed = 1;
+		goto release_urls;
+	}
+	if (origin_only)
+		goto release_urls;
+
+	/* Of a same-site value, another origin at an IP address is kept out. */
+	if (to.host == NULL || to.host[0] == '\0' || to.host[0] == '[')
+		goto release_urls;
+	last = to.host[strlen(to.host) - 1U];
+	if (last >= '0' && last <= '9')
+		goto release_urls;
+	allowed = net_site_same(origin, &to);
+
+release_urls:
+
+	/* Both parsed addresses go. */
+	net_url_release(&from);
+	net_url_release(&to);
+
+	/* Succeeded: allowed tells whether the origin may use it. */
+	return allowed;
+}
+
+/*
+ * Tells whether a response's Cross-Origin-Resource-Policy keeps it from the request it answers.  Only a no-cors request is
+ * asked: a CORS one is judged by its own headers, and a document by its frame's rules.  initiator is the origin of the
+ * document that asks (NULL: the browser itself, which nothing is kept from).
+ */
+int
+net_http_resource_refused(
+	int kind,
+	int mode,
+	const char *initiator,
+	const struct net_url *url,
+	const struct wb_buffer *headers)
+{
+	struct wb_buffer text;
+	int judged;
+	int allowed;
+	int refused;
+	int error;
+
+	/* A picture, a script and a style sheet are no-cors requests unless they say another mode. */
+	judged = mode == NET_MODE_NO_CORS;
+	if (mode == 0)
+		judged = kind == NET_FETCH_IMAGE || kind == NET_FETCH_SCRIPT || kind == NET_FETCH_STYLE;
+	if (!judged || initiator == NULL || headers->length == 0U)
+		return 0;
+
+	/* The URL that answered, against which the asking origin is judged. */
+	wb_buffer_init(&text);
+	error = net_url_serialize(url, 0, &text);
+	refused = 0;
+	if (error == 0) {
+		allowed = net_http_resource_allows((const char *)headers->data, headers->length, initiator, wb_buffer_string(&text), text.length);
+		refused = !allowed;
+	}
+	wb_buffer_release(&text);
+
+	/* Succeeded: whether the response is kept from it. */
+	return refused;
+}
+
 /* Tells whether a scheme is one HTTP fetches: http or https. */
 int
 net_http_is_web(
@@ -1502,9 +1756,9 @@ net_http_chunks_walk(
 				continue;
 			}
 
-			/* A size past the largest response, or a line too long, is refused before the size can wrap. */
+			/* A size past the longest body, or a line too long, is refused before the size can wrap. */
 			chunks->line++;
-			if (chunks->left > NET_HTTP_MAX_RESPONSE / 16U || chunks->line > HTTP_CHUNK_LINE_MAX) {
+			if (chunks->left > HTTP_LENGTH_MAX / 16U || chunks->line > HTTP_CHUNK_LINE_MAX) {
 				chunks->state = NET_HTTP_CHUNK_MALFORMED;
 				continue;
 			}
@@ -1872,6 +2126,8 @@ http_follow(
 	int redirects;
 	int is_web;
 	int redirected;
+	int refused;
+	int hop_policy;
 	int same;
 	int error;
 
@@ -1889,6 +2145,7 @@ http_follow(
 	wb_buffer_init(&location);
 	wb_buffer_init(&stopped);
 	kept_lines = NULL;
+	refused = 0;
 	current = send;
 	for (redirects = 0;; redirects++) {
 		/* Only http and https. */
@@ -1903,6 +2160,14 @@ http_follow(
 		error = http_request(jar, &url, current, response, &location);
 		if (error != 0)
 			break;
+
+		/* Its Cross-Origin-Resource-Policy may keep it from the document that asks, a redirect too. */
+		if (current != NULL)
+			refused = net_http_resource_refused(http_fetch_kind, current->mode, current->cookie_initiator, &url, &response->headers);
+		if (refused) {
+			error = EACCES;
+			break;
+		}
 
 		/* A redirect with a place to go is followed, unless the request takes it as its response; anything else is the response. */
 		redirected = net_http_is_redirect(response->status);
@@ -1966,6 +2231,19 @@ http_follow(
 				error = EPERM;
 			break;
 		}
+
+		/* The fragment of this URL goes on when the next has none. */
+		error = net_http_redirect_fragment(&url, &next);
+		if (error != 0) {
+			net_url_release(&next);
+			break;
+		}
+
+		/* Each hop is counted, and whether its response had an opener policy. */
+		response->redirects++;
+		hop_policy = net_http_opener_policy_present((const char *)response->headers.data, response->headers.length);
+		if (hop_policy)
+			response->opener_policy_hops++;
 
 		/* A hop to another origin is counted: a CORS fetch that left its origin stays one. */
 		if (!net_url_same_origin(&url, &next))
@@ -2922,9 +3200,11 @@ http_number_list(
 			break;
 		number = 0;
 		for (index = 0; index < member_length; index++) {
+			if (number > (HTTP_LENGTH_MAX - 9U) / 10U) {
+				number = HTTP_LENGTH_MAX;
+				continue;
+			}
 			number = number * 10U + (size_t)(member[index] - '0');
-			if (number > NET_HTTP_MAX_RESPONSE)
-				number = NET_HTTP_MAX_RESPONSE + 1U;
 		}
 		if (!headers->has_length) {
 			headers->content_length = number;
@@ -3354,6 +3634,29 @@ net_http_is_redirect(
 	/* 301, 302, 303, 307 and 308. */
 	if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308)
 		return 1;
+	return 0;
+}
+
+/*
+ * Gives the next URL of a redirect the fragment of the one it came from,
+ * when the Location gave it none (an empty one counts as one).  Returns 0
+ * or ENOMEM.
+ */
+int
+net_http_redirect_fragment(
+	const struct net_url *from,
+	struct net_url *next)
+{
+	/* Nothing to take, or a fragment of its own. */
+	if (from->fragment == NULL || next->fragment != NULL)
+		return 0;
+
+	/* The fragment goes on with the request. */
+	next->fragment = strdup(from->fragment);
+	if (next->fragment == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the next URL names the same place. */
 	return 0;
 }
 

@@ -657,7 +657,7 @@ key_draw_names(
 		width = (int32_t)KEY_DRAW_MARK + KEY_DRAW_MARK_GAP + glass_text_width(server, SIZE_BAR, name);
 		left = middle - width / 2;
 
-		/* The mark in its own colours: turned over for the dark appearance its pale petals would be black. */
+		/* The mark in its own colours, not turned over for the dark appearance. */
 		kept = kwl_accent_as_is(server);
 		glass_draw_mark(server, command, left, top + 2, KEY_DRAW_MARK, GLASS_MARK_BAR, 1.0f);
 		kwl_accent_done(server, kept);

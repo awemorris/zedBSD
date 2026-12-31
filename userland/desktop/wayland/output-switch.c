@@ -48,6 +48,7 @@
 
 #include "kwl.h"
 #include "compose.h"
+#include "confirm-ask.h"
 #include "extras.h"
 
 #include <errno.h>
@@ -1099,11 +1100,12 @@ kwl_output_size_set(
 		compose->rotation = rotation;
 	}
 
-	/* The security key and admin dialogs' places change with the desktop's size: no press is taken for the old ones. */
+	/* The system dialogs' places change with the desktop's size: no press is taken for the old ones. */
 	resized = width != server->width || height != server->height || scale120 != server->scale120;
 	if (resized) {
 		kwl_key_view_refit();
 		kwl_admin_ask_refit();
+		kwl_confirm_ask_refit();
 	}
 
 	/* The desktop's size, which the windows, the plane and wl_output take, and the pixels it is shown on. */

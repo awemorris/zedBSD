@@ -8,8 +8,8 @@
 /*
  * How text an input method is composing shows: a ground and an ink for the
  * reading (or the segments not being converted) and for the segment being
- * converted, and where that segment or the input method's cursor is in the
- * composed text.
+ * converted, where that segment or the input method's cursor is in the
+ * composed text, and whether the composed text stands on a ground at all.
  *
  * The one table and the one rule live here, in a header the compositor and
  * the applications' libraries include: every place that draws composed text
@@ -41,6 +41,13 @@
 #define KA_COMPOSE_DARK_FOCUS_GROUND	0xff93c5fdU
 #define KA_COMPOSE_DARK_FOCUS_INK	0xff101828U
 
+/*
+ * The end an input method gives with its cursor's place (begin) when the
+ * composed text is to stand on no ground, in the field's own ink (SKK's
+ * letters).  Public programs see it as KL_WINDOW_PREEDIT_BARE.
+ */
+#define KA_COMPOSE_BARE			(-2)
+
 /* The grounds and inks of composed text: the reading or the other segments, and the segment being converted. */
 struct ka_compose_colors {
 	uint32_t ground;
@@ -52,13 +59,15 @@ struct ka_compose_colors {
 /*
  * Where the input method's cursor is in the composed text a program holds:
  * the segment being converted (focused), or the cursor's place (caret), or
- * neither (begin and end are the text's end).
+ * neither (begin and end are the text's end).  bare says the text stands on
+ * no ground.
  */
 struct ka_compose_range {
 	size_t begin;
 	size_t end;
 	int focused;
 	int caret;
+	int bare;
 };
 
 /*
@@ -86,6 +95,7 @@ ka_compose_colors_of(
 	if (light_text)
 		return &dark;
 
+	/* A dark text stands on the light set's. */
 	return &light;
 }
 
@@ -100,7 +110,11 @@ ka_compose_light(
 	weighted = 2126U * ((text >> 16) & 0xffU) + 7152U * ((text >> 8) & 0xffU) + 722U * (text & 0xffU);
 
 	/* Above the middle of 0 to 255. */
-	return weighted / 10000U > 128U;
+	if (weighted / 10000U > 128U)
+		return 1;
+
+	/* A dark colour. */
+	return 0;
 }
 
 /*
@@ -108,7 +122,8 @@ ka_compose_light(
  * (the program may hold less than was sent).  A negative offset is no
  * segment and no cursor.  Else both are cut to the length and moved back to
  * a character's first byte; a segment is what is left between them, and the
- * cursor is at begin when the offsets came as one place (or reversed).
+ * cursor is at begin when the offsets came as one place (or reversed).  An
+ * end of KA_COMPOSE_BARE is a cursor at begin in text on no ground.
  */
 static inline void
 ka_compose_range_of(
@@ -120,6 +135,14 @@ ka_compose_range_of(
 {
 	size_t from;
 	size_t to;
+	int bare;
+
+	/* Text on no ground has its cursor at begin, as if both offsets came as that place. */
+	bare = 0;
+	if (begin >= 0 && end == KA_COMPOSE_BARE) {
+		end = begin;
+		bare = 1;
+	}
 
 	/* Nothing: the cursor is hidden. */
 	if (begin < 0 || end < 0) {
@@ -127,6 +150,7 @@ ka_compose_range_of(
 		range->end = length;
 		range->focused = 0;
 		range->caret = 0;
+		range->bare = 0;
 		return;
 	}
 
@@ -135,13 +159,21 @@ ka_compose_range_of(
 	to = (size_t)end;
 	if (from > length)
 		from = length;
+
+	/* The other end too. */
 	if (to > length)
 		to = length;
 
 	/* On a character's first byte. */
-	while (from > 0U && from < length && ((unsigned char)text[from] & 0xc0U) == 0x80U)
+	while (from > 0U &&
+	       from < length &&
+	       ((unsigned char)text[from] & 0xc0U) == 0x80U)
 		from--;
-	while (to > 0U && to < length && ((unsigned char)text[to] & 0xc0U) == 0x80U)
+
+	/* The other end too. */
+	while (to > 0U &&
+	       to < length &&
+	       ((unsigned char)text[to] & 0xc0U) == 0x80U)
 		to--;
 
 	/* A segment being converted. */
@@ -150,6 +182,7 @@ ka_compose_range_of(
 		range->end = to;
 		range->focused = 1;
 		range->caret = 0;
+		range->bare = bare;
 		return;
 	}
 
@@ -157,7 +190,12 @@ ka_compose_range_of(
 	range->begin = from;
 	range->end = from;
 	range->focused = 0;
-	range->caret = begin >= end;
+	range->caret = 0;
+	if (begin >= end)
+		range->caret = 1;
+
+	/* The ground, or none, as the input method said. */
+	range->bare = bare;
 }
 
 /*
@@ -177,9 +215,12 @@ ka_compose_trim(
 	length = 0U;
 	while (text[length] != '\0')
 		length++;
+
+	/* An empty text has no character to cut. */
 	if (length == 0U)
 		return 0U;
 
+	/* Back over the continuation bytes to the first byte. */
 	start = length - 1U;
 	while (start > 0U && ((unsigned char)text[start] & 0xc0U) == 0x80U)
 		start--;
@@ -200,6 +241,7 @@ ka_compose_trim(
 		return start;
 	}
 
+	/* The text ends with a whole character. */
 	return length;
 }
 

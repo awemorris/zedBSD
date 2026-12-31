@@ -8,7 +8,8 @@ ListenAddress 0.0.0.0
 # The one kind of host key the server offers; sshd-start makes it the first time.
 HostKey /etc/ssh/ssh_host_ed25519_key
 
-PermitRootLogin yes
+# Whether root may log in: no, prohibit-password (a key only) or yes.
+PermitRootLogin no
 PasswordAuthentication yes
 PermitEmptyPasswords no
 PubkeyAuthentication yes

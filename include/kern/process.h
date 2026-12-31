@@ -185,6 +185,12 @@ struct process {
 	 * alone.
 	 */
 	unsigned stop_continue_sequence;
+	/*
+	 * The counts of the monotonic counter the threads already reaped spent
+	 * on CPUs, under the lock.  With the counts of the threads in the list
+	 * it makes the process's CPU time.
+	 */
+	uint64_t reaped_cpu_counts;
 	volatile uint64_t cpu_ticks;
 	volatile uint64_t child_cpu_ticks;
 	volatile uint64_t user_ticks;
@@ -197,6 +203,12 @@ struct process {
 	uint64_t itimer_interval[3];
 	volatile unsigned itimer_sequence[3];
 	uint64_t itimer_real_armed;	/* clock_ticks() when ITIMER_REAL was last set */
+
+	/*
+	 * The tick the ending threads of the process wait for memory until,
+	 * 0 before any has.  Guarded by lock.
+	 */
+	uint64_t robust_deadline;
 	int exit_status;
 	int wait_status;
 	unsigned wait_stopped;
@@ -417,6 +429,24 @@ struct thread *
 thread_find_ref(
 	tid_t tid);
 
+/*
+ * Reports the counts of the monotonic counter the process's threads have
+ * spent on CPUs, the reaped ones included.  The caller holds the process's lock.
+ */
+uint64_t
+process_cpu_counts_locked(
+	const struct process *process);
+
+/*
+ * Reports the counts one thread of the process has spent on CPUs.  Gives
+ * ESRCH when the process has no thread of that number.
+ */
+int
+process_thread_cpu_counts(
+	struct process *process,
+	tid_t tid,
+	uint64_t *counts);
+
 int
 process_setpgid(
 	struct process *caller,
@@ -529,8 +559,7 @@ process_stop_current(
 void
 process_stop_for_signal(
 	int signo,
-	unsigned continue_sequence,
-	int for_tracer);
+	unsigned continue_sequence);
 
 unsigned
 process_continue_sequence(

@@ -6,16 +6,17 @@
  */
 
 /*
- * The menus of PDF Viewer in the compositor's System Menu: File (Open, Annotate
- * in Notes, Print (ws145-p007), Close, Quit), Edit (ws128-p004: Copy, Select All (ws177-p042), Find, Find Next and
- * Previous), View (the sidebar of page thumbnails, the two
- * modes, the two fits, the zoom) and Go (the pages), given to libkeiland
- * as a table (WS131 p017: kl_window_set_menu).  The viewer's state is the
- * actions' state (kl_window_set_action_state), which every item and
- * titlebar control of an action shows.  The compositor draws them and chooses an
- * item for its shortcut; the choice comes back as a KL_WINDOW_ACTION input
- * among the window's.  A compositor without the System Menu leaves the
- * viewer without menus, and the keys work as they do with them.
+ * The menus of PDF Viewer in the compositor's System Menu: File (Open,
+ * Annotate in Notes, Print, Close, Quit), Edit (Copy, Select All, Find, Find
+ * Next and Previous), View (the sidebar of page thumbnails, the two modes,
+ * the two fits, the zoom) and Go (the pages), given to libkeiland as a table
+ * (kl_window_set_menu).  The viewer's state is the actions' state
+ * (kl_window_set_action_state), which every item and titlebar control of an
+ * action shows.  The compositor draws them and chooses an item for its
+ * shortcut; the choice comes back as a KL_WINDOW_ACTION input among the
+ * window's.  A compositor without the System Menu leaves the viewer without
+ * menus, and the keys work as they do with them.  The pages' context menu
+ * (a right press or a long press) is opened as a popup of its own.
  */
 
 #include "window.h"
@@ -38,7 +39,7 @@
 #define MENU_CLOSE		13U
 #define MENU_QUIT		14U
 
-/* The items of Edit (ws128-p004). */
+/* The items of Edit. */
 #define MENU_COPY		40U
 #define MENU_EDIT_LINE		41U
 #define MENU_FIND		42U
@@ -49,6 +50,7 @@
 /* The items of View. */
 #define MENU_THUMBNAILS		19U
 #define MENU_THUMBNAILS_LINE	29U
+#define MENU_CONTENTS		49U
 #define MENU_SCROLL		20U
 #define MENU_PAGES		21U
 #define MENU_VIEW_LINE		22U
@@ -58,6 +60,9 @@
 #define MENU_ZOOM_IN		26U
 #define MENU_ZOOM_OUT		27U
 #define MENU_ZOOM_RESET		28U
+#define MENU_ROTATE_LINE	46U
+#define MENU_ROTATE_RIGHT	47U
+#define MENU_ROTATE_LEFT	48U
 
 /* The items of Go. */
 #define MENU_PREVIOUS		30U
@@ -65,6 +70,8 @@
 #define MENU_GO_LINE		32U
 #define MENU_FIRST		33U
 #define MENU_LAST		34U
+#define MENU_GO_PAGE		35U
+#define MENU_GO_PAGE_LINE	36U
 
 /* The keysyms of the shortcuts' keys that are not letters. */
 #define MENU_KEY_PLUS		0x2bU
@@ -90,6 +97,7 @@ static const struct kl_menu_entry menu_items[] = {
 	{ MENU_FIND_PREVIOUS, MENU_EDIT, KL_MENU_ITEM_NORMAL, "Find Previous", PV_ACTION_FIND_PREVIOUS, KL_MENU_ROLE_NONE, KL_MENU_SHIFT, MENU_KEY_F3 },
 	{ MENU_VIEW, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "View", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_THUMBNAILS, MENU_VIEW, KL_MENU_ITEM_CHECKBOX, "Page Thumbnails", PV_ACTION_THUMBNAILS, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ MENU_CONTENTS, MENU_VIEW, KL_MENU_ITEM_CHECKBOX, "Contents", PV_ACTION_CONTENTS, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_THUMBNAILS_LINE, MENU_VIEW, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_SCROLL, MENU_VIEW, KL_MENU_ITEM_RADIO, "Continuous Scroll", PV_ACTION_MODE_SCROLL, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_PAGES, MENU_VIEW, KL_MENU_ITEM_RADIO, "Single Page", PV_ACTION_MODE_PAGE, KL_MENU_ROLE_NONE, 0U, 0U },
@@ -100,15 +108,39 @@ static const struct kl_menu_entry menu_items[] = {
 	{ MENU_ZOOM_IN, MENU_VIEW, KL_MENU_ITEM_NORMAL, "Zoom In", PV_ACTION_ZOOM_IN, KL_MENU_ROLE_ZOOM_IN, KL_MENU_CTRL, MENU_KEY_PLUS },
 	{ MENU_ZOOM_OUT, MENU_VIEW, KL_MENU_ITEM_NORMAL, "Zoom Out", PV_ACTION_ZOOM_OUT, KL_MENU_ROLE_ZOOM_OUT, KL_MENU_CTRL, MENU_KEY_MINUS },
 	{ MENU_ZOOM_RESET, MENU_VIEW, KL_MENU_ITEM_NORMAL, "Reset Zoom", PV_ACTION_ZOOM_RESET, KL_MENU_ROLE_NONE, KL_MENU_CTRL, MENU_KEY_ZERO },
+	{ MENU_ROTATE_LINE, MENU_VIEW, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ MENU_ROTATE_RIGHT, MENU_VIEW, KL_MENU_ITEM_NORMAL, "Rotate Right", PV_ACTION_ROTATE_RIGHT, KL_MENU_ROLE_NONE, KL_MENU_CTRL, 'r' },
+	{ MENU_ROTATE_LEFT, MENU_VIEW, KL_MENU_ITEM_NORMAL, "Rotate Left", PV_ACTION_ROTATE_LEFT, KL_MENU_ROLE_NONE, KL_MENU_CTRL | KL_MENU_SHIFT, 'r' },
 	{ MENU_GO, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "Go", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_PREVIOUS, MENU_GO, KL_MENU_ITEM_NORMAL, "Previous Page", PV_ACTION_PREVIOUS, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_NEXT, MENU_GO, KL_MENU_ITEM_NORMAL, "Next Page", PV_ACTION_NEXT, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_GO_LINE, MENU_GO, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_FIRST, MENU_GO, KL_MENU_ITEM_NORMAL, "First Page", PV_ACTION_FIRST, KL_MENU_ROLE_NONE, 0U, 0U },
-	{ MENU_LAST, MENU_GO, KL_MENU_ITEM_NORMAL, "Last Page", PV_ACTION_LAST, KL_MENU_ROLE_NONE, 0U, 0U }
+	{ MENU_LAST, MENU_GO, KL_MENU_ITEM_NORMAL, "Last Page", PV_ACTION_LAST, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ MENU_GO_PAGE_LINE, MENU_GO, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ MENU_GO_PAGE, MENU_GO, KL_MENU_ITEM_NORMAL, "Go to Page...", PV_ACTION_GO_TO_PAGE, KL_MENU_ROLE_NONE, KL_MENU_CTRL, 'g' }
+};
+
+/* The pages' context menu; its actions' states are the menus'. */
+static const struct kl_menu_entry context_items[] = {
+	{ 100U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Copy", PV_ACTION_COPY, KL_MENU_ROLE_COPY, 0U, 0U },
+	{ 101U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Select All", PV_ACTION_SELECT_ALL, KL_MENU_ROLE_SELECT_ALL, 0U, 0U },
+	{ 102U, KL_MENU_ROOT, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 103U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Zoom In", PV_ACTION_ZOOM_IN, KL_MENU_ROLE_ZOOM_IN, 0U, 0U },
+	{ 104U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Zoom Out", PV_ACTION_ZOOM_OUT, KL_MENU_ROLE_ZOOM_OUT, 0U, 0U },
+	{ 105U, KL_MENU_ROOT, KL_MENU_ITEM_RADIO, "Fit Width", PV_ACTION_FIT_WIDTH, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 106U, KL_MENU_ROOT, KL_MENU_ITEM_RADIO, "Fit Page", PV_ACTION_FIT_PAGE, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 107U, KL_MENU_ROOT, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 108U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Rotate Right", PV_ACTION_ROTATE_RIGHT, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 109U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Rotate Left", PV_ACTION_ROTATE_LEFT, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 110U, KL_MENU_ROOT, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 111U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Annotate in Notes", PV_ACTION_ANNOTATE, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 112U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Print", PV_ACTION_PRINT, KL_MENU_ROLE_NONE, 0U, 0U }
 };
 
 
+static int menu_send(struct pv_menu *menu);
+static void menu_translate(struct kl_menu_entry *entries, size_t count);
 static void menu_action_state(struct pv_menu *menu, uint32_t action, int enabled, int checked);
 
 /*
@@ -130,7 +162,7 @@ pv_menu_open(
 	menu->window = window;
 
 	/* The menus; a compositor without the System Menu leaves the viewer without them (the controls still take the state). */
-	error = kl_window_set_menu(window->kui, menu_items, sizeof(menu_items) / sizeof(menu_items[0]));
+	error = menu_send(menu);
 	if (error == ENOTSUP) {
 		pv_log("MENU none errno=%d", error);
 		pv_menu_refresh(menu, state);
@@ -206,10 +238,13 @@ pv_menu_refresh(
 	menu_action_state(menu, PV_ACTION_LAST, state->has_document, 0);
 	menu_action_state(menu, PV_ACTION_ZOOM_IN, state->has_document, 0);
 	menu_action_state(menu, PV_ACTION_ZOOM_OUT, state->has_document, 0);
-	menu_action_state(menu, PV_ACTION_PAGE_INFO, state->has_document, 0);
+	menu_action_state(menu, PV_ACTION_GO_TO_PAGE, state->has_document, 0);
+	menu_action_state(menu, PV_ACTION_ROTATE_RIGHT, state->has_document, 0);
+	menu_action_state(menu, PV_ACTION_ROTATE_LEFT, state->has_document, 0);
 
 	/* The ones in force checked. */
 	menu_action_state(menu, PV_ACTION_THUMBNAILS, state->has_document, state->thumbnails);
+	menu_action_state(menu, PV_ACTION_CONTENTS, state->has_contents, state->contents);
 	menu_action_state(menu, PV_ACTION_MODE_SCROLL, 1, scrolling);
 	menu_action_state(menu, PV_ACTION_MODE_PAGE, 1, paging);
 	menu_action_state(menu, PV_ACTION_FIT_WIDTH, state->has_document, fitting_width);
@@ -218,6 +253,50 @@ pv_menu_refresh(
 	/* Shown. */
 	menu->shown = *state;
 	menu->sent = 1;
+}
+
+/* Opens the pages' context menu at a place of the window, for its last press. */
+void
+pv_menu_context(
+	struct pv_menu *menu,
+	int x,
+	int y)
+{
+	struct kl_menu_entry entries[sizeof(context_items) / sizeof(context_items[0])];
+	int error;
+
+	/* The items in the desktop's language. */
+	memcpy(entries, context_items, sizeof(entries));
+	menu_translate(entries, sizeof(entries) / sizeof(entries[0]));
+
+	/* The compositor shows it at the press (one still open is replaced); without the System Menu nothing opens. */
+	error = kl_window_popup_menu(menu->window->kui, entries, sizeof(entries) / sizeof(entries[0]), x, y);
+	if (error != 0) {
+		pv_log("CONTEXT-MENU none errno=%d", error);
+		return;
+	}
+
+	/* The log line the tests read. */
+	pv_log("CONTEXT-MENU open x=%d y=%d", x, y);
+}
+
+/*
+ * Sends the menus again in the desktop's language, which changed.
+ */
+void
+pv_menu_language(
+	struct pv_menu *menu)
+{
+	int error;
+
+	/* Without the System Menu there is none to send. */
+	if (!menu->shown_once)
+		return;
+
+	/* The same items with their new words. */
+	error = menu_send(menu);
+	if (error != 0)
+		pv_log("MENU language-failed errno=%d", error);
 }
 
 /*
@@ -231,6 +310,42 @@ pv_menu_close(
 	if (menu->window != NULL && menu->shown_once)
 		(void)kl_window_set_menu(menu->window->kui, NULL, 0U);
 	memset(menu, 0, sizeof(*menu));
+}
+
+/* Gives libkeiland the window's menu in the desktop's language; 0 or an errno value. */
+static int
+menu_send(
+	struct pv_menu *menu)
+{
+	struct kl_menu_entry entries[sizeof(menu_items) / sizeof(menu_items[0])];
+	int error;
+
+	/* The table with its words. */
+	memcpy(entries, menu_items, sizeof(entries));
+	menu_translate(entries, sizeof(entries) / sizeof(entries[0]));
+
+	/* libkeiland sends what changed. */
+	error = kl_window_set_menu(menu->window->kui, entries, sizeof(entries) / sizeof(entries[0]));
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Puts each label of a menu's items in the desktop's language; a separator has none. */
+static void
+menu_translate(
+	struct kl_menu_entry *entries,
+	size_t count)
+{
+	size_t index;
+
+	/* Each item's word. */
+	for (index = 0; index < count; index++) {
+		if (entries[index].label[0] != '\0')
+			entries[index].label = kl_tr(entries[index].label);
+	}
 }
 
 /* Sets an action's state: enabled or greyed, checked or not (a refusal is logged). */

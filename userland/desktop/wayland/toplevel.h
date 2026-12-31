@@ -32,6 +32,7 @@ void kwl_toplevel_surface_gone(struct kwl_object *surface);
 int kwl_toplevel_motion(struct kwl_server *server);
 int kwl_toplevel_button(struct kwl_server *server, uint32_t state);
 int kwl_toplevel_resize_start(struct kwl_server *server, struct kwl_object *surface, uint32_t edges);
+void kwl_toplevel_close_ask(struct kwl_object *surface);
 void kwl_ping_send(struct kwl_client *client);
 void kwl_ping_pong(struct kwl_client *client, uint32_t serial);
 

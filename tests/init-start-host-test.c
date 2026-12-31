@@ -2165,6 +2165,37 @@ case_desktop_shown_greeter(
 		CHECK(process->started_at < 3000U, "shown_greeter: before the late service's readiness");
 }
 
+/* A greeter that ends while a late service comes up gives the login before the next late service. */
+static void
+case_round_collects(
+	void)
+{
+	struct service *greeter;
+	struct service *getty;
+	struct service *slow;
+	struct service *silent;
+	struct process *process;
+
+	reset();
+	greeter = add_service("greeter", 0);
+	greeter->desktop = 1;
+	strcpy(greeter->replaces, "getty");
+	(void)add_running(greeter);
+	getty = add_service("getty", 0);
+	slow = add_service("slow", 1);
+	slow->notify_timeout = 10;
+	silent = add_service("silent", 1);
+	silent->notify_timeout = 30;
+	processes[0].ends_at = 500U;
+	RUN(start_round(START_ROUND_ALL), "round_collects");
+	CHECK(greeter->pid == 0, "round_collects: the greeter ended");
+	CHECK(getty->state == SERVICE_RUNNING, "round_collects: the getty runs");
+	process = process_of(getty->pid);
+	CHECK(process != NULL, "round_collects: the getty's process");
+	if (process != NULL)
+		CHECK(process->started_at < 20000U, "round_collects: before the next late service");
+}
+
 /* A service that fails inside the stop is restarted before the late services, also once shown. */
 static void
 case_desktop_shown_restart(
@@ -2239,6 +2270,7 @@ main(
 	case_ready_beside_action();
 	case_ready_ended_beside_action();
 	case_round_stops();
+	case_round_collects();
 	case_abandoned_is_stopped();
 	case_reap_restarts();
 	case_quick_ends();

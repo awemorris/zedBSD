@@ -98,6 +98,9 @@ int view_ports_move(struct view_ports *ports, uint64_t id, int64_t next);
  */
 int view_ports_claim(struct view_ports *ports, uint64_t id, struct bind_window *window, uint64_t frame, void *runner, int64_t *next);
 
+/* Whether an end is there and not closed. */
+int view_ports_open_end(struct view_ports *ports, uint64_t id);
+
 /* Closes an end: what waited for it is dropped (and the ends that carried), and a pair of closed ends is forgotten. */
 void view_ports_close(struct view_ports *ports, uint64_t id);
 

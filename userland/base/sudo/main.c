@@ -16,9 +16,12 @@
  *   sudo -v                                authenticate, and remember it
  *   sudo -k | -K                           forget this place's, or all
  *
- * With --passkey a password that is needed is replaced by a security key of
- * the caller's account (passkey.c); whatever keeps the key from being used,
- * the password is asked.
+ * With --passkey a password that is needed is replaced by the caller's
+ * account's PIN or a security key of the account, the PIN first (passkey.c);
+ * whatever keeps them from being used, the password is asked.  An account
+ * without a password (*passkey in its shadow line) is asked for the PIN or the
+ * key the same way, --passkey or not, and never for a password: when neither
+ * signs it in, nothing runs.  Its -S gives the PIN on standard input.
  *
  * The rules: without /etc/sudoers, root and the members of the group wheel
  * (their primary group, or named in it) may run any command as any user, and
@@ -195,8 +198,12 @@ main(
 			fprintf(stderr, "sudo: not installed set-user-ID root\n");
 		else
 			fprintf(stderr, "sudo: cannot set up a safe environment: %s\n", strerror(error));
+
+		/* A process left unsafe runs nothing. */
 		return SUDO_FAILED;
 	}
+
+	/* The log is sudo's own from here. */
 	openlog("sudo", LOG_PID, LOG_AUTH);
 
 	/* The command line. */
@@ -204,6 +211,8 @@ main(
 	if (error != 0) {
 		if (run->wrong.text[0] != '\0')
 			fprintf(stderr, "sudo: %s\n", run->wrong.text);
+
+		/* A command line that could not be read is answered with the usage. */
 		usage(stderr);
 		return SUDO_USAGE;
 	}
@@ -213,6 +222,8 @@ main(
 		usage(stdout);
 		return 0;
 	}
+
+	/* -V only tells the version. */
 	if (run->options.version) {
 		print_version();
 		return 0;
@@ -227,6 +238,8 @@ main(
 			    strerror(run->caller.terminal_error));
 			return SUDO_FAILED;
 		}
+
+		/* -K removes every memory and nothing else. */
 		if (run->options.remove_all)
 			error = remember_forget_all(run->caller.uid);
 		else
@@ -237,6 +250,8 @@ main(
 			fprintf(stderr, "sudo: cannot forget the memory in /run/sudo: %s\n", strerror(error));
 			return SUDO_FAILED;
 		}
+
+		/* -k alone only forgets. */
 		return 0;
 	}
 
@@ -263,6 +278,8 @@ main(
 		error = repair_check(run, found);
 	else
 		error = rule_check(run, found);
+
+	/* A failure of the rules is already said. */
 	if (error != 0)
 		return SUDO_FAILED;
 
@@ -285,12 +302,20 @@ main(
 	/* -l only tells. */
 	if (run->options.list) {
 		status = list_run(run);
-		return status;
+		if (status != 0)
+			return status;
+
+		/* Succeeded: it was told. */
+		return 0;
 	}
 
 	/* The command. */
 	status = command_run(run);
-	return status;
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the command ran, and ended well. */
+	return 0;
 }
 
 /* Tells whether -k was given without anything to run or to ask about. */
@@ -301,6 +326,8 @@ forget_alone(
 	/* A command, a shell, -l or -v make -k mean "ask anew" instead. */
 	if (!options->forget || options->command != NULL)
 		return 0;
+
+	/* -k with anything to run or ask about is not alone. */
 	if (options->shell || options->login || options->list || options->validate)
 		return 0;
 
@@ -323,6 +350,8 @@ memory_key(
 	/* A kernel that could not be asked says nothing about where the caller is. */
 	if (caller->terminal_error != 0)
 		return 0;
+
+	/* A key for this caller, filled from the start. */
 	memset(key, 0, sizeof(*key));
 	key->uid = (uint32_t)caller->uid;
 
@@ -332,12 +361,16 @@ memory_key(
 	} else if (caller->terminal != 0U) {
 		if (caller->session <= 0)
 			return 0;
+
+		/* A terminal gives the memory its place. */
 		key->kind = REMEMBER_TERMINAL;
 		key->terminal = caller->terminal;
 		key->process = (uint32_t)caller->session;
 	} else {
 		if (caller->parent <= 0)
 			return 0;
+
+		/* Without one the parent gives it. */
 		key->kind = REMEMBER_PARENT;
 		key->process = (uint32_t)caller->parent;
 	}
@@ -371,11 +404,17 @@ forget_session(
 	known = memory_key(caller, 1, &key);
 	if (known)
 		failed = remember_forget(&key);
+
+	/* The first failure is the one said. */
 	if (error == 0)
 		error = failed;
 
-	/* Succeeded or not: the first failure says. */
-	return error;
+	/* The first failure. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: what was remembered is forgotten. */
+	return 0;
 }
 
 /* Finds who runs sudo, the groups and the shadow line, and begins the line of the log.  Returns 0, or -1 said. */
@@ -408,6 +447,8 @@ caller_find(
 		fprintf(stderr, "sudo: who are you?\n");
 		return -1;
 	}
+
+	/* The caller's name heads the line of the log. */
 	run->record.caller = run->caller_entry.pw_name;
 
 	/* The caller's groups, all of them or a refusal. */
@@ -420,6 +461,8 @@ caller_find(
 	/* root needs no shadow line. */
 	if (run->caller.uid == 0)
 		return 0;
+
+	/* Whether the account may be used. */
 	error = account_state(run->caller_entry.pw_name, &run->state);
 	if (error != 0) {
 		accounts_unreadable(run, strerror(error), strerror(error));
@@ -448,6 +491,8 @@ target_find(
 	} else {
 		if (word == NULL)
 			word = "root";
+
+		/* The target by name or by ID. */
 		error = user_lookup(run, word, &known);
 		if (error != 0) {
 			accounts_unreadable(run, strerror(error), strerror(error));
@@ -479,6 +524,8 @@ target_find(
 			say_word("unknown group ", run->options.group, "");
 			return -1;
 		}
+
+		/* The group named takes the target's place. */
 		group = run->group_entry.gr_gid;
 	}
 
@@ -525,15 +572,22 @@ user_lookup(
 		good = number_read(word + 1, &number);
 		if (!good)
 			return 0;
+
+		/* The entry of that number. */
 		error = getpwuid_r((uid_t)number, &run->target_entry, run->target_buffer, sizeof(run->target_buffer), &found);
 	} else {
 		error = getpwnam_r(word, &run->target_entry, run->target_buffer, sizeof(run->target_buffer), &found);
 	}
+
+	/* A failed look is said by the caller. */
 	if (error != 0)
 		return error;
 
+	/* Whether it is there. */
+	if (found != NULL)
+		*known = 1;
+
 	/* Succeeded: the answer is in *known. */
-	*known = found != NULL;
 	return 0;
 }
 
@@ -560,15 +614,22 @@ group_lookup(
 		good = number_read(word + 1, &number);
 		if (!good)
 			return 0;
+
+		/* The entry of that number. */
 		error = getgrgid_r((gid_t)number, &run->group_entry, run->group_buffer, sizeof(run->group_buffer), &found);
 	} else {
 		error = getgrnam_r(word, &run->group_entry, run->group_buffer, sizeof(run->group_buffer), &found);
 	}
+
+	/* A failed look is said by the caller. */
 	if (error != 0)
 		return error;
 
+	/* Whether it is there. */
+	if (found != NULL)
+		*known = 1;
+
 	/* Succeeded: the answer is in *known. */
-	*known = found != NULL;
 	return 0;
 }
 
@@ -591,9 +652,13 @@ number_read(
 	for (cursor = word; *cursor != '\0'; cursor++) {
 		if (*cursor < '0' || *cursor > '9')
 			return 0;
+
+		/* A digit joins the number. */
 		digit = (unsigned long)(*cursor - '0');
 		if (total > (SUDO_NUMBER_MOST - digit) / 10UL)
 			return 0;
+
+		/* A number too large is no ID. */
 		total = total * 10UL + digit;
 	}
 
@@ -613,6 +678,7 @@ command_resolve(
 {
 	const char *word;
 	int error;
+	int failed;
 
 	/* -v asks only whether, and -l alone what may be run: there is no command. */
 	if (run->options.validate || (run->options.list && run->options.command == NULL))
@@ -630,12 +696,17 @@ command_resolve(
 		error = command_find(word, run->search, &run->command);
 		if (error == ENOENT) {
 			run->missing = 1;
-			return command_failed(run, "", word, ": command not found");
+			failed = command_failed(run, "", word, ": command not found");
+			return failed;
 		}
 
 		/* The look itself failed. */
-		if (error != 0)
-			return command_failed(run, "cannot look for the command: ", strerror(error), "");
+		if (error != 0) {
+			failed = command_failed(run, "cannot look for the command: ", strerror(error), "");
+			return failed;
+		}
+
+		/* The command is run by the path found. */
 		run->path = run->command.path;
 		run->arguments = run->options.command;
 	}
@@ -659,6 +730,7 @@ shell_resolve(
 	size_t size;
 	size_t index;
 	int error;
+	int failed;
 
 	/* The line of the log until the shell's text is made. */
 	shell = run->target.shell;
@@ -666,8 +738,10 @@ shell_resolve(
 	run->record.arguments = run->options.command;
 
 	/* A relative shell would be looked for where the caller stands. */
-	if (shell[0] != '/')
-		return command_failed(run, "the shell of ", run->target.name, " is not an absolute path");
+	if (shell[0] != '/') {
+		failed = command_failed(run, "the shell of ", run->target.name, " is not an absolute path");
+		return failed;
+	}
 
 	/* Its name, with "-" for a login shell. */
 	base = strrchr(shell, '/');
@@ -676,6 +750,8 @@ shell_resolve(
 		(void)snprintf(run->shell_name, sizeof(run->shell_name), "-%s", base);
 	else
 		(void)snprintf(run->shell_name, sizeof(run->shell_name), "%s", base);
+
+	/* The shell's own name comes first, then the words. */
 	run->shell_arguments[0] = run->shell_name;
 	run->shell_arguments[1] = NULL;
 	run->arguments = run->shell_arguments;
@@ -684,8 +760,12 @@ shell_resolve(
 	/* Under a file of rules the shell is matched and run by its canonical path, as a command is. */
 	if (run->rules_state == SUDOERS_GOOD) {
 		error = command_find(shell, "", &run->command);
-		if (error != 0 && error != ENOENT)
-			return command_failed(run, "cannot look for the command: ", strerror(error), "");
+		if (error != 0 && error != ENOENT) {
+			failed = command_failed(run, "cannot look for the command: ", strerror(error), "");
+			return failed;
+		}
+
+		/* A shell found is run by its canonical path. */
 		if (error == 0)
 			run->path = run->command.path;
 	}
@@ -698,14 +778,22 @@ shell_resolve(
 	size = 1U;
 	for (index = 0; run->options.command[index] != NULL; index++)
 		size += 3U * strlen(run->options.command[index]) + 3U;
+
+	/* The text of the command. */
 	text = malloc(size);
-	if (text == NULL)
-		return command_failed(run, "", strerror(ENOMEM), "");
+	if (text == NULL) {
+		failed = command_failed(run, "", strerror(ENOMEM), "");
+		return failed;
+	}
 
 	/* The words quoted for the shell. */
 	error = shell_command_text(run->options.command, text, size);
-	if (error != 0)
-		return command_failed(run, "", "the command is too long", "");
+	if (error != 0) {
+		failed = command_failed(run, "", "the command is too long", "");
+		return failed;
+	}
+
+	/* The shell is given the command to run with -c. */
 	run->shell_arguments[1] = "-c";
 	run->shell_arguments[2] = text;
 	run->shell_arguments[3] = NULL;
@@ -741,6 +829,8 @@ command_log(
 		refuse(run, "command not found");
 		return;
 	}
+
+	/* The reason as one text for the log. */
 	(void)snprintf(reason, sizeof(reason), "%s%s%s", run->failure_before, run->failure_word, run->failure_after);
 	refuse(run, reason);
 }
@@ -767,9 +857,14 @@ rules_load(
 	/* A good file says where commands are looked for, and how long and where an authentication holds. */
 	if (state == SUDOERS_GOOD) {
 		run->timeout = sudo_rules.timeout;
-		run->per_user = !sudo_rules.tty_tickets;
+		if (!sudo_rules.tty_tickets)
+			run->per_user = 1;
+
+		/* The search path of the rules, when they name one. */
 		if (sudo_rules.secure_path_set)
 			run->search = sudo_rules.text + sudo_rules.secure_path;
+
+		/* Succeeded: the rules are read. */
 		return 0;
 	}
 
@@ -820,6 +915,8 @@ rule_check(
 			say_word("", run->caller_entry.pw_name, " is not in the wheel group; this is logged");
 			return -1;
 		}
+
+		/* Root and a repair are answered without the file. */
 		rules_answer_all(run);
 		return 0;
 	}
@@ -836,12 +933,17 @@ rule_check(
 	 * those who may run any; -v and -l ask to be named; a run, to be
 	 * permitted.
 	 */
-	if (found != 0)
-		permitted = run->missing || run->answer.any_all_commands;
-	else if (run->options.validate || run->options.list)
+	permitted = 0;
+	if (found != 0) {
+		if (run->missing || run->answer.any_all_commands)
+			permitted = 1;
+	} else if (run->options.validate || run->options.list) {
 		permitted = run->answer.listed;
-	else
+	} else {
 		permitted = run->answer.allowed;
+	}
+
+	/* A refusal is logged and said. */
 	if (!permitted) {
 		rules_refuse(run);
 		return -1;
@@ -884,7 +986,10 @@ rules_ask(
 	/* As whom. */
 	request->target = run->target.name;
 	request->target_uid = run->target.uid;
-	request->group_given = run->options.group != NULL;
+	if (run->options.group != NULL)
+		request->group_given = 1;
+
+	/* The target's group and groups. */
 	request->target_group = run->target.gid;
 	request->target_groups = run->target.groups;
 	request->target_group_count = run->target.group_count;
@@ -894,6 +999,8 @@ rules_ask(
 		request->path = run->path;
 		request->arguments = run->arguments + 1;
 	}
+
+	/* The rules' answer for this request. */
 	error = sudoers_match(&sudo_rules, request, &sudo_lookup, &run->answer);
 	if (error != 0)
 		return error;
@@ -968,6 +1075,8 @@ repair_check(
 	error = account_wheel_read(run->caller_entry.pw_name, run->caller_entry.pw_gid, &in_wheel);
 	if (error != 0)
 		in_wheel = 0;
+
+	/* A repair is one command of the wheel group. */
 	repairs = 0;
 	if (found == 0)
 		repairs = repair_command(run);
@@ -989,6 +1098,8 @@ repair_check(
 		fprintf(stderr, "sudo: no command is allowed until it is corrected; run \"sudo visudo\"\n");
 	else
 		fprintf(stderr, "sudo: no command is allowed until it is corrected\n");
+
+	/* The repair is refused, and said. */
 	return -1;
 }
 
@@ -1006,8 +1117,12 @@ repair_command(
 	options = &run->options;
 	if (options->shell || options->login || options->list || options->validate)
 		return 0;
+
+	/* A repair sets nothing and keeps no variables. */
 	if (options->preserve || options->variable_count != 0U || options->user != NULL || options->group != NULL)
 		return 0;
+
+	/* It takes exactly one argument. */
 	if (options->command == NULL || options->command[1] != NULL)
 		return 0;
 
@@ -1015,6 +1130,8 @@ repair_command(
 	error = command_find(SUDOERS_REPAIR_PATH, "", &repair);
 	if (error != 0)
 		return 0;
+
+	/* Only the one program of the repair. */
 	differs = strcmp(run->path, repair.path);
 	if (differs != 0)
 		return 0;
@@ -1043,18 +1160,22 @@ broken_text(
 /*
  * Makes sure the caller is who the user ID says: the account, then whether the
  * rule asks for a password, then what is remembered for this place, then with
- * --passkey the security key, then the password.  Returns 0, or -1 said.
+ * --passkey the PIN and the security key, then the password.  An account
+ * without a password is asked for the PIN and the security key alone.  Returns
+ * 0, or -1 said.
  */
 static int
 identity_check(
 	struct sudo_run *run)
 {
 	struct sudo_record failure;
+	struct passkey_who who;
 	struct remember_key key;
 	struct sudo_names names;
 	char host[SUDO_HOST_MAX];
 	char prompt[SUDO_PROMPT_MAX];
 	const char *format;
+	int passwordless;
 	int unneeded;
 	int remembering;
 	int valid;
@@ -1078,8 +1199,13 @@ identity_check(
 	if (unneeded)
 		return 0;
 
+	/* An account without a password signs in with a PIN or a security key alone. */
+	passwordless = 0;
+	if (run->state == ACCOUNT_STATE_PASSKEY)
+		passwordless = 1;
+
 	/* A locked account, or one without a line, gives no password. */
-	if (run->state != ACCOUNT_STATE_GOOD) {
+	if (run->state != ACCOUNT_STATE_GOOD && !passwordless) {
 		refused = account_refused(run);
 		return refused;
 	}
@@ -1097,6 +1223,8 @@ identity_check(
 	valid = 0;
 	if (remembering && !run->options.from_stdin)
 		valid = remember_valid(&key, run->timeout);
+
+	/* A memory that holds asks nothing more. */
 	if (valid) {
 		/* It only renews: a record removed meanwhile stays removed. */
 		run->record.method = "remembered";
@@ -1107,18 +1235,40 @@ identity_check(
 	/* -n asks nothing. */
 	if (run->options.noninteractive) {
 		refuse(run, "password required");
-		fprintf(stderr, "sudo: a password is required\n");
+		if (passwordless)
+			fprintf(stderr, "sudo: a PIN or a security key is required\n");
+		else
+			fprintf(stderr, "sudo: a password is required\n");
+
+		/* -n asks nothing. */
 		return -1;
 	}
 
-	/* With --passkey the security key first; whatever keeps it from being used, the password is next. */
-	if (run->options.passkey) {
+	/*
+	 * With --passkey the PIN and the security key first; whatever keeps them
+	 * from being used, the password is next.  Without a password they are
+	 * asked whether --passkey was given or not.
+	 */
+	if (run->options.passkey || passwordless) {
+		who.name = run->caller_entry.pw_name;
+		who.uid = run->caller.uid;
+		who.password = 1;
+		if (passwordless)
+			who.password = 0;
+		who.from_stdin = run->options.from_stdin;
 		refusal_record(run, &failure);
-		signed_in = passkey_authenticate(run->caller_entry.pw_name, run->caller.uid, &failure);
-		if (signed_in == PASSKEY_SIGNED) {
+		signed_in = passkey_authenticate(&who, &failure);
+		if (signed_in == PASSKEY_SIGNED || signed_in == PASSKEY_SIGNED_PIN) {
+			/* The log says which one knew the caller. */
 			run->record.method = "security-key";
+			if (signed_in == PASSKEY_SIGNED_PIN)
+				run->record.method = "pin";
+
+			/* It is remembered as a password is. */
 			if (remembering)
 				remember_store(&key, 1);
+
+			/* Succeeded: the caller is known by the key. */
 			return 0;
 		}
 
@@ -1129,6 +1279,13 @@ identity_check(
 		}
 	}
 
+	/* Without a password there is no next way: nothing runs, and no password is asked. */
+	if (passwordless) {
+		refuse(run, "not authenticated");
+		fprintf(stderr, "sudo: authentication failed\n");
+		return -1;
+	}
+
 	/* The prompt, with -p's sequences replaced. */
 	host_name(host, sizeof(host));
 	names.host = host;
@@ -1137,6 +1294,8 @@ identity_check(
 	format = run->options.prompt;
 	if (format == NULL)
 		format = SUDO_PROMPT_DEFAULT;
+
+	/* The prompt as the pairs ask. */
 	(void)prompt_expand(format, &names, prompt, sizeof(prompt));
 
 	/* The caller's own password. */
@@ -1152,6 +1311,8 @@ identity_check(
 		fprintf(stderr, "sudo: authentication failed\n");
 		return -1;
 	}
+
+	/* The method is a password from here. */
 	run->record.method = "password";
 	if (remembering)
 		remember_store(&key, 1);
@@ -1168,6 +1329,8 @@ password_unneeded(
 	/* -l asks when none of the caller's specs says NOPASSWD:, -v when one of them does not. */
 	if (run->options.list)
 		return run->answer.any_no_password;
+
+	/* -v asks only when some rule asks. */
 	if (run->options.validate)
 		return run->answer.every_no_password;
 
@@ -1201,11 +1364,15 @@ list_run(
 			refuse(run, "not allowed");
 			return SUDO_FAILED;
 		}
+
+		/* The command as it would be run. */
 		print_word(run->path);
 		for (index = 1; run->arguments[index] != NULL; index++) {
 			(void)fputc(' ', stdout);
 			print_word(run->arguments[index]);
 		}
+
+		/* The list ends its line. */
 		(void)fputc('\n', stdout);
 		return 0;
 	}
@@ -1223,6 +1390,8 @@ list_run(
 		(void)fputs("    (ALL : ALL) ALL\n", stdout);
 		return 0;
 	}
+
+	/* The rules that name the caller. */
 	error = sudoers_list(&sudo_rules, &run->request, &sudo_lookup, stdout);
 	if (error != 0) {
 		rules_lookup_failed(run, error);
@@ -1274,6 +1443,8 @@ command_run(
 	/* The line of the log before the command runs. */
 	if (run->options.group != NULL)
 		run->record.group = run->group_entry.gr_name;
+
+	/* The variables of the log. */
 	run->record.variables = run->options.variables;
 	run->record.variable_count = run->options.variable_count;
 	record_write(&run->record);
@@ -1285,8 +1456,12 @@ command_run(
 			fprintf(stderr, "sudo: cannot fork: %s\n", strerror(errno));
 			return SUDO_FAILED;
 		}
+
+		/* The parent goes on; the child is the command. */
 		if (child > 0)
 			return 0;
+
+		/* A process group of the child's own. */
 		error = setpgid(0, 0);
 		if (error != 0) {
 			fprintf(stderr, "sudo: cannot run in the background: %s\n", strerror(errno));
@@ -1386,6 +1561,8 @@ groups_unreadable(
 		failed = text_escape(name, escaped, sizeof(escaped));
 		if (failed != 0)
 			(void)snprintf(escaped, sizeof(escaped), "the user");
+
+		/* The log's reason names the user. */
 		(void)snprintf(reason, sizeof(reason), "%s is in more than %u groups", name, (unsigned)NGROUPS_MAX);
 		(void)snprintf(shown, sizeof(shown), "%s is in more than %u groups", escaped, (unsigned)NGROUPS_MAX);
 		accounts_unreadable(run, reason, shown);
@@ -1408,6 +1585,8 @@ environment_refused(
 			fprintf(stderr, "sudo: you may not preserve the environment\n");
 		else
 			say_word("may not set ", refused, "");
+
+		/* Said already. */
 		return;
 	}
 
@@ -1464,9 +1643,13 @@ print_word(
 	escaped = malloc(size);
 	if (escaped == NULL)
 		return;
+
+	/* A name that cannot be written is left out. */
 	error = text_escape(word, escaped, size);
 	if (error == 0)
 		(void)fputs(escaped, stdout);
+
+	/* The name made safe for the terminal. */
 	free(escaped);
 }
 
@@ -1533,6 +1716,8 @@ lookup_group(
 	error = getgrnam_r(name, &entry, lookup_buffer, sizeof(lookup_buffer), &found);
 	if (error != 0)
 		return error;
+
+	/* Nothing found is no failure. */
 	if (found == NULL)
 		return ENOENT;
 
@@ -1556,6 +1741,8 @@ lookup_user(
 	error = getpwnam_r(name, &entry, lookup_buffer, sizeof(lookup_buffer), &found);
 	if (error != 0)
 		return error;
+
+	/* Nothing found is no failure. */
 	if (found == NULL)
 		return ENOENT;
 

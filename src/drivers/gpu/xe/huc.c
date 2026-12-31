@@ -87,14 +87,15 @@ drv_xe_huc_image_init(
 	}
 
 	image->ready = 1U;
-	kern_logf("xe: HuC %s: release %u.%u.%u, %u bytes of code, %u-byte key%s\n",
-	    family->huc_file,
-	    image->info.major,
-	    image->info.minor,
-	    image->info.patch,
-	    (unsigned)image->info.code_bytes,
-	    (unsigned)image->info.rsa_bytes,
-	    image->info.cpd != 0U ? " (CPD)" : "");
+	kern_logf_debug(KERN_LOG_CLASS_XE,
+			"xe: HuC %s: release %u.%u.%u, %u bytes of code, %u-byte key%s\n",
+			family->huc_file,
+			image->info.major,
+			image->info.minor,
+			image->info.patch,
+			(unsigned)image->info.code_bytes,
+			(unsigned)image->info.rsa_bytes,
+			image->info.cpd != 0U ? " (CPD)" : "");
 }
 
 /*
@@ -197,7 +198,7 @@ drv_xe_huc_authenticate(
 	status = drv_xe_mmio_read32(&gt->mmio, XE_REG_HUC_STATUS);
 	if ((status & XE_HUC_AUTHENTICATED) != 0U) {
 		gt->huc.authenticated = 1U;
-		kern_logf("xe: %s GT: HuC already authenticated\n", gt->name);
+		kern_logf_debug(KERN_LOG_CLASS_XE, "xe: %s GT: HuC already authenticated\n", gt->name);
 		return;
 	}
 
@@ -234,5 +235,5 @@ drv_xe_huc_authenticate(
 
 	/* Succeeded: unprotected media work may use the HuC. */
 	gt->huc.authenticated = 1U;
-	kern_logf("xe: %s GT: HuC authenticated by the GuC\n", gt->name);
+	kern_logf_debug(KERN_LOG_CLASS_XE, "xe: %s GT: HuC authenticated by the GuC\n", gt->name);
 }

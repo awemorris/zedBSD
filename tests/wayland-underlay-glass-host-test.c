@@ -20,19 +20,7 @@
  * is drawn at the pointer (a drag's icon or badge, its mark, the cursor) is
  * the rectangle of the pixels its drawing writes.
  *
- * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. \
- *    -Iuserland/desktop/wayland -Iapps/keiland/include \
- *    -Ibuild/keiland-linux/include -no-pie -Wl,--unresolved-symbols=ignore-all \
- *    tests/wayland-underlay-glass-host-test.c userland/desktop/wayland/shm.c \
- *    userland/desktop/wayland/compose-bind.c userland/desktop/wayland/draw-list.c \
- *    userland/desktop/wayland/batch.c userland/desktop/wayland/glass-map.c \
- *    userland/desktop/wayland/secret-log.c \
- *    userland/desktop/wayland/shell.c userland/desktop/wayland/cursor.c \
- *    userland/desktop/wayland/viewport.c userland/desktop/wayland/theme.c \
- *    userland/desktop/wayland/bridge.c userland/desktop/wayland/overlay.c \
- *    userland/desktop/wayland/overlay-state.c userland/desktop/wayland/objects.c \
- *    userland/desktop/wayland/system-dialog.c \
- *    -lvulkan -lm -pthread -o <out> && <out>
+ *   sh tests/wayland-underlay-glass-host-test.sh
  */
 
 #include "userland/desktop/wayland/compose.c"
@@ -145,18 +133,12 @@ kl_backend_gpu_frame_fence_type(
 	return (VkExternalFenceHandleTypeFlagBits)0;
 }
 
-/* The admin action's dialog does not show. */
+/*
+ * No system dialog shows.  The question is answered whole here (system-dialog.c
+ * is not linked), so that a dialog added to it leaves this test as it is.
+ */
 int
-kwl_admin_ask_showing(
-	void)
-{
-	/* Not shown. */
-	return 0;
-}
-
-/* Nor does the security key's. */
-int
-kwl_key_ask_showing(
+kwl_system_dialog_showing(
 	void)
 {
 	/* Not shown. */
@@ -180,6 +162,15 @@ kwl_log_frames(
 	struct kwl_server *server)
 {
 	return server->log_frames != 0U;
+}
+
+/* No screen recording's area covers the display. */
+int
+kwl_record_panel_covers(
+	void)
+{
+	/* Not covered. */
+	return 0;
 }
 
 /* Nothing secret is typed here. */

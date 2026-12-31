@@ -624,13 +624,15 @@ passkey_methods_text(
 }
 
 /*
- * Gives the methods the login and locked screens offer and take (WS200):
- * those set that the account has (the password always has one), and the
- * password too when none of them is the password or a key.
+ * Gives the methods the login and locked screens offer and take: those set
+ * that the account has.  With a password, the password too when none of them
+ * is the password or a key.  Without one the password is never among them,
+ * and an account that has nothing of what it chose is given all it has.
  */
 unsigned
 passkey_methods_effective(
 	unsigned methods,
+	int has_password,
 	int pin_enrolled,
 	int key_enrolled)
 {
@@ -638,7 +640,9 @@ passkey_methods_effective(
 	unsigned effective;
 
 	/* What the account has. */
-	had = PASSKEY_METHOD_PASSWORD;
+	had = 0U;
+	if (has_password)
+		had |= PASSKEY_METHOD_PASSWORD;
 	if (pin_enrolled)
 		had |= PASSKEY_METHOD_PIN;
 	if (key_enrolled)
@@ -647,9 +651,13 @@ passkey_methods_effective(
 	/* Those set, of those it has. */
 	effective = methods & had;
 
-	/* The PIN alone (or nothing) is no first sign-in: the password is taken too. */
-	if ((effective & (PASSKEY_METHOD_PASSWORD | PASSKEY_METHOD_FIDO2)) == 0U)
-		effective |= PASSKEY_METHOD_PASSWORD;
+	/* The PIN alone (or nothing) is no first sign-in: the password is taken too, or all there is without one. */
+	if (has_password) {
+		if ((effective & (PASSKEY_METHOD_PASSWORD | PASSKEY_METHOD_FIDO2)) == 0U)
+			effective |= PASSKEY_METHOD_PASSWORD;
+	} else if (effective == 0U) {
+		effective = had;
+	}
 
 	/* The methods. */
 	return effective;

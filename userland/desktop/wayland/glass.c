@@ -147,6 +147,14 @@ _Static_assert(GLASS_FACES <= KWL_GLYPH_FONTS, "the glyph worker can be given ev
 /* The least channel of a glass's colour that makes it white glass (the shader lifts the same glass over a dark wallpaper). */
 #define GLASS_WHITE_LEAST		0.9f
 
+/*
+ * How much of a glass's bright edge the dark appearance keeps: on light glass
+ * the edge is a quiet highlight, and on dark glass the same white would be a
+ * hard line round every card.  A window's card keeps about what App Home's
+ * dark stage has.
+ */
+#define GLASS_DARK_EDGE			0.35f
+
 /* The smallest inside of a shape drawn apart from its edges, in pixels (smaller ones are not worth the draws). */
 #define GLASS_SPLIT_AREA	4096.0f
 
@@ -653,8 +661,10 @@ static void *prefetch_run(void *argument);
 static int prefetch_take(const char *path, struct wallpaper_picture *picture);
 static void prefetch_drop(void);
 static void glass_dark_color(const float *color, float *dark);
+static void glass_dark_text_color(float *color);
 static int glass_ground_dark(const struct kwl_server *server, const struct glass_shape *shape);
 static void glass_ground_color(float alpha, float *color);
+static void glass_solid_rim(const struct glass_shape *in, struct glass_shape *out);
 static void glass_shape_glass_constants(float *constants);
 static void glass_blur_hold_fired(void *context, struct kwl_timer *timer);
 static const char *glass_codepoint_said(char *room, uint32_t codepoint);
@@ -3036,6 +3046,14 @@ glass_shape_draw(
 		if (glass_ground_dark(server, shape)) {
 			glass_ground_color(1.0f, solid_shape.color);
 			solid_shape.light = 1U;
+
+			/* Its edge over it, without which a dark ground could not be told from another under it. */
+			if (shape->edge > 0.0f) {
+				glass_shape_draw(server, command, &solid_shape);
+				glass_solid_rim(shape, &solid_shape);
+				glass_shape_draw(server, command, &solid_shape);
+				return;
+			}
 		}
 
 		/* The shape drawn in place of the glass. */
@@ -3166,9 +3184,15 @@ glass_shape_draw(
 		else if (shape->mode == MODE_GLASS || shape->mode == MODE_SOLID || shape->mode == MODE_RING || shape->mode == MODE_TEXT)
 			glass_dark_color(shape->color, &constants[12]);
 
-		/* The glass is dark glass. */
-		if (shape->mode == MODE_GLASS)
+		/* A dark hue is still dark, and words in it have to read on the dark ground. */
+		if (shape->mode == MODE_TEXT)
+			glass_dark_text_color(&constants[12]);
+
+		/* The glass is dark glass, its white edge fainter than light glass's is. */
+		if (shape->mode == MODE_GLASS) {
 			constants[17] = -1.0f;
+			constants[22] = shape->edge * GLASS_DARK_EDGE;
+		}
 	}
 
 	/* Glass asked to be dark is the dark glass in either appearance, its colour as given (the system bar). */
@@ -6548,10 +6572,10 @@ glass_sharp_place(
  * Works out a glass shape's values that are the same over the whole shape,
  * from its constants as pushed (its final colour and mode),
  * into the texture slot the glass does not sample by: whether it is white
- * (step(0.9, the least of its colour's channels)), whether it is dark glass
- * (step(mode, -0.5)), its sheen from the top (0.05 less as it is flatter,
- * none at shape.z 1) and one over its box's height (at least 1).  The
- * shader once worked each of them out for every pixel.
+ * (step(0.9, the least of its colour's channels), and dark glass never),
+ * whether it is dark glass (step(mode, -0.5)), its sheen from the top (0.05
+ * less as it is flatter, none at shape.z 1) and one over its box's height
+ * (at least 1).  The shader once worked each of them out for every pixel.
  */
 static void
 glass_shape_glass_constants(
@@ -6561,20 +6585,26 @@ glass_shape_glass_constants(
 	float flat;
 	float height;
 
-	/* Glass whose colour is white in every channel is lifted over a dark wallpaper. */
+	/* Dark glass (mode -1) is darkened over a bright wallpaper. */
+	constants[5] = 0.0f;
+	if (constants[17] <= -0.5f)
+		constants[5] = 1.0f;
+
+	/*
+	 * Light glass whose colour is white in every channel is lifted over a dark
+	 * wallpaper.  Dark glass never is: the dark appearance turns glass of no
+	 * colour (black, of opacity 0) over to white, and lifting it would draw
+	 * what only blurs as white over a dark wallpaper.
+	 */
 	least = constants[12];
 	if (constants[13] < least)
 		least = constants[13];
 	if (constants[14] < least)
 		least = constants[14];
 	constants[4] = 0.0f;
-	if (least >= GLASS_WHITE_LEAST)
+	if (least >= GLASS_WHITE_LEAST &&
+	    constants[5] == 0.0f)
 		constants[4] = 1.0f;
-
-	/* Dark glass (mode -1) is darkened over a bright wallpaper. */
-	constants[5] = 0.0f;
-	if (constants[17] <= -0.5f)
-		constants[5] = 1.0f;
 
 	/* The sheen from the top, less on flatter glass (shape.z clamped to 0 to 1). */
 	flat = constants[18];
@@ -6640,6 +6670,49 @@ glass_dark_color(
 }
 
 /*
+ * Lightens a text colour of the dark appearance that is too dark to read on
+ * its ground, by mixing in white, so that a warning's deep red stays red and
+ * its words read.  A colour that reads already is left as it is, and so are
+ * the greys, whose lightness was turned over.
+ */
+static void
+glass_dark_text_color(
+	float *color)
+{
+	float most;
+	float least;
+	float light;
+	unsigned step;
+	unsigned index;
+
+	/* The colour's greatest and least channel. */
+	most = color[0];
+	least = color[0];
+	for (index = 1U; index < 3U; index++) {
+		if (color[index] > most)
+			most = color[index];
+		if (color[index] < least)
+			least = color[index];
+	}
+
+	/* A grey is as light as it was meant to be. */
+	if (most - least < GLASS_DARK_SATURATION)
+		return;
+
+	/* A tenth of the way to white at a time, until the words read. */
+	for (step = 0U; step < GLASS_DARK_TEXT_STEPS; step++) {
+		/* The colour's brightness (the luminance, with squares for the curve). */
+		light = 0.2126f * color[0] * color[0] + 0.7152f * color[1] * color[1] + 0.0722f * color[2] * color[2];
+		if (light >= GLASS_DARK_TEXT_LEAST)
+			return;
+
+		/* Each channel nearer to white. */
+		for (index = 0U; index < 3U; index++)
+			color[index] += (1.0f - color[index]) * 0.1f;
+	}
+}
+
+/*
  * Tells whether a shape as asked for is white glass that the dark
  * appearance draws dark: the ground of a window, a title bar or a popup.
  * Glass of another colour (the gaps between a window's cards, which only
@@ -6697,6 +6770,36 @@ glass_ground_color(
 	color[1] = (KA_BAR_GREEN * KA_BAR_ALPHA + GLASS_SOLID_DARK_GREEN * rest) / alpha;
 	color[2] = (KA_BAR_BLUE * KA_BAR_ALPHA + GLASS_SOLID_DARK_BLUE * rest) / alpha;
 	color[3] = alpha;
+}
+
+/*
+ * Gives the line the solid look draws over the opaque ground of white glass
+ * in the dark appearance: the faint white of dark glass's edge, along the
+ * inside of the box.
+ */
+static void
+glass_solid_rim(
+	const struct glass_shape *in,
+	struct glass_shape *out)
+{
+	/* The glass's place, half a pixel in, where its own edge would lie. */
+	*out = *in;
+	out->box[0] += 0.5f;
+	out->box[1] += 0.5f;
+	out->box[2] -= 1.0f;
+	out->box[3] -= 1.0f;
+	if (out->radius > 0.5f)
+		out->radius -= 0.5f;
+	out->mode = MODE_RING;
+	out->soft = 1.0f;
+	out->edge = 0.0f;
+
+	/* White, as given: the dark appearance would turn it. */
+	out->color[0] = 1.0f;
+	out->color[1] = 1.0f;
+	out->color[2] = 1.0f;
+	out->color[3] = in->edge * GLASS_DARK_EDGE;
+	out->light = 1U;
 }
 
 /* Gives the kind a shape's draw is counted as (KWL MODES): its mode, the dark glass apart. */

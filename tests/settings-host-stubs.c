@@ -198,6 +198,13 @@ kl_settings_take_result(struct kl_settings *settings, uint32_t *request, int *er
 	return settings_cache_take_result(&settings->cache, request, error);
 }
 
+/* --- The file chooser, which the host renderer does not have --- */
+
+HOST_WEAK struct wl_display *kl_app_display(const struct kl_app *app) { (void)app; return NULL; }
+HOST_WEAK struct xdg_toplevel *kl_window_toplevel(const struct kl_window *window) { (void)window; return NULL; }
+HOST_WEAK struct kl_file_chooser *kl_file_chooser_open(struct wl_display *display, struct xdg_toplevel *parent, const struct kl_file_chooser_options *options, const struct kl_file_chooser_listener *listener, void *data) { (void)display; (void)parent; (void)options; (void)listener; (void)data; errno = ENOTSUP; return NULL; }
+HOST_WEAK void kl_file_chooser_destroy(struct kl_file_chooser *chooser) { (void)chooser; }
+
 /* --- In-process wallpaper preview --- */
 
 int
@@ -347,6 +354,7 @@ HOST_WEAK int kl_system_dispatch(struct kl_system *system, unsigned *changed) { 
 HOST_WEAK int kl_system_take_result(struct kl_system *system, uint32_t *request, int *error) { (void)system; (void)request; (void)error; return 0; }
 
 HOST_WEAK int kl_system_account_add_key(struct kl_system *s, const char *p, const char *l, const char *pin, uint32_t *r) { (void)s; (void)p; (void)l; (void)pin; (void)r; return ENOTSUP; }
+HOST_WEAK int kl_system_account_change(struct kl_system *s, struct kl_window *w, uint32_t what, uint32_t *r) { (void)s; (void)w; (void)what; (void)r; return ENOTSUP; }
 HOST_WEAK int kl_system_account_administer(struct kl_system *s, const char *p, const char *op, uint32_t *r) { (void)s; (void)p; (void)op; (void)r; return ENOTSUP; }
 HOST_WEAK int kl_system_account_enrolled(const struct kl_system *s, unsigned *pin, unsigned *keys) { (void)s; if (pin) *pin = 0; if (keys) *keys = 0; return 0; }
 HOST_WEAK int kl_system_account_key_cancel(struct kl_system *s) { (void)s; return 0; }
@@ -359,6 +367,7 @@ HOST_WEAK unsigned kl_system_account_key_removed(const struct kl_system *s) { (v
 HOST_WEAK int kl_system_account_key_reset(struct kl_system *s, const char *p, uint32_t *r) { (void)s; (void)p; (void)r; return ENOTSUP; }
 HOST_WEAK size_t kl_system_account_keys(const struct kl_system *s, struct kl_system_key *k, size_t cap) { (void)s; (void)k; (void)cap; return 0U; }
 HOST_WEAK int kl_system_account_methods(const struct kl_system *s, unsigned *m) { (void)s; if (m) *m = 0U; return 0; }
+HOST_WEAK int kl_system_account_pin_state(const struct kl_system *s, unsigned *state, int *secure, int *password) { (void)s; if (state) *state = 0U; if (secure) *secure = 0; if (password) *password = 0; return ENOTSUP; }
 HOST_WEAK int kl_system_account_refusal(const struct kl_system *s, uint32_t r, char *reason, size_t sz) { (void)s; (void)r; if (reason && sz > 0) reason[0] = '\0'; return ENOENT; }
 HOST_WEAK int kl_system_account_remove_key(struct kl_system *s, const char *p, const char *ref, uint32_t *r) { (void)s; (void)p; (void)ref; (void)r; return ENOTSUP; }
 HOST_WEAK int kl_system_account_replugged(struct kl_system *s, uint32_t *r) { (void)s; (void)r; return ENOTSUP; }
@@ -407,9 +416,11 @@ HOST_WEAK int kl_system_displays_set_shown(struct kl_system *s, const char *k, u
 
 HOST_WEAK int kl_system_machine_about(const struct kl_system *s, struct kl_machine_about *a) { (void)s; if (a) memset(a, 0, sizeof(*a)); return ENOTSUP; }
 HOST_WEAK size_t kl_system_machine_filesystems(const struct kl_system *s, struct kl_machine_filesystem *l, size_t cap) { (void)s; (void)l; (void)cap; return 0U; }
+HOST_WEAK int kl_system_machine_install(const struct kl_system *s, struct kl_machine_install *i) { (void)s; if (i) memset(i, 0, sizeof(*i)); return ENOTSUP; }
 HOST_WEAK int kl_system_machine_login_language(const struct kl_system *s, char *code, size_t sz) { (void)s; if (code && sz > 0) code[0] = '\0'; return ENOENT; }
 HOST_WEAK int kl_system_machine_query(struct kl_system *s, unsigned w, uint32_t *r) { (void)s; (void)w; (void)r; return ENOTSUP; }
 HOST_WEAK uint32_t kl_system_machine_serial(const struct kl_system *s, unsigned part) { (void)s; (void)part; return 0U; }
+HOST_WEAK int kl_system_machine_time_zone(const struct kl_system *s, char *name, size_t sz) { (void)s; if (name && sz > 0) name[0] = '\0'; return ENOENT; }
 HOST_WEAK size_t kl_system_machine_users(const struct kl_system *s, struct kl_machine_user *l, size_t cap) { (void)s; (void)l; (void)cap; return 0U; }
 
 HOST_WEAK struct kl_system_monitor *kl_system_monitor_open(struct kl_system *s, unsigned p) { (void)s; (void)p; return NULL; }
@@ -463,6 +474,8 @@ void host_cloud_fake(const char *scene, const char *result);
 void host_cloud_event(const char *name);
 void host_cloud_sign_in_last(unsigned *service, char *id, unsigned *uses, char *address, char *password);
 int host_cloud_cancels(void);
+int host_cloud_removals(void);
+int host_cloud_use_changes(void);
 const char *host_cloud_copied(void);
 const char *host_cloud_launched(void);
 
@@ -495,6 +508,8 @@ static char host_cloud_sign_in_address[256];
 static char host_cloud_sign_in_password[256];
 static char host_cloud_remove_id[33];
 static int host_cloud_cancel_count;
+static int host_cloud_removal_count;
+static int host_cloud_use_count;
 static char host_cloud_clipboard[20000];
 static char host_cloud_program[20000];
 
@@ -622,6 +637,7 @@ kl_online_accounts_set_uses(struct kl_online_accounts *accounts, const char *id,
 
 	(void)accounts;
 	*request = ++host_cloud_number;
+	host_cloud_use_count++;
 	printf("CLOUD-FAKE set_uses id=%s uses=0x%x\n", id, uses);
 	if (strcmp(host_cloud_result, "hold") == 0)
 		return 0;
@@ -679,6 +695,14 @@ kl_launch(struct kl_app *app, const struct kl_launch_options *options)
 	return 0;
 }
 
+/* The title of the window, which is not drawn here. */
+HOST_WEAK void
+kl_window_set_title(struct kl_window *window, const char *title)
+{
+	(void)window;
+	(void)title;
+}
+
 HOST_WEAK void
 kl_window_copy(struct kl_window *window, const char *text, size_t length)
 {
@@ -721,6 +745,7 @@ kl_online_accounts_remove(struct kl_online_accounts *accounts, const char *id, u
 	*request = ++host_cloud_number;
 	host_cloud_remove_request = *request;
 	snprintf(host_cloud_remove_id, sizeof(host_cloud_remove_id), "%s", id);
+	host_cloud_removal_count++;
 	printf("CLOUD-FAKE remove\n");
 	return 0;
 }
@@ -739,6 +764,19 @@ int
 host_cloud_cancels(void)
 {
 	return host_cloud_cancel_count;
+}
+
+/* The removals and the changes of uses asked for so far. */
+int
+host_cloud_removals(void)
+{
+	return host_cloud_removal_count;
+}
+
+int
+host_cloud_use_changes(void)
+{
+	return host_cloud_use_count;
 }
 
 const char *

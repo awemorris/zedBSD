@@ -29,6 +29,14 @@ does, and ends the process with
 .BR _exit (2)
 passing
 .IR status .
+Only one thread at a time ends the process: a thread that calls
+.B exit
+while another is in it waits until the process has ended.
+A registered function may call
+.B exit
+itself; the functions that are left then run and the new
+.I status
+is used.
 .PP
 .B _Exit
 ends the process with
@@ -62,7 +70,8 @@ belong to the executable or shared object that contains them.
 They are also run, in the same order, when
 .BR dlclose (3)
 unloads that shared object.
-Each list takes at most 64 functions.
+A list takes as many functions as memory allows; the first 64 need no memory
+from the heap.
 The list of
 .B atexit
 is shared with the one that C++ uses for the destructors of static objects.
@@ -80,7 +89,7 @@ and
 .B at_quick_exit
 return 0 on success and \-1 if
 .I function
-is a null pointer or the list is full.
+is a null pointer or there is no memory for a longer list.
 .SH ERRORS
 The functions do not set
 .IR errno .

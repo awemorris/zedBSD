@@ -82,8 +82,7 @@ A volume with the tail journal is different: the data of a file goes through its
 journal as the metadata does, so one write of a file's block that cannot be done
 stops the volume.
 .PP
-A write of the volume's metadata, or a flush of the disk's cache, that keeps
-failing also stops the volume.
+A write of the volume's metadata that keeps failing also stops the volume.
 When the same one fails three times, each try five seconds or more after the
 one before it, every later write fails with
 .B EROFS
@@ -91,6 +90,29 @@ until the volume is mounted again.
 A success starts the count over.
 A failure for want of memory or time, or because the medium is gone, does not
 count, and neither does a failed write of a file's data.
+.PP
+A flush of the disk's cache that fails after the disk took writes may have lost
+them.
+The disk then refuses to answer for its writes: every
+.BR fsync (2)
+on it fails with
+.B EROFS
+and it cannot be mounted read-write, until the disk is taken out and put back, a
+loop disk is detached and attached again, or the system is restarted.
+Mounting the volume again does not help.
+It can be mounted read-only, and shows what the kernel still holds, which may be
+more than the disk does.
+A volume without the batched journal goes on taking writes until the next sync;
+see
+.BR disk (4).
+.PP
+An unmount ends by marking the volume clean.
+When that mark cannot be written, even once, the unmount fails with
+.B EIO
+and the volume takes no more writes until it is mounted again; a later unmount
+goes on.
+A mark that failed only for want of memory, or because the disk was busy, stops
+nothing, and the volume goes on as one that is not clean.
 .PP
 A block of a file that cannot be written is tried three times and then given up.
 For a block that the buffer cache holds, tries less than five seconds apart count
@@ -144,6 +166,11 @@ which is returned in the
 .I device
 field.
 The volume has to be writable.
+From then on the volume cannot be unmounted
+.RB ( EBUSY )
+until the snapshot is deleted.
+A volume that takes no writes cannot delete it and is unmounted with its
+snapshot, unless the snapshot's disk is open; the next mount has it again.
 .TP
 .B KERN_SNAPSHOT_DELETE
 Remove the snapshot and its disk.
@@ -182,6 +209,33 @@ Mode 0600, owner root, group 0.
 The batched journal, in the root directory of a volume.
 .SH DIAGNOSTICS
 .TP
+.BI "disk: " disk ": a cache flush failed (error " e "): writes since the last good one may be lost, and fsync and read-write mounts of the disk fail until it is attached again or the system is restarted"
+The disk lost writes, as described under
+.BR "Write errors" ;
+see
+.BR disk (4).
+.TP
+.BI "mount: " disk ": not mounted read-write: a cache flush of the disk failed before; attach the disk again or restart the system"
+A read-write mount of a disk that lost writes was refused with
+.BR EROFS .
+.TP
+.BI "mount: " path ": the volume had stopped taking writes and changes may be lost; the unmount fails once to say so, and the next one goes on"
+The unmount failed with
+.BR EIO ;
+the volume is still mounted, and the unmount can be tried again.
+.TP
+.BI "mount: " path ": at least " n " bytes of files and " m " of metadata that " disk " had not taken are discarded, as " reason
+The volume had stopped, or its medium is gone, and it is unmounted; or a mount of
+it failed half way.
+.TP
+.BI "mount: " path ": memory was short for the last writes; the volume stays mounted"
+The unmount failed with
+.B ENOMEM
+and can be tried again.
+.TP
+.BI "mount: " path ": " disk " failed the cache flush after the last writes (error " e )
+The disk may have lost what an unmount had just written.
+.TP
 .BI "ufs: " disk ": the volume cannot be mounted " access ": " step " (error " e )
 The mount failed at the step that is named; the access is
 .B read-write
@@ -197,6 +251,7 @@ every later write fails with
 until the volume is mounted again, and
 .BR fsync (2)
 on its files does so too.
+When the disk lost writes, mounting it again is refused as well.
 What the volume had not written is lost.
 This is reported once, by the
 .BR sync (2),
@@ -204,17 +259,27 @@ the unmount or the shutdown that met the failure, or else by the next one, which
 fails with
 .BR EIO ;
 calls that were under way together all report it.
-Those after it succeed, so that the volume can be unmounted and the machine
-stopped.
-An unmount that itself meets the refusal, as it marks the volume clean, fails
-once more.
+Those after it succeed, so that the machine can be stopped.
+The first unmount after the stop fails with
+.B EIO
+in any case, unless an unmount has already failed for it, and the next one
+succeeds.
+Each of its unmounts writes what the disk still takes, and begins no further
+request once the failing ones have taken a minute in all or the disk refuses
+every write.
+The one that succeeds discards the rest, so that nothing of the volume is written
+afterwards; the kernel log says how much.
+Changes that the journal had not committed are given up too and are not in that
+count.
+When only memory was short, the unmount fails with
+.B ENOMEM
+instead and discards nothing.
 An
 .BR fsync (2)
 that failed since may make one more unmount fail.
 .BR sync (2)
-returns no status: when it is the one that was told, a later
-.B umount
-succeeds, and this message is what records the loss.
+returns no status: when it is the one that was told, this message is what
+records the loss until the volume is unmounted.
 .TP
 .BI "ufs: " disk ": a sync after the volume stopped taking writes could not write everything (error " e )
 What was left in memory could not be written.

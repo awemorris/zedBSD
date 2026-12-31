@@ -34,6 +34,14 @@
 #include <string.h>
 
 /*
+ * How many subgrids orthogonal to their parents may be nested.  A parent lays
+ * such a subgrid out several times over to size its tracks, and each of those
+ * does the same to the ones inside, so the time multiplies with every level:
+ * one deeper than this has tracks of its own.
+ */
+#define GRID_ORTHOGONAL_SUBGRIDS 4
+
+/*
  * One item on its way through the algorithm: its box, and its area's
  * first column and row and how many of each it spans.
  */
@@ -61,6 +69,9 @@ struct grid_state {
 	/* Tracks of an auto-fit repeat that no item uses: they take no room (NULL when none). */
 	unsigned char *column_collapsed;
 	unsigned char *row_collapsed;
+	/* Whether an item aligns by a baseline across the columns, and across the rows. */
+	int column_baselines;
+	int row_baselines;
 	/* The height the rows gave before percentage rows were resolved against it (-1 when the rows' own sum is the height). */
 	layout_unit intrinsic_height;
 };
@@ -80,11 +91,15 @@ struct grid_sizes {
 	struct css_length margin[4];
 };
 
+/* The sizing entries of one axis (below), which the baseline functions take. */
+struct grid_flat;
+struct grid_flat_list;
+
 static int grid_fixed_rows_height(const struct layout_box *box, const struct grid_item *item, layout_unit gap, layout_unit *height);
 static int grid_single_row_height(const struct layout_tree *tree, const struct layout_box *box, int row_count, const struct grid_item *item, layout_unit *height);
 static int grid_normal_starts(const struct layout_box *box, const struct layout_box *grid, int inline_axis, int height_known);
 static int grid_ratio_stretched(const struct layout_box *box, const struct layout_box *grid, int *fit);
-static int grid_ratio_outgrows(struct layout_box *box, const struct grid_state *grid, const struct grid_item *item, layout_unit column_gap, layout_unit row_gap);
+static int grid_ratio_outgrows(const struct layout_tree *tree, struct layout_box *box, const struct grid_state *grid, const struct grid_item *item, layout_unit column_gap, layout_unit row_gap);
 static int grid_fixed_area_height(const struct layout_box *box, const struct grid_item *item, layout_unit gap, layout_unit *height);
 static int grid_save_used_tracks(struct layout_tree *tree, struct layout_box *box, const struct grid_state *grid);
 static int grid_copy_used_axis(struct layout_tree *tree, const layout_unit *sizes, int count, double **copy);
@@ -102,24 +117,50 @@ static void grid_abspos_areas(struct layout_box *box, const struct grid_state *g
     layout_unit column_gap, layout_unit row_gap, layout_unit shift, layout_unit row_shift);
 static int grid_place(struct grid_state *grid, int auto_flow);
 static int grid_place_row(struct grid_state *grid, int dense);
+static void grid_subgrid_keep(const struct layout_box *sub, struct grid_state *grid);
+static int grid_free_column(struct grid_state *grid, struct grid_item *item);
 static int grid_fits(const struct grid_state *grid, int row, int column, int row_span, int column_span);
 static int grid_take(struct grid_state *grid, struct grid_item *item);
 static const struct css_track *grid_column_track(const struct css_style *style, int column);
 static const struct css_track *grid_row_track(const struct css_style *style, int row);
 static int grid_size_columns(struct layout_tree *tree, struct layout_box *box, struct grid_state *grid, layout_unit gap);
 static int grid_lay_item(struct layout_tree *tree, struct layout_box *item, layout_unit width, int justify);
+static int grid_orthogonal_measure(struct layout_tree *tree, struct grid_item *item, layout_unit width, int justify, int squeezed);
+static int grid_rows_squeeze(const struct layout_box *box, const struct grid_item *item);
+static int grid_orthogonal_changes(const struct grid_state *grid, const struct grid_item *item, layout_unit gap);
 static layout_unit grid_ratio_height(const struct layout_tree *tree, struct layout_box *item, layout_unit width);
 static layout_unit grid_transfer_ratio_width(const struct layout_box *item, int box_sizing, layout_unit content_height, layout_unit frame_x, layout_unit frame_y);
 static int grid_stretch_asked(const struct layout_box *item);
 static int grid_size_rows(struct layout_tree *tree, struct layout_box *box, struct grid_state *grid, layout_unit *gap_io);
+static const struct css_style *grid_inner_style(const struct layout_box *box);
+static int grid_subgrid_orthogonal(const struct layout_box *sub);
+static int grid_subgrid_turns(const struct layout_box *sub);
+static int grid_subgrid_own_axis(const struct layout_box *sub, int columns);
+static int grid_subgrid_span(const struct layout_box *sub, int columns);
+static void grid_subgrid_spans(struct layout_box *child, const struct grid_item *item);
+static int grid_axis_side(const struct css_style *style, int columns, int start);
 static int grid_subgrid_axis(const struct layout_box *box, int columns);
 static int grid_percent_below(const struct layout_box *box, int depth);
 static int grid_hint_rows_height(const struct layout_box *box, const struct grid_item *item, layout_unit gap, layout_unit *height);
 static int grid_given_rows_height(const struct layout_box *box, const struct grid_item *item, layout_unit gap, layout_unit *height);
 static int grid_subgrid_flipped(const struct layout_box *sub, int columns);
+static int grid_subgrid_clamp_area(int area_start, int area_end, int first, int span, int flipped, int *out_start, int *out_end);
+static int grid_subgrid_outer_areas(struct layout_tree *tree, struct layout_box *sub, int columns, const struct layout_box *parent, int first);
 static int grid_subgrid_prepare(struct layout_tree *tree, struct layout_box *sub, const struct layout_box *parent, int column_first, int row_first);
 static int grid_subgrid_preset(struct layout_tree *tree, struct layout_box *sub, int columns, const layout_unit *sizes, int first, int tracks, layout_unit gap);
+static int grid_subgrid_record(struct layout_tree *tree, struct layout_box *box, const struct grid_state *grid, int columns);
+static int grid_subgrid_measure(struct layout_tree *tree, struct layout_box *box, int nested);
+static int grid_subgrid_measure_one(struct layout_tree *tree, struct layout_box *sub);
+static int grid_flat_orthogonal(struct grid_flat_list *list, struct layout_box *sub, int columns, int first, layout_unit edge_start, layout_unit edge_end, layout_unit half, int flipped);
 static int grid_holds_grid(const struct layout_box *item);
+static int grid_item_aligns_baseline(const struct layout_box *container, const struct layout_box *child, int columns, int *last);
+static int grid_measure_baseline(struct layout_tree *tree, struct layout_box *box, const struct grid_state *grid, struct grid_flat *entry);
+static int grid_size_cyclic(const struct layout_box *box, const struct grid_flat *entry, int columns);
+static void grid_entry_baseline(struct grid_flat *entry, const struct layout_box *box, const struct layout_box *container, int columns, int last, int rtl);
+static void grid_group_baselines(struct grid_flat_list *list, int rtl);
+static int grid_flat_group(const struct grid_flat *entry, int rtl);
+static int grid_flat_baselines(struct grid_flat_list *list, const struct layout_box *box, int columns);
+static int grid_align_baselines(struct layout_box *box, struct grid_state *grid, int columns, layout_unit gap);
 static int grid_relays(const struct layout_box *box, const struct layout_box *item);
 static int grid_relay_item(struct layout_tree *tree, struct layout_box *item, layout_unit width, layout_unit height, int align);
 static layout_unit grid_clamp_height(const struct layout_box *item, layout_unit content, layout_unit area, layout_unit frame);
@@ -127,15 +168,9 @@ static layout_unit grid_clamp_unit(int64_t value);
 static layout_unit grid_area_content(const struct layout_box *item, layout_unit area, layout_unit frame);
 static layout_unit grid_outer_height(const struct layout_box *item);
 static layout_unit grid_percent_limit(layout_unit whole, const struct css_length *length);
-static int grid_row_baseline(const struct layout_box *box, const struct grid_item *item, layout_unit *above);
-static void grid_row_baselines(const struct layout_box *box, const struct grid_state *grid, int row, layout_unit *first_above, layout_unit *first_below, layout_unit *last_above, layout_unit *last_below);
-static void grid_subgrid_baselines(const struct layout_box *sub, int first, int row, layout_unit *first_above, layout_unit *first_below, layout_unit *last_above, layout_unit *last_below);
-static int grid_subgrid_baseline_preset(struct layout_tree *tree, struct layout_box *box, const struct grid_state *grid, struct layout_box *sub, int first);
-static int grid_fixed_column_baseline(const struct layout_box *box, const struct grid_item *item, layout_unit *right_extent);
-static int grid_column_baseline(const struct layout_box *box, const struct grid_item *item, layout_unit *before, layout_unit *after, int *flush_right);
-static void grid_column_baselines(const struct layout_box *box, const struct grid_state *grid, int column, layout_unit *left_before, layout_unit *left_after, layout_unit *right_before, layout_unit *right_after);
 static layout_unit grid_track_length(const struct css_length *length, layout_unit whole, int measuring);
 static void grid_release(struct grid_state *grid);
+static int grid_expand_axis(struct layout_tree *tree, struct layout_box *box, int columns, layout_unit available, layout_unit gap, int at_least);
 static int grid_expand_repeats(struct layout_tree *tree, struct layout_box *box);
 static layout_unit grid_repeat_gap(const struct css_length *length, layout_unit content, int definite);
 static void grid_height_limits(const struct layout_tree *tree, const struct layout_box *box, layout_unit *maximum, layout_unit *minimum);
@@ -146,7 +181,8 @@ static int grid_live_tracks(const unsigned char *collapsed, int count);
 static layout_unit grid_fixed_row_gap(const struct layout_tree *tree, const struct layout_box *box);
 static int grid_ratio_width(const struct layout_tree *tree, const struct layout_box *box, int row_count, const struct grid_item *item, layout_unit gap, layout_unit *width);
 static int grid_ratio_width_floored(const struct layout_box *item);
-static int grid_ratio_content_width(struct layout_tree *tree, struct layout_box *item, struct css_style *own, layout_unit *width);
+static int grid_ratio_content_floor(struct layout_tree *tree, struct layout_box *item, struct css_style *own, int box_sizing, layout_unit *limit);
+static int grid_ratio_limit(struct layout_tree *tree, struct layout_box *item, layout_unit *content);
 static layout_unit grid_ratio_sized_height(const struct css_style *own, layout_unit sized_width, layout_unit frame);
 static int grid_content_stretches(int value);
 static int grid_ratio_floor(struct layout_tree *tree, struct layout_box *item, int grows, layout_unit frame, layout_unit margins, layout_unit *width);
@@ -188,15 +224,20 @@ grid_repeat_track(
  * Puts an auto-fill or auto-fit repeat's tracks in a template as many
  * times as fill the available size (once when it is indefinite).
  */
-static void
+static int
 grid_expand_axis(
-	struct css_track *tracks,
-	int *count,
-	struct css_track_repeat *repeat,
+	struct layout_tree *tree,
+	struct layout_box *box,
+	int columns,
 	layout_unit available,
 	layout_unit gap,
 	int at_least)
 {
+	struct css_style *style;
+	struct css_track *tracks;
+	struct css_track_repeat *repeat;
+	int *count;
+	int error;
 	int64_t others;
 	int64_t pattern;
 	int64_t denominator;
@@ -207,8 +248,22 @@ grid_expand_axis(
 	int index;
 	int tail;
 
+	/* The axis of the box's own style and tracks. */
+	style = layout_style_w(tree, box);
+	if (style == NULL)
+		return ENOMEM;
+	tracks = box->own_rows;
+	count = &style->row_count;
+	repeat = &style->row_repeat;
+	if (columns) {
+		tracks = box->own_columns;
+		count = &style->column_count;
+		repeat = &style->column_repeat;
+	}
+
+	/* A template with no automatic repeat stays as it is. */
 	if (repeat->length <= 0 || repeat->at + repeat->length > *count)
-		return;
+		return 0;
 
 	/* A template that is already expanded returns to its single repeat first. */
 	if (repeat->count > 1) {
@@ -249,7 +304,15 @@ grid_expand_axis(
 	if (fitting < times)
 		times = (int)fitting;
 	if (times <= 1)
-		return;
+		return 0;
+
+	/* Room for the repeats, which may move the tracks. */
+	error = layout_box_tracks_room(tree, box, columns, *count + repeat->length * (times - 1));
+	if (error != 0)
+		return error;
+	tracks = box->own_rows;
+	if (columns)
+		tracks = box->own_columns;
 
 	/* Shifts the tracks after the pattern and copies the pattern. */
 	tail = *count - (repeat->at + repeat->length);
@@ -260,6 +323,9 @@ grid_expand_axis(
 		    (size_t)repeat->length * sizeof(tracks[0]));
 	*count += repeat->length * (times - 1);
 	repeat->count = times;
+
+	/* Succeeded: the repeats are in the template. */
+	return 0;
 }
 
 /* Expands the auto-fill and auto-fit repeats of a horizontal grid against its definite sizes.  Returns 0 or ENOMEM. */
@@ -268,7 +334,6 @@ grid_expand_repeats(
 	struct layout_tree *tree,
 	struct layout_box *box)
 {
-	struct css_style *style;
 	int measuring;
 
 	layout_unit available;
@@ -285,25 +350,25 @@ grid_expand_repeats(
 	error = layout_box_own_tracks(tree, box);
 	if (error != 0)
 		return error;
-	style = layout_style_w(tree, box);
-	if (style == NULL)
-		return ENOMEM;
 	measuring = tree->measuring;
 
-	/* The columns: a block-level grid fills its container; others need a width of their own. */
+	/* The columns: a block-level grid fills its container, and one out of the flow the room between two insets; others need a width of their own. */
 	available = -1;
 	definite = box->style->width.unit != CSS_UNIT_AUTO ||
 	    (box->style->display == CSS_DISPLAY_GRID && box->floating == CSS_FLOAT_NONE &&
-	    !box->out_of_flow);
+	    !box->out_of_flow) ||
+	    (box->out_of_flow && box->style->offset[CSS_LEFT].unit != CSS_UNIT_AUTO &&
+	    box->style->offset[CSS_RIGHT].unit != CSS_UNIT_AUTO);
+
+	/* An aspect-ratio makes the width of a definite height (the one a container of an auto height is given by its ratio too). */
+	if (box->style->aspect_ratio > 0.0f && box->style->height.unit == CSS_UNIT_PX)
+		definite = 1;
 	if (definite && !measuring)
 		available = box->width;
 	definite_width = available >= 0;
 	gap = grid_repeat_gap(&box->style->column_gap, box->width, definite_width);
 	if (available < 0 && box->style->max_width.unit == CSS_UNIT_PX)
 		available = layout_from_px(box->style->max_width.value);
-	/* A pixel max-width set aside while the content is measured still bounds the repeats, which make that content. */
-	if (available < 0 && box->max_width_hidden)
-		available = box->max_width_aside;
 	if (available < 0 && css_length_relative(&box->style->max_width) && box->parent != NULL)
 		available = grid_percent_limit(box->parent->width, &box->style->max_width);
 
@@ -323,6 +388,15 @@ grid_expand_repeats(
 			minimum = minimum > frame ? minimum - frame : 0;
 	}
 
+	/*
+	 * A pixel limit set aside while the content is measured still bounds the repeats, which make that content.  It was
+	 * set aside as a content width, so it takes no frame off again.
+	 */
+	if (!definite_width && available < 0 && box->max_width_hidden)
+		available = box->max_width_aside > 0 ? box->max_width_aside : 0;
+	if (!definite_width && minimum < 0 && box->min_width_hidden)
+		minimum = box->min_width_aside > 0 ? box->min_width_aside : 0;
+
 	/* An aspect-ratio carries a pixel minimum height over to a minimum width. */
 	if (!definite_width && box->style->aspect_ratio > 0.0f && box->style->height.unit == CSS_UNIT_AUTO &&
 	    box->style->min_height.unit == CSS_UNIT_PX) {
@@ -338,8 +412,9 @@ grid_expand_repeats(
 		at_least = available < 0 && !box->max_width_hidden;
 		available = minimum;
 	}
-	grid_expand_axis(box->own_columns, &style->column_count, &style->column_repeat,
-	    available, gap, at_least);
+	error = grid_expand_axis(tree, box, 1, available, gap, at_least);
+	if (error != 0)
+		return error;
 
 	/* The rows need a definite height. */
 	available = -1;
@@ -355,6 +430,12 @@ grid_expand_repeats(
 		gap = grid_repeat_gap(&box->style->row_gap, available, 1);
 	} else {
 		gap = grid_repeat_gap(&box->style->row_gap, 0, 0);
+
+		/* The limits of a border box hold the frame too. */
+		if (maximum >= 0)
+			maximum = maximum > frame ? maximum - frame : 0;
+		if (minimum >= 0)
+			minimum = minimum > frame ? minimum - frame : 0;
 		available = maximum;
 		at_least = 0;
 		if (minimum > available) {
@@ -362,8 +443,11 @@ grid_expand_repeats(
 			available = minimum;
 		}
 	}
-	grid_expand_axis(box->own_rows, &style->row_count, &style->row_repeat,
-	    available, gap, at_least);
+	error = grid_expand_axis(tree, box, 0, available, gap, at_least);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: both axes hold their repeats. */
 	return 0;
 }
 
@@ -693,38 +777,28 @@ grid_layout(
 	layout_unit shift;
 	layout_unit row_shift;
 	layout_unit distribution;
-	layout_unit baseline;
-	layout_unit first_above;
-	layout_unit first_below;
-	layout_unit last_above;
-	layout_unit last_below;
-	layout_unit right_extent;
-	layout_unit col_before;
-	layout_unit col_after;
-	layout_unit left_before;
-	layout_unit left_after;
-	layout_unit right_before;
-	layout_unit right_after;
-	int col_right;
-	layout_unit shared_right_extent;
 	struct css_style *item_style;
 	struct css_length subgrid_width;
 	struct css_length subgrid_min;
 	struct css_length subgrid_max;
 	layout_unit free_height;
+	layout_unit free_width;
 	layout_unit saved_height;
 	layout_unit known_height;
 	size_t index;
-	size_t peer;
 	int position;
 	int justify;
 	int align;
-	int baseline_group;
+	int last;
 	int auto_top;
 	int auto_bottom;
 	int auto_block_margin;
+	int auto_left;
+	int auto_right;
+	int auto_inline_margin;
 	int ratio_fit;
 	int saved_definite;
+	int subgrid;
 	int handled;
 	int relaid;
 	int error;
@@ -773,6 +847,11 @@ grid_layout(
 	if (handled)
 		return 0;
 
+	/* The lines and the template are as written again: the repeats may have other counts than in the layout before. */
+	error = layout_grid_names_restore(tree, box);
+	if (error != 0)
+		return error;
+
 	/* Automatic repeats take their track counts from the definite size. */
 	error = grid_expand_repeats(tree, box);
 	if (error != 0)
@@ -789,6 +868,8 @@ grid_layout(
 	if (error == 0)
 		error = grid_place(&grid, box->style->grid_auto_flow);
 	if (error == 0)
+		grid_subgrid_keep(box, &grid);
+	if (error == 0)
 		error = grid_collapse_tracks(box, &grid);
 	if (error != 0) {
 		grid_release(&grid);
@@ -798,15 +879,11 @@ grid_layout(
 	/* An item that is a subgrid takes the tracks it spans from this grid: its own items are placed against them. */
 	for (index = 0; index < grid.item_count; index++) {
 		child = grid.items[index].box;
-		child->subgrid_column_span = 0;
-		child->subgrid_row_span = 0;
-		child->subgrid_columns = NULL;
-		child->subgrid_rows = NULL;
-		child->subgrid_baselines = NULL;
-		if (grid_subgrid_axis(child, 1))
-			child->subgrid_column_span = grid.items[index].column_span;
-		if (grid_subgrid_axis(child, 0))
-			child->subgrid_row_span = grid.items[index].row_span;
+		grid_subgrid_spans(child, &grid.items[index]);
+
+		/* A second pass keeps what the first one's layouts sized an orthogonal subgrid's tracks to. */
+		if (box->grid_row_hint == NULL)
+			child->subgrid_sized = NULL;
 		if (child->subgrid_column_span > 0 || child->subgrid_row_span > 0) {
 			error = grid_subgrid_prepare(tree, child, box, grid.items[index].column, grid.items[index].row);
 			if (error != 0) {
@@ -836,11 +913,21 @@ grid_layout(
 		child->item_column_span = item->column_span;
 		child->grid_orthogonal = 0;
 		child->grid_room = -1;
+
+		/* A second pass keeps what the first one measured. */
+		if (box->grid_row_hint == NULL) {
+			child->grid_least = -1;
+			child->grid_most = -1;
+		}
 		if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB ||
 		    child->style->writing_mode == CSS_WRITING_HORIZONTAL_TB ||
 		    child->replaced || child->atomic)
 			continue;
 		child->grid_orthogonal = 1;
+
+		/* In a second pass the rows the first one sized are its room. */
+		if (grid_hint_rows_height(box, item, row_gap, &child->grid_room))
+			continue;
 		if (item->row_span == 1 &&
 		    grid_row_track(box->style, item->row)->kind == CSS_TRACK_LENGTH &&
 		    grid_row_track(box->style, item->row)->size.unit == CSS_UNIT_PX)
@@ -871,6 +958,8 @@ grid_layout(
 	began = layout_profile_start(profile);
 	error = grid_size_columns(tree, box, &grid, column_gap);
 	layout_profile_add(profile, LAYOUT_PROFILE_COLUMNS, began);
+	if (error == 0)
+		error = grid_subgrid_record(tree, box, &grid, 1);
 	if (error != 0) {
 		grid_release(&grid);
 		return error;
@@ -924,7 +1013,8 @@ grid_layout(
 			justify = CSS_ALIGN_START;
 
 		/* A subgrid in columns is given the columns it spans. */
-		if (item->box->subgrid_column_span > 0) {
+		subgrid = grid_subgrid_span(item->box, 1);
+		if (subgrid > 0) {
 			error = grid_subgrid_preset(tree, item->box, 1, grid.columns, item->column, grid.column_count, column_gap);
 			if (error != 0) {
 				grid_release(&grid);
@@ -962,7 +1052,7 @@ grid_layout(
 		subgrid_width = item_style->width;
 		subgrid_min = item_style->min_width;
 		subgrid_max = item_style->max_width;
-		if (item->box->subgrid_column_span > 0) {
+		if (subgrid > 0) {
 			item_style->width.unit = CSS_UNIT_AUTO;
 			item_style->min_width.unit = CSS_UNIT_AUTO;
 			item_style->max_width.unit = CSS_UNIT_NONE;
@@ -974,11 +1064,25 @@ grid_layout(
 		    (item_style->margin[CSS_TOP].unit == CSS_UNIT_AUTO || item_style->margin[CSS_BOTTOM].unit == CSS_UNIT_AUTO))
 			item_style->align_self = CSS_ALIGN_START;
 
+		/* An item of a vertical writing mode in rows not yet fixed says how tall its lines make them. */
+		if (item->box->grid_orthogonal && box->grid_row_hint == NULL &&
+		    !grid_fixed_rows_height(box, item, row_gap, &known_height)) {
+			error = grid_orthogonal_measure(tree, item, area_width, justify, grid_rows_squeeze(box, item));
+			if (error != 0) {
+				grid_release(&grid);
+				return error;
+			}
+		}
+
 		/* An item the rows' heights lay out again is only asked for its sizes now, which its record may know: a nest of grids is not laid out twice at each level. */
 		began = layout_profile_start(profile);
 		relaid = grid_relays(box, item->box);
 		tree->sizing += relaid;
-		error = grid_lay_item(tree, item->box, area_width, justify);
+		error = 0;
+
+		/* An item measured without its room fixed is already laid out as it would be here. */
+		if (item->box->grid_most < 0 || item->box->grid_room >= 0)
+			error = grid_lay_item(tree, item->box, area_width, justify);
 		tree->sizing -= relaid;
 		layout_profile_add(profile, LAYOUT_PROFILE_L, began);
 		item_style->align_self = align;
@@ -997,24 +1101,36 @@ grid_layout(
 	began = layout_profile_start(profile);
 	error = grid_size_rows(tree, box, &grid, &row_gap);
 	layout_profile_add(profile, LAYOUT_PROFILE_ROWS, began);
+	if (error == 0)
+		error = grid_subgrid_record(tree, box, &grid, 0);
 	if (error != 0) {
 		grid_release(&grid);
 		return error;
 	}
 
-	/* An item whose height is a percentage of rows that were not fixed contributes to the columns by that height: the columns are resolved once more with the rows the first pass gave. */
-	if (box->grid_row_hint == NULL && tree->measuring == 0 && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
+	/*
+	 * An item whose height is a percentage of rows that were not fixed, or whose width the rows' heights change (an item
+	 * of a vertical writing mode), contributes to the columns by that height: the columns are resolved once more with the
+	 * rows the first pass gave.
+	 */
+	if (box->grid_row_hint == NULL && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
 		size_t again;
 
 		for (again = 0; again < grid.item_count; again++) {
 			item = &grid.items[again];
+
+			/* An orthogonal item's lines are broken at its rows' height, which the columns follow even while the grid is measured. */
+			if (grid_orthogonal_changes(&grid, item, row_gap))
+				break;
+			if (tree->measuring != 0)
+				continue;
 			if (item->box->style->width.unit == CSS_UNIT_AUTO && !grid_fixed_rows_height(box, item, row_gap, &area_height) &&
 			    !(grid_single_row_height(tree, box, grid.row_count, item, &area_height) && grid.row_count == 1 && grid.rows[0] == area_height) &&
 			    ((css_length_relative(&item->box->style->height) &&
 			    (item->box->replaced || item->box->style->aspect_ratio > 0.0f ||
 			    item->box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB || grid_percent_below(item->box, 0))) ||
 			    (item->box->style->height.unit == CSS_UNIT_AUTO && grid_percent_below(item->box, 0)) ||
-			    grid_ratio_outgrows(box, &grid, item, column_gap, row_gap)))
+			    grid_ratio_outgrows(tree, box, &grid, item, column_gap, row_gap)))
 				break;
 		}
 		if (again < grid.item_count && grid.row_count > 0) {
@@ -1121,23 +1237,19 @@ grid_layout(
 			auto_block_margin = 1;
 		if (auto_block_margin)
 			align = CSS_ALIGN_START;
-		baseline_group = 0;
-		if (!auto_block_margin)
-			baseline_group = grid_row_baseline(box, item, &baseline);
-		if (baseline_group != 0)
+		if (grid_item_aligns_baseline(box, child, 0, &last))
 			align = CSS_ALIGN_BASELINE;
 		else if (align == CSS_ALIGN_BASELINE)
 			align = CSS_ALIGN_START;
 
 		/* A subgrid in rows fills the area whatever its alignment says. */
-		if (child->subgrid_row_span > 0)
+		subgrid = grid_subgrid_span(child, 0);
+		if (subgrid > 0)
 			align = CSS_ALIGN_STRETCH;
 
 		/* A subgrid in rows is given the rows it spans. */
-		if (child->subgrid_row_span > 0) {
+		if (subgrid > 0) {
 			error = grid_subgrid_preset(tree, child, 0, grid.rows, item->row, grid.row_count, row_gap);
-			if (error == 0)
-				error = grid_subgrid_baseline_preset(tree, box, &grid, child, item->row);
 			if (error != 0) {
 				grid_release(&grid);
 				return error;
@@ -1172,13 +1284,30 @@ grid_layout(
 			child->height = grid_area_content(child, area_height, frame);
 			if (child->height < 0)
 				child->height = 0;
-			if (child->subgrid_row_span == 0)
+			if (subgrid == 0)
 				child->height = grid_clamp_height(child, child->height, area_height, frame);
 		}
 
 		/* Its place, moved down by the room it leaves when it is at the end or the center. */
 		child->x = grid_clamp_unit((int64_t)x + child->margin[CSS_LEFT]);
-		if (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
+
+		/* An orthogonal item's auto left and right margins take the room its area leaves (the item's layout did not). */
+		auto_left = child->style->margin[CSS_LEFT].unit == CSS_UNIT_AUTO;
+		auto_right = child->style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO;
+		auto_inline_margin = 0;
+		if ((auto_left || auto_right) && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB && child->grid_orthogonal)
+			auto_inline_margin = 1;
+		if (auto_inline_margin) {
+			/* Auto margins absorb only positive space left in the area. */
+			outer_width = grid_clamp_unit((int64_t)child->margin[CSS_LEFT] + child->border[CSS_LEFT] +
+			    child->padding[CSS_LEFT] + child->width + child->padding[CSS_RIGHT] +
+			    child->border[CSS_RIGHT] + child->margin[CSS_RIGHT]);
+			free_width = grid_clamp_unit((int64_t)area_width - outer_width);
+			if (auto_right)
+				free_width /= 2;
+			if (free_width > 0 && auto_left)
+				child->x = grid_clamp_unit((int64_t)child->x + free_width);
+		} else if (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
 		    (child->style->width.unit != CSS_UNIT_AUTO ||
 		    ((child->style->writing_mode == CSS_WRITING_HORIZONTAL_TB || child->grid_orthogonal) &&
 		    child->style->margin[CSS_LEFT].unit != CSS_UNIT_AUTO &&
@@ -1214,42 +1343,18 @@ grid_layout(
 			if ((area_width > outer_width || !justify_safe) && justify == CSS_ALIGN_CENTER)
 				child->x = grid_clamp_unit((int64_t)child->x + ((int64_t)area_width - outer_width) / 2);
 		}
-		/* Vertical items of a column that align by baseline share it: the left group flush left, the right group flush right. */
-		if (grid_column_baseline(box, item, &col_before, &col_after, &col_right)) {
-			grid_column_baselines(box, &grid, item->column, &left_before, &left_after, &right_before, &right_after);
-			if (col_right)
-				child->x = x + area_width - right_after - col_before + child->margin[CSS_LEFT];
-			else
-				child->x = x + left_before - col_before + child->margin[CSS_LEFT];
-		}
-		if (grid_fixed_column_baseline(box, item, &right_extent)) {
-			/* Orthogonal empty items share a border-left baseline in this column. */
-			shared_right_extent = 0;
-			for (peer = 0; peer < grid.item_count; peer++) {
-				if (grid.items[peer].column != item->column)
-					continue;
-				if (!grid_fixed_column_baseline(box, &grid.items[peer], &right_extent))
-					continue;
-				if (right_extent > shared_right_extent)
-					shared_right_extent = right_extent;
-			}
-			child->x = x + area_width - shared_right_extent;
-		}
+
+		/* One that shares a baseline along the row waits at the start of its area (grid_align_baselines). */
+		if (grid_item_aligns_baseline(box, child, 1, &last))
+			child->x = grid_clamp_unit((int64_t)x + child->margin[CSS_LEFT]);
+
+		/* Down in the area: at its start, then by its auto margins or its alignment. */
 		child->y = grid_clamp_unit((int64_t)y + child->margin[CSS_TOP]);
 		if (auto_block_margin) {
 			/* Auto margins absorb only positive space left in the final row. */
 			free_height = grid_clamp_unit((int64_t)area_height - grid_outer_height(child));
 			if (free_height > 0 && auto_top)
 				child->y = grid_clamp_unit((int64_t)child->y + (auto_bottom ? free_height / 2 : free_height));
-		}
-		if (baseline_group != 0) {
-			/* Members of the row share their group's baseline: the first group's below the row's top, the last's above its bottom. */
-			grid_row_baselines(box, &grid, baseline_group == 1 ? item->row : item->row + item->row_span - 1,
-			    &first_above, &first_below, &last_above, &last_below);
-			if (baseline_group == 1)
-				child->y = grid_clamp_unit((int64_t)child->y + (int64_t)first_above - baseline);
-			else
-				child->y = grid_clamp_unit((int64_t)child->y + (int64_t)area_height - last_below - baseline);
 		}
 		outer = grid_outer_height(child);
 		align_safe = (child->style->align_self != CSS_ALIGN_AUTO ?
@@ -1258,6 +1363,17 @@ grid_layout(
 			child->y = grid_clamp_unit((int64_t)child->y + (int64_t)area_height - outer);
 		if (align == CSS_ALIGN_CENTER && (area_height > outer || !align_safe))
 			child->y = grid_clamp_unit((int64_t)child->y + ((int64_t)area_height - outer) / 2);
+	}
+
+	/* Items that share a baseline move to it from the start of their areas, now that all have their final sizes. */
+	error = 0;
+	if (grid.column_baselines)
+		error = grid_align_baselines(box, &grid, 1, column_gap);
+	if (error == 0 && grid.row_baselines)
+		error = grid_align_baselines(box, &grid, 0, row_gap);
+	if (error != 0) {
+		grid_release(&grid);
+		return error;
 	}
 
 	/* The boxes out of the flow deeper in the grid items that the grid contains are placed in their areas too (the items have their places now). */
@@ -1700,8 +1816,8 @@ grid_vertical_fixed(
 	struct grid_state grid;
 	struct grid_item *placed;
 	struct layout_box *child;
-	layout_unit columns[CSS_TRACKS + 1];
-	layout_unit rows[CSS_TRACKS + 1];
+	layout_unit *columns;
+	layout_unit *rows;
 	layout_unit area_width;
 	layout_unit area_height;
 	size_t index;
@@ -1796,6 +1912,18 @@ grid_vertical_fixed(
 			grid_release(&grid);
 			return 0;
 		}
+	}
+
+	/* The line positions of both axes, one more than the tracks. */
+	columns = wb_arena_alloc(&tree->arena, ((size_t)grid.column_count + 1U) * sizeof(*columns));
+	if (columns == NULL) {
+		grid_release(&grid);
+		return ENOMEM;
+	}
+	rows = wb_arena_alloc(&tree->arena, ((size_t)grid.row_count + 1U) * sizeof(*rows));
+	if (rows == NULL) {
+		grid_release(&grid);
+		return ENOMEM;
 	}
 
 	/* Columns advance downwards; rows advance in the writing mode's block direction. */
@@ -2945,7 +3073,9 @@ grid_place_row(
 	int dense)
 {
 	struct grid_item *item;
+	int *past;
 	size_t index;
+	int columns;
 	int cursor_row;
 	int cursor_column;
 	int error;
@@ -2972,7 +3102,12 @@ grid_place_row(
 			item->column_span = grid->column_count;
 	}
 
-	/* The items with a column and a row, then those with a row only (in the first free columns of their rows). */
+	/*
+	 * The items with a column and a row, then those with a row only: in free columns of their rows, past the last ones they
+	 * took (a row is always one of the most tracks).
+	 */
+	columns = grid->column_count;
+	past = NULL;
 	for (pass = 0; pass < 2; pass++) {
 		for (index = 0; index < grid->item_count; index++) {
 			item = &grid->items[index];
@@ -2985,20 +3120,38 @@ grid_place_row(
 
 			/* An item with a row only takes the first columns free in it. */
 			if (item->column < 0) {
+				if (past == NULL)
+					past = calloc(LAYOUT_GRID_TRACKS, sizeof(*past));
+				if (past == NULL)
+					return ENOMEM;
 				item->column = 0;
-				fits = grid_fits(grid, item->row, item->column, item->row_span, item->column_span);
-				while (!fits && item->column + item->column_span < grid->column_count) {
-					item->column++;
-					fits = grid_fits(grid, item->row, item->column, item->row_span, item->column_span);
+				if (!dense)
+					item->column = past[item->row];
+				error = grid_free_column(grid, item);
+				if (error != 0) {
+					free(past);
+					return error;
 				}
 			}
 
 			/* The item takes its cells. */
 			error = grid_take(grid, item);
-			if (error != 0)
+			if (error != 0) {
+				free(past);
 				return error;
+			}
+			if (pass == 1)
+				past[item->row] = item->column + item->column_span;
+			if (item->column + item->column_span > columns)
+				columns = item->column + item->column_span;
 		}
 	}
+
+	/* The grid keeps the columns that were needed. */
+	free(past);
+	for (index = 1; columns < grid->column_count && index < (size_t)grid->taken_rows; index++)
+		memmove(grid->taken + index * (size_t)columns, grid->taken + index * (size_t)grid->column_count, (size_t)columns);
+	grid->column_count = columns;
 
 	/* The rest, row after row from the last one placed. */
 	cursor_row = 0;
@@ -3057,6 +3210,77 @@ grid_place_row(
 
 	/* Succeeded: every item has its area. */
 	return 0;
+}
+
+/* Moves an item with a row right to the first columns free from its column on, adding columns when there are none. */
+static int
+grid_free_column(
+	struct grid_state *grid,
+	struct grid_item *item)
+{
+	unsigned char *taken;
+	size_t columns;
+	size_t row;
+	int fits;
+
+	for (;;) {
+		/* The columns there are. */
+		while (item->column + item->column_span <= grid->column_count) {
+			fits = grid_fits(grid, item->row, item->column, item->row_span, item->column_span);
+			if (fits)
+				return 0;
+			item->column++;
+		}
+
+		/* Past them: twice as many, up to the most a grid has (the item then overlaps the last ones). */
+		if (grid->column_count >= LAYOUT_GRID_TRACKS)
+			return 0;
+		columns = (size_t)grid->column_count * 2U + (size_t)item->column_span;
+		if (columns > LAYOUT_GRID_TRACKS)
+			columns = LAYOUT_GRID_TRACKS;
+		taken = calloc((size_t)grid->taken_rows + 1U, columns);
+		if (taken == NULL)
+			return ENOMEM;
+		for (row = 0; row < (size_t)grid->taken_rows; row++)
+			memcpy(taken + row * columns, grid->taken + row * (size_t)grid->column_count, (size_t)grid->column_count);
+		free(grid->taken);
+		grid->taken = taken;
+		grid->column_count = (int)columns;
+	}
+}
+
+/*
+ * Puts the items placed past the tracks a subgrid takes from its parent on the
+ * last of them: it has no implicit ones.
+ * https://drafts.csswg.org/css-grid-2/#subgrid-implicit
+ */
+static void
+grid_subgrid_keep(
+	const struct layout_box *sub,
+	struct grid_state *grid)
+{
+	struct grid_item *item;
+	size_t index;
+	int columns;
+	int rows;
+
+	columns = sub->subgrid_column_span;
+	rows = sub->subgrid_row_span;
+	for (index = 0; index < grid->item_count; index++) {
+		item = &grid->items[index];
+		if (columns > 0 && item->column >= columns)
+			item->column = columns - 1;
+		if (columns > 0 && item->column_span > columns - item->column)
+			item->column_span = columns - item->column;
+		if (rows > 0 && item->row >= rows)
+			item->row = rows - 1;
+		if (rows > 0 && item->row_span > rows - item->row)
+			item->row_span = rows - item->row;
+	}
+	if (columns > 0 && grid->column_count > columns)
+		grid->column_count = columns;
+	if (rows > 0 && grid->row_count > rows)
+		grid->row_count = rows;
 }
 
 /* Tells whether an area's cells are all free (rows past the grid's are free). */
@@ -3150,6 +3374,9 @@ grid_row_track(
 	return &style->auto_rows[(row - style->row_count) % style->auto_row_count];
 }
 
+/* No group on a track: farther back than any baseline. */
+#define GRID_BASELINE_NONE (-(layout_unit)0x3fffffff)
+
 /*
  * One entry of an axis' sizing: a box (or a stand-in of a fixed size) with
  * the tracks it covers and what its edges add; the items of a subgrid
@@ -3162,8 +3389,24 @@ struct grid_flat {
 	int row;
 	int row_span;
 	layout_unit extra;
+	/* The part of extra on the first track's side. */
+	layout_unit extra_start;
+	/* The container whose alignment the item follows (a subgrid for its items). */
+	const struct layout_box *container;
+	/* Its baseline group (0 none, 1 flush to the left or top, 2 to the right or bottom), and how far its margin box, with extra, reaches before and after its baseline. */
+	int group;
+	/* Whether its size depends on the tracks its made baseline would size: it only goes to its group's side. */
+	int alone;
+	layout_unit before;
+	layout_unit after;
+	/* What sharing the group's baseline adds to its contribution. */
+	layout_unit shim;
+	/* Its max-content outer width when that was asked for its baseline. */
+	layout_unit measured;
 	/* At least zero: a stand-in of this size, without a box. */
 	layout_unit fixed_size;
+	/* What a stand-in contributes where the max-content one is not asked for. */
+	layout_unit fixed_least;
 };
 
 /* The entries of one axis' sizing and how many tracks the axis has. */
@@ -3172,14 +3415,228 @@ struct grid_flat_list {
 	size_t count;
 	size_t capacity;
 	int tracks;
+	/* The farthest each track's two groups reach (before for the first, after for the second); NULL when no item aligns by a baseline. */
+	layout_unit *baselines;
 };
 
-/* Tells whether a grid item takes its tracks in an axis from the grid it is in. */
+/*
+ * A subgrid's tracks are asked for by the parent's axis (columns 1 its
+ * columns), and are kept by the subgrid's own one.
+ */
+
+/* Returns the style a box has as its own children see it: a turned item's physical one. */
+static const struct css_style *
+grid_inner_style(
+	const struct layout_box *box)
+{
+	/* A turned item's style is the one seen from outside; its children keep their physical ones. */
+	if (box->turned)
+		return box->physical_style;
+	return box->style;
+}
+
+/* Tells whether a subgrid's writing mode is orthogonal to the grid it is in. */
+static int
+grid_subgrid_orthogonal(
+	const struct layout_box *sub)
+{
+	const struct css_style *outer;
+	int horizontal;
+	int outer_horizontal;
+
+	/* A box in no grid is orthogonal to none. */
+	if (sub->parent == NULL)
+		return 0;
+
+	/* Parallel writing modes are both horizontal, or both vertical. */
+	outer = grid_inner_style(sub->parent);
+	horizontal = 0;
+	if (sub->style->writing_mode == CSS_WRITING_HORIZONTAL_TB)
+		horizontal = 1;
+	outer_horizontal = 0;
+	if (outer->writing_mode == CSS_WRITING_HORIZONTAL_TB)
+		outer_horizontal = 1;
+	if (horizontal != outer_horizontal)
+		return 1;
+
+	/* Succeeded: the two are parallel. */
+	return 0;
+}
+
+/*
+ * Counts the orthogonal subgrids a box is nested in, itself among them.  Only
+ * what the tree and its styles declare is read, so the answer is the same all
+ * through a layout.
+ */
+static int
+grid_subgrid_turns(
+	const struct layout_box *sub)
+{
+	const struct layout_box *box;
+	int display;
+	int outer_display;
+	int mode;
+	int outer_mode;
+	int horizontal;
+	int outer_horizontal;
+	int turns;
+
+	/* Each box from here up that is a grid in a grid and declares a subgrid. */
+	turns = 0;
+	for (box = sub; box->parent != NULL; box = box->parent) {
+		if (box->style->column_subgrid == NULL && box->style->row_subgrid == NULL)
+			continue;
+		display = box->style->display;
+		if (display != CSS_DISPLAY_GRID && display != CSS_DISPLAY_INLINE_GRID)
+			continue;
+		outer_display = box->parent->style->display;
+		if (outer_display != CSS_DISPLAY_GRID && outer_display != CSS_DISPLAY_INLINE_GRID)
+			continue;
+
+		/* The writing modes the two were given, whichever coordinates they are laid out in now. */
+		mode = layout_physical_mode(box);
+		outer_mode = layout_physical_mode(box->parent);
+		horizontal = 0;
+		if (mode == CSS_WRITING_HORIZONTAL_TB)
+			horizontal = 1;
+		outer_horizontal = 0;
+		if (outer_mode == CSS_WRITING_HORIZONTAL_TB)
+			outer_horizontal = 1;
+		if (horizontal != outer_horizontal)
+			turns++;
+	}
+
+	/* Succeeded: the count. */
+	return turns;
+}
+
+/* Returns the subgrid's own axis that lies along an axis of its parent. */
+static int
+grid_subgrid_own_axis(
+	const struct layout_box *sub,
+	int columns)
+{
+	int orthogonal;
+
+	/* An orthogonal subgrid's rows lie along its parent's columns, and its columns along the rows. */
+	orthogonal = grid_subgrid_orthogonal(sub);
+	if (orthogonal)
+		return !columns;
+
+	/* Succeeded: a parallel subgrid's axes are its parent's. */
+	return columns;
+}
+
+/* Returns how many tracks of its parent's axis a subgrid takes (0 when it takes none there). */
+static int
+grid_subgrid_span(
+	const struct layout_box *sub,
+	int columns)
+{
+	int own;
+
+	/* Most items take no tracks at all, and their parent's style is not read. */
+	if (sub->subgrid_column_span == 0 && sub->subgrid_row_span == 0)
+		return 0;
+
+	/* The span of the subgrid's own axis along that one. */
+	own = grid_subgrid_own_axis(sub, columns);
+	if (own)
+		return sub->subgrid_column_span;
+
+	/* Succeeded: its rows lie along that axis. */
+	return sub->subgrid_row_span;
+}
+
+/* Gives a grid's item the spans of the axes it takes from the grid. */
+static void
+grid_subgrid_spans(
+	struct layout_box *child,
+	const struct grid_item *item)
+{
+	int columns;
+	int shared;
+	int span;
+	int own;
+
+	/* No track is taken until an axis says so. */
+	child->subgrid_column_span = 0;
+	child->subgrid_row_span = 0;
+	child->subgrid_columns = NULL;
+	child->subgrid_rows = NULL;
+
+	/* Each axis of the parent gives its span to the subgrid's axis along it. */
+	for (columns = 0; columns < 2; columns++) {
+		shared = grid_subgrid_axis(child, columns);
+		if (!shared)
+			continue;
+		span = item->row_span;
+		if (columns)
+			span = item->column_span;
+		own = grid_subgrid_own_axis(child, columns);
+		if (own)
+			child->subgrid_column_span = span;
+		else
+			child->subgrid_row_span = span;
+	}
+}
+
+/*
+ * Returns the side (CSS_TOP to CSS_LEFT) an axis of a grid of that style
+ * starts or ends at: the columns run along its lines, the rows the way its
+ * lines follow each other.
+ */
+static int
+grid_axis_side(
+	const struct css_style *style,
+	int columns,
+	int start)
+{
+	int side;
+
+	/* The side the axis starts at. */
+	if (columns && style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
+		side = CSS_LEFT;
+		if (style->direction == CSS_DIRECTION_RTL)
+			side = CSS_RIGHT;
+	} else if (columns && style->writing_mode == CSS_WRITING_VERTICAL_LR && style->writing_sideways == 1) {
+		/* The lines of sideways-lr run from the bottom up. */
+		side = CSS_BOTTOM;
+		if (style->direction == CSS_DIRECTION_RTL)
+			side = CSS_TOP;
+	} else if (columns) {
+		side = CSS_TOP;
+		if (style->direction == CSS_DIRECTION_RTL)
+			side = CSS_BOTTOM;
+	} else if (style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
+		side = CSS_TOP;
+	} else if (style->writing_mode == CSS_WRITING_VERTICAL_RL) {
+		side = CSS_RIGHT;
+	} else {
+		side = CSS_LEFT;
+	}
+
+	/* The end is the side across (the four go round from the top). */
+	if (!start)
+		side = (side + 2) % 4;
+
+	/* Succeeded: the side. */
+	return side;
+}
+
+/*
+ * Tells whether a grid item takes its tracks of an axis of the grid it is in
+ * (columns 1 the grid's columns) from that grid.
+ */
 static int
 grid_subgrid_axis(
 	const struct layout_box *box,
 	int columns)
 {
+	int orthogonal;
+	int turns;
+	int own;
+
 	/* Only an in-flow grid container. */
 	if (box->out_of_flow || box->replaced)
 		return 0;
@@ -3190,33 +3647,63 @@ grid_subgrid_axis(
 	if ((layout_containment(box) & 6U) != 0)
 		return 0;
 
-	/* A subgrid whose writing mode is orthogonal to its parent's keeps tracks of its own. */
-	if (box->parent != NULL &&
-	    (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) !=
-	    (box->parent->style->writing_mode == CSS_WRITING_HORIZONTAL_TB))
-		return 0;
+	/* An orthogonal box that is laid out as one piece, or is nested too deep among such subgrids, keeps tracks of its own. */
+	orthogonal = grid_subgrid_orthogonal(box);
+	if (orthogonal) {
+		if (box->atomic)
+			return 0;
+		turns = grid_subgrid_turns(box);
+		if (turns > GRID_ORTHOGONAL_SUBGRIDS)
+			return 0;
+	}
 
-	/* The axis declared as a subgrid. */
-	if (columns)
+	/* The subgrid's axis along the grid's one, as declared. */
+	own = grid_subgrid_own_axis(box, columns);
+	if (own)
 		return box->style->column_subgrid != NULL;
 	return box->style->row_subgrid != NULL;
 }
 
-/* Tells whether a subgrid's columns run the other way round to its parent's (the two directions differ). */
+/*
+ * Tells whether a subgrid's axis along an axis of its parent's (columns 1 the
+ * parent's columns) runs the other way round to it.
+ */
 static int
 grid_subgrid_flipped(
 	const struct layout_box *sub,
 	int columns)
 {
+	const struct css_style *outer;
+	int orthogonal;
+	int own;
+	int own_side;
+	int outer_side;
+
+	/* A box in no grid has nothing to run against. */
+	if (sub->parent == NULL)
+		return 0;
+	outer = grid_inner_style(sub->parent);
+
+	/* Across writing modes, the lines are counted backwards when the two axes start at different sides. */
+	orthogonal = grid_subgrid_orthogonal(sub);
+	if (orthogonal) {
+		own = grid_subgrid_own_axis(sub, columns);
+		own_side = grid_axis_side(sub->style, own, 1);
+		outer_side = grid_axis_side(outer, columns, 1);
+		if (own_side != outer_side)
+			return 1;
+		return 0;
+	}
+
 	/* Only the inline axis of a horizontal grid has a direction. */
-	if (!columns || sub->parent == NULL)
+	if (!columns)
 		return 0;
-	if (sub->style->writing_mode != CSS_WRITING_HORIZONTAL_TB || sub->parent->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+	if (sub->style->writing_mode != CSS_WRITING_HORIZONTAL_TB || outer->writing_mode != CSS_WRITING_HORIZONTAL_TB)
 		return 0;
-	return sub->style->direction != sub->parent->style->direction;
+	return sub->style->direction != outer->direction;
 }
 
-/* Finds how much margin, border and padding a box has on the start (or end) side of an axis. */
+/* Finds how much margin, border and padding a box has on the start (or end) side of one of its own axes. */
 static layout_unit
 grid_edge(
 	const struct layout_box *box,
@@ -3225,14 +3712,8 @@ grid_edge(
 {
 	int side;
 
-	/* The side: the left or top for the start, the right or bottom for the end (a right to left grid starts at the right). */
-	if (columns) {
-		side = start ? CSS_LEFT : CSS_RIGHT;
-		if (box->style->direction == CSS_DIRECTION_RTL)
-			side = start ? CSS_RIGHT : CSS_LEFT;
-	} else {
-		side = start ? CSS_TOP : CSS_BOTTOM;
-	}
+	/* The side the axis starts or ends at (a right to left grid's columns start at the right). */
+	side = grid_axis_side(box->style, columns, start);
 	return box->margin[side] + box->border[side] + box->padding[side];
 }
 
@@ -3293,6 +3774,7 @@ grid_flat_add(
 	}
 
 	/* The entry. */
+	memset(&list->entries[list->count], 0, sizeof(list->entries[list->count]));
 	list->entries[list->count].box = box;
 	list->entries[list->count].start = start;
 	list->entries[list->count].span = span;
@@ -3300,13 +3782,89 @@ grid_flat_add(
 	list->entries[list->count].row_span = row_span;
 	list->entries[list->count].extra = extra;
 	list->entries[list->count].fixed_size = fixed_size;
+	list->entries[list->count].fixed_least = fixed_size;
 	list->count++;
 	return 0;
 }
 
 /*
+ * Adds what an orthogonal subgrid gives a parent's axis: its items lie across
+ * the parent's frame, so each of its tracks along the axis stands in the list
+ * for them, sized as the subgrid's own layouts sized it, with the edges and
+ * half the gap's difference as for any subgrid.
+ */
+static int
+grid_flat_orthogonal(
+	struct grid_flat_list *list,
+	struct layout_box *sub,
+	int columns,
+	int first,
+	layout_unit edge_start,
+	layout_unit edge_end,
+	layout_unit half,
+	int flipped)
+{
+	const layout_unit *most;
+	const layout_unit *least;
+	layout_unit size;
+	layout_unit low;
+	layout_unit start_extra;
+	layout_unit end_extra;
+	size_t entries;
+	int count;
+	int index;
+	int place;
+	int own;
+	int error;
+
+	/* The subgrid's axis along the list's, and what its layouts sized those tracks to. */
+	own = grid_subgrid_own_axis(sub, columns);
+	count = own ? sub->subgrid_column_span : sub->subgrid_row_span;
+	most = NULL;
+	least = NULL;
+	if (sub->subgrid_sized != NULL) {
+		most = sub->subgrid_sized->most[own];
+		least = sub->subgrid_sized->least[own];
+	}
+
+	/* Each of its tracks, at its place in the order of the parent's. */
+	for (index = 0; index < count; index++) {
+		place = index;
+		if (flipped)
+			place = count - 1 - index;
+
+		/* The edge on the first and last tracks, half the gap's difference on each side between. */
+		start_extra = half;
+		if (place == 0)
+			start_extra = edge_start;
+		end_extra = half;
+		if (place == count - 1)
+			end_extra = edge_end;
+		size = start_extra + end_extra;
+		if (most != NULL)
+			size += most[index];
+		low = start_extra + end_extra;
+		if (least != NULL)
+			low += least[index];
+
+		/* A track between the edges that takes nothing needs no stand-in. */
+		if (place != 0 && place != count - 1 && size == 0)
+			continue;
+		entries = list->count;
+		error = grid_flat_add(list, NULL, first + place, 1, 0, 1, 0, size);
+		if (error != 0)
+			return error;
+		if (list->count > entries)
+			list->entries[list->count - 1].fixed_least = low;
+	}
+
+	/* Succeeded: the tracks stand in the list. */
+	return 0;
+}
+
+/*
  * Adds the items of a subgrid to a parent's list, at the parent's track
- * numbers: what the subgrid's edges (margin, border, padding) add goes to
+ * numbers (columns says which of the parent's axes the list is of): what the subgrid's edges (margin, border, padding) add goes to
  * the items on its first and last tracks, and half of what its gap differs
  * from the parent's to the items on each interior side.  A track at an edge
  * with no item of the subgrid on it gets a stand-in for the edge alone.
@@ -3335,16 +3893,29 @@ grid_flatten(
 	int span;
 	int touched_start;
 	int touched_end;
+	int own;
+	int nested;
+	int orthogonal;
 	int error;
 
 	/* The subgrid's tracks, its edges and its gap; the edges and the items are counted in the order of the grid it is laid in. */
-	count = columns ? sub->subgrid_column_span : sub->subgrid_row_span;
+	own = grid_subgrid_own_axis(sub, columns);
+	count = own ? sub->subgrid_column_span : sub->subgrid_row_span;
 	layout_box_model(sub, 0);
 	flipped ^= grid_subgrid_flipped(sub, columns);
-	edge_start = grid_edge(sub, columns, flipped ? 0 : 1) + extra_start;
-	edge_end = grid_edge(sub, columns, flipped ? 1 : 0) + extra_end;
-	gap = grid_gap_of(sub, columns, parent_gap, 0, 0);
+	edge_start = grid_edge(sub, own, flipped ? 0 : 1) + extra_start;
+	edge_end = grid_edge(sub, own, flipped ? 1 : 0) + extra_end;
+	gap = grid_gap_of(sub, own, parent_gap, 0, 0);
 	half = inherited + (gap - parent_gap) / 2;
+
+	/* An orthogonal subgrid's items lie across the grid's frame: its tracks stand for them. */
+	orthogonal = grid_subgrid_orthogonal(sub);
+	if (orthogonal) {
+		error = grid_flat_orthogonal(list, sub, columns, first, edge_start, edge_end, half, flipped);
+		if (error != 0)
+			return error;
+		return 0;
+	}
 
 	/* Each item of the subgrid. */
 	touched_start = 0;
@@ -3352,8 +3923,8 @@ grid_flatten(
 	for (child = sub->first_child; child != NULL; child = child->next) {
 		if (child->out_of_flow)
 			continue;
-		start = (columns ? child->item_column : child->item_row) - 1;
-		span = columns ? child->item_column_span : child->item_row_span;
+		start = (own ? child->item_column : child->item_row) - 1;
+		span = own ? child->item_column_span : child->item_row_span;
 		if (start < 0 || start >= count)
 			continue;
 		if (span < 1)
@@ -3376,11 +3947,16 @@ grid_flatten(
 		}
 
 		/* A subgrid inside passes its sides on; any other item stands in the list. */
-		if ((columns && child->subgrid_column_span > 0) || (!columns && child->subgrid_row_span > 0)) {
-			error = grid_flatten(list, child, columns, first + start, gap, start_extra, end_extra, half, flipped);
+		nested = grid_subgrid_span(child, own);
+		if (nested > 0) {
+			error = grid_flatten(list, child, own, first + start, gap, start_extra, end_extra, half, flipped);
 		} else {
 			error = grid_flat_add(list, child, first + start, span, child->item_row - 1,
 			    child->item_row_span, start_extra + end_extra, -1);
+			if (error == 0) {
+				list->entries[list->count - 1].extra_start = start_extra;
+				list->entries[list->count - 1].container = sub;
+			}
 		}
 		if (error != 0)
 			return error;
@@ -3409,18 +3985,21 @@ grid_flat_build(
 {
 	const struct grid_item *item;
 	size_t index;
+	int subgrid;
 	int error;
 
 	/* Each item of the grid. */
 	list->entries = NULL;
 	list->count = 0;
 	list->capacity = 0;
+	list->baselines = NULL;
 	list->tracks = columns ? grid->column_count : grid->row_count;
 	for (index = 0; index < grid->item_count; index++) {
 		item = &grid->items[index];
-		if (columns && item->box->subgrid_column_span > 0) {
+		subgrid = grid_subgrid_span(item->box, columns);
+		if (columns && subgrid > 0) {
 			error = grid_flatten(list, item->box, 1, item->column, gap, 0, 0, 0, 0);
-		} else if (!columns && item->box->subgrid_row_span > 0) {
+		} else if (!columns && subgrid > 0) {
 			error = grid_flatten(list, item->box, 0, item->row, gap, 0, 0, 0, 0);
 		} else if (columns) {
 			error = grid_flat_add(list, item->box, item->column, item->column_span, item->row, item->row_span, 0, -1);
@@ -3456,10 +4035,10 @@ grid_names_merge(
 }
 
 /*
- * Gives a subgrid's axis the names of its lines: the list it declares
- * (laid out over the lines it spans, a repeat(auto-fill) taking what the
- * others leave) and the names of the parent's lines that are the same
- * lines.
+ * Gives a subgrid's axis along an axis of its parent (columns 1 the parent's
+ * columns) the names of its lines: the list it declares (laid out over the
+ * lines it spans, a repeat(auto-fill) taking what the others leave) and the
+ * names of the parent's lines that are the same lines.
  */
 static int
 grid_subgrid_line_names(
@@ -3471,35 +4050,35 @@ grid_subgrid_line_names(
 {
 	struct css_style *own;
 	const struct css_subgrid_names *declared;
-	const struct css_line_names *outer;
-	struct css_line_names *lines;
+	struct css_line_names outer;
+	struct css_name_lines *lines;
 	int line;
 	int same;
 	int count;
+	int axis;
 
 	/* The array of the lines it spans plus the last. */
-	count = columns ? sub->subgrid_column_span : sub->subgrid_row_span;
+	axis = grid_subgrid_own_axis(sub, columns);
+	count = axis ? sub->subgrid_column_span : sub->subgrid_row_span;
 	if (count > CSS_TRACKS)
 		count = CSS_TRACKS;
 	count++;
-	lines = wb_arena_zalloc(&tree->arena, ((size_t)CSS_TRACKS + 1U) * sizeof(*lines));
+	lines = wb_arena_zalloc(&tree->arena, sizeof(*lines) + (size_t)count * sizeof(lines->lines[0]));
 	if (lines == NULL)
 		return ENOMEM;
+	lines->count = count;
 
 	/* The declared names over the lines. */
-	declared = columns ? sub->style->column_subgrid_names : sub->style->row_subgrid_names;
-	css_subgrid_lines(declared, count, lines);
+	declared = axis ? sub->style->column_subgrid_names : sub->style->row_subgrid_names;
+	css_subgrid_lines(declared, count, lines->lines);
 
 	/* The parent's names of the same lines. */
-	outer = columns ? parent->style->column_names : parent->style->row_names;
-	for (line = 0; outer != NULL && line < count; line++) {
+	for (line = 0; line < count; line++) {
 		same = first + line;
 		if (grid_subgrid_flipped(sub, columns))
 			same = first + count - 1 - line;
-
-		/* Lines past the parent's template have no names of it. */
-		if (same <= CSS_TRACKS)
-			grid_names_merge(&lines[line], &outer[same]);
+		layout_grid_names_line(parent, columns, same, &outer);
+		grid_names_merge(&lines->lines[line], &outer);
 	}
 
 	own = layout_style_w(tree, sub);
@@ -3507,10 +4086,214 @@ grid_subgrid_line_names(
 		return ENOMEM;
 
 	/* Kept for the placement of its items. */
-	if (columns)
+	if (axis)
 		own->column_names = lines;
 	else
 		own->row_names = lines;
+	return 0;
+}
+
+/* Clips an ancestor area's 1-based line interval to a subgrid axis; returns 0 if it does not overlap. */
+static int
+grid_subgrid_clamp_area(
+	int area_start,
+	int area_end,
+	int first,
+	int span,
+	int flipped,
+	int *out_start,
+	int *out_end)
+{
+	int sub_start;
+	int sub_end;
+	int last;
+
+	/* Shifts the parent's 1-based lines into the subgrid's 1-based lines. */
+	sub_start = area_start - first;
+	sub_end = area_end - first;
+	last = span + 1;
+	if (sub_end <= 1 || sub_start >= last)
+		return 0;
+
+	/* Clamps partially overlapping edges to the subgrid's boundary lines. */
+	if (sub_start < 1)
+		sub_start = 1;
+	if (sub_end > last)
+		sub_end = last;
+
+	/* Reverses line numbers and swaps start/end when direction differs from parent. */
+	if (flipped) {
+		*out_start = last + 1 - sub_end;
+		*out_end = last + 1 - sub_start;
+	} else {
+		*out_start = sub_start;
+		*out_end = sub_end;
+	}
+
+	/* Succeeded: the clamped interval lies within the subgrid. */
+	return 1;
+}
+
+/*
+ * Builds the inherited area edge list of a subgrid's axis along an axis of
+ * its parent (columns 1 the parent's columns) from the parent's areas and the
+ * ancestors' edges.
+ */
+static int
+grid_subgrid_outer_areas(
+	struct layout_tree *tree,
+	struct layout_box *sub,
+	int columns,
+	const struct layout_box *parent,
+	int first)
+{
+	const struct css_grid_areas *areas;
+	const struct css_grid_area_edge *parent_outer;
+	struct css_grid_area_edge *edges;
+	struct css_style *own;
+	struct vm_string *cell;
+	struct vm_string *left;
+	struct vm_string *above;
+	struct vm_string *next;
+	int parent_outer_count;
+	int span;
+	int flipped;
+	int explicit_first;
+	int pass;
+	int count;
+	int row;
+	int col;
+	int end;
+	int area_start;
+	int area_end;
+	int clamped_start;
+	int clamped_end;
+	int index;
+	int overlaps;
+	int axis;
+	int orthogonal;
+
+	/* Determines the subgrid span, direction flip, and parent area sources for this axis. */
+	axis = grid_subgrid_own_axis(sub, columns);
+	span = axis ? sub->subgrid_column_span : sub->subgrid_row_span;
+	if (span > CSS_TRACKS)
+		span = CSS_TRACKS;
+	flipped = grid_subgrid_flipped(sub, columns);
+
+	/* Across writing modes an area keeps its parent's line numbers even where the lines are counted backwards, as browsers have it. */
+	orthogonal = grid_subgrid_orthogonal(sub);
+	if (orthogonal)
+		flipped = 0;
+	explicit_first = first - (columns ? parent->grid_leading_columns : parent->grid_leading_rows);
+	areas = parent->style->areas;
+	parent_outer = columns ? parent->style->column_outer_areas : parent->style->row_outer_areas;
+	parent_outer_count = columns ? parent->style->column_outer_area_count : parent->style->row_outer_area_count;
+	edges = NULL;
+	count = 0;
+
+	/* Pass 0 counts overlapping areas; pass 1 populates the arena-allocated edge table. */
+	for (pass = 0; pass < 2; pass++) {
+		count = 0;
+
+		/* Scans the parent's explicit grid-template-areas once per rectangular area. */
+		if (areas != NULL) {
+			for (row = 0; row < areas->rows; row++) {
+				for (col = 0; col < areas->columns; col++) {
+					cell = css_grid_area_at(areas, row, col);
+					if (cell == NULL)
+						continue;
+
+					/* Only the area's top left cell: one with another name, or none, left of it and above it. */
+					left = css_grid_area_at(areas, row, col - 1);
+					if (left == cell)
+						continue;
+					above = css_grid_area_at(areas, row - 1, col);
+					if (above == cell)
+						continue;
+
+					/* Measures the area's 1-based start and end lines along the requested axis. */
+					if (columns) {
+						area_start = col + 1;
+						end = col + 1;
+						next = css_grid_area_at(areas, row, end);
+						while (next == cell) {
+							end++;
+							next = css_grid_area_at(areas, row, end);
+						}
+						area_end = end + 1;
+					} else {
+						area_start = row + 1;
+						end = row + 1;
+						next = css_grid_area_at(areas, end, col);
+						while (next == cell) {
+							end++;
+							next = css_grid_area_at(areas, end, col);
+						}
+						area_end = end + 1;
+					}
+
+					overlaps = grid_subgrid_clamp_area(area_start,
+									   area_end,
+									   explicit_first,
+									   span,
+									   flipped,
+									   &clamped_start,
+									   &clamped_end);
+					if (overlaps) {
+						if (pass == 1) {
+							edges[count].name = cell;
+							edges[count].start = clamped_start;
+							edges[count].end = clamped_end;
+						}
+						count++;
+					}
+				}
+			}
+		}
+
+		/* Includes area edges inherited from earlier ancestors along this axis. */
+		for (index = 0; index < parent_outer_count; index++) {
+			overlaps = grid_subgrid_clamp_area(parent_outer[index].start,
+							   parent_outer[index].end,
+							   first,
+							   span,
+							   flipped,
+							   &clamped_start,
+							   &clamped_end);
+			if (overlaps) {
+				if (pass == 1) {
+					edges[count].name = parent_outer[index].name;
+					edges[count].start = clamped_start;
+					edges[count].end = clamped_end;
+				}
+				count++;
+			}
+		}
+
+		/* Allocates exact space after counting on pass 0. */
+		if (pass == 0) {
+			if (count == 0)
+				break;
+			edges = wb_arena_alloc(&tree->arena, (size_t)count * sizeof(*edges));
+			if (edges == NULL)
+				return ENOMEM;
+		}
+	}
+
+	/* Stores the inherited area table on the subgrid's writable style. */
+	own = layout_style_w(tree, sub);
+	if (own == NULL)
+		return ENOMEM;
+
+	if (axis) {
+		own->column_outer_areas = edges;
+		own->column_outer_area_count = count;
+	} else {
+		own->row_outer_areas = edges;
+		own->row_outer_area_count = count;
+	}
+
+	/* Succeeded: inherited area edges are attached to the subgrid axis. */
 	return 0;
 }
 
@@ -3534,7 +4317,18 @@ grid_subgrid_prepare(
 	size_t index;
 	int count;
 	int track;
+	int columns_shared;
+	int rows_shared;
+	int orthogonal;
 	int error;
+
+	/* An orthogonal subgrid's layouts say what they sized its tracks to, for its parent's. */
+	orthogonal = grid_subgrid_orthogonal(sub);
+	if (orthogonal && sub->subgrid_sized == NULL) {
+		sub->subgrid_sized = wb_arena_zalloc(&tree->arena, sizeof(*sub->subgrid_sized));
+		if (sub->subgrid_sized == NULL)
+			return ENOMEM;
+	}
 
 	/* The tracks and the line names of a subgrid are written into its own copies of the tracks. */
 	error = layout_box_own_tracks(tree, sub);
@@ -3550,6 +4344,9 @@ grid_subgrid_prepare(
 		count = sub->subgrid_column_span;
 		if (count > CSS_TRACKS)
 			count = CSS_TRACKS;
+		error = layout_box_tracks_room(tree, sub, 1, count);
+		if (error != 0)
+			return error;
 		own->column_count = count;
 		memset(&own->column_repeat, 0, sizeof(own->column_repeat));
 		for (track = 0; track < count; track++) {
@@ -3562,6 +4359,9 @@ grid_subgrid_prepare(
 		count = sub->subgrid_row_span;
 		if (count > CSS_TRACKS)
 			count = CSS_TRACKS;
+		error = layout_box_tracks_room(tree, sub, 0, count);
+		if (error != 0)
+			return error;
 		own->row_count = count;
 		memset(&own->row_repeat, 0, sizeof(own->row_repeat));
 		for (track = 0; track < count; track++) {
@@ -3571,23 +4371,33 @@ grid_subgrid_prepare(
 		}
 	}
 
-	/* The areas of the grid it sits in (or those that grid inherits) name lines it shares. */
-	if (!grid_subgrid_flipped(sub, 1) && sub->subgrid_column_span > 0) {
-		own->outer_areas = parent->style->areas != NULL ? parent->style->areas : parent->style->outer_areas;
-		own->outer_area_columns = column_first + (parent->style->areas != NULL ? 0 : parent->style->outer_area_columns);
+	/* Resets inherited area edge tables before computing them per subgridded axis. */
+	own->column_outer_areas = NULL;
+	own->column_outer_area_count = 0;
+	own->row_outer_areas = NULL;
+	own->row_outer_area_count = 0;
+
+	/* Collects inherited area edges from parent and ancestor grids on each shared axis. */
+	columns_shared = grid_subgrid_span(sub, 1);
+	rows_shared = grid_subgrid_span(sub, 0);
+	if (columns_shared > 0) {
+		error = grid_subgrid_outer_areas(tree, sub, 1, parent, column_first);
+		if (error != 0)
+			return error;
 	}
-	if (sub->subgrid_row_span > 0) {
-		own->outer_areas = parent->style->areas != NULL ? parent->style->areas : parent->style->outer_areas;
-		own->outer_area_rows = row_first + (parent->style->areas != NULL ? 0 : parent->style->outer_area_rows);
+	if (rows_shared > 0) {
+		error = grid_subgrid_outer_areas(tree, sub, 0, parent, row_first);
+		if (error != 0)
+			return error;
 	}
 
 	/* The line names of the axes it shares: its own list, and the parent's lines it spans. */
-	if (sub->subgrid_column_span > 0) {
+	if (columns_shared > 0) {
 		error = grid_subgrid_line_names(tree, sub, 1, parent, column_first);
 		if (error != 0)
 			return error;
 	}
-	if (sub->subgrid_row_span > 0) {
+	if (rows_shared > 0) {
 		error = grid_subgrid_line_names(tree, sub, 0, parent, row_first);
 		if (error != 0)
 			return error;
@@ -3601,6 +4411,8 @@ grid_subgrid_prepare(
 	error = grid_collect(sub, &grid);
 	if (error == 0)
 		error = grid_place(&grid, own->grid_auto_flow);
+	if (error == 0)
+		grid_subgrid_keep(sub, &grid);
 	if (error != 0) {
 		grid_release(&grid);
 		return error;
@@ -3614,15 +4426,8 @@ grid_subgrid_prepare(
 		child->item_column = item->column + 1;
 		child->item_row_span = item->row_span;
 		child->item_column_span = item->column_span;
-		child->subgrid_column_span = 0;
-		child->subgrid_row_span = 0;
-		child->subgrid_columns = NULL;
-		child->subgrid_rows = NULL;
-		child->subgrid_baselines = NULL;
-		if (grid_subgrid_axis(child, 1))
-			child->subgrid_column_span = item->column_span;
-		if (grid_subgrid_axis(child, 0))
-			child->subgrid_row_span = item->row_span;
+		grid_subgrid_spans(child, item);
+		child->subgrid_sized = NULL;
 		if (child->subgrid_column_span > 0 || child->subgrid_row_span > 0) {
 			error = grid_subgrid_prepare(tree, child, sub, item->column, item->row);
 			if (error != 0)
@@ -3634,7 +4439,8 @@ grid_subgrid_prepare(
 }
 
 /*
- * Gives a subgrid the tracks it spans of its parent's axis: each track of
+ * Gives a subgrid the tracks it spans of its parent's axis (columns 1 the
+ * parent's columns), as the tracks of its own axis along it: each track of
  * the parent, less the subgrid's edges at its first and last, with half
  * the gap's difference added on each interior side.
  */
@@ -3655,9 +4461,11 @@ grid_subgrid_preset(
 	layout_unit size;
 	int count;
 	int index;
+	int own;
 
 	/* The tracks it spans that the parent has. */
-	count = columns ? sub->subgrid_column_span : sub->subgrid_row_span;
+	own = grid_subgrid_own_axis(sub, columns);
+	count = own ? sub->subgrid_column_span : sub->subgrid_row_span;
 	if (first + count > tracks)
 		count = tracks - first;
 	if (count < 1)
@@ -3668,19 +4476,19 @@ grid_subgrid_preset(
 
 	/* Its content size along the axis: the tracks and gaps it spans, less its edges. */
 	layout_box_model(sub, 0);
-	content = gap * (layout_unit)(count - 1) - grid_edge(sub, columns, 1) - grid_edge(sub, columns, 0);
+	content = gap * (layout_unit)(count - 1) - grid_edge(sub, own, 1) - grid_edge(sub, own, 0);
 	for (index = 0; index < count; index++)
 		content += sizes[first + index];
 
 	/* Each track as the subgrid has it. */
-	own_gap = grid_gap_of(sub, columns, gap, content, 1);
+	own_gap = grid_gap_of(sub, own, gap, content, 1);
 	half = (gap - own_gap) / 2;
 	for (index = 0; index < count; index++) {
 		size = sizes[first + (grid_subgrid_flipped(sub, columns) ? count - 1 - index : index)];
 		if (index == 0)
-			size -= grid_edge(sub, columns, 1);
+			size -= grid_edge(sub, own, 1);
 		if (index == count - 1)
-			size -= grid_edge(sub, columns, 0);
+			size -= grid_edge(sub, own, 0);
 		if (index > 0)
 			size += half;
 		if (index < count - 1)
@@ -3689,13 +4497,188 @@ grid_subgrid_preset(
 	}
 
 	/* Kept for its layout. */
-	if (columns) {
+	if (own) {
 		sub->subgrid_columns = given;
 		sub->subgrid_column_gap = own_gap;
 	} else {
 		sub->subgrid_rows = given;
 		sub->subgrid_row_gap = own_gap;
 	}
+	return 0;
+}
+
+/*
+ * Records what a layout of an orthogonal subgrid sized the tracks of one of
+ * its own axes (columns 1 its columns) to, where its parent has given it
+ * none there yet.
+ */
+static int
+grid_subgrid_record(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	const struct grid_state *grid,
+	int columns)
+{
+	const layout_unit *given;
+	const layout_unit *sizes;
+	layout_unit *recorded;
+	int span;
+	int count;
+	int track;
+
+	/* Only an orthogonal subgrid in this axis, before its parent's tracks. */
+	if (box->subgrid_sized == NULL)
+		return 0;
+	span = box->subgrid_row_span;
+	given = box->subgrid_rows;
+	sizes = grid->rows;
+	count = grid->row_count;
+	if (columns) {
+		span = box->subgrid_column_span;
+		given = box->subgrid_columns;
+		sizes = grid->columns;
+		count = grid->column_count;
+	}
+	if (span == 0 || given != NULL)
+		return 0;
+
+	/* As many as it spans, a track the grid does not have taking nothing. */
+	recorded = wb_arena_alloc(&tree->arena, (size_t)span * sizeof(*recorded));
+	if (recorded == NULL)
+		return ENOMEM;
+	for (track = 0; track < span; track++) {
+		recorded[track] = 0;
+		if (track < count)
+			recorded[track] = sizes[track];
+	}
+	box->subgrid_sized->own[columns] = recorded;
+
+	/* Succeeded: the sizes are recorded. */
+	return 0;
+}
+
+/*
+ * Lays out the orthogonal subgrids of a grid's columns, and of the parallel
+ * subgrids in it, to learn what their tracks across those columns take.
+ * nested says the box is such a parallel subgrid, whose own layout has not
+ * yet said which of its items lie across it.
+ */
+static int
+grid_subgrid_measure(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	int nested)
+{
+	struct layout_box *child;
+	int shared;
+	int orthogonal;
+	int error;
+
+	/* Each item that takes columns from this grid. */
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->out_of_flow)
+			continue;
+		shared = grid_subgrid_span(child, 1);
+		if (shared == 0)
+			continue;
+
+		/* A parallel one passes them on to its own items. */
+		orthogonal = grid_subgrid_orthogonal(child);
+		if (!orthogonal) {
+			error = grid_subgrid_measure(tree, child, 1);
+			if (error != 0)
+				return error;
+			continue;
+		}
+		if (nested) {
+			child->grid_orthogonal = 1;
+			child->grid_room = -1;
+		}
+		error = grid_subgrid_measure_one(tree, child);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: each has been measured. */
+	return 0;
+}
+
+/*
+ * Lays an orthogonal subgrid out twice before its parent's columns are sized:
+ * with no line broken and with its lines broken wherever they may, keeping
+ * what its rows, which lie along those columns, came to each time.
+ */
+static int
+grid_subgrid_measure_one(
+	struct layout_tree *tree,
+	struct layout_box *sub)
+{
+	struct css_style *own;
+	struct css_length saved_width;
+	struct css_length saved_min;
+	struct css_length saved_max;
+	layout_unit saved_height;
+	layout_unit width;
+	int saved_definite;
+	int error;
+
+	/* The widths it says are not its contribution: it fills the columns it takes. */
+	own = layout_style_w(tree, sub);
+	if (own == NULL)
+		return ENOMEM;
+	saved_width = own->width;
+	saved_min = own->min_width;
+	saved_max = own->max_width;
+	own->width.unit = CSS_UNIT_AUTO;
+	own->min_width.unit = CSS_UNIT_AUTO;
+	own->max_width.unit = CSS_UNIT_NONE;
+
+	/* The room along its lines is its rows', as for any orthogonal item. */
+	saved_height = tree->containing_height;
+	saved_definite = tree->containing_height_definite;
+	tree->containing_height = 0;
+	tree->containing_height_definite = 0;
+	if (sub->grid_room >= 0) {
+		tree->containing_height = sub->grid_room;
+		tree->containing_height_definite = 1;
+	}
+	tree->sizing++;
+
+	/* With no line broken (the width kept from before would leave its tracks unsized). */
+	layout_forget_widths(sub);
+	error = layout_max_content(tree, sub, &width);
+	if (error == 0 && sub->subgrid_sized != NULL)
+		sub->subgrid_sized->most[0] = sub->subgrid_sized->own[0];
+
+	/* With every break taken: in no width at all. */
+	own = layout_style_w(tree, sub);
+	if (own == NULL && error == 0)
+		error = ENOMEM;
+	if (error == 0) {
+		own->width.unit = CSS_UNIT_PX;
+		own->width.value = 0.0f;
+		error = layout_grid_item(tree, sub, 0);
+		if (error == 0 && sub->subgrid_sized != NULL)
+			sub->subgrid_sized->least[0] = sub->subgrid_sized->own[0];
+	}
+
+	/* Puts everything back. */
+	tree->sizing--;
+	tree->containing_height = saved_height;
+	tree->containing_height_definite = saved_definite;
+	own = layout_style_w(tree, sub);
+	if (own == NULL)
+		return ENOMEM;
+	own->width = saved_width;
+	own->min_width = saved_min;
+	own->max_width = saved_max;
+	layout_forget_widths(sub);
+
+	/* Reports a layout's failure. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: its rows are measured. */
 	return 0;
 }
 
@@ -3962,6 +4945,13 @@ grid_column_item_contribution(
 	if (error != 0)
 		return error;
 
+	/* A maximum height limits an auto width through the ratio, before the item's own limits. */
+	if (!definite) {
+		error = grid_ratio_limit(tree, item, &content);
+		if (error != 0)
+			return error;
+	}
+
 	/* Held within the maximum and minimum widths. */
 	bound = grid_item_bound(&own->max_width, basis);
 	if (bound >= 0) {
@@ -3982,6 +4972,57 @@ grid_column_item_contribution(
 
 	/* Succeeded: the margin box. */
 	*outer = grid_clamp_unit((int64_t)content + frame + margins);
+	return 0;
+}
+
+/*
+ * Limits an item's content width to what its maximum height, a length, is
+ * through its ratio, when both its sizes are automatic; its automatic
+ * minimum keeps the narrowest width of the content.  The box model of the
+ * item is resolved, before and after.
+ */
+static int
+grid_ratio_limit(
+	struct layout_tree *tree,
+	struct layout_box *item,
+	layout_unit *content)
+{
+	const struct css_style *style;
+	layout_unit frame_x;
+	layout_unit frame_y;
+	layout_unit bound;
+	layout_unit least;
+	int error;
+
+	/* Only a horizontal box with a ratio of its own. */
+	style = item->style;
+	if (item->replaced || style->aspect_ratio <= 0.0f || style->writing_mode != CSS_WRITING_HORIZONTAL_TB ||
+	    style->width.unit != CSS_UNIT_AUTO || style->height.unit != CSS_UNIT_AUTO || style->max_height.unit != CSS_UNIT_PX)
+		return 0;
+
+	/* The maximum height of the content, through the ratio. */
+	frame_x = item->border[CSS_LEFT] + item->padding[CSS_LEFT] + item->padding[CSS_RIGHT] + item->border[CSS_RIGHT];
+	frame_y = item->border[CSS_TOP] + item->padding[CSS_TOP] + item->padding[CSS_BOTTOM] + item->border[CSS_BOTTOM];
+	bound = grid_item_bound(&style->max_height, -1);
+	if (style->box_sizing == CSS_BOX_SIZING_BORDER)
+		bound = bound > frame_y ? bound - frame_y : 0;
+	bound = grid_transfer_ratio_width(item, style->box_sizing, bound, frame_x, frame_y);
+	if (*content <= bound)
+		return 0;
+
+	/* No narrower than its content can be. */
+	if (layout_ratio_floors(item)) {
+		error = layout_min_content(tree, item, &least);
+		if (error != 0)
+			return error;
+		layout_box_model(item, 0);
+		if (bound < least)
+			bound = least;
+	}
+	if (*content > bound)
+		*content = bound;
+
+	/* Succeeded: within the limit. */
 	return 0;
 }
 
@@ -4020,8 +5061,11 @@ grid_ratio_floor(
 	if (error != 0)
 		return error;
 
-	/* Its border box, no wider than the maximum. */
+	/* Its border box, no wider than the maximum height makes it through the ratio, nor than the maximum. */
 	layout_box_model(item, 0);
+	error = grid_ratio_limit(tree, item, &least);
+	if (error != 0)
+		return error;
 	least += frame;
 	bound = grid_item_bound(&item->style->max_width, 0);
 	if (bound >= 0 && item->style->box_sizing != CSS_BOX_SIZING_BORDER)
@@ -4064,8 +5108,13 @@ grid_column_answer(
 	state = context;
 	entry = &state->flat[index];
 	*fixed = -1;
-	if (entry->fixed_size >= 0)
-		return entry->fixed_size;
+	if (entry->fixed_size >= 0) {
+		if (kind == GRID_CONTRIBUTION_MAX_CONTENT)
+			return entry->fixed_size;
+		if (entry->fixed_least < 0)
+			return 0;
+		return entry->fixed_least;
+	}
 	if (entry->box == NULL)
 		return 0;
 
@@ -4085,8 +5134,13 @@ grid_column_answer(
 		return 0;
 	}
 
-	/* What the subgrid's edges and gap add. */
+	/* What the subgrid's edges and gap add, and the shared baseline. */
 	outer += entry->extra;
+	if (kind != GRID_CONTRIBUTION_MINIMUM || *fixed >= 0 || entry->box->style->width.unit == CSS_UNIT_PX) {
+		outer += entry->shim;
+		if (*fixed >= 0)
+			*fixed += entry->shim;
+	}
 	if (outer < 0)
 		outer = 0;
 	if (*fixed >= 0 && entry->extra > 0)
@@ -4113,13 +5167,6 @@ grid_size_columns(
 	struct grid_track_item *items;
 	struct grid_flat_list list;
 	layout_unit whole;
-	layout_unit floor_unused;
-	layout_unit outer_unused;
-	layout_unit group_floor;
-	layout_unit left_before;
-	layout_unit left_after;
-	layout_unit right_before;
-	layout_unit right_after;
 	size_t index;
 	int constraint;
 	int column;
@@ -4152,27 +5199,25 @@ grid_size_columns(
 		whole = -1;
 	}
 
+	/* The orthogonal subgrids say what their tracks across these columns take. */
+	error = grid_subgrid_measure(tree, box, 0);
+	if (error != 0)
+		return error;
+
 	/* The tracks and the items in the form the algorithm takes. */
 	error = grid_flat_build(&list, grid, 1, gap);
 
-	/* Vertical items that align by a baseline along the row share it within a column, which the column must hold. */
-	for (index = 0; error == 0 && index < grid->item_count; index++) {
-		if (!grid->items[index].box->grid_orthogonal || grid->items[index].column_span != 1)
-			continue;
-		error = grid_column_item_contribution(tree, box, grid->row_count, &grid->items[index], GRID_CONTRIBUTION_MAX_CONTENT, 0, &floor_unused, &outer_unused);
-	}
-	for (column = 0; error == 0 && column < grid->column_count; column++) {
-		grid_column_baselines(box, grid, column, &left_before, &left_after, &right_before, &right_after);
-		group_floor = left_before + left_after;
-		if (right_before + right_after > group_floor)
-			group_floor = right_before + right_after;
-		if (group_floor > 0)
-			error = grid_flat_add(&list, NULL, column, 1, 0, 1, 0, group_floor);
-	}
+	/* Items that share a baseline across a column take the room that adds. */
+	for (index = 0; error == 0 && index < list.count; index++)
+		error = grid_measure_baseline(tree, box, grid, &list.entries[index]);
+	if (error == 0)
+		error = grid_flat_baselines(&list, box, 1);
+	grid->column_baselines = list.baselines != NULL;
 	tracks = calloc((size_t)grid->column_count, sizeof(*tracks));
 	items = calloc(list.count + 1U, sizeof(*items));
 	if (error != 0 || tracks == NULL || items == NULL) {
 		free(list.entries);
+		free(list.baselines);
 		free(tracks);
 		free(items);
 		return error != 0 ? error : ENOMEM;
@@ -4209,6 +5254,7 @@ grid_size_columns(
 	input.context = &context;
 	error = grid_track_size(&input, grid->columns);
 	free(list.entries);
+	free(list.baselines);
 	free(tracks);
 	free(items);
 	if (error != 0)
@@ -4358,9 +5404,9 @@ grid_ratio_width_floored(
 	const struct css_style *style;
 	int relative;
 
-	/* Only an item of a vertical writing mode; a horizontal one takes the transferred maximum as it is. */
+	/* Only an item of a vertical writing mode (or one turned to be seen as such); a horizontal one takes the transferred maximum as it is. */
 	style = item->style;
-	if (item->physical_style != NULL || style->writing_mode == CSS_WRITING_HORIZONTAL_TB)
+	if ((item->physical_style != NULL && !item->turned) || style->writing_mode == CSS_WRITING_HORIZONTAL_TB)
 		return 0;
 
 	/* Only the automatic minimum of a box that shows its overflow. */
@@ -4379,18 +5425,22 @@ grid_ratio_width_floored(
 }
 
 /*
- * Measures an item's narrowest content width without its ratio, which would give the width from the height, and without
- * a width the caller has written.  The style and the box's size, margins and padding are left as they were.  A percentage
- * padding counts as nothing in that width, so what the box takes for it comes out of the width given.
+ * Raises a content width that the ratio made of a height limit to the item's narrowest content width, measured without its
+ * ratio, which would give the width from the height, and without a width the caller has written.  The style and the box's
+ * size, margins and padding are left as they were.  A percentage padding counts as nothing in both widths, so what the box
+ * takes for it comes out of them (the limit of a border box, which box_sizing names, is without it already).
  */
 static int
-grid_ratio_content_width(
+grid_ratio_content_floor(
 	struct layout_tree *tree,
 	struct layout_box *item,
 	struct css_style *own,
-	layout_unit *width)
+	int box_sizing,
+	layout_unit *limit)
 {
 	struct css_length given;
+	layout_unit width;
+	layout_unit taken;
 	layout_unit margin[4];
 	layout_unit padding[4];
 	layout_unit kept_width;
@@ -4411,7 +5461,7 @@ grid_ratio_content_width(
 	own->aspect_ratio = 0.0f;
 
 	/* Measures the content, and puts everything back whatever it reports. */
-	error = layout_min_content(tree, item, width);
+	error = layout_min_content(tree, item, &width);
 	own->width = given;
 	own->aspect_ratio = ratio;
 	item->width = kept_width;
@@ -4427,18 +5477,23 @@ grid_ratio_content_width(
 	 * The percentage padding along the width comes out of the content's share.  The pixels a calc() adds to it, which the
 	 * measurement counted, stay.
 	 */
+	taken = 0;
 	for (side = 0; side < 4; side++) {
 		if ((side != CSS_LEFT && side != CSS_RIGHT) || own->padding[side].unit != CSS_UNIT_PERCENT)
 			continue;
 		bare = layout_length_percent(0, &own->padding[side]);
 		if (bare < 0)
 			bare = 0;
-		*width -= padding[side] - bare;
+		taken += padding[side] - bare;
 	}
-	if (*width < 0)
-		*width = 0;
+	if (box_sizing != CSS_BOX_SIZING_BORDER || own->aspect_auto)
+		*limit -= taken;
+	if (*limit < width - taken)
+		*limit = width - taken;
+	if (*limit < 0)
+		*limit = 0;
 
-	/* Succeeded: the content's width. */
+	/* Succeeded: the limit is no narrower than the content. */
 	return 0;
 }
 
@@ -4490,13 +5545,13 @@ grid_lay_item(
 	layout_unit transferred_max;
 	layout_unit transferred_min;
 	layout_unit ratio_height;
-	layout_unit least;
 	int floored;
 	struct css_length saved_height;
 	int left_auto;
 	int right_auto;
 	int side;
 	int error;
+	const struct img_bitmap *picture;
 
 	/* An item with a width of its own is laid out in the area as a block is. */
 	if (item->style->width.unit != CSS_UNIT_AUTO) {
@@ -4621,7 +5676,7 @@ grid_lay_item(
 		if (transferred_max >= 0 && content > transferred_max)
 			floored = grid_ratio_width_floored(item);
 		if (floored) {
-			error = grid_ratio_content_width(tree, item, own, &least);
+			error = grid_ratio_content_floor(tree, item, own, saved.box_sizing, &transferred_max);
 			if (error != 0) {
 				own->box_sizing = saved.box_sizing;
 				own->width = saved.width;
@@ -4630,8 +5685,6 @@ grid_lay_item(
 				memcpy(own->margin, saved.margin, sizeof(saved.margin));
 				return error;
 			}
-			if (transferred_max < least)
-				transferred_max = least;
 		}
 		if (transferred_max >= 0 && content > transferred_max)
 			content = transferred_max;
@@ -4661,12 +5714,23 @@ grid_lay_item(
 	if (item->replaced && justify == CSS_ALIGN_STRETCH && own->height.unit == CSS_UNIT_AUTO) {
 		layout_unit ratio_width;
 		layout_unit ratio_height;
+		layout_unit swap;
+		int sideways;
 
 		ratio_width = item->control == DOM_CONTROL_NONE ? item->natural_width : 0;
 		ratio_height = item->control == DOM_CONTROL_NONE ? item->natural_height : 0;
-		if (item->image != NULL) {
-			ratio_width = item->image->no_ratio ? 0 : (layout_unit)item->image->width;
-			ratio_height = item->image->no_ratio ? 0 : (layout_unit)item->image->height;
+		picture = layout_replaced_picture(item);
+		if (picture != NULL) {
+			ratio_width = picture->no_ratio ? 0 : (layout_unit)picture->width;
+			ratio_height = picture->no_ratio ? 0 : (layout_unit)picture->height;
+		}
+
+		/* A turned item's picture has its width along the block axis. */
+		sideways = layout_replaced_sideways(item);
+		if (sideways) {
+			swap = ratio_width;
+			ratio_width = ratio_height;
+			ratio_height = swap;
 		}
 		if (ratio_width > 0 && ratio_height > 0) {
 			own->height.unit = CSS_UNIT_PX;
@@ -4791,6 +5855,167 @@ struct grid_row_context {
 };
 
 /*
+ * Measures an item of a vertical writing mode in rows not yet fixed: with no
+ * line broken (grid_most), and, where its rows may be lower than that
+ * (squeezed), with its lines broken wherever they may (grid_least, else the
+ * same).  A percentage of the rows counts as auto, a maximum as none.  The
+ * item is left laid out with no line broken.
+ */
+static int
+grid_orthogonal_measure(
+	struct layout_tree *tree,
+	struct grid_item *item,
+	layout_unit width,
+	int justify,
+	int squeezed)
+{
+	struct css_style *own;
+	struct css_length saved_height;
+	struct css_length saved_min;
+	struct css_length saved_max;
+	layout_unit saved_containing_height;
+	layout_unit saved_room;
+	int saved_definite;
+	int saved_align;
+	int shared;
+	int error;
+
+	/* The item's own style, which the measurements change and put back. */
+	own = layout_style_w(tree, item->box);
+	if (own == NULL)
+		return ENOMEM;
+
+	/* Keeps what the two measurements change. */
+	saved_align = own->align_self;
+	saved_height = own->height;
+	saved_min = own->min_height;
+	saved_max = own->max_height;
+	saved_room = item->box->grid_room;
+	saved_containing_height = tree->containing_height;
+	saved_definite = tree->containing_height_definite;
+	if (css_length_relative(&own->height))
+		own->height.unit = CSS_UNIT_AUTO;
+	if (css_length_relative(&own->min_height))
+		own->min_height.unit = CSS_UNIT_AUTO;
+	if (css_length_relative(&own->max_height))
+		own->max_height.unit = CSS_UNIT_NONE;
+
+	/* A subgrid of the rows fills them, whatever heights it says. */
+	shared = grid_subgrid_span(item->box, 0);
+	if (shared > 0) {
+		own->height.unit = CSS_UNIT_AUTO;
+		own->min_height.unit = CSS_UNIT_AUTO;
+		own->max_height.unit = CSS_UNIT_NONE;
+	}
+	tree->sizing++;
+	error = 0;
+
+	/* The least: the lines in no room at all, so that every break is taken. */
+	if (squeezed) {
+		own->align_self = CSS_ALIGN_START;
+		tree->containing_height = 0;
+		tree->containing_height_definite = 1;
+		item->box->grid_room = 0;
+		error = grid_lay_item(tree, item->box, width, justify);
+		item->box->grid_least = grid_outer_height(item->box);
+		own->align_self = saved_align;
+		if (item->box->subgrid_sized != NULL)
+			item->box->subgrid_sized->least[1] = item->box->subgrid_sized->own[1];
+	}
+
+	/* The most: the lines in a room with no end. */
+	if (error == 0) {
+		tree->containing_height = 0;
+		tree->containing_height_definite = 0;
+		item->box->grid_room = -1;
+		error = grid_lay_item(tree, item->box, width, justify);
+		item->box->grid_most = grid_outer_height(item->box);
+		if (!squeezed)
+			item->box->grid_least = item->box->grid_most;
+		if (item->box->subgrid_sized != NULL) {
+			item->box->subgrid_sized->most[1] = item->box->subgrid_sized->own[1];
+			if (!squeezed)
+				item->box->subgrid_sized->least[1] = item->box->subgrid_sized->own[1];
+		}
+	}
+
+	/* Puts everything back. */
+	tree->sizing--;
+	own->height = saved_height;
+	own->min_height = saved_min;
+	own->max_height = saved_max;
+	item->box->grid_room = saved_room;
+	tree->containing_height = saved_containing_height;
+	tree->containing_height_definite = saved_definite;
+
+	/* Reports a layout's failure. */
+	return error;
+}
+
+/*
+ * Tells whether an item's rows may be lower than its content makes them: the
+ * grid has a height or a limit of one, or one of the rows is a length, has a
+ * minimum or is limited by less than its content.  Rows of auto, max-content
+ * and fr in a grid as tall as its content are never lower.
+ */
+static int
+grid_rows_squeeze(
+	const struct layout_box *box,
+	const struct grid_item *item)
+{
+	const struct css_track *track;
+	int row;
+
+	/* The grid's own height. */
+	if (box->style->height.unit != CSS_UNIT_AUTO || box->style->max_height.unit != CSS_UNIT_NONE)
+		return 1;
+
+	/* Each row the item spans. */
+	for (row = item->row; row < item->row + item->row_span; row++) {
+		track = grid_row_track(box->style, row);
+		if (track->kind == CSS_TRACK_LENGTH || track->minimum_rule != CSS_TRACK_MINIMUM_NONE ||
+		    (track->maximum_rule != CSS_TRACK_MAXIMUM_DEFAULT && track->maximum_rule != CSS_TRACK_MAXIMUM_MAX_CONTENT))
+			return 1;
+	}
+
+	/* The rows are as tall as the content. */
+	return 0;
+}
+
+/*
+ * Tells whether the rows the first pass sized change the width of an item of
+ * a vertical writing mode: its height or limit is a percentage of them, or
+ * they are lower than it is with no line broken.
+ */
+static int
+grid_orthogonal_changes(
+	const struct grid_state *grid,
+	const struct grid_item *item,
+	layout_unit gap)
+{
+	const struct css_style *style;
+	layout_unit height;
+	int row;
+
+	/* Only a measured item. */
+	if (item->box->grid_most < 0)
+		return 0;
+
+	/* A percentage is solved against the rows. */
+	style = item->box->style;
+	if (css_length_relative(&style->height) || css_length_relative(&style->max_height))
+		return 1;
+
+	/* The rows it spans and the gaps between them. */
+	height = gap * (layout_unit)(item->row_span - 1);
+	for (row = item->row; row < item->row + item->row_span; row++)
+		height += grid->rows[row];
+
+	/* Succeeded: the lines break when the rows are lower. */
+	return height < item->box->grid_most;
+}
+
+/*
  * Answers the track sizing for a row entry: its margin box's height once
  * laid out in its columns (a stand-in is a baseline group of a row or a
  * subgrid's edge).  The minimum contribution of an item with an auto height
@@ -4807,6 +6032,7 @@ grid_row_answer(
 	const struct grid_row_context *state;
 	const struct grid_flat *entry;
 	const struct layout_box *item;
+	layout_unit height;
 	layout_unit outer;
 	layout_unit frame;
 	layout_unit bound;
@@ -4815,14 +6041,25 @@ grid_row_answer(
 	state = context;
 	entry = &state->flat[index];
 	*fixed = -1;
-	if (entry->fixed_size >= 0)
-		return entry->fixed_size;
+	if (entry->fixed_size >= 0) {
+		if (kind == GRID_CONTRIBUTION_MAX_CONTENT)
+			return entry->fixed_size;
+		if (entry->fixed_least < 0)
+			return 0;
+		return entry->fixed_least;
+	}
 	if (entry->box == NULL)
 		return 0;
 
-	/* The item's margin box, with what a subgrid's edges and gap add. */
+	/* The item's margin box, with what a subgrid's edges and gap add; an orthogonal item's was measured both ways. */
 	item = entry->box;
-	outer = grid_clamp_unit((int64_t)grid_outer_height(item) + entry->extra);
+	height = grid_outer_height(item);
+	if (item->grid_orthogonal && item->grid_least >= 0) {
+		height = item->grid_least;
+		if (kind == GRID_CONTRIBUTION_MAX_CONTENT)
+			height = item->grid_most;
+	}
+	outer = grid_clamp_unit((int64_t)height + entry->extra + entry->shim);
 	if (outer < 0)
 		outer = 0;
 	if (kind != GRID_CONTRIBUTION_MINIMUM)
@@ -4857,7 +6094,7 @@ grid_row_answer(
 		return bound;
 
 	/* Otherwise the automatic minimum is its content's height, which a fixed maximum caps. */
-	*fixed = bound;
+	*fixed = grid_clamp_unit((int64_t)bound + entry->shim);
 	return outer;
 }
 
@@ -4932,15 +6169,10 @@ grid_size_rows(
 	struct grid_flat_list list;
 	const struct css_track *track;
 	layout_unit gap;
-	layout_unit first_above;
-	layout_unit first_below;
-	layout_unit last_above;
-	layout_unit last_below;
 	layout_unit available;
 	layout_unit minimum;
 	layout_unit maximum;
 	layout_unit total;
-	layout_unit group_floor;
 	size_t index;
 	int percentages;
 	int gap_percent;
@@ -4969,24 +6201,22 @@ grid_size_rows(
 	/* The room: the definite height, or the container's minimum and maximum. */
 	available = grid_row_space(tree, box, &minimum, &maximum);
 
-	/* The tracks, the items (a subgrid's in its place), and the baseline groups of each row as stand-ins of their own. */
+	/* The tracks, and the items (a subgrid's in its place). */
 	error = grid_flat_build(&list, grid, 0, gap);
 	percentages = 0;
 	for (row = 0; row < grid->row_count && error == 0; row++) {
 		track = grid_row_track(box->style, row);
 		if (css_length_relative(&track->size) || css_length_relative(&track->minimum) || track->kind == CSS_TRACK_FR)
 			percentages = 1;
-		grid_row_baselines(box, grid, row, &first_above, &first_below, &last_above, &last_below);
-		group_floor = grid_clamp_unit((int64_t)first_above + first_below);
-		if (grid_clamp_unit((int64_t)last_above + last_below) > group_floor)
-			group_floor = grid_clamp_unit((int64_t)last_above + last_below);
-		if (group_floor > 0)
-			error = grid_flat_add(&list, NULL, row, 1, 0, 1, 0, group_floor);
 	}
+	if (error == 0)
+		error = grid_flat_baselines(&list, box, 0);
+	grid->row_baselines = list.baselines != NULL;
 	tracks = calloc((size_t)grid->row_count, sizeof(*tracks));
 	items = calloc(list.count + 1U, sizeof(*items));
 	if (error != 0 || tracks == NULL || items == NULL) {
 		free(list.entries);
+		free(list.baselines);
 		free(tracks);
 		free(items);
 		return ENOMEM;
@@ -5057,6 +6287,7 @@ grid_size_rows(
 		again = 1;
 	}
 	free(list.entries);
+	free(list.baselines);
 	free(tracks);
 	free(items);
 	if (error != 0)
@@ -5076,10 +6307,21 @@ grid_relays(
 	const struct layout_box *item)
 {
 	int align;
+	int rows;
+	int columns;
+	int last;
 
 	/* Not a subgrid, whose items the rows are sized by, nor in a vertical grid. */
 	if (item->subgrid_column_span > 0 || item->subgrid_row_span > 0 || box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
 		return 0;
+
+	/* Nor an item that shares a baseline, which is read off its lines: it is laid out whole now. */
+	rows = grid_item_aligns_baseline(box, item, 0, &last);
+	columns = grid_item_aligns_baseline(box, item, 1, &last);
+	if (rows || columns)
+		return 0;
+
+	/* A percentage height is always laid out again. */
 	if (css_length_relative(&item->style->height))
 		return 1;
 	if (item->style->height.unit != CSS_UNIT_AUTO || item->style->margin[CSS_TOP].unit == CSS_UNIT_AUTO ||
@@ -5154,7 +6396,6 @@ grid_relay_item(
 	layout_unit side;
 	layout_unit sizing;
 	layout_unit bound;
-	layout_unit least;
 	layout_unit ratio_floor;
 	int floored;
 	int auto_floor;
@@ -5165,14 +6406,18 @@ grid_relay_item(
 	int justify;
 	int fit;
 	int has_intrinsic_ratio;
+	int sideways;
+	int subgrid;
 	int error;
+	const struct img_bitmap *picture;
 
 	/* The target content height: the whole area for a subgrid in rows, else from the percentage or the area's stretch. */
 	frame = item->border[CSS_TOP] + item->padding[CSS_TOP] +
 	    item->padding[CSS_BOTTOM] + item->border[CSS_BOTTOM];
 	limited = 0;
 	table = item->style->display == CSS_DISPLAY_TABLE || item->style->display == CSS_DISPLAY_INLINE_TABLE;
-	if (item->subgrid_row_span > 0) {
+	subgrid = grid_subgrid_span(item, 0);
+	if (subgrid > 0) {
 		content = grid_area_content(item, height, frame);
 	} else if (css_length_relative(&item->style->height)) {
 		content = layout_length_percent(height, &item->style->height);
@@ -5221,12 +6466,12 @@ grid_relay_item(
 		content = 0;
 
 	/* The definite height keeps within the item's own maximum and minimum heights (a subgrid in rows fills the area). */
-	if (item->subgrid_row_span == 0)
+	if (subgrid == 0)
 		content = grid_clamp_height(item, content, height, frame);
 
 	/* A box with a ratio that its area stretches is no narrower than its content's least width while it shows its overflow. */
 	fit = 0;
-	stretched = align == CSS_ALIGN_STRETCH && item->subgrid_row_span == 0 && grid_ratio_stretched(item, item->parent, &fit);
+	stretched = align == CSS_ALIGN_STRETCH && subgrid == 0 && grid_ratio_stretched(item, item->parent, &fit);
 
 	/* Nor is one whose height the area or its limits make definite: that height gives its width, unless it is asked to stretch along the row. */
 	justify = item->style->justify_self;
@@ -5234,7 +6479,7 @@ grid_relay_item(
 		justify = item->parent->style->justify_items;
 	if (item->style->margin[CSS_LEFT].unit == CSS_UNIT_AUTO || item->style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO)
 		justify = CSS_ALIGN_START;
-	if (!item->replaced && item->subgrid_row_span == 0 && item->style->aspect_ratio > 0.0f && justify != CSS_ALIGN_STRETCH &&
+	if (!item->replaced && subgrid == 0 && item->style->aspect_ratio > 0.0f && justify != CSS_ALIGN_STRETCH &&
 	    item->style->width.unit == CSS_UNIT_AUTO && item->style->height.unit != CSS_UNIT_AUTO) {
 		stretched = 1;
 		fit = 0;
@@ -5269,13 +6514,15 @@ grid_relay_item(
 	own->width.value = layout_to_px(item->width);
 	ratio_width = item->control == DOM_CONTROL_NONE ? item->natural_width : 0;
 	ratio_height = item->control == DOM_CONTROL_NONE ? item->natural_height : 0;
-	if (item->image != NULL) {
-		ratio_width = item->image->no_ratio ? 0 : (layout_unit)item->image->width;
-		ratio_height = item->image->no_ratio ? 0 : (layout_unit)item->image->height;
+	picture = layout_replaced_picture(item);
+	if (picture != NULL) {
+		ratio_width = picture->no_ratio ? 0 : (layout_unit)picture->width;
+		ratio_height = picture->no_ratio ? 0 : (layout_unit)picture->height;
 	}
 
 	/* The columns and rows of a vertical grid are turned, and so are the two sides of the item's own size. */
-	if (item->physical_style != NULL && item->physical_style->writing_mode != CSS_WRITING_HORIZONTAL_TB) {
+	sideways = layout_replaced_sideways(item);
+	if (sideways) {
 		swap = ratio_width;
 		ratio_width = ratio_height;
 		ratio_height = swap;
@@ -5290,7 +6537,7 @@ grid_relay_item(
 	if (own->margin[CSS_LEFT].unit == CSS_UNIT_AUTO || own->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO)
 		justify = CSS_ALIGN_START;
 	has_intrinsic_ratio = ratio_width > 0 && ratio_height > 0 &&
-	    !(item->image == NULL && item->node != NULL && item->node->type == DOM_ELEMENT &&
+	    !(picture == NULL && item->node != NULL && item->node->type == DOM_ELEMENT &&
 	    ((const struct dom_element *)item->node)->ns == DOM_NS_HTML &&
 	    ((const struct dom_element *)item->node)->tag == DOM_TAG_IFRAME);
 	if (item->replaced && saved.width.unit == CSS_UNIT_AUTO &&
@@ -5370,7 +6617,7 @@ grid_relay_item(
 	}
 
 	/* Transfers resolved block-axis limits through aspect-ratio for an auto-sized item whose inline size was not derived from block stretch. */
-	if (!stretched && (justify != CSS_ALIGN_STRETCH || !grid_stretch_asked(item)) && !item->replaced && item->subgrid_row_span == 0 &&
+	if (!stretched && (justify != CSS_ALIGN_STRETCH || !grid_stretch_asked(item)) && !item->replaced && subgrid == 0 &&
 	    own->aspect_ratio > 0.0f && saved.width.unit == CSS_UNIT_AUTO &&
 	    saved.height.unit == CSS_UNIT_AUTO &&
 	    (saved.max_height.unit != CSS_UNIT_NONE || saved.min_height.unit != CSS_UNIT_NONE)) {
@@ -5386,7 +6633,7 @@ grid_relay_item(
 			if (ratio_width > bound)
 				floored = grid_ratio_width_floored(item);
 			if (floored) {
-				error = grid_ratio_content_width(tree, item, own, &least);
+				error = grid_ratio_content_floor(tree, item, own, saved.box_sizing, &bound);
 				if (error != 0) {
 					own->box_sizing = saved.box_sizing;
 					own->width = saved.width;
@@ -5398,8 +6645,6 @@ grid_relay_item(
 					memcpy(own->margin, saved.margin, sizeof(saved.margin));
 					return error;
 				}
-				if (bound < least)
-					bound = least;
 			}
 			if (ratio_width > bound)
 				ratio_width = bound;
@@ -5602,396 +6847,332 @@ grid_outer_height(
 }
 
 /*
- * Tells whether a Grid item of one row takes part in its row's first (1) or
- * last (2) baseline alignment (align-self baseline or last baseline, without
- * an auto margin across), and how far below its margin box's top that
- * baseline is (its border box's bottom when it has none).
+ * Tells whether an item takes part in the first or last baseline alignment
+ * of its container's columns or rows, and which of the two (last).  Its
+ * alignment along the axis is a baseline, it has no auto margin there, it is
+ * in the flow and it is no subgrid of the axis (whose items take part in its
+ * place).
  */
 static int
-grid_row_baseline(
-	const struct layout_box *box,
-	const struct grid_item *item,
-	layout_unit *above)
+grid_item_aligns_baseline(
+	const struct layout_box *container,
+	const struct layout_box *child,
+	int columns,
+	int *last)
 {
-	const struct layout_box *child;
-	layout_unit baseline;
 	int align;
-	int last;
-	int found;
-	int opposite;
+	int subgrid;
+	int before;
+	int after;
 
-	child = item->box;
-	/* A subgrid in rows is no member itself: its own items are. */
-	if (child->subgrid_row_span > 0)
-		return 0;
-
-	/* The current group shares a horizontal block axis (a vertical grid's, in its logical layout). */
-	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
-		return 0;
-
-	/* Without an auto margin across. */
-	if (child->style->margin[CSS_TOP].unit == CSS_UNIT_AUTO ||
-	    child->style->margin[CSS_BOTTOM].unit == CSS_UNIT_AUTO)
-		return 0;
-
-	/* A percentage height in an intrinsic row would depend on the row its alignment sizes. */
-	if ((css_length_relative(&child->style->height) || css_length_relative(&child->style->min_height) ||
-	    css_length_relative(&child->style->max_height)) &&
-	    grid_row_track(box->style, item->row)->kind != CSS_TRACK_LENGTH)
-		return 0;
-
-	/* Only members with a baseline preference join the row's group. */
-	align = grid_in_flow_align(child->style->align_self);
-	last = (child->style->last_baselines & 8u) != 0;
-	if (align == CSS_ALIGN_AUTO) {
-		align = box->style->align_items;
-		last = (box->style->last_baselines & 4u) != 0;
-	}
-	if (align != CSS_ALIGN_BASELINE && !last)
-		return 0;
-
-	/* Its first (or last) line's baseline, or its lower border edge (always, for an orthogonal item). */
-	found = 0;
-	opposite = layout_physical_mode(box) != CSS_WRITING_HORIZONTAL_TB &&
-	    layout_physical_mode(child) != CSS_WRITING_HORIZONTAL_TB && layout_physical_mode(child) != layout_physical_mode(box) &&
-	    child->physical_style != NULL && child->physical_style->writing_sideways == 0 && box->style->writing_sideways == 0 &&
-	    child->style->text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS;
-	if (layout_physical_mode(box) != CSS_WRITING_HORIZONTAL_TB && (layout_physical_mode(child) == layout_physical_mode(box) || opposite) &&
-	    child->style->text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS) {
-		/* A parallel item of a vertical grid, laid out in the grid's logical frame, stands on its central baseline. */
-		found = layout_logical_central_baseline(child, last, &baseline);
-	} else if (child->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
-		found = last ? layout_last_baseline(child, &baseline) : layout_first_baseline(child, &baseline);
-	}
-	if (!found) {
-		baseline = grid_outer_height(child) - child->margin[CSS_TOP] - child->margin[CSS_BOTTOM];
-
-		/* The central baseline of a vertical item is synthesized in the middle of its border box. */
-		if (layout_physical_mode(box) != CSS_WRITING_HORIZONTAL_TB && (layout_physical_mode(child) == layout_physical_mode(box) || opposite) &&
-		    child->style->text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS)
-			baseline /= 2;
+	/* The alignment along the axis: the item's own, or the container's for its items. */
+	*last = 0;
+	if (columns) {
+		align = child->style->justify_self;
+		*last = (child->style->last_baselines & 0x100u) != 0;
+		if (align == CSS_ALIGN_AUTO) {
+			align = container->style->justify_items;
+			*last = (container->style->last_baselines & 0x200u) != 0;
+		}
+	} else {
+		align = grid_in_flow_align(child->style->align_self);
+		*last = (child->style->last_baselines & 8u) != 0;
+		if (align == CSS_ALIGN_AUTO) {
+			align = container->style->align_items;
+			*last = (container->style->last_baselines & 4u) != 0;
+		}
 	}
 
-	/* An item of the other vertical mode measures from its own block start, which is this grid's block end. */
-	if (opposite && found) {
-		baseline += child->border[CSS_BOTTOM] + child->padding[CSS_BOTTOM] - child->border[CSS_TOP] - child->padding[CSS_TOP];
-		baseline = child->border[CSS_TOP] + child->padding[CSS_TOP] + child->height + child->padding[CSS_BOTTOM] +
-		    child->border[CSS_BOTTOM] - baseline;
-		last = !last;
-	} else if (opposite) {
-		last = !last;
-	}
-	*above = child->margin[CSS_TOP] + baseline;
+	/* Most items align by none, and are answered first. */
+	if (align != CSS_ALIGN_BASELINE && !*last)
+		return 0;
 
-	/* Succeeded: the item's group. */
-	return last ? 2 : 1;
+	/* Only a box in the flow of a horizontal container, and no subgrid of the axis. */
+	if (container->style->writing_mode != CSS_WRITING_HORIZONTAL_TB || child->out_of_flow)
+		return 0;
+	subgrid = grid_subgrid_span(child, columns);
+	if (subgrid > 0)
+		return 0;
+
+	/* An auto margin along the axis places the box itself. */
+	before = columns ? CSS_LEFT : CSS_TOP;
+	after = columns ? CSS_RIGHT : CSS_BOTTOM;
+	if (child->style->margin[before].unit == CSS_UNIT_AUTO || child->style->margin[after].unit == CSS_UNIT_AUTO)
+		return 0;
+	return 1;
 }
 
 /*
- * Adds the baseline groups of a subgrid's items on one of its parent's rows
- * to the groups of the row (the subgrid's own edges lie beyond its first and
- * last rows); first is the parent's row the subgrid starts on.
+ * Lays an item out to its max-content width when its baseline across the
+ * columns is wanted: the columns are sized from it before the item has its
+ * final width.  Returns 0 or ENOMEM.
  */
-static void
-grid_subgrid_baselines(
-	const struct layout_box *sub,
-	int first,
-	int row,
-	layout_unit *first_above,
-	layout_unit *first_below,
-	layout_unit *last_above,
-	layout_unit *last_below)
-{
-	const struct layout_box *child;
-	struct grid_item item;
-	layout_unit above;
-	layout_unit before;
-	layout_unit after;
-	layout_unit outer;
-	int group;
-	int start;
-	int span;
-
-	/* Each in-flow item of the subgrid. */
-	for (child = sub->first_child; child != NULL; child = child->next) {
-		if (child->out_of_flow || child->item_row < 1)
-			continue;
-		start = child->item_row - 1;
-		span = child->item_row_span;
-		if (span < 1)
-			span = 1;
-		if (start >= sub->subgrid_row_span)
-			continue;
-		if (start + span > sub->subgrid_row_span)
-			span = sub->subgrid_row_span - start;
-
-		/* A subgrid inside shares its parent's rows in turn. */
-		if (child->subgrid_row_span > 0) {
-			if (first + start <= row && row < first + start + span)
-				grid_subgrid_baselines(child, first + start, row, first_above, first_below, last_above, last_below);
-			continue;
-		}
-
-		/* The item's group, on the row it joins (its first row for the first group, its last for the last). */
-		memset(&item, 0, sizeof(item));
-		item.box = (struct layout_box *)child;
-		item.row = start;
-		item.row_span = span;
-		group = grid_row_baseline(sub, &item, &above);
-		if (group == 0)
-			continue;
-		if (group == 1 && first + start != row)
-			continue;
-		if (group == 2 && first + start + span - 1 != row)
-			continue;
-
-		/* How far it reaches above and below its baseline, with the subgrid's edge when it is on the first or last row. */
-		outer = grid_outer_height(child);
-		before = above;
-		after = outer - above;
-		if (start == 0)
-			before += grid_edge(sub, 0, 1);
-		if (start + span == sub->subgrid_row_span)
-			after += grid_edge(sub, 0, 0);
-		if (group == 1) {
-			if (before > *first_above)
-				*first_above = before;
-			if (span == 1 && after > *first_below)
-				*first_below = after;
-		} else {
-			if (span == 1 && before > *last_above)
-				*last_above = before;
-			if (after > *last_below)
-				*last_below = after;
-		}
-	}
-}
-
-/* Gives a subgrid the baseline groups of the rows it spans (the parent's, less the subgrid's own edges). */
 static int
-grid_subgrid_baseline_preset(
+grid_measure_baseline(
 	struct layout_tree *tree,
 	struct layout_box *box,
 	const struct grid_state *grid,
-	struct layout_box *sub,
-	int first)
+	struct grid_flat *entry)
 {
-	layout_unit *given;
-	layout_unit first_above;
-	layout_unit first_below;
-	layout_unit last_above;
-	layout_unit last_below;
-	int count;
-	int index;
+	const struct layout_box *container;
+	struct grid_item stand_in;
+	layout_unit fixed;
+	layout_unit outer;
+	int aligns;
+	int error;
+	int last;
 
-	/* Nothing to share without a baseline in the rows. */
-	count = sub->subgrid_row_span;
-	if (first + count > grid->row_count)
-		count = grid->row_count - first;
-	if (count < 1)
+	/* Only an item that takes part. */
+	if (entry->box == NULL)
 		return 0;
-	given = wb_arena_alloc(&tree->arena, (size_t)count * 4U * sizeof(*given));
-	if (given == NULL)
-		return ENOMEM;
-	for (index = 0; index < count; index++) {
-		grid_row_baselines(box, grid, first + index, &first_above, &first_below, &last_above, &last_below);
-		if (index == 0) {
-			first_above -= grid_edge(sub, 0, 1);
-			last_above -= grid_edge(sub, 0, 1);
-		}
-		if (index == count - 1) {
-			first_below -= grid_edge(sub, 0, 0);
-			last_below -= grid_edge(sub, 0, 0);
-		}
-		given[4 * index] = first_above > 0 ? first_above : 0;
-		given[4 * index + 1] = first_below > 0 ? first_below : 0;
-		given[4 * index + 2] = last_above > 0 ? last_above : 0;
-		given[4 * index + 3] = last_below > 0 ? last_below : 0;
-	}
-	sub->subgrid_baselines = given;
+	container = entry->container != NULL ? entry->container : box;
+	aligns = grid_item_aligns_baseline(container, entry->box, 1, &last);
+	if (!aligns)
+		return 0;
+
+	/* Its max-content contribution, as of an item at its place in this grid. */
+	memset(&stand_in, 0, sizeof(stand_in));
+	stand_in.box = entry->box;
+	stand_in.column = entry->start;
+	stand_in.column_span = entry->span;
+	stand_in.row = entry->row < 0 ? 0 : entry->row;
+	stand_in.row_span = entry->row_span < 1 ? 1 : entry->row_span;
+	error = grid_column_item_contribution(tree, box, grid->row_count, &stand_in, GRID_CONTRIBUTION_MAX_CONTENT, 0, &fixed, &outer);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the width its baseline is found at. */
+	entry->measured = outer;
 	return 0;
 }
 
-/* Finds a row's baseline groups: how far their baselines lie below the row's top (first) and above its bottom (last). */
-static void
-grid_row_baselines(
+/* Tells whether an item's size along an axis is a percentage of tracks that its content sizes. */
+static int
+grid_size_cyclic(
 	const struct layout_box *box,
-	const struct grid_state *grid,
-	int row,
-	layout_unit *first_above,
-	layout_unit *first_below,
-	layout_unit *last_above,
-	layout_unit *last_below)
+	const struct grid_flat *entry,
+	int columns)
 {
-	layout_unit above;
-	layout_unit outer;
-	size_t index;
-	int span;
-	int group;
+	const struct css_style *style;
+	const struct css_track *track;
+	int index;
 
-	/* A subgrid takes the groups its parent worked out for the rows it spans. */
-	*first_above = *first_below = *last_above = *last_below = 0;
-	if (box->subgrid_baselines != NULL && row >= 0 && row < box->subgrid_row_span) {
-		*first_above = box->subgrid_baselines[4 * row];
-		*first_below = box->subgrid_baselines[4 * row + 1];
-		*last_above = box->subgrid_baselines[4 * row + 2];
-		*last_below = box->subgrid_baselines[4 * row + 3];
-		return;
-	}
+	/* A size, a minimum or a maximum along the axis that is a percentage. */
+	style = entry->box->style;
+	if (columns && !css_length_relative(&style->width) && !css_length_relative(&style->min_width) && !css_length_relative(&style->max_width))
+		return 0;
+	if (!columns && !css_length_relative(&style->height) && !css_length_relative(&style->min_height) && !css_length_relative(&style->max_height))
+		return 0;
 
-	/* Each member of the row: an item spanning rows takes part in its first row's first group and its last row's last group, and only reaches into those rows by the part towards them. */
-	for (index = 0; index < grid->item_count; index++) {
-		if (grid->items[index].box->subgrid_row_span > 0 && grid->items[index].row <= row &&
-		    row < grid->items[index].row + grid->items[index].row_span) {
-			grid_subgrid_baselines(grid->items[index].box, grid->items[index].row, row,
-			    first_above, first_below, last_above, last_below);
-			continue;
-		}
-		group = grid_row_baseline(box, &grid->items[index], &above);
-		if (group == 0)
-			continue;
-		span = grid->items[index].row_span;
-		if (group == 1 && grid->items[index].row != row)
-			continue;
-		if (group == 2 && grid->items[index].row + span - 1 != row)
-			continue;
-		outer = grid_outer_height(grid->items[index].box);
-		if (group == 1) {
-			if (above > *first_above)
-				*first_above = above;
-			if (span == 1 && grid_clamp_unit((int64_t)outer - above) > *first_below)
-				*first_below = grid_clamp_unit((int64_t)outer - above);
-		} else {
-			if (span == 1 && above > *last_above)
-				*last_above = above;
-			if (grid_clamp_unit((int64_t)outer - above) > *last_below)
-				*last_below = grid_clamp_unit((int64_t)outer - above);
-		}
+	/* A track it covers whose size is not fixed: its minimum and its maximum are not both lengths or percentages. */
+	for (index = entry->start; index < entry->start + entry->span; index++) {
+		track = columns ? grid_column_track(box->style, index) : grid_row_track(box->style, index);
+		if (track->kind != CSS_TRACK_LENGTH ||
+		    (track->minimum_rule != CSS_TRACK_MINIMUM_NONE && track->minimum_rule != CSS_TRACK_MINIMUM_LENGTH))
+			return 1;
 	}
+	return 0;
 }
 
 /*
- * Tells whether a vertical item of a horizontal grid aligns by baseline
- * along the row (justify-self baseline or last baseline), and where its
- * baseline is: how far right of its margin box's left edge (before) and how
- * far its margin box reaches left of it (after).  The item's start side (the
- * first baseline's) or end side (the last's) is the side its group is
- * flush to: flush_right is set for the right one.
+ * Finds where a participating item's baseline is: how far its margin box,
+ * with what its subgrids' edges add, reaches before and after it (from the
+ * left or the top), the group it is in, and whether it goes to its group's
+ * side alone.
  */
-static int
-grid_column_baseline(
+static void
+grid_entry_baseline(
+	struct grid_flat *entry,
 	const struct layout_box *box,
-	const struct grid_item *item,
-	layout_unit *before,
-	layout_unit *after,
-	int *flush_right)
+	const struct layout_box *container,
+	int columns,
+	int last,
+	int rtl)
 {
-	const struct layout_box *child;
-	layout_unit baseline;
-	int justify;
-	int last;
+	struct layout_box *item;
+	layout_unit offset;
+	layout_unit outer;
+	layout_unit low;
+	layout_unit saved;
+	int at_end;
 	int found;
 
-	/* Only a vertical item of a horizontal grid, in one column. */
-	child = item->box;
-	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB || !child->grid_orthogonal || item->column_span != 1)
-		return 0;
-	if (child->style->margin[CSS_LEFT].unit == CSS_UNIT_AUTO || child->style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO)
-		return 0;
+	/* The baseline, read at the width the columns are sized from when one was measured. */
+	item = entry->box;
+	saved = item->width;
+	if (entry->measured > 0)
+		item->width = entry->measured - (item->margin[CSS_LEFT] + item->border[CSS_LEFT] + item->padding[CSS_LEFT] +
+		    item->padding[CSS_RIGHT] + item->border[CSS_RIGHT] + item->margin[CSS_RIGHT]);
+	found = layout_item_baseline(container, item, columns, last, &offset, &at_end);
+	if (columns)
+		outer = item->margin[CSS_LEFT] + item->border[CSS_LEFT] + item->padding[CSS_LEFT] + item->width +
+		    item->padding[CSS_RIGHT] + item->border[CSS_RIGHT] + item->margin[CSS_RIGHT];
+	else
+		outer = grid_outer_height(item);
+	item->width = saved;
 
-	/* A baseline preference along the row. */
-	justify = child->style->justify_self;
-	last = (child->style->last_baselines & 0x100u) != 0;
-	if (justify == CSS_ALIGN_AUTO) {
-		justify = box->style->justify_items;
-		last = (box->style->last_baselines & 0x200u) != 0;
-	}
-	if (justify != CSS_ALIGN_BASELINE && !last)
-		return 0;
+	/* The distances from the left or the top, with the edges of the subgrids on that side (the far side's in a right-to-left axis). */
+	low = rtl ? entry->extra - entry->extra_start : entry->extra_start;
+	entry->before = item->margin[columns ? CSS_LEFT : CSS_TOP] + offset + low;
+	entry->after = outer + entry->extra - entry->before;
+	entry->group = at_end ? 2 : 1;
 
-	/* The line's central baseline, or the border box's left (under) edge when it has no line. */
-	found = layout_vertical_baseline(child, last, &baseline);
-	if (!found)
-		baseline = 0;
-	*before = child->margin[CSS_LEFT] + baseline;
-	*after = child->margin[CSS_LEFT] + child->border[CSS_LEFT] + child->padding[CSS_LEFT] + child->width +
-	    child->padding[CSS_RIGHT] + child->border[CSS_RIGHT] + child->margin[CSS_RIGHT] - *before;
-
-	/* The first baseline's group is flush to the item's block-start side, the last's to its block-end side. */
-	*flush_right = (child->style->writing_mode == CSS_WRITING_VERTICAL_RL) != (last != 0);
-	return 1;
+	/* A made baseline of a size that is a percentage of the tracks it would size does not size them. */
+	entry->alone = !found && grid_size_cyclic(box, entry, columns);
 }
 
-/* Finds a column's baseline groups: the farthest their baselines lie from the left edge (left group) and from the right edge (right group), and the room beyond. */
+/* Finds the farthest each track's two groups reach, and what sharing its group's baseline adds to each item. */
 static void
-grid_column_baselines(
-	const struct layout_box *box,
-	const struct grid_state *grid,
-	int column,
-	layout_unit *left_before,
-	layout_unit *left_after,
-	layout_unit *right_before,
-	layout_unit *right_after)
+grid_group_baselines(
+	struct grid_flat_list *list,
+	int rtl)
 {
-	layout_unit before;
-	layout_unit after;
+	struct grid_flat *entry;
+	layout_unit reach;
 	size_t index;
-	int right;
+	int group;
 
-	*left_before = *left_after = *right_before = *right_after = 0;
-	for (index = 0; index < grid->item_count; index++) {
-		if (grid->items[index].column != column)
+	/* The farthest of each group, from the side the group is flush to. */
+	for (index = 0; index < list->count; index++) {
+		entry = &list->entries[index];
+		if (entry->group == 0 || entry->alone)
 			continue;
-		if (!grid_column_baseline(box, &grid->items[index], &before, &after, &right))
+		group = grid_flat_group(entry, rtl);
+		reach = entry->group == 2 ? entry->after : entry->before;
+		if (reach > list->baselines[group])
+			list->baselines[group] = reach;
+	}
+
+	/* What each item lacks of it. */
+	for (index = 0; index < list->count; index++) {
+		entry = &list->entries[index];
+		if (entry->group == 0 || entry->alone)
 			continue;
-		if (right) {
-			if (before > *right_before)
-				*right_before = before;
-			if (after > *right_after)
-				*right_after = after;
-		} else {
-			if (before > *left_before)
-				*left_before = before;
-			if (after > *left_after)
-				*left_after = after;
-		}
+		group = grid_flat_group(entry, rtl);
+		entry->shim = list->baselines[group] - (entry->group == 2 ? entry->after : entry->before);
 	}
 }
 
-/* Finds an empty orthogonal item's extent right of its border-left baseline. */
+/* The place of an entry's group: two for each track, on the track its side of the area is on. */
 static int
-grid_fixed_column_baseline(
-	const struct layout_box *box,
-	const struct grid_item *item,
-	layout_unit *right_extent)
+grid_flat_group(
+	const struct grid_flat *entry,
+	int rtl)
 {
-	const struct layout_box *child;
-	int justify;
+	int track;
 
-	child = item->box;
-	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB ||
-	    child->style->writing_mode != CSS_WRITING_VERTICAL_RL)
-		return 0;
-	if (box->style->column_count != 1 || item->column != 0 || item->column_span != 1 ||
-	    box->style->columns[0].kind != CSS_TRACK_LENGTH ||
-	    box->style->columns[0].size.unit != CSS_UNIT_PX)
-		return 0;
-	if (child->first_child != NULL || child->line_count != 0 ||
-	    child->style->width.unit != CSS_UNIT_PX ||
-	    child->style->margin[CSS_LEFT].unit == CSS_UNIT_AUTO ||
-	    child->style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO)
+	/* The first track is on the left or the top, except in a right-to-left axis. */
+	track = entry->start;
+	if ((entry->group == 2) != (rtl != 0))
+		track += entry->span - 1;
+	return 2 * track + (entry->group == 2);
+}
+
+/*
+ * Finds the baselines of an axis' entries and the groups they share on each
+ * track; the list's baselines stay NULL when no item aligns by one.
+ * Returns 0 or ENOMEM.
+ */
+static int
+grid_flat_baselines(
+	struct grid_flat_list *list,
+	const struct layout_box *box,
+	int columns)
+{
+	struct grid_flat *entry;
+	const struct layout_box *container;
+	size_t index;
+	int aligns;
+	int rtl;
+	int last;
+	int group;
+
+	/* The columns of a right-to-left grid run from the right. */
+	rtl = columns && box->style->direction == CSS_DIRECTION_RTL && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB;
+
+	/* Each participating item's baseline; the groups' places are made when the first one is met. */
+	for (index = 0; index < list->count; index++) {
+		entry = &list->entries[index];
+		if (entry->box == NULL)
+			continue;
+		container = entry->container != NULL ? entry->container : box;
+		aligns = grid_item_aligns_baseline(container, entry->box, columns, &last);
+		if (!aligns)
+			continue;
+		if (list->baselines == NULL) {
+			list->baselines = malloc((size_t)list->tracks * 2U * sizeof(*list->baselines));
+			if (list->baselines == NULL)
+				return ENOMEM;
+			for (group = 0; group < list->tracks * 2; group++)
+				list->baselines[group] = GRID_BASELINE_NONE;
+		}
+		grid_entry_baseline(entry, box, container, columns, last, rtl);
+	}
+
+	/* The groups, where there are any. */
+	if (list->baselines != NULL)
+		grid_group_baselines(list, rtl);
+	return 0;
+}
+
+/*
+ * Moves the items that share a baseline from the start of their areas to
+ * it, once every item has its final size.  A subgrid's items are moved by
+ * the grid above it, so an axis that is a subgrid's is left.  Returns 0 or
+ * ENOMEM.
+ */
+static int
+grid_align_baselines(
+	struct layout_box *box,
+	struct grid_state *grid,
+	int columns,
+	layout_unit gap)
+{
+	struct grid_flat_list list;
+	struct grid_flat *entry;
+	const struct layout_box *container;
+	const layout_unit *given;
+	layout_unit area;
+	layout_unit shift;
+	size_t index;
+	int error;
+
+	/* The parent does a shared axis. */
+	given = columns ? box->subgrid_columns : box->subgrid_rows;
+	if (given != NULL)
 		return 0;
 
-	justify = child->style->justify_self;
-	if (justify == CSS_ALIGN_AUTO)
-		justify = box->style->justify_items;
-	if (justify != CSS_ALIGN_BASELINE)
-		return 0;
+	/* The groups of the items as they are now. */
+	error = grid_flat_build(&list, grid, columns, gap);
+	if (error == 0)
+		error = grid_flat_baselines(&list, box, columns);
 
-	*right_extent = child->border[CSS_LEFT] + child->padding[CSS_LEFT] +
-	    child->width + child->padding[CSS_RIGHT] + child->border[CSS_RIGHT] +
-	    child->margin[CSS_RIGHT];
-	return 1;
+	/* Each member's distance from the start of its area. */
+	for (index = 0; error == 0 && index < list.count; index++) {
+		entry = &list.entries[index];
+		if (entry->group == 0)
+			continue;
+		shift = entry->shim;
+		if (entry->group == 2) {
+			/* From the end of the area (turned for a vertical container's logical frame), back by what reaches past the baseline. */
+			container = entry->container != NULL ? entry->container : box;
+			area = columns ? entry->box->grid_area_width : entry->box->grid_area_height;
+			if (container->physical_style != NULL && layout_physical_mode(container) != CSS_WRITING_HORIZONTAL_TB)
+				area = columns ? entry->box->grid_area_height : entry->box->grid_area_width;
+			shift = area + entry->extra - (entry->before + entry->after) - entry->shim;
+
+			/* One that goes to its side alone and is larger than the area stays at the start. */
+			if (entry->alone && shift < 0)
+				shift = 0;
+		}
+		if (columns)
+			entry->box->x = grid_clamp_unit((int64_t)entry->box->x + shift);
+		else
+			entry->box->y = grid_clamp_unit((int64_t)entry->box->y + shift);
+	}
+	free(list.entries);
+	free(list.baselines);
+	return error;
 }
 
 /* Finds the height of an item's rows when every one is a fixed pixel track (gaps included). */
@@ -6166,10 +7347,13 @@ grid_ratio_stretched(
 /*
  * Tells whether an item with an aspect-ratio and an auto height, stretched
  * in rows that were not fixed, would through their height from the first
- * pass contribute more width than its columns have.
+ * pass size its columns anew: it contributes more width than they have, or
+ * one of them shares the free width with other automatic columns, which
+ * starts from what each contributes.
  */
 static int
 grid_ratio_outgrows(
+	const struct layout_tree *tree,
 	struct layout_box *box,
 	const struct grid_state *grid,
 	const struct grid_item *item,
@@ -6178,8 +7362,11 @@ grid_ratio_outgrows(
 {
 	layout_unit width;
 	layout_unit area;
+	const struct css_track *track;
 	int position;
 	int known;
+	int shared;
+	int sharing;
 
 	/* A box that is not replaced, with a ratio of its own and an auto height. */
 	if (item->box->replaced || item->box->style->aspect_ratio <= 0.0f || item->box->style->height.unit != CSS_UNIT_AUTO)
@@ -6198,7 +7385,25 @@ grid_ratio_outgrows(
 	area = column_gap * (layout_unit)(item->column_span - 1);
 	for (position = item->column; position < item->column + item->column_span; position++)
 		area += grid->columns[position];
-	return width > area;
+	if (width > area)
+		return 1;
+
+	/* A row known from the start was in the contributions already. */
+	if (grid_single_row_height(tree, box, grid->row_count, item, &width))
+		return 0;
+
+	/* An automatic column that shares the free width with another one. */
+	shared = 0;
+	sharing = 0;
+	for (position = 0; position < grid->column_count; position++) {
+		track = grid_column_track(box->style, position);
+		if (track->kind != CSS_TRACK_AUTO || track->maximum_rule != CSS_TRACK_MAXIMUM_DEFAULT)
+			continue;
+		sharing++;
+		if (position >= item->column && position < item->column + item->column_span)
+			shared = 1;
+	}
+	return shared && sharing > 1 && grid_content_stretches(box->style->justify_content);
 }
 
 /* Tells whether a box has a descendant (a few levels down) whose inline size depends on a percentage height. */

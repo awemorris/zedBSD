@@ -29,6 +29,7 @@ struct mount;
 struct vm_page;
 struct writeback_budget;
 struct writeback_ticket;
+struct vm_lock_range;
 
 /*
  * A page's state.  BUSY: a transaction owns the page (a read filling it, a
@@ -154,6 +155,12 @@ struct vm_object_page {
 	 * Subset of hold_count owned by page-vector/uaccess pins.
 	 */
 	unsigned pin_count;
+
+	/*
+	 * Nonzero while a locked range of some address space covers the page
+	 * (object lock).
+	 */
+	unsigned locked;
 	uint64_t dirty_generation;
 	uint64_t write_generation;
 	uint64_t write_dirty_generation;
@@ -322,6 +329,15 @@ struct vm_object {
 
 	/* How many pages page_index holds, under the object lock. */
 	unsigned resident_pages;
+
+	/*
+	 * Under the object lock: the locked ranges that keep pages of the
+	 * object (src/kern/vm/vm-lock-tree.h), how many of the resident pages
+	 * they cover, and where the next search for a page to reclaim starts.
+	 */
+	struct vm_lock_range *lock_tree;
+	unsigned locked_pages;
+	uint64_t reclaim_offset;
 	struct vm_object_page *dirty_pages;
 
 	/*
@@ -631,6 +647,18 @@ vm_object_inode_io_wait(
 
 int
 vm_object_inode_resize_active(
+	struct inode *inode);
+
+void
+vm_object_write_hold(
+	struct inode *inode);
+
+int
+vm_object_write_hold_wait(
+	struct inode *inode);
+
+void
+vm_object_write_hold_end(
 	struct inode *inode);
 
 int

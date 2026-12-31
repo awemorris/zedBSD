@@ -5,13 +5,16 @@
 // The network objects of the web platform written in the page's own language: fetch, Headers,
 // Request, Response, Blob, File, FileReader, FormData, TextEncoder, TextDecoder, XMLHttpRequest, sendBeacon.
 // bind/prelude.c runs this over a few natives: send(method, url, headerLines, body, callback, credentials, mode, referrer,
-// referrerPolicy, redirect, cache, progress, upload, preflight, keepalive, blob) starts a request (the page's loader; callback(error, status, url, headerLines, bodyBuffer,
+// referrerPolicy, redirect, cache, progress, upload, preflight, keepalive, blob, eventSource) starts a request (the page's loader; callback(error, status, url, headerLines, bodyBuffer,
 // type) is called on the page's event loop, type 0 basic, 1 cors, 2 opaque, 3 opaqueredirect; progress(0, status, url, headerLines,
 // type) tells of the head of a response that is still coming and progress(1, buffer) of the next part of its body, before callback,
 // which still has the whole body (the parts are its start); the body
 // of a request is a string, sent as UTF-8, or an ArrayBuffer or a view, sent as its bytes; blob is the [bytes, type] record captured
 // for a blob: URL when the request was constructed, or null; a response's body is an ArrayBuffer),
-// cancel(id) drops it, syncGet(url) is a blocking GET as [url, buffer], syncSend(method, url, headers, body, credentials, mode, blob)
+// cancel(id) drops it, eventSources(delta) counts the window's EventSource and WebSocket objects that are not closed,
+// socketOpen(url, protocols, callback), socketSend(id, value), socketClose(id, code, reason), socketSize(value) and
+// socketDrop(id) are WebSocket's connections (bind/websocket.c),
+// refusedError is the callback's error of a request a policy refused, syncGet(url) is a blocking GET as [url, buffer], syncSend(method, url, headers, body, credentials, mode, blob)
 // a blocking request of any method for a synchronous XMLHttpRequest as [status, url, headerLines, buffer],
 // objectUrlRecord(url) returns the [bytes, type] record of the Blob an object URL names or null, and
 // decode(buffer) reads bytes as UTF-8 text (a byte order mark at the start is dropped),
@@ -20,7 +23,8 @@
 // decodeText(buffer, label, sniff) reads bytes in the encoding a label names (sniff 1: an HTML meta prescan, 2: an XML
 // declaration, when the label names none) as [text, encodingNumber], integrityMatches(metadata, buffer) tells whether bytes
 // match integrity metadata, and
-// parseDocument(text, type, unsafe, url, mime, encodingNumber) makes the document of a response (null when the XML is not well formed).
+// parseDocument(text, type, unsafe, url, mime, encodingNumber) makes the document of a response (null when the XML is not well formed),
+// and setWasmSource(function) keeps the function(source, done, failed) that reads a response for WebAssembly's streaming forms.
 // The native send drops the forbidden request-headers of Fetch from a script's lines and adds the Referer (the host adds the Origin).
 // tools/gen-prelude.py makes bind/prelude-net.inc from this file.
 (function (native, g) {
@@ -28,9 +32,10 @@
   // Object.defineProperty as it is before the page's scripts run (the descriptors have no prototype for the page to add members to).
   var OBJECT_DEFINE_PROPERTY = native.shared.defineProperty;
   var BRAND_PLATFORM = native.shared.brandPlatform;
+  var pairIterators = native.shared.pairIterators, pairsForEach = native.shared.pairsForEach;
   var REGISTRY = native.shared.registry;
   var CLONE_HELPERS = native.shared.clone;
-  var NET_UINT8_ARRAY = Uint8Array, NET_DATE_NOW = Date.now;
+  var NET_UINT8_ARRAY = Uint8Array, NET_DATE_NOW = Date.now, NET_DATE = Date;
   var NET_TA_PROTO = Object.getPrototypeOf(Uint8Array.prototype);
   var NET_TA_BUFFER = Function.prototype.call.bind(Object.getOwnPropertyDescriptor(NET_TA_PROTO, 'buffer').get);
   var NET_TA_BYTE_OFFSET = Function.prototype.call.bind(Object.getOwnPropertyDescriptor(NET_TA_PROTO, 'byteOffset').get);
@@ -57,8 +62,12 @@
     return SAFE_ABORT_SIGNAL_ANY(list);
   }
   function lower(s) { return STRING_LOWER(SAFE_STRING(s)); }
-  // The base URL a relative URL of a script's request resolves against: the document's (its <base> counted), or the location in a worker.
-  function apiBase() { return g.document ? g.document.baseURI : g.location.href; }
+  // The base URL a relative URL of a script's request resolves against: the document's (its <base> counted), or a worker's script's.
+  function apiBase() {
+    var base = native.scopeBase();
+    if (base !== null) return base;
+    return g.document ? g.document.baseURI : g.location.href;
+  }
   // The URL class and its getters as they are before a page's scripts run (a page may replace the global and the members of its prototype):
   // the address a request goes to is made and read through them.
   var SAFE_URL = g.URL, URL_HREF = SAFE_URL ? Function.prototype.call.bind(Object.getOwnPropertyDescriptor(SAFE_URL.prototype, 'href').get) : null,
@@ -74,6 +83,12 @@
   var SAFE_PROMISE = Promise, PROMISE_THEN = UNCURRY(Promise.prototype.then), PROMISE_RESOLVE = Promise.resolve.bind(Promise), PROMISE_REJECT = Promise.reject.bind(Promise);
   var EVENT_TARGET_ADD = UNCURRY(EventTarget.prototype.addEventListener), EVENT_TARGET_REMOVE = UNCURRY(EventTarget.prototype.removeEventListener),
       EVENT_TARGET_DISPATCH = UNCURRY(EventTarget.prototype.dispatchEvent);
+  // Dispatches an event the browser fires (it is trusted) of a type; one a page's own constructor made instead, or a target or
+  // event of another kind, goes as a script's.
+  function fireOwn(target, ev, type) {
+    try { return native.fire(target, ev, type); } catch (e) { }
+    return EVENT_TARGET_DISPATCH(target, ev);
+  }
   // The built-ins a request is checked with, taken before any script of the page runs.  String's replace and split look
   // RegExp's members up as the page has them even when taken here, so the checks go through a string by its indexes.
   var SAFE_STRING = String, SAFE_TYPE_ERROR = TypeError, SAFE_DOM_EXCEPTION = g.DOMException, REGEXP_EXEC = UNCURRY(RegExp.prototype.exec);
@@ -121,7 +136,7 @@
       });
     });
   }
-  var STATUS_TEXT = { 200: 'OK', 201: 'Created', 202: 'Accepted', 204: 'No Content', 206: 'Partial Content', 301: 'Moved Permanently',
+  var STATUS_TEXT = { 200: 'OK', 201: 'Created', 202: 'Accepted', 204: 'No Content', 205: 'Reset Content', 206: 'Partial Content', 301: 'Moved Permanently',
     302: 'Found', 303: 'See Other', 304: 'Not Modified', 307: 'Temporary Redirect', 308: 'Permanent Redirect', 400: 'Bad Request',
     401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found', 405: 'Method Not Allowed', 408: 'Request Timeout', 409: 'Conflict',
     410: 'Gone', 413: 'Payload Too Large', 429: 'Too Many Requests', 500: 'Internal Server Error', 501: 'Not Implemented',
@@ -318,6 +333,8 @@
     if (p !== undefined && n !== 'set-cookie') { p[1] += ', ' + v; return; }
     headersPush(self, n, v);
   }
+  function headerPairs(headers) { return headers._sorted(); }
+  var headerIterator = pairIterators('Headers', headerPairs);
   class Headers {
     constructor(init = undefined) {
       BRAND_PLATFORM(this, 'Headers');
@@ -354,10 +371,10 @@
       this._index.set(n, p);
     }
     _sorted() { return this._list.map(function (p) { return [p[0], p[1]]; }).sort(function (a, b) { return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0; }); }
-    forEach(fn, thisArg = undefined) { var self = this; this._sorted().forEach(function (p) { REFLECT_APPLY(fn, thisArg, [p[1], p[0], self]); }); }
-    entries() { return this._sorted()[Symbol.iterator](); }
-    keys() { return this._sorted().map(function (p) { return p[0]; })[Symbol.iterator](); }
-    values() { return this._sorted().map(function (p) { return p[1]; })[Symbol.iterator](); }
+    forEach(fn, thisArg = undefined) { pairsForEach('Headers', this, headerPairs, fn, thisArg); }
+    entries() { return headerIterator(this, -1); }
+    keys() { return headerIterator(this, 0); }
+    values() { return headerIterator(this, 1); }
   }
   def(Headers.prototype, Symbol.iterator, Headers.prototype.entries);
   tag(Headers, 'Headers');
@@ -382,6 +399,8 @@
   function copyBytes(view) { var out = new Uint8Array(view.length); out.set(view); return out; }
   // createImageBitmap (image-bitmap.js) reads a Blob's bytes through this: null for a value that is no Blob.
   native.shared.blobBytes = function (p) { return p instanceof Blob ? p._bytes : null; };
+  // UTF-8 bytes as text, a byte order mark at the start dropped: what a write of a text form reads a Blob with.
+  native.shared.decodeUtf8 = function (bytes) { return native.decode(bytes); };
   function partBytes(p) {
     if (p instanceof Blob) return p._bytes;
     if (p instanceof ArrayBuffer) return new Uint8Array(p);
@@ -407,23 +426,24 @@
       hidden(this, '_bytes', bytes);
       hidden(this, '_type', type);
       BRAND_PLATFORM(this, 'Blob');
-      WEAK_MAP_SET(REGISTRY, this, { __proto__: null, blob: { __proto__: null, bytes: bytes, type: type, isFile: false, name: '', modified: 0 } });
+      WEAK_MAP_SET(REGISTRY, this, { __proto__: null, blob: { __proto__: null, bytes: bytes, type: type, isFile: false, name: '', modified: 0, path: '' } });
     }
     get size() { return this._bytes.length; }
     get type() { return this._type; }
     text() { return PROMISE_RESOLVE(utf8Decode(this._bytes)); }
     arrayBuffer() { return PROMISE_RESOLVE(copyBytes(this._bytes).buffer); }
     bytes() { return PROMISE_RESOLVE(copyBytes(this._bytes)); }
-    // The bytes as a stream: one chunk (a copy) when it is first read, then the end; an empty Blob only ends.
+    // The bytes as a byte stream: one chunk (a copy) when it is first read, then the end; an empty Blob only ends.
     stream() {
       var src = this._bytes;
       return new ReadableStreamClass({
+        type: 'bytes',
         pull: function (c) {
-          if (src.length > 0) c.enqueue(copyBytes(src));
-          c.close();
+          if (src.length > 0) native.shared.byteStream.enqueue(c, copyBytes(src));
+          native.shared.byteStream.close(c);
         },
         cancel: function () { }
-      }, { highWaterMark: 0 });
+      });
     }
     slice(start = undefined, end, type) {
       var n = this._bytes.length, s = start === undefined ? 0 : Math.trunc(Number(start)) || 0, e = end === undefined ? n : Math.trunc(Number(end)) || 0;
@@ -441,12 +461,16 @@
       modifiedVal = options && options.lastModified !== undefined ? options.lastModified : NET_DATE_NOW();
       hidden(this, '_name', nameStr);
       hidden(this, '_modified', modifiedVal);
+      hidden(this, '_path', '');
       BRAND_PLATFORM(this, 'File');
       rec = WEAK_MAP_GET(REGISTRY, this);
       if (rec && rec.blob) { rec.blob.isFile = true; rec.blob.name = nameStr; rec.blob.modified = modifiedVal; }
     }
     get name() { return this._name; }
     get lastModified() { return this._modified; }
+    get lastModifiedDate() { return new NET_DATE(this._modified); }
+    // The path of a File in the folder it was chosen with, the folder's name first; "" for another.
+    get webkitRelativePath() { return this._path; }
   }
   tag(File, 'File');
   tag(Blob, 'Blob');
@@ -478,10 +502,15 @@
     if (rec && rec.blob) { rec.blob.bytes = copy; rec.blob.type = t; }
     return b;
   };
-  CLONE_HELPERS.makeFile = function (bytes, name, type, modified) {
+  CLONE_HELPERS.makeFile = function (bytes, name, type, modified, path) {
     var f = new File(undefined, name, { __proto__: null, lastModified: modified }), copy = cloneBytes(bytes), t = blobType(type), rec = WEAK_MAP_GET(REGISTRY, f);
     f._bytes = copy; f._type = t;
     if (rec && rec.blob) { rec.blob.bytes = copy; rec.blob.type = t; }
+    // Only a file of a chosen folder has a path.
+    if (path !== undefined) {
+      f._path = path;
+      if (rec && rec.blob) rec.blob.path = path;
+    }
     return f;
   };
 
@@ -545,8 +574,11 @@
     var p = PARENT_ELEMENT(o);
     return HAS_ATTRIBUTE(o, 'disabled') || (p !== null && isHTML(p, 'optgroup') && HAS_ATTRIBUTE(p, 'disabled'));
   }
-  // An entry, added at the end of a list without the methods of Array.prototype.
-  function add(list, name, value) { list[list.length] = [name, value]; }
+  // A USVString: the value's string, its lone surrogates made U+FFFD.
+  var WELL_FORMED = UNCURRY(String.prototype.toWellFormed);
+  function usv(x) { return WELL_FORMED(`${x}`); }
+  // An entry, added at the end of a list without the methods of Array.prototype: its name and a text value are USVStrings.
+  function add(list, name, value) { list[list.length] = [usv(name), typeof value === 'string' ? usv(value) : value]; }
   // Where each image button was last clicked, [x, y] from its padding edge (none: at the origin).
   var imagePlaces = new WeakMap();
   native.shared.imageClicked = function (image, x, y) { WEAK_MAP_SET(imagePlaces, image, [x, y]); };
@@ -564,6 +596,7 @@
     hidden(f, '_type', 'application/octet-stream');
     hidden(f, '_name', '');
     hidden(f, '_modified', DATE_NOW());
+    hidden(f, '_path', '');
     return f;
   }
   // The FormData objects made here (a brand the page cannot give another object).
@@ -584,13 +617,19 @@
     }
     return out;
   }
+  // What ElementInternals.setFormValue keeps of a File (itself) or a FormData (a copy of its entries); undefined for another value.
+  native.shared.formValue = function (v) {
+    if (v instanceof File) return v;
+    if (isFormData(v)) return { __proto__: null, entries: copyEntries(v._entries) };
+    return undefined;
+  };
   // The HTML Standard's "constructing the entry list" of a form with a submitter (null for none): the entries of its submittable
   // controls in tree order, then the formdata event, whose FormData the listeners may change.  charset is the encoding's name a hidden
   // control named _charset_ gives.  Returns null when the form's list is being constructed already (the native mark, which the
   // submission and requestSubmit() ask too); the mark is held by the native that fires the formdata event, which takes it off
   // whatever happens there (a script the browser stops runs no finally clause).
   function entryList(form, submitter, charset) {
-    var list = [], controls, image, i, el, name, type, local, options, n, j, o, value, dirname, fd;
+    var list = [], controls, image, i, el, name, type, local, options, n, j, o, value, dirname, fd, files, custom;
     if (native.entryListBusy(form)) return null;
     controls = controlsOf(form) || [];
     // An image button is not among the listed controls: its entries go before the first control that follows it.
@@ -601,6 +640,18 @@
       el = controls[i];
       if (image !== null && (COMPARE_POSITION(image, el) & 4)) { imageEntries(list, image); image = null; }
       if (!isHTML(el)) continue;
+      // A form-associated custom element adds what it gave itself with setFormValue (nothing when it is disabled).
+      custom = typeof native.shared.formEntries === 'function' ? native.shared.formEntries(el) : undefined;
+      if (custom !== undefined) {
+        if (custom === null || native.controlDisabled(el)) continue;
+        name = GET_ATTRIBUTE(el, 'name');
+        if (typeof custom === 'object' && !(custom instanceof File)) {
+          for (j = 0; j < custom.entries.length; j++) add(list, custom.entries[j][0], custom.entries[j][1]);
+        } else if (name !== null && name !== '') {
+          add(list, name, custom);
+        }
+        continue;
+      }
       local = LOCAL_NAME(el);
       if (local !== 'input' && local !== 'button' && local !== 'select' && local !== 'textarea') continue;
       type = typeOf(el);
@@ -621,7 +672,10 @@
         value = GET_ATTRIBUTE(el, 'value');
         add(list, name, value === null ? 'on' : value);
       } else if (local === 'input' && type === 'file') {
-        add(list, name, emptyFile());
+        // The chosen files in order, or the empty File when none was chosen.
+        files = native.shared.inputFiles(el);
+        if (files.length === 0) add(list, name, emptyFile());
+        for (j = 0; j < files.length; j++) add(list, name, files[j]);
       } else if (local === 'input' && type === 'hidden' && lowerOf(name) === '_charset_') {
         add(list, name, charset);
       } else if (local === 'input' && type === 'submit' && !HAS_ATTRIBUTE(el, 'value')) {
@@ -654,6 +708,8 @@
     var boundary = '----zedBSDFormBoundary' + Math.random().toString(36).slice(2, 12);
     return { body: multipart(formDataOf(list), boundary, encode), type: 'multipart/form-data; boundary=' + boundary };
   };
+  function formPairs(form) { return form._entries; }
+  var formIterator = pairIterators('FormData', formPairs);
   class FormData {
     constructor() {
       var form = arguments[0], submitter = arguments.length > 1 ? arguments[1] : null, list;
@@ -677,15 +733,15 @@
     }
     _make(name, value, filename) {
       if (value instanceof Blob) {
-        if (!(value instanceof File) || filename !== undefined) value = new File([value], filename === undefined ? 'blob' : String(filename), { type: value.type });
-        return [String(name), value];
+        if (!(value instanceof File) || filename !== undefined) value = new File([value], filename === undefined ? 'blob' : usv(filename), { type: value.type });
+        return [usv(name), value];
       }
-      return [String(name), String(value)];
+      return [usv(name), usv(value)];
     }
     append(name, value, filename = undefined) { this._entries.push(this._make(name, value, filename)); }
-    delete(name) { name = String(name); this._entries = this._entries.filter(function (e) { return e[0] !== name; }); }
-    get(name) { var i; name = String(name); for (i = 0; i < this._entries.length; i++) if (this._entries[i][0] === name) return this._entries[i][1]; return null; }
-    getAll(name) { name = String(name); return this._entries.filter(function (e) { return e[0] === name; }).map(function (e) { return e[1]; }); }
+    delete(name) { name = usv(name); this._entries = this._entries.filter(function (e) { return e[0] !== name; }); }
+    get(name) { var i; name = usv(name); for (i = 0; i < this._entries.length; i++) if (this._entries[i][0] === name) return this._entries[i][1]; return null; }
+    getAll(name) { name = usv(name); return this._entries.filter(function (e) { return e[0] === name; }).map(function (e) { return e[1]; }); }
     has(name) { return this.get(name) !== null; }
     set(name, value, filename = undefined) {
       var made = this._make(name, value, filename), i, out = [], done = false;
@@ -696,10 +752,10 @@
       if (!done) out.push(made);
       this._entries = out;
     }
-    forEach(fn, thisArg = undefined) { var self = this; this._entries.slice().forEach(function (e) { REFLECT_APPLY(fn, thisArg, [e[1], e[0], self]); }); }
-    entries() { return this._entries.map(function (e) { return [e[0], e[1]]; })[Symbol.iterator](); }
-    keys() { return this._entries.map(function (e) { return e[0]; })[Symbol.iterator](); }
-    values() { return this._entries.map(function (e) { return e[1]; })[Symbol.iterator](); }
+    forEach(fn, thisArg = undefined) { pairsForEach('FormData', this, formPairs, fn, thisArg); }
+    entries() { return formIterator(this, -1); }
+    keys() { return formIterator(this, 0); }
+    values() { return formIterator(this, 1); }
   }
   def(FormData.prototype, Symbol.iterator, FormData.prototype.entries);
   tag(FormData, 'FormData');
@@ -721,6 +777,11 @@
   // name are quoted with CR, LF and " escaped.
   function lineEnds(s) { return s.replace(/\r\n|\r|\n/g, '\r\n'); }
   function quoted(s) { return s.replace(/\r/g, '%0D').replace(/\n/g, '%0A').replace(/"/g, '%22'); }
+  // The file name a file is sent under: its path in the folder it was chosen with, or else its name.
+  function sentName(file) {
+    var rec = WEAK_MAP_GET(REGISTRY, file);
+    return rec && rec.blob && rec.blob.path ? rec.blob.path : file.name;
+  }
   function multipart(fd, boundary, encode) {
     var parts = [];
     fd._entries.forEach(function (e) {
@@ -728,7 +789,7 @@
       if (typeof e[1] === 'string') {
         parts.push(encode(head + 'Content-Disposition: form-data; name="' + quoted(lineEnds(e[0])) + '"\r\n\r\n' + lineEnds(e[1]) + '\r\n'));
       } else {
-        parts.push(encode(head + 'Content-Disposition: form-data; name="' + quoted(lineEnds(e[0])) + '"; filename="' + quoted(e[1].name) + '"\r\n' +
+        parts.push(encode(head + 'Content-Disposition: form-data; name="' + quoted(lineEnds(e[0])) + '"; filename="' + quoted(sentName(e[1])) + '"\r\n' +
           'Content-Type: ' + (e[1].type || 'application/octet-stream') + '\r\n\r\n'));
         parts.push(e[1]._bytes);
         parts.push(utf8Encode('\r\n'));
@@ -804,22 +865,25 @@
   }
   // Whether the signal of the fetch a body came from was aborted, and its reason: a response shares it with its clones.
   function newAbort() { return { __proto__: null, aborted: false, reason: undefined }; }
+  // The members that read a body, put on C's prototype; returns the function that takes the body of an object of C's.
   function bodyMixin(C) {
     var P = C.prototype;
-    // The stream of a body: one chunk (the whole body) when it is first read, then the end.  Nothing is pulled before a read.
+    // The byte stream of a body: one chunk (the whole body) when it is first read, then the end.  Nothing is pulled before a read.
     function bodyStream(self) {
       var live = self._live, sink, stream;
       // A body still coming: the parts so far, then the rest as it comes.
       if (live) {
         return new ReadableStreamClass({
+          type: 'bytes',
           start: function (c) {
-            function part(b) { return self._cloned ? copyBytes(b) : b; }
-            if (live.state === 2) { c.error(live.error); return; }
-            live.chunks.forEach(function (b) { c.enqueue(part(b)); });
+            // Each part is a copy: a byte stream takes its chunk's buffer, which the body keeps too.
+            function give(b) { native.shared.byteStream.enqueue(c, copyBytes(b)); }
+            if (live.state === 2) { native.shared.byteStream.error(c, live.error); return; }
+            live.chunks.forEach(give);
             sink = {
-              chunk: function (b) { try { c.enqueue(part(b)); } catch (e) { } },
-              end: function (rest) { try { if (rest.length > 0) c.enqueue(part(rest)); c.close(); } catch (e) { } },
-              fail: function (e) { try { c.error(e); } catch (x) { } }
+              chunk: function (b) { try { give(b); } catch (e) { } },
+              end: function (rest) { try { give(rest); native.shared.byteStream.close(c); } catch (e) { } },
+              fail: function (e) { try { native.shared.byteStream.error(c, e); } catch (x) { } }
             };
             live.sinks.push(sink);
           },
@@ -827,19 +891,21 @@
             if (sink) liveRemove(live, sink);
             if (!self._cloned && live.state === 0 && live.cancel) live.cancel();
           }
-        }, { highWaterMark: 0 });
+        });
       }
       stream = new ReadableStreamClass({
+        type: 'bytes',
         pull: function (c) {
           var src = self._body;
-          if (self._abort.aborted) { c.error(self._abort.reason); return; }
+          if (self._abort.aborted) { native.shared.byteStream.error(c, self._abort.reason); return; }
+          // The stream takes the buffer of what it is given, so the body keeps its own bytes.
           if (typeof src === 'string') src = utf8Encode(src);
-          else if (!self._owned || self._cloned) src = copyBytes(src);
-          if (src.length > 0) c.enqueue(src);
-          c.close();
+          else src = copyBytes(src);
+          native.shared.byteStream.enqueue(c, src);
+          native.shared.byteStream.close(c);
         },
         cancel: function () { }
-      }, { highWaterMark: 0 });
+      });
       return stream;
     }
     function consume(self) {
@@ -890,13 +956,17 @@
         return fd;
       });
     });
+    return consume;
   }
 
   // ---- Response
+  // The Response objects made here (a brand the page cannot give another object).
+  var RESPONSES = new SAFE_WEAK_SET();
   class Response {
     constructor(body = undefined, init) {
       var b, stream = null, status, statusText, headers;
       BRAND_PLATFORM(this, 'Response');
+      WEAK_SET_ADD(RESPONSES, this);
       if (STREAMS && STREAMS.is(body)) {
         if (STREAMS.unusable(body)) throw new SAFE_TYPE_ERROR("Failed to construct 'Response': Response body object should not be disturbed or locked");
         stream = body;
@@ -931,13 +1001,14 @@
     get ok() { return this._status >= 200 && this._status < 300; }
     get statusText() { return this._statusText; }
     get headers() { return this._headers; }
-    get url() { return this._url; }
+    get url() { return shownURL(this._url); }
     get redirected() { return this._redirected; }
     get type() { return this._type; }
     clone() {
       var r, branches;
       if (this._used || (this._stream && (this._stream.locked || this._stream._disturbed))) throw new TypeError("Failed to execute 'clone' on 'Response': Response body is already used");
-      r = new Response(null, { __proto__: null, status: this._status === 0 ? 200 : this._status, statusText: this._statusText, headers: this._headers });
+      // The status is put in afterwards: one from the network may be outside what the constructor takes.
+      r = new Response(null, { __proto__: null, status: 200, statusText: this._statusText, headers: this._headers });
       this._cloned = r._cloned = true;
       r._headers._guard = this._headers._guard;
       r._abort = this._abort;
@@ -969,10 +1040,30 @@
       return r;
     }
   }
-  bodyMixin(Response);
+  var consumeResponse = bodyMixin(Response);
+  var HEADERS_GET = UNCURRY(Headers.prototype.get);
   tag(Response, 'Response');
   def(g, 'Response', Response);
   def(g, 'Headers', Headers);
+
+  // The bytes of the response a script gives to WebAssembly.compileStreaming or instantiateStreaming: done(bytes, or null for no
+  // body) or failed(reason) is called once.  The response is read through its own fields, whatever a page put over its members.
+  native.setWasmSource(function (source, done, failed) {
+    var WHERE = "Failed to execute 'compile' on 'WebAssembly': ";
+    var bytes = PROMISE_THEN(PROMISE_RESOLVE(source), function (response) {
+      var type;
+      if (response === null || typeof response !== 'object' || !WEAK_SET_HAS(RESPONSES, response))
+        throw new SAFE_TYPE_ERROR(WHERE + 'An argument must be provided, which must be a Response or Promise<Response> object');
+      if (response._status < 200 || response._status > 299) throw new SAFE_TYPE_ERROR(WHERE + 'HTTP status code is not ok');
+      type = HEADERS_GET(response._headers, 'content-type');
+      if (type === null || lower(trimHTTP(type)) !== 'application/wasm')
+        throw new SAFE_TYPE_ERROR(WHERE + "Incorrect response MIME type. Expected 'application/wasm'.");
+      if (response._used || (response._stream && (response._stream.locked || response._stream._disturbed)))
+        throw new SAFE_TYPE_ERROR(WHERE + 'Cannot compile WebAssembly.Module from an already read Response');
+      return PROMISE_THEN(consumeResponse(response), function (src) { return typeof src === 'string' ? utf8Encode(src) : src; });
+    });
+    PROMISE_THEN(bytes, done, failed);
+  });
 
   // ---- Request
   var METHODS = { __proto__: null, DELETE: 1, GET: 1, HEAD: 1, OPTIONS: 1, POST: 1, PUT: 1 };
@@ -1175,19 +1266,33 @@
   // for each part of its body, before callback, which has the whole body (a request completed at once is told of its end alone).
   // upload (optional, with progress) hears of the request's body as it goes out: upload(sent, total), before the head.
   // preflight (optional) has a request to another origin ask the server's leave first even when its method and headers need none.
-  // keepalive (optional) lets the request go on when the page goes.
-  function startRequest(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, preflight, keepalive, blob) {
+  // keepalive (optional) lets the request go on when the page goes.  eventSource (optional) marks an EventSource's request.
+  function startRequest(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, preflight, keepalive, blob, eventSource, track) {
     // A completion inside the call that started the request (a data: URL, a refused request) comes later.
     var sync = true, queued = null, id;
     id = native.send(method, url, headers, body, function (error, status, finalUrl, lines, buffer, type) {
       if (sync) { queued = [error, status, finalUrl, lines, buffer, type]; return; }
       callback(error, status, finalUrl, lines, buffer, type);
-    }, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, !!preflight, !!keepalive, blob);
+    }, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, !!preflight, !!keepalive, blob, !!eventSource, false, !!track);
     sync = false;
     if (queued) QUEUE_MICROTASK(function () { callback(queued[0], queued[1], queued[2], queued[3], queued[4], queued[5]); });
     return id;
   }
+  // A response's URL as a script sees it: without its fragment.
+  function shownURL(url) {
+    var at = STRING_INDEX_OF(url, '#');
+    return at < 0 ? url : STRING_SLICE(url, 0, at);
+  }
   function networkError() { return new TypeError('Failed to fetch'); }
+  // A <track>'s file for the text tracks of the main prelude: a GET no connect-src is asked about (the media-src is asked of its URL
+  // first, and of its redirects by the page), whose text is given; null for anything but a response that may be read and succeeded.
+  native.shared.trackFetch = function (url, mode, credentials, done) {
+    var blob = REGEXP_TEST(/^blob:/i, url) ? native.objectUrlRecord(url) : null;
+    startRequest('GET', url, '', null, function (error, status, finalUrl, lines, buffer, type) {
+      if (error !== 0 || type === 2 || type === 3 || (status !== 0 && (status < 200 || status > 299))) done(null);
+      else done(native.decode(buffer));
+    }, credentials, mode, 'about:client', '', 'follow', 'default', undefined, undefined, false, false, blob, false, true);
+  };
   // The bytes of the bodies of the requests kept alive (fetch's and sendBeacon's) that are still on their way, and the most
   // they may hold together.
   var KEEPALIVE_LIMIT = 65536, keptGoing = 0;
@@ -1199,7 +1304,7 @@
       function release() { keptGoing -= kept; kept = 0; }
       try { request = new Request(input, init); } catch (e) { reject(e); return; }
       signal = request._signal;
-      abortReason = function () { return signal.reason !== undefined ? signal.reason : new DOMException('the signal was aborted and gave no reason', 'AbortError'); };
+      abortReason = function () { return signal.reason !== undefined ? signal.reason : new DOMException('signal is aborted without reason', 'AbortError'); };
       if (signal && signal.aborted) { reject(abortReason()); return; }
       headers = new Headers(request._headers);
       body = request._body;
@@ -1214,7 +1319,8 @@
       function hasBody(status) { return !(status === 204 || status === 205 || status === 304 || request._method === 'HEAD'); }
       // The Response of a status, final URL, header lines and type (not opaque), with no body yet.
       function makeResponse(status, finalUrl, lines, type) {
-        var r = new Response(null, { __proto__: null, status: status < 200 ? 200 : status, headers: new Headers() });
+        // The status is put in below: a server may send one outside what the constructor takes, 600 and more.
+        var r = new Response(null, { __proto__: null, status: 200, headers: new Headers() });
         r._status = status;
         r._statusText = STATUS_TEXT[status] || '';
         r._headers = parseHeaderLines(lines);
@@ -1352,6 +1458,516 @@
     } }.sendBeacon);
   })();
 
+  // ---- EventSource (HTML, server-sent events): the response of a GET, read as it comes.  The lines are split on the
+  // bytes (CR, LF and CRLF are single bytes of UTF-8, so no character is cut), each whole line is decoded, and each
+  // event is a task of its own.  An open source keeps its page from being kept for the history.
+  if (g.document) (function () {
+    var WHERE = "Failed to construct 'EventSource': ";
+    var CONNECTING = 0, OPEN = 1, CLOSED = 2;
+    // The most bytes of one line, and of one event's data; the first delay before a reconnection, and the most the
+    // delay doubles to after failures that follow one another (a longer retry of the server's is kept).
+    var LIMIT = 67108864, FIRST_DELAY = 3000, MOST_DELAY = 60000, MOST_RETRY = 2147483647;
+    var STATES = new WeakMap(), SAFE_MESSAGE_EVENT = g.MessageEvent, SET_PAGE_TIMER = native.setOwnPageTimer;
+    var SUBARRAY = UNCURRY(NET_TA_PROTO.subarray), SET = UNCURRY(NET_TA_PROTO.set), ARRAY_JOIN = UNCURRY(Array.prototype.join),
+        URL_ORIGIN = UNCURRY(Object.getOwnPropertyDescriptor(SAFE_URL.prototype, 'origin').get), REFLECT_CONSTRUCT = Reflect.construct,
+        SAFE_EVENT_TARGET = EventTarget, SAFE_NUMBER = Number;
+    function stateOf(self) {
+      var s = WEAK_MAP_GET(STATES, self);
+      if (s === undefined) throw new SAFE_TYPE_ERROR('Illegal invocation');
+      return s;
+    }
+    // A task of the source's own: the events it queues run in the order they were queued.
+    function queue(run) { SET_TIMEOUT(run, 0); }
+    function setClosed(s) {
+      s.state = CLOSED;
+      native.eventSources(-1);
+    }
+    // Ends the connection under way and the wait for the next one.
+    function stop(s) {
+      var id = s.id;
+      s.id = 0;
+      s.connection = null;
+      if (id !== 0) native.cancel(id);
+      if (s.timer !== 0) { CLEAR_TIMEOUT(s.timer); s.timer = 0; }
+    }
+    // The source fails: it closes for good and tells the page.
+    function fail(s) {
+      stop(s);
+      queue(function () {
+        if (s.state === CLOSED) return;
+        setClosed(s);
+        native.fire(s.source, new SAFE_EVENT('error'), 'error');
+      });
+    }
+    // The connection is lost: the page is told, and after the delay the source connects again.
+    function lost(s) {
+      stop(s);
+      queue(function () {
+        var delay, i;
+        if (s.state === CLOSED) return;
+        s.state = CONNECTING;
+        native.fire(s.source, new SAFE_EVENT('error'), 'error');
+        if (s.state === CLOSED) return;
+        delay = s.retry;
+        for (i = 1; i < s.failures && delay < MOST_DELAY; i++) delay *= 2;
+        if (s.failures > 1 && delay > MOST_DELAY && s.retry < MOST_DELAY) delay = MOST_DELAY;
+        s.timer = SET_PAGE_TIMER(function () {
+          s.timer = 0;
+          if (s.state === CONNECTING) connect(s);
+        }, delay);
+      });
+    }
+    // The value of the first header of a name (lower case) in the lines of a response, or null.
+    function headerValue(lines, name) {
+      var at = 0, end, colon, n = lines.length;
+      while (at < n) {
+        end = STRING_INDEX_OF(lines, '\n', at);
+        if (end < 0) end = n;
+        colon = STRING_INDEX_OF(lines, ':', at);
+        if (colon > at && colon < end && STRING_LOWER(STRING_SLICE(lines, at, colon)) === name)
+          return trimHTTP(STRING_SLICE(lines, colon + 1, end));
+        at = end + 1;
+      }
+      return null;
+    }
+    // Whether the head of a response is an event stream's: 200, and a type of text/event-stream (parameters aside).
+    function isStream(status, lines) {
+      var type = headerValue(lines, 'content-type'), semi;
+      if (status !== 200 || type === null) return false;
+      semi = STRING_INDEX_OF(type, ';');
+      if (semi >= 0) type = STRING_SLICE(type, 0, semi);
+      return STRING_LOWER(trimHTTP(type)) === 'text/event-stream';
+    }
+    // The event of the lines since the last empty one.
+    function dispatch(s, c) {
+      var data, type, id, origin;
+      s.lastId = s.idBuffer;
+      type = c.type;
+      c.type = '';
+      if (c.data.length === 0) return;
+      data = ARRAY_JOIN(c.data, '\n');
+      c.data = [];
+      c.dataBytes = 0;
+      if (type === '') type = 'message';
+      id = s.lastId;
+      origin = c.origin;
+      queue(function () {
+        if (s.state === CLOSED) return;
+        native.fire(s.source, new SAFE_MESSAGE_EVENT(type, { __proto__: null, data: data, origin: origin, lastEventId: id }), type);
+      });
+    }
+    // Takes one line of bytes bytes of the stream.  Returns false when the source failed on it.
+    function line(s, c, text, bytes) {
+      var colon, field, value;
+      if (text === '') { dispatch(s, c); return true; }
+      colon = STRING_INDEX_OF(text, ':');
+      if (colon === 0) return true;
+      field = text; value = '';
+      if (colon > 0) {
+        field = STRING_SLICE(text, 0, colon);
+        value = STRING_SLICE(text, colon + 1);
+        if (STRING_CHAR_CODE_AT(value, 0) === 32) value = STRING_SLICE(value, 1);
+      }
+      if (field === 'event') c.type = value;
+      else if (field === 'data') {
+        c.dataBytes += bytes;
+        if (c.dataBytes > LIMIT) return false;
+        c.data[c.data.length] = value;
+      } else if (field === 'id') {
+        if (STRING_INDEX_OF(value, '\0') < 0) s.idBuffer = value;
+      } else if (field === 'retry') {
+        if (value !== '' && REGEXP_TEST(/^[0-9]+$/, value)) {
+          s.retry = SAFE_NUMBER(value);
+          if (s.retry > MOST_RETRY) s.retry = MOST_RETRY;
+        }
+      }
+      return true;
+    }
+    // Keeps a part of a line that has not ended.  Returns false when the line is too long.
+    function keep(c, bytes) {
+      c.length += bytes.length;
+      if (c.length > LIMIT) return false;
+      if (bytes.length !== 0) c.pieces[c.pieces.length] = bytes;
+      return true;
+    }
+    // Ends the line that is being read: its parts put together and decoded (the first line's byte order mark goes).
+    function endLine(s, c) {
+      var whole, at = 0, i, length = c.length, pieces = c.pieces, text;
+      if (pieces.length === 1) whole = pieces[0];
+      else {
+        whole = new NET_UINT8_ARRAY(length);
+        for (i = 0; i < pieces.length; i++) { SET(whole, pieces[i], at); at += pieces[i].length; }
+      }
+      c.pieces = [];
+      c.length = 0;
+      if (length === 0) text = '';
+      else if (!c.first && length >= 3 && whole[0] === 0xef && whole[1] === 0xbb && whole[2] === 0xbf) text = '﻿' + native.decode(SUBARRAY(whole, 3));
+      else text = native.decode(whole);
+      c.first = false;
+      return line(s, c, text, length);
+    }
+    // Reads the next bytes of a connection's stream.
+    function feed(s, c, bytes) {
+      var i, b, start = 0, n = bytes.length;
+      for (i = 0; i < n; i++) {
+        b = bytes[i];
+        if (c.skipLF) {
+          c.skipLF = false;
+          if (b === 10) { start = i + 1; continue; }
+        }
+        if (b !== 10 && b !== 13) continue;
+        if (!keep(c, SUBARRAY(bytes, start, i)) || !endLine(s, c)) { fail(s); return; }
+        start = i + 1;
+        if (b === 13) c.skipLF = true;
+        if (s.connection !== c) return;
+      }
+      if (!keep(c, SUBARRAY(bytes, start, n))) fail(s);
+    }
+    // One connection of the source: a GET whose response is read as it comes, to its end or the next connection.
+    function connect(s) {
+      var c = { pieces: [], length: 0, skipLF: false, first: true, data: [], dataBytes: 0, type: '', origin: '' },
+          headed = false, fed = 0, lines, id;
+      s.connection = c;
+      // Whether the head is a stream's: then the source opens, else it fails.
+      function head(status, finalUrl, headerText) {
+        headed = true;
+        if (!isStream(status, headerText)) { fail(s); return false; }
+        s.failures = 0;
+        try { c.origin = URL_ORIGIN(new SAFE_URL(finalUrl)); } catch (e) { c.origin = ''; }
+        queue(function () {
+          if (s.state === CLOSED) return;
+          s.state = OPEN;
+          native.fire(s.source, new SAFE_EVENT('open'), 'open');
+        });
+        return true;
+      }
+      try {
+        lines = native.headerLine('Accept', 'text/event-stream');
+        if (s.lastId !== '') lines += native.headerLine('Last-Event-ID', s.lastId);
+      } catch (e) { lines = native.headerLine('Accept', 'text/event-stream'); }
+      id = startRequest('GET', s.url, lines, null, function (error, status, finalUrl, headerText, buffer) {
+        var bytes;
+        if (s.connection !== c) return;
+        s.id = 0;
+        if (!headed) {
+          if (error !== 0) {
+            if (error === native.refusedError) { fail(s); return; }
+            s.failures++;
+            lost(s);
+            return;
+          }
+          if (!head(status, finalUrl, headerText)) return;
+        }
+        if (error === 0) {
+          bytes = new NET_UINT8_ARRAY(buffer);
+          if (bytes.length > fed) feed(s, c, SUBARRAY(bytes, fed));
+        }
+        if (s.connection === c) lost(s);
+      }, s.withCredentials ? 'include' : 'same-origin', 'cors', undefined, undefined, undefined, 'no-store', function (kind, a, b, d, type) {
+        var bytes;
+        if (s.connection !== c) return;
+        if (kind === 0) {
+          if (!headed && type !== 2 && type !== 3) head(a, b, d);
+          return;
+        }
+        if (!headed) return;
+        bytes = new NET_UINT8_ARRAY(a);
+        fed += bytes.length;
+        feed(s, c, bytes);
+      }, undefined, false, false, /^blob:/i.test(s.url) ? native.objectUrlRecord(s.url) : null, true);
+      // A request that ended inside the call has its callback still to come; one refused at its head is cancelled.
+      if (s.connection === c) s.id = id;
+      else if (id !== undefined) native.cancel(id);
+    }
+    function EventSource(url) {
+      var self, s, init, text, address, protocol;
+      if (new.target === undefined) throw new SAFE_TYPE_ERROR(WHERE + "Please use the 'new' operator, this DOM object constructor cannot be called as a function.");
+      if (arguments.length < 1) throw new SAFE_TYPE_ERROR(WHERE + '1 argument required, but only 0 present.');
+      text = SAFE_STRING(url);
+      init = arguments[1];
+      if (init !== undefined && init !== null && typeof init !== 'object' && typeof init !== 'function') throw new SAFE_TYPE_ERROR(WHERE + "The provided value is not of type 'EventSourceInit'.");
+      try { address = absoluteURL(text, apiBase()); } catch (e) {
+        throw new SAFE_DOM_EXCEPTION(WHERE + "Cannot open an EventSource to '" + text + "'. The URL is invalid.", 'SyntaxError');
+      }
+      self = REFLECT_CONSTRUCT(SAFE_EVENT_TARGET, [], new.target);
+      s = { source: self, url: address, withCredentials: !!(init && init.withCredentials), state: CONNECTING, id: 0, timer: 0,
+            connection: null, retry: FIRST_DELAY, failures: 0, lastId: '', idBuffer: '' };
+      WEAK_MAP_SET(STATES, self, s);
+      native.eventSources(1);
+      protocol = URL_PROTOCOL(new SAFE_URL(address));
+      if (protocol === 'http:' || protocol === 'https:' || protocol === 'data:' || protocol === 'blob:') connect(s);
+      else fail(s);
+      return self;
+    }
+    var proto = OBJECT_CREATE(SAFE_EVENT_TARGET.prototype);
+    var members = {
+      url: function () { return stateOf(this).url; },
+      withCredentials: function () { return stateOf(this).withCredentials; },
+      readyState: function () { return stateOf(this).state; }
+    };
+    ['url', 'withCredentials', 'readyState'].forEach(function (name) {
+      OBJECT_DEFINE_PROPERTY(proto, name, { __proto__: null, get: members[name], enumerable: true, configurable: true });
+    });
+    ownHandlers(proto, ['open', 'message', 'error']);
+    ['CONNECTING', 'OPEN', 'CLOSED'].forEach(function (name, i) {
+      OBJECT_DEFINE_PROPERTY(EventSource, name, { __proto__: null, value: i, enumerable: true });
+      OBJECT_DEFINE_PROPERTY(proto, name, { __proto__: null, value: i, enumerable: true });
+    });
+    def(proto, 'close', { close() {
+      var s = stateOf(this);
+      if (s.state === CLOSED) return;
+      setClosed(s);
+      stop(s);
+    } }.close);
+    OBJECT_DEFINE_PROPERTY(proto, 'constructor', { __proto__: null, value: EventSource, writable: true, configurable: true });
+    OBJECT_DEFINE_PROPERTY(EventSource, 'prototype', { __proto__: null, value: proto, writable: false });
+    Object.setPrototypeOf(EventSource, SAFE_EVENT_TARGET);
+    tag(EventSource, 'EventSource');
+    def(g, 'EventSource', EventSource);
+  })();
+
+  // ---- WebSocket (the WebSockets standard): a connection the host carries (bind/websocket.c); native.socketOpen starts
+  // it and calls back its news.  Each news is a task of the network's own, so microtasks run between two of them.  An open
+  // socket keeps its page from being kept for the history (counted with the EventSource objects).
+  (function () {
+    var WHERE = "Failed to construct 'WebSocket': ", ON_CLOSE = "Failed to execute 'close' on 'WebSocket': ";
+    var CONNECTING = 0, OPEN = 1, CLOSING = 2, CLOSED = 3;
+    // The news of native.socketOpen's callback.
+    var NEWS_OPEN = 0, NEWS_TEXT = 1, NEWS_BINARY = 2, NEWS_SENT = 3, NEWS_CLOSING = 4, NEWS_FAILED = 5, NEWS_CLOSED = 6;
+    var STATES = new WeakMap(), SAFE_EVENT_TARGET = EventTarget, SAFE_MESSAGE_EVENT = g.MessageEvent,
+        URL_ORIGIN = UNCURRY(Object.getOwnPropertyDescriptor(SAFE_URL.prototype, 'origin').get), REFLECT_CONSTRUCT = Reflect.construct, SAFE_NUMBER = Number,
+        MATH_FLOOR = Math.floor, SAFE_CONSOLE = g.console,
+        CONSOLE_WARN = SAFE_CONSOLE ? UNCURRY(SAFE_CONSOLE.warn) : null,
+        CONSOLE_ERROR = SAFE_CONSOLE ? UNCURRY(SAFE_CONSOLE.error) : null;
+    // CloseEvent is put on the global object after this code runs, so the first socket takes it.
+    var closeEvent = null;
+    function stateOf(self) {
+      var s = WEAK_MAP_GET(STATES, self);
+      if (s === undefined) throw new SAFE_TYPE_ERROR('Illegal invocation');
+      return s;
+    }
+    // A task of the socket's own: the events it queues run in the order they were queued.
+    function queue(run) { SET_TIMEOUT(run, 0); }
+    // The socket stops counting once, when it closes.
+    function release(s) {
+      if (!s.counted) return;
+      s.counted = false;
+      native.eventSources(-1);
+    }
+    // A subprotocol as a message writes it: what is not printable ASCII as \uXXXX.
+    function printable(text) {
+      var i, c, hex, out = '';
+      for (i = 0; i < text.length; i++) {
+        c = STRING_CHAR_CODE_AT(text, i);
+        if (c >= 0x20 && c <= 0x7e) { out += STRING_SLICE(text, i, i + 1); continue; }
+        hex = STRING_UPPER(REFLECT_APPLY(SAFE_NUMBER.prototype.toString, c, [16]));
+        out += '\\u' + STRING_SLICE('000', 0, 4 - hex.length) + hex;
+      }
+      return out;
+    }
+    // The subprotocols a constructor's second argument gives: none, the strings of an iterable, or one string.
+    function protocolList(value) {
+      var list = [], method, iterator, step;
+      if (value === undefined) return list;
+      if (value !== null && (typeof value === 'object' || typeof value === 'function')) {
+        method = value[SYMBOL_ITERATOR];
+        if (typeof method === 'function') {
+          iterator = REFLECT_APPLY(method, value, []);
+          for (;;) {
+            step = iterator.next();
+            if (step.done) return list;
+            list[list.length] = SAFE_STRING(step.value);
+          }
+        }
+      }
+      list[0] = SAFE_STRING(value);
+      return list;
+    }
+    // The subprotocols as the handshake asks them ("a, b"): each a token, none twice.
+    function joinProtocols(list) {
+      var i, j, joined = '';
+      for (i = 0; i < list.length; i++) {
+        if (!REGEXP_TEST(/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/, list[i]))
+          throw new SAFE_DOM_EXCEPTION(WHERE + "The subprotocol '" + printable(list[i]) + "' is invalid.", 'SyntaxError');
+        for (j = 0; j < i; j++) {
+          if (list[j] === list[i]) throw new SAFE_DOM_EXCEPTION(WHERE + "The subprotocol '" + printable(list[i]) + "' is duplicated.", 'SyntaxError');
+        }
+        joined += (i === 0 ? '' : ', ') + list[i];
+      }
+      return joined;
+    }
+    // The URL a socket goes to: resolved against the page's base, http as ws and https as wss, with no fragment.
+    function socketURL(text) {
+      var address, href, protocol, at;
+      try { address = new SAFE_URL(text, apiBase()); } catch (e) {
+        throw new SAFE_DOM_EXCEPTION(WHERE + "The URL '" + text + "' is invalid.", 'SyntaxError');
+      }
+      href = URL_HREF(address);
+      protocol = URL_PROTOCOL(address);
+      if (protocol === 'http:') href = 'ws:' + STRING_SLICE(href, 5);
+      else if (protocol === 'https:') href = 'wss:' + STRING_SLICE(href, 6);
+      else if (protocol !== 'ws:' && protocol !== 'wss:')
+        throw new SAFE_DOM_EXCEPTION(WHERE + "The URL's scheme must be either 'http', 'https', 'ws', or 'wss'. '" + STRING_SLICE(protocol, 0, protocol.length - 1) + "' is not allowed.", 'SyntaxError');
+      at = STRING_INDEX_OF(href, '#');
+      if (at >= 0)
+        throw new SAFE_DOM_EXCEPTION(WHERE + "The URL contains a fragment identifier ('" + STRING_SLICE(href, at + 1) + "'). Fragment identifiers are not allowed in WebSocket URLs.", 'SyntaxError');
+      return href;
+    }
+    // The bytes a string is as UTF-8 (an unpaired surrogate is U+FFFD).
+    function utf8Size(text) {
+      var i, c, d, size = 0;
+      for (i = 0; i < text.length; i++) {
+        c = STRING_CHAR_CODE_AT(text, i);
+        if (c < 0x80) size += 1;
+        else if (c < 0x800) size += 2;
+        else if (c >= 0xd800 && c < 0xdc00 && i + 1 < text.length) {
+          d = STRING_CHAR_CODE_AT(text, i + 1);
+          if (d >= 0xdc00 && d < 0xe000) { size += 4; i++; } else size += 3;
+        } else size += 3;
+      }
+      return size;
+    }
+    // WebIDL's [Clamp] unsigned short: NaN is 0, and halves round to even.
+    function clampShort(value) {
+      var x = SAFE_NUMBER(value), low, rest;
+      if (x !== x || x <= 0) return 0;
+      if (x >= 65535) return 65535;
+      low = MATH_FLOOR(x);
+      rest = x - low;
+      if (rest > 0.5 || (rest === 0.5 && low % 2 !== 0)) low++;
+      return low;
+    }
+    // The socket is over: an error first when it failed, then close.
+    function closed(s, code, reason, clean) {
+      s.id = 0;
+      if (s.state === CLOSED) return;
+      s.state = CLOSED;
+      release(s);
+      if (s.failed) native.fire(s.socket, new SAFE_EVENT('error'), 'error');
+      native.fire(s.socket, new closeEvent('close', { __proto__: null, code: code, reason: reason, wasClean: clean }), 'close');
+    }
+    // Hears the news of a socket's connection.
+    function hear(s, kind, data, code, clean) {
+      if (kind === NEWS_OPEN) {
+        if (s.state !== CONNECTING) return;
+        s.state = OPEN;
+        s.protocol = data;
+        native.fire(s.socket, new SAFE_EVENT('open'), 'open');
+      } else if (kind === NEWS_TEXT || kind === NEWS_BINARY) {
+        // One that came after close() is dropped.  A binary message is given as binaryType says now.
+        if (s.state !== OPEN) return;
+        if (kind === NEWS_BINARY && s.binaryType === 'blob') data = native.shared.makeBlob(data, '');
+        native.fire(s.socket, new SAFE_MESSAGE_EVENT('message', { __proto__: null, data: data, origin: s.origin, lastEventId: '' }), 'message');
+      } else if (kind === NEWS_SENT) {
+        s.buffered -= data;
+      } else if (kind === NEWS_CLOSING) {
+        if (s.state === OPEN) s.state = CLOSING;
+      } else if (kind === NEWS_FAILED) {
+        s.failed = true;
+      } else if (kind === NEWS_CLOSED) {
+        closed(s, code, data, clean !== 0);
+      }
+    }
+    function WebSocket(url) {
+      var self, s, text, protocols, address, id;
+      if (new.target === undefined) throw new SAFE_TYPE_ERROR(WHERE + "Please use the 'new' operator, this DOM object constructor cannot be called as a function.");
+      if (arguments.length < 1) throw new SAFE_TYPE_ERROR(WHERE + '1 argument required, but only 0 present.');
+      text = SAFE_STRING(url);
+      protocols = protocolList(arguments[1]);
+      address = socketURL(text);
+      protocols = protocols.length === 0 ? undefined : joinProtocols(protocols);
+      if (closeEvent === null) closeEvent = g.CloseEvent;
+      self = REFLECT_CONSTRUCT(SAFE_EVENT_TARGET, [], new.target);
+      s = { socket: self, url: address, origin: URL_ORIGIN(new SAFE_URL(address)), state: CONNECTING, protocol: '', binaryType: 'blob', buffered: 0, id: 0, failed: false, counted: false };
+      // The host calls back only from a task of its own, after s is complete.
+      id = native.socketOpen(address, protocols, function (kind, data, code, clean) { hear(s, kind, data, code, clean); });
+      if (id === -2)
+        throw new SAFE_DOM_EXCEPTION(WHERE + 'An insecure WebSocket connection may not be initiated from a page loaded over HTTPS.', 'SecurityError');
+      WEAK_MAP_SET(STATES, self, s);
+      s.counted = true;
+      native.eventSources(1);
+      if (id > 0) s.id = id;
+      else if (id < 0) {
+        // Refused by a policy: an error, and no close.
+        s.state = CLOSED;
+        release(s);
+        queue(function () { native.fire(self, new SAFE_EVENT('error'), 'error'); });
+      }
+      return self;
+    }
+    var proto = OBJECT_CREATE(SAFE_EVENT_TARGET.prototype);
+    function getter(name, get) {
+      OBJECT_DEFINE_PROPERTY(proto, name, { __proto__: null, get: get, enumerable: true, configurable: true });
+    }
+    getter('url', function () { return stateOf(this).url; });
+    getter('readyState', function () { return stateOf(this).state; });
+    getter('bufferedAmount', function () { return stateOf(this).buffered; });
+    ownHandlers(proto, ['open', 'error', 'close']);
+    getter('extensions', function () { stateOf(this); return ''; });
+    getter('protocol', function () { return stateOf(this).protocol; });
+    ownHandlers(proto, ['message']);
+    OBJECT_DEFINE_PROPERTY(proto, 'binaryType', { __proto__: null,
+      get: function () { return stateOf(this).binaryType; },
+      set: function (value) {
+        var s = stateOf(this), type = SAFE_STRING(value);
+        if (type === 'blob' || type === 'arraybuffer') s.binaryType = type;
+        else if (CONSOLE_WARN !== null) CONSOLE_WARN(SAFE_CONSOLE, "The provided value '" + type + "' is not a valid enum value of type BinaryType.");
+      },
+      enumerable: true, configurable: true });
+    ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED'].forEach(function (name, i) {
+      OBJECT_DEFINE_PROPERTY(WebSocket, name, { __proto__: null, value: i, enumerable: true });
+      OBJECT_DEFINE_PROPERTY(proto, name, { __proto__: null, value: i, enumerable: true });
+    });
+    def(proto, 'close', { close() {
+      var s = stateOf(this), code = arguments[0], reason = arguments[1];
+      if (code !== undefined) code = clampShort(code);
+      if (reason !== undefined) {
+        reason = SAFE_STRING(reason);
+        if (code === undefined) code = 0;
+      }
+      if (code !== undefined && code !== 1000 && (code < 3000 || code > 4999))
+        throw new SAFE_DOM_EXCEPTION(ON_CLOSE + 'The close code must be either 1000, or between 3000 and 4999. ' + code + ' is neither.', 'InvalidAccessError');
+      if (reason !== undefined && utf8Size(reason) > 123)
+        throw new SAFE_DOM_EXCEPTION(ON_CLOSE + 'The close reason must not be greater than 123 UTF-8 bytes.', 'SyntaxError');
+      if (s.state === CONNECTING) {
+        // The connection is let go, and the socket fails in a task.
+        if (s.id !== 0) native.socketDrop(s.id);
+        s.id = 0;
+        s.state = CLOSING;
+        s.failed = true;
+        queue(function () { closed(s, 1006, '', false); });
+      } else if (s.state === OPEN) {
+        s.state = CLOSING;
+        native.socketClose(s.id, code === undefined ? 0 : code, reason);
+      }
+    } }.close);
+    def(proto, 'send', { send(data) {
+      var s = stateOf(this), bytes, size;
+      if (arguments.length < 1) throw new SAFE_TYPE_ERROR("Failed to execute 'send' on 'WebSocket': 1 argument required, but only 0 present.");
+      if (s.state === CONNECTING) throw new SAFE_DOM_EXCEPTION("Failed to execute 'send' on 'WebSocket': Still in CONNECTING state.", 'InvalidStateError');
+      // A Blob's bytes, or an ArrayBuffer or view as it is, go as a binary message; anything else is text.
+      bytes = native.shared.blobBytes(data);
+      if (bytes !== null) data = bytes;
+      size = native.socketSize(data);
+      if (size < 0) {
+        data = SAFE_STRING(data);
+        size = native.socketSize(data);
+      }
+      if (s.state === OPEN) {
+        s.buffered += native.socketSend(s.id, data);
+        return;
+      }
+      // Nothing more goes on a socket that is closing; its bytes are counted all the same.
+      s.buffered += size;
+      if (CONSOLE_ERROR !== null) CONSOLE_ERROR(SAFE_CONSOLE, 'WebSocket is already in CLOSING or CLOSED state.');
+    } }.send);
+    OBJECT_DEFINE_PROPERTY(proto, 'constructor', { __proto__: null, value: WebSocket, writable: true, configurable: true });
+    OBJECT_DEFINE_PROPERTY(WebSocket, 'prototype', { __proto__: null, value: proto, writable: false });
+    Object.setPrototypeOf(WebSocket, SAFE_EVENT_TARGET);
+    tag(WebSocket, 'WebSocket');
+    def(g, 'WebSocket', WebSocket);
+  })();
+
   // ---- XMLHttpRequest (its events are of the ProgressEvent the prelude defines first)
   var XHR_EVENTS = ['loadstart', 'progress', 'abort', 'error', 'load', 'timeout', 'loadend'];
   // The bytes without the start of a UTF-8 character whose end is not in them (a body still coming may be cut inside one).
@@ -1368,12 +1984,12 @@
     var ev = type === 'readystatechange' ? new SAFE_EVENT(type) : total === undefined ?
       new g.ProgressEvent(type, { __proto__: null, loaded: loaded || 0, total: loaded || 0, lengthComputable: !!loaded }) :
       new g.ProgressEvent(type, { __proto__: null, loaded: loaded || 0, total: total, lengthComputable: total > 0 });
-    EVENT_TARGET_DISPATCH(target, ev);
+    fireOwn(target, ev, type);
   }
   // An event of the upload object of an XMLHttpRequest: the events of its start and end tell the body's length even when it
   // is 0 (total), and those of a failure (no total) tell of nothing.
   function fireUpload(xhr, type, loaded, total) {
-    EVENT_TARGET_DISPATCH(xhr._upload, new g.ProgressEvent(type, { __proto__: null, loaded: loaded || 0, total: total || 0, lengthComputable: total !== undefined }));
+    fireOwn(xhr._upload, new g.ProgressEvent(type, { __proto__: null, loaded: loaded || 0, total: total || 0, lengthComputable: total !== undefined }), type);
   }
   // The length of a request's body as it is sent: a string goes as UTF-8 (an unpaired surrogate as U+FFFD).
   function sentLength(src) {
@@ -1501,7 +2117,7 @@
     get readyState() { return this._state; }
     get status() { return this._status; }
     get statusText() { return this._statusText; }
-    get responseURL() { return this._responseUrl; }
+    get responseURL() { return shownURL(this._responseUrl); }
     get upload() { return this._upload; }
     get withCredentials() { return this._withCredentials; }
     set withCredentials(v) { this._withCredentials = !!v; }
@@ -1510,7 +2126,12 @@
     get responseType() { return this._responseType; }
     set responseType(v) {
       if (this._state >= 3) throw new DOMException("Failed to set the 'responseType' property on 'XMLHttpRequest': responseType is fixed once the request is LOADING or DONE.", 'InvalidStateError');
-      this._responseType = String(v);
+      if (this._state !== 0 && !this._async && native.scopeBase() === null)
+        throw new DOMException("Failed to set the 'responseType' property on 'XMLHttpRequest': a synchronous request made from a document has no response type of its own.", 'InvalidAccessError');
+      var type = String(v);
+      // A worker makes no documents, so it keeps the type it had.
+      if (type === 'document' && native.scopeBase() !== null) return;
+      this._responseType = type;
     }
     // The response as text, read from the bytes the first time it is asked for.
     _textOf() {
@@ -1596,6 +2217,8 @@
       if (!REGEXP_TEST(/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/, m)) throw new SAFE_DOM_EXCEPTION("Failed to execute 'open' on 'XMLHttpRequest': '" + m + "' is not a valid HTTP method.", 'SyntaxError');
       if (REGEXP_TEST(/^(connect|trace|track)$/i, m)) throw new SAFE_DOM_EXCEPTION("Failed to execute 'open' on 'XMLHttpRequest': '" + m + "' HTTP method is unsupported.", 'SecurityError');
       if (METHODS[STRING_UPPER(m)]) m = STRING_UPPER(m);
+      if (async !== undefined && !async && this._responseType !== '' && native.scopeBase() === null)
+        throw new SAFE_DOM_EXCEPTION("Failed to execute 'open' on 'XMLHttpRequest': a synchronous request made from a document cannot have a response type set.", 'InvalidAccessError');
       this._abortQuiet();
       this._method = m;
       this._url = absoluteURL(SAFE_STRING(url), apiBase());
@@ -1810,7 +2433,7 @@
       }
       if (!this._async) {
         // A web resource, or an object URL's Blob, is requested with its method, headers and body, and its status and headers are reported.
-        if (native.syncSend && (isWebURL(this._url, g.location.href) || REGEXP_TEST(/^blob:/i, this._url))) {
+        if (native.syncSend && (isWebURL(this._url, apiBase()) || REGEXP_TEST(/^blob:/i, this._url))) {
           got = native.syncSend(this._method, this._url, lines, b.src, this._withCredentials ? 'include' : 'same-origin', 'cors', this._blob);
           if (got === null) { this._finish(1); throw new DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load '" + this._url + "'.", 'NetworkError'); }
           this._finish(0, got[0], got[1], got[2], got[3]);

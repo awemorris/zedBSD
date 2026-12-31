@@ -1,0 +1,18 @@
+TT small-caps | small-caps | small-caps | small-caps | normal | normal | normal | normal | normal | normal | small-caps 20px / 24px monospa
+TT all-small-caps | all-small-caps | all-small-caps | all-small-caps | normal | normal | normal | normal | normal | normal | 
+TT petite-caps | petite-caps | petite-caps | petite-caps | normal | normal | normal | normal | normal | normal | 
+TT all-petite-caps | all-petite-caps | all-petite-caps | all-petite-caps | normal | normal | normal | normal | normal | normal | 
+TT unicase | unicase | unicase | unicase | normal | normal | normal | normal | normal | normal | 
+TT titling-caps | titling-caps | titling-caps | titling-caps | normal | normal | normal | normal | normal | normal | 
+TT small-caps tabular-nums | small-caps tabular-nums | small-caps tabular-nums | small-caps | normal | tabular-nums | normal | normal | normal | normal | 
+TT none | none | none | normal | none | normal | normal | normal | normal | normal | 
+TT no-common-ligatures | no-common-ligatures | no-common-ligatures | normal | no-common-ligatures | normal | normal | normal | normal | normal | 
+TT ordinal slashed-zero | ordinal slashed-zero | ordinal slashed-zero | normal | normal | ordinal slashed-zero | normal | normal | normal | normal | 
+TT jis78 | jis78 | jis78 | normal | normal | normal | jis78 | normal | normal | normal | 
+TT super | super | super | normal | normal | normal | normal | super | normal | normal | 
+TT emoji | emoji | emoji | normal | normal | normal | normal | normal | emoji | normal | 
+TT historical-forms | historical-forms | historical-forms | normal | normal | normal | normal | normal | normal | historical-forms | 
+TT small-caps no-common-ligatures tabular-nums ruby sub | no-common-ligatures small-caps tabular-nums ruby sub | no-common-ligatures small-caps tabular-nums ruby sub | small-caps | no-common-ligatures | tabular-nums | ruby | sub | normal | normal | 
+TT small-caps 20px serif small-caps
+TT no-common-ligatures contextual oldstyle-nums slashed-zero | "SRB"
+TT unicase | no-common-ligatures contextual unicase oldstyle-nums slashed-zero

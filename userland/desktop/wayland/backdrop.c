@@ -6,9 +6,9 @@
  */
 
 /*
- * The backdrop of the glass (ws035-p057, compositing design D10): what is
- * under a window, blurred, for its title bar's and its panels' frosted
- * glass, in place of the blurred wallpaper alone.
+ * The backdrop of the glass: what is under a window, blurred, for its title
+ * bar's and its panels' frosted glass, in place of the blurred wallpaper
+ * alone.
  *
  * Before a window that has something under it is drawn, the frame's pass
  * on the output is ended; the scene under the window (the wallpaper and
@@ -17,6 +17,13 @@
  * and down by more small passes, and the output's pass is taken up
  * again where it was (its pixels loaded).  The window's glass then samples
  * the blurred image instead of the blurred wallpaper (glass_shape_draw).
+ *
+ * The blurred image is kept: when the scene recorded is the one it was made
+ * from, what was recorded is taken back, the output's pass goes on without a
+ * break and the glass samples the kept image.  A scene is told by a key of
+ * the commands recorded for it (draw-list.c), the surfaces drawn (their
+ * commits and images, the caller's mark) and the versions of the host
+ * images it samples; a scene that cannot be told is drawn again.
  *
  * The images are made the first time a frame needs them, not at start-up;
  * a device that cannot make them keeps the blurred wallpaper for good.
@@ -48,6 +55,8 @@ static VkResult backdrop_target(struct kwl_compose *compose, struct kwl_backdrop
 static void backdrop_begin_small(struct kwl_server *server, struct kwl_list *command, const struct kwl_backdrop_target *target);
 static void backdrop_blur(struct kwl_server *server, struct kwl_list *command, const struct kwl_backdrop_target *from, const struct kwl_backdrop_target *to, float step_x, float step_y);
 static void backdrop_viewport(struct kwl_list *command, uint32_t width, uint32_t height);
+static uint64_t backdrop_images_mark(const struct kwl_compose *compose, const struct kwl_list *command, const struct kwl_list_mark *from, uint64_t mark);
+static int backdrop_names(const struct kwl_import *image, VkDescriptorSet set);
 
 /*
  * Starts drawing the scene under a window into the backdrop: the output's
@@ -89,8 +98,11 @@ kwl_backdrop_begin(
 	/* The scene's glass samples the blurred wallpaper while the scene is drawn (not the image being drawn). */
 	compose->backdrop_set = VK_NULL_HANDLE;
 
-	/* The output's pass ends, and the scene is drawn small. */
+	/* The output's pass ends, and the scene is drawn small; where it starts is kept, to take it back. */
 	kwl_batch_flush(server, command);
+	kwl_list_mark(command, &backdrop->mark);
+	backdrop->batch_used = compose->batch.used;
+	backdrop->counts = server->draw_counts;
 	kwl_list_end_render_pass(command);
 	backdrop_begin_small(server, command, &backdrop->targets[0]);
 
@@ -112,39 +124,75 @@ kwl_backdrop_reach(
 }
 
 /*
- * Ends the scene under a window: it is blurred across and down, the
- * output's pass is taken up again with its pixels, and the glass drawn
- * from now on samples the blurred scene.
+ * Ends the scene under a window: it is blurred across and down and the
+ * output's pass is taken up again with its pixels, or, when the kept image
+ * already holds it, the scene is taken back from the list.  The glass drawn
+ * from now on samples the blurred scene.  scene mixes what the commands do
+ * not tell (the surfaces drawn, kwl_subsurface_mark).
  */
 void
 kwl_backdrop_end(
 	struct kwl_server *server,
-	struct kwl_list *command)
+	struct kwl_list *command,
+	uint64_t scene)
 {
 	struct kwl_compose *compose;
 	struct kwl_backdrop *backdrop;
 	VkRenderPassBeginInfo pass;
+	uint64_t key;
 	unsigned round;
+	int comparable;
+	int kept;
 
-	/* The scene's pass ends. */
+	/* The quads waiting are part of the scene. */
 	compose = server->compose;
 	backdrop = &compose->backdrop;
 	kwl_batch_flush(server, command);
-	kwl_list_end_render_pass(command);
 
-	/* Blurred across into the second image, then down back into the first, a few times over. */
-	for (round = 0; round < BACKDROP_ROUNDS; round++) {
-		backdrop_blur(server, command, &backdrop->targets[0], &backdrop->targets[1], BACKDROP_SPREAD / (float)backdrop->width, 0.0f);
-		backdrop_blur(server, command, &backdrop->targets[1], &backdrop->targets[0], 0.0f, BACKDROP_SPREAD / (float)backdrop->height);
+	/* The scene's key: its commands, its surfaces and the host images it samples. */
+	key = 0U;
+	comparable = kwl_list_hash(command, &backdrop->mark, &key);
+	if (comparable) {
+		key = kwl_mark_word(key, scene);
+		key = backdrop_images_mark(compose, command, &backdrop->mark, key);
 	}
 
-	/* The output's pass again, keeping what was drawn, over the frame's own area (its damage's box, ws211-p009). */
-	memset(&pass, 0, sizeof(pass));
-	pass.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-	pass.renderPass = kwl_compose_target_pass(compose, KWL_PLANE_ANCHOR, 1U);
-	pass.framebuffer = compose->framebuffer_now;
-	pass.renderArea = compose->pass_area;
-	kwl_list_begin_render_pass(command, &pass, VK_SUBPASS_CONTENTS_INLINE);
+	/* The kept image holds this scene when it was made from the same key. */
+	kept = 0;
+	if (comparable && backdrop->key_valid && key == backdrop->key)
+		kept = 1;
+
+	/* The kept scene: what was recorded for it is taken back, and the output's pass goes on. */
+	if (kept) {
+		kwl_list_rewind(command, &backdrop->mark);
+		compose->batch.used = backdrop->batch_used;
+		server->draw_counts = backdrop->counts;
+		server->perf.backdrop_kept++;
+	} else {
+		/* The scene's pass ends. */
+		kwl_list_end_render_pass(command);
+
+		/* Blurred across into the second image, then down back into the first, a few times over. */
+		for (round = 0; round < BACKDROP_ROUNDS; round++) {
+			backdrop_blur(server, command, &backdrop->targets[0], &backdrop->targets[1], BACKDROP_SPREAD / (float)backdrop->width, 0.0f);
+			backdrop_blur(server, command, &backdrop->targets[1], &backdrop->targets[0], 0.0f, BACKDROP_SPREAD / (float)backdrop->height);
+		}
+
+		/* The output's pass again, keeping what was drawn, over the frame's own area (its damage's box). */
+		memset(&pass, 0, sizeof(pass));
+		pass.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+		pass.renderPass = kwl_compose_target_pass(compose, KWL_PLANE_ANCHOR, 1U);
+		pass.framebuffer = compose->framebuffer_now;
+		pass.renderArea = compose->pass_area;
+		kwl_list_begin_render_pass(command, &pass, VK_SUBPASS_CONTENTS_INLINE);
+
+		/* The image holds this scene from now on. */
+		backdrop->key = key;
+		backdrop->key_valid = (unsigned)comparable;
+		server->perf.backdrop_drawn++;
+	}
+
+	/* The output's state, which the scene's drawing left behind or the list no longer holds. */
 	kwl_compose_bind_forget(server->compose);
 	backdrop_viewport(command, compose->target_width, compose->target_height);
 	kwl_list_set_scissor(command, 0U, 1U, &compose->scissor_now);
@@ -579,4 +627,68 @@ backdrop_viewport(
 	viewport.height = (float)height;
 	viewport.maxDepth = 1.0f;
 	kwl_list_set_viewport(command, 0U, 1U, &viewport);
+}
+
+/*
+ * Mixes into a mark the versions of the host images whose descriptor sets
+ * the list binds from a place on (the wallpaper, its blur, the atlases, the
+ * wl_shm copies): their content changes under the same set.
+ */
+static uint64_t
+backdrop_images_mark(
+	const struct kwl_compose *compose,
+	const struct kwl_list *command,
+	const struct kwl_list_mark *from,
+	uint64_t mark)
+{
+	const struct kwl_list_op *op;
+	const struct kwl_import *image;
+	VkDescriptorSet set;
+	size_t index;
+	uint32_t at;
+	int named;
+
+	/* Every set bound after the mark. */
+	for (index = from->op_count; index < command->op_count; index++) {
+		op = &command->ops[index];
+		if (op->kind != KWL_LIST_SETS)
+			continue;
+
+		/* Each set of the bind, matched against every host image. */
+		for (at = 0U; at < op->args.sets.count; at++) {
+			memcpy(&set, command->data + op->args.sets.sets + (size_t)at * sizeof(set), sizeof(set));
+			for (image = compose->host_images; image != NULL; image = image->host_next) {
+				named = backdrop_names(image, set);
+				if (!named)
+					continue;
+
+				/* Which image, and the last write of it. */
+				mark = kwl_mark_word(mark, image->generation);
+				mark = kwl_mark_word(mark, image->version);
+			}
+		}
+	}
+
+	/* Succeeded: the mark with them. */
+	return mark;
+}
+
+/* Tells whether a descriptor set samples an image. */
+static int
+backdrop_names(
+	const struct kwl_import *image,
+	VkDescriptorSet set)
+{
+	/* The image's own sets. */
+	if (image->set == set || image->linear_set == set)
+		return 1;
+
+	/* Those that draw it opaque, when it has them. */
+	if (image->opaque == NULL)
+		return 0;
+	if (image->opaque->set == set || image->opaque->linear_set == set)
+		return 1;
+
+	/* Succeeded: it is not one of them. */
+	return 0;
 }

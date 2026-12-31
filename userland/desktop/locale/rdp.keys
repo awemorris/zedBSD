@@ -24,6 +24,10 @@ msg	This computer could not start its video decoder.
 msg	{1} sent something this program does not understand.
 msg	There is not enough memory.
 msg	{1} closed the connection.
+msg	You were signed out of {1}.
+msg	{1} ended the session because of its time limit.
+msg	Someone else connected to {1}, so this connection ended.
+msg	{1} is shutting down or restarting.
 # The cards' buttons (session-view.c view_buttons_of), drawn with kl_tr(buttons->left) and kl_tr(buttons->right).
 msg	Cancel
 msg	Close

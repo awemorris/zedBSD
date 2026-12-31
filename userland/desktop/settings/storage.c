@@ -7,11 +7,11 @@
 
 /*
  * The Storage page's analysis and Trash, without their drawing
- * (page-storage.c, ws089-p023): an analysis started on the home or a
- * folder in it and stopped on request (storage-scan.c's workers), the
- * trash's size counted when the page is first shown and again after it is
- * emptied, and the emptying (storage-trash.c's thread).  The page is drawn
- * again while a count moves, at most every STORAGE_DRAW_MS.
+ * (page-storage.c): an analysis started on the home or a folder in it and
+ * stopped on request (storage-scan.c's workers), the trash's size counted
+ * when the page is first shown and again after it is emptied, and the
+ * emptying (storage-trash.c's thread).  The page is drawn again while a count
+ * moves, at most every STORAGE_DRAW_MS.
  */
 
 #include "settings.h"

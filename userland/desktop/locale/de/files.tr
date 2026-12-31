@@ -1,6 +1,8 @@
+# The files domain's texts in de (mk/tools/tr.py update).
 # userland/desktop/locale/files.keys:3
+msg	Files	Dateien
 msg	Today	Heute
-# userland/desktop/locale/files.keys:4, userland/desktop/files/ui.c:908
+# userland/desktop/locale/files.keys:4, userland/desktop/files/ui.c:975
 msg	Home	Persönlicher Ordner
 # userland/desktop/locale/files.keys:5
 msg	Desktop	Schreibtisch
@@ -18,7 +20,7 @@ msg	Movies	Filme
 msg	Recents	Zuletzt verwendet
 # userland/desktop/locale/files.keys:12
 msg	Trash	Papierkorb
-# userland/desktop/locale/files.keys:13, userland/desktop/files/ui.c:912
+# userland/desktop/locale/files.keys:13, userland/desktop/files/ui.c:979
 msg	Computer	Computer
 # userland/desktop/locale/files.keys:15
 msg	Favorites	Favoriten
@@ -26,63 +28,483 @@ msg	Favorites	Favoriten
 msg	Locations	Orte
 # userland/desktop/locale/files.keys:17
 msg	Devices	Geräte
-# userland/desktop/files/dir.c:355
+# userland/desktop/locale/files.keys:18
+msg	Cloud	Cloud
+# userland/desktop/locale/files.keys:19
+msg	Servers	Server
+# userland/desktop/locale/files.keys:19
+msg	Not on this computer yet	Noch nicht auf diesem Computer
+# userland/desktop/locale/files.keys:20
+msg	Syncing	Wird synchronisiert
+# userland/desktop/locale/files.keys:21
+msg	Could not be synced	Konnte nicht synchronisiert werden
+# userland/desktop/locale/files.keys:22, userland/desktop/files/ui-preview.c:445
+msg	This file is not on this computer yet. Opening it will download it from the cloud.	Diese Datei befindet sich noch nicht auf diesem Computer. Beim Öffnen wird sie aus der Cloud heruntergeladen.
+# userland/desktop/locale/files.keys:23, userland/desktop/files/ui-context.c:338, userland/desktop/files/ui-preview.c:446
+msg	Download Now	Jetzt herunterladen
+# userland/desktop/locale/files.keys:24, userland/desktop/files/cloud.c:570, userland/desktop/files/cloud.c:596
+msg	Could not download this file.	Diese Datei konnte nicht heruntergeladen werden.
+# userland/desktop/locale/files.keys:25
+msg	Cloud documents cannot be moved. Open them from the cloud website.	Cloud-Dokumente können nicht verschoben werden. Öffnen Sie sie auf der Cloud-Website.
+# userland/desktop/files/cloud.c:348, userland/desktop/files/cloud.c:628, userland/desktop/files/cloud.c:653
+msg	You are offline.	Sie sind offline.
+# userland/desktop/files/cloud.c:1403, userland/desktop/files/cloud.c:1450
+msg	Not enough free space on this computer.	Nicht genügend freier Speicherplatz auf diesem Computer.
+# userland/desktop/files/cloud.c:1438
+msg	Could not free up space.	Speicherplatz konnte nicht freigegeben werden.
+# userland/desktop/files/cloud.c:1446
+msg	This file is in use and cannot be freed.	Diese Datei wird verwendet und kann nicht freigegeben werden.
+# userland/desktop/files/cloud.c:1498, userland/desktop/files/cloud.c:1562
+msg	Please delete this item from the cloud website.	Bitte löschen Sie dieses Objekt auf der Cloud-Website.
+# userland/desktop/files/cloud.c:1548
+msg	Moved to {1} Trash	In den {1}-Papierkorb verschoben
+# userland/desktop/files/cloud.c:1550
+msg	Moved to the Trash	In den Papierkorb verschoben
+# userland/desktop/files/dir.c:357
 plural	{1} item	{1} items	{1} Objekt	{1} Objekte
-# userland/desktop/files/dnd.c:163
+# userland/desktop/files/dnd.c:171
 msg	Image	Bild
-# userland/desktop/files/dnd.c:166
+# userland/desktop/files/dnd.c:174
 msg	Text Clipping	Textausschnitt
-# userland/desktop/files/titlebar.c:275
+# userland/desktop/files/titlebar.c:313
 msg	Go to folder	Gehe zu Ordner
-# userland/desktop/files/titlebar.c:279
+# userland/desktop/files/titlebar.c:317
 msg	Search	Suchen
+# userland/desktop/files/ui-context.c:340
+msg	Free Up Space on This Computer	Speicherplatz auf diesem Computer freigeben
+# userland/desktop/files/ui-context.c:342
+msg	Sync Details...	Synchronisierungsdetails…
+# userland/desktop/files/ui-context.c:495
+msg	Connect	Verbinden
+# userland/desktop/files/ui-context.c:497
+msg	Disconnect	Trennen
+# userland/desktop/files/ui-context.c:500
+msg	Server Settings...	Servereinstellungen …
+# userland/desktop/files/servers.c:767
+msg	Files on this server are open. Close them first.	Dateien auf diesem Server sind geöffnet. Schließe sie zuerst.
+# userland/desktop/files/servers.c:873
+msg	It could not be done: {1}	Das war nicht möglich: {1}
 # userland/desktop/files/ui-grid.c:102
 msg	This folder can't be opened.	Dieser Ordner kann nicht geöffnet werden.
+# userland/desktop/files/ui-grid.c:126
+msg	The server doesn't answer.	Der Server antwortet nicht.
 # userland/desktop/files/ui-grid.c:111
 msg	Recent items are not kept	Zuletzt verwendete Objekte werden nicht gespeichert
 # userland/desktop/files/ui-grid.c:111
 msg	Turn on Keep recent items in Settings > Storage.	Aktivieren Sie Zuletzt verwendete Objekte behalten in Einstellungen > Speicher.
 # userland/desktop/files/ui-grid.c:117
 msg	Nothing here	Hier ist nichts
-# userland/desktop/files/ui-home.c:219
-msg	Good morning	Guten Morgen
+# userland/desktop/files/ui-grid.c:423, userland/desktop/files/ui-list.c:589, userland/desktop/files/ui-preview.c:699
+msg	Open in cloud	In der Cloud öffnen
 # userland/desktop/files/ui-home.c:220
+msg	Good morning	Guten Morgen
+# userland/desktop/files/ui-home.c:221
 msg	Good morning, {1}	Guten Morgen, {1}
-# userland/desktop/files/ui-home.c:222
-msg	Good afternoon	Guten Tag
 # userland/desktop/files/ui-home.c:223
+msg	Good afternoon	Guten Tag
+# userland/desktop/files/ui-home.c:224
 msg	Good afternoon, {1}	Guten Tag, {1}
-# userland/desktop/files/ui-home.c:225
-msg	Good evening	Guten Abend
 # userland/desktop/files/ui-home.c:226
+msg	Good evening	Guten Abend
+# userland/desktop/files/ui-home.c:227
 msg	Good evening, {1}	Guten Abend, {1}
-# userland/desktop/files/ui-home.c:262
+# userland/desktop/files/ui-home.c:263
 plural	{1} file opened today	{1} files opened today	{1} Datei heute geöffnet	{1} Dateien heute geöffnet
-# userland/desktop/files/ui-home.c:270
+# userland/desktop/files/ui-home.c:271
 msg	{1} free	{1} frei
-# userland/desktop/files/ui-home.c:360
+# userland/desktop/files/ui-home.c:361
 msg	Folders	Ordner
-# userland/desktop/files/ui-home.c:364
+# userland/desktop/files/ui-home.c:365
 msg	Recent Files	Letzte Dateien
-# userland/desktop/files/ui-home.c:369
+# userland/desktop/files/ui-home.c:370
 msg	Recent Folders	Letzte Ordner
-# userland/desktop/files/ui-home.c:735
+# userland/desktop/files/ui-home.c:736
 msg	Show all →	Alle anzeigen →
-# userland/desktop/files/ui-home.c:888
+# userland/desktop/files/ui-home.c:889
 msg	Files you open appear here.	Geöffnete Dateien erscheinen hier.
-# userland/desktop/files/ui-list.c:613
+# userland/desktop/files/ui-list.c:622
 msg	Name	Name
-# userland/desktop/files/ui-list.c:615
+# userland/desktop/files/ui-list.c:624
 msg	Kind	Art
-# userland/desktop/files/ui-list.c:617
+# userland/desktop/files/ui-list.c:626
 msg	Size	Größe
-# userland/desktop/files/ui-list.c:619
+# userland/desktop/files/ui-list.c:628
 msg	Date Modified	Änderungsdatum
-# userland/desktop/files/ui-list.c:621
+# userland/desktop/files/ui-list.c:630
 msg	Date Changed	Geändert am
-# userland/desktop/files/ui-list.c:623
+# userland/desktop/files/ui-list.c:632
 msg	Owner	Eigentümer
-# userland/desktop/files/ui-list.c:625
+# userland/desktop/files/ui-list.c:634
 msg	Location	Ort
-# userland/desktop/files/ui-list.c:627
+# userland/desktop/files/ui-list.c:636
 msg	Date Deleted	Löschdatum
+# userland/desktop/files/ui-overlay.c:290
+msg	"{1}" can't be moved to the Trash	„{1}“ kann nicht in den Papierkorb verschoben werden
+# userland/desktop/files/ui-overlay.c:291
+msg	The disk it is on has no Trash. Replacing it deletes it now.	Das Volume hat keinen Papierkorb. Durch das Ersetzen wird es sofort gelöscht.
+# userland/desktop/files/ui-overlay.c:292
+msg	This can't be undone.	Dies kann nicht rückgängig gemacht werden.
+# userland/desktop/files/ui-overlay.c:337
+msg	Delete and Replace	Löschen und ersetzen
+# userland/desktop/files/ui-overlay.c:343
+msg	Keep Both	Beide behalten
+# userland/desktop/files/ui-overlay.c:345
+msg	Skip	Überspringen
+# userland/desktop/files/ui-overlay.c:424
+msg	Fetching from the cloud...	Aus der Cloud laden…
+msg	There is no app to open "{1}".	Es gibt keine App zum Öffnen von „{1}“.
+# userland/desktop/files/ui-list.c, the times of the lists
+msg	Today {1}	Heute {1}
+msg	Yesterday {1}	Gestern {1}
+ctx	date and time	{1} {2} {3}	{2}. {1} {3}
+ctx	date	{1} {2}, {3}	{2}. {1} {3}
+# userland/desktop/locale/files.keys, the months of the lists' times
+ctx	month	Jan	Jan
+ctx	month	Feb	Feb
+ctx	month	Mar	Mär
+ctx	month	Apr	Apr
+ctx	month	May	Mai
+ctx	month	Jun	Jun
+ctx	month	Jul	Jul
+ctx	month	Aug	Aug
+ctx	month	Sep	Sep
+ctx	month	Oct	Okt
+ctx	month	Nov	Nov
+ctx	month	Dec	Dez
+# userland/desktop/files/extract.c, ui-context.c and ui-menu.c, extracting archives
+msg	Extract	Entpacken
+msg	Put it back first to extract it.	Legen Sie es zum Entpacken zuerst zurück.
+msg	Too many archives are waiting to be extracted.	Zu viele Archive warten auf das Entpacken.
+msg	Out of memory	Nicht genügend Arbeitsspeicher
+msg	Extracting "{1}"...	„{1}“ wird entpackt …
+msg	Couldn't extract "{1}": {2}	„{1}“ konnte nicht entpackt werden: {2}
+msg	Stopped.	Abgebrochen.
+msg	Stopped. What was extracted is in "{1}".	Abgebrochen. Das Entpackte liegt in „{1}“.
+msg	Couldn't extract "{1}".	„{1}“ konnte nicht entpackt werden.
+msg	Some items in "{1}" couldn't be extracted.	Einige Objekte in „{1}“ konnten nicht entpackt werden.
+msg	What was extracted is in "{1}".	Das Entpackte liegt in „{1}“.
+msg	Extracted "{1}"	„{1}“ entpackt
+msg	This system can't open ZIP archives.	Dieses System kann keine ZIP-Archive öffnen.
+msg	This system can't open tar archives.	Dieses System kann keine tar-Archive öffnen.
+# The status pill's messages (fm_ui_message, actions_error), drawn with kl_tr.
+msg	Nothing to paste	Nichts zum Einfügen
+msg	The trash is empty	Der Papierkorb ist leer
+msg	Already in the Trash	Bereits im Papierkorb
+msg	Path is too long	Der Pfad ist zu lang
+msg	That name can't be used	Dieser Name ist nicht erlaubt
+msg	Name is too long	Der Name ist zu lang
+msg	Nothing to undo or redo	Nichts zu widerrufen oder zu wiederholen
+msg	Can't do that: the items were moved or deleted, or their places are taken	Nicht möglich: Objekte wurden bewegt, gelöscht, oder ihr Platz ist belegt
+msg	Too many operations at once; wait for one to finish	Zu viele Vorgänge gleichzeitig; bitte warten, bis einer fertig ist
+msg	Answer the question first	Bitte zuerst die Frage beantworten
+msg	These items are already being moved	Diese Objekte werden bereits bewegt
+msg	It is already in the sidebar	Bereits in der Seitenleiste
+msg	The recent list could not be cleared	Die Liste „Zuletzt benutzt“ konnte nicht gelöscht werden
+msg	Recents cleared	„Zuletzt benutzt“ wurde gelöscht
+msg	A new window can't be opened.	Es kann kein neues Fenster geöffnet werden.
+msg	Devices are not available on this desktop.	Geräte sind auf diesem Schreibtisch nicht verfügbar.
+msg	Another device is being mounted or ejected.	Ein anderes Gerät wird gerade aktiviert oder ausgeworfen.
+msg	The device could not be asked for.	Das Gerät konnte nicht angefordert werden.
+msg	Only the user of this session can mount the device.	Nur der Benutzer dieser Sitzung kann das Gerät aktivieren.
+msg	The device could not be mounted.	Das Gerät konnte nicht aktiviert werden.
+msg	The device can be taken out safely.	Das Gerät kann sicher entfernt werden.
+msg	Some data could not be written to the device. Check the files on it, then eject it again.	Einige Daten konnten nicht geschrieben werden. Prüfen Sie die Dateien und werfen Sie das Gerät erneut aus.
+msg	The device could not be ejected.	Das Gerät konnte nicht ausgeworfen werden.
+msg	The items could not be moved	Die Objekte konnten nicht bewegt werden
+msg	Couldn't clean up the desktop	Schreibtisch konnte nicht aufgeräumt werden
+msg	Couldn't change the sidebar	Seitenleiste konnte nicht geändert werden
+msg	Select an item to get its information.	Wählen Sie ein Objekt, um Informationen zu sehen.
+msg	The checksum can't be computed.	Die Prüfsumme kann nicht berechnet werden.
+msg	Couldn't change the default app.	Standard-App konnte nicht geändert werden.
+msg	A window holds at most 8 tabs.	Ein Fenster kann höchstens 8 Tabs enthalten.
+msg	There is not enough memory for a new tab.	Nicht genug Speicher für einen neuen Tab.
+msg	Couldn't use the clipboard	Zwischenablage konnte nicht verwendet werden
+msg	There is no trash	Kein Papierkorb vorhanden
+msg	Couldn't make a folder	Ordner konnte nicht erstellt werden
+msg	Couldn't rename	Umbenennen fehlgeschlagen
+msg	Couldn't redo	Wiederholen fehlgeschlagen
+msg	Couldn't undo	Widerrufen fehlgeschlagen
+msg	Couldn't merge	Vereinen fehlgeschlagen
+# What a task could not do, before the item's name (actions.c actions_failed_words).
+msg	Couldn't copy	Kopieren fehlgeschlagen:
+msg	Couldn't move	Bewegen fehlgeschlagen:
+msg	Couldn't trash	In den Papierkorb legen fehlgeschlagen:
+msg	Couldn't restore	Zurücklegen fehlgeschlagen:
+msg	Couldn't delete	Löschen fehlgeschlagen:
+msg	Couldn't duplicate	Duplizieren fehlgeschlagen:
+msg	Couldn't link	Verknüpfen fehlgeschlagen:
+msg	Couldn't task	Vorgang fehlgeschlagen:
+# The buttons of the questions (ui-overlay.c overlay_button) and the running operations' verbs.
+msg	Cancel	Abbrechen
+msg	Merge	Vereinen
+msg	Replace	Ersetzen
+msg	Mount	Aktivieren
+msg	Copying	Kopieren
+msg	Moving	Bewegen
+msg	Moving to the Trash	In den Papierkorb legen
+msg	Putting back	Zurücklegen
+msg	Deleting	Löschen
+msg	Duplicating	Duplizieren
+msg	Linking	Verknüpfen
+# The messages and the questions of actions.c, main.c, ui-drag.c, ui-info.c, ui-input.c, ui-menu.c and ui-overlay.c
+msg	Copied {1}	{1} kopiert
+msg	Cut {1}	{1} ausgeschnitten
+msg	An item named "{1}" already exists	Ein Objekt mit dem Namen „{1}“ existiert bereits
+msg	No folder at {1}	Kein Ordner unter {1}
+msg	The replaced item is in the Trash.	Das ersetzte Objekt ist im Papierkorb.
+msg	{1} replaced items are in the Trash.	{1} ersetzte Objekte sind im Papierkorb.
+msg	it changed while being copied	es wurde beim Kopieren geändert
+msg	it is on another disk	es liegt auf einem anderen Laufwerk
+msg	"{1}" is on another disk and is still in its old place.	„{1}“ liegt auf einem anderen Laufwerk und ist noch am alten Ort.
+msg	"{1}" is on another disk and was not deleted.	„{1}“ liegt auf einem anderen Laufwerk und wurde nicht gelöscht.
+msg	"{1}" and {2} more are on other disks and are still in their old places.	„{1}“ und {2} weitere liegen auf anderen Laufwerken und sind noch am alten Ort.
+msg	"{1}" and {2} more are on other disks and were not deleted.	„{1}“ und {2} weitere liegen auf anderen Laufwerken und wurden nicht gelöscht.
+msg	. What was not moved is still in its old place	. Nicht Bewegtes ist noch am alten Ort
+msg	Couldn't finish: {1} problems, first {2}	Nicht abgeschlossen: {1} Probleme, zuerst {2}
+msg	Added {1} to the sidebar	{1} zur Seitenleiste hinzugefügt
+msg	Couldn't open "{1}".	„{1}“ konnte nicht geöffnet werden.
+msg	Opening "{1}" with {2}	„{1}“ wird mit {2} geöffnet
+msg	{1} does not exist	{1} existiert nicht
+msg	{1} files now open with {2}	{1}: wird jetzt mit {2} geöffnet
+msg	{1} files open with the system's default again	{1}: wird wieder mit der Standard-App geöffnet
+msg	The device is in use by {1}.	Das Gerät wird von {1} verwendet.
+msg	The device is in use.	Das Gerät wird verwendet.
+msg	Clear Recents?	„Zuletzt benutzt“ löschen?
+msg	The {1} leave the recent list; the files stay.	{1} werden aus der Liste entfernt; die Dateien bleiben.
+msg	Empty the Trash?	Papierkorb entleeren?
+msg	The {1} in the Trash will be deleted for good.	{1} im Papierkorb werden endgültig gelöscht.
+msg	Delete "{1}" for good?	„{1}“ endgültig löschen?
+msg	Delete {1} for good?	{1} endgültig löschen?
+msg	It will not go to the Trash and can't be brought back.	Es landet nicht im Papierkorb und ist verloren.
+msg	They will not go to the Trash and can't be brought back.	Sie landen nicht im Papierkorb und sind verloren.
+msg	Delete	Löschen
+msg	Empty	Entleeren
+msg	Clear	Löschen
+msg	Two items named "{1}"	Zwei Objekte mit dem Namen „{1}“
+msg	Another item goes into "{1}" under this name.	Ein weiteres Objekt kommt unter diesem Namen in „{1}“.
+msg	Keep both, or skip this one?	Beide behalten oder dieses überspringen?
+msg	A folder named "{1}" already exists	Ein Ordner mit dem Namen „{1}“ existiert bereits
+msg	There is already a folder with this name in "{1}".	In „{1}“ gibt es bereits einen Ordner mit diesem Namen.
+msg	Merge the folders, or replace it with the new one?	Ordner vereinen oder durch den neuen ersetzen?
+msg	"{1}" already exists	„{1}“ existiert bereits
+msg	An item with this name is already in "{1}".	In „{1}“ gibt es bereits ein Objekt mit diesem Namen.
+msg	Replace it with the new one, or keep both?	Durch das neue ersetzen oder beide behalten?
+msg	Apply to all {1} conflicts	Auf alle {1} Konflikte anwenden
+msg	{1} {2} of {3}	{1}: {2} von {3}
+msg	Mount "{1}"?	„{1}“ aktivieren?
+msg	Programs on it can't be run.	Programme darauf können nicht ausgeführt werden.
+# The menus (menu.c menu_items and the columns) and the context menus (ui-context.c), given to the compositor with kl_tr.
+msg	File	Ablage
+msg	New Window	Neues Fenster
+msg	New Tab	Neuer Tab
+msg	New Folder	Neuer Ordner
+msg	Open	Öffnen
+msg	Open With	Öffnen mit
+msg	Always Open With	Immer öffnen mit
+msg	Get Info	Informationen
+msg	Move to Trash	In den Papierkorb legen
+msg	Close Tab	Tab schließen
+msg	Close Window	Fenster schließen
+msg	Edit	Bearbeiten
+msg	Undo	Widerrufen
+msg	Redo	Wiederholen
+msg	Cut	Ausschneiden
+msg	Copy	Kopieren
+msg	Paste	Einfügen
+msg	Duplicate	Duplizieren
+msg	Select All	Alles auswählen
+msg	Rename	Umbenennen
+msg	View	Darstellung
+msg	Icons	Symbole
+msg	List	Liste
+msg	Columns	Spalten
+msg	Gallery	Galerie
+msg	Sort By	Sortieren nach
+msg	List Columns	Listenspalten
+msg	Show Sidebar	Seitenleiste einblenden
+msg	Show Preview	Vorschau einblenden
+msg	Show Hidden Files	Versteckte Dateien einblenden
+msg	Go	Gehe zu
+msg	Back	Zurück
+msg	Forward	Vorwärts
+msg	Enclosing Folder	Übergeordneter Ordner
+msg	Network	Netzwerk
+msg	Go to Location...	Gehe zu Ort …
+msg	Find	Suchen
+msg	Window	Fenster
+msg	Minimize	Im Dock ablegen
+msg	Zoom	Zoomen
+msg	Previous Tab	Vorheriger Tab
+msg	Next Tab	Nächster Tab
+msg	Help	Hilfe
+msg	File Manager Help	Hilfe zu Dateien
+msg	Keyboard Shortcuts	Tastaturkurzbefehle
+msg	About Files	Über Dateien
+msg	Changed	Attr. geändert
+msg	Use System Default	Systemstandard verwenden
+msg	as Icons	Als Symbole
+msg	as List	Als Liste
+msg	Change Wallpaper…	Hintergrundbild ändern …
+msg	Clean Up	Aufräumen
+msg	Copy Here	Hierher kopieren
+msg	Move Here	Hierher bewegen
+msg	Link Here	Hier verknüpfen
+msg	Delete Immediately	Sofort löschen
+msg	Empty Trash	Papierkorb entleeren
+msg	Move To	Bewegen nach
+msg	Open in New Tab	In neuem Tab öffnen
+msg	Open in New Window	In neuem Fenster öffnen
+msg	Put Back	Zurücklegen
+msg	Remove from Sidebar	Aus der Seitenleiste entfernen
+msg	Set as Wallpaper	Als Hintergrundbild verwenden
+msg	Show Desktop in Files	Schreibtisch in Dateien zeigen
+msg	Show in Files	In Dateien zeigen
+# The information card's and the preview's rows (ui-info.c info_add, ui-preview.c preview_row), drawn with kl_tr(label).
+msg	Where	Ort
+msg	MIME type	MIME-Typ
+msg	Can't read	Nicht lesbar
+msg	Contains	Enthält
+msg	Created	Erstellt
+msg	Modified	Geändert
+msg	Accessed	Letzter Zugriff
+msg	Group	Gruppe
+msg	Permissions	Rechte
+msg	Links	Links
+msg	Link to	Link zu
+msg	Attributes	Attribute
+# The information card, the preview, the dashboard and the sizes
+msg	None	Keine
+msg	Some folders could not be read	Einige Ordner waren nicht lesbar
+msg	Cloud folders not included	Ohne Cloud-Ordner
+msg	Can't calculate the size	Größe nicht berechenbar
+msg	Calculating... {1}	Berechnung … {1}
+msg	Information	Informationen
+msg	Compute	Berechnen
+msg	Computing...	Berechnung …
+msg	Can't compute: {1}	Nicht berechenbar: {1}
+msg	Select an item to preview it.	Wählen Sie ein Objekt für die Vorschau.
+msg	{1} in all	{1} insgesamt
+msg	Modified {1}	Geändert {1}
+msg	Double-click to mount	Doppelklicken zum Aktivieren
+msg	{1} items selected	{1} Objekte ausgewählt
+msg	Zero bytes	0 Byte
+msg	1 byte	1 Byte
+msg	{1} bytes	{1} Byte
+# The kinds of files (mime.c), drawn with kl_tr(mime->kind).
+msg	Folder	Ordner
+msg	Document	Dokument
+msg	Program	Programm
+msg	Plain Text	Reiner Text
+msg	Script	Skript
+msg	Log	Protokoll
+msg	Assembly Source	Assembler-Quelltext
+msg	Shell Script	Shell-Skript
+msg	GLSL Shader	GLSL-Shader
+msg	Vertex Shader	Vertex-Shader
+msg	Fragment Shader	Fragment-Shader
+msg	Design	Entwurf
+msg	Disk Image	Disk-Image
+msg	Text Document	Textdokument
+msg	Spreadsheet	Tabelle
+msg	Presentation	Präsentation
+msg	Web link	Weblink
+msg	PNG Image	PNG-Bild
+msg	JPEG Image	JPEG-Bild
+msg	GIF Image	GIF-Bild
+msg	PPM Image	PPM-Bild
+msg	BMP Image	BMP-Bild
+msg	WebP Image	WebP-Bild
+msg	SVG Image	SVG-Bild
+msg	PGM Image	PGM-Bild
+msg	MP3 Audio	MP3-Audio
+msg	WAVE Audio	WAVE-Audio
+msg	FLAC Audio	FLAC-Audio
+msg	Ogg Audio	Ogg-Audio
+msg	AAC Audio	AAC-Audio
+msg	MPEG-4 Movie	MPEG-4-Film
+msg	Matroska Movie	Matroska-Film
+msg	QuickTime Movie	QuickTime-Film
+msg	WebM Movie	WebM-Film
+msg	AVI Movie	AVI-Film
+msg	MPEG-TS Movie	MPEG-TS-Film
+msg	Ogg Movie	Ogg-Film
+msg	ZIP Archive	ZIP-Archiv
+msg	Gzip Archive	Gzip-Archiv
+msg	XZ Archive	XZ-Archiv
+msg	Tar Archive	Tar-Archiv
+msg	Bzip2 Archive	Bzip2-Archiv
+msg	Zstandard Archive	Zstandard-Archiv
+msg	PDF Document	PDF-Dokument
+msg	CSV Document	CSV-Dokument
+msg	HTML Document	HTML-Dokument
+msg	Word Document	Word-Dokument
+msg	C Source	C-Quelltext
+msg	C++ Source	C++-Quelltext
+msg	Rust Source	Rust-Quelltext
+msg	Go Source	Go-Quelltext
+msg	Java Source	Java-Quelltext
+msg	C Header	C-Header
+msg	C++ Header	C++-Header
+msg	Python Script	Python-Skript
+msg	NoctLang Script	NoctLang-Skript
+msg	TrueType Font	TrueType-Schrift
+msg	OpenType Font	OpenType-Schrift
+msg	7-Zip Archive	7-Zip-Archiv
+msg	3D Model	3D-Modell
+# userland/desktop/files/ui-info.c info_total_size
+plural	{2}, {1} file	{2}, {1} files	{2}, {1} Datei	{2}, {1} Dateien
+# the help, the desktop's apps in Open With, the headings and the reasons of failures
+msg	Files shows the folders of this computer and what they hold.	Dateien zeigt die Ordner dieses Computers und ihren Inhalt.
+msg	Today is a dashboard: your folders, and the files you opened last; Home is your home folder.	Heute ist eine Übersicht: Ihre Ordner und die zuletzt geöffneten Dateien; Persönlicher Ordner ist Ihr eigener Ordner.
+msg	The sidebar leads to your favorite folders and the trash.	Die Seitenleiste führt zu Ihren Favoriten und zum Papierkorb.
+msg	Double-click a folder to open it, a file to open it with its application.	Doppelklicken öffnet einen Ordner oder eine Datei mit ihrer Anwendung.
+msg	Space shows a file large (Quick Look); Get Info shows everything about it, its owner and permissions, its attributes and its checksum.	Die Leertaste zeigt eine Datei groß (Übersicht); „Informationen“ zeigt alles über sie: Eigentümer und Rechte, Attribute und Prüfsumme.
+msg	Deleted items go to the Trash, from which they can be put back.	Gelöschte Objekte kommen in den Papierkorb und können von dort zurückgelegt werden.
+msg	Almost everything can be undone with Undo in the Edit menu.	Fast alles lässt sich mit „Widerrufen“ im Menü „Bearbeiten“ rückgängig machen.
+msg	Type in the search field to find items by name, kind (kind:image) or extension (.png).	Geben Sie im Suchfeld Text ein, um Objekte nach Name, Art (kind:image) oder Endung (.png) zu finden.
+msg	New window	Neues Fenster
+msg	New tab, close tab	Neuer Tab, Tab schließen
+msg	Next tab, previous tab	Nächster Tab, vorheriger Tab
+msg	New folder	Neuer Ordner
+msg	Go to a location	Gehe zu einem Ort
+msg	Copy, cut, paste	Kopieren, Ausschneiden, Einfügen
+msg	Undo, redo	Widerrufen, Wiederholen
+msg	Move to the Trash, delete for good	In den Papierkorb legen, endgültig löschen
+msg	Quick Look	Übersicht
+msg	Enclosing folder	Übergeordneter Ordner
+msg	Icons, list	Symbole, Liste
+msg	Show hidden files	Versteckte Dateien zeigen
+msg	Show the preview	Vorschau zeigen
+msg	The file manager of {1}.	Der Dateimanager von {1}.
+msg	Zlib license	Zlib-Lizenz
+msg	Run in Terminal	Im Terminal ausführen
+msg	PDF Viewer	PDF-Betrachter
+msg	Image Viewer	Bildbetrachter
+msg	Video Player	Videoplayer
+msg	Browser	Browser
+msg	Text Editor	Texteditor
+msg	Terminal (less)	Terminal (less)
+msg	Terminal (ed)	Terminal (ed)
+msg	Preview	Vorschau
+msg	Operations	Vorgänge
+msg	Clear Recents	Verlauf löschen
+msg	This Folder	Dieser Ordner
+msg	Projects	Projekte
+msg	{1}, searching…	{1}, Suche läuft…
+# userland/desktop/files/ui-grid.c:352
+msg	{1}, loading…	{1}, wird geladen …
+# userland/desktop/files/ui-grid.c:111
+msg	Loading…	Wird geladen …
+# userland/desktop/files/ui-grid.c:111
+msg	Still waiting for an answer.	Die Antwort steht noch aus.
+msg	{1} ({2} bytes)	{1} ({2} Byte)
+msg	No such file or directory	Datei oder Verzeichnis nicht gefunden
+msg	Permission denied	Keine Berechtigung
+msg	No space left on device	Kein Speicherplatz mehr auf dem Gerät
+msg	Read-only file system	Dateisystem ist schreibgeschützt
+msg	Device or resource busy	Gerät oder Ressource wird verwendet
+msg	Input/output error	Ein-/Ausgabefehler
+msg	File exists	Datei existiert bereits
+msg	Is a directory	Ist ein Verzeichnis
+msg	Operation not permitted	Vorgang nicht erlaubt
+msg	Cannot allocate memory	Speicher kann nicht zugewiesen werden

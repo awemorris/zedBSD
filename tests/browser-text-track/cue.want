@@ -1,0 +1,103 @@
+TT globals = TextTrack:function TextTrackList:function TextTrackCue:function TextTrackCueList:function VTTCue:function VTTRegion:undefined TrackEvent:function HTMLTrackElement:function
+TT new TextTrack = THROW TypeError: Failed to construct 'TextTrack': Illegal constructor
+TT new TextTrackList = THROW TypeError: Failed to construct 'TextTrackList': Illegal constructor
+TT new TextTrackCue = THROW TypeError: Failed to construct 'TextTrackCue': Illegal constructor
+TT new TextTrackCueList = THROW TypeError: Failed to construct 'TextTrackCueList': Illegal constructor
+TT members = TextTrack{activeCues,addCue,constructor,cues,id,kind,label,language,mode,oncuechange,removeCue} TextTrackList{constructor,getTrackById,length,onaddtrack,onchange,onremovetrack} TextTrackCue{constructor,endTime,id,onenter,onexit,pauseOnExit,startTime,track} TextTrackCueList{constructor,getCueById,length} VTTCue{align,constructor,getCueAsHTML,line,position,size,snapToLines,text,vertical} TrackEvent{constructor,track}
+TT parents = EventTarget,EventTarget,EventTarget,Function,TextTrackCue
+TT lengths = 3,1,1,1,1,1,1
+TT VTTCue() = THROW TypeError: Failed to construct 'VTTCue': 3 arguments required, but only 0 present.
+TT VTTCue(1,2) = THROW TypeError: Failed to construct 'VTTCue': 3 arguments required, but only 2 present.
+TT VTTCue call = THROW TypeError: Failed to construct 'VTTCue': Please use the 'new' operator, this DOM object constructor cannot be called as a function.
+TT VTTCue(NaN) = THROW TypeError: Failed to construct 'VTTCue': The provided double value is non-finite.
+TT VTTCue(end NaN) = THROW TypeError: Failed to construct 'VTTCue': The endTime is not a number.
+TT VTTCue(inf) = Infinity
+TT VTTCue(start inf) = THROW TypeError: Failed to construct 'VTTCue': The provided double value is non-finite.
+TT VTTCue(-1) = -1
+TT defaults = |1|2.5|false||true|auto|auto|100|center|"a <b>b</b>"|null|undefined|undefined|undefined|null|null|[object VTTCue]
+TT text null = null
+TT html = [object DocumentFragment] a <b>b</b> &amp; <i class="x">i</i> <span title="Bob">v</span> <span class="k l">c</span> t <u>u</u>
+TT id = null
+TT startTime= = 3
+TT startTime=x = THROW TypeError: Failed to set the 'startTime' property on 'TextTrackCue': The provided double value is non-finite.
+TT endTime=NaN = THROW TypeError: Failed to set the 'endTime' property on 'TextTrackCue': The endTime is not a number.
+TT endTime=inf = Infinity
+TT endTime=-inf = THROW TypeError: Failed to set the 'endTime' property on 'TextTrackCue': The endTime is infinite.
+TT vertical="rl" = rl
+TT vertical="lr" = lr
+TT vertical="x" = lr
+TT vertical="" = 
+TT vertical=null = 
+TT snapToLines=0 = false
+TT snapToLines="a" = true
+TT line=5 = 5
+TT line="7" = THROW TypeError: Failed to set the 'line' property on 'VTTCue': The provided value '7' is not a valid enum value of type AutoKeyword.
+TT line="auto" = auto
+TT line="x" = THROW TypeError: Failed to set the 'line' property on 'VTTCue': The provided value 'x' is not a valid enum value of type AutoKeyword.
+TT line=nullNaN = THROW TypeError: Failed to set the 'line' property on 'VTTCue': The provided double value is non-finite.
+TT line=-3 = -3
+TT line=101 = 101
+TT line=nullInfinity = THROW TypeError: Failed to set the 'line' property on 'VTTCue': The provided double value is non-finite.
+TT position=0 = 0
+TT position=50.5 = 50.5
+TT position="auto" = auto
+TT position=-1 = THROW DOMException/IndexSizeError: Failed to set the 'position' property on 'VTTCue': The value provided (-1) is outside the range [0, 100].
+TT position=101 = THROW DOMException/IndexSizeError: Failed to set the 'position' property on 'VTTCue': The value provided (101) is outside the range [0, 100].
+TT position="x" = THROW TypeError: Failed to set the 'position' property on 'VTTCue': The provided value 'x' is not a valid enum value of type AutoKeyword.
+TT size=0 = 0
+TT size=33.3 = 33.3
+TT size=-1 = THROW DOMException/IndexSizeError: Failed to set the 'size' property on 'VTTCue': The value provided (-1) is outside the range [0, 100].
+TT size=101 = THROW DOMException/IndexSizeError: Failed to set the 'size' property on 'VTTCue': The value provided (101) is outside the range [0, 100].
+TT size="x" = THROW TypeError: Failed to set the 'size' property on 'VTTCue': The provided double value is non-finite.
+TT size="auto" = THROW TypeError: Failed to set the 'size' property on 'VTTCue': The provided double value is non-finite.
+TT align="start" = start
+TT align="center" = center
+TT align="end" = end
+TT align="left" = left
+TT align="right" = right
+TT align="middle" = right
+TT align="" = right
+TT lineAlign="end" = end
+TT pauseOnExit=1 = true
+TT pauseOnExit=0 = false
+TT list empty = 0 undefined true [object TextTrackList]
+TT add() = THROW TypeError: Failed to execute 'addTextTrack' on 'HTMLMediaElement': 1 argument required, but only 0 present.
+TT add(x) = THROW TypeError: Failed to execute 'addTextTrack' on 'HTMLMediaElement': The provided value 'x' is not a valid enum value of type TextTrackKind.
+TT add null = THROW TypeError: Failed to execute 'addTextTrack' on 'HTMLMediaElement': The provided value 'null' is not a valid enum value of type TextTrackKind.
+TT track = [object TextTrack]|subtitles|L|en|""|hidden|[object TextTrackCueList]|[object TextTrackCueList]|0|0||
+TT track 2 = captions|||metadata||null
+TT list = 3 true undefined 0,1,2 truefalse
+TT list iterate = 3 [object TextTrack] null
+TT list set = true
+TT add cue = undefined true 1 true
+TT add cue again = 1
+TT add cue null = THROW TypeError: Failed to execute 'addCue' on 'TextTrack': parameter 1 is not of type 'TextTrackCue'.
+TT add cue() = THROW TypeError: Failed to execute 'addCue' on 'TextTrack': 1 argument required, but only 0 present.
+TT add cue object = THROW TypeError: Failed to execute 'addCue' on 'TextTrack': parameter 1 is not of type 'TextTrackCue'.
+TT add cue elsewhere = [][null]01true
+TT remove not here = THROW DOMException/NotFoundError: Failed to execute 'removeCue' on 'TextTrack': The specified cue is not listed in the TextTrack's list of cues.
+TT remove = null 0
+TT remove null = THROW TypeError: Failed to execute 'removeCue' on 'TextTrack': parameter 1 is not of type 'TextTrackCue'.
+TT order = [F,B,C,A,D]
+TT order after start = [B,C,A,D,F]
+TT order after end = [B,D,C,A,F]
+TT by id = true null null undefined undefined
+TT cues same = true [object TextTrackCueList] 5 0,1,2,3,4
+TT mode x = hidden
+TT disabled = disabled null null 5
+TT disabled add = [B,G,D,C,A,F] []
+TT new enabled = hidden []
+TT kind readonly = subtitlesL
+TT TrackEvent = a,true,,
+TT TrackEvent bad = THROW TypeError: Failed to construct 'TrackEvent': Failed to read the 'track' property from 'TrackEventInit': The provided value is not of type '(AudioTrack or TextTrack or VideoTrack)'.
+TT elsewhere = 0 chapters
+TT order w = []
+TT event 0 = add TrackEvent L falsefalse
+TT event 1 = change Event [showing,hidden,hidden]
+TT event 2 = add TrackEvent  falsefalse
+TT event 3 = change Event [showing,hidden,hidden]
+TT event 4 = add TrackEvent  falsefalse
+TT event 5 = change Event [showing,hidden,hidden]
+TT event 6 = change Event [showing,hidden,hidden]
+TT event 7 = change Event [showing,hidden,hidden]
+TT end = 

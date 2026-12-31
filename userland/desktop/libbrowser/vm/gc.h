@@ -60,6 +60,7 @@
  */
 typedef vm_value vm_key;
 
+#if !VM_HEAP_NEW
 /*
  * A walk of the collector over slots: a function that visits a structure's
  * slots (vm_root_visit) is given one and hands it on.  heap is the heap
@@ -94,6 +95,7 @@ struct vm_pin_entry {
 	void *address;
 	size_t count;
 };
+#endif
 
 /*
  * A cover: the word of the C code that runs now, from where its stretch
@@ -145,6 +147,7 @@ struct vm_generator;
 struct vm_promise;
 struct vm_promise_job;
 
+#if !VM_HEAP_NEW
 /* The two constants in slots, for a parameter that takes a slot's address. */
 extern const vm_value vm_undefined_slot;
 extern const vm_value vm_null_slot;
@@ -154,6 +157,7 @@ void vm_pin_vector(struct vm_heap *heap, struct vm_pin_vector *pin, vm_value *co
 void vm_pin_wb_vector(struct vm_heap *heap, const struct wb_vector *vector);
 void vm_unpin_local(struct vm_heap *heap, size_t mark, const vm_value *slot);
 void vm_pin_grow(struct vm_heap *heap);
+#endif
 
 /*
  * The end of a round of the program's loop, where no C function that pins a
@@ -163,6 +167,7 @@ void vm_pin_grow(struct vm_heap *heap);
  */
 void vm_pin_round_end(struct vm_heap *heap);
 
+#if !VM_HEAP_NEW
 /* Pins a parameter that was passed by value, which holds its value already; parameter is its address. */
 #define vm_pin_argument(heap, parameter)	vm_pin_local_values((heap), (parameter), 1U)
 
@@ -180,6 +185,7 @@ void vm_root_remove(struct vm_heap *heap, vm_root_visit visit, void *context);
  */
 void vm_no_gc_begin(struct vm_heap *heap);
 void vm_no_gc_end(struct vm_heap *heap);
+#endif
 
 /*
  * The covers of what may give one (agent.c).
@@ -216,13 +222,27 @@ int vm_cover_task_check(const struct vm_agent *agent);
 #define vm_function_call_array_covered(cover, ...)	vm_function_call_array_from((cover), __func__, __VA_ARGS__)
 int vm_generator_resume_covered(struct vm_cover cover, struct vm_realm *realm, vm_value generator, vm_value value, int how, vm_value *result, int *done, int *direct_result, struct vm_realm **result_realm);
 int vm_generator_continue_covered(struct vm_cover cover, struct vm_realm *realm, struct vm_generator *generator, vm_value value, int how);
+int vm_promise_run_job_covered(struct vm_cover cover, struct vm_realm *realm, vm_value job, vm_value argument);
 int vm_run_jobs_covered(struct vm_cover cover, struct vm_realm *realm, vm_job_report report, vm_job_failure failure, void *context);
+void vm_heap_collect_covered(struct vm_heap *heap, struct vm_cover cover);
+
+#if VM_HEAP_NEW
+/*
+ * Tells the heap that a callback has ended, where few of the young cells are in
+ * use.  The caller does so at the end of every callback, whatever that made:
+ * the heap alone decides what there is to collect, and skips the young cells
+ * only when none was made since the last time.  It does nothing where the heap
+ * must not collect, in a stretch of vm_no_gc_begin or while it is lent.
+ */
+void vm_heap_callback_end(struct vm_heap *heap, struct vm_cover cover);
+#endif
 
 /* The three values of a descriptor are one run of slots (vm_pin_descriptor). */
 _Static_assert(offsetof(struct vm_descriptor, getter) == offsetof(struct vm_descriptor, value) + sizeof(vm_value) &&
 	       offsetof(struct vm_descriptor, setter) == offsetof(struct vm_descriptor, getter) + sizeof(vm_value),
 	       "the values of a descriptor follow one another");
 
+#if !VM_HEAP_NEW
 /*
  * Reports the height of the stack of pins, for vm_pin_leave at the end of
  * the function that asks.
@@ -339,6 +359,7 @@ vm_keep(
 	/* The cell as a value. */
 	*root = vm_value_cell(fixed);
 }
+#endif
 
 /* Pins the three values of a descriptor, a local variable, as vm_pin_local_values does: they have been given values already. */
 static __inline void
@@ -432,8 +453,61 @@ vm_segment_leave(
 	agent->calls = call->calls;
 	agent->uncovered = call->uncovered;
 	agent->segment = call->segment;
+
+	/* Deferred dead fixed cells may be freed once no uncovered call remains on the stack. */
+	if (agent->uncovered == 0U && agent->body_heaps != 0U) {
+		uint32_t expected;
+
+		expected = 0U;
+		(void)portable_atomic_compare_exchange(&agent->terminate, &expected, VM_AGENT_LOOK, 0, PORTABLE_RELAXED,
+		    PORTABLE_RELAXED);
+	}
 }
 
+/*
+ * Has the host's piece of work the cover is of stand aside, so that what the
+ * caller runs next begins pieces of its own, which get none inside another.
+ * Reports the thread that began it, for vm_segment_resume, or NULL where the
+ * cover is not that work's and nothing changes.
+ */
+static __inline const void *
+vm_segment_pause(
+	struct vm_agent *agent,
+	struct vm_cover cover)
+{
+	const void *began_on;
+	int holds;
+
+	/* None, or the cover of a native, whose script goes on below. */
+	holds = vm_cover_holds(agent, cover);
+	if (!holds || agent->segment != &agent->task_segment)
+		return NULL;
+
+	/* No stretch of C code runs until the next piece begins. */
+	began_on = agent->began_on;
+	agent->task_segment.number = 0U;
+	agent->segment = NULL;
+	agent->began_on = NULL;
+	return began_on;
+}
+
+/* Goes on with the piece of work that stood aside, if one did: its cover is good again. */
+static __inline void
+vm_segment_resume(
+	struct vm_agent *agent,
+	struct vm_cover cover,
+	const void *began_on)
+{
+	/* The pieces begun meanwhile have ended. */
+	if (began_on == NULL)
+		return;
+	VM_COVER_CHECK(agent->task_segment.number == 0U && agent->calls == 0U);
+	agent->task_segment.number = cover.segment;
+	agent->segment = &agent->task_segment;
+	agent->began_on = began_on;
+}
+
+#if !VM_HEAP_NEW
 /* Visits a slot: its cell, if it holds one, is kept, and the slot has the cell's address after the collection. */
 static __inline void
 vm_visit_value(
@@ -539,6 +613,7 @@ vm_write_range(
 	(void)count;
 	vm_heap_barrier_owner(heap, owner);
 }
+#endif
 
 /*
  * Reports the object in use for one that may be stale (struct vm_object):
@@ -552,7 +627,7 @@ vm_object_now(
 {
 #if VM_GC_TEST_STACK
 	/* The programs of the test of moving see to it that there is an object. */
-	assert(object != NULL);
+	assert(object != NULL && vm_value_is_object(vm_value_cell(object)));
 #endif
 
 	/* A larger object may have been replaced by a larger one in its turn. */
@@ -570,7 +645,7 @@ vm_const_object_now(
 {
 #if VM_GC_TEST_STACK
 	/* The programs of the test of moving see to it that there is an object. */
-	assert(object != NULL);
+	assert(object != NULL && vm_value_is_object(vm_value_cell(object)));
 #endif
 
 	/* A larger object may have been replaced by a larger one in its turn. */
@@ -633,7 +708,7 @@ vm_object_of(
 {
 #if VM_GC_TEST_STACK
 	/* The programs of the test of moving see to it that there is an object. */
-	assert(vm_value_is_cell(value));
+	assert(vm_value_is_object(value));
 #endif
 
 	/* An object begins with its cell, and the value may be that of a stale one. */
@@ -821,7 +896,7 @@ vm_same_object(
 	/* The other is no object, or it is the object that one of them stands for. */
 	if (!vm_value_is_cell(left) || !vm_value_is_cell(right))
 		return 0;
-	return vm_object_of(left) == vm_object_of(right);
+	return vm_value_newest(left) == vm_value_newest(right);
 }
 
 /* The same of two objects C code holds by their addresses, each of which may be NULL, unlike what vm_object_now is given. */

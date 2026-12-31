@@ -21,6 +21,8 @@
 #include "css/css.h"
 #include "js/builtin.h"
 #include "net/net.h"
+#include "text/segment.h"
+#include "base/collate.h"
 #include "base/encoding.h"
 #include "base/os-error.h"
 #include "base/os-time.h"
@@ -97,6 +99,7 @@ struct prelude_open_features {
 #include "bind/prelude-source.inc"
 #include "bind/prelude-net.inc"
 #include "bind/prelude-intl.inc"
+#include "bind/intl-zones.inc"
 #include "bind/prelude-surface.inc"
 
 /* The parts of a URL in the order the prelude reads them (enum net_url_part). */
@@ -104,6 +107,9 @@ struct prelude_open_features {
 
 /* The most rectangles one textRects lists. */
 #define PRELUDE_RECTS_MAX	1048576U
+
+/* The most boundaries segmentEnds gives at once. */
+#define PRELUDE_SEGMENTS_MAX	1024U
 
 /* What the editing hook is asked (the prelude's editing.js holds the same numbers). */
 #define PRELUDE_EDITING_TARGET		0
@@ -142,14 +148,21 @@ static int prelude_popup_requested(int named, const int *state);
 static void prelude_open_tokens(const char *rel, const char *features, struct prelude_open_features *asked);
 static int prelude_set_url(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_keep_listeners(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_keep_css(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_keep_animated_value(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_take_listeners(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_has_listeners(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_event_sources(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_navigate_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_navigate_top(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static struct bind_window *prelude_view_target(struct vm_realm *realm, const vm_value *args, unsigned count, int *error);
+static int prelude_plan_form(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_plan_take(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_load_ended(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_drop_refresh(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_refresh_dropped(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_stop_loading(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static void prelude_stop_navigation(struct bind_window *window);
 static int prelude_navigator_local(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_navigator_base(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fully_active(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -158,6 +171,11 @@ static int prelude_color_scheme(struct vm_realm *realm, vm_value this_value, con
 static int prelude_time_zone(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_language(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_intl_data(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_collate(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_collate_setting(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, unsigned maximum, unsigned *setting);
+static int prelude_segment_ends(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_zone_data(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_run_data(struct vm_realm *realm, const struct prelude_piece *pieces, size_t count, vm_value *result);
 static int prelude_frame_element(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_event_trusted(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_event_uninitialize(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -173,6 +191,7 @@ static int prelude_image_wanted(struct vm_realm *realm, vm_value this_value, con
 static int prelude_control_set_custom_error(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_control_user_edited(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_control_step_mismatch(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_control_datetime_partial(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fire_form_data(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_entry_list_busy(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_form_charset(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -187,6 +206,8 @@ static int prelude_form_bytes(struct vm_realm *realm, vm_value this_value, const
 static int prelude_give_navigation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_take_navigation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_form_newlines(struct wb_units *units, struct wb_units *scratch);
+static int prelude_report_as_document(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_custom_parse_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_follower(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_registry(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_brand_platform(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -198,10 +219,14 @@ static int prelude_name_accessor(struct vm_realm *realm, vm_value accessor, cons
 static void prelude_trace_descriptor(struct vm_heap *heap, void *context);
 static int prelude_adopt_children(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_submitter(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_validator(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_validate_submission(struct bind_window *window, struct dom_element *form, int *valid);
 static int prelude_set_refresh_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_wasm_source(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_node_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_paint_candidates(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_paint_unchanged(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_layout_waiting(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_focus(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_focused(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_has_focus(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -211,6 +236,13 @@ static int prelude_position_at(struct vm_realm *realm, vm_value this_value, cons
 static int prelude_text_rects(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_popover(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_custom_state(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static struct dom_element *prelude_internals_element(const vm_value *args, unsigned count);
+static int prelude_custom_forms(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_custom_states(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_internals_flags(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_internals_form(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_internals_shadow(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_internals_labels(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_custom_attributes(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_custom_walk(struct dom_node *root, const struct vm_string *name, struct wb_vector *elements, struct wb_vector *roots);
 static int prelude_custom_tree(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -224,8 +256,12 @@ static int prelude_frame_holds(struct vm_realm *realm, vm_value this_value, cons
 static int prelude_frame_remote(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_frame_window_made(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_attribute_navigator(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_take_text_directive(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_text_directive(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_same_origin_navigator(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_frame_attribute_navigate(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_joint_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_page_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_joint_record(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_joint_traverse(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_joint_length(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -236,6 +272,8 @@ static int prelude_history_around(struct vm_realm *realm, vm_value this_value, c
 static int prelude_history_note(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_history_go(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_joint_go(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_joint_traverse_to(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_frame_inside(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_window_post(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_storage_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_storage_post(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -245,7 +283,12 @@ static int prelude_window_out_of_reach(struct vm_realm *realm, vm_value this_val
 static int prelude_window_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_window_wrapper(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_is_opaque(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_hides_url(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_secure_context(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_frame_removed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_caller_url(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_leaving_document(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_ask_unload(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_origin(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_owns_url(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_sandbox_flags(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -263,7 +306,23 @@ static int prelude_navigation_judge(struct vm_realm *realm, struct bind_window *
 static int prelude_window_navigate(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_navigation_activation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_take_activation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_activated(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_open_picker(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_input_files(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_input_files(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_show_validation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_cross_origin_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_animation_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static struct dom_element *prelude_element_of(vm_value value);
+static int prelude_timeline_measure(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_timeline_scroll(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_timeline_source(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_timelines_enabled(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_timeline_live(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_timeline_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_timeline_count(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_timeline_inset_valid(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_timeline_unit(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_selection_changed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_selection_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_editing_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -278,11 +337,15 @@ static int prelude_frame_time(struct vm_realm *realm, vm_value this_value, const
 static int prelude_animation_catch_up(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_timeline_time(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_transition_seen(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static float window_media_measure(void *context, int measure, int root);
 static int prelude_media_matches(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_media_queries(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_media_query_array(struct vm_realm *realm, const struct wb_units *written, const struct wb_vector *ends, vm_value *result);
 static int prelude_container_queries(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_media_query_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_cookie_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_svg_string_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_cookie_watch(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_viewport_exact(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_viewport_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_fullscreen_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -290,30 +353,57 @@ static int prelude_fullscreen_enabled(struct vm_realm *realm, vm_value this_valu
 static int prelude_ask_fullscreen(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_fullscreen(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fullscreen_note(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int prelude_fullscreen_top(const struct bind_window *window);
-static int prelude_fullscreen_call(struct bind_window *window, int op, int state);
+static int prelude_fullscreen_watch(struct bind_window *window, struct dom_element *element);
+static void prelude_fullscreen_unwatch(struct bind_window *window, const struct dom_element *element);
+static void prelude_fullscreen_removed(void *context, struct dom_node *removed);
+static void prelude_fullscreen_ancestor(struct bind_window *window);
+static struct bind_window *prelude_fullscreen_root(struct bind_window *window);
+static int prelude_fullscreen_frame_ask(struct bind_window *root, struct dom_element *element, int enter);
+static int prelude_fullscreen_element_call(struct bind_window *window, int op, struct dom_element *element, int *empty);
+static int prelude_fullscreen_chain_enter(struct bind_window *root, struct dom_element *asker);
+static int prelude_fullscreen_chain_leave(struct bind_window *root, struct dom_element *leaver);
+static int prelude_fullscreen_chain_walk(struct bind_window *root, struct dom_element *leaver, int op);
+static void prelude_fullscreen_tell_frame(struct bind_window *window, struct dom_element *element, int state);
+static void prelude_fullscreen_tell_tree(struct bind_window *window, int state);
+static int prelude_fullscreen_leave_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_fullscreen_call(struct vm_cover cover, struct bind_window *window, int op, int state);
+static int prelude_set_close_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_dialog_open(const struct bind_window *window);
+static int prelude_set_close_needs(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_activation_stamp(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_is_constructor(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_close_call(struct bind_window *window, int op, struct dom_node *target, double client_x, double client_y, vm_value *answer);
 static int prelude_top_layer_next(void);
 static void prelude_top_layer_reveal(struct dom_node *node);
 static int prelude_frame_hold(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_rendering_hold(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_rendering_end(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_view_transition(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_view_transition_active(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int prelude_view_transition_duration(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int prelude_view_transition_time(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int prelude_view_transition_names(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_view_transition_pseudo_name(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_transition_pseudo_string(struct vm_realm *realm, const struct bind_window *window, const struct dom_element *element, int pseudo, vm_value *result);
+static int prelude_view_transition_keyframes(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_view_transition_style(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_register_property(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_property_rule(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_view_transition_rule(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_palette_rule(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_palette_put(struct vm_realm *realm, vm_value *array, vm_value *item, uint32_t index, const uint16_t *units, size_t length);
 static int prelude_resolve_property_url(void *argument, const struct vm_string *url, struct vm_string **resolved);
 static int prelude_script_animation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_easing(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_ease(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_css_animations(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_css_animation_sync(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_css_animation_control(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_css_transition_endpoints(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_css_color(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static const char *prelude_pseudo_name(int pseudo);
 static int prelude_pseudo_from_string(const struct vm_string *string);
 static int prelude_sheet_mark(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_sheet_adopt(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_sheet_adopted_count(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static void prelude_request_visit(struct vm_visitor *visitor, void *context);
 static int prelude_fonts_query(struct vm_realm *realm, const vm_value *args, unsigned count, struct css_canvas_font **font_out, uint32_t **points_out, size_t *used_out, int *valid_out);
 static int prelude_fonts_declare(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fonts_state(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -328,6 +418,8 @@ static int prelude_import_sheet(struct vm_realm *realm, vm_value this_value, con
 static int prelude_import_rewrite(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_utf8_argument(const vm_value *args, unsigned count, unsigned index, struct wb_buffer *out, int *present);
 static int prelude_open_window(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_download(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_downloads(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_can_open_window(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_body_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, struct wb_buffer *out, int *present);
 static int prelude_blob_argument(const vm_value *args, unsigned count, unsigned index, struct wb_buffer *type, int *has_blob, const unsigned char **bytes, size_t *length);
@@ -340,8 +432,8 @@ static int prelude_integrity_matches(struct vm_realm *realm, vm_value this_value
 static int prelude_choice_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, const char *const *names, int name_count, int *choice);
 
 /* parseURL(input, base): the parts of the URL as an array of strings, or null when it does not parse; a TypeError when either is not a string. */
-static int
-prelude_parse_url(
+int
+bind_prelude_parse_url(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
@@ -500,6 +592,10 @@ prelude_set_url(
 	} else {
 		status = window->host.url_set(window->host.context, wb_buffer_string(&text), text.length);
 	}
+
+	/* A frame's history keeps the URL too, for a move the embedding page asks of the document. */
+	if (status == 0)
+		bind_session_note_url(window, wb_buffer_string(&text));
 	wb_buffer_release(&text);
 	if (status == ENOMEM)
 		return status;
@@ -647,6 +743,74 @@ prelude_window_origin(
 {
 	/* The origin the window's document runs with, decided before the window's script does. */
 	return wb_buffer_append_string(origin, bind_window_origin(window)->text);
+}
+
+/* keepCss(name, function): keeps the function of the CSS namespace that the prelude writes, for the namespace's table to call. */
+static int
+prelude_keep_css(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct vm_string *name;
+	struct bind_window *window;
+	vm_value given;
+	vm_value function;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The prelude passes the member's name and its function. */
+	given = js_argument(args, count, 0);
+	function = js_argument(args, count, 1);
+	if (!vm_value_is_string(given) || !vm_value_is_callable(function))
+		return EINVAL;
+	name = (const struct vm_string *)vm_value_as_cell(given);
+
+	/* Only the two members the engine cannot make. */
+	window = bind_window_of(realm);
+	if (vm_string_equal_ascii(name, "registerProperty"))
+		window->css_register_property = vm_value_as_cell(function);
+	else if (vm_string_equal_ascii(name, "highlights"))
+		window->css_highlights = vm_value_as_cell(function);
+	else
+		return EINVAL;
+
+	/* Succeeded: the window keeps it. */
+	return 0;
+}
+
+/* keepAnimatedValue(function, names): keeps the function that gives a property's animated value, and the names it knows. */
+static int
+prelude_keep_animated_value(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value function;
+	vm_value names;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The prelude passes its function and its object of names. */
+	function = js_argument(args, count, 0);
+	names = js_argument(args, count, 1);
+	if (!vm_value_is_callable(function) || !vm_value_is_object(names))
+		return EINVAL;
+
+	/* The window keeps both, which its trace marks. */
+	window = bind_window_of(realm);
+	window->css_animated_value = vm_value_as_cell(function);
+	window->css_animated_keys = vm_value_as_cell(names);
+
+	/* Succeeded: computedStyleMap reads animated values with them. */
+	return 0;
 }
 
 /* keepListeners(value): keeps a value of this window for the document that replaces its frame's initial about:blank one, with the window's origin. */
@@ -836,6 +1000,9 @@ prelude_navigate_top(
 	/* The request, which the program takes (bind_take_navigation). */
 	if (getenv("BROWSER_NET_DUMP") != NULL)
 		fprintf(stderr, "navigate: %.200s\n", copy);
+	/* A submission planned before this one is dropped by it. */
+	window->navigation_serial++;
+	window->planned_form = 0;
 	free(window->top_navigation_rules);
 	window->top_navigation_rules = rules;
 	free(window->top_navigation);
@@ -853,6 +1020,11 @@ prelude_navigate_top(
 	/* Whether a user's activation stands behind it (the one of the window that started it when another window's script asked). */
 	activation = window->navigation_depth != 0U ? window->navigator_activation : (window->navigation_activation || bind_window_activation_take(window, 0));
 	window->top_navigation_scripted = !activation;
+
+	/* And whether it may use a text directive: that, or the activation the starting window's load still has, which it gives up. */
+	window->top_navigation_token = activation || (source != NULL && source->text_token);
+	if (source != NULL)
+		source->text_token = 0;
 
 	/* The hyperlink's referrer policy, if it named a known one. */
 	window->top_navigation_policy = 0;
@@ -969,9 +1141,25 @@ bind_take_navigation(
 	window->top_navigation_reload = 0;
 	window->top_navigation_policy = 0;
 	window->top_navigation_scripted = 0;
+	window->top_navigation_token = 0;
 	free(window->top_navigation_referrer);
 	window->top_navigation_referrer = NULL;
 	return location;
+}
+
+/* Tells whether a top-level window's script called window.stop() since this was last asked. */
+int
+bind_take_stop(
+	struct bind_window *window)
+{
+	int stopped;
+
+	/* Told once. */
+	if (window == NULL)
+		return 0;
+	stopped = window->top_stop;
+	window->top_stop = 0;
+	return stopped;
 }
 
 /* Tells whether a top-level window's script asked for a navigation or a new window that the program has not taken yet. */
@@ -979,7 +1167,36 @@ int
 bind_navigation_pending(
 	const struct bind_window *window)
 {
-	return window != NULL && (window->top_navigation != NULL || window->open_request != NULL || window->history_go != 0);
+	int planned;
+
+	/* A form's submission waits for its task as a navigation does. */
+	if (window == NULL)
+		return 0;
+	planned = bind_submission_planned(window);
+	return window->top_navigation != NULL || window->open_request != NULL || window->history_go != 0 || window->top_stop || planned;
+}
+
+/* Tells whether a form's submission is planned for a window: one whose task will still run. */
+int
+bind_submission_planned(
+	const struct bind_window *window)
+{
+	const struct bind_window *walk;
+
+	/* Nothing was planned, or a navigation since dropped it. */
+	if (window->planned_form == 0)
+		return 0;
+	if (window->host.windows == NULL)
+		return 1;
+
+	/* The task is the form's window's: it runs while that window is among the live ones. */
+	for (walk = *window->host.windows; walk != NULL; walk = walk->list_next) {
+		if (walk == window->planned_from)
+			return !walk->detached;
+	}
+
+	/* The form's window went, and its task with it. */
+	return 0;
 }
 
 /* Gives a window the number of entries of the session history before and after its document. */
@@ -1103,15 +1320,27 @@ bind_window_history_kept(
 {
 	vm_value returned;
 	uint32_t kept;
+	size_t mark;
 	int status;
 	int number;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &returned);
+
+	/* Asks the joint history hook for the entry count up to the current entry. */
+	kept = 0U;
 	status = prelude_history_hook(window, 7, 0.0, &returned);
-	if (status != 0)
-		return 0;
-	number = prelude_joint_number(returned, &kept);
-	if (!number)
-		return 0;
+	if (status == 0) {
+		number = prelude_joint_number(returned, &kept);
+		if (!number)
+			kept = 0U;
+	}
+
+	/* Gives the slots back. */
+	vm_pin_leave(window->realm->heap, mark);
+
+	/* Reports the kept entry count, or zero when unavailable. */
 	return kept;
 }
 
@@ -1203,6 +1432,7 @@ bind_window_request_open(
 	copy->sandbox = request->sandbox;
 	copy->noopener = request->noopener;
 	copy->popup = request->popup;
+	copy->background = request->background;
 	copy->width = request->width;
 	copy->height = request->height;
 	copy->referrer_policy = request->referrer_policy;
@@ -1548,11 +1778,12 @@ prelude_open_tokens(
 }
 
 /*
- * openWindow(url, name, script, rel, referrerPolicy, features, body, contentType): asks the program for a new
+ * openWindow(url, name, script, rel, referrerPolicy, features, body, contentType, background): asks the program for a new
  * top-level window that opens a URL (resolved already), named name ("" or _blank: none), for a link's or form's
  * request (script is false; rel is the link types, referrerPolicy the policy the element names) or window.open()
  * (script is true, with its features; only a window with no opener is opened, since the new window is not handed to
- * the page).  A body (a string or bytes, with its contentType) makes it a POST.  What the asking window's own
+ * the page).  A body (a string or bytes, with its contentType) makes it a POST.  background true asks for the window
+ * behind the page (the person's Control-click or middle click on a link).  What the asking window's own
  * state gives (its document's location and origin, the sandbox the new window is born in) is not the script's to
  * say.  A frame of another agent asks through its parent's agent.  Reports whether the request was made; a request
  * refused, or with no live user's activation, uses none up.
@@ -1679,6 +1910,7 @@ prelude_open_window(
 	request.url = (char *)wb_buffer_string(&location);
 	request.name = (char *)(blank ? "" : wb_buffer_string(&name));
 	request.noopener = noopener;
+	request.background = js_argument(args, count, 8) == VM_VALUE_TRUE;
 
 	/* What the features ask of the window: a link or a form, which has none, asks for no popup. */
 	if (script) {
@@ -1742,7 +1974,7 @@ prelude_can_open_window(
 	return 0;
 }
 
-/* stopLoading(): aborts the loading of the window's document (the parse in progress). */
+/* stopLoading(): aborts the loading of the window's document (the parse in progress) and its navigation to another one. */
 static int
 prelude_stop_loading(
 	struct vm_realm *realm,
@@ -1763,11 +1995,110 @@ prelude_stop_loading(
 	*result = VM_VALUE_UNDEFINED;
 	if (window == NULL)
 		return 0;
+
+	/* A top-level window's navigation to another document goes too. */
+	if (window->frame == NULL && !window->detached)
+		prelude_stop_navigation(window);
 	status = bind_window_stop_loading(window);
 	return status;
 }
 
-/* loadEnded(): whether the window's load event has finished (a navigation before that replaces the current entry). */
+/*
+ * Gives up a top-level window's navigation: the request not handed over yet
+ * and a form's submission planned are dropped here, and the program is told
+ * to give up the load it may have started (bind_take_stop).
+ */
+static void
+prelude_stop_navigation(
+	struct bind_window *window)
+{
+	struct bind_post *post;
+	char *location;
+	char *rules;
+	int replace;
+	int policy;
+
+	/* The request, if any, is taken and released. */
+	location = bind_take_navigation(window, &replace, &policy, &post, &rules);
+	free(location);
+	free(rules);
+	free(post);
+
+	/* A submission still waiting for its task does not run, and the program hears of the stop. */
+	window->planned_form = 0;
+	window->top_stop = 1;
+}
+
+/*
+ * planForm(w): a form's submission is planned for the window w, in place of one planned before; its task carries it
+ * out only while it is still the planned one (planTake).  Gives its number (0: w is no live window).
+ */
+static int
+prelude_plan_form(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *target;
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only a live window is planned for. */
+	*result = vm_value_number(0.0);
+	target = prelude_view_target(realm, args, count, &error);
+	if (error != 0)
+		return error;
+	if (target == NULL || target->detached)
+		return 0;
+
+	/* A number no earlier plan of the window had (0 stands for none). */
+	target->navigation_serial++;
+	if (target->navigation_serial == 0)
+		target->navigation_serial = 1;
+	target->planned_form = target->navigation_serial;
+	target->planned_from = bind_window_of(realm);
+
+	/* Succeeded: the submission is the window's next navigation. */
+	*result = vm_value_number((double)target->planned_form);
+	return 0;
+}
+
+/* planTake(w, n): whether the submission numbered n is still the one planned for the window w; it is taken if so. */
+static int
+prelude_plan_take(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *target;
+	double number;
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The window and the number. */
+	*result = vm_value_boolean(0);
+	target = prelude_view_target(realm, args, count, &error);
+	if (error != 0)
+		return error;
+	error = vm_to_number(realm, js_argument(args, count, 1), &number);
+	if (error != 0)
+		return error;
+	if (target == NULL || target->planned_form == 0 || (double)target->planned_form != number)
+		return 0;
+
+	/* Succeeded: its task carries it out now. */
+	target->planned_form = 0;
+	*result = vm_value_boolean(1);
+	return 0;
+}
+
+/* loadEnded(): whether the window's load and its first pageshow have finished (a navigation before that replaces the current entry). */
 static int
 prelude_load_ended(
 	struct vm_realm *realm,
@@ -1784,7 +2115,7 @@ prelude_load_ended(
 
 	/* The window's flag. */
 	window = bind_window_of(realm);
-	*result = vm_value_boolean(window->load_ended);
+	*result = vm_value_boolean(window->load_ended && !window->in_pageshow);
 	return 0;
 }
 
@@ -1906,9 +2237,9 @@ prelude_initial_blank(
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
-	/* A top-level window has its page's resource; a frame without a loaded resource is blank. */
+	/* A top-level window has its page's resource; a frame without a loaded resource is blank, unless a navigation to about:blank left another document. */
 	window = bind_window_of(realm);
-	blank = (window->parent_global != NULL || window->frame != NULL) && window->document->resource_url == NULL;
+	blank = (window->parent_global != NULL || window->frame != NULL) && window->document->resource_url == NULL && !window->document->blank_navigated;
 	*result = vm_value_boolean(blank);
 	return 0;
 }
@@ -1996,9 +2327,6 @@ prelude_intl_data(
 {
 	struct wb_buffer language;
 	const struct prelude_intl *entry;
-	struct vm_string *source;
-	char *text;
-	size_t size;
 	size_t index;
 	int present;
 	int status;
@@ -2026,28 +2354,242 @@ prelude_intl_data(
 	if (entry == NULL)
 		return 0;
 
+	return prelude_run_data(realm, entry->pieces, entry->count, result);
+}
+
+/*
+ * collate(a, b, strength, caseFirst, language, flags): the order of two
+ * strings as -1, 0 or 1 (base/collate.h; flags bit 0 is numeric, bit 1
+ * ignorePunctuation).
+ */
+static int
+prelude_collate(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct wb_collate_options options;
+	struct wb_units left;
+	struct wb_units right;
+	vm_value left_value;
+	vm_value right_value;
+	unsigned strength;
+	unsigned case_first;
+	unsigned language;
+	unsigned flags;
+	int order;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = vm_value_int32(0);
+
+	/* The settings, which the prelude made. */
+	status = prelude_collate_setting(realm, args, count, 2, WB_COLLATE_VARIANT, &strength);
+	if (status == 0)
+		status = prelude_collate_setting(realm, args, count, 3, WB_COLLATE_CASE_LOWER, &case_first);
+	if (status == 0)
+		status = prelude_collate_setting(realm, args, count, 4, WB_COLLATE_GERMAN_SEARCH, &language);
+	if (status == 0)
+		status = prelude_collate_setting(realm, args, count, 5, 3U, &flags);
+	if (status != 0)
+		return status;
+	options.strength = (enum wb_collate_strength)strength;
+	options.case_first = (enum wb_collate_case)case_first;
+	options.language = (enum wb_collate_language)language;
+	options.numeric = (int)(flags & 1U);
+	options.ignore_punctuation = (int)((flags >> 1) & 1U);
+
+	/* The units of both strings (the prelude converted the values already), copied out of the heap. */
+	left_value = js_argument(args, count, 0);
+	right_value = js_argument(args, count, 1);
+	if (!vm_value_is_string(left_value) || !vm_value_is_string(right_value))
+		return 0;
+	wb_units_init(&left);
+	wb_units_init(&right);
+	status = vm_text_append_units(vm_text_of(left_value), &left);
+	if (status == 0)
+		status = vm_text_append_units(vm_text_of(right_value), &right);
+
+	/* Their order. */
+	order = 0;
+	if (status == 0)
+		status = wb_collate(left.data, left.length, right.data, right.length, &options, &order);
+	wb_units_release(&left);
+	wb_units_release(&right);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: -1, 0 or 1. */
+	*result = vm_value_int32(order);
+	return 0;
+}
+
+/*
+ * segmentEnds(string, offset, kind, limit): the ends of the segments of a
+ * string from the boundary at offset on, at most limit of them, each as
+ * end * 2 + 1 for a word of letters, digits or ideographs and end * 2
+ * otherwise (text/segment.h; kind 0 is grapheme, 1 word, 2 sentence).
+ */
+static int
+prelude_segment_ends(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct vm_text *text;
+	const uint16_t *units;
+	struct wb_units copy;
+	vm_value string;
+	vm_value ends[PRELUDE_SEGMENTS_MAX];
+	size_t length;
+	size_t offset;
+	double offset_number;
+	double limit_number;
+	unsigned kind;
+	unsigned found;
+	int word_like;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The arguments, which the prelude made. */
+	status = vm_to_number(realm, js_argument(args, count, 1), &offset_number);
+	if (status == 0)
+		status = prelude_collate_setting(realm, args, count, 2, TEXT_SEGMENT_SENTENCE, &kind);
+	if (status == 0)
+		status = vm_to_number(realm, js_argument(args, count, 3), &limit_number);
+	if (status != 0)
+		return status;
+	string = js_argument(args, count, 0);
+	if (!vm_value_is_string(string) || !(offset_number >= 0) || !(limit_number >= 0))
+		return EINVAL;
+	if (limit_number > PRELUDE_SEGMENTS_MAX)
+		limit_number = PRELUDE_SEGMENTS_MAX;
+
+	/* The units of the string: its own when it has them, else a copy.  Nothing collects until the array is made. */
+	text = vm_text_of(string);
+	length = vm_text_length(text);
+	wb_units_init(&copy);
+	if (vm_text_wide(text)) {
+		units = vm_text_units(text);
+	} else {
+		status = vm_text_append_units(text, &copy);
+		if (status != 0) {
+			wb_units_release(&copy);
+			return status;
+		}
+		units = copy.data;
+	}
+
+	/* The boundaries one after another. */
+	offset = 0;
+	if (offset_number < (double)length)
+		offset = (size_t)offset_number;
+	else
+		offset = length;
+	found = 0;
+	while (offset < length && found < (unsigned)limit_number) {
+		offset = text_segment_end(units, length, offset, (enum text_segment_kind)kind, &word_like);
+		ends[found] = vm_value_number((double)offset * 2.0 + (double)word_like);
+		found++;
+	}
+	wb_units_release(&copy);
+
+	/* The array of them, numbers, which are no cells. */
+	status = js_builtin_array(realm, ends, found, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the boundaries. */
+	return 0;
+}
+
+/* Reads one of collate's settings, a whole number up to maximum (anything else is 0). */
+static int
+prelude_collate_setting(
+	struct vm_realm *realm,
+	const vm_value *args,
+	unsigned count,
+	unsigned index,
+	unsigned maximum,
+	unsigned *setting)
+{
+	double number;
+	int status;
+
+	/* The number the prelude passed. */
+	status = vm_to_number(realm, js_argument(args, count, index), &number);
+	if (status != 0)
+		return status;
+
+	/* Within its range. */
+	*setting = 0;
+	if (number >= 0.0 && number <= (double)maximum)
+		*setting = (unsigned)number;
+	return 0;
+}
+
+/* zoneData(): the table of the named time zones as a new object. */
+static int
+prelude_zone_data(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	return prelude_run_data(realm, prelude_intl_zones, sizeof(prelude_intl_zones) / sizeof(prelude_intl_zones[0]), result);
+}
+
+/* Evaluates an object literal of data held in pieces of C text. */
+static int
+prelude_run_data(
+	struct vm_realm *realm,
+	const struct prelude_piece *pieces,
+	size_t count,
+	vm_value *result)
+{
+	struct vm_string *source;
+	char *text;
+	size_t size;
+	size_t index;
+	int status;
+
 	/* The heap keeps the compiled code of a file, which each realm runs without parsing the text again. */
-	status = js_builtin_run_kept(realm, entry->pieces, result);
+	status = js_builtin_run_kept(realm, pieces, result);
 	if (status != ENOENT)
 		return status;
 
 	/* The pieces joined, for the engine reads the source as one text. */
 	size = 0;
-	for (index = 0; index < entry->count; index++)
-		size += entry->pieces[index].size;
+	for (index = 0; index < count; index++)
+		size += pieces[index].size;
 	text = malloc(size + 1U);
 	if (text == NULL)
 		return ENOMEM;
 	size = 0;
-	for (index = 0; index < entry->count; index++) {
-		memcpy(text + size, entry->pieces[index].text, entry->pieces[index].size);
-		size += entry->pieces[index].size;
+	for (index = 0; index < count; index++) {
+		memcpy(text + size, pieces[index].text, pieces[index].size);
+		size += pieces[index].size;
 	}
-	source = vm_string_from_utf8(realm->heap, text, size);
+	source = vm_string_fixed_utf8(realm->heap, text, size);
 	free(text);
 	if (source == NULL)
 		return ENOMEM;
-	return js_builtin_evaluate_keep(realm, entry->pieces, source, 0, result);
+	status = js_builtin_evaluate_keep(realm, pieces, source, 0, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the data is evaluated. */
+	return 0;
 }
 
 /* frameElement(): the frame element this window is in, or null; unlike the window's own property it works while the window is being made. */
@@ -2241,7 +2783,7 @@ prelude_navigator_base(
 	return 0;
 }
 
-/* scrollToFragment(fragment): scrolls to the element the fragment names; whether one was found. */
+/* scrollToFragment(fragment, mark): scrolls to the element the fragment names, or with mark only makes it the document's target; whether one was found. */
 static int
 prelude_scroll_fragment(
 	struct vm_realm *realm,
@@ -2254,6 +2796,7 @@ prelude_scroll_fragment(
 	struct wb_buffer fragment;
 	int present;
 	int found;
+	int mark;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -2268,10 +2811,15 @@ prelude_scroll_fragment(
 		return status;
 	}
 
-	/* The target, revealed and scrolled to. */
+	/* The target alone, or the target revealed and scrolled to. */
+	mark = 0;
+	if (count > 1U)
+		mark = vm_to_boolean(args[1]);
 	found = 0;
-	if (window->document != NULL)
-		status = bind_scroll_to_fragment(window, &fragment, &found);
+	if (window->document != NULL && mark)
+		status = bind_mark_fragment(window, &fragment, &found);
+	else if (window->document != NULL)
+		status = bind_scroll_to_fragment(window, &fragment, 0, &found);
 	wb_buffer_release(&fragment);
 	if (status != 0)
 		return status;
@@ -2283,10 +2831,12 @@ prelude_scroll_fragment(
 
 /*
  * Dispatches an event the browser fires (it is trusted) at a target: the type the event must have is the string a caller passed, or
- * (when ascii is not NULL) that text.  Whether no listener canceled it is the result.
+ * (when ascii is not NULL) that text.  Whether no listener canceled it is the result.  The caller, which gives its
+ * cover, uses no cell of its own after it that is in no root or pin.
  */
 static int
 prelude_fire_event(
+	struct vm_cover cover,
 	struct vm_realm *realm,
 	vm_value target,
 	vm_value event_value,
@@ -2326,12 +2876,13 @@ prelude_fire_event(
 		matches = vm_value_is_string(type) && vm_string_equal(event->type, (struct vm_string *)vm_value_as_cell(type));
 	if (!matches)
 		return vm_throw_type_error(realm, "fire: the event is not of the type the browser fires.");
-	if (event->interface != BIND_EVENT && event->interface != BIND_ERROR_EVENT && event->interface != BIND_SUBMIT_EVENT)
+	if (event->interface != BIND_EVENT && event->interface != BIND_ERROR_EVENT && event->interface != BIND_SUBMIT_EVENT &&
+	    event->interface != BIND_MESSAGE_EVENT)
 		return vm_throw_type_error(realm, "fire: the event is not of an interface the browser fires.");
 
 	/* The browser's event is trusted. */
 	event->trusted = 1;
-	status = bind_dispatch(window, target, event_value, &canceled);
+	status = bind_dispatch_covered(cover, window, target, event_value, &canceled);
 	if (status != 0)
 		return status;
 
@@ -2359,7 +2910,7 @@ bind_prelude_fire(
 
 	/* The event, checked as one of the prelude's. */
 	kept = VM_VALUE_TRUE;
-	status = prelude_fire_event(realm, target, event, VM_VALUE_UNDEFINED, type, &kept);
+	status = prelude_fire_event(VM_COVER_NONE, realm, target, event, VM_VALUE_UNDEFINED, type, &kept);
 	*canceled = kept == VM_VALUE_FALSE;
 
 	/* Gives the slots back. */
@@ -2377,9 +2928,19 @@ prelude_fire(
 	unsigned count,
 	vm_value *result)
 {
+	struct vm_cover cover;
+	int status;
+
 	UNUSED_PARAMETER(this_value);
 
-	return prelude_fire_event(realm, js_argument(args, count, 0), js_argument(args, count, 1), js_argument(args, count, 2), NULL, result);
+	/* The dispatch, after which nothing here uses a cell. */
+	cover = vm_cover_native(realm, prelude_fire);
+	status = prelude_fire_event(cover, realm, js_argument(args, count, 0), js_argument(args, count, 1), js_argument(args, count, 2), NULL, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: whether no listener canceled it. */
+	return 0;
 }
 
 /* pressExtends(node): whether a press with shift is moving the focus to this node. */
@@ -2621,11 +3182,13 @@ prelude_rect_list(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_value_list held;
+	struct vm_pin_vector pin;
 	vm_value array;
+	vm_value item;
 	vm_value length_value;
 	vm_value *rects;
 	double length;
+	size_t filled;
 	uint32_t number;
 	uint32_t index;
 	int status;
@@ -2634,6 +3197,7 @@ prelude_rect_list(
 
 	/* Keeps in slots what is read after a call that may collect. */
 	vm_pin_local(realm->heap, &array);
+	vm_pin_local(realm->heap, &item);
 	vm_pin_local(realm->heap, &length_value);
 
 	/* The array and its length. */
@@ -2650,30 +3214,77 @@ prelude_rect_list(
 		return vm_throw_type_error(realm, "rectList: parameter 1 is not an array.");
 	number = (uint32_t)length;
 
-	/* Its entries, marked by value while this array has their addresses (a getter may collect). */
+	/* Its entries, pinned while getters run and while the DOMRectList is created. */
 	rects = malloc((number == 0U ? 1U : number) * sizeof(*rects));
 	if (rects == NULL)
 		return ENOMEM;
-	held.values = rects;
-	held.count = 0;
-	status = vm_heap_add_tracer(realm->heap, vm_value_list_trace, &held);
-	if (status != 0) {
-		free(rects);
-		return status;
-	}
+	filled = 0U;
+	vm_pin_vector(realm->heap, &pin, &rects, &filled);
+	status = 0;
 	for (index = 0; index < number; index++) {
-		status = vm_get(realm, array, vm_value_int32((int32_t)index), &rects[index]);
+		status = vm_get(realm, array, vm_value_int32((int32_t)index), &item);
 		if (status != 0)
 			break;
-		held.count = index + 1U;
+		rects[filled] = item;
+		filled++;
 	}
 
 	/* Succeeded: the list. */
 	if (status == 0)
 		status = bind_rect_list_create(realm, rects, number, result);
-	vm_heap_remove_tracer(realm->heap, vm_value_list_trace, &held);
+	filled = 0U;
 	free(rects);
 	return status;
+}
+
+/*
+ * reportAsDocument(error): reports an error the browser found while it read the document (a custom element constructor's
+ * wrong result), as one of the document's own, with the message shown.
+ */
+static int
+prelude_report_as_document(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	/* The parser keeps no place for the element, so the document's first one is given. */
+	bind_report_exception_at(window, js_argument(args, count, 0), 1U, 1U);
+
+	/* Succeeded: the error was reported. */
+	return 0;
+}
+
+/* setCustomParseHook(function): the function the page's parser calls to build a custom element (bind_custom_parsed). */
+static int
+prelude_set_custom_parse_hook(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value hook;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only a function can build elements. */
+	*result = VM_VALUE_UNDEFINED;
+	hook = js_argument(args, count, 0);
+	if (!vm_value_is_callable(hook))
+		return vm_throw_type_error(realm, "setCustomParseHook: parameter 1 is not a function.");
+
+	/* Succeeded: the window keeps it (its trace marks it). */
+	window = bind_window_of(realm);
+	window->custom_parse_hook = vm_value_as_cell(hook);
+	return 0;
 }
 
 /* setHyperlinkFollower(function): the function bind_follow_hyperlink calls with a clicked link. */
@@ -2994,10 +3605,10 @@ prelude_name_accessor(
 {
 	struct vm_function *function;
 	vm_value object;
-	struct vm_string *name;
-	struct vm_string *key_name;
-	struct vm_string *head;
-	struct vm_string *joined;
+	const struct vm_text *name;
+	vm_value key_name;
+	vm_value head;
+	vm_value joined;
 	struct vm_property property;
 	vm_value name_key;
 	int callable;
@@ -3013,6 +3624,9 @@ prelude_name_accessor(
 	vm_pin_argument(realm->heap, &key);
 	vm_pin_local(realm->heap, &name_key);
 	vm_pin_local(realm->heap, &object);
+	vm_pin_local(realm->heap, &key_name);
+	vm_pin_local(realm->heap, &head);
+	vm_pin_local(realm->heap, &joined);
 
 	/* Only a function object is changed (a callable Proxy is left as it is). */
 	callable = vm_value_is_callable(accessor);
@@ -3033,7 +3647,7 @@ prelude_name_accessor(
 	is_index = vm_value_is_int32(key);
 	if (!is_string && !is_index)
 		return vm_pin_return(realm->heap, mark, 0);
-	status = vm_to_string(realm, key, &key_name);
+	status = vm_value_to_string(realm, key, &key_name);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
@@ -3058,23 +3672,23 @@ prelude_name_accessor(
 			return vm_pin_return(realm->heap, mark, 0);
 
 		/* The default names: empty, "get" or "set", or the key. */
-		name = (struct vm_string *)vm_value_as_cell(*property.value);
-		same = vm_string_equal_ascii(name, which);
-		if (name->length != 0U && !same) {
-			same = vm_string_equal(name, key_name);
+		name = vm_text_of(*property.value);
+		same = vm_text_equal_ascii(name, which);
+		if (vm_text_length(name) != 0U && !same) {
+			same = vm_text_equal(name, vm_text_of(key_name));
 			if (!same)
 				return vm_pin_return(realm->heap, mark, 0);
 		}
 	}
 
 	/* The new name is the prefix and the key. */
-	head = vm_string_from_latin1(realm->heap, (const unsigned char *)prefix, strlen(prefix));
-	if (head == NULL)
-		return vm_pin_return(realm->heap, mark, ENOMEM);
-	joined = vm_string_concat(realm->heap, head, key_name);
-	if (joined == NULL)
-		return vm_pin_return(realm->heap, mark, ENOMEM);
-	status = vm_object_define(realm->heap, vm_object_of(object), name_key, vm_value_cell(joined), VM_PROPERTY_CONFIGURABLE);
+	status = vm_string_new_latin1(realm->heap, (const unsigned char *)prefix, strlen(prefix), &head);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	status = vm_string_new_concat(realm->heap, head, key_name, &joined);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	status = vm_object_define(realm->heap, vm_object_of(object), name_key, joined, VM_PROPERTY_CONFIGURABLE);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
@@ -3082,22 +3696,22 @@ prelude_name_accessor(
 	return vm_pin_return(realm->heap, mark, 0);
 }
 
-/* Marks the values of the descriptor define holds. */
+/* Visits the values of the descriptor define holds. */
 static void
 prelude_trace_descriptor(
 	struct vm_heap *heap,
 	void *context)
 {
-	const struct vm_descriptor *descriptor;
+	struct vm_descriptor *descriptor;
 
 	/* Only the fields present hold values. */
 	descriptor = context;
 	if ((descriptor->has & VM_HAS_VALUE) != 0U)
-		vm_heap_mark_value(heap, descriptor->value);
+		vm_heap_visit_value(heap, &descriptor->value);
 	if ((descriptor->has & VM_HAS_GET) != 0U)
-		vm_heap_mark_value(heap, descriptor->getter);
+		vm_heap_visit_value(heap, &descriptor->getter);
 	if ((descriptor->has & VM_HAS_SET) != 0U)
-		vm_heap_mark_value(heap, descriptor->setter);
+		vm_heap_visit_value(heap, &descriptor->setter);
 }
 
 /*
@@ -3563,6 +4177,31 @@ prelude_control_step_mismatch(
 	return 0;
 }
 
+/* controlDatetimePartial(element): whether a date or time input's fields are filled only in part, or name no date. */
+static int
+prelude_control_datetime_partial(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+	int partial;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only an element has a control. */
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return vm_throw_type_error(realm, "controlDatetimePartial: parameter 1 is not an element.");
+
+	/* Succeeded: what the fields hold, as :invalid decides it. */
+	partial = dom_datetime_partial((const struct dom_element *)node);
+	*result = vm_value_boolean(partial);
+	return 0;
+}
+
 /* The form a native's argument is (NULL for anything else). */
 static struct dom_element *
 prelude_form_argument(
@@ -3603,7 +4242,7 @@ prelude_fire_form_data(
 	/* The mark as it was, set for the dispatch and put back after it. */
 	marked = form->constructing_entry_list;
 	form->constructing_entry_list = 1;
-	status = prelude_fire_event(realm, js_argument(args, count, 0), js_argument(args, count, 1), VM_VALUE_UNDEFINED, "formdata", result);
+	status = prelude_fire_event(VM_COVER_NONE, realm, js_argument(args, count, 0), js_argument(args, count, 1), VM_VALUE_UNDEFINED, "formdata", result);
 	form->constructing_entry_list = marked;
 	return status;
 }
@@ -4092,7 +4731,10 @@ prelude_reset_form(
 	vm_value *result)
 {
 	struct dom_element *form;
+	struct bind_window *window;
 	int canceled;
+	int before;
+	int status;
 
 	UNUSED_PARAMETER(this_value);
 
@@ -4100,7 +4742,16 @@ prelude_reset_form(
 	form = prelude_form_argument(js_argument(args, count, 0));
 	if (form == NULL)
 		return vm_throw_type_error(realm, "resetForm: parameter 1 is not a form.");
-	return bind_reset_form(bind_window_of(realm), form, &canceled);
+
+	/* The form's custom elements are told before the call returns (in the window of the form's document). */
+	window = form->node.document->view;
+	if (window == NULL)
+		return 0;
+	before = window->reset_called;
+	window->reset_called = 1;
+	status = bind_reset_form(window, form, &canceled);
+	window->reset_called = before;
+	return status;
 }
 
 /*
@@ -4188,6 +4839,75 @@ prelude_set_submitter(
 	return 0;
 }
 
+/*
+ * setFormValidator(function): the function bind_submit_form calls with a form
+ * before its submit event.  It fires invalid at the controls that do not
+ * satisfy their constraints, reports them, and returns whether there were
+ * none.
+ */
+static int
+prelude_set_validator(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value validator;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only a function can check forms. */
+	*result = VM_VALUE_UNDEFINED;
+	validator = js_argument(args, count, 0);
+	if (!vm_value_is_callable(validator))
+		return vm_throw_type_error(realm, "setFormValidator: parameter 1 is not a function.");
+
+	/* Succeeded: the window keeps it (its trace marks it). */
+	window = bind_window_of(realm);
+	window->validate_form = vm_value_as_cell(validator);
+	return 0;
+}
+
+/* Checks a form's constraints before a submission through the prelude's function; *valid says no control refused it. */
+static int
+prelude_validate_submission(
+	struct bind_window *window,
+	struct dom_element *form,
+	int *valid)
+{
+	struct vm_realm *realm;
+	vm_value argument;
+	vm_value returned;
+	size_t mark;
+	int status;
+
+	*valid = 1;
+	realm = window->realm;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	argument = VM_VALUE_UNDEFINED;
+	vm_pin_local(realm->heap, &argument);
+	vm_pin_local(realm->heap, &returned);
+
+	/* The function, with the form's object. */
+	status = bind_wrap(window, &form->node, &argument);
+	if (status == 0)
+		status = vm_call(realm, vm_value_cell(window->validate_form), VM_VALUE_UNDEFINED, &argument, 1, &returned);
+	if (status == 0)
+		*valid = vm_to_boolean(returned);
+
+	/* A script's exception is the console's, not a refusal of the submission. */
+	if (status == VM_THROWN) {
+		bind_report_exception(window, realm->exception);
+		realm->exception = VM_VALUE_UNDEFINED;
+		status = 0;
+	}
+	return vm_pin_return(realm->heap, mark, status);
+}
+
 /* setViolationHook(function): the function that fires a securitypolicyviolation event; it is called as a task with the event's target (or null for the document) and the event's fields. */
 static int
 prelude_set_violation_hook(
@@ -4237,6 +4957,32 @@ prelude_set_refresh_hook(
 	/* Succeeded: the window keeps it (its trace marks it). */
 	window = bind_window_of(realm);
 	window->refresh_hook = vm_value_as_cell(hook);
+	return 0;
+}
+
+/* setWasmSource(function): the function that reads the bytes of a response for WebAssembly.compileStreaming and instantiateStreaming. */
+static int
+prelude_set_wasm_source(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	vm_value source;
+	int callable;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only a function can read a response. */
+	*result = VM_VALUE_UNDEFINED;
+	source = js_argument(args, count, 0);
+	callable = vm_value_is_callable(source);
+	if (!callable)
+		return vm_throw_type_error(realm, "setWasmSource: parameter 1 is not a function.");
+
+	/* Succeeded: the realm keeps it (its trace marks it). */
+	realm->intrinsics[VM_INTRINSIC_WASM_SOURCE] = vm_object_of(args[0]);
 	return 0;
 }
 
@@ -4508,6 +5254,98 @@ prelude_set_attribute_navigator(
 	return 0;
 }
 
+/* takeTextDirective(): the fragment directive the window's document was loaded with, when it may be marked, or null. */
+static int
+prelude_take_text_directive(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct bind_window *window;
+	const char *directive;
+	struct vm_string *string;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	*result = VM_VALUE_NULL;
+
+	/* A document that came with none. */
+	window = bind_window_of(realm);
+	if (window->text_target == NULL || window->text_target->arrived == NULL || !window->text_target->arrived_allowed)
+		return 0;
+
+	/* The directive as a string. */
+	directive = window->text_target->arrived;
+	string = vm_string_from_utf8(realm->heap, directive, strlen(directive));
+	if (string == NULL)
+		return ENOMEM;
+	*result = vm_value_cell(string);
+	return 0;
+}
+
+/* setTextDirective(value, scroll): the directive to be put to the window's document (null takes the marks away); with scroll false, marks alone. */
+static int
+prelude_set_text_directive(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct wb_buffer directive;
+	struct bind_window *window;
+	int present;
+	int allowed;
+	int waiting;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The directive, when a string. */
+	wb_buffer_init(&directive);
+	status = prelude_utf8_argument(args, count, 0, &directive, &present);
+
+	/* Whether it may scroll: the prelude gives only a directive that may at least be marked. */
+	allowed = js_argument(args, count, 1) == vm_value_boolean(1) ? BIND_TEXT_SCROLL : BIND_TEXT_MARK;
+	/* A directive still to be put to the document is not taken away by a call that says to leave it. */
+	window = bind_window_of(realm);
+	waiting = js_argument(args, count, 2) == vm_value_boolean(1) && !present && window->text_target != NULL &&
+	    window->text_target->pending && window->text_target->directive != NULL;
+	if (status == 0 && !waiting)
+		status = bind_window_set_text_directive(window, present ? wb_buffer_string(&directive) : NULL, allowed);
+	wb_buffer_release(&directive);
+	return status;
+}
+
+/* sameOriginNavigator(): whether the window whose script is navigating this one is of its document's origin. */
+static int
+prelude_same_origin_navigator(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	int same;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Outside a navigation entry the window navigates itself. */
+	window = bind_window_of(realm);
+	same = 1;
+	if (window->navigation_depth != 0U)
+		same = prelude_navigator_of_origin(window, bind_window_origin(window));
+	*result = vm_value_boolean(same);
+	return 0;
+}
+
 /*
  * frameAttributeNavigate(element, url): fires the navigate event of the document an <iframe> element of this window's
  * document shows, before the element loads url from its src or srcdoc attribute; false says a listener cancelled it.
@@ -4523,13 +5361,18 @@ prelude_frame_attribute_navigate(
 	vm_value *result)
 {
 	struct bind_window *child;
+	struct dom_element *element;
+	struct vm_string *source;
 	vm_value url;
 	vm_value returned;
+	vm_value kept;
+	int unchanged;
 	int status;
 
 	/* Keeps in slots what is read after a call that may collect. */
 	vm_pin_local(realm->heap, &returned);
 	vm_pin_local(realm->heap, &url);
+	vm_pin_local(realm->heap, &kept);
 
 	/* A frame of another origin, or one without the function, navigates unseen, as does a javascript: URL. */
 	UNUSED_PARAMETER(this_value);
@@ -4542,6 +5385,12 @@ prelude_frame_attribute_navigate(
 	    !bind_window_reachable(bind_window_of(realm), child))
 		return 0;
 
+	/* The source the element has now: a listener that sets another one is obeyed. */
+	element = (struct dom_element *)bind_node_of(js_argument(args, count, 0));
+	source = dom_embedder_source(element);
+	if (source != NULL)
+		kept = vm_value_cell(source);
+
 	/* The frame's function fires the event; an exception it throws lets the navigation go on. */
 	status = vm_call(realm, vm_value_cell(child->attribute_navigator), VM_VALUE_UNDEFINED, &url, 1, &returned);
 	if (status == VM_THROWN) {
@@ -4551,8 +5400,103 @@ prelude_frame_attribute_navigate(
 	if (status != 0)
 		return status;
 
-	/* Succeeded: false when a listener cancelled the navigation. */
-	*result = vm_value_boolean(vm_to_boolean(returned));
+	/* A fragment gone to in place (a number), or a listener's cancel, leaves nothing to load: the source is taken in. */
+	if (vm_value_is_number(returned) || !vm_to_boolean(returned)) {
+		element = (struct dom_element *)bind_node_of(js_argument(args, count, 0));
+		source = dom_embedder_source(element);
+		unchanged = source != NULL && vm_same_object(kept, vm_value_cell(source));
+		if (unchanged)
+			dom_embedder_source_take(element, source);
+		*result = VM_VALUE_FALSE;
+	}
+
+	/* Succeeded: false when nothing is left to load. */
+	return 0;
+}
+
+/*
+ * Goes to a fragment of the document a frame's window shows: url is that
+ * document's URL with the fragment, how says who asks (BIND_FRAGMENT_*).
+ * *moved is 1 when the document went there, 0 when a listener canceled it or
+ * nothing could move.  A listener's exception is dropped.  Returns 0, ENOMEM,
+ * or a fatal status.
+ */
+int
+bind_frame_fragment(
+	struct bind_window *window,
+	const char *url,
+	int how,
+	int *moved)
+{
+	struct vm_heap *heap;
+	struct vm_string *text;
+	vm_value arguments[2];
+	vm_value returned;
+	size_t mark;
+	double answer;
+	int number;
+	int status;
+
+	/* A window that is gone, or one without the function, has nothing to move. */
+	*moved = 0;
+	if (window->detached || window->attribute_navigator == NULL)
+		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	heap = window->realm->heap;
+	mark = vm_pin_enter(heap);
+	arguments[0] = VM_VALUE_UNDEFINED;
+	arguments[1] = vm_value_int32(how);
+	vm_pin_local_values(heap, arguments, 2U);
+	vm_pin_local(heap, &returned);
+
+	/* The window's own function, as for an attribute that a script in the page sets. */
+	text = vm_string_from_utf8(heap, url, strlen(url));
+	if (text == NULL)
+		return vm_pin_return(heap, mark, ENOMEM);
+	arguments[0] = vm_value_cell(text);
+	status = vm_call(window->realm, vm_value_cell(window->attribute_navigator), VM_VALUE_UNDEFINED, arguments, 2, &returned);
+	if (status == VM_THROWN) {
+		window->realm->exception = VM_VALUE_UNDEFINED;
+		return vm_pin_return(heap, mark, 0);
+	}
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+
+	/* The function answers 2 when the document moved. */
+	number = vm_value_is_number(returned);
+	if (number) {
+		answer = vm_value_as_number(returned);
+		if (answer == 2.0)
+			*moved = 1;
+	}
+
+	/* Succeeded: gone, or canceled. */
+	return vm_pin_return(heap, mark, 0);
+}
+
+/*
+ * setPageHook(function): takes the prelude's function of the events around a change of document, called as (0, entry, type)
+ * before a page leaves (pageswap) and as (1) at a document's first rendering update (pagereveal).
+ */
+static int
+prelude_set_page_hook(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	vm_value hook;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	hook = js_argument(args, count, 0);
+	if (!vm_value_is_callable(hook))
+		return vm_throw_type_error(realm, "setPageHook: parameter 1 is not a function.");
+	bind_window_of(realm)->page_hook = vm_value_as_cell(hook);
+
+	/* Succeeded: the hook is kept. */
 	return 0;
 }
 
@@ -4788,9 +5732,10 @@ prelude_joint_go(
 }
 
 /*
- * jointTraverse(element, handle): has the window of the document an <iframe> element of this window's document shows, of any
+ * jointTraverse(element, handle, trim): has the window of the document an <iframe> element of this window's document shows, of any
  * origin, traverse to its entry of handle (a step of this top-level window's joint session history undone or done again), through that window's
- * joint hook.  The element's window must have this window as its top; false says nothing was asked.
+ * joint hook; or, with trim true, drop its entries after that one (steps a push ended; a frame of another agent is left
+ * as it is).  The element's window must have this window as its top; false says nothing was asked.
  */
 static int
 prelude_joint_traverse(
@@ -4808,10 +5753,12 @@ prelude_joint_traverse(
 	vm_value returned;
 	uint64_t frame;
 	uint32_t handle;
+	int trim;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
 	*result = VM_VALUE_FALSE;
+	trim = vm_to_boolean(js_argument(args, count, 2));
 	window = bind_window_of(realm);
 	node = bind_node_of(js_argument(args, count, 0));
 	if (window == NULL || node == NULL || node->type != DOM_ELEMENT || node->document != window->document ||
@@ -4822,6 +5769,8 @@ prelude_joint_traverse(
 
 	/* An iframe that shows a frame of another agent: that frame's thread traverses, through the embedder's queue. */
 	if (child == NULL && ((struct dom_element *)node)->frame_remote != NULL) {
+		if (trim)
+			return 0;
 		if (window->detached || window->host.remote == NULL || window->host.remote->history == NULL ||
 		    !prelude_joint_number(js_argument(args, count, 1), &handle))
 			return 0;
@@ -4841,8 +5790,8 @@ prelude_joint_traverse(
 	vm_pin_local_values(realm->heap, arguments, 2U);
 	vm_pin_local(realm->heap, &returned);
 
-	/* The frame's hook traverses: (1, key); an exception it throws is the frame's own. */
-	arguments[0] = vm_value_int32(1);
+	/* The frame's hook traverses, (1, key), or drops the entries after it, (13, key); an exception it throws is the frame's own. */
+	arguments[0] = vm_value_int32(trim ? 13 : 1);
 	arguments[1] = js_argument(args, count, 1);
 	status = vm_call(realm, vm_value_cell(child->joint_hook), VM_VALUE_UNDEFINED, arguments, 2, &returned);
 	if (status == VM_THROWN) {
@@ -4851,6 +5800,111 @@ prelude_joint_traverse(
 	}
 	*result = vm_value_boolean(status == 0);
 	return status;
+}
+
+/*
+ * jointTraverseTo(handle): has this frame's top-level window go to the step at which this frame shows its entry of
+ * handle, its sandbox's restrictions told (bit 1: it may not navigate other windows; bit 2: nor leave the top-level
+ * document).  Gives what that window's joint hook answers (1 refused, 2 canceled by the page, 3 done for the rest of the
+ * page), or undefined where there is nothing to ask (a top-level window, a frame of another agent, no such step).
+ */
+static int
+prelude_joint_traverse_to(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct bind_window *top;
+	vm_value arguments[4];
+	vm_value returned;
+	uint32_t handle;
+	int restrictions;
+	int held;
+	size_t slot;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	if (window == NULL || window->frame == NULL || window->detached || window->top_global == NULL ||
+	    !prelude_joint_number(js_argument(args, count, 0), &handle))
+		return 0;
+	status = bind_window_of_global(realm, vm_value_cell(window->top_global), &top);
+	if (status != 0)
+		return status;
+	if (top == NULL || top == window || top->detached || top->remote_framed || top->joint_hook == NULL)
+		return 0;
+
+	/* What the sandbox keeps the frame from, asked of the window itself. */
+	restrictions = 0;
+	if ((window->sandbox & BIND_SANDBOX_NAVIGATION) != 0U)
+		restrictions = 1;
+	held = prelude_history_held(window);
+	if (held)
+		restrictions += 2;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	for (slot = 0; slot < 4U; slot++)
+		arguments[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, arguments, 4U);
+	vm_pin_local(realm->heap, &returned);
+
+	/* The top-level window's hook: (12, the frame's element, handle, restrictions). */
+	arguments[0] = vm_value_int32(12);
+	status = bind_wrap(window, &window->frame->node, &arguments[1]);
+	if (status != 0)
+		return status;
+	arguments[2] = vm_value_number((double)handle);
+	arguments[3] = vm_value_int32(restrictions);
+	status = vm_call(realm, vm_value_cell(top->joint_hook), VM_VALUE_UNDEFINED, arguments, 4, &returned);
+	if (status == VM_THROWN) {
+		realm->exception = VM_VALUE_UNDEFINED;
+		return 0;
+	}
+	if (status != 0)
+		return status;
+	if (vm_value_is_number(returned))
+		*result = returned;
+	return 0;
+}
+
+/* frameInside(outer, inner): whether the document an iframe element shows holds another iframe element, at any depth. */
+static int
+prelude_frame_inside(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *outer;
+	struct dom_node *inner;
+	struct bind_window *view;
+	unsigned depth;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_FALSE;
+	outer = bind_node_of(js_argument(args, count, 0));
+	inner = bind_node_of(js_argument(args, count, 1));
+	if (outer == NULL || inner == NULL)
+		return 0;
+
+	/* Up through the frame elements of the documents that hold inner. */
+	for (depth = 0; depth < 64U; depth++) {
+		view = inner->document->view;
+		if (view == NULL || view->frame == NULL)
+			break;
+		inner = &view->frame->node;
+		if (inner == outer) {
+			*result = VM_VALUE_TRUE;
+			break;
+		}
+	}
+	return 0;
 }
 
 /*
@@ -5084,7 +6138,7 @@ bind_joint_record_frame(
 	uint32_t prev,
 	uint32_t key)
 {
-	vm_value arguments[4];
+	vm_value arguments[5];
 	vm_value returned;
 	size_t mark;
 	size_t slot;
@@ -5092,9 +6146,9 @@ bind_joint_record_frame(
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(element->node.document->heap);
-	for (slot = 0; slot < 4U; slot++)
+	for (slot = 0; slot < 5U; slot++)
 		arguments[slot] = VM_VALUE_UNDEFINED;
-	vm_pin_local_values(element->node.document->heap, arguments, 4U);
+	vm_pin_local_values(element->node.document->heap, arguments, 5U);
 	vm_pin_local(element->node.document->heap, &returned);
 
 	if (top == NULL || top->detached || top->frame != NULL || top->remote_framed || top->joint_hook == NULL ||
@@ -5106,7 +6160,8 @@ bind_joint_record_frame(
 		return vm_pin_return(element->node.document->heap, mark, status);
 	arguments[2] = vm_value_number((double)prev);
 	arguments[3] = vm_value_number((double)key);
-	status = vm_call(top->realm, vm_value_cell(top->joint_hook), VM_VALUE_UNDEFINED, arguments, 4, &returned);
+	arguments[4] = VM_VALUE_TRUE;
+	status = vm_call(top->realm, vm_value_cell(top->joint_hook), VM_VALUE_UNDEFINED, arguments, 5, &returned);
 	if (status == VM_THROWN) {
 		top->realm->exception = VM_VALUE_UNDEFINED;
 		status = 0;
@@ -5705,6 +6760,10 @@ prelude_window_navigate(
 		    source->navigation_referrer_policy != 0 ? source->navigation_referrer_policy : bind_window_referrer_policy(source),
 		    wb_buffer_string(&href), vm_to_boolean(js_argument(args, count, 2)), rules, post);
 
+	/* A user's activation of the window that asked stands behind it. */
+	if (status == 0 && (source->navigation_activation || bind_window_activation_take(source, 0)))
+		target->top_navigation_scripted = 0;
+
 done:
 	free(rules);
 	free(post);
@@ -5738,6 +6797,76 @@ prelude_set_window_wrapper(
 		return vm_throw_type_error(realm, "setWindowWrapper: parameter 1 is not a function.");
 	window = bind_window_of(realm);
 	window->window_wrapper = vm_value_as_cell(wrapper);
+	return 0;
+}
+
+/*
+ * download(url, name): saves what a link with the download attribute names (url resolved already; name is the
+ * attribute).  Only a window still shown, and not being left, saves.  Reports whether the host took it.
+ */
+static int
+prelude_download(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct wb_buffer url;
+	struct wb_buffer name;
+	int url_present;
+	int name_present;
+	int error;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only a window that is still shown, and not being left, saves, and only where the host does. */
+	*result = vm_value_boolean(0);
+	window = bind_window_of(realm);
+	if (window == NULL || window->detached || window->unloading || window->dismissal != 0 || window->host.download == NULL)
+		return 0;
+
+	/* The URL and the name, as C strings of their own. */
+	wb_buffer_init(&url);
+	wb_buffer_init(&name);
+	status = prelude_utf8_argument(args, count, 0, &url, &url_present);
+	if (status == 0)
+		status = prelude_utf8_argument(args, count, 1, &name, &name_present);
+
+	/* The host takes it. */
+	if (status == 0 && url_present) {
+		error = window->host.download(window->host.context, window, wb_buffer_string(&url), wb_buffer_string(&name));
+		*result = vm_value_boolean(error == 0);
+	}
+	wb_buffer_release(&name);
+	wb_buffer_release(&url);
+	return status;
+}
+
+/* downloads(): whether links with the download attribute are saved here. */
+static int
+prelude_downloads(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	int saves;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* A window of a host with a download folder. */
+	window = bind_window_of(realm);
+	saves = 0;
+	if (window != NULL && window->host.saves_files != NULL)
+		saves = window->host.saves_files(window->host.context);
+	*result = vm_value_boolean(saves != 0);
 	return 0;
 }
 
@@ -6515,6 +7644,232 @@ prelude_take_activation(
 	return 0;
 }
 
+/* activated(): whether the window has had a user's activation (sticky activation). */
+static int
+prelude_activated(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Succeeded: the window's flag is told. */
+	window = bind_window_of(realm);
+	*result = vm_value_boolean(window->activated);
+	return 0;
+}
+
+/* openPicker(element): asks the host to open the element's picker (an element that has none opens nothing). */
+static int
+prelude_open_picker(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_node *node;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only an element has a picker. */
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return vm_throw_type_error(realm, "openPicker: parameter 1 is not an element.");
+
+	/* The page draws the picker; a host without one opens nothing. */
+	window = bind_window_of(realm);
+	*result = VM_VALUE_UNDEFINED;
+	if (window->host.open_picker == NULL)
+		return 0;
+	status = window->host.open_picker(window->host.context, (struct dom_element *)node);
+	return status;
+}
+
+/* inputFiles(element): the FileList a file input keeps, or null when none was made for it. */
+static int
+prelude_input_files(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct dom_node *node;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only an element holds files. */
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return vm_throw_type_error(realm, "inputFiles: parameter 1 is not an element.");
+
+	/* An element without a list gives null. */
+	element = (struct dom_element *)node;
+	*result = VM_VALUE_NULL;
+	if (element->control != NULL && element->control->files != NULL)
+		*result = vm_value_cell(element->control->files);
+
+	/* Succeeded: the list or null. */
+	return 0;
+}
+
+/* setInputFiles(element, list, count, name): keeps a file input's FileList (or null), the number of its files and the first one's name. */
+static int
+prelude_set_input_files(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_object *files;
+	struct dom_node *node;
+	struct wb_units name;
+	double number;
+	vm_value list;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only an element holds files. */
+	*result = VM_VALUE_UNDEFINED;
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return vm_throw_type_error(realm, "setInputFiles: parameter 1 is not an element.");
+
+	/* How many files the list holds. */
+	status = vm_to_number(realm, js_argument(args, count, 2), &number);
+	if (status != 0)
+		return status;
+	if (!(number >= 0.0))
+		return vm_throw_type_error(realm, "setInputFiles: parameter 3 is not a count.");
+
+	/* The first file's name. */
+	wb_units_init(&name);
+	status = prelude_form_units(realm, js_argument(args, count, 3), &name);
+	if (status != 0) {
+		wb_units_release(&name);
+		return status;
+	}
+
+	/* The list, taken after the conversions, which may move objects. */
+	files = NULL;
+	list = js_argument(args, count, 1);
+	if (vm_value_is_object(list))
+		files = vm_object_of(list);
+
+	/* The input keeps it. */
+	status = dom_input_set_files((struct dom_element *)node, files, (size_t)number, name.data, name.length);
+	wb_units_release(&name);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the input holds the files. */
+	return 0;
+}
+
+/* showValidation(element, message): asks the host of the element's window to show why the control is invalid. */
+static int
+prelude_show_validation(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *home;
+	struct dom_node *node;
+	struct wb_units units;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only an element of a window's document is asked of that window's host. */
+	*result = VM_VALUE_UNDEFINED;
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return vm_throw_type_error(realm, "showValidation: parameter 1 is not an element.");
+	home = node->document->view;
+	if (home == NULL || home->detached || home->document != node->document || home->host.validation_message == NULL)
+		return 0;
+
+	/* The message's units. */
+	wb_units_init(&units);
+	status = prelude_form_units(realm, js_argument(args, count, 1), &units);
+	if (status == 0)
+		status = home->host.validation_message(home->host.context, (struct dom_element *)node, units.data, units.length);
+	wb_units_release(&units);
+	return status;
+}
+
+/* crossOriginFrame(): whether this window is a frame whose origin is not the top-level window's. */
+static int
+prelude_cross_origin_frame(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct bind_window *root;
+	struct bind_window *parent;
+	const char *lines;
+	const char *origin;
+	size_t length;
+	size_t start;
+	unsigned depth;
+	int cross;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The outermost window of this agent. */
+	window = bind_window_of(realm);
+	root = window;
+	for (depth = 0; depth < 64U && !root->remote_framed && root->parent_global != NULL; depth++) {
+		status = bind_window_of_global(realm, vm_value_cell(root->parent_global), &parent);
+		if (status != 0)
+			return status;
+		if (parent == NULL || parent == root)
+			break;
+		root = parent;
+	}
+
+	/* Of another agent's page, the top-level window is known by its origin only: the last line of those that embed. */
+	cross = 0;
+	if (root->remote_framed) {
+		lines = (const char *)root->embedder_origins.data;
+		length = root->embedder_origins.length;
+		if (length != 0U && lines[length - 1U] == '\n')
+			length--;
+		start = length;
+		while (start > 0U && lines[start - 1U] != '\n')
+			start--;
+		origin = bind_window_origin(window)->text;
+		cross = strcmp(origin, "null") == 0 || strlen(origin) != length - start ||
+		    length == start || memcmp(origin, lines + start, length - start) != 0;
+	} else if (root != window) {
+		cross = !bind_origin_same(bind_window_origin(window), bind_window_origin(root));
+	}
+
+	/* Succeeded. */
+	*result = vm_value_boolean(cross);
+	return 0;
+}
+
 /* isOpaque(): whether this window's document has an opaque origin (a sandboxed frame without allow-same-origin). */
 static int
 prelude_is_opaque(
@@ -6528,6 +7883,118 @@ prelude_is_opaque(
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 	*result = vm_value_boolean(bind_window_of(realm)->opaque != 0);
+	return 0;
+}
+
+/* hidesURL(): whether this window's referrer policy keeps its document's URL from every request it makes (no-referrer or origin). */
+static int
+prelude_hides_url(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int policy;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	policy = bind_window_referrer_policy(bind_window_of(realm));
+	*result = vm_value_boolean(policy == NET_REFERRER_NO_REFERRER || policy == NET_REFERRER_ORIGIN);
+	return 0;
+}
+
+/* frameRemoved(): whether this window's frame element is leaving its document (the page around it stays), before the window goes. */
+static int
+prelude_frame_removed(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	window = bind_window_of(realm);
+	*result = vm_value_boolean(window->removed && !window->detached);
+	return 0;
+}
+
+/* callerURL(): the URL of the page's script whose call led here, on any realm's stack, or undefined for none. */
+static int
+prelude_caller_url(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct vm_script_source *script;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	*result = VM_VALUE_UNDEFINED;
+	script = vm_script_source_of(vm_calling_source(realm->heap));
+	if (script != NULL && script->url != NULL)
+		*result = vm_value_cell(script->url);
+	return 0;
+}
+
+/* leavingDocument(): whether this window's document is being left (its unload counter is not zero). */
+static int
+prelude_leaving_document(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	window = bind_window_of(realm);
+	*result = vm_value_boolean(window->unloading || window->unload_depth != 0U);
+	return 0;
+}
+
+/*
+ * askUnload(on): a frame's documents hear beforeunload now, for the navigation its script is about to make (on true);
+ * or that navigation was not made after all, and the next one asks again (on false).  Nothing for a top-level window
+ * or a frame of another agent.
+ */
+static int
+prelude_ask_unload(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	if (!vm_to_boolean(js_argument(args, count, 0))) {
+		window->unload_asked = 0;
+		return 0;
+	}
+	if (window->frame == NULL || window->detached || window->host.before_unload == NULL)
+		return 0;
+	status = window->host.before_unload(window->host.context, window);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the scan that starts the load asks no more. */
+	window->unload_asked = 1;
 	return 0;
 }
 
@@ -6834,9 +8301,6 @@ bind_undo_note(
 	if (window == NULL || window->detached || window->editing_hook == NULL)
 		return 0;
 
-	/* This edit is newer than any of an editing host. */
-	window->host_edit_newest = 0;
-
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(window->realm->heap);
 	for (slot = 0; slot < PRELUDE_EDITING_NOTE_ARGUMENTS; slot++)
@@ -6874,33 +8338,6 @@ bind_undo_note(
 
 	/* Succeeded: the history holds the edit. */
 	return vm_pin_return(window->realm->heap, mark, 0);
-}
-
-/*
- * Says that an editing host of the window was edited, which the history does
- * not record.
- */
-void
-bind_undo_host_edit(
-	struct bind_window *window)
-{
-	/* A window that is gone keeps no history to stand against. */
-	if (window == NULL)
-		return;
-	window->host_edit_newest = 1;
-}
-
-/*
- * Tells whether the newest edit of a window was in an editing host.
- */
-int
-bind_undo_host_newest(
-	const struct bind_window *window)
-{
-	/* None without a window. */
-	if (window == NULL)
-		return 0;
-	return window->host_edit_newest;
 }
 
 /*
@@ -7381,6 +8818,57 @@ bind_selection_place(
 }
 
 /*
+ * Makes the window's selection run from one point to another, telling
+ * selectionchange as any change does.
+ */
+int
+bind_selection_span(
+	struct bind_window *window,
+	struct dom_node *start,
+	uint32_t start_offset,
+	struct dom_node *end,
+	uint32_t end_offset)
+{
+	vm_value arguments[5];
+	vm_value returned;
+	size_t mark;
+	size_t slot;
+	int status;
+
+	/* Without the prelude's hook there is no selection to move. */
+	if (window == NULL || window->detached || window->selection_hook == NULL)
+		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	for (slot = 0; slot < 5U; slot++)
+		arguments[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(window->realm->heap, arguments, 5U);
+	vm_pin_local(window->realm->heap, &returned);
+
+	/* The two points, as the hook takes them. */
+	arguments[0] = vm_value_int32(4);
+	status = bind_wrap(window, start, &arguments[1]);
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+	arguments[2] = vm_value_number((double)start_offset);
+	status = bind_wrap(window, end, &arguments[3]);
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+	arguments[4] = vm_value_number((double)end_offset);
+
+	/* The hook, and the microtasks its events left. */
+	status = vm_call(window->realm, vm_value_cell(window->selection_hook), VM_VALUE_UNDEFINED, arguments, 5U, &returned);
+	status = bind_callback_status(window, status, "the selection");
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+	status = bind_checkpoint(window);
+
+	/* Gives the answer back. */
+	return vm_pin_return(window->realm->heap, mark, status);
+}
+
+/*
  * Tells the window's selection that an element gets the focus, just before
  * the element's focus event is fired: an editing host gets a caret.
  */
@@ -7585,6 +9073,325 @@ prelude_animation_catch_up(
 	return 0;
 }
 
+/* The element a native's argument is a node of (NULL for another value). */
+static struct dom_element *
+prelude_element_of(
+	vm_value value)
+{
+	struct dom_node *node;
+
+	node = bind_node_of(value);
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return NULL;
+	return (struct dom_element *)node;
+}
+
+/*
+ * timelineMeasure(source, subject, axis, inset0, inset1, layout): what a
+ * script's scroll or view timeline measures: null when it is inactive,
+ * undefined when only a layout could tell, or [scroll, E0, E1, X0, X1,
+ * horizontal, scroller (null: the document's), direction].
+ */
+static int
+prelude_timeline_measure(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_timeline_query query;
+	struct bind_timeline_measure measure;
+	struct bind_window *window;
+	struct wb_units insets[2];
+	vm_value parts[8];
+	vm_value value;
+	size_t mark;
+	unsigned slot;
+	int known;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_NULL;
+	window = bind_window_of(realm);
+	if (window->detached || window->host.script_timeline == NULL)
+		return 0;
+
+	/* What is asked, the inset texts copied before anything is laid out. */
+	memset(&query, 0, sizeof(query));
+	query.source = prelude_element_of(js_argument(args, count, 0));
+	query.subject = prelude_element_of(js_argument(args, count, 1));
+	value = js_argument(args, count, 2);
+	if (vm_value_is_number(value))
+		query.axis = (int)vm_value_as_number(value);
+	query.layout = vm_to_boolean(js_argument(args, count, 5));
+	status = 0;
+	for (slot = 0; slot < 2U; slot++) {
+		wb_units_init(&insets[slot]);
+		value = js_argument(args, count, 3U + slot);
+		if (status == 0 && vm_value_is_string(value))
+			status = vm_string_append_units((const struct vm_string *)vm_value_as_cell(value), &insets[slot]);
+		query.inset[slot] = insets[slot].data;
+		query.inset_length[slot] = insets[slot].length;
+	}
+	known = 0;
+	if (status == 0)
+		known = window->host.script_timeline(window->host.context, window, &query, &measure);
+	wb_units_release(&insets[0]);
+	wb_units_release(&insets[1]);
+	if (status != 0)
+		return status;
+	if (known < 0)
+		*result = VM_VALUE_UNDEFINED;
+	if (known <= 0)
+		return 0;
+
+	/* The measure as an array. */
+	mark = vm_pin_enter(realm->heap);
+	for (slot = 0; slot < 8U; slot++)
+		parts[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, parts, 8U);
+	parts[0] = vm_value_number(measure.scroll);
+	for (slot = 0; slot < 4U; slot++)
+		parts[1U + slot] = vm_value_number(measure.edge[slot]);
+	parts[5] = vm_value_boolean(measure.horizontal);
+	parts[6] = VM_VALUE_NULL;
+	if (measure.scroller != NULL)
+		status = bind_wrap(window, &measure.scroller->node, &parts[6]);
+	parts[7] = vm_value_int32(measure.direction);
+	if (status == 0)
+		status = js_builtin_array(realm, parts, 8U, result);
+	return vm_pin_return(realm->heap, mark, status);
+}
+
+/* timelineScroll(scroller, horizontal): how far an element (null: the document) is scrolled along an axis, in CSS pixels. */
+static int
+prelude_timeline_scroll(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *scroller;
+	struct bind_window *window;
+	int horizontal;
+	double x;
+	double y;
+
+	UNUSED_PARAMETER(this_value);
+	window = bind_window_of(realm);
+	scroller = prelude_element_of(js_argument(args, count, 0));
+	horizontal = vm_to_boolean(js_argument(args, count, 1));
+	x = 0.0;
+	y = 0.0;
+	if (scroller != NULL) {
+		x = scroller->scroll_x;
+		y = scroller->scroll_y;
+	} else {
+		bind_window_scroll(window, &x, &y);
+	}
+	*result = vm_value_number(horizontal ? x : y);
+	return 0;
+}
+
+/* timelineSource(subject): the element a view timeline of the subject scrolls in, or with no subject document.scrollingElement; or null. */
+static int
+prelude_timeline_source(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_NULL;
+	window = bind_window_of(realm);
+	if (window->detached || window->host.script_timeline_source == NULL)
+		return 0;
+	element = window->host.script_timeline_source(window->host.context, window, prelude_element_of(js_argument(args, count, 0)));
+	if (element == NULL)
+		return 0;
+	return bind_wrap(window, &element->node, result);
+}
+
+/* timelinesEnabled(): whether scroll driven animations are on. */
+static int
+prelude_timelines_enabled(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	*result = vm_value_boolean(css_timelines_enabled());
+	return 0;
+}
+
+/* timelineLive(set): the objects a WeakSet of the prelude's holds now, in an array (the set itself holds them weakly). */
+static int
+prelude_timeline_live(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	vm_value set;
+	vm_value key;
+	vm_value value;
+	vm_value *live;
+	uint32_t index;
+	size_t held;
+	size_t filled;
+	size_t mark;
+	int status;
+	int found;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	set = js_argument(args, count, 0);
+	if (!vm_value_is_object(set))
+		return 0;
+
+	/* Counted, then taken: nothing between the two walks allocates on the heap. */
+	held = 0U;
+	index = 0U;
+	for (;;) {
+		found = js_collection_step(set, &index, &key, &value);
+		if (!found)
+			break;
+		held++;
+	}
+	live = calloc(held + 1U, sizeof(*live));
+	if (live == NULL)
+		return ENOMEM;
+	index = 0U;
+	for (filled = 0U; filled < held; filled++) {
+		found = js_collection_step(set, &index, &key, &value);
+		if (!found)
+			break;
+		live[filled] = key;
+	}
+
+	/* The array holds them; the pins do until it does. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local_values(realm->heap, live, filled);
+	status = js_builtin_array(realm, live, (uint32_t)filled, result);
+	status = vm_pin_return(realm->heap, mark, status);
+	free(live);
+	return status;
+}
+
+/* setTimelineHook(function): the function bind_timeline_sample calls (phase, serial), which returns whether it marked something. */
+static int
+prelude_set_timeline_hook(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value hook;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	hook = js_argument(args, count, 0);
+	if (!vm_value_is_callable(hook))
+		return vm_throw_type_error(realm, "setTimelineHook: parameter 1 is not a function.");
+	window = bind_window_of(realm);
+	window->timeline_hook = vm_value_as_cell(hook);
+	return 0;
+}
+
+/* timelineCount(change): adds to the timelines scripts hold that the window's frames sample. */
+static int
+prelude_timeline_count(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value value;
+	int change;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	value = js_argument(args, count, 0);
+	if (!vm_value_is_number(value))
+		return 0;
+	change = (int)vm_value_as_number(value);
+	if (change < 0 && (unsigned)-change > window->script_timelines)
+		change = -(int)window->script_timelines;
+	window->script_timelines += (unsigned)change;
+	window->timelines += (unsigned)change;
+	return 0;
+}
+
+/* timelineInsetValid(text): whether a string is one inset of a view timeline. */
+static int
+prelude_timeline_inset_valid(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct wb_units units;
+	vm_value value;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = vm_value_boolean(0);
+	value = js_argument(args, count, 0);
+	if (!vm_value_is_string(value))
+		return 0;
+	wb_units_init(&units);
+	status = vm_string_append_units((const struct vm_string *)vm_value_as_cell(value), &units);
+	if (status == 0)
+		status = css_timeline_inset_valid(realm->heap, units.data, units.length);
+	wb_units_release(&units);
+	if (status == EINVAL)
+		return 0;
+	if (status != 0)
+		return status;
+	*result = vm_value_boolean(1);
+	return 0;
+}
+
+/* timelineUnit(unit, number): a CSSUnitValue, as CSS.percent and CSS.px make them. */
+static int
+prelude_timeline_unit(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	vm_value arguments[2];
+	size_t mark;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	mark = vm_pin_enter(realm->heap);
+	arguments[0] = js_argument(args, count, 0);
+	arguments[1] = js_argument(args, count, 1);
+	vm_pin_local_values(realm->heap, arguments, 2U);
+	status = bind_surface_group_call(realm, "CSSUnitValue", "factory", arguments, 2U, result);
+	return vm_pin_return(realm->heap, mark, status);
+}
+
 /* timelineTime(): the time of the document's timeline (milliseconds of the window's clock), which stands still between frames. */
 static int
 prelude_timeline_time(
@@ -7613,11 +9420,13 @@ bind_window_media_env(
 	const struct bind_window *window,
 	struct css_media_env *env)
 {
+	memset(env, 0, sizeof(*env));
 	env->width = (float)window->viewport_exact_width;
 	env->height = (float)window->viewport_exact_height;
 	env->viewport_width = env->width;
 	env->viewport_height = env->height;
 	env->dark = window->dark;
+	env->fullscreen = window->window_fullscreen;
 	env->resolution = (float)window->device_scale;
 	env->device_width = (float)window->screen_width;
 	env->device_height = (float)window->screen_height;
@@ -7626,6 +9435,8 @@ bind_window_media_env(
 	env->rem = CSS_MEDIA_EM_PIXELS;
 	env->lh = 0.0f;
 	env->rlh = 0.0f;
+	env->measure = NULL;
+	env->measure_context = NULL;
 }
 
 /*
@@ -7662,9 +9473,29 @@ bind_window_media_matches(
 
 	/* The list tested at the viewport, the resolution and the screen. */
 	bind_window_media_env(window, &env);
+	env.measure = window_media_measure;
+	env.measure_context = window;
 	status = css_media_text_matches(units.data, units.length, &env, matches);
 	wb_units_release(&units);
 	return status;
+}
+
+/* One font unit of a media query of a window, as its host measures it by the initial font (the em and rem forms are alike); negative without one. */
+static float
+window_media_measure(
+	void *context,
+	int measure,
+	int root)
+{
+	const struct bind_window *window;
+
+	UNUSED_PARAMETER(root);
+	window = context;
+	if (window->host.media_font_unit == NULL)
+		return -1.0f;
+
+	/* Succeeded: the host's answer. */
+	return window->host.media_font_unit(window->host.context, measure);
 }
 
 /*
@@ -7880,6 +9711,87 @@ prelude_set_media_query_hook(
 	return 0;
 }
 
+/* setCookieHook(function): the function the window calls when cookies it watches have changed. */
+static int
+prelude_set_cookie_hook(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value hook;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	hook = js_argument(args, count, 0);
+	if (!vm_value_is_callable(hook))
+		return vm_throw_type_error(realm, "setCookieHook: parameter 1 is not a function.");
+	window = bind_window_of(realm);
+	window->cookie_hook = vm_value_as_cell(hook);
+	return 0;
+}
+
+/* setSvgStringHook(function): the function that gives an SVG element's href as an SVGAnimatedString. */
+static int
+prelude_set_svg_string_hook(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value hook;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	hook = js_argument(args, count, 0);
+	if (!vm_value_is_callable(hook))
+		return vm_throw_type_error(realm, "setSvgStringHook: parameter 1 is not a function.");
+	window = bind_window_of(realm);
+	window->svg_string_hook = vm_value_as_cell(hook);
+	return 0;
+}
+
+/* cookieWatch(on): starts or stops watching the cookies for this window; watching begins after the changes there are now. */
+static int
+prelude_cookie_watch(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	int on;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+
+	/* Stopping. */
+	on = js_argument(args, count, 0) == VM_VALUE_TRUE;
+	if (!on) {
+		bind_cookie_watch_end(window);
+		return 0;
+	}
+
+	/* Starting: a window that is gone, or whose host watches nothing, does not. */
+	if (window->cookie_watched || window->detached || window->host.cookie_watch == NULL || window->host.cookie_changed == NULL)
+		return 0;
+	window->cookie_seen = window->host.cookie_changed(window->host.context);
+	status = window->host.cookie_watch(window->host.context, window, 1);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the window watches. */
+	window->cookie_watched = 1;
+	return 0;
+}
+
 /* setViewportHook(function): the function the window calls when the viewport's real size changed (visualViewport's resize). */
 static int
 prelude_set_viewport_hook(
@@ -7930,7 +9842,7 @@ prelude_set_fullscreen_hook(
 	return 0;
 }
 
-/* fullscreenEnabled(): whether this window's document may be fullscreen (a top-level one, in a program that can make its window so). */
+/* fullscreenEnabled(): whether this window's document may be fullscreen (its permissions policy gives it, in a program that can make its window so). */
 static int
 prelude_fullscreen_enabled(
 	struct vm_realm *realm,
@@ -7940,18 +9852,18 @@ prelude_fullscreen_enabled(
 	vm_value *result)
 {
 	struct bind_window *window;
-	int top;
+	int permitted;
 	int able;
 
 	UNUSED_PARAMETER(this_value);
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
-	/* A frame's document is not, nor one whose program has no full screen. */
+	/* Neither a retired document nor one whose program has no full screen. */
 	window = bind_window_of(realm);
-	top = prelude_fullscreen_top(window);
+	permitted = !window->detached && bind_window_permitted(window, BIND_PERMISSION_FULLSCREEN);
 	able = 0;
-	if (top && window->host.program_fullscreen != NULL)
+	if (permitted && window->host.program_fullscreen != NULL)
 		able = window->host.program_fullscreen(window->host.context);
 	*result = vm_value_boolean(able);
 
@@ -7969,25 +9881,66 @@ prelude_ask_fullscreen(
 	vm_value *result)
 {
 	struct bind_window *window;
+	struct bind_window *root;
 	vm_value enter;
-	int top;
+	int refused;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	if (window->detached)
+		return 0;
+	enter = js_argument(args, count, 0);
+
+	/* The outermost window of the agent asks: 1 to enter, 2 to leave; a later one replaces one not taken. */
+	if (window->frame == NULL) {
+		window->fullscreen_request = 2;
+		if (enter == VM_VALUE_TRUE)
+			window->fullscreen_request = 1;
+		else
+			window->fullscreen_leaver = NULL;
+		return 0;
+	}
+
+	/* A frame's goes through it. */
+	root = prelude_fullscreen_root(window);
+	if (root == window)
+		return 0;
+	if (enter != VM_VALUE_TRUE) {
+		window->fullscreen_asking = 0;
+		(void)prelude_fullscreen_frame_ask(root, window->frame, 0);
+		return 0;
+	}
+	window->fullscreen_asking = 1;
+	refused = prelude_fullscreen_frame_ask(root, window->frame, 1);
+	if (refused)
+		bind_window_set_fullscreen(window, BROWSER_FULLSCREEN_REFUSED);
+
+	/* Succeeded: the request is on its way, or answered. */
+	return 0;
+}
+
+/* fullscreenLeaveFrame(element): an iframe of this document is fullscreen no longer, so the document it shows is not either. */
+static int
+prelude_fullscreen_leave_frame(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
 
 	UNUSED_PARAMETER(this_value);
 	*result = VM_VALUE_UNDEFINED;
 
-	/* Only a top-level document asks. */
-	window = bind_window_of(realm);
-	top = prelude_fullscreen_top(window);
-	if (!top)
+	/* Only an element shows a document. */
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT)
 		return 0;
+	prelude_fullscreen_tell_frame(bind_window_of(realm), (struct dom_element *)node, BROWSER_FULLSCREEN_NONE);
 
-	/* The request: 1 to enter, 2 to leave; a later one replaces one not taken. */
-	enter = js_argument(args, count, 0);
-	window->fullscreen_request = 2;
-	if (enter == VM_VALUE_TRUE)
-		window->fullscreen_request = 1;
-
-	/* Succeeded: the view takes it. */
+	/* Succeeded: the frame is told. */
 	return 0;
 }
 
@@ -8006,8 +9959,8 @@ prelude_set_fullscreen(
 	int on;
 	int order;
 	int root;
+	int error;
 
-	UNUSED_PARAMETER(realm);
 	UNUSED_PARAMETER(this_value);
 	*result = VM_VALUE_UNDEFINED;
 
@@ -8020,6 +9973,15 @@ prelude_set_fullscreen(
 	on = 0;
 	if (wanted == VM_VALUE_TRUE)
 		on = 1;
+
+	/* A fullscreen element's removal from the document is watched for. */
+	if (on) {
+		error = prelude_fullscreen_watch(bind_window_of(realm), element);
+		if (error != 0)
+			return error;
+	} else {
+		prelude_fullscreen_unwatch(bind_window_of(realm), element);
+	}
 
 	/*
 	 * Any but the document element takes a place in the top layer, above what was opened before; the document element
@@ -8039,11 +10001,146 @@ prelude_set_fullscreen(
 	if (order != 0)
 		node->document->modal_opened = 1;
 	dom_note_change(&element->node, DOM_CHANGE_STATE, NULL, NULL);
+	prelude_fullscreen_ancestor(bind_window_of(realm));
 	if (order != 0)
 		prelude_top_layer_reveal(node);
 
 	/* Succeeded: the element is as asked. */
 	return 0;
+}
+
+/* Watches the window's document for the removal of an element made fullscreen.  Returns 0, or an errno value. */
+static int
+prelude_fullscreen_watch(
+	struct bind_window *window,
+	struct dom_element *element)
+{
+	struct vm_cell *cell;
+	struct vm_cell **held;
+	size_t index;
+	int error;
+
+	/* Kept already. */
+	cell = &element->node.cell;
+	for (index = 0; index < window->fullscreen_elements.count; index++) {
+		held = wb_vector_at(&window->fullscreen_elements, index);
+		if (*held == cell)
+			return 0;
+	}
+
+	/* The document's removals are told from the first one on. */
+	if (window->fullscreen_removal == NULL) {
+		error = dom_removal_subscribe(window->document, window, prelude_fullscreen_removed, &window->fullscreen_removal);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the element is kept. */
+	return wb_vector_push(&window->fullscreen_elements, &cell);
+}
+
+/* Watches an element no more: it is fullscreen no longer. */
+static void
+prelude_fullscreen_unwatch(
+	struct bind_window *window,
+	const struct dom_element *element)
+{
+	struct vm_cell **held;
+	struct vm_cell **last;
+	size_t index;
+
+	/* The last takes its place. */
+	for (index = 0; index < window->fullscreen_elements.count; index++) {
+		held = wb_vector_at(&window->fullscreen_elements, index);
+		if (*held != &element->node.cell)
+			continue;
+		last = wb_vector_at(&window->fullscreen_elements, window->fullscreen_elements.count - 1U);
+		*held = *last;
+		wb_vector_pop(&window->fullscreen_elements);
+		return;
+	}
+}
+
+/*
+ * A node is about to leave the document: a fullscreen element in it (it, or
+ * one below it, through shadow trees too) is watched no longer, and the
+ * script hears of it at the next rendering update (the DOM takes its state
+ * as it goes out).  Nothing runs here.
+ */
+static void
+prelude_fullscreen_removed(
+	void *context,
+	struct dom_node *removed)
+{
+	struct bind_window *window;
+	struct dom_element *element;
+	struct vm_cell **held;
+	struct vm_cell **last;
+	size_t index;
+	int inside;
+
+	/* A node that only moves keeps its full screen. */
+	if (removed->document->moving)
+		return;
+
+	/* Each fullscreen element the node takes out. */
+	window = context;
+	index = 0;
+	while (index < window->fullscreen_elements.count) {
+		held = wb_vector_at(&window->fullscreen_elements, index);
+		element = (struct dom_element *)(void *)*held;
+		inside = removed == &element->node || dom_shadow_including_ancestor(removed, &element->node);
+		if (!inside) {
+			index++;
+			continue;
+		}
+
+		/* It leaves full screen. */
+		window->fullscreen_removed = 1;
+		last = wb_vector_at(&window->fullscreen_elements, window->fullscreen_elements.count - 1U);
+		*held = *last;
+		wb_vector_pop(&window->fullscreen_elements);
+	}
+}
+
+/*
+ * Marks the document element while the window holds a fullscreen element
+ * below it, whose root does not scroll then (the user agent's sheet), and
+ * takes the mark away otherwise; the document element fullscreen itself keeps
+ * its own state.
+ */
+static void
+prelude_fullscreen_ancestor(
+	struct bind_window *window)
+{
+	struct dom_node *child;
+	struct dom_element *root;
+	struct vm_cell **held;
+	size_t index;
+	int mark;
+
+	/* The document element. */
+	for (child = window->document->node.first_child; child != NULL && child->type != DOM_ELEMENT; child = child->next)
+		;
+	if (child == NULL)
+		return;
+	root = (struct dom_element *)child;
+	if (root->fullscreen == 1)
+		return;
+
+	/* Whether an element below it is fullscreen. */
+	mark = 0;
+	for (index = 0; index < window->fullscreen_elements.count; index++) {
+		held = wb_vector_at(&window->fullscreen_elements, index);
+		if (*held != &root->node.cell)
+			mark = 2;
+	}
+
+	/* The page is styled again when the mark changes. */
+	if (root->fullscreen == mark)
+		return;
+	root->fullscreen = mark;
+	dom_note_change(&root->node, DOM_CHANGE_STATE, NULL, NULL);
 }
 
 /* fullscreenNote(): fullscreen events wait for the next rendering update. */
@@ -8068,54 +10165,547 @@ prelude_fullscreen_note(
 	return 0;
 }
 
-/* Tells whether a window's document is a top-level one (a frame's, of this agent or another, is not). */
+/* The outermost window of the agent that the window is nested in (itself, when it is none's frame or its ancestors are gone). */
+static struct bind_window *
+prelude_fullscreen_root(
+	struct bind_window *window)
+{
+	struct bind_window *parent;
+	int depth;
+
+	/* Out through the documents that hold the iframes. */
+	for (depth = 0; depth < 64 && window->frame != NULL; depth++) {
+		parent = window->frame->node.document->view;
+		if (parent == NULL || parent->detached)
+			break;
+		window = parent;
+	}
+
+	/* Succeeded: the window the program is asked through. */
+	return window;
+}
+
+/*
+ * A frame's document (the iframe element of this agent that shows it) asks
+ * the outermost window of the agent to enter full screen or to leave it.
+ * Returns 1 when an enter is refused, since another frame's waits for its
+ * answer.
+ */
 static int
-prelude_fullscreen_top(
+prelude_fullscreen_frame_ask(
+	struct bind_window *root,
+	struct dom_element *element,
+	int enter)
+{
+	if (!enter) {
+		root->fullscreen_leaver = &element->node.cell;
+		root->fullscreen_request = 2;
+		return 0;
+	}
+
+	/* One at a time: the others are refused. */
+	if (root->fullscreen_asker != NULL && root->fullscreen_asker != &element->node.cell)
+		return 1;
+	root->fullscreen_asker = &element->node.cell;
+
+	/* A window the page holds already grants at once; one asked already answers both. */
+	if (root->fullscreen_state == BROWSER_FULLSCREEN_PAGE && !root->fullscreen_asking)
+		bind_window_set_fullscreen(root, BROWSER_FULLSCREEN_PAGE);
+	else if (!root->fullscreen_asking)
+		root->fullscreen_request = 1;
+
+	/* Succeeded: the answer comes. */
+	return 0;
+}
+
+/* A frame of another agent's request (bind.h). */
+int
+bind_window_fullscreen_frame(
+	struct dom_element *element,
+	unsigned permissions,
+	int enter)
+{
+	struct bind_window *window;
+	struct bind_window *root;
+
+	/* An iframe of no window is refused. */
+	window = element->node.document->view;
+	if (window == NULL || window->detached)
+		return 1;
+
+	/* An enter needs the feature in the frame's document and in this one. */
+	if (enter && ((permissions & BIND_PERMISSION_FULLSCREEN) == 0U || !bind_window_permitted(window, BIND_PERMISSION_FULLSCREEN)))
+		return 1;
+	root = prelude_fullscreen_root(window);
+	return prelude_fullscreen_frame_ask(root, element, enter);
+}
+
+/* Tells whether the window's request that waits is one of its frames' (bind.h). */
+int
+bind_window_fullscreen_relayed(
 	const struct bind_window *window)
 {
-	/* A window gone is none. */
-	if (window->detached)
+	if (window == NULL || window->fullscreen_asker == NULL)
 		return 0;
 
-	/* A frame of this agent, or of another. */
-	if (window->frame != NULL || window->top_global != NULL || window->remote_framed)
-		return 0;
-
-	/* Succeeded: the window is the top-level one. */
+	/* Succeeded: it serves a frame. */
 	return 1;
+}
+
+/* A retired frame's window gives up the full screen it held or asked for (internal.h). */
+void
+bind_window_fullscreen_gone(
+	struct bind_window *window)
+{
+	struct bind_window *root;
+	struct bind_window *walk;
+	int depth;
+	int held;
+
+	/* Only a frame that had a part in one, while the documents around it stay. */
+	if (window->frame == NULL)
+		return;
+	held = window->fullscreen_state == BROWSER_FULLSCREEN_PAGE || window->fullscreen_asking;
+	if (!held)
+		return;
+	walk = window;
+	for (depth = 0; depth < 64 && walk->frame != NULL; depth++) {
+		walk = walk->frame->node.document->view;
+		if (walk == NULL || walk->detached)
+			return;
+	}
+	root = walk;
+
+	/* A request that waits is dropped with no error; one that was granted is left. */
+	if (root->fullscreen_asker == &window->frame->node.cell)
+		root->fullscreen_asker = NULL;
+	if (window->fullscreen_state == BROWSER_FULLSCREEN_PAGE)
+		(void)prelude_fullscreen_frame_ask(root, window->frame, 0);
+}
+
+/* Calls the hook with an op and an iframe element of the window's document; *empty tells that the window holds no element after it. */
+static int
+prelude_fullscreen_element_call(
+	struct bind_window *window,
+	int op,
+	struct dom_element *element,
+	int *empty)
+{
+	vm_value arguments[3];
+	vm_value returned;
+	size_t mark;
+	int status;
+
+	/* A window whose prelude set no hook holds no element. */
+	*empty = 1;
+	if (window->fullscreen_hook == NULL)
+		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &returned);
+	vm_pin_local(window->realm->heap, &arguments[2]);
+	arguments[2] = VM_VALUE_UNDEFINED;
+	status = bind_wrap(window, &element->node, &arguments[2]);
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+
+	/* The call, whose failure is the page's to report. */
+	arguments[0] = vm_value_int32(op);
+	arguments[1] = vm_value_int32(0);
+	status = vm_call(window->realm, vm_value_cell(window->fullscreen_hook), VM_VALUE_UNDEFINED, arguments, 3U, &returned);
+	status = bind_callback_status(window, status, "a fullscreen listener");
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+	*empty = returned == VM_VALUE_TRUE;
+	status = bind_checkpoint(window);
+
+	/* Succeeded: the hook has run. */
+	return vm_pin_return(window->realm->heap, mark, status);
+}
+
+/*
+ * The program granted the full screen a frame's document asked for: each
+ * document from the outermost down to the asker's parent makes the iframe on
+ * the way fullscreen, and the asker is told.
+ */
+static int
+prelude_fullscreen_chain_enter(
+	struct bind_window *root,
+	struct dom_element *asker)
+{
+	struct dom_element *chain[64];
+	struct bind_window *window;
+	struct bind_window *child;
+	vm_value held[64];
+	size_t count;
+	size_t index;
+	size_t mark;
+	int remote;
+	int empty;
+	int status;
+
+	/* The iframes from the asker's out, all of them still in documents of this agent. */
+	count = 0;
+	for (;;) {
+		window = asker->node.document->view;
+		if (window == NULL || window->detached || count == 64U)
+			return 0;
+		chain[count++] = asker;
+		if (window == root)
+			break;
+		asker = window->frame;
+		if (asker == NULL)
+			return 0;
+	}
+
+	/* A document that left meanwhile asks no more. */
+	child = bind_frame_child(&chain[0]->node);
+	remote = chain[0]->frame_remote != NULL;
+	if (!remote && (child == NULL || child->detached || !child->fullscreen_asking))
+		return 0;
+
+	/* The elements are held while the scripts run. */
+	mark = vm_pin_enter(root->realm->heap);
+	for (index = 0; index < count; index++) {
+		held[index] = vm_value_cell(&chain[index]->node.cell);
+		vm_pin_argument(root->realm->heap, &held[index]);
+	}
+
+	/* The outermost first. */
+	status = 0;
+	for (index = count; index > 0U && status == 0; index--) {
+		window = chain[index - 1U]->node.document->view;
+		if (window == NULL || window->detached)
+			continue;
+		window->fullscreen_state = BROWSER_FULLSCREEN_PAGE;
+		status = prelude_fullscreen_element_call(window, 4, chain[index - 1U], &empty);
+	}
+	window = chain[0]->node.document->view;
+	if (status == 0 && window != NULL)
+		prelude_fullscreen_tell_frame(window, chain[0], BROWSER_FULLSCREEN_PAGE);
+
+	/* Succeeded: the documents hold it. */
+	return vm_pin_return(root->realm->heap, mark, status);
+}
+
+/*
+ * A frame's document left full screen.  Where each document from its parent
+ * out holds only the iframes on the way, the window leaves and they hear of
+ * it from that; else the documents up to the one that holds an element of its
+ * own put the iframes away now.  Returns 1 when the window has to leave full
+ * screen, else 0.
+ */
+static int
+prelude_fullscreen_chain_leave(
+	struct bind_window *root,
+	struct dom_element *leaver)
+{
+	int alone;
+
+	/* Asked first of each document, nothing changed. */
+	alone = prelude_fullscreen_chain_walk(root, leaver, 6);
+	if (alone)
+		return 1;
+
+	/* Put away up to the document that keeps an element. */
+	(void)prelude_fullscreen_chain_walk(root, leaver, 5);
+	return 0;
+}
+
+/*
+ * Calls the hook with the op from the leaver's iframe out, document by
+ * document, while each says that no element is left (1: all did, out to the
+ * outermost window).
+ */
+static int
+prelude_fullscreen_chain_walk(
+	struct bind_window *root,
+	struct dom_element *leaver,
+	int op)
+{
+	struct bind_window *window;
+	struct dom_element *element;
+	vm_value held;
+	size_t mark;
+	int depth;
+	int empty;
+	int status;
+
+	element = leaver;
+	for (depth = 0; depth < 64 && element != NULL; depth++) {
+		window = element->node.document->view;
+		if (window == NULL || window->detached)
+			break;
+		mark = vm_pin_enter(window->realm->heap);
+		held = vm_value_cell(&element->node.cell);
+		vm_pin_argument(window->realm->heap, &held);
+		status = prelude_fullscreen_element_call(window, op, element, &empty);
+		(void)vm_pin_return(window->realm->heap, mark, status);
+		if (status != 0 || !empty)
+			return 0;
+		if (op == 5)
+			window->fullscreen_state = BROWSER_FULLSCREEN_NONE;
+		if (window == root)
+			break;
+		element = window->frame;
+	}
+
+	/* Succeeded: every document said so. */
+	return 1;
+}
+
+/* Tells the document an iframe of the window's shows a state of the full screen. */
+static void
+prelude_fullscreen_tell_frame(
+	struct bind_window *window,
+	struct dom_element *element,
+	int state)
+{
+	struct bind_window *child;
+
+	/* One of this agent. */
+	child = bind_frame_child(&element->node);
+	if (child != NULL) {
+		if (!child->detached)
+			bind_window_set_fullscreen(child, state);
+		return;
+	}
+
+	/* One of another, which the embedder reaches. */
+	if (element->frame_remote != NULL && window->host.remote != NULL && window->host.remote->fullscreen != NULL)
+		window->host.remote->fullscreen(window->host.remote_context, element, state);
+}
+
+/* The window left the page's full screen: so do the documents in its frames that held it. */
+static void
+prelude_fullscreen_tell_tree(
+	struct bind_window *window,
+	int state)
+{
+	struct dom_embedder_cursor cursor;
+	struct dom_element *walk;
+	struct bind_window *child;
+
+	if (window->document == NULL || window->context_depth >= 64U)
+		return;
+	for (walk = dom_embedder_first(&cursor, window->document); walk != NULL; walk = dom_embedder_next(&cursor)) {
+		child = bind_frame_child(&walk->node);
+		if (child != NULL) {
+			if (!child->detached && child->fullscreen_state != BROWSER_FULLSCREEN_NONE)
+				bind_window_set_fullscreen(child, state);
+			else if (!child->detached)
+				prelude_fullscreen_tell_tree(child, state);
+		} else if (walk->frame_remote != NULL) {
+			prelude_fullscreen_tell_frame(window, walk, state);
+		}
+	}
 }
 
 /* Calls the prelude's fullscreen hook with an op and a state, then runs the jobs it left. */
 static int
 prelude_fullscreen_call(
+	struct vm_cover cover,
 	struct bind_window *window,
 	int op,
 	int state)
 {
 	vm_value arguments[2];
+	vm_value callee;
 	vm_value returned;
 	size_t mark;
 	int status;
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &callee);
 	vm_pin_local(window->realm->heap, &returned);
 
 	/* The call, whose failure is the page's to report. */
+	callee = vm_value_cell(window->fullscreen_hook);
 	arguments[0] = vm_value_int32(op);
 	arguments[1] = vm_value_int32(state);
-	status = vm_call(window->realm, vm_value_cell(window->fullscreen_hook), VM_VALUE_UNDEFINED, arguments, 2U, &returned);
+	status = vm_function_call_covered(cover, window->realm, &callee, &vm_undefined_slot, arguments, 2U, &returned);
 	status = bind_callback_status(window, status, "a fullscreen listener");
 	if (status != 0)
 		return vm_pin_return(window->realm->heap, mark, status);
 
 	/* The promises it settled run their reactions. */
-	status = bind_checkpoint(window);
+	status = bind_checkpoint_covered(cover, window);
 	if (status != 0)
 		return vm_pin_return(window->realm->heap, mark, status);
 
 	/* Succeeded: the hook has run. */
 	return vm_pin_return(window->realm->heap, mark, 0);
+}
+
+/* setCloseHook(function): the prelude's function of close requests and light dismiss. */
+static int
+prelude_set_close_hook(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value hook;
+	int callable;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* Only a function can be called later. */
+	hook = js_argument(args, count, 0);
+	callable = vm_value_is_callable(hook);
+	if (!callable)
+		return vm_throw_type_error(realm, "setCloseHook: parameter 1 is not a function.");
+	window = bind_window_of(realm);
+	window->close_hook = vm_value_as_cell(hook);
+
+	/* Succeeded: the hook is kept. */
+	return 0;
+}
+
+/* setCloseNeeds(bits): what the prelude has now to close (BIND_CLOSE_*). */
+static int
+prelude_set_close_needs(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value needs;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The prelude passes a small integer. */
+	needs = js_argument(args, count, 0);
+	window = bind_window_of(realm);
+	window->close_needs = 0U;
+	if (vm_value_is_int32(needs))
+		window->close_needs = (unsigned)vm_value_as_int32(needs);
+
+	/* Succeeded: the engine asks for what is said. */
+	return 0;
+}
+
+/* isConstructor(value): whether new applies to the value (Array.fromAsync picks its result by it). */
+static int
+prelude_is_constructor(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	vm_value value;
+	int constructs;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+
+	/* The answer is the engine's own test. */
+	value = js_argument(args, count, 0);
+	constructs = vm_value_is_constructor(value);
+	*result = VM_VALUE_FALSE;
+	if (constructs)
+		*result = VM_VALUE_TRUE;
+
+	/* Succeeded: the answer is a boolean. */
+	return 0;
+}
+
+/* activationStamp(): a number that changes at each of the user's activations of the window (0 before the first). */
+static int
+prelude_activation_stamp(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The time of the last one in microseconds, which a double holds exactly. */
+	window = bind_window_of(realm);
+	*result = vm_value_number((double)(window->activation_ns / 1000U));
+
+	/* Succeeded: the stamp is given. */
+	return 0;
+}
+
+/*
+ * Calls the prelude's close hook with an op, a node (NULL: none) and a place,
+ * then runs the jobs it left.  *answer is what it returned.
+ */
+static int
+prelude_close_call(
+	struct bind_window *window,
+	int op,
+	struct dom_node *target,
+	double client_x,
+	double client_y,
+	vm_value *answer)
+{
+	struct vm_heap *heap;
+	struct vm_cell *root;
+	vm_value arguments[4];
+	vm_value returned;
+	size_t mark;
+	size_t slot;
+	int status;
+
+	/* The window is freed with a managed realm, which a listener can cut off. */
+	heap = window->realm->heap;
+	root = NULL;
+	if (window->realm->managed)
+		root = &window->realm->cell;
+	status = vm_heap_add_root(heap, &root);
+	if (status != 0)
+		return status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(heap);
+	for (slot = 0; slot < 4U; slot++)
+		arguments[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(heap, arguments, 4U);
+	vm_pin_local(heap, &returned);
+
+	/* The arguments. */
+	arguments[0] = vm_value_int32(op);
+	arguments[2] = vm_value_number(client_x);
+	arguments[3] = vm_value_number(client_y);
+	if (target != NULL)
+		status = bind_wrap(window, target, &arguments[1]);
+
+	/* The call, whose failure is the page's to report. */
+	if (status == 0) {
+		status = vm_call(window->realm, vm_value_cell(window->close_hook), VM_VALUE_UNDEFINED, arguments, 4U, &returned);
+		status = bind_callback_status(window, status, "a close listener");
+	}
+
+	/* The promises it settled run their reactions. */
+	if (status == 0) {
+		*answer = returned;
+		status = bind_checkpoint(window);
+	}
+
+	/* Gives the slots and the root back. */
+	vm_pin_leave(heap, mark);
+	vm_heap_remove_root(heap, &root);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the hook has run. */
+	return 0;
 }
 
 /* The number of the next element of the top layer: a later one is above (counted for the process with an atomic). */
@@ -8174,6 +10764,128 @@ prelude_viewport_exact(
 }
 
 /*
+ * Tells what the window's close watchers, popovers and dialogs have to
+ * close (BIND_CLOSE_*), so that a key or a press asks only then.
+ */
+unsigned
+bind_close_needs(
+	const struct bind_window *window)
+{
+	/* A window that is gone, or whose prelude set no hook, has nothing. */
+	if (window->detached || window->close_hook == NULL)
+		return 0U;
+
+	/* A dialog shown by its open attribute alone is one the prelude learns of when it is asked. */
+	if ((window->close_needs & BIND_CLOSE_PRESS) == 0U && prelude_dialog_open(window))
+		return window->close_needs | BIND_CLOSE_REQUEST | BIND_CLOSE_PRESS;
+
+	/* Succeeded: what the prelude said it has. */
+	return window->close_needs;
+}
+
+/* Tells whether the window's document has a dialog with both an open and a closedby attribute (asked once a press or an Escape). */
+static int
+prelude_dialog_open(
+	const struct bind_window *window)
+{
+	const struct dom_element *element;
+	const struct dom_node *root;
+	const struct dom_node *node;
+
+	/* Every element, in tree order. */
+	root = &window->document->node;
+	node = root->first_child;
+	while (node != NULL) {
+		if (dom_element_is(node, DOM_NS_HTML, DOM_TAG_DIALOG)) {
+			element = (const struct dom_element *)node;
+			if (dom_attribute_ascii(element, "open") != NULL && dom_attribute_ascii(element, "closedby") != NULL)
+				return 1;
+		}
+
+		/* The next one: a child, else the next sibling of the nearest ancestor that has one. */
+		if (node->first_child != NULL) {
+			node = node->first_child;
+			continue;
+		}
+		while (node != root && node->next == NULL)
+			node = node->parent;
+		if (node == root)
+			break;
+		node = node->next;
+	}
+
+	/* None. */
+	return 0;
+}
+
+/*
+ * Asks the window to close what a close request (Escape) closes.  *handled
+ * says whether there was something, even when a listener kept it.
+ */
+int
+bind_close_request(
+	struct bind_window *window,
+	int *handled)
+{
+	vm_value answer;
+	unsigned needs;
+	int error;
+
+	/* Nothing to close leaves the key to the view. */
+	*handled = 0;
+	needs = bind_close_needs(window);
+	if ((needs & BIND_CLOSE_REQUEST) == 0U)
+		return 0;
+
+	/* The prelude closes the last group of its watchers. */
+	answer = VM_VALUE_UNDEFINED;
+	error = prelude_close_call(window, 0, NULL, 0.0, 0.0, &answer);
+	if (error != 0)
+		return error;
+	if (answer == VM_VALUE_TRUE)
+		*handled = 1;
+
+	/* Succeeded: the request is answered. */
+	return 0;
+}
+
+/*
+ * Tells the window of a press (released 0) or a release on a node at a place
+ * of its viewport: what a press and a release outside close (a popover, a
+ * dialog closedby any) is closed.
+ */
+int
+bind_light_dismiss(
+	struct bind_window *window,
+	struct dom_node *target,
+	int released,
+	double client_x,
+	double client_y)
+{
+	vm_value answer;
+	unsigned needs;
+	int op;
+	int error;
+
+	/* A page with nothing to close pays no more than this. */
+	needs = bind_close_needs(window);
+	if ((needs & BIND_CLOSE_PRESS) == 0U)
+		return 0;
+
+	/* The prelude decides what the press or the release closes. */
+	op = 1;
+	if (released)
+		op = 2;
+	answer = VM_VALUE_UNDEFINED;
+	error = prelude_close_call(window, op, target, client_x, client_y, &answer);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the press is told. */
+	return 0;
+}
+
+/*
  * Tells whether the steps of a rendering update that follow a change of
  * the viewport are waiting: a resize event not yet fired, or media query
  * lists to ask again.
@@ -8187,7 +10899,7 @@ bind_viewport_steps_pending(
 		return 0;
 
 	/* A state of the window's full screen the hook has not had, or fullscreen events not fired. */
-	if (window->fullscreen_hook != NULL && (window->fullscreen_told_count != 0U || window->fullscreen_events))
+	if (window->fullscreen_hook != NULL && (window->fullscreen_told_count != 0U || window->fullscreen_events || window->fullscreen_removed))
 		return 1;
 
 	/* A window with no size yet has no others. */
@@ -8215,11 +10927,15 @@ bind_viewport_steps_pending(
  * before the resize it brought), the window's resize event, visualViewport's
  * resize event, then the media query lists whose result changed fire their
  * change events (in the order they were made), then the fullscreen events.
+ * The caller, which gives its cover, has the window in a root.
  */
 int
 bind_viewport_steps(
+	struct vm_cover cover,
 	struct bind_window *window)
 {
+	struct dom_element *asker;
+	vm_value callee;
 	vm_value returned;
 	int canceled;
 	int status;
@@ -8230,12 +10946,34 @@ bind_viewport_steps(
 	if (!bind_viewport_steps_pending(window))
 		return 0;
 
+	/* The fullscreen elements taken out of the document since: the script drops them, and the window goes out with the last. */
+	if (window->fullscreen_removed && window->fullscreen_hook != NULL) {
+		window->fullscreen_removed = 0;
+		prelude_fullscreen_ancestor(window);
+		status = prelude_fullscreen_call(cover, window, 3, 0);
+		if (status != 0)
+			return status;
+	}
+
 	/* The window's full screen states the program told, oldest first. */
 	while (window->fullscreen_told_count != 0U && window->fullscreen_hook != NULL) {
 		state = window->fullscreen_told[0];
 		window->fullscreen_told_count--;
 		memmove(window->fullscreen_told, window->fullscreen_told + 1, window->fullscreen_told_count * sizeof(window->fullscreen_told[0]));
-		status = prelude_fullscreen_call(window, 0, state);
+
+		/* The answer to a frame's request reaches its documents before the outermost one hears of it. */
+		if ((state == BROWSER_FULLSCREEN_PAGE || state == BROWSER_FULLSCREEN_REFUSED) && window->fullscreen_asker != NULL) {
+			asker = (struct dom_element *)(void *)window->fullscreen_asker;
+			window->fullscreen_asker = NULL;
+			if (state == BROWSER_FULLSCREEN_PAGE) {
+				status = prelude_fullscreen_chain_enter(window, asker);
+				if (status != 0)
+					return status;
+			} else if (asker->node.document->view != NULL) {
+				prelude_fullscreen_tell_frame(asker->node.document->view, asker, BROWSER_FULLSCREEN_REFUSED);
+			}
+		}
+		status = prelude_fullscreen_call(cover, window, 0, state);
 		if (status != 0)
 			return status;
 	}
@@ -8244,16 +10982,17 @@ bind_viewport_steps(
 	if (window->viewport_width != window->reported_width || window->viewport_height != window->reported_height) {
 		window->reported_width = window->viewport_width;
 		window->reported_height = window->viewport_height;
-		status = bind_fire_event(window, NULL, "resize", 0, &canceled);
+		status = bind_fire_event_covered(cover, window, NULL, "resize", 0, &canceled);
 		if (status != 0)
 			return status;
-		status = bind_checkpoint(window);
+		status = bind_checkpoint_covered(cover, window);
 		if (status != 0)
 			return status;
 	}
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &callee);
 	vm_pin_local(window->realm->heap, &returned);
 
 	/* visualViewport's resize, after the window's. */
@@ -8261,11 +11000,12 @@ bind_viewport_steps(
 	    (window->viewport_exact_width != window->reported_exact_width || window->viewport_exact_height != window->reported_exact_height)) {
 		window->reported_exact_width = window->viewport_exact_width;
 		window->reported_exact_height = window->viewport_exact_height;
-		status = vm_call(window->realm, vm_value_cell(window->viewport_hook), VM_VALUE_UNDEFINED, NULL, 0, &returned);
+		callee = vm_value_cell(window->viewport_hook);
+		status = vm_function_call_covered(cover, window->realm, &callee, &vm_undefined_slot, NULL, 0U, &returned);
 		status = bind_callback_status(window, status, "a visualViewport listener");
 		if (status != 0)
 			return vm_pin_return(window->realm->heap, mark, status);
-		status = bind_checkpoint(window);
+		status = bind_checkpoint_covered(cover, window);
 		if (status != 0)
 			return vm_pin_return(window->realm->heap, mark, status);
 	}
@@ -8273,11 +11013,12 @@ bind_viewport_steps(
 	/* The media query lists, after the resize. */
 	if (window->media_changed && window->media_query_hook != NULL) {
 		window->media_changed = 0;
-		status = vm_call(window->realm, vm_value_cell(window->media_query_hook), VM_VALUE_UNDEFINED, NULL, 0, &returned);
+		callee = vm_value_cell(window->media_query_hook);
+		status = vm_function_call_covered(cover, window->realm, &callee, &vm_undefined_slot, NULL, 0U, &returned);
 		status = bind_callback_status(window, status, "a media query listener");
 		if (status != 0)
 			return vm_pin_return(window->realm->heap, mark, status);
-		status = bind_checkpoint(window);
+		status = bind_checkpoint_covered(cover, window);
 		if (status != 0)
 			return vm_pin_return(window->realm->heap, mark, status);
 	}
@@ -8285,13 +11026,80 @@ bind_viewport_steps(
 	/* The fullscreen events noted, after the resize. */
 	if (window->fullscreen_events && window->fullscreen_hook != NULL) {
 		window->fullscreen_events = 0;
-		status = prelude_fullscreen_call(window, 1, 0);
+		status = prelude_fullscreen_call(cover, window, 1, 0);
 		if (status != 0)
 			return vm_pin_return(window->realm->heap, mark, status);
 	}
 
 	/* Succeeded: the steps are done. */
 	return vm_pin_return(window->realm->heap, mark, 0);
+}
+
+/* Whether cookies the window watches have changed since it last read them. */
+int
+bind_cookie_steps_pending(
+	const struct bind_window *window)
+{
+	uint64_t changed;
+
+	/* A window that is gone, or that watches nothing, has none. */
+	if (window->detached || !window->cookie_watched || window->cookie_hook == NULL || window->host.cookie_changed == NULL)
+		return 0;
+
+	/* A number it has not read. */
+	changed = window->host.cookie_changed(window->host.context);
+	return changed != window->cookie_seen;
+}
+
+/*
+ * Fires cookieStore's change events for the changes of the cookies the
+ * window watches, on the window's own turn (the jar only wakes the page).
+ */
+int
+bind_cookie_steps(
+	struct bind_window *window)
+{
+	vm_value returned;
+	uint64_t changed;
+	size_t mark;
+	int pending;
+	int status;
+
+	/* Nothing waits. */
+	pending = bind_cookie_steps_pending(window);
+	if (!pending)
+		return 0;
+	changed = window->host.cookie_changed(window->host.context);
+
+	/* The hook reads the changes and fires the events. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &returned);
+	status = vm_call(window->realm, vm_value_cell(window->cookie_hook), VM_VALUE_UNDEFINED, NULL, 0, &returned);
+	status = bind_callback_status(window, status, "a cookie change listener");
+
+	/* A hook that read none leaves none waiting. */
+	if (window->cookie_seen < changed)
+		window->cookie_seen = changed;
+	if (status == 0)
+		status = bind_checkpoint(window);
+
+	/* Succeeded or not: the pins end. */
+	return vm_pin_return(window->realm->heap, mark, status);
+}
+
+/* Ends the window's watch of the cookies, when it has one. */
+void
+bind_cookie_watch_end(
+	struct bind_window *window)
+{
+	/* Nothing is watched. */
+	if (!window->cookie_watched)
+		return;
+
+	/* The host counts one window less; a failure to stop leaves nothing to do. */
+	window->cookie_watched = 0;
+	if (window->host.cookie_watch != NULL)
+		(void)window->host.cookie_watch(window->host.context, window, 0);
 }
 
 /*
@@ -8303,9 +11111,27 @@ bind_take_fullscreen(
 	struct bind_window *window,
 	int *enter)
 {
+	struct dom_element *leaver;
+	struct bind_window *child_window;
+
 	/* Nothing asked. */
 	if (window == NULL || window->fullscreen_request == 0)
 		return 0;
+
+	/* A frame's leave goes out through the documents around it first; the window stays while one of them holds it. */
+	if (window->fullscreen_request == 2 && window->fullscreen_leaver != NULL) {
+		leaver = (struct dom_element *)(void *)window->fullscreen_leaver;
+		window->fullscreen_leaver = NULL;
+		window->fullscreen_request = 0;
+		if (!prelude_fullscreen_chain_leave(window, leaver)) {
+			child_window = leaver->node.document->view;
+			if (child_window != NULL && !child_window->detached)
+				prelude_fullscreen_tell_frame(child_window, leaver, BROWSER_FULLSCREEN_NONE);
+			return 0;
+		}
+		*enter = 0;
+		return 1;
+	}
 
 	/* The request, handed over; an enter waits for its answer from here on. */
 	*enter = 0;
@@ -8358,6 +11184,10 @@ bind_window_set_fullscreen(
 		last = BIND_FULLSCREEN_TOLD - 1;
 	window->fullscreen_told[last] = state;
 	window->fullscreen_told_count = last + 1U;
+
+	/* A window the page no longer holds takes its frames out too. */
+	if (state == BROWSER_FULLSCREEN_NONE || state == BROWSER_FULLSCREEN_WINDOW)
+		prelude_fullscreen_tell_tree(window, state);
 }
 
 /*
@@ -8384,16 +11214,19 @@ bind_window_fullscreen_left(
 		return 0;
 
 	/* Nothing of it is taken or told afterwards. */
+	window->fullscreen_asker = NULL;
+	window->fullscreen_leaver = NULL;
 	window->fullscreen_request = 0;
 	window->fullscreen_asking = 0;
 	window->fullscreen_state = BROWSER_FULLSCREEN_NONE;
 	window->fullscreen_told_count = 0U;
 	window->fullscreen_events = 0;
+	window->fullscreen_removed = 0;
 
 	/* The script drops its elements (one whose script was stopped runs no more, and its failures are its own). */
 	stopped = bind_window_was_terminated(window);
 	if (!stopped && window->fullscreen_hook != NULL)
-		(void)prelude_fullscreen_call(window, 2, 0);
+		(void)prelude_fullscreen_call(VM_COVER_NONE, window, 2, 0);
 
 	/* Succeeded: the program's full screen was held for the document. */
 	return 1;
@@ -8406,7 +11239,9 @@ bind_window_fullscreen_left(
  * 3 says that a transition runs (the prelude asks for frames, and notes the elements' changes at each of them, until none does), 5 that
  * only animations that turn run (the prelude asks for a frame at each of their steps, as animationTick says), and 4 names
  * an element as 1 does after it went out of the document and came back (an animation it ran is cancelled, and it starts anew).  8 added
- * to 1 or 4 says that the element's animation is paused (its time, and so its events, stand still until it runs again).
+ * to 1 or 4 says that the element's animation is paused (its time, and so its events, stand still until it runs again).  16 or 32 added
+ * to 1 or 4 (the pseudo-element shifted by 4) say the animation is of the element's ::before or ::after.  serial is the one of the
+ * animation named (the one its Animation object has), 0 for the other ops and for none.
  */
 int
 bind_animation_sync(
@@ -8416,10 +11251,11 @@ bind_animation_sync(
 	const struct vm_string *name,
 	double delay,
 	double duration,
-	double iterations)
+	double iterations,
+	uint32_t serial)
 {
 	struct vm_realm *realm;
-	vm_value arguments[6];
+	vm_value arguments[7];
 	vm_value returned;
 	size_t mark;
 	size_t slot;
@@ -8427,9 +11263,9 @@ bind_animation_sync(
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(window->realm->heap);
-	for (slot = 0; slot < 6U; slot++)
+	for (slot = 0; slot < 7U; slot++)
 		arguments[slot] = VM_VALUE_UNDEFINED;
-	vm_pin_local_values(window->realm->heap, arguments, 6U);
+	vm_pin_local_values(window->realm->heap, arguments, 7U);
 	vm_pin_local(window->realm->heap, &returned);
 
 	realm = window->realm;
@@ -8448,11 +11284,48 @@ bind_animation_sync(
 	arguments[3] = vm_value_number(delay);
 	arguments[4] = vm_value_number(duration);
 	arguments[5] = vm_value_number(iterations);
-	status = vm_call(realm, vm_value_cell(window->animation_hook), VM_VALUE_UNDEFINED, arguments, 6, &returned);
+	arguments[6] = vm_value_number((double)serial);
+	status = vm_call(realm, vm_value_cell(window->animation_hook), VM_VALUE_UNDEFINED, arguments, 7, &returned);
 	status = bind_callback_status(window, status, "an animation event");
 
 	/* Gives the answer back. */
 	return vm_pin_return(window->realm->heap, mark, status);
+}
+
+/*
+ * Calls the prelude's sample of the scroll and view timelines scripts hold:
+ * phase 0 before a frame's callbacks, 1 after a layout, serial the number of
+ * the layout measured (0: measure every time).  Returns 1 when it wants one
+ * more layout.
+ */
+int
+bind_timeline_sample(
+	struct bind_window *window,
+	int phase,
+	uint32_t serial)
+{
+	struct vm_realm *realm;
+	vm_value arguments[2];
+	vm_value returned;
+	size_t mark;
+	int status;
+	int marked;
+
+	if (window->timeline_hook == NULL || window->detached || window->realm == NULL)
+		return 0;
+
+	/* The hook's answer is read after a call that may collect. */
+	realm = window->realm;
+	mark = vm_pin_enter(realm->heap);
+	returned = VM_VALUE_UNDEFINED;
+	vm_pin_local(realm->heap, &returned);
+	arguments[0] = vm_value_int32(phase);
+	arguments[1] = vm_value_number((double)serial);
+	status = vm_call(realm, vm_value_cell(window->timeline_hook), VM_VALUE_UNDEFINED, arguments, 2, &returned);
+	status = bind_callback_status(window, status, "a scroll timeline sample");
+	marked = status == 0 && vm_to_boolean(returned);
+	(void)vm_pin_return(realm->heap, mark, 0);
+	return marked;
 }
 
 /* Whether the transition events are on (the prelude has its function, and the window is not gone). */
@@ -8473,8 +11346,9 @@ bind_transition_begin(
 }
 
 /*
- * Tells the prelude a property of an element that has a transition changed its value since the pass before: its name and number, and
- * the transition's delay and duration in milliseconds.
+ * Tells the prelude a property of an element that has a transition changed its value since the pass before: its name and number, the
+ * transition's delay and duration in milliseconds, and the serial of the transition the motions run for it (0 when they run none).  The
+ * number of one of the element's ::before or ::after has the pseudo-element above DOM_TRANSITION_PSEUDO_SHIFT.
  */
 int
 bind_transition_start(
@@ -8483,10 +11357,11 @@ bind_transition_start(
 	const char *name,
 	int property,
 	double delay,
-	double duration)
+	double duration,
+	uint32_t serial)
 {
 	struct vm_realm *realm;
-	vm_value arguments[6];
+	vm_value arguments[7];
 	vm_value returned;
 	size_t mark;
 	size_t slot;
@@ -8494,9 +11369,9 @@ bind_transition_start(
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(window->realm->heap);
-	for (slot = 0; slot < 6U; slot++)
+	for (slot = 0; slot < 7U; slot++)
 		arguments[slot] = VM_VALUE_UNDEFINED;
-	vm_pin_local_values(window->realm->heap, arguments, 6U);
+	vm_pin_local_values(window->realm->heap, arguments, 7U);
 	vm_pin_local(window->realm->heap, &returned);
 
 	realm = window->realm;
@@ -8512,7 +11387,8 @@ bind_transition_start(
 	arguments[3] = vm_value_int32(property);
 	arguments[4] = vm_value_number(delay);
 	arguments[5] = vm_value_number(duration);
-	status = vm_call(realm, vm_value_cell(window->transition_hook), VM_VALUE_UNDEFINED, arguments, 6, &returned);
+	arguments[6] = vm_value_number((double)serial);
+	status = vm_call(realm, vm_value_cell(window->transition_hook), VM_VALUE_UNDEFINED, arguments, 7, &returned);
 	status = bind_callback_status(window, status, "a transition event");
 
 	/* Gives the answer back. */
@@ -8666,6 +11542,65 @@ prelude_frame_hold(
 	return 0;
 }
 
+/* renderingHold(on): the window's animation frames, and what an update of its rendering does before them, wait from now on, or go on. */
+static int
+prelude_rendering_hold(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	double on;
+	int status;
+
+	/* Whether they wait. */
+	UNUSED_PARAMETER(this_value);
+	window = bind_window_of(realm);
+	*result = VM_VALUE_UNDEFINED;
+	status = vm_to_number(realm, js_argument(args, count, 0), &on);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: noted. */
+	window->frames_suppressed = on != 0.0;
+	return 0;
+}
+
+/* renderingEnd(f): calls a function once at the end of the window's next rendering update, which is asked for (one that waits already is forgotten). */
+static int
+prelude_rendering_end(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value function;
+	int callable;
+	int status;
+
+	/* The function. */
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	function = js_argument(args, count, 0);
+	callable = vm_value_is_callable(function);
+	if (!callable)
+		return vm_throw_type_error(realm, "renderingEnd: parameter 1 is not a function.");
+
+	/* The update it waits for. */
+	window = bind_window_of(realm);
+	window->rendering_end = vm_value_as_cell(function);
+	status = bind_rendering_request(window);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: it waits. */
+	return 0;
+}
+
 /* viewTransitionActive(on, types): tells the page whether a view transition is active and the strings of its types. */
 static int
 prelude_view_transition_active(
@@ -8724,37 +11659,8 @@ prelude_view_transition_active(
 	return 0;
 }
 
-/* viewTransitionDuration(): the milliseconds the shown transition's animations run in all (-1 when the layout does not tell them yet). */
-static int
-prelude_view_transition_duration(
-	struct vm_realm *realm,
-	vm_value this_value,
-	const vm_value *args,
-	unsigned count,
-	vm_value *result)
-{
-	struct bind_window *window;
-
-	UNUSED_PARAMETER(this_value);
-	UNUSED_PARAMETER(args);
-	UNUSED_PARAMETER(count);
-	window = bind_window_of(realm);
-	*result = vm_value_number(0.0);
-	if (window->frame != NULL && window->host.view_transition_duration == NULL) {
-		struct bind_window *parent;
-
-		parent = window->frame->node.document->view;
-		if (parent != NULL && !parent->detached && parent->host.frame_view_transition_duration != NULL)
-			*result = vm_value_number(parent->host.frame_view_transition_duration(parent->host.context, window->frame));
-		return 0;
-	}
-	if (window->host.view_transition_duration != NULL)
-		*result = vm_value_number(window->host.view_transition_duration(window->host.context));
-	return 0;
-}
-
 /*
- * importModule(specifier, json, referrer): the namespace of the module the specifier names, loaded for import().  The
+ * importModule(specifier, json, referrer): a promise of the namespace of the module the specifier names, for import().  The
  * specifier is resolved against the referrer (the base URL of the script or module the import() is in) or, when that is
  * undefined, the document's base URL.  Whether the module is let in as the script's own is decided here, from the source
  * of the page's script that is running (what the loader's caller could say is not asked).  A failure is thrown.
@@ -8946,6 +11852,22 @@ prelude_animation_elapsed(
 	return 0;
 }
 
+/* animationRoot(declaration): the shadow root whose style rule wrote a computed declaration's animation-name; null for the document's. */
+static int
+prelude_animation_root(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_NULL;
+	if (count < 1U)
+		return 0;
+	return bind_computed_animation_root(realm, args[0], result);
+}
+
 /* Converts a pseudo-element enum value to its CSS selector string, or NULL for the element itself. */
 static const char *
 prelude_pseudo_name(
@@ -9008,6 +11930,8 @@ prelude_css_animations(
 	size_t index;
 	int32_t out_index;
 	int play_state;
+	int kind;
+	vm_value pseudo_value;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -9033,6 +11957,7 @@ prelude_css_animations(
 	/* Keeps in slots what is read after a call that may collect. */
 	vm_pin_local(realm->heap, &array);
 	vm_pin_local(realm->heap, &value);
+	vm_pin_local(realm->heap, &pseudo_value);
 
 	array = vm_value_cell(vm_array_create(realm->heap, realm->array_prototype));
 	if (array == VM_VALUE_EMPTY) {
@@ -9057,6 +11982,17 @@ prelude_css_animations(
 				continue;
 		}
 
+		/* A view transition's pseudo-element is named by its transition: one of none is not listed. */
+		kind = CSS_PSEUDO_KIND(items[index].pseudo);
+		pseudo_value = VM_VALUE_EMPTY;
+		if (kind >= CSS_PSEUDO_ELEMENT_VT_ROOT && kind <= CSS_PSEUDO_ELEMENT_VT_NEW) {
+			status = prelude_transition_pseudo_string(realm, window, items[index].element, items[index].pseudo, &pseudo_value);
+			if (status != 0)
+				goto cleanup;
+			if (pseudo_value == VM_VALUE_EMPTY)
+				continue;
+		}
+
 		/* 0: element */
 		status = bind_wrap(window, (struct dom_node *)&items[index].element->node, &value);
 		if (status != 0)
@@ -9069,7 +12005,9 @@ prelude_css_animations(
 
 		/* 1: pseudo */
 		pseudo_text = prelude_pseudo_name(items[index].pseudo);
-		if (pseudo_text != NULL) {
+		if (pseudo_value != VM_VALUE_EMPTY) {
+			value = pseudo_value;
+		} else if (pseudo_text != NULL) {
 			string = vm_string_from_utf8(realm->heap, pseudo_text, strlen(pseudo_text));
 			if (string == NULL) {
 				status = ENOMEM;
@@ -9183,7 +12121,8 @@ cleanup:
 }
 
 /*
- * cssAnimationControl(serial, operation, timeMs): controls a CSS animation or transition by serial.
+ * cssAnimationControl(target, serial, operation, timeMs): controls a CSS animation or transition by serial, in the
+ * document target is in now (the animation of an element moved to another document is found there, not here).
  * operation 0 returns current elapsed time in ms (or null if gone);
  * operations 1..5 (pause, play, set currentTime, finish, cancel) return 0 on success, -1 if not found, -2 if invalid state.
  */
@@ -9196,6 +12135,7 @@ prelude_css_animation_control(
 	vm_value *result)
 {
 	struct bind_window *window;
+	struct dom_node *target;
 	uint32_t serial;
 	int32_t operation;
 	double time_ms;
@@ -9205,21 +12145,28 @@ prelude_css_animation_control(
 
 	UNUSED_PARAMETER(this_value);
 	*result = vm_value_int32(-1);
-	if (count < 2U)
+	if (count < 3U)
 		return 0;
-	status = vm_to_uint32(realm, args[0], &serial);
+	status = vm_to_uint32(realm, args[1], &serial);
 	if (status != 0)
 		return status;
-	status = vm_to_int32(realm, args[1], &operation);
+	status = vm_to_int32(realm, args[2], &operation);
 	if (status != 0)
 		return status;
 	time_ms = 0.0;
-	if (count >= 3U) {
-		status = vm_to_number(realm, args[2], &time_ms);
+	if (count >= 4U) {
+		status = vm_to_number(realm, args[3], &time_ms);
 		if (status != 0)
 			return status;
 	}
+
+	/* The animation is found in the document of its target, else in the caller's. */
+	target = bind_node_of(args[0]);
 	window = bind_window_of(realm);
+	if (target != NULL &&
+	    target->document != NULL &&
+	    target->document->view != NULL)
+		window = target->document->view;
 	if (window == NULL || window->host.css_animation_control == NULL || window->detached) {
 		if (operation == 0)
 			*result = VM_VALUE_NULL;
@@ -9670,79 +12617,163 @@ prelude_transition_change(
 	return status;
 }
 
-/* viewTransitionTime(ms): sets how long the shown transition's animations have run. */
+/*
+ * cssColor(text): the 8-bit color (0xAARRGGBB) of a CSS color's text, for the blends of the colors written in a space of
+ * their own (lab(), oklch(), color()); undefined for no color and for currentcolor.
+ */
 static int
-prelude_view_transition_time(
+prelude_css_color(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
 	unsigned count,
 	vm_value *result)
 {
-	struct bind_window *window;
-	double milliseconds;
+	struct wb_units units;
+	uint32_t color;
+	int current;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
 	*result = VM_VALUE_UNDEFINED;
 	if (count < 1U)
 		return 0;
-	window = bind_window_of(realm);
-	status = vm_to_number(realm, args[0], &milliseconds);
-	if (status != 0)
+
+	/* The text's units, parsed as a color. */
+	wb_units_init(&units);
+	status = bind_value_to_units(realm, args[0], &units);
+	if (status != 0) {
+		wb_units_release(&units);
 		return status;
-
-	/* With a pseudo-element's kind and name, only that one's animations. */
-	if (count >= 3U) {
-		struct vm_string *name;
-		uint32_t pseudo;
-
-		status = vm_to_uint32(realm, args[1], &pseudo);
-		if (status != 0)
-			return status;
-		status = vm_to_string(realm, args[2], &name);
-		if (status != 0)
-			return status;
-		name = vm_atom(realm->heap, name);
-		if (name == NULL)
-			return ENOMEM;
-		if (window->host.view_transition_time_of != NULL)
-			window->host.view_transition_time_of(window->host.context, milliseconds, (int)pseudo, name);
-		return 0;
 	}
-	if (window->host.view_transition_time != NULL)
-		window->host.view_transition_time(window->host.context, milliseconds);
+	status = css_canvas_color(units.data, units.length, &color, &current);
+	wb_units_release(&units);
+	if (status == ENOMEM)
+		return status;
+	if (status != 0 || current)
+		return 0;
+
+	/* Succeeded: the color as a number. */
+	*result = vm_value_double((double)color);
 	return 0;
 }
 
-/* viewTransitionNames(): the shown transition's names, "name flags" per line. */
+/* viewTransitionPseudoName(element, number): the text of the view transition's pseudo-element a number of the page's stands for, '' when none. */
 static int
-prelude_view_transition_names(
+prelude_view_transition_pseudo_name(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
 	unsigned count,
 	vm_value *result)
 {
-	struct bind_window *window;
-	struct wb_units units;
-	struct vm_string *string;
+	const struct bind_window *window;
+	struct dom_node *node;
+	struct vm_string *empty;
+	uint32_t pseudo;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
-	UNUSED_PARAMETER(args);
-	UNUSED_PARAMETER(count);
-	window = bind_window_of(realm);
+	status = vm_to_uint32(realm, js_argument(args, count, 1), &pseudo);
+	if (status != 0)
+		return status;
+	node = bind_node_of(js_argument(args, count, 0));
+	*result = VM_VALUE_EMPTY;
+	if (node != NULL && node->type == DOM_ELEMENT) {
+		window = node->document != NULL && node->document->view != NULL ? node->document->view : bind_window_of(realm);
+		status = prelude_transition_pseudo_string(realm, window, (const struct dom_element *)node, (int)pseudo, result);
+		if (status != 0)
+			return status;
+	}
+	if (*result != VM_VALUE_EMPTY)
+		return 0;
+
+	/* None: the empty string. */
+	empty = vm_string_from_utf8(realm->heap, "", 0U);
+	if (empty == NULL)
+		return ENOMEM;
+	*result = vm_value_cell(&empty->cell);
+	return 0;
+}
+
+/*
+ * viewTransitionKeyframes(element, name): the keyframes of the user agent's rule of a name for a view transition pseudo-element
+ * (the declarations at the start, a line break, those at the end), or '' when it has no rule of the name.
+ */
+static int
+prelude_view_transition_keyframes(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct bind_window *window;
+	struct vm_string *name;
+	struct vm_string *string;
+	struct dom_node *node;
+	struct wb_units units;
+	int status;
+
+	/* The name, which nothing the host reads takes from the collector (it makes no cell). */
+	UNUSED_PARAMETER(this_value);
+	status = vm_to_string(realm, js_argument(args, count, 1), &name);
+	if (status != 0)
+		return status;
 	wb_units_init(&units);
-	status = 0;
-	if (window->host.view_transition_names != NULL)
-		status = window->host.view_transition_names(window->host.context, &units);
+	node = bind_node_of(js_argument(args, count, 0));
+	status = ENOENT;
+	if (node != NULL && node->type == DOM_ELEMENT) {
+		window = node->document != NULL && node->document->view != NULL ? node->document->view : bind_window_of(realm);
+		if (window != NULL && window->host.view_transition_keyframes != NULL)
+			status = window->host.view_transition_keyframes(window->host.context, (const struct dom_element *)node, name, &units);
+	}
+
+	/* The text, empty for none. */
+	if (status == ENOENT) {
+		wb_units_clear(&units);
+		status = 0;
+	}
 	if (status == 0) {
 		string = vm_string_from_units(realm->heap, units.data, units.length);
 		if (string == NULL)
 			status = ENOMEM;
 		else
 			*result = vm_value_cell(&string->cell);
+	}
+	wb_units_release(&units);
+	return status;
+}
+
+/*
+ * Makes the string of a view transition's pseudo-element by the number the motions keep it by, in an element's document, as
+ * the window's page names it; *result is left VM_VALUE_EMPTY when it has none.
+ */
+static int
+prelude_transition_pseudo_string(
+	struct vm_realm *realm,
+	const struct bind_window *window,
+	const struct dom_element *element,
+	int pseudo,
+	vm_value *result)
+{
+	struct wb_units units;
+	struct vm_string *string;
+	int status;
+
+	*result = VM_VALUE_EMPTY;
+	if (window == NULL || window->host.view_transition_pseudo_name == NULL)
+		return 0;
+	wb_units_init(&units);
+	status = window->host.view_transition_pseudo_name(window->host.context, element, pseudo, &units);
+	if (status == 0) {
+		string = vm_string_from_units(realm->heap, units.data, units.length);
+		if (string == NULL)
+			status = ENOMEM;
+		else
+			*result = vm_value_cell(&string->cell);
+	} else if (status == ENOENT) {
+		status = 0;
 	}
 	wb_units_release(&units);
 	return status;
@@ -9829,11 +12860,11 @@ prelude_sheet_adopted_count(
 }
 
 /*
- * scriptAnimation(element, id, keyframes, duration, delay, iterations, direction, fill, easing, composite, current, state): sets what
+ * scriptAnimation(element, id, keyframes, duration, delay, iterations, direction, fill, easing, composite, current, state, rate): sets what
  * an animation a script gave an element (Element.animate) of a number shows: the block of an @keyframes rule, its timing
  * (milliseconds; iterations Infinity for an endless one; direction 0 to 3 as animation-direction's; fill 1 backwards, 2 forwards, 3
  * both; composite 0 replace, 1 add, 2 accumulate), the easing of its whole iteration and the time it is at (milliseconds), which
- * runs (state 1) or is held (2).  scriptAnimation(element, id) ends it.
+ * runs (state 1) at the playback rate (1 when not given) or is held (2).  scriptAnimation(element, id) ends it.
  */
 static int
 prelude_script_animation(
@@ -9851,7 +12882,9 @@ prelude_script_animation(
 	struct wb_buffer easing;
 	uint16_t *units;
 	double number[8];
+	double rate;
 	uint32_t id;
+	size_t unit_count;
 	size_t index;
 	int present;
 	int status;
@@ -9878,21 +12911,27 @@ prelude_script_animation(
 	if (status != 0)
 		return status;
 	if (count < 12U)
-		return window->host.script_animation(window->host.context, element, id, NULL, 0, NULL, NULL, 0.0, 0);
+		return window->host.script_animation(window->host.context, element, id, NULL, 0, NULL, NULL, 0.0, 1.0, 0);
 
 	/* The keyframes' units. */
 	status = vm_to_string(realm, args[2], &text);
 	if (status != 0)
 		return status;
-	units = malloc((text->length != 0U ? text->length : 1U) * sizeof(*units));
+	unit_count = text->length;
+	units = malloc((unit_count != 0U ? unit_count : 1U) * sizeof(*units));
 	if (units == NULL)
 		return ENOMEM;
-	for (index = 0; index < text->length; index++)
+	for (index = 0; index < unit_count; index++)
 		units[index] = vm_string_at(text, index);
 
 	/* The numbers of the timing: duration, delay, iterations, direction, fill, (easing), composite, current, state. */
 	for (at = 0; at < 8 && status == 0; at++)
 		status = vm_to_number(realm, args[at < 5 ? 3 + at : 4 + at], &number[at]);
+
+	/* The playback rate follows the state. */
+	rate = 1.0;
+	if (status == 0 && count >= 13U)
+		status = vm_to_number(realm, args[12], &rate);
 	if (status != 0) {
 		free(units);
 		return status;
@@ -9908,10 +12947,74 @@ prelude_script_animation(
 	wb_buffer_init(&easing);
 	status = prelude_utf8_argument(args, count, 8U, &easing, &present);
 	if (status == 0)
-		status = window->host.script_animation(window->host.context, element, id, units, text->length, &timing,
-		    present ? wb_buffer_string(&easing) : NULL, isfinite(number[6]) ? number[6] / 1000.0 : 0.0, number[7] == 2.0 ? 2 : 1);
+		status = window->host.script_animation(window->host.context, element, id, units, unit_count, &timing,
+		    present ? wb_buffer_string(&easing) : NULL, isfinite(number[6]) ? number[6] / 1000.0 : 0.0, rate, number[7] == 2.0 ? 2 : 1);
 	wb_buffer_release(&easing);
 	free(units);
+	return status;
+}
+
+/* easing(text): the computed text of an easing a script wrote (linear() with every point's position), or null when it is none. */
+static int
+prelude_easing(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct wb_units units;
+	struct wb_buffer text;
+	vm_value value;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_NULL;
+	value = js_argument(args, count, 0);
+	if (!vm_value_is_string(value))
+		return 0;
+
+	/* The units are copied before anything is made on the heap. */
+	wb_units_init(&units);
+	wb_buffer_init(&text);
+	status = vm_string_append_units((const struct vm_string *)vm_value_as_cell(value), &units);
+	if (status == 0)
+		status = css_timing_canonical(units.data, units.length, &text);
+	if (status == 0)
+		status = bind_string(realm, wb_buffer_string(&text), result);
+	if (status == EINVAL)
+		status = 0;
+	wb_units_release(&units);
+	wb_buffer_release(&text);
+	return status;
+}
+
+/* ease(text, x): the value of an easing's computed text at a progress. */
+static int
+prelude_ease(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct wb_buffer text;
+	double progress;
+	int present;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	status = vm_to_number(realm, js_argument(args, count, 1), &progress);
+	if (status != 0)
+		return status;
+	wb_buffer_init(&text);
+	status = prelude_utf8_argument(args, count, 0, &text, &present);
+	if (status == 0 && present)
+		progress = (double)css_timing_ease((float)progress, wb_buffer_string(&text));
+	if (status == 0)
+		*result = vm_value_number(progress);
+	wb_buffer_release(&text);
 	return status;
 }
 
@@ -10095,6 +13198,268 @@ cleanup:
 }
 
 /*
+ * viewTransitionRule(prelude, body): parses an @view-transition rule into [navigation, types]; navigation is "auto",
+ * "none" or "" when the rule gives none, types an array of the given types (null when the rule gives no types).  Returns
+ * null when the rule is invalid.
+ */
+static int
+prelude_view_transition_rule(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct wb_units prelude;
+	struct wb_units body;
+	struct wb_vector types;
+	struct vm_string *string;
+	const char *word;
+	vm_value array;
+	vm_value list;
+	vm_value item;
+	size_t mark;
+	size_t index;
+	int navigation;
+	int has_types;
+	int valid;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_NULL;
+	wb_units_init(&prelude);
+	wb_units_init(&body);
+	wb_vector_init(&types, sizeof(struct vm_string *));
+	status = vm_to_string(realm, js_argument(args, count, 0), &string);
+	if (status == 0)
+		status = vm_string_append_units(string, &prelude);
+	if (status == 0)
+		status = vm_to_string(realm, js_argument(args, count, 1), &string);
+	if (status == 0)
+		status = vm_string_append_units(string, &body);
+
+	/* The engine's grammar reads the two texts; the types it gives are atoms. */
+	navigation = CSS_VIEW_TRANSITION_UNSET;
+	has_types = 0;
+	valid = 0;
+	if (status == 0)
+		status = css_view_transition_rule_parse(realm->heap, prelude.data, prelude.length, body.data, body.length,
+		    &navigation, &types, &has_types, &valid);
+	wb_units_release(&prelude);
+	wb_units_release(&body);
+	if (status != 0 || !valid) {
+		wb_vector_release(&types);
+		return status;
+	}
+
+	/* The two arrays, pinned while the strings go in. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &array);
+	vm_pin_local(realm->heap, &list);
+	vm_pin_local(realm->heap, &item);
+	list = VM_VALUE_NULL;
+	array = vm_value_cell(vm_array_create(realm->heap, realm->array_prototype));
+	if (array == VM_VALUE_EMPTY) {
+		status = ENOMEM;
+		goto unpinned;
+	}
+
+	/* The navigation word goes first. */
+	word = "";
+	if (navigation == CSS_VIEW_TRANSITION_AUTO)
+		word = "auto";
+	else if (navigation == CSS_VIEW_TRANSITION_NONE)
+		word = "none";
+	string = vm_string_from_utf8(realm->heap, word, strlen(word));
+	if (string == NULL) {
+		status = ENOMEM;
+		goto unpinned;
+	}
+	item = vm_value_cell(&string->cell);
+	status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(0), item, VM_PROPERTY_DEFAULT);
+	if (status != 0)
+		goto unpinned;
+
+	/* The types, when the rule gives them. */
+	if (has_types) {
+		list = vm_value_cell(vm_array_create(realm->heap, realm->array_prototype));
+		if (list == VM_VALUE_EMPTY) {
+			status = ENOMEM;
+			goto unpinned;
+		}
+	}
+	for (index = 0; index < types.count; index++) {
+		item = vm_value_cell(&(*(struct vm_string **)wb_vector_at(&types, index))->cell);
+		status = vm_object_define(realm->heap, vm_object_of(list), vm_value_int32((int32_t)index), item, VM_PROPERTY_DEFAULT);
+		if (status != 0)
+			goto unpinned;
+	}
+	status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(1), list, VM_PROPERTY_DEFAULT);
+	if (status == 0)
+		*result = vm_value_cell(&vm_object_now(vm_object_of(array))->cell);
+
+unpinned:
+	status = vm_pin_return(realm->heap, mark, status);
+	wb_vector_release(&types);
+
+	/* Succeeded, or the error of the reading. */
+	return status;
+}
+
+/*
+ * paletteRule(prelude, body): parses an @font-palette-values rule into [name, families' text, base-palette's text,
+ * [entry, color's text, ...]], or returns null when the rule is invalid.
+ */
+static int
+prelude_palette_rule(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct css_palette_rule rule;
+	struct wb_arena arena;
+	struct wb_units prelude;
+	struct wb_units body;
+	struct wb_units text;
+	struct vm_string *string;
+	vm_value array;
+	vm_value colors;
+	vm_value item;
+	uint16_t unit;
+	char number[16];
+	size_t mark;
+	size_t index;
+	size_t at;
+	size_t end;
+	int valid;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_NULL;
+	wb_units_init(&prelude);
+	wb_units_init(&body);
+	wb_units_init(&text);
+	wb_arena_init(&arena, 1024U);
+
+	/* The two texts, read by the engine's grammar. */
+	status = vm_to_string(realm, js_argument(args, count, 0), &string);
+	if (status == 0)
+		status = vm_string_append_units(string, &prelude);
+	if (status == 0)
+		status = vm_to_string(realm, js_argument(args, count, 1), &string);
+	if (status == 0)
+		status = vm_string_append_units(string, &body);
+	valid = 0;
+	if (status == 0)
+		status = css_palette_rule_parse(realm->heap, &arena, prelude.data, prelude.length, body.data, body.length, &rule, &valid);
+	if (status != 0 || !valid)
+		goto released;
+
+	/* Builds the answer with what it is made of rooted. */
+	mark = vm_pin_enter(realm->heap);
+	array = VM_VALUE_UNDEFINED;
+	colors = VM_VALUE_UNDEFINED;
+	item = VM_VALUE_UNDEFINED;
+	vm_pin_local(realm->heap, &array);
+	vm_pin_local(realm->heap, &colors);
+	vm_pin_local(realm->heap, &item);
+	array = vm_value_cell(vm_array_create(realm->heap, realm->array_prototype));
+	if (array == VM_VALUE_EMPTY) {
+		status = ENOMEM;
+		goto unpinned;
+	}
+	colors = vm_value_cell(vm_array_create(realm->heap, realm->array_prototype));
+	if (colors == VM_VALUE_EMPTY) {
+		status = ENOMEM;
+		goto unpinned;
+	}
+	status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(3), colors, VM_PROPERTY_DEFAULT);
+	if (status != 0)
+		goto unpinned;
+
+	/* The name, the families and the base palette. */
+	for (at = 0; at < rule.name->length && status == 0; at++) {
+		unit = vm_string_at(rule.name, at);
+		status = wb_units_append(&text, &unit, 1U);
+	}
+	if (status == 0)
+		status = prelude_palette_put(realm, &array, &item, 0U, text.data, text.length);
+	text.length = 0;
+	for (index = 0; index < rule.family_count && status == 0; index++) {
+		if (index != 0)
+			status = wb_utf8_to_units((const unsigned char *)", ", 2U, &text);
+		if (status == 0)
+			status = css_palette_family_write(rule.families[index], &text);
+	}
+	if (status == 0)
+		status = prelude_palette_put(realm, &array, &item, 1U, text.data, text.length);
+	text.length = 0;
+	number[0] = '\0';
+	if (rule.base == CSS_FONT_PALETTE_LIGHT)
+		snprintf(number, sizeof(number), "light");
+	else if (rule.base == CSS_FONT_PALETTE_DARK)
+		snprintf(number, sizeof(number), "dark");
+	else if (rule.base == CSS_FONT_PALETTE_NAMED)
+		snprintf(number, sizeof(number), "%u", (unsigned)rule.base_index);
+	if (status == 0)
+		status = wb_utf8_to_units((const unsigned char *)number, strlen(number), &text);
+	if (status == 0)
+		status = prelude_palette_put(realm, &array, &item, 2U, text.data, text.length);
+
+	/* The colours: each entry's number, then its colour as the body writes it. */
+	for (index = 0; index < rule.color_count && status == 0; index++) {
+		status = vm_object_define(realm->heap, vm_object_of(colors), vm_value_int32((int32_t)(index * 2U)),
+		    vm_value_int32((int32_t)rule.colors[index].entry), VM_PROPERTY_DEFAULT);
+		end = rule.colors[index].end;
+		if (end > body.length)
+			end = body.length;
+		if (status == 0)
+			status = prelude_palette_put(realm, &colors, &item, (uint32_t)(index * 2U + 1U), body.data + rule.colors[index].start, end - rule.colors[index].start);
+	}
+	if (status == 0)
+		*result = vm_value_cell(&vm_object_now(vm_object_of(array))->cell);
+
+unpinned:
+	status = vm_pin_return(realm->heap, mark, status);
+
+released:
+	wb_arena_release(&arena);
+	wb_units_release(&prelude);
+	wb_units_release(&body);
+	wb_units_release(&text);
+
+	/* Succeeded, or the error of the reading. */
+	return status;
+}
+
+/* Puts a string of units at an index of an array the caller has pinned, through item, which it has pinned too. */
+static int
+prelude_palette_put(
+	struct vm_realm *realm,
+	vm_value *array,
+	vm_value *item,
+	uint32_t index,
+	const uint16_t *units,
+	size_t length)
+{
+	struct vm_string *string;
+	int status;
+
+	string = vm_string_from_units(realm->heap, units, length);
+	if (string == NULL)
+		return ENOMEM;
+	*item = vm_value_cell(&string->cell);
+	status = vm_object_define(realm->heap, vm_object_of(*array), vm_value_int32((int32_t)index), *item, VM_PROPERTY_DEFAULT);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the string is in the array. */
+	return 0;
+}
+
+/*
  * registerProperty(name, syntax, inherits, initial): registers a custom property for the window's cascade (initial undefined:
  * none); false when the registration is not valid (an initial value its syntax does not take, or one that is not
  * computationally independent).  The caller has checked the rest, and that the name is not registered yet.
@@ -10161,7 +13526,7 @@ prelude_register_property(
 			return ENOMEM;
 		}
 		if (status == 0) {
-			status = css_sheet_resolve_urls(sheet, prelude_resolve_property_url, &url_context);
+			status = css_sheet_resolve_urls(sheet, NULL, prelude_resolve_property_url, &url_context);
 			net_url_release(&url_context.base);
 			if (status != 0) {
 				css_sheet_destroy(sheet);
@@ -10339,6 +13704,8 @@ prelude_fonts_load(
 /*
  * fontsDeclare(document, cssText, quiet): declares for the document the web
  * face of one @font-face rule a script made (quiet: no page text names it).
+ * A face made from bytes gives them too, and the number of its first declaration
+ * for the document (0: none), as fontsDeclare(document, cssText, quiet, bytes, first).
  * The number that drops it again, or 0 when the text names no face to fetch.
  */
 static int
@@ -10352,6 +13719,10 @@ prelude_fonts_declare(
 	struct bind_window *window;
 	struct dom_node *node;
 	struct vm_string *string;
+	struct bind_font_file file;
+	const struct bind_font_file *given;
+	unsigned char *bytes;
+	int found;
 	struct wb_units units;
 	uint32_t id;
 	int status;
@@ -10372,10 +13743,21 @@ prelude_fonts_declare(
 	wb_units_init(&units);
 	status = vm_string_append_units(string, &units);
 
+	/* The bytes of a face made from a buffer (nothing below moves or frees them), and the number of its first declaration. */
+	given = NULL;
+	if (status == 0 && count > 3U) {
+		found = js_typed_bytes(args[3], &bytes, &file.length);
+		if (found) {
+			file.bytes = bytes;
+			file.first = (uint32_t)vm_value_as_number(js_argument(args, count, 4));
+			given = &file;
+		}
+	}
+
 	/* The face, declared for the document. */
 	id = 0U;
 	if (status == 0)
-		status = window->host.fonts_declare(window->host.context, (struct dom_document *)node, units.data, units.length, js_argument(args, count, 2) == VM_VALUE_TRUE, &id);
+		status = window->host.fonts_declare(window->host.context, (struct dom_document *)node, units.data, units.length, js_argument(args, count, 2) == VM_VALUE_TRUE, given, &id);
 	wb_units_release(&units);
 
 	/* A text that names no face to fetch is told by the number 0. */
@@ -10445,7 +13827,7 @@ prelude_fonts_state(
 	return 0;
 }
 
-/* fontsList(document): flat array [id, state, id, state, ...] of active non-shadow sheet faces in cascade order. */
+/* fontsList(document): flat array [id, state, id, state, ...] of active sheet faces in cascade order. */
 static int
 prelude_fonts_list(
 	struct vm_realm *realm,
@@ -10885,7 +14267,10 @@ prelude_import_rewrite(
 	return vm_native_run(realm, bind_cssom_import_rewrite, args[0], args + 1, count - 1U, result);
 }
 
-/* setPopover(element, open, modal): whether the element is in the top layer, as a popover or as a modal dialog (the page is styled again). */
+/*
+ * setPopover(element, open, modal, source): whether the element is in the top layer, as a popover or as a modal dialog (the
+ * page is styled again); source is the element that showed a popover (its button or showPopover's source), if one did.
+ */
 static int
 prelude_set_popover(
 	struct vm_realm *realm,
@@ -10895,6 +14280,7 @@ prelude_set_popover(
 	vm_value *result)
 {
 	struct dom_node *node;
+	struct dom_node *source;
 	struct dom_element *element;
 	int open;
 	int order;
@@ -10917,6 +14303,17 @@ prelude_set_popover(
 		element->dialog_modal = open && js_argument(args, count, 2) == VM_VALUE_TRUE;
 		if (element->dialog_modal != 0)
 			node->document->modal_opened = 1;
+
+		/* The element that showed it, which Tab's order puts it after until it closes. */
+		source = NULL;
+		if (open)
+			source = bind_node_of(js_argument(args, count, 3));
+		element->popover_invoker = NULL;
+		if (source != NULL && source->type == DOM_ELEMENT) {
+			element->popover_invoker = (struct dom_element *)source;
+			dom_node_barrier(node, source);
+			node->document->popover_invoked = 1;
+		}
 		dom_note_change(&element->node, DOM_CHANGE_STATE, NULL, NULL);
 		if (open)
 			prelude_top_layer_reveal(node);
@@ -10925,7 +14322,11 @@ prelude_set_popover(
 	return 0;
 }
 
-/* setCustomState(element, built): a custom element its constructor built (true) or whose upgrade failed or is running (false). */
+/*
+ * setCustomState(element, built, form, bare): a custom element its constructor built (true) or whose upgrade failed or is
+ * running (false); form says whether it is a form-associated one from now (true) or no longer (false), and leaves it
+ * as it is when missing; bare (true) says that its definition disables shadow roots.
+ */
 static int
 prelude_set_custom_state(
 	struct vm_realm *realm,
@@ -10935,7 +14336,12 @@ prelude_set_custom_state(
 	vm_value *result)
 {
 	struct dom_node *node;
+	struct dom_element *element;
+	struct bind_window *window;
+	vm_value given;
+	vm_value form;
 	int built;
+	int status;
 
 	UNUSED_PARAMETER(realm);
 	UNUSED_PARAMETER(this_value);
@@ -10943,9 +14349,241 @@ prelude_set_custom_state(
 	node = bind_node_of(js_argument(args, count, 0));
 	if (node == NULL || node->type != DOM_ELEMENT)
 		return 0;
-	built = js_argument(args, count, 1) == VM_VALUE_TRUE;
-	dom_element_set_custom_state((struct dom_element *)node, built ? DOM_CUSTOM_BUILT : DOM_CUSTOM_FAILED);
+	element = (struct dom_element *)node;
+	given = js_argument(args, count, 1);
+	built = given == VM_VALUE_TRUE;
+	dom_element_set_custom_state(element, built ? DOM_CUSTOM_BUILT : DOM_CUSTOM_FAILED);
+
+	/* Its definition disables the shadow root the parser would attach to it. */
+	if (js_argument(args, count, 3) == VM_VALUE_TRUE)
+		node->flags |= DOM_NODE_CUSTOM_NO_SHADOW;
+
+	/* It becomes a control of its form: the kept lists of controls are made again, and what reads that of it and of its form is styled again. */
+	form = js_argument(args, count, 2);
+	if (form == VM_VALUE_TRUE && (node->flags & DOM_NODE_FORM_CUSTOM) == 0U) {
+		node->flags |= DOM_NODE_FORM_CUSTOM;
+		node->document->listed_generation++;
+		dom_note_change(node, DOM_CHANGE_STATE, NULL, NULL);
+	}
+
+	/* One that names its form makes a change of an id worth looking at. */
+	window = bind_document_window(node->document);
+	if (form == VM_VALUE_TRUE && window != NULL && dom_attribute_ascii(element, "form") != NULL)
+		window->custom_form_ids = 1;
+
+	/* It is one no longer: what it said of its validity is taken back while it still is one, and then the mark. */
+	if (form == VM_VALUE_FALSE && (node->flags & DOM_NODE_FORM_CUSTOM) != 0U) {
+		status = dom_control_set_internals(element, 0U);
+		if (status != 0)
+			return status;
+		dom_note_change(node, DOM_CHANGE_STATE, NULL, NULL);
+		node->flags &= ~DOM_NODE_FORM_CUSTOM;
+		node->document->listed_generation++;
+		dom_note_change(node, DOM_CHANGE_STATE, NULL, NULL);
+	}
 	return 0;
+}
+
+/* customForms(): a definition has form callbacks, so the window's form-associated custom elements are recorded when their forms change. */
+static int
+prelude_custom_forms(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	if (window != NULL)
+		window->custom_forms = 1;
+
+	/* Succeeded: the window records its changes from now on. */
+	return 0;
+}
+
+/*
+ * setCustomStates(element, joined): the states of a custom element's CustomStateSet, joined with U+0000 before, between and
+ * after them ("" for none); the page is styled again where :state() is read when they changed.
+ */
+static int
+prelude_set_custom_states(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+	struct dom_element *element;
+	struct vm_string *string;
+	vm_value given;
+	int same;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	node = bind_node_of(js_argument(args, count, 0));
+	given = js_argument(args, count, 1);
+	if (node == NULL || node->type != DOM_ELEMENT || !vm_value_is_string(given))
+		return 0;
+	element = (struct dom_element *)node;
+	status = bind_to_string(realm, given, &string);
+	if (status != 0)
+		return status;
+	if (string->length == 0)
+		string = NULL;
+
+	/* The same states leave the style as it is. */
+	same = string == NULL && element->custom_states == NULL;
+	if (string != NULL && element->custom_states != NULL)
+		same = vm_string_equal(string, element->custom_states);
+	if (same)
+		return 0;
+	element->custom_states = string;
+	if (string != NULL)
+		dom_node_barrier(node, string);
+	dom_note_change(node, DOM_CHANGE_STATE, NULL, NULL);
+
+	/* Succeeded: the element has its new states. */
+	return 0;
+}
+
+/* Finds the form-associated custom element an argument is, or NULL when it is none. */
+static struct dom_element *
+prelude_internals_element(
+	const vm_value *args,
+	unsigned count)
+{
+	struct dom_node *node;
+
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT || (node->flags & DOM_NODE_FORM_CUSTOM) == 0U)
+		return NULL;
+
+	/* Succeeded: the element. */
+	return (struct dom_element *)node;
+}
+
+/*
+ * internalsFlags(element, flags): the validity flags (DOM_VALIDITY_*) a form-associated custom element gave itself,
+ * -1 for another element; with flags, they are kept first.
+ */
+static int
+prelude_internals_flags(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	vm_value given;
+	double number;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = vm_value_int32(-1);
+	element = prelude_internals_element(args, count);
+	if (element == NULL)
+		return 0;
+
+	/* The new flags, when some are given. */
+	given = js_argument(args, count, 1);
+	if (given != VM_VALUE_UNDEFINED) {
+		status = vm_to_number(realm, given, &number);
+		if (status != 0)
+			return status;
+		status = dom_control_set_internals(element, (unsigned)number);
+		if (status != 0)
+			return status;
+	}
+
+	/* Succeeded: the flags it holds now. */
+	*result = vm_value_int32(element->control != NULL ? (int32_t)element->control->internals_flags : 0);
+	return 0;
+}
+
+/* internalsForm(element): the form that owns a form-associated custom element, or null. */
+static int
+prelude_internals_form(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct dom_element *form;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_NULL;
+	element = prelude_internals_element(args, count);
+	if (element == NULL)
+		return 0;
+
+	/* Its form's object, when it has one. */
+	form = dom_form_owner(element);
+	if (form == NULL)
+		return 0;
+	status = bind_wrap(bind_window_of(realm), &form->node, result);
+	return status;
+}
+
+/* internalsShadow(element): an element's shadow root, a closed one too, or null. */
+static int
+prelude_internals_shadow(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+	struct dom_node *shadow;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_NULL;
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return 0;
+
+	/* The root's object, when it has one. */
+	shadow = ((struct dom_element *)node)->shadow_root;
+	if (shadow == NULL)
+		return 0;
+	status = bind_wrap(bind_window_of(realm), shadow, result);
+	return status;
+}
+
+/* internalsLabels(element): the labels of a form-associated custom element. */
+static int
+prelude_internals_labels(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_NULL;
+	element = prelude_internals_element(args, count);
+	if (element == NULL)
+		return 0;
+
+	/* The list kept with its state. */
+	status = bind_element_labels(realm, &element->node, result);
+	return status;
 }
 
 /* customAttributes(observer, names): the observer that hears of the changes of the names (null for all) on built custom elements. */
@@ -11048,7 +14686,7 @@ prelude_custom_tree(
 	struct dom_node **items;
 	struct vm_string *name;
 	vm_value array;
-	struct vm_object *roots_array;
+	vm_value roots_array;
 	struct wb_vector found;
 	struct wb_vector roots;
 	vm_value argument;
@@ -11058,6 +14696,7 @@ prelude_custom_tree(
 
 	/* Keeps in slots what is read after a call that may collect. */
 	vm_pin_local(realm->heap, &array);
+	vm_pin_local(realm->heap, &roots_array);
 
 	UNUSED_PARAMETER(this_value);
 	window = bind_window_of(realm);
@@ -11072,16 +14711,18 @@ prelude_custom_tree(
 	argument = js_argument(args, count, 1);
 	name = vm_value_is_string(argument) ? (struct vm_string *)vm_value_as_cell(argument) : NULL;
 	argument = js_argument(args, count, 2);
-	roots_array = vm_value_is_object(argument) ? vm_object_of(argument) : NULL;
+	roots_array = VM_VALUE_EMPTY;
+	if (vm_value_is_object(argument))
+		roots_array = argument;
 
 	/* Nothing to find for a name no element of the document waits for, when no shadow root is asked for or can be met. */
-	if (name != NULL && !dom_custom_waiting(root->document, name) && (roots_array == NULL || !root->document->shadow_attached))
+	if (name != NULL && !dom_custom_waiting(root->document, name) && (roots_array == VM_VALUE_EMPTY || !root->document->shadow_attached))
 		return 0;
 
 	/* The nodes first, before any wrapper is made (no script runs while they are found). */
 	wb_vector_init(&found, sizeof(struct dom_node *));
 	wb_vector_init(&roots, sizeof(struct dom_node *));
-	status = prelude_custom_walk(root, name, &found, roots_array != NULL ? &roots : NULL);
+	status = prelude_custom_walk(root, name, &found, roots_array != VM_VALUE_EMPTY ? &roots : NULL);
 
 	/* Their objects. */
 	items = found.items;
@@ -11089,7 +14730,7 @@ prelude_custom_tree(
 		status = bind_array_push_node(window, vm_object_of(array), items[index]);
 	items = roots.items;
 	for (index = 0; status == 0 && index < roots.count; index++)
-		status = bind_array_push_node(window, roots_array, items[index]);
+		status = bind_array_push_node(window, vm_object_of(roots_array), items[index]);
 	wb_vector_release(&found);
 	wb_vector_release(&roots);
 	return status;
@@ -11158,6 +14799,8 @@ bind_javascript_url_allowed(
 /*
  * javascriptURLRun(source): runs the script of a javascript: URL the policies let in, as an inline script of the
  * document (it is no string made into code: eval's permission is not asked for).  Its errors are reported here.
+ * When a framed window's script ends with a string and the same document still stands, the string replaces that
+ * frame's document; that of a top-level window is returned, for the caller to write in place of its document.
  */
 static int
 prelude_javascript_url_run(
@@ -11168,19 +14811,57 @@ prelude_javascript_url_run(
 	vm_value *result)
 {
 	struct bind_window *window;
+	struct dom_document *before_document;
+	struct vm_cell *root;
 	struct wb_units source;
+	struct wb_units made;
+	struct vm_string *text;
+	int string;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
 	*result = VM_VALUE_UNDEFINED;
 	window = bind_window_of(realm);
+	if (window == NULL || window->detached || window->document == NULL)
+		return 0;
 
-	/* The script's text. */
+	/* Pins the current document across script execution so we only replace if it did not change. */
+	before_document = window->document;
+	root = &before_document->node.cell;
+	status = vm_heap_add_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+
+	/* Runs the script, and keeps the string it ends with when a document can be made of it. */
 	wb_units_init(&source);
+	wb_units_init(&made);
+	string = 0;
 	status = prelude_form_units(realm, js_argument(args, count, 0), &source);
-	if (status == 0)
-		status = bind_javascript_url_run(window, source.data, source.length, NULL, NULL);
+	if (status == 0) {
+		if (window->frame == NULL || window->host.frame_made != NULL)
+			status = bind_javascript_url_run(window, source.data, source.length, &made, &string);
+		else
+			status = bind_javascript_url_run(window, source.data, source.length, NULL, NULL);
+	}
 	wb_units_release(&source);
+
+	/* Replaces the frame's document when a string was returned and the same window and document remain active. */
+	before_document = (struct dom_document *)root;
+	if (status == 0 && string &&
+	    !window->detached &&
+	    window->frame != NULL &&
+	    window->document == before_document &&
+	    bind_frame_child(&window->frame->node) == window &&
+	    window->host.frame_made != NULL)
+		status = window->host.frame_made(window->host.context, window, made.data, made.length);
+	else if (status == 0 && string && !window->detached && window->frame == NULL && window->document == before_document) {
+		text = vm_string_from_units(realm->heap, made.data, made.length);
+		status = text == NULL ? ENOMEM : 0;
+		if (text != NULL)
+			*result = vm_value_cell(text);
+	}
+	wb_units_release(&made);
+	vm_heap_remove_root(realm->heap, &root);
 
 	/* The script was stopped, or memory ran out. */
 	if (status != 0)
@@ -11191,8 +14872,10 @@ prelude_javascript_url_run(
 }
 
 /*
- * Runs a javascript: URL's decoded script in the window.  When made is given
- * and the script ends with a string, it is appended to made and *string is set.
+ * Runs a javascript: URL's decoded script in the window, after the window's
+ * Trusted Types have judged it when it requires trusted values: what they give
+ * is what runs, and what they refuse does not.  When made is given and the
+ * script ends with a string, it is appended to made and *string is set.
  */
 int
 bind_javascript_url_run(
@@ -11203,7 +14886,29 @@ bind_javascript_url_run(
 	int *string)
 {
 	struct wb_buffer location;
+	struct wb_units judged;
+	int sandboxed;
+	int allowed;
 	int status;
+
+	/* A window that requires trusted values judges the script, unless its sandbox runs none anyway. */
+	wb_units_init(&judged);
+	sandboxed = window->sandbox & BIND_SANDBOX_SCRIPTS;
+	if (window->trusted_required && sandboxed == 0) {
+		status = bind_trusted_url_script(window, source, length, &judged, &allowed);
+		if (status != 0 || !allowed) {
+			wb_units_release(&judged);
+			return status;
+		}
+
+		/* The default policy's script may have taken the window away. */
+		if (window->detached || window->document == NULL) {
+			wb_units_release(&judged);
+			return 0;
+		}
+		source = judged.data;
+		length = judged.length;
+	}
 
 	/* The document's URL names the script in its errors. */
 	wb_buffer_init(&location);
@@ -11211,6 +14916,7 @@ bind_javascript_url_run(
 	if (status == 0)
 		status = bind_run_script_made(window, source, length, wb_buffer_string(&location), made, string);
 	wb_buffer_release(&location);
+	wb_units_release(&judged);
 	return status;
 }
 
@@ -11626,6 +15332,37 @@ prelude_paint_unchanged(
 }
 
 /*
+ * layoutWaiting(): reports true when the page that shows the window's document
+ * is to be laid out again.  It makes neither styles nor layout.
+ */
+static int
+prelude_layout_waiting(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	int waiting;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* A window without a document or a page that does not say has nothing waiting. */
+	window = bind_window_of(realm);
+	*result = vm_value_boolean(0);
+	if (window == NULL || window->document == NULL || window->host.layout_waiting == NULL)
+		return 0;
+	waiting = window->host.layout_waiting(window->host.context, window->document);
+
+	/* Succeeded: the page's answer. */
+	*result = vm_value_boolean(waiting);
+	return 0;
+}
+
+/*
  * The names of a request's credentials mode, in the order of the BIND_CREDENTIALS_* values (a name's position is its
  * value).  Read only, for the life of the program.
  */
@@ -11644,17 +15381,18 @@ static const char *const prelude_redirect_names[] = {"follow", "error", "manual"
 static const char *const prelude_cache_names[] = {"default", "no-store", "reload", "no-cache", "force-cache", "only-if-cached"};
 
 /*
- * A script request under way: its number, the script's callback (a heap root), the script's progress callback (a
- * heap root; NULL when the script asked for none), the script's upload callback (a heap root; NULL for none) and the
- * host's handle.
+ * A script request under way: its number, the script's callback, progress
+ * callback (VM_VALUE_EMPTY when absent) and upload callback (VM_VALUE_EMPTY
+ * when absent), visited as heap roots until completion or cancellation, and
+ * the host's handle.
  */
 struct bind_request_pending {
 	struct bind_request_pending *next;
 	struct bind_window *window;
 	unsigned long id;
-	struct vm_cell *callback;
-	struct vm_cell *progress;
-	struct vm_cell *upload;
+	vm_value callback;
+	vm_value progress;
+	vm_value upload;
 	void *handle;
 };
 
@@ -11932,6 +15670,21 @@ prelude_choice_argument(
 	return 0;
 }
 
+/* Visits the script callbacks retained by one pending request. */
+static void
+prelude_request_visit(
+	struct vm_visitor *visitor,
+	void *context)
+{
+	struct bind_request_pending *pending;
+
+	/* Visits completion, progress, and upload callbacks. */
+	pending = context;
+	vm_visit_value(visitor, &pending->callback);
+	vm_visit_value(visitor, &pending->progress);
+	vm_visit_value(visitor, &pending->upload);
+}
+
 /* Ends a pending request: out of the window's list, its root dropped, freed. */
 static void
 prelude_request_end(
@@ -11945,11 +15698,7 @@ prelude_request_end(
 		link = &(*link)->next;
 	if (*link == pending)
 		*link = pending->next;
-	vm_heap_remove_root(pending->window->realm->heap, &pending->callback);
-	if (pending->progress != NULL)
-		vm_heap_remove_root(pending->window->realm->heap, &pending->progress);
-	if (pending->upload != NULL)
-		vm_heap_remove_root(pending->window->realm->heap, &pending->upload);
+	vm_root_remove(pending->window->realm->heap, prelude_request_visit, pending);
 	free(pending);
 }
 
@@ -11991,7 +15740,7 @@ prelude_request_done(
 	vm_pin_local(realm->heap, &callback);
 	vm_pin_local(realm->heap, &returned);
 
-	callback = vm_value_cell(pending->callback);
+	callback = pending->callback;
 	arguments[0] = vm_value_int32(error);
 	arguments[1] = vm_value_int32(status);
 	arguments[2] = VM_VALUE_UNDEFINED;
@@ -12059,7 +15808,7 @@ prelude_request_head(
 	vm_pin_local(realm->heap, &callback);
 	vm_pin_local(realm->heap, &returned);
 
-	callback = vm_value_cell(pending->progress);
+	callback = pending->progress;
 	arguments[0] = vm_value_int32(0);
 	arguments[1] = vm_value_int32(status);
 	arguments[2] = vm_value_cell(vm_string_from_utf8(realm->heap, url == NULL ? "" : url, url == NULL ? 0 : strlen(url)));
@@ -12094,12 +15843,12 @@ prelude_request_sent(
 	/* The window is kept: the script may end this request, which frees the record. */
 	pending = context;
 	window = pending->window;
-	if (pending->upload == NULL)
+	if (pending->upload == VM_VALUE_EMPTY)
 		return;
 	if (getenv("BROWSER_NET_DUMP") != NULL)
 		fprintf(stderr, "request %lu: sent %lu of %lu\n", pending->id, (unsigned long)sent, (unsigned long)total);
 	realm = window->realm;
-	callback = vm_value_cell(pending->upload);
+	callback = pending->upload;
 	arguments[0] = vm_value_number((double)sent);
 	arguments[1] = vm_value_number((double)total);
 
@@ -12149,7 +15898,7 @@ prelude_request_chunk(
 	vm_pin_local(window->realm->heap, &callback);
 	vm_pin_local(window->realm->heap, &returned);
 
-	callback = vm_value_cell(pending->progress);
+	callback = pending->progress;
 	arguments[0] = vm_value_int32(1);
 	made = js_typed_buffer_from(realm, bytes, length, &arguments[1]);
 	if (made != 0) {
@@ -12409,7 +16158,7 @@ prelude_request_headers(
 
 /*
  * send(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, preflight,
- * keepalive, blob): starts a
+ * keepalive, blob, eventSource, worker): starts a
  * request; returns its number.  The body is a string (as UTF-8), an ArrayBuffer or a view (as bytes), or undefined or null for none.
  * referrer is "about:client" or absent for the document, "" for none, or a URL of the document's origin;
  * referrerPolicy is a referrer policy's token, or "" or absent for the document's; cache is a cache mode's name, or
@@ -12419,6 +16168,8 @@ prelude_request_headers(
  * as more of the body goes out, before the head.  preflight, when true, has a CORS request to another origin ask the
  * server's leave first even when its method and headers need none.  keepalive, when true, lets the request go on when
  * the window that made it goes.  blob, when a [bytes, type] record, carries the Blob captured for a blob: URL.
+ * eventSource, when true, is an EventSource's request.  worker, when true, fetches a dedicated worker's script, which
+ * no connect-src is asked about.  track, when true, fetches a <track>'s file, which no connect-src is asked about.
  */
 static int
 prelude_send(
@@ -12523,32 +16274,17 @@ prelude_send(
 		pending->window = window;
 		id = ++window->next_request;
 		pending->id = id;
-		pending->callback = vm_value_as_cell(callback);
-		status = vm_heap_add_root(realm->heap, &pending->callback);
+		pending->callback = callback;
+		pending->progress = VM_VALUE_EMPTY;
+		pending->upload = VM_VALUE_EMPTY;
+		if (vm_value_is_callable(progress)) {
+			pending->progress = progress;
+			if (vm_value_is_callable(upload))
+				pending->upload = upload;
+		}
+		status = vm_root_add(realm->heap, prelude_request_visit, pending, 0U);
 		if (status != 0)
 			free(pending);
-	}
-
-	/* A script that asked to be told of the response as it comes has its callback kept too. */
-	if (status == 0 && vm_value_is_callable(progress)) {
-		pending->progress = vm_value_as_cell(progress);
-		status = vm_heap_add_root(realm->heap, &pending->progress);
-		if (status != 0) {
-			vm_heap_remove_root(realm->heap, &pending->callback);
-			free(pending);
-		}
-	}
-
-	/* An upload callback is only told of while the progress callback hears of the response. */
-	if (status == 0 && pending->progress != NULL && vm_value_is_callable(upload)) {
-		pending->upload = vm_value_as_cell(upload);
-		status = vm_heap_add_root(realm->heap, &pending->upload);
-		if (status != 0) {
-			pending->upload = NULL;
-			vm_heap_remove_root(realm->heap, &pending->callback);
-			vm_heap_remove_root(realm->heap, &pending->progress);
-			free(pending);
-		}
 	}
 
 	/* The window owns the record before the host can complete synchronously. */
@@ -12574,14 +16310,17 @@ prelude_send(
 		request.cache = cache;
 		request.preflight = vm_to_boolean(js_argument(args, count, 13));
 		request.keepalive = vm_to_boolean(js_argument(args, count, 14));
+		request.event_source = vm_to_boolean(js_argument(args, count, 16));
+		request.worker = vm_to_boolean(js_argument(args, count, 17));
+		request.track = vm_to_boolean(js_argument(args, count, 18));
 		request.blob = has_blob;
 		request.blob_bytes = blob_bytes;
 		request.blob_length = blob_length;
 		request.blob_type = has_blob ? wb_buffer_string(&blob_type) : NULL;
-		if (pending->progress != NULL) {
+		if (pending->progress != VM_VALUE_EMPTY) {
 			request.head = prelude_request_head;
 			request.chunk = prelude_request_chunk;
-			if (pending->upload != NULL)
+			if (pending->upload != VM_VALUE_EMPTY)
 				request.sent = prelude_request_sent;
 		}
 		handle = NULL;
@@ -12620,6 +16359,33 @@ prelude_send(
 	wb_buffer_release(&policy);
 	wb_buffer_release(&blob_type);
 	return status;
+}
+
+/* eventSources(delta): counts an EventSource of the window that is opened (1) or closed (-1), for the page to keep. */
+static int
+prelude_event_sources(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	int delta;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	delta = vm_value_as_int32(js_argument(args, count, 0));
+
+	/* The count never goes below none. */
+	if (delta > 0)
+		window->event_sources++;
+	else if (delta < 0 && window->event_sources != 0U)
+		window->event_sources--;
+
+	/* Succeeded: counted. */
+	return 0;
 }
 
 /* cancel(id): ends a request whose callback has not been called (the callback is dropped). */
@@ -12665,6 +16431,8 @@ prelude_sync_get(
 	struct wb_buffer final_url;
 	struct wb_buffer origin;
 	vm_value parts[2];
+	struct bind_csp_request check;
+	int allowed;
 	int given;
 	int present;
 	int status;
@@ -12689,7 +16457,17 @@ prelude_sync_get(
 		status = bind_window_request_origin(window, &origin, &given);
 	if (status == 0 && given && strncmp(wb_buffer_string(&href), "data:", 5U) != 0)
 		status = EACCES;
-	else if (status == 0 && present && window->host.fetch_sync != NULL)
+
+	/* The connect-src of the window asks about it too (a web URL is asked about where the request is made). */
+	if (status == 0 && present && window->csp_count != 0) {
+		memset(&check, 0, sizeof(check));
+		check.kind = BIND_CSP_CONNECT;
+		check.url = wb_buffer_string(&href);
+		status = bind_csp_check(window, &check, &allowed, NULL);
+		if (status == 0 && !allowed)
+			status = EACCES;
+	}
+	if (status == 0 && present && window->host.fetch_sync != NULL)
 		status = window->host.fetch_sync(window->host.context, wb_buffer_string(&href), &bytes, &final_url);
 	else if (status == 0)
 		status = ENOSYS;
@@ -12773,7 +16551,6 @@ prelude_sync_send(
 	struct wb_buffer blob_type;
 	const unsigned char *blob_bytes;
 	size_t blob_length;
-	struct vm_string *strings[2];
 	vm_value parts[4];
 	int has_origin;
 	int has_method;
@@ -12861,18 +16638,14 @@ prelude_sync_send(
 
 	/* The response as [status, url, headerLines, body]. */
 	if (status == 0) {
-		strings[0] = vm_string_from_utf8(realm->heap, got.url.data == NULL ? "" : wb_buffer_string(&got.url), got.url.length);
-		strings[1] = vm_string_from_utf8(realm->heap, got.headers.data == NULL ? "" : wb_buffer_string(&got.headers), got.headers.length);
-		if (strings[0] == NULL || strings[1] == NULL) {
-			status = ENOMEM;
-		} else {
-			parts[0] = vm_value_int32(got.status);
-			parts[1] = vm_value_cell(strings[0]);
-			parts[2] = vm_value_cell(strings[1]);
+		parts[0] = vm_value_int32(got.status);
+		status = vm_string_new_utf8(realm->heap, got.url.data == NULL ? "" : wb_buffer_string(&got.url), got.url.length, &parts[1]);
+		if (status == 0)
+			status = vm_string_new_utf8(realm->heap, got.headers.data == NULL ? "" : wb_buffer_string(&got.headers), got.headers.length, &parts[2]);
+		if (status == 0)
 			status = js_typed_buffer_from(realm, got.body.data, got.body.length, &parts[3]);
-			if (status == 0)
-				status = js_builtin_array(realm, parts, 4, result);
-		}
+		if (status == 0)
+			status = js_builtin_array(realm, parts, 4, result);
 	} else if (status != ENOMEM) {
 		/* No response: null, which the script reports as a network error. */
 		status = 0;
@@ -13159,7 +16932,8 @@ prelude_integrity_matches(
  * Follows a hyperlink a script clicked (an a or area element, or SVG's a).
  *
  * The prelude's function navigates to the link's URL; an exception it throws
- * is reported like a listener's.
+ * is reported like a listener's.  user holds BIND_CLICK_USER for the person's
+ * click and BIND_CLICK_APART for a link wanted in a window behind the page.
  */
 int
 bind_follow_hyperlink(
@@ -13168,7 +16942,7 @@ bind_follow_hyperlink(
 	int user)
 {
 	struct vm_realm *realm;
-	vm_value arguments[2];
+	vm_value arguments[3];
 	vm_value returned;
 	size_t mark;
 	int status;
@@ -13182,17 +16956,19 @@ bind_follow_hyperlink(
 	mark = vm_pin_enter(window->realm->heap);
 	arguments[0] = VM_VALUE_UNDEFINED;
 	arguments[1] = VM_VALUE_UNDEFINED;
-	vm_pin_local_values(window->realm->heap, arguments, 2U);
+	arguments[2] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(window->realm->heap, arguments, 3U);
 	vm_pin_local(window->realm->heap, &returned);
 
 	/* The element's object. */
 	status = bind_wrap(window, &element->node, &arguments[0]);
 	if (status != 0)
 		return vm_pin_return(window->realm->heap, mark, status);
-	arguments[1] = vm_value_boolean(user);
+	arguments[1] = vm_value_boolean((user & BIND_CLICK_USER) != 0);
+	arguments[2] = vm_value_boolean((user & BIND_CLICK_APART) != 0);
 
 	/* The function navigates. */
-	status = vm_call(realm, vm_value_cell(window->follow_hyperlink), VM_VALUE_UNDEFINED, arguments, 2, &returned);
+	status = vm_call(realm, vm_value_cell(window->follow_hyperlink), VM_VALUE_UNDEFINED, arguments, 3, &returned);
 	if (status == VM_THROWN) {
 		bind_report_exception(window, realm->exception);
 		realm->exception = VM_VALUE_UNDEFINED;
@@ -13206,9 +16982,10 @@ bind_follow_hyperlink(
 }
 
 /*
- * Submits a form the user activated in a window: fires submit at it (a
- * SubmitEvent with the submitter, NULL for none) and, unless a listener
- * cancels it, hands the form to the prelude, which navigates the window
+ * Submits a form the user activated in a window: checks its controls'
+ * constraints unless novalidate or the submitter's formnovalidate says not
+ * to, then fires submit at it (a SubmitEvent with the submitter, NULL for
+ * none) and, unless a control is invalid or a listener cancels it, hands the form to the prelude, which navigates the window
  * its target names.  user says the user started it.  *canceled says the
  * submission was canceled.
  */
@@ -13226,6 +17003,8 @@ bind_submit_form(
 	vm_value returned;
 	size_t mark;
 	size_t slot;
+	int valid;
+	int checks;
 	int status;
 
 	/* The window of the form's document, whose prelude submits it. */
@@ -13253,13 +17032,30 @@ bind_submit_form(
 		dom_form_set_user_validity(form);
 
 	/*
+	 * The constraints of the form's controls, unless novalidate or
+	 * formnovalidate skips them; an invalid control stops the submission.
+	 * The guard keeps a listener of invalid from submitting the form again.
+	 */
+	valid = 1;
+	checks = (window->sandbox & BIND_SANDBOX_FORMS) == 0U && window->validate_form != NULL;
+	if (form->firing_submission_events || form->constructing_entry_list)
+		checks = 0;
+	if (dom_attribute_ascii(form, "novalidate") != NULL || (submitter != NULL && dom_attribute_ascii(submitter, "formnovalidate") != NULL))
+		checks = 0;
+	if (checks) {
+		form->firing_submission_events = 1;
+		status = prelude_validate_submission(window, form, &valid);
+		form->firing_submission_events = 0;
+	}
+
+	/*
 	 * The submit event, which a listener may cancel.  A form in a sandbox that
 	 * allows no forms fires none: the submission says why it is refused, as
 	 * other browsers do.
 	 */
 	if ((window->sandbox & BIND_SANDBOX_FORMS) != 0U)
 		*canceled = 0;
-	else
+	else if (status == 0 && valid)
 		status = bind_submit_event(window, form, submitter, canceled);
 
 	/* Keeps in slots what is read after a call that may collect. */
@@ -13332,6 +17128,10 @@ bind_reset_form(
 		status = dom_form_reset(form);
 	if (status == 0 && !*canceled)
 		status = bind_form_reset_outputs(realm, form);
+
+	/* The form-associated custom elements are told after the other controls have their defaults back. */
+	if (status == 0 && !*canceled)
+		status = bind_mutation_forms_reset(window, form);
 	form->resetting = 0;
 
 	/* The root, released whatever happened. */
@@ -13369,11 +17169,7 @@ bind_requests_release(
 	pending = window->requests;
 	while (pending != NULL) {
 		next = pending->next;
-		vm_heap_remove_root(window->realm->heap, &pending->callback);
-		if (pending->progress != NULL)
-			vm_heap_remove_root(window->realm->heap, &pending->progress);
-		if (pending->upload != NULL)
-			vm_heap_remove_root(window->realm->heap, &pending->upload);
+		vm_root_remove(window->realm->heap, prelude_request_visit, pending);
 		free(pending);
 		pending = next;
 	}
@@ -13458,12 +17254,16 @@ prelude_compile(
 
 	/* The source is a function of the natives and the global object. */
 	realm = window->realm;
-	source = vm_string_from_utf8(realm->heap, text, size);
+	source = vm_string_fixed_utf8(realm->heap, text, size);
 	free(text);
 	if (source == NULL)
 		return ENOMEM;
 	status = js_builtin_evaluate_keep(realm, pieces, source, 0, function);
-	return status;
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the prelude function is ready. */
+	return 0;
 }
 
 /*
@@ -13544,7 +17344,7 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "shared", shared, JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = js_builtin_function(realm, "parseURL", 2, prelude_parse_url, NULL, &function);
+		status = js_builtin_function(realm, "parseURL", 2, bind_prelude_parse_url, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "parseURL", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
@@ -13560,7 +17360,23 @@ bind_install_prelude(
 	if (status == 0)
 		status = bind_compression_install(realm, vm_object_of(natives));
 	if (status == 0)
+		status = bind_typed_om_install(realm, vm_object_of(natives));
+	if (status == 0)
 		status = bind_abort_install(realm, vm_object_of(natives));
+	if (status == 0)
+		status = bind_custom_registry_install(realm, vm_object_of(natives));
+	if (status == 0)
+		status = js_builtin_function(realm, "keepCss", 2, prelude_keep_css, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "keepCss", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "keepAnimatedValue", 2, prelude_keep_animated_value, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "keepAnimatedValue", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "cssSupports", 2, bind_css_supports, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "cssSupports", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "hasListeners", 1, prelude_has_listeners, NULL, &function);
 	if (status == 0)
@@ -13593,6 +17409,14 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "canOpenWindow", 0, prelude_can_open_window, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "canOpenWindow", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "planForm", 1, prelude_plan_form, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "planForm", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "planTake", 2, prelude_plan_take, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "planTake", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "loadEnded", 0, prelude_load_ended, NULL, &function);
 	if (status == 0)
@@ -13642,6 +17466,18 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "intlData", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "collate", 6, prelude_collate, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "collate", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "segmentEnds", 4, prelude_segment_ends, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "segmentEnds", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "zoneData", 0, prelude_zone_data, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "zoneData", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "frameElement", 0, prelude_frame_element, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "frameElement", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -13665,6 +17501,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "controlStepMismatch", 1, prelude_control_step_mismatch, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "controlStepMismatch", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "controlDatetimePartial", 1, prelude_control_datetime_partial, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "controlDatetimePartial", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "controlText", 1, prelude_control_text, NULL, &function);
 	if (status == 0)
@@ -13742,6 +17582,10 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "setFormSubmitter", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "setFormValidator", 1, prelude_set_validator, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "setFormValidator", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "setViolationHook", 1, prelude_set_violation_hook, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "setViolationHook", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -13765,6 +17609,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "paintUnchanged", 0, prelude_paint_unchanged, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "paintUnchanged", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "layoutWaiting", 0, prelude_layout_waiting, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "layoutWaiting", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "focus", 2, prelude_focus, NULL, &function);
 	if (status == 0)
@@ -13802,9 +17650,41 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "setPopover", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = js_builtin_function(realm, "setCustomState", 2, prelude_set_custom_state, NULL, &function);
+		status = js_builtin_function(realm, "setCustomState", 3, prelude_set_custom_state, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "setCustomState", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "reportAsDocument", 1, prelude_report_as_document, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "reportAsDocument", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setCustomParseHook", 1, prelude_set_custom_parse_hook, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "setCustomParseHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setCustomStates", 2, prelude_set_custom_states, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "setCustomStates", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "customForms", 0, prelude_custom_forms, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "customForms", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "internalsFlags", 2, prelude_internals_flags, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "internalsFlags", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "internalsForm", 1, prelude_internals_form, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "internalsForm", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "internalsShadow", 1, prelude_internals_shadow, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "internalsShadow", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "internalsLabels", 1, prelude_internals_labels, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "internalsLabels", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "customAttributes", 2, prelude_custom_attributes, NULL, &function);
 	if (status == 0)
@@ -13846,6 +17726,10 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "animationElapsed", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "animationRoot", 1, prelude_animation_root, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "animationRoot", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "cssAnimations", 2, prelude_css_animations, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "cssAnimations", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -13854,7 +17738,7 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "cssAnimationSync", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = js_builtin_function(realm, "cssAnimationControl", 3, prelude_css_animation_control, NULL, &function);
+		status = js_builtin_function(realm, "cssAnimationControl", 4, prelude_css_animation_control, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "cssAnimationControl", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
@@ -13866,17 +17750,21 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "transitionChange", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = js_builtin_function(realm, "viewTransitionTime", 3, prelude_view_transition_time, NULL, &function);
+		status = js_builtin_function(realm, "cssColor", 1, prelude_css_color, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, vm_object_of(natives), "viewTransitionTime", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "cssColor", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = js_builtin_function(realm, "viewTransitionNames", 0, prelude_view_transition_names, NULL, &function);
-	if (status == 0)
-		status = js_builtin_value(realm, vm_object_of(natives), "viewTransitionNames", vm_value_cell(function), JS_BUILTIN_METHOD);
-	if (status == 0)
-		status = js_builtin_function(realm, "scriptAnimation", 12, prelude_script_animation, NULL, &function);
+		status = js_builtin_function(realm, "scriptAnimation", 13, prelude_script_animation, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "scriptAnimation", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "easing", 1, prelude_easing, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "easing", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "ease", 2, prelude_ease, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "ease", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "viewTransitionStyle", 3, prelude_view_transition_style, NULL, &function);
 	if (status == 0)
@@ -13889,6 +17777,14 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "propertyRule", 2, prelude_property_rule, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "propertyRule", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "viewTransitionRule", 2, prelude_view_transition_rule, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "viewTransitionRule", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "paletteRule", 2, prelude_palette_rule, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "paletteRule", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "sheetMark", 1, prelude_sheet_mark, NULL, &function);
 	if (status == 0)
@@ -13937,6 +17833,22 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "ruleInfo", 2, prelude_rule_info, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "ruleInfo", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "highlightsChanged", 1, bind_highlights_changed, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "highlightsChanged", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "highlightEntry", 3, bind_highlights_entry, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "highlightEntry", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "highlightRange", 4, bind_highlights_range_given, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "highlightRange", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "surfacePrototype", 1, bind_surface_group_prototype, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "surfacePrototype", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "ruleReplace", 3, prelude_rule_replace, NULL, &function);
 	if (status == 0)
@@ -13994,9 +17906,25 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "setAttributeNavigator", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "takeTextDirective", 0, prelude_take_text_directive, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "takeTextDirective", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setTextDirective", 3, prelude_set_text_directive, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "setTextDirective", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "sameOriginNavigator", 0, prelude_same_origin_navigator, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "sameOriginNavigator", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "frameAttributeNavigate", 2, prelude_frame_attribute_navigate, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "frameAttributeNavigate", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setPageHook", 1, prelude_set_page_hook, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "setPageHook", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setJointHook", 1, prelude_set_joint_hook, NULL, &function);
 	if (status == 0)
@@ -14017,6 +17945,14 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "jointGo", 1, prelude_joint_go, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "jointGo", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "jointTraverseTo", 1, prelude_joint_traverse_to, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "jointTraverseTo", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "frameInside", 2, prelude_frame_inside, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "frameInside", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "historyAround", 0, prelude_history_around, NULL, &function);
 	if (status == 0)
@@ -14070,6 +18006,14 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "setWindowWrapper", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "download", 2, prelude_download, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "download", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "downloads", 0, prelude_downloads, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "downloads", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "sandboxFlags", 0, prelude_sandbox_flags, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "sandboxFlags", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -14090,9 +18034,61 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "takeActivation", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "activated", 0, prelude_activated, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "activated", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "cookieList", 0, bind_cookie_list, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "cookieList", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "cookieWrite", 1, bind_cookie_write, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "cookieWrite", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "openPicker", 1, prelude_open_picker, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "openPicker", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "inputFiles", 1, prelude_input_files, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "inputFiles", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setInputFiles", 4, prelude_set_input_files, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "setInputFiles", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "showValidation", 2, prelude_show_validation, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "showValidation", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "crossOriginFrame", 0, prelude_cross_origin_frame, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "crossOriginFrame", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "isOpaque", 0, prelude_is_opaque, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "isOpaque", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "frameRemoved", 0, prelude_frame_removed, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "frameRemoved", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "callerURL", 0, prelude_caller_url, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "callerURL", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "leavingDocument", 0, prelude_leaving_document, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "leavingDocument", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "askUnload", 1, prelude_ask_unload, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "askUnload", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "hidesURL", 0, prelude_hides_url, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "hidesURL", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "secureContext", 0, prelude_secure_context, NULL, &function);
 	if (status == 0)
@@ -14105,6 +18101,17 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "ownsURL", 1, prelude_owns_url, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "ownsURL", vm_value_cell(function), JS_BUILTIN_METHOD);
+	/* The requests a dedicated worker's script is fetched with. */
+	if (status == 0)
+		status = js_builtin_function(realm, "send", 5, prelude_send, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "send", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "cancel", 1, prelude_cancel, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "cancel", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = bind_object_url_net_natives(realm, vm_object_of(natives));
 	if (status == 0)
 		status = js_builtin_function(realm, "setAnimationHook", 1, prelude_set_animation_hook, NULL, &function);
 	if (status == 0)
@@ -14150,6 +18157,42 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "timelineTime", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "timelinesEnabled", 0, prelude_timelines_enabled, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "timelinesEnabled", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "timelineMeasure", 6, prelude_timeline_measure, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "timelineMeasure", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "timelineScroll", 2, prelude_timeline_scroll, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "timelineScroll", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "timelineSource", 1, prelude_timeline_source, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "timelineSource", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "timelineLive", 1, prelude_timeline_live, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "timelineLive", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setTimelineHook", 1, prelude_set_timeline_hook, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "setTimelineHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "timelineCount", 1, prelude_timeline_count, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "timelineCount", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "timelineInsetValid", 1, prelude_timeline_inset_valid, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "timelineInsetValid", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "timelineUnit", 2, prelude_timeline_unit, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "timelineUnit", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "setTransitionLive", 1, prelude_set_transition_live, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "setTransitionLive", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -14165,6 +18208,22 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "setMediaQueryHook", 1, prelude_set_media_query_hook, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "setMediaQueryHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setCookieHook", 1, prelude_set_cookie_hook, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "setCookieHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setSvgStringHook", 1, prelude_set_svg_string_hook, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "setSvgStringHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "cookieWatch", 1, prelude_cookie_watch, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "cookieWatch", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "cookieChanges", 0, bind_cookie_changes, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "cookieChanges", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setViewportHook", 1, prelude_set_viewport_hook, NULL, &function);
 	if (status == 0)
@@ -14186,6 +18245,34 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "setFullscreen", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "fullscreenLeaveFrame", 1, prelude_fullscreen_leave_frame, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "fullscreenLeaveFrame", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setCloseHook", 1, prelude_set_close_hook, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "setCloseHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setCloseNeeds", 1, prelude_set_close_needs, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "setCloseNeeds", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "activationStamp", 0, prelude_activation_stamp, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "activationStamp", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "isConstructor", 1, prelude_is_constructor, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "isConstructor", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "ariaElements", 2, bind_aria_elements, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "ariaElements", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "ariaSetElements", 3, bind_aria_set_elements, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "ariaSetElements", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "fullscreenNote", 0, prelude_fullscreen_note, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "fullscreenNote", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -14198,17 +18285,33 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "frameHold", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "renderingHold", 1, prelude_rendering_hold, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "renderingHold", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "renderingEnd", 1, prelude_rendering_end, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "renderingEnd", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "viewTransitionActive", 2, prelude_view_transition_active, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "viewTransitionActive", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = js_builtin_function(realm, "viewTransitionDuration", 1, prelude_view_transition_duration, NULL, &function);
+		status = js_builtin_function(realm, "viewTransitionPseudoName", 2, prelude_view_transition_pseudo_name, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, vm_object_of(natives), "viewTransitionDuration", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "viewTransitionPseudoName", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "viewTransitionKeyframes", 2, prelude_view_transition_keyframes, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "viewTransitionKeyframes", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "entryListBusy", 1, prelude_entry_list_busy, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "entryListBusy", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "initMessage", 9, bind_event_init_message, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "initMessage", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "formCharset", 1, prelude_form_charset, NULL, &function);
 	if (status == 0)
@@ -14233,6 +18336,12 @@ bind_install_prelude(
 		status = bind_image_bitmap_natives(realm, vm_object_of(natives));
 	if (status == 0)
 		status = bind_webauthn_natives(realm, vm_object_of(natives));
+	if (status == 0)
+		status = bind_lock_natives(realm, vm_object_of(natives));
+	if (status == 0)
+		status = bind_scheduler_natives(realm, vm_object_of(natives));
+	if (status == 0)
+		status = bind_streams_natives(realm, vm_object_of(natives));
 	if (status == 0)
 		status = bind_clipboard_natives(realm, vm_object_of(natives));
 	if (status == 0)
@@ -14263,13 +18372,28 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "cancel", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = bind_worker_base_natives(realm, vm_object_of(natives));
+	if (status == 0)
+		status = bind_socket_natives(realm, vm_object_of(natives));
+	if (status == 0)
 		status = js_builtin_function(realm, "hasListeners", 1, prelude_has_listeners, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "hasListeners", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "setWasmSource", 1, prelude_set_wasm_source, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "setWasmSource", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "syncGet", 1, prelude_sync_get, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "syncGet", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "eventSources", 1, prelude_event_sources, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "eventSources", vm_value_cell(function), JS_BUILTIN_METHOD);
+	/* The error of a request a policy refused, as the request's callback gets it. */
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "refusedError", vm_value_int32(EACCES), JS_BUILTIN_METHOD);
 	if (status != 0)
 		return vm_pin_return(window->realm->heap, mark, status);
 	status = js_builtin_function(realm, "syncSend", 4, prelude_sync_send, NULL, &function);
@@ -14405,11 +18529,14 @@ prelude_editing_range(
 
 	/* The hook's answer. */
 	status = prelude_editing_call(window, host, what, kind, data, extra, &returned, &called);
-	if (status != 0 || !called)
+	if (status != 0)
 		return vm_pin_return(host->document->heap, mark, status);
+	*range = NULL;
+	if (!called)
+		return vm_pin_return(host->document->heap, mark, 0);
 	object = vm_value_is_object(returned);
 	if (object)
-		*range = vm_value_as_cell(returned);
+		*range = &vm_object_of(returned)->cell;
 
 	/* Succeeded: the range, if there is one. */
 	return vm_pin_return(host->document->heap, mark, 0);

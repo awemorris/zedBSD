@@ -11,15 +11,17 @@
  * end of the table that takes its codec; the decoder, its pictures and
  * their scaler keep the back end that made them, and every call goes to
  * it. The native table contains standard Vulkan Video H.264, the software
- * H.264 decoder and original AAC-LC reconstruction.  A back end that
+ * H.264 decoder, original AAC-LC, MP3 and Opus reconstruction and PCM.  A back end that
  * refuses a stream after opening it is replaced by the next one that takes
  * the track (see media_decoder_send).
  */
 
-#include "h264sw-backend.h"
+#include "userland/desktop/libmedia/h264/h264sw-backend.h"
+#include "userland/desktop/libmedia/video/vkvideo-runtime.h"
 #include "media-private.h"
 
 #include <errno.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -86,13 +88,24 @@ struct media_decoder {
 	unsigned gpu_hold;
 };
 
+/* The side of the square blocks a picture is turned in, so that the lines read and written stay in the cache. */
+#define DECODER_TURN_BLOCK 16
+
+/* The largest side a turned picture is scaled to. */
+#define DECODER_TURN_SIDE_MAX 8192
+
 /*
  * A scaler kept between a program's pictures: the back end whose pictures
  * it draws, and that back end's scaler (NULL until the first picture).
+ * turned is where a turned picture is scaled as it is stored before it is
+ * turned into the caller's pixels (turned_pixels of them, grown as needed
+ * and freed with the scaler).
  */
 struct media_scaler {
 	const struct media_decoder_ops *ops;
 	void *state;
+	uint32_t *turned;
+	size_t turned_pixels;
 };
 
 /*
@@ -111,6 +124,9 @@ static const struct media_decoder_ops *const decoder_backends[] = {
 	&media_vkvideo_ops,
 	&media_h264sw_ops,
 	&media_aac_ops,
+	&media_mp3_ops,
+	&media_flac_ops,
+	&media_opus_ops,
 	&media_pcm_ops,
 };
 
@@ -121,6 +137,7 @@ static int decoder_switch(struct media_decoder *decoder, const struct media_pack
 static void decoder_collect(struct media_decoder *decoder);
 static void decoder_hold(struct media_decoder *decoder, const struct media_decoder_ops *ops, void *picture, int64_t time_us);
 static void decoder_release(struct media_decoder *decoder);
+static int decoder_scale_turned(const struct media_frame *frame, struct media_scaler *scaler, uint32_t *pixels, size_t stride, int width, int height);
 
 /*
  * Reports built-in decoder availability without loading any optional software codec.
@@ -143,6 +160,39 @@ media_codec_reason(
 {
 	/* Native capability problems belong to the selected track, not process startup. */
 	return "";
+}
+
+/*
+ * Asks whether the hardware decodes a codec and the largest coded size it
+ * takes: 0 with the size, or a problem (MEDIA_PROBLEM_*) or errno value with
+ * both sizes 0.  Only MEDIA_CODEC_VP9 can be asked about (ENOTSUP for the
+ * others).
+ */
+int
+media_codec_hardware(
+	unsigned codec,
+	uint32_t *width,
+	uint32_t *height)
+{
+	int error;
+
+	/* Both answers have somewhere to go. */
+	if (width == NULL || height == NULL)
+		return EINVAL;
+	*width = 0U;
+	*height = 0U;
+
+	/* Only VP9 is asked about: the other codecs have a software decoder or are refused at open. */
+	if (codec != MEDIA_CODEC_VP9)
+		return ENOTSUP;
+
+	/* What the device of Vulkan Video says. */
+	error = media_vkvideo_vp9_limits(width, height);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the hardware decodes VP9. */
+	return 0;
 }
 
 /*
@@ -440,10 +490,11 @@ media_decoder_picture(
 		return NULL;
 	}
 
-	/* The back end and its picture. */
+	/* The back end, its picture and how the track turns it. */
 	frame->ops = ops;
 	frame->picture = picture;
 	frame->refs = 1U;
+	frame->turn = decoder->track.turn;
 
 	/* Succeeded: the picture. */
 	return frame;
@@ -537,7 +588,7 @@ media_frame_free(
 }
 
 /*
- * Reports a picture's size.
+ * Reports a picture's size as it is shown.
  */
 void
 media_frame_size(
@@ -545,15 +596,25 @@ media_frame_size(
 	int *width,
 	int *height)
 {
+	int stored;
+
 	/* The back end's. */
 	frame->ops->picture_size(frame->picture, width, height);
+
+	/* A picture turned on its side is shown with its sides exchanged. */
+	if ((frame->turn & 1U) != 0U) {
+		stored = *width;
+		*width = *height;
+		*height = stored;
+	}
 }
 
 /*
- * Scales a picture into 32-bit pixels (the canvas's 0xAARRGGBB) of a
- * size, through the caller's scaler (made at the first picture, remade
- * when the back end differs).  Returns 0, or EINVAL when it cannot be
- * scaled, or ENOMEM.
+ * Scales a picture as it is shown into 32-bit pixels (the canvas's
+ * 0xAARRGGBB) of a size, through the caller's scaler (made at the first
+ * picture, remade when the back end differs).  Returns 0, or EINVAL when
+ * it cannot be scaled, or ENOMEM; the pixels are not written on a failure
+ * of a turned picture.
  */
 int
 media_frame_scale(
@@ -584,6 +645,16 @@ media_frame_scale(
 		*scaler = made;
 	}
 
+	/* A turned picture is scaled as it is stored, then turned into the pixels. */
+	if (frame->turn != 0U) {
+		status = decoder_scale_turned(frame, *scaler, pixels, stride, width, height);
+		if (status != 0)
+			return status;
+
+		/* Succeeded: the pixels hold the picture turned. */
+		return 0;
+	}
+
 	/* The back end's scaling. */
 	status = frame->ops->picture_scale(frame->picture, &(*scaler)->state, pixels, stride, width, height);
 	if (status != 0)
@@ -604,9 +675,10 @@ media_scaler_free(
 	if (scaler == NULL)
 		return;
 
-	/* The back end's scaler, then ours. */
+	/* The back end's scaler and the turned picture's room, then ours. */
 	if (scaler->state != NULL)
 		scaler->ops->scaler_free(scaler->state);
+	free(scaler->turned);
 	free(scaler);
 }
 
@@ -705,11 +777,20 @@ media_frame_aspect(
 	int *num,
 	int *den)
 {
+	int stored;
+
 	/* Unspecified picture metadata uses square samples. */
 	*num = 1;
 	*den = 1;
 	if (frame->ops->picture_aspect != NULL)
 		frame->ops->picture_aspect(frame->picture, num, den);
+
+	/* A picture turned on its side shows its samples' sides exchanged. */
+	if ((frame->turn & 1U) != 0U) {
+		stored = *num;
+		*num = *den;
+		*den = stored;
+	}
 }
 
 /*
@@ -798,7 +879,9 @@ media_decoder_gpu_status(
 	decoder->ops->gpu_info(decoder->state, hold, gpu);
 }
 
-#include "picture.h"
+#include "userland/desktop/libmedia/video/picture.h"
+
+_Static_assert(sizeof(struct gpu_image_descriptor) <= MEDIA_GPU_DESCRIPTION_MAX, "a kernel image description fits media_gpu_description");
 
 /*
  * Describes scanout image capability fd and Y/UV plane layout of a GPU picture.
@@ -820,18 +903,27 @@ media_frame_gpu_scanout(
 int
 media_frame_gpu_scanout_image(
 	const struct media_frame *frame,
-	struct gpu_image_descriptor *image)
+	struct media_gpu_description *description)
 {
+	struct gpu_image_descriptor image;
 	int error;
 
+	/* Leaves the output empty until a description is copied. */
+	if (description != NULL)
+		memset(description, 0, sizeof(*description));
+
 	/* A back end without GPU pictures has no capability to describe. */
-	if (frame == NULL || frame->ops->picture_gpu == NULL || image == NULL)
+	if (frame == NULL || frame->ops->picture_gpu == NULL || description == NULL)
 		return ENOTSUP;
 
 	/* The kernel's description. */
-	error = media_picture_gpu_scanout_image(frame->picture, image);
+	error = media_picture_gpu_scanout_image(frame->picture, &image);
 	if (error != 0)
 		return error;
+
+	/* Hands the kernel's bytes on unchanged. */
+	memcpy(description->data, &image, sizeof(image));
+	description->size = sizeof(image);
 
 	/* Succeeded: the description. */
 	return 0;
@@ -855,6 +947,9 @@ media_frame_gpu(
 	error = frame->ops->picture_gpu(frame->picture, gpu);
 	if (error != 0)
 		return error;
+
+	/* The program drawing it turns it as the track says. */
+	gpu->turn = frame->turn;
 
 	/* Succeeded: gpu describes the picture's image. */
 	return 0;
@@ -895,9 +990,128 @@ media_frame_planes(
 	planes->height = picture->height;
 	planes->colour = picture->colour;
 	planes->full_range = picture->full_range;
+	planes->turn = frame->turn;
 
 	/* Succeeded: planes describes the picture's samples. */
 	return 0;
+}
+
+/*
+ * Gives the places in a GPU picture's image that the corners of the picture
+ * shown are read at (media-decoder.h).
+ */
+void
+media_frame_corners(
+	const struct media_gpu_picture *gpu,
+	float places[4][2])
+{
+	float stored[4][2];
+	float left;
+	float top;
+	float right;
+	float bottom;
+	unsigned corner;
+	unsigned from;
+
+	/* The window's edges as places in the image. */
+	left = (float)gpu->x / (float)gpu->image_width;
+	top = (float)gpu->y / (float)gpu->image_height;
+	right = (float)(gpu->x + gpu->width) / (float)gpu->image_width;
+	bottom = (float)(gpu->y + gpu->height) / (float)gpu->image_height;
+
+	/* The stored corners, clockwise from the top left. */
+	stored[0][0] = left;
+	stored[0][1] = top;
+	stored[1][0] = right;
+	stored[1][1] = top;
+	stored[2][0] = right;
+	stored[2][1] = bottom;
+	stored[3][0] = left;
+	stored[3][1] = bottom;
+
+	/* Each corner shown reads the stored corner that a turn brings there: turn places before it. */
+	for (corner = 0U; corner < 4U; corner++) {
+		from = (corner + 4U - (gpu->turn & 3U)) & 3U;
+		places[corner][0] = stored[from][0];
+		places[corner][1] = stored[from][1];
+	}
+}
+
+/*
+ * Copies packed pixels into pixels turned by quarter turns clockwise
+ * (media-decoder.h).
+ */
+void
+media_frame_turn_pixels(
+	const uint32_t *source,
+	int width,
+	int height,
+	unsigned turn,
+	uint32_t *pixels,
+	size_t stride)
+{
+	unsigned char *start;
+	uint32_t *to;
+	ptrdiff_t step_x;
+	ptrdiff_t step_y;
+	ptrdiff_t row;
+	int block_x;
+	int block_y;
+	int end_x;
+	int end_y;
+	int x;
+	int y;
+
+	/* Where the first stored pixel goes, and how far the next one of a stored row and of a stored column are from it. */
+	row = (ptrdiff_t)stride;
+	start = (unsigned char *)pixels;
+	switch (turn & 3U) {
+	case 1U:
+		/* Stored rows go down the columns, the first one rightmost. */
+		start += (ptrdiff_t)(height - 1) * 4;
+		step_x = row;
+		step_y = -4;
+		break;
+	case 2U:
+		/* Both are reversed: the first pixel is at the bottom right. */
+		start += (ptrdiff_t)(height - 1) * row + (ptrdiff_t)(width - 1) * 4;
+		step_x = -4;
+		step_y = -row;
+		break;
+	case 3U:
+		/* Stored rows go up the columns, the first one leftmost. */
+		start += (ptrdiff_t)(width - 1) * row;
+		step_x = -row;
+		step_y = 4;
+		break;
+	default:
+		/* Not turned. */
+		step_x = 4;
+		step_y = row;
+		break;
+	}
+
+	/* Copies the source in square blocks, row by row within each. */
+	for (block_y = 0; block_y < height; block_y += DECODER_TURN_BLOCK) {
+		end_y = block_y + DECODER_TURN_BLOCK;
+		if (end_y > height)
+			end_y = height;
+
+		/* Each block of this band. */
+		for (block_x = 0; block_x < width; block_x += DECODER_TURN_BLOCK) {
+			end_x = block_x + DECODER_TURN_BLOCK;
+			if (end_x > width)
+				end_x = width;
+
+			/* Each pixel of the block, to its turned place. */
+			for (y = block_y; y < end_y; y++) {
+				for (x = block_x; x < end_x; x++) {
+					to = (uint32_t *)(start + (ptrdiff_t)x * step_x + (ptrdiff_t)y * step_y);
+					*to = source[(size_t)y * (size_t)width + (size_t)x];
+				}
+			}
+		}
+	}
 }
 
 /*
@@ -958,6 +1172,65 @@ decoder_try(
 
 	/* No back end opens the track. */
 	return first;
+}
+
+/*
+ * Scales a turned picture: as it is stored into the scaler's room, then
+ * turned into the caller's pixels.  Returns 0, EINVAL for a size or rows
+ * it cannot write (nothing is written), ENOMEM, or the back end's error.
+ */
+static int
+decoder_scale_turned(
+	const struct media_frame *frame,
+	struct media_scaler *scaler,
+	uint32_t *pixels,
+	size_t stride,
+	int width,
+	int height)
+{
+	uint32_t *grown;
+	size_t needed;
+	int stored_width;
+	int stored_height;
+	int status;
+
+	/* Refuses a size outside what is scaled, and rows shorter than the picture. */
+	if (width < 1 || width > DECODER_TURN_SIDE_MAX)
+		return EINVAL;
+	if (height < 1 || height > DECODER_TURN_SIDE_MAX)
+		return EINVAL;
+	if (stride < (size_t)width * sizeof(pixels[0]))
+		return EINVAL;
+
+	/* The size the stored picture is scaled to: the sides exchanged by a quarter turn or three. */
+	stored_width = width;
+	stored_height = height;
+	if ((frame->turn & 1U) != 0U) {
+		stored_width = height;
+		stored_height = width;
+	}
+
+	/* Grows the room for the stored picture when this one is larger. */
+	needed = (size_t)stored_width * (size_t)stored_height;
+	if (needed > scaler->turned_pixels) {
+		grown = realloc(scaler->turned, needed * sizeof(grown[0]));
+		if (grown == NULL)
+			return ENOMEM;
+		scaler->turned = grown;
+		scaler->turned_pixels = needed;
+	}
+
+	/* The back end scales the picture as it is stored. */
+	status = frame->ops->picture_scale(frame->picture, &scaler->state, scaler->turned, (size_t)stored_width * sizeof(pixels[0]),
+					   stored_width, stored_height);
+	if (status != 0)
+		return status;
+
+	/* Turned into the caller's pixels. */
+	media_frame_turn_pixels(scaler->turned, stored_width, stored_height, frame->turn, pixels, stride);
+
+	/* Succeeded: the pixels hold the picture turned. */
+	return 0;
 }
 
 /* Gives a back end's decoder the number of pictures the program keeps at once; a back end without the choice takes none. */

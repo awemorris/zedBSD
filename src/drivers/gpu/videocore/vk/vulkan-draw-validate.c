@@ -430,6 +430,26 @@ validate_uniforms(
 			if (error != 0)
 				return error;
 			break;
+		case BCM2711_SHADER_BLOCK_BASE:
+		case BCM2711_SHADER_BLOCK_LIMIT:
+			/* An indirect uniform block read needs the whole bound range in current coherent storage. */
+			error = bcm2711_vulkan_draw_descriptor(state, uniform, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, &descriptor);
+			if (error != 0)
+				return error;
+			if (descriptor->buffer == NULL || (uniform->offset & 3U) != 0)
+				return EINVAL;
+			if (uniform->offset > descriptor->bytes || 4U > descriptor->bytes - uniform->offset)
+				return EINVAL;
+
+			/* The bound range starts after any dynamic offset and must lie wholly in the buffer's backing. */
+			error = bcm2711_vulkan_draw_dynamic_offset(state, uniform, descriptor, &base);
+			if (error != 0)
+				return error;
+			resource = descriptor->buffer->payload;
+			error = bcm2711_vulkan_resource_backing(resource, base, descriptor->bytes, &view, &address, &cpu);
+			if (error != 0)
+				return error;
+			break;
 		case BCM2711_SHADER_TEXTURE:
 		case BCM2711_SHADER_SAMPLER:
 			error = bcm2711_vulkan_draw_descriptor(state, uniform, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &descriptor);

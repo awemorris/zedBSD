@@ -23,6 +23,11 @@ on a pseudo-terminal, or, with
 runs that command through the shell.
 Shells are told the size of the character grid whenever the window changes
 size.
+A line that went on past the right edge is laid out again when the width
+changes, on the screen and in the scrollback; a program that draws the whole
+window, and a line a shell is editing, draw themselves again.
+The scrollback holds 1000 rows at the widest grid, 3000 at 80 columns and
+8000 at 30 columns or fewer.
 The shell's environment has
 .B TERM
 set to
@@ -42,11 +47,22 @@ While an input method is set to type kana, the cursor is a blue block over the
 next character, and a full-width one at a line's end.
 .PP
 The terminal ends when its last shell exits or its window is closed.
+Closing a tab, or the window, while a program runs in the foreground of a
+shell (not a shell waiting at its prompt) first asks on the grid's last row:
+.B Enter
+closes anyway,
+.B Esc
+keeps it, and closing again is taken as yes.
+Other keys and the input method's text go nowhere while it is asked, and the
+question goes away when the program ends.
+Background jobs do not count.
 .PP
 Its menus offer, among others, New Window, New Tab, Open SFTP, Open File in
 vi, Close Tab, Close Window, Copy, Paste, Select All, Find, Find Next, Find
 Previous, zoom, and Disable Input Method, with keyboard shortcuts shown
 beside them.
+The right button, or a finger held still and lifted, opens a menu of Copy,
+Paste, Select All, Find and Clear Screen.
 .PP
 The settings tab edits the user's SSH configuration
 .RB ( ~/.ssh/config ),

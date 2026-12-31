@@ -1,0 +1,48 @@
+# Terminal's texts in de (domain terminal).
+# The menus (menu.c's table).
+msg	Shell	Shell
+msg	New Window	Neues Fenster
+msg	New Tab	Neuer Tab
+msg	Open SFTP	SFTP öffnen
+msg	Open File in vi...	Datei in vi öffnen...
+msg	Settings...	Einstellungen...
+msg	Close Tab	Tab schließen
+msg	Close Window	Fenster schließen
+msg	Edit	Bearbeiten
+msg	Copy	Kopieren
+msg	Paste	Einfügen
+msg	Select All	Alles auswählen
+msg	Find...	Suchen...
+msg	Find Next	Weitersuchen
+msg	Find Previous	Rückwärts suchen
+msg	View	Darstellung
+msg	Zoom In	Vergrößern
+msg	Zoom Out	Verkleinern
+msg	Normal Size	Normale Größe
+msg	Text Size	Schriftgröße
+msg	Small	Klein
+msg	Medium	Mittel
+msg	Large	Groß
+msg	Huge	Sehr groß
+msg	Theme	Farbschema
+msg	Dark	Dunkel
+msg	Light	Hell
+msg	High Contrast	Hoher Kontrast
+msg	Full Screen	Vollbild
+msg	Treat Ambiguous-Width Characters as Wide	Zeichen mit mehrdeutiger Breite breit darstellen
+msg	Hide keyboard for X11 tabs	Tastatur bei X11-Tabs ausblenden
+msg	Session	Sitzung
+msg	Send Interrupt	Unterbrechung senden
+msg	Send End of File	Dateiende senden
+msg	Disable Input Method	Eingabemethode deaktivieren
+msg	Forget Remembered Passphrases	Gemerkte Passphrasen vergessen
+msg	Clear Screen	Bildschirm leeren
+msg	Reset Terminal	Terminal zurücksetzen
+msg	Help	Hilfe
+msg	About Terminal	Über Terminal
+# The window's title (main.c gives it, window.c and run.c translate it).
+msg	Terminal	Terminal
+# The bars over the grid's last row (render-build.c); %s is what was typed.
+msg	Find: %s	Suchen: %s
+msg	   not found	   nicht gefunden
+msg	A program is still running. Enter: close anyway   Esc: cancel	Ein Programm läuft noch. Enter: trotzdem schließen   Esc: Abbrechen

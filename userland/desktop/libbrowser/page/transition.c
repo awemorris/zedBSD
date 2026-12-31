@@ -14,6 +14,7 @@
 #include "page/page.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -31,12 +32,27 @@ struct transition_pseudo_args {
 	const struct vm_string *classes;
 	int siblings;
 	int count;
+	/* The name's number for the animations' clocks (-1: none), and a script's values for the pseudo-element (NULL: none). */
+	int serial;
+	const char *animated;
 	const struct css_style *parent;
+	/* The highlight of the element above (transition_highlight_work, when count is nonzero). */
+	const struct css_style *above;
 	struct css_style *style;
 };
 
 static void transition_end(struct page *page);
+static int transition_look_read(struct bind_window *window, struct dom_element *element, char **look, char **backdrop);
+static int transition_text_utf8(const struct wb_units *units, char **text);
+static int transition_rules_ascii(struct wb_units *out, const char *text);
+static int transition_rules_selector(struct wb_units *out, const char *kind, const struct vm_string *name);
+static int transition_rules_place(struct wb_units *out, const struct layout_rect *rect, const double *map);
+static int transition_map_moves(const double *map);
+static int transition_map_differs(const double *map, const double *other);
+static int transition_rules_name(struct wb_units *out, const struct layout_transition_name *entry);
 static int transition_pseudo_work(void *argument);
+static int transition_highlight_work(void *argument);
+static int transition_highlight_style(struct page *page, struct dom_element *element, int pseudo, const struct vm_string *name, struct css_style *style);
 static int transition_vt_work(void *argument);
 static int transition_pseudo(struct page *page, struct dom_element *element, int pseudo, const struct css_style *parent, struct css_style *style);
 
@@ -48,8 +64,14 @@ transition_end(
 {
 	if (!page->transition_on)
 		return;
+	page_view_transition_forget(page->motions, page->document);
+	if (page->css != NULL)
+		(void)css_engine_set_transition_rules(page->css, NULL, 0U);
 	layout_transition_release(&page->transition);
 	page->transition_on = 0;
+	if (page->transition_broken)
+		bind_window_view_transition_break(page->window, 0);
+	page->transition_broken = 0;
 	page->transition_generation++;
 }
 
@@ -83,9 +105,7 @@ page_view_transition(
 	int step)
 {
 	struct page *page;
-	struct layout_transition_name *entry;
-	const struct layout_box *box;
-	size_t index;
+	int changed;
 	int error;
 
 	page = context;
@@ -98,21 +118,19 @@ page_view_transition(
 
 		/* The layout as it is now; nothing of the transition is in it yet. */
 		error = transition_layout(page);
-		if (error != 0 || page->layout.root == NULL)
+		if (error != 0)
 			return 0;
 		page->transition_on = 1;
 		page->transition.heap = page->heap;
-		error = layout_transition_measure(&page->layout, &page->transition, 1);
-		for (index = 0; error == 0 && index < page->transition.count; index++) {
-			entry = &page->transition.names[index];
-			box = NULL;
-			if (!entry->is_root) {
-				box = layout_transition_box(&page->transition, page->layout.root, entry->name, 0);
-				if (box == NULL)
-					continue;
-			}
-			error = paint_transition_capture(&page->layout, &page->transition, box, &entry->old_image);
-		}
+		page->transition.serials = &page->transition_serial;
+
+		/* A page that shows nothing has no old state to capture. */
+		if (page->layout.root != NULL)
+			error = layout_transition_measure(&page->layout, &page->transition, 1);
+		if (error == 0)
+			error = page_view_transition_capture(page, &page->layout, &page->transition);
+		if (error == 0 && page->layout.root != NULL)
+			error = page_view_transition_look(page->document, &page->transition, page->layout.root, 1, &changed);
 		if (error != 0) {
 			transition_end(page);
 			return 0;
@@ -129,52 +147,60 @@ page_view_transition(
 	error = transition_layout(page);
 	if (error == 0 && page->layout.root != NULL)
 		error = layout_transition_measure(&page->layout, &page->transition, 0);
+	if (error == 0 && page->layout.root != NULL)
+		error = page_view_transition_look(page->document, &page->transition, page->layout.root, 0, &changed);
+	if (error == 0)
+		error = page_view_transition_rules(&page->transition, &changed);
 	if (error != 0) {
 		transition_end(page);
 		return 0;
 	}
 	page->transition.show = 1;
-	page->transition.elapsed = 0.0f;
-	page->transition_shown = page->now;
-	page->transition_held = 0;
+	page->transition_ticked = page->now;
 	page->transition_generation++;
 	return 1;
 }
 
-/* The longest an animation of the transition's pseudo-elements runs below a box, in seconds (a paused or endless one never ends). */
-double
-page_transition_longest(
-	const struct layout_box *box,
-	int depth)
+/*
+ * Takes the pictures of a transition's old state from its laid out tree (the page's own or a frame's): the root's and
+ * each named box's, with the latest scenes of the frames of other agents they show.  Reports 0, E2BIG (more names or
+ * memory than a transition takes, which is then to be skipped), ENOMEM or the painting's error.
+ */
+int
+page_view_transition_capture(
+	struct page *page,
+	const struct layout_tree *tree,
+	struct layout_transition *transition)
 {
-	const struct layout_box *child;
-	struct css_animation animation;
-	double longest;
-	double length;
-	int count;
-	int index;
+	struct layout_transition_name *entry;
+	const struct layout_box *box;
+	paint_frame_lookup lookup;
+	size_t room;
+	size_t index;
+	int error;
 
-	if (depth > LAYOUT_DEPTH_MAX)
-		return 0.0;
-	longest = 0.0;
-	count = box->vt_tree && css_style_animates(box->style) ? css_animation_count(box->style) : 0;
-	for (index = 0; index < count; index++) {
-		css_animation_at(box->style, index, &animation);
-		if (animation.name == NULL)
-			continue;
-		if (animation.paused || animation.iterations < 0.0f)
-			length = 1.0e9;
-		else
-			length = (double)animation.duration * (double)animation.iterations + (animation.delay > 0 ? (double)animation.delay : 0.0);
-		if (length > longest)
-			longest = length;
+	if (transition->count > PAGE_TRANSITION_NAMES_MAX)
+		return E2BIG;
+	lookup = NULL;
+	if (page->frame_calls != NULL)
+		lookup = page->frame_calls->remote_scene;
+
+	/* Each name's picture, of what is left of the memory a transition takes. */
+	room = PAGE_TRANSITION_BYTES_MAX;
+	for (index = 0; index < transition->count; index++) {
+		entry = &transition->names[index];
+		box = NULL;
+		if (!entry->is_root) {
+			box = layout_transition_box(transition, tree->root, entry->name, 0);
+			if (box == NULL)
+				continue;
+		}
+		error = paint_transition_capture(tree, transition, box, lookup, page->frame_calls_context, room, &entry->old_image);
+		if (error != 0)
+			return error;
+		room -= entry->old_image->bytes;
 	}
-	for (child = box->first_child; child != NULL; child = child->next) {
-		length = page_transition_longest(child, depth + 1);
-		if (length > longest)
-			longest = length;
-	}
-	return longest;
+	return 0;
 }
 
 /* Sets what a script's animation of a pseudo-element of a name gives now (empty text: nothing), and has the page laid out again. */
@@ -203,152 +229,104 @@ page_view_transition_style(
 	page->transition_generation++;
 }
 
-/* Sets how long the animations of the shown tree have run (a script setting the time of an animation), and has the page laid out again. */
-void
-page_view_transition_time(
-	void *context,
-	double milliseconds)
-{
-	struct page *page;
-
-	page = context;
-	if (!page->transition_on)
-		return;
-	page->transition.elapsed = (float)(milliseconds / 1000.0);
-	page->transition_held = 1;
-	page->transition_generation++;
-}
-
-/* Sets how long the animations of one pseudo-element of a name have run, and has the page laid out again. */
-void
-page_view_transition_time_of(
-	void *context,
-	double milliseconds,
-	int pseudo,
-	const struct vm_string *name)
-{
-	struct page *page;
-	struct layout_transition_name *entry;
-
-	page = context;
-	if (!page->transition_on || pseudo < CSS_PSEUDO_ELEMENT_VT_GROUP || pseudo > CSS_PSEUDO_ELEMENT_VT_NEW)
-		return;
-	entry = layout_transition_find(&page->transition, name);
-	if (entry == NULL)
-		return;
-	entry->elapsed[pseudo - CSS_PSEUDO_ELEMENT_VT_GROUP] = (float)(milliseconds / 1000.0);
-	entry->elapsed_set[pseudo - CSS_PSEUDO_ELEMENT_VT_GROUP] = 1;
-	page->transition_generation++;
-}
-
-/* Lists the names of the shown transition, one "name flags" line each (1: an old snapshot, 2: a new one). */
-int
-page_view_transition_names(
-	void *context,
-	struct wb_units *units)
-{
-	struct page *page;
-	const struct layout_transition_name *entry;
-	size_t index;
-	size_t at;
-	int error;
-
-	page = context;
-	if (!page->transition_on)
-		return 0;
-	for (index = 0; index < page->transition.count; index++) {
-		entry = &page->transition.names[index];
-		if (!entry->has_old && !entry->has_new)
-			continue;
-		for (at = 0; entry->name != NULL && at < entry->name->length; at++) {
-			error = wb_units_append_code_point(units, vm_string_at(entry->name, at));
-			if (error != 0)
-				return error;
-		}
-		error = wb_units_append_code_point(units, ' ');
-		if (error == 0)
-			error = wb_units_append_code_point(units, (uint32_t)('0' + (entry->has_old ? 1 : 0) + (entry->has_new ? 2 : 0)));
-		if (error == 0)
-			error = wb_units_append_code_point(units, '\n');
-		if (error != 0)
-			return error;
-	}
-	return 0;
-}
-
-/* The seconds the animations of the shown tree run, from the boxes of the tree in the page's layout; -1 when the layout has none yet. */
-static double
-transition_shown_longest(
-	const struct page *page)
-{
-	const struct layout_box *child;
-	double longest;
-	double length;
-	int found;
-
-	if (!page->laid_out || page->layout.root == NULL)
-		return -1.0;
-	longest = 0.0;
-	found = 0;
-	for (child = page->layout.root->first_child; child != NULL; child = child->next) {
-		if (!child->vt_tree)
-			continue;
-		found = 1;
-		length = page_transition_longest(child, 1);
-		if (length > longest)
-			longest = length;
-	}
-	return found ? longest : -1.0;
-}
-
-/* The milliseconds the animations of the shown tree run, as the last layout tells them (no layout is made); -1 when it does not tell them yet. */
-double
-page_view_transition_duration(
-	void *context)
-{
-	struct page *page;
-	double longest;
-
-	page = context;
-	if (!page->transition_on || !page->transition.show)
-		return 0.0;
-	longest = transition_shown_longest(page);
-	return longest < 0.0 ? -1.0 : longest * 1000.0;
-}
-
 /*
- * Brings the animations of the shown tree to the page's time, as a frame's update of the animations does (a script that
- * set their time holds them, and they stay at their end once there); whether the tree is shown.
+ * Has a shown tree laid out again for the page's time, as a frame's update of the animations does (its pseudo-elements'
+ * animations move it); whether the tree is shown.
  */
 int
 page_view_transition_tick(
 	struct page *page)
 {
-	double longest;
-	float elapsed;
-
 	if (!page->transition_on || !page->transition.show)
 		return 0;
-	if (page->transition_held)
-		return 1;
-	elapsed = (float)((page->now - page->transition_shown) / 1000.0);
-	if (elapsed < 0.0f)
-		elapsed = 0.0f;
-	longest = transition_shown_longest(page);
-	if (longest >= 0.0 && (double)elapsed > longest)
-		elapsed = (float)longest;
-	if (elapsed != page->transition.elapsed) {
-		page->transition.elapsed = elapsed;
+	if (page->now != page->transition_ticked) {
+		page->transition_ticked = page->now;
 		page->transition_frame++;
 	}
 	return 1;
+}
+
+/* Forgets the animations of the view transition pseudo-elements of a document's root element in a table (NULL: none). */
+void
+page_view_transition_forget(
+	struct css_motions *motions,
+	const struct dom_document *document)
+{
+	const struct dom_node *child;
+
+	if (motions == NULL || document == NULL)
+		return;
+	for (child = document->node.first_child; child != NULL; child = child->next) {
+		if (child->type == DOM_ELEMENT)
+			css_motions_forget_transition(motions, (const struct dom_element *)child);
+	}
+}
+
+/*
+ * Gives the text of a view transition's pseudo-element by the number the motions keep it by (CSS_PSEUDO_NAMED), of the
+ * transition of an element's document: "::view-transition", or the name escaped in the parentheses of its kind.  Returns
+ * ENOENT when no transition of the document has the number.
+ */
+int
+page_view_transition_pseudo_name(
+	void *context,
+	const struct dom_element *element,
+	int pseudo,
+	struct wb_units *units)
+{
+	static const char *const kinds[] = { "group", "image-pair", "old", "new" };
+	const struct layout_transition *transition;
+	const struct layout_transition_name *entry;
+	struct page *page;
+	char text[48];
+	size_t index;
+	size_t at;
+	uint32_t serial;
+	int kind;
+	int error;
+
+	page = context;
+	kind = CSS_PSEUDO_KIND(pseudo);
+	serial = (uint32_t)pseudo >> 8;
+	transition = NULL;
+	if (element->node.document != page->document)
+		transition = page_frame_transition(page, element->node.document);
+	else if (page->transition_on)
+		transition = &page->transition;
+	if (transition == NULL || kind < CSS_PSEUDO_ELEMENT_VT_ROOT || kind > CSS_PSEUDO_ELEMENT_VT_NEW)
+		return ENOENT;
+
+	/* The whole tree's has no name. */
+	entry = NULL;
+	for (index = 0; kind != CSS_PSEUDO_ELEMENT_VT_ROOT && index < transition->count; index++) {
+		if (transition->names[index].serial == serial) {
+			entry = &transition->names[index];
+			break;
+		}
+	}
+	if (kind != CSS_PSEUDO_ELEMENT_VT_ROOT && (entry == NULL || entry->name == NULL))
+		return ENOENT;
+	if (kind == CSS_PSEUDO_ELEMENT_VT_ROOT)
+		(void)snprintf(text, sizeof(text), "::view-transition");
+	else
+		(void)snprintf(text, sizeof(text), "::view-transition-%s(", kinds[kind - CSS_PSEUDO_ELEMENT_VT_GROUP]);
+	error = 0;
+	for (at = 0; error == 0 && text[at] != '\0'; at++)
+		error = wb_units_append_code_point(units, (uint32_t)(unsigned char)text[at]);
+	if (error != 0 || entry == NULL)
+		return error;
+	error = css_serialize_ident(entry->name, units);
+	if (error == 0)
+		error = wb_units_append_code_point(units, ')');
+	return error;
 }
 
 /*
  * Brings the shown tree to where the named boxes of the new state are in the page's layout, as each update of the
  * rendering does: the group of a box that grew or moved since goes to its new rectangle, and its new image has the shape
  * of what the box is now (its content is painted live, and would be squeezed into the old shape).  Returns whether a
- * rectangle changed; the page is to be laid out again then, for the boxes of the tree alone.
+ * rectangle changed; the page is to be laid out again then, for the boxes of the tree alone.  A named box split into
+ * fragments cannot be shown so: the transition is then to be skipped, which the window does after its rendering update.
  */
 int
 page_view_transition_follow(
@@ -357,8 +335,12 @@ page_view_transition_follow(
 	struct layout_transition_name *entry;
 	const struct layout_box *box;
 	struct layout_rect rect;
+	double map[9];
 	size_t index;
+	int looked;
+	int changed;
 	int moved;
+	int error;
 
 	/* Only a tree that is shown, over a layout that stands. */
 	if (!page->transition_on || !page->transition.show || !page->laid_out || page->layout.root == NULL)
@@ -368,22 +350,536 @@ page_view_transition_follow(
 	moved = 0;
 	for (index = 0; index < page->transition.count; index++) {
 		entry = &page->transition.names[index];
-		if (!entry->has_new || entry->is_root)
+		if (!entry->has_new || entry->new_is_root)
 			continue;
-		box = layout_transition_box(&page->transition, page->layout.root, entry->name, 0);
-		if (box == NULL || box->fragmented || !layout_transition_box_rect(box, &rect))
+		box = layout_transition_live_box(&page->transition, page->layout.root, entry);
+		if (box != NULL && box->fragmented && !page->transition_broken && page->window != NULL) {
+			page->transition_broken = 1;
+			bind_window_view_transition_break(page->window, 1);
+		}
+		if (box == NULL || box->fragmented || !layout_transition_map(&page->layout, box, map, &rect))
 			continue;
-		if (rect.x == entry->new_rect.x && rect.y == entry->new_rect.y &&
-		    rect.width == entry->new_rect.width && rect.height == entry->new_rect.height)
+		changed = transition_map_differs(map, entry->new_map);
+		if (!changed && rect.width == entry->new_rect.width && rect.height == entry->new_rect.height)
 			continue;
 		entry->new_rect = rect;
+		memcpy(entry->new_map, map, sizeof(map));
 		moved = 1;
 	}
 
-	/* Only the boxes of the tree read the rectangles: the others may be taken from this layout, as when the time moves. */
-	if (moved)
+	/*
+	 * A group whose element moved takes its new place by the rules, with what is captured with it as it is now (no memory keeps
+	 * the rules it had).  Only the boxes of the tree read the rules: the others may be taken from this layout, as when the time moves.
+	 */
+	if (moved) {
+		error = page_view_transition_look(page->document, &page->transition, page->layout.root, 0, &looked);
+		if (error == 0)
+			(void)page_view_transition_rules(&page->transition, &changed);
 		page->transition_frame++;
+	}
 	return moved;
+}
+
+/*
+ * Reads what a transition's rules take of the elements that have the names (their computed style as it is now): with old_state the
+ * old state's, and its backdrop-filter apart; without it the new state's, in place of what stood.  root is the box tree the names
+ * are in, of the document.  Gives in changed whether what stood changed.  0 or ENOMEM.
+ */
+int
+page_view_transition_look(
+	struct dom_document *document,
+	struct layout_transition *transition,
+	const struct layout_box *root,
+	int old_state,
+	int *changed)
+{
+	struct layout_transition_name *entry;
+	struct dom_element **elements;
+	const struct layout_box *box;
+	struct dom_node *child;
+	char *look;
+	char *backdrop;
+	size_t index;
+	int error;
+
+	*changed = 0;
+	if (document->view == NULL || transition->count == 0U)
+		return 0;
+
+	/* The elements first: reading a style may lay the document out again, which frees the boxes. */
+	elements = calloc(transition->count, sizeof(*elements));
+	if (elements == NULL)
+		return ENOMEM;
+	for (index = 0; index < transition->count; index++) {
+		entry = &transition->names[index];
+		if (!(old_state ? entry->has_old : entry->has_new))
+			continue;
+		if (old_state ? entry->is_root : entry->new_is_root) {
+			for (child = document->node.first_child; child != NULL && child->type != DOM_ELEMENT; child = child->next)
+				;
+			elements[index] = (struct dom_element *)child;
+		} else {
+			box = layout_transition_box(transition, root, entry->name, 0);
+			if (box != NULL && box->node_element)
+				elements[index] = (struct dom_element *)box->node;
+		}
+	}
+
+	/* Then each one's style. */
+	error = 0;
+	for (index = 0; error == 0 && index < transition->count; index++) {
+		if (elements[index] == NULL)
+			continue;
+		entry = &transition->names[index];
+		look = NULL;
+		backdrop = NULL;
+		error = transition_look_read(document->view, elements[index], &look, &backdrop);
+		if (error != 0)
+			break;
+		if (entry->look == NULL || strcmp(entry->look, look) != 0)
+			*changed = 1;
+		free(entry->look);
+		entry->look = look;
+		if (old_state) {
+			free(entry->old_backdrop);
+			entry->old_backdrop = backdrop;
+		} else {
+			free(backdrop);
+		}
+	}
+	free(elements);
+	return error;
+}
+
+/*
+ * Makes the user agent's rules of the names of a shown transition (css-view-transitions, "setup transition pseudo-elements"):
+ * each group at its new place with what was captured of it, and for a name with both states a group animation from the old place,
+ * the two images blending as plus-lighter and isolated in their pair.  Gives in changed whether they differ from the ones that stood,
+ * which they replace.  0 or ENOMEM.
+ */
+int
+page_view_transition_rules(
+	struct layout_transition *transition,
+	int *changed)
+{
+	const struct layout_transition_name *entry;
+	const struct layout_rect *rect;
+	const double *map;
+	struct wb_units out;
+	uint16_t *units;
+	size_t index;
+	int error;
+
+	*changed = 0;
+	wb_units_init(&out);
+	error = 0;
+	for (index = 0; error == 0 && index < transition->count; index++) {
+		entry = &transition->names[index];
+		if (entry->name == NULL || (!entry->has_old && !entry->has_new))
+			continue;
+
+		/* The group, at the size and place of the new state (or of the old one with no new), with the captured properties. */
+		rect = entry->has_new ? &entry->new_rect : &entry->old_rect;
+		map = entry->has_new ? entry->new_map : entry->old_map;
+		error = transition_rules_selector(&out, "group", entry->name);
+		if (error == 0)
+			error = transition_rules_place(&out, rect, map);
+		if (error == 0)
+			error = transition_rules_ascii(&out, " ");
+		if (error == 0 && entry->look != NULL)
+			error = transition_rules_ascii(&out, entry->look);
+		if (error == 0)
+			error = transition_rules_ascii(&out, "}\n");
+
+		/* Both states: the group moves from the old one, and the images blend; with one, its image fades. */
+		if (error == 0 && entry->has_old && entry->has_new) {
+			error = transition_rules_name(&out, entry);
+		} else if (error == 0) {
+			error = transition_rules_selector(&out, entry->has_old ? "old" : "new", entry->name);
+			if (error == 0)
+				error = transition_rules_ascii(&out, entry->has_old ?
+				    "animation-name: -ua-view-transition-fade-out; }\n" : "animation-name: -ua-view-transition-fade-in; }\n");
+		}
+	}
+
+	/* The same rules as before stand. */
+	if (error == 0 && (out.length != transition->rules_length ||
+	    (out.length != 0U && memcmp(out.data, transition->rules, out.length * sizeof(*out.data)) != 0))) {
+		units = NULL;
+		if (out.length != 0U) {
+			units = malloc(out.length * sizeof(*units));
+			if (units == NULL)
+				error = ENOMEM;
+		}
+		if (error == 0) {
+			if (out.length != 0U)
+				memcpy(units, out.data, out.length * sizeof(*units));
+			free(transition->rules);
+			transition->rules = units;
+			transition->rules_length = out.length;
+			*changed = 1;
+		}
+	}
+	wb_units_release(&out);
+	return error;
+}
+
+/*
+ * Gives the user agent's rules of the view transition shown in a document of the page, its own or a frame's (length 0: none)
+ * (bind_host.view_transition_rules).
+ */
+void
+page_view_transition_rules_shown(
+	void *context,
+	const struct dom_document *document,
+	const uint16_t **units,
+	size_t *length)
+{
+	const struct layout_transition *transition;
+	struct page *page;
+
+	page = context;
+	transition = NULL;
+	if (document != page->document)
+		transition = page_frame_transition(page, document);
+	else if (page->transition_on)
+		transition = &page->transition;
+
+	/* Only a tree that is shown has rules. */
+	*units = NULL;
+	*length = 0;
+	if (transition != NULL && transition->show) {
+		*units = transition->rules;
+		*length = transition->rules_length;
+	}
+}
+
+/*
+ * Appends the two keyframes of an @keyframes rule of the user agent for a view transition pseudo-element of an element's document
+ * (bind_host.view_transition_keyframes): the fade, the blending, or the animation of a name's group.  ENOENT for any other name.
+ */
+int
+page_view_transition_keyframes(
+	void *context,
+	const struct dom_element *element,
+	const struct vm_string *name,
+	struct wb_units *units)
+{
+	static const char prefix[] = "-ua-view-transition-group-anim-";
+	const struct layout_transition *transition;
+	const struct layout_transition_name *entry;
+	const char *fixed;
+	const char *backdrop;
+	struct page *page;
+	size_t length;
+	size_t index;
+	size_t at;
+	int error;
+
+	/* The fade and the blending are the same for every name. */
+	fixed = NULL;
+	if (vm_string_equal_ascii(name, "-ua-view-transition-fade-out"))
+		fixed = "opacity: 1\nopacity: 0";
+	else if (vm_string_equal_ascii(name, "-ua-view-transition-fade-in"))
+		fixed = "opacity: 0\nopacity: 1";
+	else if (vm_string_equal_ascii(name, "-ua-mix-blend-mode-plus-lighter"))
+		fixed = "mix-blend-mode: plus-lighter\nmix-blend-mode: plus-lighter";
+	if (fixed != NULL) {
+		error = transition_rules_ascii(units, fixed);
+		return error;
+	}
+
+	/* A group's: the name after the prefix. */
+	length = sizeof(prefix) - 1U;
+	if (name->length < length)
+		return ENOENT;
+	for (at = 0; at < length; at++) {
+		if (vm_string_at(name, at) != (uint16_t)(unsigned char)prefix[at])
+			return ENOENT;
+	}
+	page = context;
+	transition = NULL;
+	if (element->node.document != page->document)
+		transition = page_frame_transition(page, element->node.document);
+	else if (page->transition_on)
+		transition = &page->transition;
+	entry = NULL;
+	for (index = 0; transition != NULL && entry == NULL && index < transition->count; index++) {
+		if (transition->names[index].name == NULL || transition->names[index].name->length != name->length - length)
+			continue;
+		for (at = 0; at < transition->names[index].name->length; at++) {
+			if (vm_string_at(transition->names[index].name, at) != vm_string_at(name, length + at))
+				break;
+		}
+		if (at == transition->names[index].name->length)
+			entry = &transition->names[index];
+	}
+	if (entry == NULL || !entry->has_old || !entry->has_new)
+		return ENOENT;
+
+	/* From the old state, to the new one (backdrop-filter is the last of the captured declarations). */
+	error = transition_rules_place(units, &entry->old_rect, entry->old_map);
+	if (error == 0)
+		error = transition_rules_ascii(units, " backdrop-filter: ");
+	if (error == 0)
+		error = transition_rules_ascii(units, entry->old_backdrop != NULL ? entry->old_backdrop : "none");
+	if (error == 0)
+		error = transition_rules_ascii(units, "\n");
+	if (error == 0)
+		error = transition_rules_place(units, &entry->new_rect, entry->new_map);
+	backdrop = entry->look != NULL ? strstr(entry->look, "backdrop-filter: ") : NULL;
+	if (error == 0 && backdrop != NULL)
+		error = transition_rules_ascii(units, " ");
+	if (error == 0 && backdrop != NULL)
+		error = transition_rules_ascii(units, backdrop);
+	return error;
+}
+
+/*
+ * Writes the declarations of the captured properties of an element (css-view-transitions, "capture the old state"), backdrop-filter
+ * last, and gives its value apart.  A property the element lists no value of is left out.
+ */
+static int
+transition_look_read(
+	struct bind_window *window,
+	struct dom_element *element,
+	char **look,
+	char **backdrop)
+{
+	static const char *const properties[] = {
+		"writing-mode", "direction", "text-orientation", "mix-blend-mode", "color-scheme", "backdrop-filter"
+	};
+	struct wb_units text;
+	struct wb_units value;
+	size_t index;
+	int error;
+
+	wb_units_init(&text);
+	wb_units_init(&value);
+	error = 0;
+	for (index = 0; error == 0 && index < sizeof(properties) / sizeof(properties[0]); index++) {
+		wb_units_clear(&value);
+		error = bind_computed_text(window, element, properties[index], &value);
+		if (error != 0 || value.length == 0U)
+			continue;
+		error = transition_rules_ascii(&text, properties[index]);
+		if (error == 0)
+			error = transition_rules_ascii(&text, ": ");
+		if (error == 0)
+			error = wb_units_append(&text, value.data, value.length);
+		if (error == 0)
+			error = transition_rules_ascii(&text, "; ");
+	}
+
+	/* backdrop-filter's value apart, the last one read. */
+	if (error == 0)
+		error = transition_text_utf8(&value, backdrop);
+	if (error == 0)
+		error = transition_text_utf8(&text, look);
+	if (error != 0) {
+		free(*backdrop);
+		*backdrop = NULL;
+	}
+	wb_units_release(&text);
+	wb_units_release(&value);
+	return error;
+}
+
+/* Makes an allocated UTF-8 text of some units. */
+static int
+transition_text_utf8(
+	const struct wb_units *units,
+	char **text)
+{
+	struct wb_buffer buffer;
+	int error;
+
+	wb_buffer_init(&buffer);
+	error = wb_units_to_utf8(units->data, units->length, &buffer);
+	if (error == 0) {
+		*text = strdup(wb_buffer_string(&buffer));
+		if (*text == NULL)
+			error = ENOMEM;
+	}
+	wb_buffer_release(&buffer);
+	return error;
+}
+
+/* Appends a UTF-8 text to units. */
+static int
+transition_rules_ascii(
+	struct wb_units *out,
+	const char *text)
+{
+	int error;
+
+	error = wb_utf8_to_units((const unsigned char *)text, strlen(text), out);
+	return error;
+}
+
+/* Appends the selector of a name's pseudo-element of a kind, and the start of its rule. */
+static int
+transition_rules_selector(
+	struct wb_units *out,
+	const char *kind,
+	const struct vm_string *name)
+{
+	int error;
+
+	error = transition_rules_ascii(out, ":root::view-transition-");
+	if (error == 0)
+		error = transition_rules_ascii(out, kind);
+	if (error == 0)
+		error = transition_rules_ascii(out, "(");
+	if (error == 0)
+		error = css_serialize_ident(name, out);
+	if (error == 0)
+		error = transition_rules_ascii(out, ") { ");
+	return error;
+}
+
+/*
+ * Appends the declarations of a group's size and place: the matrix that puts its border box where it is seen.  The map is from the
+ * box's top left; the matrix written is that about the middle of the box, which the initial transform-origin is, so that the group
+ * keeps that origin (an author's transform turns about it, and an author's margin and border leave the captured box where it is).
+ */
+static int
+transition_rules_place(
+	struct wb_units *out,
+	const struct layout_rect *rect,
+	const double *map)
+{
+	char text[512];
+	double m[9];
+	double half_x;
+	double half_y;
+	int index;
+	int row;
+	int column;
+	int error;
+
+	/* The middle of the box, from its top left. */
+	half_x = (double)layout_to_px(rect->width) / 2.0;
+	half_y = (double)layout_to_px(rect->height) / 2.0;
+
+	/* The map of a point measured from the middle: the middle is added before it, */
+	memcpy(m, map, sizeof(m));
+	for (row = 0; row < 3; row++)
+		m[row * 3 + 2] += half_x * m[row * 3] + half_y * m[row * 3 + 1];
+
+	/* and taken off after it (by the divisor's share, where there is a perspective). */
+	for (column = 0; column < 3; column++) {
+		m[column] -= half_x * m[6 + column];
+		m[3 + column] -= half_y * m[6 + column];
+	}
+
+	/* Roundings of the arithmetic are none. */
+	for (index = 0; index < 9; index++) {
+		if (fabs(m[index]) < 1e-7)
+			m[index] = 0.0;
+	}
+
+	/* A move or a matrix in the plane is matrix(); a perspective needs matrix3d(), flat in depth. */
+	if (transition_map_moves(map)) {
+		(void)snprintf(text, sizeof(text), "width: %.9gpx; height: %.9gpx; transform: matrix(1, 0, 0, 1, %.9g, %.9g);",
+		    (double)layout_to_px(rect->width), (double)layout_to_px(rect->height), m[2], m[5]);
+	} else if (m[6] == 0.0 && m[7] == 0.0) {
+		(void)snprintf(text, sizeof(text), "width: %.9gpx; height: %.9gpx; transform: matrix(%.9g, %.9g, %.9g, %.9g, %.9g, %.9g);",
+		    (double)layout_to_px(rect->width), (double)layout_to_px(rect->height), m[0], m[3], m[1], m[4], m[2], m[5]);
+	} else {
+		(void)snprintf(text, sizeof(text),
+		    "width: %.9gpx; height: %.9gpx; transform: matrix3d(%.9g, %.9g, 0, %.9g, %.9g, %.9g, 0, %.9g, 0, 0, 1, 0, %.9g, %.9g, 0, %.9g);",
+		    (double)layout_to_px(rect->width), (double)layout_to_px(rect->height), m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]);
+	}
+	error = transition_rules_ascii(out, text);
+	return error;
+}
+
+/* Tells whether a map only moves. */
+static int
+transition_map_moves(
+	const double *map)
+{
+	return fabs(map[0] - 1.0) < 1e-6 && fabs(map[4] - 1.0) < 1e-6 && fabs(map[8] - 1.0) < 1e-6 &&
+	    fabs(map[1]) < 1e-6 && fabs(map[3]) < 1e-6 && fabs(map[6]) < 1e-9 && fabs(map[7]) < 1e-9;
+}
+
+/* Tells whether two maps put a box apart: a move of more than a layout unit, or any other change past a rounding. */
+static int
+transition_map_differs(
+	const double *map,
+	const double *other)
+{
+	int index;
+
+	for (index = 0; index < 9; index++) {
+		if (fabs(map[index] - other[index]) > (index == 2 || index == 5 ? 1.0 / LAYOUT_UNIT : 1e-6))
+			return 1;
+	}
+	return 0;
+}
+
+/* Appends the rules of a name with both states: the group's animation from the old one, and the images' blending and isolation. */
+static int
+transition_rules_name(
+	struct wb_units *out,
+	const struct layout_transition_name *entry)
+{
+	static const char *const images[] = { "old", "new" };
+	static const char *const fades[] = { "out", "in" };
+	struct wb_units animation;
+	struct wb_units escaped;
+	size_t index;
+	int error;
+
+	/* The animation's name, after the prefix, written as an identifier. */
+	wb_units_init(&animation);
+	wb_units_init(&escaped);
+	error = transition_rules_ascii(&animation, "-ua-view-transition-group-anim-");
+	for (index = 0; error == 0 && index < entry->name->length; index++)
+		error = wb_units_append_code_point(&animation, vm_string_at(entry->name, index));
+	if (error == 0)
+		error = css_serialize_ident_units(animation.data, animation.length, &escaped);
+
+	/* The group's animation, from the old place. */
+	if (error == 0)
+		error = transition_rules_selector(out, "group", entry->name);
+	if (error == 0)
+		error = transition_rules_ascii(out, "animation-name: ");
+	if (error == 0)
+		error = wb_units_append(out, escaped.data, escaped.length);
+	if (error == 0)
+		error = transition_rules_ascii(out, "; }\n@keyframes ");
+	if (error == 0)
+		error = wb_units_append(out, escaped.data, escaped.length);
+	if (error == 0)
+		error = transition_rules_ascii(out, " { from { ");
+	if (error == 0)
+		error = transition_rules_place(out, &entry->old_rect, entry->old_map);
+	if (error == 0)
+		error = transition_rules_ascii(out, " backdrop-filter: ");
+	if (error == 0)
+		error = transition_rules_ascii(out, entry->old_backdrop != NULL ? entry->old_backdrop : "none");
+	if (error == 0)
+		error = transition_rules_ascii(out, "; } }\n");
+
+	/* The images fade and blend, and their pair is isolated. */
+	for (index = 0; error == 0 && index < 2U; index++) {
+		error = transition_rules_selector(out, images[index], entry->name);
+		if (error == 0)
+			error = transition_rules_ascii(out, "animation-name: -ua-view-transition-fade-");
+		if (error == 0)
+			error = transition_rules_ascii(out, fades[index]);
+		if (error == 0)
+			error = transition_rules_ascii(out, ", -ua-mix-blend-mode-plus-lighter; }\n");
+	}
+	if (error == 0)
+		error = transition_rules_selector(out, "image-pair", entry->name);
+	if (error == 0)
+		error = transition_rules_ascii(out, "isolation: isolate; }\n");
+	wb_units_release(&animation);
+	wb_units_release(&escaped);
+	return error;
 }
 
 /*
@@ -402,16 +898,12 @@ page_vt_pseudo_style(
 	struct page *page;
 	struct css_style *chain;
 	const struct layout_transition_name *entry;
-	static const char prefix[] = "-ua-view-transition-group-anim-";
-	const char *given;
-	uint16_t units[160];
-	size_t used;
-	size_t at;
 	const struct vm_string *classes;
 	size_t first;
 	size_t last;
 	size_t index;
 	uint32_t lookups;
+	int highlight;
 	uint32_t met;
 	int siblings;
 	int count;
@@ -450,6 +942,9 @@ page_vt_pseudo_style(
 		free(chain);
 		return error;
 	}
+	highlight = css_pseudo_is_highlight(pseudo);
+	if (highlight)
+		return transition_highlight_style(page, element, pseudo, name, style);
 	if (element != (struct dom_element *)page->document->node.first_child && element->node.parent != &page->document->node)
 		return ENOENT;
 	chain = malloc(5U * sizeof(*chain));
@@ -484,6 +979,13 @@ page_vt_pseudo_style(
 		if (entry != NULL && entry->has_old && pseudo == CSS_PSEUDO_ELEMENT_VT_NEW)
 			siblings = CSS_VT_LAST;
 	}
+	/* The rules of the shown tree's names, none before it is shown. */
+	if (error == 0 && page->css != NULL) {
+		if (page->transition_on && page->transition.show)
+			error = css_engine_set_transition_rules(page->css, page->transition.rules, page->transition.rules_length);
+		else
+			error = css_engine_set_transition_rules(page->css, NULL, 0U);
+	}
 	/* The levels of the tree down to the pseudo-element, on the style thread. */
 	if (error == 0) {
 		args.page = page;
@@ -493,6 +995,18 @@ page_vt_pseudo_style(
 		args.classes = classes;
 		args.siblings = siblings;
 		args.count = count;
+
+		/* While the tree is shown, the animations' clocks give the values, and a script's animations are applied too. */
+		args.serial = -1;
+		args.animated = NULL;
+		entry = page->transition_on && page->transition.show && name != NULL ? layout_transition_find(&page->transition, name) : NULL;
+		if (entry != NULL && (entry->has_old || entry->has_new)) {
+			args.serial = (int)entry->serial;
+			if (pseudo >= CSS_PSEUDO_ELEMENT_VT_GROUP && entry->animated[pseudo - CSS_PSEUDO_ELEMENT_VT_GROUP][0] != '\0')
+				args.animated = entry->animated[pseudo - CSS_PSEUDO_ELEMENT_VT_GROUP];
+		} else if (pseudo == CSS_PSEUDO_ELEMENT_VT_ROOT && page->transition_on && page->transition.show) {
+			args.serial = 0;
+		}
 		args.parent = NULL;
 		args.style = chain;
 		error = page_lend(page, transition_vt_work, &args);
@@ -500,47 +1014,6 @@ page_vt_pseudo_style(
 	if (error == 0)
 		*style = chain[count];
 
-	/* The UA's isolation is for a name with both snapshots, and its images blend as plus-lighter while their animation runs. */
-	if (error == 0 && page->transition_on && pseudo >= CSS_PSEUDO_ELEMENT_VT_GROUP && pseudo <= CSS_PSEUDO_ELEMENT_VT_NEW) {
-		entry = layout_transition_find(&page->transition, name);
-		if (entry != NULL && !(entry->has_old && entry->has_new) && pseudo == CSS_PSEUDO_ELEMENT_VT_PAIR)
-			style->isolation = 0;
-		if (entry != NULL && entry->has_old && entry->has_new && style->animation_name != NULL && style->mix_blend_mode == 0 &&
-		    (pseudo == CSS_PSEUDO_ELEMENT_VT_OLD || pseudo == CSS_PSEUDO_ELEMENT_VT_NEW))
-			style->mix_blend_mode = 1;
-	}
-
-	/* The UA's animations by the snapshots a name has: the group moves only between two, an image fades by its state, and a group's mix-blend-mode needs both. */
-	if (error == 0 && page->transition_on && style->animation_name != NULL && pseudo >= CSS_PSEUDO_ELEMENT_VT_GROUP && pseudo <= CSS_PSEUDO_ELEMENT_VT_NEW) {
-		entry = layout_transition_find(&page->transition, name);
-		if (entry != NULL) {
-			given = NULL;
-			used = 0;
-			if (pseudo == CSS_PSEUDO_ELEMENT_VT_GROUP) {
-				if (entry->has_old && entry->has_new) {
-					for (at = 0; prefix[at] != '\0'; at++)
-						units[used++] = (uint16_t)(unsigned char)prefix[at];
-					for (at = 0; entry->name != NULL && at < entry->name->length && used < 160U; at++)
-						units[used++] = vm_string_at(entry->name, at);
-				}
-			} else if (pseudo == CSS_PSEUDO_ELEMENT_VT_OLD) {
-				if (entry->has_old)
-					given = entry->has_new ? "-ua-view-transition-fade-out, -ua-mix-blend-mode-plus-lighter" : "-ua-view-transition-fade-out";
-			} else if (pseudo == CSS_PSEUDO_ELEMENT_VT_NEW) {
-				if (entry->has_new)
-					given = entry->has_old ? "-ua-view-transition-fade-in, -ua-mix-blend-mode-plus-lighter" : "-ua-view-transition-fade-in";
-			}
-			for (at = 0; given != NULL && given[at] != '\0' && used < 160U; at++)
-				units[used++] = (uint16_t)(unsigned char)given[at];
-			if (used == 0) {
-				style->animation_name = NULL;
-				style->animation_more = NULL;
-			} else if (pseudo != CSS_PSEUDO_ELEMENT_VT_PAIR) {
-				style->animation_name = vm_atom_from_units(page->heap, units, used);
-				style->animation_more = NULL;
-			}
-		}
-	}
 	free(chain);
 	return error;
 }
@@ -616,6 +1089,87 @@ transition_pseudo_work(
 }
 
 /*
+ * Computes the style of an element's ::highlight() of a name, which inherits from the same highlight of the elements above it:
+ * each of them from the outermost down, on the flat tree.  0, ENOENT for an element outside the document, or ENOMEM.
+ */
+static int
+transition_highlight_style(
+	struct page *page,
+	struct dom_element *element,
+	int pseudo,
+	const struct vm_string *name,
+	struct css_style *style)
+{
+	struct transition_pseudo_args args;
+	struct css_style *chain;
+	struct dom_element *ancestor;
+	struct dom_node *walk;
+	struct wb_vector ancestors;
+	size_t index;
+	int error;
+
+	/* The element and the elements above it, the nearest first. */
+	wb_vector_init(&ancestors, sizeof(struct dom_element *));
+	error = 0;
+	for (walk = &element->node; error == 0 && walk != NULL && walk->type != DOM_DOCUMENT; walk = dom_flat_parent_assigned(walk)) {
+		if (walk->type != DOM_ELEMENT)
+			continue;
+		ancestor = (struct dom_element *)walk;
+		error = wb_vector_push(&ancestors, &ancestor);
+	}
+	if (error == 0 && walk != &page->document->node)
+		error = ENOENT;
+
+	/* The element's style, and the highlight of the element above, which each level inherits from. */
+	chain = NULL;
+	if (error == 0) {
+		chain = malloc(2U * sizeof(*chain));
+		if (chain == NULL)
+			error = ENOMEM;
+	}
+
+	/* From the outermost down; the last one computed is the element's. */
+	memset(&args, 0, sizeof(args));
+	args.page = page;
+	args.pseudo = pseudo;
+	args.name = name;
+	args.style = style;
+	for (index = ancestors.count; error == 0 && index != 0; index--) {
+		ancestor = *(struct dom_element **)wb_vector_at(&ancestors, index - 1U);
+		error = page_cascaded_style(page, ancestor, &chain[0]);
+		if (error != 0)
+			break;
+		args.element = ancestor;
+		args.parent = &chain[0];
+		args.count = index == ancestors.count ? 0 : 1;
+		args.above = &chain[1];
+		error = page_lend(page, transition_highlight_work, &args);
+		if (error == 0)
+			chain[1] = *style;
+	}
+	free(chain);
+	wb_vector_release(&ancestors);
+	return error;
+}
+
+/* Computes a highlight's style of one element (a work lent by transition_highlight_style). */
+static int
+transition_highlight_work(
+	void *argument)
+{
+	struct transition_pseudo_args *args;
+	int error;
+
+	args = argument;
+	error = css_engine_compute_highlight(args->page->css, args->element, args->pseudo, args->name, args->parent, args->count != 0 ? args->above : NULL, args->style);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the style. */
+	return 0;
+}
+
+/*
  * Computes the styles of a view transition's tree down to a pseudo-element, each level inheriting from the one
  * above it, into style[1] to style[count] (style[0] is the element's): a work lent by page_vt_pseudo_style.
  */
@@ -629,6 +1183,7 @@ transition_vt_work(
 	int siblings;
 	int level;
 	int kind;
+	int serial;
 	int error;
 
 	/* Each level, the root first; the root has no name nor classes, only the pseudo-element itself its siblings. */
@@ -647,8 +1202,13 @@ transition_vt_work(
 		siblings = CSS_VT_FIRST | CSS_VT_LAST;
 		if (kind == args->pseudo)
 			siblings = args->siblings;
-		error = css_engine_compute_vt_pseudo(args->page->css, args->element, kind, name, classes, siblings, -1.0f, &args->style[level], &args->style[level + 1]);
+		serial = kind == CSS_PSEUDO_ELEMENT_VT_ROOT && args->serial >= 0 ? 0 : args->serial;
+		error = css_engine_compute_vt_pseudo(args->page->css, args->element, kind, name, classes, siblings, serial, &args->style[level], &args->style[level + 1]);
 	}
+
+	/* A script's animation of the pseudo-element has the last word, as in its box. */
+	if (error == 0 && args->animated != NULL)
+		error = css_engine_apply_text(args->page->css, &args->style[args->count], &args->style[args->count - 1], args->animated);
 	if (error != 0)
 		return error;
 

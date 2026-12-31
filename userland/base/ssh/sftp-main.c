@@ -134,14 +134,20 @@ main(
 	/* The options, then the destination (which -D does without) and a local name. */
 	status = main_parse_options(argc, argv, &options);
 	operands = argc - optind;
-	if (status == SFTP_EXIT_SUCCESS && (operands > 2 || (operands == 0 && options.server == NULL))) {
+	if (status == SFTP_EXIT_SUCCESS &&
+	    (operands > 2 ||
+	     (operands == 0 && options.server == NULL))) {
 		main_usage();
 		status = SFTP_EXIT_FAILURE;
 	}
+
+	/* Leaves when the command line was refused. */
 	if (status != SFTP_EXIT_SUCCESS) {
 		free(options.ssh_arguments);
 		return status;
 	}
+
+	/* Says that -C does nothing. */
 	if (options.compress && options.verbose)
 		fprintf(stderr, "%s: -C: compression is not supported\n", SFTP_NAME);
 
@@ -153,6 +159,8 @@ main(
 			batch = stdin;
 		else
 			batch = fopen(options.batch, "r");
+
+		/* A batch file that cannot be opened ends the run here. */
 		if (batch == NULL) {
 			fprintf(stderr, "%s (%s).\n", strerror(errno), options.batch);
 			free(options.ssh_arguments);
@@ -167,14 +175,20 @@ main(
 	error = 0;
 	if (operands > 0)
 		error = main_place(argv[optind], &place);
+
+	/* The local name the path may be fetched to. */
 	if (operands > 1)
 		local = argv[optind + 1];
+
+	/* A destination that cannot be read ends here; a good one is run. */
 	if (error != 0) {
 		xfer_print_error(SFTP_NAME, argv[optind], "not a valid user, host or URI", NULL, 0);
 		status = SFTP_EXIT_FAILURE;
 	} else {
 		if (place.port == 0)
 			place.port = options.port;
+
+		/* Runs the session. */
 		status = main_run(&options, &place, local, batch);
 	}
 
@@ -182,8 +196,16 @@ main(
 	xfer_place_free(&place);
 	if (batch != NULL && batch != stdin)
 		(void)fclose(batch);
+
+	/* The options' strings are those of argv; only their array is freed. */
 	free(options.ssh_arguments);
-	return status;
+
+	/* A run that did not succeed says how. */
+	if (status != SFTP_EXIT_SUCCESS)
+		return status;
+
+	/* Succeeded. */
+	return SFTP_EXIT_SUCCESS;
 }
 
 /* Reads the options; returns SFTP_EXIT_SUCCESS, or the status to leave with after saying why. */
@@ -203,6 +225,8 @@ main_parse_options(
 		letter = getopt(argc, argv, SFTP_OPTIONS);
 		if (letter == -1)
 			break;
+
+		/* Takes the option as sftp(1) does. */
 		error = 0;
 		switch (letter) {
 		case 'a':
@@ -216,6 +240,7 @@ main_parse_options(
 			error = main_parse_number(optarg, SFTP_CHUNK_MAX, &value);
 			if (error == 0)
 				options->chunk = (unsigned)value;
+
 			break;
 		case 'C':
 			options->compress = 1;
@@ -227,21 +252,25 @@ main_parse_options(
 			error = main_add_ssh(options, "-F");
 			if (error == 0)
 				error = main_add_ssh(options, optarg);
+
 			break;
 		case 'i':
 			error = main_add_ssh(options, "-i");
 			if (error == 0)
 				error = main_add_ssh(options, optarg);
+
 			break;
 		case 'o':
 			error = main_add_ssh(options, "-o");
 			if (error == 0)
 				error = main_add_ssh(options, optarg);
+
 			break;
 		case 'l':
 			error = main_parse_number(optarg, SFTP_LIMIT_MAX, &value);
 			if (error == 0)
 				options->limit_bytes = (uint64_t)value * SFTP_LIMIT_BYTES;
+
 			break;
 		case 'N':
 			options->shown = 1;
@@ -252,6 +281,8 @@ main_parse_options(
 				fprintf(stderr, "%s: bad port \"%s\"\n", SFTP_NAME, optarg);
 				return SFTP_EXIT_FAILURE;
 			}
+
+			/* The port, unless the destination names one. */
 			options->port = (unsigned)value;
 			break;
 		case 'p':
@@ -268,6 +299,7 @@ main_parse_options(
 			error = main_parse_number(optarg, SFTP_REQUESTS_MAX, &value);
 			if (error == 0)
 				options->requests = (unsigned)value;
+
 			break;
 		case 'S':
 			options->ssh = optarg;
@@ -330,18 +362,26 @@ main_add_ssh(
 		limit = (size_t)-1 / sizeof(*options->ssh_arguments);
 		if (limit > (size_t)UINT_MAX)
 			limit = (size_t)UINT_MAX;
+
+		/* Doubles the room, up to what the count can hold. */
 		if (options->ssh_argument_capacity == 0U) {
 			capacity = SFTP_SSH_ARGUMENTS_INITIAL;
 		} else if ((size_t)options->ssh_argument_capacity > limit / 2U) {
 			if ((size_t)options->ssh_argument_capacity >= limit)
 				return ENOMEM;
+
+			/* Or as many as the count can hold. */
 			capacity = limit;
 		} else {
 			capacity = (size_t)options->ssh_argument_capacity * 2U;
 		}
+
+		/* Moves the options into the larger room. */
 		grown = realloc(options->ssh_arguments, capacity * sizeof(*grown));
 		if (grown == NULL)
 			return ENOMEM;
+
+		/* The larger array is the options' one now. */
 		options->ssh_arguments = grown;
 		options->ssh_argument_capacity = (unsigned)capacity;
 	}
@@ -349,6 +389,8 @@ main_add_ssh(
 	/* The order written is the order ssh reads. */
 	options->ssh_arguments[options->ssh_argument_count] = argument;
 	options->ssh_argument_count++;
+
+	/* Succeeded: the argument is kept. */
 	return 0;
 }
 
@@ -364,9 +406,14 @@ main_parse_number(
 	/* Digits only: no sign and no space before them. */
 	if (text[0] < '0' || text[0] > '9')
 		return EINVAL;
+
+	/* The whole text is one number in range. */
 	errno = 0;
 	*value = strtoul(text, &end, 10);
-	if (errno != 0 || *end != '\0' || *value == 0 || *value > maximum)
+	if (errno != 0 ||
+	    *end != '\0' ||
+	    *value == 0 ||
+	    *value > maximum)
 		return EINVAL;
 
 	/* Succeeded: *value is the number. */
@@ -398,8 +445,12 @@ main_place(
 
 	/* A URI or "host:path". */
 	error = xfer_place_parse(text, SFTP_NAME, place);
-	if (error != 0 || place->remote)
+	if (error != 0)
 		return error;
+
+	/* Succeeded: it names a place of a server. */
+	if (place->remote)
+		return 0;
 
 	/* A host alone is read as "host:". */
 	xfer_place_free(place);
@@ -407,16 +458,22 @@ main_place(
 	with_colon = malloc(length + 2U);
 	if (with_colon == NULL)
 		return ENOMEM;
+
+	/* Adds the ":" the parser looks for. */
 	memcpy(with_colon, text, length);
 	with_colon[length] = ':';
 	with_colon[length + 1U] = '\0';
 	error = xfer_place_parse(with_colon, SFTP_NAME, place);
 	free(with_colon);
-	if (error == 0 && !place->remote)
+	if (error != 0)
+		return error;
+
+	/* A name that is still local is not a host. */
+	if (!place->remote)
 		return EINVAL;
 
-	/* The parser said how it went. */
-	return error;
+	/* Succeeded: the text was a host. */
+	return 0;
 }
 
 /* Connects, starts the session and runs it; returns the exit status. */
@@ -433,6 +490,7 @@ main_run(
 	FILE *input;
 	const char *named;
 	int interactive;
+	int batched;
 	int finished;
 	int terminal;
 	int status;
@@ -455,15 +513,33 @@ main_run(
 	session->copy.follow_links = 0;
 	session->copy.pass_special = 1;
 	session->copy.limit_bytes = options->limit_bytes;
+
+	/* One request less than the client holds: a command after a copy given up still gets its turn. */
 	session->copy.requests = options->requests;
+	if (options->requests == 0 || options->requests >= SFTP_CLIENT_REQUESTS)
+		session->copy.requests = SFTP_CLIENT_REQUESTS - 1U;
+
+	/* What the commands are run with. */
 	session->copy.chunk = options->chunk;
 	session->copy.program = SFTP_NAME;
 	session->append = options->append;
 	session->preserve = options->preserve;
 	session->recurse = options->recurse;
 	session->quiet = options->quiet;
-	session->silent = options->quiet || (batch != NULL && !options->shown);
-	session->progress = !session->silent;
+
+	/* -q silences the messages. */
+	session->silent = 0;
+	if (options->quiet)
+		session->silent = 1;
+
+	/* A batch file's run shows no messages unless -N asks for them. */
+	if (batch != NULL && !options->shown)
+		session->silent = 1;
+
+	/* Progress is a message as well. */
+	session->progress = 0;
+	if (!session->silent)
+		session->progress = 1;
 
 	/* Connects. */
 	error = xfer_link_open(&link_options, place, &link);
@@ -472,9 +548,13 @@ main_run(
 			fprintf(stderr, "Connection closed\n");
 		else
 			fprintf(stderr, "%s: %s\n", SFTP_NAME, strerror(error));
+
+		/* Nothing was started; the session's room goes. */
 		free(session);
 		return SFTP_EXIT_CONNECTION;
 	}
+
+	/* The connection is the session's from here. */
 	session->link = link;
 	if (!session->silent) {
 		named = options->server;
@@ -489,17 +569,32 @@ main_run(
 	status = main_start(session, place, local, &finished);
 	if (status == SFTP_EXIT_SUCCESS && !finished) {
 		input = stdin;
-		if (batch != NULL)
+		batched = 0;
+		if (batch != NULL) {
 			input = batch;
+			batched = 1;
+		}
+
+		/* The editor is for a terminal only, and never for a batch file. */
 		terminal = isatty(STDIN_FILENO);
-		interactive = batch == NULL && terminal;
-		status = main_commands(session, input, batch != NULL, interactive);
+		interactive = 0;
+		if (!batched && terminal)
+			interactive = 1;
+
+		/* Reads and runs the commands. */
+		status = main_commands(session, input, batched, interactive);
 	}
 
 	/* Closes the connection. */
 	(void)xfer_link_close(link);
 	free(session);
-	return status;
+
+	/* The commands or the fetch did not succeed. */
+	if (status != SFTP_EXIT_SUCCESS)
+		return status;
+
+	/* Succeeded: the session ran to its end. */
+	return SFTP_EXIT_SUCCESS;
 }
 
 /* Finds the starting directory, then goes into or fetches the destination's path. */
@@ -512,10 +607,13 @@ main_start(
 {
 	struct ssh_sftp_attrs attrs;
 	char pattern[SFTP_PATTERN_MAX];
+	char absolute[XFER_PATH_MAX + 1U];
 	char resolved[XFER_PATH_MAX + 1U];
 	const char *relative;
+	size_t length;
 	int outcome;
 	int error;
+	int same;
 
 	/* Where the server starts. */
 	error = xfer_remote_realpath(session->link, ".", session->home, sizeof(session->home));
@@ -523,8 +621,12 @@ main_start(
 		outcome = sftp_remote_failure(session, error, "remote realpath", ".");
 		if (outcome == SFTP_LOST)
 			return SFTP_EXIT_CONNECTION;
+
+		/* Anything else only fails the run. */
 		return SFTP_EXIT_FAILURE;
 	}
+
+	/* The session starts there unless the destination names a path. */
 	(void)snprintf(session->pwd, sizeof(session->pwd), "%s", session->home);
 	if (place->path == NULL || place->path[0] == '\0')
 		return SFTP_EXIT_SUCCESS;
@@ -535,32 +637,51 @@ main_start(
 		xfer_print_error(SFTP_NAME, place->path, "\"~user\" is not supported", NULL, 0);
 		return SFTP_EXIT_FAILURE;
 	}
-	if (strcmp(relative, ".") == 0)
+
+	/* The starting directory itself needs nothing more. */
+	same = strcmp(relative, ".");
+	if (same == 0)
 		return SFTP_EXIT_SUCCESS;
-	error = sftp_path_pattern(session, relative, pattern, sizeof(pattern));
+
+	/* The path as the server and the patterns read it. */
+	error = sftp_path_absolute(session, relative, absolute, sizeof(absolute));
+	if (error == 0)
+		error = sftp_path_pattern(session, relative, pattern, sizeof(pattern));
+
+	/* A path that cannot be made ends the run. */
 	if (error != 0) {
 		fprintf(stderr, "%s: %s\n", SFTP_NAME, strerror(error));
 		return SFTP_EXIT_FAILURE;
 	}
 
-	/* A directory is where the session starts. */
-	error = xfer_remote_stat(session->link, pattern, 1, &attrs);
-	if (error == 0 && (attrs.flags & SSH_FILEXFER_ATTR_PERMISSIONS) != 0 && S_ISDIR((mode_t)attrs.permissions)) {
-		error = xfer_remote_realpath(session->link, pattern, resolved, sizeof(resolved));
+	/* A directory is where the session starts, unless a local name asks for it to be fetched. */
+	error = xfer_remote_stat(session->link, absolute, 1, &attrs);
+	if (error == 0 &&
+	    local == NULL &&
+	    (attrs.flags & SSH_FILEXFER_ATTR_PERMISSIONS) != 0 &&
+	    S_ISDIR((mode_t)attrs.permissions)) {
+		error = xfer_remote_realpath(session->link, absolute, resolved, sizeof(resolved));
 		if (error != 0) {
-			(void)sftp_remote_failure(session, error, "stat remote", pattern);
+			(void)sftp_remote_failure(session, error, "stat remote", absolute);
 			return SFTP_EXIT_FAILURE;
 		}
+
+		/* That directory is the current one. */
 		(void)snprintf(session->pwd, sizeof(session->pwd), "%s", resolved);
 		if (!session->silent) {
 			fprintf(stderr, "Changing to: ");
-			xfer_print_name(stderr, (const uint8_t *)resolved, strlen(resolved));
+			length = strlen(resolved);
+			xfer_print_name(stderr, (const uint8_t *)resolved, length);
 			fputc('\n', stderr);
 		}
+
+		/* Succeeded: the session starts there. */
 		return SFTP_EXIT_SUCCESS;
 	}
+
+	/* A lost connection ends the run. */
 	if (error == EPIPE) {
-		(void)sftp_remote_failure(session, error, "stat remote", pattern);
+		(void)sftp_remote_failure(session, error, "stat remote", absolute);
 		return SFTP_EXIT_CONNECTION;
 	}
 
@@ -570,6 +691,8 @@ main_start(
 	(void)fflush(stdout);
 	if (outcome == SFTP_LOST)
 		return SFTP_EXIT_CONNECTION;
+
+	/* Or the fetch failed. */
 	if (outcome != SFTP_DONE)
 		return SFTP_EXIT_FAILURE;
 
@@ -600,6 +723,8 @@ main_commands(
 	/* A terminal has history. */
 	if (interactive)
 		using_history();
+
+	/* Runs one command after another. */
 	for (;;) {
 		/* The next line, from the editor or the input. */
 		typed = NULL;
@@ -609,21 +734,31 @@ main_commands(
 				fputc('\n', stdout);
 				break;
 			}
+
+			/* An empty line is not kept. */
 			if (typed[0] != '\0')
 				add_history(typed);
+
+			/* The command is the line typed. */
 			line = typed;
 		} else {
 			stops = xfer_link_stop_requests();
 			error = main_read_line(input, buffer, sizeof(buffer));
 			if (error == ENODATA)
 				break;
+
+			/* A signal that arrived while the line was read ends sftp. */
 			now = xfer_link_stop_requests();
 			if (now != stops)
 				return SFTP_EXIT_FAILURE;
+
+			/* A line that could not be read ends the run. */
 			if (error != 0) {
 				fprintf(stderr, "%s: %s\n", SFTP_NAME, strerror(error));
 				return SFTP_EXIT_FAILURE;
 			}
+
+			/* The command is the line read. */
 			line = buffer;
 		}
 
@@ -631,6 +766,8 @@ main_commands(
 		command = line;
 		while (*command == ' ' || *command == '\t')
 			command++;
+
+		/* The marks say whether a failure passes and whether the command is shown. */
 		ignore = 0;
 		quiet = 0;
 		while (*command == '-' || *command == '@') {
@@ -638,12 +775,16 @@ main_commands(
 				ignore = 1;
 			else
 				quiet = 1;
+
+			/* The next mark, or the command, follows. */
 			command++;
 		}
 
 		/* A command not typed is shown. */
 		if (!interactive && !quiet)
 			printf("%s%s\n", SFTP_PROMPT, line);
+
+		/* Written out before anything the command says on standard error. */
 		(void)fflush(stdout);
 
 		/* Runs it. */
@@ -653,17 +794,22 @@ main_commands(
 		free(typed);
 		if (result == SFTP_QUIT)
 			break;
+
+		/* A lost connection ends sftp with its own status. */
 		if (result == SFTP_LOST)
 			return SFTP_EXIT_CONNECTION;
 
 		/* ^C ends the command; outside a terminal, or another signal, ends sftp. */
 		now = xfer_link_stop_requests();
 		signal_number = xfer_link_stop_signal();
-		if (now != stops && (!interactive || signal_number != SIGINT))
+		if (now != stops &&
+		    (!interactive || signal_number != SIGINT))
 			return SFTP_EXIT_FAILURE;
 
 		/* A batch file stops at a failure not marked to be passed. */
-		if (result == SFTP_FAILED && batch && !ignore)
+		if (result == SFTP_FAILED &&
+		    batch &&
+		    !ignore)
 			return SFTP_EXIT_FAILURE;
 	}
 
@@ -722,8 +868,12 @@ main_read_line(
 		failed = ferror(input);
 		if (!failed)
 			return ENODATA;
+
+		/* The read failed. */
 		if (errno != 0)
 			return errno;
+
+		/* A failure that left no errno value. */
 		return EIO;
 	}
 
@@ -731,14 +881,18 @@ main_read_line(
 	length = strlen(line);
 	if (length > 0 && line[length - 1U] == '\n') {
 		line[length - 1U] = '\0';
-		return 0;
+	} else if (length + 1U >= capacity) {
+		/* Skips the rest of the line, then refuses it. */
+		for (;;) {
+			next = fgetc(input);
+			if (next == EOF || next == '\n')
+				break;
+		}
+
+		/* The command is not run cut short. */
+		return E2BIG;
 	}
-	if (length + 1U < capacity)
-		return 0;
-	for (;;) {
-		next = fgetc(input);
-		if (next == EOF || next == '\n')
-			break;
-	}
-	return E2BIG;
+
+	/* Succeeded: the line, which at the end of the input may have had no newline. */
+	return 0;
 }

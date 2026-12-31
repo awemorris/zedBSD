@@ -1,0 +1,502 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  WebGL: pictures uploaded as textures.  The images and the video are made by
+  tests/browser-webgl-picture-host-test.sh: picture.png and other.png hold the
+  4 by 4 pixels of the function pixel below, red.mp4 is red.  ?other= names
+  the port of the second origin.  Prints WEBGL PASS / WEBGL FAIL, and WEBGL
+  DONE.
+-->
+<html><body>
+<svg width="4" height="4" style="position:absolute;left:100px"><image id="svgimage" href="picture.png" width="4" height="4"/></svg>
+<script>
+var group = '';
+var other = 'http://127.0.0.1:' + new URLSearchParams(location.search).get('other') + '/';
+
+function report(name, answer) {
+  console.log(answer === true ? 'WEBGL PASS ' + group + ' ' + name : 'WEBGL FAIL ' + group + ' ' + name + ' ' + answer);
+}
+
+function check(name, run) {
+  var answer;
+  try {
+    answer = run();
+  } catch (error) {
+    answer = 'threw ' + error;
+  }
+  report(name, answer);
+}
+
+var canvas = document.createElement('canvas');
+canvas.width = 4;
+canvas.height = 4;
+var gl = canvas.getContext('webgl');
+
+// The pixel of picture.png and other.png at x, y (the same function as the script's).
+function pixel(x, y) {
+  return [(x * 60 + 10) % 256, (y * 60 + 20) % 256, (x + y) * 30 + 5, [255, 128, 0, 64][x]];
+}
+
+function program() {
+  var vertex = gl.createShader(gl.VERTEX_SHADER);
+  gl.shaderSource(vertex, 'attribute vec2 p; varying vec2 v; void main() { v = p * 0.5 + 0.5; gl_Position = vec4(p, 0.0, 1.0); }');
+  gl.compileShader(vertex);
+  var fragment = gl.createShader(gl.FRAGMENT_SHADER);
+  gl.shaderSource(fragment, 'precision mediump float; uniform sampler2D s; varying vec2 v; void main() { gl_FragColor = texture2D(s, v); }');
+  gl.compileShader(fragment);
+  var linked = gl.createProgram();
+  gl.attachShader(linked, vertex);
+  gl.attachShader(linked, fragment);
+  gl.linkProgram(linked);
+  gl.useProgram(linked);
+  var buffer = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+  var p = gl.getAttribLocation(linked, 'p');
+  gl.enableVertexAttribArray(p);
+  gl.vertexAttribPointer(p, 2, gl.FLOAT, false, 0, 0);
+}
+
+function texture() {
+  var made = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, made);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return made;
+}
+
+// The bound texture drawn over the canvas, read back: row 0 is the texture's row 0.
+function read() {
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  var out = new Uint8Array(4 * 4 * 4);
+  gl.readPixels(0, 0, 4, 4, gl.RGBA, gl.UNSIGNED_BYTE, out);
+  return out;
+}
+
+function unpack(flip, premultiply) {
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, flip);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, premultiply);
+}
+
+// What a texel of an upload of a colour in a format and type reads as.
+function expected(colour, format, type, premultiply) {
+  var r = colour[0], g = colour[1], b = colour[2], a = colour[3];
+  if (premultiply) {
+    r = Math.floor((r * a + 127) / 255);
+    g = Math.floor((g * a + 127) / 255);
+    b = Math.floor((b * a + 127) / 255);
+  }
+  function part(value, bits) { return Math.round((value >> (8 - bits)) * 255 / ((1 << bits) - 1)); }
+  if (type === gl.UNSIGNED_SHORT_5_6_5) { r = part(r, 5); g = part(g, 6); b = part(b, 5); }
+  if (type === gl.UNSIGNED_SHORT_4_4_4_4) { r = part(r, 4); g = part(g, 4); b = part(b, 4); a = part(a, 4); }
+  if (type === gl.UNSIGNED_SHORT_5_5_5_1) { r = part(r, 5); g = part(g, 5); b = part(b, 5); a = part(a, 1); }
+  if (format === gl.RGB) return [r, g, b, 255];
+  if (format === gl.ALPHA) return [0, 0, 0, a];
+  if (format === gl.LUMINANCE) return [r, r, r, 255];
+  if (format === gl.LUMINANCE_ALPHA) return [r, r, r, a];
+  return [r, g, b, a];
+}
+
+// Compares the pixels read with a colour for each texel.
+function compare(out, colour, within) {
+  for (var y = 0; y < 4; y++) {
+    for (var x = 0; x < 4; x++) {
+      var want = colour(x, y), at = (y * 4 + x) * 4;
+      for (var c = 0; c < 4; c++) {
+        if (Math.abs(out[at + c] - want[c]) > within) return 'at ' + x + ',' + y + ' channel ' + c + ' read ' + out[at + c] + ' want ' + want[c];
+      }
+    }
+  }
+  return true;
+}
+
+var formats = [
+  ['rgba', 'RGBA', 'UNSIGNED_BYTE'], ['rgb', 'RGB', 'UNSIGNED_BYTE'], ['alpha', 'ALPHA', 'UNSIGNED_BYTE'],
+  ['luminance', 'LUMINANCE', 'UNSIGNED_BYTE'], ['luminance-alpha', 'LUMINANCE_ALPHA', 'UNSIGNED_BYTE'],
+  ['565', 'RGB', 'UNSIGNED_SHORT_5_6_5'], ['4444', 'RGBA', 'UNSIGNED_SHORT_4_4_4_4'], ['5551', 'RGBA', 'UNSIGNED_SHORT_5_5_5_1']
+];
+
+// Uploads a source and compares, with texImage2D and then with texSubImage2D into an empty level.
+function upload(source, colour, flip, premultiply, format, type) {
+  var f = gl[format], t = gl[type];
+  var within = t === gl.UNSIGNED_BYTE ? 1 : 9;
+  unpack(flip, premultiply);
+  texture();
+  gl.texImage2D(gl.TEXTURE_2D, 0, f, f, t, source);
+  var error = gl.getError();
+  if (error !== 0) return 'texImage2D error ' + error;
+  var want = function (x, y) { return expected(colour(x, flip ? 3 - y : y), f, t, premultiply); };
+  var same = compare(read(), want, within);
+  if (same !== true) return 'texImage2D ' + same;
+  texture();
+  gl.texImage2D(gl.TEXTURE_2D, 0, f, 4, 4, 0, f, t, null);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, f, t, source);
+  error = gl.getError();
+  if (error !== 0) return 'texSubImage2D error ' + error;
+  same = compare(read(), want, within);
+  return same === true || 'texSubImage2D ' + same;
+}
+
+// Checks one source with every format and every setting of the two unpack parameters.
+function matrix(name, source, colour) {
+  [false, true].forEach(function (flip) {
+    [false, true].forEach(function (premultiply) {
+      formats.forEach(function (form) {
+        check(name + ' ' + form[0] + ' flip ' + flip + ' premultiply ' + premultiply, function () {
+          return upload(source, colour, flip, premultiply, form[1], form[2]);
+        });
+      });
+    });
+  });
+}
+
+// One upload, RGBA of bytes, the two unpack parameters as given.
+function once(source, colour, flip, premultiply) {
+  return upload(source, colour, flip, premultiply, 'RGBA', 'UNSIGNED_BYTE');
+}
+
+// A source that has no picture records INVALID_VALUE.
+function empty(source) {
+  texture();
+  gl.getError();
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+  var error = gl.getError();
+  return error === gl.INVALID_VALUE || 'error ' + error;
+}
+
+// A source of another origin throws SecurityError, records nothing and leaves the texture as it was.
+function refused(source) {
+  unpack(false, false);
+  texture();
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 4, 4, 0, gl.RGBA, gl.UNSIGNED_BYTE, solid([1, 2, 3, 255]));
+  gl.getError();
+  var calls = [
+    function () { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source); },
+    function () { gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, source); }
+  ];
+  for (var i = 0; i < 2; i++) {
+    var name = 'no throw';
+    try { calls[i](); } catch (e) { name = e instanceof DOMException ? e.name : String(e); }
+    if (name !== 'SecurityError') return 'call ' + i + ' ' + name;
+  }
+  if (gl.getError() !== 0) return 'an error was recorded';
+  return compare(read(), function () { return [1, 2, 3, 255]; }, 1);
+}
+
+function solid(colour) {
+  var bytes = new Uint8Array(64);
+  for (var i = 0; i < 16; i++) bytes.set(colour, i * 4);
+  return bytes;
+}
+
+function typeError(value) {
+  texture();
+  try {
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, value);
+  } catch (e) {
+    return e instanceof TypeError || String(e);
+  }
+  return 'no throw';
+}
+
+// An SVG image of the given attributes: its left half red, its right half blue, in a 2 by 2 user space.
+function vector(attributes) {
+  return load('data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" ' + attributes + '>' +
+    '<rect width="1" height="2" fill="#f00"/><rect x="1" width="1" height="2" fill="#00f"/></svg>'));
+}
+
+// The pixel of the bound texture at x, y, read through a framebuffer.
+function texel(x, y) {
+  var made = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, made);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, gl.getParameter(gl.TEXTURE_BINDING_2D), 0);
+  var out = new Uint8Array(4);
+  gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, out);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.deleteFramebuffer(made);
+  return out.join(',');
+}
+
+// The texture a source gives has exactly width by height texels, red at the left of row y and blue at x = blue,
+// its right end when blue is not given.
+function sized(source, width, height, row, blue) {
+  unpack(false, false);
+  texture();
+  gl.getError();
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+  var error = gl.getError();
+  if (error !== 0) return 'texImage2D error ' + error;
+  var one = new Uint8Array(4);
+  var places = [[width, row, gl.INVALID_VALUE], [0, height, gl.INVALID_VALUE], [width - 1, height - 1, 0]];
+  var left = texel(0, row), right = texel(blue === undefined ? width - 1 : blue, row);
+  if (left !== '255,0,0,255' || right !== '0,0,255,255') return 'read ' + left + ' and ' + right;
+  for (var i = 0; i < places.length; i++) {
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, places[i][0], places[i][1], 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, one);
+    error = gl.getError();
+    if (error !== places[i][2]) return 'the size is not ' + width + 'x' + height + ': place ' + i + ' error ' + error;
+  }
+  return true;
+}
+
+// The error of the source given to a level of 4 by 4 (by texImage2D, or by texSubImage2D when sub), then that of
+// one texel written into the level afterwards: 1281,0 keeps the level, 1281,1281 has left it 0 by 0.
+function left(source, sub) {
+  var one = new Uint8Array(4);
+  texture();
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 4, 4, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  gl.getError();
+  if (sub) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, source);
+  else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+  var first = gl.getError();
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, one);
+  return first + ',' + gl.getError();
+}
+
+// A source too large to be drawn records OUT_OF_MEMORY.
+function tooLarge(source) {
+  texture();
+  gl.getError();
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+  var error = gl.getError();
+  return error === gl.OUT_OF_MEMORY || 'error ' + error;
+}
+
+function load(src, crossOrigin) {
+  return new Promise(function (resolve) {
+    var image = new Image();
+    if (crossOrigin !== undefined) image.crossOrigin = crossOrigin;
+    image.onload = function () { resolve(image); };
+    image.onerror = function () { resolve(image); };
+    image.src = src;
+  });
+}
+
+function canvasOf(width, height) {
+  var made = document.createElement('canvas');
+  made.width = width;
+  made.height = height;
+  return made;
+}
+
+// An opaque pattern, which a 2D canvas keeps exactly.
+function opaque(x, y) {
+  return [x * 80, y * 80, 200 - x * 40, 255];
+}
+
+function opaqueData() {
+  var data = new ImageData(4, 4);
+  for (var y = 0; y < 4; y++) for (var x = 0; x < 4; x++) data.data.set(opaque(x, y), (y * 4 + x) * 4);
+  return data;
+}
+
+function dataOfPixels() {
+  var data = new ImageData(4, 4);
+  for (var y = 0; y < 4; y++) for (var x = 0; x < 4; x++) data.data.set(pixel(x, y), (y * 4 + x) * 4);
+  return data;
+}
+
+var clear = function () { return [0, 0, 0, 0]; };
+
+async function run() {
+  program();
+  var png = await load('picture.png');
+
+  group = 'image';
+  matrix('png', png, pixel);
+  check('svg image', function () { return once(document.getElementById('svgimage'), pixel, false, false); });
+  check('colorspace none', function () {
+    gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+    var same = once(png, pixel, false, false);
+    gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.BROWSER_DEFAULT_WEBGL);
+    return same;
+  });
+  check('the size is the image natural size', function () {
+    var big = new Image(99, 99);
+    big.src = 'picture.png';
+    var small = png;
+    small.width = 1;
+    var same = once(small, pixel, false, false);
+    small.removeAttribute('width');
+    return same;
+  });
+
+  group = 'svg';
+  var own = await vector('width="2" height="2"');
+  check('its own size', function () { return sized(own, 2, 2, 0); });
+  check('both attributes', function () { own.width = 4; own.height = 4; return sized(own, 4, 4, 0); });
+  check('one attribute', function () { own.removeAttribute('height'); own.width = 8; return sized(own, 8, 2, 0); });
+  check('a large size', function () { own.width = 2048; own.height = 2048; return sized(own, 2048, 2048, 2047); });
+  check('more pixels than are drawn', function () { own.width = 4097; own.height = 4097; return tooLarge(own); });
+  check('a side past any texture', function () { own.width = 20000; own.height = 1; return empty(own); });
+  check('a side of zero', function () { own.width = 0; own.height = 4; return empty(own); });
+  check('into a level', function () {
+    own.width = 4;
+    own.height = 4;
+    texture();
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 4, 4, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, own);
+    var error = gl.getError();
+    return (error === 0 && texel(3, 3) === '0,0,255,255' && texel(0, 3) === '255,0,0,255') || 'error ' + error + ' ' + texel(3, 3);
+  });
+  var boxed = await vector('viewBox="0 0 2 2"');
+  check('a view box alone', function () { return empty(boxed); });
+  check('a view box and a width', function () { boxed.width = 40; return sized(boxed, 40, 150, 75); });
+  check('a view box and both', function () { boxed.width = 4; boxed.height = 4; return sized(boxed, 4, 4, 0); });
+  check('a side of zero keeps the level', function () { own.width = 0; var kept = left(own, false); return kept === '1281,0' || kept; });
+  var sizeless = await vector('');
+  check('no size', function () { return empty(sizeless); });
+  check('no size leaves the level empty', function () { var kept = left(sizeless, false); return kept === '1281,1281' || kept; });
+  check('no size empties the level of texSubImage2D', function () { var kept = left(sizeless, true); return kept === '1281,1281' || kept; });
+  check('no size into a level never made', function () {
+    texture();
+    gl.getError();
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, sizeless);
+    var first = gl.getError();
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+    var then = first + ',' + gl.getError();
+    return then === '1281,1282' || then;
+  });
+  check('an image not loaded keeps the level', function () { var kept = left(new Image(), false); return kept === '1281,0' || kept; });
+  check('no size and a height', function () { sizeless.height = 2; return sized(sizeless, 300, 2, 0, 1); });
+
+  group = 'data';
+  var data = dataOfPixels();
+  matrix('imagedata', data, pixel);
+
+  group = 'canvas';
+  var drawn = canvasOf(4, 4);
+  drawn.getContext('2d').putImageData(opaqueData(), 0, 0);
+  check('2d', function () { return once(drawn, opaque, false, false); });
+  check('2d flip', function () { return once(drawn, opaque, true, false); });
+  var renderer = canvasOf(4, 4);
+  renderer.getContext('bitmaprenderer').transferFromImageBitmap(await createImageBitmap(opaqueData()));
+  check('bitmaprenderer', function () { return once(renderer, opaque, false, false); });
+  check('nothing drawn', function () { return once(canvasOf(4, 4), clear, false, false); });
+  var untouched = canvasOf(4, 4);
+  untouched.getContext('2d');
+  check('context never drawn', function () { return once(untouched, clear, false, false); });
+  check('no area', function () { return empty(canvasOf(0, 4)); });
+  var off = new OffscreenCanvas(4, 4);
+  off.getContext('2d').putImageData(opaqueData(), 0, 0);
+  check('offscreen', function () { return once(off, opaque, false, false); });
+  check('offscreen nothing', function () { return once(new OffscreenCanvas(4, 4), clear, false, false); });
+  check('offscreen no area', function () { return empty(new OffscreenCanvas(0, 4)); });
+
+  group = 'bitmap';
+  var plain = await createImageBitmap(png);
+  var multiplied = await createImageBitmap(png, { premultiplyAlpha: 'premultiply' });
+  var straight = await createImageBitmap(png, { premultiplyAlpha: 'none' });
+  var flipped = await createImageBitmap(png, { premultiplyAlpha: 'none', imageOrientation: 'flipY' });
+  var fromData = await createImageBitmap(dataOfPixels(), { premultiplyAlpha: 'none', imageOrientation: 'flipY' });
+  var fromDataPlain = await createImageBitmap(dataOfPixels(), { premultiplyAlpha: 'none' });
+  var copied = structuredClone(straight);
+  var upside = function (x, y) { return pixel(x, 3 - y); };
+  [false, true].forEach(function (flip) {
+    [false, true].forEach(function (premultiply) {
+      var suffix = ' flip ' + flip + ' premultiply ' + premultiply;
+      function settled(source, colour, multiply) {
+        unpack(flip, premultiply);
+        texture();
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+        if (gl.getError() !== 0) return 'error';
+        return compare(read(), function (x, y) { return expected(colour(x, y), gl.RGBA, gl.UNSIGNED_BYTE, multiply); }, 1);
+      }
+      check('default' + suffix, function () { return settled(plain, pixel, true); });
+      check('premultiply' + suffix, function () { return settled(multiplied, pixel, true); });
+      check('none' + suffix, function () { return settled(straight, pixel, false); });
+      check('none flipY' + suffix, function () { return settled(flipped, upside, false); });
+      check('none flipY of data' + suffix, function () { return settled(fromData, upside, false); });
+      check('none of data' + suffix, function () { return settled(fromDataPlain, pixel, false); });
+      check('none cloned' + suffix, function () { return settled(copied, pixel, false); });
+    });
+  });
+  check('closed', function () {
+    var made = straight;
+    made.close();
+    return empty(made);
+  });
+
+  group = 'video';
+  var video = document.createElement('video');
+  video.muted = true;
+  video.src = 'red.mp4';
+  var ready = await new Promise(function (resolve) {
+    video.addEventListener('loadeddata', function () { resolve(true); });
+    video.addEventListener('error', function () { resolve('error'); });
+    setTimeout(function () { resolve('timeout'); }, 10000);
+  });
+  if (ready === true) {
+    for (var tries = 0; tries < 20; tries++) {
+      texture();
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+      if (gl.getError() === 0) break;
+      await new Promise(function (resolve) { setTimeout(resolve, 100); });
+    }
+    check('frame', function () {
+      unpack(false, false);
+      texture();
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+      var error = gl.getError();
+      if (error !== 0) return 'error ' + error;
+      var out = read();
+      return (out[0] > 180 && out[1] < 70 && out[2] < 70) || 'read ' + out[0] + ',' + out[1] + ',' + out[2];
+    });
+  } else {
+    report('frame', 'video ' + ready);
+  }
+
+  group = 'none';
+  var unloaded = new Image();
+  check('image without source', function () { return empty(unloaded); });
+  var missing = await load('missing.png');
+  check('broken image', function () { return empty(missing); });
+  check('video without source', function () { return empty(document.createElement('video')); });
+  var detached = new ImageData(4, 4);
+  structuredClone(detached.data.buffer, { transfer: [detached.data.buffer] });
+  check('detached data', function () { return empty(detached); });
+  check('null', function () { return typeError(null); });
+  check('number', function () { return typeError(5); });
+  check('div', function () { return typeError(document.createElement('div')); });
+  check('buffer', function () { return typeError(new ArrayBuffer(64)); });
+  check('object', function () { return typeError({ width: 4, height: 4 }); });
+
+  group = 'limits';
+  check('past the level', function () {
+    texture();
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 4, 4, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.getError();
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, png);
+    var error = gl.getError();
+    return error === gl.INVALID_VALUE || 'error ' + error;
+  });
+  check('another type', function () {
+    texture();
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 4, 4, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.getError();
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_SHORT_4_4_4_4, png);
+    var error = gl.getError();
+    return error === gl.INVALID_OPERATION || 'error ' + error;
+  });
+
+  group = 'origin';
+  var foreign = await load(other + 'other.png');
+  check('image', function () { return refused(foreign); });
+  var tainted = canvasOf(4, 4);
+  tainted.getContext('2d').drawImage(foreign, 0, 0);
+  check('canvas', function () { return refused(tainted); });
+  var taintedBitmap = await createImageBitmap(foreign);
+  check('bitmap', function () { return refused(taintedBitmap); });
+  var allowed = await load(other + 'cors.png', 'anonymous');
+  check('cors image', function () { return once(allowed, pixel, false, false); });
+  var denied = await load(other + 'other.png', 'anonymous');
+  check('refused cors image', function () { return empty(denied); });
+
+  console.log('WEBGL DONE');
+}
+run();
+</script>
+</body></html>

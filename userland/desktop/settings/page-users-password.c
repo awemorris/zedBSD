@@ -73,8 +73,8 @@ static const struct {
 	const char *missing;
 } password_methods[PASSWORD_METHODS] = {
 	{ KL_SYSTEM_METHOD_PASSWORD, "Password", NULL },
-	{ KL_SYSTEM_METHOD_PIN, "PIN (Software Security Key)", "Not set up: set a PIN on the Security Keys page." },
-	{ KL_SYSTEM_METHOD_KEY, "Security Key", "No key registered: add one on the Security Keys page." },
+	{ KL_SYSTEM_METHOD_PIN, "PIN", "Not set up: set a PIN on the Sign-in page." },
+	{ KL_SYSTEM_METHOD_KEY, "Security Key", "No key registered: add one on the Sign-in page." },
 };
 
 static int password_available(const struct se_app *app);
@@ -219,12 +219,12 @@ se_password_result(
 
 	/* The password changed. */
 	if (password->flow == SE_PASSWORD_FLOW_CHANGE) {
-		password_end_with(app, "Password", "Your password is changed. Use the new one from now on.");
+		password_end_with(app, kl_tr("Password"), kl_tr("Your password is changed. Use the new one from now on."));
 		return 1;
 	}
 
 	/* The methods changed. */
-	password_end_with(app, "Sign-in methods", "Changed. The console, su, sudo and SSH still take your password.");
+	password_end_with(app, kl_tr("Sign-in methods"), kl_tr("Changed. The console, su, sudo and SSH still take your password."));
 	return 1;
 }
 
@@ -327,7 +327,7 @@ password_methods_draw(
 		ink = SE_COLOR_TEXT;
 		if (!set_up)
 			ink = SE_COLOR_TEXT_SECONDARY;
-		(void)kl_text_draw_fit(app->text, canvas, x + 20, kl_text_center(PASSWORD_TEXT_ROW, y + 6, 24), password_methods[index].name, PASSWORD_TEXT_ROW, 0, width - 120, ink);
+		(void)kl_text_draw_fit(app->text, canvas, x + 20, kl_text_center(PASSWORD_TEXT_ROW, y + 6, 24), kl_tr(password_methods[index].name), PASSWORD_TEXT_ROW, 0, width - 120, ink);
 
 		/* The line under the name: what is missing, or why it stays on. */
 		line = NULL;
@@ -337,7 +337,7 @@ password_methods_draw(
 		if (set_up && (on & bit) != 0U && bit != KL_SYSTEM_METHOD_PIN && others == 0U)
 			line = "The password or a security key must stay on.";
 		if (line != NULL)
-			(void)kl_text_draw_fit(app->text, canvas, x + 20, y + 44, line, PASSWORD_TEXT_SUB, 0, width - 120, SE_COLOR_TEXT_SECONDARY);
+			(void)kl_text_draw_fit(app->text, canvas, x + 20, y + 44, kl_tr(line), PASSWORD_TEXT_SUB, 0, width - 120, SE_COLOR_TEXT_SECONDARY);
 
 		/* The switch. */
 		se_toggle_draw(app, canvas, x + width - 20 - PASSWORD_TOGGLE_WIDTH, y + 8, (on & bit) != 0U, enabled, PASSWORD_METHOD_FIRST + index);
@@ -474,6 +474,7 @@ password_step(
 {
 	struct se_password *password;
 	char body[SE_MESSAGE * 2U];
+	char shortest[16];
 	const char *name;
 	unsigned place;
 	unsigned count;
@@ -486,7 +487,7 @@ password_step(
 	name = "";
 	for (index = 0; index < PASSWORD_METHODS; index++) {
 		if (password_methods[index].bit == password->method)
-			name = password_methods[index].name;
+			name = kl_tr(password_methods[index].name);
 	}
 
 	/* The password turned off has two steps; the others one. */
@@ -501,31 +502,32 @@ password_step(
 	switch (step) {
 	case PASSWORD_STEP_CURRENT:
 		se_field_clear(&password->current);
-		se_dialog_step(app, "Change your password", 1U, 2U, "Type the password you use now.", "Next", 0);
-		se_dialog_field(app, "Current password", "Your password now", SE_FIELD_SECRET, 0U);
+		se_dialog_step(app, kl_tr("Change your password"), 1U, 2U, kl_tr("Type the password you use now."), kl_tr("Next"), 0);
+		se_dialog_field(app, kl_tr("Current password"), kl_tr("Your password now"), SE_FIELD_SECRET, 0U);
 		break;
 	case PASSWORD_STEP_NEW:
-		(void)snprintf(body, sizeof(body), "Choose a new password of at least %u characters, not the one you use now. Type it twice.", PASSWORD_MIN);
-		se_dialog_step(app, "Change your password", 2U, 2U, body, "Change Password", 1);
-		se_dialog_field(app, "New password", "At least 8 characters", SE_FIELD_SECRET, 0U);
-		se_dialog_field(app, "New password again", "The same again", SE_FIELD_SECRET, 0U);
+		(void)snprintf(shortest, sizeof(shortest), "%u", PASSWORD_MIN);
+		(void)kl_tr_format(body, sizeof(body), kl_tr("Choose a new password of at least {1} characters, not the one you use now. Type it twice."), shortest, (const char *)NULL);
+		se_dialog_step(app, kl_tr("Change your password"), 2U, 2U, body, kl_tr("Change Password"), 1);
+		se_dialog_field(app, kl_tr("New password"), kl_tr("At least 8 characters"), SE_FIELD_SECRET, 0U);
+		se_dialog_field(app, kl_tr("New password again"), kl_tr("The same again"), SE_FIELD_SECRET, 0U);
 		break;
 	case PASSWORD_STEP_WARNING:
-		se_dialog_step(app, "Sign-in methods", place, count,
-		    "The login and locked screens will no longer take your password: only your security key (and your PIN after it). If you lose the key, sign in on the console with your password and turn the password on again here.",
-		    "Continue", 0);
+		se_dialog_step(app, kl_tr("Sign-in methods"), place, count,
+		    kl_tr("The login and locked screens will no longer take your password: only your security key (and your PIN after it). If you lose the key, sign in on the console with your password and turn the password on again here."),
+		    kl_tr("Continue"), 0);
 		break;
 	case PASSWORD_STEP_CONFIRM:
 		turning_on = (password->methods & password->method) != 0U;
 		if (turning_on) {
-			(void)snprintf(body, sizeof(body), "The login and locked screens will take your %s. Type your password to change it.", name);
+			(void)kl_tr_format(body, sizeof(body), kl_tr("The login and locked screens will take your {1}. Type your password to change it."), name, (const char *)NULL);
 		} else {
-			(void)snprintf(body, sizeof(body), "The login and locked screens will no longer take your %s. Type your password to change it.", name);
+			(void)kl_tr_format(body, sizeof(body), kl_tr("The login and locked screens will no longer take your {1}. Type your password to change it."), name, (const char *)NULL);
 		}
 
 		/* The password's field. */
-		se_dialog_step(app, "Sign-in methods", place, count, body, "Change", count == 2U);
-		se_dialog_field(app, "Password", "Your password now", SE_FIELD_SECRET, 0U);
+		se_dialog_step(app, kl_tr("Sign-in methods"), place, count, body, kl_tr("Change"), count == 2U);
+		se_dialog_field(app, kl_tr("Password"), kl_tr("Your password now"), SE_FIELD_SECRET, 0U);
 		break;
 	default:
 		break;
@@ -566,7 +568,7 @@ password_act(
 	if (action == SE_DIALOG_IDLE) {
 		if (password->current.length != 0U && !password->asked) {
 			password_step(app, PASSWORD_STEP_CURRENT);
-			se_dialog_error(app, "For your security, type your password again.");
+			se_dialog_error(app, kl_tr("For your security, type your password again."));
 		}
 
 		/* Done. */
@@ -643,21 +645,21 @@ password_next(
 	repeat = se_dialog_text(app, 1U);
 	same = strcmp(fresh, repeat);
 	if (same != 0) {
-		se_dialog_error(app, "The new password and its repeat differ.");
+		se_dialog_error(app, kl_tr("The new password and its repeat differ."));
 		return;
 	}
 
 	/* Long enough. */
 	length = strlen(fresh);
 	if (length < PASSWORD_MIN) {
-		se_dialog_error(app, "Use at least 8 characters.");
+		se_dialog_error(app, kl_tr("Use at least 8 characters."));
 		return;
 	}
 
 	/* Not the one used now. */
 	same = strcmp(fresh, password->current.text);
 	if (same == 0) {
-		se_dialog_error(app, "Choose a password other than the one you use now.");
+		se_dialog_error(app, kl_tr("Choose a password other than the one you use now."));
 		return;
 	}
 
@@ -682,10 +684,10 @@ password_ask(
 	typed = se_dialog_text(app, 0U);
 	if (password->flow == SE_PASSWORD_FLOW_CHANGE) {
 		error = kl_system_account_set_password(app->system, password->current.text, typed, &request);
-		busy = "Changing the password...";
+		busy = kl_tr("Changing the password...");
 	} else {
 		error = kl_system_account_set_methods(app->system, typed, password->methods, &request);
-		busy = "Changing how you sign in...";
+		busy = kl_tr("Changing how you sign in...");
 	}
 
 	/* The current password kept goes either way (the popup's fields go with its next step). */
@@ -697,7 +699,7 @@ password_ask(
 		if (password->flow == SE_PASSWORD_FLOW_CHANGE)
 			first = PASSWORD_STEP_CURRENT;
 		password_step(app, first);
-		se_dialog_error(app, "The desktop could not ask for the change.");
+		se_dialog_error(app, kl_tr("The desktop could not ask for the change."));
 		se_log("USERS ask flow=%u errno=%d", password->flow, error);
 		return;
 	}
@@ -730,15 +732,15 @@ password_failed(
 	if (password->flow == SE_PASSWORD_FLOW_CHANGE) {
 		if (error == EPERM) {
 			password_step(app, PASSWORD_STEP_CURRENT);
-			se_dialog_error(app, "The current password is wrong.");
+			se_dialog_error(app, kl_tr("The current password is wrong."));
 		} else if (error == EINVAL) {
 			password_step(app, PASSWORD_STEP_CURRENT);
-			se_dialog_error(app, "The new password is not accepted: use at least 8 characters, not the old password. Type your password again.");
+			se_dialog_error(app, kl_tr("The new password is not accepted: use at least 8 characters, not the old password. Type your password again."));
 		} else if (error == EBUSY) {
 			password_step(app, PASSWORD_STEP_CURRENT);
-			se_dialog_error(app, "Another change of the password is under way. Try again in a moment.");
+			se_dialog_error(app, kl_tr("Another change of the password is under way. Try again in a moment."));
 		} else {
-			password_end_with(app, "Password", "The password could not be changed.");
+			password_end_with(app, kl_tr("Password"), kl_tr("The password could not be changed."));
 		}
 
 		/* Said. */
@@ -751,7 +753,7 @@ password_failed(
 	same = refused && strcmp(reason, "bad-secret") == 0;
 	if (same) {
 		password_step(app, PASSWORD_STEP_CONFIRM);
-		se_dialog_error(app, "The password is wrong.");
+		se_dialog_error(app, kl_tr("The password is wrong."));
 		return;
 	}
 
@@ -759,26 +761,26 @@ password_failed(
 	same = refused && strcmp(reason, "locked") == 0;
 	if (same) {
 		password_step(app, PASSWORD_STEP_CONFIRM);
-		se_dialog_error(app, "Too many wrong attempts. Wait, then try again.");
+		se_dialog_error(app, kl_tr("Too many wrong attempts. Wait, then try again."));
 		return;
 	}
 
 	/* A key the account no longer has. */
 	same = refused && strcmp(reason, "not-enrolled") == 0;
 	if (same) {
-		password_end_with(app, "Sign-in methods", "That needs a security key registered on this computer.");
+		password_end_with(app, kl_tr("Sign-in methods"), kl_tr("That needs a security key registered on this computer."));
 		return;
 	}
 
 	/* Busy, or anything else. */
 	if (error == EBUSY) {
 		password_step(app, PASSWORD_STEP_CONFIRM);
-		se_dialog_error(app, "Another check is under way, or the screen was locked. Try again in a moment.");
+		se_dialog_error(app, kl_tr("Another check is under way, or the screen was locked. Try again in a moment."));
 		return;
 	}
 
 	/* Anything else. */
-	password_end_with(app, "Sign-in methods", "The sign-in methods could not be changed.");
+	password_end_with(app, kl_tr("Sign-in methods"), kl_tr("The sign-in methods could not be changed."));
 }
 
 /* Shows the popup's end with its text and Done. */
@@ -791,6 +793,6 @@ password_end_with(
 	/* What was kept goes; the end. */
 	se_field_clear(&app->password.current);
 	app->password.step = PASSWORD_STEP_DONE;
-	se_dialog_step(app, title, 0U, 0U, text, "Done", 0);
+	se_dialog_step(app, title, 0U, 0U, text, kl_tr("Done"), 0);
 	se_dialog_final(app);
 }

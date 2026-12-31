@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  Web Audio: renderings whose documents go.  Two iframes each begin a rendering that takes much longer than the page is
+  given (--settle-ms); one iframe is removed and the other navigates.  The engine computes at most two at once, so a
+  short rendering of this page only ends in time when both of theirs stopped, and nothing of theirs is told (o10
+  checks).  At the end the page begins a long rendering of its own and is left there: the browser is to leave at once,
+  without waiting for it.  Prints WEBAUDIO PASS name / WEBAUDIO FAIL name why, and WEBAUDIO DONE.
+-->
+<html><body>
+<script>
+function check(name, ok, why) {
+  if (ok) console.log('WEBAUDIO PASS ' + name);
+  else console.log('WEBAUDIO FAIL ' + name + ' ' + (why || ''));
+}
+// A context of a window whose rendering takes a long while.
+function long_context(view) {
+  var c = new view.OfflineAudioContext(1, 48000 * 600, 48000);
+  for (var i = 0; i < 200; i++) {
+    var osc = new view.OscillatorNode(c, {frequency: 100 + i});
+    osc.connect(c.destination);
+    osc.start();
+  }
+  return c;
+}
+var told = [];
+function begin(name, frame) {
+  var view = frame.contentWindow;
+  var c = long_context(view);
+  c.onstatechange = function () { if (c.state === 'closed') told.push(name + ' closed'); };
+  c.oncomplete = function () { told.push(name + ' complete'); };
+  c.startRendering().then(function () { told.push(name + ' resolved'); }, function () { told.push(name + ' rejected'); });
+}
+function wait(ms) {
+  return new Promise(function (r) { setTimeout(r, ms); });
+}
+
+async function o10() {
+  var removed = document.createElement('iframe');
+  var navigated = document.createElement('iframe');
+  document.body.appendChild(removed);
+  document.body.appendChild(navigated);
+  begin('removed', removed);
+  begin('navigated', navigated);
+  await wait(100);
+  removed.remove();
+  var loaded = new Promise(function (r) { navigated.onload = r; });
+  navigated.srcdoc = '<p>another document</p>';
+  await loaded;
+  var held = [];
+  for (var i = 0; i < 20000; i++) held[i % 16] = {a: new Array(64), b: 'x' + i};
+  var c = new OfflineAudioContext(1, 4800, 48000);
+  var s = new ConstantSourceNode(c);
+  s.connect(c.destination);
+  s.start();
+  var buffer = await c.startRendering();
+  check('o10 stopped frames free the threads', buffer.getChannelData(0)[4799] === 1);
+  await wait(100);
+  check('o10 nothing told', told.length === 0, told.join());
+}
+
+async function main() {
+  try {
+    await o10();
+  } catch (e) {
+    check('o10', false, 'threw ' + e.name + ' ' + e.message);
+  }
+  console.log('WEBAUDIO DONE');
+  var last = long_context(window);
+  last.oncomplete = function () { check('o10 left page', false, 'completed'); };
+  last.startRendering();
+}
+main();
+</script>
+</body></html>

@@ -27,6 +27,16 @@
  * copy).  kl_window_start_drag starts a drag out of the window of the data
  * of a few types (kl_window_drag_text: of text), whose end is an input.
  *
+ * KL_VERSION 137: the names of the offer's types are told
+ * (kl_window_drop_offer_types) and what was dropped is read by one of them
+ * (kl_window_receive_drop_type); all the reads of one drop wait
+ * CLIPBOARD_DROP_MS together for the source.
+ *
+ * KL_VERSION 136: a window that accepts KL_DROP_ANY takes a drag of any
+ * type.  The names of the offer's types are the window's while the drag is
+ * over it, and the offer is accepted by the first of them when it has none
+ * the window reads; nothing of such a drop is read.
+ *
  * ws189-p002: a picture ("image/png", KL_DROP_IMAGE) is taken after file
  * names and before text; the application answers for each place the drag
  * is over (a repeated answer is not sent again); a drag out of the window
@@ -125,6 +135,8 @@
 
 static void clipboard_offer(void *data, struct wl_data_device *device, struct wl_data_offer *offer);
 static void clipboard_enter(void *data, struct wl_data_device *device, uint32_t serial, struct wl_surface *surface, wl_fixed_t x, wl_fixed_t y, struct wl_data_offer *offer);
+static void clipboard_refuse(struct keiui_data_device *record, uint32_t serial, struct wl_data_offer *offer);
+static void clipboard_refused_end(struct keiui_data_device *record);
 static void clipboard_leave(void *data, struct wl_data_device *device);
 static void clipboard_motion(void *data, struct wl_data_device *device, uint32_t time, wl_fixed_t x, wl_fixed_t y);
 static void clipboard_drop(void *data, struct wl_data_device *device);
@@ -143,7 +155,8 @@ static struct kl_window *clipboard_next(const struct keiui_data_device *data, co
 static const struct kl_window *clipboard_copy_owner(const struct kl_window *window);
 static void clipboard_copy_only(const struct kl_window *window);
 static size_t clipboard_read(struct kl_window *window, struct wl_data_offer *offer, const char *type, char *text, size_t size);
-static int clipboard_drop_read(int fd, size_t limit, char **data, size_t *length);
+static int clipboard_drop_read(int fd, size_t limit, uint64_t total_ms, char **data, size_t *length);
+static int clipboard_drop_take(struct kl_window *window, const char *mime, size_t limit, char **data, size_t *length);
 static void clipboard_drop_input(struct kl_window *window, unsigned kind, unsigned code, double x, double y);
 static const char *clipboard_drop_type(const struct kl_window *window, unsigned *type);
 static int clipboard_own_data(const struct kl_window *window, const char *type, const char **data, size_t *length);
@@ -900,7 +913,7 @@ kl_window_accept_drops(
 	unsigned types)
 {
 	/* A window, and only the types known. */
-	if (window == NULL || (types & ~(KL_DROP_TEXT | KL_DROP_URIS | KL_DROP_IMAGE)) != 0U)
+	if (window == NULL || (types & ~(KL_DROP_TEXT | KL_DROP_URIS | KL_DROP_IMAGE | KL_DROP_ANY)) != 0U)
 		return EINVAL;
 
 	/* Taken from the next drag that comes over the window. */
@@ -940,6 +953,14 @@ kl_window_answer_drop(
 
 	/* Its type taken, or none. */
 	mime = clipboard_drop_type(window, &type);
+
+	/* A drag of no type the window reads, taken as any, is accepted by its first name. */
+	if (mime == NULL &&
+	    (window->drop_offered & KL_DROP_ANY) != 0U &&
+	    window->drop_name_count != 0U)
+		mime = window->drop_names[0];
+
+	/* A refusal, with no action, accepts no type. */
 	if (actions == 0U)
 		mime = NULL;
 	wl_data_offer_accept(window->drop_offer, window->drop_serial, mime);
@@ -967,11 +988,7 @@ kl_window_receive_drop(
 	unsigned *type)
 {
 	const char *mime;
-	const char *own;
-	size_t own_length;
 	size_t limit;
-	int pipes[2];
-	int status;
 	int error;
 
 	/* Nothing yet. */
@@ -989,47 +1006,82 @@ kl_window_receive_drop(
 	/* The most of that type that is read. */
 	limit = clipboard_drop_max(*type);
 
-	/*
-	 * The window's own drag's data is taken as it is: reading it through
-	 * the pipe would wait for the send this same dispatch has not run yet
-	 * (ws035-p093).
-	 */
-	status = clipboard_own_data(window, mime, &own, &own_length);
-	if (status) {
-		*data = malloc(own_length + 1U);
-		if (*data == NULL)
-			return ENOMEM;
-		memcpy(*data, own, own_length);
-		(*data)[own_length] = '\0';
-		*length = own_length;
-		return 0;
+	/* The data of that type. */
+	error = clipboard_drop_take(window, mime, limit, data, length);
+	return error;
+}
+
+/*
+ * Gives the names of every type the drag over the window offers, in the
+ * source's order, and how many (KL_VERSION 137); NULL and 0 without a drag.
+ * The names are the window's until it takes its next input.
+ */
+const char *const *
+kl_window_drop_offer_types(
+	struct kl_window *window,
+	size_t *count)
+{
+	/* No drag, or no name kept of it. */
+	*count = 0U;
+	if (window->drop_offer == NULL || window->drop_name_count == 0U)
+		return NULL;
+
+	/* Succeeded: the names themselves. */
+	*count = window->drop_name_count;
+	return (const char *const *)window->drop_names;
+}
+
+/*
+ * Reads what was dropped on the window as one of the types it offers, up to
+ * limit bytes, into memory the caller frees (KL_VERSION 137), a NUL after
+ * them.  The drop waits for kl_window_finish_drop.  Returns 0, ENOENT
+ * without a drop or for a type it does not offer, EINVAL without a type or
+ * with a limit of 0, E2BIG past the limit, ETIMEDOUT once the drop's reads
+ * have waited CLIPBOARD_DROP_MS, ENOMEM, or the poll or read error.
+ */
+int
+kl_window_receive_drop_type(
+	struct kl_window *window,
+	const char *type,
+	size_t limit,
+	char **data,
+	size_t *length)
+{
+	unsigned index;
+	int same;
+	int error;
+
+	/* Nothing yet. */
+	*data = NULL;
+	*length = 0;
+	if (type == NULL || limit == 0U)
+		return EINVAL;
+	if (window->drop_offer == NULL)
+		return ENOENT;
+
+	/* A type the drag offers. */
+	for (index = 0; index < window->drop_name_count; index++) {
+		same = strcmp(window->drop_names[index], type);
+		if (same == 0)
+			break;
 	}
+	if (index == window->drop_name_count)
+		return ENOENT;
 
-	/* The pipe the source writes into; the window closes its write end. */
-	status = pipe(pipes);
-	if (status != 0)
-		return errno;
-	wl_data_offer_receive(window->drop_offer, mime, pipes[1]);
-	close(pipes[1]);
-	(void)wl_display_flush(window->display);
+	/* Its data. */
+	error = clipboard_drop_take(window, type, limit, data, length);
+	if (error != 0)
+		return error;
 
-	/* Reads everything the source writes up to EOF, the limit, or the deadlines. */
-	error = clipboard_drop_read(pipes[0], limit, data, length);
-
-	/* Closes the read end of the pipe. */
-	close(pipes[0]);
-
-	/* A failure keeps nothing. */
-	if (error != 0) {
+	/* The program's own drag's data comes whole: the limit is kept here. */
+	if (*length > limit) {
 		free(*data);
 		*data = NULL;
 		*length = 0;
-		return error;
+		return E2BIG;
 	}
 
 	/* Succeeded: the data, ended by a NUL. */
-	if (*data != NULL)
-		(*data)[*length] = '\0';
 	return 0;
 }
 
@@ -1056,9 +1108,10 @@ kl_window_finish_drop(
 		wl_data_offer_finish(window->drop_offer);
 	}
 
-	/* The offer goes either way. */
+	/* The offer and its types' names go either way. */
 	wl_data_offer_destroy(window->drop_offer);
 	window->drop_offer = NULL;
+	clipboard_types_free(window->drop_names, &window->drop_name_count);
 	(void)wl_display_flush(window->display);
 }
 
@@ -1331,6 +1384,7 @@ keiui_clipboard_close(
 		wl_data_source_destroy(window->drag_source);
 	window->drop_offer = NULL;
 	window->drag_source = NULL;
+	clipboard_types_free(window->drop_names, &window->drop_name_count);
 	clipboard_drag_free(window);
 	clipboard_icon_free(window);
 	clipboard_copies_free(window->copies, &window->copy_count);
@@ -1353,7 +1407,8 @@ void
 keiui_clipboard_device_close(
 	struct keiui_data_device *data)
 {
-	/* The offer, then the device that gave it. */
+	/* The offers, then the device that gave them. */
+	clipboard_refused_end(data);
 	if (data->offer != NULL)
 		wl_data_offer_destroy(data->offer);
 	if (data->device != NULL)
@@ -1389,9 +1444,9 @@ clipboard_offer(
 
 /*
  * A drag comes over a window of the program, named by its surface: taken as
- * a copy when it has a type the window accepts (file names first, then
- * text), refused otherwise; the window hears it came (whether it is its own
- * drag in pressed).
+ * a copy when it has a type the window accepts (file names first, then a
+ * picture, then text, or any type for KL_DROP_ANY), refused otherwise; the
+ * window hears it came (whether it is its own drag in pressed).
  */
 static void
 clipboard_enter(
@@ -1412,6 +1467,7 @@ clipboard_enter(
 	(void)device;
 	record = data;
 	record->over = NULL;
+	clipboard_refused_end(record);
 	for (window = clipboard_next(record, NULL); window != NULL; window = clipboard_next(record, window)) {
 		if (surface != NULL && window->surface == surface)
 			break;
@@ -1419,10 +1475,8 @@ clipboard_enter(
 
 	/* A drag over another surface of the program is refused. */
 	if (window == NULL) {
-		if (offer != NULL) {
-			wl_data_offer_accept(offer, serial, NULL);
-			wl_data_offer_destroy(offer);
-		}
+		if (offer != NULL)
+			clipboard_refuse(record, serial, offer);
 		return;
 	}
 
@@ -1432,6 +1486,7 @@ clipboard_enter(
 	window->drop_offer = NULL;
 	window->drop_pending = 0;
 	window->drop_answered = 0;
+	clipboard_types_free(window->drop_names, &window->drop_name_count);
 	if (offer == NULL)
 		return;
 
@@ -1443,10 +1498,11 @@ clipboard_enter(
 		offered |= KL_DROP_IMAGE;
 	if (record->pending_text)
 		offered |= KL_DROP_TEXT;
+	if (record->pending_type_count != 0U)
+		offered |= KL_DROP_ANY;
 	offered &= window->drop_types;
 	if (offered == 0U) {
-		wl_data_offer_accept(offer, serial, NULL);
-		wl_data_offer_destroy(offer);
+		clipboard_refuse(record, serial, offer);
 		return;
 	}
 
@@ -1458,6 +1514,12 @@ clipboard_enter(
 	window->drop_utf8 = record->pending_utf8;
 	window->drop_x = keiui_window_pixels(window, wl_fixed_to_double(x));
 	window->drop_y = keiui_window_pixels(window, wl_fixed_to_double(y));
+
+	/* The names of the offer's types move to the window, before the answer names one. */
+	memcpy(window->drop_names, record->pending_types, sizeof(record->pending_types[0]) * record->pending_type_count);
+	window->drop_name_count = record->pending_type_count;
+	record->pending_type_count = 0U;
+	window->drop_read_ms = 0U;
 	kl_window_answer_drop(window, KL_DND_COPY, KL_DND_COPY);
 
 	/* Succeeded: the window hears it came, and whether it is its own. */
@@ -1469,6 +1531,33 @@ clipboard_enter(
 	event->y = window->drop_y;
 	if (window->drag_source != NULL)
 		event->pressed = 1;
+}
+
+/*
+ * Refuses a drag where it is now.  Its offer is kept until the drag leaves:
+ * a compositor may take the end of the offer for the end of the drag, which
+ * would then not reach the next window.
+ */
+static void
+clipboard_refuse(
+	struct keiui_data_device *record,
+	uint32_t serial,
+	struct wl_data_offer *offer)
+{
+	/* No type of it is taken. */
+	wl_data_offer_accept(offer, serial, NULL);
+	record->refused = offer;
+}
+
+/* Destroys the offer of a drag refused, once the drag has left (nothing without one). */
+static void
+clipboard_refused_end(
+	struct keiui_data_device *record)
+{
+	/* The offer goes. */
+	if (record->refused != NULL)
+		wl_data_offer_destroy(record->refused);
+	record->refused = NULL;
 }
 
 /* The drag left the window: its offer goes (not one that was dropped and waits to be taken). */
@@ -1485,6 +1574,7 @@ clipboard_leave(
 	record = data;
 	window = record->over;
 	record->over = NULL;
+	clipboard_refused_end(record);
 
 	/* Nothing over a window, or a drop waiting. */
 	if (window == NULL)
@@ -1492,9 +1582,10 @@ clipboard_leave(
 	if (window->drop_offer == NULL || window->drop_pending)
 		return;
 
-	/* The offer, and the window hears the drag went. */
+	/* The offer and its types' names, and the window hears the drag went. */
 	wl_data_offer_destroy(window->drop_offer);
 	window->drop_offer = NULL;
+	clipboard_types_free(window->drop_names, &window->drop_name_count);
 	clipboard_drop_input(window, KL_WINDOW_DROP_LEAVE, 0U, window->drop_x, window->drop_y);
 }
 
@@ -1539,8 +1630,10 @@ clipboard_drop(
 	if (window == NULL || window->drop_offer == NULL)
 		return;
 
-	/* The type it is read as. */
+	/* The type it is read as, or any when the window reads none of them. */
 	(void)clipboard_drop_type(window, &type);
+	if (type == 0U && (window->drop_offered & KL_DROP_ANY) != 0U)
+		type = KL_DROP_ANY;
 
 	/* Succeeded: it waits, the drop's serial stands for the press, and the window hears it. */
 	window->drop_pending = 1;
@@ -1951,7 +2044,7 @@ clipboard_read(
 
 /*
  * Reads dropped data from a pipe up to EOF, limit bytes, or the time allowed:
- * CLIPBOARD_DROP_MS in total and CLIPBOARD_RECEIVE_MS before the first byte
+ * total_ms in total and CLIPBOARD_RECEIVE_MS before the first byte
  * or between chunks.  When the sender goes away before finishing, the end of
  * the pipe cannot be distinguished from a normal end, so whatever arrived
  * until then succeeds.  Returns 0, ENOMEM, E2BIG, ETIMEDOUT, or the poll or
@@ -1961,6 +2054,7 @@ static int
 clipboard_drop_read(
 	int fd,
 	size_t limit,
+	uint64_t total_ms,
 	char **data,
 	size_t *length)
 {
@@ -1980,7 +2074,7 @@ clipboard_drop_read(
 
 	/* Sets the total and idle deadlines from when the read starts. */
 	start = keiui_clock_ms();
-	end = start + CLIPBOARD_DROP_MS;
+	end = start + total_ms;
 	quiet = start + CLIPBOARD_RECEIVE_MS;
 
 	/* Reads everything the sender writes until EOF, the limit, or a deadline. */
@@ -2063,6 +2157,84 @@ clipboard_drop_read(
 	}
 
 	/* Succeeded: all bytes written by the sender have been read. */
+	return 0;
+}
+
+/*
+ * Reads one type of the drop on the window into memory the caller frees, a
+ * NUL after it: the program's own drag's data at once, else what the source
+ * writes, up to the limit and in what is left of the drop's time.  *data and
+ * *length are NULL and 0 on the way in, and stay so on a failure.
+ */
+static int
+clipboard_drop_take(
+	struct kl_window *window,
+	const char *mime,
+	size_t limit,
+	char **data,
+	size_t *length)
+{
+	const char *own;
+	size_t own_length;
+	uint64_t before;
+	uint64_t after;
+	int pipes[2];
+	int status;
+	int error;
+
+	/*
+	 * The window's own drag's data is taken as it is: reading it through
+	 * the pipe would wait for the send this same dispatch has not run yet.
+	 */
+	status = clipboard_own_data(window, mime, &own, &own_length);
+	if (status) {
+		*data = malloc(own_length + 1U);
+		if (*data == NULL)
+			return ENOMEM;
+		memcpy(*data, own, own_length);
+		(*data)[own_length] = '\0';
+		*length = own_length;
+		return 0;
+	}
+
+	/* A source that has had all of the drop's time is not asked again. */
+	if (window->drop_read_ms >= CLIPBOARD_DROP_MS)
+		return ETIMEDOUT;
+
+	/* The pipe the source writes into; the window closes its write end. */
+	status = pipe(pipes);
+	if (status != 0)
+		return errno;
+	wl_data_offer_receive(window->drop_offer, mime, pipes[1]);
+	close(pipes[1]);
+	(void)wl_display_flush(window->display);
+
+	/* Reads everything the source writes up to EOF, the limit, or the deadlines, and counts the wait. */
+	before = keiui_clock_ms();
+	error = clipboard_drop_read(pipes[0], limit, CLIPBOARD_DROP_MS - window->drop_read_ms, data, length);
+	after = keiui_clock_ms();
+	window->drop_read_ms += after - before;
+
+	/* Closes the read end of the pipe. */
+	close(pipes[0]);
+
+	/* An empty type is an empty text too. */
+	if (error == 0 && *data == NULL) {
+		*data = malloc(1U);
+		if (*data == NULL)
+			error = ENOMEM;
+	}
+
+	/* A failure keeps nothing. */
+	if (error != 0) {
+		free(*data);
+		*data = NULL;
+		*length = 0;
+		return error;
+	}
+
+	/* Succeeded: the data, ended by a NUL. */
+	(*data)[*length] = '\0';
 	return 0;
 }
 
@@ -2366,18 +2538,20 @@ clipboard_icon_draw(
 	}
 }
 
-/* Lays the drag's picture's faint black edge over one premultiplied pixel. */
+/* Lays the drag's picture's faint black edge over one premultiplied pixel, as strong as the pixel is opaque (a cut-out has no frame). */
 static uint32_t
 clipboard_icon_edge(
 	uint32_t pixel)
 {
+	unsigned edge;
 	unsigned keep;
 	unsigned channel;
 	unsigned value;
 	uint32_t blended;
 
 	/* What shows through the edge's black: the pixel scaled by what the edge leaves. */
-	keep = 255U - CLIPBOARD_ICON_EDGE;
+	edge = (CLIPBOARD_ICON_EDGE * (unsigned)(pixel >> 24) + 127U) / 255U;
+	keep = 255U - edge;
 	blended = 0;
 	for (channel = 0; channel < 4U; channel++) {
 		value = (unsigned)((pixel >> (24U - channel * 8U)) & 0xffU);
@@ -2386,7 +2560,7 @@ clipboard_icon_edge(
 	}
 
 	/* Succeeded: the edge's own alpha added (its colour is black). */
-	return blended + ((uint32_t)CLIPBOARD_ICON_EDGE << 24);
+	return blended + ((uint32_t)edge << 24);
 }
 
 /* Frees the drag's picture: its surface and its buffer. */

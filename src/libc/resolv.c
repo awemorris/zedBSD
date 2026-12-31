@@ -432,7 +432,8 @@ datagram_exchange(
 {
 	struct sockaddr_in source;
 	struct pollfd poller;
-	socklen_t source_length;
+	struct msghdr message;
+	struct iovec piece;
 	int64_t deadline;
 	int64_t remaining;
 	ssize_t count;
@@ -467,9 +468,15 @@ datagram_exchange(
 			continue;
 		if (ready <= 0)
 			break;
-		source_length = sizeof(source);
 		memset(&source, 0, sizeof(source));
-		count = recvfrom(descriptor, answer, (size_t)size, MSG_DONTWAIT, (struct sockaddr *)&source, &source_length);
+		memset(&message, 0, sizeof(message));
+		piece.iov_base = answer;
+		piece.iov_len = (size_t)size;
+		message.msg_name = &source;
+		message.msg_namelen = sizeof(source);
+		message.msg_iov = &piece;
+		message.msg_iovlen = 1;
+		count = recvmsg(descriptor, &message, MSG_DONTWAIT);
 		if (count < 0 && (errno == EAGAIN || errno == EINTR))
 			continue;
 		if (count < 0)
@@ -482,6 +489,10 @@ datagram_exchange(
 			continue;
 		if (!resolver_dns_answers(query, (size_t)query_length, answer, (size_t)count))
 			continue;
+
+		/* A reply longer than the caller's buffer is a truncated one, whatever the server said. */
+		if ((message.msg_flags & MSG_TRUNC) != 0)
+			answer[2] |= 0x02U;
 		result = (int)count;
 	}
 	(void)close(descriptor);
@@ -542,6 +553,10 @@ res_send(
 			if (result < 0)
 				continue;
 			if ((answer[2] & 0x02U) == 0 || (_res.options & RES_IGNTC) != 0)
+				return result;
+
+			/* A truncated reply that fills the buffer would not fit it over a stream either. */
+			if (result >= size)
 				return result;
 
 			/* A truncated reply: the whole one over a stream, or on to the next server. */

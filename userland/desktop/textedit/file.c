@@ -6,14 +6,14 @@
  */
 
 /*
- * Reading and saving files for Text Editor (plan/ws092/design.md
- * section 6).
+ * Reading and saving files for Text Editor.
  *
- * A file is read whole.  One with a NUL byte is not plain text and is
- * refused.  A UTF-8 byte order mark is taken off and put back when the
- * file is saved; so are CR LF line ends, when the file has more of them
- * than bare LFs (the text is edited with LF alone).  Bytes that are not
- * UTF-8 are kept as they are.
+ * A file is read whole.  UTF-16 and the Japanese encodings are turned into
+ * UTF-8 and saved in their own encoding again (encoding.c); a file that is
+ * not plain text is refused.  A UTF-8 byte order mark is taken off and put
+ * back when the file is saved; so are CR LF line ends, when the file has
+ * more of them than bare LFs (the text is edited with LF alone).  Bytes of
+ * no encoding the editor tells are kept as they are.
  *
  * A save writes the whole text to a new file next to the old one, flushes
  * it to the disk, gives it the old file's permissions and renames it over
@@ -40,6 +40,7 @@
 
 static int file_read_all(int descriptor, char *text, size_t length);
 static void file_scan(char *text, size_t *length, struct te_file_info *info);
+static int file_encode(const struct te_buffer *buffer, const struct te_file_info *info, unsigned char **bytes, size_t *size);
 static int file_write_text(int descriptor, const struct te_buffer *buffer, const struct te_file_info *info);
 static int file_write_run(int descriptor, char *chunk, size_t *used, const char *bytes, size_t length, int crlf);
 static int file_flush(int descriptor, const char *bytes, size_t length);
@@ -50,8 +51,9 @@ static int file_temporary(const char *path, char *temporary, size_t size);
  * how it was written.
  *
  * Returns 0; ENOENT when there is no such file (info->exists is then 0);
- * EFBIG when it is larger than TE_FILE_MAX; EILSEQ when it holds a NUL
- * byte; EISDIR for a folder; or another errno value.
+ * EFBIG when it is larger than TE_FILE_MAX; EILSEQ when it is not plain
+ * text (a NUL byte, unless it is UTF-16); EISDIR for a folder; or another
+ * errno value.
  */
 int
 te_file_read(
@@ -61,12 +63,13 @@ te_file_read(
 	struct te_file_info *info)
 {
 	struct stat status;
-	const char *nul;
 	char *bytes;
 	size_t size;
 	int descriptor;
 	int error;
 	int folder;
+	int encoding;
+	int reshaped;
 
 	/* Nothing known yet. */
 	memset(info, 0, sizeof(*info));
@@ -115,15 +118,17 @@ te_file_read(
 		return error;
 	}
 
-	/* A NUL byte says it is not plain text. */
-	nul = memchr(bytes, '\0', size);
-	if (nul != NULL) {
+	/* A text in another encoding becomes UTF-8; one that is not plain text is refused. */
+	error = te_encoding_read(&bytes, &size, &encoding, &reshaped);
+	if (error != 0) {
 		free(bytes);
-		return EILSEQ;
+		return error;
 	}
 
 	/* The byte order mark and CR LF come off; what was found is noted. */
 	file_scan(bytes, &size, info);
+	info->encoding = encoding;
+	info->reshaped = reshaped;
 	info->exists = 1;
 	info->mode = status.st_mode & 07777;
 	info->mtime = status.st_mtime;
@@ -137,7 +142,8 @@ te_file_read(
 
 /*
  * Saves a document's text to a path, the way the file was (info), and
- * notes the file's new time and size in info.
+ * notes the file's new time and size in info.  A text its encoding cannot
+ * hold whole is saved as UTF-8, and info->encoding is then 0.
  *
  * Returns 0, or an errno value (the old file is then as it was).
  */
@@ -151,10 +157,13 @@ te_file_write(
 	char resolved[PATH_MAX];
 	const char *target;
 	struct stat status;
+	unsigned char *encoded;
 	char *real;
+	size_t encoded_size;
 	int descriptor;
 	int error;
 	int closed;
+	int encoding;
 
 	/* A link is saved through: the file it names is replaced, not the link. */
 	target = path;
@@ -166,12 +175,39 @@ te_file_write(
 	error = file_temporary(target, temporary, sizeof(temporary));
 	if (error != 0)
 		return error;
+
+	/* A file of another encoding is turned into it before anything is made on the disk. */
+	encoded = NULL;
+	encoded_size = 0;
+	encoding = info->encoding;
+	if (encoding != 0) {
+		error = file_encode(buffer, info, &encoded, &encoded_size);
+
+		/* A character the encoding lacks: the whole text is written as UTF-8 instead. */
+		if (error == EILSEQ) {
+			encoding = 0;
+		} else if (error != 0) {
+			return error;
+		}
+	}
+
+	/* The new file. */
 	descriptor = open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
-	if (descriptor < 0)
-		return errno;
+	if (descriptor < 0) {
+		error = errno;
+		free(encoded);
+		return error;
+	}
 
 	/* The text, then the disk. */
-	error = file_write_text(descriptor, buffer, info);
+	if (encoded != NULL) {
+		error = file_flush(descriptor, (const char *)encoded, encoded_size);
+	} else {
+		error = file_write_text(descriptor, buffer, info);
+	}
+
+	/* The bytes made in memory go; the disk next. */
+	free(encoded);
 	if (error == 0) {
 		error = fsync(descriptor);
 		if (error != 0)
@@ -210,7 +246,8 @@ te_file_write(
 		info->mode = status.st_mode & 07777;
 	}
 
-	/* Succeeded: the file holds the text. */
+	/* Succeeded: the file holds the text, in the encoding noted. */
+	info->encoding = encoding;
 	info->exists = 1;
 	return 0;
 }
@@ -290,6 +327,7 @@ file_scan(
 	size_t from;
 	size_t to;
 	int mark;
+	int valid;
 
 	/* The byte order mark. */
 	mark = 1;
@@ -330,7 +368,10 @@ file_scan(
 	}
 
 	/* Whether some bytes are not UTF-8. */
-	info->invalid = !te_file_valid_utf8(text, *length);
+	valid = te_file_valid_utf8(text, *length);
+	info->invalid = 0;
+	if (!valid)
+		info->invalid = 1;
 }
 
 /* Reports whether a text is well-formed UTF-8. */
@@ -356,6 +397,59 @@ te_file_valid_utf8(
 
 	/* Every byte is part of a character. */
 	return 1;
+}
+
+/*
+ * Makes the bytes of a document's text in the file's encoding: its two runs
+ * together, each LF made CR LF when the file had those.  Returns 0, or an
+ * errno value of te_encoding_write.
+ */
+static int
+file_encode(
+	const struct te_buffer *buffer,
+	const struct te_file_info *info,
+	unsigned char **bytes,
+	size_t *size)
+{
+	const char *runs[2];
+	size_t lengths[2];
+	size_t length;
+	size_t index;
+	size_t run;
+	char *text;
+	int error;
+
+	/* The text's two runs. */
+	te_buffer_segments(buffer, &runs[0], &lengths[0], &runs[1], &lengths[1]);
+
+	/* Room for them, and a CR before every byte at most. */
+	text = malloc(2U * (lengths[0] + lengths[1]) + 1U);
+	if (text == NULL)
+		return ENOMEM;
+
+	/* Each byte of both, with its CR. */
+	length = 0;
+	for (run = 0; run < 2U; run++) {
+		for (index = 0; index < lengths[run]; index++) {
+			if (info->crlf && runs[run][index] == '\n') {
+				text[length] = '\r';
+				length++;
+			}
+
+			/* The byte. */
+			text[length] = runs[run][index];
+			length++;
+		}
+	}
+
+	/* The whole of it in the encoding. */
+	error = te_encoding_write(info->encoding, text, length, bytes, size);
+	free(text);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the bytes are the caller's. */
+	return 0;
 }
 
 /* Writes a document's text as the file was written: with its mark and its line ends. */

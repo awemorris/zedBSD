@@ -21,6 +21,11 @@ block_identity_get(
 	struct block_identity *id);
 
 int
+block_identity_get_cached(
+	struct disk *disk,
+	struct block_identity *id);
+
+int
 block_identity_resolve(
 	const char *selector,
 	struct disk **result);

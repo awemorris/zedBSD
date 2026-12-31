@@ -132,6 +132,9 @@ static const struct fold_function fold_bit_functions[] = {
 #define FOLD_GEOMETRIC_DOT	3U
 #define FOLD_GEOMETRIC_CROSS	4U
 #define FOLD_GEOMETRIC_NORMALIZE 5U
+#define FOLD_GEOMETRIC_REFLECT	6U
+#define FOLD_GEOMETRIC_REFRACT	7U
+#define FOLD_GEOMETRIC_FACEFORWARD 8U
 
 /*
  * The geometric built-ins, by name and number of arguments.
@@ -141,7 +144,25 @@ static const struct fold_function fold_geometrics[] = {
 	{ "distance", 2U, FOLD_GEOMETRIC_DISTANCE },
 	{ "dot", 2U, FOLD_GEOMETRIC_DOT },
 	{ "cross", 2U, FOLD_GEOMETRIC_CROSS },
-	{ "normalize", 1U, FOLD_GEOMETRIC_NORMALIZE }
+	{ "normalize", 1U, FOLD_GEOMETRIC_NORMALIZE },
+	{ "reflect", 2U, FOLD_GEOMETRIC_REFLECT },
+	{ "refract", 3U, FOLD_GEOMETRIC_REFRACT },
+	{ "faceforward", 3U, FOLD_GEOMETRIC_FACEFORWARD }
+};
+
+/*
+ * The comparisons of vectors and the component product of matrices, by
+ * name and number of arguments; the operation is the operator that
+ * computes each component.
+ */
+static const struct fold_function fold_pairs[] = {
+	{ "lessThan", 2U, GLSL_P_LT },
+	{ "lessThanEqual", 2U, GLSL_P_LE },
+	{ "greaterThan", 2U, GLSL_P_GT },
+	{ "greaterThanEqual", 2U, GLSL_P_GE },
+	{ "equal", 2U, GLSL_P_EQ },
+	{ "notEqual", 2U, GLSL_P_NE },
+	{ "matrixCompMult", 2U, GLSL_P_STAR }
 };
 
 static struct glsl_constant *fold_literal(struct glsl_shader *shader, struct glsl_node *node);
@@ -152,7 +173,10 @@ static int fold_scalar(struct glsl_shader *shader, unsigned op, unsigned base, u
 static int fold_equal(const struct glsl_constant *left, const struct glsl_constant *right);
 static struct glsl_constant *fold_constructor(struct glsl_shader *shader, struct glsl_node *node);
 static struct glsl_constant *fold_builtin(struct glsl_shader *shader, struct glsl_node *node);
+static struct glsl_constant *fold_comma(struct glsl_shader *shader, struct glsl_node *node);
 static struct glsl_constant *fold_geometric(struct glsl_shader *shader, struct glsl_node *node, struct glsl_constant **arguments, unsigned count);
+static void fold_reflection(struct glsl_constant *value, unsigned operation, struct glsl_constant **arguments);
+static struct glsl_constant *fold_pairwise(struct glsl_shader *shader, struct glsl_node *node, struct glsl_constant **arguments, unsigned count);
 static struct glsl_constant *fold_bits(struct glsl_shader *shader, struct glsl_node *node, struct glsl_constant **arguments, unsigned count);
 static int fold_bit_operation(unsigned operation, int is_signed, uint32_t value, uint32_t insert, int32_t offset, int32_t bits, uint32_t *result);
 static float fold_float(unsigned operation, float x, float y, float z);
@@ -260,6 +284,9 @@ glsl_fold(
 		return value;
 	case GLSL_N_TERNARY:
 		value = fold_select(shader, node);
+		return value;
+	case GLSL_N_COMMA:
+		value = fold_comma(shader, node);
 		return value;
 	case GLSL_N_CALL:
 		if ((node->flags & GLSL_NODE_CONSTRUCTOR) != 0U) {
@@ -921,6 +948,11 @@ fold_builtin(
 	if (value != NULL)
 		return value;
 
+	/* The comparisons and the matrices' component product take two shapes alike. */
+	value = fold_pairwise(shader, node, arguments, count);
+	if (value != NULL)
+		return value;
+
 	/* The component-by-component built-ins of this arity. */
 	function = NULL;
 	for (entry = 0U; entry < sizeof(fold_functions) / sizeof(fold_functions[0]); entry++) {
@@ -973,7 +1005,31 @@ fold_builtin(
 	return value;
 }
 
-/* Folds length, distance, dot, cross and normalize; NULL for any other built-in. */
+/*
+ * Folds "a, b" of a shader of GLSL ES 1.00, whose value is a constant
+ * when both operands are (3.00 and desktop GLSL do not make it one).
+ */
+static struct glsl_constant *
+fold_comma(
+	struct glsl_shader *shader,
+	struct glsl_node *node)
+{
+	/* Only 1.00. */
+	if (shader->version != GLSL_VERSION_ES100)
+		return NULL;
+
+	/* Both operands constant. */
+	if (node->child[0]->constant == NULL || node->child[1]->constant == NULL)
+		return NULL;
+
+	/* Succeeded: the second operand's value. */
+	return node->child[1]->constant;
+}
+
+/*
+ * Folds length, distance, dot, cross, normalize, reflect, refract and
+ * faceforward; NULL for any other built-in.
+ */
 static struct glsl_constant *
 fold_geometric(
 	struct glsl_shader *shader,
@@ -1001,9 +1057,20 @@ fold_geometric(
 		break;
 	}
 
-	/* Only those built-ins fold; the doubles' in double. */
+	/* Only those built-ins fold. */
 	if (operation == FOLD_GEOMETRIC_NONE)
 		return NULL;
+
+	/* Reflection, refraction and facing forward, of floats or doubles, are built on a dot product. */
+	if (operation == FOLD_GEOMETRIC_REFLECT ||
+	    operation == FOLD_GEOMETRIC_REFRACT ||
+	    operation == FOLD_GEOMETRIC_FACEFORWARD) {
+		value = glsl_constant_new(&shader->arena, node->type);
+		fold_reflection(value, operation, arguments);
+		return value;
+	}
+
+	/* The doubles' others fold in double. */
 	if (arguments[0]->type->base == GLSL_BASE_DOUBLE) {
 		value = fold_geometric_double(shader, node, operation, arguments);
 		return value;
@@ -1048,6 +1115,147 @@ fold_geometric(
 		value->values[index].f = arguments[0]->values[index].f / sqrtf(sum);
 
 	/* Succeeded: the normalized vector. */
+	return value;
+}
+
+/*
+ * Folds reflect(I, N), refract(I, N, eta) and faceforward(N, I, Nref), of
+ * floats or doubles, into a value (all zeros when made), as the GLSL
+ * specification defines them.  The sums are taken in double and narrowed
+ * to the value's base.
+ */
+static void
+fold_reflection(
+	struct glsl_constant *value,
+	unsigned operation,
+	struct glsl_constant **arguments)
+{
+	double first[4];
+	double second[4];
+	union glsl_scalar component;
+	unsigned base;
+	unsigned index;
+	double dot;
+	double eta;
+	double k;
+
+	/*
+	 * The arguments' components as doubles, and dot(N, I) as they come:
+	 * I and N are the first two, and faceforward's are N, I and Nref.
+	 */
+	base = fold_base(value->type);
+	dot = 0.0;
+	for (index = 0U; index < value->count && index < 4U; index++) {
+		component = fold_convert_scalar(arguments[0]->values[index], base, GLSL_BASE_DOUBLE);
+		first[index] = component.d;
+		component = fold_convert_scalar(arguments[1]->values[index], base, GLSL_BASE_DOUBLE);
+		second[index] = component.d;
+		if (operation == FOLD_GEOMETRIC_FACEFORWARD) {
+			component = fold_convert_scalar(arguments[2]->values[index], base, GLSL_BASE_DOUBLE);
+			dot += component.d * second[index];
+		} else {
+			dot += second[index] * first[index];
+		}
+	}
+
+	/* Refraction: nothing comes through (total internal reflection) when k is below zero. */
+	eta = 0.0;
+	k = 0.0;
+	if (operation == FOLD_GEOMETRIC_REFRACT) {
+		component = fold_convert_scalar(arguments[2]->values[0], base, GLSL_BASE_DOUBLE);
+		eta = component.d;
+		k = 1.0 - eta * eta * (1.0 - dot * dot);
+		if (k < 0.0)
+			return;
+	}
+
+	/* Each component of the result. */
+	for (index = 0U; index < value->count && index < 4U; index++) {
+		if (operation == FOLD_GEOMETRIC_FACEFORWARD) {
+			/* N when Nref faces against I, else N turned around. */
+			component.d = -first[index];
+			if (dot < 0.0)
+				component.d = first[index];
+		} else if (operation == FOLD_GEOMETRIC_REFRACT) {
+			component.d = eta * first[index] - (eta * dot + sqrt(k)) * second[index];
+		} else {
+			component.d = first[index] - 2.0 * dot * second[index];
+		}
+
+		/* The component in the value's base. */
+		value->values[index] = fold_convert_scalar(component, GLSL_BASE_DOUBLE, base);
+	}
+}
+
+/*
+ * Folds lessThan, lessThanEqual, greaterThan, greaterThanEqual, equal,
+ * notEqual and matrixCompMult component by component; NULL for any other
+ * built-in.  The base of the arguments says how each component compares.
+ */
+static struct glsl_constant *
+fold_pairwise(
+	struct glsl_shader *shader,
+	struct glsl_node *node,
+	struct glsl_constant **arguments,
+	unsigned count)
+{
+	struct glsl_constant *value;
+	union glsl_scalar left;
+	union glsl_scalar right;
+	union glsl_scalar result;
+	unsigned op;
+	unsigned base;
+	unsigned index;
+	size_t entry;
+	int differs;
+	int equal;
+	int status;
+
+	/* Which one it is (0: none, and no punctuator is 0). */
+	op = 0U;
+	for (entry = 0U; entry < sizeof(fold_pairs) / sizeof(fold_pairs[0]); entry++) {
+		if (fold_pairs[entry].arguments != count)
+			continue;
+		differs = strcmp(fold_pairs[entry].name, node->builtin->name);
+		if (differs != 0)
+			continue;
+		op = fold_pairs[entry].operation;
+		break;
+	}
+
+	/* Only those built-ins fold. */
+	if (op == 0U)
+		return NULL;
+
+	/* Each component, compared or multiplied in the base of the arguments. */
+	value = glsl_constant_new(&shader->arena, node->type);
+	base = fold_base(arguments[0]->type);
+	for (index = 0U; index < value->count; index++) {
+		left = arguments[0]->values[index];
+		right = arguments[1]->values[index];
+
+		/* Equality compares floats and doubles by value, the rest by bits. */
+		if (op == GLSL_P_EQ || op == GLSL_P_NE) {
+			if (base == GLSL_BASE_DOUBLE)
+				equal = (left.d == right.d);
+			else if (base == GLSL_BASE_FLOAT)
+				equal = (left.f == right.f);
+			else
+				equal = (left.u == right.u);
+			value->values[index].u = (unsigned)equal;
+			if (op == GLSL_P_NE)
+				value->values[index].u = (unsigned)!equal;
+			continue;
+		}
+
+		/* The ordering comparisons and the product are the operators'. */
+		status = fold_scalar(shader, op, base, left, right, node->line, &result);
+		if (status != 0)
+			return NULL;
+		value->values[index] = result;
+	}
+
+	/* Succeeded: the value. */
 	return value;
 }
 

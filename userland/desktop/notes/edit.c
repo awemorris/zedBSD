@@ -6,10 +6,9 @@
  */
 
 /*
- * The edits of the PDF's objects in Notes (ws175-p007, plan/ws175/
- * phase001/design.md section 6): the images put in an object's place or
- * inserted, and the edits of each page -- the states of the page's own
- * objects (deleted, placed, given an image) named by their keys, and the
+ * The edits of the PDF's objects in Notes: the images put in an object's
+ * place or inserted, and the edits of each page -- the states of the page's
+ * own objects (deleted, placed, given an image) named by their keys, and the
  * objects inserted on it named by their numbers.
  *
  * Two primitive changes alter a page's edits, like the strokes': an edit
@@ -18,9 +17,9 @@
  * document is; each page's libpdf editor, which draws and writes them, is
  * a cache made from them when it is asked for (notes_page_editor).
  *
- * An image keeps its bytes as compressed as they came (design.md [N3]): a
- * JPEG's, a PNG file's, a PNG's rows read back from a PDF, or RGBA pixels
- * the image compresses itself.  It is counted by the edits that hold it.
+ * An image keeps its bytes as compressed as they came: a JPEG's, a PNG
+ * file's, a PNG's rows read back from a PDF, or RGBA pixels the image
+ * compresses itself.  It is counted by the edits that hold it.
  */
 
 #include "notes.h"
@@ -265,7 +264,7 @@ notes_edit_copy(
 		return NULL;
 	*copy = *edit;
 
-	/* Its words, its own copy (ws175-p004). */
+	/* Its words, its own copy. */
 	if (edit->text != NULL) {
 		length = strlen(edit->text);
 		copy->text = malloc(length + 1U);
@@ -514,14 +513,13 @@ notes_page_editor(
 }
 
 /*
- * Tries an object's new state on its page's editor before the change is
- * made (ws175-p008: the text box asks the editor before the words are the
- * model's): the state is applied as a change would apply it, and what the
- * editor did with the words is told (PDF_EDIT_TEXT_*: MISSING when it left
- * out characters no font has).  The try is not kept: the editor is made
- * again from the edits when next asked for.  Returns 0, ESTALE when the
- * page does not have the object, or the editor's failure (ENOTSUP: no
- * replacement font is installed).
+ * Tries an object's new state on its page's editor before the change is made
+ * (the text box asks the editor before the words are the model's): the state
+ * is applied as a change would apply it, and what the editor did with the
+ * words is told (PDF_EDIT_TEXT_*: MISSING when it left out characters no font
+ * has).  The try is not kept: the editor is made again from the edits when
+ * next asked for.  Returns 0, ESTALE when the page does not have the object,
+ * or the editor's failure (ENOTSUP: no replacement font is installed).
  */
 int
 notes_page_try_edit(
@@ -547,9 +545,10 @@ notes_page_try_edit(
 
 /*
  * Gives the state of an object of a page's editor by its index there: its
- * edit, or (an object without one) its key as the page has it.  The
- * state's image and words are the edit's, not held or copied again.  Returns 0, ENOENT for an
- * index the editor does not have, or the failure of making the editor.
+ * edit, or (an object without one) its key as the page has it.  The state's
+ * image and words are the edit's, not held or copied again.  Returns 0,
+ * ENOENT for an index the editor does not have, or the failure of making the
+ * editor.
  */
 int
 notes_page_object(
@@ -621,10 +620,10 @@ notes_page_object(
 }
 
 /*
- * Finds the index in a page's editor of the object an edit names
- * (ws175-p008): an inserted one by its rank among the page's inserted
- * edits, one of the page's own by its key.  Returns 0, ENOENT when the
- * page does not have it, or the failure of making the editor.
+ * Finds the index in a page's editor of the object an edit names: an inserted
+ * one by its rank among the page's inserted edits, one of the page's own by
+ * its key.  Returns 0, ENOENT when the page does not have it, or the failure
+ * of making the editor.
  */
 int
 notes_page_object_index(
@@ -704,9 +703,9 @@ notes_document_edited(
 }
 
 /*
- * Checks that every page's edits apply (ws175-p007, design.md [N8]): each
- * page with edits gets its editor made again from them.  Returns 0, ESTALE
- * when an edit's object or image is not there, or ENOMEM.
+ * Checks that every page's edits apply: each page with edits gets its editor
+ * made again from them.  Returns 0, ESTALE when an edit's object or image is
+ * not there, or ENOMEM.
  */
 int
 notes_document_check_edits(
@@ -758,7 +757,7 @@ edit_apply(
 	for (at = 0; at < 6U; at++)
 		transform[at] = (double)edit->transform[at];
 
-	/* An inserted text (ws175-p005): its words, font, size, colour and width, its box placed by the transform. */
+	/* An inserted text: its words, font, size, colour and width, its box placed by the transform. */
 	if ((edit->flags & (NOTES_EDIT_INSERTED | NOTES_EDIT_TEXT)) == (NOTES_EDIT_INSERTED | NOTES_EDIT_TEXT)) {
 		memset(&words, 0, sizeof(words));
 		words.size = sizeof(words);
@@ -809,7 +808,7 @@ edit_apply(
 			return error;
 	}
 
-	/* New words, in the font asked for (ws175-p004). */
+	/* New words, in the font asked for. */
 	if ((edit->flags & NOTES_EDIT_TEXT) != 0U && edit->text != NULL) {
 		memset(&words, 0, sizeof(words));
 		words.size = sizeof(words);

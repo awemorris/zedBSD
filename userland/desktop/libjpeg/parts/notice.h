@@ -74,6 +74,7 @@ enum zjpeg_notice {
 	ZJPEG_NOTICE_SEQUENTIAL_RANGE,
 	ZJPEG_NOTICE_SCAN_HISTORY,
 	ZJPEG_NOTICE_ADOBE_TRANSFORM,
+	ZJPEG_NOTICE_SCAN_LIMIT,
 
 	/* The number of conditions; not a condition itself. */
 	ZJPEG_NOTICE_COUNT

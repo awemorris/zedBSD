@@ -2,6 +2,25 @@
 # App Home's own entries (home.c home_add_app), drawn with kl_tr(app->name).
 msg	Lock Screen
 msg	Log Out
+# The applications of its list (apps.conf), drawn with kl_tr(home_apps[index].name).
+msg	Files
+msg	Browser
+msg	Mail
+msg	Calendar
+msg	Phone
+msg	Notes
+msg	Photos
+msg	Music
+msg	Text Editor
+msg	Remote Desktop
+msg	Terminal
+msg	Remote Files
+msg	Calculator
+msg	Image Viewer
+msg	Video Player
+msg	PDF Viewer
+msg	Installer
+msg	System Monitor
 # The network's details (network-info.c, a module the host tests build without libkeiland): the labels and the
 # words of the values, drawn with kl_tr in network.c.
 msg	Network
@@ -40,9 +59,101 @@ msg	This key is not registered with this site.
 msg	Choose an account. The names come from the key.
 msg	This key is already registered with this site.
 msg	This key is locked after too many wrong PINs. It must be reset, which erases its registrations.
-msg	This site needs a key with a PIN, and this key has none. Set one in Settings > Security Keys.
+msg	This site needs a key with a PIN, and this key has none. Set one in Settings > Sign-in.
 msg	This site needs a key with a PIN, and this key has none. Set one with "fidoctl set-pin".
 msg	This key wants a new PIN before it can be used.
 msg	This key cannot be used for this request.
 msg	This key has no room for another registration.
 msg	The security key could not be used.
+# The reasons and next steps of a file that could not be synced (libonline words.c), drawn with kl_tr in cloud-bar.c.
+msg	The service gave an unexpected reply.
+msg	Check the details and try again.
+msg	This name cannot be used at the service.
+msg	Rename it.
+msg	The folder path and name are too long.
+msg	Shorten the name or move it to a higher folder.
+msg	This is larger than the service allows.
+msg	Split it or move it to a local folder.
+msg	Changes cannot be saved in this location.
+msg	Move it to another folder.
+msg	The destination folder was deleted at the service.
+msg	The file on this computer cannot be read.
+msg	Check the original file.
+msg	This was also changed elsewhere.
+msg	Choose which version to keep.
+msg	An earlier change this depends on was discarded.
+msg	Try again or discard this change.
+msg	This change was made while the account was removed.
+msg	Choose whether to send or discard it.
+msg	It is not known whether it was sent.
+msg	Check the service. Sending again may send it twice.
+msg	The saved record is damaged.
+msg	Check the contents and save again.
+msg	The address was refused.
+msg	Check the address.
+msg	This occurrence cannot cross a neighboring one.
+msg	Choose another date or time.
+msg	This repeat rule cannot be used at the service.
+msg	Change how it repeats.
+msg	You are not invited to this event.
+msg	Check with the organizer.
+msg	The service will not share this file.
+msg	Check it at the service.
+msg	No progress for 5 minutes.
+msg	Sync will try again automatically. You can also start over.
+msg	Failed repeatedly.
+msg	This item is still in use.
+msg	Close the application using it to sync.
+msg	Another person has this open.
+msg	Sync will continue automatically once it is closed.
+msg	This computer is out of storage.
+msg	Free up some space on this computer.
+msg	The service is out of storage.
+msg	Free up some space.
+msg	You need to sign in again.
+msg	Sign in.
+msg	This cannot be used with this account.
+msg	Check with your administrator.
+msg	Offline.
+msg	Sync will continue when connected.
+msg	This record was created by a newer version and cannot sync here.
+msg	Update the system to continue. Nothing was erased.
+msg	A folder cannot be created in this location.
+msg	Check Settings.
+msg	~/Cloud is a link or a file, not a folder, so the cloud files cannot be shown.
+msg	Rename it or move it to another folder.
+msg	The folder ~/Cloud cannot be created or changed, so the cloud files cannot be shown.
+msg	Check the permissions of the home folder and of ~/Cloud.
+msg	There are too many files, so only some are shown.
+msg	The service is having trouble.
+msg	Sync will try again automatically.
+# The texts of the dialog that confirms who the person is (confirm-form.c), drawn with kl_tr() (confirm-draw.c).
+msg	Confirm it is you
+msg	To change the PIN
+msg	To set the PIN
+msg	To change the Secure PIN
+msg	To set up the Secure PIN
+msg	Choose four to six digits.
+msg	Choose four to six digits.\nThey take the place of the PIN you have now.
+msg	New PIN
+msg	Type it once more.
+msg	The same again
+msg	Choose a password. It is for SSH, the text screen, and when the PIN cannot be used.
+msg	New password
+msg	Setting up the security chip. This can take a few seconds...
+msg	Setting the PIN...
+msg	Recovery code
+msg	Secure PIN
+msg	Set up the PIN
+msg	Set up the Secure PIN
+msg	Too many wrong PINs. Use your password.
+msg	Too many wrong PINs. Try again in 5 minutes.
+msg	The Secure PIN cannot be used now. Use your password.
+msg	The Secure PIN cannot be used now. Use your recovery code.
+msg	The Secure PIN cannot be used now. Use another way to sign in.
+msg	The Secure PIN was set
+msg	That did not work. Try again.
+msg	That recovery code is wrong. Try again.
+msg	Use four to six digits.
+msg	The two do not match. Choose again.
+msg	Use at least 8 characters.

@@ -61,6 +61,7 @@ struct rdp_nla_client {
 	uint8_t client_nonce[32];
 	struct rdp_ntlm_seal seal_tx;
 	struct rdp_ntlm_seal seal_rx;
+	uint32_t server_version;	/* Of the server's last TSRequest. */
 };
 
 static char *dup_bounded(const char *src, size_t *out_cap);
@@ -83,24 +84,46 @@ rdp_nla_client_new(
 	struct rdp_nla_client *nla;
 	char split_dom[NLA_STR_MAX + 1U];
 	char split_usr[NLA_STR_MAX + 1U];
+	size_t name_len;
 
 	/* Requires a non-empty server public key within the CredSSP size ceiling. */
 	if (public_key == NULL || public_key_len == 0U ||
 	    public_key_len > RDP_CREDSSP_PDU_MAX)
 		return NULL;
-	if (domain != NULL && strlen(domain) > NLA_STR_MAX)
-		return NULL;
-	if (user != NULL && strlen(user) > NLA_STR_MAX)
-		return NULL;
-	if (password != NULL && strlen(password) > NLA_STR_MAX)
-		return NULL;
-	if (server_name != NULL && strlen(server_name) > NLA_STR_MAX)
-		return NULL;
+	/* Refuses a domain longer than the copy allows. */
+	if (domain != NULL) {
+		name_len = strlen(domain);
+		if (name_len > NLA_STR_MAX)
+			return NULL;
+	}
+
+	/* Refuses a user name longer than the copy allows. */
+	if (user != NULL) {
+		name_len = strlen(user);
+		if (name_len > NLA_STR_MAX)
+			return NULL;
+	}
+
+	/* Refuses a password longer than the copy allows. */
+	if (password != NULL) {
+		name_len = strlen(password);
+		if (name_len > NLA_STR_MAX)
+			return NULL;
+	}
+
+	/* Refuses a server name longer than the copy allows. */
+	if (server_name != NULL) {
+		name_len = strlen(server_name);
+		if (name_len > NLA_STR_MAX)
+			return NULL;
+	}
 
 	/* Allocates and zeroes the client state context. */
 	nla = (struct rdp_nla_client *)calloc(1U, sizeof(*nla));
 	if (nla == NULL)
 		return NULL;
+
+	/* A new context has sent nothing. */
 	nla->state = NLA_CLI_INIT;
 	rdp_buf_init(&nla->neg_msg);
 
@@ -125,6 +148,8 @@ rdp_nla_client_new(
 		rdp_nla_client_free(nla);
 		return NULL;
 	}
+
+	/* Copies the key. */
 	memcpy(nla->public_key, public_key, public_key_len);
 	nla->public_key_len = public_key_len;
 	if (channel_binding != NULL) {
@@ -150,6 +175,8 @@ rdp_nla_client_start(
 	/* Validates arguments and state. */
 	if (nla == NULL || out == NULL)
 		return RDP_ERR_INVAL;
+
+	/* A second start is refused. */
 	if (nla->state != NLA_CLI_INIT)
 		return RDP_ERR_STATE;
 
@@ -173,6 +200,8 @@ rdp_nla_client_start(
 		nla->state = NLA_CLI_FAILED;
 		return error;
 	}
+
+	/* Waits for the server's CHALLENGE. */
 	nla->state = NLA_CLI_WAIT_CHALLENGE;
 
 	/* Succeeded: initial TSRequest written to out. */
@@ -206,6 +235,7 @@ rdp_nla_client_feed(
 	uint8_t binding[32];
 	int rand_ok;
 	int diff;
+	int differs;
 	int error;
 
 	/* Validates required pointers and clears any caller failure record. */
@@ -213,8 +243,12 @@ rdp_nla_client_feed(
 		failure->kind = RDP_FAIL_NONE;
 		failure->code = 0U;
 	}
+
+	/* Refuses a missing pointer. */
 	if (nla == NULL || data == NULL || out == NULL || step == NULL)
 		return RDP_ERR_INVAL;
+
+	/* Refuses a PDU after the exchange has ended. */
 	if (nla->state != NLA_CLI_WAIT_CHALLENGE && nla->state != NLA_CLI_WAIT_PUBKEY) {
 		nla_set_failure(failure, RDP_FAIL_PROTOCOL, 0U);
 		return RDP_ERR_STATE;
@@ -237,6 +271,9 @@ rdp_nla_client_feed(
 		goto fail;
 	}
 
+	/* Keeps the version the server speaks for the statistics. */
+	nla->server_version = ts.version;
+
 	/* Reports any server errorCode immediately regardless of CredSSP stage. */
 	if (ts.has_error_code != 0) {
 		nla_set_failure(failure, RDP_FAIL_SIGN_IN, ts.error_code);
@@ -258,8 +295,14 @@ rdp_nla_client_feed(
 			error = RDP_ERR_PROTO;
 			goto fail;
 		}
-		if (ts.nego_token_len >= 8U &&
-		    memcmp(ts.nego_token, "NTLMSSP\0", 8U) == 0) {
+
+		/* Looks for a raw NTLM message; anything else is taken as SPNEGO. */
+		differs = 1;
+		if (ts.nego_token_len >= 8U)
+			differs = memcmp(ts.nego_token, "NTLMSSP\0", 8U);
+
+		/* Takes the NTLM message out of the token. */
+		if (differs == 0) {
 			ntlm = ts.nego_token;
 			ntlm_len = ts.nego_token_len;
 		} else {
@@ -282,6 +325,8 @@ rdp_nla_client_feed(
 		cb_ptr = NULL;
 		if (nla->has_channel_binding != 0)
 			cb_ptr = nla->channel_binding;
+
+		/* Encodes the AUTHENTICATE message. */
 		error = rdp_ntlm_encode_authenticate(&chal, nla->domain, nla->user,
 						     nla->password, nla->server_name,
 						     cb_ptr, nla->neg_msg.data,
@@ -305,12 +350,16 @@ rdp_nla_client_feed(
 			error = RDP_ERR_IO;
 			goto fail;
 		}
+
+		/* Forms the client's hash over the server's key. */
 		error = rdp_credssp_binding(0, nla->client_nonce, nla->public_key,
 					    nla->public_key_len, binding);
 		if (error != RDP_OK) {
 			nla_set_failure(failure, RDP_FAIL_PROTOCOL, 0U);
 			goto fail;
 		}
+
+		/* Seals the hash and erases it. */
 		error = rdp_ntlm_seal_message(&nla->seal_tx, binding, sizeof(binding), &pka_sealed);
 		OPENSSL_cleanse(binding, sizeof(binding));
 		if (error != RDP_OK) {
@@ -333,6 +382,8 @@ rdp_nla_client_feed(
 			nla_set_failure(failure, RDP_FAIL_PROTOCOL, 0U);
 			goto fail;
 		}
+
+		/* Waits for the server's pubKeyAuth. */
 		nla->state = NLA_CLI_WAIT_PUBKEY;
 		*step = RDP_NLA_SEND;
 
@@ -346,28 +397,38 @@ rdp_nla_client_feed(
 		error = RDP_ERR_AUTH;
 		goto fail;
 	}
+
+	/* Unseals the server's hash. */
 	error = rdp_ntlm_unseal_message(&nla->seal_rx, ts.pub_key_auth,
 					ts.pub_key_auth_len, &plain);
 	if (error == RDP_ERR_NOMEM) {
 		nla_set_failure(failure, RDP_FAIL_PROTOCOL, 0U);
 		goto fail;
 	}
+
+	/* Any other failure means the server's key does not match. */
 	if (error != RDP_OK) {
 		nla_set_failure(failure, RDP_FAIL_SERVER_KEY, 0U);
 		error = RDP_ERR_AUTH;
 		goto fail;
 	}
+
+	/* Forms the hash the server must have sent. */
 	error = rdp_credssp_binding(1, nla->client_nonce, nla->public_key,
 				    nla->public_key_len, binding);
 	if (error != RDP_OK) {
 		nla_set_failure(failure, RDP_FAIL_PROTOCOL, 0U);
 		goto fail;
 	}
+
+	/* Refuses a hash of another length. */
 	if (plain.len != sizeof(binding)) {
 		nla_set_failure(failure, RDP_FAIL_SERVER_KEY, 0U);
 		error = RDP_ERR_AUTH;
 		goto fail;
 	}
+
+	/* Compares the two hashes in constant time and erases them. */
 	diff = CRYPTO_memcmp(plain.data, binding, sizeof(binding));
 	rdp_buf_wipe(&plain);
 	OPENSSL_cleanse(binding, sizeof(binding));
@@ -381,10 +442,14 @@ rdp_nla_client_feed(
 	error = rdp_ts_credentials_encode(nla->domain, nla->user, nla->password, &creds_der);
 	if (nla->password != NULL)
 		OPENSSL_cleanse(nla->password, nla->password_cap);
+
+	/* Gives up when the credentials could not be encoded. */
 	if (error != RDP_OK) {
 		nla_set_failure(failure, RDP_FAIL_PROTOCOL, 0U);
 		goto fail;
 	}
+
+	/* Seals the credentials and erases the plaintext and the secrets. */
 	error = rdp_ntlm_seal_message(&nla->seal_tx, creds_der.data, creds_der.len, &auth_sealed);
 	rdp_buf_wipe(&creds_der);
 	nla_wipe_secrets(nla);
@@ -404,6 +469,8 @@ rdp_nla_client_feed(
 		nla_set_failure(failure, RDP_FAIL_PROTOCOL, 0U);
 		goto fail;
 	}
+
+	/* The exchange is over. */
 	nla->state = NLA_CLI_DONE;
 	*step = RDP_NLA_DONE;
 
@@ -424,6 +491,22 @@ fail:
 }
 
 /*
+ * Returns the CredSSP version of the server's last answer, or 0 before any
+ * (NULL allowed).  It is a number of the protocol, not a secret.
+ */
+uint32_t
+rdp_nla_client_server_version(
+	const struct rdp_nla_client *nla)
+{
+	/* A missing context has no answer. */
+	if (nla == NULL)
+		return 0U;
+
+	/* Succeeded: the version. */
+	return nla->server_version;
+}
+
+/*
  * Wipes all secret state and frees a CredSSP client context (NULL allowed).
  */
 void
@@ -440,22 +523,32 @@ rdp_nla_client_free(
 		OPENSSL_cleanse(nla->domain, nla->domain_cap);
 		free(nla->domain);
 	}
+
+	/* Erases and frees the user name. */
 	if (nla->user != NULL) {
 		OPENSSL_cleanse(nla->user, nla->user_cap);
 		free(nla->user);
 	}
+
+	/* Erases and frees the password. */
 	if (nla->password != NULL) {
 		OPENSSL_cleanse(nla->password, nla->password_cap);
 		free(nla->password);
 	}
+
+	/* Erases and frees the server's name. */
 	if (nla->server_name != NULL) {
 		OPENSSL_cleanse(nla->server_name, nla->server_name_cap);
 		free(nla->server_name);
 	}
+
+	/* Erases and frees the server's key. */
 	if (nla->public_key != NULL) {
 		OPENSSL_cleanse(nla->public_key, nla->public_key_len);
 		free(nla->public_key);
 	}
+
+	/* Erases the context itself. */
 	OPENSSL_cleanse(nla, sizeof(*nla));
 	free(nla);
 }
@@ -474,6 +567,8 @@ dup_bounded(
 	copy = (char *)malloc(len + 1U);
 	if (copy == NULL)
 		return NULL;
+
+	/* Copies the string with its terminator. */
 	memcpy(copy, src, len + 1U);
 	*out_cap = len + 1U;
 
@@ -503,8 +598,12 @@ nla_wipe_secrets(
 	/* Clears password, NEGOTIATE bytes, client nonce, channel binding, and seal states. */
 	if (nla == NULL)
 		return;
+
+	/* Erases the password. */
 	if (nla->password != NULL)
 		OPENSSL_cleanse(nla->password, nla->password_cap);
+
+	/* Erases the NEGOTIATE message, the nonce, the binding and the seal states. */
 	rdp_buf_wipe(&nla->neg_msg);
 	OPENSSL_cleanse(nla->client_nonce, sizeof(nla->client_nonce));
 	OPENSSL_cleanse(nla->channel_binding, sizeof(nla->channel_binding));

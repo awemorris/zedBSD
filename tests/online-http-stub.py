@@ -326,6 +326,32 @@ def handle_main_client(raw_sock, ctx, state):
                 send_json(tls_conn, "207 Multi-Status", {"ok": True}, extra_headers=[line1, line2])
                 continue
 
+            if route.startswith("/cut/"):
+                # A 200 whose body ends at one place, by a close with or without close_notify.
+                _, _, where, how = route.split("/")
+                chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+                parts = {
+                    "length": b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npartial",
+                    "chunk-line": chunked + b"5",
+                    "chunk-data": chunked + b"10\r\nshort",
+                    "chunk-crlf": chunked + b"2\r\nok",
+                    "trailer": chunked + b"0\r\nX-Tr",
+                }
+                tls_conn.sendall(parts[where])
+                if how == "clean":
+                    try:
+                        tls_conn.unwrap()
+                    except OSError:
+                        pass
+                break
+
+            if route == "/redir-stay":
+                target = f"https://localhost:{state.port}/redir-stay-land"
+                tls_conn.sendall(
+                    f"HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 0\r\n\r\n".encode("ascii")
+                )
+                continue
+
             if route == "/dup-cl-same":
                 tls_conn.sendall(
                     b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\n12345"

@@ -28,6 +28,7 @@
 #include "gles.h"
 #include "glsl/glsl.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -37,6 +38,9 @@
 /* The words of a DrawArraysIndirectCommand and of a DrawElementsIndirectCommand. */
 #define DRAW_ARRAYS_WORDS	4U
 #define DRAW_ELEMENTS_WORDS	5U
+
+/* The dynamic states of a pipeline that rasterizes nothing: those before the fragments, which come first in the list. */
+#define DRAW_STATES_BEFORE_FRAGMENTS	4U
 
 /*
  * The largest stride of a vertex buffer binding point and the largest
@@ -48,6 +52,34 @@
 #define DRAW_STRIDE_MAX			2048
 #define DRAW_RELATIVE_OFFSET_MAX	2047U
 
+/*
+ * The GLSL of a clear drawn because a mask keeps something: one triangle
+ * that covers the target, from no vertex data.  Constant, shared by every
+ * context.
+ */
+static const char draw_clear_vertex_source[] =
+	"#version 300 es\n"
+	"void main()\n"
+	"{\n"
+	"	gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0);\n"
+	"}\n";
+
+/*
+ * The fragment shader of a masked colour clear, a printf format: the
+ * type of the value, the colour attachment's location, the type again.
+ * The other attachments are not written (their write mask is 0).
+ */
+static const char draw_clear_color_format[] =
+	"#version 300 es\n"
+	"uniform highp %s clear_value;\n"
+	"layout(location = %u) out highp %s cleared;\n"
+	"void main() { cleared = clear_value; }\n";
+
+/* The fragment shader of a masked stencil clear: it writes no colour, the stencil reference is the value. */
+static const char draw_clear_stencil_source[] =
+	"#version 300 es\n"
+	"void main() { }\n";
+
 static void draw_primitives(GLenum mode, GLint first, GLsizei count, GLenum type, const void *indices, GLsizei instances);
 static int draw_indices(struct zegl_context *context, GLsizei count, GLenum type, const void *indices, uint32_t **out, uint32_t *largest, int *restarted);
 static uint32_t *draw_restart(GLenum mode, const uint32_t *indices, GLsizei count, uint32_t restart, int rotate, uint32_t *expanded);
@@ -57,7 +89,7 @@ static int draw_patch_mode(const struct gles_program *program, GLenum mode);
 static void draw_base_vertex(GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei instances, GLint basevertex);
 static void draw_program(GLenum mode, GLint first, GLsizei count, GLenum type, const void *indices, GLsizei instances, int flat);
 static int draw_topology(GLenum mode, uint32_t *topology, int *strip);
-static int draw_vertices(struct gles_state *state, uint32_t vertices, uint32_t instances, struct gles_vertex_layout *layout, VkBuffer *buffers, VkDeviceSize *offsets);
+static GLenum draw_vertices(struct gles_state *state, uint32_t vertices, uint32_t instances, struct gles_vertex_layout *layout, VkBuffer *buffers, VkDeviceSize *offsets);
 static int draw_current(struct gles_state *state, const struct gles_attrib *attrib, GLenum attribute_type, VkBuffer *buffer, VkDeviceSize *offset, uint32_t *format);
 static int draw_spread(struct gles_state *state, const struct gles_attrib *attrib, unsigned base, const unsigned char *source, size_t stride, uint32_t elements, uint32_t repeat, int fetchable, VkBuffer *buffer, VkDeviceSize *offset, uint32_t *format, uint32_t *element_size);
 static int draw_signed(GLenum type);
@@ -71,6 +103,7 @@ static unsigned draw_sampler_shape(GLenum type);
 static unsigned draw_sampler_kind(GLenum type);
 static void draw_builtin_uniforms(struct gles_state *state, struct gles_program *program, const struct gles_target *target);
 static int draw_texture_matches(const struct gles_texture *texture, unsigned kind);
+static int draw_acquire_textures(struct zegl_context *context, struct gles_state *state);
 static int draw_indirect_command(struct zegl_context *context, const void *indirect, unsigned words, GLuint *command);
 static int draw_attrib_format(struct zegl_context *context, GLint size, GLenum type, int integer);
 static void draw_raster(struct gles_state *state, const struct gles_target *target, uint32_t topology, struct gles_raster *raster);
@@ -80,6 +113,15 @@ static void draw_vertex_attrib_integer(GLuint index, GLenum type, const uint32_t
 static void draw_dynamic(struct gles_state *state, struct zegl_context *context, const struct gles_target *target);
 static VkRect2D draw_scissor_rect(struct gles_state *state, const struct gles_target *target);
 static void draw_clear_buffer(GLenum buffer, GLint drawbuffer, const VkClearValue *value, VkImageAspectFlags aspects);
+static uint32_t draw_channels_kept(const struct gles_target *target, unsigned index);
+static int draw_clear_whole(const struct gles_state *state, const struct zegl_surface *surface, GLbitfield mask);
+static struct gles_program *draw_clear_program(struct gles_state *state, unsigned kind, unsigned index);
+static int draw_clear_masked(struct zegl_context *context, struct gles_state *state, const struct gles_target *target, unsigned kind, unsigned index, uint32_t channels, const VkClearValue *value);
+static void draw_clear_clamp(VkClearValue *value);
+static void draw_clear_attachment(struct gles_state *state, const struct gles_target *target, const VkClearAttachment *attachment);
+static void draw_clear_color(struct zegl_context *context, struct gles_state *state, const struct gles_target *target, unsigned index, const VkClearValue *value);
+static void draw_clear_depth(struct zegl_context *context, struct gles_state *state, const struct gles_target *target, VkImageAspectFlags aspects, const VkClearValue *value);
+static uint32_t draw_blend_opaque(uint32_t factor);
 static VkBlendFactor draw_blend_factor(GLenum factor);
 static int draw_dual_source(const struct gles_raster *raster);
 static int draw_blend_alike(const struct gles_state *state, const struct gles_raster *raster);
@@ -250,12 +292,12 @@ gles_read_pixels(
 	bottom = y;
 	if (bottom < 0)
 		bottom = 0;
-	right = x + width;
-	if (right > (GLint)read.extent.width)
-		right = (GLint)read.extent.width;
-	top = y + height;
-	if (top > (GLint)read.extent.height)
-		top = (GLint)read.extent.height;
+	right = (GLint)read.extent.width;
+	if ((int64_t)x + width < right)
+		right = x + width;
+	top = (GLint)read.extent.height;
+	if ((int64_t)y + height < top)
+		top = y + height;
 	if (left >= right || bottom >= top)
 		return 0;
 
@@ -265,6 +307,13 @@ gles_read_pixels(
 	if (mapped == NULL) {
 		gles_error(context, GL_OUT_OF_MEMORY);
 		return -1;
+	}
+
+	/* A memory object's image is taken before it is read. */
+	if (read.texture != NULL) {
+		status = gles_memory_acquire(context, read.texture);
+		if (status != 0)
+			return -1;
 	}
 
 	/* The image copied out between two layout changes. */
@@ -311,6 +360,10 @@ gles_read_pixels(
 			     0U, 0U, NULL, 0U, NULL, 1U, &barrier);
 	read.surface->recorded = 1;
 
+	/* The memory objects' images the draw surface's recording took go back outside with it. */
+	if (read.surface == context->draw)
+		gles_memory_release(state);
+
 	/* Done before the bytes are read. */
 	error = zegl_frame_flush(read.surface);
 	if (error != EGL_SUCCESS) {
@@ -341,8 +394,13 @@ gles_read_pixels(
 				 rows + ((size_t)(row - y) * (size_t)width + (size_t)(column - x)) * pixel);
 	}
 
-	/* Everything recorded before is done: the frame's resources are free again. */
-	gles_frame_finished(state, 1);
+	/*
+	 * Everything recorded before is done: the frame's resources are free
+	 * again.  A read surface of its own leaves what the draw surface
+	 * recorded unsubmitted, whose resources then stay.
+	 */
+	if (read.surface == context->draw || !context->draw->recorded)
+		gles_frame_finished(state, 1);
 
 	/* Succeeded: the rows. */
 	return 0;
@@ -672,6 +730,50 @@ gles_vertex_attrib_format(
 }
 
 /*
+ * Writes an alpha of 1 in a box (GL's: x, y, width and height) of every
+ * colour buffer drawn into that has alpha, whatever the scissor box and
+ * the colour mask, for a blit out of a buffer that has none.
+ */
+void
+gles_draw_opaque(
+	struct zegl_context *context,
+	struct gles_state *state,
+	const GLint *box)
+{
+	struct gles_target target;
+	VkClearValue value;
+	GLint kept[4];
+	uint32_t channels;
+	unsigned index;
+	int scissor_test;
+	int status;
+
+	/* The target's pass. */
+	status = gles_target_open(context, state, NULL, &target);
+	if (status != 0)
+		return;
+
+	/* The box in the scissor box's place, only meanwhile. */
+	scissor_test = state->scissor_test;
+	memcpy(kept, state->scissor, sizeof(kept));
+	state->scissor_test = 1;
+	memcpy(state->scissor, box, sizeof(kept));
+
+	/* The alpha alone of each buffer that has one (a target it cannot be drawn into keeps what the blit left). */
+	memset(&value, 0, sizeof(value));
+	value.color.float32[3] = 1.0f;
+	for (index = 0U; index < target.color_count; index++) {
+		channels = draw_channels_kept(&target, index);
+		if ((target.draw_mask & (1U << index)) != 0U && (channels & 8U) != 0U)
+			(void)draw_clear_masked(context, state, &target, GLES_CLEAR_FLOAT, index, 8U, &value);
+	}
+
+	/* The application's scissor box again. */
+	state->scissor_test = scissor_test;
+	memcpy(state->scissor, kept, sizeof(kept));
+}
+
+/*
  * Makes an attribute read the elements of a binding point, for
  * glVertexAttribBinding (OpenGL ES 3.1, desktop GL 4.3).  The caller has
  * checked the attribute and the vertex array.
@@ -743,7 +845,7 @@ gles_vertex_binding_stride(
 /*
  * Clears the buffers of the frame in the mask (inside the scissor box
  * when the scissor test is on): every colour attachment a draw buffer
- * writes, and the depth and stencil buffer.
+ * writes, and the depth and stencil buffer, each through its write mask.
  */
 GL_APICALL void GL_APIENTRY
 glClear(
@@ -753,15 +855,15 @@ glClear(
 	struct gles_state *state;
 	struct zegl_surface *surface;
 	struct gles_target target;
-	VkClearAttachment attachments[GLES_COLOR_ATTACHMENTS + 1U];
 	VkClearValue values[2];
-	VkClearRect rect;
+	VkClearValue given;
+	VkClearValue color;
 	const VkClearValue *clear;
-	uint32_t count;
-	uint32_t channels;
+	VkImageAspectFlags aspects;
 	unsigned index;
 	unsigned channel;
 	EGLint error;
+	int whole;
 	int status;
 
 	/* A context with its state, and a mask of the three buffers. */
@@ -792,23 +894,19 @@ glClear(
 		return;
 	}
 
-	/* The values. */
+	/* The values: the colour as it was given, and clamped to [0, 1] for the surface's own image and for integers. */
+	memset(&given, 0, sizeof(given));
+	memcpy(given.color.float32, context->gles.clear_color, 4U * sizeof(float));
 	memset(values, 0, sizeof(values));
-	memcpy(values[0].color.float32, context->gles.clear_color, 4U * sizeof(float));
+	values[0] = given;
+	draw_clear_clamp(&values[0]);
 	values[1].depthStencil.depth = state->clear_depth;
 	values[1].depthStencil.stencil = (uint32_t)state->clear_stencil & 0xffU;
 
-	/* A whole clear of the surface at the frame's start is the first pass's own. */
+	/* A clear of everything the surface keeps at the frame's start is the first pass's own. */
 	clear = NULL;
-	if (state->framebuffer == 0U &&
-	    state->default_draw_buffer == GL_BACK &&
-	    surface->passes == 0U &&
-	    !state->scissor_test &&
-	    !state->indexed_masked &&
-	    state->color_mask[0] &&
-	    state->color_mask[1] &&
-	    state->color_mask[2] &&
-	    state->color_mask[3])
+	whole = draw_clear_whole(state, surface, mask);
+	if (whole)
 		clear = values;
 
 	/* The target's pass, which a whole clear has just cleared. */
@@ -818,53 +916,29 @@ glClear(
 	if (clear != NULL)
 		return;
 
-	/* Each colour attachment a draw buffer writes (integers get the colour's values as integers). */
-	count = 0U;
-	memset(attachments, 0, sizeof(attachments));
+	/* Each colour attachment in the mask (integers get the colour's values as integers). */
 	for (index = 0U; (mask & GL_COLOR_BUFFER_BIT) != 0U && index < target.color_count; index++) {
-		if ((target.draw_mask & (1U << index)) == 0U)
-			continue;
-
-		/* Not an attachment whose draw buffer's colour mask writes no channel. */
-		channels = draw_channels(state, index);
-		if (channels == 0U)
-			continue;
-
-		/* The attachment and its value. */
-		attachments[count].aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-		attachments[count].colorAttachment = index;
-		attachments[count].clearValue = values[0];
+		color = given;
 		if ((target.integer_mask & (1U << index)) != 0U) {
 			for (channel = 0U; channel < 4U; channel++)
-				attachments[count].clearValue.color.int32[channel] = (int32_t)values[0].color.float32[channel];
+				color.color.int32[channel] = (int32_t)values[0].color.float32[channel];
 		}
 
-		/* Counted. */
-		count++;
+		/* Cleared through its draw buffer's colour mask. */
+		draw_clear_color(context, state, &target, index, &color);
 	}
 
-	/* The depth and stencil aspects in the mask, when the target has a depth buffer. */
-	if (target.depth_aspects != 0U && (mask & (GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT)) != 0U) {
-		if ((mask & GL_DEPTH_BUFFER_BIT) != 0U && state->depth_mask)
-			attachments[count].aspectMask |= target.depth_aspects & VK_IMAGE_ASPECT_DEPTH_BIT;
-		if ((mask & GL_STENCIL_BUFFER_BIT) != 0U)
-			attachments[count].aspectMask |= target.depth_aspects & VK_IMAGE_ASPECT_STENCIL_BIT;
-		attachments[count].clearValue = values[1];
-		if (attachments[count].aspectMask != 0U)
-			count++;
-	}
+	/* The depth and stencil aspects in the mask, through the depth and stencil masks. */
+	aspects = 0U;
+	if ((mask & GL_DEPTH_BUFFER_BIT) != 0U)
+		aspects |= VK_IMAGE_ASPECT_DEPTH_BIT;
 
-	/* Nothing in the mask the target has. */
-	if (count == 0U)
-		return;
+	/* The stencil's beside it. */
+	if ((mask & GL_STENCIL_BUFFER_BIT) != 0U)
+		aspects |= VK_IMAGE_ASPECT_STENCIL_BIT;
 
-	/* The clear over the scissor box or the whole target. */
-	memset(&rect, 0, sizeof(rect));
-	rect.rect = draw_scissor_rect(state, &target);
-	rect.layerCount = target.layers;
-	if (rect.rect.extent.width == 0U || rect.rect.extent.height == 0U)
-		return;
-	vkCmdClearAttachments(target.command, count, attachments, 1U, &rect);
+	/* Cleared through the masks. */
+	draw_clear_depth(context, state, &target, aspects, &values[1]);
 }
 
 /*
@@ -1007,8 +1081,10 @@ glReadPixels(
 	if (width == 0 || height == 0)
 		return;
 
-	/* The pixels, tightly packed. */
-	rows = malloc((size_t)width * (size_t)height * pixel);
+	/* The pixels, tightly packed, when a size_t holds their bytes. */
+	rows = NULL;
+	if ((size_t)width <= SIZE_MAX / pixel / (size_t)height)
+		rows = malloc((size_t)width * (size_t)height * pixel);
 	if (rows == NULL) {
 		gles_error(context, GL_OUT_OF_MEMORY);
 		return;
@@ -1774,6 +1850,7 @@ draw_program(
 	int shaded;
 	int counted;
 	int status;
+	GLenum refusal;
 
 	/* A context with its state, a linked program and a window surface. */
 	context = gles_context();
@@ -1902,22 +1979,40 @@ draw_program(
 	}
 
 	/* The vertices (and instances) each attribute reads. */
-	status = draw_vertices(state, largest + 1U, (uint32_t)instances, &layout, buffers, offsets);
-	if (status != 0) {
-		gles_report("the vertices", status);
-		gles_error(context, GL_OUT_OF_MEMORY);
+	refusal = draw_vertices(state, largest + 1U, (uint32_t)instances, &layout, buffers, offsets);
+	if (refusal != GL_NO_ERROR) {
+		/* Only a lack of memory is reported: a draw out of range is the application's, and would fill the log. */
+		if (refusal == GL_OUT_OF_MEMORY)
+			gles_report("the vertices", (int)refusal);
+		free(list);
+		gles_error(context, refusal);
 		return;
 	}
 
 	/* The buffer ranges the named uniform blocks read. */
 	status = gles_draw_blocks(context, state, blocks);
-	if (status != 0)
+	if (status != 0) {
+		free(list);
 		return;
+	}
+
+	/* The memory objects' images the program samples, taken before the pass. */
+	status = draw_acquire_textures(context, state);
+	if (status != 0) {
+		free(list);
+		return;
+	}
+
+	/* Textures changed since their images were written, copied before the pass is entered. */
+	if (state->updated != NULL)
+		gles_textures_update(state);
 
 	/* The frame, open and in the target's pass (the surface's or the framebuffer object's). */
 	status = gles_target_open(context, state, NULL, &target);
-	if (status != 0)
+	if (status != 0) {
+		free(list);
 		return;
+	}
 
 	/* The pipeline's state: a dual-source blend (desktop GL 3.3) writes one draw buffer at most. */
 	draw_raster(state, &target, topology, &raster);
@@ -1940,6 +2035,7 @@ draw_program(
 	/* The pipeline for the state, and the descriptors. */
 	pipeline = draw_pipeline(state, &target, &raster, &layout);
 	if (pipeline == VK_NULL_HANDLE) {
+		free(list);
 		gles_error(context, GL_OUT_OF_MEMORY);
 		return;
 	}
@@ -1976,6 +2072,7 @@ draw_program(
 	/* The descriptors. */
 	set = gles_draw_descriptors(state, &target, blocks, capture_buffer, NULL, NULL, &dynamic_offset);
 	if (set == VK_NULL_HANDLE) {
+		free(list);
 		gles_report("the descriptors", -1);
 		gles_error(context, GL_OUT_OF_MEMORY);
 		return;
@@ -2100,8 +2197,16 @@ draw_indices(
 	/* Where they are: an offset into the element buffer, or a pointer. */
 	bytes = indices;
 	if (state->element_buffer != NULL) {
+		/* One the application has mapped is not drawn from. */
+		if (state->element_buffer->map_active) {
+			gles_error(context, GL_INVALID_OPERATION);
+			return -1;
+		}
+
+		/* The indices lie inside the buffer; the room left is taken away, so that no sum can wrap. */
 		offset = (size_t)(uintptr_t)indices;
-		if (offset + (size_t)count * size > state->element_buffer->size) {
+		if (offset > state->element_buffer->size ||
+		    (uint64_t)count * size > (uint64_t)(state->element_buffer->size - offset)) {
 			gles_error(context, GL_INVALID_OPERATION);
 			return -1;
 		}
@@ -2147,6 +2252,13 @@ draw_indices(
 		/* The largest. */
 		if (read[index] > *largest)
 			*largest = read[index];
+	}
+
+	/* An index of every bit names a vertex past what 32 bits count (restarts, left out above, name none). */
+	if (*largest == UINT32_MAX) {
+		free(read);
+		gles_error(context, GL_INVALID_OPERATION);
+		return -1;
 	}
 
 	/* Succeeded: the indices. */
@@ -2431,9 +2543,12 @@ draw_topology(
  * reads them, and describes the layout: a buffer object's device copy as
  * it is, client arrays copied into the stream, unfetchable formats and
  * divisors above 1 spread into the stream element by element, and a
- * disabled array's current value as one vertex with stride 0.
+ * disabled array's current value as one vertex with stride 0.  Returns
+ * GL_NO_ERROR, or the error the draw records: GL_INVALID_OPERATION for a
+ * buffer that is mapped or too short and for an array with no source,
+ * GL_OUT_OF_MEMORY.
  */
-static int
+static GLenum
 draw_vertices(
 	struct gles_state *state,
 	uint32_t vertices,
@@ -2449,8 +2564,10 @@ draw_vertices(
 	VkFormat format;
 	size_t bytes;
 	size_t stride;
-	size_t needed;
+	size_t start;
+	uint64_t needed;
 	uint32_t elements;
+	uint32_t spread;
 	uint32_t repeat;
 	uint32_t element_size;
 	uint32_t index;
@@ -2480,7 +2597,7 @@ draw_vertices(
 
 			/* The link keeps every location inside the generic attributes; anything else is not drawn. */
 			if (location >= GLES_ATTRIBS || count >= GLES_ATTRIBS)
-				return -1;
+				return GL_INVALID_OPERATION;
 
 			/* The location, and the attribute's type (a matrix's column reads floats, as the matrix does). */
 			layout->locations[count] = location;
@@ -2498,7 +2615,7 @@ draw_vertices(
 		if (!attrib->enabled) {
 			status = draw_current(state, attrib, types[index], &buffers[index], &offsets[index], &layout->formats[index]);
 			if (status != 0)
-				return -1;
+				return GL_OUT_OF_MEMORY;
 			layout->strides[index] = 0U;
 			continue;
 		}
@@ -2537,22 +2654,28 @@ draw_vertices(
 		repeat = 1U;
 		if (attrib->divisor != 0U) {
 			layout->rates[index] = VK_VERTEX_INPUT_RATE_INSTANCE;
-			elements = (instances + attrib->divisor - 1U) / attrib->divisor;
+			elements = (instances - 1U) / attrib->divisor + 1U;
 			if (attrib->divisor > 1U)
 				repeat = attrib->divisor;
 		}
 
-		/* The bytes those elements span. */
-		needed = (size_t)(elements - 1U) * stride + bytes;
+		/* The bytes those elements span, in 64 bits so that no product wraps. */
+		needed = (uint64_t)(elements - 1U) * (uint64_t)stride + (uint64_t)bytes;
 
 		/* A buffer object the device can fetch from as it is. */
 		if (attrib->buffer != NULL) {
-			if ((size_t)(uintptr_t)attrib->pointer + needed > attrib->buffer->size)
-				return -1;
+			/* One the application has mapped is not drawn from. */
+			if (attrib->buffer->map_active)
+				return GL_INVALID_OPERATION;
+
+			/* The elements lie inside the buffer; the room left is taken away, so that no sum can wrap. */
+			start = (size_t)(uintptr_t)attrib->pointer;
+			if (start > attrib->buffer->size || needed > (uint64_t)(attrib->buffer->size - start))
+				return GL_INVALID_OPERATION;
 			if (fetchable && repeat == 1U) {
 				status = gles_buffer_sync(state, attrib->buffer);
 				if (status != 0)
-					return -1;
+					return GL_OUT_OF_MEMORY;
 				attrib->buffer->used = state->frame;
 				buffers[index] = attrib->buffer->buffer;
 				offsets[index] = (VkDeviceSize)(uintptr_t)attrib->pointer;
@@ -2562,35 +2685,46 @@ draw_vertices(
 			}
 		}
 
+		/* The application's memory holds no more than a size_t counts. */
+		if (needed > (uint64_t)SIZE_MAX)
+			return GL_OUT_OF_MEMORY;
+
 		/* The bytes: in the buffer object, or the application's memory. */
 		source = attrib->pointer;
 		if (attrib->buffer != NULL)
 			source = attrib->buffer->data + (size_t)(uintptr_t)attrib->pointer;
 		if (source == NULL)
-			return -1;
+			return GL_INVALID_OPERATION;
 
 		/* Fetchable and one element per vertex or instance: copied as they are. */
 		if (fetchable && repeat == 1U) {
-			target = gles_stream(state, needed, 16U, &buffers[index], &offsets[index]);
+			target = gles_stream(state, (size_t)needed, 16U, &buffers[index], &offsets[index]);
 			if (target == NULL)
-				return -1;
-			memcpy(target, source, needed);
+				return GL_OUT_OF_MEMORY;
+			memcpy(target, source, (size_t)needed);
 			layout->formats[index] = (uint32_t)format;
 			layout->strides[index] = (uint32_t)stride;
 			continue;
 		}
 
+		/* With a divisor one element an instance is spread, whatever the divisor; a size_t holds their bytes. */
+		spread = elements;
+		if (attrib->divisor != 0U)
+			spread = instances;
+		if ((uint64_t)spread * 16U > (uint64_t)SIZE_MAX)
+			return GL_OUT_OF_MEMORY;
+
 		/* Otherwise spread into the stream element by element (converted when the device cannot fetch them). */
-		status = draw_spread(state, attrib, base, source, stride, elements * repeat, repeat, fetchable, &buffers[index],
+		status = draw_spread(state, attrib, base, source, stride, spread, repeat, fetchable, &buffers[index],
 				     &offsets[index], &layout->formats[index], &element_size);
 		if (status != 0)
-			return -1;
+			return GL_OUT_OF_MEMORY;
 		layout->strides[index] = element_size;
 	}
 
 	/* Succeeded: every attribute has its vertices. */
 	layout->count = count;
-	return 0;
+	return GL_NO_ERROR;
 }
 
 /*
@@ -3176,6 +3310,70 @@ draw_texture_matches(
 	return 1;
 }
 
+/*
+ * Takes the memory objects' images the current program samples (2D
+ * textures, the only kind they have), before the draw's pass is entered;
+ * one that reads as black is not sampled, and is left.  Returns 0, or -1
+ * with the error recorded.
+ */
+static int
+draw_acquire_textures(
+	struct zegl_context *context,
+	struct gles_state *state)
+{
+	const struct gles_program *program;
+	const struct gles_uniform *uniform;
+	const struct gles_sampling *sampling;
+	struct gles_texture *texture;
+	unsigned index;
+	unsigned shape;
+	unsigned kind;
+	uint32_t element;
+	int unit;
+	int sampled;
+	int status;
+
+	/* Each sampler of 2D textures, and each element of an array of them. */
+	program = state->program;
+	for (index = 0U; index < program->uniform_count; index++) {
+		uniform = &program->uniforms[index];
+		if (!uniform->sampler)
+			continue;
+		shape = draw_sampler_shape(uniform->type);
+		if (shape != GLES_SHAPE_2D)
+			continue;
+		kind = draw_sampler_kind(uniform->type);
+		for (element = 0U; element < (uint32_t)uniform->size && element < GLES_UNITS; element++) {
+			unit = uniform->units[element];
+			if (unit < 0 || (unsigned)unit >= GLES_UNITS)
+				continue;
+
+			/* A memory object's texture on its unit. */
+			texture = state->units[unit];
+			if (texture == NULL || texture->imported == NULL)
+				continue;
+			sampling = NULL;
+			if (state->unit_samplers[unit] != NULL)
+				sampling = &state->unit_samplers[unit]->sampling;
+
+			/* One the draw samples (not one it reads as black). */
+			sampled = gles_texture_complete(texture, sampling);
+			if (sampled)
+				sampled = draw_texture_matches(texture, kind);
+			if (!sampled)
+				continue;
+
+			/* Taken. */
+			status = gles_memory_acquire(context, texture);
+			if (status != 0)
+				return -1;
+		}
+	}
+
+	/* Succeeded: the pass can sample them. */
+	return 0;
+}
+
 /* Fills the fixed-function part of a pipeline's key from the state. */
 static void
 draw_raster(
@@ -3189,6 +3387,9 @@ draw_raster(
 	unsigned index;
 	uint32_t channels;
 	uint32_t buffers;
+	uint32_t covered;
+	uint32_t coverage;
+	int apart;
 
 	/* Everything not set is 0, so equal states compare equal. */
 	memset(raster, 0, sizeof(*raster));
@@ -3208,6 +3409,11 @@ draw_raster(
 	if (buffers != 0U)
 		raster->blend = buffers & ((1U << target->color_count) - 1U) & ~(target->integer_mask | target->opaque_mask);
 
+	/* Whether the attachments' factors may differ from each other (draw_blend_alike). */
+	apart = 0;
+	if (target->color_count == 1U || state->display->features.independentBlend)
+		apart = 1;
+
 	/* Each blending attachment's factors and equations: its draw buffer's (desktop GL 4.0's glBlendFunci), or the shared ones. */
 	for (index = 0U; index < target->color_count; index++) {
 		if ((raster->blend & (1U << index)) == 0U)
@@ -3219,6 +3425,17 @@ draw_raster(
 		raster->blend_dst_alpha[index] = function.dst_alpha;
 		raster->blend_equation_rgb[index] = function.equation_rgb;
 		raster->blend_equation_alpha[index] = function.equation_alpha;
+
+		/*
+		 * An attachment without alpha has a destination alpha of 1,
+		 * whatever draws and uploads left in the fourth channel of the
+		 * image that keeps it.
+		 */
+		channels = draw_channels_kept(target, index);
+		if ((channels & 8U) == 0U && apart) {
+			raster->blend_src_rgb[index] = draw_blend_opaque(function.src_rgb);
+			raster->blend_dst_rgb[index] = draw_blend_opaque(function.dst_rgb);
+		}
 	}
 
 	/* The colour mask as four bits on each attachment a draw buffer writes (its own mask once one was set). */
@@ -3264,10 +3481,23 @@ draw_raster(
 	if (state->depth_clamp && state->display->features.depthClamp)
 		raster->depth_clamp = 1U;
 
-	/* Every sample, or those the sample mask keeps. */
+	/* Whether the fragment's alpha thins its samples, of a multisampled target's alone. */
+	if (target->samples > 1U)
+		raster->alpha_to_coverage = (uint32_t)state->sample_alpha_to_coverage;
+
+	/* Every sample, or of a multisampled target's those the sample mask keeps. */
 	raster->sample_mask = 0xffffffffU;
-	if (state->sample_mask)
+	if (state->sample_mask && target->samples > 1U)
 		raster->sample_mask = (uint32_t)state->sample_mask_value;
+
+	/* Of a multisampled target's (at most 8), the share the sample coverage keeps: the first ones, or inverted the others. */
+	if (state->sample_coverage && target->samples > 1U) {
+		covered = (uint32_t)(state->sample_coverage_value * (float)target->samples + 0.5f);
+		coverage = (1U << covered) - 1U;
+		if (state->sample_coverage_invert)
+			coverage = ~coverage;
+		raster->sample_mask &= coverage;
+	}
 
 	/* Per-sample shading, of a multisample target (a fraction of 0 shades as without it). */
 	if (state->sample_shading && target->samples > 1U && state->min_sample_shading > 0.0f)
@@ -3427,6 +3657,13 @@ draw_pipeline(
 		stages[last_stage].module = zero_module;
 	}
 
+	/* Nothing rasterized runs no fragment shader (Vulkan takes none in such a pipeline). */
+	if (raster->discard) {
+		stage_count--;
+		for (index = 1U; index < stage_count; index++)
+			stages[index] = stages[index + 1U];
+	}
+
 	/* One binding per attribute at its rate (per vertex or per instance), the attribute at offset 0 of it. */
 	memset(bindings, 0, sizeof(bindings));
 	memset(attributes, 0, sizeof(attributes));
@@ -3496,7 +3733,7 @@ draw_pipeline(
 	multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
 	if (target->samples > 1U)
 		multisample.rasterizationSamples = (VkSampleCountFlagBits)target->samples;
-	multisample.alphaToCoverageEnable = (VkBool32)state->sample_alpha_to_coverage;
+	multisample.alphaToCoverageEnable = (VkBool32)raster->alpha_to_coverage;
 	multisample.pSampleMask = &raster->sample_mask;
 	if (raster->min_sample_shading != 0U) {
 		multisample.sampleShadingEnable = VK_TRUE;
@@ -3547,6 +3784,8 @@ draw_pipeline(
 	memset(&dynamic, 0, sizeof(dynamic));
 	dynamic.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
 	dynamic.dynamicStateCount = sizeof(dynamic_states) / sizeof(dynamic_states[0]);
+	if (raster->discard)
+		dynamic.dynamicStateCount = DRAW_STATES_BEFORE_FRAGMENTS;
 	dynamic.pDynamicStates = dynamic_states;
 
 	/* The pipeline. */
@@ -3617,6 +3856,12 @@ gles_draw_blocks(
 		range = &state->uniform_ranges[block->buffer_binding];
 		buffer = range->buffer;
 		if (buffer == NULL) {
+			gles_error(context, GL_INVALID_OPERATION);
+			return -1;
+		}
+
+		/* One the application has mapped is not read. */
+		if (buffer->map_active) {
 			gles_error(context, GL_INVALID_OPERATION);
 			return -1;
 		}
@@ -3968,7 +4213,12 @@ gles_draw_descriptors(
 				if (status != 0)
 					return VK_NULL_HANDLE;
 			}
-			texture->used = state->frame;
+			gles_texture_used(state, texture);
+
+			/* A memory object's image is taken before it is sampled (a draw took it before its pass). */
+			status = gles_memory_acquire(state->context, texture);
+			if (status != 0)
+				return VK_NULL_HANDLE;
 
 			/* A stencil index is read through the stencil aspect's view, never compared (OpenGL ES 3.1 section 8.19.1). */
 			view = texture->view;
@@ -4210,8 +4460,14 @@ draw_dynamic(
 	/* Lines are one pixel wide (the device is made without wide lines). */
 	vkCmdSetLineWidth(target->command, 1.0f);
 
-	/* The polygon offset, the blend colour, and the stencil values of both faces. */
+	/* The polygon offset. */
 	vkCmdSetDepthBias(target->command, state->polygon_units, 0.0f, state->polygon_factor);
+
+	/* A discarding pipeline has no fragment state, so none of it is set (the next draw that rasterizes sets it). */
+	if (state->rasterizer_discard)
+		return;
+
+	/* The blend colour, and the stencil values of both faces. */
 	vkCmdSetBlendConstants(target->command, state->blend_color);
 	vkCmdSetStencilCompareMask(target->command, VK_STENCIL_FACE_FRONT_BIT, state->stencil_value_mask[0]);
 	vkCmdSetStencilCompareMask(target->command, VK_STENCIL_FACE_BACK_BIT, state->stencil_value_mask[1]);
@@ -4224,9 +4480,9 @@ draw_dynamic(
 /*
  * Clears one buffer of the draw framebuffer to a value (glClearBuffer*):
  * the colour attachment draw buffer drawbuffer writes (GL_COLOR), or the
- * aspects of the depth and stencil buffer (drawbuffer 0), inside the
- * scissor box when the test is on; a buffer of GL_INVALID_ENUM is an
- * error of that name.
+ * aspects of the depth and stencil buffer (drawbuffer 0), through its
+ * write mask and inside the scissor box when the test is on; a buffer of
+ * GL_INVALID_ENUM is an error of that name.
  */
 static void
 draw_clear_buffer(
@@ -4238,9 +4494,6 @@ draw_clear_buffer(
 	struct zegl_context *context;
 	struct gles_state *state;
 	struct gles_target target;
-	VkClearAttachment attachment;
-	VkClearRect rect;
-	uint32_t channels;
 	int status;
 
 	/* A context with its state, and a buffer of the call's kind. */
@@ -4261,8 +4514,8 @@ draw_clear_buffer(
 		return;
 	}
 
-	/* A conditional rendering whose query saw nothing clears nothing. */
-	if (state->conditional_skip)
+	/* Discarded rasterization clears nothing, nor does a conditional rendering whose query saw nothing. */
+	if (state->rasterizer_discard || state->conditional_skip)
 		return;
 
 	/* The target's pass. */
@@ -4270,32 +4523,433 @@ draw_clear_buffer(
 	if (status != 0)
 		return;
 
-	/* The colour attachment the draw buffer writes (none: nothing), or the depth and stencil aspects the target has and writes. */
-	memset(&attachment, 0, sizeof(attachment));
-	attachment.clearValue = *value;
+	/* The colour attachment the draw buffer writes, or the depth and stencil aspects. */
 	if (buffer == GL_COLOR) {
-		if ((target.draw_mask & (1U << (unsigned)drawbuffer)) == 0U)
-			return;
-		channels = draw_channels(state, (unsigned)drawbuffer);
-		if (channels == 0U)
-			return;
-		attachment.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-		attachment.colorAttachment = (uint32_t)drawbuffer;
+		draw_clear_color(context, state, &target, (unsigned)drawbuffer, value);
 	} else {
-		attachment.aspectMask = aspects & target.depth_aspects;
-		if (!state->depth_mask)
-			attachment.aspectMask &= ~(VkImageAspectFlags)VK_IMAGE_ASPECT_DEPTH_BIT;
-		if (attachment.aspectMask == 0U)
+		draw_clear_depth(context, state, &target, aspects, value);
+	}
+}
+
+/* Returns the channels a colour attachment's format has, as four bits (red first); for the surface's own, those of its config. */
+static uint32_t
+draw_channels_kept(
+	const struct gles_target *target,
+	unsigned index)
+{
+	const struct gles_format *format;
+
+	/* The surface's image, which keeps four channels for a config without alpha too. */
+	if (target->fbo == NULL && target->surface->config->alpha == 0)
+		return 7U;
+	if (target->fbo == NULL)
+		return 15U;
+
+	/* An attachment the object does not have. */
+	format = target->fbo->color_formats[index];
+	if (format == NULL)
+		return 15U;
+
+	/* The base format names the channels; the others are only there in the image that keeps it. */
+	switch (format->base) {
+	case GL_RED:
+	case GL_RED_INTEGER:
+		return 1U;
+	case GL_RG:
+	case GL_RG_INTEGER:
+		return 3U;
+	case GL_RGB:
+	case GL_RGB_INTEGER:
+		return 7U;
+	default:
+		break;
+	}
+
+	/* RGBA and the others. */
+	return 15U;
+}
+
+/*
+ * Reports whether a glClear at a surface's frame start may be the first
+ * pass's own load operation, which clears the whole colour, depth and
+ * stencil images: nothing the surface keeps may be left alone by the
+ * mask, the masks or the scissor box.
+ */
+static int
+draw_clear_whole(
+	const struct gles_state *state,
+	const struct zegl_surface *surface,
+	GLbitfield mask)
+{
+	uint32_t channels;
+
+	/* A framebuffer object's pass has no clear of its own. */
+	if (state->framebuffer != 0U)
+		return 0;
+
+	/* Nor is the colour cleared without a back buffer to draw into. */
+	if (state->default_draw_buffer != GL_BACK)
+		return 0;
+
+	/* A frame that has had a pass keeps what it drew. */
+	if (surface->passes != 0U)
+		return 0;
+
+	/* A scissor box keeps what is outside it. */
+	if (state->scissor_test)
+		return 0;
+
+	/* A call without the colour keeps the colour. */
+	if ((mask & GL_COLOR_BUFFER_BIT) == 0U)
+		return 0;
+
+	/* So does a colour mask with a channel off. */
+	channels = draw_channels(state, 0U);
+	if (channels != 15U)
+		return 0;
+
+	/* A window's depth and stencil are undefined at a frame's start; a pbuffer keeps them. */
+	if (surface->kind != EGL_PBUFFER_BIT)
+		return 1;
+
+	/* A pbuffer without a depth buffer keeps only its colour. */
+	if (surface->depth_format == VK_FORMAT_UNDEFINED)
+		return 1;
+
+	/* The pbuffer's depth must be in the call. */
+	if ((mask & GL_DEPTH_BUFFER_BIT) == 0U)
+		return 0;
+
+	/* And written. */
+	if (!state->depth_mask)
+		return 0;
+
+	/* A depth buffer without stencil has nothing more to keep. */
+	if ((surface->depth_aspects & VK_IMAGE_ASPECT_STENCIL_BIT) == 0U)
+		return 1;
+
+	/* The stencil must be in the call. */
+	if ((mask & GL_STENCIL_BUFFER_BIT) == 0U)
+		return 0;
+
+	/* And every bit of it written. */
+	if ((state->stencil_write_mask[0] & 0xffU) != 0xffU)
+		return 0;
+
+	/* Succeeded: the load operation clears no more than the call does. */
+	return 1;
+}
+
+/* Returns the program a masked clear of a kind (GLES_CLEAR_*) and colour attachment draws with, making it the first time; NULL when it cannot be made. */
+static struct gles_program *
+draw_clear_program(
+	struct gles_state *state,
+	unsigned kind,
+	unsigned index)
+{
+	static const char *const types[] = { "vec4", "ivec4", "uvec4" };
+	char source[192];
+	const char *fragment_source;
+
+	/* One made before. */
+	if (state->clear_programs[kind][index] != NULL)
+		return state->clear_programs[kind][index];
+
+	/* The colour's fragment shader writes the value's type at the attachment's location; the stencil's writes nothing. */
+	fragment_source = draw_clear_stencil_source;
+	if (kind != GLES_CLEAR_STENCIL) {
+		(void)snprintf(source, sizeof(source), draw_clear_color_format, types[kind], index, types[kind]);
+		fragment_source = source;
+	}
+
+	/* Linked and kept until the context goes. */
+	state->clear_programs[kind][index] = gles_program_internal(state, draw_clear_vertex_source, fragment_source);
+
+	/* Succeeded: the program, or NULL. */
+	return state->clear_programs[kind][index];
+}
+
+/*
+ * Clears what a write mask lets through by drawing one triangle over the
+ * target (inside the scissor box) with the library's own program: the
+ * channels of colour attachment index, or with GLES_CLEAR_STENCIL the
+ * front stencil mask's bits.  A clear is no draw: no test but the
+ * scissor's touches it and no query counts it, and the draw after it has
+ * the state it had.  Returns 0 when it is done (or an error recorded), or
+ * -1 when the target cannot be drawn so and the caller clears it whole.
+ */
+static int
+draw_clear_masked(
+	struct zegl_context *context,
+	struct gles_state *state,
+	const struct gles_target *target,
+	unsigned kind,
+	unsigned index,
+	uint32_t channels,
+	const VkClearValue *value)
+{
+	struct gles_program *program;
+	struct gles_program *kept;
+	struct gles_raster raster;
+	struct gles_vertex_layout layout;
+	VkDescriptorBufferInfo blocks[GLES_NAMED_BLOCKS];
+	VkPipeline pipeline;
+	VkDescriptorSet set;
+	VkViewport viewport;
+	VkRect2D scissor;
+	uint32_t dynamic_offset;
+	uint32_t dynamic_count;
+	unsigned face;
+
+	/* One triangle reaches only a layered framebuffer object's first layer. */
+	if (target->layers > 1U) {
+		gles_report("a masked clear of a layered framebuffer (every channel and bit is cleared)", -1);
+		return -1;
+	}
+
+	/* Without independentBlend every attachment has the same mask, so one cannot be written alone. */
+	if (kind != GLES_CLEAR_STENCIL && target->color_count > 1U && !state->display->features.independentBlend) {
+		gles_report("a masked clear of one of several colour attachments on a device without independentBlend (every channel is cleared)", -1);
+		return -1;
+	}
+
+	/* Nothing inside the scissor box. */
+	scissor = draw_scissor_rect(state, target);
+	if (scissor.extent.width == 0U || scissor.extent.height == 0U)
+		return 0;
+
+	/* The program. */
+	program = draw_clear_program(state, kind, index);
+	if (program == NULL) {
+		gles_error(context, GL_OUT_OF_MEMORY);
+		return 0;
+	}
+
+	/* A colour's value, its bits as they are (integers too), in the program's one uniform. */
+	if (kind != GLES_CLEAR_STENCIL)
+		memcpy(program->uniform_data + program->uniforms[0].offset, &value->color, 16U);
+
+	/* The fixed-function state: only the write masks, none of the application's tests, culling or blending. */
+	memset(&raster, 0, sizeof(raster));
+	raster.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+	raster.color_count = target->color_count;
+	raster.color_mask = channels << (index * 4U);
+	raster.front_face = GL_CCW;
+	raster.sample_mask = 0xffffffffU;
+
+	/* A stencil clear replaces what is there, on both faces, with the reference. */
+	if (kind == GLES_CLEAR_STENCIL) {
+		raster.stencil_test = 1U;
+		for (face = 0U; face < 2U; face++) {
+			raster.stencil_func[face] = GL_ALWAYS;
+			raster.stencil_fail[face] = GL_REPLACE;
+			raster.stencil_zfail[face] = GL_REPLACE;
+			raster.stencil_zpass[face] = GL_REPLACE;
+		}
+	}
+
+	/* No vertex data and no named block. */
+	memset(&layout, 0, sizeof(layout));
+	memset(blocks, 0, sizeof(blocks));
+
+	/* The pipeline and the descriptors of the program, in its place only meanwhile. */
+	kept = state->program;
+	state->program = program;
+	set = VK_NULL_HANDLE;
+	pipeline = draw_pipeline(state, target, &raster, &layout);
+	if (pipeline != VK_NULL_HANDLE)
+		set = gles_draw_descriptors(state, target, blocks, NULL, NULL, NULL, &dynamic_offset);
+	state->program = kept;
+	if (set == VK_NULL_HANDLE) {
+		gles_error(context, GL_OUT_OF_MEMORY);
+		return 0;
+	}
+
+	/* An occlusion query does not count a clear (the next draw opens its next segment). */
+	gles_queries_suspend(state);
+
+	/* The pipeline with the usual dynamic state, but the viewport over the whole target. */
+	vkCmdBindPipeline(target->command, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+	draw_dynamic(state, context, target);
+	memset(&viewport, 0, sizeof(viewport));
+	viewport.width = (float)target->extent.width;
+	viewport.height = (float)target->extent.height;
+	viewport.maxDepth = 1.0f;
+	vkCmdSetViewport(target->command, 0U, 1U, &viewport);
+
+	/* The stencil value written through the front mask (the back one does not mask a clear). */
+	if (kind == GLES_CLEAR_STENCIL) {
+		vkCmdSetStencilCompareMask(target->command, VK_STENCIL_FACE_FRONT_AND_BACK, 0xffU);
+		vkCmdSetStencilWriteMask(target->command, VK_STENCIL_FACE_FRONT_AND_BACK, state->stencil_write_mask[0] & 0xffU);
+		vkCmdSetStencilReference(target->command, VK_STENCIL_FACE_FRONT_AND_BACK, value->depthStencil.stencil);
+	}
+
+	/* The triangle. */
+	dynamic_count = 0U;
+	if (program->uniform_data != NULL)
+		dynamic_count = 1U;
+	vkCmdBindDescriptorSets(target->command, VK_PIPELINE_BIND_POINT_GRAPHICS, program->layout, 0U, 1U, &set, dynamic_count,
+				&dynamic_offset);
+	vkCmdDraw(target->command, 3U, 1U, 0U, 0U);
+
+	/* Succeeded: what the mask lets through is cleared. */
+	return 0;
+}
+
+/* Clamps each channel of a clear colour to [0, 1], as a normalized buffer takes it (0 for a channel that is not a number). */
+static void
+draw_clear_clamp(
+	VkClearValue *value)
+{
+	float *channels;
+	unsigned index;
+
+	/* Each channel. */
+	channels = value->color.float32;
+	for (index = 0U; index < 4U; index++) {
+		if (!(channels[index] > 0.0f))
+			channels[index] = 0.0f;
+		if (channels[index] > 1.0f)
+			channels[index] = 1.0f;
+	}
+}
+
+/* Clears an attachment over the scissor box or the whole target, every channel and bit of it. */
+static void
+draw_clear_attachment(
+	struct gles_state *state,
+	const struct gles_target *target,
+	const VkClearAttachment *attachment)
+{
+	VkClearRect rect;
+
+	/* The box. */
+	memset(&rect, 0, sizeof(rect));
+	rect.rect = draw_scissor_rect(state, target);
+	rect.layerCount = target->layers;
+	if (rect.rect.extent.width == 0U || rect.rect.extent.height == 0U)
+		return;
+
+	/* The command, which no write mask touches. */
+	vkCmdClearAttachments(target->command, 1U, attachment, 1U, &rect);
+}
+
+/*
+ * Clears colour attachment index to a value (of the attachment's type)
+ * through its draw buffer's colour mask, when a draw buffer writes it.
+ */
+static void
+draw_clear_color(
+	struct zegl_context *context,
+	struct gles_state *state,
+	const struct gles_target *target,
+	unsigned index,
+	const VkClearValue *value)
+{
+	VkClearAttachment attachment;
+	VkClearValue color;
+	uint32_t channels;
+	uint32_t kept;
+	uint32_t written;
+	unsigned kind;
+	unsigned program_kind;
+	int status;
+
+	/* Not an attachment no draw buffer writes, or one whose colour mask writes none of its channels. */
+	if ((target->draw_mask & (1U << index)) == 0U)
+		return;
+	kept = draw_channels_kept(target, index);
+	channels = draw_channels(state, index);
+	written = channels & kept;
+	if (written == 0U)
+		return;
+
+	/* The value: a normalized format takes it clamped, a float or integer one as it is. */
+	color = *value;
+	kind = GLES_TEXEL_NORM;
+	if (target->fbo != NULL)
+		kind = target->fbo->color_formats[index]->kind;
+	if (kind == GLES_TEXEL_NORM)
+		draw_clear_clamp(&color);
+
+	/* A format without alpha is kept with an alpha that stays 1. */
+	if ((kept & 8U) == 0U) {
+		if ((target->integer_mask & (1U << index)) != 0U) {
+			color.color.int32[3] = 1;
+		} else {
+			color.color.float32[3] = 1.0f;
+		}
+	}
+
+	/* The mask keeps a channel of the format: drawn, with a fragment shader of the attachment's type. */
+	if (written != kept) {
+		program_kind = GLES_CLEAR_FLOAT;
+		if (kind == GLES_TEXEL_INT) {
+			program_kind = GLES_CLEAR_INT;
+		} else if (kind == GLES_TEXEL_UINT) {
+			program_kind = GLES_CLEAR_UINT;
+		}
+
+		/* Done, unless the target cannot be drawn so. */
+		status = draw_clear_masked(context, state, target, program_kind, index, channels, &color);
+		if (status == 0)
 			return;
 	}
 
-	/* The clear over the scissor box or the whole target. */
-	memset(&rect, 0, sizeof(rect));
-	rect.rect = draw_scissor_rect(state, &target);
-	rect.layerCount = target.layers;
-	if (rect.rect.extent.width == 0U || rect.rect.extent.height == 0U)
+	/* Every channel the format has. */
+	memset(&attachment, 0, sizeof(attachment));
+	attachment.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	attachment.colorAttachment = index;
+	attachment.clearValue = color;
+	draw_clear_attachment(state, target, &attachment);
+}
+
+/*
+ * Clears the depth and stencil aspects asked for that the target has,
+ * through the depth mask and the front stencil mask.
+ */
+static void
+draw_clear_depth(
+	struct zegl_context *context,
+	struct gles_state *state,
+	const struct gles_target *target,
+	VkImageAspectFlags aspects,
+	const VkClearValue *value)
+{
+	VkClearAttachment attachment;
+	uint32_t bits;
+	int status;
+
+	/* The aspects the target has and the depth mask writes. */
+	aspects &= target->depth_aspects;
+	if (!state->depth_mask)
+		aspects &= ~(VkImageAspectFlags)VK_IMAGE_ASPECT_DEPTH_BIT;
+
+	/* A stencil mask that keeps every bit leaves the stencil alone; one that keeps some is drawn. */
+	if ((aspects & VK_IMAGE_ASPECT_STENCIL_BIT) != 0U) {
+		bits = state->stencil_write_mask[0] & 0xffU;
+		if (bits == 0U) {
+			aspects &= ~(VkImageAspectFlags)VK_IMAGE_ASPECT_STENCIL_BIT;
+		} else if (bits != 0xffU) {
+			status = draw_clear_masked(context, state, target, GLES_CLEAR_STENCIL, 0U, 0U, value);
+			if (status == 0)
+				aspects &= ~(VkImageAspectFlags)VK_IMAGE_ASPECT_STENCIL_BIT;
+		}
+	}
+
+	/* Nothing left to clear whole. */
+	if (aspects == 0U)
 		return;
-	vkCmdClearAttachments(target.command, 1U, &attachment, 1U, &rect);
+
+	/* The rest whole, the depth clamped to [0, 1], outside which Vulkan takes none (0 for one that is not a number). */
+	memset(&attachment, 0, sizeof(attachment));
+	attachment.aspectMask = aspects;
+	attachment.clearValue = *value;
+	if (!(value->depthStencil.depth > 0.0f))
+		attachment.clearValue.depthStencil.depth = 0.0f;
+	if (value->depthStencil.depth > 1.0f)
+		attachment.clearValue.depthStencil.depth = 1.0f;
+	draw_clear_attachment(state, target, &attachment);
 }
 
 /* Returns the scissor box in Vulkan's coordinates inside the target, or the whole target when the test is off. */
@@ -4305,10 +4959,12 @@ draw_scissor_rect(
 	const struct gles_target *target)
 {
 	VkRect2D rect;
-	int32_t left;
-	int32_t right;
-	int32_t top;
-	int32_t bottom;
+	int64_t width;
+	int64_t height;
+	int64_t left;
+	int64_t right;
+	int64_t top;
+	int64_t bottom;
 
 	/* The whole target. */
 	rect.offset.x = 0;
@@ -4317,36 +4973,66 @@ draw_scissor_rect(
 	if (!state->scissor_test)
 		return rect;
 
-	/* The box, from GL's bottom-left origin to a window's top-left one (a framebuffer object keeps GL's rows). */
+	/*
+	 * The box, from GL's bottom-left origin to a window's top-left one (a
+	 * framebuffer object keeps GL's rows), in 64 bits: its far corner may
+	 * be past the largest int.
+	 */
+	width = (int64_t)target->extent.width;
+	height = (int64_t)target->extent.height;
 	left = state->scissor[0];
-	right = state->scissor[0] + state->scissor[2];
+	right = left + state->scissor[2];
 	top = state->scissor[1];
-	bottom = state->scissor[1] + state->scissor[3];
+	bottom = top + state->scissor[3];
 	if (target->flip) {
-		top = (int32_t)target->extent.height - (state->scissor[1] + state->scissor[3]);
-		bottom = (int32_t)target->extent.height - state->scissor[1];
+		bottom = height - state->scissor[1];
+		top = bottom - state->scissor[3];
 	}
 
 	/* Clipped to the target. */
 	if (left < 0)
 		left = 0;
+	if (left > width)
+		left = width;
 	if (top < 0)
 		top = 0;
-	if (right > (int32_t)target->extent.width)
-		right = (int32_t)target->extent.width;
-	if (bottom > (int32_t)target->extent.height)
-		bottom = (int32_t)target->extent.height;
+	if (top > height)
+		top = height;
+	if (right > width)
+		right = width;
+	if (bottom > height)
+		bottom = height;
 	if (right < left)
 		right = left;
 	if (bottom < top)
 		bottom = top;
 
 	/* The clipped box. */
-	rect.offset.x = left;
-	rect.offset.y = top;
+	rect.offset.x = (int32_t)left;
+	rect.offset.y = (int32_t)top;
 	rect.extent.width = (uint32_t)(right - left);
 	rect.extent.height = (uint32_t)(bottom - top);
 	return rect;
+}
+
+/* Returns the GL blend factor of the colours that is the same as a given one where the destination's alpha is 1. */
+static uint32_t
+draw_blend_opaque(
+	uint32_t factor)
+{
+	/* The three factors that read the destination's alpha: itself, one less it, and the least of that and the source's. */
+	switch (factor) {
+	case GL_DST_ALPHA:
+		return GL_ONE;
+	case GL_ONE_MINUS_DST_ALPHA:
+	case GL_SRC_ALPHA_SATURATE:
+		return GL_ZERO;
+	default:
+		break;
+	}
+
+	/* The others do not read it. */
+	return factor;
 }
 
 /* Returns Vulkan's blend factor for a GL one. */

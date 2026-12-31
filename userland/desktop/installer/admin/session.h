@@ -6,15 +6,15 @@
  */
 
 /*
- * The writing requests of installer-helper's session: one change of a
- * partition table (edit) and the installation (install).  Each checks
- * the request again against the disk as it is now, writes, and reports
- * on the output one line at a time:
+ * The writing request of installer-helper's session: the installation
+ * (install).  It checks the request again against the disk as it is now,
+ * writes, and reports on the output one line at a time:
  *
  *   STEP N TOTAL NAME     the step begun
  *   BYTES DONE TOTAL      the bytes unpacked so far
  *   UNIT NAME             the unit being unpacked
- *   STATE TEXT            what the disk holds now
+ *   STATE TEXT            what the disk holds now ("disk unchanged" before
+ *                         FAIL: the request wrote nothing to the disk)
  *   DONE                  the request is done
  *   FAIL STEP ERRNO TEXT  the request failed at a step
  *
@@ -48,7 +48,6 @@ struct admin_session {
 	int canceled;
 };
 
-int session_edit(struct admin_session *session, const struct plan_request *request);
 int session_install(struct admin_session *session, struct plan_request *request);
 
 #endif

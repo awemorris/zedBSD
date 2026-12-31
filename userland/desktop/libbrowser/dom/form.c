@@ -18,9 +18,11 @@ static int form_html(const struct dom_element *element, int tag);
 static struct dom_node *form_root(struct dom_node *node);
 static struct dom_node *form_next(struct dom_node *node, struct dom_node *root);
 static int form_image(const struct dom_element *element);
+static struct dom_element *form_numbered(struct dom_node *root, uint32_t number);
 static int form_html_node(const struct dom_node *node, int tag);
 static void form_past_remove(struct dom_past_names *names, size_t index);
 static int form_edit_state(const struct dom_element *element);
+static int form_edit_designed(const struct dom_element *element);
 static int form_equal_folded(const struct vm_string *string, const char *ascii);
 static int form_reset_control(struct dom_element *element);
 static int form_user_judged(const struct dom_element *element);
@@ -97,6 +99,10 @@ dom_form_listed(
 	if (element == NULL)
 		return 0;
 
+	/* A form-associated custom element is a listed control whatever its name is. */
+	if ((element->node.flags & DOM_NODE_FORM_CUSTOM) != 0U)
+		return 1;
+
 	/* Each built-in listed tag must also carry its exact HTML namespace local name. */
 	switch (element->tag) {
 	case DOM_TAG_BUTTON:
@@ -116,7 +122,7 @@ dom_form_listed(
 		break;
 	}
 
-	/* Refuses ordinary elements, images, legacy tags and unimplemented custom elements. */
+	/* Refuses ordinary elements, images, legacy tags and custom elements that are not form-associated. */
 	return 0;
 }
 
@@ -145,9 +151,9 @@ dom_form_control_member(
 }
 
 /*
- * Resolves ordinary-tree ownership without parser-special persisted associations.
- * Connected listed controls honor the first matching ID for their form attribute;
- * otherwise the nearest actual HTML form ancestor owns them. No state is cached.
+ * Resolves a control's form. Connected listed controls honor the first matching
+ * ID for their form attribute; otherwise the nearest actual HTML form ancestor
+ * owns them, and without one the form the parser gave them. No state is cached.
  */
 struct dom_element *
 dom_form_owner(
@@ -238,7 +244,104 @@ dom_form_owner(
 			return candidate;
 	}
 
+	/* The form the parser gave the control, when it is still in the control's tree. */
+	if (element->parser_form != 0U) {
+		candidate = form_numbered(root, element->parser_form);
+		return candidate;
+	}
+
 	/* Exhausted: no actual form ancestor currently owns this associated built-in. */
+	return NULL;
+}
+
+/*
+ * Makes a form the owner of a control that the parser put elsewhere (a form
+ * in a table is left empty, and its controls go into the cells).  A control
+ * that has a form around it keeps that one.  The form gets a number the first
+ * time, and the control holds it.
+ */
+void
+dom_form_parser_owns(
+	struct dom_element *form,
+	struct dom_element *control)
+{
+	struct dom_document *document;
+	struct dom_element *owner;
+
+	/* A form ancestor owns the control already. */
+	owner = dom_form_owner(control);
+	if (owner != NULL)
+		return;
+
+	/* The form's number, one for every control it is given. */
+	document = control->node.document;
+	if (form->parser_form == 0U) {
+		document->parser_forms++;
+		form->parser_form = document->parser_forms;
+	}
+	control->parser_form = form->parser_form;
+
+	/* The form's list of controls has another member. */
+	document->listed_generation++;
+}
+
+/*
+ * Ends the parser's say over the controls under root (a subtree that went out
+ * of a tree) whose form did not go out with them; they have no form after
+ * that, also when they are put back.
+ */
+void
+dom_form_parser_leaves(
+	struct dom_node *root)
+{
+	struct dom_node *node;
+	struct dom_element *element;
+	struct dom_element *form;
+	int is_form;
+
+	/* Each control of the subtree that holds a number is looked at. */
+	for (node = root; node != NULL; node = form_next(node, root)) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+		element = (struct dom_element *)node;
+		if (element->parser_form == 0U)
+			continue;
+
+		/* A form's number is its own. */
+		is_form = form_html(element, DOM_TAG_FORM);
+		if (is_form)
+			continue;
+
+		/* The form is under root too, or the control leaves it. */
+		form = form_numbered(root, element->parser_form);
+		if (form == NULL)
+			element->parser_form = 0U;
+	}
+}
+
+/* Finds the form of a number under root, or NULL. */
+static struct dom_element *
+form_numbered(
+	struct dom_node *root,
+	uint32_t number)
+{
+	struct dom_node *node;
+	struct dom_element *candidate;
+	int actual;
+
+	/* In tree order; a number is given to one form only. */
+	for (node = root; node != NULL; node = form_next(node, root)) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+		candidate = (struct dom_element *)node;
+		if (candidate->parser_form != number)
+			continue;
+		actual = form_html(candidate, DOM_TAG_FORM);
+		if (actual)
+			return candidate;
+	}
+
+	/* Not found: the form is in another tree. */
 	return NULL;
 }
 
@@ -248,6 +351,10 @@ dom_form_labelable(
 	const struct dom_element *element)
 {
 	struct vm_string *type;
+
+	/* A form-associated custom element takes a label as a control does. */
+	if ((element->node.flags & DOM_NODE_FORM_CUSTOM) != 0U)
+		return 1;
 
 	switch (element->tag) {
 	case DOM_TAG_INPUT:
@@ -268,7 +375,7 @@ dom_form_labelable(
 		break;
 	}
 
-	/* Succeeded: other elements (and the unimplemented form-associated custom elements) are not labelable. */
+	/* Succeeded: other elements are not labelable. */
 	return 0;
 }
 
@@ -622,7 +729,8 @@ form_equal_folded(
 /*
  * Reads an HTML element's contenteditable attribute: FORM_EDIT_ON (empty,
  * "true" or "plaintext-only", in any ASCII case), FORM_EDIT_OFF ("false"),
- * or FORM_EDIT_INHERIT (none, or another value).
+ * or FORM_EDIT_INHERIT (none, or another value).  The body of a document in
+ * designMode that says nothing is on: it is the document's editing host.
  */
 static int
 form_edit_state(
@@ -633,7 +741,7 @@ form_edit_state(
 	/* No attribute inherits. */
 	value = dom_attribute_ascii(element, "contenteditable");
 	if (value == NULL)
-		return FORM_EDIT_INHERIT;
+		return form_edit_designed(element) ? FORM_EDIT_ON : FORM_EDIT_INHERIT;
 
 	/* The keywords. */
 	if (value->length == 0 || form_equal_folded(value, "true") || form_equal_folded(value, "plaintext-only"))
@@ -642,7 +750,23 @@ form_edit_state(
 		return FORM_EDIT_OFF;
 
 	/* Any other value inherits. */
-	return FORM_EDIT_INHERIT;
+	return form_edit_designed(element) ? FORM_EDIT_ON : FORM_EDIT_INHERIT;
+}
+
+/* Tells whether an element is the <body> of the root of a document in designMode. */
+static int
+form_edit_designed(
+	const struct dom_element *element)
+{
+	const struct dom_node *root;
+
+	/* The document's mode, then the element's place. */
+	if (element->node.document == NULL || !element->node.document->design_mode)
+		return 0;
+	if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_BODY))
+		return 0;
+	root = element->node.parent;
+	return root != NULL && root->parent == &element->node.document->node;
 }
 
 /*
@@ -830,6 +954,10 @@ dom_element_disabled(
 	default:
 		break;
 	}
+
+	/* A form-associated custom element is disabled as a control is, by its attribute or by a fieldset. */
+	if ((element->node.flags & DOM_NODE_FORM_CUSTOM) != 0U)
+		control = 1;
 
 	/* An ordinary element's unrelated disabled attribute does not disable it. */
 	if (!control)
@@ -1112,6 +1240,11 @@ form_reset_control(
 	/* The value follows the attribute (or a textarea's text) again. */
 	control = element->control;
 	if (control != NULL) {
+		/* A file input's chosen files go back to none. */
+		status = dom_input_set_files(element, NULL, 0U, NULL, 0U);
+		if (status != 0)
+			return status;
+
 		/* The value as it is, to tell whether the default is another one. */
 		wb_units_init(&previous);
 		status = dom_control_value(element, &previous);
@@ -1137,6 +1270,9 @@ form_reset_control(
 		wb_units_release(&previous);
 		if (status != 0)
 			return status;
+
+		/* A date input's fields are those of the default again. */
+		dom_datetime_read(element);
 
 		/* A reset to the same value keeps the undo of the edits before, and leaves the next edit joined to them as before. */
 		if (differs) {

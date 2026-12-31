@@ -11,3 +11,46 @@ msg	{1} wants to read your clipboard
 msg	Copied text and images will be given to this site.
 msg	Allow
 msg	Block
+# The card that asks whether to send a form again as its page is reloaded: its title, its explanation and its buttons.
+msg	Send the form again?
+msg	This page is the answer to a form you sent. Loading it again sends the form again, which may repeat what it did.
+msg	Send again
+msg	Cancel
+# The card that asks, of a program about to end with downloads still going, whether to stop them: its title, its explanation and its buttons.
+msg	Downloads are still going
+msg	If you quit now, they will be stopped.
+msg	Keep Browsing
+msg	Quit
+# The card that says a page was bookmarked (browser/shell/prompt.c): what happened, and its buttons.
+msg	Bookmark added
+msg	Already a bookmark
+msg	The bookmark could not be saved.
+msg	Done
+msg	Remove
+# The notice of how to leave a page's full screen (browser/shell/notice.c, drawn with kl_tr): by Esc, or by a swipe on a touch screen.
+msg	Press Esc to leave full screen
+msg	Swipe up from the bottom edge to leave full screen
+# The card of the downloads (browser/shell/downloads-card.c, drawn with kl_tr): how far one came ({1} of {2} its size), how it
+# ended, and its button.
+msg	{1} of {2}
+msg	Canceled
+msg	The disk is full.
+msg	The connection was lost.
+msg	The file could not be saved.
+msg	Show in Files
+# The months of the history's day headings (shell/library-view.c), drawn with kl_trc("month", month).
+ctx	month	Jan
+ctx	month	Feb
+ctx	month	Mar
+ctx	month	Apr
+ctx	month	May
+ctx	month	Jun
+ctx	month	Jul
+ctx	month	Aug
+ctx	month	Sep
+ctx	month	Oct
+ctx	month	Nov
+ctx	month	Dec
+# The bar that looks for words in the page (browser/shell/find.c, drawn with kl_tr):
+# what its empty field says.
+msg	Find in page

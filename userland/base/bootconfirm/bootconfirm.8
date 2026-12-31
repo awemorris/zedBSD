@@ -1,0 +1,66 @@
+.TH BOOTCONFIRM 8
+.SH NAME
+bootconfirm \- make the settings saved in the start menu the usual ones once they start the system
+.SH SYNOPSIS
+\fBbootconfirm\fR
+.br
+\fBbootconfirm \-y\fR
+.br
+\fBbootconfirm \-n\fR [\fB\-f\fR]
+.SH DESCRIPTION
+The boot loader's start menu saves changed settings as \fBzedtry.cfg\fR on the FAT volume of the configuration (\fB/boot/boot0\fR) and starts with them once. The service \fBboot_confirm\fR runs \fBbootconfirm\fR at every start. When the settings being tried reach the login, \fBbootconfirm\fR makes them the usual ones: it copies \fBzedbsd.cfg\fR to \fBzedbsd.bak\fR, writes the mark \fBzedtry.ok\fR, copies \fBzedtry.cfg\fR to \fBzedbsd.cfg\fR, and removes the mark and the trial. Settings that did not start the system are removed, and the usual ones are kept. A start with nothing to confirm and nothing to copy (see below) writes nothing and ends at once.
+.PP
+The mark is the commit: a power cut before it leaves the old settings, one after it the new ones, and the next start finishes the work. Every file is read back after it is written. \fBzedbsd.bak\fR is written as \fBzedbak.tmp\fR and renamed, so a copy that fails, as on a full volume, keeps the one of before; the other files are written in place.
+A \fBzedbsd.cfg\fR that cannot be used is copied to \fBzedbsd.bad\fR before the settings replace it; the loader never reads that file, and a copy that cannot be made is only written to the system log.
+.PP
+The service also keeps a copy of \fBzedbsd.cfg\fR on the root partition, as \fB/boot/zedbsd.cfg\fR, so that the settings are still there when the files on the boot volume are lost: the x86_64 UEFI loader starts that copy when no settings on the boot volume can be used (see \fBboot\fR(7)). Once a start has reached the login, the copy is replaced when it differs. This is done only when \fBzedbsd.cfg\fR is valid and names the root with \fBrootpart=PARTUUID=\fR, no settings are being tried, and \fB/boot\fR is on a UFS root file system. The copy is written as \fB/boot/zedbsd.cfg.new\fR, read back and renamed, so it is never half written. A failure is written to the system log and changes nothing else. \fB\-y\fR and \fB\-n\fR do not copy; the next start does.
+.PP
+A graphical start (\fBlogin=graphical\fR) has reached the login when the login screen or a desktop has been on the display for five seconds with the greeter running. A console login on such a start does not count, so settings whose desktop does not come up are dropped. A console start has reached it when a login or a session on the console is there; a login over the network does not count.
+.PP
+On a machine whose firmware keeps no variables that the running system can read, \fBbootconfirm\fR cannot tell whether a start used the saved settings. It then finishes only what was already confirmed and writes to the system log that \fBbootconfirm \-y\fR keeps them.
+.SH OPTIONS
+.TP
+\fB\-y\fR
+Keep the saved settings now, without waiting for the login. This is for a machine reached over the network only, and for one that cannot tell how it started. Without a valid \fBzedtry.cfg\fR nothing is changed.
+.TP
+\fB\-n\fR
+Drop the saved settings. The mark is removed before the trial. When the mark may already confirm the trial, \fBzedbsd.cfg\fR may be half written; it is shown and nothing is changed.
+.TP
+\fB\-f\fR
+With \fB\-n\fR, drop them even then. It still refuses when \fBzedbsd.cfg\fR is not a valid configuration.
+.SH CAUTIONS
+Without a desktop, or on a display that shows nothing, settings saved with \fBlogin=graphical\fR are dropped at every start. Choose \fBlogin=console\fR when saving them, or run \fBbootconfirm \-y\fR.
+.PP
+A start that is restarted before it reaches the login counts as one that failed; save the settings again.
+.PP
+The boot menu refuses to save while a confirmation is not finished (\fIThe last save is not finished\fR). That ends within seconds of the next start, unless \fB/boot/boot0\fR cannot be written.
+.PP
+A system without \fBbootconfirm\fR keeps using a confirmed \fBzedtry.cfg\fR and does not see changes made to \fBzedbsd.cfg\fR by hand. Remove \fBzedtry.cfg\fR and \fBzedtry.ok\fR to go back to \fBzedbsd.cfg\fR.
+.SH EXIT STATUS
+0 on success, 1 when a file cannot be read or written or the request is refused, and 2 for a mistake in the command line.
+.SH FILES
+.TP
+/boot/boot0/zedbsd.cfg
+The usual configuration.
+.TP
+/boot/boot0/zedbsd.bak
+The one before it.
+.TP
+/boot/boot0/zedbak.tmp
+The new \fBzedbsd.bak\fR while it is written; one left behind is written over.
+.TP
+/boot/boot0/zedtry.cfg
+The settings being tried.
+.TP
+/boot/boot0/zedtry.ok
+The mark that confirms them.
+.TP
+/boot/boot0/zedbsd.bad
+The last configuration that could not be used and was replaced, kept for a person to read.
+.TP
+/boot/zedbsd.cfg
+The copy of the usual configuration on the root partition.
+.SH SEE ALSO
+.BR zedbsd.cfg (5),
+.BR syslogd (8),
+.BR init (8)

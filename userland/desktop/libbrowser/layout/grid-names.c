@@ -32,9 +32,10 @@
 
 static int grid_names_explicit(const struct css_style *style, int columns);
 static int grid_names_has(const struct css_style *style, int columns, int line, const struct vm_string *name, const char *suffix);
-static int grid_names_template_has(const struct css_line_names *names, int tracks, const struct css_track_repeat *repeat, int line, const struct vm_string *name, const char *suffix);
+static int grid_names_template_has(const struct css_name_lines *names, int tracks, const struct css_track_repeat *repeat, int line, const struct vm_string *name, const char *suffix);
 static int grid_names_range(const struct css_line_names *names, int first, int last, const struct vm_string *name, const char *suffix);
 static int grid_names_area_edge(const struct css_grid_areas *areas, int columns, int line, const struct vm_string *name, const char *suffix);
+static int grid_names_outer_area_edge(const struct css_grid_area_edge *edges, int count, int line, const struct vm_string *name, const char *suffix);
 static int grid_names_equal(const struct vm_string *atom, const struct vm_string *base, const char *suffix);
 static int grid_names_edge(const struct vm_string *name, const char *suffix, const struct vm_string *area, const char *edge);
 static int grid_names_find(const struct css_style *style, int columns, const struct vm_string *name, const char *suffix, int count);
@@ -44,6 +45,58 @@ static int grid_names_prepend(struct layout_tree *tree, struct layout_box *box, 
 static void grid_names_clamp(struct css_grid_place *place, int lines, int positioned);
 static void grid_names_settle(struct css_grid_place *place);
 static int grid_names_hold(int number);
+static void grid_names_copy(const struct css_line_names *names, int first, int last, struct css_line_names *out);
+static void grid_names_drop(struct css_track *tracks, int *track_count, struct css_track_repeat *repeat, int count, int left);
+static int grid_names_same(const struct css_grid_place *left, const struct css_grid_place *right);
+
+/*
+ * Puts back what a layout before this one resolved, as a layout with other
+ * repeat counts finds other lines: the children's lines are the ones their
+ * styles give, and the implicit tracks put before the template go.  Returns
+ * 0 or ENOMEM.
+ */
+int
+layout_grid_names_restore(
+	struct layout_tree *tree,
+	struct layout_box *box)
+{
+	struct layout_box *child;
+	struct css_style *style;
+	int column;
+	int row;
+
+	/* The template without the tracks in front of it. */
+	if (box->own_columns != NULL && (box->grid_leading_columns > 0 || box->grid_leading_rows > 0)) {
+		style = layout_style_w(tree, box);
+		if (style == NULL)
+			return ENOMEM;
+		grid_names_drop(box->own_columns, &style->column_count, &style->column_repeat,
+		    box->grid_leading_columns, box->grid_prepended_columns);
+		grid_names_drop(box->own_rows, &style->row_count, &style->row_repeat,
+		    box->grid_leading_rows, box->grid_prepended_rows);
+	}
+	box->grid_leading_columns = 0;
+	box->grid_leading_rows = 0;
+
+	/* Each child's lines, unless its style has been given others since the grid last wrote them. */
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (!child->grid_placed)
+			continue;
+		child->grid_placed = 0;
+		style = layout_style_w(tree, child);
+		if (style == NULL)
+			return ENOMEM;
+		column = grid_names_same(&style->grid_column, &child->grid_settled[0]);
+		row = grid_names_same(&style->grid_row, &child->grid_settled[1]);
+		if (!column || !row)
+			continue;
+		style->grid_column = child->grid_written[0];
+		style->grid_row = child->grid_written[1];
+	}
+
+	/* Succeeded: the box is as it was before its lines were resolved. */
+	return 0;
+}
 
 /*
  * Resolves the lines of a grid container's children to positive line
@@ -51,7 +104,8 @@ static int grid_names_hold(int number);
  * from the end.  A line before the explicit grid makes implicit tracks
  * before it: the template gets them in front (sized like implicit tracks)
  * and every line moves on by as many.  The children's styles are the
- * layout's own.  Returns 0 or ENOMEM.
+ * layout's own; what was written in them is kept, so that the next layout
+ * counts again from the lines as written.  Returns 0 or ENOMEM.
  */
 int
 layout_grid_names(
@@ -65,15 +119,20 @@ layout_grid_names(
 	int first;
 	int error;
 
+	/* The lines and the template as written (a subgrid's parent asks for its lines before the subgrid is laid out). */
+	error = layout_grid_names_restore(tree, box);
+	if (error != 0)
+		return error;
+
 	/* Each child's lines, and the first line any item in the flow reaches. */
-	box->grid_leading_columns = 0;
-	box->grid_leading_rows = 0;
 	column_first = 1;
 	row_first = 1;
 	for (child = box->first_child; child != NULL; child = child->next) {
 		style = layout_style_w(tree, child);
 		if (style == NULL)
 			return ENOMEM;
+		child->grid_written[0] = style->grid_column;
+		child->grid_written[1] = style->grid_row;
 		first = grid_names_axis(box->style, 1, &style->grid_column);
 		if (box->subgrid_column_span > 0)
 			grid_names_clamp(&style->grid_column, box->subgrid_column_span + 1, child->out_of_flow);
@@ -105,8 +164,128 @@ layout_grid_names(
 			return ENOMEM;
 		grid_names_settle(&style->grid_column);
 		grid_names_settle(&style->grid_row);
+		child->grid_settled[0] = style->grid_column;
+		child->grid_settled[1] = style->grid_row;
+		child->grid_placed = 1;
 	}
 	return 0;
+}
+
+/*
+ * Gives the template's names of one line of a grid that is laid out: the
+ * line counts from 0 over the implicit tracks in front and an automatic
+ * repeat's tracks put in count times, neither of which the list of names
+ * holds.  A line of no name (an implicit one) gives none.
+ */
+void
+layout_grid_names_line(
+	const struct layout_box *box,
+	int columns,
+	int line,
+	struct css_line_names *out)
+{
+	const struct css_name_lines *names;
+	const struct css_track_repeat *repeat;
+	const struct css_line_names *named;
+	int leading;
+	int at;
+	int end;
+
+	/* The axis. */
+	names = box->style->row_names;
+	repeat = &box->style->row_repeat;
+	leading = box->grid_leading_rows;
+	if (columns) {
+		names = box->style->column_names;
+		repeat = &box->style->column_repeat;
+		leading = box->grid_leading_columns;
+	}
+
+	/* The line and the repeat's place in the template without the implicit tracks in front. */
+	at = repeat->at - leading;
+	line -= leading;
+	memset(out, 0, sizeof(*out));
+
+	/* The line in the template as written; one between two repetitions has the names of the repeat's end and of its start. */
+	if (repeat->length > 0 && repeat->count > 1) {
+		end = at + repeat->length * repeat->count;
+		if (line > at && line < end) {
+			if ((line - at) % repeat->length == 0) {
+				named = css_name_line(names, at + repeat->length);
+				grid_names_copy(named, 0, repeat->name_end, out);
+				named = css_name_line(names, at);
+				grid_names_copy(named, repeat->name_prefix, CSS_LINE_NAMES, out);
+				return;
+			}
+			line = at + (line - at) % repeat->length;
+		} else if (line >= end) {
+			line -= repeat->length * (repeat->count - 1);
+		}
+	}
+
+	/* The names of the written line. */
+	named = css_name_line(names, line);
+	grid_names_copy(named, 0, CSS_LINE_NAMES, out);
+}
+
+/* Adds one line's names, from first up to last, to a list. */
+static void
+grid_names_copy(
+	const struct css_line_names *names,
+	int first,
+	int last,
+	struct css_line_names *out)
+{
+	int index;
+
+	/* A line with no name has none of them. */
+	if (names == NULL)
+		return;
+
+	/* Each name in the range that the list has room for. */
+	if (last > names->count)
+		last = names->count;
+	for (index = first; index < last && out->count < CSS_LINE_NAMES; index++)
+		out->names[out->count++] = names->names[index];
+}
+
+/*
+ * Takes the count tracks that were put before an axis's template off it
+ * again, when the template still has the left tracks it had with them.
+ */
+static void
+grid_names_drop(
+	struct css_track *tracks,
+	int *track_count,
+	struct css_track_repeat *repeat,
+	int count,
+	int left)
+{
+	/* A template that was put back whole since (a writing mode's style, a position fallback) has nothing in front. */
+	if (count <= 0 || *track_count != left)
+		return;
+
+	/* The tracks behind move up. */
+	memmove(tracks, tracks + count, (size_t)(*track_count - count) * sizeof(*tracks));
+	*track_count -= count;
+	if (repeat->length > 0)
+		repeat->at -= count;
+}
+
+/* Tells whether two places are the same. */
+static int
+grid_names_same(
+	const struct css_grid_place *left,
+	const struct css_grid_place *right)
+{
+	/* The lines and the spans. */
+	if (left->start != right->start || left->end != right->end)
+		return 0;
+	if (left->start_span != right->start_span || left->end_span != right->end_span)
+		return 0;
+
+	/* The names (atoms, one for each name). */
+	return left->start_name == right->start_name && left->end_name == right->end_name;
 }
 
 /*
@@ -241,6 +420,7 @@ grid_names_prepend(
 	int *track_count;
 	int pattern_count;
 	int index;
+	int error;
 
 	/* The axis. */
 	style = layout_style_w(tree, box);
@@ -269,6 +449,14 @@ grid_names_prepend(
 	if (count <= 0)
 		return 0;
 
+	/* Room for the tracks in front, which may move the template's tracks. */
+	error = layout_box_tracks_room(tree, box, columns, *track_count + count);
+	if (error != 0)
+		return error;
+	tracks = box->own_rows;
+	if (columns)
+		tracks = box->own_columns;
+
 	/* The template moves on; the tracks in front cycle the implicit sizes backwards. */
 	memmove(tracks + count, tracks, (size_t)*track_count * sizeof(*tracks));
 	for (index = 0; index < count; index++) {
@@ -281,10 +469,13 @@ grid_names_prepend(
 	*track_count += count;
 	if (repeat->length > 0)
 		repeat->at += count;
-	if (columns)
+	if (columns) {
 		box->grid_leading_columns += count;
-	else
+		box->grid_prepended_columns = *track_count;
+	} else {
 		box->grid_leading_rows += count;
+		box->grid_prepended_rows = *track_count;
+	}
 
 	/* Every definite line moves on as far. */
 	for (child = box->first_child; child != NULL; child = child->next) {
@@ -536,7 +727,7 @@ grid_names_has(
 	const struct vm_string *name,
 	const char *suffix)
 {
-	const struct css_line_names *names;
+	const struct css_name_lines *names;
 	const struct css_track_repeat *repeat;
 	int tracks;
 	int same;
@@ -561,8 +752,11 @@ grid_names_has(
 	if (same)
 		return 1;
 
-	/* A subgrid has the implicit names of the areas of the grid it sits in, on the lines it shares. */
-	same = grid_names_area_edge(style->outer_areas, columns, line + (columns ? style->outer_area_columns : style->outer_area_rows), name, suffix);
+	/* A subgrid has the implicit names of ancestor areas on the lines it shares. */
+	if (columns)
+		same = grid_names_outer_area_edge(style->column_outer_areas, style->column_outer_area_count, line, name, suffix);
+	else
+		same = grid_names_outer_area_edge(style->row_outer_areas, style->row_outer_area_count, line, name, suffix);
 	if (same)
 		return 1;
 
@@ -578,13 +772,14 @@ grid_names_has(
  */
 static int
 grid_names_template_has(
-	const struct css_line_names *names,
+	const struct css_name_lines *names,
 	int tracks,
 	const struct css_track_repeat *repeat,
 	int line,
 	const struct vm_string *name,
 	const char *suffix)
 {
+	const struct css_line_names *named;
 	int original;
 	int written;
 	int offset;
@@ -599,10 +794,12 @@ grid_names_template_has(
 			offset = (line - repeat->at) % repeat->length;
 			if (offset == 0) {
 				/* Between two repetitions: the last line's own names, then the first line's. */
-				same = grid_names_range(&names[repeat->at + repeat->length], 0, repeat->name_end, name, suffix);
+				named = css_name_line(names, repeat->at + repeat->length);
+				same = grid_names_range(named, 0, repeat->name_end, name, suffix);
 				if (same)
 					return 1;
-				same = grid_names_range(&names[repeat->at], repeat->name_prefix, names[repeat->at].count, name, suffix);
+				named = css_name_line(names, repeat->at);
+				same = grid_names_range(named, repeat->name_prefix, CSS_LINE_NAMES, name, suffix);
 				return same;
 			}
 			original = repeat->at + offset;
@@ -615,11 +812,12 @@ grid_names_template_has(
 	written = tracks;
 	if (repeat->length > 0 && repeat->count > 1)
 		written = tracks - repeat->length * (repeat->count - 1);
-	if (original < 0 || original > written || original > CSS_TRACKS)
+	if (original < 0 || original > written)
 		return 0;
 
 	/* Succeeded: whether the written line has the name. */
-	same = grid_names_range(&names[original], 0, names[original].count, name, suffix);
+	named = css_name_line(names, original);
+	same = grid_names_range(named, 0, CSS_LINE_NAMES, name, suffix);
 	return same;
 }
 
@@ -634,6 +832,10 @@ grid_names_range(
 {
 	int index;
 	int same;
+
+	/* A line with no name has none of them. */
+	if (names == NULL)
+		return 0;
 
 	/* Each name in the range. */
 	if (last > names->count)
@@ -661,6 +863,7 @@ grid_names_area_edge(
 	const char *suffix)
 {
 	struct vm_string *cell;
+	struct vm_string *beside;
 	int row;
 	int column;
 	int first;
@@ -674,7 +877,7 @@ grid_names_area_edge(
 	/* Each area by its cells: the first line before its first cell, the last after its last. */
 	for (row = 0; row < areas->rows; row++) {
 		for (column = 0; column < areas->columns; column++) {
-			cell = areas->cells[row * CSS_AREA_TRACKS + column];
+			cell = css_grid_area_at(areas, row, column);
 			if (cell == NULL)
 				continue;
 
@@ -686,9 +889,12 @@ grid_names_area_edge(
 
 			/* NAME-start before the cell when no cell of the area comes before it. */
 			if (line == first) {
-				if (columns && column > 0 && areas->cells[row * CSS_AREA_TRACKS + column - 1] == cell)
-					continue;
-				if (!columns && row > 0 && areas->cells[(row - 1) * CSS_AREA_TRACKS + column] == cell)
+				/* The cell before it on this axis (none past the edge). */
+				if (columns)
+					beside = css_grid_area_at(areas, row, column - 1);
+				else
+					beside = css_grid_area_at(areas, row - 1, column);
+				if (beside == cell)
 					continue;
 				same = grid_names_edge(name, suffix, cell, "-start");
 				if (same)
@@ -697,9 +903,12 @@ grid_names_area_edge(
 
 			/* NAME-end after the cell when no cell of the area comes after it. */
 			if (line == after) {
-				if (columns && column + 1 < areas->columns && areas->cells[row * CSS_AREA_TRACKS + column + 1] == cell)
-					continue;
-				if (!columns && row + 1 < areas->rows && areas->cells[(row + 1) * CSS_AREA_TRACKS + column] == cell)
+				/* The cell after it on this axis (none past the edge). */
+				if (columns)
+					beside = css_grid_area_at(areas, row, column + 1);
+				else
+					beside = css_grid_area_at(areas, row + 1, column);
+				if (beside == cell)
 					continue;
 				same = grid_names_edge(name, suffix, cell, "-end");
 				if (same)
@@ -709,6 +918,40 @@ grid_names_area_edge(
 	}
 
 	/* No area has the line on its edge with that name. */
+	return 0;
+}
+
+/* Tells whether a line is an inherited area's NAME-start or NAME-end line in a subgrid. */
+static int
+grid_names_outer_area_edge(
+	const struct css_grid_area_edge *edges,
+	int count,
+	int line,
+	const struct vm_string *name,
+	const char *suffix)
+{
+	int index;
+	int same;
+
+	/* No inherited areas, no implicit edge names. */
+	if (edges == NULL || count <= 0)
+		return 0;
+
+	/* Checks each inherited area's clamped start and end lines. */
+	for (index = 0; index < count; index++) {
+		if (line == edges[index].start) {
+			same = grid_names_edge(name, suffix, edges[index].name, "-start");
+			if (same)
+				return 1;
+		}
+		if (line == edges[index].end) {
+			same = grid_names_edge(name, suffix, edges[index].name, "-end");
+			if (same)
+				return 1;
+		}
+	}
+
+	/* No inherited area places that name on this line. */
 	return 0;
 }
 

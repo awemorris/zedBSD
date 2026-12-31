@@ -178,10 +178,10 @@ static unsigned ipv6_route_ifindex;
 static struct in6_addr ipv6_route_router;
 static struct ipv6_dns ipv6_dns_entries[IPV6_DNS_ENTRIES];
 static struct ipv6_search ipv6_searches[IPV6_SEARCHES];
-static struct resolver6_servers ipv6_dns_owned;
+static struct resolvconf_part ipv6_dns_owned;
 static struct ipv6_file_identity ipv6_resolv_seen;
 static char ipv6_resolv_current[IPV6_RESOLV_SIZE];
-static char ipv6_resolv_output[IPV6_RESOLV_SIZE + RESOLVER6_SERVERS * (RESOLVER6_SERVER_TEXT + 12U) + SLAAC_SEARCH_MAX + 64U];
+static char ipv6_resolv_output[IPV6_RESOLV_SIZE + RESOLVCONF_SERVERS * (RESOLVCONF_SERVER_TEXT + 12U) + RESOLVCONF_LINE + 64U];
 static struct netconf ipv6_configuration;
 static struct ipv6_dhcp ipv6_dhcps[IPV6_DHCP_INTERFACES];
 
@@ -209,7 +209,7 @@ static void ipv6_route_delete(unsigned ifindex);
 static void ipv6_dns_advertised(unsigned ifindex, const char *name, const struct slaac_ra *ra);
 static int ipv6_dns_forget_servers(unsigned ifindex);
 static int ipv6_dns_forget(unsigned ifindex);
-static void ipv6_dns_wanted(struct resolver6_servers *wanted, char *search, size_t capacity);
+static void ipv6_dns_wanted(struct resolvconf_part *wanted);
 static void ipv6_resolver_sync(int changed);
 static int ipv6_resolver_write(const char *text);
 static void ipv6_resolver_look(struct ipv6_file_identity *identity);
@@ -1610,15 +1610,13 @@ ipv6_dns_forget(
 }
 
 /*
- * Gives the RDNSS servers networkd wants in resolv.conf (the preferred
- * interface's first, each once, three at most) and the first search list,
- * none when net.conf names the servers (dns static).
+ * Gives the RDNSS servers and DNSSL search list networkd wants in
+ * resolv.conf (the preferred interface's first, each server once, three
+ * at most), none when net.conf names the servers (dns static).
  */
 static void
 ipv6_dns_wanted(
-	struct resolver6_servers *wanted,
-	char *search,
-	size_t capacity)
+	struct resolvconf_part *wanted)
 {
 	struct netconf_interface item;
 	char name[IF_NAMESIZE];
@@ -1633,8 +1631,7 @@ ipv6_dns_wanted(
 	int fresh;
 
 	/* None yet; none at all when the servers are net.conf's. */
-	wanted->count = 0;
-	search[0] = '\0';
+	memset(wanted, 0, sizeof(*wanted));
 	ipv6_config("", &item, &dns_dynamic);
 	if (!dns_dynamic)
 		return;
@@ -1652,7 +1649,7 @@ ipv6_dns_wanted(
 	}
 
 	/* The best ranked left, each once, until three. */
-	while (wanted->count < RESOLVER6_SERVERS) {
+	while (wanted->server_count < RESOLVCONF_SERVERS) {
 		best = -1;
 		for (index = 0; index < IPV6_DNS_ENTRIES; index++) {
 			if (!taken[index] && (best < 0 || ranks[index] < ranks[best]))
@@ -1666,44 +1663,52 @@ ipv6_dns_wanted(
 		/* Taken, unless it is listed already. */
 		taken[best] = 1;
 		fresh = 1;
-		for (prior = 0; prior < wanted->count; prior++) {
-			same = strcmp(wanted->text[prior], ipv6_dns_entries[best].text);
+		for (prior = 0; prior < wanted->server_count; prior++) {
+			same = strcmp(wanted->servers[prior], ipv6_dns_entries[best].text);
 			if (same == 0)
 				fresh = 0;
 		}
 
 		/* Listed. */
-		if (fresh)
-			(void)snprintf(wanted->text[wanted->count++], RESOLVER6_SERVER_TEXT, "%s", ipv6_dns_entries[best].text);
+		if (fresh) {
+			(void)snprintf(wanted->servers[wanted->server_count++],
+				       RESOLVCONF_SERVER_TEXT,
+				       "%s",
+				       ipv6_dns_entries[best].text);
+		}
 	}
 
 	/* The first search list. */
 	for (index = 0; index < IPV6_SEARCHES; index++) {
 		if (!ipv6_searches[index].used)
 			continue;
-		(void)snprintf(search, capacity, "%s", ipv6_searches[index].text);
+		(void)snprintf(wanted->search,
+			       sizeof(wanted->search),
+			       "%s",
+			       ipv6_searches[index].text);
 		return;
 	}
 }
 
 /*
- * Puts the RDNSS servers networkd wants into resolv.conf (resolver6.c's
- * merge) when they changed or another writer rewrote the file since
+ * Puts the RDNSS servers and DNSSL search domains networkd wants into
+ * resolv.conf when they changed or another writer rewrote the file since
  * networkd last looked at it.
  */
 static void
 ipv6_resolver_sync(
 	int changed)
 {
-	struct resolver6_servers wanted;
-	struct resolver6_servers owned;
+	struct resolvconf_part wanted;
+	struct resolvconf_part owned;
 	struct ipv6_file_identity identity;
-	char search[SLAAC_SEARCH_MAX];
+	char extra;
 	ssize_t count;
 	size_t length;
 	int descriptor;
 	int status;
 	int same;
+	int saved;
 
 	/* The file as it is: the same one networkd last looked at and nothing new, nothing to do. */
 	ipv6_resolver_look(&identity);
@@ -1726,28 +1731,72 @@ ipv6_resolver_sync(
 		return;
 
 	/* What networkd wants there; nothing wanted and nothing put there before, nothing to do. */
-	ipv6_dns_wanted(&wanted, search, sizeof(search));
-	if (wanted.count == 0U && ipv6_dns_owned.count == 0U && search[0] == '\0') {
+	ipv6_dns_wanted(&wanted);
+	if (wanted.server_count == 0U &&
+	    wanted.search[0] == '\0' &&
+	    resolvconf_part_empty(&ipv6_dns_owned)) {
 		ipv6_resolv_seen = identity;
 		return;
 	}
 
-	/* The file's text (none when it is not there). */
-	length = 0;
+	/* Reads the existing file without truncating an oversized file. */
+	length = 0U;
+	status = 0;
 	descriptor = open(IPV6_RESOLV_PATH, O_RDONLY | O_CLOEXEC);
-	if (descriptor >= 0) {
-		count = read(descriptor, ipv6_resolv_current, sizeof(ipv6_resolv_current) - 1U);
-		close(descriptor);
-		if (count > 0)
-			length = (size_t)count;
+	if (descriptor < 0) {
+		if (errno != ENOENT)
+			status = -1;
+	} else {
+		while (length < sizeof(ipv6_resolv_current) - 1U) {
+			count = read(descriptor,
+				     ipv6_resolv_current + length,
+				     sizeof(ipv6_resolv_current) - 1U - length);
+			if (count < 0 && errno == EINTR)
+				continue;
+			if (count < 0) {
+				status = -1;
+				break;
+			}
+			if (count == 0)
+				break;
+			length += (size_t)count;
+		}
+		if (status == 0 && length == sizeof(ipv6_resolv_current) - 1U) {
+			for (;;) {
+				count = read(descriptor, &extra, sizeof(extra));
+				if (count < 0 && errno == EINTR)
+					continue;
+				if (count < 0)
+					status = -1;
+				else if (count > 0) {
+					errno = EFBIG;
+					status = -1;
+				}
+				break;
+			}
+		}
+		saved = errno;
+		if (close(descriptor) != 0 && status == 0)
+			status = -1;
+		else if (status != 0)
+			errno = saved;
 	}
 
 	/* Ended as a string. */
 	ipv6_resolv_current[length] = '\0';
 
 	/* The merge, written when it changes the file. */
-	status = resolver6_merge(ipv6_resolv_current, length, &ipv6_dns_owned, &wanted, search, ipv6_resolv_output,
-	    sizeof(ipv6_resolv_output), &owned);
+	if (status == 0) {
+		status = resolver6_merge(ipv6_resolv_current,
+					 length,
+					 &ipv6_dns_owned,
+					 &wanted,
+					 ipv6_resolv_output,
+					 sizeof(ipv6_resolv_output),
+					 &owned);
+		if (status < 0)
+			errno = EOVERFLOW;
+	}
 	if (status > 0)
 		status = ipv6_resolver_write(ipv6_resolv_output);
 	if (status < 0)

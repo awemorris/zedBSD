@@ -46,8 +46,8 @@
 /*
  * The native word after the vendor suffix, which only this executor writes
  * (the Venus renderers stop at the vendor suffix): its tag ("TANZ" read
- * little endian) and its feature bits, of which bit 0 is H.264 decode and
- * bit 2 H.265 decode.
+ * little endian) and its feature bits, of which bit 0 is H.264 decode,
+ * bit 2 H.265 decode and bit 7 VP9 decode.
  */
 #define I915_CAPSET_NATIVE_TAG		0x5a4e4154U
 #define I915_CAPSET_NATIVE_VIDEO_H264	1U
@@ -68,6 +68,7 @@
  */
 #define I915_CAPSET_NATIVE_CORE12	16U
 #define I915_CAPSET_NATIVE_VIDEO_ENCODE_H264 32U
+#define I915_CAPSET_NATIVE_VIDEO_VP9	128U
 
 /*
  * Whether Vulkan video decode is offered.
@@ -360,7 +361,7 @@ i915_render_capset_fill(
 	vk->capset[160U / 4U] = I915_CAPSET_VENDOR_TAG;
 	vk->capset[164U / 4U] = I915_CAPSET_VENDOR_FLAGS;
 	vk->capset_bytes = 168U;
-	kern_logf("i915: vk: XXX capset declares vendor flags 7 for the connectivity check (contracts not implemented beyond the happy path)\n");
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: vk: XXX capset declares vendor flags 7 for the connectivity check (contracts not implemented beyond the happy path)\n");
 
 	/*
 	 * Appends the native word: the Vulkan 1.1 and 1.2 queries are answered, a
@@ -376,7 +377,8 @@ i915_render_capset_fill(
 	if (vk->video) {
 		vk->capset[172U / 4U] |= I915_CAPSET_NATIVE_VIDEO_H264 |
 					 I915_CAPSET_NATIVE_VIDEO_H265 |
-					 I915_CAPSET_NATIVE_VIDEO_ENCODE_H264;
-		kern_logf("i915: vk: capset declares H.264 and H.265 video decode and H.264 encode\n");
+					 I915_CAPSET_NATIVE_VIDEO_ENCODE_H264 |
+					 I915_CAPSET_NATIVE_VIDEO_VP9;
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: vk: capset declares H.264, H.265 and VP9 video decode and H.264 encode\n");
 	}
 }

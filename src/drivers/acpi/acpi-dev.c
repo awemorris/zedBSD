@@ -13,6 +13,8 @@
  * path (such as "\\_SB.PCI0._CRS") evaluates it, and the reads that follow
  * give "PATH = VALUE".  The lines are the ones the host tests print, so a
  * namespace read in a guest compares with the host's line for line.
+ * Writing "table NAME" instead, with the four characters of a table's
+ * signature, makes the reads give the bytes of that firmware table.
  */
 
 #include <drivers/kapi/kcrt.h>
@@ -39,6 +41,14 @@
 #define PATH_LENGTH_MAX		512U
 
 /*
+ * What a write that asks for a firmware table starts with, and the length
+ * of that start and of a table's signature.  A path never starts so.
+ */
+#define TABLE_COMMAND		"table "
+#define TABLE_COMMAND_LENGTH	6U
+#define SIGNATURE_LENGTH	4U
+
+/*
  * What one open of /dev/acpi reads: the text, how far it has been read,
  * and whether it was made yet.  The lock keeps two reads of the same file
  * from making it twice.
@@ -54,6 +64,8 @@ static int acpi_open(struct file *file);
 static int acpi_close(struct file *file);
 static ssize_t acpi_read(struct file *file, void *buffer, size_t size);
 static ssize_t acpi_write(struct file *file, const void *buffer, size_t size);
+static int write_table(struct acpi_open *state, const char *name);
+static bool signature_valid(const char *name);
 
 /*
  * The operations of /dev/acpi.
@@ -181,7 +193,7 @@ acpi_read(
 	return (ssize_t)count;
 }
 
-/* Evaluates the path written; the reads that follow give the result. */
+/* Evaluates the path written, or takes the table it names; the reads that follow give the result. */
 static ssize_t
 acpi_write(
 	struct file *file,
@@ -191,6 +203,8 @@ acpi_write(
 	struct acpi_open *state;
 	char path[PATH_LENGTH_MAX];
 	size_t length;
+	int compared;
+	int error;
 
 	/* Refuses a path too long to be one. */
 	if (size == 0 || size >= sizeof(path))
@@ -207,12 +221,29 @@ acpi_write(
 		length--;
 	path[length] = '\0';
 
+	/* A write that starts with the table command asks for a table, not an evaluation. */
+	state = cdev_file_private(file);
+	compared = 1;
+	if (size >= TABLE_COMMAND_LENGTH)
+		compared = kern_memcmp(buffer, TABLE_COMMAND, TABLE_COMMAND_LENGTH);
+	if (compared == 0) {
+		/* The name is what follows the command, without the line end. */
+		if (length != TABLE_COMMAND_LENGTH + SIGNATURE_LENGTH)
+			return -EINVAL;
+
+		error = write_table(state, path + TABLE_COMMAND_LENGTH);
+		if (error != 0)
+			return -error;
+
+		/* Succeeded: the whole write was taken. */
+		return (ssize_t)size;
+	}
+
 	/*
 	 * Replaces the open's text with the evaluation; made tells later reads
 	 * that the text is there, and they start at its start.  A failed
 	 * evaluation is itself the text the reads give.
 	 */
-	state = cdev_file_private(file);
 	mutex_lock(&state->lock);
 
 	drv_acpi_text_release(&state->text);
@@ -225,4 +256,90 @@ acpi_write(
 
 	/* Succeeded: the whole write was taken. */
 	return (ssize_t)size;
+}
+
+/*
+ * Replaces the open's text with the bytes of the table of a signature.
+ *
+ * A table that cannot be had is the text "table NAME = error N", as a
+ * failed evaluation is.  A text that cannot hold the whole table is left
+ * empty, and the error is returned for the write to report.
+ */
+static int
+write_table(
+	struct acpi_open *state,
+	const char *name)
+{
+	const uint8_t *data;
+	size_t length;
+	bool valid;
+	int lookup;
+	int error;
+
+	/* Refuses a name that cannot be a signature, keeping the text there was. */
+	valid = signature_valid(name);
+	if (!valid)
+		return EINVAL;
+
+	/* Borrows the kernel's copy of the table, which stays for the life of the system. */
+	data = NULL;
+	length = 0;
+	lookup = drv_acpi_table_lookup(name, &data, &length);
+
+	/* Replaces the text; made tells later reads that it is there, and they start at its start. */
+	mutex_lock(&state->lock);
+
+	drv_acpi_text_release(&state->text);
+	drv_acpi_text_init(&state->text);
+
+	error = 0;
+	if (lookup != 0) {
+		drv_acpi_text_printf(&state->text, "table %s = error %d\n", name, lookup);
+	} else {
+		error = drv_acpi_text_bytes(&state->text, data, length);
+	}
+
+	/* Forgets the failure with the empty text, so that the open reads as ended. */
+	if (error != 0) {
+		drv_acpi_text_release(&state->text);
+		drv_acpi_text_init(&state->text);
+	}
+
+	state->made = true;
+	state->position = 0;
+
+	mutex_unlock(&state->lock);
+
+	/* Reports a text that could not hold the table. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the text holds the table or the lookup's error. */
+	return 0;
+}
+
+/* Tells whether a name is four letters or digits, as a table's signature is. */
+static bool
+signature_valid(
+	const char *name)
+{
+	unsigned index;
+	char character;
+
+	/* Checks each of the four characters; a terminator among them is neither. */
+	for (index = 0; index < SIGNATURE_LENGTH; index++) {
+		/* A capital letter, a small letter or a digit goes on. */
+		character = name[index];
+		if (character >= 'A' && character <= 'Z')
+			continue;
+		if (character >= 'a' && character <= 'z')
+			continue;
+		if (character >= '0' && character <= '9')
+			continue;
+
+		return false;
+	}
+
+	/* The signature ends here, with all four characters checked. */
+	return true;
 }

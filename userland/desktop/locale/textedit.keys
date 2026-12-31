@@ -1,0 +1,82 @@
+# Text Editor's texts that reach kl_tr through a variable (mk/tools/tr.py reads this with the source).
+# The menus (menu.c's tables) and their recent files' line.
+msg	File
+msg	New
+msg	Open...
+msg	Open Recent
+msg	Save
+msg	Save As...
+msg	Close
+msg	Quit Text Editor
+msg	Edit
+msg	Undo
+msg	Redo
+msg	Cut
+msg	Copy
+msg	Paste
+msg	Select All
+msg	Find...
+msg	Find Next
+msg	Find Previous
+msg	Replace...
+msg	View
+msg	Line Numbers
+msg	Word Wrap
+msg	Bigger Text
+msg	Smaller Text
+msg	Actual Size
+msg	Help
+msg	About Text Editor
+msg	No Recent Files
+# The window's title and a new document's name (main.c, app.c).
+msg	Text Editor
+# The chooser's filters (main.c's table).
+msg	Text Files
+msg	All Files
+# The Find and Replace panels (main.c).
+# The dialogs (app.c te_app_dialog_words).
+msg	Don't Save
+msg	Cancel
+msg	Overwrite
+msg	OK
+# The messages at the bottom of the frame (app.c, edit.c).
+msg	New file
+msg	Can't open "{1}": {2}
+msg	Can't save "{1}": {2}
+msg	Can't show the files of "{1}": {2}
+msg	Opened as {1}. Saving writes some bytes another way; the characters stay.
+msg	Opened as {1}
+msg	Some bytes aren't valid UTF-8; they are kept as they are.
+msg	That file is read-only. Save with another name.
+msg	Only a file can be opened here.
+msg	The file's name is too long to open.
+msg	Not enough memory to open this file.
+msg	Saved as UTF-8: some characters don't exist in {1}.
+msg	Saved
+msg	"{1}" is no longer there.
+msg	Type the text to find.
+msg	No matches for "{1}"
+msg	No file chooser is available.
+msg	"{1}" is too large to edit.
+msg	"{1}" isn't a plain text file.
+msg	"{1}" is a folder.
+msg	Not enough memory to copy.
+msg	Not enough memory to paste.
+msg	Not enough memory to undo.
+msg	Not enough memory to redo.
+msg	Search wrapped
+msg	Not enough memory to replace.
+msg	Not enough memory: some places were not replaced.
+msg	Not enough memory: this change can't be undone.
+msg	Not enough memory.
+# The line and column at the bottom right (draw.c).
+# The system's reasons (strerror), said after a failure.
+msg	No such file or directory
+msg	Permission denied
+msg	No space left on device
+msg	Read-only file system
+msg	Input/output error
+msg	File exists
+msg	Is a directory
+msg	Operation not permitted
+msg	Cannot allocate memory

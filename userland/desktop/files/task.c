@@ -6,7 +6,7 @@
  */
 
 /*
- * The background tasks of files (spec §33): copy, move, move to
+ * The background tasks of files: copy, move, move to
  * the trash, put back, delete, duplicate and link.
  *
  * A task runs inside the main loop a slice of time at a time, so the
@@ -31,6 +31,9 @@
  * back from the trash.  A replaced item goes to the trash first, by steps
  * planned before the source's, so that undo can put it back; when there is
  * no trash the source is not moved or copied and nothing is removed.  A
+ * replacement for good without a trash puts the new item on the disk under a
+ * hidden name, swaps it into the name, and only then deletes the old item and,
+ * for a move, the source; a copy that never takes the name is removed.  A
  * folder whose name a folder has may be merged into it: the source is
  * replaced in the task by its contents, each going into that folder and
  * asked about again when its own name is taken; a move removes the emptied
@@ -38,6 +41,7 @@
  */
 
 #include "ops.h"
+#include "mounts.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -62,9 +66,12 @@ enum task_target {
 
 /*
  * The mark in a task's failed table of a source whose folder or trash record
- * could not be made: nothing more of it is done.  A plain failure is 1.
+ * could not be made: nothing more of it is done.  A plain failure is 1, and
+ * a planning failure while removing a permanently replaced folder is 4 so it
+ * does not block the swap that installs the new item.
  */
 #define TASK_BLOCKED		2
+#define TASK_CLEANUP_FAILED	4
 
 /*
  * The longest name an item keeps in a trash: with a number added twice (by
@@ -96,43 +103,57 @@ enum task_target {
 static unsigned task_next_id = 1U;
 
 static int task_plan(struct fm_task *task, uint64_t deadline);
+static void task_settle_drop(struct fm_task *task);
 static int task_plan_source(struct fm_task *task);
 static int task_resolve(struct fm_task *task, size_t owner, const char *source, const char *suffix, char *target, size_t size, unsigned *outcome);
+static void task_plan_replace_finish(struct fm_task *task);
+static void task_clear_replace(struct fm_task *task);
+static int task_temp_name(const struct fm_task *task, const char *folder, const char *base, const char *other, char *path, size_t size);
+static uint32_t task_random_u32(void);
 static int task_plan_walk(struct fm_task *task);
 static int task_plan_copy(struct fm_task *task, const char *source, const char *target, const struct stat *status);
 static int task_plan_transfer(struct fm_task *task, const char *source, const char *target, const struct stat *status);
-static int task_plan_removals(struct fm_task *task, size_t first);
+static int task_plan_removals(struct fm_task *task, size_t first, int guarded);
 static int task_plan_syncs(struct fm_task *task, size_t first);
 static void task_plan_record(struct fm_task *task);
 static void task_sync_folder(struct fm_task *task, const struct fm_step *step);
+static void task_finish_folder(const struct fm_task *task, const struct fm_step *step);
+static void task_rmdir_empty(const char *path);
 static void task_remove_moved(struct fm_task *task, struct fm_step *step);
 static int task_unchanged(const struct fm_step *copy, const char *path, const struct stat *status);
 static void task_fail_changed(struct fm_task *task, size_t owner, const char *path);
 static int task_walk_finish(struct fm_task *task, int error);
-static int task_plan_delete(struct fm_task *task, const char *source, const struct stat *status);
+static int task_plan_delete(struct fm_task *task, const char *source, const char *target, const struct stat *status, int guarded);
 static int task_plan_trash(struct fm_task *task, const char *trash, const char *source, const struct stat *status, char *trashed, size_t size);
 static int task_push_walk(struct fm_task *task, const char *source, const char *target, int post_order);
 static struct fm_step *task_add(struct fm_task *task, unsigned kind, const char *source, const char *target);
 static int task_run(struct fm_task *task, uint64_t deadline);
 static int task_run_step(struct fm_task *task, struct fm_step *step, uint64_t deadline);
+static int task_aside_step(const struct fm_task *task, const struct fm_step *step);
 static void task_drop_record(const struct fm_task *task, const struct fm_step *step);
 static int task_copy_follows(const struct fm_task *task, const struct fm_step *step);
 static int task_copy_chunk(struct fm_task *task, struct fm_step *step, uint64_t deadline);
 static void task_copy_xattrs(int in, int out);
 static void task_copy_close(struct fm_task *task, int keep);
 static void task_fail(struct fm_task *task, size_t owner, int error, const char *path);
+static void task_fail_cleanup(struct fm_task *task, size_t owner, int error, const char *path);
+static void task_note_mount(struct fm_task *task);
 static char *task_join(const char *folder, const char *name);
 static const char *task_base(const char *path);
 static int task_nameless(const char *path);
 static int task_parent(const char *path, char *parent, size_t size);
+static int task_parent_device(const char *path, dev_t *device);
 static int task_same_folder(const char *left, const char *right);
 static int task_inside(const char *folder, const struct stat *item);
+static int task_in_trash(const char *path);
 static int task_holds_source(const struct fm_task *task, const char *target, const struct stat *item);
 static int task_mixed(const struct fm_task *task);
 static void task_trash_base(const char *path, char *base, size_t size);
 static int task_trash_record(const char *trash, const char *name, char *path, size_t size);
 static void task_put_back(struct fm_task *task);
+static void task_clear_staged(const struct fm_task *task, size_t owner);
 static void task_drop_empty_records(const struct fm_task *task);
+static void task_note_trashless(struct fm_task *task);
 static int task_step_reached(const struct fm_task *task, size_t owner, const char *path);
 static int task_unique_name(const struct fm_task *task, const char *folder, const char *name, const char *suffix, char *path, size_t size);
 static int task_taken(const struct fm_task *task, const char *path);
@@ -261,6 +282,9 @@ fm_path_parent(
  * destination folder (the trash for a move to the trash; unused for a put
  * back or a delete); NULL when memory runs out or a pre-detectable path
  * exceeds FM_OPS_PATH_MAX (with errno set to ENAMETOOLONG).
+ *
+ * FM_TASK_DROP makes a move that its plan turns into a copy when any source
+ * lies on another file system than the folder it goes into.
  */
 struct fm_task *
 fm_task_new(
@@ -275,6 +299,7 @@ fm_task_new(
 	size_t src_length;
 	size_t base_length;
 	size_t index;
+	int by_default;
 	int needs_dest_join;
 	int error;
 
@@ -286,6 +311,13 @@ fm_task_new(
 			errno = ENAMETOOLONG;
 			return NULL;
 		}
+	}
+
+	/* A drop starts as a move; no file system is asked here. */
+	by_default = 0;
+	if (kind == FM_TASK_DROP) {
+		by_default = 1;
+		kind = FM_TASK_MOVE;
 	}
 
 	needs_dest_join = 0;
@@ -322,6 +354,7 @@ fm_task_new(
 	task->id = task_next_id;
 	task_next_id++;
 	task->kind = kind;
+	task->by_default = by_default;
 	task->state = FM_TASK_PLANNING;
 	task->copy_in = -1;
 	task->copy_out = -1;
@@ -340,12 +373,14 @@ fm_task_new(
 	task->failed = calloc(count + 1U, 1U);
 	task->collisions = calloc(count + 1U, 1U);
 	task->replaced = calloc(count + 1U, sizeof(task->replaced[0]));
+	task->backups = calloc(count + 1U, sizeof(task->backups[0]));
 	task->folders = calloc(count + 1U, sizeof(task->folders[0]));
 	if (task->sources == NULL ||
 	    task->results == NULL ||
 	    task->failed == NULL ||
 	    task->collisions == NULL ||
 	    task->replaced == NULL ||
+	    task->backups == NULL ||
 	    task->folders == NULL) {
 		fm_task_free(task);
 		return NULL;
@@ -407,15 +442,18 @@ fm_task_step(
 	/* What was replaced by a source that did not arrive goes back; records of nothing go. */
 	task_put_back(task);
 	task_drop_empty_records(task);
+	task_note_trashless(task);
 
-	/* Succeeded: every step was carried out. */
-	task->state = FM_TASK_DONE;
+	/* Succeeded: every step was carried out, or a cancelled task's old item is deleted. */
+	task->state = task->clearing != 0 ? FM_TASK_CANCELLED : FM_TASK_DONE;
 	return 0;
 }
 
 /*
  * Stops a task: a file being copied is removed, the steps not yet carried
- * out are not.
+ * out are not.  The exception is the old item of a permanent replacement
+ * whose new item has the name: the task stays running, and fm_task_step
+ * deletes it and then ends the task as cancelled.
  */
 void
 fm_task_cancel(
@@ -425,10 +463,18 @@ fm_task_cancel(
 	if (task->state == FM_TASK_DONE || task->state == FM_TASK_CANCELLED)
 		return;
 
-	/* The half-copied file goes, what it was replacing goes back, and the task ends. */
+	/* The half-copied file goes. */
 	task_copy_close(task, 0);
+
+	/* The next step deletes an old item moved aside: the task goes on with such steps only. */
+	task->clearing = task->step_index < task->step_count && task_aside_step(task, &task->steps[task->step_index]);
+	if (task->clearing != 0)
+		return;
+
+	/* What the task was replacing goes back, and the task ends. */
 	task_put_back(task);
 	task_drop_empty_records(task);
+	task_note_trashless(task);
 	task->state = FM_TASK_CANCELLED;
 }
 
@@ -466,8 +512,9 @@ fm_task_free(
 		free(task->steps[index].link_source);
 	}
 
-	/* A trash record not yet planned for removal. */
+	/* A trash record or replacement state not yet planned. */
 	free(task->record);
+	task_clear_replace(task);
 
 	/* The table of steps. */
 	free(task->steps);
@@ -479,6 +526,8 @@ fm_task_free(
 			free(task->results[index]);
 		if (task->replaced != NULL)
 			free(task->replaced[index]);
+		if (task->backups != NULL)
+			free(task->backups[index]);
 		if (task->folders != NULL)
 			free(task->folders[index]);
 	}
@@ -487,14 +536,21 @@ fm_task_free(
 	for (index = 0; index < task->merged_count; index++)
 		free(task->merged[index]);
 
+	/* The paths a cut's paste was made from. */
+	for (index = 0; index < task->cut_count; index++)
+		free(task->cut_paths[index]);
+	free(task->cut_paths);
+
 	/* The tables themselves. */
 	free(task->sources);
 	free(task->results);
 	free(task->failed);
 	free(task->collisions);
 	free(task->replaced);
+	free(task->backups);
 	free(task->folders);
 	free(task->merged);
+	free(task->trashless);
 	free(task);
 }
 
@@ -518,6 +574,8 @@ fm_task_done(
 	limit = task->source_index;
 	if (task->walk_count != 0U && task->walks[0].owner < limit)
 		limit = task->walks[0].owner;
+	if (task->replace_pending != 0 && task->replace_owner < limit)
+		limit = task->replace_owner;
 	if (task->record != NULL && task->record_owner < limit)
 		limit = task->record_owner;
 
@@ -597,7 +655,7 @@ fm_task_moved(
 			continue;
 		copy = &task->steps[step->copied - 1U];
 		source = copy->link_source != NULL ? copy->link_source : copy->source;
-		if (source == NULL || copy->target == NULL)
+		if (source == NULL || copy->target == NULL || copy->staged != 0)
 			continue;
 		if (last_dir != NULL) {
 			cmp = strncmp(source, last_dir, last_dir_len);
@@ -804,7 +862,7 @@ fm_task_doubled(
 
 /*
  * Tells whether a source of a copy or a move can be merged into what has
- * its name in the destination (ws035-p115): both are folders (not links to
+ * its name in the destination: both are folders (not links to
  * folders), and neither holds the other.  1 when it can, 0 otherwise.
  */
 int
@@ -815,6 +873,7 @@ fm_task_can_merge(
 	struct stat status;
 	struct stat target_status;
 	char target[2 * FM_OPS_PATH_MAX + 32];
+	dev_t device;
 	int collides;
 	int written;
 	int error;
@@ -837,6 +896,13 @@ fm_task_can_merge(
 	folder = S_ISDIR(status.st_mode);
 	if (folder == 0)
 		return 0;
+
+	/* A move does not take a mount's contents away one by one (a drop from a mount copies them). */
+	if (task->kind == FM_TASK_MOVE && task->by_default == 0) {
+		error = task_parent_device(task->sources[index], &device);
+		if (error != 0 || device != status.st_dev)
+			return 0;
+	}
 
 	/* The item with its name is a folder too. */
 	written = snprintf(target, sizeof(target), "%s/%s", fm_task_folder(task, index), task_base(task->sources[index]));
@@ -863,7 +929,7 @@ fm_task_can_merge(
 
 /*
  * Merges a source folder into the folder with its name in the source's
- * destination (ws035-p115): at its place in the task the source is
+ * destination: at its place in the task the source is
  * replaced by the items it holds, sorted by name, each going into that
  * folder and keeping both until an answer says otherwise.  A move also
  * keeps the source folder to remove once it is empty.
@@ -953,6 +1019,7 @@ fm_task_merge(
 	free(task->folders[index]);
 	free(task->results[index]);
 	free(task->replaced[index]);
+	free(task->backups[index]);
 
 	/* The sources after it move along to make room for the items. */
 	tail = task->source_count - index - 1U;
@@ -960,6 +1027,7 @@ fm_task_merge(
 	memmove(&task->folders[index + name_count], &task->folders[index + 1U], tail * sizeof(task->folders[0]));
 	memmove(&task->results[index + name_count], &task->results[index + 1U], tail * sizeof(task->results[0]));
 	memmove(&task->replaced[index + name_count], &task->replaced[index + 1U], tail * sizeof(task->replaced[0]));
+	memmove(&task->backups[index + name_count], &task->backups[index + 1U], tail * sizeof(task->backups[0]));
 	memmove(&task->failed[index + name_count], &task->failed[index + 1U], tail * sizeof(task->failed[0]));
 	memmove(&task->collisions[index + name_count], &task->collisions[index + 1U], tail * sizeof(task->collisions[0]));
 
@@ -969,6 +1037,7 @@ fm_task_merge(
 		task->folders[index + name_index] = item_folders[name_index];
 		task->results[index + name_index] = NULL;
 		task->replaced[index + name_index] = NULL;
+		task->backups[index + name_index] = NULL;
 		task->failed[index + name_index] = 0;
 		task->collisions[index + name_index] = FM_COLLISION_KEEP_BOTH;
 	}
@@ -978,6 +1047,7 @@ fm_task_merge(
 	task->folders[count] = NULL;
 	task->results[count] = NULL;
 	task->replaced[count] = NULL;
+	task->backups[count] = NULL;
 	task->source_count = count;
 
 	/* The moved folder to remove at the end. */
@@ -1000,7 +1070,7 @@ fm_task_merge(
 
 /*
  * Returns the folder a source of a task goes into: its own when it has one
- * (a merged folder's items, a redo's pairs; ws035-p115), else the task's
+ * (a merged folder's items, a redo's pairs), else the task's
  * destination.
  */
 const char *
@@ -1020,7 +1090,7 @@ fm_task_folder(
 
 /*
  * Gives a source of a task a folder of its own to go into, in place of the
- * destination (ws035-p115: a redo puts each item where it first went).
+ * destination (a redo puts each item where it first went).
  * Returns 0, or an errno value.
  */
 int
@@ -1043,6 +1113,40 @@ fm_task_set_folder(
 	/* Succeeded: it replaces the one the source had. */
 	free(task->folders[index]);
 	task->folders[index] = copy;
+	return 0;
+}
+
+/*
+ * Adds a folder to remove at the end of a move task when empty (deepest
+ * first when added in creation order).  Returns 0, or an errno value.
+ */
+int
+fm_task_add_empty_folder(
+	struct fm_task *task,
+	const char *folder)
+{
+	char **grown;
+	char *copy;
+
+	/* Copies the path first so the task's table is left intact on failure. */
+	if (task == NULL || folder == NULL)
+		return EINVAL;
+	copy = strdup(folder);
+	if (copy == NULL)
+		return ENOMEM;
+
+	/* Appends the folder to the empty-folder cleanup list. */
+	grown = realloc(task->merged, (task->merged_count + 1U) * sizeof(task->merged[0]));
+	if (grown == NULL) {
+		free(copy);
+		return ENOMEM;
+	}
+
+	task->merged = grown;
+	task->merged[task->merged_count] = copy;
+	task->merged_count++;
+
+	/* Succeeded: the folder will be removed if empty when the task ends. */
 	return 0;
 }
 
@@ -1165,11 +1269,19 @@ task_plan(
 	uint64_t now;
 	int error;
 
+	/* A drop first learns whether it moves or copies. */
+	if (task->by_default != 0)
+		task_settle_drop(task);
+
 	/* Walks and sources, one at a time (a failure is recorded with its source and the plan goes on). */
 	for (;;) {
-		/* A folder being walked goes on first, then the next source, until none is left. */
+		/* A folder being walked goes on first, then permanent replacement finish, then the next source. */
 		if (task->walk_count != 0U) {
 			(void)task_plan_walk(task);
+		} else if (task->replace_pending != 0) {
+			/* Finishes a permanent replacement once its source has been staged. */
+			task_plan_replace_finish(task);
+			task->source_index++;
 		} else if (task->record != NULL) {
 			/* The record of an item put back goes after the whole of it. */
 			task_plan_record(task);
@@ -1177,14 +1289,16 @@ task_plan(
 			error = task_plan_source(task);
 
 			/* A source that failed is not planned again for the item it was replacing. */
-			if (error != 0)
+			if (error != 0) {
 				task->replacing = 0;
+				task_clear_replace(task);
+			}
 
-			/* A source whose replaced item is being removed is planned again once that is planned. */
-			if (task->replacing == 0)
+			/* A source whose replaced item is being removed or swapped waits before advancing. */
+			if (task->replacing == 0 && task->replace_pending == 0)
 				task->source_index++;
-		} else if (task->merged_count != 0U && task->merged_planned == 0) {
-			/* Last, the folders a move merged are removed once empty (ws035-p115). */
+		} else if (task->kind == FM_TASK_MOVE && task->merged_count != 0U && task->merged_planned == 0) {
+			/* Last, the folders a move merged are removed once empty. */
 			(void)task_plan_merged(task);
 		} else {
 			return 0;
@@ -1194,6 +1308,66 @@ task_plan(
 		now = fm_ops_clock();
 		if (now >= deadline)
 			return 1;
+	}
+}
+
+/*
+ * Decides what a drop does, once, before its first step: it copies when any
+ * source lies on another file system than the folder it goes into leads to
+ * (through a link too), or cannot be looked at for another reason than being
+ * gone, and stays a move otherwise.  A source that is gone, or whose folder
+ * cannot be looked at, decides nothing: the plan tells its failure.
+ */
+static void
+task_settle_drop(
+	struct fm_task *task)
+{
+	struct stat folder;
+	struct stat status;
+	const char *into;
+	const char *last;
+	size_t index;
+	int error;
+
+	/* Decided once. */
+	task->by_default = 0;
+
+	/* Each source against the folder it goes into, looked at again only when it changes. */
+	last = NULL;
+	for (index = 0; index < task->source_count; index++) {
+		into = fm_task_folder(task, index);
+		if (last == NULL || strcmp(into, last) != 0) {
+			last = NULL;
+			error = stat(into, &folder);
+			if (error != 0)
+				continue;
+			last = into;
+		}
+
+		/* A gone source says nothing; an unknown one, or one elsewhere, stays where it is. */
+		error = lstat(task->sources[index], &status);
+		if (error != 0 && (errno == ENOENT || errno == ENOTDIR))
+			continue;
+		if (error != 0 || status.st_dev != folder.st_dev) {
+			task->kind = FM_TASK_COPY;
+			return;
+		}
+	}
+
+	/* The folders merged away, which alone say it when they held nothing. */
+	if (task->merged_count == 0U)
+		return;
+	error = stat(task->destination, &folder);
+	if (error != 0)
+		return;
+	for (index = 0; index < task->merged_count; index++) {
+		error = lstat(task->merged[index], &status);
+		if (error != 0 && (errno == ENOENT || errno == ENOTDIR))
+			continue;
+		if (error != 0 || status.st_dev != folder.st_dev) {
+			task->kind = FM_TASK_COPY;
+			return;
+		}
 	}
 }
 
@@ -1214,9 +1388,11 @@ task_plan_source(
 	const char *folder;
 	size_t owner;
 	time_t deleted;
+	dev_t device;
 	unsigned outcome;
 	int same_device;
 	int same_folder;
+	int in_trash;
 	int nameless;
 	int error;
 	int trash_error;
@@ -1288,8 +1464,11 @@ task_plan_source(
 		if (outcome != TASK_TARGET_READY)
 			return 0;
 
-		/* The copy goes there; the tree is planned. */
-		task->results[owner] = strdup(target);
+		/* The copy goes to the real target (or its staging path when permanently replacing); the tree is planned. */
+		if (task->replace_pending != 0)
+			task->results[owner] = strdup(task->replace_target);
+		else
+			task->results[owner] = strdup(target);
 		error = task_plan_copy(task, source, target, &status);
 		break;
 	case FM_TASK_MOVE:
@@ -1319,19 +1498,34 @@ task_plan_source(
 		if (outcome != TASK_TARGET_READY)
 			return 0;
 
-		/* The item goes there. */
-		task->results[owner] = strdup(target);
+		/* The item goes to the real target (or its staging path when permanently replacing). */
+		if (task->replace_pending != 0)
+			task->results[owner] = strdup(task->replace_target);
+		else
+			task->results[owner] = strdup(target);
 
-		/* Within one file system a rename; across, a copy and the source's removal. */
+		/* Within one file system a rename; across (and moving out of cloud), a copy and removal. */
 		same_device = 0;
 		error = stat(folder, &target_status);
 		if (error == 0 && target_status.st_dev == status.st_dev)
 			same_device = 1;
-		if (same_device != 0) {
+		if (fm_mounts_is_cloud(source) != 0 && fm_mounts_is_cloud(folder) == 0)
+			same_device = 0;
+		if (same_device != 0 && task->replace_pending != 0) {
+			/* The source is not moved aside: the swap renames it straight to the name. */
+			free(task->replace_staging);
+			task->replace_staging = strdup(source);
+			error = 0;
+			if (task->replace_staging == NULL)
+				error = ENOMEM;
+		} else if (same_device != 0) {
 			step = task_add(task, FM_STEP_RENAME, source, target);
 			error = 0;
 			if (step == NULL)
 				error = ENOMEM;
+		} else if (task->replace_pending != 0) {
+			/* Only the copy: the source goes after the swap. */
+			error = task_plan_copy(task, source, target, &status);
 		} else {
 			error = task_plan_transfer(task, source, target, &status);
 		}
@@ -1339,9 +1533,18 @@ task_plan_source(
 		/* The move is planned. */
 		break;
 	case FM_TASK_TRASH:
+		/* An item in a trash already stays, with the record of where it was (an undo takes back what was put there). */
+		in_trash = 0;
+		if (task->undoing == 0)
+			in_trash = task_in_trash(source);
+		if (in_trash != 0) {
+			task->results[owner] = strdup(source);
+			break;
+		}
+
 		/*
-		 * The item into its trash: its volume's, or the home trash
-		 * (ws127-p003); the destination when neither is there.
+		 * The item into its trash: its volume's, or the home trash;
+		 * the destination when neither is there.
 		 */
 		error = fm_trash_for(source, trash, sizeof(trash));
 		if (error != 0)
@@ -1356,7 +1559,7 @@ task_plan_source(
 		/* The move into the trash is planned. */
 		break;
 	case FM_TASK_RESTORE:
-		/* The trash the item is in (a volume's, ws127-p003), else the destination. */
+		/* The trash the item is in (a volume's), else the destination. */
 		error = fm_trash_of(source, trash, sizeof(trash));
 		if (error != 0)
 			error = fm_path_copy(trash, sizeof(trash), task->destination);
@@ -1413,9 +1616,21 @@ task_plan_source(
 		}
 		break;
 	case FM_TASK_DELETE:
+		/* A mount is not emptied: what is in it is another file system's. */
+		error = task_parent_device(source, &device);
+		if (error == 0 && device != status.st_dev) {
+			task_fail(task, owner, EBUSY, source);
+			task_note_mount(task);
+			return -1;
+		}
+
+		/* The folder it is in could not be looked at. */
+		if (error != 0)
+			break;
+
 		/* The tree, children before their folders; a trashed item's record goes once all of it is gone. */
 		task->results[owner] = strdup(source);
-		error = task_plan_delete(task, source, &status);
+		error = task_plan_delete(task, source, NULL, &status, 0);
 		if (error == 0) {
 			trash_error = fm_trash_of(source, trash, sizeof(trash));
 			if (trash_error == 0) {
@@ -1483,6 +1698,8 @@ task_resolve(
 	struct stat status;
 	char trash[FM_OPS_PATH_MAX];
 	char trashed[2 * FM_OPS_PATH_MAX + 32];
+	char staging[2 * FM_OPS_PATH_MAX + 32];
+	char backup[2 * FM_OPS_PATH_MAX + 32];
 	const char *folder;
 	unsigned collision;
 	int collides;
@@ -1493,7 +1710,7 @@ task_resolve(
 	int missing;
 	int error;
 
-	/* Ready unless said otherwise; the source goes into its own folder (a merged one's, ws035-p115) or the destination. */
+	/* Ready unless said otherwise; the source goes into its own folder or the destination. */
 	*outcome = TASK_TARGET_READY;
 	folder = fm_task_folder(task, owner);
 
@@ -1558,29 +1775,305 @@ task_resolve(
 		return missing;
 
 	/*
-	 * It goes to its trash first (its volume's, ws127-p003), where undo
-	 * finds it again.  Without a trash it is not replaced: what the question
-	 * offers is not a removal that cannot be undone.
+	 * Moves the replaced item to its trash when one is available, so undo
+	 * can put it back.  A permanent replacement still tries the trash
+	 * first and only replaces in place without trash when confirmed.
 	 */
 	error = fm_trash_for(target, trash, sizeof(trash));
+	if (error == 0) {
+		error = task_plan_trash(task, trash, target, &status, trashed, sizeof(trashed));
+		if (error != 0)
+			return error;
+
+		/* Where the replaced item waits, for undo. */
+		task->replaced[owner] = strdup(trashed);
+
+		/*
+		 * The next planning of this source is its own: replacing tells
+		 * task_resolve to give it the name just freed.
+		 */
+		task->replacing = 1;
+		*outcome = TASK_TARGET_REMOVING;
+
+		/* Succeeded: the replaced item's removal is planned. */
+		return 0;
+	}
+
+	/* Without confirmation to delete permanently, a missing trash refuses replacement. */
+	if (collision != FM_COLLISION_REPLACE_FOREVER)
+		return error;
+
+	/* Chooses two distinct temporary names in the same folder for staging and backup. */
+	error = task_temp_name(task, folder, task_base(source), NULL, staging, sizeof(staging));
 	if (error != 0)
 		return error;
-	error = task_plan_trash(task, trash, target, &status, trashed, sizeof(trashed));
+	error = task_temp_name(task, folder, task_base(source), staging, backup, sizeof(backup));
 	if (error != 0)
 		return error;
 
-	/* Where the replaced item waits, for undo. */
-	task->replaced[owner] = strdup(trashed);
+	/* Keeps the permanent replacement state so swap and cleanup are planned after staging. */
+	task->replace_target = strdup(target);
+	task->replace_staging = strdup(staging);
+	task->replace_backup = strdup(backup);
+	task->backups[owner] = strdup(backup);
+	if (task->replace_target == NULL ||
+	    task->replace_staging == NULL ||
+	    task->replace_backup == NULL ||
+	    task->backups[owner] == NULL) {
+		task_clear_replace(task);
+		free(task->backups[owner]);
+		task->backups[owner] = NULL;
+		return ENOMEM;
+	}
+
+	task->replace_owner = owner;
+	task->replace_is_dir = S_ISDIR(status.st_mode) ? 1 : 0;
+	task->replace_device = status.st_dev;
+	task->replace_pending = 1;
+	task->replace_first = task->step_count;
+
+	/* Directs the source's copy or move into the staging path first. */
+	error = fm_path_copy(target, size, staging);
+	if (error != 0) {
+		task_clear_replace(task);
+		return error;
+	}
+
+	/* Succeeded: the source stages into a temporary name before the swap. */
+	return 0;
+}
+
+/*
+ * Plans the end of a permanent replacement once its source has been staged:
+ * the staged copy written to the disk, the swap, the new name written, then
+ * the old item deleted and, for a move by copy, the source removed.  Nothing
+ * after a step that fails is carried out.
+ */
+static void
+task_plan_replace_finish(
+	struct fm_task *task)
+{
+	struct fm_step *step;
+	struct fm_walk *walk;
+	size_t owner;
+	size_t first;
+	int has_copy;
+	int error;
+
+	/* Nothing to plan when no permanent replacement is pending. */
+	if (task->replace_pending == 0)
+		return;
+	owner = task->replace_owner;
+	task->owner = owner;
+
+	/* Skips the swap when staging itself failed during planning. */
+	if ((task->failed[owner] & (1 | TASK_BLOCKED)) != 0) {
+		task_clear_replace(task);
+		return;
+	}
+
+	/* A copy is on the disk before anything of the old item moves. */
+	first = task->replace_first;
+	has_copy = task->step_count > first;
+	if (has_copy != 0) {
+		error = task_plan_syncs(task, first);
+		if (error != 0) {
+			task_fail(task, owner, error, task->replace_target);
+			task_clear_replace(task);
+			return;
+		}
+	}
+
+	/* Moves the original item aside, moves the staged item into place, then deletes the original. */
+	step = task_add(task, FM_STEP_RENAME, task->replace_target, task->replace_backup);
+	if (step == NULL) {
+		task_fail(task, owner, ENOMEM, task->replace_target);
+		task_clear_replace(task);
+		return;
+	}
+	step->guarded = 1;
+
+	step = task_add(task, FM_STEP_RENAME, task->replace_staging, task->replace_target);
+	if (step == NULL) {
+		task_fail(task, owner, ENOMEM, task->replace_target);
+		task_clear_replace(task);
+		return;
+	}
+	step->guarded = 1;
+
+	/* The new item's name is on the disk before the old item and the source go. */
+	if (has_copy != 0) {
+		step = task_add(task, FM_STEP_SYNC, fm_task_folder(task, owner), NULL);
+		if (step == NULL) {
+			task_fail(task, owner, ENOMEM, task->replace_target);
+			task_clear_replace(task);
+			return;
+		}
+		step->copied = first + 1U;
+		step->guarded = 1;
+	}
 
 	/*
-	 * The next planning of this source is its own: replacing tells
-	 * task_resolve to give it the name just freed.
+	 * A moved source goes last.  Its walk is put under the old item's, so
+	 * that it is planned after it.
 	 */
-	task->replacing = 1;
-	*outcome = TASK_TARGET_REMOVING;
+	if (has_copy != 0 && task->kind == FM_TASK_MOVE) {
+		error = task_push_walk(task, task->sources[owner], NULL, 0);
+		if (error != 0) {
+			task_fail(task, owner, error, task->sources[owner]);
+			task_clear_replace(task);
+			return;
+		}
+		walk = &task->walks[task->walk_count - 1U];
+		walk->removal = 1;
+		walk->first = first;
+		walk->swapped = 1;
+	}
 
-	/* Succeeded: the replaced item's removal is planned. */
-	return 0;
+	/* Removes the moved-aside original item only if both renames succeeded. */
+	if (task->replace_is_dir == 0) {
+		step = task_add(task, FM_STEP_UNLINK, task->replace_backup, NULL);
+		if (step == NULL) {
+			task_fail_cleanup(task, owner, ENOMEM, task->replace_backup);
+			task_clear_replace(task);
+			return;
+		}
+
+		/* Keeps the moved-aside file intact if any prior step failed. */
+		step->guarded = 1;
+	} else {
+		error = task_push_walk(task, task->replace_target, task->replace_backup, 1);
+		if (error != 0) {
+			task_fail_cleanup(task, owner, error, task->replace_backup);
+			task_clear_replace(task);
+			return;
+		}
+
+		/* Marks the deletion walk guarded so planning errors do not block the rename swap. */
+		task->walks[task->walk_count - 1U].guarded = 1;
+		task->walks[task->walk_count - 1U].device = task->replace_device;
+	}
+
+	/* Clears the staging metadata now that the finishing steps are planned. */
+	task_clear_replace(task);
+}
+
+/* Releases the temporary paths held while planning a permanent replacement. */
+static void
+task_clear_replace(
+	struct fm_task *task)
+{
+	/* Frees any buffered paths and clears the pending flag. */
+	free(task->replace_target);
+	free(task->replace_staging);
+	free(task->replace_backup);
+	task->replace_target = NULL;
+	task->replace_staging = NULL;
+	task->replace_backup = NULL;
+	task->replace_pending = 0;
+	task->replace_is_dir = 0;
+	task->replace_first = 0U;
+}
+
+/* Chooses a hidden temporary path (.name.hex) in folder that does not exist or collide. */
+static int
+task_temp_name(
+	const struct fm_task *task,
+	const char *folder,
+	const char *base,
+	const char *other,
+	char *path,
+	size_t size)
+{
+	struct stat status;
+	size_t folder_len;
+	size_t stem_len;
+	size_t max_stem;
+	unsigned attempt;
+	uint32_t token;
+	int root;
+	int written;
+	int taken;
+
+	/* Computes the longest UTF-8 prefix of base that fits both NAME_MAX and path buffers. */
+	folder_len = strlen(folder);
+	root = strcmp(folder, "/");
+	if (root == 0)
+		folder_len = 0U;
+	max_stem = 255U - 10U;
+	if (folder_len + 12U >= FM_OPS_PATH_MAX || folder_len + 12U >= size)
+		return ENAMETOOLONG;
+	if (FM_OPS_PATH_MAX - 1U - folder_len - 11U < max_stem)
+		max_stem = FM_OPS_PATH_MAX - 1U - folder_len - 11U;
+	if (size - 1U - folder_len - 11U < max_stem)
+		max_stem = size - 1U - folder_len - 11U;
+
+	/* Truncates at a UTF-8 character boundary. */
+	stem_len = strlen(base);
+	if (stem_len > max_stem) {
+		stem_len = max_stem;
+		while (stem_len > 0U && ((unsigned char)base[stem_len] & 0xc0U) == 0x80U)
+			stem_len--;
+	}
+	if (stem_len == 0U)
+		return ENAMETOOLONG;
+
+	/* Tries random suffixes until one is free on disk and in the task plan. */
+	for (attempt = 0U; attempt < 1000U; attempt++) {
+		token = task_random_u32();
+		if (root == 0)
+			written = snprintf(path, size, "/.%.*s.%08x", (int)stem_len, base, (unsigned)token);
+		else
+			written = snprintf(path, size, "%s/.%.*s.%08x", folder, (int)stem_len, base, (unsigned)token);
+		if (written < 0 || (size_t)written >= size || (size_t)written >= FM_OPS_PATH_MAX)
+			return ENAMETOOLONG;
+
+		/* Avoids matching the companion temporary name. */
+		if (other != NULL && strcmp(path, other) == 0)
+			continue;
+
+		/* Skips any name already on disk or claimed by the task. */
+		taken = lstat(path, &status);
+		if (taken == 0 || errno != ENOENT)
+			continue;
+		if (task != NULL && task_taken(task, path) != 0)
+			continue;
+
+		/* Succeeded: temporary path is unused. */
+		return 0;
+	}
+
+	/* Exhausted random candidates without finding an unused name. */
+	return EEXIST;
+}
+
+/* Generates a 32-bit random value for temporary file names. */
+static uint32_t
+task_random_u32(void)
+{
+	static uint32_t fallback_state;
+	struct timespec now;
+	uint32_t value;
+	ssize_t got;
+	int fd;
+
+	/* Prefers the kernel entropy pool when readable. */
+	value = 0U;
+	fd = open("/dev/urandom", O_RDONLY);
+	if (fd >= 0) {
+		got = read(fd, &value, sizeof(value));
+		close(fd);
+		if (got == (ssize_t)sizeof(value))
+			return value;
+	}
+
+	/* Mixes monotonic clock, process ID, and a counter when entropy device is unavailable. */
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	fallback_state = fallback_state * 1664525U + 1013904223U;
+	value = fallback_state ^ (uint32_t)now.tv_nsec ^ (uint32_t)now.tv_sec ^ (uint32_t)getpid();
+
+	/* Succeeded: returns a non-deterministic token. */
+	return value;
 }
 
 /*
@@ -1598,6 +2091,7 @@ task_plan_walk(
 	char *source;
 	char *target;
 	size_t owner;
+	int mount;
 	int error;
 	int dot;
 
@@ -1608,7 +2102,7 @@ task_plan_walk(
 
 	/* A moved folder's removals, now that its copy is planned. */
 	if (walk->removal != 0) {
-		error = task_plan_removals(task, walk->first);
+		error = task_plan_removals(task, walk->first, walk->swapped);
 		if (error != 0)
 			task_fail(task, owner, error, walk->source);
 		(void)task_walk_finish(task, error);
@@ -1619,7 +2113,10 @@ task_plan_walk(
 	if (walk->directory == NULL) {
 		walk->directory = opendir(walk->source);
 		if (walk->directory == NULL) {
-			task_fail(task, owner, errno, walk->source);
+			if (walk->guarded != 0)
+				task_fail_cleanup(task, owner, errno, walk->source);
+			else
+				task_fail(task, owner, errno, walk->source);
 			error = task_walk_finish(task, -1);
 			return error;
 		}
@@ -1631,7 +2128,10 @@ task_plan_walk(
 		item = readdir(walk->directory);
 		if (item == NULL && errno != 0) {
 			/* A listing that stopped early is not the end of the folder. */
-			task_fail(task, owner, errno, walk->source);
+			if (walk->guarded != 0)
+				task_fail_cleanup(task, owner, errno, walk->source);
+			else
+				task_fail(task, owner, errno, walk->source);
 			error = task_walk_finish(task, -1);
 			return error;
 		}
@@ -1673,25 +2173,38 @@ task_plan_walk(
 	/* Rejects a child whose source or destination path exceeds the path limit without stopping siblings. */
 	if (strlen(source) >= FM_OPS_PATH_MAX || (target != NULL && strlen(target) >= FM_OPS_PATH_MAX)) {
 		walk->had_error = 1;
-		task_fail(task, owner, ENAMETOOLONG, source);
+		if (walk->guarded != 0)
+			task_fail_cleanup(task, owner, ENAMETOOLONG, source);
+		else
+			task_fail(task, owner, ENAMETOOLONG, source);
 		free(source);
 		free(target);
 		return ENAMETOOLONG;
 	}
 
-	/* What the entry is, and its steps (a folder's contents are walked next, which may move the walks). */
+	/* What the entry is, and its steps (a folder's contents are walked next, which may move the walks); a removal leaves a mount alone. */
+	mount = 0;
 	error = lstat(source, &status);
-	if (error != 0)
+	if (error != 0) {
 		error = errno;
-	else if (walk->post_order != 0)
-		error = task_plan_delete(task, source, &status);
-	else
+	} else if (walk->post_order != 0 && status.st_dev != walk->device) {
+		error = EBUSY;
+		mount = 1;
+	} else if (walk->post_order != 0) {
+		error = task_plan_delete(task, source, target, &status, walk->guarded);
+	} else {
 		error = task_plan_copy(task, source, target, &status);
+	}
 
 	/* A failed entry is recorded: it stays, and so do the folders above it. */
 	if (error != 0) {
 		task->walks[task->walk_count - 1U].had_error = 1;
-		task_fail(task, owner, error, source);
+		if (task->walks[task->walk_count - 1U].guarded != 0)
+			task_fail_cleanup(task, owner, error, source);
+		else
+			task_fail(task, owner, error, source);
+		if (mount != 0)
+			task_note_mount(task);
 	}
 
 	/* The paths are not needed any more. */
@@ -1714,6 +2227,7 @@ task_walk_finish(
 {
 	struct fm_walk *walk;
 	struct fm_step *step;
+	const char *remove_path;
 
 	/* The folder is closed. */
 	walk = &task->walks[task->walk_count - 1U];
@@ -1721,12 +2235,40 @@ task_walk_finish(
 		closedir(walk->directory);
 	walk->directory = NULL;
 
-	/* A folder whose contents were removed is removed itself, unless a child failed inside it. */
-	if (walk->post_order != 0 && error == 0 && walk->had_error == 0) {
-		step = task_add(task, FM_STEP_RMDIR, walk->source, NULL);
+	/* A folder whose contents were copied without walk errors gets its mode, times, and attributes. */
+	if (walk->post_order == 0 &&
+	    walk->removal == 0 &&
+	    walk->target != NULL &&
+	    walk->mkdir_step != 0U &&
+	    error == 0 &&
+	    walk->had_error == 0) {
+		task->owner = walk->owner;
+		step = task_add(task, FM_STEP_FOLDER_DONE, walk->source, walk->target);
 		if (step == NULL) {
 			error = ENOMEM;
-			task_fail(task, walk->owner, error, walk->source);
+			task_fail(task, walk->owner, error, walk->target);
+		} else {
+			step->mode = walk->mode;
+			step->modified = walk->modified;
+			step->accessed = walk->accessed;
+			step->mkdir_step = walk->mkdir_step;
+		}
+	}
+
+	/* A folder whose contents were removed is removed itself, unless a child failed inside it. */
+	if (walk->post_order != 0 && error == 0 && walk->had_error == 0) {
+		remove_path = walk->source;
+		if (walk->target != NULL)
+			remove_path = walk->target;
+		step = task_add(task, FM_STEP_RMDIR, remove_path, NULL);
+		if (step == NULL) {
+			error = ENOMEM;
+			if (walk->guarded != 0)
+				task_fail_cleanup(task, walk->owner, error, remove_path);
+			else
+				task_fail(task, walk->owner, error, remove_path);
+		} else {
+			step->guarded = walk->guarded;
 		}
 	}
 
@@ -1787,7 +2329,7 @@ task_plan_transfer(
 	error = task_plan_copy(task, source, target, status);
 	if (error != 0)
 		return error;
-	error = task_plan_removals(task, first);
+	error = task_plan_removals(task, first, 0);
 	if (error != 0)
 		return error;
 
@@ -1798,26 +2340,47 @@ task_plan_transfer(
 /*
  * Plans the removals of what the copying steps from an index on copy, the
  * last copied first (a folder's contents before the folder), once the
- * folders they copied into are on the disk.
+ * folders they copied into are on the disk.  Guarded removals follow a swap:
+ * the folders were written before it, under names that are gone by then, and
+ * nothing is removed once the source has failed.  What was copied out of a
+ * mount is not removed there: the mount is told as a failure.
  */
 static int
 task_plan_removals(
 	struct fm_task *task,
-	size_t first)
+	size_t first,
+	int guarded)
 {
 	struct fm_step *step;
 	const char *path;
+	const char *kept;
+	dev_t device;
 	size_t index;
 	unsigned kind;
 	unsigned removal;
 	int error;
 
 	/* The new names are on the disk before any source goes. */
-	error = task_plan_syncs(task, first);
+	error = 0;
+	if (guarded == 0)
+		error = task_plan_syncs(task, first);
+	if (error != 0)
+		return error;
+
+	/* Nothing was copied. */
+	if (task->step_count == first)
+		return 0;
+
+	/* The file system the item itself is on, by the folder it is in. */
+	path = task->steps[first].source;
+	if (task->steps[first].link_source != NULL)
+		path = task->steps[first].link_source;
+	error = task_parent_device(path, &device);
 	if (error != 0)
 		return error;
 
 	/* Each copying step, from the last back to the first. */
+	kept = NULL;
 	for (index = task->step_count; index > first; index--) {
 		kind = task->steps[index - 1U].kind;
 		if (kind == FM_STEP_COPY) {
@@ -1837,12 +2400,25 @@ task_plan_removals(
 		if (path == NULL)
 			continue;
 
+		/* What is in a mount stays; the last one seen is the mount itself. */
+		if (task->steps[index - 1U].device != device) {
+			kept = path;
+			continue;
+		}
+
 		/* The copying step's source goes after it; the removal knows which step copied it. */
 		task->steps[index - 1U].moved = 1;
 		step = task_add(task, removal, path, NULL);
 		if (step == NULL)
 			return ENOMEM;
 		step->copied = index;
+		step->guarded = guarded;
+	}
+
+	/* The mount is told, as an item that did not go. */
+	if (kept != NULL) {
+		task_fail(task, task->owner, EBUSY, kept);
+		task_note_mount(task);
 	}
 
 	/* Succeeded: the removals are planned. */
@@ -1919,20 +2495,36 @@ task_plan_copy(
 	const struct stat *status)
 {
 	struct fm_step *step;
+	struct fm_walk *walk;
 	char link[FM_OPS_PATH_MAX];
 	ssize_t length;
+	size_t mkdir_step;
 	int regular;
 	int folder;
 	int link_kind;
+	int error;
 
-	/* A folder: made, then its contents walked. */
+	/* A folder: made writable first, then its contents walked, then restored to its mode and times. */
 	folder = S_ISDIR(status->st_mode);
 	if (folder != 0) {
 		step = task_add(task, FM_STEP_MKDIR, source, target);
 		if (step == NULL)
 			return ENOMEM;
+		step->device = status->st_dev;
 		step->mode = status->st_mode & 07777;
-		return task_push_walk(task, source, target, 0);
+		step->modified = status->st_mtime;
+		step->accessed = status->st_atime;
+		step->staged = task->replace_pending;
+		mkdir_step = task->step_count;
+		error = task_push_walk(task, source, target, 0);
+		if (error != 0)
+			return error;
+		walk = &task->walks[task->walk_count - 1U];
+		walk->mode = step->mode;
+		walk->modified = step->modified;
+		walk->accessed = step->accessed;
+		walk->mkdir_step = mkdir_step;
+		return 0;
 	}
 
 	/* A symbolic link: a link to the same text. */
@@ -1945,6 +2537,8 @@ task_plan_copy(
 		step = task_add(task, FM_STEP_SYMLINK, link, target);
 		if (step == NULL)
 			return ENOMEM;
+		step->device = status->st_dev;
+		step->staged = task->replace_pending;
 		step->link_source = strdup(source);
 		if (step->link_source == NULL)
 			return ENOMEM;
@@ -1960,11 +2554,15 @@ task_plan_copy(
 	step = task_add(task, FM_STEP_COPY, source, target);
 	if (step == NULL)
 		return ENOMEM;
+	step->device = status->st_dev;
 	step->size = (uint64_t)status->st_size;
 	step->mode = status->st_mode & 07777;
 	step->modified = status->st_mtime;
 	step->accessed = status->st_atime;
+	step->staged = task->replace_pending;
 	task->bytes_total += step->size;
+	if (fm_mounts_is_cloud(source) != 0 && status->st_size > 0 && status->st_blocks == 0)
+		task->has_away = 1;
 
 	/* Succeeded: the file's copy is planned. */
 	return 0;
@@ -1975,20 +2573,34 @@ static int
 task_plan_delete(
 	struct fm_task *task,
 	const char *source,
-	const struct stat *status)
+	const char *target,
+	const struct stat *status,
+	int guarded)
 {
 	struct fm_step *step;
+	const char *remove_path;
 	int folder;
+	int error;
 
 	/* A folder: its contents first, walked; the folder when the walk ends. */
 	folder = S_ISDIR(status->st_mode);
-	if (folder != 0)
-		return task_push_walk(task, source, NULL, 1);
+	if (folder != 0) {
+		error = task_push_walk(task, source, target, 1);
+		if (error != 0)
+			return error;
+		task->walks[task->walk_count - 1U].guarded = guarded;
+		task->walks[task->walk_count - 1U].device = status->st_dev;
+		return 0;
+	}
 
-	/* Anything else is unlinked. */
-	step = task_add(task, FM_STEP_UNLINK, source, NULL);
+	/* Anything else is unlinked (at its moved-aside path when permanently replacing). */
+	remove_path = source;
+	if (target != NULL)
+		remove_path = target;
+	step = task_add(task, FM_STEP_UNLINK, remove_path, NULL);
 	if (step == NULL)
 		return ENOMEM;
+	step->guarded = guarded;
 
 	/* Succeeded: the removal is planned. */
 	return 0;
@@ -2063,11 +2675,13 @@ task_plan_trash(
 	if (step == NULL)
 		return ENOMEM;
 
-	/* Within one file system a rename, across a copy and a removal. */
+	/* Within one file system a rename, across (or from cloud), a copy and removal. */
 	same_device = 0;
 	error = stat(files, &trash_status);
 	if (error == 0 && trash_status.st_dev == status->st_dev)
 		same_device = 1;
+	if (fm_mounts_is_cloud(source) != 0)
+		same_device = 0;
 	if (same_device != 0) {
 		step = task_add(task, FM_STEP_RENAME, source, trashed);
 		if (step == NULL)
@@ -2165,6 +2779,7 @@ task_add(
 
 	/* Every step but the making and removing of folders and records counts as one item. */
 	if (kind != FM_STEP_MKDIR &&
+	    kind != FM_STEP_FOLDER_DONE &&
 	    kind != FM_STEP_RMDIR &&
 	    kind != FM_STEP_RMDIR_EMPTY &&
 	    kind != FM_STEP_TRASHINFO &&
@@ -2191,6 +2806,10 @@ task_run(
 	while (task->step_index < task->step_count) {
 		step = &task->steps[task->step_index];
 
+		/* A cancelled task ends at the first step that does not delete the old item. */
+		if (task->clearing != 0 && task_aside_step(task, step) == 0)
+			return 0;
+
 		/* A step not finished in this slice goes on in the next. */
 		more = task_run_step(task, step, deadline);
 		if (more != 0)
@@ -2211,6 +2830,35 @@ task_run(
 	return 0;
 }
 
+/*
+ * Tells whether a step deletes an old item a permanent replacement moved
+ * aside, or puts the new item's name on the disk before that.  These steps
+ * come only after the renames, and are skipped when one of those failed.
+ */
+static int
+task_aside_step(
+	const struct fm_task *task,
+	const struct fm_step *step)
+{
+	const char *backup;
+	size_t length;
+	int differs;
+
+	/* Only a source that moved an old item aside has them. */
+	if (step->owner >= task->source_count || task->backups == NULL || task->backups[step->owner] == NULL)
+		return 0;
+	if (step->kind == FM_STEP_SYNC)
+		return step->guarded;
+	if (step->kind != FM_STEP_UNLINK && step->kind != FM_STEP_RMDIR)
+		return 0;
+
+	/* A removal of the item aside or of something in it. */
+	backup = task->backups[step->owner];
+	length = strlen(backup);
+	differs = strncmp(step->source, backup, length);
+	return differs == 0 && (step->source[length] == '\0' || step->source[length] == '/');
+}
+
 /* Carries out one step; returns 1 when a copy goes on in the next slice. */
 static int
 task_run_step(
@@ -2224,12 +2872,24 @@ task_run_step(
 	int error;
 
 	/* A source blocked by a folder or record that could not be made has nothing more done. */
-	if (step->owner < task->source_count && task->failed[step->owner] == TASK_BLOCKED)
+	if (step->owner < task->source_count && (task->failed[step->owner] & TASK_BLOCKED) != 0)
+		return 0;
+
+	/* A guarded swap or cleanup step does not run if its source failed earlier. */
+	if (step->guarded != 0 &&
+	    step->owner < task->source_count &&
+	    (task->failed[step->owner] & (1 | TASK_BLOCKED)) != 0)
 		return 0;
 
 	/* A folder a move copied into goes to the disk. */
 	if (step->kind == FM_STEP_SYNC) {
 		task_sync_folder(task, step);
+		return 0;
+	}
+
+	/* Applies mode, timestamps, and extended attributes to a copied folder after its children finish. */
+	if (step->kind == FM_STEP_FOLDER_DONE) {
+		task_finish_folder(task, step);
 		return 0;
 	}
 
@@ -2245,11 +2905,11 @@ task_run_step(
 	 * record of an item that was not put back whole stays.
 	 */
 	if ((step->kind == FM_STEP_RENAME || step->kind == FM_STEP_UNTRASHINFO) &&
-	    task->failed[step->owner] != 0)
+	    (task->failed[step->owner] & (1 | TASK_BLOCKED)) != 0)
 		return 0;
 
 	/* No record is written for a failed item that will not reach a trash; what is copied there needs one. */
-	if (step->kind == FM_STEP_TRASHINFO && task->failed[step->owner] != 0) {
+	if (step->kind == FM_STEP_TRASHINFO && (task->failed[step->owner] & (1 | TASK_BLOCKED)) != 0) {
 		copying = task_copy_follows(task, step);
 		if (copying == 0)
 			return 0;
@@ -2295,8 +2955,8 @@ task_run_step(
 		status = unlink(step->source);
 		break;
 	case FM_STEP_RMDIR_EMPTY:
-		/* A merged folder something stayed in (skipped, or failed to move) stays too; that is no failure. */
-		(void)rmdir(step->source);
+		/* Removes the folder when empty (ignoring non-empty/missing) and drops any matching trash record. */
+		task_rmdir_empty(step->source);
 		return 0;
 	default:
 		break;
@@ -2320,7 +2980,7 @@ task_run_step(
 
 		/* A folder another made, or no record in a trash: nothing more of this source is done. */
 		if (step->kind == FM_STEP_TRASHINFO || (step->kind == FM_STEP_MKDIR && error == EEXIST))
-			task->failed[step->owner] = TASK_BLOCKED;
+			task->failed[step->owner] |= TASK_BLOCKED;
 		return 0;
 	}
 
@@ -2329,11 +2989,71 @@ task_run_step(
 
 	/* Succeeded: one more item is done (folders and records are not counted). */
 	if (step->kind != FM_STEP_MKDIR &&
+	    step->kind != FM_STEP_FOLDER_DONE &&
 	    step->kind != FM_STEP_RMDIR &&
 	    step->kind != FM_STEP_TRASHINFO &&
 	    step->kind != FM_STEP_UNTRASHINFO)
 		task->files_done++;
 	return 0;
+}
+
+/* Applies a source folder's mode, timestamps, and extended attributes to a newly created folder. */
+static void
+task_finish_folder(
+	const struct fm_task *task,
+	const struct fm_step *step)
+{
+	struct timespec times[2];
+	int in;
+	int out;
+	int status;
+
+	/* Skips folders this task did not create (for instance existing folders during merge or mkdir failures). */
+	if (step->mkdir_step != 0U && task->steps[step->mkdir_step - 1U].done == 0)
+		return;
+
+	/* Opens the created folder without following symbolic links. */
+	out = open(step->target, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+	if (out < 0)
+		return;
+
+	/* Copies extended attributes from the source folder when it can be opened. */
+	in = open(step->source, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+	if (in >= 0) {
+		task_copy_xattrs(in, out);
+		(void)close(in);
+	}
+
+	/* Restores access and modification times, then mode (after attributes/times in case mode drops write permission). */
+	times[0].tv_sec = step->accessed;
+	times[0].tv_nsec = 0;
+	times[1].tv_sec = step->modified;
+	times[1].tv_nsec = 0;
+	status = futimens(out, times);
+	(void)status;
+	status = fchmod(out, step->mode);
+	(void)status;
+	(void)close(out);
+}
+
+/* Removes an empty folder created during a move without failing if non-empty, and cleans up any trash record. */
+static void
+task_rmdir_empty(
+	const char *path)
+{
+	char trash[FM_OPS_PATH_MAX];
+	char record[2 * FM_OPS_PATH_MAX + 32];
+	int status;
+
+	/* Leaves a non-empty or already-removed folder alone without reporting an error. */
+	status = rmdir(path);
+	if (status != 0)
+		return;
+
+	/* If this was a top-level folder inside a Trash, removes its .trashinfo file too. */
+	if (fm_trash_of(path, trash, sizeof(trash)) == 0 &&
+	    task_trash_record(trash, task_base(path), record, sizeof(record)) == 0)
+		(void)unlink(record);
 }
 
 /* Tells whether the step after this one copies something of the same source. */
@@ -2434,8 +3154,8 @@ task_remove_moved(
 		}
 		error = errno;
 
-		/* Left holding what failed, or else what came after the copy. */
-		if ((error == ENOTEMPTY || error == EEXIST) && task->failed[step->owner] != 0)
+		/* Left holding what failed (busy with a mount in it), or else what came after the copy. */
+		if ((error == ENOTEMPTY || error == EEXIST || error == EBUSY) && task->failed[step->owner] != 0)
 			return;
 		task_fail(task, step->owner, error, step->source);
 		return;
@@ -2459,7 +3179,35 @@ task_remove_moved(
 	/* The removal of what is now in the destination. */
 	error = unlink(step->source);
 	if (error != 0) {
-		task_fail(task, step->owner, errno, step->source);
+		size_t path_len;
+		int is_link;
+
+		error = errno;
+		path_len = strlen(step->source);
+		is_link = 0;
+		if (path_len >= 5U &&
+		    step->source[path_len - 5U] != '/' &&
+		    step->source[path_len - 4U] == '.' &&
+		    (step->source[path_len - 3U] == 'u' || step->source[path_len - 3U] == 'U') &&
+		    (step->source[path_len - 2U] == 'r' || step->source[path_len - 2U] == 'R') &&
+		    (step->source[path_len - 1U] == 'l' || step->source[path_len - 1U] == 'L'))
+			is_link = 1;
+		if (error == EPERM && task->kind == FM_TASK_MOVE &&
+		    (is_link != 0 || fm_mounts_is_cloud(step->source) != 0)) {
+			/* Remove only the newly written copy after source removal was refused with EPERM. */
+			if (copy->target != NULL)
+				(void)unlink(copy->target);
+			task->error_cloud_link = 1;
+			if (task->sources != NULL &&
+			    step->owner < task->source_count &&
+			    task->sources[step->owner] != NULL &&
+			    strcmp(task->sources[step->owner], step->source) == 0 &&
+			    task->results != NULL) {
+				free(task->results[step->owner]);
+				task->results[step->owner] = NULL;
+			}
+		}
+		task_fail(task, step->owner, error, step->source);
 		return;
 	}
 
@@ -2600,6 +3348,10 @@ task_copy_chunk(
 		step->inode = started.st_ino;
 		step->started_size = (uint64_t)started.st_size;
 		step->started_time = started.st_mtim;
+		if (fm_mounts_is_cloud(step->source) != 0 && started.st_size > 0 && started.st_blocks == 0)
+			task->cloud_fetching = 1;
+		else
+			task->cloud_fetching = 0;
 
 		/* The target, which must not exist yet. */
 		task->copy_out = open(step->target, O_WRONLY | O_CREAT | O_EXCL, 0600);
@@ -2674,8 +3426,8 @@ task_copy_chunk(
 		task->copy_done += (uint64_t)got;
 		task->bytes_done += (uint64_t)got;
 
-		/* A move's copy goes to the disk as it grows, not all at its end. */
-		if (step->moved != 0 && task->copy_done / TASK_SYNC_BYTES != (task->copy_done - (uint64_t)got) / TASK_SYNC_BYTES) {
+		/* A move's or a replacement's copy goes to the disk as it grows, not all at its end. */
+		if ((step->moved != 0 || step->staged != 0) && task->copy_done / TASK_SYNC_BYTES != (task->copy_done - (uint64_t)got) / TASK_SYNC_BYTES) {
 			status = fdatasync(task->copy_out);
 			if (status != 0) {
 				task_fail(task, step->owner, errno, kept);
@@ -2714,8 +3466,8 @@ task_copy_chunk(
 		return 0;
 	}
 
-	/* A move's copy is on the disk before its source can go. */
-	if (step->moved != 0) {
+	/* A move's copy is on the disk before its source can go, a replacement's before the old item can. */
+	if (step->moved != 0 || step->staged != 0) {
 		status = fsync(task->copy_out);
 		if (status != 0) {
 			task_fail(task, step->owner, errno, kept);
@@ -2794,6 +3546,8 @@ task_copy_close(
 	struct stat status;
 	int error;
 
+	task->cloud_fetching = 0;
+
 	/* No copy is open. */
 	if (task->copy_in < 0)
 		return;
@@ -2829,8 +3583,8 @@ task_fail(
 	size_t length;
 
 	/* The source failed (a block stays). */
-	if (owner < task->source_count && task->failed[owner] == 0)
-		task->failed[owner] = 1;
+	if (owner < task->source_count && (task->failed[owner] & (1 | TASK_BLOCKED)) == 0)
+		task->failed[owner] |= 1;
 	task->error_count++;
 
 	/* The first failure is the one told. */
@@ -2849,6 +3603,50 @@ task_fail(
 	}
 	memcpy(task->error_path, path, length);
 	task->error_path[length] = '\0';
+}
+
+/* Records a cleanup failure when deleting a permanently replaced item without blocking the swap. */
+static void
+task_fail_cleanup(
+	struct fm_task *task,
+	size_t owner,
+	int error,
+	const char *path)
+{
+	size_t length;
+
+	/* Marks cleanup failure separately from staging or swap failures. */
+	if (owner < task->source_count)
+		task->failed[owner] |= TASK_CLEANUP_FAILED;
+	task->error_count++;
+
+	/* Keeps the first failure's reason and path. */
+	if (task->error != 0)
+		return;
+	task->error = error;
+	if (task->error == 0)
+		task->error = EIO;
+
+	/* Copies the path for display without splitting a UTF-8 sequence. */
+	length = strlen(path);
+	if (length >= sizeof(task->error_path)) {
+		length = sizeof(task->error_path) - 1U;
+		while (length > 0U && ((unsigned char)path[length] & 0xc0U) == 0x80U)
+			length--;
+	}
+	memcpy(task->error_path, path, length);
+	task->error_path[length] = '\0';
+}
+
+/* Marks the failure just recorded as a mount left where it is. */
+static void
+task_note_mount(
+	struct fm_task *task)
+{
+	/* The first failure is the one told. */
+	if (task->error_count == 1U)
+		task->error_mount = 1;
+	task->mount_count++;
 }
 
 /* Joins a folder and a name into an allocated path. */
@@ -2937,6 +3735,32 @@ task_parent(
 	return 0;
 }
 
+/* Gives the file system of the folder an item is in: an item on another one is a mount.  Returns 0 or an errno value. */
+static int
+task_parent_device(
+	const char *path,
+	dev_t *device)
+{
+	struct stat status;
+	char parent[FM_OPS_PATH_MAX];
+	int error;
+
+	/* No file system until the folder is found. */
+	*device = 0;
+
+	/* The folder the item is in, through a link too. */
+	error = task_parent(path, parent, sizeof(parent));
+	if (error != 0)
+		return error;
+	error = stat(parent, &status);
+	if (error != 0)
+		return errno;
+
+	/* Succeeded: its file system. */
+	*device = status.st_dev;
+	return 0;
+}
+
 /* Tells whether two paths lead to one folder (through links too); 0 also when one leads nowhere. */
 static int
 task_same_folder(
@@ -2963,6 +3787,35 @@ task_same_folder(
 
 	/* The same folder. */
 	return 1;
+}
+
+/* Tells whether an item is in a trash of this computer, at any depth (never in a cloud service's folders). */
+static int
+task_in_trash(
+	const char *path)
+{
+	char current[FM_OPS_PATH_MAX];
+	char trash[FM_OPS_PATH_MAX];
+	char *slash;
+	int error;
+
+	/* The service has a trash of its own. */
+	error = fm_path_copy(current, sizeof(current), path);
+	if (error != 0 || fm_mounts_is_cloud(path) != 0)
+		return 0;
+
+	/* The item, then each folder above it. */
+	do {
+		error = fm_trash_of(current, trash, sizeof(trash));
+		if (error == 0)
+			return 1;
+		slash = strrchr(current, '/');
+		if (slash != NULL)
+			*slash = '\0';
+	} while (slash != NULL);
+
+	/* No trash holds it. */
+	return 0;
 }
 
 /*
@@ -3252,10 +4105,33 @@ task_put_back(
 
 	/* Each source that replaced something and did not finish. */
 	for (index = 0; index < task->source_count; index++) {
-		if (task->replaced[index] == NULL)
-			continue;
 		done = fm_task_done(task, index);
 		if (done != 0)
+			continue;
+
+		/* Restores an item moved aside during permanent replacement if the new item never arrived. */
+		if (task->backups != NULL && task->backups[index] != NULL) {
+			reached = task_step_reached(task, index, task->backups[index]);
+			if (reached != 0) {
+				written = snprintf(target, sizeof(target), "%s/%s", fm_task_folder(task, index), task_base(task->sources[index]));
+				if (written >= 0 && (size_t)written < sizeof(target)) {
+					if (task_step_reached(task, index, target) == 0) {
+						error = fm_ops_rename_new(task->backups[index], target);
+						if (error == 0) {
+							free(task->backups[index]);
+							task->backups[index] = NULL;
+						}
+					}
+				}
+			}
+		}
+
+		/* A copy made under a temporary name that never took the name goes. */
+		written = snprintf(target, sizeof(target), "%s/%s", fm_task_folder(task, index), task_base(task->sources[index]));
+		if (written >= 0 && (size_t)written < sizeof(target) && task_step_reached(task, index, target) == 0)
+			task_clear_staged(task, index);
+
+		if (task->replaced[index] == NULL)
 			continue;
 
 		/* The item went into the trash only if a step of the source took it there. */
@@ -3282,6 +4158,45 @@ task_put_back(
 		/* Nothing is replaced for this source now. */
 		free(task->replaced[index]);
 		task->replaced[index] = NULL;
+	}
+}
+
+/*
+ * Removes what a permanent replacement's copy made under its temporary name,
+ * for a source whose swap never happened (the source is then whole).  Only
+ * what the source's own copying steps made goes, the last made first, never
+ * by listing: a folder holding something another put there stays.  A failure
+ * leaves what it could not remove and changes nothing of the task's error.
+ */
+static void
+task_clear_staged(
+	const struct fm_task *task,
+	size_t owner)
+{
+	const struct fm_step *step;
+	struct stat status;
+	size_t index;
+	int error;
+
+	/* A folder given a read-only mode gets its owner's bits back, so that what was made in it can go. */
+	for (index = 0; index < task->step_count; index++) {
+		step = &task->steps[index];
+		if (step->owner != owner || step->staged == 0 || step->done == 0 || step->kind != FM_STEP_MKDIR)
+			continue;
+		error = lstat(step->target, &status);
+		if (error == 0 && S_ISDIR(status.st_mode))
+			(void)chmod(step->target, (status.st_mode & 07777) | S_IRWXU);
+	}
+
+	/* What was made, the last first. */
+	for (index = task->step_count; index > 0U; index--) {
+		step = &task->steps[index - 1U];
+		if (step->owner != owner || step->staged == 0 || step->done == 0)
+			continue;
+		if (step->kind == FM_STEP_MKDIR)
+			(void)rmdir(step->target);
+		else
+			(void)unlink(step->target);
 	}
 }
 
@@ -3336,6 +4251,47 @@ task_drop_empty_records(
 	}
 }
 
+/*
+ * Notes, as a copy or a duplicate ends, which of its results lie where there
+ * is no trash: undo could not move those to one.  It asks the file system of
+ * each result, so it runs where the task ran.  Without memory nothing is
+ * noted, and none of the results is undone.
+ */
+static void
+task_note_trashless(
+	struct fm_task *task)
+{
+	char trash[FM_OPS_PATH_MAX];
+	size_t index;
+	int done;
+	int error;
+
+	/* Only a copy that will be recorded is undone by moving what it made to the trash, and it is noted once. */
+	if (task->kind != FM_TASK_COPY && task->kind != FM_TASK_DUPLICATE)
+		return;
+	if (task->undoing == 1)
+		return;
+	if (task->trashless != NULL)
+		return;
+
+	/* One mark for each source (none is set yet). */
+	task->trashless = calloc(task->source_count + 1U, sizeof(task->trashless[0]));
+	if (task->trashless == NULL)
+		return;
+
+	/* The results of the sources that finished. */
+	for (index = 0; index < task->source_count; index++) {
+		if (task->results[index] == NULL)
+			continue;
+		done = fm_task_done(task, index);
+		if (done == 0)
+			continue;
+		error = fm_trash_for(task->results[index], trash, sizeof(trash));
+		if (error != 0)
+			task->trashless[index] = 1U;
+	}
+}
+
 /* Tells whether a step of a source that succeeded put something at a path. */
 static int
 task_step_reached(
@@ -3371,17 +4327,18 @@ task_taken(
 	const char *path)
 {
 	const char *base;
-	const char *paths[2];
+	const char *paths[3];
 	size_t index;
 	size_t which;
 	int differs;
 
-	/* Each source's two paths; a name that differs is soon seen. */
+	/* Each source's paths; a name that differs is soon seen. */
 	base = task_base(path);
 	for (index = 0; index < task->source_count; index++) {
 		paths[0] = task->results[index];
 		paths[1] = task->replaced[index];
-		for (which = 0; which < 2U; which++) {
+		paths[2] = task->backups != NULL ? task->backups[index] : NULL;
+		for (which = 0; which < 3U; which++) {
 			if (paths[which] == NULL)
 				continue;
 			differs = strcmp(task_base(paths[which]), base);
@@ -3391,6 +4348,13 @@ task_taken(
 			if (differs == 0)
 				return 1;
 		}
+	}
+
+	/* Also reserves the pending staging path while a permanent replacement is planned. */
+	if (task->replace_pending != 0 && task->replace_staging != NULL) {
+		differs = strcmp(task->replace_staging, path);
+		if (differs == 0)
+			return 1;
 	}
 
 	/* None takes it. */
@@ -3489,6 +4453,12 @@ task_grow(
 	if (paths == NULL)
 		return ENOMEM;
 	task->replaced = paths;
+
+	/* What each temporarily backed up during permanent replacement. */
+	paths = realloc(task->backups, size * sizeof(task->backups[0]));
+	if (paths == NULL)
+		return ENOMEM;
+	task->backups = paths;
 
 	/* The folder each goes into. */
 	paths = realloc(task->folders, size * sizeof(task->folders[0]));
@@ -3645,7 +4615,7 @@ task_compare_names(
 
 /*
  * Plans the removal of the folders a move merged into others, once their
- * contents have moved (ws035-p115): the deepest first, and each only when
+ * contents have moved: the deepest first, and each only when
  * it is empty then (an item left behind keeps its folder).
  */
 static int
@@ -3674,7 +4644,7 @@ task_plan_merged(
 }
 
 /*
- * Builds the tables of a merged folder's items (ws035-p115): each item's
+ * Builds the tables of a merged folder's items: each item's
  * path in the source folder, and a copy of the folder it merges into for
  * each.  Returns 0 with both tables, or ENOMEM with neither.
  */

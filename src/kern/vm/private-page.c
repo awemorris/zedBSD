@@ -638,16 +638,23 @@ int
 vm_private_page_alloc(
 	struct kern_pmem *memory)
 {
+	struct thread *thread;
 	enum vm_phys_floor floor;
+	int ending;
+	int owned;
 	int error;
 
 	/*
 	 * Takes the page above the floor of the frames, or, for a caller
 	 * inside the metadata lock, which cannot wait for a frame to be
-	 * reclaimed, above the lower floor of the kernel.
+	 * reclaimed, above the lower floor of the kernel.  A thread marked as
+	 * ending takes down to that floor too.
 	 */
 	floor = VM_PHYS_FLOOR_FRAME;
-	if (vm_metadata_owned())
+	thread = thread_current();
+	ending = thread != NULL && thread->vm_exit_deadline != 0;
+	owned = vm_metadata_owned();
+	if (owned || ending)
 		floor = VM_PHYS_FLOOR_KERNEL;
 	if (vm_phys_take(1U, floor) != 0)
 		return HAL_ERR_NOMEM;

@@ -54,13 +54,15 @@ struct mview_texture {
 	uint8_t *pixels;
 };
 
-/* One material: its texture, how alpha is used, face culling and a base colour. */
+/* One material: its texture, how alpha is used, face culling, shading and a base colour. */
 struct mview_material {
 	char name[MVIEW_NAME_MAX];
 	int32_t texture;
 	enum mview_alpha alpha;
 	enum mview_cull cull;
 	float color[4];
+	int unlit;
+	float alpha_cutoff;
 	uint32_t triangles;
 };
 
@@ -167,11 +169,20 @@ struct mview_scene {
 	float light_factors[MVIEW_LIGHT_COUNT][4];
 };
 
+/* Playback command requested by a keyboard shortcut in windowed mode. */
+enum mview_clip_command {
+	MVIEW_CLIP_CMD_NONE = 0,
+	MVIEW_CLIP_CMD_SELECT = 1,
+	MVIEW_CLIP_CMD_PREV = 2,
+	MVIEW_CLIP_CMD_NEXT = 3,
+	MVIEW_CLIP_CMD_TOUR = 4
+};
+
 /*
  * Pointer and keyboard state that turns input events into camera changes.
  *
- * The window's listeners feed it; the main loop reads the changed and quit
- * flags once per frame.
+ * The window's listeners feed it; the main loop reads the changed, clip and
+ * quit flags once per frame.
  */
 struct mview_input {
 	struct mview_camera *camera;
@@ -188,6 +199,8 @@ struct mview_input {
 	double motion_dx;
 	double motion_dy;
 	int quit;
+	enum mview_clip_command clip_command;
+	uint32_t clip_index;
 };
 
 /* The alpha, out of 255, from which a texel counts as opaque: the cut-out test's 0.5. */

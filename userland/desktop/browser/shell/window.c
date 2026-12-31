@@ -6,22 +6,22 @@
  */
 
 /*
- * The window of browser: a window of libkeiland's application (WS131
- * p025, kl_app; its own xdg-shell toplevel and seat before), whose surface
- * the drawing thread draws on with its own Vulkan (KL_PRESENT_NONE).  The
- * application waits for the compositor; the view's wake, called from the
- * view's threads, and the drawing thread's post an event to the
- * application (kl_app_post), which ends the wait.
+ * The window of browser: a window of libkeiland's application (kl_app; its
+ * own xdg-shell toplevel and seat before), whose surface the drawing thread
+ * draws on with its own Vulkan (KL_PRESENT_NONE).  The application waits for
+ * the compositor; the view's wake, called from the view's threads, and the
+ * drawing thread's post an event to the application (kl_app_post), which ends
+ * the wait.
  *
  * The application queues the window's input; this file turns it into the
- * shell_event values the main loop reads: the pointer's moves (the last of
- * a run of moves stands for them all), buttons, wheel and leaving, the keys
+ * shell_event values the main loop reads: the pointer's moves (the last of a
+ * run of moves stands for them all), buttons, wheel and leaving, the keys
  * pressed, repeated and let go (a held key repeats within kl_app_dispatch,
- * after a release read with it, BUG-111), and the keyboard's focus coming
- * and going.  The desktop's appearance and language changing are noted for
- * the main loop (shell_app_news).  The fingers and a touch pad's scrolling are queued for
- * touch.c (ws081-p006, ws090-p019), and what is done with the titlebar's
- * controls goes to the titlebar (titlebar.c).
+ * after a release read with it), and the keyboard's focus coming and going.
+ * The desktop's appearance and language changing are noted for the main loop
+ * (shell_app_news).  The fingers and a touch pad's scrolling are queued for
+ * touch.c, and what is done with the titlebar's controls goes to the titlebar
+ * (titlebar.c).
  */
 
 #include "shell/internal.h"
@@ -58,6 +58,7 @@ static void window_text(struct shell_window *window, int type, const struct kl_w
 static struct shell_event *window_push(struct shell_window *window, int type);
 static void window_open(struct shell_window *window, const struct kl_window_event *input);
 static void window_push_motion(struct shell_window *window);
+static void window_drag(struct shell_window *window, const struct kl_window_event *input, int type);
 static void window_pad_push(struct shell_window *window, unsigned type, const struct kl_window_event *input);
 static void window_touch_push(struct shell_window *window, unsigned type, const struct kl_window_event *input);
 static uint32_t window_modifiers(unsigned modifiers);
@@ -127,6 +128,13 @@ shell_window_open(
 	 */
 	(void)kl_window_follow_scale(window->kui);
 
+	/*
+	 * A page's own drag may hold only types of its own, so the window
+	 * hears a drag of any type; the drags no page takes are refused (a
+	 * system without drops refuses every drag).
+	 */
+	(void)kl_window_accept_drops(window->kui, KL_DROP_ANY | KL_DROP_TEXT | KL_DROP_URIS);
+
 	/* The window's size as the first configure left it, and its scale. */
 	kl_window_size(window->kui, &window->width, &window->height);
 	window->scale = kl_window_scale(window->kui);
@@ -160,6 +168,7 @@ shell_app_dispatch(
 	struct kl_app *app,
 	int timeout,
 	shell_window_find find,
+	shell_window_other other,
 	void *context,
 	struct shell_latency *latency,
 	struct shell_app_news *news)
@@ -187,6 +196,8 @@ shell_app_dispatch(
 				window_event(window, &event.input);
 			else if (event.input.kind == KL_WINDOW_POST && event.input.code == SHELL_POST_OPEN)
 				free(event.input.data);
+			else if (other != NULL)
+				other(context, event.window, &event.input);
 		}
 
 		/* The desktop's appearance changed: the main loop gives the views their scheme. */
@@ -302,6 +313,7 @@ shell_window_drop(
 	window->height = 0U;
 	window->resized = 0;
 	window->closed = 0;
+	window->close_wanted = 0;
 	window->modifiers = 0U;
 	window->titlebar = NULL;
 	window->menu = NULL;
@@ -357,11 +369,26 @@ window_event(
 		window_axis(window, input);
 		break;
 	case KL_WINDOW_AXIS_STOP:
-		/* The touch pad's fingers lift: the page flies on (ws090-p019). */
+		/* The touch pad's fingers lift: the page flies on. */
 		window_pad_push(window, SHELL_TOUCH_PAD_STOP, input);
 		break;
 	case KL_WINDOW_KEY:
 		window_key(window, input);
+		break;
+	case KL_WINDOW_DROP_ENTER:
+		window_drag(window, input, SHELL_EVENT_DRAG_ENTER);
+		break;
+	case KL_WINDOW_DROP_MOTION:
+		window_drag(window, input, SHELL_EVENT_DRAG_MOTION);
+		break;
+	case KL_WINDOW_DROP_LEAVE:
+		window_drag(window, input, SHELL_EVENT_DRAG_LEAVE);
+		break;
+	case KL_WINDOW_DROP:
+		window_drag(window, input, SHELL_EVENT_DRAG_DROP);
+		break;
+	case KL_WINDOW_DRAG_DONE:
+		window_drag(window, input, SHELL_EVENT_DRAG_DONE);
 		break;
 	case KL_WINDOW_FOCUS:
 		window_focus(window, input);
@@ -398,8 +425,9 @@ window_event(
 		window->resized = 1;
 		break;
 	case KL_WINDOW_CLOSE:
-		/* The main loop ends the program. */
+		/* The main loop takes the window down, asking first when it was the last and downloads still go. */
 		window->closed = 1;
+		window->close_wanted = 1;
 		break;
 	case KL_WINDOW_POST:
 		/* The URLs a later start of the program handed over, for the main loop (a full queue drops them). */
@@ -473,8 +501,8 @@ window_axis(
 	int pixels;
 	int wheel;
 
-	/* A touch pad's fingers scroll the page as fingers do, with libkeiland's scroller (ws090-p019), unrounded. */
-	if (input->axis_source == KL_AXIS_SOURCE_FINGER && input->dy != 0.0) {
+	/* A touch pad's fingers scroll as fingers do, with libkeiland's scroller, unrounded, both ways (a move of no distance is their rest). */
+	if (input->axis_source == KL_AXIS_SOURCE_FINGER) {
 		window_pad_push(window, SHELL_TOUCH_PAD, input);
 		return;
 	}
@@ -619,7 +647,7 @@ window_focus(
 		event->pressed = 1;
 }
 
-/* Queues an input method's text, its composing or its deletion for the page (ws090-p025). */
+/* Queues an input method's text, its composing or its deletion for the page. */
 static void
 window_text(
 	struct shell_window *window,
@@ -726,9 +754,54 @@ window_push_motion(
 }
 
 /*
- * Queues a touch pad's scrolling among the touch inputs (ws090-p019): a
- * move (as the wheel scrolls, unrounded) or the fingers' lift, at the
- * compositor's time; a full queue drops it.
+ * Queues what a drag does over the window, or the end of the window's own
+ * drag; a move queued last takes the new place.
+ */
+static void
+window_drag(
+	struct shell_window *window,
+	const struct kl_window_event *input,
+	int type)
+{
+	struct shell_event *event;
+	unsigned slot;
+
+	/* The drag's place, which the end of a drag has not. */
+	if (type != SHELL_EVENT_DRAG_DONE) {
+		window->pointer_x = (int)input->x;
+		window->pointer_y = (int)input->y;
+	}
+
+	/* The move queued last, when it is one too, takes the new place. */
+	if (type == SHELL_EVENT_DRAG_MOTION && window->event_count != 0U) {
+		slot = (window->event_first + window->event_count - 1U) % SHELL_WINDOW_EVENTS;
+		event = &window->events[slot];
+		if (event->type == SHELL_EVENT_DRAG_MOTION) {
+			event->x = window->pointer_x;
+			event->y = window->pointer_y;
+			event->modifiers = window->modifiers;
+			return;
+		}
+	}
+
+	/* The input; a full queue drops it. */
+	event = window_push(window, type);
+	if (event == NULL)
+		return;
+
+	/* Whether the drag is the window's own, or whether it was dropped and as what. */
+	if (type == SHELL_EVENT_DRAG_ENTER)
+		event->pressed = input->pressed;
+	if (type == SHELL_EVENT_DRAG_DONE) {
+		event->pressed = input->code != 0U;
+		event->begin = input->begin;
+	}
+}
+
+/*
+ * Queues a touch pad's scrolling among the touch inputs: a move (x right and y
+ * down, as a wheel turns, unrounded) or the fingers' lift, at the compositor's
+ * time; a full queue drops it.
  */
 static void
 window_pad_push(
@@ -750,10 +823,10 @@ window_pad_push(
 	event->time = (uint32_t)(input->time_us / 1000U);
 	event->arrival = input->arrival_us;
 
-	/* A move's distances at the browser's scale. */
+	/* A move's distances, as the fingers went (window pixels). */
 	if (type == SHELL_TOUCH_PAD) {
-		event->x = (float)(input->dx / WINDOW_SCROLL_UNIT * (double)WINDOW_SCROLL_SCALE);
-		event->y = (float)(input->dy / WINDOW_SCROLL_UNIT * (double)WINDOW_SCROLL_SCALE);
+		event->x = (float)input->dx;
+		event->y = (float)input->dy;
 	}
 }
 

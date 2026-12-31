@@ -153,7 +153,9 @@ struct html_tokenizer {
 
 struct dom_document;
 struct dom_element;
+struct dom_node;
 struct html_parser;
+struct vm_cover;
 struct vm_heap;
 
 /*
@@ -163,8 +165,10 @@ struct vm_heap;
  * allocation failure stops the parser instead of silently losing the write.
  * line and column (1-based, in UTF-16 units) are where the script's text
  * starts in the parser's input: right after the start tag's ">".
+ * cover is that of the script whose write brought the element, or none
+ * (vm/gc.h): the parser uses no cell after the call that it does not keep.
  */
-typedef int (*html_script_hook)(void *context, struct dom_element *script, uint32_t line, uint32_t column);
+typedef int (*html_script_hook)(struct vm_cover cover, void *context, struct dom_element *script, uint32_t line, uint32_t column);
 
 /*
  * What the parser calls when it inserts an img element into the document's
@@ -181,6 +185,20 @@ typedef int (*html_image_hook)(void *context, struct dom_element *image);
  * the document's).  Runs no script.  Returns zero or ENOMEM.
  */
 typedef int (*html_meta_hook)(void *context, struct dom_element *meta);
+
+/*
+ * What the parser calls when it closes a style element in the document's tree,
+ * its child text complete: the page judges it against Content-Security-Policy
+ * and queues its load or error event.  Runs no script.  Returns zero or ENOMEM.
+ */
+typedef int (*html_style_hook)(void *context, struct dom_element *style);
+
+/*
+ * What the parser calls when an element of a whole document's parse is closed
+ * (popped off the stack of open elements), its content complete: the page
+ * learns that what a <link rel=expect> names has been parsed.  Runs no script.
+ */
+typedef void (*html_close_hook)(void *context, struct dom_element *element);
 
 /* The input stream (input.c). */
 void html_input_init(struct html_input *input);
@@ -200,12 +218,22 @@ const char *html_error_name(int error);
 int html_parser_create(struct html_parser **parser, struct dom_document *document, int scripting);
 int html_parser_create_fragment(struct html_parser **parser, struct dom_element *context, int scripting);
 struct dom_element *html_parser_fragment_root(const struct html_parser *parser);
+/*
+ * Gives a fragment parser's nodes the custom element registry of place, the node the fragment goes into (NULL: the
+ * context); called before the first feed.
+ */
+void html_parser_set_registry_place(struct html_parser *parser, const struct dom_node *place);
 void html_parser_set_script_hook(struct html_parser *parser, html_script_hook hook, void *context);
 void html_parser_set_image_hook(struct html_parser *parser, html_image_hook hook, void *context);
 void html_parser_set_meta_hook(struct html_parser *parser, html_meta_hook hook, void *context);
+void html_parser_set_style_hook(struct html_parser *parser, html_style_hook hook, void *context);
+void html_parser_set_close_hook(struct html_parser *parser, html_close_hook hook, void *context);
+/* Tells whether an element is on the parser's stack of open elements (its end has not been parsed). */
+int html_parser_is_open(const struct html_parser *parser, const struct dom_element *element);
 /* Marks the input as markup the browser made itself, whose own style attributes no policy is asked about. */
 void html_parser_set_own_markup(struct html_parser *parser);
 void html_parser_set_shadow_roots(struct html_parser *parser, int allow);
+void html_parser_set_detached(struct html_parser *parser);
 /* Marks the parser's whole input as written by scripts (a document.open stream), so that no script's text has a place in a source. */
 void html_parser_set_written(struct html_parser *parser);
 int html_parser_begin_text(struct html_parser *parser);
@@ -214,7 +242,8 @@ void html_parser_transfer_ownership(struct html_parser *parser);
 void html_parser_trace_owned(struct vm_heap *heap, struct html_parser *parser);
 void html_parser_destroy(struct html_parser *parser);
 int html_parser_feed(struct html_parser *parser, const uint16_t *units, size_t length);
-int html_parser_write(struct html_parser *parser, const uint16_t *units, size_t length);
+int html_parser_feed_covered(struct vm_cover cover, struct html_parser *parser, const uint16_t *units, size_t length);
+int html_parser_write_covered(struct vm_cover cover, struct html_parser *parser, const uint16_t *units, size_t length);
 int html_parser_finish(struct html_parser *parser);
 void html_parser_abort(struct html_parser *parser);
 int html_parser_aborted(const struct html_parser *parser);
@@ -226,6 +255,7 @@ int html_parser_running_script(const struct html_parser *parser);
  * the insertion point where the parser stopped, and resume, which parses on.
  */
 void html_parser_block(struct html_parser *parser);
+int html_parser_write_waiting(struct vm_cover cover, struct html_parser *parser, const uint16_t *units, size_t length);
 int html_parser_blocked(const struct html_parser *parser);
 int html_parser_written(const struct html_parser *parser);
 void html_parser_unblock(struct html_parser *parser);

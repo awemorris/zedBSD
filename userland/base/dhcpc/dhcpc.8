@@ -44,8 +44,10 @@ Without a mode option,
 obtains a new IPv4 lease on
 .IR interface .
 It sets the interface's address, netmask and broadcast address, installs a
-default route, writes the name servers to
+default route, writes the name servers and the domain search list (option
+119, or option 15 when 119 is absent) to
 .BR /etc/resolv.conf ,
+before those that other sources put there while keeping all other lines,
 and records the lease in
 .BR /run/dhcpc/\fIinterface\fB.dhcp4
 and
@@ -76,6 +78,11 @@ With
 the client uses DHCPv6 on the interface instead: a request over UDP to the
 All_DHCP_Relay_Agents_and_Servers address from the interface's link-local
 address, without Rapid Commit.
+Unless
+.B \-n
+is given, the learned name servers and search domains are merged into
+.BR /etc/resolv.conf
+after existing entries while keeping all other lines.
 A lease recorded earlier is renewed with its server, or rebound with any
 server, before a new one is solicited.
 The address taken is a /128 with the lease's lifetimes.
@@ -149,8 +156,9 @@ The recorded DHCPv6 lease.
 The client's DHCPv6 identifier.
 .TP
 .B /etc/resolv.conf
-Name servers learned from the lease are written here, when the file system
-allows.
+Name servers and search domains learned from the lease are merged here,
+before other sources for IPv4 or after them for DHCPv6, when the file
+system allows.
 .SH EXIT STATUS
 .TP
 .B 0

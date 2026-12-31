@@ -235,7 +235,7 @@ color_space_convert(
 			f[index] = c[2] - lightness * fmax(-1.0, fmin(fmin(high - 3.0, 9.0 - high), 1.0));
 		}
 		for (index = 0; index < 3; index++)
-			c[index] = space == CSS_COLOR_SPACE_HWB ? f[index] * (1.0 - polar[1] - polar[2]) + polar[1] : f[index];
+			c[index] = space == CSS_COLOR_SPACE_HWB ? f[index] * (1.0 - polar[2]) + (1.0 - f[index]) * polar[1] : f[index];
 		return;
 	}
 
@@ -369,8 +369,6 @@ css_color_interpolate(
 	double out[4])
 {
 	double channels[2][4];
-	double alpha;
-	double delta;
 	int hue_index;
 	int side;
 	int index;
@@ -381,37 +379,91 @@ css_color_interpolate(
 	for (side = 0; side < 2; side++)
 		css_color_from_srgb(space, channels[side]);
 
-	/* The hues: a missing one takes the other's, and one moves by a turn as the method says. */
+	/* A hue that means nothing on both sides is zero, and turns as the method says. */
 	hue_index = css_color_hue_index(space);
-	if (hue_index >= 0) {
-		for (side = 0; side < 2; side++) {
-			if (isnan(channels[side][hue_index]))
-				channels[side][hue_index] = isnan(channels[1 - side][hue_index]) ? 0.0 : channels[1 - side][hue_index];
-		}
-		delta = channels[1][hue_index] - channels[0][hue_index];
-		if ((hue == CSS_HUE_SHORTER && delta > 180.0) || (hue == CSS_HUE_LONGER && delta > 0.0 && delta < 180.0) ||
-		    (hue == CSS_HUE_DECREASING && delta > 0.0))
-			channels[0][hue_index] += 360.0;
-		else if ((hue == CSS_HUE_SHORTER && delta < -180.0) || (hue == CSS_HUE_LONGER && delta > -180.0 && delta <= 0.0) ||
-		    (hue == CSS_HUE_INCREASING && delta < 0.0))
-			channels[1][hue_index] += 360.0;
+	if (hue_index >= 0 && isnan(channels[0][hue_index]) && isnan(channels[1][hue_index])) {
+		channels[0][hue_index] = 0.0;
+		channels[1][hue_index] = 0.0;
 	}
 
-	/* The mix of the premultiplied channels (the hue is not premultiplied), then the alpha divided out. */
-	alpha = channels[0][3] * (1.0 - share) + channels[1][3] * share;
-	for (index = 0; index < 3; index++) {
-		if (index == hue_index) {
-			out[index] = channels[0][index] * (1.0 - share) + channels[1][index] * share;
-			continue;
-		}
-		out[index] = channels[0][index] * channels[0][3] * (1.0 - share) + channels[1][index] * channels[1][3] * share;
-		if (alpha > 0.0)
-			out[index] /= alpha;
+	/* Mixed there. */
+	css_color_mix_channels(space, hue, channels, share, out);
+
+	/* A component missing on both sides is zero when drawn. */
+	for (index = 0; index < 4; index++) {
+		if (isnan(out[index]))
+			out[index] = 0.0;
 	}
-	out[3] = alpha;
 
 	/* Back to sRGB. */
 	css_color_to_srgb(space, out);
+}
+
+/*
+ * Mixes two colors already in a space, a share of the way from the first to the second, with the alpha premultiplied (a hue
+ * is not).  A missing (NaN) component takes the other's, and one missing on both sides is NaN in the mix; a missing alpha
+ * of both multiplies as 1.  The hue interpolation method moves one of the hues by a turn.
+ */
+void
+css_color_mix_channels(
+	int space,
+	int hue,
+	double channels[2][4],
+	double share,
+	double out[4])
+{
+	double mixed[2][4];
+	double alpha[2];
+	double total;
+	double delta;
+	int hue_index;
+	int side;
+	int index;
+
+	/* A component missing on one side takes the other's; the channels are left as they were. */
+	for (side = 0; side < 2; side++) {
+		for (index = 0; index < 4; index++) {
+			mixed[side][index] = channels[side][index];
+			if (isnan(mixed[side][index]))
+				mixed[side][index] = channels[1 - side][index];
+		}
+	}
+
+	/* The hue moves by a turn as the method says. */
+	hue_index = css_color_hue_index(space);
+	if (hue_index >= 0 && !isnan(mixed[0][hue_index])) {
+		delta = mixed[1][hue_index] - mixed[0][hue_index];
+		if ((hue == CSS_HUE_SHORTER && delta > 180.0) || (hue == CSS_HUE_LONGER && delta > 0.0 && delta < 180.0) ||
+		    (hue == CSS_HUE_DECREASING && delta > 0.0))
+			mixed[0][hue_index] += 360.0;
+		else if ((hue == CSS_HUE_SHORTER && delta < -180.0) || (hue == CSS_HUE_LONGER && delta > -180.0 && delta <= 0.0) ||
+		    (hue == CSS_HUE_INCREASING && delta < 0.0))
+			mixed[1][hue_index] += 360.0;
+	}
+
+	/* The alpha, 1 for the weighing when both miss it. */
+	for (side = 0; side < 2; side++) {
+		alpha[side] = mixed[side][3];
+		if (isnan(alpha[side]))
+			alpha[side] = 1.0;
+	}
+	total = alpha[0] * (1.0 - share) + alpha[1] * share;
+
+	/* The mix of the premultiplied channels (the hue is not premultiplied), then the alpha divided out. */
+	for (index = 0; index < 3; index++) {
+		if (index == hue_index) {
+			out[index] = mixed[0][index] * (1.0 - share) + mixed[1][index] * share;
+			continue;
+		}
+		out[index] = mixed[0][index] * alpha[0] * (1.0 - share) + mixed[1][index] * alpha[1] * share;
+		if (total > 0.0)
+			out[index] /= total;
+	}
+
+	/* The alpha of the mix, missing when both miss it. */
+	out[3] = total;
+	if (isnan(mixed[0][3]))
+		out[3] = NAN;
 }
 
 /* Packs a color to 8-bit sRGB (0xAARRGGBB), each channel clipped to the gamut. */

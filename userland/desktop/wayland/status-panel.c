@@ -9,9 +9,10 @@
  * The control panel of the status pill (WS192, the 2026-10-09 user
  * request): a press or a tap anywhere on the pill at the right of a bar
  * opens a glass panel under it, at the top right of that output, whose rows
- * are large enough for a finger -- the Wi-Fi switch, Bluetooth's switch,
- * the sound's mute button and slider, the input method's language and the
- * battery.  On a tablet the pill's small icons were hard to hit one by one
+ * are large enough for a finger -- at the top what is being recorded while
+ * the recording mark shows (recording-bar.c), then the Wi-Fi switch,
+ * Bluetooth's switch, the sound's mute button and slider, the input method's
+ * language and the battery.  On a tablet the pill's small icons were hard to hit one by one
  * (the user's report), so every press on the pill opens this panel (the
  * user's decision); the network's and Bluetooth's own menus open from the
  * panel's rows (their "›").
@@ -29,6 +30,8 @@
 #include "glass.h"
 #include "ime.h"
 #include "menu.h"
+#include "notify-view.h"
+#include "record.h"
 #include "userland/desktop/paths.h"
 #include <keiland/keiland.h>
 
@@ -46,10 +49,11 @@
 #define STATUS_GAP		8
 #define STATUS_RADIUS		20.0f
 
-/* A row's height, the sound's (a title line over its controls), the battery's, and a row's corners. */
+/* A row's height, the sound's (a title line over its controls), the battery's, a recording's, and a row's corners. */
 #define STATUS_ROW_HEIGHT	56
 #define STATUS_SOUND_HEIGHT	96
 #define STATUS_BATTERY_HEIGHT	44
+#define STATUS_RECORDING_HEIGHT	44
 #define STATUS_ROW_RADIUS	12.0f
 
 /* The switch: its size, its knob, and the room for the "›" right of it. */
@@ -65,17 +69,22 @@
 #define STATUS_SLIDER_KNOB	28
 #define STATUS_TITLE_LINE	36
 
-/* The most rows: Wi-Fi, Bluetooth, the sound, the input method, the battery and Settings. */
-#define STATUS_ROWS_MAX		6U
+/* The most rows: the two recordings, Wi-Fi, Bluetooth, Cloud Storage, sound, input method, battery, screen recording, notifications and Settings. */
+#define STATUS_ROWS_MAX		11U
 
 /* What a row is. */
 enum status_row_kind {
 	STATUS_ROW_WIFI,
 	STATUS_ROW_BLUETOOTH,
+	STATUS_ROW_CLOUD,
 	STATUS_ROW_SOUND,
 	STATUS_ROW_INPUT,
 	STATUS_ROW_BATTERY,
-	STATUS_ROW_SETTINGS
+	STATUS_ROW_NOTIFICATIONS,
+	STATUS_ROW_SETTINGS,
+	STATUS_ROW_MICROPHONE,
+	STATUS_ROW_RECORDED,
+	STATUS_ROW_RECORD
 };
 
 /*
@@ -139,7 +148,7 @@ static unsigned status_slider_value(const struct status_row *row, int32_t x);
 static const struct status_row *status_sound_row(void);
 static void status_log_layout(void);
 static void status_draw_row(struct kwl_server *server, struct kwl_list *command, const struct status_row *row);
-static void status_draw_switch_row(struct kwl_server *server, struct kwl_list *command, const struct status_row *row, const char *name, const char *state, unsigned on, unsigned usable);
+static void status_draw_switch_row(struct kwl_server *server, struct kwl_list *command, const struct status_row *row, const char *name, const char *state, unsigned on, unsigned usable, unsigned alert);
 static void status_draw_sound(struct kwl_server *server, struct kwl_list *command, const struct status_row *row);
 static void status_draw_switch(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t y, unsigned on, float fade);
 
@@ -249,7 +258,7 @@ kwl_status_panel_button(
 			return 0;
 
 		/* Whether a popup opened from the pill is currently up. */
-		other = kwl_network_is_open() || kwl_bluetooth_is_open() || kwl_volume_is_open() || kwl_power_menu_is_open();
+		other = kwl_network_is_open() || kwl_bluetooth_is_open() || kwl_volume_is_open() || kwl_power_menu_is_open() || kwl_cloud_is_open();
 
 		/* Alt+click on the pill dismisses any open popup; otherwise it goes to network details. */
 		alt = kwl_input_alt_held(server);
@@ -407,6 +416,15 @@ kwl_status_panel_open_output(
 	return status_view.output;
 }
 
+/* Opens the status panel on the named output slot. */
+void
+kwl_status_panel_open(
+	struct kwl_server *server,
+	unsigned slot)
+{
+	status_open(server, slot);
+}
+
 /*
  * Dismisses every open bar popup except the one named by keep.
  */
@@ -430,6 +448,12 @@ kwl_bar_popups_dismiss(
 		kwl_notify_log_dismiss(server, via);
 	if (keep != KWL_BAR_POPUP_POWER)
 		kwl_power_menu_dismiss(server, via);
+	if (keep != KWL_BAR_POPUP_CLOUD)
+		kwl_cloud_dismiss(server, via);
+
+	/* The recording's panel. */
+	if (keep != KWL_BAR_POPUP_RECORD)
+		kwl_record_panel_dismiss(server, via);
 }
 
 /*
@@ -441,6 +465,8 @@ kwl_bar_popups_dismiss_output(
 	unsigned slot,
 	const char *via)
 {
+	unsigned record_output;
+
 	if (slot >= KWL_PLANE_SLOTS)
 		return;
 	if (kwl_status_panel_open_output() == slot)
@@ -455,6 +481,13 @@ kwl_bar_popups_dismiss_output(
 		kwl_arrange_menu_dismiss(server, via);
 	if (kwl_power_menu_open_output() == slot)
 		kwl_power_menu_dismiss(server, via);
+	if (kwl_cloud_open_output() == slot)
+		kwl_cloud_dismiss(server, via);
+
+	/* The recording's panel. */
+	record_output = kwl_record_panel_open_output();
+	if (record_output == slot)
+		kwl_record_panel_dismiss(server, via);
 }
 
 /*
@@ -475,7 +508,8 @@ kwl_bar_popups_bar_press(
 	if (state == 0U)
 		return 0;
 	if (!kwl_status_panel_is_open() && !kwl_volume_is_open() &&
-	    !kwl_network_is_open() && !kwl_bluetooth_is_open() && !kwl_power_menu_is_open())
+	    !kwl_network_is_open() && !kwl_bluetooth_is_open() && !kwl_power_menu_is_open() && !kwl_cloud_is_open() &&
+	    !kwl_record_panel_is_open())
 		return 0;
 	if (server->pointer_output >= KWL_PLANE_SLOTS)
 		return 0;
@@ -609,35 +643,47 @@ status_layout(
 	shows = status_shows(server);
 	status_view.row_count = 0U;
 	top = status_view.y + STATUS_PADDING;
+	if ((shows & 32U) != 0U)
+		status_add_row(STATUS_ROW_MICROPHONE, &top, STATUS_RECORDING_HEIGHT);
+	if ((shows & 64U) != 0U)
+		status_add_row(STATUS_ROW_RECORDED, &top, STATUS_RECORDING_HEIGHT);
 	status_add_row(STATUS_ROW_WIFI, &top, STATUS_ROW_HEIGHT);
 	if ((shows & 1U) != 0U)
 		status_add_row(STATUS_ROW_BLUETOOTH, &top, STATUS_ROW_HEIGHT);
+	if ((shows & 8U) != 0U)
+		status_add_row(STATUS_ROW_CLOUD, &top, STATUS_ROW_HEIGHT);
 	status_add_row(STATUS_ROW_SOUND, &top, STATUS_SOUND_HEIGHT);
 	if ((shows & 2U) != 0U)
 		status_add_row(STATUS_ROW_INPUT, &top, STATUS_ROW_HEIGHT);
 	if ((shows & 4U) != 0U)
 		status_add_row(STATUS_ROW_BATTERY, &top, STATUS_BATTERY_HEIGHT);
+
+	/* The screen recording, the notifications and Settings. */
+	status_add_row(STATUS_ROW_RECORD, &top, STATUS_ROW_HEIGHT);
+	status_add_row(STATUS_ROW_NOTIFICATIONS, &top, STATUS_ROW_HEIGHT);
 	status_add_row(STATUS_ROW_SETTINGS, &top, STATUS_ROW_HEIGHT);
 	status_view.height = top - STATUS_GAP + STATUS_PADDING - status_view.y;
 
 	/* What shows changed: the rows are logged again for the tests. */
-	if (status_view.layout_key != (shows | 8U)) {
+	if (status_view.layout_key != (shows | 16U)) {
 		if (status_view.layout_key != 0U)
 			status_log_layout();
-		status_view.layout_key = shows | 8U;
+		status_view.layout_key = shows | 16U;
 	}
 }
 
 /*
  * Tells which optional rows show, as bits: Bluetooth (1) while the bar has
- * its icon, the input method (2) while the bar has its language, and the
- * battery (4) on a machine that has one.
+ * its icon, the input method (2) while the bar has its language, the battery
+ * (4) on a machine that has one, Cloud Storage (8), and the microphone (32)
+ * and the sound (64) while their recording marks show.
  */
 static unsigned
 status_shows(
 	struct kwl_server *server)
 {
 	unsigned shows;
+	unsigned recording;
 	int width;
 
 	/* Bluetooth, while there is a controller. */
@@ -654,6 +700,18 @@ status_shows(
 	/* The battery, on a machine with one. */
 	if (server->power.percent >= 0)
 		shows |= 4U;
+
+	/* Cloud storage, while configured, installed and unlocked. */
+	width = kwl_online_bar_width(server);
+	if (width > 0)
+		shows |= 8U;
+
+	/* What is being recorded, while the bar's mark shows it. */
+	recording = kwl_recording_bar_state();
+	if ((recording & KWL_RECORDING_MICROPHONE) != 0U)
+		shows |= 32U;
+	if ((recording & KWL_RECORDING_SOUND) != 0U)
+		shows |= 64U;
 
 	/* Succeeded: the rows that show. */
 	return shows;
@@ -757,8 +815,9 @@ status_row_at(
  * Acts on a press on a row: a switch turns its radio on or off, the rest of
  * Wi-Fi's or Bluetooth's row opens its menu (the panel closes), the mute
  * button switches mute, the slider sets the volume and starts a drag, the
- * input method's row asks for the next language.  The battery's row only
- * shows.
+ * input method's row asks for the next language, the screen recording's row
+ * opens its panel or ends the recording, and the notifications' row opens
+ * their log.
  */
 static void
 status_act(
@@ -774,11 +833,13 @@ status_act(
 	int32_t mute_x;
 	int32_t mute_y;
 	int sound;
+	unsigned phase;
 
 	/* Each kind. */
 	switch (row->kind) {
 	case STATUS_ROW_WIFI:
 	case STATUS_ROW_BLUETOOTH:
+	case STATUS_ROW_CLOUD:
 		/* The switch, a little larger than drawn for a finger. */
 		status_switch_place(row, &switch_x, &switch_y);
 		if (x >= switch_x - 8 &&
@@ -788,9 +849,12 @@ status_act(
 			if (row->kind == STATUS_ROW_WIFI) {
 				printf("KWL STATUS act name=wifi\n");
 				kwl_network_panel_switch(server);
-			} else {
+			} else if (row->kind == STATUS_ROW_BLUETOOTH) {
 				printf("KWL STATUS act name=bluetooth\n");
 				kwl_bluetooth_panel_switch(server);
+			} else {
+				printf("KWL STATUS act name=cloud\n");
+				kwl_online_bar_panel_switch(server);
 			}
 
 			/* The panel shows the switch's new position at once. */
@@ -803,9 +867,12 @@ status_act(
 		if (row->kind == STATUS_ROW_WIFI) {
 			printf("KWL STATUS act name=wifi-more\n");
 			kwl_network_panel_open(server, status_view.output);
-		} else {
+		} else if (row->kind == STATUS_ROW_BLUETOOTH) {
 			printf("KWL STATUS act name=bluetooth-more\n");
 			kwl_bluetooth_panel_open(server, status_view.output);
+		} else {
+			printf("KWL STATUS act name=cloud-more\n");
+			kwl_online_bar_panel_open(server, status_view.output);
 		}
 
 		break;
@@ -846,6 +913,23 @@ status_act(
 		status_close(server, "item");
 		printf("KWL STATUS act name=battery-more\n");
 		kwl_power_menu_open(server, status_view.output);
+		break;
+	case STATUS_ROW_RECORD:
+		/* The screen recording: its panel, or the end of the one that runs; nothing while a file is saved. */
+		phase = kwl_record_phase();
+		if (phase == KWL_RECORD_SAVING)
+			break;
+
+		/* The panel goes, then it starts or stops. */
+		status_close(server, "item");
+		printf("KWL STATUS act name=record\n");
+		kwl_record_toggle(server, "status");
+		break;
+	case STATUS_ROW_NOTIFICATIONS:
+		/* The log of the notifications, which the keyboard opens with Super+N. */
+		status_close(server, "item");
+		printf("KWL STATUS act name=notifications\n");
+		kwl_notify_log_show(server);
 		break;
 	case STATUS_ROW_SETTINGS: {
 		struct kwl_client *client;
@@ -980,7 +1064,7 @@ static void
 status_log_layout(
 	void)
 {
-	static const char *const names[] = { "wifi", "bluetooth", "sound", "input", "battery", "settings" };
+	static const char *const names[] = { "wifi", "bluetooth", "cloud", "sound", "input", "battery", "notifications", "settings", "microphone", "recorded", "record" };
 	const struct status_row *row;
 	unsigned index;
 	int32_t x;
@@ -994,7 +1078,7 @@ status_log_layout(
 		printf("KWL STATUS item name=%s x=%d y=%d width=%d height=%d\n", names[row->kind], row->x, row->y, row->width, row->height);
 
 		/* A radio's switch. */
-		if (row->kind == STATUS_ROW_WIFI || row->kind == STATUS_ROW_BLUETOOTH) {
+		if (row->kind == STATUS_ROW_WIFI || row->kind == STATUS_ROW_BLUETOOTH || row->kind == STATUS_ROW_CLOUD) {
 			status_switch_place(row, &x, &y);
 			printf("KWL STATUS item name=%s-switch x=%d y=%d width=%d height=%d\n", names[row->kind], x, y, STATUS_SWITCH_WIDTH, STATUS_SWITCH_HEIGHT);
 		}
@@ -1024,7 +1108,10 @@ status_draw_row(
 	char percent[48];
 	unsigned on;
 	unsigned usable;
+	unsigned alert;
+	size_t length;
 	int32_t width;
+	unsigned phase;
 
 	/* The card the row's controls stand on. */
 	glass_draw_solid(server, command, (float)row->x, (float)row->y, (float)row->width, (float)row->height, STATUS_ROW_RADIUS, card);
@@ -1032,17 +1119,22 @@ status_draw_row(
 	/* What the row shows. */
 	switch (row->kind) {
 	case STATUS_ROW_WIFI:
-		/* The network: Wi-Fi's switch and its state, or the wired connection's state without a switch. */
+		/* The network: Wi-Fi's switch and its state, or the wired connection's state beside a switch that cannot be used. */
 		kwl_network_panel_state(&usable, &on, state, sizeof(state));
 		(void)snprintf(name, sizeof(name), "%s", kl_tr("Wi-Fi"));
 		if (!usable)
 			(void)snprintf(name, sizeof(name), "%s", kl_tr("Network"));
-		status_draw_switch_row(server, command, row, name, state, on, usable);
+		status_draw_switch_row(server, command, row, name, state, on, usable, 0U);
 		break;
 	case STATUS_ROW_BLUETOOTH:
 		/* Bluetooth's switch and its state. */
 		kwl_bluetooth_panel_state(&usable, &on, state, sizeof(state));
-		status_draw_switch_row(server, command, row, kl_tr("Bluetooth"), state, on, usable);
+		status_draw_switch_row(server, command, row, kl_tr("Bluetooth"), state, on, usable, 0U);
+		break;
+	case STATUS_ROW_CLOUD:
+		/* Cloud Storage switch and 1-line status. */
+		kwl_online_bar_panel_state(&usable, &on, &alert, state, sizeof(state));
+		status_draw_switch_row(server, command, row, kl_tr("Cloud Storage"), state, on, usable, alert);
 		break;
 	case STATUS_ROW_SOUND:
 		/* The sound's title, mute button and slider. */
@@ -1069,9 +1161,47 @@ status_draw_row(
 		glass_draw_text(server, command, SIZE_BAR, row->x + row->width - STATUS_MORE_WIDTH - 4 - width, row->y + 28, percent, row->width / 2, soft);
 		glass_draw_text(server, command, SIZE_TITLE, row->x + row->width - STATUS_MORE_WIDTH + 12, row->y + row->height / 2 + 8, "\xe2\x80\xba", STATUS_MORE_WIDTH, dark);
 		break;
+	case STATUS_ROW_NOTIFICATIONS:
+		/* The notifications: how many the log keeps, or that there is none. */
+		(void)snprintf(state, sizeof(state), "%s", kl_tr("No notifications"));
+		length = kwl_notify_log_length();
+		if (length > 0U) {
+			(void)snprintf(percent, sizeof(percent), "%lu", (unsigned long)length);
+			(void)kl_tr_format(state, sizeof(state), kl_trn("{1} notification", "{1} notifications", (unsigned long)length), percent, (const char *)NULL);
+		}
+		glass_draw_text(server, command, SIZE_TITLE, row->x + 14, row->y + 24, kl_tr("Notifications"), row->width - 48, dark);
+		glass_draw_text(server, command, SIZE_BAR, row->x + 14, row->y + 44, state, row->width - 48, soft);
+		glass_draw_text(server, command, SIZE_TITLE, row->x + row->width - STATUS_MORE_WIDTH + 12, row->y + row->height / 2 + 8, "\xe2\x80\xba", STATUS_MORE_WIDTH, dark);
+		break;
 	case STATUS_ROW_SETTINGS:
 		glass_draw_text(server, command, SIZE_TITLE, row->x + 14, row->y + row->height / 2 + 6, kl_tr("Settings"), row->width - 48, dark);
 		glass_draw_text(server, command, SIZE_TITLE, row->x + row->width - STATUS_MORE_WIDTH + 12, row->y + row->height / 2 + 8, "\xe2\x80\xba", STATUS_MORE_WIDTH, dark);
+		break;
+	case STATUS_ROW_MICROPHONE:
+		/* A microphone's stream runs; the row only says so (a press does nothing). */
+		glass_draw_text(server, command, SIZE_TITLE, row->x + 14, row->y + row->height / 2 + 6, kl_tr("The microphone is in use"), row->width - 20, dark);
+		break;
+	case STATUS_ROW_RECORDED:
+		/* The sound being played is recorded; the row only says so, with the room the long line needs. */
+		glass_draw_text(server, command, SIZE_TITLE, row->x + 14, row->y + row->height / 2 + 6, kl_tr("The sound of this device is being recorded"), row->width - 20, dark);
+		break;
+	case STATUS_ROW_RECORD:
+		/* The screen recording: what a press does, or that the file is being saved. */
+		phase = kwl_record_phase();
+		switch (phase) {
+		case KWL_RECORD_IDLE:
+			glass_draw_text(server, command, SIZE_TITLE, row->x + 14, row->y + row->height / 2 + 6, kl_tr("Screen Recording"), row->width - 48, dark);
+			glass_draw_text(server, command, SIZE_TITLE, row->x + row->width - STATUS_MORE_WIDTH + 12, row->y + row->height / 2 + 8, "\xe2\x80\xba", STATUS_MORE_WIDTH, dark);
+			break;
+		case KWL_RECORD_SAVING:
+			glass_draw_text(server, command, SIZE_TITLE, row->x + 14, row->y + row->height / 2 + 6, kl_tr("Saving the recording…"), row->width - 20, soft);
+			break;
+		default:
+			glass_draw_text(server, command, SIZE_TITLE, row->x + 14, row->y + row->height / 2 + 6, kl_tr("Stop Recording"), row->width - 20, dark);
+			break;
+		}
+
+		/* The recording's row is drawn. */
 		break;
 	default:
 		break;
@@ -1087,10 +1217,13 @@ status_draw_switch_row(
 	const char *name,
 	const char *state,
 	unsigned on,
-	unsigned usable)
+	unsigned usable,
+	unsigned alert)
 {
 	static const float dark[4] = { 0.12f, 0.16f, 0.24f, 1.0f };
 	static const float soft[4] = { 0.34f, 0.38f, 0.46f, 1.0f };
+	static const float warning[4] = { 0.72f, 0.12f, 0.10f, 1.0f };
+	const float *state_color;
 	int32_t limit;
 	int32_t x;
 	int32_t y;
@@ -1098,7 +1231,10 @@ status_draw_switch_row(
 	/* The name and the state, short of the switch. */
 	limit = row->width - STATUS_MORE_WIDTH - STATUS_SWITCH_WIDTH - 28;
 	glass_draw_text(server, command, SIZE_TITLE, row->x + 14, row->y + 24, name, limit, dark);
-	glass_draw_text(server, command, SIZE_BAR, row->x + 14, row->y + 44, state, limit, soft);
+	state_color = soft;
+	if (alert != 0U)
+		state_color = warning;
+	glass_draw_text(server, command, SIZE_BAR, row->x + 14, row->y + 44, state, limit, state_color);
 
 	/* The switch, faded when the radio cannot be switched. */
 	status_switch_place(row, &x, &y);
@@ -1169,16 +1305,16 @@ status_draw_sound(
 	kwl_accent_done(server, kept);
 	glass_draw_icon(server, command, muted ? GLASS_ICON_VOLUME_MUTED : GLASS_ICON_VOLUME_2, mute_x + (STATUS_MUTE_WIDTH - 20) / 2, mute_y + (STATUS_MUTE_HEIGHT - 20) / 2, 20U, muted ? white : dark);
 
-	/* The slider: the track, its filled part and the knob at the volume. */
+	/* The slider: the track, its filled part and the knob at the volume (white in the dark appearance too, as a switch's). */
 	status_slider_place(row, &left, &width, &middle);
 	glass_draw_solid(server, command, (float)left, (float)(middle - STATUS_TRACK_HEIGHT / 2), (float)width, (float)STATUS_TRACK_HEIGHT, (float)STATUS_TRACK_HEIGHT / 2.0f, track);
 	knob = left + (int32_t)((unsigned)(width - STATUS_SLIDER_KNOB) * value / 100U);
 	kwl_accent_colour(server, server->dark, KWL_ACCENT_FILL, fade, fill);
 	kept = kwl_accent_as_is(server);
 	glass_draw_solid(server, command, (float)left, (float)(middle - STATUS_TRACK_HEIGHT / 2), (float)(knob - left + STATUS_SLIDER_KNOB / 2), (float)STATUS_TRACK_HEIGHT, (float)STATUS_TRACK_HEIGHT / 2.0f, fill);
-	kwl_accent_done(server, kept);
 	glass_draw_solid(server, command, (float)knob - 1.0f, (float)(middle - STATUS_SLIDER_KNOB / 2) - 1.0f, (float)STATUS_SLIDER_KNOB + 2.0f, (float)STATUS_SLIDER_KNOB + 2.0f, (float)STATUS_SLIDER_KNOB / 2.0f + 1.0f, edge);
 	glass_draw_solid(server, command, (float)knob, (float)(middle - STATUS_SLIDER_KNOB / 2), (float)STATUS_SLIDER_KNOB, (float)STATUS_SLIDER_KNOB, (float)STATUS_SLIDER_KNOB / 2.0f, white);
+	kwl_accent_done(server, kept);
 }
 
 /* Draws a switch with its top left at x, y: on or off, faded when it cannot be used. */

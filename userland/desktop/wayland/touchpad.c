@@ -6,13 +6,11 @@
  */
 
 /*
- * The touch pad layer (ws159-p004): a touch pad's fingers made into a
- * pointer.
+ * The touch pad layer: a touch pad's fingers made into a pointer.
  *
  * The kernel reports a touch pad as a multitouch device of protocol B with
  * BTN_LEFT for the pad pressed (a click pad), and makes no gesture of the
- * fingers (plan/ws159/phase001 D1).  This file makes them, as the
- * 2026-10-04 user's touch pad rules (BUG-166) say:
+ * fingers.  This file makes them:
  *
  *   - one finger moving moves the pointer, faster the faster it moves;
  *   - a short touch that hardly moves is a tap: one finger the left
@@ -25,12 +23,19 @@
  *     the pad), and moving while it is pressed drags; the finger's first
  *     millimetre after the press is not motion, so the press itself does
  *     not move the pointer;
- *   - two fingers moving together scroll, by wheel notches, in the natural
- *     direction (the content follows the fingers) unless that is turned
- *     off.
+ *   - two fingers moving together scroll, in the natural direction (the
+ *     content follows the fingers) unless that is turned off.
  *
- * The gestures (ws142-p003; the 2026-10-04 user requests and the decisions
- * D1, D3 and D10 of plan/ws142/phase001):
+ * A scroll's distance for the clients is the fingers' travel times a gain
+ * that grows with their speed (pointer-accel.c, kwl_scroll_gain), times the
+ * user's scroll speed, in 24.8 fixed point; the speed is the travel of the latest reports over their
+ * time, counted afresh when the fingers' number changes, after a pause or
+ * when they turn by more than a right angle.  The wheel notches for the
+ * desktop's own uses stay the plain travel.  When two fingers come to the
+ * pad a scroll of nothing is given (their rest, which stops what still
+ * glides), and their lifting is told even if they never scrolled.
+ *
+ * The gestures:
  *
  *   - two fingers of which one (or both) touches within EDGE_UM of the
  *     bottom edge and that move up, of the left edge and move right, or of
@@ -41,24 +46,33 @@
  *   - the band is judged where each finger landed, measured from the
  *     axes' least and largest places alike, and fingers that land up to
  *     STAGGER_MS apart are one landing even if the first one has moved
- *     meanwhile (BUG-254: fingers seldom land at once);
+ *     meanwhile (fingers seldom land at once);
  *   - both fingers a little further in, but beside the same edge (within
  *     EDGE_BOTH_UM of the left or the right one, EDGE_BOTH_TOP_Y_UM of the
  *     top one), started there too: some pads tell a fingertip laid on the
  *     edge as several millimetres in.  One finger that far in is not
  *     enough, so an ordinary scroll keeps scrolling;
  *   - two fingers of which one touches within EDGE_TOP_Y_UM of the top edge
- *     (or both within EDGE_BOTH_TOP_Y_UM) and that move down are TOP2 (Wiseview in the shell, the
- *     2026-10-13 user's instruction, BOTTOM2 being App Home);
+ *     (or both within EDGE_BOTH_TOP_Y_UM) and that move down are TOP2 (Wiseview in the shell,
+ *     BOTTOM2 being App Home);
+ *   - BOTTOM2 and TOP2 are made only by fingers that rested first: both on
+ *     the pad for EDGE_REST_MS, counted from the second one's landing, with
+ *     a mean travel of at most EDGE_REST_UM.  Then they swipe at any speed.
+ *     Fingers that move further before are no swipe of these edges until
+ *     they lift: they scroll at once, by what was held back too (or are
+ *     another gesture, below).  A scroll that happens to begin at one of
+ *     these edges goes the same way as the swipe, and only the rest tells
+ *     them apart.  Fingers that came to the edge from elsewhere, or stop
+ *     there while they scroll, did not land in the band.  The other
+ *     gestures ask no rest;
  *   - while the shell asks for it (kwl_touchpad_set_down: App Home shows,
- *     ws181-p012, the 2026-10-13 user's instruction that two fingers swiped
- *     down close it), two fingers that move down, mostly down, and are not
- *     TOP2 are DOWN2 wherever they landed; such a touch away from the edges
+ *     whose swipe down closes it), two fingers that move down, mostly down, and are not
+ *     TOP2 are DOWN2 wherever they landed, also from the top edge without a rest; such a touch away from the edges
  *     is then decided by its first DECIDE_UM too, and scrolls by what was
  *     held back when it goes otherwise (App Home's pages turn by it);
- *   - the end of a touch of two fingers that scrolled (all of them lifted,
- *     or one of them) is told as SWIPE2's end, after its scrolling, so
- *     that the shell can make one swipe one step;
+ *   - the end of a touch of two fingers that rested or scrolled (all of them
+ *     lifted, or one of them) is told as SWIPE2's end, after its scrolling,
+ *     so that the shell can make one swipe one step;
  *   - three fingers that move up (DECIDE3_UM, mostly up) are UP3; three
  *     fingers moving otherwise do nothing (they move no pointer);
  *   - a tap of three fingers is TAP3 (the switcher), not the middle button,
@@ -71,9 +85,7 @@
  * only UP3 and TAP3 are made.
  *
  * A tap's click, its press and its release, is given when the finger lifts
- * (only then is it a tap), so the click completes at once (ws183-p002, the
- * 2026-10-08 UAT: the release used to wait TAP_DRAG_MS for a drag that
- * seldom comes).  A touch within TAP_DRAG_MS after it holds no button and
+ * (only then is it a tap), so the click completes at once.  A touch within TAP_DRAG_MS after it holds no button and
  * moves no pointer until it is a drag (it moved DRAG_START_UM: the press
  * comes then, before the motion held back) or a second tap (the second
  * click).  The file knows nothing of the seat; input.c applies the
@@ -84,6 +96,7 @@
 #include "touchpad.h"
 #include "pointer-accel.h"
 
+#include <math.h>
 #include <stddef.h>
 #include <string.h>
 
@@ -107,6 +120,24 @@
 /* The finger travel of one wheel notch when two fingers scroll (micrometres). */
 #define SCROLL_NOTCH_UM			KWL_TOUCHPAD_NOTCH_UM
 
+/*
+ * A scroll's speed: a report is taken as this long at least and at most
+ * (ms), the reports older than SCROLL_WINDOW_MS count no more, and a gap of
+ * SCROLL_PAUSE_MS counts afresh.
+ */
+#define SCROLL_FRAME_MS_LEAST		1U
+#define SCROLL_FRAME_MS_MOST		150U
+#define SCROLL_WINDOW_MS		150U
+#define SCROLL_PAUSE_MS			150U
+
+/* The 256ths of a pixel in one (the clients' scroll is in 24.8 fixed point). */
+#define SCROLL_FIXED_ONE		256.0
+
+/* The user's scrolling speed, in percent: its least, its most and the plain distance. */
+#define SCROLL_SPEED_MIN		25
+#define SCROLL_SPEED_MAX		300
+#define SCROLL_SPEED_PLAIN		100
+
 /* The edges' band, and the travel that decides a two-finger and a three-finger gesture (micrometres). */
 #define EDGE_UM				6000
 #define EDGE_BOTTOM_Y_UM		500
@@ -119,7 +150,7 @@
 #define DECIDE_UM			4000
 #define DECIDE3_UM			8000
 
-/* Two fingers that land at most this far apart in time landed together: the edges are judged where they landed (BUG-254). */
+/* Two fingers that land at most this far apart in time landed together: the edges are judged where they landed. */
 #define STAGGER_MS			150U
 
 /* The edges a finger of a two-finger touch started in. */
@@ -143,10 +174,17 @@
 #define SPEED_SPAN_MS			50U
 
 /*
+ * How long two fingers rest at the bottom or the top edge before their swipe
+ * is that edge's gesture, and how far (micrometres) resting fingers may
+ * shake.
+ */
+#define EDGE_REST_MS			500U
+#define EDGE_REST_UM			2000
+
+/*
  * The pointer's gain in pixels per millimetre, in 1/256: the level's slow
  * gain up to SPEED_SLOW millimetres per second, rising to its fast gain at
- * SPEED_FAST and above (ws089-p024).  The medium level is the curve of
- * ws159-p004; none keeps one gain at every speed.
+ * SPEED_FAST and above.  None keeps one gain at every speed.
  */
 #define SPEED_SLOW			20
 #define SPEED_FAST			150
@@ -162,11 +200,13 @@ static const int64_t gain_fast[ACCELERATION_LEVELS] = { 8 * 256, 11 * 256, 15 * 
 
 static unsigned active_fingers(const struct kwl_touchpad *pad);
 static void take_button(struct kwl_touchpad *pad, unsigned fingers, struct kwl_touchpad_actions *actions);
-static void touch_begin(struct kwl_touchpad *pad, uint64_t now_ms, unsigned fingers);
+static void touch_begin(struct kwl_touchpad *pad, uint64_t now_ms, unsigned fingers, struct kwl_touchpad_actions *actions);
 static void take_motion(struct kwl_touchpad *pad, uint64_t now_ms, unsigned fingers, struct kwl_touchpad_actions *actions);
 static void touch_end(struct kwl_touchpad *pad, uint64_t now_ms, struct kwl_touchpad_actions *actions);
 static void pointer_motion(struct kwl_touchpad *pad, uint64_t now_ms, int64_t dx_um, int64_t dy_um, struct kwl_touchpad_actions *actions);
-static void scroll(struct kwl_touchpad *pad, int64_t dx_um, int64_t dy_um, struct kwl_touchpad_actions *actions);
+static void scroll(struct kwl_touchpad *pad, uint64_t now_ms, uint64_t since_ms, int64_t dx_um, int64_t dy_um, struct kwl_touchpad_actions *actions);
+static double scroll_speed_gain(struct kwl_touchpad *pad, uint64_t now_ms, uint64_t since_ms, int64_t dx_um, int64_t dy_um);
+static void scroll_forget(struct kwl_touchpad *pad);
 static void tap_finish(struct kwl_touchpad *pad);
 static void tap_drag_begin(struct kwl_touchpad *pad, struct kwl_touchpad_actions *actions);
 static void swipe_finish(struct kwl_touchpad *pad, struct kwl_touchpad_actions *actions);
@@ -180,9 +220,12 @@ static void gesture_sample(struct kwl_touchpad *pad, uint64_t now_ms);
 static int64_t gesture_speed_at(const struct kwl_touchpad *pad, uint64_t now_ms);
 static int64_t gesture_along(uint32_t gesture, int64_t dx_um, int64_t dy_um);
 static void push_gesture(struct kwl_touchpad_actions *actions, uint32_t gesture, uint32_t phase, int64_t travel_um, int64_t speed);
+static void edge_rest(struct kwl_touchpad *pad, uint64_t now_ms, struct kwl_touchpad_actions *actions);
+static void push_edge(struct kwl_touchpad_actions *actions, uint32_t edge, uint32_t became, int64_t travel_um, uint32_t rest_ms);
 static void push_button(struct kwl_touchpad_actions *actions, uint32_t button, uint32_t pressed);
 static void push_motion(struct kwl_touchpad_actions *actions, int32_t dx, int32_t dy);
-static void push_scroll(struct kwl_touchpad_actions *actions, int32_t vertical, int32_t horizontal, int32_t vertical_units, int32_t horizontal_units);
+static void push_scroll(struct kwl_touchpad_actions *actions, int32_t vertical, int32_t horizontal, int32_t vertical_fixed, int32_t horizontal_fixed);
+static void push_rest(struct kwl_touchpad *pad, struct kwl_touchpad_actions *actions);
 static int64_t magnitude(int64_t value);
 
 /*
@@ -212,9 +255,10 @@ kwl_touchpad_init(
 	if (pad->resolution_y < 1)
 		pad->resolution_y = 1;
 
-	/* Scrolling follows the fingers unless the user turns it off; the medium curve. */
+	/* Scrolling follows the fingers unless the user turns it off, at its plain speed; the medium curve. */
 	pad->natural_scroll = 1;
 	pad->acceleration = KWL_ACCEL_MEDIUM;
+	pad->scroll_speed = SCROLL_SPEED_PLAIN;
 	pad->tap = KWL_TOUCHPAD_TAP_NONE;
 }
 
@@ -236,7 +280,7 @@ kwl_touchpad_set_size(
 /*
  * Gives the pad's least and largest places across and down in its units
  * (the axes' minima and maxima), which the edges' gestures are measured
- * from (BUG-254: each edge from its own end of the axis).
+ * from: each edge from its own end of the axis.
  */
 void
 kwl_touchpad_set_range(
@@ -260,14 +304,16 @@ kwl_touchpad_set_range(
 }
 
 /*
- * Takes the user's feel (ws089-p024): the acceleration's level (out of
- * range: the nearest) and whether the scrolling follows the fingers.
+ * Takes the user's feel: the acceleration's level, whether the scrolling
+ * follows the fingers, and the scrolling's speed in percent (a level or a
+ * speed out of range: the nearest).
  */
 void
 kwl_touchpad_set_feel(
 	struct kwl_touchpad *pad,
 	int32_t acceleration,
-	int32_t natural)
+	int32_t natural,
+	int32_t scroll_speed)
 {
 	/* The level, kept in the table. */
 	if (acceleration < 0)
@@ -278,11 +324,18 @@ kwl_touchpad_set_feel(
 
 	/* The scrolling's direction. */
 	pad->natural_scroll = natural != 0;
+
+	/* The scrolling's speed, kept in its range. */
+	if (scroll_speed < SCROLL_SPEED_MIN)
+		scroll_speed = SCROLL_SPEED_MIN;
+	if (scroll_speed > SCROLL_SPEED_MAX)
+		scroll_speed = SCROLL_SPEED_MAX;
+	pad->scroll_speed = scroll_speed;
 }
 
 /*
  * Takes whether two fingers moving down are DOWN2 (the shell asks it while
- * App Home shows, ws181-p012) rather than a scroll; a touch already decided
+ * App Home shows) rather than a scroll; a touch already decided
  * keeps its decision.
  */
 void
@@ -388,7 +441,7 @@ kwl_touchpad_frame(
 
 	/* A touch begins when the first finger comes. */
 	if (pad->fingers_before == 0U && fingers != 0U)
-		touch_begin(pad, now_ms, fingers);
+		touch_begin(pad, now_ms, fingers, actions);
 
 	/* The most fingers the touch had. */
 	if (fingers > pad->touch_fingers)
@@ -571,13 +624,15 @@ take_button(
 
 /*
  * Begins a touch: its time and fingers; a touch within a tap's drag time
- * may become a drag or the second tap of a double click.
+ * may become a drag or the second tap of a double click, and two fingers
+ * at once rest on the pad.
  */
 static void
 touch_begin(
 	struct kwl_touchpad *pad,
 	uint64_t now_ms,
-	unsigned fingers)
+	unsigned fingers,
+	struct kwl_touchpad_actions *actions)
 {
 	/* A tap whose time ran out waits no more before this touch counts. */
 	if (pad->tap == KWL_TOUCHPAD_TAP_PENDING && now_ms >= pad->tap_deadline_ms)
@@ -603,9 +658,11 @@ touch_begin(
 		pad->touch_clicked = 1;
 	pad->scroll_travel_x_um = 0;
 	pad->scroll_travel_y_um = 0;
-	pad->scroll_units_x = 0;
-	pad->scroll_units_y = 0;
+	pad->scroll_remainder_x = 0.0;
+	pad->scroll_remainder_y = 0.0;
 	pad->scrolled = 0U;
+	pad->rested = 0U;
+	scroll_forget(pad);
 
 	/* No gesture yet; two fingers that came at once start deciding, with the edges they touched. */
 	pad->gesture = KWL_TOUCHPAD_GESTURE_NONE;
@@ -613,8 +670,14 @@ touch_begin(
 	pad->edges = 0;
 	pad->gesture_dx_um = 0;
 	pad->gesture_dy_um = 0;
-	if (fingers == 2U)
+	pad->gathering = 0U;
+	pad->rest_from_ms = now_ms;
+	pad->rest_ms = 0U;
+	pad->rested_at_edge = 0U;
+	if (fingers == 2U) {
 		pad->edges = edges_of_fingers(pad);
+		push_rest(pad, actions);
+	}
 }
 
 /*
@@ -725,11 +788,11 @@ touch_end(
 	if (duration <= TAP_MS && pad->touch_travel_um < TAP_TRAVEL_UM && !pad->touch_clicked)
 		tapped = 1;
 
-	/* The scrolling's remainder goes with the touch, and a touch that scrolled says it has lifted. */
+	/* The scrolling's remainder goes with the touch, and a touch that scrolled or rested says it has lifted. */
 	pad->scroll_travel_x_um = 0;
 	pad->scroll_travel_y_um = 0;
-	pad->scroll_units_x = 0;
-	pad->scroll_units_y = 0;
+	pad->scroll_remainder_x = 0.0;
+	pad->scroll_remainder_y = 0.0;
 	swipe_finish(pad, actions);
 
 	/* A gesture ends with its fingers. */
@@ -854,30 +917,32 @@ pointer_motion(
 }
 
 /*
- * Scrolls by two fingers' motion: one notch for every SCROLL_NOTCH_UM, and
- * the same travel in the wheel's units, KWL_TOUCHPAD_NOTCH_UNITS a notch
- * (BUG-218: a client hears the fingers at once and smoothly, not a notch
- * of 2.5 mm later); the content follows the fingers when the scrolling is
- * natural.  The notches stay for the desktop's own uses of the wheel (App
- * Home's pages, the volume, the tabs).
+ * Scrolls by two fingers' motion over the time since since_ms: the travel
+ * times the gain at their speed, in 24.8 fixed point, for the clients, and
+ * one notch for every SCROLL_NOTCH_UM of the plain travel for the desktop's
+ * own uses of the wheel (App Home's pages, the volume, the tabs); the
+ * content follows the fingers when the scrolling is natural.
  */
 static void
 scroll(
 	struct kwl_touchpad *pad,
+	uint64_t now_ms,
+	uint64_t since_ms,
 	int64_t dx_um,
 	int64_t dy_um,
 	struct kwl_touchpad_actions *actions)
 {
 	int64_t vertical;
 	int64_t horizontal;
-	int64_t vertical_units;
-	int64_t horizontal_units;
+	int32_t vertical_fixed;
+	int32_t horizontal_fixed;
+	double gain;
+	double fixed_x;
+	double fixed_y;
 
 	/* The fingers' travel, with what earlier reports left over; the touch has scrolled. */
 	pad->scroll_travel_x_um += dx_um;
 	pad->scroll_travel_y_um += dy_um;
-	pad->scroll_units_x += dx_um * KWL_TOUCHPAD_NOTCH_UNITS;
-	pad->scroll_units_y += dy_um * KWL_TOUCHPAD_NOTCH_UNITS;
 	pad->scrolled = 1U;
 
 	/* Whole notches; the rest waits. */
@@ -886,23 +951,115 @@ scroll(
 	pad->scroll_travel_y_um -= vertical * SCROLL_NOTCH_UM;
 	pad->scroll_travel_x_um -= horizontal * SCROLL_NOTCH_UM;
 
-	/* Whole units; the rest waits too. */
-	vertical_units = pad->scroll_units_y / SCROLL_NOTCH_UM;
-	horizontal_units = pad->scroll_units_x / SCROLL_NOTCH_UM;
-	pad->scroll_units_y -= vertical_units * SCROLL_NOTCH_UM;
-	pad->scroll_units_x -= horizontal_units * SCROLL_NOTCH_UM;
+	/*
+	 * The distance in 256ths of a pixel, one gain for both axes (a gain for
+	 * each would bend a slanting way), what is less than a 256th waiting
+	 * for the next report.
+	 */
+	gain = scroll_speed_gain(pad, now_ms, since_ms, dx_um, dy_um);
+
+	/* The user's scroll speed scales the distance, not how the fingers' speed is measured. */
+	gain = gain * (double)pad->scroll_speed / (double)SCROLL_SPEED_PLAIN;
+	fixed_x = (double)dx_um / 1000.0 * gain * SCROLL_FIXED_ONE + pad->scroll_remainder_x;
+	fixed_y = (double)dy_um / 1000.0 * gain * SCROLL_FIXED_ONE + pad->scroll_remainder_y;
+	horizontal_fixed = (int32_t)fixed_x;
+	vertical_fixed = (int32_t)fixed_y;
+	pad->scroll_remainder_x = fixed_x - (double)horizontal_fixed;
+	pad->scroll_remainder_y = fixed_y - (double)vertical_fixed;
 
 	/* Natural scrolling moves the content with the fingers: the other way from the fingers' direction. */
 	if (pad->natural_scroll) {
 		vertical = -vertical;
 		horizontal = -horizontal;
-		vertical_units = -vertical_units;
-		horizontal_units = -horizontal_units;
+		vertical_fixed = -vertical_fixed;
+		horizontal_fixed = -horizontal_fixed;
 	}
 
 	/* The scrolling, when there is any. */
-	if (vertical_units != 0 || horizontal_units != 0)
-		push_scroll(actions, (int32_t)vertical, (int32_t)horizontal, (int32_t)vertical_units, (int32_t)horizontal_units);
+	if (vertical_fixed != 0 ||
+	    horizontal_fixed != 0 ||
+	    vertical != 0 ||
+	    horizontal != 0)
+		push_scroll(actions, (int32_t)vertical, (int32_t)horizontal, vertical_fixed, horizontal_fixed);
+}
+
+/*
+ * Takes a report of scrolling into the speed's history and gives the gain
+ * at the fingers' speed: the travel of the latest reports over their time,
+ * this one among them.  The history starts again after a pause and when
+ * the fingers turn by more than a right angle.
+ */
+static double
+scroll_speed_gain(
+	struct kwl_touchpad *pad,
+	uint64_t now_ms,
+	uint64_t since_ms,
+	int64_t dx_um,
+	int64_t dy_um)
+{
+	uint64_t elapsed;
+	uint64_t total_ms;
+	double total_um;
+	unsigned age;
+	unsigned slot;
+
+	/* How long this report's travel took, within reason. */
+	elapsed = now_ms - since_ms;
+	if (elapsed < SCROLL_FRAME_MS_LEAST)
+		elapsed = SCROLL_FRAME_MS_LEAST;
+	if (elapsed > SCROLL_FRAME_MS_MOST)
+		elapsed = SCROLL_FRAME_MS_MOST;
+
+	/* A pause, or a turn back (a negative inner product with the last way), counts afresh. */
+	if (now_ms - pad->last_frame_ms >= SCROLL_PAUSE_MS) {
+		scroll_forget(pad);
+	} else if (dx_um * pad->scroll_way_x_um + dy_um * pad->scroll_way_y_um < 0) {
+		scroll_forget(pad);
+	}
+
+	/* A still report before the fingers' first move is no part of their speed: it may be the one that brought a finger. */
+	if (dx_um == 0 && dy_um == 0 && pad->scroll_sample_count == 0U)
+		return kwl_scroll_gain(0.0);
+
+	/* The way this report went, when it moved. */
+	if (dx_um != 0 || dy_um != 0) {
+		pad->scroll_way_x_um = dx_um;
+		pad->scroll_way_y_um = dy_um;
+	}
+
+	/* This report in the history, the oldest giving way. */
+	pad->scroll_sample_um[pad->scroll_sample_next] = sqrt((double)dx_um * (double)dx_um + (double)dy_um * (double)dy_um);
+	pad->scroll_sample_ms[pad->scroll_sample_next] = elapsed;
+	pad->scroll_sample_at[pad->scroll_sample_next] = now_ms;
+	pad->scroll_sample_next = (pad->scroll_sample_next + 1U) % KWL_TOUCHPAD_SCROLL_SAMPLES;
+	if (pad->scroll_sample_count < KWL_TOUCHPAD_SCROLL_SAMPLES)
+		pad->scroll_sample_count++;
+
+	/* The travel and the time of the latest reports, from this one back, none older than the window. */
+	total_um = 0.0;
+	total_ms = 0;
+	for (age = 1; age <= pad->scroll_sample_count; age++) {
+		slot = (pad->scroll_sample_next + KWL_TOUCHPAD_SCROLL_SAMPLES - age) % KWL_TOUCHPAD_SCROLL_SAMPLES;
+		if (now_ms - pad->scroll_sample_at[slot] >= SCROLL_WINDOW_MS)
+			break;
+		total_um += pad->scroll_sample_um[slot];
+		total_ms += pad->scroll_sample_ms[slot];
+	}
+
+	/* Succeeded: micrometres over milliseconds are millimetres a second. */
+	return kwl_scroll_gain(total_um / (double)total_ms);
+}
+
+/* Forgets the reports a scroll's speed is averaged over. */
+static void
+scroll_forget(
+	struct kwl_touchpad *pad)
+{
+	/* No report and no way. */
+	pad->scroll_sample_next = 0;
+	pad->scroll_sample_count = 0;
+	pad->scroll_way_x_um = 0;
+	pad->scroll_way_y_um = 0;
 }
 
 /*
@@ -912,7 +1069,7 @@ scroll(
  * starts deciding afresh (fingers seldom land in the same report).  Two
  * fingers keep the edges they landed in while the touch has hardly moved,
  * or when they landed within STAGGER_MS of each other however far the
- * first one moved meanwhile (BUG-254).
+ * first one moved meanwhile.  Two fingers that are now on the pad rest.
  */
 static void
 fingers_changed(
@@ -940,14 +1097,19 @@ fingers_changed(
 	if (pad->decided == DECIDED_SPENT)
 		return;
 
-	/* A touch that scrolled says it has lifted (a finger of the two went). */
+	/* A touch that scrolled or rested says it has lifted (a finger of the two went). */
 	swipe_finish(pad, actions);
 
-	/* A new count decides afresh. */
+	/* A new count decides afresh, and its speed is counted afresh. */
 	pad->decided = DECIDED_NOT;
 	pad->edges = 0;
 	pad->gesture_dx_um = 0;
 	pad->gesture_dy_um = 0;
+	pad->gathering = 0U;
+	pad->rest_from_ms = now_ms;
+	pad->rest_ms = 0U;
+	pad->rested_at_edge = 0U;
+	scroll_forget(pad);
 
 	/* Only two fingers have edges to keep. */
 	if (fingers != 2U)
@@ -957,6 +1119,9 @@ fingers_changed(
 	together = fingers_landed_together(pad);
 	if (together || pad->touch_travel_um < TAP_TRAVEL_UM)
 		pad->edges = edges_of_fingers(pad);
+
+	/* Two fingers have come to the pad. */
+	push_rest(pad, actions);
 }
 
 /*
@@ -966,7 +1131,7 @@ fingers_changed(
  * wider band counts when both fingers are in it.  Each band is measured inward from its own end
  * of the axis, the least place for the left and the top edges and the
  * largest for the right and the bottom ones, and a finger is judged where
- * it landed, not where it has moved since (BUG-254).
+ * it landed, not where it has moved since.
  */
 static uint32_t
 edges_of_fingers(
@@ -1037,7 +1202,7 @@ edges_of_fingers(
 
 /*
  * Tells whether the fingers on the pad landed together: the last of them
- * at most STAGGER_MS after the first (BUG-254).
+ * at most STAGGER_MS after the first.
  */
 static int
 fingers_landed_together(
@@ -1119,20 +1284,48 @@ gesture_motion(
 	/* Decided as no gesture: two fingers scroll, three do nothing. */
 	if (pad->decided == DECIDED_OTHER) {
 		if (fingers == 2U)
-			scroll(pad, dx_um, dy_um, actions);
+			scroll(pad, now_ms, pad->last_frame_ms, dx_um, dy_um, actions);
 		return;
 	}
 
 	/* Two fingers that touch no edge scroll at once, unless a swipe down is a gesture now. */
 	if (fingers == 2U && pad->edges == 0U && !pad->down2) {
 		pad->decided = DECIDED_OTHER;
-		scroll(pad, dx_um, dy_um, actions);
+		scroll(pad, now_ms, pad->last_frame_ms, dx_um, dy_um, actions);
 		return;
 	}
 
-	/* Undecided: the travel gathers until it decides. */
+	/* Two fingers that have rested long enough where they landed swipe from here: what they shook meanwhile is no travel. */
+	if (fingers == 2U &&
+	    (pad->edges & (EDGE_BOTTOM | EDGE_TOP)) != 0U &&
+	    !pad->rested_at_edge &&
+	    now_ms - pad->rest_from_ms >= EDGE_REST_MS) {
+		pad->rested_at_edge = 1U;
+		pad->rest_ms = (uint32_t)(now_ms - pad->rest_from_ms);
+		pad->gathering = 0U;
+		pad->gesture_dx_um = 0;
+		pad->gesture_dy_um = 0;
+	}
+
+	/* Undecided: the travel gathers until it decides, from the report before the first of it. */
+	if (!pad->gathering) {
+		pad->gathering = 1U;
+		pad->gather_from_ms = pad->last_frame_ms;
+	}
 	pad->gesture_dx_um += dx_um;
 	pad->gesture_dy_um += dy_um;
+
+	/* Fingers that moved before they had rested leave the bottom and the top edges, and scroll at once when nothing else is asked. */
+	if (fingers == 2U && (pad->edges & (EDGE_BOTTOM | EDGE_TOP)) != 0U && !pad->rested_at_edge) {
+		edge_rest(pad, now_ms, actions);
+		if (pad->edges == 0U && !pad->down2) {
+			pad->decided = DECIDED_OTHER;
+			scroll(pad, now_ms, pad->gather_from_ms, pad->gesture_dx_um, pad->gesture_dy_um, actions);
+			return;
+		}
+	}
+
+	/* Not far enough yet decides nothing. */
 	across = magnitude(pad->gesture_dx_um);
 	down = magnitude(pad->gesture_dy_um);
 	if (fingers == 2U && across + down < DECIDE_UM)
@@ -1160,7 +1353,11 @@ gesture_motion(
 		    down >= 2 * across)
 			gesture = KWL_TOUCHPAD_GESTURE_TOP2;
 
-		/* Down from anywhere else, while the shell asks for it (ws181-p012). */
+		/* The bottom and the top edges' swipe is told, for the log. */
+		if (gesture == KWL_TOUCHPAD_GESTURE_BOTTOM2 || gesture == KWL_TOUCHPAD_GESTURE_TOP2)
+			push_edge(actions, gesture, gesture, down, pad->rest_ms);
+
+		/* Down from anywhere else, or from the top edge without a rest, while the shell asks for it. */
 		if (gesture == KWL_TOUCHPAD_GESTURE_NONE &&
 		    pad->down2 &&
 		    pad->gesture_dy_um > 0 &&
@@ -1174,16 +1371,48 @@ gesture_motion(
 	    down >= 2 * across)
 		gesture = KWL_TOUCHPAD_GESTURE_UP3;
 
-	/* No gesture: two fingers scroll by what was held back. */
+	/* No gesture: two fingers scroll by what was held back, over the time it gathered in. */
 	if (gesture == KWL_TOUCHPAD_GESTURE_NONE) {
 		pad->decided = DECIDED_OTHER;
 		if (fingers == 2U)
-			scroll(pad, pad->gesture_dx_um, pad->gesture_dy_um, actions);
+			scroll(pad, now_ms, pad->gather_from_ms, pad->gesture_dx_um, pad->gesture_dy_um, actions);
 		return;
 	}
 
 	/* The gesture begins with the travel so far. */
 	gesture_begin(pad, now_ms, gesture, fingers, actions);
+}
+
+/*
+ * Follows two fingers that landed at the bottom or the top edge and have not
+ * rested long enough: while they hardly move their rest goes on; once they
+ * move further the touch is no longer from those edges.
+ */
+static void
+edge_rest(
+	struct kwl_touchpad *pad,
+	uint64_t now_ms,
+	struct kwl_touchpad_actions *actions)
+{
+	int64_t across;
+	int64_t down;
+
+	/* Still resting. */
+	across = magnitude(pad->gesture_dx_um);
+	down = magnitude(pad->gesture_dy_um);
+	if (across + down <= EDGE_REST_UM) {
+		pad->rest_ms = (uint32_t)(now_ms - pad->rest_from_ms);
+		return;
+	}
+
+	/* One that went the swipe's way is told, for the log. */
+	if ((pad->edges & EDGE_BOTTOM) != 0U && pad->gesture_dy_um < 0 && down >= 2 * across)
+		push_edge(actions, KWL_TOUCHPAD_GESTURE_BOTTOM2, KWL_TOUCHPAD_GESTURE_NONE, down, pad->rest_ms);
+	if ((pad->edges & EDGE_TOP) != 0U && pad->gesture_dy_um > 0 && down >= 2 * across)
+		push_edge(actions, KWL_TOUCHPAD_GESTURE_TOP2, KWL_TOUCHPAD_GESTURE_NONE, down, pad->rest_ms);
+
+	/* The left and the right edges, which ask no rest, stay the touch's. */
+	pad->edges &= ~(EDGE_BOTTOM | EDGE_TOP);
 }
 
 /* Begins a gesture with the fingers' travel so far. */
@@ -1387,8 +1616,8 @@ push_scroll(
 	struct kwl_touchpad_actions *actions,
 	int32_t vertical,
 	int32_t horizontal,
-	int32_t vertical_units,
-	int32_t horizontal_units)
+	int32_t vertical_fixed,
+	int32_t horizontal_fixed)
 {
 	struct kwl_touchpad_action *action;
 
@@ -1402,23 +1631,45 @@ push_scroll(
 	action->kind = KWL_TOUCHPAD_SCROLL;
 	action->vertical = vertical;
 	action->horizontal = horizontal;
-	action->vertical_units = vertical_units;
-	action->horizontal_units = horizontal_units;
+	action->vertical_fixed = vertical_fixed;
+	action->horizontal_fixed = horizontal_fixed;
 	actions->count++;
 }
 
-/* Tells, once, that a touch that scrolled has lifted: SWIPE2's end, after its scrolling. */
+/* Adds the rest of two fingers come to the pad, a scroll of nothing, to the actions. */
+static void
+push_rest(
+	struct kwl_touchpad *pad,
+	struct kwl_touchpad_actions *actions)
+{
+	struct kwl_touchpad_action *action;
+
+	/* A full list takes no more. */
+	if (actions->count >= KWL_TOUCHPAD_ACTIONS)
+		return;
+
+	/* The rest; the fingers' lifting is told after it. */
+	action = &actions->actions[actions->count];
+	memset(action, 0, sizeof(*action));
+	action->kind = KWL_TOUCHPAD_SCROLL;
+	action->rest = 1U;
+	actions->count++;
+	pad->rested = 1U;
+}
+
+/* Tells, once, that a touch that scrolled or rested has lifted: SWIPE2's end, after its scrolling. */
 static void
 swipe_finish(
 	struct kwl_touchpad *pad,
 	struct kwl_touchpad_actions *actions)
 {
-	/* A touch that never scrolled says nothing. */
-	if (!pad->scrolled)
+	/* A touch that never scrolled or rested says nothing. */
+	if (!pad->scrolled && !pad->rested)
 		return;
 
 	/* The swipe ends; the next scroll of this touch (fingers landing again) is another. */
 	pad->scrolled = 0U;
+	pad->rested = 0U;
 	push_gesture(actions, KWL_TOUCHPAD_GESTURE_SWIPE2, KWL_TOUCHPAD_PHASE_END, 0, 0);
 }
 
@@ -1445,6 +1696,32 @@ push_gesture(
 	action->phase = phase;
 	action->travel_um = (int32_t)travel_um;
 	action->speed = (int32_t)speed;
+	actions->count++;
+}
+
+/* Adds what a touch that went the bottom or the top edge's way became, a gesture or a scroll (NONE), to the actions. */
+static void
+push_edge(
+	struct kwl_touchpad_actions *actions,
+	uint32_t edge,
+	uint32_t became,
+	int64_t travel_um,
+	uint32_t rest_ms)
+{
+	struct kwl_touchpad_action *action;
+
+	/* A full list takes no more. */
+	if (actions->count >= KWL_TOUCHPAD_ACTIONS)
+		return;
+
+	/* The edge and the decision. */
+	action = &actions->actions[actions->count];
+	memset(action, 0, sizeof(*action));
+	action->kind = KWL_TOUCHPAD_EDGE;
+	action->gesture = edge;
+	action->became = became;
+	action->travel_um = (int32_t)travel_um;
+	action->rest_ms = rest_ms;
 	actions->count++;
 }
 

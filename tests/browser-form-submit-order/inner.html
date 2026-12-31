@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<body>
+<script>
+const q = new URLSearchParams(location.search), how = q.get("how"), when = q.get("when");
+function go() {
+	const f = document.createElement("form"), b = document.createElement("button");
+	f.action = "a.html";
+	f.append(b);
+	document.body.append(f);
+	if (how === "submit") f.submit();
+	else if (how === "requestSubmit") f.requestSubmit();
+	else if (how === "click") b.click();
+	else location.href = "a.html";
+}
+if (when === "parse") go();
+else if (when === "load") addEventListener("load", go);
+else if (when === "pageshow") addEventListener("pageshow", go);
+else addEventListener("load", () => setTimeout(go, 20));
+</script>
+<p>text</p>

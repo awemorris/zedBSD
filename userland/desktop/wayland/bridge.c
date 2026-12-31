@@ -12,6 +12,7 @@
 
 #include "bridge.h"
 #include "compose.h"
+#include "record.h"
 #include "rdp-headless.h"
 
 #include <errno.h>
@@ -528,14 +529,29 @@ kwl_bridge_forget(
 
 /*
  * Tells whether the bridge lays the cursor itself: it does for as long as it
- * is open, a drag included (the frames then carry no arrow).
+ * is open, a drag included (the frames then carry no arrow), unless a
+ * network display mirrors the desktop or the screen is recorded: both take a
+ * copy of the frames.
  */
 int
 kwl_bridge_cursor_takes(
 	const struct kwl_server *server)
 {
+	int mirrored;
+	int recording;
+
 	/* Without a compositor or an open bridge the frames carry the cursor. */
 	if (server->compose == NULL || server->compose->bridge == NULL)
+		return 0;
+
+	/* So they do while a display shows a copy of them. */
+	mirrored = kwl_overlay_mirrored(server);
+	if (mirrored)
+		return 0;
+
+	/* And while the frames are recorded. */
+	recording = kwl_record_active();
+	if (recording)
 		return 0;
 
 	/* The bridge lays it over each picture it shows. */

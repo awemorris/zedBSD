@@ -621,9 +621,11 @@ device_busy(
 	if (device->feedback_next < device->feedback_length)
 		return 1;
 
-	/* Each stream of each client, playing and recording. */
+	/* Each stream of each client, playing and recording; a monitor takes what is played and asks nothing of the device. */
 	for (client = audiod_clients; client != NULL; client = client->next) {
 		for (stream = client->streams; stream != NULL; stream = stream->next) {
+			if (stream->direction == AUDIOD_MONITOR)
+				continue;
 			if (stream->running && !stream->broken && !stream->held)
 				return 1;
 		}
@@ -939,37 +941,59 @@ fill_mapped(
 	uint64_t target;
 	uint32_t offset;
 	uint32_t first;
+	int error;
 
-	position.bytes = 0;
-	(void)ioctl(device->dsp, KERN_AUDIO_GET_OPTR, &position);
+	/*
+	 * Asks where the hardware is.  A refused request leaves the ring and the
+	 * positions as they are; hardware that went away is let go of at poll's
+	 * hangup.
+	 */
+	error = ioctl(device->dsp, KERN_AUDIO_GET_OPTR, &position);
+	if (error != 0)
+		return;
 
 	/* Silences the range the hardware has consumed since the last check. */
 	if (position.bytes > device->consumed) {
 		clear_bytes = position.bytes - device->consumed;
+
+		/* A gap of a ring or more leaves nothing of it to keep. */
 		if (clear_bytes >= device->map_bytes) {
 			memset(device->map, 0, device->map_bytes);
 		} else {
 			clear_from = device->consumed;
 			offset = (uint32_t)(clear_from % device->map_bytes);
 			first = device->map_bytes - offset;
+
+			/* The first piece stops at the range's end when that comes first. */
 			if (first > clear_bytes)
 				first = (uint32_t)clear_bytes;
+
+			/* Silences the first piece. */
 			memset(device->map + offset, 0, first);
+
+			/* The rest of the range wrapped to the start of the ring. */
 			if (clear_bytes > first)
 				memset(device->map, 0, (size_t)(clear_bytes - first));
 		}
 	}
 
+	/* Takes the new position as consumed. */
 	device->consumed = position.bytes;
+
+	/* A writer that fell behind starts again at the next fragment boundary. */
 	if (device->written < position.bytes) {
 		device->written = ((position.bytes + device->fragment_bytes - 1U) /
 		    device->fragment_bytes) * device->fragment_bytes;
 	}
+
+	/* Logs when the hardware has reached the feedback sound. */
 	feedback_played(device);
+
+	/* Mixes fragments until the ring holds the wanted lead. */
 	target = position.bytes + audiod_route_fill_fragments() * device->fragment_bytes;
 	while (device->written < target) {
 		audiod_mix_period(device,
-		    device->map + device->written % device->map_bytes);
+				  device->map + device->written % device->map_bytes);
 		feedback_track(device, device->written);
 		device->written += device->fragment_bytes;
 	}
@@ -1059,9 +1083,13 @@ allocate_buffers(
 	/* The playback's period, in the device's format and as the stereo mix. */
 	free(device->scratch);
 	free(device->mix);
+	free(device->monitor);
 	device->scratch = malloc(device->fragment_bytes);
 	device->mix = malloc((size_t)device->period_frames * 2U * sizeof(*device->mix));
-	if (device->scratch == NULL || device->mix == NULL)
+	device->monitor = malloc((size_t)device->period_frames * 2U * sizeof(*device->monitor));
+	if (device->scratch == NULL ||
+	    device->mix == NULL ||
+	    device->monitor == NULL)
 		return -1;
 	memset(device->scratch, 0, device->fragment_bytes);
 

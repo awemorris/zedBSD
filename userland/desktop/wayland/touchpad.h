@@ -6,7 +6,7 @@
  */
 
 /*
- * The touch pad layer (touchpad.c, ws159-p004): turns a touch pad's
+ * The touch pad layer (touchpad.c): turns a touch pad's
  * multitouch reports into a pointer's motion, buttons and scrolling.
  *
  * It knows nothing of the seat: the caller hands it each event of a report
@@ -26,9 +26,6 @@
 /* The fingers' travel of one wheel notch when two fingers scroll (micrometres; the shell turns notches back into travel). */
 #define KWL_TOUCHPAD_NOTCH_UM	2500
 
-/* The wheel's units in one notch (the seat's WHEEL_STEP): a scroll's finer measure divides a notch into these. */
-#define KWL_TOUCHPAD_NOTCH_UNITS	15
-
 /* The evdev codes of the left, right and middle buttons (the same on every OS). */
 #define KWL_TOUCHPAD_BUTTON_LEFT	0x110U
 #define KWL_TOUCHPAD_BUTTON_RIGHT	0x111U
@@ -39,25 +36,26 @@ enum kwl_touchpad_action_kind {
 	KWL_TOUCHPAD_MOTION,
 	KWL_TOUCHPAD_BUTTON,
 	KWL_TOUCHPAD_SCROLL,
-	KWL_TOUCHPAD_GESTURE
+	KWL_TOUCHPAD_GESTURE,
+	KWL_TOUCHPAD_EDGE
 };
 
 /*
- * The gestures (ws142-p003, plan/ws142/phase001 D): two fingers from the
- * bottom edge up (App Home in the shell, the 2026-10-13 user's
- * instruction), three fingers up anywhere (Wiseview), two fingers from the
- * left edge to the right and from the right edge to the left (the desktop
- * on that side), and a tap of three fingers (the application switcher,
- * D1).  Two fingers from the top edge down (TOP2: Wiseview,
- * the 2026-10-13 user's instruction; over a fullscreen window either edge's
- * docks it, BUG-228).  An edge's gesture needs one of the two fingers in its band,
- * or, beside the left, the right and the top edges, both of them in a
- * wider one.  SWIPE2 is no gesture of its own: its end says that a touch of
- * two fingers that scrolled has lifted, so that one swipe can be one step
- * of Wiseview or the switcher.  DOWN2,
- * two fingers moving down anywhere but from the top edge, is made only
- * while the shell asks for it (kwl_touchpad_set_down: App Home shows, whose
- * swipe down closes it, ws181-p012); otherwise they scroll.
+ * The gestures: two fingers from the bottom edge up (App Home in the
+ * shell), three fingers up anywhere (Wiseview), two fingers from the left
+ * edge to the right and from the right edge to the left (the desktop on
+ * that side), and a tap of three fingers (the application switcher).  Two
+ * fingers from the top edge down (TOP2: Wiseview; over a fullscreen window
+ * either edge's docks it).  An edge's gesture needs one of the two fingers
+ * in its band, or, beside the left, the right and the top edges, both of
+ * them in a wider one.  BOTTOM2 and TOP2 need fingers that rested
+ * half a second where they landed: others scroll.  SWIPE2 is no gesture of its own: its end says that
+ * a touch of two fingers that rested on the pad or scrolled has lifted, so
+ * that one swipe can be one step of Wiseview or the switcher and the
+ * clients' scrolling ends.  DOWN2, two fingers moving down that are
+ * not TOP2, is made only while the shell asks for it
+ * (kwl_touchpad_set_down: App Home shows, whose swipe down closes it);
+ * otherwise they scroll.
  */
 enum kwl_touchpad_gesture {
 	KWL_TOUCHPAD_GESTURE_NONE,
@@ -81,9 +79,12 @@ enum kwl_touchpad_phase {
 
 /*
  * One action: a relative motion in output pixels (dx, dy), a button's
- * press or release (button, pressed), or scrolling in wheel notches
- * (vertical positive down, horizontal positive right, as the seat takes
- * them).  It lives in the caller's list.
+ * press or release (button, pressed), or scrolling: the distance for the
+ * clients and the wheel notches for the desktop (vertical positive down,
+ * horizontal positive right, as the seat takes them), or the rest of two
+ * fingers.  An edge's asks nothing and is only for the log: a touch that
+ * went the way of BOTTOM2 or TOP2 was decided.  It lives in the caller's
+ * list.
  */
 struct kwl_touchpad_action {
 	enum kwl_touchpad_action_kind kind;
@@ -96,17 +97,19 @@ struct kwl_touchpad_action {
 	uint32_t tapped;
 	int32_t vertical;
 	int32_t horizontal;
-	/*
-	 * A scroll's finer measure (BUG-218): the wheel's units, KWL_TOUCHPAD_NOTCH_UNITS a notch, so
-	 * that a client hears the fingers from their first fraction of a millimetre, smoothly.
-	 */
-	int32_t vertical_units;
-	int32_t horizontal_units;
+	/* A scroll's distance for the clients: logical pixels in 24.8 fixed point, after the acceleration. */
+	int32_t vertical_fixed;
+	int32_t horizontal_fixed;
+	/* Two fingers came to the pad: a scroll of nothing, which stops what still glides. */
+	uint32_t rest;
 	/* A gesture: which, its phase, the fingers' travel along its way (micrometres, inward from the edge or up) and their speed (micrometres a second). */
 	uint32_t gesture;
 	uint32_t phase;
 	int32_t travel_um;
 	int32_t speed;
+	/* An edge's decision (gesture: whose edge; travel_um as it was then): the gesture the touch became, NONE for a scroll, and how long its fingers had rested (ms). */
+	uint32_t became;
+	uint32_t rest_ms;
 };
 
 /* The actions of one call, in order; the caller owns the storage. */
@@ -119,7 +122,7 @@ struct kwl_touchpad_actions {
  * One finger as the reports left it: its tracking identifier (-1 for no
  * finger), its place, its place at the last report's end, whether it came
  * in this report, and where and when it landed (the edges' gestures judge
- * a touch by where its fingers landed, BUG-254).
+ * a touch by where its fingers landed).
  */
 struct kwl_touchpad_finger {
 	int32_t tracking;
@@ -137,8 +140,7 @@ struct kwl_touchpad_finger {
  * The states of the tap: none; a tap's click given at its lift, the time a
  * drag may start not yet over (no button held); a finger down within that
  * time, not yet a drag or a second tap (no button held, its motion held
- * back); and a tap drag, whose button is held until the finger lifts
- * (ws183-p002).
+ * back); and a tap drag, whose button is held until the finger lifts.
  */
 enum kwl_touchpad_tap {
 	KWL_TOUCHPAD_TAP_NONE,
@@ -153,14 +155,17 @@ enum kwl_touchpad_tap {
  * say and the button that press was given as, the tap, the touch now on
  * the pad (when it began, the most fingers, how far it went), and the
  * remainders of the motion and the scrolling that did not make a whole
- * pixel or notch; the user's feel (ws089-p024): the acceleration's level
- * (KWL_ACCEL_* of pointer-accel.h, which chooses the gain's curve) and
- * whether the scrolling follows the fingers.
+ * pixel, 256th of a pixel or notch; the user's feel: the acceleration's
+ * level (KWL_ACCEL_* of pointer-accel.h, which chooses the pointer's
+ * gain's curve) and whether the scrolling follows the fingers.
  *
  * It lives in its input device from attach (kwl_touchpad_init) to detach.
  */
 /* The latest reports of a gesture whose travel and times its speed is measured over. */
 #define KWL_TOUCHPAD_SAMPLES	16U
+
+/* The latest reports a scroll's speed is averaged over. */
+#define KWL_TOUCHPAD_SCROLL_SAMPLES	9U
 
 struct kwl_touchpad {
 	struct kwl_touchpad_finger fingers[KWL_TOUCHPAD_SLOTS];
@@ -173,7 +178,7 @@ struct kwl_touchpad {
 	uint32_t press_quiet;
 	enum kwl_touchpad_tap tap;
 	uint64_t tap_deadline_ms;
-	/* The pointer's motion (pixels) of a touch after a tap, held back until it is a drag (ws183-p002). */
+	/* The pointer's motion (pixels) of a touch after a tap, held back until it is a drag. */
 	int64_t tap_held_x;
 	int64_t tap_held_y;
 	uint64_t touch_start_ms;
@@ -185,16 +190,39 @@ struct kwl_touchpad {
 	int64_t motion_remainder_y;
 	int64_t scroll_travel_x_um;
 	int64_t scroll_travel_y_um;
-	/* The travel not yet told as the wheel's units, in micrometres times KWL_TOUCHPAD_NOTCH_UNITS (exact). */
-	int64_t scroll_units_x;
-	int64_t scroll_units_y;
-	/* Whether the touch now on the pad scrolled (its end is told as SWIPE2's). */
+	/* The scroll not yet told, less than a 256th of a pixel, in 256ths of a pixel. */
+	double scroll_remainder_x;
+	double scroll_remainder_y;
+	/*
+	 * The latest scroll reports, which the fingers' speed is averaged over:
+	 * how far each went (micrometres), over how long (ms) and when it came;
+	 * and the way the last one that moved went, a turn from which starts
+	 * the average again.
+	 */
+	double scroll_sample_um[KWL_TOUCHPAD_SCROLL_SAMPLES];
+	uint64_t scroll_sample_ms[KWL_TOUCHPAD_SCROLL_SAMPLES];
+	uint64_t scroll_sample_at[KWL_TOUCHPAD_SCROLL_SAMPLES];
+	unsigned scroll_sample_next;
+	unsigned scroll_sample_count;
+	int64_t scroll_way_x_um;
+	int64_t scroll_way_y_um;
+	/* Whether the touch now on the pad scrolled or two fingers rested on it (their end is told as SWIPE2's). */
 	uint32_t scrolled;
+	uint32_t rested;
+	/* Whether travel is held back while the touch is undecided, and the time of the report before it began. */
+	uint32_t gathering;
+	uint64_t gather_from_ms;
 	uint64_t last_frame_ms;
+	/* When the fingers now on the pad came to their count, how long two of them rested at the bottom or the top edge, and whether that was long enough for the edge's gesture. */
+	uint64_t rest_from_ms;
+	uint32_t rest_ms;
+	uint32_t rested_at_edge;
 	int32_t natural_scroll;
 	int32_t acceleration;
+	/* The user's speed of the two fingers' scrolling, a percentage of the distance (25 to 300). */
+	int32_t scroll_speed;
 	/*
-	 * The gestures (ws142-p003): the pad's least and largest places in
+	 * The gestures: the pad's least and largest places in
 	 * units (the largest 0 while they are not known: no edge then), the edges a finger of a two-finger touch
 	 * started in (EDGE_* bits), whether the touch is decided (a scroll, or
 	 * none, or a gesture), the gesture under way and its fingers, the
@@ -218,14 +246,14 @@ struct kwl_touchpad {
 	int64_t gesture_sample_um[KWL_TOUCHPAD_SAMPLES];
 	unsigned gesture_sample_next;
 	unsigned gesture_sample_count;
-	/* Whether two fingers moving down are DOWN2 rather than a scroll (the shell asks it while App Home shows, ws181-p012). */
+	/* Whether two fingers moving down are DOWN2 rather than a scroll (the shell asks it while App Home shows). */
 	uint32_t down2;
 };
 
 void kwl_touchpad_init(struct kwl_touchpad *pad, int32_t resolution_x, int32_t resolution_y);
 void kwl_touchpad_set_size(struct kwl_touchpad *pad, int32_t x_max, int32_t y_max);
 void kwl_touchpad_set_range(struct kwl_touchpad *pad, int32_t x_min, int32_t x_max, int32_t y_min, int32_t y_max);
-void kwl_touchpad_set_feel(struct kwl_touchpad *pad, int32_t acceleration, int32_t natural);
+void kwl_touchpad_set_feel(struct kwl_touchpad *pad, int32_t acceleration, int32_t natural, int32_t scroll_speed);
 void kwl_touchpad_set_down(struct kwl_touchpad *pad, int32_t on);
 void kwl_touchpad_event(struct kwl_touchpad *pad, uint16_t type, uint16_t code, int32_t value);
 void kwl_touchpad_frame(struct kwl_touchpad *pad, uint64_t now_ms, struct kwl_touchpad_actions *actions);

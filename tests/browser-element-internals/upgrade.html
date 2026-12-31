@@ -1,0 +1,22 @@
+<!DOCTYPE html><meta charset=utf-8><title>detached upgrade</title><script src=lib.js></script><body>
+<script>
+var log = [];
+class F extends HTMLElement { static formAssociated = true; constructor() { super(); this.i = this.attachInternals(); log.push('new ' + this.id); } connectedCallback() { log.push('in ' + this.id); } formAssociatedCallback(f) { log.push('form ' + this.id); } }
+var early = document.createElement('div'); early.innerHTML = '<x-f id=early></x-f>';
+var form = document.createElement('form'); form.innerHTML = '<x-f id=ef name=n></x-f>';
+customElements.define('x-f', F);
+function step(n, f) { log = []; t(n, () => { var r = f(); return log.join(' | ') + (r === undefined ? '' : ' = ' + r); }); }
+step('early', () => { document.body.append(early); });
+step('early form', () => { customElements.upgrade(form); return form.elements.length; });
+step('innerHTML', () => { var d = document.createElement('div'); d.innerHTML = '<x-f id=a></x-f>'; return d.firstChild instanceof F; });
+step('fragment', () => { var c = document.createRange().createContextualFragment('<x-f id=b></x-f>'); return c.firstChild instanceof F; });
+step('fragment used', () => { document.body.append(document.createRange().createContextualFragment('<x-f id=c></x-f>')); });
+step('template', () => { var p = document.createElement('template'); p.innerHTML = '<x-f id=d></x-f>'; var c = p.content.cloneNode(true); var a = c.firstChild instanceof F; document.body.append(c); return a; });
+step('importNode', () => { var p = document.createElement('template'); p.innerHTML = '<x-f id=e></x-f>'; return document.importNode(p.content, true).firstChild instanceof F; });
+step('clone element', () => { var e = new F(); e.id = 'g'; return e.cloneNode(true) instanceof F; });
+step('clone tree', () => { var d = document.createElement('div'); d.innerHTML = '<x-f id=h></x-f>'; log.push('then'); return d.cloneNode(true).firstChild instanceof F; });
+step('DOMParser', () => { var d = new DOMParser().parseFromString('<x-f id=k></x-f>', 'text/html'); var a = d.body.firstChild instanceof F; log.push('then'); document.body.append(d.body.firstChild); return a; });
+step('outerHTML', () => { var d = document.createElement('div'); d.append(document.createElement('i')); d.firstChild.outerHTML = '<x-f id=l></x-f>'; return d.firstChild instanceof F; });
+step('shadow innerHTML', () => { var d = document.createElement('div'); d.attachShadow({ mode: 'open' }).innerHTML = '<x-f id=m></x-f>'; return d.shadowRoot.firstChild instanceof F; });
+step('replaceWith', () => { var d = document.createElement('div'), h = document.createElement('div'); h.innerHTML = '<x-f id=o></x-f>'; d.append(h.firstChild); return d.firstChild instanceof F; });
+</script>

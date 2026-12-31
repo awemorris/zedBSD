@@ -169,7 +169,6 @@ fe_attr_parse_sequence(
 	struct fe_attr attr;
 	struct fe_attr *slot;
 	const struct fe_token *token;
-	unsigned long errors_before;
 	size_t count;
 	int at_start;
 	int is_comma;
@@ -190,7 +189,6 @@ fe_attr_parse_sequence(
 
 	/* Before C23 the syntax is an extension; its report is not a mistake in the sequence. */
 	fe_extension(ctx, &seq->loc, token->from_system_header, FE_EXT_ATTRIBUTE_SPECIFIER, "[[]] attributes");
-	errors_before = ctx->diag->error_count;
 	zc_vec_init(&found, sizeof(struct fe_attr));
 	failed = 0;
 
@@ -271,11 +269,12 @@ fe_attr_parse_sequence(
 
 	zc_vec_free(&found);
 
-	/* A broken list, or an argument clause that was wrong, is an error for the caller. */
+	/*
+	 * A broken list is an error for the caller.  An attribute that was read to
+	 * its end and refused was reported already, and what follows the list still
+	 * parses, so the declaration it stands in is kept.
+	 */
 	if (failed != 0)
-		return -1;
-
-	if (ctx->diag->error_count != errors_before)
 		return -1;
 
 	/* Succeeded: the specifiers are read. */

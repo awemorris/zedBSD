@@ -16,6 +16,7 @@
  */
 
 #include "js/builtin.h"
+#include "wasm/api.h"
 
 #include <errno.h>
 #include <math.h>
@@ -51,7 +52,15 @@ static const char *const builtin_primordial_paths[JS_PRIMORDIALS] = {
 	[JS_PRIMORDIAL_REFERENCE_ERROR] = "ReferenceError",
 	[JS_PRIMORDIAL_ERROR] = "Error",
 	[JS_PRIMORDIAL_STRING] = "String",
-	[JS_PRIMORDIAL_APPLY] = "Reflect.apply"
+	[JS_PRIMORDIAL_APPLY] = "Reflect.apply",
+	[JS_PRIMORDIAL_PROXY] = "Proxy",
+	[JS_PRIMORDIAL_REFLECT_GET] = "Reflect.get",
+	[JS_PRIMORDIAL_REFLECT_SET] = "Reflect.set",
+	[JS_PRIMORDIAL_REFLECT_HAS] = "Reflect.has",
+	[JS_PRIMORDIAL_REFLECT_OWN_KEYS] = "Reflect.ownKeys",
+	[JS_PRIMORDIAL_REFLECT_DELETE_PROPERTY] = "Reflect.deleteProperty",
+	[JS_PRIMORDIAL_REFLECT_DEFINE_PROPERTY] = "Reflect.defineProperty",
+	[JS_PRIMORDIAL_NUMBER_TO_PRECISION] = "Number.prototype.toPrecision"
 };
 
 /*
@@ -106,6 +115,7 @@ builtin_install_lazy(
 	struct vm_object *global;
 	struct vm_object *anchor;
 	vm_value array;
+	vm_value bound;
 	unsigned index;
 	size_t mark;
 	size_t slot;
@@ -127,6 +137,7 @@ builtin_install_lazy(
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(realm->heap);
 	vm_pin_local(realm->heap, &array);
+	vm_pin_local(realm->heap, &bound);
 	for (slot = 0; slot < JS_PRIMORDIALS; slot++)
 		values[slot] = VM_VALUE_UNDEFINED;
 	vm_pin_local_values(realm->heap, values, JS_PRIMORDIALS);
@@ -154,15 +165,18 @@ builtin_install_lazy(
 	 * a function with a this and arguments), and Promise's reject and resolve
 	 * bound to Promise.
 	 */
-	error = vm_call(realm, values[JS_PRIMORDIAL_BIND], values[JS_PRIMORDIAL_CALL], &values[JS_PRIMORDIAL_CALL], 1, &values[JS_PRIMORDIAL_CALL_UNCURRIED]);
+	error = vm_call(realm, values[JS_PRIMORDIAL_BIND], values[JS_PRIMORDIAL_CALL], &values[JS_PRIMORDIAL_CALL], 1, &bound);
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
-	error = vm_call(realm, values[JS_PRIMORDIAL_BIND], values[JS_PRIMORDIAL_PROMISE_REJECT], &values[JS_PRIMORDIAL_PROMISE], 1, &values[JS_PRIMORDIAL_PROMISE_REJECT_BOUND]);
+	values[JS_PRIMORDIAL_CALL_UNCURRIED] = bound;
+	error = vm_call(realm, values[JS_PRIMORDIAL_BIND], values[JS_PRIMORDIAL_PROMISE_REJECT], &values[JS_PRIMORDIAL_PROMISE], 1, &bound);
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
-	error = vm_call(realm, values[JS_PRIMORDIAL_BIND], values[JS_PRIMORDIAL_PROMISE_RESOLVE], &values[JS_PRIMORDIAL_PROMISE], 1, &values[JS_PRIMORDIAL_PROMISE_RESOLVE_BOUND]);
+	values[JS_PRIMORDIAL_PROMISE_REJECT_BOUND] = bound;
+	error = vm_call(realm, values[JS_PRIMORDIAL_BIND], values[JS_PRIMORDIAL_PROMISE_RESOLVE], &values[JS_PRIMORDIAL_PROMISE], 1, &bound);
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
+	values[JS_PRIMORDIAL_PROMISE_RESOLVE_BOUND] = bound;
 
 	/* The natives Iterator's helper objects' next and return are, which run the part's when it is made. */
 	error = js_builtin_iterator_helper_natives(realm, &values[JS_PRIMORDIAL_HELPER_NEXT], &values[JS_PRIMORDIAL_HELPER_RETURN]);
@@ -250,6 +264,11 @@ js_builtin_lazy_make(
 	case JS_BUILTIN_LAZY_ITERATOR:
 		error = js_builtin_iterator_make(realm, value);
 		break;
+#if VM_HEAP_NEW
+	case JS_BUILTIN_LAZY_WEBASSEMBLY:
+		error = wasm_api_make(realm, value);
+		break;
+#endif
 	case JS_BUILTIN_LAZY_SUPPRESSED_ERROR:
 	case JS_BUILTIN_LAZY_DISPOSABLE_STACK:
 	case JS_BUILTIN_LAZY_ASYNC_DISPOSABLE_STACK:
@@ -401,6 +420,9 @@ builtin_install_all(
 	struct vm_realm *realm)
 {
 	int error;
+#if VM_HEAP_NEW
+	int wanted;
+#endif
 
 	/* Installs Error constructors before later failures need native exception objects. */
 	error = js_builtin_install_error(realm);
@@ -531,6 +553,19 @@ builtin_install_all(
 	error = js_builtin_install_resource(realm);
 	if (error != 0)
 		return error;
+
+#if VM_HEAP_NEW
+	/* Installs the name WebAssembly, made at its first read, when the environment asks for it. */
+	wanted = wasm_api_wanted();
+	if (wanted) {
+		error = js_builtin_value(realm, realm->global, "WebAssembly", vm_value_lazy(JS_BUILTIN_LAZY_WEBASSEMBLY), JS_BUILTIN_METHOD);
+		if (error != 0)
+			return error;
+
+		/* Another realm's constructor that needs a prototype of it has the object made as a read would. */
+		realm->intrinsic_make = wasm_api_intrinsic;
+	}
+#endif
 
 	/* Succeeded: the realm has its built-ins. */
 	return 0;
@@ -768,15 +803,45 @@ js_builtin_constructor(
 	struct vm_object *prototype,
 	struct vm_function **function)
 {
+	int error;
+
+	/* The same, on the global object. */
+	error = js_builtin_constructor_on(realm, realm->global, name, length, native, construct, prototype, function);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the caller receives the installed constructor. */
+	return 0;
+}
+
+/*
+ * Installs a built-in constructor as js_builtin_constructor does, but on
+ * holder, which may be an object of the built-ins other than the global one
+ * (a namespace).
+ */
+int
+js_builtin_constructor_on(
+	struct vm_realm *realm,
+	struct vm_object *holder,
+	const char *name,
+	unsigned length,
+	vm_native native,
+	vm_native construct,
+	struct vm_object *prototype,
+	struct vm_function **function)
+{
 	vm_value made;
 	struct vm_function *made_function;
 	vm_value prototype_value;
+	vm_value holder_value;
 	size_t mark;
 	int error;
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(realm->heap);
 	vm_pin_local(realm->heap, &made);
+	holder_value = vm_value_cell(holder);
+	vm_pin_argument(realm->heap, &holder_value);
 	prototype_value = vm_value_cell(prototype);
 	vm_pin_argument(realm->heap, &prototype_value);
 
@@ -796,8 +861,8 @@ js_builtin_constructor(
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
 
-	/* The global. */
-	error = js_builtin_value(realm, realm->global, name, made, JS_BUILTIN_METHOD);
+	/* The holder's. */
+	error = js_builtin_value(realm, vm_object_of(holder_value), name, made, JS_BUILTIN_METHOD);
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
 
@@ -848,14 +913,19 @@ js_builtin_string(
 }
 
 /*
- * Makes an array of values while retaining every input and the unpublished Array.
+ * Makes an array of the values of a list.
  *
- * The input cells are kept alive through root slots, which the collector may
- * move a cell out of, but the elements are installed from values itself, so
- * every cell in values must stay where it is until this returns: values must
- * be on the C stack (pinned by the scan) or hold cells pinned by value (a
- * native's arguments, or a copy a tracer marks with vm_heap_mark_value).
- * An array in C heap memory that nothing marks by value is not allowed.
+ * values is a list of slots the caller keeps, as a native's args is: it is
+ * read while the array is filled, which may collect.  So every cell in it is
+ * in a slot the collector knows and corrects: a list the caller pinned, the
+ * arguments a native was given, or the list of a body whose own visit goes
+ * through it, where the caller holds the body's object.  The list is where
+ * no collection moves or frees it: neither the elements of an object nor
+ * other memory of a cell that moves.  Nothing of the script's runs here, so
+ * nobody changes the list meanwhile.
+ *
+ * *array is written once the array is whole.  Returns 0, EINVAL for a count
+ * without a list, or ENOMEM.
  */
 int
 js_builtin_array(
@@ -865,95 +935,27 @@ js_builtin_array(
 	vm_value *array)
 {
 	vm_value made;
-	struct vm_cell **roots;
-	size_t root_count;
-	size_t root_index;
-	size_t registered;
 	uint32_t index;
-	int error;
 	size_t mark;
-	int is_cell;
+	int error;
 
-	/* Reject missing elements or root-array size overflow before any allocation. */
+	/* A count without a list is the caller's mistake. */
 	if (count != 0 && values == NULL)
 		return EINVAL;
 
-	/* Reserves one representable root slot beyond all caller input cells. */
-	root_count = (size_t)count;
-	if (root_count == SIZE_MAX)
-		return EOVERFLOW;
-
-	/* Includes the unpublished Array without overflowing its C allocation size. */
-	root_count++;
-	if (root_count > SIZE_MAX / sizeof(*roots))
-		return EOVERFLOW;
-
-	/* Every input cell survives Array creation before its element can be installed. */
-	roots = calloc(root_count, sizeof(*roots));
-	if (roots == NULL)
-		return ENOMEM;
-
-	/* Records every cell input before the Array factory can trigger collection. */
-	for (index = 0; index < count; index++) {
-		/* Non-cell values need no collector root in their corresponding slot. */
-		is_cell = vm_value_is_cell(values[index]);
-		if (is_cell)
-			roots[index] = vm_value_as_cell(values[index]);
-	}
-
-	/* Keeps in slots what is read after a call that may collect. */
+	/* Keeps the array in a slot while it is filled. */
 	mark = vm_pin_enter(realm->heap);
 	vm_pin_local(realm->heap, &made);
 
-	/* Reserve one last slot for the Array before any VM allocation. */
-	registered = 0;
-	error = 0;
-	for (root_index = 0; root_index < root_count; root_index++) {
-		/* Registers each stable C slot before any VM allocation starts. */
-		error = vm_heap_add_root(realm->heap, &roots[root_index]);
-		if (error != 0)
-			goto cleanup;
-
-		/* Only successfully registered slots carry a later removal obligation. */
-		registered++;
-	}
-
-	/* The factory's own roots cover construction; this caller then retains its result. */
-	made = vm_value_cell(vm_array_create(realm->heap, realm->array_prototype));
-	if (made == VM_VALUE_EMPTY) {
-		error = ENOMEM;
-		goto cleanup;
-	}
-
-	/* Retains the newly allocated Array through every property installation. */
-	roots[count] = vm_value_as_cell(made);
-
-	/* Assigns every element before the Array can escape to its caller. */
-	for (index = 0; index < count; index++) {
-		/* Each original input value enters its corresponding native indexed property. */
-		error = vm_object_define(realm->heap, vm_object_of(made), vm_value_int32((int32_t)index), values[index], VM_PROPERTY_DEFAULT);
-		if (error != 0)
-			goto cleanup;
-	}
-
-	/* Publishes only the fully populated Array. */
-	*array = made;
-
-cleanup:
-	/* Every registered temporary slot is released, including failed property creation. */
-	while (registered != 0) {
-		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
-	}
-
-	/* The C-side slot table no longer carries any collector roots. */
-	free(roots);
-
-	/* Propagate the original allocation or element-definition failure. */
+	/* The empty array, then each value as an element of its own. */
+	error = vm_array_new(realm->heap, realm->array_prototype, &made);
+	for (index = 0; error == 0 && index < count; index++)
+		error = vm_property_put_own(realm->heap, &made, vm_value_int32((int32_t)index), &values[index], VM_PROPERTY_DEFAULT);
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
 
-	/* Succeeded: only the returned Array owns its input values. */
+	/* Succeeded: the caller gets the array. */
+	*array = made;
 	return vm_pin_return(realm->heap, mark, 0);
 }
 

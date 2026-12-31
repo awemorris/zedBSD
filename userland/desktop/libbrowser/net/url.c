@@ -29,9 +29,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#if defined(__linux__)
-#include <sys/utsname.h>
-#endif
 
 /* The end of the input, as the parser's current character. */
 #define URL_EOF			(-1)
@@ -902,25 +899,19 @@ net_agent_platform_version(
 	char *out,
 	size_t size)
 {
-	out[0] = '\0';
-#if defined(__linux__)
-	{
-		struct utsname name;
-		int major;
-		int minor;
-		int patch;
-		int found;
+	int error;
 
-		if (uname(&name) == 0) {
-			patch = 0;
-			found = sscanf(name.release, "%d.%d.%d", &major, &minor, &patch);
-			if (found >= 2)
-				snprintf(out, size, "%d.%d.%d", major, minor, patch);
-		}
-	}
-#else
-	snprintf(out, size, "%s", WB_AGENT_PLATFORM_VERSION);
-#endif
+	/* Refuses a call with no room for even an empty string. */
+	if (out == NULL || size == 0U)
+		return;
+
+	/* Leaves an empty string if the operating system fails to report a release. */
+	out[0] = '\0';
+
+	/* Asks the OS layer for a Linux kernel release number. */
+	error = wb_os_system_release(out, size);
+	if (error == ENOTSUP)
+		snprintf(out, size, "%s", WB_AGENT_PLATFORM_VERSION);
 }
 
 /*
@@ -2624,4 +2615,50 @@ net_url_rewritable(
 	if (strcmp(target->scheme, "file") == 0)
 		return 1;
 	return url_same_part(document->query, target->query);
+}
+
+/*
+ * Takes the fragment directive off a serialized URL, in place: the fragment
+ * is cut at its first ":~:", and *directive takes a copy of what followed the
+ * mark (NULL when there was none or it was empty).  The '#' stays, and a URL
+ * whose fragment has no ":~:" is left alone.  Returns 0 or ENOMEM, on which
+ * the URL is not changed.
+ */
+int
+net_url_take_directive(
+	char *url,
+	char **directive)
+{
+	char *fragment;
+	char *mark;
+	char *copy;
+
+	/* No directive unless one is found. */
+	*directive = NULL;
+
+	/* Only the fragment holds a directive. */
+	fragment = strchr(url, '#');
+	if (fragment == NULL)
+		return 0;
+
+	/* The mark that starts it, the first one. */
+	mark = strstr(fragment + 1, ":~:");
+	if (mark == NULL)
+		return 0;
+
+	/* What followed the mark, unless it is empty. */
+	if (mark[3] != '\0') {
+		copy = strdup(mark + 3);
+		if (copy == NULL)
+			return ENOMEM;
+
+		/* The caller's to free. */
+		*directive = copy;
+	}
+
+	/* The URL ends where the directive began. */
+	*mark = '\0';
+
+	/* Succeeded: the URL has no directive. */
+	return 0;
 }

@@ -536,7 +536,7 @@ whole_word_find(
 				return 1;
 
 			/* A fixed string has no shorter match. */
-			if (options->mode == GREP_MODE_FIXED || pattern->empty)
+			if (pattern->literal || pattern->empty)
 				break;
 			if (*match_end == *match_start)
 				break;
@@ -589,7 +589,7 @@ plain_find(
 	}
 
 	/* A fixed string. */
-	if (options->mode == GREP_MODE_FIXED) {
+	if (pattern->literal) {
 		found = fixed_find(options, pattern, line, start, match_start,
 				   match_end);
 		return found;

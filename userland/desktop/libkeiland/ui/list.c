@@ -196,6 +196,33 @@ kl_list_row(
 	struct kl_rect *row,
 	kl_color *ink)
 {
+	unsigned changes;
+
+	/* The row, with the selected one lit. */
+	changes = keiui_list_row(ui, style, id, rect, list, index, KEIUI_LIST_LIT_SELECTED, row, ink);
+
+	/* A click on a row already selected is the library's own to hear of. */
+	changes &= ~KEIUI_LIST_CLICKED;
+	return changes;
+}
+
+/*
+ * Draws a row as kl_list_row does, with the row lit (1), not lit (0) or lit
+ * when selected (KEIUI_LIST_LIT_SELECTED), and reports a click on any row,
+ * the selected one too, with KEIUI_LIST_CLICKED.
+ */
+unsigned
+keiui_list_row(
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	uint32_t id,
+	const struct kl_rect *rect,
+	struct kl_list *list,
+	size_t index,
+	int lit,
+	struct kl_rect *row,
+	kl_color *ink)
+{
 	const struct kl_theme *theme;
 	unsigned changes;
 	unsigned state;
@@ -214,6 +241,7 @@ kl_list_row(
 	/* A click selects it; a double click (or tap) activates it. */
 	changes = 0;
 	if ((state & KL_HIT_CLICKED) != 0U) {
+		changes |= KEIUI_LIST_CLICKED;
 		if ((long)index != list->selected)
 			changes |= KL_LIST_SELECTED;
 		list->selected = (long)index;
@@ -223,10 +251,17 @@ kl_list_row(
 			changes |= KL_LIST_TOUCHED;
 	}
 
-	/* The ground: the accent when selected (pale without the keyboard), faint under the pointer. */
+	/* Which rows are lit: the caller's say, or the one selected. */
+	if (lit == KEIUI_LIST_LIT_SELECTED) {
+		lit = 0;
+		if ((long)index == list->selected)
+			lit = 1;
+	}
+
+	/* The ground: the accent when lit (pale without the keyboard), faint under the pointer. */
 	focused = list_focused(ui, id);
 	*ink = theme->text;
-	if ((long)index == list->selected) {
+	if (lit) {
 		if (focused) {
 			kl_canvas_round(style->canvas, (float)row->x, (float)row->y + 1.0f, (float)row->width, (float)row->height - 2.0f, LIST_ROW_RADIUS, theme->accent);
 			*ink = theme->accent_ink;

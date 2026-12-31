@@ -231,6 +231,9 @@ drv_pcat_serial_mirror_start_input(
 	if (kern_irq_register(PCAT_SERIAL_IRQ, serial_interrupt, NULL) != 0)
 		return;
 
+	/* Names the line for lsirq. */
+	kern_irq_name(PCAT_SERIAL_IRQ, serial_interrupt, NULL, "serial");
+
 	/*
 	 * Whatever the line carried before this is discarded, so that the
 	 * first thing the console reads is the first thing that was typed

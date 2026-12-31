@@ -67,13 +67,15 @@ struct canvas_placed {
 	double pen;
 };
 
+static int canvas_text_run(struct canvas_surface *surface, int rtl, struct text_system *system, const struct text_font *font, const uint32_t *code_points, size_t count, double x, double y, double max_width, int stroke, int *note);
 static int canvas_spacing_of(struct text_system *system, const struct text_font *font, const struct canvas_spacing *spacing, double *pixels);
 static int canvas_spacer_start(struct canvas_spacer *spacer, const struct canvas_state *state, struct text_system *system, const struct text_font *font);
 static int canvas_cursive_script(uint32_t code_point);
 static double canvas_spacing_after(struct canvas_spacer *spacer, const uint32_t *points, size_t count, size_t index);
 static size_t canvas_text_room(const uint32_t *code_points, size_t count);
 static int canvas_invisible(uint32_t code_point);
-static void canvas_text_anchor(const struct canvas_state *state, int rtl, double ascent, double descent, double width, double *shift, double *offset);
+static void canvas_text_baselines(struct text_system *system, const struct text_font *font, double ascent, double descent, double *hanging, double *ideographic);
+static void canvas_text_anchor(const struct canvas_state *state, int rtl, double ascent, double descent, double hanging, double ideographic, double width, double *shift, double *offset);
 static double canvas_text_baseline(const struct vec_matrix *matrix, double baseline);
 static int canvas_text_place(struct canvas_spacer *spacer, struct text_system *system, const struct text_font *font, const uint32_t *code_points, size_t count, struct canvas_placed *placed, size_t *glyphs, double *width);
 static int canvas_text_glyphs(struct canvas_surface *surface, struct text_system *system, const struct text_font *font, const struct canvas_placed *placed, size_t count, double start, double baseline, int *handled, int *note);
@@ -359,12 +361,40 @@ canvas_invisible(
 	    (code_point >= 0x2060U && code_point <= 0x2064U) || code_point == 0xfeffU;
 }
 
+/* Resolves hanging and ideographic baselines from the font's BASE table, falling back to ascent/descent heuristics. */
+static void
+canvas_text_baselines(
+	struct text_system *system,
+	const struct text_font *font,
+	double ascent,
+	double descent,
+	double *hanging,
+	double *ideographic)
+{
+	float base_hanging;
+	float base_ideographic;
+	int has_hanging;
+	int has_ideographic;
+	int error;
+
+	/* Defaults match historical fallback when the font lacks BASE entries. */
+	*hanging = ascent * CANVAS_HANGING_PART;
+	*ideographic = -descent;
+	error = text_font_baselines(system, font, &base_hanging, &base_ideographic, &has_hanging, &has_ideographic);
+	if (error == 0) {
+		if (has_hanging)
+			*hanging = (double)base_hanging;
+		if (has_ideographic)
+			*ideographic = (double)base_ideographic;
+	}
+}
+
 /*
  * Where a text of a width starts against the point it is drawn at (shift,
  * to add to the point's x: the start of the text at the point, its end, or
  * its middle, by the alignment and the direction) and how far the baseline
  * the text sits on (the state's textBaseline) lies above the alphabetic
- * one (offset).  ascent and descent are the font's, in pixels.
+ * one (offset).  ascent, descent, hanging, and ideographic are in pixels.
  */
 static void
 canvas_text_anchor(
@@ -372,6 +402,8 @@ canvas_text_anchor(
 	int rtl,
 	double ascent,
 	double descent,
+	double hanging,
+	double ideographic,
 	double width,
 	double *shift,
 	double *offset)
@@ -394,12 +426,14 @@ canvas_text_anchor(
 		*offset = ascent;
 		break;
 	case CANVAS_BASELINE_HANGING:
-		*offset = ascent * CANVAS_HANGING_PART;
+		*offset = hanging;
 		break;
 	case CANVAS_BASELINE_MIDDLE:
 		*offset = (ascent - descent) / 2.0;
 		break;
 	case CANVAS_BASELINE_IDEOGRAPHIC:
+		*offset = ideographic;
+		break;
 	case CANVAS_BASELINE_BOTTOM:
 		*offset = -descent;
 		break;
@@ -444,6 +478,8 @@ canvas_measure(
 	double shift;
 	double ascent;
 	double descent;
+	double hanging;
+	double ideographic;
 	double offset;
 	int columns;
 	int has_ink;
@@ -503,7 +539,8 @@ canvas_measure(
 	free(placed);
 
 	/* Where the text starts against the point it is drawn at, and the baseline it sits on. */
-	canvas_text_anchor(state, rtl, ascent, descent, width, &shift, &offset);
+	canvas_text_baselines(system, font, ascent, descent, &hanging, &ideographic);
+	canvas_text_anchor(state, rtl, ascent, descent, hanging, ideographic, width, &shift, &offset);
 
 	/*
 	 * The twelve numbers; the vertical ones are measured from the baseline the text sits on, up positive, so a
@@ -518,9 +555,9 @@ canvas_measure(
 	metrics[6] = has_ink ? ink_descent + offset : 0.0;
 	metrics[7] = ascent - offset;
 	metrics[8] = descent + offset;
-	metrics[9] = ascent * CANVAS_HANGING_PART - offset;
+	metrics[9] = hanging - offset;
 	metrics[10] = -offset;
-	metrics[11] = -descent - offset;
+	metrics[11] = ideographic - offset;
 
 	/* Succeeded: the metrics. */
 	return 0;
@@ -685,6 +722,39 @@ canvas_draw_text(
 	int stroke,
 	int *note)
 {
+	struct canvas_apart apart;
+	int drawn;
+	int error;
+
+	/* A point that is not a number is no drawing. */
+	*note = CANVAS_NOTE_NONE;
+	if (!isfinite(x) || !isfinite(y))
+		return 0;
+
+	/* The text as one shape, by the compositing. */
+	drawn = canvas_apart_begin(surface, &apart, stroke ? &surface->state.stroke : &surface->state.fill);
+	if (!drawn)
+		return 0;
+	error = canvas_text_run(surface, rtl, system, font, code_points, count, x, y, max_width, stroke, note);
+	canvas_apart_end(surface, &apart, note);
+	return error;
+}
+
+/* Draws the text of canvas_draw_text. */
+static int
+canvas_text_run(
+	struct canvas_surface *surface,
+	int rtl,
+	struct text_system *system,
+	const struct text_font *font,
+	const uint32_t *code_points,
+	size_t count,
+	double x,
+	double y,
+	double max_width,
+	int stroke,
+	int *note)
+{
 	struct text_metrics vertical;
 	struct canvas_spacer spacer;
 	struct canvas_placed *placed;
@@ -696,6 +766,8 @@ canvas_draw_text(
 	double width;
 	double squeeze;
 	double shift;
+	double hanging;
+	double ideographic;
 	double offset;
 	double baseline;
 	int handled;
@@ -738,7 +810,8 @@ canvas_draw_text(
 		squeeze = max_width / pen;
 		width = max_width;
 	}
-	canvas_text_anchor(&surface->state, rtl, (double)vertical.ascent, (double)vertical.descent, width, &shift, &offset);
+	canvas_text_baselines(system, font, (double)vertical.ascent, (double)vertical.descent, &hanging, &ideographic);
+	canvas_text_anchor(&surface->state, rtl, (double)vertical.ascent, (double)vertical.descent, hanging, ideographic, width, &shift, &offset);
 
 	/* A squeezed text is the text drawn through a transform that narrows it about where it starts (the stroke's width narrows too). */
 	matrix = surface->state.matrix;
@@ -852,7 +925,7 @@ canvas_text_place(
 
 		/* It and those drawn for the same characters (a sign after its consonant), before the spacing after them. */
 		for (;;) {
-			error = text_glyph(system, font, shaped.code_point, 0, &placed[used].glyph);
+			error = text_shaped_glyph(&walk, &shaped, &placed[used].glyph);
 			if (error != 0)
 				break;
 			placed[used].code_point = shaped.code_point;
@@ -1438,10 +1511,13 @@ canvas_text_pictures(
 {
 	const struct canvas_paint *paint;
 	struct text_font drawn;
+	struct text_font each;
 	struct text_glyph glyph;
 	struct img_bitmap picture;
 	struct vec_matrix saved;
 	float linear[4];
+	uint32_t ink;
+	uint32_t code_point;
 	double alpha;
 	double saved_alpha;
 	double drawn_size;
@@ -1515,6 +1591,11 @@ canvas_text_pictures(
 	drawn.pixels = pixels;
 	drawn.stroke = 0;
 
+	/* The colour the layers of a colour face take; a gradient or a pattern, which they are not filled with, gives black. */
+	ink = 0xff000000U;
+	if (paint->source == NULL)
+		ink |= paint->color & 0xffffffU;
+
 	/* A picture is smoothed whatever imageSmoothingEnabled says, as a text is. */
 	saved_alpha = surface->state.global_alpha;
 	saved_smoothing = surface->state.smoothing;
@@ -1524,7 +1605,17 @@ canvas_text_pictures(
 	/* Each picture, drawn as an image whose top left stands at its place from the pen. */
 	error = 0;
 	for (index = 0; index < count; index++) {
-		error = text_glyph(system, &drawn, TEXT_GLYPH_EMOJI + pictures[index].glyph.index, 1, &glyph);
+		/* The emoji face's picture by its number; another face's (one of colour layers) from that face. */
+		each = drawn;
+		code_point = TEXT_GLYPH_EMOJI + pictures[index].glyph.index;
+		if (pictures[index].glyph.face != TEXT_FACE_EMOJI) {
+			each.face = pictures[index].glyph.face;
+			each.composite = 0;
+			each.slant = pictures[index].glyph.slant;
+			each.ink = ink;
+			code_point = TEXT_GLYPH_NUMBERED + pictures[index].glyph.index;
+		}
+		error = text_glyph(system, &each, code_point, 1, &glyph);
 		if (error == ENOMEM)
 			break;
 		if (error != 0 || !glyph.colored)

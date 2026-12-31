@@ -120,11 +120,15 @@ struct module_names {
 
 /* A namespace object's exports in order: each one's key and the environment slot that holds its value. */
 struct module_namespace_table {
+#if VM_HEAP_NEW
+	struct vm_native native;
+#else
 	struct vm_cell cell;
+#endif
 	uint32_t count;
 	struct module_namespace_entry {
 		vm_value key;
-		struct vm_env *env;
+		vm_value env;
 		uint32_t slot;
 	} entries[];
 };
@@ -132,8 +136,8 @@ struct module_namespace_table {
 /* One compiled module instance, kept rooted by its owner until release. */
 struct js_module {
 	struct vm_realm *realm;
-	struct vm_env *env;
-	struct vm_function *function;
+	vm_value env;
+	vm_value function;
 	struct js_module_export *exports;
 	size_t export_count;
 	struct js_module_import *imports;
@@ -143,8 +147,7 @@ struct js_module {
 	/* The module each import entry requests, which the host gives before linking. */
 	struct js_module **requested;
 	/* The one-slot environment whose slot holds the module's namespace object, made at its first use. */
-	struct vm_env *namespace_env;
-	int namespace_rooted;
+	vm_value namespace_env;
 	/* Whether the module reads import.meta, and the slot of its environment that holds the object. */
 	int has_meta;
 	uint32_t meta_slot;
@@ -155,12 +158,14 @@ struct js_module {
 	} *functions;
 	size_t function_count;
 	int instantiated;
-	int env_rooted;
-	int function_rooted;
+	int rooted;
 	int evaluated;
 	int eval_status;
+	/* Whether the module's body awaits at its top level: it then runs as an async function, whose promise is its end. */
+	int awaits;
 };
 
+static void module_visit(struct vm_visitor *visitor, void *context);
 static void compile_trace(struct vm_heap *heap, void *context);
 static int module_resolve(struct js_module *module, const uint16_t *name, size_t length, struct module_resolution *found, int *kind);
 static int module_resolve_in(struct js_module *module, const uint16_t *name, size_t length, struct module_resolve_set *set, struct module_resolution *found, int *kind);
@@ -168,6 +173,7 @@ static int module_exported_names(const struct js_module *module, struct module_n
 static int module_names_add(struct module_names *names, const uint16_t *name, size_t length);
 static int module_name_compare(const void *left, const void *right);
 static int module_namespace_env(struct js_module *module, struct vm_env **env);
+static int module_run(struct vm_cover cover, struct js_module *module, vm_value *completion);
 static int module_throw_unresolved(struct js_module *module, const struct js_module_import *import, const uint16_t *name, size_t length, int kind);
 static void module_namespace_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static int module_namespace_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
@@ -177,8 +183,19 @@ static int module_namespace_delete(struct vm_heap *heap, struct vm_object *objec
 static int module_namespace_prevent_extensions(struct vm_object *object, int *allowed);
 static const struct module_namespace_entry *module_namespace_find(struct vm_object *object, vm_value key);
 
+#if VM_HEAP_NEW
+/* A namespace object's table is an owned body that dies with its namespace object. */
+static const struct vm_native_class module_namespace_class = {
+	{ "module-namespace", module_namespace_trace, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
+	NULL,
+	NULL,
+	NULL,
+	VM_NATIVE_OWNED
+};
+#else
 /* A namespace object's table is a cell the object's internal value holds. */
 static const struct vm_cell_type module_namespace_type = { "module-namespace", module_namespace_trace, NULL, VM_CELL_SIZED | VM_CELL_FIXED };
+#endif
 
 /* A namespace object shows its exports as writable, enumerable, unconfigurable data and refuses every change. */
 static const struct vm_native_operations module_namespace_native = {
@@ -186,11 +203,13 @@ static const struct vm_native_operations module_namespace_native = {
 	module_namespace_own_keys,
 	module_namespace_define,
 	module_namespace_delete,
-	module_namespace_prevent_extensions
+	module_namespace_prevent_extensions, NULL, NULL
 };
 static void compile_release_all(struct js_compiler *compiler);
 static struct js_compiler *compile_begin(struct js_program *program, struct js_syntax_error *error);
 static int compile_program(struct vm_realm *realm, struct js_program *program, struct vm_function **function, struct js_module *module, const struct js_eval_site *site, struct js_syntax_error *error);
+static int compile_program_code(struct vm_realm *realm, struct js_program *program, struct vm_function **function, struct js_module *module, const struct js_eval_site *site, struct js_syntax_error *error);
+static int compile_stub_code(struct vm_realm *realm, struct js_program *program, struct vm_code *stub, struct js_syntax_error *error);
 static void compile_eval_vars(struct js_function_compiler *fc);
 static void compile_annex_b_var(struct js_function_compiler *fc, struct js_node *node);
 static void compile_module_exports(struct js_compiler *compiler, struct js_function_info *info, struct js_module *module);
@@ -207,6 +226,8 @@ static void compile_prepare(struct js_function_compiler *fc);
 static void compile_place_binding(struct js_function_compiler *fc, struct js_scope *scope, struct js_binding *binding, uint32_t *env_count);
 static void compile_prologue(struct js_function_compiler *fc, uint32_t env_count);
 static void compile_import_meta(struct js_function_compiler *fc, struct js_binding *binding);
+static void compile_super_binding(struct js_function_compiler *fc, struct js_binding *binding);
+static void compile_empty_binding(struct js_function_compiler *fc, const struct js_binding *binding);
 static void compile_hoisted(struct js_function_compiler *fc);
 static void compile_map_arguments(struct js_function_compiler *fc);
 static uint32_t compile_flags(const struct js_compiler *compiler, const struct js_function_info *info);
@@ -220,6 +241,7 @@ static struct js_target *compile_target_push(struct js_function_compiler *fc, in
 static void compile_target_pop(struct js_function_compiler *fc, struct js_target *target);
 static void compile_for(struct js_function_compiler *fc, struct js_node *node);
 static void compile_for_in(struct js_function_compiler *fc, struct js_node *node);
+static void compile_for_object(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static void compile_for_of(struct js_function_compiler *fc, struct js_node *node);
 static void compile_for_await(struct js_function_compiler *fc, struct js_node *node);
 static void compile_await_value(struct js_function_compiler *fc, uint32_t value);
@@ -368,9 +390,32 @@ compile_begin(
 	return compiler;
 }
 
-/* Compiles either a classic program or a module with a retained environment. */
+/*
+ * Compiles either a classic program or a module with a retained environment.
+ * A failure jumps out of the functions of the compiler, past the end each
+ * would give its slots back at, so all of them are given back here.
+ */
 static int
 compile_program(
+	struct vm_realm *realm,
+	struct js_program *program,
+	struct vm_function **function,
+	struct js_module *module,
+	const struct js_eval_site *site,
+	struct js_syntax_error *error)
+{
+	size_t mark;
+	int status;
+
+	/* Compiles, and takes off the slots of the functions a failure jumped over. */
+	mark = vm_pin_enter(realm->heap);
+	status = compile_program_code(realm, program, function, module, site, error);
+	return vm_pin_return(realm->heap, mark, status);
+}
+
+/* Compiles a program or a module for compile_program; what a failure jumps back to is here. */
+static int
+compile_program_code(
 	struct vm_realm *realm,
 	struct js_program *program,
 	struct vm_function **function,
@@ -415,15 +460,17 @@ compile_program(
 		compiler->eval_record = site->record;
 	}
 
-	/* The constants of the code being written are the collector's to see. */
+	/* The constants of the code being written are the collector's to see, and compilation must not collect across setjmp. */
 	status = vm_heap_add_tracer(realm->heap, compile_trace, compiler);
 	if (status != 0)
 		return status;
+	vm_no_gc_begin(realm->heap);
 
 	/* A failure comes back here. */
 	jumped = setjmp(compiler->failure);
 	if (jumped) {
 		compile_release_all(compiler);
+		vm_no_gc_end(realm->heap);
 		vm_heap_remove_tracer(realm->heap, compile_trace, compiler);
 		wb_vector_release(&compiler->records);
 		return compiler->status;
@@ -471,6 +518,7 @@ compile_program(
 			module->meta_slot = meta->location;
 		}
 	}
+	vm_no_gc_end(realm->heap);
 	vm_heap_remove_tracer(realm->heap, compile_trace, compiler);
 	wb_vector_release(&compiler->records);
 
@@ -485,7 +533,7 @@ compile_program(
 		vm_heap_remove_root(realm->heap, &code_root);
 		if (env == NULL)
 			return ENOMEM;
-		module->env = env;
+		module->env = vm_value_cell(env);
 		for (binding = info->scope->bindings; binding != NULL; binding = binding->next) {
 			if ((binding->kind == JS_BINDING_LET || binding->kind == JS_BINDING_CONST) && binding->in_env)
 				vm_env_slots(env)[binding->location] = VM_VALUE_EMPTY;
@@ -494,14 +542,14 @@ compile_program(
 
 	/* A direct eval's code runs in the environment of its call. */
 	if (site != NULL)
-		env = site->env;
+		env = vm_env_of(site->env);
 
 	/* The program as a function, retaining the module environment when present. */
 	made = vm_closure_create(realm, code, env);
 	if (made == NULL)
 		return ENOMEM;
 	if (module != NULL)
-		module->function = made;
+		module->function = vm_value_cell(made);
 
 	/* Succeeded: the program's function. */
 	*function = made;
@@ -1060,52 +1108,50 @@ js_module_create(
 {
 	struct js_module *created;
 	struct js_program program;
+	struct vm_function *function;
 	struct vm_object *meta;
+	struct vm_env *env;
 	int64_t started;
 	int status;
 
-	/* The owner and its two stable GC root slots. */
+	/* The owner and its collector-visited root slots. */
 	*module = NULL;
 	created = calloc(1, sizeof(*created));
 	if (created == NULL)
 		return ENOMEM;
 	created->realm = realm;
-	status = vm_heap_add_root(realm->heap, (struct vm_cell **)&created->env);
+	created->env = VM_VALUE_EMPTY;
+	created->function = VM_VALUE_EMPTY;
+	created->namespace_env = VM_VALUE_EMPTY;
+	status = vm_root_add(realm->heap, module_visit, created, 0U);
 	if (status != 0) {
 		free(created);
 		return status;
 	}
-	created->env_rooted = 1;
-	status = vm_heap_add_root(realm->heap, (struct vm_cell **)&created->function);
-	if (status != 0) {
-		js_module_release(created);
-		return status;
-	}
-	created->function_rooted = 1;
-	status = vm_heap_add_root(realm->heap, (struct vm_cell **)&created->namespace_env);
-	if (status != 0) {
-		js_module_release(created);
-		return status;
-	}
-	created->namespace_rooted = 1;
+	created->rooted = 1;
 
 	/* The module program, then its retained closure and export slots. */
 	status = js_parse(source, length, JS_PARSE_MODULE, &program, error);
 	if (status == 0) {
 		started = wb_stats_now_us();
-		status = compile_program(realm, &program, &created->function, created, NULL, error);
+		status = compile_program(realm, &program, &function, created, NULL, error);
 		wb_stats_add(WB_STAT_JS_COMPILE_US, wb_stats_now_us() - started);
+
+		/* The parser marks a program that awaits at its top level. */
+		if ((program.root->flags & JS_FLAG_ASYNC) != 0U)
+			created->awaits = 1;
 		js_program_release(&program);
 	}
 
 	/* The object import.meta is: the host adds its properties before the module runs. */
 	if (status == 0 && created->has_meta) {
 		meta = vm_object_create(realm->heap, NULL);
-		if (meta == NULL)
+		if (meta == NULL) {
 			status = ENOMEM;
-		else {
-			vm_env_slots(created->env)[created->meta_slot] = vm_value_cell(meta);
-			vm_heap_barrier(realm->heap, &created->env->cell, &meta->cell);
+		} else {
+			env = vm_env_of(created->env);
+			vm_env_slots(env)[created->meta_slot] = vm_value_cell(meta);
+			vm_heap_barrier(realm->heap, &env->cell, &meta->cell);
 		}
 	}
 	/* A place for the module each import entry requests. */
@@ -1121,6 +1167,50 @@ js_module_create(
 
 	/* The instance is ready for one evaluation. */
 	*module = created;
+	return 0;
+}
+
+/* Runs a module's body once; *completion, a slot the caller pinned, takes what the call gave (a promise for a module that awaits). */
+static int
+module_run(
+	struct vm_cover cover,
+	struct js_module *module,
+	vm_value *completion)
+{
+	struct vm_heap *heap;
+	vm_value callee;
+	size_t mark;
+	size_t index;
+	int status;
+
+	/* A second call cannot repeat a module's side effects. */
+	if (module->evaluated)
+		return module->eval_status;
+	for (index = 0; index < module->import_count; index++) {
+		if (!module->imports[index].linked)
+			return EAGAIN;
+	}
+
+	/* The declarations of a module linked outside the graph are made now. */
+	status = js_module_instantiate(module);
+	if (status != 0)
+		return status;
+	module->evaluated = 1;
+
+	/* The run of its body. */
+	heap = module->realm->heap;
+	mark = vm_pin_enter(heap);
+	callee = module->function;
+	vm_pin_argument(heap, &callee);
+	status = vm_function_call_covered(cover, module->realm, &callee, &vm_undefined_slot, NULL, 0, completion);
+	vm_pin_leave(heap, mark);
+	module->eval_status = status;
+
+	/* Reports how the call ended; an async body ends it well and settles its promise later. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the body ran, or started. */
 	return 0;
 }
 
@@ -1153,26 +1243,32 @@ int
 js_module_instantiate(
 	struct js_module *module)
 {
+	struct vm_function *function;
 	struct vm_function *closure;
+	struct vm_env *env;
 	struct vm_code *code;
 	size_t index;
 
 	/* The link and the evaluation both call this; the declarations are made only once. */
 	if (module->instantiated)
 		return 0;
+
 	/* Each declaration gets one closure, so the object seen before and after the evaluation is the same. */
 	for (index = 0; index < module->function_count; index++) {
-		code = (struct vm_code *)vm_value_as_cell(module->function->code->constants[module->functions[index].constant]);
-		closure = vm_closure_create(module->realm, code, module->env);
+		function = vm_function_of(module->function);
+		code = (struct vm_code *)vm_value_as_cell(function->code->constants[module->functions[index].constant]);
+		closure = vm_closure_create(module->realm, code, vm_env_of(module->env));
 		/* Out of memory: the module fails to link. */
 		if (closure == NULL)
 			return ENOMEM;
-		closure->source = vm_function_now(module->function)->source;
-		closure->scope = vm_function_now(module->function)->scope;
+		function = vm_function_of(module->function);
+		closure->source = function->source;
+		closure->scope = function->scope;
 		vm_heap_barrier_value(module->realm->heap, &closure->object.cell, closure->source);
 		vm_heap_barrier_value(module->realm->heap, &closure->object.cell, closure->scope);
-		vm_env_slots(module->env)[module->functions[index].slot] = vm_value_cell(closure);
-		vm_heap_barrier(module->realm->heap, &module->env->cell, &closure->object.cell);
+		env = vm_env_of(module->env);
+		vm_env_slots(env)[module->functions[index].slot] = vm_value_cell(closure);
+		vm_heap_barrier(module->realm->heap, &env->cell, &closure->object.cell);
 	}
 	module->instantiated = 1;
 	return 0;
@@ -1184,9 +1280,12 @@ js_module_set_source(
 	struct js_module *module,
 	vm_value source)
 {
+	struct vm_function *function;
+
 	/* The module body's function makes every function of the module; the hoisted ones are made when the module is linked. */
-	vm_function_now(module->function)->source = source;
-	vm_heap_barrier_value(module->realm->heap, &vm_function_now(module->function)->object.cell, source);
+	function = vm_function_of(module->function);
+	function->source = source;
+	vm_heap_barrier_value(module->realm->heap, &function->object.cell, source);
 }
 
 /* Evaluates a module once, preserving its live bindings for subsequent reads. */
@@ -1201,44 +1300,68 @@ js_module_evaluate(
 	return status;
 }
 
-/* Evaluates a module as js_module_evaluate does, for C code that has a cover (vm/gc.h). */
+/*
+ * Evaluates a module as js_module_evaluate does, for C code that has a cover
+ * (vm/gc.h).  A module that awaits at its top level only starts here:
+ * js_module_start_covered gives the promise of its end.
+ */
 int
 js_module_evaluate_covered(
 	struct vm_cover cover,
 	struct js_module *module)
 {
 	struct vm_heap *heap;
-	vm_value callee;
 	vm_value completion;
 	size_t mark;
-	size_t index;
 	int status;
-
-	/* A second call cannot repeat a module's side effects. */
-	if (module->evaluated)
-		return module->eval_status;
-	for (index = 0; index < module->import_count; index++) {
-		if (!module->imports[index].linked)
-			return EAGAIN;
-	}
-	status = js_module_instantiate(module);
-	if (status != 0)
-		return status;
-	module->evaluated = 1;
 
 	/* The run of its body, whose completion nobody reads. */
 	heap = module->realm->heap;
 	mark = vm_pin_enter(heap);
-	callee = vm_value_cell(module->function);
-	vm_pin_argument(heap, &callee);
 	vm_pin_local(heap, &completion);
-	status = vm_function_call_covered(cover, module->realm, &callee, &vm_undefined_slot, NULL, 0, &completion);
-	vm_pin_leave(heap, mark);
-	module->eval_status = status;
-	return status;
+	status = module_run(cover, module, &completion);
+	return vm_pin_return(heap, mark, status);
 }
 
-/* Gives the namespace object of an evaluated module, the same object each time, whose properties read its exports live. */
+/* Whether a module's own body awaits at its top level (its body then runs as an async function). */
+int
+js_module_awaits(
+	const struct js_module *module)
+{
+	/* Recorded when the module was parsed. */
+	return module->awaits;
+}
+
+/*
+ * Runs the body of a module that awaits: *promise is the promise of its end,
+ * which the caller has pinned and must add a reaction to.  A throw of the
+ * body settles that promise; only a failure to start it is returned.  The
+ * module must not have run yet.
+ */
+int
+js_module_start_covered(
+	struct vm_cover cover,
+	struct js_module *module,
+	vm_value *promise)
+{
+	int status;
+
+	*promise = VM_VALUE_UNDEFINED;
+
+	/* Only a module whose body awaits, and only once, has a promise to give. */
+	if (!module->awaits || module->evaluated)
+		return EINVAL;
+
+	/* The body returns its promise as soon as it first awaits, or ends. */
+	status = module_run(cover, module, promise);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the module has started. */
+	return 0;
+}
+
+/* Gives the namespace object of a linked module, the same object each time, whose properties read its exports live. */
 int
 js_module_namespace(
 	struct js_module *module,
@@ -1248,7 +1371,9 @@ js_module_namespace(
 	int status;
 
 	*object = VM_VALUE_UNDEFINED;
-	if (!module->evaluated || module->eval_status != 0)
+
+	/* A module that awaits has a namespace before its body has ended; its importer gives the failure of one that failed. */
+	if (!module->instantiated)
 		return EAGAIN;
 	status = module_namespace_env(module, &env);
 	if (status != 0)
@@ -1350,6 +1475,7 @@ js_module_link_import(
 	struct module_resolution found;
 	struct vm_import_binding *binding;
 	struct vm_env *env;
+	struct vm_env *module_env;
 	size_t import_index;
 	uint32_t slot;
 	int same;
@@ -1393,7 +1519,7 @@ js_module_link_import(
 			return status;
 		if (kind != MODULE_RESOLVED)
 			return module_throw_unresolved(module, import, exported, exported_length, kind);
-		env = found.module->env;
+		env = vm_env_of(found.module->env);
 		slot = found.slot;
 		if (found.namespace) {
 			status = module_namespace_env(found.module, &env);
@@ -1407,8 +1533,9 @@ js_module_link_import(
 	binding = vm_import_binding_create(module->realm->heap, env, slot);
 	if (binding == NULL)
 		return ENOMEM;
-	vm_env_slots(module->env)[import->slot] = vm_value_cell(binding);
-	vm_heap_barrier(module->realm->heap, &module->env->cell, &binding->cell);
+	module_env = vm_env_of(module->env);
+	vm_env_slots(module_env)[import->slot] = vm_value_cell(binding);
+	vm_heap_barrier(module->realm->heap, &module_env->cell, &binding->cell);
 	import->linked = 1;
 	return 0;
 }
@@ -1667,47 +1794,39 @@ module_namespace_env(
 	struct module_resolution found;
 	struct module_names names;
 	vm_value object;
+	vm_value target;
+	vm_value key;
 	struct vm_string *text;
 	struct vm_heap *heap;
+	struct vm_env *namespace_env;
 	struct vm_env *target_env;
 	size_t index;
 	size_t count;
 	int kind;
 	size_t mark;
 	int status;
+#if VM_HEAP_NEW
+	int room_reserved;
+#endif
 
 	/* Made already. */
-	*env = module->namespace_env;
-	if (*env != NULL)
+	if (module->namespace_env != VM_VALUE_EMPTY) {
+		*env = vm_env_of(module->namespace_env);
 		return 0;
-
-	/* Keeps in slots what is read after a call that may collect. */
-	mark = vm_pin_enter(module->realm->heap);
-	vm_pin_local(module->realm->heap, &object);
-
-	/* The environment (rooted by the module), then the object in it. */
-	heap = module->realm->heap;
-	module->namespace_env = vm_env_create(heap, NULL, 1);
-	if (module->namespace_env == NULL)
-		return vm_pin_return(module->realm->heap, mark, ENOMEM);
-	object = vm_value_cell(vm_object_create(heap, NULL));
-	if (object == VM_VALUE_EMPTY) {
-		module->namespace_env = NULL;
-		return vm_pin_return(module->realm->heap, mark, ENOMEM);
 	}
-	vm_env_slots(module->namespace_env)[0] = object;
-	vm_heap_barrier(heap, &module->namespace_env->cell, vm_value_as_cell(object));
 
-	/* The names that resolve to one binding, in code unit order. */
+	/* Collects the names that resolve to one binding, in code unit order. */
 	memset(&names, 0, sizeof(names));
-	status = module_exported_names(module, &names);
 	sorted = NULL;
 	count = 0;
+	status = module_exported_names(module, &names);
 	if (status == 0 && names.count != 0) {
 		sorted = calloc(names.count, sizeof(*sorted));
 		if (sorted == NULL)
 			status = ENOMEM;
 	}
+
+	/* Keeps only exported names that resolve unambiguously. */
 	for (index = 0; index < names.count && status == 0; index++) {
 		status = module_resolve(module, names.names[index], names.lengths[index], &found, &kind);
 		if (status == 0 && kind == MODULE_RESOLVED) {
@@ -1717,66 +1836,152 @@ module_namespace_env(
 			count++;
 		}
 	}
+
+	/* Orders resolved export names by UTF-16 code units. */
 	if (status == 0 && count > 1)
 		qsort(sorted, count, sizeof(*sorted), module_name_compare);
 
-	/* The table, which the object holds before any key is made. */
-	table = NULL;
-	if (status == 0) {
-		table = vm_heap_alloc(heap, &module_namespace_type, sizeof(*table) + count * sizeof(table->entries[0]));
-		if (table == NULL)
-			status = ENOMEM;
+	/* Keeps in slots what is read after a call that may collect. */
+	heap = module->realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &object);
+	vm_pin_local(heap, &target);
+#if VM_HEAP_NEW
+	room_reserved = 0;
+#endif
+	/* Aborts before heap allocation if export collection or resolution failed. */
+	if (status != 0)
+		goto cleanup;
+
+	/* Creates the environment rooted by the module so cyclic namespaces find it. */
+	namespace_env = vm_env_create(heap, NULL, 1);
+	if (namespace_env == NULL) {
+		status = ENOMEM;
+		goto cleanup;
 	}
-	if (status == 0) {
-		table->count = 0;
-		vm_object_now(vm_object_of(object))->internal = vm_value_cell(table);
-		vm_heap_barrier(heap, &vm_object_now(vm_object_of(object))->cell, &table->cell);
+
+	/* Publishes the environment on the module before any recursive lookup. */
+	module->namespace_env = vm_value_cell(namespace_env);
+
+#if VM_HEAP_NEW
+	/* Reserves an owned-body slot before allocating the namespace object. */
+	status = vm_native_room(heap);
+	if (status != 0)
+		goto cleanup;
+
+	/* Tracks the reservation so cleanup releases it on failure before the tie. */
+	room_reserved = 1;
+#endif
+
+	/* Allocates the prototype-less namespace object. */
+	object = vm_value_cell(vm_object_create(heap, NULL));
+	if (object == VM_VALUE_EMPTY) {
+		status = ENOMEM;
+		goto cleanup;
 	}
-	for (index = 0; index < count && status == 0; index++) {
+
+	/* Publishes the namespace object in the module's one-slot environment. */
+	namespace_env = vm_env_of(module->namespace_env);
+	vm_write(heap, namespace_env, &vm_env_slots(namespace_env)[0], object);
+
+#if VM_HEAP_NEW
+	/* Allocates the owned export table before tying it to the namespace object. */
+	table = (struct module_namespace_table *)vm_native_new(heap, &module_namespace_class, sizeof(*table) + count * sizeof(table->entries[0]));
+	if (table == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+
+	/* Ties the empty table to the object before any entry allocation may collect. */
+	table->count = 0;
+	vm_native_tie(heap, &table->native, &vm_object_of(object)->cell);
+	room_reserved = 0;
+#else
+	/* Allocates the fixed export table cell for the namespace object. */
+	table = vm_heap_alloc(heap, &module_namespace_type, sizeof(*table) + count * sizeof(table->entries[0]));
+	if (table == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+
+	/* Attaches the empty table to the object before any entry allocation may collect. */
+	table->count = 0;
+	vm_write(heap, vm_object_now(vm_object_of(object)), &vm_object_now(vm_object_of(object))->internal, vm_value_cell(table));
+#endif
+
+	/* Populates each export entry with its atom key and target binding environment. */
+	for (index = 0; index < count; index++) {
 		status = module_resolve(module, sorted[index].name, sorted[index].length, &found, &kind);
 		if (status != 0)
-			break;
-		target_env = found.module->env;
+			goto cleanup;
+
+		/* Resolves either the exporting module's environment or a re-exported namespace environment. */
+		target_env = vm_env_of(found.module->env);
 		if (found.namespace) {
 			status = module_namespace_env(found.module, &target_env);
 			if (status != 0)
-				break;
+				goto cleanup;
 		}
+
+		/* Converts the export name to its interned property key. */
+		target = vm_value_cell(target_env);
 		text = vm_string_from_units(heap, sorted[index].name, sorted[index].length);
 		if (text == NULL) {
 			status = ENOMEM;
-			break;
+			goto cleanup;
 		}
-		status = vm_key_from_string(heap, text, &table->entries[index].key);
+
+		status = vm_key_from_string(heap, text, &key);
 		if (status != 0)
-			break;
-		table->entries[index].env = target_env;
-		vm_heap_barrier_value(heap, &table->cell, table->entries[index].key);
-		vm_heap_barrier(heap, &table->cell, &target_env->cell);
+			goto cleanup;
+
+		/* Stores the entry fields and publishes the new count to the tracer. */
+#if VM_HEAP_NEW
+		vm_native_write(heap, &table->native, &table->entries[index].key, key);
+		vm_native_write(heap, &table->native, &table->entries[index].env, target);
+#else
+		vm_write(heap, table, &table->entries[index].key, key);
+		vm_write(heap, table, &table->entries[index].env, target);
+#endif
 		table->entries[index].slot = found.namespace ? 0 : found.slot;
 		table->count = (uint32_t)index + 1U;
 	}
+
+	/* Creates the "Module" string for @@toStringTag. */
+	text = vm_string_from_utf8(heap, "Module", 6);
+	if (text == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+
+	/* Defines @@toStringTag before sealing the namespace object. */
+	status = vm_object_define(heap, vm_object_of(object), vm_symbol_key(module->realm, VM_SYMBOL_TO_STRING_TAG), vm_value_cell(text), 0);
+	if (status != 0)
+		goto cleanup;
+
+	/* Installs the namespace native operations and seals extensibility. */
+	vm_object_now(vm_object_of(object))->native_operations = &module_namespace_native;
+	vm_object_now(vm_object_of(object))->flags |= VM_OBJECT_NOT_EXTENSIBLE;
+
+cleanup:
+#if VM_HEAP_NEW
+	if (room_reserved)
+		vm_native_room_end(heap);
+#endif
 	free(sorted);
 	free(names.names);
 	free(names.lengths);
 	free(names.modules);
 
-	/* @@toStringTag, then the object is closed: its own changes go through the native operations. */
-	if (status == 0) {
-		text = vm_string_from_utf8(heap, "Module", 6);
-		if (text == NULL)
-			status = ENOMEM;
-		else
-			status = vm_object_define(heap, vm_object_of(object), vm_symbol_key(module->realm, VM_SYMBOL_TO_STRING_TAG), vm_value_cell(text), 0);
-	}
+	/* Rolls back the partial namespace environment on failure. */
 	if (status != 0) {
-		module->namespace_env = NULL;
-		return vm_pin_return(module->realm->heap, mark, status);
+		module->namespace_env = VM_VALUE_EMPTY;
+		return vm_pin_return(heap, mark, status);
 	}
-	vm_object_now(vm_object_of(object))->native_operations = &module_namespace_native;
-	vm_object_now(vm_object_of(object))->flags |= VM_OBJECT_NOT_EXTENSIBLE;
-	*env = module->namespace_env;
-	return vm_pin_return(module->realm->heap, mark, 0);
+
+	/* Succeeded: the module's namespace environment and object are ready. */
+	*env = vm_env_of(module->namespace_env);
+	return vm_pin_return(heap, mark, 0);
 }
 
 /* Throws the SyntaxError of an import or re-export whose name the requested module does not give (or gives ambiguously). */
@@ -1822,10 +2027,11 @@ module_namespace_trace(
 	struct module_namespace_table *table;
 	uint32_t index;
 
+	/* Visits each export key and binding environment slot in place. */
 	table = (struct module_namespace_table *)cell;
 	for (index = 0; index < table->count; index++) {
-		vm_heap_mark_value(visitor->heap, table->entries[index].key);
-		VM_HEAP_TRACE_FIELD(visitor->heap, table->entries[index].env);
+		vm_visit_value(visitor, &table->entries[index].key);
+		vm_visit_value(visitor, &table->entries[index].env);
 	}
 }
 
@@ -1838,11 +2044,21 @@ module_namespace_find(
 	const struct module_namespace_table *table;
 	uint32_t index;
 
+#if VM_HEAP_NEW
+	table = (const struct module_namespace_table *)vm_native_of(vm_value_cell(object), &module_namespace_class);
+	if (table == NULL)
+		return NULL;
+#else
 	table = (const struct module_namespace_table *)vm_value_as_cell(vm_object_now(object)->internal);
+#endif
+
+	/* Searches the namespace export table for a matching key. */
 	for (index = 0; index < table->count; index++) {
 		if (table->entries[index].key == key)
 			return &table->entries[index];
 	}
+
+	/* Not found among the namespace exports. */
 	return NULL;
 }
 
@@ -1863,7 +2079,7 @@ module_namespace_get_own(
 	entry = module_namespace_find(object, key);
 	if (entry == NULL)
 		return 0;
-	value = vm_env_slots(entry->env)[entry->slot];
+	value = vm_env_slots(vm_env_of(entry->env))[entry->slot];
 	if (value == VM_VALUE_EMPTY)
 		value = VM_VALUE_UNDEFINED;
 	property->holder = object;
@@ -1884,13 +2100,24 @@ module_namespace_own_keys(
 	uint32_t index;
 	int status;
 
-	(void)heap;
+	UNUSED_PARAMETER(heap);
+
+#if VM_HEAP_NEW
+	table = (const struct module_namespace_table *)vm_native_of(vm_value_cell(object), &module_namespace_class);
+	if (table == NULL)
+		return 0;
+#else
 	table = (const struct module_namespace_table *)vm_value_as_cell(vm_object_now(object)->internal);
+#endif
+
+	/* Appends each export key in sorted code-unit order. */
 	for (index = 0; index < table->count; index++) {
 		status = wb_vector_push(keys, &table->entries[index].key);
 		if (status != 0)
 			return status;
 	}
+
+	/* Succeeded: all namespace export keys were appended. */
 	return 0;
 }
 
@@ -1916,7 +2143,7 @@ module_namespace_define(
 		return 0;
 
 	/* The fields given must agree with the property as it is now. */
-	value = vm_env_slots(entry->env)[entry->slot];
+	value = vm_env_slots(vm_env_of(entry->env))[entry->slot];
 	if (value == VM_VALUE_EMPTY)
 		value = VM_VALUE_UNDEFINED;
 	same = (descriptor->has & (VM_HAS_GET | VM_HAS_SET)) == 0U;
@@ -1967,12 +2194,8 @@ js_module_release(
 
 	if (module == NULL)
 		return;
-	if (module->function_rooted)
-		vm_heap_remove_root(module->realm->heap, (struct vm_cell **)&module->function);
-	if (module->env_rooted)
-		vm_heap_remove_root(module->realm->heap, (struct vm_cell **)&module->env);
-	if (module->namespace_rooted)
-		vm_heap_remove_root(module->realm->heap, (struct vm_cell **)&module->namespace_env);
+	if (module->rooted)
+		vm_root_remove(module->realm->heap, module_visit, module);
 	for (index = 0; index < module->reexport_count; index++) {
 		free(module->reexports[index].name);
 		free(module->reexports[index].imported);
@@ -2152,6 +2375,7 @@ js_compile_function(
 	fc->compiler = compiler;
 	fc->parent = parent;
 	fc->info = info;
+	fc->strict = info->strict;
 	fc->scope = info->scope;
 	js_emit_begin(fc);
 	compiler->current = fc;
@@ -2191,6 +2415,7 @@ js_compile_function(
 	} else {
 		result = js_temp(fc);
 		js_load_value(fc, result, VM_VALUE_UNDEFINED);
+		js_sync_this(fc);
 		js_emit1(fc, VM_OP_RETURN, result);
 	}
 
@@ -2241,7 +2466,7 @@ compile_infer_names(
 		name_length = own->length;
 	}
 	compile_function_name(node, &name, &name_length);
-	js_infer_names(compiler->arena, compiler->stack_start, node, info->class_node, name, name_length);
+	js_infer_names(compiler->realm->heap, compiler->arena, compiler->stack_start, node, info->class_node, name, name_length);
 }
 
 /* Gives a function's name: the one given, or the node's own; the hidden binding of a default export names it default. */
@@ -2307,6 +2532,23 @@ js_compile_stub(
 	struct vm_code *stub,
 	struct js_syntax_error *error)
 {
+	size_t mark;
+	int status;
+
+	/* Compiles, and takes off the slots of the functions a failure jumped over (as compile_program does). */
+	mark = vm_pin_enter(realm->heap);
+	status = compile_stub_code(realm, program, stub, error);
+	return vm_pin_return(realm->heap, mark, status);
+}
+
+/* Compiles a stub's function for js_compile_stub; what a failure jumps back to is here. */
+static int
+compile_stub_code(
+	struct vm_realm *realm,
+	struct js_program *program,
+	struct vm_code *stub,
+	struct js_syntax_error *error)
+{
 	struct js_compiler *compiler;
 	struct js_function_info *info;
 	struct js_scope *outer;
@@ -2335,17 +2577,19 @@ js_compile_stub(
 	compiler->source_string = stub->source;
 	compiler->source_length = stub->source->length;
 
-	/* The constants of the code being written are the collector's to see. */
+	/* The constants of the code being written are the collector's to see, and compilation must not collect across setjmp. */
 	status = vm_heap_add_tracer(realm->heap, compile_trace, compiler);
 	if (status != 0) {
 		wb_vector_release(&compiler->records);
 		return status;
 	}
+	vm_no_gc_begin(realm->heap);
 
 	/* A failure comes back here. */
 	jumped = setjmp(compiler->failure);
 	if (jumped) {
 		compile_release_all(compiler);
+		vm_no_gc_end(realm->heap);
 		vm_heap_remove_tracer(realm->heap, compile_trace, compiler);
 		wb_vector_release(&compiler->records);
 		return compiler->status;
@@ -2358,6 +2602,7 @@ js_compile_stub(
 	outer = js_scope_restore(compiler, record);
 	info = js_scope_analyze_stub(compiler, outer, program->root);
 	js_compile_function(compiler, NULL, info->node, NULL, 0);
+	vm_no_gc_end(realm->heap);
 	vm_heap_remove_tracer(realm->heap, compile_trace, compiler);
 	wb_vector_release(&compiler->records);
 
@@ -2394,6 +2639,7 @@ js_emit_return(
 	/* Without a finally block to pass, the return itself. */
 	handler = fc->finally;
 	if (handler == NULL) {
+		js_sync_this(fc);
 		js_emit1(fc, VM_OP_RETURN, value_register);
 		return;
 	}
@@ -2462,6 +2708,21 @@ js_scope_leave(
 	fc->env_register = saved_env;
 }
 
+/* Visits a compiled module's environment, closure and namespace environment slots. */
+static void
+module_visit(
+	struct vm_visitor *visitor,
+	void *context)
+{
+	struct js_module *module;
+
+	/* Visits every moving cell slot retained by the module. */
+	module = context;
+	vm_visit_value(visitor, &module->env);
+	vm_visit_value(visitor, &module->function);
+	vm_visit_value(visitor, &module->namespace_env);
+}
+
 /* Marks the constants of every code unit being written. */
 static void
 compile_trace(
@@ -2476,9 +2737,9 @@ compile_trace(
 	/* The source string the finished code units share, the inferred name shared last, the stub being compiled, the records of the scopes around the code, and the records the stubs made so far hold. */
 	compiler = context;
 	if (compiler->source_string != NULL)
-		vm_heap_mark(heap, &compiler->source_string->cell);
+		VM_HEAP_VISIT_FIELD(heap, compiler->source_string);
 	if (compiler->inferred_string != NULL)
-		vm_heap_mark(heap, &compiler->inferred_string->cell);
+		VM_HEAP_VISIT_FIELD(heap, compiler->inferred_string);
 	if (compiler->lazy_root != NULL) {
 		vm_heap_mark(heap, &compiler->lazy_root->cell);
 		/* The record the scopes were put back from: they point at it (its outer records are held by value already). */
@@ -2498,7 +2759,7 @@ compile_trace(
 		/* Each of its constants. */
 		for (index = 0; index < fc->constants.count; index++) {
 			constant = wb_vector_at(&fc->constants, index);
-			vm_heap_mark_value(heap, *constant);
+			vm_heap_visit_value(heap, constant);
 		}
 	}
 }
@@ -2648,10 +2909,17 @@ compile_prologue(
 	if (info->has_env && !(fc->compiler->module_instance && info->program))
 		js_emit3(fc, VM_OP_NEW_ENV, fc->env_register, fc->env_register, env_count);
 
-	/* The hidden bindings of this, of the home object and of new.target, which the arrow functions inside and the code of a direct eval read, and of import.meta. */
+	/*
+	 * The hidden bindings of this, of the home object and of new.target, which the arrow functions inside and the code of a
+	 * direct eval read, of the function and the instance fields' function their super(...) calls need, and of import.meta.
+	 */
 	for (binding = info->scope->bindings; binding != NULL; binding = binding->next) {
 		if (binding->kind == JS_BINDING_IMPORT_META) {
 			compile_import_meta(fc, binding);
+			continue;
+		}
+		if (binding->kind == JS_BINDING_SUPER_CALLEE || binding->kind == JS_BINDING_SUPER_FIELDS) {
+			compile_super_binding(fc, binding);
 			continue;
 		}
 		if (binding->kind != JS_BINDING_THIS && binding->kind != JS_BINDING_HOME && binding->kind != JS_BINDING_NEW_TARGET)
@@ -2662,9 +2930,8 @@ compile_prologue(
 		if (binding->kind == JS_BINDING_NEW_TARGET)
 			opcode = VM_OP_LOAD_NEW_TARGET;
 
-		/* A derived class's constructor has no this yet: its super call stores it (compile_super_this). */
-		if (opcode == VM_OP_LOAD_THIS && info->class_node != NULL && info->class_node->first != NULL &&
-		    (info->node->flags & (JS_FLAG_STATIC_INIT | JS_FLAG_FIELD_INIT)) == 0U)
+		/* A derived class's constructor has no this yet: its slot is made empty below, and super(...) stores it. */
+		if (opcode == VM_OP_LOAD_THIS && binding->late)
 			continue;
 		if (binding->in_env) {
 			this_value = js_temp(fc);
@@ -2676,10 +2943,14 @@ compile_prologue(
 		}
 	}
 
-	/* The captured parameters and arguments object move into the environment. */
+	/* The captured parameters and arguments object move into the environment; the slot of a late parameter or this is empty until its turn. */
 	for (binding = info->scope->bindings; binding != NULL; binding = binding->next) {
 		if (!binding->in_env)
 			continue;
+		if (binding->late) {
+			compile_empty_binding(fc, binding);
+			continue;
+		}
 		if (binding->kind == JS_BINDING_PARAMETER)
 			js_emit4(fc, VM_OP_PUT_ENV, fc->env_register, 0, binding->location, binding->parameter);
 		if (binding->kind == JS_BINDING_ARGUMENTS)
@@ -2758,6 +3029,41 @@ compile_map_arguments(
 	js_emit3(fc, VM_OP_MAP_ARGUMENTS, fc->arguments_register, fc->env_register, constant);
 }
 
+/* Checks every name a program declares, so that one that is refused leaves none of them declared. */
+static void
+compile_check_globals(
+	struct js_function_compiler *fc)
+{
+	struct js_function_info *info;
+	struct js_global_lexical *lexical;
+	struct js_global_name *global;
+	struct js_hoisted *hoisted;
+	uint32_t key;
+	uint32_t mode;
+
+	/* The let and const, then the vars and functions against the realm's let and const. */
+	info = fc->info;
+	for (lexical = info->global_lexicals; lexical != NULL; lexical = lexical->next) {
+		key = js_constant_key(fc, lexical->name, lexical->length);
+		js_emit2(fc, VM_OP_DEFINE_GLOBAL_LEXICAL, key, VM_GLOBAL_CHECK_LEXICAL);
+	}
+	for (global = info->global_vars; global != NULL; global = global->next) {
+		key = js_constant_key(fc, global->name, global->length);
+		js_emit2(fc, VM_OP_DEFINE_GLOBAL_LEXICAL, key, VM_GLOBAL_CHECK_VAR);
+	}
+
+	/* The functions against the global object's properties. */
+	mode = VM_GLOBAL_CHECK_FUNCTION;
+	if (info->eval != 0)
+		mode = VM_GLOBAL_CHECK_EVAL_FUNCTION;
+	for (hoisted = info->hoisted; hoisted != NULL; hoisted = hoisted->next) {
+		if ((hoisted->node->flags & JS_FLAG_BLOCK_FUNCTION) != 0U)
+			continue;
+		key = js_constant_key(fc, hoisted->node->text, hoisted->node->text_length);
+		js_emit2(fc, VM_OP_DEFINE_GLOBAL_LEXICAL, key, mode);
+	}
+}
+
 /* Makes the function declarations of a function (the program's become globals, its vars too). */
 static void
 compile_hoisted(
@@ -2779,6 +3085,13 @@ compile_hoisted(
 	if (info->eval == JS_EVAL_FUNCTION) {
 		compile_eval_vars(fc);
 		return;
+	}
+
+	/* A global that cannot be declared (a let of a name already taken) is thrown from the program's start, before any is made. */
+	if (js_vars_are_global(info)) {
+		fc->line = info->node->line;
+		fc->column = info->node->column;
+		compile_check_globals(fc);
 	}
 
 	/* Each declaration (not one its block makes): its closure, bound to its name. */
@@ -2821,7 +3134,7 @@ compile_hoisted(
 	/* The program's let and const, in the realm's record, not usable before their declarations run. */
 	for (lexical = info->global_lexicals; lexical != NULL; lexical = lexical->next) {
 		key = js_constant_key(fc, lexical->name, lexical->length);
-		js_emit2(fc, VM_OP_DEFINE_GLOBAL_LEXICAL, key, (uint32_t)lexical->is_const);
+		js_emit2(fc, VM_OP_DEFINE_GLOBAL_LEXICAL, key, lexical->is_const ? VM_GLOBAL_DECLARE_CONST : VM_GLOBAL_DECLARE_LET);
 	}
 }
 
@@ -3229,6 +3542,28 @@ compile_for(
 		js_scope_leave(fc, saved_scope, saved_env);
 }
 
+/* Compiles the object of a for-in or for-of: where it may read a name of the head, in a scope of its own that never gives the name a value. */
+static void
+compile_for_object(
+	struct js_function_compiler *fc,
+	struct js_node *node,
+	uint32_t target)
+{
+	struct js_scope *saved_scope;
+	uint32_t saved_env;
+
+	/* Any other's names are the ones around the statement. */
+	if ((node->flags & JS_FLAG_HEAD_NAMED) == 0U) {
+		js_compile_expression(fc, node->second, target);
+		return;
+	}
+
+	/* The head's names, without a value. */
+	js_scope_enter(fc, node->scope, &saved_scope, &saved_env);
+	js_compile_expression(fc, node->second, target);
+	js_scope_leave(fc, saved_scope, saved_env);
+}
+
 /* Compiles a for-in statement: the body runs once for each enumerable key, assigned to the left side. */
 static void
 compile_for_in(
@@ -3268,7 +3603,7 @@ compile_for_in(
 	iterator = js_temp(fc);
 	key = js_temp(fc);
 	object = js_temp(fc);
-	js_compile_expression(fc, node->second, object);
+	compile_for_object(fc, node, object);
 	js_emit2(fc, VM_OP_FOR_IN_START, iterator, object);
 
 	/* A let or const on the left has its scope around the body. */
@@ -3351,7 +3686,7 @@ compile_for_of(
 	iterator = js_temp(fc);
 	value = js_temp(fc);
 	iterable = js_temp(fc);
-	js_compile_expression(fc, node->second, iterable);
+	compile_for_object(fc, node, iterable);
 	js_emit2(fc, VM_OP_ITER_START, iterator, iterable);
 
 	/* A let or const on the left has its scope around the body. */
@@ -3480,7 +3815,7 @@ compile_for_await(
 	result = js_temp(fc);
 	value = js_temp(fc);
 	iterable = js_temp(fc);
-	js_compile_expression(fc, node->second, iterable);
+	compile_for_object(fc, node, iterable);
 	js_emit3(fc, VM_OP_ASYNC_ITER_START, iterator, sync, iterable);
 
 	/* A let or const on the left has its scope around the body. */
@@ -3518,11 +3853,16 @@ compile_for_await(
 	js_emit3(fc, VM_OP_GET_PROP, method, result, compile_ascii_key(fc, "done"));
 	js_emit_jump(fc, VM_OP_JUMP_IF_TRUE, method, ended);
 	js_emit3(fc, VM_OP_GET_PROP, value, result, compile_ascii_key(fc, "value"));
+
+	/*
+	 * The step is over once the value is read: a synchronous iterator is closed when the value it gave is awaited
+	 * and rejects (AsyncFromSyncIteratorContinuation), as for an exception from the body.
+	 */
+	js_load_value(fc, stepping, VM_VALUE_FALSE);
 	skip = js_label_new(fc);
 	js_emit_jump(fc, VM_OP_JUMP_IF_FALSE, sync, skip);
 	compile_await_value(fc, value);
 	js_label_place(fc, skip);
-	js_load_value(fc, stepping, VM_VALUE_FALSE);
 
 	/* Each run of the body has its own let or const binding: a new environment for it. */
 	if (node->scope != NULL && node->scope->has_env)
@@ -4226,10 +4566,12 @@ compile_parameters(
 	struct js_function_compiler *fc)
 {
 	struct js_function_info *info;
+	struct js_binding *binding;
 	struct js_node *parameter;
 	uint32_t mark;
 	uint32_t rest;
 	uint32_t index;
+	uint32_t hops;
 
 	/* A list of plain names needs nothing. */
 	info = fc->info;
@@ -4249,11 +4591,24 @@ compile_parameters(
 			continue;
 		}
 
-		/* A default or a pattern takes its argument. */
-		if (parameter->kind != JS_NODE_IDENTIFIER)
+		/* A default cannot read its own name or a later one; a pattern's names are bound one by one. */
+		fc->pending_parameter = parameter->next;
+		if (parameter->kind == JS_NODE_ASSIGNMENT_PATTERN && parameter->first->kind == JS_NODE_IDENTIFIER)
+			fc->pending_parameter = parameter;
+
+		/* A default or a pattern takes its argument; a late plain name takes its own now. */
+		if (parameter->kind != JS_NODE_IDENTIFIER) {
 			js_bind_pattern(fc, parameter, index, JS_BIND_VAR);
+		} else {
+			binding = js_scope_resolve(fc, parameter->text, parameter->text_length, &hops);
+			if (binding->late && binding->in_env)
+				js_emit4(fc, VM_OP_PUT_ENV, fc->env_register, 0, binding->location, index);
+		}
 		index++;
 	}
+
+	/* The body reads every parameter. */
+	fc->pending_parameter = NULL;
 }
 
 /* Compiles a class declaration: the class, then its name's binding takes it. */
@@ -4357,6 +4712,58 @@ compile_eval_vars(
 }
 
 /*
+ * Keeps in a hidden binding of a derived class's constructor what the
+ * super(...) calls of its arrow functions need of it: the constructor
+ * itself, whose prototype is the parent, or its instance fields' function
+ * (undefined without fields).
+ */
+static void
+compile_super_binding(
+	struct js_function_compiler *fc,
+	struct js_binding *binding)
+{
+	struct js_function_info *info;
+	uint32_t mark;
+	uint32_t value;
+
+	/* The value. */
+	info = fc->info;
+	mark = fc->temp_top;
+	value = js_temp(fc);
+	if (binding->kind == JS_BINDING_SUPER_CALLEE)
+		js_emit1(fc, VM_OP_LOAD_CALLEE, value);
+	else if (info->field_init != NULL)
+		js_load_binding(fc, info->field_init_name, info->field_init_length, value);
+	else
+		js_load_value(fc, value, VM_VALUE_UNDEFINED);
+
+	/* Where the binding is: the environment, or a register of the frame. */
+	if (binding->in_env)
+		js_emit4(fc, VM_OP_PUT_ENV, fc->env_register, 0, binding->location, value);
+	else
+		js_emit2(fc, VM_OP_MOV, binding->location, value);
+
+	/* The temporary is free again. */
+	fc->temp_top = mark;
+}
+
+/* Puts the empty value in a binding's slot of the environment: its value is not there yet. */
+static void
+compile_empty_binding(
+	struct js_function_compiler *fc,
+	const struct js_binding *binding)
+{
+	uint32_t mark;
+	uint32_t empty;
+
+	mark = fc->temp_top;
+	empty = js_temp(fc);
+	js_emit1(fc, VM_OP_LOAD_EMPTY, empty);
+	js_emit4(fc, VM_OP_PUT_ENV, fc->env_register, 0, binding->location, empty);
+	fc->temp_top = mark;
+}
+
+/*
  * Makes the object import.meta is, in the program's hidden binding: an
  * object with no prototype.  A module made by js_module_create has it made
  * with the module, where the host adds its properties.
@@ -4394,7 +4801,7 @@ js_module_meta_object(
 	*meta = NULL;
 	if (!module->has_meta)
 		return 0;
-	value = vm_env_slots(module->env)[module->meta_slot];
+	value = vm_env_slots(vm_env_of(module->env))[module->meta_slot];
 	*meta = vm_object_of(value);
 	return 0;
 }

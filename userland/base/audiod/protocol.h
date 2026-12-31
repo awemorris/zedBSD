@@ -31,11 +31,13 @@
  * The protocol's version and the shared memory ring's, apart.  A client says its protocol version in HELLO; audiod
  * answers the lower of its own and the client's in WELCOME, and gives a
  * version 1 client none of version 2's events and refuses it version 2's
- * requests.  The ring's layout has not changed and keeps version 1.
+ * requests.  A version 1 or 2 client gets nothing of version 3 either.  The
+ * ring's layout has not changed and keeps version 1.
  */
 #define AUDIOD_PROTOCOL_VERSION_1	1U
 #define AUDIOD_PROTOCOL_VERSION_2	2U
-#define AUDIOD_PROTOCOL_VERSION		AUDIOD_PROTOCOL_VERSION_2
+#define AUDIOD_PROTOCOL_VERSION_3	3U
+#define AUDIOD_PROTOCOL_VERSION		AUDIOD_PROTOCOL_VERSION_3
 #define AUDIOD_SHM_VERSION		1U
 
 /* Sample encodings; 1 and 2 are the kernel's numbers. */
@@ -45,6 +47,12 @@
 
 #define AUDIOD_PLAYBACK		0U
 #define AUDIOD_CAPTURE		1U
+/*
+ * Version 3: a stream of the direction MONITOR records what the streams play: their mix, before the device's volume, S16
+ * stereo at the rate asked for.  Root and the desktop's user may make one.  It holds no call's voice and no feedback
+ * sound, does not keep the device from resting, and gets nothing while it rests.
+ */
+#define AUDIOD_MONITOR		2U
 
 /* Stream volume: 65536 is unity. */
 #define AUDIOD_VOLUME_UNITY	65536U
@@ -107,11 +115,13 @@
 #define AUDIOD_ENDPOINT_REMOVED	78U
 #define AUDIOD_ENDPOINT_VOLUME	79U
 #define AUDIOD_FORMAT_INFO	80U
+#define AUDIOD_RECORDING_INFO	81U
 
-/* SUBSCRIBE's bits: the device volume (every version), the endpoints and the routes (version 2). */
+/* SUBSCRIBE's bits: the device volume (every version), the endpoints and the routes (version 2), the recordings (version 3). */
 #define AUDIOD_SUBSCRIBE_VOLUME		0x1U
 #define AUDIOD_SUBSCRIBE_ENDPOINTS	0x2U
 #define AUDIOD_SUBSCRIBE_ROUTES		0x4U
+#define AUDIOD_SUBSCRIBE_RECORDING	0x8U
 
 /* An endpoint's kind: audiod writes a sink and reads a source. */
 #define AUDIOD_KIND_SINK		0U
@@ -367,6 +377,16 @@ struct audiod_format_info {
 	uint32_t reserved;
 };
 
+/*
+ * RECORDING_INFO (version 3, to the subscribers of AUDIOD_SUBSCRIBE_RECORDING): how many capture and monitor streams are
+ * running, sent when either changes and once when subscribing.
+ */
+struct audiod_recording_info {
+	struct audiod_header header;
+	uint32_t captures;
+	uint32_t monitors;
+};
+
 /* Carries the shared memory descriptor with SCM_RIGHTS. */
 struct audiod_stream_created {
 	struct audiod_header header;
@@ -406,7 +426,15 @@ struct audiod_event {
 /* The longest message (ENDPOINT_ADD and ENDPOINT_INFO are 128 bytes; room to grow). */
 #define AUDIOD_MESSAGE_MAX	256U
 
-/* The page at the start of every stream's shared memory. */
+/*
+ * The page at the start of every stream's shared memory.
+ *
+ * The played pair (played_position, played_time_ns, under played_sequence) is what playback has been heard of, and for a
+ * stream that records (CAPTURE, MONITOR) the position audiod has written to and the time of that position, set every
+ * period before write_position is published: a capture's is when the sound came in, a monitor's is when the sample there
+ * is heard, which may lie ahead.  A reader takes sample p to be at played_time_ns + (p - played_position) / rate; after
+ * a rest or a dropped period the times jump, and the reader fills the gap with silence.
+ */
 #define AUDIOD_SHM_MAGIC	0x44445541U	/* "AUDD" */
 #define AUDIOD_SHM_HEADER	4096U
 
@@ -538,5 +566,6 @@ _Static_assert(sizeof(struct audiod_endpoint_add) == 128, "ENDPOINT_ADD is 128 b
 _Static_assert(sizeof(struct audiod_endpoint_info) == 128, "ENDPOINT_INFO is 128 bytes");
 _Static_assert(sizeof(struct audiod_stream_create) == 40, "version 1's STREAM_CREATE is 40 bytes");
 _Static_assert(sizeof(struct audiod_stream_create2) == 48, "version 2's STREAM_CREATE is 48 bytes");
+_Static_assert(sizeof(struct audiod_recording_info) == 24, "RECORDING_INFO is 24 bytes");
 
 #endif

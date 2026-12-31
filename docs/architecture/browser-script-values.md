@@ -292,6 +292,10 @@ list_each(
   `js_module_graph_run_covered`. The names without `_covered` give no word, and
   neither does anything else that may run a script (`vm_property_get`,
   `vm_value_to_string`): under them nothing is let go of.
+- `js_module_graph_run_covered` has ended the evaluation when it returns only if
+  no module awaits at its top level. Otherwise it puts the promise of the end in
+  its last argument, a slot the caller pinned, and the caller adds its reaction
+  to that promise before the microtasks run.
 - What is called, its `this` and the arguments are in slots that stay whatever
   the script does: a registered variable, or a slot or an argument the function
   was itself given; not a field of a cell, of a body or of a realm.
@@ -442,6 +446,13 @@ A `vm_value` in a file's variable or a long-lived structure uses
 `vm_pin_global` and `vm_unpin_global`. A structure with several slots gives
 the collector a function that visits them (`vm_root_add`, `vm_root_remove`).
 Take either off before the memory is freed.
+
+Such a function may be called at the end of every callback, for the young cells
+are copied then. One with very many slots may leave them out of a copy while
+none of them refers to a young cell. It then has to look at them again after
+each store into one, and also after each collection of all the cells, which may
+put a young object in a slot whose object was replaced
+(`bind_timers_trace` does so for the queue of the timers).
 
 ## Writing a field
 

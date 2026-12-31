@@ -56,6 +56,7 @@ static void test_decl_member_packed(void);
 static void test_decl_member_gnu_attr(void);
 static void test_decl_auto_type(void);
 static void test_decl_anonymous_prefix(void);
+static void test_decl_zero_array(void);
 static void c11_diagnostics_of_lines(const char *const *lines, size_t count, unsigned long *warnings, unsigned long *errors);
 static void check_type(struct fe_test_unit *unit, const char *name, const char *expected);
 static void print_type(const struct fe_type *type, char *text, size_t size);
@@ -101,7 +102,7 @@ test_decl_declarators(void)
 	CHECK_U64(errors_of("int f2[3](void);\n", FE_TEST_SYNTAX_ONLY), 1);
 	CHECK_U64(errors_of("int g(void)(void);\n", FE_TEST_SYNTAX_ONLY), 1);
 	CHECK_U64(errors_of("int (a[2])(void);\n", FE_TEST_SYNTAX_ONLY), 1);
-	CHECK_U64(errors_of("int z[0];\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("int z[-1];\n", FE_TEST_NO_CODEGEN), 1);
 	CHECK_U64(errors_of("int h[3][];\n", FE_TEST_SYNTAX_ONLY), 1);
 
 	/* A length that is not a literal is left unevaluated in this mode, so the array is incomplete. */
@@ -1938,6 +1939,7 @@ main(void)
 	test_decl_nesting_limit();
 	test_decl_auto_type();
 	test_decl_anonymous_prefix();
+	test_decl_zero_array();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_fe_decl");
@@ -2490,4 +2492,157 @@ test_decl_auto_type(void)
 	CHECK(errors_of("int f(void) { typedef __auto_type t = 1; return 0; }\n", FE_TEST_NO_CODEGEN) > 0);
 	CHECK(errors_of("void f(__auto_type x) { (void)x; }\n", FE_TEST_NO_CODEGEN) > 0);
 	CHECK(errors_of("int f(void) { return (int)sizeof(__auto_type); }\n", FE_TEST_NO_CODEGEN) > 0);
+
+	/* Automatic objects allow alignments up to 4096; larger requests, VLAs above 16, and aligned parameters fail. */
+	CHECK_U64(errors_of("void f(void) { __attribute__((aligned(64))) char b[128]; __attribute__((aligned(4096))) int p; (void)b; (void)p; }\n", FE_TEST_NO_CODEGEN), 0);
+	CHECK_U64(errors_of("struct __attribute__((aligned(4096))) S { char c; }; void f(void) { struct S s; (void)s; }\n", FE_TEST_NO_CODEGEN), 0);
+	CHECK_U64(errors_of("void f(void) { int x __attribute__((aligned(8192))); (void)x; }\n", FE_TEST_NO_CODEGEN), 1);
+	CHECK_U64(errors_of("void f(void) { int x __attribute__((aligned(65536))); (void)x; }\n", FE_TEST_NO_CODEGEN), 1);
+	CHECK_U64(errors_of("void f(int n) { __attribute__((aligned(64))) int a[n]; (void)a; }\n", FE_TEST_NO_CODEGEN), 1);
+	CHECK_U64(errors_of("void f(int n) { struct __attribute__((aligned(64))) S { char c; }; struct S a[n]; (void)a; }\n", FE_TEST_NO_CODEGEN), 1);
+	CHECK_U64(errors_of("void f(int p __attribute__((aligned(64)))) { (void)p; }\n", FE_TEST_NO_CODEGEN), 1);
+}
+
+/* Checks zero-size arrays as a GNU C extension: diagnostics, layout, initializers, codegen, and pointer subtraction. */
+static void
+test_decl_zero_array(void)
+{
+	struct fe_test_unit unit;
+	const struct fe_record *record;
+	const struct ir_symbol *sym;
+	const struct ir_symbol *candidate;
+	struct zc_buf ir;
+	unsigned long warnings;
+	unsigned long errors;
+	int status;
+
+	/* Diagnostic behavior: silent by default, warning with -pedantic, error with -pedantic-errors, suppressed by __extension__. */
+	diagnostics_of("struct a { int n; char x[0]; };\nchar z[0];\n", FE_TEST_NO_CODEGEN, FE_STD_C99, 0, &warnings, &errors);
+	CHECK_U64(warnings, 0);
+	CHECK_U64(errors, 0);
+	diagnostics_of("char z[0];\n", FE_TEST_NO_CODEGEN | FE_TEST_PEDANTIC, FE_STD_C99, 0, &warnings, &errors);
+	CHECK_U64(warnings, 1);
+	CHECK_U64(errors, 0);
+	diagnostics_of("char z[0];\n", FE_TEST_NO_CODEGEN | FE_TEST_PEDANTIC, FE_STD_C99, 1, &warnings, &errors);
+	CHECK_U64(warnings, 0);
+	CHECK_U64(errors, 1);
+	diagnostics_of("__extension__ char z[0];\nstruct a { int n; __extension__ char x[0]; };\n", FE_TEST_NO_CODEGEN | FE_TEST_PEDANTIC, FE_STD_C99, 1, &warnings, &errors);
+	CHECK_U64(warnings, 0);
+	CHECK_U64(errors, 0);
+	diagnostics_of("char z[-1];\n", FE_TEST_NO_CODEGEN, FE_STD_C99, 0, &warnings, &errors);
+	CHECK_U64(errors, 1);
+
+	/* sizeof, offset, align in struct (middle, end, sole) and union, and sizeof a / sizeof a[0]. */
+	diagnostics_of(
+	    "char a[0];\n"
+	    "int b[0];\n"
+	    "struct mid { char a; int x[0]; char b; };\n"
+	    "struct end { int n; char x[0]; };\n"
+	    "struct sole { int x[0]; };\n"
+	    "_Static_assert(sizeof(a) == 0, \"\");\n"
+	    "_Static_assert(sizeof(b) == 0, \"\");\n"
+	    "_Static_assert(sizeof(b) / sizeof(b[0]) == 0, \"\");\n"
+	    "_Static_assert(sizeof(struct mid) == 8, \"\");\n"
+	    "_Static_assert(__alignof__(struct mid) == 4, \"\");\n",
+	    FE_TEST_NO_CODEGEN, FE_STD_C11, 0, &warnings, &errors);
+	CHECK_U64(warnings, 0);
+	CHECK_U64(errors, 0);
+	diagnostics_of(
+	    "struct mid { char a; int x[0]; char b; };\n"
+	    "struct end { int n; char x[0]; };\n"
+	    "struct sole { int x[0]; };\n"
+	    "_Static_assert(__builtin_offsetof(struct mid, x) == 4, \"\");\n"
+	    "_Static_assert(__builtin_offsetof(struct mid, b) == 4, \"\");\n"
+	    "_Static_assert(sizeof(struct end) == 4, \"\");\n"
+	    "_Static_assert(sizeof(struct sole) == 0, \"\");\n"
+	    "_Static_assert(__alignof__(struct sole) == 4, \"\");\n",
+	    FE_TEST_NO_CODEGEN, FE_STD_C11, 0, &warnings, &errors);
+	CHECK_U64(warnings, 0);
+	CHECK_U64(errors, 0);
+	diagnostics_of(
+	    "union u1 { int a; double b[0]; };\n"
+	    "union u2 { int x[0]; };\n"
+	    "_Static_assert(sizeof(union u1) == 8, \"\");\n"
+	    "_Static_assert(__alignof__(union u1) == 8, \"\");\n"
+	    "_Static_assert(sizeof(union u2) == 0, \"\");\n"
+	    "_Static_assert(__alignof__(union u2) == 4, \"\");\n",
+	    FE_TEST_NO_CODEGEN, FE_STD_C11, 0, &warnings, &errors);
+	CHECK_U64(warnings, 0);
+	CHECK_U64(errors, 0);
+
+	/* Record offsets verified directly. */
+	status = open_unit(&unit, "struct mid { char a; int x[0]; char b; };\n", FE_TEST_NO_CODEGEN);
+	CHECK_I64(status, 0);
+	CHECK_I64(fe_test_parse(&unit), 0);
+	record = tag_record_of(&unit, "mid");
+	CHECK(record != NULL);
+	if (record != NULL) {
+		CHECK_U64(record->size, 8);
+		CHECK_U64(record->align, 4);
+		CHECK_U64(record->members[1].offset, 4);
+		CHECK_U64(record->members[2].offset, 4);
+	}
+	fe_test_close(&unit);
+
+	/* Initializers: {} and "" clean, non-empty top-level warns, struct member [0] with values errors. */
+	diagnostics_of("int a[0] = {};\nchar s[0] = \"\";\n", FE_TEST_NO_CODEGEN, FE_STD_C23, 0, &warnings, &errors);
+	CHECK_U64(warnings, 0);
+	CHECK_U64(errors, 0);
+	diagnostics_of("int a[0] = { 1 };\n", FE_TEST_NO_CODEGEN, FE_STD_C99, 0, &warnings, &errors);
+	CHECK_U64(warnings, 1);
+	CHECK_U64(errors, 0);
+	diagnostics_of("char s[0] = \"a\";\n", FE_TEST_NO_CODEGEN, FE_STD_C99, 0, &warnings, &errors);
+	CHECK_U64(warnings, 1);
+	CHECK_U64(errors, 0);
+	diagnostics_of("struct S { int n; int x[0]; } a = { 1 };\nstruct S b = { 1, {} };\n", FE_TEST_NO_CODEGEN, FE_STD_C23, 0, &warnings, &errors);
+	CHECK_U64(warnings, 0);
+	CHECK_U64(errors, 0);
+	diagnostics_of("struct S { int n; int x[0]; } a = { 1, { 2 } };\n", FE_TEST_NO_CODEGEN, FE_STD_C99, 0, &warnings, &errors);
+	CHECK(errors > 0);
+	diagnostics_of("struct S { int n; int x[0]; } a = { 1, 2 };\n", FE_TEST_NO_CODEGEN, FE_STD_C99, 0, &warnings, &errors);
+	CHECK(errors > 0);
+	diagnostics_of("struct S { int n; char x[0]; } a = { 1, \"a\" };\n", FE_TEST_NO_CODEGEN, FE_STD_C99, 0, &warnings, &errors);
+	CHECK(errors > 0);
+
+	/* Pointer subtraction of pointers to zero-size type is an error (no divide by zero). */
+	diagnostics_of("int f(int (*p)[0], int (*q)[0]) { return (int)(p - q); }\n", FE_TEST_NO_CODEGEN, FE_STD_C99, 0, &warnings, &errors);
+	CHECK(errors > 0);
+
+	/* Global and automatic zero-size objects, x[i] address calculation, and pass/return by value of size-0 struct. */
+	status = open_unit(&unit,
+	    "char g0[0];\n"
+	    "struct S { int n; char x[0]; };\n"
+	    "struct Z { int x[0]; };\n"
+	    "struct Z pass_ret(struct Z z) { return z; }\n"
+	    "int f(int i) {\n"
+	    "  int a[0] = {};\n"
+	    "  struct S s;\n"
+	    "  struct Z z;\n"
+	    "  z = pass_ret(z);\n"
+	    "  (void)a;\n"
+	    "  (void)z;\n"
+	    "  return (int)(&s.x[i] - &s.x[0]);\n"
+	    "}\n",
+	    0);
+	CHECK_I64(status, 0);
+	CHECK_I64(fe_test_compile(&unit), 0);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	sym = NULL;
+	for (errors = 0; errors < unit.module.symbols.count; errors++) {
+		candidate = ir_symbol_at(&unit.module, (uint32_t)errors);
+		if (strcmp(candidate->name, "g0") == 0) {
+			sym = candidate;
+			break;
+		}
+	}
+	CHECK(sym != NULL);
+	if (sym != NULL) {
+		CHECK_U64(sym->size, 0);
+		CHECK_U64(sym->defined, 1);
+	}
+	zc_buf_init(&ir);
+	ir_print(&unit.module, &ir);
+	CHECK(ir.length > 0);
+	zc_buf_free(&ir);
+	fe_test_close(&unit);
 }

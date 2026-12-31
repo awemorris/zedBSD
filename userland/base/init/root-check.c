@@ -8,11 +8,12 @@
  */
 
 /*
- * The check of a read-only root by init (BUG-312).
+ * The check of a read-only root by init.
  *
  * The kernel replays the root's journal and mounts the root read-write.
  * It mounts the root read-only only when the volume refuses to be written
- * but can still be read; its log ("ufs:" and "vfs:" lines) says why.
+ * but can still be read; its log ("ufs:", "vfs:", "mount:" and "disk:"
+ * lines) says why.
  * Before anything else, init then runs /sbin/fsck -y on the root's device.
  * A volume fsck repaired is clean, and the machine is rebooted so that the
  * kernel mounts it read-write again, as FreeBSD's rc does after a repair of
@@ -225,7 +226,8 @@ root_check_stays_read_only(
 {
 	/* Why, then what to do. */
 	printf("init: the root file system stays READ-ONLY: %s\n", why);
-	printf("init: to recover, log in as root and see why the kernel refused it: dmesg | grep -e ufs: -e vfs:\n");
+	printf("init: to recover, reboot once: after a failed flush of the disk's cache nothing else is needed\n");
+	printf("init: if it stays read-only, log in as root and see why the kernel refused it: dmesg | grep -e ufs: -e vfs: -e mount: -e disk:\n");
 	printf("init: then run %s -y %s and reboot; if it cannot be repaired, copy your files off and write the image again\n", ROOT_CHECK_FSCK_PATH, device);
 	(void)fflush(stdout);
 }

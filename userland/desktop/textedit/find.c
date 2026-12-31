@@ -6,9 +6,9 @@
  */
 
 /*
- * Finding text in Text Editor's document (plan/ws092/design.md section 11):
- * the bytes of the text searched for, ignoring the case of ASCII letters,
- * forward or backward from a position and round the end of the document.
+ * Finding text in Text Editor's document: the bytes of the text searched for,
+ * ignoring the case of ASCII letters, forward or backward from a position and
+ * round the end of the document.
  */
 
 #include "textedit.h"

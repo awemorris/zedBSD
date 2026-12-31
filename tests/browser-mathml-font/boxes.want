@@ -1,0 +1,41 @@
+TT space | math 0,-30 20x40 | mspace 0,-30 20x40
+TT fraction | math 0,-83 42x130.75 | mfrac 0,-83 42x130.75 | mspace 11,-83 20x40 | mspace 1,-17.25 40x65
+TT fraction small | math 0,-54 42x87 | mfrac 0,-54 42x87 | mspace 11,-54 20x2 | mspace 1,31 40x2
+TT fraction thick | math 0,-85 42x139.25 | mfrac 0,-85 42x139.25 | mspace 11,-85 20x40 | mspace 1,-10.75 40x65
+TT fraction no line | math 0,-84.25 42x122.75 | mfrac 0,-84.25 42x122.75 | mspace 11,-84.25 20x40 | mspace 1,-26.5 40x65
+TT fraction no line small | math 0,-54 42x87 | mfrac 0,-54 42x87 | mspace 11,-54 20x2 | mspace 1,31 40x2
+TT sup | math 0,-40 34x41 | msup 0,-40 34x41 | mspace 0,-1 20x2 | mspace 20,-40 10x2
+TT sup on a tall base | math 0,-200 34x201 | msup 0,-200 34x201 | mspace 0,-200 20x201 | mspace 20,-177 10x2
+TT sup deep | math 0,-214.5 34x215.5 | msup 0,-214.5 34x215.5 | mspace 0,-1 20x2 | mspace 20,-214.5 10x201
+TT sub | math 0,-1 34x23 | msub 0,-1 34x23 | mspace 0,-1 20x2 | mspace 20,20 10x2
+TT sub of a deep base | math 0,-1 34x216 | msub 0,-1 34x216 | mspace 0,-1 20x201 | mspace 20,213 10x2
+TT sub tall | math 0,-1 34x159 | msub 0,-1 34x159 | mspace 0,-1 20x2 | mspace 20,-43 10x201
+TT sub and sup | math 0,-40 39x62 | msubsup 0,-40 39x62 | mspace 0,-1 20x2 | mspace 20,20 10x2 | mspace 20,-40 15x2
+TT sub and sup apart | math 0,-144 39x218 | msubsup 0,-144 39x218 | mspace 0,-1 20x2 | mspace 20,-27 10x101 | mspace 20,-144 15x101
+TT sub and sup apart 2 | math 0,-64 39x138 | msubsup 0,-64 39x138 | mspace 0,-1 20x2 | mspace 20,-27 10x101 | mspace 20,-64 15x21
+TT sqrt | math -53 | msqrt -53 | mspace 0,-30 20x40 | mspace 20,-30 20x40
+TT sqrt tall | math -323 | msqrt -323 | mspace 0,-300 20x310
+TT nested | math 0,-131 44x173 | mfrac 0,-131 44x173 | mfrac 11,-131 22x93 | mspace 12,-131 20x40 | mspace 12,-78 20x40 | msup 1,-16 42x58 | mspace 1,2 20x40 | mspace 21,-16 20x40
+TT space block | math 0,0 600x40 | mspace 290,0 20x40
+TT fraction block | math 0,0 600x172.75 | mfrac 279,0 42x172.75 | mspace 290,0 20x40 | mspace 280,107.75 40x65
+TT fraction small block | math 0,0 600x139.75 | mfrac 279,0 42x139.75 | mspace 290,0 20x2 | mspace 280,137.75 40x2
+TT fraction thick block | math 0,0 600x172.75 | mfrac 279,0 42x172.75 | mspace 290,0 20x40 | mspace 280,107.75 40x65
+TT fraction no line block | math 0,0 600x172.75 | mfrac 279,0 42x172.75 | mspace 290,0 20x40 | mspace 280,107.75 40x65
+TT fraction no line small block | math 0,0 600x139.75 | mfrac 279,0 42x139.75 | mspace 290,0 20x2 | mspace 280,137.75 40x2
+TT sup block | math 0,0 600x41 | msup 283,0 34x41 | mspace 283,39 20x2 | mspace 303,0 10x2
+TT sup on a tall base block | math 0,0 600x201 | msup 283,0 34x201 | mspace 283,0 20x201 | mspace 303,23 10x2
+TT sup deep block | math 0,0 600x215.5 | msup 283,0 34x215.5 | mspace 283,213.5 20x2 | mspace 303,0 10x201
+TT sub block | math 0,0 600x23 | msub 283,0 34x23 | mspace 283,0 20x2 | mspace 303,21 10x2
+TT sub of a deep base block | math 0,0 600x216 | msub 283,0 34x216 | mspace 283,0 20x201 | mspace 303,214 10x2
+TT sub tall block | math 0,0 600x159 | msub 283,0 34x159 | mspace 283,0 20x2 | mspace 303,-42 10x201
+TT sub and sup block | math 0,0 600x62 | msubsup 280.5,0 39x62 | mspace 280.5,39 20x2 | mspace 300.5,60 10x2 | mspace 300.5,0 15x2
+TT sub and sup apart block | math 0,0 600x218 | msubsup 280.5,0 39x218 | mspace 280.5,143 20x2 | mspace 300.5,117 10x101 | mspace 300.5,0 15x101
+TT sub and sup apart 2 block | math 0,0 600x138 | msubsup 280.5,0 39x138 | mspace 280.5,63 20x2 | mspace 300.5,37 10x101 | mspace 300.5,0 15x21
+TT sqrt block | math 0 | msqrt 0 | mspace 0,33.25 20x40 | mspace 20,33.25 20x40
+TT sqrt tall block | math 0 | msqrt 0 | mspace 0,33.25 20x310
+TT nested block | math 0,0 600x249 | mfrac 277,0 46x249 | mfrac 289,0 22x125 | mspace 290,0 20x40 | mspace 290,85 20x40 | msup 278,181 44x68 | mspace 278,209 20x40 | mspace 298,181 20x40
+TT sup in a denominator | math 0,-54 34.5x87 | mfrac 0,-54 34.5x87 | mspace 7.25,-54 20x2 | msup 1,14.25 32.5x18.75 | mspace 1,31 20x2 | mspace 21,14.25 10x2
+TT sup cramped | math 0,-29 34x30 | mrow 0,-29 34x30 | msup 0,-29 34x30 | mspace 0,-1 20x2 | mspace 20,-29 10x2
+TT sup not cramped | math 0,-40 34x41 | mrow 0,-40 34x41 | msup 0,-40 34x41 | mspace 0,-1 20x2 | mspace 20,-40 10x2
+TT table | math 0,-47.75 20x47.75 | mrow 0,-47.75 20x47.75 | mtable 0,-47.75 20x40 | mtr 0,-47.75 20x40 | mtd 0,-47.75 20x40 | mspace 0,-47.75 20x40
+TT bold | math 0,-83 42x130.75 | mfrac 0,-83 42x130.75 | mspace 11,-83 20x40 | mspace 1,-17.25 40x65

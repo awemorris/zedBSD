@@ -69,13 +69,16 @@ static int control_cancelled(void *argument);
 static const char *
 boot_skip_reason(
 	int error,
-	enum kern_swap_raw_reject reject)
+	enum kern_swap_raw_reject reject,
+	int file)
 {
 	/* Names the reason the preparation reported. */
 	if (error == ENOENT)
 		return "not found";
 	if (error == EEXIST)
 		return "named twice";
+	if (error == EBUSY && file)
+		return "its blocks are in use";
 	if (error == EBUSY)
 		return "mounted writable";
 	if (error == EINVAL && reject == KERN_SWAP_RAW_NO_HEADER)
@@ -182,7 +185,7 @@ kern_swap_boot_prepare(
 			kern_logf("swap: swap%u=%s not used: %s (error %d); the boot continues without it\n",
 			    parameter, value,
 			    overlap ? "overlaps the root partition" :
-			    boot_skip_reason(error, reject), error);
+			    boot_skip_reason(error, reject, is_boot_reference(value)), error);
 		}
 	}
 

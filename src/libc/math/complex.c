@@ -25,6 +25,8 @@
 #include <complex.h>
 #include <math.h>
 
+#include "src/libc/math/math-internal.h"
+
 /*
  * The compiler may fuse a product and a sum into one instruction, which would
  * change the rounding the formulas below were chosen for.
@@ -56,6 +58,11 @@
  * below the logarithm of the largest double, 709.78).
  */
 #define LIBC_COMPLEX_EXP_LIMIT 709.0
+
+static LIBM_NOINLINE double complex libm_cexp_core(double complex z);
+static LIBM_NOINLINE double complex libm_clog_core(double complex z);
+static LIBM_NOINLINE double complex libm_csqrt_core(double complex z);
+static LIBM_NOINLINE double complex libm_cpow_core(double complex x, double complex y);
 
 /*
  * Returns the real part of a complex value.
@@ -207,6 +214,63 @@ double complex
 cexp(
 	double complex z)
 {
+	/* Evaluates the core in round-to-nearest and restores the caller's mode. */
+	return __libm_guard_unary_complex(libm_cexp_core, z);
+}
+
+/*
+ * Returns the natural logarithm of a complex value.
+ *
+ * C17 G.6.3.2.  The imaginary part is the argument.  The real part is
+ * log(|z|), found without an intermediate overflow or underflow, and
+ * without cancellation when |z| is close to 1.
+ */
+double complex
+clog(
+	double complex z)
+{
+	/* Evaluates the core in round-to-nearest and restores the caller's mode. */
+	return __libm_guard_unary_complex(libm_clog_core, z);
+}
+
+/*
+ * Returns the principal square root of a complex value.
+ *
+ * C17 G.6.4.2.  The real part of the result is never negative, and the sign
+ * of the imaginary part is the sign of the imaginary part of the argument,
+ * a zero included (so csqrt(-4 - i0) is 0 - 2i).
+ */
+double complex
+csqrt(
+	double complex z)
+{
+	/* Evaluates the core in round-to-nearest and restores the caller's mode. */
+	return __libm_guard_unary_complex(libm_csqrt_core, z);
+}
+
+/*
+ * Returns a complex value raised to a complex power.
+ *
+ * C17 7.3.8.2 and G.6.4.1: cpow(x, y) is cexp(y clog(x)), the form that
+ * G.6.4.1 allows.  A zero exponent gives 1 + i0 for every base, as pow does
+ * (a zedBSD decision, since the standard does not say).
+ */
+double complex
+cpow(
+	double complex x,
+	double complex y)
+{
+	/* Evaluates the core in round-to-nearest and restores the caller's mode. */
+	return __libm_guard_binary_complex(libm_cpow_core, x, y);
+}
+
+/*
+ * Computes cexp(z) in round-to-nearest.
+ */
+static LIBM_NOINLINE double complex
+libm_cexp_core(
+	double complex z)
+{
 	double complex result;
 	double x;
 	double y;
@@ -321,14 +385,10 @@ cexp(
 }
 
 /*
- * Returns the natural logarithm of a complex value.
- *
- * C17 G.6.3.2.  The imaginary part is the argument.  The real part is
- * log(|z|), found without an intermediate overflow or underflow, and
- * without cancellation when |z| is close to 1.
+ * Computes clog(z) in round-to-nearest.
  */
-double complex
-clog(
+static LIBM_NOINLINE double complex
+libm_clog_core(
 	double complex z)
 {
 	double complex result;
@@ -433,14 +493,10 @@ clog(
 }
 
 /*
- * Returns the principal square root of a complex value.
- *
- * C17 G.6.4.2.  The real part of the result is never negative, and the sign
- * of the imaginary part is the sign of the imaginary part of the argument,
- * a zero included (so csqrt(-4 - i0) is 0 - 2i).
+ * Computes csqrt(z) in round-to-nearest.
  */
-double complex
-csqrt(
+static LIBM_NOINLINE double complex
+libm_csqrt_core(
 	double complex z)
 {
 	double complex result;
@@ -574,14 +630,10 @@ csqrt(
 }
 
 /*
- * Returns a complex value raised to a complex power.
- *
- * C17 7.3.8.2 and G.6.4.1: cpow(x, y) is cexp(y clog(x)), the form that
- * G.6.4.1 allows.  A zero exponent gives 1 + i0 for every base, as pow does
- * (a zedBSD decision, since the standard does not say).
+ * Computes cpow(x, y) in round-to-nearest.
  */
-double complex
-cpow(
+static LIBM_NOINLINE double complex
+libm_cpow_core(
 	double complex x,
 	double complex y)
 {

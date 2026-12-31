@@ -15,7 +15,8 @@
  * thread that draws.  Each answer is copied into app->cloud and freed at
  * once.  The library says when the accounts changed, and the list is then
  * asked for again.  Settings never takes a token or a password of an account
- * here, and logs no address.
+ * here, and logs no address.  What the sync daemons say is followed apart
+ * (cloud-sync.c).
  */
 
 #include "settings.h"
@@ -30,6 +31,7 @@
 /* The code of the event that wakes the loop (the window's dispatch drops it; the loop then polls). */
 #define CLOUD_POSTED		0x636c6f75U
 
+static void cloud_add_due(struct se_app *app);
 static void cloud_wake(void *context);
 static void cloud_list(struct se_app *app);
 static void cloud_apply(struct se_app *app, const struct kl_online_answer *answer);
@@ -86,9 +88,14 @@ se_cloud_poll(
 	struct kl_online_answer *answer;
 	int taken;
 
-	/* Nothing to take before the page was shown, or without accounts. */
-	if (app->cloud.handle == NULL)
+	/* What the sync daemons say, followed from the same page. */
+	se_cloud_sync_poll(app);
+
+	/* Nothing to take before the page was shown, or without accounts: a request to add one is given up there. */
+	if (app->cloud.handle == NULL) {
+		cloud_add_due(app);
 		return;
+	}
 
 	/* Each answer, copied and freed. */
 	for (;;) {
@@ -100,6 +107,9 @@ se_cloud_poll(
 		kl_online_answer_free(answer);
 		app->dirty = 1;
 	}
+
+	/* The list may be in now, for a popup asked for before it. */
+	cloud_add_due(app);
 }
 
 /*
@@ -109,8 +119,13 @@ void
 se_cloud_close(
 	struct se_app *app)
 {
-	/* A sign-in that waits is given up. */
+	/* A sign-in that waits is given up, and a removal under way. */
 	se_cloud_dialog_end(app);
+	se_cloud_leave_end(app);
+
+	/* The daemons' watcher ends here, before the application it wakes. */
+	se_cloud_sync_close(app);
+	se_cloud_files_free(app);
 
 	/* The library's thread ends here. */
 	if (app->cloud.handle == NULL)
@@ -133,6 +148,7 @@ se_cloud_set_use(
 	struct se_cloud *cloud;
 	struct se_cloud_account *account;
 	unsigned uses;
+	unsigned parts;
 	int error;
 
 	/* An account of the list, with a connection to ask. */
@@ -144,6 +160,15 @@ se_cloud_set_use(
 	account = &cloud->accounts[index];
 	if (account->request != 0U || (account->offered & use) == 0U)
 		return;
+
+	/* A use turned off whose daemon keeps a copy is asked about first. */
+	if ((account->uses & use) != 0U) {
+		parts = se_cloud_leave_found(account->id) & use;
+		if (parts != 0U) {
+			se_cloud_leave_begin(app, SE_CLOUD_LEAVE_OFF, account->id, account->address, account->service, parts, use);
+			return;
+		}
+	}
 
 	/* The uses with that one turned over. */
 	uses = account->uses ^ use;
@@ -159,6 +184,161 @@ se_cloud_set_use(
 	}
 
 	/* The switch moves at once. */
+	app->dirty = 1;
+}
+
+/*
+ * Tells which service a request "cloud add SERVICE" names: 0 for any other
+ * request.  The words are microsoft-work, microsoft-personal, google and
+ * apple.
+ */
+unsigned
+se_cloud_add_word(
+	const char *request)
+{
+	static const struct {
+		const char *word;
+		unsigned service;
+	} words[] = {
+		{ "cloud add microsoft-work", KL_ONLINE_SERVICE_MICROSOFT_WORK },
+		{ "cloud add microsoft-personal", KL_ONLINE_SERVICE_MICROSOFT_PERSONAL },
+		{ "cloud add google", KL_ONLINE_SERVICE_GOOGLE },
+		{ "cloud add apple", KL_ONLINE_SERVICE_APPLE }
+	};
+	size_t index;
+	int differs;
+
+	/* The whole request must be one of the words. */
+	for (index = 0U; index < sizeof(words) / sizeof(words[0]); index++) {
+		differs = strcmp(request, words[index].word);
+		if (differs == 0)
+			return words[index].service;
+	}
+
+	/* Not such a request. */
+	return 0U;
+}
+
+/*
+ * Shows the Cloud page and opens the popup that adds an account of a service,
+ * now or once the list of the accounts is in.  A popup already open is left
+ * as it is, with the page under it, and the request is given up.
+ */
+void
+se_cloud_add_show(
+	struct se_app *app,
+	unsigned service)
+{
+	/* A popup holds what the person typed or waits for. */
+	se_log("CLOUD add service=%u", service);
+	if (app->dialog.open != 0)
+		return;
+
+	/* The page, then the popup: going to a page closes popups, so the popup comes after. */
+	se_ui_go(app, SE_PAGE_CLOUD);
+	app->cloud.adding = service;
+	cloud_add_due(app);
+	app->dirty = 1;
+}
+
+/*
+ * Takes away the words that a request failed once their time is over.
+ */
+void
+se_cloud_tick(
+	struct se_app *app,
+	uint64_t now)
+{
+	struct se_cloud_account *account;
+	unsigned index;
+
+	/* The list of files, fetched or given up when its time comes. */
+	se_cloud_files_tick(app, now);
+
+	/* Each account that says so. */
+	for (index = 0U; index < app->cloud.count; index++) {
+		account = &app->cloud.accounts[index];
+		if (account->failed_until == 0U || now < account->failed_until)
+			continue;
+		account->failed_until = 0U;
+		app->dirty = 1;
+	}
+}
+
+/*
+ * Reports how long the loop may sleep until the next such words go, in
+ * milliseconds; -1 when none is shown.
+ */
+int
+se_cloud_wait(
+	const struct se_app *app,
+	uint64_t now)
+{
+	const struct se_cloud_account *account;
+	unsigned index;
+	int shortest;
+	int left;
+
+	/* The list of files' next fetch, or the end of the wait for one. */
+	shortest = se_cloud_files_wait(app, now);
+
+	/* The soonest of those that say so. */
+	for (index = 0U; index < app->cloud.count; index++) {
+		account = &app->cloud.accounts[index];
+		if (account->failed_until == 0U)
+			continue;
+		left = 0;
+		if (account->failed_until > now)
+			left = (int)(account->failed_until - now);
+		if (shortest < 0 || left < shortest)
+			shortest = left;
+	}
+
+	/* The soonest, or nothing to wait for. */
+	return shortest;
+}
+
+/*
+ * Opens the popup asked for, once the list is in.  The request is given up
+ * when the page was left, when another popup is open, when there is no list
+ * to be had, and when this system cannot add the service.
+ */
+static void
+cloud_add_due(
+	struct se_app *app)
+{
+	struct se_cloud *cloud;
+	unsigned service;
+
+	/* Nothing asked for. */
+	cloud = &app->cloud;
+	if (cloud->adding == 0U)
+		return;
+
+	/* Only over the accounts of the page. */
+	if (app->page != SE_PAGE_CLOUD || cloud->files.view != 0U || app->dialog.open != 0) {
+		cloud->adding = 0U;
+		return;
+	}
+
+	/* No list will come. */
+	if (cloud->listing == SE_CLOUD_UNSUPPORTED || cloud->listing == SE_CLOUD_UNREADABLE) {
+		cloud->adding = 0U;
+		return;
+	}
+
+	/* The list is still on its way: the request is kept. */
+	if (cloud->listing != SE_CLOUD_LISTED)
+		return;
+
+	/* A service this system cannot add keeps its words on the page. */
+	service = cloud->adding;
+	cloud->adding = 0U;
+	if ((cloud->services & (1U << service)) == 0U)
+		return;
+
+	/* The popup. */
+	se_cloud_dialog_add(app, service);
 	app->dirty = 1;
 }
 
@@ -199,19 +379,27 @@ cloud_apply(
 	const struct kl_online_answer *answer)
 {
 	struct se_cloud *cloud;
+	int taken;
 
 	/* By its kind. */
 	cloud = &app->cloud;
 	switch (answer->kind) {
 	case KL_ONLINE_ANSWER_ACCOUNTS:
-		if (answer->request == cloud->list_request)
+		if (answer->request == cloud->list_request) {
 			cloud_take_list(cloud, answer);
-		se_cloud_dialog_answer(app, answer);
+			se_cloud_leave_refresh(app);
+		}
+		taken = se_cloud_leave_online(app, answer);
+		if (taken == 0)
+			se_cloud_dialog_answer(app, answer);
 		break;
 	case KL_ONLINE_ANSWER_OPEN:
 		se_cloud_dialog_answer(app, answer);
 		break;
 	case KL_ONLINE_ANSWER_END:
+		taken = se_cloud_leave_online(app, answer);
+		if (taken != 0)
+			break;
 		cloud_end(app, answer);
 		se_cloud_dialog_answer(app, answer);
 		break;
@@ -221,6 +409,7 @@ cloud_apply(
 	case KL_ONLINE_ANSWER_LOST:
 		cloud_lost(cloud);
 		se_cloud_dialog_lost(app);
+		se_cloud_leave_lost(app);
 		break;
 	default:
 		break;
@@ -274,6 +463,7 @@ cloud_take_list(
 			account->request = old[before].request;
 			account->wanted = old[before].wanted;
 			account->note = old[before].note;
+			account->failed_until = old[before].failed_until;
 			break;
 		}
 	}

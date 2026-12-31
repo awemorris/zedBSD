@@ -300,6 +300,9 @@ drv_pl011_start_input(
 	if (error != 0)
 		return error;
 
+	/* Names the line for lsirq. */
+	kern_irq_name(port->irq, uart_interrupt, port, "pl011");
+
 	/*
 	 * Drops what the line carried before anything could read it, and
 	 * whatever interrupt it left raised: the first byte the reader sees

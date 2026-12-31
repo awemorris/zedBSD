@@ -84,13 +84,21 @@ struct xdg_toplevel;
  * selection (text), the text being composed to show at the caret until it is
  * committed or replaced (text, empty when it goes, cut at
  * KL_WINDOW_TEXT_MAX, kl_window_preedit_text gives the whole; begin and end
- * are its cursor's byte offsets, -1 when hidden), and bytes to delete before and
+ * are its cursor's byte offsets, -1 when hidden; end may be
+ * KL_WINDOW_PREEDIT_BARE), and bytes to delete before and
  * after the caret first (before, after).  They come in the order of the
  * protocol's done: delete, commit, preedit.
  */
 #define KL_WINDOW_TEXT_COMMIT	14U
 #define KL_WINDOW_TEXT_PREEDIT	15U
 #define KL_WINDOW_TEXT_DELETE	16U
+
+/*
+ * KL_VERSION 139: the end of a KL_WINDOW_TEXT_PREEDIT whose text is to show
+ * without a ground, in the field's own ink, with its cursor at begin (SKK's
+ * input).  A program that draws the composed text itself may look for it.
+ */
+#define KL_WINDOW_PREEDIT_BARE	(-2)
 
 /*
  * KL_VERSION 40: what a KL_WINDOW_AXIS came from (axis_source: a wheel, a
@@ -636,6 +644,16 @@ int kl_window_focus_control(struct kl_window *window, uint32_t id);
 #define KL_DROP_URIS		2U
 #define KL_DROP_IMAGE		4U
 
+/*
+ * Any other type (KL_VERSION 136): a window that accepts it hears every drag
+ * that offers a type, KL_DROP_ANY in KL_WINDOW_DROP_ENTER's code beside the
+ * bits above that hold.  Until the application answers, such a drag is taken
+ * as a copy: an application that takes only some of them answers 0 for the
+ * others (kl_window_answer_drop).  A drop with none of the types above is
+ * told as KL_DROP_ANY, and kl_window_receive_drop reports ENOENT for it.
+ */
+#define KL_DROP_ANY		8U
+
 /* What a tab's input asks. */
 #define KL_WINDOW_TAB_CHOSEN	1U
 #define KL_WINDOW_TAB_CLOSE	2U
@@ -750,6 +768,28 @@ void kl_window_answer_drop(struct kl_window *window, unsigned actions, unsigned 
 int kl_window_receive_drop(struct kl_window *window, char **data, size_t *length, unsigned *type);
 void kl_window_finish_drop(struct kl_window *window, unsigned action);
 int kl_window_start_drag(struct kl_window *window, const struct kl_drag_data *data, size_t count, unsigned actions, uint32_t serial);
+
+/*
+ * KL_VERSION 137: the types of the drag over the window, and what was
+ * dropped read by its type.
+ *
+ * kl_window_drop_offer_types gives the names of every type the drag offers,
+ * in the source's order, and how many there are; NULL and 0 when no drag is
+ * over the window.  The names are the library's and hold until the
+ * application takes its next input.
+ *
+ * kl_window_receive_drop_type reads what was dropped as one of those types,
+ * up to limit bytes, into memory the caller frees (a NUL follows the bytes,
+ * not counted).  An application may read several types before it ends the
+ * drop (kl_window_finish_drop); it waits for the source, no longer than five
+ * seconds for all the reads of one drop together.  Returns 0, ENOENT (no
+ * drop, or a type it does not offer), EINVAL (no type, or a limit of 0),
+ * E2BIG past the limit, ETIMEDOUT, ENOMEM, or the poll or read error; *data
+ * is NULL and *length 0 on a failure.  Where the platform has no such reads
+ * they give NULL and ENOTSUP.
+ */
+const char *const *kl_window_drop_offer_types(struct kl_window *window, size_t *count);
+int kl_window_receive_drop_type(struct kl_window *window, const char *type, size_t limit, char **data, size_t *length);
 
 /*
  * KL_VERSION 123: the clipboard by type, without waiting for its owner.

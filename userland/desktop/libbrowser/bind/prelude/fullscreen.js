@@ -19,7 +19,7 @@
         ARRAY_SPLICE = UNCURRY(Array.prototype.splice);
     var CONSOLE = g.console, CONSOLE_WARN = CONSOLE ? CONSOLE.warn : null;
 
-    var stack = [];      // the fullscreen elements, the innermost last: { element, prefixed }
+    var stack = [];      // the fullscreen elements, the innermost last: { element, prefixed, frame: put there for a frame's document }
     var asks = [];       // the requests that wait: { element (null: an exit), prefixed, resolve, reject }
     var running = null;  // the one the program was asked for
     var events = [];     // [type, element], fired in the next rendering update
@@ -46,14 +46,20 @@
       if (ELEMENT_MATCHES(element, ':popover-open')) return 'The element is already open as a Popover.';
       return null;
     }
-    // Drops the elements no longer fullscreen (removed, moved, or moved to another document).
+    // Drops the elements no longer fullscreen (removed, moved, or moved to another document).  When the innermost one went,
+    // the change is told at the document; with none left the window is asked to leave.
     function prune() {
-      var index;
+      var index, innermost = stack.length === 0 ? null : stack[stack.length - 1], gone = false;
       for (index = stack.length - 1; index >= 0; index--) {
         if (held(stack[index].element)) continue;
+        if (stack[index] === innermost) gone = true;
+        if (stack[index].frame) native.fullscreenLeaveFrame(stack[index].element);
         release(stack[index].element);
         ARRAY_SPLICE(stack, index, 1);
       }
+      if (!gone) return;
+      note(innermost.prefixed, 'fullscreenchange', g.document);
+      if (stack.length === 0 && shown && running === null && asks.length === 0) native.askFullscreen(false);
     }
     // Takes the request's element in: the auto popovers it is not in close first, and the requests their listeners make wait.  An
     // element already fullscreen further out moves to the top, with this request's spelling.
@@ -97,6 +103,7 @@
           if (stack.length === 0 && !shown) { ask.resolve(); continue; }
           if (stack.length > 1) {
             inner = ARRAY_POP(stack);
+            if (inner.frame) native.fullscreenLeaveFrame(inner.element);
             native.setFullscreen(inner.element, false);
             note(inner.prefixed, 'fullscreenchange', inner.element);
             ask.resolve();
@@ -142,9 +149,35 @@
         element = SHADOW_HOST(root);
       }
     }
+    // The iframe element of a document that went fullscreen inside this one, taken in and put away again.
+    function frameEnter(element) {
+      var index;
+      shown = true;
+      if (top() === element || refusal(element) !== null) return;
+      for (index = stack.length - 1; index >= 0; index--)
+        if (stack[index].element === element) ARRAY_SPLICE(stack, index, 1);
+      ARRAY_PUSH(stack, { element: element, prefixed: false, frame: true });
+      native.setFullscreen(element, true);
+      note(false, 'fullscreenchange', element);
+    }
+    function frameLeave(element) {
+      var index;
+      for (index = stack.length - 1; index >= 0; index--) {
+        if (stack[index].element !== element || !stack[index].frame || !held(element)) continue;
+        note(stack[index].prefixed, 'fullscreenchange', element);
+        release(element);
+        ARRAY_SPLICE(stack, index, 1);
+      }
+      if (stack.length === 0) shown = false;
+      return stack.length === 0;
+    }
+    // Whether taking that iframe out would leave no element: then the window leaves, and each document hears of it from that.
+    function frameAlone(element) { return stack.length === 0 || (stack.length === 1 && stack[0].frame && stack[0].element === element); }
     // op 0: the program told the window's state (0 not fullscreen, 1 fullscreen by itself, 2 fullscreen for the page, 3 the
-    // request refused); 1: the rendering update's events; 2: the document is left.
-    function hook(op, state) {
+    // request refused); 1: the rendering update's events; 2: the document is left; 3: a fullscreen element left the document;
+    // 4: a frame's document in the element went fullscreen; 5: that document left it (whether no element is left);
+    // 6: whether none would be left.
+    function hook(op, state, element) {
       var ask = running, list, index, target, why;
       if (op === 0) {
         if (state === 2) {
@@ -172,6 +205,14 @@
           target = inDocument(list[index][1]) ? list[index][1] : g.document;
           native.fire(target, new SAFE_EVENT(list[index][0], { __proto__: null, bubbles: true, composed: true }), list[index][0]);
         }
+      } else if (op === 3) {
+        prune();
+      } else if (op === 4) {
+        frameEnter(element);
+      } else if (op === 5) {
+        return frameLeave(element);
+      } else if (op === 6) {
+        return frameAlone(element);
       } else {
         while (stack.length !== 0) native.setFullscreen(ARRAY_POP(stack).element, false);
         asks = [];
@@ -183,17 +224,20 @@
     native.setFullscreenHook(hook);
 
     var E = g.Element.prototype, D = g.Document.prototype;
-    function getter(P, name, get) {
-      OBJECT_DEFINE_PROPERTY(P, name, { __proto__: null, get: get, set: undefined, configurable: true, enumerable: true });
+    // lenient: assigning does nothing, also in strict code, where a missing setter would throw.
+    function getter(P, name, get, lenient) {
+      var set = lenient ? { set (value) { } }.set : undefined;
+      if (set) OBJECT_DEFINE_PROPERTY(set, 'name', { __proto__: null, value: 'set ' + name, configurable: true });
+      OBJECT_DEFINE_PROPERTY(P, name, { __proto__: null, get: get, set: set, configurable: true, enumerable: true });
     }
     // The webkit spellings return nothing and report a refusal by the events alone.
     function quiet(promise) { PROMISE_THEN(promise, undefined, function () {}); }
     def(E, 'requestFullscreen', function requestFullscreen(options = undefined) { return request(this, false); });
     def(E, 'webkitRequestFullscreen', function webkitRequestFullscreen() { quiet(request(this, true)); });
     def(E, 'webkitRequestFullScreen', function webkitRequestFullScreen() { quiet(request(this, true)); });
-    getter(D, 'fullscreenEnabled', function () { return this === g.document && native.fullscreenEnabled(); });
-    getter(D, 'fullscreenElement', function () { return seenBy(this); });
-    getter(D, 'fullscreen', function () { return this === g.document && seenBy(g.document) !== null; });
+    getter(D, 'fullscreenEnabled', function () { return this === g.document && native.fullscreenEnabled(); }, true);
+    getter(D, 'fullscreenElement', function () { return seenBy(this); }, true);
+    getter(D, 'fullscreen', function () { return this === g.document && seenBy(g.document) !== null; }, true);
     def(D, 'exitFullscreen', function exitFullscreen() { return exit(this); });
     getter(D, 'webkitFullscreenEnabled', function () { return this === g.document && native.fullscreenEnabled(); });
     getter(D, 'webkitFullscreenElement', function () { return seenBy(this); });
@@ -201,5 +245,5 @@
     getter(D, 'webkitIsFullScreen', function () { return this === g.document && seenBy(g.document) !== null; });
     def(D, 'webkitExitFullscreen', function webkitExitFullscreen() { quiet(exit(this)); });
     def(D, 'webkitCancelFullScreen', function webkitCancelFullScreen() { quiet(exit(this)); });
-    getter(g.ShadowRoot.prototype, 'fullscreenElement', function () { return seenBy(this); });
+    getter(g.ShadowRoot.prototype, 'fullscreenElement', function () { return seenBy(this); }, true);
   })();

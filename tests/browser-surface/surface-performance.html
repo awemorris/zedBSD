@@ -94,7 +94,9 @@ performance.clearMarks('zero');
 
 // VisibilityStateEntry: the document was visible from its beginning.
 var states = performance.getEntriesByType('visibility-state');
-equal('visibility-entries', states, [{ name: 'visible', entryType: 'visibility-state', startTime: 0, duration: 0 }]);
+// Every entry carries the number of the navigation it belongs to.
+var navigationNumber = performance.getEntriesByType('navigation')[0].navigationId;
+equal('visibility-entries', states, [{ name: 'visible', entryType: 'visibility-state', startTime: 0, duration: 0, navigationId: navigationNumber }]);
 check('visibility-interface', states[0] instanceof VisibilityStateEntry && states[0] instanceof PerformanceEntry &&
   tag(states[0]) === '[object VisibilityStateEntry]', tag(states[0]));
 check('visibility-same', performance.getEntriesByType('visibility-state')[0] === states[0] && performance.getEntriesByName('visible')[0] === states[0], '');
@@ -108,7 +110,7 @@ equal('entry-values', [arrived.name, arrived.entryType, arrived.startTime, arriv
   arrived.redirectCount, arrived.loadEventEnd], [document.URL, 'navigation', 0, 0, 'navigation', 'navigate', 0, 0]);
 equal('entry-own', Object.getOwnPropertyNames(arrived), []);
 var navigationJson = arrived.toJSON();
-var expectedKeys = ['name', 'entryType', 'startTime', 'duration'];
+var expectedKeys = ['name', 'entryType', 'startTime', 'duration', 'navigationId'];
 [PerformanceResourceTiming, PerformanceNavigationTiming].forEach(function (made) {
   Object.getOwnPropertyNames(made.prototype).forEach(function (name) {
     if (getOwn(made.prototype, name).get) expectedKeys.push(name);

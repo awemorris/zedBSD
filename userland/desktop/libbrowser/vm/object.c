@@ -56,7 +56,7 @@ struct object_room {
 	uint32_t elements;
 };
 
-/* How far past the elements in use a new index may go and still be kept densely. */
+/* How far past the elements in use a new index may go and still be kept densely (object_index_is_near). */
 #define OBJECT_SPARSE_GAP	1024U
 
 /* The largest index kept as an int32 key. */
@@ -69,6 +69,9 @@ struct object_room {
 #define OBJECT_STALE_FILL	0x5A5A5A5AU
 
 static int object_key_is_private(vm_value key);
+#if VM_HEAP_NEW
+static void object_visit_range(struct vm_visitor *visitor, struct vm_cell *cell, size_t from, size_t to);
+#endif
 static void object_proxy_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void object_symbol_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void object_accessor_trace(struct vm_visitor *visitor, struct vm_cell *cell);
@@ -77,12 +80,20 @@ static void object_make_stale(struct vm_heap *heap, struct vm_object *old, struc
 
 /* The cell type of plain objects: they hold their shape, prototype, slots and elements. */
 const struct vm_cell_type vm_object_type = {
-	"object", vm_object_trace, NULL, VM_CELL_SIZED
+#if VM_HEAP_NEW
+	"object", vm_object_trace, NULL, VM_CELL_SIZED | VM_CELL_OBJECT, object_visit_range, NULL, NULL
+#else
+	"object", vm_object_trace, NULL, VM_CELL_SIZED | VM_CELL_OBJECT
+#endif
 };
 
 /* The cell type of arrays: plain objects whose length follows their elements. */
 const struct vm_cell_type vm_array_type = {
-	"array", vm_object_trace, NULL, VM_CELL_SIZED
+#if VM_HEAP_NEW
+	"array", vm_object_trace, NULL, VM_CELL_SIZED | VM_CELL_OBJECT, object_visit_range, NULL, NULL
+#else
+	"array", vm_object_trace, NULL, VM_CELL_SIZED | VM_CELL_OBJECT
+#endif
 };
 
 /* The cell type of symbols: they hold their description. */
@@ -97,7 +108,7 @@ const struct vm_cell_type vm_accessor_type = {
 
 /* Proxy payloads share ordinary object storage and retain two additional managed edges. */
 static const struct vm_cell_type object_proxy_type = {
-	"proxy", object_proxy_trace, NULL, VM_CELL_SIZED
+	"proxy", object_proxy_trace, NULL, VM_CELL_SIZED | VM_CELL_OBJECT
 };
 
 static struct object_room object_first_room(uint32_t kind, uint32_t slots, uint32_t elements);
@@ -105,6 +116,7 @@ static int object_new(struct vm_heap *heap, struct vm_object *prototype, uint32_
 static size_t object_bytes(uint32_t slot_base, uint32_t slots, uint32_t elements);
 static uint32_t object_slot_capacity(const struct vm_object *object);
 static uint32_t object_more_room(uint32_t held, uint32_t wanted);
+static int object_index_is_near(const struct vm_object *object, uint32_t index);
 static int object_grow_slots(struct vm_heap *heap, const vm_value *owner, uint32_t count);
 static int object_grow_elements(struct vm_heap *heap, const vm_value *owner, uint32_t index);
 static int object_reshape(struct vm_heap *heap, struct vm_object *object, vm_value skip, vm_value change, uint32_t attributes);
@@ -121,7 +133,7 @@ static int object_array_shrink_keys(struct vm_object *array, uint32_t length, st
 static int object_named_scan(const struct vm_object *object, int *has_index, int *length_writable);
 static int object_array_key_compare(const void *left, const void *right);
 
-/* Marks by value the values a C array keeps (struct vm_value_list, a tracer's context). */
+/* Visits the values a C array keeps (struct vm_value_list, a tracer's context). */
 void
 vm_value_list_trace(
 	struct vm_heap *heap,
@@ -133,7 +145,7 @@ vm_value_list_trace(
 	/* Each value filled in so far. */
 	list = context;
 	for (index = 0; index < list->count; index++)
-		vm_heap_mark_value(heap, list->values[index]);
+		vm_heap_visit_value(heap, (vm_value *)(uintptr_t)&list->values[index]);
 }
 
 /*
@@ -295,6 +307,48 @@ vm_key_from_text(
 
 	/* Any other string is its atom. */
 	atom = vm_atom_from_text(heap, text);
+	if (atom == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the key is the atom. */
+	*key = vm_value_cell(atom);
+	return 0;
+}
+
+/*
+ * Makes the property key of a name given by its units, which no collection
+ * moves, as vm_key_from_text does of a string.  A name that is an atom
+ * already makes no cell, which is what a compiler wants for the names it sees
+ * again and again.
+ */
+int
+vm_key_from_units(
+	struct vm_heap *heap,
+	const uint16_t *units,
+	size_t length,
+	vm_value *key)
+{
+	const struct vm_string *string;
+	struct vm_string *atom;
+	vm_value made;
+	size_t mark;
+	int error;
+
+	/* A name that starts with a digit may be an index, which the string's own rule tells. */
+	if (length != 0 && units[0] >= '0' && units[0] <= '9') {
+		mark = vm_pin_enter(heap);
+		vm_pin_local(heap, &made);
+		error = vm_string_new_units(heap, units, length, &made);
+		if (error == 0) {
+			string = (const struct vm_string *)(const void *)vm_value_as_cell(made);
+			error = vm_key_from_text(heap, vm_text_of_string(string), key);
+		}
+		vm_pin_leave(heap, mark);
+		return error;
+	}
+
+	/* Any other name is its atom. */
+	atom = vm_atom_from_units(heap, units, length);
 	if (atom == NULL)
 		return ENOMEM;
 
@@ -933,6 +987,35 @@ object_more_room(
 	return room;
 }
 
+/*
+ * Tells whether an index is kept in an object's elements: it has a place
+ * there, or is a little past those in use.  The room counts no more than
+ * those in use do, for it grows to twice what was needed: with indices that
+ * double, as the bits of an enumeration's flags do, each would be near the
+ * room that the one before it had made.
+ */
+static int
+object_index_is_near(
+	const struct vm_object *object,
+	uint32_t index)
+{
+	uint32_t used;
+
+	/* It has a place. */
+	if (index < object->element_capacity)
+		return 1;
+
+	/* An array's length may be far past its elements. */
+	used = object->length;
+	if (used > object->element_capacity)
+		used = object->element_capacity;
+
+	/* It has none; one is made for it when it is near. */
+	if ((uint64_t)index <= (uint64_t)used + OBJECT_SPARSE_GAP)
+		return 1;
+	return 0;
+}
+
 /* Reports the size of an object's cell. */
 static size_t
 object_bytes(
@@ -977,6 +1060,11 @@ vm_object_replace(
 	uint64_t room;
 	uint32_t slot_base;
 	int young;
+#if VM_HEAP_NEW
+	struct vm_native *native;
+	int owned_native;
+	int error;
+#endif
 
 	/* The places in a cell are 32-bit numbers, and its size is one the machine can say. */
 	old = vm_object_of(*slot);
@@ -989,6 +1077,20 @@ vm_object_replace(
 	if (room > SIZE_MAX / 2U)
 		return ENOMEM;
 
+#if VM_HEAP_NEW
+	/* Reserves a slot in the young owned-body list before allocating when an owned body will be re-tied. */
+	owned_native = 0;
+	if ((old->cell.gc & VM_GC_NATIVE) != 0U) {
+		native = ((struct vm_object_head *)(void *)old)->body.native;
+		if (vm_cell_is_owned(&native->cell)) {
+			error = vm_native_room(heap);
+			if (error != 0)
+				return ENOMEM;
+			owned_native = 1;
+		}
+	}
+#endif
+
 	/* The new cell, zeroed, which is empty for every slot and element; an old object's is old, for C code may keep the object by its address. */
 	young = vm_heap_is_young(heap, old);
 	if (!young)
@@ -996,8 +1098,13 @@ vm_object_replace(
 	made = vm_heap_alloc(heap, type, (size_t)room);
 	if (!young)
 		vm_heap_pretenure_end(heap);
-	if (made == NULL)
+	if (made == NULL) {
+#if VM_HEAP_NEW
+		if (owned_native)
+			vm_native_room_end(heap);
+#endif
 		return ENOMEM;
+	}
 
 	/* The object may have moved, or have been made old, as the cell was made. */
 	old = vm_object_of(*slot);
@@ -1007,6 +1114,14 @@ vm_object_replace(
 	made->elements_at = slot_base + slots * (uint32_t)sizeof(vm_value);
 	made->element_capacity = elements;
 	memcpy(vm_object_elements(made), vm_object_elements(old), (size_t)old->element_capacity * sizeof(vm_value));
+
+#if VM_HEAP_NEW
+	/* Re-ties any native body to the replacement before the old cell becomes stale. */
+	if ((old->cell.gc & VM_GC_NATIVE) != 0U) {
+		native = ((struct vm_object_head *)(void *)old)->body.native;
+		vm_native_tie(heap, native, &made->cell);
+	}
+#endif
 
 	/* The old cell stands for the new one; no shape or element of it is found any more. */
 	object_make_stale(heap, old, made);
@@ -1566,9 +1681,8 @@ vm_property_put_own(
 	dense = 0;
 	if (is_index &&
 	    !named &&
-	    attributes == VM_PROPERTY_DEFAULT &&
-	    (uint64_t)index <= (uint64_t)owner->element_capacity + OBJECT_SPARSE_GAP)
-		dense = 1;
+	    attributes == VM_PROPERTY_DEFAULT)
+		dense = object_index_is_near(owner, index);
 	if (dense) {
 		/* A new property of an object that takes none is refused. */
 		if ((owner->flags & VM_OBJECT_NOT_EXTENSIBLE) != 0U &&
@@ -2091,6 +2205,7 @@ vm_array_move_dense(
 	size_t mark;
 	int has_index;
 	int length_writable;
+	int near;
 	int error;
 
 	/* Nothing to move, or no move to make. */
@@ -2139,9 +2254,10 @@ vm_array_move_dense(
 			return 0;
 
 		/* The first definition must land in dense storage, as the generic move would place it. */
-		if (top - 1U > (uint64_t)array->element_capacity + OBJECT_SPARSE_GAP)
-			return 0;
 		if (top > 0xFFFFFFFEU)
+			return 0;
+		near = object_index_is_near(array, (uint32_t)(top - 1U));
+		if (!near)
 			return 0;
 
 		/* No prototype may supply the new indices, whether by a setter, a read-only value or a trap. */
@@ -2429,9 +2545,66 @@ vm_object_trace(
 	/* The elements. */
 	vm_visit_values(visitor, vm_object_elements(object), object->element_capacity);
 
-	/* The value a wrapper holds. */
+	/* The value a wrapper holds, when the field is not a tied native body pointer. */
+#if VM_HEAP_NEW
+	if ((cell->gc & VM_GC_NATIVE) == 0U)
+		vm_visit_value(visitor, &object->internal);
+#else
 	vm_visit_value(visitor, &object->internal);
+#endif
 }
+
+#if VM_HEAP_NEW
+/* Visits the slots of a large plain object or array whose byte offsets fall in [from, to). */
+static void
+object_visit_range(
+	struct vm_visitor *visitor,
+	struct vm_cell *cell,
+	size_t from,
+	size_t to)
+{
+	struct vm_object *object;
+	size_t slot_base;
+	size_t slots_end;
+	size_t elem_start;
+	size_t elem_end;
+	size_t begin;
+	size_t finish;
+	uint32_t count;
+	uint32_t capacity;
+
+	/* An object without a shape is still being initialized. */
+	object = (struct vm_object *)cell;
+	if (object->shape == NULL)
+		return;
+
+	/* The prototype and non-native internal slots live in the object header. */
+	if (offsetof(struct vm_object, link.prototype) >= from && offsetof(struct vm_object, link.prototype) < to)
+		vm_visit_value(visitor, &object->link.prototype);
+	if (offsetof(struct vm_object, internal) >= from && offsetof(struct vm_object, internal) < to && (cell->gc & VM_GC_NATIVE) == 0U)
+		vm_visit_value(visitor, &object->internal);
+
+	/* Named property slots intersecting [from, to). */
+	slot_base = vm_shape_slot_base(object->shape);
+	count = vm_shape_slot_count(object->shape);
+	capacity = object_slot_capacity(object);
+	if (count > capacity)
+		count = capacity;
+	slots_end = slot_base + (size_t)count * sizeof(vm_value);
+	begin = slot_base > from ? slot_base : from;
+	finish = slots_end < to ? slots_end : to;
+	if (begin < finish)
+		vm_visit_values(visitor, (vm_value *)(void *)((unsigned char *)object + begin), (finish - begin) / sizeof(vm_value));
+
+	/* Indexed element slots intersecting [from, to). */
+	elem_start = object->elements_at;
+	elem_end = elem_start + (size_t)object->element_capacity * sizeof(vm_value);
+	begin = elem_start > from ? elem_start : from;
+	finish = elem_end < to ? elem_end : to;
+	if (begin < finish)
+		vm_visit_values(visitor, (vm_value *)(void *)((unsigned char *)object + begin), (finish - begin) / sizeof(vm_value));
+}
+#endif
 
 /*
  * Reports an object's identity: a number that is not 0 and stays the
@@ -3476,10 +3649,13 @@ object_make_stale(
 		vm_heap_fill_stale(heap, &old->cell, vm_object_slots(old), (size_t)object_slot_capacity(old) + old->element_capacity);
 #endif
 
-	/* The old cell stands for the new one; no shape or element of it is found any more. */
+	/* The old cell stands for the new one; no shape, native body, or element of it is found any more. */
 	old->shape = &vm_shape_stale;
 	old->element_capacity = 0U;
 	old->link.newer = vm_value_cell(newer);
+#if VM_HEAP_NEW
+	old->cell.gc &= ~VM_GC_NATIVE;
+#endif
 	old->cell.gc |= VM_GC_STALE;
 
 #if VM_GC_TEST_STACK

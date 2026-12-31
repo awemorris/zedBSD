@@ -6,9 +6,8 @@
  */
 
 /*
- * Drag and drop with other windows through the compositor (ws035-p084): the
- * compositor's side of ui-drag.c, through libkeiland's window (WS131
- * p020).
+ * Drag and drop with other windows through the compositor: the
+ * compositor's side of ui-drag.c, through libkeiland's window.
  *
  * Items dragged out of the window offer their file names as
  * "text/uri-list" (file:// URIs, one per line) and as text (a path a line)
@@ -49,14 +48,16 @@ static int dnd_write_new(const char *folder, const char *stem, const char *exten
 
 /*
  * Starts a drag and drop of paths from the window, answering the press
- * that started the drag within it.  Returns 0, or an errno value (the
+ * that started the drag within it, with the picture the compositor shows at
+ * the pointer (NULL for its own badge).  Returns 0, or an errno value (the
  * interface then ends its drag).
  */
 int
 fm_dnd_start(
 	struct fm_window *window,
 	char *const *paths,
-	size_t count)
+	size_t count,
+	const struct kl_drag_icon *icon)
 {
 	struct kl_drag_data data[2];
 	char *uris;
@@ -88,13 +89,13 @@ fm_dnd_start(
 	data[1].type = DND_TEXT;
 	data[1].data = text;
 	data[1].length = text_length;
-	error = kl_window_start_drag(window->kui, data, 2U, KL_DND_COPY | KL_DND_MOVE | KL_DND_ASK, window->button_serial);
+	error = kl_window_start_drag_icon(window->kui, data, 2U, KL_DND_COPY | KL_DND_MOVE | KL_DND_ASK, window->button_serial, icon);
 	free(uris);
 	free(text);
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the compositor carries it from the window's surface, with its own badge. */
+	/* Succeeded: the compositor carries it from the window's surface. */
 	window->dragging = 1;
 	said_length = typed_log_bytes(length_room, uris_length);
 	fm_log("DND start items=%lu%s", (unsigned long)count, said_length);
@@ -103,7 +104,7 @@ fm_dnd_start(
 
 /*
  * Answers the compositor for the drag over the window: its file names are taken
- * (with move preferred, or copy) or not.
+ * with the actions accepted (FM_DND_*) and the one preferred, or not (0).
  */
 void
 fm_dnd_answer(
@@ -111,17 +112,17 @@ fm_dnd_answer(
 	int accept,
 	uint32_t preferred)
 {
-	/* Move, copy or ask with the one preferred, or nothing. */
+	/* The actions with the one preferred, or nothing. */
 	if (accept != 0) {
-		kl_window_answer_drop(window->kui, KL_DND_COPY | KL_DND_MOVE | KL_DND_ASK, preferred);
+		kl_window_answer_drop(window->kui, (unsigned)accept, preferred);
 	} else {
 		kl_window_answer_drop(window->kui, 0U, 0U);
 	}
 }
 
 /*
- * Answers the compositor for a picture or text over the desktop
- * (ws189-p003): taken as a copy, or not.
+ * Answers the compositor for a picture or text over the desktop:
+ * taken as a copy, or not.
  */
 void
 fm_dnd_answer_content(
@@ -138,7 +139,7 @@ fm_dnd_answer_content(
 
 /*
  * Reads the picture or the text dropped on the window and writes it into
- * a new file of a folder (ws189-p003): a picture as "Image.png", text as
+ * a new file of a folder: a picture as "Image.png", text as
  * "Text Clipping.txt" (in the user's language), with " 2", " 3" ... when
  * the name is taken.  Returns 0 with the new file's path, or an errno
  * value.

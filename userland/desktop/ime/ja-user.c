@@ -197,8 +197,8 @@ ja_user_find(
  * Learns that a candidate was chosen for a reading: it is put first.  What
  * changed is written to change, when it is given, for ja_user_unlearn.
  *
- * Returns 0, EINVAL for a reading or candidate that cannot be written in
- * the file's form, or ENOMEM.
+ * Returns 0, EINVAL for a reading that cannot be written in the file's form,
+ * or a candidate the entry does not hold yet that cannot, or ENOMEM.
  */
 int
 ja_user_learn(
@@ -230,10 +230,6 @@ ja_user_learn(
 	if (!storable)
 		return EINVAL;
 
-	storable = user_is_storable(candidate, candidate_length, false);
-	if (!storable)
-		return EINVAL;
-
 	/* Notes what the entry held, before it changes. */
 	memset(&before, 0, sizeof(before));
 	entry = user_slot(user, reading, length);
@@ -249,6 +245,13 @@ ja_user_learn(
 				break;
 			}
 		}
+	}
+
+	/* A candidate the entry holds is only moved; a new one must fit the file's lines. */
+	if (!before.known) {
+		storable = user_is_storable(candidate, candidate_length, false);
+		if (!storable)
+			return EINVAL;
 	}
 
 	/* Finds or makes the reading's entry, stamped as the newest. */
@@ -269,6 +272,7 @@ ja_user_learn(
 	if (change != NULL)
 		*change = before;
 
+	/* The caller has what to take back. */
 	return 0;
 }
 
@@ -317,6 +321,7 @@ ja_user_unlearn(
 		if (position > entry->candidate_count)
 			position = entry->candidate_count;
 
+		/* Opens its old place again. */
 		memmove(&entry->candidates[position + 1U], &entry->candidates[position],
 			(entry->candidate_count - position) * sizeof(entry->candidates[0]));
 		entry->candidates[position] = first;

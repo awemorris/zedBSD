@@ -39,6 +39,8 @@
  * without.  Without memory there is no check, which is reported and counted.
  */
 
+#if VM_HEAP_NEW
+
 #include "vm/heap-space.h"
 
 #include <errno.h>
@@ -262,6 +264,7 @@ heap_verify(
 	const char *when,
 	int marked)
 {
+	struct vm_visitor *before;
 	struct verify check;
 	int error;
 
@@ -274,6 +277,10 @@ heap_verify(
 	check.visitor.phase = HEAP_PHASE_CHECK;
 	check.visitor.check = verify_given;
 	check.visitor.context = &check;
+
+	/* A walk that runs has its own again after this one. */
+	before = space->visitor;
+	space->visitor = &check.visitor;
 
 	/* Where the cells may be; what is wrong with the region itself leaves nothing to walk. */
 	error = verify_region(&check);
@@ -300,6 +307,9 @@ heap_verify(
 		verify_weaks(&check);
 		verify_slots(&check);
 	}
+
+	/* The visits of this walk are done. */
+	space->visitor = before;
 
 	/* Nobody is to take a heap that was not looked at for a whole one. */
 	if (error == ENOMEM) {
@@ -1634,12 +1644,13 @@ verify_ephemerons(
 	}
 }
 
-/* Tells whether the ephemerons a table says it has are in its cell, all of them. */
+/* Tells whether the ephemerons a table says it has are in its cell, all of them, or may be elsewhere. */
 static int
 verify_span(
 	const struct vm_cell *cell,
 	const struct vm_weak_span *span)
 {
+	uintptr_t first;
 	size_t bytes;
 	size_t offset;
 	size_t room;
@@ -1648,9 +1659,14 @@ verify_span(
 	if (span->count == 0U)
 		return 1;
 
-	/* The first is past the header; one before the cell has an offset larger than any cell. */
+	/* One that is never moved may have them elsewhere, in memory the heap knows nothing of. */
+	first = (uintptr_t)span->first;
 	bytes = (size_t)cell->size * 8U;
-	offset = (size_t)((uintptr_t)span->first - (uintptr_t)cell);
+	if ((cell->gc & VM_GC_FIXED) != 0U && first - (uintptr_t)cell >= bytes)
+		return first != 0U && first % sizeof(vm_value) == 0U && span->stride >= 2U;
+
+	/* The first is past the header; one before the cell has an offset larger than any cell. */
+	offset = (size_t)(first - (uintptr_t)cell);
 	if (offset < sizeof(*cell) || offset > bytes || span->stride < 2U)
 		return 0;
 
@@ -2073,3 +2089,5 @@ verify_end(
 	free(check->maps[0]);
 	free(check->places);
 }
+
+#endif

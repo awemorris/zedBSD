@@ -6,9 +6,9 @@
  */
 
 /*
- * The Storage page's analysis of a folder's use (storage-scan.c,
- * ws089-p023): how much each folder in it takes, counted by worker
- * threads while the page goes on drawing, and stopped on request.
+ * The Storage page's analysis of a folder's use (storage-scan.c): how much
+ * each folder in it takes, counted by worker threads while the page goes on
+ * drawing, and stopped on request.
  *
  * It knows nothing of the page: it walks the files and keeps totals that
  * the page copies when it draws (se_scan_view).  So the host tests run it

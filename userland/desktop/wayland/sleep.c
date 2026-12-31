@@ -35,7 +35,9 @@
 
 #include "kwl.h"
 #include "compose.h"
+#include "confirm-ask.h"
 #include "key-states.h"
+#include "record.h"
 
 #include <keiland/keiland.h>
 
@@ -289,6 +291,9 @@ kwl_sleep_answer(
 	/* Frames are drawn again: the lock screen (or black) the user wakes to. */
 	server->sleep_hold = 0U;
 	server->dirty = 1;
+
+	/* A recording still being saved gets its time again. */
+	kwl_record_woke(server);
 
 	/* After a sleep the time without input counts from now (not as new input: the rest after a wake stays). */
 	if ((actions & KWL_SLEEP_DO_WOKE) != 0U) {
@@ -566,7 +571,15 @@ sleep_begin(
 	 */
 	kwl_system_keys_cancel(server, "sleep");
 	kwl_key_ask_close(server, KWL_KEY_CLOSE_LOCK, "sleep");
+
+	/* A change of the person's PIN is given up too (confirm-ask.c). */
+	kwl_confirm_ask_close(server, "sleep");
+
+	/* The login or lock screen's attempt and card. */
 	kwl_greeter_sleep(server);
+
+	/* A recording of the screen stops first, so that the sleep is the reason said and not the lock after it; it is not waited for (record.c). */
+	kwl_record_stop(server, KWL_RECORD_SLEEP);
 	kwl_sleep_begin(&server->sleep, via, now_ms);
 	printf("KWL SLEEP begin via=%s\n", kwl_sleep_via_name(via));
 

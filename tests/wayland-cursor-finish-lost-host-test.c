@@ -23,9 +23,51 @@
  *    userland/desktop/wayland/secret-log.c -o <out> -pthread && <out>
  */
 
+#include <pthread.h>
+#include <stdlib.h>
+
+/* Lock and Vulkan call counters for testing cursor_present queue synchronization. */
+static pthread_mutex_t test_queue_lock = PTHREAD_MUTEX_INITIALIZER;
+static unsigned queue_lock_held;
+static unsigned queue_lock_calls;
+static unsigned queue_unlock_calls;
+static unsigned present_calls;
+static unsigned present_saw_lock;
+static unsigned submit_calls;
+static unsigned submit_saw_lock;
+
+/* Tracks locks taken on test_queue_lock while forwarding all mutex locks. */
+static int
+test_mutex_lock(
+	pthread_mutex_t *mutex)
+{
+	if (mutex == &test_queue_lock) {
+		queue_lock_held++;
+		queue_lock_calls++;
+	}
+	return pthread_mutex_lock(mutex);
+}
+
+/* Tracks unlocks on test_queue_lock while forwarding all mutex unlocks. */
+static int
+test_mutex_unlock(
+	pthread_mutex_t *mutex)
+{
+	if (mutex == &test_queue_lock) {
+		if (queue_lock_held > 0U)
+			queue_lock_held--;
+		queue_unlock_calls++;
+	}
+	return pthread_mutex_unlock(mutex);
+}
+
+#define pthread_mutex_lock(mutex)	test_mutex_lock(mutex)
+#define pthread_mutex_unlock(mutex)	test_mutex_unlock(mutex)
+
 #include "userland/desktop/wayland/cursor-thread.c"
 
-#include <stdlib.h>
+#undef pthread_mutex_lock
+#undef pthread_mutex_unlock
 
 /* The results the stubbed wait reports, one for each call, and the calls made. */
 #define TEST_RESULTS	8U
@@ -40,6 +82,7 @@ static void check(int condition, const char *name);
 static void run_case(const char *name, const VkResult *results, unsigned count, unsigned failed, unsigned fence_mask, unsigned expect_failed, unsigned expect_calls);
 static void *thread_end(void *argument);
 static void case_stop(const char *name, unsigned stop_failed, int expect);
+static void case_present_lock(const char *name, unsigned present_locked, unsigned held_valid, unsigned expect_present_lock, unsigned expect_submit_calls, unsigned expect_submit_lock);
 
 /*
  * Reports the next result of the case for a wait on a fence.
@@ -66,6 +109,151 @@ vkWaitForFences(
 		result = stub_results[stub_calls];
 	stub_calls++;
 	return result;
+}
+
+/* Stubs time and Vulkan entry points reached by cursor_present. */
+uint64_t
+kwl_microseconds(
+	void)
+{
+	return 1000U;
+}
+
+uint64_t
+kwl_cycles(
+	void)
+{
+	return 1U;
+}
+
+VkResult
+vkAcquireNextImageKHR(
+	VkDevice device,
+	VkSwapchainKHR swapchain,
+	uint64_t timeout,
+	VkSemaphore semaphore,
+	VkFence fence,
+	uint32_t *index)
+{
+	(void)device;
+	(void)swapchain;
+	(void)timeout;
+	(void)semaphore;
+	(void)fence;
+	*index = 0U;
+	return VK_SUCCESS;
+}
+
+VkResult
+vkResetFences(
+	VkDevice device,
+	uint32_t count,
+	const VkFence *fences)
+{
+	(void)device;
+	(void)count;
+	(void)fences;
+	return VK_SUCCESS;
+}
+
+VkResult
+vkResetCommandBuffer(
+	VkCommandBuffer command,
+	VkCommandBufferResetFlags flags)
+{
+	(void)command;
+	(void)flags;
+	return VK_SUCCESS;
+}
+
+VkResult
+vkBeginCommandBuffer(
+	VkCommandBuffer command,
+	const VkCommandBufferBeginInfo *begin)
+{
+	(void)command;
+	(void)begin;
+	return VK_SUCCESS;
+}
+
+void
+vkCmdPipelineBarrier(
+	VkCommandBuffer command,
+	VkPipelineStageFlags src_stage,
+	VkPipelineStageFlags dst_stage,
+	VkDependencyFlags flags,
+	uint32_t memory_count,
+	const VkMemoryBarrier *memories,
+	uint32_t buffer_count,
+	const VkBufferMemoryBarrier *buffers,
+	uint32_t image_count,
+	const VkImageMemoryBarrier *images)
+{
+	(void)command;
+	(void)src_stage;
+	(void)dst_stage;
+	(void)flags;
+	(void)memory_count;
+	(void)memories;
+	(void)buffer_count;
+	(void)buffers;
+	(void)image_count;
+	(void)images;
+}
+
+void
+vkCmdClearColorImage(
+	VkCommandBuffer command,
+	VkImage image,
+	VkImageLayout layout,
+	const VkClearColorValue *color,
+	uint32_t range_count,
+	const VkImageSubresourceRange *ranges)
+{
+	(void)command;
+	(void)image;
+	(void)layout;
+	(void)color;
+	(void)range_count;
+	(void)ranges;
+}
+
+VkResult
+vkEndCommandBuffer(
+	VkCommandBuffer command)
+{
+	(void)command;
+	return VK_SUCCESS;
+}
+
+VkResult
+vkQueueSubmit(
+	VkQueue queue,
+	uint32_t count,
+	const VkSubmitInfo *submits,
+	VkFence fence)
+{
+	(void)queue;
+	(void)count;
+	(void)submits;
+	(void)fence;
+	submit_calls++;
+	if (queue_lock_held != 0U)
+		submit_saw_lock++;
+	return VK_SUCCESS;
+}
+
+VkResult
+vkQueuePresentKHR(
+	VkQueue queue,
+	const VkPresentInfoKHR *info)
+{
+	(void)queue;
+	(void)info;
+	present_calls++;
+	if (queue_lock_held != 0U)
+		present_saw_lock++;
+	return VK_SUCCESS;
 }
 
 /*
@@ -168,6 +356,67 @@ case_stop(
 	check(box.stop == 1U, "stop: the stop was requested");
 }
 
+/*
+ * Presents one frame with present_locked set to 0 or 1 and checks whether
+ * queue_lock is held during vkQueuePresentKHR and vkQueueSubmit.
+ */
+static void
+case_present_lock(
+	const char *name,
+	unsigned present_locked,
+	unsigned held_valid,
+	unsigned expect_present_lock,
+	unsigned expect_submit_calls,
+	unsigned expect_submit_lock)
+{
+	static struct kwl_cursor_box box;
+	static struct kwl_cursor_thread cursor;
+	static VkImage images[1];
+	struct cursor_snapshot snapshot;
+	enum cursor_present_result result;
+	char label[96];
+
+	/* Reset lock counters and wait results. */
+	queue_lock_held = 0U;
+	queue_lock_calls = 0U;
+	queue_unlock_calls = 0U;
+	present_calls = 0U;
+	present_saw_lock = 0U;
+	submit_calls = 0U;
+	submit_saw_lock = 0U;
+	memset(stub_results, 0, sizeof(stub_results));
+	stub_calls = 0U;
+
+	/* Prepare a cursor thread pointing at test_queue_lock. */
+	memset(&box, 0, sizeof(box));
+	memset(&cursor, 0, sizeof(cursor));
+	memset(&snapshot, 0, sizeof(snapshot));
+	pthread_mutex_init(&box.lock, NULL);
+	cursor.box = &box;
+	cursor.queue_lock = &test_queue_lock;
+	cursor.present_locked = present_locked;
+	cursor.output.image_count = 1U;
+	cursor.output.images = images;
+	cursor.held_valid[0] = held_valid;
+	snapshot.pin = -1;
+	snapshot.log_quiet = 1U;
+
+	result = cursor_present(&cursor, &snapshot, NULL, 100, 100);
+
+	(void)snprintf(label, sizeof(label), "%s: present succeeded", name);
+	check(result == CURSOR_PRESENTED, label);
+	(void)snprintf(label, sizeof(label), "%s: present count is 1", name);
+	check(present_calls == 1U, label);
+	(void)snprintf(label, sizeof(label), "%s: present lock state is %u", name, expect_present_lock);
+	check(present_saw_lock == expect_present_lock, label);
+	(void)snprintf(label, sizeof(label), "%s: submit count is %u", name, expect_submit_calls);
+	check(submit_calls == expect_submit_calls, label);
+	(void)snprintf(label, sizeof(label), "%s: submit lock state is %u", name, expect_submit_lock);
+	check(submit_saw_lock == expect_submit_lock, label);
+	(void)snprintf(label, sizeof(label), "%s: lock balanced", name);
+	check(queue_lock_held == 0U && queue_lock_calls == queue_unlock_calls, label);
+}
+
 int
 main(
 	void)
@@ -210,6 +459,11 @@ main(
 	/* The stop returns what finish decided. */
 	case_stop("failed stop", 1U, ETIMEDOUT);
 	case_stop("clean stop", 0U, 0);
+
+	/* Present locking follows present_locked while submit always holds the queue lock. */
+	case_present_lock("unlocked present", 0U, 1U, 0U, 0U, 0U);
+	case_present_lock("locked present", 1U, 1U, 1U, 0U, 0U);
+	case_present_lock("unlocked present with copy submit", 0U, 0U, 0U, 1U, 1U);
 
 	/* The result. */
 	printf("wayland-cursor-finish-lost-host-test: %u checks, %u failures\n", checks, failures);

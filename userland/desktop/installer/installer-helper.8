@@ -8,7 +8,7 @@ installer-helper \- disk and download helper of the installer
 .SH OPERANDS
 .TP
 \fBprobe\fR
-Read the disks of this computer and write what they hold.
+Read the disks of this computer and write what they hold. A disk's partition table is \fBgpt\fR, \fBmbr\fR, \fBnone\fR or \fBdamaged\fR; a damaged one has the marks of a table but cannot be read.
 .TP
 \fBreleases\fR
 Write the published releases of the system that are offered.
@@ -17,7 +17,7 @@ Write the published releases of the system that are offered.
 Download the system of the release \fItag\fR and check it.
 .TP
 \fBsession\fR
-Read requests from standard input and carry them out, one at a time, as the installer asks (the plan of the disk, the writing of the system). Each request ends with a line \fBDONE\fR or \fBFAIL\fR. The installation is eleven steps (\fBcheck\fR, \fBclaim\fR, \fBtable\fR, \fBformat\fR, \fBmount\fR, \fBunpack\fR, \fBpackages\fR, \fBsettings\fR, \fBsync\fR, \fBesp\fR, \fBfinish\fR); if \fBsysinst\fR fails in \fBpackages\fR, the installation stops there with \fBFAIL packages\fR.
+Read requests from standard input and carry them out, one at a time, as the installer asks (the plan of the disk, the writing of the system). Each request ends with a line \fBDONE\fR or \fBFAIL\fR. The requests are \fBprobe\fR, \fBcancel\fR and \fBinstall\fR \fIdisk\fR \fIlayout\fR \fBunits\fR ... followed by the person's settings. The \fIlayout\fR is \fBwhole\fR \fIesp\-bytes\fR \fIswap\-bytes\fR, which erases the disk, or \fBfree\fR \fIstart\fR \fIcount\fR \fIesp\-bytes\fR \fIswap\-bytes\fR \fBdelete\fR \fIn\fR \fIpartition\fR..., which makes the ESP, the swap partition and the system's partition in the sectors from \fIstart\fR and deletes the \fIn\fR partitions named (at most 16), each as \fIregistration\fR:\fIstart\fR:\fIsectors\fR:\fIpartuuid\fR; every other partition stays. The swap size is never 0. A damaged table is refused for \fBfree\fR, and a table that \fBdiskpart\fR left partly written is reported as such, and so is a disk that another program has open (EBUSY). The installation is eleven steps (\fBcheck\fR, \fBclaim\fR, \fBtable\fR, \fBformat\fR, \fBmount\fR, \fBunpack\fR, \fBpackages\fR, \fBsettings\fR, \fBsync\fR, \fBesp\fR, \fBfinish\fR); if \fBsysinst\fR fails in \fBpackages\fR, the installation stops there with \fBFAIL packages\fR.
 .SH FILES
 .TP
 /etc/installer\-helper.conf

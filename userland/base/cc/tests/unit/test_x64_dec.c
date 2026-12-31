@@ -213,6 +213,11 @@ static const struct dec_vector known_vectors[] = {
 	{ "49 8B 04 25 78 56 34 12", "movq 305419896, %rax", "SIB 25: base 101 with mod 00 is no base whatever REX.B says (REX.B would make it r13), so absolute" },
 	{ "49 8B 05 08 00 00 00", "movq 8(%rip), %rax", "ModRM 05: mod 00 rm 101 is RIP whatever REX.B says" },
 	{ "4A 8B 44 44 FF", "movq -1(%rsp,%r8,2), %rax", "SIB 01 000 100: index r8 (X, 000), base rsp; disp8 FF" },
+	{ "4A 8B 44 25 00", "movq 0(%rbp,%r12,1), %rax", "REX.W+X; base rbp mod 01 disp8 0; SIB 00 100 101" },
+	{ "4A 8B 44 65 08", "movq 8(%rbp,%r12,2), %rax", "REX.W+X; scale 2; SIB 01 100 101; disp8 08" },
+	{ "4B 8B 84 A5 00 01 00 00", "movq 256(%r13,%r12,4), %rax", "REX.W+X+B; mod 10; SIB 10 100 101; disp32 256" },
+	{ "4B 8B 44 E5 F8", "movq -8(%r13,%r12,8), %rax", "REX.W+X+B; mod 01; SIB 11 100 101; disp8 -8" },
+	{ "42 8B 84 A5 00 01 00 00", "movl 256(%rbp,%r12,4), %eax", "REX.X; 32-bit; mod 10; SIB 10 100 101; disp32 256" },
 	{ "48 01 D8", "addq %rbx, %rax", "ADD r/m64,r64 = REX.W 01 /r; reg rbx, rm rax" },
 	{ "F6 C1 01", "testb $1, %cl", "F6 /0 ib: ModRM 11 000 001" },
 	{ "A9 00 01 00 00", "testl $256, %eax", "A9 id" },
@@ -286,6 +291,15 @@ static const struct dec_vector known_vectors[] = {
 	{ "DF 3C 24", "fistpq 0(%rsp)", "FISTP m64int = DF /7" },
 	{ "D9 3C 24", "fnstcw 0(%rsp)", "FNSTCW m2byte = D9 /7" },
 	{ "D9 2C 24", "fldcw 0(%rsp)", "FLDCW m2byte = D9 /5" },
+	{ "D9 30", "fnstenv 0(%rax)", "FNSTENV m28byte = D9 /6" },
+	{ "D9 75 E4", "fnstenv -28(%rbp)", "FNSTENV m28byte = D9 /6 with disp8" },
+	{ "41 D9 30", "fnstenv 0(%r8)", "REX.B; FNSTENV m28byte = D9 /6" },
+	{ "D9 34 24", "fnstenv 0(%rsp)", "FNSTENV m28byte = D9 /6 with SIB" },
+	{ "D9 20", "fldenv 0(%rax)", "FLDENV m28byte = D9 /4" },
+	{ "D9 65 E4", "fldenv -28(%rbp)", "FLDENV m28byte = D9 /4 with disp8" },
+	{ "41 D9 20", "fldenv 0(%r8)", "REX.B; FLDENV m28byte = D9 /4" },
+	{ "D9 24 24", "fldenv 0(%rsp)", "FLDENV m28byte = D9 /4 with SIB" },
+	{ "DB E2", "fnclex", "FNCLEX = DB E2" },
 
 	/* Atomics and the thread pointer. */
 	{ "F0 48 0F B1 0B", "lock cmpxchgq %rcx, 0(%rbx)", "LOCK CMPXCHG r/m64,r64 = F0 REX.W 0F B1 /r" },
@@ -911,7 +925,7 @@ test_dec_errors(void)
 		"0F 6F C1", "66 0F 6F C1", "F3 0F 6F C1", "0F 7E C1", "66 0F 7E C1",
 		"F3 0F 2D C0", "F2 0F 2D C0", "0F 2A C0", "66 0F 2A C0", "F3 0F 51 C1", "F2 0F 51 C1",
 		/* The x87 forms the subset leaves out, and the escapes the encoder never reads. */
-		"D8 00", "D8 D1", "D8 E9", "D8 F9", "D9 C9", "D9 D0", "D9 E1", "D9 E8", "D9 F8", "D9 20", "D9 30", "D9 10",
+		"D8 00", "D8 D1", "D8 E9", "D8 F9", "D9 C9", "D9 D0", "D9 E1", "D9 E8", "D9 F8", "D9 10",
 		"DA 00", "DA C1", "DB 08", "DB C1", "DB E9", "DB F1", "DC 00", "DC C1", "DD 08", "DD C0", "DD E1", "DE C1", "DE 00", "DF 00", "DF E0",
 		"DB E1", "DF 20", "DF 30", "DD 20", "DD 30"
 	};
@@ -1792,7 +1806,7 @@ build_forms(void)
 		"ucomiss", "ucomisd", "xorps", "cvtss2sd", "cvtsd2ss"
 	};
 	static const char *const memory_x87[] = {
-		"flds", "fldl", "fldt", "fstps", "fstpl", "fstpt", "fildl", "fildq", "fistpl", "fistpq", "fnstcw", "fldcw"
+		"flds", "fldl", "fldt", "fstps", "fstpl", "fstpt", "fildl", "fildq", "fistpl", "fistpq", "fnstcw", "fldcw", "fnstenv", "fldenv"
 	};
 	static const char *const extend_names[] = {
 		"movsbw", "movsbl", "movsbq", "movswl", "movswq", "movzbw", "movzbl", "movzbq", "movzwl", "movzwq"
@@ -2017,6 +2031,7 @@ build_forms(void)
 	add_form("fstp", 0, RK_STI, RK_NONE, RK_NONE);
 	add_form("fld", 0, RK_STI, RK_NONE, RK_NONE);
 	add_form("fchs", 0, RK_NONE, RK_NONE, RK_NONE);
+	add_form("fnclex", 0, RK_NONE, RK_NONE, RK_NONE);
 }
 
 /*

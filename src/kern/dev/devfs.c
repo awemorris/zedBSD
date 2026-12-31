@@ -23,6 +23,7 @@
 #include "kern/devfs-attr.h"
 #include "kern/backing-claim.h"
 #include "kern/block-identity.h"
+#include "kern/boot.h"
 #include "kern/buf.h"
 #include "kern/buf-direct.h"
 #include "kern/cdev.h"
@@ -119,9 +120,11 @@ static DEVFS_HIGH int smartcard_name(const char *name);
 static DEVFS_HIGH int bluetooth_name(const char *name);
 static DEVFS_HIGH int serial_port_name(const char *name);
 static DEVFS_HIGH int camera_name(const char *name);
+static DEVFS_HIGH int security_name(const char *name);
 static DEVFS_HIGH int gpu_name(const char *name);
 static DEVFS_HIGH int backlight_name(const char *name);
 static DEVFS_HIGH ino_t cdev_directory(const char *name);
+static DEVFS_HIGH mode_t event_mode(void);
 static DEVFS_HIGH int devfs_cdev_inode(struct inode *directory, struct cdev *device, struct inode **result);
 static DEVFS_HIGH void devfs_cdev_attributes_apply(struct inode *inode);
 static DEVFS_HIGH int devfs_cdev_setattr(struct inode *inode, const struct stat *attributes, unsigned mask);
@@ -524,6 +527,26 @@ camera_name(
 	return 1;
 }
 
+/* Identifies the security chips' nodes, /dev/security<n>. */
+static DEVFS_HIGH int
+security_name(
+	const char *name)
+{
+	int comparison;
+
+	/* Security chip nodes are named security<n>. */
+	comparison = kern_strncmp(name, "security", 8);
+	if (comparison != 0)
+		return 0;
+
+	/* The number follows at once. */
+	if (name[8] < '0' || name[8] > '9')
+		return 0;
+
+	/* Succeeded: the name is a security chip's. */
+	return 1;
+}
+
 /* Identifies the GPU framework's nodes, /dev/gpu<n>. */
 static DEVFS_HIGH int
 gpu_name(
@@ -590,6 +613,35 @@ cdev_directory(
 	return 1;
 }
 
+/*
+ * Chooses the mode of an input event node from the login= boot parameter,
+ * the same word sessiond decides the graphical login by: login=graphical
+ * makes the node root's alone from the start, before any program runs, and
+ * login=console and no parameter leave it readable by wheel.
+ */
+static DEVFS_HIGH mode_t
+event_mode(
+	void)
+{
+	const struct kern_boot_parameters *parameters;
+	const char *login;
+	int comparison;
+
+	/* The boot's login= word, none when the boot gave none. */
+	parameters = kern_boot_parameters_current();
+	login = kern_boot_parameters_value(parameters, KERN_BOOT_PARAMETER_LOGIN);
+	if (login == NULL)
+		return 0640U;
+
+	/* Only the graphical login closes the nodes to wheel. */
+	comparison = kern_strcmp(login, "graphical");
+	if (comparison != 0)
+		return 0640U;
+
+	/* Succeeded: the nodes are root's alone. */
+	return 0600U;
+}
+
 /* Creates one ephemeral inode which owns a cdev-generation reference. */
 static DEVFS_HIGH int
 devfs_cdev_inode(
@@ -608,6 +660,7 @@ devfs_cdev_inode(
 	int bluetooth;
 	int bridge;
 	int camera;
+	int security;
 	int serial;
 	int gpu;
 	int thermal;
@@ -623,8 +676,11 @@ devfs_cdev_inode(
 		return error;
 
 	/*
-	 * Input event nodes are group-readable only; a backlight is read by
-	 * anyone and changed by its owner (the seat's user, given by sessiond).
+	 * Input event nodes are root's alone on a machine that boots into the
+	 * graphical login, where sessiond opens them for the compositor that
+	 * holds the seat, and wheel may read them otherwise (event_mode); a
+	 * backlight is read by anyone and changed by its owner (the seat's
+	 * user, given by sessiond).
 	 * A security key's raw HID node and a smart card slot are root's alone
 	 * until sessiond gives them to the seat's user (whoever opens them
 	 * can ask the key to sign).  A Bluetooth controller is root's
@@ -632,7 +688,8 @@ devfs_cdev_inode(
 	 * makes its HID devices on (the input bridge).
 	 * The Zynq's programmable logic is root's: whoever opens it rewrites
 	 * the hardware.  A camera is root's until sessiond gives it
-	 * to the seat's user: whoever opens it sees the room.  The ACPI
+	 * to the seat's user: whoever opens it sees the room.  A security
+	 * chip's node is root's: whoever holds it speaks to the chip.  The ACPI
 	 * namespace node is root's: a write evaluates any AML method, and
 	 * methods write the embedded controller and raise SMIs.  A test
 	 * kernel's thermal injection node is root's: a made-up sensor can
@@ -650,6 +707,7 @@ devfs_cdev_inode(
 	bluetooth = bluetooth_name(device->name);
 	bridge = bridge_name(device->name);
 	camera = camera_name(device->name);
+	security = security_name(device->name);
 	serial = serial_port_name(device->name);
 	gpu = gpu_name(device->name);
 
@@ -662,10 +720,10 @@ devfs_cdev_inode(
 
 	/* Chooses the mode of the node. */
 	if (event_name(device->name))
-		mode = 0640U;
+		mode = event_mode();
 	else if (backlight)
 		mode = 0644U;
-	else if (raw || smartcard || bluetooth || bridge || camera)
+	else if (raw || smartcard || bluetooth || bridge || camera || security)
 		mode = 0600U;
 	else if (kern_strcmp(device->name, "input-inject") == 0)
 		mode = 0600U;
@@ -1235,6 +1293,8 @@ devfs_getattr(
 	struct inode *inode,
 	struct stat *status)
 {
+	const struct inode *dated;
+
 	/* A character device node shows a change made through another node. */
 	if (inode->i_fop == &cdev_file_ops)
 		devfs_cdev_attributes_apply(inode);
@@ -1248,6 +1308,17 @@ devfs_getattr(
 	status->st_uid = inode->i_uid;
 	status->st_gid = inode->i_gid;
 	status->st_blksize = 512;
+
+	/* The nodes are made up as they are looked up, so they all carry the time of the mount, which its root keeps. */
+	dated = inode;
+	if (inode->i_mount != NULL && inode->i_mount->m_root != NULL)
+		dated = inode->i_mount->m_root;
+	status->st_atim.tv_sec = dated->i_atime.tv_sec;
+	status->st_atim.tv_nsec = dated->i_atime.tv_nsec;
+	status->st_mtim.tv_sec = dated->i_mtime.tv_sec;
+	status->st_mtim.tv_nsec = dated->i_mtime.tv_nsec;
+	status->st_ctim.tv_sec = dated->i_ctime.tv_sec;
+	status->st_ctim.tv_nsec = dated->i_ctime.tv_nsec;
 
 	/* Reports the described inode. */
 	return 0;
@@ -2504,6 +2575,7 @@ devfs_mount_impl(
 	root->i_linkcount = 1;
 	root->i_mode = S_IFDIR | 0555U;
 	root->i_flags = INODE_NOCACHE_CHILDREN;
+	inode_touch(root, INODE_ATTR_ATIME | INODE_ATTR_MTIME | INODE_ATTR_CTIME);
 
 	error = devfs_fixed_inode(root, DEVFS_SHM_INO, &shm);
 	if (error != 0)

@@ -168,7 +168,8 @@ static int object_reference_locked(struct vm_object *object, struct file *file, 
 static int vm_object_put_release_early_locked(struct vm_object *object);
 static int vm_object_put_release_anonymous_locked(struct vm_object *object);
 static unsigned object_release_idle_locked(struct vm_object *object);
-static int object_sync_settle_locked(struct vm_object *object, int error, struct file **writer);
+static int object_sync_settle_locked(struct vm_object *object, int error, int record, struct file **writer);
+static void object_sync_inode_end(struct vm_object *object, int error, int record);
 static void object_destroy_now(struct vm_object *object);
 static void object_retire_wake(void);
 static void object_check_idle_locked(const struct vm_object *object);
@@ -1532,7 +1533,7 @@ vm_object_retire_pending(void)
 		inode_ref(inode);
 
 		/* Writes the object back; a failure is recorded by the sync itself. */
-		error = vm_object_sync_inode(inode);
+		error = vm_object_sync_inode_background(inode);
 
 		/* Leaves the queue, and decides again if the object fell idle meanwhile. */
 		ended = 0;
@@ -1656,6 +1657,10 @@ object_destroy_now(
 {
 	struct vm_object_page *page;
 
+	/* A locked range holds its object through its region, so none is left here. */
+	if (object->lock_tree != NULL)
+		HAL_FATAL("VM object freed with a locked range");
+
 	/*
 	 * Frees the live pages, taking each out of the page index (and so off
 	 * the clock) and out of the dirty index first.
@@ -1766,7 +1771,8 @@ vm_object_cache_retainable(
  * the end of this sync's operation queues it for the reaper, and the retained
  * flag would hide it from that queue.  A busy object, and one without the
  * mark, is retained, because only the background passes look at them again.
- * No failure is recorded for one whose write-back succeeded.  A writer handle
+ * No failure is recorded for one whose write-back succeeded, nor for one
+ * that record is zero for: it is kept as a failed one is.  A writer handle
  * that the cache takes over is stored in *writer, which the caller closes.
  * Returns 1 when the object left the registry, and the caller then drops the
  * registry's reference.
@@ -1775,9 +1781,11 @@ static int
 object_sync_settle_locked(
 	struct vm_object *object,
 	int error,
+	int record,
 	struct file **writer)
 {
 	unsigned long irq;
+	int recorded_error;
 	int removed;
 
 	removed = 0;
@@ -1808,20 +1816,22 @@ object_sync_settle_locked(
 	    !vm_object_has_busy_pages(object)) {
 		/* The end of this operation queues the marked object. */
 	} else {
-		vm_object_retain(object, error);
+		/* Keeps the object for another pass, with the failure if it is recorded. */
+		recorded_error = 0;
+		if (record)
+			recorded_error = error;
+		vm_object_retain(object, recorded_error);
 	}
 
 	return removed;
 }
 
-/*
- * Ends a whole-object sync: settles the object, then releases the
- * operation and the reference the sync took.
- */
-void
-vm_object_sync_inode_end(
+/* Settles the object a whole-object sync ran over, and lets go of what the sync took. */
+static void
+object_sync_inode_end(
 	struct vm_object *object,
-	int error)
+	int error,
+	int record)
 {
 	struct file *write_file;
 	bool enabled;
@@ -1831,7 +1841,7 @@ vm_object_sync_inode_end(
 
 	/* Decides the object's fate under the registry lock. */
 	enabled = vm_object_registry_lock();
-	removed = object_sync_settle_locked(object, error, &write_file);
+	removed = object_sync_settle_locked(object, error, record, &write_file);
 	vm_object_registry_unlock(enabled);
 
 	/* Ends the operation and drops the reference this sync took. */
@@ -1844,6 +1854,32 @@ vm_object_sync_inode_end(
 	/* Releases the recovered writer without delaying the caller's last close. */
 	if (write_file != NULL)
 		(void)file_close(write_file);
+}
+
+/*
+ * Ends a whole-object sync: settles the object, then releases the
+ * operation and the reference the sync took.
+ */
+void
+vm_object_sync_inode_end(
+	struct vm_object *object,
+	int error)
+{
+	/* Settles the object and records the failure, if there was one. */
+	object_sync_inode_end(object, error, 1);
+}
+
+/*
+ * Ends a sync as vm_object_sync_inode_end() does for a failure that nobody is
+ * told of: the object is kept for another pass, and nothing is recorded.
+ */
+void
+vm_object_sync_inode_end_unrecorded(
+	struct vm_object *object,
+	int error)
+{
+	/* Settles the object without a record of the failure. */
+	object_sync_inode_end(object, error, 0);
 }
 
 /*

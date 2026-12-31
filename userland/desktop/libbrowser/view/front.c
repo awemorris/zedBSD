@@ -32,6 +32,7 @@
 #include "view/clipboard.h"
 #include "view/front.h"
 #include "view/frames.h"
+#include "view/opener.h"
 #include "view/presenter.h"
 #include "view/remote.h"
 #include "view/stats.h"
@@ -43,6 +44,7 @@
 #include "base/thread.h"
 #include "net/net.h"
 #include "page/page.h"
+#include "storage/instance.h"
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
@@ -75,6 +77,14 @@
  * page's animation frames then stop.
  */
 #define FRONT_TICKS_MAX		60U
+
+/*
+ * How long the page's tasks have the script thread to themselves in a round, before the frame that is owed or due: half
+ * as long as the last round took without them (which laid the page out and drew it), within these bounds, in
+ * microseconds.
+ */
+#define FRONT_TURN_MIN_US	4000
+#define FRONT_TURN_MAX_US	25000
 
 /* How far away the next timer must be for a collection that is due soon to run while the script thread waits, in milliseconds. */
 #define FRONT_IDLE_COLLECT_MS	30
@@ -116,7 +126,18 @@ enum front_kind {
 	FRONT_OPEN,
 	FRONT_FULLSCREEN,
 	FRONT_CLIPBOARD,
-	FRONT_VISIBLE
+	FRONT_VISIBLE,
+	FRONT_DRAG_OFFER,
+	FRONT_DRAG_OVER,
+	FRONT_DRAG_LEAVE,
+	FRONT_DRAG_DROP,
+	FRONT_DRAG_END,
+	FRONT_FILES,
+	FRONT_RESUBMIT,
+	FRONT_FIND,
+	FRONT_FIND_END,
+	FRONT_FIND_NEXT,
+	FRONT_FIND_SELECT
 };
 
 /* What a notification tells the program. */
@@ -132,7 +153,18 @@ enum front_note_kind {
 	FRONT_NOTE_AUTHENTICATE,
 	FRONT_NOTE_OPEN,
 	FRONT_NOTE_FULLSCREEN,
-	FRONT_NOTE_CLIPBOARD
+	FRONT_NOTE_CLIPBOARD,
+	FRONT_NOTE_FOCUS_LEFT,
+	FRONT_NOTE_DRAG_TEXT,
+	FRONT_NOTE_DRAG_ANSWER,
+	FRONT_NOTE_FILES,
+	FRONT_NOTE_CONTEXT_MENU,
+	FRONT_NOTE_DRAG_START,
+	FRONT_NOTE_RESUBMIT,
+	FRONT_NOTE_ZOOM,
+	FRONT_NOTE_LIBRARY_ASK,
+	FRONT_NOTE_FIND,
+	FRONT_NOTE_FIND_ASK
 };
 
 /*
@@ -189,8 +221,13 @@ struct front_item {
 	char *typed;
 	struct front_call *call;
 	struct browser_authenticator_result *answer;
+	/* The paths of an answer about files, in one block, and how many. */
+	const char **paths;
+	size_t path_count;
 	struct bind_clipboard_data *clipboard;
 	struct browser_open_request *open;
+	/* A drag from outside, copied with its lists and bytes in one block. */
+	struct browser_drop *drop;
 	int64_t pushed_us;
 	int64_t stamp_us;
 };
@@ -203,7 +240,8 @@ struct front_item {
  * committed, a load, a title): it waits, with every notification after
  * it, until the next publish, so that the program's getters read that
  * state when its callback runs.  browser_view_process marks a note it put
- * back into the queue FRONT_NOTE_MOVED in its own copy.
+ * back into the queue FRONT_NOTE_MOVED in its own copy.  caret is the
+ * focused field's caret, or for a menu the place of the press (x, y).
  */
 #define FRONT_NOTE_MOVED	2
 
@@ -218,9 +256,14 @@ struct front_note {
 	char *reason;
 	struct browser_image *image;
 	struct browser_authenticator_request *authentication;
+	struct browser_file_request *files;
 	struct browser_clipboard_request *clipboard;
 	struct browser_open_request *open;
 	float caret[4];
+	/* The number of a resubmit question (0: the one asked before no longer holds). */
+	uint64_t id;
+	/* What the search in the page has found. */
+	struct browser_find find;
 };
 
 /*
@@ -327,6 +370,8 @@ struct view_front {
 	double place_last_y;
 	double place_last_held;
 	double scale_queued;
+	/* The last answer about a drag told to the program (~0: none since the drag last left), the script thread's. */
+	unsigned drag_answered;
 	struct view_draw draw;
 	uint64_t taken_serial;
 	uint64_t picture_serial;
@@ -349,6 +394,9 @@ struct view_front {
 	int64_t tick_us;
 	int64_t chance_us;
 	unsigned ticks;
+	/* What the last round took without the turn of the page's tasks, and how long that turn is in this one so far (the script thread's). */
+	int64_t round_us;
+	int64_t turn_us;
 	uint64_t drawn_serial;
 	int64_t drawn_input_us;
 	int64_t drawn_place_us;
@@ -369,8 +417,10 @@ static void front_run(void *argument);
 static void front_enter(void *context);
 static void front_loop(struct view_front *front);
 static int front_idle(struct view_front *front);
+static int front_free_time(struct view_front *front, int timeout);
 static void front_idle_sweep(struct view_front *front, int *timeout);
 static void front_execute(struct view_front *front, struct front_item *item);
+static struct browser_drop *front_drop_copy(const struct browser_drop *drop);
 static void front_show(struct view_front *front, int visible);
 static void front_publish(struct view_front *front);
 static void front_publish_answers(struct view_front *front);
@@ -399,6 +449,7 @@ static int front_string_same(const char *left, const char *right);
 static char *front_copy(const char *text);
 static char *front_copy_bytes(const char *text, size_t length);
 static void front_ring(void *context);
+static void front_opener_ring(void *context);
 static void front_redraw(void *context, struct browser_view *view);
 static void front_title(void *context, struct browser_view *view, const char *title);
 static void front_committed(void *context, struct browser_view *view);
@@ -407,8 +458,20 @@ static enum browser_policy front_link(void *context, struct browser_view *view, 
 static void front_console(void *context, struct browser_view *view, int level, const char *text, size_t length);
 static void front_script_error(void *context, struct browser_view *view, int error);
 static void front_authenticate(void *context, struct browser_view *view, const struct browser_authenticator_request *request);
+static void front_choose_file(void *context, struct browser_view *view, const struct browser_file_request *request);
 static int front_open_window(void *context, struct browser_view *view, const struct browser_open_request *request);
 static int front_fullscreen(void *context, struct browser_view *view, int on);
+static int front_resubmit(void *context, struct browser_view *view, uint64_t id);
+static int front_resubmit_push(struct browser_view *view, uint64_t id, int number);
+static void front_focus_left(void *context, struct browser_view *view, int backward);
+static void front_drag_text(void *context, struct browser_view *view, const struct browser_clipboard_item *items, size_t count);
+static int front_drag_start(void *context, struct browser_view *view, const struct browser_drag *drag);
+static void front_drag_answer(void *context, struct browser_view *view, unsigned action);
+static void front_context_menu(void *context, struct browser_view *view, float x, float y, unsigned edits, const char *link);
+static void front_zoom(void *context, struct browser_view *view, int step);
+static void front_library_ask(void *context, struct browser_view *view, int what);
+static void front_find_told(void *context, struct browser_view *view, const struct browser_find *found);
+static void front_find_ask(void *context, struct browser_view *view, int step);
 static int front_clipboard(void *context, struct browser_view *view, const struct browser_clipboard_request *request);
 static void front_clipboard_tell(struct browser_view *view, const struct front_item *item);
 static void front_clipboard_supersede(struct view_front *front, struct browser_view *view, int scripted, uint64_t waiting);
@@ -445,6 +508,7 @@ view_front_create(
 	wb_vector_init(&front->notes, sizeof(struct front_note));
 	vm_agent_init(&front->agent);
 	front->scale_queued = 1.0;
+	front->drag_answered = ~0U;
 	front->published.range_error = ENOENT;
 	front->published.progress = -1;
 	front->shown.range_error = ENOENT;
@@ -467,6 +531,28 @@ view_front_create(
 		front->inner.fullscreen = front_fullscreen;
 	if (front->program.clipboard != NULL)
 		front->inner.clipboard = front_clipboard;
+	if (front->program.focus_left != NULL)
+		front->inner.focus_left = front_focus_left;
+	if (front->program.drag_text != NULL)
+		front->inner.drag_text = front_drag_text;
+	if (front->program.drag_start != NULL)
+		front->inner.drag_start = front_drag_start;
+	if (front->program.drag_answer != NULL)
+		front->inner.drag_answer = front_drag_answer;
+	if (front->program.choose_file != NULL)
+		front->inner.choose_file = front_choose_file;
+	if (front->program.context_menu != NULL)
+		front->inner.context_menu = front_context_menu;
+	if (front->program.resubmit != NULL)
+		front->inner.resubmit = front_resubmit;
+	if (front->program.zoom != NULL)
+		front->inner.zoom = front_zoom;
+	if (front->program.library_ask != NULL)
+		front->inner.library_ask = front_library_ask;
+	if (front->program.find_told != NULL)
+		front->inner.find_told = front_find_told;
+	if (front->program.find_ask != NULL)
+		front->inner.find_ask = front_find_ask;
 	front->inner.context = front;
 
 	/* Its lock and condition. */
@@ -702,6 +788,7 @@ view_front_go(
 	struct front_item item;
 	int possible;
 	int within;
+	int moves;
 	int error;
 
 	/* A step outside the history the program sees does nothing. */
@@ -716,11 +803,17 @@ view_front_go(
 
 	/*
 	 * A step among the page's own entries leaves the page and what it does;
-	 * one that leaves the document, or a reload, stops its work first.
+	 * one that leaves the document, or a reload, stops its work first.  A
+	 * reload that only asks whether to send a POST again leaves it working.
 	 */
 	shown = view_front_snapshot(view);
-	within = view_reach_within(&shown->reach, steps);
-	if (!within)
+	moves = steps;
+	if (steps == -1)
+		moves = shown->reach.back;
+	else if (steps == 1)
+		moves = shown->reach.forward;
+	within = view_reach_within(&shown->reach, moves);
+	if (!within && (steps != 0 || !shown->resubmits))
 		front_navigation(view_front_of(view));
 	error = front_push(view, &item);
 	if (error != 0)
@@ -794,6 +887,58 @@ view_front_fullscreen(
 	item.kind = FRONT_FULLSCREEN;
 	item.number = state;
 	(void)front_push(view, &item);
+}
+
+/* Queues the answer to a resubmit question, for the script thread. */
+int
+view_front_resubmit_answer(
+	struct browser_view *view,
+	uint64_t id,
+	int again)
+{
+	const struct view_snapshot *shown;
+	int number;
+	int error;
+
+	/* A POST sent again is a navigation, which stops the page's work first as a reload does. */
+	number = 0;
+	shown = view_front_snapshot(view);
+	if (again) {
+		number = 1;
+		if (shown->resubmits)
+			front_navigation(view_front_of(view));
+	}
+
+	/* The entry. */
+	error = front_resubmit_push(view, id, number);
+	if (error != 0)
+		return ENOMEM;
+
+	/* Succeeded: the answer is queued. */
+	return 0;
+}
+
+/* Queues an answer about a resubmit question: 1 to send again, 0 not to, -1 when the program could not ask. */
+static int
+front_resubmit_push(
+	struct browser_view *view,
+	uint64_t id,
+	int number)
+{
+	struct front_item item;
+	int error;
+
+	/* The entry: the question's number and the answer. */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_RESUBMIT;
+	item.sequence = id;
+	item.number = number;
+	error = front_push(view, &item);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the answer is queued. */
+	return 0;
 }
 
 /* Queues a color scheme. */
@@ -1027,6 +1172,123 @@ view_front_cancel_press(
 	return 0;
 }
 
+/* Queues a copy of what a drag from outside brings (browser_view_drag_offer). */
+int
+view_front_drag_offer(
+	struct browser_view *view,
+	const struct browser_drop *drop)
+{
+	struct front_item item;
+	int error;
+
+	/* The entry, with its own copy. */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_DRAG_OFFER;
+	item.drop = front_drop_copy(drop);
+	if (item.drop == NULL)
+		return ENOMEM;
+	error = front_push(view, &item);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the offer is queued. */
+	return 0;
+}
+
+/* Queues a move of the view's own drag (browser_view_drag_over), with its flags. */
+int
+view_front_drag_over(
+	struct browser_view *view,
+	float x,
+	float y,
+	uint32_t modifiers,
+	unsigned flags)
+{
+	struct front_item item;
+	int error;
+
+	/* The entry. */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_DRAG_OVER;
+	item.x = x;
+	item.y = y;
+	item.modifiers = modifiers;
+	item.number = (int)flags;
+	error = front_push(view, &item);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the move is queued. */
+	return 0;
+}
+
+/* Queues the drag's leaving the view. */
+int
+view_front_drag_leave(
+	struct browser_view *view)
+{
+	struct front_item item;
+	int error;
+
+	/* The entry. */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_DRAG_LEAVE;
+	error = front_push(view, &item);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the leave is queued. */
+	return 0;
+}
+
+/* Queues the drag's drop on the view. */
+int
+view_front_drag_drop(
+	struct browser_view *view,
+	float x,
+	float y,
+	uint32_t modifiers,
+	unsigned flags)
+{
+	struct front_item item;
+	int error;
+
+	/* The entry. */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_DRAG_DROP;
+	item.x = x;
+	item.y = y;
+	item.modifiers = modifiers;
+	item.number = (int)flags;
+	error = front_push(view, &item);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the drop is queued. */
+	return 0;
+}
+
+/* Queues the drag's end, with what was done with it. */
+int
+view_front_drag_end(
+	struct browser_view *view,
+	unsigned action)
+{
+	struct front_item item;
+	int error;
+
+	/* The entry. */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_DRAG_END;
+	item.number = (int)action;
+	error = front_push(view, &item);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the end is queued. */
+	return 0;
+}
+
 /* Queues a finger's going down, moving, lifting or being taken away (BROWSER_TOUCH_*, the number of the finger in sequence). */
 int
 view_front_touch(
@@ -1242,6 +1504,90 @@ view_front_focus_field(
 	return 0;
 }
 
+/* Queues the words of a search in the page (browser_view_find); find_told answers. */
+int
+view_front_find(
+	struct browser_view *view,
+	const char *text,
+	unsigned flags)
+{
+	struct front_item item;
+	int error;
+
+	/* The entry, with its own copy of the words. */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_FIND;
+	item.number = (int)flags;
+	item.text = front_copy(text);
+	if (item.text == NULL)
+		return ENOMEM;
+	error = front_push(view, &item);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the search is queued. */
+	return 0;
+}
+
+/* Queues the end of the search in the page. */
+int
+view_front_find_end(
+	struct browser_view *view)
+{
+	struct front_item item;
+	int error;
+
+	/* The entry. */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_FIND_END;
+	error = front_push(view, &item);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the end is queued. */
+	return 0;
+}
+
+/* Queues a move to the next place found, or the one before. */
+int
+view_front_find_next(
+	struct browser_view *view,
+	int backward)
+{
+	struct front_item item;
+	int error;
+
+	/* The entry. */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_FIND_NEXT;
+	item.number = backward;
+	error = front_push(view, &item);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the move is queued. */
+	return 0;
+}
+
+/* Queues the end of the search with the place marked selected. */
+int
+view_front_find_select(
+	struct browser_view *view)
+{
+	struct front_item item;
+	int error;
+
+	/* The entry. */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_FIND_SELECT;
+	error = front_push(view, &item);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the selection is queued. */
+	return 0;
+}
+
 /* Queues the text an input method composes, for the text input's session the program saw. */
 int
 view_front_compose(
@@ -1345,6 +1691,35 @@ view_front_authenticator_answer(
 	item.answer = view_authenticator_result_copy(result);
 	if (item.answer == NULL)
 		return ENOMEM;
+	error = front_push(view, &item);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the answer is queued. */
+	return 0;
+}
+
+/* Queues the program's answer to a request for files, for the script thread, with a copy of its paths. */
+int
+view_front_files_answer(
+	struct browser_view *view,
+	uint64_t id,
+	const char *const *paths,
+	size_t count)
+{
+	struct front_item item;
+	int error;
+
+	/* The entry, with its own copy of the paths (none for a cancel). */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_FILES;
+	item.sequence = id;
+	item.path_count = count;
+	if (count != 0) {
+		item.paths = view_file_paths_copy(paths, count);
+		if (item.paths == NULL)
+			return ENOMEM;
+	}
 	error = front_push(view, &item);
 	if (error != 0)
 		return error;
@@ -2039,6 +2414,47 @@ view_front_yield_wanted(
 }
 
 /*
+ * Tells, on the script thread, whether the page's tasks that are due go on
+ * running in the round (1), elapsed microseconds after their turn began:
+ * without it a page whose frames each take longer than a present's time
+ * would run one task between two of them.  An iframe's thread that is waited
+ * for ends the turn, and so does an entry in the mailbox once the turn had
+ * its least time.
+ */
+int
+view_front_turn_left(
+	const struct browser_view *view,
+	int64_t elapsed)
+{
+	struct view_front *front;
+	int64_t limit;
+	int ending;
+	int asked;
+
+	/* A view of the caller's thread runs a round for each call. */
+	front = view_front_of(view);
+	if (front == NULL)
+		return 0;
+	front->turn_us = elapsed;
+
+	/* What waits for the thread. */
+	wb_mutex_lock(&front->lock);
+	asked = front->items.count != 0;
+	ending = front->ending;
+	wb_mutex_unlock(&front->lock);
+	if (ending || view_frames_top_waiting(front->frames))
+		return 0;
+
+	/* Half as long as the last round's own work, within the bounds; the least when something was asked for. */
+	limit = asked ? 0 : front->round_us / 2;
+	if (limit < FRONT_TURN_MIN_US)
+		limit = FRONT_TURN_MIN_US;
+	if (limit > FRONT_TURN_MAX_US)
+		limit = FRONT_TURN_MAX_US;
+	return elapsed < limit;
+}
+
+/*
  * Reports how many works the view's pages lent to its style thread and how
  * long they waited for them in all, in nanoseconds (0 and 0 for a view of
  * the caller's thread); any thread may ask.
@@ -2203,6 +2619,7 @@ front_run(
 	struct browser_view_options options;
 	struct view_front *front;
 	struct browser_view *view;
+	struct browser_instance *instance;
 	int error;
 
 	/* This thread knows itself as the front's. */
@@ -2240,6 +2657,10 @@ front_run(
 				(void)view_presenter_start(view_video_of(view), &front->presenter);
 			}
 			view_frames_set_view(front->frames, view);
+
+			/* Joins the instance's window registry; failure leaves the view running without a row. */
+			instance = view_instance_of(view);
+			(void)opener_enter(instance->openers, 0U, front_opener_ring, front->frames);
 			front_publish(front);
 		}
 
@@ -2290,6 +2711,10 @@ front_run(
 
 	/* The page hears that the view closes, then the iframes' waits are woken (the program did not stop them). */
 	view_close_page(view);
+
+	/* Leaves the window registry after unload handlers have finished and before frames are destroyed. */
+	instance = view_instance_of(view);
+	opener_leave(instance->openers, front->frames);
 	front_abort_waits(front);
 	browser_view_destroy(view);
 	view_frames_leave(front->frames);
@@ -2335,6 +2760,7 @@ front_loop(
 	int64_t waited;
 	int64_t opportunity_us;
 	int64_t idle_us;
+	int64_t round_started;
 	double chain_base;
 	double chain_held;
 	int opportunity;
@@ -2342,6 +2768,7 @@ front_loop(
 	int changed;
 	int chained;
 	int timeout;
+	int free_time;
 	int ending;
 	int idle;
 	int found;
@@ -2385,6 +2812,10 @@ front_loop(
 		ending = front->ending;
 
 		wb_mutex_unlock(&front->lock);
+
+		/* The round's own work is timed without the turn its tasks have. */
+		round_started = wb_stats_now_us();
+		front->turn_us = 0;
 
 		/* How long the thread had nothing to do. */
 		if (front->watch != NULL)
@@ -2483,6 +2914,9 @@ front_loop(
 		if (answering)
 			front_publish_answers(front);
 
+		/* Reports a published page that disappeared before being shown; no script runs here. */
+		view_opener_settle(front->view);
+
 		/* What the frames of other agents asked of the page's documents, a task. */
 		unit = vm_agent_unit_begin(&front->agent, 0);
 		view_page_time_sync(front->view);
@@ -2524,6 +2958,10 @@ front_loop(
 		changed = view_rendering_checkpoint(front->view);
 		if (changed)
 			front_publish(front);
+		front->round_us = wb_stats_now_us() - round_started - front->turn_us;
+
+		/* Settles any published page lost during this round's processing before the thread may sleep. */
+		view_opener_settle(front->view);
 		for (index = 0; index < taken.count; index++) {
 			item = wb_vector_at(&taken, index);
 			if (item->call != NULL && item->call != front->settling)
@@ -2552,11 +2990,14 @@ front_loop(
 		/*
 		 * Nothing queued and no timer soon: a collection the page's
 		 * allocations will soon start runs now, not at the next input
-		 * (the time it took is then taken off the wait).
+		 * (the time it took is then taken off the wait).  It is told
+		 * how long nothing is held up by it: the next frame, or an
+		 * iframe's thread, may come before the wait ends.
 		 */
 		if (timeout < 0 || timeout >= FRONT_IDLE_COLLECT_MS) {
 			idle = front_idle(front);
-			if (idle && view_idle_collect(front->view, timeout)) {
+			free_time = front_free_time(front, timeout);
+			if (idle && view_idle_collect(front->view, free_time)) {
 				timeout = browser_view_timeout(front->view);
 				if (front->settling != NULL)
 					front_settled(front, &timeout);
@@ -2585,6 +3026,61 @@ front_idle(
 	idle = front->items.count == 0 && !front->rung && !front->ending && !front->opportunity;
 	wb_mutex_unlock(&front->lock);
 	return idle;
+}
+
+/*
+ * Reports how long the script thread has before something is held up by it, in
+ * milliseconds and at least 1: the time it would wait (timeout; negative: no
+ * bound), the time until an iframe's thread needs the agent, or the time until
+ * the page's next frame, whichever is the least.  The wait says nothing of the
+ * iframes' threads, which keep their own timers, nor of a present, which comes
+ * about a frame's time after the last one.
+ */
+static int
+front_free_time(
+	struct view_front *front,
+	int timeout)
+{
+	int64_t last;
+	int64_t left;
+	int waiting;
+	int hidden;
+	int frames;
+	int wait;
+
+	/* The wait itself, and what the iframes' threads have to do sooner. */
+	wait = timeout;
+	frames = view_frames_wait(front->frames);
+	if (frames >= 0 && (wait < 0 || frames < wait))
+		wait = frames;
+
+	/* The last present for the page's animation frames, or the last commit for a frame that is owed; a view that is not seen has no frames. */
+	last = 0;
+	hidden = view_hidden(front->view);
+	if (!hidden) {
+		waiting = view_animation_waiting(front->view);
+		if (waiting)
+			last = front->chance_us;
+		else if (front->dirty && front->latest != NULL)
+			last = front->commit_us;
+	}
+
+	/* The frame after it, unless no present came for so long that none is counted on. */
+	if (last != 0) {
+		left = last + FRONT_FRAME_US - wb_stats_now_us();
+		if (left >= -(int64_t)FRONT_COMMIT_WAIT_US) {
+			left /= 1000;
+			if (left < 0)
+				left = 0;
+			if (wait < 0 || left < wait)
+				wait = (int)left;
+		}
+	}
+
+	/* What is due already comes at any moment, which is no end of a round. */
+	if (wait == 0)
+		wait = 1;
+	return wait;
 }
 
 /*
@@ -2745,6 +3241,28 @@ front_execute(
 	case FRONT_CANCEL_PRESS:
 		error = browser_view_cancel_press(view);
 		break;
+	case FRONT_DRAG_OFFER:
+		/* A new drag's first answer is told. */
+		if (item->drop->type_count != 0U)
+			front->drag_answered = ~0U;
+		error = browser_view_drag_offer(view, item->drop);
+		break;
+	case FRONT_DRAG_OVER:
+		error = browser_view_drag_over(view, (float)item->x, (float)item->y, item->modifiers, (unsigned)item->number);
+		break;
+	case FRONT_DRAG_LEAVE:
+		/* The next answer is told again: the program's drag asks anew when it comes back. */
+		front->drag_answered = ~0U;
+		error = browser_view_drag_leave(view);
+		break;
+	case FRONT_DRAG_DROP:
+		front->drag_answered = ~0U;
+		error = browser_view_drag_drop(view, (float)item->x, (float)item->y, item->modifiers, (unsigned)item->number);
+		break;
+	case FRONT_DRAG_END:
+		front->drag_answered = ~0U;
+		error = browser_view_drag_end(view, (unsigned)item->number);
+		break;
 	case FRONT_WHEEL:
 		error = browser_view_wheel(view, (float)item->x, (float)item->y, (float)item->dx, (float)item->dy, item->modifiers);
 		break;
@@ -2777,6 +3295,18 @@ front_execute(
 		break;
 	case FRONT_TEXT_MODE:
 		error = browser_view_text_mode(view, (unsigned)item->number);
+		break;
+	case FRONT_FIND:
+		error = browser_view_find(view, item->text, (unsigned)item->number);
+		break;
+	case FRONT_FIND_END:
+		error = browser_view_find_end(view);
+		break;
+	case FRONT_FIND_NEXT:
+		error = browser_view_find_next(view, item->number);
+		break;
+	case FRONT_FIND_SELECT:
+		error = browser_view_find_select(view);
 		break;
 	case FRONT_FOCUS_FIELD:
 		/* The focus, and the answer with the field's caret. */
@@ -2820,6 +3350,19 @@ front_execute(
 	case FRONT_AUTHENTICATE:
 		/* The answer to a request of the page, which the script takes (the request may be over by now: nothing to tell). */
 		(void)browser_view_authenticator_answer(view, item->sequence, item->answer);
+		break;
+	case FRONT_FILES:
+		/* The answer to a request for files (one over by now takes nothing); one that cannot be kept ends as nothing chosen. */
+		error = browser_view_files_answer(view, item->sequence, item->paths, item->path_count);
+		if (error == ENOMEM)
+			(void)browser_view_files_answer(view, item->sequence, NULL, 0);
+		break;
+	case FRONT_RESUBMIT:
+		/* The program's answer about sending a POST again (a question over by now takes nothing). */
+		if (item->number < 0)
+			view_resubmit_refuse(view, item->sequence);
+		else
+			error = browser_view_resubmit_answer(view, item->sequence, item->number);
 		break;
 	case FRONT_CLIPBOARD:
 		/* The program's answer about the clipboard (a request given up by now takes nothing). */
@@ -3589,6 +4132,14 @@ front_push(
 			last->pushed_us = older_pushed_us;
 			last->stamp_us = older_stamp_us;
 			merged = 1;
+		} else if (item->kind == FRONT_DRAG_OVER && last->number == item->number) {
+			/* The newer place of the drag stands for both, with the older times. */
+			older_pushed_us = last->pushed_us;
+			older_stamp_us = last->stamp_us;
+			*last = *item;
+			last->pushed_us = older_pushed_us;
+			last->stamp_us = older_stamp_us;
+			merged = 1;
 		} else if (item->kind == FRONT_TOUCH && item->number == BROWSER_TOUCH_MOVE && last->number == BROWSER_TOUCH_MOVE && last->sequence == item->sequence) {
 			/* The newer move of the same finger stands for both, with the older times. */
 			older_pushed_us = last->pushed_us;
@@ -3705,6 +4256,9 @@ front_input_kind(
 	case FRONT_BUTTON:
 	case FRONT_LEAVE:
 	case FRONT_CANCEL_PRESS:
+	case FRONT_DRAG_OVER:
+	case FRONT_DRAG_LEAVE:
+	case FRONT_DRAG_DROP:
 	case FRONT_WHEEL:
 	case FRONT_TOUCH:
 	case FRONT_TOUCH_TAP:
@@ -3955,6 +4509,8 @@ front_note_free(
 	free(note->reason);
 	free(note->authentication);
 	note->authentication = NULL;
+	free(note->files);
+	note->files = NULL;
 	free(note->clipboard);
 	note->clipboard = NULL;
 	free(note->open);
@@ -3970,6 +4526,79 @@ front_note_free(
 	note->image = NULL;
 }
 
+/* Copies a drag from outside into one block: the record, the lists of type names and paths, the items, then the names and the bytes; NULL for no room. */
+static struct browser_drop *
+front_drop_copy(
+	const struct browser_drop *drop)
+{
+	struct browser_drop *copy;
+	struct browser_clipboard_item *items;
+	const char **types;
+	const char **files;
+	char *bytes;
+	size_t size;
+	size_t length;
+	size_t index;
+
+	/* How much the whole takes. */
+	size = sizeof(*copy) + (drop->type_count + drop->file_count) * sizeof(types[0]) + drop->count * sizeof(items[0]);
+	for (index = 0; index < drop->type_count; index++)
+		size += strlen(drop->types[index]) + 1U;
+	for (index = 0; index < drop->count; index++)
+		size += strlen(drop->items[index].type) + 1U + drop->items[index].length;
+	for (index = 0; index < drop->file_count; index++)
+		size += strlen(drop->files[index]) + 1U;
+
+	/* The block. */
+	copy = malloc(size);
+	if (copy == NULL)
+		return NULL;
+	memset(copy, 0, sizeof(*copy));
+	types = (const char **)(copy + 1);
+	files = types + drop->type_count;
+	items = (struct browser_clipboard_item *)(files + drop->file_count);
+	bytes = (char *)(items + drop->count);
+	copy->types = types;
+	copy->type_count = drop->type_count;
+	copy->files = files;
+	copy->file_count = drop->file_count;
+	copy->items = items;
+	copy->count = drop->count;
+
+	/* The names of the types. */
+	for (index = 0; index < drop->type_count; index++) {
+		length = strlen(drop->types[index]) + 1U;
+		memcpy(bytes, drop->types[index], length);
+		types[index] = bytes;
+		bytes += length;
+	}
+
+	/* The paths of the files. */
+	for (index = 0; index < drop->file_count; index++) {
+		length = strlen(drop->files[index]) + 1U;
+		memcpy(bytes, drop->files[index], length);
+		files[index] = bytes;
+		bytes += length;
+	}
+
+	/* The items, each with its name and its bytes. */
+	for (index = 0; index < drop->count; index++) {
+		length = strlen(drop->items[index].type) + 1U;
+		memcpy(bytes, drop->items[index].type, length);
+		items[index].type = bytes;
+		bytes += length;
+		length = drop->items[index].length;
+		if (length != 0U)
+			memcpy(bytes, drop->items[index].data, length);
+		items[index].data = bytes;
+		items[index].length = length;
+		bytes += length;
+	}
+
+	/* Succeeded: the copy. */
+	return copy;
+}
+
 /* Lets an entry's strings go. */
 static void
 front_item_free(
@@ -3981,6 +4610,8 @@ front_item_free(
 	free(item->typed);
 	free(item->answer);
 	item->answer = NULL;
+	free(item->paths);
+	item->paths = NULL;
 	if (item->clipboard != NULL)
 		bind_clipboard_data_release(item->clipboard);
 
@@ -3989,6 +4620,8 @@ front_item_free(
 	item->clipboard = NULL;
 	free(item->open);
 	item->open = NULL;
+	free(item->drop);
+	item->drop = NULL;
 	item->text = NULL;
 	item->code = NULL;
 	item->typed = NULL;
@@ -4066,6 +4699,8 @@ front_snapshot_same(
 
 	/* The numbers. */
 	if (left->history_index != right->history_index || left->history_count != right->history_count)
+		return 0;
+	if (left->visits != right->visits)
 		return 0;
 	order = memcmp(&left->reach, &right->reach, sizeof(left->reach));
 	if (order != 0)
@@ -4182,6 +4817,15 @@ front_ring(
 	wb_cond_signal(&front->changed);
 
 	wb_mutex_unlock(&front->lock);
+}
+
+/* Wakes the script thread from the window registry (context is front->frames). */
+static void
+front_opener_ring(
+	void *context)
+{
+	/* Rings the page's own thread through its frames handle. */
+	view_frames_ring(context, NULL);
 }
 
 /* The view's redraw (on the script thread): a new committed frame after this round, and the program's redraw once. */
@@ -4346,6 +4990,53 @@ front_authenticate(
 	(void)front_note(context, &note);
 }
 
+/* A page asks for files (on the script thread): the program gets a copy of the request on its thread. */
+static void
+front_choose_file(
+	void *context,
+	struct browser_view *view,
+	const struct browser_file_request *request)
+{
+	struct front_note note;
+	int error;
+
+	/* The request, copied, and queued for the program's thread. */
+	memset(&note, 0, sizeof(note));
+	note.kind = FRONT_NOTE_FILES;
+	note.files = view_file_request_copy(request);
+	error = ENOMEM;
+	if (note.files != NULL)
+		error = front_note(context, &note);
+
+	/* One the program never hears of is answered with nothing, so the page does not wait for it. */
+	if (error != 0 && request->operation != BROWSER_FILE_CANCEL)
+		(void)browser_view_files_answer(view, request->id, NULL, 0);
+}
+
+/* A reload would send a POST again, or a question of it is over (on the script thread): the program is asked on its thread. */
+static int
+front_resubmit(
+	void *context,
+	struct browser_view *view,
+	uint64_t id)
+{
+	struct front_note note;
+	int error;
+
+	UNUSED_PARAMETER(view);
+
+	/* Queued in order, so that a question's withdrawal follows it. */
+	memset(&note, 0, sizeof(note));
+	note.kind = FRONT_NOTE_RESUBMIT;
+	note.id = id;
+	error = front_note(context, &note);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: browser_view_process tells it. */
+	return 0;
+}
+
 /* Copies a request for a new window, with its strings and body, in one block (freed with free). */
 static struct browser_open_request *
 front_open_copy(
@@ -4401,6 +5092,7 @@ front_open_copy(
 	copy->sandbox = request->sandbox;
 	copy->noopener = request->noopener;
 	copy->popup = request->popup;
+	copy->background = request->background;
 	copy->width = request->width;
 	copy->height = request->height;
 	return copy;
@@ -4447,6 +5139,217 @@ front_fullscreen(
 	note.kind = FRONT_NOTE_FULLSCREEN;
 	note.state = on;
 	return front_note(context, &note);
+}
+
+/* Tab went past an end of the page (on the script thread): the program is told on its thread; the page does not wait. */
+static void
+front_focus_left(
+	void *context,
+	struct browser_view *view,
+	int backward)
+{
+	struct front_note note;
+
+	UNUSED_PARAMETER(view);
+
+	/* The notification (only a lack of memory loses it: the next Tab then starts from that end of the page). */
+	memset(&note, 0, sizeof(note));
+	note.kind = FRONT_NOTE_FOCUS_LEFT;
+	note.state = backward;
+	(void)front_note(context, &note);
+}
+
+/*
+ * The pointer drags the selected text out (on the script thread): the program
+ * gets a copy of the forms on its thread; the page does not wait.
+ */
+static void
+front_drag_text(
+	void *context,
+	struct browser_view *view,
+	const struct browser_clipboard_item *items,
+	size_t count)
+{
+	struct browser_clipboard_request request;
+	struct front_note note;
+
+	UNUSED_PARAMETER(view);
+
+	/* The forms, copied as a write of them would be. */
+	memset(&request, 0, sizeof(request));
+	request.operation = BROWSER_CLIPBOARD_WRITE;
+	request.items = items;
+	request.item_count = count;
+	memset(&note, 0, sizeof(note));
+	note.kind = FRONT_NOTE_DRAG_TEXT;
+	note.clipboard = view_clipboard_request_copy(&request);
+
+	/* A lack of memory drags nothing. */
+	if (note.clipboard == NULL)
+		return;
+	(void)front_note(context, &note);
+}
+
+/*
+ * The pointer drags an element or the selected text of the page out (on the
+ * script thread): the program gets a copy of the forms on its thread, where
+ * a drag it does not start is ended.  The page does not wait.
+ */
+static int
+front_drag_start(
+	void *context,
+	struct browser_view *view,
+	const struct browser_drag *drag)
+{
+	struct browser_clipboard_request request;
+	struct front_note note;
+	int error;
+
+	UNUSED_PARAMETER(view);
+
+	/* The forms, copied as a write of them would be, and the operations allowed. */
+	memset(&request, 0, sizeof(request));
+	request.operation = BROWSER_CLIPBOARD_WRITE;
+	request.items = drag->items;
+	request.item_count = drag->count;
+	memset(&note, 0, sizeof(note));
+	note.kind = FRONT_NOTE_DRAG_START;
+	note.state = (int)drag->actions;
+	note.clipboard = view_clipboard_request_copy(&request);
+	if (note.clipboard == NULL)
+		return ENOMEM;
+	error = front_note(context, &note);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the program hears of it on its thread. */
+	return 0;
+}
+
+/* The answer about a drag (on the script thread): the program is told on its thread when it changed. */
+static void
+front_drag_answer(
+	void *context,
+	struct browser_view *view,
+	unsigned action)
+{
+	struct view_front *front;
+	struct front_note note;
+
+	UNUSED_PARAMETER(view);
+
+	/* The same answer as the last one tells nothing. */
+	front = context;
+	if (front->drag_answered == action)
+		return;
+
+	/* The notification (a lack of memory is told again at the next move). */
+	memset(&note, 0, sizeof(note));
+	note.kind = FRONT_NOTE_DRAG_ANSWER;
+	note.state = (int)action;
+	if (front_note(front, &note) == 0)
+		front->drag_answered = action;
+}
+
+/* A menu asked for (on the script thread): the program is told on its thread. */
+static void
+front_context_menu(
+	void *context,
+	struct browser_view *view,
+	float x,
+	float y,
+	unsigned edits,
+	const char *link)
+{
+	struct front_note note;
+
+	UNUSED_PARAMETER(view);
+
+	/* The notification, with the place of the press. */
+	memset(&note, 0, sizeof(note));
+	note.kind = FRONT_NOTE_CONTEXT_MENU;
+	note.state = (int)edits;
+	note.caret[0] = x;
+	note.caret[1] = y;
+
+	/* The link there, copied (a lack of memory shows the menu without it). */
+	if (link != NULL)
+		note.text = front_copy(link);
+
+	/* A lack of memory shows no menu. */
+	(void)front_note(context, &note);
+}
+
+/* The page asked larger or smaller (on the script thread): the program is told on its thread, each step in its order. */
+static void
+front_zoom(
+	void *context,
+	struct browser_view *view,
+	int step)
+{
+	struct front_note note;
+
+	UNUSED_PARAMETER(view);
+
+	/* The notification (only a lack of memory loses it: the page stays as large as it was). */
+	memset(&note, 0, sizeof(note));
+	note.kind = FRONT_NOTE_ZOOM;
+	note.state = step;
+	(void)front_note(context, &note);
+}
+
+/* The person asked for the history or bookmarks (on the script thread): the program is told on its thread. */
+static void
+front_library_ask(
+	void *context,
+	struct browser_view *view,
+	int what)
+{
+	struct front_note note;
+
+	UNUSED_PARAMETER(view);
+
+	/* The notification (only a lack of memory loses it: the key then asks for nothing). */
+	memset(&note, 0, sizeof(note));
+	note.kind = FRONT_NOTE_LIBRARY_ASK;
+	note.state = what;
+	(void)front_note(context, &note);
+}
+
+/* A key asked for the search (on the script thread): the program is asked on its thread, each in its order. */
+static void
+front_find_ask(
+	void *context,
+	struct browser_view *view,
+	int step)
+{
+	struct front_note note;
+
+	UNUSED_PARAMETER(view);
+
+	/* The note: how far to go. */
+	memset(&note, 0, sizeof(note));
+	note.kind = FRONT_NOTE_FIND_ASK;
+	note.state = step;
+	(void)front_note(context, &note);
+}
+
+/* The search in the page found something (on the script thread): the program is told on its thread, each in its order. */
+static void
+front_find_told(
+	void *context,
+	struct browser_view *view,
+	const struct browser_find *found)
+{
+	struct front_note note;
+
+	UNUSED_PARAMETER(view);
+
+	/* The notification (only a lack of memory loses it: the next report tells the program). */
+	memset(&note, 0, sizeof(note));
+	note.kind = FRONT_NOTE_FIND;
+	note.find = *found;
+	(void)front_note(context, &note);
 }
 
 /* Gives the program's answer about the clipboard, queued in an entry, to the view (on the script thread). */
@@ -4589,6 +5492,7 @@ front_tell(
 {
 	const struct browser_callbacks *calls;
 	struct browser_view *view;
+	struct browser_drag drag;
 	int error;
 
 	/* The program's callbacks. */
@@ -4630,6 +5534,10 @@ front_tell(
 		if (calls->authenticate != NULL)
 			calls->authenticate(calls->context, view, note->authentication);
 		break;
+	case FRONT_NOTE_FILES:
+		if (calls->choose_file != NULL)
+			calls->choose_file(calls->context, view, note->files);
+		break;
 	case FRONT_NOTE_OPEN:
 		if (calls->open_window != NULL)
 			(void)calls->open_window(calls->context, view, note->open);
@@ -4643,6 +5551,15 @@ front_tell(
 		if (error != 0 && note->state != 0)
 			view_front_fullscreen(view, (int)BROWSER_FULLSCREEN_REFUSED);
 		break;
+	case FRONT_NOTE_RESUBMIT:
+		if (calls->resubmit == NULL)
+			break;
+
+		/* A program that cannot ask is answered for, so that the console says why nothing is sent. */
+		error = calls->resubmit(calls->context, view, note->id);
+		if (error != 0 && note->id != 0)
+			(void)front_resubmit_push(view, note->id, -1);
+		break;
 	case FRONT_NOTE_CLIPBOARD:
 		if (calls->clipboard == NULL)
 			break;
@@ -4651,6 +5568,51 @@ front_tell(
 		error = calls->clipboard(calls->context, view, note->clipboard);
 		if (error != 0 && note->clipboard->operation != BROWSER_CLIPBOARD_CANCEL)
 			(void)view_front_clipboard_answer(view, note->clipboard->id, error, NULL);
+		break;
+	case FRONT_NOTE_FOCUS_LEFT:
+		if (calls->focus_left != NULL)
+			calls->focus_left(calls->context, view, note->state);
+		break;
+	case FRONT_NOTE_DRAG_TEXT:
+		if (calls->drag_text != NULL)
+			calls->drag_text(calls->context, view, note->clipboard->items, note->clipboard->item_count);
+		break;
+	case FRONT_NOTE_DRAG_START:
+		if (calls->drag_start == NULL)
+			break;
+		memset(&drag, 0, sizeof(drag));
+		drag.items = note->clipboard->items;
+		drag.count = note->clipboard->item_count;
+		drag.actions = (unsigned)note->state;
+		error = calls->drag_start(calls->context, view, &drag);
+
+		/* A drag the program did not start is over: the script thread tells the page. */
+		if (error != 0)
+			(void)view_front_drag_end(view, BROWSER_DRAG_NONE);
+		break;
+	case FRONT_NOTE_DRAG_ANSWER:
+		if (calls->drag_answer != NULL)
+			calls->drag_answer(calls->context, view, (unsigned)note->state);
+		break;
+	case FRONT_NOTE_CONTEXT_MENU:
+		if (calls->context_menu != NULL)
+			calls->context_menu(calls->context, view, note->caret[0], note->caret[1], (unsigned)note->state, note->text);
+		break;
+	case FRONT_NOTE_ZOOM:
+		if (calls->zoom != NULL)
+			calls->zoom(calls->context, view, note->state);
+		break;
+	case FRONT_NOTE_LIBRARY_ASK:
+		if (calls->library_ask != NULL)
+			calls->library_ask(calls->context, view, note->state);
+		break;
+	case FRONT_NOTE_FIND:
+		if (calls->find_told != NULL)
+			calls->find_told(calls->context, view, &note->find);
+		break;
+	case FRONT_NOTE_FIND_ASK:
+		if (calls->find_ask != NULL)
+			calls->find_ask(calls->context, view, note->state);
 		break;
 	case FRONT_NOTE_FIELD:
 		if (calls->field != NULL) {

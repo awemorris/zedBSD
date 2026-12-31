@@ -6,16 +6,17 @@
  */
 
 /*
- * The touch screen of Image Viewer (ws091, after PDF Viewer's ws081-p012,
- * plan/ws081/design.md section 5): the window's wl_touch events become
- * libkeiland's gestures and scroller.  One finger moves a zoomed image
- * and, let go fast, it glides on and slows down (past its edges it
- * stretches and springs back); a touch catches it.  Two fingers zoom about
- * the point between them (below the fit, it springs back to the fit).  A
- * sideways drag of a fitted image swipes to the next or the previous
+ * The touch screen of Image Viewer (after PDF Viewer's): the window's
+ * wl_touch events become libkeiland's gestures and scroller.  One finger
+ * moves a zoomed image and, let go fast, it glides on and slows down (past
+ * its edges it stretches and springs back); a touch catches it.  Two fingers
+ * zoom about the point between them (below the fit, it springs back to the
+ * fit).  A sideways drag of a fitted image swipes to the next or the previous
  * image.  A double tap zooms in (100 %, or twice the fit), or back to the
- * fit; a long press opens the context menu.  Over the empty window a
- * finger plays the pointer's left button.
+ * fit; a long press opens the context menu.  Over the empty window a finger
+ * plays the pointer's left button.  A touch pad's two fingers move an image
+ * larger than the window with the same scroller, and it glides on when they
+ * lift.
  */
 
 #ifndef IMAGEVIEW_TOUCH_H
@@ -33,7 +34,7 @@
  * pointer_y) over the empty window; other fingers are then left alone.
  * fingers counts the fingers on the image.  pressed says the scroller
  * holds a touch that has not been let go; moving that the scroller owns
- * the view (from a touch until the content rests), and written the view's
+ * the view (from a touch or a touch pad's move until the content rests), and written the view's
  * place it last set, so that a move made elsewhere (a key, the wheel, a
  * resize) is seen and taken over.  drag is what the fingers' drag does
  * (TOUCH_DRAG_*), and base the drag's offset when the scroller was last
@@ -73,6 +74,8 @@ struct iv_touch {
 int iv_touch_open(struct iv_touch *touch);
 void iv_touch_close(struct iv_touch *touch);
 void iv_touch_event(struct iv_touch *touch, struct iv_app *app, const struct kl_window_event *event);
+void iv_touch_pad(struct iv_touch *touch, struct iv_app *app, const struct kl_window_event *event);
+void iv_touch_pad_stop(struct iv_touch *touch, const struct kl_window_event *event);
 int iv_touch_tick(struct iv_touch *touch, struct iv_app *app, uint64_t now);
 
 #endif

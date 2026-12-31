@@ -6,19 +6,18 @@
  */
 
 /*
- * The window of Settings (WS131 p019): a window of libkeiland's
- * application, whose input becomes se_event values in a queue the main
- * loop hands to the interface, and the first screen's mode (About and
- * Display show it).
+ * The window of Settings: a window of libkeiland's application, whose input
+ * becomes se_event values in a queue the main loop hands to the interface,
+ * and the first screen's mode (About and Display show it).
  *
- * The application repeats a held key (its repeats come as presses).  A
- * finger is taken as the pointer: it moves the pointer where it lands,
- * presses the left button, and lets it go where it lifts (a tap is a
- * click; scrolling by finger comes later, ws089-p006).  The wheel scrolls
- * three pixels a unit (the compositor sends fifteen units a notch); a touch
- * pad's fingers say where they come from and when they lift (BUG-211).
- * The menus' choices join the queue as SE_EVENT_ACTION; the titlebar's
- * controls and fields go to its queue (titlebar.c).
+ * The application repeats a held key (its repeats come as presses).  A finger
+ * is taken as the pointer: it moves the pointer where it lands, presses the
+ * left button, and lets it go where it lifts (a tap is a click; scrolling by
+ * finger comes later).  The wheel scrolls three pixels a unit (the compositor
+ * sends fifteen units a notch); a touch pad's fingers say where they come
+ * from and when they lift.  The menus' choices join the queue as
+ * SE_EVENT_ACTION; the titlebar's controls and fields go to its queue
+ * (titlebar.c).
  */
 
 #include "window.h"
@@ -36,10 +35,11 @@ static void window_event(struct se_window *window, const struct kl_window_event 
 static void window_axis(struct se_window *window, const struct kl_window_event *event);
 static void window_text(struct se_window *window, const struct kl_window_event *event);
 static void window_touch(struct se_window *window, const struct kl_window_event *event);
-static void window_touch_place(struct se_window *window, double x, double y);
-static void window_touch_button(struct se_window *window, uint32_t serial, int pressed);
+static void window_touch_place(struct se_window *window, const struct kl_window_event *event);
+static void window_touch_button(struct se_window *window, const struct kl_window_event *event, int pressed);
 static uint32_t window_modifiers(unsigned modifiers);
 static int window_units(unsigned scale, double pixels);
+static double window_place(unsigned scale, double pixels);
 
 /*
  * Connects to the compositor and makes the window, configured.
@@ -323,17 +323,18 @@ window_event(
 		window_axis(window, event);
 		break;
 	case KL_WINDOW_KEY:
-		/* The key (a held key's repeats are presses too). */
+		/* The key (a held key's repeats are presses too, marked as such). */
 		input = se_window_push(window, SE_EVENT_KEY);
 		if (input == NULL)
 			break;
 		input->key = event->code;
 		input->pressed = event->pressed;
+		input->repeat = event->repeated;
 		break;
 	case KL_WINDOW_TEXT_COMMIT:
 	case KL_WINDOW_TEXT_PREEDIT:
 	case KL_WINDOW_TEXT_DELETE:
-		/* An input method's text, for the field that takes it (ws090-p022). */
+		/* An input method's text, for the field that takes it. */
 		window_text(window, event);
 		break;
 	case KL_WINDOW_FOCUS:
@@ -389,9 +390,9 @@ window_event(
 }
 
 /*
- * Turns the wheel's or a touch pad's scrolling into whole pixels of the
- * window's (the fraction kept for the next), and the fingers' lift into
- * SE_EVENT_AXIS_STOP.
+ * Turns the wheel's scrolling into whole units (the fraction kept for the
+ * next), a touch pad's fingers' scrolling into the distance they moved (in
+ * units, with its fraction), and the fingers' lift into SE_EVENT_AXIS_STOP.
  */
 static void
 window_axis(
@@ -419,7 +420,25 @@ window_axis(
 	if (event->axis_source == KL_AXIS_SOURCE_FINGER)
 		source = SE_SOURCE_FINGER;
 
-	/* Only the vertical axis scrolls the window; its distance in the window's units, its fraction kept. */
+	/*
+	 * A touch pad's fingers scroll as far as they moved, in the window's
+	 * units.  A move across is nothing for the window; fingers that have not
+	 * moved (nothing on either axis) are kept, for they stop a flight.
+	 */
+	if (source == SE_SOURCE_FINGER) {
+		if (event->dy == 0.0 && event->dx != 0.0)
+			return;
+		input = se_window_push(window, SE_EVENT_AXIS);
+		if (input == NULL)
+			return;
+		input->distance = event->dy * (double)KL_SCALE_BASE / (double)window->scale;
+		input->scroll = (int)input->distance;
+		input->source = source;
+		input->axis_ms = (uint32_t)(event->time_us / 1000U);
+		return;
+	}
+
+	/* Only the vertical axis scrolls the window; the wheel's distance in the window's units, its fraction kept. */
 	if (event->dy == 0.0)
 		return;
 	distance = event->dy * WINDOW_SCROLL_SCALE / WINDOW_KL_SCROLL_SCALE * (double)KL_SCALE_BASE / (double)window->scale + window->axis_remainder;
@@ -451,21 +470,21 @@ window_touch(
 			return;
 		window->touch_id = event->id;
 		window->button_serial = event->serial;
-		window_touch_place(window, event->x, event->y);
-		window_touch_button(window, event->serial, 1);
+		window_touch_place(window, event);
+		window_touch_button(window, event, 1);
 		break;
 	case KL_WINDOW_TOUCH_MOTION:
 		/* The pointer follows the finger taken. */
 		if (event->id != window->touch_id)
 			return;
-		window_touch_place(window, event->x, event->y);
+		window_touch_place(window, event);
 		break;
 	case KL_WINDOW_TOUCH_UP:
 		/* The button is let go where the finger was. */
 		if (event->id != window->touch_id)
 			return;
 		window->touch_id = -1;
-		window_touch_button(window, event->serial, 0);
+		window_touch_button(window, event, 0);
 		break;
 	case KL_WINDOW_TOUCH_CANCEL:
 		/* The compositor took the fingers: the pointer leaves, so that the release clicks nothing. */
@@ -474,7 +493,7 @@ window_touch(
 		window->touch_id = -1;
 		window->pointer_x = -1;
 		window->pointer_y = -1;
-		window_touch_button(window, 0U, 0);
+		window_touch_button(window, event, 0);
 		break;
 	default:
 		break;
@@ -485,24 +504,27 @@ window_touch(
 static void
 window_touch_place(
 	struct se_window *window,
-	double x,
-	double y)
+	const struct kl_window_event *event)
 {
 	struct se_event *input;
 
-	/* The finger's place is the pointer's, a move the finger made. */
-	window->pointer_x = window_units(window->scale, x);
-	window->pointer_y = window_units(window->scale, y);
+	/* The finger's place is the pointer's, a move the finger made at the time it was there. */
+	window->pointer_x = window_units(window->scale, event->x);
+	window->pointer_y = window_units(window->scale, event->y);
 	input = se_window_push(window, SE_EVENT_MOTION);
-	if (input != NULL)
-		input->touch = 1;
+	if (input == NULL)
+		return;
+	input->touch = 1;
+	input->touch_us = event->time_us;
+	input->touch_x = window_place(window->scale, event->x);
+	input->touch_y = window_place(window->scale, event->y);
 }
 
 /* Queues the left button pressed or let go by the finger taken as the pointer. */
 static void
 window_touch_button(
 	struct se_window *window,
-	uint32_t serial,
+	const struct kl_window_event *event,
 	int pressed)
 {
 	struct se_event *input;
@@ -513,8 +535,17 @@ window_touch_button(
 		return;
 	input->button = SE_BUTTON_LEFT;
 	input->pressed = pressed;
-	input->serial = serial;
 	input->touch = 1;
+	input->touch_us = event->time_us;
+	input->touch_x = window_place(window->scale, event->x);
+	input->touch_y = window_place(window->scale, event->y);
+
+	/* A finger the compositor took away has no press of its own to name: the release says so. */
+	if (event->kind == KL_WINDOW_TOUCH_CANCEL) {
+		input->cancelled = 1;
+		return;
+	}
+	input->serial = event->serial;
 }
 
 /* Turns libkeiland's modifier bits into Settings' (SE_MOD_*). */
@@ -539,7 +570,7 @@ window_modifiers(
 	return bits;
 }
 
-/* Queues an input method's text, the bytes it deletes before the caret, or the text it composes (ws090-p022). */
+/* Queues an input method's text, the bytes it deletes before the caret, or the text it composes. */
 static void
 window_text(
 	struct se_window *window,
@@ -566,7 +597,7 @@ window_text(
 	input->code = event->code;
 }
 
-/* Turns pixels from the window into logical units at the window's scale. */
+/* Turns pixels from the window into whole logical units at the window's scale. */
 static int
 window_units(
 	unsigned scale,
@@ -577,8 +608,24 @@ window_units(
 	/* At 100 % the pixels are the units. */
 	if (scale == 0U || scale == KL_SCALE_BASE)
 		return (int)pixels;
-	units = pixels * (double)KL_SCALE_BASE / (double)scale;
+
+	/* The nearest whole unit. */
+	units = window_place(scale, pixels);
 	if (units >= 0.0)
 		return (int)(units + 0.5);
 	return (int)(units - 0.5);
+}
+
+/* Turns pixels from the window into logical units at the window's scale, the part of a unit kept. */
+static double
+window_place(
+	unsigned scale,
+	double pixels)
+{
+	/* A window that has no scale yet is at 100 %. */
+	if (scale == 0U)
+		return pixels;
+
+	/* The units. */
+	return pixels * (double)KL_SCALE_BASE / (double)scale;
 }

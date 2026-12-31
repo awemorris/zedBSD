@@ -10,8 +10,8 @@
  *
  * Every function works on the encoding: the fraction bits below the unit
  * are cleared, and a carry out of the kept bits moves into the exponent by
- * itself, so each result is exact.  Only round-to-nearest exists in the
- * floating-point environment, so rint and nearbyint round ties to even.
+ * itself, so each result is exact.  rint, nearbyint, lrint and llrint read
+ * the active rounding direction from the floating-point environment.
  */
 
 #include <errno.h>
@@ -23,6 +23,7 @@
 #include "src/libc/math/math-internal.h"
 
 static double libm_round_integral(double x, int ties_to_even, int report_inexact);
+static double libm_round_current(double x, int report_inexact);
 static int libm_fits(double integral, double lower, double upper);
 
 /*
@@ -114,8 +115,8 @@ round(
 }
 
 /*
- * Rounds a binary64 value to the nearest integral value, ties to even,
- * raising the inexact exception when the value changes.
+ * Rounds a binary64 value to an integral value in the current rounding
+ * direction, raising the inexact exception when the value changes.
  */
 double
 rint(
@@ -123,16 +124,16 @@ rint(
 {
 	double rounded;
 
-	/* Rounds in the current mode, which is always to nearest. */
-	rounded = libm_round_integral(x, 1, 1);
+	/* Rounds in the active direction and reports inexactness. */
+	rounded = libm_round_current(x, 1);
 
-	/* Succeeded: the nearest integral value is the result. */
+	/* Succeeded: the rounded integral value is the result. */
 	return rounded;
 }
 
 /*
- * Rounds a binary64 value to the nearest integral value, ties to even,
- * without raising the inexact exception.
+ * Rounds a binary64 value to an integral value in the current rounding
+ * direction without raising the inexact exception.
  */
 double
 nearbyint(
@@ -140,15 +141,15 @@ nearbyint(
 {
 	double rounded;
 
-	/* Rounds in the current mode and leaves the flags alone. */
-	rounded = libm_round_integral(x, 1, 0);
+	/* Rounds in the active direction and leaves the flags alone. */
+	rounded = libm_round_current(x, 0);
 
-	/* Succeeded: the nearest integral value is the result. */
+	/* Succeeded: the rounded integral value is the result. */
 	return rounded;
 }
 
 /*
- * Rounds a binary64 value to the nearest long, ties to even.
+ * Rounds a binary64 value to a long in the current rounding direction.
  */
 long
 lrint(
@@ -157,8 +158,8 @@ lrint(
 	double rounded;
 	int fits;
 
-	/* Rounds to an integral double first. */
-	rounded = rint(x);
+	/* Rounds to an integral double first without raising inexact. */
+	rounded = nearbyint(x);
 
 	/*
 	 * The bounds are powers of two and exact in double: LONG_MIN itself
@@ -170,12 +171,16 @@ lrint(
 		return LONG_MIN;
 	}
 
+	/* Reports inexact only when the rounded value fits in long. */
+	if (rounded != x)
+		(void)feraiseexcept(FE_INEXACT);
+
 	/* Succeeded: the integral value converts exactly. */
 	return (long)rounded;
 }
 
 /*
- * Rounds a binary64 value to the nearest long long, ties to even.
+ * Rounds a binary64 value to a long long in the current rounding direction.
  */
 long long
 llrint(
@@ -184,8 +189,8 @@ llrint(
 	double rounded;
 	int fits;
 
-	/* Rounds to an integral double first. */
-	rounded = rint(x);
+	/* Rounds to an integral double first without raising inexact. */
+	rounded = nearbyint(x);
 
 	/* The bounds are LLONG_MIN and its negation, both exact in double. */
 	fits = libm_fits(rounded, (double)LLONG_MIN, -(double)LLONG_MIN);
@@ -193,6 +198,10 @@ llrint(
 		(void)__libm_invalid();
 		return LLONG_MIN;
 	}
+
+	/* Reports inexact only when the rounded value fits in long long. */
+	if (rounded != x)
+		(void)feraiseexcept(FE_INEXACT);
 
 	/* Succeeded: the integral value converts exactly. */
 	return (long long)rounded;
@@ -326,6 +335,49 @@ libm_round_integral(
 
 	/* Succeeded: the carry, if any, has moved into the exponent. */
 	return libm_from_bits(bits);
+}
+
+/* Rounds x to an integral double using the active rounding direction. */
+static double
+libm_round_current(
+	double x,
+	int report_inexact)
+{
+	uint64_t bits;
+	uint64_t magnitude;
+	double rounded;
+	int mode;
+
+	/* Infinities and NaNs are never inexact; quiets a signaling NaN. */
+	bits = libm_bits(x);
+	magnitude = bits & LIBM_DOUBLE_MAGNITUDE;
+	if (magnitude >= LIBM_DOUBLE_INFINITY) {
+		if (magnitude > LIBM_DOUBLE_INFINITY)
+			return x + x;
+		return x;
+	}
+
+	/* Selects the rounding helper matching the active direction. */
+	mode = __libm_round_mode();
+	rounded = libm_round_integral(x, 1, 0);
+#ifdef __ZED_FENV_HARDWARE
+	if (mode == FE_UPWARD) {
+		rounded = ceil(x);
+	} else if (mode == FE_DOWNWARD) {
+		rounded = floor(x);
+	} else if (mode == FE_TOWARDZERO) {
+		rounded = trunc(x);
+	}
+#else
+	(void)mode;
+#endif
+
+	/* Raises FE_INEXACT only when the rounded value differs from x. */
+	if (report_inexact != 0 && rounded != x)
+		(void)feraiseexcept(FE_INEXACT);
+
+	/* Succeeded: the rounded integral value. */
+	return rounded;
 }
 
 /*

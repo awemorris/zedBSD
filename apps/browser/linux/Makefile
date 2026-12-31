@@ -11,6 +11,7 @@
 #   make -C apps/browser/linux ...                     (the same from here)
 #   ... keiland                                        (libkeiland.so, bin/kuidemo and the fonts)
 #   ... browser                                        (libbrowser.so, bin/browser and share/browser/*.html)
+#   ... gles-host                                      (libzed-egl.so and libzed-gles.so, not part of all)
 #   ... keiland-objects flags print-keiland-excluded   (what the stubs' generator reads)
 #   ... print-browser-excluded                         (the engine's files this build leaves out)
 #   ... clean                                          (removes $(MIKUSCAPE_LINUX_BUILD))
@@ -79,6 +80,9 @@ include apps/keiland/linux/compat/Makefile.linux
 include userland/desktop/libpdf/Makefile.linux
 include userland/desktop/pdfhelper/Makefile.linux
 include apps/libvulkan/Makefile.linux
+# zedBSD's EGL and OpenGL ES over that Vulkan; built by the gles-host goal only.
+include userland/desktop/libegl/Makefile.linux
+include userland/desktop/libglesv2/Makefile.linux
 include apps/libkeiland/linux/Makefile.linux
 include userland/tests/kuidemo/Makefile.linux
 
@@ -139,6 +143,14 @@ $(eval $(call KEILAND_LINUX_DATA,share/licenses/noto-color-emoji/OFL-1.1.txt,use
 # The license of libbrotli's parts from RFC 7932.
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/libbrotli/RFC7932-BSD-2-Clause,userland/desktop/libbrotli/RFC7932-BSD-2-Clause))
 
+# The licenses of the browser engine's tables and of zedBSD itself.
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/browser/WHATWG-entities,userland/base/licenses/browser/WHATWG-entities))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/browser/WHATWG-encoding,userland/base/licenses/browser/WHATWG-encoding))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/browser/W3C-MathML-Core,userland/base/licenses/browser/W3C-MathML-Core))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/browser/Unicode-License-V3,userland/base/licenses/browser/Unicode-License-V3))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/browser/Public-Suffix-List-MPL-2.0,userland/base/licenses/browser/Public-Suffix-List-MPL-2.0))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/zedbsd/LICENSE,LICENSE))
+
 # On arm64 clang compiles the H.264 decoder's NEON code with its <arm_neon.h>, whose permission notice goes with it
 # (gcc's header asks for none).
 MIKUSCAPE_LINUX_NEON_LICENSE :=
@@ -169,8 +181,8 @@ MIKUSCAPE_LINUX_ENGINE_EXCLUDED :=
 MIKUSCAPE_LINUX_ENGINE_SOURCES := $(filter-out $(MIKUSCAPE_LINUX_ENGINE_EXCLUDED), \
 	$(LIBBROWSER_SOURCES) $(LIBMEDIA_SOURCES) $(LIBWEBP_SOURCES) $(LIBWOFF_SOURCES) $(LIBBROTLI_SOURCES) \
 	$(LIBCRYPTO_SOURCES) $(LIBCRYPTO_POSIX_SOURCES) $(LIBSSL_SOURCES))
-$(eval $(call KEILAND_LINUX_LIBRARY,browser,libbrowser.so,$(MIKUSCAPE_LINUX_ENGINE_SOURCES), \
-	libtruetype.so libjpeg.so libpng.so libz.so libgif.so libvulkan.so.1, \
+$(eval $(call KEILAND_LINUX_LIBRARY,browser,libbrowser.so,$(MIKUSCAPE_LINUX_ENGINE_SOURCES) $(LIBBROWSER_WEBGL_SOURCES), \
+	libtruetype.so libjpeg.so libpng.so libz.so libgif.so libvulkan.so.1 libzed-egl.so libzed-gles.so, \
 	-lm -ldl -lpthread,userland/desktop/libbrowser/exports.map))
 
 # The engine reads the kernel's uapi headers and zedBSD's Vulkan extension header, which reads
@@ -194,11 +206,20 @@ $(MIKUSCAPE_LINUX_BUILD)/include/vulkan/%.h: /usr/include/vulkan/%.h
 	cp $< $@
 
 MIKUSCAPE_LINUX_ENGINE_OBJECTS := $(patsubst %.c,$(MIKUSCAPE_LINUX_BUILD)/obj/%.o,$(MIKUSCAPE_LINUX_ENGINE_SOURCES))
+# WebGL's layer is in the library but not in that list: the host tests that link the engine's objects link no EGL.
+MIKUSCAPE_LINUX_WEBGL_OBJECTS := $(patsubst %.c,$(MIKUSCAPE_LINUX_BUILD)/obj/%.o,$(LIBBROWSER_WEBGL_SOURCES))
 # gcc cannot see through some of the engine's initialisation; clang rejects the option.
 MIKUSCAPE_LINUX_ENGINE_WARNINGS := $(if $(MIKUSCAPE_LINUX_CC_IS_CLANG),,-Wno-maybe-uninitialized)
-$(MIKUSCAPE_LINUX_ENGINE_OBJECTS): KEILAND_LINUX_CPPFLAGS += -Iuserland/desktop/libbrowser -Iuserland/desktop/browser -Iuserland/desktop/libmedia
-$(MIKUSCAPE_LINUX_ENGINE_OBJECTS): KEILAND_LINUX_CFLAGS += $(MIKUSCAPE_LINUX_ENGINE_WARNINGS)
+$(MIKUSCAPE_LINUX_ENGINE_OBJECTS) $(MIKUSCAPE_LINUX_WEBGL_OBJECTS): KEILAND_LINUX_CPPFLAGS += -Iuserland/desktop/libbrowser -Iuserland/desktop/browser -Iuserland/desktop/libmedia
+$(MIKUSCAPE_LINUX_ENGINE_OBJECTS) $(MIKUSCAPE_LINUX_WEBGL_OBJECTS): KEILAND_LINUX_CFLAGS += $(MIKUSCAPE_LINUX_ENGINE_WARNINGS)
+# Sums of a page's extreme lengths wrap, as in the engine's own Makefile (a sanitizer's build tells of them instead).
+$(MIKUSCAPE_LINUX_ENGINE_OBJECTS) $(MIKUSCAPE_LINUX_WEBGL_OBJECTS): KEILAND_LINUX_CFLAGS += $(if $(MIKUSCAPE_LINUX_SANITIZE),,-fwrapv)
+# LIBBROWSER_HEAP=old builds the engine with the heap of vm/heap.c; new, which it is without it, with the one of vm/cell.h.
+ifneq ($(LIBBROWSER_HEAP),old)
+$(MIKUSCAPE_LINUX_ENGINE_OBJECTS) $(MIKUSCAPE_LINUX_WEBGL_OBJECTS): KEILAND_LINUX_CPPFLAGS += -DVM_HEAP_NEW=1
+endif
 $(MIKUSCAPE_LINUX_ENGINE_OBJECTS): | $(MIKUSCAPE_LINUX_HEADER_COPIES)
+$(MIKUSCAPE_LINUX_WEBGL_OBJECTS): | $(MIKUSCAPE_LINUX_HEADER_COPIES) $(LIBEGL_LINUX_HEADER_COPIES)
 
 # The program; its entry sets the host's allocator up, then calls the one the POSIX systems share under another name.
 MIKUSCAPE_LINUX_PROGRAM_SOURCES := $(KEILAND_BROWSER_SOURCES) apps/browser/linux/start.c
@@ -219,6 +240,16 @@ $(MIKUSCAPE_LINUX_BUILD)/build-commit: MIKUSCAPE_LINUX_FORCE
 	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
 $(MIKUSCAPE_LINUX_ABOUT_OBJECT): $(MIKUSCAPE_LINUX_BUILD)/build-commit
 $(MIKUSCAPE_LINUX_ABOUT_OBJECT): private KEILAND_LINUX_CPPFLAGS += -DSHELL_BUILD_COMMIT=\"$(MIKUSCAPE_LINUX_COMMIT)\"
+
+# The heap the engine's objects were built with (LIBBROWSER_HEAP): all of them are built again for the other one, for their structures differ.
+# A header beside the build's headers lets any host test compiled against them fail at compile time if its VM_HEAP_NEW disagrees.
+$(MIKUSCAPE_LINUX_BUILD)/engine-heap: MIKUSCAPE_LINUX_FORCE
+	@mkdir -p $(dir $@) $(MIKUSCAPE_LINUX_BUILD)/include
+	@printf '%s\n' '$(if $(filter old,$(LIBBROWSER_HEAP)),old,new)' > $@.tmp
+	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
+	@printf '#define VM_HEAP_BUILT_NEW %s\n' '$(if $(filter old,$(LIBBROWSER_HEAP)),0,1)' > $(MIKUSCAPE_LINUX_BUILD)/include/browser-heap-stamp.h.tmp
+	@if cmp -s $(MIKUSCAPE_LINUX_BUILD)/include/browser-heap-stamp.h.tmp $(MIKUSCAPE_LINUX_BUILD)/include/browser-heap-stamp.h; then rm -f $(MIKUSCAPE_LINUX_BUILD)/include/browser-heap-stamp.h.tmp; else mv -f $(MIKUSCAPE_LINUX_BUILD)/include/browser-heap-stamp.h.tmp $(MIKUSCAPE_LINUX_BUILD)/include/browser-heap-stamp.h; fi
+$(MIKUSCAPE_LINUX_ENGINE_OBJECTS) $(MIKUSCAPE_LINUX_WEBGL_OBJECTS): $(MIKUSCAPE_LINUX_BUILD)/engine-heap
 
 $(eval $(call KEILAND_LINUX_DATA,share/browser/start.html,$(KEILAND_BROWSER_DIR)/data/start.html))
 $(eval $(call KEILAND_LINUX_DATA,share/browser/about.html,$(KEILAND_BROWSER_DIR)/data/about.html))
@@ -241,9 +272,15 @@ MIKUSCAPE_LINUX_FONT_LICENSES := $(addprefix $(MIKUSCAPE_LINUX_BUILD)/share/lice
 	$(MIKUSCAPE_LINUX_BUILD)/share/licenses/noto-color-emoji/OFL-1.1.txt
 MIKUSCAPE_LINUX_CODE_LICENSES := $(addprefix $(MIKUSCAPE_LINUX_BUILD)/share/licenses/, \
 	libbrotli/RFC7932-BSD-2-Clause \
+	browser/WHATWG-entities \
+	browser/WHATWG-encoding \
+	browser/W3C-MathML-Core \
+	browser/Unicode-License-V3 \
+	browser/Public-Suffix-List-MPL-2.0 \
+	zedbsd/LICENSE \
 	$(MIKUSCAPE_LINUX_NEON_LICENSE))
 
-.PHONY: all keiland browser keiland-objects flags print-keiland-excluded print-browser-excluded clean
+.PHONY: all keiland browser gles-host keiland-objects flags print-keiland-excluded print-browser-excluded clean
 
 all: keiland browser
 
@@ -254,6 +291,9 @@ browser: $(MIKUSCAPE_LINUX_BUILD)/lib/libbrowser.so $(MIKUSCAPE_LINUX_BUILD)/bin
 	$(MIKUSCAPE_LINUX_BUILD)/libexec/keiland-pdf \
 	$(addprefix $(MIKUSCAPE_LINUX_BUILD)/share/browser/,start.html about.html text.html) $(MIKUSCAPE_LINUX_FONTS) \
 	$(MIKUSCAPE_LINUX_FONT_LICENSES) $(MIKUSCAPE_LINUX_CODE_LICENSES)
+
+# zedBSD's EGL and OpenGL ES, with the Vulkan and Wayland libraries they link, for programs and tests of the host.
+gles-host: $(MIKUSCAPE_LINUX_BUILD)/lib/libzed-egl.so $(MIKUSCAPE_LINUX_BUILD)/lib/libzed-gles.so
 
 # The objects of the layer's files but the stubs, which the generator makes the stubs from.
 keiland-objects: $(LIBKEILAND_LINUX_OBJECTS)

@@ -37,6 +37,7 @@
 #include "page/page.h"
 #include "bind/internal.h"
 #include "base/base.h"
+#include "base/os-system.h"
 #include "base/os-time.h"
 #include "base/thread.h"
 #include "net/net.h"
@@ -51,8 +52,11 @@
 /* The most workers a view has at once. */
 #define WORKERS_MAX		64U
 
+/* The most workers of a page that is put away. */
+#define WORKERS_KEPT_MAX	16U
+
 /* The most messages a worker's inbox holds that were not sent again. */
-#define WORKER_INBOX_MAX	4096U
+#define WORKER_INBOX_MAX	65536U
 
 /* The longest a worker's thread waits at a time, and how long it takes the news of its client and its messages in a round (ms). */
 #define WORKER_WAIT_MAX		1000U
@@ -65,6 +69,10 @@
 
 /* How long the view's end waits at a time for a worker before asking it to end again (ms). */
 #define WORKER_END_WAIT		20U
+
+/* The least and the most bytes of Blobs a view keeps for object URLs named across threads (a share of memory in between). */
+#define WORKER_URL_BYTES_MIN	(256ULL << 20)
+#define WORKER_URL_BYTES_MAX	(4096ULL << 20)
 
 /* Where a worker is (under the frames' lock). */
 #define WORKER_OPEN		0	/* reserved: no thread yet */
@@ -93,10 +101,18 @@ static void worker_test_delay(long microseconds);
 /* The script a worker was given, copied. */
 struct worker_script {
 	char *url;
+	char *name;
 	unsigned char *bytes;
 	size_t length;
 	struct bind_origin origin;
 	int insecure;
+	/* A module worker's script: its Content-Type and the BIND_CREDENTIALS_* of its imports. */
+	char *mime;
+	int module;
+	int credentials;
+	/* Its maker's policies, carried, and the header lines of its response (either NULL; a module may have both). */
+	char *policies;
+	char *headers;
 };
 
 /* A message that waits in a worker's inbox: the end it is for, its number and its tape. */
@@ -104,6 +120,23 @@ struct worker_entry {
 	uint64_t id;
 	int64_t seq;
 	struct bind_tape tape;
+};
+
+/* The bytes and type of a Blob that object URLs of other threads name (one allocation).  refs is under the frames' lock. */
+struct worker_blob {
+	unsigned refs;
+	size_t length;
+	size_t type_length;
+	/* The bytes, then the type (no NUL). */
+	unsigned char data[];
+};
+
+/* An object URL of the table: its text, the number of the window that made it, that window's origin, and the Blob (one reference). */
+struct worker_url {
+	char *url;
+	uint64_t owner_number;
+	struct bind_origin origin;
+	struct worker_blob *blob;
 };
 
 /* The workers of a view. */
@@ -117,6 +150,10 @@ struct view_workers {
 	struct wb_vector list;
 	/* The view ends: none is reserved or started any more. */
 	int ending;
+	/* The object URLs other threads may name (struct worker_url), the sum of their Blobs' lengths (the frames' lock), and the most that sum may be. */
+	struct wb_vector urls;
+	size_t url_bytes;
+	size_t url_limit;
 };
 
 /* One worker.  The fields are its thread's, or under the lock their comment names. */
@@ -127,6 +164,8 @@ struct view_worker {
 	uint64_t move;
 	/* The number of the window that made it (no pointer: the window may go first). */
 	uint64_t owner_number;
+	/* The number of the window at the top of the page it is of: its owner's page's, or its owner's when that is a worker (the frames' lock). */
+	uint64_t top;
 	/* WORKER_* (the frames' lock). */
 	int state;
 	/* Its thread, whether it has one, and whether it was started and is over (its own lock). */
@@ -157,6 +196,10 @@ struct view_worker {
 	uint64_t due_ns;
 	size_t requests;
 	uint64_t epoch_ns;
+	/* It is put away with its page, since when, and whether its page may not be put away for what it holds (its own lock). */
+	int frozen;
+	uint64_t frozen_ns;
+	int held;
 	/* The note told to the owner when it ends, made at its reservation so that the end allocates nothing. */
 	struct bind_tape note;
 	/* What it was given at its start (written before its thread starts). */
@@ -174,11 +217,26 @@ static int worker_calls_start(void *context, struct bind_window *owner, uint64_t
 static void worker_calls_terminate(void *context, uint64_t worker);
 static void worker_calls_forget(void *context, struct bind_window *owner);
 static void worker_calls_closing(void *context);
-static int workers_open(struct view_workers *workers, struct bind_window *owner, uint64_t *number, uint64_t *stay, uint64_t *move);
+static int workers_calls_url_put(void *context, struct bind_window *owner, const char *url, const unsigned char *bytes, size_t length, const char *type);
+static void workers_calls_url_drop(void *context, struct bind_window *window, const char *url);
+static int workers_calls_url_get(void *context, struct bind_window *window, const char *url, struct wb_buffer *bytes, struct wb_buffer *type);
+static int worker_calls_url_put(void *context, struct bind_window *owner, const char *url, const unsigned char *bytes, size_t length, const char *type);
+static void worker_calls_url_drop(void *context, struct bind_window *window, const char *url);
+static int worker_calls_url_get(void *context, struct bind_window *window, const char *url, struct wb_buffer *bytes, struct wb_buffer *type);
+static size_t workers_url_limit(void);
+static int workers_url_put(struct view_workers *workers, struct bind_window *owner, const char *url, const unsigned char *bytes, size_t length, const char *type);
+static void workers_url_drop(struct view_workers *workers, struct bind_window *window, const char *url);
+static int workers_url_get(struct view_workers *workers, struct bind_window *window, const char *url, struct wb_buffer *bytes, struct wb_buffer *type);
+static struct worker_url *workers_url_find(struct view_workers *workers, struct bind_window *window, const char *url);
+static struct worker_blob *workers_url_remove(struct view_workers *workers, struct worker_url *entry);
+static struct worker_blob *worker_blob_unref(struct worker_blob *blob);
+static int workers_open(struct view_workers *workers, struct bind_window *owner, uint64_t top, uint64_t *number, uint64_t *stay, uint64_t *move);
 static int workers_start(struct view_workers *workers, struct bind_window *owner, uint64_t number, const struct bind_worker_script *script);
 static int workers_start_thread(struct view_workers *workers, uint64_t number, struct worker_script *script, struct wb_buffer *ancestors);
 static void workers_terminate(struct view_workers *workers, uint64_t number);
 static void workers_forget(struct view_workers *workers, const struct bind_window *owner);
+static size_t workers_awake(struct view_workers *workers);
+static int worker_rests(struct view_worker *worker);
 static struct view_worker *workers_find(struct view_workers *workers, uint64_t number);
 static int worker_create(struct view_workers *workers, struct view_worker **worker);
 static int worker_script_copy(const struct bind_worker_script *script, struct worker_script *copy);
@@ -228,9 +286,9 @@ const struct bind_worker_calls view_worker_window_calls = {
 	workers_calls_terminate,
 	workers_calls_forget,
 	NULL,
-	NULL,
-	NULL,
-	NULL
+	workers_calls_url_put,
+	workers_calls_url_drop,
+	workers_calls_url_get
 };
 
 /* How a window of a worker makes workers of its own, and closes itself. */
@@ -240,9 +298,9 @@ static const struct bind_worker_calls worker_own_calls = {
 	worker_calls_terminate,
 	worker_calls_forget,
 	worker_calls_closing,
-	NULL,
-	NULL,
-	NULL
+	worker_calls_url_put,
+	worker_calls_url_drop,
+	worker_calls_url_get
 };
 
 /* How a worker's window reaches windows of other agents: its message ports only (it has no parent, frame or navigation). */
@@ -260,6 +318,8 @@ static const struct bind_remote_calls worker_remote_calls = {
 	worker_port_claim,
 	worker_port_close,
 	worker_port_forget,
+	NULL,
+	NULL,
 	NULL,
 	NULL,
 	NULL,
@@ -288,6 +348,8 @@ view_workers_create(
 	made->ports = ports;
 	made->next_number = next_number;
 	wb_vector_init(&made->list, sizeof(struct view_worker *));
+	wb_vector_init(&made->urls, sizeof(struct worker_url));
+	made->url_limit = workers_url_limit();
 
 	/* Succeeded: no worker yet. */
 	*workers = made;
@@ -316,6 +378,11 @@ view_workers_destroy(
 	/* The view's end ended them already; one left ends here. */
 	view_workers_end(workers);
 	view_workers_join(workers);
+
+	/* The object URLs no window took back. */
+	while (workers->urls.count != 0)
+		free(workers_url_remove(workers, wb_vector_at(&workers->urls, workers->urls.count - 1U)));
+	wb_vector_release(&workers->urls);
 
 	/* The list and the record. */
 	wb_vector_release(&workers->list);
@@ -506,6 +573,13 @@ view_workers_working(
 		busy = worker->state != WORKER_RUNNING;
 		wb_mutex_lock(&worker->lock);
 
+		/* One put away does nothing until its page is shown. */
+		if (worker->frozen) {
+			wb_mutex_unlock(&worker->lock);
+			continue;
+		}
+
+		/* One with news, work, requests or a timer due goes on, and is watched. */
 		if (worker->rung || worker->working || worker->requests != 0 || worker->due_ns <= by_ns)
 			busy = 1;
 		if (busy)
@@ -520,6 +594,104 @@ view_workers_working(
 	return working;
 }
 
+/*
+ * Tells whether every worker of a page rests, so that the page may be put
+ * away, and when they all do puts them all away with it.
+ */
+int
+view_workers_rest(
+	struct view_workers *workers,
+	uint64_t top)
+{
+	struct view_worker *worker;
+	uint64_t now;
+	size_t index;
+	size_t count;
+	size_t locked;
+	int rests;
+
+	/* A view without workers has none that could be busy. */
+	if (workers == NULL)
+		return 1;
+
+	/* Looks at the workers of the page, and freezes them in the same critical section. */
+	wb_mutex_lock(workers->lock);
+
+	/* Each stays locked until all were looked at, so that none begins a task in between. */
+	rests = 1;
+	count = 0;
+	for (locked = 0; rests && locked < workers->list.count; locked++) {
+		worker = *(struct view_worker **)wb_vector_at(&workers->list, locked);
+		wb_mutex_lock(&worker->lock);
+
+		/* Only the live workers of the page count. */
+		if (worker->top != top || worker->state == WORKER_ENDED || worker->closing)
+			continue;
+
+		/* One that is busy, or one too many, keeps the page from being put away. */
+		count++;
+		rests = worker_rests(worker);
+		if (count > WORKERS_KEPT_MAX)
+			rests = 0;
+	}
+
+	/* Freezes them when all rest, and lets each lock go. */
+	now = wb_os_monotonic_ns();
+	for (index = 0; index < locked; index++) {
+		worker = *(struct view_worker **)wb_vector_at(&workers->list, index);
+		if (rests && worker->top == top && !worker->frozen) {
+			worker->frozen = 1;
+			worker->frozen_ns = now;
+		}
+		wb_mutex_unlock(&worker->lock);
+	}
+
+	wb_mutex_unlock(workers->lock);
+
+	/* Succeeded: whether the page may be put away. */
+	return rests;
+}
+
+/* The workers of a page shown again go on, their clocks from where they stopped. */
+void
+view_workers_thaw(
+	struct view_workers *workers,
+	uint64_t top)
+{
+	struct view_worker *worker;
+	uint64_t now;
+	size_t index;
+
+	/* A view without workers has none put away. */
+	if (workers == NULL)
+		return;
+
+	/* Wakes the workers of the page, under the lock. */
+	wb_mutex_lock(workers->lock);
+
+	now = wb_os_monotonic_ns();
+	for (index = 0; index < workers->list.count; index++) {
+		worker = *(struct view_worker **)wb_vector_at(&workers->list, index);
+		if (worker->top != top)
+			continue;
+		wb_mutex_lock(&worker->lock);
+
+		/* Its clock and its next timer go on as if the time away had not passed. */
+		if (worker->frozen) {
+			worker->frozen = 0;
+			worker->epoch_ns += now - worker->frozen_ns;
+			if (worker->due_ns != UINT64_MAX)
+				worker->due_ns += now - worker->frozen_ns;
+			worker->rung = 1;
+			wb_cond_signal(&worker->changed);
+		}
+
+		wb_mutex_unlock(&worker->lock);
+	}
+
+	wb_mutex_unlock(workers->lock);
+}
+
 /* open of a window of the view's threads. */
 static int
 workers_calls_open(
@@ -529,8 +701,11 @@ workers_calls_open(
 	uint64_t *stay,
 	uint64_t *move)
 {
-	/* The view's workers. */
-	return workers_open(context, owner, worker, stay, move);
+	const struct page *page;
+
+	/* The view's workers, under the number of the window at the top of the owner's page. */
+	page = owner->host.context;
+	return workers_open(context, owner, page->window->number, worker, stay, move);
 }
 
 /* start of a window of the view's threads. */
@@ -578,7 +753,7 @@ worker_calls_open(
 
 	/* The workers of the view the worker is one of. */
 	worker = context;
-	return workers_open(worker->workers, owner, number, stay, move);
+	return workers_open(worker->workers, owner, worker->top, number, stay, move);
 }
 
 /* start of a worker's window. */
@@ -634,11 +809,328 @@ worker_calls_closing(
 	worker->self_closing = 1;
 }
 
+/* url_put of a window of the view's threads. */
+static int
+workers_calls_url_put(
+	void *context,
+	struct bind_window *owner,
+	const char *url,
+	const unsigned char *bytes,
+	size_t length,
+	const char *type)
+{
+	/* The view's table. */
+	return workers_url_put(context, owner, url, bytes, length, type);
+}
+
+/* url_drop of a window of the view's threads. */
+static void
+workers_calls_url_drop(
+	void *context,
+	struct bind_window *window,
+	const char *url)
+{
+	/* The view's table. */
+	workers_url_drop(context, window, url);
+}
+
+/* url_get of a window of the view's threads. */
+static int
+workers_calls_url_get(
+	void *context,
+	struct bind_window *window,
+	const char *url,
+	struct wb_buffer *bytes,
+	struct wb_buffer *type)
+{
+	/* The view's table. */
+	return workers_url_get(context, window, url, bytes, type);
+}
+
+/* url_put of a worker's window. */
+static int
+worker_calls_url_put(
+	void *context,
+	struct bind_window *owner,
+	const char *url,
+	const unsigned char *bytes,
+	size_t length,
+	const char *type)
+{
+	struct view_worker *worker;
+
+	/* The table of the view the worker is one of. */
+	worker = context;
+	return workers_url_put(worker->workers, owner, url, bytes, length, type);
+}
+
+/* url_drop of a worker's window. */
+static void
+worker_calls_url_drop(
+	void *context,
+	struct bind_window *window,
+	const char *url)
+{
+	struct view_worker *worker;
+
+	/* The table of the view the worker is one of. */
+	worker = context;
+	workers_url_drop(worker->workers, window, url);
+}
+
+/* url_get of a worker's window. */
+static int
+worker_calls_url_get(
+	void *context,
+	struct bind_window *window,
+	const char *url,
+	struct wb_buffer *bytes,
+	struct wb_buffer *type)
+{
+	struct view_worker *worker;
+
+	/* The table of the view the worker is one of. */
+	worker = context;
+	return workers_url_get(worker->workers, window, url, bytes, type);
+}
+
+/* The most bytes of Blobs a view keeps for object URLs: an eighth of memory, within bounds. */
+static size_t
+workers_url_limit(void)
+{
+#ifdef WORKER_TEST_URL_LIMIT
+	return WORKER_TEST_URL_LIMIT;
+#else
+	uint64_t memory;
+	uint64_t limit;
+	int error;
+
+	/* The least when the memory is not known. */
+	memory = 0;
+	error = wb_os_physical_memory(&memory);
+	if (error != 0)
+		memory = 0;
+	limit = memory / 8U;
+	if (limit < WORKER_URL_BYTES_MIN)
+		limit = WORKER_URL_BYTES_MIN;
+	if (limit > WORKER_URL_BYTES_MAX)
+		limit = WORKER_URL_BYTES_MAX;
+
+	/* A share of the address space of a 32-bit program. */
+	if (limit > SIZE_MAX / 4U)
+		limit = SIZE_MAX / 4U;
+	return (size_t)limit;
+#endif
+}
+
+/*
+ * Keeps a copy of a Blob's bytes and type under an object URL that owner made
+ * (on owner's thread).  Returns 0; EAGAIN when too much is kept already; or
+ * ENOMEM.
+ */
+static int
+workers_url_put(
+	struct view_workers *workers,
+	struct bind_window *owner,
+	const char *url,
+	const unsigned char *bytes,
+	size_t length,
+	const char *type)
+{
+	struct worker_url entry;
+	struct worker_blob *blob;
+	size_t type_length;
+	int fits;
+	int error;
+
+	/* What is known not to fit is not copied. */
+	wb_mutex_lock(workers->lock);
+	fits = length <= workers->url_limit && workers->url_bytes <= workers->url_limit - length;
+	wb_mutex_unlock(workers->lock);
+	if (!fits)
+		return EAGAIN;
+
+	/* The copy, made outside the lock. */
+	type_length = strlen(type);
+	if (length > SIZE_MAX - sizeof(*blob) - type_length)
+		return ENOMEM;
+	blob = malloc(sizeof(*blob) + length + type_length);
+	if (blob == NULL)
+		return ENOMEM;
+	blob->refs = 1;
+	blob->length = length;
+	blob->type_length = type_length;
+	if (length != 0)
+		memcpy(blob->data, bytes, length);
+	memcpy(blob->data + length, type, type_length);
+	memset(&entry, 0, sizeof(entry));
+	entry.url = strdup(url);
+	if (entry.url == NULL) {
+		free(blob);
+		return ENOMEM;
+	}
+	entry.owner_number = owner->number;
+	entry.origin = *bind_window_origin(owner);
+	entry.blob = blob;
+
+	/* Into the table, looked at again as others may have put theirs. */
+	error = 0;
+	wb_mutex_lock(workers->lock);
+
+	if (length > workers->url_limit || workers->url_bytes > workers->url_limit - length)
+		error = EAGAIN;
+	if (error == 0)
+		error = wb_vector_push(&workers->urls, &entry);
+	if (error == 0)
+		workers->url_bytes += length;
+
+	wb_mutex_unlock(workers->lock);
+	if (error != 0) {
+		free(entry.url);
+		free(blob);
+	}
+	return error;
+}
+
+/* Lets go of the copy a URL names, when it is of the origin of window. */
+static void
+workers_url_drop(
+	struct view_workers *workers,
+	struct bind_window *window,
+	const char *url)
+{
+	struct worker_url *entry;
+	struct worker_blob *freed;
+
+	/* Out of the table under the lock, freed outside it. */
+	freed = NULL;
+	wb_mutex_lock(workers->lock);
+
+	entry = workers_url_find(workers, window, url);
+	if (entry != NULL)
+		freed = workers_url_remove(workers, entry);
+
+	wb_mutex_unlock(workers->lock);
+	free(freed);
+}
+
+/*
+ * Appends the bytes and the type a URL names to the buffers (either may be
+ * NULL), when it is of the origin of window.  Returns 0; ENOENT when none is;
+ * or ENOMEM.
+ */
+static int
+workers_url_get(
+	struct view_workers *workers,
+	struct bind_window *window,
+	const char *url,
+	struct wb_buffer *bytes,
+	struct wb_buffer *type)
+{
+	struct worker_url *entry;
+	struct worker_blob *blob;
+	struct worker_blob *freed;
+	int error;
+
+	/* A reference keeps the Blob while it is copied outside the lock. */
+	blob = NULL;
+	wb_mutex_lock(workers->lock);
+
+	entry = workers_url_find(workers, window, url);
+	if (entry != NULL) {
+		blob = entry->blob;
+		blob->refs++;
+	}
+
+	wb_mutex_unlock(workers->lock);
+	if (blob == NULL)
+		return ENOENT;
+
+	/* The copies, which no other thread waits for. */
+	error = 0;
+	if (bytes != NULL && blob->length != 0)
+		error = wb_buffer_append(bytes, blob->data, blob->length);
+	if (error == 0 && type != NULL && blob->type_length != 0)
+		error = wb_buffer_append(type, blob->data + blob->length, blob->type_length);
+
+	/* The reference back; the last one frees. */
+	wb_mutex_lock(workers->lock);
+	freed = worker_blob_unref(blob);
+	wb_mutex_unlock(workers->lock);
+	free(freed);
+	return error;
+}
+
+/* Finds the entry of a URL that window's origin may name (the frames' lock held). */
+static struct worker_url *
+workers_url_find(
+	struct view_workers *workers,
+	struct bind_window *window,
+	const char *url)
+{
+	struct worker_url *entry;
+	const struct bind_origin *origin;
+	size_t index;
+	int differs;
+	int same;
+
+	origin = bind_window_origin(window);
+	for (index = 0; index < workers->urls.count; index++) {
+		entry = wb_vector_at(&workers->urls, index);
+		differs = strcmp(entry->url, url);
+		if (differs != 0)
+			continue;
+		same = bind_origin_same(origin, &entry->origin);
+		if (same)
+			return entry;
+	}
+
+	/* Succeeded: none is named. */
+	return NULL;
+}
+
+/*
+ * Takes an entry out of the table (the frames' lock held, or no other thread
+ * left), the last one taking its place.  Returns the Blob to free, or NULL
+ * when a copy of it is being read.
+ */
+static struct worker_blob *
+workers_url_remove(
+	struct view_workers *workers,
+	struct worker_url *entry)
+{
+	struct worker_url *last;
+	struct worker_blob *blob;
+
+	blob = entry->blob;
+	free(entry->url);
+	workers->url_bytes -= blob->length;
+	last = wb_vector_at(&workers->urls, workers->urls.count - 1U);
+	if (entry != last)
+		*entry = *last;
+	workers->urls.count--;
+	return worker_blob_unref(blob);
+}
+
+/* Lets go of a reference to a Blob (the frames' lock held): the Blob when it was the last, for the caller to free, else NULL. */
+static struct worker_blob *
+worker_blob_unref(
+	struct worker_blob *blob)
+{
+	blob->refs--;
+	if (blob->refs != 0)
+		return NULL;
+
+	/* Succeeded: no one reads it any more. */
+	return blob;
+}
+
 /* Reserves a worker of a window: its number and the ends of its pair. */
 static int
 workers_open(
 	struct view_workers *workers,
 	struct bind_window *owner,
+	uint64_t top,
 	uint64_t *number,
 	uint64_t *stay,
 	uint64_t *move)
@@ -649,7 +1141,7 @@ workers_open(
 	/* Without a loader a worker's thread has no client; a view that ends, or has its workers, takes no more. */
 	wb_mutex_lock(workers->lock);
 
-	if (workers->ending || workers->list.count >= WORKERS_MAX || workers->view == NULL || view_loader(workers->view) == NULL) {
+	if (workers->ending || workers_awake(workers) >= WORKERS_MAX || workers->view == NULL || view_loader(workers->view) == NULL) {
 		wb_mutex_unlock(workers->lock);
 		return EAGAIN;
 	}
@@ -661,6 +1153,7 @@ workers_open(
 	if (error == 0) {
 		worker->number = (*workers->next_number)++;
 		worker->owner_number = owner->number;
+		worker->top = top;
 		error = wb_vector_push(&workers->list, &worker);
 		if (error != 0) {
 			view_ports_close(workers->ports, worker->stay);
@@ -838,6 +1331,7 @@ workers_forget(
 	const struct bind_window *owner)
 {
 	struct view_worker *worker;
+	struct worker_url *entry;
 	size_t index;
 
 	/* Under the lock. */
@@ -849,7 +1343,60 @@ workers_forget(
 			worker_ask_end(worker, WORKER_END_ASKED);
 	}
 
+	/* The object URLs the window made name nothing any more (the last entry takes the place of one removed). */
+	index = 0;
+	while (index < workers->urls.count) {
+		entry = wb_vector_at(&workers->urls, index);
+		if (entry->owner_number != owner->number) {
+			index++;
+			continue;
+		}
+		free(workers_url_remove(workers, entry));
+	}
+
 	wb_mutex_unlock(workers->lock);
+}
+
+/* Counts the workers that are not put away with their pages (the frames' lock held). */
+static size_t
+workers_awake(
+	struct view_workers *workers)
+{
+	struct view_worker *worker;
+	size_t index;
+	size_t count;
+
+	/* Each, under its lock. */
+	count = 0;
+	for (index = 0; index < workers->list.count; index++) {
+		worker = *(struct view_worker **)wb_vector_at(&workers->list, index);
+		wb_mutex_lock(&worker->lock);
+
+		if (!worker->frozen)
+			count++;
+
+		wb_mutex_unlock(&worker->lock);
+	}
+
+	/* Succeeded: how many are awake. */
+	return count;
+}
+
+/* Tells whether a worker sleeps with nothing on its way (the frames' lock and its own held). */
+static int
+worker_rests(
+	struct view_worker *worker)
+{
+	/* One already put away is resting. */
+	if (worker->frozen)
+		return 1;
+
+	/* Its script is not yet running, or it is at work, waits for a request or has a stream of events. */
+	if (worker->state != WORKER_RUNNING || worker->working || worker->requests != 0 || worker->held)
+		return 0;
+
+	/* Succeeded: nothing of it goes on, though messages may wait for it. */
+	return 1;
 }
 
 /* Finds a worker by its number (the frames' lock held). */
@@ -917,11 +1464,15 @@ worker_script_copy(
 	const struct bind_worker_script *script,
 	struct worker_script *copy)
 {
-	/* The URL and the bytes. */
+	/* The URL, the name, the type and the bytes. */
 	memset(copy, 0, sizeof(*copy));
 	copy->url = strdup(script->url);
-	if (copy->url == NULL)
+	copy->name = strdup(script->name != NULL ? script->name : "");
+	copy->mime = strdup(script->mime != NULL ? script->mime : "");
+	if (copy->url == NULL || copy->name == NULL || copy->mime == NULL) {
+		worker_script_release(copy);
 		return ENOMEM;
+	}
 	if (script->length != 0) {
 		copy->bytes = malloc(script->length);
 		if (copy->bytes == NULL) {
@@ -931,8 +1482,30 @@ worker_script_copy(
 		memcpy(copy->bytes, script->bytes, script->length);
 		copy->length = script->length;
 	}
+
+	/* Its maker's policies, when it takes them. */
+	if (script->policies != NULL) {
+		copy->policies = strdup(script->policies);
+		if (copy->policies == NULL) {
+			worker_script_release(copy);
+			return ENOMEM;
+		}
+	}
+
+	/* The header lines of its response, when it takes those. */
+	if (script->headers != NULL) {
+		copy->headers = strndup(script->headers, script->headers_length);
+		if (copy->headers == NULL) {
+			worker_script_release(copy);
+			return ENOMEM;
+		}
+	}
+
+	/* The rest, by value. */
 	copy->origin = *script->origin;
 	copy->insecure = script->insecure;
+	copy->module = script->module;
+	copy->credentials = script->credentials;
 
 	/* Succeeded: the copy is the caller's. */
 	return 0;
@@ -943,9 +1516,13 @@ static void
 worker_script_release(
 	struct worker_script *script)
 {
-	/* The URL and the bytes. */
+	/* The URL, the name, the type and the bytes. */
 	free(script->url);
+	free(script->name);
+	free(script->mime);
 	free(script->bytes);
+	free(script->policies);
+	free(script->headers);
 	memset(script, 0, sizeof(*script));
 }
 
@@ -1057,7 +1634,9 @@ worker_reap(
 	if (worker->threaded)
 		wb_thread_join(&worker->thread);
 
-	/* Its client, then what it left that was kept alive (the loader's, or the client's, is gone). */
+	/* What it left that is kept alive goes on on the view's client; then its own goes, and what is left. */
+	if (worker->left.first != NULL)
+		view_take_left(worker->workers->view, &worker->left);
 	if (worker->client != NULL)
 		net_loader_client_close(worker->client);
 	worker->client = NULL;
@@ -1200,8 +1779,19 @@ worker_make_page(
 	if (!begun)
 		return ECANCELED;
 	error = page_load_worker(page, worker->script.url, &worker->script.origin, worker->script.insecure);
+
+	/*
+	 * Its policies, before any of its code: a classic script's are those of its response, or else its maker's, carried.
+	 * A module starts under its maker's, and takes its response's once its imports are loaded (page_run_worker_module).
+	 */
+	if (error == 0 && !worker->script.module && worker->script.headers != NULL)
+		error = page_policy_install_worker(page->window, worker->script.headers, strlen(worker->script.headers), worker->script.url);
+	else if (error == 0 && worker->script.policies != NULL)
+		error = bind_csp_take(page->window, worker->script.policies);
+
+	/* The global. */
 	if (error == 0)
-		error = bind_worker_scope(page->window, worker->move);
+		error = bind_worker_scope(page->window, worker->move, worker->script.name, worker->script.url, worker->script.module);
 	vm_agent_task_end(worker->agent);
 	if (error == VM_TERMINATED)
 		return ECANCELED;
@@ -1226,20 +1816,13 @@ worker_task_script(
 	struct view_worker *worker)
 {
 	struct wb_units units;
-	const unsigned char *bytes;
-	size_t length;
 	int begun;
+	int loaded;
 	int error;
 
 	/* The script's text, without a byte order mark (a bad sequence is U+FFFD). */
-	bytes = worker->script.bytes;
-	length = worker->script.length;
-	if (length >= 3U && bytes[0] == 0xefU && bytes[1] == 0xbbU && bytes[2] == 0xbfU) {
-		bytes += 3;
-		length -= 3U;
-	}
 	wb_units_init(&units);
-	error = wb_utf8_to_units(bytes, length, &units);
+	error = bind_worker_script_units(worker->script.bytes, worker->script.length, &units);
 	if (error != 0) {
 		wb_units_release(&units);
 		worker_task_result(worker, error);
@@ -1248,8 +1831,13 @@ worker_task_script(
 
 	/* From now on it is running. */
 	wb_mutex_lock(worker->workers->lock);
+	wb_mutex_lock(&worker->lock);
+
+	worker->working = 1;
 	if (worker->state != WORKER_ENDED)
 		worker->state = WORKER_RUNNING;
+
+	wb_mutex_unlock(&worker->lock);
 	wb_mutex_unlock(worker->workers->lock);
 
 	/* The script, then the port. */
@@ -1258,11 +1846,25 @@ worker_task_script(
 		wb_units_release(&units);
 		return;
 	}
+	/* A module runs even when its text is empty, as its type is looked at; a classic script that is empty does nothing. */
 	error = 0;
-	if (units.length != 0)
-		error = bind_run_script_external(worker->page->window, units.data, units.length, worker->script.url, 1, BIND_SCRIPT_BY_URL);
+	loaded = 1;
+	if (worker->script.module)
+		error = page_run_worker_module(worker->page, worker->script.url, units.data, units.length, worker->script.mime,
+		    worker->script.credentials, worker->script.headers, &loaded);
+	else if (units.length != 0)
+		error = bind_run_script_external(worker->page->window, units.data, units.length, worker->script.url, 0, BIND_SCRIPT_BY_URL);
 	worker_task_result(worker, error);
-	if (error != VM_TERMINATED) {
+
+	/* A module that did not load ends the worker, which its owner hears as a failure (unless it asked for the end itself). */
+	if (!loaded && error == 0) {
+		wb_mutex_lock(&worker->lock);
+
+		if (!worker->closing)
+			worker->failed = 1;
+
+		wb_mutex_unlock(&worker->lock);
+	} else if (error != VM_TERMINATED) {
 		error = bind_worker_open(worker->page->window);
 		worker_task_result(worker, error);
 	}
@@ -1381,7 +1983,16 @@ worker_wait(
 	/* The wait, under the lock. */
 	wb_mutex_lock(&worker->lock);
 
-	while (!worker->rung) {
+	while (!worker->closing) {
+		/* One put away waits for its page to be shown, whatever comes. */
+		if (worker->frozen) {
+			(void)wb_cond_wait_for(&worker->changed, &worker->lock, WORKER_WAIT_MAX);
+			continue;
+		}
+
+		/* Work has come, or the next timer is due. */
+		if (worker->rung)
+			break;
 		now = wb_os_monotonic_ns();
 		if (deadline != UINT64_MAX && now >= deadline)
 			break;
@@ -1613,7 +2224,11 @@ worker_publish(
 	uint64_t deadline;
 	size_t requests;
 	int preparing;
+	int held;
 	int watched;
+
+	/* A worker lays nothing out, so the fonts' ready is looked at here (its next turn settles it). */
+	page_fonts_check(worker->page);
 
 	/* The next timer, and the requests and scripts on their way. */
 	deadline = worker_deadline(worker);
@@ -1621,6 +2236,7 @@ worker_publish(
 	preparing = page_scripts_preparing(worker->page);
 	if (preparing)
 		requests++;
+	held = bind_windows_event_sources(worker->page->window, worker->page->windows);
 
 	/* Under the lock, then the settle looks again. */
 	wb_mutex_lock(&worker->lock);
@@ -1628,6 +2244,7 @@ worker_publish(
 	worker->working = 0;
 	worker->due_ns = deadline;
 	worker->requests = requests;
+	worker->held = held;
 	watched = worker->watched;
 	worker->watched = 0;
 

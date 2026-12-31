@@ -52,6 +52,38 @@ struct dp_table {
 	int changed;
 };
 
+/* What dp_inspect found of one copy of a GPT. */
+enum dp_copy_state {
+	DP_COPY_VALID,
+	DP_COPY_HEADER_BAD,
+	DP_COPY_ENTRIES_BAD,
+	DP_COPY_RECORDS_BAD,
+	DP_COPY_UNREADABLE
+};
+
+/* What may be done about a GPT's two copies. */
+enum dp_repair_verdict {
+	DP_REPAIR_SAME,		/* both are valid and agree */
+	DP_REPAIR_ONE,		/* one is valid, the other is damaged */
+	DP_REPAIR_DIFFERENT,	/* both are valid and disagree */
+	DP_REPAIR_REFUSED	/* reason and refusal say why */
+};
+
+/*
+ * The two copies of a disk's GPT, each looked at alone: index 0 is the
+ * primary at sector 1, index 1 the backup at the last sector.  view[i] is a
+ * table that holds only that copy; its parts are set only for a valid one.
+ * dp_repair_free frees it all.
+ */
+struct dp_repair {
+	struct dp_table view[2];
+	enum dp_copy_state state[2];
+	int read_error[2];
+	enum dp_repair_verdict verdict;
+	int refusal;
+	const char *reason;
+};
+
 int dp_load(struct dp_table *, const struct dp_io *);
 
 /*
@@ -81,4 +113,22 @@ int dp_modify(struct dp_table *, unsigned, const char *, const char *, const cha
  * potentially partial writes.
  */
 int dp_write(struct dp_table *, int *started);
+
+/*
+ * Looks at both copies of a GPT, each alone, and says what may be done about
+ * them.  Writes nothing.  Returns 0 once it has looked, also when it refuses
+ * (the verdict is DP_REPAIR_REFUSED, with the errno value and a sentence),
+ * and an errno value only when it could not look, with nothing left to free.
+ */
+int dp_inspect(struct dp_repair *, const struct dp_io *);
+
+/*
+ * Writes the copy that is not source from the valid copy source, 0 for the
+ * primary or 1 for the backup; the source copy and the MBR are not written.
+ * The caller holds the media as for dp_write.  started distinguishes a
+ * preflight rejection from potentially partial writes.
+ */
+int dp_repair_write(struct dp_repair *, unsigned source, int *started);
+
+void dp_repair_free(struct dp_repair *);
 #endif

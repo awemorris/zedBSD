@@ -1,0 +1,26 @@
+<!DOCTYPE html><body><script>
+const T=(n,v)=>console.log('TT '+n+': '+v),E=(n,f)=>{try{const v=f();T(n,v===undefined||v===null?v:v&&v.constructor&&typeof v==='object'?v.constructor.name:v)}catch(e){T(n,e.name)}};
+const pic=(w,h,c)=>{const o=new OffscreenCanvas(w,h),x=o.getContext('2d');x.fillStyle=c;x.fillRect(0,0,w,h);return o.transferToImageBitmap()};
+const px=(s,x=1,y=1)=>{const c=document.createElement('canvas');c.width=c.height=80;const g=c.getContext('2d');g.drawImage(s,0,0);return [...g.getImageData(x,y,1,1).data].join(',')};
+const el=(w,h)=>{const c=document.createElement('canvas');if(w!==undefined){c.width=w;c.height=h}document.body.append(c);return c};
+const size=c=>{const r=c.getBoundingClientRect();return r.width+'x'+r.height+' attr '+c.width+'x'+c.height};
+onload=async()=>{
+E('interface',()=>typeof ImageBitmapRenderingContext);E('construct',()=>new ImageBitmapRenderingContext());E('tag',()=>Object.prototype.toString.call(el(1,1).getContext('bitmaprenderer')));
+const c=el(40,30),r=c.getContext('bitmaprenderer');T('same',r===c.getContext('bitmaprenderer'));T('canvas',r.canvas===c);T('2d after',c.getContext('2d'));T('webgl after',c.getContext('webgl'));
+const d=el(4,4);d.getContext('2d');T('after 2d',d.getContext('bitmaprenderer'));
+T('empty',px(c));let b=pic(20,10,'red');E('take',()=>r.transferFromImageBitmap(b));T('taken',b.width+'x'+b.height);T('pixel',px(c)+' | '+px(c,25,15)+' | '+px(c,39,29));T('size',size(c));
+E('again',()=>r.transferFromImageBitmap(b));T('kept',px(c));
+c.width=60;T('width set',px(c)+' '+size(c));b=pic(20,10,'blue');r.transferFromImageBitmap(b);c.setAttribute('height',50);T('height attr',px(c)+' '+size(c));
+r.transferFromImageBitmap(pic(20,10,'lime'));r.transferFromImageBitmap(null);T('null',px(c)+' '+size(c));
+E('no argument',()=>r.transferFromImageBitmap());E('wrong',()=>r.transferFromImageBitmap({}));E('undefined',()=>r.transferFromImageBitmap(undefined));
+const o=el(20,20),q=o.getContext('bitmaprenderer',{alpha:false});T('opaque empty',px(o));q.transferFromImageBitmap(pic(20,20,'rgba(255,0,0,.5)'));T('opaque',px(o));const h=el(20,20),hq=h.getContext('bitmaprenderer');hq.transferFromImageBitmap(pic(20,20,'rgba(255,0,0,.5)'));T('alpha',px(h));
+T('data url',o.toDataURL().length>100);T('empty url',el(5,5).toDataURL().slice(0,22));
+T('attributes',q.getContextAttributes?JSON.stringify(q.getContextAttributes()):'none');
+const f=new OffscreenCanvas(16,16),fr=f.getContext('bitmaprenderer');T('offscreen',fr&&fr.constructor.name+' '+(fr.canvas===f)+' '+f.getContext('2d'));fr.transferFromImageBitmap(pic(16,16,'yellow'));T('offscreen pixel',px(f));E('offscreen take',()=>{const t=f.transferToImageBitmap();return t.width+' '+px(t)+' then '+px(f)});
+E('offscreen blob',()=>f.convertToBlob({}));
+const z=el(0,10),zr=z.getContext('bitmaprenderer');zr.transferFromImageBitmap(pic(5,5,'red'));T('zero',size(z));
+const s=el();const sr=s.getContext('bitmaprenderer');sr.transferFromImageBitmap(pic(7,9,'red'));T('default',size(s)+' '+px(s));s.style.width='70px';T('css width',size(s));s.style.cssText='width:auto;height:18px';T('css height',size(s));
+const m=await createImageBitmap(c);T('createImageBitmap',m.width+'x'+m.height);const cp=el(9,9),cr=cp.getContext('bitmaprenderer');cr.transferFromImageBitmap(pic(9,9,'red'));T('copy',px(await createImageBitmap(cp)));
+const img=await createImageBitmap(cp);structuredClone(img,{transfer:[img]});E('transferred',()=>cr.transferFromImageBitmap(img));const cl=pic(3,3,'red');cl.close();E('closed',()=>cr.transferFromImageBitmap(cl));
+T('clone',px(cp.cloneNode()));T('pattern',(()=>{const x=el(30,30).getContext('2d');x.fillStyle=x.createPattern(cp,'repeat');x.fillRect(0,0,30,30);return [...x.getImageData(20,20,1,1).data].join()})());
+o.toBlob(x=>T('blob',x.type));await new Promise(k=>setTimeout(k,50));T('done',1)}</script>

@@ -182,8 +182,12 @@ struct media_encoder_info {
  * device_uuid and driver_uuid name the device wanted (a row of
  * media_encoder_query; all zero for any, a non-zero pair leaves the
  * software back ends out).  threads is how a software back end makes its
- * threads (NULL: the system's threads, named media-encode) and
- * thread_count how many (0: its own choice).
+ * threads (NULL: the system's threads; a caller's start is given
+ * threads->name, or "media-encode" when it is NULL) and thread_count how
+ * many at most (0: its own choice).  The software H.264 encoder cuts a
+ * picture into one slice for each thread, at most 8 and no slice under 4
+ * rows of macroblocks; its own choice is up to 4, by the processors, for
+ * RECORDING and 1 for LOW_LATENCY.
  */
 struct media_encoder_config {
 	unsigned codec;
@@ -382,10 +386,19 @@ int media_encoder_receive(struct media_encoder *encoder, unsigned flags, struct 
 int media_encoder_set_rate(struct media_encoder *encoder, uint32_t bitrate, uint32_t max_bitrate);
 
 /*
+ * Changes the quantizer of an encoder opened with CQP, from the next picture
+ * sent (key pictures are derived from it as they are from config.qp at the
+ * open).  Returns 0; EINVAL for another rate control or a qp outside the back
+ * end's min_qp to max_qp (the quantizer stays); ENOTSUP for a back end that
+ * cannot; MEDIA_PROBLEM_LOST.
+ */
+int media_encoder_set_quantizer(struct media_encoder *encoder, unsigned qp);
+
+/*
  * Writes the codec data of a form (MEDIA_CODEC_DATA_*) into buffer and its
  * size into *length.  Returns 0; ENOBUFS when size is too small (*length
- * is the size needed); ENOTSUP for a form the codec has no such data in
- * (or AVCC, which is not made yet); EINVAL; MEDIA_PROBLEM_LOST.
+ * is the size needed); ENOTSUP for a form the codec has no such data in;
+ * EINVAL; MEDIA_PROBLEM_LOST.
  */
 int media_encoder_codec_data(const struct media_encoder *encoder, unsigned form, uint8_t *buffer, size_t size, size_t *length);
 

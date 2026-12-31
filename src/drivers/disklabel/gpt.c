@@ -1332,6 +1332,9 @@ selected_copy:
 	kern_memcpy(entries, selected_entries,
 	       selected->active_count * sizeof(*entries));
 
+	/* Records the kind of table the entries came from. */
+	disk_set_table(disk, "gpt");
+
 	/* Handles the bounded condition. */
 	if (bounded) {
 		decimal_u64(logical_last_text, logical_last);

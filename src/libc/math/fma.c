@@ -15,11 +15,13 @@
  * with everything below 64 bits folded into its sticky bit.
  */
 
+#include <fenv.h>
 #include <math.h>
 #include <stdint.h>
 
 #include "src/libc/math/math-internal.h"
 
+#if !LIBM_FMA_HARDWARE
 /*
  * A 128-bit unsigned integer as two halves.
  */
@@ -36,7 +38,46 @@ static void libm_add(struct libm_u128 *sum, const struct libm_u128 *addend);
 static void libm_subtract(struct libm_u128 *difference, const struct libm_u128 *subtrahend);
 static double libm_round_u128(unsigned int sign, const struct libm_u128 *value, int exponent);
 static double libm_fma_special(double x, double y, double z);
+static double libm_fmaf_odd(double product, double addend);
+#endif
 
+#if LIBM_FMA_HARDWARE
+/*
+ * Returns x * y + z rounded once using the processor instruction.
+ */
+double
+fma(
+	double x,
+	double y,
+	double z)
+{
+	double result;
+
+	/* One fused multiply-add instruction rounds once. */
+	result = libm_fma_hardware(x, y, z);
+
+	/* Succeeded: the fused product and sum. */
+	return result;
+}
+
+/*
+ * Returns x * y + z rounded once to binary32 using the processor instruction.
+ */
+float
+fmaf(
+	float x,
+	float y,
+	float z)
+{
+	float result;
+
+	/* One fused multiply-add instruction rounds once. */
+	result = libm_fmaf_hardware(x, y, z);
+
+	/* Succeeded: the fused product and sum. */
+	return result;
+}
+#else
 /*
  * Returns x * y + z rounded once.
  */
@@ -123,8 +164,13 @@ fma(
 
 	/* Operands of opposite signs subtract the smaller from the larger. */
 	order = libm_compare(&product, &term);
-	if (order == 0)
+	if (order == 0) {
+#ifdef __ZED_FENV_HARDWARE
+		if (__libm_round_mode() == FE_DOWNWARD)
+			return -0.0;
+#endif
 		return 0.0;
+	}
 	if (order > 0) {
 		libm_subtract(&product, &term);
 		sign = product_sign;
@@ -157,11 +203,11 @@ fmaf(
 	float y,
 	float z)
 {
+	struct libm_guard guard;
 	double product;
+	double addend;
 	double sum;
-	double sum_error;
-	double partial;
-	uint64_t bits;
+	double odd;
 	uint64_t magnitude;
 	uint64_t z_magnitude;
 	float narrowed;
@@ -172,40 +218,40 @@ fmaf(
 	 * and widening a float changes none of them.
 	 */
 	product = (double)x * (double)y;
+	addend = (double)z;
 	magnitude = libm_bits(product) & LIBM_DOUBLE_MAGNITUDE;
-	z_magnitude = libm_bits((double)z) & LIBM_DOUBLE_MAGNITUDE;
+	z_magnitude = libm_bits(addend) & LIBM_DOUBLE_MAGNITUDE;
 	if (magnitude >= LIBM_DOUBLE_INFINITY || z_magnitude >= LIBM_DOUBLE_INFINITY) {
-		sum = libm_fma_special((double)x, (double)y, (double)z);
+		sum = libm_fma_special((double)x, (double)y, addend);
 		return __libm_narrow(sum);
 	}
 
 	/* A zero product or addend makes the double sum exact, so that the narrowing is the only rounding. */
 	if (magnitude == 0U || z_magnitude == 0U)
-		return __libm_narrow(product + (double)z);
-
-	/* Adds z and recovers the rounding error of the addition (TwoSum). */
-	sum = product + (double)z;
-	partial = sum - product;
-	sum_error = (product - (sum - partial)) + ((double)z - partial);
-
-	/* An exact sum or one already odd needs no adjustment. */
-	bits = libm_bits(sum);
-	if (sum_error == 0.0 || (bits & 1U) != 0U)
-		return __libm_narrow(sum);
+		return __libm_narrow(product + addend);
 
 	/*
-	 * Steps the even sum one unit towards the exact value, which is on
-	 * the side the error points to.  Moving the magnitude up adds to the
-	 * encoding and moving it down subtracts.
+	 * Round-to-odd via TwoSum requires round-to-nearest; wrap it in the
+	 * guard when a directed mode is active, then narrow in the caller's mode.
 	 */
-	if ((sum_error > 0.0) == (sum > 0.0)) {
-		bits++;
+	if (__libm_guard_enter(&guard) != 0) {
+		LIBM_OPT_BARRIER(product);
+		LIBM_OPT_BARRIER(addend);
+		odd = libm_fmaf_odd(product, addend);
+		LIBM_FORCE_EVAL(odd);
+		odd = __libm_guard_leave(&guard, odd);
 	} else {
-		bits--;
+		odd = libm_fmaf_odd(product, addend);
 	}
 
+	/* Exact cancellation of nonzero operands produces -0 only in FE_DOWNWARD. */
+#ifdef __ZED_FENV_HARDWARE
+	if (odd == 0.0 && guard.mode == FE_DOWNWARD)
+		odd = -0.0;
+#endif
+
 	/* Rounds to float, which also reports the float range. */
-	narrowed = __libm_narrow(libm_from_bits(bits));
+	narrowed = __libm_narrow(odd);
 
 	/* Succeeded: the float result. */
 	return narrowed;
@@ -249,6 +295,42 @@ libm_fma_special(
 
 	/* Succeeded: the infinite product is the result. */
 	return x * y;
+}
+
+/* Computes product + addend rounded to odd in round-to-nearest. */
+static __attribute__((__noinline__)) double
+libm_fmaf_odd(
+	double product,
+	double addend)
+{
+	double sum;
+	double partial;
+	double sum_error;
+	uint64_t bits;
+
+	/* Adds addend and recovers the rounding error of the addition (TwoSum). */
+	sum = product + addend;
+	partial = sum - product;
+	sum_error = (product - (sum - partial)) + (addend - partial);
+
+	/* An exact sum or one already odd needs no adjustment. */
+	bits = libm_bits(sum);
+	if (sum_error == 0.0 || (bits & 1U) != 0U)
+		return sum;
+
+	/*
+	 * Steps the even sum one unit towards the exact value, which is on
+	 * the side the error points to.  Moving the magnitude up adds to the
+	 * encoding and moving it down subtracts.
+	 */
+	if ((sum_error > 0.0) == (sum > 0.0)) {
+		bits++;
+	} else {
+		bits--;
+	}
+
+	/* Succeeded: the double rounded to odd. */
+	return libm_from_bits(bits);
 }
 
 /*
@@ -460,3 +542,4 @@ libm_subtract(
 	difference->low -= subtrahend->low;
 	difference->high -= subtrahend->high;
 }
+#endif

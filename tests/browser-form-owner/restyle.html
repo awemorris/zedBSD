@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<style>form:invalid { color: rgb(255, 0, 0); } #s1:default, #s2:default { color: rgb(0, 0, 255); }</style>
+<body>
+<table><form id="f"><tr><td><input id="i" name="i" required><button id="s1">a</button><button id="s2">b</button></td></tr></form></table>
+<script>
+function say(name, value) { console.log("TT " + name + ": " + value); }
+const $ = id => document.getElementById(id), c = id => getComputedStyle($(id)).color;
+const f = $("f"), i = $("i"), s1 = $("s1");
+say("invalid", f.matches(":invalid") + " " + c("f") + " " + c("s1") + " " + c("s2"));
+i.value = "x";
+say("valued", f.matches(":invalid") + " " + c("f"));
+i.value = "";
+say("emptied", f.matches(":invalid") + " " + c("f"));
+i.remove();
+say("input removed", f.matches(":invalid") + " " + c("f"));
+s1.remove();
+say("button removed", c("s2"));
+const table = "<table><form id=g><tr><td><input name=x></td></tr></form></table>";
+for (const [name, parsed] of [["DOMParser", new DOMParser().parseFromString(table, "text/html")], ["parseHTMLUnsafe", Document.parseHTMLUnsafe(table)]]) {
+	const input = parsed.querySelector("input");
+	say(name, (input.form ? input.form.id : null) + " " + parsed.querySelector("form").length);
+}
+</script>

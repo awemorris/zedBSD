@@ -26,7 +26,7 @@ else
 	OUT=$(cd "$1" && pwd -P)
 	CC=${CC:-cc}
 
-	# crypto-openssl.c and https.c include <crypto/*.h> and <ssl/*.h>; on the host they are OpenSSL's own.
+	# crypto-openssl.c and libonline include <crypto/*.h> and <ssl/*.h>; on the host they are OpenSSL's own.
 	mkdir -p "$OUT/shim/crypto" "$OUT/shim/ssl"
 	for header in core_names crypto err evp hmac kdf params rand x509; do
 		printf '#include <openssl/%s.h>\n' "$header" > "$OUT/shim/crypto/$header.h"
@@ -34,20 +34,30 @@ else
 	printf '#include <openssl/ssl.h>\n' > "$OUT/shim/ssl/ssl.h"
 
 	A="$ROOT/userland/desktop/accountd"
+	KEILAND="$ROOT/userland/desktop/libkeiland"
 	FLAGS="-std=c11 -D_DEFAULT_SOURCE -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all"
-	INCLUDES="-I$ROOT -I$OUT/shim -idirafter $ROOT/include/libc"
-	OAUTH="$A/refresh.c $A/https.c $A/provider.c $A/provider-table.c $A/oauth.c $A/apple.c $ROOT/userland/desktop/mediastorage/json.c"
+	INCLUDES="-I$ROOT -I$ROOT/apps/keiland/include -I$OUT/shim -idirafter $ROOT/include/libc"
+	OAUTH="$A/refresh.c $A/keep.c $A/https.c $ROOT/userland/desktop/libonline/tls.c $ROOT/userland/desktop/libonline/http.c $A/provider.c $A/provider-table.c $A/oauth.c $A/authorize.c $A/identity.c $A/loopback.c $A/signin.c $A/apple.c $ROOT/userland/desktop/mediastorage/json.c"
 	# The peer of a socket is asked with SO_PEERCRED on the host, which needs _GNU_SOURCE.
 	# shellcheck disable=SC2086
-	"$CC" $FLAGS -D_GNU_SOURCE $INCLUDES -c "$A/store.c" -o "$OUT/store.o" ||
+	"$CC" $FLAGS -D_GNU_SOURCE $INCLUDES -include "$ROOT/tests/accountd-peer-host.h" -c "$A/store.c" -o "$OUT/store.o" ||
 		{ echo "accountd-separate: FAIL (build)"; exit 1; }
 	# shellcheck disable=SC2086
 	"$CC" $FLAGS $INCLUDES "$A/main.c" "$A/privsep.c" "$OUT/store.o" "$A/state.c" "$A/ops.c" "$A/worker.c" $OAUTH \
 		"$A/records.c" "$A/vault.c" "$A/key.c" "$A/protocol.c" "$ROOT/userland/base/libpasskey/crypto-openssl.c" \
-		-o "$OUT/accountd" -lssl -lcrypto ||
+		-o "$OUT/accountd" -lssl -lcrypto -pthread ||
+		{ echo "accountd-separate: FAIL (build)"; exit 1; }
+	# pipe2, thread names and SO_PEERCRED need _GNU_SOURCE on the host.
+	# shellcheck disable=SC2086
+	"$CC" $FLAGS -D_GNU_SOURCE $INCLUDES -c "$KEILAND/platform/platform-posix.c" -o "$OUT/platform-posix.o" ||
 		{ echo "accountd-separate: FAIL (build)"; exit 1; }
 	# shellcheck disable=SC2086
-	"$CC" $FLAGS $INCLUDES "$ROOT/tests/accountd-separate-host-test.c" "$A/privsep.c" "$A/protocol.c" \
+	"$CC" $FLAGS -D_GNU_SOURCE $INCLUDES -c "$KEILAND/online-account/connection.c" -o "$OUT/connection.o" ||
+		{ echo "accountd-separate: FAIL (build)"; exit 1; }
+	# shellcheck disable=SC2086
+	"$CC" $FLAGS $INCLUDES -pthread "$ROOT/tests/accountd-separate-host-test.c" "$A/privsep.c" "$A/protocol.c" \
+		"$KEILAND/online-account/online-account.c" "$KEILAND/online-account/answer.c" \
+		"$KEILAND/online-account/secret.c" "$OUT/connection.o" "$OUT/platform-posix.o" \
 		-o "$OUT/accountd-separate-host-test" ||
 		{ echo "accountd-separate: FAIL (build)"; exit 1; }
 
@@ -61,9 +71,9 @@ fi
 
 # From here on: root of the namespace.
 failed=0
-daemon= ; holder= ; sleeper= ; netholder= ; parent= ; worker=
+daemon= ; holder= ; sleeper= ; netholder= ; parent= ; worker= ; other_listener=
 # Nothing of the run stays behind, however it ends.
-trap 'kill $holder $sleeper $netholder $parent $worker $daemon 2> /dev/null' EXIT
+trap 'kill $holder $sleeper $netholder $parent $worker $other_listener $daemon 2> /dev/null' EXIT
 fail() {
 	echo "FAIL: $*"
 	failed=$((failed + 1))
@@ -196,6 +206,25 @@ as_user 1001 "$HELPER" load /mnt/sock 1 || fail "another person sees the secret"
 [ "$(stat -c '%a %u' /mnt/db/users/1000)" = "600 82" ] || fail "the user's file is $(stat -c '%a %u' /mnt/db/users/1000)"
 as_user 78 "$HELPER" refused /mnt/sock || fail "the greeter's user is served"
 as_user 82 "$HELPER" refused /mnt/sock || fail "the store's user is served"
+
+# libkeiland checks the listening peer's user before sending any byte.
+mkdir -m 1777 /mnt/open
+as_user 1000 "$HELPER" client-allowed /mnt/sock || fail "libkeiland client could not use root-listened socket"
+as_user 1000 "$HELPER" peer-self /mnt/open/self.sock || fail "libkeiland client did not enforce override peer rule"
+setpriv --reuid 1001 --regid 1001 --clear-groups "$HELPER" listen-count /mnt/open/other.sock /mnt/open/other.out > /mnt/open/other.ready &
+other_listener=$!
+wait_for test -s /mnt/open/other.ready || fail "the second user's listener did not start"
+as_user 1000 "$HELPER" client-refused /mnt/open/other.sock || fail "libkeiland client did not refuse another user's socket"
+kill -TERM "$other_listener" 2> /dev/null
+wait "$other_listener" 2> /dev/null
+other_listener=
+if [ -s /mnt/open/other.out ]; then
+	read -r other_conns other_bytes < /mnt/open/other.out
+	[ "${other_conns:-0}" -ge 2 ] || fail "the second user's listener saw only ${other_conns:-0} connections"
+	[ "${other_bytes:-1}" -eq 0 ] || fail "the second user's listener received ${other_bytes} bytes"
+else
+	fail "the second user's listener did not write its counters"
+fi
 
 # That attaching is possible here at all.
 setpriv --reuid 82 --regid 82 --clear-groups sleep 30 &

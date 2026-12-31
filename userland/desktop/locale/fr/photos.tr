@@ -1,0 +1,126 @@
+# Photos's texts in fr (domain photos).
+# The menus (main.c's tables).
+msg	File	Fichier
+msg	Import Photo...	Importer une photo...
+msg	Import Folder...	Importer un dossier...
+msg	Refresh	Actualiser
+msg	Quit Photos	Quitter Photos
+msg	Photo	Photo
+msg	Favorite	Favori
+msg	Rotate Left	Pivoter à gauche
+msg	Rotate Right	Pivoter à droite
+msg	Add to Album...	Ajouter à un album...
+msg	Slideshow	Diaporama
+msg	Show in Files	Afficher dans Fichiers
+msg	Back to Photos	Retour aux photos
+msg	Delete...	Supprimer...
+msg	Zoom In	Zoom avant
+msg	Zoom Out	Zoom arrière
+msg	Fit to Window	Ajuster à la fenêtre
+msg	Album	Album
+msg	New Album...	Nouvel album...
+msg	Rename Album...	Renommer l’album...
+msg	Delete Album...	Supprimer l’album...
+msg	Remove from Album	Retirer de l’album
+# The file chooser.
+msg	Photos and Videos	Photos et vidéos
+msg	All files	Tous les fichiers
+msg	Import Photo	Importer une photo
+msg	Import Folder	Importer un dossier
+# The notices (main.c and view.c).
+msg	The media library is unavailable.	La bibliothèque multimédia n’est pas disponible.
+msg	A media operation is already running. Try again when it finishes.	Une opération sur les médias est déjà en cours. Réessayez quand elle sera terminée.
+msg	The media import could not be started.	Impossible de démarrer l’importation des médias.
+msg	Importing media in the background...	Importation des médias en arrière-plan...
+msg	The media operation could not be completed.	Impossible de terminer l’opération sur les médias.
+msg	Media deleted from the library.	Médias supprimés de la bibliothèque.
+msg	Only the first 256 files were imported.	Seuls les 256 premiers fichiers ont été importés.
+msg	Media imported into the library.	Médias importés dans la bibliothèque.
+msg	Select a photo to show in Files.	Sélectionnez une photo à afficher dans Fichiers.
+msg	Files could not be opened.	Impossible d’ouvrir Fichiers.
+msg	The file chooser could not be shown.	Impossible d'afficher le sélecteur de fichiers.
+msg	Too many photos to drag.	Trop de photos à faire glisser.
+msg	The media changes could not be prepared.	Impossible de préparer les modifications des médias.
+msg	The media changes could not be saved.	Impossible d’enregistrer les modifications des médias.
+msg	The media deletion could not be started.	Impossible de démarrer la suppression des médias.
+msg	Deleting media in the background...	Suppression des médias en arrière-plan...
+msg	Select media to delete.	Sélectionnez les médias à supprimer.
+msg	Up to {1} items can be deleted at once.	Vous pouvez supprimer au maximum {1} éléments à la fois.
+msg	Added to Favorites	Ajoutée aux favoris
+msg	Removed from Favorites	Retirée des favoris
+msg	Added {1} photos to Favorites	{1} photos ajoutées aux favoris
+msg	Removed {1} photos from Favorites	{1} photos retirées des favoris
+msg	The album could not be deleted.	Impossible de supprimer l’album.
+msg	That name cannot be an album's.	Ce nom ne peut pas être celui d’un album.
+msg	The album could not be changed.	Impossible de modifier l’album.
+msg	Added to {1}	Ajoutée à « {1} »
+msg	Added {1} photos to {2}	{1} photos ajoutées à « {2} »
+msg	Choose an album first.	Choisissez d’abord un album.
+msg	Select photos to remove from the album.	Sélectionnez les photos à retirer de l’album.
+msg	Some photos could not be removed from the album.	Impossible de retirer certaines photos de l’album.
+msg	Removed 1 photo from {1}	1 photo retirée de « {1} »
+msg	Removed {1} photos from {2}	{1} photos retirées de « {2} »
+# The confirmations (main.c).
+msg	Delete	Supprimer
+msg	Cancel	Annuler
+msg	Delete media?	Supprimer les médias ?
+msg	Permanently delete this item from the library? The original import source is kept.	Supprimer définitivement cet élément de la bibliothèque ? Le fichier importé d’origine est conservé.
+msg	Delete {1} items?	Supprimer {1} éléments ?
+msg	Permanently delete these items from the library? The original import sources are kept.	Supprimer définitivement ces éléments de la bibliothèque ? Les fichiers importés d’origine sont conservés.
+msg	Delete the album "{1}"?	Supprimer l’album « {1} » ?
+msg	The photos stay in the library.	Les photos restent dans la bibliothèque.
+# The window (view.c).
+msg	Photos	Photos
+msg	Albums	Albums
+msg	Timeline	Chronologie
+msg	Favorites	Favoris
+plural	{1} photo	{1} photos	{1} photo	{1} photos
+msg	{1} of {2} selected	{1} sur {2} sélectionnées
+msg	Import	Importer
+msg	Done	Terminé
+msg	No photos yet. Drop photos or folders here, or press Import to choose a folder.	Pas encore de photos. Déposez des photos ou des dossiers ici, ou appuyez sur Importer pour choisir un dossier.
+msg	No favorites yet. Select a photo and press F to add it.	Pas encore de favoris. Sélectionnez une photo et appuyez sur F pour l’ajouter.
+msg	No photos in this album yet. Select a photo in Timeline and press A to add it.	Pas encore de photos dans cet album. Sélectionnez une photo dans la Chronologie et appuyez sur A pour l’ajouter.
+msg	Import My Pictures Folder	Importer le dossier Pictures
+msg	This photo cannot be shown.	Impossible d’afficher cette photo.
+msg	Back	Retour
+msg	Unfavorite	Retirer des favoris
+msg	Stop	Arrêter
+msg	{1} of {2}	{1} sur {2}
+msg	Add to Album	Ajouter à un album
+msg	Add {1} Photos to Album	Ajouter {1} photos à un album
+msg	New Album	Nouvel album
+msg	New album name	Nom du nouvel album
+msg	Create	Créer
+msg	Rename Album	Renommer l’album
+msg	Rename	Renommer
+msg	Album name	Nom de l’album
+# The months: heading of the grid (month and year).
+msg	January	Janvier
+msg	February	Février
+msg	March	Mars
+msg	April	Avril
+msg	May	Mai
+msg	June	Juin
+msg	July	Juillet
+msg	August	Août
+msg	September	Septembre
+msg	October	Octobre
+msg	November	Novembre
+msg	December	Décembre
+# The month as part of a date.
+ctx	day	January	janvier
+ctx	day	February	février
+ctx	day	March	mars
+ctx	day	April	avril
+ctx	day	May	mai
+ctx	day	June	juin
+ctx	day	July	juillet
+ctx	day	August	août
+ctx	day	September	septembre
+ctx	day	October	octobre
+ctx	day	November	novembre
+ctx	day	December	décembre
+# Dates: {1} month name, {2} year; {1} month name, {2} day, {3} year.
+ctx	date	{1} {2}	{1} {2}
+ctx	date	{1} {2}, {3}	{2} {1} {3}

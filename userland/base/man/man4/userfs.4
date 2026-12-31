@@ -1,0 +1,287 @@
+.TH USERFS 4
+.SH NAME
+userfs \- file systems made by a program
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_FS_USERFS=y
+/dev/userfs
+.B #include <uapi/userfs.h>
+.fi
+.SH DESCRIPTION
+.B userfs
+lets an ordinary program, the daemon, provide a file system.
+The daemon answers questions about names and attributes, and gives the bytes of
+a file as a descriptor of an ordinary local file of the full size, the backing,
+on UFS or tmpfs.
+Reads, writes, mappings and execution work directly on the backing and do not
+go through the daemon; only a range that is not there yet is asked for, with
+FETCH.
+.PP
+A user may mount on a directory that the user owns, without being the
+superuser.
+Set-user-ID, set-group-ID and device files are never honoured.
+Only the user who mounted sees inside the mount: every other user, the
+superuser too, gets
+.BR EACCES .
+One open of
+.B /dev/userfs
+holds one mount, and the last close of it is the end of the daemon.
+.PP
+Programs normally use
+.BR libuserfs ,
+whose sources are built into the daemon; see
+.BR userfs-sample (8)
+for an example.
+.SH USE
+.IP 1.
+Open
+.B /dev/userfs
+with
+.BR O_RDWR | O_CLOEXEC .
+Make the directory to mount on empty, with mode 0500, so that nothing is
+written into it while nothing is mounted; when it is not empty, do not mount,
+and tell the user.
+.IP 2.
+.B USERFS_IOC_MOUNT
+with the descriptor of the directory.
+The mount is visible at once; its root is node 1, with mode 0700.
+A daemon that runs in the background forks first and mounts in the process that
+serves.
+.IP 3.
+.B USERFS_IOC_SPACE
+(optional) gives what
+.BR statvfs (2)
+shows.
+.IP 4.
+.B USERFS_IOC_RECEIVE
+gives one request; any number of threads may call it, and
+.BR poll (2)
+reports
+.B POLLIN
+when one waits.
+.B USERFS_IOC_REPLY
+takes the answers, in any order.
+.B USERFS_IOC_FILL
+gives the bytes of a range before the FETCH is answered, or ahead of one;
+an address of 0 says they are in the backing already.
+.SH REQUESTS
+.nf
+LOOKUP        attributes of a name in a directory (the name may be ".."), or ENOENT
+GETATTR       attributes of the node
+SETATTR       the attributes after the change
+OPENDIR       a descriptor of a file of struct userfs_entry records
+OPEN          the descriptor of the backing, flags, attributes
+FETCH         nothing, after the FILL calls
+MODIFY        nothing, before the bytes first change
+SYNC          nothing, once the change would survive a power failure
+CREATE, MKDIR the attributes of the new node, or EEXIST
+UNLINK, RMDIR the attributes of what was removed
+RENAME        the attributes of what moved, the node replaced and its links
+RELEASE       a notice: no reply
+.fi
+.PP
+An unknown request is answered with
+.BR ENOSYS .
+An OPEN reply with error 0 that
+.B USERFS_IOC_REPLY
+took is followed by exactly one RELEASE for its content, once every write and
+FILL on the content is done; after it the kernel writes the backing no more.
+.SH DAEMON RULES
+Breaking these mixes or loses data.
+.IP \(bu 2
+A reply carries only the fields the table above gives for its request; every
+other field is 0 and
+.B descriptor
+is \-1.
+A reply with a nonzero error is read for its size and id alone.
+.IP \(bu 2
+A backing is a regular file on UFS or tmpfs, opened
+.BR O_RDWR ,
+of the full size of the node.
+Do not give one backing to two contents that live at once, not even on two
+mounts.
+After it is given, do not change its contents or size; bytes it lacks arrive
+only through FILL.
+.IP \(bu 2
+A list file is a regular file on UFS or tmpfs, not rewritten once it is given.
+When a directory changes, make a new one.
+.IP \(bu 2
+Node numbers are never used again while the mount lives: a program that holds a
+removed file would see another file's bytes.
+A daemon that takes over the mount of one that died gives the numbers of that
+one to the same files, or to none: the kernel still knows them, and a number
+that comes back with another type fails with EIO.
+When a file that is in use changes elsewhere, give its name a new node number.
+.IP \(bu 2
+While a node that was answered to MODIFY is in use, answer its size and times
+from the
+.BR fstat (2)
+of its backing, until its RELEASE is handled.
+After that go on answering the times the RELEASE gave, the change time too,
+until the file changes again: the programs saw them, and storing the bytes is
+not a change of theirs.
+.IP \(bu 2
+Handling a RELEASE may take long, as when the bytes go to a remote place, and
+the requests after it are answered in the meantime.
+A SETATTR or RENAME taken after the RELEASE is newer than it: when the bytes
+are stored, the name, mode and times those gave stay, not the ones the RELEASE
+carried or the file had when the storing began.
+.IP \(bu 2
+Record that the node changes before answering MODIFY, durably when the file is
+based on a remote version.
+After a machine stopped in between, the backing may be half written: keep both
+it and the remote version.
+.IP \(bu 2
+An OPEN with
+.B USERFS_OPEN_TRUNCATE
+is answered with an empty backing and counts as a MODIFY; when it ends with
+.BR USERFS_RELEASE_UNUSED ,
+keep the old contents.
+.IP \(bu 2
+Changes of names check and change in one step: EEXIST for a taken name,
+EINVAL for moving a directory into itself, EISDIR and ENOTDIR for a
+mismatched type, ENOTEMPTY for a directory that is not empty.
+Names are case sensitive.
+.IP \(bu 2
+Do not touch the daemon's own mount (it fails with
+.BR EDEADLK ),
+do not let its children touch it (they wait until they time out), and keep the
+backings and lists off userfs and overlayfs.
+.IP \(bu 2
+Once RECEIVE reports
+.BR ENODEV ,
+contents without a RELEASE may still be in use.
+Do not remove, upload or reuse their backings until a later mount on the same
+directory has succeeded.
+.PP
+A new daemon mounts on the same directory and takes over a mount the earlier
+one left; while files opened from it remain open it gets
+.B EBUSY
+and tries again.
+.SH WRITING
+What a program using the mount can rely on:
+.IP \(bu 2
+The bytes of
+.BR write (2)
+and of a shared mapping go to the backing, a local file.
+.BR close (2)
+does not wait for the daemon to carry them further.
+.IP \(bu 2
+Once
+.BR fsync (2)
+of a file has returned 0, its bytes are on the local disk (with a backing on
+UFS) and the daemon has recorded the change.
+It does not promise that they reached a place far away.
+A new name is kept after
+.BR fsync (2)
+of the file and of its directory.
+.IP \(bu 2
+What was not synced may be lost when the machine stops, as on any file system.
+The daemon then keeps what the backing holds apart from the old version, so a
+half written file never takes its place; where it puts the copy is the
+daemon's choice.
+.IP \(bu 2
+When only the daemon dies, a file that was already written to takes further
+writes into its backing, and the next daemon puts them in place.
+The first write of another file, and
+.BR fsync (2),
+fail with
+.BR EIO .
+.SH ERRORS
+What a program using the mount sees:
+.TP
+.B EACCES
+The program is not the user who mounted.
+.TP
+.B EIO
+The daemon is dead, or its reply was broken.
+Parts of open files that are there can still be read, and files already
+prepared for writing can still be written.
+.TP
+.B ETIMEDOUT
+No reply for 30 seconds (60 for SYNC), no progress of a FETCH for 60 seconds,
+or the daemon takes no requests.
+.TP
+.B EDEADLK
+The daemon used its own mount.
+.TP
+.B ESTALE
+A node is gone, seen through a descriptor.
+.TP
+.B EOVERFLOW
+On a 32-bit machine, the file is larger than an
+.B off_t
+holds.
+.PP
+The daemon may answer
+.BR EPERM ,
+.BR ENOENT ,
+.BR EIO ,
+.BR EACCES ,
+.BR EEXIST ,
+.BR ENOTDIR ,
+.BR EISDIR ,
+.BR EINVAL ,
+.BR EFBIG ,
+.BR ENOSPC ,
+.BR EROFS ,
+.BR ENAMETOOLONG ,
+.BR ENOTEMPTY ,
+.BR EDQUOT ,
+.BR ESTALE ,
+.BR ENOSYS
+(shown as
+.BR EOPNOTSUPP ),
+.BR EOPNOTSUPP ,
+.BR EBUSY ,
+.BR ENETUNREACH ,
+.BR EHOSTUNREACH ,
+.B ETIMEDOUT
+or
+.BR ECANCELED ;
+anything else becomes
+.BR EIO .
+.PP
+The ioctls fail with
+.B EPROTONOSUPPORT
+for a version the kernel does not speak,
+.B EPERM
+for a directory of another user,
+.B EBUSY
+for a mount in use,
+.B EINVAL
+for a record that is not well formed (the request stays, and may be answered
+again),
+.B ENOENT
+for an unknown request or an ended content, and
+.B ENODEV
+once the mount is gone.
+.SH LIMITS
+.IP \(bu 2
+4 mounts per user and 16 in the system (4 on a small kernel), 256 unanswered
+requests and 4096 contents in use per mount.
+.IP \(bu 2
+A file that is not all present can be at most 1 TiB.
+.IP \(bu 2
+.B O_SYNC
+does not send SYNC after each write; to keep a new name, use
+.BR fsync (2)
+on the file and its directory.
+.IP \(bu 2
+A process that only maps a file of the mount is not listed by
+.BR fuser (1).
+.IP \(bu 2
+On live media, where the root is an overlay, the daemon keeps its backings on
+tmpfs.
+.IP \(bu 2
+The
+.B d_ino
+of ".." in a directory of the mount is the directory's own number.
+.IP \(bu 2
+There are no hard links, symbolic links, device nodes or extended attributes.
+.SH SEE ALSO
+.BR userfs-sample (8),
+.BR mount (8),
+.BR umount (8),
+.BR tmpfs (4),
+.BR overlayfs (4)

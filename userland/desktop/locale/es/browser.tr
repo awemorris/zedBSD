@@ -17,5 +17,191 @@ msg	Copied text and images will be given to this site.	El texto y las imágenes 
 msg	Allow	Permitir
 # userland/desktop/locale/browser.keys:13
 msg	Block	Bloquear
+# userland/desktop/locale/browser.keys:15
+msg	Send the form again?	¿Enviar el formulario de nuevo?
+# userland/desktop/locale/browser.keys:16
+msg	This page is the answer to a form you sent. Loading it again sends the form again, which may repeat what it did.	Esta página es la respuesta a un formulario que usted envió. Al volver a cargarla, el formulario se envía de nuevo, lo que puede repetir lo que hizo.
+# userland/desktop/locale/browser.keys:17
+msg	Send again	Enviar de nuevo
+# userland/desktop/locale/browser.keys:18, userland/desktop/browser/shell/library-sheet.c:232, userland/desktop/browser/shell/library-sheet.c:366
+msg	Cancel	Cancelar
+# userland/desktop/locale/browser.keys:20
+msg	Downloads are still going	Hay descargas en curso
+# userland/desktop/locale/browser.keys:21
+msg	If you quit now, they will be stopped.	Si sale ahora, se detendrán.
+# userland/desktop/locale/browser.keys:22
+msg	Keep Browsing	Seguir navegando
+# userland/desktop/locale/browser.keys:23
+msg	Quit	Salir
+# userland/desktop/locale/browser.keys:25
+msg	Bookmark added	Marcador añadido
+# userland/desktop/locale/browser.keys:26
+msg	Already a bookmark	Ya está en marcadores
+# userland/desktop/locale/browser.keys:27, userland/desktop/browser/shell/library-view.c:753
+msg	The bookmark could not be saved.	No se pudo guardar el marcador.
+# userland/desktop/locale/browser.keys:28
+msg	Done	Listo
+# userland/desktop/locale/browser.keys:29, userland/desktop/browser/shell/library-view.c:910
+msg	Remove	Eliminar
+# userland/desktop/locale/browser.keys:31
+msg	Press Esc to leave full screen	Pulse Esc para salir de la pantalla completa
+# userland/desktop/locale/browser.keys:32
+msg	Swipe up from the bottom edge to leave full screen	Deslice hacia arriba desde el borde inferior para salir de la pantalla completa
+# userland/desktop/locale/browser.keys:35
+msg	{1} of {2}	{1} de {2}
+# userland/desktop/locale/browser.keys:36
+msg	Canceled	Cancelada
+# userland/desktop/locale/browser.keys:37
+msg	The disk is full.	El disco está lleno.
+# userland/desktop/locale/browser.keys:38
+msg	The connection was lost.	Se perdió la conexión.
+# userland/desktop/locale/browser.keys:39
+msg	The file could not be saved.	No se pudo guardar el archivo.
+# userland/desktop/locale/browser.keys:40
+msg	Show in Files	Mostrar en Archivos
+# userland/desktop/locale/browser.keys:42
+ctx	month	Jan	ene
+# userland/desktop/locale/browser.keys:43
+ctx	month	Feb	feb
+# userland/desktop/locale/browser.keys:44
+ctx	month	Mar	mar
+# userland/desktop/locale/browser.keys:45
+ctx	month	Apr	abr
+# userland/desktop/locale/browser.keys:46
+ctx	month	May	mayo
+# userland/desktop/locale/browser.keys:47
+ctx	month	Jun	jun
+# userland/desktop/locale/browser.keys:48
+ctx	month	Jul	jul
+# userland/desktop/locale/browser.keys:49
+ctx	month	Aug	ago
+# userland/desktop/locale/browser.keys:50
+ctx	month	Sep	sep
+# userland/desktop/locale/browser.keys:51
+ctx	month	Oct	oct
+# userland/desktop/locale/browser.keys:52
+ctx	month	Nov	nov
+# userland/desktop/locale/browser.keys:53
+ctx	month	Dec	dic
+# userland/desktop/locale/browser.keys:56
+msg	Find in page	Buscar en la página
+# userland/desktop/browser/shell/bookmark-bar.c:424
+msg	Bookmarks you add are shown here	Los marcadores que añada aparecen aquí
+# userland/desktop/browser/shell/bookmark-bar.c:718
+msg	Show All...	Mostrar todo...
+# userland/desktop/browser/shell/bookmark-bar.c:722, userland/desktop/browser/shell/library-view.c:2007
+msg	No bookmarks here	No hay marcadores aquí
+# userland/desktop/browser/shell/files.c:71
+msg	Choose Folder	Elegir carpeta
+# userland/desktop/browser/shell/files.c:76
+msg	Choose File	Elegir archivo
+# userland/desktop/browser/shell/files.c:85
+msg	Files for this page	Archivos para esta página
+# userland/desktop/browser/shell/files.c:89, userland/desktop/browser/shell/library-window.c:938
+msg	All files	Todos los archivos
+# userland/desktop/browser/shell/library-sheet.c:150, userland/desktop/browser/shell/library-sheet.c:312, userland/desktop/browser/shell/library-view.c:1145
+msg	New Folder	Carpeta nueva
+# userland/desktop/browser/shell/library-sheet.c:228
+msg	Delete "{1}"?	¿Eliminar «{1}»?
+# userland/desktop/browser/shell/library-sheet.c:231, userland/desktop/browser/shell/library-view.c:1487, userland/desktop/browser/shell/library-view.c:1504
+msg	Delete	Eliminar
+# userland/desktop/browser/shell/library-sheet.c:233
+msg	The bookmarks in this folder are deleted too.	Los marcadores de esta carpeta también se eliminarán.
+# userland/desktop/browser/shell/library-sheet.c:308
+msg	Edit Bookmark	Editar marcador
+# userland/desktop/browser/shell/library-sheet.c:310
+msg	Rename Folder	Renombrar carpeta
+# userland/desktop/browser/shell/library-sheet.c:322
+msg	Name	Nombre
+# userland/desktop/browser/shell/library-sheet.c:330
+msg	Address	Dirección
+# userland/desktop/browser/shell/library-sheet.c:360, userland/desktop/browser/shell/library-sheet.c:362
+msg	Save	Guardar
+# userland/desktop/browser/shell/library-sheet.c:624
+msg	Clear history?	¿Borrar el historial?
+# userland/desktop/browser/shell/library-sheet.c:628
+msg	The pages you visited are removed from this computer. Bookmarks, cookies and signed-in sites stay.	Las páginas visitadas se eliminan de este equipo. Los marcadores, las cookies y las sesiones iniciadas se conservan.
+# userland/desktop/browser/shell/library-sheet.c:632
+msg	Last hour	Última hora
+# userland/desktop/browser/shell/library-sheet.c:633, userland/desktop/browser/shell/library-view.c:2069
+msg	Today	Hoy
+# userland/desktop/browser/shell/library-sheet.c:634
+msg	Last 7 days	Últimos 7 días
+# userland/desktop/browser/shell/library-sheet.c:635
+msg	All time	Todo
+# userland/desktop/browser/shell/library-sheet.c:657, userland/desktop/browser/shell/library-sheet.c:659
+msg	Clear	Borrar
+# userland/desktop/browser/shell/library-sheet.c:780, userland/desktop/browser/shell/library-view.c:1486
+msg	Move To...	Mover a...
+# userland/desktop/browser/shell/library-sheet.c:823, userland/desktop/browser/shell/library-sheet.c:825
+msg	Move	Mover
+# userland/desktop/browser/shell/library-sheet.c:878, userland/desktop/browser/shell/library-side.c:120
+msg	Bookmarks	Marcadores
+# userland/desktop/browser/shell/library-side.c:119
+msg	History	Historial
+# userland/desktop/browser/shell/library-view.c:718
+msg	The history could not be changed.	No se pudo cambiar el historial.
+# userland/desktop/browser/shell/library-view.c:749, userland/desktop/browser/shell/library-view.c:1445
+msg	The bookmark is no longer there.	El marcador ya no existe.
+# userland/desktop/browser/shell/library-view.c:801
+plural	{1} bookmark was imported.	{1} bookmarks were imported.	Se importó {1} marcador.	Se importaron {1} marcadores.
+# userland/desktop/browser/shell/library-view.c:809
+msg	The bookmarks could not be imported.	No se pudieron importar los marcadores.
+# userland/desktop/browser/shell/library-view.c:811
+msg	There are too many bookmarks in this file.	Este archivo tiene demasiados marcadores.
+# userland/desktop/browser/shell/library-view.c:813
+msg	No bookmarks were found in this file.	No se encontraron marcadores en este archivo.
+# userland/desktop/browser/shell/library-view.c:815
+msg	The file could not be read.	No se pudo leer el archivo.
+# userland/desktop/browser/shell/library-view.c:832
+msg	The bookmarks could not be exported.	No se pudieron exportar los marcadores.
+# userland/desktop/browser/shell/library-view.c:886
+msg	Import...	Importar...
+# userland/desktop/browser/shell/library-view.c:887
+msg	Export...	Exportar...
+# userland/desktop/browser/shell/library-view.c:905, userland/desktop/browser/shell/library-view.c:1480
+msg	Open	Abrir
+# userland/desktop/browser/shell/library-view.c:906, userland/desktop/browser/shell/library-view.c:1481
+msg	Open in New Tab	Abrir en una pestaña nueva
+# userland/desktop/browser/shell/library-view.c:907, userland/desktop/browser/shell/library-view.c:1482
+msg	Copy Link	Copiar enlace
+# userland/desktop/browser/shell/library-view.c:920
+msg	Remove All from {1}	Eliminar todo de {1}
+# userland/desktop/browser/shell/library-view.c:1143, userland/desktop/browser/shell/library-view.c:1338
+msg	Clear History...	Borrar historial...
+# userland/desktop/browser/shell/library-view.c:1485
+msg	Edit...	Editar...
+# userland/desktop/browser/shell/library-view.c:1503
+msg	Rename...	Renombrar...
+# userland/desktop/browser/shell/library-view.c:1656
+msg	Search history	Buscar en el historial
+# userland/desktop/browser/shell/library-view.c:1658
+msg	Search bookmarks	Buscar en marcadores
+# userland/desktop/browser/shell/library-view.c:2001
+msg	Bookmarks cannot be read.	No se pueden leer los marcadores.
+# userland/desktop/browser/shell/library-view.c:2003, userland/desktop/browser/shell/library-view.c:2012
+msg	Loading...	Cargando...
+# userland/desktop/browser/shell/library-view.c:2006, userland/desktop/browser/shell/library-view.c:2023
+msg	Nothing found	No se encontró nada
+# userland/desktop/browser/shell/library-view.c:2020
+msg	History cannot be read.	No se puede leer el historial.
+# userland/desktop/browser/shell/library-view.c:2022
+msg	No pages yet	Aún no hay páginas
+# userland/desktop/browser/shell/library-view.c:2074
+msg	Yesterday	Ayer
+# userland/desktop/browser/shell/library-view.c:2096
+ctx	date	{1} {2}	{2} {1}
+# userland/desktop/browser/shell/library-view.c:2101
+ctx	date	{1} {2}, {3}	{2} {1} {3}
+# userland/desktop/browser/shell/library-window.c:155, userland/desktop/browser/shell/library-window.c:529
+msg	Library	Biblioteca
+# userland/desktop/browser/shell/library-window.c:930
+msg	Import Bookmarks	Importar marcadores
+# userland/desktop/browser/shell/library-window.c:933
+msg	Export Bookmarks	Exportar marcadores
+# userland/desktop/browser/shell/library-window.c:936
+msg	Bookmark files	Archivos de marcadores
+# userland/desktop/browser/shell/library-window.c:1009
+msg	Imported {1}	Importados {1}
 # userland/desktop/browser/shell/tabs.c:522
 msg	New Tab	Nueva pestaña
