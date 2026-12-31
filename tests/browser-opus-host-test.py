@@ -145,6 +145,9 @@ def make_files(media):
             stream.write_ogg(join(name + ".ogg"))
             stream.write_webm(join(name + ".webm"))
             om.ffmpeg("-i", join(name + ".ogg"), "-c", "copy", join(name + ".mp4"))
+
+    # Three packets left out of an Ogg whose pages are numbered without a break: only the granule positions tell.
+    om.Stream(join("opus.ogg")).write_ogg(join("hole.ogg"), lost=range(62, 65), renumber=True)
     return variants
 
 
@@ -304,6 +307,12 @@ def engine_tests(engine, media, variants, wanted):
                 if name != "random":
                     check("loss %s.%s concealment not loud" % (name, kind), loud <= base * 1.2 + 0.02,
                           "%.3f source %.3f" % (loud, base))
+
+        # The hole of 60 ms is told by the granule positions alone.
+        y, fields, text = engine.file("hole.ogg")
+        moved = om.clicks_at(y, src, om.CLICKS)
+        row("loss hole.ogg", state=fields.get("state"), frames=len(y), clicks=moved)
+        check("loss hole.ogg sound in place", fields.get("state") == "3" and whole(moved), str(moved))
 
     if wanted("mse"):
         mse_engine_tests(engine, src)
@@ -584,6 +593,11 @@ def heard(frames, source, places=None):
     return shift, [None if m is None else m - shift for m in moved]
 
 
+def whole(moved, slack=2):
+    """Whether every click is there and in place, the one at 5 ms of the sound among them."""
+    return all(m is not None and abs(m) <= slack for m in moved)
+
+
 def page_tests(browser, wanted):
     src = om.source(2)
 
@@ -618,8 +632,9 @@ def page_tests(browser, wanted):
             check("element %s %s duration" % (tag, name), abs(duration - 3.0) <= 0.05, str(duration))
             check("element %s %s currentTime" % (tag, name), abs((report.get("currentTime") or 0) - duration) <= 0.05,
                   str(report.get("currentTime")))
-            # The click at 5 ms falls in the first samples, which are lost while the sound output opens (every format).
-            check("element %s %s clicks spaced" % (tag, name), placed(moved[1:], 0, 2), str(moved))
+            # Nothing is lost while the sound output opens: the click at 5 ms is there too.
+            check("element %s %s clicks spaced" % (tag, name), whole(moved), str(moved))
+            check("element %s %s head whole" % (tag, name), lost is not None and lost <= 2, "%s samples lost" % lost)
 
     if wanted("page-six"):
         report, y = browser.page("six", {"ops": [["src", "/six.webm"], ["play"], ["ended"]]})
@@ -644,12 +659,12 @@ def page_tests(browser, wanted):
             row("page mse " + name, buffered=report.get("buffered"), ended=report.get("ended"), duration=report.get("finalDuration"),
                 error=report.get("error"), wav_shift=shift, clicks=moved, waiting=sum(1 for e in report.get("events", []) if e.startswith("waiting")))
             check("page mse %s ended" % name, bool(report.get("ended")), str(report.get("events")) + str(report.get("log")))
-            check("page mse %s clicks" % name, placed(moved[1:], 0, 2), str(moved))
+            check("page mse %s clicks" % name, whole(moved), str(moved))
         report, y = browser.page("mse-offset-only", {"ops": start + [["append", "/opus.webm", 0, 1.5], ["eos"], ["buffered"],
                                                                ["seek", 1.5], ["play"], ["ended"]]})
         shift, moved = heard(y, src)
         row("page mse timestampOffset 1.5", buffered=report.get("buffered"), ended=report.get("ended"), clicks=moved, wav_shift=shift)
-        check("page mse offset", bool(report.get("ended")) and placed(moved[1:], 0, 2), str(report))
+        check("page mse offset", bool(report.get("ended")) and whole(moved), str(report))
 
     if wanted("page-seek"):
         for name in ("opus.ogg", "opus.webm", "opus.mp4", "aac.mp4"):
@@ -673,7 +688,7 @@ def page_tests(browser, wanted):
             report, y = browser.page("loss-" + name, {"ops": [["src", "/" + name], ["play"], ["ended"]]})
             shift, moved = heard(y, src)
             row("page loss " + name, ended=report.get("ended"), duration=report.get("duration"), clicks=moved, peak=om.peak(y))
-            check("page loss %s" % name, bool(report.get("ended")) and placed(moved[1:], 0, 48), str(moved))
+            check("page loss %s" % name, bool(report.get("ended")) and whole(moved, 48), str(moved))
 
 
 def main():
