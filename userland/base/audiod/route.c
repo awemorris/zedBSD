@@ -457,7 +457,10 @@ audiod_route_timeout_ms(
 	return (int)(nearest_ns / 1000000) + 1;
 }
 
-/* Tells whether the streams play to a daemon's sink now, not to a kernel device (nor to nothing). */
+/*
+ * Tells whether the streams play to a daemon's sink now, not to a kernel
+ * device (nor to nothing).
+ */
 int
 audiod_route_streams_to_sink(
 	void)
@@ -467,8 +470,12 @@ audiod_route_streams_to_sink(
 	/* An output a daemon registered. */
 	output = route_streams_output();
 
-	/* Succeeded or not. */
-	return output != NULL && output->owner != NULL;
+	/* No output, or the kernel's device. */
+	if (output == NULL || output->owner == NULL)
+		return 0;
+
+	/* Succeeded: a daemon's sink. */
+	return 1;
 }
 
 /*
