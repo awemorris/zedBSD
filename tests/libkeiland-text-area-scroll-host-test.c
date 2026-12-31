@@ -457,6 +457,12 @@ case_press_drag(void)
 	frames(3U);
 	check(area.caret > pressed, "the end moves on a long text");
 	check(area.scroll == 0 && behind.y == 0.0, "neither the text nor the part behind scrolls");
+
+	/* A tap off the area ends the selection for the cases after. */
+	rest();
+	touch_down(400.0, 300.0);
+	touch_up();
+	frames(3U);
 }
 
 /* A long press on flying content stops it and selects nothing. */
