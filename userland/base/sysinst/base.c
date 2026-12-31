@@ -14,7 +14,9 @@
  * kernel's is a file of its own and the one of the kernel it replaced; a
  * record is believed only while its SHA-256 of the kernel is that of the file
  * at /boot/vmunix, since a kernel that was put back or swapped by hand no
- * longer came from the release the record names.
+ * longer came from the release the record names.  The boot loader in the ESP
+ * has a record too, of the release it was last brought to, which tells whether
+ * it is older than the kernel.
  *
  * "info" and "verify" of the two parts, which the package commands refuse to
  * take as packages, are answered here from these records.
@@ -189,7 +191,7 @@ static int base_part_is_current(int root_fd, const char *part, const struct rele
 static int base_select(const struct su_upgrade *request, const struct release_config *config, const char *text, size_t length, int root_fd, struct base_job *job);
 static int base_shares_tarball(const struct base_job *jobs, int i);
 static void base_plan_parts(const struct base_job *jobs);
-static int base_plan(const struct base_job *jobs, int packages);
+static int base_plan(int root_fd, const struct base_job *jobs, int packages);
 static void base_tarball_path(const char *name, const char *suffix, char *path, size_t size);
 static void base_download_progress(void *context, uint64_t done, uint64_t total);
 static int base_prepare(int root_fd, const struct release_config *config, struct base_job *jobs, struct base_stage *stage, int *downloaded);
@@ -207,6 +209,10 @@ static int base_name_beside(int directory_fd, const char *name, char *found, siz
 static int base_find_loader(int root_fd, int *directory_fd, struct base_loader_names *names, enum base_loader_outcome *outcome, const char **reason);
 static int base_place_efi_loader(int root_fd, enum base_loader_outcome *outcome);
 static int base_place_loader(int root_fd, enum base_loader_outcome *outcome);
+static void base_record_loader(int root_fd);
+static void base_loader_advice(const char *tag);
+static int base_loader_behind(int root_fd, struct release_config *config, struct base_job *job, int *behind);
+static int base_follow_loader(int *replaced);
 static void base_swap_records(int root_fd);
 static int base_hand_over(int lock_fd, int packages, int failed);
 
@@ -618,9 +624,9 @@ su_base_choose(
  *
  * Reports its steps through report.c (sentences for a person, or the lines that
  * other programs read) and the reason of a failure on the standard error.  Returns 0; 1 when
- * the upgrade failed before the system was changed (or only the packages
- * could not be upgraded); 3 when the kernel or the root file system was put
- * in place and a later step failed.
+ * the upgrade failed before the system was changed (or only the packages or
+ * the boot loader could not be upgraded); 3 when the kernel or the root file
+ * system was put in place and a later step failed.
  */
 int
 su_base_upgrade(
@@ -729,7 +735,7 @@ su_base_upgrade(
 
 	/* Stops at the plan when only that was asked. */
 	if (request->dry_run) {
-		status = base_plan(jobs, packages);
+		status = base_plan(root_fd, jobs, packages);
 		close(root_fd);
 		return status;
 	}
@@ -783,8 +789,12 @@ su_base_upgrade(
 
 			/* The loader that comes with the kernel; a failure ends the upgrade in part. */
 			status = base_place_loader(root_fd, &outcome);
-			if (status != 0)
+			if (status != 0) {
 				failed = 1;
+			} else if (outcome == BASE_LOADER_CURRENT || outcome == BASE_LOADER_REPLACED) {
+				/* The loader is the kernel's release's, or the release has none. */
+				base_record_loader(root_fd);
+			}
 		}
 	}
 
@@ -810,10 +820,11 @@ su_base_upgrade(
  * Does what comes after the root file system was put in place, and ends the
  * upgrade: removes the old copies of the files the release moved (when prune
  * is set), makes the directories the system must have (always), upgrades the
- * packages (when packages is set), and tells how it ended.  placed says that the kernel or the root file system was put in
+ * packages (when packages is set), brings the boot loader up to the kernel's
+ * release, and tells how it ended.  placed says that the kernel or the root file system was put in
  * place, failed that a step after that failed.  Returns the upgrade's exit
- * status: 0; 1 when nothing was put in place and the packages failed; 3 when
- * something was put in place and a step failed.
+ * status: 0; 1 when nothing was put in place and the packages or the boot
+ * loader failed; 3 when something was put in place and a step failed.
  */
 int
 su_base_after(
@@ -828,6 +839,7 @@ su_base_after(
 	unsigned upgraded;
 	enum report_ending ending;
 	int packages_failed;
+	int replaced;
 	int root_fd;
 	int status;
 
@@ -877,6 +889,20 @@ su_base_after(
 			report_warning("the packages were not all upgraded");
 			packages_failed = 1;
 		}
+	}
+
+	/*
+	 * Brings up a loader that is older than the kernel, which an upgrade by
+	 * an older sysinst or a loader it did not find leaves; a disk that has
+	 * just failed is not written.
+	 */
+	replaced = 0;
+	if (!failed) {
+		status = base_follow_loader(&replaced);
+		if (status != 0)
+			failed = 1;
+		if (replaced)
+			placed = 1;
 	}
 
 	/* Tells how it ended. */
@@ -1961,19 +1987,43 @@ base_plan_parts(
 /*
  * Tells what an upgrade would do and changes nothing: a line of the plan for each
  * part that would be upgraded (with the release's tag and the asset it would
- * be taken from) and one for each package that would be updated.  Returns 0,
- * or 1 when the packages cannot be listed.
+ * be taken from), one for the boot loader that would be fetched by itself, and
+ * one for each package that would be updated.  Returns 0, or 1 when the loader
+ * or the packages cannot be looked at.
  */
 static int
 base_plan(
+	int root_fd,
 	const struct base_job *jobs,
 	int packages)
 {
+	struct release_config config;
+	struct base_job loader;
+	const char *old;
 	unsigned changed;
+	int behind;
 	int status;
+	int error;
 
 	/* The parts. */
 	base_plan_parts(jobs);
+
+	/* A loader older than a kernel that stays is fetched by itself; one that comes with a new kernel is not told. */
+	if (!jobs[BASE_JOB_KERNEL].wanted) {
+		memset(&loader, 0, sizeof(loader));
+		loader.part = "kernel";
+		error = base_loader_behind(root_fd, &config, &loader, &behind);
+		if (error != 0) {
+			report_warning("the boot loader could not be looked at");
+			return 1;
+		}
+		if (behind) {
+			old = "unknown";
+			if (loader.state.known)
+				old = loader.state.version.tag;
+			report_plan_part("loader", old, loader.target.asset.tag, loader.target.asset.name, loader.target.asset.size, 0);
+		}
+	}
 
 	/* The default packages the system lacks, and the packages. */
 	if (packages || jobs[BASE_JOB_ROOTFS].wanted) {
@@ -2971,8 +3021,9 @@ base_place_efi_loader(
  * and prints nothing.  A loader
  * that cannot be put in place is told as an error and as a warning, and fails the step: the
  * kernel is already in place, so the upgrade ends in part (exit status 3).
- * Reports its step.  Returns 0 or 1; *outcome tells what became of the loader
- * when 0 is returned.
+ * Reports its step.  Returns 0 or 1.  *outcome tells what became of the loader;
+ * BASE_LOADER_REPLACED says that the new one is in the ESP even when it could
+ * not be written out.
  */
 static int
 base_place_loader(
@@ -3008,6 +3059,238 @@ base_place_loader(
 
 	/* Reports whether it was put in place. */
 	return failed;
+}
+
+/*
+ * Records that the loader is the one of the release the kernel in place is of,
+ * so that it is fetched again only when the kernel's release changes.  A kernel
+ * of no known release leaves no record.
+ */
+static void
+base_record_loader(
+	int root_fd)
+{
+	struct su_base_state state;
+	int error;
+
+	/* The release of the kernel. */
+	su_base_read(root_fd, "kernel", &state);
+	if (!state.known)
+		return;
+
+	/* Written as the loader's; without it the loader is only looked at again. */
+	error = su_version_write(root_fd, SYSINST_LOADER_REL, &state.version);
+	if (error != 0)
+		syslog(LOG_WARNING, "sysinst: the loader's record cannot be written: %s", strerror(error));
+}
+
+/*
+ * Tells how to replace by hand a loader that sysinst leaves alone, with the one
+ * of the release of the given tag.
+ */
+static void
+base_loader_advice(
+	const char *tag)
+{
+	char text[BASE_PATH_MAX];
+
+	/* The loader is a boot file of the kernel's tarball of that release. */
+	snprintf(text, sizeof(text), "The machine still starts with the boot loader it has. Take boot/BOOTX64.EFI out of zedbsd-kernel-x86_64.tar of the release %s and copy it over the file in /boot/efi that the firmware starts.", tag);
+	report_loader_advice(text);
+}
+
+/*
+ * Tells whether the loader has to be fetched because it is older than the
+ * kernel in place, and chooses the tarball: the one of the kernel's own
+ * release, from the description of the releases that was kept.
+ *
+ * With *behind set, job is the kernel's part with that release, and its state
+ * is the loader's record when there is one.  A loader that cannot be replaced
+ * is told with what to do, and nothing is to be fetched.  Returns 0 or an errno
+ * value, which is told on the standard error.
+ */
+static int
+base_loader_behind(
+	int root_fd,
+	struct release_config *config,
+	struct base_job *job,
+	int *behind)
+{
+	struct base_loader_names names;
+	struct su_base_state kernel;
+	enum base_loader_outcome outcome;
+	const char *reason;
+	char note[192];
+	char *text;
+	size_t length;
+	unsigned offered;
+	int directory_fd;
+	int difference;
+	int error;
+
+	/* Only the releases for x86_64 have a boot loader. */
+	*behind = 0;
+#if !defined(__x86_64__)
+	return 0;
+#endif
+
+	/* A kernel of no known release has no loader that goes with it. */
+	su_base_read(root_fd, "kernel", &kernel);
+	if (!kernel.known)
+		return 0;
+
+	/* A loader that is the kernel's release's or newer stays, as after the way back to the previous kernel. */
+	job->state.known = 0;
+	error = su_version_read(root_fd, SYSINST_LOADER_REL, &job->state.version);
+	if (error == 0) {
+		job->state.known = 1;
+		difference = su_version_compare(&kernel.version, &job->state.version);
+		if (difference <= 0)
+			return 0;
+	}
+
+	/* Nothing is fetched for a loader that could not be put in place. */
+	error = base_find_loader(root_fd, &directory_fd, &names, &outcome, &reason);
+	if (error != 0)
+		return error;
+	if (directory_fd < 0) {
+		/* A machine with no ESP has no loader to speak of. */
+		if (outcome == BASE_LOADER_ABSENT) {
+			base_loader_note(reason);
+			base_loader_advice(kernel.version.tag);
+		}
+		return 0;
+	}
+	close(directory_fd);
+
+	/* Chooses the tarball of the kernel's release. */
+	error = payload_settings(config);
+	if (error != 0) {
+		fprintf(stderr, "sysinst: %s cannot be read: %s\n", RELEASE_CONFIG, strerror(error));
+		return error;
+	}
+	text = NULL;
+	length = 0;
+	error = su_kept_releases(root_fd, &text, &length);
+	if (error == 0) {
+		error = su_base_choose(text, length, config, "kernel", 0, kernel.version.tag, &job->target, &offered);
+		free(text);
+	}
+	if (error == ENOENT) {
+		snprintf(note, sizeof(note), "release %s is no longer offered", kernel.version.tag);
+		base_loader_note(note);
+		base_loader_advice(kernel.version.tag);
+		return 0;
+	}
+	if (error != 0) {
+		fprintf(stderr, "sysinst: the release of the boot loader cannot be chosen: %s\n", strerror(error));
+		syslog(LOG_ERR, "sysinst: the release of the boot loader cannot be chosen: %s", strerror(error));
+		return error;
+	}
+
+	/* Succeeded: the kernel's tarball of that release is to be fetched. */
+	job->wanted = 1;
+	*behind = 1;
+	return 0;
+}
+
+/*
+ * Brings the loader up to the release of the kernel in place when the kernel
+ * was not put in place by this upgrade or its loader was not: the kernel's
+ * tarball is fetched and only its loader is used.  *replaced is set when the
+ * loader in the ESP was replaced.  A failure is told as a warning and leaves no
+ * record, so that the next upgrade tries again.  Returns 0 or 1.
+ */
+static int
+base_follow_loader(
+	int *replaced)
+{
+	struct release_config config;
+	struct base_job jobs[BASE_JOB_COUNT];
+	struct base_stage stage;
+	enum base_loader_outcome outcome;
+	int downloaded;
+	int behind;
+	int staged;
+	int failed;
+	int root_fd;
+	int status;
+	int error;
+
+	/* Nothing is wanted but what the loader needs. */
+	*replaced = 0;
+	memset(jobs, 0, sizeof(jobs));
+	jobs[BASE_JOB_KERNEL].part = "kernel";
+	jobs[BASE_JOB_ROOTFS].part = "rootfs";
+	memset(&stage, 0, sizeof(stage));
+
+	/* Opens the base system. */
+	root_fd = open(su_root(), O_RDONLY | O_DIRECTORY);
+	if (root_fd < 0) {
+		fprintf(stderr, "sysinst: %s: %s\n", su_root(), strerror(errno));
+		report_warning("the loader was not updated");
+		return 1;
+	}
+
+	/* Asks whether the loader is older than the kernel. */
+	error = base_loader_behind(root_fd, &config, &jobs[BASE_JOB_KERNEL], &behind);
+	if (error != 0) {
+		close(root_fd);
+		report_warning("the loader was not updated");
+		return 1;
+	}
+	if (!behind) {
+		close(root_fd);
+		return 0;
+	}
+
+	/* The places to work in, which the new sysinst may not have made yet. */
+	error = base_ensure_dirs(root_fd);
+	if (error != 0) {
+		close(root_fd);
+		fprintf(stderr, "sysinst: cannot create work dirs: %s\n", strerror(error));
+		report_warning("the loader was not updated");
+		return 1;
+	}
+
+	/* Fetches and stages the kernel's tarball; the kernel in it is not used. */
+	downloaded = 0;
+	failed = 0;
+	status = base_prepare(root_fd, &config, jobs, &stage, &downloaded);
+	if (status != 0) {
+		report_warning("the loader was not updated");
+		failed = 1;
+	} else {
+		staged = 0;
+		status = faccessat(root_fd, BASE_STAGE_LOADER_REL, F_OK, 0);
+		if (status == 0)
+			staged = 1;
+		if (!staged) {
+			/* A release with no loader is recorded, so that it is not fetched again. */
+			base_loader_note("the release has no boot loader");
+			base_record_loader(root_fd);
+		} else {
+			/* Puts the loader in place; a failure of it is warned of there. */
+			status = base_place_loader(root_fd, &outcome);
+			if (status != 0)
+				failed = 1;
+			else if (outcome == BASE_LOADER_CURRENT || outcome == BASE_LOADER_REPLACED)
+				base_record_loader(root_fd);
+			if (outcome == BASE_LOADER_REPLACED)
+				*replaced = 1;
+		}
+	}
+
+	/* What was fetched and staged is not kept. */
+	base_release(root_fd, jobs, &stage, downloaded);
+	close(root_fd);
+
+	/* Reports a loader that could not be brought up. */
+	if (failed)
+		return 1;
+
+	/* Succeeded: the loader follows the kernel, or nothing had to be done. */
+	return 0;
 }
 
 /*
