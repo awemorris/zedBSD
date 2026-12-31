@@ -2505,8 +2505,8 @@ motion_image_sides(
 }
 
 /*
- * Whether two values of a border image's longhand move: every side pairs (a number with a number, and for the width a length or a
- * percentage with one of them, for the others alike units), and the slices' fill is the same.  auto pairs with nothing.
+ * Whether two values of a border image's longhand move: every side pairs (a number with a number, auto with auto, and for the width
+ * a length or a percentage with one of them, for the others alike units), and the slices' fill is the same.
  */
 static int
 motion_image_alike(
@@ -2528,7 +2528,8 @@ motion_image_alike(
 	for (index = 0; index < 4; index++) {
 		left = &a->edges[index];
 		right = &b->edges[index];
-		if (left->unit == CSS_UNIT_NUMBER || right->unit == CSS_UNIT_NUMBER) {
+		if (left->unit == CSS_UNIT_NUMBER || right->unit == CSS_UNIT_NUMBER ||
+		    left->unit == CSS_UNIT_AUTO || right->unit == CSS_UNIT_AUTO) {
 			if (left->unit != right->unit)
 				return 0;
 			continue;
@@ -2574,10 +2575,12 @@ motion_image_mix(
 		return;
 	}
 
-	/* Numbers mix as numbers, the rest as lengths. */
+	/* Numbers mix as numbers, the rest as lengths; auto on both ends stays. */
 	for (index = 0; index < 4; index++) {
 		side = &out->edges[index];
-		if (a->edges[index].unit == CSS_UNIT_NUMBER) {
+		if (a->edges[index].unit == CSS_UNIT_AUTO) {
+			*side = a->edges[index];
+		} else if (a->edges[index].unit == CSS_UNIT_NUMBER) {
 			side->unit = CSS_UNIT_NUMBER;
 			side->value = motion_lerp(a->edges[index].value, b->edges[index].value, t);
 			side->offset = 0.0f;
@@ -8240,7 +8243,7 @@ css_motion_style_compose(
 			for (index = 0; index < 4; index++) {
 				if (above.edges[index].unit == CSS_UNIT_NUMBER)
 					out.edges[index].value = below.edges[index].value + above.edges[index].value;
-				else
+				else if (above.edges[index].unit != CSS_UNIT_AUTO)
 					out.edges[index] = css_motion_length_add(&below.edges[index], &above.edges[index], holder);
 			}
 			break;
