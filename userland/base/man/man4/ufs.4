@@ -166,6 +166,11 @@ which is returned in the
 .I device
 field.
 The volume has to be writable.
+From then on the volume cannot be unmounted
+.RB ( EBUSY )
+until the snapshot is deleted.
+A volume that takes no writes cannot delete it and is unmounted with its
+snapshot, unless the snapshot's disk is open; the next mount has it again.
 .TP
 .B KERN_SNAPSHOT_DELETE
 Remove the snapshot and its disk.

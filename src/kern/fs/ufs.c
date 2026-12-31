@@ -24985,14 +24985,26 @@ ufs_prepare_unmount(
 	int error;
 	struct ufs_mount_state *ms;
 	uint8_t clean;
+	int writable;
 	int passes;
 
 	/* Takes the mount state this call runs against. */
 	ms = state(mountp);
 
-	/* Takes the snapshot device out of service before unmounting. */
-	if (ms != NULL && ms->snapshot_disk != NULL)
-		return EBUSY;
+	/*
+	 * A snapshot in service keeps a volume that takes writes mounted until
+	 * it is deleted.  One that takes none cannot delete it, so its device
+	 * goes with the mount, unless it is in use; the snapshot stays on the
+	 * disk, for the next mount.
+	 */
+	if (ms != NULL && ms->snapshot_disk != NULL) {
+		writable = j3_writable(ms);
+		if (writable)
+			return EBUSY;
+		error = snapshot_disk_remove(ms);
+		if (error != 0)
+			return error;
+	}
 
 #ifdef KERN_TEST_CHECKPOINTS
 	/* Nothing idle may have stayed out of the reserve. */

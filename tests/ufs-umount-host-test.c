@@ -9,6 +9,7 @@
  *   told-unmount     an unmount whose own sync meets the stop is the one that fails
  *   told-busy        an unmount refused as busy has not told of the stop
  *   told-pages       a want of memory for the pages passes; their refusal tells
+ *   told-lost        content given up after the stop was told fails no second unmount
  *   told-private     a private mount, with nobody to tell, goes at once
  *   told-read-only   a read-only mount has not stopped
  *   left-written     what is left is written, but for the bad blocks, which are given up
@@ -26,6 +27,7 @@
  *   short-slow       the same when each write takes seconds to find no memory
  *   short-once       one write short of memory, at each place, loses nothing
  *   short-reseal     memory short for the closed transaction alone
+ *   snapshot-stopped  an active snapshot keeps no volume mounted that takes no writes
  *   mount-fails      a mount that fails leaves no line behind
  *   mount-fails-short  but for a want of memory
  *   mount-fails-raw  and leaves what was there before it
@@ -37,6 +39,7 @@
  */
 
 #include "volume-host-harness.inc"
+#include <uapi/snapshot.h>
 
 /* The first block of the lines the scenarios write beside the file system, in its free space. */
 #define TEST_LINE		40000U
@@ -53,6 +56,12 @@ static unsigned told_said;
 static unsigned discarded_said;
 static unsigned memory_said;
 
+/* The file the lines written beside the volume are of, or 0 for the volume's own. */
+static uint64_t line_owner;
+
+/* The lines of the log that say that content was given up. */
+static unsigned given_up_said;
+
 /* Whether the volume stops as its inodes are let go, with new lines in the cache. */
 static int stop_late;
 
@@ -68,6 +77,7 @@ static void scenario_told_sync(void);
 static void scenario_told_unmount(void);
 static void scenario_told_busy(void);
 static void scenario_told_pages(void);
+static void scenario_told_lost(void);
 static void scenario_told_private(void);
 static void scenario_told_read_only(void);
 static void scenario_left_written(void);
@@ -85,6 +95,7 @@ static void scenario_short_mixed(void);
 static void scenario_short_slow(void);
 static void scenario_short_once(void);
 static void scenario_short_reseal(void);
+static void scenario_snapshot_stopped(void);
 static void scenario_mount_fails(void);
 static void scenario_mount_fails_short(void);
 static void scenario_mount_fails_raw(void);
@@ -113,6 +124,7 @@ static const struct scenario scenarios[] = {
 	{ "told-unmount", scenario_told_unmount },
 	{ "told-busy", scenario_told_busy },
 	{ "told-pages", scenario_told_pages },
+	{ "told-lost", scenario_told_lost },
 	{ "told-private", scenario_told_private },
 	{ "told-read-only", scenario_told_read_only },
 	{ "left-written", scenario_left_written },
@@ -130,6 +142,7 @@ static const struct scenario scenarios[] = {
 	{ "short-slow", scenario_short_slow },
 	{ "short-once", scenario_short_once },
 	{ "short-reseal", scenario_short_reseal },
+	{ "snapshot-stopped", scenario_snapshot_stopped },
 	{ "mount-fails", scenario_mount_fails },
 	{ "mount-fails-short", scenario_mount_fails_short },
 	{ "mount-fails-raw", scenario_mount_fails_raw }
@@ -253,6 +266,39 @@ scenario_told_pages(void)
 	ANSWER(unmount("/vol", 0), EIO);
 	ANSWER(unmount("/vol", 0), 0);
 	CHECK(told_said == 1);
+}
+
+/*
+ * Between the unmount that told of the stop and the next one the background
+ * writer goes on, and gives up content of a bad block: the log names it, and
+ * the next unmount still ends.
+ */
+static void
+scenario_told_lost(void)
+{
+	uint64_t clean;
+	unsigned n;
+
+	clean = dirty_bytes();
+	volume_mount(0);
+	ANSWER(mount_sync_all(), 0);
+	stop_volume();
+	ANSWER(mount_sync_all(), EIO);
+	line_owner = IO_CONTENT_UNKNOWN;
+	dirty_lines(TEST_LINES, TEST_VALUE);
+	bad_sectors[TEST_LINE] = 1;
+	ANSWER(unmount("/vol", 0), EIO);
+	CHECK(told_said == 1);
+	for (n = 0; n < 4U; n++) {
+		ticks += kern_ms_to_ticks(10000);
+		ANSWER(mount_sync_backend(volume), 0);
+	}
+	CHECK(given_up_said == 1);
+	ANSWER(unmount("/vol", 0), 0);
+	CHECK(told_said == 1);
+	bad_sectors[TEST_LINE] = 0;
+	CHECK(lines_there(TEST_LINES, TEST_VALUE) == TEST_LINES - 1U);
+	nothing_left(clean);
 }
 
 /* A private mount whose sync told of the stop goes at once, and the log says nothing of its unmount. */
@@ -643,6 +689,41 @@ scenario_short_reseal(void)
 	ANSWER(unmount("/vol", 0), 0);
 }
 
+/*
+ * A snapshot keeps a volume that takes writes mounted until it is deleted.
+ * One that takes none cannot delete it: the unmount takes its disk away, and
+ * the snapshot is there again at the next mount.
+ */
+static void
+scenario_snapshot_stopped(void)
+{
+	struct snapshot_control request;
+
+	kern_memset(&request, 0, sizeof(request));
+	volume_mount(0);
+	request.command = KERN_SNAPSHOT_CREATE;
+	ANSWER(mount_snapshotctl(volume, &request), 0);
+	ANSWER(unmount("/vol", 0), EBUSY);
+	stop_volume();
+	request.command = KERN_SNAPSHOT_DELETE;
+	ANSWER(mount_snapshotctl(volume, &request), EROFS);
+	ANSWER(unmount("/vol", 0), EIO);
+	ANSWER(unmount("/vol", 0), 0);
+
+	/* The same for a volume mounted read-only. */
+	volume_mount(MOUNT_READ_ONLY);
+	request.command = KERN_SNAPSHOT_STATUS;
+	ANSWER(mount_snapshotctl(volume, &request), 0);
+	CHECK((request.flags & KERN_SNAPSHOT_F_ACTIVE) != 0 && request.device[0] != '\0');
+	ANSWER(unmount("/vol", 0), 0);
+
+	/* A writable mount deletes it. */
+	volume_mount(0);
+	request.command = KERN_SNAPSHOT_DELETE;
+	ANSWER(mount_snapshotctl(volume, &request), 0);
+	ANSWER(unmount("/vol", 0), 0);
+}
+
 /* A mount whose replay cannot be written leaves nothing of it; the disk that works again is mounted whole. */
 static void
 scenario_mount_fails(void)
@@ -726,6 +807,8 @@ read_log(
 		discarded_said++;
 	if (strstr(line, "memory was short for the last writes") != NULL)
 		memory_said++;
+	if (strstr(line, "given up, as they could not be written") != NULL)
+		given_up_said++;
 }
 
 /* The page cache of a stopped volume, which answers what a scenario asked for, once. */
@@ -873,6 +956,7 @@ dirty_lines(
 	before = dirty_bytes();
 	kern_memset(data, value, sizeof(data));
 	kern_memset(&context, 0, sizeof(context));
+	context.content_owner = line_owner;
 	for (n = 0; n < count; n++)
 		CHECK(disk_write_context(volume_disk, TEST_LINE + (uint64_t)n * TEST_LINE_BLOCKS, 1, data, &context) == 0);
 	CHECK(dirty_bytes() > before);
