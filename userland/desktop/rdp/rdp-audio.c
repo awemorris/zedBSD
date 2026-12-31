@@ -286,6 +286,8 @@ rdp_audio_run(
 			audio->waiting = 1;
 			audio->waiting_since = now_ms;
 		}
+
+		/* Held frames start the stream at the level or the deadline, whichever comes first. */
 		if (audio->waiting != 0) {
 			held_ms = audio_held_ms(audio);
 			waited = now_ms - audio->waiting_since;
