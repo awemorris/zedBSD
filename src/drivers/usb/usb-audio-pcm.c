@@ -27,16 +27,22 @@ usb_audio_bresenham_init(
 	uint32_t sample_rate,
 	uint32_t packets_per_sec)
 {
+	/* Ignores a missing generator. */
 	if (state == NULL)
 		return;
 
+	/* A rate with no packet count is taken as one packet per millisecond. */
 	if (packets_per_sec == 0U)
 		packets_per_sec = 1000U;
 
+	/* Splits the rate into whole frames per packet and the left-over frames per second. */
 	state->base_frames = sample_rate / packets_per_sec;
 	state->rem_frames = sample_rate % packets_per_sec;
 	state->packets_per_sec = packets_per_sec;
 	state->accum = 0U;
+
+	/* Succeeded: the generator starts a second with nothing owed. */
+	return;
 }
 
 /*
@@ -48,11 +54,15 @@ usb_audio_bresenham_next(
 {
 	uint32_t frames;
 
+	/* A missing generator yields no frames. */
 	if (state == NULL)
 		return 0U;
 
+	/* Takes the whole frames and owes the fraction one more packet. */
 	frames = state->base_frames;
 	state->accum += state->rem_frames;
+
+	/* A whole frame has accumulated, so this packet carries it. */
 	if (state->accum >= state->packets_per_sec) {
 		state->accum -= state->packets_per_sec;
 		frames++;
@@ -77,9 +87,11 @@ usb_audio_decode_feedback(
 	uint32_t q16;
 	uint32_t margin;
 
+	/* Refuses a missing buffer, result or nominal rate. */
 	if (buf == NULL || out_q16 == NULL || nominal_q16 == 0U)
 		return EINVAL;
 
+	/* Full speed reports 10.14 in three bytes, high speed 16.16 in four. */
 	if (len == 3U) {
 		raw = (uint32_t)buf[0] |
 		      ((uint32_t)buf[1] << 8) |
@@ -94,17 +106,19 @@ usb_audio_decode_feedback(
 		return EINVAL;
 	}
 
-	/* Rejects zero or feedback values deviating more than 10% from nominal. */
+	/* Allows the reported rate to differ by a tenth of the nominal one. */
 	margin = nominal_q16 / 10U;
 	if (margin == 0U)
 		margin = 1U;
 
+	/* Rejects zero or a value outside that tolerance. */
 	if (q16 == 0U ||
 	    q16 < nominal_q16 - margin ||
 	    q16 > nominal_q16 + margin) {
 		return ERANGE;
 	}
 
+	/* Publishes the accepted rate. */
 	*out_q16 = q16;
 
 	/* Succeeded: feedback value decoded within nominal bounds. */
@@ -122,9 +136,11 @@ usb_audio_feedback_next(
 {
 	uint32_t sum;
 
+	/* Without an accumulator the fraction is dropped. */
 	if (accum_q16 == NULL)
 		return rate_q16 >> 16;
 
+	/* Adds the rate to the fraction carried from the previous packet. */
 	sum = rate_q16 + *accum_q16;
 	*accum_q16 = sum & 0xffffU;
 
@@ -155,9 +171,11 @@ usb_audio_ring_read(
 	uint32_t room;
 	uint32_t take;
 
+	/* Copies nothing for a missing ring, destination or size. */
 	if (ring == NULL || dst == NULL || ring_bytes == 0U)
 		return pos;
 
+	/* Copies the ring out piece by piece, wrapping at its end. */
 	pos = pos % ring_bytes;
 	while (n > 0U) {
 		/* The bytes between pos and the end of the ring. */
@@ -166,6 +184,7 @@ usb_audio_ring_read(
 		if (take > room)
 			take = room;
 
+		/* Copies one unbroken piece. */
 		kern_memcpy(dst, ring + pos, take);
 		dst += take;
 		n -= take;
@@ -200,9 +219,11 @@ usb_audio_ring_write(
 	uint32_t room;
 	uint32_t take;
 
+	/* Copies nothing for a missing ring, source or size. */
 	if (ring == NULL || src == NULL || ring_bytes == 0U)
 		return pos;
 
+	/* Copies into the ring piece by piece, wrapping at its end. */
 	pos = pos % ring_bytes;
 	while (n > 0U) {
 		/* The bytes between pos and the end of the ring. */
@@ -211,6 +232,7 @@ usb_audio_ring_write(
 		if (take > room)
 			take = room;
 
+		/* Copies one unbroken piece. */
 		kern_memcpy(ring + pos, src, take);
 		src += take;
 		n -= take;
@@ -244,9 +266,11 @@ usb_audio_plan_packets(
 	unsigned i;
 	uint32_t total;
 
+	/* Refuses a missing array or an empty transfer. */
 	if (pkt_bytes == NULL || offsets == NULL || lengths == NULL || count == 0U)
 		return 0U;
 
+	/* Places every packet behind the ones before it. */
 	total = 0U;
 	for (i = 0U; i < count; i++) {
 		/* Each packet starts where the previous one ended. */

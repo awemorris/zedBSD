@@ -169,6 +169,14 @@ that keeps its sheets does not force this.
   and typed registered custom properties), and nested style rules at 64
   (`PARSER_STYLE_DEPTH_MAX`, with deeper bodies kept as declarations).
 
+## Highlight pseudo-elements
+
+`::selection`, `::highlight()` and `::target-text` make no box: a paint asks for their style over each element,
+inherited from the same highlight above (`css_engine_compute_highlight`). Text a URL names takes black on pale purple
+where its rules give neither a color nor a ground; `getComputedStyle` gives only what the rules give. A highlight's
+`currentcolor` in `color` takes the color of the layer painted below it. A change of `::target-text` rules alone is not
+a change of a page that names no text.
+
 ## What is computed again
 
 The immediate host of a changed tree is styled again with all below it: the

@@ -1400,6 +1400,8 @@ struct bind_host {
 	 * them are out of sight).
 	 */
 	int (*animation_tick)(void *context, int *rest);
+	/* Samples the scroll timelines of a window's animations, before its frame's callbacks (may be NULL). */
+	void (*timeline_tick)(void *context, struct bind_window *window);
 	/* Brings the animations to the window's time between frames, for an animation event a timer sends at it (may be NULL). */
 	void (*animation_catch_up)(void *context);
 	/*
@@ -1438,6 +1440,14 @@ struct bind_host {
 	 * document: "::view-transition-group(name)".  ENOENT when no transition of it has the number.
 	 */
 	int (*view_transition_pseudo_name)(void *context, const struct dom_element *element, int pseudo, struct wb_units *units);
+	/*
+	 * Appends the two keyframes of an @keyframes rule of the user agent for a view transition pseudo-element (the fade, the blending
+	 * or a name's group), in an element's document: the declarations at the start, a line break, those at the end.  ENOENT when the
+	 * user agent has no rule of the name.
+	 */
+	int (*view_transition_keyframes)(void *context, const struct dom_element *element, const struct vm_string *name, struct wb_units *units);
+	/* Gives the user agent's rules for the pseudo-elements of the view transition shown in a document (length 0: none), which stay the host's. */
+	void (*view_transition_rules)(void *context, const struct dom_document *document, const uint16_t **units, size_t *length);
 	/* What a script's animation of a view transition pseudo-element (CSS_PSEUDO_ELEMENT_VT_*) of a name gives now, as declarations (empty: nothing). */
 	void (*view_transition_style)(void *context, int pseudo, const struct vm_string *name, const char *text);
 	/* Tells where the web faces of a document that a font names for a text's code points are (enum bind_fonts_state), fetching those not asked for when start.  0 or ENOMEM. */
@@ -1696,6 +1706,8 @@ void bind_frame_leave(struct dom_element *element);
 const struct img_bitmap *bind_canvas_bitmap(const struct dom_element *element);
 int bind_window_create(struct vm_realm *realm, struct dom_document *document, const struct bind_host *host, struct bind_window **window);
 int bind_document_fonts_settle(struct dom_document *document);
+/* Appends the computed value of a property of an element's own style to a text (nothing for one that lists no properties).  0 or ENOMEM. */
+int bind_computed_text(struct bind_window *window, struct dom_element *element, const char *property, struct wb_units *out);
 /* Explicit primary windows are destroyed here; managed windows belong to GC. */
 void bind_window_destroy(struct bind_window *window);
 /* Cancels detached context tasks while saved script references remain valid. */

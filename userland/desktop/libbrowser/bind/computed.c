@@ -1329,7 +1329,7 @@ computed_pseudo_of(
 {
 	static const char *const other_pseudos[] = {
 		"placeholder", "file-selector-button", "details-content",
-		"grammar-error", "spelling-error", "target-text", "cue",
+		"grammar-error", "spelling-error", "cue",
 		"picker-icon", "checkmark", "scroll-marker", "scroll-marker-group",
 		"column", "search-text", "interest-button", "permission-icon",
 		NULL
@@ -1410,6 +1410,8 @@ computed_pseudo_of(
 			return CSS_PSEUDO_ELEMENT_MARKER;
 		if (strcmp(word, "selection") == 0)
 			return CSS_PSEUDO_ELEMENT_SELECTION;
+		if (strcmp(word, "target-text") == 0)
+			return CSS_PSEUDO_ELEMENT_TARGET_TEXT;
 		if (strcmp(word, "backdrop") == 0)
 			return CSS_PSEUDO_ELEMENT_BACKDROP;
 		if (strcmp(word, "view-transition") == 0)
@@ -1753,6 +1755,33 @@ bind_computed_declared(
 
 	/* Succeeded: the value, or undefined. */
 	return 0;
+}
+
+/*
+ * Appends the computed value of a property of an element's own style to a text, for the page's own use (nothing for an element
+ * that lists no properties).  0 or ENOMEM.
+ */
+int
+bind_computed_text(
+	struct bind_window *window,
+	struct dom_element *element,
+	const char *property,
+	struct wb_units *out)
+{
+	struct vm_string *name;
+	vm_value value;
+	int status;
+
+	name = vm_atom_from_ascii(window->realm->heap, property);
+	if (name == NULL)
+		return ENOMEM;
+	status = bind_computed_declared(window->realm, element, name, 1, &value);
+	if (status != 0 || !vm_value_is_string(value))
+		return status == 0 ? 0 : ENOMEM;
+
+	/* Read at once: nothing is made between that could collect the value. */
+	status = vm_string_append_units((const struct vm_string *)vm_value_as_cell(value), out);
+	return status;
 }
 
 /* Makes an array of the names of the properties an element's computed style lists, in the order item() gives them. */
@@ -3761,13 +3790,16 @@ computed_write(
 	/* Its box, for the used values (a value the layout does not give needs none). */
 	memset(&box, 0, sizeof(box));
 	found = 0;
-	if (layout_bound && (computed_pseudo == CSS_PSEUDO_ELEMENT_BEFORE || computed_pseudo == CSS_PSEUDO_ELEMENT_AFTER)) {
-		/* A ::before's or ::after's box is its own: with no way to read it, there is none. */
+	if (layout_bound && (computed_pseudo == CSS_PSEUDO_ELEMENT_BEFORE || computed_pseudo == CSS_PSEUDO_ELEMENT_AFTER ||
+	    computed_pseudo == CSS_PSEUDO_ELEMENT_VT_ROOT)) {
+		/* A ::before's, an ::after's or a shown view transition's box is its own: with no way to read it, there is none. */
 		if (window->host.pseudo_box != NULL)
 			found = window->host.pseudo_box(window->host.context, &element->node, computed_pseudo, &box);
 	} else if (layout_bound && computed_pseudo != CSS_PSEUDO_ELEMENT_FIRST_LETTER && computed_pseudo != CSS_PSEUDO_ELEMENT_FIRST_LINE &&
 	    computed_pseudo != CSS_PSEUDO_ELEMENT_HIGHLIGHT && computed_pseudo != CSS_PSEUDO_ELEMENT_SELECTION &&
-	    computed_pseudo != CSS_PSEUDO_ELEMENT_MARKER && window->host.node_box != NULL) {
+	    computed_pseudo != CSS_PSEUDO_ELEMENT_TARGET_TEXT &&
+	    computed_pseudo != CSS_PSEUDO_ELEMENT_MARKER &&
+	    (computed_pseudo < CSS_PSEUDO_ELEMENT_VT_GROUP || computed_pseudo > CSS_PSEUDO_ELEMENT_VT_NEW) && window->host.node_box != NULL) {
 		found = window->host.node_box(window->host.context, &element->node, &box);
 	}
 
@@ -3800,6 +3832,15 @@ computed_write(
 	if (error != 0 || handled) {
 		free(style);
 		return error;
+	}
+
+	/* The boxes of a view transition's pseudo-elements are not read, but a group's transform resolves against its own size. */
+	if (!found && property == COMPUTED_TRANSFORM && computed_pseudo >= CSS_PSEUDO_ELEMENT_VT_GROUP && computed_pseudo <= CSS_PSEUDO_ELEMENT_VT_NEW &&
+	    style->width.unit == CSS_UNIT_PX && style->height.unit == CSS_UNIT_PX) {
+		box.width = (double)style->width.value;
+		box.height = (double)style->height.value;
+		box.block = 1;
+		found = 1;
 	}
 
 	/* Serialize the ordinary resolved value before releasing its style copy. */
@@ -10414,7 +10455,9 @@ computed_color_scheme(
 
 	if ((bits & (CSS_COLOR_SCHEME_LIGHT | CSS_COLOR_SCHEME_DARK)) == 0)
 		return computed_ascii("normal", out);
-	if ((bits & CSS_COLOR_SCHEME_LIGHT) != 0 && (bits & CSS_COLOR_SCHEME_DARK) != 0)
+	if ((bits & CSS_COLOR_SCHEME_LIGHT) != 0 && (bits & CSS_COLOR_SCHEME_DARK) != 0 && (bits & CSS_COLOR_SCHEME_DARK_FIRST) != 0)
+		text = (bits & CSS_COLOR_SCHEME_ONLY) != 0 ? "dark light only" : "dark light";
+	else if ((bits & CSS_COLOR_SCHEME_LIGHT) != 0 && (bits & CSS_COLOR_SCHEME_DARK) != 0)
 		text = (bits & CSS_COLOR_SCHEME_ONLY) != 0 ? "light dark only" : "light dark";
 	else if ((bits & CSS_COLOR_SCHEME_LIGHT) != 0)
 		text = (bits & CSS_COLOR_SCHEME_ONLY) != 0 ? "light only" : "light";

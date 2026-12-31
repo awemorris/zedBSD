@@ -6,14 +6,20 @@
  */
 
 /*
- * The HCP command builder of an H.265 decode (see vk-video-hcp.h).
+ * The HCP command builders of an H.265 decode and of a VP9 decode (see
+ * vk-video-hcp.h).
  *
- * A picture is: the video pipeline's caches invalidated, the HEVC power
+ * An H.265 picture is: the video pipeline's caches invalidated, the HEVC power
  * well held awake and the pipeline initialized, the pipeline set to an
  * HEVC decode, the output and reference surfaces, the buffers, the
  * bitstream, the twenty quantizer matrices, the picture state and the
  * tiles; then for each slice segment its state, its reference lists, its
  * weights and its BSD object; then the flushes.
+ *
+ * A VP9 picture is the same start set to VP9, its surfaces (the output,
+ * and the three references of an inter picture), the buffers, the
+ * bitstream, the segment states, the picture state, one BSD object, then
+ * the flushes.
  */
 
 #include "vk-video-hcp.h"
@@ -31,10 +37,12 @@
 static void i915_hcp_address(struct i915_gfx_batch *batch, uint64_t address);
 static void i915_hcp_buffer(struct i915_gfx_batch *batch, uint64_t address, uint32_t mocs);
 static void i915_hcp_zeros(struct i915_gfx_batch *batch, unsigned count);
-static void i915_hcp_head(struct i915_gfx_batch *batch);
+static void i915_hcp_head(struct i915_gfx_batch *batch, uint32_t mode);
+static void i915_hcp_tail(struct i915_gfx_batch *batch);
+static void i915_hcp_surface(struct i915_gfx_batch *batch, uint32_t identity, uint32_t pitch, uint32_t chroma_rows);
 static void i915_hcp_surfaces(struct i915_gfx_batch *batch, const struct i915_video_hcp_decode *decode);
 static void i915_hcp_buffers(struct i915_gfx_batch *batch, const struct i915_video_hcp_decode *decode);
-static void i915_hcp_bitstream(struct i915_gfx_batch *batch, const struct i915_video_hcp_decode *decode);
+static void i915_hcp_bitstream(struct i915_gfx_batch *batch, uint64_t base, uint64_t end, uint32_t mocs);
 static void i915_hcp_matrices(struct i915_gfx_batch *batch, const struct i915_video_hcp_decode *decode);
 static void i915_hcp_matrix(struct i915_gfx_batch *batch, uint32_t size, uint32_t prediction, uint32_t color, uint32_t dc, const uint8_t *values, uint32_t count);
 static void i915_hcp_picture(struct i915_gfx_batch *batch, const struct i915_video_hcp_decode *decode);
@@ -44,6 +52,11 @@ static void i915_hcp_high_bits(struct i915_gfx_batch *batch, const uint32_t *bou
 static void i915_hcp_slice(struct i915_gfx_batch *batch, const struct i915_video_hcp_decode *decode, uint32_t index, uint32_t width_ctbs);
 static void i915_hcp_lists(struct i915_gfx_batch *batch, const struct i915_video_hcp_decode *decode, const struct i915_video_h265_slice *slice);
 static void i915_hcp_weights(struct i915_gfx_batch *batch, const struct i915_video_h265_slice *slice);
+static void i915_hcp_vp9_surfaces(struct i915_gfx_batch *batch, const struct i915_video_hcp_vp9_decode *decode);
+static void i915_hcp_vp9_buffers(struct i915_gfx_batch *batch, const struct i915_video_hcp_vp9_decode *decode);
+static void i915_hcp_vp9_segments(struct i915_gfx_batch *batch, const struct i915_video_hcp_vp9_decode *decode);
+static void i915_hcp_vp9_picture(struct i915_gfx_batch *batch, const struct i915_video_hcp_vp9_decode *decode);
+static void i915_hcp_vp9_bsd(struct i915_gfx_batch *batch, const struct i915_video_hcp_vp9_decode *decode);
 static uint32_t i915_hcp_signed(int32_t value, uint32_t mask);
 static uint64_t i915_hcp_align(uint64_t value, uint64_t alignment);
 
@@ -146,8 +159,8 @@ drv_i915_video_hcp_build(
 	struct i915_video_h265_geometry geometry;
 	uint32_t index;
 
-	/* The flush, the power well, the pipeline's initialization and its mode. */
-	i915_hcp_head(batch);
+	/* The flush, the power well, the pipeline's initialization and its mode (HEVC, every field zero). */
+	i915_hcp_head(batch, 0U);
 
 	/* The output and reference surfaces. */
 	i915_hcp_surfaces(batch, decode);
@@ -156,7 +169,7 @@ drv_i915_video_hcp_build(
 	i915_hcp_buffers(batch, decode);
 
 	/* The bitstream. */
-	i915_hcp_bitstream(batch, decode);
+	i915_hcp_bitstream(batch, decode->bitstream_base, decode->bitstream_end, decode->mocs);
 
 	/* The quantizer matrices, the picture state and the tiles. */
 	i915_hcp_matrices(batch, decode);
@@ -170,13 +183,40 @@ drv_i915_video_hcp_build(
 		i915_hcp_slice(batch, decode, index, geometry.width_ctbs);
 
 	/* The writes flushed to memory, the pipeline done, then the closing flush before the batch ends. */
-	drv_i915_batch_emit(batch, GEN12_VIDEO_HEADER(GEN12_VIDEO_VD_CONTROL_STATE, GEN12_VIDEO_VD_CONTROL_STATE_DWORDS));
-	drv_i915_batch_emit(batch, 0U);
-	drv_i915_batch_emit(batch, GEN12_VIDEO_VD_MEMORY_IMPLICIT_FLUSH);
-	drv_i915_batch_emit(batch, GEN12_VIDEO_HEADER(GEN12_VIDEO_VD_PIPELINE_FLUSH, GEN12_VIDEO_VD_PIPELINE_FLUSH_DWORDS));
-	drv_i915_batch_emit(batch, GEN12_VIDEO_VD_HEVC_DONE | GEN12_VIDEO_VD_PARSER_DONE | GEN12_VIDEO_VD_HEVC_COMMAND_FLUSH);
-	drv_i915_batch_emit(batch, GEN12_VIDEO_MI_FLUSH_DW);
-	i915_hcp_zeros(batch, GEN12_VIDEO_MI_FLUSH_DW_DWORDS - 1U);
+	i915_hcp_tail(batch);
+}
+
+/*
+ * Writes the HCP commands that decode one VP9 picture into a batch.
+ *
+ * The batch keeps counting past its room, so a caller sees an overflow in
+ * the batch rather than a picture cut off.
+ *
+ * Procedure referenced: Intel Tiger Lake PRM Volume 2a (the HCP's VP9
+ * decode commands: the segment states come before the picture state).
+ */
+void
+drv_i915_video_hcp_vp9_build(
+	struct i915_gfx_batch *batch,
+	const struct i915_video_hcp_vp9_decode *decode)
+{
+	/* The flush, the power well, the pipeline's initialization and its mode. */
+	i915_hcp_head(batch, GEN12_VIDEO_HCP_PIPE_MODE_VP9);
+
+	/* The surfaces, the buffers and the bitstream. */
+	i915_hcp_vp9_surfaces(batch, decode);
+	i915_hcp_vp9_buffers(batch, decode);
+	i915_hcp_bitstream(batch, decode->bitstream_base, decode->bitstream_end, decode->mocs);
+
+	/* The segments, then the picture that starts from them. */
+	i915_hcp_vp9_segments(batch, decode);
+	i915_hcp_vp9_picture(batch, decode);
+
+	/* The compressed data. */
+	i915_hcp_vp9_bsd(batch, decode);
+
+	/* The writes flushed to memory, the pipeline done, then the closing flush before the batch ends. */
+	i915_hcp_tail(batch);
 }
 
 /* Writes a 64-bit GPU address as its low and its high dword. */
@@ -217,15 +257,17 @@ i915_hcp_zeros(
 
 /*
  * Writes the start of a decode: the video pipeline's cache invalidated, the
- * HEVC power well held awake, the pipeline initialized and set to an HEVC
- * decode, between waits for it to be idle.
+ * HEVC power well held awake, the pipeline initialized and set to the
+ * codec's decode (mode, the first dword of the mode selection: 0 is HEVC),
+ * between waits for it to be idle.
  *
  * Procedure referenced: Mesa 25.0.7 src/intel/vulkan/genX_cmd_video.c
  * (anv_h265_decode_video, its Gen12 start).
  */
 static void
 i915_hcp_head(
-	struct i915_gfx_batch *batch)
+	struct i915_gfx_batch *batch,
+	uint32_t mode)
 {
 	/* Invalidates the video pipeline's caches. */
 	drv_i915_batch_emit(batch, GEN12_VIDEO_MI_FLUSH_DW | GEN12_VIDEO_MI_FLUSH_DW_INVALIDATE);
@@ -242,12 +284,55 @@ i915_hcp_head(
 	drv_i915_batch_emit(batch, 0U);
 	drv_i915_batch_emit(batch, GEN12_VIDEO_MFX_WAIT | GEN12_VIDEO_MFX_WAIT_SYNC);
 
-	/* HEVC, decode, the legacy pipe mode: every field zero. */
+	/* Decode, the legacy pipe mode, the codec in mode: the other fields zero. */
 	drv_i915_batch_emit(batch, GEN12_VIDEO_HEADER(GEN12_VIDEO_HCP_PIPE_MODE_SELECT, GEN12_VIDEO_HCP_PIPE_MODE_SELECT_DWORDS));
-	i915_hcp_zeros(batch, GEN12_VIDEO_HCP_PIPE_MODE_SELECT_DWORDS - 1U);
+	drv_i915_batch_emit(batch, mode);
+	i915_hcp_zeros(batch, GEN12_VIDEO_HCP_PIPE_MODE_SELECT_DWORDS - 2U);
 
 	/* Waits for the new mode to settle. */
 	drv_i915_batch_emit(batch, GEN12_VIDEO_MFX_WAIT | GEN12_VIDEO_MFX_WAIT_SYNC);
+}
+
+/*
+ * Writes the end of a decode: the pipeline's writes flushed to memory, the
+ * pipeline done, then the closing flush before the batch ends.
+ */
+static void
+i915_hcp_tail(
+	struct i915_gfx_batch *batch)
+{
+	/* Flushes the pipeline's memory writes. */
+	drv_i915_batch_emit(batch, GEN12_VIDEO_HEADER(GEN12_VIDEO_VD_CONTROL_STATE, GEN12_VIDEO_VD_CONTROL_STATE_DWORDS));
+	drv_i915_batch_emit(batch, 0U);
+	drv_i915_batch_emit(batch, GEN12_VIDEO_VD_MEMORY_IMPLICIT_FLUSH);
+
+	/* Waits for the decode and its parser to be done. */
+	drv_i915_batch_emit(batch, GEN12_VIDEO_HEADER(GEN12_VIDEO_VD_PIPELINE_FLUSH, GEN12_VIDEO_VD_PIPELINE_FLUSH_DWORDS));
+	drv_i915_batch_emit(batch, GEN12_VIDEO_VD_HEVC_DONE | GEN12_VIDEO_VD_PARSER_DONE | GEN12_VIDEO_VD_HEVC_COMMAND_FLUSH);
+
+	/* The closing flush. */
+	drv_i915_batch_emit(batch, GEN12_VIDEO_MI_FLUSH_DW);
+	i915_hcp_zeros(batch, GEN12_VIDEO_MI_FLUSH_DW_DWORDS - 1U);
+}
+
+/*
+ * Writes one surface: its identity (which picture of the pipeline it is),
+ * NV12 in Y tiles at the pitch, the CbCr plane below the Y plane at its
+ * row.
+ */
+static void
+i915_hcp_surface(
+	struct i915_gfx_batch *batch,
+	uint32_t identity,
+	uint32_t pitch,
+	uint32_t chroma_rows)
+{
+	/* The header, the pitch and identity, the chroma row and format, the alpha and the last dword. */
+	drv_i915_batch_emit(batch, GEN12_VIDEO_HEADER(GEN12_VIDEO_HCP_SURFACE_STATE, GEN12_VIDEO_HCP_SURFACE_STATE_DWORDS));
+	drv_i915_batch_emit(batch, (pitch - 1U) | (identity << GEN12_VIDEO_HCP_SURFACE_ID_SHIFT));
+	drv_i915_batch_emit(batch, chroma_rows | (GEN12_VIDEO_HCP_SURFACE_PLANAR_420_8 << GEN12_VIDEO_HCP_SURFACE_FORMAT_SHIFT));
+	drv_i915_batch_emit(batch, GEN12_VIDEO_HCP_SURFACE_ALPHA);
+	drv_i915_batch_emit(batch, 0U);
 }
 
 /*
@@ -261,20 +346,9 @@ i915_hcp_surfaces(
 	struct i915_gfx_batch *batch,
 	const struct i915_video_hcp_decode *decode)
 {
-	uint32_t surface;
-	uint32_t identity;
-
 	/* The decoded picture's surface, then the references'. */
-	for (surface = 0U; surface < 2U; surface++) {
-		identity = GEN12_VIDEO_HCP_SURFACE_DECODED;
-		if (surface != 0U)
-			identity = GEN12_VIDEO_HCP_SURFACE_REFERENCE;
-		drv_i915_batch_emit(batch, GEN12_VIDEO_HEADER(GEN12_VIDEO_HCP_SURFACE_STATE, GEN12_VIDEO_HCP_SURFACE_STATE_DWORDS));
-		drv_i915_batch_emit(batch, (decode->pitch - 1U) | (identity << GEN12_VIDEO_HCP_SURFACE_ID_SHIFT));
-		drv_i915_batch_emit(batch, decode->chroma_rows | (GEN12_VIDEO_HCP_SURFACE_PLANAR_420_8 << GEN12_VIDEO_HCP_SURFACE_FORMAT_SHIFT));
-		drv_i915_batch_emit(batch, GEN12_VIDEO_HCP_SURFACE_ALPHA);
-		drv_i915_batch_emit(batch, 0U);
-	}
+	i915_hcp_surface(batch, GEN12_VIDEO_HCP_SURFACE_DECODED, decode->pitch, decode->chroma_rows);
+	i915_hcp_surface(batch, GEN12_VIDEO_HCP_SURFACE_REFERENCE, decode->pitch, decode->chroma_rows);
 }
 
 /*
@@ -353,21 +427,23 @@ i915_hcp_buffers(
 static void
 i915_hcp_bitstream(
 	struct i915_gfx_batch *batch,
-	const struct i915_video_hcp_decode *decode)
+	uint64_t base,
+	uint64_t end,
+	uint32_t mocs)
 {
 	unsigned index;
 
 	/* The bitstream object: its address, its attributes and its upper bound. */
 	drv_i915_batch_emit(batch, GEN12_VIDEO_HEADER(GEN12_VIDEO_HCP_IND_OBJ_BASE_ADDR_STATE, GEN12_VIDEO_HCP_IND_OBJ_BASE_ADDR_STATE_DWORDS));
-	i915_hcp_buffer(batch, decode->bitstream_base, decode->mocs);
-	i915_hcp_address(batch, decode->bitstream_end);
+	i915_hcp_buffer(batch, base, mocs);
+	i915_hcp_address(batch, end);
 
 	/* The CU object, the PAK-BSE object with its bound, and the five VP9 PAK objects. */
-	i915_hcp_buffer(batch, 0U, decode->mocs);
-	i915_hcp_buffer(batch, 0U, decode->mocs);
+	i915_hcp_buffer(batch, 0U, mocs);
+	i915_hcp_buffer(batch, 0U, mocs);
 	i915_hcp_address(batch, 0U);
 	for (index = 0U; index < 5U; index++)
-		i915_hcp_buffer(batch, 0U, decode->mocs);
+		i915_hcp_buffer(batch, 0U, mocs);
 }
 
 /*
@@ -864,6 +940,173 @@ i915_hcp_weights(
 		/* The offsets' high bytes, zero at eight bits. */
 		i915_hcp_zeros(batch, GEN12_VIDEO_HCP_WEIGHT_HIGH_DWORDS);
 	}
+}
+
+/*
+ * Writes the VP9 surfaces: the output, and of an inter picture the three
+ * references, each with its own pitch and chroma rows, even when two of
+ * them are the same image.
+ */
+static void
+i915_hcp_vp9_surfaces(
+	struct i915_gfx_batch *batch,
+	const struct i915_video_hcp_vp9_decode *decode)
+{
+	const struct i915_video_hcp_vp9_surface *reference;
+	uint32_t index;
+
+	/* The decoded picture's surface. */
+	i915_hcp_surface(batch, GEN12_VIDEO_HCP_SURFACE_DECODED, decode->output.pitch, decode->output.chroma_rows);
+
+	/* An intra picture reads no reference. */
+	if (decode->frame.intra != 0U)
+		return;
+
+	/* The last, golden and altref references. */
+	for (index = 0U; index < DRV_GPU_VP9_REFERENCES; index++) {
+		reference = &decode->references[index];
+		i915_hcp_surface(batch, GEN12_VIDEO_HCP_SURFACE_VP9_REFERENCES + index, reference->pitch, reference->chroma_rows);
+	}
+}
+
+/*
+ * Writes the VP9 pipeline's buffers, at the dwords of the H.265 ones: the
+ * output, the line buffers (the SAO ones are none), the motion vectors the
+ * picture writes, the references, the motion vectors it reads, the
+ * probability context, the segment map and the HVD row stores.  The
+ * buffers a decode does not use have address zero and still carry the
+ * MOCS.
+ *
+ * Procedure referenced: Intel Tiger Lake PRM Volume 2a
+ * (HCP_PIPE_BUF_ADDR_STATE).
+ */
+static void
+i915_hcp_vp9_buffers(
+	struct i915_gfx_batch *batch,
+	const struct i915_video_hcp_vp9_decode *decode)
+{
+	uint64_t motion_write;
+	uint64_t motion_read;
+	uint64_t context;
+	uint64_t address;
+	uint32_t index;
+
+	/* The header and the decoded picture. */
+	drv_i915_batch_emit(batch, GEN12_VIDEO_HEADER(GEN12_VIDEO_HCP_PIPE_BUF_ADDR_STATE, GEN12_VIDEO_HCP_PIPE_BUF_ADDR_STATE_DWORDS));
+	i915_hcp_buffer(batch, decode->output.address, decode->mocs);
+
+	/* The deblocking and metadata line buffers (dword 4), then the three SAO ones VP9 has none of. */
+	for (index = DRV_GPU_VP9_HCP_DEBLOCK_LINE; index <= DRV_GPU_VP9_HCP_METADATA_COLUMN; index++)
+		i915_hcp_buffer(batch, decode->buffers[index], decode->mocs);
+	for (index = 0U; index < 3U; index++)
+		i915_hcp_buffer(batch, 0U, decode->mocs);
+
+	/* The motion vectors the picture writes and reads; an intra picture has none. */
+	motion_write = 0U;
+	motion_read = 0U;
+	if (decode->frame.intra == 0U) {
+		motion_write = decode->buffers[decode->frame.motion_write];
+		motion_read = decode->buffers[decode->frame.motion_read];
+	}
+	i915_hcp_buffer(batch, motion_write, decode->mocs);
+
+	/* Three reserved dwords before the references (dword 37). */
+	i915_hcp_zeros(batch, GEN12_VIDEO_HCP_BUF_REFERENCES - GEN12_VIDEO_HCP_BUF_CURRENT_MV - 3U);
+
+	/*
+	 * The reference pictures: last, golden and altref, the rest of the
+	 * eight places repeat last.  An intra picture names the output in all.
+	 */
+	for (index = 0U; index < GEN12_VIDEO_HCP_REFERENCES; index++) {
+		if (decode->frame.intra != 0U) {
+			address = decode->output.address;
+		} else if (index < DRV_GPU_VP9_REFERENCES) {
+			address = decode->references[index].address;
+		} else {
+			address = decode->references[0].address;
+		}
+		i915_hcp_address(batch, address);
+	}
+	drv_i915_batch_emit(batch, decode->mocs & GEN12_VIDEO_ATTRIBUTES_MOCS_MASK);
+
+	/* The encoder's source and stream-out, the status and the ILDB stream-out buffers the decode does not use. */
+	for (index = 0U; index < 4U; index++)
+		i915_hcp_buffer(batch, 0U, decode->mocs);
+
+	/* The motion vectors read (dword 66): the last inter picture's, in the first place only. */
+	i915_hcp_address(batch, motion_read);
+	for (index = 1U; index < GEN12_VIDEO_HCP_REFERENCES; index++)
+		i915_hcp_address(batch, 0U);
+	drv_i915_batch_emit(batch, decode->mocs & GEN12_VIDEO_ATTRIBUTES_MOCS_MASK);
+
+	/* The frame context (dword 83), the segment map, then the HVD line and tile row stores. */
+	context = decode->buffers[DRV_GPU_VP9_HCP_CONTEXTS] + (uint64_t)decode->frame.context * DRV_GPU_VP9_HCP_CONTEXT_STRIDE;
+	i915_hcp_buffer(batch, context, decode->mocs);
+	i915_hcp_buffer(batch, decode->buffers[DRV_GPU_VP9_HCP_SEGMENT_MAP], decode->mocs);
+	i915_hcp_buffer(batch, decode->buffers[DRV_GPU_VP9_HCP_HVD_LINE], decode->mocs);
+	i915_hcp_buffer(batch, decode->buffers[DRV_GPU_VP9_HCP_HVD_TILE], decode->mocs);
+
+	/* The statistics, row store and scalability buffers the decode does not use (dwords 95 to 118). */
+	for (index = 0U; index < 8U; index++)
+		i915_hcp_buffer(batch, 0U, decode->mocs);
+
+	/* The scalability CABAC buffer's upper bound (dwords 119 and 120). */
+	i915_hcp_address(batch, 0U);
+}
+
+/* Writes the segment states: the eight of a frame that uses segments, else the first. */
+static void
+i915_hcp_vp9_segments(
+	struct i915_gfx_batch *batch,
+	const struct i915_video_hcp_vp9_decode *decode)
+{
+	uint32_t dwords[DRV_GPU_VP9_HCP_SEGMENT_DWORDS];
+	uint32_t count;
+	uint32_t segment;
+
+	/* How many segments the picture names. */
+	count = 1U;
+	if ((decode->picture.flags & DRV_GPU_VP9_SEGMENTATION) != 0U)
+		count = DRV_GPU_VP9_SEGMENTS;
+
+	/* Each one's state, with the header in its first dword. */
+	for (segment = 0U; segment < count; segment++) {
+		drv_gpu_vp9_hcp_segment_state(&decode->picture, segment, dwords);
+		dwords[0] = GEN12_VIDEO_HEADER(GEN12_VIDEO_HCP_VP9_SEGMENT_STATE, DRV_GPU_VP9_HCP_SEGMENT_DWORDS);
+		drv_i915_batch_words(batch, dwords, DRV_GPU_VP9_HCP_SEGMENT_DWORDS);
+	}
+}
+
+/* Writes the picture state. */
+static void
+i915_hcp_vp9_picture(
+	struct i915_gfx_batch *batch,
+	const struct i915_video_hcp_vp9_decode *decode)
+{
+	uint32_t dwords[DRV_GPU_VP9_HCP_PICTURE_DWORDS];
+
+	/* The dwords of the frame, with the header in the first. */
+	drv_gpu_vp9_hcp_picture_state(&decode->picture, &decode->frame, dwords);
+	dwords[0] = GEN12_VIDEO_HEADER(GEN12_VIDEO_HCP_VP9_PIC_STATE, DRV_GPU_VP9_HCP_PICTURE_DWORDS);
+	drv_i915_batch_words(batch, dwords, DRV_GPU_VP9_HCP_PICTURE_DWORDS);
+}
+
+/* Writes the BSD object: the compressed header and the tiles, to the range's end. */
+static void
+i915_hcp_vp9_bsd(
+	struct i915_gfx_batch *batch,
+	const struct i915_video_hcp_vp9_decode *decode)
+{
+	uint32_t length;
+	uint32_t start;
+
+	/* From the compressed header to the end of the range, as bytes from the bitstream object. */
+	length = decode->picture.range_bytes - decode->picture.compressed_offset;
+	start = (decode->skew + decode->picture.compressed_offset) & GEN12_VIDEO_HCP_BSD_START_MASK;
+
+	drv_i915_batch_emit(batch, GEN12_VIDEO_HEADER(GEN12_VIDEO_HCP_BSD_OBJECT, GEN12_VIDEO_HCP_BSD_OBJECT_DWORDS));
+	drv_i915_batch_emit(batch, length);
+	drv_i915_batch_emit(batch, start);
 }
 
 /* A signed value in a field of the mask's width, as two's complement. */

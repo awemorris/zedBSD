@@ -2126,6 +2126,10 @@ timer_run_frame(
 		return vm_pin_return(window->realm->heap, mark, status);
 	}
 
+	/* The scroll timelines are sampled where their scrollers are now. */
+	if (window->timelines != 0U && window->host.timeline_tick != NULL)
+		window->host.timeline_tick(window->host.context, window);
+
 	/* The animations are brought to the frame's time before any callback (update animations). */
 	(void)bind_window_animation_tick(window, &rest);
 

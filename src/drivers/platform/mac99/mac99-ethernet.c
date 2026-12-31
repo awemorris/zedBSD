@@ -122,8 +122,11 @@ station_address(
 	/* Finds the record of the same host and address. */
 	for (index = 0; index < table[0]; index++) {
 		record = &table[MAC99_ETHERNET_FIRST + index * MAC99_ETHERNET_WORDS];
+		/* A record of another host is not this controller's. */
 		if (record[MAC99_ETHERNET_HOST] != address->segment)
 			continue;
+
+		/* Nor is one at another configuration address. */
 		if (record[MAC99_ETHERNET_ADDRESS] != wanted)
 			continue;
 
@@ -158,11 +161,15 @@ reset_phy(
 		base = kern_boot_handoff("mac99.macio.base");
 		if (base == NULL)
 			return ENODEV;
+
+		/* Maps it uncached, as it is device registers. */
 		error = kern_device_map(*base, MACIO_GPIO_WINDOW, KERN_DEVICE_UNCACHED, &window);
 		if (error != 0) {
 			kern_logf("mac99: Ethernet PHY reset line unavailable (%d)\n", error);
 			return error;
 		}
+
+		/* Keeps the mapping for the next reset. */
 		macio_gpio = window;
 	}
 
@@ -198,14 +205,22 @@ wait_microseconds(
 	counted = kern_rtc_read_counter(&start, &frequency);
 	if (!counted || frequency == 0)
 		return;
+
+	/* The wait's length in counter ticks, at least one. */
 	duration = frequency * microseconds / 1000000U + 1U;
 
 	/* Spins until the counter has moved that far. */
 	for (;;) {
+		/* A counter that stops answering ends the wait. */
 		counted = kern_rtc_read_counter(&now, &frequency);
 		if (!counted)
 			return;
+
+		/* The time has passed. */
 		if (now - start >= duration)
-			return;
+			break;
 	}
+
+	/* Succeeded: at least the given time has passed. */
+	return;
 }

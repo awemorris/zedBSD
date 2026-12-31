@@ -356,9 +356,11 @@ geometry_pseudo_child(
 	if (first == NULL)
 		return NULL;
 
-	/* The children made for it. */
+	/* The children made for it, or the view transition tree's root box under the root element's. */
 	for (child = first->first_child; child != NULL; child = child->next) {
 		if (child->pseudo == pseudo && child->kind == LAYOUT_BLOCK)
+			return child;
+		if (child->vt_tree && pseudo == CSS_PSEUDO_ELEMENT_VT_ROOT && CSS_PSEUDO_KIND(child->vt_pseudo) == pseudo)
 			return child;
 	}
 
@@ -2173,6 +2175,13 @@ page_rendering(
 			page_auto_remember(page);
 		if (page->window != NULL)
 			(void)bind_rendering_request(page->window);
+	}
+
+	/* A scroll timeline new to this layout, or whose range it changed, is sampled and laid out once more. */
+	if (page_timelines_settle(page)) {
+		laid_out = geometry_layout_whole(page);
+		if (laid_out)
+			page_auto_remember(page);
 	}
 	page->rendering = 0;
 
@@ -4176,6 +4185,7 @@ page_child_rendering(
 	int height;
 	int shown;
 	int status;
+	int relayout;
 
 	/* A window with something to tell (a frame with nothing moving is not laid out for it). */
 	page = context;
@@ -4224,7 +4234,14 @@ page_child_rendering(
 		status = geometry_child_lend(page, document, engine, width, height, zoom, &lease);
 		if (status == 0) {
 			page_child_animations_sync(state, engine, lease.tree);
+			relayout = page_child_timelines_settle(page, window, lease.tree, (double)width, (double)height, zoom);
 			geometry_child_return(page, &lease);
+
+			/* A scroll timeline's new sample is laid out once more. */
+			if (relayout && geometry_child_lend(page, document, engine, width, height, zoom, &lease) == 0) {
+				page_child_animations_sync(state, engine, lease.tree);
+				geometry_child_return(page, &lease);
+			}
 		}
 		bind_window_child_styles_discard(styles);
 	}
@@ -6443,6 +6460,18 @@ geometry_layout_as(
 
 	/* Succeeded: the page is laid out. */
 	return 1;
+}
+
+/* A node's first box in the page's own layout, which the caller has made current (NULL when it has none). */
+const struct layout_box *
+page_layout_box(
+	struct page *page,
+	const struct dom_node *node)
+{
+	const struct layout_box *box;
+
+	box = geometry_first_box(page, node);
+	return box;
 }
 
 /*
