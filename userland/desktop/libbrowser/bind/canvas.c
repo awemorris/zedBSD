@@ -1752,6 +1752,7 @@ canvas_get_context(
 	struct vm_object *object;
 	struct vm_string *kind;
 	struct canvas_placeholder *placeholder;
+	struct vm_cover cover;
 	vm_value option;
 	int present;
 	int alpha;
@@ -1761,6 +1762,9 @@ canvas_get_context(
 	int renderer;
 	int webgl;
 	int status;
+
+	/* The word, asked as this native begins, that what it uses later is kept through a collection. */
+	cover = vm_cover_native(realm, canvas_get_context);
 
 	/* The canvas, and the kind of context asked for. */
 	status = bind_this_node(realm, this_value, &node);
@@ -1813,7 +1817,7 @@ canvas_get_context(
 
 	/* A WebGL context reads its own attributes, and is null when it cannot be made. */
 	if (webgl) {
-		status = bind_webgl_make(realm, element, js_argument(args, count, 1), &object);
+		status = bind_webgl_make(cover, realm, element, js_argument(args, count, 1), &object);
 		if (status != 0)
 			return status;
 		if (object != NULL)

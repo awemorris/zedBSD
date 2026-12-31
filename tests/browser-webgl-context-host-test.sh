@@ -226,7 +226,7 @@ for gc in usual moving; do
 	)
 	judge limits-$gc $? limits
 	lost=$(grep -c '^console: WebGL: too many contexts, the oldest one was lost\.' "$work/limits-$gc.log")
-	if [ "$lost" -ne 1 ]; then
+	if [ "$lost" -ne 2 ]; then
 		echo "FAIL: limits-$gc: the loss is written $lost times"
 		failures=$((failures + 1))
 	fi

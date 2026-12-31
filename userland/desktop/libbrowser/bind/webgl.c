@@ -79,11 +79,11 @@ static void webgl_environment_read(void *argument);
 static int webgl_asked_read(struct vm_realm *realm, vm_value options, struct webgl_asked *asked);
 static int webgl_flag_read(struct vm_realm *realm, vm_value options, const char *name, int *flag);
 static int webgl_power_read(struct vm_realm *realm, vm_value options, enum webgl_power *power);
-static int webgl_context_make(struct vm_realm *realm, struct dom_element *element, struct canvas_offscreen *offscreen, vm_value options, struct vm_object **made);
+static int webgl_context_make(struct vm_cover cover, struct vm_realm *realm, struct dom_element *element, struct canvas_offscreen *offscreen, vm_value options, struct vm_object **made);
 static void webgl_owner_size(const struct dom_element *element, const struct canvas_offscreen *offscreen, int *width, int *height);
-static int webgl_record_make(struct bind_window *window, int width, int height, const struct webgl_asked *asked, struct webgl_record **made);
-static int webgl_context_open(struct bind_window *window, struct gpu_share *share, const struct webgl_attributes *asked, uint32_t width, uint32_t height, struct webgl_context **context);
-static void webgl_room_make(struct bind_window *window);
+static int webgl_record_make(struct vm_cover cover, struct bind_window *window, int width, int height, const struct webgl_asked *asked, struct webgl_record **made);
+static int webgl_context_open(struct vm_cover cover, struct bind_window *window, struct gpu_share *share, const struct webgl_attributes *asked, uint32_t width, uint32_t height, struct webgl_context **context);
+static void webgl_room_make(struct vm_cover cover, struct bind_window *window);
 static size_t webgl_drawing_list(const struct vm_heap *heap, struct webgl_record **list, size_t capacity, struct webgl_record **oldest);
 static int webgl_refusal_tell(struct vm_realm *realm, struct dom_element *element, struct canvas_offscreen *offscreen, const char *line);
 static void webgl_refusal_line(char *line, size_t capacity, const char *refused, int error);
@@ -207,6 +207,7 @@ bind_webgl_of(
  */
 int
 bind_webgl_make(
+	struct vm_cover cover,
 	struct vm_realm *realm,
 	struct dom_element *element,
 	vm_value options,
@@ -215,7 +216,7 @@ bind_webgl_make(
 	int status;
 
 	/* The context of an element. */
-	status = webgl_context_make(realm, element, NULL, options, made);
+	status = webgl_context_make(cover, realm, element, NULL, options, made);
 	if (status != 0)
 		return status;
 
@@ -228,6 +229,7 @@ bind_webgl_make(
  */
 int
 bind_webgl_offscreen_make(
+	struct vm_cover cover,
 	struct vm_realm *realm,
 	struct canvas_offscreen *offscreen,
 	vm_value options,
@@ -236,7 +238,7 @@ bind_webgl_offscreen_make(
 	int status;
 
 	/* The context of an OffscreenCanvas. */
-	status = webgl_context_make(realm, NULL, offscreen, options, made);
+	status = webgl_context_make(cover, realm, NULL, offscreen, options, made);
 	if (status != 0)
 		return status;
 
@@ -668,6 +670,7 @@ webgl_said_flush(
  */
 static int
 webgl_context_make(
+	struct vm_cover cover,
 	struct vm_realm *realm,
 	struct dom_element *element,
 	struct canvas_offscreen *offscreen,
@@ -713,7 +716,7 @@ webgl_context_make(
 
 	/* The layer's context and its record, at the size the canvas has. */
 	webgl_owner_size(element, offscreen, &width, &height);
-	error = webgl_record_make(window, width, height, &asked, &record);
+	error = webgl_record_make(cover, window, width, height, &asked, &record);
 	if (error != 0) {
 		webgl_refusal_line(line, sizeof(line), "made", error);
 		status = webgl_refusal_tell(realm, element, offscreen, line);
@@ -900,6 +903,7 @@ webgl_origin_write(
 /* Opens a session of the window's origin and a context of the canvas's size, and makes its record. */
 static int
 webgl_record_make(
+	struct vm_cover cover,
 	struct bind_window *window,
 	int width,
 	int height,
@@ -918,7 +922,7 @@ webgl_record_make(
 		return error;
 
 	/* The context, at the canvas's size (the layer makes 0 into 1). */
-	error = webgl_context_open(window, share, &asked->drawing, (uint32_t)width, (uint32_t)height, &context);
+	error = webgl_context_open(cover, window, share, &asked->drawing, (uint32_t)width, (uint32_t)height, &context);
 	if (error != 0)
 		return error;
 
@@ -951,6 +955,7 @@ webgl_record_make(
  */
 static int
 webgl_context_open(
+	struct vm_cover cover,
 	struct bind_window *window,
 	struct gpu_share *share,
 	const struct webgl_attributes *asked,
@@ -983,7 +988,7 @@ webgl_context_open(
 		return error;
 
 	/* Room among the heap's contexts, made only once the session is there. */
-	webgl_room_make(window);
+	webgl_room_make(cover, window);
 
 	/* A context of WebGL 1. */
 	error = webgl_context_create(session, 1U, asked, width, height, context);
@@ -1001,11 +1006,13 @@ webgl_context_open(
 
 /*
  * Loses the context of a heap used longest ago when the heap already has as
- * many drawing as it may: the contexts it let go are closed first, so that
- * none of them counts.  The one lost is not given back to the page.
+ * many drawing as it may: the contexts it let go are closed first, collecting
+ * with the cover of getContext when it is given, so that none of them counts.
+ * The one lost is not given back to the page.
  */
 static void
 webgl_room_make(
+	struct vm_cover cover,
 	struct bind_window *window)
 {
 	struct webgl_record *list[WEBGL_CONTEXTS_MOST];
@@ -1018,6 +1025,18 @@ webgl_room_make(
 	count = webgl_drawing_list(window->realm->heap, list, WEBGL_CONTEXTS_MOST, &oldest);
 	if (count < WEBGL_CONTEXTS_MOST)
 		return;
+
+	/*
+	 * The one collection not made through bind_reclaim_retry: only the cover of getContext lets a collection free the cells of contexts, which never move.
+	 * Without it a context the page let go in this very callback would still count, and a live one would be lost in its place.
+	 */
+	if (cover.segment != 0U) {
+		vm_heap_collect_covered(window->realm->heap, cover);
+		webgl_reclaimed(window->realm->heap);
+		count = webgl_drawing_list(window->realm->heap, list, WEBGL_CONTEXTS_MOST, &oldest);
+		if (count < WEBGL_CONTEXTS_MOST)
+			return;
+	}
 
 	/* A loss of the browser's own, which the page cannot ask back. */
 	webgl_context_lose(oldest->context);
@@ -1444,7 +1463,7 @@ webgl_record_restore(
 	context = NULL;
 	error = gpu_share_process(&share);
 	if (error == 0)
-		error = webgl_context_open(record->window, share, &record->asked, (uint32_t)width, (uint32_t)height, &context);
+		error = webgl_context_open(VM_COVER_NONE, record->window, share, &record->asked, (uint32_t)width, (uint32_t)height, &context);
 	if (error != 0) {
 		webgl_refusal_line(line, capacity, "restored", error);
 		bind_console(record->window, BIND_CONSOLE_WARN, line);
