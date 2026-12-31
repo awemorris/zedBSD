@@ -719,7 +719,8 @@ text_read_port(
 /*
  * Gives the printed form of the character at the start of name: the
  * character itself, or every byte of it as \ooo.  Returns how many bytes
- * were taken; *columns is the width of the piece.
+ * were taken; *columns is the width of the piece on a terminal (a wide
+ * character takes two, a combining mark none).
  */
 static size_t
 text_escape_next(
@@ -733,10 +734,12 @@ text_escape_next(
 	size_t taken;
 	size_t index;
 	int printable;
+	int width;
 
 	/* ASCII is one byte in every locale. */
 	printable = 0;
 	taken = 1U;
+	width = 1;
 	if (name[0] < 0x80U) {
 		if (name[0] >= 0x20U && name[0] != 0x7fU)
 			printable = 1;
@@ -750,6 +753,11 @@ text_escape_next(
 		} else if (character > 0x9f) {
 			/* The C1 controls (0x80 to 0x9f) are never printed as they are. */
 			printable = iswprint((wint_t)character) != 0;
+
+			/* A character the width table gives no width is escaped too, so the columns stay true. */
+			width = wcwidth(character);
+			if (width < 0)
+				printable = 0;
 		}
 	}
 
@@ -757,7 +765,7 @@ text_escape_next(
 	if (printable) {
 		memcpy(piece, name, taken);
 		piece[taken] = '\0';
-		*columns = 1U;
+		*columns = (size_t)width;
 	} else {
 		for (index = 0; index < taken; index++)
 			(void)sprintf(piece + index * 4U, "\\%03o", (unsigned)name[index]);
