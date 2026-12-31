@@ -13,8 +13,8 @@ include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 
 REMOTEFILESD_DIR := userland/desktop/remotefiles
 
-# The mount is read-only: what keeps unsent changes (edit.c) is not part of the
-# program yet.
+# The mount is read-only: no child gives the mount a directory for unsent
+# changes (edit.c, change.c), so nothing is written to a server yet.
 REMOTEFILESD_SOURCES := \
 	$(REMOTEFILESD_DIR)/daemon-main.c \
 	$(REMOTEFILESD_DIR)/daemon.c \
@@ -36,6 +36,10 @@ REMOTEFILESD_SOURCES := \
 	$(REMOTEFILESD_DIR)/cache.c \
 	$(REMOTEFILESD_DIR)/cache-map.c \
 	$(REMOTEFILESD_DIR)/units.c \
+	$(REMOTEFILESD_DIR)/edit.c \
+	$(REMOTEFILESD_DIR)/change.c \
+	$(REMOTEFILESD_DIR)/change-send.c \
+	$(REMOTEFILESD_DIR)/change-units.c \
 	$(REMOTEFILESD_DIR)/backends.c \
 	$(REMOTEFILESD_DIR)/sftp.c \
 	$(REMOTEFILESD_DIR)/sftp-write.c \
