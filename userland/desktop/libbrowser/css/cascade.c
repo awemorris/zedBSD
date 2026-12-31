@@ -20180,7 +20180,7 @@ cascade_container_note(
 /*
  * Tells whether size containment applies to an element's box, whose size its
  * content then does not make: not to a table, nor to an inline box or a part
- * of a table that nothing made a block.
+ * of a table that nothing made a block, nor to an SVG foreignObject.
  */
 static int
 cascade_container_sized(
@@ -20190,6 +20190,11 @@ cascade_container_sized(
 {
 	const struct cascade_cached *above;
 	int display;
+
+	/* A foreignObject's size is its picture's, whatever its display says. */
+	if (node->type == DOM_ELEMENT && ((const struct dom_element *)node)->ns == DOM_NS_SVG &&
+	    ((const struct dom_element *)node)->tag == DOM_TAG_FOREIGNOBJECT)
+		return 0;
 
 	/* The displays that decide by themselves. */
 	display = style->display;
