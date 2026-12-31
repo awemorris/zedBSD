@@ -110,6 +110,8 @@ _Static_assert(VM_MASM_LOCAL_AT(VM_MASM_LOCALS_MAX - 1U) <= 4095U, "a local's of
 #define A64_STUR_X		0xf8000000U
 #define A64_LDUR_X		0xf8400000U
 #define A64_LDUR_D		0xfc400000U
+#define A64_LDUR_S		0xbc400000U
+#define A64_STUR_D		0xfc000000U
 
 /*
  * The conditions of a branch, the low 4 bits of B.cond.
@@ -175,6 +177,20 @@ static const unsigned char a64_fconditions[VM_MASM_FCOND_COUNT] = {
 	A64_VS		/* VM_MASM_FUNORD */
 };
 
+/*
+ * The opcode of each arithmetic operation of two singles, in the order of
+ * enum vm_masm_arithmetic, with Rm at bit 16, Rn at bit 5.
+ * Values referenced: Arm Architecture Reference Manual for A-profile
+ * architecture (DDI 0487; FADD, FSUB, FMUL and FDIV (scalar),
+ * single-precision: 0x1e202800, 0x1e203800, 0x1e200800, 0x1e201800).
+ */
+static const uint32_t a64_single_opcodes[VM_MASM_ARITHMETIC_COUNT] = {
+	0x1e202800U,	/* VM_MASM_FADD */
+	0x1e203800U,	/* VM_MASM_FSUB */
+	0x1e200800U,	/* VM_MASM_FMUL */
+	0x1e201800U	/* VM_MASM_FDIV */
+};
+
 static unsigned a64_reg(struct vm_masm *m, enum vm_masm_reg reg);
 static unsigned a64_freg(struct vm_masm *m, enum vm_masm_freg reg);
 static void a64_emit(struct vm_masm *m, uint32_t word);
@@ -191,6 +207,7 @@ static void a64_to_label(struct vm_masm *m, uint32_t opcode, uint32_t kind, vm_m
 static void a64_jcc(struct vm_masm *m, enum vm_masm_cond cond, vm_masm_label label);
 static void a64_farith(struct vm_masm *m, uint32_t opcode, enum vm_masm_freg dst, enum vm_masm_freg a, enum vm_masm_freg b);
 static void a64_fbranch(struct vm_masm *m, uint32_t opcode, enum vm_masm_fcond cond, enum vm_masm_freg a, enum vm_masm_freg b, vm_masm_label label);
+static void a64_funary(struct vm_masm *m, uint32_t opcode, enum vm_masm_freg dst, enum vm_masm_freg a);
 static void a64_arguments_move(struct vm_masm *m, uint32_t count, const struct vm_masm_arg *args);
 static int a64_reaches(uint64_t from, uint64_t to);
 static int a64_call_reaches(const struct vm_masm *m, uint64_t address);
@@ -1775,6 +1792,166 @@ vm_masm_fbranch(
 }
 
 /*
+ * Loads a double from memory.
+ * Values referenced: Arm Architecture Reference Manual for A-profile
+ * architecture (DDI 0487; LDUR (SIMD&FP), 64-bit, 0xfc400000).
+ */
+void
+vm_masm_fload64(
+	struct vm_masm *m,
+	enum vm_masm_freg dst,
+	enum vm_masm_reg base,
+	int32_t disp)
+{
+	unsigned d;
+	unsigned b;
+
+	/* The physical registers. */
+	d = a64_freg(m, dst);
+	b = a64_reg(m, base);
+
+	/* ldr dst, [base, disp]. */
+	a64_mem(m, A64_LDUR_D, 3U, d, b, disp);
+}
+
+/*
+ * Stores a double to memory.
+ * Values referenced: Arm Architecture Reference Manual for A-profile
+ * architecture (DDI 0487; STUR (SIMD&FP), 64-bit, 0xfc000000).
+ */
+void
+vm_masm_fstore64(
+	struct vm_masm *m,
+	enum vm_masm_freg src,
+	enum vm_masm_reg base,
+	int32_t disp)
+{
+	unsigned s;
+	unsigned b;
+
+	/* The physical registers. */
+	s = a64_freg(m, src);
+	b = a64_reg(m, base);
+
+	/* str src, [base, disp]. */
+	a64_mem(m, A64_STUR_D, 3U, s, b, disp);
+}
+
+/*
+ * Takes the square root of a double.
+ * Values referenced: Arm Architecture Reference Manual for A-profile
+ * architecture (DDI 0487; FSQRT (scalar), double-precision, 0x1e61c000).
+ */
+void
+vm_masm_fsqrt(
+	struct vm_masm *m,
+	enum vm_masm_freg dst,
+	enum vm_masm_freg a)
+{
+	a64_funary(m, 0x1e61c000U, dst, a);
+}
+
+/*
+ * Loads a single from memory.
+ * Values referenced: Arm Architecture Reference Manual for A-profile
+ * architecture (DDI 0487; LDUR (SIMD&FP), 32-bit, 0xbc400000).
+ */
+void
+vm_masm_fload32(
+	struct vm_masm *m,
+	enum vm_masm_freg dst,
+	enum vm_masm_reg base,
+	int32_t disp)
+{
+	unsigned d;
+	unsigned b;
+
+	/* The physical registers. */
+	d = a64_freg(m, dst);
+	b = a64_reg(m, base);
+
+	/* ldr dst32, [base, disp], which clears the rest of the register. */
+	a64_mem(m, A64_LDUR_S, 2U, d, b, disp);
+}
+
+/*
+ * Copies a single's 32 bits to a register, whose high half becomes 0.
+ * Values referenced: Arm Architecture Reference Manual for A-profile
+ * architecture (DDI 0487; FMOV (general), single-precision to 32-bit
+ * register, 0x1e260000; a write of a W register clears the high half).
+ */
+void
+vm_masm_fmov32_to(
+	struct vm_masm *m,
+	enum vm_masm_reg dst,
+	enum vm_masm_freg src)
+{
+	unsigned d;
+	unsigned s;
+
+	/* The physical registers. */
+	d = a64_reg(m, dst);
+	s = a64_freg(m, src);
+
+	/* fmov dst32, src32. */
+	a64_emit(m, 0x1e260000U | (s << 5) | d);
+}
+
+/*
+ * Does the arithmetic of op on two singles.
+ */
+void
+vm_masm_farith32(
+	struct vm_masm *m,
+	enum vm_masm_arithmetic op,
+	enum vm_masm_freg dst,
+	enum vm_masm_freg a,
+	enum vm_masm_freg b)
+{
+	/* Not an operation. */
+	if ((unsigned)op >= (unsigned)VM_MASM_ARITHMETIC_COUNT) {
+		vm_masm_fail(m, EINVAL);
+		return;
+	}
+
+	/* f<op> dst, a, b of singles. */
+	a64_farith(m, a64_single_opcodes[op], dst, a, b);
+}
+
+/*
+ * Takes the square root of a single.
+ * Values referenced: Arm Architecture Reference Manual for A-profile
+ * architecture (DDI 0487; FSQRT (scalar), single-precision, 0x1e21c000).
+ */
+void
+vm_masm_fsqrt32(
+	struct vm_masm *m,
+	enum vm_masm_freg dst,
+	enum vm_masm_freg a)
+{
+	a64_funary(m, 0x1e21c000U, dst, a);
+}
+
+/*
+ * Compares two singles and branches to label when cond holds.
+ */
+void
+vm_masm_fbranch32(
+	struct vm_masm *m,
+	enum vm_masm_fcond cond,
+	enum vm_masm_freg a,
+	enum vm_masm_freg b,
+	vm_masm_label label)
+{
+	/*
+	 * fcmp a, b, of singles.
+	 * Values referenced: Arm Architecture Reference Manual for A-profile
+	 * architecture (DDI 0487; FCMP, single-precision, 0x1e202000).
+	 */
+	a64_fbranch(m, 0x1e202000U, cond, a, b, label);
+}
+
+/*
  * Calls the C function at address, number callee, with the arguments in the
  * ABI's argument registers: straight with bl where that reaches, else through
  * x16.
@@ -2515,6 +2692,25 @@ a64_fbranch(
 	 */
 	a64_emit(m, opcode | (t << 16) | (s << 5));
 	a64_to_label(m, 0x54000000U | a64_fconditions[cond], A64_FIXUP_IMM19, label);
+}
+
+/* Writes an operation on one double or single register. */
+static void
+a64_funary(
+	struct vm_masm *m,
+	uint32_t opcode,
+	enum vm_masm_freg dst,
+	enum vm_masm_freg a)
+{
+	unsigned d;
+	unsigned s;
+
+	/* The physical registers. */
+	d = a64_freg(m, dst);
+	s = a64_freg(m, a);
+
+	/* op d, s. */
+	a64_emit(m, opcode | (s << 5) | d);
 }
 
 /*
