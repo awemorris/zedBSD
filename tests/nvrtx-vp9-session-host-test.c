@@ -739,6 +739,9 @@ static void
 test_capabilities(void)
 {
 	struct stream answer;
+	struct stream stream;
+	uint8_t reply[REPLY_MAX];
+	int error;
 
 	/* VP9 profile 0, then what is refused. */
 	expected_capabilities(&answer, VIDEO_TYPE_VP9_CAPABILITIES, 64U, 128U, 128U, 16U, 3U,
@@ -755,6 +758,13 @@ test_capabilities(void)
 	expected_capabilities(&answer, VIDEO_TYPE_H265_CAPABILITIES, 64U, 64U, 64U, 16U, 15U,
 	    "VK_STD_vulkan_video_codec_h265_decode");
 	capabilities_case(VIDEO_OP_DECODE_H265, VIDEO_TYPE_H265_PROFILE, 1U, VIDEO_DEPTH_8, VIDEO_TYPE_H265_CAPABILITIES, 0, &answer);
+
+	/* The one queue family decodes H.264 (1), H.265 (2) and VP9 (8). */
+	memset(&stream, 0, sizeof(stream));
+	put64(&stream, 1U);
+	put32(&stream, 1U);
+	(void)route(GPU_OP_GET_PHYSICAL_DEVICE_QUEUE_FAMILY_VIDEO_PROPERTIES, &stream, reply, &error);
+	check("the family's operations", get32(reply, 12U), error == 0 && get32(reply, 12U) == 0xbU);
 }
 
 /* Test 2: the session. */
