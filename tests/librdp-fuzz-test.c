@@ -81,6 +81,8 @@ main(
 		fuzz_clipboard(&clip, buf, len, rng);
 		fuzz_sound(&snd, buf, len, rng);
 	}
+
+	/* Ends the sound, which the loop left open. */
 	rdp_snd_close(&snd);
 
 	/* Reports successful completion of all iterations. */
@@ -130,6 +132,8 @@ fuzz_one_input(
 	uint32_t w;
 	uint32_t h;
 	uint32_t license_code;
+
+	/* The callbacks take and drop what is sent. */
 	memset(&cb, 0, sizeof(cb));
 	cb.send_bytes = discard_send;
 
@@ -178,6 +182,7 @@ fuzz_clipboard(
 	uint8_t msg[512];
 	uint32_t pick;
 
+	/* Copies the input, then makes its header plausible half the time. */
 	pick = rng >> 8;
 	memcpy(msg, data, len);
 	if (len >= 8U && (pick & 1U) != 0U) {
@@ -191,6 +196,8 @@ fuzz_clipboard(
 			msg[7] = 0U;
 		}
 	}
+
+	/* Hands it to the clipboard as a whole message or a cut one. */
 	rdp_clip_feed(clip, msg, len, (pick & 0x60U) == 0x60U);
 
 	/* The owner's side moves too. */
@@ -209,6 +216,7 @@ fuzz_clipboard(
 	}
 }
 
+/* Discards what the fuzzed clipboard or sound sends. */
 static int
 clip_discard_send(
 	void *ctx,
@@ -221,6 +229,7 @@ clip_discard_send(
 	return RDP_OK;
 }
 
+/* The owner of the fuzzed clipboard does nothing with its news. */
 static void
 clip_ignore_ready(
 	void *ctx)
@@ -228,6 +237,7 @@ clip_ignore_ready(
 	UNUSED_PARAMETER(ctx);
 }
 
+/* Ignores what the other side offers. */
 static void
 clip_ignore_offer(
 	void *ctx,
@@ -237,6 +247,7 @@ clip_ignore_offer(
 	UNUSED_PARAMETER(has_text);
 }
 
+/* Ignores the text that arrives. */
 static void
 clip_ignore_text(
 	void *ctx,
@@ -248,6 +259,7 @@ clip_ignore_text(
 	UNUSED_PARAMETER(len);
 }
 
+/* Never answers a request for text. */
 static void
 clip_ignore_request(
 	void *ctx)
@@ -269,9 +281,12 @@ fuzz_sound(
 	static const uint8_t types[6] = { 0x01U, 0x02U, 0x06U, 0x07U, 0x0DU, 0x0EU };
 	uint8_t *copy;
 
+	/* Copies the input into an allocation of its exact length. */
 	copy = (uint8_t *)malloc(len > 0U ? len : 1U);
 	if (copy == NULL)
 		return;
+
+	/* Takes it as it is. */
 	memcpy(copy, data, len);
 	(void)rdp_snd_feed(snd, copy, len);
 
@@ -282,6 +297,8 @@ fuzz_sound(
 			copy[2] = (uint8_t)((len - 4U) & 0xFFU);
 			copy[3] = (uint8_t)((len - 4U) >> 8);
 		}
+
+		/* Takes the message with a known type. */
 		(void)rdp_snd_feed(snd, copy, len);
 	}
 
@@ -295,6 +312,8 @@ fuzz_sound(
 		memcpy(copy + 24, "\x01\0\x02\0\x80\xbb\0\0\0\xee\x02\0\x04\0\x10\0\0\0", 18U);
 		(void)rdp_snd_feed(snd, copy, len);
 	}
+
+	/* Releases the copy. */
 	free(copy);
 }
 
@@ -327,6 +346,8 @@ snd_ignore_data(
 	UNUSED_PARAMETER(block);
 	for (i = 0U; i < len; i++)
 		sink = pcm[i];
+
+	/* The last byte read is not used. */
 	UNUSED_PARAMETER(sink);
 }
 
