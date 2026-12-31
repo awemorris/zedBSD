@@ -4216,6 +4216,8 @@ GL_APICALL void GL_APIENTRY glEndTilingQCOM (GLbitfield preserveMask);
 #define GL_WEB_SHADER_TEXTURE_LOD_BIT_ZEDBSD 0x00000002
 #define GL_WEB_SHADER_FRAG_DEPTH_BIT_ZEDBSD 0x00000004
 #define GL_WEB_SHADER_DRAW_BUFFERS_BIT_ZEDBSD 0x00000008
+/* glGetProgramiv: the draw buffers (bit i draw buffer i) the fragment shader of a program linked from GLSL writes. */
+#define GL_PROGRAM_DRAW_OUTPUTS_ZEDBSD 0x7A420001
 typedef void (GL_APIENTRYP PFNGLCOMPILEWEBSHADERZEDBSDPROC) (GLuint shader, GLuint version, GLbitfield extensions);
 #ifdef GL_GLEXT_PROTOTYPES
 /* Compiles a shader as glCompileShader does, but as one of a web page: only what WebGL of the version (1 or 2) lets it have. */

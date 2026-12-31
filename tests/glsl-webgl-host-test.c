@@ -639,6 +639,8 @@ static int link_extension(const char *label, unsigned extensions, unsigned draw_
 static unsigned execution_modes(const uint32_t *words, size_t count, unsigned mode);
 static void test_texture_lod(void);
 static void test_frag_depth(void);
+static void expect_draw_outputs(const char *label, const char *fragment, unsigned outputs);
+static void test_shader_draw_buffers(void);
 
 int
 main(
@@ -704,6 +706,7 @@ main(
 	test_packing();
 	test_texture_lod();
 	test_frag_depth();
+	test_shader_draw_buffers();
 
 	/* The verdict. */
 	if (failures != 0U) {
@@ -6107,4 +6110,170 @@ test_frag_depth(
 		glsl_program_free(&program);
 	}
 }
+/*
+ * Links a WebGL 1 fragment shader of the draw buffers extension with four
+ * draw buffers, and checks which of them it writes (bit i draw buffer i).
+ */
+static void
+expect_draw_outputs(
+	const char *label,
+	const char *fragment,
+	unsigned outputs)
+{
+	struct glsl_program program;
+	char found[64];
+	int linked;
+
+	linked = link_extension(label, GLSL_WEBGL_DRAW_BUFFERS, 4U, fragment, &program);
+	if (!linked)
+		return;
+	snprintf(found, sizeof(found), "writes 0x%x, not 0x%x", program.draw_outputs, outputs);
+	report(label, program.draw_outputs == outputs, found);
+	glsl_program_free(&program);
+}
+
+/*
+ * EXT_draw_buffers for a WebGL 1 fragment shader: as many draw buffers as
+ * the context counts, and, with #extension, gl_FragColor to every one of
+ * them where main ends.
+ */
+static void
+test_shader_draw_buffers(
+	void)
+{
+	static const char *macro =
+		FRAGMENT_HEADER
+		"#ifndef GL_EXT_draw_buffers\n#error no macro\n#endif\n"
+		"void main() { gl_FragColor = vec4(0.0); }\n";
+	static const char *required =
+		"#extension GL_EXT_draw_buffers : require\n"
+		FRAGMENT_HEADER
+		"void main() { gl_FragColor = vec4(0.0); }\n";
+	static const char *count =
+		FRAGMENT_HEADER
+		"void main() { float a[gl_MaxDrawBuffers]; a[3] = 1.0; gl_FragData[3] = vec4(a[3]); }\n";
+	static const char *past =
+		"#extension GL_EXT_draw_buffers : require\n"
+		FRAGMENT_HEADER
+		"void main() { gl_FragData[4] = vec4(0.0); }\n";
+	static const char *past_constant =
+		"#extension GL_EXT_draw_buffers : require\n"
+		FRAGMENT_HEADER
+		"void main() { gl_FragData[gl_MaxDrawBuffers] = vec4(0.0); }\n";
+	static const char *second =
+		FRAGMENT_HEADER
+		"void main() { gl_FragData[1] = vec4(0.0); }\n";
+	static const char *loop =
+		"#extension GL_EXT_draw_buffers : require\n"
+		FRAGMENT_HEADER
+		"uniform vec4 colors[gl_MaxDrawBuffers];\n"
+		"void main() { for (int i = 0; i < gl_MaxDrawBuffers; ++i) gl_FragData[i] = colors[i]; }\n";
+	static const char *broadcast =
+		"#extension GL_EXT_draw_buffers : require\n"
+		FRAGMENT_HEADER
+		"varying vec2 uv;\n"
+		"void main() {\n"
+		"	gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0);\n"
+		"	if (uv.x > 0.75) discard;\n"
+		"	if (uv.x > 0.5) return;\n"
+		"	gl_FragColor = vec4(0.0, 0.0, 1.0, 1.0);\n"
+		"}\n";
+	static const char *unenabled =
+		FRAGMENT_HEADER
+		"void main() { gl_FragColor = vec4(1.0); }\n";
+	static const char *disabled =
+		"#extension GL_EXT_draw_buffers : require\n"
+		"#extension GL_EXT_draw_buffers : disable\n"
+		FRAGMENT_HEADER
+		"void main() { gl_FragColor = vec4(1.0); }\n";
+	static const char *elements =
+		FRAGMENT_HEADER
+		"void unused() { gl_FragData[1] = vec4(1.0); }\n"
+		"void main() { gl_FragData[0] = vec4(0.0); gl_FragData[2].xy = vec2(1.0); }\n";
+	static const char *argument =
+		FRAGMENT_HEADER
+		"void paint(out vec4 colour) { colour = vec4(1.0); }\n"
+		"void main() { paint(gl_FragData[2]); }\n";
+	static const char *nothing =
+		"#extension GL_EXT_draw_buffers : require\n"
+		FRAGMENT_HEADER
+		"void main() {}\n";
+	static const char *both =
+		"#extension GL_EXT_draw_buffers : require\n"
+		FRAGMENT_HEADER
+		"void main() { gl_FragColor = vec4(1.0); gl_FragData[1] = vec4(1.0); }\n";
+	static const char *vertex = "#version 300 es\nin vec4 p;\nvoid main() { gl_Position = p; }\n";
+	static const char *located =
+		"#version 300 es\nprecision mediump float;\n"
+		"layout(location = 0) out vec4 near;\nlayout(location = 2) out vec4 far;\n"
+		"void main() { near = vec4(1.0); far = vec4(1.0); }\n";
+	struct glsl_program program;
+	struct glsl_shader *first;
+	struct glsl_shader *other;
+	const uint32_t *words;
+	size_t length;
+	unsigned chains;
+	unsigned bit;
+	char *log;
+	int status;
+	int linked;
+
+	bit = GLSL_WEBGL_DRAW_BUFFERS;
+
+	/* The page's enabling gives the macro and the count, #extension or not. */
+	expect_extension("shader draw buffers: macro", 1U, GLSL_STAGE_FRAGMENT, bit, macro, NULL);
+	expect_extension("shader draw buffers: no macro without the page", 1U, GLSL_STAGE_FRAGMENT, 0U, macro, "no macro");
+	expect_extension("shader draw buffers: required", 1U, GLSL_STAGE_FRAGMENT, bit, required, NULL);
+	expect_extension("shader draw buffers: require without", 1U, GLSL_STAGE_FRAGMENT, 0U, required,
+			 "extension 'GL_EXT_draw_buffers' is not supported");
+	expect_extension("shader draw buffers: not in webgl2 100", 2U, GLSL_STAGE_FRAGMENT, bit, required,
+			 "extension 'GL_EXT_draw_buffers' is not supported");
+	expect_extension("shader draw buffers: four without #extension", 1U, GLSL_STAGE_FRAGMENT, bit, count, NULL);
+	expect_extension("shader draw buffers: one without the page", 1U, GLSL_STAGE_FRAGMENT, 0U, second,
+			 "index 1 is outside the 1 elements");
+	expect_extension("shader draw buffers: no fifth", 1U, GLSL_STAGE_FRAGMENT, bit, past,
+			 "index 4 is outside the 4 elements");
+	expect_extension("shader draw buffers: no gl_MaxDrawBuffers'th", 1U, GLSL_STAGE_FRAGMENT, bit, past_constant,
+			 "index 4 is outside the 4 elements");
+
+	/* The draw buffers a program writes. */
+	expect_draw_outputs("shader draw buffers: a loop", loop, 0xfU);
+	expect_draw_outputs("shader draw buffers: gl_FragColor without #extension", unenabled, 0x1U);
+	expect_draw_outputs("shader draw buffers: gl_FragColor disabled again", disabled, 0x1U);
+	expect_draw_outputs("shader draw buffers: the elements main writes", elements, 0x5U);
+	expect_draw_outputs("shader draw buffers: an out argument", argument, 0x4U);
+	expect_draw_outputs("shader draw buffers: nothing", nothing, 0x0U);
+
+	/* gl_FragColor broadcasts where main ends and where it returns: four stores at each. */
+	linked = link_extension("shader draw buffers: broadcast", bit, 4U, broadcast, &program);
+	if (linked) {
+		words = program.code[GLSL_STAGE_FRAGMENT];
+		length = program.words[GLSL_STAGE_FRAGMENT];
+		chains = instructions(words, length, OP_ACCESS_CHAIN);
+		report("shader draw buffers: broadcast to four at both ends of main", chains == 8U, NULL);
+		report("shader draw buffers: broadcast writes all four", program.draw_outputs == 0xfU, NULL);
+		glsl_program_free(&program);
+	}
+
+	/* The two kinds of built-in output do not go together. */
+	expect_extension("shader draw buffers: not gl_FragColor and gl_FragData", 1U, GLSL_STAGE_FRAGMENT, bit, both,
+			 "writes both gl_FragColor and gl_FragData");
+
+	/* A 3.00 shader's own outputs are written at their locations. */
+	first = glsl_compile_webgl(GLSL_STAGE_VERTEX, vertex, 2U, 0U, 1U, &log);
+	free(log);
+	other = glsl_compile_webgl(GLSL_STAGE_FRAGMENT, located, 2U, 0U, 1U, &log);
+	free(log);
+	status = -1;
+	log = NULL;
+	if (first != NULL && other != NULL)
+		status = glsl_link(first, other, NULL, 0U, &program, &log);
+	report("shader draw buffers: a 3.00 shader's locations", status == 0 && program.draw_outputs == 0x5U, log);
+	if (status == 0)
+		glsl_program_free(&program);
+	free(log);
+	glsl_shader_free(first);
+	glsl_shader_free(other);
+}
+
 #endif

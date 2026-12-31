@@ -692,12 +692,16 @@ struct glsl_symbol {
 	unsigned used;
 	unsigned written;
 
+	/* gl_FragData: the elements the shader writes (bit i element i; every element when an index is computed). */
+	uint32_t written_elements;
+
 	/* A parameter declared const, which the function cannot write. */
 	unsigned const_parameter;
 
 	/*
 	 * An array of uniform blocks: the elements the code main reaches
-	 * reads (bit i element i; every element when an index is computed).
+	 * reads; gl_FragData: those it reads or writes (bit i element i;
+	 * every element when an index is computed).
 	 */
 	uint32_t elements;
 
@@ -1116,6 +1120,10 @@ struct glsl_shader {
 	unsigned derivatives;
 	unsigned texture_lod;
 	unsigned frag_depth;
+	unsigned broadcasting;
+
+	/* The gl_FragColor every draw buffer gets (GL_EXT_draw_buffers on, several of them, main writes it); NULL otherwise. */
+	struct glsl_symbol *broadcast;
 
 	/*
 	 * A geometry shader's layouts: the input primitive (GLSL_PRIMITIVE_*)

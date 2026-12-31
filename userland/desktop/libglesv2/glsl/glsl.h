@@ -384,6 +384,9 @@ struct glsl_program {
 	unsigned capture_primitive;
 	unsigned capture_vertices;
 	unsigned capture_invocations;
+
+	/* The draw buffers the fragment shader writes (bit i draw buffer i); 0 for one that writes none, or with no fragment stage. */
+	unsigned draw_outputs;
 };
 
 /*

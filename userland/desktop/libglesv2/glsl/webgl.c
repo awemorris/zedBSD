@@ -108,6 +108,7 @@ glsl_webgl_extension(
 	int derivatives;
 	int texture_lod;
 	int frag_depth;
+	int draw_buffers;
 
 	/* Every extension here is a WebGL 1 shader's of 1.00. */
 	if (shader->webgl != 1U)
@@ -131,6 +132,13 @@ glsl_webgl_extension(
 	frag_depth = glsl_token_is(name, "GL_EXT_frag_depth");
 	if (frag_depth && (shader->webgl_extensions & GLSL_WEBGL_FRAG_DEPTH) != 0U) {
 		shader->frag_depth = (unsigned)enabled;
+		return 1;
+	}
+
+	/* GL_EXT_draw_buffers: gl_FragColor then writes every draw buffer. */
+	draw_buffers = glsl_token_is(name, "GL_EXT_draw_buffers");
+	if (draw_buffers && (shader->webgl_extensions & GLSL_WEBGL_DRAW_BUFFERS) != 0U) {
+		shader->broadcasting = (unsigned)enabled;
 		return 1;
 	}
 

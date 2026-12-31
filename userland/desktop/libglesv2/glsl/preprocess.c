@@ -442,6 +442,10 @@ pp_define_web_extensions(
 	/* The depth a fragment shader writes. */
 	if ((extensions & GLSL_WEBGL_FRAG_DEPTH) != 0U)
 		pp_define_text(state, "GL_EXT_frag_depth", "1");
+
+	/* gl_FragColor to every draw buffer. */
+	if ((extensions & GLSL_WEBGL_DRAW_BUFFERS) != 0U)
+		pp_define_text(state, "GL_EXT_draw_buffers", "1");
 }
 
 /* Returns the PP_DIRECTIVE_* a directive's name token names. */
