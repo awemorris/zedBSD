@@ -83,8 +83,8 @@ static int webgl_context_make(struct vm_realm *realm, struct dom_element *elemen
 static void webgl_owner_size(const struct dom_element *element, const struct canvas_offscreen *offscreen, int *width, int *height);
 static void webgl_origin_write(const struct bind_window *window, char *text, size_t capacity);
 static int webgl_record_make(struct bind_window *window, int width, int height, const struct webgl_asked *asked, struct webgl_record **made);
-static int webgl_context_open(struct bind_window *window, struct gpu_share *share, const struct webgl_asked *asked, uint32_t width, uint32_t height, struct webgl_context **context);
-static void webgl_refusal_say(struct bind_window *window, int error);
+static int webgl_context_open(struct bind_window *window, struct gpu_share *share, const struct webgl_attributes *asked, uint32_t width, uint32_t height, struct webgl_context **context);
+static void webgl_refusal_say(struct bind_window *window, const char *refused, int error);
 static int webgl_object_make(struct vm_realm *realm, struct dom_element *element, struct canvas_offscreen *offscreen, const struct webgl_asked *asked, struct webgl_record *record, struct vm_object **made);
 static void webgl_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 #if VM_HEAP_NEW
@@ -668,7 +668,7 @@ webgl_context_make(
 	webgl_owner_size(element, offscreen, &width, &height);
 	error = webgl_record_make(window, width, height, &asked, &record);
 	if (error != 0) {
-		webgl_refusal_say(window, error);
+		webgl_refusal_say(window, "made", error);
 		return 0;
 	}
 
@@ -867,7 +867,7 @@ webgl_record_make(
 		return error;
 
 	/* The context, at the canvas's size (the layer makes 0 into 1). */
-	error = webgl_context_open(window, share, asked, (uint32_t)width, (uint32_t)height, &context);
+	error = webgl_context_open(window, share, &asked->drawing, (uint32_t)width, (uint32_t)height, &context);
 	if (error != 0)
 		return error;
 
@@ -883,6 +883,7 @@ webgl_record_make(
 	record->width = (uint32_t)width;
 	record->height = (uint32_t)height;
 	record->lineage = img_serial_next();
+	record->asked = asked->drawing;
 	wb_buffer_init(&record->said);
 	webgl_context_report(context, webgl_report_call, record);
 
@@ -899,7 +900,7 @@ static int
 webgl_context_open(
 	struct bind_window *window,
 	struct gpu_share *share,
-	const struct webgl_asked *asked,
+	const struct webgl_attributes *asked,
 	uint32_t width,
 	uint32_t height,
 	struct webgl_context **context)
@@ -921,10 +922,10 @@ webgl_context_open(
 		return error;
 
 	/* A context of WebGL 1. */
-	error = webgl_context_create(session, 1U, &asked->drawing, width, height, context);
+	error = webgl_context_create(session, 1U, asked, width, height, context);
 	retry = bind_reclaim_retry(window->host.canvas_reclaim, error);
 	if (retry) {
-		error = webgl_context_create(session, 1U, &asked->drawing, width, height, context);
+		error = webgl_context_create(session, 1U, asked, width, height, context);
 		bind_reclaim_retried(window->host.canvas_reclaim, error);
 	}
 
@@ -933,10 +934,11 @@ webgl_context_open(
 	return error;
 }
 
-/* Says on the console why a context cannot be made. */
+/* Says on the console why a context cannot be made or restored. */
 static void
 webgl_refusal_say(
 	struct bind_window *window,
+	const char *refused,
 	int error)
 {
 	const char *reason;
@@ -944,7 +946,7 @@ webgl_refusal_say(
 
 	/* One line. */
 	reason = wb_os_error_text(error);
-	(void)snprintf(line, sizeof(line), "WebGL: the context cannot be made (%s)", reason);
+	(void)snprintf(line, sizeof(line), "WebGL: the context cannot be %s (%s)", refused, reason);
 	bind_console(window, BIND_CONSOLE_WARN, line);
 }
 
@@ -1212,6 +1214,91 @@ webgl_record_due_take(
 
 	/* Succeeded: the context, or NULL when none is left. */
 	return body;
+}
+
+/*
+ * Gives the next record of a window whose restore is due, which is due no
+ * longer; a restore asked while webglcontextlost is delivered waits for its
+ * end.  NULL when there is none.
+ */
+struct webgl_record *
+webgl_record_restore_take(
+	const struct bind_window *window)
+{
+	struct webgl_record *record;
+	int error;
+
+	/* The first due one of the window that keeps its body. */
+	error = wb_static_mutex_lock(&webgl_lock);
+	if (error != 0)
+		return NULL;
+	for (record = webgl_records; record != NULL; record = record->next) {
+		if (record->window != window || !record->restore_due || record->telling || record->body == NULL)
+			continue;
+		record->restore_due = 0;
+		break;
+	}
+	wb_static_mutex_unlock(&webgl_lock);
+
+	/* Succeeded: the record, or NULL when none is left. */
+	return record;
+}
+
+/*
+ * Makes the context of a record anew for the canvas's size now: the old one,
+ * which lost its drawing buffer and its objects' memory, ends, and the
+ * page's objects of it stay invalid.  The canvas shows nothing until it is
+ * drawn again.  On failure the old context stays, lost; 0 or why.
+ */
+int
+webgl_record_restore(
+	struct webgl_record *record)
+{
+	struct bind_webgl *webgl;
+	struct webgl_context *context;
+	struct gpu_share *share;
+	size_t at;
+	int width;
+	int height;
+	int error;
+
+	/* A new context in a session of the window's origin. */
+	webgl = record->body;
+	webgl_owner_size(webgl->element, webgl->offscreen, &width, &height);
+	context = NULL;
+	error = gpu_share_process(&share);
+	if (error == 0)
+		error = webgl_context_open(record->window, share, &record->asked, (uint32_t)width, (uint32_t)height, &context);
+	if (error != 0) {
+		webgl_refusal_say(record->window, "restored", error);
+		return error;
+	}
+
+	/* It takes the place of the lost one, which cuts the page's objects from the context. */
+	webgl_context_destroy(record->context);
+	record->context = context;
+	record->width = (uint32_t)width;
+	record->height = (uint32_t)height;
+	record->loss_due = 0;
+	record->loss_told = 0;
+	record->by_page = 0;
+	record->restorable = 0;
+	wb_buffer_clear(&record->said);
+	webgl_context_report(context, webgl_report_call, record);
+
+	/* Every extension but WEBGL_lose_context is asked for anew. */
+	for (at = 0U; at < WEBGL_EXTENSIONS; at++) {
+		if (at == WEBGL_LOSE_CONTEXT)
+			continue;
+		vm_write(webgl->heap, &webgl->cell, &webgl->extensions[at], VM_VALUE_UNDEFINED);
+	}
+
+	/* The pictures of the lost context go, and the page lays the canvas out again. */
+	webgl_picture_drop(webgl);
+	webgl_changed(record->window, webgl, 1);
+
+	/* Succeeded: the context is as when it was made. */
+	return 0;
 }
 
 /* Closes a heap's records whose bodies the collector let go. */

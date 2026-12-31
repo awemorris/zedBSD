@@ -26,9 +26,6 @@
 #include <stddef.h>
 #include <string.h>
 
-/* The place of WEBGL_lose_context in webgl_extensions. */
-#define WEBGL_LOSE_CONTEXT	0U
-
 /* One method of an extension: the function a script calls, and what it runs on the context. */
 struct webgl_extension_method {
 	vm_native native;
@@ -444,20 +441,34 @@ webgl_lose_run(
 		return 0;
 	}
 
+	/* A loss of the page's own, which it may ask back once webglcontextlost is canceled. */
+	call->webgl->record->by_page = 1;
+	call->webgl->record->restorable = 0;
+	call->webgl->record->restore_due = 0;
+
 	/* Succeeded: it is lost; the call's end tells the page. */
 	webgl_context_lose(call->context);
 	return 0;
 }
 
-/* restoreContext(): no context is restored; the next getError tells that it was refused. */
+/* restoreContext(): asks for the context back; refused, the next getError tells so. */
 static int
 webgl_restore_run(
 	struct webgl_call *call,
 	vm_value *result)
 {
-	*result = VM_VALUE_UNDEFINED;
-	call->webgl->lost_operation = 1;
+	int error;
 
-	/* Succeeded: refused. */
+	/* A context the page left is not restored. */
+	*result = VM_VALUE_UNDEFINED;
+	if (call->context == NULL)
+		return 0;
+
+	/* Only a loss of the page's own that it canceled. */
+	error = bind_webgl_restore_ask(call->webgl);
+	if (error != 0)
+		call->webgl->lost_operation = 1;
+
+	/* Succeeded: asked, or refused. */
 	return 0;
 }
