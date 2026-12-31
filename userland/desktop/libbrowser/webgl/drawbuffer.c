@@ -27,6 +27,7 @@
 
 static uint32_t drawbuffer_side_limit(void);
 static uint32_t drawbuffer_side(uint32_t side, uint32_t limit);
+static uint64_t drawbuffer_bytes(const struct webgl_context *context, uint32_t width, uint32_t height);
 static int drawbuffer_try(struct webgl_context *context, uint32_t width, uint32_t height, struct webgl_drawbuffer *drawbuffer);
 static void drawbuffer_texture(const struct webgl_context *context, struct webgl_drawbuffer *drawbuffer);
 static void drawbuffer_depth_stencil(const struct webgl_context *context, struct webgl_drawbuffer *drawbuffer);
@@ -37,8 +38,9 @@ static int drawbuffer_complete(const struct webgl_drawbuffer *drawbuffer);
  * Makes a drawing buffer of about a size: the sides are held to what the
  * device and the layer allow, and are halved, both of them, while they hold
  * too many pixels or the device has no memory for them.  0, or ENOMEM when
- * not even one pixel can be made.  The bindings and the state are left as
- * the making used them.
+ * not even one pixel can be made, or when the process's GPU memory has no
+ * room for a buffer of the size.  The bindings and the state are left as the
+ * making used them.
  */
 int
 webgl_drawbuffer_make(
@@ -49,6 +51,7 @@ webgl_drawbuffer_make(
 {
 	uint32_t limit;
 	uint64_t area;
+	uint64_t bytes;
 	int error;
 
 	/* The sides within what can be made. */
@@ -60,9 +63,17 @@ webgl_drawbuffer_make(
 	for (;;) {
 		area = (uint64_t)width * (uint64_t)height;
 		if (area <= DRAWBUFFER_AREA_MOST) {
+			/* A size past the process's memory is refused, not made smaller. */
+			bytes = drawbuffer_bytes(context, width, height);
+			error = webgl_memory_take(context, bytes);
+			if (error != 0)
+				return ENOMEM;
 			error = drawbuffer_try(context, width, height, drawbuffer);
-			if (error == 0)
+			if (error == 0) {
+				drawbuffer->taken = bytes;
 				return 0;
+			}
+			webgl_memory_give(context, bytes);
 		}
 
 		/* Nothing smaller is left to try. */
@@ -218,6 +229,34 @@ drawbuffer_side(
 
 	/* Succeeded: it fits. */
 	return side;
+}
+
+/* The bytes of a drawing buffer of a size and of the images that show it. */
+static uint64_t
+drawbuffer_bytes(
+	const struct webgl_context *context,
+	uint32_t width,
+	uint32_t height)
+{
+	uint64_t plane;
+	uint64_t samples;
+	uint64_t bytes;
+
+	/* The picture's texture and the images, four bytes a pixel each. */
+	plane = (uint64_t)width * (uint64_t)height * 4U;
+	bytes = plane * (1U + WEBGL_IMAGES);
+	samples = 1U;
+	if (context->attributes.antialias)
+		samples = DRAWBUFFER_SAMPLES;
+
+	/* The depth and stencil, and the multisampled colour. */
+	if (context->attributes.depth || context->attributes.stencil)
+		bytes += plane * samples;
+	if (context->attributes.antialias)
+		bytes += plane * samples;
+
+	/* Succeeded: the count. */
+	return bytes;
 }
 
 /* Makes a drawing buffer of exactly a size and clears it; 0 or ENOMEM with nothing left. */

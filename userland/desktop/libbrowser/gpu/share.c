@@ -264,6 +264,27 @@ gpu_share_make(
 }
 
 /*
+ * The bytes of the largest heap of the maker's device.
+ */
+uint64_t
+gpu_share_heap_bytes(
+	const struct gpu_share *share)
+{
+	uint64_t largest;
+	uint32_t index;
+
+	/* The largest of the heaps the device tells of. */
+	largest = 0U;
+	for (index = 0U; index < share->memory.memoryHeapCount; index++) {
+		if (share->memory.memoryHeaps[index].size > largest)
+			largest = share->memory.memoryHeaps[index].size;
+	}
+
+	/* Succeeded: its bytes. */
+	return largest;
+}
+
+/*
  * Tells whether the maker is on the physical device and driver of two UUIDs,
  * as another interface (OpenGL ES) reports them.
  */

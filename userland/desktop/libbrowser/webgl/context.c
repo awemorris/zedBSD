@@ -194,12 +194,15 @@ webgl_context_resize(
 	webgl_state_layer_begin(context);
 	error = webgl_drawbuffer_make(context, width, height, &made);
 	if (error != 0) {
+		/* The bindings try a resize again for themselves, so no mark is left for a later call. */
+		context->memory_short = 0;
 		webgl_state_layer_end(context);
 		return error;
 	}
 
 	/* The old images and buffer go; nothing was drawn into the new one. */
 	webgl_present_drop(context, 1);
+	webgl_memory_give(context, context->drawbuffer.taken);
 	webgl_drawbuffer_release(&context->drawbuffer);
 	context->drawbuffer = made;
 	context->drawn = 0;
@@ -362,6 +365,9 @@ webgl_context_lose(
 	context_release(context);
 	context_egl_end(context);
 
+	/* The memory of the objects went with the OpenGL ES context. */
+	webgl_object_memory_give(context);
+
 	/* The names of the objects that went with the OpenGL ES context are not deleted later. */
 	context->dead_count = 0U;
 
@@ -420,6 +426,10 @@ context_release(
 
 	/* The images first, so that no drop of the page's reaches them after, then the objects. */
 	webgl_present_drop(context, current);
+
+	/* The buffer's memory is counted no more, even when a lost device keeps it from being deleted here. */
+	webgl_memory_give(context, context->drawbuffer.taken);
+	context->drawbuffer.taken = 0U;
 	if (current) {
 		webgl_present_release(context);
 		webgl_drawbuffer_release(&context->drawbuffer);

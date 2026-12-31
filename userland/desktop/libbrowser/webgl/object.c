@@ -41,7 +41,8 @@ static object_end *const object_ends[WEBGL_RENDERBUFFER + 1] = {
 };
 
 static void object_unlink(struct webgl_object *object);
-static void object_queue(struct webgl_context *context, enum webgl_kind kind, GLuint name);
+static void object_queue(struct webgl_context *context, enum webgl_kind kind, GLuint name, uint64_t bytes);
+static uint64_t object_taken_clear(struct webgl_object *object);
 static void object_delete_name(enum webgl_kind kind, GLuint name);
 static void object_drop_bindings(struct webgl_context *context);
 
@@ -65,6 +66,7 @@ webgl_object_drop(
 {
 	object_end *end;
 	struct webgl_context *context;
+	uint64_t bytes;
 
 	/* No object. */
 	if (object == NULL)
@@ -73,6 +75,9 @@ webgl_object_drop(
 	object->holds--;
 	if (object->holds != 0U)
 		return;
+
+	/* What was counted for it goes with its GL name. */
+	bytes = object_taken_clear(object);
 
 	/* What the kind holds goes with it. */
 	end = object_ends[object->kind];
@@ -84,7 +89,9 @@ webgl_object_drop(
 	if (context != NULL) {
 		object_unlink(object);
 		if (object->name != 0U)
-			object_queue(context, object->kind, object->name);
+			object_queue(context, object->kind, object->name, bytes);
+		else
+			webgl_memory_give(context, bytes);
 	}
 	free(object);
 }
@@ -140,9 +147,12 @@ void
 webgl_object_name_queue(
 	struct webgl_object *object)
 {
+	uint64_t bytes;
+
 	/* A context that is still there deletes it later; one that went already did. */
+	bytes = object_taken_clear(object);
 	if (object->context != NULL && object->name != 0U)
-		object_queue(object->context, object->kind, object->name);
+		object_queue(object->context, object->kind, object->name, bytes);
 	object->name = 0U;
 }
 
@@ -224,10 +234,42 @@ webgl_object_collect(
 {
 	size_t index;
 
-	/* Each name that waits. */
-	for (index = 0U; index < context->dead_count; index++)
+	/* Each name that waits, with what was counted for it. */
+	for (index = 0U; index < context->dead_count; index++) {
 		object_delete_name(context->dead[index].kind, context->dead[index].name);
+		webgl_memory_give(context, context->dead[index].bytes);
+	}
 	context->dead_count = 0U;
+}
+
+/*
+ * Gives back the bytes counted for every object of a context, those of the
+ * names still waiting and those of names that could not be kept: their memory
+ * goes with the OpenGL ES context.
+ */
+void
+webgl_object_memory_give(
+	struct webgl_context *context)
+{
+	struct webgl_object *object;
+	uint64_t bytes;
+	size_t index;
+
+	/* The objects that are left. */
+	for (object = context->objects; object != NULL; object = object->next) {
+		bytes = object_taken_clear(object);
+		webgl_memory_give(context, bytes);
+	}
+
+	/* The names that waited to be deleted. */
+	for (index = 0U; index < context->dead_count; index++) {
+		webgl_memory_give(context, context->dead[index].bytes);
+		context->dead[index].bytes = 0U;
+	}
+
+	/* Those that could not be kept. */
+	webgl_memory_give(context, context->orphaned);
+	context->orphaned = 0U;
 }
 
 /*
@@ -241,6 +283,9 @@ webgl_object_forget(
 	struct webgl_object *object;
 
 	object_drop_bindings(context);
+
+	/* What was counted for the objects goes with the context. */
+	webgl_object_memory_give(context);
 
 	/* Every object that is left lives on without a context, deleted: a delete of it does nothing. */
 	while (context->objects != NULL) {
@@ -274,12 +319,13 @@ object_unlink(
 	object->previous = NULL;
 }
 
-/* Keeps a name to delete; without memory it stays until the context ends. */
+/* Keeps a name to delete; without memory it stays until the context ends, and so does its count. */
 static void
 object_queue(
 	struct webgl_context *context,
 	enum webgl_kind kind,
-	GLuint name)
+	GLuint name,
+	uint64_t bytes)
 {
 	struct webgl_dead *grown;
 	size_t capacity;
@@ -290,15 +336,50 @@ object_queue(
 		if (capacity == 0U)
 			capacity = OBJECT_DEAD_FIRST;
 		grown = realloc(context->dead, capacity * sizeof(*grown));
-		if (grown == NULL)
+		if (grown == NULL) {
+			context->orphaned += bytes;
 			return;
+		}
 		context->dead = grown;
 		context->dead_capacity = capacity;
 	}
 
 	context->dead[context->dead_count].kind = kind;
 	context->dead[context->dead_count].name = name;
+	context->dead[context->dead_count].bytes = bytes;
 	context->dead_count++;
+}
+
+/* Takes the bytes counted for an object's memory off it and gives them; 0 for a kind that has none. */
+static uint64_t
+object_taken_clear(
+	struct webgl_object *object)
+{
+	uint64_t *taken;
+	uint64_t bytes;
+
+	/* The kinds that have memory of OpenGL ES's. */
+	taken = NULL;
+	switch (object->kind) {
+	case WEBGL_BUFFER:
+		taken = &((struct webgl_buffer *)object)->taken;
+		break;
+	case WEBGL_TEXTURE:
+		taken = &((struct webgl_texture *)object)->taken;
+		break;
+	case WEBGL_RENDERBUFFER:
+		taken = &((struct webgl_renderbuffer *)object)->taken;
+		break;
+	default:
+		break;
+	}
+	if (taken == NULL)
+		return 0U;
+
+	/* Succeeded: the count moves to the caller. */
+	bytes = *taken;
+	*taken = 0U;
+	return bytes;
 }
 
 /* Deletes one GL name of the kind. */

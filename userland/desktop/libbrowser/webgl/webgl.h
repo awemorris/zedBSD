@@ -114,6 +114,18 @@ int webgl_context_lost(const struct webgl_context *context);
 int webgl_context_device_lost(const struct webgl_context *context);
 void webgl_context_lose(struct webgl_context *context);
 
+/*
+ * Memory.  A call that needs more GPU memory than the process may hold is
+ * refused with OUT_OF_MEMORY and changes nothing.  short tells whether a call
+ * was refused for memory before it changed anything since it was last asked,
+ * and forgets it; with defer set such a call records no error, so that its
+ * caller may collect its heap and run it again.  bytes are those of the
+ * drawing buffer and of the images that show it.
+ */
+int webgl_context_short(struct webgl_context *context);
+void webgl_context_defer_short(struct webgl_context *context, int defer);
+size_t webgl_context_bytes(const struct webgl_context *context);
+
 /* The errors WebGL has and OpenGL ES has not. */
 #define WEBGL_CONTEXT_LOST_WEBGL	0x9242U
 
