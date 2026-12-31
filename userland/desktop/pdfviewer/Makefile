@@ -17,6 +17,7 @@ PDFVIEWER_SOURCES := \
 	userland/desktop/pdfviewer/canvas.c \
 	userland/desktop/pdfviewer/contents.c \
 	userland/desktop/pdfviewer/touch.c \
+	userland/desktop/pdfviewer/touch-sidebar.c \
 	userland/desktop/picture/png-write.c \
 	userland/desktop/drop-path/drop-path.c
 
