@@ -33,8 +33,9 @@ fail() {
 # ro=TEXT (Report-Only).  /p loads the script and /w runs it in a Worker; the
 # headers are on the page /p, or on the Worker's script.  /m.wasm is a module,
 # with the Content-Type the query "type" names ("none": no header, "two": two
-# of them); /status404, /redirect, /empty, /short (cut off) and /never (never
-# whole) are the other answers.  A second server, of another origin, serves
+# of them); /status404, /status (of the status the query "code" names),
+# /redirect, /empty, /short (cut off) and /never (never whole) are the other
+# answers.  A second server, of another origin, serves
 # the module and allows no other origin to read it.
 cat >"$work/run.py" <<'PY'
 import http.server, os, subprocess, sys, threading, time, urllib.parse
@@ -60,7 +61,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         url = urllib.parse.urlparse(self.path)
         query = urllib.parse.parse_qsl(url.query, keep_blank_values=True)
-        if url.path in ('/m.wasm', '/status404', '/empty', '/redirect', '/short', '/never'):
+        if url.path in ('/m.wasm', '/status404', '/status', '/empty', '/redirect', '/short', '/never'):
             self.module(url.path, dict(query))
             return
         kind, status, extra = 'text/html', 200, []
@@ -97,13 +98,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send_header('Content-Length', '0')
                 self.end_headers()
                 return
-            self.send_response(404 if path == '/status404' else 200)
+            code = 404 if path == '/status404' else 200
+            if path == '/status':
+                code = int(query['code'])
+            self.send_response(code)
             if kind == 'two':
                 self.send_header('Content-Type', 'application/wasm')
                 self.send_header('Content-Type', 'application/wasm')
             elif kind != 'none':
                 self.send_header('Content-Type', kind)
-            body = b'' if path == '/empty' else MODULE
+            body = b'' if path in ('/empty', '/status') else MODULE
             length = len(body)
             if path == '/short':
                 length = 100
@@ -201,12 +205,12 @@ else
 	fail "console report-only"
 fi
 
-# compileStreaming and instantiateStreaming: all of both without a policy (124
-# checks), under a policy that refuses WebAssembly (9) and under one that
+# compileStreaming and instantiateStreaming: all of both without a policy, and
+# fetch()'s statuses (131 checks), under a policy that refuses WebAssembly (9) and under one that
 # allows it (3).
 script=web-stream
-run stream p 124
-run stream w 124
+run stream p 131
+run stream w 131
 run refuse p 9 "csp=script-src 'self'"
 run refuse w 9 "csp=script-src 'self'"
 run wasm p 3 "csp=script-src 'self' 'wasm-unsafe-eval'"

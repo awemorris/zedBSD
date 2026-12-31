@@ -1005,7 +1005,8 @@ static const char prelude_net_source_3[] =
 	"    clone() {\n"
 	"      var r, branches;\n"
 	"      if (this._used || (this._stream && (this._stream.locked || this._stream._disturbed))) throw new TypeError(\"Failed to execute 'clone' on 'Response': Response body is already used\");\n"
-	"      r = new Response(null, { __proto__: null, status: this._status === 0 ? 200 : this._status, statusText: this._statusText, headers: this._headers });\n"
+	"      // The status is put in afterwards: one from the network may be outside what the constructor takes.\n"
+	"      r = new Response(null, { __proto__: null, status: 200, statusText: this._statusText, headers: this._headers });\n"
 	"      this._cloned = r._cloned = true;\n"
 	"      r._headers._guard = this._headers._guard;\n"
 	"      r._abort = this._abort;\n"
@@ -1087,9 +1088,9 @@ static const char prelude_net_source_3[] =
 	"          givenReferrer, givenReferrerPolicy, givenSignal, baseSignal;\n"
 	"      if (init !== undefined && init !== null && typeof init !== 'object' && typeof init !== 'function') throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': The provided value is not of type 'RequestInit'.\");\n"
 	"      if (init === undefined || init === null) init = { __proto__: null };\n"
-	"      BRAND_PLATFORM(this, 'Request');\n"
-	"      hidden(this, '_url', absoluteURL(src ? src._url : SAFE_STRING(input), apiBase()));\n";
+	"      BRAND_PLATFORM(this, 'Request');\n";
 static const char prelude_net_source_4[] =
+	"      hidden(this, '_url', absoluteURL(src ? src._url : SAFE_STRING(input), apiBase()));\n"
 	"      hidden(this, '_blob', REGEXP_TEST(/^blob:/i, this._url) ? (src ? src._blob : native.objectUrlRecord(this._url)) : null);\n"
 	"      // The members are read once each, in the order a dictionary is converted (that of their names), and a string is made of\n"
 	"      // one as it is read: a page's getter or toString cannot give the checks one value and the request another.\n"
@@ -1312,7 +1313,8 @@ static const char prelude_net_source_4[] =
 	"      function hasBody(status) { return !(status === 204 || status === 205 || status === 304 || request._method === 'HEAD'); }\n"
 	"      // The Response of a status, final URL, header lines and type (not opaque), with no body yet.\n"
 	"      function makeResponse(status, finalUrl, lines, type) {\n"
-	"        var r = new Response(null, { __proto__: null, status: status < 200 ? 200 : status, headers: new Headers() });\n"
+	"        // The status is put in below: a server may send one outside what the constructor takes, 600 and more.\n"
+	"        var r = new Response(null, { __proto__: null, status: 200, headers: new Headers() });\n"
 	"        r._status = status;\n"
 	"        r._statusText = STATUS_TEXT[status] || '';\n"
 	"        r._headers = parseHeaderLines(lines);\n"
@@ -1329,12 +1331,12 @@ static const char prelude_net_source_4[] =
 	"      // response comes out once the whole body has been judged.\n"
 	"      try { id = startRequest(request._method, request._url, headerLines(headers), body, function (error, status, finalUrl, lines, buffer, type) {\n"
 	"        if (finished) return;\n"
-	"        finished = true;\n"
+	"        finished = true;\n";
+static const char prelude_net_source_5[] =
 	"        release();\n"
 	"        // The response was resolved at its head: its body ends (or fails) now.\n"
 	"        if (headed) {\n"
-	"          if (live) {\n";
-static const char prelude_net_source_5[] =
+	"          if (live) {\n"
 	"            if (error !== 0) liveFail(live, networkError());\n"
 	"            else liveEnd(live, new Uint8Array(buffer));\n"
 	"          } else if (signal && onabort) {\n"

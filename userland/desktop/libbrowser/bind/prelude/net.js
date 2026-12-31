@@ -1004,7 +1004,8 @@
     clone() {
       var r, branches;
       if (this._used || (this._stream && (this._stream.locked || this._stream._disturbed))) throw new TypeError("Failed to execute 'clone' on 'Response': Response body is already used");
-      r = new Response(null, { __proto__: null, status: this._status === 0 ? 200 : this._status, statusText: this._statusText, headers: this._headers });
+      // The status is put in afterwards: one from the network may be outside what the constructor takes.
+      r = new Response(null, { __proto__: null, status: 200, statusText: this._statusText, headers: this._headers });
       this._cloned = r._cloned = true;
       r._headers._guard = this._headers._guard;
       r._abort = this._abort;
@@ -1310,7 +1311,8 @@
       function hasBody(status) { return !(status === 204 || status === 205 || status === 304 || request._method === 'HEAD'); }
       // The Response of a status, final URL, header lines and type (not opaque), with no body yet.
       function makeResponse(status, finalUrl, lines, type) {
-        var r = new Response(null, { __proto__: null, status: status < 200 ? 200 : status, headers: new Headers() });
+        // The status is put in below: a server may send one outside what the constructor takes, 600 and more.
+        var r = new Response(null, { __proto__: null, status: 200, headers: new Headers() });
         r._status = status;
         r._statusText = STATUS_TEXT[status] || '';
         r._headers = parseHeaderLines(lines);

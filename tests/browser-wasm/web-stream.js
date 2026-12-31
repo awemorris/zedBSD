@@ -294,6 +294,27 @@
 		}
 	}
 
+	// A status of the network's is the response's, whatever it is: the ones without a body, and ones the constructor of a
+	// Response does not take.
+	async function statuses() {
+		var wanted = {
+			204: '204 true "No Content"', 205: '205 true ""', 304: '304 false "Not Modified"',
+			600: '600 false ""', 700: '700 false ""', 999: '999 false ""'
+		};
+		var codes = [204, 205, 304, 600, 700, 999];
+		for (var i = 0; i < codes.length; i++) {
+			var code = codes[i];
+			var got = 'no answer';
+			await settled(async function () {
+				var r = await fetch('/status?code=' + code);
+				got = [r.status, r.ok, JSON.stringify(r.statusText)].join(' ') + ' ' + [r.url.replace(/^http:\/\/[^/]*/, ''), r.type,
+				    r.headers.get('content-type'), r.clone().status].join(' ');
+			});
+			is('status ' + code, got, wanted[code] + ' /status?code=' + code + ' basic application/wasm ' + code);
+		}
+		is('compileStreaming status 999', await settled(function () { return W.compileStreaming(fetch('/status?code=999')); }), BAD_STATUS);
+	}
+
 	// The custom section of 1 MiB that makes a module large.
 	function large() {
 		var head = [0, 0x82, 0x80, 0x40, 1, 120];
@@ -394,6 +415,7 @@
 			await bytes(METHODS[i]);
 		}
 		await success();
+		await statuses();
 		await lifetime();
 	}
 
