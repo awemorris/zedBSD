@@ -5,3 +5,5 @@ requires=networking
 restart=no
 required=NO
 late=yes
+options=servers
+option-servers=text The time servers to ask, separated by spaces or commas

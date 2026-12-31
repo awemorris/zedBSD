@@ -65,14 +65,12 @@ struct rcconf_model {
 	struct rcconf_service services[RCCONF_SERVICE_MAX];
 };
 
-typedef int (*rcconf_mutator_t)(struct rcconf_model *, void *);
-
 void rcconf_model_init(struct rcconf_model *);
 int rcconf_model_validate(const struct rcconf_model *);
 int rcconf_load(const char *, struct rcconf_model *);
 int rcconf_load_merged(const char *, const char *, struct rcconf_model *);
 int rcconf_load_system(struct rcconf_model *);
-int rcconf_write(FILE *, const struct rcconf_model *);
+void rcconf_load_fallback(const char *, const char *, struct rcconf_model *);
 
 int rcconf_service_enabled(const struct rcconf_model *, const char *, int *);
 int rcconf_service_optional(const struct rcconf_model *, const char *, int *);
@@ -81,11 +79,15 @@ int rcconf_setting_get(const struct rcconf_model *, const char *, const char *,
 int rcconf_switch_parse(const char *, int *);
 int rcconf_setting_on(const struct rcconf_model *, const char *, const char *,
 		      int);
-int rcconf_model_set_enabled(struct rcconf_model *, const char *, int);
-int rcconf_model_set_setting(struct rcconf_model *, const char *, const char *,
-			     const char *);
 
-int rcconf_update(const char *, rcconf_mutator_t, void *);
+/*
+ * The writers of /etc/rc.conf change one line and leave the rest, comments
+ * included, as it is.  rcconf_set_setting takes the defaults' path first and
+ * a NULL value to remove the setting; a value the file cannot hold fails with
+ * EILSEQ.
+ */
+int rcconf_set_setting(const char *, const char *, const char *, const char *,
+		       const char *);
 int rcconf_set_enabled(const char *, const char *, int);
 
 #endif

@@ -15,6 +15,7 @@
 #include "root-check.h"
 #include "userland/base/service/service-config.h"
 #include "userland/base/service/rcconf.h"
+#include "userland/base/service/service-option.h"
 #include "userland/base/service/zsv1-server.h"
 
 #include <dirent.h>
@@ -300,6 +301,7 @@ static int timeline_descriptor = -1;
 static uint64_t init_started_ms;
 
 static void make_runtime_directories(void);
+static struct rcconf_model *load_boot_snapshot(void);
 static struct rcconf_model *load_rcconf_snapshot(void);
 static void set_configured_hostname(const struct rcconf_model *snapshot);
 static void run_startup_command(const char *path, char *name);
@@ -307,6 +309,7 @@ static pid_t fork_child(void);
 static int load_services(const struct rcconf_model *snapshot);
 static int load_one_service(const char *name, const struct rcconf_model *snapshot);
 static void report_unknown_services(const struct rcconf_model *snapshot);
+static void report_unknown_settings(const struct rcconf_service *configured);
 static int yes(const char *value);
 static int on_off(const char *value, int *result);
 static int parse_seconds(const char *value, unsigned minimum, unsigned maximum, unsigned *result);
@@ -402,13 +405,7 @@ main(
 	root_check();
 
 	make_runtime_directories();
-	snapshot = load_rcconf_snapshot();
-
-	/* Handles the snapshot availability. */
-	if (snapshot == NULL) {
-		fprintf(stderr, "init: cannot load %s: %s\n", RCCONF_PATH,
-			strerror(errno));
-	}
+	snapshot = load_boot_snapshot();
 	set_configured_hostname(snapshot);
 	run_startup_command("/sbin/mount", "mount");
 	run_startup_command("/sbin/swapon", "swapon");
@@ -500,6 +497,34 @@ make_runtime_directories(
 
 	/* Nor is a session of the last boot: its process IDs are not this boot's. */
 	(void)unlink(KERN_SESSION_RUNNING);
+}
+
+/*
+ * The policy the boot starts with.  When /etc/rc.conf cannot be read somebody
+ * must still be able to log in and correct it, so the console's login is
+ * started with what the release's defaults say.  A reload does not do this.
+ */
+static struct rcconf_model *
+load_boot_snapshot(
+	void)
+{
+	struct rcconf_model *snapshot;
+
+	/* The machine's configuration, as every boot takes it. */
+	snapshot = load_rcconf_snapshot();
+	if (snapshot != NULL)
+		return snapshot;
+	fprintf(stderr, "init: cannot load %s: %s\n", RCCONF_PATH, strerror(errno));
+
+	/* The defaults, with the console's login enabled over them. */
+	snapshot = malloc(sizeof(*snapshot));
+	if (snapshot == NULL)
+		return NULL;
+	rcconf_load_fallback(RCCONF_DEFAULTS_PATH, "getty_console", snapshot);
+	fprintf(stderr, "init: starting only the defaults and the console login; correct %s and restart\n", RCCONF_PATH);
+
+	/* Succeeded: the boot has a login to start. */
+	return snapshot;
 }
 
 /* Supports the load rcconf snapshot operation. */
@@ -667,6 +692,7 @@ load_services(
  * written wrongly, and saying so is more use than silence.  One written
  * down as optional is expected to be absent whenever the package that
  * carries it was left out, so that one is passed over without a word.
+ * A setting that a loaded service does not declare is said the same way.
  */
 static void
 report_unknown_services(
@@ -695,12 +721,39 @@ report_unknown_services(
 			}
 		}
 
-		/* Says nothing about one that is there, or one that may not be. */
-		if (found || configured->optional)
+		/* The settings of a service that is there are checked against its options. */
+		if (found) {
+			report_unknown_settings(configured);
+			continue;
+		}
+
+		/* Says nothing about one that may not be there. */
+		if (configured->optional)
 			continue;
 		fprintf(stderr,
 			"init: %s: no definition in /etc/service.d\n",
 			configured->name);
+	}
+}
+
+/* Says which settings of a service its definition does not declare: a misspelt name, or another release's. */
+static void
+report_unknown_settings(
+	const struct rcconf_service *configured)
+{
+	struct service_option option;
+	char path[320];
+	size_t index;
+	int status;
+
+	/* The definition, as load_one_service names it. */
+	(void)snprintf(path, sizeof(path), "/etc/service.d/%s", configured->name);
+
+	/* Looks each setting up among the declared options. */
+	for (index = 0; index < configured->setting_count; index++) {
+		status = service_option_find(path, configured->settings[index].name, &option);
+		if (status != 0 && errno == ENOENT)
+			fprintf(stderr, "init: %s: %s is not an option of this service\n", configured->name, configured->settings[index].name);
 	}
 }
 

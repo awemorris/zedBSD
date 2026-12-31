@@ -10997,7 +10997,7 @@ page_reframe_make(
 	const struct paint_frame_slot *slot;
 	struct paint_frame **frames;
 	const struct layout_box *turned[PAGE_MOVED_MAX];
-	const struct layout_box *repaint[PAGE_MOVED_MAX];
+	const struct layout_box *repaint[PAGE_REPAINT_MAX];
 	const struct page_paint_moved *moved;
 	struct paint_region **region;
 	struct page *page;
@@ -13762,6 +13762,7 @@ page_paint_changed_take(
 	struct page *page,
 	const struct page_paint_patch *patch)
 {
+	size_t repainted;
 	size_t index;
 	int error;
 
@@ -13778,6 +13779,17 @@ page_paint_changed_take(
 		error = page_paint_moved_note(page, patch->changed[index].box, patch->changed[index].turned);
 		if (error != 0)
 			return error;
+	}
+
+	/* No more of them painted again than a scene holds. */
+	repainted = 0;
+	for (index = 0; index < page->paint_moved_count; index++) {
+		if (!page->paint_moved[index].turned)
+			repainted++;
+	}
+	if (repainted > PAGE_REPAINT_MAX) {
+		page_paint_moved_clear(page);
+		return EAGAIN;
 	}
 
 	/* Succeeded: the boxes are noted. */

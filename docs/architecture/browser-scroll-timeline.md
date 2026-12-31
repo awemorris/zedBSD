@@ -31,6 +31,13 @@ animation that changes the size of what it scrolls settles on the next frame. Th
 layout is another one; a scroll alone costs one addition and division for each clock. A scroll the drawing shows ahead
 of the script thread leaves the animation up to one frame behind it.
 
+## Drawing the new values
+
+Boxes whose transform alone changed keep the page's display list: the scene is made again with new maps for their groups
+(`page_paint_reframe`), for up to `PAGE_MOVED_MAX` of them. A box that changed otherwise (an opacity, a color) has the run
+of the list around its stacking context painted again, for up to `PAGE_REPAINT_MAX` of them. Past either the page is
+painted whole at each step, as it is when boxes that stay with the viewport move and `BROWSER_PAINT_FOLLOW` is not on.
+
 ## A page that uses none of it
 
 The window counts its clocks on progress timelines and its scripts' timelines (`bind_window.timelines`). While the

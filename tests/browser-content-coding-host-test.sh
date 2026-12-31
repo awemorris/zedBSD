@@ -1,13 +1,14 @@
 #!/bin/sh
 # Checks on the Linux host that the browser decodes response bodies in the
-# content codings it offers, both as they come and at their end: brotli beside
-# gzip, a page run before its body has all come, damaged, cut and very large
-# bodies, what is offered to which server, the cache, another origin and a
-# download.
+# content codings it offers, both as they come and at their end: brotli and
+# zstd beside gzip, a page run before its body has all come, damaged, cut and
+# very large bodies, zstd's window limit, two frames and checksum, what is
+# offered to which server, the cache, another origin and a download.
 # Then the decoder itself (net/coding.c), built with AddressSanitizer and
 # UndefinedBehaviorSanitizer and linked with the engine's other objects, as
 # tests/browser-content-coding-host-test.c says.  Needs the Linux browser
-# (make -f apps/browser/linux/Makefile browser) and python's brotli module.
+# (make -f apps/browser/linux/Makefile browser), python's brotli module and the
+# zstd command (ZSTD=path, /usr/bin/zstd).
 # Last line: browser-content-coding-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-content-coding-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -17,9 +18,11 @@ root=$(pwd)
 build=${MIKUSCAPE_LINUX_BUILD:-$root/build/browser-linux}
 browser=${BROWSER:-$build/bin/browser}
 python=${PYTHON:-/usr/bin/python3}
+zstd=${ZSTD:-/usr/bin/zstd}
 name=browser-content-coding-host-test
 [ -x "$browser" ] || { echo "$name: FAIL (build)"; exit 1; }
 "$python" -I -c 'import brotli' 2>/dev/null || { echo "$name: FAIL (python has no brotli module)"; exit 1; }
+[ -x "$zstd" ] || { echo "$name: FAIL (no zstd command)"; exit 1; }
 if [ $# -ge 1 ]; then
 	work=$1
 	mkdir -p "$work" || exit 1
@@ -31,7 +34,7 @@ work=$(cd "$work" && pwd)
 mkdir -p "$work/home" || exit 1
 fail=0
 
-HOME="$work/home" timeout 600 "$python" -I - "$work" "$browser" <<'PY' || fail=1
+HOME="$work/home" timeout 900 "$python" -I - "$work" "$browser" "$zstd" <<'PY' || fail=1
 import brotli
 import hashlib
 import os
@@ -45,7 +48,7 @@ import urllib.parse
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-work, browser = sys.argv[1], sys.argv[2]
+work, browser, ZSTD = sys.argv[1], sys.argv[2], sys.argv[3]
 failures = 0
 requests = []          # (path, query, Accept-Encoding, Range)
 times = {}             # (what, coding) -> seconds
@@ -65,22 +68,52 @@ def gzipped(data):
     return packer.compress(data) + packer.flush()
 
 
+def zstd_packed(data, *options):
+    """A frame of the zstd command from its standard input, so that the frame does not state the content's size."""
+    done = subprocess.run([ZSTD, "-q", "-c", "--check"] + list(options), input=data, capture_output=True, check=True, timeout=300)
+    return done.stdout
+
+
 def damaged(data):
     out = bytearray(data)
     out[len(out) // 2] ^= 0x10
     return bytes(out)
 
 
+# 20 MB over zstd's largest window of the web (8 MiB, RFC 9659) and at it.  The
+# window descriptor (RFC 8878 3.1.1.1.2) is the sixth byte: the window's
+# exponent less 10 in its upper five bits.
+BIG = (TEXT * 67)[:20000000]
+BIG_HEX = hashlib.sha256(BIG).hexdigest()
+BIGS = {}
+for bits in (23, 24):
+    BIGS[bits] = zstd_packed(BIG, "-19", "--long=%d" % bits)
+    assert BIGS[bits][5] == (bits - 10) << 3, "the frame's window is not 2^%d" % bits
+
+# Two frames one after the other, a frame with a byte of its checksum (the last
+# four bytes) changed, and a frame with bytes behind it that are no frame.
+TWO = zstd_packed(SMALL) + zstd_packed(CACHED)
+TWO_HEX = hashlib.sha256(SMALL + CACHED).hexdigest()
+CHECKSUM = bytearray(zstd_packed(TEXT))
+CHECKSUM[-1] ^= 0x01
+TRAILING = zstd_packed(TEXT) + b"bad br body"
+ODD = {"two": TWO, "checksum": bytes(CHECKSUM), "trailing": TRAILING}
+
+PACKERS = {"plain": lambda data: data, "gzip": gzipped, "br": lambda data: brotli.compress(data, quality=5),
+           "zstd": zstd_packed, "": lambda data: data}
+
+
 # 300 MiB of zeros: more than a response may be.  Made once, at the first ask.
-bombs = []
+bombs = {}
 bomb_lock = threading.Lock()
 
 
-def bomb():
+def bomb(coding):
     with bomb_lock:
-        if not bombs:
-            bombs.append(brotli.compress(bytes(300 << 20), quality=1))
-        return bombs[0]
+        if coding not in bombs:
+            zeros = bytes(300 << 20)
+            bombs[coding] = zstd_packed(zeros, "-1") if coding == "zstd" else brotli.compress(zeros, quality=1)
+        return bombs[coding]
 
 
 # The page of the whole run but T2: each row prints what came of it.
@@ -128,37 +161,59 @@ async function reader(url, full) {
   return text === full ? 'whole' : text.length > 0 && full.startsWith(text) ? 'start' : 'other';
 }
 (async function () {
-  for (var c of ['plain', 'gzip', 'br'])
+  for (var c of ['plain', 'gzip', 'br', 'zstd'])
     await row('T1 ' + c, function () { return whole('/text?c=' + c); });
-  await row('T3', function () { return whole('/bytes?c=br'); });
-  await methods('T4', '/bad?c=br');
   var full = await (await fetch('/text?c=plain')).text();
-  await row('T5', async function () {
-    var r = await fetch('/damaged?c=br');
-    return (await r.text()) === full ? 'same' : 'other';
-  });
-  for (var c of ['gzip', 'br']) {
+  for (var c of ['br', 'zstd']) {
+    await row('T3 ' + c, function () { return whole('/bytes?c=' + c); });
+    await methods('T4 ' + c, '/bad?c=' + c);
+    await row('T5 ' + c, async function () {
+      var r = await fetch('/damaged?c=' + c);
+      return (await r.text()) === full ? 'same' : 'other';
+    });
+  }
+  for (var c of ['gzip', 'br', 'zstd']) {
     await row('T6 ' + c, async function () {
       var t = await (await fetch('/cut?c=' + c)).text();
       return 'prefix ' + (t.length > 0 && t.length < full.length && full.startsWith(t));
     });
     await row('T7 ' + c, function () { return reader('/cutslow?c=' + c, full); });
   }
-  await row('T7 whole', function () { return reader('/slow?c=br', full); });
-  await row('T7 bad', function () { return reader('/bad?c=br&m=stream', full); });
-  await row('T8', function () { return whole('/bomb?c=br'); });
-  await row('T8 after', function () { return whole('/text?c=br'); });
+  for (var c of ['br', 'zstd']) {
+    await row('T7 whole ' + c, function () { return reader('/slow?c=' + c, full); });
+    await row('T7 bad ' + c, function () { return reader('/bad?c=' + c + '&m=stream', full); });
+    await row('T8 ' + c, function () { return whole('/bomb?c=' + c); });
+    await row('T8 after ' + c, function () { return whole('/text?c=' + c); });
+  }
   await row('T9', function () { return whole('/offer?c=br'); });
   await row('T9 range', function () { return whole('/range?c=plain', { headers: { Range: 'bytes=0-9' } }); });
   await row('T9 first', function () { return whole('/cached?c=br'); });
   await row('T9 cached', function () { return whole('/cached?c=br', { cache: 'force-cache' }); });
-  await row('T11', async function () { return '[' + await (await fetch('/empty?c=br')).text() + ']'; });
-  await row('T12', async function () {
-    var r = await fetch(OTHER + '/cors?c=br');
-    var coding = r.headers.get('content-encoding');
-    var buffer = await r.arrayBuffer();
-    return coding + ' ' + await hex(buffer);
-  });
+  for (var c of ['br', 'zstd']) {
+    await row('T11 ' + c, async function () { return '[' + await (await fetch('/empty?c=' + c)).text() + ']'; });
+    await row('T12 ' + c, async function () {
+      var r = await fetch(OTHER + '/cors?c=' + c);
+      var coding = r.headers.get('content-encoding');
+      var buffer = await r.arrayBuffer();
+      return coding + ' ' + await hex(buffer);
+    });
+  }
+  for (var w of [24, 23]) {
+    await row('Z window ' + w, async function () {
+      var r = await fetch('/big?c=zstd&w=' + w);
+      console.log('Z window ' + w + ' status ' + r.status);
+      var t = await r.text();
+      return t.length + ' ' + await hex(new TextEncoder().encode(t));
+    });
+  }
+  await row('Z3', function () { return whole('/odd?c=zstd&k=two'); });
+  for (var k of ['checksum', 'trailing']) {
+    await row('Z ' + k, async function () {
+      var r = await fetch('/odd?c=zstd&k=' + k);
+      console.log('Z ' + k + ' status ' + r.status);
+      return (await r.text()).length;
+    });
+  }
   console.log('END');
 })();
 </script>"""
@@ -178,7 +233,7 @@ class Handler(BaseHTTPRequestHandler):
     def head(self, coding, length, extra=()):
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8" if self.path.startswith(("/page", "/t2")) else "text/plain")
-        if coding in ("br", "gzip"):
+        if coding in ("br", "gzip", "zstd"):
             self.send_header("Content-Encoding", coding)
         if length is None:
             self.send_header("Transfer-Encoding", "chunked")
@@ -212,6 +267,10 @@ class Handler(BaseHTTPRequestHandler):
             packer = brotli.Compressor(quality=5)
             one = packer.process(first) + packer.flush()
             two = packer.process(second) + packer.finish()
+        elif coding == "zstd":
+            # A frame for each part: the command does not flush a part of a frame.
+            one = zstd_packed(first)
+            two = zstd_packed(second)
         else:
             packer = zlib.compressobj(6, zlib.DEFLATED, 31)
             one = packer.compress(first) + packer.flush(zlib.Z_SYNC_FLUSH)
@@ -230,8 +289,7 @@ class Handler(BaseHTTPRequestHandler):
         coding = query.get("c", [""])[0]
         path = address.path
         requests.append((path, coding, self.headers.get("Accept-Encoding"), self.headers.get("Range")))
-        packed = {"plain": lambda data: data, "gzip": gzipped, "br": lambda data: brotli.compress(data, quality=5),
-                  "": lambda data: data}[coding]
+        packed = PACKERS[coding]
         if path == "/page.html":
             self.reply("", PAGE.replace("%OTHER%", str(second_server.server_port)).encode())
         elif path == "/t2.html":
@@ -250,7 +308,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/bad":
             self.late(coding, b"bad br body")
         elif path == "/damaged":
-            self.late(coding, damaged(PACKED))
+            self.late(coding, damaged(packed(TEXT)))
         elif path == "/cut":
             body = packed(TEXT)
             self.late(coding, body[:len(body) // 2])
@@ -264,8 +322,7 @@ class Handler(BaseHTTPRequestHandler):
             time.sleep(0.7)
             self.wfile.write(body[len(body) // 2:])
         elif path == "/bomb":
-            body = bomb()
-            self.late(coding, body)
+            self.late(coding, bomb(coding))
         elif path == "/offer":
             self.reply(coding, packed(SMALL))
         elif path == "/range":
@@ -283,6 +340,10 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.flush()
             time.sleep(0.5)
             self.wfile.write(body[len(body) // 2:])
+        elif path == "/big":
+            self.late(coding, BIGS[int(query["w"][0])])
+        elif path == "/odd":
+            self.late(coding, ODD[query["k"][0]])
         elif path == "/cors":
             self.reply(coding, packed(TEXT), [("Access-Control-Allow-Origin", "*")])
         else:
@@ -319,7 +380,7 @@ for server in (first_server, second_server):
 base = "http://127.0.0.1:%d" % first_server.server_port
 
 # T2: the page itself in two parts.
-for coding in ("gzip", "br"):
+for coding in ("gzip", "br", "zstd"):
     got = run(base + "/t2.html?c=" + coding)
     mark = times.get(("mark", coding))
     early = mark is not None and mark < times.get(("second", coding), 0)
@@ -338,27 +399,38 @@ def rows(prefix):
     return [line for line in got if line.startswith(prefix + " ")]
 
 
-for coding in ("plain", "gzip", "br"):
+for coding in ("plain", "gzip", "br", "zstd"):
     has("T1 %s %d %s" % (coding, len(TEXT), HEX), "T1 %s: the length and the digest" % coding)
-has("T3 %d %s" % (len(SMALL), SMALL_HEX), "T3: a byte at a time")
-for method in ("text", "arrayBuffer", "blob", "json"):
-    has("T4 %s TypeError" % method, "T4: %s() of a body that is no brotli is a TypeError" % method)
-check(rows("T4").count("T4 status 200") == 4, "T4: fetch resolves with 200")
-t5 = rows("T5")
-check(t5 in (["T5 threw TypeError"], ["T5 other"]), "T5: a changed byte gives an error or other bytes (%s)" % t5)
-for coding in ("gzip", "br"):
+for coding in ("br", "zstd"):
+    has("T3 %s %d %s" % (coding, len(SMALL), SMALL_HEX), "T3 %s: a byte at a time" % coding)
+    for method in ("text", "arrayBuffer", "blob", "json"):
+        has("T4 %s %s TypeError" % (coding, method), "T4 %s: %s() of a body that is not in the coding is a TypeError" % (coding, method))
+    check(rows("T4 " + coding).count("T4 %s status 200" % coding) == 4, "T4 %s: fetch resolves with 200" % coding)
+# brotli has no checksum; a zstd frame of the command has one, so that a changed byte is an error.
+t5 = rows("T5 br")
+check(t5 in (["T5 br threw TypeError"], ["T5 br other"]), "T5 br: a changed byte gives an error or other bytes (%s)" % t5)
+has("T5 zstd threw TypeError", "T5 zstd: a changed byte is an error")
+for coding in ("gzip", "br", "zstd"):
     has("T6 %s prefix true" % coding, "T6 %s: a cut body gives its start" % coding)
     has("T7 %s start" % coding, "T7 %s: a cut body read as a stream gives its start" % coding)
-has("T7 whole whole", "T7: a whole body read as a stream ends")
-has("T7 bad threw TypeError", "T7: a body that is no brotli read as a stream is a TypeError")
-has("T8 threw TypeError", "T8: a body of 300 MiB fails")
-has("T8 after %d %s" % (len(TEXT), HEX), "T8: the next request succeeds")
+for coding in ("br", "zstd"):
+    has("T7 whole %s whole" % coding, "T7 %s: a whole body read as a stream ends" % coding)
+    has("T7 bad %s threw TypeError" % coding, "T7 %s: a body that is not in the coding read as a stream is a TypeError" % coding)
+    has("T8 %s threw TypeError" % coding, "T8 %s: a body of 300 MiB fails" % coding)
+    has("T8 after %s %d %s" % (coding, len(TEXT), HEX), "T8 %s: the next request succeeds" % coding)
+    has("T11 %s []" % coding, "T11 %s: an empty body" % coding)
+    has("T12 %s null %s" % (coding, HEX), "T12 %s: another origin's body, its coding not shown" % coding)
 has("T9 %d %s" % (len(SMALL), SMALL_HEX), "T9: the offered request's body")
 has("T9 range %d %s" % (len(SMALL), SMALL_HEX), "T9: the ranged request's body")
 for name in ("first", "cached"):
     has("T9 %s %d %s" % (name, len(CACHED), hashlib.sha256(CACHED).hexdigest()), "T9: the %s body" % name)
-has("T11 []", "T11: an empty body")
-has("T12 null %s" % HEX, "T12: another origin's body, its coding not shown")
+has("Z window 24 status 200", "Z1: a window of 16 MiB resolves")
+has("Z window 24 threw TypeError", "Z1: a window of 16 MiB is refused")
+has("Z window 23 %d %s" % (len(BIG), BIG_HEX), "Z2: a window of 8 MiB is decoded")
+has("Z3 %d %s" % (len(SMALL + CACHED), TWO_HEX), "Z3: two frames make their contents joined")
+has("Z checksum status 200", "Z4: a wrong checksum resolves")
+has("Z checksum threw TypeError", "Z4: a wrong checksum is an error")
+has("Z trailing threw TypeError", "Z6: bytes behind the frame that are no frame are an error")
 has("END", "the page ran to its end")
 if failures:
     print("\n".join("    " + line for line in got))
@@ -368,12 +440,12 @@ def sent(path):
     return [(encoding, ranged) for where, _, encoding, ranged in requests if where == path]
 
 
-check(sent("/offer") == [("gzip, deflate, br", None)], "T9: 127.0.0.1 is offered gzip, deflate, br (%s)" % sent("/offer"))
+check(sent("/offer") == [("gzip, deflate, br, zstd", None)], "Z5: 127.0.0.1 is offered gzip, deflate, br, zstd (%s)" % sent("/offer"))
 check(sent("/range") == [("identity", "bytes=0-9")], "T9: a range is asked as identity (%s)" % sent("/range"))
 check(len(sent("/cached")) == 1, "T9: the cached body is not asked for again (%d requests)" % len(sent("/cached")))
 
 # A download: the response goes on as a stream, decoded as it comes; one whose body is cut leaves no file.
-for coding in ("gzip", "br"):
+for coding in ("gzip", "br", "zstd"):
     for kind in ("whole", "cut"):
         folder = tempfile.mkdtemp(prefix="save-%s-%s." % (coding, kind), dir=work)
         url = "%s/save?c=%s&k=%s" % (base, coding, kind)
@@ -425,17 +497,24 @@ done
 # shellcheck disable=SC2086
 if [ -n "$link" ] && [ "$built" = 1 ] &&
     ${CC:-cc} $flags -Werror $sanitize tests/browser-content-coding-host-test.c $objects $libraries -o "$out/test"; then
+	# even is eight times the decoder's piece of 16384 bytes, so that its stream ends as a piece fills.
 	"$python" -I - "$out" <<'PY' || fail=1
 import brotli, random, sys
 random.seed(11)
 plain = bytes(random.choice(b"abcdefgh \n") for _ in range(200000)) + bytes(100000)
 with open(sys.argv[1] + "/plain", "wb") as f:
     f.write(plain)
+with open(sys.argv[1] + "/even", "wb") as f:
+    f.write(plain[:131072])
 with open(sys.argv[1] + "/coded.br", "wb") as f:
     f.write(brotli.compress(plain, quality=9))
 PY
+	"$zstd" -q -f --check -9 -o "$out/coded.zst" "$out/plain" || fail=1
+	"$zstd" -q -f --check -o "$out/even.zst" "$out/even" || fail=1
 	timeout 300 "$out/test" offers || fail=1
-	timeout 300 "$out/test" decoder "$out/plain" "$out/coded.br" || fail=1
+	timeout 300 "$out/test" decoder br "$out/plain" "$out/coded.br" || fail=1
+	timeout 300 "$out/test" decoder zstd "$out/plain" "$out/coded.zst" || fail=1
+	timeout 300 "$out/test" decoder zstd "$out/even" "$out/even.zst" || fail=1
 else
 	echo "FAIL the unit checks do not build"
 	fail=1
