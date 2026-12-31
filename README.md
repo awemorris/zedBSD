@@ -6,6 +6,8 @@ Gonna change the way computing is, to reshape the way 8 billion are!
 ---
 
 <div align="center">
+  <img src="docs/imgs/screenshot0.png" alt="Screenshot 1" width="80%"><br>
+  <hr>
   <img src="docs/imgs/screenshot1.png" alt="Screenshot 1" width="80%"><br>
   <hr>
   <img src="docs/imgs/screenshot2.png" alt="Screenshot 2" width="80%"><br>
@@ -15,18 +17,23 @@ Gonna change the way computing is, to reshape the way 8 billion are!
 
 ---
 
-`zedBSD` is an operating system written from scratch.  It is intended
-to run on modern computers, especially on tablets.  `Keiland` is a
-next-generation desktop environment especially for power-constrained
-computers with touch displays.
+`zedBSD` is an operating system written from scratch.  It is
+intended to run on modern computers, including tablets and SBCs.
+
+`Keiland` is a next-generation desktop environment, especially for
+power-constrained computers with touch displays, but not limited to
+them.
+
+Note that `zedBSD/Keiland` is production software for inhouse computer
+chips.  It is also published under the zlib license, and runs on open
+systems such as x86_64.
 
 ---
 
 ## Current Status
 
-- Under continuous UAT (images are publicly available as `UAT-nnn` releases)
-- Contains 5.3 million lines of code in C (August 2026 to December 2026)
-- 452 design&implementation tickets, 995 bug tickets (August 2026 to December 2026)
+- Under UAT. (images are publicly available in GitHub Releases)
+- Already features production-grade functionality and stability.
 
 ---
 
@@ -39,12 +46,13 @@ Our current targets are the following:
 
 Main targets:
 
-| Name     | HAL CPU  | HAL BSP  | Vendor       | Board Name     | CPU Arch  | CPU Model        | GPU Arch         | GPU Model        |
-|----------|----------|----------|--------------|----------------|-----------|------------------|------------------|------------------|
-| x86_64   | x86_64   | pcat     | Generic      | PC             | x86_64    | Intel/AMD        | Intel/NVIDIA/AMD | Intel/NVIDIA/AMD |
-| rpi5     | arm64    | rpi5     | Raspberry Pi | Raspberry Pi 5 | Armv8     | Arm Cortex-A76   | VideoCore        | VideoCore VII    |
-| rpi4     | arm64    | rpi4     | Raspberry Pi | Raspberry Pi 4 | Armv8     | Arm Cortex-A72   | VideoCore        | VideoCore VI     |
-| vf2      | riscv64  | vf2      | StarFive     | Vision Five 2  | RV64GC    | StarFive JH7110  | PowerVR Rogue    | IMG BXE-4-32 MC1 |
+| Name     | HAL CPU  | HAL BSP  | Vendor       | Board Name         | CPU Arch  | CPU Model        | GPU Arch         | GPU Model        |
+|----------|----------|----------|--------------|--------------------|-----------|------------------|------------------|------------------|
+| x86_64   | x86_64   | pcat     | Generic      | PC                 | x86_64    | Intel/AMD        | Intel/NVIDIA/AMD | Intel/NVIDIA/AMD |
+| rpi5     | arm64    | rpi5     | Raspberry Pi | Raspberry Pi 5     | Armv8     | Arm Cortex-A76   | VideoCore        | VideoCore VII    |
+| rpi4     | arm64    | rpi4     | Raspberry Pi | Raspberry Pi 4     | Armv8     | Arm Cortex-A72   | VideoCore        | VideoCore VI     |
+| vf2      | riscv64  | vf2      | StarFive     | Vision Five 2      | RV64GC    | StarFive JH7110  | PowerVR Rogue    | IMG BXE-4-32 MC1 |
+| mp1      | riscv64  | mp1      | author       | Moonphaser SoC mp1 | RV64G     | Sukuna RISC sk1  | GHCI 1.2         | Lumiere GPU ATG4 |
 
 Retro and minor PC targets:
 
@@ -72,6 +80,7 @@ Intel GPU drivers (i915 and xe) are tested on:
 | Model              | GPU                    | GPU GEN              |
 |--------------------|------------------------|----------------------|
 | Core Ultra 5 228V  | Intel Arc 130V         | Xe2-LPG (Lunar Lake) |
+| Core Ultra 5 135U  | Intel Graphics         | Xe-LPG (Meteor Lake) |
 | Core i5 1235U      | Intel Iris Xe Graphics | Gen12 Xe-LP ADL      |
 | Core i5 1135G7     | Intel Iris Xe Graphics | Gen12 Xe-LP TGL      |
 | Core i5 8265U      | Intel UHD 620          | Gen9.5               |
@@ -118,6 +127,8 @@ designed by the same person who directs the OS.
 Everything that runs on open hardware stays free to use.  Features
 that need the project's own hardware are still published as open
 source but run only on that hardware.
+
+---
 
 ## Toward UNIX Certification
 
