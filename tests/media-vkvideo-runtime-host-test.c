@@ -8,7 +8,9 @@
 /*
  * Host test for what libmedia's Vulkan Video runtime gives Vulkan: the
  * records of one H.264 and one H.265 picture's decode, the bitstream bytes
- * it copies, and the session and capability admission.
+ * it copies, the session and capability admission, references of which one
+ * picture uses fewer than are kept, references of sizes of their own, and
+ * the bytes of a codec without start codes.
  *
  * The runtime's source is included, the context is made by hand, and the
  * dispatch table holds functions of this file that copy what they were
@@ -100,6 +102,10 @@ static void check_decode(unsigned codec);
 static void check_oversize(void);
 static void check_session(unsigned codec);
 static void check_capabilities(unsigned codec);
+static void check_active_references(void);
+static void check_extents(void);
+static void check_no_start_code(void);
+static void fill_h264_job(struct vkvideo_job *job);
 static VKAPI_ATTR VkResult VKAPI_CALL fake_begin_command(VkCommandBuffer command, const VkCommandBufferBeginInfo *info);
 static VKAPI_ATTR VkResult VKAPI_CALL fake_end_command(VkCommandBuffer command);
 static VKAPI_ATTR void VKAPI_CALL fake_barrier(VkCommandBuffer command, const VkDependencyInfo *dependency);
@@ -150,6 +156,11 @@ main(void)
 	check_session(VKVIDEO_H265);
 	check_capabilities(VKVIDEO_H264);
 	check_capabilities(VKVIDEO_H265);
+
+	/* References of one picture apart from those kept, sizes of their own, and no start code. */
+	check_active_references();
+	check_extents();
+	check_no_start_code();
 
 	/* Reports what failed. */
 	if (failures != 0) {
@@ -568,6 +579,172 @@ check_capabilities(
 	device_limits.max_slots = 4U;
 	error = vkvideo_capabilities(&video);
 	check(error == ENOTSUP, "too many slots for the device");
+}
+
+/* Checks a shape whose one picture uses fewer references than the context keeps. */
+static void
+check_active_references(void)
+{
+	struct vkvideo_runtime video;
+	struct vkvideo_shape shape;
+	int error;
+
+	/* Eight references kept, three used by one picture. */
+	memset(&shape, 0, sizeof(shape));
+	shape.codec = VKVIDEO_H264;
+	shape.level = 1U;
+	shape.width = 128U;
+	shape.height = 96U;
+	shape.references = 8U;
+	shape.active = 3U;
+	setup_runtime(&video, VKVIDEO_H264);
+	vkvideo_sizes(&video, &shape);
+	check(video.max_references == 8U, "the references kept");
+	check(video.active_references == 3U, "the references of one picture");
+	check(video.slots == 9U, "the slots are the kept ones and the written one");
+
+	/* A device that takes three references a picture takes it. */
+	device_limits.max_slots = 17U;
+	device_limits.max_references = 3U;
+	error = vkvideo_capabilities(&video);
+	check(error == 0, "three references a picture are admitted");
+	check(video.slots == 9U, "the slots after admission");
+
+	/* The session has nine slots and three references a picture. */
+	error = vkvideo_session(&video);
+	check(error == 0, "the session of fewer active references");
+	check(seen.session.maxDpbSlots == 9U, "the session's slots");
+	check(seen.session.maxActiveReferencePictures == 3U, "the session's references of one picture");
+
+	/* A device that takes two does not. */
+	setup_runtime(&video, VKVIDEO_H264);
+	vkvideo_sizes(&video, &shape);
+	device_limits.max_references = 2U;
+	error = vkvideo_capabilities(&video);
+	check(error == ENOTSUP, "fewer references a picture than the shape uses");
+
+	/* A shape that names none uses every reference kept. */
+	shape.active = 0U;
+	setup_runtime(&video, VKVIDEO_H264);
+	vkvideo_sizes(&video, &shape);
+	check(video.active_references == 8U, "no number named: every reference kept");
+}
+
+/* Makes the H.264 job of check_decode without records: two references, one dropped slot, slot 2 written. */
+static void
+fill_h264_job(
+	struct vkvideo_job *job)
+{
+	static const size_t slice_offsets[2] = { 4U, 20U };
+	static const size_t slice_sizes[2] = { 5U, 7U };
+	static const int32_t references[2] = { 0, 1 };
+	static const int32_t deactivate[1] = { 3 };
+	static const StdVideoDecodeH264ReferenceInfo records[2];
+	static const StdVideoDecodeH264ReferenceInfo setup_record;
+	static const StdVideoDecodeH264PictureInfo picture_record;
+
+	/* The fields every check of a job shares. */
+	memset(job, 0, sizeof(*job));
+	job->data = stream_data;
+	job->slice_count = 2U;
+	job->slice_offsets = slice_offsets;
+	job->slice_sizes = slice_sizes;
+	job->setup = 2;
+	job->reference_count = 2U;
+	job->references = references;
+	job->reference_info = records;
+	job->deactivate_count = 1U;
+	job->deactivate = deactivate;
+	job->setup_info = &setup_record;
+	job->picture_info = &picture_record;
+	job->width = 112U;
+	job->height = 80U;
+}
+
+/* Checks that references of sizes of their own are bound at them, and that the written picture is not. */
+static void
+check_extents(void)
+{
+	struct vkvideo_extent extents[TEST_SLOTS];
+	struct vkvideo_extent bad[4];
+	struct vkvideo_runtime video;
+	struct vkvideo_job job;
+	struct media_picture output;
+	uint32_t ticket;
+	unsigned index;
+	int error;
+
+	/* Slot 0 and 1 are referenced; slot 2 is written and its entry is not used; the others are not looked at. */
+	memset(extents, 0, sizeof(extents));
+	extents[0].width = 64U;
+	extents[0].height = 48U;
+	extents[1].width = 128U;
+	extents[1].height = 96U;
+	extents[2].width = 32U;
+	extents[2].height = 32U;
+	setup_runtime(&video, VKVIDEO_H264);
+	fill_h264_job(&job);
+	job.extents = extents;
+	memset(&output, 0, sizeof(output));
+	error = vkvideo_submit(&video, &job, &output, &ticket);
+	check(error == 0, "submit with sizes of their own");
+	check_resource(&seen.begin_slots[0].resource, 0U, 64U, 48U, "scope reference 0 at its size");
+	check_resource(&seen.begin_slots[1].resource, 1U, 128U, 96U, "scope reference 1 at its size");
+	check_resource(&seen.begin_slots[3].resource, 2U, 112U, 80U, "scope written picture at the job's size");
+	check_resource(&seen.references[0].resource, 0U, 64U, 48U, "decode reference 0 at its size");
+	check_resource(&seen.references[1].resource, 1U, 128U, 96U, "decode reference 1 at its size");
+	check_resource(&seen.setup.resource, 2U, 112U, 80U, "setup at the job's size");
+	check_resource(&seen.destination, 2U, 112U, 80U, "destination at the job's size");
+
+	/* A referenced slot of no size, or larger than the session's, is refused. */
+	bad[0].width = 0U;
+	bad[0].height = 48U;
+	bad[1].width = 64U;
+	bad[1].height = 0U;
+	bad[2].width = 129U;
+	bad[2].height = 48U;
+	bad[3].width = 64U;
+	bad[3].height = 97U;
+	for (index = 0U; index < 4U; index++) {
+		extents[1] = bad[index];
+		setup_runtime(&video, VKVIDEO_H264);
+		fill_h264_job(&job);
+		job.extents = extents;
+		error = vkvideo_submit(&video, &job, &output, &ticket);
+		check(error == EINVAL, "a reference's size outside the session's");
+		check(seen.begins == 0U && seen.submits == 0U, "nothing is recorded or submitted");
+	}
+}
+
+/* Checks that a VP9 frame's bytes are copied without a start code. */
+static void
+check_no_start_code(void)
+{
+	struct vkvideo_runtime video;
+	struct vkvideo_job job;
+	struct media_picture output;
+	uint8_t expected[TEST_ALIGNMENT];
+	size_t offset[1];
+	size_t size[1];
+	uint32_t ticket;
+	int error;
+
+	/* One frame of five bytes, padded with zeros to the alignment. */
+	setup_runtime(&video, VKVIDEO_VP9);
+	fill_h264_job(&job);
+	offset[0] = 4U;
+	size[0] = 5U;
+	job.slice_count = 1U;
+	job.slice_offsets = offset;
+	job.slice_sizes = size;
+	memset(source_map, 0xaa, sizeof(source_map));
+	memset(&output, 0, sizeof(output));
+	error = vkvideo_submit(&video, &job, &output, &ticket);
+	check(error == 0, "submit of a frame without a start code");
+	memset(expected, 0, sizeof(expected));
+	memcpy(expected, stream_data + 4, 5U);
+	check(memcmp(source_map, expected, sizeof(expected)) == 0, "the frame's bytes as they are");
+	check(seen.source_range == TEST_ALIGNMENT, "the frame's range");
 }
 
 /* The fake command buffer begin. */

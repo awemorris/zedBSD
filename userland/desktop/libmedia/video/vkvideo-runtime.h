@@ -14,11 +14,19 @@
 /* The codecs a context decodes. */
 #define VKVIDEO_H264 0U
 #define VKVIDEO_H265 1U
+#define VKVIDEO_VP9 2U
+
+/* One slot's coded size. */
+struct vkvideo_extent {
+	uint32_t width;
+	uint32_t height;
+};
 
 /*
  * What a context is made for: its codec, its profile and level (the
- * codec's StdVideo enumerants), the sequence's coded size, and the
- * references it keeps at most.
+ * codec's StdVideo enumerants), the sequence's coded size, the references
+ * it keeps at most, and the references one picture is made from at most
+ * (0: the same as references).
  */
 struct vkvideo_shape {
 	unsigned codec;
@@ -27,16 +35,22 @@ struct vkvideo_shape {
 	uint32_t width;
 	uint32_t height;
 	uint32_t references;
+	uint32_t active;
 };
 
 /*
  * One picture's decode as a codec-neutral job: the slice segments (each
- * at slice_offsets[i] in data, slice_sizes[i] bytes after its start code),
- * the slot it is decoded into (setup), whether the coding scope is reset,
- * the slots it references with their StdVideo reference records (an array
- * of the codec's StdVideoDecode*ReferenceInfo), the slots the scope
- * deactivates, the codec's StdVideo records of the written slot and of
- * the picture, the coded size and the crop of the sequence.
+ * at slice_offsets[i] in data, slice_sizes[i] bytes; an H.264 or H.265
+ * one is sent behind a start code), the slot it is decoded into (setup),
+ * whether the coding scope is reset, the slots it references with their
+ * StdVideo reference records (an array of the codec's
+ * StdVideoDecode*ReferenceInfo), the slots the scope deactivates, the
+ * codec's StdVideo records of the written slot and of the picture, the
+ * coded size and the crop of the sequence.
+ *
+ * Where references have sizes of their own, extents holds each slot's
+ * coded size by slot (an entry for every slot of the session); the written
+ * slot always has the job's.
  */
 struct vkvideo_job {
 	const uint8_t *data;
@@ -57,6 +71,7 @@ struct vkvideo_job {
 	uint32_t crop_x;
 	uint32_t crop_y;
 	int64_t time_us;
+	const struct vkvideo_extent *extents;	/* each slot's coded size, by slot; NULL: every slot has the job's */
 };
 
 struct vkvideo_runtime;

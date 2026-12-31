@@ -224,7 +224,9 @@ struct vkvideo_runtime {
 	uint32_t session_memory_count;
 	VkVideoSessionParametersKHR parameters;
 	uint32_t slots;
+	/* The references kept (the images are counted with them), and the most one picture is made from. */
 	uint32_t max_references;
+	uint32_t active_references;
 	int distinct;
 	VkImage image[VKVIDEO_SLOTS + 1U];
 	VkDeviceMemory image_memory[VKVIDEO_SLOTS + 1U];
@@ -364,6 +366,7 @@ static uint32_t vkvideo_gpu_identity;
 static void vkvideo_loader(void);
 static int vkvideo_runtime_open(const struct vkvideo_shape *shape, unsigned reorder, unsigned hold, struct vkvideo_runtime **runtime);
 static int vkvideo_runtime_make(const struct vkvideo_shape *shape, unsigned reorder, unsigned hold, struct vkvideo_runtime **runtime);
+static void vkvideo_sizes(struct vkvideo_runtime *video, const struct vkvideo_shape *shape);
 static int vkvideo_parameters(struct vkvideo_runtime *video, const void *create);
 static int vkvideo_submit(struct vkvideo_runtime *video, const struct vkvideo_job *job, struct media_picture *output, uint32_t *ticket);
 static int vkvideo_dispatch(struct vkvideo_runtime *video, int instance);
@@ -505,12 +508,7 @@ vkvideo_runtime_make(
 	if (video == NULL)
 		return ENOMEM;
 	video->unseen_before_us = INT64_MIN;
-	video->codec = shape->codec;
-	video->level = shape->level;
-	video->extent.width = shape->width;
-	video->extent.height = shape->height;
-	video->max_references = shape->references;
-	video->slots = video->max_references + 1U;
+	vkvideo_sizes(video, shape);
 	video->gpu_hold = hold;
 	video->reorder = reorder;
 
@@ -555,6 +553,28 @@ vkvideo_runtime_make(
 	/* Succeeded: the context owns every image, buffer and session it decodes with. */
 	*runtime = video;
 	return 0;
+}
+
+/* Sets a new context's codec, level, coded size and reference counts from the shape. */
+static void
+vkvideo_sizes(
+	struct vkvideo_runtime *video,
+	const struct vkvideo_shape *shape)
+{
+	/* The sequence the session is made for. */
+	video->codec = shape->codec;
+	video->level = shape->level;
+	video->extent.width = shape->width;
+	video->extent.height = shape->height;
+
+	/* The references kept decide the slots: they and the written picture. */
+	video->max_references = shape->references;
+	video->slots = video->max_references + 1U;
+
+	/* A shape that names no smaller number uses every reference kept in one picture. */
+	video->active_references = shape->active;
+	if (video->active_references == 0U)
+		video->active_references = shape->references;
 }
 
 /*
@@ -804,6 +824,7 @@ vkvideo_submit(
 	uint32_t decoding;
 	uint32_t index;
 	uint32_t slice;
+	size_t start;
 	size_t at;
 	int error;
 
@@ -825,14 +846,22 @@ vkvideo_submit(
 	if (flight == NULL)
 		return EIO;
 
+	/* H.264 and H.265 slices go behind a three-byte start code; a VP9 frame is sent as it is. */
+	start = 3U;
+	if (video->codec == VKVIDEO_VP9)
+		start = 0U;
+
 	/* Size and align the complete access unit before writing or submitting any part of it. */
 	if (job->slice_count > VKVIDEO_SLICES)
 		return EINVAL;
 	at = 0U;
 	for (slice = 0U; slice < job->slice_count; slice++) {
-		if (job->slice_sizes[slice] > VKVIDEO_SOURCE_MAX - at - 3U)
+		/* The slice and its start code must fit in what is left (at itself may already be near the most). */
+		if (at > VKVIDEO_SOURCE_MAX - start)
 			return EINVAL;
-		at += 3U + job->slice_sizes[slice];
+		if (job->slice_sizes[slice] > VKVIDEO_SOURCE_MAX - at - start)
+			return EINVAL;
+		at += start + job->slice_sizes[slice];
 	}
 
 	/* Pad the bitstream range to the queried device alignment. */
@@ -852,15 +881,17 @@ vkvideo_submit(
 			return error;
 	}
 
-	/* Pack complete Annex-B slice NALs into the mapped source buffer. */
+	/* Pack the slices, as complete Annex-B NALs where the codec has them, into the mapped source buffer. */
 	at = 0U;
 	for (slice = 0U; slice < job->slice_count; slice++) {
 		offsets[slice] = (uint32_t)at;
-		flight->buffer_map[at] = 0U;
-		flight->buffer_map[at + 1U] = 0U;
-		flight->buffer_map[at + 2U] = 1U;
-		memcpy(flight->buffer_map + at + 3U, job->data + job->slice_offsets[slice], job->slice_sizes[slice]);
-		at += 3U + job->slice_sizes[slice];
+		if (start != 0U) {
+			flight->buffer_map[at] = 0U;
+			flight->buffer_map[at + 1U] = 0U;
+			flight->buffer_map[at + 2U] = 1U;
+		}
+		memcpy(flight->buffer_map + at + start, job->data + job->slice_offsets[slice], job->slice_sizes[slice]);
+		at += start + job->slice_sizes[slice];
 	}
 
 	/* Zero only the required alignment padding after the final slice. */
@@ -1378,7 +1409,7 @@ vkvideo_session(
 	info.maxCodedExtent = video->extent;
 	info.referencePictureFormat = VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
 	info.maxDpbSlots = video->slots;
-	info.maxActiveReferencePictures = video->max_references;
+	info.maxActiveReferencePictures = video->active_references;
 	info.pStdHeaderVersion = &header;
 	if (video->codec == VKVIDEO_H265)
 		info.pStdHeaderVersion = &h265_header;
@@ -1886,7 +1917,7 @@ vkvideo_capabilities(
 	media_log("Vulkan Video: extent %ux%u of %ux%u..%ux%u, level %u of %u, slots %u of %u, references %u of %u, flags 0x%x",
 	    video->extent.width, video->extent.height, video->capabilities.minCodedExtent.width, video->capabilities.minCodedExtent.height,
 	    video->capabilities.maxCodedExtent.width, video->capabilities.maxCodedExtent.height, (unsigned)video->level,
-	    (unsigned)max_level, video->slots, video->capabilities.maxDpbSlots, video->max_references,
+	    (unsigned)max_level, video->slots, video->capabilities.maxDpbSlots, video->active_references,
 	    video->capabilities.maxActiveReferencePictures, (unsigned)video->decode_caps.flags);
 
 	/* The sequence must fit both coded-extent limits and the advertised profile level. */
@@ -1898,7 +1929,7 @@ vkvideo_capabilities(
 		return ENOTSUP;
 	video->flights = 1U;
 	video->slots = video->max_references + 1U;
-	if (video->slots > video->capabilities.maxDpbSlots || video->max_references > video->capabilities.maxActiveReferencePictures)
+	if (video->slots > video->capabilities.maxDpbSlots || video->active_references > video->capabilities.maxActiveReferencePictures)
 		return ENOTSUP;
 	if (video->capabilities.minBitstreamBufferSizeAlignment == 0U || video->capabilities.minBitstreamBufferSizeAlignment > VKVIDEO_SOURCE_MAX)
 		return ENODEV;
@@ -2463,14 +2494,34 @@ vkvideo_record_decode(
 			return EINVAL;
 	}
 
-	/* Every slot's picture resource: its image's coded picture of the sequence. */
+	/* A referenced slot's own size must be one the session's images hold; other slots' entries are not looked at. */
+	count = 0U;
+	if (job->extents != NULL)
+		count = job->reference_count;
+	for (index = 0U; index < count; index++) {
+		slot = (uint32_t)job->references[index];
+		if (job->extents[slot].width == 0U || job->extents[slot].height == 0U)
+			return EINVAL;
+		if (job->extents[slot].width > video->extent.width || job->extents[slot].height > video->extent.height)
+			return EINVAL;
+	}
+
+	/* Every slot's picture resource: its image's coded picture, of the sequence or of its own size. */
 	memset(resources, 0, sizeof(resources));
 	for (slot = 0U; slot < video->slots; slot++) {
 		resources[slot].sType = VK_STRUCTURE_TYPE_VIDEO_PICTURE_RESOURCE_INFO_KHR;
 		resources[slot].codedExtent.width = job->width;
 		resources[slot].codedExtent.height = job->height;
+		if (job->extents != NULL) {
+			resources[slot].codedExtent.width = job->extents[slot].width;
+			resources[slot].codedExtent.height = job->extents[slot].height;
+		}
 		resources[slot].imageViewBinding = video->view[slot];
 	}
+
+	/* The written picture always has the job's size. */
+	resources[job->setup].codedExtent.width = job->width;
+	resources[job->setup].codedExtent.height = job->height;
 
 	/* The command buffer from its start. */
 	memset(&record, 0, sizeof(record));
