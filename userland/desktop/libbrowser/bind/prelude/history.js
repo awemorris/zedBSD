@@ -631,6 +631,10 @@
     // on its initial about:blank has no navigate events, activation or entry state of its own.
     function active() { return native.fullyActive(); }
     // A document with an opaque origin has no navigation API: its calls return promises that never settle and fire nothing.
+    // The navigation API starts nothing while the document is being left (beforeunload, pagehide, visibilitychange, unload).
+    function leavingError(method) {
+      return domError('InvalidStateError', "Failed to execute '" + method + "' on 'Navigation': The document is being unloaded.");
+    }
     function neverSettles() { return { committed: new SAFE_PROMISE(function () {}), finished: new SAFE_PROMISE(function () {}) }; }
     function initialBlank() { return native.initialBlank(); }
     // What a document hands back to its frame's history when it is left: its own document's entries as they are now, and only the handle of
@@ -911,8 +915,15 @@
         // window asks the program to load it.  The event and its tracker stay under way until this document is left, so
         // that a navigation or window.stop() before then aborts them.
         download = OBJECT_HAS_OWN(o, 'downloadRequest') && o.downloadRequest !== undefined && o.downloadRequest !== null;
+        // A frame's documents hear beforeunload now, as a script's navigation asks them at once; a link's or a form's wait
+        // for the load to start.  A listener may take the frame away or start another navigation.
+        if (!download && !o.attribute && o.type !== 'traverse' && !o.sourceElement && !o.formData && !o.post) {
+          native.askUnload(true);
+          if (!active() || controller.signal.aborted) return;
+        }
         n.leaving = true;
         left = leaveForDocument(o);
+        if (!left) native.askUnload(false);
         // A download leaves nothing, nor does what could not start.
         if ((download || !left) && ongoingEvent === event) {
           ongoingEvent = null;
@@ -996,6 +1007,8 @@
       formData = OBJECT_HAS_OWN(o, 'formData') ? o.formData : given ? given.formData : undefined;
       post = OBJECT_HAS_OWN(o, 'post') ? o.post : given ? given.post : null;
       if (REGEXP_TEST(/^javascript:/i, url)) { runJavascriptURL(url); return; }
+      // A document that is being left is not navigated.
+      if (native.leavingDocument()) return;
       // A page that is not a local file cannot navigate to one: the page whose script asked, as a frame's initial
       // about:blank document is not one, though its parent may be.
       if (/^file:/i.test(url) && !native.navigatorLocal()) return;
@@ -1135,9 +1148,22 @@
           leaveForDocument({ type: 'traverse', url: '', entry: entry, navState: null });
           return;
         }
+        // Another document: a frame's documents hear beforeunload before the navigate event.  A listener may take the frame
+        // away, or the entry out of the history.
+        if (!same) {
+          native.askUnload(true);
+          if (!active()) return;
+          if (entryIndex(entry) < 0) {
+            native.askUnload(false);
+            if (t && MAP_GET(upcomingTraverse, entry.key) === t) rejectFinished(t, domError('InvalidStateError', 'The entry to traverse to is no longer in the session history.'));
+            return;
+          }
+        }
         fireNavigate({ type: 'traverse', url: entry.url, entry: entry, navState: entry.navState, sameDocument: same,
           hashChange: same && noFrag(entry.url) === noFrag(docURL()) && frag(entry.url) !== frag(docURL()),
           commit: function () { commitTraverse(entry); } });
+        // A traversal that was not left to happen asks again next time.
+        if (!same && !(ongoingEvent && navOf(ongoingEvent).leaving)) native.askUnload(false);
       }, 0);
     }
     function traverseToKey(key, options) {
@@ -1245,6 +1271,7 @@
           try { state = serialize(options.state); } catch (e) { return earlyError(e); }
         }
         if (!active()) return earlyError(domError('InvalidStateError', "Failed to execute 'navigate' on 'Navigation': The document is not fully active."));
+        if (native.leavingDocument()) return earlyError(leavingError('navigate'));
         // The initial about:blank document cannot get a new entry.
         if (handling === 'push' && initialBlank()) return earlyError(domError('NotSupportedError', "Failed to execute 'navigate' on 'Navigation': A push navigation is not possible from the initial about:blank document."));
         t = makeTracker(options.info, state, null);
@@ -1263,6 +1290,7 @@
           try { state = serialize(options.state); } catch (e) { return earlyError(e); }
         }
         if (!active()) return earlyError(domError('InvalidStateError', "Failed to execute 'reload' on 'Navigation': The document is not fully active."));
+        if (native.leavingDocument()) return earlyError(leavingError('reload'));
         t = makeTracker(options.info, state, null);
         upcomingTracker = t;
         navigateTo(docURL(), { history: 'reload', navState: state });
@@ -1275,6 +1303,7 @@
         key = String(key);
         options = dictionary(options, 'NavigationOptions');
         if (!active()) return earlyError(domError('InvalidStateError', "Failed to execute 'traverseTo' on 'Navigation': The document is not fully active."));
+        if (native.leavingDocument()) return earlyError(leavingError('traverseTo'));
         if (!findShown(key)) return earlyError(domError('InvalidStateError', "Failed to execute 'traverseTo' on 'Navigation': Invalid key."));
         return traverseToKey(key, options);
       }
@@ -1282,6 +1311,7 @@
         if (native.isOpaque()) return earlyError(domError('InvalidStateError', "Failed to execute 'back' on 'Navigation': The document has an opaque origin."));
         options = dictionary(options, 'NavigationOptions');
         if (!active()) return earlyError(domError('InvalidStateError', "Failed to execute 'back' on 'Navigation': The document is not fully active."));
+        if (native.leavingDocument()) return earlyError(leavingError('back'));
         if (shownRange()[0] >= current) return earlyError(domError('InvalidStateError', "Failed to execute 'back' on 'Navigation': Cannot go back."));
         return traverseToKey(entries[current - 1].key, options);
       }
@@ -1289,6 +1319,7 @@
         if (native.isOpaque()) return earlyError(domError('InvalidStateError', "Failed to execute 'forward' on 'Navigation': The document has an opaque origin."));
         options = dictionary(options, 'NavigationOptions');
         if (!active()) return earlyError(domError('InvalidStateError', "Failed to execute 'forward' on 'Navigation': The document is not fully active."));
+        if (native.leavingDocument()) return earlyError(leavingError('forward'));
         if (shownRange()[1] <= current) return earlyError(domError('InvalidStateError', "Failed to execute 'forward' on 'Navigation': Cannot go forward."));
         return traverseToKey(entries[current + 1].key, options);
       }

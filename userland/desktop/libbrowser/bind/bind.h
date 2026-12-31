@@ -1324,6 +1324,11 @@ struct bind_host {
 	 * *dropped is set when the document is parsed and its load has not come, which now never does.  0 or ENOMEM; NULL: none.
 	 */
 	int (*stop_loads)(void *context, struct bind_window *window, int *dropped);
+	/*
+	 * Fires beforeunload at the documents a frame's window would leave (its own and its frames'), for a navigation a
+	 * script of the window makes, while that script runs.  0 or ENOMEM; NULL: none.
+	 */
+	int (*before_unload)(void *context, struct bind_window *window);
 	/* Queues a javascript: URL task on an iframe whose src attribute was set without srcdoc (old_value is the prior src, or NULL); NULL: none. */
 	int (*frame_script)(void *context, struct dom_element *element, struct vm_string *old_value);
 	/* Replaces an iframe window's document with the HTML string a javascript: URL returned; NULL: none. */

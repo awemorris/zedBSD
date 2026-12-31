@@ -281,6 +281,8 @@ static int prelude_hides_url(struct vm_realm *realm, vm_value this_value, const 
 static int prelude_secure_context(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_frame_removed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_caller_url(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_leaving_document(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_ask_unload(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_origin(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_owns_url(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_sandbox_flags(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -7659,6 +7661,59 @@ prelude_caller_url(
 	script = vm_script_source_of(vm_calling_source(realm->heap));
 	if (script != NULL && script->url != NULL)
 		*result = vm_value_cell(script->url);
+	return 0;
+}
+
+/* leavingDocument(): whether this window's document is being left (its unload counter is not zero). */
+static int
+prelude_leaving_document(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	window = bind_window_of(realm);
+	*result = vm_value_boolean(window->unloading || window->unload_depth != 0U);
+	return 0;
+}
+
+/*
+ * askUnload(on): a frame's documents hear beforeunload now, for the navigation its script is about to make (on true);
+ * or that navigation was not made after all, and the next one asks again (on false).  Nothing for a top-level window
+ * or a frame of another agent.
+ */
+static int
+prelude_ask_unload(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	if (!vm_to_boolean(js_argument(args, count, 0))) {
+		window->unload_asked = 0;
+		return 0;
+	}
+	if (window->frame == NULL || window->detached || window->host.before_unload == NULL)
+		return 0;
+	status = window->host.before_unload(window->host.context, window);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the scan that starts the load asks no more. */
+	window->unload_asked = 1;
 	return 0;
 }
 
@@ -17087,6 +17142,14 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "callerURL", 0, prelude_caller_url, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "callerURL", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "leavingDocument", 0, prelude_leaving_document, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "leavingDocument", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "askUnload", 1, prelude_ask_unload, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "askUnload", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "hidesURL", 0, prelude_hides_url, NULL, &function);
 	if (status == 0)

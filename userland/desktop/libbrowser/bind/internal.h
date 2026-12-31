@@ -680,6 +680,8 @@ struct bind_window {
 	int going;
 	/* Set when a frame's element left its document (not the page around it): its navigations under way are aborted. */
 	int removed;
+	/* Set when a frame's documents heard beforeunload for the navigation its script is about to make (bind_frame_navigate takes it). */
+	int unload_asked;
 	/* Set while the window's document is hidden (visibilityState "hidden"): page_hidden or background. */
 	int hidden;
 	/* Set from the page's pagehide until it is shown again (the document is left or kept for the history). */

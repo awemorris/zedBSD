@@ -906,6 +906,8 @@ bind_frame_navigate(
 	bind_frame_source_take(window->frame);
 	window->frame->child_navigation = string;
 	dom_node_barrier(&window->frame->node, string);
+	window->frame->child_unload_asked = window->unload_asked;
+	window->unload_asked = 0;
 	free(window->frame->child_rules);
 	window->frame->child_rules = carried;
 	free(window->frame->child_post);
@@ -972,6 +974,7 @@ bind_frame_navigation_drop(
 
 	/* The location and what would be posted to it are not loaded. */
 	element->child_navigation = NULL;
+	element->child_unload_asked = 0;
 	free(element->child_post);
 	element->child_post = NULL;
 	element->child_revalidate = 0;
@@ -2669,6 +2672,7 @@ frame_forget(
 {
 	/* A navigation asked of it, its history, and the windows, proxies and names its scripts were given. */
 	element->child_navigation = NULL;
+	element->child_unload_asked = 0;
 	free(element->child_post);
 	element->child_post = NULL;
 	bind_session_reset(element);
