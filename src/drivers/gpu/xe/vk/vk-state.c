@@ -247,6 +247,7 @@ static uint32_t xe_state_input_slot(const struct xe_gfx_kernels *kernels, uint32
 static uint32_t xe_state_primitive_id_override(const struct xe_gfx_kernels *kernels);
 static uint32_t xe_state_binding_instanced(const struct xe_gfx_pipeline *pipeline, uint32_t binding);
 static void xe_state_load_register(struct xe_gfx_batch *batch, uint32_t reg, uint64_t address);
+static int xe_state_points_or_lines(const struct xe_gfx_pipeline *pipeline, const struct xe_gfx_kernels *kernels);
 static void xe_state_guardband(uint32_t origin, uint32_t extent, uint32_t *low, uint32_t *high);
 static void xe_state_textures(struct xe_gfx_textures *textures, uint32_t count, const uint32_t *sets, const uint32_t *bindings, const uint32_t *elements, int vertex);
 
@@ -1390,6 +1391,10 @@ drv_xe_gfx_emit_geometry_shader(
  * CC_VIEWPORT), and offsets the depth by the pipeline's depth bias, or the
  * one vkCmdSetDepthBias set for a pipeline that declares it dynamic.
  *
+ * The clipper tests filled polygons against the viewport's sides, and leaves
+ * out points and lines, which are drawn wherever their pixels are in the
+ * viewport: a wide point is not dropped for a centre outside it.
+ *
  * Procedure referenced: Mesa 25.0.7 src/intel/vulkan/genX_pipeline.c
  * (emit_3dstate_clip), genX_gfx_state.c (3DSTATE_SF, 3DSTATE_RASTER).
  */
@@ -1411,6 +1416,7 @@ drv_xe_gfx_emit_raster(
 	uint32_t multisample;
 	uint32_t zero_layer;
 	uint32_t deref;
+	uint32_t viewport_test;
 
 	/* The clipper prepares the linear barycentrics when the pixel kernel reads them. */
 	pipeline = state->pipeline;
@@ -1428,9 +1434,14 @@ drv_xe_gfx_emit_raster(
 	if (kernels->gs_code != NULL)
 		deref = XE2_SF_DEREF_PER_POLY;
 
+	/* Points and lines are not tested against the viewport's sides: the setup draws the pixels inside it. */
+	viewport_test = XE2_CLIP_VIEWPORT_XY_TEST;
+	if (xe_state_points_or_lines(pipeline, kernels) != 0)
+		viewport_test = 0U;
+
 	/*
 	 * Clips with statistics, early cull and 8-bit subpixel precision; the
-	 * D3D API mode (z in [0, 1]), viewport XY test and guardband, and the
+	 * D3D API mode (z in [0, 1]), the viewport XY test, the guardband, and the
 	 * linear barycentrics when asked; a fan's provoking vertex is the
 	 * second of each triangle (Vulkan's first-vertex convention); point
 	 * widths 0.125 .. 255.875 and the forced layer 0 (unless a stage writes
@@ -1439,7 +1450,7 @@ drv_xe_gfx_emit_raster(
 	drv_xe_batch_emit(batch, XE2_3D_HEADER(XE2_CMD_CLIP, XE2_CLIP_DWORDS));
 	drv_xe_batch_emit(batch, (1U << 10) | (1U << 18));
 	drv_xe_batch_emit(batch,
-			  (1U << 31) | (1U << 30) | (1U << 28) | (1U << 26) | linear |
+			  (1U << 31) | (1U << 30) | viewport_test | (1U << 26) | linear |
 			  (XE2_FAN_PROVOKING_SECOND << XE2_CLIP_FAN_PROVOKING_SHIFT));
 	drv_xe_batch_emit(batch, (1U << 17) | (2047U << 6) | zero_layer);
 
@@ -3070,4 +3081,40 @@ xe_state_depth_layers(
 	*layer = view->base_layer;
 	if (view->layer_count > 1U)
 		*layers = view->layer_count;
+}
+
+/*
+ * Tells whether the rasterizer of a pipeline receives points or lines: by
+ * its polygon mode, by the geometry kernel's output, or by its topology.
+ */
+static int
+xe_state_points_or_lines(
+	const struct xe_gfx_pipeline *pipeline,
+	const struct xe_gfx_kernels *kernels)
+{
+	uint32_t topology;
+
+	/* Polygons that are outlined or dotted are lines and points. */
+	if (pipeline->polygon_mode != VK_POLYGON_MODE_FILL)
+		return 1;
+
+	/* What the rasterizer receives: the draw's own primitives, or the geometry kernel's output. */
+	topology = drv_xe_gfx_topology(pipeline);
+	if (kernels->gs_code != NULL)
+		topology = kernels->gs_output_topology;
+
+	/* The points and lines among the primitive types. */
+	switch (topology) {
+	case XE2_3DPRIM_POINTLIST:
+	case XE2_3DPRIM_LINELIST:
+	case XE2_3DPRIM_LINESTRIP:
+	case XE2_3DPRIM_LINELIST_ADJ:
+	case XE2_3DPRIM_LINESTRIP_ADJ:
+		return 1;
+	default:
+		break;
+	}
+
+	/* Filled triangles. */
+	return 0;
 }

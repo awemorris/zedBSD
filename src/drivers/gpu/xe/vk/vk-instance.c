@@ -464,6 +464,9 @@ xe_instance_core11(
 	/* The descriptors of one set and the largest allocation (one session object). */
 	core11->maintenance3.maxPerSetDescriptors = XE_GFX_MAX_SET_DESCRIPTORS;
 	core11->maintenance3.maxMemoryAllocationSize = XE_MAX_RESOURCE_BYTES;
+
+	/* The viewport's sides do not clip a point: only the near and far planes and the shader's clip distances do. */
+	core11->point_clipping.pointClippingBehavior = VK_POINT_CLIPPING_BEHAVIOR_USER_CLIP_PLANES_ONLY;
 }
 
 /* Fills the device's Vulkan 1.2 answers: those every executor starts from, under its name. */
