@@ -392,7 +392,8 @@ static const char *const stats_names[] = {
 	"pdf.work.max.us",
 	"pdf.client.max.us",
 	"media.elements",
-	"layout.scroll.cover.count"
+	"layout.scroll.cover.count",
+	"timeline.walk.count"
 };
 
 _Static_assert(sizeof(stats_names) / sizeof(stats_names[0]) == WB_STAT_COUNT, "every counter has a name, in the order of enum wb_stat");
