@@ -72,6 +72,8 @@ static void check_locals(void);
 static void check_ends(void);
 static void check_constants(void);
 static void check_segments(void);
+static void expect_tagged(const char *label, const uint8_t *body, size_t size, const char *text);
+static void check_exceptions(void);
 static void check_damaged(void);
 static void check_memory_failure(void);
 static void check_specification(void);
@@ -79,6 +81,19 @@ static void check_specification(void);
 void *wasm_test_malloc(size_t size);
 void *wasm_test_calloc(size_t count, size_t size);
 void *wasm_test_realloc(void *pointer, size_t size);
+
+/* A function case in a module of two tags that must be accepted, and one that must be refused with text. */
+#define TAGGED(label, ...) \
+	do { \
+		static const uint8_t body[] = {__VA_ARGS__}; \
+		expect_tagged(label, body, sizeof(body), NULL); \
+	} while (0)
+
+#define UNTAGGED(label, text, ...) \
+	do { \
+		static const uint8_t body[] = {__VA_ARGS__}; \
+		expect_tagged(label, body, sizeof(body), text); \
+	} while (0)
 
 /* A function case that must be accepted, and one that must be refused with text. */
 #define VALID(label, params, results, ...) \
@@ -110,6 +125,7 @@ main(void)
 {
 	/* Each rule in turn, then the damaged modules and the specification's. */
 	check_opcodes();
+	check_exceptions();
 	check_values();
 	check_blocks();
 	check_if();
@@ -382,11 +398,89 @@ expect_function(
 }
 
 /* The instructions that are there, and the ones that are not. */
+/*
+ * Expects a function of no parameters and no results, whose body begins with
+ * no declarations of locals, to be accepted (text NULL) or refused with text.
+ * The module has the types [] -> [], [i32] -> [] and [] -> [i32] and the tags
+ * of the first two.
+ */
+static void
+expect_tagged(
+	const char *label,
+	const uint8_t *body,
+	size_t size,
+	const char *text)
+{
+	static struct image image;
+	static uint8_t content[256];
+	size_t at;
+
+	image_begin(&image);
+	ADD_SECTION(&image, 1U, 0x03, 0x60, 0x00, 0x00, 0x60, 0x01, 0x7f, 0x00, 0x60, 0x00, 0x01, 0x7f);
+	ADD_SECTION(&image, 3U, 0x01, 0x00);
+	ADD_SECTION(&image, 13U, 0x02, 0x00, 0x00, 0x00, 0x01);
+
+	/* One body, with no locals. */
+	at = 0U;
+	content[at++] = 0x01;
+	at += put_number(content + at, size + 1U);
+	content[at++] = 0x00;
+	memcpy(content + at, body, size);
+	at += size;
+	image_section(&image, 10U, content, at);
+	expect_module(label, &image, text == NULL, text);
+}
+
+/* try, catch, catch_all, throw, rethrow and delegate: each form that stands and each that is refused. */
+static void
+check_exceptions(
+	void)
+{
+	/* The forms that stand: tag 0 carries nothing, tag 1 an i32. */
+	TAGGED("try alone", 0x06, 0x40, 0x0b, 0x0b);
+	TAGGED("try catch", 0x06, 0x40, 0x07, 0x00, 0x0b, 0x0b);
+	TAGGED("two catches", 0x06, 0x40, 0x07, 0x00, 0x07, 0x01, 0x1a, 0x0b, 0x0b);
+	TAGGED("catch_all", 0x06, 0x40, 0x19, 0x0b, 0x0b);
+	TAGGED("catch then catch_all", 0x06, 0x40, 0x07, 0x00, 0x19, 0x0b, 0x0b);
+	TAGGED("delegate 0", 0x06, 0x40, 0x18, 0x00, 0x0b);
+	TAGGED("delegate past a block", 0x02, 0x40, 0x06, 0x40, 0x18, 0x01, 0x0b, 0x0b);
+	TAGGED("delegate to a catch", 0x06, 0x40, 0x19, 0x06, 0x40, 0x18, 0x00, 0x0b, 0x0b);
+	TAGGED("rethrow 0", 0x06, 0x40, 0x07, 0x00, 0x09, 0x00, 0x0b, 0x0b);
+	TAGGED("rethrow from a block in a catch", 0x06, 0x40, 0x19, 0x02, 0x40, 0x09, 0x01, 0x0b, 0x0b, 0x0b);
+	TAGGED("throw with a value", 0x41, 0x01, 0x08, 0x01, 0x0b);
+	TAGGED("a try of a value and its catch", 0x06, 0x7f, 0x41, 0x01, 0x07, 0x01, 0x0b, 0x1a, 0x0b);
+	TAGGED("a try in unreachable code", 0x00, 0x06, 0x7f, 0x41, 0x01, 0x07, 0x01, 0x0b, 0x1a, 0x0b);
+
+	/* The forms that are refused. */
+	UNTAGGED("catch outside", "catch does not match a try", 0x07, 0x00, 0x0b);
+	UNTAGGED("catch in a block", "catch does not match a try", 0x02, 0x40, 0x07, 0x00, 0x0b, 0x0b);
+	UNTAGGED("catch_all outside", "catch-all does not match a try", 0x19, 0x0b);
+	UNTAGGED("catch after catch_all", "catch after catch-all for try", 0x06, 0x40, 0x19, 0x07, 0x00, 0x0b, 0x0b);
+	UNTAGGED("catch_all twice", "catch-all already present for try", 0x06, 0x40, 0x19, 0x19, 0x0b, 0x0b);
+	UNTAGGED("delegate after a catch", "delegate does not match a try", 0x06, 0x40, 0x07, 0x00, 0x18, 0x00, 0x0b);
+	UNTAGGED("delegate after a catch_all", "delegate does not match a try", 0x06, 0x40, 0x19, 0x18, 0x00, 0x0b);
+	UNTAGGED("delegate without a try", "delegate does not match a try", 0x02, 0x40, 0x18, 0x00, 0x0b);
+	UNTAGGED("delegate too deep", "invalid branch depth: 1", 0x06, 0x40, 0x18, 0x01, 0x0b);
+	UNTAGGED("delegate far too deep", "invalid branch depth: 4294967295", 0x06, 0x40, 0x18, 0xff, 0xff, 0xff, 0xff, 0x0f, 0x0b);
+	UNTAGGED("rethrow outside", "rethrow not targeting catch or catch-all", 0x09, 0x00, 0x0b);
+	UNTAGGED("rethrow in the body", "rethrow not targeting catch or catch-all", 0x06, 0x40, 0x09, 0x00, 0x19, 0x0b, 0x0b);
+	UNTAGGED("rethrow of a block in a catch", "rethrow not targeting catch or catch-all",
+		 0x06, 0x40, 0x19, 0x02, 0x40, 0x09, 0x00, 0x0b, 0x0b, 0x0b);
+	UNTAGGED("rethrow too deep", "unknown label 2", 0x06, 0x40, 0x19, 0x09, 0x02, 0x0b, 0x0b);
+	UNTAGGED("an unknown tag caught", "unknown tag 2", 0x06, 0x40, 0x07, 0x02, 0x0b, 0x0b);
+	UNTAGGED("an unknown tag thrown", "unknown tag 7", 0x08, 0x07, 0x0b);
+	UNTAGGED("else in a try", "else without an if", 0x06, 0x40, 0x05, 0x0b, 0x0b);
+	UNTAGGED("throw without its value", "throw[0] expected type i32", 0x08, 0x01, 0x0b);
+	UNTAGGED("a value left by a catch", "values are left on the stack", 0x06, 0x40, 0x07, 0x01, 0x0b, 0x0b);
+	UNTAGGED("a catch that gives no value", "end[0] expected type i32", 0x06, 0x7f, 0x41, 0x01, 0x07, 0x00, 0x0b, 0x1a, 0x0b);
+}
+
 static void
 check_opcodes(void)
 {
 	VALID("row 1: nop", "", "", 0x00, 0x01, 0x01, 0x0b);
-	INVALID("row 1: try (06)", "", "", "unknown instruction", 0x00, 0x06, 0x0b);
+	INVALID("row 1: try_table (1f)", "", "", "unknown instruction", 0x00, 0x1f, 0x40, 0x00, 0x0b);
+	INVALID("row 1: throw_ref (0a)", "", "", "unknown instruction", 0x00, 0x0a, 0x0b);
 	INVALID("row 1: return_call (12)", "", "", "unknown instruction", 0x00, 0x12, 0x00, 0x0b);
 	INVALID("row 1: 1d", "", "", "unknown instruction", 0x00, 0x1d, 0x0b);
 	INVALID("row 1: 27", "", "", "unknown instruction", 0x00, 0x27, 0x0b);
