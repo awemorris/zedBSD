@@ -1,0 +1,793 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>webgpu encoders</title>
+<body>
+<script>
+// Each line is "WEBGPU PASS group name" or "WEBGPU FAIL group name why"; the last one is "WEBGPU DONE".
+//
+// Group encoder: command encoders, compute passes, command buffers and submit, with the conversions of their
+// arguments and the errors of their rules.  Group whole: compute carried out to the end, matrix products compared with
+// the CPU, many submissions in order, the objects the page lets go of, and frames that are removed.  The expected
+// values are those of the WebGPU specification.
+
+function check(group, name, value, why) {
+	console.log(value ? 'WEBGPU PASS ' + group + ' ' + name : 'WEBGPU FAIL ' + group + ' ' + name + ' ' + (why || ''));
+}
+
+const encoder = (name, value, why) => check('encoder', name, value, why);
+const whole = (name, value, why) => check('whole', name, value, why);
+
+function thrown(run) {
+	try {
+		run();
+	} catch (error) {
+		return error;
+	}
+	return null;
+}
+
+async function rejected(promise) {
+	try {
+		await promise;
+	} catch (error) {
+		return error;
+	}
+	return null;
+}
+
+const named = (error, name) => error !== null && error !== undefined && error.name === name;
+const said = error => error ? String(error.name) + ': ' + String(error.message) : String(error);
+const refused = run => named(thrown(run), 'TypeError');
+const invalid = error => error instanceof GPUValidationError;
+
+function wait(milliseconds) {
+	return new Promise(resolve => setTimeout(resolve, milliseconds));
+}
+
+// Allocates and drops enough for the collector to run over what was let go.
+function churn() {
+	let kept = [];
+	for (let index = 0; index < 20000; index++)
+		kept.push({ index: index, text: 'x' + index, list: [index, index + 1] });
+	kept = null;
+}
+
+async function deviceMade(gpu) {
+	const adapter = await (gpu || navigator.gpu).requestAdapter();
+	return adapter.requestDevice();
+}
+
+let device;
+
+async function scoped(of, run, filter) {
+	of.pushErrorScope(filter || 'validation');
+	const made = run();
+	const error = await of.popErrorScope();
+	return { made: made, error: error };
+}
+
+async function clean(group, name, run) {
+	const result = await scoped(device, run);
+	check(group, name, result.error === null, said(result.error));
+	return result.made;
+}
+
+async function faulty(group, name, run) {
+	const result = await scoped(device, run);
+	check(group, name, invalid(result.error), said(result.error));
+	return result.made;
+}
+
+// Writes each element of data plus its index's place into the place the index says.
+const ADD = '@group(0) @binding(0) var<storage, read_write> data: array<u32>;\n' +
+	    '@compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3<u32>) { data[id.x] = data[id.x] + 1u; }';
+
+const moduleOf = (code, of) => (of || device).createShaderModule({ code: code });
+const pipelineOf = (code, of) => (of || device).createComputePipeline({
+	layout: 'auto', compute: { module: moduleOf(code, of), entryPoint: 'main' }
+});
+
+function bufferOf(size, usage, of) {
+	return (of || device).createBuffer({ size: size, usage: usage });
+}
+
+const STORAGE = () => GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;
+const READBACK = () => GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST;
+
+// The bytes of a buffer as u32, copied out and mapped.
+async function read(buffer, offset, size, of) {
+	const on = of || device;
+	const out = bufferOf(size, READBACK(), on);
+	const commands = on.createCommandEncoder();
+	commands.copyBufferToBuffer(buffer, offset, out, 0, size);
+	on.queue.submit([commands.finish()]);
+	await out.mapAsync(GPUMapMode.READ);
+	const values = new Uint32Array(out.getMappedRange().slice(0));
+	out.destroy();
+	return values;
+}
+
+const same = (a, b) => a.length === b.length && a.every((value, index) => value === b[index]);
+
+function surface() {
+	const names = ['GPUCommandEncoder', 'GPUComputePassEncoder', 'GPUCommandBuffer'];
+	for (const name of names) {
+		encoder(name + '-illegal', refused(() => new self[name]()));
+		encoder(name + '-tag', self[name].prototype[Symbol.toStringTag] === name);
+	}
+	const has = (name, member) => member in self[name].prototype;
+	for (const member of ['beginComputePass', 'clearBuffer', 'copyBufferToBuffer', 'finish', 'pushDebugGroup',
+			      'popDebugGroup', 'insertDebugMarker', 'label'])
+		encoder('there-' + member, has('GPUCommandEncoder', member));
+	for (const member of ['setPipeline', 'dispatchWorkgroups', 'dispatchWorkgroupsIndirect', 'end', 'setBindGroup',
+			      'pushDebugGroup', 'popDebugGroup', 'insertDebugMarker', 'label'])
+		encoder('pass-there-' + member, has('GPUComputePassEncoder', member));
+	for (const member of ['beginRenderPass', 'copyBufferToTexture', 'copyTextureToBuffer', 'copyTextureToTexture',
+			      'resolveQuerySet'])
+		encoder('absent-' + member, !has('GPUCommandEncoder', member));
+	for (const member of ['setImmediates', 'writeTimestamp'])
+		encoder('pass-absent-' + member, !has('GPUComputePassEncoder', member));
+	encoder('device-there', typeof GPUDevice.prototype.createCommandEncoder === 'function' &&
+		typeof GPUQueue.prototype.submit === 'function' && GPUQueue.prototype.submit.length === 1);
+}
+
+async function labels() {
+	const made = device.createCommandEncoder({ label: 'work' });
+	encoder('encoder-label', made instanceof GPUCommandEncoder && made.label === 'work', made.label);
+	const pass = made.beginComputePass({ label: 'pass' });
+	encoder('pass-label', pass instanceof GPUComputePassEncoder && pass.label === 'pass', pass.label);
+	pass.end();
+	const commands = made.finish({ label: 'done' });
+	encoder('commands-label', commands instanceof GPUCommandBuffer && commands.label === 'done', commands.label);
+	for (const [object, name] of [[made, 'encoder'], [pass, 'pass'], [commands, 'commands']]) {
+		object.label = 'a\ud800b';
+		encoder('label-set-' + name, object.label === 'a\ufffdb', object.label);
+		const property = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(object), 'label');
+		encoder('label-brand-' + name, refused(() => property.get.call({})));
+	}
+	const bare = device.createCommandEncoder().finish();
+	encoder('no-label', bare.label === '');
+	device.queue.submit([commands]);
+	device.queue.submit([bare]);
+}
+
+async function copies() {
+	const source = bufferOf(64, STORAGE());
+	device.queue.writeBuffer(source, 0, new Uint32Array(Array.from({ length: 16 }, (_, index) => index + 1)));
+	const forms = [
+		['two', (commands, target) => commands.copyBufferToBuffer(source, target), 16, 0],
+		['size', (commands, target) => commands.copyBufferToBuffer(source, target, 16), 4, 0],
+		['offsets', (commands, target) => commands.copyBufferToBuffer(source, 16, target, 8), 12, 2],
+		['offsets-size', (commands, target) => commands.copyBufferToBuffer(source, 16, target, 8, 8), 2, 2],
+		['offsets-undefined', (commands, target) => commands.copyBufferToBuffer(source, 16, target, 8, undefined), 12, 2],
+		['size-undefined', (commands, target) => commands.copyBufferToBuffer(source, target, undefined), 16, 0]
+	];
+	for (const [name, record, words, at] of forms) {
+		const target = bufferOf(64, STORAGE());
+		await clean('encoder', 'copy-' + name, () => {
+			const commands = device.createCommandEncoder();
+			record(commands, target);
+			device.queue.submit([commands.finish()]);
+		});
+		const values = await read(target, 0, 64);
+		const from = name.startsWith('offsets') ? 4 : 0;
+		const expected = new Uint32Array(16);
+		for (let index = 0; index < words; index++)
+			expected[at + index] = from + index + 1;
+		encoder('copy-' + name + '-values', same(values, expected), Array.from(values).join(','));
+	}
+
+	const commands = device.createCommandEncoder();
+	const target = bufferOf(64, STORAGE());
+	encoder('copy-one-argument', refused(() => commands.copyBufferToBuffer(source)));
+	encoder('copy-not-buffer', refused(() => commands.copyBufferToBuffer(source, 5)));
+	encoder('copy-three-offsets', refused(() => commands.copyBufferToBuffer(source, 0, target)));
+	encoder('copy-negative', refused(() => commands.copyBufferToBuffer(source, -1, target, 0)));
+	encoder('copy-source', refused(() => commands.copyBufferToBuffer({}, target)));
+	encoder('copy-brand', refused(() => GPUCommandEncoder.prototype.copyBufferToBuffer.call({}, source, target)));
+	await faulty('encoder', 'copy-bad', () => {
+		const bad = device.createCommandEncoder();
+		bad.copyBufferToBuffer(source, 2, target, 0, 4);
+		const made = bad.finish();
+		encoder('copy-bad-buffer', made instanceof GPUCommandBuffer);
+	});
+}
+
+async function clears() {
+	const buffer = bufferOf(32, STORAGE());
+	const filled = new Uint32Array([1, 2, 3, 4, 5, 6, 7, 8]);
+	const forms = [
+		['all', commands => commands.clearBuffer(buffer), [0, 0, 0, 0, 0, 0, 0, 0]],
+		['offset', commands => commands.clearBuffer(buffer, 16), [1, 2, 3, 4, 0, 0, 0, 0]],
+		['part', commands => commands.clearBuffer(buffer, 8, 8), [1, 2, 0, 0, 5, 6, 7, 8]],
+		['undefined', commands => commands.clearBuffer(buffer, undefined, undefined), [0, 0, 0, 0, 0, 0, 0, 0]]
+	];
+	for (const [name, record, expected] of forms) {
+		device.queue.writeBuffer(buffer, 0, filled);
+		await clean('encoder', 'clear-' + name, () => {
+			const commands = device.createCommandEncoder();
+			record(commands);
+			device.queue.submit([commands.finish()]);
+		});
+		const values = await read(buffer, 0, 32);
+		encoder('clear-' + name + '-values', same(values, new Uint32Array(expected)), Array.from(values).join(','));
+	}
+	const commands = device.createCommandEncoder();
+	encoder('clear-none', refused(() => commands.clearBuffer()));
+	encoder('clear-not-buffer', refused(() => commands.clearBuffer(5)));
+	encoder('clear-negative', refused(() => commands.clearBuffer(buffer, -1)));
+	await faulty('encoder', 'clear-bad', () => {
+		const bad = device.createCommandEncoder();
+		bad.clearBuffer(buffer, 2);
+		bad.finish();
+	});
+}
+
+async function passes() {
+	const pipeline = pipelineOf(ADD);
+	const buffer = bufferOf(32, STORAGE());
+	const group = device.createBindGroup({
+		layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: buffer }]
+	});
+	const counts = [
+		['one', pass => pass.dispatchWorkgroups(3), 3],
+		['three', pass => pass.dispatchWorkgroups(4, 1, 1), 4],
+		['fraction', pass => pass.dispatchWorkgroups(2.9, 1.5), 2],
+		['text', pass => pass.dispatchWorkgroups('5'), 5],
+		['zero', pass => pass.dispatchWorkgroups(0), 0],
+		['undefined', pass => pass.dispatchWorkgroups(2, undefined, undefined), 2]
+	];
+	for (const [name, record, filled] of counts) {
+		device.queue.writeBuffer(buffer, 0, new Uint32Array(8));
+		await clean('encoder', 'dispatch-' + name, () => {
+			const commands = device.createCommandEncoder();
+			const pass = commands.beginComputePass();
+			pass.setPipeline(pipeline);
+			pass.setBindGroup(0, group);
+			record(pass);
+			pass.end();
+			device.queue.submit([commands.finish()]);
+		});
+		const values = await read(buffer, 0, 32);
+		const expected = new Uint32Array(8);
+		expected.fill(1, 0, filled);
+		encoder('dispatch-' + name + '-values', same(values, expected), Array.from(values).join(','));
+	}
+
+	const commands = device.createCommandEncoder();
+	const pass = commands.beginComputePass();
+	encoder('dispatch-none', refused(() => pass.dispatchWorkgroups()));
+	encoder('dispatch-negative', refused(() => pass.dispatchWorkgroups(-1)));
+	encoder('dispatch-large', refused(() => pass.dispatchWorkgroups(4294967296)));
+	encoder('dispatch-nan', refused(() => pass.dispatchWorkgroups(1, NaN)));
+	encoder('dispatch-brand', refused(() => GPUComputePassEncoder.prototype.dispatchWorkgroups.call(commands, 1)));
+	encoder('pipeline-none', refused(() => pass.setPipeline()));
+	encoder('pipeline-null', refused(() => pass.setPipeline(null)));
+	encoder('pipeline-other', refused(() => pass.setPipeline(group)));
+	encoder('timestamps', refused(() => commands.beginComputePass({ timestampWrites: {} })));
+	encoder('timestamps-null', refused(() => commands.beginComputePass({ timestampWrites: null })));
+	pass.end();
+
+	// A pass with no pipeline, and no group where one is needed.
+	await faulty('encoder', 'no-pipeline', () => {
+		const bad = device.createCommandEncoder();
+		const without = bad.beginComputePass();
+		without.dispatchWorkgroups(1);
+		without.end();
+		bad.finish();
+	});
+	await faulty('encoder', 'no-group', () => {
+		const bad = device.createCommandEncoder();
+		const without = bad.beginComputePass();
+		without.setPipeline(pipeline);
+		without.dispatchWorkgroups(1);
+		without.end();
+		bad.finish();
+	});
+	await faulty('encoder', 'group-cleared', () => {
+		const bad = device.createCommandEncoder();
+		const cleared = bad.beginComputePass();
+		cleared.setPipeline(pipeline);
+		cleared.setBindGroup(0, group);
+		cleared.setBindGroup(0, null);
+		cleared.dispatchWorkgroups(1);
+		cleared.end();
+		bad.finish();
+	});
+
+	const indirect = bufferOf(16, GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST);
+	const other = device.createCommandEncoder();
+	const sent = other.beginComputePass();
+	sent.setPipeline(pipeline);
+	sent.setBindGroup(0, group);
+	encoder('indirect-few', refused(() => sent.dispatchWorkgroupsIndirect(indirect)));
+	encoder('indirect-not-buffer', refused(() => sent.dispatchWorkgroupsIndirect(group, 0)));
+	encoder('indirect-offset', refused(() => sent.dispatchWorkgroupsIndirect(indirect, -4)));
+	const result = await scoped(device, () => {
+		sent.dispatchWorkgroupsIndirect(indirect, 0);
+		sent.end();
+		device.queue.submit([other.finish()]);
+	}, 'internal');
+	encoder('indirect', result.error instanceof GPUInternalError, said(result.error));
+}
+
+async function offsets() {
+	const layout = device.createBindGroupLayout({
+		entries: [{ binding: 0, visibility: GPUShaderStage.COMPUTE,
+			    buffer: { type: 'storage', hasDynamicOffset: true } }]
+	});
+	const pipeline = device.createComputePipeline({
+		layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+		compute: { module: moduleOf(ADD), entryPoint: 'main' }
+	});
+	const buffer = bufferOf(1024, STORAGE());
+	const group = device.createBindGroup({
+		layout: layout, entries: [{ binding: 0, resource: { buffer: buffer, size: 16 } }]
+	});
+	const array = new Uint32Array([999, 256, 512, 768]);
+	const forms = [
+		['list', pass => pass.setBindGroup(0, group, [256]), 64],
+		['set', pass => pass.setBindGroup(0, group, new Set([512])), 128],
+		['typed', pass => pass.setBindGroup(0, group, new Uint32Array([768])), 192],
+		['part', pass => pass.setBindGroup(0, group, array, 2, 1), 128],
+		['part-text', pass => pass.setBindGroup(0, group, array, '3', 1.5), 192],
+		['view', pass => pass.setBindGroup(0, group, array.subarray(1, 2)), 64],
+		['view-part', pass => pass.setBindGroup(0, group, array.subarray(1), 1, 1), 128]
+	];
+	for (const [name, record, word] of forms) {
+		device.queue.writeBuffer(buffer, 0, new Uint32Array(256));
+		await clean('encoder', 'offset-' + name, () => {
+			const commands = device.createCommandEncoder();
+			const pass = commands.beginComputePass();
+			pass.setPipeline(pipeline);
+			record(pass);
+			pass.dispatchWorkgroups(1);
+			pass.end();
+			device.queue.submit([commands.finish()]);
+		});
+		const values = await read(buffer, 0, 1024);
+		const expected = new Uint32Array(256);
+		expected[word] = 1;
+		encoder('offset-' + name + '-values', same(values, expected), values.indexOf(1));
+	}
+
+	const commands = device.createCommandEncoder();
+	const pass = commands.beginComputePass();
+	encoder('slot-none', refused(() => pass.setBindGroup()));
+	encoder('slot-one', refused(() => pass.setBindGroup(0)));
+	encoder('slot-four', refused(() => pass.setBindGroup(0, group, array, 0)));
+	encoder('slot-negative', refused(() => pass.setBindGroup(-1, group)));
+	encoder('slot-other', refused(() => pass.setBindGroup(0, buffer)));
+	encoder('slot-number', refused(() => pass.setBindGroup(0, 5)));
+	encoder('slot-list', refused(() => pass.setBindGroup(0, group, 5)));
+	encoder('slot-element', refused(() => pass.setBindGroup(0, group, [-1])));
+	encoder('slot-array', refused(() => pass.setBindGroup(0, group, [0], 0, 1)));
+	encoder('slot-bytes', refused(() => pass.setBindGroup(0, group, new Uint8Array(4), 0, 1)));
+	for (const [name, start, length] of [['start', 5, 0], ['length', 0, 5], ['sum', 3, 2]])
+		encoder('slot-range-' + name, named(thrown(() => pass.setBindGroup(0, group, array, start, length)), 'RangeError'));
+
+	// A conversion that detaches the array leaves nothing to take from it.
+	const detached = new Uint32Array([256]);
+	const length = { valueOf() { detached.buffer.transfer(); return 1; } };
+	encoder('slot-detached', named(thrown(() => pass.setBindGroup(0, group, detached, 0, length)), 'RangeError'));
+	pass.end();
+
+	// Too few offsets, and none where one is needed.
+	await faulty('encoder', 'offsets-missing', () => {
+		const bad = device.createCommandEncoder();
+		const without = bad.beginComputePass();
+		without.setPipeline(pipeline);
+		without.setBindGroup(0, group);
+		without.dispatchWorkgroups(1);
+		without.end();
+		bad.finish();
+	});
+}
+
+async function debugging() {
+	await clean('encoder', 'debug', () => {
+		const commands = device.createCommandEncoder();
+		commands.pushDebugGroup('outer');
+		commands.insertDebugMarker('mark');
+		const pass = commands.beginComputePass();
+		pass.pushDebugGroup('inner');
+		pass.insertDebugMarker({ toString: () => 'mark' });
+		pass.popDebugGroup();
+		pass.end();
+		commands.popDebugGroup();
+		device.queue.submit([commands.finish()]);
+	});
+	await faulty('encoder', 'debug-pop', () => {
+		const commands = device.createCommandEncoder();
+		commands.popDebugGroup();
+		commands.finish();
+	});
+	await faulty('encoder', 'debug-open', () => {
+		const commands = device.createCommandEncoder();
+		commands.pushDebugGroup('open');
+		commands.finish();
+	});
+	await faulty('encoder', 'debug-pass-open', () => {
+		const commands = device.createCommandEncoder();
+		const pass = commands.beginComputePass();
+		pass.pushDebugGroup('open');
+		pass.end();
+		commands.finish();
+	});
+	const commands = device.createCommandEncoder();
+	encoder('debug-none', refused(() => commands.pushDebugGroup()));
+	encoder('debug-marker-none', refused(() => commands.insertDebugMarker()));
+	encoder('debug-brand', refused(() => GPUCommandEncoder.prototype.pushDebugGroup.call({}, 'x')));
+	const pass = commands.beginComputePass();
+	encoder('debug-cross', refused(() => GPUCommandEncoder.prototype.popDebugGroup.call(pass)) &&
+		refused(() => GPUComputePassEncoder.prototype.popDebugGroup.call(commands)));
+}
+
+async function submits() {
+	const queue = device.queue;
+	await clean('encoder', 'submit-none', () => queue.submit([]));
+	await clean('encoder', 'submit-set', () => queue.submit(new Set([device.createCommandEncoder().finish()])));
+	await clean('encoder', 'submit-generator', () => queue.submit((function* () {
+		yield device.createCommandEncoder().finish();
+		yield device.createCommandEncoder().finish();
+	})()));
+	encoder('submit-missing', refused(() => queue.submit()));
+	encoder('submit-number', refused(() => queue.submit(5)));
+	encoder('submit-encoder', refused(() => queue.submit([device.createCommandEncoder()])));
+	encoder('submit-null', refused(() => queue.submit([null])));
+	encoder('submit-brand', refused(() => GPUQueue.prototype.submit.call({}, [])));
+	const once = device.createCommandEncoder().finish();
+	await faulty('encoder', 'submit-twice', () => queue.submit([once, once]));
+	const used = device.createCommandEncoder().finish();
+	queue.submit([used]);
+	await faulty('encoder', 'submit-used', () => queue.submit([used]));
+	const other = await deviceMade();
+	const foreign = other.createCommandEncoder().finish();
+	await faulty('encoder', 'submit-other-device', () => queue.submit([foreign]));
+}
+
+async function ended() {
+	const pipeline = pipelineOf(ADD);
+	const commands = device.createCommandEncoder();
+	const pass = commands.beginComputePass();
+	const source = bufferOf(16, STORAGE());
+	const target = bufferOf(16, STORAGE());
+	// A locked encoder breaks; finish says so once, and the pass goes on doing nothing that throws.
+	await faulty('encoder', 'locked', () => {
+		commands.copyBufferToBuffer(source, target);
+		pass.end();
+		commands.finish();
+	});
+	await faulty('encoder', 'pass-ended', () => pass.end());
+	await faulty('encoder', 'pass-ended-pipeline', () => pass.setPipeline(pipeline));
+	await faulty('encoder', 'encoder-ended', () => commands.copyBufferToBuffer(source, target));
+	await faulty('encoder', 'finish-twice', () => commands.finish());
+	await faulty('encoder', 'pass-of-ended', () => {
+		const late = commands.beginComputePass();
+		encoder('pass-of-ended-object', late instanceof GPUComputePassEncoder);
+	});
+}
+
+// Objects kept alone: the pass without its encoder, the command buffer without either.
+async function held() {
+	const pipeline = pipelineOf(ADD);
+	const buffer = bufferOf(16, STORAGE());
+	const group = () => device.createBindGroup({
+		layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: buffer }]
+	});
+	let commands = device.createCommandEncoder();
+	let pass = commands.beginComputePass();
+	pass.setPipeline(pipeline);
+	const kept = commands;
+	pass.setBindGroup(0, group());
+	pass.dispatchWorkgroups(4);
+	pass.end();
+	pass = null;
+	churn();
+	const done = kept.finish();
+	commands = null;
+	churn();
+	await clean('encoder', 'held', () => device.queue.submit([done]));
+	const values = await read(buffer, 0, 16);
+	encoder('held-values', same(values, new Uint32Array([1, 1, 1, 1])), Array.from(values).join(','));
+
+	const only = (() => {
+		const made = device.createCommandEncoder();
+		const within = made.beginComputePass();
+		within.setPipeline(pipeline);
+		within.setBindGroup(0, group());
+		return within;
+	})();
+	churn();
+	only.dispatchWorkgroups(1);
+	only.end();
+	encoder('pass-alone', only instanceof GPUComputePassEncoder);
+}
+
+// The matrices of the products, of small whole numbers, so that f32 holds every sum exactly.
+const SIDE = 256;
+const MATRIX = SIDE * SIDE * 4;
+
+const PRODUCT = '@group(0) @binding(0) var<storage, read> a: array<f32>;\n' +
+		'@group(0) @binding(1) var<storage, read> b: array<f32>;\n' +
+		'@group(0) @binding(2) var<storage, read_write> c: array<f32>;\n' +
+		'@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) id: vec3<u32>) {\n' +
+		'  var sum = 0.0;\n' +
+		'  for (var k = 0u; k < ' + SIDE + 'u; k++) { sum += a[id.x * ' + SIDE + 'u + k] * b[k * ' + SIDE + 'u + id.y]; }\n' +
+		'  c[id.x * ' + SIDE + 'u + id.y] = sum;\n' +
+		'}\n';
+
+function matrices() {
+	const a = new Float32Array(SIDE * SIDE);
+	const b = new Float32Array(SIDE * SIDE);
+	for (let row = 0; row < SIDE; row++) {
+		for (let column = 0; column < SIDE; column++) {
+			a[row * SIDE + column] = (row + column) % 7;
+			b[row * SIDE + column] = (row * column + 1) % 5;
+		}
+	}
+	const c = new Float32Array(SIDE * SIDE);
+	for (let row = 0; row < SIDE; row++) {
+		for (let k = 0; k < SIDE; k++) {
+			const left = a[row * SIDE + k];
+			if (left === 0)
+				continue;
+			for (let column = 0; column < SIDE; column++)
+				c[row * SIDE + column] += left * b[k * SIDE + column];
+		}
+	}
+	return { a: a, b: b, c: c };
+}
+
+async function products() {
+	const { a, b, c } = matrices();
+	const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
+	const written = values => {
+		const buffer = device.createBuffer({ size: MATRIX, usage: usage });
+		device.queue.writeBuffer(buffer, 0, values);
+		return buffer;
+	};
+	const mapped = values => {
+		const buffer = device.createBuffer({ size: MATRIX, usage: usage, mappedAtCreation: true });
+		new Float32Array(buffer.getMappedRange()).set(values);
+		buffer.unmap();
+		return buffer;
+	};
+	const module = moduleOf(PRODUCT);
+	const layout = device.createBindGroupLayout({
+		entries: [
+			{ binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+			{ binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+			{ binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+		]
+	});
+	const layouts = [
+		['auto', 'auto'],
+		['explicit', device.createPipelineLayout({ bindGroupLayouts: [layout] })]
+	];
+	for (const [way, fill] of [['write', written], ['mapped', mapped]]) {
+		for (const [kind, asked] of layouts) {
+			device.pushErrorScope('validation');
+			const pipeline = device.createComputePipeline({
+				layout: asked, compute: { module: module, entryPoint: 'main' }
+			});
+			const result = device.createBuffer({ size: MATRIX, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+			const out = device.createBuffer({ size: MATRIX, usage: READBACK() });
+			const group = device.createBindGroup({
+				layout: asked === 'auto' ? pipeline.getBindGroupLayout(0) : layout,
+				entries: [
+					{ binding: 0, resource: fill(a) },
+					{ binding: 1, resource: fill(b) },
+					{ binding: 2, resource: result }
+				]
+			});
+			const commands = device.createCommandEncoder();
+			const pass = commands.beginComputePass();
+			pass.setPipeline(pipeline);
+			pass.setBindGroup(0, group);
+			pass.dispatchWorkgroups(SIDE / 8, SIDE / 8);
+			pass.end();
+			commands.copyBufferToBuffer(result, out);
+			device.queue.submit([commands.finish()]);
+			const error = await device.popErrorScope();
+			whole(way + '-' + kind, error === null, said(error));
+			await out.mapAsync(GPUMapMode.READ);
+			const values = new Float32Array(out.getMappedRange());
+			let wrong = 0;
+			for (let index = 0; index < SIDE * SIDE; index++)
+				if (values[index] !== c[index])
+					wrong++;
+			whole(way + '-' + kind + '-values', wrong === 0 && values.length === c.length, String(wrong));
+			out.destroy();
+			result.destroy();
+		}
+	}
+}
+
+// A buffer mapped for writing, whose bytes go on to another.
+async function mappedForWriting() {
+	const staging = device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_WRITE | GPUBufferUsage.COPY_SRC });
+	await staging.mapAsync(GPUMapMode.WRITE);
+	new Uint32Array(staging.getMappedRange()).set([11, 22, 33, 44]);
+	staging.unmap();
+	const target = bufferOf(16, STORAGE());
+	const commands = device.createCommandEncoder();
+	commands.copyBufferToBuffer(staging, target);
+	device.queue.submit([commands.finish()]);
+	const values = await read(target, 0, 16);
+	whole('map-write', same(values, new Uint32Array([11, 22, 33, 44])), Array.from(values).join(','));
+}
+
+// Two hundred submissions one after another, each with its own value, answered in order.
+async function rounds() {
+	const pipeline = pipelineOf(ADD);
+	const buffer = bufferOf(4, STORAGE());
+	const group = device.createBindGroup({
+		layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: buffer }]
+	});
+	const order = [];
+	const answers = [];
+	device.pushErrorScope('validation');
+	for (let index = 0; index < 200; index++) {
+		device.queue.writeBuffer(buffer, 0, new Uint32Array([index * 3]));
+		const out = bufferOf(4, READBACK());
+		const commands = device.createCommandEncoder();
+		const pass = commands.beginComputePass();
+		pass.setPipeline(pipeline);
+		pass.setBindGroup(0, group);
+		pass.dispatchWorkgroups(1);
+		pass.end();
+		commands.copyBufferToBuffer(buffer, out);
+		device.queue.submit([commands.finish()]);
+		answers.push(out.mapAsync(GPUMapMode.READ).then(() => {
+			order.push(index);
+			const value = new Uint32Array(out.getMappedRange())[0];
+			out.destroy();
+			return value;
+		}));
+	}
+	const done = device.queue.onSubmittedWorkDone().then(() => order.push('done'));
+	const error = await device.popErrorScope();
+	whole('rounds-clean', error === null, said(error));
+	const values = await Promise.all(answers);
+	await done;
+	whole('rounds-values', values.every((value, index) => value === index * 3 + 1), values.slice(0, 5).join(','));
+	whole('rounds-order', order.length === 201 && order.every((entry, index) => index === 200 ? entry === 'done' : entry === index),
+	      order.slice(-3).join(','));
+}
+
+// Everything let go but the submission itself.
+async function dropped() {
+	const out = bufferOf(16, READBACK());
+	(() => {
+		const pipeline = pipelineOf(ADD);
+		const buffer = bufferOf(16, STORAGE());
+		const group = device.createBindGroup({
+			layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: buffer }]
+		});
+		const commands = device.createCommandEncoder();
+		const pass = commands.beginComputePass();
+		pass.setPipeline(pipeline);
+		pass.setBindGroup(0, group);
+		pass.dispatchWorkgroups(3);
+		pass.end();
+		commands.copyBufferToBuffer(buffer, out);
+		device.queue.submit([commands.finish()]);
+	})();
+	churn();
+	await out.mapAsync(GPUMapMode.READ);
+	const values = new Uint32Array(out.getMappedRange().slice(0));
+	whole('dropped', same(values, new Uint32Array([1, 1, 1, 0])), Array.from(values).join(','));
+	out.destroy();
+}
+
+async function frameMade() {
+	const frame = document.createElement('iframe');
+	frame.srcdoc = '<p>frame</p>';
+	const loaded = new Promise(resolve => { frame.onload = resolve; });
+	document.body.appendChild(frame);
+	await loaded;
+	return frame;
+}
+
+// Compute in flight in a frame that is removed, fifty times.
+async function framesRemoved() {
+	for (let index = 0; index < 50; index++) {
+		const frame = await frameMade();
+		const own = await deviceMade(frame.contentWindow.navigator.gpu);
+		const pipeline = pipelineOf(ADD, own);
+		const buffer = bufferOf(16, STORAGE(), own);
+		const out = bufferOf(16, READBACK(), own);
+		const group = own.createBindGroup({
+			layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: buffer }]
+		});
+		const commands = own.createCommandEncoder();
+		const pass = commands.beginComputePass();
+		pass.setPipeline(pipeline);
+		pass.setBindGroup(0, group);
+		pass.dispatchWorkgroups(2);
+		pass.end();
+		commands.copyBufferToBuffer(buffer, out);
+		own.queue.submit([commands.finish()]);
+		out.mapAsync(GPUMapMode.READ).catch(() => {});
+		frame.remove();
+		if (index % 10 === 0)
+			churn();
+
+		// What the removed frame still holds does nothing and throws nothing.
+		const late = own.createCommandEncoder();
+		const within = late.beginComputePass();
+		within.setPipeline(pipeline);
+		within.setBindGroup(0, group);
+		within.setBindGroup(0, group, [0]);
+		within.dispatchWorkgroups(1);
+		within.pushDebugGroup('x');
+		within.popDebugGroup();
+		within.end();
+		late.copyBufferToBuffer(buffer, out);
+		late.clearBuffer(buffer);
+		own.queue.submit([late.finish(), commands.finish()]);
+	}
+	whole('frames', true);
+}
+
+// Two frames of one origin run on one run; one goes, and the other goes on.
+async function framesShared() {
+	const first = await frameMade();
+	const second = await frameMade();
+	const one = await deviceMade(first.contentWindow.navigator.gpu);
+	const two = await deviceMade(second.contentWindow.navigator.gpu);
+	const pipeline = pipelineOf(ADD, two);
+	const buffer = bufferOf(16, STORAGE(), two);
+	const group = two.createBindGroup({
+		layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: buffer }]
+	});
+	first.remove();
+	churn();
+	const commands = two.createCommandEncoder();
+	const pass = commands.beginComputePass();
+	pass.setPipeline(pipeline);
+	pass.setBindGroup(0, group);
+	pass.dispatchWorkgroups(4);
+	pass.end();
+	two.queue.submit([commands.finish()]);
+	const values = await read(buffer, 0, 16, two);
+	whole('shared', same(values, new Uint32Array([1, 1, 1, 1])), Array.from(values).join(','));
+	second.remove();
+	one.destroy();
+}
+
+// The error of a source that does not compile is the first one of what follows from it.
+async function faults() {
+	const out = bufferOf(16, STORAGE());
+	device.pushErrorScope('validation');
+	const module = device.createShaderModule({ label: 'broken', code: 'fn main( {' });
+	const pipeline = device.createComputePipeline({ layout: 'auto', compute: { module: module } });
+	const commands = device.createCommandEncoder();
+	const pass = commands.beginComputePass();
+	pass.setPipeline(pipeline);
+	pass.dispatchWorkgroups(1);
+	pass.end();
+	commands.clearBuffer(out);
+	device.queue.submit([commands.finish()]);
+	const error = await device.popErrorScope();
+	whole('broken', invalid(error) && error.message.includes('broken'), said(error));
+}
+
+(async () => {
+	device = await deviceMade();
+	surface();
+	const steps = [labels, copies, clears, passes, offsets, debugging, submits, ended, held,
+		       products, mappedForWriting, rounds, dropped, framesShared, framesRemoved, faults];
+	for (const step of steps) {
+		try {
+			await step();
+		} catch (error) {
+			check(steps.indexOf(step) < 9 ? 'encoder' : 'whole', step.name, false, String(error));
+		}
+	}
+	console.log('WEBGPU DONE');
+})();
+</script>
+</body>
+</html>
