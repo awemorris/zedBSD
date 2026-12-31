@@ -679,11 +679,12 @@ enum vulkan_device_extension_bits {
 	VULKAN_DEVICE_SWAPCHAIN_MAINTENANCE1 = 32768,
 	VULKAN_DEVICE_VIDEO_ENCODE_QUEUE = 65536,
 	VULKAN_DEVICE_VIDEO_ENCODE_H264 = 131072,
-	VULKAN_DEVICE_NATIVE_COMPUTE = 262144
+	VULKAN_DEVICE_NATIVE_COMPUTE = 262144,
+	VULKAN_DEVICE_VIDEO_DECODE_VP9 = 524288
 };
 
 /* The device extensions vkEnumerateDeviceExtensionProperties can name at once: one for each bit above. */
-#define VULKAN_DEVICE_EXTENSION_COUNT 19U
+#define VULKAN_DEVICE_EXTENSION_COUNT 20U
 
 /*
  * Owns a completed reply after the transport transaction unlocks.
