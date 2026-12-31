@@ -1,0 +1,30 @@
+#version 450
+// An inner bound read from the length of a storage buffer.
+// Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) buffer O { uint o[]; };
+shared uint s[64];
+
+void sync()
+{
+	memoryBarrierShared();
+	barrier();
+}
+
+void main()
+{
+	uint l = gl_LocalInvocationIndex;
+	s[l] = l;
+	for (uint a = 0u; a < 2u; a++)
+	{
+		for (uint c = 0u; c * 32u < uint(o.length()); c++)
+		{
+			sync();
+			uint q = s[(l + 1u) & 63u];
+			sync();
+			s[l] = q + c;
+		}
+	}
+	sync();
+	o[l] = s[l];
+}
