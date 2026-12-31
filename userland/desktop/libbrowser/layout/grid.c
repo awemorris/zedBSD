@@ -4850,6 +4850,7 @@ grid_column_item_contribution(
 	layout_unit bound;
 	layout_unit ratio_width;
 	layout_unit basis;
+	layout_unit limit_area;
 	layout_unit rows;
 	struct css_length saved_height;
 	int definite;
@@ -5023,8 +5024,11 @@ grid_column_item_contribution(
 			return error;
 	}
 
-	/* Held within the maximum and minimum widths. */
-	error = grid_width_limit(tree, item, &own->max_width, basis, &bound);
+	/* Held within the maximum and minimum widths; fit-content has no room for the narrowest one. */
+	limit_area = basis;
+	if (own->max_width.unit == CSS_UNIT_FIT_CONTENT && kind != GRID_CONTRIBUTION_MAX_CONTENT)
+		limit_area = 0;
+	error = grid_width_limit(tree, item, &own->max_width, limit_area, &bound);
 	if (error != 0)
 		return error;
 	if (bound >= 0) {
