@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  Web Audio: the AudioContexts of a page that is left and shown again (away.html goes back after 2 s).  The test gives
+  BROWSER_AUTOPLAY=1.  The checks are grouped by what they test: k1 the page is put away as it is, k2 the time of a
+  context that sounded stood still while the page was away, as did what was heard of it, k3 it is running all along and
+  tells of no change, k4 it goes on once the page is shown again, k5 a script processor goes on in the same way (the
+  blocks filled before may still be told as the page comes back), and k6 a context the page suspended stays suspended.
+  Prints WEBAUDIO PASS name / WEBAUDIO FAIL name why, and WEBAUDIO DONE.
+-->
+<html><body>
+<p>Sounds, then leaves.</p>
+<script>
+var AWAY_MS = 2000;
+function check(name, ok, why) {
+  if (ok) console.log('WEBAUDIO PASS ' + name);
+  else console.log('WEBAUDIO FAIL ' + name + ' ' + (why || ''));
+}
+function sleep(ms) {
+  return new Promise(function (r) { setTimeout(r, ms); });
+}
+// The time computed and the time heard of a context.
+function times(c) {
+  return {now: c.currentTime, heard: c.getOutputTimestamp().contextTime};
+}
+function oscillator(c, to) {
+  var o = new OscillatorNode(c);
+  o.connect(to);
+  o.start();
+  return o;
+}
+function quiet(c) {
+  var g = new GainNode(c, {gain: 0.001});
+  g.connect(c.destination);
+  return g;
+}
+
+var sounding = new AudioContext();
+oscillator(sounding, quiet(sounding));
+var processed = new AudioContext();
+var blocks = 0;
+var processor = processed.createScriptProcessor(1024, 1, 1);
+processor.onaudioprocess = function (e) {
+  blocks++;
+  e.outputBuffer.getChannelData(0).fill(0.0005);
+};
+oscillator(processed, processor);
+processor.connect(processed.destination);
+var still = new AudioContext();
+oscillator(still, quiet(still));
+var changes = [];
+var left = null;
+
+addEventListener('pagehide', function () {
+  left = {sounding: times(sounding), processed: times(processed), still: times(still), blocks: blocks, at: Date.now()};
+});
+
+addEventListener('pageshow', async function (e) {
+  if (!e.persisted) return;
+  var away = Date.now() - left.at;
+  var back = {sounding: times(sounding), processed: times(processed), still: times(still), blocks: blocks};
+  var moved;
+  check('k1 kept', left !== null && away > AWAY_MS / 2, 'away ' + away);
+  moved = back.sounding.now - left.sounding.now;
+  check('k2 time', moved < 0.5, 'moved ' + moved + ' s in ' + away + ' ms');
+  moved = back.sounding.heard - left.sounding.heard;
+  check('k2 heard', moved < 0.5, 'moved ' + moved + ' s in ' + away + ' ms');
+  moved = back.processed.now - left.processed.now;
+  check('k5 time', moved < 0.5, 'moved ' + moved + ' s in ' + away + ' ms');
+  check('k5 blocks', back.blocks - left.blocks <= 8, back.blocks + ' after ' + left.blocks);
+  check('k3 state', sounding.state === 'running' && processed.state === 'running', sounding.state + ' ' + processed.state);
+  await sleep(700);
+  moved = sounding.currentTime - back.sounding.now;
+  check('k4 time', moved > 0.3 && moved < 2, 'moved ' + moved);
+  moved = sounding.getOutputTimestamp().contextTime - back.sounding.heard;
+  check('k4 heard', moved > 0.3 && moved < 2, 'moved ' + moved);
+  check('k5 blocks go on', blocks > back.blocks + 5, blocks + ' after ' + back.blocks);
+  check('k3 no change', changes.length === 0, changes.join());
+  check('k6 state', still.state === 'suspended', still.state);
+  check('k6 time', still.currentTime === left.still.now, still.currentTime + ' after ' + left.still.now);
+  await sounding.close();
+  await processed.close();
+  await still.close();
+  console.log('WEBAUDIO DONE');
+});
+
+addEventListener('load', async function () {
+  await sleep(500);
+  await still.suspend();
+  await sleep(300);
+  if (sounding.state !== 'running') check('k3 before', false, sounding.state);
+  sounding.onstatechange = processed.onstatechange = still.onstatechange = function () { changes.push(this.state); };
+  location.href = 'away.html#' + AWAY_MS;
+});
+</script>
+</body></html>

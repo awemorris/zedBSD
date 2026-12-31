@@ -1661,6 +1661,9 @@ struct bind_mouse {
 	double delta_x;
 	double delta_y;
 	int detail;
+	/* How far the pointer went since the move before, in the units of client_x and client_y; 0 for an event that is no move. */
+	double movement_x;
+	double movement_y;
 	/* A mousedown whose press made the user's activation at its pointerdown already makes none of its own. */
 	int press_activated;
 };
@@ -2766,12 +2769,14 @@ int bind_performance_paint(struct bind_window *window, double time);
 /*
  * Web Audio (web-audio.c).  bind_web_audio_process tells the scripts of a page what its audio contexts came to since
  * the last call; bind_web_audio_busy tells whether a context of the page computes something a script waits for,
- * bind_web_audio_sounding whether one is heard, and bind_web_audio_leave ends every context of a page that goes,
- * without a wait.  host is the page's (bind_host.context).
+ * bind_web_audio_sounding whether one is heard, bind_web_audio_put_away holds the contexts of a page kept for the
+ * history (away nonzero) or lets them go on as it is shown again, and bind_web_audio_leave ends every context of a page
+ * that goes, without a wait.  host is the page's (bind_host.context).
  */
 void bind_web_audio_process(void *host);
 int bind_web_audio_busy(void *host);
 int bind_web_audio_sounding(void *host);
+void bind_web_audio_put_away(void *host, int away);
 void bind_web_audio_leave(void *host);
 
 /*

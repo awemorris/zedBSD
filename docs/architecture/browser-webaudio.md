@@ -72,6 +72,12 @@ in `web-audio.js`): a script reads `currentTime` once and schedules from it,
 and if the thread went ahead during that task, a short sound would lie in the
 past before it was scheduled whole.
 
+A page kept for Back and Forward makes no sound: as it is put away its
+contexts are held (`bind_web_audio_put_away`), and as it is shown again those
+that ran go on from where they stood. Scripts see no change of state, only a
+`currentTime` that did not move. A page with a media element is not kept, so
+its sound ends with it.
+
 A context runs when it is not closed, the page wants it to, and the person has
 touched the page. The last is looked at in the constructor, in `resume()` and
 in a source's `start()`. `BROWSER_AUTOPLAY=1` counts as a touch, for tests.

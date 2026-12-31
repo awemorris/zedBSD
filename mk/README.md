@@ -93,8 +93,8 @@ command line (`PLATFORM=`, `CONFIG_X=y`, and so on) also reach the platform make
 `bootloader` depends on `firmware` because, on some platforms, the bootloader files are taken from the firmware cache,
 and two makes must not fill that cache at the same time.
 
-The order of `include` is: `config.mk` (`CONFIGMK`), the stage targets, `mk/foreign.mk`, then `mk/cross-env.mk`. The
-targets of `foreign.mk` and `cross-env.mk` are described in Section 3.2.
+The order of `include` is: `config.mk` (`CONFIGMK`), the stage targets, then `mk/cross-env.mk`. The targets of
+`cross-env.mk` are described in Section 3.2.
 
 For what each stage builds, and what happens on a platform that has no file for a stage, see Section 4.
 
@@ -113,7 +113,6 @@ For what each stage builds, and what happens on a platform that has no file for 
 | `toolchain.mk` | Reads both the LLVM and GCC definitions and selects the fetch target | the `Makefile`s of `platform-macppc32` and `platform-macppc64` (`platform-mac68k` reads `toolchain-gcc/gcc.mk` directly) |
 | `build-jobs.mk` | The number of jobs allowed to nested build tools | the toolchain mk files, `platform-vf2/libc.mk`, `userland/base/noct/Makefile` |
 | `cross-env.mk` | A cross environment for building third-party software | the top-level `Makefile`, `userland.mk` |
-| `foreign.mk` | Targets for the host, such as the Windows apps | the top-level `Makefile` |
 
 ### 3.1 Options and the kernel
 
@@ -198,8 +197,7 @@ cmake -S SOURCE -B OUTPUT -DCMAKE_TOOLCHAIN_FILE="$PWD/build/x86_64/cross/zedbsd
 CMake calls the compiler `ZCC`. A CMake that does not know that name works too, because the files in `cmake/` describe
 the compiler.
 
-**`foreign.mk`** has targets for the host side, not for building a zedBSD platform: `mikuscape-win32` and
-`terminal-win32` (Windows). The Keiland desktop's Linux and FreeBSD builds are not part of the zedBSD build: they are
+The Keiland desktop's Linux and FreeBSD builds are not part of the zedBSD build: they are
 `apps/keiland/linux/Makefile` and `apps/keiland/freebsd/Makefile` (`mk/tools/keiland-prerequisites.sh` checks whether the
 host's packages are sufficient).
 
