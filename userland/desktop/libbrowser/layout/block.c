@@ -230,6 +230,7 @@ layout_block_beside(
 	layout_unit sizing;
 	layout_unit specified_height;
 	layout_unit content_height;
+	layout_unit aligned_height;
 	layout_unit saved_containing_height;
 	struct css_length saved_style_height;
 	struct css_length saved_style_minimum;
@@ -740,6 +741,9 @@ layout_block_beside(
 	if (legend != NULL)
 		block_place_legend(box, legend);
 
+	/* What the box aligns is its content itself, whatever size containment says of it. */
+	aligned_height = box->height;
+
 	/* Size containment lays the box out as if it had no content, of the height contain-intrinsic-height gives. */
 	if ((layout_containment(box) & 1U) != 0 && !height_definite && !box->replaced)
 		box->height = layout_contained_size(box, 1);
@@ -805,9 +809,9 @@ layout_block_beside(
 	if (table && box->height < content_height)
 		box->height = content_height;
 
-	/* A <button> centers its content in the height it was given beyond it; a grid or a flex one has aligned it already. */
+	/* A <button> centers its content in the height it was given beyond it, and a block container aligns its own; a grid or a flex one has aligned it already. */
 	if (!ratio_shares)
-		layout_center_button(box, content_height);
+		layout_place_content(box, aligned_height);
 
 	/* What the layout was made with, for a later tree to take the content as it is. */
 	layout_reuse_record(tree, box, containing_width, room, own_context, floats_before);
@@ -992,34 +996,89 @@ block_place_legend(
 }
 
 /*
+ * Reports how a block container's content is aligned down its content box, as
+ * the vertical-align that says the same: a cell's own vertical-align or the
+ * align-content declared, and -1 when the box declares none or is no block
+ * container.  The content is one piece, so each way of sharing the space
+ * among pieces is the position it falls back to.
+ */
+int
+layout_content_valign(
+	const struct layout_box *box)
+{
+	const struct css_style *style;
+	int split;
+
+	/* The initial normal is kept as a stretch that was not declared. */
+	style = box->style;
+	if (style->align_content == CSS_ALIGN_NORMAL ||
+	    (style->align_content == CSS_ALIGN_STRETCH && (style->flex_keywords & CSS_FLEX_CONTENT_STRETCH) == 0U))
+		return style->display == CSS_DISPLAY_TABLE_CELL ? style->vertical_align : -1;
+
+	/* A flex container, a grid and a table share their space themselves; an inline cut around its blocks is no block container. */
+	split = layout_inline_split(box);
+	if (box->kind != LAYOUT_BLOCK || box->replaced || split || style->math || style->ruby != 0)
+		return -1;
+	if (style->display != CSS_DISPLAY_BLOCK && style->display != CSS_DISPLAY_INLINE_BLOCK && style->display != CSS_DISPLAY_LIST_ITEM &&
+	    style->display != CSS_DISPLAY_TABLE_CELL && style->display != CSS_DISPLAY_TABLE_CAPTION && style->display != CSS_DISPLAY_INLINE)
+		return -1;
+
+	/* The position, or the one the space around the only piece makes; a last baseline falls back to the end. */
+	if (style->align_content == CSS_ALIGN_CENTER || style->align_content == CSS_ALIGN_SPACE_AROUND || style->align_content == CSS_ALIGN_SPACE_EVENLY)
+		return CSS_VALIGN_MIDDLE;
+	if (style->align_content == CSS_ALIGN_END || (style->align_content == CSS_ALIGN_BASELINE && (style->last_baselines & 2U) != 0U))
+		return CSS_VALIGN_BOTTOM;
+	if (style->align_content == CSS_ALIGN_BASELINE)
+		return CSS_VALIGN_BASELINE;
+	return CSS_VALIGN_TOP;
+}
+
+/*
  * Centers a <button>'s content vertically: a button is taller than its
  * content when it has a height or a min-height, and its content (the in-flow
  * children and the lines) sits in the middle of the room, not at the top.
+ * Another block container's content is placed by its align-content; one taller
+ * than the box stays at the start unless the alignment is unsafe.
  */
 void
-layout_center_button(
+layout_place_content(
 	struct layout_box *box,
 	layout_unit content_height)
 {
-	struct dom_element *element;
+	const struct layout_box *legend;
 	struct layout_box *child;
 	layout_unit shift;
 	size_t index;
+	int button;
+	int align;
 
-	/* Only an HTML button, taller than its content. */
-	if (box->node == NULL || box->node->type != DOM_ELEMENT)
+	/* A button's content is in the middle whatever it declares; a cell is aligned in its rows by the table. */
+	button = block_is_button(box);
+	align = button ? CSS_VALIGN_MIDDLE : layout_content_valign(box);
+	if (align != CSS_VALIGN_MIDDLE && align != CSS_VALIGN_BOTTOM)
 		return;
-	element = (struct dom_element *)box->node;
-	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_BUTTON)
+	if (!button && box->style->display == CSS_DISPLAY_TABLE_CELL)
 		return;
-	if (box->height <= content_height)
+
+	/* The room over the content, or what the content is taller by (which only an unsafe alignment puts above the box). */
+	shift = box->height - content_height;
+	if (shift <= 0 && (button || (box->style->flex_keywords & (2U << 16)) == 0U))
 		return;
-	shift = (box->height - content_height) / 2;
+	if (align == CSS_VALIGN_MIDDLE)
+		shift /= 2;
+
+	/* The static position of a box out of the flow on no line is found again later, and moves with the content then. */
+	box->content_shift += shift;
+
+	/* A fieldset's legend stays on the border. */
+	legend = layout_rendered_legend(box);
 
 	/* The lines, the in-flow children, and the static positions of the others. */
 	for (index = 0; index < box->line_count; index++)
 		box->lines[index].y += shift;
 	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child == legend)
+			continue;
 		if (child->out_of_flow) {
 			/* One a grid or a flex container aligns in the button's whole box has its place there already. */
 			if (!child->static_fills_parent && !child->static_fills_cb)
@@ -1797,6 +1856,7 @@ block_content(
 	box->collapsed_top = layout_margin_from(box->margin[CSS_TOP]);
 	box->collapsed_bottom = layout_margin_from(box->margin[CSS_BOTTOM]);
 	box->margins_apart = 0;
+	box->content_shift = 0;
 
 	/* What a line clamp cut before is shown again unless this layout cuts it. */
 	box->clamp_line = 0;
@@ -2057,8 +2117,8 @@ layout_owns_context(
 	    (box->style->display == CSS_DISPLAY_BLOCK || box->style->display == CSS_DISPLAY_LIST_ITEM))
 		return 1;
 
-	/* A box with columns. */
-	if (layout_multicol_wanted(box))
+	/* A box with columns, and a block container that aligns its content. */
+	if (layout_multicol_wanted(box) || layout_content_valign(box) >= 0)
 		return 1;
 
 	/* A button, a fieldset, whose rendered legend and content are its own, and a rendered legend. */

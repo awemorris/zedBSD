@@ -2075,7 +2075,7 @@ table_lay_rows(
 			continue;
 		}
 		offset = 0;
-		align = cell->box->style->vertical_align;
+		align = layout_content_valign(cell->box);
 		if (align == CSS_VALIGN_MIDDLE)
 			offset = (target - cell->box->height) / 2;
 		if (align == CSS_VALIGN_BOTTOM)
@@ -2557,7 +2557,7 @@ table_cell_aligns(
 {
 	int align;
 
-	align = cell->style->vertical_align;
+	align = layout_content_valign(cell);
 	return align != CSS_VALIGN_TOP && align != CSS_VALIGN_MIDDLE && align != CSS_VALIGN_BOTTOM;
 }
 
@@ -2691,7 +2691,7 @@ table_settle_across(
 
 	/* The room beyond it is shared by the alignment. */
 	slack = cell->width - used;
-	align = cell->style->vertical_align;
+	align = layout_content_valign(cell);
 	if (align == CSS_VALIGN_MIDDLE)
 		slack /= 2;
 	if (slack <= 0 || (align != CSS_VALIGN_MIDDLE && align != CSS_VALIGN_BOTTOM))
