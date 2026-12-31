@@ -2798,6 +2798,24 @@ Where they do not tell, or one mount holds both paths, the drop asks for
 item with that of the folder, through a link too, and turns into a copy when
 they differ. The log and the Undo history name what the operation became.
 
+Replacing an item for good (a disk with no Trash, confirmed by the user), for a
+drop as for a paste or "Move To", keeps the new content at the source or at the
+name at every step (`task.c`):
+
+1. The new item is copied to a hidden name beside the old one, each file synced.
+2. The folders of the copy, and the folder holding it, are synced.
+3. The old item is renamed to a second hidden name.
+4. The copy is renamed to the item's name; on a failure or a cancel before this,
+   the old item is put back.
+5. The folder is synced.
+6. The old item is deleted.
+7. A move only: the source, unchanged since its copy began, is removed.
+
+A step that fails stops the ones after it. A move within one file system needs
+no copy: the source is renamed to the name at step 4 and is never under a hidden
+name. A copy that never takes the name is removed, only what the task itself
+made, so what another program put into its folder stays.
+
 ## Files and cloud storage badges
 
 Files (`userland/desktop/files/`) watches the `cloud` sync daemon asynchronously

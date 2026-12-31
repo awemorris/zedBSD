@@ -986,7 +986,8 @@ check_replace_forever_cancel(
 			expect(holds(source_file, "new same"), "the source stays where it was");
 			expect(entries == 2, "no hidden name is left");
 		}
-		if (entries == 3)
+		/* A file aside is whole; a folder aside may be part deleted. */
+		if (entries == 3 && folder == 0)
 			survives("old same");
 		setenv("HOME", at("home"), 1);
 		fm_task_free(task);

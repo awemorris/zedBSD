@@ -124,6 +124,9 @@ struct fm_step {
 	int done;
 	int guarded;
 
+	/* Whether this copying step writes under a temporary name that a swap renames: it is on the disk before the swap, and undo cannot name where it went. */
+	int staged;
+
 	/* The link a moved symbolic link's copy was read from (its source is the link's text). */
 	char *link_source;
 
@@ -148,6 +151,9 @@ struct fm_walk {
 	/* Not a folder to walk: the removals of a moved folder, planned once its copy is, of the steps from first on. */
 	int removal;
 	size_t first;
+
+	/* Whether those removals follow a swap: they are guarded, and the folders were synced before it. */
+	int swapped;
 
 	/* Set when a child inside this folder failed during planning so post-order rmdir is skipped. */
 	int had_error;
@@ -271,6 +277,9 @@ struct fm_task {
 	char *replace_target;
 	char *replace_staging;
 	char *replace_backup;
+
+	/* The first step of the staged copy (the step count when nothing was copied). */
+	size_t replace_first;
 
 	/*
 	 * The folder each source goes into when it is not the destination
