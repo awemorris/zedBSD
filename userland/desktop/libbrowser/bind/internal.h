@@ -1019,6 +1019,8 @@ struct bind_window {
 	struct vm_cell *canvas_hook;
 	/* Whether a WebGL context drew since the last rendering update (bind/webgl.c). */
 	int webgl_noted;
+	/* A WebGL context of this window's was lost with its device: the window is given no more (bind/webgl-loss.c). */
+	int webgl_refused;
 	/* The prelude's function that gives the bytes of the Blob an object URL names, or null (NULL until the prelude sets it). */
 	struct vm_cell *object_url_reader;
 	/*

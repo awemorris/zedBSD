@@ -1659,6 +1659,8 @@ struct page {
 	int showing;
 	/* The page's view is not seen (page_set_visible): its documents are hidden, its timers run less often and no frame is drawn. */
 	int background;
+	/* A view's top-level page, not a frame's or a worker's: its load lifts its site's first refusal of WebGL. */
+	int view_top;
 	/*
 	 * The page is put away for Back and Forward: what its scripts' requests bring is held, held_bytes of it, for when
 	 * it is shown again; held_over, when that grew too large, makes it one not to be shown again as it was left.

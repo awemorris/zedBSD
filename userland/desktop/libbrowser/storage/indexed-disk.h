@@ -100,7 +100,7 @@
 #define WB_IDB_PAYLOAD_INSIDE_MAX	(32U * 1024U)
 
 /* The trees a leaf can belong to. */
-enum wb_idb_tree {
+enum wb_idb_tree_kind {
 	WB_IDB_TREE_DATA,
 	WB_IDB_TREE_BACK,
 	WB_IDB_TREE_INDEX
