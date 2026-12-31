@@ -18,6 +18,9 @@
 /* The bytes of one unit; the last unit of a file may be shorter. */
 #define RF_UNIT		65536U
 
+/* What one request of a write never cuts: the pieces of a write end at multiples of this from its start. */
+#define RF_PIECE	32768U
+
 /* Which 64 KiB units of a file are there. */
 struct rf_units {
 	uint64_t count;

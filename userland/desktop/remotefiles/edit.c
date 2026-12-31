@@ -7,9 +7,10 @@
 
 /*
  * The unsent changes on the disk (edit.h).  A change is the file
- * "<number>" of 16 hexadecimal digits, its bytes, and the record
- * "<number>.edit", a text of one field a line that ends in "end", with the
- * checksum of every byte above it on the line before the end.  A record is
+ * "<number>" of 16 hexadecimal digits, its bytes, the record
+ * "<number>.edit", and the hashes "<number>.hash" (edit-hash.c), which go
+ * before the record.  The record is a text of one field a line that ends in
+ * "end", with the checksum of every byte above it on the line before the end.  A record is
  * written as "<number>.edit.new", flushed and renamed over the old one, and
  * the directory is flushed, so that the record on the disk is whole and is the
  * old one or the new one.
@@ -45,6 +46,7 @@
 #define EDITS_BYTES		0x1U
 #define EDITS_RECORD		0x2U
 #define EDITS_NEW		0x4U
+#define EDITS_MARKS		0x8U
 
 /*
  * One rf_edit the library has given out.  It lives until rf_edits_end or
@@ -90,6 +92,7 @@ static int edits_parse(const char *text, size_t length, uint64_t number, struct 
 static uint64_t edits_sum(const char *text, size_t length);
 static int edits_write(struct rf_edits *edits, const struct rf_edit *edit);
 static void edits_discard(struct rf_edits *edits, uint64_t number);
+static void edits_unlink_marks(struct rf_edits *edits, uint64_t number);
 static int edits_number(struct rf_edits *edits, uint64_t *number);
 static int edits_entry_new(struct rf_edits *edits, const char *path, const struct rf_version *seen, struct edits_entry **entry);
 static void edits_entry_free(struct edits_entry *entry);
@@ -207,6 +210,18 @@ rf_edits_close(
 	(void)pthread_mutex_destroy(&edits->lock);
 	free(edits->directory);
 	free(edits);
+}
+
+/*
+ * Reports the directory the files of the changes are in, for the hashes that
+ * are kept beside them.
+ */
+const char *
+rf_edits_directory(
+	const struct rf_edits *edits)
+{
+	/* Succeeded: the name the edits keep. */
+	return edits->directory;
 }
 
 /*
@@ -484,8 +499,9 @@ rf_edits_end(
 			gone = 1;
 	}
 
-	/* A record whose bytes are still there is kept, and the next run tries again. */
+	/* A record whose bytes are still there is kept, and the next run tries again; the hashes go first. */
 	if (gone != 0) {
+		edits_unlink_marks(edits, edit->number);
 		rf_cache_file(edits->directory, edit->number, ".edit", record);
 		(void)unlink(record);
 	}
@@ -573,8 +589,12 @@ edits_scan(
 			rf_cache_file(edits->directory, number, ".edit.new", fresh);
 			(void)unlink(fresh);
 		}
-		if ((kinds & (EDITS_BYTES | EDITS_RECORD)) == 0)
+		/* Hashes of no bytes and no record are of nothing. */
+		if ((kinds & (EDITS_BYTES | EDITS_RECORD)) == 0) {
+			if ((kinds & EDITS_MARKS) != 0)
+				edits_unlink_marks(edits, number);
 			continue;
+		}
 		error = edits_settle(edits, number, kinds, &tail);
 		if (error != 0)
 			break;
@@ -687,6 +707,13 @@ edits_name_parse(
 	compared = strcmp(name + EDITS_DIGITS, ".edit");
 	if (compared == 0) {
 		found->kind = EDITS_RECORD;
+		return 1;
+	}
+
+	/* The hashes. */
+	compared = strcmp(name + EDITS_DIGITS, ".hash");
+	if (compared == 0) {
+		found->kind = EDITS_MARKS;
 		return 1;
 	}
 
@@ -1177,10 +1204,25 @@ edits_discard(
 {
 	char name[RF_CACHE_FILE_MOST];
 
+	/* The hashes go before the record; marks left alone would only be cleared later. */
+	edits_unlink_marks(edits, number);
+
 	/* A record that comes back says nothing more than it did. */
 	rf_cache_file(edits->directory, number, ".edit", name);
 	(void)unlink(name);
 	(void)rf_cache_sync(edits->directory);
+}
+
+/* Deletes the hashes of a number, if there are any. */
+static void
+edits_unlink_marks(
+	struct rf_edits *edits,
+	uint64_t number)
+{
+	char name[RF_CACHE_FILE_MOST];
+
+	rf_cache_file(edits->directory, number, ".hash", name);
+	(void)unlink(name);
 }
 
 /* Gives a number that no file of the directory has. */
