@@ -39,11 +39,11 @@
 #include "view/worker.h"
 #include "page/page.h"
 #include "bind/internal.h"
+#include "bind/webgl.h"
 #include "base/base.h"
 #include "base/os-time.h"
 #include "base/thread.h"
 #include "net/net.h"
-#include "webgl/webgl.h"
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
@@ -963,7 +963,7 @@ frames_release(
 	VM_COVER_CHECK(frames->agent->task_segment.number == 0U);
 
 	/* The WebGL context drawn with last: the next holder may draw with it too, or end it. */
-	webgl_thread_leave();
+	bind_webgl_turn_end();
 
 	/* The frames' due work, the page's own thread after a frame's round. */
 	frames_wake_due(frames);
