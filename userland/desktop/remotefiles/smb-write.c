@@ -76,6 +76,7 @@ struct smb_writing {
 	uint64_t stop;			/* one past the range */
 };
 
+static int smb_write_times(struct rf_smb_server *server, struct rf_call *call, unsigned which, const struct rf_info *info, struct smb_change *change);
 static int smb_time_check(const struct timespec *time);
 static int smb_write_remove(struct rf_smb_server *server, struct rf_call *call, const char *path, int folder);
 static int smb_write_reached(struct rf_smb_server *server, struct rf_call *call, const char *path);
@@ -355,37 +356,13 @@ rf_smb_set(
 	int linked;
 	int error;
 
-	/* A connection that ended gets nothing, and nothing to set asks nothing. */
+	/* What is to be set, if anything can be. */
 	place = server;
-	error = rf_smb_dead(place);
-	if (error != 0) {
-		rf_smb_lost_words(call);
+	error = smb_write_times(place, call, which, info, &change);
+	if (error != 0)
 		return error;
-	}
-	if (which == 0)
+	if (change.set == 0)
 		return 0;
-
-	/* A mode is not kept, and then nothing is changed. */
-	if ((which & RF_SET_MODE) != 0)
-		return EOPNOTSUPP;
-
-	/* The times must be ones the server can say. */
-	memset(&change, 0, sizeof(change));
-	if ((which & RF_SET_MODIFIED) != 0) {
-		error = smb_time_check(&info->modified);
-		if (error != 0)
-			return error;
-		change.set |= SMB_SET_MODIFIED;
-		change.modified = info->modified;
-	}
-
-	if ((which & RF_SET_ACCESSED) != 0) {
-		error = smb_time_check(&info->accessed);
-		if (error != 0)
-			return error;
-		change.set |= SMB_SET_ACCESSED;
-		change.accessed = info->accessed;
-	}
 
 	/* The path under the share. */
 	error = rf_smb_path(place, call, path, full, sizeof(full));
@@ -406,6 +383,49 @@ rf_smb_set(
 	memset(&request, 0, sizeof(request));
 	request.kind = RF_SMB_SET_PATH;
 	request.path = full;
+	request.change = &change;
+	request.changes = 1;
+	error = rf_smb_request(place, call, &request, &reply, NULL);
+	if (error == 0)
+		error = rf_smb_status(call, reply.status, reply.error);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the server holds the times. */
+	return 0;
+}
+
+/*
+ * Sets times of an open file, through its handle: of a link that was followed
+ * the file itself takes them.  The caller writes nothing through it
+ * afterwards, so that the server keeps the times set.
+ */
+int
+rf_smb_set_file(
+	void *server,
+	struct rf_call *call,
+	struct rf_file *file,
+	unsigned which,
+	const struct rf_info *info)
+{
+	struct rf_smb_server *place;
+	struct rf_smb_request request;
+	struct smb_client_reply reply;
+	struct smb_change change;
+	int error;
+
+	/* What is to be set, if anything can be. */
+	place = server;
+	error = smb_write_times(place, call, which, info, &change);
+	if (error != 0)
+		return error;
+	if (change.set == 0)
+		return 0;
+
+	/* Sets them on the handle, never with a size. */
+	memset(&request, 0, sizeof(request));
+	request.kind = RF_SMB_SET;
+	request.handle = &file->handle;
 	request.change = &change;
 	request.changes = 1;
 	error = rf_smb_request(place, call, &request, &reply, NULL);
@@ -628,6 +648,54 @@ rf_smb_rename(
 
 	/* Reports why nothing was renamed. */
 	return error;
+}
+
+/*
+ * Turns what a caller would set into a change of times, the same for a name
+ * and for a handle: nothing goes on a connection that ended or when a mode is
+ * asked, and change->set is 0 when there is nothing to set.
+ */
+static int
+smb_write_times(
+	struct rf_smb_server *server,
+	struct rf_call *call,
+	unsigned which,
+	const struct rf_info *info,
+	struct smb_change *change)
+{
+	int error;
+
+	/* A connection that ended gets nothing. */
+	memset(change, 0, sizeof(*change));
+	error = rf_smb_dead(server);
+	if (error != 0) {
+		rf_smb_lost_words(call);
+		return error;
+	}
+
+	/* A mode is not kept, and then nothing is changed. */
+	if ((which & RF_SET_MODE) != 0)
+		return EOPNOTSUPP;
+
+	/* The times must be ones the server can say. */
+	if ((which & RF_SET_MODIFIED) != 0) {
+		error = smb_time_check(&info->modified);
+		if (error != 0)
+			return error;
+		change->set |= SMB_SET_MODIFIED;
+		change->modified = info->modified;
+	}
+
+	if ((which & RF_SET_ACCESSED) != 0) {
+		error = smb_time_check(&info->accessed);
+		if (error != 0)
+			return error;
+		change->set |= SMB_SET_ACCESSED;
+		change->accessed = info->accessed;
+	}
+
+	/* Succeeded: change says what to set. */
+	return 0;
 }
 
 /* Refuses a time the server cannot say. */

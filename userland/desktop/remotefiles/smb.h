@@ -47,7 +47,8 @@ enum rf_smb_request_kind {
 	RF_SMB_SET_PATH,	/* path, change: of a link the link itself */
 	RF_SMB_LOOK,		/* path: the name itself; a link is not followed */
 	RF_SMB_REMOVE,		/* path, folder: the name itself */
-	RF_SMB_RENAME		/* path, to, replace: the name itself */
+	RF_SMB_RENAME,		/* path, to, replace: the name itself */
+	RF_SMB_LOOK_FILE	/* handle: the open file, also when its name is gone */
 };
 
 /* One request other than a READ or a WRITE: what to ask, and whether it went. */
@@ -75,6 +76,8 @@ int rf_smb_status(struct rf_call *call, uint32_t status, int error);
  * is NULL for the others.
  */
 int rf_smb_request(struct rf_smb_server *server, struct rf_call *call, struct rf_smb_request *request, struct smb_client_reply *reply, uint8_t **data);
+/* smb.c: what the open file is now, for the table's look_file. */
+int rf_smb_look_file(void *server, struct rf_call *call, struct rf_file *file, struct rf_info *info);
 /* smb.c: ENOTCONN once the connection has ended, else 0; without the lock. */
 int rf_smb_dead(struct rf_smb_server *server);
 /* smb.c: the errno of a request that could not be queued: one the client gave up for is ENOTCONN. */
@@ -88,6 +91,7 @@ void rf_smb_lost_words(struct rf_call *call);
 int rf_smb_write(void *server, struct rf_call *call, struct rf_file *file, uint64_t offset, const void *bytes, size_t size);
 int rf_smb_resize(void *server, struct rf_call *call, struct rf_file *file, uint64_t size);
 int rf_smb_flush(void *server, struct rf_call *call, struct rf_file *file);
+int rf_smb_set_file(void *server, struct rf_call *call, struct rf_file *file, unsigned which, const struct rf_info *info);
 int rf_smb_set(void *server, struct rf_call *call, const char *path, unsigned which, const struct rf_info *info);
 int rf_smb_make_folder(void *server, struct rf_call *call, const char *path, unsigned mode);
 int rf_smb_remove_file(void *server, struct rf_call *call, const char *path);

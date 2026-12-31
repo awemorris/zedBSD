@@ -55,8 +55,6 @@ static int smb_look(void *server, struct rf_call *call, const char *path, int fo
 static int smb_read_link(void *server, struct rf_call *call, const char *path, char *target, size_t size);
 static int smb_open_file(void *server, struct rf_call *call, const char *path, unsigned flags, unsigned mode, struct rf_info *info, struct rf_file **file);
 static int smb_close_file(void *server, struct rf_call *call, struct rf_file *file, struct rf_info *info);
-static int smb_look_file(void *server, struct rf_call *call, struct rf_file *file, struct rf_info *info);
-static int smb_set_file(void *server, struct rf_call *call, struct rf_file *file, unsigned which, const struct rf_info *info);
 static int smb_space(void *server, struct rf_call *call, uint64_t *total, uint64_t *left);
 
 /* The SMB protocol's table; a constant that lives as long as the program. */
@@ -80,8 +78,8 @@ const struct rf_backend rf_smb_backend = {
 	rf_smb_resize,
 	rf_smb_flush,
 	smb_close_file,
-	smb_look_file,
-	smb_set_file,
+	rf_smb_look_file,
+	rf_smb_set_file,
 	rf_smb_set,
 	rf_smb_make_folder,
 	rf_smb_remove_file,
@@ -294,6 +292,46 @@ rf_smb_request(
 
 	/* Succeeded or not: whether the server answered. */
 	return error;
+}
+
+/*
+ * Tells what an open file is now, also when its name is gone or leads to
+ * another file.  The kind is the one the open told: the handle keeps it.
+ */
+int
+rf_smb_look_file(
+	void *server,
+	struct rf_call *call,
+	struct rf_file *file,
+	struct rf_info *info)
+{
+	struct rf_smb_server *place;
+	struct rf_smb_request request;
+	struct smb_client_reply reply;
+	int error;
+
+	/* A connection that ended gets nothing. */
+	place = server;
+	error = rf_smb_dead(place);
+	if (error != 0) {
+		rf_smb_lost_words(call);
+		return error;
+	}
+
+	/* Asks about the handle, which changes nothing. */
+	memset(&request, 0, sizeof(request));
+	request.kind = RF_SMB_LOOK_FILE;
+	request.handle = &file->handle;
+	error = rf_smb_request(place, call, &request, &reply, NULL);
+	if (error == 0)
+		error = rf_smb_status(call, reply.status, reply.error);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the facts of the file the handle holds. */
+	smb_convert(&reply.info, info);
+	info->kind = file->info.kind;
+	return 0;
 }
 
 /* Connects and signs in. */
@@ -707,44 +745,6 @@ smb_close_file(
 	return 0;
 }
 
-/* Tells nothing of an open file: it is not done for SMB yet. */
-static int
-smb_look_file(
-	void *server,
-	struct rf_call *call,
-	struct rf_file *file,
-	struct rf_info *info)
-{
-	/* Nothing of the server is asked. */
-	(void)server;
-	(void)call;
-	(void)file;
-	(void)info;
-
-	/* Reports that nothing may be changed. */
-	return EROFS;
-}
-
-/* Changes no attribute of an open file. */
-static int
-smb_set_file(
-	void *server,
-	struct rf_call *call,
-	struct rf_file *file,
-	unsigned which,
-	const struct rf_info *info)
-{
-	/* Nothing of the server is asked. */
-	(void)server;
-	(void)call;
-	(void)file;
-	(void)which;
-	(void)info;
-
-	/* Reports that nothing may be changed. */
-	return EROFS;
-}
-
 /* Tells the space of the share. */
 static int
 smb_space(
@@ -820,6 +820,9 @@ smb_queue(
 		break;
 	case RF_SMB_LOOK:
 		error = smb_client_look(client, tree, request->path, id);
+		break;
+	case RF_SMB_LOOK_FILE:
+		error = smb_client_look_handle(client, request->handle, id);
 		break;
 	case RF_SMB_REMOVE:
 		error = smb_client_remove(client, tree, request->path, request->folder, id);
