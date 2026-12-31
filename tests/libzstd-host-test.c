@@ -14,6 +14,7 @@
  *   libzstd-host-test --pairs LIST                           decodes many files
  *   libzstd-host-test --cut IN EXPECTED                      every truncation
  *   libzstd-host-test --flip IN EXPECTED PART PARTS          every flipped bit
+ *   libzstd-host-test --blocks IN                            each block alone, cut and flipped
  *   libzstd-host-test --time IN                              the decoding speed
  *
  * In --stream a step of 0 is everything at once and a LOG of 0 is the default
@@ -22,10 +23,14 @@
  * IN_STEP.  --flip flips the bits whose number is PART modulo PARTS.
  *
  * The program is linked with --wrap of the allocator so that an allocation
- * can be made to fail and what the library holds can be counted.
+ * can be made to fail and what the library holds can be counted.  block.c is
+ * included rather than linked, so that its tables can be compared and each
+ * block can be given to the block decoder in buffers of the exact size, where
+ * the sanitizer sees a byte read or written outside them.
  * tests/libzstd-host-test.sh builds and runs it.
  */
 
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,7 +39,7 @@
 
 #include <zstd/zstd.h>
 
-#include "zstd-private.h"
+#include "block.c"
 
 /* The number of allocations the counting table can hold at once. */
 #define LIVE_MAX	64
@@ -221,6 +226,42 @@ static const unsigned char bad_huffman_short[] = { PACKED(10), 0x52, 0x80, 0x01,
 /* Literals of 131073 bytes in a window of 256 KB. */
 static const unsigned char bad_literals_long[] = { 0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x40, 0x2d, 0x00, 0x00, 0x1d, 0x00, 0x20, 'z', 0x00 };
 
+/* The tables of the predefined codes, as the format's appendix lists them: symbol, bits and base of each state. */
+static const struct zstd_state appendix_lengths[64] = {
+	{ 0, 4, 0 }, { 0, 4, 16 }, { 1, 5, 32 }, { 3, 5, 0 }, { 4, 5, 0 }, { 6, 5, 0 },
+	{ 7, 5, 0 }, { 9, 5, 0 }, { 10, 5, 0 }, { 12, 5, 0 }, { 14, 6, 0 }, { 16, 5, 0 },
+	{ 18, 5, 0 }, { 19, 5, 0 }, { 21, 5, 0 }, { 22, 5, 0 }, { 24, 5, 0 }, { 25, 5, 32 },
+	{ 26, 5, 0 }, { 27, 6, 0 }, { 29, 6, 0 }, { 31, 6, 0 }, { 0, 4, 32 }, { 1, 4, 0 },
+	{ 2, 5, 0 }, { 4, 5, 32 }, { 5, 5, 0 }, { 7, 5, 32 }, { 8, 5, 0 }, { 10, 5, 32 },
+	{ 11, 5, 0 }, { 13, 6, 0 }, { 16, 5, 32 }, { 17, 5, 0 }, { 19, 5, 32 }, { 20, 5, 0 },
+	{ 22, 5, 32 }, { 23, 5, 0 }, { 25, 4, 0 }, { 25, 4, 16 }, { 26, 5, 32 }, { 28, 6, 0 },
+	{ 30, 6, 0 }, { 0, 4, 48 }, { 1, 4, 16 }, { 2, 5, 32 }, { 3, 5, 32 }, { 5, 5, 32 },
+	{ 6, 5, 32 }, { 8, 5, 32 }, { 9, 5, 32 }, { 11, 5, 32 }, { 12, 5, 32 }, { 15, 6, 0 },
+	{ 17, 5, 32 }, { 18, 5, 32 }, { 20, 5, 32 }, { 21, 5, 32 }, { 23, 5, 32 }, { 24, 5, 32 },
+	{ 35, 6, 0 }, { 34, 6, 0 }, { 33, 6, 0 }, { 32, 6, 0 }
+};
+static const struct zstd_state appendix_matches[64] = {
+	{ 0, 6, 0 }, { 1, 4, 0 }, { 2, 5, 32 }, { 3, 5, 0 }, { 5, 5, 0 }, { 6, 5, 0 },
+	{ 8, 5, 0 }, { 10, 6, 0 }, { 13, 6, 0 }, { 16, 6, 0 }, { 19, 6, 0 }, { 22, 6, 0 },
+	{ 25, 6, 0 }, { 28, 6, 0 }, { 31, 6, 0 }, { 33, 6, 0 }, { 35, 6, 0 }, { 37, 6, 0 },
+	{ 39, 6, 0 }, { 41, 6, 0 }, { 43, 6, 0 }, { 45, 6, 0 }, { 1, 4, 16 }, { 2, 4, 0 },
+	{ 3, 5, 32 }, { 4, 5, 0 }, { 6, 5, 32 }, { 7, 5, 0 }, { 9, 6, 0 }, { 12, 6, 0 },
+	{ 15, 6, 0 }, { 18, 6, 0 }, { 21, 6, 0 }, { 24, 6, 0 }, { 27, 6, 0 }, { 30, 6, 0 },
+	{ 32, 6, 0 }, { 34, 6, 0 }, { 36, 6, 0 }, { 38, 6, 0 }, { 40, 6, 0 }, { 42, 6, 0 },
+	{ 44, 6, 0 }, { 1, 4, 32 }, { 1, 4, 48 }, { 2, 4, 16 }, { 4, 5, 32 }, { 5, 5, 32 },
+	{ 7, 5, 32 }, { 8, 5, 32 }, { 11, 6, 0 }, { 14, 6, 0 }, { 17, 6, 0 }, { 20, 6, 0 },
+	{ 23, 6, 0 }, { 26, 6, 0 }, { 29, 6, 0 }, { 52, 6, 0 }, { 51, 6, 0 }, { 50, 6, 0 },
+	{ 49, 6, 0 }, { 48, 6, 0 }, { 47, 6, 0 }, { 46, 6, 0 }
+};
+static const struct zstd_state appendix_offsets[32] = {
+	{ 0, 5, 0 }, { 6, 4, 0 }, { 9, 5, 0 }, { 15, 5, 0 }, { 21, 5, 0 }, { 3, 5, 0 },
+	{ 7, 4, 0 }, { 12, 5, 0 }, { 18, 5, 0 }, { 23, 5, 0 }, { 5, 5, 0 }, { 8, 4, 0 },
+	{ 14, 5, 0 }, { 20, 5, 0 }, { 2, 5, 0 }, { 7, 4, 16 }, { 11, 5, 0 }, { 17, 5, 0 },
+	{ 22, 5, 0 }, { 4, 5, 0 }, { 8, 4, 16 }, { 13, 5, 0 }, { 19, 5, 0 }, { 1, 5, 0 },
+	{ 6, 4, 16 }, { 10, 5, 0 }, { 16, 5, 0 }, { 28, 5, 0 }, { 27, 5, 0 }, { 26, 5, 0 },
+	{ 25, 5, 0 }, { 24, 5, 0 }
+};
+
 static const unsigned char content_hello[] = { 'h', 'e', 'l', 'l', 'o' };
 static const unsigned char content_abc[] = { 'a', 'b', 'c' };
 static unsigned char content_zeros[131073];
@@ -229,6 +270,12 @@ static unsigned char content_letters[300];
 static void check(int good, const char *what, const char *name);
 static void run_stream(ZSTD_DStream *stream, const unsigned char *bytes, size_t length, size_t in_step, unsigned char *out, size_t capacity, size_t out_step, struct run *run);
 static void test_hash(void);
+static void test_default_tables(void);
+static void test_block_mutations(void);
+static void compare_table(const char *name, const int8_t *shares, unsigned count, unsigned log, const struct zstd_state *expected);
+static void mutate_frame(const char *name, const unsigned char *frame, size_t length, size_t most);
+static void mutate_block(struct zstd_tables *tables, const struct zstd_history *history, const unsigned char *block, size_t size, size_t limit, size_t most, size_t *decoded);
+static void decode_alone(const struct zstd_tables *tables, const struct zstd_history *history, const unsigned char *block, size_t size, size_t limit, size_t *decoded);
 static void test_vectors(void);
 static void test_frames(void);
 static void test_refusals(void);
@@ -244,6 +291,7 @@ static int mode_pairs(char **argv);
 static int mode_cut(char **argv);
 static int mode_flip(char **argv);
 static int mode_time(char **argv);
+static int mode_blocks(char **argv);
 static void live_add(void *pointer, size_t size);
 static void live_remove(void *pointer);
 
@@ -281,6 +329,12 @@ main(
 		return status;
 	}
 
+	/* Gives each block of a file to the block decoder, cut and flipped. */
+	if (argc == 3 && strcmp(argv[1], "--blocks") == 0) {
+		status = mode_blocks(argv);
+		return status;
+	}
+
 	/* Times the decoding of a file. */
 	if (argc == 3 && strcmp(argv[1], "--time") == 0) {
 		status = mode_time(argv);
@@ -291,7 +345,9 @@ main(
 
 	/* The tests of the checksum and of the frames. */
 	test_hash();
+	test_default_tables();
 	test_vectors();
+	test_block_mutations();
 	test_frames();
 	test_refusals();
 	test_parameters();
@@ -586,6 +642,267 @@ test_hash(void)
 		other = zstd_hash_end(&pieces);
 		check(value == other, "T1 hash", "byte by byte");
 	}
+}
+
+/* The predefined tables against the format's appendix. */
+static void
+test_default_tables(void)
+{
+	/* Each of the three codes of a sequence. */
+	compare_table("literals length table", default_lengths, LENGTH_CODES, DEFAULT_LENGTH_LOG, appendix_lengths);
+	compare_table("match length table", default_matches, MATCH_CODES, DEFAULT_MATCH_LOG, appendix_matches);
+	compare_table("offset table", default_offsets, DEFAULT_OFFSET_CODES, DEFAULT_OFFSET_LOG, appendix_offsets);
+}
+
+/* Builds one predefined table and compares it state by state. */
+static void
+compare_table(
+	const char *name,
+	const int8_t *shares,
+	unsigned count,
+	unsigned log,
+	const struct zstd_state *expected)
+{
+	struct zstd_state cells[1U << DEFAULT_LENGTH_LOG];
+	struct zstd_fse table;
+	int16_t counts[SYMBOLS_MOST];
+	unsigned at;
+	int same;
+
+	/* Builds it as the decoder does. */
+	for (at = 0; at < count; at++)
+		counts[at] = shares[at];
+	table.cells = cells;
+	zstd_build_fse(&table, counts, count, log);
+
+	/* Every state has the symbol, the bits and the base listed. */
+	for (at = 0; at < 1U << log; at++) {
+		same = 0;
+		if (cells[at].symbol == expected[at].symbol && cells[at].bits == expected[at].bits && cells[at].base == expected[at].base)
+			same = 1;
+		check(same, "state of the appendix", name);
+	}
+}
+
+/* The compressed blocks of the frames written out by hand, cut and flipped. */
+static void
+test_block_mutations(void)
+{
+	/* Every length and every bit of each block. */
+	mutate_frame("empty packed", packed_empty, sizeof(packed_empty), 100000);
+	mutate_frame("no sequences", no_sequences_one, sizeof(no_sequences_one), 100000);
+	mutate_frame("one sequence", one_sequence, sizeof(one_sequence), 100000);
+	mutate_frame("overlapping match", overlapping, sizeof(overlapping), 100000);
+	mutate_frame("repeat offsets", repeats, sizeof(repeats), 100000);
+	mutate_frame("huffman one stream", huffman_one, sizeof(huffman_one), 100000);
+	mutate_frame("huffman four streams", huffman_four, sizeof(huffman_four), 100000);
+}
+
+/*
+ * Walks the blocks of a frame, decoding each, and before that gives every
+ * compressed one to the decoder cut short and with bits flipped, from the
+ * state the blocks before left.  At most most cuts and most flips a block.
+ */
+static void
+mutate_frame(
+	const char *name,
+	const unsigned char *frame,
+	size_t length,
+	size_t most)
+{
+	static const size_t dictionary_bytes[] = { 0, 1, 2, 4 };
+	struct zstd_tables *tables;
+	struct zstd_history history;
+	unsigned char *content;
+	size_t at;
+	size_t size;
+	size_t capacity;
+	size_t decoded;
+	size_t compressed;
+	size_t fields;
+	size_t byte;
+	uint64_t window;
+	size_t limit;
+	uint32_t header;
+	unsigned descriptor;
+	unsigned single;
+	unsigned type;
+	int last;
+	int error;
+
+	/* The frame header: the window, and the length of the rest of it. */
+	descriptor = frame[4];
+	single = (descriptor >> 5) & 1U;
+	fields = descriptor >> 6;
+	at = 5;
+	window = 0;
+	if (single == 0) {
+		window = (uint64_t)1 << (10U + (frame[at] >> 3));
+		window += (window >> 3) * (frame[at] & 7U);
+		at++;
+	}
+	at += dictionary_bytes[descriptor & 3U];
+	if (fields == 0)
+		size = single;
+	else
+		size = (size_t)1 << fields;
+	if (single != 0) {
+		window = 0;
+		for (byte = size; byte > 0; byte--)
+			window = (window << 8) | frame[at + byte - 1U];
+		if (size == 2U)
+			window += 256U;
+	}
+	at += size;
+	limit = ZSTD_BLOCK_MAX;
+	if (window < limit)
+		limit = (size_t)window;
+
+	/* The tables and the output the blocks share. */
+	capacity = 4U << 20;
+	tables = zstd_tables_new();
+	content = malloc(capacity);
+	if (tables == NULL || content == NULL) {
+		check(0, "memory for the mutations", name);
+		return;
+	}
+	memset(&history, 0, sizeof(history));
+	history.bytes = content;
+	history.size = capacity;
+	history.window = (size_t)window;
+
+	/* Block after block. */
+	decoded = 0;
+	compressed = 0;
+	for (last = 0; last == 0 && at + 3U <= length;) {
+		header = frame[at] | ((uint32_t)frame[at + 1U] << 8) | ((uint32_t)frame[at + 2U] << 16);
+		at += 3;
+		last = (int)(header & 1U);
+		type = (header >> 1) & 3U;
+		size = header >> 3;
+		if (history.made + ZSTD_BLOCK_MAX > capacity) {
+			check(0, "content too long for the mutations", name);
+			break;
+		}
+		if (type == 0) {
+			memcpy(content + history.made, frame + at, size);
+			history.made += size;
+			at += size;
+			continue;
+		}
+		if (type == 1U) {
+			memset(content + history.made, frame[at], size);
+			history.made += size;
+			at += 1U;
+			continue;
+		}
+		mutate_block(tables, &history, frame + at, size, limit, most, &decoded);
+		error = zstd_block_decode(tables, &history, frame + at, size, limit);
+		check(error == 0, "the whole block decodes", name);
+		if (error != 0)
+			break;
+		compressed++;
+		at += size;
+	}
+
+	printf("     blocks of %s: %zu compressed, %zu mutations still decode\n", name, compressed, decoded);
+	zstd_tables_free(tables);
+	free(content);
+}
+
+/* Decodes a block cut at each length and with each bit flipped. */
+static void
+mutate_block(
+	struct zstd_tables *tables,
+	const struct zstd_history *history,
+	const unsigned char *block,
+	size_t size,
+	size_t limit,
+	size_t most,
+	size_t *decoded)
+{
+	unsigned char *flipped;
+	size_t length;
+	size_t bit;
+	size_t step;
+
+	/* Each length short of the whole, spread over the block. */
+	step = size / most + 1U;
+	for (length = 0; length < size; length += step)
+		decode_alone(tables, history, block, length, limit, decoded);
+
+	/* Each bit, spread the same way, on a step that reaches every place in a byte. */
+	flipped = malloc(size + 1U);
+	if (flipped == NULL) {
+		check(0, "memory for the mutations", "flip");
+		return;
+	}
+	memcpy(flipped, block, size);
+	step = size * 8U / most + 1U;
+	if (step % 2U == 0)
+		step++;
+	for (bit = 0; bit < size * 8U; bit += step) {
+		flipped[bit / 8U] ^= (unsigned char)(1U << (bit % 8U));
+		decode_alone(tables, history, flipped, size, limit, decoded);
+		flipped[bit / 8U] ^= (unsigned char)(1U << (bit % 8U));
+	}
+	free(flipped);
+}
+
+/*
+ * Decodes a block from a copy of the state, with the block and the output in
+ * buffers of exactly their sizes.
+ */
+static void
+decode_alone(
+	const struct zstd_tables *tables,
+	const struct zstd_history *history,
+	const unsigned char *block,
+	size_t size,
+	size_t limit,
+	size_t *decoded)
+{
+	struct zstd_tables *copy;
+	struct zstd_history alone;
+	unsigned char *exact;
+	unsigned char *bytes;
+	unsigned char *output;
+	int error;
+
+	/* The state the block starts from. */
+	copy = malloc(sizeof(*copy));
+	exact = malloc(size + 1U);
+	output = malloc(history->made + limit + 1U);
+	if (copy == NULL || exact == NULL || output == NULL) {
+		check(0, "memory for the mutations", "copy");
+		free(copy);
+		free(exact);
+		free(output);
+		return;
+	}
+	memcpy(copy, tables, offsetof(struct zstd_tables, literals));
+	copy->lengths.cells = copy->length_cells;
+	copy->offsets.cells = copy->offset_cells;
+	copy->matches.cells = copy->match_cells;
+
+	/* Each of the block and the output ends where its buffer ends. */
+	bytes = exact + 1;
+	memcpy(bytes, block, size);
+	alone = *history;
+	alone.bytes = output + 1;
+	alone.size = history->made + limit;
+	memcpy(alone.bytes, history->bytes, history->made);
+
+	/* Either an error or no more than the block may make. */
+	error = zstd_block_decode(copy, &alone, bytes, size, limit);
+	if (error == 0) {
+		check(alone.made - history->made <= limit, "block within its limit", "mutation");
+		(*decoded)++;
+	}
+
+	free(copy);
+	free(exact);
+	free(output);
 }
 
 /* Frames that decode, in pieces of several sizes. */
@@ -1190,6 +1507,29 @@ mode_flip(
 
 	/* Succeeded: every flip behaved. */
 	printf("%lu flips, %lu still whole, worst %.3f s: PASS\n", taken, succeeded, worst);
+	return 0;
+}
+
+/* --blocks: each compressed block of a frame alone, cut and flipped. */
+static int
+mode_blocks(
+	char **argv)
+{
+	unsigned char *frame;
+	size_t length;
+
+	/* The frame. */
+	frame = read_file(argv[2], &length);
+	if (frame == NULL)
+		return 2;
+
+	/* At most this many cuts and flips of each block. */
+	mutate_frame(argv[2], frame, length, 3000);
+	free(frame);
+	if (failures != 0)
+		return 1;
+
+	/* Succeeded: no mutation made the decoder do more than it may. */
 	return 0;
 }
 

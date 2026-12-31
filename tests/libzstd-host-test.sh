@@ -11,7 +11,8 @@
 # 4. The frames of the zstd command at its levels, over several kinds of input and every short length.
 # 5. A frame with small FSE tables.
 # 6. Every truncation of compressed frames.
-# 7. Every bit of a compressed frame flipped (sanitizer build).
+# 7. Every bit of a compressed frame flipped, and each block of compressed frames cut and flipped alone in
+#    buffers of its exact size (sanitizer build).
 # 8. A window of 128 MB over 200 MB, and the memory held.
 # 9. The speed (for the record).
 #
@@ -29,7 +30,8 @@ mkdir -p "$WORK/inc" "$WORK/data"
 ln -sfn "$ROOT/include/libc/zstd" "$WORK/inc/zstd"
 fail=0
 
-SOURCES="$ROOT/tests/libzstd-host-test.c $LIB/stream.c $LIB/block.c $LIB/hash.c"
+# The test program includes block.c itself.
+SOURCES="$ROOT/tests/libzstd-host-test.c $LIB/stream.c $LIB/literals.c $LIB/hash.c"
 INCLUDES="-I $WORK/inc -I $LIB"
 WRAP="-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free"
 
@@ -238,6 +240,20 @@ else
 	fail=1
 fi
 
+# 7b. Each compressed block alone, in buffers of exactly the block's and the output's size.
+head -c 400000 "$WORK/data/in/text" > "$WORK/data/blocks"
+"$ZSTD" -q -f -19 "$WORK/data/blocks" -o "$WORK/data/blocks.zst"
+for frame in part part19 blocks; do
+	if timeout 2400 "$WORK/t-asan" --blocks "$WORK/data/$frame.zst" > "$WORK/data/blocks.out" 2>&1; then
+		echo "ok   7 blocks of $frame.zst alone"
+		cat "$WORK/data/blocks.out"
+	else
+		echo "FAIL 7 blocks of $frame.zst alone"
+		head -n 40 "$WORK/data/blocks.out"
+		fail=1
+	fi
+done
+
 # 8. A long window: 200 MB, at most 200 MiB held by the library.
 cat > "$WORK/data/long.py" <<'EOF'
 import random, sys
@@ -268,7 +284,7 @@ done
 # 9. The speed (for the record): this decoder, and the zstd command's own benchmark at level 3.
 "$ZSTD" -q -f -3 "$WORK/data/in/programs" -o "$WORK/data/programs.zst"
 "$WORK/t" --time "$WORK/data/programs.zst" || fail=1
-"$ZSTD" -b3 -i3 "$WORK/data/in/programs" 2>&1 | tr '\r' '\n' | tail -n 1
+"$ZSTD" -b3 -i3 "$WORK/data/in/programs" 2>&1 | tr '\r' '\n' | grep -a 'MB/s,' | tail -n 1
 
 if [ "$fail" -eq 0 ]; then
 	echo "libzstd-host-test: PASS"
