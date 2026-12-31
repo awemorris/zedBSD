@@ -727,11 +727,11 @@ test_names_refused(void)
 		CHECK(wb_idb_name_read(accepted[index], &name) == 0);
 }
 
-/* Walking the names of one database finds none of databases 16 and 26. */
+/* Walking the names of database 1 finds none of databases 10, 16 ("10") and 26 ("1a"). */
 static void
 test_names_walk(void)
 {
-	static const uint64_t databases[3] = { 1, 0x10, 0x1a };
+	static const uint64_t databases[4] = { 1, 10, 0x10, 0x1a };
 	struct wb_idb_table table;
 	struct wb_idb_entry *entry;
 	struct wb_idb_name name;
@@ -745,7 +745,7 @@ test_names_walk(void)
 
 	/* Ten leaves and a manifest for each database. */
 	wb_idb_table_init(&table, 11);
-	for (which = 0; which < 3U; which++) {
+	for (which = 0; which < 4U; which++) {
 		for (number = 0; number <= 10U; number++) {
 			memset(&name, 0, sizeof(name));
 			name.kind = 'd';
