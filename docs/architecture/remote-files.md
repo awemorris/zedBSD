@@ -721,6 +721,8 @@ A change keeps the whole file on the disk until the server has it:
    MiB written since a flush last went well, at most ten minutes, as is a close
    while something is unflushed.  A flush that is only late keeps the hashes,
    so the next round asks for a flush again without sending the bytes again.
+   A change that stops blocked with only what the file grew by sent has the
+   server's file cut back, and its record says that nothing of it is there.
    A MODIFY does not wait for a slow call of the server: the call of the sender
    is given up and the open file is kept, to be closed later, for the version
    its close tells.  Only a close is waited for (at most 25 seconds).  A
@@ -747,7 +749,15 @@ it:
 
 - A write into the server's file that stops in the middle (the connection
   lost, the daemon ending, the power lost, no room) leaves the server's file
-  partly old and partly new; the whole new bytes stay on this machine.
+  partly old and partly new; the whole new bytes stay on this machine.  But a
+  change that stops while only what the file grew by was sent, such as for
+  want of room, cuts the server's file back to its former size, so that it has
+  what it had.  That is not done once something was written over what was
+  there, without a connection, or by a later daemon; nor for a server that
+  says that it has no room only at the close.
+- What another appends to the server's file within the part being sent when
+  such a change stops, or between the look at the open file and the cut, is
+  cut off with it; an append past that part is found, and nothing is cut.
 - Another writer between the look at the version and the close may be mixed
   with the change; it is noticed only when the size differs.  So a rewrite of
   the same size by another while this machine writes is not seen.

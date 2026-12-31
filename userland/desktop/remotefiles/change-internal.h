@@ -224,6 +224,7 @@ int rf_change_check_name(struct rf_changes *changes, struct rf_change *change, u
 int rf_change_look_handle(struct rf_changes *changes, struct rf_change *change);	/* asks the open file and takes its version when it is the change's own */
 int rf_change_close_file(struct rf_changes *changes, struct rf_change *change);	/* closes it and takes the version told, when it is the change's own */
 int rf_change_save_record(struct rf_changes *changes, struct rf_change *change);
+int rf_change_restore(struct rf_changes *changes, struct rf_change *change);	/* cuts off what the file grew by; 0: done, or nothing to do; ESTALE: it is another's */
 void rf_change_leave_file(struct rf_changes *changes, struct rf_change *change, int trusted);	/* no more is written through it; closed now when that needs no waiting */
 int rf_change_close_left(struct rf_changes *changes, struct rf_change *change);	/* 0: nothing is left open; CHANGE_LATER: not yet */
 void rf_change_inherit(struct rf_change *change);	/* takes over the open file of an older change it holds; the lock is held */

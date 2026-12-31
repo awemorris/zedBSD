@@ -30,6 +30,10 @@
  * again, but only while the file is still seen.  A truncating open that holds
  * a change back takes over its handle, so that the newer one knows the
  * server's file as the older one left it.
+ *
+ * A change that stops while nothing was written over what the server had (only
+ * what the file grew by was sent) cuts the file back to that size, after the
+ * same look, through its own handle.
  */
 
 #include "userland/desktop/remotefiles/change-internal.h"
@@ -434,6 +438,54 @@ rf_change_save_record(
 		return rf_change_modify_error(error);
 
 	/* Succeeded: the record says what the change does. */
+	return 0;
+}
+
+/*
+ * Cuts off what the file grew by, for a change that stops, so that the server
+ * has what it had before: only while nothing was written over that, through
+ * the change's own open handle (not one left to be closed or taken over), and
+ * after a look that finds the file the change's own.  The handle is closed and
+ * the record says that nothing of the change is on the server.
+ */
+int
+rf_change_restore(
+	struct rf_changes *changes,
+	struct rf_change *change)
+{
+	uint64_t size;
+	int error;
+
+	if (change->restore_size == CHANGE_UNKNOWN || change->edit->sending == 0)
+		return 0;
+	if (change->file == NULL || change->leaving != 0 || change->borrowed != 0)
+		return 0;
+
+	/* Another's writing, in size or in version, is found here, and nothing is cut. */
+	error = rf_change_look_handle(changes, change);
+	if (error != 0)
+		return error;
+
+	/* Nothing is lengthened: a file shorter than it was is not the one grown. */
+	size = change->restore_size;
+	if (change->size_low < size)
+		return ESTALE;
+	error = rf_change_resize_file(changes, change, size);
+	if (error != 0)
+		return error;
+	change->cursor = 0;
+	error = rf_change_close_file(changes, change);
+	if (error != 0)
+		return error;
+
+	/* The server has what it had: the record says that nothing is there. */
+	change->edit->sending = 0;
+	change->restore_size = CHANGE_UNKNOWN;
+	error = rf_change_save_record(changes, change);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the server's file is as it was. */
 	return 0;
 }
 

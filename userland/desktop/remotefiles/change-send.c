@@ -998,7 +998,9 @@ change_done(
  * After a round that stopped: a yield is taken up again, a failure that
  * passes waits, and anything else blocks the change, unless it was released
  * again while the round ran, which is one more try.  The fsyncs hear what
- * happened.  The bytes and the record stay in every case.
+ * happened.  A change blocked for another reason than another's writing has
+ * what its file grew by cut off again.  The bytes and the record stay in
+ * every case.
  */
 static int
 change_failed(
@@ -1014,6 +1016,8 @@ change_failed(
 	int64_t first_ms;
 	int64_t most_ms;
 	int passing;
+	int blocking;
+	int restored;
 	int told;
 
 	changes = sender->changes;
@@ -1027,6 +1031,7 @@ change_failed(
 
 	(void)pthread_mutex_lock(&changes->lock);
 
+	blocking = 0;
 	if (error == CHANGE_YIELD) {
 		change->due_ms = now_ms;
 	} else if (error == CHANGE_LATER) {
@@ -1055,6 +1060,7 @@ change_failed(
 				change->due_ms = now_ms;
 			} else {
 				change->blocked = error;
+				blocking = 1;
 			}
 			if (told == ESTALE)
 				told = EIO;
@@ -1076,6 +1082,20 @@ change_failed(
 	}
 
 	(void)pthread_mutex_unlock(&changes->lock);
+
+	/* A change that stops gives the server back what it had, unless another wrote there. */
+	if (blocking != 0 && error != ESTALE) {
+		restored = rf_change_restore(changes, change);
+		if (restored == ESTALE) {
+			(void)pthread_mutex_lock(&changes->lock);
+
+			/* A release meanwhile has it tried again. */
+			if (change->blocked != 0)
+				change->blocked = ESTALE;
+
+			(void)pthread_mutex_unlock(&changes->lock);
+		}
+	}
 
 	/*
 	 * A round that stopped writes no more through its handle: it is closed,
