@@ -24,12 +24,12 @@
  * its privilege only to read and replace /etc/shadow (account.c), and the
  * account it changes is the caller's own (by the real user ID) unless the
  * caller is root.  A wrong current password, Secure PIN or recovery code
- * costs two seconds.  Every
- * change and every refusal goes to the system log (auth).
+ * costs two seconds.  Every change and every refusal goes to the system log
+ * (auth).
  *
  * The exit status: 0 changed, 1 failed, 2 usage, 3 the current password
- * (or the Secure PIN or recovery code) is wrong, 4 the new password is refused (too short, and so on), 5 the
- * two new passwords differ.
+ * (or the Secure PIN or recovery code) is wrong, 4 the new password is
+ * refused (too short, and so on), 5 the two new passwords differ.
  */
 
 #include "userland/base/common/account.h"
