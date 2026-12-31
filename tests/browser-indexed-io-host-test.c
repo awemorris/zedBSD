@@ -78,6 +78,14 @@ static void write_one(struct rig *rig, const char *name, enum wb_idb_result expe
 static void test_waiting_writes(void);
 static void test_remove_later(void);
 static void test_placed(void);
+static size_t log_reads(struct rig *rig, const char *name);
+static enum wb_idb_read read_name(struct rig *rig, const char *name);
+static void put_record(struct rig *rig, const char *name, uint32_t kind, const char *body);
+static void test_read_answers(void);
+static void test_read_names(void);
+static void test_given_up(void);
+static void test_given_up_others(void);
+static uint64_t fnv_of_record(const unsigned char *bytes, size_t length);
 
 /* Records one check and names the failing line. */
 #define CHECK(ok) test_check((ok), #ok, __LINE__)
@@ -108,6 +116,12 @@ main(void)
 	test_waiting_writes();
 	test_remove_later();
 	test_placed();
+
+	/* The reads and the names they keep or give up. */
+	test_read_answers();
+	test_read_names();
+	test_given_up();
+	test_given_up_others();
 
 	/* Reports the counts; the last line says whether all passed. */
 	printf("checks=%u failures=%u\n", test_checks, test_failures);
@@ -930,4 +944,374 @@ test_placed(void)
 	wb_buffer_release(&old);
 	wb_buffer_release(&new);
 	rig_close(&rig);
+}
+
+/* Records of another H and of this one, to be probed. */
+#define NAME_CATALOGUE	"c-00000000000000aa-0"
+#define NAME_MANIFEST	"b-00000000000000aa-00000000000000bb-1"
+#define OTHER_CATALOGUE	"c-00000000000000cc-0"
+#define OTHER_MANIFEST	"b-00000000000000cc-00000000000000bb-1"
+
+/* Counts the reads of a name in the store's log. */
+static size_t
+log_reads(
+	struct rig *rig,
+	const char *name)
+{
+	size_t total;
+	size_t count;
+	size_t at;
+
+	/* Each match from the last one on. */
+	total = wb_crash_store_log_count(rig->store);
+	count = 0;
+	for (at = log_find(rig, 'R', name, 0); at < total; at = log_find(rig, 'R', name, at + 1U))
+		count++;
+	return count;
+}
+
+/* Reads a record of the kind the name is of and tells the answer; a found one is checked to be whole. */
+static enum wb_idb_read
+read_name(
+	struct rig *rig,
+	const char *name)
+{
+	struct wb_buffer out;
+	enum wb_idb_read read;
+	uint32_t kind;
+
+	/* The kind of the name's letter. */
+	kind = WB_IDB_RECORD_LOG;
+	if (name[0] == 'c')
+		kind = WB_IDB_RECORD_CATALOGUE;
+	if (name[0] == 'b')
+		kind = WB_IDB_RECORD_MANIFEST;
+
+	/* Nothing is appended unless it is found. */
+	wb_buffer_init(&out);
+	read = wb_idb_io_read(rig->io, name, kind, &out);
+	if (read == WB_IDB_FOUND)
+		CHECK(out.length >= WB_IDB_RECORD_HEADER);
+	else
+		CHECK(out.length == 0);
+	wb_buffer_release(&out);
+	return read;
+}
+
+/* Puts a whole record of the kind directly into the store. */
+static void
+put_record(
+	struct rig *rig,
+	const char *name,
+	uint32_t kind,
+	const char *body)
+{
+	struct wb_buffer record;
+
+	/* Made as the engine makes one. */
+	make_record(&record, kind, body);
+	CHECK(wb_crash_store_put(rig->store, BROWSER_STORAGE_INDEXED, name, record.data, record.length) == 0);
+	wb_buffer_release(&record);
+}
+
+/* The 64-bit FNV-1a of the records' description, over a record with its checksum field zero. */
+static uint64_t
+fnv_of_record(
+	const unsigned char *bytes,
+	size_t length)
+{
+	uint64_t hash;
+	unsigned char byte;
+	size_t i;
+
+	/* The checksum field is eight bytes at 24. */
+	hash = UINT64_C(14695981039346656037);
+	for (i = 0; i < length; i++) {
+		byte = bytes[i];
+		if (i >= 24 && i < 32)
+			byte = 0;
+		hash ^= byte;
+		hash *= UINT64_C(1099511628211);
+	}
+	return hash;
+}
+
+/* The five answers of one read. */
+static void
+test_read_answers(void)
+{
+	struct rig rig;
+	struct wb_buffer record;
+	struct wb_buffer out;
+	struct done_seen seen;
+	struct wb_idb_batch *batch;
+	uint64_t checksum;
+	unsigned i;
+
+	/* Found: the whole record, after what out held. */
+	CHECK(rig_open(&rig) == 0);
+	wb_crash_store_enable_log(rig.store, 1);
+	make_record(&record, WB_IDB_RECORD_LOG, "body");
+	put_record(&rig, NAME_A, WB_IDB_RECORD_LOG, "body");
+	wb_buffer_init(&out);
+	CHECK(wb_buffer_append(&out, "xy", 2) == 0);
+	CHECK(wb_idb_io_read(rig.io, NAME_A, WB_IDB_RECORD_LOG, &out) == WB_IDB_FOUND);
+	CHECK(out.length == 2 + record.length);
+	CHECK(memcmp(out.data + 2, record.data, record.length) == 0);
+	wb_buffer_release(&out);
+
+	/* Absent: a name not in the table, without asking the backend. */
+	CHECK(read_name(&rig, NAME_B) == WB_IDB_ABSENT);
+	CHECK(log_reads(&rig, NAME_B) == 0);
+
+	/* One damaged read is found the second time; two are damage. */
+	CHECK(wb_crash_store_read_fault(rig.store, NAME_A, EINVAL, 1) == 0);
+	i = (unsigned)log_reads(&rig, NAME_A);
+	CHECK(read_name(&rig, NAME_A) == WB_IDB_FOUND);
+	CHECK(log_reads(&rig, NAME_A) == i + 2U);
+	CHECK(wb_crash_store_read_fault(rig.store, NAME_A, EINVAL, 2) == 0);
+	CHECK(read_name(&rig, NAME_A) == WB_IDB_DAMAGED);
+	CHECK(read_name(&rig, NAME_A) == WB_IDB_FOUND);
+
+	/* Another kind is damage too, and a record too large. */
+	wb_buffer_init(&out);
+	CHECK(wb_idb_io_read(rig.io, NAME_A, WB_IDB_RECORD_LEAF, &out) == WB_IDB_DAMAGED);
+	CHECK(out.length == 0);
+	wb_buffer_release(&out);
+	CHECK(wb_crash_store_read_fault(rig.store, NAME_A, EFBIG, 1) == 0);
+	CHECK(read_name(&rig, NAME_A) == WB_IDB_DAMAGED);
+
+	/* Failures whose cause may pass are read again at once and never given up. */
+	CHECK(wb_crash_store_read_fault(rig.store, NAME_A, ENOMEM, 0) == 0);
+	i = (unsigned)log_reads(&rig, NAME_A);
+	CHECK(read_name(&rig, NAME_A) == WB_IDB_UNKNOWN);
+	CHECK(read_name(&rig, NAME_A) == WB_IDB_UNKNOWN);
+	CHECK(log_reads(&rig, NAME_A) == i + 2U);
+	CHECK(wb_idb_io_wait_ms(rig.io) == UINT32_MAX);
+	for (i = 0; i < 3600; i++)
+		rig_advance(&rig, 1000);
+	CHECK(read_name(&rig, NAME_A) == WB_IDB_UNKNOWN);
+	CHECK(wb_crash_store_read_fault(rig.store, NAME_A, EMFILE, 1) == 0);
+	CHECK(read_name(&rig, NAME_A) == WB_IDB_UNKNOWN);
+	CHECK(wb_crash_store_read_fault(rig.store, NAME_A, EACCES, 1) == 0);
+	CHECK(read_name(&rig, NAME_A) == WB_IDB_UNKNOWN);
+	CHECK(wb_crash_store_read_fault(rig.store, NAME_A, EBUSY, 1) == 0);
+	CHECK(read_name(&rig, NAME_A) == WB_IDB_UNKNOWN);
+	wb_crash_store_read_faults_clear(rig.store);
+	CHECK(read_name(&rig, NAME_A) == WB_IDB_FOUND);
+
+	/* A whole record of version 2 stays unknown, an hour later too. */
+	CHECK(record.data[12] == 1);
+	record.data[12] = 2;
+	checksum = fnv_of_record(record.data, record.length);
+	for (i = 0; i < 8; i++)
+		record.data[24 + i] = (unsigned char)(checksum >> (8U * i));
+	CHECK(wb_crash_store_put(rig.store, BROWSER_STORAGE_INDEXED, NAME_A, record.data, record.length) == 0);
+	CHECK(read_name(&rig, NAME_A) == WB_IDB_UNKNOWN);
+	for (i = 0; i < 3600; i++)
+		rig_advance(&rig, 1000);
+	CHECK(read_name(&rig, NAME_A) == WB_IDB_UNKNOWN);
+
+	/* A write not yet given to the queue answers with its bytes, a remove with absent. */
+	wb_buffer_release(&record);
+	make_record(&record, WB_IDB_RECORD_LOG, "unsent");
+	wb_crash_store_set_gate(rig.store, 1);
+	memset(&seen, 0, sizeof(seen));
+	CHECK(wb_idb_batch_open(rig.io, done_count, &seen, &batch) == WB_IDB_OK);
+	CHECK(batch_put(batch, NAME_D, 5 * MIB, 1) == WB_IDB_OK);
+	CHECK(batch_put(batch, NAME_E, 5 * MIB, 1) == WB_IDB_OK);
+	wb_buffer_init(&out);
+	CHECK(wb_buffer_append(&out, record.data, record.length) == 0);
+	CHECK(wb_idb_batch_write(batch, NAME_B, &out) == WB_IDB_OK);
+	CHECK(wb_idb_batch_remove(batch, NAME_C) == WB_IDB_OK);
+	wb_buffer_init(&out);
+	CHECK(wb_idb_io_read(rig.io, NAME_B, WB_IDB_RECORD_LOG, &out) == WB_IDB_FOUND);
+	CHECK(out.length == record.length);
+	CHECK(memcmp(out.data, record.data, record.length) == 0);
+	wb_buffer_release(&out);
+	CHECK(read_name(&rig, NAME_C) == WB_IDB_ABSENT);
+	CHECK(read_name(&rig, NAME_E) == WB_IDB_DAMAGED);
+	wb_idb_batch_close(batch);
+	wb_crash_store_set_gate(rig.store, 0);
+	rig_settle(&rig);
+	CHECK(seen.calls == 1);
+	CHECK(read_name(&rig, NAME_B) == WB_IDB_FOUND);
+	wb_buffer_release(&record);
+	rig_close(&rig);
+}
+
+/* What the reads do with the table of names, one row of it at a time. */
+static void
+test_read_names(void)
+{
+	struct rig rig;
+	struct done_seen seen;
+	struct wb_idb_batch *batch;
+	size_t writes;
+
+	/* A listed name is surely there: one lie is unknown, nothing is written or removed. */
+	CHECK(rig_open(&rig) == 0);
+	wb_crash_store_enable_log(rig.store, 1);
+	put_record(&rig, NAME_A, WB_IDB_RECORD_LOG, "a");
+	CHECK(wb_idb_io_ready(rig.io) == WB_IDB_OK);
+	writes = wb_crash_store_attempts(rig.store);
+	CHECK(wb_crash_store_read_fault(rig.store, NAME_A, ENOENT, 1) == 0);
+	CHECK(read_name(&rig, NAME_A) == WB_IDB_UNKNOWN);
+	CHECK(names_has(&rig, NAME_A) == 1);
+	rig_advance(&rig, 2000);
+	CHECK(read_name(&rig, NAME_A) == WB_IDB_FOUND);
+	CHECK(wb_crash_store_attempts(rig.store) == writes);
+
+	/* A new name whose write failed is absent at once. */
+	wb_crash_store_fail_at(rig.store, wb_crash_store_attempts(rig.store), 1, EIO);
+	write_one(&rig, NAME_B, WB_IDB_FAILED);
+	CHECK(names_has(&rig, NAME_B) == 1);
+	CHECK(read_name(&rig, NAME_B) == WB_IDB_ABSENT);
+	CHECK(names_has(&rig, NAME_B) == 0);
+
+	/* A written name is surely there. */
+	write_one(&rig, NAME_B, WB_IDB_OK);
+	CHECK(wb_crash_store_read_fault(rig.store, NAME_B, ENOENT, 1) == 0);
+	CHECK(read_name(&rig, NAME_B) == WB_IDB_UNKNOWN);
+	rig_advance(&rig, 2000);
+
+	/* A failed write over a sure name leaves it sure. */
+	wb_crash_store_fail_at(rig.store, wb_crash_store_attempts(rig.store), 1, EIO);
+	write_one(&rig, NAME_B, WB_IDB_FAILED);
+	CHECK(wb_crash_store_read_fault(rig.store, NAME_B, ENOENT, 1) == 0);
+	CHECK(read_name(&rig, NAME_B) == WB_IDB_UNKNOWN);
+	rig_advance(&rig, 2000);
+	CHECK(names_has(&rig, NAME_B) == 1);
+
+	/* A failed remove leaves it maybe there: then "absent" is believed. */
+	wb_crash_store_fail_at(rig.store, wb_crash_store_attempts(rig.store), 1, EIO);
+	CHECK(wb_idb_io_remove_now(rig.io, NAME_B) == WB_IDB_FAILED);
+	CHECK(wb_crash_store_read_fault(rig.store, NAME_B, ENOENT, 1) == 0);
+	CHECK(read_name(&rig, NAME_B) == WB_IDB_ABSENT);
+	CHECK(names_has(&rig, NAME_B) == 0);
+
+	/* A remove followed by a write that fails leaves it maybe there. */
+	memset(&seen, 0, sizeof(seen));
+	wb_crash_store_fail_at(rig.store, wb_crash_store_attempts(rig.store) + 1U, 1, EIO);
+	CHECK(wb_idb_batch_open(rig.io, done_count, &seen, &batch) == WB_IDB_OK);
+	CHECK(wb_idb_batch_remove(batch, NAME_A) == WB_IDB_OK);
+	CHECK(batch_put(batch, NAME_A, 10, 3) == WB_IDB_OK);
+	wb_idb_batch_close(batch);
+	rig_settle(&rig);
+	CHECK(seen.result == WB_IDB_FAILED);
+	CHECK(names_has(&rig, NAME_A) == 1);
+	CHECK(read_name(&rig, NAME_A) == WB_IDB_ABSENT);
+	CHECK(names_has(&rig, NAME_A) == 0);
+
+	/* A read before the completion of a remove is absent, not a failure. */
+	put_record(&rig, NAME_C, WB_IDB_RECORD_LOG, "c");
+	CHECK(rig_restart(&rig, 0) == 0);
+	CHECK(wb_idb_io_ready(rig.io) == WB_IDB_OK);
+	wb_idb_io_remove(rig.io, NAME_C);
+	CHECK(read_name(&rig, NAME_C) == WB_IDB_ABSENT);
+	rig_settle(&rig);
+	CHECK(read_name(&rig, NAME_C) == WB_IDB_ABSENT);
+	rig_close(&rig);
+}
+
+/* A name that stays unreadable is given up after 42 seconds, with four reads. */
+static void
+test_given_up(void)
+{
+	struct rig rig;
+	unsigned second;
+	unsigned i;
+
+	/* One record with EIO, beside a catalogue of its H that reads. */
+	CHECK(rig_open(&rig) == 0);
+	wb_crash_store_enable_log(rig.store, 1);
+	put_record(&rig, NAME_A, WB_IDB_RECORD_LOG, "a");
+	put_record(&rig, NAME_CATALOGUE, WB_IDB_RECORD_CATALOGUE, "c");
+	CHECK(wb_crash_store_read_fault(rig.store, NAME_A, EIO, 0) == 0);
+	CHECK(read_name(&rig, NAME_A) == WB_IDB_UNKNOWN);
+	for (i = 0; i < 1000; i++)
+		CHECK(read_name(&rig, NAME_A) == WB_IDB_UNKNOWN);
+	for (second = 1; second <= 41; second++) {
+		rig_advance(&rig, 1000);
+		CHECK(read_name(&rig, NAME_A) == WB_IDB_UNKNOWN);
+		if (second == 1)
+			CHECK(log_reads(&rig, NAME_A) == 1);
+		if (second == 2)
+			CHECK(log_reads(&rig, NAME_A) == 2);
+		if (second == 11)
+			CHECK(log_reads(&rig, NAME_A) == 2);
+		if (second == 12)
+			CHECK(log_reads(&rig, NAME_A) == 3);
+	}
+	CHECK(log_reads(&rig, NAME_A) == 3);
+	rig_advance(&rig, 1000);
+	CHECK(log_reads(&rig, NAME_A) == 4);
+	CHECK(read_name(&rig, NAME_A) == WB_IDB_GIVEN_UP);
+	CHECK(log_reads(&rig, NAME_A) == 4);
+	CHECK(wb_idb_io_wait_ms(rig.io) == UINT32_MAX);
+
+	/* A write of it makes it readable again. */
+	wb_crash_store_read_faults_clear(rig.store);
+	write_one(&rig, NAME_A, WB_IDB_OK);
+	CHECK(read_name(&rig, NAME_A) != WB_IDB_GIVEN_UP);
+
+	/* One good read before the fourth forgets the count. */
+	put_record(&rig, NAME_B, WB_IDB_RECORD_LOG, "b");
+	CHECK(rig_restart(&rig, 0) == 0);
+	CHECK(wb_crash_store_read_fault(rig.store, NAME_B, EIO, 2) == 0);
+	CHECK(read_name(&rig, NAME_B) == WB_IDB_UNKNOWN);
+	rig_advance(&rig, 2000);
+	CHECK(read_name(&rig, NAME_B) == WB_IDB_UNKNOWN);
+	rig_advance(&rig, 10000);
+	CHECK(read_name(&rig, NAME_B) == WB_IDB_FOUND);
+	CHECK(wb_idb_io_wait_ms(rig.io) == UINT32_MAX);
+	rig_close(&rig);
+
+	/* When nothing reads, an hour later it is still unknown, and it is read every 30 s. */
+	CHECK(rig_open(&rig) == 0);
+	wb_crash_store_enable_log(rig.store, 1);
+	put_record(&rig, NAME_A, WB_IDB_RECORD_LOG, "a");
+	put_record(&rig, NAME_CATALOGUE, WB_IDB_RECORD_CATALOGUE, "c");
+	CHECK(wb_idb_io_ready(rig.io) == WB_IDB_OK);
+	wb_crash_store_fail_reads(rig.store, EIO);
+	CHECK(read_name(&rig, NAME_A) == WB_IDB_UNKNOWN);
+	CHECK(read_name(&rig, NAME_CATALOGUE) == WB_IDB_UNKNOWN);
+	for (second = 1; second <= 3600; second++)
+		rig_advance(&rig, 1000);
+	CHECK(read_name(&rig, NAME_A) == WB_IDB_UNKNOWN);
+	CHECK(read_name(&rig, NAME_CATALOGUE) == WB_IDB_UNKNOWN);
+	CHECK(wb_idb_io_wait_ms(rig.io) <= 30000);
+	CHECK(log_reads(&rig, NAME_A) > 100);
+
+	/* The disk coming back ends it. */
+	wb_crash_store_fail_reads(rig.store, 0);
+	rig_advance(&rig, 30000);
+	CHECK(read_name(&rig, NAME_A) == WB_IDB_FOUND);
+	CHECK(read_name(&rig, NAME_CATALOGUE) == WB_IDB_FOUND);
+	rig_close(&rig);
+}
+
+/* What proves the disk reads: a catalogue or manifest of the H, or any catalogue. */
+static void
+test_given_up_others(void)
+{
+	const char *others[4] = { NAME_MANIFEST, OTHER_CATALOGUE, OTHER_MANIFEST, NAME_B };
+	uint32_t kinds[4] = { WB_IDB_RECORD_MANIFEST, WB_IDB_RECORD_CATALOGUE, WB_IDB_RECORD_MANIFEST, WB_IDB_RECORD_LOG };
+	enum wb_idb_read answers[4] = { WB_IDB_GIVEN_UP, WB_IDB_GIVEN_UP, WB_IDB_UNKNOWN, WB_IDB_UNKNOWN };
+	struct rig rig;
+	unsigned round;
+	unsigned second;
+
+	for (round = 0; round < 4; round++) {
+		/* The failing record and one other that reads. */
+		CHECK(rig_open(&rig) == 0);
+		put_record(&rig, NAME_A, WB_IDB_RECORD_LOG, "a");
+		put_record(&rig, others[round], kinds[round], "o");
+		CHECK(wb_crash_store_read_fault(rig.store, NAME_A, EIO, 0) == 0);
+		CHECK(read_name(&rig, NAME_A) == WB_IDB_UNKNOWN);
+		for (second = 1; second <= 43; second++)
+			rig_advance(&rig, 1000);
+		CHECK(read_name(&rig, NAME_A) == answers[round]);
+		rig_close(&rig);
+	}
 }

@@ -17,8 +17,11 @@
 #include <stddef.h>
 #include <string.h>
 
-/* The longest a settle waits by the clock for something that is tried again soon, in ms. */
-#define RIG_SHORT_WAIT	1000U
+/*
+ * The longest a settle waits by the clock: the back-off of a full queue.  The
+ * reads that are tried again (seconds later) are left to the test's clock.
+ */
+#define RIG_SHORT_WAIT	50U
 
 /* The most rounds a settle takes before it gives up. */
 #define RIG_ROUNDS	100000U

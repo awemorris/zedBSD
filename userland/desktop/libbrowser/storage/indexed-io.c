@@ -47,8 +47,25 @@
 #define IO_NOMEM_MS		5000U
 #define IO_NOMEM_WAITS		(IO_NOMEM_MS / IO_RETRY_MS)
 
+/* The reads of a name before it may be given up, and how long after each failed one the next comes, in ms. */
+#define IO_READ_TRIES		4U
+#define IO_READ_AGAIN_FIRST_MS	2000U
+#define IO_READ_AGAIN_SECOND_MS	10000U
+#define IO_READ_AGAIN_MS	30000U
+
 /* Nanoseconds in one millisecond. */
 #define IO_NS_PER_MS		UINT64_C(1000000)
+
+/* How one read of a record from the backend came out. */
+enum io_answer {
+	IO_GOOD,		/* a whole record of the kind */
+	IO_BROKEN,		/* read, but its header or checksum is wrong */
+	IO_TOO_LARGE,		/* larger than a record may be */
+	IO_NEWER,		/* whole, of a version not known here */
+	IO_GONE,		/* the backend says there is none */
+	IO_UNREAD,		/* EIO: counted toward giving up */
+	IO_LATER		/* a failure whose cause may pass */
+};
 
 /* What an operation asks of the backend. */
 enum io_kind {
@@ -92,11 +109,19 @@ struct io_later {
 	struct io_op *op;
 };
 
-/* What the engine knows of a name on the disk (the region of an entry of names). */
+/*
+ * What the engine knows of a name on the disk (the region of an entry of
+ * names).  A name with failures that is not given up is read again by the
+ * pump at next_ms; the failures and the giving up live in memory only, so a
+ * new run of the program counts from the start.
+ */
 struct io_name {
 	int sure;			/* 1: there; 0: there or not */
 	uint64_t written;		/* the number of the latest write given to the queue */
 	unsigned removing;		/* removes given to the queue and not yet handled */
+	unsigned failures;		/* failed reads counted, 0 once it is read */
+	uint64_t next_ms;
+	int given_up;			/* it will not be read: WB_IDB_GIVEN_UP */
 };
 
 /* The newest operation of a name not yet given to the queue (the region of an entry of unsent). */
@@ -132,7 +157,7 @@ struct wb_idb_batch {
  * queue's hands, the numbers (sequence: the last given; flushed: the largest
  * of a write that succeeded), the back-off of a full queue, the tables, the
  * removes that wait for a flush (in the order they were asked, so that their
- * marks never fall) and the batches.
+ * marks never fall), the count of names being read again and the batches.
  */
 struct wb_idb_io {
 	struct wb_storage_queue *queue;
@@ -158,6 +183,7 @@ struct wb_idb_io {
 	struct wb_idb_table later;
 	struct io_op *later_head;
 	struct io_op *later_tail;
+	size_t suspects;		/* names with failures, not given up, to read again */
 	struct wb_idb_batch *batches;
 	struct wb_idb_batch *ready_head;
 	struct wb_idb_batch *ready_tail;
@@ -200,6 +226,16 @@ static void io_later_unlink(struct wb_idb_io *io, struct io_op *op);
 static void io_later_withdraw(struct wb_idb_io *io, const char *name);
 static void io_later_send(struct wb_idb_io *io);
 static uint32_t io_kind_of_name(const char *name);
+static void io_name_forget(struct wb_idb_io *io, struct io_name *state);
+static void io_name_drop(struct wb_idb_io *io, struct wb_idb_entry *entry);
+static enum wb_idb_read io_read_unsent(const struct io_op *op, uint32_t kind, struct wb_buffer *out);
+static enum io_answer io_read_once(struct wb_idb_io *io, const char *name, uint32_t kind, struct wb_buffer *out);
+static void io_read_failed(struct wb_idb_io *io, struct wb_idb_entry *entry);
+static uint32_t io_read_gap(unsigned failures);
+static int io_probe(struct wb_idb_io *io, const struct wb_idb_entry *self);
+static int io_probe_under(struct wb_idb_io *io, const struct wb_idb_entry *self, const char *prefix);
+static void io_read_again(struct wb_idb_io *io);
+static uint32_t io_until(uint64_t now, uint64_t when);
 
 /*
  * Makes the layer over a queue.
@@ -389,6 +425,9 @@ wb_idb_io_pump(
 	/* What the storage thread finished. */
 	io_take_arrived(io);
 
+	/* The names that failed to be read and are due again. */
+	io_read_again(io);
+
 	/* The removes whose flush has happened. */
 	io_later_send(io);
 
@@ -406,8 +445,11 @@ uint32_t
 wb_idb_io_wait_ms(
 	struct wb_idb_io *io)
 {
+	struct wb_idb_entry *entry;
+	struct io_name *state;
 	uint64_t now;
-	uint64_t left;
+	uint32_t wait;
+	uint32_t left;
 	int landed;
 
 	/* A completion that landed is work now. */
@@ -428,23 +470,30 @@ wb_idb_io_wait_ms(
 	if (io->later_head != NULL && io->later_head->mark < io->flushed)
 		return 0;
 
-	/* What waits and can be sent at once, or after the back-off. */
-	if (io->wait_head == NULL)
-		return UINT32_MAX;
-	if (io->blocked != 0) {
-		now = io->calls.now_ms(io->calls.context);
-		if (now >= io->blocked_until)
+	/* What waits can be sent at once, after the back-off, or at a completion that wakes the engine by itself. */
+	wait = UINT32_MAX;
+	now = io->calls.now_ms(io->calls.context);
+	if (io->wait_head != NULL) {
+		if (io->blocked != 0)
+			wait = io_until(now, io->blocked_until);
+		else if (io->flying_bytes == 0 || io->wait_head->length <= WB_IDB_IO_WINDOW - io->flying_bytes)
 			return 0;
-		left = io->blocked_until - now;
-		return (uint32_t)left;
 	}
 
-	/* A full window waits for a completion, which wakes the engine by itself. */
-	if (io->flying_bytes != 0 && io->wait_head->length > WB_IDB_IO_WINDOW - io->flying_bytes)
-		return UINT32_MAX;
+	/* The soonest name to be read again. */
+	if (io->suspects == 0)
+		return wait;
+	for (entry = wb_idb_table_first(&io->names); entry != NULL; entry = wb_idb_table_next(entry)) {
+		state = entry->extra;
+		if (state->failures == 0 || state->given_up != 0)
+			continue;
+		left = io_until(now, state->next_ms);
+		if (left < wait)
+			wait = left;
+	}
 
-	/* Something can be sent now. */
-	return 0;
+	/* Tells the soonest of them. */
+	return wait;
 }
 
 /*
@@ -700,6 +749,82 @@ wb_idb_io_remove_later(
 }
 
 /*
+ * Reads a record and checks its header.
+ */
+enum wb_idb_read
+wb_idb_io_read(
+	struct wb_idb_io *io,
+	const char *name,
+	uint32_t kind,
+	struct wb_buffer *out)
+{
+	struct wb_idb_entry *entry;
+	struct io_unsent *unsent;
+	struct io_name *state;
+	enum io_answer answer;
+	enum wb_idb_read read;
+	int ready;
+
+	/* What waits to be given to the queue is what the record will hold. */
+	entry = io_find(&io->unsent, name);
+	if (entry != NULL) {
+		unsent = entry->extra;
+		read = io_read_unsent(unsent->newest, kind, out);
+		return read;
+	}
+
+	/* Without the names nothing is known. */
+	ready = wb_idb_io_ready(io);
+	if (ready != WB_IDB_OK)
+		return WB_IDB_UNKNOWN;
+
+	/* A name not in the table is not on the disk. */
+	entry = io_find(&io->names, name);
+	if (entry == NULL)
+		return WB_IDB_ABSENT;
+
+	/* A name given up, or one that failed and waits to be read again, is not read now. */
+	state = entry->extra;
+	if (state->given_up != 0)
+		return WB_IDB_GIVEN_UP;
+	if (state->failures != 0)
+		return WB_IDB_UNKNOWN;
+
+	/* Damage is only damage when a second read says it again. */
+	answer = io_read_once(io, name, kind, out);
+	if (answer == IO_BROKEN)
+		answer = io_read_once(io, name, kind, out);
+
+	/* What the read says. */
+	switch (answer) {
+	case IO_GOOD:
+		return WB_IDB_FOUND;
+	case IO_BROKEN:
+	case IO_TOO_LARGE:
+		return WB_IDB_DAMAGED;
+	case IO_GONE:
+		/* A remove on its way took it; a name maybe there is not; a name surely there failed to be read. */
+		if (state->removing != 0)
+			return WB_IDB_ABSENT;
+		if (state->sure == 0) {
+			io_name_drop(io, entry);
+			return WB_IDB_ABSENT;
+		}
+		io_read_failed(io, entry);
+		return WB_IDB_UNKNOWN;
+	case IO_UNREAD:
+		io_read_failed(io, entry);
+		return WB_IDB_UNKNOWN;
+	case IO_NEWER:
+	case IO_LATER:
+		break;
+	}
+
+	/* A newer version, or a failure that may pass. */
+	return WB_IDB_UNKNOWN;
+}
+
+/*
  * Reads a record back after its write failed.
  */
 int
@@ -744,7 +869,7 @@ wb_idb_io_placed(
 			return 1;
 		entry = io_find(&io->names, name);
 		if (entry != NULL)
-			io_drop_entry(&io->names, entry);
+			io_name_drop(io, entry);
 		return 0;
 	}
 
@@ -1363,6 +1488,7 @@ io_note_done(
 		if (error != 0)
 			return;
 		state->sure = 1;
+		io_name_forget(io, state);
 		if (op->sequence > io->flushed)
 			io->flushed = op->sequence;
 		return;
@@ -1385,7 +1511,7 @@ io_note_done(
 	}
 
 	/* Removed. */
-	io_drop_entry(&io->names, entry);
+	io_name_drop(io, entry);
 }
 
 /* Tells the batch of an operation how it went, and frees it. */
@@ -1797,4 +1923,318 @@ io_kind_of_name(
 	default:
 		return 0;
 	}
+}
+
+/* Forgets the failed reads of a name. */
+static void
+io_name_forget(
+	struct wb_idb_io *io,
+	struct io_name *state)
+{
+	/* A name that was waiting to be read again no longer does. */
+	if (state->failures != 0 && state->given_up == 0)
+		io->suspects--;
+	state->failures = 0;
+	state->given_up = 0;
+}
+
+/* Takes a name out of the names table. */
+static void
+io_name_drop(
+	struct wb_idb_io *io,
+	struct wb_idb_entry *entry)
+{
+	/* It may be on the list of those read again. */
+	io_name_forget(io, entry->extra);
+	io_drop_entry(&io->names, entry);
+}
+
+/* Answers a read from the newest operation not yet given to the queue. */
+static enum wb_idb_read
+io_read_unsent(
+	const struct io_op *op,
+	uint32_t kind,
+	struct wb_buffer *out)
+{
+	const unsigned char *body;
+	size_t body_length;
+	int error;
+
+	/* A record about to be removed is not there. */
+	if (op->kind == IO_REMOVE)
+		return WB_IDB_ABSENT;
+
+	/* The bytes are checked as those of the disk are. */
+	error = wb_idb_record_check(op->bytes.data, op->bytes.length, kind, &body, &body_length);
+	if (error == ENOTSUP)
+		return WB_IDB_UNKNOWN;
+	if (error != 0)
+		return WB_IDB_DAMAGED;
+
+	/* Gives the whole record. */
+	error = wb_buffer_append(out, op->bytes.data, op->bytes.length);
+	if (error != 0)
+		return WB_IDB_UNKNOWN;
+
+	/* Succeeded: what will be written. */
+	return WB_IDB_FOUND;
+}
+
+/* Reads a record once; on IO_GOOD the record is appended to out, otherwise out is as it was. */
+static enum io_answer
+io_read_once(
+	struct wb_idb_io *io,
+	const char *name,
+	uint32_t kind,
+	struct wb_buffer *out)
+{
+	const unsigned char *body;
+	size_t body_length;
+	size_t start;
+	size_t length;
+	int found;
+	int error;
+
+	/* Asks the queue; it appends nothing when it fails or finds nothing. */
+	start = out->length;
+	found = 0;
+	error = wb_storage_queue_read(io->queue, BROWSER_STORAGE_INDEXED, name, out, &found);
+	if (error == EIO)
+		return IO_UNREAD;
+	if (error == EFBIG)
+		return IO_TOO_LARGE;
+	if (error != 0)
+		return IO_LATER;
+	if (found == 0)
+		return IO_GONE;
+
+	/* Checks the header and the checksum, and takes the record back out when they are wrong. */
+	length = out->length - start;
+	error = wb_idb_record_check(out->data + start, length, kind, &body, &body_length);
+	if (error != 0) {
+		out->length = start;
+		if (out->data != NULL)
+			out->data[start] = 0;
+		if (error == ENOTSUP)
+			return IO_NEWER;
+		return IO_BROKEN;
+	}
+
+	/* Succeeded: a whole record. */
+	return IO_GOOD;
+}
+
+/*
+ * Counts a failed read; the fourth in a row, when another record can be read,
+ * gives the name up.
+ */
+static void
+io_read_failed(
+	struct wb_idb_io *io,
+	struct wb_idb_entry *entry)
+{
+	struct io_name *state;
+	uint64_t now;
+	int readable;
+
+	/* The first one puts the name among those read again. */
+	state = entry->extra;
+	if (state->failures == 0)
+		io->suspects++;
+	state->failures++;
+
+	/* After the fourth, a disk that reads something else is not the cause. */
+	if (state->failures >= IO_READ_TRIES) {
+		readable = io_probe(io, entry);
+		if (readable != 0) {
+			state->given_up = 1;
+			io->suspects--;
+			return;
+		}
+	}
+
+	/* Reads it again after the gap. */
+	now = io->calls.now_ms(io->calls.context);
+	state->next_ms = now + io_read_gap(state->failures);
+}
+
+/* How long after the failed read number failures the next one comes: 2 s, 10 s, then 30 s. */
+static uint32_t
+io_read_gap(
+	unsigned failures)
+{
+	/* 2, 12 and 42 seconds after the first. */
+	if (failures <= 1U)
+		return IO_READ_AGAIN_FIRST_MS;
+	if (failures == 2U)
+		return IO_READ_AGAIN_SECOND_MS;
+	return IO_READ_AGAIN_MS;
+}
+
+/*
+ * Tells whether some record can be read: a catalogue or manifest of the same
+ * H first, then any catalogue.
+ */
+static int
+io_probe(
+	struct wb_idb_io *io,
+	const struct wb_idb_entry *self)
+{
+	struct wb_idb_name name;
+	char text[WB_IDB_NAME_MAX];
+	char prefix[WB_IDB_NAME_MAX];
+	int error;
+	int found;
+
+	/* The H comes from the name of the record that failed. */
+	error = 1;
+	if (self->key_length < sizeof(text)) {
+		memcpy(text, self->key, self->key_length);
+		text[self->key_length] = '\0';
+		error = wb_idb_name_read(text, &name);
+	}
+
+	/* The catalogues and then the manifests of that H. */
+	if (error == 0) {
+		name.kind = 'c';
+		wb_idb_name_prefix(&name, 1, prefix);
+		found = io_probe_under(io, self, prefix);
+		if (found != 0)
+			return 1;
+		name.kind = 'b';
+		wb_idb_name_prefix(&name, 1, prefix);
+		found = io_probe_under(io, self, prefix);
+		if (found != 0)
+			return 1;
+	}
+
+	/* Any catalogue. */
+	found = io_probe_under(io, self, "c-");
+	return found;
+}
+
+/* Tells whether a record whose name starts with prefix can be read, leaving out self and those that failed. */
+static int
+io_probe_under(
+	struct wb_idb_io *io,
+	const struct wb_idb_entry *self,
+	const char *prefix)
+{
+	struct wb_idb_entry *entry;
+	struct io_name *state;
+	struct wb_buffer bytes;
+	char text[WB_IDB_NAME_MAX];
+	enum io_answer answer;
+	size_t length;
+	uint32_t kind;
+	int compared;
+
+	/* Walks while the names start so. */
+	length = strlen(prefix);
+	for (entry = wb_idb_table_from(&io->names, (const unsigned char *)prefix, length, 0); entry != NULL; entry = wb_idb_table_next(entry)) {
+		if (entry->key_length < length || entry->key_length >= sizeof(text))
+			break;
+		compared = memcmp(entry->key, prefix, length);
+		if (compared != 0)
+			break;
+		state = entry->extra;
+		if (entry == self || state->failures != 0)
+			continue;
+
+		/* A whole record read proves the disk reads. */
+		memcpy(text, entry->key, entry->key_length);
+		text[entry->key_length] = '\0';
+		kind = io_kind_of_name(text);
+		wb_buffer_init(&bytes);
+		answer = io_read_once(io, text, kind, &bytes);
+		wb_buffer_release(&bytes);
+		if (answer == IO_GOOD)
+			return 1;
+	}
+
+	/* None of them could be read. */
+	return 0;
+}
+
+/* Reads again the names whose time has come. */
+static void
+io_read_again(
+	struct wb_idb_io *io)
+{
+	struct wb_idb_entry *entry;
+	struct wb_idb_entry *next;
+	struct io_name *state;
+	struct wb_buffer bytes;
+	char text[WB_IDB_NAME_MAX];
+	enum io_answer answer;
+	uint64_t now;
+	uint32_t kind;
+
+	/* Nothing waits to be read again. */
+	if (io->suspects == 0)
+		return;
+
+	/* Each name that is due. */
+	now = io->calls.now_ms(io->calls.context);
+	for (entry = wb_idb_table_first(&io->names); entry != NULL; entry = next) {
+		next = wb_idb_table_next(entry);
+		state = entry->extra;
+		if (state->failures == 0 || state->given_up != 0)
+			continue;
+		if (now < state->next_ms)
+			continue;
+		if (entry->key_length >= sizeof(text))
+			continue;
+
+		/* Reads it again. */
+		memcpy(text, entry->key, entry->key_length);
+		text[entry->key_length] = '\0';
+		kind = io_kind_of_name(text);
+		wb_buffer_init(&bytes);
+		answer = io_read_once(io, text, kind, &bytes);
+		wb_buffer_release(&bytes);
+
+		/* Anything read, whatever it holds, ends the doubt. */
+		switch (answer) {
+		case IO_GOOD:
+		case IO_BROKEN:
+		case IO_TOO_LARGE:
+		case IO_NEWER:
+			io_name_forget(io, state);
+			break;
+		case IO_GONE:
+			if (state->removing != 0) {
+				io_name_forget(io, state);
+			} else if (state->sure == 0) {
+				io_name_drop(io, entry);
+			} else {
+				io_read_failed(io, entry);
+			}
+			break;
+		case IO_UNREAD:
+			io_read_failed(io, entry);
+			break;
+		case IO_LATER:
+			state->next_ms = now + io_read_gap(state->failures);
+			break;
+		}
+	}
+}
+
+/* The milliseconds from now until when, 0 when it has passed. */
+static uint32_t
+io_until(
+	uint64_t now,
+	uint64_t when)
+{
+	/* Already due. */
+	if (when <= now)
+		return 0;
+
+	/* A wait longer than the answer holds is cut. */
+	if (when - now >= UINT32_MAX)
+		return UINT32_MAX - 1U;
+
+	/* The time left. */
+	return (uint32_t)(when - now);
 }
