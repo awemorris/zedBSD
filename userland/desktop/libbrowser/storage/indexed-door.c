@@ -10,12 +10,8 @@
  * door orders the opens and deletes of one database, a database being a name
  * of a storage key in a store (the disk's or the memory clients'), so that two
  * windows that make and delete the same one never race.  Opening, closing,
- * deleting and listing databases are here.
- *
- * Making a database, raising its version and waiting for the connections of
- * others come with the change of version, which is not carried out yet: an
- * open that needs one and a delete of a database with a connection are told as
- * unknown.
+ * deleting and listing databases are here; asking the connections of others
+ * to close and the change of version are in storage/indexed-door-change.c.
  *
  * A listing of the databases (databases()) is not in any door: it starts when
  * it comes, and reads the version of one database a round.
@@ -34,10 +30,9 @@ static void door_enqueue(struct wb_idb_engine *engine, struct idb_mail *mail);
 static struct idb_door *door_find(struct wb_idb_engine *engine, const struct wb_idb_store *store, const struct wb_buffer *key, const struct wb_units *name);
 static struct idb_door *door_get(struct wb_idb_engine *engine, struct wb_idb_store *store, const struct wb_buffer *key, const struct wb_units *name);
 static void door_run(struct idb_door *door);
+static struct idb_mail *door_pop(struct idb_door *door);
 static void door_open(struct idb_door *door, struct idb_mail *mail);
 static void door_delete(struct idb_door *door, struct idb_mail *mail);
-static struct wb_idb_manifest *door_shape(const struct wb_idb_database *database);
-static size_t door_shape_bytes(const struct wb_idb_manifest *shape);
 static size_t door_path_bytes(const struct wb_idb_manifest_path *path);
 static void door_drop_waiting(struct idb_door *door, const struct wb_idb_client *client);
 static void door_sweep(struct wb_idb_engine *engine);
@@ -76,7 +71,10 @@ idb_door_accept(
 		idb_engine_done(mail);
 		break;
 	default:
-		/* TOLD: nothing waits for it yet. */
+		/* TOLD: the connection answered the last question; an older one is dropped. */
+		connection = idb_connection_find(mail->client, mail->request->connection);
+		if (connection != NULL && mail->request->version == connection->door->serial)
+			connection->told = 1;
 		idb_engine_done(mail);
 		break;
 	}
@@ -93,24 +91,34 @@ idb_doors_work(
 {
 	struct idb_door *door;
 	uint64_t now;
+	int ready;
 	int more;
 
 	/* One database of one listing a round, so that other pages do not wait. */
 	listing_step(engine);
 
-	/* The waiting requests of each door, first come first. */
+	/* The waiting requests of each door, first come first, as long as the head can go on. */
 	more = 0;
 	for (door = engine->doors; door != NULL; door = door->next) {
-		while (door->waiting_head != NULL) {
-			now = idb_engine_now_ms(engine);
-			if (now >= deadline_ms)
+		for (;;) {
+			ready = idb_door_ready(door);
+			if (ready == 0)
 				break;
-			door_run(door);
-		}
 
-		/* What did not fit in the round goes on in the next. */
-		if (door->waiting_head != NULL)
-			more = 1;
+			/* What did not fit in the round goes on in the next. */
+			now = idb_engine_now_ms(engine);
+			if (now >= deadline_ms) {
+				more = 1;
+				break;
+			}
+
+			/* A head not looked at yet is carried out; one that waited moves on. */
+			if (door->state == IDB_DOOR_IDLE) {
+				door_run(door);
+			} else {
+				idb_door_advance(door);
+			}
+		}
 	}
 
 	/* A listing that has not finished goes on too. */
@@ -175,6 +183,9 @@ idb_connection_close(
 		}
 	}
 
+	/* The answer it was never asked with. */
+	wb_idb_answer_free(connection->version_change);
+
 	/* Its use of the database is given back; the database is not touched after. */
 	wb_idb_site_leave(connection->site, connection->database);
 	free(connection);
@@ -204,6 +215,71 @@ idb_door_client_left(
 		next = connection->client_next;
 		idb_connection_close(connection);
 	}
+}
+
+/*
+ * Gives a copy of a shape, without leaves and values; NULL without memory.
+ */
+struct wb_idb_manifest *
+idb_door_shape(
+	const struct wb_idb_manifest *manifest)
+{
+	struct wb_idb_manifest_store *store;
+	struct wb_idb_manifest *shape;
+	size_t i;
+	int error;
+
+	/* The copy, without leaves. */
+	shape = malloc(sizeof(*shape));
+	if (shape == NULL)
+		return NULL;
+	wb_idb_manifest_init(shape);
+	error = wb_idb_manifest_copy(manifest, shape, 0);
+	if (error != 0) {
+		free(shape);
+		return NULL;
+	}
+
+	/* The values are not part of the shape either. */
+	for (i = 0; i < shape->stores.count; i++) {
+		store = wb_vector_at(&shape->stores, i);
+		wb_vector_release(&store->values);
+	}
+
+	/* Succeeded: the answer owns it. */
+	return shape;
+}
+
+/*
+ * Gives what a shape counts against the limit of the answers not taken.
+ */
+size_t
+idb_door_shape_bytes(
+	const struct wb_idb_manifest *shape)
+{
+	const struct wb_idb_manifest_store *store;
+	const struct wb_idb_manifest_index *index;
+	size_t bytes;
+	size_t i;
+	size_t j;
+
+	/* The frame, its key and name. */
+	bytes = sizeof(*shape) + shape->site.length + shape->name.length * sizeof(uint16_t);
+
+	/* Each store and each of its indexes. */
+	for (i = 0; i < shape->stores.count; i++) {
+		store = wb_vector_at(&shape->stores, i);
+		bytes += sizeof(*store) + store->name.length * sizeof(uint16_t);
+		bytes += door_path_bytes(&store->path);
+		for (j = 0; j < store->indexes.count; j++) {
+			index = wb_vector_at(&store->indexes, j);
+			bytes += sizeof(*index) + index->name.length * sizeof(uint16_t);
+			bytes += door_path_bytes(&index->path);
+		}
+	}
+
+	/* Succeeded: the count. */
+	return bytes;
 }
 
 /* Puts an open or a delete at the end of the queue of its door. */
@@ -311,14 +387,44 @@ door_get(
 	return door;
 }
 
-/* Carries out the request at the head of a door. */
+/*
+ * Carries out the request at the head of a door, or, when the connections of
+ * the database have to close first, asks them and leaves it there.
+ */
 static void
 door_run(
 	struct idb_door *door)
 {
 	struct idb_mail *mail;
+	uint64_t version;
 
-	/* It leaves the queue; from here on it is answered and done. */
+	/* An open looks at the database, which decides. */
+	mail = door->waiting_head;
+	if (mail->request->kind == WB_IDB_REQUEST_OPEN) {
+		door_open(door, mail);
+		return;
+	}
+
+	/* A delete of a database that has connections asks them first. */
+	if (door->connections != NULL) {
+		version = door->connections->database->manifest.version;
+		idb_door_ask(door, version, 0);
+		return;
+	}
+
+	/* Otherwise it is carried out. */
+	mail = door_pop(door);
+	door_delete(door, mail);
+}
+
+/* Takes the head out of the queue of a door: from here on it is answered and done. */
+static struct idb_mail *
+door_pop(
+	struct idb_door *door)
+{
+	struct idb_mail *mail;
+
+	/* It leaves the queue. */
 	mail = door->waiting_head;
 	door->waiting_head = mail->next;
 	if (door->waiting_head == NULL)
@@ -326,17 +432,14 @@ door_run(
 	mail->next = NULL;
 	mail->client->waiting--;
 
-	/* An open or a delete. */
-	if (mail->request->kind == WB_IDB_REQUEST_OPEN) {
-		door_open(door, mail);
-	} else {
-		door_delete(door, mail);
-	}
+	/* Succeeded: the caller owns it. */
+	return mail;
 }
 
 /*
- * Opens a database of its current version: the client gets a connection of the
- * number it gave, and the shape of the database.
+ * Opens a database for the open at the head of a door: the client gets a
+ * connection of the number it gave and the shape of the database, or the change
+ * of version that a higher version or a new name needs.
  */
 static void
 door_open(
@@ -351,21 +454,14 @@ door_open(
 	struct wb_idb_site *site;
 	enum wb_idb_result result;
 	uint64_t version;
+	uint64_t wanted;
 	int present;
-	int failure;
-
-	/* The connection is made first, so that less is given back when a step fails. */
-	request = mail->request;
-	connection = calloc(1, sizeof(*connection));
-	if (connection == NULL) {
-		idb_engine_fail(mail, WB_IDB_FAILURE_UNKNOWN);
-		return;
-	}
 
 	/* The site of the storage key. */
+	request = mail->request;
 	result = wb_idb_site_open(door->store, door->key.data, door->key.length, &site);
 	if (result != WB_IDB_OK) {
-		free(connection);
+		mail = door_pop(door);
 		idb_engine_fail(mail, wb_idb_failure_of(result));
 		return;
 	}
@@ -375,39 +471,59 @@ door_open(
 	present = 0;
 	result = wb_idb_site_database(site, &door->name, &database, &present);
 	if (result != WB_IDB_OK) {
-		free(connection);
+		mail = door_pop(door);
 		idb_engine_fail(mail, wb_idb_failure_of(result));
 		return;
 	}
 
-	/* A database that is not there is made by a change of version, which does not run yet. */
-	if (present == 0) {
-		free(connection);
-		idb_engine_fail(mail, WB_IDB_FAILURE_UNKNOWN);
+	/* The version there, 0 for none, and the one asked: none asked keeps it, or makes version 1. */
+	version = 0;
+	if (present != 0)
+		version = database->manifest.version;
+	wanted = request->version;
+	if (wanted == 0) {
+		wanted = version;
+		if (present == 0)
+			wanted = 1;
+	}
+
+	/* A lower version is refused; the database is not touched after. */
+	if (wanted < version) {
+		wb_idb_site_leave(site, database);
+		mail = door_pop(door);
+		idb_engine_fail(mail, WB_IDB_FAILURE_VERSION);
 		return;
 	}
 
-	/* A lower version is refused; a higher one needs the change of version. */
-	version = database->manifest.version;
-	failure = WB_IDB_FAILURE_NONE;
-	if (request->version != 0 && request->version < version)
-		failure = WB_IDB_FAILURE_VERSION;
-	if (request->version > version)
-		failure = WB_IDB_FAILURE_UNKNOWN;
+	/* A higher one needs the change of version, which waits for the connections to go. */
+	if (wanted > version) {
+		if (door->connections != NULL) {
+			if (present != 0)
+				wb_idb_site_leave(site, database);
+			idb_door_ask(door, version, wanted);
+			return;
+		}
 
-	/* The shape the client is told. */
-	shape = NULL;
-	if (failure == WB_IDB_FAILURE_NONE) {
-		shape = door_shape(database);
-		if (shape == NULL)
-			failure = WB_IDB_FAILURE_UNKNOWN;
+		/* The use of the database goes with the change. */
+		mail = door_pop(door);
+		if (present == 0)
+			database = NULL;
+		idb_door_upgrade(door, mail, site, database, wanted);
+		return;
 	}
 
+	/* The connection, and the shape the client is told. */
+	mail = door_pop(door);
+	connection = calloc(1, sizeof(*connection));
+	shape = NULL;
+	if (connection != NULL)
+		shape = idb_door_shape(&database->manifest);
+
 	/* A refused open gives the use back; the database is not touched after. */
-	if (failure != WB_IDB_FAILURE_NONE) {
+	if (shape == NULL) {
 		wb_idb_site_leave(site, database);
 		free(connection);
-		idb_engine_fail(mail, failure);
+		idb_engine_fail(mail, WB_IDB_FAILURE_UNKNOWN);
 		return;
 	}
 
@@ -421,12 +537,13 @@ door_open(
 	door->connections = connection;
 	connection->client_next = mail->client->connections;
 	mail->client->connections = connection;
+	connection->version_change = wb_idb_request_answer(request, WB_IDB_ANSWER_VERSION_CHANGE);
 
 	/* The result, made with the request. */
 	answer = wb_idb_request_answer(request, WB_IDB_ANSWER_RESULT);
 	answer->shape = shape;
 	answer->to = version;
-	answer->bytes = door_shape_bytes(shape);
+	answer->bytes = idb_door_shape_bytes(shape);
 	idb_engine_post(mail->client, answer);
 	idb_engine_done(mail);
 }
@@ -446,12 +563,6 @@ door_delete(
 	enum wb_idb_result result;
 	uint64_t from;
 	int present;
-
-	/* The connections have to be asked to close first, which does not happen yet. */
-	if (door->connections != NULL) {
-		idb_engine_fail(mail, WB_IDB_FAILURE_UNKNOWN);
-		return;
-	}
 
 	/* The site of the storage key. */
 	result = wb_idb_site_open(door->store, door->key.data, door->key.length, &site);
@@ -484,67 +595,6 @@ door_delete(
 	idb_engine_done(mail);
 }
 
-/* Gives a copy of the shape of a database, without leaves and values; NULL without memory. */
-static struct wb_idb_manifest *
-door_shape(
-	const struct wb_idb_database *database)
-{
-	struct wb_idb_manifest_store *store;
-	struct wb_idb_manifest *shape;
-	size_t i;
-	int error;
-
-	/* The copy, without leaves. */
-	shape = malloc(sizeof(*shape));
-	if (shape == NULL)
-		return NULL;
-	wb_idb_manifest_init(shape);
-	error = wb_idb_manifest_copy(&database->manifest, shape, 0);
-	if (error != 0) {
-		free(shape);
-		return NULL;
-	}
-
-	/* The values are not part of the shape either. */
-	for (i = 0; i < shape->stores.count; i++) {
-		store = wb_vector_at(&shape->stores, i);
-		wb_vector_release(&store->values);
-	}
-
-	/* Succeeded: the answer owns it. */
-	return shape;
-}
-
-/* Gives what a shape counts against the limit of the answers not taken. */
-static size_t
-door_shape_bytes(
-	const struct wb_idb_manifest *shape)
-{
-	const struct wb_idb_manifest_store *store;
-	const struct wb_idb_manifest_index *index;
-	size_t bytes;
-	size_t i;
-	size_t j;
-
-	/* The frame, its key and name. */
-	bytes = sizeof(*shape) + shape->site.length + shape->name.length * sizeof(uint16_t);
-
-	/* Each store and each of its indexes. */
-	for (i = 0; i < shape->stores.count; i++) {
-		store = wb_vector_at(&shape->stores, i);
-		bytes += sizeof(*store) + store->name.length * sizeof(uint16_t);
-		bytes += door_path_bytes(&store->path);
-		for (j = 0; j < store->indexes.count; j++) {
-			index = wb_vector_at(&store->indexes, j);
-			bytes += sizeof(*index) + index->name.length * sizeof(uint16_t);
-			bytes += door_path_bytes(&index->path);
-		}
-	}
-
-	/* Succeeded: the count. */
-	return bytes;
-}
-
 /* Gives the bytes of the strings of a key path. */
 static size_t
 door_path_bytes(
@@ -575,6 +625,11 @@ door_drop_waiting(
 	struct idb_mail *next;
 	struct idb_mail *kept_head;
 	struct idb_mail *kept_tail;
+
+	/* A head that waits for the connections starts again with the next one. */
+	if (door->waiting_head != NULL && door->waiting_head->client == client &&
+	    (door->state == IDB_DOOR_TELLING || door->state == IDB_DOOR_CLOSING))
+		door->state = IDB_DOOR_IDLE;
 
 	/* The queue is rebuilt of the others, in their order. */
 	kept_head = NULL;
