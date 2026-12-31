@@ -399,7 +399,7 @@
     return copy;
   }
   function mediaCapDecode(config) {
-    var type, video, audio, use, answer = 3, copy = {};
+    var type, video, audio, use, answer = 7, copy = {};
     config = mediaCapDictionary(config, 'MediaDecodingConfiguration');
     type = config.type;
     if (type === undefined) throw new TypeError("Failed to execute 'decodingInfo' on 'MediaCapabilities': Failed to read the 'type' property from 'MediaDecodingConfiguration': Required member is undefined.");
@@ -416,11 +416,12 @@
     if (type === 'webrtc' || config.keySystemConfiguration !== undefined) answer = 0;
     use = type === 'media-source' ? 1 : 0;
     if (answer !== 0 && video) answer &= native.mediaDecoding(video.contentType, use, 1, video.width, video.height, video.framerate);
-    if (answer !== 0 && audio) answer &= native.mediaDecoding(audio.contentType, use, 2, 0, 0, 0);
+    // Sound has no bit of its own for power efficiency (4): only the video decides it.
+    if (answer !== 0 && audio) answer &= native.mediaDecoding(audio.contentType, use, 2, 0, 0, 0) | 4;
     return {
       supported: (answer & 1) !== 0,
       smooth: (answer & 2) !== 0,
-      powerEfficient: false,
+      powerEfficient: video !== undefined && (answer & 5) === 5,
       keySystemAccess: null,
       configuration: copy
     };

@@ -50,7 +50,7 @@ cd "$ROOT" || exit 2
 U=userland/desktop
 sources=$(printf 'include userland/desktop/libmedia/sources.mk\nall:\n\t@echo $(filter-out %%/video/vkvideo-runtime.c,$(LIBMEDIA_SOURCES))\n' | make -s -f -)
 [ -n "$sources" ] || { echo "$name: FAIL (sources)"; exit 2; }
-strict="tests/browser-mse-vp9-host-test.c $U/libbrowser/page/mse.c $U/libbrowser/base/media-type.c"
+strict="tests/browser-mse-vp9-host-test.c tests/browser-vp9-fake-runtime.c $U/libbrowser/page/mse.c $U/libbrowser/base/media-type.c"
 others="$U/libbrowser/base/ranges.c $U/libbrowser/base/thread.c userland/tests/browser-threads/threads-posix.c"
 for file in $sources; do
 	case " $others " in
