@@ -44,7 +44,7 @@ enum fm_task_kind {
 	FM_TASK_DELETE,
 	FM_TASK_DUPLICATE,
 	FM_TASK_LINK,
-	FM_TASK_DROP		/* asked of fm_task_new alone: a move that becomes a copy when its first source is on another file system */
+	FM_TASK_DROP		/* asked of fm_task_new alone: a move that becomes a copy when any of its sources is on another file system */
 };
 
 /*

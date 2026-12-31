@@ -280,8 +280,8 @@ fm_path_parent(
  * back or a delete); NULL when memory runs out or a pre-detectable path
  * exceeds FM_OPS_PATH_MAX (with errno set to ENAMETOOLONG).
  *
- * FM_TASK_DROP makes a move that its plan turns into a copy when the first
- * source lies on another file system than the destination.
+ * FM_TASK_DROP makes a move that its plan turns into a copy when any source
+ * lies on another file system than the folder it goes into.
  */
 struct fm_task *
 fm_task_new(
@@ -1292,41 +1292,63 @@ task_plan(
 }
 
 /*
- * Decides what a drop does, once, before its first step: it copies when its
- * first source lies on another file system than the folder it was dropped on
- * leads to (through a link too), and stays a move otherwise, also when either
- * cannot be looked at.
+ * Decides what a drop does, once, before its first step: it copies when any
+ * source lies on another file system than the folder it goes into leads to
+ * (through a link too), or cannot be looked at for another reason than being
+ * gone, and stays a move otherwise.  A source that is gone, or whose folder
+ * cannot be looked at, decides nothing: the plan tells its failure.
  */
 static void
 task_settle_drop(
 	struct fm_task *task)
 {
 	struct stat folder;
-	struct stat first;
-	const char *source;
+	struct stat status;
+	const char *into;
+	const char *last;
+	size_t index;
 	int error;
 
 	/* Decided once. */
 	task->by_default = 0;
 
-	/* The first source, or the first folder merged when it held nothing. */
-	source = task->sources[0];
-	if (source == NULL && task->merged_count != 0U)
-		source = task->merged[0];
-	if (source == NULL)
-		return;
+	/* Each source against the folder it goes into, looked at again only when it changes. */
+	last = NULL;
+	for (index = 0; index < task->source_count; index++) {
+		into = fm_task_folder(task, index);
+		if (last == NULL || strcmp(into, last) != 0) {
+			last = NULL;
+			error = stat(into, &folder);
+			if (error != 0)
+				continue;
+			last = into;
+		}
 
-	/* The file system of each. */
+		/* A gone source says nothing; an unknown one, or one elsewhere, stays where it is. */
+		error = lstat(task->sources[index], &status);
+		if (error != 0 && (errno == ENOENT || errno == ENOTDIR))
+			continue;
+		if (error != 0 || status.st_dev != folder.st_dev) {
+			task->kind = FM_TASK_COPY;
+			return;
+		}
+	}
+
+	/* The folders merged away, which alone say it when they held nothing. */
+	if (task->merged_count == 0U)
+		return;
 	error = stat(task->destination, &folder);
 	if (error != 0)
 		return;
-	error = lstat(source, &first);
-	if (error != 0)
-		return;
-
-	/* Another file system: the sources stay where they are. */
-	if (first.st_dev != folder.st_dev)
-		task->kind = FM_TASK_COPY;
+	for (index = 0; index < task->merged_count; index++) {
+		error = lstat(task->merged[index], &status);
+		if (error != 0 && (errno == ENOENT || errno == ENOTDIR))
+			continue;
+		if (error != 0 || status.st_dev != folder.st_dev) {
+			task->kind = FM_TASK_COPY;
+			return;
+		}
+	}
 }
 
 /* Plans the steps of the next source (a folder's contents follow in the walk); nonzero on failure. */

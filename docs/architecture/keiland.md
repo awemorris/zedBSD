@@ -2791,12 +2791,15 @@ by that thread too.
 ## What a drop does in Files
 
 A drop without a key held moves the items within a file system and copies them
-to another one. The window decides as far as the names of the mounts tell
-(`fm_mounts_same`): different mounts, one of them a server's, make a copy.
-Where they do not tell, or one mount holds both paths, the drop asks for
-`FM_TASK_DROP`: a move whose plan first compares the file system of the first
-item with that of the folder, through a link too, and turns into a copy when
-they differ. The log and the Undo history name what the operation became.
+to another one. A move chosen from the drop's menu ("Move Here") always moves,
+across file systems by a copy and then the removal of what was copied. With
+nothing chosen the drop is `FM_TASK_DROP`. The window decides as far as the
+names of the mounts tell (`fm_mounts_same`, asked of the first item): different
+mounts, one of them a server's, make a copy. Otherwise the task's plan first
+compares the file system of every item with that of the folder it goes into,
+through a link too, and turns into a copy of all of them when any differs, or
+cannot be looked at for another reason than being gone. The log and the Undo
+history name what the operation became.
 
 Replacing an item for good (a disk with no Trash, confirmed by the user), for a
 drop as for a paste or "Move To", keeps the new content at the source or at the
