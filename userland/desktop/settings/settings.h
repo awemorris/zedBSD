@@ -1336,7 +1336,7 @@ struct se_password {
 };
 
 /*
- * The Security Keys page's wizards (page-users-keys.c and
+ * The Sign-in page's wizards (page-users-keys.c and
  * page-users-pin.c): the one under way and its step, the account's
  * password kept between the steps that ask it and the one that sends it
  * (wiped then, when the popup closes, and when it is left alone), the new
@@ -1352,7 +1352,6 @@ enum se_keys_flow {
 	SE_KEYS_FLOW_ADD,
 	SE_KEYS_FLOW_REMOVE,
 	SE_KEYS_FLOW_PIN_SET,
-	SE_KEYS_FLOW_PIN_REMOVE,
 	SE_KEYS_FLOW_KEY_PIN,
 	SE_KEYS_FLOW_RESET,
 	SE_KEYS_FLOW_OPTIONS
@@ -2436,7 +2435,7 @@ int se_password_press(struct se_app *app, int index);
 int se_password_result(struct se_app *app, uint32_t request, int error);
 void se_password_end(struct se_app *app);
 
-/* The Security Keys page (page-users-keys.c and page-users-pin.c). */
+/* The Sign-in page (page-users-keys.c and page-users-pin.c). */
 int se_keys_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 void se_keys_press(struct se_app *app, int index);
 int se_keys_result(struct se_app *app, uint32_t request, int error);
@@ -2448,7 +2447,6 @@ void se_keys_end(struct se_app *app);
 int se_keys_soft_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 int se_keys_soft_press(struct se_app *app, int index);
 void se_keys_soft_act(struct se_app *app, unsigned action);
-int se_keys_soft_ready(const struct se_app *app);
 void se_keys_soft_result(struct se_app *app, int error);
 const char *se_keys_refusal(struct se_app *app, uint32_t request);
 void se_keys_keep_password(struct se_app *app);

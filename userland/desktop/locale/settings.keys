@@ -281,8 +281,8 @@ msg	This computer is out of storage.
 msg	This name is already used.
 msg	The request failed.
 msg	Files that could not be synced
-# The Security Keys page's summary (pages.c se_pages).
-msg	The PIN and the security keys you sign in with.
+# The Sign-in page's summary (pages.c se_pages).
+msg	How you sign in to this computer and unlock it.
 # What a pairing, a removal or a connection came to (page-bluetooth.c).
 msg	The device is paired.
 msg	The phone is paired.
@@ -366,10 +366,10 @@ msg	Remove User
 msg	Change
 # The password's and the sign-in methods' popups (page-users-password.c), the PIN's (page-users-pin.c) and a popup's steps (dialog.c).
 msg	Password
-msg	PIN (Software Security Key)
+msg	PIN
 msg	Security Key
-msg	Not set up: set a PIN on the Security Keys page.
-msg	No key registered: add one on the Security Keys page.
+msg	Not set up: set a PIN on the Sign-in page.
+msg	No key registered: add one on the Sign-in page.
 msg	The password or a security key must stay on.
 # Remote Desktop, Storage, the look's pages and the network displays.
 msg	Tokyo Morning

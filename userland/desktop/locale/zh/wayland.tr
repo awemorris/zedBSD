@@ -108,7 +108,7 @@ msg	This key is already registered with this site.	此密钥已在此网站注�
 # userland/desktop/locale/wayland.keys:60
 msg	This key is locked after too many wrong PINs. It must be reset, which erases its registrations.	此密钥因 PIN 错误次数过多已被锁定。必须重置，重置会清除其中的注册信息。
 # userland/desktop/locale/wayland.keys:61
-msg	This site needs a key with a PIN, and this key has none. Set one in Settings > Security Keys.	此网站需要带 PIN 的密钥，而此密钥没有 PIN。请在“设置 > 安全密钥”中设置。
+msg	This site needs a key with a PIN, and this key has none. Set one in Settings > Sign-in.	此网站需要带 PIN 的密钥，而此密钥没有 PIN。请在“设置 > 登录”中设置。
 # userland/desktop/locale/wayland.keys:62
 msg	This site needs a key with a PIN, and this key has none. Set one with "fidoctl set-pin".	此网站需要带 PIN 的密钥，而此密钥没有 PIN。请使用“fidoctl set-pin”设置。
 # userland/desktop/locale/wayland.keys:63

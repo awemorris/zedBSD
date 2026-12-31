@@ -1720,9 +1720,9 @@ msg	PIN and security keys	PIN et clés de sécurité
 # userland/desktop/settings/page-users.c:188
 msg	Sign in and unlock with a PIN or a FIDO2 security key.	Connectez-vous et déverrouillez avec un PIN ou une clé FIDO2.
 # userland/desktop/settings/page-users.c:189
-msg	They are set on the Security Keys page.	Ils se configurent sur la page Clés de sécurité.
+msg	They are set on the Sign-in page.	Ils se configurent sur la page Connexion.
 # userland/desktop/settings/page-users.c:190, userland/desktop/settings/page-users.c:191
-msg	Security Keys	Clés de sécurité
+msg	Sign-in	Connexion
 # userland/desktop/settings/page-users.c:359
 msg	Users on this computer	Utilisateurs sur cet ordinateur
 # userland/desktop/settings/page-users.c:361
@@ -1757,8 +1757,6 @@ msg	Change Password	Changer le mot de passe
 msg	Sign-in Methods	Méthodes de connexion
 # userland/desktop/settings/page-users-password.c:319
 msg	What the login and locked screens take. The console, su, sudo and SSH always take your password.	Ce qu'acceptent les écrans de connexion et de verrouillage. La console, su, sudo et SSH demandent toujours votre mot de passe.
-# userland/desktop/settings/page-users-pin.c:90
-msg	Software Security Key	Clé de sécurité logicielle
 # userland/desktop/settings/page-users-pin.c:90
 msg	A PIN of four to six digits that signs in and unlocks on this computer's screen.	Un code PIN de quatre à six chiffres pour se connecter et déverrouiller sur cet écran.
 # userland/desktop/settings/page-users-pin.c:92
@@ -1864,7 +1862,7 @@ msg	{1} d {2} h {3} min	{1} j {2} h {3} min
 msg	{1} h {2} min	{1} h {2} min
 msg	{1} min	{1} min
 msg	{1} GB ({2} GB free)	{1} Go ({2} Go libres)
-msg	The PIN and the security keys you sign in with.	Le code PIN et les clés de sécurité avec lesquels vous vous connectez.
+msg	How you sign in to this computer and unlock it.	Comment vous connecter à cet ordinateur et le déverrouiller.
 msg	The device is paired.	L'appareil est jumelé.
 msg	The phone is paired.	Le téléphone est jumelé.
 msg	The device is removed.	L'appareil a été supprimé.
@@ -1947,10 +1945,10 @@ msg	Standard	Standard
 msg	You	Vous
 # The password's and the sign-in methods' popups (page-users-password.c), the PIN's (page-users-pin.c) and a popup's steps (dialog.c).
 msg	Step {1} of {2}	Étape {1} sur {2}
-msg	PIN (Software Security Key)	PIN (clé de sécurité logicielle)
+msg	PIN	Code PIN
 msg	Security Key	Clé de sécurité
-msg	Not set up: set a PIN on the Security Keys page.	Non configuré : définissez un PIN à la page Clés de sécurité.
-msg	No key registered: add one on the Security Keys page.	Aucune clé enregistrée : ajoutez-en une à la page Clés de sécurité.
+msg	Not set up: set a PIN on the Sign-in page.	Non configuré : définissez un PIN à la page Connexion.
+msg	No key registered: add one on the Sign-in page.	Aucune clé enregistrée : ajoutez-en une à la page Connexion.
 msg	The password or a security key must stay on.	Le mot de passe ou une clé de sécurité doit rester activé.
 msg	Your password is changed. Use the new one from now on.	Votre mot de passe a été changé. Utilisez désormais le nouveau.
 msg	Sign-in methods	Méthodes de connexion
@@ -1986,17 +1984,11 @@ msg	Looking for your PIN...	Recherche de votre PIN...
 msg	No PIN is set. The login and locked screens take your password.	Aucun PIN défini. Les écrans de connexion et de verrouillage acceptent votre mot de passe.
 msg	A PIN is set. The login and locked screens ask for it first.	Un PIN est défini. Les écrans de connexion et de verrouillage le demandent en premier.
 msg	Set Up PIN	Définir un PIN
-msg	The PIN is set. The login and locked screens take it from now on.	Le PIN est défini. Les écrans de connexion et de verrouillage l’acceptent désormais.
-msg	The PIN is removed. The login and locked screens take your password.	Le PIN est supprimé. Les écrans de connexion et de verrouillage acceptent votre mot de passe.
 msg	Your account is locked: it cannot have a PIN.	Votre compte est verrouillé : il ne peut pas avoir de PIN.
 msg	The PIN is not accepted: use four to six digits.	PIN refusé : utilisez quatre à six chiffres.
 msg	This desktop cannot set a PIN.	Ce bureau ne peut pas définir de PIN.
 msg	Another check is under way. Try again in a moment.	Une autre vérification est en cours. Réessayez dans un instant.
 msg	The PIN could not be changed.	Le PIN n’a pas pu être changé.
-msg	Remove the PIN	Supprimer le PIN
-msg	Type your password to remove the PIN. The login and locked screens will take your password.	Saisissez votre mot de passe pour supprimer le PIN. Les écrans de connexion et de verrouillage accepteront votre mot de passe.
-msg	Type your password to set the PIN.	Saisissez votre mot de passe pour définir le PIN.
-msg	Choose four to six digits.	Choisissez de quatre à six chiffres.
 msg	Set PIN	Définir le PIN
 msg	New PIN	Nouveau PIN
 msg	Four to six digits	Quatre à six chiffres

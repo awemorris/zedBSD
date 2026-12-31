@@ -10,13 +10,13 @@ since: ws199-p003
 ---
 
 ## 目的
-lock と login の画面で、欄が PIN を取る間はすぐ下に keypad が出て押して打てること（Software Security Key は数字だけ、セキュリティキーの PIN は ABC で英字、そこから #+= で記号）、
+lock と login の画面で、欄が PIN を取る間はすぐ下に keypad が出て押して打てること（account の PIN は数字だけ、セキュリティキーの PIN は ABC で英字、そこから #+= で記号）、
 画面が出た時と card が出た時に鍵の持ち主を問い（KEYOWNER）、鍵の無い機械では何もしないことを確かめる（ws199-p001 §3.6〜§3.8）。
 鍵（CTAP2）は QEMU に無いので、鍵の自動のモード・タッチ・0.5 秒は 5330 の UAT（ws199-p005）で見る。
 秘密を打つ画面（login・lock）では、押す・離すごとの行も、面や方式を替えた時の行も log に出ない（打った物が log から分からないように）。画面の中の変化は撮影で見る。
 
 ## 準備
-desktop。Settings → Security Keys → Software Security Key で PIN（例 `135790`）を設定済み。password でもう一度 lock を解いておく（PIN は password の後に出る）。
+desktop。Settings → Sign-in の PIN の card で PIN（例 `135790`）を設定済み。password でもう一度 lock を解いておく（PIN は password の後に出る）。
 
 ## 操作と確認
 1. 操作: Super+L、画面の下から上へドラッグして card を出す。

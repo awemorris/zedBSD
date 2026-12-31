@@ -108,7 +108,7 @@ msg	This key is already registered with this site.	このキーは、このサ�
 # userland/desktop/locale/wayland.keys:60
 msg	This key is locked after too many wrong PINs. It must be reset, which erases its registrations.	PIN の間違いが多すぎて、このキーはロックされました。リセットが必要で、登録は全て消えます。
 # userland/desktop/locale/wayland.keys:61
-msg	This site needs a key with a PIN, and this key has none. Set one in Settings > Security Keys.	このサイトには PIN のあるキーが必要ですが、このキーに PIN がありません。設定の「セキュリティキー」で設定してください。
+msg	This site needs a key with a PIN, and this key has none. Set one in Settings > Sign-in.	このサイトには PIN のあるキーが必要ですが、このキーに PIN がありません。設定の「サインイン」で設定してください。
 # userland/desktop/locale/wayland.keys:62
 msg	This site needs a key with a PIN, and this key has none. Set one with "fidoctl set-pin".	このサイトには PIN のあるキーが必要ですが、このキーに PIN がありません。「fidoctl set-pin」で設定してください。
 # userland/desktop/locale/wayland.keys:63

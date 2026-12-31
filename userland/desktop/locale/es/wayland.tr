@@ -108,7 +108,7 @@ msg	This key is already registered with this site.	Esta llave ya está registrad
 # userland/desktop/locale/wayland.keys:60
 msg	This key is locked after too many wrong PINs. It must be reset, which erases its registrations.	Esta llave está bloqueada por demasiados PIN incorrectos. Hay que restablecerla, lo que borra sus registros.
 # userland/desktop/locale/wayland.keys:61
-msg	This site needs a key with a PIN, and this key has none. Set one in Settings > Security Keys.	Este sitio necesita una llave con PIN, y esta no tiene. Configúrelo en Ajustes > Llaves de seguridad.
+msg	This site needs a key with a PIN, and this key has none. Set one in Settings > Sign-in.	Este sitio necesita una llave con PIN, y esta no tiene. Configúrelo en Ajustes > Inicio de sesión.
 # userland/desktop/locale/wayland.keys:62
 msg	This site needs a key with a PIN, and this key has none. Set one with "fidoctl set-pin".	Este sitio necesita una llave con PIN, y esta no tiene. Configúrelo con "fidoctl set-pin".
 # userland/desktop/locale/wayland.keys:63
