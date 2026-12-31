@@ -6,9 +6,9 @@
  */
 
 /*
- * What change.c, change-send.c and change-units.c share: a change, the changes
- * of one mount, and the functions one of them calls in another.  Only those
- * three files include this.
+ * What change.c, change-send.c, change-file.c and change-units.c share: a
+ * change, the changes of one mount, and the functions one of them calls in
+ * another.  Only those four files include this.
  *
  * One lock, changes->lock, guards the list of the changes and their flags; it
  * is the last lock taken, and nothing of the disk, the backend or a callback
@@ -52,9 +52,6 @@
 
 /* How long a change waits for a connection that is being checked. */
 #define CHANGE_STANDING_MS	100
-
-/* What the server holds when it cannot be told. */
-#define CHANGE_UNKNOWN		UINT64_MAX
 
 /* A round stopped without a failure: to be taken up again at once, or after a little while. */
 #define CHANGE_YIELD		(-1)
@@ -126,11 +123,11 @@ struct rf_change {
 	int64_t moved_ms;		/* when a call of the backend last went well */
 	struct rf_file *file;		/* open on the server for writing; NULL: none */
 	uint64_t generation;		/* of the connection file is open on */
-	int written;			/* file was written or cut since seen was taken from the server */
+	int written;			/* something was sent through file since seen was taken from it */
 	int known;			/* the hashes hold although sending is set: the handle was closed and told its version */
-	int timed;			/* a time was asked for and not yet seen to be taken */
-	struct timespec timed_at;	/* that time */
-	uint64_t server_size;		/* the size of the server's file; CHANGE_UNKNOWN */
+	uint64_t size_low;		/* the server's file is at least this long, if only the change wrote it */
+	uint64_t size_high;		/* and at most this; the same as size_low: known */
+	int touched;			/* a call that changes the server's file was about to be made */
 	struct change_unit *units;
 	uint64_t unit_count;
 	uint64_t asks;			/* one more at each fsync that has to wait */
@@ -186,10 +183,21 @@ void rf_change_move_waiters(struct rf_change *from, struct rf_change *to);
 void *rf_change_sender_main(void *argument);
 int rf_change_disk(struct rf_changes *changes, struct rf_change *change, struct change_waiter **answers);
 int rf_change_put_away(struct rf_changes *changes, struct rf_change *change, struct change_waiter **answers);
+int rf_change_more_urgent(struct rf_changes *changes, struct rf_change *change);
+
+/* change-file.c: the server's file of a change: its handle, and the version that is the change's own. */
 int rf_change_enter(struct rf_changes *changes, struct rf_change *change, struct rf_turn *turn, int writing);
 void rf_change_leave_call(struct rf_changes *changes, struct rf_change *change, struct rf_turn *turn, int error);
 int rf_change_mark_sending(struct rf_changes *changes, struct rf_change *change);
-int rf_change_more_urgent(struct rf_changes *changes, struct rf_change *change);
+unsigned rf_change_can(struct rf_changes *changes);
+int rf_change_open_file(struct rf_changes *changes, struct rf_change *change);
+int rf_change_resize_file(struct rf_changes *changes, struct rf_change *change, uint64_t size);
+int rf_change_look_name(struct rf_changes *changes, struct rf_change *change, struct rf_info *info);
+int rf_change_check_name(struct rf_changes *changes, struct rf_change *change, uint64_t size, struct rf_info *info);	/* the name shows seen; EIO for another size, else ESTALE */
+int rf_change_look_handle(struct rf_changes *changes, struct rf_change *change);	/* asks the open file and takes its version when it is the change's own */
+int rf_change_close_file(struct rf_changes *changes, struct rf_change *change);	/* closes it and takes the version told, when it is the change's own */
+int rf_change_save_record(struct rf_changes *changes, struct rf_change *change);
+void rf_change_drop_file(struct rf_changes *changes, struct rf_change *change, int keep);
 
 /* change-units.c: the hashes of the units, and the sending of those that differ. */
 void rf_change_hash_base(struct rf_changes *changes, struct rf_change *change);

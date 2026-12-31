@@ -78,6 +78,7 @@ media_opus_range_find(
 	if (step > total)
 		step = total;
 
+	/* Reports the frequency count below the symbol, counted from the low end. */
 	return total - step;
 }
 
@@ -140,6 +141,7 @@ media_opus_range_bit(
 	/* The range is brought back above its floor. */
 	opus_range_normalize(coder);
 
+	/* Reports the bit that was read. */
 	return one;
 }
 
@@ -177,6 +179,7 @@ media_opus_range_symbol(
 	coder->range = top - bottom;
 	opus_range_normalize(coder);
 
+	/* Reports which symbol of the table was read. */
 	return symbol;
 }
 
@@ -207,6 +210,8 @@ media_opus_range_uniform(
 	if (width <= 8U) {
 		number = media_opus_range_find(coder, total);
 		media_opus_range_take(coder, number, number + 1U, total);
+
+		/* Reports the value, which was one symbol. */
 		return number;
 	}
 
@@ -224,6 +229,7 @@ media_opus_range_uniform(
 	if (number >= total)
 		number = total - 1U;
 
+	/* Reports the value, inside the range that was asked for. */
 	return number;
 }
 
@@ -249,6 +255,8 @@ media_opus_range_raw(
 			next = coder->data[coder->size - 1U - coder->back];
 			coder->back++;
 		}
+
+		/* Puts the byte above the bits still unused. */
 		coder->raw |= next << coder->raw_count;
 		coder->raw_count += 8U;
 	}
@@ -259,6 +267,7 @@ media_opus_range_raw(
 	coder->raw_count -= count;
 	coder->bits += (int32_t)count;
 
+	/* Reports the raw bits that were asked for. */
 	return taken;
 }
 
@@ -276,6 +285,7 @@ media_opus_range_tell(
 	/* The bits taken in, less those still standing in the range. */
 	width = opus_range_log(coder->range);
 
+	/* Reports the whole bits used, rounded up. */
 	return coder->bits - (int32_t)width;
 }
 
@@ -307,6 +317,7 @@ media_opus_range_tell8(
 		fraction >>= carry;
 	}
 
+	/* Reports the eighths of a bit used, rounded up. */
 	return coder->bits * 8 - estimate;
 }
 
@@ -339,6 +350,7 @@ opus_range_log(
 		width++;
 	}
 
+	/* Reports how many bits the number takes. */
 	return width;
 }
 
@@ -356,6 +368,7 @@ opus_range_byte(
 		coder->front++;
 	}
 
+	/* Reports the byte, or 0 past the end of the frame. */
 	return next;
 }
 

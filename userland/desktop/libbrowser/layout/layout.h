@@ -575,6 +575,17 @@ struct layout_marker_content {
 };
 
 /*
+ * A counter that the content of a box read with counter() or counters() (box.c): its name (an atom, which the heap's atom
+ * table keeps and never moves; NULL for list-item), and a hash of the values the counters of that name in scope had once
+ * the box's element was built.  A later tree takes the box only where they are the same.  In the tree's arena.
+ */
+struct layout_counter_read {
+	const struct vm_string *name;
+	uint32_t values;
+	const struct layout_counter_read *next;
+};
+
+/*
  * The glyph a stretched or large operator (upwards or across), or a root's
  * sign, is drawn with (math.c, in the tree's arena): the font and shape, its
  * place from the left of the content box and the height of its bottom below
@@ -588,6 +599,20 @@ struct layout_math_glyph {
 	layout_unit width;
 	/* Whether its parts go from left to right, bottom then being the baseline and x the left of the ink. */
 	int across;
+};
+
+/*
+ * What an orthogonal subgrid's own layouts sized its tracks to before its
+ * parent gave it any, which the parent sizes its tracks by (in the tree's
+ * arena): by the subgrid's own axis (0 its rows, 1 its columns), what the
+ * last layout sized them to, and what the layouts with its lines broken
+ * wherever they may and with none broken did (NULL when not measured, else as
+ * many as the axis spans).
+ */
+struct layout_subgrid {
+	const layout_unit *own[2];
+	const layout_unit *least[2];
+	const layout_unit *most[2];
 };
 
 /*
@@ -783,6 +808,8 @@ struct layout_box {
 	const layout_unit *subgrid_rows;
 	layout_unit subgrid_column_gap;
 	layout_unit subgrid_row_gap;
+	/* What an orthogonal subgrid sized its own tracks to (NULL for any other box). */
+	struct layout_subgrid *subgrid_sized;
 
 	/* The text of a text box, whitespace kept as it came (the lines collapse it). */
 	const uint16_t *text;
@@ -816,7 +843,12 @@ struct layout_box {
 	const struct layout_marker_content *marker_content;
 	/* An ol, ul or menu's count of its items once they were built (its list-item counter's value), given to the counter again when the box is taken from the tree. */
 	int list_end;
-	/* Whether the element's boxes, or what makes them, read or set a counter or a quote the build carries on past them: such a box is not taken from the tree. */
+	/* The counters the content of the element's boxes reads (NULL: none): a tree takes the box only where they read the same. */
+	const struct layout_counter_read *counter_reads;
+	/*
+	 * Whether the element's boxes, or what makes them, moved a quote, set a counter the build carries on past them, or read
+	 * more counters than are kept: such a box is not taken from the tree.
+	 */
 	int ordered;
 	/* Whether a slot of a shadow tree is among what makes the element's boxes: what it shows changes with no mark on the elements above it in its tree. */
 	int slotted;
@@ -1017,6 +1049,14 @@ struct layout_box {
 	/* How far a sticky box is moved from where the flow put it (sticky.c). */
 	layout_unit sticky_dx;
 	layout_unit sticky_dy;
+	/*
+	 * What the box and all inside it cover, from its own corner, and the size of its border box then, while nothing in it
+	 * was laid out or moved since (cover_known; scroll.c).
+	 */
+	layout_unit cover[4];
+	layout_unit cover_width;
+	layout_unit cover_height;
+	int cover_known;
 	/* The pin of a fixed or sticky box of the tree whose build is pin_serial (an index in layout_tree.pins; 0: none). */
 	uint32_t pin;
 	uint64_t pin_serial;
@@ -1575,13 +1615,23 @@ struct layout_tree {
 	/* The number the list item built last took (its list-item counter's value), for its marker. */
 	int list_value;
 	/*
-	 * Whether the build met content that reads a counter or a quote, or a style with a counter property: of the whole tree
-	 * once built (box_unskip builds nothing apart in such a tree), and, while an element's boxes are built, of that part
-	 * alone (each box keeps its own in ordered).
+	 * Whether the build met content that moves a quote, or a style with a counter property: of the whole tree once built
+	 * (box_unskip builds nothing apart in such a tree), and, while an element's boxes are built, of that part alone (each
+	 * box keeps its own in ordered).
 	 */
 	int ordered_content;
 	/* The same of a slot of a shadow tree (each box keeps its own in slotted). */
 	int slotted_content;
+	/*
+	 * The names of the counters that the content built so far read, those of the element being built from read_mark on
+	 * (box.c); each box keeps its own (counter_reads).  counter_read: anything built read one (box_unskip builds nothing
+	 * apart then).
+	 */
+	const struct vm_string **read_names;
+	size_t read_count;
+	size_t read_capacity;
+	size_t read_mark;
+	int counter_read;
 	/* The computing ahead of the styles while the boxes are built (NULL otherwise). */
 	struct layout_ahead *ahead;
 	/* Whether the parts of the build are timed (BROWSER_LAYOUT_PAR_PROFILE), read once when the build begins. */
@@ -1632,6 +1682,8 @@ struct layout_tree {
 	size_t sticky_count;
 	layout_unit sticky_scroll;
 	layout_unit sticky_scroll_x;
+	/* Set by the page before it paints: the display list is to say whether the pins may move its items (paint_list.pins_apart). */
+	int check_pins;
 	/* The pins of the sticky boxes (pins[0] none, pins[i + 1] the sticky[i]'s), the index of each one's nearest sticky box above it (-1: none), and why the drawing may not move them (LAYOUT_PIN_*).  Set together with sticky and sticky_count: pins and pin_up are not NULL while sticky_count is not 0. */
 	struct layout_pin *pins;
 	uint32_t pin_count;
@@ -2425,6 +2477,8 @@ int layout_try_remembers(void);
 int layout_sticky_build(struct layout_tree *tree);
 int layout_sticky_apply(struct layout_tree *tree, layout_unit scroll_x, layout_unit scroll_y);
 layout_unit layout_pin_shift(const struct layout_pin *pin, layout_unit scroll_y);
+int layout_pins_follow(const struct layout_pin *painted, const struct layout_pin *now, uint32_t count, layout_unit painted_scroll, layout_unit scroll_y);
+int layout_sticky_scaled(const struct layout_tree *tree);
 void layout_pin_sticky(struct layout_pin *pin, layout_unit start, layout_unit end, layout_unit viewport_height,
     int has_lead, layout_unit lead_inset, int has_trail, layout_unit trail_inset, layout_unit limit_start, layout_unit limit_end);
 uint32_t layout_pin_of(const struct layout_tree *tree, const struct layout_box *box);
@@ -2456,6 +2510,10 @@ layout_unit layout_letter_spacing(const struct css_style *style);
 layout_unit layout_letter_after(layout_unit letter, uint32_t code_point);
 unsigned layout_shape_joins(layout_unit letter, int upright);
 int layout_stands_upright(const struct layout_box *box);
+/* Tells whether a text box's characters are combined upright: they stand side by side in the room of one character of its vertical line. */
+int layout_combines(const struct layout_box *box);
+/* Measures a combined fragment: how wide its characters are side by side (natural), and how wide they are shown, at most a tenth over the font size. */
+int layout_combined_width(struct text_system *text, const struct layout_fragment *fragment, layout_unit *natural, layout_unit *shown);
 layout_unit layout_glyph_advance(struct text_system *text, const struct layout_box *box, const struct text_font *font, uint32_t code_point, const struct text_glyph *glyph);
 layout_unit layout_word_spacing(const struct css_style *style);
 int layout_word_separator(uint32_t code_point);
@@ -2548,7 +2606,9 @@ int layout_block_beside(struct layout_tree *tree, struct layout_box *box, layout
 /* Taking boxes of the previous tree as they are, and recording what the blocks were laid out with (reuse.c). */
 int layout_reuse_open(struct layout_tree *tree, const struct layout_tree *previous, size_t slack);
 void layout_reuse_close(struct layout_tree *tree);
-struct layout_box *layout_reuse_take(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *parent);
+struct layout_box *layout_reuse_take(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *parent, int depth);
+/* Tells whether the counters a box of the previous tree read would read the same where its element stands now, at a depth of the build (box.c). */
+int layout_counter_reads_hold(struct layout_tree *tree, const struct dom_element *element, const struct layout_box *box, int depth);
 void layout_reuse_expand(struct layout_tree *tree, const struct dom_node *node);
 void layout_reuse_store(struct layout_tree *tree, struct layout_box *box);
 /* How many line stores of the previous tree the box of a box's element still has to give to anonymous blocks (0: none). */

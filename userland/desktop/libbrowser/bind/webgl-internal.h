@@ -18,7 +18,6 @@
 #include "base/base.h"
 #include "webgl/webgl.h"
 
-#include <pthread.h>
 #include <stdint.h>
 
 /* The most arguments an operation takes. */
@@ -47,13 +46,14 @@ struct webgl_asked {
 /*
  * What is kept of one context apart from its cell, on a list of the process
  * under its lock (webgl.c): a finalizer cannot close the context, so the
- * thread it is of closes it.  The list's lock guards next, body and noted;
- * the rest is the thread's own.
+ * thread that runs its heap's scripts closes it.  The list's lock guards
+ * next, body and noted; the rest belongs to the thread that runs those
+ * scripts.
  */
 struct webgl_record {
 	struct webgl_record *next;
 	struct webgl_context *context;
-	pthread_t thread;		/* the thread the context's calls are made on */
+	struct vm_heap *heap;		/* the heap whose scripts draw with it: one thread at a time runs them */
 	void *host;			/* the window's page */
 	struct bind_window *window;
 	struct bind_webgl *body;	/* NULL once the collector let it go */
@@ -71,7 +71,8 @@ struct bind_webgl {
 #if VM_HEAP_NEW
 	vm_value native_object;
 #endif
-	struct dom_element *element;
+	struct dom_element *element;	/* the <canvas> the context draws for, NULL for an OffscreenCanvas's */
+	struct canvas_offscreen *offscreen;	/* the OffscreenCanvas it draws for, NULL for an element's */
 	struct webgl_record *record;	/* NULL once the context was closed */
 	struct img_bitmap shown;	/* the picture the page shows: a shared image, no pixels */
 	int has;

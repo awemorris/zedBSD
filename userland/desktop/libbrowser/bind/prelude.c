@@ -148,6 +148,8 @@ static int prelude_popup_requested(int named, const int *state);
 static void prelude_open_tokens(const char *rel, const char *features, struct prelude_open_features *asked);
 static int prelude_set_url(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_keep_listeners(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_keep_css(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_keep_animated_value(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_take_listeners(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_has_listeners(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_event_sources(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -274,6 +276,7 @@ static int prelude_window_out_of_reach(struct vm_realm *realm, vm_value this_val
 static int prelude_window_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_window_wrapper(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_is_opaque(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_hides_url(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_secure_context(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_origin(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_owns_url(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -714,6 +717,74 @@ prelude_window_origin(
 {
 	/* The origin the window's document runs with, decided before the window's script does. */
 	return wb_buffer_append_string(origin, bind_window_origin(window)->text);
+}
+
+/* keepCss(name, function): keeps the function of the CSS namespace that the prelude writes, for the namespace's table to call. */
+static int
+prelude_keep_css(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct vm_string *name;
+	struct bind_window *window;
+	vm_value given;
+	vm_value function;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The prelude passes the member's name and its function. */
+	given = js_argument(args, count, 0);
+	function = js_argument(args, count, 1);
+	if (!vm_value_is_string(given) || !vm_value_is_callable(function))
+		return EINVAL;
+	name = (const struct vm_string *)vm_value_as_cell(given);
+
+	/* Only the two members the engine cannot make. */
+	window = bind_window_of(realm);
+	if (vm_string_equal_ascii(name, "registerProperty"))
+		window->css_register_property = vm_value_as_cell(function);
+	else if (vm_string_equal_ascii(name, "highlights"))
+		window->css_highlights = vm_value_as_cell(function);
+	else
+		return EINVAL;
+
+	/* Succeeded: the window keeps it. */
+	return 0;
+}
+
+/* keepAnimatedValue(function, names): keeps the function that gives a property's animated value, and the names it knows. */
+static int
+prelude_keep_animated_value(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value function;
+	vm_value names;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The prelude passes its function and its object of names. */
+	function = js_argument(args, count, 0);
+	names = js_argument(args, count, 1);
+	if (!vm_value_is_callable(function) || !vm_value_is_object(names))
+		return EINVAL;
+
+	/* The window keeps both, which its trace marks. */
+	window = bind_window_of(realm);
+	window->css_animated_value = vm_value_as_cell(function);
+	window->css_animated_keys = vm_value_as_cell(names);
+
+	/* Succeeded: computedStyleMap reads animated values with them. */
+	return 0;
 }
 
 /* keepListeners(value): keeps a value of this window for the document that replaces its frame's initial about:blank one, with the window's origin. */
@@ -7481,6 +7552,25 @@ prelude_is_opaque(
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 	*result = vm_value_boolean(bind_window_of(realm)->opaque != 0);
+	return 0;
+}
+
+/* hidesURL(): whether this window's referrer policy keeps its document's URL from every request it makes (no-referrer or origin). */
+static int
+prelude_hides_url(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int policy;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	policy = bind_window_referrer_policy(bind_window_of(realm));
+	*result = vm_value_boolean(policy == NET_REFERRER_NO_REFERRER || policy == NET_REFERRER_ORIGIN);
 	return 0;
 }
 
@@ -16214,7 +16304,21 @@ bind_install_prelude(
 	if (status == 0)
 		status = bind_compression_install(realm, vm_object_of(natives));
 	if (status == 0)
+		status = bind_typed_om_install(realm, vm_object_of(natives));
+	if (status == 0)
 		status = bind_abort_install(realm, vm_object_of(natives));
+	if (status == 0)
+		status = js_builtin_function(realm, "keepCss", 2, prelude_keep_css, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "keepCss", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "keepAnimatedValue", 2, prelude_keep_animated_value, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "keepAnimatedValue", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "cssSupports", 2, bind_css_supports, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "cssSupports", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "hasListeners", 1, prelude_has_listeners, NULL, &function);
 	if (status == 0)
@@ -16887,6 +16991,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "isOpaque", 0, prelude_is_opaque, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "isOpaque", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "hidesURL", 0, prelude_hides_url, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "hidesURL", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "secureContext", 0, prelude_secure_context, NULL, &function);
 	if (status == 0)

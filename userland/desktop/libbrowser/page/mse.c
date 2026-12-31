@@ -583,6 +583,8 @@ mse_buffer_append(
 	/* Reports what the append did. */
 	if (any)
 		append->flags |= MSE_APPEND_FRAMES;
+
+	/* And whether the parser is within a media segment after it. */
 	in_segment = mse_parser_in_segment(buffer);
 	if (in_segment != 0)
 		append->flags |= MSE_APPEND_IN_SEGMENT;
@@ -744,16 +746,20 @@ mse_buffer_set_container(
 	unsigned current;
 	int error;
 
-	/* Refuses a missing buffer and a container there is none of. */
+	/* Refuses a missing buffer. */
 	if (buffer == NULL)
 		return EINVAL;
+
+	/* And a container there is none of. */
 	if (container != MSE_CONTAINER_MP4 && container != MSE_CONTAINER_WEBM)
 		return EINVAL;
 
-	/* The parser that serves now says the container; the same one changes nothing. */
+	/* The parser that serves now says the container. */
 	current = MSE_CONTAINER_MP4;
 	if (buffer->webm != NULL)
 		current = MSE_CONTAINER_WEBM;
+
+	/* The same container changes nothing. */
 	if (container == current)
 		return 0;
 
@@ -1212,6 +1218,8 @@ mse_parser_create(
 		error = media_webm_stream_create(webm);
 	else
 		error = media_fragments_create(mp4);
+
+	/* Reports a parser that could not be made. */
 	if (error != 0)
 		return error;
 
@@ -1237,8 +1245,12 @@ mse_parser_append(
 	else
 		error = media_fragments_append(buffer->mp4, bytes, length, callbacks);
 
-	/* What the parser reported. */
-	return error;
+	/* Reports what the parser refused. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the bytes are parsed. */
+	return 0;
 }
 
 /*
@@ -1939,14 +1951,20 @@ mse_parse_init(
 			continue;
 		chosen[kind] = &init->tracks[slot[kind]].info;
 	}
+
+	/* The codecs the parser's container takes: WebM has no pictures here. */
 	if (buffer->webm != NULL) {
 		if (has[MSE_KIND_VIDEO])
 			return ENOTSUP;
+
+		/* The sound has to be Opus. */
 		if (has[MSE_KIND_AUDIO] && chosen[MSE_KIND_AUDIO]->codec != MEDIA_CODEC_OPUS)
 			return ENOTSUP;
 	} else {
 		if (has[MSE_KIND_VIDEO] && chosen[MSE_KIND_VIDEO]->codec != MEDIA_CODEC_H264)
 			return ENOTSUP;
+
+		/* The sound has to be AAC. */
 		if (has[MSE_KIND_AUDIO] && chosen[MSE_KIND_AUDIO]->codec != MEDIA_CODEC_AAC)
 			return ENOTSUP;
 	}
@@ -1978,9 +1996,13 @@ mse_parse_init(
 		buffer->slot[kind] = slot[kind];
 		if (!has[kind])
 			continue;
+
+		/* The times its frames get. */
 		buffer->shift_us[kind] = init->tracks[slot[kind]].shift_us;
 		buffer->delay_us[kind] = init->tracks[slot[kind]].delay_us;
 		buffer->preroll_us[kind] = 0;
+
+		/* Opus needs a run-up after a jump. */
 		if (chosen[kind]->codec == MEDIA_CODEC_OPUS)
 			buffer->preroll_us[kind] = MSE_OPUS_PREROLL_US;
 	}
@@ -2810,12 +2832,18 @@ mse_preroll_start(
 		frame = track->frames[at];
 		if (frame->pts <= time - preroll)
 			break;
+
+		/* The frame before has to join without a gap. */
 		before = track->frames[at - 1U];
 		gap = frame->pts - (before->pts + before->duration);
 		if (gap > slack)
 			break;
+
+		/* A frame of another generation is not joined. */
 		if (before->generation != frame->generation)
 			break;
+
+		/* Takes the frame before. */
 		at--;
 	}
 
@@ -2942,6 +2970,8 @@ mse_feed_seek(
 			wb_mutex_unlock(&source->lock);
 			return EAGAIN;
 		}
+
+		/* Back to where the sound's decoder can start. */
 		at = mse_preroll_start(track, at, target[MSE_KIND_AUDIO]);
 		index[MSE_KIND_AUDIO] = at;
 		if (source->feed_buffers[MSE_KIND_VIDEO] == NULL)

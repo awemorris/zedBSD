@@ -676,7 +676,7 @@ static int list_region_inside(const struct layout_box *box, const struct layout_
 static int list_region_run_compare(const void *first, const void *second);
 static int list_region_paint(const struct paint_list *list, const struct layout_tree *tree, const struct layout_stack_entry *order,
     const struct list_region_run *run, struct paint_region **out);
-static int list_region_check(const struct paint_list *list, const struct paint_list *painted, const struct list_region_run *run);
+static int list_region_check(const struct paint_list *list, const struct paint_list *painted, const struct layout_tree *tree, const struct list_region_run *run);
 static int list_region_fill(struct paint_list *painted, const struct list_region_run *run);
 static int list_region_images(struct paint_region *region, struct paint_list *painted);
 static void list_region_free(struct paint_region *region);
@@ -845,6 +845,7 @@ static int list_push_text(struct list_walk *walk, const struct paint_item *item)
 static void list_text_ink(struct list_walk *walk, struct paint_item *item, int face);
 static float list_larger_size(struct list_walk *walk, const struct text_font *font, int face);
 static void list_fragment(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit x, layout_unit baseline, int vertical);
+static void list_combined(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit x, layout_unit y);
 static void list_fragment_marks(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *item, float opacity, int hidden);
 static uint32_t list_glyphs_draw(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *item, const struct paint_item *marks, int hidden, float opacity);
 static uint32_t list_faded_color(uint32_t color, float opacity);
@@ -1014,6 +1015,8 @@ static void list_clip_scale(struct list_walk *walk, size_t at, const struct layo
 static void list_pin_set(struct list_walk *walk, uint32_t pin);
 static void list_pin_box(struct list_walk *walk, const struct layout_box *box);
 static void list_pin_finish(struct list_walk *walk, uint32_t before);
+static int list_pin_moving(const struct layout_tree *tree, uint32_t pin);
+static int list_pins_apart(const struct paint_list *list, const struct layout_tree *tree);
 static void list_color(struct wb_buffer *out, uint32_t color);
 
 /*
@@ -1081,6 +1084,7 @@ paint_build_items(
 	size_t index;
 	int held;
 	int clips;
+	int apart;
 	int error;
 
 	/* Starts an empty list the size of the document, at least the viewport. */
@@ -1252,6 +1256,11 @@ paint_build_items(
 	/* The frames whose items stand as they were put in. */
 	list_frame_slots_check(list);
 	list->url_clips = walk.url_clips;
+
+	/* Whether moving the items by their pins would draw something else than painting again. */
+	apart = list_pins_apart(list, tree);
+	if (apart)
+		list->pins_apart = 1;
 
 	/* Text larger than the rasterizer draws is drawn as smaller text in a group that enlarges it. */
 	error = list_large_text(&walk, &large);
@@ -6594,6 +6603,7 @@ list_line_fragment(
 	float opacity;
 	int vertical;
 	int drawn;
+	int combined;
 
 	/* An inline block paints itself where the line put it, faded by the inline boxes around it. */
 	if (fragment->box->atomic) {
@@ -6643,7 +6653,92 @@ list_line_fragment(
 		if (drawn)
 			return;
 	}
+
+	/* Text combined upright stands side by side across the vertical line. */
+	combined = 0;
+	if (vertical == 1 && fragment->text != NULL && fragment->edge == 0)
+		combined = layout_combines(fragment->box);
+	if (combined) {
+		list_combined(walk, fragment, x, y);
+		return;
+	}
 	list_fragment(walk, fragment, x, y, vertical);
+}
+
+/*
+ * Draws a fragment combined upright: its characters set side by side as on a
+ * horizontal line, in the middle of the vertical line's band (x is the line's
+ * baseline, y where the fragment starts along the line), and narrowed to the
+ * width they are shown in when they are wider.
+ * https://drafts.csswg.org/css-writing-modes-4/#text-combine-upright
+ */
+static void
+list_combined(
+	struct list_walk *walk,
+	const struct layout_fragment *fragment,
+	layout_unit x,
+	layout_unit y)
+{
+	struct layout_fragment copy;
+	struct paint_item group;
+	struct paint_item end;
+	layout_unit natural;
+	layout_unit shown;
+	layout_unit middle;
+	layout_unit left;
+	layout_unit base;
+	size_t start;
+	int narrowed;
+	int error;
+
+	/* How wide the characters are, and how wide they show. */
+	error = layout_combined_width(walk->text, fragment, &natural, &shown);
+	if (error != 0) {
+		walk->error = error;
+		return;
+	}
+
+	/* The line's middle across is the font's own, its ascent toward the right; the em's middle along it holds the baseline alike. */
+	middle = list_pen_add(x, (fragment->ascent - fragment->descent) / 2);
+	left = list_pen_sub(middle, shown / 2);
+	base = list_pen_add(y, list_pen_add(fragment->width / 2, (fragment->ascent - fragment->descent) / 2));
+
+	/* A copy with no decoration lines: they are not drawn along a horizontal text in a vertical line. */
+	copy = *fragment;
+	copy.underline = 0;
+	copy.width = natural;
+
+	/* Characters wider than the room are narrowed by a group about their left end. */
+	narrowed = natural > shown;
+	start = walk->list->items.count;
+	if (narrowed) {
+		memset(&group, 0, sizeof(group));
+		group.kind = PAINT_GROUP;
+		group.x = left;
+		group.y = base;
+		group.transformed = 1;
+		group.map[0] = (float)shown / (float)natural;
+		group.map[3] = 1.0f;
+		group.map_x = left;
+		group.map_y = base;
+		group.magnify = 1.0f;
+		error = wb_vector_push(&walk->list->items, &group);
+		if (error != 0) {
+			walk->error = error;
+			return;
+		}
+	}
+	list_fragment(walk, &copy, left, base, 0);
+	if (!narrowed || walk->error != 0)
+		return;
+
+	/* The group is fitted to what it holds, and ends. */
+	list_group_fit(walk, start, walk->list->items.count);
+	memset(&end, 0, sizeof(end));
+	end.kind = PAINT_GROUP_END;
+	error = wb_vector_push(&walk->list->items, &end);
+	if (error != 0)
+		walk->error = error;
 }
 
 /*
@@ -8275,6 +8370,7 @@ list_fragment(
 	int more;
 	int hidden;
 	int colored;
+	int combined;
 	int error;
 
 	/* A fragment of a hidden box paints nothing. */
@@ -8333,6 +8429,12 @@ list_fragment(
 	 */
 	letter = layout_letter_spacing(fragment->box->style);
 	word = layout_word_spacing(fragment->box->style);
+	combined = layout_combines(fragment->box);
+	if (combined) {
+		/* Characters combined upright take no spacing between them. */
+		letter = 0;
+		word = 0;
+	}
 	after = 0;
 	count = 0;
 	pen = 0;
@@ -16205,6 +16307,7 @@ list_background_layer(
 	int large;
 	int local_scroll;
 	int clip;
+	int moving;
 
 	/* A zero-sized positioning area still places a canvas image. */
 	if (walk->error != 0)
@@ -16245,6 +16348,13 @@ list_background_layer(
 	/* A fixed image is sized and positioned against the viewport at the document origin. */
 	positioning = area;
 	if (layer->attachment == CSS_BACKGROUND_FIXED) {
+		/* In a box that moves, the image moved with the box's items would not stay where it is painted again. */
+		moving = 0;
+		if (walk->source != NULL)
+			moving = list_pin_moving(walk->source, walk->pin_now);
+		if (moving)
+			walk->list->pins_apart = 1;
+
 		fixed.x = 0;
 		fixed.y = 0;
 		fixed.width = walk->viewport_width;
@@ -20310,6 +20420,88 @@ list_pin_finish(
 	wb_vector_release(&walk->pin_runs);
 }
 
+/* Tells whether a pin of a laid out page moves its box (none, and one that holds nothing, do not). */
+static int
+list_pin_moving(
+	const struct layout_tree *tree,
+	uint32_t pin)
+{
+	/* Only a pin of the tree's table. */
+	if (pin == 0 || pin >= tree->pin_count)
+		return 0;
+	return tree->pins[pin].kind != LAYOUT_PIN_NONE;
+}
+
+/*
+ * Tells whether moving the items of a list by their pins would not draw what
+ * painting the page again draws: a box that moves is inside one painted
+ * scaled, a group holds items of another pin than its own (or is held in one
+ * of another), or a backdrop filter is over a layer (it reads what is under
+ * it where that was painted).
+ */
+static int
+list_pins_apart(
+	const struct paint_list *list,
+	const struct layout_tree *tree)
+{
+	const struct paint_item *item;
+	uint32_t open[PAINT_REMAP_DEPTH];
+	uint32_t pin;
+	size_t depth;
+	size_t index;
+	int backdrop;
+	int scaled;
+	int moving;
+	int layers;
+
+	/* Only a list that may be kept over scrolls is looked through, and without a pin nothing moves. */
+	if (!tree->check_pins || tree->pin_count <= 1U)
+		return 0;
+	scaled = layout_sticky_scaled(tree);
+	if (scaled)
+		return 1;
+
+	/* Each item against the pin of the group it is in. */
+	depth = 0;
+	backdrop = 0;
+	for (index = 0; index < list->items.count; index++) {
+		item = wb_vector_at(&list->items, index);
+		if (item->kind == PAINT_GROUP_END) {
+			if (depth != 0)
+				depth--;
+			continue;
+		}
+		if (item->kind == PAINT_CLIP || item->kind == PAINT_UNCLIP)
+			continue;
+		if (item->kind == PAINT_BACKDROP)
+			backdrop = 1;
+
+		/* A pin that does not move its box is none. */
+		pin = 0;
+		moving = list_pin_moving(tree, item->pin);
+		if (moving)
+			pin = item->pin;
+		if (depth != 0 && open[depth - 1U] != pin)
+			return 1;
+		if (item->kind != PAINT_GROUP)
+			continue;
+		if (depth == PAINT_REMAP_DEPTH)
+			return 1;
+		open[depth] = pin;
+		depth++;
+	}
+
+	/* A backdrop filter over a video's layer or a frame. */
+	if (backdrop) {
+		layers = list_holds_layers(list);
+		if (layers)
+			return 1;
+	}
+
+	/* Succeeded: the pins move the items as painting again would. */
+	return 0;
+}
+
 /*
  * View transitions: a box named by the transition is painted by the images of its name only, and an image is
  * the items of what was painted of the named box (the old state, kept when it was captured) or of its live
@@ -21410,6 +21602,7 @@ list_region_paint(
 	const struct layout_stack_entry *turn;
 	const struct paint_item *item;
 	size_t index;
+	int apart;
 	int error;
 
 	/* The region. */
@@ -21462,11 +21655,14 @@ list_region_paint(
 	list_groups_close(&walk, NULL);
 	list_pin_finish(&walk, run->start.pin);
 	painted.url_clips = walk.url_clips;
+	apart = list_pins_apart(&painted, tree);
+	if (apart)
+		painted.pins_apart = 1;
 	error = walk.error;
 
 	/* It may stand in for the list's items, filled up to as many, its pictures' records its own. */
 	if (error == 0)
-		error = list_region_check(list, &painted, run);
+		error = list_region_check(list, &painted, tree, run);
 	if (error == 0)
 		error = list_region_fill(&painted, run);
 	if (error == 0)
@@ -21510,6 +21706,7 @@ static int
 list_region_check(
 	const struct paint_list *list,
 	const struct paint_list *painted,
+	const struct layout_tree *tree,
 	const struct list_region_run *run)
 {
 	const struct paint_frame_slot *slot;
@@ -21520,8 +21717,17 @@ list_region_check(
 	/* What the region paints (a clip taken from another element is only painted whole, so that the list knows of it, and so is text a list draws enlarged). */
 	if (painted->url_clips || painted->slots.count != 0)
 		return EAGAIN;
+
+	/* Its pins may move it only as the list's may. */
+	if (painted->pins_apart && !list->pins_apart)
+		return EAGAIN;
 	for (index = 0; index < painted->items.count; index++) {
 		item = wb_vector_at(&painted->items, index);
+
+		/* An item whose pin moved its box since the list was painted would not stand where the list's items do. */
+		if (item->pin != 0 && item->pin < tree->pin_count &&
+		    (item->pin >= list->pin_count || list->pins[item->pin].baked != tree->pins[item->pin].baked))
+			return EAGAIN;
 		if (item->kind == PAINT_FRAME || item->kind == PAINT_VIDEO || item->live)
 			return EAGAIN;
 		large = list_text_large(item);

@@ -376,6 +376,9 @@ enum wb_stat {
 	WB_STAT_PAINT_REFRAME_FREE_US,
 	WB_STAT_PAINT_REFRAME_BYTES,
 	WB_STAT_PAINT_REFRAME_WHOLE_COUNT,
+	/* The scrolls that moved only the boxes staying with the viewport and kept the display list, and those it could not be kept for. */
+	WB_STAT_PAINT_FOLLOW_COUNT,
+	WB_STAT_PAINT_FOLLOW_REFUSED_COUNT,
 	/* The style engines made for the documents of frames (not the ones a verification makes). */
 	WB_STAT_STYLE_FRAME_ENGINES_COUNT,
 	/* Those of them released: neither their window nor a layout holds them any more. */
@@ -415,6 +418,8 @@ enum wb_stat {
 	WB_STAT_PDF_CLIENT_MAX_US,
 	/* The records of media elements the pages hold now. */
 	WB_STAT_MEDIA_ELEMENTS,
+	/* The boxes the measures of what a box scrolls over walked into (not those whose kept cover stood). */
+	WB_STAT_LAYOUT_SCROLL_COVER_COUNT,
 	WB_STAT_COUNT
 };
 

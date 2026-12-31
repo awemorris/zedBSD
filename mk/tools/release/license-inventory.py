@@ -392,10 +392,10 @@ def main():
 	image = merge([make_dump(config, arguments.scratch, built) for config in arguments.config])
 	problems = []
 
-	# Read the +LICENSE indexes from --rootfs or from the dumped source paths (error 6).
+	# Read the +LICENSE indexes from --rootfs or from the dumped source paths.
 	dir_items, bad_dirs, missing_files = read_indexes(image, arguments.rootfs, rootfs_licenses, problems)
 
-	# Every required directory must be present (error 3).
+	# Every required directory must be present.
 	for dir_name in sorted(rules.get("directories", {})):
 		if dir_name not in dir_items:
 			problems.append("missing required license directory: %s" % dir_name)
@@ -405,8 +405,8 @@ def main():
 		if package.startswith("firmware/") and not image["sources"].get(program) and program not in dir_items:
 			problems.append("unlisted external package: %s (%s)" % (program, package))
 
-	# Every built source with a non-Zlib SPDX line or third-party copyright must match "paths" (error 1),
-	# and its covering license directory must be in the image (error 2).
+	# Every built source with a non-Zlib SPDX line or third-party copyright must match "paths",
+	# and its covering license directory must be in the image.
 	path_rules = sorted(rules.get("paths", {}).items(), key=lambda item: (-len(item[0]), item[0]))
 	foreign = {}
 	unlabeled = []
@@ -438,7 +438,7 @@ def main():
 			label = owner if (matched is not None and owner is not None) else ("(header)" if matched is not None else None)
 			foreign.setdefault((label, expression), []).append(path)
 
-	# Version checks against the index items' names and make *_VERSION variables (errors 4 and 5).
+	# Version checks against the index items' names and make *_VERSION variables.
 	items_by_name = {}
 	for dir_name, items in sorted(dir_items.items()):
 		for item in items:

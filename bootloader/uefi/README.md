@@ -6,8 +6,24 @@ root `/zedbsd.cfg`; the loaded filesystem is considered first and remaining
 handles retain firmware order.  Multiple matches produce a warning and use the
 first match.  Filesystems on other disks are ignored.  When there is no match
 (no `zedbsd.cfg`, and no confirmed trial or `zedbsd.bak` in its place), the
-filesystem the loader was loaded from is taken and the failure screen says
-that there is no `zedbsd.cfg`.
+filesystem the loader was loaded from is taken, and unless a copy of the
+settings is found on a zedBSD partition (below), the failure screen says that
+there is no `zedbsd.cfg`.
+
+**The copy on the zedBSD partition.** When no file of that volume can be booted
+(no valid `zedbsd.cfg`, no confirmed `zedtry.cfg` and no valid `zedbsd.bak`),
+the loader looks on the zedBSD (UFS) partitions of its own disk for the copy of
+the usual settings that `bootconfirm(8)` keeps there as `/boot/zedbsd.cfg`.  A
+copy counts when it passes the checks of a `zedbsd.cfg` and its
+`rootpart=PARTUUID=` names the partition it is on, so a copy brought over from
+another system is not taken.  A partition that cannot be mounted, or whose copy
+cannot be read, is not counted.  When exactly one copy counts and the table of
+the disk's partitions could be read whole, it is booted: the first screen says
+`zedbsd.cfg cannot be used. Its copy on the zedBSD partition is used.` and
+waits at least 10 s, and the boot menu says it too.  Otherwise the failure
+screen is shown.  The partitions are read for this only in that case, nothing is
+written, and the files on the boot volume are not repaired; saving settings in
+the boot menu makes a new `zedbsd.cfg` once they reach the login.
 
 The selected file uses the common bounded configuration grammar.  Its single
 `kernel=` value is a safe relative path on that same FAT; remaining lines form
@@ -25,20 +41,22 @@ cannot be opened), the keys, and a row of dots that grows by one every 0.2 s.
 It waits `menu.wait=` seconds (0 to 30, 1 without the line; the line is not
 passed to the kernel), then blacks the screen, draws the logo and reads the
 kernel.  Return opens the boot menu's command line and any other key the menu;
-a modifier, or a key with one, changes the boot (below) and opens nothing.  A
-key typed while the loader runs, before the screen is up, opens the menu
-without it, except Return, which is dropped as it may be left from the
-firmware's own menu.  With `menu.wait=0` there is no first screen, and the
-loader does not stop to wait for a key: it boots, and the menu opens only when
-a key was typed while the loader ran.  A notice, that `zedbsd.bak` is booted
-or that `zedonce.cfg` is rejected, is shown on the screen, which then waits at
-least 10 s even with `menu.wait=0`; settings saved that did not reach the login
-are told without a longer wait.  In the menu, Escape on the main screen opens
-the command line; the first screen is shown once a start.  When no key at all
-is typed there for 60 s, the settings that would have started are booted.
-Where the screen cannot be drawn (no GOP, a GOP smaller than 640x400 or without
-`Blt`, no `Stall`), nothing is shown and no key is waited for, but a notice with
-a time of its own holds the console's text for it.
+a modifier, or a key with one, changes the boot (below) and opens nothing.
+Return and the other keys count from the moment the loader begins to draw the
+screen, before the line that names them is up.  A key typed while the loader
+runs, before that, opens the menu without the screen, except Return, which is
+dropped as it may be left from the firmware's own menu.  With `menu.wait=0`
+there is no first screen, and the loader does not stop to wait for a key: it
+boots, and the menu opens only when a key was typed while the loader ran.  A
+notice, that `zedbsd.bak` is booted or that `zedonce.cfg` is rejected, is shown
+on the screen, which then waits at least 10 s even with `menu.wait=0`; settings
+saved that did not reach the login are told without a longer wait.  In the
+menu, Escape on the main screen opens the command line; the first screen is
+shown once a start.  When no key at all is typed there for 60 s, the settings
+that would have started are booted. Where the screen cannot be drawn (no GOP, a
+GOP smaller than 640x400 or without `Blt`, no `Stall`), nothing is shown and no
+key is waited for, but a notice with a time of its own holds the console's text
+for it.
 
 The command line is rows of text on the white screen, below what the first
 screen showed, at the prompt `ok`.  Its words are a small Forth; the loader's
@@ -92,6 +110,11 @@ restarts the machine, which then starts with the usual settings.  Any key
 ends the countdown for good.  Where the loader would stop, it restarts the
 machine after 60 seconds as well.
 
+Recovery can be chosen on the failure screen, and from the boot menu at any
+start.  It boots a system image of the boot volume (`rootfs-VERSION.img`, with
+its `vmunix-VERSION` and a data image) with a text console and a shell, from an
+empty configuration.  The loader never chooses Recovery by itself.
+
 Two tokens of the parameter lines are also the loader's.
 `logo=PATH` names a binary PPM (P6, maximum value 255, at most 4096 pixels a
 side, at most 16 MiB) on the same FAT; the loader fills the screen with the
@@ -140,10 +163,11 @@ panic.wait=0
 A rejected file shows `zedonce.cfg rejected: invalid-character (line N)` on
 the console and on the first screen, which then waits at least 10 s before
 `zedbsd.cfg` is booted, so the reason can be read.  A rejected `zedbsd.cfg`
-is not booted; when no confirmed `zedtry.cfg` and no `zedbsd.bak` can take its
-place, the failure screen shows `zedbsd.cfg cannot be used: REASON, line N.`
-The next start, whether a reboot or a power cycle, reads `zedbsd.cfg` again, so a kernel tried this way that stops
-the machine is left by switching it off and on.  The loader prints
+is not booted; when no confirmed `zedtry.cfg`, no `zedbsd.bak` and no copy on a
+zedBSD partition can take its place, the failure screen shows
+`zedbsd.cfg cannot be used: REASON, line N.`
+The next start, whether a reboot or a power cycle, reads `zedbsd.cfg` again, so
+a kernel tried this way that stops the machine is left by switching it off and on.  The loader prints
 `loader: zedonce.cfg is booted this time`, or the reason it was not used,
 on its console.  When the boot menu is opened at such a start, "Start zedBSD"
 and the end of its 60 seconds start the one-time configuration, and the menu
@@ -232,7 +256,8 @@ ones are used."
 The loader chooses among the files in this order: a confirmed trial; then
 `zedbsd.cfg`, unless a copy into it may have been cut short and `zedbsd.bak`
 is good; then `zedbsd.bak`, with "zedbsd.cfg cannot be used. The settings
-before it are used."  The rule is `bootloader/common/boot-choice.c`, which
+before it are used."; and when none of these can be used, the copy on the
+zedBSD partition (above).  The rule for the files of the volume is `bootloader/common/boot-choice.c`, which
 `bootconfirm` shares.  A save is refused, with the reason on the screen, while
 an earlier one is not finished, when a file it needs cannot be read, when
 `boot0=` names another partition and when the volume cannot be written or has

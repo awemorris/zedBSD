@@ -106,8 +106,10 @@ When no automatic login is configured, `sessiond` initializes the greeter:
      message over `auth_fd`.
    - `sessiond` verifies the password against `/etc/shadow` using the system
      authentication routines.
-   - Upon verification, `sessiond` sends an approval response, terminates the
-     greeter process, and releases the seat.
+   - Upon verification, `sessiond` sends an approval response. The greeter
+     stays on the screen ("Starting session") until the new session is ready
+     to take the display; `sessiond` then has it give the display back and
+     end (section 4).
 
 ---
 
@@ -143,7 +145,19 @@ Once authenticated, `sessiond` launches the user's desktop environment:
      alongside the desktop panel, notification daemon, and background services.
 3. **Readiness Acknowledgment**:
    - The user compositor signals `READY` over `control_fd` once its display pipelines
-     are established.
+     are established. `sessiond` then shuts down its side of the greeter's socket,
+     waits for the greeter's `RELEASED`, and answers the session `GO`.
+   - While it waits for `READY` and for `RELEASED`, `sessiond` keeps opening the
+     input devices the compositors ask for on their seat sockets, so the session
+     reads its keyboard and pointer while the greeter still reads its own.
+   - `sessiond` does not wait for the greeter's process to end. The session's loop
+     reaps it; one that has not ended after 10 seconds is sent `SIGTERM`, and
+     3 seconds later `SIGKILL`. A session that ends first, and `sessiond` when it
+     stops, wait for it.
+   - A lock asked for on the login screen after `OK` (Super+L, the lid, a sleep)
+     is sent by the greeter as `LOCKED`. `sessiond` then writes `LOCK` to the
+     session before `GO`, so the session's first picture is its lock screen. A
+     session that has not said `READY` is told as well.
    - If the session fails to report readiness within 60 seconds, `sessiond` considers
      the startup failed and triggers fallback recovery.
 4. **Online Synchronization Daemons**:

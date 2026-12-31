@@ -175,6 +175,12 @@ run_case "$OUT/online-http-asan"  cancel      "$C/ca.pem" "$MAIN_PORT" "$STALL_P
 run_case "$OUT/online-http-tsan"  cancel_tsan "$C/ca.pem" "$MAIN_PORT" "$STALL_PORT"
 run_case "$OUT/online-http-asan"  errbody     "$C/ca.pem" "$RUN/work" "$MAIN_PORT"
 
+# A redirect that the request asked to keep reaches no second server.
+if ! grep -q 'GET /redir-stay$' "$RUN"/stub-main.log || grep -q 'redir-stay-land' "$RUN"/stub-main.log; then
+	echo "redirect: a request that asks to stay was followed"
+	failed=$((failed + 1))
+fi
+
 # Confirm no test secret appeared in any stub log.
 if grep -qE 'test-tok-1|dXNlcjpwYXNz|secret-cross-host' "$RUN"/stub-*.log; then
 	echo "logs: a test credential leaked into a stub log"

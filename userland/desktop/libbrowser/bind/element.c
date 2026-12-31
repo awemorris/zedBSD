@@ -166,6 +166,7 @@ static const struct bind_attribute element_attributes[] = {
  */
 static const struct bind_operation element_operations[] = {
 	{ "attachShadow", 1, bind_attach_shadow },
+	{ "computedStyleMap", 0, bind_typed_om_computed_map },
 	{ "getAttribute", 1, element_get_attribute },
 	{ "setAttribute", 2, element_set_attribute },
 	{ "removeAttribute", 1, element_remove_attribute },
@@ -244,6 +245,7 @@ static const struct bind_attribute html_element_attributes[] = {
 	{ "writingSuggestions", element_writing_suggestions_get, element_writing_suggestions_set },
 	{ "dataset", bind_dataset, NULL },
 	{ "style", bind_style, bind_style_set },
+	{ "attributeStyleMap", bind_typed_om_attribute_map, NULL },
 	{ "offsetWidth", bind_offset_width, NULL },
 	{ "offsetHeight", bind_offset_height, NULL },
 	{ "offsetParent", bind_offset_parent, NULL },
@@ -274,6 +276,7 @@ const struct bind_interface bind_html_element_interface = {
 static const struct bind_attribute mathml_element_attributes[] = {
 	{ "dataset", bind_dataset, NULL },
 	{ "style", bind_style, bind_style_set },
+	{ "attributeStyleMap", bind_typed_om_attribute_map, NULL },
 	{ NULL, NULL, NULL }
 };
 

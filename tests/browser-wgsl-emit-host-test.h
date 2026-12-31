@@ -83,5 +83,19 @@ void emit_operator_cases(void);
 void emit_number_cases(void);
 void emit_pack_cases(void);
 void emit_call_cases(void);
+void emit_value_cases(void);
+void emit_flow_cases(void);
+void emit_sync_cases(void);
+void emit_sample_cases(void);
+
+/*
+ * Gives each translation the places wgsl_emit_bindings numbers, not those of
+ * the source's attributes, while the sample cases ask for it.
+ */
+void emit_list_bindings(int listed);
+
+/* Marks every loop as one that waits, while the flow cases ask for it (called by the marking of the effects). */
+struct wgsl_emitter;
+void emit_flow_mark(struct wgsl_emitter *emitter);
 
 #endif

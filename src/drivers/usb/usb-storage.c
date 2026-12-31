@@ -41,6 +41,12 @@
 /* The highest LUN a Bulk-Only device may report (a 4-bit field of the CBW). */
 #define USB_MASS_STORAGE_LUN_MAX	15U
 
+/*
+ * The room for the serial number string, NUL included.  It is wider than the
+ * disk's field so that a long serial is cut there rather than refused.
+ */
+#define USB_STORAGE_SERIAL_MAX		128U
+
 #define BOT_CBW_SIGNATURE		0x43425355U
 #define BOT_CSW_SIGNATURE		0x53425355U
 #define BOT_DIRECTION_IN		0x80U
@@ -138,6 +144,10 @@ struct usb_storage {
 	struct thread *control_worker;
 	volatile unsigned control_ready;
 	volatile unsigned control_stopping;
+	/* The answer to INQUIRY of the last successful probe, which names the disk. */
+	uint8_t inquiry[36];
+	/* The device's serial number string, "" when it has none or cannot be read; read once at attach. */
+	char serial[USB_STORAGE_SERIAL_MAX];
 	uint32_t next_tag;
 	uint32_t block_size;
 	size_t transfer_size;
@@ -227,6 +237,7 @@ static const char *flush_policy_name(enum drv_usb_scsi_flush_policy policy);
 static void scsi_configure_flush_policy(struct usb_storage *storage);
 static int scsi_probe(struct usb_storage *storage, int *medium_absent);
 static int storage_probe_luns(struct usb_storage *storage, int *medium_absent);
+static void storage_read_serial(struct usb_storage *storage);
 static int storage_submit(struct disk *disk, struct bio *bio);
 static void storage_sched_enter(struct usb_storage *storage, int is_read);
 static void storage_sched_granted(struct usb_storage *storage, int is_read);
@@ -1598,8 +1609,30 @@ scsi_probe(
 	storage->block_count = (uint64_t)last_block + 1U;
 	scsi_configure_flush_policy(storage);
 
+	/* Keeps the INQUIRY answer of this probe, which names the disk published next. */
+	kern_memcpy(storage->inquiry, inquiry, sizeof(storage->inquiry));
+
 	/* Succeeded. */
 	return 0;
+}
+
+/* Reads the device's serial number string, leaving it empty when there is none or the read fails. */
+static void
+storage_read_serial(
+	struct usb_storage *storage)
+{
+	const struct drv_usb_device_descriptor *descriptor;
+	int error;
+
+	/* A device without a serial number names no string. */
+	descriptor = drv_usb_device_descriptor(storage->device);
+	if (descriptor == NULL || descriptor->serial_string == 0U)
+		return;
+
+	/* A string that cannot be read leaves the name empty; the disk works without it. */
+	error = drv_usb_device_get_string(storage->device, descriptor->serial_string, 0U, storage->serial, sizeof(storage->serial));
+	if (error != 0)
+		storage->serial[0] = '\0';
 }
 
 /*
@@ -2080,6 +2113,7 @@ static int
 storage_publish_disk(
 	struct usb_storage *storage)
 {
+	struct disk_identity identity;
 	struct disk *disk;
 	int error;
 
@@ -2154,6 +2188,16 @@ storage_publish_disk(
 
 	/* hw.diskstats lists it as a USB mass storage disk. */
 	disk_set_stats_kind(disk, DISK_STATS_KIND_USB);
+
+	/* Names the disk with its INQUIRY vendor and product and the device's serial number. */
+	kern_memset(&identity, 0, sizeof(identity));
+	identity.vendor = storage->inquiry + 8;
+	identity.vendor_length = 8U;
+	identity.model = storage->inquiry + 16;
+	identity.model_length = 16U;
+	identity.serial = storage->serial;
+	identity.serial_length = kern_strlen(storage->serial);
+	disk_set_identity(disk, &identity);
 
 	/* Checks the operation status. */
 	error = disk_create(disk);
@@ -2572,6 +2616,9 @@ storage_attach(
 
 	/* Every probe pass tries LUN 0 up to this one. */
 	storage->maximum_lun = maximum_lun;
+
+	/* Reads the serial number once, here on the attach thread, for the names of the disks. */
+	storage_read_serial(storage);
 
 	/* Says that the medium is looked for on every LUN. */
 	if (maximum_lun != 0) {

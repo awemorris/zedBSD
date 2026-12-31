@@ -2342,6 +2342,7 @@ int kl_backend_account_administer(const char *password, const char *operation, c
 #define KL_BACKEND_SESSION_KEYOWNER	12U	/* kl_backend_session_key_owner */
 #define KL_BACKEND_SESSION_RDP_SERVICE	13U	/* rdpd service status/on/off */
 #define KL_BACKEND_SESSION_RDP_USER	14U	/* rdp user registration status/add */
+#define KL_BACKEND_SESSION_LOCK		15U	/* not an answer: the session is to lock at once */
 
 /*
  * The ways to log in or unlock (docs/architecture/security.md
@@ -2402,8 +2403,10 @@ int kl_backend_session_logout(struct kl_backend *backend);
 /*
  * Tells the manager that the session's lock screen shows (locked 1) or has
  * gone (0), so that a session started again after a crash starts locked
- * when it was.  Returns 0, ENOTSUP without a session manager, or the error
- * of telling it.
+ * when it was.  On the login screen, locked 1 says that the person who has
+ * signed in asks for the session that is starting to be locked (the session
+ * then hears KL_BACKEND_SESSION_LOCK); locked 0 there is ENOTSUP.  Returns
+ * 0, ENOTSUP without a session manager, or the error of telling it.
  */
 int kl_backend_session_lock_state(struct kl_backend *backend, unsigned locked);
 

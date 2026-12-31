@@ -451,12 +451,13 @@ loaders do not read these keys.
 **The first screen.** Before it reads the kernel the amd64 UEFI loader shows
 what it is about to start and waits for a key. Return opens the boot menu's
 command line, and any other plain key the menu; a modifier, or a key with one,
-opens nothing and only changes the boot as above. A key typed while the loader
-runs, before the screen is up, opens the menu without it, except Return, which
-is dropped. The wait is `menu.wait=N` seconds in the configuration, 0 to 30 and
-1 when the line is absent. With 0 there is no first screen and the loader does
-not stop to wait for a key: it boots, and the menu opens only when a key was
-typed while the loader ran. A `menu.` line is read by the loader
+opens nothing and only changes the boot as above. Return and the other keys
+count from the moment the loader begins to draw the screen. A key typed while
+the loader runs, before that, opens the menu without the screen, except Return,
+which is dropped. The wait is `menu.wait=N` seconds in the configuration, 0 to
+30 and 1 when the line is absent. With 0 there is no first screen and the
+loader does not stop to wait for a key: it boots, and the menu opens only when
+a key was typed while the loader ran. A `menu.` line is read by the loader
 alone and is not passed to the kernel. A notice on the screen (`zedbsd.bak` is
 booted, or `zedonce.cfg` is rejected) makes the wait at least 10 s. The screen
 is described in [`bootloader/uefi/README.md`](../../bootloader/uefi/README.md).
@@ -482,14 +483,22 @@ the loader takes, in this order:
 2. the confirmed saved settings;
 3. `zedbsd.cfg`, unless it cannot be used (or a copy into it may have been cut
    short and `zedbsd.bak` can be used);
-4. `zedbsd.bak`.
+4. `zedbsd.bak`;
+5. when none of the files above can be used, the copy of the usual settings on a
+   zedBSD partition of the boot disk (`/boot/zedbsd.cfg`), when exactly one
+   partition holds a copy whose `rootpart=PARTUUID=` names that partition. The
+   first screen says `zedbsd.cfg cannot be used. Its copy on the zedBSD
+   partition is used.`
 
-When none can be used, or when the video mode, root partition or kernel that
-the chosen settings name cannot be used, the loader shows its failure screen
-and starts nothing by itself. After a failed boot of `zedonce.cfg` it restarts
-the machine with the usual settings in 60 s unless a key is pressed. The
-failure screen offers the boot menu, and the kernel before and the settings
-before where they exist (see
+When no filesystem has `zedbsd.cfg`, confirmed saved settings or
+`zedbsd.bak`, the loader takes its own filesystem as the configuration FAT, and
+only the copy remains. When none of these can be used, or when the video mode,
+root partition or kernel that the chosen settings name cannot be used, the
+loader shows its failure screen and starts nothing by itself. After a failed
+boot of `zedonce.cfg` it restarts the machine with the usual settings in 60 s
+unless a key is pressed. The failure screen offers the boot menu, and the
+kernel before and the settings before where they exist. The Recovery start in
+the menu is only taken when a person chooses it (see
 [`bootloader/uefi/README.md`](../../bootloader/uefi/README.md)).
 
 The files at the top of the configuration FAT:
@@ -503,7 +512,11 @@ The files at the top of the configuration FAT:
 | `zedbsd.bad` | a `zedbsd.cfg` that could not be used and was replaced; never read | `bootconfirm` |
 | `zedonce.cfg` | settings for one boot; the loader deletes it as it reads it | a person |
 
-The saving and confirming of settings is described in
+The copy `/boot/zedbsd.cfg` is a file of a zedBSD (UFS) partition, not of the
+configuration FAT. `bootconfirm` writes it after a start that reached the
+login; the loader reads it only in the case above and never writes it.
+
+The saving and confirming of settings, and the copy, are described in
 [`bootconfirm(8)`](../../userland/base/bootconfirm/bootconfirm.8) and
 [the boot and storage guide](../howto/boot-and-storage.md).
 

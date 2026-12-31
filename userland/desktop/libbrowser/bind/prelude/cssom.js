@@ -400,8 +400,9 @@
         i = m ? m[0].length : 1;
       }
       j = scanTo(src, i, '{;');
-      // An @media, @container, @import, or @property prelude is kept without collapsing whitespace so escapes and spaces stay intact.
-      var keep = at === 'media' || at === 'container' || at === 'import' || at === 'property' ? trim : collapse;
+      // An @media, @container, @import, @namespace, or @property prelude is kept without collapsing whitespace so escapes and
+      // spaces stay intact.
+      var keep = at === 'media' || at === 'container' || at === 'import' || at === 'namespace' || at === 'property' ? trim : collapse;
       if (j < 0) return { at: at, prelude: keep(src.slice(i)), body: null };
       if (src[j] === '{') {
         end = matchBlock(src, j);
@@ -486,8 +487,8 @@
       }
       return j;
     }
-    // A selector list in the canonical spacing.
-    function selector(s) {
+    // A selector list in the canonical spacing, for a rule of sheet.
+    function selector(s, sheet) {
       var out = '', i = 0, c, prev, last, atStart, strippedNs = false, afterNs, identEnd;
       s = collapse(withoutComments(s));
       while (i < s.length) {
@@ -502,7 +503,7 @@
             k++;
           }
           var inner = s.slice(i + 1, k - 1);
-          out += c + (c === '(' ? selectorInner(inner, out) : trim(inner)) + close;
+          out += c + (c === '(' ? selectorInner(inner, out, sheet) : attributeName(trim(inner))) + close;
           i = k;
           continue;
         }
@@ -519,7 +520,8 @@
         if (c === '*') {
           last = out.length > 0 ? out[out.length - 1] : '';
           atStart = last === '' || last === ' ' || last === ',' || last === '(' || last === '>' || last === '+' || last === '~' || RE_TEST(/\s/, last);
-          if (atStart && !strippedNs && s[i + 1] === '|') {
+          // *| says nothing more than no prefix, unless the sheet declares a default namespace.
+          if (atStart && !strippedNs && s[i + 1] === '|' && sheetNamespaces(sheet)[''] === undefined) {
             afterNs = i + 2;
             if ((afterNs < s.length && s[afterNs] === '*' && s[afterNs + 1] !== '|') ||
                 ((identEnd = scanIdentEnd(s, afterNs)) > afterNs && s[identEnd] !== '|')) {
@@ -538,6 +540,10 @@
         i++;
       }
       return trim(out);
+    }
+    // What stands between [ and ], with | before a name of no namespace left out, as it says nothing there.
+    function attributeName(inner) {
+      return inner[0] === '|' && inner[1] !== '=' ? STR_SLICE(inner, 1) : inner;
     }
     // Whether a selector part contains an unquoted nesting selector '&' outside attribute brackets.
     function hasNestingAmp(s) {
@@ -567,12 +573,35 @@
       }
       return out;
     }
-    // Validates a selector string using the engine's own selector parser.
-    function validSelector(sel, inStyle) {
+    // A copy of a selector for Element.matches to judge, which knows no @namespace: each declared prefix becomes *|, which is
+    // read the same way, and an undeclared one is left for the engine to refuse.  Strings and comments stay as they are.
+    function probeNamespaces(s, declared) {
+      var out = '', i = 0, end, m, c;
+      while (i < s.length) {
+        c = s[i];
+        m = null;
+        end = i + 1;
+        if (c === '"' || c === "'") end = skipString(s, i);
+        else if (c === '/' && s[i + 1] === '*') end = skipComment(s, i);
+        else {
+          RE_IDENT.lastIndex = i;
+          m = RE_EXEC(RE_IDENT, s);
+          if (m) end = i + m[0].length;
+        }
+        // |= is an attribute operator and || a combinator, neither of which follows a prefix.
+        if (m && s[end] === '|' && s[end + 1] !== '=' && s[end + 1] !== '|' && declared[unescapeCss(m[0])] !== undefined) out += '*';
+        else out += STR_SLICE(s, i, end);
+        i = end;
+      }
+      return out;
+    }
+    // Validates a selector string of a rule of sheet using the engine's own selector parser.
+    function validSelector(sel, inStyle, sheet) {
       var test = trim(sel);
       if (test === '') return false;
       if (!inStyle && isCustomDeclStart(test, 0, test.length)) return false;
-      if (inStyle) test = replaceNestingAmp(relative(selector(test), { _kind: 'style', _parent: null }));
+      if (inStyle) test = replaceNestingAmp(relative(selector(test, sheet), { _kind: 'style', _parent: null }));
+      if (STRING_INDEX_OF(test, '|') >= 0) test = probeNamespaces(test, sheetNamespaces(sheet));
       if (!scratchProbe) scratchProbe = DOC_CREATE_ELEMENT ? DOC_CREATE_ELEMENT(document, 'div') : document.createElement('div');
       try {
         if (NATIVE_EL_MATCHES) NATIVE_EL_MATCHES(scratchProbe, test);
@@ -597,13 +626,13 @@
       return ARR_JOIN(out, ', ');
     }
     // Inside parentheses: a selector list for the functional pseudo-classes, the text as written for an argument like 2n+1 or a name.
-    function selectorInner(inner, before) {
+    function selectorInner(inner, before, sheet) {
       var m = /:([-\w]+)$/.exec(before);
       var fn = m ? m[1].toLowerCase() : '';
-      if (fn === 'is' || fn === 'where' || fn === 'not' || fn === 'has' || fn === 'matches' || fn === 'host' || fn === 'host-context' || fn === 'global' || fn === 'local') return selector(inner);
+      if (fn === 'is' || fn === 'where' || fn === 'not' || fn === 'has' || fn === 'matches' || fn === 'host' || fn === 'host-context' || fn === 'global' || fn === 'local') return selector(inner, sheet);
       if (fn === 'nth-child' || fn === 'nth-last-child') {
         var o = /^(.*?)\s+of\s+(.*)$/i.exec(inner);
-        if (o) return trim(o[1]) + ' of ' + selector(o[2]);
+        if (o) return trim(o[1]) + ' of ' + selector(o[2], sheet);
       }
       return trim(inner);
     }
@@ -678,6 +707,51 @@
         i = end + 1;
       }
       return { __proto__: null, url: url, layer: layer, supports: supports, media: trim(STR_SLICE(s, spaces(s, i))) };
+    }
+
+    // --- @namespace
+    // An @namespace's prelude in its parts, their escapes read: the prefix ('' for the default namespace) and the URI; null for
+    // a prelude that declares nothing.
+    function namespaceParts(prelude) {
+      var s = prelude, i, end, m, prefix = '', url, inner;
+      i = spaces(s, 0);
+      RE_IDENT.lastIndex = i;
+      m = RE_EXEC(RE_IDENT, s);
+      // A name before the URI is the prefix; the name url before a parenthesis is the URI's.
+      if (m && s[i + m[0].length] !== '(') {
+        prefix = unescapeCss(m[0]);
+        i = spaces(s, i + m[0].length);
+      }
+      if (s[i] === '"' || s[i] === "'") {
+        end = skipString(s, i);
+        url = STR_SLICE(s, i + 1, end - 1);
+        i = end;
+      } else if (STR_LOWER(STR_SLICE(s, i, i + 4)) === 'url(') {
+        end = balance(s, i + 3);
+        inner = trim(STR_SLICE(s, i + 4, end));
+        url = inner[0] === '"' || inner[0] === "'" ? parseQuotedOnly(inner) : inner;
+        if (url === null) return null;
+        i = end + 1;
+      } else return null;
+      if (spaces(s, i) < s.length) return null;
+      return { __proto__: null, prefix: prefix, uri: unescapeCss(url) };
+    }
+    // The namespaces the @namespace rules a sheet begins with declare, by prefix ('' for the default).
+    function sheetNamespaces(sheet) {
+      var found = { __proto__: null }, n, i, info, p, parts;
+      if (!sheet) return found;
+      n = lengthOf(sheet);
+      for (i = 0; i < n; i++) {
+        info = native.ruleInfo(sheet, i);
+        if (info === undefined) break;
+        p = parseInfo(info);
+        // @import rules and @layer statements may stand among them; any other rule ends them.
+        if (p.type === 3 || (p.type === 100 && p.src[p.src.length - 1] === ';')) continue;
+        if (p.type !== 10) break;
+        parts = namespaceParts(parseRule(p.src).prelude);
+        if (parts !== null) found[parts.prefix] = parts.uri;
+      }
+      return found;
     }
     // The rule text of parts with the media list media.
     function importText(parts, media) {
@@ -890,7 +964,7 @@
             end = matchBlock(text, j);
             if (end < text.length && trim(withoutComments(STR_SLICE(text, end + 1))) !== '')
               throw new SAFE_DOM_EXCEPTION('The input is not one supported CSS rule.', 'SyntaxError');
-            if (!validSelector(STR_SLICE(text, 0, j), inStyle || inScope))
+            if (!validSelector(STR_SLICE(text, 0, j), inStyle || inScope, this._sheet))
               throw new SAFE_DOM_EXCEPTION('The input is not one supported CSS rule.', 'SyntaxError');
             rule = makeRule(text, this._sheet, this);
           } else {
@@ -922,14 +996,14 @@
       set selectorText(v) {
         var old = this._prelude, p = this._parent, inStyle = false, inScope = false, next;
         while (p) { if (p._kind === 'style') inStyle = true; else if (p._kind === 'scope') inScope = true; p = p._parent; }
-        next = relative(selector(SAFE_STRING(v)), this._parent);
-        if (this._parent && !validSelector(next, inStyle || inScope)) return;
+        next = relative(selector(SAFE_STRING(v), this._sheet), this._parent);
+        if (this._parent && !validSelector(next, inStyle || inScope, this._sheet)) return;
         this._prelude = next;
         if (!this._commit()) this._prelude = old;
       }
       get style() { if (!this._proxy) hidden(this, '_proxy', declProxy(this)); return this._proxy; }
       set style(v) { this.style.cssText = String(v); }
-      get styleMap() { return undefined; }
+      get styleMap() { return native.ruleStyleMap(this, scratchOf); }
     }
     tag(CSSStyleRule, 'CSSStyleRule');
     class CSSNestedDeclarations extends CSSRule {
@@ -1073,8 +1147,8 @@
     }
     tag(CSSMarginRule, 'CSSMarginRule');
     class CSSNamespaceRule extends CSSRule {
-      get prefix() { var m = /^([-\w]+)\s+/.exec(this._prelude); return m ? m[1] : ''; }
-      get namespaceURI() { var m = /url\(\s*["']?([^"')]*)["']?\s*\)|["']([^"']*)["']/.exec(this._prelude); return m ? (m[1] !== undefined ? m[1] : m[2]) : ''; }
+      get prefix() { var parts = namespaceParts(ruleOfKind(this, 'namespace')._prelude); return parts !== null ? parts.prefix : ''; }
+      get namespaceURI() { var parts = namespaceParts(ruleOfKind(this, 'namespace')._prelude); return parts !== null ? parts.uri : ''; }
     }
     tag(CSSNamespaceRule, 'CSSNamespaceRule');
     class CSSImportRule extends CSSRule {
@@ -1906,19 +1980,19 @@
       }
       return '@' + rule._kind + ' ' + (rule._kind === 'font-palette-values' ? serializeCssIdent(rule._prelude) : rule._prelude) + ' { ' + body + '}';
     }
-    function scopePair(prelude) {
+    function scopePair(prelude, sheet) {
       var start = null, end = null, m, rest = prelude, close;
       if (rest[0] === '(') {
         close = scanTo(rest, 1, ')');
         // scanTo skips brackets, so the closing parenthesis is found by balance.
         close = balance(rest, 0);
-        start = selector(rest.slice(1, close));
+        start = selector(rest.slice(1, close), sheet);
         rest = trim(rest.slice(close + 1));
       }
       m = /^to\s*\(/i.exec(rest);
       if (m) {
         close = balance(rest, m[0].length - 1);
-        end = selector(rest.slice(m[0].length, close));
+        end = selector(rest.slice(m[0].length, close), sheet);
       }
       return [start, end];
     }
@@ -1942,7 +2016,7 @@
       hidden(rule, '_sheet', sheet);
       hidden(rule, '_parent', parent || null);
       hidden(rule, '_src', trim(src));
-      hidden(rule, '_prelude', r.at === null ? relative(selector(r.prelude), parent) : r.prelude);
+      hidden(rule, '_prelude', r.at === null ? relative(selector(r.prelude, sheet), parent) : r.prelude);
       hidden(rule, '_commit', commit);
       hidden(rule, '_text', serialize);
       if (C === CSSGroupingRule || C.prototype instanceof CSSGroupingRule) {
@@ -1953,7 +2027,7 @@
         items = r.body === null ? [] : parseItems(r.body, inStyle || C === CSSScopeRule || C === CSSPageRule);
         seenRule = false;
         if (C === CSSScopeRule) {
-          var sp = scopePair(r.prelude);
+          var sp = scopePair(r.prelude, sheet);
           // The end of a scope is relative to its root, not to the rule around it.
           if (inStyle && sp[0] !== null) sp[0] = relative(sp[0], parent);
           hidden(rule, '_scope', sp);
@@ -1977,7 +2051,7 @@
               if (inStyle) {
                 if (child._kind !== 'style' && child._kind !== 'layer' && !NESTED_AT[child._kind]) continue;
                 if (child._kind === 'layer' && child._children === undefined) continue;
-                if (child._kind === 'style' && !validSelector(child._prelude, true)) continue;
+                if (child._kind === 'style' && !validSelector(child._prelude, true, sheet)) continue;
               } else {
                 if (child.constructor === CSSRule || MARGIN_AT[child._kind] || child._kind === 'import' || child._kind === 'namespace') continue;
                 if (child._kind === 'style' && isCustomDeclStart(child._prelude, 0, child._prelude.length)) continue;
@@ -2113,6 +2187,10 @@
           // An @keyframes rule has a space before its line break.
           return head + (kind === 'keyframes' || kind === '-webkit-keyframes' ? ' { \n' : ' {\n') + inner + '}';
         case 'import': return importText(importParts(rule._prelude), rule.media.mediaText);
+        case 'namespace':
+          parts = namespaceParts(rule._prelude);
+          if (parts === null) return rule._src;
+          return '@namespace ' + (parts.prefix !== '' ? serializeCssIdent(parts.prefix) + ' ' : '') + 'url(' + serializeCssString(parts.uri) + ');';
         default:
           if (MARGIN_AT[kind]) return '@' + kind + ' { ' + (declsText(rule) !== '' ? declsText(rule) + ' ' : '') + '}';
           return rule._src;

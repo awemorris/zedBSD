@@ -49,7 +49,6 @@ static layout_unit logical_containing_extent(const struct layout_tree *tree, con
 static int logical_fits_content(const struct layout_box *box, int room_definite);
 static int logical_grid_orthogonal(const struct layout_box *box);
 static int logical_grid_container(const struct layout_box *box);
-static int logical_subgrid_kept(const struct layout_box *box);
 static void logical_keep_widths(struct layout_box *box, const struct layout_kept_width *most, const struct layout_kept_narrow *least, int asked);
 static int logical_lay(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit room, int outer);
 static int logical_keep_style(struct layout_tree *tree, struct layout_box *box);
@@ -144,7 +143,6 @@ layout_logical_wanted(
 {
 	int display;
 	int mode;
-	int kept;
 
 	/* A box of the domain being laid out uses the domain's coordinates (a turned item has its own again). */
 	if (box->physical_style != NULL)
@@ -154,13 +152,6 @@ layout_logical_wanted(
 	mode = logical_mode_of(box->style);
 	if (mode == tree->logical_mode)
 		return 0;
-
-	/* A vertical subgrid with horizontal items places them in physical coordinates. */
-	if (tree->logical_mode == CSS_WRITING_HORIZONTAL_TB) {
-		kept = logical_subgrid_kept(box);
-		if (kept)
-			return 0;
-	}
 
 	/*
 	 * The items of a horizontal flex or grid container keep the container's
@@ -213,42 +204,6 @@ logical_grid_container(
 
 	/* Succeeded: the answer. */
 	return box->style->display == CSS_DISPLAY_GRID || box->style->display == CSS_DISPLAY_INLINE_GRID;
-}
-
-/*
- * Tells whether a box is a subgrid that keeps placing its items in physical
- * coordinates: a subgrid of a grid with a horizontal item in its flow.
- */
-static int
-logical_subgrid_kept(
-	const struct layout_box *box)
-{
-	const struct layout_box *child;
-	int display;
-
-	/* Only a grid inside a grid. */
-	display = box->style->display;
-	if (display != CSS_DISPLAY_GRID && display != CSS_DISPLAY_INLINE_GRID)
-		return 0;
-	if (box->parent == NULL)
-		return 0;
-	display = box->parent->style->display;
-	if (display != CSS_DISPLAY_GRID && display != CSS_DISPLAY_INLINE_GRID)
-		return 0;
-
-	/* Only one that subgrids an axis. */
-	if (box->style->column_subgrid == NULL && box->style->row_subgrid == NULL)
-		return 0;
-
-	/* A grid places its absolute children by its logical lines, so only its items count. */
-	for (child = box->first_child; child != NULL; child = child->next) {
-		if (child->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
-		    child->style->position != CSS_POSITION_ABSOLUTE)
-			return 1;
-	}
-
-	/* The subgrid has no horizontal item. */
-	return 0;
 }
 
 /*

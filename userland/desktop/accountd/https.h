@@ -6,14 +6,14 @@
  */
 
 /*
- * Single round-trip HTTPS/1.1 client and shared verified TLS 1.2+ connector
- * for accountd's network workers.
+ * One HTTPS/1.1 exchange and the verified TLS 1.2+ connector for accountd's
+ * network workers, on libonline's tls.c and http.c.
  *
  * Connections require TLS 1.2 or newer and verify both the certificate chain
  * and the server host name (or IP address) without user-defined exceptions.
- * Redirects are not followed, headers are capped at 32 KiB, bodies at 256 KiB,
- * each resolved address has a 10-second connect limit, and the whole exchange
- * has a 30-second limit.
+ * Redirects are not followed.  A response's header block is capped at 64 KiB
+ * and 100 lines and its body at 256 KiB; each resolved address has a 10-second
+ * connect limit and the whole exchange has a 30-second limit.
  *
  * Return convention of ac_https_exchange:
  *   0        A complete, well-framed HTTP response was received in response.
@@ -34,8 +34,7 @@
 extern "C" {
 #endif
 
-/* Limits on response headers, response body and exchange durations. */
-#define AC_HTTPS_HEADER_MAX		(32U * 1024U)
+/* Limits on the response body and on the durations of an exchange and a connect. */
 #define AC_HTTPS_BODY_MAX		(256U * 1024U)
 #define AC_HTTPS_TOTAL_MS		30000
 #define AC_HTTPS_CONNECT_MS		10000

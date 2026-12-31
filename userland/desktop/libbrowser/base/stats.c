@@ -364,6 +364,8 @@ static const char *const stats_names[] = {
 	"paint.reframe.free.us",
 	"paint.reframe.bytes",
 	"paint.reframe.whole.count",
+	"paint.follow.count",
+	"paint.follow.refused.count",
 	"style.frame.engines.count",
 	"style.frame.engines.released.count",
 	"style.frame.sheets.parsed.count",
@@ -389,7 +391,8 @@ static const char *const stats_names[] = {
 	"pdf.frame.max.bytes",
 	"pdf.work.max.us",
 	"pdf.client.max.us",
-	"media.elements"
+	"media.elements",
+	"layout.scroll.cover.count"
 };
 
 _Static_assert(sizeof(stats_names) / sizeof(stats_names[0]) == WB_STAT_COUNT, "every counter has a name, in the order of enum wb_stat");

@@ -339,6 +339,10 @@ flex_memo_state(
 	copy.replayed = 0;
 	copy.sized = 0;
 	copy.hollow = 0;
+	memset(copy.cover, 0, sizeof(copy.cover));
+	copy.cover_width = 0;
+	copy.cover_height = 0;
+	copy.cover_known = 0;
 	copy.tall = NULL;
 	copy.kept_floats = NULL;
 	copy.reuse_float_entry = 0;
@@ -350,6 +354,7 @@ flex_memo_state(
 	copy.min_content_asked = 0;
 	flex_memo_unrecord(&copy);
 	copy.memo = NULL;
+	copy.counter_reads = NULL;
 	copy.cuts = NULL;
 	copy.cut_serial = 0;
 	copy.trace = 0;
@@ -892,6 +897,7 @@ flex_pack_box(
 	pack->count++;
 	memcpy(&copy, box, sizeof(copy));
 	copy.memo = NULL;
+	copy.counter_reads = NULL;
 	copy.cuts = NULL;
 	copy.cut_serial = 0;
 	copy.sized = 0;
@@ -941,6 +947,12 @@ flex_pack_box(
 	copy.born = 0;
 	copy.within = 0;
 
+	/* What the box was measured to cover is no part of the layout. */
+	memset(copy.cover, 0, sizeof(copy.cover));
+	copy.cover_width = 0;
+	copy.cover_height = 0;
+	copy.cover_known = 0;
+
 	/* The area a grid gives a box out of the flow is no part of this layout when the grid is not in the item: it is given after it. */
 	if (box->out_of_flow) {
 		containing = layout_containing_box(box);
@@ -986,6 +998,7 @@ flex_pack_box(
 	copy.grid_used_rows = NULL;
 	copy.subgrid_columns = NULL;
 	copy.subgrid_rows = NULL;
+	copy.subgrid_sized = NULL;
 
 	/*
 	 * Multicolumn continuation boxes and their cloned styles are re-allocated from the arena on each layout:

@@ -297,6 +297,9 @@ drv_rpi5_mip_establish(
 		return error;
 	}
 
+	/* Names the line for lsirq. */
+	kern_irq_name(line->irq, interrupt, line, "mip");
+
 	/* Lets the line interrupt. */
 	kern_irq_unmask(line->irq);
 

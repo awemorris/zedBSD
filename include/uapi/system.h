@@ -778,15 +778,20 @@ _Static_assert(offsetof(struct system_process_lock, path) == 80U,
  * zero.  transport carries DISK_STATS_KIND_* (a partition takes its
  * whole disk's kind), info holds the same fields as BLKGETINFO, and
  * identity carries any cached filesystem and partition identity with
- * identity_known nonzero when present; model, serial, and table remain
- * empty until populated.  generation changes when the set of live
- * disks or partitions changes.  Every field has a fixed width so one
- * layout serves ILP32 and LP64 processes.
+ * identity_known nonzero when present.  vendor, model, and serial name a
+ * whole disk's hardware, as its driver learnt it, in printable ASCII; a
+ * partition, and a disk whose driver names nothing, leaves them empty.
+ * table is the kind of partition table found on the disk ("gpt", "dos",
+ * "mac", "sun"), which a partition takes from its disk, or empty.  A
+ * kernel that does not fill a field leaves it zero.  generation changes
+ * when the set of live disks or partitions changes.  Every field has a
+ * fixed width so one layout serves ILP32 and LP64 processes.
  */
 #define KERN_SYSTEM_BLOCK_VERSION	1U
 #define KERN_SYSTEM_BLOCK_MODEL_MAX	48U
 #define KERN_SYSTEM_BLOCK_SERIAL_MAX	32U
 #define KERN_SYSTEM_BLOCK_TABLE_MAX	8U
+#define KERN_SYSTEM_BLOCK_VENDOR_MAX	12U
 
 struct system_block_info {
 	uint32_t index;
@@ -800,7 +805,8 @@ struct system_block_info {
 	char serial[KERN_SYSTEM_BLOCK_SERIAL_MAX];
 	char table[KERN_SYSTEM_BLOCK_TABLE_MAX];
 	uint32_t generation;
-	uint32_t reserved[4];
+	char vendor[KERN_SYSTEM_BLOCK_VENDOR_MAX];
+	uint32_t reserved[1];
 };
 
 _Static_assert(sizeof(struct system_block_info) == 496U,
@@ -809,11 +815,54 @@ _Static_assert(offsetof(struct system_block_info, info) == 16U,
     "block table info offset is an ABI contract");
 _Static_assert(offsetof(struct system_block_info, identity) == 104U,
     "block table identity offset is an ABI contract");
-_Static_assert(offsetof(struct system_block_info, reserved) == 480U,
+_Static_assert(offsetof(struct system_block_info, vendor) == 480U,
+    "block table vendor offset is an ABI contract");
+_Static_assert(offsetof(struct system_block_info, reserved) == 492U,
     "block table reserved offset is an ABI contract");
 
 #define KERN_SYSTEM_GET_BLOCK                                               \
 	_IOWR(KERN_SYSTEM_IOC_GROUP, 29, struct system_block_info)
+
+/*
+ * One named POSIX message queue.
+ *
+ * This interface is for the base ls commands and is not a stable ABI.
+ *
+ * The caller sets index (a slot of the name table, 0 to
+ * KERN_POSIX_MQ_SLOTS - 1 of <uapi/posix-mq.h>), version
+ * (KERN_SYSTEM_MQUEUE_VERSION), and struct_size, with all other fields
+ * zero.  ENXIO is an empty slot, ENOENT the end.  A queue that was
+ * unlinked has no name and is not listed.  messages is the number of
+ * queued messages and used_bytes the sum of their lengths; no message is
+ * given.  name holds "/", the longest name and the closing NUL.  Every
+ * field has a fixed width so one layout serves ILP32 and LP64 processes.
+ */
+#define KERN_SYSTEM_MQUEUE_VERSION	1U
+#define KERN_SYSTEM_MQUEUE_NAME_MAX	264U
+
+struct system_mqueue_info {
+	uint32_t index;
+	uint32_t version;
+	uint32_t struct_size;
+	uint32_t uid;
+	uint32_t gid;
+	uint32_t mode;
+	uint32_t messages;
+	uint32_t reserved0;
+	int64_t maximum_messages;
+	int64_t message_size;
+	uint64_t used_bytes;
+	char name[KERN_SYSTEM_MQUEUE_NAME_MAX];
+	uint32_t reserved[4];
+};
+
+_Static_assert(sizeof(struct system_mqueue_info) == 336U,
+    "message queue table ABI must be identical on ILP32 and LP64");
+_Static_assert(offsetof(struct system_mqueue_info, name) == 56U,
+    "message queue table name offset is an ABI contract");
+
+#define KERN_SYSTEM_GET_MQUEUE                                              \
+	_IOWR(KERN_SYSTEM_IOC_GROUP, 30, struct system_mqueue_info)
 
 #ifdef __cplusplus
 }

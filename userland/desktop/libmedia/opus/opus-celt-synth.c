@@ -15,6 +15,7 @@
  */
 
 #include "opus-celt-private.h"
+#include "opus-celt.h"
 
 #include "userland/desktop/libmedia/media-os.h"
 
@@ -91,6 +92,17 @@ media_opus_celt_synth_prepare(
 }
 
 /*
+ * Gives the rising half of the window.
+ */
+const float *
+media_opus_celt_window(
+	void)
+{
+	/* The table that prepare built. */
+	return opus_celt_window;
+}
+
+/*
  * Turns one channel's coefficients into sound.
  *
  * Procedure referenced: RFC 6716 section 4.3.7 and Appendix A
@@ -120,6 +132,8 @@ media_opus_celt_synthesize(
 	blocks = 1U;
 	if (transient != 0)
 		blocks = 1U << shift;
+
+	/* Takes the length of each block. */
 	length = frame / blocks;
 
 	/* Each block's windowed samples add up at their place. */
@@ -206,9 +220,11 @@ opus_celt_unit(
 {
 	struct media_opus_celt_complex unit;
 
+	/* The angle's cosine and sine. */
 	unit.re = (float)cos(angle);
 	unit.im = (float)sin(angle);
 
+	/* Reports the point. */
 	return unit;
 }
 
@@ -373,9 +389,11 @@ opus_celt_multiply(
 {
 	struct media_opus_celt_complex product;
 
+	/* The real and imaginary parts of the product. */
 	product.re = a.re * b.re - a.im * b.im;
 	product.im = a.re * b.im + a.im * b.re;
 
+	/* Reports the product. */
 	return product;
 }
 
@@ -445,6 +463,7 @@ opus_celt_inverse(
 			sample *= opus_celt_window[MEDIA_OPUS_CELT_OVERLAP - 1U - (index - length)];
 		}
 
+		/* Keeps the windowed sample. */
 		work->segment[index] = sample;
 	}
 }
@@ -515,5 +534,6 @@ opus_celt_predict(
 	sum += taps[1] * (past[-1] + past[1]);
 	sum += taps[2] * (past[-2] + past[2]);
 
+	/* Reports what the filter adds. */
 	return pitch->gain * sum;
 }

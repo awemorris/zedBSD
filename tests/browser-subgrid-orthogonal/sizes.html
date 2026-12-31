@@ -1,0 +1,32 @@
+<!-- Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib -->
+<!DOCTYPE html><style>
+body{margin:0;font-size:0;line-height:0}
+.g{display:grid;width:300px;justify-content:start;align-content:start}
+.s{display:grid}
+.v{writing-mode:vertical-lr}.r{writing-mode:vertical-rl}.h{writing-mode:horizontal-tb}
+i{display:block;width:var(--w);height:var(--h)}
+b{display:inline-block;width:20px;height:20px;vertical-align:top}
+</style><body><script>
+/* Tells where the subgrids and the items are in the grid, whose tracks the items size. */
+function t(name,css,kids){const d=document.createElement('div');d.className='g';d.style.cssText=css;d.innerHTML=kids;document.body.append(d);const o=d.getBoundingClientRect();
+console.log('TT '+name+' '+o.width+'x'+o.height+' '+[...d.querySelectorAll('.s,i,p')].map(c=>{const r=c.getBoundingClientRect();return (r.x-o.x)+','+(r.y-o.y)+' '+r.width+'x'+r.height}).join(' | '))}
+const i=(w,h,css='')=>'<i style="--w:'+w+'px;--h:'+h+'px;'+css+'"></i>';
+const auto2='grid-template:auto auto/auto auto';
+for(const m of ['v','r']){
+ t('both '+m,auto2,'<div class="s '+m+'" style="grid:subgrid/subgrid;grid-area:1/1/3/3">'+i(30,10,'grid-area:1/1')+i(50,70,'grid-area:2/2')+'</div>');
+ t('beside '+m,'grid-template:auto auto/auto auto auto','<div class="s '+m+'" style="grid:subgrid/subgrid;grid-area:1/1/3/3">'+i(30,10,'grid-area:1/1')+i(50,70,'grid-area:2/2')+'</div>'+i(15,40,'grid-area:1/3')+i(80,5,'grid-area:2/1'));
+ t('edges '+m,auto2,'<div class="s '+m+'" style="grid:subgrid/subgrid;grid-area:1/1/3/3;margin:1px 2px 3px 4px;border:solid;border-width:5px 6px 7px 8px">'+i(30,10,'grid-area:1/1')+i(50,70,'grid-area:2/2')+'</div>');
+ t('empty '+m,auto2,'<div class="s '+m+'" style="grid:subgrid/subgrid;grid-area:1/1/3/3;margin:1px 2px 3px 4px;border:solid;border-width:5px 6px 7px 8px"></div>');
+ t('gap '+m,auto2+';gap:10px 20px','<div class="s '+m+'" style="grid:subgrid/subgrid;gap:30px 4px;grid-area:1/1/3/3">'+i(30,10,'grid-area:1/1')+i(50,70,'grid-area:2/2')+'</div>');
+ t('rows '+m,auto2,'<div class="s '+m+'" style="grid:subgrid/auto;grid-area:1/1/3/3">'+i(30,10,'grid-row:1')+i(50,70,'grid-row:2')+'</div>');
+ t('columns '+m,auto2,'<div class="s '+m+'" style="grid:auto/subgrid;grid-area:1/1/3/3">'+i(30,10,'grid-column:1')+i(50,70,'grid-column:2')+'</div>');
+ t('sized '+m,'grid-template:100px/100px','<div class="s '+m+'" style="grid:subgrid/subgrid;width:50px;height:150px;min-width:120px;max-height:20px;place-self:center"></div>');
+ t('span '+m,auto2,'<div class="s '+m+'" style="grid:subgrid/subgrid;grid-area:1/1/3/3">'+i(60,80,'grid-area:1/1/3/3')+'</div>');
+ t('nest '+m,auto2,'<div class="s '+m+'" style="grid:subgrid/subgrid;grid-area:1/1/3/3"><div class="s h" style="grid:subgrid/subgrid;grid-area:1/1/3/3;padding:1px 2px 3px 4px">'+i(30,10,'grid-area:1/1')+i(50,70,'grid-area:2/2')+'</div></div>');
+ t('middle '+m,auto2,'<div class="s" style="grid:subgrid/subgrid;grid-area:1/1/3/3;padding:1px 2px 3px 4px"><div class="s '+m+'" style="grid:subgrid/subgrid;grid-area:1/1/3/3;padding:1px 2px 3px 4px">'+i(30,10,'grid-area:1/1')+i(50,70,'grid-area:2/2')+'</div></div>');
+ t('turned '+m,'writing-mode:'+(m=='v'?'vertical-lr':'vertical-rl')+';width:auto;height:300px;'+auto2,'<div class="s h" style="grid:subgrid/subgrid;grid-area:1/1/3/3">'+i(30,10,'grid-area:1/1')+i(50,70,'grid-area:2/2')+'</div>');
+ t('text '+m,auto2,'<div class="s '+m+'" style="grid:subgrid/subgrid;grid-area:1/1/3/3"><p style="grid-area:1/1;margin:0">'+'<b></b>'.repeat(3)+'</p><p class="h" style="grid-area:2/2;margin:0">'+'<b></b>'.repeat(2)+'</p></div>');
+ t('stretch '+m,'height:200px;align-content:stretch;justify-content:stretch;'+auto2,'<div class="s '+m+'" style="grid:subgrid/subgrid;grid-area:1/1/3/3">'+i(30,10,'grid-area:1/1')+i(50,70,'grid-area:2/2')+'</div>');
+ t('fr '+m,'height:80px;grid-template:1fr 1fr/auto auto','<div class="s '+m+'" style="grid:subgrid/subgrid;grid-area:1/1/3/3"><p style="grid-area:1/1;margin:0">'+'<b></b>'.repeat(4)+'</p></div>');
+}
+</script>

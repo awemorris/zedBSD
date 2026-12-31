@@ -292,6 +292,11 @@ not promised as a stable ABI across releases.
 | Request | Number | Consumer | Authority |
 | --- | --- | --- | --- |
 | `KERN_SYSTEM_GET_INTERRUPT` | 26 | `lsirq` | Any user |
+| `KERN_SYSTEM_GET_MQUEUE` | 30 | `lsipc -Q` | Any user |
+
+A driver that registers its interrupt line with `kern_irq_register()` directly
+names it with `kern_irq_name()`, so that `lsirq` can show which driver serves the
+line; a line nobody named is listed as `-`.
 
 - `KERN_SYSTEM_GET_PROCESS_FILE` and `KERN_SYSTEM_GET_PROCESS_LOCK` expose a
   process's open descriptors, working/root directories, file-backed mappings,
@@ -316,6 +321,10 @@ ABI:
   a mode-0600 block device node fails with `EACCES`. Readable by all users;
   identity fields (`UUID`, `LABEL`, `FSTYPE`, `PARTUUID`, `PARTLABEL`) come only
   from the kernel's cache without triggering disk I/O.
+  The same query gives `VENDOR`, `MODEL`, `SERIAL` and `PTTYPE`: the NVMe, AHCI
+  and USB mass storage drivers name each disk before publishing it (Identify
+  Controller, ATA IDENTIFY, or SCSI INQUIRY with the USB serial number string),
+  and the partition table readers record the table's kind on the disk.
 - `lscpu(1)` and `lsmem(1)` read `hw.fdt` via `sysctl(2)` on platforms that pass
   a flattened device tree at boot. Readable by all users; `/chosen/rng-seed`
   and `/chosen/kaslr-seed` are zeroed before leaving the kernel.

@@ -178,6 +178,7 @@ enum computed_property {
 	COMPUTED_TEXT_EMPHASIS_POSITION,
 	COMPUTED_WRITING_MODE,
 	COMPUTED_TEXT_ORIENTATION,
+	COMPUTED_TEXT_COMBINE_UPRIGHT,
 	COMPUTED_UNICODE_BIDI,
 	COMPUTED_GRID_TEMPLATE_ROWS,
 	COMPUTED_GRID_AUTO_FLOW,
@@ -454,6 +455,12 @@ static PORTABLE_THREAD_LOCAL int computed_pseudo;
  */
 static PORTABLE_THREAD_LOCAL int computed_exact;
 
+/*
+ * 1 while the value read is the computed one, before the layout (bind_computed_declared): no box is read for it,
+ * a transform is written as its functions, and a number keeps its digits.
+ */
+static PORTABLE_THREAD_LOCAL int computed_plain;
+
 static void computed_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static int computed_name_at(const struct vm_object *declaration, uint32_t index, struct vm_string **name);
 static size_t computed_listed(const struct vm_object *declaration);
@@ -495,6 +502,9 @@ static int computed_marker_url(const struct vm_string *url, struct wb_units *out
 static int computed_same_url(const struct vm_string *one, const struct vm_string *other);
 static int computed_write_text_wrap(const struct css_style *style, struct wb_units *out);
 static int computed_write_transform(const struct css_style *style, const struct bind_box *box, int found, struct wb_units *out);
+static int computed_write_functions(const struct css_style *style, struct wb_units *out);
+static int computed_write_function(const struct css_transform_op *op, struct wb_units *out);
+static int computed_write_arguments(const char *name, const double *numbers, size_t count, const char *unit, struct wb_units *out);
 static int computed_write_origin(const struct css_style *style, const struct bind_box *box, int found, struct wb_units *out);
 static int computed_write_svg(const struct dom_element *element, const struct css_style *style, const struct bind_box *box, int property, struct wb_units *out, int *handled);
 static int computed_write_pair(const struct css_length *pair, struct wb_units *out);
@@ -823,6 +833,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "direction", COMPUTED_DIRECTION },
 	{ "writing-mode", COMPUTED_WRITING_MODE },
 	{ "text-orientation", COMPUTED_TEXT_ORIENTATION },
+	{ "text-combine-upright", COMPUTED_TEXT_COMBINE_UPRIGHT },
 	{ "unicode-bidi", COMPUTED_UNICODE_BIDI },
 	{ "text-transform", COMPUTED_TEXT_TRANSFORM },
 	{ "white-space-collapse", COMPUTED_WHITE_SPACE_COLLAPSE },
@@ -1134,6 +1145,9 @@ static const char *const computed_font_kernings[] = { "auto", "normal", "none" }
 
 /* The text orientation names, by enum css_text_orientation. */
 static const char *const computed_text_orientations[] = { "mixed", "upright", "sideways" };
+
+/* The text combine names, by enum css_text_combine. */
+static const char *const computed_text_combines[] = { "none", "all" };
 
 /* The canonical cursor names, indexed by enum css_cursor for computed serialization. */
 static const char *const computed_cursors[] = {
@@ -1672,6 +1686,92 @@ bind_computed_value(
 	if (!found)
 		return computed_fallback_value(realm, element, name, result);
 	return computed_value_of(realm, element, property, result);
+}
+
+/*
+ * Reports a property's value of an element's own style, not a pseudo-element's, for computedStyleMap: with plain the
+ * computed value, before the layout, else the resolved value getComputedStyle gives.  An element that lists no
+ * properties (outside a document shown in a window) and a value that is empty give undefined.
+ */
+int
+bind_computed_declared(
+	struct vm_realm *realm,
+	struct dom_element *element,
+	const struct vm_string *name,
+	int plain,
+	vm_value *result)
+{
+	int pseudo;
+	int before;
+	int status;
+
+	/* The element's own style, whatever the last declaration read was of, and both are put back. */
+	*result = VM_VALUE_UNDEFINED;
+	pseudo = computed_pseudo;
+	before = computed_plain;
+	computed_pseudo = 0;
+	computed_plain = plain;
+	status = 0;
+	if (computed_lists(element))
+		status = bind_computed_value(realm, element, name, result);
+	computed_pseudo = pseudo;
+	computed_plain = before;
+	if (status != 0)
+		return status;
+
+	/* An empty value is no value. */
+	if (vm_value_is_string(*result) && ((const struct vm_string *)vm_value_as_cell(*result))->length == 0U)
+		*result = VM_VALUE_UNDEFINED;
+
+	/* Succeeded: the value, or undefined. */
+	return 0;
+}
+
+/* Makes an array of the names of the properties an element's computed style lists, in the order item() gives them. */
+int
+bind_computed_names(
+	struct vm_realm *realm,
+	struct dom_element *element,
+	vm_value *result)
+{
+	struct vm_object *array;
+	struct vm_string *name;
+	vm_value names;
+	vm_value held;
+	size_t mark;
+	size_t length;
+	size_t index;
+	int pseudo;
+	int status;
+
+	/* The array is read after calls that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &names);
+	vm_pin_local(realm->heap, &held);
+	status = bind_array_create(realm, &array);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	names = vm_value_cell(array);
+
+	/* The element's own list, not a pseudo-element's. */
+	pseudo = computed_pseudo;
+	computed_pseudo = 0;
+	length = bind_computed_length(element);
+	for (index = 0; status == 0 && index < length; index++) {
+		name = NULL;
+		status = bind_computed_name(element, index, &name);
+		if (status == 0 && name != NULL) {
+			held = vm_value_cell(&name->cell);
+			status = vm_object_define(realm->heap, vm_object_of(names), vm_value_int32((int32_t)index), held, VM_PROPERTY_DEFAULT);
+		}
+	}
+	computed_pseudo = pseudo;
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* Succeeded: the names. */
+	*result = names;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -3509,6 +3609,8 @@ computed_write(
 
 	/* Whether the value is a used one the layout gives. */
 	layout_bound = computed_layout_bound(property);
+	if (computed_plain)
+		layout_bound = 0;
 
 	/* The style of the element or its pseudo-element. */
 	error = computed_style_take(window, element, layout_bound, style);
@@ -3611,13 +3713,21 @@ computed_write(
 	 * An automatic minimum size stays auto only on a flex or grid item; with no box (a pseudo-element's is known only by
 	 * the box the layout gives it) or on any other box it is zero.
 	 */
-	if ((property == COMPUTED_MIN_WIDTH && style->min_width.unit == CSS_UNIT_AUTO) ||
-	    (property == COMPUTED_MIN_HEIGHT && style->min_height.unit == CSS_UNIT_AUTO)) {
+	if (!computed_plain &&
+	    ((property == COMPUTED_MIN_WIDTH && style->min_width.unit == CSS_UNIT_AUTO) ||
+	     (property == COMPUTED_MIN_HEIGHT && style->min_height.unit == CSS_UNIT_AUTO))) {
 		if (box.no_generated_box || (computed_pseudo != 0 && !found) ||
 		    !computed_flex_or_grid_item(window, element, style, computed_pseudo)) {
 			free(style);
 			return computed_pixels(0.0, out);
 		}
+	}
+
+	/* A computed transform is its functions, not the matrix of a box. */
+	if (computed_plain && property == COMPUTED_TRANSFORM && style->transform_set) {
+		error = computed_write_functions(style, out);
+		free(style);
+		return error;
 	}
 
 	/* What an svg places has its sizes and its transform against the svg's viewport. */
@@ -4006,9 +4116,9 @@ computed_write_subgrid(
 	int line;
 	int error;
 
-	/* How many tracks of its parent the subgrid spans: the layout's answer. */
+	/* How many tracks of its parent the subgrid spans: the layout's answer, which a computed value does not have. */
 	span = 0;
-	if (window->host.grid_tracks != NULL) {
+	if (!computed_plain && window->host.grid_tracks != NULL) {
 		wb_vector_init(&sizes, sizeof(double));
 		leading = 0;
 		repeats = 0;
@@ -4088,8 +4198,8 @@ computed_write_grid(
 		return error;
 	}
 
-	/* Hosts without this private query retain the established computed-value behavior. */
-	if (window->host.grid_tracks == NULL)
+	/* A computed value, and a host without this private query, keep the template as declared. */
+	if (computed_plain || window->host.grid_tracks == NULL)
 		return 0;
 
 	/* The host appends doubles into caller-owned storage instead of returning arena pointers. */
@@ -4549,6 +4659,154 @@ computed_write_transform(
 	if (error == 0)
 		error = computed_ascii(")", out);
 	return error;
+}
+
+/* Writes a computed transform's functions, in order ("translate(1px, 2px) rotate(30deg)"). */
+static int
+computed_write_functions(
+	const struct css_style *style,
+	struct wb_units *out)
+{
+	int index;
+	int error;
+
+	/* Each function, a space between two. */
+	for (index = 0; index < style->transform_op_count; index++) {
+		if (index > 0) {
+			error = computed_ascii(" ", out);
+			if (error != 0)
+				return error;
+		}
+		error = computed_write_function(&style->transform_ops[index], out);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the list is written. */
+	return 0;
+}
+
+/* Writes one computed transform function, in the unzoomed pixels. */
+static int
+computed_write_function(
+	const struct css_transform_op *op,
+	struct wb_units *out)
+{
+	double numbers[4];
+	double matrix[16];
+	int error;
+
+	switch (op->kind) {
+	case CSS_TRANSFORM_TRANSLATE:
+		/* The moves in the plane are lengths or percentages; a depth is pixels. */
+		error = computed_ascii(op->number[0] != 0.0f ? "translate3d(" : "translate(", out);
+		if (error == 0)
+			error = computed_length(&op->length[0], out);
+		if (error == 0)
+			error = computed_ascii(", ", out);
+		if (error == 0)
+			error = computed_length(&op->length[1], out);
+		if (error == 0 && op->number[0] != 0.0f) {
+			error = computed_ascii(", ", out);
+			if (error == 0)
+				error = computed_pixels(op->number[0], out);
+		}
+		if (error == 0)
+			error = computed_ascii(")", out);
+		break;
+	case CSS_TRANSFORM_SCALE:
+		numbers[0] = (double)op->number[0];
+		numbers[1] = (double)op->number[1];
+		numbers[2] = (double)op->number[2];
+		error = computed_write_arguments(op->number[2] != 1.0f ? "scale3d" : "scale", numbers, op->number[2] != 1.0f ? 3U : 2U, "", out);
+		break;
+	case CSS_TRANSFORM_ROTATE:
+		numbers[0] = (double)op->number[0];
+		error = computed_write_arguments("rotate", numbers, 1U, "deg", out);
+		break;
+	case CSS_TRANSFORM_ROTATE3D:
+		/* The axis has no unit, the angle has. */
+		error = computed_ascii("rotate3d(", out);
+		if (error == 0)
+			error = computed_number(op->number[0], out);
+		if (error == 0)
+			error = computed_ascii(", ", out);
+		if (error == 0)
+			error = computed_number(op->number[1], out);
+		if (error == 0)
+			error = computed_ascii(", ", out);
+		if (error == 0)
+			error = computed_number(op->number[2], out);
+		if (error == 0)
+			error = computed_ascii(", ", out);
+		if (error == 0)
+			error = computed_number(op->number[3], out);
+		if (error == 0)
+			error = computed_ascii("deg)", out);
+		break;
+	case CSS_TRANSFORM_SKEW:
+		numbers[0] = (double)op->number[0];
+		numbers[1] = (double)op->number[1];
+		error = computed_write_arguments("skew", numbers, 2U, "deg", out);
+		break;
+	case CSS_TRANSFORM_MATRIX:
+		/* matrix() or matrix3d(), as the resolved value writes one; the size is of no matter to it. */
+		css_transform_list_matrix3d(op, 1, 0.0f, 0.0f, matrix);
+		error = computed_write_matrix(matrix, out);
+		if (error == 0)
+			error = computed_ascii(")", out);
+		break;
+	case CSS_TRANSFORM_PERSPECTIVE:
+		error = computed_ascii("perspective(", out);
+		if (error == 0 && op->number[0] > 0.0f)
+			error = computed_pixels(op->number[0], out);
+		if (error == 0 && op->number[0] <= 0.0f)
+			error = computed_ascii("none", out);
+		if (error == 0)
+			error = computed_ascii(")", out);
+		break;
+	default:
+		error = EINVAL;
+		break;
+	}
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the function is written. */
+	return 0;
+}
+
+/* Writes a function of numbers that all have one unit (which may be none). */
+static int
+computed_write_arguments(
+	const char *name,
+	const double *numbers,
+	size_t count,
+	const char *unit,
+	struct wb_units *out)
+{
+	size_t index;
+	int error;
+
+	/* The name, each number with its unit, and the closing parenthesis. */
+	error = computed_ascii(name, out);
+	if (error == 0)
+		error = computed_ascii("(", out);
+	for (index = 0; error == 0 && index < count; index++) {
+		if (index > 0)
+			error = computed_ascii(", ", out);
+		if (error == 0)
+			error = computed_number(numbers[index], out);
+		if (error == 0)
+			error = computed_ascii(unit, out);
+	}
+	if (error == 0)
+		error = computed_ascii(")", out);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the function is written. */
+	return 0;
 }
 
 /*
@@ -6165,6 +6423,9 @@ computed_write_keyword(
 		break;
 	case COMPUTED_TEXT_ORIENTATION:
 		error = computed_name(computed_text_orientations, 3, style->text_orientation, out);
+		break;
+	case COMPUTED_TEXT_COMBINE_UPRIGHT:
+		error = computed_name(computed_text_combines, 2, style->text_combine, out);
 		break;
 	case COMPUTED_UNICODE_BIDI:
 		error = computed_name(computed_unicode_bidis, 6, style->unicode_bidi, out);
@@ -10354,6 +10615,15 @@ computed_number(
 
 	/* Six significant digits, or as many as give the number back. */
 	snprintf(text, sizeof(text), "%.*g", computed_exact ? 17 : 6, value);
+
+	/*
+	 * A computed value keeps its digits: a whole number is written in full, and another with as many digits as give
+	 * back the number the style holds.
+	 */
+	if (computed_plain && value == floor(value) && fabs(value) < 1e15)
+		snprintf(text, sizeof(text), "%.0f", value);
+	else if (computed_plain && !computed_exact && (float)strtod(text, NULL) != (float)value)
+		snprintf(text, sizeof(text), "%.9g", value);
 
 	/* Succeeded: the text. */
 	return computed_ascii(text, out);

@@ -290,6 +290,9 @@ install_dispatcher(
 		return error;
 	}
 
+	/* Names the line for lsirq. */
+	kern_irq_name(irq, dispatch, NULL, "mmc");
+
 	/* Records that the line waits masked for its first handler. */
 	enabled = spin_lock_irqsave(&dispatch_lock);
 

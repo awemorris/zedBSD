@@ -132,6 +132,7 @@ main(
 {
 	const char *directory;
 
+	/* The cases made by hand. */
 	test_edges();
 	test_streams();
 	test_short_input();
@@ -148,6 +149,8 @@ main(
 		test_vector_packets(directory);
 		test_vector_quality(directory);
 	}
+
+	/* Damaged copies of the packets kept on the way. */
 	test_damage();
 
 	/* The verdict. */
@@ -155,8 +158,11 @@ main(
 		printf("opus-range-host-test: FAIL (%lu of %lu checks)\n", test_failures, test_checks);
 		return 1;
 	}
+
+	/* Every check held. */
 	printf("opus-range-host-test: PASS (%lu checks)\n", test_checks);
 
+	/* Succeeded: the test passed. */
 	return 0;
 }
 
@@ -171,6 +177,8 @@ test_check(
 	test_checks++;
 	if (ok != 0)
 		return;
+
+	/* Counts it and shows the first ones. */
 	test_failures++;
 	if (test_failures <= 20)
 		printf("FAIL %s: %lld, wanted %lld\n", what, got, want);
@@ -185,6 +193,7 @@ test_random(
 	test_seed ^= test_seed >> 17;
 	test_seed ^= test_seed << 5;
 
+	/* The next of the sequence. */
 	return test_seed;
 }
 
@@ -203,7 +212,9 @@ test_make(
 	unsigned index;
 	unsigned width;
 	uint32_t choice;
+	uint32_t draw;
 
+	/* A random operation of a random kind. */
 	memset(operation, 0, sizeof(*operation));
 	operation->kind = test_random() % TEST_KINDS;
 	switch (operation->kind) {
@@ -216,8 +227,12 @@ test_make(
 	case TEST_BIT:
 		operation->log2 = 1U + test_random() % 15U;
 		operation->number = 0;
-		if (test_random() % 3U == 0U)
+
+		/* A third of the bits are ones. */
+		draw = test_random();
+		if (draw % 3U == 0U)
 			operation->number = 1;
+
 		break;
 	case TEST_SYMBOL:
 		/* Frequencies that total 1 << log2, the first above 0. */
@@ -228,10 +243,17 @@ test_make(
 		left = sum - frequency[0];
 		for (index = 1; index + 1U < symbols; index++) {
 			frequency[index] = test_random() % (left / 2U + 1U);
-			if (test_random() % 4U == 0U)
+
+			/* A quarter of them are 0. */
+			draw = test_random();
+			if (draw % 4U == 0U)
 				frequency[index] = 0;
+
+			/* The others share what is left. */
 			left -= frequency[index];
 		}
+
+		/* The last one takes the rest. */
 		frequency[symbols - 1U] = left;
 
 		/* The sums of what follows each symbol. */
@@ -245,6 +267,8 @@ test_make(
 		choice = test_random() % symbols;
 		while (frequency[choice] == 0U)
 			choice = test_random() % symbols;
+
+		/* It is the one to write. */
 		operation->number = choice;
 		break;
 	case TEST_UNIFORM:
@@ -252,6 +276,8 @@ test_make(
 		operation->total = test_random() >> (32U - width);
 		if (operation->total < 2U)
 			operation->total = 2;
+
+		/* A number below the total. */
 		operation->number = test_random() % operation->total;
 		break;
 	default:
@@ -259,6 +285,7 @@ test_make(
 		operation->number = 0;
 		if (operation->count > 0U)
 			operation->number = test_random() >> (32U - operation->count);
+
 		break;
 	}
 }
@@ -286,6 +313,8 @@ test_write(
 		opus_writer_raw(writer, operation->number, operation->count);
 		break;
 	}
+
+	/* The encoder's state after it. */
 	operation->range = writer->range;
 	operation->tell = opus_writer_tell(writer);
 	operation->tell8 = opus_writer_tell8(writer);
@@ -303,6 +332,7 @@ test_read(
 	int32_t tell8;
 	int inside;
 
+	/* Reads it back the same way. */
 	number = 0;
 	switch (operation->kind) {
 	case TEST_PART:
@@ -310,6 +340,8 @@ test_read(
 		inside = 0;
 		if (found >= operation->low && found < operation->high)
 			inside = 1;
+
+		/* The symbol has to lie in its range. */
 		test_check(inside, "find", found, operation->low);
 		media_opus_range_take(coder, operation->low, operation->high, operation->total);
 		break;
@@ -362,6 +394,7 @@ test_streams(
 	size_t size;
 	size_t at;
 
+	/* No stream is written yet. */
 	shared = 0;
 	cases = 0;
 	for (stream = 0; stream < TEST_STREAMS; stream++) {
@@ -369,33 +402,49 @@ test_streams(
 		count = TEST_OPERATIONS;
 		if (stream % 4U == 1U)
 			count = 1U + stream % 7U;
+
+		/* Writes the operations. */
 		opus_writer_start(&writer);
 		for (index = 0; index < count; index++) {
 			test_make(&operations[index]);
 			test_write(&writer, &operations[index]);
 		}
+
+		/* Ends the stream. */
 		size = opus_writer_finish(&writer, out, sizeof(out));
 		test_check(size != 0, "finish", (long long)size, 1);
 		if (size == 0)
 			continue;
+
+		/* Counts the frames whose two ends share a byte. */
 		if (size < writer.front_count + writer.back_count)
 			shared++;
+
+		/* One more frame. */
 		cases++;
 
 		/* Half of the frames are followed by bytes of something else and shortened. */
 		extra = 0;
 		if (stream % 2U == 1U)
 			extra = 1U + test_random() % 20U;
+
+		/* A copy of its own size, so that a read past it shows. */
 		frame = malloc(size + extra + 1U);
 		if (frame == NULL)
 			abort();
+
+		/* The frame, then the other bytes. */
 		memcpy(frame, out, size);
 		for (at = 0; at < extra; at++)
 			frame[size + at] = (unsigned char)test_random();
+
+		/* Reads it back. */
 		media_opus_range_start(&coder, frame, size + extra);
 		media_opus_range_shorten(&coder, size);
 		for (index = 0; index < count; index++)
 			test_read(&coder, &operations[index]);
+
+		/* Done with it. */
 		free(frame);
 	}
 
@@ -422,6 +471,7 @@ test_edges(
 	int32_t tell8;
 	int one;
 
+	/* A decoder of no bytes reads zeros. */
 	media_opus_range_start(&coder, NULL, 0);
 	tell = media_opus_range_tell(&coder);
 	tell8 = media_opus_range_tell8(&coder);
@@ -436,6 +486,7 @@ test_edges(
 	symbol = media_opus_range_symbol(&coder, table, 4);
 	test_check(symbol == 0, "nothing: symbol", symbol, 0);
 
+	/* A decoder of all ones. */
 	memset(bytes, 0xff, sizeof(bytes));
 	media_opus_range_start(&coder, bytes, sizeof(bytes));
 	found = media_opus_range_find(&coder, 256);
@@ -479,13 +530,18 @@ test_short_input(
 	unsigned symbol;
 	int inside;
 
+	/* Each length, several times. */
 	for (length = 0; length <= 3U; length++) {
 		for (round = 0; round < 8U; round++) {
 			frame = malloc(length + 1U);
 			if (frame == NULL)
 				abort();
+
+			/* Random bytes of that length. */
 			for (at = 0; at < length; at++)
 				frame[at] = (unsigned char)test_random();
+
+			/* Reads them in every way. */
 			media_opus_range_start(&coder, frame, length);
 			for (read = 0; read < 1000U; read++) {
 				test_make(&operation);
@@ -495,6 +551,8 @@ test_short_input(
 					number = media_opus_range_find(&coder, operation.total);
 					if (number >= operation.total)
 						inside = 0;
+
+					/* And takes it. */
 					media_opus_range_take(&coder, number, number + 1U, operation.total);
 					break;
 				case TEST_BIT:
@@ -504,20 +562,27 @@ test_short_input(
 					symbol = media_opus_range_symbol(&coder, operation.tail, operation.log2);
 					if (symbol >= TEST_TABLE)
 						inside = 0;
+
 					break;
 				case TEST_UNIFORM:
 					number = media_opus_range_uniform(&coder, operation.total);
 					if (number >= operation.total)
 						inside = 0;
+
 					break;
 				default:
 					number = media_opus_range_raw(&coder, operation.count);
 					if (operation.count > 0U && (number >> operation.count) != 0U)
 						inside = 0;
+
 					break;
 				}
+
+				/* Every value has to be in its range. */
 				test_check(inside, "short input: value in its range", length, 0);
 			}
+
+			/* Done with the frame. */
 			free(frame);
 		}
 	}
@@ -535,6 +600,7 @@ test_shorten(
 	struct media_opus_range coder;
 	uint32_t number;
 
+	/* Shortening never lengthens, and raw bits stop at the new end. */
 	media_opus_range_start(&coder, bytes, sizeof(bytes));
 	media_opus_range_shorten(&coder, 100);
 	test_check(coder.size == 8U, "shorten does not lengthen", (long long)coder.size, 8);
@@ -544,6 +610,7 @@ test_shorten(
 	number = media_opus_range_raw(&coder, 8);
 	test_check(number == 0, "past the shortened start", number, 0);
 
+	/* Shortened to nothing, every raw bit is 0. */
 	media_opus_range_start(&coder, bytes, sizeof(bytes));
 	media_opus_range_shorten(&coder, 0);
 	number = media_opus_range_raw(&coder, 25);
@@ -556,8 +623,12 @@ test_keep(
 	const unsigned char *data,
 	size_t size)
 {
-	if (test_kept_count >= TEST_KEPT || size > TEST_PACKET || size == 0U)
+	if (test_kept_count >= TEST_KEPT ||
+	    size > TEST_PACKET ||
+	    size == 0U)
 		return;
+
+	/* Copies it. */
 	memcpy(test_kept[test_kept_count], data, size);
 	test_kept_size[test_kept_count] = size;
 	test_kept_count++;
@@ -578,6 +649,7 @@ test_split(
 	unsigned index;
 	int error;
 
+	/* Reads the packet. */
 	error = media_opus_packet_read(data, size, &packet);
 	test_check(error == 0, what, error, 0);
 	test_check(packet.count == count, what, packet.count, count);
@@ -585,10 +657,14 @@ test_split(
 	test_check(packet.samples_total == samples * count, what, packet.samples_total, samples * count);
 	if (error != 0 || packet.count != count)
 		return;
+
+	/* Each frame's place and length. */
 	for (index = 0; index < count; index++) {
 		test_check(packet.offset[index] == offsets[index], what, (long long)packet.offset[index], (long long)offsets[index]);
 		test_check(packet.length[index] == lengths[index], what, (long long)packet.length[index], (long long)lengths[index]);
 	}
+
+	/* Keeps it to damage. */
 	test_keep(data, size);
 }
 
@@ -603,6 +679,7 @@ test_broken(
 	struct media_opus_packet packet;
 	int error;
 
+	/* A refused packet holds no frame. */
 	error = media_opus_packet_read(data, size, &packet);
 	test_check(error == EINVAL, what, error, EINVAL);
 	test_check(packet.count == 0, what, packet.count, 0);
@@ -634,6 +711,7 @@ test_packets(
 		test_check(packet.channels == 1U + (configuration & 1U), "channels", packet.channels, 1U + (configuration & 1U));
 	}
 
+	/* Bytes of a known value for the packets made by hand. */
 	memset(data, 0x55, sizeof(data));
 
 	/* Code 0: the rest is the frame, which may be empty. */
@@ -696,6 +774,8 @@ test_packets(
 		offsets[index] = 2 + 5 * index;
 		lengths[index] = 5;
 	}
+
+	/* Each frame has its place. */
 	test_split("code 3 one length", data, 22, 4, offsets, lengths, 960);
 
 	/* Code 3, different lengths and 254 + 2 = 256 bytes of padding; 2 frames of 60 ms are 120 ms. */
@@ -728,6 +808,8 @@ test_packets(
 		offsets[index] = 2 + index;
 		lengths[index] = 1;
 	}
+
+	/* Each frame has its place. */
 	test_split("code 3 of 48", data, 50, 48, offsets, lengths, 120);
 }
 
@@ -738,6 +820,7 @@ test_refused(
 {
 	static unsigned char data[TEST_PACKET];
 
+	/* Starts from zeros. */
 	memset(data, 0, sizeof(data));
 
 	/* No first byte. */
@@ -823,22 +906,31 @@ test_damage(
 	int error;
 	int inside;
 
+	/* Needs packets to damage. */
 	test_check(test_kept_count > 0, "packets to damage", test_kept_count, 1);
 	if (test_kept_count == 0)
 		return;
+
+	/* Each damaged copy. */
 	for (round = 0; round < TEST_DAMAGED; round++) {
 		original = test_random() % test_kept_count;
 		size = test_kept_size[original];
 		if (round % 2U == 1U)
 			size = test_random() % (size + 1U);
+
+		/* A copy of its own size, so that a read past it shows. */
 		copy = malloc(size + 1U);
 		if (copy == NULL)
 			abort();
+
+		/* The packet's bytes. */
 		memcpy(copy, test_kept[original], size);
 		if (round % 2U == 0U && size > 0U) {
 			reach = 8;
 			if (size < reach)
 				reach = (unsigned)size;
+
+			/* One byte near its start is changed. */
 			index = test_random() % reach;
 			copy[index] = (unsigned char)test_random();
 		}
@@ -848,14 +940,26 @@ test_damage(
 		inside = 1;
 		if (error != 0 && packet.count != 0U)
 			inside = 0;
-		if (error == 0 && (packet.count == 0U || packet.count > MEDIA_OPUS_FRAMES))
+
+		/* A good packet has at least one frame and no more than the most. */
+		if (error == 0 &&
+		    (packet.count == 0U || packet.count > MEDIA_OPUS_FRAMES))
 			inside = 0;
-		if (error == 0 && (packet.samples_total != packet.count * packet.samples || packet.samples_total > 5760U))
+
+		/* Its samples add up, within 120 ms. */
+		if (error == 0 &&
+		    (packet.samples_total != packet.count * packet.samples || packet.samples_total > 5760U))
 			inside = 0;
+
+		/* Every frame is within the packet. */
 		for (index = 0; error == 0 && inside != 0 && index < packet.count; index++) {
-			if (packet.offset[index] > size || packet.length[index] > size - packet.offset[index] || packet.length[index] > 1275U)
+			if (packet.offset[index] > size ||
+			    packet.length[index] > size - packet.offset[index] ||
+			    packet.length[index] > 1275U)
 				inside = 0;
 		}
+
+		/* The result. */
 		test_check(inside, "damaged packet", round, 0);
 		free(copy);
 	}
@@ -877,17 +981,22 @@ test_vector_packets(
 	int error;
 	int more;
 
+	/* Each of the public vectors. */
 	for (number = 1; number <= 12U; number++) {
 		error = opus_vector_open(&vector, directory, number);
 		test_check(error == 0, "vector opens", number, 0);
 		if (error != 0)
 			continue;
+
+		/* Nothing is counted yet. */
 		samples = 0;
 		packets = 0;
 		for (;;) {
 			more = opus_vector_next(&vector, &data, &size, &range);
 			if (more == 0)
 				break;
+
+			/* Reads and counts it. */
 			error = media_opus_packet_read(data, size, &packet);
 			test_check(error == 0, "vector packet", number, 0);
 			samples += packet.samples_total;
@@ -895,6 +1004,8 @@ test_vector_packets(
 			if (packets % 512U == 1U)
 				test_keep(data, size);
 		}
+
+		/* The whole file is read, with as many samples as the reference has. */
 		test_check(vector.at == vector.stream_size, "vector read whole", number, 0);
 		test_check(samples == vector.frames, "vector length", (long long)samples, (long long)vector.frames);
 		printf("vector %02u: %lu packets, %llu samples\n", number, packets, samples);
@@ -921,6 +1032,8 @@ test_noise(
 	power = 0.0;
 	for (index = 0; index < frames * 2U; index++)
 		power += (double)clean[index] * clean[index];
+
+	/* The mean power. */
 	power /= (double)(frames * 2U);
 	deviation = sqrt(power) * pow(10.0, -snr / 20.0);
 
@@ -931,8 +1044,12 @@ test_noise(
 		sample = clean[index] + deviation * sqrt(-2.0 * log(first)) * cos(2.0 * 3.14159265358979323846 * second);
 		if (sample > 32767.0)
 			sample = 32767.0;
+
+		/* And above the least. */
 		if (sample < -32768.0)
 			sample = -32768.0;
+
+		/* The noisy sample. */
 		noisy[index] = (short)lrint(sample);
 	}
 }
@@ -957,6 +1074,8 @@ test_quality(
 		clean[2U * index] = (short)lrint(8000.0 * sin(index * 0.0576) + 3000.0 * sin(index * 0.41));
 		clean[2U * index + 1U] = (short)lrint(8000.0 * sin(index * 0.0864) + 2000.0 * sin(index * 0.73));
 	}
+
+	/* A sound against itself is 100. */
 	value = opus_vector_quality(clean, clean, TEST_SOUND);
 	test_check(value == 100.0, "quality of the same sound", (long long)(value * 1000.0), 100000);
 
@@ -989,13 +1108,18 @@ test_vector_quality(
 	clock_t start;
 	int error;
 
+	/* The longest vector. */
 	error = opus_vector_open(&vector, directory, 10);
 	test_check(error == 0, "vector opens", 10, 0);
 	if (error != 0)
 		return;
+
+	/* Room for the noisy copy. */
 	noisy = malloc(vector.frames * 4U + 1U);
 	if (noisy == NULL)
 		abort();
+
+	/* Times the two comparisons. */
 	start = clock();
 	value = opus_vector_quality(vector.reference, vector.reference, vector.frames);
 	test_check(value == 100.0, "vector against itself", (long long)(value * 1000.0), 100000);

@@ -1,16 +1,16 @@
 .TH LSIPC 1
 .SH NAME
-lsipc \- show the System V IPC facilities and the POSIX shared memory and semaphores
+lsipc \- show the System V IPC facilities and the POSIX shared memory, semaphores and message queues
 .SH SYNOPSIS
-\fBlsipc\fR [\fB\-q\fR | \fB\-m\fR | \fB\-s\fR | \fB\-M\fR | \fB\-S\fR] [\fB\-g\fR] [\fB\-i\fR \fIID\fR] [\fB\-b\fR] [\fB\-J\fR | \fB\-P\fR | \fB\-r\fR] [\fB\-n\fR] [\fB\-o\fR \fILIST\fR] [\fB\-\-output\-all\fR] [\fB\-\-numeric\-perms\fR] [\fB\-\-time\-format\fR=\fIFORMAT\fR] [\fB\-h\fR]
+\fBlsipc\fR [\fB\-q\fR | \fB\-m\fR | \fB\-s\fR | \fB\-M\fR | \fB\-S\fR | \fB\-Q\fR] [\fB\-g\fR] [\fB\-i\fR \fIID\fR] [\fB\-b\fR] [\fB\-J\fR | \fB\-P\fR | \fB\-r\fR] [\fB\-n\fR] [\fB\-o\fR \fILIST\fR] [\fB\-\-output\-all\fR] [\fB\-\-numeric\-perms\fR] [\fB\-\-time\-format\fR=\fIFORMAT\fR] [\fB\-h\fR]
 .SH DESCRIPTION
-Show the limits and the use of the System V inter\-process communication facilities, the objects each facility holds, and the POSIX shared memory objects and named semaphores. The System V tables are read from the kernel; the POSIX objects are the files of \fB/dev/shm\fR.
+Show the limits and the use of the System V inter\-process communication facilities, the objects each facility holds, and the POSIX shared memory objects, named semaphores and message queues. The System V tables and the names of the POSIX message queues are read from the kernel; the other POSIX objects are the files of \fB/dev/shm\fR.
 .PP
-With none of \fB\-q\fR, \fB\-m\fR, \fB\-s\fR, \fB\-M\fR and \fB\-S\fR, a summary of the three System V facilities is written, one line for each resource, with the columns \fBRESOURCE\fR, \fBDESCRIPTION\fR, \fBLIMIT\fR, \fBUSED\fR and \fBUSE%\fR. The limits are those of the kernel. The sums for the bytes and the messages of the message queues, the bytes of the shared memory segments and the semaphores of the semaphore sets add up the objects the user may read.
+With none of \fB\-q\fR, \fB\-m\fR, \fB\-s\fR, \fB\-M\fR, \fB\-S\fR and \fB\-Q\fR, a summary of the three System V facilities is written, one line for each resource, with the columns \fBRESOURCE\fR, \fBDESCRIPTION\fR, \fBLIMIT\fR, \fBUSED\fR and \fBUSE%\fR. The limits are those of the kernel. The sums for the bytes and the messages of the message queues, the bytes of the shared memory segments and the semaphores of the semaphore sets add up the objects the user may read.
 .PP
 The output is a table. It is aligned, with a line of headings, unless another form is chosen. Times are written for the local time zone.
 .SH OPTIONS
-At most one of \fB\-q\fR, \fB\-m\fR, \fB\-s\fR, \fB\-M\fR and \fB\-S\fR may be given.
+At most one of \fB\-q\fR, \fB\-m\fR, \fB\-s\fR, \fB\-M\fR, \fB\-S\fR and \fB\-Q\fR may be given.
 .TP
 \fB\-q\fR, \fB\-\-queues\fR
 List the message queues, with the columns \fBKEY\fR, \fBID\fR, \fBPERMS\fR, \fBOWNER\fR, \fBUSEDBYTES\fR, \fBMSGS\fR, \fBLSPID\fR and \fBLRPID\fR; \fBCUID\fR, \fBCGID\fR, \fBUID\fR, \fBGID\fR, \fBSEND\fR, \fBRECV\fR and \fBCTIME\fR can be added.
@@ -27,6 +27,9 @@ List the POSIX shared memory objects, with the columns \fBNAME\fR, \fBOWNER\fR, 
 \fB\-S\fR, \fB\-\-posix\-semaphores\fR
 List the POSIX named semaphores, with the columns \fBNAME\fR, \fBOWNER\fR, \fBPERMS\fR and \fBMTIME\fR; \fBUID\fR and \fBGID\fR can be added.
 .TP
+\fB\-Q\fR, \fB\-\-posix\-mqueues\fR
+List the POSIX message queues that have a name, in the order of their names, with the columns \fBNAME\fR, \fBOWNER\fR, \fBPERMS\fR, \fBUSED\-BYTES\fR (the bytes of the queued messages) and \fBMSGS\fR; \fBMAXMSG\fR, \fBMSGSIZE\fR, \fBUID\fR and \fBGID\fR can be added. Every user sees every queue; no message is read. A queue that was unlinked but is still open has no name and is not listed.
+.TP
 \fB\-g\fR, \fB\-\-global\fR
 With \fB\-q\fR, \fB\-m\fR or \fB\-s\fR, write only the summary lines of that facility. It cannot be used with \fB\-i\fR.
 .TP
@@ -37,7 +40,7 @@ With \fB\-q\fR, \fB\-m\fR or \fB\-s\fR, show only the object with that identifie
 Write sizes as a number of bytes instead of with a unit (\fB8K\fR).
 .TP
 \fB\-J\fR, \fB\-\-json\fR
-Write JSON. The array is named \fBipclimits\fR for the summary, and \fBmessages\fR, \fBsharedmemory\fR, \fBsemaphores\fR, \fBposixsharedmemory\fR or \fBposixsemaphores\fR for a list.
+Write JSON. The array is named \fBipclimits\fR for the summary, and \fBmessages\fR, \fBsharedmemory\fR, \fBsemaphores\fR, \fBposixsharedmemory\fR, \fBposixsemaphores\fR or \fBposixmessages\fR for a list.
 .TP
 \fB\-P\fR, \fB\-\-pairs\fR
 Write each cell as \fBNAME="value"\fR.
@@ -63,7 +66,7 @@ Write times as \fBshort\fR (the clock for today, the month and day for this year
 \fB\-h\fR, \fB\-\-help\fR
 Write the usage and the columns of the output chosen, and exit.
 .SH LIMITS
-POSIX message queues cannot be listed and are not shown. The status columns that util\-linux's \fBlsipc\fR writes for the System V objects (destroyed, locked) are not available and are not written.
+The status columns that util\-linux's \fBlsipc\fR writes for the System V objects (destroyed, locked) are not available and are not written.
 .PP
 An object the user may not read is counted in \fBUSED\fR of its facility's \fBNumber of ...\fR line, but is not in the sums or in the list. A kernel without a facility shows it with no slots and no objects.
 .PP
@@ -74,14 +77,14 @@ The value of a POSIX semaphore is not shown: reading it would mean opening the s
 The POSIX shared memory objects (\fINAME\fR) and the named semaphores (\fBsem.\fINAME\fR).
 .TP
 \fB/dev/system\fR
-Where the command of the creator of a shared memory segment is looked up.
+Where the command of the creator of a shared memory segment is looked up, and where the POSIX message queues are read from.
 .SH EXIT STATUS
 .TP
 0
 Success.
 .TP
 1
-The usage was wrong, a column is unknown, the object asked for with \fB\-i\fR does not exist, a table could not be read, or the output could not be written.
+The usage was wrong, a column is unknown, the object asked for with \fB\-i\fR does not exist, a table could not be read, the kernel does not list the POSIX message queues, or the output could not be written.
 .SH SEE ALSO
 .BR ipcs (1),
 .BR ipcrm (1)

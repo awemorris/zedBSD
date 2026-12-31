@@ -167,6 +167,7 @@ put_u8(
 			exit(1);
 		}
 
+		/* Keeps the grown buffer. */
 		stream->data = grown;
 		stream->cap = cap;
 	}
@@ -317,9 +318,11 @@ stream_build(
 	if (residual != NULL)
 		residual_len = (uint32_t)residual->len;
 
+	/* Takes the bands' length. */
 	if (bands != NULL)
 		bands_len = (uint32_t)bands->len;
 
+	/* Takes the subcodecs' length. */
 	if (subcodecs != NULL)
 		subcodecs_len = (uint32_t)subcodecs->len;
 
@@ -333,9 +336,11 @@ stream_build(
 	if (residual != NULL)
 		put_bytes(out, residual->data, residual->len);
 
+	/* Writes the bands. */
 	if (bands != NULL)
 		put_bytes(out, bands->data, bands->len);
 
+	/* Writes the subcodecs. */
 	if (subcodecs != NULL)
 		put_bytes(out, subcodecs->data, subcodecs->len);
 }
@@ -369,6 +374,7 @@ canvas_make(
 	for (at = 0U; at < canvas->total; at++)
 		canvas->raw[at] = PIXEL_SENTINEL;
 
+	/* Points the picture past the leading guards and fills it. */
 	canvas->pixels = canvas->raw + GUARD_PIXELS;
 	for (y = 0U; y < height; y++) {
 		for (x = 0U; x < width; x++)
@@ -405,6 +411,8 @@ expect_guards(
 	for (at = 0U; at < GUARD_PIXELS; at++) {
 		if (canvas->raw[at] != PIXEL_SENTINEL)
 			broken = 1;
+
+		/* Checks the trailing guard. */
 		if (canvas->raw[tail + at] != PIXEL_SENTINEL)
 			broken = 1;
 	}
@@ -417,6 +425,7 @@ expect_guards(
 		}
 	}
 
+	/* Reports the guards. */
 	expect_true(broken == 0, label);
 }
 
@@ -507,9 +516,11 @@ decode_stream(
 		exit(1);
 	}
 
+	/* Fills the copy. */
 	if (stream->len != 0U)
 		memcpy(copy, stream->data, stream->len);
 
+	/* Decodes the copy and releases it. */
 	error = rdp_clear_decode(clear, copy, stream->len, canvas->width, canvas->height,
 				 canvas->pixels, canvas->stride);
 	free(copy);
@@ -570,10 +581,12 @@ test_made_sequence(
 			expect_image(&canvas, clear_made[i].pixels, "made: pixels");
 		}
 
+		/* Requires the surroundings untouched. */
 		expect_guards(&canvas, "made: outside untouched");
 		canvas_release(&canvas);
 	}
 
+	/* Releases what the loop used. */
 	stream_release(&stream);
 	rdp_clear_free(clear);
 }
@@ -594,6 +607,7 @@ test_spec_examples(
 	uint32_t want;
 	int error;
 
+	/* Starts with empty streams and a new decoder. */
 	memset(&stream, 0, sizeof(stream));
 	memset(&residual, 0, sizeof(residual));
 	memset(&glyph, 0, sizeof(glyph));
@@ -618,6 +632,7 @@ test_spec_examples(
 	for (y = 0U; y < 15U; y++)
 		expect_pixel(&first, 0U, y, clear_spec_4_column[y], "spec 4: first column");
 
+	/* Requires the surroundings untouched. */
 	expect_guards(&first, "spec 4: outside untouched");
 
 	/* A hit of glyph 120 gives the same picture. */
@@ -635,6 +650,7 @@ test_spec_examples(
 		}
 	}
 
+	/* Releases the pictures. */
 	canvas_release(&canvas);
 	canvas_release(&first);
 
@@ -666,10 +682,12 @@ test_spec_examples(
 			else
 				want = 0xff405060U;
 
+			/* Compares the pixel. */
 			expect_pixel(&canvas, x, y, want, "spec 1: glyph pixels");
 		}
 	}
 
+	/* Releases the picture. */
 	canvas_release(&canvas);
 
 	/* Example 3: residual runs, then a band of hits of empty V-bars. */
@@ -689,10 +707,12 @@ test_spec_examples(
 		else
 			want = 0xfffefefeU;
 
+		/* Compares the row outside the band. */
 		for (x = 0U; x < 64U; x++)
 			expect_pixel(&canvas, x, y, want, "spec 3: outside the band");
 	}
 
+	/* Requires the surroundings untouched. */
 	expect_guards(&canvas, "spec 3: outside untouched");
 	canvas_release(&canvas);
 	stream_release(&stream);
@@ -714,6 +734,7 @@ test_header_rules(
 	uint32_t pixel;
 	int error;
 
+	/* Starts with empty streams and a new decoder. */
 	memset(&stream, 0, sizeof(stream));
 	memset(&residual, 0, sizeof(residual));
 	clear = rdp_clear_new();
@@ -779,6 +800,7 @@ test_header_rules(
 	error = rdp_clear_decode(clear, stream.data, stream.len, 2U, 1U, &pixel, 1U);
 	expect_int(error, RDP_ERR_PROTO, "size: stride below width");
 
+	/* Releases everything. */
 	stream_release(&stream);
 	stream_release(&residual);
 	rdp_clear_free(clear);
@@ -795,6 +817,7 @@ test_glyph_rules(
 	struct stream residual;
 	int error;
 
+	/* Starts with empty streams and a new decoder. */
 	memset(&stream, 0, sizeof(stream));
 	memset(&residual, 0, sizeof(residual));
 
@@ -889,6 +912,7 @@ test_glyph_rules(
 	expect_pixel(&canvas, 3U, 0U, 0xff445566U, "row 9: new pixels");
 	canvas_release(&canvas);
 
+	/* Releases everything. */
 	rdp_clear_free(clear);
 	stream_release(&stream);
 	stream_release(&residual);
@@ -905,6 +929,7 @@ test_residual_rules(
 	struct stream residual;
 	int error;
 
+	/* Starts with empty streams and a new decoder. */
 	memset(&stream, 0, sizeof(stream));
 	memset(&residual, 0, sizeof(residual));
 
@@ -957,6 +982,7 @@ test_residual_rules(
 	stream_build(&stream, 0U, &residual, NULL, NULL);
 	expect_refused(&stream, 4U, 4U, "residual: length cut off");
 
+	/* Releases everything. */
 	stream_release(&stream);
 	stream_release(&residual);
 }
@@ -986,6 +1012,7 @@ test_band_rules(
 	uint32_t y;
 	int error;
 
+	/* Starts with empty streams and a new decoder. */
 	memset(&stream, 0, sizeof(stream));
 	memset(&bands, 0, sizeof(bands));
 
@@ -1015,6 +1042,7 @@ test_band_rules(
 	for (i = 0U; i < 5U; i++)
 		put_color(&bands, 0U);
 
+	/* Refuses an offset below the band. */
 	stream_build(&stream, 0U, NULL, &bands, NULL);
 	expect_refused(&stream, 4U, 4U, "band: yOff below the band");
 
@@ -1079,6 +1107,7 @@ test_band_rules(
 	for (y = 4U; y < 6U; y++)
 		expect_pixel(&canvas, 0U, y, 0xff000007U, "band: taller hit fills the rest");
 
+	/* Releases the picture and builds the next band. */
 	canvas_release(&canvas);
 	bands.len = 0U;
 	put_band(&bands, 0U, 0U, 0U, 1U, 0x000007U);
@@ -1091,6 +1120,7 @@ test_band_rules(
 	expect_pixel(&canvas, 0U, 2U, MADE_BACKGROUND, "band: lower hit stops at the band");
 	canvas_release(&canvas);
 
+	/* Releases everything. */
 	rdp_clear_free(clear);
 	stream_release(&stream);
 	stream_release(&bands);
@@ -1125,6 +1155,7 @@ test_subcodec_rules(
 	size_t i;
 	int error;
 
+	/* Starts with empty streams and a new decoder. */
 	memset(&stream, 0, sizeof(stream));
 	memset(&subcodecs, 0, sizeof(subcodecs));
 	for (i = 0U; i < sizeof(pixels); i++)
@@ -1181,6 +1212,7 @@ test_subcodec_rules(
 	canvas_release(&canvas);
 	rdp_clear_free(clear);
 
+	/* Releases the streams. */
 	stream_release(&stream);
 	stream_release(&subcodecs);
 }
@@ -1209,6 +1241,7 @@ test_nsc_subcodec(
 	uint32_t y;
 	int error;
 
+	/* Starts with empty streams and a new decoder. */
 	memset(&stream, 0, sizeof(stream));
 	memset(&subcodecs, 0, sizeof(subcodecs));
 
@@ -1229,6 +1262,7 @@ test_nsc_subcodec(
 			expect_pixel(&canvas, x + 1U, y + 1U, want[y * 2U + x], "nsc: pixels");
 	}
 
+	/* Requires the surroundings untouched. */
 	expect_pixel(&canvas, 0U, 0U, MADE_BACKGROUND, "nsc: outside stays");
 	expect_guards(&canvas, "nsc: outside untouched");
 	canvas_release(&canvas);
@@ -1239,6 +1273,7 @@ test_nsc_subcodec(
 	stream_build(&stream, 0U, NULL, NULL, &subcodecs);
 	expect_refused(&stream, 4U, 4U, "nsc: broken stream");
 
+	/* Releases everything. */
 	rdp_clear_free(clear);
 	stream_release(&stream);
 	stream_release(&subcodecs);
@@ -1257,6 +1292,7 @@ test_rlex_rules(
 	uint32_t i;
 	int error;
 
+	/* Starts with empty streams and a new decoder. */
 	memset(&stream, 0, sizeof(stream));
 	memset(&subcodecs, 0, sizeof(subcodecs));
 	memset(&rlex, 0, sizeof(rlex));
@@ -1271,6 +1307,7 @@ test_rlex_rules(
 	for (i = 0U; i < 128U; i++)
 		put_color(&rlex, i);
 
+	/* Builds the run-length subcodec. */
 	subcodecs.len = 0U;
 	put_subcodec(&subcodecs, 0U, 0U, 4U, 1U, 2U, rlex.data, rlex.len);
 	stream_build(&stream, 0U, NULL, NULL, &subcodecs);
@@ -1388,6 +1425,7 @@ test_rlex_rules(
 	canvas_release(&canvas);
 	rdp_clear_free(clear);
 
+	/* Releases the streams. */
 	stream_release(&stream);
 	stream_release(&subcodecs);
 	stream_release(&rlex);
@@ -1405,6 +1443,7 @@ test_budget(
 	uint32_t i;
 	int error;
 
+	/* Starts with empty streams and a new decoder. */
 	memset(&stream, 0, sizeof(stream));
 	memset(&bands, 0, sizeof(bands));
 	clear = rdp_clear_new();
@@ -1416,6 +1455,7 @@ test_budget(
 		put_u16(&bands, 0x8000U);
 	}
 
+	/* Builds the stream over the band. */
 	stream_build(&stream, 0U, NULL, &bands, NULL);
 	canvas_make(&canvas, 1U, 52U, MADE_BACKGROUND);
 	error = decode_stream(clear, &stream, &canvas);
@@ -1429,6 +1469,7 @@ test_budget(
 	stream_build(&stream, 0U, NULL, &bands, NULL);
 	expect_refused(&stream, 1U, 52U, "budget: over the limit");
 
+	/* Releases everything. */
 	rdp_clear_free(clear);
 	stream_release(&stream);
 	stream_release(&bands);
@@ -1449,6 +1490,7 @@ test_vbar_wrap(
 	uint32_t index;
 	int error;
 
+	/* Starts with empty streams and a new decoder. */
 	memset(&stream, 0, sizeof(stream));
 	memset(&bands, 0, sizeof(bands));
 	clear = rdp_clear_new();
@@ -1461,6 +1503,7 @@ test_vbar_wrap(
 		if (count > 8192U)
 			count = 8192U;
 
+		/* Adds a band of that many columns. */
 		put_band(&bands, 0U, count - 1U, 0U, 0U, 0U);
 		for (x = 0U; x < count; x++) {
 			put_u16(&bands, 1U << 8);
@@ -1469,6 +1512,7 @@ test_vbar_wrap(
 		}
 	}
 
+	/* Builds the stream over the bands. */
 	stream_build(&stream, 0U, NULL, &bands, NULL);
 	canvas_make(&canvas, 8192U, 1U, MADE_BACKGROUND);
 	error = decode_stream(clear, &stream, &canvas);
@@ -1527,9 +1571,11 @@ test_vbar_wrap(
 		else
 			expect_pixel(&canvas, 0U, 0U, 0xff000000U | 16385U, "reset: short 1 kept");
 
+		/* Releases the picture. */
 		canvas_release(&canvas);
 	}
 
+	/* Releases everything. */
 	rdp_clear_free(clear);
 	stream_release(&stream);
 	stream_release(&bands);
@@ -1549,6 +1595,7 @@ test_short_wrap(
 	uint32_t count;
 	int error;
 
+	/* Starts with empty streams and a new decoder. */
 	memset(&stream, 0, sizeof(stream));
 	memset(&bands, 0, sizeof(bands));
 	clear = rdp_clear_new();
@@ -1561,6 +1608,7 @@ test_short_wrap(
 		if (count > 8192U)
 			count = 8192U;
 
+		/* Adds a band of that many columns. */
 		put_band(&bands, 0U, count - 1U, 0U, 0U, 0U);
 		for (x = 0U; x < count; x++) {
 			put_u16(&bands, 1U << 8);
@@ -1569,6 +1617,7 @@ test_short_wrap(
 		}
 	}
 
+	/* Builds the stream over the bands. */
 	stream_build(&stream, 0U, NULL, &bands, NULL);
 	canvas_make(&canvas, 8192U, 1U, MADE_BACKGROUND);
 	error = decode_stream(clear, &stream, &canvas);
@@ -1590,6 +1639,7 @@ test_short_wrap(
 	expect_pixel(&canvas, 1U, 0U, 0xff000001U, "short wrap: slot 1 is old");
 	canvas_release(&canvas);
 
+	/* Releases everything. */
 	rdp_clear_free(clear);
 	stream_release(&stream);
 	stream_release(&bands);
@@ -1610,6 +1660,7 @@ test_truncations(
 	int changed;
 	int error;
 
+	/* Starts with an empty stream and a new decoder. */
 	memset(&stream, 0, sizeof(stream));
 	clear = rdp_clear_new();
 	expect_true(clear != NULL, "truncation: context");
@@ -1631,13 +1682,16 @@ test_truncations(
 				}
 			}
 
+			/* A cut stream that is accepted must have drawn nothing. */
 			if (error == RDP_OK)
 				expect_true(changed == 0, "truncation: accepted but drew");
 
+			/* Requires the surroundings untouched. */
 			expect_guards(&canvas, "truncation: outside untouched");
 			canvas_release(&canvas);
 		}
 
+		/* Decodes the whole stream as well. */
 		stream.len = 0U;
 		put_bytes(&stream, clear_made[i].data, clear_made[i].len);
 		canvas_make(&canvas, clear_made[i].width, clear_made[i].height, MADE_BACKGROUND);
@@ -1645,6 +1699,7 @@ test_truncations(
 		canvas_release(&canvas);
 	}
 
+	/* Releases everything. */
 	rdp_clear_free(clear);
 	stream_release(&stream);
 }
@@ -1667,11 +1722,13 @@ test_fuzz(
 	uint32_t changes;
 	uint32_t k;
 
+	/* Starts with one decoder that lives through every round. */
 	memset(&stream, 0, sizeof(stream));
 	kept = rdp_clear_new();
 	clear = NULL;
 	expect_true(kept != NULL, "fuzz: context");
 
+	/* Runs the rounds of random changes. */
 	for (round = 0U; round < FUZZ_ITERS; round++) {
 		/* A new context every hundred rounds, next to one that lives on. */
 		if (round % 100U == 0U) {
@@ -1723,10 +1780,12 @@ test_fuzz(
 		else
 			(void)decode_stream(clear, &stream, &canvas);
 
+		/* Requires the surroundings untouched. */
 		expect_guards(&canvas, "fuzz: outside untouched");
 		canvas_release(&canvas);
 	}
 
+	/* Releases everything. */
 	rdp_clear_free(kept);
 	rdp_clear_free(clear);
 	stream_release(&stream);

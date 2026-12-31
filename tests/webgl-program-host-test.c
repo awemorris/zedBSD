@@ -218,7 +218,7 @@ context_new(
 	wanted.depth = 1;
 	wanted.premultiplied_alpha = 1;
 	wanted.preserve_drawing_buffer = 1;
-	error = webgl_session_open(share, "https://a.example", session);
+	error = webgl_session_open(share, share, "https://a.example", session);
 	if (error != 0)
 		return error;
 	error = webgl_context_create(*session, 1U, &wanted, 8U, 8U, context);

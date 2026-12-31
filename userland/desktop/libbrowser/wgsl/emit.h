@@ -62,4 +62,10 @@ struct wgsl_emitted {
 int wgsl_emit(const struct wgsl_emit_request *request, struct wgsl_emitted *emitted, const char **why);
 void wgsl_emitted_release(struct wgsl_emitted *emitted);
 
+/*
+ * The resources an entry point needs, struct wgsl_binding, all in set 0 and
+ * numbered from 0, added to the vector: 0 or ENOMEM (emit-binding.c).
+ */
+int wgsl_emit_bindings(const struct wgsl_validated *validated, const struct wgsl_entry *entry, struct wb_vector *bindings);
+
 #endif

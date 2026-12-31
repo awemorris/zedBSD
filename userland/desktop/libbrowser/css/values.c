@@ -460,6 +460,7 @@ static const struct values_name values_names[] = {
 	{ "unicode-bidi", CSS_PROP_UNICODE_BIDI },
 	{ "writing-mode", CSS_PROP_WRITING_MODE },
 	{ "text-orientation", CSS_PROP_TEXT_ORIENTATION },
+	{ "text-combine-upright", CSS_PROP_TEXT_COMBINE },
 	{ "grid-template-columns", CSS_PROP_GRID_TEMPLATE_COLUMNS },
 	{ "grid-template-rows", CSS_PROP_GRID_TEMPLATE_ROWS },
 	{ "grid-template-areas", CSS_PROP_GRID_TEMPLATE_AREAS },
@@ -1197,6 +1198,13 @@ static const struct values_keyword values_text_orientation[] = {
 	{ "mixed", CSS_TEXT_ORIENTATION_MIXED },
 	{ "upright", CSS_TEXT_ORIENTATION_UPRIGHT },
 	{ "sideways", CSS_TEXT_ORIENTATION_SIDEWAYS },
+	{ NULL, 0 }
+};
+
+/* Whether vertical text is combined upright. */
+static const struct values_keyword values_text_combine[] = {
+	{ "none", CSS_TEXT_COMBINE_NONE },
+	{ "all", CSS_TEXT_COMBINE_ALL },
 	{ NULL, 0 }
 };
 
@@ -12283,6 +12291,9 @@ values_single(
 		break;
 	case CSS_PROP_TEXT_ORIENTATION:
 		table = values_text_orientation;
+		break;
+	case CSS_PROP_TEXT_COMBINE:
+		table = values_text_combine;
 		break;
 	case CSS_PROP_CONTAINER_TYPE:
 		table = values_container_type;

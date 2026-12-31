@@ -16,12 +16,14 @@
  * then owns the memory of the previous one (its arena), as the boxes lie in it.
  *
  * A box taken does not pass through the counters and quotes of the walk that
- * builds the tree.  So each box keeps whether its own part read or set a
- * counter or a quote (ordered), and such a box is built again; the others are
- * taken on a page with counters too.  The box's own counter properties are set
- * again when it is taken, so they alone do not mark it.  A box whose text gave
- * its first letter to the ::first-letter of an element above it is marked too:
- * taken, it would have the text without the letter.
+ * builds the tree.  So each box keeps whether its own part set a counter or
+ * moved a quote (ordered), and such a box is built again; the others are taken
+ * on a page with counters too.  The box's own counter properties are set again
+ * when it is taken, so they alone do not mark it.  A box whose content reads
+ * counters keeps what they were (counter_reads), and is taken only where they
+ * read the same.  A box whose text gave its first letter to the ::first-letter
+ * of an element above it is marked as ordered too: taken, it would have the
+ * text without the letter.
  *
  * Such a block is laid out again where its place or the sizes it is given
  * changed.  A block that starts a formatting context of its own is laid out
@@ -1001,12 +1003,14 @@ layout_reuse_take(
 	struct layout_tree *tree,
 	struct css_engine *css,
 	struct dom_element *element,
-	struct layout_box *parent)
+	struct layout_box *parent,
+	int depth)
 {
 	struct reuse_entry *entry;
 	const struct dom_document *document;
 	struct layout_box *box;
 	int split;
+	int holds;
 
 	/* Only under a block, a flex container or a grid of the flow, outside any measuring. */
 	if (tree->reuse == NULL || parent == NULL || tree->measuring != 0)
@@ -1089,6 +1093,11 @@ layout_reuse_take(
 	/* The style is as it was when the box was made. */
 	tree->reuse_roots++;
 	if (!css_engine_style_current(css, element))
+		return NULL;
+
+	/* The counters its content reads read as they did. */
+	holds = layout_counter_reads_hold(tree, element, box, depth);
+	if (!holds)
 		return NULL;
 
 	/* Free of the siblings it had. */

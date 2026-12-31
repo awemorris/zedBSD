@@ -55,6 +55,52 @@ layout_pin_shift(
 }
 
 /*
+ * Tells whether the items of a page painted at painted_scroll, with the pins
+ * painted, draw at scroll_y what painting it again would draw when each is
+ * moved by its pin: each pin is of the same kind, moves its box to where the
+ * tree has it now (now[].baked) and by no fraction of a pixel that would round
+ * an edge otherwise.  count is the number of both tables (the first is none).
+ */
+int
+layout_pins_follow(
+	const struct layout_pin *painted,
+	const struct layout_pin *now,
+	uint32_t count,
+	layout_unit painted_scroll,
+	layout_unit scroll_y)
+{
+	layout_unit shift;
+	layout_unit moved;
+	layout_unit scrolled;
+	uint32_t index;
+
+	/* Each pin. */
+	for (index = 1U; index < count; index++) {
+		if (painted[index].kind != now[index].kind)
+			return 0;
+		if (painted[index].kind == LAYOUT_PIN_NONE)
+			continue;
+
+		/* The painted pin moves the box to where the tree moved it. */
+		shift = layout_pin_shift(&painted[index], scroll_y);
+		if (shift != now[index].baked)
+			return 0;
+
+		/* A whole move rounds alike; a fraction does only where the scroll makes it up. */
+		moved = shift - painted[index].baked;
+		scrolled = scroll_y - painted_scroll;
+		if (moved % LAYOUT_UNIT == 0)
+			continue;
+		if (scroll_y % LAYOUT_UNIT != 0 && (moved - scrolled) % LAYOUT_UNIT == 0)
+			continue;
+		return 0;
+	}
+
+	/* Every pin follows. */
+	return 1;
+}
+
+/*
  * Makes the pin of a sticky box against the viewport: start and end are the
  * top and the bottom of its border box where the flow put it, the insets are
  * the top and bottom offsets (has_lead and has_trail say whether it has
