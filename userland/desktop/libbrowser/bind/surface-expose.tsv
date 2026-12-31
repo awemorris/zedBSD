@@ -1135,7 +1135,7 @@ M	BaseAudioContext	createIIRFilter	script:web-audio
 M	BaseAudioContext	createOscillator	script:web-audio
 M	BaseAudioContext	createPanner	script:web-audio
 M	BaseAudioContext	createPeriodicWave	script:web-audio
-M	BaseAudioContext	createScriptProcessor	absent
+M	BaseAudioContext	createScriptProcessor	script:web-audio
 M	BaseAudioContext	createStereoPanner	script:web-audio
 M	BaseAudioContext	createWaveShaper	script:web-audio
 M	BaseAudioContext	decodeAudioData	script:web-audio
@@ -1147,7 +1147,7 @@ M	AudioContext	baseLatency	script:web-audio
 M	AudioContext	outputLatency	script:web-audio
 M	AudioContext	onerror	script:web-audio
 M	AudioContext	close	script:web-audio
-M	AudioContext	createMediaElementSource	absent
+M	AudioContext	createMediaElementSource	script:web-audio
 M	AudioContext	createMediaStreamDestination	absent
 M	AudioContext	createMediaStreamSource	absent
 M	AudioContext	getOutputTimestamp	script:web-audio
@@ -1157,6 +1157,11 @@ M	AudioContext	playbackStats	absent
 M	AudioContext	sinkId	absent
 M	AudioContext	onsinkchange	absent
 M	AudioContext	setSinkId	absent
+X	AudioProcessingEvent	lazy	event:Event	wrap
+R	AudioProcessingEvent	bind:BIND_EVENT
+M	AudioProcessingEvent	playbackTime	native:bind_surface_event_get
+M	AudioProcessingEvent	inputBuffer	native:bind_surface_event_get
+M	AudioProcessingEvent	outputBuffer	native:bind_surface_event_get
 X	OfflineAudioCompletionEvent	lazy	event:Event	wrap
 R	OfflineAudioCompletionEvent	bind:BIND_EVENT
 M	OfflineAudioCompletionEvent	renderedBuffer	native:bind_surface_event_get
@@ -1288,6 +1293,13 @@ M	PannerNode	coneOuterAngle	script:web-audio
 M	PannerNode	coneOuterGain	script:web-audio
 M	PannerNode	setOrientation	script:web-audio
 M	PannerNode	setPosition	script:web-audio
+X	MediaElementAudioSourceNode	lazy	script:web-audio	wrap
+R	MediaElementAudioSourceNode	surface:AudioNode
+M	MediaElementAudioSourceNode	mediaElement	script:web-audio
+X	ScriptProcessorNode	lazy	illegal	wrap
+R	ScriptProcessorNode	surface:AudioNode
+M	ScriptProcessorNode	onaudioprocess	script:web-audio
+M	ScriptProcessorNode	bufferSize	script:web-audio
 X	StereoPannerNode	lazy	script:web-audio	wrap
 R	StereoPannerNode	surface:AudioNode
 M	StereoPannerNode	pan	script:web-audio

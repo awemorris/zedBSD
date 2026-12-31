@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  Web Audio: a media element's sound in a graph (MediaElementAudioSourceNode).  The page makes a WAV of a 500 Hz tone
+  of half full scale, plays it in media elements and listens to it with analysers.  The checks are grouped by what
+  they test: m1 the node and its members, m2 an element's sound taken once, m3 what is no element, m4 a tapped element
+  that nothing hears still plays, m5 the sound and the element's volume, m6 a node the page let go goes on playing its
+  element.  Prints WEBAUDIO PASS name / WEBAUDIO FAIL name why, and WEBAUDIO DONE.  The test runs it with
+  BROWSER_AUTOPLAY=1.
+-->
+<html><body>
+<script>
+function check(name, ok, why) {
+  if (ok) console.log('WEBAUDIO PASS ' + name);
+  else console.log('WEBAUDIO FAIL ' + name + ' ' + (why || ''));
+}
+function equal(name, got, expected) {
+  check(name, got === expected, 'got ' + got + ' expected ' + expected);
+}
+function throws(name, call, expected) {
+  try { call(); check(name, false, 'nothing was thrown'); } catch (e) { equal(name, e.name, expected); }
+}
+function sleep(ms) {
+  return new Promise(function (r) { setTimeout(r, ms); });
+}
+// Waits until a condition holds, at most for a number of milliseconds, and says whether it did.
+async function until(test, ms) {
+  var waited = 0;
+  while (!test()) {
+    if (waited >= ms) return false;
+    await sleep(50);
+    waited += 50;
+  }
+  return true;
+}
+
+// The object URL of a WAV of two seconds of a 500 Hz tone, 16-bit mono at 8000 frames a second, peak half full scale.
+function tone() {
+  var frames = 16000, bytes = new ArrayBuffer(44 + frames * 2), view = new DataView(bytes), i;
+  function text(at, value) { var k; for (k = 0; k < value.length; k++) view.setUint8(at + k, value.charCodeAt(k)); }
+  text(0, 'RIFF'); view.setUint32(4, 36 + frames * 2, true); text(8, 'WAVE'); text(12, 'fmt ');
+  view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true); view.setUint32(24, 8000, true);
+  view.setUint32(28, 16000, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true); text(36, 'data');
+  view.setUint32(40, frames * 2, true);
+  for (i = 0; i < frames; i++) view.setInt16(44 + i * 2, Math.round(16384 * Math.sin(2 * Math.PI * 500 * i / 8000)), true);
+  return URL.createObjectURL(new Blob([bytes], {type: 'audio/wav'}));
+}
+
+var URL_OF_TONE = tone();
+
+function element() {
+  var audio = new Audio(URL_OF_TONE);
+  audio.loop = true;
+  return audio;
+}
+
+// The loudest sample an analyser holds now.
+function peak(analyser) {
+  var samples = new Float32Array(analyser.fftSize), most = 0, i;
+  analyser.getFloatTimeDomainData(samples);
+  for (i = 0; i < samples.length; i++) if (Math.abs(samples[i]) > most) most = Math.abs(samples[i]);
+  return most;
+}
+
+// Makes many objects, so that a collection runs.
+function churn() {
+  var list = [], i;
+  for (i = 0; i < 4000; i++) list.push({index: i, text: 'x' + i, data: new Float32Array(32)});
+  return list.length;
+}
+
+// Taps an element and forgets the node.
+function tapAndForget(context, audio, analyser) {
+  context.createMediaElementSource(audio).connect(analyser);
+}
+
+async function run() {
+  if (typeof AudioContext === 'undefined') {
+    check('hidden MediaElementAudioSourceNode', typeof MediaElementAudioSourceNode === 'undefined');
+    console.log('WEBAUDIO DONE');
+    return;
+  }
+
+  var c = new AudioContext(), offline = new OfflineAudioContext(2, 128, 48000);
+  var first = element(), second = element(), third = element();
+  var source = c.createMediaElementSource(first), made, analyser;
+
+  equal('m1 interface', Object.prototype.toString.call(source), '[object MediaElementAudioSourceNode]');
+  check('m1 node', source instanceof AudioNode && source instanceof MediaElementAudioSourceNode);
+  check('m1 element', source.mediaElement === first && source.context === c);
+  equal('m1 ports', source.numberOfInputs + ' ' + source.numberOfOutputs, '0 1');
+  equal('m1 channels', source.channelCount + ' ' + source.channelCountMode, '2 max');
+  equal('m1 offline method', typeof offline.createMediaElementSource, 'undefined');
+  throws('m1 offline constructor', function () { new MediaElementAudioSourceNode(offline, {mediaElement: element()}); }, 'TypeError');
+  made = new MediaElementAudioSourceNode(c, {mediaElement: second});
+  check('m1 constructor', made instanceof MediaElementAudioSourceNode && made.mediaElement === second);
+
+  throws('m2 again', function () { c.createMediaElementSource(first); }, 'InvalidStateError');
+  throws('m2 other context', function () { new AudioContext().createMediaElementSource(first); }, 'InvalidStateError');
+  throws('m2 constructor', function () { new MediaElementAudioSourceNode(c, {mediaElement: second}); }, 'InvalidStateError');
+
+  throws('m3 object', function () { c.createMediaElementSource({}); }, 'TypeError');
+  throws('m3 div', function () { c.createMediaElementSource(document.createElement('div')); }, 'TypeError');
+  throws('m3 null', function () { c.createMediaElementSource(null); }, 'TypeError');
+  throws('m3 none', function () { c.createMediaElementSource(); }, 'TypeError');
+  throws('m3 no options', function () { new MediaElementAudioSourceNode(c); }, 'TypeError');
+  throws('m3 no element', function () { new MediaElementAudioSourceNode(c, {}); }, 'TypeError');
+  throws('m3 illegal receiver', function () { AudioContext.prototype.createMediaElementSource.call(offline, third); }, 'TypeError');
+
+  // Tapped and left unconnected: it plays on.
+  c.createMediaElementSource(third);
+  await third.play();
+  check('m4 plays unheard', await until(function () { return third.currentTime > 0.3; }, 3000), 'time ' + third.currentTime);
+
+  analyser = c.createAnalyser();
+  source.connect(analyser).connect(c.destination);
+  await first.play();
+  check('m5 sound', await until(function () { return peak(analyser) > 0.4; }, 3000), 'peak ' + peak(analyser));
+  first.volume = 0.25;
+  check('m5 volume', await until(function () { var p = peak(analyser); return p > 0.08 && p < 0.16; }, 3000), 'peak ' + peak(analyser));
+  first.muted = true;
+  check('m5 muted', await until(function () { return peak(analyser) === 0; }, 3000), 'peak ' + peak(analyser));
+  first.muted = false;
+  first.volume = 1;
+  check('m5 unmuted', await until(function () { return peak(analyser) > 0.4; }, 3000), 'peak ' + peak(analyser));
+  first.pause();
+  check('m5 paused', await until(function () { return peak(analyser) === 0; }, 3000), 'peak ' + peak(analyser));
+
+  var kept = element(), heard = c.createAnalyser();
+  kept.id = 'kept';
+  document.body.appendChild(kept);
+  heard.connect(c.destination);
+  tapAndForget(c, kept, heard);
+  kept = null;
+  await document.getElementById('kept').play();
+  churn();
+  check('m6 sound', await until(function () { return peak(heard) > 0.4; }, 3000), 'peak ' + peak(heard));
+  churn();
+  await sleep(200);
+  check('m6 goes on', peak(heard) > 0.4, 'peak ' + peak(heard));
+  throws('m6 still taken', function () { c.createMediaElementSource(document.getElementById('kept')); }, 'InvalidStateError');
+
+  await c.close();
+  console.log('WEBAUDIO DONE');
+}
+run().catch(function (e) {
+  check('uncaught', false, e.name + ' ' + e.message);
+  console.log('WEBAUDIO DONE');
+});
+</script>
+</body></html>
