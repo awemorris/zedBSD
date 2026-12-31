@@ -3362,8 +3362,10 @@ flex_base_size(
 		layout_unit content;
 		layout_unit part;
 		int keyword;
+		int narrow;
 
 		keyword = flex_counts_keyword(tree, child);
+		narrow = tree->narrowest_level != 0 && tree->narrowest_level == tree->measuring;
 		if (own->width.unit == CSS_UNIT_PX) {
 			content = layout_from_px(own->width.value) - sizing;
 		} else if (picture >= 0) {
@@ -3372,12 +3374,11 @@ flex_base_size(
 			error = flex_keyword_contribution(tree, box, child, &content);
 			if (error != 0)
 				return error;
-		} else if (tree->narrowest_level != 0 && tree->narrowest_level == tree->measuring && css_length_relative(&own->width) &&
-		    layout_replaced_compressible(child)) {
+		} else if (narrow && css_length_relative(&own->width) && layout_replaced_compressible(child)) {
 			content = flex_length(&own->width, 0) - sizing;
 			if (content < 0)
 				content = 0;
-		} else if (tree->narrowest_level != 0 && tree->narrowest_level == tree->measuring) {
+		} else if (narrow) {
 			/* What the ratio gives from the height, or the content as narrow as it goes. */
 			if (!child->replaced && own->aspect_ratio > 0.0f)
 				error = layout_flex_item_width(tree, box, child, layout_min_content, &content);
@@ -3402,11 +3403,20 @@ flex_base_size(
 			if (error != 0)
 				return error;
 		}
+
+		/*
+		 * The base holds it, but not in the narrowest width of a row that wraps, and there a base that is the content's
+		 * own does not: that content breaks its lines even in an item that does not shrink.
+		 */
 		part = content;
-		if (child->style->flex_grow <= 0 && part > item->base)
-			part = item->base;
-		if (child->style->flex_shrink <= 0 && part < item->base)
-			part = item->base;
+		if (!narrow || box->style->flex_wrap == CSS_FLEX_NOWRAP) {
+			if (child->style->flex_grow <= 0 && part > item->base)
+				part = item->base;
+			if (child->style->flex_shrink <= 0 && part < item->base && (!narrow || given))
+				part = item->base;
+		}
+
+		/* The limits hold it whatever the base is. */
 		if (item->maximum >= 0 && part > item->maximum)
 			part = item->maximum;
 		if (part < item->minimum)

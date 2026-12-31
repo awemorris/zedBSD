@@ -4799,6 +4799,7 @@ grid_column_item_contribution(
 	int item_rows;
 	int grows;
 	int basis_definite;
+	int keyword;
 
 	/* A percentage maximum depends on the area the contribution decides, so it counts as none; a percentage minimum counts as one of zero. */
 	item = grid_item->box;
@@ -4834,8 +4835,20 @@ grid_column_item_contribution(
 	/* The preferred width, when it is a length. */
 	definite = item->style->width.unit == CSS_UNIT_PX;
 
+	/* One that is the widest or the narrowest width of the content is that in every contribution. */
+	keyword = 0;
+	if (!item->replaced && !item->grid_orthogonal && item->physical_style == NULL && item->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
+		if (item->style->width.unit == CSS_UNIT_MAX_CONTENT) {
+			kind = GRID_CONTRIBUTION_MAX_CONTENT;
+			keyword = 1;
+		} else if (item->style->width.unit == CSS_UNIT_MIN_CONTENT) {
+			kind = GRID_CONTRIBUTION_MIN_CONTENT;
+			keyword = 1;
+		}
+	}
+
 	/* The minimum contribution of an item with an auto width is its minimum width, when that is a length. */
-	if (kind == GRID_CONTRIBUTION_MINIMUM && !definite) {
+	if (kind == GRID_CONTRIBUTION_MINIMUM && !definite && !keyword) {
 		bound = grid_item_bound(&item->style->min_width, 0);
 		if (bound >= 0) {
 			if (item->style->box_sizing == CSS_BOX_SIZING_BORDER)
