@@ -353,6 +353,7 @@ static void test_initializers(void);
 static void expect_active(const char *name, const struct glsl_program *program, const char *uniform, int active);
 static void test_invariance(void);
 static void test_member_precision(void);
+static void test_packing(void);
 
 int
 main(
@@ -414,6 +415,7 @@ main(
 	test_initializers();
 	test_invariance();
 	test_member_precision();
+	test_packing();
 
 	/* The verdict. */
 	if (failures != 0U) {
@@ -5290,5 +5292,124 @@ test_member_precision(
 	expect_program("member precision: an int's default", 1U, whole, 1U, whole_fragment, NULL, 0U, members);
 	expect_program("member precision: a nested array of structs", 1U, nested, 1U, nested_fragment, NULL, 0U, members);
 	expect_program("member precision: a bool has none", 1U, boolean, 1U, boolean_fragment, NULL, 0U, NULL);
+}
+
+/*
+ * A web page's 1.00 program fits its uniforms, stage by stage, and its
+ * varyings into the vectors libGLESv2 reports, packed as GLSL ES 1.00
+ * packs them; an array counts whole however much of it is read.
+ */
+static void
+test_packing(
+	void)
+{
+	static const char *vertex_no = "the vertex shader's uniforms do not fit in 256 vectors";
+	static const char *fragment_no = "the fragment shader's uniforms do not fit in 256 vectors";
+	static const char *varyings_no = "the varyings do not fit in 15 vectors";
+	static const struct {
+		const char *name;
+		const char *vertex;
+		const char *fragment;
+		unsigned refusal;
+	} cases[] = {
+		{ "uniforms: 256 vec4s",
+		  "uniform vec4 a[256];\n" "void main() { gl_Position = a[0]; }\n",
+		  FRAGMENT_HEADER "void main() { gl_FragColor = vec4(0.0); }\n",
+		  0U },
+		{ "uniforms: 257 vec4s",
+		  "uniform vec4 a[257];\n" "void main() { gl_Position = a[0]; }\n",
+		  FRAGMENT_HEADER "void main() { gl_FragColor = vec4(0.0); }\n",
+		  1U },
+		{ "uniforms: 257 vec4s of a fragment shader",
+		  "void main() { gl_Position = vec4(0.0); }\n",
+		  FRAGMENT_HEADER "uniform vec4 a[257];\n" "void main() { gl_FragColor = a[0]; }\n",
+		  2U },
+		{ "uniforms: an unused array",
+		  "uniform vec4 a[300];\n" "void main() { gl_Position = vec4(0.0); }\n",
+		  FRAGMENT_HEADER "void main() { gl_FragColor = vec4(0.0); }\n",
+		  0U },
+		{ "uniforms: 64 mat4s",
+		  "uniform mat4 a[64];\n" "void main() { gl_Position = a[0][0]; }\n",
+		  FRAGMENT_HEADER "void main() { gl_FragColor = vec4(0.0); }\n",
+		  0U },
+		{ "uniforms: 65 mat4s",
+		  "uniform mat4 a[65];\n" "void main() { gl_Position = a[0][0]; }\n",
+		  FRAGMENT_HEADER "void main() { gl_FragColor = vec4(0.0); }\n",
+		  1U },
+		{ "uniforms: a float beside 256 vec3s",
+		  "uniform vec3 a[256];\nuniform float b;\n" "void main() { gl_Position = vec4(a[0], b); }\n",
+		  FRAGMENT_HEADER "void main() { gl_FragColor = vec4(0.0); }\n",
+		  0U },
+		{ "uniforms: a vec2 beside 256 vec3s",
+		  "uniform vec3 a[256];\nuniform vec2 b;\n" "void main() { gl_Position = vec4(a[0], b.x); }\n",
+		  FRAGMENT_HEADER "void main() { gl_FragColor = vec4(0.0); }\n",
+		  1U },
+		{ "uniforms: two vec2s share the last row",
+		  "uniform vec4 a[255];\nuniform vec2 b;\nuniform vec2 c;\n" "void main() { gl_Position = a[0] + vec4(b, c); }\n",
+		  FRAGMENT_HEADER "void main() { gl_FragColor = vec4(0.0); }\n",
+		  0U },
+		{ "uniforms: a float past a full table",
+		  "uniform vec4 a[255];\nuniform vec2 b;\nuniform vec2 c;\nuniform float d;\n" "void main() { gl_Position = a[0] + vec4(b, c) * d; }\n",
+		  FRAGMENT_HEADER "void main() { gl_FragColor = vec4(0.0); }\n",
+		  1U },
+		{ "uniforms: a struct array's members",
+		  "struct s { vec4 a; float b; };\nuniform s c[200];\n" "void main() { gl_Position = c[0].a * c[0].b; }\n",
+		  FRAGMENT_HEADER "void main() { gl_FragColor = vec4(0.0); }\n",
+		  0U },
+		{ "uniforms: a struct array's members past the table",
+		  "struct s { vec4 a; float b; };\nuniform s c[210];\n" "void main() { gl_Position = c[0].a * c[0].b; }\n",
+		  FRAGMENT_HEADER "void main() { gl_FragColor = vec4(0.0); }\n",
+		  1U },
+		{ "uniforms: a sampler takes a component",
+		  "void main() { gl_Position = vec4(0.0); }\n",
+		  FRAGMENT_HEADER "uniform vec4 a[256];\nuniform sampler2D s;\n" "void main() { gl_FragColor = a[0] * texture2D(s, vec2(0.5)); }\n",
+		  2U },
+		{ "varyings: 15 vec4s",
+		  "varying vec4 v[15];\n" "void main() { gl_Position = vec4(0.0); v[0] = vec4(0.0); }\n",
+		  FRAGMENT_HEADER "varying vec4 v[15];\n" "void main() { gl_FragColor = v[0]; }\n",
+		  0U },
+		{ "varyings: a float past 15 vec4s",
+		  "varying vec4 v[15];\nvarying float w;\n" "void main() { gl_Position = vec4(0.0); v[0] = vec4(0.0); w = 0.0; }\n",
+		  FRAGMENT_HEADER "varying vec4 v[15];\nvarying float w;\n" "void main() { gl_FragColor = v[0] * w; }\n",
+		  3U },
+		{ "varyings: 7 mat2s",
+		  "varying mat2 m[7];\n" "void main() { gl_Position = vec4(0.0); m[0] = mat2(0.0); }\n",
+		  FRAGMENT_HEADER "varying mat2 m[7];\n" "void main() { gl_FragColor = vec4(m[0][0], m[0][1]); }\n",
+		  0U },
+		{ "varyings: 8 mat2s",
+		  "varying mat2 m[8];\n" "void main() { gl_Position = vec4(0.0); m[0] = mat2(0.0); }\n",
+		  FRAGMENT_HEADER "varying mat2 m[8];\n" "void main() { gl_FragColor = vec4(m[0][0], m[0][1]); }\n",
+		  3U },
+		{ "varyings: a float array beside 8 vec3s",
+		  "varying vec3 a[8];\nvarying float b[8];\n" "void main() { gl_Position = vec4(0.0); a[0] = vec3(0.0); b[0] = 0.0; }\n",
+		  FRAGMENT_HEADER "varying vec3 a[8];\nvarying float b[8];\n" "void main() { gl_FragColor = vec4(a[0], b[0]); }\n",
+		  0U },
+		{ "varyings: a vec2 array beside 8 vec3s",
+		  "varying vec3 a[8];\nvarying vec2 b[8];\n" "void main() { gl_Position = vec4(0.0); a[0] = vec3(0.0); b[0] = vec2(0.0); }\n",
+		  FRAGMENT_HEADER "varying vec3 a[8];\nvarying vec2 b[8];\n" "void main() { gl_FragColor = vec4(a[0], b[0].x); }\n",
+		  3U },
+		{ "varyings: two vec2 arrays side by side",
+		  "varying vec2 a[8];\nvarying vec2 b[8];\n" "void main() { gl_Position = vec4(0.0); a[0] = vec2(0.0); b[0] = vec2(0.0); }\n",
+		  FRAGMENT_HEADER "varying vec2 a[8];\nvarying vec2 b[8];\n" "void main() { gl_FragColor = vec4(a[0], b[0]); }\n",
+		  0U },
+	};
+	const char *messages[4];
+	unsigned index;
+
+	/* The message each refusal gives, by its number. */
+	messages[0] = NULL;
+	messages[1] = vertex_no;
+	messages[2] = fragment_no;
+	messages[3] = varyings_no;
+
+	/* Each program in a web page's 1.00 link. */
+	for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		expect_program(cases[index].name, 1U, cases[index].vertex, 1U, cases[index].fragment, NULL, 0U,
+			       messages[cases[index].refusal]);
+	}
+
+	/* A desktop link keeps to its locations only. */
+	expect_program("packing: a desktop program", 0U, "uniform vec4 a[300];\nvoid main() { gl_Position = a[0]; }\n",
+		       0U, "void main() { gl_FragColor = vec4(0.0); }\n", NULL, 0U, NULL);
 }
 #endif

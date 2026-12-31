@@ -1270,6 +1270,12 @@ void glsl_preprocess(struct glsl_shader *shader, const char *source, unsigned de
 /* parse.c: the syntax tree of the tokens. */
 void glsl_parse(struct glsl_shader *shader);
 
+/*
+ * pack.c: whether the variables of a kind (GLSL_VAR_UNIFORM, _INPUT or
+ * _OUTPUT) a shader uses fit into rows of four components; 0, or ENOMEM.
+ */
+int glsl_pack_fits(const struct glsl_shader *shader, unsigned where, unsigned rows, int *fits);
+
 /* types.c: types. */
 const struct glsl_type *glsl_type_void(void);
 const struct glsl_type *glsl_type_error(void);

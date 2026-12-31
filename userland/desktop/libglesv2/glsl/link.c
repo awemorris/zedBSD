@@ -89,6 +89,8 @@ static const char *link_block_name(const struct glsl_symbol *symbol);
 static void link_attributes(struct link_state *state, struct glsl_shader *vertex, const struct glsl_binding *bindings, unsigned binding_count);
 static void link_varyings(struct link_state *state, struct glsl_shader *producer, struct glsl_shader *consumer);
 static void link_invariance(struct link_state *state, struct glsl_shader *vertex, struct glsl_shader *fragment);
+static void link_packing(struct link_state *state, const struct glsl_shader *vertex, const struct glsl_shader *fragment);
+static void link_fits(struct link_state *state, const struct glsl_shader *shader, unsigned where, unsigned rows, const char *what);
 static const struct glsl_type *link_input_type(const struct glsl_shader *consumer, const struct glsl_symbol *input);
 static const struct glsl_type *link_output_type(const struct glsl_shader *producer, const struct glsl_symbol *output);
 static unsigned link_place_outputs(struct glsl_shader *producer, unsigned patch, unsigned location);
@@ -320,6 +322,7 @@ glsl_link_pipeline(
 	for (index = 0U; index + 1U < count; index++)
 		link_varyings(state, stages[index], stages[index + 1U]);
 	link_invariance(state, vertex, fragment);
+	link_packing(state, vertex, fragment);
 
 	/* The fragment outputs and the captured outputs. */
 	link_outputs(state, fragment);
@@ -1184,6 +1187,47 @@ link_invariance(
 		if (output != NULL && !output->invariant)
 			link_error(state, "%s is invariant in the fragment shader and %s is not invariant", symbol->name, needs);
 	}
+}
+
+/*
+ * In a web page's 1.00 program, holds what the stages use to the vectors
+ * libGLESv2 reports, packed as GLSL ES 1.00 packs them (Appendix A,
+ * section 7).  Errors go to the log.
+ */
+static void
+link_packing(
+	struct link_state *state,
+	const struct glsl_shader *vertex,
+	const struct glsl_shader *fragment)
+{
+	/* Only a web page's 1.00 program has the rule here. */
+	if (fragment->webgl == 0U || !fragment->es || fragment->version >= GLSL_VERSION_ES300)
+		return;
+
+	/* The uniforms of each stage, and the varyings the fragment shader reads. */
+	link_fits(state, vertex, GLSL_VAR_UNIFORM, GLSL_MAX_UNIFORM_VECTORS, "the vertex shader's uniforms");
+	link_fits(state, fragment, GLSL_VAR_UNIFORM, GLSL_MAX_UNIFORM_VECTORS, "the fragment shader's uniforms");
+	link_fits(state, fragment, GLSL_VAR_INPUT, GLSL_MAX_VARYING_VECTORS, "the varyings");
+}
+
+/* Reports the variables of a kind that do not fit in their rows; what names them in the log. */
+static void
+link_fits(
+	struct link_state *state,
+	const struct glsl_shader *shader,
+	unsigned where,
+	unsigned rows,
+	const char *what)
+{
+	int fits;
+	int status;
+
+	/* Packed, and the answer. */
+	status = glsl_pack_fits(shader, where, rows, &fits);
+	if (status != 0)
+		longjmp(state->failure, 1);
+	if (!fits)
+		link_error(state, "%s do not fit in %u vectors", what, rows);
 }
 
 /*
