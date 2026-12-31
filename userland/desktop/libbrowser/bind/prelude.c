@@ -313,6 +313,15 @@ static int prelude_set_input_files(struct vm_realm *realm, vm_value this_value, 
 static int prelude_show_validation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_cross_origin_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_animation_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static struct dom_element *prelude_element_of(vm_value value);
+static int prelude_timeline_measure(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_timeline_scroll(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_timeline_source(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_timelines_enabled(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_timeline_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_timeline_count(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_timeline_inset_valid(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_timeline_unit(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_selection_changed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_selection_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_editing_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -9037,6 +9046,270 @@ prelude_animation_catch_up(
 	return 0;
 }
 
+/* The element a native's argument is a node of (NULL for another value). */
+static struct dom_element *
+prelude_element_of(
+	vm_value value)
+{
+	struct dom_node *node;
+
+	node = bind_node_of(value);
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return NULL;
+	return (struct dom_element *)node;
+}
+
+/*
+ * timelineMeasure(source, subject, axis, inset0, inset1, layout): what a
+ * script's scroll or view timeline measures: null when it is inactive,
+ * undefined when only a layout could tell, or [scroll, E0, E1, X0, X1,
+ * horizontal, scroller (null: the document's), direction].
+ */
+static int
+prelude_timeline_measure(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_timeline_query query;
+	struct bind_timeline_measure measure;
+	struct bind_window *window;
+	struct wb_units insets[2];
+	vm_value parts[8];
+	vm_value value;
+	size_t mark;
+	unsigned slot;
+	int known;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_NULL;
+	window = bind_window_of(realm);
+	if (window->detached || window->host.script_timeline == NULL)
+		return 0;
+
+	/* What is asked, the inset texts copied before anything is laid out. */
+	memset(&query, 0, sizeof(query));
+	query.source = prelude_element_of(js_argument(args, count, 0));
+	query.subject = prelude_element_of(js_argument(args, count, 1));
+	value = js_argument(args, count, 2);
+	if (vm_value_is_number(value))
+		query.axis = (int)vm_value_as_number(value);
+	query.layout = vm_to_boolean(js_argument(args, count, 5));
+	status = 0;
+	for (slot = 0; slot < 2U; slot++) {
+		wb_units_init(&insets[slot]);
+		value = js_argument(args, count, 3U + slot);
+		if (status == 0 && vm_value_is_string(value))
+			status = vm_string_append_units((const struct vm_string *)vm_value_as_cell(value), &insets[slot]);
+		query.inset[slot] = insets[slot].data;
+		query.inset_length[slot] = insets[slot].length;
+	}
+	known = 0;
+	if (status == 0)
+		known = window->host.script_timeline(window->host.context, window, &query, &measure);
+	wb_units_release(&insets[0]);
+	wb_units_release(&insets[1]);
+	if (status != 0)
+		return status;
+	if (known < 0)
+		*result = VM_VALUE_UNDEFINED;
+	if (known <= 0)
+		return 0;
+
+	/* The measure as an array. */
+	mark = vm_pin_enter(realm->heap);
+	for (slot = 0; slot < 8U; slot++)
+		parts[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, parts, 8U);
+	parts[0] = vm_value_number(measure.scroll);
+	for (slot = 0; slot < 4U; slot++)
+		parts[1U + slot] = vm_value_number(measure.edge[slot]);
+	parts[5] = vm_value_boolean(measure.horizontal);
+	parts[6] = VM_VALUE_NULL;
+	if (measure.scroller != NULL)
+		status = bind_wrap(window, &measure.scroller->node, &parts[6]);
+	parts[7] = vm_value_int32(measure.direction);
+	if (status == 0)
+		status = js_builtin_array(realm, parts, 8U, result);
+	return vm_pin_return(realm->heap, mark, status);
+}
+
+/* timelineScroll(scroller, horizontal): how far an element (null: the document) is scrolled along an axis, in CSS pixels. */
+static int
+prelude_timeline_scroll(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *scroller;
+	struct bind_window *window;
+	int horizontal;
+	double x;
+	double y;
+
+	UNUSED_PARAMETER(this_value);
+	window = bind_window_of(realm);
+	scroller = prelude_element_of(js_argument(args, count, 0));
+	horizontal = vm_to_boolean(js_argument(args, count, 1));
+	x = 0.0;
+	y = 0.0;
+	if (scroller != NULL) {
+		x = scroller->scroll_x;
+		y = scroller->scroll_y;
+	} else {
+		bind_window_scroll(window, &x, &y);
+	}
+	*result = vm_value_number(horizontal ? x : y);
+	return 0;
+}
+
+/* timelineSource(subject): the element a view timeline of the subject scrolls in, or with no subject document.scrollingElement; or null. */
+static int
+prelude_timeline_source(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_NULL;
+	window = bind_window_of(realm);
+	if (window->detached || window->host.script_timeline_source == NULL)
+		return 0;
+	element = window->host.script_timeline_source(window->host.context, window, prelude_element_of(js_argument(args, count, 0)));
+	if (element == NULL)
+		return 0;
+	return bind_wrap(window, &element->node, result);
+}
+
+/* timelinesEnabled(): whether scroll driven animations are on. */
+static int
+prelude_timelines_enabled(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	*result = vm_value_boolean(css_timelines_enabled());
+	return 0;
+}
+
+/* setTimelineHook(function): the function bind_timeline_sample calls (phase, serial), which returns whether it marked something. */
+static int
+prelude_set_timeline_hook(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value hook;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	hook = js_argument(args, count, 0);
+	if (!vm_value_is_callable(hook))
+		return vm_throw_type_error(realm, "setTimelineHook: parameter 1 is not a function.");
+	window = bind_window_of(realm);
+	window->timeline_hook = vm_value_as_cell(hook);
+	return 0;
+}
+
+/* timelineCount(change): adds to the timelines scripts hold that the window's frames sample. */
+static int
+prelude_timeline_count(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value value;
+	int change;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	value = js_argument(args, count, 0);
+	if (!vm_value_is_number(value))
+		return 0;
+	change = (int)vm_value_as_number(value);
+	if (change < 0 && (unsigned)-change > window->script_timelines)
+		change = -(int)window->script_timelines;
+	window->script_timelines += (unsigned)change;
+	window->timelines += (unsigned)change;
+	return 0;
+}
+
+/* timelineInsetValid(text): whether a string is one inset of a view timeline. */
+static int
+prelude_timeline_inset_valid(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct wb_units units;
+	vm_value value;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = vm_value_boolean(0);
+	value = js_argument(args, count, 0);
+	if (!vm_value_is_string(value))
+		return 0;
+	wb_units_init(&units);
+	status = vm_string_append_units((const struct vm_string *)vm_value_as_cell(value), &units);
+	if (status == 0)
+		status = css_timeline_inset_valid(realm->heap, units.data, units.length);
+	wb_units_release(&units);
+	if (status == EINVAL)
+		return 0;
+	if (status != 0)
+		return status;
+	*result = vm_value_boolean(1);
+	return 0;
+}
+
+/* timelineUnit(unit, number): a CSSUnitValue, as CSS.percent and CSS.px make them. */
+static int
+prelude_timeline_unit(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	vm_value arguments[2];
+	size_t mark;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	mark = vm_pin_enter(realm->heap);
+	arguments[0] = js_argument(args, count, 0);
+	arguments[1] = js_argument(args, count, 1);
+	vm_pin_local_values(realm->heap, arguments, 2U);
+	status = bind_surface_group_call(realm, "CSSUnitValue", "factory", arguments, 2U, result);
+	return vm_pin_return(realm->heap, mark, status);
+}
+
 /* timelineTime(): the time of the document's timeline (milliseconds of the window's clock), which stands still between frames. */
 static int
 prelude_timeline_time(
@@ -10935,6 +11208,42 @@ bind_animation_sync(
 
 	/* Gives the answer back. */
 	return vm_pin_return(window->realm->heap, mark, status);
+}
+
+/*
+ * Calls the prelude's sample of the scroll and view timelines scripts hold:
+ * phase 0 before a frame's callbacks, 1 after a layout, serial the number of
+ * the layout measured (0: measure every time).  Returns 1 when it wants one
+ * more layout.
+ */
+int
+bind_timeline_sample(
+	struct bind_window *window,
+	int phase,
+	uint32_t serial)
+{
+	struct vm_realm *realm;
+	vm_value arguments[2];
+	vm_value returned;
+	size_t mark;
+	int status;
+	int marked;
+
+	if (window->timeline_hook == NULL || window->detached || window->realm == NULL)
+		return 0;
+
+	/* The hook's answer is read after a call that may collect. */
+	realm = window->realm;
+	mark = vm_pin_enter(realm->heap);
+	returned = VM_VALUE_UNDEFINED;
+	vm_pin_local(realm->heap, &returned);
+	arguments[0] = vm_value_int32(phase);
+	arguments[1] = vm_value_number((double)serial);
+	status = vm_call(realm, vm_value_cell(window->timeline_hook), VM_VALUE_UNDEFINED, arguments, 2, &returned);
+	status = bind_callback_status(window, status, "a scroll timeline sample");
+	marked = status == 0 && vm_to_boolean(returned);
+	(void)vm_pin_return(realm->heap, mark, 0);
+	return marked;
 }
 
 /* Whether the transition events are on (the prelude has its function, and the window is not gone). */
@@ -17765,6 +18074,38 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "timelineTime", 0, prelude_timeline_time, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "timelineTime", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "timelinesEnabled", 0, prelude_timelines_enabled, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "timelinesEnabled", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "timelineMeasure", 6, prelude_timeline_measure, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "timelineMeasure", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "timelineScroll", 2, prelude_timeline_scroll, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "timelineScroll", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "timelineSource", 1, prelude_timeline_source, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "timelineSource", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setTimelineHook", 1, prelude_set_timeline_hook, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "setTimelineHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "timelineCount", 1, prelude_timeline_count, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "timelineCount", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "timelineInsetValid", 1, prelude_timeline_inset_valid, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "timelineInsetValid", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "timelineUnit", 2, prelude_timeline_unit, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "timelineUnit", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setTransitionLive", 1, prelude_set_transition_live, NULL, &function);
 	if (status == 0)

@@ -3315,6 +3315,8 @@ int page_timelines_settle(struct page *page);
 int page_child_timelines_settle(struct page *page, struct bind_window *window, const struct layout_tree *tree, double width, double height, double zoom);
 void page_timelines_changed(void *context, unsigned count);
 void page_child_timelines_changed(void *context, unsigned count);
+int page_timeline_script(void *context, struct bind_window *window, const struct bind_timeline_query *query, struct bind_timeline_measure *measure);
+struct dom_element *page_timeline_script_source(void *context, struct bind_window *window, struct dom_element *subject);
 void page_timeline_table_release(struct page_timeline_table *table);
 /* CSS Scroll Snap (snap.c): the person's inputs held and put on a snap position, a script's places put on one, and what rests on one kept there by a layout. */
 int page_snap_settle(struct page *page, struct dom_document *document, const struct layout_tree *tree, double width, double height, double zoom);

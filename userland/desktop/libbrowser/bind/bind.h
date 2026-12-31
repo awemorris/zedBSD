@@ -95,6 +95,8 @@ struct css_animation;
 struct css_canvas_font;
 struct css_engine;
 struct css_motion_listed;
+struct bind_timeline_query;
+struct bind_timeline_measure;
 struct css_style;
 struct html_parser;
 struct js_prepared;
@@ -693,6 +695,37 @@ struct bind_remote_source {
 	uint64_t number;
 	int via;
 	struct dom_element *element;
+};
+
+/*
+ * A script's ScrollTimeline or ViewTimeline as the host measures it: the
+ * scroller of a ScrollTimeline (source) or the subject of a ViewTimeline
+ * (subject, source NULL), the axis (CSS_TIMELINE_BLOCK ...), a view
+ * timeline's two insets as text, and whether to lay the document out first.
+ */
+struct bind_timeline_query {
+	struct dom_element *source;
+	struct dom_element *subject;
+	int axis;
+	const uint16_t *inset[2];
+	size_t inset_length[2];
+	int layout;
+};
+
+/*
+ * What an active timeline measures: how far its scroller is along the axis,
+ * from the start of the writing direction, and the points it runs between (for
+ * a view timeline, where its subject enters and leaves and is contained; a
+ * scroll timeline runs from 0 to edge[3]), in CSS pixels, with the scroller
+ * (NULL: the document's), whether the axis is horizontal and its direction
+ * (-1: the offset grows below 0).
+ */
+struct bind_timeline_measure {
+	double scroll;
+	double edge[4];
+	struct dom_element *scroller;
+	int horizontal;
+	int direction;
 };
 
 /* What a frame's window or the page's asks of the other through bind_remote_calls's history: a step recorded, a history.go() (up to the top-level window), a traversal (down to the frame). */
@@ -1402,6 +1435,10 @@ struct bind_host {
 	int (*animation_tick)(void *context, int *rest);
 	/* Samples the scroll timelines of a window's animations, before its frame's callbacks (may be NULL). */
 	void (*timeline_tick)(void *context, struct bind_window *window);
+	/* Measures the timeline of a script's ScrollTimeline or ViewTimeline: 1 active, 0 inactive, -1 unknown without a layout (may be NULL). */
+	int (*script_timeline)(void *context, struct bind_window *window, const struct bind_timeline_query *query, struct bind_timeline_measure *measure);
+	/* The element a view timeline of subject scrolls in, or with subject NULL document.scrollingElement; NULL for none (may be NULL). */
+	struct dom_element *(*script_timeline_source)(void *context, struct bind_window *window, struct dom_element *subject);
 	/* Brings the animations to the window's time between frames, for an animation event a timer sends at it (may be NULL). */
 	void (*animation_catch_up)(void *context);
 	/*

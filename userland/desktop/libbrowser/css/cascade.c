@@ -2153,6 +2153,8 @@ static void cascade_animation_inherit(struct css_engine *engine, struct css_styl
 static void cascade_timeline_apply(struct css_engine *engine, struct css_style *style, int property, const struct css_value *value);
 static void cascade_timeline_inherit(struct css_engine *engine, struct css_style *style, const struct css_style *parent, int property);
 static struct css_length cascade_timeline_length(struct css_engine *engine, const struct css_value *value, float font_size, int share);
+static float cascade_line_pixels(const struct css_style *style);
+static int cascade_timeline_inset_parse(struct vm_heap *heap, struct wb_arena *arena, const uint16_t *units, size_t length, struct css_value *value);
 static void cascade_timeline_uses_store(struct css_engine *engine, struct css_style *style, struct css_timeline_uses *uses);
 static void cascade_timeline_names_store(struct css_engine *engine, struct css_style *style, const struct css_timeline_names *names);
 static void cascade_animation_flush(struct css_engine *engine, struct css_style *style);
@@ -4650,6 +4652,80 @@ css_engine_parse_media(
 	/* Succeeded: the list lives as long as the engine. */
 	*media = parsed;
 	return 0;
+}
+
+/*
+ * Computes one inset of a view timeline given as text ("auto", a length or a
+ * percentage, a math function too) with a subject's style: its font size, zoom,
+ * line height and writing mode.  The cascade's state of the element being
+ * styled is left as it was.  Returns 0, EINVAL for another text, or ENOMEM.
+ */
+int
+css_engine_timeline_inset(
+	struct css_engine *engine,
+	const uint16_t *units,
+	size_t length,
+	const struct css_style *style,
+	struct css_length *inset)
+{
+	struct dom_element *current;
+	const struct css_style *zero_style;
+	struct wb_arena arena;
+	struct css_value value;
+	unsigned share_taint;
+	float zoom_eff;
+	float line_px;
+	int vertical;
+	int error;
+
+	/* Reads the text as a declaration's value. */
+	wb_arena_init(&arena, 0U);
+	error = cascade_timeline_inset_parse(engine->heap, &arena, units, length, &value);
+	if (error != 0) {
+		wb_arena_release(&arena);
+		return error;
+	}
+
+	/* The subject's measures stand in for the styled element's while the length is computed. */
+	current = engine->work.current;
+	zero_style = engine->work.zero_style;
+	share_taint = engine->work.share_taint;
+	zoom_eff = engine->work.zoom_eff;
+	line_px = engine->work.line_px;
+	vertical = engine->work.vertical;
+	engine->work.current = NULL;
+	engine->work.zero_style = style;
+	engine->work.zoom_eff = style->zoom_eff;
+	engine->work.line_px = cascade_line_pixels(style);
+	engine->work.vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+	*inset = cascade_timeline_length(engine, &value, style->font_size, -1);
+	engine->work.current = current;
+	engine->work.zero_style = zero_style;
+	engine->work.share_taint = share_taint;
+	engine->work.zoom_eff = zoom_eff;
+	engine->work.line_px = line_px;
+	engine->work.vertical = vertical;
+
+	/* Succeeded: the computed inset (a calculation that waits for the layout is kept by the engine). */
+	wb_arena_release(&arena);
+	return 0;
+}
+
+/* Tells whether a text is one inset of a view timeline: 0, EINVAL or ENOMEM. */
+int
+css_timeline_inset_valid(
+	struct vm_heap *heap,
+	const uint16_t *units,
+	size_t length)
+{
+	struct wb_arena arena;
+	struct css_value value;
+	int error;
+
+	wb_arena_init(&arena, 0U);
+	error = cascade_timeline_inset_parse(heap, &arena, units, length, &value);
+	wb_arena_release(&arena);
+	return error;
 }
 
 /*
@@ -30854,6 +30930,55 @@ cascade_timeline_length(
 	/* A length or a percentage, as the layout's are. */
 	length = cascade_length_on(engine, value, font_size, CASCADE_BASIS_LAYOUT);
 	return length;
+}
+
+/* Reads one inset given as text ("auto" or one length) into a declared value whose calculation is in arena: 0, EINVAL or ENOMEM. */
+static int
+cascade_timeline_inset_parse(
+	struct vm_heap *heap,
+	struct wb_arena *arena,
+	const uint16_t *units,
+	size_t length,
+	struct css_value *value)
+{
+	struct css_token *tokens;
+	struct css_parse parse;
+	size_t first;
+	size_t count;
+	int is_auto;
+	int error;
+
+	/* The text's tokens, without the end-of-file one and the spaces around. */
+	error = css_tokenize(arena, units, length, &tokens, &count);
+	if (error != 0)
+		return error;
+	if (count > 0U)
+		count--;
+	first = 0U;
+	while (first < count && tokens[first].type == CSS_TOKEN_WHITESPACE)
+		first++;
+	while (count > first && tokens[count - 1U].type == CSS_TOKEN_WHITESPACE)
+		count--;
+
+	/* auto. */
+	is_auto = count == first + 1U && tokens[first].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[first], "auto");
+	if (is_auto) {
+		memset(value, 0, sizeof(*value));
+		value->kind = CSS_VALUE_KEYWORD;
+		value->keyword = CSS_UNIT_AUTO;
+		return 0;
+	}
+
+	/* Or one length. */
+	memset(&parse, 0, sizeof(parse));
+	parse.heap = heap;
+	parse.arena = arena;
+	error = css_parse_length_component(&parse, tokens + first, count - first, value);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the value. */
+	return 0;
 }
 
 /* Keeps the timelines an element follows, NULL when every one is initial. */

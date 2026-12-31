@@ -97,7 +97,10 @@ static int page_timeline_scoped(const struct css_timeline_names *names, const st
 static int page_timeline_gather(struct page_timeline_table *table, const struct layout_box *box, int scope, int depth);
 static int page_timeline_define(struct page_timeline_table *table, struct dom_element *element, const struct vm_string *name, int view, int axis, const struct css_length *inset, int scope);
 static int page_timeline_scrolls(const struct layout_box *box);
-static int page_timelines_lend(struct page *page, struct page_timeline_view *view, struct page_snap_view *lent);
+static int page_timelines_lend(struct page *page, struct dom_document *document, struct page_timeline_view *view, struct page_snap_view *lent);
+static int page_timeline_insets(const struct page_timeline_view *view, const struct bind_timeline_query *query, struct css_length *insets);
+static struct dom_element *page_timeline_scrolling(const struct page_timeline_view *view);
+static int page_timeline_potentially_scrolls(const struct layout_box *box);
 
 /*
  * Samples the timelines before the frame's callbacks
@@ -128,13 +131,17 @@ page_timeline_tick(
 	} else {
 		motions = page->motions;
 		if (motions != NULL && page->laid_out && !page_needs_layout(page))
-			borrowed = page_timelines_lend(page, &view, &lent);
+			borrowed = page_timelines_lend(page, page->document, &view, &lent);
 	}
-	if (motions == NULL)
-		return;
-	css_motions_timelines_sample(motions, 0, page_timeline_measure, &view, page->layout_serial, NULL);
+	if (motions != NULL) {
+		css_motions_timelines_sample(motions, 0, page_timeline_measure, &view, page->layout_serial, NULL);
+	}
 	if (borrowed)
 		page_snap_return(page, &lent);
+
+	/* The timelines scripts hold read where their scrollers are; a frame's are measured again each time (serial 0). */
+	if (window->script_timelines != 0U)
+		(void)bind_timeline_sample(window, 0, window->frame != NULL ? 0U : page->layout_serial);
 }
 
 /*
@@ -151,19 +158,25 @@ page_timelines_settle(
 	int borrowed;
 
 	/* Only a page with a clock on a scroll timeline. */
-	if (page->motions == NULL || page->window == NULL || css_motions_timelines(page->motions) == 0U)
-		return 0;
-	memset(&view, 0, sizeof(view));
-	view.page = page;
-	view.window = page->window;
-	view.table = &page->timelines;
-	view.serial = page->layout_serial;
-	borrowed = page_timelines_lend(page, &view, &lent);
-	if (!borrowed)
+	if (page->window == NULL)
 		return 0;
 	relayout = 0;
-	css_motions_timelines_sample(page->motions, 1, page_timeline_measure, &view, page->layout_serial, &relayout);
-	page_snap_return(page, &lent);
+	if (page->motions != NULL && css_motions_timelines(page->motions) != 0U) {
+		memset(&view, 0, sizeof(view));
+		view.page = page;
+		view.window = page->window;
+		view.table = &page->timelines;
+		view.serial = page->layout_serial;
+		borrowed = page_timelines_lend(page, page->document, &view, &lent);
+		if (!borrowed)
+			return 0;
+		css_motions_timelines_sample(page->motions, 1, page_timeline_measure, &view, page->layout_serial, &relayout);
+		page_snap_return(page, &lent);
+	}
+
+	/* The timelines scripts hold are sampled on this layout too. */
+	if (page->window->script_timelines != 0U && bind_timeline_sample(page->window, 1, page->layout_serial))
+		relayout = 1;
 	return relayout;
 }
 
@@ -181,9 +194,14 @@ page_child_timelines_settle(
 	struct page_timeline_table table;
 	int relayout;
 
+	/* The timelines scripts hold, measured again on this layout (serial 0). */
+	relayout = 0;
+	if (window->script_timelines != 0U)
+		relayout = bind_timeline_sample(window, 1, 0U);
+
 	/* A frame's table. */
 	if (window->motions_state == NULL || css_motions_timelines(window->motions_state->motions) == 0U)
-		return 0;
+		return relayout;
 	view.page = page;
 	view.window = window;
 	view.tree = tree;
@@ -195,7 +213,6 @@ page_child_timelines_settle(
 	memset(&table, 0, sizeof(table));
 	view.table = &table;
 	view.serial = page->layout_serial;
-	relayout = 0;
 	css_motions_timelines_sample(window->motions_state->motions, 1, page_timeline_measure, &view, page->layout_serial, &relayout);
 	page_timeline_table_release(&table);
 	return relayout;
@@ -211,7 +228,7 @@ page_timelines_changed(
 
 	page = context;
 	if (page->window != NULL)
-		page->window->timelines = count;
+		page->window->timelines = count + page->window->script_timelines;
 }
 
 /* The same for a frame's table. */
@@ -223,7 +240,7 @@ page_child_timelines_changed(
 	struct bind_motions *state;
 
 	state = context;
-	state->window->timelines = count;
+	state->window->timelines = count + state->window->script_timelines;
 }
 
 /* Frees the names gathered of a layout. */
@@ -236,16 +253,227 @@ page_timeline_table_release(
 	table->serial = 0;
 }
 
-/* Lends the layout of the page's own document to a sample. */
+/*
+ * Measures the timeline a script holds (bind_host.script_timeline): 1 when it
+ * is active, 0 when it is inactive (another document, no box, no scroll
+ * container, nothing to scroll), -1 when only a layout could tell and none is
+ * wanted.  A frame's document is laid out for every measure.
+ */
+int
+page_timeline_script(
+	void *context,
+	struct bind_window *window,
+	const struct bind_timeline_query *query,
+	struct bind_timeline_measure *measure)
+{
+	struct page_timeline_view view;
+	struct page_snap_view lent;
+	struct css_timeline_state state;
+	struct dom_element *element;
+	struct page *page;
+	double position;
+	int borrowed;
+	int active;
+	int found;
+
+	/* The element measured: a scroll timeline's scroller or a view timeline's subject, of this window's document. */
+	page = context;
+	element = query->source != NULL ? query->source : query->subject;
+	if (element == NULL || element->node.document != window->document)
+		return 0;
+	if (!query->layout && window->frame == NULL && (!page->laid_out || page_needs_layout(page)))
+		return -1;
+
+	/* The layout it is measured on. */
+	memset(&view, 0, sizeof(view));
+	view.page = page;
+	view.window = window;
+	view.table = &page->timelines;
+	borrowed = page_timelines_lend(page, window->document, &view, &lent);
+	if (!borrowed)
+		return 0;
+	view.serial = page->layout_serial;
+
+	/* The timeline, as scroll() or view() of the element would ask for it. */
+	memset(&state, 0, sizeof(state));
+	state.use.axis = query->axis;
+	found = 1;
+	if (query->source != NULL) {
+		state.use.kind = CSS_TIMELINE_SCROLL;
+		state.use.scroller = query->source == page_timeline_scrolling(&view) ? CSS_TIMELINE_ROOT : CSS_TIMELINE_SELF;
+	} else {
+		state.use.kind = CSS_TIMELINE_VIEW;
+		found = page_timeline_insets(&view, query, state.use.inset);
+	}
+	if (found)
+		page_timeline_find(&view, element, CSS_PSEUDO_ELEMENT_NONE, &state);
+
+	/* One with a scroller and something to run along is active: where it is, and the points it runs between. */
+	active = found && (state.source != NULL || state.document) && fabs(state.range) > 0.01;
+	if (active) {
+		memset(measure, 0, sizeof(*measure));
+		(void)page_timeline_measure(&view, element, CSS_PSEUDO_ELEMENT_NONE, &state, 0, &position);
+		measure->direction = state.range < 0.0 ? -1 : 1;
+		measure->scroll = measure->direction * position;
+		measure->horizontal = state.horizontal;
+		measure->scroller = state.document ? NULL : state.source;
+		if (state.view)
+			memcpy(measure->edge, state.edge, sizeof(measure->edge));
+		else
+			measure->edge[3] = fabs(state.range);
+	}
+	page_snap_return(page, &lent);
+	return active;
+}
+
+/*
+ * The element a view timeline of subject scrolls in, or with subject NULL the
+ * one document.scrollingElement names (bind_host.script_timeline_source); NULL
+ * for none.
+ */
+struct dom_element *
+page_timeline_script_source(
+	void *context,
+	struct bind_window *window,
+	struct dom_element *subject)
+{
+	struct page_timeline_view view;
+	struct page_snap_view lent;
+	struct page_timeline_place place;
+	const struct layout_box *up;
+	const struct dom_node *root;
+	struct dom_element *element;
+	struct page *page;
+	int borrowed;
+	int found;
+
+	/* The layout of this window's document. */
+	page = context;
+	if (subject != NULL && subject->node.document != window->document)
+		return NULL;
+	memset(&view, 0, sizeof(view));
+	view.page = page;
+	view.window = window;
+	view.table = &page->timelines;
+	borrowed = page_timelines_lend(page, window->document, &view, &lent);
+	if (!borrowed)
+		return NULL;
+
+	/* The nearest scroll container above the subject, the document's scroller without one; none for a subject with no box. */
+	element = NULL;
+	if (subject == NULL) {
+		element = page_timeline_scrolling(&view);
+	} else {
+		found = page_timeline_place(&view, subject, &place);
+		if (found) {
+			for (root = window->document->node.first_child; root != NULL && root->type != DOM_ELEMENT; root = root->next)
+				continue;
+			up = place.own ? page_timeline_above(place.box) : place.box;
+			element = page_timeline_nearest(up, &subject->node, root);
+			if (element == NULL)
+				element = page_timeline_scrolling(&view);
+		}
+	}
+	page_snap_return(page, &lent);
+	return element;
+}
+
+/* Computes a script's view timeline's insets with the style of its subject's box; returns 0 without a box or a cascade. */
+static int
+page_timeline_insets(
+	const struct page_timeline_view *view,
+	const struct bind_timeline_query *query,
+	struct css_length *insets)
+{
+	struct page_timeline_place place;
+	struct css_engine *engine;
+	int width;
+	int height;
+	int status;
+	int found;
+	int slot;
+
+	/* The subject's box and the cascade of its document. */
+	found = page_timeline_place(view, query->subject, &place);
+	if (!found || place.box->style == NULL)
+		return 0;
+	engine = view->page->css;
+	if (view->window->frame != NULL) {
+		status = bind_window_child_styles(view->window, &engine, &width, &height);
+		if (status != 0)
+			return 0;
+	}
+	if (engine == NULL)
+		return 0;
+
+	/* Each inset as the text gives it. */
+	for (slot = 0; slot < 2; slot++) {
+		status = css_engine_timeline_inset(engine, query->inset[slot], query->inset_length[slot], place.box->style, &insets[slot]);
+		if (status != 0)
+			return 0;
+	}
+	return 1;
+}
+
+/* The element document.scrollingElement names: the root, or in quirks mode the body unless it and the root both scroll. */
+static struct dom_element *
+page_timeline_scrolling(
+	const struct page_timeline_view *view)
+{
+	const struct dom_node *root;
+	struct dom_node *body;
+	int found;
+	int scrolls;
+
+	/* The document element. */
+	for (root = view->window->document->node.first_child; root != NULL && root->type != DOM_ELEMENT; root = root->next)
+		continue;
+	if (root == NULL || view->window->document->quirks != DOM_QUIRKS)
+		return (struct dom_element *)root;
+
+	/* In quirks mode, its first body; one that scrolls by itself (as the root does) leaves none. */
+	for (body = root->first_child; body != NULL; body = body->next) {
+		found = dom_element_is(body, DOM_NS_HTML, DOM_TAG_BODY);
+		if (found)
+			break;
+	}
+	if (body == NULL)
+		return NULL;
+	scrolls = page_timeline_potentially_scrolls(page_timeline_box(view, root)) &&
+	    page_timeline_potentially_scrolls(page_timeline_box(view, body));
+	if (scrolls)
+		return NULL;
+
+	/* Succeeded: the body stands for the document's scroller. */
+	return (struct dom_element *)body;
+}
+
+/* Tells whether a box's overflow is other than visible and clip on either axis. */
+static int
+page_timeline_potentially_scrolls(
+	const struct layout_box *box)
+{
+	int x;
+	int y;
+
+	if (box == NULL || box->style == NULL)
+		return 0;
+	x = box->style->overflow_x;
+	y = box->style->overflow_y;
+	return (x != CSS_OVERFLOW_VISIBLE && x != CSS_OVERFLOW_CLIP) || (y != CSS_OVERFLOW_VISIBLE && y != CSS_OVERFLOW_CLIP);
+}
+
+/* Lends the layout of a document of the page's agent to a sample. */
 static int
 page_timelines_lend(
 	struct page *page,
+	struct dom_document *document,
 	struct page_timeline_view *view,
 	struct page_snap_view *lent)
 {
 	int laid_out;
 
-	laid_out = page_snap_borrow(page, page->document, lent);
+	laid_out = page_snap_borrow(page, document, lent);
 	if (!laid_out)
 		return 0;
 	view->tree = lent->tree;
