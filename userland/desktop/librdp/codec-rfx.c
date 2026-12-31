@@ -33,6 +33,12 @@
 /* Maximum total pixels accepted in a single bitmap (2^26). */
 #define RFX_MAX_PIXELS		67108864UL
 
+/*
+ * Pixel writes one message may spend beyond four times its picture.  The
+ * rectangles may overlap, so their writes are not bounded by the picture.
+ */
+#define RFX_BUDGET_EXTRA	1048576UL
+
 /* The block types. */
 #define RFX_BLOCK_SYNC		0xCCC0U
 #define RFX_BLOCK_VERSIONS	0xCCC1U
@@ -137,8 +143,8 @@ struct rfx_picture {
  * The work memory of one RemoteFX decoder.
  *
  * The planes and the work array belong to the tile being decoded; the
- * quantization sets, the rectangles and the tile budget belong to the message
- * being decoded and are reset at its start.
+ * quantization sets, the rectangles, the tile budget and the pixel budget
+ * belong to the message being decoded and are reset at its start.
  */
 struct rdp_rfx {
 	int32_t planes[3][RFX_VALUES];	/* Y, Cb and Cr: coefficients, then samples */
@@ -148,6 +154,7 @@ struct rdp_rfx {
 	struct rfx_rect rects[RFX_RECTS_MAX];
 	unsigned rect_count;		/* 0 is the whole picture */
 	uint32_t tiles_left;		/* the tiles the message may still carry */
+	uint64_t budget;		/* the pixels the message may still write */
 };
 
 /*
@@ -192,8 +199,8 @@ static void rfx_dequantize(int32_t *values, const struct rfx_quant *quant);
 static void rfx_inverse_level(int32_t *block, int32_t *work, unsigned n);
 static void rfx_row(const int32_t *low, const int32_t *high, int32_t *out, unsigned n);
 static void rfx_columns(const int32_t *work, int32_t *out, unsigned n);
-static void rfx_put(const struct rdp_rfx *rfx, const struct rfx_picture *picture, uint32_t tile_left, uint32_t tile_top);
-static void rfx_put_area(const struct rdp_rfx *rfx, const struct rfx_picture *picture, uint32_t tile_left, uint32_t tile_top, const struct rfx_rect *area);
+static int rfx_put(struct rdp_rfx *rfx, const struct rfx_picture *picture, uint32_t tile_left, uint32_t tile_top);
+static int rfx_put_area(struct rdp_rfx *rfx, const struct rfx_picture *picture, uint32_t tile_left, uint32_t tile_top, const struct rfx_rect *area);
 static uint32_t rfx_color_byte(int32_t value);
 
 /*
@@ -231,8 +238,9 @@ rdp_rfx_free(
  * Decodes one RemoteFX message over the given pixels.
  *
  * Only the pixels of the message's tiles that lie inside both the region's
- * rectangles and the picture are written.  On an error the pixels written so
- * far stay.
+ * rectangles and the picture are written.  A message that would write more
+ * than four times the picture plus 1048576 pixels is refused.  On an error the
+ * pixels written so far stay.
  */
 int
 rdp_rfx_decode(
@@ -277,6 +285,7 @@ rdp_rfx_decode(
 	rfx->quant_count = 0U;
 	rfx->rect_count = 0U;
 	rfx->tiles_left = tiles_wide * tiles_high * 2U;
+	rfx->budget = total * 4U + RFX_BUDGET_EXTRA;
 
 	/* Decodes the message's blocks into the picture. */
 	picture.width = width;
@@ -579,6 +588,7 @@ rfx_tile(
 	uint32_t left;
 	uint32_t top;
 	const uint8_t *data;
+	int error;
 
 	/* The header is followed by the three components' data. */
 	if (avail < RFX_TILE_HEAD)
@@ -617,7 +627,9 @@ rfx_tile(
 	rfx_component(rfx, data + y_len + cb_len, cr_len, mode, &rfx->quants[tile[8]], rfx->planes[2]);
 
 	/* Converts the planes to pixels of the picture. */
-	rfx_put(rfx, picture, left, top);
+	error = rfx_put(rfx, picture, left, top);
+	if (error != RDP_OK)
+		return error;
 
 	/* Succeeded: the tile is in the picture. */
 	return RDP_OK;
@@ -1063,9 +1075,9 @@ rfx_columns(
 }
 
 /* Writes the decoded tile wherever it meets the region and the picture. */
-static void
+static int
 rfx_put(
-	const struct rdp_rfx *rfx,
+	struct rdp_rfx *rfx,
 	const struct rfx_picture *picture,
 	uint32_t tile_left,
 	uint32_t tile_top)
@@ -1074,6 +1086,7 @@ rfx_put(
 	struct rfx_rect area;
 	const struct rfx_rect *rect;
 	unsigned i;
+	int error;
 
 	/* Cuts the tile at the picture's right and bottom edges. */
 	whole.left = tile_left;
@@ -1088,8 +1101,12 @@ rfx_put(
 
 	/* Without rectangles the region is the whole picture. */
 	if (rfx->rect_count == 0U) {
-		rfx_put_area(rfx, picture, tile_left, tile_top, &whole);
-		return;
+		error = rfx_put_area(rfx, picture, tile_left, tile_top, &whole);
+		if (error != RDP_OK)
+			return error;
+
+		/* Succeeded: the whole tile is in the picture. */
+		return RDP_OK;
 	}
 
 	/* Writes the overlap with every rectangle; overlapping ones write the same. */
@@ -1109,14 +1126,19 @@ rfx_put(
 		if (area.left >= area.right || area.top >= area.bottom)
 			continue;
 
-		rfx_put_area(rfx, picture, tile_left, tile_top, &area);
+		error = rfx_put_area(rfx, picture, tile_left, tile_top, &area);
+		if (error != RDP_OK)
+			return error;
 	}
+
+	/* Succeeded: every rectangle's part of the tile is written. */
+	return RDP_OK;
 }
 
 /* Converts one area of the decoded tile to 0xFFRRGGBB pixels of the picture. */
-static void
+static int
 rfx_put_area(
-	const struct rdp_rfx *rfx,
+	struct rdp_rfx *rfx,
 	const struct rfx_picture *picture,
 	uint32_t tile_left,
 	uint32_t tile_top,
@@ -1136,6 +1158,14 @@ rfx_put_area(
 	uint32_t red;
 	uint32_t green;
 	uint32_t blue;
+	uint64_t count;
+
+	/* Takes the area's pixels from the message's budget before writing them. */
+	count = (uint64_t)(area->right - area->left) * (uint64_t)(area->bottom - area->top);
+	if (count > rfx->budget)
+		return RDP_ERR_PROTO;
+
+	rfx->budget -= count;
 
 	/* Takes the three components of the decoded tile. */
 	ys = rfx->planes[0];
@@ -1163,6 +1193,9 @@ rfx_put_area(
 			line[x] = 0xFF000000U | (red << 16) | (green << 8) | blue;
 		}
 	}
+
+	/* Succeeded: the area is in the picture. */
+	return RDP_OK;
 }
 
 /* Limits a color value to one byte. */

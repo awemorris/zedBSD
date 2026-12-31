@@ -167,6 +167,16 @@ struct rdp_callbacks {
 	int (*on_ntlm_lookup)(void *user, const char *domain,
 			      const char *user_name, uint8_t out_nt_hash[16]);
 	void (*on_disconnect)(void *user, uint32_t error_info);
+	/*
+	 * Setting on_gfx_frame makes the client keep the whole picture itself:
+	 * on_avc_frame is not called then, and the client acknowledges frames.
+	 * Each int callback returns RDP_OK or an error that ends the connection.
+	 */
+	int (*on_gfx_avc)(void *user, uint16_t surface_id, const uint8_t *data, size_t len,
+			  uint32_t *pixels, size_t stride, uint32_t width, uint32_t height);
+	void (*on_gfx_avc_release)(void *user, uint16_t surface_id);
+	int (*on_gfx_frame)(void *user, uint32_t frame_id, const uint32_t *pixels, size_t stride,
+			    uint32_t width, uint32_t height);
 };
 
 /*
@@ -221,6 +231,8 @@ uint32_t rdp_client_selected_protocol(const struct rdp_client *client);
 void rdp_client_failure(const struct rdp_client *client,
 			struct rdp_failure *failure);
 int rdp_client_credentials_sent(const struct rdp_client *client);
+/* Returns 1 once the server has agreed to the graphics that on_gfx_frame needs. */
+int rdp_client_has_graphics(const struct rdp_client *client);
 int rdp_client_disconnect(struct rdp_client *client);
 
 /* Client input, acknowledgement, and resize requests. */

@@ -96,6 +96,8 @@ static void test_spec_example(struct rdp_rfx *rfx);
 static void test_made_streams(struct rdp_rfx *rfx);
 static void compare_made(struct rdp_rfx *rfx, const uint8_t *data, size_t len, uint32_t width, uint32_t height, const char *label);
 static void test_without_region(struct rdp_rfx *rfx);
+static void test_pixel_budget(struct rdp_rfx *rfx);
+static int decode_rects(struct rdp_rfx *rfx, unsigned count, const uint16_t (*rects)[4], unsigned repeat);
 static void test_refusals(struct rdp_rfx *rfx);
 static void expect_change(struct rdp_rfx *rfx, size_t at, const uint8_t *bytes, size_t count, uint32_t width, uint32_t height, const char *label);
 static void test_truncations(struct rdp_rfx *rfx, const uint8_t *data, size_t len, const char *label);
@@ -122,6 +124,7 @@ main(
 	test_spec_example(rfx);
 	test_made_streams(rfx);
 	test_without_region(rfx);
+	test_pixel_budget(rfx);
 	test_refusals(rfx);
 	test_truncations(rfx, rfx_made_rlgr1, sizeof(rfx_made_rlgr1), "rlgr1");
 	test_truncations(rfx, rfx_made_rlgr3, sizeof(rfx_made_rlgr3), "rlgr3");
@@ -549,6 +552,102 @@ test_without_region(
 	}
 
 	free(data);
+}
+
+/*
+ * Decodes the made stream over a made picture with its region replaced by the
+ * rectangles (left, top, width, height), the whole list repeated; returns the
+ * decoder's answer.
+ */
+static int
+decode_rects(
+	struct rdp_rfx *rfx,
+	unsigned count,
+	const uint16_t (*rects)[4],
+	unsigned repeat)
+{
+	struct guarded_canvas c;
+	uint8_t *data;
+	uint8_t *at;
+	size_t region;
+	size_t len;
+	unsigned total;
+	unsigned i;
+	unsigned j;
+	int error;
+	int result;
+
+	/* Lays out the blocks before the region, the new region, and the tiles. */
+	total = count * repeat;
+	region = 15U + (size_t)total * 8U;
+	len = AT_REGION + region + sizeof(rfx_made_rlgr3) - AT_TILESET;
+	data = (uint8_t *)malloc(len);
+	if (data == NULL)
+		return -100;
+
+	/* The region keeps its type, codec and flags, with its own length. */
+	memcpy(data, rfx_made_rlgr3, AT_REGION + 9U);
+	at = data + AT_REGION;
+	at[2] = (uint8_t)(region & 0xFFU);
+	at[3] = (uint8_t)((region >> 8) & 0xFFU);
+	at[4] = (uint8_t)((region >> 16) & 0xFFU);
+	at[5] = 0U;
+	at[9] = (uint8_t)(total & 0xFFU);
+	at[10] = (uint8_t)((total >> 8) & 0xFFU);
+	at += 11U;
+	for (i = 0U; i < total; i++) {
+		for (j = 0U; j < 4U; j++) {
+			at[j * 2U] = (uint8_t)(rects[i % count][j] & 0xFFU);
+			at[j * 2U + 1U] = (uint8_t)(rects[i % count][j] >> 8);
+		}
+
+		at += 8U;
+	}
+
+	/* The region's type and count of tile sets, then everything after it. */
+	memcpy(at, rfx_made_rlgr3 + AT_TILESET - 4U, 4U);
+	memcpy(at + 4U, rfx_made_rlgr3 + AT_TILESET, sizeof(rfx_made_rlgr3) - AT_TILESET);
+
+	/* Decodes over a made picture and requires its surroundings untouched. */
+	result = -100;
+	error = canvas_init(&c, MADE_WIDTH, MADE_HEIGHT, STRIDE_PAD);
+	if (error == 0) {
+		canvas_fill_made(&c);
+		result = decode_exact(rfx, data, len, &c);
+		canvas_check_guards(&c, "budget");
+		canvas_free(&c);
+	}
+
+	free(data);
+	return result;
+}
+
+/*
+ * The pixel budget of one message: four times 150x70 plus 1048576 is 1090576.
+ * Each full-picture rectangle writes the made stream's three tiles, 4096 +
+ * 4096 + 22 * 6 = 8324 pixels, so 131 of them fit and 132 do not.
+ */
+static void
+test_pixel_budget(
+	struct rdp_rfx *rfx)
+{
+	static const uint16_t full[1][4] = { { 0U, 0U, 150U, 70U } };
+	static const uint16_t overlapping[2][4] = { { 0U, 0U, 100U, 50U }, { 50U, 20U, 100U, 50U } };
+	int result;
+
+	/* Many full-picture rectangles are refused. */
+	result = decode_rects(rfx, 1U, full, 4096U);
+	check(result == RDP_ERR_PROTO, "budget: 4096 rectangles");
+
+	/* The limit falls between 131 and 132, and the next call starts over. */
+	result = decode_rects(rfx, 1U, full, 131U);
+	check(result == RDP_OK, "budget: 131 rectangles");
+	result = decode_rects(rfx, 1U, full, 132U);
+	check(result == RDP_ERR_PROTO, "budget: 132 rectangles");
+
+	/* Ordinary overlapping rectangles decode. */
+	result = decode_rects(rfx, 2U, overlapping, 1U);
+	check(result == RDP_OK, "budget: two overlapping rectangles");
 }
 
 /* Changes bytes of the made RLGR3 stream and requires a protocol error. */
