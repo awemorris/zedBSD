@@ -111,6 +111,11 @@ the command line.
 The recovery start runs a system image and a kernel that a person has put on
 the boot volume, without the installed system; it opens a root shell on the
 console with no password.
+No
+.BR init (8)
+runs there, so it is left by running
+.B sync
+and switching the machine off.
 Neither the built images nor the installer put these files there.
 .SS Saving settings
 .B Save and start
