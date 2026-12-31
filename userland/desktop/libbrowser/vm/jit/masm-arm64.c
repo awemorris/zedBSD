@@ -1751,6 +1751,114 @@ vm_masm_fcvt_to_i32(
 }
 
 /*
+ * Makes the double of a single.
+ * Values referenced: Arm Architecture Reference Manual for A-profile
+ * architecture (DDI 0487; FCVT, single-precision to double-precision,
+ * 0x1e22c000).
+ */
+void
+vm_masm_fpromote(
+	struct vm_masm *m,
+	enum vm_masm_freg dst,
+	enum vm_masm_freg a)
+{
+	/* fcvt dst64, a32. */
+	a64_funary(m, 0x1e22c000U, dst, a);
+}
+
+/*
+ * Makes the single of a double (rounding as FPCR says, to nearest).
+ * Values referenced: Arm Architecture Reference Manual for A-profile
+ * architecture (DDI 0487; FCVT, double-precision to single-precision,
+ * 0x1e624000).
+ */
+void
+vm_masm_fdemote(
+	struct vm_masm *m,
+	enum vm_masm_freg dst,
+	enum vm_masm_freg a)
+{
+	/* fcvt dst32, a64. */
+	a64_funary(m, 0x1e624000U, dst, a);
+}
+
+/*
+ * Makes the double of a register's int64.
+ */
+void
+vm_masm_fcvt_from_i64(
+	struct vm_masm *m,
+	enum vm_masm_freg dst,
+	enum vm_masm_reg src)
+{
+	unsigned d;
+	unsigned s;
+
+	/* The physical registers. */
+	d = a64_freg(m, dst);
+	s = a64_reg(m, src);
+
+	/*
+	 * scvtf dst, src64.
+	 * Values referenced: Arm Architecture Reference Manual for A-profile
+	 * architecture (DDI 0487; SCVTF (scalar, integer), 64-bit to
+	 * double-precision, 0x9e620000).
+	 */
+	a64_emit(m, 0x9e620000U | (s << 5) | d);
+}
+
+/*
+ * Makes the single of a register's int64.
+ */
+void
+vm_masm_fcvt32_from_i64(
+	struct vm_masm *m,
+	enum vm_masm_freg dst,
+	enum vm_masm_reg src)
+{
+	unsigned d;
+	unsigned s;
+
+	/* The physical registers. */
+	d = a64_freg(m, dst);
+	s = a64_reg(m, src);
+
+	/*
+	 * scvtf dst32, src64.
+	 * Values referenced: Arm Architecture Reference Manual for A-profile
+	 * architecture (DDI 0487; SCVTF (scalar, integer), 64-bit to
+	 * single-precision, 0x9e220000).
+	 */
+	a64_emit(m, 0x9e220000U | (s << 5) | d);
+}
+
+/*
+ * Makes the int64 of a double's whole part; a NaN gives 0 and one out of range
+ * the nearest end (no trap, while FPCR traps nothing).
+ */
+void
+vm_masm_fcvt_to_i64(
+	struct vm_masm *m,
+	enum vm_masm_reg dst,
+	enum vm_masm_freg src)
+{
+	unsigned d;
+	unsigned s;
+
+	/* The physical registers. */
+	d = a64_reg(m, dst);
+	s = a64_freg(m, src);
+
+	/*
+	 * fcvtzs dst64, src.
+	 * Values referenced: Arm Architecture Reference Manual for A-profile
+	 * architecture (DDI 0487; FCVTZS (scalar, integer), double-precision to
+	 * 64-bit, 0x9e780000; FPToFixed saturates and gives 0 for a NaN).
+	 */
+	a64_emit(m, 0x9e780000U | (s << 5) | d);
+}
+
+/*
  * Loads a double from the constant table.
  */
 void

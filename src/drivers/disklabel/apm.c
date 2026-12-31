@@ -158,6 +158,9 @@ apm_scan(
 	if (index == 0U)
 		return -1;
 
+	/* Records the kind of table the entries came from. */
+	disk_set_table(disk, "mac");
+
 	/* Succeeded: the entries read. */
 	return (int)index;
 }

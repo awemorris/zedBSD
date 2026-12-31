@@ -337,7 +337,6 @@ run_one(
 	uint32_t edge;
 	uint32_t index;
 	uint32_t type;
-	uint32_t float_edge;
 	uint8_t kind;
 	int status;
 
@@ -348,7 +347,7 @@ run_one(
 		exit(2);
 	}
 
-	/* The arguments, from the edges, cut to the width of each parameter. */
+	/* The arguments, from the edges of each parameter's type; the sets step by 5 through the 14 of a table, so that the six differ. */
 	snprintf(name, sizeof(name), "f%u", (unsigned)function);
 	status = run_export(name, &entry);
 	if (status != 0)
@@ -358,18 +357,15 @@ run_one(
 	signature = &module->types[type];
 	memset(values, 0, sizeof(values));
 	for (index = 0U; index < signature->parameters; index++) {
-		edge = (set * 7U + index * 3U + function) % (uint32_t)(sizeof(run_edges) / sizeof(run_edges[0]));
+		edge = (set * 5U + index * 3U + function) % (uint32_t)(sizeof(run_edges) / sizeof(run_edges[0]));
 		values[index] = run_edges[edge];
 		kind = module->value_types[signature->first + index];
 		if (kind == 0x7FU)
 			values[index] &= 0xFFFFFFFFULL;
-
-		/* A floating-point parameter takes an edge of its format, which steps by 5 to take 6 different ones. */
-		float_edge = (set * 5U + index * 3U + function) % (uint32_t)(sizeof(run_edges32f) / sizeof(run_edges32f[0]));
 		if (kind == 0x7DU)
-			values[index] = run_edges32f[float_edge];
+			values[index] = run_edges32f[edge];
 		if (kind == 0x7CU)
-			values[index] = run_edges64f[float_edge];
+			values[index] = run_edges64f[edge];
 	}
 
 	/* The call and what it did. */

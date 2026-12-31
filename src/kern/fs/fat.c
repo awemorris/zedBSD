@@ -8570,6 +8570,16 @@ fat_raw_rename(
 				/* Failed. */
 				return result;
 			}
+		} else {
+			/*
+			 * A program that does not sync before it renames still
+			 * has bytes in the disk's cache.  They reach the disk
+			 * before the record, or a loss of power could leave the
+			 * name on a file that is neither the old nor the new one.
+			 */
+			result = fat_disk_sync(filesystem);
+			if (result != 0)
+				return result;
 		}
 
 		/*

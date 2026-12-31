@@ -67,6 +67,10 @@ enum lsblk_column {
 	LSBLK_COLUMN_TRAN,
 	LSBLK_COLUMN_LOGSEC,
 	LSBLK_COLUMN_START,
+	LSBLK_COLUMN_VENDOR,
+	LSBLK_COLUMN_MODEL,
+	LSBLK_COLUMN_SERIAL,
+	LSBLK_COLUMN_PTTYPE,
 	LSBLK_COLUMN_COUNT
 };
 
@@ -112,7 +116,11 @@ static const struct lstable_column lsblk_columns[LSBLK_COLUMN_COUNT] = {
 	{ "PKNAME", "name of the whole disk of a partition", 0 },
 	{ "TRAN", "transport type (nvme, usb, ata, mmc, scsi)", 0 },
 	{ "LOG-SEC", "logical sector size in bytes", LSTABLE_COLUMN_RIGHT },
-	{ "START", "first sector of a partition on its disk", LSTABLE_COLUMN_RIGHT }
+	{ "START", "first sector of a partition on its disk", LSTABLE_COLUMN_RIGHT },
+	{ "VENDOR", "vendor of the disk", 0 },
+	{ "MODEL", "model of the disk", 0 },
+	{ "SERIAL", "serial number of the disk", 0 },
+	{ "PTTYPE", "partition table type (gpt, dos, mac, sun)", 0 }
 };
 
 /*
@@ -143,6 +151,7 @@ static const char *lsblk_type_name(unsigned int type);
 static uint64_t lsblk_device_size(const struct lsblk_device *device);
 static void lsblk_set_path(char *buffer, size_t size, const char *name, int paths);
 static int lsblk_identity_text(const struct lsblk_device *device, unsigned int bit, const char *text, struct lstable_row *row, size_t column);
+static int lsblk_hardware_text(const struct lsblk_device *device, const char *text, struct lstable_row *row, size_t column);
 static int lsblk_percent(const struct lsblk_device *device, char *buffer, size_t size);
 static int lsblk_fill_row(struct lstable_row *row, const struct lsblk_device *device, const struct lsblk_options *options);
 static int lsblk_needs_root(const struct lstable *table, const struct lsblk_list *list);
@@ -461,6 +470,16 @@ lsblk_wanted_steps(
 	if (lstable_column_shown(table, LSBLK_COLUMN_PARTLABEL) != 0)
 		wanted |= LSBLK_WANT_IDENTITY;
 
+	/* The names of the hardware need the block table even when every node answered. */
+	if (lstable_column_shown(table, LSBLK_COLUMN_VENDOR) != 0)
+		wanted |= LSBLK_WANT_HARDWARE;
+	if (lstable_column_shown(table, LSBLK_COLUMN_MODEL) != 0)
+		wanted |= LSBLK_WANT_HARDWARE;
+	if (lstable_column_shown(table, LSBLK_COLUMN_SERIAL) != 0)
+		wanted |= LSBLK_WANT_HARDWARE;
+	if (lstable_column_shown(table, LSBLK_COLUMN_PTTYPE) != 0)
+		wanted |= LSBLK_WANT_HARDWARE;
+
 	/* The usage of the file systems is read only when a column shows it. */
 	if (lstable_column_shown(table, LSBLK_COLUMN_FSSIZE) != 0)
 		wanted |= LSBLK_WANT_FS_USAGE;
@@ -547,6 +566,31 @@ lsblk_identity_text(
 	if ((device->known & LSBLK_KNOWN_IDENTITY) == 0)
 		return 0;
 	if ((device->identity.flags & bit) == 0)
+		return 0;
+
+	/* Sets the text. */
+	error = lstable_set_text(row, column, text);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the cell is set. */
+	return 0;
+}
+
+/*
+ * Sets a text cell to a name of the hardware, when the kernel gave one.
+ */
+static int
+lsblk_hardware_text(
+	const struct lsblk_device *device,
+	const char *text,
+	struct lstable_row *row,
+	size_t column)
+{
+	int error;
+
+	/* Leaves the cell unset without a name. */
+	if ((device->known & LSBLK_KNOWN_HARDWARE) == 0 || text[0] == '\0')
 		return 0;
 
 	/* Sets the text. */
@@ -744,6 +788,23 @@ lsblk_fill_row(
 		if (error != 0)
 			return error;
 	}
+
+	/* The names of the hardware and the kind of partition table. */
+	error = lsblk_hardware_text(device, device->vendor, row, LSBLK_COLUMN_VENDOR);
+	if (error != 0)
+		return error;
+
+	error = lsblk_hardware_text(device, device->model, row, LSBLK_COLUMN_MODEL);
+	if (error != 0)
+		return error;
+
+	error = lsblk_hardware_text(device, device->serial, row, LSBLK_COLUMN_SERIAL);
+	if (error != 0)
+		return error;
+
+	error = lsblk_hardware_text(device, device->table, row, LSBLK_COLUMN_PTTYPE);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: the row holds what is known. */
 	return 0;

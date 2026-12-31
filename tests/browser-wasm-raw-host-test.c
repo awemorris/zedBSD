@@ -26,12 +26,14 @@
 #include "vm/bytecode.h"
 #include "vm/raw.h"
 #include "vm/internal.h"
+#include "vm/jit/jit.h"
 #include "js/js.h"
 #include "js/builtin.h"
 #include "base/base.h"
 #include "base/stats.h"
 
 #include <errno.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -237,6 +239,10 @@ static void test_compile_limits(void);
 static void test_stop_compiled(void);
 static void test_templates(void);
 static void test_template(uint32_t op, uint32_t width, int immediate, uint32_t destination);
+static void test_float_templates(void);
+static void test_float_unary(uint32_t op, const uint64_t *edges, uint32_t count, uint64_t high);
+static uint32_t test_double_edges(uint64_t *edges);
+static uint32_t test_single_edges(uint64_t *edges);
 static void test_recursion(void);
 static void test_exits(void);
 static void test_mutant(const struct vm_code *model, unsigned *made, unsigned *other);
@@ -347,6 +353,8 @@ main(
 	test_compiled();
 	alarm(TEST_CASE_SECONDS);
 	test_templates();
+	alarm(TEST_CASE_SECONDS);
+	test_float_templates();
 	alarm(TEST_CASE_SECONDS);
 	test_compile_limits();
 	alarm(TEST_CASE_SECONDS);
@@ -4464,6 +4472,231 @@ test_templates(
 	for (index = 0; index < sizeof(immediate32) / sizeof(immediate32[0]); index++)
 		test_template(immediate32[index], 32, 1, 2);
 	test_row("templates", "the machine code of the comparisons, the shifts and the immediates answers as the loop");
+}
+
+/*
+ * The doubles at the edges of the conversions and the roundings, as their
+ * bits: the zeros, halves, the ends of int32, uint32, int64 and uint64 with
+ * their neighbours, the last numbers with a fraction, the infinities, NaNs and
+ * the smallest number.  Gives their count.
+ */
+static uint32_t
+test_double_edges(
+	uint64_t *edges)
+{
+	static const double numbers[] = {
+		0.0, 0.5, 1.0, 1.5, 2.5, 2147483647.0, 2147483647.5, 2147483647.9, 2147483648.0, 2147483648.5,
+		2147483648.9, 2147483649.0, 4294967295.0, 4294967295.5, 4294967296.0, 4503599627370496.0,
+		9223372036854775808.0, 18446744073709551616.0
+	};
+	static const uint64_t bits[] = {
+		0x7FF0000000000000ULL, 0xFFF0000000000000ULL, 0x7FF8000000000000ULL, 0xFFF8000000000000ULL,
+		0x7FF0000000000001ULL, 0x0000000000000001ULL, 0x8000000000000001ULL
+	};
+	uint32_t count;
+	uint32_t index;
+	double number;
+	double below;
+	double above;
+
+	/* Each number and its neighbours, of both signs. */
+	count = 0;
+	for (index = 0; index < sizeof(numbers) / sizeof(numbers[0]); index++) {
+		number = numbers[index];
+		below = nextafter(number, 0.0);
+		above = nextafter(number, 2.0 * number + 1.0);
+		edges[count++] = test_f64(number);
+		edges[count++] = test_f64(-number);
+		edges[count++] = test_f64(below);
+		edges[count++] = test_f64(-below);
+		edges[count++] = test_f64(above);
+		edges[count++] = test_f64(-above);
+	}
+
+	/* The values with no neighbour of their own. */
+	for (index = 0; index < sizeof(bits) / sizeof(bits[0]); index++)
+		edges[count++] = bits[index];
+
+	return count;
+}
+
+/* The same of the singles. */
+static uint32_t
+test_single_edges(
+	uint64_t *edges)
+{
+	static const float numbers[] = {
+		0.0f, 0.5f, 1.0f, 1.5f, 2.5f, 8388608.0f, 2147483648.0f, 4294967296.0f, 4503599627370496.0f,
+		9223372036854775808.0f, 18446744073709551616.0f
+	};
+	static const uint32_t bits[] = {
+		0x7F800000U, 0xFF800000U, 0x7FC00000U, 0xFFC00000U, 0x7F800001U, 0x00000001U, 0x80000001U
+	};
+	uint32_t count;
+	uint32_t index;
+	float number;
+	float below;
+	float above;
+
+	/* Each number and its neighbours, of both signs. */
+	count = 0;
+	for (index = 0; index < sizeof(numbers) / sizeof(numbers[0]); index++) {
+		number = numbers[index];
+		below = nextafterf(number, 0.0f);
+		above = nextafterf(number, 2.0f * number + 1.0f);
+		edges[count++] = test_f32(number);
+		edges[count++] = test_f32(-number);
+		edges[count++] = test_f32(below);
+		edges[count++] = test_f32(-below);
+		edges[count++] = test_f32(above);
+		edges[count++] = test_f32(-above);
+	}
+
+	/* The values with no neighbour of their own. */
+	for (index = 0; index < sizeof(bits) / sizeof(bits[0]); index++)
+		edges[count++] = bits[index];
+
+	return count;
+}
+
+/*
+ * One operation of one register as machine code against the interpreter's
+ * loop, over every edge: r1 = op r0.  The answer, the status and the trap are
+ * to be the same.  high goes above an operand of 32 bits, which is not to be
+ * read.
+ */
+static void
+test_float_unary(
+	uint32_t op,
+	const uint64_t *edges,
+	uint32_t count,
+	uint64_t high)
+{
+	uint64_t args[1];
+	uint64_t results[1];
+	uint64_t interpreted[1];
+	uint32_t wasm;
+	uint32_t index;
+	vm_value *function;
+	vm_value *reference;
+	char what[128];
+	int status;
+	int reference_status;
+	int trap;
+	int reference_trap;
+	int tier;
+	unsigned warm;
+	unsigned wrong;
+	unsigned slot_mark;
+
+	/* One unit to compile and one never to compile. */
+	slot_mark = test_slot_count;
+	wasm = test_heap->jit.wasm;
+	test_begin();
+	test_unary(op, 1, 0);
+	test_return(1);
+	function = test_make_in(&test_instance_slot, 2, 2, TEST_NUMBERS(1, 1), 0);
+	reference = test_make_in(&test_instance_slot, 2, 2, TEST_NUMBERS(1, 1), 0);
+
+	/* The unit compiled by enough calls with an operand that does not trap, and its code let run at once. */
+	args[0] = high;
+	for (warm = 0; warm < 120U; warm++)
+		(void)test_run(*function, args, 1, results, 1);
+	tier = test_compiled_tier(function);
+	(void)vm_jit_seal(test_heap, 1);
+
+	/* Every edge. */
+	wrong = 0;
+	for (index = 0; index < count; index++) {
+		args[0] = high | edges[index];
+		results[0] = 0xABABABABABABABABULL;
+		interpreted[0] = 0xABABABABABABABABULL;
+
+		/* The machine code's answer. */
+		test_last_trap = -1;
+		status = test_run(*function, args, 1, results, 1);
+		trap = test_last_trap;
+		test_clear_exception();
+
+		/* The interpreter's. */
+		test_heap->jit.wasm = 0;
+		test_last_trap = -1;
+		reference_status = test_run(*reference, args, 1, interpreted, 1);
+		reference_trap = test_last_trap;
+		test_clear_exception();
+		test_heap->jit.wasm = wasm;
+
+		if (status != reference_status || trap != reference_trap || results[0] != interpreted[0]) {
+			if (wrong == 0)
+				printf("op %u: %llx gave %llx (%d, %d), not %llx (%d, %d)\n", (unsigned)op,
+				    (unsigned long long)edges[index], (unsigned long long)results[0], status, trap,
+				    (unsigned long long)interpreted[0], reference_status, reference_trap);
+			wrong++;
+		}
+	}
+
+	snprintf(what, sizeof(what), "%s over every edge", vm_raw_ops[op].name);
+	test_check(wrong == 0, "float templates", what);
+	test_check(tier, "float templates", "the unit has machine code");
+	test_slot_count = slot_mark;
+}
+
+/* The conversions and the roundings, compiled, over the edges of their operands. */
+static void
+test_float_templates(
+	void)
+{
+	static const uint32_t from_double[] = {
+		VM_RAW_F64_CEIL, VM_RAW_F64_FLOOR, VM_RAW_F64_TRUNC, VM_RAW_F64_NEAREST, VM_RAW_I32_TRUNC_F64_S,
+		VM_RAW_I32_TRUNC_F64_U, VM_RAW_I64_TRUNC_F64_S, VM_RAW_I64_TRUNC_F64_U, VM_RAW_F32_DEMOTE_F64,
+		VM_RAW_I32_TRUNC_SAT_F64_S, VM_RAW_I32_TRUNC_SAT_F64_U, VM_RAW_I64_TRUNC_SAT_F64_S, VM_RAW_I64_TRUNC_SAT_F64_U
+	};
+	static const uint32_t from_single[] = {
+		VM_RAW_F32_CEIL, VM_RAW_F32_FLOOR, VM_RAW_F32_TRUNC, VM_RAW_F32_NEAREST, VM_RAW_I32_TRUNC_F32_S,
+		VM_RAW_I32_TRUNC_F32_U, VM_RAW_I64_TRUNC_F32_S, VM_RAW_I64_TRUNC_F32_U, VM_RAW_F64_PROMOTE_F32,
+		VM_RAW_I32_TRUNC_SAT_F32_S, VM_RAW_I32_TRUNC_SAT_F32_U, VM_RAW_I64_TRUNC_SAT_F32_S, VM_RAW_I64_TRUNC_SAT_F32_U
+	};
+	static const uint32_t from_int32[] = {
+		VM_RAW_F32_CONVERT_I32_S, VM_RAW_F32_CONVERT_I32_U, VM_RAW_F64_CONVERT_I32_S, VM_RAW_F64_CONVERT_I32_U
+	};
+	static const uint32_t from_int64[] = {
+		VM_RAW_F32_CONVERT_I64_S, VM_RAW_F32_CONVERT_I64_U, VM_RAW_F64_CONVERT_I64_S, VM_RAW_F64_CONVERT_I64_U
+	};
+
+	/*
+	 * 2 to the 24 and to the 53 with 1 more, and 2 to the 53 and to the 29
+	 * with 1 more, which a single rounds once and a double between would not.
+	 */
+	static const uint64_t integers[] = {
+		0, 1, 0xFFFFFFFFFFFFFFFFULL, 0x7FFFFFFFULL, 0x80000000ULL, 0xFFFFFFFFULL, 0x1000001ULL, 0x20000000000001ULL,
+		0x20000020000001ULL, 0x7FFFFFFFFFFFFFFFULL, 0x8000000000000000ULL, 0x8000000000000001ULL, 0x123456789ABCDEF0ULL
+	};
+	uint64_t doubles[128];
+	uint64_t singles[96];
+	uint32_t double_count;
+	uint32_t single_count;
+	uint32_t integer_count;
+	uint32_t index;
+
+	/* Without compiled units there is nothing to compare. */
+	if (test_heap->jit.wasm == 0U)
+		return;
+
+	/* The operands of each type. */
+	double_count = test_double_edges(doubles);
+	single_count = test_single_edges(singles);
+	integer_count = sizeof(integers) / sizeof(integers[0]);
+
+	/* Each operation over its operands. */
+	for (index = 0; index < sizeof(from_double) / sizeof(from_double[0]); index++)
+		test_float_unary(from_double[index], doubles, double_count, 0);
+	for (index = 0; index < sizeof(from_single) / sizeof(from_single[0]); index++)
+		test_float_unary(from_single[index], singles, single_count, 0x5A5A5A5A00000000ULL);
+	for (index = 0; index < sizeof(from_int32) / sizeof(from_int32[0]); index++)
+		test_float_unary(from_int32[index], integers, integer_count, 0x5A5A5A5A00000000ULL);
+	for (index = 0; index < sizeof(from_int64) / sizeof(from_int64[0]); index++)
+		test_float_unary(from_int64[index], integers, integer_count, 0);
+	test_row("float templates", "the machine code of the conversions and the roundings answers as the loop");
 }
 
 /*
