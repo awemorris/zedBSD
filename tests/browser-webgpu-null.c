@@ -185,15 +185,20 @@ null_write_texture(
 	const struct webgpu_texture_write *write,
 	const void *bytes)
 {
+	struct null_state *null;
 	int error;
 
-	(void)write;
 	(void)bytes;
+	null = native;
 
 	/* Fails when the test asked for it. */
-	error = null_failing(native, NULL_WRITE_TEXTURE);
+	error = null_failing(null, NULL_WRITE_TEXTURE);
 	if (error != 0)
 		return error;
+
+	/* Keeps what was asked, for the checks to read. */
+	null->texture_writes++;
+	null->written = *write;
 
 	/* Succeeded. */
 	return 0;

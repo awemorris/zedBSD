@@ -50,6 +50,10 @@ main(
 	test_texture_cases();
 	test_encoder_cases();
 	test_module_cases();
+	test_texture_cases();
+	test_encoder_cases();
+	test_copy_cases();
+	test_layout_cases();
 
 	/* Reports the outcome. */
 	if (failures != 0) {

@@ -46,6 +46,11 @@ static void webgpu_dispatch_debug_marker(struct webgpu_session *session, void *c
 static void webgpu_dispatch_submit(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_module(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_module_info(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_copy_buffer_to_texture(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_copy_texture_to_buffer(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_copy_texture(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_resolve_queries(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_write_texture(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_free_block(const struct webgpu_command_info *info, const void *command);
 
 /*
@@ -82,7 +87,12 @@ static const struct webgpu_command_info webgpu_command_table[WEBGPU_OP_COUNT] = 
 	{sizeof(struct webgpu_command_debug), webgpu_dispatch_debug_marker, -1, 0},
 	{sizeof(struct webgpu_command_submit), webgpu_dispatch_submit, -1, 1},
 	{sizeof(struct webgpu_command_module), webgpu_dispatch_module, (int)offsetof(struct webgpu_command_module, source), 0},
-	{sizeof(struct webgpu_command_module_info), webgpu_dispatch_module_info, -1, 1}
+	{sizeof(struct webgpu_command_module_info), webgpu_dispatch_module_info, -1, 1},
+	{sizeof(struct webgpu_command_copy_texel), webgpu_dispatch_copy_buffer_to_texture, -1, 0},
+	{sizeof(struct webgpu_command_copy_texel), webgpu_dispatch_copy_texture_to_buffer, -1, 0},
+	{sizeof(struct webgpu_command_copy_texture), webgpu_dispatch_copy_texture, -1, 0},
+	{sizeof(struct webgpu_command_resolve), webgpu_dispatch_resolve_queries, -1, 0},
+	{sizeof(struct webgpu_command_write_texture), webgpu_dispatch_write_texture, (int)offsetof(struct webgpu_command_write_texture, data), 0}
 };
 
 /*
@@ -635,6 +645,82 @@ webgpu_dispatch_module_info(
 	/* The device layer answers the promise. */
 	info = command;
 	webgpu_module_info(info->module, info->promise);
+}
+
+/* Records a copy from a buffer to a texture. */
+static void
+webgpu_dispatch_copy_buffer_to_texture(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_copy_texel *copy;
+
+	UNUSED_PARAMETER(session);
+
+	/* The encoder checks and records it. */
+	copy = command;
+	webgpu_encoder_copy_buffer_to_texture(copy->encoder, &copy->buffer, &copy->texture, &copy->size);
+}
+
+/* Records a copy from a texture to a buffer. */
+static void
+webgpu_dispatch_copy_texture_to_buffer(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_copy_texel *copy;
+
+	UNUSED_PARAMETER(session);
+
+	/* The encoder checks and records it. */
+	copy = command;
+	webgpu_encoder_copy_texture_to_buffer(copy->encoder, &copy->texture, &copy->buffer, &copy->size);
+}
+
+/* Records a copy between textures. */
+static void
+webgpu_dispatch_copy_texture(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_copy_texture *copy;
+
+	UNUSED_PARAMETER(session);
+
+	/* The encoder checks and records it. */
+	copy = command;
+	webgpu_encoder_copy_texture(copy->encoder, &copy->source, &copy->target, &copy->size);
+}
+
+/* Records a resolve of queries. */
+static void
+webgpu_dispatch_resolve_queries(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_resolve *resolve;
+
+	UNUSED_PARAMETER(session);
+
+	/* The encoder checks and records it. */
+	resolve = command;
+	webgpu_encoder_resolve_queries(resolve->encoder, resolve->query_set, resolve->first, resolve->count, resolve->target, resolve->offset);
+}
+
+/* Writes into a texture in the order of the queue. */
+static void
+webgpu_dispatch_write_texture(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_write_texture *write;
+
+	UNUSED_PARAMETER(session);
+
+	/* The data is the block, and the write has its size. */
+	write = command;
+	write->write.bytes = write->data.size;
+	webgpu_queue_write_texture(write->device, &write->write, write->data.bytes);
 }
 
 /* Frees the block of a command, if its operation has one. */

@@ -22,6 +22,7 @@
 #define KEILAND_BROWSER_WEBGPU_COMMAND_H
 
 #include "webgpu/buffer.h"
+#include "webgpu/copy.h"
 #include "webgpu/device.h"
 #include "webgpu/encoder.h"
 #include "webgpu/module.h"
@@ -65,6 +66,11 @@ enum webgpu_op {
 	WEBGPU_OP_SUBMIT,
 	WEBGPU_OP_MODULE,
 	WEBGPU_OP_MODULE_INFO,
+	WEBGPU_OP_COPY_BUFFER_TEXTURE,
+	WEBGPU_OP_COPY_TEXTURE_BUFFER,
+	WEBGPU_OP_COPY_TEXTURE,
+	WEBGPU_OP_RESOLVE_QUERIES,
+	WEBGPU_OP_WRITE_TEXTURE,
 	WEBGPU_OP_COUNT
 };
 
@@ -246,6 +252,39 @@ struct webgpu_command_module {
 struct webgpu_command_module_info {
 	struct webgpu_module *module;
 	uint64_t promise;
+};
+
+/* copyBufferToTexture and copyTextureToBuffer: the two sides are named by the operation. */
+struct webgpu_command_copy_texel {
+	struct webgpu_encoder *encoder;
+	struct webgpu_buffer_place buffer;
+	struct webgpu_texture_place texture;
+	struct webgpu_extent size;
+};
+
+/* copyTextureToTexture. */
+struct webgpu_command_copy_texture {
+	struct webgpu_encoder *encoder;
+	struct webgpu_texture_place source;
+	struct webgpu_texture_place target;
+	struct webgpu_extent size;
+};
+
+/* resolveQuerySet. */
+struct webgpu_command_resolve {
+	struct webgpu_encoder *encoder;
+	struct webgpu_query_set *query_set;
+	struct webgpu_buffer *target;
+	uint64_t offset;
+	uint32_t first;
+	uint32_t count;
+};
+
+/* writeTexture; the bytes are a block of the command, whose size the write takes as its data's. */
+struct webgpu_command_write_texture {
+	struct webgpu_device *device;
+	struct webgpu_texture_write write;
+	struct webgpu_block data;
 };
 
 /*
