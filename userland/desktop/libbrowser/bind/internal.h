@@ -437,6 +437,9 @@ struct bind_text_target {
 	char *directive;		/* what is to be put to the document (NULL: the marks are taken away) */
 	int pending;			/* it has not been put to the document yet */
 	int allowed;			/* it may scroll to what it names */
+	int seek;			/* the load's next search scrolls to the first range again */
+	struct vm_cell **ranges;	/* live Ranges of the text it named, in its order (the window traces them) */
+	size_t range_count;
 };
 
 /*
@@ -2721,6 +2724,10 @@ int bind_navigation_refusal(struct vm_realm *realm, vm_value this_value, const v
 /* The directive to be put to a window's document (text-target.c): sets it (NULL: takes the marks away), and releases the record. */
 int bind_window_set_text_directive(struct bind_window *window, const char *directive, int allowed);
 void bind_window_release_text_target(struct bind_window *window);
+void bind_text_target_trace(struct vm_heap *heap, struct bind_window *window);
+int bind_element_style(struct bind_window *window, struct dom_element *element, struct css_style *style);
+int bind_range_between(struct bind_window *window, struct dom_node *start, uint32_t start_offset, struct dom_node *end, uint32_t end_offset, vm_value *result);
+void bind_scroll_range_into_view(struct bind_window *window, struct dom_node *node, uint32_t offset, struct dom_node *end, uint32_t end_offset, int stay);
 /* The natives of cookieStore (document.c): the cookies of the window's document, and one written to it. */
 int bind_cookie_list(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_cookie_write(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);

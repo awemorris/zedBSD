@@ -6681,7 +6681,7 @@ frame_load_finish(
 		return 0;
 
 	/* Its URL's fragment becomes its target (a frame of the page's thread does not scroll). */
-	error = bind_scroll_to_url_fragment(window, &present);
+	error = bind_scroll_to_url_fragment(window, 1, &present);
 	if (error != 0)
 		return error;
 	current = frame_load_current(load);
@@ -7881,7 +7881,7 @@ frame_highlight_styles(
 	int found;
 	int status;
 
-	/* A frame without highlights, selection and places find found takes no engine. */
+	/* A frame without highlights, selection, places find found and text a directive named takes no engine. */
 	*engine = NULL;
 	if (window == NULL)
 		return NULL;
@@ -7890,6 +7890,8 @@ frame_highlight_styles(
 		found = page_highlights_selection(page, window, &range);
 	if (found == 0)
 		found = page_find_marked(page, window->document);
+	if (found == 0)
+		found = bind_text_target_count(window) != 0U;
 	if (found == 0)
 		return NULL;
 

@@ -8578,7 +8578,7 @@ page_fire_load_covered(
 		return 0;
 
 	/* The document is parsed and its DOMContentLoaded listeners ran: the URL's fragment is scrolled to. */
-	error = bind_scroll_to_url_fragment(page->window, &present);
+	error = bind_scroll_to_url_fragment(page->window, 0, &present);
 	if (error != 0)
 		return error;
 	page->fragment_pending = present;
@@ -8978,6 +8978,7 @@ page_fire_load_events(
 {
 	struct vm_cover task;
 	int present;
+	int scroll;
 	double moved;
 	int error;
 
@@ -8989,7 +8990,12 @@ page_fire_load_events(
 		page->fragment_pending = 0;
 		moved = page_scroll_goal_y(page) - page->fragment_y;
 		if (moved < 1.0 && moved > -1.0) {
-			error = bind_scroll_to_url_fragment(page->window, &present);
+			error = bind_scroll_to_url_fragment(page->window, 1, &present);
+			if (error != 0)
+				return error;
+		} else {
+			/* The text a directive names is still marked, though the reader keeps the place. */
+			error = bind_text_target_apply(page->window, 1, &scroll);
 			if (error != 0)
 				return error;
 		}

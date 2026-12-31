@@ -1940,8 +1940,8 @@ void bind_window_set_load_ended(struct bind_window *window);
 /* Tells a window's queued refresh that the load has completed; drops the refresh of a document that is left or stopped. */
 int bind_refresh_loaded(struct bind_window *window);
 void bind_window_drop_refresh(struct bind_window *window);
-/* Scrolls to the fragment of the document's URL after its parse (environment.c). */
-int bind_scroll_to_url_fragment(struct bind_window *window, int *present);
+/* Scrolls to the text its directive names or else the fragment of the document's URL, after its parse (environment.c). */
+int bind_scroll_to_url_fragment(struct bind_window *window, int last, int *present);
 void bind_window_set_unloading(struct bind_window *window);
 /* Records that the window's page was left or is shown again, firing visibilitychange at its document when the visibility state ("hidden" or "visible") changes. */
 int bind_window_set_hidden(struct bind_window *window, int hidden);
@@ -2489,6 +2489,14 @@ struct bind_highlight_range {
 	uint32_t start_offset;
 	uint32_t end_offset;
 };
+
+/*
+ * The text a URL's text directive named, marked on the window (text-target.c): bind_text_target_apply puts a waiting
+ * directive to the document, saying whether to scroll to the first place; the marked places are read by number.
+ */
+int bind_text_target_apply(struct bind_window *window, int last, int *scroll);
+size_t bind_text_target_count(const struct bind_window *window);
+int bind_text_target_range(struct bind_window *window, size_t index, struct bind_highlight_range *out);
 
 int bind_highlights_stale(const struct bind_window *window);
 void bind_highlights_moved(struct bind_window *window);
