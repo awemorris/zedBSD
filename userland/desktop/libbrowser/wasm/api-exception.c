@@ -536,7 +536,6 @@ exception_read(
 		} else {
 			status = wasm_api_from_js(realm, wanted, item, &number, &reference);
 		}
-
 		if (status != 0)
 			return vm_pin_return(realm->heap, mark, status);
 
