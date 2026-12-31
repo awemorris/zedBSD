@@ -453,6 +453,12 @@ int net_url_includes_credentials(const struct net_url *url);
 int net_url_rewritable(const struct net_url *document, const struct net_url *target);
 int net_url_file_path(const struct net_url *url, struct wb_buffer *out);
 int net_url_from_file_path(const char *path, struct wb_buffer *out);
+/*
+ * Takes the fragment directive (from the first ":~:" of the fragment) off a
+ * serialized URL, in place, and gives a copy of what followed the mark (NULL
+ * when there was none or it was empty).
+ */
+int net_url_take_directive(char *url, char **directive);
 const char *net_user_agent(void);
 
 /* The user's language (url.c): the longest tag net_language gives, in bytes, and the most tags of the list. */
@@ -524,6 +530,7 @@ int net_http_chunks_walk(struct net_http_chunks *chunks, const unsigned char *ra
 int net_http_peek_caching(const unsigned char *raw, size_t length, struct net_http_caching *caching);
 int net_http_parse_response(struct net_cookie_jar *jar, const struct net_url *url, int cookie_context, const struct wb_buffer *raw, struct net_response *response, struct wb_buffer *location);
 int net_http_is_redirect(int status);
+int net_http_redirect_fragment(const struct net_url *from, struct net_url *next);
 int net_http_header_facts(const char *headers, size_t length, struct wb_buffer *content_type, int *no_store);
 int net_http_is_web(const char *scheme);
 int net_http_referer(const char *source, const struct net_url *target, int policy, struct wb_buffer *out);

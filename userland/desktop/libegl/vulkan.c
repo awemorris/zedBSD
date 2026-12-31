@@ -29,6 +29,10 @@
  * unless it is a whole clear.  Its swap waits for its submission, but a
  * pbuffer made with EGL_UNWAITED_SWAP_ZEDBSD leaves it to run, as a
  * window's present does, and its fences are asked without waiting.
+ *
+ * A slot also has a prelude, a command buffer submitted just before the
+ * frame's: libGLESv2 records into it the texture uploads that what the
+ * frame records after them may read, without ending a render pass.
  */
 
 #include "zegl.h"
@@ -718,6 +722,8 @@ zegl_frame_begin(
 	surface->passes = 0U;
 	surface->acquire_waited = 0;
 	surface->recorded = 0;
+	surface->prelude = 0;
+	surface->copies = 0;
 	if (surface->kind == EGL_PBUFFER_BIT) {
 		surface->acquire_waited = 1;
 		vulkan_pbuffer_layouts(surface);
@@ -812,6 +818,43 @@ zegl_frame_flush(
 
 	/* Succeeded: the frame is open again. */
 	return EGL_SUCCESS;
+}
+
+/*
+ * Returns the command buffer that runs before everything the open frame
+ * records, begun at its first use in the slot; VK_NULL_HANDLE when there
+ * is no open frame or it cannot record.  The frame is submitted then even
+ * when nothing else is recorded in it.
+ */
+VkCommandBuffer
+zegl_frame_prelude(
+	struct zegl_surface *surface)
+{
+	VkCommandBufferBeginInfo begin;
+	VkCommandBuffer prelude;
+	VkResult result;
+
+	/* A frame that records, on a device that still works. */
+	if (!surface->frame_open || surface->display->lost)
+		return VK_NULL_HANDLE;
+
+	/* The slot's prelude, which the slot's last submission is done with. */
+	prelude = surface->preludes[surface->slot];
+	if (!surface->prelude) {
+		(void)vulkan_report("vkResetCommandBuffer", vkResetCommandBuffer(prelude, 0U));
+		memset(&begin, 0, sizeof(begin));
+		begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+		begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+		result = vulkan_report("vkBeginCommandBuffer (prelude)", vkBeginCommandBuffer(prelude, &begin));
+		if (result != VK_SUCCESS)
+			return VK_NULL_HANDLE;
+		surface->prelude = 1;
+	}
+
+	/* Succeeded: it records, and the frame is to be submitted with it. */
+	surface->recorded = 1;
+	surface->copies = 1;
+	return prelude;
 }
 
 /*
@@ -1265,13 +1308,16 @@ vulkan_frame_objects(
 	if (result != VK_SUCCESS)
 		return EGL_BAD_ALLOC;
 
-	/* A command buffer for each slot. */
+	/* A command buffer for each slot, and a prelude. */
 	memset(&command, 0, sizeof(command));
 	command.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
 	command.commandPool = surface->pool;
 	command.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
 	command.commandBufferCount = ZEGL_SLOTS;
 	result = vkAllocateCommandBuffers(display->device, &command, surface->commands);
+	if (result != VK_SUCCESS)
+		return EGL_BAD_ALLOC;
+	result = vkAllocateCommandBuffers(display->device, &command, surface->preludes);
 	if (result != VK_SUCCESS)
 		return EGL_BAD_ALLOC;
 
@@ -1479,9 +1525,11 @@ vulkan_submit(
 	VkSubmitInfo submit;
 	VkPresentInfoKHR presenting;
 	VkPipelineStageFlags stage;
+	VkCommandBuffer buffers[2];
 	struct zegl_display *display;
 	VkResult presented;
 	unsigned slot;
+	uint32_t count;
 	VkResult result;
 	EGLint error;
 	int again;
@@ -1492,6 +1540,21 @@ vulkan_submit(
 	result = vulkan_report("vkEndCommandBuffer", vkEndCommandBuffer(surface->command));
 	surface->frame_open = 0;
 	surface->recorded = 0;
+
+	/* The prelude, when there is one, runs first. */
+	count = 0U;
+	if (surface->prelude) {
+		buffers[count] = surface->preludes[surface->slot];
+		count++;
+		if (result == VK_SUCCESS)
+			result = vulkan_report("vkEndCommandBuffer (prelude)", vkEndCommandBuffer(surface->preludes[surface->slot]));
+		surface->prelude = 0;
+	}
+
+	/* Then the frame's own recording. */
+	buffers[count] = surface->command;
+	count++;
+	surface->copies = 0;
 	if (result != VK_SUCCESS) {
 		/* The recorded work is gone, so nothing later may show an image as if it were done. */
 		display->lost = 1;
@@ -1523,9 +1586,9 @@ vulkan_submit(
 		surface->acquire_waited = 1;
 	}
 
-	/* The command buffer, and the semaphore the present waits for when this is the present's submission. */
-	submit.commandBufferCount = 1U;
-	submit.pCommandBuffers = &surface->command;
+	/* The command buffers, and the semaphore the present waits for when this is the present's submission. */
+	submit.commandBufferCount = count;
+	submit.pCommandBuffers = buffers;
 	if (present) {
 		submit.signalSemaphoreCount = 1U;
 		submit.pSignalSemaphores = &surface->rendered;

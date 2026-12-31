@@ -63,6 +63,27 @@ static void webgpu_dispatch_compute_set_immediates(struct webgpu_session *sessio
 static void webgpu_dispatch_dispatch(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_dispatch_indirect(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_compute_end(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_render_pipeline(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_render_pass(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_set_viewport(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_set_scissor(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_set_blend_constant(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_set_stencil_reference(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_begin_occlusion(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_end_occlusion(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_render_end(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_set_render_pipeline(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_set_index_buffer(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_set_vertex_buffer(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_set_render_group(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_set_render_immediates(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_draw(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_draw_indexed(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_draw_indirect(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_draw_indexed_indirect(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_bundle_encoder(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_bundle_finish(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_execute_bundles(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_free_block(const struct webgpu_command_info *info, const void *command);
 
 /*
@@ -117,7 +138,29 @@ static const struct webgpu_command_info webgpu_command_table[WEBGPU_OP_COUNT] = 
 	{sizeof(struct webgpu_command_compute_immediates), webgpu_dispatch_compute_set_immediates, -1, 0},
 	{sizeof(struct webgpu_command_dispatch), webgpu_dispatch_dispatch, -1, 0},
 	{sizeof(struct webgpu_command_dispatch_indirect), webgpu_dispatch_dispatch_indirect, -1, 0},
-	{sizeof(struct webgpu_command_compute_end), webgpu_dispatch_compute_end, -1, 0}
+	{sizeof(struct webgpu_command_compute_end), webgpu_dispatch_compute_end, -1, 0},
+	{sizeof(struct webgpu_command_render_pipeline), webgpu_dispatch_render_pipeline, -1, 0},
+	{sizeof(struct webgpu_command_render_pipeline), webgpu_dispatch_render_pipeline, -1, 1},
+	{sizeof(struct webgpu_command_render_pass), webgpu_dispatch_render_pass, -1, 0},
+	{sizeof(struct webgpu_command_viewport), webgpu_dispatch_set_viewport, -1, 0},
+	{sizeof(struct webgpu_command_scissor), webgpu_dispatch_set_scissor, -1, 0},
+	{sizeof(struct webgpu_command_blend_constant), webgpu_dispatch_set_blend_constant, -1, 0},
+	{sizeof(struct webgpu_command_render_value), webgpu_dispatch_set_stencil_reference, -1, 0},
+	{sizeof(struct webgpu_command_render_value), webgpu_dispatch_begin_occlusion, -1, 0},
+	{sizeof(struct webgpu_command_render_name), webgpu_dispatch_end_occlusion, -1, 0},
+	{sizeof(struct webgpu_command_render_name), webgpu_dispatch_render_end, -1, 0},
+	{sizeof(struct webgpu_command_render_pipeline_set), webgpu_dispatch_set_render_pipeline, -1, 0},
+	{sizeof(struct webgpu_command_index_buffer), webgpu_dispatch_set_index_buffer, -1, 0},
+	{sizeof(struct webgpu_command_vertex_buffer), webgpu_dispatch_set_vertex_buffer, -1, 0},
+	{sizeof(struct webgpu_command_render_group), webgpu_dispatch_set_render_group, -1, 0},
+	{sizeof(struct webgpu_command_render_immediates), webgpu_dispatch_set_render_immediates, -1, 0},
+	{sizeof(struct webgpu_command_draw), webgpu_dispatch_draw, -1, 0},
+	{sizeof(struct webgpu_command_draw), webgpu_dispatch_draw_indexed, -1, 0},
+	{sizeof(struct webgpu_command_draw_indirect), webgpu_dispatch_draw_indirect, -1, 0},
+	{sizeof(struct webgpu_command_draw_indirect), webgpu_dispatch_draw_indexed_indirect, -1, 0},
+	{sizeof(struct webgpu_command_bundle_encoder), webgpu_dispatch_bundle_encoder, -1, 0},
+	{sizeof(struct webgpu_command_bundle_finish), webgpu_dispatch_bundle_finish, -1, 0},
+	{sizeof(struct webgpu_command_execute_bundles), webgpu_dispatch_execute_bundles, -1, 0}
 };
 
 /*
@@ -823,6 +866,26 @@ webgpu_dispatch_pipeline_group_layout(
 	webgpu_pipeline_group_layout(get->pipeline, get->index, get->layout);
 }
 
+/* createRenderPipeline and createRenderPipelineAsync. */
+static void
+webgpu_dispatch_render_pipeline(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_render_pipeline *create;
+	const struct webgpu_stage_descriptor *fragment;
+
+	UNUSED_PARAMETER(session);
+
+	/* The pipeline is checked, translated and made, and answers its promise. */
+	create = command;
+	fragment = NULL;
+	if (create->descriptor.fragment_given != 0U)
+		fragment = &create->fragment;
+
+	webgpu_render_pipeline_create(create->device, create->pipeline, create->layout, &create->vertex, fragment, &create->descriptor, create->label, create->promise);
+}
+
 /* Begins a compute pass. */
 static void
 webgpu_dispatch_compute_pass(
@@ -926,6 +989,303 @@ webgpu_dispatch_compute_end(
 	/* The encoder is unlocked. */
 	end = command;
 	webgpu_compute_pass_end(end->pass);
+}
+
+/* Begins a render pass. */
+static void
+webgpu_dispatch_render_pass(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_render_pass *begin;
+
+	UNUSED_PARAMETER(session);
+
+	begin = command;
+	webgpu_render_pass_begin(begin->encoder, begin->pass, &begin->descriptor, begin->label);
+}
+
+/* Sets the viewport of a render pass. */
+static void
+webgpu_dispatch_set_viewport(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_viewport *set;
+
+	UNUSED_PARAMETER(session);
+
+	set = command;
+	webgpu_render_pass_set_viewport(set->pass, set->x, set->y, set->width, set->height, set->min_depth, set->max_depth);
+}
+
+/* Sets the scissor rectangle of a render pass. */
+static void
+webgpu_dispatch_set_scissor(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_scissor *set;
+
+	UNUSED_PARAMETER(session);
+
+	set = command;
+	webgpu_render_pass_set_scissor(set->pass, set->x, set->y, set->width, set->height);
+}
+
+/* Sets the blend constant of a render pass. */
+static void
+webgpu_dispatch_set_blend_constant(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_blend_constant *set;
+
+	UNUSED_PARAMETER(session);
+
+	set = command;
+	webgpu_render_pass_set_blend_constant(set->pass, set->color);
+}
+
+/* Sets the stencil reference of a render pass. */
+static void
+webgpu_dispatch_set_stencil_reference(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_render_value *set;
+
+	UNUSED_PARAMETER(session);
+
+	set = command;
+	webgpu_render_pass_set_stencil_reference(set->pass, set->value);
+}
+
+/* Begins an occlusion query. */
+static void
+webgpu_dispatch_begin_occlusion(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_render_value *begin;
+
+	UNUSED_PARAMETER(session);
+
+	begin = command;
+	webgpu_render_pass_begin_occlusion(begin->pass, begin->value);
+}
+
+/* Ends the open occlusion query. */
+static void
+webgpu_dispatch_end_occlusion(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_render_name *end;
+
+	UNUSED_PARAMETER(session);
+
+	end = command;
+	webgpu_render_pass_end_occlusion(end->pass);
+}
+
+/* Ends a render pass. */
+static void
+webgpu_dispatch_render_end(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_render_name *end;
+
+	UNUSED_PARAMETER(session);
+
+	end = command;
+	webgpu_render_pass_end(end->pass);
+}
+
+/* Sets the pipeline of a render pass or bundle. */
+static void
+webgpu_dispatch_set_render_pipeline(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_render_pipeline_set *set;
+	struct webgpu_drawer *drawer;
+
+	UNUSED_PARAMETER(session);
+
+	set = command;
+	drawer = webgpu_drawer_of(set->recorder);
+	webgpu_draw_set_pipeline(drawer, set->pipeline);
+}
+
+/* Sets the index buffer of a render pass or bundle. */
+static void
+webgpu_dispatch_set_index_buffer(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_index_buffer *set;
+	struct webgpu_drawer *drawer;
+
+	UNUSED_PARAMETER(session);
+
+	set = command;
+	drawer = webgpu_drawer_of(set->recorder);
+	webgpu_draw_set_index_buffer(drawer, set->buffer, (enum webgpu_index_format)set->format, set->offset, set->has_size != 0U, set->size);
+}
+
+/* Sets a vertex buffer of a render pass or bundle. */
+static void
+webgpu_dispatch_set_vertex_buffer(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_vertex_buffer *set;
+	struct webgpu_drawer *drawer;
+
+	UNUSED_PARAMETER(session);
+
+	set = command;
+	drawer = webgpu_drawer_of(set->recorder);
+	webgpu_draw_set_vertex_buffer(drawer, set->slot, set->buffer, set->offset, set->has_size != 0U, set->size);
+}
+
+/* Sets a bind group of a render pass or bundle. */
+static void
+webgpu_dispatch_set_render_group(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_render_group *set;
+	struct webgpu_drawer *drawer;
+
+	UNUSED_PARAMETER(session);
+
+	set = command;
+	drawer = webgpu_drawer_of(set->recorder);
+	webgpu_draw_set_bind_group(drawer, set->index, set->group, set->offsets, set->count);
+}
+
+/* Sets immediate data of a render pass or bundle. */
+static void
+webgpu_dispatch_set_render_immediates(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_render_immediates *set;
+
+	UNUSED_PARAMETER(session);
+
+	/* Only the range is checked. */
+	set = command;
+	webgpu_binder_immediates(set->recorder, set->offset, set->size);
+}
+
+/* Records a draw. */
+static void
+webgpu_dispatch_draw(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_draw *draw;
+	struct webgpu_drawer *drawer;
+
+	UNUSED_PARAMETER(session);
+
+	draw = command;
+	drawer = webgpu_drawer_of(draw->recorder);
+	webgpu_draw(drawer, draw->count, draw->instances, draw->first, draw->first_instance);
+}
+
+/* Records an indexed draw. */
+static void
+webgpu_dispatch_draw_indexed(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_draw *draw;
+	struct webgpu_drawer *drawer;
+
+	UNUSED_PARAMETER(session);
+
+	draw = command;
+	drawer = webgpu_drawer_of(draw->recorder);
+	webgpu_draw_indexed(drawer, draw->count, draw->instances, draw->first, draw->base_vertex, draw->first_instance);
+}
+
+/* Records an indirect draw. */
+static void
+webgpu_dispatch_draw_indirect(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_draw_indirect *draw;
+	struct webgpu_drawer *drawer;
+
+	UNUSED_PARAMETER(session);
+
+	draw = command;
+	drawer = webgpu_drawer_of(draw->recorder);
+	webgpu_draw_indirect(drawer, draw->buffer, draw->offset);
+}
+
+/* Records an indirect indexed draw. */
+static void
+webgpu_dispatch_draw_indexed_indirect(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_draw_indirect *draw;
+	struct webgpu_drawer *drawer;
+
+	UNUSED_PARAMETER(session);
+
+	draw = command;
+	drawer = webgpu_drawer_of(draw->recorder);
+	webgpu_draw_indexed_indirect(drawer, draw->buffer, draw->offset);
+}
+
+/* Makes a render bundle encoder. */
+static void
+webgpu_dispatch_bundle_encoder(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_bundle_encoder *make;
+
+	UNUSED_PARAMETER(session);
+
+	make = command;
+	webgpu_bundle_encoder_create(make->device, make->encoder, &make->descriptor, make->label);
+}
+
+/* Finishes a render bundle. */
+static void
+webgpu_dispatch_bundle_finish(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_bundle_finish *finish;
+
+	UNUSED_PARAMETER(session);
+
+	finish = command;
+	webgpu_bundle_finish(finish->encoder, finish->bundle, finish->label);
+}
+
+/* Executes bundles in a render pass. */
+static void
+webgpu_dispatch_execute_bundles(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_execute_bundles *execute;
+
+	UNUSED_PARAMETER(session);
+
+	execute = command;
+	webgpu_render_pass_execute_bundles(execute->pass, execute->bundles, execute->count);
 }
 
 /* Frees the block of a command, if its operation has one. */

@@ -59,6 +59,8 @@ struct session_entry {
 	char *url;
 	char *key;
 	char *id;
+	/* The fragment directive of its URL, which the URL no longer has (NULL: none). */
+	char *directive;
 	/* The origin the load that made its document was judged from for SameSite cookies (NULL: the embedding document's). */
 	char *initiator;
 	/* The policies its document took from the one that started its load (bind_csp_carry's lines; NULL: none). */
@@ -144,6 +146,7 @@ static int session_string_field(struct vm_realm *realm, vm_value item, int index
 static void session_make_keys(struct bind_session *session);
 static void session_take_keys(struct bind_session *session, struct session_entry *entry);
 static int session_pending_record(struct bind_window *window, struct bind_session *session, int kind, const char *url, vm_value *record);
+static int session_directive_field(struct vm_realm *realm, vm_value item, int index, char **directive);
 static int session_swap_heard(struct bind_window *window);
 static int session_current_tape(struct bind_window *window, struct bind_tape *tape, int *has);
 static int session_swap_fire(struct bind_window *window, vm_value record, int type);
@@ -156,6 +159,7 @@ session_entry_release(
 	free(entry->url);
 	free(entry->key);
 	free(entry->id);
+	free(entry->directive);
 	free(entry->initiator);
 	free(entry->policies);
 	if (entry->has_classic)
@@ -956,7 +960,7 @@ session_string(
 	return 0;
 }
 
-/* An entry as the window sees it: [handle, url, key, id, document, manual, noReferrer, classic, state, origin, rewritten]. */
+/* An entry as the window sees it: [handle, url, key, id, document, manual, noReferrer, classic, state, origin, rewritten, directive]. */
 static int
 session_entry_value(
 	struct vm_realm *realm,
@@ -964,7 +968,7 @@ session_entry_value(
 	const struct session_entry *entry,
 	vm_value *result)
 {
-	vm_value fields[11];
+	vm_value fields[12];
 	struct vm_cell *root;
 	unsigned index;
 	size_t mark;
@@ -973,13 +977,13 @@ session_entry_value(
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(realm->heap);
-	for (slot = 0; slot < 11U; slot++)
+	for (slot = 0; slot < 12U; slot++)
 		fields[slot] = VM_VALUE_UNDEFINED;
-	vm_pin_local_values(realm->heap, fields, 11U);
+	vm_pin_local_values(realm->heap, fields, 12U);
 
-	for (index = 0; index < 11U; index++)
+	for (index = 0; index < 12U; index++)
 		fields[index] = VM_VALUE_UNDEFINED;
-	status = js_builtin_array(realm, fields, 11, result);
+	status = js_builtin_array(realm, fields, 12, result);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 	root = vm_value_as_cell(*result);
@@ -1020,6 +1024,13 @@ session_entry_value(
 		status = vm_set(realm, *result, vm_value_int32(6), vm_value_boolean(entry->no_referrer), 1);
 	if (status == 0)
 		status = vm_set(realm, *result, vm_value_int32(10), vm_value_boolean(entry->rewritten), 1);
+
+	/* The directive the document was loaded with, or none. */
+	fields[11] = VM_VALUE_NULL;
+	if (status == 0 && entry->directive != NULL)
+		status = session_string(realm, entry->directive, &fields[11]);
+	if (status == 0)
+		status = vm_set(realm, *result, vm_value_int32(11), fields[11], 1);
 	vm_heap_remove_root(realm->heap, &root);
 	return vm_pin_return(realm->heap, mark, status);
 }
@@ -1475,8 +1486,8 @@ session_items_release(
 
 /*
  * historyLeave(type, entries, current, state, target, noFrom): the document hands back the history as it is now
- * (a handle for an entry of another document, [handle, url, key, id, manual, noReferrer, classic, state, ofRequest] for one of
- * its own) and the navigation it leaves for (type, the navigation's state, the handle a traversal goes to, and
+ * (a handle for an entry of another document, [handle, url, key, id, manual, noReferrer, classic, state, ofRequest, directive]
+ * for one of its own) and the navigation it leaves for (type, the navigation's state, the handle a traversal goes to, and
  * whether the entry it leaves is none an activation names).  Gives the handle of the entry a push or a replacement
  * makes (1 for the others), 0 when refused.  An entry of another document keeps what the frame holds, and its own
  * document's entries take its origin; the handles must come in the frame's order, each once.
@@ -1635,6 +1646,8 @@ session_leave(
 			status = vm_get(realm, item, vm_value_int32(8), &value);
 		if (status == 0)
 			items[index].entry.rewritten = value != VM_VALUE_TRUE;
+		if (status == 0)
+			status = session_directive_field(realm, item, 9, &items[index].entry.directive);
 	}
 	wb_buffer_release(&text);
 	if (status == 0 && type != SESSION_TRAVERSE)
@@ -2329,6 +2342,48 @@ bind_fire_frame_page_swap(
 }
 
 /*
+ * Reads an entry's fragment directive, a string (copied) or null (none);
+ * anything else is refused.
+ */
+static int
+session_directive_field(
+	struct vm_realm *realm,
+	vm_value item,
+	int index,
+	char **directive)
+{
+	struct wb_buffer text;
+	vm_value value;
+	size_t mark;
+	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &value);
+
+	/* Null and a missing field are no directive. */
+	*directive = NULL;
+	status = vm_get(realm, item, vm_value_int32(index), &value);
+	if (status != 0 || value == VM_VALUE_NULL || value == VM_VALUE_UNDEFINED)
+		return vm_pin_return(realm->heap, mark, status);
+	if (!vm_value_is_string(value))
+		return vm_pin_return(realm->heap, mark, EINVAL);
+
+	/* A string is copied. */
+	wb_buffer_init(&text);
+	status = vm_string_to_utf8((const struct vm_string *)vm_value_as_cell(value), &text);
+	if (status == 0) {
+		*directive = session_strdup(wb_buffer_string(&text), text.length);
+		if (*directive == NULL)
+			status = ENOMEM;
+	}
+	wb_buffer_release(&text);
+
+	/* Reports whether the directive was read. */
+	return vm_pin_return(realm->heap, mark, status);
+}
+
+/*
  * The record, as session_entry_value gives one, of the entry a navigation of
  * a kind (SESSION_*) makes or goes to, for url of the window's origin; left as it is
  * when the history cannot tell it.  The session's lock is held.
@@ -2390,6 +2445,10 @@ session_pending_record(
 			made.has_state = kept->has_state;
 			made.state = kept->state;
 		}
+
+		/* The entry kept has its directive still. */
+		if (kind == SESSION_RELOAD || kind == SESSION_TRAVERSE)
+			made.directive = kept->directive;
 		status = session_entry_value(window->realm, window, &made, record);
 	}
 	free(made.url);

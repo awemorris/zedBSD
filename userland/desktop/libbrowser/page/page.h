@@ -1216,6 +1216,16 @@ struct page_opener {
 	int cross_redirected;
 };
 
+/* How the load that makes a document was started, which says whether its fragment directive may scroll. */
+struct page_text_arrival {
+	char initiator[BIND_ORIGIN_TEXT_MAX];	/* the origin of the document that started it */
+	int has_initiator;
+	int user;				/* a user's activation, or the program, stands behind it */
+	int program;				/* the program's own (its address field, a bookmark) */
+	int history;				/* a traversal or a reload */
+	int alone;				/* no other window can reach this one */
+};
+
 /*
  * The element a layout of the page is to leave where it is in the viewport (scroll anchoring): one is found in the layout
  * that stands before the page is laid out, and the scroll is moved by as much as the new one moved it.
@@ -1363,6 +1373,9 @@ struct page {
 	struct bind_origin origin;
 	/* What the window registry is told of the document, fixed when its load starts (view.c). */
 	struct page_opener opener;
+	/* What followed ":~:" in the URL the document was loaded at (which base no longer has; NULL: none), and how that load was started. */
+	char *text_directive;
+	struct page_text_arrival text_arrival;
 	/* The document's base URL page_document_base found (NULL: none yet), the location (base) and the document's base generation it was found for. */
 	char *base_url;
 	char *base_url_location;
@@ -2074,6 +2087,8 @@ struct page {
 	/* The view transition (transition.c): its state, whether there is one, and the counts that tell the layout it changed. */
 	struct layout_transition transition;
 	int transition_on;
+	/* The shown tree cannot go on (a box it names was split into fragments), and the script side was told. */
+	int transition_broken;
 	/*
 	 * Advanced whenever anything a layout reads of the view transition changes, before the next layout: a layout kept or
 	 * reused across the same generation relies on it.  What the clock moves of the shown tree (the elapsed time), and where
@@ -2090,6 +2105,8 @@ struct page {
 	uint32_t transition_frame;
 	uint32_t laid_out_transition_frame;
 	double transition_shown;
+	/* The count of the numbers given to the names of the view transitions of the page and its frames. */
+	uint32_t transition_serial;
 	/* Whether a view transition is active and its types (for :active-view-transition; the style engines are told). */
 	int vt_active;
 	const struct vm_string *vt_types[8];
@@ -3168,8 +3185,7 @@ int page_frame_rect(struct page *page, struct dom_element *element, struct layou
 int page_frame_view_transition(void *context, struct dom_element *element, int step);
 void page_frame_removed(void *context, struct dom_element *element);
 void page_object_url_leaves(void *context, struct bind_window *window, const char *url);
-double page_frame_view_transition_duration(void *context, struct dom_element *element);
-double page_transition_longest(const struct layout_box *box, int depth);
+const struct layout_transition *page_frame_transition(struct page *page, const struct dom_document *document);
 int page_frame_capture(void *context, struct dom_element *element);
 int page_document_shown(const struct page *page, const struct dom_document *document);
 uint64_t page_frames_generation(struct page *page);
@@ -3185,10 +3201,10 @@ int page_position_at(void *context, struct dom_node *root, double x, double y, s
 int page_text_rects(void *context, struct dom_node *node, uint32_t start, uint32_t end, struct bind_rect *rects, size_t max, size_t *count);
 int page_view_transition(void *context, int step);
 int page_vt_pseudo_style(void *context, struct dom_element *element, int pseudo, const struct vm_string *name, struct css_style *style);
-double page_view_transition_duration(void *context);
 int page_view_transition_tick(struct page *page);
 int page_view_transition_follow(struct page *page);
-void page_view_transition_time(void *context, double milliseconds);
+void page_view_transition_forget(struct css_motions *motions, const struct dom_document *document);
+int page_view_transition_pseudo_name(void *context, const struct dom_element *element, int pseudo, struct wb_units *units);
 /* Notes the change of the elements that have a transition running (the script's frame callback); gives how many transitions still run. */
 int page_animation_tick(void *context, int *rest);
 void page_animation_catch_up(void *context);
@@ -3200,8 +3216,6 @@ int page_css_animation_control(void *context, struct dom_document *document, uin
 int page_css_transition_endpoints(void *context, struct dom_document *document, uint32_t serial, struct css_style *from, struct css_style *to, const char **property);
 int page_script_animation(void *context, struct dom_element *element, uint32_t id, const uint16_t *keyframes, size_t length, const struct css_animation *timing, const char *easing, double current, double rate, int state);
 int page_transition_change(void *context, struct dom_element *element, const char *name, uint32_t *serial, double *elapsed, const uint16_t **from, size_t *length);
-void page_view_transition_time_of(void *context, double milliseconds, int pseudo, const struct vm_string *name);
-int page_view_transition_names(void *context, struct wb_units *units);
 void page_view_transition_style(void *context, int pseudo, const struct vm_string *name, const char *text);
 void page_view_transition_active(void *context, int active, struct vm_string **types, size_t count);
 void page_document_size(void *context, double *width, double *height);

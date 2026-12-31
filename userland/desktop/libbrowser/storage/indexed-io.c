@@ -899,6 +899,24 @@ wb_idb_io_placed(
 }
 
 /*
+ * Fills bytes with random numbers of the layer's source.
+ */
+int
+wb_idb_io_random(
+	struct wb_idb_io *io,
+	void *bytes,
+	size_t length)
+{
+	int error;
+
+	/* Asks the source the layer was given. */
+	error = io->calls.random(io->calls.context, bytes, length);
+
+	/* Succeeded or failed, as the source said. */
+	return error;
+}
+
+/*
  * Gives the first name starting with prefix.
  */
 struct wb_idb_entry *

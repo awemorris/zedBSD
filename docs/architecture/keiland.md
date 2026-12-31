@@ -387,17 +387,19 @@ the time alone, so frames may come unevenly. A move of no distance
 that glides. An inner scroller of a page that snaps to its rest is left where
 the fingers held it, without the momentum made up at the lift.
 
-A finger that rests on the screen trembles by a pixel or so, and the content
-must not. `kl_scroller_drag` therefore moves the content behind the finger on
-a slack string of one logical pixel on each axis (`SCROLL_STILL` in
-`scroll.c`): within it the content stays, beyond it the content goes exactly as
-the finger does. Nothing jumps as a move starts, the content is never more than
-that pixel behind at any speed, and a turn back is followed after two pixels.
-A filter over time is not used: it only makes the trembling smaller, lags
-behind a slow finger by more, and needs the frames' times. The gesture's points
-and the speed at the lift are left as the screen reported them, so writing,
-sliders and the dragging of files do not change. A touch pad's moves are
-followed whole.
+A finger that rests on the screen trembles by up to about three pixels from end
+to end, and the content must not. `kl_scroller_drag` therefore moves the content
+behind the finger on a slack string of one and a half logical pixels on each
+axis (`SCROLL_STILL` in `scroll.c`): within it the content stays, beyond it the
+content goes exactly as the finger does. Nothing jumps as a move starts, the
+content is never more than one and a half pixels behind at any speed, and a turn
+back is followed after three pixels. A filter over time is not used: it only
+makes the trembling smaller, lags behind a slow finger by more, and needs the
+frames' times. The gesture's points and the speed at the lift are left as the
+screen reported them, so writing, sliders and the dragging of files do not
+change; Settings holds the sliders and the display cards a finger drags on a
+slack string of the same length of its own (`ui_drag_place`). A touch pad's
+moves are followed whole.
 
 Positions are logical pixels unless a program says how much of its positions
 one logical pixel is (`kl_scroller_set_scale`, `kl_scroll_set_scale`,
@@ -1361,6 +1363,17 @@ joined to each other; the joining passes over the marks of U+0610 to U+06ED
 only, so a mark of U+08D3 to U+08FF, a left-to-right or right-to-left mark or a
 soft hyphen between two letters parts them; mark positions are approximate (GPOS
 is not read); there is no Nastaliq face.
+
+## libbrowser: where glyphs stand
+
+The layout places each glyph of a line in 1/64 pixels. A horizontal run's
+glyph is drawn on the nearest quarter of a pixel, as Chromium on Linux does:
+its outline is moved right by the quarter (`truetype_set_shift`) and its
+picture is cached apart for each of the four quarters (`text_glyph_at` in
+`text/font.c`; the CPU and GPU painters both take it). The baseline, a
+vertical run, a colour glyph and canvas and SVG text stand on whole pixels.
+`BROWSER_TEXT_PHASE=0` puts every glyph on the nearest whole pixel instead
+(`TEXT_PHASE_DEFAULT` in `text/text.h`).
 
 ## libbrowser: line breaks in Thai and Lao
 

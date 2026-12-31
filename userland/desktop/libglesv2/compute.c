@@ -960,7 +960,7 @@ compute_images(
 			return -1;
 
 		/* The frame uses the texture; a level written is newer on the device (by face: bit level + the base level). */
-		texture->used = state->frame;
+		gles_texture_used(state, texture);
 		for (face = 0U; image->writes && face < GLES_FACES; face++) {
 			if ((faces & (1U << face)) != 0U)
 				texture->gpu_levels[face] |= 1U << (level + (uint32_t)texture->base_level);

@@ -103,7 +103,8 @@ enum style_family {
 	STYLE_FAMILY_INTRINSIC,
 	STYLE_FAMILY_EMPHASIS,
 	STYLE_FAMILY_CONTAINER,
-	STYLE_FAMILY_WRAP
+	STYLE_FAMILY_WRAP,
+	STYLE_FAMILY_TIMELINE
 };
 
 /*
@@ -338,6 +339,7 @@ static int style_ident_unit(uint16_t unit);
 static size_t style_component_end(const struct wb_units *source, size_t index);
 static int style_canonical_display(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_anchor(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
+static int style_canonical_timeline(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 struct style_expansion;
 static const struct style_expansion *style_expansion_of(const struct vm_string *name);
 static int style_expansion_member(const struct style_expansion *expansion, const struct vm_string *name);
@@ -353,6 +355,7 @@ static int style_whole_merge(struct vm_realm *realm, struct style_list *list, ui
 static int style_whole_gather(struct vm_realm *realm, struct style_list *list);
 static int style_whole_taken(const struct style_list *list, uint32_t place, const struct vm_string *name, const char *longhand);
 static int style_whole_break(struct vm_realm *realm, struct style_list *list, uint32_t index, const struct vm_string *name, int *broken);
+static int style_animation_unwritable(const struct style_list *list, const struct vm_string *name);
 static int style_whole_part(struct vm_realm *realm, const struct style_list *list, const struct vm_string *name, vm_value *result, int *present, int *important);
 static int style_list_append_declaration(struct vm_realm *realm, struct style_list *list, struct vm_string *name, struct vm_string *value, int important);
 static int style_remove_covered(struct vm_realm *realm, struct style_list *list, const struct style_expansion *expansion, int longhands, int keep_own, int *removed);
@@ -3803,6 +3806,7 @@ style_canonical_value(
 		style_canonical_grid_placement,
 		style_canonical_flex,
 		style_canonical_anchor,
+		style_canonical_timeline,
 		style_canonical_filter,
 		style_canonical_contain,
 		style_canonical_shadow,
@@ -4977,6 +4981,36 @@ style_canonical_anchor(
 	return status;
 }
 
+/* Writes a value of a scroll timeline property in its canonical form (css/timeline.c). */
+static int
+style_canonical_timeline(
+	struct vm_realm *realm,
+	const struct vm_string *name,
+	struct vm_string *value,
+	struct vm_string **out)
+{
+	struct wb_units canonical;
+	int handled;
+	int status;
+
+	/* Only the names the scroll timelines' properties start with. */
+	*out = value;
+	if (!style_name_starts(name, "animation-") && !style_name_starts(name, "scroll-timeline") &&
+	    !style_name_starts(name, "view-timeline") && !style_name_starts(name, "timeline-"))
+		return 0;
+
+	/* The canonical text. */
+	wb_units_init(&canonical);
+	status = css_timeline_canonical(realm->heap, name, value, &canonical, &handled);
+	if (status == 0 && handled) {
+		*out = vm_string_fixed_units(realm->heap, canonical.data, canonical.length);
+		if (*out == NULL)
+			status = ENOMEM;
+	}
+	wb_units_release(&canonical);
+	return status;
+}
+
 /* Puts a contain keyword list in its canonical order (another property's value as it is). */
 static int
 style_canonical_contain(
@@ -5196,7 +5230,8 @@ enum style_kind {
 	STYLE_KIND_EMPHASIS,	/* the style of text-emphasis and its color */
 	STYLE_KIND_CONTAINER,	/* container-name and optional / container-type */
 	STYLE_KIND_TEXT_WRAP,	/* the mode and the style of text-wrap */
-	STYLE_KIND_WHITE_SPACE	/* the collapse and the mode of white-space */
+	STYLE_KIND_WHITE_SPACE,	/* the collapse and the mode of white-space */
+	STYLE_KIND_TIMELINE	/* the lists of a scroll timeline shorthand (css/timeline.c) */
 };
 
 /* A longhand's name and its length (to tell names apart without reading them). */
@@ -5299,6 +5334,12 @@ static const struct style_expansion style_expansions[] = {
 	    STYLE_LONGHAND("offset-rotate"), STYLE_LONGHAND("offset-anchor") } },
 	{ "container", 9, STYLE_KIND_CONTAINER, STYLE_FAMILY_CONTAINER, 2, {
 	    STYLE_LONGHAND("container-name"), STYLE_LONGHAND("container-type") } },
+	{ "scroll-timeline", 15, STYLE_KIND_TIMELINE, STYLE_FAMILY_TIMELINE, 2, {
+	    STYLE_LONGHAND("scroll-timeline-name"), STYLE_LONGHAND("scroll-timeline-axis") } },
+	{ "view-timeline", 13, STYLE_KIND_TIMELINE, STYLE_FAMILY_TIMELINE, 3, {
+	    STYLE_LONGHAND("view-timeline-name"), STYLE_LONGHAND("view-timeline-axis"), STYLE_LONGHAND("view-timeline-inset") } },
+	{ "animation-range", 15, STYLE_KIND_TIMELINE, STYLE_FAMILY_TIMELINE, 2, {
+	    STYLE_LONGHAND("animation-range-start"), STYLE_LONGHAND("animation-range-end") } },
 };
 
 #define STYLE_EXPANSION_COUNT	(sizeof(style_expansions) / sizeof(style_expansions[0]))
@@ -5378,7 +5419,8 @@ style_expansion_of(
 		return NULL;
 	bytes = vm_string_latin1(name);
 	if (bytes[0] != 'b' && bytes[0] != 'm' && bytes[0] != 'p' && bytes[0] != 'i' && bytes[0] != 'o' && bytes[0] != 'g' &&
-	    bytes[0] != 'f' && bytes[0] != 't' && bytes[0] != 'c' && bytes[0] != 'l' && bytes[0] != 's' && bytes[0] != 'w')
+	    bytes[0] != 'f' && bytes[0] != 't' && bytes[0] != 'c' && bytes[0] != 'l' && bytes[0] != 's' && bytes[0] != 'w' &&
+	    bytes[0] != 'a' && bytes[0] != 'v')
 		return NULL;
 	for (index = 0; index < STYLE_EXPANSION_COUNT; index++) {
 		row = &style_expansions[index];
@@ -5442,6 +5484,8 @@ style_name_family(
 	bytes = vm_string_latin1(name);
 	switch (bytes[0]) {
 	case 'a':
+		if (STYLE_BYTES_START(bytes, length, "animation-range-"))
+			return STYLE_FAMILY_TIMELINE;
 		return STYLE_BYTES_START(bytes, length, "align-") ? STYLE_FAMILY_ALIGN : STYLE_FAMILY_NONE;
 	case 'b':
 		if (STYLE_BYTES_START(bytes, length, "border-"))
@@ -5492,6 +5536,8 @@ style_name_family(
 	case 's':
 		if (STYLE_BYTES_START(bytes, length, "scroll-margin-"))
 			return STYLE_FAMILY_SCROLL_MARGIN;
+		if (STYLE_BYTES_START(bytes, length, "scroll-timeline-"))
+			return STYLE_FAMILY_TIMELINE;
 		return STYLE_BYTES_START(bytes, length, "scroll-padding-") ? STYLE_FAMILY_SCROLL_PADDING : STYLE_FAMILY_NONE;
 	case 't':
 		if (STYLE_BYTES_ARE(bytes, length, "top"))
@@ -5501,6 +5547,8 @@ style_name_family(
 		if (STYLE_BYTES_ARE(bytes, length, "text-wrap-mode") || STYLE_BYTES_ARE(bytes, length, "text-wrap-style"))
 			return STYLE_FAMILY_WRAP;
 		return STYLE_BYTES_START(bytes, length, "text-decoration-") ? STYLE_FAMILY_DECORATION : STYLE_FAMILY_NONE;
+	case 'v':
+		return STYLE_BYTES_START(bytes, length, "view-timeline-") ? STYLE_FAMILY_TIMELINE : STYLE_FAMILY_NONE;
 	case 'w':
 		return STYLE_BYTES_ARE(bytes, length, "white-space-collapse") ? STYLE_FAMILY_WRAP : STYLE_FAMILY_NONE;
 	default:
@@ -5674,6 +5722,39 @@ style_whole_covers(
 			return 0;
 	}
 	return 1;
+}
+
+/*
+ * Tells whether an animation shorthand's value cannot stand for the
+ * declarations: one of animation-timeline or the range is declared beside
+ * it with another than its initial value.
+ */
+static int
+style_animation_unwritable(
+	const struct style_list *list,
+	const struct vm_string *name)
+{
+	const struct vm_string *other;
+	const struct vm_string *value;
+	uint32_t index;
+
+	/* Only the animation shorthand, while the timelines are known. */
+	if (!css_timelines_enabled() || !vm_string_equal_ascii(name, "animation"))
+		return 0;
+
+	/* Each of the three longhands it cannot write. */
+	for (index = 0; index < vm_object_of(list->names)->length; index++) {
+		other = (const struct vm_string *)vm_value_as_cell(vm_object_elements(vm_object_of(list->names))[index]);
+		if (!vm_string_equal_ascii(other, "animation-timeline") && !vm_string_equal_ascii(other, "animation-range-start") &&
+		    !vm_string_equal_ascii(other, "animation-range-end"))
+			continue;
+		value = (const struct vm_string *)vm_value_as_cell(vm_object_elements(vm_object_of(list->values))[index]);
+		if (!vm_string_equal_ascii(value, "auto") && !vm_string_equal_ascii(value, "normal") && !vm_string_equal_ascii(value, "initial"))
+			return 1;
+	}
+
+	/* The shorthand says them all. */
+	return 0;
 }
 
 /* Tells whether the all shorthand sets a property: each one the engine knows but itself, direction, unicode-bidi and the custom ones. */
@@ -5947,7 +6028,7 @@ style_kind_engine(
 {
 	return kind == STYLE_KIND_FLEX || kind == STYLE_KIND_FLEX_FLOW || kind == STYLE_KIND_GRID_LINE ||
 	    kind == STYLE_KIND_GRID_AREA || kind == STYLE_KIND_GRID_TEMPLATE || kind == STYLE_KIND_GRID ||
-	    kind == STYLE_KIND_POSITION_TRY || kind == STYLE_KIND_OFFSET;
+	    kind == STYLE_KIND_POSITION_TRY || kind == STYLE_KIND_OFFSET || kind == STYLE_KIND_TIMELINE;
 }
 
 /* Makes a piece of the characters of components from the first to the last (the spaces between them as they are). */
@@ -6923,6 +7004,8 @@ style_split_shared(
 				status = css_anchor_shorthand_part(realm->heap, value, expansion->longhands[at].name, &out, &found);
 			else if (expansion->kind == STYLE_KIND_OFFSET)
 				status = css_offset_shorthand_part(realm->heap, value, expansion->longhands[at].name, &out, &found);
+			else if (expansion->kind == STYLE_KIND_TIMELINE)
+				status = css_timeline_shorthand_part(realm->heap, shorthand, value, expansion->longhands[at].name, &out, &found);
 			else
 				status = css_grid_shorthand_part(realm->heap, shorthand, value, expansion->longhands[at].name, &out, &found);
 			if (status != 0 || !found)
@@ -7963,6 +8046,7 @@ style_join_offset(
  */
 static int
 style_join_more(
+	struct vm_heap *heap,
 	const struct style_expansion *expansion,
 	const struct style_view *part,
 	struct wb_units *out,
@@ -7970,6 +8054,7 @@ style_join_more(
 	int *ok,
 	int *omitted)
 {
+	struct css_timeline_text texts[CSS_TIMELINE_LONGHANDS];
 	size_t at;
 	int both_none;
 	int status;
@@ -8094,6 +8179,14 @@ style_join_more(
 			status = style_append_part(out, base, &part[1]);
 		*ok = status == 0;
 		break;
+	case STYLE_KIND_TIMELINE:
+		/* The longhands' lists, when they are as long as each other. */
+		for (at = 0; at < expansion->count && at < CSS_TIMELINE_LONGHANDS; at++) {
+			texts[at].units = part[at].data;
+			texts[at].length = part[at].length;
+		}
+		status = css_timeline_join(heap, expansion->name, texts, expansion->count, out, ok);
+		break;
 	case STYLE_KIND_POSITION_TRY:
 		/* The order unless it is normal. */
 		if (!style_view_is(&part[0], "normal")) {
@@ -8127,6 +8220,7 @@ style_join_more(
  */
 static int
 style_expansion_join(
+	struct vm_heap *heap,
 	const struct style_expansion *expansion,
 	struct vm_string *const *values,
 	struct wb_units *out,
@@ -8245,7 +8339,7 @@ style_expansion_join(
 
 	/* The shorthands of several components. */
 	if (!style_kind_single(expansion->kind)) {
-		status = style_join_more(expansion, part, out, base, ok, omitted);
+		status = style_join_more(heap, expansion, part, out, base, ok, omitted);
 		goto cleanup;
 	}
 
@@ -8419,7 +8513,7 @@ style_expansion_make(
 	}
 
 	/* The value, and the engine reading it (the longhands may have values the shorthand does not take). */
-	status = style_expansion_join(expansion, values, out, base, ok, omitted, &check);
+	status = style_expansion_join(realm->heap, expansion, values, out, base, ok, omitted, &check);
 	if (status != 0)
 		return status;
 	valid = 1;
@@ -10243,6 +10337,12 @@ style_declared(
 		return vm_pin_return(realm->heap, mark, 0);
 	}
 
+	/* An animation shorthand the declarations no longer say as a whole is empty. */
+	if (style_animation_unwritable(&list, name)) {
+		status = bind_string(realm, "", result);
+		return vm_pin_return(realm->heap, mark, status);
+	}
+
 	/* A canonical number view does not round the declaration used by later layout or CSSOM writes. */
 	value = vm_string_fix(realm->heap, vm_object_elements(vm_object_of(list.values))[index]);
 	if (value == NULL)
@@ -10780,6 +10880,10 @@ style_member_get(
 		if (present)
 			return 0;
 	}
+
+	/* An animation shorthand the declarations no longer say as a whole is empty, as an absent one is. */
+	if (present && style_animation_unwritable(&list, name))
+		present = 0;
 
 	/* An absent declaration yields the ordinary empty string. */
 	if (!present) {

@@ -193,6 +193,9 @@ enum wb_idb_read wb_idb_io_read(struct wb_idb_io *io, const char *name, uint32_t
  */
 int wb_idb_io_placed(struct wb_idb_io *io, const char *name, int had, uint64_t checksum);
 
+/* Fills bytes with random numbers of the layer's source.  Returns 0 or errno. */
+int wb_idb_io_random(struct wb_idb_io *io, void *bytes, size_t length);
+
 /*
  * The first name that starts with prefix, NULL when there is none (or the
  * names are not listed); go on with wb_idb_table_next while the names start

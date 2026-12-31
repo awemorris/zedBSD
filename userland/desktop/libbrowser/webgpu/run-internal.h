@@ -30,6 +30,7 @@
 #include "webgpu/format.h"
 #include "webgpu/limits.h"
 #include "webgpu/run.h"
+#include "webgpu/set-form.h"
 #include "webgpu/usage.h"
 
 #include <vulkan/vulkan.h>
@@ -118,8 +119,55 @@ struct webgpu_staging {
 /* One staging buffer (run-staging.c). */
 struct webgpu_staging_chunk;
 
-/* One buffer the GPU has (run-buffer.c). */
-struct webgpu_run_buffer;
+/* One buffer of the GPU's, on the run's list while its object lives (run-buffer.c). */
+struct webgpu_run_buffer {
+	struct webgpu_run_buffer *next, *previous;
+	struct webgpu_object *object;
+	VkBuffer buffer;
+	struct webgpu_memory memory;
+	uint64_t size;			/* of the VkBuffer: a multiple of 4, never 0 */
+	uint8_t cleared;		/* the contents are zero, or all of them are written */
+};
+
+/* How one level of one layer of an image of depth and stencil was left (run-barrier.c). */
+struct webgpu_run_part {
+	VkImageLayout layout;
+	uint8_t written;		/* the last use of it wrote */
+};
+
+/* One texture of the GPU's, on the run's list while its object lives (run-texture.c). */
+struct webgpu_run_texture {
+	struct webgpu_run_texture *next, *previous;
+	struct webgpu_object *object;
+	VkImage image;
+	struct webgpu_memory memory;
+	VkFormat format;
+	VkImageAspectFlags aspects;	/* of the VkImage */
+	VkImageUsageFlags usage;
+	struct webgpu_run_part *parts;	/* [level][layer] when both depth and stencil are in it, else NULL */
+};
+
+/* One compute pipeline the GPU has (run-pipeline.c). */
+struct webgpu_run_pipeline;
+
+/* The descriptor pools, the sets and the layouts of the shapes (run-sets.c). */
+struct webgpu_run_sets;
+
+struct webgpu_group;
+struct webgpu_compute_pipeline;
+struct webgpu_texture;
+struct webgpu_view;
+struct webgpu_sampler;
+struct webgpu_step;
+struct webgpu_texture_place;
+struct webgpu_texture_write;
+struct webgpu_extent;
+
+/* What one change of use of a resource makes wait, and for what (run-barrier.c). */
+struct webgpu_run_masks {
+	VkPipelineStageFlags source, destination;
+	VkAccessFlags source_access, destination_access;
+};
 
 /* The kinds of Vulkan objects that wait to be destroyed. */
 enum webgpu_retired {
@@ -133,6 +181,14 @@ enum webgpu_retired {
 	WEBGPU_RETIRED_SET,
 	WEBGPU_RETIRED_QUERY_POOL,
 	WEBGPU_RETIRED_MEMORY
+};
+
+/* A view's VkImageView or a sampler's VkSampler, on the run's list while its object lives (run-texture.c). */
+struct webgpu_run_handle {
+	struct webgpu_run_handle *next, *previous;
+	struct webgpu_object *object;
+	enum webgpu_retired kind;	/* WEBGPU_RETIRED_VIEW or WEBGPU_RETIRED_SAMPLER */
+	uint64_t handle;
 };
 
 /*
@@ -151,6 +207,13 @@ struct webgpu_run {
 	struct webgpu_limits offered;
 	int compatibility;
 	char vendor[16], architecture[16];	/* as GPUAdapterInfo gives them; "" when unknown */
+
+	/* What the device was made with besides (run-device.c). */
+	uint8_t narrow_views;		/* VK_KHR_maintenance2: a view may ask for less than its image's usage */
+	uint8_t sliced_views;		/* VK_KHR_maintenance1: a 3d image may be drawn into slice by slice */
+	uint8_t extended_formats;	/* shaderStorageImageExtendedFormats */
+	uint8_t anisotropy;		/* samplerAnisotropy */
+	uint64_t zero_clears;		/* the commands that zeroed parts of textures */
 
 	/* The formats (run-format.c). */
 	VkFormat formats[WEBGPU_FORMAT_COUNT];
@@ -183,10 +246,32 @@ struct webgpu_run {
 	/* What waits for its batch to be over (run-retire.c), in the order of the batches. */
 	struct wb_vector retired;
 
-	/* The buffers the GPU has (run-buffer.c), and the scope and barriers their copies use. */
+	/* The buffers the GPU has (run-buffer.c) and its compute pipelines (run-pipeline.c). */
 	struct webgpu_run_buffer *buffers;
+	struct webgpu_run_pipeline *pipelines;
+
+	/*
+	 * Its textures, views and samplers (run-texture.c, run-sampler.c), and
+	 * the sampler of the textures used without one.
+	 */
+	struct webgpu_run_texture *textures;
+	struct webgpu_run_handle *handles;
+	VkSampler plain;
+
+	/*
+	 * The uses of the command being recorded (run-barrier.c): its scope, that
+	 * of the buffers it must first fill with zeros, the barriers of one scope,
+	 * and a buffer it writes whole, which needs no zeros.
+	 */
 	struct webgpu_scope *scope;
-	struct wb_vector barriers;	/* struct webgpu_barrier */
+	struct webgpu_scope *zero_scope;
+	struct wb_vector barriers;		/* struct webgpu_barrier */
+	struct wb_vector buffer_barriers;	/* VkBufferMemoryBarrier */
+	struct wb_vector image_barriers;	/* VkImageMemoryBarrier */
+	const struct webgpu_object *overwritten;
+
+	/* The descriptors (run-sets.c); NULL until the first is asked for. */
+	struct webgpu_run_sets *sets;
 };
 
 /* Opening and closing the device (run-device.c). */
@@ -241,9 +326,95 @@ void webgpu_run_retire_close(struct webgpu_run *run);
  */
 extern const struct webgpu_backend webgpu_run_backend;
 void webgpu_run_buffers_close(struct webgpu_run *run);
+VkBuffer webgpu_run_buffer_of(const struct webgpu_object *object);
 
-/* Records the barriers a scope asked for (run-barrier.c). */
-void webgpu_run_barriers(VkCommandBuffer command, const struct wb_vector *barriers);
+/*
+ * The textures and their views (run-texture.c), and the handles the views and
+ * samplers have.  run_texture_read_layout is the layout a shader reads a
+ * texture in, run_texture_layout the one its part is in after the uses of a
+ * scope.  The close comes after webgpu_run_submit_close.
+ */
+int webgpu_run_texture_make(struct webgpu_run *run, struct webgpu_texture *texture, const char **why);
+void webgpu_run_texture_release(struct webgpu_run *run, struct webgpu_object *object);
+int webgpu_run_view_make(struct webgpu_run *run, struct webgpu_view *view, const char **why);
+int webgpu_run_handle_keep(struct webgpu_run *run, struct webgpu_object *object, enum webgpu_retired kind, uint64_t handle);
+uint64_t webgpu_run_handle_of(const struct webgpu_object *object);
+void webgpu_run_handle_release(struct webgpu_run *run, struct webgpu_object *object);
+void webgpu_run_textures_close(struct webgpu_run *run);
+VkImageLayout run_texture_read_layout(const struct webgpu_texture *texture);
+VkImageLayout run_texture_layout(const struct webgpu_texture *texture, uint16_t uses);
+VkImageLayout webgpu_run_part_layout(const struct webgpu_texture *texture, uint32_t level, uint32_t layer, uint32_t aspects);
+
+/*
+ * The copies that name a texture: the steps of the three copies (run-copy.c),
+ * writeTexture (run-write.c), and what the two share: the blocks of a texture
+ * in one aspect, the parts a region writes all of, and the Vulkan region of
+ * one image (one layer of a 2d texture, one slice of a 3d one).
+ */
+struct webgpu_run_block {
+	uint32_t width, height;		/* in texels */
+	uint32_t bytes;
+};
+
+int webgpu_run_copy_buffer_texture(struct webgpu_run *run, const struct webgpu_step *step);
+int webgpu_run_copy_texture_buffer(struct webgpu_run *run, const struct webgpu_step *step);
+int webgpu_run_copy_textures(struct webgpu_run *run, const struct webgpu_step *step);
+void webgpu_run_copy_block(const struct webgpu_texture *texture, uint32_t aspects, struct webgpu_run_block *block);
+int webgpu_run_use_place(struct webgpu_run *run, const struct webgpu_texture_place *place, const struct webgpu_extent *size, uint16_t use);
+const struct webgpu_run_whole *webgpu_run_whole_of(const struct webgpu_texture_place *place, const struct webgpu_extent *size, struct webgpu_run_whole *whole);
+void webgpu_run_copy_region(const struct webgpu_texture_place *place, const struct webgpu_extent *size, uint32_t image, VkImageSubresourceLayers *subresource, VkOffset3D *offset, VkExtent3D *extent);
+int webgpu_run_write_texture(void *native, const struct webgpu_texture_write *write, const void *bytes);
+
+/* The samplers (run-sampler.c). */
+int webgpu_run_sampler_make(struct webgpu_run *run, struct webgpu_sampler *sampler, const char **why);
+int webgpu_run_plain_sampler(struct webgpu_run *run, VkSampler *made);
+
+/*
+ * The descriptors (run-sets.c).  webgpu_run_form_native makes the layouts of a
+ * shape, ENOTSUP with *why when the GPU cannot bind it; webgpu_run_set gives
+ * the set of one set of a shape for the bind groups given by index.  The close
+ * comes after webgpu_run_submit_close.
+ */
+int webgpu_run_form_native(struct webgpu_run *run, struct webgpu_form *form, const char **why);
+VkPipelineLayout webgpu_run_form_layout(const struct webgpu_form *form);
+int webgpu_run_set(struct webgpu_run *run, struct webgpu_form *form, uint32_t set, struct webgpu_group *const *groups, VkDescriptorSet *made);
+void webgpu_run_group_release(struct webgpu_run *run, struct webgpu_object *object);
+void webgpu_run_set_freed(struct webgpu_run *run, VkDescriptorSet set);
+void webgpu_run_sets_close(struct webgpu_run *run);
+
+/*
+ * The parts of one texture a command writes all of, so that they need no
+ * zeros first; webgpu_run_written marks them once the command is recorded.
+ */
+struct webgpu_run_whole {
+	struct webgpu_object *resource;
+	struct webgpu_range range;
+};
+
+/*
+ * The uses of a command (run-barrier.c).  webgpu_run_scope_begin empties
+ * run->scope, webgpu_run_use adds a buffer to it and webgpu_run_use_texture
+ * some layers of a level of a texture in the WEBGPU_ASPECT bits given;
+ * webgpu_run_enter records the zeros of what was never written, but the parts
+ * in whole (NULL for none), and then the barriers: 0, ENOMEM or EIO.
+ * webgpu_run_reads gives every read a resource can be put to.
+ */
+int webgpu_run_scope_begin(struct webgpu_run *run);
+int webgpu_run_use(struct webgpu_run *run, struct webgpu_buffer *buffer, uint16_t use);
+int webgpu_run_use_texture(struct webgpu_run *run, struct webgpu_texture *texture, uint32_t level, uint32_t base_layer, uint32_t layers, uint32_t aspects, uint16_t use);
+int webgpu_run_enter(struct webgpu_run *run, struct webgpu_scope *scope, const struct webgpu_run_whole *whole);
+void webgpu_run_written(const struct webgpu_run_whole *whole);
+void webgpu_run_reads(const struct webgpu_object *resource, VkPipelineStageFlags *stages, VkAccessFlags *access);
+void webgpu_run_barrier_masks(const struct webgpu_object *resource, uint16_t before, uint16_t after, struct webgpu_run_masks *masks);
+
+/* The compute pipelines (run-pipeline.c); the close comes after webgpu_run_submit_close. */
+int webgpu_run_pipeline_make(struct webgpu_run *run, struct webgpu_compute_pipeline *pipeline, const char **why);
+void webgpu_run_pipeline_release(struct webgpu_run *run, struct webgpu_object *object);
+VkPipeline webgpu_run_pipeline_of(const struct webgpu_object *object);
+void webgpu_run_pipelines_close(struct webgpu_run *run);
+
+/* The queue's submit (run-steps.c), of the backend table. */
+int webgpu_run_submit(void *native, struct webgpu_commands *const *commands, uint32_t count);
 
 /* The most bytes of commands a run of run.c had queued at once. */
 uint64_t webgpu_run_queued_most(struct webgpu_run *run);

@@ -888,7 +888,7 @@ static void list_deco_column(struct list_walk *walk, const struct list_deco *dec
 static void list_deco_fade(struct list_walk *walk, const struct list_deco *deco, layout_unit x, layout_unit width, float row, float cover, uint32_t color);
 static void list_deco_line(struct list_walk *walk, const struct list_deco *deco, layout_unit left, layout_unit right, layout_unit edge, int away);
 static int list_ink_kept(uint32_t code_point);
-static int list_glyph_ink(struct text_system *text, const struct text_font *font, uint32_t code_point, float top, float bottom, int *left, int *right);
+static int list_glyph_ink(struct text_system *text, const struct text_font *font, uint32_t code_point, int64_t pen, int across, float top, float bottom, int *left, int *right);
 static void list_deco_skipping(struct list_walk *walk, const struct list_deco *deco, const struct layout_fragment *fragment,
     const struct paint_glyph *glyphs, size_t count, layout_unit x, layout_unit baseline, layout_unit edge, int away);
 static void list_text_decoration(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_glyph *glyphs, size_t count,
@@ -991,6 +991,8 @@ static int list_vt_left_out(const struct list_walk *walk, const struct layout_bo
 static int list_vt_inline_left_out(const struct list_walk *walk, const struct layout_box *node, const struct layout_box *block);
 static void list_vt_image(struct list_walk *walk, const struct layout_box *box);
 static int list_vt_paint(struct list_walk *walk, const struct layout_box *capture);
+static void list_vt_group_open(struct list_walk *walk, const struct layout_stack_entry *turn);
+static void list_vt_group_close(struct list_walk *walk);
 static void list_background_image(struct list_walk *walk, const struct layout_box *box, const struct list_area *area, const struct list_area *painting, const struct layout_box *clip_box, const struct layout_box *origin_box);
 static void list_background_origin(const struct layout_box *box, int origin, const struct list_area *area, struct list_area *placed);
 static void list_background_layer(struct list_walk *walk, const struct layout_box *box, const struct css_background_layer *layer, const struct img_bitmap *image, const struct list_area *area, const struct list_area *painting, const struct layout_box *clip_box, uint32_t tint);
@@ -10357,9 +10359,10 @@ list_ink_kept(
 
 /*
  * Finds where a glyph's ink crosses a band of rows, top to bottom in
- * pixels down from the baseline's pixel row: its leftmost pixel with ink
- * and the pixel past its rightmost, from the pen's pixel, as the renderers
- * place its bitmap.  1 when it crosses, 0 when it does not, else an error
+ * pixels down from the baseline's pixel row: its leftmost pixel column with
+ * ink and the column past its rightmost, as the renderers place its bitmap
+ * for a pen at pen (across: a horizontal line's, placed as text_glyph_at
+ * places it; else on a whole pixel).  1 when it crosses, 0 when it does not, else an error
  * (an error number below 0).  Only a glyph whose box reaches the band has
  * its bitmap drawn.
  */
@@ -10368,6 +10371,8 @@ list_glyph_ink(
 	struct text_system *text,
 	const struct text_font *font,
 	uint32_t code_point,
+	int64_t pen,
+	int across,
 	float top,
 	float bottom,
 	int *left,
@@ -10376,6 +10381,7 @@ list_glyph_ink(
 	struct text_glyph glyph;
 	struct text_font run;
 	const uint8_t *pixels;
+	int pixel;
 	int first;
 	int last;
 	int row;
@@ -10383,7 +10389,11 @@ list_glyph_ink(
 	int error;
 
 	/* The glyph's rows the band covers; a glyph without ink, or whose box misses the band, crosses nothing. */
-	error = text_glyph(text, font, code_point, 0, &glyph);
+	pixel = (int)floorf(layout_to_px((layout_unit)pen) + 0.5f);
+	if (across)
+		error = text_glyph_at(text, font, code_point, pen, 0, &glyph, &pixel);
+	else
+		error = text_glyph(text, font, code_point, 0, &glyph);
 	if (error != 0)
 		return -error;
 	if (glyph.width <= 0 || glyph.height <= 0)
@@ -10410,7 +10420,10 @@ list_glyph_ink(
 		run.palette = glyph.palette;
 		run.composite = 0;
 	}
-	error = text_glyph(text, &run, code_point, 1, &glyph);
+	if (across)
+		error = text_glyph_at(text, &run, code_point, pen, 1, &glyph, &pixel);
+	else
+		error = text_glyph(text, &run, code_point, 1, &glyph);
 	if (error != 0)
 		return -error;
 	if (glyph.bitmap == NULL)
@@ -10436,8 +10449,8 @@ list_glyph_ink(
 	}
 	if (*right < *left)
 		return 0;
-	*left += glyph.left;
-	*right += glyph.left + 1;
+	*left += pixel + glyph.left;
+	*right += pixel + glyph.left + 1;
 	return 1;
 }
 
@@ -10473,7 +10486,7 @@ list_deco_skipping(
 	float top;
 	float bottom;
 	float margin;
-	float pen;
+	int64_t pen;
 	size_t index;
 	int all;
 	int ink_left;
@@ -10519,16 +10532,16 @@ list_deco_skipping(
 			continue;
 		if (!all && list_ink_kept(glyphs[index].code_point))
 			continue;
-		crossed = list_glyph_ink(walk->text, &fragment->font, glyphs[index].code_point, top, bottom, &ink_left, &ink_right);
+		pen = (int64_t)x + (int64_t)glyphs[index].x;
+		crossed = list_glyph_ink(walk->text, &fragment->font, glyphs[index].code_point, pen, deco->turn == 0, top, bottom, &ink_left, &ink_right);
 		if (crossed < 0) {
 			walk->error = -crossed;
 			return;
 		}
 		if (crossed == 0)
 			continue;
-		pen = floorf(layout_to_px(x + glyphs[index].x) + 0.5f);
-		cut_left = layout_from_px(floorf(pen + (float)ink_left - margin + 0.5f));
-		cut_right = layout_from_px(floorf(pen + (float)ink_right + margin + 0.5f));
+		cut_left = layout_from_px(floorf((float)ink_left - margin + 0.5f));
+		cut_right = layout_from_px(floorf((float)ink_right + margin + 0.5f));
 		if (pending && cut_left <= gap_right) {
 			gap_left = cut_left < gap_left ? cut_left : gap_left;
 			gap_right = cut_right > gap_right ? cut_right : gap_right;
@@ -20787,6 +20800,47 @@ list_vt_blocked(
 }
 
 /*
+ * Opens the group of an inline box's turn (a filter's and the like) in the
+ * walk that paints what is captured: it opens no groups for the layers, and
+ * the lines of an inline box make none for the box whose turn they paint.
+ */
+static void
+list_vt_group_open(
+	struct list_walk *walk,
+	const struct layout_stack_entry *turn)
+{
+	const struct layout_box *box;
+	int grouped;
+
+	/* Only an inline box's turn that paints, of a box with a group of its own. */
+	box = turn->box;
+	if (box->kind != LAYOUT_INLINE || turn->part == LAYOUT_STACK_BACKGROUND)
+		return;
+	grouped = list_effect_grouped(walk, box);
+	if (!grouped || walk->error != 0)
+		return;
+
+	/* The group, held so that the lines leave the box's opacity to it. */
+	walk->group_items[walk->group_depth] = walk->list->items.count;
+	list_group_begin(walk, box);
+	walk->groups[walk->group_depth++] = box;
+}
+
+/* Ends the group list_vt_group_open opened, if it opened one. */
+static void
+list_vt_group_close(
+	struct list_walk *walk)
+{
+	const struct layout_box *box;
+
+	if (walk->group_depth == 0)
+		return;
+	walk->group_depth--;
+	box = walk->groups[walk->group_depth];
+	list_group_end(walk, walk->group_items[walk->group_depth], box, NULL, 1, box->style->opacity);
+}
+
+/*
  * Paints the page's live content (capture NULL: all of it but the named boxes, over its canvas) or one named box
  * with what is inside it, into the walk's list in the document's coordinates.
  */
@@ -20844,11 +20898,13 @@ list_vt_paint(
 			if (fade <= LIST_OPACITY_NONE)
 				continue;
 			clips = list_layer_clips(&sub, layer, NULL, NULL);
+			list_vt_group_open(&sub, turn);
 			first = sub.list->items.count;
 			list_layer_turn(&sub, turn);
 			list_layer_scale(&sub, first, layer, NULL);
 			if (fade < 1.0f)
 				list_fade(&sub, first, fade);
+			list_vt_group_close(&sub);
 			while (clips > 0) {
 				list_unclip(&sub);
 				clips--;
@@ -20894,6 +20950,7 @@ list_vt_paint(
 			if (fade <= LIST_OPACITY_NONE)
 				continue;
 			clips = list_layer_clips(&sub, layer, capture, NULL);
+			list_vt_group_open(&sub, turn);
 			first = sub.list->items.count;
 			if (layer->kind == LAYOUT_INLINE || layer->kind == LAYOUT_REPLACED)
 				list_layer_turn(&sub, turn);
@@ -20902,6 +20959,7 @@ list_vt_paint(
 			list_layer_scale(&sub, first, layer, capture);
 			if (fade < 1.0f)
 				list_fade(&sub, first, fade);
+			list_vt_group_close(&sub);
 			while (clips > 0) {
 				list_unclip(&sub);
 				clips--;

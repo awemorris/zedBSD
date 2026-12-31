@@ -24,12 +24,14 @@
 #include "webgpu/buffer.h"
 #include "webgpu/copy.h"
 #include "webgpu/device.h"
+#include "webgpu/draw.h"
 #include "webgpu/encoder.h"
 #include "webgpu/group.h"
 #include "webgpu/layout-object.h"
 #include "webgpu/binder.h"
 #include "webgpu/module.h"
 #include "webgpu/pipeline.h"
+#include "webgpu/render-pass.h"
 #include "webgpu/sampler.h"
 #include "webgpu/session.h"
 #include "webgpu/stream.h"
@@ -88,6 +90,28 @@ enum webgpu_op {
 	WEBGPU_OP_DISPATCH,
 	WEBGPU_OP_DISPATCH_INDIRECT,
 	WEBGPU_OP_COMPUTE_END,
+	WEBGPU_OP_RENDER_PIPELINE,
+	WEBGPU_OP_RENDER_PIPELINE_ASYNC,
+	WEBGPU_OP_RENDER_PASS,
+	WEBGPU_OP_SET_VIEWPORT,
+	WEBGPU_OP_SET_SCISSOR,
+	WEBGPU_OP_SET_BLEND_CONSTANT,
+	WEBGPU_OP_SET_STENCIL_REFERENCE,
+	WEBGPU_OP_BEGIN_OCCLUSION,
+	WEBGPU_OP_END_OCCLUSION,
+	WEBGPU_OP_RENDER_END,
+	WEBGPU_OP_SET_RENDER_PIPELINE,
+	WEBGPU_OP_SET_INDEX_BUFFER,
+	WEBGPU_OP_SET_VERTEX_BUFFER,
+	WEBGPU_OP_SET_RENDER_GROUP,
+	WEBGPU_OP_SET_RENDER_IMMEDIATES,
+	WEBGPU_OP_DRAW,
+	WEBGPU_OP_DRAW_INDEXED,
+	WEBGPU_OP_DRAW_INDIRECT,
+	WEBGPU_OP_DRAW_INDEXED_INDIRECT,
+	WEBGPU_OP_BUNDLE_ENCODER,
+	WEBGPU_OP_BUNDLE_FINISH,
+	WEBGPU_OP_EXECUTE_BUNDLES,
 	WEBGPU_OP_COUNT
 };
 
@@ -345,6 +369,22 @@ struct webgpu_command_compute_pipeline {
 	const char *label;
 };
 
+/*
+ * createRenderPipeline and createRenderPipelineAsync (promise 0 for the
+ * former); the stages' texts and constants, the descriptor's buffers and
+ * attributes and the label are tails.  layout is NULL for "auto"; the fragment
+ * stage is used when the descriptor's fragment_given is not 0.
+ */
+struct webgpu_command_render_pipeline {
+	struct webgpu_device *device;
+	struct webgpu_render_pipeline *pipeline;
+	struct webgpu_pipeline_layout *layout;
+	struct webgpu_stage_descriptor vertex, fragment;
+	struct webgpu_render_descriptor descriptor;
+	uint64_t promise;
+	const char *label;
+};
+
 /* getBindGroupLayout; the layout is the page's new handle. */
 struct webgpu_command_pipeline_group_layout {
 	struct webgpu_object *pipeline;
@@ -404,6 +444,46 @@ struct webgpu_command_compute_end {
 };
 
 /*
+ * beginRenderPass; the color attachments, which the putter bounds and which
+ * hold the handles of the views, and the label are tails.
+ */
+struct webgpu_command_render_pass {
+	struct webgpu_encoder *encoder;
+	struct webgpu_render_pass *pass;
+	struct webgpu_render_pass_descriptor descriptor;
+	const char *label;
+};
+
+/* setViewport. */
+struct webgpu_command_viewport {
+	struct webgpu_render_pass *pass;
+	float x, y, width, height, min_depth, max_depth;
+};
+
+/* setScissorRect. */
+struct webgpu_command_scissor {
+	struct webgpu_render_pass *pass;
+	uint32_t x, y, width, height;
+};
+
+/* setBlendConstant. */
+struct webgpu_command_blend_constant {
+	struct webgpu_render_pass *pass;
+	double color[4];
+};
+
+/* setStencilReference and beginOcclusionQuery: value is the reference or the index. */
+struct webgpu_command_render_value {
+	struct webgpu_render_pass *pass;
+	uint32_t value;
+};
+
+/* endOcclusionQuery and end of a render pass. */
+struct webgpu_command_render_name {
+	struct webgpu_render_pass *pass;
+};
+
+/*
  * What the stream needs to know of an operation: the size of its payload, what
  * runs it, where in the payload its block is (-1 for none), and whether it is
  * one the device's thread must have at once.
@@ -419,5 +499,89 @@ struct webgpu_command_info {
 const struct webgpu_command_info *webgpu_command_info(enum webgpu_op op);
 void webgpu_dispatch(struct webgpu_session *session, struct webgpu_chunk *chunk);
 void webgpu_chunk_discard(struct webgpu_chunk *chunk);
+
+/*
+ * The drawing commands of a render pass or a render bundle encoder: the
+ * recorder is either.
+ */
+struct webgpu_command_render_pipeline_set {
+	struct webgpu_recorder *recorder;
+	struct webgpu_render_pipeline *pipeline;
+};
+
+/* setIndexBuffer; has_size is 0 for a size left out. */
+struct webgpu_command_index_buffer {
+	struct webgpu_recorder *recorder;
+	struct webgpu_buffer *buffer;
+	uint64_t offset;
+	uint64_t size;
+	uint32_t format;		/* enum webgpu_index_format */
+	uint32_t has_size;
+};
+
+/* setVertexBuffer; buffer NULL clears the slot, has_size is 0 for a size left out. */
+struct webgpu_command_vertex_buffer {
+	struct webgpu_recorder *recorder;
+	struct webgpu_buffer *buffer;
+	uint64_t offset;
+	uint64_t size;
+	uint32_t slot;
+	uint32_t has_size;
+};
+
+/* setBindGroup; group NULL clears the slot, and the dynamic offsets are a tail. */
+struct webgpu_command_render_group {
+	struct webgpu_recorder *recorder;
+	struct webgpu_group *group;
+	const uint32_t *offsets;
+	uint32_t index;
+	uint32_t count;
+};
+
+/* setImmediates; the bytes are not kept, so only their count is sent. */
+struct webgpu_command_render_immediates {
+	struct webgpu_recorder *recorder;
+	uint64_t size;
+	uint32_t offset;
+};
+
+/* draw and drawIndexed: count is of vertices or indices; base_vertex is drawIndexed's. */
+struct webgpu_command_draw {
+	struct webgpu_recorder *recorder;
+	uint32_t count;
+	uint32_t instances;
+	uint32_t first;
+	int32_t base_vertex;
+	uint32_t first_instance;
+};
+
+/* drawIndirect and drawIndexedIndirect. */
+struct webgpu_command_draw_indirect {
+	struct webgpu_recorder *recorder;
+	struct webgpu_buffer *buffer;
+	uint64_t offset;
+};
+
+/* createRenderBundleEncoder; the color formats and the label are tails. */
+struct webgpu_command_bundle_encoder {
+	struct webgpu_device *device;
+	struct webgpu_bundle_encoder *encoder;
+	struct webgpu_bundle_descriptor descriptor;
+	const char *label;
+};
+
+/* finish of a render bundle encoder; the label is a tail. */
+struct webgpu_command_bundle_finish {
+	struct webgpu_bundle_encoder *encoder;
+	struct webgpu_bundle *bundle;
+	const char *label;
+};
+
+/* executeBundles; the handles of the bundles are a tail. */
+struct webgpu_command_execute_bundles {
+	struct webgpu_render_pass *pass;
+	struct webgpu_bundle *const *bundles;
+	uint32_t count;
+};
 
 #endif

@@ -946,6 +946,8 @@ struct bind_clipboard_calls {
 #define BIND_FOCUS_MOUSE	7
 /* Or the element a fragment navigation just reached: it takes the focus when it can, else the focus goes and Tab starts from it. */
 #define BIND_FOCUS_FRAGMENT	8
+/* Or the element around a text a URL names: only Tab's starting point moves there; the focus stays where it is. */
+#define BIND_FOCUS_START	9
 /* Or-ed into a focus()'s how: the scroll stays (preventScroll); otherwise the element is brought into view. */
 #define BIND_FOCUS_KEEP_SCROLL	0x100
 
@@ -1157,14 +1159,13 @@ struct bind_host {
 	int (*pseudo_box)(void *context, struct dom_node *node, int pseudo, struct bind_box *box);
 	/* Paints the document an <iframe> shows now and keeps it, to show while the frame holds its painting. */
 	int (*frame_capture)(void *context, struct dom_element *element);
-	/* A frame's document's view transition: view_transition's steps, and the milliseconds the animations of its shown tree run in all, for the <iframe> element holding it. */
+	/* A frame's document's view transition: view_transition's steps, for the <iframe> element holding it. */
 	int (*frame_view_transition)(void *context, struct dom_element *element, int step);
 	/*
 	 * An iframe element is leaving its document (before it is unlinked): the page forgets what it kept for it.  It
 	 * allocates no cell, collects nothing, runs no script and does not change the tree.
 	 */
 	void (*frame_removed)(void *context, struct dom_element *element);
-	double (*frame_view_transition_duration)(void *context, struct dom_element *element);
 	/*
 	 * An object URL of a window that names a Blob is about to be revoked: the page starts the loads of its frames
 	 * that point to it now, so that they read it as they were pointed to it.  It runs no script of the page.
@@ -1393,12 +1394,6 @@ struct bind_host {
 	void (*view_transition_active)(void *context, int active, struct vm_string **types, size_t count);
 	/* A view transition's step: 1 captures the old state, 2 makes the new one and shows the tree, 0 ends it; returns whether it could be made. */
 	int (*view_transition)(void *context, int step);
-	/* The milliseconds the shown transition's animations run in all, as the last layout tells them; -1 when it does not tell them yet. */
-	double (*view_transition_duration)(void *context);
-	/* What a script's animation of a view transition pseudo-element (CSS_PSEUDO_ELEMENT_VT_*) of a name gives now, as declarations (empty: nothing). */
-	/* Sets how long the shown transition's animations have run. */
-	void (*view_transition_time)(void *context, double milliseconds);
-	void (*view_transition_time_of)(void *context, double milliseconds, int pseudo, const struct vm_string *name);
 	/*
 	 * Notes the change of the elements with a running transition (the next frame computes their styles again); gives how many still
 	 * run, and *rest the milliseconds until the next step of the animations that only turn when none does (0: none turns; -1: all of
@@ -1438,8 +1433,12 @@ struct bind_host {
 	int (*import_module)(void *context, struct bind_window *window, const char *specifier, const char *base, int json, unsigned source_flags, vm_value *promise);
 	/* Writes a wrap=hard textarea's value with line feeds inserted at its visual soft wraps; sets *wrapped to 1 when a box was laid out. */
 	int (*textarea_wrapped_value)(void *context, struct dom_element *element, struct wb_units *out, int *wrapped);
-	/* Appends the shown transition's names, "name flags" per line (1: old snapshot, 2: new snapshot). */
-	int (*view_transition_names)(void *context, struct wb_units *units);
+	/*
+	 * Appends the text of a view transition's pseudo-element by the number the motions keep it by (CSS_PSEUDO_NAMED), in an element's
+	 * document: "::view-transition-group(name)".  ENOENT when no transition of it has the number.
+	 */
+	int (*view_transition_pseudo_name)(void *context, const struct dom_element *element, int pseudo, struct wb_units *units);
+	/* What a script's animation of a view transition pseudo-element (CSS_PSEUDO_ELEMENT_VT_*) of a name gives now, as declarations (empty: nothing). */
 	void (*view_transition_style)(void *context, int pseudo, const struct vm_string *name, const char *text);
 	/* Tells where the web faces of a document that a font names for a text's code points are (enum bind_fonts_state), fetching those not asked for when start.  0 or ENOMEM. */
 	int (*fonts_load)(void *context, struct dom_document *document, const struct css_canvas_font *font, const uint32_t *points, size_t count, int start, int *state);
@@ -1474,7 +1473,7 @@ struct bind_host {
 	 * leaves the element if it has it), or moves it into a dialog or a popover that was just shown (BIND_FOCUS_DIALOG,
 	 * _POPOVER: to the element of it that takes it, which settles the document's autofocus), or into the element's
 	 * document as its window's focus() does (BIND_FOCUS_WINDOW), or to where a fragment navigation went
-	 * (BIND_FOCUS_FRAGMENT).  Nothing happens for an element that cannot be
+	 * (BIND_FOCUS_FRAGMENT), or only moves Tab's starting point (BIND_FOCUS_START).  Nothing happens for an element that cannot be
 	 * focused; the events run before focus returns.
 	 */
 	struct dom_element *(*focused)(void *context, struct dom_document *document);
@@ -1750,6 +1749,21 @@ int bind_origin_owns_response(const struct bind_origin *origin, const char *url,
 const struct bind_origin *bind_window_origin(const struct bind_window *window);
 /* Gives a window's document its origin (before its first script runs). */
 void bind_window_set_origin(struct bind_window *window, const struct bind_origin *origin);
+
+/* How a document with a fragment directive was loaded (text-target.c). */
+struct bind_text_arrival {
+	const char *directive;		/* NULL: none */
+	const char *initiator;		/* the origin of the document that started it, NULL for the program */
+	int user;			/* a user's activation, or the program, stands behind it */
+	int program;			/* the program's own (its address field, a bookmark) */
+	int history;			/* a traversal or a reload */
+	int alone;			/* no other window can reach this one */
+	int scrollable_type;		/* text/html or text/plain */
+};
+/* Gives the window the directive its document was loaded with, before any script of it runs.  Returns 0 or ENOMEM. */
+int bind_window_set_text_arrival(struct bind_window *window, const struct bind_text_arrival *arrival);
+/* Tells whether that directive may scroll the document to what it names. */
+int bind_text_target_allowed(const struct bind_window *window, const struct bind_text_arrival *arrival);
 /* The sandboxing flags a list of sandbox tokens sets: a sandbox attribute's value, or a policy's sandbox directive's (frame.c). */
 unsigned bind_sandbox_tokens_flags(const char *text, size_t length);
 
@@ -1932,8 +1946,8 @@ void bind_window_set_load_ended(struct bind_window *window);
 /* Tells a window's queued refresh that the load has completed; drops the refresh of a document that is left or stopped. */
 int bind_refresh_loaded(struct bind_window *window);
 void bind_window_drop_refresh(struct bind_window *window);
-/* Scrolls to the fragment of the document's URL after its parse (environment.c). */
-int bind_scroll_to_url_fragment(struct bind_window *window, int *present);
+/* Scrolls to the text its directive names or else the fragment of the document's URL, after its parse (environment.c). */
+int bind_scroll_to_url_fragment(struct bind_window *window, int last, int *present);
 void bind_window_set_unloading(struct bind_window *window);
 /* Records that the window's page was left or is shown again, firing visibilitychange at its document when the visibility state ("hidden" or "visible") changes. */
 int bind_window_set_hidden(struct bind_window *window, int hidden);
@@ -1945,6 +1959,8 @@ void bind_window_start_background(struct bind_window *window);
 void bind_window_reveal_hold(struct bind_window *window);
 void bind_window_reveal_show(struct bind_window *window);
 void bind_window_reveal_arm(struct bind_window *window);
+/* Nonzero broken: a shown view transition cannot go on and is skipped once the next rendering update is done; 0: it has ended (timer.c). */
+void bind_window_view_transition_break(struct bind_window *window, int broken);
 /* Fires pageswap at a window about to be left for next's document (session.c). */
 int bind_fire_page_swap(struct bind_window *window, struct bind_window *next, int type, int shared);
 int bind_fire_frame_page_swap(struct bind_window *window, const char *url, int shared);
@@ -2481,6 +2497,14 @@ struct bind_highlight_range {
 	uint32_t start_offset;
 	uint32_t end_offset;
 };
+
+/*
+ * The text a URL's text directive named, marked on the window (text-target.c): bind_text_target_apply puts a waiting
+ * directive to the document, saying whether to scroll to the first place; the marked places are read by number.
+ */
+int bind_text_target_apply(struct bind_window *window, int last, int *scroll);
+size_t bind_text_target_count(const struct bind_window *window);
+int bind_text_target_range(struct bind_window *window, size_t index, struct bind_highlight_range *out);
 
 int bind_highlights_stale(const struct bind_window *window);
 void bind_highlights_moved(struct bind_window *window);

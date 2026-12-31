@@ -44,7 +44,7 @@
 #define CASCADE_BASIS_LAYOUT_NONNEGATIVE	(-3.0f)
 
 /* How many lengths of a style cascade_style_hold looks at. */
-#define CASCADE_HOLD_LENGTHS 44
+#define CASCADE_HOLD_LENGTHS 57
 
 /* The font size of the root before any style sets it, in pixels. */
 #define CASCADE_DEFAULT_FONT_SIZE	16.0f
@@ -352,6 +352,13 @@ struct cascade_kept {
 #define CASCADE_ANIM_MIXED_TOKENS 12
 /* How many custom properties of its own an element's registered ones are given their computed values among without taking memory for the list. */
 #define CASCADE_CUSTOMS_COMPUTED 64
+
+/* The values the transitions of an element's registered custom properties show, which its cascade is made again with. */
+struct cascade_moved {
+	int count;
+	struct css_declaration declarations[CASCADE_ANIM_CUSTOMS];
+	struct css_token tokens[CASCADE_ANIM_CUSTOMS][CASCADE_ANIM_MIXED_TOKENS];
+};
 
 /* An @property rule of one of the engine's sheets (the sheet by its place in the engine's list, whose media lists it is under too). */
 struct cascade_registration {
@@ -765,10 +772,8 @@ struct cascade_work {
 	int vt_class_count;
 	int vt_names;
 	int vt_siblings;
-	/* Whether a script set the time of its animations, which a paused one shows then too. */
-	int vt_timed;
-	/* The seconds the view transition's animations have run for the pseudo-element being styled (negative: no clock). */
-	float vt_elapsed;
+	/* The number of its name (0 for ::view-transition), by which its clocks are kept (-1: no clock is made or read). */
+	int vt_serial;
 	/* The element being styled. */
 	struct dom_element *current;
 	/* The @scope root :scope and & stand for while a scoped selector is matched (NULL: the root element). */
@@ -848,6 +853,8 @@ struct cascade_work {
 	void *visited_read_context;
 	/* Where a lane's cascade leaves what it would have set outside the style (NULL while none runs). */
 	struct css_cascade_record *record;
+	/* The values the transitions of the element's registered custom properties show, while the cascade is made again with them. */
+	const struct cascade_moved *moved;
 	/*
 	 * Nonzero while the cascade is made again with the font size the element shows: font_shown, which the other lengths are
 	 * measured from, and font_start, the one it shows without its animations, which they start from.
@@ -1776,6 +1783,7 @@ static void cascade_custom_name_put(struct cascade_custom_name *names, size_t ma
 static const struct css_custom *cascade_custom_name_find(const struct cascade_custom_name *names, size_t mask, const struct vm_string *atom);
 static size_t cascade_custom_name_place(const struct vm_string *atom, size_t mask);
 static int cascade_custom_keyword(const struct css_token *tokens, size_t count);
+static int cascade_custom_mix(struct css_engine *engine, const struct css_style *style, const struct css_style *parent, const struct css_property_rule *rule, struct vm_string *name, const struct css_declaration *from, const struct css_declaration *to, float share, int slot);
 static int cascade_custom_end(struct css_engine *engine, const struct css_style *style, const struct css_style *parent, const struct css_property_rule *rule, struct vm_string *name, const struct css_declaration *declaration, const struct css_token **tokens, size_t *count);
 static int cascade_registry_add(struct css_engine *engine);
 static size_t cascade_pointer_place(uintptr_t value, size_t capacity);
@@ -1848,6 +1856,8 @@ static int cascade_style_same_but_custom(const struct css_style *kept, const str
 static int cascade_element_root(const struct dom_element *element);
 static int cascade_pseudo_boxes(const struct css_style *style, int root);
 static int cascade_pseudo_moves(const struct css_engine *engine, int pseudo);
+static int cascade_motion_key(const struct css_engine *engine, int pseudo);
+static int cascade_translate_pending(const struct css_style *style);
 static void cascade_highlight_filter(struct css_engine *engine, struct wb_vector *list);
 static void cascade_letter_filter(struct wb_vector *list);
 static int cascade_style_boxless(const struct dom_element *element, const struct css_style *kept, const struct css_style *style);
@@ -2128,6 +2138,11 @@ static int cascade_mask_property(int property);
 static void cascade_animation_item(struct css_style *style, int property, const struct css_value *value);
 static void cascade_animation_list_apply(struct css_engine *engine, struct css_style *style, int property, const struct css_value *value);
 static void cascade_animation_inherit(struct css_engine *engine, struct css_style *style, const struct css_style *parent, int property);
+static void cascade_timeline_apply(struct css_engine *engine, struct css_style *style, int property, const struct css_value *value);
+static void cascade_timeline_inherit(struct css_engine *engine, struct css_style *style, const struct css_style *parent, int property);
+static struct css_length cascade_timeline_length(struct css_engine *engine, const struct css_value *value, float font_size, int share);
+static void cascade_timeline_uses_store(struct css_engine *engine, struct css_style *style, struct css_timeline_uses *uses);
+static void cascade_timeline_names_store(struct css_engine *engine, struct css_style *style, const struct css_timeline_names *names);
 static void cascade_animation_flush(struct css_engine *engine, struct css_style *style);
 static void cascade_try_styles(struct css_engine *engine, struct css_style *style, const struct css_style *parent);
 static void cascade_animation(struct css_engine *engine, struct dom_element *element, struct css_style *style, const struct css_style *parent, int pseudo);
@@ -2186,7 +2201,10 @@ static void cascade_log_word(struct css_engine *engine, uint32_t value);
 static void cascade_log_entry(struct css_engine *engine, const struct dom_element *element, int outcome, unsigned calls, uint32_t retired, int contained);
 static void cascade_record_start(struct css_cascade_record *record);
 static int cascade_run(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, struct css_cascade_record *record);
-static int cascade_font_shown(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, float start);
+static int cascade_shown_again(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, float start, int font, const struct cascade_moved *moved);
+static int cascade_custom_after(struct css_engine *engine, const struct css_style *parent, const struct css_custom *list, const struct css_custom **after);
+static int cascade_custom_moves(struct css_engine *engine, struct dom_element *element, const struct css_style *style, const struct css_custom *after, const struct css_style *before, int ticked, struct cascade_moved **out, int *started);
+static const struct css_token *cascade_custom_value(const struct css_custom *list, const struct css_property_rule *rule, size_t *count);
 static uint64_t cascade_clock(const struct css_engine *engine);
 static void cascade_stop(struct css_engine *engine, int reason);
 static void cascade_zero_key(const struct css_style *style, int measure, float size, struct css_zero_font *key);
@@ -5762,18 +5780,21 @@ css_engine_compute(
 }
 
 /*
- * Makes the cascade of an element again with the font size its style shows (an animation's or a transition's) in place of the
- * cascade's, for the lengths in font-relative units, and puts the values of the running transitions in it; its animations start
- * from start, the size it shows without them.  The style the cascade gave first stays the one the motions compared.  When the
- * cascade cannot be made again (no memory), the style is left.
+ * Makes the cascade of an element again with what its transitions show: with font, the font size its style shows (an animation's
+ * or a transition's) in place of the cascade's, for the lengths in font-relative units, its animations starting from start, the
+ * size it shows without them; with moved, the values of its registered custom properties that run.  The values of the running
+ * transitions are put in it.  The style the cascade gave first stays the one the motions compared.  When the cascade cannot be
+ * made again (no memory), the style is left.
  */
 static int
-cascade_font_shown(
+cascade_shown_again(
 	struct css_engine *engine,
 	struct dom_element *element,
 	const struct css_style *parent,
 	struct css_style *style,
-	float start)
+	float start,
+	int font,
+	const struct cascade_moved *moved)
 {
 	struct css_cascade_record again_record;
 	struct cascade_share *share_rec;
@@ -5798,10 +5819,12 @@ cascade_font_shown(
 		engine->root_font = engine->work.root_kept_key;
 		engine->root_font_known = engine->work.root_kept_known;
 	}
-	engine->work.font_forced = 1;
+	engine->work.font_forced = font;
 	engine->work.font_shown = style->font_size;
 	engine->work.font_start = start;
+	engine->work.moved = moved;
 	error = cascade_run(engine, element, parent, again, &again_record);
+	engine->work.moved = NULL;
 	engine->work.font_forced = 0;
 	engine->work.share_rec = share_rec;
 	engine->work.share_taint = share_taint;
@@ -5809,7 +5832,8 @@ cascade_font_shown(
 	if (error == 0 && again_record.stop == CSS_STOP_NONE && !again_record.container_missed) {
 		if (engine->motions != NULL)
 			css_motions_keep_moved(engine->motions, element, style, again);
-		again->font_size = style->font_size;
+		if (font)
+			again->font_size = style->font_size;
 
 		/* What the text's transitions go to is measured from the size the element goes to, as the cascade gave it first. */
 		again->text_target = style->text_target;
@@ -5817,6 +5841,196 @@ cascade_font_shown(
 	}
 	free(again);
 	return error;
+}
+
+/* The computed tokens a list of custom properties gives a registered property (the initial value without one; NULL for none). */
+static const struct css_token *
+cascade_custom_value(
+	const struct css_custom *list,
+	const struct css_property_rule *rule,
+	size_t *count)
+{
+	const struct css_custom *node;
+
+	/* By its characters: a list kept from before may be of another engine's atoms. */
+	node = cascade_custom_lookup(list, rule->name);
+	if (node != NULL && !node->invalid) {
+		*count = node->count;
+		return node->tokens;
+	}
+
+	/* Succeeded: the initial value, or none. */
+	*count = rule->initial_count;
+	return rule->initial_count != 0 ? rule->initial : NULL;
+}
+
+/*
+ * Gives in after the custom properties an element goes to without running transitions: list (the ones the cascade gave), with
+ * each inherited registered property it takes from its parent at the parent's after-change value.  Returns 0 or ENOMEM.
+ */
+static int
+cascade_custom_after(
+	struct css_engine *engine,
+	const struct css_style *parent,
+	const struct css_custom *list,
+	const struct css_custom **after)
+{
+	const struct css_property_rule *rule;
+	const struct css_custom *node;
+	const struct css_custom *shown;
+	const struct css_custom *target;
+	struct css_custom draft;
+	size_t index;
+	int error;
+
+	*after = list;
+	if (parent == NULL || parent->custom_after == NULL)
+		return 0;
+	error = cascade_registry_make(engine);
+	if (error != 0)
+		return error;
+
+	/* Each inherited property whose node is the parent's own takes the node of the parent's after-change list. */
+	for (index = 0; index < engine->registered_count; index++) {
+		rule = engine->registered[index];
+		if (!rule->inherits)
+			continue;
+		node = cascade_custom_first(engine, list, rule->name);
+		shown = cascade_custom_first(engine, parent->custom, rule->name);
+		target = cascade_custom_first(engine, parent->custom_after, rule->name);
+		if (node == NULL || node != shown || target == NULL || target == node)
+			continue;
+		draft = *target;
+		draft.next = *after;
+		error = cascade_custom_intern(engine, &draft, after);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Starts, runs and ends the transitions of an element's registered custom properties, those its style's transitions name, to the
+ * values it goes to (after, cascade_custom_after) from the ones kept of the element, or else from those of the style before (NULL:
+ * none).  Gives in out what runs now, mixed, for the cascade to be made again with (NULL when nothing runs; the caller frees it);
+ * started tells whether one began.  Returns 0 or ENOMEM.
+ */
+static int
+cascade_custom_moves(
+	struct css_engine *engine,
+	struct dom_element *element,
+	const struct css_style *style,
+	const struct css_custom *after,
+	const struct css_style *before,
+	int ticked,
+	struct cascade_moved **out,
+	int *started)
+{
+	struct css_motion_custom_shown shown[CASCADE_ANIM_CUSTOMS];
+	struct css_motion_custom *values;
+	struct css_motion_custom *value;
+	const struct css_property_rule *rule;
+	struct cascade_moved *moved;
+	struct css_declaration from;
+	struct css_declaration to;
+	size_t index;
+	int count;
+	int shown_count;
+	int has;
+	int named;
+	int mixed;
+	int slot;
+	int at;
+	int error;
+
+	*out = NULL;
+	*started = 0;
+
+	/* Only an element whose style asks for transitions, or that has something kept of them. */
+	has = css_motions_has_customs(engine->motions, element);
+	if (style->transition_duration == NULL && style->transition_delay == NULL && !has)
+		return 0;
+	error = cascade_registry_make(engine);
+	if (error != 0)
+		return error;
+	if (!has && engine->registered_count == 0)
+		return 0;
+
+	/* The values, now and before, of the registered properties whose syntax mixes and that a transition names. */
+	values = NULL;
+	count = 0;
+	memset(&from, 0, sizeof(from));
+	memset(&to, 0, sizeof(to));
+	for (index = 0; index < engine->registered_count; index++) {
+		rule = engine->registered[index];
+		if (rule->syntax == CSS_SYNTAX_ANY || rule->syntax >= CSS_SYNTAX_OTHER)
+			continue;
+		named = css_motions_custom_named(style, rule->name);
+		if (!named)
+			continue;
+		if (values == NULL) {
+			values = calloc(engine->registered_count, sizeof(*values));
+			if (values == NULL)
+				return ENOMEM;
+		}
+		value = &values[count];
+		value->name = rule->name;
+		value->syntax = rule->syntax;
+		value->tokens = cascade_custom_value(after, rule, &value->count);
+		if (value->tokens == NULL)
+			continue;
+
+		/* The value kept of the element (the style before may be an older one), or that style's when it showed the element. */
+		value->before = css_motions_custom_kept(engine->motions, element, rule->name, &value->before_count);
+		if (value->before == NULL && before != NULL && before->display != CSS_DISPLAY_NONE)
+			value->before = cascade_custom_value(before->custom, rule, &value->before_count);
+		value->mixable = 0;
+		if (value->before != NULL) {
+			from.raw = value->before;
+			from.raw_count = value->before_count;
+			to.raw = value->tokens;
+			to.raw_count = value->count;
+			value->mixable = cascade_custom_mix(engine, style, NULL, rule, rule->name, &from, &to, 0.5f, 0);
+		}
+		count++;
+	}
+	if (count == 0 && !has) {
+		free(values);
+		return 0;
+	}
+	error = css_motions_customs(engine->motions, element, style, values, count, ticked, shown, CASCADE_ANIM_CUSTOMS, &shown_count, started);
+	free(values);
+	if (error != 0 || shown_count == 0)
+		return error;
+
+	/* What runs, mixed at its share. */
+	moved = malloc(sizeof(*moved));
+	if (moved == NULL)
+		return ENOMEM;
+	moved->count = 0;
+	for (at = 0; at < shown_count; at++) {
+		rule = cascade_registration_find(engine, shown[at].name);
+		if (rule == NULL)
+			continue;
+		from.raw = shown[at].from;
+		from.raw_count = shown[at].from_count;
+		to.raw = shown[at].to;
+		to.raw_count = shown[at].to_count;
+		mixed = cascade_custom_mix(engine, style, NULL, rule, rule->name, &from, &to, shown[at].share, 0);
+		if (!mixed)
+			continue;
+		slot = moved->count;
+		moved->declarations[slot] = engine->work.anim_mixed[0];
+		memcpy(moved->tokens[slot], engine->work.anim_mixed_tokens[0], sizeof(moved->tokens[slot]));
+		moved->declarations[slot].raw = moved->tokens[slot];
+		moved->count++;
+	}
+	*out = moved;
+
+	/* Succeeded. */
+	return 0;
 }
 
 /*
@@ -5946,6 +6160,9 @@ css_engine_commit(
 	int error;
 	int hidden;
 	int pseudo_takes;
+	int custom_started;
+	struct cascade_moved *moved;
+	const struct css_custom *after;
 	size_t at;
 
 	/* Only the thread that holds the lend computes styles. */
@@ -6024,14 +6241,35 @@ css_engine_commit(
 		}
 		cascade_style_hold(engine, style);
 
+		/*
+		 * The transitions of the registered custom properties, to the values the element goes to (a parent's running ones aside),
+		 * whose values now the cascade is made again with.
+		 */
+		moved = NULL;
+		custom_started = 0;
+		error = cascade_custom_after(engine, parent, style->custom, &after);
+		if (error == 0)
+			error = cascade_custom_moves(engine, element, style, after, before, ticked, &moved, &custom_started);
+		if (error != 0) {
+			free(starting);
+			return error;
+		}
+		transition_started |= custom_started;
+
 		/* A font size the animations or the transitions moved is the one the lengths in font-relative units are measured from. */
-		if (style->font_size != em_size) {
-			error = cascade_font_shown(engine, element, parent, style, record->font_animated > 0.0f ? record->font_animated : style->font_size);
+		if (style->font_size != em_size || moved != NULL) {
+			error = cascade_shown_again(engine, element, parent, style, record->font_animated > 0.0f ? record->font_animated : style->font_size,
+			    style->font_size != em_size, moved);
+			free(moved);
 			if (error != 0) {
 				free(starting);
 				return error;
 			}
 		}
+
+		/* The after-change list stays beside the shown one while they differ, for the children's transitions. */
+		same = cascade_customs_equal(after, style->custom);
+		style->custom_after = same ? NULL : after;
 	}
 	engine->work.root_kept = NULL;
 
@@ -6064,6 +6302,8 @@ css_engine_commit(
 			/* A list of custom properties is made once for its content, so it is the one kept already; the content is compared as well, to be sure. */
 			if (style->custom != cached->style->custom && cascade_customs_equal(style->custom, cached->style->custom))
 				style->custom = cached->style->custom;
+			if (style->custom_after != cached->style->custom_after && cascade_customs_equal(style->custom_after, cached->style->custom_after))
+				style->custom_after = cached->style->custom_after;
 			same = memcmp(cached->style, style, sizeof(*style)) == 0;
 			outcome = CASCADE_LOG_SAME;
 			if (!same && element->ns == DOM_NS_SVG)
@@ -6250,6 +6490,11 @@ css_engine_retires(
 		customs_equal = cascade_customs_equal(style->custom, cached->style->custom);
 		if (customs_equal)
 			style->custom = cached->style->custom;
+	}
+	if (style->custom_after != cached->style->custom_after) {
+		customs_equal = cascade_customs_equal(style->custom_after, cached->style->custom_after);
+		if (customs_equal)
+			style->custom_after = cached->style->custom_after;
 	}
 
 	/* The children inherit from the style, so any difference may retire what they kept. */
@@ -6837,8 +7082,8 @@ cascade_style_same_but_custom(
 	if (memcmp(kept, style, start) != 0)
 		return 0;
 
-	/* After it, if anything is. */
-	end = start + sizeof(style->custom);
+	/* After it (and the after-change list beside it), if anything is. */
+	end = offsetof(struct css_style, custom_after) + sizeof(style->custom_after);
 	if (end < sizeof(*style) && memcmp((const char *)kept + end, (const char *)style + end, sizeof(*style) - end) != 0)
 		return 0;
 	return 1;
@@ -7043,6 +7288,7 @@ css_style_paint_only(
 	mixed.shadow_count = kept->shadow_count;
 	mixed.opacity = kept->opacity;
 	mixed.custom = kept->custom;
+	mixed.custom_after = kept->custom_after;
 	mixed.font_size_target = kept->font_size_target;
 	mixed.color = kept->color;
 	mixed.color_target = kept->color_target;
@@ -7494,16 +7740,39 @@ cascade_pseudo_boxes(
 
 /*
  * Tells whether the page's motions run the transitions and animations of a pseudo-element: a ::before, an ::after or a ::backdrop,
- * whose box the layout makes, while animations are not suppressed (a view transition's run by its own clock).
+ * whose box the layout makes, or a view transition's while its tree is shown, while animations are not suppressed.
  */
 static int
 cascade_pseudo_moves(
 	const struct css_engine *engine,
 	int pseudo)
 {
-	if (engine->motions == NULL || cascade_animation_suppressed || engine->work.vt_names)
+	if (engine->motions == NULL || cascade_animation_suppressed)
 		return 0;
+	if (engine->work.vt_names)
+		return engine->work.vt_serial >= 0 && pseudo >= CSS_PSEUDO_ELEMENT_VT_ROOT && pseudo <= CSS_PSEUDO_ELEMENT_VT_NEW;
 	return pseudo == CSS_PSEUDO_ELEMENT_BEFORE || pseudo == CSS_PSEUDO_ELEMENT_AFTER || pseudo == CSS_PSEUDO_ELEMENT_BACKDROP;
+}
+
+/* Whether a style's transform is the translation a view transition group's starts with, which the layout places. */
+static int
+cascade_translate_pending(
+	const struct css_style *style)
+{
+	return style->transform_op_count == 1 && style->transform_ops[0].kind == CSS_TRANSFORM_TRANSLATE &&
+	    (style->transform_ops[0].length[0].value == CSS_VT_TRANSLATE_PENDING ||
+	    style->transform_ops[0].length[1].value == CSS_VT_TRANSLATE_PENDING);
+}
+
+/* The number the motions keep a pseudo-element's records under: a view transition's has its name's number (CSS_PSEUDO_NAMED). */
+static int
+cascade_motion_key(
+	const struct css_engine *engine,
+	int pseudo)
+{
+	if (engine->work.vt_names && pseudo >= CSS_PSEUDO_ELEMENT_VT_ROOT && pseudo <= CSS_PSEUDO_ELEMENT_VT_NEW)
+		return CSS_PSEUDO_NAMED(pseudo, engine->work.vt_serial);
+	return pseudo;
 }
 
 /*
@@ -7896,6 +8165,7 @@ css_engine_compute_pseudo(
 	struct cascade_cached *cached;
 	int above;
 	int pseudo_moves;
+	int key;
 	int error;
 
 	/* Only the thread that holds the lend computes styles. */
@@ -7927,16 +8197,18 @@ css_engine_compute_pseudo(
 	 * makes no box (no content, or not in the top layer) has none: it has no style to change from when it makes one again.
 	 */
 	if (cascade_pseudo_moves(engine, pseudo)) {
-		if (pseudo == CSS_PSEUDO_ELEMENT_BACKDROP ? element->popover_open == 0 && element_style->overlay == 0 :
+		key = cascade_motion_key(engine, pseudo);
+		if (engine->work.vt_names ? style->display == CSS_DISPLAY_NONE :
+		    pseudo == CSS_PSEUDO_ELEMENT_BACKDROP ? element->popover_open == 0 && element_style->overlay == 0 :
 		    style->content_kind == CSS_CONTENT_NONE) {
-			css_motions_forget_pseudo(engine->motions, element, pseudo);
+			css_motions_forget_pseudo(engine->motions, element, key);
 		} else {
 			/* Checks whether the owning element or an ancestor is hidden or became displayed with this change. */
 			above = CSS_MOTION_SHOWN;
 			if (element_style->display == CSS_DISPLAY_NONE) {
 				above = CSS_MOTION_HIDDEN;
-			} else {
-				pseudo_moves = css_motions_pseudo_moves(engine->motions, element, pseudo);
+			} else if (!engine->work.vt_names) {
+				pseudo_moves = css_motions_pseudo_moves(engine->motions, element, key);
 				if (style->transition_duration != NULL || style->transition_delay != NULL || pseudo_moves != 0) {
 					above = cascade_shown_above(engine, element);
 					if (above == CSS_MOTION_SHOWN && cached != NULL && cached->element == element &&
@@ -7947,11 +8219,11 @@ css_engine_compute_pseudo(
 
 			/* Forgets stale pseudo-element motion state when the element or an ancestor is hidden or newly displayed. */
 			if (above != CSS_MOTION_SHOWN)
-				css_motions_forget_pseudo(engine->motions, element, pseudo);
+				css_motions_forget_pseudo(engine->motions, element, key);
 
 			/* Applies pseudo-element transitions only when the owning element and its ancestors are displayed. */
 			if (above != CSS_MOTION_HIDDEN) {
-				error = css_motions_apply(engine->motions, engine->intern, element, pseudo, NULL, style, 0, 0, NULL);
+				error = css_motions_apply(engine->motions, engine->intern, element, key, NULL, style, 0, 0, NULL);
 				if (error != 0)
 					return error;
 				cascade_style_hold(engine, style);
@@ -8170,7 +8442,7 @@ css_engine_forget_pseudo(
 	if (engine->style_capacity != 0)
 		cached = cascade_style_slot(engine, element);
 	if (cached != NULL && cached->element == element)
-		cached->pseudo_takes &= ~(1 << pseudo);
+		cached->pseudo_takes &= ~(1 << CSS_PSEUDO_KIND(pseudo));
 
 	/* What ran of it. */
 	if (engine->motions != NULL)
@@ -8288,7 +8560,7 @@ css_engine_compute_vt_pseudo(
 	const struct vm_string *name,
 	const struct vm_string *classes,
 	int siblings,
-	float elapsed,
+	int serial,
 	const struct css_style *parent,
 	struct css_style *style)
 {
@@ -8304,7 +8576,6 @@ css_engine_compute_vt_pseudo(
 	/* The classes are the words of a list; the first four count. */
 	engine->work.vt_name = name;
 	engine->work.vt_siblings = siblings & (CSS_VT_FIRST | CSS_VT_LAST);
-	engine->work.vt_timed = (siblings & CSS_VT_TIMED) != 0;
 	engine->work.vt_class_count = 0;
 	if (classes != NULL) {
 		length = classes->length;
@@ -8324,11 +8595,24 @@ css_engine_compute_vt_pseudo(
 		}
 	}
 	engine->work.vt_names = 1;
-	engine->work.vt_elapsed = elapsed;
+	engine->work.vt_serial = serial;
 	error = css_engine_compute_pseudo(engine, element, pseudo, parent, style);
 	engine->work.vt_names = 0;
-	engine->work.vt_elapsed = -1.0f;
 	return error;
+}
+
+/* The time the first animation of a view transition's pseudo-element has run (css_motions_pseudo_elapsed, of the engine's motions). */
+int
+css_engine_pseudo_elapsed(
+	const struct css_engine *engine,
+	const struct dom_element *element,
+	int pseudo,
+	float *seconds)
+{
+	int found;
+
+	found = css_motions_pseudo_elapsed(engine->motions, element, pseudo, seconds);
+	return found;
 }
 
 /*
@@ -16191,6 +16475,15 @@ cascade_customs_make(
 			return error;
 	}
 
+	/* The values the element's transitions of registered custom properties show win over every declaration, !important ones too. */
+	for (index = 0; engine->work.moved != NULL && engine->work.pseudo_styled == CSS_PSEUDO_ELEMENT_NONE &&
+	    index < (size_t)engine->work.moved->count; index++) {
+		shown = &engine->work.moved->declarations[index];
+		error = cascade_custom_declare(engine, style, inherited, drafts, owned, made, shown->custom_name, shown->raw, shown->raw_count, NULL);
+		if (error != 0)
+			return error;
+	}
+
 	/* An element that declares none shares the list it starts from. */
 	if (style->custom == start)
 		return 0;
@@ -20810,6 +21103,12 @@ cascade_style_hold(
 			lengths[count++] = &style->offset_path->at[side];
 	}
 	lengths[count++] = &style->offset_distance;
+	lengths[count++] = &style->stroke_width;
+	lengths[count++] = &style->stroke_dashoffset;
+	for (side = 0; side < 4; side++)
+		lengths[count++] = &style->scroll_padding[side];
+	for (side = 0; side < 7; side++)
+		lengths[count++] = &style->svg_geometry[side];
 
 	/* The ones that hold an entry. */
 	for (index = 0; index < count; index++) {
@@ -28906,6 +29205,17 @@ cascade_apply(
 	case CSS_PROP_POSITION_VISIBILITY:
 		style->position_visibility = (int)value->number;
 		break;
+	case CSS_PROP_ANIMATION_TIMELINE:
+	case CSS_PROP_ANIMATION_RANGE_START:
+	case CSS_PROP_ANIMATION_RANGE_END:
+	case CSS_PROP_SCROLL_TIMELINE_NAME:
+	case CSS_PROP_SCROLL_TIMELINE_AXIS:
+	case CSS_PROP_VIEW_TIMELINE_NAME:
+	case CSS_PROP_VIEW_TIMELINE_AXIS:
+	case CSS_PROP_VIEW_TIMELINE_INSET:
+	case CSS_PROP_TIMELINE_SCOPE:
+		cascade_timeline_apply(engine, style, property, value);
+		break;
 	case CSS_PROP_ANCHOR_NAME:
 		style->anchor_names = NULL;
 		style->anchor_names_tree = engine->work.apply_tree;
@@ -29907,10 +30217,10 @@ cascade_apply(
 		cascade_spaced_set(engine, style, CSS_COLOR_SLOT_LIGHTING, value);
 		break;
 	case CSS_PROP_STROKE_WIDTH:
-		style->stroke_width = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		style->stroke_width = cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 		break;
 	case CSS_PROP_STROKE_DASHOFFSET:
-		style->stroke_dashoffset = cascade_length(engine, value, style->font_size);
+		style->stroke_dashoffset = cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT);
 		break;
 	case CSS_PROP_STROKE_DASHARRAY:
 		cascade_stroke_dasharray(engine, style, value);
@@ -30039,7 +30349,8 @@ cascade_apply(
 	case CSS_PROP_SCROLL_PADDING_RIGHT:
 	case CSS_PROP_SCROLL_PADDING_BOTTOM:
 	case CSS_PROP_SCROLL_PADDING_LEFT:
-		style->scroll_padding[property - CSS_PROP_SCROLL_PADDING_TOP] = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		style->scroll_padding[property - CSS_PROP_SCROLL_PADDING_TOP] =
+		    cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 		break;
 	case CSS_PROP_COLUMN_RULE_WIDTH:
 		/* The width with the zoom applied is snapped and held to 65535, as a border's is by other browsers; a none style does not zero it. */
@@ -30069,12 +30380,13 @@ cascade_apply(
 	case CSS_PROP_SVG_Y:
 	case CSS_PROP_SVG_CX:
 	case CSS_PROP_SVG_CY:
-		style->svg_geometry[property - CSS_PROP_SVG_X] = cascade_length(engine, value, style->font_size);
+		style->svg_geometry[property - CSS_PROP_SVG_X] = cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT);
 		break;
 	case CSS_PROP_SVG_R:
 	case CSS_PROP_SVG_RX:
 	case CSS_PROP_SVG_RY:
-		style->svg_geometry[property - CSS_PROP_SVG_X] = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		style->svg_geometry[property - CSS_PROP_SVG_X] =
+		    cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 		break;
 	case CSS_PROP_PERSPECTIVE:
 		style->perspective = cascade_nonnegative(cascade_length_unheld(engine, value, style->font_size));
@@ -30163,6 +30475,279 @@ cascade_apply(
 	}
 	cascade_svg_target(style, NULL, property);
 	cascade_text_target(style, NULL, property);
+}
+
+/*
+ * Puts a declared list of a scroll timeline longhand into the style's
+ * timelines (those the element follows, or those it names), leaving them NULL
+ * while every one is initial.
+ */
+static void
+cascade_timeline_apply(
+	struct css_engine *engine,
+	struct css_style *style,
+	int property,
+	const struct css_value *value)
+{
+	const struct css_timeline_list *list;
+	const struct css_timeline_item *item;
+	struct css_timeline_uses uses;
+	struct css_timeline_names names;
+	struct css_timeline_use *use;
+	struct css_range_edge *edge;
+	unsigned count;
+	unsigned at;
+	int slot;
+
+	/* The list (none for the shorthand's reset to the initial value). */
+	list = value->kind == CSS_VALUE_TIMELINE ? value->timeline : NULL;
+	count = list != NULL ? list->count : 0U;
+
+	/* The style's structs as they are (zeros for the initial ones). */
+	memset(&uses, 0, sizeof(uses));
+	if (style->timelines != NULL)
+		memcpy(&uses, style->timelines, sizeof(uses));
+	memset(&names, 0, sizeof(names));
+	if (style->timeline_names != NULL)
+		memcpy(&names, style->timeline_names, sizeof(names));
+
+	switch (property) {
+	case CSS_PROP_ANIMATION_TIMELINE:
+		/* Each entry; a lone auto is the initial value. */
+		memset(uses.timelines, 0, sizeof(uses.timelines));
+		for (at = 0; at < count; at++) {
+			item = &list->items[at];
+			use = &uses.timelines[at];
+			use->kind = item->kind;
+			use->axis = item->axis;
+			use->scroller = item->scroller;
+			use->name = item->name;
+			if (item->kind == CSS_TIMELINE_VIEW) {
+				for (slot = 0; slot < 2; slot++)
+					use->inset[slot] = cascade_timeline_length(engine, &item->length[slot], style->font_size, -1);
+			}
+		}
+		if (count == 1U && uses.timelines[0].kind == CSS_TIMELINE_AUTO)
+			count = 0;
+		uses.timeline_count = (uint8_t)count;
+		uses.tree = count != 0U ? engine->work.apply_tree : NULL;
+		cascade_timeline_uses_store(engine, style, &uses);
+		return;
+	case CSS_PROP_ANIMATION_RANGE_START:
+	case CSS_PROP_ANIMATION_RANGE_END:
+		/* Each edge; a lone normal is the initial value. */
+		edge = property == CSS_PROP_ANIMATION_RANGE_START ? uses.start : uses.end;
+		memset(edge, 0, sizeof(uses.start));
+		for (at = 0; at < count; at++) {
+			item = &list->items[at];
+			edge[at].name = item->kind;
+			if (item->kind != CSS_RANGE_NORMAL)
+				edge[at].offset = cascade_timeline_length(engine, &item->length[0], style->font_size,
+				    property == CSS_PROP_ANIMATION_RANGE_START ? 0 : 100);
+		}
+		if (count == 1U && edge[0].name == CSS_RANGE_NORMAL)
+			count = 0;
+		if (property == CSS_PROP_ANIMATION_RANGE_START)
+			uses.start_count = (uint8_t)count;
+		else
+			uses.end_count = (uint8_t)count;
+		cascade_timeline_uses_store(engine, style, &uses);
+		return;
+	case CSS_PROP_SCROLL_TIMELINE_NAME:
+	case CSS_PROP_VIEW_TIMELINE_NAME:
+		/* Each name; a lone none is the initial value. */
+		if (count == 1U && list->items[0].name == NULL)
+			count = 0;
+		if (property == CSS_PROP_SCROLL_TIMELINE_NAME) {
+			memset(names.scroll, 0, sizeof(names.scroll));
+			for (at = 0; at < count; at++)
+				names.scroll[at] = list->items[at].name;
+			names.scroll_count = (uint8_t)count;
+		} else {
+			memset(names.view, 0, sizeof(names.view));
+			for (at = 0; at < count; at++)
+				names.view[at] = list->items[at].name;
+			names.view_count = (uint8_t)count;
+		}
+		break;
+	case CSS_PROP_SCROLL_TIMELINE_AXIS:
+	case CSS_PROP_VIEW_TIMELINE_AXIS:
+		/* Each axis; a lone block is the initial value. */
+		if (count == 1U && list->items[0].kind == CSS_TIMELINE_BLOCK)
+			count = 0;
+		if (property == CSS_PROP_SCROLL_TIMELINE_AXIS) {
+			memset(names.scroll_axis, 0, sizeof(names.scroll_axis));
+			for (at = 0; at < count; at++)
+				names.scroll_axis[at] = list->items[at].kind;
+			names.scroll_axes = (uint8_t)count;
+		} else {
+			memset(names.view_axis, 0, sizeof(names.view_axis));
+			for (at = 0; at < count; at++)
+				names.view_axis[at] = list->items[at].kind;
+			names.view_axes = (uint8_t)count;
+		}
+		break;
+	case CSS_PROP_VIEW_TIMELINE_INSET:
+		/* Each pair; a lone auto is the initial value. */
+		memset(names.inset, 0, sizeof(names.inset));
+		for (at = 0; at < count; at++) {
+			for (slot = 0; slot < 2; slot++)
+				names.inset[at][slot] = cascade_timeline_length(engine, &list->items[at].length[slot], style->font_size, -1);
+		}
+		if (count == 1U && names.inset[0][0].unit == CSS_UNIT_AUTO && names.inset[0][1].unit == CSS_UNIT_AUTO) {
+			memset(names.inset, 0, sizeof(names.inset));
+			count = 0;
+		}
+		names.insets = (uint8_t)count;
+		break;
+	default:
+		/* timeline-scope: all, or its names. */
+		memset(names.scope, 0, sizeof(names.scope));
+		for (at = 0; at < count; at++)
+			names.scope[at] = list->items[at].name;
+		names.scope_count = (uint8_t)count;
+		names.scope_all = list != NULL ? list->all : 0U;
+		break;
+	}
+
+	/* The names the element gives its timelines. */
+	cascade_timeline_names_store(engine, style, &names);
+}
+
+/* Takes a scroll timeline longhand from another style (the parent's, or the initial one). */
+static void
+cascade_timeline_inherit(
+	struct css_engine *engine,
+	struct css_style *style,
+	const struct css_style *parent,
+	int property)
+{
+	static const struct css_timeline_uses no_uses;
+	static const struct css_timeline_names no_names;
+	const struct css_timeline_uses *from_uses;
+	const struct css_timeline_names *from_names;
+	struct css_timeline_uses uses;
+	struct css_timeline_names names;
+
+	/* The two structs of the other style and this one (zeros for the initial ones). */
+	from_uses = parent->timelines != NULL ? parent->timelines : &no_uses;
+	from_names = parent->timeline_names != NULL ? parent->timeline_names : &no_names;
+	memset(&uses, 0, sizeof(uses));
+	if (style->timelines != NULL)
+		memcpy(&uses, style->timelines, sizeof(uses));
+	memset(&names, 0, sizeof(names));
+	if (style->timeline_names != NULL)
+		memcpy(&names, style->timeline_names, sizeof(names));
+
+	switch (property) {
+	case CSS_PROP_ANIMATION_TIMELINE:
+		memcpy(uses.timelines, from_uses->timelines, sizeof(uses.timelines));
+		uses.timeline_count = from_uses->timeline_count;
+		uses.tree = from_uses->tree;
+		break;
+	case CSS_PROP_ANIMATION_RANGE_START:
+		memcpy(uses.start, from_uses->start, sizeof(uses.start));
+		uses.start_count = from_uses->start_count;
+		break;
+	case CSS_PROP_ANIMATION_RANGE_END:
+		memcpy(uses.end, from_uses->end, sizeof(uses.end));
+		uses.end_count = from_uses->end_count;
+		break;
+	case CSS_PROP_SCROLL_TIMELINE_NAME:
+		memcpy(names.scroll, from_names->scroll, sizeof(names.scroll));
+		names.scroll_count = from_names->scroll_count;
+		break;
+	case CSS_PROP_SCROLL_TIMELINE_AXIS:
+		memcpy(names.scroll_axis, from_names->scroll_axis, sizeof(names.scroll_axis));
+		names.scroll_axes = from_names->scroll_axes;
+		break;
+	case CSS_PROP_VIEW_TIMELINE_NAME:
+		memcpy(names.view, from_names->view, sizeof(names.view));
+		names.view_count = from_names->view_count;
+		break;
+	case CSS_PROP_VIEW_TIMELINE_AXIS:
+		memcpy(names.view_axis, from_names->view_axis, sizeof(names.view_axis));
+		names.view_axes = from_names->view_axes;
+		break;
+	case CSS_PROP_VIEW_TIMELINE_INSET:
+		memcpy(names.inset, from_names->inset, sizeof(names.inset));
+		names.insets = from_names->insets;
+		break;
+	default:
+		memcpy(names.scope, from_names->scope, sizeof(names.scope));
+		names.scope_count = from_names->scope_count;
+		names.scope_all = from_names->scope_all;
+		break;
+	}
+
+	/* Each struct the property is in. */
+	if (property <= CSS_PROP_ANIMATION_RANGE_END)
+		cascade_timeline_uses_store(engine, style, &uses);
+	else
+		cascade_timeline_names_store(engine, style, &names);
+}
+
+/*
+ * Computes one length of a timeline value: auto, a length or a percentage;
+ * one not written (a range name without an offset) is share percent.
+ */
+static struct css_length
+cascade_timeline_length(
+	struct css_engine *engine,
+	const struct css_value *value,
+	float font_size,
+	int share)
+{
+	struct css_length length;
+
+	/* auto, or an offset left to the name. */
+	if (value->kind == CSS_VALUE_KEYWORD) {
+		memset(&length, 0, sizeof(length));
+		if (value->keyword == CSS_UNIT_AUTO) {
+			length.unit = CSS_UNIT_AUTO;
+		} else {
+			length.unit = CSS_UNIT_PERCENT;
+			length.value = (float)share;
+		}
+		return length;
+	}
+
+	/* A length or a percentage, as the layout's are. */
+	length = cascade_length_on(engine, value, font_size, CASCADE_BASIS_LAYOUT);
+	return length;
+}
+
+/* Keeps the timelines an element follows, NULL when every one is initial. */
+static void
+cascade_timeline_uses_store(
+	struct css_engine *engine,
+	struct css_style *style,
+	struct css_timeline_uses *uses)
+{
+	/* Only the initial value has no lists. */
+	if (uses->timeline_count == 0U)
+		uses->tree = NULL;
+	if (uses->timeline_count == 0U && uses->start_count == 0U && uses->end_count == 0U) {
+		style->timelines = NULL;
+		return;
+	}
+	style->timelines = cascade_keep(engine, uses, sizeof(*uses));
+}
+
+/* Keeps the names an element gives its timelines, NULL when every one is initial. */
+static void
+cascade_timeline_names_store(
+	struct css_engine *engine,
+	struct css_style *style,
+	const struct css_timeline_names *names)
+{
+	/* Only the initial value has no lists. */
+	if (names->scroll_count == 0U && names->scroll_axes == 0U && names->view_count == 0U && names->view_axes == 0U &&
+	    names->insets == 0U && names->scope_count == 0U && names->scope_all == 0U) {
+		style->timeline_names = NULL;
+		return;
+	}
+	style->timeline_names = cascade_keep(engine, names, sizeof(*names));
 }
 
 /*
@@ -30545,6 +31130,17 @@ cascade_inherit(
 	case CSS_PROP_LEFT:
 		style->offset[property - CSS_PROP_TOP] = parent->offset[property - CSS_PROP_TOP];
 		style->anchor[property - CSS_PROP_TOP] = parent->anchor[property - CSS_PROP_TOP];
+		break;
+	case CSS_PROP_ANIMATION_TIMELINE:
+	case CSS_PROP_ANIMATION_RANGE_START:
+	case CSS_PROP_ANIMATION_RANGE_END:
+	case CSS_PROP_SCROLL_TIMELINE_NAME:
+	case CSS_PROP_SCROLL_TIMELINE_AXIS:
+	case CSS_PROP_VIEW_TIMELINE_NAME:
+	case CSS_PROP_VIEW_TIMELINE_AXIS:
+	case CSS_PROP_VIEW_TIMELINE_INSET:
+	case CSS_PROP_TIMELINE_SCOPE:
+		cascade_timeline_inherit(engine, style, parent, property);
 		break;
 	case CSS_PROP_ANCHOR_NAME:
 		style->anchor_names = parent->anchor_names;
@@ -31334,7 +31930,7 @@ cascade_stroke_dasharray(
 	if (count > sizeof(dashes) / sizeof(dashes[0]))
 		count = sizeof(dashes) / sizeof(dashes[0]);
 	for (index = 0U; index < count; index++)
-		dashes[index] = cascade_nonnegative(cascade_length(engine, &value->layers->items[index], style->font_size));
+		dashes[index] = cascade_nonnegative(cascade_length_on(engine, &value->layers->items[index], style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 	style->stroke_dashes = cascade_keep(engine, dashes, count * sizeof(*dashes));
 	if (style->stroke_dashes != NULL)
 		style->stroke_dash_count = (unsigned)count;
@@ -31926,55 +32522,6 @@ cascade_animation_settled(
 		at = 0.0f;
 		whole = 0;
 	} else {
-		whole = (long)at;
-		at -= (float)whole;
-	}
-	reverse = animation->direction == 1 || (animation->direction == 2 && (whole & 1) != 0) ||
-	    (animation->direction == 3 && (whole & 1) == 0);
-	*progress = reverse ? 1.0f - at : at;
-	return 1;
-}
-
-/*
- * The progress through the keyframes (0 to 1) of an animation that has run for some seconds by a clock of its own (a view
- * transition's, which holds a paused one at its start), with its delay, iterations, direction and fill.  Returns 0 when it has no
- * effect then.
- */
-static int
-cascade_animation_timed(
-	const struct css_animation *animation,
-	float seconds,
-	float *progress)
-{
-	float at;
-	long whole;
-	int reverse;
-
-	if (animation->paused)
-		seconds = 0.0f;
-	seconds -= animation->delay;
-	if (seconds < 0.0f) {
-		/* Before its delay. */
-		if (!animation->backwards)
-			return 0;
-		at = 0.0f;
-		whole = 0;
-	} else if (animation->iterations >= 0.0f &&
-	    (animation->duration <= 0.0f || seconds >= animation->duration * animation->iterations)) {
-		/* Ended: the end of the last iteration, or where a fractional count stops. */
-		if (!animation->forwards)
-			return 0;
-		at = animation->iterations;
-		whole = (long)at;
-		at -= (float)whole;
-		if (at == 0.0f && whole > 0) {
-			at = 1.0f;
-			whole--;
-		}
-	} else if (animation->duration <= 0.0f) {
-		return 0;
-	} else {
-		at = seconds / animation->duration;
 		whole = (long)at;
 		at -= (float)whole;
 	}
@@ -32717,6 +33264,7 @@ cascade_animation_clocked(
 	int moves;
 	int more;
 	int unfollowed;
+	int key;
 
 	/* The alternate cascade for a visited link is thrown away but its color, so it takes no part in the clock. */
 	*got = 0;
@@ -32725,13 +33273,17 @@ cascade_animation_clocked(
 	work = malloc(3U * sizeof(*work));
 	if (work == NULL)
 		return 0;
-	*got = css_motions_animation_progress(engine->motions, element, pseudo, index, animation, progress);
+	key = cascade_motion_key(engine, pseudo);
+	*got = css_motions_animation_progress(engine->motions, element, key, index, animation, progress);
 
 	/* Whether the opacity moves is read from the style before the keyframes change it. */
 	(void)cascade_animation_motion(engine, style, parent, rule, animation, work, scratch, -1, 0, 0.0f, &moves);
 	moves |= cascade_animation_paints(rule);
 	memset(&mask, 0, sizeof(mask));
 	for (channel = 0; channel < CSS_MOTION_CHANNELS; channel++) {
+		/* A view transition group's transform that is the user agent's is placed by the layout, so no animation changes it until then. */
+		if (channel == CSS_MOTION_TRANSFORM && cascade_translate_pending(style))
+			continue;
 		if (cascade_animation_motion(engine, style, parent, rule, animation, work, scratch, channel, *got, *progress, &more) && *got)
 			css_motion_mask_add(&mask, channel);
 		moves |= more;
@@ -32740,13 +33292,13 @@ cascade_animation_clocked(
 		css_motion_mask_add(&mask, CSS_MOTION_OPACITY_CHANNEL);
 	if (*got)
 		cascade_animation_given_mask(engine, style, rule, &mask);
-	css_motions_animation_apply(engine->motions, element, pseudo, index, &mask, (moves & 1) != 0 ? 1 : moves);
+	css_motions_animation_apply(engine->motions, element, key, index, &mask, (moves & 1) != 0 ? 1 : moves);
 
 	/* A pseudo-element's box takes a new transform and what is only painted without a layout, and nothing else. */
 	if (*got && pseudo != CSS_PSEUDO_ELEMENT_NONE) {
 		unfollowed = cascade_animation_unfollowed(rule);
 		if (unfollowed)
-			css_motions_animation_unfollowed(engine->motions, element, pseudo);
+			css_motions_animation_unfollowed(engine->motions, element, key);
 	}
 	free(work);
 	return 1;
@@ -35154,39 +35706,6 @@ cascade_animation_others(
 }
 
 /*
- * Applies the opacity, transform, translate and scale of an @keyframes animation of a view transition's pseudo-element at a
- * progress; a group's transform is left while it is the UA's that the layout places.  Returns 0 when it could not (no memory).
- */
-static int
-cascade_animation_vt(
-	struct css_engine *engine,
-	struct css_style *style,
-	const struct css_style *parent,
-	const struct css_keyframes_rule *rule,
-	const struct css_animation *animation,
-	struct css_style *scratch,
-	float progress)
-{
-	struct css_style *work;
-	int channel;
-	int more;
-
-	work = malloc(3U * sizeof(*work));
-	if (work == NULL)
-		return 0;
-	for (channel = 0; channel < CSS_MOTION_CHANNELS; channel++) {
-		if (channel == CSS_MOTION_TRANSFORM && style->transform_op_count == 1 &&
-		    style->transform_ops[0].kind == CSS_TRANSFORM_TRANSLATE &&
-		    style->transform_ops[0].length[0].value == CSS_VT_TRANSLATE_PENDING)
-			continue;
-		(void)cascade_animation_motion(engine, style, parent, rule, animation, work, scratch, channel, 1, progress, &more);
-	}
-	(void)cascade_animation_opacity(engine, style, parent, rule, animation, scratch, progress);
-	free(work);
-	return 1;
-}
-
-/*
  * Applies an @keyframes animation (the index of its name): its opacity, transform, translate and scale by the clock of the page's
  * motions (where it has them; else its opacity where the animation is shown without a clock), and its backdrop-filter, filter and
  * grid tracks at the same progress, mixed between the keyframes around it by the timing function of the keyframe before it, the
@@ -35208,7 +35727,6 @@ cascade_animation_one(
 	float *at)
 {
 	struct cascade_interval interval;
-	struct css_animation timed;
 	int ends;
 	const struct css_keyframe *frame;
 	struct css_style *scratch;
@@ -35246,17 +35764,7 @@ cascade_animation_one(
 	got = 0;
 	progress = 0.0f;
 	clocked = clocks && cascade_animation_clocked(engine, element, pseudo, style, parent, rule, animation, index_of, scratch, &progress, &got);
-	if (!clocked && engine->work.vt_names && engine->work.vt_elapsed >= 0.0f) {
-		/* A view transition's pseudo-element runs by the transition's clock (the group's UA transform is not yet known, so it is left). */
-		timed = *animation;
-		if (engine->work.vt_timed)
-			timed.paused = 0;
-		got = cascade_animation_timed(&timed, engine->work.vt_elapsed, &progress);
-		if (got && !cascade_animation_vt(engine, style, parent, rule, animation, scratch, progress)) {
-			free(scratch);
-			return 0;
-		}
-	} else if (!clocked) {
+	if (!clocked) {
 		got = cascade_animation_settled(animation, &progress);
 		if (got)
 			(void)cascade_animation_opacity(engine, style, parent, rule, animation, scratch, progress);
@@ -36419,7 +36927,8 @@ cascade_animation(
 		cascade_stop(engine, CSS_STOP_CLOCK);
 		clocks = 0;
 	}
-	if (clocks && !engine->work.visited_pass && css_motions_animation_names(engine->motions, element, pseudo, names, count) != 0)
+	if (clocks && !engine->work.visited_pass &&
+	    css_motions_animation_names(engine->motions, element, cascade_motion_key(engine, pseudo), names, count) != 0)
 		clocks = 0;
 
 	/* Records pre-animation layer image counts before any animation modifies the style. */
