@@ -509,6 +509,7 @@ static int inline_quirky(const struct layout_box *box);
 static int inline_lone_covered(const struct layout_line *line, size_t count, const struct layout_box *base);
 static const struct layout_box *inline_unseen_box(const struct inline_unseen *unseen, size_t index, int *kind);
 static int inline_central(const struct layout_box *box);
+static int inline_central_items(const struct inline_cutter *cutter, const struct layout_box *box, layout_unit *baseline);
 static layout_unit inline_central_shift(const struct layout_tree *tree, const struct layout_box *parent, const struct layout_box *box);
 static void inline_box_strut(struct layout_tree *tree, const struct layout_box *block, const struct css_style *first, const struct layout_box *inner, struct inline_reach *strut);
 static layout_unit inline_shift(const struct layout_tree *tree, const struct layout_box *box, const struct css_style *style, const struct inline_reach *reach);
@@ -3246,6 +3247,7 @@ inline_add_atomic(
 	int clips;
 	int scrolls;
 	int first;
+	int centered;
 	int error;
 	int wrap;
 
@@ -3282,7 +3284,10 @@ inline_add_atomic(
 	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB && cutter->tree->logical_mode == CSS_WRITING_HORIZONTAL_TB)
 		clips = 1;
 	if (!clips) {
-		if (first && scrolls) {
+		centered = inline_central_items(cutter, box, &baseline);
+		if (centered) {
+			found = 1;
+		} else if (first && scrolls) {
 			/* One that scrolls stands no lower than its border box reaches. */
 			found = inline_border_baseline(box, &baseline, 0, 0);
 			if (found)
@@ -5415,6 +5420,10 @@ inline_finish_pieces(
 	layout_unit marker_right;
 	int align;
 	int apart;
+	layout_unit middle;
+	layout_unit font_ascent;
+	layout_unit font_descent;
+	layout_unit unused;
 	int has_marker;
 	int marker_rtl;
 	int central;
@@ -5434,12 +5443,17 @@ inline_finish_pieces(
 	/* The strut: the block's own font and line height (the first line's are the ::first-line's). */
 	inline_line_height(tree, first_line && box->first_line_style != NULL ? box->first_line_style : box->style, &above, &below);
 
-	/* Whether its boxes line up by their middles. */
+	/* Whether its boxes line up by their middles, and how far above the baseline the middle of the strut's font is. */
 	central = inline_central(box);
+	middle = (above - below) / 2;
+	if (central) {
+		layout_strut(tree, first_line && box->first_line_style != NULL ? box->first_line_style : box->style, &font_ascent, &font_descent, &unused);
+		middle = (font_ascent - font_descent) / 2;
+	}
 
 	/* Counts the fragments: every piece but the forced breaks and dropped trailing spaces. */
 	memset(&line, 0, sizeof(line));
-	line.central = (below - above) / 2;
+	line.central = -middle;
 	count = 0;
 	for (index = start; index < end; index++) {
 		if (!pieces[index].forced_break && !inline_dropped_space(tree, pieces, index, trim_from))
@@ -5536,13 +5550,9 @@ inline_finish_pieces(
 			    !pieces[index].box->has_baseline &&
 			    pieces[index].box->control == DOM_CONTROL_NONE) {
 				layout_unit whole;
-				layout_unit ascent;
-				layout_unit descent;
-				layout_unit unused;
 
 				whole = fragment->ascent + fragment->descent;
-				layout_strut(tree, box->style, &ascent, &descent, &unused);
-				fragment->ascent = whole / 2 + (ascent - descent) / 2;
+				fragment->ascent = whole / 2 + middle;
 				fragment->descent = whole - fragment->ascent;
 			}
 			reach[line.fragment_count - 1U].above = fragment->ascent;
@@ -8229,6 +8239,46 @@ inline_central(
 	if (box->physical_style == NULL || box->physical_style->writing_mode == CSS_WRITING_HORIZONTAL_TB)
 		return 0;
 	return box->physical_style->writing_sideways == 0 && box->style->text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS;
+}
+
+/*
+ * Finds where an inline flex or grid container on a line of central baselines has the line's alphabetic baseline, below its
+ * content box's top, for its own central baseline (an item's middle, when no item has a line) to go to the middle of the
+ * line's font.  Reports whether it is such a container and has one.
+ */
+static int
+inline_central_items(
+	const struct inline_cutter *cutter,
+	const struct layout_box *box,
+	layout_unit *baseline)
+{
+	layout_unit ascent;
+	layout_unit descent;
+	layout_unit middle;
+	layout_unit unused;
+	int central;
+	int found;
+
+	/* A container whose own lines run as the line's, on a line of upright-or-mixed text. */
+	if (box->style->display != CSS_DISPLAY_INLINE_FLEX && box->style->display != CSS_DISPLAY_INLINE_GRID)
+		return 0;
+	central = inline_central(cutter->block) && inline_central(box);
+	if (!central)
+		return 0;
+
+	/* Its central baseline. */
+	found = layout_logical_central_baseline(box, 0, &middle);
+	if (!found)
+		return 0;
+
+	/* The alphabetic baseline is half of what the ascent has more than the descent under the middle, toward the line's start in vertical-lr. */
+	layout_strut(cutter->tree, cutter->block->style, &ascent, &descent, &unused);
+	if (inline_mirrored(box))
+		middle -= (ascent - descent) / 2;
+	else
+		middle += (ascent - descent) / 2;
+	*baseline = middle - box->border[CSS_TOP] - box->padding[CSS_TOP];
+	return 1;
 }
 
 /*
