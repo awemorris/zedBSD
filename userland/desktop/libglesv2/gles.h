@@ -1843,6 +1843,25 @@ struct gles_names {
 };
 
 /*
+ * The dynamic state the draws of a context recorded last, and the recording
+ * it went into: a value that is there already is not recorded again.
+ */
+struct gles_dynamic {
+	struct zegl_surface *surface;
+	VkCommandBuffer command;
+	uint64_t submits;
+	VkViewport viewport;
+	VkRect2D scissor;
+	float bias_units;
+	float bias_factor;
+	int fragments;		/* the values below are recorded too */
+	float blend[4];
+	GLuint compare[2];
+	GLuint write[2];
+	GLint reference[2];
+};
+
+/*
  * The state of one context that only libGLESv2 sees.
  */
 struct gles_state {
@@ -2229,6 +2248,9 @@ struct gles_state {
 	 * first use and freed with the context.
 	 */
 	struct gles_program *clear_programs[GLES_CLEAR_KINDS][GLES_COLOR_ATTACHMENTS];
+
+	/* What the draws recorded of the dynamic state last (draw.c). */
+	struct gles_dynamic dynamic;
 };
 
 /*
@@ -2358,6 +2380,9 @@ void gles_compressed_decode(const struct gles_format *format, const unsigned cha
 /* pixels.c: the pixel store and the pixel buffers of the application's pixels. */
 GLenum gles_unpack(struct gles_state *state, GLenum format, GLenum type, GLsizei width, GLsizei height, GLsizei depth, const void *pixels, const void **packed, unsigned char **owned);
 GLenum gles_pack_target(struct gles_state *state, GLenum format, GLenum type, GLsizei width, GLsizei height, void *pixels, unsigned char **base, size_t *stride);
+
+/* draw.c: what was recorded of the dynamic state no longer holds (another pass, or other commands set it). */
+void gles_dynamic_forget(void);
 
 /* framebuffer.c: framebuffer objects, renderbuffers, and the target of a draw. */
 int gles_target_open(struct zegl_context *context, struct gles_state *state, const VkClearValue *clear, struct gles_target *target);
