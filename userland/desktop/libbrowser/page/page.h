@@ -3718,6 +3718,9 @@ void page_media_note_list(struct page *page);
 /* The window's calls for a media element's time ranges and text (bind_host.media_ranges and media_text). */
 int page_media_ranges(void *context, struct dom_element *element, int which, struct wb_vector *ranges);
 int page_media_text(void *context, struct dom_element *element, int which, struct wb_buffer *text);
+/* The window's call for an element's sound going into Web Audio (bind_host.media_tap). */
+struct webaudio_tap;
+int page_media_tap_host(void *context, struct dom_element *element, struct webaudio_tap *tap);
 /* The window's call for the cues a video shows (bind_host.media_captions). */
 int page_media_captions_host(void *context, struct dom_element *element, const struct bind_caption *captions, size_t count);
 /* The MediaSource stores of the page's media elements (bind_host.mse; media-mse.c). */

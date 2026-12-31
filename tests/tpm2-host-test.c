@@ -8,11 +8,13 @@
 /*
  * Host test of src/drivers/tpm/tpm2.c: which commands a program may send,
  * the response codes, the way of one command through an interface, the
- * kernel's own commands (the start and the unloading) and the pause.
+ * kernel's own commands (the start and the unloading), the pause, and the
+ * sleep, the wake and the shutdown.
  *
  * The interface is a fake with a small model of a chip behind it: it keeps
- * loaded keys and sessions, answers TPM2_GetCapability, TPM2_Startup and
- * TPM2_FlushContext, can be told to fail at any step, to run a command that
+ * loaded keys and sessions, answers TPM2_GetCapability, TPM2_Startup,
+ * TPM2_Shutdown and TPM2_FlushContext, can lose its power and keep or lose
+ * what TPM2_Shutdown saved, can be told to fail at any step, to run a command that
  * never ends, and to answer a cancelling or not.  A fatal signal and a stop
  * of the system can come while a command runs.  The kernel's calls are fakes
  * too, with a clock that moves when the driver sleeps or spins.  The source
@@ -66,6 +68,14 @@ struct model {
 	unsigned startup_retries;
 	uint32_t startup_code;
 
+	/* The later answer startup_retries gives (TPM_RC_RETRY when 0), and what a Startup(CLEAR) answers. */
+	uint32_t retry_code;
+	uint32_t clear_code;
+
+	/* Shutdown: what it answers, and whether what it saved is still there. */
+	uint32_t shutdown_code;
+	int saved;
+
 	/* Properties. */
 	uint32_t manufacturer;
 	uint32_t firmware1;
@@ -117,6 +127,7 @@ struct model {
 	unsigned receives;
 	unsigned idles;
 	uint32_t log[MODEL_LOG];
+	uint16_t log_argument[MODEL_LOG];
 	unsigned log_count;
 	uint16_t startup_type;
 	unsigned startups;
@@ -320,13 +331,28 @@ model_capability(uint8_t *response)
 	return respond(response, at, 0U);
 }
 
+/* The power went away: the chip is not started and holds nothing; keep tells whether what Shutdown saved survived. */
+static void
+model_reset(int keep)
+{
+	model.started = 0;
+	model.handle_count = 0;
+	if (!keep)
+		model.saved = 0;
+}
+
 /* Answers one command. */
 static size_t
 model_answer(uint8_t *response)
 {
 	uint32_t cc = get32(model.command + 6);
+	uint16_t type = (uint16_t)((model.command[10] << 8) | model.command[11]);
 	uint32_t handle;
 	unsigned index;
+
+	/* Any command after TPM2_Shutdown(STATE) but another one makes what was saved useless. */
+	if (model.started && cc != 0x144U && cc != 0x145U)
+		model.saved = 0;
 
 	if (model.forced_cc == cc && model.forced_code != 0U)
 		return respond(response, 10, model.forced_code);
@@ -334,16 +360,30 @@ model_answer(uint8_t *response)
 	switch (cc) {
 	case 0x144U:
 		model.startups++;
-		model.startup_type = (uint16_t)((model.command[10] << 8) | model.command[11]);
+		model.startup_type = type;
 		if (model.started)
 			return respond(response, 10, 0x100U);
 		if (model.startup_retries != 0U) {
 			model.startup_retries--;
+			if (model.retry_code != 0U)
+				return respond(response, 10, model.retry_code);
 			return respond(response, 10, 0x922U);
 		}
 		if (model.startup_code != 0U)
 			return respond(response, 10, model.startup_code);
+		if (type == TPM_SU_CLEAR && model.clear_code != 0U)
+			return respond(response, 10, model.clear_code);
+		if (type == TPM_SU_STATE && !model.saved)
+			return respond(response, 10, 0x1c4U);
 		model.started = 1;
+		model.saved = 0;
+		return respond(response, 10, 0U);
+	case 0x145U:
+		if (!model.started)
+			return respond(response, 10, 0x100U);
+		if (model.shutdown_code != 0U)
+			return respond(response, 10, model.shutdown_code);
+		model.saved = type == TPM_SU_STATE;
 		return respond(response, 10, 0U);
 	case 0x17aU:
 		if (!model.started)
@@ -404,8 +444,10 @@ fake_send(struct tpm_chip *chip, const uint8_t *command, size_t size)
 	memcpy(model.command, command, size);
 	model.command_size = size;
 	model.polls = 0;
-	if (model.log_count < MODEL_LOG)
+	if (model.log_count < MODEL_LOG) {
+		model.log_argument[model.log_count] = (uint16_t)((command[10] << 8) | command[11]);
 		model.log[model.log_count++] = get32(command + 6);
+	}
 	return 0;
 }
 
@@ -1263,6 +1305,374 @@ test_recover(void)
 	CHECK(tpm2_security_ops.recover(&chip, FAKE_NOW + 2000U) == 0);
 }
 
+/* One command the chip got: its code and, for Startup and Shutdown, the kind. */
+struct sent {
+	uint32_t cc;
+	uint16_t argument;
+};
+
+#define SENT_STARTUP(type)	{ TPM_CC_STARTUP, (type) }
+#define SENT_SHUTDOWN(type)	{ TPM_CC_SHUTDOWN, (type) }
+
+/* Tells whether the chip got exactly these commands, in this order, since the log was cleared. */
+static int
+sent_is(const struct sent *expected, unsigned count)
+{
+	unsigned index;
+
+	if (model.log_count != count)
+		return 0;
+	for (index = 0; index < count; index++) {
+		if (model.log[index] != expected[index].cc || model.log_argument[index] != expected[index].argument)
+			return 0;
+	}
+
+	return 1;
+}
+
+static const struct sent sent_shutdown_state[] = { SENT_SHUTDOWN(TPM_SU_STATE) };
+static const struct sent sent_shutdown_clear[] = { SENT_SHUTDOWN(TPM_SU_CLEAR) };
+static const struct sent sent_startup_state[] = { SENT_STARTUP(TPM_SU_STATE) };
+static const struct sent sent_startup_clear[] = { SENT_STARTUP(TPM_SU_CLEAR) };
+static const struct sent sent_state_then_clear[] = { SENT_STARTUP(TPM_SU_STATE), SENT_STARTUP(TPM_SU_CLEAR) };
+
+/* The node's sleep, with the time the class gives it. */
+static int
+suspend_chip(uint64_t deadline)
+{
+	return tpm2_security_ops.suspend(&chip, deadline);
+}
+
+/* The node's wake; *lost begins with a value that must not survive. */
+static int
+resume_chip(int *lost, uint64_t deadline)
+{
+	*lost = 7;
+	return tpm2_security_ops.resume(&chip, lost, deadline);
+}
+
+/* Readies a test of the wake: a chip that was told to save its state, or not. */
+static void
+asleep(int saved)
+{
+	reset();
+	chip.state_saved = saved;
+	model.saved = saved;
+	model.log_count = 0;
+}
+
+/* The sleep's cases: what is sent, what comes back and whether the state counts as saved. */
+static void
+test_suspend(void)
+{
+	/* S1: the chip saves its state. */
+	reset();
+	CHECK(suspend_chip(FAKE_NOW + 5000U) == 0);
+	CHECK(chip.state_saved == 1 && chip.condition == SECURITY_STATE_READY);
+	CHECK(sent_is(sent_shutdown_state, 1));
+	CHECK(model.seen_wait == TPM_WAIT_POWER && model.seen_deadline == FAKE_NOW + 5000U);
+	CHECK(fake_now == FAKE_NOW && model.saved == 1);
+
+	/* S2: another code, and no state counts as saved. */
+	reset();
+	chip.state_saved = 1;
+	model.shutdown_code = 0x08eU;
+	CHECK(suspend_chip(FAKE_NOW + 5000U) == EIO);
+	CHECK(chip.state_saved == 0 && sent_is(sent_shutdown_state, 1) && fake_now == FAKE_NOW);
+	CHECK(chip.condition == SECURITY_STATE_READY);
+	reset();
+	model.shutdown_code = 0x101U;
+	CHECK(suspend_chip(FAKE_NOW + 5000U) == EIO);
+	CHECK(chip.state_saved == 0 && chip.condition == SECURITY_STATE_FAILED);
+
+	/* S3: the chip does not answer and is cancelled at the deadline, or an interface fails. */
+	reset();
+	chip.state_saved = 1;
+	model.never_done = 1;
+	CHECK(suspend_chip(FAKE_NOW + 100U) == ETIMEDOUT);
+	CHECK(chip.state_saved == 0 && model.cancels == 1 && model.idles == 1);
+	CHECK(fake_now - FAKE_NOW >= 100U && fake_now - FAKE_NOW <= 105U);
+	reset();
+	model.never_done = 1;
+	model.cancel_ignored = 1;
+	CHECK(suspend_chip(FAKE_NOW + 100U) == ETIMEDOUT);
+	CHECK(chip.state_saved == 0 && chip.condition == SECURITY_STATE_STUCK);
+	CHECK(fake_now - FAKE_NOW >= 100U + TPM_TIMEOUT_B_MS && fake_now - FAKE_NOW <= 100U + TPM_TIMEOUT_B_MS + 20U);
+	reset();
+	model.request_error = EIO;
+	CHECK(suspend_chip(FAKE_NOW + 5000U) == EIO);
+	CHECK(chip.state_saved == 0 && model.log_count == 0 && fake_now == FAKE_NOW);
+	reset();
+	model.receive_error = EMSGSIZE;
+	CHECK(suspend_chip(FAKE_NOW + 5000U) == EMSGSIZE);
+	CHECK(chip.state_saved == 0);
+	reset();
+	model.send_error = ENXIO;
+	CHECK(suspend_chip(FAKE_NOW + 5000U) == ENXIO);
+	CHECK(chip.state_saved == 0 && chip.condition == SECURITY_STATE_FAILED);
+
+	/* S4: a chip that did not answer before is told nothing. */
+	reset();
+	chip.condition = SECURITY_STATE_STUCK;
+	chip.state_saved = 1;
+	CHECK(suspend_chip(FAKE_NOW + 5000U) == EIO);
+	CHECK(chip.state_saved == 0 && model.requests == 0 && fake_now == FAKE_NOW);
+	CHECK(chip.condition == SECURITY_STATE_STUCK);
+
+	/* S5: nor is one that failed. */
+	reset();
+	chip.condition = SECURITY_STATE_FAILED;
+	chip.state_saved = 1;
+	CHECK(suspend_chip(FAKE_NOW + 5000U) == ENXIO);
+	CHECK(chip.state_saved == 0 && model.requests == 0 && fake_now == FAKE_NOW);
+
+	/* S6: a deadline that is there or past sends nothing. */
+	reset();
+	chip.state_saved = 1;
+	CHECK(suspend_chip(FAKE_NOW) == ETIMEDOUT);
+	CHECK(chip.state_saved == 0 && model.requests == 0 && fake_now == FAKE_NOW);
+	CHECK(chip.condition == SECURITY_STATE_READY);
+	reset();
+	CHECK(suspend_chip(FAKE_NOW - 1U) == ETIMEDOUT);
+	CHECK(model.requests == 0);
+
+	/* The stop of the system does not stop the sleep's own command. */
+	reset();
+	fake_stopping = EAGAIN;
+	CHECK(suspend_chip(FAKE_NOW + 5000U) == 0);
+	CHECK(chip.state_saved == 1 && sent_is(sent_shutdown_state, 1));
+}
+
+/* The wake's cases, one after another. */
+static void
+test_resume(void)
+{
+	static const uint32_t later[] = { TPM_RC_RETRY, TPM_RC_YIELDED, TPM_RC_TESTING };
+	unsigned index;
+	int lost;
+	int saved;
+
+	/* R1: the chip is still started, after either kind of Startup. */
+	for (saved = 0; saved <= 1; saved++) {
+		asleep(saved);
+		CHECK(resume_chip(&lost, FAKE_NOW + 3000U) == 0);
+		CHECK(lost == 0 && chip.condition == SECURITY_STATE_READY && chip.state_saved == 0);
+		CHECK(saved ? sent_is(sent_startup_state, 1) : sent_is(sent_startup_clear, 1));
+		CHECK(model.seen_wait == TPM_WAIT_POWER && model.seen_deadline == FAKE_NOW + 3000U);
+		CHECK(fake_now == FAKE_NOW);
+	}
+
+	/* R2: it lost its power and started: keys and sessions are gone. */
+	for (saved = 0; saved <= 1; saved++) {
+		asleep(saved);
+		model_reset(1);
+		CHECK(resume_chip(&lost, FAKE_NOW + 3000U) == 0);
+		CHECK(lost == 1 && chip.condition == SECURITY_STATE_READY && chip.state_saved == 0);
+		CHECK(saved ? sent_is(sent_startup_state, 1) : sent_is(sent_startup_clear, 1));
+		CHECK(model.started == 1 && fake_now == FAKE_NOW);
+	}
+
+	/* R3: what was saved is gone, so the chip is cleared. */
+	asleep(1);
+	model_reset(0);
+	CHECK(resume_chip(&lost, FAKE_NOW + 3000U) == 0);
+	CHECK(lost == 1 && chip.condition == SECURITY_STATE_READY && chip.state_saved == 0);
+	CHECK(sent_is(sent_state_then_clear, 2) && model.started == 1 && fake_now == FAKE_NOW);
+
+	/* R3, and the Clear fails: its answer stands. */
+	asleep(1);
+	model_reset(0);
+	model.clear_code = 0x101U;
+	CHECK(resume_chip(&lost, FAKE_NOW + 3000U) == ENXIO);
+	CHECK(lost == 0 && chip.condition == SECURITY_STATE_FAILED);
+	asleep(1);
+	model_reset(0);
+	model.clear_code = 0x08eU;
+	CHECK(resume_chip(&lost, FAKE_NOW + 3000U) == EIO);
+	CHECK(lost == 0 && chip.condition == SECURITY_STATE_READY);
+	CHECK(sent_is(sent_state_then_clear, 2));
+
+	/* VALUE after a Startup(CLEAR) is another code, and there is no second try. */
+	asleep(0);
+	model.started = 0;
+	model.startup_code = 0x1c4U;
+	CHECK(resume_chip(&lost, FAKE_NOW + 3000U) == EIO);
+	CHECK(lost == 0 && sent_is(sent_startup_clear, 1));
+
+	/* R4: the chip failed. */
+	asleep(1);
+	model.forced_cc = TPM_CC_STARTUP;
+	model.forced_code = 0x101U;
+	CHECK(resume_chip(&lost, FAKE_NOW + 3000U) == ENXIO);
+	CHECK(lost == 0 && chip.condition == SECURITY_STATE_FAILED && chip.state_saved == 0);
+	CHECK(fake_condition == SECURITY_STATE_FAILED && fake_now == FAKE_NOW);
+
+	/* R5: another code leaves the condition to the class. */
+	asleep(1);
+	model.forced_cc = TPM_CC_STARTUP;
+	model.forced_code = 0x08eU;
+	CHECK(resume_chip(&lost, FAKE_NOW + 3000U) == EIO);
+	CHECK(lost == 0 && chip.condition == SECURITY_STATE_READY && chip.state_saved == 0);
+	CHECK(sent_is(sent_startup_state, 1) && fake_now == FAKE_NOW);
+
+	/* R6: no answer, or an interface that fails. */
+	asleep(1);
+	model.request_error = ETIMEDOUT;
+	CHECK(resume_chip(&lost, FAKE_NOW + 3000U) == ETIMEDOUT);
+	CHECK(lost == 0 && chip.condition == SECURITY_STATE_READY && chip.state_saved == 0);
+	asleep(1);
+	model.send_error = EIO;
+	CHECK(resume_chip(&lost, FAKE_NOW + 3000U) == EIO);
+	CHECK(lost == 0 && chip.condition == SECURITY_STATE_READY);
+	asleep(1);
+	model.send_error = ENXIO;
+	CHECK(resume_chip(&lost, FAKE_NOW + 3000U) == ENXIO);
+	CHECK(lost == 0 && chip.condition == SECURITY_STATE_FAILED);
+	asleep(1);
+	model.never_done = 1;
+	CHECK(resume_chip(&lost, FAKE_NOW + 3000U) == ETIMEDOUT);
+	CHECK(lost == 0 && chip.condition == SECURITY_STATE_READY && model.cancels == 1);
+	CHECK(fake_now - FAKE_NOW >= 3000U && fake_now - FAKE_NOW <= 3020U);
+
+	/* R7: a chip that did not answer before may hold anything, so what it held counts as lost. */
+	for (index = 0; index < 3U; index++) {
+		asleep(1);
+		chip.condition = SECURITY_STATE_STUCK;
+		if (index == 1U)
+			model_reset(1);
+		if (index == 2U)
+			model_reset(0);
+		CHECK(resume_chip(&lost, FAKE_NOW + 3000U) == 0);
+		CHECK(lost == 1 && chip.condition == SECURITY_STATE_READY && chip.state_saved == 0);
+		CHECK(fake_condition == SECURITY_STATE_READY && fake_now == FAKE_NOW);
+		CHECK(index == 2U ? sent_is(sent_state_then_clear, 2) : sent_is(sent_startup_state, 1));
+	}
+	asleep(0);
+	chip.condition = SECURITY_STATE_STUCK;
+	model.send_error = EIO;
+	CHECK(resume_chip(&lost, FAKE_NOW + 3000U) == EIO);
+	CHECK(lost == 0 && chip.condition == SECURITY_STATE_STUCK);
+
+	/* R8: a chip that failed is told nothing. */
+	asleep(1);
+	chip.condition = SECURITY_STATE_FAILED;
+	CHECK(resume_chip(&lost, FAKE_NOW + 3000U) == ENXIO);
+	CHECK(lost == 0 && chip.state_saved == 0 && model.requests == 0 && fake_now == FAKE_NOW);
+	CHECK(chip.condition == SECURITY_STATE_FAILED);
+
+	/* R9: "later" is asked again, whichever of the three it is. */
+	for (index = 0; index < sizeof(later) / sizeof(later[0]); index++) {
+		asleep(1);
+		model_reset(1);
+		model.retry_code = later[index];
+		model.startup_retries = 3;
+		CHECK(resume_chip(&lost, FAKE_NOW + 3000U) == 0);
+		CHECK(lost == 1 && model.startups == 4 && chip.condition == SECURITY_STATE_READY);
+		CHECK(fake_now - FAKE_NOW < 100U);
+	}
+
+	/* R9: it says later forever and the last answer is taken after TPM_STARTUP_RETRY_MS. */
+	asleep(1);
+	model_reset(1);
+	model.startup_retries = 0xffffffffU;
+	CHECK(resume_chip(&lost, FAKE_NOW + 3000U) == EIO);
+	CHECK(lost == 0 && chip.condition == SECURITY_STATE_READY);
+	CHECK(fake_now - FAKE_NOW >= TPM_STARTUP_RETRY_MS && fake_now - FAKE_NOW < TPM_STARTUP_RETRY_MS + 20U);
+
+	/* The stop of the system does not stop the wake's own command. */
+	asleep(1);
+	fake_stopping = EAGAIN;
+	CHECK(resume_chip(&lost, FAKE_NOW + 3000U) == 0);
+	CHECK(sent_is(sent_startup_state, 1));
+}
+
+/* Two sleeps in a row, and the mark of the saved state used once. */
+static void
+test_sleep_twice(void)
+{
+	static const struct sent twice[] = {
+		SENT_SHUTDOWN(TPM_SU_STATE), SENT_STARTUP(TPM_SU_STATE), SENT_SHUTDOWN(TPM_SU_STATE)
+	};
+	static const struct sent once_used[] = {
+		SENT_SHUTDOWN(TPM_SU_STATE), SENT_STARTUP(TPM_SU_STATE), SENT_STARTUP(TPM_SU_CLEAR)
+	};
+	int lost;
+
+	/* The chip kept its power. */
+	reset();
+	CHECK(suspend_chip(FAKE_NOW + 5000U) == 0);
+	CHECK(resume_chip(&lost, FAKE_NOW + 3000U) == 0 && lost == 0);
+	CHECK(suspend_chip(FAKE_NOW + 5000U) == 0);
+	CHECK(chip.state_saved == 1 && sent_is(twice, 3));
+
+	/* A wake after a wake does not believe the old mark. */
+	reset();
+	CHECK(suspend_chip(FAKE_NOW + 5000U) == 0);
+	model_reset(1);
+	CHECK(resume_chip(&lost, FAKE_NOW + 3000U) == 0 && lost == 1);
+	CHECK(resume_chip(&lost, FAKE_NOW + 3000U) == 0 && lost == 0);
+	CHECK(sent_is(once_used, 3));
+}
+
+/* The shutdown's cases. */
+static void
+test_shutdown(void)
+{
+	/* D1: the chip is told once; its answer is not looked at. */
+	reset();
+	tpm2_security_ops.shutdown(&chip, FAKE_NOW + 3000U);
+	CHECK(sent_is(sent_shutdown_clear, 1));
+	CHECK(model.seen_wait == TPM_WAIT_POWER && model.seen_deadline == FAKE_NOW + 3000U);
+	CHECK(fake_now == FAKE_NOW);
+	reset();
+	model.shutdown_code = 0x101U;
+	tpm2_security_ops.shutdown(&chip, FAKE_NOW + 3000U);
+	CHECK(sent_is(sent_shutdown_clear, 1) && fake_now == FAKE_NOW);
+
+	/* D1: a chip that answers neither does not hold the shutdown past the cancelling. */
+	reset();
+	model.never_done = 1;
+	model.cancel_ignored = 1;
+	tpm2_security_ops.shutdown(&chip, FAKE_NOW + 3000U);
+	CHECK(fake_now - FAKE_NOW >= 3000U && fake_now - FAKE_NOW <= 3000U + TPM_TIMEOUT_B_MS + 20U);
+	CHECK(model.cancels == 1);
+
+	/* D2: a chip that did not answer, or failed, is told nothing. */
+	reset();
+	chip.condition = SECURITY_STATE_STUCK;
+	tpm2_security_ops.shutdown(&chip, FAKE_NOW + 3000U);
+	CHECK(model.requests == 0 && fake_now == FAKE_NOW);
+	reset();
+	chip.condition = SECURITY_STATE_FAILED;
+	tpm2_security_ops.shutdown(&chip, FAKE_NOW + 3000U);
+	CHECK(model.requests == 0);
+
+	/* D3: at the deadline or past it nothing is sent. */
+	reset();
+	tpm2_security_ops.shutdown(&chip, FAKE_NOW);
+	CHECK(model.requests == 0 && fake_now == FAKE_NOW);
+	reset();
+	tpm2_security_ops.shutdown(&chip, FAKE_NOW - 1U);
+	CHECK(model.requests == 0);
+
+	/* A stop of the system and a fatal signal do not end the shutdown's command. */
+	reset();
+	fake_stopping = EAGAIN;
+	fake_fatal = SIGNAL_FATAL_KILL;
+	tpm2_security_ops.shutdown(&chip, FAKE_NOW + 3000U);
+	CHECK(sent_is(sent_shutdown_clear, 1));
+}
+
+/* The sleep, the wake and the shutdown. */
+static void
+test_power(void)
+{
+	test_suspend();
+	test_resume();
+	test_sleep_twice();
+	test_shutdown();
+}
+
 static void
 test_pause(void)
 {
@@ -1292,6 +1702,7 @@ main(void)
 	test_flush();
 	test_cancel();
 	test_recover();
+	test_power();
 	test_pause();
 
 	printf("%u checks, %u failures\n", test_checks, test_failures);

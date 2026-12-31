@@ -347,6 +347,11 @@ module_construct(
 	vm_pin_local(realm->heap, &prototype_value);
 	new_target = realm->new_target;
 
+	/* The policy is asked before the argument is looked at. */
+	status = wasm_api_allowed(realm, "WebAssembly.Module()");
+	if (status != 0)
+		return status;
+
 	/* The module of the argument's bytes. */
 	source = js_argument(args, count, 0);
 	status = wasm_api_compile(realm, "WebAssembly.Module()", source, &shared);

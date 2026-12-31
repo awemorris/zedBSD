@@ -7,14 +7,15 @@
 
 /*
  * The WebAssembly object of scripts: its names, the Module, Instance, Table,
- * Memory and Global classes, WebAssembly.validate, compile and instantiate.
+ * Memory and Global classes, WebAssembly.validate, compile and instantiate,
+ * compileStreaming and instantiateStreaming.
  * api.c makes the object at the first read of its name and throws its errors;
  * api-module.c is the Module class and the reading of a module a script gives;
  * api-instance.c is the Instance class, the reading of its imports and its
  * exports; api-table.c, api-memory.c and api-global.c are the Table, Memory
- * and Global classes; api-async.c is compile and instantiate, which answer with
- * promises; api-function.c converts values and makes the functions that cross
- * between scripts and WebAssembly.
+ * and Global classes; api-async.c is compile and instantiate and their
+ * streaming forms, which answer with promises; api-function.c converts values
+ * and makes the functions that cross between scripts and WebAssembly.
  *
  * The object is hidden unless the environment variable BROWSER_WASM is 1.
  */
@@ -74,6 +75,9 @@ int wasm_api_install_module(struct vm_realm *realm, const vm_value *space);
 /* WebAssembly.validate (api-module.c). */
 int wasm_api_validate(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
+/* Asks the host whether the realm may compile a module from bytes: 0, VM_THROWN with a CompileError, or an errno value; may collect (api.c). */
+int wasm_api_allowed(struct vm_realm *realm, const char *who);
+
 /*
  * Reads and checks the module in the bytes of source, a value a script gave.
  * who heads the messages ("WebAssembly.Module()").  0 with a use of the
@@ -113,6 +117,9 @@ int wasm_api_install_instance(struct vm_realm *realm, const vm_value *space);
 
 /* Puts compile, validate and instantiate on the namespace object, a slot the collector knows: 0, or an errno value (api-async.c). */
 int wasm_api_install_async(struct vm_realm *realm, const vm_value *space);
+
+/* Puts compileStreaming and instantiateStreaming on the namespace object, a slot the collector knows, in a realm whose host reads responses: 0, or an errno value (api-async.c). */
+int wasm_api_install_streaming(struct vm_realm *realm, const vm_value *space);
 
 #if VM_HEAP_NEW
 

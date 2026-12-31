@@ -350,6 +350,8 @@ enum vm_intrinsic {
 	VM_INTRINSIC_WASM_MEMORY_PROTOTYPE,
 	VM_INTRINSIC_WASM_TABLE_PROTOTYPE,
 	VM_INTRINSIC_WASM_GLOBAL_PROTOTYPE,
+	/* The host's function that reads the bytes of a response for WebAssembly: source, done, failed (NULL: the realm has no responses). */
+	VM_INTRINSIC_WASM_SOURCE,
 	VM_INTRINSICS
 };
 
@@ -1204,6 +1206,13 @@ struct vm_lazy_frame {
 typedef int (*vm_compile_strings)(struct vm_realm *realm, const struct vm_string *source, unsigned how);
 
 /*
+ * Asks the host whether bytes may be compiled as a WebAssembly module: 0 allows it, VM_THROWN means the host threw the
+ * CompileError that refuses it, and any other value is a failure to ask.  who heads the message ("WebAssembly.compile()").
+ * It runs no script, but it may collect.
+ */
+typedef int (*vm_compile_wasm)(struct vm_realm *realm, const char *who);
+
+/*
  * Asks the host whether a value that is not a string stands for code (eval, the Function constructor and a timer's
  * string): 1 with *string the code, else 0.  It runs nothing and allocates nothing; the string lives as long as the value.
  */
@@ -1317,6 +1326,8 @@ struct vm_realm {
 	vm_intrinsic_make intrinsic_make;
 	/* The host's check of a string made into code (NULL: any string may be). */
 	vm_compile_strings compile_strings;
+	/* The host's check of a WebAssembly module made from bytes (NULL: any may be made). */
+	vm_compile_wasm compile_wasm;
 	/* The host's reading of a value that is not a string but stands for code (NULL: none does). */
 	vm_code_like code_like;
 	/* The host's clock that Date reads (NULL: the system's clock). */

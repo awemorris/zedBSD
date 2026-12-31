@@ -1072,7 +1072,7 @@ test_numbers(void)
 	status = wgsl_scalar_binary(WGSL_TOKEN_PERCENT, KN, integer_slot(INT64_MIN), integer_slot(-1), &out, &why);
 	check_refused("min % -1", status, why, NOT_64);
 	status = wgsl_scalar_unary(WGSL_TOKEN_MINUS, KN, integer_slot(INT64_MIN), &out, &why);
-	check_refused("-min", status, why, NOT_64);
+	check(status == 0 && out.integer == INT64_MIN, "-min is the smallest integer itself");
 
 	status = wgsl_scalar_binary(WGSL_TOKEN_SHIFT_LEFT, KN, integer_slot(1), integer_slot(62), &out, &why);
 	check(status == 0 && out.integer == 4611686018427387904LL, "1 << 62");

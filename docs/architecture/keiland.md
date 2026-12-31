@@ -2701,7 +2701,7 @@ signing in, and two others:
 | `REMOVE pin` / `REMOVE fido2 id`, then the current password on the next line | Remove the PIN or a security key of the session user. |
 | `SETOPTIONS key-pin key-touch` (each 0 or 1), then the current password on the next line | Choose whether a sign-in with a key asks the key's PIN, and an unlock its touch. |
 | `SETMETHODS methods` (`password,pin,fido2` or part of it), then the current password on the next line | Choose the sign-in methods of the login and lock screens. |
-| `CHANGE origin what`, `CONFIRM id style`, `GIVE id pin`, `CHANGE CANCEL` | A change of the PIN that sessiond keeps and has confirmed. **Not implemented yet** ([Changing the PIN from the desktop](security.md#changing-the-pin-from-the-desktop-not-implemented-yet)). |
+| `CHANGE origin what`, `CONFIRM id style`, `GIVE id pin\|account`, `CHANGE CANCEL` | A change of the PIN that sessiond keeps and has confirmed. `sessiond` answers these; the compositor does not send them yet, so the change is **not implemented yet** ([Changing the PIN from the desktop](security.md#changing-the-pin-from-the-desktop-not-implemented-yet)). |
 | `KEYINFO` | What key is there: `KEYINFO count=N`, and for one key its name, whether it has a PIN, the tries left and the PIN's fewest characters. |
 | `KEYPIN set`, then the new PIN on the next line / `KEYPIN change`, then the key's PIN and the new one | Set or change the key's own PIN. |
 | `KEYRESET`, then the current password on the next line | Reset the key: `REPLUG` while it is to be plugged in again, `TOUCH`, then `OK removed=N`. |
@@ -2750,6 +2750,16 @@ the window shows "Loading..." after 300 ms and, after ten seconds, that it is
 still waiting. A mount whose server does not answer is told apart from a folder
 that cannot be opened. A folder already shown keeps its old items until the new
 reading is complete, and the desktop never shows a reading part way.
+
+## What a drop does in Files
+
+A drop without a key held moves the items within a file system and copies them
+to another one. The window decides as far as the names of the mounts tell
+(`fm_mounts_same`): different mounts, one of them a server's, make a copy.
+Where they do not tell, or one mount holds both paths, the drop asks for
+`FM_TASK_DROP`: a move whose plan first compares the file system of the first
+item with that of the folder, through a link too, and turns into a copy when
+they differ. The log and the Undo history name what the operation became.
 
 ## Files and cloud storage badges
 

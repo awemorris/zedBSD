@@ -99,6 +99,7 @@ struct css_style;
 struct html_parser;
 struct js_prepared;
 struct text_system;
+struct webaudio_tap;
 
 /* Where the web faces a font names for a text are (fonts_load): all in or none named, some on their way, some not asked for, some failed, or (fonts_list only) already in before its current identifier was assigned. */
 enum bind_fonts_state {
@@ -1329,6 +1330,8 @@ struct bind_host {
 	int (*media_text)(void *context, struct dom_element *element, int which, struct wb_buffer *text);
 	/* Takes the cues a video shows now in place of those it showed before (may be NULL). */
 	int (*media_captions)(void *context, struct dom_element *element, const struct bind_caption *captions, size_t count);
+	/* The element's sound goes to the tap from now on; 0, EBUSY or ENOMEM (may be NULL). */
+	int (*media_tap)(void *context, struct dom_element *element, struct webaudio_tap *tap);
 	/* The MediaSource stores (NULL: no Media Source Extensions; a MediaSource then never attaches). */
 	const struct bind_mse_calls *mse;
 	/* An <img>'s state (BIND_IMAGE_*); restart loads its source again, a load or error event to follow. */
@@ -1739,7 +1742,9 @@ enum bind_csp_kind {
 	/* A string given to a sink that takes a trusted value: the text is the string. */
 	BIND_CSP_TRUSTED_SINK,
 	/* The script of a worker the window makes. */
-	BIND_CSP_WORKER
+	BIND_CSP_WORKER,
+	/* A WebAssembly module compiled from bytes. */
+	BIND_CSP_WASM
 };
 
 /*

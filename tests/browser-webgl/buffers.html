@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  WebGL: bufferData and bufferSubData with every kind of source (a source
+  detached while the arguments are converted has no bytes), the vertex
+  attribute arrays, the draws without a program, the objects of a context
+  that went, and every member after its frame went.  Prints WEBGL PASS /
+  WEBGL FAIL, and WEBGL DONE.
+-->
+<html><body>
+<script>
+var group = '';
+
+function check(name, run) {
+  var answer;
+  try {
+    answer = run();
+  } catch (error) {
+    answer = 'threw ' + error;
+  }
+  console.log(answer === true ? 'WEBGL PASS ' + group + ' ' + name : 'WEBGL FAIL ' + group + ' ' + name + ' ' + answer);
+}
+
+function throws(run, type) {
+  try {
+    run();
+  } catch (error) {
+    return error instanceof type ? true : String(error);
+  }
+  return 'no throw';
+}
+
+function detach(buffer) { structuredClone(buffer, { transfer: [buffer] }); }
+
+var gl = document.createElement('canvas').getContext('webgl');
+var A = gl.ARRAY_BUFFER;
+var S = gl.STATIC_DRAW;
+var array = gl.createBuffer();
+gl.bindBuffer(A, array);
+
+function size() { return gl.getBufferParameter(A, gl.BUFFER_SIZE); }
+
+function data(name, source, expectedSize, expectedError) {
+  check(name, function () {
+    gl.bufferData(A, 64, S);
+    gl.getError();
+    gl.bufferData(A, source, S);
+    var error = gl.getError();
+    return (error === expectedError && size() === expectedSize) || error + ' ' + size();
+  });
+}
+
+group = 'data';
+data('size', 16, 16, 0);
+check('usage', function () { var got = gl.getBufferParameter(A, gl.BUFFER_USAGE); return got === 35044 || got; });
+data('null', null, 64, 1281);
+data('undefined', undefined, 64, 1281);
+data('array buffer', new ArrayBuffer(8), 8, 0);
+data('part of one', new Uint8Array(new ArrayBuffer(8), 2, 4), 4, 0);
+data('data view', new DataView(new ArrayBuffer(8), 1, 3), 3, 0);
+data('floats', new Float32Array(4), 16, 0);
+data('empty view', new Uint8Array(0), 0, 0);
+data('empty buffer', new ArrayBuffer(0), 0, 0);
+var gone = new ArrayBuffer(8);
+detach(gone);
+data('detached', gone, 0, 0);
+data('negative', -1, 64, 1281);
+data('too large', Math.pow(2, 40), 64, 1285);
+data('an object', { valueOf: function () { return 12; } }, 12, 0);
+data('a string', '6', 6, 0);
+
+group = 'sub';
+function sub(name, offset, source, expectedError) {
+  check(name, function () {
+    gl.bufferData(A, 8, S);
+    gl.getError();
+    gl.bufferSubData(A, offset, source);
+    var error = gl.getError();
+    return error === expectedError || error;
+  });
+}
+sub('whole', 0, new Uint8Array(8), 0);
+sub('part', 4, new Uint8Array(4), 0);
+sub('past the end', 5, new Uint8Array(4), 1281);
+sub('negative', -1, new Uint8Array(1), 1281);
+sub('huge', Math.pow(2, 53), new Uint8Array(1), 1281);
+sub('empty', 8, new Uint8Array(0), 0);
+check('null', function () { return throws(function () { gl.bufferSubData(A, 0, null); }, TypeError); });
+check('undefined', function () { return throws(function () { gl.bufferSubData(A, 0, undefined); }, TypeError); });
+check('a number', function () { return throws(function () { gl.bufferSubData(A, 0, 4); }, TypeError); });
+
+group = 'detach';
+check('offset detaches', function () {
+  var source = new Uint8Array(new ArrayBuffer(8));
+  gl.bufferData(A, 8, S);
+  gl.bufferSubData(A, { valueOf: function () { detach(source.buffer); return 0; } }, source);
+  var e = gl.getError();
+  return (e === 0 && source.length === 0 && size() === 8) || e + ' ' + source.length;
+});
+check('target detaches', function () {
+  var source = new Uint8Array(new ArrayBuffer(8));
+  gl.bufferData(A, 8, S);
+  gl.bufferSubData({ valueOf: function () { detach(source.buffer); return A; } }, 0, source);
+  var e = gl.getError();
+  return (e === 0 && size() === 8) || e;
+});
+check('data target detaches', function () {
+  var source = new ArrayBuffer(8);
+  gl.bufferData({ valueOf: function () { detach(source); return A; } }, source, S);
+  var e = gl.getError();
+  return (e === 0 && size() === 0) || e + ' ' + size();
+});
+check('usage detaches', function () {
+  var source = new Float32Array(4);
+  gl.bufferData(A, source, { valueOf: function () { detach(source.buffer); return S; } });
+  var e = gl.getError();
+  return (e === 0 && size() === 0) || e + ' ' + size();
+});
+check('list detaches', function () {
+  var source = new Float32Array([1, 2, 3, 4]);
+  gl.vertexAttrib4fv({ valueOf: function () { detach(source.buffer); return 1; } }, source);
+  var e = gl.getError();
+  return e === 1281 || e;
+});
+
+group = 'attribute';
+gl.bufferData(A, 1024, S);
+check('pointer', function () {
+  gl.vertexAttribPointer(1, 3, gl.FLOAT, true, 12, 24);
+  var e = gl.getError();
+  return e === 0 || e;
+});
+check('answers', function () {
+  var got = [
+    gl.getVertexAttrib(1, gl.VERTEX_ATTRIB_ARRAY_SIZE),
+    gl.getVertexAttrib(1, gl.VERTEX_ATTRIB_ARRAY_STRIDE),
+    gl.getVertexAttrib(1, gl.VERTEX_ATTRIB_ARRAY_TYPE),
+    gl.getVertexAttrib(1, gl.VERTEX_ATTRIB_ARRAY_NORMALIZED),
+    gl.getVertexAttrib(1, gl.VERTEX_ATTRIB_ARRAY_ENABLED),
+    gl.getVertexAttribOffset(1, gl.VERTEX_ATTRIB_ARRAY_POINTER)
+  ].join();
+  return got === '3,12,5126,true,false,24' || got;
+});
+check('binding', function () { return gl.getVertexAttrib(1, gl.VERTEX_ATTRIB_ARRAY_BUFFER_BINDING) === array; });
+check('enable', function () { gl.enableVertexAttribArray(1); return gl.getVertexAttrib(1, gl.VERTEX_ATTRIB_ARRAY_ENABLED) === true; });
+check('disable', function () { gl.disableVertexAttribArray(1); return gl.getVertexAttrib(1, gl.VERTEX_ATTRIB_ARRAY_ENABLED) === false; });
+check('unknown', function () {
+  var got = gl.getVertexAttrib(1, 1);
+  var e = gl.getError();
+  return (got === null && e === 1280) || got + ' ' + e;
+});
+
+group = 'draw';
+check('arrays without a program', function () { gl.drawArrays(gl.TRIANGLES, 0, 3); var e = gl.getError(); return e === 1282 || e; });
+check('elements without a buffer', function () {
+  gl.drawElements(gl.TRIANGLES, 3, gl.UNSIGNED_SHORT, 0);
+  var e = gl.getError();
+  return e === 1282 || e;
+});
+check('elements without a program', function () {
+  var indices = gl.createBuffer();
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indices);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array([0, 1, 2]), S);
+  gl.drawElements(gl.TRIANGLES, 3, gl.UNSIGNED_SHORT, 0);
+  var e = gl.getError();
+  return e === 1282 || e;
+});
+
+group = 'left';
+var frame = document.createElement('iframe');
+document.body.appendChild(frame);
+var held = frame.contentDocument.createElement('canvas');
+frame.contentDocument.body.appendChild(held);
+var away = held.getContext('webgl');
+var kept = away.createBuffer();
+away.bindBuffer(away.ARRAY_BUFFER, kept);
+kept.mine = 'kept';
+frame.remove();
+check('lost', function () { return away.isContextLost() === true; });
+check('every operation', function () {
+  away.blendColor(0, 0, 0, 0);
+  away.blendEquation(0);
+  away.blendEquationSeparate(0, 0);
+  away.blendFunc(0, 0);
+  away.blendFuncSeparate(0, 0, 0, 0);
+  away.clear(0);
+  away.clearColor(0, 0, 0, 0);
+  away.clearDepth(0);
+  away.clearStencil(0);
+  away.colorMask(true, true, true, true);
+  away.cullFace(0);
+  away.depthFunc(0);
+  away.depthMask(true);
+  away.depthRange(0, 1);
+  away.disable(0);
+  away.enable(0);
+  away.finish();
+  away.flush();
+  away.frontFace(0);
+  away.hint(0, 0);
+  away.lineWidth(1);
+  away.pixelStorei(0, 0);
+  away.polygonOffset(0, 0);
+  away.sampleCoverage(0, false);
+  away.scissor(0, 0, 0, 0);
+  away.stencilFunc(0, 0, 0);
+  away.stencilFuncSeparate(0, 0, 0, 0);
+  away.stencilMask(0);
+  away.stencilMaskSeparate(0, 0);
+  away.stencilOp(0, 0, 0);
+  away.stencilOpSeparate(0, 0, 0, 0);
+  away.viewport(0, 0, 1, 1);
+  away.bindBuffer(away.ARRAY_BUFFER, kept);
+  away.bufferData(away.ARRAY_BUFFER, 4, away.STATIC_DRAW);
+  away.bufferData(away.ARRAY_BUFFER, new Uint8Array(4), away.STATIC_DRAW);
+  away.bufferSubData(away.ARRAY_BUFFER, 0, new Uint8Array(4));
+  away.deleteBuffer(kept);
+  away.disableVertexAttribArray(0);
+  away.enableVertexAttribArray(0);
+  away.vertexAttribPointer(0, 1, away.FLOAT, false, 0, 0);
+  away.vertexAttrib1f(0, 1);
+  away.vertexAttrib2f(0, 1, 2);
+  away.vertexAttrib3f(0, 1, 2, 3);
+  away.vertexAttrib4f(0, 1, 2, 3, 4);
+  away.vertexAttrib1fv(0, [1]);
+  away.vertexAttrib2fv(0, [1, 2]);
+  away.vertexAttrib3fv(0, [1, 2, 3]);
+  away.vertexAttrib4fv(0, new Float32Array(4));
+  away.drawArrays(away.TRIANGLES, 0, 3);
+  away.drawElements(away.TRIANGLES, 3, away.UNSIGNED_SHORT, 0);
+  return true;
+});
+check('every answer', function () {
+  var got = [away.getParameter(away.VIEWPORT), away.createBuffer(), away.getBufferParameter(away.ARRAY_BUFFER, away.BUFFER_SIZE),
+    away.getVertexAttrib(0, away.CURRENT_VERTEX_ATTRIB)];
+  var rest = [away.isBuffer(kept), away.isEnabled(away.BLEND), away.getVertexAttribOffset(0, away.VERTEX_ATTRIB_ARRAY_POINTER), away.getError()];
+  return (got.every(function (value) { return value === null; }) && rest.join() === 'false,false,0,0') || got.join() + ' ' + rest.join();
+});
+check('still refused by type', function () {
+  try {
+    away.bindBuffer(away.ARRAY_BUFFER, {});
+  } catch (error) {
+    return error.name === 'TypeError' || String(error);
+  }
+  return 'no throw';
+});
+check('object survives', function () {
+  gl.bindBuffer(A, kept);
+  var e = gl.getError();
+  return (e === 1282 && kept.mine === 'kept') || e;
+});
+console.log('WEBGL DONE');
+</script>
+</body></html>

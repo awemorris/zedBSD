@@ -13,7 +13,10 @@
  * in which every node follows those below it, so one pass over the run types
  * the template arguments, the members and the parameters before whatever uses
  * them, without recursion.  The same pass types the expressions
- * (expression.c), and the NAMEs that name types (type-name.c).
+ * (expression.c) and the NAMEs that name types (type-name.c), and checks what
+ * the statements ask of their expressions (statement.c).  A function's result
+ * comes before its body, and is remembered for its returns; whether its value
+ * must be used is remembered for its callers, which come after it.
  */
 
 #include "wgsl/check-internal.h"
@@ -28,12 +31,15 @@ static int declare_node(struct wgsl_checker *checker, uint32_t node, int module_
 static int declare_typed(struct wgsl_checker *checker, uint32_t node, uint32_t written);
 static int declare_parameter(struct wgsl_checker *checker, uint32_t node);
 static int declare_result(struct wgsl_checker *checker, uint32_t node);
+static void declare_function(struct wgsl_checker *checker, uint32_t node);
 static int declare_value(struct wgsl_checker *checker, uint32_t node);
 static int declare_value_type(struct wgsl_checker *checker, uint32_t node, uint32_t type);
+static int declare_let(struct wgsl_checker *checker, uint32_t node);
 static int declare_constant(struct wgsl_checker *checker, uint32_t node);
 static int declare_override(struct wgsl_checker *checker, uint32_t node);
 static int declare_assert(struct wgsl_checker *checker, uint32_t node);
 static int declare_variable(struct wgsl_checker *checker, uint32_t node, int module_scope);
+static int declare_initial(struct wgsl_checker *checker, uint32_t node, enum wgsl_space space, enum wgsl_access access);
 static int declare_variable_space(struct wgsl_checker *checker, uint32_t node, enum wgsl_space *space, enum wgsl_access *access);
 static int declare_structure(struct wgsl_checker *checker, uint32_t node);
 static int declare_member(struct wgsl_checker *checker, uint32_t structure, uint32_t node);
@@ -71,6 +77,7 @@ wgsl_module_check(
 	checker.checked = made;
 	checker.error = error;
 	wb_vector_init(&checker.members, sizeof(struct wgsl_member));
+	wb_vector_init(&checker.parts, sizeof(uint32_t));
 
 	/* Resolves the names, whose errors come before any about a type. */
 	status = wgsl_names_resolve(module, &made->names, error);
@@ -94,6 +101,9 @@ wgsl_module_check(
 	checker.member_marks = calloc((size_t)made->names.symbol_count + 1U, sizeof(*checker.member_marks));
 	if (checker.member_marks == NULL)
 		goto failed;
+	checker.must_use = calloc(module->node_count, sizeof(*checker.must_use));
+	if (checker.must_use == NULL)
+		goto failed;
 
 	/* Notes which && or || each node is on the right side of. */
 	status = wgsl_expression_prepare(&checker);
@@ -109,7 +119,9 @@ wgsl_module_check(
 	free(checker.member_marks);
 	free(checker.guards);
 	free(checker.quiet);
+	free(checker.must_use);
 	wb_vector_release(&checker.members);
+	wb_vector_release(&checker.parts);
 	*checked = made;
 
 	/* Succeeded: the caller owns the result. */
@@ -120,7 +132,9 @@ failed:
 	free(checker.member_marks);
 	free(checker.guards);
 	free(checker.quiet);
+	free(checker.must_use);
 	wb_vector_release(&checker.members);
+	wb_vector_release(&checker.parts);
 	wgsl_checked_free(made);
 	return status;
 }
@@ -199,6 +213,7 @@ declare_run(
 	names = &checker->checked->names;
 	for (index = 0; index < names->order_count; index++) {
 		declared = &names->order[index];
+		checker->result = 0;
 		for (node = declared->start; node <= declared->node; node++) {
 			module_scope = 0;
 			if (node == declared->node)
@@ -221,13 +236,10 @@ declare_node(
 	int module_scope)
 {
 	const struct wgsl_node *nodes;
-	uint32_t *types;
-	uint32_t result;
 	int status;
 
 	/* The kind of the node says what it asks of its parts. */
 	nodes = checker->checked->module->nodes;
-	types = checker->checked->node_types;
 	status = 0;
 	switch (nodes[node].kind) {
 	case WGSL_NODE_NAME:
@@ -258,10 +270,7 @@ declare_node(
 		status = declare_result(checker, node);
 		break;
 	case WGSL_NODE_FUNCTION:
-		/* A function's type is its result's. */
-		result = nodes[node].b;
-		if (result != 0)
-			types[node] = types[nodes[result].a];
+		declare_function(checker, node);
 		break;
 	case WGSL_NODE_STRUCT:
 		status = declare_structure(checker, node);
@@ -273,6 +282,17 @@ declare_node(
 		break;
 	case WGSL_NODE_VAR:
 		status = declare_variable(checker, node, module_scope);
+		break;
+	case WGSL_NODE_ASSIGN:
+	case WGSL_NODE_STEP:
+	case WGSL_NODE_BRANCH:
+	case WGSL_NODE_WHILE:
+	case WGSL_NODE_FOR:
+	case WGSL_NODE_BREAK_IF:
+	case WGSL_NODE_SWITCH:
+	case WGSL_NODE_RETURN:
+	case WGSL_NODE_CALL_STATEMENT:
+		status = wgsl_statement_node(checker, node);
 		break;
 	default:
 		break;
@@ -368,15 +388,45 @@ declare_result(
 		status = wgsl_check_refuse(checker, written, "a function cannot return this type");
 		return status;
 	}
+	checker->result = made;
 
 	/* Succeeded: the function may return it. */
 	return 0;
 }
 
 /*
- * Types a const, let or override by the type written for it, and a const and
- * an override by their value; a let without a written type gets 0, its value
- * not being taken here.
+ * Gives a function its result's type, and remembers whether its value must be
+ * used; the attributes are looked through once, here.
+ */
+static void
+declare_function(
+	struct wgsl_checker *checker,
+	uint32_t node)
+{
+	const struct wgsl_node *nodes;
+	const struct wgsl_node *attribute;
+	uint32_t *types;
+	uint32_t result;
+	uint32_t index;
+
+	/* A function's type is its result's. */
+	nodes = checker->checked->module->nodes;
+	types = checker->checked->node_types;
+	result = nodes[node].b;
+	if (result != 0)
+		types[node] = types[nodes[result].a];
+
+	/* A call of a function with must_use may not throw its value away. */
+	for (index = nodes[node].attributes; index != 0; index = attribute->next) {
+		attribute = &nodes[index];
+		if (attribute->detail == WGSL_ATTRIBUTE_MUST_USE)
+			checker->must_use[node] = 1;
+	}
+}
+
+/*
+ * Types a const, let or override by the type written for it and by its value;
+ * a type that is not known yet is 0.
  */
 static int
 declare_value(
@@ -406,12 +456,14 @@ declare_value(
 	}
 	checker->checked->node_types[node] = type;
 
-	/* A const and an override take their value. */
+	/* A declaration takes its value. */
 	status = 0;
 	if (declaration->kind == WGSL_NODE_CONST)
 		status = declare_constant(checker, node);
 	else if (declaration->kind == WGSL_NODE_OVERRIDE && declaration->c != 0)
 		status = declare_override(checker, node);
+	else if (declaration->kind == WGSL_NODE_LET)
+		status = declare_let(checker, node);
 	if (status != 0)
 		return status;
 
@@ -508,6 +560,52 @@ declare_constant(
 	return 0;
 }
 
+/*
+ * Takes the value of a let, converted to its written type or in its concrete
+ * type, which must be constructible or a pointer.
+ */
+static int
+declare_let(
+	struct wgsl_checker *checker,
+	uint32_t node)
+{
+	const struct wgsl_type *found;
+	uint32_t expression;
+	uint32_t written;
+	uint32_t type;
+	int status;
+
+	/* The value is loaded; one that is not known leaves the let as written. */
+	expression = checker->checked->module->nodes[node].c;
+	status = wgsl_expression_value(checker, expression, &type);
+	if (status != 0)
+		return status;
+	if (type == 0)
+		return 0;
+
+	/* Without a written type the let has the value's concrete one. */
+	written = checker->checked->node_types[node];
+	if (written == 0) {
+		status = wgsl_expression_concrete(checker, expression, type, &written);
+		if (status != 0)
+			return status;
+		found = wgsl_type_at(&checker->checked->types, written);
+		if ((found->flags & WGSL_TYPE_CONSTRUCTIBLE) == 0 && found->kind != WGSL_TYPE_POINTER) {
+			status = wgsl_check_refuse(checker, expression, "a let needs a constructible type or a pointer");
+			return status;
+		}
+	}
+
+	/* The value is converted to the let's type. */
+	status = wgsl_expression_use(checker, expression, written);
+	if (status != 0)
+		return status;
+	checker->checked->node_types[node] = written;
+
+	/* Succeeded: the let has its type. */
+	return 0;
+}
+
 /* Takes the default value of an override, which a pipeline may replace. */
 static int
 declare_override(
@@ -598,7 +696,8 @@ declare_assert(
 
 /*
  * Types a variable, whose type is a reference in its address space to the type
- * written; one without a written type gets 0 until its value is typed.
+ * written, or else to the concrete type of its value; one whose value is not
+ * known gets 0.
  */
 static int
 declare_variable(
@@ -679,7 +778,68 @@ declare_variable(
 	}
 	checker->checked->node_types[node] = made;
 
+	/* The value it begins with is taken as the type it holds. */
+	if (declaration->c != 0) {
+		status = declare_initial(checker, node, space, access);
+		if (status != 0)
+			return status;
+	}
+
 	/* Succeeded: the variable has its type. */
+	return 0;
+}
+
+/* Takes the value a variable begins with, which gives the type of one written without one. */
+static int
+declare_initial(
+	struct wgsl_checker *checker,
+	uint32_t node,
+	enum wgsl_space space,
+	enum wgsl_access access)
+{
+	const struct wgsl_type *found;
+	const char *why;
+	uint32_t expression;
+	uint32_t type;
+	uint32_t store;
+	uint32_t made;
+	int status;
+
+	/* The value is loaded; one that is not known leaves the variable as written. */
+	expression = checker->checked->module->nodes[node].c;
+	status = wgsl_expression_value(checker, expression, &type);
+	if (status != 0)
+		return status;
+	if (type == 0)
+		return 0;
+
+	/* Without a written type it holds the value's concrete type, if the space takes it. */
+	made = checker->checked->node_types[node];
+	if (made == 0) {
+		status = wgsl_expression_concrete(checker, expression, type, &store);
+		if (status != 0)
+			return status;
+		why = "";
+		status = wgsl_type_view(&checker->checked->types, WGSL_TYPE_REFERENCE, space, store, access, &made, &why);
+		if (status != 0)
+			return wgsl_check_made(checker, expression, status, why);
+		checker->checked->node_types[node] = made;
+	}
+
+	/* A module's variable is made before the shader runs. */
+	if (space == WGSL_SPACE_PRIVATE) {
+		status = wgsl_expression_need(checker, expression, WGSL_STAGE_OVERRIDE, "this must be a constant or an override expression");
+		if (status != 0)
+			return status;
+	}
+
+	/* The value is converted to what the variable holds. */
+	found = wgsl_type_at(&checker->checked->types, made);
+	status = wgsl_expression_use(checker, expression, found->element);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the variable has its value. */
 	return 0;
 }
 
@@ -844,10 +1004,12 @@ declare_attribute(
 	int64_t integer;
 	int status;
 
-	/* A value this stage does not type is not read. */
+	/* A value this stage does not work out cannot set a layout, so it is refused. */
 	argument = checker->checked->module->nodes[node].a;
-	if (checker->checked->node_stages[argument] == WGSL_STAGE_UNKNOWN)
-		return 0;
+	if (checker->checked->node_stages[argument] == WGSL_STAGE_UNKNOWN) {
+		status = wgsl_check_refuse(checker, argument, "this must be a constant expression");
+		return status;
+	}
 
 	/* The one argument must be a constant i32 or u32. */
 	status = wgsl_constant_required(checker, argument, &integer);
