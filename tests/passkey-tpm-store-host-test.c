@@ -754,6 +754,20 @@ test_replaces(
 	test_replace("# zedBSD passkey 2\n" TEST_PIN "\n", EROFS, "# zedBSD passkey 2\n" TEST_PIN "\n",
 	    "a later version stays as it is");
 
+	/* A change that cannot be written leaves the file; root could write into the closed directory. */
+	if (getuid() != 0) {
+		test_passkey(TEST_HEADER TEST_PIN "\n" TEST_BOB_TPM "\n", 0600);
+		error = tpm_store_load();
+		test_check(error == 0, "the file before a failed rewrite loads");
+		error = chmod(TPM_TEST_DIR, 0500);
+		test_check(error == 0, "the directory is closed to writing");
+		error = tpm_store_replace("awe", TEST_NEW);
+		test_check(error == EACCES, "a rewrite without room for the new file fails");
+		error = chmod(TPM_TEST_DIR, 0700);
+		test_check(error == 0, "the directory opens again");
+		test_file_is(TEST_HEADER TEST_PIN "\n" TEST_BOB_TPM "\n", "a failed rewrite leaves the file");
+	}
+
 	/* A file that would grow past what can be read stays as it is. */
 	size = strlen(TEST_HEADER);
 	(void)memcpy(large, TEST_HEADER, size);
