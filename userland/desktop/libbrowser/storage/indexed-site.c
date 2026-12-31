@@ -98,6 +98,8 @@ struct wb_idb_store {
 	struct wb_vector swept;			/* uint64_t: each H whose records no catalogue lists were swept */
 	struct wb_idb_budget budget;		/* what every site takes together and may take */
 	struct wb_idb_ledger ledger;		/* the sites on disk not in memory */
+	uint64_t site_limit;			/* of a site on disk, unless it keeps more */
+	int limits_ready;			/* the ledger was read and the limits decided */
 };
 
 /* A catalogue read from the disk that is of the site's storage key. */
@@ -107,6 +109,8 @@ struct site_found {
 	uint64_t checksum;
 };
 
+static enum wb_idb_result site_limits(struct wb_idb_store *store);
+static void site_counted(struct wb_idb_site *site);
 static int site_key_form(const unsigned char *key, size_t length);
 static int site_key_part(const unsigned char *bytes, size_t length);
 static struct wb_idb_site *site_find(struct wb_idb_store *store, const unsigned char *key, size_t length);
@@ -355,6 +359,13 @@ wb_idb_site_open(
 		return WB_IDB_OK;
 	}
 
+	/* The first site on disk decides the limits, before anything of any site is changed. */
+	if (store->io != NULL && store->limits_ready == 0) {
+		result = site_limits(store);
+		if (result != WB_IDB_OK)
+			return result;
+	}
+
 	/* A new one, with its key. */
 	made = calloc(1, sizeof(*made));
 	if (made == NULL)
@@ -363,7 +374,7 @@ wb_idb_site_open(
 	made->number = -1;
 	made->over = -1;
 	made->room.budget = &store->budget;
-	made->room.limit = UINT64_MAX;
+	made->room.limit = store->site_limit;
 	if (store->io == NULL)
 		made->room.limit = WB_IDB_ROOM_MEMORY_SITE_MAX;
 	wb_vector_init(&made->unloaded, sizeof(struct site_unloaded));
@@ -384,7 +395,7 @@ wb_idb_site_open(
 			site_free(made);
 			return result;
 		}
-		site_recount(made);
+		site_counted(made);
 	}
 	made->next = store->sites;
 	store->sites = made;
@@ -759,6 +770,88 @@ wb_idb_site_at(
 		return NULL;
 	database = wb_vector_at(&site->catalogue.databases, index);
 	return database;
+}
+
+/*
+ * Reads the ledger and decides the limits of a store on disk.  Returns
+ * WB_IDB_OK, WB_IDB_NO_MEMORY or WB_IDB_STOPPED; the next open tries again.
+ */
+static enum wb_idb_result
+site_limits(
+	struct wb_idb_store *store)
+{
+	enum wb_idb_result result;
+	uint64_t free_bytes;
+	uint64_t start;
+	uint64_t all;
+	uint64_t share;
+	uint64_t per_site;
+	int held_down;
+	int error;
+
+	/* What every C says is kept. */
+	result = wb_idb_ledger_read(store->io, &store->ledger);
+	if (result != WB_IDB_OK)
+		return result;
+	start = store->ledger.used;
+
+	/* A fifth of the free space and the kept bytes, at most 4 GiB; an unknown free space gives 4 GiB. */
+	all = WB_IDB_ROOM_ALL_MAX;
+	free_bytes = 0;
+	error = wb_idb_io_space(store->io, &free_bytes);
+	if (error == 0) {
+		share = wb_idb_room_add(free_bytes, start) / 5U;
+		if (share < all)
+			all = share;
+	}
+
+	/* Never below what is kept: a disk full today removes nothing. */
+	held_down = 0;
+	if (all < start) {
+		all = start;
+		held_down = 1;
+	}
+
+	/* A site's part. */
+	per_site = all / 4U;
+	if (per_site > WB_IDB_ROOM_SITE_MAX)
+		per_site = WB_IDB_ROOM_SITE_MAX;
+
+	/* The limits stay as they are until the store closes. */
+	store->budget.used = start;
+	store->budget.limit = all;
+	store->budget.short_by = 0;
+	store->budget.held_down = held_down;
+	store->site_limit = per_site;
+	store->limits_ready = 1;
+
+	/* Succeeded: the store has its limits. */
+	return WB_IDB_OK;
+}
+
+/*
+ * Takes a site just read out of the ledger and counts it itself; its limit
+ * rises to what it keeps already.
+ */
+static void
+site_counted(
+	struct wb_idb_site *site)
+{
+	struct wb_idb_store *store;
+	uint64_t before;
+	uint64_t taken;
+
+	/* Its rows go out of the sum of the sites not read. */
+	store = site->store;
+	before = store->ledger.used;
+	wb_idb_ledger_take(&store->ledger, site->catalogue.site.data, site->catalogue.site.length);
+	taken = wb_idb_room_less(before, store->ledger.used);
+	store->budget.used = wb_idb_room_less(store->budget.used, taken);
+
+	/* Its own count comes in. */
+	site_recount(site);
+	if (site->room.settled > site->room.limit)
+		site->room.limit = site->room.settled;
 }
 
 /* Tells whether a storage key is of the form of a stored one: one part, or two with one '^' between. */
