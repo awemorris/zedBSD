@@ -13,6 +13,7 @@
  * It checks that an encode picture with its reference lists is read whole,
  * that a list longer than the command is refused, and that H.265 parameter
  * sets stay apart from H.264's in the record and in a parameters object.
+ * It also checks that a decode's output and references must be in Y tiles.
  * Run it with tests/i915-video-wire-host-test.sh.
  */
 
@@ -30,6 +31,10 @@
 #define H265_SPS_WORDS		46U
 #define H265_MANY_SETS		40U
 
+/* The identity of the test's view and the address of its image's memory. */
+#define VIEW_IDENTITY		7U
+#define MEMORY_VA		0x100000U
+
 /* The bytes of an entry of each list of an encode picture: two of modifications, one of markings. */
 #define MODIFICATION_BYTES	12U
 #define MARKING_BYTES		20U
@@ -39,6 +44,10 @@ struct wire {
 	uint8_t bytes[65536];
 	size_t length;
 };
+
+/* The view a decode names, and its image. */
+static struct i915_gfx_image g_image;
+static struct i915_gfx_view g_view;
 
 static unsigned g_checks;
 static unsigned g_failures;
@@ -59,6 +68,29 @@ kern_free(
 	void *pointer)
 {
 	free(pointer);
+}
+
+/* The executor's object lookup: the test's one view, by its identity. */
+void *
+drv_i915_object_lookup(
+	struct i915_render_session *session,
+	enum i915_vk_object_kind kind,
+	uint64_t identity)
+{
+	(void)session;
+	if (kind != I915_VK_OBJ_IMAGE_VIEW || identity != VIEW_IDENTITY)
+		return NULL;
+	return &g_view;
+}
+
+/* The executor's address of a memory object: one page-aligned address. */
+uint64_t
+drv_i915_gfx_memory_va(
+	struct i915_gfx_memory *memory,
+	uint64_t offset)
+{
+	(void)memory;
+	return MEMORY_VA + offset;
 }
 
 /* Counts one check and reports the one that fails. */
@@ -300,12 +332,48 @@ test_h265_sets(void)
 	free(wire);
 }
 
+/* A decode's picture: Y tiles pass as output and as reference, linear rows as neither. */
+static void
+test_tiles(void)
+{
+	static uint64_t memory[64];
+	struct i915_video_resource picture;
+	struct i915_gfx_image output;
+	const char *reason;
+
+	/* A bound NV12 picture of 64x64, in Y tiles. */
+	memset(&picture, 0, sizeof(picture));
+	picture.view = VIEW_IDENTITY;
+	memset(&g_image, 0, sizeof(g_image));
+	g_image.memory = (void *)memory;
+	g_image.format = I915_VIDEO_FORMAT_NV12;
+	g_image.planar = 1U;
+	g_image.width = 64U;
+	g_image.height = 64U;
+	g_image.pitch = 128U;
+	g_image.chroma_rows = 64U;
+	g_view.image = &g_image;
+	output = g_image;
+	reason = i915_video_check_picture(NULL, &picture, 4U, 4U, NULL);
+	check("tiled output", reason == NULL, 1U);
+	reason = i915_video_check_picture(NULL, &picture, 4U, 4U, &output);
+	check("tiled reference", reason == NULL, 1U);
+
+	/* The same picture in linear rows, of the same pitch and rows. */
+	g_image.linear = 1U;
+	reason = i915_video_check_picture(NULL, &picture, 4U, 4U, NULL);
+	check("linear output refused", reason != NULL, 1U);
+	reason = i915_video_check_picture(NULL, &picture, 4U, 4U, &output);
+	check("linear reference refused", reason != NULL, 1U);
+}
+
 /* Runs every part and reports. */
 int
 main(void)
 {
 	test_lists();
 	test_h265_sets();
+	test_tiles();
 
 	/* The verdict. */
 	if (g_failures != 0U) {
