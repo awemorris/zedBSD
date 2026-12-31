@@ -963,6 +963,7 @@ class Connection(FileCommands):
                 self.release_handles(old)
         self.log("login %d %s %s dialect=%04x cipher=%d signing=%d spn=%s" % (
             self.number, user or "-", kind, self.dialect, self.cipher, self.signing, spn))
+        self.log("session %d id=%016x previous=%016x" % (self.number, session.identifier, previous))
         if final_mic is not None and self.server.faults.hit("bad-mic", "SESSION_SETUP", self.log, self.number):
             final_mic = final_mic[:4] + bytes([final_mic[4] ^ 1]) + final_mic[5:]
         answer = spnego_write_response(0, None, final_mic)

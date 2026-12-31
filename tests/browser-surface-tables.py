@@ -36,7 +36,8 @@ SHOWN_BY_ENVIRONMENT = {"BROWSER_WEBAUDIO": ["OfflineAudioCompletionEvent", "Aud
                         "BROWSER_WEBGL": ["WebGLRenderingContext", "WebGLObject", "WebGLBuffer", "WebGLShader", "WebGLProgram",
                                           "WebGLUniformLocation", "WebGLActiveInfo", "WebGLShaderPrecisionFormat",
                                           "WebGLTexture", "WebGLFramebuffer", "WebGLRenderbuffer",
-                                          "WebGLContextEvent"]}
+                                          "WebGLContextEvent"],
+                        "BROWSER_WEBGPU": ["GPU", "GPUAdapter"]}
 
 
 def rows(path):

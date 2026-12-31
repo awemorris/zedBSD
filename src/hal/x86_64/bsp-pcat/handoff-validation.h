@@ -98,4 +98,34 @@ zbl6_uefi_partition_handoff_valid(
 	uint8_t loader_partition_index,
 	uint32_t flags);
 
+/* The grid of characters the early console draws on the framebuffer, as the text screen record names it. */
+struct zbl6_text_grid {
+	uint32_t scale;
+	uint32_t columns;
+	uint32_t rows;
+	uint32_t left;
+	uint32_t top;
+};
+
+/*
+ * Finds where the loader's text screen record lies in the bootstrap block of
+ * a UEFI boot; 0 when the boot has no block that holds it whole.
+ */
+int
+zbl6_text_screen_address(
+	const struct zbl6_memory_handoff *memory,
+	const struct zbl6_boot_allocation *allocations,
+	uint64_t *address);
+
+/*
+ * Whether a copy of the text screen record can be taken as it is: a whole
+ * record of this version whose framebuffer and grid are the early console's,
+ * with a cursor and characters inside them.
+ */
+int
+zbl6_text_screen_valid(
+	const struct zbl6_text_screen *screen,
+	const struct zbl6_framebuffer *framebuffer,
+	const struct zbl6_text_grid *grid);
+
 #endif

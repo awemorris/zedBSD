@@ -47,6 +47,7 @@ const unsigned char drv_pcat_vgafont16[256 * 16];
 void asm_outb(uint16_t p, uint8_t v) { (void)p; (void)v; }
 void (*kernel_putc)(int c);
 const struct zbl6_framebuffer *bsp_boot_framebuffer(void) { return &description; }
+const struct zbl6_text_screen *bsp_boot_text_screen(void) { return 0; }
 void *hal_get_arch_handoff(const char *name) { (void)name; return (void *)(uintptr_t)parameters; }
 void hal_irq_mask(int irq) { (void)irq; }
 

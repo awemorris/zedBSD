@@ -7,9 +7,11 @@
 #
 # Builds tests/pcat-cons-ownership-host-test.c with the real
 # src/hal/x86_64/bsp-pcat/cons.c (-DKERN_CONSOLE_OUTPUT_TEST) and runs the
-# cases T1..T23 one process each under timeout, then checks that the stopping
+# cases T1..T26 one process each under timeout, then checks that the stopping
 # paths call pcat_cons_output_abandon() and the fatal reports call
-# pcat_cons_output_fatal() (S1).  The last line is "pcat-cons-ownership: PASS"
+# pcat_cons_output_fatal() (S1), and that the corner the console paints over
+# the progress marks is as large as the one the loader draws them in (S2).
+# The last line is "pcat-cons-ownership: PASS"
 # or "pcat-cons-ownership: FAIL (n)"; the exit status is 1 on any failure.
 #
 # CONS_C names another cons.c to build instead (for example the one from a
@@ -36,7 +38,7 @@ WORK=${1:-${TMPDIR:-$ROOT/build/tmp}/pcat-cons-ownership}
 CASE_TIMEOUT=${CASE_TIMEOUT:-20}
 mkdir -p "$WORK"
 CONS=${CONS_C:-$ROOT/src/hal/x86_64/bsp-pcat/cons.c}
-CASES="T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17 T18 T19 T20 T21 T22 T23"
+CASES="T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17 T18 T19 T20 T21 T22 T23 T24 T25 T26"
 
 # build_cons CONS_C OUT: compiles the test against that cons.c.
 build_cons() {
@@ -45,6 +47,7 @@ build_cons() {
 	    -I"$ROOT/src/hal/x86_64/bsp-pcat" -I"$ROOT" \
 	    "$ROOT/tests/pcat-cons-ownership-host-test.c" "$1" \
 	    "$ROOT/src/hal/x86_64/bsp-pcat/early-log.c" \
+	    "$ROOT/src/hal/x86_64/bsp-pcat/handoff-validation.c" \
 	    "$ROOT/src/drivers/generic/text-draw.c" \
 	    "$ROOT/bootloader/common/gallant-font.c" \
 	    -lpthread -o "$2" >"$2.build.log" 2>&1
@@ -92,6 +95,22 @@ static_checks() {
 	if ! awk '/^hal_cpu_park\(/ { on = 1 } on && /pcat_cons_output_abandon\(\)/ { ok = 1 } on && /asm_hlt\(\)/ { exit !ok }' \
 	    "$ROOT/src/hal/x86_64/smp.c"; then
 		echo "FAIL S1: hal_cpu_park does not abandon before it halts"
+		fails=$((fails + 1))
+	fi
+	# define FILE NAME: the number a source file defines NAME as.
+	define() {
+		awk -v name="$2" '$1 == "#define" && $2 == name { sub(/U$/, "", $3); print $3 }' "$ROOT/$1"
+	}
+	width=$(define bootloader/include/amd64-handoff.h ZBL6_PROGRESS_MARKS_WIDTH)
+	height=$(define bootloader/include/amd64-handoff.h ZBL6_PROGRESS_MARKS_HEIGHT)
+	panel_width=$(define bootloader/uefi/bootx64.c DIAGNOSTIC_PANEL_WIDTH)
+	panel_height=$(define bootloader/uefi/bootx64.c DIAGNOSTIC_PANEL_HEIGHT)
+	mark_row=$(define bootloader/uefi/bootx64.c SMALL_MARK_STATUS_ROW)
+	mark_height=$(define bootloader/uefi/bootx64.c SMALL_MARK_HEIGHT)
+	if [ -z "$width" ] || [ -z "$height" ] || [ -z "$panel_width" ] || [ -z "$panel_height" ] ||
+	    [ -z "$mark_row" ] || [ -z "$mark_height" ] || [ "$width" != "$panel_width" ] ||
+	    [ "$height" != "$((mark_row + mark_height))" ] || [ "$panel_height" -gt "$height" ]; then
+		echo "FAIL S2: the marks' corner is ${width}x$height, the loader's panel ${panel_width}x$panel_height and marks to $mark_row+$mark_height"
 		fails=$((fails + 1))
 	fi
 	return $fails

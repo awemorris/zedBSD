@@ -1,0 +1,148 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The natives of bind/surface.inc for WebGPU: the operation or the getter of
+ * an interface's member is found by the two names the running function was
+ * made for.
+ */
+
+#include "bind/webgpu-internal.h"
+
+#include "bind/surface.h"
+
+#include <errno.h>
+#include <string.h>
+
+/* One operation or getter and the native that is it. */
+struct gpu_member {
+	const char *interface;
+	const char *member;
+	vm_native run;
+};
+
+/* The operations, constant for the life of the program. */
+static const struct gpu_member gpu_operations[] = {
+	{ "GPU", "getPreferredCanvasFormat", gpu_preferred_format },
+	{ "GPU", "requestAdapter", gpu_request_adapter },
+	{ NULL, NULL, NULL }
+};
+
+/* The getters of the attributes, constant for the life of the program. */
+static const struct gpu_member gpu_getters[] = {
+	{ "GPU", "wgslLanguageFeatures", gpu_language_features },
+	{ NULL, NULL, NULL }
+};
+
+static int gpu_member_run(const struct gpu_member *table, struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+
+/*
+ * Runs an operation of an interface of WebGPU.
+ */
+int
+bind_webgpu_call(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	/* The operation the function was made for. */
+	status = gpu_member_run(gpu_operations, realm, this_value, args, count, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the operation ran. */
+	return 0;
+}
+
+/*
+ * Reads an attribute of an interface of WebGPU.
+ */
+int
+bind_webgpu_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	/* The attribute the function was made for. */
+	status = gpu_member_run(gpu_getters, realm, this_value, args, count, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the attribute is read. */
+	return 0;
+}
+
+/*
+ * Sets an attribute of an interface of WebGPU; none has a setter yet.
+ */
+int
+bind_webgpu_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	UNUSED_PARAMETER(result);
+
+	/* No attribute takes a value. */
+	return bind_throw_illegal(realm);
+}
+
+/* Runs the native of a table that the running function's two names say. */
+static int
+gpu_member_run(
+	const struct gpu_member *table,
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct surface_interface *entry;
+	const struct surface_member *member;
+	uint32_t number;
+	uint32_t index;
+	int differs;
+	int error;
+
+	/* The interface and the member the function was made for. */
+	error = bind_surface_callee(realm, &number, &index);
+	if (error != 0)
+		return error;
+	entry = bind_surface_entry(number);
+	if (entry == NULL)
+		return EINVAL;
+	member = bind_surface_entry_member(entry, index);
+	if (member == NULL)
+		return EINVAL;
+
+	/* Its row of the table. */
+	for (; table->interface != NULL; table++) {
+		differs = strcmp(table->interface, entry->name);
+		if (differs != 0)
+			continue;
+		differs = strcmp(table->member, member->name);
+		if (differs != 0)
+			continue;
+		return table->run(realm, this_value, args, count, result);
+	}
+
+	/* A member with no row is not one this file knows. */
+	return EINVAL;
+}

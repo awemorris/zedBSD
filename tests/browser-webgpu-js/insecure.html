@@ -1,0 +1,19 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>webgpu insecure</title>
+<body>
+<script>
+// Loaded from a data: URL, which is not a secure context, where nothing of WebGPU is seen even with BROWSER_WEBGPU.
+function check(name, value, why) {
+	console.log(value ? 'WEBGPU PASS insecure ' + name : 'WEBGPU FAIL insecure ' + name + ' ' + (why || ''));
+}
+
+check('context', isSecureContext === false);
+check('in', !('gpu' in navigator));
+check('member', navigator.gpu === undefined);
+const own = Object.getOwnPropertyNames(globalThis).filter(name => /^(GPU|WGSL)/.test(name));
+check('names', own.length === 0, own.join(' '));
+check('prototype', !Object.getOwnPropertyNames(Object.getPrototypeOf(navigator)).includes('gpu'));
+check('type', typeof GPU === 'undefined' && typeof GPUAdapter === 'undefined' && typeof WGSLLanguageFeatures === 'undefined');
+console.log('WEBGPU DONE');
+</script>

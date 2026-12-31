@@ -143,8 +143,18 @@ static uint64_t uefi_runtime_status;
  */
 static uint8_t uefi_runtime_map[ZBL6_UEFI_RUNTIME_MAP_MAX_BYTES] __attribute__((aligned(8)));
 
+/*
+ * The loader's text screen record, copied out of the loader's low block before
+ * it is reused, unchecked: the early console checks every field before it uses
+ * it (zbl6_text_screen_valid()).  Meaningful only while boot_text_screen_known
+ * is set, which is once, during the boot's handoff.
+ */
+static struct zbl6_text_screen boot_text_screen;
+static int boot_text_screen_known;
+
 static void accept_memory(const struct zbl6_memory_handoff *memory, uint32_t source);
 static unsigned accept_uefi_runtime(const struct zbl6_uefi_runtime_handoff *runtime);
+static void accept_text_screen(void);
 static int handoff_name_is(const char *name, const char *expected);
 static char hex_digit(unsigned value);
 static void set_boot_uuid(uint32_t serial);
@@ -203,6 +213,8 @@ prekern_bsp_boot_init(
 	hal_memset(framebuffer_values, 0, sizeof(framebuffer_values));
 	hal_memset(uefi_runtime_values, 0, sizeof(uefi_runtime_values));
 	uefi_runtime_status = 0;
+	hal_memset(&boot_text_screen, 0, sizeof(boot_text_screen));
+	boot_text_screen_known = 0;
 	hal_memset(boot_selector, 0, sizeof(boot_selector));
 	(void)kern_boot_provenance_set(NULL);
 	form = zbl6_handoff_classify_raw(raw_boot_info);
@@ -393,6 +405,9 @@ prekern_bsp_boot_init(
 				HAL_FATAL("inconsistent amd64 memory handoff");
 			accept_memory(memory, ZBL6_MEMORY_SOURCE_UEFI);
 
+			/* Keeps the loader's text screen, when the block has room for one. */
+			accept_text_screen();
+
 			/* Keeps the firmware's runtime services when the loader moved them, and why not when they were not kept. */
 			if (form == ZBL6_HANDOFF_FORM_V8_UEFI) {
 				runtime_part = &((const struct zbl6_handoff_v8_uefi *)raw)->runtime;
@@ -580,6 +595,22 @@ bsp_boot_framebuffer(
 
 	/* Succeeded: the framebuffer kept from the loader's handoff. */
 	return &boot_framebuffer;
+}
+
+/*
+ * Reports the copy of the loader's text screen record, unchecked, or NULL when
+ * the boot had no block that holds one.
+ */
+const struct zbl6_text_screen *
+bsp_boot_text_screen(
+	void)
+{
+	/* Reports no record when none was copied. */
+	if (!boot_text_screen_known)
+		return NULL;
+
+	/* Succeeded: the copy made during the handoff. */
+	return &boot_text_screen;
 }
 
 /*
@@ -894,6 +925,27 @@ accept_uefi_runtime(
 	uefi_runtime_values[3] = runtime->descriptor_version;
 	uefi_runtime_values[0] = runtime->system_table;
 	return 0;
+}
+
+/*
+ * Copies the loader's text screen record out of the low block.  A boot whose
+ * block does not hold one leaves no record; the boot goes on either way.
+ */
+static void
+accept_text_screen(
+	void)
+{
+	uint64_t address;
+	int placed;
+
+	/* Finds the record in the bootstrap block the accepted envelope names. */
+	placed = zbl6_text_screen_address(&boot_memory, boot_allocations, &address);
+	if (!placed)
+		return;
+
+	/* Copies it before the block is reused. */
+	hal_memcpy(&boot_text_screen, (const void *)(uintptr_t)address, sizeof(boot_text_screen));
+	boot_text_screen_known = 1;
 }
 
 /* Reports the loader's kernel placement; legacy forms carry none (linked). */
