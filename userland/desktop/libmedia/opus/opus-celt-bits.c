@@ -1382,12 +1382,10 @@ opus_celt_split_band(
 	if (bins == 1)
 		most = one_bit;
 
-	/* It takes no more than its most. */
+	/* It takes no more than its most; the excess is what is over. */
 	spent = amount;
 	if (spent > most)
 		spent = most;
-
-	/* What is over its most. */
 	excess = amount - spent;
 
 	/* A band of one bin has no fine bits of its own. */
@@ -1407,12 +1405,10 @@ opus_celt_split_band(
 		return 0;
 	}
 
-	/* The bits past the most that fine energy can take. */
+	/* The bits past the most go to the fine energy, which decides the priority again. */
 	extra = excess / one_bit;
 	if (extra > OPUS_CELT_FINE_MOST - fine)
 		extra = OPUS_CELT_FINE_MOST - fine;
-
-	/* Those bits go to the fine energy, which decides the priority again. */
 	frame->fine[band] = (int)(fine + extra);
 	frame->priority[band] = 0;
 	if (one_bit * extra >= excess - carry)
