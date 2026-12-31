@@ -15,9 +15,10 @@
  * requests as the engine reads, the engine reading through the block
  * cache), and a server that ignores ranges is fetched whole; a data: URL is
  * decoded (and an http source without a loader fetched) at once, and the
- * engine reads those bytes from memory.  Each engine's sound is a source of
- * the process's mixer, its volume the source's gain.  Each engine's wake
- * wakes the page's thread (page_wake: the loader's own client, or the
+ * engine reads those bytes from memory.  With a crossorigin attribute the
+ * requests are CORS ones, and only answers the document may read are played.
+ * Each engine's sound is a source of the process's mixer, its volume the
+ * source's gain.  Each engine's wake wakes the page's thread (page_wake: the loader's own client, or the
  * frame's own thread), which then follows the engines (page_media_process,
  * from the view or the frame's round): the element's state is moved on,
  * when an engine opened the video's size lays the page out again, and when
@@ -126,6 +127,9 @@ struct media_audio_layout {
 
 /* The longest validator kept (a longer one is not sent). */
 #define MEDIA_VALIDATOR_MAX	200U
+
+/* The longest Origin line a request of a media with the crossorigin attribute adds, with its NUL. */
+#define MEDIA_CORS_LINE_MAX	(BIND_ORIGIN_TEXT_MAX + 16U)
 
 /* How long a video stays where a layer could show it (or where one could not) before the page asks for a layer (or gives it up), in microseconds. */
 #define MEDIA_LAYER_HOLD_US	1000000
@@ -340,6 +344,8 @@ static int media_origin_clean(const struct page_media *media);
 static const struct bind_origin *media_document_origin(const struct page_media *media);
 static const struct img_bitmap *media_still_frame(struct page_media *media, const struct media_frame *frame, int from, uint64_t serial);
 static const struct img_bitmap *media_still_board(struct page_media *media);
+static int media_cors_send(const struct page_media *media, struct net_send *send, char *lines, size_t size);
+static int media_cors_refused(const struct page_media *media, const struct net_response *response, int error);
 static void media_note_origin(struct page_media *media, const struct net_response *response);
 static int media_policy_hops(const struct page_media *media, struct net_send *send, struct wb_buffer *rules);
 static int media_policy_answered(struct page_media *media, const struct net_request *request, int error);
@@ -2458,6 +2464,7 @@ media_fetch_start(
 	struct wb_buffer final;
 	struct wb_buffer rules;
 	struct page *page;
+	char lines[MEDIA_CORS_LINE_MAX];
 	int remote;
 	int own;
 	int given;
@@ -2469,6 +2476,9 @@ media_fetch_start(
 	media->location = strdup(location);
 	if (media->location == NULL)
 		return ENOMEM;
+
+	/* How the crossorigin attribute asks, which every request of this fetching follows. */
+	media->cors = page_cors_mode(media->element);
 
 	/* The window's media-src is asked, except about the media the page's document was made around. */
 	given = 0;
@@ -2514,7 +2524,10 @@ media_fetch_start(
 		memset(&send, 0, sizeof(send));
 		wb_buffer_init(&final);
 		wb_buffer_init(&rules);
+		lines[0] = '\0';
 		error = page_referrer_send(page, media_window(media), &final, &send);
+		if (error == 0)
+			error = media_cors_send(media, &send, lines, sizeof(lines));
 		if (error == 0)
 			error = media_policy_hops(media, &send, &rules);
 		if (error == 0)
@@ -2532,10 +2545,17 @@ media_fetch_start(
 	 */
 	net_response_init(&response);
 	net_http_set_kind(NET_FETCH_MEDIA);
-	if (remote)
+	if (remote && media->cors != PAGE_CORS_NONE) {
+		memset(&send, 0, sizeof(send));
+		lines[0] = '\0';
+		error = media_cors_send(media, &send, lines, sizeof(lines));
+		if (error == 0)
+			error = net_http_fetch_send(page_cookies(page), media->location, &send, &response);
+	} else if (remote) {
 		error = page_fetch_response(page_cookies(page), page->base, media->location, &response);
-	else
+	} else {
 		error = page_fetch(page_cookies(page), page->base, media->location, &response.body, NULL);
+	}
 	net_http_set_kind(NET_FETCH_DOCUMENT);
 
 	/* Without the loader a redirect is followed before the policies can be asked: where it came to is judged after. */
@@ -2546,6 +2566,14 @@ media_fetch_start(
 			net_response_release(&response);
 			return 0;
 		}
+	}
+
+	/* An answer the crossorigin attribute does not let the document read is not played. */
+	refused = media_cors_refused(media, &response, error);
+	if (refused) {
+		media_element_fail(media, BIND_MEDIA_ERR_SRC_NOT_SUPPORTED, "unsupported source");
+		net_response_release(&response);
+		return 0;
 	}
 	if (error == 0) {
 		media_note_origin(media, &response);
@@ -2694,6 +2722,7 @@ media_fetch_clear(
 	media->local = 0;
 	media->answered = 0;
 	media->foreign = 0;
+	media->cors = PAGE_CORS_NONE;
 	media->policy_told = 0;
 	media->preload = 0U;
 	media->range_started = 0;
@@ -3243,6 +3272,63 @@ media_policy_refused(
 }
 
 /*
+ * Gives a request of a media element asked with a crossorigin attribute its
+ * CORS mode, its cookies (an anonymous one sends them only while it stays in
+ * the document's origin) and its Origin line, appended to the header lines in
+ * lines (empty, or the request's own), as a request of an image with the
+ * attribute has them.  A request without the attribute, or not over HTTP, is
+ * left as it is.  Returns 0, or ENOBUFS when lines cannot hold the line.
+ */
+static int
+media_cors_send(
+	const struct page_media *media,
+	struct net_send *send,
+	char *lines,
+	size_t size)
+{
+	const struct bind_origin *origin;
+	size_t used;
+	int remote;
+	int own;
+	int opaque;
+	int count;
+
+	/* Only a request over HTTP of a media with the attribute. */
+	remote = net_loader_takes(media->location);
+	if (media->cors == PAGE_CORS_NONE || !remote)
+		return 0;
+
+	/* The mode, and the cookies the attribute allows. */
+	origin = media_document_origin(media);
+	send->mode = NET_MODE_CORS;
+	send->credentials = NET_CREDENTIALS_INCLUDE;
+	if (media->cors == PAGE_CORS_ANONYMOUS) {
+		send->credentials = NET_CREDENTIALS_OMIT;
+		own = bind_origin_owns_url(origin, media->location);
+		if (own)
+			send->credentials = NET_CREDENTIALS_SAME_ORIGIN;
+	}
+
+	/* The server is told which origin asks: a tuple one, or "null" for one made opaque. */
+	if (origin == &media->page->origin)
+		opaque = page_origin_sandboxed(media->page);
+	else
+		opaque = origin->kind == BIND_ORIGIN_OPAQUE;
+	if (origin->kind != BIND_ORIGIN_TUPLE && !opaque)
+		return 0;
+	used = strlen(lines);
+	count = snprintf(lines + used, size - used, "Origin: %s\r\n", origin->text);
+	if (count < 0 || (size_t)count >= size - used) {
+		lines[used] = '\0';
+		return ENOBUFS;
+	}
+	send->headers = lines;
+
+	/* Succeeded: the request asks as the attribute says. */
+	return 0;
+}
+
+/*
  * Gives a request of a media the rules its redirects are asked against
  * before they are followed; rules holds the text until the request is sent.
  * 0 or ENOMEM.
@@ -3308,15 +3394,85 @@ media_policy_answered(
 }
 
 /*
+ * Judges an answer of a media element asked with a crossorigin attribute,
+ * before its body goes anywhere: an answer of the document's own origin is
+ * taken, and another origin's only when its headers let the document's origin
+ * read it (with credentials for use-credentials; "null" once a redirect made
+ * the request's origin opaque).  error is the request's: a redirect the loader
+ * would not follow (EACCES) is a refusal, and any other failure is left to be
+ * handled as one.  Returns 1 when the answer is refused.  A media without the
+ * attribute refuses nothing: another origin's answer makes it foreign instead
+ * (media_note_origin_url).
+ */
+static int
+media_cors_refused(
+	const struct page_media *media,
+	const struct net_response *response,
+	int error)
+{
+	const struct bind_origin *origin;
+	const char *url;
+	const char *requester;
+	int credentials;
+	int own;
+	int allowed;
+
+	/* Without the attribute nothing is refused. */
+	if (media->cors == PAGE_CORS_NONE)
+		return 0;
+
+	/* A redirect without leave, and any other failure. */
+	if (error == EACCES)
+		return 1;
+	if (error != 0)
+		return 0;
+
+	/* An answer of the document's own origin is read as it is. */
+	origin = media_document_origin(media);
+	url = media->location;
+	if (response->url.length != 0U)
+		url = wb_buffer_string(&response->url);
+	own = bind_origin_owns_response(origin, url, response->origin_changes);
+	if (own)
+		return 0;
+
+	/* Another's only with its leave. */
+	requester = origin->text;
+	if (response->origin_tainted)
+		requester = "null";
+	credentials = media->cors == PAGE_CORS_CREDENTIALS;
+	allowed = page_cors_allows_origin(requester, (const char *)response->headers.data, response->headers.length, credentials);
+	if (!allowed)
+		return 1;
+
+	/* Succeeded: the document may read the answer. */
+	return 0;
+}
+
+/*
  * Notes the origin a response of the media came from (the final URL, after
  * the redirects): the media is of the page's origin only while every answer
- * so far was.  What a canvas needs to know of a video it draws.
+ * so far was, or was one the crossorigin attribute let the document read.
+ * What a canvas needs to know of a video it draws.
  */
 static void
 media_note_origin(
 	struct page_media *media,
 	const struct net_response *response)
 {
+	int refused;
+
+	/* An answer the attribute lets the document read does not make the media foreign. */
+	if (media->cors != PAGE_CORS_NONE) {
+		refused = media_cors_refused(media, response, 0);
+		if (!refused) {
+			media->answered = 1;
+			media_tap_follow(media);
+			return;
+		}
+	}
+
+	/* Any other counts by its origin. */
 	media_note_origin_url(media, response->url.length != 0U ? wb_buffer_string(&response->url) : NULL, response->origin_changes);
 }
 
@@ -3376,6 +3532,13 @@ media_arrived_answer(
 	error = net_request_error(request);
 	response = net_request_response(request);
 	refused = media_policy_answered(media, request, error);
+	if (refused) {
+		media_element_fail(media, BIND_MEDIA_ERR_SRC_NOT_SUPPORTED, "unsupported source");
+		return;
+	}
+
+	/* Nor is one the crossorigin attribute does not let the document read. */
+	refused = media_cors_refused(media, response, error);
 	if (refused) {
 		media_element_fail(media, BIND_MEDIA_ERR_SRC_NOT_SUPPORTED, "unsupported source");
 		return;
@@ -3558,7 +3721,7 @@ media_range_send(
 	struct wb_buffer referrer;
 	struct wb_buffer rules;
 	struct net_send send;
-	char headers[MEDIA_RANGE_HEADERS_MAX];
+	char headers[MEDIA_RANGE_HEADERS_MAX + MEDIA_CORS_LINE_MAX];
 	int slot;
 	int error;
 
@@ -3568,7 +3731,7 @@ media_range_send(
 		return EBUSY;
 
 	/* The header lines of the range. */
-	error = media_range_request_headers(first, last, media->validator, headers, sizeof(headers));
+	error = media_range_request_headers(first, last, media->validator, headers, MEDIA_RANGE_HEADERS_MAX);
 	if (error != 0)
 		return error;
 
@@ -3587,6 +3750,8 @@ media_range_send(
 	wb_buffer_init(&referrer);
 	wb_buffer_init(&rules);
 	error = page_referrer_send(media->page, media_window(media), &referrer, &send);
+	if (error == 0)
+		error = media_cors_send(media, &send, headers, sizeof(headers));
 	if (error == 0)
 		error = media_policy_hops(media, &send, &rules);
 	if (error == 0)
@@ -3653,6 +3818,17 @@ media_range_answer(
 	if (refused) {
 		media_range_give_up(media);
 		media_element_fail(media, BIND_MEDIA_ERR_SRC_NOT_SUPPORTED, "unsupported source");
+		return;
+	}
+
+	/*
+	 * Every block is judged against the crossorigin attribute before it reaches the cache the engine reads: one the
+	 * document may not read ends the media (before the metadata as an unsupported source, after it as a network error).
+	 */
+	refused = media_cors_refused(media, response, error);
+	if (refused) {
+		media_range_give_up(media);
+		media_element_fail(media, BIND_MEDIA_ERR_NETWORK, "network error");
 		return;
 	}
 	if (error == 0)

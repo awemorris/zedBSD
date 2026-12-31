@@ -472,6 +472,7 @@ struct environment_resize_sizes {
 };
 
 static void environment_source_changed(struct dom_element *element, const struct vm_string *name);
+static int environment_value_changed(const struct dom_element *element, const char *name, const struct vm_string *old_value);
 static void environment_layout_observer_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void environment_intersection_entry_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void environment_resize_entry_trace(struct vm_visitor *visitor, struct vm_cell *cell);
@@ -1642,6 +1643,26 @@ environment_source_changed(
 	child->planned_form = 0;
 }
 
+/* Tells whether an attribute of an element (of no namespace) is now other than it was (old_value NULL: it was not there). */
+static int
+environment_value_changed(
+	const struct dom_element *element,
+	const char *name,
+	const struct vm_string *old_value)
+{
+	const struct vm_string *value;
+	int same;
+
+	/* It came or went, or did neither. */
+	value = dom_attribute_ascii(element, name);
+	if (value == NULL || old_value == NULL)
+		return value != old_value;
+
+	/* Its value against the one of before. */
+	same = vm_string_equal(old_value, value);
+	return !same;
+}
+
 /*
  * Queues ordinary attribute snapshots for the native observer registrations
  * of a Document, with or without an active window.
@@ -1665,6 +1686,9 @@ bind_environment_attribute_mutation(
 	int exclusive;
 	int linked;
 	int named;
+	int reload;
+	int source;
+	int cross;
 	int status;
 
 	window = document->view;
@@ -1771,16 +1795,26 @@ bind_environment_attribute_mutation(
 			return status;
 	}
 
-	/* A media element whose source changed loads again (taking the attribute away does not). */
+	/*
+	 * A media element whose source changed loads again (taking the attribute away does not), and so does one whose
+	 * crossorigin attribute came, went or got another value: its resource is asked for as the attribute now says.
+	 */
 	if (window != NULL && ns == DOM_NS_NONE &&
 	    element->ns == DOM_NS_HTML &&
 	    (element->tag == DOM_TAG_VIDEO || element->tag == DOM_TAG_AUDIO) &&
-	    window->host.media != NULL &&
-	    vm_string_equal_ascii(name, "src") &&
-	    dom_element_find_attribute(element, DOM_NS_NONE, name) != NULL) {
-		status = window->host.media(window->host.context, element, BIND_MEDIA_LOAD, -1.0, NULL);
-		if (status != 0)
-			return status;
+	    window->host.media != NULL) {
+		reload = 0;
+		source = vm_string_equal_ascii(name, "src");
+		cross = vm_string_equal_ascii(name, "crossorigin");
+		if (source)
+			reload = dom_element_find_attribute(element, DOM_NS_NONE, name) != NULL;
+		else if (cross)
+			reload = environment_value_changed(element, "crossorigin", old_value);
+		if (reload) {
+			status = window->host.media(window->host.context, element, BIND_MEDIA_LOAD, -1.0, NULL);
+			if (status != 0)
+				return status;
+		}
 	}
 
 	/* A source given again, the same value too, is one an iframe, object or embed loads from (the javascript: step below takes its own). */
