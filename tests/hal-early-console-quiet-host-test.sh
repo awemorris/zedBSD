@@ -28,11 +28,9 @@ copy() {
 copy src/hal/arm64/cons.c arm64
 copy src/hal/arm64/framebuffer.c arm64
 copy src/hal/arm64/boot.c arm64
-copy src/hal/arm64/font.c arm64
 copy src/hal/riscv64/cons.c riscv64
 copy src/hal/riscv64/fbcons.c riscv64
 copy src/hal/riscv64/bootinfo.c riscv64
-copy src/hal/riscv64/font.c riscv64
 
 # The text drawing and its fonts, which both architectures and the test use.
 SHARED="$ROOT/src/drivers/generic/text-draw.c $ROOT/src/drivers/platform/pcat/graphics/vgafont.c $ROOT/bootloader/common/gallant-font.c"
@@ -49,7 +47,7 @@ if ! timeout 300 "$CC" $FLAGS -DTEST_ARM64 -DARM64_SERIAL_CONSOLE \
     -I"$WORK/arm64" -I"$ROOT/src" -I"$ROOT/include" -I"$ROOT" -I"$ROOT/src/hal/arm64" \
     -I"$ROOT/src/hal/arm64/bsp-rpi5" -I"$ROOT/src/hal/arm64/bsp-rpi-common" \
     "$ROOT/tests/hal-early-console-quiet-host-test.c" \
-    "$WORK/arm64/cons.c" "$WORK/arm64/framebuffer.c" "$WORK/arm64/boot.c" "$WORK/arm64/font.c" \
+    "$WORK/arm64/cons.c" "$WORK/arm64/framebuffer.c" "$WORK/arm64/boot.c" \
     $SHARED \
     -o "$WORK/arm64/test"; then
 	echo "early-console: FAIL (arm64 did not build)"
@@ -60,7 +58,7 @@ fi
 if ! timeout 300 "$CC" $FLAGS -DTEST_RISCV64 \
     -I"$WORK/riscv64" -I"$ROOT/src" -I"$ROOT/include" -I"$ROOT" -I"$ROOT/src/hal/riscv64" \
     "$ROOT/tests/hal-early-console-quiet-host-test.c" \
-    "$WORK/riscv64/cons.c" "$WORK/riscv64/fbcons.c" "$WORK/riscv64/bootinfo.c" "$WORK/riscv64/font.c" \
+    "$WORK/riscv64/cons.c" "$WORK/riscv64/fbcons.c" "$WORK/riscv64/bootinfo.c" \
     $SHARED \
     -o "$WORK/riscv64/test"; then
 	echo "early-console: FAIL (riscv64 did not build)"
@@ -90,7 +88,7 @@ done
 
 # The new look: several screen sizes in both pixel orders, the lines written
 # before the screen, and the stall report's cells.
-for arch in arm64; do
+for arch in arm64 riscv64; do
 	for size in "640 480" "1280 720" "1920 1080" "2560 1440"; do
 		for order in bgrx rgbx; do
 			# shellcheck disable=SC2086

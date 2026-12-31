@@ -47,12 +47,10 @@
 #include "bsp.h"
 #include "defs.h"
 #include "framebuffer.h"
-#include "font.h"
 #else
 #include "bootinfo.h"
 #include "cons.h"
 #include "fbcons.h"
-#include "font.h"
 #include "loader.h"
 #endif
 
@@ -72,12 +70,10 @@
 /* The bits of a pixel that carry its colour; the top byte is alpha. */
 #define COLOR_BITS	0x00ffffffU
 
-/* The architecture whose console draws as the shared text drawing does. */
+/* The alpha bits the arm64 console is asked to set in every pixel. */
 #if defined(TEST_ARM64)
-#define NEW_LOOK	1
 #define ALPHA_BITS	0xff000000U
 #else
-#define NEW_LOOK	0
 #define ALPHA_BITS	0U
 #endif
 
@@ -98,10 +94,9 @@ static unsigned screen_height = DEFAULT_HEIGHT;
 static unsigned screen_pixels;
 static int screen_rgbx;
 
-/* The test's own model of the grid, its size, its scroll and its cursor. */
+/* The test's own model of the grid, its rows and its cursor. */
 static char model[DRV_TEXT_ROWS][GRID_COLUMNS];
 static unsigned model_rows = EARLY_ROWS;
-static unsigned model_scroll = EARLY_SCROLL;
 static unsigned model_row;
 static unsigned model_column;
 
@@ -121,7 +116,6 @@ static void take_grid(void);
 static void put(const char *text);
 static void reveal(void);
 static void show(uintptr_t first, size_t length);
-static void reference_new(void);
 static void model_put(int character);
 static void reference_paint(void);
 static unsigned lit(const uint32_t *pixels);
@@ -153,10 +147,6 @@ main(
 	memset(screen, 0x55, MOST_PIXELS * 4U);
 	memset(shown, 0x55, MOST_PIXELS * 4U);
 	memset(model, ' ', sizeof(model));
-	if (!NEW_LOOK) {
-		model_rows = 25U;
-		model_scroll = 1U;
-	}
 
 	/* The look scene's size and order; the others take the default. */
 	if (argc >= 5 && strcmp(argv[1], "look") == 0) {
@@ -333,14 +323,6 @@ reveal(
 	arm64_cons_reveal_fatal();
 }
 
-/* Paints the model as the console of this architecture paints its grid. */
-static void
-reference_paint(
-	void)
-{
-	reference_new();
-}
-
 #else
 
 /* The board's names and the loader's handoff are not part of these scenes. */
@@ -425,41 +407,6 @@ reveal(
 	riscv64_cons_reveal_fatal();
 }
 
-/* Paints the model as the console of this architecture paints its grid. */
-static void
-reference_paint(
-	void)
-{
-	const uint8_t *glyph;
-	uint32_t value;
-	unsigned row;
-	unsigned column;
-	unsigned line;
-	unsigned bit;
-	unsigned left;
-	unsigned top;
-
-	/* The 80x25 grid of 8x16 characters in the middle of a black screen, light grey. */
-	memset(expected, 0, screen_pixels * 4U);
-	left = (screen_width - 640U) / 2U;
-	top = (screen_height - 400U) / 2U;
-	for (row = 0; row < model_rows; row++) {
-		for (column = 0; column < GRID_COLUMNS; column++) {
-			glyph = &riscv64_font8x16[(uint8_t)model[row][column] * 16U];
-			for (line = 0; line < 16U; line++) {
-				for (bit = 0; bit < 8U; bit++) {
-					value = 0;
-					if ((glyph[line] & (0x80U >> bit)) != 0)
-						value = 0xaaaaaaU;
-					if (row == model_row && column == model_column && line >= 14U)
-						value = 0xffffffU;
-					expected[(size_t)(top + row * 16U + line) * screen_width + left + column * 8U + bit] = value;
-				}
-			}
-		}
-	}
-}
-
 #endif
 
 /* Starts the console on a command line and gives it the screen. */
@@ -479,9 +426,6 @@ take_grid(
 {
 	struct drv_text_layout layout;
 
-	/* The old look keeps its 25 rows. */
-	if (!NEW_LOOK)
-		return;
 	drv_text_layout_make(&layout, screen_width, screen_height);
 	model_rows = layout.rows;
 }
@@ -503,7 +447,7 @@ show(
 
 /* Paints the model as the shared text drawing paints it: black on white, the cursor reversed. */
 static void
-reference_new(
+reference_paint(
 	void)
 {
 	struct drv_text_surface surface;
@@ -548,9 +492,9 @@ model_put(
 			model_row++;
 		}
 		if (model_row >= model_rows) {
-			memmove(model[0], model[model_scroll], sizeof(model[0]) * (model_rows - model_scroll));
-			memset(model[model_rows - model_scroll], ' ', sizeof(model[0]) * model_scroll);
-			model_row -= model_scroll;
+			memmove(model[0], model[EARLY_SCROLL], sizeof(model[0]) * (model_rows - EARLY_SCROLL));
+			memset(model[model_rows - EARLY_SCROLL], ' ', sizeof(model[0]) * EARLY_SCROLL);
+			model_row -= EARLY_SCROLL;
 		}
 		model[model_row][model_column] = (char)character;
 		model_column++;
@@ -562,9 +506,9 @@ model_put(
 
 	/* The grid moves up when the cursor leaves it. */
 	if (model_row >= model_rows) {
-		memmove(model[0], model[model_scroll], sizeof(model[0]) * (model_rows - model_scroll));
-		memset(model[model_rows - model_scroll], ' ', sizeof(model[0]) * model_scroll);
-		model_row -= model_scroll;
+		memmove(model[0], model[EARLY_SCROLL], sizeof(model[0]) * (model_rows - EARLY_SCROLL));
+		memset(model[model_rows - EARLY_SCROLL], ' ', sizeof(model[0]) * EARLY_SCROLL);
+		model_row -= EARLY_SCROLL;
 	}
 }
 
