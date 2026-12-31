@@ -56,11 +56,12 @@ static struct wb_idb_layer *database_index_layer(struct wb_idb_store_changes *ch
 static struct wb_idb_value_mark *database_value_mark(struct wb_idb_values *values, uint64_t number);
 static void database_number_key(uint64_t number, unsigned char *key);
 static enum wb_idb_result database_read_manifest(struct wb_idb_database *database, const struct wb_buffer *site, const struct wb_units *title, int *present);
+static int database_manifest_is(const struct wb_idb_database *database, const struct wb_buffer *site, const struct wb_units *title);
 static enum wb_idb_result database_check_leaves(struct wb_idb_database *database);
 static int database_name_listed(struct wb_idb_io *io, const char *name);
 static void database_leaf_name(const struct wb_idb_database *database, uint64_t number, char *out);
 static enum wb_idb_result database_replay(struct wb_idb_database *database);
-static enum wb_idb_result database_replay_record(struct wb_idb_database *database, const struct wb_idb_log *log, struct wb_idb_changes *pending, enum database_apply *applied);
+static enum wb_idb_result database_replay_record(const struct wb_idb_log *log, struct wb_idb_changes *pending, enum database_apply *applied);
 static enum database_apply database_apply_change(struct wb_idb_changes *pending, const struct wb_idb_log_change *change);
 static enum database_apply database_apply_put(struct wb_idb_store_changes *store, const struct wb_idb_log_change *change, int put);
 static enum database_apply database_apply_clear(struct wb_idb_store_changes *store);
@@ -77,7 +78,7 @@ static int database_compare_numbers(const void *left, const void *right);
 static int database_has_number(const struct wb_vector *numbers, uint64_t number);
 static void database_sweep_send(struct wb_idb_database *database, const struct database_sweep *sweep);
 static void database_sweep_release(struct database_sweep *sweep);
-static void database_tree_of_store(struct wb_idb_database *database, const struct wb_idb_manifest_store *store, uint32_t tree, uint32_t index, struct wb_idb_tree *out);
+static void database_tree_of_store(const struct wb_idb_manifest_store *store, uint32_t tree, uint32_t index, struct wb_idb_tree *out);
 
 /*
  * Makes the empty changes of every store and index of a manifest.
@@ -359,7 +360,7 @@ wb_idb_database_tree(
 	/* The leaves the manifest lists for it. */
 	listed = wb_idb_manifest_find_store(&database->manifest, store);
 	if (listed != NULL)
-		database_tree_of_store(database, listed, tree, index, out);
+		database_tree_of_store(listed, tree, index, out);
 
 	/* The sets of changes over them, the top one first. */
 	used = 0;
@@ -390,7 +391,6 @@ wb_idb_database_tree(
  */
 static void
 database_tree_of_store(
-	struct wb_idb_database *database,
 	const struct wb_idb_manifest_store *store,
 	uint32_t tree,
 	uint32_t index,
@@ -400,7 +400,6 @@ database_tree_of_store(
 	size_t i;
 
 	/* The data and back trees are the store's own. */
-	(void)database;
 	if (tree == WB_IDB_TREE_DATA) {
 		out->leaves = &store->data;
 		return;
@@ -640,6 +639,7 @@ database_read_manifest(
 	char name[WB_IDB_NAME_MAX];
 	enum wb_idb_read read;
 	enum wb_idb_result result;
+	int same;
 	int error;
 
 	/* Reads the record. */
@@ -669,19 +669,8 @@ database_read_manifest(
 		goto out;
 
 	/* It must be the manifest of this database of this storage key. */
-	if (manifest->k != database->name.k || manifest->number != database->name.database) {
-		result = WB_IDB_LOST;
-		goto out;
-	}
-	if (manifest->site.length != site->length || memcmp(manifest->site.data, site->data, site->length) != 0) {
-		result = WB_IDB_LOST;
-		goto out;
-	}
-	if (manifest->name.length != title->length) {
-		result = WB_IDB_LOST;
-		goto out;
-	}
-	if (title->length != 0 && memcmp(manifest->name.data, title->data, title->length * sizeof(uint16_t)) != 0) {
+	same = database_manifest_is(database, site, title);
+	if (same == 0) {
 		result = WB_IDB_LOST;
 		goto out;
 	}
@@ -699,6 +688,46 @@ out:
 
 	/* Succeeded or failed, as the read said. */
 	return result;
+}
+
+/*
+ * Says whether the manifest read is the one of this database: its K and
+ * number, the storage key and the database's name.
+ */
+static int
+database_manifest_is(
+	const struct wb_idb_database *database,
+	const struct wb_buffer *site,
+	const struct wb_units *title)
+{
+	const struct wb_idb_manifest *manifest;
+	int compared;
+
+	/* The catalogue's mark and the database number of its name. */
+	manifest = &database->manifest;
+	if (manifest->k != database->name.k || manifest->number != database->name.database)
+		return 0;
+
+	/* The storage key's bytes. */
+	if (manifest->site.length != site->length)
+		return 0;
+	if (site->length != 0) {
+		compared = memcmp(manifest->site.data, site->data, site->length);
+		if (compared != 0)
+			return 0;
+	}
+
+	/* The database's name. */
+	if (manifest->name.length != title->length)
+		return 0;
+	if (title->length != 0) {
+		compared = memcmp(manifest->name.data, title->data, title->length * sizeof(uint16_t));
+		if (compared != 0)
+			return 0;
+	}
+
+	/* It is this one. */
+	return 1;
 }
 
 /*
@@ -851,7 +880,7 @@ database_replay(
 			break;
 
 		/* Gathers its changes. */
-		result = database_replay_record(database, &log, &pending, &applied);
+		result = database_replay_record(&log, &pending, &applied);
 		if (result != WB_IDB_OK || applied == DATABASE_ENDS)
 			break;
 		before = log.checksum;
@@ -888,7 +917,6 @@ database_replay(
  */
 static enum wb_idb_result
 database_replay_record(
-	struct wb_idb_database *database,
 	const struct wb_idb_log *log,
 	struct wb_idb_changes *pending,
 	enum database_apply *applied)
@@ -899,7 +927,6 @@ database_replay_record(
 	int error;
 
 	/* Applies each change in the order it was made. */
-	(void)database;
 	*applied = DATABASE_APPLIED;
 	at = 0;
 	for (;;) {
