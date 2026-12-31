@@ -135,6 +135,20 @@ KERN_SOURCES += \
 	src/drivers/ethernet/dp8390.c
 endif
 
+# The early console (bsp-pcat/cons.c) draws with the text drawing and both
+# fonts whatever graphics drivers are chosen; a graphics driver that is
+# chosen lists them already.
+ifeq ($(filter y,$(CONFIG_DRIVER_GRAPHICS_PCAT)),)
+KERN_SOURCES += \
+	bootloader/common/gallant-font.c \
+	src/drivers/generic/text-draw.c
+endif
+
+ifeq ($(filter y,$(CONFIG_DRIVER_GRAPHICS)),)
+KERN_SOURCES += \
+	src/drivers/platform/pcat/graphics/vgafont.c
+endif
+
 VMUNIX_OBJS := \
 	$(patsubst %.c,$(BUILD)/%.o,$(KERN_SOURCES)) \
 	$(patsubst %.S,$(BUILD)/%.o,$(KERN_ASM))

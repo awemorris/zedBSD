@@ -17,7 +17,7 @@
  *
  * The expected values come from the header's contract, not from the output
  * of the reader: the pattern of the cells is a fixed formula, and what lands
- * in the target is the same formula at the top left of a larger grid.
+ * in the target is the same formula in the grid's rows of 80 columns.
  */
 
 #include <stdint.h>
@@ -27,13 +27,23 @@
 #include "drivers/platform/pcat/graphics/early-screen.h"
 
 #define SENTINEL	0x1234U
-#define TARGET_COLUMNS	240U
-#define TARGET_ROWS	67U
+
+/* The target's grid is 80 columns; the array holds more rows than any grid. */
+#define TARGET_COLUMNS	80U
+#define TARGET_ROWS	40U
 
 #define FB_PHYSICAL	0xc0000000ULL
 #define FB_WIDTH	1920U
 #define FB_HEIGHT	1080U
 #define FB_STRIDE	1920U
+#define FB_ORIGIN_X	480U
+#define FB_ORIGIN_Y	166U
+#define FB_CELL_WIDTH	12U
+#define FB_CELL_HEIGHT	22U
+
+/* The rows of the console's grid on a large screen and on a 640x480 one. */
+#define ROWS_GALLANT	34U
+#define ROWS_VGA	30U
 
 static struct pcat_early_screen record;
 static struct pcat_early_screen_copy scratch;
@@ -41,6 +51,7 @@ static uint16_t target_cells[TARGET_COLUMNS * TARGET_ROWS];
 static struct pcat_early_screen_target target;
 static unsigned cursor_row_out;
 static unsigned cursor_column_out;
+static unsigned grid_rows = ROWS_GALLANT;
 static int failures;
 static const char *case_name;
 
@@ -70,7 +81,7 @@ pattern(unsigned row, unsigned column)
 	return (uint16_t)((row * 80U + column) & 0x7f7fU);
 }
 
-/* Fills the record with a valid one: sequence 2, drawn, cursor (15,0). */
+/* Fills the record with a valid one of grid_rows rows: sequence 2, drawn, cursor (15,0). */
 static void
 valid_record(void)
 {
@@ -88,6 +99,11 @@ valid_record(void)
 	record.height = FB_HEIGHT;
 	record.stride = FB_STRIDE;
 	record.rgbx = 0U;
+	record.origin_x = FB_ORIGIN_X;
+	record.origin_y = FB_ORIGIN_Y;
+	record.rows = grid_rows;
+	record.cell_width = FB_CELL_WIDTH;
+	record.cell_height = FB_CELL_HEIGHT;
 	for (row = 0; row < PCAT_EARLY_SCREEN_ROWS; row++) {
 		for (column = 0; column < PCAT_EARLY_SCREEN_COLUMNS; column++)
 			record.cells[row * 80U + column] = pattern(row, column);
@@ -108,9 +124,12 @@ valid_target(void)
 	target.height = FB_HEIGHT;
 	target.stride = FB_STRIDE;
 	target.rgbx = 0;
-	target.builtin_font = 1;
+	target.origin_x = FB_ORIGIN_X;
+	target.origin_y = FB_ORIGIN_Y;
+	target.cell_width = FB_CELL_WIDTH;
+	target.cell_height = FB_CELL_HEIGHT;
 	target.columns = TARGET_COLUMNS;
-	target.rows = TARGET_ROWS;
+	target.rows = grid_rows;
 	target.cells = target_cells;
 	cursor_row_out = 7777U;
 	cursor_column_out = 8888U;
@@ -170,7 +189,7 @@ pcat_early_screen_test_hook(unsigned try_index)
 	}
 }
 
-/* The target holds the record's cells at the top left and the sentinel elsewhere. */
+/* The target holds the grid's rows of the record's cells and the sentinel elsewhere. */
 static void
 check_top_left_copied(void)
 {
@@ -182,7 +201,7 @@ check_top_left_copied(void)
 	bad = 0;
 	for (row = 0; row < TARGET_ROWS; row++) {
 		for (column = 0; column < TARGET_COLUMNS; column++) {
-			if (row < 30U && column < 80U)
+			if (row < grid_rows)
 				want = pattern(row, column);
 			else
 				want = SENTINEL;
@@ -193,19 +212,24 @@ check_top_left_copied(void)
 	CHECK(bad == 0U, "%u cells differ from the expected layout", bad);
 }
 
-/* E1: a valid record is copied to the top left; the rest of the grid stays. */
+/* E1: a valid record of 34 and of 30 rows is copied; the rows past it stay. */
 static void
 e1(void)
 {
+	static const unsigned sizes[2] = { ROWS_GALLANT, ROWS_VGA };
 	enum pcat_early_screen_result result;
+	unsigned which;
 
-	valid_record();
-	valid_target();
-	result = take();
-	CHECK(result == PCAT_EARLY_SCREEN_KEPT, "result %d", (int)result);
-	CHECK(cursor_row_out == 15U, "cursor row %u", cursor_row_out);
-	CHECK(cursor_column_out == 0U, "cursor column %u", cursor_column_out);
-	check_top_left_copied();
+	for (which = 0; which < 2U; which++) {
+		grid_rows = sizes[which];
+		valid_record();
+		valid_target();
+		result = take();
+		CHECK(result == PCAT_EARLY_SCREEN_KEPT, "%u rows: result %d", grid_rows, (int)result);
+		CHECK(cursor_row_out == 15U, "%u rows: cursor row %u", grid_rows, cursor_row_out);
+		CHECK(cursor_column_out == 0U, "%u rows: cursor column %u", grid_rows, cursor_column_out);
+		check_top_left_copied();
+	}
 }
 
 /* E2: no record at all. */
@@ -236,9 +260,15 @@ e3(void)
 	check_untouched();
 
 	valid_record();
-	record.version = 2U;
+	record.version = 1U;
 	result = take();
-	CHECK(result == PCAT_EARLY_SCREEN_ABSENT, "version 2: result %d", (int)result);
+	CHECK(result == PCAT_EARLY_SCREEN_ABSENT, "version 1: result %d", (int)result);
+	check_untouched();
+
+	valid_record();
+	record.version = 3U;
+	result = take();
+	CHECK(result == PCAT_EARLY_SCREEN_ABSENT, "version 3: result %d", (int)result);
 	check_untouched();
 }
 
@@ -256,7 +286,7 @@ e4(void)
 	check_untouched();
 }
 
-/* E5: the early console drew on another framebuffer or from another corner. */
+/* E5: the early console drew on another framebuffer, from another corner or in another grid. */
 static void
 e5(void)
 {
@@ -264,7 +294,7 @@ e5(void)
 	unsigned which;
 
 	/* One field differs at a time. */
-	for (which = 0; which < 7U; which++) {
+	for (which = 0; which < 10U; which++) {
 		valid_record();
 		valid_target();
 		if (which == 0U)
@@ -278,27 +308,38 @@ e5(void)
 		else if (which == 4U)
 			record.rgbx = 1U;
 		else if (which == 5U)
-			record.origin_x = 8U;
+			record.origin_x += 8U;
+		else if (which == 6U)
+			record.origin_y += 16U;
+		else if (which == 7U)
+			record.rows = ROWS_VGA;
+		else if (which == 8U)
+			target.columns = 79U;
 		else
-			record.origin_y = 16U;
+			target.columns = 81U;
 		result = take();
 		CHECK(result == PCAT_EARLY_SCREEN_OTHER, "field %u: result %d", which, (int)result);
 		check_untouched();
 	}
 }
 
-/* E6a: a cursor row past the last row. */
+/* E6a: a cursor row past the last row of the record. */
 static void
 e6a(void)
 {
+	static const unsigned sizes[2] = { ROWS_GALLANT, ROWS_VGA };
 	enum pcat_early_screen_result result;
+	unsigned which;
 
-	valid_record();
-	valid_target();
-	record.cursor_row = 30U;
-	result = take();
-	CHECK(result == PCAT_EARLY_SCREEN_OTHER, "result %d", (int)result);
-	check_untouched();
+	for (which = 0; which < 2U; which++) {
+		grid_rows = sizes[which];
+		valid_record();
+		valid_target();
+		record.cursor_row = grid_rows;
+		result = take();
+		CHECK(result == PCAT_EARLY_SCREEN_OTHER, "%u rows: result %d", grid_rows, (int)result);
+		check_untouched();
+	}
 }
 
 /* E6b: a cursor column past the last column. */
@@ -315,26 +356,25 @@ e6b(void)
 	check_untouched();
 }
 
-/* E7: a target grid smaller than the early console's. */
+/* E7: a record of no rows or of more rows than the record holds. */
 static void
 e7(void)
 {
+	static const unsigned sizes[2] = { 0U, 35U };
 	enum pcat_early_screen_result result;
+	unsigned which;
 
-	valid_record();
-	valid_target();
-	target.columns = 79U;
-	target.rows = 30U;
-	result = take();
-	CHECK(result == PCAT_EARLY_SCREEN_SMALL, "79x30: result %d", (int)result);
-	check_untouched();
-
-	valid_target();
-	target.columns = 80U;
-	target.rows = 29U;
-	result = take();
-	CHECK(result == PCAT_EARLY_SCREEN_SMALL, "80x29: result %d", (int)result);
-	check_untouched();
+	/* The target agrees, so that the range alone refuses it. */
+	for (which = 0; which < 2U; which++) {
+		valid_record();
+		valid_target();
+		record.rows = sizes[which];
+		target.rows = sizes[which];
+		record.cursor_row = 0U;
+		result = take();
+		CHECK(result == PCAT_EARLY_SCREEN_OTHER, "%u rows: result %d", sizes[which], (int)result);
+		check_untouched();
+	}
 }
 
 /* E8: a write is in progress (sequence odd). */
@@ -388,7 +428,6 @@ e11(void)
 	CHECK(strcmp(drv_pcat_early_screen_result_name(PCAT_EARLY_SCREEN_ABSENT), "absent") == 0, "absent");
 	CHECK(strcmp(drv_pcat_early_screen_result_name(PCAT_EARLY_SCREEN_NOT_DRAWN), "not drawn") == 0, "not drawn");
 	CHECK(strcmp(drv_pcat_early_screen_result_name(PCAT_EARLY_SCREEN_OTHER), "other") == 0, "other");
-	CHECK(strcmp(drv_pcat_early_screen_result_name(PCAT_EARLY_SCREEN_SMALL), "small") == 0, "small");
 	CHECK(strcmp(drv_pcat_early_screen_result_name(PCAT_EARLY_SCREEN_BUSY), "busy") == 0, "busy");
 	CHECK(strcmp(drv_pcat_early_screen_result_name((enum pcat_early_screen_result)99), "unknown") == 0, "99");
 	CHECK(strcmp(drv_pcat_early_screen_result_name((enum pcat_early_screen_result)-1), "unknown") == 0, "-1");
@@ -416,7 +455,7 @@ e12(void)
 	}
 }
 
-/* E13: the kernel draws with another font than the early console. */
+/* E13: the kernel draws cells of another size than the early console. */
 static void
 e13(void)
 {
@@ -424,9 +463,16 @@ e13(void)
 
 	valid_record();
 	valid_target();
-	target.builtin_font = 0;
+	target.cell_width = 8U;
 	result = take();
-	CHECK(result == PCAT_EARLY_SCREEN_OTHER, "result %d", (int)result);
+	CHECK(result == PCAT_EARLY_SCREEN_OTHER, "width: result %d", (int)result);
+	check_untouched();
+
+	valid_record();
+	valid_target();
+	target.cell_height = 16U;
+	result = take();
+	CHECK(result == PCAT_EARLY_SCREEN_OTHER, "height: result %d", (int)result);
 	check_untouched();
 }
 
