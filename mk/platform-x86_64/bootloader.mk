@@ -87,6 +87,7 @@ ZEFI_SOURCES := \
 	$(UEFI_LOADER)/menu-firmware.c \
 	$(UEFI_LOADER)/menu-keys.c \
 	$(UEFI_LOADER)/menu-wait.c \
+	$(UEFI_LOADER)/menu-save.c \
 	$(UEFI_LOADER)/screen.c \
 	$(UEFI_LOADER)/text-view.c \
 	$(UEFI_LOADER)/menu-run.c \
@@ -197,6 +198,7 @@ $(BUILD)/uefi/BOOTX64.EFI: $(BUILD)/uefi/bootx64.o \
 			   $(BUILD)/uefi/common-ok-list.o \
 			   $(BUILD)/uefi/menu-keys.o \
 			   $(BUILD)/uefi/menu-wait.o \
+			   $(BUILD)/uefi/menu-save.o \
 			   $(BUILD)/uefi/screen.o \
 			   $(BUILD)/uefi/text-view.o \
 			   $(BUILD)/uefi/menu-run.o \
@@ -358,6 +360,10 @@ $(BUILD)/uefi/screen.o: $(UEFI_LOADER)/screen.c
 	$(EFI_CC) $(EFI_CFLAGS) -c $< -o $@
 
 $(BUILD)/uefi/text-view.o: $(UEFI_LOADER)/text-view.c
+	@mkdir -p $(dir $@)
+	$(EFI_CC) $(EFI_CFLAGS) -c $< -o $@
+
+$(BUILD)/uefi/menu-save.o: $(UEFI_LOADER)/menu-save.c
 	@mkdir -p $(dir $@)
 	$(EFI_CC) $(EFI_CFLAGS) -c $< -o $@
 
