@@ -408,7 +408,8 @@ fm_drop_accepts(
 
 /*
  * Carries out a drop made: the dropped paths move (or are copied) into its
- * folder, or into the Trash; a move across devices is a copy.
+ * folder, or into the Trash; a move across devices is a copy.  No file
+ * system is asked here: where the mounts do not tell, the task compares.
  */
 void
 fm_drop_perform(
@@ -432,7 +433,8 @@ fm_drop_perform(
 
 	/* A move to another device copies (as a drag within the window does). */
 	if (operation == FM_TASK_MOVE) {
-		same = drag_same_device(paths[0], app->drop_folder);
+		operation = FM_TASK_DROP;
+		same = fm_mounts_same(paths[0], app->drop_folder);
 		if (same == 0)
 			operation = FM_TASK_COPY;
 	}
@@ -923,8 +925,10 @@ drag_drop_folder(
 	size_t count;
 	int error;
 
-	/* The operation, and the paths the drag started with (the selection's, before any folder sprang open). */
+	/* The operation (a move is only the default, and the task may find a link to another file system), and the paths the drag started with (the selection's, before any folder sprang open). */
 	operation = drag_operation(app);
+	if (operation == FM_TASK_MOVE)
+		operation = FM_TASK_DROP;
 	if (app->drag_paths != NULL && app->drag_path_count > 0) {
 		fm_log("DRAG drop operation=%s items=%lu destination=%s", drag_verb(operation), (unsigned long)app->drag_path_count, app->drag_folder);
 		(void)fm_action_transfer(app, operation, app->drag_paths, app->drag_path_count, app->drag_folder);
