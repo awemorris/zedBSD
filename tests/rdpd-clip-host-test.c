@@ -43,6 +43,9 @@ static void test_left_alone(void);
 
 /* The fake library and crypto. */
 
+/*
+ * Counts the offers of this side's text.
+ */
 int
 rdp_server_clip_offer(
 	struct rdp_server *server,
@@ -51,9 +54,14 @@ rdp_server_clip_offer(
 	(void)server;
 	if (has_text != 0)
 		offers++;
+
+	/* Succeeded: the server took it. */
 	return RDP_OK;
 }
 
+/*
+ * Counts the requests for the client's text.
+ */
 int
 rdp_server_clip_request(
 	struct rdp_server *server)
@@ -63,6 +71,9 @@ rdp_server_clip_request(
 	return RDP_OK;
 }
 
+/*
+ * Keeps the answer to a paste.
+ */
 int
 rdp_server_clip_send(
 	struct rdp_server *server,
@@ -71,15 +82,24 @@ rdp_server_clip_send(
 {
 	(void)server;
 	answers++;
-	answer_none = text == NULL;
+	answer_none = 0;
+	if (text == NULL)
+		answer_none = 1;
+
+	/* The text itself, when there is one. */
 	answer_length = 0U;
 	if (text != NULL && len <= sizeof(answer_text)) {
 		memcpy(answer_text, text, len);
 		answer_length = len;
 	}
+
+	/* Succeeded: the answer is kept for the checks. */
 	return RDP_OK;
 }
 
+/*
+ * Erases by writing zeros.
+ */
 void
 OPENSSL_cleanse(
 	void *ptr,
@@ -98,6 +118,8 @@ check(
 	checks++;
 	if (ok)
 		return;
+
+	/* A failed check is counted and named. */
 	failures++;
 	printf("FAIL %s: %s\n", test, what);
 }
@@ -109,6 +131,7 @@ setup(void)
 	int fds[2];
 	int error;
 
+	/* One end is rdpd's channel, the other the compositor's. */
 	error = socketpair(AF_UNIX, SOCK_STREAM, 0, fds);
 	check(error == 0, "setup", "socketpair");
 	memset(&client, 0, sizeof(client));
@@ -120,6 +143,7 @@ setup(void)
 	answers = 0U;
 }
 
+/* Forgets the clipboard and closes both ends. */
 static void
 teardown(void)
 {
@@ -137,13 +161,18 @@ compositor_read(
 	size_t done;
 	ssize_t got;
 
+	/* Reads until there is no more or no room. */
 	done = 0U;
 	while (done < room) {
 		got = recv(compositor, out + done, room - done, MSG_DONTWAIT);
 		if (got <= 0)
 			break;
+
+		/* What came. */
 		done += (size_t)got;
 	}
+
+	/* Succeeded: how much was there. */
 	return done;
 }
 
@@ -154,6 +183,7 @@ test_from_desktop(void)
 	ssize_t written;
 	int rc;
 
+	/* A paste before the desktop gave a text is refused. */
 	setup();
 	cb_on_clip_request(&client);
 	check(answers == 1U && answer_none, "desktop", "no text yet: refused");
@@ -187,6 +217,7 @@ test_to_desktop(void)
 	uint8_t header[KWL_RDP_CTRL_HDR_SIZE];
 	size_t got;
 
+	/* The client's offer asks for its text, and the text goes to the compositor. */
 	setup();
 	cb_on_clip_offer(&client, 1);
 	check(requests == 1U, "client", "the text is asked for");
@@ -207,6 +238,7 @@ test_left_alone(void)
 	uint8_t out[64];
 	size_t got;
 
+	/* Each of these must send nothing. */
 	setup();
 	cb_on_clip_offer(&client, 0);
 	check(requests == 0U, "alone", "no text: not asked");
@@ -227,6 +259,9 @@ test_left_alone(void)
 	teardown();
 }
 
+/*
+ * Runs the three groups of checks and reports.
+ */
 int
 main(void)
 {
@@ -238,6 +273,8 @@ main(void)
 		printf("rdpd-clip: FAIL\n");
 		return 1;
 	}
+
+	/* Succeeded is told only when no check failed. */
 	printf("rdpd-clip: PASS\n");
 
 	/* Succeeded: all checks held. */

@@ -293,12 +293,11 @@ struct page_cache_counts {
 	uint64_t parallel_verified;
 	uint64_t parallel_differ;
 	/*
-	 * The scenes made again compared with the page painted whole (BROWSER_LAYOUT_CACHE=verify), the groups let through
-	 * with a larger rectangle and the items passed over at a fraction of a pixel (paint_scene_differs).
+	 * The scenes made again compared with the page painted whole (BROWSER_LAYOUT_CACHE=verify), and the groups let
+	 * through with a larger rectangle (paint_scene_differs).
 	 */
 	uint64_t scenes;
 	uint64_t scene_grown;
-	uint64_t scene_skipped;
 	/*
 	 * The layouts of frames' documents, the ones compared with a whole one made apart (BROWSER_LAYOUT_CACHE=verify),
 	 * and the differences and kept styles of elements no longer in their document that those found.

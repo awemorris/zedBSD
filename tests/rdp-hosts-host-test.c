@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* The list written and the one read back, static for their size. */
 static struct rdp_host_list written;
 static struct rdp_host_list read_back;
 
@@ -46,29 +47,61 @@ main(
 	size_t length;
 	char *text;
 	size_t size;
+	int failed;
+	int error;
 
 	/* Each length of the first host name shifts where the later blocks start. */
 	for (length = 1U; length < sizeof(written.entries[0].host_name); length++) {
-		if (round_trip(length) != 0)
+		failed = round_trip(length);
+		if (failed != 0)
 			return 1;
 	}
 
 	/* Fields without an end are cut at their size: the text is that of the longest list. */
-	if (unended() != 0)
+	failed = unended();
+	if (failed != 0)
 		return 1;
 
-	/* Targets as typed, lists as read and written. */
-	if (targets() != 0 || long_hosts() != 0)
+	/* Targets as typed. */
+	failed = targets();
+	if (failed != 0)
 		return 1;
-	if (quoted_values() != 0 || control_characters() != 0)
+
+	/* Hosts and users at their longest. */
+	failed = long_hosts();
+	if (failed != 0)
 		return 1;
-	if (hosts_text() != 0 || dropped_hosts() != 0 || address_texts() != 0)
+
+	/* Values that need quoting. */
+	failed = quoted_values();
+	if (failed != 0)
+		return 1;
+
+	/* Values that are refused. */
+	failed = control_characters();
+	if (failed != 0)
+		return 1;
+
+	/* A list written by hand. */
+	failed = hosts_text();
+	if (failed != 0)
+		return 1;
+
+	/* A list too long. */
+	failed = dropped_hosts();
+	if (failed != 0)
+		return 1;
+
+	/* Addresses as shown. */
+	failed = address_texts();
+	if (failed != 0)
 		return 1;
 
 	/* A list that claims more entries than it holds is refused. */
 	memset(&written, 0, sizeof(written));
 	written.count = RDP_HOSTS_MAX + 1U;
-	if (rdp_hosts_format(&written, &text, &size) != EINVAL) {
+	error = rdp_hosts_format(&written, &text, &size);
+	if (error != EINVAL) {
 		fprintf(stderr, "rdp-hosts: an impossible count was taken\n");
 		return 1;
 	}
@@ -86,7 +119,11 @@ round_trip(
 	struct rdp_host_entry *entry;
 	char *text;
 	size_t size;
+	size_t length;
 	unsigned i;
+	int error;
+	int wrong;
+	int same;
 
 	/* Fills every entry with its longest values. */
 	memset(&written, 0, sizeof(written));
@@ -101,30 +138,45 @@ round_trip(
 		entry->width = 7680U;
 		entry->height = 4320U;
 	}
+
+	/* A first host name of the length asked for. */
 	memset(written.entries[0].host_name + first_length, 0,
 	       sizeof(written.entries[0].host_name) - first_length);
 
 	/* Writes the list; the size is that of the text. */
 	text = NULL;
 	size = 0U;
-	if (rdp_hosts_format(&written, &text, &size) != 0 ||
-	    strlen(text) != size) {
+	wrong = 1;
+	error = rdp_hosts_format(&written, &text, &size);
+	if (error == 0) {
+		length = strlen(text);
+		if (length == size)
+			wrong = 0;
+	}
+
+	/* A list not written whole fails at once. */
+	if (wrong != 0) {
 		fprintf(stderr, "rdp-hosts: the list was not written whole\n");
 		return 1;
 	}
 
 	/* The text reads back as the same list. */
-	if (rdp_hosts_parse(text, size, 3389U, &read_back) != 0 ||
-	    read_back.count != written.count) {
+	error = rdp_hosts_parse(text, size, 3389U, &read_back);
+	if (error != 0 || read_back.count != written.count) {
 		fprintf(stderr, "rdp-hosts: the list was not read back whole\n");
 		return 1;
 	}
+
+	/* Every entry reads back as written. */
 	for (i = 0U; i < RDP_HOSTS_MAX; i++) {
-		if (!same_entry(&written.entries[i], &read_back.entries[i])) {
+		same = same_entry(&written.entries[i], &read_back.entries[i]);
+		if (!same) {
 			fprintf(stderr, "rdp-hosts: entry %u read back differs\n", i);
 			return 1;
 		}
 	}
+
+	/* The text goes. */
 	free(text);
 
 	/* Succeeded: the list survived the trip. */
@@ -139,7 +191,12 @@ unended(
 	struct rdp_host_entry *entry;
 	char *text;
 	size_t size;
+	size_t name_length;
+	size_t host_length;
+	size_t user_length;
+	size_t domain_length;
 	unsigned i;
+	int error;
 
 	/* Every byte of every field is a letter. */
 	for (i = 0U; i < RDP_HOSTS_MAX; i++) {
@@ -153,19 +210,28 @@ unended(
 	/* The text ends each field one byte before its size. */
 	text = NULL;
 	size = 0U;
-	if (rdp_hosts_format(&written, &text, &size) != 0 ||
-	    rdp_hosts_parse(text, size, 3389U, &read_back) != 0 ||
-	    read_back.count != RDP_HOSTS_MAX) {
+	error = rdp_hosts_format(&written, &text, &size);
+	if (error == 0)
+		error = rdp_hosts_parse(text, size, 3389U, &read_back);
+
+	/* The whole list comes back. */
+	if (error != 0 || read_back.count != RDP_HOSTS_MAX) {
 		fprintf(stderr, "rdp-hosts: a list without ends was not written\n");
 		return 1;
 	}
+
+	/* The text goes; the fields are looked at below. */
 	free(text);
 	for (i = 0U; i < RDP_HOSTS_MAX; i++) {
 		entry = &read_back.entries[i];
-		if (strlen(entry->name) != sizeof(entry->name) - 1U ||
-		    strlen(entry->host_name) != sizeof(entry->host_name) - 1U ||
-		    strlen(entry->user) != sizeof(entry->user) - 1U ||
-		    strlen(entry->domain) != sizeof(entry->domain) - 1U) {
+		name_length = strlen(entry->name);
+		host_length = strlen(entry->host_name);
+		user_length = strlen(entry->user);
+		domain_length = strlen(entry->domain);
+		if (name_length != sizeof(entry->name) - 1U ||
+		    host_length != sizeof(entry->host_name) - 1U ||
+		    user_length != sizeof(entry->user) - 1U ||
+		    domain_length != sizeof(entry->domain) - 1U) {
 			fprintf(stderr, "rdp-hosts: a field without an end was not cut\n");
 			return 1;
 		}
@@ -229,12 +295,23 @@ target_is(
 {
 	struct rdp_host_entry entry;
 	int error;
+	int domain_differs;
+	int user_differs;
+	int host_differs;
 
-	/* Parses the target and compares every part. */
+	/* Parses the target; the parts of a refused one are not compared. */
 	error = rdp_hosts_parse_target(spec, 3389U, &entry);
-	if (error != 0 || strcmp(entry.domain, domain) != 0 ||
-	    strcmp(entry.user, user) != 0 || strcmp(entry.host_name, host) != 0 ||
-	    entry.port != port) {
+	domain_differs = 0;
+	user_differs = 0;
+	host_differs = 0;
+	if (error == 0) {
+		domain_differs = strcmp(entry.domain, domain);
+		user_differs = strcmp(entry.user, user);
+		host_differs = strcmp(entry.host_name, host);
+	}
+
+	/* Every part must be as written. */
+	if (error != 0 || domain_differs != 0 || user_differs != 0 || host_differs != 0 || entry.port != port) {
 		fprintf(stderr, "rdp-hosts: target '%s' split wrong (error %d, '%s' '%s' '%s' %u)\n",
 			spec, error, entry.domain, entry.user, entry.host_name, (unsigned)entry.port);
 		return 1;
@@ -270,13 +347,20 @@ long_hosts(
 {
 	struct rdp_host_entry entry;
 	char spec[600];
+	size_t length;
 	int error;
+	int failed;
 
 	/* 255 bytes fit the host field. */
 	memset(spec, 'h', 255U);
 	spec[255] = '\0';
 	error = rdp_hosts_parse_target(spec, 3389U, &entry);
-	if (error != 0 || strlen(entry.host_name) != 255U) {
+	length = 0U;
+	if (error == 0)
+		length = strlen(entry.host_name);
+
+	/* The whole of it is taken. */
+	if (error != 0 || length != 255U) {
 		fprintf(stderr, "rdp-hosts: a host of 255 bytes was not taken (%d)\n", error);
 		return 1;
 	}
@@ -284,11 +368,15 @@ long_hosts(
 	/* 256 bytes do not, and nor does a user of 128. */
 	memset(spec, 'h', 256U);
 	spec[256] = '\0';
-	if (target_refused(spec) != 0)
+	failed = target_refused(spec);
+	if (failed != 0)
 		return 1;
+
+	/* The user of 128. */
 	memset(spec, 'u', 128U);
 	memcpy(spec + 128, "@h", 3U);
-	if (target_refused(spec) != 0)
+	failed = target_refused(spec);
+	if (failed != 0)
 		return 1;
 
 	/* Succeeded: no part was cut into another. */
@@ -308,6 +396,8 @@ quoted_values(
 	size_t size;
 	size_t i;
 	int error;
+	int parse_error;
+	int same;
 
 	/* Puts each value in every text field of its own entry. */
 	memset(&written, 0, sizeof(written));
@@ -330,17 +420,26 @@ quoted_values(
 	text = NULL;
 	size = 0U;
 	error = rdp_hosts_format(&written, &text, &size);
-	if (error != 0 || rdp_hosts_parse(text, size, 3389U, &read_back) != 0 ||
-	    read_back.count != written.count) {
+	parse_error = 0;
+	if (error == 0)
+		parse_error = rdp_hosts_parse(text, size, 3389U, &read_back);
+
+	/* Every entry comes back. */
+	if (error != 0 || parse_error != 0 || read_back.count != written.count) {
 		fprintf(stderr, "rdp-hosts: the quoted list was not read back (%d)\n", error);
 		return 1;
 	}
+
+	/* Every value reads back as written. */
 	for (i = 0U; i < written.count; i++) {
-		if (!same_entry(&written.entries[i], &read_back.entries[i])) {
+		same = same_entry(&written.entries[i], &read_back.entries[i]);
+		if (!same) {
 			fprintf(stderr, "rdp-hosts: quoted entry %u read back differs\n", (unsigned)i);
 			return 1;
 		}
 	}
+
+	/* The text goes. */
 	free(text);
 
 	/* Succeeded: every value came back as it was. */
@@ -360,6 +459,7 @@ control_characters(
 	size_t field;
 	size_t i;
 	int error;
+	int valid[4];
 
 	/* Every field, with every kind of control character, in the second entry. */
 	for (field = 0U; field < 4U; field++) {
@@ -375,6 +475,7 @@ control_characters(
 			fields[field][1] = bad[i];
 			fields[field][2] = 'b';
 
+			/* A refusal leaves both outputs alone. */
 			text = untouched;
 			size = 99U;
 			error = rdp_hosts_format(&written, &text, &size);
@@ -387,10 +488,11 @@ control_characters(
 	}
 
 	/* The text check itself. */
-	if (rdp_hosts_text_valid("caf\xc3\xa9 :[]\"=") != 1 ||
-	    rdp_hosts_text_valid("a\nb") != 0 ||
-	    rdp_hosts_text_valid("a\x7f") != 0 ||
-	    rdp_hosts_text_valid(NULL) != 0) {
+	valid[0] = rdp_hosts_text_valid("caf\xc3\xa9 :[]\"=");
+	valid[1] = rdp_hosts_text_valid("a\nb");
+	valid[2] = rdp_hosts_text_valid("a\x7f");
+	valid[3] = rdp_hosts_text_valid(NULL);
+	if (valid[0] != 1 || valid[1] != 0 || valid[2] != 0 || valid[3] != 0) {
 		fprintf(stderr, "rdp-hosts: the text check is wrong\n");
 		return 1;
 	}
@@ -418,6 +520,9 @@ hosts_text(
 		"    Width 4294967936\n"
 		"    Height 1080\n";
 	int error;
+	int name_differs;
+	int address_differs;
+	int bracketed_differs;
 
 	/* Reads the list. */
 	error = rdp_hosts_parse(text, sizeof(text) - 1U, 3389U, &read_back);
@@ -427,9 +532,10 @@ hosts_text(
 	}
 
 	/* The brackets come off the address, not off the name. */
-	if (strcmp(read_back.entries[0].name, "[::1]") != 0 ||
-	    strcmp(read_back.entries[0].host_name, "::1") != 0 ||
-	    strcmp(read_back.entries[1].host_name, "fe80::1%2") != 0) {
+	name_differs = strcmp(read_back.entries[0].name, "[::1]");
+	address_differs = strcmp(read_back.entries[0].host_name, "::1");
+	bracketed_differs = strcmp(read_back.entries[1].host_name, "fe80::1%2");
+	if (name_differs != 0 || address_differs != 0 || bracketed_differs != 0) {
 		fprintf(stderr, "rdp-hosts: brackets were not taken off the address\n");
 		return 1;
 	}
@@ -454,14 +560,17 @@ dropped_hosts(
 	size_t length;
 	unsigned i;
 	int error;
+	int differs;
 
 	/* 33 blocks, one more than fit. */
 	length = 0U;
 	for (i = 0U; i < RDP_HOSTS_MAX + 1U; i++)
 		length += (size_t)snprintf(text + length, sizeof(text) - length, "Host h%u\n    User u\n", i);
+
+	/* Only the blocks that fit are kept. */
 	error = rdp_hosts_parse(text, length, 3389U, &read_back);
-	if (error != 0 || read_back.count != RDP_HOSTS_MAX || read_back.dropped != 1U ||
-	    strcmp(read_back.entries[RDP_HOSTS_MAX - 1U].name, "h31") != 0) {
+	differs = strcmp(read_back.entries[RDP_HOSTS_MAX - 1U].name, "h31");
+	if (error != 0 || read_back.count != RDP_HOSTS_MAX || read_back.dropped != 1U || differs != 0) {
 		fprintf(stderr, "rdp-hosts: the dropped block was not counted\n");
 		return 1;
 	}
@@ -478,23 +587,53 @@ address_texts(
 	char out[RDP_HOSTS_ADDRESS_MAX];
 	char host[256];
 	char tiny[6];
+	size_t length;
+	int error;
+	int other_error;
+	int differs;
 
-	/* A name, an address, and the longest host. */
-	if (rdp_hosts_address_text("h", 3389U, out, sizeof(out)) != 0 || strcmp(out, "h:3389") != 0 ||
-	    rdp_hosts_address_text("::1", 3390U, out, sizeof(out)) != 0 || strcmp(out, "[::1]:3390") != 0) {
+	/* A name. */
+	error = rdp_hosts_address_text("h", 3389U, out, sizeof(out));
+	differs = 1;
+	if (error == 0)
+		differs = strcmp(out, "h:3389");
+
+	/* Its text is name and port. */
+	if (differs != 0) {
 		fprintf(stderr, "rdp-hosts: an address was written wrong: %s\n", out);
 		return 1;
 	}
+
+	/* An address with colons. */
+	error = rdp_hosts_address_text("::1", 3390U, out, sizeof(out));
+	differs = 1;
+	if (error == 0)
+		differs = strcmp(out, "[::1]:3390");
+
+	/* Its text has brackets. */
+	if (differs != 0) {
+		fprintf(stderr, "rdp-hosts: an address was written wrong: %s\n", out);
+		return 1;
+	}
+
+	/* The longest host. */
 	memset(host, ':', sizeof(host) - 1U);
 	host[sizeof(host) - 1U] = '\0';
-	if (rdp_hosts_address_text(host, 65535U, out, sizeof(out)) != 0 || strlen(out) != 263U) {
+	error = rdp_hosts_address_text(host, 65535U, out, sizeof(out));
+	length = 0U;
+	if (error == 0)
+		length = strlen(out);
+
+	/* It fits the address buffer. */
+	if (error != 0 || length != 263U) {
 		fprintf(stderr, "rdp-hosts: the longest host does not fit\n");
 		return 1;
 	}
 
 	/* No room: nothing is shown cut. */
-	if (rdp_hosts_address_text("h", 3389U, tiny, sizeof(tiny)) != ERANGE || tiny[0] != '\0' ||
-	    rdp_hosts_address_text(NULL, 1U, out, sizeof(out)) != EINVAL) {
+	error = rdp_hosts_address_text("h", 3389U, tiny, sizeof(tiny));
+	other_error = rdp_hosts_address_text(NULL, 1U, out, sizeof(out));
+	if (error != ERANGE || tiny[0] != '\0' || other_error != EINVAL) {
 		fprintf(stderr, "rdp-hosts: a short buffer was not refused\n");
 		return 1;
 	}
@@ -509,11 +648,34 @@ same_entry(
 	const struct rdp_host_entry *a,
 	const struct rdp_host_entry *b)
 {
-	return strcmp(a->name, b->name) == 0 &&
-	       strcmp(a->host_name, b->host_name) == 0 &&
-	       strcmp(a->user, b->user) == 0 &&
-	       strcmp(a->domain, b->domain) == 0 && a->port == b->port &&
-	       a->width == b->width && a->height == b->height;
+	int differs;
+
+	/* The texts first. */
+	differs = strcmp(a->name, b->name);
+	if (differs != 0)
+		return 0;
+
+	/* The host name. */
+	differs = strcmp(a->host_name, b->host_name);
+	if (differs != 0)
+		return 0;
+
+	/* The user. */
+	differs = strcmp(a->user, b->user);
+	if (differs != 0)
+		return 0;
+
+	/* The domain. */
+	differs = strcmp(a->domain, b->domain);
+	if (differs != 0)
+		return 0;
+
+	/* Then the numbers. */
+	if (a->port != b->port || a->width != b->width || a->height != b->height)
+		return 0;
+
+	/* Succeeded: the settings are the same. */
+	return 1;
 }
 
 /* Fills a string field to its full size with one letter. */

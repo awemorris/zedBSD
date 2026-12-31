@@ -43,7 +43,6 @@ struct wgsl_argument {
 
 static void call_argument(struct wgsl_emitter *emitter, uint32_t node, uint32_t parameter, struct wgsl_argument *argument);
 static void call_parameter(struct wgsl_emitter *emitter, uint32_t parameter, const struct wgsl_argument *argument);
-static uint32_t call_handle(struct wgsl_emitter *emitter, uint32_t node);
 static uint32_t call_kind(const struct wgsl_emitter *emitter, uint32_t parameter);
 static int call_returns_early(const struct wgsl_emitter *emitter, uint32_t function);
 
@@ -288,7 +287,7 @@ call_argument(
 	if (kind == WGSL_TYPE_POINTER)
 		wgsl_emit_path(emitter, node, &argument->path);
 	else if (kind >= WGSL_TYPE_SAMPLER)
-		argument->handle = call_handle(emitter, node);
+		argument->handle = wgsl_emit_handle(emitter, node);
 	else
 		argument->value = wgsl_emit_value(emitter, node);
 }
@@ -323,9 +322,12 @@ call_parameter(
 	*path = argument->path;
 }
 
-/* The module variable a texture or a sampler argument is: the variable named, or the parameter's. */
-static uint32_t
-call_handle(
+/*
+ * Gives the module variable a texture or a sampler argument is: the variable
+ * named, or what the parameter named was given.
+ */
+uint32_t
+wgsl_emit_handle(
 	struct wgsl_emitter *emitter,
 	uint32_t node)
 {

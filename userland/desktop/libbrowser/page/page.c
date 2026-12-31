@@ -241,6 +241,9 @@ struct page_sticky_args {
 	layout_unit scroll_y;
 };
 
+/* What page_paint_reframe lends (defined with it). */
+struct page_reframe_args;
+
 static void page_choose_young(struct vm_heap *heap);
 static int page_make_heap(struct vm_heap **heap, const void *stack_base, size_t limit, int small);
 static void page_small_code(struct vm_heap *heap);
@@ -447,6 +450,10 @@ static void page_tree_lookups_restore(struct layout_tree *tree, const struct pag
 static unsigned page_bits_count(unsigned bits);
 static int page_list_work(void *argument);
 static int page_paint_work(void *argument);
+static int page_paint_make(struct page *page);
+static layout_unit page_paint_whole_enter(struct page *page);
+static void page_paint_whole_leave(struct page *page, layout_unit scroll);
+static int page_reframe_make(struct page_reframe_args *args);
 static void page_paint_note(struct page *page);
 static int page_paint_verify_work(void *argument);
 static int page_paint_pins_held(const struct page *page);
@@ -10730,6 +10737,24 @@ page_reframe_work(
 	void *argument)
 {
 	struct page_reframe_args *args;
+	layout_unit scroll;
+	int error;
+
+	/* The runs are painted where a whole paint would paint them, the boxes moved back after. */
+	args = argument;
+	scroll = page_paint_whole_enter(args->page);
+	error = page_reframe_make(args);
+	page_paint_whole_leave(args->page, scroll);
+
+	/* Succeeded or not: what making the scene gave. */
+	return error;
+}
+
+/* Makes the scene of page_reframe_work, the boxes placed for it. */
+static int
+page_reframe_make(
+	struct page_reframe_args *args)
+{
 	const struct paint_frame_slot *slot;
 	struct paint_frame **frames;
 	const struct layout_box *turned[PAGE_MOVED_MAX];
@@ -10742,13 +10767,11 @@ page_reframe_work(
 	size_t repaint_count;
 	size_t count;
 	size_t index;
-	uint32_t pin;
 	enum page_cache_mode mode;
 	int changed;
 	int regions_candidate;
 	int error;
 
-	args = argument;
 	wb_vector_init(&regions, sizeof(struct paint_region *));
 	page = args->page;
 	count = args->old->list.slots.count;
@@ -10797,12 +10820,6 @@ page_reframe_work(
 	repaint_count = 0;
 	for (index = 0; index < page->paint_moved_count; index++) {
 		moved = &page->paint_moved[index];
-
-		/* A box whose pin moved it since the list was painted is not where the list has it: the page is painted whole. */
-		pin = layout_pin_of(&page->layout, moved->box);
-		if (error == 0 && pin != 0 &&
-		    (pin >= args->old->list.pin_count || args->old->list.pins[pin].baked != page->layout.pins[pin].baked))
-			error = EAGAIN;
 		if (moved->turned)
 			turned[turned_count++] = moved->box;
 		else
@@ -10813,7 +10830,7 @@ page_reframe_work(
 
 	/* The scene with the new paintings, maps and runs (the scene holds what it keeps). */
 	if (error == 0 && (changed || page_paint_moves(page)))
-		error = paint_scene_reframe(args->old, &page->text, frames, turned, turned_count, &regions, &args->made);
+		error = paint_scene_reframe(args->old, &page->text, frames, turned, turned_count, &regions, &page->layout, &args->made);
 	for (index = 0; index < count; index++)
 		paint_frame_release(frames[index]);
 	free(frames);
@@ -10967,7 +10984,6 @@ page_paint_verify_scene(
 	layout_unit whole_baked;
 	size_t at;
 	size_t grown;
-	size_t skipped;
 	uint32_t pin;
 	int was_verifying;
 	int error;
@@ -10997,10 +11013,8 @@ page_paint_verify_scene(
 	scroll_y = page->layout.sticky_scroll;
 	painted_scroll = page->painted_scroll_y;
 	grown = 0;
-	skipped = 0;
-	name = paint_scene_differs(scene, &whole, scroll_y, painted_scroll, &at, &grown, &skipped);
+	name = paint_scene_differs(scene, &whole, scroll_y, &at, &grown);
 	page->cache.scene_grown += grown;
-	page->cache.scene_skipped += skipped;
 
 	/* The pin of the item that differs and how far each side had moved its box, for the line that tells it. */
 	pin = 0;
@@ -11061,11 +11075,14 @@ page_paint_verify_work(
 	void *argument)
 {
 	struct page_verify_args *args;
+	layout_unit scroll;
 	int error;
 
-	/* The comparison. */
+	/* The comparison, the boxes placed as a whole paint places them. */
 	args = argument;
+	scroll = page_paint_whole_enter(args->page);
 	error = page_paint_verify_scene(args->page, args->scene);
+	page_paint_whole_leave(args->page, scroll);
 	return error;
 }
 
@@ -11220,7 +11237,8 @@ page_set_paint_follow(
  * Takes a move of the boxes that stay with the viewport (moved says whether
  * the sticky pass moved any): the display list stands when the drawing can
  * move its items there by their pins, and is dropped to be painted again
- * when not.
+ * when not (a list painted again places its boxes at the whole scroll, so
+ * that a fraction of the scroll is left to the pins).
  */
 void
 page_paint_scrolled(
@@ -11320,24 +11338,109 @@ page_paint_follows(
 		return 0;
 
 	/* Each pin moves its box to where the tree has it now. */
-	follows = layout_pins_follow(page->painted_pins.items, page->layout.pins, page->layout.pin_count, page->painted_scroll_y,
-	    page->layout.sticky_scroll);
+	follows = layout_pins_follow(page->painted_pins.items, page->layout.pins, page->layout.pin_count, page->layout.sticky_scroll);
 	return follows;
 }
 
 /*
- * Builds the display list of the laid out page with its focus ring and
- * caret (a work lent by page_paint).
+ * Builds the display list of the laid out page (a work lent by page_paint).
+ * A list that may be kept over scrolls is painted with the boxes that stay
+ * with the viewport placed at the whole pixel at or above the scroll
+ * (layout_whole_scroll), so that what the painting puts on whole pixels
+ * stands as at a scroll of 0; the drawing moves them on by the fraction by
+ * their pins.  A list whose pins turn out not to move it is painted again
+ * with the boxes where they are.
  */
 static int
 page_paint_work(
 	void *argument)
 {
 	struct page *page;
+	layout_unit scroll;
+	layout_unit at;
+	int whole;
+	int shown;
+	int picker;
+	int bubble;
+	int error;
+
+	/* Whether the boxes are placed at a whole scroll to be painted: only for a list that may be moved by its pins. */
+	page = argument;
+	scroll = page->layout.sticky_scroll;
+	whole = 0;
+	if (page->paint_follow && page->layout.sticky_count != 0 && page->layout.pin_flags == 0U && !page->painted_apart &&
+	    scroll % LAYOUT_UNIT != 0) {
+		/* Not while a view transition, a select's picker or a validation bubble is drawn at the page's own scroll. */
+		shown = page->layout.transition != NULL && page->layout.transition->show;
+		picker = page_picker_shown(page);
+		bubble = page_bubble_shown(page);
+		whole = !shown && !picker && !bubble;
+	}
+
+	/* The painting, the boxes moved back after it whether it was made or not. */
+	if (whole) {
+		at = layout_whole_scroll(scroll);
+		(void)layout_sticky_apply(&page->layout, page->layout.sticky_scroll_x, at);
+	}
+	error = page_paint_make(page);
+	if (!whole)
+		return error;
+	(void)layout_sticky_apply(&page->layout, page->layout.sticky_scroll_x, scroll);
+
+	/* A list its pins may not move is painted again with the boxes where they are now. */
+	if (error == 0 && page->painted_apart) {
+		paint_release(&page->paint);
+		page->painted = 0;
+		error = page_paint_make(page);
+	}
+	return error;
+}
+
+/*
+ * Moves the boxes that stay with the viewport to the whole scroll to paint a
+ * part of a list that was painted so (one painted at the page's scroll has
+ * them stay), and gives the scroll they are moved back to
+ * (page_paint_whole_leave).
+ */
+static layout_unit
+page_paint_whole_enter(
+	struct page *page)
+{
+	layout_unit scroll;
+	layout_unit at;
+
+	/* The boxes of a list kept at another scroll. */
+	scroll = page->layout.sticky_scroll;
+	if (page->paint_follow && page->painted_scroll_y != scroll) {
+		at = layout_whole_scroll(scroll);
+		(void)layout_sticky_apply(&page->layout, page->layout.sticky_scroll_x, at);
+	}
+
+	/* The scroll the boxes stood at. */
+	return scroll;
+}
+
+/* Moves the boxes back to the scroll page_paint_whole_enter found them at. */
+static void
+page_paint_whole_leave(
+	struct page *page,
+	layout_unit scroll)
+{
+	/* Nothing to move when they never left. */
+	(void)layout_sticky_apply(&page->layout, page->layout.sticky_scroll_x, scroll);
+}
+
+/*
+ * Walks the layout into a new list with its focus ring, caret and the marks
+ * over them, and notes it as the page's.
+ */
+static int
+page_paint_make(
+	struct page *page)
+{
 	int error;
 
 	/* Walks the layout into a new list. */
-	page = argument;
 	page->images_variant_clock++;
 	page->images_svg_list = 1;
 	page_paint_states(page);
@@ -12143,14 +12246,14 @@ page_cache_report(
 
 	/* The styles of the engine that is still there too. */
 	page_cache_fold(page);
-	fprintf(stderr, "layout-cache: mode=%s engines=%llu styles=%llu style_hits=%llu invalidated=%llu layouts=%llu roots=%llu grafts=%llu graft_boxes=%llu intrinsic=%llu mismatches=%llu restyles=%llu restyle_hits=%llu gated=%llu parallel_verified=%llu parallel_differ=%llu scenes=%llu scene_grown=%llu scene_skipped=%llu frames=%llu frame_engines=%llu frame_verified=%llu frame_mismatches=%llu frame_gated=%llu frame_grafts=%llu sizes_kept=%llu sizes_laid=%llu\n",
+	fprintf(stderr, "layout-cache: mode=%s engines=%llu styles=%llu style_hits=%llu invalidated=%llu layouts=%llu roots=%llu grafts=%llu graft_boxes=%llu intrinsic=%llu mismatches=%llu restyles=%llu restyle_hits=%llu gated=%llu parallel_verified=%llu parallel_differ=%llu scenes=%llu scene_grown=%llu frames=%llu frame_engines=%llu frame_verified=%llu frame_mismatches=%llu frame_gated=%llu frame_grafts=%llu sizes_kept=%llu sizes_laid=%llu\n",
 	    names[page_cache_mode()], (unsigned long long)page->cache.engines, (unsigned long long)page->cache.styles,
 	    (unsigned long long)page->cache.style_hits, (unsigned long long)page->cache.invalidated, (unsigned long long)page->cache.layouts,
 	    (unsigned long long)page->cache.roots, (unsigned long long)page->cache.grafts, (unsigned long long)page->cache.graft_boxes,
 	    (unsigned long long)page->cache.intrinsic, (unsigned long long)page->cache.mismatches,
 	    (unsigned long long)page->cache.restyles, (unsigned long long)page->cache.restyle_hits, (unsigned long long)page->cache.gated,
 	    (unsigned long long)page->cache.parallel_verified, (unsigned long long)page->cache.parallel_differ,
-	    (unsigned long long)page->cache.scenes, (unsigned long long)page->cache.scene_grown, (unsigned long long)page->cache.scene_skipped,
+	    (unsigned long long)page->cache.scenes, (unsigned long long)page->cache.scene_grown,
 	    (unsigned long long)page->cache.frames,
 	    (unsigned long long)wb_stats_get(WB_STAT_STYLE_FRAME_ENGINES_COUNT), (unsigned long long)page->cache.frame_verified,
 	    (unsigned long long)page->cache.frame_mismatches, (unsigned long long)page->cache.frame_gated, (unsigned long long)page->cache.frame_grafts,

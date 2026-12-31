@@ -676,7 +676,8 @@ static int list_region_inside(const struct layout_box *box, const struct layout_
 static int list_region_run_compare(const void *first, const void *second);
 static int list_region_paint(const struct paint_list *list, const struct layout_tree *tree, const struct layout_stack_entry *order,
     const struct list_region_run *run, struct paint_region **out);
-static int list_region_check(const struct paint_list *list, const struct paint_list *painted, const struct layout_tree *tree, const struct list_region_run *run);
+static int list_region_unmove(const struct paint_list *list, struct paint_list *painted, const struct layout_tree *tree);
+static int list_region_check(const struct paint_list *list, const struct paint_list *painted, const struct list_region_run *run);
 static int list_region_fill(struct paint_list *painted, const struct list_region_run *run);
 static int list_region_images(struct paint_region *region, struct paint_list *painted);
 static void list_region_free(struct paint_region *region);
@@ -709,8 +710,8 @@ static int list_blur_join(struct list_walk *walk, const struct layout_fragment *
 static int list_glyphs_blank(const struct paint_glyph *glyphs, size_t count);
 static void list_glyphs_turn(struct paint_glyph *glyphs, const layout_unit *ends, size_t count, layout_unit width);
 static void list_group_fit(struct list_walk *walk, size_t start, size_t end);
-static int list_remap_run(struct paint_list *list, size_t first, size_t end, const struct layout_box *const *boxes, const struct layout_paint_map *maps, size_t count,
-    size_t *found, struct wb_vector *edits);
+static int list_remap_run(struct paint_list *list, const struct layout_tree *tree, size_t first, size_t end, const struct layout_box *const *boxes,
+    const struct layout_paint_map *maps, size_t count, size_t *found, struct wb_vector *edits);
 static void list_group_turned_bounds(const struct paint_item *group, layout_unit *x, layout_unit *y, layout_unit *width, layout_unit *height);
 static void list_group_map(struct paint_item *group, const struct layout_paint_map *map);
 static void list_group_map_scale(struct paint_item *group, float scale_x, float scale_y);
@@ -1017,6 +1018,7 @@ static void list_pin_box(struct list_walk *walk, const struct layout_box *box);
 static void list_pin_finish(struct list_walk *walk, uint32_t before);
 static int list_pin_moving(const struct layout_tree *tree, uint32_t pin);
 static int list_pins_apart(const struct paint_list *list, const struct layout_tree *tree);
+static int list_pin_moved(const struct paint_list *list, const struct layout_tree *tree, uint32_t pin, layout_unit *moved);
 static void list_color(struct wb_buffer *out, uint32_t color);
 
 /*
@@ -16938,6 +16940,7 @@ list_backdrop(
 int
 paint_list_remap(
 	struct paint_list *list,
+	const struct layout_tree *tree,
 	const struct layout_box *const *boxes,
 	size_t count,
 	struct wb_vector *edits)
@@ -16969,7 +16972,7 @@ paint_list_remap(
 
 	/* The groups of the whole list, or those of its runs that hold any. */
 	if (list->spans == NULL) {
-		error = list_remap_run(list, 0, list->items.count, boxes, maps, count, found, edits);
+		error = list_remap_run(list, tree, 0, list->items.count, boxes, maps, count, found, edits);
 		if (error != 0)
 			return error;
 	}
@@ -16977,7 +16980,7 @@ paint_list_remap(
 		span = &list->spans[run];
 		if (!span->grouped)
 			continue;
-		error = list_remap_run(list, span->first, span->end, boxes, maps, count, found, edits);
+		error = list_remap_run(list, tree, span->first, span->end, boxes, maps, count, found, edits);
 		if (error != 0)
 			return error;
 	}
@@ -17000,6 +17003,7 @@ paint_list_remap(
 static int
 list_remap_run(
 	struct paint_list *list,
+	const struct layout_tree *tree,
 	size_t first,
 	size_t end,
 	const struct layout_box *const *boxes,
@@ -17019,6 +17023,7 @@ list_remap_run(
 	layout_unit height;
 	layout_unit right;
 	layout_unit bottom;
+	layout_unit moved;
 	size_t depth;
 	size_t inside;
 	size_t index;
@@ -17050,7 +17055,13 @@ list_remap_run(
 					magnify = list_magnify(boxes[box]);
 					if (magnify != item->magnify)
 						return EAGAIN;
+
+					/* The box's point is where the tree has it now: taken back to the list's place by what its pin moved. */
+					error = list_pin_moved(list, tree, item->pin, &moved);
+					if (error != 0)
+						return error;
 					list_group_map(item, &maps[box]);
+					item->map_y -= moved;
 					error = paint_edit_add(edits, index, index + 1U, 0);
 					if (error != 0)
 						return error;
@@ -20529,6 +20540,42 @@ list_pins_apart(
 }
 
 /*
+ * Gives what a pin moved its box down since the list was painted, to take an
+ * item painted of the tree now back to where the list's items are: nothing for
+ * a pin that does not move its box.  Reports 0, or EAGAIN when the list cannot
+ * take it: its pins may not move it, or the move is a fraction of a pixel.
+ */
+static int
+list_pin_moved(
+	const struct paint_list *list,
+	const struct layout_tree *tree,
+	uint32_t pin,
+	layout_unit *moved)
+{
+	int moving;
+
+	/* A pin that does not move its box leaves its items where they are. */
+	*moved = 0;
+	moving = list_pin_moving(tree, pin);
+	if (!moving)
+		return 0;
+	if (pin >= list->pin_count)
+		return EAGAIN;
+
+	/* The move since the list was painted: nothing to take back when the box stands where the list has it. */
+	*moved = tree->pins[pin].baked - list->pins[pin].baked;
+	if (*moved == 0)
+		return 0;
+	if (list->pin_flags != 0U || list->pins_apart)
+		return EAGAIN;
+	if (*moved % LAYOUT_UNIT != 0)
+		return EAGAIN;
+
+	/* Succeeded: what the items are taken back by. */
+	return 0;
+}
+
+/*
  * View transitions: a box named by the transition is painted by the images of its name only, and an image is
  * the items of what was painted of the named box (the old state, kept when it was captured) or of its live
  * state, moved and scaled from the border box it was painted in to the image's box.
@@ -21690,9 +21737,13 @@ list_region_paint(
 		painted.pins_apart = 1;
 	error = walk.error;
 
+	/* The boxes that stay with the viewport stand where the list has them, not where a scroll since moved them to. */
+	if (error == 0)
+		error = list_region_unmove(list, &painted, tree);
+
 	/* It may stand in for the list's items, filled up to as many, its pictures' records its own. */
 	if (error == 0)
-		error = list_region_check(list, &painted, tree, run);
+		error = list_region_check(list, &painted, run);
 	if (error == 0)
 		error = list_region_fill(&painted, run);
 	if (error == 0)
@@ -21727,16 +21778,50 @@ list_region_paint(
 }
 
 /*
+ * Moves the items of a run painted again back to where the list has them: an
+ * item of a pin that moves stands further by what the tree moved the box since
+ * the list was painted, and the drawing moves it on by its pin from the
+ * list's place.  Reports 0, or EAGAIN when a pin cannot be taken back so.
+ */
+static int
+list_region_unmove(
+	const struct paint_list *list,
+	struct paint_list *painted,
+	const struct layout_tree *tree)
+{
+	struct paint_item *item;
+	layout_unit moved;
+	size_t index;
+	int error;
+
+	/* Each item by what its pin moved; the end of a clip or a group has no place. */
+	for (index = 0; index < painted->items.count; index++) {
+		item = wb_vector_at(&painted->items, index);
+		error = list_pin_moved(list, tree, item->pin, &moved);
+		if (error != 0)
+			return error;
+		if (item->kind == PAINT_UNCLIP || item->kind == PAINT_GROUP_END)
+			continue;
+		item->y -= moved;
+		if (item->transformed)
+			item->map_y -= moved;
+	}
+
+	/* Succeeded: the run stands as the list's items do. */
+	return 0;
+}
+
+/*
  * Tells whether the items of a run painted again may stand in for the
  * list's: no frame, video, layer's or live or waiting picture, none where
- * the list has a frame's place, and no backdrop in a list that may show a
- * layer (which the whole list decides).  Reports 0 or EAGAIN.
+ * the list has a frame's place, pins that move them only as the list's may,
+ * and no backdrop in a list that may show a layer (which the whole list
+ * decides).  Reports 0 or EAGAIN.
  */
 static int
 list_region_check(
 	const struct paint_list *list,
 	const struct paint_list *painted,
-	const struct layout_tree *tree,
 	const struct list_region_run *run)
 {
 	const struct paint_frame_slot *slot;
@@ -21753,11 +21838,6 @@ list_region_check(
 		return EAGAIN;
 	for (index = 0; index < painted->items.count; index++) {
 		item = wb_vector_at(&painted->items, index);
-
-		/* An item whose pin moved its box since the list was painted would not stand where the list's items do. */
-		if (item->pin != 0 && item->pin < tree->pin_count &&
-		    (item->pin >= list->pin_count || list->pins[item->pin].baked != tree->pins[item->pin].baked))
-			return EAGAIN;
 		if (item->kind == PAINT_FRAME || item->kind == PAINT_VIDEO || item->live)
 			return EAGAIN;
 		large = list_text_large(item);

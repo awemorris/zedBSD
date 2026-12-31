@@ -31470,14 +31470,6 @@ cascade_animation_motion(
 	if (apply) {
 		share = cascade_interval_share(animation, &interval);
 
-		/* A share of one end of two lists of functions is that keyframe's list alone: lists that do not pair up mix as one matrix. */
-		if (channel == CSS_MOTION_TRANSFORM && from->transform_op_count != 0 && to->transform_op_count != 0) {
-			if (share == 1.0f)
-				*from = *to;
-			if (share == 0.0f)
-				*to = *from;
-		}
-
 		/* With no memory for the shared value the style keeps its own. */
 		(void)cascade_motion_style_mix(engine, channel, from, to, share, style);
 	}
