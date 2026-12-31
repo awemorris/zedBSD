@@ -915,7 +915,7 @@
       if (!shuttingDown) loop();
       return d.promise;
     }
-    ReadableStream.prototype.pipeTo = function pipeTo(destination, options = undefined) {
+    def(ReadableStream.prototype, 'pipeTo', function pipeTo(destination, options = undefined) {
       var o;
       try {
         if (!(this instanceof ReadableStream)) throw new TypeError('Illegal invocation');
@@ -925,8 +925,8 @@
         if (destination.locked) throw new TypeError("Failed to execute 'pipeTo' on 'ReadableStream': Cannot pipe to a locked stream");
       } catch (e) { return rsReject(e); }
       return rsPipe(this, destination, o);
-    };
-    ReadableStream.prototype.pipeThrough = function pipeThrough(transform, options = undefined) {
+    });
+    def(ReadableStream.prototype, 'pipeThrough', function pipeThrough(transform, options = undefined) {
       var readable, writable, o;
       if (!(this instanceof ReadableStream)) throw new TypeError('Illegal invocation');
       if (transform === undefined || transform === null || (typeof transform !== 'object' && typeof transform !== 'function')) throw new TypeError("Failed to execute 'pipeThrough' on 'ReadableStream': The provided value is not of type 'ReadableWritablePair'");
@@ -939,7 +939,7 @@
       if (writable.locked) throw new TypeError("Failed to execute 'pipeThrough' on 'ReadableStream': Cannot pipe to a locked stream");
       PROMISE_THEN(rsPipe(this, writable, o), undefined, noop);
       return readable;
-    };
+    });
 
     // ---- tee and async iteration
     function lockedTypeError(who) {
@@ -994,11 +994,11 @@
       });
       return [branches[0], branches[1]];
     }
-    ReadableStream.prototype.tee = function tee() {
+    def(ReadableStream.prototype, 'tee', function tee() {
       if (!(this instanceof ReadableStream)) throw new TypeError('Illegal invocation');
       if (this._reader) throw lockedTypeError('tee');
       return rsTee(this);
-    };
+    });
 
     // ---- The body of a Response made of a stream: net.js reads it through native.shared.streamBody
     var TA_LENGTH = UNCURRY(Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), 'length').get),
