@@ -130,6 +130,9 @@ static void test_stencil(struct gpu_share *share);
 static void test_discard(struct gpu_share *share);
 static void test_submit(struct gpu_share *share);
 static void test_lost(struct gpu_share *share);
+static void test_initializers(struct gpu_share *share);
+static void uniform_float(struct webgl_context *context, struct webgl_object *program, const char *name, GLfloat value);
+static int uniform_is_active(struct webgl_context *context, struct webgl_object *program, const char *name);
 
 /*
  * The calls OpenGL ES draws by, counted on their way to the library's own.
@@ -263,6 +266,7 @@ main(
 	test_discard(share);
 	test_submit(share);
 	test_lost(share);
+	test_initializers(share);
 
 	/* The end. */
 	gpu_share_close(share);
@@ -327,7 +331,7 @@ page_open(
 	wanted.preserve_drawing_buffer = 1;
 
 	/* The session and the context in it. */
-	error = webgl_session_open(share, "https://a.example", &page->session);
+	error = webgl_session_open(share, share, "https://a.example", &page->session);
 	if (error != 0) {
 		check(0, "a session");
 		return error;
@@ -1597,5 +1601,138 @@ test_lost(
 	second = webgl_get_error(page.context);
 	check(first == WEBGL_CONTEXT_LOST_WEBGL && second == GL_NO_ERROR, "a lost context's draws record nothing but the loss");
 	check(gles_draws == page.calls && page.context->drawn == 0, "a lost context's draws reach nothing");
+	page_close(&page);
+}
+
+/* Sets a float uniform of a program by its name. */
+static void
+uniform_float(
+	struct webgl_context *context,
+	struct webgl_object *program,
+	const char *name,
+	GLfloat value)
+{
+	struct webgl_uniform_location *location;
+
+	/* The place of the name, and the value in it. */
+	location = webgl_get_uniform_location(context, program, name);
+	if (location == NULL) {
+		printf("no location for %s\n", name);
+		check(0, "a location of a uniform");
+		return;
+	}
+	webgl_uniform_floats(context, "uniform1fv", location, 1U, 0, &value, 1U);
+	webgl_uniform_location_free(location);
+}
+
+/* Whether a program has an active uniform of a name. */
+static int
+uniform_is_active(
+	struct webgl_context *context,
+	struct webgl_object *program,
+	const char *name)
+{
+	struct webgl_active active;
+	unsigned index;
+	int answered;
+	int differs;
+	int found;
+
+	/* Each active uniform until there are no more. */
+	found = 0;
+	for (index = 0U; index < 32U; index++) {
+		answered = webgl_get_active_uniform(context, program, index, &active);
+		if (!answered)
+			break;
+		differs = strcmp(active.name, name);
+		if (differs == 0)
+			found = 1;
+		free(active.name);
+	}
+	(void)webgl_get_error(context);
+
+	/* Succeeded: whether it is there. */
+	return found;
+}
+
+/*
+ * A 1.00 shader's globals that start from uniforms: each draw computes them
+ * afresh from the uniforms' values, a main that writes one starts the next
+ * draw from the same value, and a uniform only an initializer reads is
+ * active and set as any other.
+ */
+static void
+test_initializers(
+	struct gpu_share *share)
+{
+	static const char *const names[] = { "position", NULL };
+	static const char *const vertex =
+		"attribute vec2 position;\n"
+		"uniform float scale;\n"
+		"float reach = scale * 2.0;\n"
+		"void main() { gl_Position = vec4(position * reach, 0.0, 1.0); }\n";
+	static const char *const fragment =
+		"precision mediump float;\n"
+		"struct S { float zero; int one; };\n"
+		"uniform S us;\n"
+		"uniform float u;\n"
+		"uniform float idle;\n"
+		"float a = u;\n"
+		"float b = a + 0.5;\n"
+		"S copy = us;\n"
+		"float unused = idle;\n"
+		"void main() { float g = (copy.one == 1) ? b : 0.0; b = 0.0; gl_FragColor = vec4(copy.zero, g, 0.0, 1.0); }\n";
+	struct webgl_uniform_location *location;
+	struct webgl_object *program;
+	struct page page;
+	GLint one;
+	int error;
+	int active;
+	int passed;
+
+	error = page_open(share, 1U, 0, &page);
+	if (error != 0)
+		return;
+	program = program_make(page.context, vertex, fragment, names);
+	(void)triangle_make(page.context);
+
+	/* What only an initializer reads is active; what an unused global reads is not. */
+	active = uniform_is_active(page.context, program, "scale");
+	check(active, "a uniform only an initializer of the vertex shader reads is active");
+	active = uniform_is_active(page.context, program, "u");
+	check(active, "a uniform only an initializer reads is active");
+	active = uniform_is_active(page.context, program, "us.one");
+	check(active, "a member of a uniform struct an initializer copies is active");
+	active = uniform_is_active(page.context, program, "idle");
+	check(!active, "a uniform an unused global reads is not active");
+
+	/* scale 0.5 makes reach 1; b starts at u + 0.5 = 1 and us.one lets it through. */
+	uniform_float(page.context, program, "scale", 0.5f);
+	uniform_float(page.context, program, "u", 0.5f);
+	location = webgl_get_uniform_location(page.context, program, "us.one");
+	if (location != NULL) {
+		one = 1;
+		webgl_uniform_integers(page.context, "uniform1iv", location, 1U, 0, &one, 1U);
+		webgl_uniform_location_free(location);
+	} else {
+		check(0, "a location of us.one");
+	}
+	begin(&page);
+	webgl_draw_arrays(page.context, GL_TRIANGLES, 0, 3);
+	check(drew_green(&page), "globals that start from uniforms");
+
+	/* main wrote b: the next draw starts it again. */
+	begin(&page);
+	webgl_draw_arrays(page.context, GL_TRIANGLES, 0, 3);
+	check(drew_green(&page), "a global main writes starts again in the next draw");
+
+	/* Another value of u: b starts at 0.5. */
+	uniform_float(page.context, program, "u", 0.0f);
+	begin(&page);
+	webgl_draw_arrays(page.context, GL_TRIANGLES, 0, 3);
+	passed = ran(&page);
+	if (passed)
+		passed = pixel_is(0, 128, 0, 255);
+	check(passed, "a global follows the uniform it starts from");
 	page_close(&page);
 }

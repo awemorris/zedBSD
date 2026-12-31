@@ -89,6 +89,29 @@ glsl_limits_function(
 	limits_statements(&walk, function->body->child[0]);
 }
 
+/*
+ * Holds an expression outside every function (a global's initializer) to
+ * Appendix A's subscripts, with no loop around it, reporting every place
+ * that leaves them.  Only a web page's shader of GLSL ES 1.00 is held to
+ * them.
+ */
+void
+glsl_limits_expression(
+	struct glsl_shader *shader,
+	const struct glsl_node *expression)
+{
+	struct limits_walk walk;
+
+	/* A web page's 1.00 shaders only. */
+	if (shader->webgl == 0U || shader->version != GLSL_VERSION_ES100)
+		return;
+
+	/* The expression, inside no loop. */
+	memset(&walk, 0, sizeof(walk));
+	walk.shader = shader;
+	limits_expression(&walk, expression);
+}
+
 /* Walks a list of statements. */
 static void
 limits_statements(

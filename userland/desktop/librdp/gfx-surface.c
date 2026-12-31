@@ -200,6 +200,8 @@ rdp_gfx_new(
 	gfx->ops = *ops;
 	if (codecs != NULL)
 		gfx->codecs = *codecs;
+
+	/* Keeps the context handed back to the callbacks. */
 	gfx->user = user;
 
 	/* Succeeded: pipeline context is ready. */
@@ -434,10 +436,14 @@ rdp_gfx_statistics(
 	/* The agreed capabilities and the last sizes replace earlier ones. */
 	if (gfx->confirmed_version != 0U)
 		statistics->caps_version = gfx->confirmed_version;
+
+	/* Keeps the output size of a context that has one. */
 	if (gfx->output_width != 0U) {
 		statistics->output_width = gfx->output_width;
 		statistics->output_height = gfx->output_height;
 	}
+
+	/* Keeps the surface size of a context that created a surface. */
 	if (gfx->surfaces_created != 0U) {
 		statistics->surface_width = gfx->last_surface_width;
 		statistics->surface_height = gfx->last_surface_height;
@@ -592,10 +598,16 @@ mark_surface_dirty(
 	} else {
 		if (left < surface->dirty.left)
 			surface->dirty.left = left;
+
+		/* Widens the box upward. */
 		if (top < surface->dirty.top)
 			surface->dirty.top = top;
+
+		/* Widens the box to the right. */
 		if (right > surface->dirty.right)
 			surface->dirty.right = right;
+
+		/* Widens the box downward. */
 		if (bottom > surface->dirty.bottom)
 			surface->dirty.bottom = bottom;
 	}
@@ -804,6 +816,8 @@ decode_avc420(
 		/* Guards the accumulated pixel count against exceeding the message cap. */
 		if (area > GFX_MAX_MSG_PIXELS - rect_pixels)
 			return RDP_ERR_PROTO;
+
+		/* Counts the rectangle's pixels. */
 		rect_pixels += area;
 	}
 
@@ -811,6 +825,8 @@ decode_avc420(
 	surf_pixels = (uint64_t)surface->width * (uint64_t)surface->height;
 	if (surf_pixels > GFX_MAX_MSG_PIXELS - rect_pixels)
 		return RDP_ERR_PROTO;
+
+	/* Adds the frame to the rectangles. */
 	total_pixels = surf_pixels + rect_pixels;
 	error = charge_pixels(gfx, total_pixels);
 	if (error != RDP_OK)
@@ -836,6 +852,8 @@ decode_avc420(
 		/* Skips empty or off-surface region rectangles. */
 		if (rl >= rr || rt >= rb)
 			continue;
+
+		/* Skips a rectangle that starts outside the surface. */
 		if (rl >= surface->width || rt >= surface->height)
 			continue;
 
@@ -879,6 +897,8 @@ decode_avc420(
 		/* Skips empty or off-surface region rectangles. */
 		if (rl >= rr || rt >= rb)
 			continue;
+
+		/* Skips a rectangle that starts outside the surface. */
 		if (rl >= surface->width || rt >= surface->height)
 			continue;
 
@@ -943,6 +963,8 @@ handle_wire_to_surface_1(
 	bmp_len = read_u32_le(body + 13U);
 	if ((size_t)bmp_len > body_len - 17U)
 		return RDP_ERR_PROTO;
+
+	/* The bitmap follows the fixed fields. */
 	bmp = body + 17U;
 
 	/* Resolves the destination surface. */
@@ -953,6 +975,8 @@ handle_wire_to_surface_1(
 	/* Requires a non-empty destination rectangle that fits inside the surface. */
 	if (left >= right || top >= bottom)
 		return RDP_ERR_PROTO;
+
+	/* Refuses a rectangle that leaves the surface. */
 	if (right > surface->width || bottom > surface->height)
 		return RDP_ERR_PROTO;
 
@@ -1082,6 +1106,7 @@ handle_wire_to_surface_1(
 		error = decode_avc420(gfx, surface, bmp, (size_t)bmp_len);
 		if (error != RDP_OK)
 			return error;
+
 		break;
 	default:
 		/* Records any other codec identifier and ends the pipeline. */
@@ -1196,6 +1221,8 @@ handle_solidfill(
 		/* Prevents overflow while accumulating total fill pixels. */
 		if (area > GFX_MAX_MSG_PIXELS - total_pixels)
 			return RDP_ERR_PROTO;
+
+		/* Counts the rectangle's pixels. */
 		total_pixels += area;
 	}
 
@@ -1215,6 +1242,8 @@ handle_solidfill(
 		/* Skips empty or off-surface rectangles. */
 		if (left >= right || top >= bottom)
 			continue;
+
+		/* Skips a rectangle that starts outside the surface. */
 		if (left >= surface->width || top >= surface->height)
 			continue;
 
@@ -1297,6 +1326,8 @@ handle_surface_to_surface(
 	src = find_surface(gfx, src_id);
 	if (src == NULL)
 		return RDP_ERR_PROTO;
+
+	/* Resolves the destination surface. */
 	dst = find_surface(gfx, dst_id);
 	if (dst == NULL)
 		return RDP_ERR_PROTO;
@@ -1304,6 +1335,8 @@ handle_surface_to_surface(
 	/* Rejects inverted or out-of-bounds source rectangles. */
 	if (left > right || top > bottom)
 		return RDP_ERR_PROTO;
+
+	/* Refuses a source rectangle that leaves its surface. */
 	if (right > src->width || bottom > src->height)
 		return RDP_ERR_PROTO;
 
@@ -1333,6 +1366,8 @@ handle_surface_to_surface(
 		area = (uint64_t)cw * (uint64_t)ch;
 		if (area > GFX_MAX_MSG_PIXELS - total_pixels)
 			return RDP_ERR_PROTO;
+
+		/* Counts this point's pixels. */
 		total_pixels += area;
 
 		/* Detects earlier writes that overwrite rectSrc on the same surface. */
@@ -1483,6 +1518,8 @@ handle_surface_to_cache(
 	/* Rejects inverted or out-of-bounds source rectangles. */
 	if (left > right || top > bottom)
 		return RDP_ERR_PROTO;
+
+	/* Refuses a source rectangle that leaves its surface. */
 	if (right > src->width || bottom > src->height)
 		return RDP_ERR_PROTO;
 
@@ -1574,6 +1611,8 @@ handle_cache_to_surface(
 	/* Enforces the 1..4096 cache slot range and requires an occupied slot. */
 	if (cache_slot < 1U || cache_slot > GFX_CACHE_SLOTS)
 		return RDP_ERR_PROTO;
+
+	/* Looks up the slot, which must hold a bitmap. */
 	entry = &gfx->cache[cache_slot - 1U];
 	if (entry->present == 0)
 		return RDP_ERR_PROTO;
@@ -1607,6 +1646,8 @@ handle_cache_to_surface(
 		area = (uint64_t)cw * (uint64_t)ch;
 		if (area > GFX_MAX_MSG_PIXELS - total_pixels)
 			return RDP_ERR_PROTO;
+
+		/* Counts this point's pixels. */
 		total_pixels += area;
 	}
 
@@ -1710,6 +1751,8 @@ handle_create_surface(
 	/* Enforces the 1..8192 pixel dimension range per side. */
 	if (width < GFX_SURFACE_MIN_DIM || width > GFX_SURFACE_MAX_DIM)
 		return RDP_ERR_PROTO;
+
+	/* Refuses a height outside the range. */
 	if (height < GFX_SURFACE_MIN_DIM || height > GFX_SURFACE_MAX_DIM)
 		return RDP_ERR_PROTO;
 
@@ -1718,6 +1761,8 @@ handle_create_surface(
 	old_bytes = found != 0 ? gfx->surfaces[index].byte_size : 0U;
 	if (found == 0 && gfx->surface_count >= GFX_MAX_SURFACES)
 		return RDP_ERR_PROTO;
+
+	/* Keeps the surfaces' memory under its cap. */
 	new_bytes64 = (uint64_t)width * (uint64_t)height * (uint64_t)sizeof(uint32_t);
 	if (new_bytes64 > (uint64_t)(GFX_MAX_SURFACE_BYTES - (gfx->surface_bytes - old_bytes)))
 		return RDP_ERR_PROTO;
@@ -1727,6 +1772,8 @@ handle_create_surface(
 	pixels = (uint32_t *)malloc(new_bytes);
 	if (pixels == NULL)
 		return RDP_ERR_NOMEM;
+
+	/* Fills the new surface. */
 	fill_pixels_black(pixels, (size_t)width * (size_t)height);
 
 	/* Replaces an existing surface or inserts a new entry in sorted id order. */
@@ -1800,6 +1847,8 @@ handle_delete_surface(
 			&gfx->surfaces[index + 1U],
 			(gfx->surface_count - index - 1U) * sizeof(gfx->surfaces[0]));
 	}
+
+	/* Forgets the last slot of the table. */
 	gfx->surface_count--;
 
 	/* Succeeded: surface removed. */
@@ -1859,6 +1908,8 @@ clip_surface_rect_to_output(
 	/* Rejects empty source rectangles or empty clip boxes. */
 	if (rect_left >= rect_right || rect_top >= rect_bottom)
 		return 0;
+
+	/* Rejects an empty clip box. */
 	if (clip_left >= clip_right || clip_top >= clip_bottom)
 		return 0;
 
@@ -1871,6 +1922,8 @@ clip_surface_rect_to_output(
 	/* Rejects rectangles that do not intersect the output clip box. */
 	if (ox0 >= (uint64_t)clip_right || oy0 >= (uint64_t)clip_bottom)
 		return 0;
+
+	/* Rejects a rectangle left of or above the clip box. */
 	if (ox1 <= (uint64_t)clip_left || oy1 <= (uint64_t)clip_top)
 		return 0;
 
@@ -1923,6 +1976,8 @@ handle_end_frame(
 	frame_id = read_u32_le(body + 0U);
 	if (gfx->in_frame == 0)
 		return RDP_ERR_PROTO;
+
+	/* Refuses the end of another frame. */
 	if (frame_id != gfx->current_frame_id)
 		return RDP_ERR_PROTO;
 
@@ -1967,10 +2022,16 @@ handle_end_frame(
 			} else {
 				if (ol < damaged.left)
 					damaged.left = ol;
+
+				/* Widens the damage upward. */
 				if (ot < damaged.top)
 					damaged.top = ot;
+
+				/* Widens the damage to the right. */
 				if (oright > damaged.right)
 					damaged.right = oright;
+
+				/* Widens the damage downward. */
 				if (obottom > damaged.bottom)
 					damaged.bottom = obottom;
 			}
@@ -2085,8 +2146,12 @@ handle_reset_graphics(
 	/* Enforces output bounds (200..8192 per side) and monitorCount <= 16. */
 	if (width < GFX_OUTPUT_MIN_DIM || width > GFX_OUTPUT_MAX_DIM)
 		return RDP_ERR_PROTO;
+
+	/* Refuses a height outside the range. */
 	if (height < GFX_OUTPUT_MIN_DIM || height > GFX_OUTPUT_MAX_DIM)
 		return RDP_ERR_PROTO;
+
+	/* Refuses more monitors than the protocol allows. */
 	if (monitor_count > GFX_MAX_MONITORS)
 		return RDP_ERR_PROTO;
 
@@ -2099,6 +2164,8 @@ handle_reset_graphics(
 	new_output = (uint32_t *)malloc(pixel_count * sizeof(uint32_t));
 	if (new_output == NULL)
 		return RDP_ERR_NOMEM;
+
+	/* Fills the new framebuffer. */
 	fill_pixels_black(new_output, pixel_count);
 
 	/* Installs the new output buffer while keeping existing surfaces and mappings. */
@@ -2218,11 +2285,13 @@ dispatch_pdu(
 		error = handle_wire_to_surface_1(gfx, body, body_len);
 		if (error != RDP_OK)
 			return error;
+
 		break;
 	case GFX_CMD_WIRE_TO_SURFACE_2:
 		error = handle_wire_to_surface_2(gfx, body, body_len);
 		if (error != RDP_OK)
 			return error;
+
 		break;
 	case GFX_CMD_DELETE_ENCODING_CONTEXT:
 		break;
@@ -2230,61 +2299,73 @@ dispatch_pdu(
 		error = handle_solidfill(gfx, body, body_len);
 		if (error != RDP_OK)
 			return error;
+
 		break;
 	case GFX_CMD_SURFACE_TO_SURFACE:
 		error = handle_surface_to_surface(gfx, body, body_len);
 		if (error != RDP_OK)
 			return error;
+
 		break;
 	case GFX_CMD_SURFACE_TO_CACHE:
 		error = handle_surface_to_cache(gfx, body, body_len);
 		if (error != RDP_OK)
 			return error;
+
 		break;
 	case GFX_CMD_CACHE_TO_SURFACE:
 		error = handle_cache_to_surface(gfx, body, body_len);
 		if (error != RDP_OK)
 			return error;
+
 		break;
 	case GFX_CMD_EVICT_CACHE_ENTRY:
 		error = handle_evict_cache_entry(gfx, body, body_len);
 		if (error != RDP_OK)
 			return error;
+
 		break;
 	case GFX_CMD_CREATE_SURFACE:
 		error = handle_create_surface(gfx, body, body_len);
 		if (error != RDP_OK)
 			return error;
+
 		break;
 	case GFX_CMD_DELETE_SURFACE:
 		error = handle_delete_surface(gfx, body, body_len);
 		if (error != RDP_OK)
 			return error;
+
 		break;
 	case GFX_CMD_START_FRAME:
 		error = handle_start_frame(gfx, body, body_len);
 		if (error != RDP_OK)
 			return error;
+
 		break;
 	case GFX_CMD_END_FRAME:
 		error = handle_end_frame(gfx, body, body_len);
 		if (error != RDP_OK)
 			return error;
+
 		break;
 	case GFX_CMD_RESET_GRAPHICS:
 		error = handle_reset_graphics(gfx, body, body_len);
 		if (error != RDP_OK)
 			return error;
+
 		break;
 	case GFX_CMD_MAP_SURFACE_TO_OUTPUT:
 		error = handle_map_to_output(gfx, body, body_len);
 		if (error != RDP_OK)
 			return error;
+
 		break;
 	case GFX_CMD_CAPS_CONFIRM:
 		error = handle_caps_confirm(gfx, body, body_len);
 		if (error != RDP_OK)
 			return error;
+
 		break;
 	case GFX_CMD_CACHE_IMPORT_REPLY:
 	case GFX_CMD_MAP_SURFACE_TO_WINDOW:

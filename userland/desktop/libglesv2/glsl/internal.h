@@ -665,6 +665,12 @@ struct glsl_symbol {
 	struct glsl_constant *constant;
 	struct glsl_constant *initial;
 
+	/*
+	 * A web page's 1.00 global started from other globals or uniforms:
+	 * the expression, computed where main starts (NULL: none).
+	 */
+	struct glsl_node *initializer;
+
 	/* A function's overloads. */
 	struct glsl_function *functions;
 
@@ -1246,9 +1252,11 @@ void glsl_webgl_expanded(struct glsl_shader *shader, unsigned line);
 /*
  * limits.c: what OpenGL ES 2 lets a shader do in its loops and subscripts
  * (the GLSL ES 1.00 specification's Appendix A), which WebGL 1 makes the
- * most a page may do.  Called once a function's body is checked.
+ * most a page may do.  Called once a function's body is checked, and for a
+ * global's initializer that is computed where main starts.
  */
 void glsl_limits_function(struct glsl_shader *shader, struct glsl_function *function);
+void glsl_limits_expression(struct glsl_shader *shader, const struct glsl_node *expression);
 
 /* preprocess.c: the preprocessed tokens of a source. */
 void glsl_preprocess(struct glsl_shader *shader, const char *source, unsigned default_version);
