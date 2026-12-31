@@ -85,6 +85,7 @@ void emit_pack_cases(void);
 void emit_call_cases(void);
 void emit_value_cases(void);
 void emit_flow_cases(void);
+void emit_sync_cases(void);
 
 /* Marks every loop as one that waits, while the flow cases ask for it (called by the marking of the effects). */
 struct wgsl_emitter;

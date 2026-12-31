@@ -9,11 +9,13 @@
  * The loads and the stores of a translated shader.
  *
  * A value in the function's own memory is one value of its type, read or
- * written by one instruction.  A buffer is read and written a scalar or a
- * vector at a time: a matrix column by column, an array element by element and
- * a structure member by member, and the value is put together from what was
- * read, or taken apart to be written, so the padding between members is never
- * touched.  A whole value is read before any part of it is written elsewhere,
+ * written by one instruction.  A buffer and the workgroup's memory are read and
+ * written a scalar or a vector at a time: a matrix column by column, an array
+ * element by element and a structure member by member, and the value is put
+ * together from what was read, or taken apart to be written, so the padding
+ * between members is never touched.  The workgroup's memory keeps a bool as a
+ * u32, so a bool there is compared with 0 when read and chosen as 1 or 0 when
+ * written.  A whole value is read before any part of it is written elsewhere,
  * so a copy from a buffer into itself reads what was there before.  Once an
  * invocation discarded, a store into a storage buffer is skipped as a whole,
  * however many parts it has.
@@ -33,6 +35,9 @@ static uint32_t memory_leaf_load(struct wgsl_emitter *emitter, const struct wgsl
 static void memory_leaf_store(struct wgsl_emitter *emitter, const struct wgsl_path *path, uint32_t type_id, uint32_t value);
 static uint32_t memory_read(struct wgsl_emitter *emitter, const struct wgsl_path *path);
 static void memory_write(struct wgsl_emitter *emitter, const struct wgsl_path *path, uint32_t value);
+static int memory_kept_bool(struct wgsl_emitter *emitter, const struct wgsl_path *path);
+static uint32_t memory_bool_load(struct wgsl_emitter *emitter, const struct wgsl_path *path);
+static void memory_bool_store(struct wgsl_emitter *emitter, const struct wgsl_path *path, uint32_t value);
 static uint32_t memory_dynamic_column(struct wgsl_emitter *emitter, const struct wgsl_path *path, uint32_t *columns);
 static uint32_t memory_select(struct wgsl_emitter *emitter, const struct wgsl_path *path, uint32_t at, uint32_t columns);
 static uint32_t memory_part(struct wgsl_emitter *emitter, uint32_t type_id, uint32_t value, uint32_t index);
@@ -60,7 +65,7 @@ wgsl_emit_load(
 		return id;
 	}
 
-	/* A buffer's value is bounded before it is taken apart. */
+	/* A value of the shared memory is bounded before it is taken apart. */
 	memory_check_size(emitter, path->type);
 
 	/* A column of an opened matrix picked at run time is read as each of the columns. */
@@ -101,7 +106,7 @@ wgsl_emit_store(
 		return;
 	}
 
-	/* A buffer's value is bounded before it is taken apart; a zero value too. */
+	/* A value of the shared memory is bounded before it is taken apart; a zero value too. */
 	memory_check_size(emitter, path->type);
 
 	/* A discarded invocation writes no storage buffer: all of the value's parts are skipped together. */
@@ -179,6 +184,7 @@ memory_read(
 	uint32_t index;
 	uint32_t piece;
 	uint32_t id;
+	int kept;
 
 	/* One step for each part, since a value may have very many. */
 	wgsl_emit_count(emitter);
@@ -190,8 +196,13 @@ memory_read(
 	case WGSL_TYPE_U32:
 	case WGSL_TYPE_F32:
 	case WGSL_TYPE_VECTOR:
-		type_id = wgsl_emit_type(emitter, path->type, WGSL_FORM_VALUE);
-		id = memory_leaf_load(emitter, path, type_id);
+		kept = memory_kept_bool(emitter, path);
+		if (kept != 0) {
+			id = memory_bool_load(emitter, path);
+		} else {
+			type_id = wgsl_emit_type(emitter, path->type, WGSL_FORM_VALUE);
+			id = memory_leaf_load(emitter, path, type_id);
+		}
 		wgsl_emit_leave(emitter);
 		return id;
 	case WGSL_TYPE_MATRIX:
@@ -256,6 +267,7 @@ memory_write(
 	uint32_t index;
 	uint32_t piece;
 	uint32_t part;
+	int kept;
 
 	/* One step for each part, since a value may have very many. */
 	wgsl_emit_count(emitter);
@@ -267,8 +279,13 @@ memory_write(
 	case WGSL_TYPE_U32:
 	case WGSL_TYPE_F32:
 	case WGSL_TYPE_VECTOR:
-		type_id = wgsl_emit_type(emitter, path->type, WGSL_FORM_VALUE);
-		memory_leaf_store(emitter, path, type_id, value);
+		kept = memory_kept_bool(emitter, path);
+		if (kept != 0) {
+			memory_bool_store(emitter, path, value);
+		} else {
+			type_id = wgsl_emit_type(emitter, path->type, WGSL_FORM_VALUE);
+			memory_leaf_store(emitter, path, type_id, value);
+		}
 		wgsl_emit_leave(emitter);
 		return;
 	case WGSL_TYPE_MATRIX:
@@ -309,6 +326,78 @@ memory_write(
 		memory_write(emitter, &inner, part);
 	}
 	wgsl_emit_leave(emitter);
+}
+
+/* Whether the scalar or vector a path ends at is a bool that the memory keeps as a u32. */
+static int
+memory_kept_bool(
+	struct wgsl_emitter *emitter,
+	const struct wgsl_path *path)
+{
+	enum wgsl_form form;
+	uint32_t storage;
+	uint32_t component;
+
+	/* Only the workgroup's memory holds a bool, a buffer never does. */
+	form = wgsl_emit_form(emitter, path->variable, &storage);
+	if (form != WGSL_FORM_WORKGROUP)
+		return 0;
+	component = wgsl_emit_component_type(emitter, path->type);
+	if (component != WGSL_TYPE_BOOL)
+		return 0;
+
+	/* Succeeded: it is kept as a u32. */
+	return 1;
+}
+
+/* Reads a bool or a vector of them that the memory keeps as u32s: true where the word is not 0. */
+static uint32_t
+memory_bool_load(
+	struct wgsl_emitter *emitter,
+	const struct wgsl_path *path)
+{
+	uint32_t operands[2];
+	uint32_t stored_id;
+	uint32_t type_id;
+	uint32_t count;
+	uint32_t word;
+	uint32_t id;
+
+	/* The words as the memory holds them. */
+	stored_id = wgsl_emit_type(emitter, path->type, WGSL_FORM_WORKGROUP);
+	word = memory_leaf_load(emitter, path, stored_id);
+
+	/* Compared with 0, a vector component by component. */
+	count = wgsl_emit_component_count(emitter, path->type);
+	operands[0] = word;
+	operands[1] = wgsl_emit_filled(emitter, WGSL_TYPE_U32, count, 0U);
+	type_id = wgsl_emit_type(emitter, path->type, WGSL_FORM_VALUE);
+	id = wgsl_emit_op(emitter, SPV_OP_I_NOT_EQUAL, type_id, operands, 2U);
+
+	/* Succeeded: the bool. */
+	return id;
+}
+
+/* Writes a bool or a vector of them into memory that keeps them as u32s: 1 for true and 0 for false. */
+static void
+memory_bool_store(
+	struct wgsl_emitter *emitter,
+	const struct wgsl_path *path,
+	uint32_t value)
+{
+	uint32_t operands[3];
+	uint32_t stored_id;
+	uint32_t count;
+	uint32_t word;
+
+	/* The word of each component, chosen by the bool. */
+	stored_id = wgsl_emit_type(emitter, path->type, WGSL_FORM_WORKGROUP);
+	count = wgsl_emit_component_count(emitter, path->type);
+	operands[0] = value;
+	operands[1] = wgsl_emit_filled(emitter, WGSL_TYPE_U32, count, 1U);
+	operands[2] = wgsl_emit_filled(emitter, WGSL_TYPE_U32, count, 0U);
+	word = wgsl_emit_op(emitter, SPV_OP_SELECT, stored_id, operands, 3U);
+	memory_leaf_store(emitter, path, stored_id, word);
 }
 
 /*
