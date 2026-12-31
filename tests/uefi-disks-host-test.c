@@ -206,7 +206,6 @@ static void test_no_file_system(void);
 static void ufs_partition(struct fake_handle *handle);
 static uint64_t ufs_inode_offset(uint32_t number);
 static uint32_t ufs_number(struct fake_handle *handle, const char *directory, const char *name);
-static struct zbl_ok_text text_of(const char *text);
 static enum zbl_uefi_directory_result directory_open(struct fake_handle *handle, const char *path, struct zbl_uefi_directory *directory);
 static int directory_find(struct fake_handle *handle, const char *path, const char *name, struct zbl_uefi_directory_item *found, unsigned *count);
 static struct fake_node *fat_node(struct fake_node *parent, const char *name, int is_directory, uint64_t size);
@@ -1691,7 +1690,7 @@ ufs_partition(
 	handle->media.MediaPresent = 1;
 	handle->media.LogicalPartition = 1;
 	handle->media.BlockSize = 512U;
-	handle->media.IoAlign = 4096U;
+	handle->media.IoAlign = 8U;
 	handle->media.LastBlock = ufs_bytes / 512U - 1U;
 	handle->data = ufs_image;
 	handle->data_bytes = ufs_bytes;
@@ -1748,18 +1747,6 @@ ufs_number(
 			return entry.number;
 	}
 	return 0;
-}
-
-/* A text that does not end with a NUL. */
-static struct zbl_ok_text
-text_of(
-	const char *text)
-{
-	struct zbl_ok_text made;
-
-	made.bytes = text;
-	made.length = strlen(text);
-	return made;
 }
 
 /* Opens a directory with the storage of the test. */
