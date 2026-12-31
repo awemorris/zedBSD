@@ -1529,6 +1529,12 @@ EGLAPI struct wl_buffer *EGLAPIENTRY eglCreateWaylandBufferFromImageWL (EGLDispl
 #define EGL_DISPLAY_KEY_ZEDBSD		0x3FF1
 #endif /* EGL_ZEDBSD_display_key */
 
+#ifndef EGL_ZEDBSD_unwaited_swap
+#define EGL_ZEDBSD_unwaited_swap 1
+/* A pbuffer whose eglSwapBuffers and glFlush submit without waiting: at most one earlier submission still runs when a swap returns. */
+#define EGL_UNWAITED_SWAP_ZEDBSD	0x3FF2
+#endif /* EGL_ZEDBSD_unwaited_swap */
+
 #ifdef __cplusplus
 }
 #endif

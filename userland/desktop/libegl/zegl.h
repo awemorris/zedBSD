@@ -22,7 +22,9 @@
  * A window surface's frame is not waited for when it is presented
  * (ws068-p009): it runs on the GPU while the next one is recorded, in the
  * other slot, and the present waits for the frame before it instead.  A
- * flush (glReadPixels) and a pbuffer's frame are waited for at once.
+ * flush (glReadPixels) and a pbuffer's frame are waited for at once, but
+ * a pbuffer made with EGL_UNWAITED_SWAP_ZEDBSD submits its swaps and
+ * glFlush the way a present does, without waiting for them.
  */
 
 #ifndef ZEGL_H
@@ -244,6 +246,30 @@ struct zegl_surface {
 	/* The swap interval (eglSwapInterval), and how many frames were presented. */
 	EGLint interval;
 	uint64_t frames;
+
+	/* Nonzero for a pbuffer whose swaps and flushes submit without waiting (EGL_UNWAITED_SWAP_ZEDBSD). */
+	int unwaited;
+
+	/*
+	 * How many submissions the surface made (each one's number is its
+	 * place in that count), and the number of the newest one known to be
+	 * done, which every earlier one then is too.
+	 */
+	uint64_t submits;
+	uint64_t completed;
+
+	/*
+	 * Each slot's submission: its number and when it was made
+	 * (CLOCK_MONOTONIC, nanoseconds), and when completed last moved on;
+	 * a submission of an unwaited surface that outlasts ZEGL_TIMEOUT
+	 * counted from the later of the two loses the device.
+	 */
+	uint64_t numbers[ZEGL_SLOTS];
+	uint64_t made[ZEGL_SLOTS];
+	uint64_t advanced;
+
+	/* Nonzero when a glFlush submitted part of an unwaited surface's frame since its last swap. */
+	int flushed;
 };
 
 /*
@@ -316,6 +342,15 @@ EGLint zegl_frame_begin(struct zegl_surface *surface);
 void zegl_frame_pass(struct zegl_surface *surface, const VkClearValue *clear);
 void zegl_frame_leave_pass(struct zegl_surface *surface);
 EGLint zegl_frame_flush(struct zegl_surface *surface);
+
+/* Submits the recording of an unwaited surface without waiting and leaves the frame open in the other slot (vulkan.c). */
+EGLint zegl_frame_submit(struct zegl_surface *surface);
+
+/*
+ * Tells, without waiting, whether a surface's submission of a number is
+ * done: 1 done, 0 not yet (or not made), -1 when the device is lost.
+ */
+int zegl_submission_done(struct zegl_surface *surface, uint64_t number);
 
 /*
  * Waits until everything submitted to the display's queue is done, the
