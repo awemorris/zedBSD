@@ -719,13 +719,13 @@ server has all of them or nobody wants them.
   says, for each unit, what the server held before the last write of it began
   and what that write sends, and in its header the size of the server's file
   and the size the writes under way leave it, so that what a cut send left can
-  be told from another's ("After a send that was cut", below). It is made and
+  be told from another's ("After a send that was cut", below).  It is made and
   flushed before the record says that something is on the server, and made
   again for a round that begins with nothing there, so that no older content
   stays in it; its entries are written before each write without a flush, up
-  to 256 in one write. A file that cannot be made or kept true is taken away,
-  and when that fails too nothing is written yet and it is tried again. A
-  header or entry that cannot be believed says nothing is known. It goes with
+  to 256 in one write.  A file that cannot be made or kept true is taken away,
+  and when that fails too nothing is written yet and it is tried again.  A
+  header or entry that cannot be believed says nothing is known.  It goes with
   its change, before the record; one of no record and no bytes is removed when
   the changes are opened.
 - **While a change is there**, the file is served from it: an open asks the
