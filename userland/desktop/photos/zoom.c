@@ -12,7 +12,9 @@
  * of the picture).  Only the arithmetic: view.c gives the fitted size and
  * the area of the last frame and draws the picture where ph_view_place
  * says, main.c turns the wheel, the pointer and the fingers into zooms and
- * pans.
+ * pans.  A picture a finger pulls past an edge is drawn that far beyond the
+ * middle's place (view->pull_x and pull_y, set by pan.c); a fit or a zoom
+ * ends the pull.
  */
 
 #include "app.h"
@@ -32,6 +34,8 @@ ph_view_fit(
 	view->zoom = 1.0;
 	view->middle_x = 0.5;
 	view->middle_y = 0.5;
+	view->pull_x = 0.0;
+	view->pull_y = 0.0;
 	view->panning = 0;
 }
 
@@ -63,6 +67,10 @@ ph_view_zoom(
 	ph_view_place(view, &left, &top, &width, &height);
 	share_x = (x - left) / width;
 	share_y = (y - top) / height;
+
+	/* The place was found where the picture is pulled to; the new middle holds it there without the pull. */
+	view->pull_x = 0.0;
+	view->pull_y = 0.0;
 
 	/* The new zoom, between fitted and the most. */
 	zoom = view->zoom * factor;
@@ -97,7 +105,8 @@ ph_view_pan(
 
 /*
  * Where the picture is drawn now (logical units of the window); the middle
- * is first held so that no edge comes inside the area.
+ * is first held so that no edge comes inside the area, and the pull past an
+ * edge is added.
  */
 void
 ph_view_place(
@@ -110,8 +119,8 @@ ph_view_place(
 	zoom_settle(view);
 	*width = view->fit_width * view->zoom;
 	*height = view->fit_height * view->zoom;
-	*left = view->area_x + view->area_width / 2.0 - view->middle_x * *width;
-	*top = view->area_y + view->area_height / 2.0 - view->middle_y * *height;
+	*left = view->area_x + view->area_width / 2.0 - view->middle_x * *width + view->pull_x;
+	*top = view->area_y + view->area_height / 2.0 - view->middle_y * *height + view->pull_y;
 }
 
 /* Tells whether a photo is shown whole and was drawn. */

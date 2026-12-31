@@ -350,6 +350,9 @@ struct kl_ui {
 
 	/* Gives what the keys type in the window's text input (keiui_ui_set_window_extras); NULL until the window is tied. */
 	unsigned (*text_mode)(const struct kl_window *window);
+	/* The scrolls of the text areas (keiui_ui_area_scroll), made as they are first used and released with the input. */
+	struct keiui_area_scroll areas[KEIUI_AREA_SCROLLS];
+
 	struct keiui_select select;
 	int select_made;
 	int select_off;
@@ -391,6 +394,8 @@ static void ui_rect_union(struct kl_rect *into, const struct kl_rect *rect);
 static long ui_rect_area(const struct kl_rect *rect);
 static int ui_scroll_shown(const struct kl_ui *ui, const struct kl_scroll *scroll);
 static int ui_scroll_glides(const struct kl_scroll *scroll);
+static int ui_scroll_recorded(const struct kl_ui *ui, const struct kl_scroll *scroll);
+static struct keiui_area_scroll *ui_area_free(struct kl_ui *ui);
 static int ui_inside(const struct kl_rect *rect, double x, double y);
 static int ui_same(const struct ui_key *key, uint32_t id, uint32_t index);
 static int ui_target(const struct ui_key *target, uint32_t id, uint32_t index);
@@ -476,6 +481,68 @@ kl_ui_create(void)
 }
 
 /*
+ * Gives the scroll of a text area: the one of its id, else a free one, else
+ * one the frames no longer point at.  A new one, or one now of another
+ * widget, is as if it had never been drawn.
+ *
+ * Returns NULL when more areas show at once than there are scrolls or
+ * memory is short; the area then keeps to the caret on its own.
+ */
+struct keiui_area_scroll *
+keiui_ui_area_scroll(
+	struct kl_ui *ui,
+	uint32_t id,
+	const void *widget)
+{
+	struct keiui_area_scroll *slot;
+	size_t index;
+	int error;
+
+	/* The scroll of the id. */
+	slot = NULL;
+	for (index = 0; index < KEIUI_AREA_SCROLLS; index++) {
+		if (ui->areas[index].used && ui->areas[index].id == id) {
+			slot = &ui->areas[index];
+			break;
+		}
+	}
+
+	/* Else one for a new id. */
+	if (slot == NULL) {
+		slot = ui_area_free(ui);
+		if (slot == NULL)
+			return NULL;
+		slot->used = 0;
+	}
+
+	/* The scroll itself is made at its first use. */
+	if (!slot->made) {
+		error = kl_scroll_init(&slot->scroll, KL_SCROLL_Y);
+		if (error != 0)
+			return NULL;
+		slot->made = 1;
+	}
+
+	/* A new one, or another widget under the id: nothing of it has been drawn yet. */
+	if (!slot->used || slot->widget != widget) {
+		slot->used = 1;
+		slot->id = id;
+		slot->widget = widget;
+		slot->written = 0;
+		slot->length = 0;
+		slot->caret = 0;
+		slot->focus_end = 0;
+		slot->preedit_length = 0;
+		slot->width = 0;
+		slot->height = 0;
+		slot->content = 0;
+	}
+
+	/* Succeeded: the area's scroll. */
+	return slot;
+}
+
+/*
  * Sets the scale of the window the widgets are on (KL_VERSION 114), in
  * 96ths: kl_ui_window_input turns the window's pixels into units by it.
  * 0 is taken for KL_SCALE_BASE.
@@ -518,9 +585,17 @@ void
 kl_ui_destroy(
 	struct kl_ui *ui)
 {
+	size_t index;
+
 	/* No state, nothing to free. */
 	if (ui == NULL)
 		return;
+
+	/* The text areas' scrolls that were made. */
+	for (index = 0; index < KEIUI_AREA_SCROLLS; index++) {
+		if (ui->areas[index].made)
+			kl_scroll_release(&ui->areas[index].scroll);
+	}
 
 	/* The fingers' selection's scroll and a text area's lines. */
 	if (ui->select_made)
@@ -3814,6 +3889,55 @@ ui_inset_center(
 	/* Succeeded: the scroll goes there at once. */
 	kl_scroll_move_to(scroll, scroll->x, target, 0, now_us);
 	return 1;
+}
+
+/* Gives a text area's scroll for a new id: an unused one, else one no frame points at; NULL when every one is shown. */
+static struct keiui_area_scroll *
+ui_area_free(
+	struct kl_ui *ui)
+{
+	size_t index;
+	int recorded;
+
+	/* One never taken. */
+	for (index = 0; index < KEIUI_AREA_SCROLLS; index++) {
+		if (!ui->areas[index].used)
+			return &ui->areas[index];
+	}
+
+	/* One whose area shows in neither the frame on the screen nor the one being drawn. */
+	for (index = 0; index < KEIUI_AREA_SCROLLS; index++) {
+		recorded = ui_scroll_recorded(ui, &ui->areas[index].scroll);
+		if (!recorded)
+			return &ui->areas[index];
+	}
+
+	/* All show. */
+	return NULL;
+}
+
+/* Tells whether a scroll is recorded in the frame on the screen or in the one being drawn. */
+static int
+ui_scroll_recorded(
+	const struct kl_ui *ui,
+	const struct kl_scroll *scroll)
+{
+	size_t index;
+	int shown;
+
+	/* The frame on the screen. */
+	shown = ui_scroll_shown(ui, scroll);
+	if (shown)
+		return 1;
+
+	/* The frame being drawn. */
+	for (index = 0; index < ui->drawing_count; index++) {
+		if (ui->drawing[index].scroll == scroll)
+			return 1;
+	}
+
+	/* Neither. */
+	return 0;
 }
 
 /* Tells whether a scroll is one of the frame on the screen's (an application's scroll may have gone since). */

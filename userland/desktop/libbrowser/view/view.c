@@ -3919,11 +3919,13 @@ view_touch_run(
 {
 	struct page_pointer pointer;
 	struct page_pointer routed;
+	struct page_scroll_state state;
 	struct view_frames *frames;
 	uint64_t frame;
 	unsigned actions;
 	int error;
 	int taken;
+	int picks;
 
 	/* The page's clock first: its handlers read it. */
 	view_page_time_sync(view);
@@ -3951,10 +3953,17 @@ view_touch_run(
 	if (kind == BROWSER_TOUCH_DOWN || page_picker_busy(view->page)) {
 		error = page_picker_touch(view->page, kind, contact, &pointer, &taken);
 		if (taken) {
-			/* No pan or zoom for that finger, so the program does not wait for one. */
+			/*
+			 * No pan or zoom for that finger, so the program does not wait for one; on a list that scrolls, the
+			 * pan up and down that moves it.
+			 */
 			if (kind == BROWSER_TOUCH_DOWN) {
+				actions = 0U;
+				picks = page_picker_scroll_range(view->page, &pointer, &state);
+				if (picks)
+					actions = BROWSER_TOUCH_PAN_UP | BROWSER_TOUCH_PAN_DOWN;
 				view_touch_frame_record(view, contact, 0);
-				view_touch_record(view, contact, 0U);
+				view_touch_record(view, contact, actions);
 			}
 			view_changed(view);
 		}
@@ -4139,6 +4148,8 @@ browser_view_scroll_begin(
 	view_scroll_frame_forget(view);
 	if (view->front != NULL)
 		view_remotes_scroll_drop(view_scroll_remotes(view), 0, 0U);
+	if (view->page != NULL)
+		view->page->picker_gesture = 0U;
 
 	/* The frame of another agent there, or the page (which holds it while a select picker is open). */
 	asked = 0;
@@ -4175,20 +4186,27 @@ view_scroll_choose(
 	int offset_y;
 	int blank;
 	int held;
+	int picks;
 	int snaps;
 	int error;
 
 	/* The scroller under the place, on the page as it is now (none: the page's own). */
 	scroller = NULL;
 	held = 0;
+	picks = 0;
 	snaps = 0;
 	memset(&state, 0, sizeof(state));
 	error = 0;
 	if (view->page != NULL) {
 		error = view_update(view);
 		if (error == 0 && page_picker_shown(view->page)) {
-			/* The program gives the gesture's distances to browser_view_wheel, which the picker takes. */
-			held = 1;
+			/*
+			 * A list that scrolls, under the place, is the gesture's.  Otherwise the program gives the gesture's
+			 * distances to browser_view_wheel, which the picker takes.
+			 */
+			view_pointer_at(view, x, y, BROWSER_BUTTON_PRIMARY, 0, &pointer);
+			picks = page_picker_scroll_range(view->page, &pointer, &state);
+			held = !picks;
 		} else if (error == 0) {
 			view_pointer_at(view, x, y, BROWSER_BUTTON_PRIMARY, 0, &pointer);
 			error = page_input_target_at(view->page, pointer.x, pointer.y, 0, &target, &blank);
@@ -4215,12 +4233,13 @@ view_scroll_choose(
 		}
 		view->page->scroll_latch = scroller;
 		view->page->scroll_gesture = gesture;
+		view->page->picker_gesture = picks ? gesture : 0U;
 
 		/* A finger stops a scroll under way; a scroller that snaps takes the gesture as a run, which may not go past its stops. */
 		if (scroller != NULL && scroller->type == DOM_ELEMENT) {
 			page_scroll_motion_stop(view->page, scroller);
 			snaps = page_snap_range(view->page, scroller, &state);
-		} else if (scroller == NULL && !held) {
+		} else if (scroller == NULL && !held && !picks) {
 			/* The gesture takes the page's own scroll, which may move by itself. */
 			page_scroll_motion_stop(view->page, &view->page->document->node);
 		}
@@ -4231,7 +4250,7 @@ view_scroll_choose(
 	answer.kind = BROWSER_SCROLL_TARGET_PAGE;
 	if (scroller == NULL && held)
 		answer.kind = BROWSER_SCROLL_TARGET_HELD;
-	if (scroller != NULL) {
+	if (scroller != NULL || picks) {
 		answer.kind = BROWSER_SCROLL_TARGET_INNER;
 		answer.x = state.x;
 		answer.y = state.y;
@@ -4346,6 +4365,7 @@ view_scroll_answered(
 	if (view->page != NULL) {
 		view->page->scroll_latch = NULL;
 		view->page->scroll_gesture = 0U;
+		view->page->picker_gesture = 0U;
 	}
 	memset(&answer, 0, sizeof(answer));
 	answer.kind = BROWSER_SCROLL_TARGET_INNER;
@@ -4459,7 +4479,21 @@ browser_view_scroll_by(
 		return 0;
 	if (view_front_window(view))
 		return view_front_scroll_gesture(view, 1, gesture, 0.0f, 0.0f, dx, dy);
-	if (view->page == NULL || view->page->scroll_gesture != gesture || view->page->scroll_latch == NULL)
+	if (view->page == NULL || view->page->scroll_gesture != gesture)
+		return 0;
+
+	/* An open list that holds the gesture moves, and nothing else. */
+	if (view->page->picker_gesture == gesture) {
+		view_page_time_sync(view);
+		error = view_update(view);
+		if (error != 0)
+			return error;
+		moved = page_picker_scroll_by(view->page, (double)dy);
+		if (moved)
+			view_changed(view);
+		return 0;
+	}
+	if (view->page->scroll_latch == NULL)
 		return 0;
 	view_page_time_sync(view);
 	error = view_update(view);
@@ -4528,6 +4562,7 @@ view_scroll_finish(
 		scroller = view->page->scroll_latch;
 		view->page->scroll_latch = NULL;
 		view->page->scroll_gesture = 0U;
+		view->page->picker_gesture = 0U;
 
 		/* A scroller that snaps comes to rest now that the gesture is over. */
 		if (scroller != NULL) {

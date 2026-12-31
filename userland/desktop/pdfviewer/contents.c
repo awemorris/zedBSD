@@ -158,16 +158,28 @@ pv_contents_clamp(
 {
 	double largest;
 
-	/* The rows' height less the view's below the switch. */
-	largest = (double)pv_contents_height(app) - (double)(app->height - pv_contents_switch_height(app));
-	if (largest < 0.0)
-		largest = 0.0;
-
-	/* The view's top within it. */
+	/* The view's top within the column. */
+	largest = pv_contents_largest(app);
 	if (app->contents_scroll > largest)
 		app->contents_scroll = largest;
 	if (app->contents_scroll < 0.0)
 		app->contents_scroll = 0.0;
+}
+
+/*
+ * Gives the furthest the column of rows scrolls.
+ */
+double
+pv_contents_largest(
+	const struct pv_app *app)
+{
+	double largest;
+
+	/* The rows' height less the view's below the switch. */
+	largest = (double)pv_contents_height(app) - (double)(app->height - pv_contents_switch_height(app));
+	if (largest < 0.0)
+		largest = 0.0;
+	return largest;
 }
 
 /*
@@ -196,7 +208,7 @@ pv_contents_row_at(
 	outline = contents_has_outline(app);
 	if (!outline || y < PV_CONTENTS_SWITCH)
 		return 0;
-	place = (double)(y - PV_CONTENTS_SWITCH) + app->contents_scroll;
+	place = (double)(y - PV_CONTENTS_SWITCH) + app->contents_scroll + app->sidebar_pull;
 	if (place < 0.0)
 		return 0;
 
@@ -346,7 +358,7 @@ pv_contents_draw(
 	shown = pv_contents_shown(app);
 	if (shown) {
 		current = pv_contents_current(app);
-		y = PV_CONTENTS_SWITCH - (int)floor(app->contents_scroll);
+		y = PV_CONTENTS_SWITCH - (int)floor(app->contents_scroll + app->sidebar_pull);
 		for (row = 0; row < app->document.outline->count; row = contents_next(&app->document, row)) {
 			if (y + PV_CONTENTS_ROW > PV_CONTENTS_SWITCH && y < canvas->height)
 				contents_draw_row(app, canvas, kl, row, y, row == current);

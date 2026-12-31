@@ -11,6 +11,7 @@ PHOTOS_SOURCES := \
 	userland/desktop/photos/view.c \
 	userland/desktop/photos/pick.c \
 	userland/desktop/photos/zoom.c \
+	userland/desktop/photos/pan.c \
 	userland/desktop/photos/thumbs.c \
 	userland/desktop/photos/decode.c \
 	userland/desktop/photos/library.c \

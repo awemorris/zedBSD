@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds and runs tests/photos-zoom-host-test.c, the zoom of Photos' photo
-# shown whole (userland/desktop/photos/zoom.c alone), under ASan and UBSan.
+# shown whole (userland/desktop/photos/zoom.c) and the glide of a zoomed one
+# under a finger (pan.c, with libkeiland's scroller), under ASan and UBSan.
 #
 #   sh tests/photos-zoom-host-test.sh [OUTDIR]
 #
@@ -21,6 +22,7 @@ U=userland/desktop
 timeout 120 "$CC" -std=c11 -D_DEFAULT_SOURCE -g -O1 -Wall -Wextra -Werror -Wdeclaration-after-statement \
 	-fsanitize=address,undefined -fno-sanitize-recover=all \
 	-I"$OUT/inc" -I. -I$U/photos -I$U/libkeiland \
-	tests/photos-zoom-host-test.c $U/photos/zoom.c \
+	tests/photos-zoom-host-test.c $U/photos/zoom.c $U/photos/pan.c \
+	$U/libkeiland/scroll.c $U/libkeiland/scroll-pad.c \
 	-o "$OUT/photos-zoom-host-test" -lm || exit 2
 timeout 120 "$OUT/photos-zoom-host-test"

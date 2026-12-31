@@ -1315,6 +1315,13 @@ struct drv_gpu_spirv_parser {
 	int returned;
 
 	/*
+	 * Compute: nonzero once a workgroup barrier was lowered in a loop some
+	 * channel might not enter, which drv_gpu_spirv_check_barriers() then
+	 * has to accept or refuse.
+	 */
+	int nested_barrier;
+
+	/*
 	 * Nonzero once a variable or a block member is decorated Invariant
 	 * (GLSL's invariant): every instruction of the shader is then kept
 	 * apart from contraction, so an output is computed by the same
@@ -1537,6 +1544,9 @@ static int drv_gpu_spirv_semantics(struct drv_gpu_spirv_parser *parser, uint32_t
 static void drv_gpu_spirv_fence(struct drv_gpu_spirv_parser *parser, uint32_t fences);
 static int drv_gpu_spirv_lower_barrier(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_lower_elect(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t offset);
+static int drv_gpu_spirv_uniform_sources(const struct drv_gpu_shader_ir_inst *inst);
+static int drv_gpu_spirv_spread_varying(struct drv_gpu_spirv_parser *parser, uint8_t *varying, int *changed);
+static int drv_gpu_spirv_check_barriers(struct drv_gpu_spirv_parser *parser);
 static int drv_gpu_spirv_invocation_scope(struct drv_gpu_spirv_parser *parser, uint32_t scope_id);
 static int drv_gpu_spirv_group_scope(struct drv_gpu_spirv_parser *parser, uint32_t scope_id, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_group_same(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t value_id, uint32_t opcode, uint32_t offset);
@@ -2080,6 +2090,10 @@ drv_gpu_spirv_parse_module(
 	/* A failure an emitter latched fails the parse as well. */
 	if (error == 0 && parser->error != 0)
 		error = parser->error;
+
+	/* A barrier in a loop not every channel entered is checked on the whole IR. */
+	if (error == 0 && parser->nested_barrier != 0)
+		error = drv_gpu_spirv_check_barriers(parser);
 
 	/* An invariant output keeps every operation as the module states it. */
 	if (error == 0 && parser->invariant != 0)
@@ -19588,6 +19602,9 @@ drv_gpu_spirv_value_scalars(
 
 /* The compute part of the parser. */
 #include "spirv-compute.inc"
+
+/* The check of workgroup barriers in loops. */
+#include "spirv-barrier.inc"
 
 /* The group operations of a subgroup. */
 #include "spirv-subgroup.inc"

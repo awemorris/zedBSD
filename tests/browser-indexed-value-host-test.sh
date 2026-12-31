@@ -91,7 +91,7 @@ if [ ! -f "$library" ]; then
 fi
 
 link=$(make -s -f apps/browser/linux/Makefile -n -W "$build/obj/userland/desktop/libbrowser/storage/indexed-value.o" \
-	CC="$cc" MIKUSCAPE_LINUX_BUILD="$build" MIKUSCAPE_LINUX_SANITIZE="$sanitize" "$library" 2>/dev/null | grep -- ' -shared ')
+	CC="$cc" MIKUSCAPE_LINUX_BUILD="$build" MIKUSCAPE_LINUX_SANITIZE="$sanitize" "$library" 2>/dev/null | grep -- '-soname,libbrowser.so ')
 [ -n "$link" ] || { echo "$name: FAIL (no link command for $library)"; exit 1; }
 objects=
 libraries=

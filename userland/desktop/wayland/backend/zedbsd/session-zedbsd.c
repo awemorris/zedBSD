@@ -2090,7 +2090,8 @@ session_kind(
 
 /*
  * Takes STYLES' list ("password pin fido2", or part of it: the password may
- * be turned off): the KL_BACKEND_STYLE_* bits; an empty list leaves
+ * be turned off; "recovery" stands first for an account without a
+ * password): the KL_BACKEND_STYLE_* bits; an empty list leaves
  * none (kl_backend_session_styles_get then gives the password).
  */
 static void
@@ -2115,7 +2116,7 @@ session_take_styles(
 			rest++;
 		}
 
-		/* The password, the PIN, the Secure PIN (a PIN of its own kind), or a security key. */
+		/* The password, the PIN, the Secure PIN (a PIN of its own kind), a security key, or the recovery code. */
 		same = strcmp(word, "password");
 		if (same == 0)
 			styles |= KL_BACKEND_STYLE_PASSWORD;
@@ -2128,6 +2129,9 @@ session_take_styles(
 		same = strcmp(word, "fido2");
 		if (same == 0)
 			styles |= KL_BACKEND_STYLE_KEY;
+		same = strcmp(word, "recovery");
+		if (same == 0)
+			styles |= KL_BACKEND_STYLE_RECOVERY;
 
 		/* The next word. */
 		word = rest;
@@ -2432,6 +2436,10 @@ session_style_word(
 	/* A security key. */
 	if (style == KL_BACKEND_STYLE_KEY)
 		return "fido2";
+
+	/* The recovery code of an account without a password. */
+	if (style == KL_BACKEND_STYLE_RECOVERY)
+		return "recovery";
 
 	/* Not a style. */
 	return NULL;
