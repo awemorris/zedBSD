@@ -976,12 +976,8 @@ page_image_at(
 	struct wb_buffer *source)
 {
 	const struct page_pointer_state *press;
-	const struct layout_box *box;
 	const struct layout_tree *tree;
-	const struct dom_attribute *attribute;
 	struct dom_node *node;
-	struct wb_buffer written;
-	struct vm_string *name;
 	int offset_x;
 	int offset_y;
 	int is_image;
@@ -1012,8 +1008,45 @@ page_image_at(
 	if (!draggable)
 		return ENOENT;
 
+	/* Its picture and its source. */
+	error = page_node_image(page, node, bitmap, source);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the image and its source. */
+	return 0;
+}
+
+/* The picture an <img> of the page's own document shows and the absolute URL of its source (page.h). */
+int
+page_node_image(
+	struct page *page,
+	struct dom_node *node,
+	const struct img_bitmap **bitmap,
+	struct wb_buffer *source)
+{
+	const struct layout_box *box;
+	const struct dom_attribute *attribute;
+	struct wb_buffer written;
+	struct vm_string *name;
+	int is_image;
+	int error;
+
+	/* Only an <img> of the page's own document. */
+	*bitmap = NULL;
+	if (node->document != page->document)
+		return ENOENT;
+	is_image = dom_element_is(node, DOM_NS_HTML, DOM_TAG_IMG);
+	if (!is_image)
+		return ENOENT;
+
+	/* The page as it is now (a listener may have changed it); an unlaid page has no picture. */
+	(void)page_layout_current(page);
+	if (!page->laid_out || page->layout.root == NULL)
+		return ENOENT;
+
 	/* The picture its box shows. */
-	box = layout_box_of(tree, node);
+	box = layout_box_of(&page->layout, node);
 	if (box == NULL || !box->replaced || box->image == NULL)
 		return ENOENT;
 	*bitmap = box->image;
@@ -1034,7 +1067,7 @@ page_image_at(
 
 	/*
 	 * Made an absolute URL against the document's base URL, a local file's a
-	 * file: URL (ws189-p002 F3: another program takes the text as a URL,
+	 * file: URL (another program takes the text as a URL,
 	 * not a path); as written when it cannot be.
 	 */
 	error = page_resolve_href_url(page, wb_buffer_string(&written), source);
@@ -1050,7 +1083,7 @@ page_image_at(
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the image and its source. */
+	/* Succeeded: the picture and its source. */
 	return 0;
 }
 

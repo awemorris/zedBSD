@@ -6,16 +6,17 @@
  */
 
 /*
- * The host check of drags of draggable elements and the program's drag_start:
- * which element is dragged, what the program is given (items, allowed
- * operations, no picture), a selection that wins over an element or a link,
+ * The host check of drags of draggable elements and images and the program's
+ * drag_start: which element is dragged, what the program is given (items,
+ * allowed operations, and for an image its picture), a selection that wins
+ * over an element, an image or a link,
  * canceled mousedown, pointerdown and dragstart, a program that takes no
  * drag, what reaches the page after the press was given up, a program that
  * only has drag_text, and frames of the same and of another agent.
  *
  * Run from the repository's root by tests/browser-drag-element-host-test.sh,
  * which builds libbrowser first and passes it the directory for the pages
- * (with the font web.ttf in it).  The page's face is the tree's JetBrains
+ * (with the font web.ttf in it; the test writes pic.svg beside them).  The page's face is the tree's JetBrains
  * Mono, 9.6px a character at 16px, on lines 20px high.  Prints one line per
  * check and a summary; the last line is PASS or FAIL.
  */
@@ -38,6 +39,10 @@
 
 /* The picture of one pixel. */
 #define PIXEL		"data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw=="
+
+/* The picture of a file of the page's origin, 40 by 20 and red. */
+static const char picture_text[] =
+	"<svg xmlns='http://www.w3.org/2000/svg' width='40' height='20'><rect width='40' height='20' fill='red'/></svg>";
 
 /*
  * The page.  Each block's top is written out.  A keyup of "eval:..." tells
@@ -67,7 +72,12 @@ static const char page_text[] =
 	"<input id=in value=\"some words here\" style=\"width:150px\">"
 	"<textarea id=ta style=\"left:200px;width:150px\">more words</textarea></div>"
 	"<div id=plain style=\"top:260px\">plain words</div>"
-	"<script>var L=[],M=[],S='',E='',act=null,prevent='',ea='',captured=false;"
+	"<div id=relc style=\"top:420px\"><img id=rel src=pic.svg width=80 height=20></div>"
+	"<div id=alc style=\"top:460px\"><a href=\"#y\"><img id=lim src=pic.svg width=80 height=20></a></div>"
+	"<div id=dic style=\"top:500px\"><img id=dim draggable=true src=pic.svg width=80 height=20></div>"
+	"<div id=brk style=\"top:540px\"><img src=none.gif width=80 height=20></div>"
+	"<div id=mix style=\"top:580px\">words <img src=pic.svg width=80 height=20></div>"
+	"<script>var L=[],M=[],S='',E='',act=null,prevent='',ea='',captured=false,ua='',ta='';"
 	"function rec(e){L.push(e.type);var d=e.dataTransfer;"
 	"if(captured&&e.type==='pointerdown')e.target.setPointerCapture(e.pointerId);"
 	"if(e.type==='mousemove')M.push(e.buttons);"
@@ -82,7 +92,8 @@ static const char page_text[] =
 	"function seq(){var r=[],i;for(i=0;i<L.length;i++)if(r[r.length-1]!==L[i])r.push(L[i]);return r.join()}"
 	"function count(n){return L.filter(function(t){return t===n}).length}"
 	"function ups(){return [count('pointerup'),count('mouseup'),count('click')].join()}"
-	"function reset(){L.length=0;M.length=0;S=E='';act=null;prevent='';ea='';captured=false;getSelection().removeAllRanges()}"
+	"function reset(){L.length=0;M.length=0;S=E='';act=null;prevent='';ea='';captured=false;ua=ta='';getSelection().removeAllRanges()}"
+	"function told(e){ua=e.dataTransfer.getData('text/uri-list');ta=e.dataTransfer.getData('text/plain')}"
 	"addEventListener('keyup',function(kev){"
 	"if(kev.key.indexOf('eval:')===0)console.log('R '+eval(kev.key.substring(5)))},true);"
 	"addEventListener('message',function(m){console.log('R '+eval(m.data))});"
@@ -115,6 +126,17 @@ static unsigned drag_actions;
 static int drag_pictured;
 static int start_result;
 
+/* The picture of the last drag_start (0 by 0 for none): its size, the point under the pointer, its first pixel and its URL. */
+static int picture_width;
+static int picture_height;
+static int picture_hot_x;
+static int picture_hot_y;
+static uint32_t picture_pixel;
+static char picture_url[1024];
+
+/* The URL of pic.svg on the page's origin. */
+static char file_url[128];
+
 /* The pixels the view is drawn into. */
 static uint32_t pixels[WIDTH * HEIGHT];
 
@@ -143,6 +165,7 @@ static void nothing_taken(struct browser_view *view, const char *what, float x, 
 static int make(int threaded, int starts, const char *path, void *stack_base, struct browser_view **out);
 static void cases_start(struct browser_view *view);
 static void cases_source(struct browser_view *view);
+static void cases_image(struct browser_view *view);
 static void cases_effects(struct browser_view *view);
 static void cases_canceled(struct browser_view *view);
 static void cases_given_up(struct browser_view *view);
@@ -193,6 +216,21 @@ drag_start(
 	drag_count = drag->count;
 	drag_actions = drag->actions;
 	drag_pictured = drag->picture != NULL;
+	picture_width = 0;
+	picture_height = 0;
+	picture_hot_x = 0;
+	picture_hot_y = 0;
+	picture_pixel = 0;
+	picture_url[0] = '\0';
+	if (drag->picture != NULL) {
+		picture_width = drag->picture->width;
+		picture_height = drag->picture->height;
+		picture_hot_x = drag->hot_x;
+		picture_hot_y = drag->hot_y;
+		picture_pixel = drag->picture->pixels[0];
+		if (drag->picture->url != NULL)
+			snprintf(picture_url, sizeof(picture_url), "%s", drag->picture->url);
+	}
 	drag_plain[0] = '\0';
 	drag_web[0] = '\0';
 	for (index = 0; index < drag->count; index++) {
@@ -519,8 +557,19 @@ cases_source(
 	expect_value(view, "the outer element is the source", "S", "DIV,outer,,uninitialized");
 	end(view, BROWSER_DRAG_NONE);
 
-	prepare(view, "0");
-	nothing_taken(view, "an image with no attribute drags nothing of the page's", 20, 90);
+	/* An image in a card is dragged itself, with its picture. */
+	prepare(view, "act=told");
+	take(view, 20, 90);
+	expect_number("an image in a card is dragged", start_calls, 1);
+	expect_value(view, "dragstart, then pointercancel", "seq()", STARTED);
+	expect_value(view, "the image is the source", "S", "IMG,im,text/uri-list,uninitialized");
+	expect_value(view, "its URL, and no plain text", "ua+'|'+ta", PIXEL "|");
+	expect_number("with a picture one wide", picture_width, 1);
+	expect_number("and one high", picture_height, 1);
+	expect_string("and the picture's URL", picture_url, PIXEL);
+	end(view, BROWSER_DRAG_COPY);
+	expect_value(view, "then dragend", "count('dragend')+','+E", "1,copy");
+
 	prepare(view, "0");
 	nothing_taken(view, "a link with no attribute drags nothing of the page's", 20, 130);
 
@@ -545,14 +594,72 @@ cases_source(
 	expect_string("with the text", drag_plain, "link here");
 	end(view, BROWSER_DRAG_NONE);
 
-	prepare(view, "getSelection().selectAllChildren(imgc)");
-	nothing_taken(view, "a selected image drags nothing of the page's", 20, 90);
+	/* A selection of text and an image, pressed on the image, wins: the selection is dragged, with no picture of the image's. */
+	prepare(view, "getSelection().selectAllChildren(mix)");
+	take(view, 80, 590);
+	expect_number("an image in a selection is dragged as the selection", start_calls, 1);
+	expect_value(view, "with the selection's types", "S", "IMG,,text/plain+text/html,uninitialized");
+	expect_number("and no picture", drag_pictured, 0);
+	end(view, BROWSER_DRAG_NONE);
 
 	/* A field's press is the field's. */
 	prepare(view, "0");
 	nothing_taken(view, "a press in an input selects in it", 20, 210);
 	prepare(view, "0");
 	nothing_taken(view, "a press in a textarea selects in it", 220, 210);
+}
+
+/* The images: what the program is given of one, a canceled dragstart, an image in a link or with draggable, and one with no picture. */
+static void
+cases_image(
+	struct browser_view *view)
+{
+	char web[256];
+
+	/* A file of the page's origin: its absolute URL, and its picture at its own size with the pointer in the middle. */
+	prepare(view, "act=told");
+	take(view, 20, 430);
+	expect_number("an image is dragged", start_calls, 1);
+	expect_value(view, "at itself", "S", "IMG,rel,text/uri-list,uninitialized");
+	expect_value(view, "its absolute URL, and no plain text", "ua+'|'+ta==location.origin+'/pic.svg|'", "true");
+	expect_number("one item", (long)drag_count, 1);
+	snprintf(web, sizeof(web), "{\"event\":{\"text/uri-list\":\"%s\"}}", file_url);
+	expect_string("the web data of its URL", drag_web, web);
+	expect_number("the picture's width", picture_width, 40);
+	expect_number("the picture's height", picture_height, 20);
+	expect_number("the point under the pointer across", picture_hot_x, 20);
+	expect_number("and down", picture_hot_y, 10);
+	expect_number("the picture's pixels", (long)picture_pixel, (long)0xffff0000U);
+	expect_string("the picture's URL", picture_url, file_url);
+	end(view, BROWSER_DRAG_NONE);
+
+	/* A canceled dragstart leaves an ordinary press: moves, then a click. */
+	prepare(view, "prevent='dragstart'");
+	take(view, 20, 90);
+	move(view, 50, 90);
+	move(view, 22, 90);
+	release(view, 22, 90);
+	expect_number("a canceled dragstart drags no image", start_calls, 0);
+	expect_value(view, "one dragstart, no pointercancel", "count('dragstart')+','+count('pointercancel')+','+count('dragend')", "1,0,0");
+	expect_value(view, "then mousemove, mouseup and click", "ups()+','+String(count('mousemove')>1)", "1,1,1,true");
+	wait_ms(view, 600);
+
+	prepare(view, "0");
+	take(view, 20, 470);
+	expect_number("an image in a link is dragged", start_calls, 1);
+	expect_value(view, "at the image", "S", "IMG,lim,text/uri-list,uninitialized");
+	expect_number("with its picture", picture_width, 40);
+	end(view, BROWSER_DRAG_NONE);
+
+	prepare(view, "0");
+	take(view, 20, 510);
+	expect_number("an image with draggable=true is dragged", start_calls, 1);
+	expect_value(view, "at itself", "S", "IMG,dim,text/uri-list,uninitialized");
+	expect_number("with its picture", picture_width, 40);
+	end(view, BROWSER_DRAG_NONE);
+
+	prepare(view, "0");
+	nothing_taken(view, "an image with no picture drags nothing", 20, 550);
 }
 
 /* The operations each effectAllowed gives the program. */
@@ -759,6 +866,13 @@ main(
 		printf("FAIL (the frame's page)\n");
 		return 1;
 	}
+	snprintf(path, sizeof(path), "%s/pic.svg", argv[1]);
+	page = fopen(path, "w");
+	if (page == NULL || fputs(picture_text, page) < 0 || fclose(page) != 0) {
+		printf("FAIL (the picture)\n");
+		return 1;
+	}
+	snprintf(file_url, sizeof(file_url), "http://127.0.0.1:%d/pic.svg", atoi(argv[2]));
 	snprintf(path, sizeof(path), "%s/page.html", argv[1]);
 	page = fopen(path, "w");
 	if (page == NULL || fprintf(page, page_text, atoi(argv[3])) < 0 || fclose(page) != 0) {
@@ -778,6 +892,7 @@ main(
 		}
 		cases_start(view);
 		cases_source(view);
+		cases_image(view);
 		cases_effects(view);
 		cases_canceled(view);
 		cases_given_up(view);
