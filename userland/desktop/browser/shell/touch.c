@@ -24,6 +24,15 @@
 /* How often the scroll is set while fingers are down or the page glides, in milliseconds. */
 #define TOUCH_TICK_MS		16
 
+/*
+ * How long a round that moved the page waits for the next frame to ask for
+ * the next one, in milliseconds.  It is longer than a frame, so that the two
+ * do not both set the scroll of one frame, and ends a wait for a frame that
+ * is not drawn (the window is hidden, or the scroll moved by less than is
+ * drawn).
+ */
+#define TOUCH_FRAME_MS		50
+
 /* How often the wheel's gesture looks for the view's answer while the page's scroll is placed without it, in milliseconds. */
 #define TOUCH_WHEEL_POLL_MS	48
 
@@ -66,6 +75,7 @@ static void touch_wheel_confirm(struct shell_touch *touch);
 static void touch_wheel_take_back(struct shell_touch *touch);
 static void touch_wheel_flush(struct shell_touch *touch);
 static void touch_wheel_answer(struct shell_touch *touch, int kind);
+static int touch_waits(const struct shell_touch *touch);
 static int touch_wheel_due(const struct shell_touch *touch, uint64_t now);
 static void touch_gestures(struct shell_touch *touch, uint64_t now);
 static struct shell_touch_finger *touch_finger_find(struct shell_touch *touch, int32_t id);
@@ -629,6 +639,120 @@ shell_touch_clock(void)
 {
 	/* libkeiland's clock, in microseconds. */
 	return kl_clock_us();
+}
+
+/* Asks for a round at once. */
+void
+shell_touch_pace_ask(
+	struct shell_touch_pace *pace)
+{
+	/* The next look at the pace finds it due. */
+	pace->on = 1;
+	pace->asked = 1;
+}
+
+/*
+ * Sets when the round after this one is: due is what shell_touch_tick
+ * reported, and moved whether the round moved the page or an inner scroller.
+ * Such a round makes a frame, which asks for the next round itself just before
+ * it is drawn, so the clock is only for a frame that does not come.
+ */
+void
+shell_touch_pace_set(
+	struct shell_touch_pace *pace,
+	const struct shell_touch *touch,
+	int due,
+	int moved,
+	uint64_t now)
+{
+	int waits;
+
+	/* What was asked for is done; nothing that rests wants another. */
+	pace->asked = 0;
+	pace->on = 0;
+	if (due < 0)
+		return;
+
+	/* An answer that is waited for is looked for as before. */
+	pace->on = 1;
+	waits = touch_waits(touch);
+	if (moved && !waits && due == TOUCH_TICK_MS)
+		due = TOUCH_FRAME_MS;
+
+	/* The time of the next one. */
+	pace->next_us = now + (uint64_t)due * 1000U;
+}
+
+/*
+ * Reports in how many milliseconds the main loop has to come back for the
+ * fingers' next round: 0 for at once, -1 when none is wanted.
+ */
+int
+shell_touch_pace_wait(
+	const struct shell_touch_pace *pace,
+	uint64_t now)
+{
+	/* Nothing is touched or moving. */
+	if (!pace->on)
+		return -1;
+
+	/* One is due already. */
+	if (pace->asked || now >= pace->next_us)
+		return 0;
+
+	/* The time left, rounded up. */
+	return (int)((pace->next_us - now + 999U) / 1000U);
+}
+
+/*
+ * Tells whether the fingers' round is to run now: one was asked for or its
+ * time came, or an answer of the page or the view is waited for, which any
+ * wake of the main loop may have brought.
+ */
+int
+shell_touch_pace_ready(
+	const struct shell_touch_pace *pace,
+	const struct shell_touch *touch,
+	uint64_t now)
+{
+	int waits;
+
+	/* Nothing is touched or moving. */
+	if (!pace->on)
+		return 0;
+
+	/* Asked for, or its time came. */
+	if (pace->asked || now >= pace->next_us)
+		return 1;
+
+	/* An answer may have come. */
+	waits = touch_waits(touch);
+	if (waits)
+		return 1;
+
+	/* Neither: the page is where this frame has it. */
+	return 0;
+}
+
+/* Tells whether the fingers wait for an answer of the page or the view. */
+static int
+touch_waits(
+	const struct shell_touch *touch)
+{
+	/* A drag, for the page's or the view's word on who has it. */
+	if (touch->owner == SHELL_TOUCH_OWNER_WAITING)
+		return 1;
+
+	/* A gesture, for the scroller it moves. */
+	if (touch->target == SHELL_TOUCH_TARGET_ASKING || touch->pad_waiting)
+		return 1;
+
+	/* The wheel's turns, for the same. */
+	if (touch->wheel_state == SHELL_TOUCH_WHEEL_ASKING || touch->wheel_asked != 0U)
+		return 1;
+
+	/* No question is open. */
+	return 0;
 }
 
 /*

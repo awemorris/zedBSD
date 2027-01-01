@@ -349,7 +349,7 @@ struct shell_state {
 	unsigned long frames_seen;
 	int cpu_waiting;
 	struct shell_touch touch;
-	int touch_due;
+	struct shell_touch_pace touch_pace;
 	double touch_held;	/* the view's browser_view_scroll_held the fingers' scroll was last moved for */
 	struct shell_keys keys;
 	struct shell_files files;
@@ -840,7 +840,6 @@ shell_window_create(
 	state->id = program->next_id;
 	program->next_id++;
 	state->stats_due = -1;
-	state->touch_due = -1;
 	state->bookmarking.bookmarks = &program->bookmarks;
 	state->bookmarking.library = program->library;
 	state->bookmarking.prompt = &state->prompt;
@@ -1895,12 +1894,12 @@ shell_touch_end(
 	cancel.id = -1;
 	cancel.arrival = shell_touch_clock();
 	shell_touch_event(&state->touch, &cancel);
-	state->touch_due = 0;
+	shell_touch_pace_ask(&state->touch_pace);
 	shell_touch_round(state);
 
 	/* The gestures and the glide, which are this page's. */
 	shell_touch_close(&state->touch);
-	state->touch_due = -1;
+	memset(&state->touch_pace, 0, sizeof(state->touch_pace));
 }
 
 /* Starts the gestures anew for the front page. */
@@ -2697,6 +2696,7 @@ shell_loop(
 	int retry;
 	int missed;
 	int pending;
+	int asked;
 	int status;
 	int changed;
 
@@ -2778,9 +2778,14 @@ shell_loop(
 			if (status == 2)
 				retry = 1;
 
-			/* The fingers' next round. */
-			if (state->touch_due >= 0)
-				shell_timeout_min(&timeout, state->touch_due);
+			/* The fingers' next round: at once when a frame waits for its scroll. */
+			asked = shell_render_scroll_asked(&state->render);
+			if (asked)
+				shell_touch_pace_ask(&state->touch_pace);
+
+			/* The time left to it. */
+			due = shell_touch_pace_wait(&state->touch_pace, shell_touch_clock());
+			shell_timeout_min(&timeout, due);
 		}
 
 		/* The end of a code's offer. */
@@ -2990,7 +2995,7 @@ shell_window_after(
 
 		/* The view's answer for a gesture the fingers wait on may be in what was just shown: the fingers' next round reads it at once. */
 		if (shell_touch_asking(&state->touch) != 0U)
-			state->touch_due = 0;
+			shell_touch_pace_ask(&state->touch_pace);
 		shell_text_input(state);
 		if (state->ready && state->tab->started) {
 			shell_show_url(state, 1);
@@ -4898,7 +4903,7 @@ shell_wheel(
 
 	/* The fingers' scroller takes it, at this round. */
 	shell_touch_wheel(&state->touch, (double)event->scroll_x, (double)event->scroll, (float)event->x, (float)event->y, shell_touch_clock());
-	state->touch_due = 0;
+	shell_touch_pace_ask(&state->touch_pace);
 	return 0;
 }
 
@@ -7239,8 +7244,10 @@ shell_string(
  * and range, whether it has a touch-action, the answers it gave for the
  * fingers, their events and the time, places the scroll and the overscroll
  * they set, and gives the view the events they made for the page.  With no
- * finger down and nothing gliding there is nothing to do.  While a card
- * shows (prompt.c), the fingers go to the card, not to the page.
+ * finger down and nothing gliding there is nothing to do, nor before the
+ * next round is due (shell_touch_pace), for this is called at every wake of
+ * the main loop.  While a card shows (prompt.c), the fingers go to the card,
+ * not to the page.
  */
 static void
 shell_touch_round(
@@ -7274,10 +7281,23 @@ shell_touch_round(
 	int moved;
 	int taken;
 	int choosing;
+	int asked;
+	int ready;
+	int due;
+	int inner;
+	unsigned long commits;
+	uint64_t now;
 	int error;
 
-	/* Nothing touches and nothing glides. */
-	if (state->window.touch_count == 0U && state->touch_due < 0)
+	/* A frame about to be drawn waits for the scroll of its time. */
+	asked = shell_render_scroll_asked(&state->render);
+	if (asked)
+		shell_touch_pace_ask(&state->touch_pace);
+
+	/* Nothing touches and nothing glides, or the page is where the next frame has it. */
+	now = shell_touch_clock();
+	ready = shell_touch_pace_ready(&state->touch_pace, &state->touch, now);
+	if (state->window.touch_count == 0U && !ready)
 		return;
 
 	/* The page as it is: its scroll, how far it scrolls, and the view's height. */
@@ -7385,7 +7405,12 @@ shell_touch_round(
 	shell_find_follow(state);
 
 	/* Time moves on for them, and they say when they want the next round. */
-	state->touch_due = shell_touch_tick(&state->touch, shell_touch_clock());
+	now = shell_touch_clock();
+	due = shell_touch_tick(&state->touch, now);
+
+	/* While they want one, each frame asks for its scroll; the page's frames from here on have the one placed below. */
+	shell_render_scroll_follow(&state->render, due >= 0);
+	commits = shell_render_commits(&state->render);
 
 	/* The scroll and the stretch they set (the view asks to be drawn again when they change). */
 	moved = shell_touch_scroll(&state->touch, &scroll, &overscroll);
@@ -7409,8 +7434,17 @@ shell_touch_round(
 	}
 
 	/* The view is given the distance an inner scroller moved (a gesture's last move before its end), told of a gesture that ended, and asked which scroller a new one moves (a touch pad's from the pointer). */
-	if (shell_touch_inner(&state->touch, &gesture, &dx, &dy))
+	inner = shell_touch_inner(&state->touch, &gesture, &dx, &dy);
+	if (inner) {
+		moved = 1;
 		(void)browser_view_scroll_by(state->tab->view, gesture, (float)dx, (float)dy);
+	}
+
+	/* The frame that waits for the scroll is answered, and the next round is set. */
+	shell_render_scroll_answer(&state->render, commits, moved);
+	shell_touch_pace_set(&state->touch_pace, &state->touch, due, moved, now);
+
+	/* A gesture that ended, and a new one's question. */
 	gesture = shell_touch_ended(&state->touch);
 	if (gesture != 0U) {
 		if (shell_touch_released(&state->touch, gesture, &vx, &vy))

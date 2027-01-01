@@ -241,6 +241,22 @@ struct shell_touch_finger {
 };
 
 /*
+ * When the fingers' next round is (the main loop's, one for a window).
+ *
+ * on says the fingers or a glide want rounds, asked that one is wanted at
+ * once (an input, an answer, a frame about to be drawn), and next_us when one
+ * is due without that (microseconds of shell_touch_clock).  The main loop
+ * wakes far more often than that (each frame the page commits wakes it), and
+ * a round that moves the page makes it commit a frame: the rounds in between
+ * are left out.
+ */
+struct shell_touch_pace {
+	int on;
+	int asked;
+	uint64_t next_us;
+};
+
+/*
  * The fingers and the page's scroll they move.
  *
  * token is the page the scroll belongs to (another page is taken over as a
@@ -468,6 +484,10 @@ void shell_touch_answer(struct shell_touch *touch, uint32_t contact, unsigned ac
 unsigned shell_touch_unanswered(const struct shell_touch *touch, uint32_t *contacts, unsigned max);
 int shell_touch_take_page(struct shell_touch *touch, struct shell_touch_page *event);
 uint64_t shell_touch_clock(void);
+void shell_touch_pace_ask(struct shell_touch_pace *pace);
+void shell_touch_pace_set(struct shell_touch_pace *pace, const struct shell_touch *touch, int due, int moved, uint64_t now);
+int shell_touch_pace_wait(const struct shell_touch_pace *pace, uint64_t now);
+int shell_touch_pace_ready(const struct shell_touch_pace *pace, const struct shell_touch *touch, uint64_t now);
 int shell_touch_question(struct shell_touch *touch, struct shell_touch_question *question);
 uint32_t shell_touch_asking(const struct shell_touch *touch);
 uint32_t shell_touch_gliding(const struct shell_touch *touch);

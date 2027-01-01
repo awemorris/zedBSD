@@ -269,9 +269,11 @@ struct shell_present_copy {
  * it), the swapchain with its images, and the one command buffer each
  * frame is recorded into with the fence its submission signals.  The
  * presenter keeps only the swapchain and the synchronization; the drawing
- * is the view's (browser_view_record).
+ * is the view's (browser_view_record).  render is the drawing thread's state,
+ * which asks for the scroll of each frame (NULL before the thread starts).
  */
 struct shell_present {
+	struct shell_render *render;
 	/* The instance, the surface of the window, the device and its queue family. */
 	VkInstance instance;
 	VkSurfaceKHR surface;
@@ -472,6 +474,14 @@ struct shell_cpu_frame {
  *   below the row of tabs (shell_render_bar; width 0: none), over the page
  *   and under the card.
  *
+ * - scroll_follows, scroll_state, commits and scroll_commits: while the
+ *   fingers or a glide move the page (scroll_follows, the window's thread's
+ *   word), the drawing thread asks the window's thread for the scroll of
+ *   each frame just before it draws it, and waits a little for the page's
+ *   frame with it (shell_render_scroll_ask): what the question is at
+ *   (scroll_state), how many frames the page committed so far, and how many
+ *   it had when the scroll was placed.
+ *
  * told is set (atomically) when the drawing thread woke the window's
  * thread and cleared by the window's thread before it reads the state, so
  * that a run of frames wakes it once.
@@ -568,6 +578,10 @@ struct shell_render {
 	uint64_t fence_still_count;
 	uint64_t present_copy_bytes;
 	uint64_t copy_shm_bytes;
+	int scroll_follows;
+	int scroll_state;
+	unsigned long commits;
+	unsigned long scroll_commits;
 };
 
 /* What the notice of a page's full screen does (shell_notice_step). */
@@ -1519,6 +1533,11 @@ int shell_render_start(struct shell_render *render, struct browser_view *view, s
     void (*wake)(void *context), void *wake_context);
 void shell_render_resize(struct shell_render *render, uint32_t width, uint32_t height, int configure, uint32_t serial);
 void shell_render_ack(struct shell_render *render);
+void shell_render_scroll_follow(struct shell_render *render, int follows);
+int shell_render_scroll_asked(struct shell_render *render);
+unsigned long shell_render_commits(struct shell_render *render);
+void shell_render_scroll_answer(struct shell_render *render, unsigned long commits, int moved);
+void shell_render_scroll_ask(struct shell_render *render);
 struct shell_cpu_frame *shell_render_cpu_frame(struct shell_render *render, int *fresh);
 int shell_render_status(struct shell_render *render, unsigned long *shown, uint32_t *width, uint32_t *height, double *drawn, uint64_t *shown_us);
 void shell_render_overlay(struct shell_render *render, const uint32_t *pixels, uint32_t width, uint32_t height, int top);

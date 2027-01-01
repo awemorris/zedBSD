@@ -31,6 +31,17 @@ A script's scroll is made by `bind/geometry.c`. What the call names (`smooth` or
 nothing takes the scroller's `scroll-behavior`, and the page's own takes the root element's, not the body's. The caret
 and the search in the page scroll at once. A frame's document (an iframe's) scrolls at once. A page no one sees jumps.
 
+## The fingers' scroll and the frames
+
+A finger's drag, a touch pad's and the wheel's scroll and the glide after them are the shell's
+(`userland/desktop/browser/shell/touch.c`): the page's place is a function of time, and the window's thread places it
+(`shell_touch_round`, `browser_view_scroll_to`). It is placed once for each frame. Just before the drawing thread draws
+one, it asks the window's thread for the scroll (`shell_render_scroll_ask`) and waits at most 4 ms for the page's frame
+with it, so a frame shows the place of its own time. The main loop also wakes at each frame the page commits; those wakes
+run no round (`struct shell_touch_pace`), or each round would bring the next one and the page would be painted thousands
+of times a second. An input, and an answer of the page or the view that the fingers wait for, still have their round at
+once, and a glide whose frames are not drawn goes on by the clock.
+
 ## What stops and what goes on
 
 - A scroll made at once, a person's input that moves the page, and a finger's gesture on it stop the motion where the

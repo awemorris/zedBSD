@@ -26,6 +26,13 @@
  * acknowledgement.  With the CPU it draws into frames the window's thread
  * shows (libkeiland's shared memory is the window's thread's).
  *
+ * While the fingers or a glide move the page, the page's scroll is a matter
+ * of time, and it is set once for each frame: just before it draws one, this
+ * thread asks the window's thread for the scroll (shell_render_scroll_ask),
+ * which places it (shell_touch_round), and waits a little for the page's
+ * frame with it.  Set at any other time, it would be drawn late, or be
+ * replaced before it was drawn.
+ *
  * The window's thread stops it before the presenter, the window and the
  * view go, and goes on taking the window's events while it waits for the
  * stop (a present may need the window's thread on some systems).
@@ -54,6 +61,20 @@
 
 /* How long after a frame's wake its present is late, in microseconds (two frames of a 60 Hz window). */
 #define RENDER_LATE_US		33000U
+
+/*
+ * How long a frame waits for its scroll and the page's frame with it, in
+ * microseconds: many times what the two threads take, and a quarter of a
+ * frame of a 60 Hz window when one of them is busy.
+ */
+#define RENDER_SCROLL_US	4000U
+
+/* The states of the question for a frame's scroll. */
+enum render_scroll {
+	RENDER_SCROLL_NONE,		/* nothing is asked, or the scroll stays */
+	RENDER_SCROLL_ASKED,		/* the window's thread has not answered */
+	RENDER_SCROLL_PLACED		/* the scroll was placed: the page's frame with it comes */
+};
 
 /* The states of an acknowledgement asked of the window's thread. */
 enum render_ack {
@@ -176,6 +197,7 @@ shell_render_frame_wake(
 	if (render->tab == tab) {
 		render->committed = 1;
 		render->has_commit = 1;
+		render->commits++;
 		kl_cond_broadcast(&render->changed);
 
 		/* The oldest frame that has not been presented is the one whose wait counts. */
@@ -209,6 +231,8 @@ shell_render_start(
 	render->view = view;
 	render->kui = kui;
 	render->present = present;
+	if (present != NULL)
+		present->render = render;
 	render->wake = wake;
 	render->wake_context = wake_context;
 
@@ -300,6 +324,160 @@ shell_render_ack(
 		render->ack_state = RENDER_ACK_DONE;
 		kl_cond_broadcast(&render->changed);
 	}
+
+	kl_mutex_unlock(&render->lock);
+}
+
+/*
+ * Says whether the fingers or a glide move the page (follows), on the
+ * window's thread, before it places their scroll: from then on each frame
+ * asks for its scroll (shell_render_scroll_ask).
+ */
+void
+shell_render_scroll_follow(
+	struct shell_render *render,
+	int follows)
+{
+	/* A window whose drawing was not made has no frames. */
+	if (!render->made)
+		return;
+
+	/* The drawing thread reads it before its next frame. */
+	kl_mutex_lock(&render->lock);
+
+	render->scroll_follows = follows;
+
+	kl_mutex_unlock(&render->lock);
+}
+
+/* Tells whether a frame waits for its scroll, on the window's thread. */
+int
+shell_render_scroll_asked(
+	struct shell_render *render)
+{
+	int asked;
+
+	/* A window whose drawing was not made has no frames. */
+	if (!render->made)
+		return 0;
+
+	/* The question the drawing thread has open. */
+	kl_mutex_lock(&render->lock);
+
+	asked = 0;
+	if (render->scroll_state == RENDER_SCROLL_ASKED)
+		asked = 1;
+
+	kl_mutex_unlock(&render->lock);
+
+	/* Succeeded: whether the scroll is to be placed now. */
+	return asked;
+}
+
+/*
+ * Reports how many frames the page committed so far, on the window's thread:
+ * read before a scroll is placed, it tells the page's frame with the scroll
+ * from those before it (shell_render_scroll_answer).
+ */
+unsigned long
+shell_render_commits(
+	struct shell_render *render)
+{
+	unsigned long commits;
+
+	/* A window whose drawing was not made has no frames. */
+	if (!render->made)
+		return 0UL;
+
+	/* The count the view's wakes move. */
+	kl_mutex_lock(&render->lock);
+
+	commits = render->commits;
+
+	kl_mutex_unlock(&render->lock);
+
+	/* Succeeded: the frames committed until now. */
+	return commits;
+}
+
+/*
+ * Answers the frame that waits for its scroll, if one does, on the window's
+ * thread: the scroll was placed (moved) when the page had committed commits
+ * frames, or it stays where it is.
+ */
+void
+shell_render_scroll_answer(
+	struct shell_render *render,
+	unsigned long commits,
+	int moved)
+{
+	/* A window whose drawing was not made has no frames. */
+	if (!render->made)
+		return;
+
+	/* The answer, to the drawing thread. */
+	kl_mutex_lock(&render->lock);
+
+	if (render->scroll_state == RENDER_SCROLL_ASKED) {
+		render->scroll_state = RENDER_SCROLL_NONE;
+		if (moved) {
+			render->scroll_state = RENDER_SCROLL_PLACED;
+			render->scroll_commits = commits;
+		}
+		kl_cond_broadcast(&render->changed);
+	}
+
+	kl_mutex_unlock(&render->lock);
+}
+
+/*
+ * Asks the window's thread for the scroll of the frame about to be drawn, on
+ * the drawing thread, and waits until the page committed a frame with it (or
+ * the scroll stays).  Nothing is asked while nothing moves the page, and a
+ * thread that is busy is waited for only a little: the frame is then drawn at
+ * the scroll there is.
+ */
+void
+shell_render_scroll_ask(
+	struct shell_render *render)
+{
+	uint64_t now;
+	uint64_t end;
+	int asked;
+
+	/* The question, while something moves the page. */
+	kl_mutex_lock(&render->lock);
+
+	asked = 0;
+	if (render->scroll_follows && !render->stop) {
+		asked = 1;
+		render->scroll_state = RENDER_SCROLL_ASKED;
+	}
+
+	kl_mutex_unlock(&render->lock);
+	if (!asked)
+		return;
+
+	/* The window's thread looks at it in its next round. */
+	render_tell(render);
+
+	/* Waits for the answer and the page's frame, the stop, or the end of its time. */
+	end = kl_clock_us() + RENDER_SCROLL_US;
+	kl_mutex_lock(&render->lock);
+
+	while (!render->stop && render->scroll_state != RENDER_SCROLL_NONE) {
+		if (render->scroll_state == RENDER_SCROLL_PLACED && render->commits != render->scroll_commits)
+			break;
+
+		/* The time left, rounded up to the wait's milliseconds. */
+		now = kl_clock_us();
+		if (now >= end)
+			break;
+		(void)kl_cond_wait_for(&render->changed, &render->lock, (unsigned)((end - now + 999U) / 1000U));
+	}
+
+	/* A late answer is no one's. */
+	render->scroll_state = RENDER_SCROLL_NONE;
 
 	kl_mutex_unlock(&render->lock);
 }
@@ -1107,6 +1285,9 @@ render_cpu(
 	top = 0U;
 	if (render->drawn_strip.width != 0U && render->drawn_strip.height < frame->height)
 		top = render->drawn_strip.height;
+
+	/* The scroll the fingers or a glide have now: this frame is drawn at it. */
+	shell_render_scroll_ask(render);
 
 	/* The page's latest committed frame, below them (none yet is no frame). */
 	error = browser_view_render_pixels(render->view, frame->pixels + (size_t)top * frame->width, frame->width, frame->height - top,
