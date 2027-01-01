@@ -29085,7 +29085,6 @@ static const char prelude_source_99[] =
 	"  if (typeof g.HTMLDialogElement === 'function') (function () {\n"
 	"    var P = g.HTMLDialogElement.prototype, ELEMENT_MATCHES = UNCURRY(g.Element.prototype.matches);\n"
 	"    var ELEMENT_HAS_ATTRIBUTE = UNCURRY(g.Element.prototype.hasAttribute), ELEMENT_REMOVE_ATTRIBUTE = UNCURRY(g.Element.prototype.removeAttribute);\n"
-	"    var NODE_CONTAINS = UNCURRY(g.Node.prototype.contains);\n"
 	"    var HTML_FOCUS = g.HTMLElement && typeof g.HTMLElement.prototype.focus === 'function' ? UNCURRY(g.HTMLElement.prototype.focus) : null;\n"
 	"    var ACTIVE_DESC = g.Document ? REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Document.prototype, 'activeElement') : null;\n"
 	"    var ACTIVE_GET = ACTIVE_DESC && ACTIVE_DESC.get ? UNCURRY(ACTIVE_DESC.get) : null;\n"
@@ -29169,7 +29168,19 @@ static const char prelude_source_99[] =
 	"      watcher = WEAK_MAP_GET(CLOSE_OF, top);\n"
 	"      if (watcher) closeRequest(watcher, false);\n"
 	"    };\n"
-	"    function activeEl() { return ACTIVE_GET ? ACTIVE_GET(document) : document.activeElement; }\n"
+	"    // What has the focus, itself when it is in a shadow tree (null or the body: nothing).\n"
+	"    function activeEl() {\n"
+	"      var at = native.focused(true);\n"
+	"      if (at !== undefined) return at;\n"
+	"      if (ACTIVE_GET) return ACTIVE_GET(document);\n"
+	"      return document.activeElement;\n"
+	"    }\n"
+	"    // Whether a node is a dialog or in it, in the flat tree (a shadow tree in it, what its slots show).\n"
+	"    function inDialog(d, node) {\n"
+	"      for (; node; node = closeFlatParent(node))\n"
+	"        if (node === d) return true;\n"
+	"      return false;\n"
+	"    }\n"
 	"    function saveFocus(d) {\n"
 	"      var prev = activeEl();\n"
 	"      if (prev && prev !== document.body && prev !== document.documentElement && prev !== d) WEAK_MAP_SET(PREV_FOCUS, d, prev);\n"
@@ -29200,12 +29211,12 @@ static const char prelude_source_99[] =
 	"      configurable: true, enumerable: true\n"
 	"    });\n"
 	"    // Fires beforetoggle at a dialog about to open (which may be canceled) or to close; false when it was canceled.\n"
-	"    function beforeToggle(d, from, to, source) {\n"
+	"    function beforeToggle(d, from, to, source) {\n";
+static const char prelude_source_100[] =
 	"      return fireOwn(d, toggleEvent('beforetoggle', { __proto__: null, oldState: from, newState: to, source: source, cancelable: to === 'open' }), 'beforetoggle');\n"
 	"    }\n"
 	"    def(P, 'show', function show() {\n"
-	"      if (isOpen(this)) {\n";
-static const char prelude_source_100[] =
+	"      if (isOpen(this)) {\n"
 	"        if (modal(this)) throw new DOMException(\"Failed to execute 'show' on 'HTMLDialogElement': The dialog is open as a modal one: it has to be closed before it is shown without being modal.\", 'InvalidStateError');\n"
 	"        return;\n"
 	"      }\n"
@@ -29239,20 +29250,21 @@ static const char prelude_source_100[] =
 	"    def(P, 'showModal', function showModal() { showModalFrom(this, null); });\n"
 	"    // close(), from a button's command when source is that button.\n"
 	"    function closeFrom(d, returnValue, source) {\n"
-	"      var prev, cur, inside;\n"
+	"      var prev, wasModal, returns;\n"
 	"      if (!isOpen(d)) return;\n"
 	"      beforeToggle(d, 'open', 'closed', source);\n"
 	"      if (!isOpen(d)) return;\n"
 	"      toggled(d, 'open', 'closed', source);\n"
 	"      prev = WEAK_MAP_GET(PREV_FOCUS, d);\n"
 	"      WEAK_MAP_DELETE(PREV_FOCUS, d);\n"
-	"      cur = activeEl();\n"
-	"      inside = !!(cur && (cur === d || NODE_CONTAINS(d, cur)));\n"
+	"      // The focus goes back from a modal dialog wherever it is, from any other only when it is in the dialog.\n"
+	"      wasModal = modal(d);\n"
+	"      returns = wasModal || inDialog(d, activeEl());\n"
 	"      if (returnValue !== undefined) hidden(d, '__zedReturn', String(returnValue));\n"
 	"      ELEMENT_REMOVE_ATTRIBUTE(d, 'open');\n"
-	"      if (modal(d)) native.setPopover(d, false);\n"
+	"      if (wasModal) native.setPopover(d, false);\n"
 	"      unwatch(d);\n"
-	"      if (prev && inside && canRestoreFocus(prev)) {\n"
+	"      if (prev && returns && canRestoreFocus(prev)) {\n"
 	"        if (HTML_FOCUS) HTML_FOCUS(prev, { __proto__: null, preventScroll: true });\n"
 	"        else native.focus(prev, 256);\n"
 	"      }\n"
@@ -29495,7 +29507,8 @@ static const char prelude_source_100[] =
 	"      } else if (op === 1) {\n"
 	"        list = events;\n"
 	"        events = [];\n"
-	"        for (index = 0; index < list.length; index++) {\n"
+	"        for (index = 0; index < list.length; index++) {\n";
+static const char prelude_source_101[] =
 	"          target = inDocument(list[index][1]) ? list[index][1] : g.document;\n"
 	"          native.fire(target, new SAFE_EVENT(list[index][0], { __proto__: null, bubbles: true, composed: true }), list[index][0]);\n"
 	"        }\n"
@@ -29503,8 +29516,7 @@ static const char prelude_source_100[] =
 	"        prune();\n"
 	"      } else if (op === 4) {\n"
 	"        frameEnter(element);\n"
-	"      } else if (op === 5) {\n";
-static const char prelude_source_101[] =
+	"      } else if (op === 5) {\n"
 	"        return frameLeave(element);\n"
 	"      } else if (op === 6) {\n"
 	"        return frameAlone(element);\n"
@@ -29740,13 +29752,13 @@ static const char prelude_source_101[] =
 	"    });\n"
 	"    // The Files a file input holds, as an array (empty for none): what a form sends of it.\n"
 	"    native.shared.inputFiles = function (element) {\n"
-	"      var list = native.inputFiles(element), files = [], file;\n"
+	"      var list = native.inputFiles(element), files = [], file;\n";
+static const char prelude_source_102[] =
 	"      if (list !== null) while ((file = own(list, files.length)) !== undefined) push(files, file);\n"
 	"      return files;\n"
 	"    };\n"
 	"\n"
-	"    var DataTransfer = class DataTransfer { constructor() { WEAK_MAP_SET(TRANSFERS, this, state(OWN)); } };\n";
-static const char prelude_source_102[] =
+	"    var DataTransfer = class DataTransfer { constructor() { WEAK_MAP_SET(TRANSFERS, this, state(OWN)); } };\n"
 	"    function accessor(C, name, get, set) { REFLECT_DEFINE_PROPERTY(C.prototype, name, { __proto__: null, get: get, set: set, enumerable: true, configurable: true }); }\n"
 	"    accessor(DataTransfer, 'dropEffect', function () { return of(TRANSFERS, this).drop; }, function (v) {\n"
 	"      var s = of(TRANSFERS, this);\n"
@@ -30023,10 +30035,10 @@ static const char prelude_source_102[] =
 	"      one = chosen[0];\n"
 	"      file = native.shared.clone.makeFile(one.bytes, one.name, one.type, one.modified, one.path);\n"
 	"      append(s, { kind: 'file', type: STRING_TO_LOWER_CASE(one.type), text: '', file: file, item: null });\n"
-	"    }\n"
-	"    // What a copy of the selection puts on the clipboard: its text and its HTML.  A selection that shows no text is copied only for a\n"
-	"    // picture in it, and one whose text the clipboard does not take gives no HTML either.\n";
+	"    }\n";
 static const char prelude_source_103[] =
+	"    // What a copy of the selection puts on the clipboard: its text and its HTML.  A selection that shows no text is copied only for a\n"
+	"    // picture in it, and one whose text the clipboard does not take gives no HTML either.\n"
 	"    function leaveSelection(doc) {\n"
 	"      var text = SELECTION.text(doc), html;\n"
 	"      if (text !== '' && !native.clipboardLeave('text/plain', text)) return;\n"
@@ -30299,13 +30311,13 @@ static const char prelude_source_103[] =
 	"        throw new SAFE_TYPE_ERROR(prefix + 'The provided value cannot be converted to a sequence.');\n"
 	"      if (typeof value[ITERATOR] !== 'function') throw new SAFE_TYPE_ERROR(prefix + 'The object must have a callable @@iterator property.');\n"
 	"      for (item of value) {\n"
-	"        state = WEAK_MAP_GET(CLIPS, item);\n"
+	"        state = WEAK_MAP_GET(CLIPS, item);\n";
+static const char prelude_source_104[] =
 	"        if (state === undefined) throw new SAFE_TYPE_ERROR(prefix + \"Failed to convert value to 'ClipboardItem'.\");\n"
 	"        push(items, state);\n"
 	"      }\n"
 	"      return items;\n"
-	"    }\n";
-static const char prelude_source_104[] =
+	"    }\n"
 	"    // A MIME type without its parameters and without \"web \", in lower case: what an item's type and its Blob's type are compared by.\n"
 	"    function essence(type) {\n"
 	"      var i = STRING_INDEX_OF(type, ';');\n"
@@ -30596,11 +30608,11 @@ static const char prelude_source_104[] =
 	"    function rsReleaseReader(reader) {\n"
 	"      var s = reader.stream, e, requests;\n"
 	"      if (!s) return;\n"
-	"      if (s.bytes) bytes().releaseSteps(s.controller);\n"
+	"      if (s.bytes) bytes().releaseSteps(s.controller);\n";
+static const char prelude_source_105[] =
 	"      e = new TypeError(reader.byob ? 'Releasing BYOB reader' : 'This reader has released its stream, and no longer learns when it closes');\n"
 	"      if (s.state === 'readable') reader.closedReject(e);\n"
-	"      else { reader.closedPromise = PROMISE_REJECT(e); PROMISE_THEN(reader.closedPromise, undefined, noop); }\n";
-static const char prelude_source_105[] =
+	"      else { reader.closedPromise = PROMISE_REJECT(e); PROMISE_THEN(reader.closedPromise, undefined, noop); }\n"
 	"      requests = reader.requests;\n"
 	"      reader.requests = [];\n"
 	"      requests.forEach(function (r) { r.reject(e); });\n"
@@ -30893,7 +30905,8 @@ static const char prelude_source_105[] =
 	"      });\n"
 	"    }\n"
 	"    function wcProcessClose(c) {\n"
-	"      var s = c.stream;\n"
+	"      var s = c.stream;\n";
+static const char prelude_source_106[] =
 	"      s.inFlightCloseRequest = s.closeRequest;\n"
 	"      s.closeRequest = null;\n"
 	"      wcDequeue(c);\n"
@@ -30901,8 +30914,7 @@ static const char prelude_source_105[] =
 	"        dResolve(s.inFlightCloseRequest, undefined);\n"
 	"        s.inFlightCloseRequest = null;\n"
 	"        if (s.state === 'erroring') {\n"
-	"          s.storedError = undefined;\n";
-static const char prelude_source_106[] =
+	"          s.storedError = undefined;\n"
 	"          if (s.pendingAbortRequest !== null) { dResolve(s.pendingAbortRequest.d, undefined); s.pendingAbortRequest = null; }\n"
 	"        }\n"
 	"        s.state = 'closed';\n"
@@ -31238,12 +31250,12 @@ static const char prelude_source_106[] =
 	"\n"
 	"    // tsEnqueue for the controller object that the callbacks of a transformer are given.\n"
 	"    function tsEnqueueInto(controller, chunk) { tsEnqueue(TSC_SLOT.get(controller), chunk); }\n"
-	"\n"
+	"\n";
+static const char prelude_source_107[] =
 	"    class TransformStreamDefaultController {\n"
 	"      constructor(token = undefined, stream) {\n"
 	"        if (token !== TOKEN) throw new TypeError('Illegal constructor');\n"
-	"        BRAND_PLATFORM(this, 'TransformStreamDefaultController');\n";
-static const char prelude_source_107[] =
+	"        BRAND_PLATFORM(this, 'TransformStreamDefaultController');\n"
 	"        TSC_SLOT.put(this, { __proto__: null, self: this, stream: stream, transformer: undefined, t: undefined, transform: undefined,\n"
 	"          flush: undefined, cancel: undefined, finish: null });\n"
 	"      }\n"
@@ -31557,13 +31569,13 @@ static const char prelude_source_107[] =
 	"      error: function (v, e) {\n"
 	"        var s = RS_SLOT.get(v);\n"
 	"        if (s.state !== 'readable') return;\n"
-	"        if (s.bytes) bytes().error(s.controller, e);\n"
+	"        if (s.bytes) bytes().error(s.controller, e);\n";
+static const char prelude_source_108[] =
 	"        else rcError(s.controller, e);\n"
 	"      },\n"
 	"      readAll: rsReadAllBytes,\n"
 	"      tee: function (v) { return rsTee(RS_SLOT.get(v)); }\n"
-	"    };\n";
-static const char prelude_source_108[] =
+	"    };\n"
 	"    // The async iterator of a stream, as Web IDL makes one: its state is { reader, preventCancel, ongoing (the promise of the last\n"
 	"    // next() not yet settled, or null), finished }.\n"
 	"    var ITERATORS = new SAFE_WEAK_MAP();\n"
@@ -31839,9 +31851,9 @@ static const char prelude_source_108[] =
 	"  })();\n"
 	"  // ---- HTMLMediaElement, HTMLVideoElement, TimeRanges, MediaError and Audio().  The text tracks are text-track.js's.\n"
 	"  // The element's state is the host's (the page's media): mediaState reads it, mediaCall asks for a play, a seek, a load, a rate, the volume;\n"
-	"  // the host's news (events to queue, play() promises to settle) comes to one hook, which only queues work behind a timer of this window.\n"
-	"  var MEDIA_STATE = 0, MEDIA_PLAY = 1, MEDIA_PAUSE = 2, MEDIA_SEEK = 3, MEDIA_LOAD = 4, MEDIA_RATE = 5, MEDIA_DEFAULT_RATE = 6;\n";
+	"  // the host's news (events to queue, play() promises to settle) comes to one hook, which only queues work behind a timer of this window.\n";
 static const char prelude_source_109[] =
+	"  var MEDIA_STATE = 0, MEDIA_PLAY = 1, MEDIA_PAUSE = 2, MEDIA_SEEK = 3, MEDIA_LOAD = 4, MEDIA_RATE = 5, MEDIA_DEFAULT_RATE = 6;\n"
 	"  var MEDIA_VOLUME = 7, MEDIA_MUTED = 8, MEDIA_PRESERVES_PITCH = 9, MEDIA_CUE_AT = 10, MEDIA_FRAMES = 11;\n"
 	"  var MEDIA_BUFFERED = 0, MEDIA_SEEKABLE = 1, MEDIA_PLAYED = 2;\n"
 	"  var mediaPost = function (fn) { SET_TIMEOUT(fn, 0); };\n"
@@ -32136,9 +32148,9 @@ static const char prelude_source_109[] =
 	"    mediaMethod(V, 'getVideoPlaybackQuality', function getVideoPlaybackQuality() {\n"
 	"      var state = mediaState(this);\n"
 	"      return new VideoPlaybackQuality(mediaQualityToken, PERFORMANCE_NOW ? PERFORMANCE_NOW() : Date.now() - mediaStart, state[16], state[17]);\n"
-	"    });\n"
-	"    mediaMethod(V, 'requestVideoFrameCallback', function requestVideoFrameCallback(callback) {\n";
+	"    });\n";
 static const char prelude_source_110[] =
+	"    mediaMethod(V, 'requestVideoFrameCallback', function requestVideoFrameCallback(callback) {\n"
 	"      var element = videoReceiver(this), frames, state, handle;\n"
 	"      if (arguments.length < 1) throw new TypeError(\"Failed to execute 'requestVideoFrameCallback' on 'HTMLVideoElement': 1 argument required, but only 0 present.\");\n"
 	"      if (typeof callback !== 'function') throw new TypeError(\"Failed to execute 'requestVideoFrameCallback' on 'HTMLVideoElement': parameter 1 is not of type 'Function'.\");\n"
@@ -32439,9 +32451,9 @@ static const char prelude_source_110[] =
 	"  // The captions of a video: whether a task to pass them on waits, and the list the host was last given.\n"
 	"  var captionQueued = new SAFE_WEAK_MAP(), captionGiven = new SAFE_WEAK_MAP();\n"
 	"  var cueSequence = 0, cueLook = 0;\n"
-	"  // HTMLTrackElement's text track, the media elements whose <track> children are watched or wait to be looked at, and those a script\n"
-	"  // has shown a track of (their later subtitles are shown without a default).\n";
+	"  // HTMLTrackElement's text track, the media elements whose <track> children are watched or wait to be looked at, and those a script\n";
 static const char prelude_source_111[] =
+	"  // has shown a track of (their later subtitles are shown without a default).\n"
 	"  var elementTracks = new SAFE_WEAK_MAP(), trackObserved = new SAFE_WEAK_MAP(), trackSyncQueued = new SAFE_WEAK_MAP(),\n"
 	"      captionsForced = new SAFE_WEAK_MAP();\n"
 	"  var TRACK_LOADING = 1, TRACK_LOADED = 2, TRACK_ERROR = 3;\n"
@@ -32781,9 +32793,9 @@ static const char prelude_source_111[] =
 	"    get pauseOnExit() { return trackStateOf(this, cueStates).pause; }\n"
 	"    set pauseOnExit(value) { trackStateOf(this, cueStates).pause = !!value; }\n"
 	"  }\n"
-	"  handlerAttributes(TextTrackCue, ['enter', 'exit']);\n"
-	"  function cueCheckEnd(n, context) {\n";
+	"  handlerAttributes(TextTrackCue, ['enter', 'exit']);\n";
 static const char prelude_source_112[] =
+	"  function cueCheckEnd(n, context) {\n"
 	"    if (n !== n) throw new SAFE_TYPE_ERROR(context + 'The endTime is not a number.');\n"
 	"    if (n === -Infinity) throw new SAFE_TYPE_ERROR(context + 'The endTime is infinite.');\n"
 	"  }\n"
