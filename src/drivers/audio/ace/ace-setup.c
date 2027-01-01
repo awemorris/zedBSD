@@ -1721,7 +1721,7 @@ setup_report_interrupts(
 
 	spin_unlock_irqrestore(&ctl->irq_lock, irq_flags);
 
-	kern_logf("ace: irq gis %u cis %u sdw %u\n", gis, cis, *sdw);
+	kern_logf_debug(KERN_LOG_CLASS_AUDIO, "ace: irq gis %u cis %u sdw %u\n", gis, cis, *sdw);
 }
 
 /*

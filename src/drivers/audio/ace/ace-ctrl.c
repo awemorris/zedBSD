@@ -168,7 +168,7 @@ ace_ctrl_reset(
 	    ACE_GCAP_BSS_SHIFT;
 
 	/* Records the stream counts for the person who reads the log. */
-	kern_logf("ace: gcap %#06x iss %u oss %u bss %u\n", (unsigned)gcap,
+	kern_logf_debug(KERN_LOG_CLASS_AUDIO, "ace: gcap %#06x iss %u oss %u bss %u\n", (unsigned)gcap,
 		  input_streams, output_streams, bidirectional_streams);
 
 	/* Counts the streams whose status the reset must clear. */

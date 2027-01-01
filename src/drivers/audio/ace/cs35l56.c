@@ -281,7 +281,7 @@ cs35l56_identify(
 		return error;
 
 	/* Reports what was found, before any reset. */
-	kern_logf("cs35l56: amp %u cs %s devid %#x rev %#x otp %#x secured %s fw %#x missing %u\n",
+	kern_logf_debug(KERN_LOG_CLASS_AUDIO, "cs35l56: amp %u cs %s devid %#x rev %#x otp %#x secured %s fw %#x missing %u\n",
 		  amp->index, amp_cs_name(amp), (unsigned)identity->devid,
 		  (unsigned)identity->revid, (unsigned)identity->otpid,
 		  identity->secured != 0U ? "yes" : "no", (unsigned)identity->fw_ver,
@@ -348,7 +348,7 @@ cs35l56_probe_reset(
 	amp->state = CS35L56_IDENTIFIED;
 
 	/* Reports the state after the reset, which is what decides the firmware's path. */
-	kern_logf("cs35l56: amp %u after reset fw %#x missing %u secured %s state %s\n",
+	kern_logf_debug(KERN_LOG_CLASS_AUDIO, "cs35l56: amp %u after reset fw %#x missing %u secured %s state %s\n",
 		  amp->index, (unsigned)after->fw_ver, after->fw_missing,
 		  after->secured != 0U ? "yes" : "no", amp_state_name(amp->state));
 
@@ -425,7 +425,7 @@ cs35l56_start(
 	if (error != 0)
 		return amp_fail(amp, error);
 
-	kern_logf("cs35l56: amp %u after reset fw %#x missing %u secured %s state %s\n",
+	kern_logf_debug(KERN_LOG_CLASS_AUDIO, "cs35l56: amp %u after reset fw %#x missing %u secured %s state %s\n",
 		  amp->index, (unsigned)fw_ver, fw_missing,
 		  identity.secured != 0U ? "yes" : "no", amp_state_name(amp->state));
 
@@ -1614,7 +1614,7 @@ amp_download_write(
 
 		/* The first transfers tell how long the longest stretch without a stop check is. */
 		if (download->transfers < AMP_XFER_LOG_COUNT)
-			kern_logf("cs35l56: xfer %u bytes in %u us\n", (unsigned)chunk,
+			kern_logf_debug(KERN_LOG_CLASS_AUDIO, "cs35l56: xfer %u bytes in %u us\n", (unsigned)chunk,
 				  (unsigned)(amp_now_us(download->amp) - begun));
 
 		download->transfers++;
@@ -1857,7 +1857,7 @@ amp_log_applied(
 
 	/* The time is shown in milliseconds. */
 	elapsed = (amp_now_us(amp) - started) / 1000U;
-	kern_logf("cs35l56: amp %u firmware %s in %u ms\n", amp->index, how, (unsigned)elapsed);
+	kern_logf_debug(KERN_LOG_CLASS_AUDIO, "cs35l56: amp %u firmware %s in %u ms\n", amp->index, how, (unsigned)elapsed);
 }
 
 /*

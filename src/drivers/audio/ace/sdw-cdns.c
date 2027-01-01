@@ -262,7 +262,7 @@ sdw_cdns_setup(
 		kern_logf("sdw: link %u reset bits %#x\n", cdns->link, (unsigned)control);
 
 	/* Reports the frame the link runs with. */
-	kern_logf("sdw: link %u up mclk %u bus %u row %u col %u\n",
+	kern_logf_debug(KERN_LOG_CLASS_AUDIO, "sdw: link %u up mclk %u bus %u row %u col %u\n",
 		  cdns->link, shape->mclk_hz, shape->clock_hz, shape->rows, shape->columns);
 
 	/* Succeeded: the manager runs. */
@@ -384,7 +384,7 @@ sdw_cdns_xfer(
 	/* Logs the timing of the first batches, which tells how the status counts. */
 	if (cdns->batches < SDW_CDNS_BATCH_LOG_MAX) {
 		finished = cdns->io->now_us(cdns->io->context);
-		kern_logf("sdw: cmd batch %u words %u avail %u in %u us\n",
+		kern_logf_debug(KERN_LOG_CLASS_AUDIO, "sdw: cmd batch %u words %u avail %u in %u us\n",
 			  cdns->batches, count, avail,
 			  (unsigned)(finished - started));
 	}
