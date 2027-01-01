@@ -372,14 +372,14 @@ grid_expand_repeats(
 	gap = grid_repeat_gap(&box->style->column_gap, box->width, definite_width);
 	if (available < 0 && box->style->max_width.unit == CSS_UNIT_PX)
 		available = layout_from_px(box->style->max_width.value);
-	if (available < 0 && css_length_relative(&box->style->max_width) && box->parent != NULL)
+	if (available < 0 && css_length_relative(&box->style->max_width) && box->parent != NULL && box->parent->width < LAYOUT_MEASURE_ROOM)
 		available = grid_percent_limit(box->parent->width, &box->style->max_width);
 
 	/* A minimum larger than the maximum (or alone) is the size the repeats fill. */
 	minimum = -1;
 	if (box->style->min_width.unit == CSS_UNIT_PX)
 		minimum = layout_from_px(box->style->min_width.value);
-	if (css_length_relative(&box->style->min_width) && box->parent != NULL)
+	if (css_length_relative(&box->style->min_width) && box->parent != NULL && box->parent->width < LAYOUT_MEASURE_ROOM)
 		minimum = grid_percent_limit(box->parent->width, &box->style->min_width);
 
 	/* A border-box limit holds the padding and the border too: the repeats fill what is left of it. */
