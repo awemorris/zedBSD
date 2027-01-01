@@ -8,7 +8,8 @@
 /*
  * A host test of the Browser App's drags
  * (userland/desktop/browser/shell/drag.c) with stand-ins for libkeiland's
- * drag and drop and the view's: what a page's drag offers the system, what it
+ * drag and drop, its picture's and the view's: what a page's drag offers the
+ * system (an image's picture is filled in once the drag started), what it
  * allows, what goes back to the page as it moves and drops, and what the
  * page is told the drag ended with; and what a drag from outside tells a
  * page, what is read of its drop and what the system is answered.  Each call
@@ -21,6 +22,8 @@
  */
 
 #include "shell/internal.h"
+#include "shell/log.h"
+#include "userland/desktop/picture/png-write.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -84,6 +87,7 @@ static int begin(struct shell_drag *drag, const struct browser_clipboard_item *i
 static void test_types(void);
 static void test_actions(void);
 static void test_start(void);
+static void test_image(void);
 static void test_drop(void);
 static void test_off_page(void);
 static void test_others(void);
@@ -211,6 +215,77 @@ kl_window_start_drag_icon(
 	fake_last.hot_x = icon->hot_x;
 	fake_last.hot_y = icon->hot_y;
 	return fake_start_error;
+}
+
+/* The stand-in of kl_picture_fit: a copy as it is, and the side it was asked to fit in. */
+int
+kl_picture_fit(
+	const uint32_t *pixels,
+	int width,
+	int height,
+	size_t stride,
+	int side,
+	uint32_t **fitted,
+	int *fitted_width,
+	int *fitted_height)
+{
+	(void)stride;
+	note("fit %u;", (unsigned)side, 0U);
+	*fitted = malloc((size_t)width * (size_t)height * sizeof(**fitted));
+	if (*fitted == NULL)
+		return ENOMEM;
+	memcpy(*fitted, pixels, (size_t)width * (size_t)height * sizeof(**fitted));
+	*fitted_width = width;
+	*fitted_height = height;
+	return 0;
+}
+
+/* The stand-in of kl_picture_png: three bytes. */
+int
+kl_picture_png(
+	const uint32_t *pixels,
+	int width,
+	int height,
+	size_t stride,
+	unsigned char **png,
+	size_t *size)
+{
+	(void)pixels;
+	(void)stride;
+	note("png %ux%u;", (unsigned)width, (unsigned)height);
+	*png = malloc(3U);
+	if (*png == NULL)
+		return ENOMEM;
+	memcpy(*png, "PNG", 3U);
+	*size = 3U;
+	return 0;
+}
+
+/* The stand-in of kl_window_drag_fill. */
+int
+kl_window_drag_fill(
+	struct kl_window *window,
+	const char *type,
+	const void *data,
+	size_t length)
+{
+	int same;
+
+	(void)window;
+	same = strcmp(type, "image/png") == 0 && length == 3U && memcmp(data, "PNG", 3U) == 0;
+	check(same, "the PNG filled in");
+	note("fill %u;", (unsigned)length, 0U);
+	return 0;
+}
+
+/* The stand-in of shell_log_url. */
+const char *
+shell_log_url(
+	char *room,
+	const char *url)
+{
+	(void)room;
+	return url;
 }
 
 /* The stand-in of kl_window_answer_drop. */
@@ -468,6 +543,67 @@ test_actions(void)
 		check(fake_last.actions == system[index], "the operations the system is given");
 	}
 	fake_trace[0] = '\0';
+}
+
+/* An image the page drags itself: offered as a PNG, filled in once the drag started, and as its URL where the items have no text. */
+static void
+test_image(void)
+{
+	static const struct browser_clipboard_item web[] = { { "application/x-keiland-web-data", "J", 1U } };
+	static const struct browser_clipboard_item given[] = {
+		{ "text/plain", "x", 1U },
+		{ "image/png", "OWN", 3U }
+	};
+	static uint32_t pixels[4];
+	static char url[] = "http://h/p.png";
+	static char none[] = "";
+	struct browser_image picture;
+	struct browser_drag wanted;
+	struct shell_drag drag;
+	int error;
+
+	memset(&drag, 0, sizeof(drag));
+	memset(&picture, 0, sizeof(picture));
+	picture.width = 2;
+	picture.height = 2;
+	picture.pixels = pixels;
+	picture.url = url;
+	memset(&wanted, 0, sizeof(wanted));
+	wanted.items = web;
+	wanted.count = 1U;
+	wanted.actions = BROWSER_DRAG_COPY;
+	wanted.picture = &picture;
+	wanted.hot_x = 1;
+	wanted.hot_y = 1;
+	error = shell_drag_begin(&drag, fake_window, fake_view, &wanted);
+	check(error == 0 && fake_last.count == 4U, "an image: four types");
+	check(strcmp(fake_last.types[0], "text/plain;charset=utf-8") == 0 && strcmp(fake_last.data[0], url) == 0, "its URL as the utf-8 text");
+	check(strcmp(fake_last.types[1], "text/plain") == 0 && strcmp(fake_last.data[1], url) == 0, "and as the plain text");
+	check(strcmp(fake_last.types[2], "image/png") == 0 && fake_last.lengths[2] == 0U, "the picture, not made yet");
+	check(strcmp(fake_last.types[3], "application/x-keiland-web-data") == 0 && strcmp(fake_last.data[3], "J") == 0, "the data last");
+	check(drag.view == fake_view, "an image's drag is the view's");
+	check_trace("icon;fit 2048;png 2x2;fill 3;", "the PNG is filled in after the start");
+
+	wanted.items = given;
+	wanted.count = 2U;
+	error = shell_drag_begin(&drag, fake_window, fake_view, &wanted);
+	check(error == 0 && fake_last.count == 4U, "the page's own text and picture: four types");
+	check(strcmp(fake_last.data[0], "x") == 0 && strcmp(fake_last.data[2], "OWN") == 0, "are offered as they are");
+	check_trace("icon;", "nothing to fill");
+
+	picture.url = none;
+	wanted.count = 0U;
+	error = shell_drag_begin(&drag, fake_window, fake_view, &wanted);
+	check(error == 0 && fake_last.count == 2U, "no URL: the picture and the data alone");
+	check(strcmp(fake_last.types[0], "image/png") == 0, "the picture first");
+	check_trace("icon;fit 2048;png 2x2;fill 3;", "filled in all the same");
+
+	picture.url = url;
+	fake_start_error = EBUSY;
+	error = shell_drag_begin(&drag, fake_window, fake_view, &wanted);
+	fake_start_error = 0;
+	check(error == EBUSY, "a refused drag of an image");
+	check_trace("icon;", "nothing is filled in");
 }
 
 /* A picture, and a drag the system refuses. */
@@ -1055,6 +1191,7 @@ main(void)
 	test_types();
 	test_actions();
 	test_start();
+	test_image();
 	test_drop();
 	test_off_page();
 	test_others();
