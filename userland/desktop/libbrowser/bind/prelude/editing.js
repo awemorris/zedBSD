@@ -602,35 +602,45 @@
     // Keeps the white space around a change drawn as typed: a run of spaces alternates no-break spaces and spaces, and ends
     // with a no-break space where a space would collapse (not in white space that is kept as written).
     function rebalance(host, node, from, to) {
-      var data, size, s, e, i, a, b;
+      var data, size, s, e, near, first = false, last = false, part, out, a, b;
       if (!isText(node) || REGEXP_TEST(KEPT, style(PARENT(node)).whiteSpace)) return;
       data = DATA(node);
       size = data.length;
-      for (s = from; s > 0 && REGEXP_TEST(SPACE, data[s - 1]); s--);
-      for (e = to; e < size && REGEXP_TEST(SPACE, data[e]); e++);
-      for (i = s; i < e; i++) {
-        if (!REGEXP_TEST(SPACE, data[i])) continue;
-        a = i;
-        while (i < size && REGEXP_TEST(SPACE, data[i])) i++;
-        b = i;
-        spaces(host, node, a, b);
-      }
-    }
-    function spaces(host, node, a, b) {
-      var data = DATA(node), size = data.length, count = b - a, near, first = false, last = false, out = '', k;
+      for (s = from; s > 0 && isSpace(data[s - 1]); s--);
+      for (e = to; e < size && isSpace(data[e]); e++);
       // A space at the start (the end) of its line, or next to another space, needs to be a no-break space.
-      if (a === 0) {
+      if (s === 0 && e > 0 && isSpace(data[0])) {
         near = adjacent(host, node, 0, false);
         first = !near || isBreak(near) || (isText(near) && DATA(near)[length(near) - 1] === ' ');
       }
-      if (b === size) {
+      if (e === size && s < size && isSpace(data[size - 1])) {
         near = adjacent(host, node, size, true);
         last = !near || isBreak(near) || (isText(near) && DATA(near)[0] === ' ');
       }
-      for (k = 0; k < count; k++) out += k % 2 === 0 ? NBSP : ' ';
-      if (count === 1 && !first && !last) out = ' ';
-      if (last) out = STRING_SLICE(out, 0, count - 1) + NBSP;
-      if (out !== STRING_SLICE(data, a, b)) write(node, a, count, out);
+      part = STRING_SLICE(data, s, e);
+      out = spaced(part, first, last);
+      if (out === part) return;
+      // One write for all of it, of what differs alone: each write costs as much as the whole text.
+      for (a = 0; part[a] === out[a]; a++);
+      for (b = part.length; part[b - 1] === out[b - 1]; b--);
+      write(node, s + a, b - a, STRING_SLICE(out, a, b));
+    }
+    function isSpace(c) { return c === ' ' || c === NBSP; }
+    // The part of a text with its runs of spaces as rebalance writes them; first (last) says that a space at its start (end)
+    // would collapse there.
+    function spaced(part, first, last) {
+      var size = part.length, out = '', done = 0, i = 0, a, k, run;
+      while (i < size) {
+        if (!isSpace(part[i])) { i++; continue; }
+        for (a = i, run = ''; i < size && isSpace(part[i]); i++) run += (i - a) % 2 === 0 ? NBSP : ' ';
+        k = i - a;
+        if (k === 1 && !(first && a === 0) && !(last && i === size)) run = ' ';
+        if (last && i === size) run = STRING_SLICE(run, 0, k - 1) + NBSP;
+        if (run === STRING_SLICE(part, a, i)) continue;
+        out += STRING_SLICE(part, done, a) + run;
+        done = i;
+      }
+      return done === 0 ? part : out + STRING_SLICE(part, done);
     }
     // Whether an element that shows no text still holds what keeps it: an element that is not edited, or one with a box of its
     // own, as an icon has.
@@ -928,18 +938,22 @@
       return true;
     }
     // Puts a pasted text in place of what is selected: each run of characters is inserted, and each line break (CR LF, CR or
-    // LF) splits the paragraph (a heading stays a heading and no list is left), or breaks the line in plain text.  It stops
-    // when the selection is the host's no longer; true when anything changed.
+    // LF) splits the paragraph (a heading stays a heading and no list is left), or breaks the line in plain text.  Once a line
+    // stands by itself, the lines after it that come out as it did are put in all at once (EDITING.pasteLines), as each edit
+    // costs more the more the host holds.  It stops when the selection is the host's no longer; true when anything changed.
     function paste(host, text) {
-      var changed = false, from = 0, end;
+      var changed = false, from = 0, end, line = '';
       while (from < text.length) {
         for (end = from; end < text.length && text[end] !== '\n' && text[end] !== '\r'; end++);
         if (end > from) {
-          if (!apply(host, INSERT, STRING_SLICE(text, from, end))) return changed;
+          line = STRING_SLICE(text, from, end);
+          if (!apply(host, INSERT, line)) return changed;
           from = end;
         } else {
           if (!apply(host, PARAGRAPH, '', true)) return changed;
           from += text[from] === '\r' && from + 1 < text.length && text[from + 1] === '\n' ? 2 : 1;
+          if (line !== '') from = EDITING.pasteLines(host, text, from, line);
+          line = '';
         }
         changed = true;
       }
@@ -1249,7 +1263,7 @@
     EDITING.isBreak = isBreak; EDITING.index = index; EDITING.childAt = childAt; EDITING.within = within;
     EDITING.style = style; EDITING.length = length; EDITING.drawn = drawn; EDITING.filled = filled; EDITING.holds = holds;
     EDITING.adjacent = adjacent; EDITING.nothing = nothing; EDITING.canonical = canonical; EDITING.squeeze = squeeze;
-    EDITING.rebalance = rebalance; EDITING.holdLine = holdLine; EDITING.prune = prune; EDITING.clearEnd = clearEnd;
+    EDITING.rebalance = rebalance; EDITING.spaced = spaced; EDITING.holdLine = holdLine; EDITING.prune = prune; EDITING.clearEnd = clearEnd;
     EDITING.held = held; EDITING.textAt = textAt; EDITING.put = put; EDITING.pull = pull; EDITING.write = write;
     EDITING.editableAt = editableAt;
     EDITING.KEPT = KEPT; EDITING.CELLS = CELLS;

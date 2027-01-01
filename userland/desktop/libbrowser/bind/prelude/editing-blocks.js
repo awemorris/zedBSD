@@ -11,11 +11,13 @@
     var isText = EDITING.isText, isElement = EDITING.isElement, isBlock = EDITING.isBlock, isUnit = EDITING.isUnit,
         isBreak = EDITING.isBreak, index = EDITING.index, childAt = EDITING.childAt, within = EDITING.within, style = EDITING.style,
         length = EDITING.length, drawn = EDITING.drawn, filled = EDITING.filled, adjacent = EDITING.adjacent,
-        nothing = EDITING.nothing, squeeze = EDITING.squeeze, rebalance = EDITING.rebalance, holdLine = EDITING.holdLine,
+        nothing = EDITING.nothing, squeeze = EDITING.squeeze, rebalance = EDITING.rebalance, spaced = EDITING.spaced, holdLine = EDITING.holdLine,
         held = EDITING.held, textAt = EDITING.textAt, put = EDITING.put, pull = EDITING.pull, write = EDITING.write,
         KEPT = EDITING.KEPT, CELLS = EDITING.CELLS, clearEnd = EDITING.clearEnd;
     var PARENT = EDITING.PARENT, FIRST = EDITING.FIRST, LAST = EDITING.LAST, NEXT = EDITING.NEXT, PREVIOUS = EDITING.PREVIOUS,
         DATA = EDITING.DATA, NAME = EDITING.NAME, OWNER = EDITING.OWNER, CREATE_ELEMENT = EDITING.CREATE_ELEMENT, CREATE_TEXT = EDITING.CREATE_TEXT;
+    var CREATE_FRAGMENT = UNCURRY(g.Document.prototype.createDocumentFragment), INSERT_BEFORE = UNCURRY(g.Node.prototype.insertBefore),
+        HAS_ATTRIBUTE = UNCURRY(g.Element.prototype.hasAttribute);
     var CLONE = UNCURRY(g.Node.prototype.cloneNode), REMOVE_ATTRIBUTE = UNCURRY(g.Element.prototype.removeAttribute);
     var LINE = /\n/;
     // What a range a deletion takes is (in its fifth place): the empty paragraph after a table, or one thing taken whole.
@@ -342,6 +344,90 @@
       return held(host, caret[0], caret[1]);
     }
 
+    // A line that ends with a tab, spaces after it or not: what that white space becomes depends on what follows the line.
+    var LOOSE = /[\t\f][ \t\f\u00A0]*$/;
+    // The lines of a pasted text from an offset, each with its line break, up to the last of the text or one that LOOSE matches
+    // when loose says so; end is the offset after them.
+    function linesFrom(text, from, loose) {
+      var lines = nodeArray(), start = from, at = from, line;
+      for (; at < text.length; at++) {
+        if (text[at] !== '\n' && text[at] !== '\r') continue;
+        line = STRING_SLICE(text, start, at);
+        if (!loose && REGEXP_TEST(LOOSE, line)) break;
+        lines[lines.length] = line;
+        if (text[at] === '\r' && text[at + 1] === '\n') at++;
+        start = at + 1;
+      }
+      return { __proto__: null, lines: lines, end: start };
+    }
+    // The elements from the paragraph before the one the caret starts down to its text, when a line pasted into the caret's
+    // paragraph and split off it would be just as that one is: elements of the same names, one in the other, none with an id of
+    // its own, that hold the line's text alone.  Null otherwise.
+    function lineShells(host, node, offset, line) {
+      var block = blockOf(host, node), path = nodeArray(), shells = nodeArray(), e, c, i;
+      if (block === host || WHOLE_BLOCKS[NAME(block)] === 1 || STRING_INDEX_OF(style(block).display, 'table') === 0) return null;
+      if (!starts(host, block, node, offset)) return null;
+      for (e = isText(node) ? PARENT(node) : node; e !== block; e = PARENT(e)) path[path.length] = e;
+      path[path.length] = block;
+      c = PREVIOUS(block);
+      for (i = path.length - 1; i >= 0; i--) {
+        if (!c || !isElement(c) || NAME(c) !== NAME(path[i]) || NAME(c) === 'a' || STRING_INDEX_OF(NAME(c), '-') >= 0) return null;
+        if (i < path.length - 1 && HAS_ATTRIBUTE(c, 'id')) return null;
+        shells[shells.length] = c;
+        c = FIRST(c);
+        if (!c || NEXT(c)) return null;
+      }
+      if (!isText(c) || DATA(c) !== (kept(c) ? line : spaced(line, true, true))) return null;
+      return shells;
+    }
+    // Puts the lines of a pasted text from an offset into the host at once, just after a line break that ended the pasted line
+    // given: as text where the host keeps plain lines, else as paragraphs like the one that holds that line, before the caret's.
+    // The last line of the text is left to be inserted at the caret.  Gives the offset after what was put in (the one given when
+    // the lines cannot be put in so).
+    function pasteLines(host, text, from, line) {
+      var points = SELECTION.points(g.document), node, offset, found, shells, box, top, inner, copy, string, lines, next, as, i, k;
+      if (!points || points[0] !== points[2] || points[1] !== points[3] || !EDITING.editableAt(host, points[0])) return from;
+      if (EDITING.formatting && EDITING.formatting.pending(host) !== null) return from;
+      node = points[0];
+      offset = points[1];
+      if (plain(host)) {
+        if (!isText(node) || !kept(node) || offset === 0 || DATA(node)[offset - 1] !== '\n') return from;
+        // What held the line of the caret open after this text goes with the next line inserted, which comes first then.
+        next = offset === length(node) ? NEXT(node) : null;
+        if (next && (isBreak(next) || (isText(next) && DATA(next) === '\n'))) return from;
+        found = linesFrom(text, from, true);
+        lines = found.lines;
+        if (lines.length === 0) return from;
+        for (string = '', i = 0; i < lines.length; i++) string += lines[i] + '\n';
+        write(node, offset, 0, string);
+        SELECTION.put(g.document, node, offset + string.length);
+        return found.end;
+      }
+      shells = lineShells(host, node, offset, line);
+      if (shells === null) return from;
+      as = kept(FIRST(shells[shells.length - 1]));
+      found = linesFrom(text, from, as);
+      lines = found.lines;
+      if (lines.length === 0) return from;
+      box = CREATE_FRAGMENT(OWNER(host));
+      for (i = 0; i < lines.length; i++) {
+        top = null;
+        for (k = 0; k < shells.length; k++) {
+          copy = CLONE(shells[k], false);
+          if (top === null) top = copy;
+          else INSERT_BEFORE(inner, copy, null);
+          inner = copy;
+        }
+        if (lines[i] === '') copy = CREATE_ELEMENT(OWNER(host), 'br');
+        else copy = CREATE_TEXT(OWNER(host), as ? lines[i] : spaced(lines[i], true, true));
+        INSERT_BEFORE(inner, copy, null);
+        INSERT_BEFORE(box, top, null);
+      }
+      node = blockOf(host, node);
+      put(PARENT(node), box, node);
+      return found.end;
+    }
+
     // The table cell or caption a node is in, else the host.
     function cellOf(host, node) {
       var display;
@@ -650,4 +736,5 @@
     EDITING.edge = edge;
     EDITING.join = join;
     EDITING.start = start;
+    EDITING.pasteLines = pasteLines;
   })();
