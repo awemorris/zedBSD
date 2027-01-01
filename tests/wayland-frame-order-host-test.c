@@ -36,8 +36,9 @@
 #define RUN		4000000U
 #define COUNTED		2000000U
 
-/* The time the clock starts at, and the time from a drawing's end to its flip being armed. */
+/* The time the clock starts at, when a case's refresh is lost, and the usual time from a drawing's end to its flip being armed. */
 #define START		1000000U
+#define LOST		1000000U
 #define ARM		200U
 
 /* The windows of a case, the images of a window's callbacks, and the frames followed at a time. */
@@ -80,6 +81,8 @@ struct wanted {
 	unsigned least[WINDOWS];	/* images a second, at the least and the most */
 	unsigned most[WINDOWS];
 	unsigned blanks;		/* the most blanks from a drawing to its showing */
+	uint64_t arm;			/* the time from a drawing's end to its flip being armed */
+	unsigned lost;			/* whether the output says no refresh any more on the way */
 };
 
 static void check(int right, const char *name, const char *what, unsigned long long got);
@@ -109,22 +112,29 @@ static uint64_t test_now;
 static uint64_t test_gpu;
 static uint64_t test_wake;
 
-/* The case's time of a frame, and the most blanks one took since the counting started. */
+/* The case's time of a frame and of its flip's arming, and the most blanks one took since the counting started. */
 static uint64_t test_cost;
+static uint64_t test_arm;
 static unsigned test_blanks;
 
 /* The checks that failed, and the checks made. */
 static unsigned failures;
 static unsigned checks;
 
-/* The cases: two windows that fit together, one alone, one that draws by itself, and the frames that leave no time. */
+/*
+ * The cases: two windows that fit together, one alone, one that draws by
+ * itself, the frames that leave no time or too little, and no refresh.
+ */
 static const struct wanted cases[] = {
-	{ "light and medium", 5800U, 1U, { 1000U, 3000U }, { 1000U, 3000U }, { 0U, 0U }, { 57U, 57U }, { 61U, 61U }, 1U },
-	{ "light and heavy", 6600U, 1U, { 1000U, 5700U }, { 1600U, 1900U }, { 0U, 0U }, { 55U, 30U }, { 61U, 61U }, 1U },
-	{ "one alone", 5800U, 1U, { 3000U, 0U }, { 3000U, 0U }, { 0U, 0U }, { 59U, 0U }, { 61U, 0U }, 1U },
-	{ "medium and a video", 5800U, 1U, { 3000U, 500U }, { 3000U, 1500U }, { 0U, 33367U }, { 55U, 29U }, { 61U, 31U }, 1U },
-	{ "no time left", 15000U, 1U, { 1000U, 1000U }, { 1000U, 1000U }, { 0U, 0U }, { 29U, 29U }, { 31U, 31U }, 2U },
-	{ "presents not told", 5800U, 0U, { 1000U, 3000U }, { 1000U, 3000U }, { 0U, 0U }, { 60U, 60U }, { 68U, 68U }, 1U },
+	{ "light and medium", 5800U, 1U, { 1000U, 3000U }, { 1000U, 3000U }, { 0U, 0U }, { 57U, 57U }, { 61U, 61U }, 1U, ARM, 0U },
+	{ "light and heavy", 6600U, 1U, { 1000U, 5700U }, { 1600U, 1900U }, { 0U, 0U }, { 55U, 30U }, { 61U, 61U }, 1U, ARM, 0U },
+	{ "one alone", 5800U, 1U, { 3000U, 0U }, { 3000U, 0U }, { 0U, 0U }, { 59U, 0U }, { 61U, 0U }, 1U, ARM, 0U },
+	{ "medium and a video", 5800U, 1U, { 3000U, 500U }, { 3000U, 1500U }, { 0U, 33367U }, { 55U, 29U }, { 61U, 31U }, 1U, ARM, 0U },
+	{ "no time left", 15000U, 1U, { 1000U, 1000U }, { 1000U, 1000U }, { 0U, 0U }, { 29U, 29U }, { 31U, 31U }, 2U, ARM, 0U },
+	{ "presents not told", 5800U, 0U, { 1000U, 3000U }, { 1000U, 3000U }, { 0U, 0U }, { 60U, 60U }, { 68U, 68U }, 1U, ARM, 0U },
+	{ "little time left", 12000U, 1U, { 3000U, 5700U }, { 8000U, 1900U }, { 0U, 0U }, { 28U, 27U }, { 61U, 61U }, 3U, ARM, 0U },
+	{ "a slow present", 13500U, 1U, { 1000U, 1000U }, { 1000U, 1000U }, { 0U, 0U }, { 29U, 29U }, { 31U, 31U }, 2U, 2500U, 0U },
+	{ "the refresh lost", 5800U, 1U, { 1000U, 3000U }, { 1000U, 3000U }, { 0U, 0U }, { 29U, 29U }, { 31U, 31U }, 2U, ARM, 1U },
 };
 
 /* What the scheduler and the compositor call on these paths, faked. */
@@ -253,7 +263,7 @@ kwl_compose_draw(
 	frame->number = test_number;
 	frame->start = test_now;
 	frame->done_at = test_gpu;
-	frame->shown_at = ((test_gpu + ARM) / INTERVAL + 1U) * INTERVAL;
+	frame->shown_at = ((test_gpu + test_arm) / INTERVAL + 1U) * INTERVAL;
 	if (frame->shown_at <= test_blank)
 		frame->shown_at = test_blank + INTERVAL;
 
@@ -323,6 +333,12 @@ run_case(
 	counting = 0;
 	while (test_now < START + RUN) {
 		test_now += STEP;
+
+		/* The output may stop saying its refresh. */
+		if (want->lost && test_now >= START + LOST)
+			test_server.refresh = 0U;
+
+		/* What the output showed and the windows did. */
 		happened = frames_step();
 		for (index = 0U; index < WINDOWS; index++)
 			happened |= window_step(&test_windows[index]);
@@ -379,6 +395,7 @@ start_case(
 	test_blank = 0U;
 	test_blanks = 0U;
 	test_cost = want->cost;
+	test_arm = want->arm;
 
 	/* A windowed output whose presents are told as they are shown, or not. */
 	test_server.compose = &test_compose;

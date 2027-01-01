@@ -24,6 +24,14 @@
 /* What a frame leaves unused before the blank it is for, in microseconds: its flip, and the threads' waking. */
 #define PACE_SPARE_MARGIN_US	2000U
 
+/*
+ * The least of the interval worth waiting in, in tenths: 5 ms at 60 Hz.  The
+ * frames of a slow GPU that leave less miss the blank as soon as the windows'
+ * drawing or the present takes longer, and held one by one they then come out
+ * at every other blank or later.
+ */
+#define PACE_SPARE_LEAST	3U
+
 /* A frame cheaper than the cost kept lowers it by this part of the difference. */
 #define PACE_COST_FALL		8U
 
@@ -203,7 +211,8 @@ kwl_frame_pace_cost(
  * microseconds: a frame started within that time after a blank is ready for
  * the next.
  *
- * Returns 0 when they leave nothing, and before a frame was measured.
+ * Returns 0 when they leave too little to wait in, before a frame was
+ * measured, and while the output says no refresh.
  */
 uint64_t
 kwl_frame_pace_spare(
@@ -211,15 +220,17 @@ kwl_frame_pace_spare(
 {
 	uint64_t period;
 	uint64_t used;
+	uint64_t least;
 
 	/* No frame measured at a refresh yet. */
 	period = pace_interval(pace->refresh_mhz);
 	if (period == 0U || pace->cost_us == 0U)
 		return 0U;
 
-	/* The frame and its margin fill the interval. */
+	/* The frame and its margin leave too little of the interval. */
 	used = pace->cost_us + PACE_SPARE_MARGIN_US;
-	if (used >= period)
+	least = period * PACE_SPARE_LEAST / 10U;
+	if (used + least > period)
 		return 0U;
 
 	/* What is left of it. */
@@ -228,18 +239,15 @@ kwl_frame_pace_spare(
 
 /*
  * Gives the refresh interval in microseconds, 0 for no refresh.  A refresh
- * other than the one the rest was measured at starts the measurement anew.
+ * other than the one the rest was measured at starts the measurement anew;
+ * so does none, as what was measured tells nothing until the next.
  */
 static uint64_t
 pace_period(
 	struct kwl_frame_pace *pace,
 	uint32_t refresh_mhz)
 {
-	/* Nothing is measured on an output that says no refresh. */
-	if (refresh_mhz == 0U)
-		return 0U;
-
-	/* Another refresh: what was remembered was judged against the other one. */
+	/* Another refresh, or none: what was remembered was judged against the other one. */
 	if (refresh_mhz != pace->refresh_mhz) {
 		memset(pace, 0, sizeof(*pace));
 		pace->refresh_mhz = refresh_mhz;

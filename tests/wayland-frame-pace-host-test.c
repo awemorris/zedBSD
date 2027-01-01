@@ -353,4 +353,22 @@ case_spare(void)
 	check(kwl_frame_pace_spare(&pace), 0U, "spare of a full interval");
 	kwl_frame_pace_cost(&pace, 3000U, 120000U);
 	check(kwl_frame_pace_spare(&pace), 8333U - 2000U - 3000U, "spare at another refresh");
+
+	/* Three tenths of the interval are the least: 4999 us of 16666, 2499 us of 8333. */
+	memset(&pace, 0, sizeof(pace));
+	kwl_frame_pace_cost(&pace, INTERVAL - 2000U - 4999U, REFRESH);
+	check(kwl_frame_pace_spare(&pace), 4999U, "the least spare");
+	kwl_frame_pace_cost(&pace, INTERVAL - 2000U - 4998U, REFRESH);
+	check(kwl_frame_pace_spare(&pace), 0U, "less than the least");
+	kwl_frame_pace_cost(&pace, 8333U - 2000U - 2499U, 120000U);
+	check(kwl_frame_pace_spare(&pace), 2499U, "the least at another refresh");
+	kwl_frame_pace_cost(&pace, 8333U - 2000U - 2498U, 120000U);
+	check(kwl_frame_pace_spare(&pace), 0U, "less than the least at another refresh");
+
+	/* The refresh lost: nothing is promised, and its coming back starts anew. */
+	kwl_frame_pace_cost(&pace, COST, REFRESH);
+	kwl_frame_pace_cost(&pace, COST, 0U);
+	check(kwl_frame_pace_spare(&pace), 0U, "spare with the refresh lost");
+	kwl_frame_pace_cost(&pace, 3000U, REFRESH);
+	check(kwl_frame_pace_spare(&pace), INTERVAL - 2000U - 3000U, "spare with the refresh back");
 }

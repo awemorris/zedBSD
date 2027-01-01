@@ -564,13 +564,16 @@ A window draws when its frame callback comes, and the compositor draws when the
 window's image is ready.  Both have to be done before the next blank for the
 window to show a new image at each one.
 
-- The callbacks of a frame are sent when the display shows it, so a window
-  starts right after a blank.
-- After a blank the compositor waits for the windows it told.  When all have
+- The callbacks of a frame are sent when its present is done (its present fence
+  is signaled).  Where the display scans the drawn image out itself, that is the
+  blank the frame is shown at, so a window starts right after a blank.  Where
+  the present copies the image, it is when the display has taken the flip: after
+  the copy and after the blank of the frame before, and before the frame's own.
+- After that the compositor waits for the windows it told.  When all have
   committed it draws at once; otherwise it draws at the last moment a frame
   still makes the next blank: the refresh interval less what a frame costs and
   a margin of 2 ms (`kwl_frame_pace_spare()` in `frame-pace.c`).
-- While a frame given is not shown yet, the next is not drawn
+- While a frame given is not done yet, the next is not drawn
   (`kwl_compose_holds()` in `compose.c`).  The display takes one frame at a
   blank.  If each of two windows had a frame of its own in the same interval,
   the second frame would be shown a blank later, and both windows would be told
@@ -579,9 +582,11 @@ window to show a new image at each one.
 - The cost is the time from the start of a frame's drawing to its completion.
   A dearer frame raises it at once, a cheaper one lowers it by an eighth of the
   difference.
-- When the frames leave nothing of the interval, or the device has no present
-  fences to tell when a frame is shown, a frame may be drawn while the one
-  before is under way, and the wait is half the frame's time (4 to 50 ms).
+- When the frames leave less than three tenths of the interval (5 ms at 60 Hz),
+  when the output says no refresh, or when the device has no present fences to
+  tell when a present is done, a frame may be drawn while the one before is under
+  way, and the wait is half the frame's time (4 to 50 ms).  A frame held for so
+  little would miss its blank as soon as anything took longer.
 - Moving the pointer, an opening or closing of App Home or Wiseview and the
   compositor's own animations end the wait for the windows, but not the wait
   for the frame before.
