@@ -22,7 +22,8 @@
  *    -ffunction-sections -Wl,--gc-sections \
  *    -Wl,--unresolved-symbols=ignore-all \
  *    tests/wayland-touchpad-keys-host-test.c \
- *    userland/desktop/wayland/touchpad.c -o <out> && <out>
+ *    userland/desktop/wayland/touchpad.c \
+ *    userland/desktop/wayland/pointer-accel.c -lm -o <out> && <out>
  */
 
 #include "userland/desktop/wayland/input.c"
@@ -59,6 +60,9 @@ int kwl_keyboard_at(int32_t x, int32_t y) { (void)x; (void)y; return test_keyboa
 int kwl_menu_is_open(void) { return 0; }
 unsigned kwl_bar_popups_open(void) { return 0U; }
 void kwl_seat_frame(struct kwl_server *server) { (void)server; }
+void kwl_glass_gesture(struct kwl_server *server, uint32_t gesture, uint32_t phase, int32_t travel_um, int32_t speed) { (void)server; (void)gesture; (void)phase; (void)travel_um; (void)speed; }
+void kwl_seat_axis_rest(struct kwl_server *server, uint32_t time) { (void)server; (void)time; }
+void kwl_seat_axis_stop(struct kwl_server *server, uint32_t time) { (void)server; (void)time; }
 
 /* The seat's button: a press counts for the key under the pointer. */
 void
@@ -185,6 +189,73 @@ test_types(
 	check(test_pressed[0] == 2U && test_presses == 2U && test_releases == 2U, where, "a still second tap types once");
 }
 
+/* Touches the pad with one or two fingers that stay where they are for so many reports, and lifts them together. */
+static void
+hold(
+	unsigned fingers,
+	unsigned reports)
+{
+	unsigned index;
+
+	/* The fingers land in one report. */
+	for (index = 0U; index < fingers; index++) {
+		kwl_touchpad_event(&test_pad, 3U, 0x2fU, (int32_t)index);
+		kwl_touchpad_event(&test_pad, 3U, 0x39U, ++test_tracking);
+		kwl_touchpad_event(&test_pad, 3U, 0x35U, 600 + 200 * (int32_t)index);
+		kwl_touchpad_event(&test_pad, 3U, 0x36U, 300);
+	}
+	for (index = 0U; index < reports; index++)
+		report();
+
+	/* They lift in the last one. */
+	for (index = 0U; index < fingers; index++) {
+		kwl_touchpad_event(&test_pad, 3U, 0x2fU, (int32_t)index);
+		kwl_touchpad_event(&test_pad, 3U, 0x39U, -1);
+	}
+	report();
+}
+
+/* How long a touch may last to be a tap: one finger a quarter of a second, two fingers 180 ms. */
+static void
+test_lengths(void)
+{
+	/* One finger, in reports of 8 ms: 80, 184, 200 and 248 ms click once, 256 and 400 ms do not. */
+	static const unsigned taps[4] = { 10U, 23U, 25U, 31U };
+	static const unsigned longer[2] = { 32U, 50U };
+	unsigned index;
+
+	for (index = 0U; index < 4U; index++) {
+		begin();
+		hold(1U, taps[index]);
+		check(test_presses == 1U && test_releases == 1U, "one finger", "a touch of up to 250 ms clicks once");
+	}
+	for (index = 0U; index < 2U; index++) {
+		begin();
+		hold(1U, longer[index]);
+		check(test_presses == 0U && test_releases == 0U, "one finger", "a longer touch does not click");
+	}
+
+	/* A slow second tap is the second click. */
+	begin();
+	hold(1U, 10U);
+	test_now += 100U;
+	hold(1U, 25U);
+	check(test_presses == 2U && test_releases == 2U, "one finger", "a slow second tap clicks again");
+
+	/* A slow touch that moves over three millimetres only moves the pointer. */
+	begin();
+	touch(48, 24);
+	check(test_presses == 0U, "one finger", "a slow touch that moves does not click");
+
+	/* Two fingers keep the shorter time: 176 ms clicks, 184 ms does not. */
+	begin();
+	hold(2U, 22U);
+	check(test_presses == 1U && test_releases == 1U, "two fingers", "a touch of up to 180 ms clicks once");
+	begin();
+	hold(2U, 23U);
+	check(test_presses == 0U && test_releases == 0U, "two fingers", "a longer touch does not click");
+}
+
 int
 main(void)
 {
@@ -201,6 +272,9 @@ main(void)
 	test_keyboard = 1;
 	test_types("on-screen keyboard");
 	test_keyboard = 0;
+
+	/* How long a tap may take. */
+	test_lengths();
 
 	/* Over a window the touch after the tap drags, from where the tap was. */
 	begin();
