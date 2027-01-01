@@ -1853,6 +1853,7 @@ dom_text_set(
 	previous = text->data;
 	previous_length = previous.length;
 	text->data = replacement;
+	character_data_tell(node->document->heap, previous.capacity, replacement.capacity);
 	dom_data_notify(node->document, node, 0, previous_length, length);
 	wb_units_release(&previous);
 
