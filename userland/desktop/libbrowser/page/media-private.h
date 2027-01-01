@@ -359,6 +359,7 @@ void media_blob_start(struct page_media *media, const char *location);
 /* Whether the media-src of the element's window refuses a source (reached: where a redirect came to, or NULL); tells of it. */
 int media_policy_refused(struct page_media *media, const char *location, const char *reached);
 void media_engine_stop(struct page_media *media);
+void media_picture_clear(struct page_media *media);
 void media_fetch_clear(struct page_media *media);
 int media_sound_open(struct page_media *media);
 void media_sound_gain(struct page_media *media);

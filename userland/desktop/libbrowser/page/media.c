@@ -3157,6 +3157,24 @@ media_engine_stop(
 }
 
 /*
+ * Takes the picture of a resource given up away, at the load of another:
+ * the video shows its poster or nothing, and has no size of its own, until
+ * a picture of the next one is there.
+ */
+void
+media_picture_clear(
+	struct page_media *media)
+{
+	/* Nothing to take away. */
+	if (media->bitmap.pixels == NULL && media->bitmap.layer == 0U)
+		return;
+
+	/* The bitmap (a frame that still draws its pixels holds them), and the box laid out without it. */
+	img_bitmap_release(&media->bitmap);
+	media_sized_layout(media);
+}
+
+/*
  * Frees what an element's fetching kept (its bytes, location and validator)
  * and puts its fetching back to the start, for a load of another resource or
  * the end of the page.  The engine is given up already.
