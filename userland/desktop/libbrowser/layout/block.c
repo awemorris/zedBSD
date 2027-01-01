@@ -60,6 +60,8 @@ static void block_reset_static(const struct layout_box *box, struct layout_box *
 static void block_reset_inline_static(struct layout_box *box);
 static int block_intrinsic_limit(const struct css_length *limit);
 static void block_measured(const struct layout_tree *tree, struct layout_box *box);
+static unsigned char block_trim_sides(const struct layout_box *box, unsigned char inherited);
+static void block_trim_ends(const struct layout_box *box, const struct layout_box **first, const struct layout_box **last);
 static int block_content(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width);
 static int block_has_descendant_line(const struct layout_box *box, int depth);
 static layout_unit block_marker_line_height(const struct layout_tree *tree, const struct layout_box *box);
@@ -1889,6 +1891,78 @@ block_item_across(
 	return own != outer;
 }
 
+/*
+ * Tells the sides a box's own lines are trimmed at: those its ancestors hand
+ * down, unless its border or padding stands between them, and its own.  Only
+ * a block container trims lines of its own (a flex, grid or table container,
+ * a box with columns and a fieldset do not).
+ */
+static unsigned char
+block_trim_sides(
+	const struct layout_box *box,
+	unsigned char inherited)
+{
+	const struct dom_element *element;
+	unsigned sides;
+	int columned;
+	int display;
+
+	/* A float, a box out of the flow or an atomic one starts anew. */
+	if (box->floating != CSS_FLOAT_NONE || box->out_of_flow || box->atomic)
+		inherited = 0;
+
+	/* Not for the containers that lay their content out otherwise. */
+	display = box->style->display;
+	if (display == CSS_DISPLAY_FLEX || display == CSS_DISPLAY_INLINE_FLEX ||
+	    display == CSS_DISPLAY_GRID || display == CSS_DISPLAY_INLINE_GRID ||
+	    display == CSS_DISPLAY_TABLE || display == CSS_DISPLAY_INLINE_TABLE)
+		return 0;
+	columned = layout_multicol_wanted(box);
+	if (columned)
+		return 0;
+	if (box->node != NULL && box->node->type == DOM_ELEMENT) {
+		element = (const struct dom_element *)box->node;
+		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_FIELDSET)
+			return 0;
+
+		/* A button takes nothing from outside, only its own. */
+		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_BUTTON)
+			inherited = 0;
+	}
+
+	/* Its own border or padding stands between its ancestors and its lines. */
+	sides = inherited;
+	if (box->border[CSS_TOP] != 0 || box->padding[CSS_TOP] != 0)
+		sides &= ~(unsigned)CSS_TEXT_BOX_TRIM_START;
+	if (box->border[CSS_BOTTOM] != 0 || box->padding[CSS_BOTTOM] != 0)
+		sides &= ~(unsigned)CSS_TEXT_BOX_TRIM_END;
+
+	/* Succeeded: the inherited sides left and the box's own. */
+	sides |= (unsigned)box->style->text_box_trim;
+	return (unsigned char)sides;
+}
+
+/* Finds the first and the last child of a box that are in its flow (NULL when none is). */
+static void
+block_trim_ends(
+	const struct layout_box *box,
+	const struct layout_box **first,
+	const struct layout_box **last)
+{
+	const struct layout_box *child;
+
+	/* One walk over the children, whatever is out of the flow among them. */
+	*first = NULL;
+	*last = NULL;
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->out_of_flow || child->floating != CSS_FLOAT_NONE)
+			continue;
+		if (*first == NULL)
+			*first = child;
+		*last = child;
+	}
+}
+
 /* Lays out a block's content: lines of inline content, or the child blocks. */
 static int
 block_content(
@@ -1898,6 +1972,7 @@ block_content(
 {
 	struct layout_clamp clamp;
 	struct layout_clamp *outer;
+	unsigned char inherited;
 	int columned;
 	int error;
 
@@ -1910,6 +1985,11 @@ block_content(
 	/* What a line clamp cut before is shown again unless this layout cuts it. */
 	box->clamp_line = 0;
 	box->clamped = 0;
+
+	/* The sides of text-box-trim its lines take; nothing within takes them but what block_children hands on. */
+	inherited = tree->trim_inherited;
+	box->trim = block_trim_sides(box, inherited);
+	tree->trim_inherited = 0;
 
 	/* The lines of a -webkit-box without a line clamp of its own are not counted by the clamp around it. */
 	outer = tree->clamp;
@@ -1947,8 +2027,9 @@ block_content(
 		error = block_children(tree, box);
 	}
 
-	/* The clamp around this box is the one again, whatever became of the content. */
+	/* The clamp around this box is the one again, and what it took from its ancestors, whatever became of the content. */
 	tree->clamp = outer;
+	tree->trim_inherited = inherited;
 
 	/* Propagates a content that could not be laid out. */
 	if (error != 0)
@@ -2753,12 +2834,15 @@ block_children(
 	struct layout_margin_collapse child_bottom;
 	struct layout_margin_collapse combined;
 	struct layout_margin_collapse own_top;
+	const struct layout_box *trim_first;
+	const struct layout_box *trim_last;
 	layout_unit resolved_top;
 	layout_unit origin_x;
 	layout_unit origin_y;
 	layout_unit estimate;
 	layout_unit clearance;
 	layout_unit below;
+	unsigned sides;
 	int own_context;
 	int collapse_top;
 	int collapse_bottom;
@@ -2801,6 +2885,13 @@ block_children(
 		counting = 1;
 	reached = 0;
 	clamped = 0;
+
+	/* The children at the two ends of the flow, which take the box's text-box-trim on their side. */
+	trim_first = NULL;
+	trim_last = NULL;
+	if (box->trim != 0)
+		block_trim_ends(box, &trim_first, &trim_last);
+
 	for (child = box->first_child; child != NULL; child = child->next) {
 		/* A box out of the flow takes no room; its static position is where the next block would start. */
 		if (child->out_of_flow) {
@@ -2840,6 +2931,14 @@ block_children(
 		if (estimate < clearance)
 			estimate = clearance;
 
+		/* The first and the last child in the flow take the box's trim at their end. */
+		sides = 0;
+		if (child == trim_first)
+			sides |= box->trim & CSS_TEXT_BOX_TRIM_START;
+		if (child == trim_last)
+			sides |= box->trim & CSS_TEXT_BOX_TRIM_END;
+		tree->trim_inherited = (unsigned char)sides;
+
 		/* A child with its own formatting context keeps out of the floats beside it; another has them inside it, where they are. */
 		own_context = layout_owns_context(child);
 		floats_before = layout_floats_count(tree);
@@ -2859,6 +2958,7 @@ block_children(
 			child->x = child->margin[CSS_LEFT];
 			block_rises(box, block_clamp_unit((int64_t)estimate - child->rise));
 		}
+		tree->trim_inherited = 0;
 		if (error != 0)
 			return error;
 		child_top = child->collapsed_top;

@@ -582,6 +582,9 @@ static int inline_clamp_follows(const struct layout_box *box, const struct layou
 static int inline_clamp_mark(struct layout_tree *tree, const struct layout_box *box, struct layout_line *line, const struct layout_clamp *clamp);
 static int inline_split_point(struct layout_tree *tree, const struct inline_piece *piece, layout_unit room, int least, size_t *units, layout_unit *width);
 static void inline_line_height(const struct layout_tree *tree, const struct css_style *style, layout_unit *above, layout_unit *below);
+static int inline_trimmable(const struct layout_box *box);
+static void inline_trim_edges(const struct layout_tree *tree, const struct css_style *style, int edge, layout_unit *over, layout_unit *under);
+static void inline_trim_end(const struct layout_tree *tree, struct layout_box *box);
 static layout_unit inline_tab_interval(const struct css_style *style, layout_unit space);
 static void inline_font_extent(const struct layout_tree *tree, const struct text_font *font, const struct css_style *style, layout_unit *above, layout_unit *below);
 static int inline_pieces_alike(const struct inline_piece *one, const struct inline_piece *other);
@@ -5224,6 +5227,9 @@ inline_build_lines(
 	if (error != 0)
 		return error;
 
+	/* text-box-trim takes the room under the text of the block's last formatted line. */
+	inline_trim_end(tree, box);
+
 	/* Succeeded: the lines are stored. */
 	return 0;
 }
@@ -5512,6 +5518,9 @@ inline_finish_pieces(
 	layout_unit font_ascent;
 	layout_unit font_descent;
 	layout_unit unused;
+	layout_unit over;
+	layout_unit under;
+	int trimmable;
 	int has_marker;
 	int marker_rtl;
 	int central;
@@ -6045,6 +6054,16 @@ inline_finish_pieces(
 	if (ruby_under > 0 && ruby_under > below)
 		line.ruby_under = ruby_under - below;
 	line.y = *cursor + push;
+
+	/*
+	 * text-box-trim takes the room over the text of the block's first formatted line (css-inline-3): the line moves up
+	 * by it, with no room kept for what stands over it, and the lines after it follow.
+	 */
+	trimmable = inline_trimmable(box);
+	if (lines->count == 0 && (box->trim & CSS_TEXT_BOX_TRIM_START) != 0 && trimmable) {
+		inline_trim_edges(tree, first_line && box->first_line_style != NULL ? box->first_line_style : box->style, box->style->text_box_edge, &over, &under);
+		line.y = *cursor - (above - over);
+	}
 	*cursor = line.y + line.height;
 
 	/* The inline blocks on the line now know where they are, and the annotations. */
@@ -9005,6 +9024,121 @@ inline_line_height(
 	/* The style's own font under the style's line-height. */
 	layout_font_of(tree, style, &font);
 	inline_font_extent(tree, &font, style, above, below);
+}
+
+/* Tells whether a block's lines can be trimmed: horizontal lines of its own, not those of a ruby annotation. */
+static int
+inline_trimmable(
+	const struct layout_box *box)
+{
+	/* A vertical mapping, a vertical domain's logical frame and an annotation are left as they are. */
+	if (box->vertical_inline || box->ruby_text)
+		return 0;
+	if (box->physical_style != NULL || box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		return 0;
+
+	/* Succeeded: the lines are horizontal ones. */
+	return 1;
+}
+
+/*
+ * Tells how far above and below the baseline text-box-trim keeps a line: to
+ * the metrics of the style's font that text-box-edge names (css-inline-3).
+ * auto is text.
+ */
+static void
+inline_trim_edges(
+	const struct layout_tree *tree,
+	const struct css_style *style,
+	int edge,
+	layout_unit *over,
+	layout_unit *under)
+{
+	struct text_metrics metrics;
+	struct text_font font;
+	float height;
+	int metric;
+	int error;
+
+	/* The font's ascent and descent, as the line's strut takes them (a font of no size has none). */
+	layout_font_of(tree, style, &font);
+	memset(&metrics, 0, sizeof(metrics));
+	if (style->font_size != 0.0f) {
+		error = text_font_metrics(tree->text, &font, &metrics);
+		if (error != 0) {
+			metrics.ascent = (int)style->font_size;
+			metrics.descent = 0;
+		}
+	}
+
+	/* Over the text: the ascent, unless a metric of the letters is named. */
+	*over = (layout_unit)metrics.ascent * LAYOUT_UNIT;
+	metric = CSS_TEXT_BOX_EDGE_OVER(edge);
+	if (metric == CSS_TEXT_BOX_EDGE_CAP && style->font_size != 0.0f) {
+		/* The cap height, or else the height of H. */
+		error = text_font_cap_height(tree->text, &font, &height);
+		if (error != 0)
+			error = text_letter_height(tree->text, &font, 0x48U, &height);
+		if (error == 0)
+			*over = layout_from_px(height);
+	} else if (metric == CSS_TEXT_BOX_EDGE_EX && style->font_size != 0.0f) {
+		/* The x-height, or else the height of x. */
+		error = text_font_x_height(tree->text, &font, &height);
+		if (error != 0)
+			error = text_letter_height(tree->text, &font, 0x78U, &height);
+		if (error == 0)
+			*over = layout_from_px(height);
+	}
+
+	/* Under the text: the baseline itself, or else the descent. */
+	*under = (layout_unit)metrics.descent * LAYOUT_UNIT;
+	metric = CSS_TEXT_BOX_EDGE_UNDER(edge);
+	if (metric == CSS_TEXT_BOX_EDGE_ALPHABETIC)
+		*under = 0;
+}
+
+/*
+ * Takes from a block's height the room under the text of its last formatted
+ * line, the one a line clamp ends it at when it has one.  The lines stay
+ * where they are, and what is cut overflows the block.
+ */
+static void
+inline_trim_end(
+	const struct layout_tree *tree,
+	struct layout_box *box)
+{
+	const struct layout_line *line;
+	const struct css_style *style;
+	layout_unit over;
+	layout_unit under;
+	layout_unit below;
+	size_t count;
+	int trimmable;
+
+	/* Nothing to trim without the end side or without lines. */
+	trimmable = inline_trimmable(box);
+	if ((box->trim & CSS_TEXT_BOX_TRIM_END) == 0 || box->line_count == 0 || !trimmable)
+		return;
+
+	/* The last formatted line; a single line with no piece and no forced break is no line. */
+	count = box->line_count;
+	if (box->clamp_line != 0)
+		count = (size_t)box->clamp_line;
+	line = &box->lines[count - 1U];
+	if (count == 1U && line->fragment_count == 0 && line->break_box == NULL)
+		return;
+
+	/* The metric under the text of the font of that line (the first line's is the ::first-line's). */
+	style = box->style;
+	if (count == 1U && box->first_line_style != NULL)
+		style = box->first_line_style;
+	inline_trim_edges(tree, style, box->style->text_box_edge, &over, &under);
+
+	/* What the line keeps under its baseline past that metric goes (a line shorter than its glyphs grows the block). */
+	below = line->height - line->baseline;
+	box->height -= below - under;
+	if (box->height < 0)
+		box->height = 0;
 }
 
 /*
