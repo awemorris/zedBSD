@@ -2893,16 +2893,30 @@ drv_i915_gfx_emit_flush(
 				    I915_CMD_PIPE_CONTROL_FLUSH_ENABLE);
 }
 
+/*
+ * Appends the barrier between a render pass's writes and what reads them
+ * next: the flush of the render target, depth and data caches with a stall,
+ * then the invalidation of the texture, state and constant caches.
+ *
+ * They are two PIPE_CONTROLs because a flush takes effect at the end of the
+ * pipeline and an invalidation at once.  In one, the invalidation does not
+ * wait for the draws before it, and a later draw into another target was cut
+ * to the size of the last one.
+ *
+ * Procedure referenced: Mesa 25.0.7 src/intel/vulkan/genX_cmd_buffer.c
+ * (genX(emit_apply_pipe_flushes)) and
+ * src/gallium/drivers/iris/iris_pipe_control.c (iris_emit_pipe_control_flush).
+ */
 void
 drv_i915_gfx_emit_pass_barrier(
 	struct i915_gfx_batch *batch)
 {
+	/* Flushes what the draws wrote, and waits for them. */
+	drv_i915_gfx_emit_flush(batch);
+
+	/* Invalidates what the next draws read through. */
 	drv_i915_batch_pipe_control(batch,
 				    I915_CMD_PIPE_CONTROL_CS_STALL |
-				    I915_CMD_PIPE_CONTROL_RENDER_TARGET_CACHE_FLUSH |
-				    I915_CMD_PIPE_CONTROL_DEPTH_CACHE_FLUSH |
-				    I915_CMD_PIPE_CONTROL_DC_FLUSH_ENABLE |
-				    I915_CMD_PIPE_CONTROL_FLUSH_ENABLE |
 				    I915_CMD_PIPE_CONTROL_TEXTURE_CACHE_INVALIDATE |
 				    I915_CMD_PIPE_CONTROL_STATE_CACHE_INVALIDATE |
 				    I915_CMD_PIPE_CONTROL_CONST_CACHE_INVALIDATE);
