@@ -98,7 +98,7 @@ list_made(struct paint_list *list)
 
 	paint_list_init(list);
 	list->canvas_color = 0xffffffffU;
-	list->canvas_set = 1;
+	list->canvas_own = 0xffffffffU;
 	list->width = WIDTH * LAYOUT_UNIT;
 	list->height = HEIGHT * LAYOUT_UNIT;
 
@@ -184,7 +184,7 @@ main(void)
 	failed = text_opened(&second, "userland/desktop/fonts/gothic-a1/GothicA1-Regular.ttf");
 	paint_list_init(&holding);
 	holding.canvas_color = 0xffffffffU;
-	holding.canvas_set = 1;
+	holding.canvas_own = 0xffffffffU;
 	holding.width = WIDTH * LAYOUT_UNIT;
 	holding.height = HEIGHT * LAYOUT_UNIT;
 	memset(&item, 0, sizeof(item));
