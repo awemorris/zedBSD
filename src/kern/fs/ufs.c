@@ -1094,7 +1094,10 @@ struct ufs_orphan_state {
 	int recovering;
 	/* And steps a crash already did are passed over (the batched journal is present). */
 	int lenient;
-	/* An orphan, or an orphan's blocks, were left to fsck: the volume is not marked clean. */
+	/*
+	 * An orphan, or an orphan's blocks, were left to fsck, or a reclaim
+	 * since the mount left one: the volume is not marked clean.
+	 */
 	int left;
 	/* The device failed a read, a write or a flush of the current orphan's recovery. */
 	int device_error;
@@ -21262,6 +21265,7 @@ ufs_reclaim(
 	struct ufs_inode_info *ui;
 	struct ufs_j3_reclaim *entry;
 	int queued;
+	int error;
 
 	/* Takes the mount state this inode belongs to, and the entry its last unlink took. */
 	ms = state(inode->i_mount);
@@ -21291,11 +21295,22 @@ ufs_reclaim(
 		ms->j3.clean_written = 0;
 	}
 
+	/* The callback has no errno channel; explicit owners call the checked helper. */
+	error = reclaim_unlinked_inode(inode);
+	if (error == 0)
+		return;
+
 	/*
-	 * The callback has no errno channel; explicit owners call the checked
-	 * helper.
+	 * The inode and its blocks stay allocated without a name.  The next
+	 * mount frees them: with the tail journal it always looks for such
+	 * inodes, and without one only on a volume not marked clean.
 	 */
-	(void)reclaim_unlinked_inode(inode);
+	if (!ms->journal_enabled)
+		ms->orphan.left = 1;
+	kern_logf("ufs: %s: inode %llu could not be reclaimed (error %d); it is left for the next mount\n",
+		  inode->i_mount->m_disk->d_name,
+		  (unsigned long long)inode->i_ino,
+		  error);
 }
 
 /*

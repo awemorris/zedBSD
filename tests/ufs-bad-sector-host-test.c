@@ -185,6 +185,8 @@
  *   told-evicted  a file with a loss nobody was told of leaves the memory last
  *   told-absent   a file out of memory when it lost content is told when it is back
  *   told-full     a file with a loss leaves the memory when no other can
+ *   reclaim-short  an unlinked file that could not be freed is freed by the next mount
+ *   reclaim-short-through  the same on a volume that writes through
  *
  * The volume stops only for metadata and the flush: the scenarios with bad
  * content above check that no line says that it stopped.
@@ -194,6 +196,7 @@
  */
 
 #include <uapi/snapshot.h>
+#include <uapi/statvfs.h>
 #include "kern/vm/object-internal.h"
 #include "volume-host-harness.inc"
 #include "volume-host-vm-resize.inc"
@@ -206,6 +209,9 @@
 
 /* More files than the inode cache holds. */
 #define TEST_INODES	16385U
+
+/* Where the superblock says that the volume was unmounted whole, in bytes. */
+#define TEST_CLEAN_MARK	(65536U + 209U)
 
 /* The volume as it was after its last commit, for the journal scenarios. */
 static uint8_t range_before[64U * 1024U * 1024U];
@@ -468,6 +474,10 @@ static void edge_disks(int start, struct disk **own, struct disk **other);
 static uint8_t disk_byte(struct disk *disk, uint64_t block);
 static void release_held_line(void);
 static struct inode *small_file(const char *name, unsigned bytes, uint8_t value);
+static void reclaim_short(int flags);
+static void volume_room(uint64_t *blocks, uint64_t *files);
+static void scenario_reclaim_short(void);
+static void scenario_reclaim_short_through(void);
 static int small_write(struct inode *inode, unsigned bytes, uint8_t value);
 static uint64_t small_sector(struct inode *inode, unsigned bytes);
 static uint64_t find_value(uint8_t value);
@@ -664,7 +674,9 @@ static const struct scenario scenarios[] = {
 	{ "told-mapping", scenario_told_mapping },
 	{ "told-evicted", scenario_told_evicted },
 	{ "told-absent", scenario_told_absent },
-	{ "told-full", scenario_told_full }
+	{ "told-full", scenario_told_full },
+	{ "reclaim-short", scenario_reclaim_short },
+	{ "reclaim-short-through", scenario_reclaim_short_through }
 };
 
 /*
@@ -2537,6 +2549,88 @@ fsync_inode(
 	file.f_ops = inode->i_fop;
 	error = file_fsync(&file);
 	return error;
+}
+
+/*
+ * A file without a name whose blocks cannot be freed for want of memory, on a
+ * volume without a journal: the volume is not marked clean, and the next
+ * mount gives the file's room back.
+ */
+static void
+scenario_reclaim_short(void)
+{
+	reclaim_short(MOUNT_NO_JOURNAL);
+}
+
+/* The same on a volume that writes through. */
+static void
+scenario_reclaim_short_through(void)
+{
+	reclaim_short(MOUNT_NO_JOURNAL | MOUNT_WRITE_THROUGH);
+}
+
+/* Lets go of an unlinked file while memory is short, and counts the room before and after. */
+static void
+reclaim_short(
+	int flags)
+{
+	struct componentname component;
+	struct inode *file;
+	uint64_t blocks;
+	uint64_t files;
+	uint64_t blocks_after;
+	uint64_t files_after;
+
+	/* A file with blocks, without a name and open. */
+	volume_mount(flags);
+	volume_room(&blocks, &files);
+	file = small_file("a", 8000, 1);
+	ANSWER(mount_sync_all(), 0);
+	component.cn_nameptr = "a";
+	component.cn_namelen = 1;
+	component.cn_flags = 0;
+	ANSWER(inode_unlink(volume->m_root, &component), 0);
+	ANSWER(mount_sync_all(), 0);
+
+	/* The last close finds neither memory nor what it needs in the cache. */
+	ANSWER(buf_invalidate_disk(volume_disk, 0), 0);
+	heap_refuse = 1;
+	line_refuse = 1;
+	inode_release(file);
+	heap_refuse = 0;
+	line_refuse = 0;
+	volume_room(&blocks_after, &files_after);
+	CHECK(files_after == files - 1U);
+
+	/* The unmount does not say that the volume is clean. */
+	ANSWER(mount_sync_all(), 0);
+	ANSWER(unmount("/vol", 0), 0);
+	CHECK(image[TEST_CLEAN_MARK] == 0);
+
+	/* The next mount frees the file. */
+	volume_mount(flags);
+	volume_room(&blocks_after, &files_after);
+	CHECK(blocks_after == blocks);
+	CHECK(files_after == files);
+	ANSWER(mount_sync_all(), 0);
+	ANSWER(unmount("/vol", 0), 0);
+	CHECK(image[TEST_CLEAN_MARK] != 0);
+}
+
+/* The free blocks and inodes of the volume. */
+static void
+volume_room(
+	uint64_t *blocks,
+	uint64_t *files)
+{
+	struct statvfs status;
+
+	kern_memset(&status, 0, sizeof(status));
+	ANSWER(mount_statvfs(volume, &status), 0);
+	printf("%llu blocks and %llu inodes free\n",
+	    (unsigned long long)status.f_bfree, (unsigned long long)status.f_ffree);
+	*blocks = status.f_bfree;
+	*files = status.f_ffree;
 }
 
 /*
