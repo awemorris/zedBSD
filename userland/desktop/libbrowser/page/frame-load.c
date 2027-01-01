@@ -10027,28 +10027,6 @@ page_scroll_chain_by(
 	return page_scroll_move(page, scroller, delta_x, delta_y, NULL);
 }
 
-/*
- * Scrolls by a wheel's distance the innermost scroller under a point of the page (document coordinates in pixels) that
- * can move that way (page_scroll_chain_by).  Returns whether one moved (0: the view scrolls the page).
- */
-int
-page_scroll_wheel(
-	struct page *page,
-	int x,
-	int y,
-	double delta_x,
-	double delta_y)
-{
-	struct dom_node *node;
-	int offset_x;
-	int offset_y;
-
-	node = page_hit_node(page, x, y, &offset_x, &offset_y);
-	if (node == NULL)
-		return 0;
-	return page_scroll_chain_by(page, node, delta_x, delta_y);
-}
-
 /* Finds the node under a point of the page, going into the documents of its iframes (page_hit_node_in without the layout). */
 struct dom_node *
 page_hit_node(

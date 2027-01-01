@@ -913,6 +913,7 @@ page_trace(
 
 	/* What the input scrolls and presses. */
 	page_trace_slot(heap, (struct vm_cell **)&page->scroll_latch);
+	page_trace_slot(heap, (struct vm_cell **)&page->wheel_latch);
 	page_trace_slot(heap, (struct vm_cell **)&page->snap.scroller);
 	for (record = page->snap_records; record != NULL; record = record->next) {
 		page_trace_slot(heap, (struct vm_cell **)&record->scroller);

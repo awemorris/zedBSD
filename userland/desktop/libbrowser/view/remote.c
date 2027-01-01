@@ -8351,10 +8351,14 @@ remote_wheel(
 	if (error != 0 || canceled || scrolled)
 		return;
 
-	/* The frame's document, then what is around the frame, unless the document keeps the scroll to itself. */
+	/* The frame's document, which the turns after one that moved it are for, also at its end. */
 	scrolled = !still && page_scroll_own(page, 1, pointer->delta_x, pointer->delta_y);
 	if (scrolled)
+		page->wheel_latch = &page->document->node;
+	if (page->wheel_latch == &page->document->node)
 		return;
+
+	/* Then what is around the frame, unless the document keeps the scroll to itself. */
 	kept = page_scroll_root_kept(page, pointer->delta_x, pointer->delta_y);
 	if (!kept)
 		remote_scroll_unused(remote, PAGE_SCROLL_NONE, pointer->delta_x, pointer->delta_y);

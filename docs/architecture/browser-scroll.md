@@ -17,6 +17,10 @@ A scroller whose `overscroll-behavior` is `contain` or `none` on the axis of the
 fingers or a touch pad belongs to that scroller (`state.keeper`, `BROWSER_SCROLL_TARGET_INNER`): it stays at its end and
 follows a move back. `BROWSER_SCROLL_TARGET_HELD` does not keep the page still, since the program moves the page for it.
 
+Turns of the wheel go on with the scroller the first of them moved (`page->wheel_latch`, `input_wheel_scroll` in
+`page/input.c`), also at its end, until none came for 500 ms or the pointer is more than 10 CSS pixels from where the first
+was; the page's own document there stands for the page's scroll. A frame of another agent keeps its own.
+
 ## What a page hears of a touch pad
 
 A touch pad's gesture (`browser_view_scroll_begin_pad`) is a wheel to the page. Its first move is a `wheel` event the
