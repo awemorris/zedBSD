@@ -44,6 +44,7 @@
 #include <drivers/usb/usb-serial.h>
 #include <drivers/usb/usb-serial-fifo.h>
 #include <drivers/usb/usb-serial-ids.h>
+#include <kern/klog.h>
 #include <kern/tty.h>
 
 /* The lock rank the drivers take their port lock at. */
@@ -102,7 +103,10 @@ int kern_memcmp(const void *left, const void *right, size_t count);
 int kern_strcmp(const char *left, const char *right);
 int kern_snprintf(char *buffer, size_t capacity, const char *format, ...) __attribute__((format(printf, 3, 4)));
 
-/* The kernel log; the fake keeps the lines for the test to read. */
+/*
+ * The kernel log; the fake keeps the lines for the test to read, those of
+ * kern_logf_debug() (kern/klog.h) with the rest.
+ */
 void kern_logf(const char *format, ...) __attribute__((format(printf, 1, 2)));
 
 /* Spin locks. */

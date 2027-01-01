@@ -911,6 +911,7 @@ static int view_open_options(struct browser_view *view, const struct browser_vie
 static void view_open_release(struct browser_view *view);
 static void view_finish_check(struct browser_view *view);
 static void view_keep(struct browser_view *view, struct page *page, size_t index);
+static int view_bridged(struct browser_view *view);
 static struct view_workers *view_page_workers(struct browser_view *view);
 static void view_kept_remove(struct browser_view *view, size_t slot, int destroy);
 static int view_restore(struct browser_view *view, size_t index);
@@ -8719,7 +8720,7 @@ view_opener_deliver(
 			break;
 
 		/* Run, and let go. */
-		view_remotes_opener(view->page, &parcel);
+		view_remotes_opener(frames, view->page, &parcel);
 		if (parcel.release != NULL)
 			parcel.release(parcel.payload);
 
@@ -8728,6 +8729,9 @@ view_opener_deliver(
 		if (now >= limit || count + 1U >= 64U)
 			full = 1;
 	}
+
+	/* The bridges of message ports whose end here closed end. */
+	view_remotes_bridges_round(frames);
 
 	/* What is left does not ring again: the view wakes itself for it. */
 	if (full) {
@@ -11830,8 +11834,8 @@ view_commit_document(
  * oldest kept one going when there are too many; a page that may not be
  * kept (its document came with no-store, it plays media, a script of it
  * was stopped, a script it inserted has yet to come or run, which
- * would run while the page is put away, or a worker of it is busy) goes at
- * once.
+ * would run while the page is put away, a worker of it is busy, or a
+ * message port of the view reaches another view's window) goes at once.
  */
 static void
 view_keep(
@@ -11846,6 +11850,7 @@ view_keep(
 	int stopped;
 	int let_go;
 	int rests;
+	int bridged;
 
 	/*
 	 * A page that may not be kept is unloaded and goes (a failure of its
@@ -11859,6 +11864,14 @@ view_keep(
 	stopped = bind_window_was_terminated(page->window);
 	let_go = page->no_store || page->media.count != 0 || stopped || page_scripts_unfinished(page) ||
 	    bind_windows_event_sources(page->window, page->windows) || bind_windows_holds_locks(page->window, page->windows);
+
+	/*
+	 * A page whose message port reaches another view's window is let go too:
+	 * put away it would take nothing, and what the other window posts would
+	 * pile up on the port while that window could not tell it had gone.
+	 */
+	if (!let_go)
+		let_go = view_bridged(view);
 
 	/*
 	 * The workers of a page that may be kept are put away before it hears
@@ -11919,9 +11932,14 @@ view_keep(
 	view_name_keep(view, page, index);
 	view_left_hold(view, page, index);
 
-	/* A worker made while pagehide was heard is put away too, unless it is still at work: then the page goes. */
+	/*
+	 * A worker made while pagehide was heard is put away too, unless it is
+	 * still at work: then the page goes, as it does when pagehide sent a
+	 * port to another view's window.
+	 */
 	rests = view_workers_rest(view_page_workers(view), page->window->number);
-	if (!rests) {
+	bridged = view_bridged(view);
+	if (!rests || bridged) {
 		page_destroy(page);
 		return;
 	}
@@ -15322,6 +15340,41 @@ browser_view_clipboard_answer(
 
 	/* Succeeded: the request is answered, or was over. */
 	return 0;
+}
+
+/* Gives the program an error line of the view's console (the view's script thread). */
+void
+view_report(
+	struct browser_view *view,
+	const char *text)
+{
+	/* The line, as a page's own goes. */
+	view_console(view, BIND_CONSOLE_ERROR, text, strlen(text));
+}
+
+/*
+ * Whether a message port of the view still reaches another view's window (its
+ * script thread).  The bridges whose end here has closed are ended first, so
+ * that they count for nothing.
+ */
+static int
+view_bridged(
+	struct browser_view *view)
+{
+	struct view_frames *frames;
+	size_t count;
+
+	/* Only a view with threads of its own reaches another view's window. */
+	frames = NULL;
+	if (view->front != NULL)
+		frames = view_front_frames(view->front);
+	if (frames == NULL)
+		return 0;
+
+	/* The round first, then what is left. */
+	view_remotes_bridges_round(frames);
+	count = view_remotes_bridges_count(frames);
+	return count != 0U;
 }
 
 /* Passes a page's console line to the caller. */

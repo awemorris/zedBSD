@@ -148,7 +148,12 @@ drv_mt792x_recover_run(
 
 	/* Stops the device; tokens and the transport's waits are forgotten with it. */
 	stop_error = drv_mt792x_device_stop(controller);
-	kern_logf("mt792x: %s device stopped result=%d\n", name, stop_error);
+	/* A stop that failed is told on the console. */
+	if (stop_error != 0) {
+		kern_logf("mt792x: %s device stopped result=%d\n", name, stop_error);
+	} else {
+		kern_logf_debug(KERN_LOG_CLASS_NET, "mt792x: %s device stopped result=%d\n", name, stop_error);
+	}
 
 	/* Forgets the connection and the scan without commands. */
 	drv_mt792x_radio_forget(controller);

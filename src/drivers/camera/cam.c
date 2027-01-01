@@ -334,7 +334,7 @@ drv_cam_register(
 	cam_post(device, KERN_SYSTEM_EVENT_ADD);
 
 	/* Succeeded: the camera is visible in /dev. */
-	kern_logf("cam: %s: %s (%s) at %s\n", name, device->desc.device_name, device->driver_name, device->desc.location);
+	kern_logf_debug(KERN_LOG_CLASS_USB, "cam: %s: %s (%s) at %s\n", name, device->desc.device_name, device->driver_name, device->desc.location);
 	*result = device;
 	return 0;
 }

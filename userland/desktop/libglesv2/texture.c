@@ -177,6 +177,7 @@ static struct gles_sampler_object *texture_sampler_object(struct zegl_context *c
 static int texture_mipmapped(GLenum filter);
 static int texture_nearest(const struct gles_sampling *sampling);
 static uint32_t texture_levels(struct gles_texture *texture);
+static int texture_faces_alike(const struct gles_texture *texture, uint32_t faces);
 static VkFilter texture_filter(GLenum filter);
 static VkSamplerAddressMode texture_wrap(GLenum wrap);
 static void texture_sampler_describe(const struct gles_state *state, const struct gles_texture *texture, const struct gles_sampling *sampling, VkSamplerCreateInfo *create);
@@ -241,6 +242,7 @@ gles_texture_sync(
 	int unit_format;
 	int mutable_format;
 	int alias;
+	int alike;
 	int upload;
 	int status;
 
@@ -286,6 +288,13 @@ gles_texture_sync(
 	format = texture->levels[base].format;
 	if (format == NULL)
 		return -1;
+
+	/* One image holds faces of one size and format only: until they are, the texture has none. */
+	alike = texture_faces_alike(texture, faces);
+	if (!alike)
+		return -1;
+
+	/* The bytes of the staging copy. */
 	total = 0U;
 	for (face = 0U; face < faces; face++) {
 		for (level = 0U; level < levels; level++) {
@@ -6681,6 +6690,39 @@ texture_levels(
 
 	/* Succeeded: the chain found. */
 	return levels;
+}
+
+/*
+ * Tells whether the faces of a texture have base levels of one size and
+ * format, so that one image holds them.  A face without texels (not
+ * specified yet, or of no size) is passed over: the image has its layer.
+ */
+static int
+texture_faces_alike(
+	const struct gles_texture *texture,
+	uint32_t faces)
+{
+	const struct gles_level *first;
+	const struct gles_level *other;
+	uint32_t face;
+
+	/* Each later face against the first. */
+	first = &texture->levels[texture->base_level];
+	for (face = 1U; face < faces; face++) {
+		other = &texture->levels[face * GLES_LEVELS + (uint32_t)texture->base_level];
+		if (other->width == 0 || other->height == 0 || other->depth == 0)
+			continue;
+
+		/* Another size or format. */
+		if (other->width != first->width ||
+		    other->height != first->height ||
+		    other->depth != first->depth ||
+		    other->format != first->format)
+			return 0;
+	}
+
+	/* Succeeded: one image holds them. */
+	return 1;
 }
 
 /* Returns how many faces a texture has: six for a cube map, one for the other shapes. */

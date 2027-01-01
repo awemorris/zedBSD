@@ -683,7 +683,7 @@ sleep_devices(
 	outcome->wake = KERN_SLEEP_WAKE_NONE;
 
 	/* Suspends the devices; a refusal names the device. */
-	kern_logf("system: sleep (devices): suspending\n");
+	kern_logf_debug(KERN_LOG_CLASS_POWER, "system: sleep (devices): suspending\n");
 	failed = NULL;
 	outcome->result = drv_pci_suspend_all(&failed);
 	if (outcome->result != 0 &&
@@ -695,8 +695,12 @@ sleep_devices(
 	if (outcome->result == 0)
 		outcome->resume_result = drv_pci_resume_all();
 
-	/* Logs the outcome, which the caller also gets. */
-	kern_logf("system: sleep (devices): result %d device \"%s\" resume %d\n", outcome->result, outcome->device, outcome->resume_result);
+	/* Logs the outcome, which the caller also gets; only a failure reaches the console. */
+	if (outcome->result != 0 || outcome->resume_result != 0) {
+		kern_logf("system: sleep (devices): result %d device \"%s\" resume %d\n", outcome->result, outcome->device, outcome->resume_result);
+	} else {
+		kern_logf_debug(KERN_LOG_CLASS_POWER, "system: sleep (devices): result %d device \"%s\" resume %d\n", outcome->result, outcome->device, outcome->resume_result);
+	}
 }
 
 /*

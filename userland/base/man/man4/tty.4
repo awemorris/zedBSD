@@ -114,6 +114,23 @@ and
 (control-V, with
 .BR IEXTEN ),
 which quotes the next character.
+.PP
+The terminal's bytes are read as UTF-8; no flag turns this off.
+.B VERASE
+takes back one character with every byte of it, a byte that belongs to no
+character counting as one, and takes a character of no column, such as a
+combining mark, together with the one before it.
+Under
+.B ECHOE
+the erase and word erase characters, and under
+.B ECHOKE
+the kill character, wipe the columns in which what they take back was shown,
+those of a tab and of a wide character included, and nothing before the line.
+A line that is no longer shown as it was typed, for instance because a program
+wrote into it, or that would need more than 512 columns wiped, is shown again
+on a new line instead; the kill character then ends the row as
+.B ECHOK
+says.
 .SS Noncanonical mode
 When
 .B ICANON

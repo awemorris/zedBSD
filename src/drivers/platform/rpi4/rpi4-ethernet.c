@@ -1270,9 +1270,9 @@ update_link(
 	if (speed != device->speed) {
 		/* Distinguishes unplugged cables from a successfully negotiated speed. */
 		if (speed == 0) {
-			kern_logf("genet: en0 link down\n");
+			kern_logf_debug(KERN_LOG_CLASS_NET, "genet: en0 link down\n");
 		} else {
-			kern_logf(
+			kern_logf_debug(KERN_LOG_CLASS_NET,
 				"genet: en0 link up %u Mbps full duplex\n",
 				speed);
 		}

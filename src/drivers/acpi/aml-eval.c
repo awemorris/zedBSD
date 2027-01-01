@@ -1927,6 +1927,16 @@ store_buffer_into(
 	if (error != 0)
 		return error;
 
+	/*
+	 * A buffer stored into itself keeps its bytes: a method that fills the
+	 * buffer it is given and returns it has its caller store the result
+	 * back into the same buffer.
+	 */
+	if (source == target) {
+		drv_acpi_object_release(source);
+		return 0;
+	}
+
 	/* Takes as much of the source as fits. */
 	length = source->value.buffer.length;
 	if (length > target->value.buffer.length)

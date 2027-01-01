@@ -189,7 +189,7 @@ static const char remote_source_head[] =
 	"    if (kind === 5) throw new B.DOMException(pre + 'ImageBitmap at index ' + i + ' is not origin-clean and cannot be transferred.', 'DataCloneError');\n"
 	"  }\n"
 	"  // keep: the message may also go as it is, between windows of one heap; null says that it does, and nothing was taken.\n"
-	"  // apart: the message goes to the window of another view, which takes no message port.\n"
+	"  // apart: the message goes to the window of another view, which takes no canvas with a placeholder.\n"
 	"  function write(value, transfer, source, what, keep, apart) {\n"
 	"    if (keep) held.length = 0;\n"
 	"    var tape = [], seen = new B.Map(), next = 0, list = [], ports = [], kept = false, moving = false, placed = [], i, t, kind, name;\n"
@@ -207,7 +207,6 @@ static const char remote_source_head[] =
 	"      t = list[i];\n"
 	"      kind = native.portKind(t);\n"
 	"      if (kind !== 0) {\n"
-	"        if (apart) throw new B.DOMException(pre + 'Message port at index ' + i + ' cannot be sent to this window.', 'DataCloneError');\n"
 	"        if (t === source) throw new B.DOMException(pre + 'Port at index ' + i + ' contains the source port.', 'DataCloneError');\n"
 	"        if (indexOf(list, t) !== i) throw new B.DOMException(pre + 'Message port at index ' + i + ' is a duplicate of an earlier port.', 'DataCloneError');\n"
 	"        if (kind === 2) throw new B.DOMException(pre + 'Port at index ' + i + ' is already neutered.', 'DataCloneError');\n"
@@ -2259,7 +2258,7 @@ remote_set(
  * post(kind, frame, message, transfer, targetOrigin): a message given to the embedder.  The sender is the window whose
  * script posts (HTML's incumbent), which may be another window than the proxy's of the same agent: the message is
  * written by its prelude, in its realm, and its origin is the message's.  A message to the window of another view
- * carries no port, and one the embedder has no room for (ENOBUFS) is dropped with a line in the sender's console.
+ * that the embedder has no room for (ENOBUFS) is dropped with a line in the sender's console.
  */
 static int
 remote_post(
@@ -2305,7 +2304,7 @@ remote_post(
 	pass[1] = js_argument(args, count, 3);
 	passed = 2;
 
-	/* For the window of another view the writer is told to carry no port (its sixth argument). */
+	/* For the window of another view the writer is told so (its sixth argument): no canvas with a placeholder goes there. */
 	if ((int)kind == BIND_REMOTE_OPENER) {
 		pass[5] = VM_VALUE_TRUE;
 		passed = 6;

@@ -37,6 +37,7 @@
 
 #include <drivers/disklabel/disklabel.h>
 #include <drivers/kapi/disk.h>
+#include <drivers/kapi/klog.h>
 #include <drivers/kapi/kmem.h>
 #include <drivers/kapi/partition.h>
 #include <uapi/errno.h>
@@ -202,6 +203,24 @@ kern_logf(
 	va_list arguments;
 	int length;
 
+	va_start(arguments, format);
+	length = vsnprintf(kernel_log + kernel_log_used, sizeof(kernel_log) - kernel_log_used, format, arguments);
+	va_end(arguments);
+	if (length > 0 && kernel_log_used + (size_t)length < sizeof(kernel_log))
+		kernel_log_used += (size_t)length;
+}
+
+/* Keeps the diagnostic records in the same buffer: they say which copy it took too. */
+void
+kern_logf_debug(
+	enum kern_log_class log_class,
+	const char *format,
+	...)
+{
+	va_list arguments;
+	int length;
+
+	(void)log_class;
 	va_start(arguments, format);
 	length = vsnprintf(kernel_log + kernel_log_used, sizeof(kernel_log) - kernel_log_used, format, arguments);
 	va_end(arguments);

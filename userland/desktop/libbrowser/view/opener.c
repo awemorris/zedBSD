@@ -126,7 +126,7 @@ struct opener_window {
 /*
  * The window registry owned by one browser instance.
  *
- * lock protects windows, next_number, next_group, and total_bytes.
+ * lock protects windows, next_number, next_group, next_bridge, and total_bytes.
  * next_number and next_group start at 1 and only increase, on successful
  * row insertion and when a window is parted.  total_bytes is the sum, across
  * all rows, of post_bytes and of the bytes of the remembered navigation.
@@ -136,6 +136,8 @@ struct view_openers {
 	struct wb_vector windows;
 	uint64_t next_number;
 	uint64_t next_group;
+	/* The number of the next bridge between two windows' message ports. */
+	uint64_t next_bridge;
 	size_t total_bytes;
 };
 
@@ -144,7 +146,7 @@ static struct opener_window *opener_find_reserved(struct view_openers *openers, 
 static struct opener_window *opener_find_other(struct view_openers *openers, const struct opener_window *own, uint64_t number);
 static void opener_remove(struct view_openers *openers, struct opener_window *window);
 static void opener_count_waiting(struct view_openers *openers, uint64_t creator, size_t *creator_waiting, size_t *total_waiting);
-static struct opener_post_node *opener_detach_posts(struct view_openers *openers, struct opener_window *window);
+static struct opener_post_node *opener_detach_posts(struct view_openers *openers, struct opener_window *window, int all);
 static int opener_detach_nav(struct view_openers *openers, struct opener_window *window, struct opener_parcel *parcel);
 static int opener_nav_fits(const struct view_openers *openers, const struct opener_window *target, size_t bytes);
 static int opener_post_fits(const struct view_openers *openers, const struct opener_window *target, size_t bytes);
@@ -187,6 +189,7 @@ view_openers_create(
 	wb_vector_init(&made->windows, sizeof(struct opener_window));
 	made->next_number = 1U;
 	made->next_group = 1U;
+	made->next_bridge = 1U;
 	made->total_bytes = 0U;
 
 	/* Succeeded: the caller owns the new registry. */
@@ -337,7 +340,7 @@ opener_leave(
 
 	window = opener_row_of(openers, context);
 	if (window != NULL) {
-		trash_posts = opener_detach_posts(openers, window);
+		trash_posts = opener_detach_posts(openers, window, 1);
 		has_trash_nav = opener_detach_nav(openers, window, &trash_nav);
 		opener_remove(openers, window);
 	}
@@ -467,7 +470,7 @@ opener_drop(
 
 	window = opener_find_reserved(openers, number);
 	if (window != NULL) {
-		trash_posts = opener_detach_posts(openers, window);
+		trash_posts = opener_detach_posts(openers, window, 1);
 		has_trash_nav = opener_detach_nav(openers, window, &trash_nav);
 		opener_remove(openers, window);
 	}
@@ -529,7 +532,7 @@ opener_publish(
 
 		/* Holds queued items until the published document becomes shown. */
 		window->held = 1;
-		trash_posts = opener_detach_posts(openers, window);
+		trash_posts = opener_detach_posts(openers, window, 0);
 
 		/* The address comes with the document, and takes the shown one's place when the document shows. */
 		free(window->coming_url);
@@ -634,7 +637,7 @@ opener_lost(
 
 	window = opener_row_of(openers, context);
 	if (window != NULL) {
-		trash_posts = opener_detach_posts(openers, window);
+		trash_posts = opener_detach_posts(openers, window, 0);
 
 		/* The lost document is never judged by; the earlier one still is. */
 		window->has_coming = 0;
@@ -660,7 +663,8 @@ opener_lost(
 }
 
 /*
- * Enqueues a post parcel onto a target window in the same group.
+ * Enqueues a post parcel (or a bridge's message, when parcel's kind says so)
+ * onto a target window in the same group.
  *
  * Ownership of parcel's payload always transfers to the registry; on any
  * error or drop the payload is released after dropping the lock.  Only
@@ -689,7 +693,8 @@ opener_post(
 	taken = *parcel;
 	parcel->payload = NULL;
 	parcel->release = NULL;
-	taken.kind = OPENER_PARCEL_POST;
+	if (taken.kind != OPENER_PARCEL_PORT)
+		taken.kind = OPENER_PARCEL_POST;
 
 	/* Rejects a missing registry or sender context, releasing the payload. */
 	if (openers == NULL || context == NULL) {
@@ -749,6 +754,28 @@ opener_post(
 
 	/* Succeeded: the target's post queue owns the parcel now. */
 	return 0;
+}
+
+/*
+ * Reports a number for a bridge between message ports of two windows of the
+ * instance.  It is never 0 and no other bridge ever has it.
+ */
+uint64_t
+opener_bridge(
+	struct view_openers *openers)
+{
+	uint64_t number;
+
+	/* The next of a counter that only goes on. */
+	wb_mutex_lock(&openers->lock);
+
+	number = openers->next_bridge;
+	openers->next_bridge++;
+
+	wb_mutex_unlock(&openers->lock);
+
+	/* Succeeded: the number is the caller's. */
+	return number;
 }
 
 /*
@@ -1469,22 +1496,66 @@ opener_count_waiting(
 	*total_waiting = overall;
 }
 
-/* Detaches all queued post nodes from window and updates byte totals (registry lock held). */
+/*
+ * Detaches a row's queued parcels and counts them off the totals (registry
+ * lock held): all of them, or, when all is 0, only the posts, leaving the
+ * parcels of bridges between message ports queued in their order.
+ */
 static struct opener_post_node *
 opener_detach_posts(
 	struct view_openers *openers,
-	struct opener_window *window)
+	struct opener_window *window,
+	int all)
 {
 	struct opener_post_node *head;
+	struct opener_post_node *tail;
+	struct opener_post_node *kept_head;
+	struct opener_post_node *kept_tail;
+	struct opener_post_node *node;
+	struct opener_post_node *next;
+	size_t kept;
+	size_t kept_bytes;
 
-	/* Detaches the linked list and clears the row's post counters. */
-	head = window->post_head;
-	window->post_head = NULL;
-	window->post_tail = NULL;
-	window->post_count = 0U;
-	window->close_left = 0U;
-	openers->total_bytes -= window->post_bytes;
-	window->post_bytes = 0U;
+	/* Splits the queue into the parcels that go and those that stay. */
+	head = NULL;
+	tail = NULL;
+	kept_head = NULL;
+	kept_tail = NULL;
+	kept = 0U;
+	kept_bytes = 0U;
+	for (node = window->post_head; node != NULL; node = next) {
+		next = node->next;
+		node->next = NULL;
+
+		/* A bridge's parcel stays for the next document unless the window goes. */
+		if (!all && node->parcel.kind == OPENER_PARCEL_PORT) {
+			if (kept_tail != NULL) {
+				kept_tail->next = node;
+			} else {
+				kept_head = node;
+			}
+			kept_tail = node;
+			kept++;
+			kept_bytes += node->parcel.bytes;
+			continue;
+		}
+
+		/* Every other one goes. */
+		if (tail != NULL) {
+			tail->next = node;
+		} else {
+			head = node;
+		}
+		tail = node;
+	}
+
+	/* The row and the instance count only what stays. */
+	window->post_head = kept_head;
+	window->post_tail = kept_tail;
+	window->post_count = kept;
+	window->close_left = kept;
+	openers->total_bytes -= window->post_bytes - kept_bytes;
+	window->post_bytes = kept_bytes;
 
 	/* Succeeded: caller releases the returned chain outside the lock. */
 	return head;

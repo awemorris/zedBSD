@@ -835,9 +835,10 @@ uas_publish_media(struct uas_disk *owner, const struct uas_media *media)
 	owner->partitions_pending = UAS_TABLE_TRIES;
 	owner->media_recovery_attempted = 0;
 	owner->disk = disk;
-	kern_logf("usb-uas: %s blocks=%llu block-size=%u policy=%u %s\n",
-	    disk->d_name, (unsigned long long)owner->blocks, owner->block_size,
-	    (unsigned)owner->policy, owner->transport.super_speed ? "super-speed" : "high-speed");
+	kern_logf_debug(KERN_LOG_CLASS_USB,
+		"usb-uas: %s blocks=%llu block-size=%u policy=%u %s\n",
+		disk->d_name, (unsigned long long)owner->blocks, owner->block_size,
+		(unsigned)owner->policy, owner->transport.super_speed ? "super-speed" : "high-speed");
 	return 0;
 
 failed:

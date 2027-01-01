@@ -478,6 +478,16 @@ kern_logf(
 }
 
 void
+kern_logf_debug(
+	enum kern_log_class log_class,
+	const char *format,
+	...)
+{
+	(void)log_class;
+	(void)format;
+}
+
+void
 kern_text_reveal(void)
 {
 }

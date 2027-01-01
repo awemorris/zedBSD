@@ -3556,7 +3556,7 @@ cpuperf_measure_all(void)
 
 		/* Counts the kind and reports its rate. */
 		measured++;
-		kern_logf("cpuperf: cpu %u (kind %u) runs at most about %u MHz\n", cpu, kind, mhz);
+		kern_logf_debug(KERN_LOG_CLASS_POWER, "cpuperf: cpu %u (kind %u) runs at most about %u MHz\n", cpu, kind, mhz);
 	}
 
 	/* Measures the relative performance from the rates. */

@@ -220,8 +220,8 @@ kern_log_boot_step(
  * length: its bytes.  It need not be terminated.  NULL or a length of 0
  * names no class.  Names are separated by commas; i915, xe, nvrtx,
  * amdrdna, videocore, powervr, mali, ghci, venus, boot, hal, ucsi, platform,
- * storage, usb, net, gpu, all and off are known.  A name the log does not
- * know is left out, and one record
+ * storage, usb, net, input, acpi, audio, power, gpu, all and off are known.
+ * A name the log does not know is left out, and one record
  * "kmsg: kmsg.debug= names no class NAME; it is ignored\n" is logged for
  * it, NAME cut at 15 bytes.  Bytes that are not names or commas need no
  * refusal here: the parse of the boot parameters refuses them later and

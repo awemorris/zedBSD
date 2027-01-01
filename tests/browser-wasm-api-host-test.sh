@@ -4,7 +4,8 @@
 # there; without it the checks of tests/browser-wasm/api-module.js,
 # api-instance.js, api-async.js, api-memory.js, api-table.js, api-global.js,
 # api-tag.js, api-exception.js, api-exception-old.js (the instructions try, catch, catch_all, throw, rethrow
-# and delegate) and api-exception-new.js (exnref, try_table and throw_ref) pass in "browser --js", and
+# and delegate), api-exception-new.js (exnref, try_table and throw_ref) and api-tail.js (return_call and
+# return_call_indirect) pass in "browser --js", and
 # tests/browser-wasm/api-page.html passes in a window, a Worker and two
 # frames, served on 127.0.0.1.  tests/browser-wasm/clone.js
 # checks a Module's structured clone, whose memory is weighed last as well.  tests/browser-wasm/later.js
@@ -90,6 +91,7 @@ script api-tag.js 1 2 3 4 5 6 7
 script api-exception.js 1 2 3 4 5 6 7 8 9
 script api-exception-old.js 1 2 3 4 5 6 7 8 9 10 11 13 j s v l n d t w r
 script api-exception-new.js types null catch order label value mix border object import share gc
+script api-tail.js loop share value import try outer error stack
 
 # The memory of 2 GiB is checked unless the machine refuses it.
 if grep -q '^SKIP large' "$work/api-memory.log"; then
@@ -153,7 +155,7 @@ page() {
 BROWSER_WASM=0 timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" api-page.html >"$work/page-hidden.log" 2>"$work/page-hidden.err"
 page hidden 4 $?
 timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" api-page.html >"$work/page-shown.log" 2>"$work/page-shown.err"
-page shown 75 $?
+page shown 77 $?
 
 # Judges a run of a page of later.js or later-end.js: its log, the prefix of its lines, the status of the run and the
 # number of checks that must pass.

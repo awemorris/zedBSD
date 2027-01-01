@@ -86,6 +86,15 @@ In the lines of the driver
 is the number of the controller, counting from 0, and
 .I p
 the number of the port.
+.PP
+The lines of a controller that attached, of an identified disk and of its name
+are diagnostic records: they are in the kernel log
+.RB ( dmesg )
+and are drawn on the console only with the boot parameter
+.BR kmsg.debug=storage .
+The other lines are drawn as they come.
+At the start of the system the console shows one line for each disk, with its
+name, size, model and partitions.
 .TP
 .BI "ahci" n ": PCI " address " class=" c " version=" v " cap=" c " ports=" mask " slots=" s " " irq
 A controller attached.

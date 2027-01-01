@@ -95,6 +95,16 @@ VM_RAW_OPERATION(CALL_WIDE, 5, "C")
 VM_RAW_OPERATION(CALL_INDIRECT, 5, "C")
 VM_RAW_OPERATION(CALL_INDIRECT_WIDE, 6, "C")
 
+/*
+ * Calls in the place of a return: the callee's frame takes the running one's
+ * place, and its results go where the running one's would.  The words are
+ * those of the call of the same name; the results' counts are the unit's own.
+ */
+VM_RAW_OPERATION(RETURN_CALL, 3, "C")
+VM_RAW_OPERATION(RETURN_CALL_WIDE, 5, "C")
+VM_RAW_OPERATION(RETURN_CALL_INDIRECT, 5, "C")
+VM_RAW_OPERATION(RETURN_CALL_INDIRECT_WIDE, 6, "C")
+
 /* Values.  SELECT takes the first of its two registers when the third is not zero, the second when it is. */
 VM_RAW_OPERATION(MOVE, 2, "d r-")
 VM_RAW_OPERATION(CONST32, 2, "d I")

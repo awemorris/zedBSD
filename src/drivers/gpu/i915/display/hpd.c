@@ -1142,7 +1142,7 @@ i915_hpd_tc_reset_work(
 	}
 
 	/* The link must go: the output on the port stops. */
-	kern_logf("i915: hpd TC%u: the link has had no DisplayPort partner for %u ms: its output stops\n", reset->tc + 1U, I915_HPD_TC_RESET_MS);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: hpd TC%u: the link has had no DisplayPort partner for %u ms: its output stops\n", reset->tc + 1U, I915_HPD_TC_RESET_MS);
 	drv_i915_present_tc_partner_gone(world->display, reset->tc);
 }
 
@@ -1525,7 +1525,7 @@ i915_hpd_link(
 		needs = drv_i915_xd_tc_ports_link_needs_reset(world->tc, (unsigned)tc);
 		if (needs) {
 			(void)drv_i915_delayed_queue(&world->tq, &world->tc_reset[tc].work, I915_HPD_TC_RESET_MS);
-			kern_logf("i915: hpd TC%d: the link lost its DisplayPort partner: looking again in %u ms\n", tc + 1, I915_HPD_TC_RESET_MS);
+			kern_logf_debug(KERN_LOG_CLASS_I915, "i915: hpd TC%d: the link lost its DisplayPort partner: looking again in %u ms\n", tc + 1, I915_HPD_TC_RESET_MS);
 			return;
 		}
 	}
