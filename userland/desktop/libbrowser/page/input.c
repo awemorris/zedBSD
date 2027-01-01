@@ -34,6 +34,7 @@
 #include "page/page.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -132,6 +133,7 @@ static const struct input_scroll_key input_scroll_keys[] = {
 	{ "End", PAGE_SCROLL_BOTTOM }
 };
 
+static double input_pad_rest(double *told, double move);
 static struct dom_node *input_key_target(struct page *page);
 static struct dom_node *input_scroll_start(struct page *page);
 static struct dom_element *input_focused(struct page *page);
@@ -501,6 +503,104 @@ page_wheel_event(
 
 	/* Succeeded: the event is dispatched. */
 	return 0;
+}
+
+/*
+ * A touch pad's scroll gesture begins at a place of the page with its first
+ * move: the page hears of it as a turn of the wheel it may stop
+ * (page->pad_turns is 1 then), unless a frame there was told.
+ */
+int
+page_pad_begin(
+	struct page *page,
+	uint32_t gesture,
+	const struct page_pointer *pointer,
+	int tells)
+{
+	int canceled;
+	int error;
+
+	/* The gesture, its place, and its first move as told already. */
+	page->pad_gesture = gesture;
+	page->pad_x = pointer->x;
+	page->pad_y = pointer->y;
+	page->pad_client_x = pointer->client_x;
+	page->pad_client_y = pointer->client_y;
+	page->pad_told_x = pointer->delta_x;
+	page->pad_told_y = pointer->delta_y;
+	page->pad_turns = 0;
+	page->pad_still = 0;
+	if (!tells)
+		return 0;
+
+	/* The page's wheel event, which may stop the gesture's scroll. */
+	error = page_wheel_event(page, pointer, 1, &canceled);
+	if (error != 0)
+		return error;
+	if (canceled)
+		page->pad_turns = 1;
+
+	/* Succeeded: the page was told. */
+	return 0;
+}
+
+/*
+ * Makes a move of the touch pad's scroll gesture a turn of the wheel at the
+ * gesture's place, less what the page has heard of already.  Returns 1, or 0
+ * when nothing is left of the move.
+ */
+int
+page_pad_move(
+	struct page *page,
+	double delta_x,
+	double delta_y,
+	struct page_pointer *turn)
+{
+	/* The place where the gesture began. */
+	memset(turn, 0, sizeof(*turn));
+	turn->x = page->pad_x;
+	turn->y = page->pad_y;
+	turn->client_x = page->pad_client_x;
+	turn->client_y = page->pad_client_y;
+
+	/* What the page has not heard of. */
+	turn->delta_x = input_pad_rest(&page->pad_told_x, delta_x);
+	turn->delta_y = input_pad_rest(&page->pad_told_y, delta_y);
+	if (turn->delta_x == 0.0 && turn->delta_y == 0.0)
+		return 0;
+
+	/* Succeeded: a turn for the page. */
+	return 1;
+}
+
+/* Takes what the page was told of along an axis (told, which keeps the rest of it) off a move, and gives what is left; a move the other way ends it. */
+static double
+input_pad_rest(
+	double *told,
+	double move)
+{
+	double left;
+
+	/* Nothing was told, or nothing moves. */
+	if (*told == 0.0 || move == 0.0)
+		return move;
+
+	/* The other way. */
+	if ((*told > 0.0) != (move > 0.0)) {
+		*told = 0.0;
+		return move;
+	}
+
+	/* The whole move was told. */
+	if (fabs(move) <= fabs(*told)) {
+		*told -= move;
+		return 0.0;
+	}
+
+	/* A part of it. */
+	left = move - *told;
+	*told = 0.0;
+	return left;
 }
 
 /*

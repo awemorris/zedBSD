@@ -10,7 +10,7 @@
  *
  *   browser [--display=NAME] [--width=N] [--height=N] [--ca-file=PEM] [--no-gpu] [--no-video-layer] [URL]
  *   browser --dump=dom|style|layout|paint [--width=N] [--height=N] [--font=PATH] FILE
- *   browser --run [--width=N] [--height=N] [--screen=WxH] [--device-scale=S] [--rescale=S] [--color-scheme=light|dark] [--click=X,Y] [--wheel=X,Y,DY[,DY...]] [--drag=X,Y,DY[,DY...]] [--fling=X,Y,VY,DY[,DY...]] [--key=K[,K...]] [--steps=S[;S...]] [--output=OUT.ppm] [--no-fullscreen] FILE
+ *   browser --run [--width=N] [--height=N] [--screen=WxH] [--device-scale=S] [--rescale=S] [--color-scheme=light|dark] [--click=X,Y] [--wheel=X,Y,DY[,DY...]] [--drag=X,Y,DY[,DY...]] [--fling=X,Y,VY,DY[,DY...]] [--pad=X,Y,DY[,DY...]] [--key=K[,K...]] [--steps=S[;S...]] [--output=OUT.ppm] [--no-fullscreen] FILE
  *   browser --dump=ast [--module] [--strict] FILE.js
  *   browser --dump=tokens [--module] FILE.js
  *   browser --dump=ast-positions [--module] [--strict] FILE.js
@@ -89,8 +89,10 @@
  * each distance in turn, 50 ms apart; --drag=X,Y,DY[,DY...] takes a scroll
  * gesture there (a finger on the screen), moving by each distance 50 ms apart
  * and then letting go; --fling=X,Y,VY,DY[,DY...] is a --drag whose finger lets
- * go while it moves the scroll at VY pixels a second.  Each is carried out in
- * the order given, after the --click, with the page settling after each.
+ * go while it moves the scroll at VY pixels a second; --pad=X,Y,DY[,DY...] is a
+ * --drag of a touch pad's two fingers, which the page hears as a wheel.  Each is
+ * carried out in the order given, after the --click, with the page settling
+ * after each.
  *
  * --key=K[,K...] (--run) presses and lets go of each key in turn at the
  * focused element (after the --click), the page settling after each: a name
@@ -175,6 +177,7 @@
 #define MAIN_GESTURE_WHEEL	0
 #define MAIN_GESTURE_DRAG	1
 #define MAIN_GESTURE_FLING	2
+#define MAIN_GESTURE_PAD	3
 
 /*
  * What the program was asked to do.
@@ -1171,8 +1174,15 @@ main_gesture(
 			velocity = value;
 			continue;
 		}
-		if (gesture && index == first)
+		if (kind == MAIN_GESTURE_PAD && index == first) {
+			/* A touch pad's moves wait for the view's answer, as the window's do. */
+			(void)browser_view_scroll_begin_pad(page->view, number, (float)x, (float)y, 0.0f, (float)value);
+			main_pause(page);
+		} else if (gesture && index == first) {
 			(void)browser_view_scroll_begin(page->view, number, (float)x, (float)y, 0.0f, (float)value);
+		}
+
+		/* The distance. */
 		if (gesture)
 			(void)browser_view_scroll_by(page->view, number, 0.0f, (float)value);
 		else
@@ -1181,7 +1191,7 @@ main_gesture(
 	}
 
 	/* The finger is let go. */
-	if (kind == MAIN_GESTURE_DRAG)
+	if (kind == MAIN_GESTURE_DRAG || kind == MAIN_GESTURE_PAD)
 		(void)browser_view_scroll_end(page->view, number);
 	if (kind == MAIN_GESTURE_FLING)
 		(void)browser_view_scroll_release(page->view, number, 0.0f, (float)velocity);
@@ -2570,12 +2580,16 @@ main_parse(
 			value = main_value(argv[index], "--fling=");
 			kind = MAIN_GESTURE_FLING;
 		}
+		if (value == NULL) {
+			value = main_value(argv[index], "--pad=");
+			kind = MAIN_GESTURE_PAD;
+		}
 		if (value != NULL) {
 			error = main_gesture(NULL, value, kind, 0U);
 			if (error != 0)
 				return error;
 			if (options->gesture_count == MAIN_GESTURES) {
-				fprintf(stderr, "browser: too many --wheel, --drag and --fling\n");
+				fprintf(stderr, "browser: too many --wheel, --drag, --fling and --pad\n");
 				return EINVAL;
 			}
 
@@ -2878,7 +2892,8 @@ main_usage(
 		"                        [--mono-font=PATH] [--fallback-font=PATH] FILE\n"
 		"       browser --run [--width=N] [--height=N] [--screen=WxH] [--device-scale=S] [--rescale=S] [--color-scheme=light|dark]\n"
 		"                        [--click=X,Y] [--wheel=X,Y,DY[,DY...]] [--drag=X,Y,DY[,DY...]]\n"
-		"                        [--fling=X,Y,VY,DY[,DY...]] [--key=K[,K...]] [--steps=S[;S...]]\n"
+		"                        [--fling=X,Y,VY,DY[,DY...]] [--pad=X,Y,DY[,DY...]]\n"
+		"                        [--key=K[,K...]] [--steps=S[;S...]]\n"
 		"                        [--output=OUT.ppm] [--no-fullscreen] FILE\n"
 		"       browser --render|--render-gpu --output=OUT.ppm [--width=N] [--height=N] [--font=PATH] [--async]\n"
 		"                        [--mono-font=PATH] [--fallback-font=PATH] [--render-frames=1..360] FILE\n"

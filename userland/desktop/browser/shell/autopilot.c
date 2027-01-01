@@ -20,6 +20,7 @@
  *   window N | close | wait-window N MS
  *   wait-quiet MS LIMIT [#id] | wait-play LIMIT
  *   touch-down ID T | touch-move ID T | touch-up ID | touch-cancel
+ *   fingers T DX DY | fingers-up
  *
  * A target T is "X,Y" (a place in the view's pixels), "#id" (the middle of
  * the element the page reported with a "@@RECT id x y w h" console line,
@@ -35,6 +36,9 @@
  * wl_touch events, so that the fingers' gestures, the scroller and the
  * decision who has the fingers (touch.c) carry them out as they carry the
  * screen's; a wait (settle) between them gives the time a finger takes.
+ * "fingers" puts the pointer at T and scrolls a touch pad's two fingers there
+ * by DX, DY pixels (right and down), and "fingers-up" lifts them; both are
+ * queued as the window queues a touch pad's scrolling.
  * "key" gives the view its key directly; "escape" queues Esc in the window's
  * input as the keyboard's arrives, so that the shell's own shortcuts see it.
  * "ime-preedit" and "ime-commit" queue the input method's composed or committed
@@ -845,6 +849,8 @@ autopilot_command(
 	int found;
 	double largest_x;
 	double largest_y;
+	float x;
+	float y;
 	int error;
 	int differs;
 
@@ -1108,6 +1114,26 @@ autopilot_command(
 	/* The fingers' commands go through the window's touch queue. */
 	if (strncmp(words[0], "touch-", 6) == 0) {
 		autopilot_touch(autopilot, window, words, count);
+		return;
+	}
+
+	/* A touch pad's two fingers scroll at a place, or lift. */
+	differs = strcmp(words[0], "fingers-up");
+	if (differs == 0 && count == 1U) {
+		autopilot_touch_push(window, SHELL_TOUCH_PAD_STOP, -1, 0.0f, 0.0f);
+		return;
+	}
+	differs = strcmp(words[0], "fingers");
+	if (differs == 0 && count == 4U) {
+		error = autopilot_resolve(autopilot, words[1], &x, &y);
+		if (error != 0) {
+			printf("ZBROWSER AUTOPILOT norect %s\n", words[1]);
+			fflush(stdout);
+			return;
+		}
+		window->pointer_x = (int)x;
+		window->pointer_y = (int)y;
+		autopilot_touch_push(window, SHELL_TOUCH_PAD, -1, (float)atof(words[2]), (float)atof(words[3]));
 		return;
 	}
 

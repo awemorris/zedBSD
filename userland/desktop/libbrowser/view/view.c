@@ -711,6 +711,8 @@ struct browser_view {
 	float scroll_begin_y;
 	float scroll_begin_dx;
 	float scroll_begin_dy;
+	/* The program's scroll gesture that began last is a touch pad's. */
+	int scroll_begin_pad;
 	float press_x;
 	float press_y;
 	/* The view's place of the last press of the secondary button, which the program is told for its menu. */
@@ -1096,6 +1098,10 @@ static uint64_t view_route_at(struct browser_view *view, uint64_t frame, float x
 static const struct paint_item *view_route_frame_item(const struct paint_list *list, uint64_t frame);
 static int view_route_page_hits(struct browser_view *view, float x, float y, uint64_t frame);
 static int view_route_pointer(struct browser_view *view, float x, float y, const char *type, int button, uint32_t modifiers, float delta_x, float delta_y, int held, uint32_t contact);
+static int view_scroll_start(struct browser_view *view, uint32_t gesture, float x, float y, float dx, float dy);
+static int view_scroll_pad_begin(struct browser_view *view, uint32_t gesture, int framed);
+static int view_scroll_pad_nowhere(struct browser_view *view);
+static int view_scroll_pad_move(struct browser_view *view, uint32_t gesture, double dx, double dy);
 static int view_scroll_choose(struct browser_view *view, uint32_t gesture, float x, float y, float dx, float dy, int framed);
 static int view_scroll_finish(struct browser_view *view, uint32_t gesture, int released, float vx, float vy);
 static void view_scroll_answer_keep(struct browser_view *view, uint32_t gesture, const struct browser_scroll_target *target);
@@ -4255,14 +4261,70 @@ browser_view_scroll_begin(
 	float dx,
 	float dy)
 {
-	int asked;
+	int windowed;
 	int error;
 
 	/* A view of its own threads: the program's thread only queues it. */
 	if (gesture == 0U)
 		return EINVAL;
-	if (view_front_window(view))
-		return view_front_scroll_gesture(view, 0, gesture, x, y, dx, dy);
+	windowed = view_front_window(view);
+	if (windowed) {
+		error = view_front_scroll_gesture(view, FRONT_GESTURE_BEGIN, gesture, x, y, dx, dy);
+		return error;
+	}
+
+	/* Fingers on the screen, or a wheel's question: the page hears of no wheel. */
+	view->scroll_begin_pad = 0;
+	error = view_scroll_start(view, gesture, x, y, dx, dy);
+	return error;
+}
+
+/* The same for a touch pad's fingers, whose moves the page hears of as turns of the wheel. */
+int
+browser_view_scroll_begin_pad(
+	struct browser_view *view,
+	uint32_t gesture,
+	float x,
+	float y,
+	float dx,
+	float dy)
+{
+	int windowed;
+	int error;
+
+	/* A view of its own threads: the program's thread only queues it. */
+	if (gesture == 0U)
+		return EINVAL;
+	windowed = view_front_window(view);
+	if (windowed) {
+		error = view_front_scroll_gesture(view, FRONT_GESTURE_BEGIN_PAD, gesture, x, y, dx, dy);
+		return error;
+	}
+
+	/* The page is told of it where its scroller is chosen. */
+	view->scroll_begin_pad = 1;
+	error = view_scroll_start(view, gesture, x, y, dx, dy);
+	return error;
+}
+
+/* Begins the program's scroll gesture (view->scroll_begin_pad says whose): its place is kept, and its scroller is chosen or a frame is asked. */
+static int
+view_scroll_start(
+	struct browser_view *view,
+	uint32_t gesture,
+	float x,
+	float y,
+	float dx,
+	float dy)
+{
+	int asked;
+	int error;
+
+	/* Where it begins. */
+	view->scroll_begin_x = x;
+	view->scroll_begin_y = y;
+	view->scroll_begin_dx = dx;
+	view->scroll_begin_dy = dy;
 
 	/* The page's clock first; a gesture a frame still has is over. */
 	view_page_time_sync(view);
@@ -4309,7 +4371,15 @@ view_scroll_choose(
 	int held;
 	int picks;
 	int snaps;
+	int stopped;
+	int turns;
 	int error;
+
+	/* A touch pad's page hears of the first move before its scroller is looked for. */
+	stopped = 0;
+	if (view->scroll_begin_pad)
+		stopped = view_scroll_pad_begin(view, gesture, framed);
+	turns = stopped;
 
 	/* The scroller under the place, on the page as it is now (none: the page's own). */
 	scroller = NULL;
@@ -4320,7 +4390,10 @@ view_scroll_choose(
 	error = 0;
 	if (view->page != NULL) {
 		error = view_update(view);
-		if (error == 0 && page_picker_shown(view->page)) {
+		if (stopped) {
+			/* The page's listeners have the gesture, and nothing scrolls by itself. */
+			held = 1;
+		} else if (error == 0 && page_picker_shown(view->page)) {
 			/*
 			 * A list that scrolls, under the place, is the gesture's.  Otherwise the program gives the gesture's
 			 * distances to browser_view_wheel, which the picker takes.
@@ -4356,15 +4429,23 @@ view_scroll_choose(
 				}
 			}
 		}
+
+		/* A touch pad's moves where nothing scrolls are turns of the wheel too. */
+		if (view->scroll_begin_pad && scroller == NULL && !picks && !turns)
+			turns = view_scroll_pad_nowhere(view);
+
+		/* What the gesture moves. */
 		view->page->scroll_latch = scroller;
 		view->page->scroll_gesture = gesture;
 		view->page->picker_gesture = picks ? gesture : 0U;
+		if (view->scroll_begin_pad)
+			view->page->pad_turns = turns;
 
 		/* A finger stops a scroll under way; a scroller that snaps takes the gesture as a run, which may not go past its stops. */
 		if (scroller != NULL && scroller->type == DOM_ELEMENT) {
 			page_scroll_motion_stop(view->page, scroller);
 			snaps = page_snap_range(view->page, scroller, &state);
-		} else if (scroller == NULL && !held && !picks) {
+		} else if (scroller == NULL && !held && !picks && !turns) {
 			/* The gesture takes the page's own scroll, which may move by itself. */
 			page_scroll_motion_stop(view->page, &view->page->document->node);
 		}
@@ -4387,7 +4468,111 @@ view_scroll_choose(
 		answer.height = state.height;
 		answer.snaps = snaps;
 	}
+
+	/* Turns of the wheel go any way. */
+	if (turns) {
+		answer.kind = BROWSER_SCROLL_TARGET_INNER;
+		answer.low_x = -VIEW_REMOTE_SCROLL_RANGE;
+		answer.high_x = VIEW_REMOTE_SCROLL_RANGE;
+		answer.low_y = -VIEW_REMOTE_SCROLL_RANGE;
+		answer.high_y = VIEW_REMOTE_SCROLL_RANGE;
+		answer.width = (double)view->width;
+		answer.height = (double)view->height;
+	}
 	view_scroll_answer_keep(view, gesture, &answer);
+	return error;
+}
+
+/* Tells the page of the first move of a touch pad's gesture (framed: a frame there was told instead): 1 when a listener stopped it. */
+static int
+view_scroll_pad_begin(
+	struct browser_view *view,
+	uint32_t gesture,
+	int framed)
+{
+	struct page_pointer pointer;
+	int shown;
+	int error;
+
+	/* The page as it is now. */
+	if (view->page == NULL)
+		return 0;
+	error = view_update(view);
+	if (error != 0)
+		return 0;
+
+	/* While a select picker is open the page hears no wheel. */
+	shown = page_picker_shown(view->page);
+	view_pointer_at(view, view->scroll_begin_x, view->scroll_begin_y, BROWSER_BUTTON_PRIMARY, 0, &pointer);
+	pointer.button = 0;
+	if (!shown) {
+		pointer.delta_x = (double)view->scroll_begin_dx;
+		pointer.delta_y = (double)view->scroll_begin_dy;
+	}
+
+	/* The wheel event. */
+	error = page_pad_begin(view->page, gesture, &pointer, !framed && !shown);
+	view_changed(view);
+	if (error != 0 || view->page == NULL)
+		return 0;
+	if (view->page->pad_turns)
+		return 1;
+
+	/* Nothing stopped it. */
+	return 0;
+}
+
+/* Tells whether the page itself cannot scroll, or an open select picker takes the wheel. */
+static int
+view_scroll_pad_nowhere(
+	struct browser_view *view)
+{
+	double largest_x;
+	double largest_y;
+	int shown;
+	int error;
+
+	/* The picker. */
+	shown = page_picker_shown(view->page);
+	if (shown)
+		return 1;
+
+	/* The page's range. */
+	error = browser_view_scroll_range(view, &largest_x, &largest_y);
+	if (error != 0 || largest_y <= 0.0)
+		return 1;
+
+	/* It scrolls. */
+	return 0;
+}
+
+/* Gives the page a move of a touch pad's gesture as the wheel's: one that only tells it, or a turn where the gesture's moves are turns. */
+static int
+view_scroll_pad_move(
+	struct browser_view *view,
+	uint32_t gesture,
+	double dx,
+	double dy)
+{
+	struct page_pointer turn;
+	int left;
+	int error;
+
+	/* What the page has not heard of. */
+	if (view->page->pad_gesture != gesture)
+		return 0;
+	left = page_pad_move(view->page, dx, dy, &turn);
+	if (!left)
+		return 0;
+
+	/* A turn of the wheel, which the page or the scroller under it takes. */
+	if (view->page->pad_turns) {
+		error = browser_view_wheel(view, view->scroll_begin_x, view->scroll_begin_y, (float)turn.delta_x, (float)turn.delta_y, 0U);
+		return error;
+	}
+
+	/* The page only hears of the scroller's move. */
+	error = browser_view_wheel_notify(view, view->scroll_begin_x, view->scroll_begin_y, (float)turn.delta_x, (float)turn.delta_y, 0U);
 	return error;
 }
 
@@ -4426,6 +4611,7 @@ view_scroll_frame_begin(
 		return 0;
 	pointer.delta_x = (double)dx;
 	pointer.delta_y = (double)dy;
+	pointer.pad = view->scroll_begin_pad;
 	error = view_remotes_scroll_ask(view_scroll_remotes(view), frame, gesture, &pointer);
 	if (error == ENOENT)
 		return 0;
@@ -4436,10 +4622,6 @@ view_scroll_frame_begin(
 	view->scroll_frame_until = wb_os_monotonic_ns();
 	if (error == 0)
 		view->scroll_frame_until += VIEW_SCROLL_FRAME_NS;
-	view->scroll_begin_x = x;
-	view->scroll_begin_y = y;
-	view->scroll_begin_dx = dx;
-	view->scroll_begin_dy = dy;
 	return 1;
 }
 
@@ -4618,8 +4800,15 @@ browser_view_scroll_by(
 			view_changed(view);
 		return 0;
 	}
-	if (view->page->scroll_latch == NULL)
+
+	/* A page hears of a touch pad's moves, which its listeners may answer with another page or another gesture's end. */
+	error = view_scroll_pad_move(view, gesture, (double)dx, (double)dy);
+	if (error != 0)
+		return error;
+	if (view->page == NULL || view->page->scroll_gesture != gesture || view->page->scroll_latch == NULL)
 		return 0;
+
+	/* The scroller moves. */
 	view_page_time_sync(view);
 	error = view_update(view);
 	if (error != 0)

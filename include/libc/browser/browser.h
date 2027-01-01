@@ -1889,6 +1889,14 @@ int browser_view_touch_actions_used(const struct browser_view *view);
  * passive is on the way from the place up to the window, or the place is in a frame (of the page, or of another agent).
  * A program that scrolls the page itself for a wheel leaves a wheel over a place with this answer to browser_view_wheel;
  * for a wheel it scrolled the page for, it calls browser_view_wheel_notify (declared with browser_view_wheel).
+ *
+ * browser_view_scroll_begin_pad begins the gesture of a touch pad's fingers, which a page hears as turns of the wheel.
+ * (dx, dy) is their first move: the page is told of it at once and may stop it.  The program then gives every move, the
+ * first one and the glide's too, to browser_view_scroll_by, and the page hears of all but what it was told of already.
+ * For an inner scroller that is before the scroller moves; for the page's own scroll (BROWSER_SCROLL_TARGET_PAGE or
+ * _HELD), which the program places, the page only hears of the move.  Where the page stopped the first move, or where
+ * nothing scrolls, the answer is an inner scroller of a wide range: each move of it is a turn of the wheel at the gesture's
+ * place, as browser_view_wheel's.  (The view's options and BROWSER_API_VERSION are unchanged, a call added.)
  */
 #define BROWSER_SCROLL_TARGET_PAGE	0
 #define BROWSER_SCROLL_TARGET_INNER	1
@@ -1908,6 +1916,7 @@ struct browser_scroll_target {
 };
 
 int browser_view_scroll_begin(struct browser_view *view, uint32_t gesture, float x, float y, float dx, float dy);
+int browser_view_scroll_begin_pad(struct browser_view *view, uint32_t gesture, float x, float y, float dx, float dy);
 int browser_view_scroll_target(const struct browser_view *view, uint32_t gesture, struct browser_scroll_target *target);
 int browser_view_scroll_by(struct browser_view *view, uint32_t gesture, float dx, float dy);
 int browser_view_scroll_end(struct browser_view *view, uint32_t gesture);
