@@ -935,7 +935,9 @@ page_media_type_at(
  * Finds the image a press at a point of the document (whole pixels, the
  * scroll included) would drag: an <img> of the page's own document that the
  * point hits and whose draggable attribute does not refuse it.  What is
- * drawn over it, a canvas, a video and an inline svg are not dragged.
+ * drawn over it, a canvas, a video and an inline svg are not dragged, and
+ * while the mouse's main button is held nothing is when the page canceled
+ * its pointerdown or mousedown.
  * Gives its decoded bitmap (the page's, borrowed while the page lives) and
  * the absolute URL of its source (empty when its element has no src).
  * Returns 0, ENOENT when no such image is there, or an errno value.
@@ -948,6 +950,7 @@ page_image_at(
 	const struct img_bitmap **bitmap,
 	struct wb_buffer *source)
 {
+	const struct page_pointer_state *press;
 	const struct layout_box *box;
 	const struct layout_tree *tree;
 	const struct dom_attribute *attribute;
@@ -964,6 +967,11 @@ page_image_at(
 	*bitmap = NULL;
 	(void)page_layout_current(page);
 	if (!page->laid_out || page->layout.root == NULL)
+		return ENOENT;
+
+	/* A press under way that the page canceled, or that landed on nothing it may drag, drags no image. */
+	press = &page->pointers[0];
+	if ((press->buttons & 1U) != 0U && !press->down_drags)
 		return ENOENT;
 
 	/* The node under the point, in the page's own document. */

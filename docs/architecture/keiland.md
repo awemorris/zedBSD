@@ -964,6 +964,8 @@ it, canceling `mousemove` does not.
   from then on. Only an `<img>` the press hits is given. An inline svg, a
   canvas, a video, what lies over an image, and an image with
   `draggable="false"` give none, so a press on them selects or stays the page's.
+  A press whose `pointerdown` or `mousedown` the page canceled drags no image
+  either: a map or a slider that pans its pictures keeps the moves.
 - **A drop of the dragged selection** over the same tab's page goes into an
   input of a text type, a text area or an editing host (a plain-text one takes
   the plain text), at the point under the pointer and never inside the dragged
