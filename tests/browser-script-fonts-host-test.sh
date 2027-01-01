@@ -34,6 +34,7 @@ SCRIPTS = [
     ("Lepcha", (0x1C3B,)),
     ("Inscriptional Pahlavi", (0x10B69,)),
     ("Balinese", (0x1B61,)),
+    ("Egyptian Hieroglyphs", (0x1318F, 0x13083, 0x13362, 0x131FC, 0x1319D, 0x13286)),
 ]
 # Two characters Unicode has not assigned: the box, and a proof that the box is one picture.
 MISSING = (0x0378, 0x0379)

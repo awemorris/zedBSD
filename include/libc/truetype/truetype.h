@@ -75,11 +75,12 @@ enum truetype_script {
 	TRUETYPE_SCRIPT_TAGBANWA,
 	TRUETYPE_SCRIPT_LEPCHA,
 	TRUETYPE_SCRIPT_PAHLAVI,
-	TRUETYPE_SCRIPT_BALINESE
+	TRUETYPE_SCRIPT_BALINESE,
+	TRUETYPE_SCRIPT_EGYPTIAN
 };
 
 /* How many scripts follow TRUETYPE_SCRIPT_NONE. */
-#define TRUETYPE_SCRIPTS 29
+#define TRUETYPE_SCRIPTS 30
 
 /*
  * Where one glyph sits and how far the pen moves after it.

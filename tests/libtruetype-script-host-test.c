@@ -122,6 +122,8 @@ static const struct expected last_expected[] = {
 	{ 0xfb13U, TRUETYPE_SCRIPT_ARMENIAN },
 	{ 0x1065aU, TRUETYPE_SCRIPT_LINEAR_A },
 	{ 0x10b69U, TRUETYPE_SCRIPT_PAHLAVI },
+	{ 0x13083U, TRUETYPE_SCRIPT_EGYPTIAN },
+	{ 0x1342fU, TRUETYPE_SCRIPT_EGYPTIAN },
 	{ 0x1d400U, TRUETYPE_SCRIPT_MATH },
 	{ 0x1e7e0U, TRUETYPE_SCRIPT_ETHIOPIC }
 };
@@ -157,7 +159,8 @@ static const char *const names_expected[] = {
 	"keiland-tagbanwa.ttf",
 	"keiland-lepcha.ttf",
 	"keiland-pahlavi.ttf",
-	"keiland-balinese.ttf"
+	"keiland-balinese.ttf",
+	"keiland-egyptian.ttf"
 };
 
 int

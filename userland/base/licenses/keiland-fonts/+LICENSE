@@ -194,3 +194,9 @@ version=2.006
 license=OFL-1.1
 www=https://github.com/notofonts/balinese
 files=NotoSansBalinese-OFL.txt
+
+name=Noto Sans Egyptian Hieroglyphs
+version=2.002
+license=OFL-1.1
+www=https://github.com/notofonts/egyptian-hieroglyphs
+files=NotoSansEgyptianHieroglyphs-OFL.txt

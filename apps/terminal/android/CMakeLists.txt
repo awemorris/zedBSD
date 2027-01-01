@@ -132,6 +132,7 @@ set(MIKUTERM_SHARE
 	"fonts/keiland-lepcha.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-lepcha/NotoSansLepcha-Regular.ttf"
 	"fonts/keiland-pahlavi.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-inscriptional-pahlavi/NotoSansInscriptionalPahlavi-Regular.ttf"
 	"fonts/keiland-balinese.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-balinese/NotoSansBalinese-Regular.ttf"
+	"fonts/keiland-egyptian.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-egyptian-hieroglyphs/NotoSansEgyptianHieroglyphs-Regular.ttf"
 	"licenses/zedBSD-LICENSE.txt=${MIKUTERM_ROOT}/LICENSE"
 	"licenses/Unicode-License-V3.txt=${MIKUTERM_ROOT}/userland/base/licenses/browser/Unicode-License-V3"
 	"licenses/Mahora-LICENSE.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/mahora/LICENSE.txt"
@@ -166,6 +167,7 @@ set(MIKUTERM_SHARE
 	"licenses/NotoSansLepcha-OFL.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-lepcha/LICENSE.txt"
 	"licenses/NotoSansInscriptionalPahlavi-OFL.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-inscriptional-pahlavi/LICENSE.txt"
 	"licenses/NotoSansBalinese-OFL.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-balinese/LICENSE.txt"
+	"licenses/NotoSansEgyptianHieroglyphs-OFL.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-egyptian-hieroglyphs/LICENSE.txt"
 	"licenses/Unifont-OFL-1.1.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/unifont/LICENSE.txt")
 
 # GNU Unifont, the file of its font directory.

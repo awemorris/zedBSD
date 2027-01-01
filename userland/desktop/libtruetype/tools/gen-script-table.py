@@ -59,6 +59,7 @@ FONTS = [
     ("TRUETYPE_SCRIPT_LEPCHA", "noto-sans-lepcha/NotoSansLepcha-Regular.ttf"),
     ("TRUETYPE_SCRIPT_PAHLAVI", "noto-sans-inscriptional-pahlavi/NotoSansInscriptionalPahlavi-Regular.ttf"),
     ("TRUETYPE_SCRIPT_BALINESE", "noto-sans-balinese/NotoSansBalinese-Regular.ttf"),
+    ("TRUETYPE_SCRIPT_EGYPTIAN", "noto-sans-egyptian-hieroglyphs/NotoSansEgyptianHieroglyphs-Regular.ttf"),
 ]
 
 # The blocks that go to one font whatever else has them (the font's enum name, first and last code point).

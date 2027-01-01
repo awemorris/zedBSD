@@ -276,6 +276,7 @@ KEILAND_FONT_DATA := \
 	/usr/share/fonts/keiland-lepcha.ttf=userland/desktop/fonts/noto-sans-lepcha/NotoSansLepcha-Regular.ttf \
 	/usr/share/fonts/keiland-pahlavi.ttf=userland/desktop/fonts/noto-sans-inscriptional-pahlavi/NotoSansInscriptionalPahlavi-Regular.ttf \
 	/usr/share/fonts/keiland-balinese.ttf=userland/desktop/fonts/noto-sans-balinese/NotoSansBalinese-Regular.ttf \
+	/usr/share/fonts/keiland-egyptian.ttf=userland/desktop/fonts/noto-sans-egyptian-hieroglyphs/NotoSansEgyptianHieroglyphs-Regular.ttf \
 	/usr/share/licenses/keiland-fonts/Mahora-LICENSE.txt=userland/desktop/fonts/mahora/LICENSE.txt \
 	/usr/share/licenses/keiland-fonts/JetBrainsMono-OFL.txt=userland/desktop/fonts/jetbrains-mono/LICENSE.txt \
 	/usr/share/licenses/keiland-fonts/DroidSansFallback-LICENSE.txt=userland/desktop/fonts/droid-sans-fallback/LICENSE.txt \
@@ -309,6 +310,7 @@ KEILAND_FONT_DATA := \
 	/usr/share/licenses/keiland-fonts/NotoSansLepcha-OFL.txt=userland/desktop/fonts/noto-sans-lepcha/LICENSE.txt \
 	/usr/share/licenses/keiland-fonts/NotoSansInscriptionalPahlavi-OFL.txt=userland/desktop/fonts/noto-sans-inscriptional-pahlavi/LICENSE.txt \
 	/usr/share/licenses/keiland-fonts/NotoSansBalinese-OFL.txt=userland/desktop/fonts/noto-sans-balinese/LICENSE.txt \
+	/usr/share/licenses/keiland-fonts/NotoSansEgyptianHieroglyphs-OFL.txt=userland/desktop/fonts/noto-sans-egyptian-hieroglyphs/LICENSE.txt \
 	/usr/share/licenses/keiland-fonts/+LICENSE=userland/base/licenses/keiland-fonts/+LICENSE
 
 KEILAND_DATA := $(KEILAND_FONT_DATA) \
