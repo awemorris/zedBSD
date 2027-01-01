@@ -54,8 +54,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The fewest transitions a shape's table is made for. */
-#define SHAPE_TRANSITIONS_MIN	4U
+/* The fewest transitions there is room for: most shapes lead to one other, so the first asks for no more. */
+#define SHAPE_TRANSITIONS_MIN	1U
 
 /* The room for transitions (a power of two) from which they are found through a hash table: a ninth one asks for it. */
 #define SHAPE_TRANSITION_TABLE_MIN	16U

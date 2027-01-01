@@ -37,6 +37,8 @@ static int code_falls_off(const struct vm_code *code, uint32_t last);
 static int code_is_unit(vm_value value);
 static size_t code_own_bytes(const struct vm_code *code);
 static void code_make_caches(struct vm_code *code);
+static size_t code_cache_bytes(uint32_t count, uint32_t size);
+static uint32_t *code_cache_places(const struct vm_code *code);
 static uint32_t code_cache_sites(const struct vm_code *code, uint32_t *offsets);
 static uint32_t code_cache_choose(const uint32_t *offsets, uint32_t count, uint8_t *taken, uint32_t size, uint32_t limit, uint32_t *multiplier);
 static uint32_t code_cache_shared(const uint32_t *offsets, uint32_t count, uint32_t multiplier, uint32_t mask, uint8_t *taken, uint32_t stop);
@@ -646,14 +648,17 @@ vm_code_cache(
 	struct vm_code *code,
 	uint32_t offset)
 {
+	const uint32_t *places;
+
 	/* The table made the first time a property instruction runs. */
 	if (code->cache_state == 0)
 		code_make_caches(code);
 	if (code->caches == NULL)
 		return NULL;
 
-	/* The entry the offset hashes to. */
-	return &code->caches[code_cache_index(offset, code->cache_multiplier, code->cache_mask)];
+	/* The entry whose place the offset hashes to. */
+	places = code_cache_places(code);
+	return &code->caches[places[code_cache_index(offset, code->cache_multiplier, code->cache_mask)]];
 }
 
 /*
@@ -719,7 +724,7 @@ code_own_bytes(
 	/* The constants, and the two tables made when they are first needed. */
 	bytes += (size_t)code->constant_count * sizeof(*code->constants);
 	if (code->caches != NULL)
-		bytes += ((size_t)code->cache_mask + 1U) * sizeof(*code->caches);
+		bytes += code_cache_bytes(code->cache_count, code->cache_mask + 1U);
 	if (code->literals != NULL)
 		bytes += ((size_t)code->constant_count + 1U) * sizeof(*code->literals);
 
@@ -1109,7 +1114,7 @@ vm_code_forget_shapes(
 		return;
 
 	/* Every place of every entry, those included that what the entry is now for does not read. */
-	for (index = 0; index <= code->cache_mask; index++) {
+	for (index = 0; index < code->cache_count; index++) {
 		entry = &code->caches[index];
 		for (level = 0; level <= VM_INLINE_CACHE_DEPTH_MAX; level++) {
 			shape = entry->shapes[level];
@@ -1441,11 +1446,12 @@ code_is_unit(
 }
 
 /*
- * Makes the table of inline caches of the property, define and global
- * variable instructions: a power of two of entries, at least two for each
- * instruction and, when that is what it takes to give each its own, up to
- * CODE_CACHE_SITE_ENTRIES.  Instructions that share an entry take it from
- * each other in turn and miss every time in a loop.
+ * Makes the inline caches of the property, define and global variable
+ * instructions: an entry for each, and a hash table of their places, a power
+ * of two of them, at least two for each instruction and, when that is what it
+ * takes to give each its own, up to CODE_CACHE_SITE_ENTRIES.  Instructions
+ * that hash to one place share its entry, take it from each other in turn and
+ * miss every time in a loop.
  *
  * The table's size and multiplier are settled here, once.  The table is
  * never remade or moved while the unit lives, so that compiled code may
@@ -1457,10 +1463,15 @@ code_make_caches(
 	struct vm_code *code)
 {
 	uint32_t *offsets;
+	uint32_t *places;
 	uint8_t *taken;
+	size_t bytes;
 	uint32_t count;
 	uint32_t size;
 	uint32_t limit;
+	uint32_t index;
+	uint32_t place;
+	uint32_t made;
 
 	/* Counts the instructions that look in the table. */
 	code->cache_state = 1U;
@@ -1478,22 +1489,70 @@ code_make_caches(
 	while (limit * 2U <= count * CODE_CACHE_SITE_ENTRIES && limit < CODE_CACHE_ENTRIES_MAX)
 		limit *= 2U;
 
-	/* Finds the size and the multiplier; without memory to try them, the smallest table and the first multiplier serve. */
-	code->cache_multiplier = code_cache_multipliers[0];
+	/* Finds the size and the multiplier that give the fewest instructions the place of another. */
 	offsets = malloc((size_t)count * sizeof(*offsets));
 	taken = malloc((size_t)limit);
-	if (offsets != NULL && taken != NULL) {
-		code_cache_sites(code, offsets);
-		size = code_cache_choose(offsets, count, taken, size, limit, &code->cache_multiplier);
+	if (offsets == NULL || taken == NULL) {
+		free(offsets);
+		free(taken);
+		return;
 	}
-	free(offsets);
+	code_cache_sites(code, offsets);
+	size = code_cache_choose(offsets, count, taken, size, limit, &code->cache_multiplier);
 	free(taken);
 
-	/* The table, every entry unused. */
-	code->caches = calloc(size, sizeof(*code->caches));
-	if (code->caches == NULL)
+	/* The entries, every one unused, and the table of their places. */
+	bytes = code_cache_bytes(count, size);
+	code->caches = calloc(1U, bytes);
+	if (code->caches == NULL) {
+		free(offsets);
 		return;
+	}
+	code->cache_count = count;
 	code->cache_mask = size - 1U;
+
+	/* Each instruction's entry, in their order: a place holds its entry's number plus one until all have theirs. */
+	places = code_cache_places(code);
+	made = 0;
+	for (index = 0; index < count; index++) {
+		place = code_cache_index(offsets[index], code->cache_multiplier, code->cache_mask);
+		if (places[place] != 0U)
+			continue;
+		made++;
+		places[place] = made;
+	}
+	free(offsets);
+
+	/* A place that no instruction has is never asked for. */
+	for (index = 0; index < size; index++) {
+		if (places[index] != 0U)
+			places[index]--;
+	}
+}
+
+/* Reports the bytes of count inline caches and the table of size places that follows them. */
+static size_t
+code_cache_bytes(
+	uint32_t count,
+	uint32_t size)
+{
+	size_t bytes;
+
+	/* The entries, then the places. */
+	bytes = (size_t)count * sizeof(struct vm_inline_cache);
+	bytes += (size_t)size * sizeof(uint32_t);
+
+	/* The two together. */
+	return bytes;
+}
+
+/* Reports the table of places of a unit that has inline caches. */
+static uint32_t *
+code_cache_places(
+	const struct vm_code *code)
+{
+	/* It follows the entries. */
+	return (uint32_t *)(void *)(code->caches + code->cache_count);
 }
 
 /* Counts the instructions that have an inline cache, and writes their word offsets when offsets is not NULL. */
