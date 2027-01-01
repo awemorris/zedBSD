@@ -43,6 +43,9 @@ void kwl_cursor_frame(struct kwl_server *server, uint32_t edges);
 
 int kwl_viewport_request(struct kwl_object *object, uint32_t opcode, const unsigned char *bytes, size_t size);
 void kwl_viewport_commit(struct kwl_object *surface);
+void kwl_viewport_take(struct kwl_object *surface);
+void kwl_viewport_adopted(struct kwl_object *surface);
+void kwl_viewport_drop(struct kwl_object *surface);
 void kwl_viewport_object_gone(struct kwl_object *object);
 void kwl_surface_size(const struct kwl_object *surface, uint32_t *width, uint32_t *height);
 void kwl_viewport_source(const struct kwl_object *surface, float *uv);

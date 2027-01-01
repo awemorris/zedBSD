@@ -754,6 +754,9 @@ drop_cached(
 	/* The callbacks, which will never be shown. */
 	kwl_callbacks_done(&surface->sub_cached_callbacks);
 	surface->sub_cached = 0;
+
+	/* Its source and size. */
+	kwl_viewport_drop(surface);
 }
 
 /* Takes a sub-surface out of its parent's list of children. */

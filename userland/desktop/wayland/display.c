@@ -643,6 +643,9 @@ adopt_commit(
 	uint32_t new_width;
 	uint32_t new_height;
 
+	/* A sub-surface's source and size are its queued image's. */
+	kwl_viewport_adopted(surface);
+
 	/* The queued image becomes current; a wl_shm image is copied before the next frame; its window is drawn again (damage.c). */
 	previous = surface->current;
 	surface->current = surface->queued;

@@ -562,6 +562,14 @@ struct kwl_input_device {
 	char path[KWL_INPUT_PATH_MAX];
 };
 
+/* The viewport and the buffer scale of a sub-surface's commit that is not shown yet, and whether there is one (viewport.c). */
+struct kwl_viewport_kept {
+	int32_t source[4];
+	int32_t destination[2];
+	uint32_t buffer_scale;
+	unsigned set;
+};
+
 /* One acquire fence: a fence fd and the payload generation the image waits for. */
 #define KWL_FENCE_MAX 4U
 struct kwl_fence {
@@ -1033,6 +1041,9 @@ struct kwl_object {
 	 */
 	uint32_t pending_buffer_scale;
 	uint32_t buffer_scale;
+	/* A sub-surface's: those of a commit it caches, and those of the commit queued, which are the surface's once its image is taken. */
+	struct kwl_viewport_kept viewport_cached;
+	struct kwl_viewport_kept viewport_queued;
 	/*
 	 * A surface's wp_fractional_scale_v1 (whose own surface field names it
 	 * back; each cleared from both ends when either goes,

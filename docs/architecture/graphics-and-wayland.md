@@ -186,7 +186,9 @@ global interface in the compositor.
    sub-surfaces and the commits its synchronized sub-surfaces cached are taken
    in the pass that takes the image (`kwl_subsurface_adopted`,
    `kwl_subsurface_waits` in `userland/desktop/wayland/subsurface.c`), so a
-   picture under a hole of the window never moves before the hole does.
+   picture under a hole of the window never moves before the hole does.  The
+   source and the size (`wp_viewport`, the buffer scale) a sub-surface's commit
+   set go with its buffer in the same way (`viewport.c`).
 
 ---
 

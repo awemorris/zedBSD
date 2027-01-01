@@ -9,8 +9,8 @@
  * The host check that a sub-surface goes with the image of its parent's
  * commit (userland/desktop/wayland/subsurface.c, display.c): while the image
  * is being drawn (its acquire fence is not done) the scheduler keeps the
- * sub-surface's position and picture, and takes both in the pass that takes
- * the parent's image.  A commit without a fence, a commit of a
+ * sub-surface's position, size and picture, and takes them in the pass that
+ * takes the parent's image.  A commit without a fence, a commit of a
  * desynchronized sub-surface alone, and one that takes the picture away are
  * checked too.
  *
@@ -18,11 +18,13 @@
  *    -Iuserland/desktop/wayland -no-pie -Wl,--unresolved-symbols=ignore-all \
  *    tests/wayland-subsurface-fence-host-test.c \
  *    userland/desktop/wayland/subsurface.c userland/desktop/wayland/display.c \
+ *    userland/desktop/wayland/viewport.c \
  *    -o <out> -lm && <out>
  */
 
 #include "userland/desktop/wayland/kwl.h"
 #include "userland/desktop/wayland/compose.h"
+#include "userland/desktop/wayland/extras.h"
 #include "userland/desktop/wayland/subsurface.h"
 
 #include <stdio.h>
@@ -62,6 +64,7 @@ static void test_request(struct kwl_object *role, uint32_t opcode, int32_t x, in
 static void test_video_commit(struct kwl_object *surface, struct kwl_object *image, int attached);
 static void test_window_commit(struct kwl_object *image, int fenced);
 static void test_fence_done(void);
+static void test_size(struct kwl_object *surface, int32_t width, int32_t height);
 static void case_position_waits_for_the_image(void);
 static void case_picture_waits_for_the_image(void);
 static void case_no_fence_is_taken_at_once(void);
@@ -69,6 +72,8 @@ static void case_newest_position_is_taken(void);
 static void case_alone_does_not_wait(void);
 static void case_taken_away_waits(void);
 static void case_under_a_sub_surface_waits(void);
+static void case_size_waits_for_the_image(void);
+static void case_size_alone_applies(void);
 
 /* The clock stands still. */
 uint64_t
@@ -227,6 +232,9 @@ int
 kwl_surface_queue(
 	struct kwl_object *surface)
 {
+	/* Its source and size go with it. */
+	kwl_viewport_take(surface);
+
 	/* The attached image, or the one there is. */
 	if (surface->attached) {
 		surface->queued = surface->pending;
@@ -368,6 +376,9 @@ test_video_commit(
 		surface->attached = 1;
 	}
 
+	/* The source and the size set for it. */
+	kwl_viewport_commit(surface);
+
 	/* The commit, which is cached while the surface is synchronized. */
 	error = kwl_subsurface_commit(surface);
 	check(error == 0, "the commit is taken");
@@ -401,6 +412,19 @@ test_fence_done(
 	/* The writing end goes. */
 	close(fence[1]);
 	fence[1] = 0;
+}
+
+/* Sets a surface's size for its next commit, as wp_viewport.set_destination does. */
+static void
+test_size(
+	struct kwl_object *surface,
+	int32_t width,
+	int32_t height)
+{
+	/* The pending size, which the next commit takes. */
+	surface->pending_destination[0] = width;
+	surface->pending_destination[1] = height;
+	surface->viewport_changed = 1;
 }
 
 /* The position set for a window's commit stays away until the image of that commit is shown. */
@@ -557,6 +581,59 @@ case_under_a_sub_surface_waits(
 	check(inner.sub_x == 5 && inner.sub_y == 6, "under: it moves");
 }
 
+/* The size a video's commit set waits for the window's image, and so does the one of the commit after it. */
+static void
+case_size_waits_for_the_image(
+	void)
+{
+	/* The video is shown at 400 x 225. */
+	test_reset();
+	video.destination[0] = 400;
+	video.destination[1] = 225;
+
+	/* A smaller one is cached with the video's commit, and goes with the window's. */
+	test_size(&video, 400, 180);
+	test_video_commit(&video, &video_images[1], 1);
+	check(video.destination[1] == 225, "size: it is kept with the commit");
+	test_window_commit(&window_images[1], 1);
+
+	/* A third one is cached while the window's image is still drawn. */
+	test_size(&video, 400, 90);
+	test_video_commit(&video, &video_images[0], 1);
+	kwl_schedule(&server);
+	check(video.destination[1] == 225, "size: the picture shown keeps its size");
+
+	/* The image is drawn. */
+	test_fence_done();
+	kwl_schedule(&server);
+	check(video.destination[1] == 180 && video.current == &video_images[1], "size: it is taken with the image");
+
+	/* The third one goes with the window's next commit. */
+	test_window_commit(&window_images[0], 0);
+	kwl_schedule(&server);
+	check(video.destination[1] == 90 && video.current == &video_images[0], "size: then the next one");
+}
+
+/* A window's own size and a desynchronized video's wait for no other surface. */
+static void
+case_size_alone_applies(
+	void)
+{
+	/* The window's applies with its commit. */
+	test_reset();
+	test_size(&window, 800, 600);
+	kwl_viewport_commit(&window);
+	check(window.destination[0] == 800 && window.destination[1] == 600, "size alone: the window's applies with its commit");
+
+	/* The video's applies with its picture, in the next pass. */
+	test_request(&video_role, REQUEST_SET_DESYNC, 0, 0);
+	test_size(&video, 320, 180);
+	test_video_commit(&video, &video_images[1], 1);
+	kwl_schedule(&server);
+	check(video.destination[0] == 320 && video.destination[1] == 180, "size alone: the video's applies in the next pass");
+	close(fence[0]);
+}
+
 /* Runs the cases and reports them. */
 int
 main(
@@ -570,6 +647,8 @@ main(
 	case_alone_does_not_wait();
 	case_taken_away_waits();
 	case_under_a_sub_surface_waits();
+	case_size_waits_for_the_image();
+	case_size_alone_applies();
 
 	/* Says that a check failed. */
 	if (failures != 0U) {
