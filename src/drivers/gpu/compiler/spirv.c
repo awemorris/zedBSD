@@ -1331,6 +1331,25 @@ struct drv_gpu_spirv_parser {
 	int invariant;
 };
 
+/*
+ * The module of a fragment shader that does nothing (spirv.h): the Shader
+ * capability, the logical GLSL450 memory model, and a void main() of the
+ * upper left origin that returns.
+ */
+const uint32_t drv_gpu_shader_empty_fragment[DRV_GPU_SHADER_EMPTY_FRAGMENT_WORDS] = {
+	0x07230203U, 0x00010000U, 0U, 5U, 0U,		/* SPIR-V 1.0, ids below 5 */
+	0x00020011U, 1U,				/* OpCapability Shader */
+	0x0003000eU, 0U, 1U,				/* OpMemoryModel Logical GLSL450 */
+	0x0005000fU, 4U, 1U, 0x6e69616dU, 0U,		/* OpEntryPoint Fragment %1 "main" */
+	0x00030010U, 1U, 7U,				/* OpExecutionMode %1 OriginUpperLeft */
+	0x00020013U, 2U,				/* %2 = OpTypeVoid */
+	0x00030021U, 3U, 2U,				/* %3 = OpTypeFunction %2 */
+	0x00050036U, 2U, 1U, 0U, 3U,			/* %1 = OpFunction %2 None %3 */
+	0x000200f8U, 4U,				/* %4 = OpLabel */
+	0x000100fdU,					/* OpReturn */
+	0x00010038U					/* OpFunctionEnd */
+};
+
 static int drv_gpu_spirv_parse_module(const uint32_t *words, size_t word_count, enum drv_gpu_shader_stage stage, uint32_t features, struct drv_gpu_shader_ir **out, struct drv_gpu_compile_diagnostic *diagnostic);
 static int drv_gpu_spirv_inline(const uint32_t *words, size_t word_count, uint32_t **out, size_t *out_count, struct drv_gpu_compile_diagnostic *diagnostic);
 static int drv_gpu_spirv_parse_lowered(const uint32_t *words, size_t word_count, enum drv_gpu_shader_stage stage, uint32_t features, struct drv_gpu_shader_ir **out, struct drv_gpu_compile_diagnostic *diagnostic);

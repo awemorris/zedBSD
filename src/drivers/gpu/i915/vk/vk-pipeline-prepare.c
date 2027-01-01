@@ -36,6 +36,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* The fragment shader of a pipeline without one. */
+static const struct i915_gfx_shader i915_pipeline_empty_fragment = { drv_gpu_shader_empty_fragment, DRV_GPU_SHADER_EMPTY_FRAGMENT_WORDS };
+
 static int i915_pipeline_compile_stage(const struct i915_gfx_shader *shader, enum drv_gpu_shader_stage stage, const struct i915_shader_binary *producer, unsigned graphics_ver, uint32_t features, uint32_t view, uint32_t *reads_view, struct i915_shader_binary **result);
 static int i915_pipeline_prepare_view(struct i915_render_session *session, struct i915_gfx_pipeline *pipeline, uint32_t view, uint32_t *reads_view);
 static uint32_t i915_pipeline_first_view(uint32_t view_mask);
@@ -52,9 +55,9 @@ static int i915_pipeline_thread_ids(struct i915_gfx_pipeline *pipeline);
 /*
  * Compiles a pipeline's vertex, geometry and fragment kernels.
  *
- * The pipeline needs the vertex and the fragment stage; the geometry stage
- * is optional and is compiled after the vertex stage, whose
- * VUE it reads.  Returns the parser's or the compiler's error, or ENOTSUP
+ * The pipeline needs the vertex stage.  Without a fragment stage it gets a
+ * pixel kernel that does nothing; the geometry stage is optional and is
+ * compiled after the vertex stage, whose VUE it reads.  Returns the parser's or the compiler's error, or ENOTSUP
  * for kernels the draw path cannot place or connect; the pipeline is then
  * left without kernels.  The three kernels together must fit one
  * instruction window (I915_GFX_INSTRUCTION_BYTES).
@@ -129,6 +132,7 @@ i915_pipeline_prepare_view(
 	uint32_t *reads_view)
 {
 	const struct i915_shader_binary *geometry;
+	const struct i915_gfx_shader *fragment;
 	uint32_t stage_reads;
 	int fits;
 	int error;
@@ -144,9 +148,14 @@ i915_pipeline_prepare_view(
 	if (pipeline->refused != 0)
 		return pipeline->refused;
 
-	/* Refuses a pipeline without both the vertex and the fragment stage. */
-	if (pipeline->vertex == NULL || pipeline->fragment == NULL)
+	/* Refuses a pipeline without the vertex stage. */
+	if (pipeline->vertex == NULL)
 		return EINVAL;
+
+	/* A pipeline without a fragment stage runs one that does nothing: every draw programs a pixel kernel. */
+	fragment = pipeline->fragment;
+	if (fragment == NULL)
+		fragment = &i915_pipeline_empty_fragment;
 
 	/* Compiles the vertex stage. */
 	error = i915_pipeline_compile_stage(pipeline->vertex, DRV_GPU_STAGE_VERTEX, NULL, graphics_ver, DRV_GPU_SPIRV_FEATURE_VIEW_INDEX, view, &stage_reads, &pipeline->vs_binary);
@@ -167,7 +176,7 @@ i915_pipeline_prepare_view(
 	}
 
 	/* Compiles the fragment stage. */
-	error = i915_pipeline_compile_stage(pipeline->fragment, DRV_GPU_STAGE_FRAGMENT, NULL, graphics_ver, DRV_GPU_SPIRV_FEATURE_VIEW_INDEX, view, &stage_reads, &pipeline->fs_binary);
+	error = i915_pipeline_compile_stage(fragment, DRV_GPU_STAGE_FRAGMENT, NULL, graphics_ver, DRV_GPU_SPIRV_FEATURE_VIEW_INDEX, view, &stage_reads, &pipeline->fs_binary);
 	if (error != 0) {
 		drv_i915_gfx_pipeline_release(pipeline);
 		return error;

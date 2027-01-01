@@ -307,7 +307,7 @@ struct nvrtx_vk_sampler {
  */
 struct nvrtx_vk_shader {
 	uint32_t word_count;
-	uint32_t *words;
+	const uint32_t *words;
 };
 
 /* One binding of a descriptor set layout: its number, descriptor type and count. */
