@@ -93,6 +93,14 @@ mutate M6 'result |= events & (POLLOUT | POLLWRNORM);' 'result |= (POLLOUT | POL
 mutate M7 'length <= KERN_PIPE_BUF && done == 0' 'length < 1U && done == 0'
 # M8: a write one byte longer than PIPE_BUF is whole or nothing too.
 mutate M8 'length <= KERN_PIPE_BUF && done == 0' 'length <= KERN_PIPE_BUF + 1U && done == 0'
+# M9: a write that took nothing tells of a change.
+mutate M9 'if (done != before) {' 'if (done != before || done == 0) {'
+# M10: a read that took nothing tells of a change.
+mutate M10 '		if (done != 0) {
+			waitq_wake_all(&pipe->write_waitq);' '		if (done != 0 || pipe->used == 0) {
+			waitq_wake_all(&pipe->write_waitq);'
+# M11: a write tells of no change at all.
+mutate M11 'if (done != before) {' 'if (done != before && done > length) {'
 
 echo "pipe-poll-host-test-mutations: $((n - survived)) of $n killed"
 [ "$survived" -eq 0 ]

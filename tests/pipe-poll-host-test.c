@@ -10,8 +10,10 @@
  *
  * A write of up to PIPE_BUF bytes is whole or nothing, so the write end is
  * ready only while that many bytes fit: an event loop that writes when poll
- * says it may must not go round without writing.  The pipe is made by opening
- * a FIFO, as fifo-open-host-test.c does, so that no file layer is needed.
+ * says it may must not go round without writing.  Nor does a read or a write
+ * that moved nothing tell of a change, which a program that reads or writes on
+ * SIGIO would take as another turn.  The pipe is made by opening a FIFO, as
+ * fifo-open-host-test.c does, so that no file layer is needed.
  *
  * cc -std=c99 -O1 -Wall -Wextra -Werror -Iinclude -Isrc \
  *    -fsanitize=address,undefined -fno-sanitize-recover=all \
@@ -219,10 +221,14 @@ waitq_sleep(struct wait_queue *queue, struct spinlock *lock,
 	return result;
 }
 
+/* How often the pipe told of a change. */
+static unsigned stub_notices;
+
 static inline void
 poll_notify_object(void *object)
 {
 	(void)object;
+	stub_notices++;
 }
 
 static inline void
@@ -489,6 +495,38 @@ test_read_end(void)
 	drop_pipe();
 }
 
+/* A read or a write tells of a change once when it moved bytes, and never when it moved none. */
+static void
+test_tells_only_of_changes(void)
+{
+	struct file reader;
+	struct file writer;
+
+	open_ends(&reader, &writer);
+
+	/* Nothing to read. */
+	stub_notices = 0;
+	CHECK(pipe_read_file(&reader, bytes, 1) == -EAGAIN);
+	CHECK(stub_notices == 0);
+
+	/* Room for none of a short write, whole or nothing. */
+	leave_room(&reader, &writer, 100);
+	stub_notices = 0;
+	CHECK(pipe_write_file(&writer, bytes, KERN_PIPE_BUF) == -EAGAIN);
+	CHECK(stub_notices == 0);
+
+	/* A part of a long write is told of, and the next one, which finds no room, is not. */
+	CHECK(pipe_write_file(&writer, bytes, KERN_PIPE_BUF + 1) == 100);
+	CHECK(stub_notices == 1);
+	CHECK(pipe_write_file(&writer, bytes, KERN_PIPE_BUF + 1) == -EAGAIN);
+	CHECK(stub_notices == 1);
+
+	/* The room a read makes is told of. */
+	CHECK(pipe_read_file(&reader, bytes, 1) == 1);
+	CHECK(stub_notices == 2);
+	close_ends(&reader, &writer);
+}
+
 /* A write end nobody reads is in error, not ready, however full the pipe is. */
 static void
 test_no_reader(void)
@@ -511,6 +549,7 @@ main(void)
 	test_ready_write_moves_bytes();
 	test_write_into_little_room();
 	test_read_end();
+	test_tells_only_of_changes();
 	test_no_reader();
 
 	if (failures != 0) {

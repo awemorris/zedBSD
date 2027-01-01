@@ -240,8 +240,15 @@ pipe_read_file(
 			done += count;
 		}
 
-		waitq_wake_all(&pipe->write_waitq);
-		poll_notify_object(pipe);
+		/*
+		 * Tells of the room made.  A read that took nothing changed
+		 * nothing: telling of it would send a reader that asked for
+		 * SIGIO the signal of its own attempt, again and again.
+		 */
+		if (done != 0) {
+			waitq_wake_all(&pipe->write_waitq);
+			poll_notify_object(pipe);
+		}
 
 		/* Reports what was read, or end of file without writers. */
 		if (done != 0 || pipe->writers == 0) {
@@ -283,6 +290,7 @@ pipe_write_file(
 	struct pipe *pipe;
 	const uint8_t *in;
 	size_t done;
+	size_t before;
 	size_t free_space;
 	size_t count;
 	size_t contiguous;
@@ -315,6 +323,7 @@ pipe_write_file(
 			free_space = 0;
 
 		/* Fills the ring in at most two contiguous pieces. */
+		before = done;
 		while (free_space != 0 && done < length) {
 			count = free_space;
 			contiguous = KERN_PIPE_CAPACITY - pipe->write_pos;
@@ -333,8 +342,15 @@ pipe_write_file(
 			free_space -= count;
 		}
 
-		waitq_wake_all(&pipe->read_waitq);
-		poll_notify_object(pipe);
+		/*
+		 * Tells of the bytes written.  A pass that wrote none changed
+		 * nothing: telling of it would send a writer that asked for
+		 * SIGIO the signal of its own attempt, again and again.
+		 */
+		if (done != before) {
+			waitq_wake_all(&pipe->read_waitq);
+			poll_notify_object(pipe);
+		}
 
 		/* Reports a complete write. */
 		if (done == length) {
