@@ -702,7 +702,9 @@ static void list_layer_turn(struct list_walk *walk, const struct layout_stack_en
 static void list_replaced_turn(struct list_walk *walk, const struct layout_box *box);
 static void list_inline_turn(struct list_walk *walk, const struct layout_box *box);
 static void list_shown_enter(struct list_walk *walk, const struct layout_box *box);
+static void list_shown_measure(const struct layout_box *box);
 static int list_shown_past(const struct list_walk *walk, const struct layout_box *box);
+static int list_turn_past(struct list_walk *walk, const struct layout_box *box);
 static void list_flow(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth, int phase);
 static const struct layout_box **list_children_ordered(const struct layout_box *box);
 static const struct layout_box *list_child(const struct layout_box *from, const struct layout_box **ordered, size_t index);
@@ -1343,11 +1345,17 @@ list_turn_paint(
 	size_t first;
 	float fade;
 	int clips;
+	int past;
 
 	/* A layer is painted apart from its ancestors, so their opacity is applied here; one of none paints nothing. */
 	layer = turn->box;
 	fade = list_layer_opacity(NULL, layer, NULL);
 	if (fade <= LIST_OPACITY_NONE)
+		return;
+
+	/* One the scroller around it does not show is left out. */
+	past = list_turn_past(walk, layer);
+	if (past)
 		return;
 
 	/* The groups and clips around it, and the pin that moves it; a group applies its box's opacity when it ends. */
@@ -4812,6 +4820,8 @@ list_box_own(
 	if (clips) {
 		list_clip(walk, box);
 		list_shown_enter(walk, box);
+		if (walk->shown_set)
+			list_shown_measure(box);
 	}
 
 	/* Paints an outside marker carried by a block that has no lines of its own (such as a list item wrapping a nested list or replaced block). */
@@ -4893,6 +4903,36 @@ list_shown_enter(
 }
 
 /*
+ * Has what the children of a scroller cover measured and kept (layout_box.cover) when the layout did not: it measures
+ * only a scroller that is scrolled.
+ */
+static void
+list_shown_measure(
+	const struct layout_box *box)
+{
+	struct layout_scroll_extent extent;
+	const struct layout_box *child;
+	double x;
+	double y;
+	int scrolled;
+
+	/* A block of lines looks at its lines, and one that is scrolled was measured. */
+	if (box->children_inline)
+		return;
+	scrolled = layout_scroll_offset(box, &x, &y);
+	if (scrolled)
+		return;
+
+	/* The first child in the flow tells for all. */
+	child = box->first_child;
+	while (child != NULL && child->out_of_flow)
+		child = child->next;
+	if (child == NULL || child->cover_known)
+		return;
+	layout_scroll_measure(box, 0, 0, &extent);
+}
+
+/*
  * Tells whether a box and all inside it stand where the scroller around them shows nothing: what it covers was measured
  * for its last layout (layout_box.cover, kept when nothing inside is placed or moved apart from it), and nothing in it
  * paints far out of its box.
@@ -4935,6 +4975,60 @@ list_shown_past(
 
 	/* Some of it may show. */
 	return 0;
+}
+
+/*
+ * Tells whether a box painted in its own turn stands, with all inside it, where the scroller around it shows nothing
+ * (list_shown_past).  Only one that is in the flow of the scroller, as a relative box is, with nothing between them that
+ * moves, turns, filters or groups what is painted: what is there may reach into the clip from outside it.
+ */
+static int
+list_turn_past(
+	struct list_walk *walk,
+	const struct layout_box *box)
+{
+	const struct layout_box *up;
+	unsigned axes;
+	int grouped;
+	int past;
+
+	/* Only in the painting of the page, for a box whose reach is known. */
+	if (!walk->pinning || !box->cover_known)
+		return 0;
+
+	/* The box and the ones around it, up to the nearest that clips. */
+	for (up = box; up != NULL; up = up->parent) {
+		if (up != box) {
+			axes = layout_clip_axes(up);
+			if (axes != 0U)
+				break;
+		}
+
+		/* One placed out of the flow or moved by a pin, one that turns or scales, and one cut in columns. */
+		if (up->out_of_flow ||
+		    up->style->position == CSS_POSITION_STICKY ||
+		    up->style->transform_set ||
+		    up->style->transform_own != 0 ||
+		    up->multicol_used != 0 ||
+		    up->fragmented ||
+		    up->continuation)
+			return 0;
+
+		/* One whose effect works on all that is painted in it. */
+		grouped = list_effect_grouped(walk, up);
+		if (grouped)
+			return 0;
+	}
+	if (up == NULL)
+		return 0;
+
+	/* What the scroller shows, for this question alone (a turn starts with nothing known to be shown). */
+	list_shown_enter(walk, up);
+	past = list_shown_past(walk, box);
+	walk->shown_set = 0;
+
+	/* Succeeded: whether the scroller shows none of it. */
+	return past;
 }
 
 /*

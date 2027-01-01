@@ -191,6 +191,7 @@ static void box_mark_vertical(struct layout_tree *tree);
 static void box_fonts_prepare(struct layout_tree *tree, const struct layout_tree *previous);
 static void box_fonts_prepare_box(struct layout_tree *tree, const struct layout_box *box);
 static void box_within_combine(struct css_engine *css, struct layout_box *box, uint64_t serial, int every);
+static int box_picture_still(const struct layout_box *box);
 static unsigned box_within_own(struct css_engine *css, const struct layout_box *box);
 static int box_fonts_inline_level(const struct layout_box *box);
 static int box_positioned_inline(const struct layout_box *box);
@@ -8171,9 +8172,48 @@ box_within_own(
 }
 
 /*
+ * Tells whether a replaced box shows nothing but a still picture that its clip keeps inside it: an <img> or an inline svg.
+ * The page looks for its canvases, its videos and its documents in its list, and takes an image the list leaves out for one
+ * far from the viewport.
+ */
+static int
+box_picture_still(
+	const struct layout_box *box)
+{
+	const struct dom_element *element;
+	const struct css_style *style;
+	int picture;
+
+	/* Only an element's box with no boxes of its own inside. */
+	if (box->node == NULL || !box->node_element || box->first_child != NULL)
+		return 0;
+
+	/* Only an <img> or an inline svg. */
+	element = (const struct dom_element *)box->node;
+	picture = 0;
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IMG)
+		picture = 1;
+	else if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG)
+		picture = 1;
+	if (!picture)
+		return 0;
+
+	/* A picture that is not cut on both axes may pass its box, as one with a clip margin may. */
+	style = box->style;
+	if (style->overflow_x == CSS_OVERFLOW_VISIBLE || style->overflow_y == CSS_OVERFLOW_VISIBLE)
+		return 0;
+	if (style->clip_margin != 0.0f)
+		return 0;
+
+	/* Succeeded: the picture stays in the box. */
+	return 1;
+}
+
+/*
  * Tells whether what a box paints by itself may reach far out of its box and its lines (a shadow, an outline, a border
- * image, a decoration moved away from its text, glyphs larger than LAYOUT_NEAR_FONT, columns, or content that its
- * containment leaves out of what it covers), or shows a picture, a control or a document, which the page looks for in its list.
+ * image, a decoration moved away from its text, glyphs larger than LAYOUT_NEAR_FONT, columns, a picture not cut to its
+ * box, or content that its containment leaves out of what it covers), or shows a background picture, a control or a
+ * document, which the page looks for in its list.
  */
 int
 layout_box_paints_far(
@@ -8182,18 +8222,24 @@ layout_box_paints_far(
 	const struct css_style *style;
 	unsigned contained;
 	int pictured;
+	int still;
 
 	/* A box the columns of a multicol container cut, and the container: what they cover is not where it is painted. */
 	if (box->fragmented || box->continuation || box->multicol_used != 0)
 		return 1;
 
-	/* A replaced box, a control, and the images of a view transition. */
-	if (box->kind == LAYOUT_REPLACED ||
-	    box->replaced ||
-	    box->control != DOM_CONTROL_NONE ||
+	/* A control, and the images of a view transition. */
+	if (box->control != DOM_CONTROL_NONE ||
 	    box->vt_old != NULL ||
 	    box->vt_new != NULL)
 		return 1;
+
+	/* A replaced box that may show more than a still picture inside it. */
+	if (box->kind == LAYOUT_REPLACED || box->replaced) {
+		still = box_picture_still(box);
+		if (!still)
+			return 1;
+	}
 
 	/* A box of no style paints nothing. */
 	style = box->style;
@@ -8203,8 +8249,11 @@ layout_box_paints_far(
 	/* What is drawn past the box's edges. */
 	if (style->shadow_count != 0 ||
 	    style->text_shadow_count != 0 ||
-	    style->outline_width > 0.0f ||
 	    style->border_image != NULL)
+		return 1;
+
+	/* An outline (the style of an anonymous block keeps the initial width, with no outline to draw). */
+	if (style->outline_style != CSS_BORDER_NONE && style->outline_width > 0.0f)
 		return 1;
 
 	/* What its text draws past its lines. */

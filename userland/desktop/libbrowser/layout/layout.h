@@ -642,7 +642,7 @@ struct layout_subgrid {
 #define LAYOUT_WITHIN_CONTENTS	0x02U	/* a node whose parent element is of display: contents */
 #define LAYOUT_WITHIN_CONTAINER	0x04U	/* a query container */
 #define LAYOUT_WITHIN_FRAME	0x08U	/* an iframe, object or embed element */
-#define LAYOUT_WITHIN_FAR	0x10U	/* a box whose painting may reach far out of it, or that shows a picture (layout_box_paints_far) */
+#define LAYOUT_WITHIN_FAR	0x10U	/* a box whose painting may reach far out of it, or that shows what the page looks for in its list (layout_box_paints_far) */
 #define LAYOUT_WITHIN_UNKNOWN	0x80U	/* the bits may not tell what is within */
 
 struct layout_box {
