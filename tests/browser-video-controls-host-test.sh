@@ -3,7 +3,8 @@
 # smaller than the video's box, a click counts where the bar is drawn, at the
 # bottom of the picture, and not below it.  The mouse drags along the track, the
 # time following it, while a video that plays stands still; so it does along
-# the track of an <audio>.
+# the track of an <audio>.  A finger drags along the track as well, and off it
+# keeps what it does elsewhere.
 # Needs ffmpeg with libx264, for the video.
 # Last line: browser-video-controls-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-video-controls-host-test.sh [WORK_DIR]
@@ -121,6 +122,19 @@ twice='down:100,337;move:200,337;move:300,337;up:300,337;down:100,337;move:200,3
 check 'a drag of a video that is taken out' removed --no-fullscreen "$twice" 'seeking 1.9;done;up false true;up false true;'
 check 'a drag of a video whose controls go' bare --no-fullscreen "$twice" 'seeking 1.9;done;up true false;up true false;'
 check 'a drag of a video whose file goes' emptied --no-fullscreen "$twice" 'seeking 1.9;done;up true true;up true true;'
+
+# A finger takes the track where it goes down, and lets it go when it is lifted or its touch is taken away.
+check 'a finger along the track' exact --no-fullscreen 'touch:1,100,337,down;touch:1,200,337,move;touch:1,400,337,move;touch:1,400,337,up' \
+    'seeking 1.9;*seeking 12.4;'
+check 'a tap on the track' exact --no-fullscreen 'tap:1,331,337' 'seeking 10.0;'
+check 'a tap on the picture' exact --no-fullscreen 'tap:1,331,100' 'play;'
+check 'a finger on a video that plays' exact --no-fullscreen 'click:331,100;touch:1,100,337,down;touch:1,300,337,move;touch:1,300,337,cancel' \
+    'play;pause;seeking 1.9;*play;'
+check 'a finger along an audio' audio --no-fullscreen 'touch:1,150,27,down;touch:1,200,27,move;touch:1,200,27,up' 'seeking 1.2;*seeking 3.9;'
+check 'a finger on a video that is taken out' removed --no-fullscreen 'touch:1,100,337,down;touch:1,200,337,move;touch:1,300,337,move;touch:1,300,337,up' \
+    'seeking 1.9;done;'
+check 'a finger on a video whose controls go' bare --no-fullscreen 'touch:1,100,337,down;touch:1,200,337,move;touch:1,300,337,move;touch:1,300,337,up' \
+    'seeking 1.9;done;'
 
 if [ "$failures" -eq 0 ]; then
 	echo "$name: PASS"

@@ -284,6 +284,7 @@ static void page_style_new(struct page *page, struct dom_element *element);
 static int page_child_restyle_work(void *argument);
 static void page_update_color_scheme(struct page *page);
 static void page_touch_actions_scan(struct page *page);
+static int page_touch_media(const struct layout_box *box);
 static int page_layout_verify(struct page *page, const struct page_layout_args *args, struct layout_tree *ours, int paint, int *replaced);
 static int page_unskip_work(void *argument);
 static int page_layout_whole(struct page *page, const struct page_layout_args *args, struct layout_tree *given, int serial, struct layout_tree *whole, struct css_engine **made);
@@ -5496,9 +5497,9 @@ page_touch_actions_scan(
 }
 
 /*
- * Tells whether a box of a layout has a touch-action other than auto, or is a slider's (which keeps the fingers that go
- * along it).  The walk goes down to the depth the layout builds to and keeps the siblings it has yet to visit on a
- * stack of that size.
+ * Tells whether a box of a layout has a touch-action other than auto, or is a slider's or that of a media element with
+ * controls (which keep the fingers that go along them).  The walk goes down to the depth the layout builds to and keeps
+ * the siblings it has yet to visit on a stack of that size.
  */
 int
 page_touch_actions_find(
@@ -5507,6 +5508,7 @@ page_touch_actions_find(
 	const struct layout_box *pending[LAYOUT_DEPTH_MAX + 1];
 	const struct layout_box *box;
 	unsigned depth;
+	int media;
 
 	/* Each box, children first, then the next of its parent's. */
 	depth = 0;
@@ -5515,6 +5517,9 @@ page_touch_actions_find(
 		if (box->style != NULL && box->style->touch_action != 0U)
 			return 1;
 		if (box->control == DOM_CONTROL_RANGE)
+			return 1;
+		media = page_touch_media(box);
+		if (media)
 			return 1;
 		if (box->first_child != NULL && depth < LAYOUT_DEPTH_MAX) {
 			pending[depth++] = box->next;
@@ -5528,6 +5533,34 @@ page_touch_actions_find(
 
 	/* None has. */
 	return 0;
+}
+
+/* Tells whether a box is that of a media element with controls, whose track a finger drags. */
+static int
+page_touch_media(
+	const struct layout_box *box)
+{
+	const struct dom_element *element;
+	const struct vm_string *controls;
+	int audio;
+	int video;
+
+	/* A <video> or an <audio>. */
+	if (box->node == NULL)
+		return 0;
+	video = dom_element_is(box->node, DOM_NS_HTML, DOM_TAG_VIDEO);
+	audio = dom_element_is(box->node, DOM_NS_HTML, DOM_TAG_AUDIO);
+	if (!video && !audio)
+		return 0;
+
+	/* With the controls attribute. */
+	element = (const struct dom_element *)box->node;
+	controls = dom_attribute_ascii(element, "controls");
+	if (controls == NULL)
+		return 0;
+
+	/* Succeeded: its controls show. */
+	return 1;
 }
 
 /*

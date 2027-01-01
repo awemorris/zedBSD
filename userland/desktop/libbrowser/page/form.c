@@ -7894,6 +7894,7 @@ page_range_touch_down(
 {
 	struct dom_element *element;
 	size_t index;
+	int track;
 	int ready;
 	int error;
 
@@ -7906,6 +7907,13 @@ page_range_touch_down(
 	ready = element->node.type == DOM_ELEMENT;
 	if (ready)
 		ready = form_range_ready(page, element);
+
+	/* Or a media element whose controls' track is under the finger. */
+	track = 0;
+	if (!ready && element->node.type == DOM_ELEMENT) {
+		track = page_media_track_hit(page, element, pointer->x, pointer->y);
+		ready = track;
+	}
 
 	/* That no other finger has. */
 	for (index = 1; index < PAGE_POINTERS_MAX; index++) {
@@ -7921,6 +7929,12 @@ page_range_touch_down(
 	state->slider_x = pointer->client_x;
 	state->slider_y = pointer->client_y;
 	state->slider_way = PAGE_SLIDE_NONE;
+
+	/* A media seeks to the time under it. */
+	if (track) {
+		(void)page_media_track_finger(page, element, PAGE_TOUCH_DOWN, pointer);
+		return 0;
+	}
 
 	/* The value under it. */
 	error = form_range_point(page, element, pointer, 0);
@@ -7944,6 +7958,7 @@ page_range_touch_move(
 {
 	struct dom_element *element;
 	int connected;
+	int track;
 	int upright;
 	int ready;
 	int down;
@@ -7959,13 +7974,22 @@ page_range_touch_move(
 		return 0;
 	connected = dom_is_connected(&element->node);
 	kind = dom_control_kind(element);
-	if (!connected || kind != DOM_CONTROL_RANGE) {
+	track = 0;
+	if (kind != DOM_CONTROL_RANGE)
+		track = page_media_track_held(page, element);
+	if (!connected ||
+	    (kind != DOM_CONTROL_RANGE && !track)) {
 		state->slider = NULL;
+		(void)page_media_track_finger(page, element, PAGE_TOUCH_UP, pointer);
 		return 0;
 	}
-	ready = form_range_ready(page, element);
-	if (!ready)
-		return 0;
+
+	/* A slider that can be moved now; the track of a media's controls always can. */
+	if (!track) {
+		ready = form_range_ready(page, element);
+		if (!ready)
+			return 0;
+	}
 
 	/* Its way: the longer of the two on the screen (along the slider when they are as long: the finger is the page's still, or it is taken away next). */
 	if (state->slider_way == PAGE_SLIDE_NONE) {
@@ -7974,7 +7998,9 @@ page_range_touch_move(
 		far = dx * dx + dy * dy >= FORM_RANGE_SLOP * FORM_RANGE_SLOP;
 		if (!far)
 			return 0;
-		upright = form_range_upright(page, element, pointer->x, pointer->y);
+		upright = 0;
+		if (!track)
+			upright = form_range_upright(page, element, pointer->x, pointer->y);
 		down = dy >= dx;
 		state->slider_way = PAGE_SLIDE_ACROSS;
 		if (upright == down || dx == dy)
@@ -7982,6 +8008,12 @@ page_range_touch_move(
 	}
 	if (state->slider_way != PAGE_SLIDE_ALONG)
 		return 0;
+
+	/* The media follows the finger. */
+	if (track) {
+		(void)page_media_track_finger(page, element, PAGE_TOUCH_MOVE, pointer);
+		return 0;
+	}
 
 	/* The value under it. */
 	error = form_range_point(page, element, pointer, 0);
@@ -8002,6 +8034,7 @@ page_range_touch_up(
 	struct wb_units before;
 	int connected;
 	int disabled;
+	int track;
 	int kind;
 	int error;
 
@@ -8010,6 +8043,13 @@ page_range_touch_up(
 	state->slider = NULL;
 	if (element == NULL)
 		return 0;
+
+	/* The track of a media's controls is let go. */
+	track = page_media_track_finger(page, element, PAGE_TOUCH_UP, NULL);
+	if (track)
+		return 0;
+
+	/* A slider that is one no more, or takes no input, has nothing to commit. */
 	connected = dom_is_connected(&element->node);
 	disabled = dom_element_disabled(element);
 	kind = dom_control_kind(element);

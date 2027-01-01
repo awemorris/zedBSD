@@ -2235,6 +2235,84 @@ page_media_track_held(
 }
 
 /*
+ * Tells whether a point of the document (pixels) is on the track of an
+ * element's controls.
+ *
+ * It is not for an element that is no media.
+ */
+int
+page_media_track_hit(
+	struct page *page,
+	const struct dom_element *element,
+	int x,
+	int y)
+{
+	const struct page_media *media;
+	double fraction;
+	int found;
+
+	/* The element's media. */
+	media = media_find(page, element);
+	if (media == NULL)
+		return 0;
+
+	/* The place on its track. */
+	found = media_track_at(page, media, x, y, 1, &fraction);
+	if (!found)
+		return 0;
+
+	/* Succeeded: the point is on the track. */
+	return 1;
+}
+
+/*
+ * Carries out what a finger that has the track of a media element's controls
+ * does.
+ *
+ * It goes down on the track (PAGE_TOUCH_DOWN), moves along it
+ * (PAGE_TOUCH_MOVE) or is gone (PAGE_TOUCH_UP, which reads no pointer).
+ * Returns 0 for an element that is no media, 1 otherwise.
+ */
+int
+page_media_track_finger(
+	struct page *page,
+	const struct dom_element *element,
+	int what,
+	const struct page_pointer *pointer)
+{
+	struct page_media *media;
+	double fraction;
+	int found;
+
+	/* The element's media. */
+	media = media_find(page, element);
+	if (media == NULL)
+		return 0;
+
+	/* The finger is gone. */
+	if (what == PAGE_TOUCH_UP) {
+		media_track_leave(media);
+		return 1;
+	}
+
+	/* The place on the track nearest to the finger. */
+	(void)page_layout_current(page);
+	found = media_track_at(page, media, pointer->x, pointer->y, 0, &fraction);
+	if (!found)
+		return 1;
+
+	/* The time there. */
+	if (what == PAGE_TOUCH_DOWN) {
+		media_track_take(media, fraction);
+	} else {
+		media_track_move(media, fraction);
+	}
+
+	/* Succeeded: the media follows the finger. */
+	return 1;
+}
+
+/*
  * Handles keyboard shortcuts for a focused <audio controls> or <video controls>
  * element: Space toggles playback and ArrowLeft/ArrowRight seek backward or
  * forward by MEDIA_AUDIO_KEY_SEEK_S seconds.  A key held down repeats the seek,
