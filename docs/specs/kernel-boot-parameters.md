@@ -75,7 +75,7 @@ does `logo=`.
 
 A driver, or the network stack when it starts, may also read further tokens
 from the loader's raw line (`fpga.no-pl-wait=`, `pci.vmd=`, `usbhid.dump=`,
-`usb.timeout-test=`, `xe.safe=`,
+`hid.touch-log=`, `usb.timeout-test=`, `xe.safe=`,
 and the tokens of [section 12](#12-network-and-tcp)); the parser
 does not know them, does not check them, and counts them as unknown. The old
 names `boot=`, `root=` and a singular `swap=` do not exist.
@@ -803,6 +803,28 @@ keyboard, a keypad, a keyboard and a mouse in one) and of one not known to be a
 pointer, a pen or a touch device. With `=keys` (which includes `=1`) every
 report is logged whole, so the kernel's log holds what was typed, passwords
 too; the driver says so in a line at the start.
+
+**`hid.touch-log=1`.** The HID input glue logs what becomes of each finger that
+a touch screen or touch pad reports, over USB and over I2C alike, to find out
+why a touch does not reach the programs. A line is written when a finger
+comes, when it is taken or dropped otherwise than in the report before, and
+every 200 ms while it stays dropped; a finger that is taken and only moves
+writes nothing. The lines are diagnostic records of the class `input`
+(`dmesg` always has them), at most 1499 for each device and then one that says
+so:
+
+```text
+hid-touch: 317195 ms finger 0 taken tip=1 confidence=1 x=563 y=43 count=2
+```
+
+The time is the one the event device gives its events. `taken` may be
+`dropped:no-tip` (the finger is not on the surface: a lift), `dropped:not-confident`
+(the device takes it for a palm), `dropped:no-place` (no X or Y),
+`dropped:no-slot` (more fingers than the device has slots) or
+`dropped:uncounted` (past the report's Contact Count). `confidence=-1` and
+`count=-1` mean that the device has no such field. A report that counts no
+finger is `hid-touch: TIME ms no finger counted count=0`. Any other value is
+ignored.
 
 ## 12. Network and TCP
 

@@ -22,16 +22,20 @@
  * main device published late, a new most of fingers) is a diagnostic record
  * of the log's class "input": always in dmesg, on the console only when
  * kmsg.debug= asks.  A report refused or dropped and a device that could
- * not be published are told on the console.
+ * not be published are told on the console.  The boot parameter
+ * hid.touch-log=1 adds diagnostic records of what became of each finger a
+ * touch device reports: taken, or dropped and why.
  */
 
 #include <drivers/generic/hid-digitizer.h>
 #include <drivers/generic/hid-input.h>
 #include <drivers/generic/hid-report.h>
 #include <drivers/generic/hid-touch.h>
+#include <drivers/kapi/boot.h>
 #include <drivers/kapi/input-device.h>
 #include <drivers/kapi/kcrt.h>
 #include <drivers/kapi/kmem.h>
+#include <drivers/kapi/platform.h>
 
 #include <stdint.h>
 #include <uapi/errno.h>
@@ -40,6 +44,17 @@
 
 /* How many malformed or dropped reports leave a line in the kernel's log. */
 #define HID_INPUT_LOG_MARKERS		16U
+
+/*
+ * The boot parameter that logs what becomes of a touch device's fingers;
+ * the lines one device may leave; how long a finger that stays dropped is
+ * quiet before its next line, and how long without a report ends a finger
+ * (milliseconds).
+ */
+#define HID_INPUT_TOUCH_LOG_TOKEN	"hid.touch-log=1"
+#define HID_INPUT_TOUCH_LOG_LINES	1500U
+#define HID_INPUT_TOUCH_LOG_AGAIN_MS	200U
+#define HID_INPUT_TOUCH_LOG_GONE_MS	100U
 
 /* The longest report the parser can describe: its bits and the ID's byte. */
 #define HID_INPUT_REPORT_SIZE_MAX	(HID_REPORT_BITS_MAX / 8U + 1U)
@@ -62,6 +77,19 @@ struct hid_input_report_state {
 	uint8_t id;
 	size_t minimum_size;
 	unsigned long held[INPUT_BIT_WORDS(KEY_MAX)];
+};
+
+/*
+ * One finger of a touch device as hid.touch-log=1 last logged it: its
+ * Contact Identifier, what became of it, when it last came in a report and
+ * when its last line was written (milliseconds).  Kept with the devices.
+ */
+struct hid_input_touch_trace {
+	int32_t contact_id;
+	enum hid_touch_verdict verdict;
+	unsigned used;
+	uint64_t reported_ms;
+	uint64_t logged_ms;
 };
 
 /*
@@ -96,6 +124,12 @@ struct hid_input {
 	unsigned touch_present;
 	/* The most fingers the touch device has had down at once, for the log. */
 	unsigned touch_most;
+	/* The lines hid.touch-log=1 may still write (0 without it), and the fingers it follows. */
+	unsigned touch_log_lines;
+	struct hid_input_touch_trace touch_trace[HID_TOUCH_CONTACTS_MAX];
+	/* When reports that count no finger last came and last left a line (milliseconds). */
+	uint64_t touch_empty_ms;
+	uint64_t touch_empty_logged_ms;
 	/*
 	 * The reports the layout refused, which a transport may report, and the
 	 * lines left in the kernel's log for the refused or dropped ones (at
@@ -135,6 +169,12 @@ static void hid_input_keys(struct hid_input *input, struct hid_input_report_stat
 static void hid_input_pen_report(struct hid_input *input, uint64_t milliseconds);
 static void hid_input_touch_report(struct hid_input *input, uint64_t milliseconds);
 static int hid_input_log_marker(struct hid_input *input);
+static int hid_input_touch_log_wanted(void);
+static void hid_input_log_contacts(struct hid_input *input, uint64_t milliseconds);
+static void hid_input_log_empty(struct hid_input *input, uint64_t milliseconds);
+static struct hid_input_touch_trace *hid_input_touch_trace_of(struct hid_input *input, int32_t contact_id);
+static const char *hid_input_verdict_name(enum hid_touch_verdict verdict);
+static int hid_input_touch_log_line(struct hid_input *input);
 static uint32_t hid_input_pen_properties(const struct hid_input *input);
 static void hid_input_log_touch(const struct hid_input *input, const struct hid_input_identity *identity);
 static const char *hid_input_keep_text(char *buffer, size_t size, const char *text);
@@ -668,6 +708,7 @@ hid_input_describe(
 	struct hid_report_report_info report;
 	struct hid_report_touch_info touch_info;
 	size_t index;
+	int wanted;
 	int error;
 
 	/* The counts of the layout. */
@@ -702,6 +743,11 @@ hid_input_describe(
 			drv_hid_touch_reset(&input->touch, input->touch_description.slots);
 			drv_hid_touch_set_scan_time(&input->touch, &touch_info);
 			drv_hid_touch_set_pad(&input->touch, &touch_info);
+
+			/* What becomes of its fingers is logged when the boot parameter asks. */
+			wanted = hid_input_touch_log_wanted();
+			if (wanted)
+				input->touch_log_lines = HID_INPUT_TOUCH_LOG_LINES;
 		}
 	}
 
@@ -916,6 +962,10 @@ hid_input_touch_report(
 		return;
 	}
 
+	/* What became of each finger, when the boot parameter asks. */
+	if (input->touch_log_lines != 0U)
+		hid_input_log_contacts(input, milliseconds);
+
 	/* Hands every event of the frames to the touch device in order. */
 	for (index = 0; index < input->touch_output.event_count; index++) {
 		event = &input->touch_output.events[index];
@@ -974,6 +1024,17 @@ hid_input_log_touch(
 			counts[3]++;
 	}
 
+	/* The boot parameter's answer, so that a log without fingers can be told from one without the parameter. */
+	if (input->touch_log_lines != 0U) {
+		kern_logf_debug(KERN_LOG_CLASS_INPUT,
+				"hid-input: %s touch log is on: x %d..%d y %d..%d\n",
+				input->physical_path,
+				(int)input->touch_description.axes[0].info.minimum,
+				(int)input->touch_description.axes[0].info.maximum,
+				(int)input->touch_description.axes[1].info.minimum,
+				(int)input->touch_description.axes[1].info.maximum);
+	}
+
 	/* A main device that declares nothing is not one. */
 	if (counts[0] + counts[1] + counts[2] + counts[3] == 0U)
 		return;
@@ -994,6 +1055,216 @@ hid_input_log_touch(
 			counts[1],
 			counts[2],
 			counts[3]);
+}
+
+/* Reports whether the boot parameter asks for what becomes of a touch device's fingers. */
+static int
+hid_input_touch_log_wanted(
+	void)
+{
+	const char *line;
+	int present;
+
+	/* The line the loader handed over; a machine without one asks nothing. */
+	line = kern_boot_handoff("boot.command-line");
+	if (line == NULL)
+		return 0;
+
+	/* The whole token. */
+	present = kern_boot_parameters_token_present(line, HID_INPUT_TOUCH_LOG_TOKEN);
+	if (!present)
+		return 0;
+
+	/* Succeeded: the fingers are logged. */
+	return 1;
+}
+
+/*
+ * Logs what became of each finger of the last report: a line when a finger
+ * comes or its verdict changes, and while it stays dropped one more every
+ * HID_INPUT_TOUCH_LOG_AGAIN_MS.  A finger that is taken and only moves, and
+ * the places a report leaves empty, write nothing.
+ */
+static void
+hid_input_log_contacts(
+	struct hid_input *input,
+	uint64_t milliseconds)
+{
+	const struct hid_touch_contact *contact;
+	struct hid_input_touch_trace *trace;
+	const char *verdict_name;
+	unsigned index;
+	unsigned counted;
+	int due;
+	int allowed;
+
+	/* Follows each finger of the report. */
+	counted = 0U;
+	for (index = 0U; index < input->touch_output.contact_count; index++) {
+		contact = &input->touch_output.contacts[index];
+
+		/* A place past the count is empty unless it claims to touch. */
+		if (contact->verdict != HID_TOUCH_VERDICT_UNCOUNTED)
+			counted++;
+		if (contact->verdict == HID_TOUCH_VERDICT_UNCOUNTED && contact->tip == 0)
+			continue;
+
+		/* A finger that is new, was away, or fares otherwise than before has news. */
+		trace = hid_input_touch_trace_of(input, contact->contact_id);
+		due = 0;
+		if (!trace->used) {
+			due = 1;
+		} else if (milliseconds - trace->reported_ms >= HID_INPUT_TOUCH_LOG_GONE_MS) {
+			due = 1;
+		} else if (trace->verdict != contact->verdict) {
+			due = 1;
+		} else if (contact->verdict != HID_TOUCH_VERDICT_TAKEN &&
+			   milliseconds - trace->logged_ms >= HID_INPUT_TOUCH_LOG_AGAIN_MS) {
+			due = 1;
+		}
+
+		/* What the next report is compared with. */
+		trace->used = 1U;
+		trace->contact_id = contact->contact_id;
+		trace->verdict = contact->verdict;
+		trace->reported_ms = milliseconds;
+		if (!due)
+			continue;
+
+		/* The lines of this device may be used up. */
+		allowed = hid_input_touch_log_line(input);
+		if (!allowed)
+			return;
+
+		/* The finger as the device sent it, and what became of it. */
+		trace->logged_ms = milliseconds;
+		verdict_name = hid_input_verdict_name(contact->verdict);
+		kern_logf_debug(KERN_LOG_CLASS_INPUT,
+				"hid-touch: %llu ms finger %d %s tip=%d confidence=%d x=%d y=%d count=%d\n",
+				(unsigned long long)milliseconds,
+				(int)contact->contact_id,
+				verdict_name,
+				(int)contact->tip,
+				(int)contact->confidence,
+				(int)contact->x,
+				(int)contact->y,
+				(int)input->touch_output.reported_count);
+	}
+
+	/* A report that counts no finger is news of its own. */
+	if (counted == 0U)
+		hid_input_log_empty(input, milliseconds);
+}
+
+/* Logs reports that count no finger: the first after a pause, and one every HID_INPUT_TOUCH_LOG_AGAIN_MS. */
+static void
+hid_input_log_empty(
+	struct hid_input *input,
+	uint64_t milliseconds)
+{
+	uint64_t away;
+	uint64_t quiet;
+	int allowed;
+
+	/* How long ago such a report came and was logged. */
+	away = milliseconds - input->touch_empty_ms;
+	quiet = milliseconds - input->touch_empty_logged_ms;
+	input->touch_empty_ms = milliseconds;
+	if (away < HID_INPUT_TOUCH_LOG_GONE_MS && quiet < HID_INPUT_TOUCH_LOG_AGAIN_MS)
+		return;
+
+	/* The lines of this device may be used up. */
+	allowed = hid_input_touch_log_line(input);
+	if (!allowed)
+		return;
+
+	/* The report had no finger the device counts. */
+	input->touch_empty_logged_ms = milliseconds;
+	kern_logf_debug(KERN_LOG_CLASS_INPUT,
+			"hid-touch: %llu ms no finger counted count=%d\n",
+			(unsigned long long)milliseconds,
+			(int)input->touch_output.reported_count);
+}
+
+/* Finds the record of a finger by its identifier, or the one a new finger takes: an unused one, else the longest unreported. */
+static struct hid_input_touch_trace *
+hid_input_touch_trace_of(
+	struct hid_input *input,
+	int32_t contact_id)
+{
+	struct hid_input_touch_trace *trace;
+	struct hid_input_touch_trace *oldest;
+	unsigned index;
+
+	/* Looks for the finger among the records in use, which fill from the first. */
+	oldest = &input->touch_trace[0];
+	for (index = 0U; index < HID_TOUCH_CONTACTS_MAX; index++) {
+		trace = &input->touch_trace[index];
+
+		/* The first unused record: the finger has none yet. */
+		if (!trace->used)
+			return trace;
+
+		/* The finger's own record. */
+		if (trace->contact_id == contact_id)
+			return trace;
+
+		/* The one not reported for longest gives way when all are in use. */
+		if (trace->reported_ms < oldest->reported_ms)
+			oldest = trace;
+	}
+
+	/* Succeeded: the record starts again for the new finger. */
+	oldest->used = 0U;
+	return oldest;
+}
+
+/* Names what became of a finger, for the log. */
+static const char *
+hid_input_verdict_name(
+	enum hid_touch_verdict verdict)
+{
+	/* One word for each verdict. */
+	switch (verdict) {
+	case HID_TOUCH_VERDICT_TAKEN:
+		return "taken";
+	case HID_TOUCH_VERDICT_NO_PLACE:
+		return "dropped:no-place";
+	case HID_TOUCH_VERDICT_NO_TIP:
+		return "dropped:no-tip";
+	case HID_TOUCH_VERDICT_NOT_CONFIDENT:
+		return "dropped:not-confident";
+	case HID_TOUCH_VERDICT_FULL:
+		return "dropped:no-slot";
+	case HID_TOUCH_VERDICT_UNCOUNTED:
+		return "dropped:uncounted";
+	}
+
+	/* A value the state machine does not make. */
+	return "unknown";
+}
+
+/* Takes one of the lines hid.touch-log=1 may write for a device; the last one says that no more follow. */
+static int
+hid_input_touch_log_line(
+	struct hid_input *input)
+{
+	/* None is left. */
+	if (input->touch_log_lines == 0U)
+		return 0;
+
+	/* The last line tells the reader that the log is not complete. */
+	input->touch_log_lines--;
+	if (input->touch_log_lines == 0U) {
+		kern_logf_debug(KERN_LOG_CLASS_INPUT,
+				"hid-touch: %s: %u lines written; no more are\n",
+				input->physical_path,
+				HID_INPUT_TOUCH_LOG_LINES - 1U);
+		return 0;
+	}
+
+	/* Succeeded: the caller writes its line. */
+	return 1;
 }
 
 /*
