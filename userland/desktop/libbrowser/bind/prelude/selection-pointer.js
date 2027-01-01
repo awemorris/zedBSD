@@ -56,8 +56,10 @@
       if (at[0] === node && at[1] === offset && SELECTION.unit) s = SELECTION.unit(doc, node, offset, size, hit);
       return s || [at[0], at[1], at[0], at[1]];
     }
-    // Extends the selection from what it started with to a span, keeping all of the start.
+    // Extends the selection from what it started with to a span, keeping all of the start and taking an element of user-select
+    // all whole.
     function extendTo(doc, s) {
+      if (SELECTION.atomic) s = SELECTION.atomic(doc, s);
       if (COMPARE_POINT(base, s[0], s[1]) < 0) SELECTION.span(doc, END_NODE(base), END_OFFSET(base), s[0], s[1]);
       else if (COMPARE_POINT(base, s[2], s[3]) > 0) SELECTION.span(doc, START_NODE(base), START_OFFSET(base), s[2], s[3]);
       else SELECTION.span(doc, START_NODE(base), START_OFFSET(base), END_NODE(base), END_OFFSET(base));

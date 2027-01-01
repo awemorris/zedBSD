@@ -8,7 +8,7 @@
   // editing.js asks it too for the selection's ends, puts the caret where an edit left it and moves it for the keys.
   var SELECTION = { focus: function () { return null; }, text: function () { return ''; }, html: function () { return ''; }, all: function () { }, rendered: null, modify: null,
                     points: function () { return null; }, put: function () { }, span: function () { }, move: function () { },
-                    range: function () { return null; }, host: function () { return null; }, pointer: null, unit: null,
+                    range: function () { return null; }, host: function () { return null; }, pointer: null, unit: null, atomic: null,
                     anchor: function () { return null; }, ends: function () { return null; }, same: function () { return false; } };
   if (typeof g.Range === 'function' && typeof g.AbstractRange === 'function' && typeof g.Document === 'function' && typeof g.ShadowRoot === 'function') (function () {
     var TOKEN = {}, AR = g.AbstractRange.prototype, R = g.Range.prototype;
@@ -366,16 +366,26 @@
     SELECTION.focus = function (doc) { var s = selectionOf(doc), st = s && state(s), r = st && live(st); return r ? ends(r, st.backward)[2] : null; };
     SELECTION.anchor = function (doc) { var s = selectionOf(doc), st = s && state(s), r = st && live(st), a = r && ends(r, st.backward); return a ? [a[0], a[1]] : null; };
     SELECTION.text = function (doc) { var s = selectionOf(doc), r = s && live(state(s)); return rendered(r); };
+    // Selects everything: the editing host the selection is in, the shadow tree it is in, or the document.  A page may refuse
+    // it: selectstart fires first, at the host edited or at the body, and for a shadow tree at its host.
     SELECTION.all = function (doc) {
-      var s = selectionOf(doc), st, r, host, body = doc.body || doc.documentElement;
+      var s = selectionOf(doc), st, r, host, tree, target, body = doc.body || doc.documentElement;
       if (!s || !body) return;
       st = state(s);
       r = live(st);
       host = r ? hostOf(START_NODE(r)) : null;
+      tree = r ? ROOT(START_NODE(r)) : doc;
+      target = body = host || body;
       // A selection outside every editing host, in a shadow tree, takes that tree.
-      if (r && !host && NODE_TYPE(ROOT(START_NODE(r))) === 11) body = ROOT(START_NODE(r));
+      if (NODE_TYPE(tree) === 11) {
+        target = SHADOW_HOST(tree);
+        body = host || tree;
+      }
+      if (!native.fire(target, new SAFE_EVENT('selectstart', { __proto__: null, bubbles: true, cancelable: true }), 'selectstart')) return;
+      // The listeners may have taken out what was to be selected.
+      if (!holdsNode(st, body)) return;
       r = CREATE_RANGE(doc);
-      SELECT_CONTENTS(r, host || body);
+      SELECT_CONTENTS(r, body);
       set(st, r, false);
     };
     // Focusing an editing host puts the caret at its start unless the selection is in it already.  The engine tells of the

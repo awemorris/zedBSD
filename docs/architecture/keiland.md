@@ -987,7 +987,8 @@ it, canceling `mousemove` does not.
   made it, else its anchor, as a caret); where it focuses an editing host, the
   focus does not put the caret at the host's start, so the start is not lost.
   Text of `user-select: all`, outside
-  the editing hosts, is taken whole by a press on it, not by a drag into it.
+  the editing hosts, is taken whole by a press on it and by a drag or a press
+  with shift that reaches into it.
   The words are those of `Selection.modify` and the keys that move by words
   ([selection-modify.js](../../userland/desktop/libbrowser/bind/prelude/selection-modify.js)):
   letters and digits (marks apart from them), Japanese by kind of character,
