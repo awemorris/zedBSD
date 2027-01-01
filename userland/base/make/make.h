@@ -414,6 +414,7 @@ int job_start(struct target *target, const struct recipe *recipe, struct recipe_
 int job_slot_free(void);
 void job_want_slot(void);
 void job_wait(void);
+void job_finish_all(void);
 size_t job_running(void);
 void job_server_start(const char *inherited, int jobs_on_command_line);
 const char *job_server_flags(void);
