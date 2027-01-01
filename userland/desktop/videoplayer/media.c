@@ -19,6 +19,11 @@
  * picture that did not fit, keeps reading, decodes and writes the sound, and
  * keeps the video packets in the file's order in a bounded queue, which the
  * video decoder takes as the ring makes room.
+ *
+ * A file's sound may end before its pictures.  Once the reader has no more
+ * sound to write and the stream has taken all there was, the clock goes on
+ * by the monotonic clock from where the sound left it (vp_media_follow), so
+ * the pictures left are shown at their times.
  */
 
 #include "videoplayer.h"
@@ -89,7 +94,8 @@ struct media_queued {
  * seek), the converted sound, and the video waiting for room in the ring
  * of pictures: the packets read ahead (a ring, in the file's order, with
  * their bytes in all), the picture decoded that did not fit, and whether
- * the end of the video track is queued.  passed is the last picture passed
+ * the end of the video track is queued, and whether the sound decoder gave
+ * what it held at the end of the file (sound_ended).  passed is the last picture passed
  * over after a seek: the time sought is in it unless the next picture begins
  * there.
  *
@@ -120,6 +126,7 @@ struct media_reader {
 	struct app_frame *passed;
 	double passed_time;
 	int video_ended;
+	int sound_ended;
 	unsigned deblock;
 	double late_since;
 	double calm_since;
@@ -146,6 +153,8 @@ static void media_video_reset(struct media_reader *reader);
 static int media_queue_full(const struct media_reader *reader);
 static void media_wait_room(struct vp_media *media);
 static double media_clock_heard(struct vp_media *media, uint64_t frames);
+static void media_sound_over(struct vp_media *media);
+static void media_sound_back(struct vp_media *media);
 static int media_sound(struct media_reader *reader, double time);
 static int media_seek(struct media_reader *reader);
 static void media_fail(struct media_reader *reader, int error);
@@ -235,6 +244,8 @@ vp_media_open(
 	media->eof = 0;
 	media->quit = 0;
 	media->seek_wanted = 0;
+	media->sound_over = 0;
+	media->clock_free = 0;
 	media->clock_time = 0.0;
 	media->clock_frames = vp_audio_clock_position(media->audio);
 	media->clock_us = media_now_us();
@@ -357,7 +368,7 @@ vp_media_pause(
 
 	/* The clock stands at the position last reckoned, which the sound goes on from when it plays again. */
 	now = vp_media_clock(media);
-	if (media->has_audio && !media->seek_wanted)
+	if (media->has_audio && !media->seek_wanted && !media->clock_free)
 		now = media_clock_heard(media, vp_audio_clock_position(media->audio));
 	media->state = VP_PAUSED;
 	media->clock_time = now;
@@ -399,8 +410,46 @@ vp_media_seek(
 }
 
 /*
+ * Lets the clock go on by the monotonic clock once the sound has run out
+ * before the pictures: the reader has no more to write, and the device side
+ * has taken all that was written (but a last frame, which a rate converter
+ * keeps).  Called by the window before it reads the clock.
+ */
+void
+vp_media_follow(
+	struct vp_media *media)
+{
+	uint64_t consumed;
+	uint64_t written;
+
+	/* Only while playing with sound that is over. */
+	kl_mutex_lock(&media->lock);
+
+	if (media->state != VP_PLAYING ||
+	    !media->has_audio ||
+	    media->seek_wanted ||
+	    !media->sound_over ||
+	    media->clock_free) {
+		kl_mutex_unlock(&media->lock);
+		return;
+	}
+
+	/* From the time heard now, when the device side has taken all of it. */
+	consumed = vp_audio_read_position(media->audio);
+	written = vp_audio_write_position(media->audio);
+	if (consumed + 1U >= written) {
+		media->clock_time = vp_media_clock(media);
+		media->clock_us = media_now_us();
+		media->clock_free = 1;
+	}
+
+	kl_mutex_unlock(&media->lock);
+}
+
+/*
  * Reports the clock (seconds): the sound's while playing with sound, the
- * monotonic clock's while playing without, standing still otherwise.
+ * monotonic clock's while playing without or after the sound has run out,
+ * standing still otherwise.
  * Called with or without the lock (it reads the anchors only).
  */
 double
@@ -417,7 +466,7 @@ vp_media_clock(
 
 	/* The sound heard since the anchor, up to this moment. */
 	now = media_now_us();
-	if (media->has_audio && media->audio != NULL && media->audio->created) {
+	if (media->has_audio && !media->clock_free && media->audio != NULL && media->audio->created) {
 		frames = vp_audio_clock_running(media->audio, media->clock_us, now);
 		heard = media_clock_heard(media, frames);
 		return heard;
@@ -529,6 +578,7 @@ media_run(
 		/* With the ring and the queue of video packets both full, the reader waits for a picture to be taken. */
 		full = media_queue_full(reader);
 		if (full) {
+			media_sound_over(media);
 			media_wait_room(media);
 			continue;
 		}
@@ -544,6 +594,23 @@ media_run(
 
 			/* The end is drained once. */
 			if (!drained) {
+				/* The sound decoder gives the sound it still holds, and the sound is over: the pictures left do not wait for it. */
+				if (!reader->sound_ended) {
+					status = 0;
+					if (reader->sound != NULL)
+						status = media_feed(reader, reader->sound, NULL);
+					if (status < 0) {
+						media_fail(reader, -status);
+						continue;
+					}
+
+					/* An interrupted drain is retried after the pending seek or stop. */
+					if (status != 0)
+						continue;
+					reader->sound_ended = 1;
+					media_sound_over(media);
+				}
+
 				/* The end of the video track follows its last packet, and drains its decoder in turn. */
 				if (!reader->video_ended) {
 					status = media_enqueue(reader, NULL);
@@ -557,7 +624,7 @@ media_run(
 					continue;
 				}
 
-				/* The last pictures go to the ring as it makes room, before the sound's end. */
+				/* The last pictures go to the ring as it makes room. */
 				if (reader->queue_count > 0U || reader->held != NULL) {
 					media_wait_room(media);
 					continue;
@@ -568,19 +635,6 @@ media_run(
 					(void)media_place_passed(reader);
 					continue;
 				}
-
-				/* The sound decoder gives the sound it still holds. */
-				status = 0;
-				if (reader->sound != NULL)
-					status = media_feed(reader, reader->sound, NULL);
-				if (status < 0) {
-					media_fail(reader, -status);
-					continue;
-				}
-
-				/* An interrupted drain is retried after the pending seek or stop. */
-				if (status != 0)
-					continue;
 			}
 
 			/* The end is noted once, and the reader waits for a seek or the end of the thread. */
@@ -1241,6 +1295,38 @@ media_clock_heard(
 	return media->clock_time + seconds;
 }
 
+/* Notes that there is no sound to write: the clock goes on without it once the stream runs dry (vp_media_follow). */
+static void
+media_sound_over(
+	struct vp_media *media)
+{
+	/* Read by the window under the lock. */
+	kl_mutex_lock(&media->lock);
+
+	media->sound_over = 1;
+
+	kl_mutex_unlock(&media->lock);
+}
+
+/* Notes that there is sound to write again: a clock that went on without it is the sound's again, from its time now. */
+static void
+media_sound_back(
+	struct vp_media *media)
+{
+	/* The anchors move only when the clock had gone on alone; a seek asked for sets its own. */
+	kl_mutex_lock(&media->lock);
+
+	media->sound_over = 0;
+	if (media->clock_free && !media->seek_wanted) {
+		media->clock_time = vp_media_clock(media);
+		media->clock_frames = vp_audio_clock_position(media->audio);
+		media->clock_us = media_now_us();
+		media->clock_free = 0;
+	}
+
+	kl_mutex_unlock(&media->lock);
+}
+
 /* Converts the sound received and writes it, waiting for room; nonzero when a seek or the end came meanwhile. */
 static int
 media_sound(
@@ -1262,6 +1348,7 @@ media_sound(
 	converted = app_decoder_sound(reader->sound, reader->samples, MEDIA_SOUND_FRAMES, media->audio->rate);
 	if (converted == 0U)
 		return 0;
+	media_sound_back(media);
 
 	/* Written as room opens. */
 	done = 0;
@@ -1335,6 +1422,7 @@ media_seek(
 
 	/* Reset decoded output only after the container seek succeeded; the video read ahead and held back goes too. */
 	media_video_reset(reader);
+	reader->sound_ended = 0;
 	app_decoder_flush(reader->video);
 	if (reader->sound != NULL) {
 		app_decoder_flush(reader->sound);
@@ -1357,6 +1445,8 @@ media_seek(
 	media->clock_time = seconds;
 	media->clock_frames = vp_audio_clock_position(media->audio);
 	media->clock_us = media_now_us();
+	media->sound_over = 0;
+	media->clock_free = 0;
 	media->eof = 0;
 	media->failure = 0;
 	if (media->state == VP_FAILED)

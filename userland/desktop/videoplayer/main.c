@@ -53,6 +53,15 @@
 #define VP_BAR_US		3000000U
 #define VP_BAR_STEP_US		250000U
 
+/*
+ * Every frame takes a refresh of the screen, so one without a new picture
+ * takes the one a picture at the screen's rate needs.  Such a frame is left
+ * for the next picture's when that is due within a refresh (s), and held
+ * this long at most (us) when no picture comes.
+ */
+#define VP_RIDE_AHEAD		0.017
+#define VP_RIDE_US		34000U
+
 /* In full screen the bar shows for less after the pointer moved (us). */
 #define VP_BAR_FULL_US		2000000U
 
@@ -195,7 +204,8 @@ struct vp_player {
 	 * presenter reports it done.  draw_gpu counts the frames drawn since
 	 * the last DRAW line that showed a picture the GPU holds.  next_due
 	 * is the time of the next picture (-1 for none), which the loop waits
-	 * for.
+	 * for.  ride_us is since when a frame without a new picture is left
+	 * for the next picture's (0 for none).
 	 */
 	struct vp_present present;
 	int present_open;
@@ -208,6 +218,7 @@ struct vp_player {
 	unsigned retired_count;
 	unsigned draw_gpu;
 	double next_due;
+	uint64_t ride_us;
 
 	/* A frame is due, the window changed size, the run ends. */
 	int dirty;
@@ -267,6 +278,7 @@ static int vp_fit(struct vp_player *player, struct app_frame *picture, int *x, i
 static void vp_draw_gpu(struct vp_player *player, uint64_t now_us, int overlay_dirty);
 static int vp_bar_visible(struct vp_player *player, uint64_t now_us);
 static int vp_frame_due(int dirty, int playing, int bar, int overlay_shown, uint64_t overlay_us, uint64_t now_us);
+static int vp_frame_rides(int playing, double ahead, uint64_t ride_us, uint64_t now_us);
 static void vp_retire_picture(struct vp_player *player);
 static void vp_reap(struct vp_player *player, int all);
 static void vp_notice(struct vp_player *player, int error, int problem);
@@ -1106,6 +1118,7 @@ vp_draw(
 	double due;
 	double time;
 	double next;
+	double ahead;
 	unsigned state;
 	int status;
 	int failure;
@@ -1114,6 +1127,7 @@ vp_draw(
 	int playing;
 	int bar;
 	int frame_due;
+	int rides;
 
 	/* A decoder failure is a user-visible playback state, rather than an apparent end of the file. */
 	kl_mutex_lock(&player->media.lock);
@@ -1129,7 +1143,8 @@ vp_draw(
 		player->dirty = 1;
 	}
 
-	/* The clock, and whether the sound has played out at the end of the file. */
+	/* The clock, which goes on without the sound once that has run out, and whether the file has played out at its end. */
+	vp_media_follow(&player->media);
 	clock = vp_media_clock(&player->media);
 	played_out = vp_played_out(player, clock, now_us);
 
@@ -1138,8 +1153,8 @@ vp_draw(
 
 	/*
 	 * The picture whose time has come (the first one at once after an
-	 * open or a seek).  Once the sound has played out, every picture left
-	 * is due: the clock stops short of the end with the position heard.
+	 * open or a seek).  Once the file has played out, every picture left
+	 * is due: a sound that stalled at the end stopped the clock short of it.
 	 */
 	due = clock;
 	if (played_out)
@@ -1162,7 +1177,7 @@ vp_draw(
 			vp_log("FRAMES shown=%u time_ms=%lld late=%u", player->shown, (long long)(time * 1000.0), player->media.late);
 	}
 
-	/* The end of the file, published once the sound has played out and the last picture is taken. */
+	/* The end of the file, published once it has played out and the last picture is taken. */
 	kl_mutex_lock(&player->media.lock);
 
 	if (
@@ -1193,8 +1208,32 @@ vp_draw(
 	/* Draw only when something changed, the playing bar's time moved, or the bar just hid. */
 	bar = vp_bar_visible(player, now_us);
 	frame_due = vp_frame_due(player->dirty, playing, bar, player->bar_shown, player->overlay_us, now_us);
-	if (!frame_due)
+	if (!frame_due) {
+		player->ride_us = 0U;
 		return;
+	}
+
+	/*
+	 * The presenter's frame without a new picture is left for the next
+	 * picture's (what is dirty stays so), which draws the bar as well.
+	 */
+	if (player->present_open && picture == NULL) {
+		/* How far off the next picture is (0 when none waits yet). */
+		ahead = 0.0;
+		if (next >= 0.0)
+			ahead = next - clock;
+
+		/* Left for it, from the first time on. */
+		rides = vp_frame_rides(playing, ahead, player->ride_us, now_us);
+		if (rides) {
+			if (player->ride_us == 0U)
+				player->ride_us = now_us;
+			return;
+		}
+	}
+
+	/* Nothing is left for a later frame. */
+	player->ride_us = 0U;
 
 	/* Clear the pending-frame flag before drawing so actions inside the bar can request another frame. */
 	player->dirty = 0;
@@ -1258,10 +1297,10 @@ vp_draw(
 }
 
 /*
- * Tells whether the sound has played out at the end of the file while
- * playing: the device side has taken all the sound written but the last frame
- * at most, or the position heard has stood still for a while; without sound,
- * the clock is at the length.
+ * Tells whether the file has played out at its end while playing: the sound
+ * has run out (the clock then goes on without it) and the last picture's
+ * time has come, or the position heard has stood still for a while; without
+ * sound, the clock is at the length and the last picture's time has come.
  */
 static int
 vp_played_out(
@@ -1269,12 +1308,12 @@ vp_played_out(
 	double clock,
 	uint64_t now_us)
 {
-	uint64_t read_frames;
-	uint64_t written_frames;
 	uint64_t heard_frames;
 	double duration;
 	unsigned state;
+	unsigned pictures;
 	int has_audio;
+	int clock_free;
 	int seeking;
 	int eof;
 
@@ -1285,6 +1324,8 @@ vp_played_out(
 	eof = player->media.eof;
 	seeking = player->media.seek_wanted;
 	has_audio = player->media.has_audio;
+	clock_free = player->media.clock_free;
+	pictures = player->media.picture_count;
 	duration = player->media.duration;
 
 	kl_mutex_unlock(&player->media.lock);
@@ -1295,8 +1336,10 @@ vp_played_out(
 		return 0;
 	}
 
-	/* Without sound, the end comes with the clock at the length (or at once without one). */
+	/* Without sound, the end comes with the clock at the length (or at once without one), once every picture has been taken at its time. */
 	if (!has_audio) {
+		if (pictures != 0U)
+			return 0;
 		if (duration <= 0.0)
 			return 1;
 		if (clock >= duration)
@@ -1304,15 +1347,12 @@ vp_played_out(
 		return 0;
 	}
 
-	/*
-	 * The device side has taken all the sound written.  The rate
-	 * converter keeps a last frame waiting for a next one to blend
-	 * towards, which never comes, so one frame short is the end as well.
-	 */
-	read_frames = vp_audio_read_position(&player->audio);
-	written_frames = vp_audio_write_position(&player->audio);
-	if (read_frames + 1U >= written_frames)
-		return 1;
+	/* The sound has run out: the end comes when every picture has been taken at its time. */
+	if (clock_free) {
+		if (pictures == 0U)
+			return 1;
+		return 0;
+	}
 
 	/* The position heard: one that moved starts the watch again from now. */
 	heard_frames = vp_audio_clock_position(&player->audio);
@@ -1764,6 +1804,34 @@ vp_frame_due(
 	return 0;
 }
 
+/*
+ * Tells whether a frame without a new picture is left for the next
+ * picture's: ahead is how far off that is (s, 0 when not known), and ride_us
+ * since when a frame has been left (0 for none yet).
+ */
+static int
+vp_frame_rides(
+	int playing,
+	double ahead,
+	uint64_t ride_us,
+	uint64_t now_us)
+{
+	/* Paused or ended: no picture comes. */
+	if (!playing)
+		return 0;
+
+	/* A refresh is to spare before the next picture. */
+	if (ahead > VP_RIDE_AHEAD)
+		return 0;
+
+	/* Left for long enough: the clock or the decoder stands still. */
+	if (ride_us != 0U && now_us - ride_us >= VP_RIDE_US)
+		return 0;
+
+	/* Succeeded: the next picture's frame draws it. */
+	return 1;
+}
+
 /* Says in the window why a file could not be played. */
 static void
 vp_notice(
@@ -1962,7 +2030,7 @@ vp_wait(
 	/* Something to draw now; a frame the compositor could not take yet waits for a buffer it gives back, which arrives as an event. */
 	if (player->dirty && player->present_busy)
 		return 10;
-	if (player->dirty)
+	if (player->dirty && player->ride_us == 0U)
 		return 0;
 
 	/* While playing, the pictures' pace (a frame's time at most). */
