@@ -3364,7 +3364,7 @@ static const char prelude_source_11[] =
 	"  // The message event and what keeps the queues of the ports, taken before a page can replace them.\n"
 	"  var MESSAGE_EVENT = g.MessageEvent;\n"
 	"  var PORT_PUSH = UNCURRY(Array.prototype.push), PORT_SHIFT = UNCURRY(Array.prototype.shift),\n"
-	"      PORT_MAP_FOR_EACH = UNCURRY(Map.prototype.forEach), PORT_ITERATOR = Symbol.iterator, PORT_FREEZE = Object.freeze;\n"
+	"      PORT_MAP_FOR_EACH = UNCURRY(Map.prototype.forEach), PORT_ITERATOR = Symbol.iterator;\n"
 	"  // Whether a value is the same as its copy: a primitive other than a symbol, which cannot be cloned.\n"
 	"  function isOwnCopy(x) {\n"
 	"    var type;\n"
@@ -3395,7 +3395,7 @@ static const char prelude_source_11[] =
 	"        // A message that could not be written or read takes its place in the order as an error: a sink is told, and a page's port hears a messageerror.\n"
 	"        if (item.failed) {\n"
 	"          if (s.sink !== null) s.sink.failed();\n"
-	"          else fireOwn(port, new MESSAGE_EVENT('messageerror', { __proto__: null, ports: PORT_FREEZE([]) }), 'messageerror');\n"
+	"          else fireOwn(port, new MESSAGE_EVENT('messageerror'), 'messageerror');\n"
 	"          continue;\n"
 	"        }\n"
 	"        // A port that stands for a worker's end hands the message to its sink rather than firing at itself (the sink throws nothing).\n"
@@ -3403,7 +3403,9 @@ static const char prelude_source_11[] =
 	"          s.sink.message(item.data, item.ports);\n"
 	"          continue;\n"
 	"        }\n"
-	"        ev = new MESSAGE_EVENT('message', { __proto__: null, data: item.data, ports: item.ports });\n"
+	"        // The event takes the message's own list of ports as it is (the constructor would walk it with the page's iterator).\n"
+	"        ev = new MESSAGE_EVENT('message');\n"
+	"        native.initMessage(ev, 'message', false, false, item.data, '', '', null, item.ports);\n"
 	"        fireOwn(port, ev, 'message');\n"
 	"      }\n"
 	"      portFlush(port);\n"
@@ -3804,8 +3806,12 @@ static const char prelude_source_13[] =
 	"  }\n"
 	"  // What a sink makes of a message of the pair's, dispatched at target.\n"
 	"  function workerMessage(target, data, ports) {\n"
-	"    if (data !== null && typeof data === 'object' && data[0] === 0)\n"
-	"      EVENT_TARGET_DISPATCH(target, new MESSAGE_EVENT('message', { __proto__: null, data: data[1], ports: ports }));\n"
+	"    var ev;\n"
+	"    if (data === null || typeof data !== 'object' || data[0] !== 0) return;\n"
+	"    // The event takes the message's own list of ports as it is (the constructor would walk it with the page's iterator).\n"
+	"    ev = new MESSAGE_EVENT('message');\n"
+	"    native.initMessage(ev, 'message', false, false, data[1], '', '', null, ports);\n"
+	"    EVENT_TARGET_DISPATCH(target, ev);\n"
 	"  }\n"
 	"  function workerMessageError(target) {\n"
 	"    EVENT_TARGET_DISPATCH(target, new MESSAGE_EVENT('messageerror', { __proto__: null }));\n"
@@ -4004,9 +4010,9 @@ static const char prelude_source_13[] =
 	"    'URLSearchParams USB USBAlternateInterface USBConfiguration USBConnectionEvent USBDevice USBEndpoint USBInTransferResult ' +\n"
 	"    'USBInterface USBIsochronousInTransferPacket USBIsochronousInTransferResult USBIsochronousOutTransferPacket ' +\n"
 	"    'USBIsochronousOutTransferResult USBOutTransferResult Uint16Array Uint32Array Uint8Array Uint8ClampedArray UserActivation ' +\n"
-	"    'VideoColorSpace VideoDecoder VideoEncoder VideoFrame WGSLLanguageFeatures WeakMap WeakRef WeakSet WebAssembly ' +\n"
-	"    'WebGL2RenderingContext WebGLActiveInfo WebGLBuffer WebGLContextEvent WebGLFramebuffer WebGLObject WebGLProgram WebGLQuery ' +\n";
+	"    'VideoColorSpace VideoDecoder VideoEncoder VideoFrame WGSLLanguageFeatures WeakMap WeakRef WeakSet WebAssembly ' +\n";
 static const char prelude_source_14[] =
+	"    'WebGL2RenderingContext WebGLActiveInfo WebGLBuffer WebGLContextEvent WebGLFramebuffer WebGLObject WebGLProgram WebGLQuery ' +\n"
 	"    'WebGLRenderbuffer WebGLRenderingContext WebGLSampler WebGLShader WebGLShaderPrecisionFormat WebGLSync WebGLTexture ' +\n"
 	"    'WebGLTransformFeedback WebGLUniformLocation WebGLVertexArrayObject WebSocket WebSocketError WebSocketStream WebTransport ' +\n"
 	"    'WebTransportBidirectionalStream WebTransportDatagramDuplexStream WebTransportError Worker WorkerGlobalScope WorkerLocation ' +\n"
@@ -4261,11 +4267,11 @@ static const char prelude_source_14[] =
 	"    if (member === undefined) throw new SAFE_TYPE_ERROR(told + \"Failed to read the 'name' property from 'AudioParamDescriptor': Required member is undefined.\");\n"
 	"    made.name = `${member}`;\n"
 	"    return made;\n"
-	"  }\n"
+	"  }\n";
+static const char prelude_source_15[] =
 	"  // parameterDescriptors, walked once with its own iterator, as a list of descriptors in their order.\n"
 	"  function workletDescriptors(given, told) {\n"
-	"    var list = [], items = [], method, iterator, next, step, i;\n";
-static const char prelude_source_15[] =
+	"    var list = [], items = [], method, iterator, next, step, i;\n"
 	"    if (given === undefined) return list;\n"
 	"    if (given === null || (typeof given !== 'object' && typeof given !== 'function'))\n"
 	"      throw new SAFE_TYPE_ERROR(told + 'The parameterDescriptors is not iterable.');\n"
@@ -4550,10 +4556,10 @@ static const char prelude_source_15[] =
 	"      }\n"
 	"      return document.baseURI;\n"
 	"    }\n"
-	"    // URLs are parsed by the native parser (a page may replace URL's getters): its parts are href, origin, protocol,\n"
-	"    // username, password, host, hostname, port, pathname, search and hash.\n"
-	"    function resolveURL(u) { var r = parseURL(SAFE_STRING(u), SAFE_STRING(baseURL())); return r ? r[0] : null; }\n";
+	"    // URLs are parsed by the native parser (a page may replace URL's getters): its parts are href, origin, protocol,\n";
 static const char prelude_source_16[] =
+	"    // username, password, host, hostname, port, pathname, search and hash.\n"
+	"    function resolveURL(u) { var r = parseURL(SAFE_STRING(u), SAFE_STRING(baseURL())); return r ? r[0] : null; }\n"
 	"    // A URL Location's setters and methods are given is read against the base of the window whose script set it, which\n"
 	"    // need not be this one.\n"
 	"    function navigatorURL(u) {\n"
@@ -4829,10 +4835,10 @@ static const char prelude_source_16[] =
 	"        scroll = options.scroll === undefined ? undefined : enumValue(options.scroll, ['after-transition', 'manual'], 'NavigationScrollBehavior');\n"
 	"        sharedChecks(this, 'intercept');\n"
 	"        if (!this.#i.canIntercept) throw domError('SecurityError', \"Failed to execute 'intercept' on 'NavigateEvent': The navigation cannot be intercepted.\");\n"
-	"        if (!n.dispatching) throw domError('InvalidStateError', \"Failed to execute 'intercept' on 'NavigateEvent': intercept() may only be called while the navigate event is being dispatched.\");\n"
-	"        // A navigation that cannot be canceled cannot be held back before it commits.\n"
-	"        if (precommitHandler !== undefined) {\n";
+	"        if (!n.dispatching) throw domError('InvalidStateError', \"Failed to execute 'intercept' on 'NavigateEvent': intercept() may only be called while the navigate event is being dispatched.\");\n";
 static const char prelude_source_17[] =
+	"        // A navigation that cannot be canceled cannot be held back before it commits.\n"
+	"        if (precommitHandler !== undefined) {\n"
 	"          if (!n.cancelable) throw domError('InvalidStateError', \"Failed to execute 'intercept' on 'NavigateEvent': precommitHandler may only be given to a cancelable event.\");\n"
 	"          listAdd(n.precommit, precommitHandler);\n"
 	"        }\n"
@@ -5124,9 +5130,9 @@ static const char prelude_source_17[] =
 	"    }\n"
 	"    function queueHashChange(oldURL, newURL) {\n"
 	"      SET_TIMEOUT(function () { fire(g, new EVENT_INTERFACES.HashChangeEvent('hashchange', { __proto__: null, oldURL: oldURL, newURL: newURL }), 'hashchange'); }, 0);\n"
-	"    }\n"
-	"    // The URL and history update steps: pushState(), replaceState() and intercepted navigations.  navState is the state a\n";
+	"    }\n";
 static const char prelude_source_18[] =
+	"    // The URL and history update steps: pushState(), replaceState() and intercepted navigations.  navState is the state a\n"
 	"    // redirect gave the new entry (null or absent: none); moved says an intercepted navigation goes to a fragment.\n"
 	"    function updateURLAndHistory(url, classic, handling, navState, directive, moved) {\n"
 	"      var old = entries[current], from = nhe(old), oldURL = docURL(), entry, disposed;\n"
@@ -5374,11 +5380,11 @@ static const char prelude_source_18[] =
 	"      return new NavigationActivation(KEY, fromEntry ? nhe(fromEntry) : null, nhe(entries[current]), type);\n"
 	"    }\n"
 	"\n"
-	"    // Commits an intercepted navigation: the URL and the entries change, and the handlers run as soon as the current entry\n"
+	"    // Commits an intercepted navigation: the URL and the entries change, and the handlers run as soon as the current entry\n";
+static const char prelude_source_19[] =
 	"    // has changed.  One aborted while its precommit handlers ran commits nothing.\n"
 	"    function commitNavigation(event, o) {\n"
-	"      var n = navOf(event), run;\n";
-static const char prelude_source_19[] =
+	"      var n = navOf(event), run;\n"
 	"      if (!active() || n.controller.signal.aborted) return;\n"
 	"      n.state = 'committed';\n"
 	"      pendingHandlers = function () { runHandlers(event); };\n"
@@ -5647,11 +5653,11 @@ static const char prelude_source_19[] =
 	"      if (handling === 'auto' && !native.loadEnded()) handling = 'replace';\n"
 	"      navigateTo(url, { history: handling, navState: null });\n"
 	"    }\n"
-	"    function locationReload() {\n"
+	"    function locationReload() {\n";
+static const char prelude_source_20[] =
 	"      navigateTo(docURL(), { history: 'reload', navState: entries[current].navState });\n"
 	"    }\n"
-	"\n";
-static const char prelude_source_20[] =
+	"\n"
 	"    // HTML's shared declarative refresh steps, for a meta element's Refresh pragma and a response's Refresh header: the\n"
 	"    // first content that reads well starts a timer, from the end of the document's load, after which the window is\n"
 	"    // navigated (the history entry is replaced).  The string is read by code of the prelude's own, not by the page's methods,\n"

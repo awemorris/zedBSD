@@ -241,6 +241,27 @@ js_builtin_install_object(
 	return vm_pin_return(realm->heap, mark, 0);
 }
 
+/*
+ * Freezes an object for the host's natives, as Object.freeze does.
+ *
+ * Returns 0, VM_THROWN for an object that refuses, or ENOMEM.
+ */
+int
+js_builtin_freeze(
+	struct vm_realm *realm,
+	vm_value object)
+{
+	int status;
+
+	/* Makes every property read-only and fixed, and takes no new ones. */
+	status = object_set_integrity(realm, vm_object_of(object), OBJECT_FROZEN);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the object is frozen. */
+	return 0;
+}
+
 /* Keeps cells copied into a native value vector alive during reentrant getters. */
 static void
 object_trace_values(

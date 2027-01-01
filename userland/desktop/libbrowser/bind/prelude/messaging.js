@@ -11,7 +11,7 @@
   // The message event and what keeps the queues of the ports, taken before a page can replace them.
   var MESSAGE_EVENT = g.MessageEvent;
   var PORT_PUSH = UNCURRY(Array.prototype.push), PORT_SHIFT = UNCURRY(Array.prototype.shift),
-      PORT_MAP_FOR_EACH = UNCURRY(Map.prototype.forEach), PORT_ITERATOR = Symbol.iterator, PORT_FREEZE = Object.freeze;
+      PORT_MAP_FOR_EACH = UNCURRY(Map.prototype.forEach), PORT_ITERATOR = Symbol.iterator;
   // Whether a value is the same as its copy: a primitive other than a symbol, which cannot be cloned.
   function isOwnCopy(x) {
     var type;
@@ -42,7 +42,7 @@
         // A message that could not be written or read takes its place in the order as an error: a sink is told, and a page's port hears a messageerror.
         if (item.failed) {
           if (s.sink !== null) s.sink.failed();
-          else fireOwn(port, new MESSAGE_EVENT('messageerror', { __proto__: null, ports: PORT_FREEZE([]) }), 'messageerror');
+          else fireOwn(port, new MESSAGE_EVENT('messageerror'), 'messageerror');
           continue;
         }
         // A port that stands for a worker's end hands the message to its sink rather than firing at itself (the sink throws nothing).
@@ -50,7 +50,9 @@
           s.sink.message(item.data, item.ports);
           continue;
         }
-        ev = new MESSAGE_EVENT('message', { __proto__: null, data: item.data, ports: item.ports });
+        // The event takes the message's own list of ports as it is (the constructor would walk it with the page's iterator).
+        ev = new MESSAGE_EVENT('message');
+        native.initMessage(ev, 'message', false, false, item.data, '', '', null, item.ports);
         fireOwn(port, ev, 'message');
       }
       portFlush(port);
