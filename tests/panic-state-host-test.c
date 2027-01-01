@@ -9,9 +9,10 @@
  * Host test of the panic path's state machine in src/kern/panic.c: which
  * CPU owns a panic, what a second entry on the owner or on another CPU
  * does, that the stage only moves forward, how the other CPUs are asked to
- * stop and counted, and where the reset or the halt is reached; and what
+ * stop and counted, and where the reset or the halt is reached; what
  * kernel_fatal_handler() does with a stop the HAL has already printed and
- * propagated.
+ * propagated; and that kern_fatal() and kern_panic_fault() draw the ring's
+ * last lines again when the screen missed some.
  *
  * The kernel source is included, and everything it calls outside it is a
  * stand-in defined here: the CPU identity, the stop of a CPU (which jumps
@@ -1452,6 +1453,79 @@ test_handed(void)
 	expect(out_find("rebooting in") < 0L, "handed reveal: no countdown");
 }
 
+/* K1-K8: the kernel's own stops draw the ring's last lines again on a screen that missed some. */
+static void
+test_missed_lines(void)
+{
+	/* K1: records kept off the screen: drawn again once, and the record not a second time. */
+	world_reset();
+	debug_hidden = 1;
+	expect(run(call_fatal) == EXIT_RESET, "fatal hidden: resets");
+	expect(replay_calls == 1U && replay_lines == 16U && replay_bytes == 2048U,
+	       "fatal hidden: sixteen lines, two kilobytes, once");
+	expect(replay_reveals == 1U && replay_begins == 1U, "fatal hidden: after the reveal and the begin");
+	expect(out_find("replayed\n") == 0L, "fatal hidden: the ring's lines come first");
+	expect(out_find("fatal: file.c:42: boom") < 0L, "fatal hidden: the record is not printed a second time");
+	expect(out_find("fatal: caller ") > 0L, "fatal hidden: the caller follows");
+
+	/* K2: a quiet log, read before the reveal ends it. */
+	world_reset();
+	log_quiet = 1;
+	expect(run(call_fatal) == EXIT_RESET, "fatal quiet: resets");
+	expect(replay_calls == 1U, "fatal quiet: drawn again once");
+	expect(out_find("fatal: file.c:42: boom") < 0L, "fatal quiet: the record is not printed a second time");
+
+	/* K3: characters of the HAL the screen skipped. */
+	world_reset();
+	text_dropped = 1;
+	expect(run(call_fatal) == EXIT_RESET, "fatal dropped: resets");
+	expect(replay_calls == 1U, "fatal dropped: drawn again once");
+
+	/* K4: a halt draws it before the stop is left to the HAL. */
+	world_reset();
+	debug_hidden = 1;
+	panic_policy.action = KERN_PANIC_ACTION_HALT;
+	expect(run(call_fatal) == EXIT_HAL_FATAL, "fatal hidden halt: leaves the stop to the HAL");
+	expect(replay_calls == 1U, "fatal hidden halt: drawn again once");
+	expect(out_find("replayed\n") == 0L, "fatal hidden halt: the ring's lines come first");
+
+	/* K5: a fault, with a reboot. */
+	world_reset();
+	debug_hidden = 1;
+	expect(run(call_fault) == EXIT_RESET, "fault hidden: resets");
+	expect(replay_calls == 1U && replay_reveals == 1U && replay_begins == 1U,
+	       "fault hidden: drawn again once, after the reveal and the begin");
+	expect(out_find("replayed\n") == 0L, "fault hidden: the ring's lines come first");
+	expect(out_find("fatal: supervisor fault") < 0L, "fault hidden: the record is not printed a second time");
+
+	/* K6: a fault with a halt. */
+	world_reset();
+	log_quiet = 1;
+	panic_policy.action = KERN_PANIC_ACTION_HALT;
+	expect(run(call_fault) == EXIT_RETURN, "fault quiet halt: returns to the caller");
+	expect(replay_calls == 1U, "fault quiet halt: drawn again once");
+
+	/* K7: a screen that missed nothing gets the record as before. */
+	world_reset();
+	expect(run(call_fault) == EXIT_RESET, "fault loud: resets");
+	expect(replay_calls == 0U, "fault loud: nothing is drawn again");
+	expect(out_find("fatal: supervisor fault") == 0L, "fault loud: the record is printed");
+
+	/* K8: before a console is published there is nothing to draw on. */
+	world_reset();
+	console_published = 0;
+	log_quiet = 1;
+	debug_hidden = 1;
+	expect(run(call_fatal) == EXIT_HAL_FATAL, "fatal early hidden: handed to the HAL");
+	expect(replay_calls == 0U, "fatal early hidden: nothing is drawn again");
+
+	world_reset();
+	console_published = 0;
+	debug_hidden = 1;
+	expect(run(call_fault) == EXIT_RETURN, "fault early hidden: returns to the HAL");
+	expect(replay_calls == 0U, "fault early hidden: nothing is drawn again");
+}
+
 int
 main(void)
 {
@@ -1473,6 +1547,7 @@ main(void)
 	test_handler_nested();
 	test_takeover();
 	test_handed();
+	test_missed_lines();
 
 	/* Reports. */
 	printf("%d checks, %d failed\n", checks, failures);

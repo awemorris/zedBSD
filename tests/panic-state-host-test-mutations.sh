@@ -167,7 +167,7 @@ mutate M56 's/\tkern_text_fatal_draw_begin\(\);\n(\n\t\/\* A screen that missed)
 # M57: kern_fatal does not begin the fatal drawing.
 mutate M57 's/\tkern_text_fatal_draw_begin\(\);\n(\n\t\/\*\n\t \* Before a console is published only the HAL)/$1/'
 # M58: kern_panic_fault does not begin the fatal drawing.
-mutate M58 's/\tkern_text_fatal_draw_begin\(\);\n(\n\t\/\* Resets after the wait when the policy and the platform allow it\. \*\/\n\tif \(panic_can_reboot\(\)\) \{\n\t\t\/\*\n\t\t \* Before a console is published the HAL prints)/$1/'
+mutate M58 's/\tkern_text_fatal_draw_begin\(\);\n(\n\t\/\* A screen that missed lines gets the ring.s last ones again, the fault)/$1/'
 # M59: the handler begins the fatal drawing before the console is shown.
 mutate M59 's/(\tkern_text_reveal_fatal\(\);\n)(\n[^\n]*\n)(\tkern_text_fatal_draw_begin\(\);\n)(\n\t\/\* A screen that missed)/$3$2$1$4/'
 # M60: kern_fatal begins the fatal drawing before the console is shown.
@@ -180,7 +180,7 @@ mutate M62 's/handed = reboot && kern_log_console_current\(\) == NULL;/handed = 
 # M63: kern_fatal hands a reset to the HAL although a console is published.
 mutate M63 's/handed = reboot && kern_log_console_current\(\) == NULL;/handed = reboot;/'
 # M64: kern_fatal prints the record although the HAL prints it.
-mutate M64 's/if \(reboot && !handed\)/if (reboot)/'
+mutate M64 's/if \(reboot && !handed && !replayed\)/if (reboot \&\& !replayed)/'
 # M65: the HAL's entry of a handed stop is taken as a report gone wrong.
 mutate M65 's/\t\tif \(hal_stop\) \{/\t\tif (0) {/'
 # M66: the take-back leaves the stage at HANDED.
