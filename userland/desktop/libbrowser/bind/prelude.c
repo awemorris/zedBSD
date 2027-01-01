@@ -5997,6 +5997,66 @@ prelude_frame_attribute_navigate(
 }
 
 /*
+ * Fires the navigate event of the document an <iframe> element shows, after a
+ * script gave the element's attribute name a value, when it is the one the
+ * frame loads from; a listener that cancels it leaves nothing to load.
+ * Nothing for any other element or attribute, and for a frame still at its
+ * initial about:blank.  Returns 0, or the error of a call that ran.
+ */
+int
+bind_frame_source_navigate(
+	struct vm_realm *realm,
+	struct dom_element *element,
+	const struct vm_string *name)
+{
+	struct bind_window *child;
+	vm_value arguments[2];
+	vm_value returned;
+	size_t mark;
+	int wanted;
+	int status;
+
+	/* Only the source an iframe in a document loads from. */
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IFRAME)
+		return 0;
+	wanted = dom_embedder_source_named(element, name);
+	if (wanted)
+		wanted = dom_is_connected(&element->node);
+	if (!wanted)
+		return 0;
+
+	/* A frame that shows no document of this agent, or its initial about:blank, has no such event. */
+	child = bind_frame_child(&element->node);
+	if (child == NULL || child->detached || child->document == NULL)
+		return 0;
+	if (child->document->resource_url == NULL && !child->document->blank_navigated)
+		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	arguments[0] = VM_VALUE_UNDEFINED;
+	arguments[1] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, arguments, 2U);
+	vm_pin_local(realm->heap, &returned);
+
+	/* The element, and the address it loads. */
+	status = bind_wrap(bind_window_of(realm), &element->node, &arguments[0]);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	wanted = vm_string_equal_ascii(name, "srcdoc");
+	if (wanted)
+		status = bind_string(realm, "about:srcdoc", &arguments[1]);
+	else
+		status = bind_reflect_url_get(realm, arguments[0], DOM_TAG_IFRAME, "src", &arguments[1]);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* The frame's own function fires it, as for the element's src and srcdoc properties. */
+	status = prelude_frame_attribute_navigate(realm, VM_VALUE_UNDEFINED, arguments, 2U, &returned);
+	return vm_pin_return(realm->heap, mark, status);
+}
+
+/*
  * Goes to a fragment of the document a frame's window shows: url is that
  * document's URL with the fragment, how says who asks (BIND_FRAGMENT_*).
  * *moved is 1 when the document went there, 0 when a listener canceled it or

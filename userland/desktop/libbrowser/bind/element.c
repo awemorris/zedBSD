@@ -2269,6 +2269,10 @@ element_attribute_put(
 	else
 		status = dom_element_set_attribute(element, atom, text);
 
+	/* A frame's new source is told to the document it shows, which may cancel the load. */
+	if (status == 0 && judge)
+		status = bind_frame_source_navigate(realm, element, atom);
+
 cleanup:
 	/* Succeeded or failed: the values are the caller's again. */
 	vm_pin_leave(realm->heap, mark);
