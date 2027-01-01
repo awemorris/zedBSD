@@ -49,6 +49,7 @@ static int fault_begin(struct vmspace *vm, uint32_t required);
 static int fault_attempt(struct vmspace *vm, uintptr_t address, uint32_t required);
 static int vmspace_fault_once(struct vmspace *vm, uintptr_t address, uint32_t required);
 static int store_prepare(const struct vm_object_store_target *target, off_t offset);
+static int shared_store_locked(struct vmspace *vm, struct vm_region *region, struct vm_page *page);
 static int map_error(int status);
 static void vmspace_fault_around_locked(struct vmspace *vm, struct vm_region *region, uintptr_t address, int copy_on_write);
 static int vmspace_fault_around_page_locked(struct vmspace *vm, struct vm_region *region, uintptr_t address, uint32_t prot, int copy_on_write, struct vm_space_map_run *run);
@@ -604,8 +605,35 @@ retry:
 			return error;
 		}
 
+		/* A store into a shared page mapped without write needs the page's storage. */
+		error = 0;
+		if (!cow_object &&
+		    required == HAL_SPACE_WRITE &&
+		    (page->flags & VM_MAPPING_COW) != 0)
+			error = shared_store_locked(vm, region, page);
+
+		/* Readies the page with nothing held and faults again. */
+		if (error == EAGAIN) {
+			object_offset = region->file_offset + (off_t)(page_address - region->start);
+			vm_object_store_target_take(region->object, &target);
+			rwlock_wunlock(&vm->lock);
+			vm_metadata_leave();
+			error = store_prepare(&target, object_offset);
+			vm_object_store_target_release(&target);
+			if (error == 0 || error == EAGAIN)
+				goto retry;
+
+			return error;
+		}
+
 		rwlock_wunlock(&vm->lock);
 		vm_metadata_leave();
+
+		/* Reports a protection change the HAL refused. */
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the page allows the access. */
 		return 0;
 	}
 
@@ -1345,6 +1373,42 @@ store_prepare(
 		return error;
 
 	/* Succeeded: the next fault may let the store through. */
+	return 0;
+}
+
+/*
+ * Lets a present page of a shared mapping take stores.  The caller holds the
+ * VM locks.  Reports 0 when it does now, EFAULT when the HAL refused, or
+ * EAGAIN when the page has to be made ready first (store_prepare()).
+ */
+static int
+shared_store_locked(
+	struct vmspace *vm,
+	struct vm_region *region,
+	struct vm_page *page)
+{
+	int storable;
+	int busy;
+	int status;
+
+	/* A page with no translation has none to change. */
+	if ((page->flags & VM_MAPPING_MAPPED) == 0)
+		return 0;
+
+	/* Leaves a page a write-back holds, or one with no storage, to be made ready. */
+	storable = vm_object_page_storable(page->object_page, &busy);
+	if (busy || !storable)
+		return EAGAIN;
+
+	/* Lets the entry take stores; the mark stays when the HAL refuses. */
+	status = hal_space_prot(vm->space, (void *)page->address, PAGE_SIZE, region->prot);
+	if (status != HAL_OK)
+		return EFAULT;
+
+	page->flags &= ~VM_MAPPING_COW;
+	vmspace_generation_advance_locked(vm);
+
+	/* Succeeded: the page takes stores. */
 	return 0;
 }
 
