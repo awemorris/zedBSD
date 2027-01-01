@@ -2123,7 +2123,8 @@ nvme_attach(
 	else
 		irq_name = "INTx";
 
-	kern_logf("nvme: PCI controller %04x:%02x:%02x.%u version=%x queue=%u "
+	kern_logf_debug(KERN_LOG_CLASS_STORAGE,
+		   "nvme: PCI controller %04x:%02x:%02x.%u version=%x queue=%u "
 		   "ready-timeout=%ums reset-timeout=%ums command-timeout=%ums %s\n",
 		   address.segment, address.bus, address.device,
 		   address.function, controller->version,
@@ -2406,7 +2407,7 @@ nvme_suspend(
 
 	/* Succeeded: the controller is off until nvme_resume(). */
 	elapsed_ms = kern_ticks_to_ms(clock_ticks() - started);
-	kern_logf("nvme: suspended in %llu ms\n", (unsigned long long)elapsed_ms);
+	kern_logf_debug(KERN_LOG_CLASS_STORAGE, "nvme: suspended in %llu ms\n", (unsigned long long)elapsed_ms);
 	return 0;
 }
 
@@ -2443,7 +2444,7 @@ nvme_resume(
 
 	/* Succeeded: the controller takes requests again. */
 	elapsed_ms = kern_ticks_to_ms(clock_ticks() - started);
-	kern_logf("nvme: resumed epoch=%u in %llu ms\n", controller->io_epoch, (unsigned long long)elapsed_ms);
+	kern_logf_debug(KERN_LOG_CLASS_STORAGE, "nvme: resumed epoch=%u in %llu ms\n", controller->io_epoch, (unsigned long long)elapsed_ms);
 	return 0;
 }
 
@@ -4772,7 +4773,7 @@ nvme_hmb_setup(
 	/* Enables it; a refusal gives the memory back, an unanswered command keeps it. */
 	error = nvme_hmb_enable(controller, 0, 0);
 	if (error == 0) {
-		kern_logf("nvme: host memory buffer %llu MiB in %u chunks\n",
+		kern_logf_debug(KERN_LOG_CLASS_STORAGE, "nvme: host memory buffer %llu MiB in %u chunks\n",
 		    (unsigned long long)(total >> 20), controller->hmb_chunk_count);
 		return;
 	}
@@ -4937,7 +4938,7 @@ nvme_apst_setup(
 		state = &controller->power_profile.states[index];
 		if (!state->non_operational)
 			continue;
-		kern_logf("nvme: ps%u non-operational, at most %u uW, entry %u us, exit %u us\n",
+		kern_logf_debug(KERN_LOG_CLASS_STORAGE, "nvme: ps%u non-operational, at most %u uW, entry %u us, exit %u us\n",
 		    index, state->max_power_uw, state->entry_latency_us, state->exit_latency_us);
 	}
 
@@ -5009,7 +5010,7 @@ nvme_apst_apply(
 	for (index = 0; index < controller->power_profile.count && index < DRV_NVME_POWER_STATES_MAX; index++) {
 		if (summary.idle_ms[index] == 0U)
 			continue;
-		kern_logf("nvme: ps%u to ps%u after %u ms idle\n", index, summary.target[index], summary.idle_ms[index]);
+		kern_logf_debug(KERN_LOG_CLASS_STORAGE, "nvme: ps%u to ps%u after %u ms idle\n", index, summary.target[index], summary.idle_ms[index]);
 	}
 }
 
@@ -5751,7 +5752,8 @@ nvme_io_wait_completion(
 
 	/* Says how the waits of the last commands divide, outside the lock. */
 	if (log_latency) {
-		kern_logf("nvme: %u commands: post to completion avg %llu us max %llu us, "
+		kern_logf_debug(KERN_LOG_CLASS_STORAGE,
+			  "nvme: %u commands: post to completion avg %llu us max %llu us, "
 			  "completion to waiter avg %llu us max %llu us\n",
 			  log_count,
 			  (unsigned long long)(log_device / 1000U),
@@ -5965,7 +5967,7 @@ nvme_io_build_command(
 		else
 			total = atomic_u64_fetch_add_relaxed(&controller->io_direct_commands, 1U);
 		if ((total + 1U) % NVME_IO_PATH_LOG_EVERY == 0U) {
-			kern_logf("nvme: page-list commands direct=%llu bounced=%llu\n",
+			kern_logf_debug(KERN_LOG_CLASS_STORAGE, "nvme: page-list commands direct=%llu bounced=%llu\n",
 				  (unsigned long long)controller->io_direct_commands,
 				  (unsigned long long)controller->io_bounced_commands);
 		}
@@ -6746,7 +6748,8 @@ nvme_probe_namespace(
 	/* A quarantine that found no disk to tell leaves it to the probe. */
 	if (quarantined)
 		disk_media_gone(disk);
-	kern_logf("nvme: /dev/%s namespace=%u blocks=%08x:%08x block-size=%u "
+	kern_logf_debug(KERN_LOG_CLASS_STORAGE,
+		   "nvme: /dev/%s namespace=%u blocks=%08x:%08x block-size=%u "
 		   "writable max-transfer=%u\n",
 		   disk->d_name, namespace_id,
 		   (uint32_t)(namespace_profile.block_count >> 32),
