@@ -9405,11 +9405,11 @@ remote_commit(
 				return;
 		}
 
-		/* The scene, in place of the last one. */
+		/* The scene, in place of the last one; the page's list is empty from here on, made into it or not. */
 		error = paint_scene_make(&page->paint, &page->text, &made);
+		page->paint_taken = 1;
 		if (error != 0)
 			return;
-		page->paint_taken = 1;
 	}
 	wb_mutex_lock(&remotes->lock);
 
