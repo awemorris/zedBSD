@@ -12,7 +12,7 @@ const names = ('GPU GPUAdapter GPUAdapterInfo GPUBindGroup GPUBindGroupLayout GP
 	'GPUSupportedLimits GPUTexture GPUTextureUsage GPUTextureView GPUUncapturedErrorEvent GPUValidationError ' +
 	'WGSLLanguageFeatures').split(' ');
 const features = ['readonly_and_readwrite_storage_textures', 'packed_4x8_integer_dot_product',
-	'unrestricted_pointer_parameters', 'pointer_composite_access'];
+	'unrestricted_pointer_parameters', 'pointer_composite_access', 'texture_formats_tier1'];
 
 function check(group, name, value, why) {
 	console.log(value ? 'WEBGPU PASS ' + group + ' ' + name : 'WEBGPU FAIL ' + group + ' ' + name + ' ' + (why || ''));
@@ -95,13 +95,13 @@ function surface() {
 	const symbol = Object.getOwnPropertyDescriptor(prototype, Symbol.iterator);
 	check('surface', 'symbol-iterator', symbol.value === prototype.values && symbol.writable && !symbol.enumerable &&
 		symbol.configurable);
-	check('surface', 'size', set.size === 4, set.size);
+	check('surface', 'size', set.size === 5, set.size);
 	check('surface', 'has', features.every(name => set.has(name)) && !set.has('nothing') && !set.has(undefined) &&
 		thrown(() => set.has()) instanceof TypeError);
 	check('surface', 'values', [...set].sort().join() === [...features].sort().join(), [...set].join());
 	check('surface', 'iterators', [...set.keys()].join() === [...set].join() && [...set.values()].join() === [...set].join());
 	check('surface', 'entries', [...set.entries()].every(pair => pair.length === 2 && pair[0] === pair[1]) &&
-		[...set.entries()].length === 4);
+		[...set.entries()].length === 5);
 	const seen = [];
 	const self = {};
 	let given = true;

@@ -185,6 +185,7 @@ static int domain_open_unit(double x, double y);
 static int domain_one_up(double x, double y);
 static int domain_positive(double x, double y);
 static int domain_not_negative(double x, double y);
+static int domain_pow(double x, double y);
 static long double reference_acos(long double x, long double y);
 static long double reference_acosh(long double x, long double y);
 static long double reference_asin(long double x, long double y);
@@ -464,7 +465,7 @@ static const struct row real_rows[] = {
 	{WGSL_NAME_INVERSE_SQRT, "inverseSqrt(vec3f)", {V3(KF, 16, 64, 1)}, 1, V3(KF, 0.25, 0.125, 1)},
 	{WGSL_NAME_INVERSE_SQRT, "inverseSqrt(vec4)", {V4(KX, 0.0625, 4, 100, 1)}, 1, V4(KX, 4, 0.5, 0.1, 1)},
 	{WGSL_NAME_POW, "pow(2, 3)", {S(KF, 2), S(KF, 3)}, 2, S(KF, 8)},
-	{WGSL_NAME_POW, "pow(vec2)", {V2(KX, 0, 1), V2(KX, 0, 1e30)}, 2, V2(KX, 1, 1)},
+	{WGSL_NAME_POW, "pow(vec2)", {V2(KX, 0, 1), V2(KX, 2, 1e30)}, 2, V2(KX, 0, 1)},
 	{WGSL_NAME_POW, "pow(vec3f)", {V3(KF, 4, 2, 0), V3(KF, 0.5, -2, 2)}, 2, V3(KF, 2, 0.25, 0)},
 	{WGSL_NAME_POW, "pow(vec4)", {V4(KX, 3, 10, 0.5, 16), V4(KX, 2, 3, -1, 0.25)}, 2, V4(KX, 9, 1000, 2, 2)},
 	{WGSL_NAME_FRACT, "fract(1.25)", {S(KF, 1.25)}, 1, S(KF, 0.25)},
@@ -536,7 +537,7 @@ static const struct row vector_rows[] = {
 	{WGSL_NAME_LENGTH, "length(vec2f(3, 4))", {V2(KF, 3, 4)}, 1, S(KF, 5)},
 	{WGSL_NAME_LENGTH, "length(vec3)", {V3(KX, 2, 3, 6)}, 1, S(KX, 7)},
 	{WGSL_NAME_LENGTH, "length(vec4f)", {V4(KF, 1, 1, 1, 1)}, 1, S(KF, 2)},
-	{WGSL_NAME_LENGTH, "length of huge abstract", {V2(KX, 0x1.8p+999, 0x1p+1000)}, 1, S(KX, 0x1.4p+1000)},
+	{WGSL_NAME_LENGTH, "length of large abstract", {V2(KX, 0x1.8p+499, 0x1p+500)}, 1, S(KX, 0x1.4p+500)},
 	{WGSL_NAME_DOT, "dot(vec2i)", {V2(KI, 1, 2), V2(KI, 3, 4)}, 2, S(KI, 11)},
 	{WGSL_NAME_DOT, "dot(vec3u wraps)", {V3(KU, 4294967295.0, 2, 3), V3(KU, 2, 1, 1)}, 2, S(KU, 3)},
 	{WGSL_NAME_DOT, "dot(vec4 abstract int)", {V4(KN, 1, 2, 3, 4), V4(KN, 5, 6, 7, 8)}, 2, S(KN, 70)},
@@ -545,8 +546,8 @@ static const struct row vector_rows[] = {
 	{WGSL_NAME_FACE_FORWARD, "faceForward(negative)", {V2(KF, 1, 2), V2(KF, 1, 0), V2(KF, -1, 0)}, 3, V2(KF, 1, 2)},
 	{WGSL_NAME_FACE_FORWARD, "faceForward(positive)", {V3(KF, 1, 2, 3), V3(KF, 1, 1, 1), V3(KF, 1, 1, 1)}, 3, V3(KF, -1, -2, -3)},
 	{WGSL_NAME_FACE_FORWARD, "faceForward(zero)", {V4(KX, 1, 0, -1, 2), V4(KX, 1, 0, 0, 0), V4(KX, 0, 1, 0, 0)}, 3, V4(KX, -1, -0.0, 1, -2)},
-	{WGSL_NAME_NORMALIZE, "normalize(vec2)", {V2(KX, 0x1p+1000, 0)}, 1, V2(KX, 1, 0)},
-	{WGSL_NAME_NORMALIZE, "normalize(huge vec2)", {V2(KX, 0x1.8p+999, 0x1p+1000)}, 1, V2(KX, 0.6, 0.8)},
+	{WGSL_NAME_NORMALIZE, "normalize(vec2)", {V2(KX, 0x1p+500, 0)}, 1, V2(KX, 1, 0)},
+	{WGSL_NAME_NORMALIZE, "normalize(large vec2)", {V2(KX, 0x1.8p+499, 0x1p+500)}, 1, V2(KX, 0.6, 0.8)},
 	{WGSL_NAME_NORMALIZE, "normalize(vec3f)", {V3(KF, 0, 0, 5)}, 1, V3(KF, 0, 0, 1)},
 	{WGSL_NAME_NORMALIZE, "normalize(vec4f)", {V4(KF, 1, 1, 1, 1)}, 1, V4(KF, 0.5, 0.5, 0.5, 0.5)},
 	{WGSL_NAME_REFLECT, "reflect(vec2f)", {V2(KF, 1, -1), V2(KF, 0, 1)}, 2, V2(KF, 1, 1)},
@@ -675,7 +676,14 @@ static const struct refusal_row refusal_rows[] = {
 	{WGSL_NAME_POW, "pow(2, 1000)", {S(KF, 2), S(KF, 1000)}, 2, NOT_F32},
 	{WGSL_NAME_NORMALIZE, "normalize of zeros", {V2(KF, 0, -0.0)}, 1, OUTSIDE},
 	{WGSL_NAME_NORMALIZE, "normalize of abstract zeros", {V3(KX, 0, 0, 0)}, 1, OUTSIDE},
-	{WGSL_NAME_NORMALIZE, "normalize of a tiny vector", {V2(KF, 0x1p-149, 0)}, 1, NULL},
+	{WGSL_NAME_NORMALIZE, "normalize of a tiny vector", {V2(KF, 0x1p-149, 0)}, 1, OUTSIDE},
+	{WGSL_NAME_NORMALIZE, "normalize of a small vector", {V2(KF, 0x1p-60, 0)}, 1, NULL},
+	{WGSL_NAME_NORMALIZE, "normalize of a huge f32 vector", {V2(KF, FLT_MAX, FLT_MAX)}, 1, NOT_F32},
+	{WGSL_NAME_NORMALIZE, "normalize of a huge abstract vector", {V2(KX, 0x1.8p+999, 0x1p+1000)}, 1, NOT_FINITE},
+	{WGSL_NAME_LENGTH, "length of a huge abstract vector", {V2(KX, 0x1.8p+999, 0x1p+1000)}, 1, NOT_FINITE},
+	{WGSL_NAME_POW, "pow(0, 0)", {S(KF, 0), S(KF, 0)}, 2, OUTSIDE},
+	{WGSL_NAME_POW, "pow(-0, -0) abstract", {S(KX, -0.0), S(KX, -0.0)}, 2, OUTSIDE},
+	{WGSL_NAME_POW, "pow(0, 0.5)", {S(KF, 0), S(KF, 0.5)}, 2, NULL},
 	{WGSL_NAME_EXP, "exp(100) f32", {S(KF, 100)}, 1, NOT_F32},
 	{WGSL_NAME_EXP, "exp(100) abstract", {S(KX, 100)}, 1, NULL},
 	{WGSL_NAME_EXP, "exp(1000) abstract", {S(KX, 1000)}, 1, NOT_FINITE},
@@ -761,7 +769,7 @@ static const struct libm_row libm_rows[] = {
 	{WGSL_NAME_LOG2, "log2", 1, domain_positive, reference_log2},
 	{WGSL_NAME_SQRT, "sqrt", 1, domain_not_negative, reference_sqrt},
 	{WGSL_NAME_INVERSE_SQRT, "inverseSqrt", 1, domain_positive, reference_inverse_sqrt},
-	{WGSL_NAME_POW, "pow", 2, domain_not_negative, reference_pow}
+	{WGSL_NAME_POW, "pow", 2, domain_pow, reference_pow}
 };
 
 int
@@ -1295,6 +1303,17 @@ domain_not_negative(
 	double y)
 {
 	(void)y;
+	return x >= 0.0;
+}
+
+/* The arguments pow takes: not a base below zero, and not zero to the power of zero. */
+static int
+domain_pow(
+	double x,
+	double y)
+{
+	if (x == 0.0 && y == 0.0)
+		return 0;
 	return x >= 0.0;
 }
 

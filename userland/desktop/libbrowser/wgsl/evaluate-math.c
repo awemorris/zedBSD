@@ -358,8 +358,17 @@ math_library(
 			outside = 1;
 		break;
 	case WGSL_NAME_SQRT:
-	case WGSL_NAME_POW:
 		if (first < 0.0)
+			outside = 1;
+		break;
+	case WGSL_NAME_POW:
+		/*
+		 * Zero to the power of zero has no value: it may be worked out as exp2(e2 * log2(e1)).
+		 * Zero to a power below zero is infinite, which the rounding refuses.
+		 */
+		if (first < 0.0)
+			outside = 1;
+		if (first == 0.0 && second == 0.0)
 			outside = 1;
 		break;
 	default:
@@ -671,6 +680,7 @@ math_length(
 	union wgsl_slot *result,
 	const char **why)
 {
+	union wgsl_slot square;
 	double scale;
 	double part;
 	double sum;
@@ -685,7 +695,14 @@ math_length(
 		return 0;
 	}
 
-	/* The squares of abstract floats may pass double, so they are taken of the parts of the largest one. */
+	/* An abstract float must hold the sum of the squares itself, not only its root. */
+	if (kind == WGSL_TYPE_ABSTRACT_FLOAT) {
+		status = math_dot(kind, values, values, count, &square, why);
+		if (status != 0)
+			return status;
+	}
+
+	/* The squares of tiny abstract floats would lose digits, so they are taken of the parts of the largest one. */
 	scale = 1.0;
 	if (kind == WGSL_TYPE_ABSTRACT_FLOAT) {
 		scale = math_largest(values, count);
@@ -733,7 +750,7 @@ math_distance(
 	return 0;
 }
 
-/* normalize: each component divided by the length, rounded once; the zero vector has no direction. */
+/* normalize: each component divided by the length, rounded once; a vector of no length has no direction. */
 static int
 math_normalize(
 	uint32_t kind,
@@ -742,6 +759,7 @@ math_normalize(
 	union wgsl_slot *result,
 	const char **why)
 {
+	union wgsl_slot square;
 	double largest;
 	double scale;
 	double part;
@@ -750,14 +768,17 @@ math_normalize(
 	uint32_t index;
 	int status;
 
-	/* A vector of zeros has no unit vector. */
-	largest = math_largest(values, count);
-	if (largest == 0.0) {
+	/* The length divides the vector: the type must hold the sum of the squares, and it must not vanish in it. */
+	status = math_dot(kind, values, values, count, &square, why);
+	if (status != 0)
+		return status;
+	if (square.number == 0.0) {
 		status = math_refuse(why);
 		return status;
 	}
 
 	/* As length does, abstract floats are taken as parts of the largest one. */
+	largest = math_largest(values, count);
 	scale = 1.0;
 	if (kind == WGSL_TYPE_ABSTRACT_FLOAT)
 		scale = largest;

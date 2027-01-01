@@ -483,10 +483,12 @@ webgpu_layout_slots_add(
 {
 	uint32_t stage;
 
-	/* A dynamic offset counts once, whatever stages see the buffer; a read-only storage buffer's is not limited. */
+	/* A dynamic offset counts once, whatever stages see the buffer; a read-only storage buffer's counts as storage. */
 	if (entry->dynamic != 0 && entry->kind == WEBGPU_BINDING_UNIFORM) {
 		slots->dynamic_uniform_buffers++;
 	} else if (entry->dynamic != 0 && entry->kind == WEBGPU_BINDING_STORAGE) {
+		slots->dynamic_storage_buffers++;
+	} else if (entry->dynamic != 0 && entry->kind == WEBGPU_BINDING_STORAGE_READ) {
 		slots->dynamic_storage_buffers++;
 	}
 

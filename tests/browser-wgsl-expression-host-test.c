@@ -3183,7 +3183,9 @@ check_builtin_examples(void)
 	check_value("ldexp abstract", "const c = ", "ldexp(1, 2)", ";", "AbstractFloat = 0x1p+2");
 	check_value("ldexp f32", "const c = ", "ldexp(1f, 2)", ";", "f32 = 0x1p+2f");
 	check_taken("ldexp exponent", "const c = ldexp(1f, ", "2", ");", "AbstractInt", "i32");
-	check_value("ldexp concrete exponent", "const c = ", "ldexp(1, 2i)", ";", "f32 = 0x1p+2f");
+	check_value("ldexp concrete exponent", "const c = ", "ldexp(1, 2i)", ";", "AbstractFloat = 0x1p+2");
+	check_value("ldexp large exponent of an abstract", "const c = ", "ldexp(-9223372036854775807 - 1, i32(511))", ";",
+		    "AbstractFloat = -0x1p+574");
 	check_value("mix by a scalar", "const c = ", "mix(vec2f(0), vec2f(1), 0.5)", ";", "vec2<f32> = (0x1p-1f, 0x1p-1f)");
 	check_split("mix of scalars by a vector", "const c = ", "mix(0.0, 1.0, vec2f(1))", ";", NOT_FIT);
 	check_value("select abstract", "const c = ", "select(1, 2.5, true)", ";", "AbstractFloat = 0x1.4p+1");

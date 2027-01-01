@@ -182,7 +182,7 @@ static const struct override_error override_errors[] = {
 	{ "f32", "0.0", "let x = normalize(vec2f(@));" }, { "f32", "70000.0", "let x = quantizeToF16(@);" },
 	{ "f32", "70000.0", "let x = pack2x16float(vec2f(@, 0.0));" }, { "u32", "31744", "let x = unpack2x16float(@);" },
 	{ "f32", "1.0", "let x = clamp(1.0, @, 0.0);" }, { "u32", "30", "let x = extractBits(1i, @, 8u);" },
-	{ "u32", "30", "let x = insertBits(1, 1, @, 8u);" }, { "i32", "200", "let x = ldexp(1.0, @);" },
+	{ "u32", "30", "let x = insertBits(1, 1, @, 8u);" }, { "i32", "200", "let x = ldexp(1.0f, @);" },
 	{ "i32", "2", "let x = array<f32, 2>(1.0, 2.0)[@];" }, { "u32", "3", "let x = vec3f()[@];" },
 	{ "i32", "-1", "let x = vec3f()[@];" }, { "i32", "2", "let x = mat2x2f()[@];" },
 	{ "i32", "0", "var v = 7i; let x = v / @;" }, { "i32", "0", "var v = 7i; let x = v % @;" },

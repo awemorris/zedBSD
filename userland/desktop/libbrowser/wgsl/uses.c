@@ -10,7 +10,9 @@
  * language, 13.3), what an entry point reaches through them, the two
  * resources of one entry point that share a group and a binding (13.3.2), and
  * the most bytes the variables of a function, and the private variables one
- * shader uses, may take (the language's limits).
+ * shader uses, may take.  The language's limits name 8192 bytes of each as what
+ * every implementation supports, and let one support more; more is taken here,
+ * up to a bound that keeps the stack of the GPU's invocations small.
  *
  * Each declaration of names.order gets the list of the module's declarations
  * that the NAMEs of its own nodes denote, once each.  What an entry point uses
@@ -27,11 +29,11 @@
 
 /* The texts of the refusals. */
 #define USES_SHARED_BINDING	"two resources of a shader have the same group and binding"
-#define USES_FUNCTION_BYTES	"the variables of a function take more than 8192 bytes"
-#define USES_PRIVATE_BYTES	"the private variables of a shader take more than 8192 bytes"
+#define USES_FUNCTION_BYTES	"the variables of a function take more than 65536 bytes"
+#define USES_PRIVATE_BYTES	"the private variables of a shader take more than 65536 bytes"
 
 /* The most bytes of the variables of one function, and of the private variables of one shader. */
-#define USES_MOST_BYTES		8192U
+#define USES_MOST_BYTES		65536U
 
 /* A search of what a declaration reaches through the declarations it names. */
 struct uses_search {

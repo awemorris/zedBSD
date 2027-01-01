@@ -342,8 +342,31 @@ async function promises() {
 	});
 	const error = await rejected(failed);
 	check('async-fails', error instanceof GPUPipelineError && error.reason === 'validation', said(error));
+	check('async-stack', typeof error.stack === 'string' && error.stack.split('\n')[0] === 'GPUPipelineError: ' + error.message,
+	      String(error.stack));
+	const built = new GPUPipelineError('built', { reason: 'internal' });
+	check('pipeline-error-new', built instanceof Error && !Object.prototype.hasOwnProperty.call(built, 'stack'),
+	      String(built.stack));
 	const seen = await device.popErrorScope();
 	check('async-unscoped', seen === null, said(seen));
+
+	// A tier1 storage format is of the module; a device without the feature refuses it in the pipeline's layout.
+	device.pushErrorScope('validation');
+	const tier = moduleOf('@group(0) @binding(0) var t: texture_storage_2d<r8unorm, write>;\n' +
+			      '@compute @workgroup_size(1) fn main() { textureStore(t, vec2(0), vec4(0.0)); }');
+	const made = await device.popErrorScope();
+	const messages = (await tier.getCompilationInfo()).messages;
+	check('tier1-module', made === null && messages.length === 0, said(made));
+	device.pushErrorScope('validation');
+	device.createComputePipeline({ layout: 'auto', compute: { module: tier } });
+	const refusal = await device.popErrorScope();
+	check('tier1-pipeline', refusal instanceof GPUValidationError, said(refusal));
+	device.pushErrorScope('validation');
+	const wide = moduleOf('@group(0) @binding(0) var t: texture_storage_2d<r16unorm, write>;\n' +
+			      '@compute @workgroup_size(1) fn main() { textureStore(t, vec2(0), vec4(0.0)); }');
+	device.createComputePipeline({ layout: 'auto', compute: { module: wide } });
+	const wideRefusal = await device.popErrorScope();
+	check('tier1-wide', wideRefusal instanceof GPUValidationError, said(wideRefusal));
 
 	check('async-converts', named(await rejected(device.createComputePipelineAsync({ layout: 'x' })), 'TypeError'));
 	check('async-none', named(await rejected(device.createComputePipelineAsync()), 'TypeError'));

@@ -628,7 +628,10 @@ check_rules(void)
 
 	/* 6: the initializer of a for is seen in the condition, the update and the body. */
 	check_names("6 for", "fn f() { for (var i = 0; i < 4; i++) { _ = i; } }", "i=1 i=1 i=1", "f");
-	check_error("6 same end", "fn f() { for (var i = 0; i < 4; i++) { let i = 1; } }", 43, 1,
+	check_names("6 body hides", "fn f() { for (var i = 0; i < 4; i++) { _ = i; var i = i; _ = i; } }",
+		    "i=1 i=1 i=1 i=1 i=2", "f");
+	check_names("6 body let", "fn f() { for (var i = 0; i < 4; i++) { let i = 1; } }", "i=1 i=1", "f");
+	check_error("6 body twice", "fn f() { for (;;) { let i = 1; let i = 2; } }", 35, 1,
 		    "the name is already declared in this scope");
 	check_error("6 after", "fn f() { for (var i = 0; i < 4; i++) {} _ = i; }", 44, 1, "this name is not declared");
 	check_error("6 itself", "fn f() { for (var i = i; ;) {} }", 22, 1, "this name is not declared");
@@ -659,7 +662,7 @@ check_rules(void)
 		    "requires packed_4x8_integer_dot_product, pointer_composite_access; requires pointer_composite_access; const a = 1;",
 		    "", "a");
 	check_accepted("12 all four",
-		       "requires readonly_and_readwrite_storage_textures, packed_4x8_integer_dot_product, unrestricted_pointer_parameters, pointer_composite_access;");
+		       "requires readonly_and_readwrite_storage_textures, packed_4x8_integer_dot_product, unrestricted_pointer_parameters, pointer_composite_access, texture_formats_tier1;");
 	check_error("12 not given", "requires pointer_composite_access, fragment_depth;", 35, 14, "the language feature is not available");
 	check_error("12 unknown", "requires foo;", 9, 3, "unknown language feature");
 
@@ -670,8 +673,7 @@ check_rules(void)
 		    "the name needs the extension subgroups, which is not available");
 	check_error("13 immediate", "var<immediate> v: i32;", 4, 9,
 		    "the name needs the language feature immediate_address_space, which is not available");
-	check_error("13 format", "var t: texture_storage_2d<rg8unorm, write>;", 26, 8,
-		    "the name needs the language feature texture_formats_tier1, which is not available");
+	check_accepted("13 tier1 format", "var t: texture_storage_2d<rg8unorm, write>;");
 
 	/* 14: the suffix h of f16. */
 	check_names("14 other suffix", "const a = 1f;", "", "a");
@@ -844,16 +846,14 @@ check_needs(void)
 				text = "the name needs the language feature buffer_view, which is not available";
 			if (row->need == WGSL_NEED_IMMEDIATE_ADDRESS_SPACE)
 				text = "the name needs the language feature immediate_address_space, which is not available";
-			if (row->need == WGSL_NEED_TEXTURE_FORMATS_TIER1)
-				text = "the name needs the language feature texture_formats_tier1, which is not available";
 			check_error("a name with a need", source, 10, (uint32_t)strlen(row->name), text);
 		}
 		snprintf(source, sizeof(source), "const %s = 1; const zz = %s;", row->name, row->name);
 		check_accepted("a predeclared name hidden", source);
 	}
 
-	/* f16 has 1 type and 12 aliases, subgroups 25, the minimum and maximum 2, buffer views 4, the space 1 and the formats 23. */
-	check(needing == 13U + 25U + 2U + 4U + 1U + 23U, "the table", "the number of names with a need");
+	/* f16 has 1 type and 12 aliases, subgroups 25, the minimum and maximum 2, buffer views 4 and the space 1. */
+	check(needing == 13U + 25U + 2U + 4U + 1U, "the table", "the number of names with a need");
 }
 
 /* Whether a large source has room for so many more bytes. */

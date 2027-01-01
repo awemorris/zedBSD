@@ -614,7 +614,7 @@ wgsl_type_texture(
 
 	/* A storage texture has a texel format and an access mode. */
 	if (kind == WGSL_TYPE_TEXTURE_STORAGE) {
-		if (format < WGSL_FORMAT_RGBA8UNORM || format > WGSL_FORMAT_BGRA8UNORM) {
+		if (format < WGSL_FORMAT_RGBA8UNORM || format > WGSL_FORMAT_RG11B10UFLOAT) {
 			*why = "a storage texture needs a texel format";
 			return EINVAL;
 		}

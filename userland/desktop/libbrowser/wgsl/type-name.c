@@ -553,7 +553,7 @@ type_storage(
 	int status;
 
 	/* The formats and access modes are numbered as the predeclared names are. */
-	status = wgsl_type_enumerant(checker, arguments[0], WGSL_NAME_RGBA8UNORM, WGSL_NAME_BGRA8UNORM, "a texel format is expected", &found);
+	status = wgsl_type_enumerant(checker, arguments[0], WGSL_NAME_RGBA8UNORM, WGSL_NAME_RG11B10UFLOAT, "a texel format is expected", &found);
 	if (status != 0)
 		return status;
 	format = (enum wgsl_format)(found - WGSL_NAME_RGBA8UNORM + (uint32_t)WGSL_FORMAT_RGBA8UNORM);

@@ -531,7 +531,7 @@ names_loop(
 	return 0;
 }
 
-/* Walks a for, whose initializer's name shares its scope with the body's own declarations. */
+/* Walks a for, whose body is a scope inside the one of its initializer's name. */
 static int
 names_for(
 	struct names_resolver *resolver,
@@ -555,8 +555,11 @@ names_for(
 		}
 	}
 
-	/* The body's statements are walked in the same scope. */
-	status = names_statements(resolver, nodes[nodes[node].d].a);
+	/*
+	 * The body is a block of its own, so it may hide the initializer's name;
+	 * the condition and the update stand before it and are resolved first.
+	 */
+	status = names_block(resolver, nodes[node].d);
 	if (status != 0)
 		return status;
 	status = names_close(resolver, node);

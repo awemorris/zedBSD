@@ -154,8 +154,7 @@ enum wgsl_need {
 	WGSL_NEED_SUBGROUPS,
 	WGSL_NEED_ATOMIC_VEC2U_MIN_MAX,
 	WGSL_NEED_BUFFER_VIEW,
-	WGSL_NEED_IMMEDIATE_ADDRESS_SPACE,
-	WGSL_NEED_TEXTURE_FORMATS_TIER1
+	WGSL_NEED_IMMEDIATE_ADDRESS_SPACE
 };
 
 /* One declaration at module scope: its node, and the first of the nodes it is made of (they end at node). */
