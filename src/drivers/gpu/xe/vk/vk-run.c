@@ -18,13 +18,15 @@
 #include "vk-internal.h"
 #include "../session.h"
 
+#include <kern/klog.h>
 #include <uapi/errno.h>
 #include <stdint.h>
 
 /*
  * How long a batch may take, in milliseconds, before the executor stops
- * waiting.  The GT's own hang detection resets a context whose job runs
- * away; the executor's bound only keeps a stream from waiting forever.
+ * waiting.  The GT's own hang detection resets a context whose job keeps
+ * others from the engine; one that only runs on is ended at this bound, and
+ * the session's context with it.
  */
 #define XE_VK_BATCH_WAIT_MS		10000U
 
@@ -87,8 +89,20 @@ drv_xe_gfx_batch_run_on(
 	/* Counts the batch handed to the GPU. */
 	session->gpu_sends++;
 
-	/* Waits for the job; a context that failed reports its error, never EINVAL or ENOTSUP, which a caller takes for a draw's refusal. */
+	/* Waits for the job. */
 	error = drv_xe_context_wait(context, seqno, XE_VK_BATCH_WAIT_MS);
+
+	/*
+	 * A batch past its time still runs: its context is ended first, since
+	 * the caller writes the batch's room again once this returns.  The
+	 * session's later batches fail with EIO, a lost device.
+	 */
+	if (error == ETIMEDOUT) {
+		kern_logf("xe: vk: a batch ran past %u ms; its context is ended\n", XE_VK_BATCH_WAIT_MS);
+		(void)drv_xe_context_end(context, EIO);
+	}
+
+	/* A context that failed reports its error, never EINVAL or ENOTSUP, which a caller takes for a draw's refusal. */
 	if (error == EINVAL || error == ENOTSUP)
 		error = EIO;
 	if (error != 0)

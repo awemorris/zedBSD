@@ -46,6 +46,9 @@
  */
 #define XE_CONTEXT_ANSWER_MS		5000U
 
+/* How long a wait for a stopping context sleeps before it looks again, in milliseconds. */
+#define XE_CONTEXT_POLL_MS		10U
+
 static int xe_context_move(struct xe_context *context, enum xe_context_event event);
 static int xe_context_register(struct xe_context *context);
 static int xe_context_schedule(struct xe_context *context);
@@ -1162,6 +1165,52 @@ drv_xe_context_stop_poll(
 		return EAGAIN;
 
 	/* Succeeded: nothing of the context runs, and every job is finished. */
+	return 0;
+}
+
+/*
+ * Stops a context and waits until the engine runs nothing of it.
+ */
+int
+drv_xe_context_end(
+	struct xe_context *context,
+	int error)
+{
+	struct xe_submission *submission;
+	uint64_t observed;
+	uint64_t deadline;
+	uint64_t step;
+	unsigned long enabled;
+	int pending;
+
+	/* Fails the context and turns its scheduling off. */
+	drv_xe_context_stop(context, error);
+
+	/* A GuC that does not answer has its GT reset, which takes time of its own. */
+	submission = &context->engine->gt->submission;
+	deadline = clock_ticks() + kern_ms_to_ticks(2U * XE_CONTEXT_ANSWER_MS);
+
+	/* Looks again until the context has stopped; a poll itself wakes the queue, so the sleeps are short. */
+	for (;;) {
+		pending = drv_xe_context_stop_poll(context);
+		if (pending == 0)
+			break;
+
+		/* The deadline passed. */
+		if (clock_ticks() >= deadline)
+			return ETIMEDOUT;
+
+		/* Sleeps until something of the GT's contexts changes, or for a moment. */
+		enabled = spin_lock_irqsave(&submission->state_lock);
+
+		step = clock_ticks() + kern_ms_to_ticks(XE_CONTEXT_POLL_MS);
+		observed = waitq_sequence(&submission->state_queue);
+		(void)waitq_sleep(&submission->state_queue, &submission->state_lock, observed, step, 0U);
+
+		spin_unlock_irqrestore(&submission->state_lock, enabled);
+	}
+
+	/* Succeeded: nothing of the context runs, and its jobs ended with the error. */
 	return 0;
 }
 
