@@ -4841,6 +4841,8 @@ media_resolve(
 	if (error == 0)
 		error = page_resolve_location(wb_buffer_string(&base), href, location);
 	wb_buffer_release(&base);
+	if (error == 0)
+		error = bind_csp_upgrade(document->view, location);
 	return error;
 }
 

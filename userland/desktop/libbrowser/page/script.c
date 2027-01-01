@@ -414,7 +414,7 @@ static int script_scan_media_screen(const struct wb_buffer *media);
 static int script_scan_rel(const struct wb_buffer *rel, const char *lower);
 static int script_scan_value(const unsigned char *bytes, size_t start, size_t end, struct wb_buffer *out);
 static int script_scan_type_runs(const struct wb_buffer *type);
-static int script_scan_add(const char *base, const struct wb_buffer *src, int kind, int policy, struct wb_vector *locations, struct wb_vector *kinds, struct wb_vector *policies, size_t *known);
+static int script_scan_add(const struct bind_csp_set *csp, const char *base, const struct wb_buffer *src, int kind, int policy, struct wb_vector *locations, struct wb_vector *kinds, struct wb_vector *policies, size_t *known);
 static int script_scan_policy(const unsigned char *bytes, size_t length, size_t start, int meta, struct wb_buffer *scratch);
 static int script_scan_value_is(const struct wb_buffer *value, const char *lower);
 static int script_scan_note(size_t count, size_t known, size_t tag, int deferred, int cors, const struct wb_vector *locations, struct wb_vector *offsets, struct wb_vector *late, struct wb_vector *modes, struct wb_vector *refused, struct wb_vector *rules);
@@ -861,7 +861,7 @@ page_scan_feed(
 					cors = has_cors && script_scan_value_is(&src_unused, "use-credentials") ? PAGE_CORS_CREDENTIALS : PAGE_CORS_ANONYMOUS;
 					count = locations->count;
 					policy = script_scan_policy(bytes, length, attributes, 0, &src_unused);
-					error = script_scan_add(use, &src, NET_FETCH_SCRIPT, policy != 0 ? policy : meta, locations, kinds, policies, &known);
+					error = script_scan_add(scan->csp, use, &src, NET_FETCH_SCRIPT, policy != 0 ? policy : meta, locations, kinds, policies, &known);
 				}
 				if (error == 0)
 					error = script_scan_note(count, known, tag_at, PAGE_SCAN_PRELOAD, cors, locations, offsets, late, modes, &scan->refused, &scan->rules);
@@ -904,7 +904,7 @@ page_scan_feed(
 				if (error == 0 && preload) {
 					count = locations->count;
 					policy = script_scan_policy(bytes, length, attributes, 0, &src_unused);
-					error = script_scan_add(use, &src, kind, policy != 0 ? policy : meta, locations, kinds, policies, &known);
+					error = script_scan_add(scan->csp, use, &src, kind, policy != 0 ? policy : meta, locations, kinds, policies, &known);
 					if (error == 0)
 						error = script_scan_note(count, known, tag_at, PAGE_SCAN_PRELOAD, cors, locations, offsets, late, modes, &scan->refused, &scan->rules);
 					if (error == 0)
@@ -938,7 +938,7 @@ page_scan_feed(
 			if (error == 0 && runs) {
 				count = locations->count;
 				policy = script_scan_policy(bytes, length, attributes, 0, &src_unused);
-				error = script_scan_add(use, &src, NET_FETCH_STYLE, policy != 0 ? policy : meta, locations, kinds, policies, &known);
+				error = script_scan_add(scan->csp, use, &src, NET_FETCH_STYLE, policy != 0 ? policy : meta, locations, kinds, policies, &known);
 				if (error == 0)
 					error = script_scan_note(count, known, tag_at, 0, cors, locations, offsets, late, modes, &scan->refused, &scan->rules);
 				if (error == 0)
@@ -1105,7 +1105,7 @@ page_scan_feed(
 		if (has_src && runs && src.length != 0) {
 			count = locations->count;
 			policy = script_scan_policy(bytes, length, attributes, 0, &src_unused);
-			error = script_scan_add(use, &src, NET_FETCH_SCRIPT, policy != 0 ? policy : meta, locations, kinds, policies, &known);
+			error = script_scan_add(scan->csp, use, &src, NET_FETCH_SCRIPT, policy != 0 ? policy : meta, locations, kinds, policies, &known);
 			if (error == 0)
 				error = script_scan_note(count, known, tag_at, deferred, cors, locations, offsets, late, modes, &scan->refused, &scan->rules);
 			if (error == 0)
@@ -4606,9 +4606,11 @@ script_request_sync(
 	if (page->base == NULL)
 		return EINVAL;
 	wb_buffer_init(&location);
-	error = page_resolve_href(page, request->href, &location);
-	remote = error == 0 && net_loader_takes(wb_buffer_string(&location));
 	window = request->window != NULL ? request->window : page->window;
+	error = page_resolve_href(page, request->href, &location);
+	if (error == 0)
+		error = bind_csp_upgrade(window, &location);
+	remote = error == 0 && net_loader_takes(wb_buffer_string(&location));
 	kind = BIND_CSP_CONNECT;
 	if (request->worker)
 		kind = BIND_CSP_WORKER;
@@ -4720,10 +4722,12 @@ script_request(
 	if (page->base == NULL)
 		return EINVAL;
 	wb_buffer_init(&location);
+	window = request->window != NULL ? request->window : page->window;
 	error = page_resolve_href(page, request->href, &location);
+	if (error == 0)
+		error = bind_csp_upgrade(window, &location);
 	remote = error == 0 && net_loader_takes(wb_buffer_string(&location));
 	plain = request->method == NULL || strcmp(request->method, "GET") == 0;
-	window = request->window != NULL ? request->window : page->window;
 	kind = BIND_CSP_CONNECT;
 	if (request->worker)
 		kind = BIND_CSP_WORKER;
@@ -7289,6 +7293,8 @@ script_prepare_external(
 			error = net_url_parse(wb_buffer_string(&href), href.length, &base, &parsed);
 		if (error == 0)
 			error = net_url_serialize(&parsed, 0, &location);
+		if (error == 0)
+			error = bind_csp_upgrade(window, &location);
 	}
 	net_url_release(&base);
 	net_url_release(&parsed);
@@ -11529,6 +11535,7 @@ script_scan_type_runs(
 /* Adds a src's web location, resolved against base, to the scripts to fetch ahead, once. */
 static int
 script_scan_add(
+	const struct bind_csp_set *csp,
 	const char *base,
 	const struct wb_buffer *src,
 	int kind,
@@ -11554,6 +11561,8 @@ script_scan_add(
 	/* The location the parser would fetch (a src that is no URL is the parser's to report). */
 	wb_buffer_init(&location);
 	error = page_resolve_location(base, wb_buffer_string(src), &location);
+	if (error == 0)
+		error = bind_csp_set_upgrade(csp, &location);
 	if (error != 0) {
 		wb_buffer_release(&location);
 		if (error == ENOMEM)

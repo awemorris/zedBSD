@@ -1,0 +1,32 @@
+<!DOCTYPE html><meta charset="utf-8">META
+<link rel="stylesheet" href="http://HOST/sheet.css">
+<script src="http://HOST/script.js"></script>
+<script type="module" src="http://HOST/module.js"></script>
+<div id="styled"></div><div style="background: url(http://HOST/back.png)">b</div>
+<img id="image" src="http://HOST/image.png"><img srcset="http://HOST/set.png 1x">
+<iframe src="http://HOST/inner.html"></iframe>
+<iframe srcdoc="<img src='http://HOST/srcdoc.png'>"></iframe>
+<a id="link" href="http://HOST/link">a link keeps its address</a>
+<script>
+var lines = [];
+function say(line) { lines.push(line); }
+onmessage = function (event) { say(event.data); };
+fetch("http://HOST/fetch.txt").then(function (answer) { say("fetch " + answer.type + " " + answer.url.split(":")[0]); }, function () { say("fetch failed"); });
+var request = new XMLHttpRequest();
+request.open("GET", "http://HOST/request.txt");
+request.onload = function () { say("request " + request.responseURL.split(":")[0]); };
+request.onerror = function () { say("request failed"); };
+request.send();
+var made = new Image();
+made.onload = function () { say("made " + made.width + " src " + made.src.split(":")[0]); };
+made.onerror = function () { say("made failed"); };
+made.src = "http://HOST/made.png";
+new WebSocket("ws://HOST/socket").onerror = function () { };
+setTimeout(function () {
+	say("ran" + (window.ran || " nothing"));
+	say("styled " + document.getElementById("styled").offsetHeight);
+	say("image " + document.getElementById("image").naturalWidth);
+	say("link " + document.getElementById("link").protocol);
+	lines.sort().forEach(function (line) { console.log("UP CASE " + line); });
+}, 2500);
+</script>

@@ -1838,6 +1838,11 @@ images_source_text(
 	if (error != 0)
 		return error;
 
+	/* The document's policies may ask for it over a secure connection. */
+	error = bind_csp_upgrade(document->view, location);
+	if (error != 0)
+		return error;
+
 	/* Succeeded: the location is written. */
 	*found = 1;
 	return 0;

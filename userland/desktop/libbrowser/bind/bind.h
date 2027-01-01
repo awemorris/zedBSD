@@ -2003,6 +2003,9 @@ int bind_csp_set_add(struct bind_csp_set **set, const char *text, size_t length,
 int bind_csp_set_check(const struct bind_csp_set *set, enum bind_csp_kind kind, const char *url, const char *nonce, size_t nonce_length, int *allowed, struct wb_buffer *rules);
 int bind_csp_set_script(const struct bind_csp_set *set, const char *url, const char *nonce, size_t nonce_length, int *allowed, struct wb_buffer *rules);
 void bind_csp_set_free(struct bind_csp_set *set);
+/* Writes the URL of a request again as the secure one when a policy asks for it (upgrade-insecure-requests): before the URL is checked. */
+int bind_csp_upgrade(const struct bind_window *window, struct wb_buffer *url);
+int bind_csp_set_upgrade(const struct bind_csp_set *set, struct wb_buffer *url);
 int bind_csp_check(struct bind_window *window, const struct bind_csp_request *request, int *allowed, struct wb_buffer *directive);
 int bind_csp_check_script(struct bind_window *window, struct dom_element *element, const char *url, const uint16_t *text, size_t text_length, int redirected, int *allowed, int *trusted);
 int bind_csp_inherit(struct bind_window *to, const struct bind_window *from, size_t count);

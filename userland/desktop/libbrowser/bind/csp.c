@@ -88,7 +88,8 @@ struct csp_entry {
 };
 
 /*
- * One policy a window is under: its text, whether it only reports, whether a meta element gave it, the URL that
+ * One policy a window is under: its text, whether it only reports, whether a meta element gave it, whether it sends
+ * the document's requests in the clear over a secure connection instead (upgrade-insecure-requests), the URL that
  * 'self' stands for (the response's, or the document's for a meta element), and its directives.  A frame that
  * inherits a policy gets a copy made from its text; the copy keeps the 'self' of the document that gave it.
  */
@@ -96,6 +97,7 @@ struct bind_csp_policy {
 	char *source;
 	int report_only;
 	int from_meta;
+	int upgrades;
 	char *self;
 	struct csp_entry entries[CSP_COUNT];
 };
@@ -152,7 +154,7 @@ static const char *const csp_names[CSP_COUNT] = {
 };
 
 /*
- * The directives that are known and need nothing here: a report's, the upgrades', the ones for
+ * The directives that are known and need nothing here: a report's, the upgrades' (a mark of the policy), the ones for
  * workers, manifests and the like that this engine has no use for, and frame-ancestors and sandbox, which the
  * navigation reads from the headers itself.
  */
@@ -212,6 +214,7 @@ static int csp_meta_self(const struct bind_window *window, struct wb_buffer *sel
 static void csp_policy_free(struct bind_csp_policy *policy);
 static int csp_console(struct bind_window *window, int level, const char *first, const char *second, const char *third);
 static int csp_parse(struct bind_window *window, const char *text, size_t length, int report_only, int from_meta, const char *self, struct bind_csp_policy **out);
+static int csp_upgrade_url(struct wb_buffer *url);
 static int csp_append(struct bind_csp_policy ***table, size_t *count, struct bind_csp_policy *policy);
 static void csp_govern(struct bind_window *window);
 static int csp_requires_trusted(const struct bind_window *window);
@@ -1292,6 +1295,50 @@ bind_csp_governs(
 	}
 
 	/* Succeeded: no policy looks at the kind. */
+	return 0;
+}
+
+/*
+ * Writes the URL of a request that a window's document is about to make again as the secure one, when a policy of the
+ * window asks for that (upgrade-insecure-requests).  It comes before the policies and the mixed content are asked of
+ * the URL.  Returns 0, or ENOMEM.
+ */
+int
+bind_csp_upgrade(
+	const struct bind_window *window,
+	struct wb_buffer *url)
+{
+	size_t index;
+
+	/* One policy that asks for it is enough. */
+	if (window == NULL)
+		return 0;
+	for (index = 0; index < window->csp_count; index++) {
+		if (window->csp[index]->upgrades)
+			return csp_upgrade_url(url);
+	}
+
+	/* Succeeded: no policy changes the URL. */
+	return 0;
+}
+
+/* Writes a URL again as bind_csp_upgrade does, by the policies read ahead of a document (NULL: none). */
+int
+bind_csp_set_upgrade(
+	const struct bind_csp_set *set,
+	struct wb_buffer *url)
+{
+	size_t index;
+
+	/* One policy that asks for it is enough. */
+	if (set == NULL)
+		return 0;
+	for (index = 0; index < set->count; index++) {
+		if (set->policies[index]->upgrades)
+			return csp_upgrade_url(url);
+	}
+
+	/* Succeeded: no policy changes the URL. */
 	return 0;
 }
 
@@ -2777,9 +2824,12 @@ csp_parse(
 			}
 		}
 
-		/* A directive that is known and needs nothing here is left. */
-		if (index == -2)
+		/* A directive that is known and has no list is left; the upgrades' marks a policy that enforces. */
+		if (index == -2) {
+			if (!report_only && csp_equal(start, name_length, "upgrade-insecure-requests"))
+				policy->upgrades = 1;
 			continue;
+		}
 
 		/* Only the first of a repeated directive counts. */
 		if (policy->entries[index].text != NULL) {
@@ -2807,13 +2857,62 @@ csp_parse(
 	}
 
 	/* A policy with no directive of use does nothing. */
-	if (count == 0) {
+	if (count == 0 && !policy->upgrades) {
 		csp_policy_free(policy);
 		return 0;
 	}
 
 	/* Succeeded: the policy is read. */
 	*out = policy;
+	return 0;
+}
+
+/* Writes an http or ws URL again as the https or wss one of its host; another URL, and a text that is none, is left. */
+static int
+csp_upgrade_url(
+	struct wb_buffer *url)
+{
+	struct net_url parsed;
+	struct wb_buffer text;
+	struct wb_buffer secure;
+	size_t scheme;
+	int error;
+
+	/* Only a request in the clear has a secure one. */
+	if (strncmp(wb_buffer_string(url), "http:", 5) != 0 && strncmp(wb_buffer_string(url), "ws:", 3) != 0)
+		return 0;
+
+	/* The URL without the port that its scheme implies, which the secure scheme does not use. */
+	wb_buffer_init(&text);
+	wb_buffer_init(&secure);
+	error = net_url_parse(wb_buffer_string(url), url->length, NULL, &parsed);
+	if (error == 0) {
+		error = net_url_serialize(&parsed, 0, &text);
+		net_url_release(&parsed);
+	}
+
+	/* The same with the secure scheme, read again for the port that one implies. */
+	if (error == 0) {
+		scheme = strcspn(wb_buffer_string(&text), ":");
+		error = wb_buffer_printf(&secure, "%.*ss%s", (int)scheme, wb_buffer_string(&text), wb_buffer_string(&text) + scheme);
+	}
+	if (error == 0)
+		error = net_url_parse(wb_buffer_string(&secure), secure.length, NULL, &parsed);
+	if (error == 0) {
+		wb_buffer_clear(url);
+		error = net_url_serialize(&parsed, 0, url);
+		net_url_release(&parsed);
+	}
+	wb_buffer_release(&text);
+	wb_buffer_release(&secure);
+
+	/* A text that is no URL stays for its user to refuse. */
+	if (error == EINVAL)
+		return 0;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the request goes over a secure connection. */
 	return 0;
 }
 

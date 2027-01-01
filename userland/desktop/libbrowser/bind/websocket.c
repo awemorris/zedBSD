@@ -314,6 +314,10 @@ websocket_open(
 	if (status == 0 && has_protocols)
 		status = vm_string_to_utf8((const struct vm_string *)vm_value_as_cell(asked), &protocols);
 
+	/* A policy may send it over a secure connection instead. */
+	if (status == 0)
+		status = bind_csp_upgrade(window, &url);
+
 	/* A secure document may not connect in the clear to a place far off, whatever its policies say. */
 	insecure = 0;
 	if (status == 0)
