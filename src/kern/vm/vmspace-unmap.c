@@ -95,6 +95,7 @@ static int vmspace_set_address_limit_locked(struct vmspace *vm, uint64_t limit);
 static int vmspace_set_stack_limit_locked(struct vmspace *vm, uint64_t limit);
 static int vmspace_set_data_limit_locked(struct vmspace *vm, uint64_t limit);
 static void vmspace_data_uncount(struct vmspace *vm, const struct vm_region *region);
+static int object_page_revoke(struct vm_object_page *object_page, int keep, uint32_t *observed_flags);
 
 /*
  * Revokes every process mapping of a BUSY shared object page and reports
@@ -115,6 +116,42 @@ static void vmspace_data_uncount(struct vmspace *vm, const struct vm_region *reg
 int
 vmspace_object_page_revoke(
 	struct vm_object_page *object_page,
+	uint32_t *observed_flags)
+{
+	int error;
+
+	/* Takes the mappings off the page. */
+	error = object_page_revoke(object_page, 0, observed_flags);
+
+	/* Reports why the page has mappings left, if it has. */
+	return error;
+}
+
+/*
+ * Takes the stores from every process mapping of a BUSY shared object page
+ * and reports the dirty state as the revoke does.  A mapping stays, marked
+ * so that its next store faults and waits for the page's write-back; one
+ * marked already cannot store, and is passed over.
+ */
+int
+vmspace_object_page_write_protect(
+	struct vm_object_page *object_page,
+	uint32_t *observed_flags)
+{
+	int error;
+
+	/* Takes only the stores from the mappings. */
+	error = object_page_revoke(object_page, 1, observed_flags);
+
+	/* Reports why a mapping may still store, if one may. */
+	return error;
+}
+
+/* Takes the mappings of a BUSY object page off it, or with keep only their stores. */
+static int
+object_page_revoke(
+	struct vm_object_page *object_page,
+	int keep,
 	uint32_t *observed_flags)
 {
 	struct vm_object *object;
@@ -155,8 +192,12 @@ vmspace_object_page_revoke(
 			return EBUSY;
 		}
 
-		/* Stops once no mapping of the page is left to revoke. */
+		/* Passes over the mappings that cannot store, when those are kept. */
 		mapping = object_page->mappings;
+		while (keep && mapping != NULL && (mapping->flags & VM_MAPPING_COW) != 0)
+			mapping = mapping->object_next;
+
+		/* Stops once no mapping of the page is left to revoke. */
 		if (mapping == NULL) {
 			spin_unlock_irqrestore(&object->lock, irq);
 			vm_metadata_leave();
@@ -266,9 +307,13 @@ vmspace_object_page_revoke(
 
 		/* Revokes the hardware mapping with no lock held. */
 		if (was_mapped) {
-			/* A mapping a store faults on has nothing to report, and a stored page nothing new. */
+			/*
+			 * A mapping a store faults on has nothing to report, and a
+			 * stored page nothing new; a mapping that stays loses its
+			 * right to store all the same.
+			 */
 			flags = 0;
-			if (stores && stored) {
+			if (stores && stored && !keep) {
 				flags = HAL_SPACE_PAGE_DIRTY;
 			} else if (stores) {
 				error = hal_space_prot_query(vm->space,
@@ -280,7 +325,8 @@ vmspace_object_page_revoke(
 					HAL_FATAL("shared VM write revoke failed");
 			}
 
-			if (hal_space_unmap(vm->space,
+			if (!keep &&
+			    hal_space_unmap(vm->space,
 					   (void *)mapping->address,
 					   PAGE_SIZE) != HAL_OK)
 				HAL_FATAL("shared VM content unmap failed");
@@ -297,13 +343,18 @@ vmspace_object_page_revoke(
 		    (mapping->flags & VM_MAPPING_BUSY) == 0)
 			HAL_FATAL("shared VM revoke reservation lost");
 
-		/* Takes the mapping off the region's list and index. */
-		vmspace_region_page_unlink(region, mapping);
+		/* Keeps the mapping, whose next store faults, or takes it off the region and the page. */
+		mapping->flags &= ~VM_MAPPING_BUSY;
+		if (keep) {
+			mapping->flags |= VM_MAPPING_COW;
+		} else {
+			vmspace_region_page_unlink(region, mapping);
+			mapping->flags &= ~VM_MAPPING_MAPPED;
+			vm_object_mapping_remove_locked(object_page, mapping);
+			mapping->object_page = NULL;
+		}
 
-		/* Retires the mapping and gives back the region hold it took. */
-		mapping->flags &= ~(VM_MAPPING_MAPPED | VM_MAPPING_BUSY);
-		vm_object_mapping_remove_locked(object_page, mapping);
-		mapping->object_page = NULL;
+		/* Gives back the region hold the reservation took. */
 		if (region->hold_count == 0)
 			HAL_FATAL("shared VM revoke region hold underflow");
 		region->hold_count--;
@@ -321,7 +372,8 @@ vmspace_object_page_revoke(
 		 * objects it maps, which waits for the pages this caller holds
 		 * BUSY, so the last reference goes to the reaper (BUG-082).
 		 */
-		vm_page_free_metadata(mapping);
+		if (!keep)
+			vm_page_free_metadata(mapping);
 		vmspace_put_deferred(vm);
 	}
 
