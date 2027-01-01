@@ -143,7 +143,11 @@ struct paint_item {
 	layout_unit y;
 	layout_unit width;
 	layout_unit height;
-	/* An image's or a video's alpha is the opacity it is drawn with (its color is unused). */
+	/*
+	 * An image's or a video's alpha is the opacity it is drawn with (its
+	 * color is unused).  A frame item's is the canvas color of the scheme
+	 * its iframe is used in (paint_frame_canvas).
+	 */
 	uint32_t color;
 	/* The index of the pin of the box the item was painted for in the list's pins (0: none). */
 	uint32_t pin;
@@ -361,6 +365,8 @@ struct paint_frame_slot {
 	layout_unit width;
 	layout_unit height;
 	float zoom;
+	/* The canvas color of the scheme the iframe is used in. */
+	uint32_t base;
 	int layers_ok;
 	size_t first;
 	size_t count;
@@ -475,8 +481,10 @@ struct paint_list {
 	uint32_t canvas_color;
 	layout_unit width;
 	layout_unit height;
-	/* Whether the document gave the canvas a color of its own (the root's or the body's background). */
-	int canvas_set;
+	/* The color the document gave the canvas itself (the root's or the body's background-color; alpha 0: none), which a frame shows over the page. */
+	uint32_t canvas_own;
+	/* The canvas color of the scheme the document's root is used in: a frame shows it where its iframe is used in the other scheme (0: a frame that never does). */
+	uint32_t canvas_base;
 	/* Whether a box painted is clipped by the shape of an element elsewhere (clip-path: url()) or masked by a <mask> element (mask: url()), which a change to that element moves. */
 	int url_clips;
 	/* Whether the items draw the caret of a kana input as a block over a character, so that no line is drawn for it. */
@@ -1021,6 +1029,8 @@ const struct paint_list *paint_scene_root(const struct paint_scene *scene);
 int paint_list_remap(struct paint_list *list, const struct layout_tree *tree, const struct layout_box *const *boxes, size_t count, struct wb_vector *edits);
 /* Notes items of a scene being made that are changed (struct paint_edit).  0 or ENOMEM. */
 int paint_edit_add(struct wb_vector *edits, size_t first, size_t end, int slot);
+/* Gives the color a frame's canvas is painted in, its iframe used in the scheme of a canvas color (alpha 0: nothing is painted). */
+uint32_t paint_frame_canvas(const struct paint_list *list, uint32_t base);
 size_t paint_frame_count(const struct paint_frame_slot *slot, const struct paint_frame *frame);
 int paint_frame_items(struct wb_vector *items, const struct paint_frame_slot *slot, const struct paint_frame *frame);
 /* Whether the runs of a list's items hold its items: from the first to the last without a gap, and each item of a run that may be passed over within its rows. */

@@ -675,6 +675,7 @@ static layout_unit list_pen_add(layout_unit a, layout_unit b);
 static layout_unit list_pen_sub(layout_unit a, layout_unit b);
 static const struct layout_box *list_canvas(const struct layout_tree *tree, uint32_t *color);
 static uint32_t list_canvas_default(const struct layout_tree *tree);
+static uint32_t list_canvas_scheme(const struct css_style *style);
 static int paint_build_items(struct paint_list *list, const struct layout_tree *tree);
 static void list_turn_paint(struct list_walk *walk, const struct layout_stack_entry *turn);
 static struct paint_cuts *list_cuts_new(struct paint_list *list, const struct layout_tree *tree, const struct layout_box *canvas_box, size_t count);
@@ -1040,9 +1041,8 @@ static layout_unit list_background_offset(const struct css_length *position, lay
 static void list_clip_rect(struct list_walk *walk, const struct list_area *area);
 static void list_frame(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y);
 static void list_frame_none(struct list_walk *walk, const struct layout_box *box, uint64_t remote);
-static int list_frame_canvas(const struct paint_frame *frame, layout_unit width, layout_unit height);
-static void list_frame_item(const struct paint_frame *frame, layout_unit x, layout_unit y, layout_unit width, layout_unit height, int layers_ok,
-    size_t index, struct paint_item *item);
+static int list_frame_canvas(const struct paint_frame *frame, layout_unit width, layout_unit height, uint32_t base);
+static void list_frame_item(const struct paint_frame *frame, const struct paint_frame_slot *slot, size_t index, struct paint_item *item);
 static void list_frame_slots_check(struct paint_list *list);
 static int list_text_large(const struct paint_item *item);
 static int list_large_text(struct list_walk *walk, size_t *made);
@@ -1160,7 +1160,9 @@ paint_build_items(
 	walk.text = tree->text;
 	walk.source = tree;
 	walk.canvas_box = list_canvas(tree, &list->canvas_color);
-	list->canvas_set = walk.canvas_box != NULL;
+	if (walk.canvas_box != NULL)
+		list->canvas_own = walk.canvas_box->style->background_color;
+	list->canvas_base = list_canvas_default(tree);
 	walk.viewport_width = tree->viewport_width;
 	walk.viewport_height = tree->viewport_height;
 
@@ -1182,7 +1184,7 @@ paint_build_items(
 	if (tree->transition != NULL && tree->transition->show && layout_transition_covers(tree->transition)) {
 		list->canvas_color = list_canvas_default(tree);
 		if (tree->transition->framed)
-			list->canvas_set = 0;
+			list->canvas_own = 0U;
 		walk.canvas_box = NULL;
 		error = layout_stacking_order(tree, &order_vt, &flow_index);
 		if (error != 0) {
@@ -2960,7 +2962,17 @@ static uint32_t
 list_canvas_default(
 	const struct layout_tree *tree)
 {
-	if (tree->root != NULL && tree->root->style != NULL && tree->root->style->scheme_dark)
+	if (tree->root != NULL && tree->root->style != NULL)
+		return list_canvas_scheme(tree->root->style);
+	return LIST_CANVAS_DEFAULT;
+}
+
+/* The canvas color of the scheme a style is used in. */
+static uint32_t
+list_canvas_scheme(
+	const struct css_style *style)
+{
+	if (style->scheme_dark)
 		return LIST_CANVAS_DEFAULT_DARK;
 	return LIST_CANVAS_DEFAULT;
 }
@@ -11436,6 +11448,7 @@ list_frame(
 			item.width = box->width;
 			item.height = box->height;
 			item.frame = number;
+			item.color = list_canvas_scheme(box->style);
 
 			/* The frame's videos may be shown by layers where the frame itself could hold one. */
 			item.layer_ok = list_video_context_ok(walk);
@@ -11479,11 +11492,12 @@ list_frame(
 	slot.width = box->width;
 	slot.height = box->height;
 	slot.zoom = box->style->zoom_eff;
+	slot.base = list_canvas_scheme(box->style);
 	slot.layers_ok = list_video_context_ok(walk);
 	slot.first = walk->list->items.count;
-	slot.count = (size_t)list_frame_canvas(frame, box->width, box->height) + frame->list.items.count;
+	slot.count = (size_t)list_frame_canvas(frame, box->width, box->height, slot.base) + frame->list.items.count;
 	for (index = 0; index < slot.count && walk->error == 0; index++) {
-		list_frame_item(frame, x, y, box->width, box->height, slot.layers_ok, index, &item);
+		list_frame_item(frame, &slot, index, &item);
 		error = wb_vector_push(&walk->list->items, &item);
 		if (error != 0)
 			walk->error = error;
@@ -11526,44 +11540,44 @@ list_frame_none(
 		walk->error = error;
 }
 
-/* Tells whether a frame's canvas is painted under its items in a content box of a size (it gave one, not transparent). */
+/*
+ * Tells whether a frame's canvas is painted under its items in a content box of a size, the iframe used in the scheme
+ * of a canvas color (base).
+ */
 static int
 list_frame_canvas(
 	const struct paint_frame *frame,
 	layout_unit width,
-	layout_unit height)
+	layout_unit height,
+	uint32_t base)
 {
-	return frame->list.canvas_set && (frame->list.canvas_color >> 24) != 0U && width > 0 && height > 0;
+	return (paint_frame_canvas(&frame->list, base) >> 24) != 0U && width > 0 && height > 0;
 }
 
 /*
- * Gives the item at an index of those a frame's list puts into a list for an iframe whose content box's top left is
- * (x, y), of a size: its canvas first (list_frame_canvas), then its items moved there (layers_ok 0: a layer shows none
- * of its videos).  It keeps the pin the frame's list gave it.
+ * Gives the item at an index of those a frame's list puts into a list where a slot says: its canvas first
+ * (list_frame_canvas), then its items moved to the slot's content box (a slot without layers_ok: a layer shows none of
+ * its videos).  It keeps the pin the frame's list gave it.
  */
 static void
 list_frame_item(
 	const struct paint_frame *frame,
-	layout_unit x,
-	layout_unit y,
-	layout_unit width,
-	layout_unit height,
-	int layers_ok,
+	const struct paint_frame_slot *slot,
 	size_t index,
 	struct paint_item *item)
 {
 	const struct paint_item *source;
 
 	/* The canvas, as list_rect makes a rectangle. */
-	if (list_frame_canvas(frame, width, height)) {
+	if (list_frame_canvas(frame, slot->width, slot->height, slot->base)) {
 		if (index == 0) {
 			memset(item, 0, sizeof(*item));
 			item->kind = PAINT_RECT;
-			item->x = x;
-			item->y = y;
-			item->width = width;
-			item->height = height;
-			item->color = frame->list.canvas_color;
+			item->x = slot->x;
+			item->y = slot->y;
+			item->width = slot->width;
+			item->height = slot->height;
+			item->color = paint_frame_canvas(&frame->list, slot->base);
 			return;
 		}
 		index--;
@@ -11572,14 +11586,14 @@ list_frame_item(
 	/* An item of the frame, moved from its document's scroll to the content box. */
 	source = wb_vector_at(&frame->list.items, index);
 	*item = *source;
-	item->x += x - frame->scroll_x;
-	item->y += y - frame->scroll_y;
+	item->x += slot->x - frame->scroll_x;
+	item->y += slot->y - frame->scroll_y;
 	if (item->kind == PAINT_GROUP && item->transformed) {
-		item->map_x += x - frame->scroll_x;
-		item->map_y += y - frame->scroll_y;
+		item->map_x += slot->x - frame->scroll_x;
+		item->map_y += slot->y - frame->scroll_y;
 	}
 	item->turned_by = NULL;
-	if (!layers_ok)
+	if (!slot->layers_ok)
 		item->layer_ok = 0;
 }
 
@@ -11778,7 +11792,7 @@ list_frame_slots_check(
 		have = wb_vector_at(&list->items, slot->first);
 		slot->pin = have->pin;
 		for (at = 0; at < slot->count; at++) {
-			list_frame_item(slot->frame, slot->x, slot->y, slot->width, slot->height, slot->layers_ok, at, &want);
+			list_frame_item(slot->frame, slot, at, &want);
 			want.pin = slot->pin;
 			if (memcmp(&want, wb_vector_at(&list->items, slot->first + at), sizeof(want)) != 0)
 				break;
@@ -11787,13 +11801,42 @@ list_frame_slots_check(
 	}
 }
 
+/*
+ * Gives the color a frame's canvas is painted in where its iframe shows it, the iframe used in the scheme of a canvas
+ * color (base): the color the document gave the canvas (alpha 0: nothing is painted and the page shows through), over
+ * the canvas of the document's own scheme when the two schemes differ, so that its text is read on the ground it is for.
+ */
+uint32_t
+paint_frame_canvas(
+	const struct paint_list *list,
+	uint32_t base)
+{
+	uint32_t alpha;
+	uint32_t part;
+	uint32_t color;
+	unsigned shift;
+
+	/* One scheme for both, or a frame that lets the page through in any: the document's color alone. */
+	if (list->canvas_base == 0U || list->canvas_base == base)
+		return list->canvas_own;
+
+	/* The document's color over its scheme's canvas, a channel at a time. */
+	alpha = list->canvas_own >> 24;
+	color = 0xff000000U;
+	for (shift = 0U; shift < 24U; shift += 8U) {
+		part = ((list->canvas_own >> shift) & 0xffU) * alpha + ((list->canvas_base >> shift) & 0xffU) * (255U - alpha);
+		color |= ((part + 127U) / 255U) << shift;
+	}
+	return color;
+}
+
 /* Tells how many items a frame's list puts into a list where a slot says (paint_frame_items). */
 size_t
 paint_frame_count(
 	const struct paint_frame_slot *slot,
 	const struct paint_frame *frame)
 {
-	return (size_t)list_frame_canvas(frame, slot->width, slot->height) + frame->list.items.count;
+	return (size_t)list_frame_canvas(frame, slot->width, slot->height, slot->base) + frame->list.items.count;
 }
 
 /*
@@ -11813,7 +11856,7 @@ paint_frame_items(
 
 	count = paint_frame_count(slot, frame);
 	for (index = 0; index < count; index++) {
-		list_frame_item(frame, slot->x, slot->y, slot->width, slot->height, slot->layers_ok, index, &item);
+		list_frame_item(frame, slot, index, &item);
 		item.pin = slot->pin;
 		error = wb_vector_push(items, &item);
 		if (error != 0)
@@ -22523,7 +22566,7 @@ list_region_runs(
 	size_t index;
 	size_t taken;
 	size_t total;
-	int canvas_set;
+	uint32_t own;
 	int lends;
 	int error;
 
@@ -22543,10 +22586,12 @@ list_region_runs(
 	if (list->url_clips)
 		return EAGAIN;
 
-	/* The canvas as it was: its box, its color and whether there is one. */
+	/* The canvas as it was: its box, its color, the box's own color and the root's scheme. */
 	canvas = list_canvas(tree, &color);
-	canvas_set = canvas != NULL;
-	if (canvas != cuts->canvas_box || color != list->canvas_color || canvas_set != list->canvas_set)
+	own = 0U;
+	if (canvas != NULL)
+		own = canvas->style->background_color;
+	if (canvas != cuts->canvas_box || color != list->canvas_color || own != list->canvas_own || list_canvas_default(tree) != list->canvas_base)
 		return EAGAIN;
 
 	/* The run of each box. */

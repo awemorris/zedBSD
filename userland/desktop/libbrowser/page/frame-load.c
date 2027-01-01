@@ -8316,6 +8316,10 @@ frame_make_held(
 		return status;
 	}
 
+	/* The blank document an iframe begins with lets the page through in either scheme, as in other browsers. */
+	if (window->document->resource_url == NULL && !window->document->blank_navigated)
+		frame->list.canvas_base = 0U;
+
 	/* Notes contentful frame paintings once per unrecorded child document for script-thread recording. */
 	has_content = 0;
 	if (!window->paint_recorded) {

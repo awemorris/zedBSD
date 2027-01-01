@@ -186,8 +186,10 @@ paint_heads_differ(
 		return "height";
 	else if (first->canvas_color != second->canvas_color)
 		return "canvas_color";
-	else if (first->canvas_set != second->canvas_set)
-		return "canvas_set";
+	else if (first->canvas_own != second->canvas_own)
+		return "canvas_own";
+	else if (first->canvas_base != second->canvas_base)
+		return "canvas_base";
 	else if (first->pin_flags != second->pin_flags)
 		return "pin_flags";
 	else if (first->pin_count != second->pin_count)
