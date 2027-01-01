@@ -3870,7 +3870,6 @@ struct dom_element *page_svg_first(struct dom_document *document);
 const char *page_svg_href(const struct dom_element *element, struct wb_buffer *buffer);
 const struct dom_document *page_svg_resource(struct page *page, const struct dom_element *use, const char *href, size_t length);
 const struct img_bitmap *page_image_variant(void *context, const struct layout_box *box, const struct img_bitmap *image, int width, int height, float magnify);
-int page_image_svg_pixels(struct page *page, const struct layout_box *box);
 const struct img_bitmap *page_image_by_url(void *context, const struct dom_document *document, const struct vm_string *url);
 int page_image_url_pending(void *context, const struct dom_document *document, const struct vm_string *url);
 void page_images_release(struct page *page);

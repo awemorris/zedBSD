@@ -23,6 +23,7 @@
 #include "userland/tests/browser-threads/threads-posix.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,6 +35,9 @@
 
 /* The steps of a drag between its press and its release. */
 #define DRAG_STEPS	4
+
+/* How far the pointer goes from a press before the program asks for the image to drag, in pixels. */
+#define DRAG_DISTANCE	8
 
 /* The time between two presses that are no double click, in milliseconds. */
 #define CLICKS_APART	600
@@ -121,11 +125,15 @@ static char clipboard_plain[512];
 /* The pixels the view is drawn into. */
 static uint32_t pixels[WIDTH * HEIGHT];
 
+/* Whether the program was given an image to drag for the press under way: the system's drag has the pointer then. */
+static int image_taken;
+
 static int failures;
 static int checks;
 
 static void console_line(void *context, struct browser_view *view, int level, const char *text, size_t length);
 static int clipboard_call(void *context, struct browser_view *view, const struct browser_clipboard_request *request);
+static void image_given(void *context, struct browser_view *view, int error, struct browser_image *image);
 static void keep(char *to, size_t size, const void *data, size_t length);
 static void turn(struct browser_view *view);
 static void wait_ms(struct browser_view *view, int ms);
@@ -175,6 +183,20 @@ clipboard_call(
 	}
 	(void)browser_view_clipboard_answer(view, request->id, 0, NULL, 0);
 	return 0;
+}
+
+/* Takes the image under a press that moved, as a program that drags images out of its window does. */
+static void
+image_given(
+	void *context,
+	struct browser_view *view,
+	int error,
+	struct browser_image *image)
+{
+	(void)context;
+	(void)view;
+	if (error == 0 && image != NULL)
+		image_taken = 1;
 }
 
 /* Copies bytes into a string, cut to its size. */
@@ -330,6 +352,9 @@ select_one(
 	float from[2];
 	float to[2];
 	float part;
+	float x;
+	float y;
+	int asked;
 	int index;
 
 	/* Nothing is selected, and no click before counts. */
@@ -344,14 +369,27 @@ select_one(
 			up(view, from[0], from[1], 0);
 	}
 
-	/* The drag's moves and its release. */
+	/*
+	 * The drag's moves and its release.  The program asks for the image
+	 * under the press once the pointer is far enough from it; one that is
+	 * given is dragged out, and the view hears no more of the pointer.
+	 */
 	if (one->to != NULL) {
 		place_of(view, one->to, &to[0], &to[1]);
-		for (index = 1; index <= DRAG_STEPS; index++) {
+		image_taken = 0;
+		asked = 0;
+		for (index = 1; index <= DRAG_STEPS && !image_taken; index++) {
 			part = (float)index / DRAG_STEPS;
-			move(view, from[0] + (to[0] - from[0]) * part, from[1] + (to[1] - from[1]) * part, 0);
+			x = from[0] + (to[0] - from[0]) * part;
+			y = from[1] + (to[1] - from[1]) * part;
+			if (!asked && (fabsf(x - from[0]) > DRAG_DISTANCE || fabsf(y - from[1]) > DRAG_DISTANCE)) {
+				asked = 1;
+				(void)browser_view_request_image(view, from[0], from[1]);
+			}
+			move(view, x, y, 0);
 		}
-		up(view, to[0], to[1], 0);
+		if (!image_taken)
+			up(view, to[0], to[1], 0);
 	}
 
 	/* What it selected. */
@@ -374,6 +412,7 @@ make(
 	/* The callbacks, which the view keeps a copy of. */
 	callbacks.console = console_line;
 	callbacks.clipboard = clipboard_call;
+	callbacks.image = image_given;
 
 	/* The view. */
 	memset(&options, 0, sizeof(options));

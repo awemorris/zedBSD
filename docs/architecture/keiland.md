@@ -958,6 +958,12 @@ it, canceling `mousemove` does not.
   given up for a drag is the page's no more, whether or not the program took
   the drag: moves come with no button held, and the release fires nothing and
   clicks nothing. An element in a frame of another agent is not dragged.
+- **Dragging an image**: the Browser App asks for the image under a press that
+  moved (`browser_view_request_image`, `page_image_at` in `page/link.c`) and
+  drags what it is given out of the window; the pointer is the system's drag's
+  from then on. Only an `<img>` the press hits is given. An inline svg, a
+  canvas, a video, what lies over an image, and an image with
+  `draggable="false"` give none, so a press on them selects or stays the page's.
 - **A drop of the dragged selection** over the same tab's page goes into an
   input of a text type, a text area or an editing host (a plain-text one takes
   the plain text), at the point under the pointer and never inside the dragged
