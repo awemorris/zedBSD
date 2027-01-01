@@ -1748,8 +1748,9 @@ vmspace_exec_cache_fault(
  * copies on write; nothing is read and nothing waits, so a neighbour that is
  * not ready simply takes its own fault later.
  *
- * A shared writable region is left alone: its pages are mapped writable at
- * their fault, and a read-only neighbour would never be upgraded.
+ * A shared writable region is left alone: whether a page of it may take
+ * stores, and the storage a store needs, are settled by the page's own
+ * fault, so no neighbour is mapped ahead.
  *
  * The window is aligned and mapped as one run, so on a HAL with leaf tables
  * the tables its maps may take are claimed once for the whole window, at its
@@ -1838,6 +1839,7 @@ vmspace_fault_around_page_locked(
 	uint32_t map_attr;
 	unsigned isync_stamp;
 	int store;
+	int storable;
 	int error;
 
 	/* Skips an address that already has a mapping of its own. */
@@ -1875,7 +1877,8 @@ vmspace_fault_around_page_locked(
 	object_page = NULL;
 	store = !copy_on_write &&
 	    ((region->prot | region->max_prot) & HAL_SPACE_WRITE) != 0;
-	error = vm_object_fault_resident(object, offset, store, NULL, &object_page);
+	storable = 1;
+	error = vm_object_fault_resident(object, offset, store, &storable, &object_page);
 	if (error != 0)
 		return 0;
 	if (region->snapshot != NULL) {
@@ -1901,6 +1904,10 @@ vmspace_fault_around_page_locked(
 	page->object_page = object_page;
 	page->flags = VM_PAGE_RESIDENT;
 	if (copy_on_write)
+		page->flags |= VM_MAPPING_COW;
+
+	/* A page with no storage takes no store before its own fault has the storage taken. */
+	if (store && !storable)
 		page->flags |= VM_MAPPING_COW;
 
 	/* Installs the translation, with the hint where the page has it. */
