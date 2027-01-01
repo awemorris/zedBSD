@@ -393,6 +393,10 @@ window_event(
 	case KL_WINDOW_FOCUS:
 		window_focus(window, input);
 		break;
+	case KL_WINDOW_SUSPENDED:
+		/* The shell reads whether it is out of sight from the window; a full queue drops the word of the change. */
+		(void)window_push(window, SHELL_EVENT_SUSPENDED);
+		break;
 	case KL_WINDOW_TEXT_COMMIT:
 		window_text(window, SHELL_EVENT_TEXT_COMMIT, input);
 		break;
