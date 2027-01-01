@@ -245,6 +245,9 @@ closer '~' | library z
 # registered from a destructor does.
 closer '^' | library 4
 
+# 9 lists the objects from its destructor.
+closer ':' | library 9
+
 # 5 has an exit handler that ends its thread and waits for it.  6 stands for the
 # C library, whose __cxa_finalize() the loader calls.
 stopper | library 5
@@ -478,6 +481,8 @@ label="a needed file that is not a library"
 both "none " "" "o$D/libk.so" list
 label="a file cut short"
 both "none " "" "o$D/libl.so" list
+label="a library is listed while its destructors run, and not after"
+both "open 9closed " "99." "o$D/lib9.so" c0 list
 label="a version that is not there"
 both "none " "" "o$D/libv.so" list
 label="a program goes on after many failures"
