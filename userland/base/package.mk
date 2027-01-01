@@ -480,6 +480,10 @@ $$(STANDALONE_FLAGS_STAMP_$(1)): FORCE
 
 -include $$(STANDALONE_OBJECTS_$(1):.o=.d)
 
+# An object whose header list is gone is compiled again, which writes the
+# list: without it nothing tells which headers the object follows.
+$$(foreach object,$$(STANDALONE_OBJECTS_$(1)),$$(if $$(wildcard $$(object:.o=.d)),,$$(object))): FORCE
+
 # The objects the output is made of and how they are linked (the flags and
 # the libraries), replaced only when they change: a source the configuration
 # takes in or leaves out makes the output again even when every object is
