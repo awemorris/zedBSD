@@ -126,7 +126,12 @@ static struct mount *root_mount;
 static const struct filesystem_type *filesystems[FILESYSTEM_MAX]
 	__attribute__((section(".vfs_bss")));
 static unsigned filesystem_count;
-static struct spinlock namespace_lock;
+
+/* Ready before the first device thread, which may ask for the root before mount_reset() ran. */
+static struct spinlock namespace_lock = {
+	{ 0 }, LOCK_RANK_NAMESPACE, "mount namespace", 0, 0
+};
+
 static struct mutex namespace_transaction;
 
 static int mount_io_quiesce(struct mount *mountp, struct mount_io_boundary *boundary);
@@ -416,6 +421,9 @@ filesystem_identify(
 
 /*
  * Empties the mount namespace and the caches over it.
+ *
+ * Device threads may be looking for the root meanwhile, so the namespace lock
+ * is not initialized here.
  */
 void
 mount_reset(
@@ -423,7 +431,6 @@ mount_reset(
 {
 	namecache_reset();
 	inode_cache_reset();
-	spin_init(&namespace_lock, LOCK_RANK_NAMESPACE, "mount namespace");
 	(void)mutex_init(&namespace_transaction, LOCK_RANK_VFS_TRANSACTION,
 	    "VFS namespace transaction");
 	kern_memset(mounts, 0, sizeof(mounts));
