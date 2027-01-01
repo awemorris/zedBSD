@@ -1335,7 +1335,6 @@ uint32_t drv_xe_gfx_pass_color(const struct xe_gfx_pass *pass, uint32_t slot);
 struct xe_gfx_draw_state;
 const struct xe_gfx_view *drv_xe_gfx_draw_extent_view(const struct xe_gfx_draw_state *state);
 uint32_t drv_xe_gfx_image_slices(const struct xe_gfx_image *image, uint32_t level);
-uint32_t drv_xe_gfx_depth_clear_word(uint32_t format, uint32_t depth);
 
 /* Releases what the session's operations kept: the state, batch and kernel objects (vk-session.c). */
 void drv_xe_gfx_session_close(struct xe_vk_session *session);
