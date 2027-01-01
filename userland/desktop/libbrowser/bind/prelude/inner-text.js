@@ -841,6 +841,15 @@
       }
       return false;
     };
+    // Whether nothing of a block is shown after the end (en, eo) of a selection: the line break that a kept text ends with
+    // there ends its last line and starts no other.
+    var endsBlock = function (en, eo, cache) {
+      var last = en, text = NODE_KIND(en) === 3 || NODE_KIND(en) === 4;
+      if (text && eo < CHARACTER_DATA(en).length) return false;
+      if (!text && eo > 0) last = childAt(en, eo - 1);
+      while (last && NODE_KIND(last) === 1 && LAST_CHILD(last)) last = LAST_CHILD(last);
+      return !!last && !hasRenderedSiblingAfter(last, cache, false);
+    };
     // The rendered text of the element: the items joined, the breaks at the ends dropped and the others as the most that are asked.
     var renderedText = function (element, limits) {
       var cache = new SAFE_MAP(), items = bare([]), out = '', pending = 0, trailing = false, afterCellTab = false, absorbNewline = false, i, item, keepLead;
@@ -975,6 +984,7 @@
         absorbNewline = (!item.br || !!item.emptyLineBr) && STRING_SLICE(text, -1) === '\n';
       }
       if (trailing && !(limits && pending === 0 && hasRenderedAfter(limits.endNode, limits.endOffset, cache))) out = STRING_SLICE(out, 0, -1);
+      if (limits && absorbNewline && STRING_SLICE(out, -1) === '\n' && endsBlock(limits.endNode, limits.endOffset, cache)) out = STRING_SLICE(out, 0, -1);
       if (limits && out === '' && sawBrPlaceholder) out = '\n';
       return out;
     };
