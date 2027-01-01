@@ -623,6 +623,7 @@ retry:
 			if (error == 0 || error == EAGAIN)
 				goto retry;
 
+			/* Reports why the page could not be made ready. */
 			return error;
 		}
 
@@ -1033,6 +1034,7 @@ retry:
 				goto remove_placeholder;
 			}
 
+			/* Marks the page any other access maps. */
 			page->flags |= VM_MAPPING_COW;
 		}
 
@@ -1361,6 +1363,7 @@ store_prepare(
 	if (error != 0)
 		return error;
 
+	/* Gives the hold back before anything that waits for holds to go. */
 	vm_object_fault_release(object_page);
 
 	/* A page that has its storage needs nothing more. */
@@ -1405,6 +1408,7 @@ shared_store_locked(
 	if (status != HAL_OK)
 		return EFAULT;
 
+	/* Takes the mark off: a store no longer faults first. */
 	page->flags &= ~VM_MAPPING_COW;
 	vmspace_generation_advance_locked(vm);
 
