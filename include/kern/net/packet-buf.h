@@ -207,7 +207,7 @@ struct packet_buf {
 	uint16_t l2_offset;
 	uint16_t l3_offset;
 	uint16_t l4_offset;
-	uint16_t l3_length;
+	uint32_t l3_length;
 	uint16_t protocol;
 	uint32_t flags;
 	struct net_device *device;

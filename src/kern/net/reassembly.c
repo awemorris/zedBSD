@@ -580,8 +580,10 @@ reassembly_place_locked(
 		upper = fragment->upper;
 	}
 
-	/* The reassembled packet must fit one packet, and a TCP segment's a standard one. */
-	largest = REASSEMBLY_LARGEST;
+	/* The reassembled packet must fit its family's length field and one packet, and a TCP segment's a standard one. */
+	largest = record->key.family->largest;
+	if (largest > REASSEMBLY_LARGEST)
+		largest = REASSEMBLY_LARGEST;
 	if (upper == REASSEMBLY_PROTOCOL_TCP)
 		largest = REASSEMBLY_TCP_LARGEST;
 
@@ -997,7 +999,7 @@ reassembly_assemble(
 
 	/* Where its header is, and the device it came in on (with a reference of its own). */
 	packet->l3_offset = (uint16_t)(packet->data - packet->storage);
-	packet->l3_length = (uint16_t)total;
+	packet->l3_length = (uint32_t)total;
 	packet->protocol = first->protocol;
 
 	/* A device checks no transport checksum of a fragment: the whole one is checked above. */
