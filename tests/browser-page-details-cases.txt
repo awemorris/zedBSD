@@ -981,3 +981,15 @@ t(tally(all), tally(att))</script>
 = & svg|a
 = SyntaxError
 = SyntaxError 3
+@@ scroll-past-a-length
+<style>.l{height:10000000px}</style><div id=h style="position:sticky;top:0;height:20px"></div><div class=l></div><div class=l></div><div id=m style="height:30px"></div><div class=l></div><div id=e style="height:100px"></div>
+<script>onload=function(){scrollTo(0,17542830);t(scrollY,box('h').split(',')[1],box('e').split(',')[1]);$('m').scrollIntoView();t(scrollY,box('h').split(',')[1],box('m').split(',')[1]);scrollTo(0,1e9);t(scrollY+innerHeight,innerHeight-box('e').split(',')[1],box('h').split(',')[1],document.elementFromPoint(5,innerHeight-50).id,document.elementFromPoint(5,5).id)}</script>
+= 17542830 0 12457220
+= 20000020 0 0
+= 30000150 100 0 e h
+@@ scroller-past-a-length
+<style>.l{height:10000000px}</style><div id=s style="height:300px;overflow:auto"><div id=h style="position:sticky;top:0;height:20px"></div><div class=l></div><div class=l></div><div id=m style="height:30px"></div><div class=l></div><div id=e style="height:100px"></div></div>
+<script>onload=function(){var s=$('s');s.scrollTop=17542830;t(s.scrollTop,box('h').split(',')[1],box('e').split(',')[1]);$('m').scrollIntoView();t(s.scrollTop,box('h').split(',')[1],box('m').split(',')[1]);s.scrollTop=1e9;t(s.scrollTop,box('e').split(',')[1],box('h').split(',')[1],document.elementFromPoint(5,250).id,document.elementFromPoint(5,5).id)}</script>
+= 17542830 0 12457220
+= 20000020 0 0
+= 29999850 200 0 e h

@@ -13943,8 +13943,8 @@ list_textarea(
 		list_control_selected(control, length, &shown, &selected_start, &selected_end);
 
 	/* How far it is scrolled: the element keeps its document's CSS pixels, the layout the document's zoom times them. */
-	shift_x = layout_from_px((float)(element->scroll_x * box->style->zoom_base));
-	shift_y = layout_from_px((float)(element->scroll_y * box->style->zoom_base));
+	shift_x = layout_place_from_px((float)(element->scroll_x * box->style->zoom_base));
+	shift_y = layout_place_from_px((float)(element->scroll_y * box->style->zoom_base));
 
 	/* What an input method composes shows on its grounds, unless the text's color does not show or it is composed bare. */
 	grounded = composing && !control->compose_bare && (color >> 24) != 0U;
@@ -14242,7 +14242,7 @@ list_list_box(
 	rows = box->style->scheme_dark ? &list_control_dark : &list_control_light;
 
 	/* The rows are drawn clipped horizontally to the content box less the scroll bar and vertically to the padding box. */
-	layout_list_bar(box, layout_from_px((float)(element->scroll_y * box->style->zoom_eff)), &bar);
+	layout_list_bar(box, layout_place_from_px((float)(element->scroll_y * box->style->zoom_eff)), &bar);
 	inner = *content;
 	inner.y = content->y - box->padding[CSS_TOP];
 	inner.x = content->x + bar.rows_x;
@@ -14251,7 +14251,7 @@ list_list_box(
 	if (inner.width < 0)
 		inner.width = 0;
 	list_clip_rect(walk, &inner);
-	start = content->y - layout_from_px((float)(element->scroll_y * box->style->zoom_eff));
+	start = content->y - layout_place_from_px((float)(element->scroll_y * box->style->zoom_eff));
 	wb_units_init(&label);
 	layout_shown_init(&shown);
 	disabled = dom_element_disabled(element);
@@ -16878,8 +16878,8 @@ list_background_layer(
 		scroll_x = 0.0;
 		scroll_y = 0.0;
 		(void)layout_scroll_offset(box, &scroll_x, &scroll_y);
-		moved_x = layout_from_px((float)scroll_x);
-		moved_y = layout_from_px((float)scroll_y);
+		moved_x = layout_place_from_px((float)scroll_x);
+		moved_y = layout_place_from_px((float)scroll_y);
 		layout_scroll_measure(box, moved_x, moved_y, &extent);
 		local.x = box->x + box->border[CSS_LEFT] - moved_x;
 		local.y = box->y + box->border[CSS_TOP] - moved_y;

@@ -6607,7 +6607,7 @@ form_place_of(
 	wraps = 0;
 	if (kind == DOM_CONTROL_TEXTAREA) {
 		error = form_line_at(tree, box->style, control->content_width, &shown,
-		    point_y - control->content_y + layout_from_px((float)(element->scroll_y * box->style->zoom_base)),
+		    point_y - control->content_y + layout_place_from_px((float)(element->scroll_y * box->style->zoom_base)),
 		    line, &row, &wraps, &first, &last);
 		if (error != 0) {
 			layout_shown_release(&shown);
@@ -6968,7 +6968,7 @@ form_paint_selection(
 			error = text_font_metrics(tree->text, &lines.font, &metrics);
 		top = 0;
 		if (error == 0) {
-			top = control->content_y - layout_from_px((float)(element->scroll_y * box->style->zoom_base)) + ascent -
+			top = control->content_y - layout_place_from_px((float)(element->scroll_y * box->style->zoom_base)) + ascent -
 			    (layout_unit)metrics.ascent * LAYOUT_UNIT;
 		}
 
@@ -7221,7 +7221,7 @@ form_textarea_reveal(
 	 * content box; the element keeps its document's CSS pixels.
 	 */
 	zoom = box->style->zoom_base > 0.0f ? (double)box->style->zoom_base : 1.0;
-	at = layout_from_px((float)(element->scroll_y * zoom));
+	at = layout_place_from_px((float)(element->scroll_y * zoom));
 	next = at;
 	if (next > height - box->height)
 		next = height - box->height;
@@ -7295,7 +7295,7 @@ page_hit_list_box(
 	y -= top;
 	if (x < 0 || x >= box->width - bar.width || y < 0 || y >= box->height)
 		return node;
-	y += layout_from_px((float)(element->scroll_y * box->style->zoom_eff));
+	y += layout_place_from_px((float)(element->scroll_y * box->style->zoom_eff));
 
 	/* The option under the point; an optgroup's padding is the optgroup's, and a gap between rows is the select's. */
 	found = node;
@@ -7340,7 +7340,7 @@ form_list_reveal(
 	height = entry->height;
 	zoom = box->style->zoom_eff > 0.0f ? box->style->zoom_eff : 1.0f;
 	start = entry->y;
-	shown = layout_from_px((float)(select->scroll_y * zoom));
+	shown = layout_place_from_px((float)(select->scroll_y * zoom));
 	next = shown;
 	if (start < shown)
 		next = start;
@@ -7691,7 +7691,7 @@ form_list_bar_at(
 	y = (layout_unit)point_y * LAYOUT_UNIT - top;
 	if (!layout_point_into(box, &x, &y))
 		return 0;
-	layout_list_bar(box, layout_from_px((float)(select->scroll_y * box->style->zoom_eff)), bar);
+	layout_list_bar(box, layout_place_from_px((float)(select->scroll_y * box->style->zoom_eff)), bar);
 	if (bar->width <= 0)
 		return 0;
 	*out_box = box;

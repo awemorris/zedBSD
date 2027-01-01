@@ -8255,7 +8255,7 @@ images_item_tier(
 	layout_unit from;
 	layout_unit to;
 
-	view_top = layout_from_px((float)page->scroll_y);
+	view_top = layout_place_from_px((float)page->scroll_y);
 	height = layout_from_px((float)page->viewport_height);
 	if (pinned || (bottom > view_top && top < view_top + height))
 		return IMAGES_TIER_VISIBLE;
@@ -8624,7 +8624,7 @@ images_trim_distance(
 		return LLONG_MAX - (long long)image->noted;
 
 	/* The gap between it and the viewport, and whether the page scrolls away from it. */
-	view_top = layout_from_px((float)page->scroll_y);
+	view_top = layout_place_from_px((float)page->scroll_y);
 	view_bottom = view_top + layout_from_px((float)page->viewport_height);
 	if (image->note_top >= view_bottom) {
 		distance = (long long)image->note_top - view_bottom;
@@ -8793,8 +8793,8 @@ images_places(
 			continue;
 		image = owners[index];
 		place = page->scroll_y + items[index].target_rect[1] * zoom;
-		top = layout_from_px((float)place);
-		bottom = layout_from_px((float)(place + items[index].target_rect[3] * zoom));
+		top = layout_place_from_px((float)place);
+		bottom = layout_place_from_px((float)(place + items[index].target_rect[3] * zoom));
 
 		/* The first box of the picture, or one more of it. */
 		if (image->boxed == IMAGES_BOXED_NONE || top < image->box_top)
@@ -8962,7 +8962,7 @@ images_classify(
 	if (!busy && count != 0) {
 		ahead = malloc(count * sizeof(*ahead));
 		if (ahead != NULL) {
-			view_top = layout_from_px((float)page->scroll_y);
+			view_top = layout_place_from_px((float)page->scroll_y);
 			height = layout_from_px((float)page->viewport_height);
 			count = 0;
 			for (index = 0; index < page->images.count; index++) {

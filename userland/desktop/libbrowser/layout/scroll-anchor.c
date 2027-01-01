@@ -237,8 +237,8 @@ layout_anchor_frame_note(
 	document->scroll_anchors = notes;
 
 	/* What the viewport shows. */
-	view[0] = layout_from_px((float)(document->scroll_x * zoom));
-	view[1] = layout_from_px((float)(document->scroll_y * zoom));
+	view[0] = layout_place_from_px((float)(document->scroll_x * zoom));
+	view[1] = layout_place_from_px((float)(document->scroll_y * zoom));
 	view[2] = view[0] + tree->viewport_width;
 	view[3] = view[1] + tree->viewport_height;
 	layout_anchor_note(notes, &document->scroll_anchor_count, &document->node, tree->root, view, 0);

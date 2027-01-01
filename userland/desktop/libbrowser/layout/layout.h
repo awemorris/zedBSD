@@ -49,6 +49,12 @@
 #define LAYOUT_ENDLESS_PX	33554428.0f
 #define LAYOUT_LENGTH_MAX	(((layout_unit)1 << 30) - ((layout_unit)1 << 24) - 1)
 
+/*
+ * The most layout units a place has (a scroll, or an edge of what was laid out), about 33.3 million pixels.  A document
+ * of many boxes is longer than any one length may be, and a view's height past this still fits a layout_unit.
+ */
+#define LAYOUT_PLACE_MAX	(INT32_MAX - ((layout_unit)1 << 24))
+
 /* The deepest box nesting laid out (deeper boxes are dropped). */
 #define LAYOUT_DEPTH_MAX	256
 
@@ -2830,6 +2836,8 @@ size_t layout_text_rects_in(const struct layout_tree *tree, const struct layout_
 void layout_fragment_part(const struct layout_tree *tree, const struct layout_fragment *fragment, size_t start, size_t end, layout_unit *from, layout_unit *to);
 int layout_line_above_reach(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node, const struct layout_rect *rect, layout_unit *reach);
 layout_unit layout_from_px(float px);
+/* A place in layout units: no number is 0, and one past LAYOUT_PLACE_MAX is that, never an endless length. */
+layout_unit layout_place_from_px(float px);
 /* A number of layout units a calculation in floats gave: no number is 0, and one past what a length can be is an endless one. */
 layout_unit layout_from_units(float units);
 float layout_to_px(layout_unit value);
