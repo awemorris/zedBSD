@@ -558,6 +558,38 @@ A new input of a scene drawn under the glass that the recorded commands do
 not show (contents changed in place in a buffer or an image the commands
 name) must be mixed into the key.
 
+### 6.5 Frame pacing
+
+A window draws when its frame callback comes, and the compositor draws when the
+window's image is ready.  Both have to be done before the next blank for the
+window to show a new image at each one.
+
+- The callbacks of a frame are sent when the display shows it, so a window
+  starts right after a blank.
+- After a blank the compositor waits for the windows it told.  When all have
+  committed it draws at once; otherwise it draws at the last moment a frame
+  still makes the next blank: the refresh interval less what a frame costs and
+  a margin of 2 ms (`kwl_frame_pace_spare()` in `frame-pace.c`).
+- While a frame given is not shown yet, the next is not drawn
+  (`kwl_compose_holds()` in `compose.c`).  The display takes one frame at a
+  blank.  If each of two windows had a frame of its own in the same interval,
+  the second frame would be shown a blank later, and both windows would be told
+  only at every other blank from then on: 30 images a second each on a 60 Hz
+  display, though the work of both fits in an interval.
+- The cost is the time from the start of a frame's drawing to its completion.
+  A dearer frame raises it at once, a cheaper one lowers it by an eighth of the
+  difference.
+- When the frames leave nothing of the interval, or the device has no present
+  fences to tell when a frame is shown, a frame may be drawn while the one
+  before is under way, and the wait is half the frame's time (4 to 50 ms).
+- Moving the pointer, an opening or closing of App Home or Wiseview and the
+  compositor's own animations end the wait for the windows, but not the wait
+  for the frame before.
+
+`KWL PERF pace` in the log counts the windows' images that came late: `queued`
+by the order of the frames, `slow` by the time the window and the compositor
+needed together.
+
 ---
 
 ## 7. Which GPU shows the desktop when there are several

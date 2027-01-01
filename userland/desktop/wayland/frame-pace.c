@@ -21,6 +21,12 @@
 #define PACE_COST_MARGIN_US	1000U
 #define PACE_BOTH_MARGIN_US	3000U
 
+/* What a frame leaves unused before the blank it is for, in microseconds: its flip, and the threads' waking. */
+#define PACE_SPARE_MARGIN_US	2000U
+
+/* A frame cheaper than the cost kept lowers it by this part of the difference. */
+#define PACE_COST_FALL		8U
+
 /* How many of the last eight answers have to be slow to be told as entered. */
 #define PACE_ENTER_SLOW		3U
 
@@ -28,6 +34,7 @@
 #define PACE_SLOW_MASK		0xffU
 
 static uint64_t pace_period(struct kwl_frame_pace *pace, uint32_t refresh_mhz);
+static uint64_t pace_interval(uint32_t refresh_mhz);
 static uint64_t pace_blanks(uint64_t time_us, uint64_t margin_us, uint64_t period_us);
 static unsigned pace_count(unsigned bits);
 
@@ -162,6 +169,64 @@ kwl_frame_pace_shown(
 }
 
 /*
+ * Keeps what a completed frame cost the compositor, from its drawing's start.
+ *
+ * A dearer frame raises the cost kept at once; a cheaper one lowers it slowly,
+ * so that one light frame among heavy ones does not promise the next a time it
+ * will not have.
+ */
+void
+kwl_frame_pace_cost(
+	struct kwl_frame_pace *pace,
+	uint64_t cost_us,
+	uint32_t refresh_mhz)
+{
+	uint64_t period;
+
+	/* No refresh, nothing to compare the cost with. */
+	period = pace_period(pace, refresh_mhz);
+	if (period == 0U)
+		return;
+
+	/* A dearer frame counts whole. */
+	if (cost_us >= pace->cost_us) {
+		pace->cost_us = cost_us;
+		return;
+	}
+
+	/* A cheaper one brings the cost down a part of the way. */
+	pace->cost_us -= (pace->cost_us - cost_us) / PACE_COST_FALL;
+}
+
+/*
+ * Tells how much of a refresh interval the compositor's frames leave, in
+ * microseconds: a frame started within that time after a blank is ready for
+ * the next.
+ *
+ * Returns 0 when they leave nothing, and before a frame was measured.
+ */
+uint64_t
+kwl_frame_pace_spare(
+	const struct kwl_frame_pace *pace)
+{
+	uint64_t period;
+	uint64_t used;
+
+	/* No frame measured at a refresh yet. */
+	period = pace_interval(pace->refresh_mhz);
+	if (period == 0U || pace->cost_us == 0U)
+		return 0U;
+
+	/* The frame and its margin fill the interval. */
+	used = pace->cost_us + PACE_SPARE_MARGIN_US;
+	if (used >= period)
+		return 0U;
+
+	/* What is left of it. */
+	return period - used;
+}
+
+/*
  * Gives the refresh interval in microseconds, 0 for no refresh.  A refresh
  * other than the one the rest was measured at starts the measurement anew.
  */
@@ -180,7 +245,20 @@ pace_period(
 		pace->refresh_mhz = refresh_mhz;
 	}
 
-	/* The interval: a second over the refresh in hertz. */
+	/* The interval at the refresh. */
+	return pace_interval(refresh_mhz);
+}
+
+/* Gives the interval of a refresh in microseconds, 0 for no refresh. */
+static uint64_t
+pace_interval(
+	uint32_t refresh_mhz)
+{
+	/* No refresh. */
+	if (refresh_mhz == 0U)
+		return 0U;
+
+	/* A second over the refresh in hertz. */
 	return 1000000000U / refresh_mhz;
 }
 

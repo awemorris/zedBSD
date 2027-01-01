@@ -14,7 +14,8 @@
  * late: queued when the window's 6 ms and the frame fit in 1 blank (6000 +
  * 5800 + 3000 = 14800), slow with 14 ms (14000 + 5800 + 3000 = 22800 need 2).
  * An answer of two intervals (33332) or more is not counted.  Three slow of
- * the last eight are told once.
+ * the last eight are told once.  A frame's cost leaves the interval less itself
+ * and 2000 us to spare.
  */
 
 #include "userland/desktop/wayland/frame-pace.h"
@@ -48,6 +49,7 @@ static void case_two_answers(void);
 static void case_long_frame(void);
 static void case_refresh(void);
 static void case_early_commit(void);
+static void case_spare(void);
 
 /* Runs every case and reports. */
 int
@@ -62,6 +64,7 @@ main(void)
 	case_long_frame();
 	case_refresh();
 	case_early_commit();
+	case_spare();
 
 	if (failures != 0U) {
 		printf("wayland-frame-pace-host-test: FAIL (%u of %u)\n", failures, checks);
@@ -323,4 +326,31 @@ case_early_commit(void)
 	kwl_frame_pace_answered(&pace, &early, REFRESH);
 	kwl_frame_pace_take(&pace, &sample);
 	check(sample.told_us, 0U, "backwards");
+}
+
+/* What the compositor's frames leave of the interval: the dearest counts at once, and is forgotten slowly. */
+static void
+case_spare(void)
+{
+	struct kwl_frame_pace pace;
+
+	/* Nothing measured, nothing promised. */
+	memset(&pace, 0, sizeof(pace));
+	check(kwl_frame_pace_spare(&pace), 0U, "spare before a frame");
+	kwl_frame_pace_cost(&pace, COST, 0U);
+	check(kwl_frame_pace_spare(&pace), 0U, "spare with no refresh");
+
+	/* A frame, a dearer one, and a cheaper one: an eighth of the way back (8800 - 3000 / 8 = 8425). */
+	kwl_frame_pace_cost(&pace, COST, REFRESH);
+	check(kwl_frame_pace_spare(&pace), INTERVAL - 2000U - COST, "spare");
+	kwl_frame_pace_cost(&pace, 8800U, REFRESH);
+	check(kwl_frame_pace_spare(&pace), INTERVAL - 2000U - 8800U, "spare after a dear frame");
+	kwl_frame_pace_cost(&pace, COST, REFRESH);
+	check(kwl_frame_pace_spare(&pace), INTERVAL - 2000U - 8425U, "spare after a cheap frame");
+
+	/* A frame that fills the interval but for the margin leaves nothing; another refresh starts anew. */
+	kwl_frame_pace_cost(&pace, INTERVAL - 2000U, REFRESH);
+	check(kwl_frame_pace_spare(&pace), 0U, "spare of a full interval");
+	kwl_frame_pace_cost(&pace, 3000U, 120000U);
+	check(kwl_frame_pace_spare(&pace), 8333U - 2000U - 3000U, "spare at another refresh");
 }
