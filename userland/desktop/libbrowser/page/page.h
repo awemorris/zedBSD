@@ -1897,6 +1897,12 @@ struct page {
 	double grip_height;
 	/* The slider the main button's press landed on (a root of the heap; NULL: none): a drag moves its value, the release fires change. */
 	struct dom_element *range_pressed;
+	/*
+	 * The media element whose controls' track the main button's press landed on (a root of the heap; NULL: none): a drag
+	 * seeks along the track.  media_sought: the click that ends the press is still to come, and does nothing more.
+	 */
+	struct dom_element *media_pressed;
+	int media_sought;
 	/* The picker of a select shown as a menu list, or of a date input (page/picker.c). */
 	struct page_picker picker;
 	/*
@@ -3942,6 +3948,11 @@ int page_media_play(struct page *page, const struct dom_element *element, int pl
 int page_media_host(void *context, struct dom_element *element, int request, double value, struct bind_media *state);
 int page_media_click(struct page *page, struct dom_element *element, int x, int y);
 int page_media_key(struct page *page, const char *key, unsigned modifiers, int *handled);
+/* The main button held on the track of a media element's controls (the slider's press, drag and release in form.c call these). */
+void page_media_track_press(struct page *page, struct dom_element *element, const struct page_pointer *pointer);
+void page_media_track_drag(struct page *page, const struct page_pointer *pointer);
+void page_media_track_release(struct page *page);
+int page_media_track_held(const struct page *page, const struct dom_element *element);
 /* The board of video layers the page's videos post to (NULL for none) and whether a layer may show them, and the list the page painted, whose videos tell which may (media.c). */
 void page_set_video(struct page *page, struct view_video *video, int layers);
 void page_set_video_layers(struct page *page, int layers);

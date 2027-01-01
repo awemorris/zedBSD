@@ -1,7 +1,9 @@
 #!/bin/sh
 # Checks the controls of a <video> through browser --run.  Where the picture is
 # smaller than the video's box, a click counts where the bar is drawn, at the
-# bottom of the picture, and not below it.
+# bottom of the picture, and not below it.  The mouse drags along the track, the
+# time following it, while a video that plays stands still; so it does along
+# the track of an <audio>.
 # Needs ffmpeg with libx264, for the video.
 # Last line: browser-video-controls-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-video-controls-host-test.sh [WORK_DIR]
@@ -46,6 +48,25 @@ check() {
 	esac
 }
 
+# A page of an <audio> of ten seconds.
+/usr/bin/python3 -I - "$work/audio.wav" <<'PY' || { echo "$name: FAIL (audio)"; exit 1; }
+import sys
+import wave
+
+with wave.open(sys.argv[1], "wb") as stream:
+    stream.setnchannels(1)
+    stream.setsampwidth(1)
+    stream.setframerate(8000)
+    stream.writeframes(b"\x80" * 80000)
+PY
+cat > "$work/audio.html" <<'HTML'
+<!DOCTYPE html><style>body{margin:0}audio{display:block;width:400px}</style><audio id="v" controls src="audio.wav"></audio>
+<script>
+for (const type of ['play', 'pause', 'seeking'])
+	v.addEventListener(type, () => console.log('EV ' + type + (type === 'seeking' ? ' ' + v.currentTime.toFixed(1) : '')));
+</script>
+HTML
+
 page exact 'width:640px;height:360px'
 page tall 'width:640px;height:480px'
 page wide 'width:900px;height:360px'
@@ -63,6 +84,15 @@ check 'a click below the picture' tall --no-fullscreen 'click:331,450' 'play;'
 # The picture is 130 pixels from the left of its box.
 check 'a click on the track of a picture in a wide box' wide --no-fullscreen 'click:461,337' 'seeking 10.0;'
 check 'a click on the play button of a picture in a wide box' wide --no-fullscreen 'click:150,337' 'play;'
+
+# A press seeks, the moves follow, and the release keeps the last place, above the bar and past its ends too.
+check 'a press on the track' exact --no-fullscreen 'down:100,337' 'seeking 1.9;'
+check 'a drag along the track' exact --no-fullscreen 'down:100,337;move:200,337;move:400,337;up:400,337' 'seeking 1.9;*seeking 12.4;'
+check 'a drag released above the bar' exact --no-fullscreen 'down:100,337;move:400,100;up:400,100' 'seeking 1.9;*seeking 12.4;'
+check 'a drag past the start' exact --no-fullscreen 'down:400,337;move:5,337;up:5,337' 'seeking 12.4;*seeking 0.0;'
+check 'a drag of a video that plays' exact --no-fullscreen 'click:331,100;down:100,337;move:300,337;up:300,337' \
+    'play;pause;seeking 1.9;*seeking 8.9;play;'
+check 'a drag of an audio' audio --no-fullscreen 'down:150,27;move:200,27;up:200,27' 'seeking 1.2;*seeking 3.9;'
 
 if [ "$failures" -eq 0 ]; then
 	echo "$name: PASS"

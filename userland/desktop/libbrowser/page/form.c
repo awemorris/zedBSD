@@ -7718,8 +7718,10 @@ page_range_press(
 	int disabled;
 	int error;
 
-	/* No slider is pressed until the point is on one. */
+	/* No slider and no media track is pressed until the point is on one. */
 	page->range_pressed = NULL;
+	page->media_pressed = NULL;
+	page->media_sought = 0;
 
 	/* The element the mouse's press was on, as for the focus: the listeners of mousedown may have put another there.  A finger's tap has the point alone. */
 	node = NULL;
@@ -7731,8 +7733,11 @@ page_range_press(
 		return 0;
 	element = (struct dom_element *)node;
 	kind = dom_control_kind(element);
-	if (kind != DOM_CONTROL_RANGE)
+	if (kind != DOM_CONTROL_RANGE) {
+		/* The track of a media element's controls is pressed and dragged as a slider is. */
+		page_media_track_press(page, element, pointer);
 		return 0;
+	}
 
 	/* A disabled one takes nothing. */
 	disabled = dom_element_disabled(element);
@@ -7789,6 +7794,12 @@ page_range_drag(
 	if (!held)
 		return 0;
 
+	/* The track of a media element's controls follows the pointer. */
+	if (page->media_pressed != NULL) {
+		page_media_track_drag(page, pointer);
+		return 0;
+	}
+
 	/* The value under the pointer. */
 	error = form_range_point(page, page->range_pressed, pointer, 0);
 	if (error != 0)
@@ -7804,6 +7815,12 @@ page_range_held(
 	struct page *page)
 {
 	int ready;
+
+	/* A media element whose track is pressed. */
+	if (page->media_pressed != NULL) {
+		ready = page_media_track_held(page, page->media_pressed);
+		return ready;
+	}
 
 	/* The slider pressed. */
 	if (page->range_pressed == NULL)
@@ -7825,6 +7842,9 @@ page_range_release(
 	int connected;
 	int kind;
 	int error;
+
+	/* A media element's track is let go. */
+	page_media_track_release(page);
 
 	/* No press on a slider. */
 	element = page->range_pressed;
