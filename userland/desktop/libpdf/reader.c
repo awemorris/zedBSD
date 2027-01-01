@@ -167,7 +167,9 @@ struct pdf_object_stream {
  * trailer links by /Prev starts (has_previous: there is one).  fonts
  * holds the fonts the pages' text has used, NULL until the first; the
  * font reader (font.c) leaves release_fonts to free them, so that the
- * reader does not depend on it.  password is the caller's password while
+ * reader does not depend on it.  functions holds the calculator programs
+ * read for the pages' colours, NULL until the first, and is freed the same
+ * way (function.c).  password is the caller's password while
  * the document is being opened (NULL and 0 for none, the empty one), and
  * NULL once it is open: the security handler keeps the key, not the
  * password.
@@ -195,6 +197,8 @@ struct pdf_document {
 	time_t modification_time;
 	struct pdf_font_cache *fonts;
 	void (*release_fonts)(struct pdf_font_cache *cache);
+	struct pdf_function_cache *functions;
+	void (*release_functions)(struct pdf_function_cache *cache);
 	struct pdf_edit_fonts *edit_fonts;
 	void (*release_edit_fonts)(struct pdf_edit_fonts *fonts);
 	struct pdf_object_stream *object_streams;
@@ -432,9 +436,11 @@ pdf_document_close(
 	if (document == NULL)
 		return;
 
-	/* Frees the fonts, the object streams, the objects, the tables, the bytes and the document. */
+	/* Frees the fonts, the functions, the object streams, the objects, the tables, the bytes and the document. */
 	if (document->release_fonts != NULL)
 		document->release_fonts(document->fonts);
+	if (document->release_functions != NULL)
+		document->release_functions(document->functions);
 	if (document->release_edit_fonts != NULL)
 		document->release_edit_fonts(document->edit_fonts);
 	free_object_streams(document);
@@ -989,6 +995,33 @@ pdf_reader_set_font_cache(
 	/* The document owns the fonts from here on. */
 	document->fonts = cache;
 	document->release_fonts = release;
+}
+
+/*
+ * Reports the functions a document keeps, for the function reader (NULL
+ * until the first program is run or the first page is counted).
+ */
+struct pdf_function_cache *
+pdf_reader_function_cache(
+	struct pdf_document *document)
+{
+	/* The document's functions. */
+	return document->functions;
+}
+
+/*
+ * Gives a document the functions it keeps until it is closed, and the call
+ * that frees them then.
+ */
+void
+pdf_reader_set_function_cache(
+	struct pdf_document *document,
+	struct pdf_function_cache *cache,
+	void (*release)(struct pdf_function_cache *cache))
+{
+	/* The document owns them from here on. */
+	document->functions = cache;
+	document->release_functions = release;
 }
 
 /*

@@ -685,6 +685,23 @@ bool
 process_ends_init(
 	void);
 
+/*
+ * Refuses every new process from now on: process_create() returns EAGAIN.
+ * It is never undone, and kernel threads are still made.
+ */
+void
+process_creation_close(
+	void);
+
+/*
+ * Kills the calling process's other threads again and returns how many have
+ * yet to end.  Only a process that is exiting may call it.  Thread context,
+ * no lock held.
+ */
+unsigned
+process_exit_kill_threads(
+	void);
+
 void
 process_resource_count(
 	uint64_t *processes,

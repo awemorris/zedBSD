@@ -1719,9 +1719,9 @@ test_form_hints(void)
 		{ "A@OutLook.COM", "For this address, go back and choose Outlook.com." },
 		{ "a@gmail.com", "For this address, go back and choose Google." },
 		{ "a@googlemail.com", "For this address, go back and choose Google." },
-		{ "a@icloud.com", NULL },
-		{ "a@me.com", NULL },
-		{ "a@mac.com", NULL },
+		{ "a@icloud.com", "With iCloud, use an app-specific password made at account.apple.com." },
+		{ "a@me.com", "With iCloud, use an app-specific password made at account.apple.com." },
+		{ "a@mac.com", "With iCloud, use an app-specific password made at account.apple.com." },
 		{ "a@gmail.com.example.net", NULL },
 		{ "a@example.net", NULL },
 		{ "outlook.com", NULL },
@@ -1743,7 +1743,7 @@ test_form_hints(void)
 	ml_view_action(&h.view, ML_ACTION_ADD_ACCOUNT, h.now);
 	h.view.choosing = 0;
 
-	/* Each address: Apple has no row, so its addresses keep the usual words. */
+	/* Each address: Apple has no row, so its addresses have the password's words. */
 	for (index = 0; index < sizeof(table) / sizeof(table[0]); index++) {
 		kl_field_set(&h.view.setup_address, table[index].address);
 		draw(&h);

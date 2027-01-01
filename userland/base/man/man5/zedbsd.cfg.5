@@ -332,6 +332,9 @@ prints the report and leaves the machine stopped.
 A platform that has no reset for a panic halts whichever is given.
 See
 .BR kern_fatal (9).
+It also applies when init ends more than a minute after its start;
+see
+.BR boot (7).
 .TP
 .BI panic.wait= seconds
 How long the report stays on the screen before the machine resets, of one

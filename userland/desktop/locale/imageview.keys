@@ -69,3 +69,4 @@ msg	The PNG image is damaged
 msg	The image is too large
 msg	The JPEG image is damaged or of a kind not supported
 msg	The GIF image is damaged
+msg	The image could not be read

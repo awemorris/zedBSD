@@ -472,7 +472,7 @@ read_tint(
 	return 0;
 }
 
-/* Converts a tint space's inks to RGB through its function; only one ink is evaluated. */
+/* Converts a tint space's inks to RGB through its function. */
 static int
 evaluate_tint(
 	struct pdf_document *document,
@@ -481,13 +481,10 @@ evaluate_tint(
 	double rgb[3])
 {
 	double output[4];
-	double ink;
+	double inks[PDF_SPACE_COMPONENTS_MAX];
 	int outputs;
+	int index;
 	int error;
-
-	/* A function of several inputs is not evaluated. */
-	if (space->components != 1)
-		return ENOTSUP;
 
 	/* The function's outputs are the alternate space's components, three in an RGB or a Lab space. */
 	outputs = 3;
@@ -496,14 +493,17 @@ evaluate_tint(
 	if (space->alternate == PDF_SPACE_CMYK)
 		outputs = 4;
 
-	/* Evaluates the function at the ink. */
-	ink = clamp_unit(values[0]);
-	error = pdf_function_evaluate(document, space->tint, ink, output, outputs);
+	/* Takes each ink from none to full. */
+	for (index = 0; index < space->components; index++)
+		inks[index] = clamp_unit(values[index]);
+
+	/* Evaluates the function at the inks. */
+	error = pdf_function_evaluate(document, space->tint, inks, space->components, output, outputs);
 	if (error != 0)
 		return error;
 	to_rgb(space->alternate, space->lab_range, output, rgb);
 
-	/* Succeeded: rgb is the ink's colour. */
+	/* Succeeded: rgb is the inks' colour. */
 	return 0;
 }
 

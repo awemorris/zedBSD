@@ -1,6 +1,7 @@
 #!/bin/sh
-# Builds and runs tests/pdfviewer-turn-host-test.c against libpdf.so of a Linux
-# build (default build/browser-linux, or LIBPDF_BUILD).
+# Builds and runs tests/pdfviewer-turn-host-test.c with PDF Viewer's document,
+# worker and reader, which start the keiland-pdf of a Linux build (default
+# build/browser-linux, or LIBPDF_BUILD).
 #   sh tests/pdfviewer-turn-host-test.sh [WORK_DIR]
 # Last line: pdfviewer-turn-host-test: PASS or FAIL.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -39,11 +40,15 @@ with open(sys.argv[1], "wb") as file:
     file.write(out)
 PY
 
-${CC:-clang} -std=gnu17 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
-	-I. -I"$build_root/include" -Iuserland/desktop/pdfviewer \
-	tests/pdfviewer-turn-host-test.c userland/desktop/pdfviewer/document.c \
-	-L"$build_root/lib" -lpdf -lm \
-	-Wl,-rpath,"$build_root/lib" -Wl,-rpath-link,"$build_root/lib" \
+${CC:-clang} -std=gnu17 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror -pthread \
+	-DPV_HELPER_PROGRAM="\"$build_root/libexec/keiland-pdf\"" \
+	-I. -I"$build_root/include" -Iuserland/desktop/libbrowser -Iuserland/desktop/pdfviewer \
+	tests/pdfviewer-turn-host-test.c \
+	userland/desktop/pdfviewer/document.c \
+	userland/desktop/pdfviewer/worker.c userland/desktop/pdfviewer/reader.c \
+	userland/desktop/pdfviewer/helper-child.c userland/desktop/pdfviewer/talk.c \
+	userland/desktop/pdfhelper/protocol.c userland/desktop/libbrowser/base/os-child-posix.c \
+	-lm -lpthread \
 	-o "$out/test" || { echo "$name: FAIL (build)"; exit 1; }
 if timeout 60 "$out/test" "$out/turn.pdf"; then
 	echo "$name: PASS"

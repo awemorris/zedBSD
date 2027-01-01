@@ -17,12 +17,15 @@
  * file, a data: URL), and every location without a loader, are read at
  * once.  An <img> whose source a script set, or that the layout first
  * found, is watched until its image is decoded or failed, when its load
- * or error event is fired.
+ * or error event is fired.  A picture of several frames (image/anim.h)
+ * shows its first and keeps the body of its file and what reads the
+ * frames of it.
  */
 
 #include "page/page.h"
 #include "bind/internal.h"
 #include "net/net.h"
+#include "image/anim.h"
 #include "base/os-file.h"
 #include "base/stats.h"
 #include "base/watch.h"
@@ -60,6 +63,16 @@ struct images_job {
 	/* Whether the picture was not on the screen when the job was queued (it waits behind the jobs of those that were), and the bytes of pixels it counts for the page's near ones. */
 	int near;
 	size_t near_bytes;
+	/* What reads the frames of a moving picture the first decode found (it reads the job's bytes; NULL: a still one). */
+	struct img_anim *anim;
+	/*
+	 * For a job that makes a frame (NULL for a first decode): the motion, which is the job's own only when the job is
+	 * dropped while its thread has it, the frame asked for (for a first decode, the frame shown to begin with), and where
+	 * its picture differs from the one composed before.
+	 */
+	struct images_motion *motion;
+	int frame;
+	int changed[4];
 };
 
 /* Where a job is: waiting for a thread, being decoded, or done. */
@@ -69,7 +82,38 @@ enum images_stage {
 	IMAGES_JOB_DONE
 };
 
-/* The decode threads' queue (first to last, and how many jobs it holds), their wake, the wake of the page threads that wait for a job, and how many threads were started, may be started and wait. */
+/* How many frames at most are skipped to catch up, and how close to its time (ms) a frame is shown with the others. */
+#define IMAGES_FRAMES_SKIPPED	4
+#define IMAGES_FRAME_SLACK_MS	8.0
+
+/*
+ * The frames of a moving picture: the body of its file (the motion's own) and what reads the frames of it, the frame
+ * shown, and the one made ahead.  While job is queued or running, anim is the decode thread's and the page's thread
+ * reads none of it; what it needs of the frames is kept here.
+ */
+struct images_motion {
+	unsigned char *bytes;
+	size_t length;
+	struct img_anim *anim;
+	struct images_job *job;
+	int shown;
+	/* How long (ms) the frame shown lasts, and the one made ahead; and whether that one is the last of the last play. */
+	int shown_delay;
+	int ready_delay;
+	int last;
+	/* The frame made ahead (ready.pixels NULL: none), which one it is and where it differs from the one shown. */
+	struct img_bitmap ready;
+	int ready_frame;
+	int ready_changed[4];
+	/* The first frame, for the scripts that read the picture while another frame is shown (pixels NULL: not made). */
+	struct img_bitmap still;
+	/* How many whole plays ended, when (the page's clock, ms; 0: not begun) the frame shown ends, and whether it moves no more. */
+	int played;
+	double due;
+	int ended;
+};
+
+/* The decode threads' queue (first to last, and how many jobs it holds), their wake, the wake of the page threads that wait for a job, and how many threads run, may run and (images_idle, below) wait. */
 static struct wb_static_mutex images_jobs_lock = WB_STATIC_MUTEX_INIT;
 static struct wb_cond images_jobs_wake;
 static struct wb_cond images_jobs_done;
@@ -86,6 +130,33 @@ static int images_limit_known;
 
 /* The largest count of decode threads a test may ask for. */
 #define IMAGES_WORKERS_MOST	64U
+
+/* How long a decode thread waits for a job before it ends, while another one runs besides it. */
+#define IMAGES_IDLE_MS		5000U
+
+/* What a slot of the decode threads holds: no thread, a thread that runs, or one that ended and is not joined yet. */
+enum images_thread_state {
+	IMAGES_THREAD_FREE = 0,
+	IMAGES_THREAD_RUNS,
+	IMAGES_THREAD_ENDED
+};
+
+/*
+ * One decode thread's slot: the thread's handle until it is joined, and its state (an enum images_thread_state).  A thread
+ * is given its slot when it starts, and marks it ended as the last thing it does under the queue's lock.
+ */
+struct images_thread {
+	struct wb_thread thread;
+	int state;
+};
+
+/*
+ * The slots of the decode threads, and how many hold a thread that ended and waits to be joined.  Read and written under
+ * images_jobs_lock.  An ended thread's slot (and its stack) is given back by a running thread or by the page's thread that
+ * next queues a job.
+ */
+static struct images_thread images_threads[IMAGES_WORKERS_MOST];
+static unsigned images_threads_ended;
 
 /* The least time between two looks at where the pictures being fetched stand, while the page does not scroll (images_rank). */
 #define IMAGES_PLACES_INTERVAL_US	100000
@@ -222,6 +293,8 @@ struct page_image {
 	size_t arrived_length;
 	/* The job that decodes the body of the response on the decode threads (NULL: none does). */
 	struct images_job *job;
+	/* The frames of a moving picture (NULL: the picture does not move). */
+	struct images_motion *motion;
 	/*
 	 * Whether the size of the picture is known from its header while its job decodes the pixels: the bitmap then has
 	 * its size and no pixels; and whether the pixels of such a picture could not be decoded (it keeps its size).
@@ -313,6 +386,13 @@ struct page_image {
 	size_t encoded_length;
 	/* Whether its pixels were let go for the budget (images_trim) and have not come again. */
 	int trimmed;
+	/*
+	 * How a moving picture whose pixels were let go goes on when they come again: the frame it shows then (the one it ended
+	 * at, or the first one), how many whole plays are over, and whether it moves no more.
+	 */
+	int again_frame;
+	int again_played;
+	int again_ended;
 	/* Set once a frame's document shows it, or a cross-fade is made of it: the page's display list does not tell where that is, so its pixels are kept. */
 	int framed;
 	/* An inline svg's own picture's drawing, when it waits. */
@@ -478,7 +558,10 @@ static int images_probe_size(struct page_image *image, const unsigned char *byte
 static void images_decode_arrived(struct page *page, int marking);
 static void images_note_settled(struct page *page, int marking);
 static int images_decode(struct page *page, struct page_image *image, const unsigned char *bytes, size_t length);
+static int images_decode_first(const unsigned char *bytes, size_t length, int frame, struct img_bitmap *bitmap, struct img_anim **anim);
 static int images_job_queue(struct page_image *image, const unsigned char *copy, unsigned char *own, size_t length, int near, size_t near_bytes);
+static int images_worker_ready(void);
+static void images_job_link(struct images_job *job);
 static unsigned images_limit_get(void);
 static int images_tier_of(const struct page *page, const struct page_image *image);
 static int images_item_tier(const struct page *page, layout_unit top, layout_unit bottom, int pinned);
@@ -498,8 +581,27 @@ static void images_release_all(struct page *page);
 static int images_unqueue(struct page *page, struct page_image *image);
 static void images_job_count_end(struct page *page, const struct images_job *job);
 static void images_worker(void *argument);
+static struct images_thread *images_threads_free(void);
+static void images_threads_join(void);
 static void images_job_free(struct images_job *job);
 static void images_drop_job(struct page_image *image);
+static void images_motion_give(struct page_image *image, unsigned char *bytes, size_t length, struct img_anim *anim);
+static void images_motion_end(struct page_image *image);
+static void images_motion_free(struct images_motion *motion);
+static int images_unseen(const struct page *page);
+static int images_may_move(const struct page *page);
+static int images_motion_tier(const struct page *page, const struct page_image *image);
+static size_t images_frames_limit(void);
+static int images_job_stage(const struct images_job *job);
+static int images_frame_next(const struct images_motion *motion, int frames, int plays, int from);
+static void images_motion_take(struct page *page, struct page_image *image);
+static void images_motion_queue(struct page *page, struct page_image *image);
+static void images_motion_show(struct page *page, struct page_image *image);
+static void images_motion_rest(struct page_image *image);
+static const struct img_bitmap *images_script_picture(struct page_image *image);
+static size_t images_motion_bytes(const struct page_image *image);
+static size_t images_kept_bytes(const struct page_image *image);
+static void images_motion_park(struct page_image *image);
 static int images_take_decoded(struct page *page, int wait);
 static int images_take_job(struct page *page, struct page_image *image);
 static void images_pixels_moved(struct page *page, struct page_image *image);
@@ -554,6 +656,9 @@ page_images_init(
 	page->images_arrived = 0;
 	page->images_decoding = 0;
 	page->images_running = 0;
+	page->images_moving = 0;
+	page->images_frames_running = 0;
+	page->images_motion_turn = 0;
 	page->images_note = 0;
 	page->images_tier_scroll = 0.0;
 	page->images_scroll_down = 1;
@@ -3950,13 +4055,18 @@ images_decode(
 	const unsigned char *bytes,
 	size_t length)
 {
+	struct img_anim *anim;
+	unsigned char *copy;
+	int opened;
 	int error;
 
 	/* The document a use names, parsed whether or not it draws as a picture. */
 	if (image->svg_resource)
 		images_svg_document(page, image, bytes, length);
 
-	error = img_decode(bytes, length, &image->bitmap);
+	/* The picture (a moving one's first frame, with what reads the others), or else an SVG document. */
+	anim = NULL;
+	error = images_decode_first(bytes, length, image->again_frame, &image->bitmap, &anim);
 	if (error == ENOTSUP) {
 		error = page_svg_decode(page, bytes, length, &image->bitmap, 0, 0);
 		if (error == 0) {
@@ -3969,6 +4079,60 @@ images_decode(
 			}
 		}
 	}
+
+	/* A still picture, or none. */
+	if (anim == NULL)
+		return error;
+
+	/*
+	 * The motion keeps bytes of its own (these are the caller's), so the frames are opened again on a copy.  Without
+	 * the copy the picture shows its first frame and stays still.
+	 */
+	img_anim_close(anim);
+	copy = malloc(length);
+	if (copy == NULL)
+		return 0;
+	memcpy(copy, bytes, length);
+	opened = img_anim_open(copy, length, &anim);
+	if (opened != 0) {
+		free(copy);
+		return 0;
+	}
+	images_motion_give(image, copy, length, anim);
+
+	/* Succeeded: the picture moves. */
+	return 0;
+}
+
+/*
+ * Decodes the picture a body shows first: a frame of a moving one (the first, or the one it goes on from), laid on its
+ * canvas, with *anim reading bytes for the other frames (the caller closes it); any other picture as img_decode gives it,
+ * with *anim NULL.
+ * Reports what img_decode does.
+ */
+static int
+images_decode_first(
+	const unsigned char *bytes,
+	size_t length,
+	int frame,
+	struct img_bitmap *bitmap,
+	struct img_anim **anim)
+{
+	int changed[4];
+	int error;
+
+	/* A moving picture shows the frame asked for. */
+	error = img_anim_open(bytes, length, anim);
+	if (error == 0) {
+		error = img_anim_compose(*anim, frame, bitmap, changed);
+		if (error == 0)
+			return 0;
+		img_anim_close(*anim);
+		*anim = NULL;
+	}
+
+	/* A still picture, or one whose frame cannot be laid, is decoded whole. */
+	error = img_decode(bytes, length, bitmap);
 	return error;
 }
 
@@ -3985,6 +4149,7 @@ images_free(
 	}
 	free(image->variants);
 	images_drop_job(image);
+	images_motion_end(image);
 	if (image->held != NULL) {
 		free(image->held);
 		image->page->images_held--;
@@ -5185,11 +5350,55 @@ images_svg_point(
 	return 1;
 }
 
+/* Finds the foreignObject a node is in (not the node itself) and the outermost svg that draws it (*svg); NULL for a node that is in none (*svg stays). */
+static struct dom_element *
+images_foreign_around(
+	struct dom_node *node,
+	struct dom_node **svg)
+{
+	struct dom_element *element;
+	struct dom_element *foreign;
+	struct dom_node *shown;
+	int named;
+
+	/* The nearest foreignObject, then the last svg above it that is not in HTML. */
+	foreign = NULL;
+	shown = NULL;
+	if (node != NULL)
+		node = dom_flat_parent(node);
+	for (; node != NULL; node = dom_flat_parent(node)) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+		element = (struct dom_element *)node;
+		if (foreign == NULL) {
+			if (element->ns != DOM_NS_SVG)
+				continue;
+			named = vm_string_equal_ascii(element->local_name, "foreignObject");
+			if (named)
+				foreign = element;
+			continue;
+		}
+		if (element->ns != DOM_NS_SVG)
+			break;
+		if (element->tag == DOM_TAG_SVG)
+			shown = node;
+	}
+
+	/* One that no svg shows is none. */
+	if (shown == NULL)
+		return NULL;
+	*svg = shown;
+	return foreign;
+}
+
 /*
  * Finds what a point of a layout hits inside an inline svg, when the node
  * hit there is one drawn as a picture: the SVG element drawn topmost at the
  * point (the picture is drawn at the svg's content box size), or the svg
- * itself where no shape is.  Any other node is returned as it is.
+ * itself where no shape is.  A node of the HTML in a foreignObject is hit
+ * only where its svg shows it: not where a clip path around it cuts it off,
+ * nor under a shape drawn after it, where the shape or the svg is hit.  Any
+ * other node is returned as it is.
  */
 struct dom_node *
 page_hit_svg(
@@ -5199,10 +5408,37 @@ page_hit_svg(
 	layout_unit y)
 {
 	const struct dom_element *hit;
+	struct dom_element *foreign;
+	struct dom_node *around;
+	struct dom_node *found;
 	struct page_svg_paint paint;
 	float point[2];
 	int size[2];
 	int inside;
+
+	/* Each foreignObject the node is in, from the innermost: the outermost svg that shows something else there is the one that tells. */
+	found = node;
+	around = node;
+	for (;;) {
+		foreign = images_foreign_around(around, &around);
+		if (foreign == NULL)
+			break;
+		inside = images_svg_point(tree, around, x, y, &paint, size, point);
+		if (!inside)
+			continue;
+
+		/* It shows there: the ones further out are looked at. */
+		hit = page_svg_hit((const struct dom_element *)around, foreign, &paint, size[0], size[1], point[0], point[1]);
+		if (hit == foreign)
+			continue;
+
+		/* A shape of the svg, or the svg itself, is there instead. */
+		found = around;
+		if (hit != NULL)
+			found = (struct dom_node *)&hit->node;
+	}
+	if (found != node)
+		return found;
 
 	/* The point in the picture; a node that is none, and a point on the svg's padding or border, keep the node. */
 	inside = images_svg_point(tree, node, x, y, &paint, size, point);
@@ -5210,7 +5446,7 @@ page_hit_svg(
 		return node;
 
 	/* The element drawn there, in a viewport of the box's size. */
-	hit = page_svg_hit((const struct dom_element *)node, &paint, size[0], size[1], point[0], point[1]);
+	hit = page_svg_hit((const struct dom_element *)node, NULL, &paint, size[0], size[1], point[0], point[1]);
 	if (hit == NULL)
 		return node;
 	return (struct dom_node *)&hit->node;
@@ -7434,7 +7670,7 @@ images_of_element(
  * (bind_host.element_bitmap; its context is the page), starting the load of its source when it has
  * not started.  NULL when the image is not loaded yet or has no source;
  * *flags says when it failed to load (BIND_PICTURE_BROKEN) and when it is
- * of another origin (BIND_PICTURE_TAINTED).
+ * of another origin (BIND_PICTURE_TAINTED).  A moving picture gives its first frame, whichever the page shows.
  */
 const struct img_bitmap *
 page_element_bitmap(
@@ -7444,6 +7680,7 @@ page_element_bitmap(
 {
 	struct page *page;
 	struct page_image *image;
+	const struct img_bitmap *picture;
 	struct bind_image state;
 	int error;
 
@@ -7479,7 +7716,10 @@ page_element_bitmap(
 		return NULL;
 	if (!images_clean(image, images_element_origin(page, element)))
 		*flags |= BIND_PICTURE_TAINTED;
-	return &image->bitmap;
+
+	/* The picture a script reads of it. */
+	picture = images_script_picture(image);
+	return picture;
 }
 
 /*
@@ -7896,7 +8136,8 @@ images_limit_get(void)
 
 /*
  * Hands a raster picture's bytes to the decode threads, queued: a thread is started when the waiting ones are fewer
- * than the jobs no thread took, this one counted, and fewer than the limit run.  With own, those bytes (allocated by
+ * than the jobs no thread took, this one counted, and fewer than the limit run (the threads that ended are joined
+ * first).  With own, those bytes (allocated by
  * malloc) are the job's, otherwise it has a copy of the ones given.  A job of a picture on the screen goes before the
  * jobs of the near ones (near; near_bytes is the pixels it will have), which wait in the order they were queued.
  * Returns 0, ENOMEM, ENOTSUP when the process uses no decode thread, or what starting the first thread reported (the
@@ -7912,32 +8153,15 @@ images_job_queue(
 	size_t near_bytes)
 {
 	struct images_job *job;
-	struct images_job *walk;
-	struct images_job *after;
-	struct wb_thread thread;
 	int error;
 
-	/* The queue's lock (none before the program gave its threads), and its wakes made the first time. */
+	/* The queue's lock (none before the program gave its threads). */
 	error = wb_static_mutex_lock(&images_jobs_lock);
 	if (error != 0)
 		return error;
-	images_limit_make();
-	if (error == 0 && images_jobs_wake.handle == NULL)
-		error = wb_cond_init(&images_jobs_wake);
-	if (error == 0 && images_jobs_done.handle == NULL)
-		error = wb_cond_init(&images_jobs_done);
 
-	/*
-	 * A thread more when every waiting one has a queued job to take (a thread woken counts as waiting until it
-	 * runs), before the bytes are copied: a failure matters only while none runs, and then nothing is copied.
-	 */
-	if (error == 0 && images_idle <= images_jobs_queued && images_workers < images_limit) {
-		error = wb_thread_start("browser-decode", 0, images_worker, NULL, &thread);
-		if (error == 0)
-			images_workers++;
-		else if (images_workers != 0U)
-			error = 0;
-	}
+	/* The queue's wakes, and a thread more when it is called for, before the bytes are copied: a failure leaves nothing copied. */
+	error = images_worker_ready();
 	wb_static_mutex_unlock(&images_jobs_lock);
 	if (error != 0)
 		return error;
@@ -7957,6 +8181,7 @@ images_job_queue(
 		memcpy(job->bytes, copy, length);
 	}
 	job->length = length;
+	job->frame = image->again_frame;
 	job->stage = IMAGES_JOB_QUEUED;
 	job->page = image->page;
 	job->near = near;
@@ -7965,27 +8190,12 @@ images_job_queue(
 	/* The page's thread is woken when it is done, unless the page settles (it waits for the job then). */
 	job->wakes = image->page->settling == 0;
 
-	/* Queued (the lock was made above): last, or before the first of the near ones for a picture on the screen; and a waiting thread woken. */
+	/* Queued (the lock was made above), and counted for the page under the same lock. */
 	(void)wb_static_mutex_lock(&images_jobs_lock);
-	after = images_jobs_last;
-	if (!near) {
-		after = NULL;
-		for (walk = images_jobs_first; walk != NULL && !walk->near; walk = walk->next)
-			after = walk;
-	}
-	job->previous = after;
-	job->next = after != NULL ? after->next : images_jobs_first;
-	if (job->next != NULL)
-		job->next->previous = job;
-	else
-		images_jobs_last = job;
-	if (after != NULL)
-		after->next = job;
-	else
-		images_jobs_first = job;
-	images_jobs_queued++;
+
+	images_job_link(job);
 	job->page->images_running++;
-	wb_cond_signal(&images_jobs_wake);
+
 	wb_static_mutex_unlock(&images_jobs_lock);
 
 	/* Succeeded: the picture decodes. */
@@ -7995,6 +8205,92 @@ images_job_queue(
 		image->page->images_near_bytes += job->near_bytes;
 	}
 	return 0;
+}
+
+/*
+ * Makes the queue ready for one more job: how many threads may run, the wakes, and a thread more when every waiting
+ * one has a queued job to take (a thread woken counts as waiting until it runs).  The queue's lock is held.  Returns
+ * 0, what making a wake reported, or what starting the first thread reported.
+ */
+static int
+images_worker_ready(void)
+{
+	struct images_thread *slot;
+	int error;
+
+	/* The number of threads and the wakes, made the first time. */
+	images_limit_make();
+	error = 0;
+	if (images_jobs_wake.handle == NULL)
+		error = wb_cond_init(&images_jobs_wake);
+	if (error == 0 && images_jobs_done.handle == NULL)
+		error = wb_cond_init(&images_jobs_done);
+	if (error != 0)
+		return error;
+
+	/* Enough threads wait, or as many run as may. */
+	if (images_idle > images_jobs_queued || images_workers >= images_limit)
+		return 0;
+
+	/* The ended ones give their slots and stacks back first; without a free slot there are threads enough. */
+	images_threads_join();
+	slot = images_threads_free();
+	if (slot == NULL)
+		return 0;
+
+	/* The thread, in its slot (which it reads only under the lock held here); a failure matters only while none runs. */
+	error = wb_thread_start("browser-decode", 0, images_worker, slot, &slot->thread);
+	if (error != 0) {
+		if (images_workers != 0U)
+			return 0;
+		return error;
+	}
+	slot->state = IMAGES_THREAD_RUNS;
+	images_workers++;
+
+	/* Succeeded: a thread takes the job. */
+	return 0;
+}
+
+/*
+ * Puts a job in the decode threads' queue, last, or before the first of the near ones when it is not near, and wakes
+ * a waiting thread.  The queue's lock is held.
+ */
+static void
+images_job_link(
+	struct images_job *job)
+{
+	struct images_job *walk;
+	struct images_job *after;
+
+	/* The job it follows: the last one, or the last of those that are not near. */
+	after = images_jobs_last;
+	if (!job->near) {
+		after = NULL;
+		for (walk = images_jobs_first; walk != NULL && !walk->near; walk = walk->next)
+			after = walk;
+	}
+
+	/* The job before and after it. */
+	job->previous = after;
+	if (after != NULL)
+		job->next = after->next;
+	else
+		job->next = images_jobs_first;
+
+	/* Their links to it. */
+	if (job->next != NULL)
+		job->next->previous = job;
+	else
+		images_jobs_last = job;
+	if (after != NULL)
+		after->next = job;
+	else
+		images_jobs_first = job;
+
+	/* Counted, and a thread woken for it. */
+	images_jobs_queued++;
+	wb_cond_signal(&images_jobs_wake);
 }
 
 /* Takes a job out of the decode threads' queue (under its lock). */
@@ -8016,20 +8312,25 @@ images_queue_remove(
 }
 
 /*
- * A decode thread: takes the queue's jobs in order and decodes each; a job
- * whose picture was dropped meanwhile is freed, any other is done and its
- * page's thread woken if it waits.  Runs for the rest of the process.
+ * A decode thread: takes the queue's jobs in order and decodes each, or
+ * makes the frame of a moving picture it asks for; a job whose picture was
+ * dropped meanwhile is freed, any other is done and its page's thread woken
+ * if it waits.  It ends after IMAGES_IDLE_MS without a
+ * job, unless it is the only one left, which runs for the rest of the
+ * process.  Its argument is its slot.
  */
 static void
 images_worker(
 	void *argument)
 {
+	struct images_thread *slot;
 	struct images_job *job;
 	int64_t began_us;
 	int watched;
 	int error;
 
-	UNUSED_PARAMETER(argument);
+	/* The slot the thread was started in, marked when it ends. */
+	slot = argument;
 
 	/* The thread started under the queue's lock, which it took once. */
 	if (wb_static_mutex_lock(&images_jobs_lock) != 0)
@@ -8037,9 +8338,36 @@ images_worker(
 	for (;;) {
 		/* The next job, waiting when there is none. */
 		while (images_jobs_first == NULL) {
+			/* The threads that ended meanwhile are joined before this one waits. */
+			images_threads_join();
+
+			/* The wait: with a limit while another thread runs, without one for the only thread (which then never wakes by itself). */
+			error = 0;
 			images_idle++;
-			wb_cond_wait(&images_jobs_wake, &images_jobs_lock.mutex);
+			if (images_workers > 1U)
+				error = wb_cond_wait_for(&images_jobs_wake, &images_jobs_lock.mutex, IMAGES_IDLE_MS);
+			else
+				wb_cond_wait(&images_jobs_wake, &images_jobs_lock.mutex);
 			images_idle--;
+
+			/*
+			 * The time passed with no job: this thread ends (a job queued meanwhile is taken instead).  The one that
+			 * leaves a single thread wakes it, to join every ended one; the others wake none, as a thread woken for
+			 * nothing starts its wait over.  Nothing of the queue is touched after the unlock.
+			 */
+			if (error == ETIMEDOUT &&
+			    images_jobs_first == NULL &&
+			    images_workers > 1U) {
+				images_workers--;
+				slot->state = IMAGES_THREAD_ENDED;
+				images_threads_ended++;
+
+				/* One thread is left: it has the ended ones to join. */
+				if (images_workers == 1U)
+					wb_cond_signal(&images_jobs_wake);
+				wb_static_mutex_unlock(&images_jobs_lock);
+				return;
+			}
 		}
 		job = images_jobs_first;
 		images_queue_remove(job);
@@ -8047,12 +8375,17 @@ images_worker(
 
 		wb_static_mutex_unlock(&images_jobs_lock);
 
-		/* The picture, decoded outside the lock; its bytes are not needed after. */
+		/* The picture, or the frame of a moving one, made outside the lock. */
 		watched = wb_watch_on();
 		began_us = 0;
 		if (watched)
 			began_us = wb_stats_now_us();
-		error = img_decode(job->bytes, job->length, &job->bitmap);
+
+		/* A job of a motion composes its frame; any other is the first decode of a body. */
+		if (job->motion != NULL)
+			error = img_anim_compose(job->motion->anim, job->frame, &job->bitmap, job->changed);
+		else
+			error = images_decode_first(job->bytes, job->length, job->frame, &job->bitmap, &job->anim);
 		if (watched) {
 			wb_watch_line("decode from=%lld to=%lld bytes=%lu width=%d height=%d error=%d",
 				      (long long)began_us, (long long)wb_stats_now_us(), (unsigned long)job->length, job->bitmap.width, job->bitmap.height, error);
@@ -8071,21 +8404,70 @@ images_worker(
 		/* Done: the page's thread hears it, if it waits for the job, and is woken (under the lock, so that its page cannot go meanwhile). */
 		job->error = error;
 		job->stage = IMAGES_JOB_DONE;
-		job->page->images_running--;
-		job->page->images_done++;
+
+		/* The page's counts are of first decodes alone, which it may wait for; a frame is not waited for. */
+		if (job->motion == NULL) {
+			job->page->images_running--;
+			job->page->images_done++;
+		}
 		wb_cond_broadcast(&images_jobs_done);
 		if (job->wakes)
 			page_wake(job->page);
 	}
 }
 
-/* Frees a job: its bytes and its bitmap. */
+/* Gives a slot of the decode threads that holds no thread, or NULL when each holds one.  The queue's lock is held. */
+static struct images_thread *
+images_threads_free(void)
+{
+	unsigned index;
+
+	/* The first slot without a thread. */
+	for (index = 0; index < IMAGES_WORKERS_MOST; index++) {
+		if (images_threads[index].state == IMAGES_THREAD_FREE)
+			return &images_threads[index];
+	}
+
+	/* Every slot holds a thread. */
+	return NULL;
+}
+
+/*
+ * Joins the decode threads that ended, which gives their stacks back and frees their slots.  The queue's lock is held: an
+ * ended thread takes it no more once it marked its slot, so the wait for it cannot block on the lock.
+ */
+static void
+images_threads_join(void)
+{
+	unsigned index;
+
+	/* Nothing ended since the last time. */
+	if (images_threads_ended == 0U)
+		return;
+
+	/* Each ended thread, waited for; its slot is free again. */
+	for (index = 0; index < IMAGES_WORKERS_MOST; index++) {
+		if (images_threads[index].state != IMAGES_THREAD_ENDED)
+			continue;
+		wb_thread_join(&images_threads[index].thread);
+		images_threads[index].state = IMAGES_THREAD_FREE;
+	}
+	images_threads_ended = 0U;
+}
+
+/* Frees a job: the reader of its frames, its bytes, its bitmap and a motion left to it. */
 static void
 images_job_free(
 	struct images_job *job)
 {
+	/* The reader of the frames reads the bytes: closed before they go. */
+	img_anim_close(job->anim);
 	free(job->bytes);
 	img_bitmap_release(&job->bitmap);
+
+	/* A frame's job dropped while its thread had it was left the motion. */
+	if (job->motion != NULL)
+		images_motion_free(job->motion);
 	free(job);
 }
 
@@ -8127,6 +8509,599 @@ images_drop_job(
 	wb_static_mutex_unlock(&images_jobs_lock);
 	if (owned)
 		images_job_free(job);
+}
+
+/*
+ * Makes a picture a moving one: the frame it shows first is in its bitmap, and the motion takes bytes (allocated by
+ * malloc) and anim, which reads them.  Without memory both are freed and the picture stays a still one.
+ */
+static void
+images_motion_give(
+	struct page_image *image,
+	unsigned char *bytes,
+	size_t length,
+	struct img_anim *anim)
+{
+	struct images_motion *motion;
+
+	/* One the picture had goes first. */
+	images_motion_end(image);
+
+	/* The record, or a still picture. */
+	motion = calloc(1, sizeof(*motion));
+	if (motion == NULL) {
+		img_anim_close(anim);
+		free(bytes);
+		return;
+	}
+
+	/* The picture has it. */
+	motion->bytes = bytes;
+	motion->length = length;
+	motion->anim = anim;
+	image->motion = motion;
+
+	/* It goes on from where its pixels were let go (the first frame for one that just came). */
+	motion->shown = image->again_frame;
+	motion->shown_delay = img_anim_delay(anim, motion->shown);
+	motion->played = image->again_played;
+	motion->ended = image->again_ended;
+	if (motion->ended)
+		img_anim_rest(anim);
+
+	/* That is told once. */
+	image->again_frame = 0;
+	image->again_played = 0;
+	image->again_ended = 0;
+
+	/* Its bitmap shows one picture after another. */
+	image->bitmap.moving = 1;
+	image->page->images_moving++;
+
+	/* A scene takes a moving picture as an item of its own: the display list made before does not, and is painted again. */
+	image->page->paint_pixels_dropped = 1;
+}
+
+/*
+ * Lets go of a picture's motion (none is nothing): the job that makes a frame of it is freed when it is queued or
+ * done, and one a thread has is left the motion to free with it.
+ */
+static void
+images_motion_end(
+	struct page_image *image)
+{
+	struct images_motion *motion;
+	struct images_job *job;
+	int owned;
+
+	/* A still picture. */
+	motion = image->motion;
+	if (motion == NULL)
+		return;
+	image->motion = NULL;
+	image->page->images_moving--;
+
+	/* Its frame's job, out of the queue, or left to the thread that has it. */
+	job = motion->job;
+	if (job != NULL) {
+		image->page->images_frames_running--;
+		owned = 1;
+		(void)wb_static_mutex_lock(&images_jobs_lock);
+
+		if (job->stage == IMAGES_JOB_QUEUED) {
+			images_queue_remove(job);
+		} else if (job->stage == IMAGES_JOB_RUNNING) {
+			job->dropped = 1;
+			owned = 0;
+		}
+
+		wb_static_mutex_unlock(&images_jobs_lock);
+
+		/* The thread frees the motion with its job. */
+		if (!owned)
+			return;
+
+		/* The job goes without the motion, which is freed below. */
+		job->motion = NULL;
+		images_job_free(job);
+	}
+
+	/* The motion itself. */
+	images_motion_free(motion);
+}
+
+/* Frees a motion: the reader of its frames, the frame made ahead, the first one kept and the body.  It touches no page (a decode thread calls it). */
+static void
+images_motion_free(
+	struct images_motion *motion)
+{
+	/* The reader first: it reads the bytes. */
+	img_anim_close(motion->anim);
+	img_bitmap_release(&motion->ready);
+	img_bitmap_release(&motion->still);
+	free(motion->bytes);
+	free(motion);
+}
+
+/* Tells whether nothing of a page is seen: its view is hidden, or it is a frame of which the viewport shows nothing. */
+static int
+images_unseen(
+	const struct page *page)
+{
+	/* Its view is hidden. */
+	if (page->background)
+		return 1;
+
+	/* A frame out of the viewport. */
+	if (page->frame_seen_given && !page->frame_seen_any)
+		return 1;
+
+	/* Some of it may be seen. */
+	return 0;
+}
+
+/*
+ * Tells whether the moving pictures of a page may go on: a page seen, whose frames a drawing thread presents, that is
+ * neither settling nor being made or painted, and whose list shows the picture given last (a drawing that does not
+ * come, as in a window not drawn, would otherwise go round for nothing).
+ */
+static int
+images_may_move(
+	const struct page *page)
+{
+	int unseen;
+
+	/* Without a moving picture nothing moves. */
+	if (page->images_moving == 0)
+		return 0;
+
+	/* Without presents to wait for, as with no drawing thread, the first frame stays. */
+	if (!page->frames_presented)
+		return 0;
+
+	/* A page that settles stands still. */
+	if (page->settling != 0)
+		return 0;
+
+	/* A page that is not seen stops. */
+	unseen = images_unseen(page);
+	if (unseen)
+		return 0;
+
+	/* A page another thread reads keeps its pictures. */
+	if (page->lending != 0)
+		return 0;
+
+	/* So does one that a painting reads. */
+	if (page->painting != 0)
+		return 0;
+
+	/* So does one whose layout is being checked. */
+	if (page->gate_verifying)
+		return 0;
+
+	/* A page without a list has drawn nothing yet. */
+	if (!page->painted)
+		return 0;
+
+	/* The picture given last has to be in the drawing before the next. */
+	if (page->painted_images_pixels != page->images_pixels_generation)
+		return 0;
+
+	/* The pictures may go on. */
+	return 1;
+}
+
+/*
+ * Tells the tier of a moving picture: one an svg draws has no item of its own and is taken as far; one a frame shows,
+ * and every picture of a page that puts none off, is on the viewport; otherwise where its items were found in the last
+ * display list (not in it: far).
+ */
+static int
+images_motion_tier(
+	const struct page *page,
+	const struct page_image *image)
+{
+	int tier;
+
+	/* A picture an svg draws has no item of its own. */
+	if (image->svg_drawn)
+		return IMAGES_TIER_FAR;
+
+	/* One a frame shows, or is used where no item tells, counts as on the viewport. */
+	if (image->framed)
+		return IMAGES_TIER_VISIBLE;
+
+	/* So does every picture of a page that puts none off, which notes no place. */
+	if (!page->images_defer)
+		return IMAGES_TIER_VISIBLE;
+
+	/* One no list had yet. */
+	if (image->noted == 0U)
+		return IMAGES_TIER_FAR;
+
+	/* One the last list did not have. */
+	if (image->noted != page->images_note)
+		return IMAGES_TIER_FAR;
+
+	/* Where its items stand. */
+	tier = images_item_tier(page, image->note_top, image->note_bottom, image->note_pinned);
+	return tier;
+}
+
+/* Gives how many frames of a page may be with the decode threads at once: half the threads, at least one. */
+static size_t
+images_frames_limit(void)
+{
+	unsigned limit;
+
+	/* Half of them, so that the first decodes keep threads. */
+	limit = images_limit_get() / 2U;
+	if (limit == 0U)
+		limit = 1U;
+
+	/* The count. */
+	return limit;
+}
+
+/* Reads where a job is, under the decode threads' lock (a job that cannot be read counts as queued). */
+static int
+images_job_stage(
+	const struct images_job *job)
+{
+	int stage;
+
+	/* The stage, as the decode thread left it. */
+	if (wb_static_mutex_lock(&images_jobs_lock) != 0)
+		return IMAGES_JOB_QUEUED;
+	stage = job->stage;
+	wb_static_mutex_unlock(&images_jobs_lock);
+
+	/* The stage. */
+	return stage;
+}
+
+/* Gives the frame that follows another of a moving picture, or -1 when the last play is over. */
+static int
+images_frame_next(
+	const struct images_motion *motion,
+	int frames,
+	int plays,
+	int from)
+{
+	/* The next one of the same play. */
+	if (from + 1 < frames)
+		return from + 1;
+
+	/* The last play (a count of 0 never ends). */
+	if (plays != 0 && motion->played + 1 >= plays)
+		return -1;
+
+	/* The first one again. */
+	return 0;
+}
+
+/*
+ * Takes in the frame a decode thread made for a picture, once its job is done: the picture is kept ahead, with what is
+ * needed of the frames to show it.  A frame that could not be made ends the motion at the picture shown.
+ */
+static void
+images_motion_take(
+	struct page *page,
+	struct page_image *image)
+{
+	struct images_motion *motion;
+	struct images_job *job;
+	int frames;
+	int plays;
+	int played;
+	int stage;
+
+	/* A job that is done. */
+	motion = image->motion;
+	job = motion->job;
+	if (job == NULL)
+		return;
+	stage = images_job_stage(job);
+	if (stage != IMAGES_JOB_DONE)
+		return;
+
+	/* The job leaves the motion, which the page keeps. */
+	motion->job = NULL;
+	job->motion = NULL;
+	page->images_frames_running--;
+
+	/* A frame that could not be made. */
+	if (job->error != 0) {
+		motion->ended = 1;
+		images_job_free(job);
+		return;
+	}
+
+	/* The picture, and the part of it that differs. */
+	motion->ready = job->bitmap;
+	memset(&job->bitmap, 0, sizeof(job->bitmap));
+	memcpy(motion->ready_changed, job->changed, sizeof(motion->ready_changed));
+	motion->ready_frame = job->frame;
+	images_job_free(job);
+
+	/* What showing it needs of the frames, read now that no job has the reader: its time, and whether it ends the last play. */
+	motion->ready_delay = img_anim_delay(motion->anim, motion->ready_frame);
+	frames = img_anim_frames(motion->anim);
+	plays = img_anim_plays(motion->anim);
+	played = motion->played;
+	if (motion->ready_frame <= motion->shown)
+		played++;
+	motion->last = 0;
+	if (plays != 0 && motion->ready_frame == frames - 1 && played + 1 >= plays)
+		motion->last = 1;
+}
+
+/*
+ * Asks a decode thread for the frame after the one shown, skipping (up to IMAGES_FRAMES_SKIPPED, never past the last)
+ * the frames whose time is already over.  The motion ends when there is no frame left or none can be asked for.
+ */
+static void
+images_motion_queue(
+	struct page *page,
+	struct page_image *image)
+{
+	struct images_motion *motion;
+	struct images_job *job;
+	double end;
+	int frames;
+	int plays;
+	int next;
+	int delay;
+	int skipped;
+	int error;
+
+	/* The frame that follows, or none. */
+	motion = image->motion;
+	frames = img_anim_frames(motion->anim);
+	plays = img_anim_plays(motion->anim);
+	next = images_frame_next(motion, frames, plays, motion->shown);
+	if (next < 0) {
+		motion->ended = 1;
+		img_anim_rest(motion->anim);
+		return;
+	}
+
+	/* The frames that are over already are left out; their time counts as passed. */
+	end = motion->due;
+	for (skipped = 0; skipped < IMAGES_FRAMES_SKIPPED && next != frames - 1; skipped++) {
+		/* A frame that is not over yet is the one to make. */
+		delay = img_anim_delay(motion->anim, next);
+		if (end + (double)delay > page->now)
+			break;
+
+		/* Its time is counted, and the one after it looked at. */
+		end += (double)delay;
+		next++;
+	}
+
+	/* The job, which goes last in the queue: the first decodes come before the frames. */
+	job = calloc(1, sizeof(*job));
+	if (job == NULL) {
+		motion->ended = 1;
+		return;
+	}
+	job->motion = motion;
+	job->frame = next;
+	job->page = page;
+	job->near = 1;
+	job->near_bytes = 0U;
+	job->wakes = 1;
+	job->stage = IMAGES_JOB_QUEUED;
+
+	/* Queued, with a thread to take it. */
+	error = wb_static_mutex_lock(&images_jobs_lock);
+	if (error == 0) {
+		error = images_worker_ready();
+		if (error == 0)
+			images_job_link(job);
+		wb_static_mutex_unlock(&images_jobs_lock);
+	}
+	if (error != 0) {
+		free(job);
+		motion->ended = 1;
+		return;
+	}
+
+	/* The motion's job, counted for the page; the time it was made to start at stands. */
+	motion->job = job;
+	motion->due = end;
+	page->images_frames_running++;
+}
+
+/*
+ * Shows the frame made ahead: the record of the picture takes its pixels (a scene reads them again), and the time of
+ * the next one is set.  A frame of another size is not shown and ends the motion.
+ */
+static void
+images_motion_show(
+	struct page *page,
+	struct page_image *image)
+{
+	struct images_motion *motion;
+	struct img_bitmap next;
+
+	/* A frame that does not fit the picture. */
+	motion = image->motion;
+	if (motion->ready.width != image->bitmap.width || motion->ready.height != image->bitmap.height) {
+		img_bitmap_release(&motion->ready);
+		img_anim_rest(motion->anim);
+		motion->ended = 1;
+		return;
+	}
+
+	/* The new picture keeps the lineage of the old one and says where it differs from it. */
+	next = motion->ready;
+	next.lineage = image->bitmap.lineage;
+	next.changed_since = image->bitmap.serial;
+	memcpy(next.changed, motion->ready_changed, sizeof(next.changed));
+	next.moving = 1;
+
+	/* In the record of the picture, in place of the old one. */
+	img_bitmap_release(&image->bitmap);
+	image->bitmap = next;
+	memset(&motion->ready, 0, sizeof(motion->ready));
+
+	/* A frame at or before the one shown begins another play. */
+	if (motion->ready_frame <= motion->shown)
+		motion->played++;
+	motion->shown = motion->ready_frame;
+	motion->shown_delay = motion->ready_delay;
+
+	/* The end of its time; a picture that fell behind goes on from now rather than making up for it. */
+	motion->due += (double)motion->shown_delay;
+	if (motion->due <= page->now)
+		motion->due = page->now + (double)motion->shown_delay;
+
+	/* The last frame of the last play stays. */
+	if (motion->last) {
+		motion->ended = 1;
+		img_anim_rest(motion->anim);
+	}
+
+	/* The lists and scenes take the pixels, and the change is counted. */
+	images_pixels_moved(page, image);
+	wb_stats_add(WB_STAT_IMAGE_FRAMES_COUNT, 1);
+}
+
+/*
+ * Lets go of what a moving picture works with (the canvas of its frames and the frame made ahead) and stops its clock.
+ * The canvas is the decode thread's while a job is queued or running, and is kept then.
+ */
+static void
+images_motion_rest(
+	struct page_image *image)
+{
+	struct images_motion *motion;
+
+	/* The working memory, when no job has the reader. */
+	motion = image->motion;
+	if (motion->job == NULL) {
+		img_anim_rest(motion->anim);
+		img_bitmap_release(&motion->ready);
+	}
+
+	/* The clock begins again when the picture is seen again. */
+	motion->due = 0.0;
+}
+
+/* The bytes of pixels a moving picture works with besides the picture shown: the frame ahead, the first one kept for the scripts, and the canvas the frames are laid on. */
+static size_t
+images_motion_bytes(
+	const struct page_image *image)
+{
+	const struct images_motion *motion;
+	size_t pixels;
+	size_t bytes;
+
+	/* The frames kept as pictures. */
+	motion = image->motion;
+	pixels = images_pixel_bytes(image);
+	bytes = 0U;
+	if (motion->ready.pixels != NULL)
+		bytes += pixels;
+	if (motion->still.pixels != NULL)
+		bytes += pixels;
+
+	/* A job's thread has the reader, and works with its canvas and the one picture it makes. */
+	if (motion->job != NULL) {
+		bytes += 2U * pixels;
+		return bytes;
+	}
+
+	/* The canvas and its copy, as the reader holds them. */
+	bytes += img_anim_held(motion->anim);
+	return bytes;
+}
+
+/* The bytes of pixels a picture would give back if it were let go: 0 for one that keeps them (a small or a vector one, or one with no pixels). */
+static size_t
+images_kept_bytes(
+	const struct page_image *image)
+{
+	size_t pixels;
+	size_t working;
+
+	/* Without pixels there is nothing to give back. */
+	if (image->bitmap.pixels == NULL)
+		return 0U;
+
+	/* A moving picture large enough gives back what it shows and what it works with. */
+	pixels = images_pixel_bytes(image);
+	if (image->motion != NULL) {
+		if (pixels < IMAGES_TRIM_LEAST)
+			return 0U;
+		working = images_motion_bytes(image);
+		return pixels + working;
+	}
+
+	/* A still one gives back its pixels when its body is kept. */
+	if (image->encoded != NULL)
+		return pixels;
+	return 0U;
+}
+
+/* Makes a moving picture one whose body is kept as a still one's, and notes how it goes on when its pixels come again.  Its motion has no job. */
+static void
+images_motion_park(
+	struct page_image *image)
+{
+	struct images_motion *motion;
+
+	/* Where it goes on: one whose plays are over stays at the frame it ended at, any other begins at the first frame. */
+	motion = image->motion;
+	image->again_ended = motion->ended;
+	image->again_played = motion->played;
+	image->again_frame = 0;
+	if (motion->ended)
+		image->again_frame = motion->shown;
+
+	/* The body is the picture's now (taken before the motion goes, which would free it). */
+	free(image->encoded);
+	image->encoded = motion->bytes;
+	image->encoded_length = motion->length;
+	motion->bytes = NULL;
+
+	/* The motion goes, and the picture stands still until its pixels come. */
+	images_motion_end(image);
+	image->bitmap.moving = 0;
+}
+
+/*
+ * Gives the picture a script reads of an image: the first frame of a moving one (made when another is shown, and kept),
+ * or the image's own.  Without memory it is the frame shown.  The image keeps what is given.
+ */
+static const struct img_bitmap *
+images_script_picture(
+	struct page_image *image)
+{
+	struct images_motion *motion;
+	struct img_anim *anim;
+	int error;
+
+	/* A still picture, or a moving one that shows its first frame. */
+	motion = image->motion;
+	if (motion == NULL || motion->shown == 0)
+		return &image->bitmap;
+
+	/* The first frame made before. */
+	if (motion->still.pixels != NULL)
+		return &motion->still;
+
+	/* Made from the body with a reader of its own, as a decode thread may have the motion's. */
+	anim = NULL;
+	error = images_decode_first(motion->bytes, motion->length, 0, &motion->still, &anim);
+	if (error != 0)
+		return &image->bitmap;
+	img_anim_close(anim);
+
+	/* Succeeded: the first frame. */
+	return &motion->still;
 }
 
 /*
@@ -8224,7 +9199,16 @@ images_take_job(
 	same = sized && job->bitmap.width == image->bitmap.width && job->bitmap.height == image->bitmap.height;
 	image->bitmap = job->bitmap;
 	memset(&job->bitmap, 0, sizeof(job->bitmap));
-	images_keep_body(image, job);
+
+	/* A moving picture takes the job's bytes and the reader of them, and its pixels are not let go to be decoded again. */
+	if (job->anim != NULL) {
+		image->trimmed = 0;
+		images_motion_give(image, job->bytes, job->length, job->anim);
+		job->bytes = NULL;
+		job->anim = NULL;
+	} else {
+		images_keep_body(image, job);
+	}
 	images_job_free(job);
 	if (same) {
 		images_pixels_moved(page, image);
@@ -8458,10 +9442,12 @@ images_release(
 	int near)
 {
 	struct img_bitmap decoded;
+	struct img_anim *anim;
 	unsigned char *bytes;
 	size_t length;
 	size_t pixels;
 	int same;
+	int error;
 
 	pixels = (size_t)image->bitmap.width * (size_t)image->bitmap.height * 4U;
 	if (images_job_queue(image, NULL, image->held, image->held_length, near, pixels) == 0) {
@@ -8480,7 +9466,9 @@ images_release(
 	page->images_held--;
 	image->sized = 0;
 	memset(&decoded, 0, sizeof(decoded));
-	if (img_decode(bytes, length, &decoded) != 0) {
+	anim = NULL;
+	error = images_decode_first(bytes, length, image->again_frame, &decoded, &anim);
+	if (error != 0) {
 		/* No pixels will come: a scene renewed of the list stops waiting for them. */
 		free(bytes);
 		image->undecodable = 1;
@@ -8488,9 +9476,16 @@ images_release(
 		images_pixels_moved(page, image);
 		return;
 	}
-	free(bytes);
 	same = decoded.width == image->bitmap.width && decoded.height == image->bitmap.height;
 	image->bitmap = decoded;
+
+	/* A moving picture takes the body and the reader of its frames. */
+	if (anim != NULL) {
+		image->trimmed = 0;
+		images_motion_give(image, bytes, length, anim);
+	} else {
+		free(bytes);
+	}
 	if (same) {
 		images_pixels_moved(page, image);
 		images_svg_pixels(page, image);
@@ -8592,8 +9587,7 @@ images_pixel_total(
 	total = 0;
 	for (index = 0; index < page->images.count; index++) {
 		image = *(struct page_image **)wb_vector_at(&page->images, index);
-		if (image->encoded != NULL && image->bitmap.pixels != NULL)
-			total += images_pixel_bytes(image);
+		total += images_kept_bytes(image);
 	}
 	return total;
 }
@@ -8713,7 +9707,8 @@ images_trim_distance(
  * Lets go of pixels when the page's pictures have more than the budget (images_pixel_budget): of those far from the viewport
  * or in no list, the furthest first, until half the budget is used; then, while they still have more than twice the budget,
  * of those near the viewport, never of those on it.  Such a picture keeps its size and its body, held as one that came far
- * from the viewport is (images_hold), and is decoded again when it comes near or a script reads it.
+ * from the viewport is (images_hold), and is decoded again when it comes near or a script reads it.  A moving picture goes
+ * the same way, with what it works with.
  */
 static void
 images_trim(
@@ -8726,6 +9721,7 @@ images_trim(
 	size_t count;
 	size_t gone;
 	size_t index;
+	size_t kept;
 	int tier;
 
 	/* A page that settles, or whose pictures another thread or a painting reads, keeps them. */
@@ -8745,7 +9741,12 @@ images_trim(
 	count = 0;
 	for (index = 0; index < page->images.count; index++) {
 		image = *(struct page_image **)wb_vector_at(&page->images, index);
-		if (image->encoded == NULL || image->bitmap.pixels == NULL || image->job != NULL || image->svg_drawn || image->framed || image->arriving)
+		kept = images_kept_bytes(image);
+		if (kept == 0U || image->job != NULL || image->svg_drawn || image->framed || image->arriving)
+			continue;
+
+		/* A moving one whose frame is on a decode thread is counted, and let go another time. */
+		if (image->motion != NULL && image->motion->job != NULL)
 			continue;
 		if (image->unwatched_use && image->noted == 0U)
 			continue;
@@ -8765,7 +9766,11 @@ images_trim(
 			continue;
 		image = found[index].image;
 		gone++;
-		total -= images_pixel_bytes(image);
+
+		/* What it gives back is read before its motion goes. */
+		total -= images_kept_bytes(image);
+		if (image->motion != NULL)
+			images_motion_park(image);
 		img_bitmap_drop_pixels(&image->bitmap);
 		image->bitmap.waiting = 1;
 		image->sized = 1;
@@ -9419,6 +10424,177 @@ page_images_tiers_check(
 		moved = -moved;
 	if (page->images_tiers_dirty || moved * 8.0 >= (double)page->viewport_height)
 		images_classify(page);
+}
+
+/*
+ * Tells when page_images_move is needed next (the page's clock, ms): the earliest time a moving picture on the viewport
+ * has something to do.  A frame still being made is not timed, as its thread wakes the page; one made and not taken is
+ * due at once.  Returns 1 with *due, or 0 when there is none.  Nothing changes.
+ */
+int
+page_images_next_frame(
+	const struct page *page,
+	double *due)
+{
+	const struct page_image *image;
+	const struct images_motion *motion;
+	double at;
+	size_t limit;
+	size_t index;
+	int may;
+	int tier;
+	int stage;
+	int found;
+
+	/* A page whose pictures cannot move has no time for them. */
+	may = images_may_move(page);
+	if (!may)
+		return 0;
+
+	/* The earliest time among the moving pictures on the viewport. */
+	limit = images_frames_limit();
+	found = 0;
+	for (index = 0; index < page->images.count; index++) {
+		image = *(struct page_image **)wb_vector_at(&page->images, index);
+		motion = image->motion;
+		if (motion == NULL || motion->ended)
+			continue;
+
+		/* Only the pictures on the viewport are timed. */
+		tier = images_motion_tier(page, image);
+		if (tier != IMAGES_TIER_VISIBLE)
+			continue;
+
+		/* A clock not begun starts at once; a frame made is due at its time. */
+		if (motion->due == 0.0) {
+			at = page->now;
+		} else if (motion->ready.pixels != NULL) {
+			at = motion->due;
+		} else if (motion->job != NULL) {
+			stage = images_job_stage(motion->job);
+			if (stage != IMAGES_JOB_DONE)
+				continue;
+			at = page->now;
+		} else if (page->images_frames_running < limit) {
+			at = page->now;
+		} else {
+			continue;
+		}
+
+		/* The earliest of them. */
+		if (!found || at < *due)
+			*due = at;
+		found = 1;
+	}
+
+	/* Whether there is one. */
+	return found;
+}
+
+/*
+ * Goes on with the moving pictures: takes the frames the decode threads made, shows those whose time came (in one
+ * painting), and asks for the next ones, fairly when there are more than the threads take.  Only the page's thread
+ * calls it.
+ */
+void
+page_images_move(
+	struct page *page)
+{
+	struct page_image *image;
+	struct images_motion *motion;
+	size_t count;
+	size_t offset;
+	size_t index;
+	size_t turn;
+	size_t limit;
+	int may;
+	int tier;
+	int turned;
+	int unseen;
+
+	/* A page of which nothing is seen lets go of what they work with, the frames made meanwhile too. */
+	unseen = images_unseen(page);
+	if (unseen) {
+		page_images_still(page);
+		return;
+	}
+
+	/* A page whose pictures cannot move. */
+	may = images_may_move(page);
+	if (!may)
+		return;
+
+	/* Each picture once, from where the last round left off. */
+	limit = images_frames_limit();
+	count = page->images.count;
+	turn = page->images_motion_turn;
+	turned = 0;
+	for (offset = 0; offset < count; offset++) {
+		index = (turn + offset) % count;
+		image = *(struct page_image **)wb_vector_at(&page->images, index);
+		motion = image->motion;
+		if (motion == NULL || motion->ended)
+			continue;
+
+		/* A frame the threads made is kept ahead. */
+		images_motion_take(page, image);
+
+		/* Far from the viewport it lets go of its working memory, near it only stands. */
+		tier = images_motion_tier(page, image);
+		if (tier == IMAGES_TIER_FAR) {
+			images_motion_rest(image);
+			continue;
+		}
+		if (tier == IMAGES_TIER_NEAR) {
+			motion->due = 0.0;
+			continue;
+		}
+
+		/* The clock starts at the picture shown; the frame ahead is shown when its time comes. */
+		if (motion->due == 0.0)
+			motion->due = page->now + (double)motion->shown_delay;
+		if (motion->ready.pixels != NULL && motion->due <= page->now + IMAGES_FRAME_SLACK_MS)
+			images_motion_show(page, image);
+
+		/* Nothing to ask for when the motion ended or a frame is ahead or being made. */
+		if (motion->ended || motion->ready.pixels != NULL || motion->job != NULL)
+			continue;
+
+		/* The next frame; the first picture the limit leaves out is first next time. */
+		if (page->images_frames_running < limit) {
+			images_motion_queue(page, image);
+		} else if (!turned) {
+			page->images_motion_turn = index;
+			turned = 1;
+		}
+	}
+}
+
+/* Stops the moving pictures of a page that is not seen: their working memory goes and their clocks start anew. */
+void
+page_images_still(
+	struct page *page)
+{
+	struct page_image *image;
+	size_t index;
+
+	/* Without a moving picture there is nothing to stop. */
+	if (page->images_moving == 0)
+		return;
+
+	/* Each moving picture. */
+	for (index = 0; index < page->images.count; index++) {
+		image = *(struct page_image **)wb_vector_at(&page->images, index);
+		if (image->motion == NULL)
+			continue;
+
+		/* A frame made by now goes too; one still being made is let go when its thread wakes the page. */
+		images_motion_take(page, image);
+		images_motion_rest(image);
+
+		/* So does the first frame kept for the scripts (a picture that is only far keeps it, as a canvas may draw it each frame). */
+		img_bitmap_release(&image->motion->still);
+	}
 }
 
 /*

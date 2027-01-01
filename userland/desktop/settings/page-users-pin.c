@@ -113,8 +113,6 @@ static int soft_row_room(struct se_app *app, const struct soft_row *row, int wid
 static int soft_row_height(struct se_app *app, const struct soft_row *row, int width);
 static int soft_row_draw(struct se_app *app, struct kl_canvas *canvas, int x, int y, int width, const struct soft_row *row, int enabled);
 static size_t soft_break(struct se_app *app, const char *text, int width);
-static int soft_lines(struct se_app *app, const char *text, int width, int most);
-static int soft_text_draw(struct se_app *app, struct kl_canvas *canvas, const char *text, int x, int y, int width, int most, kl_color color);
 static void soft_ask(struct se_app *app, uint32_t what);
 static const char *soft_refused(const char *reason);
 static void soft_say(struct se_app *app, int error, const char *reason);
@@ -302,6 +300,76 @@ se_keys_soft_result(
 	soft_say(app, error, reason);
 }
 
+/*
+ * Gives how many lines a sentence takes in a width, at most the most.
+ */
+int
+se_text_lines(
+	struct se_app *app,
+	const char *text,
+	int width,
+	int most)
+{
+	size_t length;
+	int lines;
+
+	/* Each break while there is a line more to take. */
+	lines = 1;
+	while (lines < most) {
+		length = soft_break(app, text, width);
+		if (length == 0U)
+			break;
+		while (text[length] == ' ')
+			length++;
+		text += length;
+		lines++;
+	}
+
+	/* The lines it takes. */
+	return lines;
+}
+
+/*
+ * Draws a sentence on lines of a width from a top edge, at most the most
+ * (the last one cut when longer); returns the edge below it.
+ */
+int
+se_text_lines_draw(
+	struct se_app *app,
+	struct kl_canvas *canvas,
+	const char *text,
+	int x,
+	int y,
+	int width,
+	int most,
+	kl_color color)
+{
+	size_t length;
+	int baseline;
+	int lines;
+
+	/* Each line that breaks, without the space it broke at. */
+	baseline = kl_text_center(SOFT_TEXT_SUB, y, SOFT_LINE);
+	lines = 1;
+	while (lines < most) {
+		length = soft_break(app, text, width);
+		if (length == 0U)
+			break;
+		(void)kl_text_draw(app->text, canvas, x, baseline, text, length, SOFT_TEXT_SUB, 0, color);
+		while (text[length] == ' ')
+			length++;
+		text += length;
+		baseline += SOFT_LINE;
+		lines++;
+	}
+
+	/* The rest on the last line. */
+	(void)kl_text_draw_fit(app->text, canvas, x, baseline, text, SOFT_TEXT_SUB, 0, width, color);
+
+	/* The edge below the lines. */
+	return y + lines * SOFT_LINE;
+}
+
 /* Tells whether the desktop takes the change (KL_SYSTEM_HAS_SIGN_IN). */
 static int
 soft_available(
@@ -437,7 +505,7 @@ soft_rows_draw(
 
 	/* The card's height, from the lines each sentence takes. */
 	sentence = kl_tr("The digits that sign in and unlock on this computer's screen. One of the two is used.");
-	sentence_lines = soft_lines(app, sentence, width - 2 * SOFT_SIDE, SOFT_LINES);
+	sentence_lines = se_text_lines(app, sentence, width - 2 * SOFT_SIDE, SOFT_LINES);
 	secure_height = soft_row_height(app, &secure_row, width);
 	pin_height = soft_row_height(app, &pin_row, width);
 	height = SOFT_CONTENT - SOFT_LIFT + sentence_lines * SOFT_LINE + SOFT_UNDER + secure_height + pin_height + SOFT_UNDER;
@@ -445,7 +513,7 @@ soft_rows_draw(
 	/* The card, its sentence drawn here since it may take two lines. */
 	y = se_card_begin(app, canvas, x, top, width, height, kl_tr("PIN"), NULL);
 	y -= SOFT_LIFT;
-	y = soft_text_draw(app, canvas, sentence, x + SOFT_SIDE, y, width - 2 * SOFT_SIDE, SOFT_LINES, SE_COLOR_TEXT_SECONDARY);
+	y = se_text_lines_draw(app, canvas, sentence, x + SOFT_SIDE, y, width - 2 * SOFT_SIDE, SOFT_LINES, SE_COLOR_TEXT_SECONDARY);
 	y += SOFT_UNDER;
 
 	/* The rows, not pressable while a change or a popup is under way. */
@@ -489,7 +557,7 @@ soft_row_height(
 
 	/* The lines the sentence takes beside the button. */
 	room = soft_row_room(app, row, width);
-	lines = soft_lines(app, row->state, room, row->lines);
+	lines = se_text_lines(app, row->state, room, row->lines);
 
 	/* The row's height. */
 	return 2 * SOFT_ROW_PAD + SOFT_NAME_LINE + lines * SOFT_LINE;
@@ -536,7 +604,7 @@ soft_row_draw(
 	}
 
 	/* The sentence's lines. */
-	(void)soft_text_draw(app, canvas, row->state, left, top, room, row->lines, SE_COLOR_TEXT_SECONDARY);
+	(void)se_text_lines_draw(app, canvas, row->state, left, top, room, row->lines, SE_COLOR_TEXT_SECONDARY);
 
 	/* The button at the right, in the middle of the row. */
 	(void)se_button_draw(app, canvas, x + width - SOFT_SIDE - button_width, y + (height - SOFT_BUTTON) / 2, row->button, 0, enabled, row->index);
@@ -561,71 +629,6 @@ soft_break(
 
 	/* Broken there. */
 	return length;
-}
-
-/* Gives how many lines a sentence takes in a width, at most the most. */
-static int
-soft_lines(
-	struct se_app *app,
-	const char *text,
-	int width,
-	int most)
-{
-	size_t length;
-	int lines;
-
-	/* Each break while there is a line more to take. */
-	lines = 1;
-	while (lines < most) {
-		length = soft_break(app, text, width);
-		if (length == 0U)
-			break;
-		while (text[length] == ' ')
-			length++;
-		text += length;
-		lines++;
-	}
-
-	/* The lines it takes. */
-	return lines;
-}
-
-/* Draws a sentence on lines of a width from a top edge, at most the most (the last one cut when longer); returns the edge below it. */
-static int
-soft_text_draw(
-	struct se_app *app,
-	struct kl_canvas *canvas,
-	const char *text,
-	int x,
-	int y,
-	int width,
-	int most,
-	kl_color color)
-{
-	size_t length;
-	int baseline;
-	int lines;
-
-	/* Each line that breaks, without the space it broke at. */
-	baseline = kl_text_center(SOFT_TEXT_SUB, y, SOFT_LINE);
-	lines = 1;
-	while (lines < most) {
-		length = soft_break(app, text, width);
-		if (length == 0U)
-			break;
-		(void)kl_text_draw(app->text, canvas, x, baseline, text, length, SOFT_TEXT_SUB, 0, color);
-		while (text[length] == ' ')
-			length++;
-		text += length;
-		baseline += SOFT_LINE;
-		lines++;
-	}
-
-	/* The rest on the last line. */
-	(void)kl_text_draw_fit(app->text, canvas, x, baseline, text, SOFT_TEXT_SUB, 0, width, color);
-
-	/* The edge below the lines. */
-	return y + lines * SOFT_LINE;
 }
 
 /* Asks the desktop for a change (KL_ACCOUNT_CHANGE_*); a desktop not asked is said at once. */

@@ -2030,9 +2030,15 @@ struct kwl_server {
 	unsigned glass;
 	/*
 	 * The glass look is the solid look (no blur, no wallpaper, no see-through
-	 * panels): --solid and then desktop.look decide, at the start only.
+	 * panels): --simple or --solid, and then desktop.look unless the command
+	 * line's look is fixed, decide, at the start only.
 	 */
 	unsigned glass_solid;
+	/*
+	 * Nonzero when the command line's look holds against desktop.look
+	 * (role.c, kwl_look_resolve): the setting is read but does not change it.
+	 */
+	unsigned look_fixed;
 	const char *font_path;
 	const char *fallback_font_path;
 	const char *wallpaper_path;
@@ -2373,6 +2379,11 @@ struct kwl_server {
 	 * under its own bar.
 	 */
 	unsigned layout_mode[KWL_PLANE_SLOTS];
+	/*
+	 * Nonzero when one window at a time is shown, always docked (--single):
+	 * every output starts in the docked mode and no window leaves it.
+	 */
+	unsigned single;
 	/*
 	 * Each desktop's docked owner in the docked mode of each output (WS181,
 	 * shell.c's layout_follow; the output's slot, ws113-p015): the docked
@@ -3248,6 +3259,7 @@ void kwl_accent_colour(const struct kwl_server *server, int dark_ground, unsigne
 unsigned kwl_accent_as_is(struct kwl_server *server);
 void kwl_accent_done(struct kwl_server *server, unsigned previous);
 int kwl_glass_open_docked(struct kwl_server *server, struct kwl_object *surface);
+void kwl_glass_single_begin(struct kwl_server *server);
 unsigned kwl_glass_covers(struct kwl_server *server);
 void kwl_glass_open_wiseview(struct kwl_server *server, const char *via);
 
@@ -3303,6 +3315,9 @@ int kwl_settings_home(char *home, size_t size);
 int kwl_system_bind(struct kwl_object *manager);
 int kwl_system_request(struct kwl_object *object, uint32_t opcode, const unsigned char *bytes, size_t size);
 void kwl_system_tick(struct kwl_server *server);
+
+/* Whether a thread changes an account, waiting for the tool it started: the loop collects no child then. */
+int kwl_system_account_running(void);
 
 /* The sound's playback streams (audio-stream.c, WS191). */
 int kwl_audio_offered(void);

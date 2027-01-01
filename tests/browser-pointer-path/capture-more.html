@@ -1,0 +1,12 @@
+<!DOCTYPE html><meta charset=utf-8><title>capture, by a finger and from a listener</title>
+<style>body{margin:0;touch-action:none} div{position:absolute} #o{left:0;top:0;width:200px;height:100px;background:#ddd} #i{left:20px;top:20px;width:60px;height:40px;background:#9cf}
+#g{left:0;top:200px;width:200px;height:100px;background:#ddd} #h{left:20px;top:20px;width:60px;height:40px;background:#9cf}</style>
+<div id=o><div id=i></div></div><div id=g><div id=h></div></div>
+<script>
+function name(t){return t.id||t.nodeName}
+for (const t of ['pointerover','pointerout','pointerdown','pointermove','pointerup','pointercancel','mouseover','mouseout','gotpointercapture','lostpointercapture'])
+ document.addEventListener(t,e=>console.log('TT',t,name(e.target)),true);
+i.addEventListener('pointerdown',e=>o.setPointerCapture(e.pointerId));
+h.addEventListener('pointerdown',e=>g.setPointerCapture(e.pointerId));
+g.addEventListener('pointerover',e=>{ if(e.target===g && e.buttons) o.setPointerCapture(e.pointerId); });
+</script>

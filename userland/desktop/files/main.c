@@ -1348,8 +1348,8 @@ main_drop(void)
 	int placed;
 	int error;
 
-	/* A picture or text dropped on the desktop becomes a new file at the drop's cell. */
-	if (main_app.desktop && main_app.drop_content) {
+	/* A picture (on the desktop, text too) dropped without file names becomes a new file. */
+	if (main_app.drop_content) {
 		main_drop_content();
 		return;
 	}
@@ -1392,9 +1392,9 @@ main_drop(void)
 }
 
 /*
- * Writes a picture or text dropped on the desktop into a new file of the
- * desktop's folder, places it at the drop's cell, and finishes the drop as
- * a copy.  A failure gives the drop up and tells why.
+ * Writes a picture or text dropped on the window or the desktop into a new
+ * file of the drop's folder, places it at the drop's cell on the desktop, and
+ * finishes the drop as a copy.  A failure gives the drop up and logs why.
  */
 static void
 main_drop_content(void)
@@ -1406,15 +1406,17 @@ main_drop_content(void)
 	/* The new file. */
 	error = fm_dnd_receive_content(&main_window, main_app.drop_folder, path, sizeof(path));
 	if (error != 0) {
-		fm_log("DESKTOP drop-file failed errno=%d", error);
+		fm_log("DROP content failed errno=%d", error);
 		fm_dnd_abort(&main_window);
 		return;
 	}
 
-	/* Its place, from the drop's cell. */
-	paths[0] = path;
-	fm_desktop_dropped(&main_app, paths, 1U);
-	fm_log("DESKTOP drop-file path=%s", path);
+	/* Its place on the desktop, from the drop's cell. */
+	if (main_app.desktop) {
+		paths[0] = path;
+		fm_desktop_dropped(&main_app, paths, 1U);
+		fm_log("DESKTOP drop-file path=%s", path);
+	}
 
 	/* Succeeded: the drop is done as a copy. */
 	fm_dnd_finish(&main_window, FM_DND_COPY);

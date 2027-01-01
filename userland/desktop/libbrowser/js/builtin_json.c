@@ -9,7 +9,7 @@
  * JSON: parse (with a reviver) and stringify (with a replacer function or
  * property list, indentation, toJSON, and the error for a cycle).  The
  * parser is recursive descent over the string's code units; nesting deeper
- * than JSON_DEPTH_MAX is a RangeError rather than a C stack overflow.
+ * than the C stack has room for is a RangeError.
  */
 
 #include "js/builtin.h"
@@ -19,9 +19,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-/* The deepest nesting JSON.parse and JSON.stringify follow. */
-#define JSON_DEPTH_MAX 2000U
 
 /* The longest numeral read. */
 #define JSON_NUMERAL_MAX 400U
@@ -33,7 +30,6 @@ struct json_parser {
 	struct vm_realm *realm;
 	vm_value text;
 	uint32_t position;
-	unsigned depth;
 	vm_value root_value;
 	vm_value holder;
 	vm_value root_key;
@@ -132,7 +128,7 @@ static int json_record_push(struct json_parser *parser, vm_value value, uint16_t
 static int json_record_member(struct json_parser *parser, vm_value shadow, vm_value key);
 static size_t json_record_child(struct json_parser *parser, size_t record, vm_value key);
 static void json_trace_records(struct vm_heap *heap, void *context);
-static int json_internalize(struct json_parser *parser, vm_value holder, vm_value key, size_t record, vm_value *result, unsigned depth);
+static int json_internalize(struct json_parser *parser, vm_value holder, vm_value key, size_t record, vm_value *result);
 static int json_property(struct json_writer *writer, vm_value holder, vm_value key, int *written);
 static int json_quote(struct json_writer *writer, const struct vm_string *string);
 static int json_serialize_object(struct json_writer *writer, vm_value object);
@@ -153,7 +149,7 @@ static int json_parse_inner(struct json_parser *parser, const vm_value *args, un
 static int json_parse_container(struct json_parser *parser, vm_value *value, int is_array);
 static int json_object_inner(struct json_parse_roots *roots, vm_value *value);
 static int json_array_inner(struct json_parse_roots *roots, vm_value *value);
-static int json_internalize_inner(struct json_reviver_roots *roots, vm_value *result, unsigned depth);
+static int json_internalize_inner(struct json_reviver_roots *roots, vm_value *result);
 static int json_context(struct json_reviver_roots *roots, vm_value *context);
 static int json_enumerable_keys(struct vm_realm *realm, vm_value object, struct wb_vector *keys);
 
@@ -389,7 +385,7 @@ json_parse_inner(
 		return vm_pin_return(parser->realm->heap, mark, status);
 
 	/* Revives the already parsed root through the actual callback. */
-	status = json_internalize(parser, parser->holder, parser->root_key, record, result, 0);
+	status = json_internalize(parser, parser->holder, parser->root_key, record, result);
 	if (status != 0)
 		return vm_pin_return(parser->realm->heap, mark, status);
 
@@ -1117,7 +1113,7 @@ json_parse_container(
 	vm_pin_local(parser->realm->heap, &roots.shadow);
 	roots.parser = parser;
 
-	/* Every syntax failure and depth-limit exit passes through the same wrapper. */
+	/* Every syntax failure and stack overflow passes through the same wrapper. */
 	if (is_array) {
 		status = json_array_inner(&roots, value);
 	} else {
@@ -1166,15 +1162,10 @@ json_object_inner(
 	/* The active container frame owns every recursive temporary. */
 	parser = roots->parser;
 
-	/* Too deep. */
-	if (parser->depth >= JSON_DEPTH_MAX) {
-		status = vm_throw_range_error(parser->realm, "JSON nested too deeply");
-		if (status != 0)
-			return status;
-
-		/* Succeeded: the VM accepted the JSON exception report. */
-		return 0;
-	}
+	/* Each level nests in C: without room for one more it is a stack overflow for the script. */
+	status = vm_stack_check(parser->realm);
+	if (status != 0)
+		return status;
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(parser->realm->heap);
@@ -1194,12 +1185,10 @@ json_object_inner(
 			return vm_pin_return(parser->realm->heap, mark, ENOMEM);
 	}
 	parser->position++;
-	parser->depth++;
 	json_skip_space(parser);
 	unit = json_peek(parser);
 	if (unit == '}') {
 		parser->position++;
-		parser->depth--;
 		return vm_pin_return(parser->realm->heap, mark, 0);
 	}
 
@@ -1265,7 +1254,6 @@ json_object_inner(
 		unit = json_peek(parser);
 		if (unit == '}') {
 			parser->position++;
-			parser->depth--;
 			return vm_pin_return(parser->realm->heap, mark, 0);
 		}
 
@@ -1311,15 +1299,10 @@ json_array_inner(
 	/* The active container frame owns every recursive temporary. */
 	parser = roots->parser;
 
-	/* Too deep. */
-	if (parser->depth >= JSON_DEPTH_MAX) {
-		status = vm_throw_range_error(parser->realm, "JSON nested too deeply");
-		if (status != 0)
-			return status;
-
-		/* Succeeded: the VM accepted the JSON exception report. */
-		return 0;
-	}
+	/* Each level nests in C: without room for one more it is a stack overflow for the script. */
+	status = vm_stack_check(parser->realm);
+	if (status != 0)
+		return status;
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(parser->realm->heap);
@@ -1339,12 +1322,10 @@ json_array_inner(
 			return vm_pin_return(parser->realm->heap, mark, ENOMEM);
 	}
 	parser->position++;
-	parser->depth++;
 	json_skip_space(parser);
 	unit = json_peek(parser);
 	if (unit == ']') {
 		parser->position++;
-		parser->depth--;
 		return vm_pin_return(parser->realm->heap, mark, 0);
 	}
 
@@ -1376,7 +1357,6 @@ json_array_inner(
 		unit = json_peek(parser);
 		if (unit == ']') {
 			parser->position++;
-			parser->depth--;
 			return vm_pin_return(parser->realm->heap, mark, 0);
 		}
 
@@ -1743,8 +1723,7 @@ json_internalize(
 	vm_value holder,
 	vm_value key,
 	size_t record,
-	vm_value *result,
-	unsigned depth)
+	vm_value *result)
 {
 	struct json_reviver_roots roots;
 	struct vm_realm *realm;
@@ -1768,7 +1747,7 @@ json_internalize(
 	roots.record = record;
 
 	/* All recursive, property-policy and callback failures retire their pinned frame here. */
-	status = json_internalize_inner(&roots, result, depth);
+	status = json_internalize_inner(&roots, result);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
@@ -1780,8 +1759,7 @@ json_internalize(
 static int
 json_internalize_inner(
 	struct json_reviver_roots *roots,
-	vm_value *result,
-	unsigned depth)
+	vm_value *result)
 {
 	struct vm_realm *realm;
 	struct wb_vector keys;
@@ -1803,18 +1781,13 @@ json_internalize_inner(
 	size_t mark;
 	int status;
 
-	/* The active reviver frame retains saved values before any callback or depth error. */
+	/* The active reviver frame retains saved values before any callback or stack overflow. */
 	realm = roots->realm;
 
-	/* The value at the key. */
-	if (depth > JSON_DEPTH_MAX) {
-		status = vm_throw_range_error(realm, "JSON nested too deeply");
-		if (status != 0)
-			return status;
-
-		/* Succeeded: the VM accepted the JSON exception report. */
-		return 0;
-	}
+	/* Each level nests in C: without room for one more it is a stack overflow for the script. */
+	status = vm_stack_check(realm);
+	if (status != 0)
+		return status;
 
 	/* The value at the key. */
 	status = vm_get(realm, roots->holder, roots->key, &roots->value);
@@ -1883,7 +1856,7 @@ json_internalize_inner(
 
 			/* The member revived. */
 			child = json_record_child(roots->parser, roots->record, element);
-			status = json_internalize(roots->parser, roots->value, element, child, &roots->name, depth + 1U);
+			status = json_internalize(roots->parser, roots->value, element, child, &roots->name);
 			if (status != 0)
 				goto cleanup;
 			if (roots->name == VM_VALUE_UNDEFINED) {
@@ -2664,15 +2637,10 @@ json_enter(
 		}
 	}
 
-	/* Too deep. */
-	if (writer->stack.count >= JSON_DEPTH_MAX) {
-		status = vm_throw_range_error(writer->realm, "JSON nested too deeply");
-		if (status != 0)
-			return status;
-
-		/* Succeeded: the VM accepted the JSON exception report. */
-		return 0;
-	}
+	/* Each level nests in C: without room for one more it is a stack overflow for the script. */
+	status = vm_stack_check(writer->realm);
+	if (status != 0)
+		return status;
 
 	/* This one too. */
 	status = wb_vector_push(&writer->stack, &object);

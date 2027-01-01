@@ -1558,7 +1558,7 @@ cloud_row_about(
 
 	/* Apple's takes a password of its own, said on the row. */
 	if (service == KL_ONLINE_SERVICE_APPLE && (app->cloud.services & (1U << service)) != 0U)
-		return kl_tr("iCloud Mail and Calendar (with an app-specific password)");
+		return kl_tr("iCloud Calendar (with an app-specific password)");
 
 	/* The others say what a tile says. */
 	about = cloud_about(app, service, words, size);
@@ -1676,7 +1676,7 @@ cloud_about(
 	}
 
 	/* Apple's. */
-	return kl_tr("iCloud Mail and Calendar");
+	return kl_tr("iCloud Calendar");
 }
 
 /* Draws one service's tile: its badge, its name, and what it gives or that this system cannot add it. */
@@ -1835,7 +1835,7 @@ se_cloud_use_name(
 	return kl_tr("Storage");
 }
 
-/* Gives what stands for a use beside its switch: its name, or that storage cannot be used. */
+/* Gives what stands for a use beside its switch: its name, or that mail or storage cannot be used. */
 static const char *
 cloud_use_words(
 	const struct se_cloud_account *account,
@@ -1843,7 +1843,9 @@ cloud_use_words(
 {
 	const char *name;
 
-	/* Storage a service does not have is said in words. */
+	/* A use a service does not have is said in words. */
+	if (part == 0U && (account->offered & KL_ONLINE_USE_MAIL) == 0U)
+		return kl_tr("Mail is not available");
 	if (part == 2U && (account->offered & KL_ONLINE_USE_STORAGE) == 0U)
 		return kl_tr("Storage is not available");
 

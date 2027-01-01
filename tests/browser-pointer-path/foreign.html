@@ -1,0 +1,19 @@
+<!DOCTYPE html><meta charset=utf-8><title>foreign</title>
+<style>body{margin:0} svg{position:absolute;left:0} .d{width:200px;height:80px;background:#9cf}</style>
+<svg id=s1 style="top:0" width=200 height=80><defs><clipPath id=k><rect width=100 height=80 /></clipPath><mask id=m><rect width=100 height=80 fill=white /></mask></defs>
+<g clip-path="url(#k)"><foreignObject id=o1 width=200 height=80><div id=d1 class=d></div></foreignObject></g></svg>
+<svg id=s2 style="top:100px" width=200 height=80><foreignObject id=o2 width=200 height=80 clip-path="url(#k)"><div id=d2 class=d></div></foreignObject></svg>
+<svg id=s3 style="top:200px" width=200 height=80><g mask="url(#m)"><foreignObject id=o3 width=200 height=80><div id=d3 class=d></div></foreignObject></g></svg>
+<svg id=s4 style="top:300px" width=200 height=80><foreignObject id=o4 width=200 height=80><div id=d4 class=d></div></foreignObject><rect id=r4 x=100 width=100 height=80 fill=red /></svg>
+<svg id=s5 style="top:400px" width=200 height=80><g transform="translate(20 0)"><g style="clip-path:url(#k)"><foreignObject id=o5 width=200 height=80><div id=d5 class=d></div></foreignObject></g></g></svg>
+<svg id=s6 style="top:500px" width=200 height=80><g opacity=0><foreignObject id=o6 width=200 height=80><div id=d6 class=d></div></foreignObject></g></svg>
+<svg id=s7 style="top:600px" width=400 height=160 viewBox="0 0 200 80"><g clip-path="url(#k)"><foreignObject id=o7 width=200 height=80><div id=d7 class=d></div></foreignObject></g></svg>
+<svg id=s8 style="top:0;left:300px" width=200 height=80><g style="clip-path:circle(30px at 50px 40px)"><foreignObject id=o8 width=200 height=80><div id=d8 class=d></div></foreignObject></g></svg>
+<div style="height:1000px"></div>
+<script>
+function at(x,y){const e=document.elementFromPoint(x,y);return e?(e.id||e.nodeName):'null'}
+for(const [n,x,y] of [['g-clip',50,40],['g-clip',150,40],['own-clip',50,140],['own-clip',150,140],['mask',50,240],['mask',150,240],['front',50,340],['front',150,340],['moved-clip',10,440],['moved-clip',50,440],['moved-clip',110,440],['moved-clip',150,440],['opacity0',50,540],['circle',350,40],['circle',325,15],['circle',450,40]])
+ console.log('TT',n,x,y,at(x,y));
+scrollTo(0,300);
+console.log('TT scaled',at(100,380),at(300,380));
+</script>

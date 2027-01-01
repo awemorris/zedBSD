@@ -1,7 +1,9 @@
 #!/bin/sh
 # Mutation check of tests/process-exit-robust-host-test.c on the walk of the
-# robust mutexes at the end of init, and on which thread is the last of a
-# process.
+# robust mutexes at the end of init, on which thread is the last of a
+# process, on the refusal of new processes and the count of the other
+# threads that the end of init uses, and on where the teardown of init goes
+# to the end of the system.
 #
 #   sh tests/process-exit-robust-host-test-mutations.sh [WORKDIR]
 #
@@ -95,6 +97,20 @@ mutate zombie-counts "$PROCESS" 's/member->state != THREAD_ZOMBIE &&\n\t\t    (m
 mutate stops-at-excluded "$PROCESS" 's/(if \(member == excluded\)\n\t\t\t)continue;/$1break;/'
 # Every process is taken for init.
 mutate any-process-ends "$PROCESS" 's/thread->proc->pid != 1\)\n\t\treturn false;/thread->proc == &process0)\n\t\treturn false;/'
+
+# A new process is still made after the close.
+mutate gate-not-looked-at "$PROCESS" 's/if \(closed\)\n\t\treturn EAGAIN;/if (closed && 0)\n\t\treturn EAGAIN;/'
+# The close is looked at before the arguments are checked.
+mutate gate-before-arguments "$PROCESS" 's/(\t\/\* Rejects a missing parent or result, or a negative PID\. \*\/\n\tif \(parent == NULL \|\| result == NULL \|\| requested_pid < 0\)\n\t\treturn EINVAL;\n\n)(\t\/\*\n\t \* Makes none .*?\n\t \*\/\n\tclosed = .*?\n\tif \(closed\)\n\t\treturn EAGAIN;\n\n)/$2$1/s'
+# No other thread is ever reported.
+mutate kill-reports-none "$PROCESS" 's/(remaining = process_kill_others_locked\(process\);\n\n\tspin_unlock_irqrestore\(&process->lock, irq\);\n\n\t\/\*[^\n]*\*\/\n\treturn )remaining;/$1(remaining * 0U);/'
+
+# The teardown of init goes on as that of any process.
+mutate hook-removed "$PROCESS" 's/\tif \(process->pid == 1\)\n\t\tkern_init_ended\(\);\n//'
+# The end of the system is taken for another process.
+mutate hook-other-pid "$PROCESS" 's/if \(process->pid == 1\)\n\t\tkern_init_ended/if (process->pid == 2)\n\t\tkern_init_ended/'
+# The descriptors are closed before the end of the system.
+mutate hook-after-close "$PROCESS" 's/(\t\/\* The end of init is the end.*?kern_init_ended\(\);\n\n)(.*?filedesc_destroy\(fd\);\n)/$2$1/s'
 
 echo "$n mutations, $survived survived"
 [ "$survived" -eq 0 ]

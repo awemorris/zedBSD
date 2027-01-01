@@ -12,14 +12,17 @@
  * nothing, ends, or answers wrongly).  For OPEN it does what the first line
  * of the document says, which is FAKE: and a name, and for some names a
  * second colon and a file in which each helper that opens the document adds a
- * byte; those answer three pages and then questions about their text.  Built by
- * pdfviewer-helper-host-test.sh and pdfviewer-reader-host-test.sh.
+ * byte; those answer three pages and then questions about their text, tiles,
+ * outline and images (and, for the case of the silent tile, their sizes).
+ * Built by pdfviewer-helper-host-test.sh, pdfviewer-reader-host-test.sh,
+ * pdfviewer-worker-host-test.sh and pdfviewer-async-host-test.sh.
  */
 
 #include "userland/desktop/pdfhelper/protocol.h"
 
 #include <errno.h>
 #include <fcntl.h>
+#include <math.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -40,6 +43,10 @@
 #define FAKE_PAGES		3U
 #define FAKE_BAD_PAGE		1U
 #define FAKE_BAD_CODE		0x110000U
+
+/* The pixel of a tile that says nothing of its alpha, and a flag no display list has. */
+#define FAKE_PIXEL		0x00123456U
+#define FAKE_BAD_FLAGS		0x8U
 
 /* The pause between the bytes of a header sent slowly, in nanoseconds. */
 #define FAKE_PAUSE_NS		100000000L
@@ -69,6 +76,10 @@ static void fake_opened(const struct pdfp_message *request, uint32_t status, uin
 static int fake_document(const struct pdfp_message *request, const char *name, const char *log_path);
 static long fake_record(const char *log_path);
 static int fake_text(const struct pdfp_message *question, const char *name, long earlier);
+static int fake_tile(const struct pdfp_message *question, const char *name);
+static void fake_outline(const struct pdfp_message *question);
+static void fake_image(const struct pdfp_message *question);
+static void fake_sizes(const struct pdfp_message *question);
 static int fake_read(unsigned char *bytes, size_t length);
 static void fake_write(const unsigned char *bytes, size_t length);
 static void fake_write_slowly(const unsigned char *bytes, size_t length);
@@ -162,7 +173,7 @@ main(void)
 	return PDFP_EXIT_OK;
 }
 
-/* Reads one SIZES, OPEN or TEXT request; returns 0, or -1 when none came. */
+/* Reads one SIZES, OPEN, TEXT, TILE, OUTLINE or IMAGE request; returns 0, or -1 when none came. */
 static int
 fake_request(
 	struct pdfp_message *request)
@@ -175,12 +186,23 @@ fake_request(
 	if (failed != 0)
 		return -1;
 
-	/* A request of the protocol, asking for sizes or text or opening a document. */
+	/* A request of the protocol. */
 	failed = pdfp_decode_request(header, request);
 	if (failed != 0)
 		return -1;
-	if (request->kind != PDFP_SIZES && request->kind != PDFP_OPEN && request->kind != PDFP_TEXT)
+
+	/* One of the kinds a case answers. */
+	switch (request->kind) {
+	case PDFP_SIZES:
+	case PDFP_OPEN:
+	case PDFP_TEXT:
+	case PDFP_TILE:
+	case PDFP_OUTLINE:
+	case PDFP_IMAGE:
+		break;
+	default:
 		return -1;
+	}
 
 	/* Succeeded: the request is known. */
 	return 0;
@@ -310,7 +332,7 @@ fake_opened(
 
 /*
  * Opens a document of three pages, logging that it did, and answers the
- * questions about its text as the case says.  Returns the exit status.
+ * questions about it as the case says.  Returns the exit status.
  */
 static int
 fake_document(
@@ -338,13 +360,39 @@ fake_document(
 	fake_opened(request, PDFP_OK, page_count);
 
 	/* Answers one question after another until the case ends the helper. */
-	for (;;) {
+	ends = 0;
+	while (ends == 0) {
 		failed = fake_request(&question);
-		if (failed != 0 || question.kind != PDFP_TEXT)
+		if (failed != 0)
 			break;
-		ends = fake_text(&question, name, earlier);
-		if (ends != 0)
+
+		/* Answers the question by its kind; any other ends the helper. */
+		switch (question.kind) {
+		case PDFP_SIZES:
+			/* Only the silent tile's document says its sizes; elsewhere the question ends the helper. */
+			differs = strcmp(name, "FAKE:tile-silent");
+			if (differs != 0) {
+				ends = 1;
+				break;
+			}
+			fake_sizes(&question);
 			break;
+		case PDFP_TEXT:
+			ends = fake_text(&question, name, earlier);
+			break;
+		case PDFP_TILE:
+			ends = fake_tile(&question, name);
+			break;
+		case PDFP_OUTLINE:
+			fake_outline(&question);
+			break;
+		case PDFP_IMAGE:
+			fake_image(&question);
+			break;
+		default:
+			ends = 1;
+			break;
+		}
 	}
 
 	/* Succeeded: the case was acted out. */
@@ -409,6 +457,11 @@ fake_text(
 	character.right = 3.0f;
 	character.bottom = 4.0f;
 
+	/* The case whose helper ends at the last page's words, whenever they are asked. */
+	dies = strcmp(name, "FAKE:text-die-last");
+	if (dies == 0 && question->page == FAKE_PAGES - 1U)
+		return 1;
+
 	/* The page that misbehaves: by ending, by silence or by a code no text has. */
 	dies = strcmp(name, "FAKE:text-die");
 	silent = strcmp(name, "FAKE:text-silent");
@@ -435,6 +488,145 @@ fake_text(
 
 	/* The next question may come. */
 	return 0;
+}
+
+/*
+ * Answers one TILE question: a drawn tile whose pixels have no alpha, or, for
+ * the case of the bad flags, an answer no reader gives.  For the case that
+ * dies at a tile, returns 1 to end the helper; 0 to go on otherwise.
+ */
+static int
+fake_tile(
+	const struct pdfp_message *question,
+	const char *name)
+{
+	struct pdfp_message reply;
+	unsigned char header[PDFP_HEADER_SIZE];
+	uint32_t pixel;
+	size_t count;
+	size_t at;
+	off_t place;
+	ssize_t wrote;
+	int dies;
+	int bad;
+
+	/* The helper of this case ends at a tile, without an answer. */
+	dies = strcmp(name, "FAKE:tile-die");
+	if (dies == 0)
+		return 1;
+
+	/* The helper of this case says nothing of the middle page's tile. */
+	dies = strcmp(name, "FAKE:tile-silent");
+	if (dies == 0 && question->page == FAKE_BAD_PAGE)
+		fake_silence();
+
+	/* The pixels of the tile, in its slot of the shared file. */
+	pixel = FAKE_PIXEL;
+	count = (size_t)question->width * (size_t)question->height;
+	for (at = 0U; at < count; at++) {
+		place = (off_t)question->slot * (off_t)PDFP_SLOT_BYTES + (off_t)(at * sizeof(pixel));
+		wrote = pwrite(PDFP_FD_SLOTS, &pixel, sizeof(pixel), place);
+		if (wrote != (ssize_t)sizeof(pixel))
+			return 0;
+	}
+
+	/* The answer to this question. */
+	memset(&reply, 0, sizeof(reply));
+	reply.kind = PDFP_TILE_REPLY;
+	reply.sequence = question->sequence;
+	reply.page = question->page;
+	reply.slot = question->slot;
+	bad = strcmp(name, "FAKE:tile-flags");
+	if (bad == 0)
+		reply.flags = FAKE_BAD_FLAGS;
+	pdfp_encode(&reply, header);
+	fake_write(header, sizeof(header));
+
+	/* The next question may come. */
+	return 0;
+}
+
+/* Answers a SIZES question with the one size every page has. */
+static void
+fake_sizes(
+	const struct pdfp_message *question)
+{
+	struct pdfp_message reply;
+	unsigned char header[PDFP_HEADER_SIZE];
+	unsigned char entry[PDFP_SIZES_ENTRY];
+	uint32_t at;
+
+	/* The answer to this question. */
+	memset(&reply, 0, sizeof(reply));
+	reply.kind = PDFP_SIZES_REPLY;
+	reply.sequence = question->sequence;
+	reply.first = question->first;
+	reply.count = question->count;
+	pdfp_encode(&reply, header);
+	fake_write(header, sizeof(header));
+
+	/* An entry a page. */
+	pdfp_size_encode(entry, FAKE_WIDTH, FAKE_HEIGHT);
+	for (at = 0U; at < question->count; at++)
+		fake_write(entry, sizeof(entry));
+}
+
+/* Answers an OUTLINE question with one row whose title ends a byte past the titles. */
+static void
+fake_outline(
+	const struct pdfp_message *question)
+{
+	struct pdfp_message reply;
+	struct pdfp_row row;
+	unsigned char header[PDFP_HEADER_SIZE];
+	unsigned char payload[PDFP_ROW_ENTRY + 1U];
+
+	/* The row, and the one byte of titles there is. */
+	memset(&row, 0, sizeof(row));
+	row.title_length = 2U;
+	row.page = 0U;
+	row.top = -1.0f;
+	pdfp_row_encode(payload, &row);
+	payload[PDFP_ROW_ENTRY] = 'A';
+
+	/* The answer to this question. */
+	memset(&reply, 0, sizeof(reply));
+	reply.kind = PDFP_OUTLINE_REPLY;
+	reply.sequence = question->sequence;
+	reply.mode = 1U;
+	reply.count = 1U;
+	reply.titles_length = 1U;
+	pdfp_encode(&reply, header);
+	fake_write(header, sizeof(header));
+	fake_write(payload, sizeof(payload));
+}
+
+/* Answers an IMAGE question with an image one of whose corners is not a number. */
+static void
+fake_image(
+	const struct pdfp_message *question)
+{
+	struct pdfp_message reply;
+	unsigned char header[PDFP_HEADER_SIZE];
+	unsigned char payload[PDFP_QUAD_BYTES];
+	float quad[8];
+	size_t at;
+
+	/* Corners that are places, and one that is none. */
+	for (at = 0U; at < 8U; at++)
+		quad[at] = 1.0f;
+	quad[3] = NAN;
+	pdfp_quad_encode(payload, quad);
+
+	/* The answer to this question. */
+	memset(&reply, 0, sizeof(reply));
+	reply.kind = PDFP_IMAGE_REPLY;
+	reply.sequence = question->sequence;
+	reply.page = question->page;
+	reply.found = 1U;
+	pdfp_encode(&reply, header);
+	fake_write(header, sizeof(header));
+	fake_write(payload, sizeof(payload));
 }
 
 /* Reads exactly length bytes of the request; returns 0, or -1 when they did not come. */

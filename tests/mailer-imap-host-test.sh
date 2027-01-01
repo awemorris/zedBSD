@@ -30,7 +30,7 @@ printf '#include <openssl/ssl.h>\n' > "$OUT/shim/ssl/ssl.h"
 
 MAIL="$ROOT/userland/desktop/mailer"
 PLATFORM="$ROOT/userland/desktop/libkeiland/platform"
-FLAGS="-std=c11 -D_DEFAULT_SOURCE -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror -I$ROOT -I$ROOT/apps/keiland/include -I$OUT/shim"
+FLAGS="-std=c11 -D_DEFAULT_SOURCE -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror -I$ROOT -I$ROOT/apps/keiland/include -I$OUT/shim -DIMAP_ICLOUD_HOST=\"127.0.0.1\""
 
 # shellcheck disable=SC2086
 "$CC" $FLAGS -pthread \

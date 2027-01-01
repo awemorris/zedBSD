@@ -160,6 +160,7 @@ static int flex_definite_free(const struct layout_box *box, int depth, int force
 static int flex_table_definite_free(const struct layout_box *box, int depth);
 static int flex_memo_neutral(struct layout_memo_entry *entry, const struct layout_box *item);
 static int flex_memo_row_neutral(const struct layout_box *item);
+static int flex_main_definite(const struct layout_tree *tree, const struct layout_box *box);
 static int flex_memo_measured(struct layout_memo_entry *entry, const struct layout_box *item, uint64_t context, const struct flex_final *final);
 static struct layout_memo_entry *flex_memo_find(const struct layout_memo *record, uint64_t key);
 static void flex_memo_use(struct layout_memo *record, struct layout_memo_entry *entry);
@@ -399,8 +400,7 @@ flex_memo_context(
 	int narrow;
 	int narrowest_width;
 	int free_widths;
-	layout_unit limit_basis;
-	int limit_found;
+	uint64_t around;
 
 	/* An indefinite containing height is never read, so its stale value must not split the records. */
 	definite = heightless ? 0 : tree->containing_height_definite;
@@ -408,7 +408,6 @@ flex_memo_context(
 	context = FLEX_MEMO_SEED;
 	context = flex_hash(context, &shrink, sizeof(shrink));
 	context = flex_hash(context, &room, sizeof(room));
-	context = flex_hash(context, &tree->logical_mode, sizeof(tree->logical_mode));
 
 	/* Of the depth of the measurements a layout reads only what these say, so the same layout at another depth keys alike. */
 	measuring = tree->measuring != 0;
@@ -419,34 +418,8 @@ flex_memo_context(
 	context = flex_hash(context, &narrowest_width, sizeof(narrowest_width));
 	context = flex_hash(context, &height, sizeof(height));
 	context = flex_hash(context, &definite, sizeof(definite));
-	context = flex_hash(context, &child->table_wrapper_height, sizeof(child->table_wrapper_height));
-	context = flex_hash(context, &child->grid_orthogonal, sizeof(child->grid_orthogonal));
-	context = flex_hash(context, &child->grid_room, sizeof(child->grid_room));
-	context = flex_hash(context, &child->max_width_hidden, sizeof(child->max_width_hidden));
-
-	/*
-	 * A grid's percentage limits of its height are of its parent's height as written, which a container may have
-	 * overridden for this layout and which the containing height above does not say.
-	 */
-	if ((child->style->display == CSS_DISPLAY_GRID || child->style->display == CSS_DISPLAY_INLINE_GRID) &&
-	    (css_length_relative(&child->style->min_height) || css_length_relative(&child->style->max_height) ||
-	    css_length_relative(&child->style->min_width) || css_length_relative(&child->style->max_width))) {
-		limit_basis = 0;
-		limit_found = layout_grid_parent_height(tree, child, &limit_basis);
-		context = flex_hash(context, &limit_found, sizeof(limit_found));
-		context = flex_hash(context, &limit_basis, sizeof(limit_basis));
-	}
-
-	/*
-	 * The repeated tracks of a grid read its percentage limits of the width of the box it is in, which may not be the
-	 * room.  The limits of a vertical item's height are the ones of its width once it has its logical style.
-	 */
-	limit_found = css_length_relative(&child->style->min_width) || css_length_relative(&child->style->max_width);
-	if (child->style->writing_mode != CSS_WRITING_HORIZONTAL_TB &&
-	    (css_length_relative(&child->style->min_height) || css_length_relative(&child->style->max_height)))
-		limit_found = 1;
-	if (child->parent != NULL && limit_found)
-		context = flex_hash(context, &child->parent->width, sizeof(child->parent->width));
+	around = layout_given_around(tree, child);
+	context = flex_hash(context, &around, sizeof(around));
 	free_widths = tree->max_content_level != 0 && tree->measuring == tree->max_content_level;
 	return flex_hash(context, &free_widths, sizeof(free_widths));
 }
@@ -3286,7 +3259,7 @@ flex_base_size(
 
 		/* A finite width maximum limits the eventual hypothetical size (one the frame exceeds leaves no content, not no limit). */
 		if (own->max_width.unit == CSS_UNIT_PX ||
-		    (css_length_relative(&own->max_width) && (!cyclic || (box->width == 0 && layout_replaced_compressible(child))))) {
+		    (css_length_relative(&own->max_width) && (!cyclic || (box->width == 0 && layout_replaced_compressed(child))))) {
 			item->maximum = flex_length(&own->max_width, box->width) - sizing;
 			if (item->maximum < 0)
 				item->maximum = 0;
@@ -3645,12 +3618,14 @@ flex_shrink(
 	layout_unit missing;
 	layout_unit initial;
 	layout_unit share;
+	layout_unit target;
+	int64_t total_violation;
 	float factor;
 	float total;
 	float weight;
 	size_t index;
 	size_t round;
-	int violated;
+	int sign;
 
 	/* Inflexible items and bases below a minimum keep their hypothetical size. */
 	initial = 0;
@@ -3706,29 +3681,37 @@ flex_shrink(
 		if (factor < 1.0f && (layout_unit)((float)initial * factor) < missing)
 			missing = (layout_unit)((float)initial * factor);
 
-		/* Each other item's part of the missing space; the ones below their minimums are held and frozen. */
-		violated = 0;
+		/* Each other item's part of the missing space, held within its limits. */
+		total_violation = 0;
 		for (index = 0; index < count; index++) {
 			if (items[index].frozen)
 				continue;
 			weight = items[index].box->style->flex_shrink * (float)items[index].base;
 			share = (layout_unit)((float)missing * weight / total);
-			items[index].size = items[index].base - share;
+			target = items[index].base - share;
+			items[index].size = target;
+			items[index].violation = 0;
 			if (items[index].size < items[index].minimum) {
 				items[index].size = items[index].minimum;
-				items[index].frozen = 1;
-				violated = 1;
+				items[index].violation = 1;
 			}
 			if (items[index].maximum >= 0 && items[index].size > items[index].maximum) {
 				items[index].size = items[index].maximum;
-				items[index].frozen = 1;
-				violated = 1;
+				items[index].violation = -1;
 			}
+			total_violation += (int64_t)items[index].size - target;
 		}
 
-		/* No item held: the sizes stand. */
-		if (!violated)
+		/* The items held on both sides leave as much as they take: the sizes stand. */
+		if (total_violation == 0)
 			return;
+
+		/* Only the ones held at the side that weighs more are frozen: the others may end within their limits. */
+		sign = total_violation > 0 ? 1 : -1;
+		for (index = 0; index < count; index++) {
+			if (!items[index].frozen && items[index].violation == sign)
+				items[index].frozen = 1;
+		}
 	}
 }
 
@@ -5280,6 +5263,36 @@ flex_lays_for_sizes(
 }
 
 /*
+ * Tells whether the main size of a column is definite for its items: a height
+ * in pixels is, unless the column is itself an item that its container gave
+ * that height by the content; and so is the height of a column with a ratio,
+ * but not while a width is measured, which goes by the content.
+ */
+static int
+flex_main_definite(
+	const struct layout_tree *tree,
+	const struct layout_box *box)
+{
+	int measures;
+
+	/* A ratio makes the height. */
+	measures = layout_measures_widths(tree);
+	if (box->style->aspect_ratio > 0.0f && !measures)
+		return 1;
+
+	/* Any other height but one in pixels goes by the content. */
+	if (box->style->height.unit != CSS_UNIT_PX)
+		return 0;
+
+	/* So does one the column was given as an item, unless it is of a ratio. */
+	if (box->height_indefinite && box->style->aspect_ratio <= 0.0f)
+		return 0;
+
+	/* Succeeded: the height stands whatever the items are. */
+	return 1;
+}
+
+/*
  * Lays an item out as a block at its final main size: its width (a row's
  * item) or height (a column's) set to that size, its main-axis margins to
  * the shared ones; a column's item that does not stretch shrinks to fit.
@@ -5298,6 +5311,7 @@ flex_lay_sized(
 	int measured;
 	int align;
 	int measures;
+	int definite;
 	int error;
 
 	/*
@@ -5346,8 +5360,9 @@ flex_lay_sized(
 	}
 
 	/* A column's item: its height, its vertical margins, and its width by its alignment. */
-	/* The item's main size is definite in an auto-height container only when its basis is a length (its height when the basis is auto). */
-	child->height_indefinite = box->style->height.unit != CSS_UNIT_PX &&
+	/* The item's main size is definite in a container without a definite one only when its basis is a length (its height when the basis is auto). */
+	definite = flex_main_definite(tree, box);
+	child->height_indefinite = !definite &&
 	    !(own->flex_basis.unit == CSS_UNIT_PX ||
 	    (own->flex_basis.unit == CSS_UNIT_AUTO && own->height.unit == CSS_UNIT_PX));
 
@@ -5416,10 +5431,13 @@ flex_lay_sized(
 
 		/*
 		 * An item stretched across takes its width from the container and not from its height through a ratio.
-		 * A width being measured counts the ratio's.
+		 * A width being measured counts the ratio's.  The height of an item with a ratio stays definite for what is
+		 * inside it.
 		 */
-		if (align == CSS_ALIGN_STRETCH && own->width.unit == CSS_UNIT_AUTO && !child->replaced && !layout_measures_widths(tree))
+		if (align == CSS_ALIGN_STRETCH && own->width.unit == CSS_UNIT_AUTO && !child->replaced && own->aspect_ratio > 0.0f && !measures) {
+			child->height_indefinite = 0;
 			own->aspect_ratio = 0.0f;
+		}
 
 		/* Its auto margins across are shared out when the line places it, not by the width it was laid out in. */
 		child->own_limits = measured && child->replaced;

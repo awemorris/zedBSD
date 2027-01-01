@@ -1,0 +1,16 @@
+<!DOCTYPE html><meta charset=utf-8><title>label</title>
+<style>body{margin:0;font:20px/40px monospace} label,p{position:absolute;left:10px;margin:0;width:500px;height:40px} #ln{user-select:none}</style>
+<label id=la style="top:0" for=ca>alpha beta gamma delta</label><input id=ca type=checkbox style="position:absolute;left:600px;top:0">
+<label id=lb style="top:60px"><input id=cb type=checkbox>alpha beta gamma delta</label>
+<label id=ln style="top:120px" for=cn>alpha beta gamma delta</label><input id=cn type=checkbox style="position:absolute;left:600px;top:120px">
+<label id=lk style="top:180px" for=ck><a href="#x">alpha beta gamma delta</a></label><input id=ck type=checkbox style="position:absolute;left:600px;top:180px">
+<p id=out style="top:240px">outside text here now</p>
+<label id=lc style="top:300px" for=cc>alpha beta gamma delta</label><input id=cc type=checkbox style="position:absolute;left:600px;top:300px">
+<script>
+function name(t){return t.id||t.nodeName}
+function sel(){return getSelection().type}
+for (const t of ['mousedown','click','change'])
+ document.addEventListener(t,e=>console.log('TT',t,name(e.target),'d'+(e.detail||0),'sel='+sel(),'active='+name(document.activeElement)),true);
+document.addEventListener('keydown',()=>{});
+lc.addEventListener('mousedown',e=>{e.preventDefault(); getSelection().selectAllChildren(out)});
+</script>

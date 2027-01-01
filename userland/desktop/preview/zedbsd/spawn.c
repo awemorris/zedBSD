@@ -53,6 +53,7 @@ preview_spawn(
 	struct sandbox_fd fds[2];
 	char width[32];
 	char height[32];
+	char side[32];
 	char stamp[PREVIEW_STAMP_MAX + 16U];
 	char *argv[6];
 	size_t count;
@@ -70,6 +71,13 @@ preview_spawn(
 	if (request->info) {
 		/* What the file is. */
 		argv[count++] = "--info";
+	} else if (request->view) {
+		/* Every pixel, with a longest side when one is asked. */
+		argv[count++] = "--view";
+		if (request->side != 0) {
+			(void)snprintf(side, sizeof(side), "--side=%d", request->side);
+			argv[count++] = side;
+		}
 	} else {
 		/* A picture of a size. */
 		argv[count++] = width;
@@ -112,6 +120,14 @@ preview_spawn(
 	spawn.memory_max = PREVIEW_MEMORY_MAX;
 	spawn.cpu_seconds = PREVIEW_CPU_SECONDS;
 	spawn.write_max = PREVIEW_WRITE_MAX;
+
+	/* A picture of every pixel takes and writes more than a preview. */
+	if (request->view) {
+		spawn.cpu_seconds = PREVIEW_VIEW_CPU_SECONDS;
+		spawn.write_max = PREVIEW_VIEW_FILE_MAX;
+	}
+
+	/* The child, in its sandbox from its first instruction. */
 	pid = sandbox_spawn(&spawn);
 	error = errno;
 	(void)close(image);

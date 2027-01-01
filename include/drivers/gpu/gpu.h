@@ -12,11 +12,13 @@
 #ifndef DRIVERS_GPU_H
 #define DRIVERS_GPU_H
 
+#include <drivers/kapi/atomic.h>
 #include <uapi/gpu.h>
 #include <drivers/gpu/gpu-display.h>
 #include <drivers/gpu/gpu-share.h>
 #include <drivers/gpu/gpu-scanout.h>
 
+#include <stddef.h>
 #include <stdint.h>
 
 #define DRV_GPU_INTERFACE_VERSION	10U
@@ -161,6 +163,39 @@ struct drv_gpu_mapping {
 };
 
 /*
+ * What one session's memory is counted in, in bytes: system memory the
+ * driver took for it, and memory of the GPU's own.  The framework owns it,
+ * and keeps it until the session's close has returned.
+ */
+struct drv_gpu_memory_account {
+	volatile uint64_t system_bytes;
+	volatile uint64_t local_bytes;
+};
+
+/*
+ * Adds bytes of system memory to an account (taken is nonzero), or takes
+ * them off it.  Nothing is counted without an account.
+ */
+static inline void
+drv_gpu_account_system(
+	struct drv_gpu_memory_account *account,
+	uint64_t bytes,
+	int taken)
+{
+	uint64_t change;
+
+	/* The account is not given yet, or is forgotten already. */
+	if (account == NULL)
+		return;
+
+	/* Memory given back is taken off the count. */
+	change = bytes;
+	if (!taken)
+		change = 0U - bytes;
+	(void)atomic_u64_fetch_add_relaxed(&account->system_bytes, change);
+}
+
+/*
  * Immutable operations shared by instances of one backend.
  *
  *  - No callback runs under a core spinlock.
@@ -219,6 +254,17 @@ struct drv_gpu_ops {
 
 	/* Optional reset at root's request and the driver's reports. */
 	const struct drv_gpu_service_ops *service;
+
+	/*
+	 * Optional count of a session's memory: called once after each open
+	 * with the session, before any other call for it.  The driver adds
+	 * what the open took, and from then on keeps the account as it takes
+	 * and gives back memory: the objects the session made, its page
+	 * tables and its command buffers, but no object another session
+	 * shared with it.  It forgets the account before close returns.  A
+	 * driver without it is one whose memory is not known.
+	 */
+	void (*memory_account)(void *, void *, struct drv_gpu_memory_account *);
 };
 
 /*

@@ -16,6 +16,7 @@
  * the kernel reaper thread.
  */
 
+#include "kern/init.h"
 #include "kern/process.h"
 #include <kern/kcrt.h>
 #include <uapi/ptrace.h>
@@ -101,6 +102,9 @@ static struct spinlock process_tree_lock = {
 
 /* The time of CPU 0's last pass over the real interval timers, in ticks; only that pass writes it. */
 static uint64_t itimer_real_last;
+
+/* Whether no process is made any more; set once, when init has ended, and never cleared. */
+static volatile unsigned process_creation_closed;
 
 /* How long _exit sleeps between two looks at the threads it is waiting for, in milliseconds. */
 #define PROCESS_EXIT_POLL_MS 1U
@@ -1308,10 +1312,20 @@ process_create(
 	pid_t assigned;
 	int error;
 	int collision;
+	unsigned closed;
 
 	/* Rejects a missing parent or result, or a negative PID. */
 	if (parent == NULL || result == NULL || requested_pid < 0)
 		return EINVAL;
+
+	/*
+	 * Makes none once the system is going down after init ended.  A call
+	 * that passed this look just before the close still makes its process;
+	 * the one who closes sends its kill again to reach it.
+	 */
+	closed = __atomic_load_n(&process_creation_closed, __ATOMIC_ACQUIRE);
+	if (closed)
+		return EAGAIN;
 
 	/* Allocates the process and its descriptor table. */
 	process = kern_calloc(1, sizeof(*process));
@@ -3470,6 +3484,46 @@ process_ends_init(
 	return ends;
 }
 
+/*
+ * Refuses every new process from now on.
+ *
+ * process_create() returns EAGAIN after this.  It is never undone, and kernel
+ * threads are still made.
+ */
+void
+process_creation_close(
+	void)
+{
+	/* Publishes the close to every CPU that creates a process. */
+	__atomic_store_n(&process_creation_closed, 1U, __ATOMIC_RELEASE);
+}
+
+/*
+ * Kills the calling process's other threads again and counts those not ended.
+ *
+ * Only a process that is exiting may call it.  Thread context, no lock held.
+ */
+unsigned
+process_exit_kill_threads(
+	void)
+{
+	struct process *process;
+	unsigned long irq;
+	unsigned remaining;
+
+	process = curthread->proc;
+
+	/* Kills and counts the other threads under the process lock. */
+	irq = spin_lock_irqsave(&process->lock);
+
+	remaining = process_kill_others_locked(process);
+
+	spin_unlock_irqrestore(&process->lock, irq);
+
+	/* Reports how many other threads have yet to end. */
+	return remaining;
+}
+
 #ifdef KERN_PROCESS_TEST
 /*
  * Commits a thread exit for a host test.
@@ -4435,6 +4489,10 @@ process_exit_cleanup(
 	unsigned remaining;
 
 	process = curthread->proc;
+
+	/* The end of init is the end of the system, which does not return. */
+	if (process->pid == 1)
+		kern_init_ended();
 
 	/* Stops the timers and detaches the terminal early. */
 	process_timer_cleanup(process);

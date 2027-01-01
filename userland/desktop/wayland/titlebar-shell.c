@@ -74,6 +74,7 @@
 #include "data.h"
 #include "field-text.h"
 #include "compose-text.h"
+#include "line-order.h"
 
 #include "userland/desktop/typed-log.h"
 
@@ -285,9 +286,12 @@ struct shell_strip {
  * (artwork/compose.h).  scroll is the byte
  * offset of the first character shown (on a character boundary): a text
  * wider than the field scrolls so that the cursor stays in sight (a long
- * URL).  given is the text the client gave it: while the field still has
- * just that, a new one takes its place.  most is the most bytes the field
- * holds, which the client of its window decides (kwl_titlebar_text_max).
+ * URL).  shown is the offset after the last character shown when the field
+ * was last drawn, 0 when it has not been: a click finds its place in the
+ * line from scroll to there.  given is the text the client gave it: while
+ * the field still has just that, a new one takes its place.  most is the
+ * most bytes the field holds, which the client of its window decides
+ * (kwl_titlebar_text_max).
  */
 struct shell_field {
 	struct kwl_object *surface;
@@ -306,6 +310,7 @@ struct shell_field {
 	char preedit[FIELD_PREEDIT_MAX + 1U];
 	struct ka_compose_range preedit_range;
 	size_t scroll;
+	size_t shown;
 	char given[KWL_TITLEBAR_TEXT_MAX + 1U];
 };
 
@@ -431,6 +436,7 @@ static void shell_draw_search(struct kwl_server *server, struct kwl_list *comman
 static void shell_draw_crumbs(struct kwl_server *server, struct kwl_list *command, struct kwl_object *surface, unsigned docked, const struct kwl_titlebar_control *control, int32_t x, int32_t y, int32_t width, int32_t size, const float *ink, float fade, unsigned recording);
 static void shell_draw_field_text(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t baseline, int32_t width, const float *ink, float fade);
 static void shell_field_scroll(struct kwl_server *server, int32_t room);
+static size_t shell_field_end(struct kwl_server *server, int32_t width);
 static int32_t shell_field_block_width(struct kwl_server *server);
 static void shell_draw_field_block(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t baseline, int32_t width, const float *ink);
 static int32_t shell_field_char_width(struct kwl_server *server, size_t at, size_t *next);
@@ -2812,9 +2818,11 @@ shell_draw_crumb_box(
  * is drawn from its first character shown (shell_field_scroll), as many
  * whole characters as fit, so that the cursor stays in sight.  Text being
  * composed is drawn at the cursor on its ground (compose-text.c), between
- * the text before it and the text after it.  In kana input the cursor is a
- * block over the next character, redrawn inside it in the ink's opposite,
- * also while a text is composed (at the input method's cursor).
+ * the text before it and the text after it.  With nothing composed, a line
+ * with right-to-left text shown has its cursor and its selection where its
+ * characters are drawn, in the order it is read.  In kana input the cursor
+ * is a block over the next character, redrawn inside it in the ink's
+ * opposite, also while a text is composed (at the input method's cursor).
  */
 static void
 shell_draw_field_text(
@@ -2827,6 +2835,7 @@ shell_draw_field_text(
 	float fade)
 {
 	struct kwl_compose_place place;
+	struct kwl_line_span spans[KWL_LINE_SPANS];
 	struct shell_field *field;
 	size_t used;
 	size_t preedit_length;
@@ -2846,6 +2855,9 @@ shell_draw_field_text(
 	int32_t after_x;
 	int32_t cell;
 	int32_t block;
+	size_t shown_end;
+	unsigned span_count;
+	unsigned span;
 	unsigned kept;
 	int kana;
 
@@ -2878,41 +2890,78 @@ shell_draw_field_text(
 	if (end < first)
 		end = first;
 
-	/* Where the selection's ends and the cursor are: the widths of the text shown before them. */
-	memcpy(shell_field_line, field->text + first, start - first);
-	shell_field_line[start - first] = '\0';
-	start_x = glass_text_width(server, SIZE_BAR, shell_field_line);
-	memcpy(shell_field_line, field->text + first, end - first);
-	shell_field_line[end - first] = '\0';
-	end_x = glass_text_width(server, SIZE_BAR, shell_field_line);
-	memcpy(shell_field_line, field->text + first, field->cursor - first);
-	shell_field_line[field->cursor - first] = '\0';
-	cursor_x = glass_text_width(server, SIZE_BAR, shell_field_line);
-	used = end - first + 1U;
+	/* With nothing composed, the line shown, and where the cursor and the selection are when it has right-to-left text. */
+	cursor_x = -1;
+	span_count = 0U;
+	shown_end = first;
+	used = 1U;
+	if (preedit_length == 0U) {
+		shown_end = shell_field_end(server, width);
+		memcpy(shell_field_line, field->text + first, shown_end - first);
+		shell_field_line[shown_end - first] = '\0';
+		used = shown_end - first + 1U;
+		cursor_x = glass_text_caret(server, SIZE_BAR, shell_field_line, field->cursor - first);
+
+		/* A line with right-to-left text also places the selection's parts. */
+		if (cursor_x >= 0)
+			span_count = glass_text_spans(server, SIZE_BAR, shell_field_line, start - first, end - first, spans);
+	}
+
+	/* Such a line has a bar for kana input too: the block's character is not the one beside it on the screen. */
+	if (cursor_x >= 0) {
+		cell = 0;
+	} else {
+		/* Where the selection's ends and the cursor are: the widths of the text shown before them. */
+		memcpy(shell_field_line, field->text + first, start - first);
+		shell_field_line[start - first] = '\0';
+		start_x = glass_text_width(server, SIZE_BAR, shell_field_line);
+		memcpy(shell_field_line, field->text + first, end - first);
+		shell_field_line[end - first] = '\0';
+		end_x = glass_text_width(server, SIZE_BAR, shell_field_line);
+		memcpy(shell_field_line, field->text + first, field->cursor - first);
+		shell_field_line[field->cursor - first] = '\0';
+		cursor_x = glass_text_width(server, SIZE_BAR, shell_field_line);
+
+		/* The longest line written is wiped below. */
+		if (end - first + 1U > used)
+			used = end - first + 1U;
+
+		/* The selection is one part. */
+		if (end > start) {
+			spans[0].left = start_x;
+			spans[0].right = end_x;
+			span_count = 1U;
+		}
+	}
 
 	/*
 	 * The selection's tint, within the field's width as the text is
 	 * (BUG-181: the selection of a long URL was drawn past the field, out of
 	 * the title bar).
 	 */
-	if (start_x > width)
-		start_x = width;
-	if (end_x > width)
-		end_x = width;
-	if (end > start && end_x > start_x) {
+	for (span = 0; span < span_count; span++) {
+		start_x = spans[span].left;
+		end_x = spans[span].right;
+		if (start_x > width)
+			start_x = width;
+		if (end_x > width)
+			end_x = width;
+
+		/* Nothing of a part past the field shows. */
+		if (end_x <= start_x)
+			continue;
 		kwl_accent_colour(server, server->dark, KWL_ACCENT_FILL, 0.25f * fade, colour);
 		kept = kwl_accent_as_is(server);
 		glass_draw_solid(server, command, (float)(x + start_x), (float)(baseline - 14), (float)(end_x - start_x), 18.0f, 2.0f, colour);
 		kwl_accent_done(server, kept);
 	}
 
-	/* The text shown up to the cursor. */
-	shown_length = field->cursor - first;
-	memcpy(shell_field_line, field->text + first, shown_length);
 	shell_colour(colour, ink, fade);
 
 	/* While text is composed: the text before the cursor, then the composed text at the cursor, and the line then holds what follows. */
 	if (preedit_length != 0U) {
+		shown_length = field->cursor - first;
+		memcpy(shell_field_line, field->text + first, shown_length);
 		shell_field_line[shown_length] = '\0';
 		if (shown_length + 1U > used)
 			used = shown_length + 1U;
@@ -2933,24 +2982,32 @@ shell_draw_field_text(
 		place.kana = kana;
 		(void)kwl_compose_text_draw(server, command, &place, field->preedit, &field->preedit_range, colour);
 		shown_length = 0U;
+
+		/* What is drawn so far ends past the composed text. */
+		shown_width = cursor_x + preedit_width;
+
+		/* The characters after the cursor, as many as fit whole (no dots: the cursor may be at the field's end). */
+		at = field->cursor;
+		while (at < field->length) {
+			character_width = shell_field_char_width(server, at, &next);
+
+			/* A character that would pass the field's end is the first one not shown. */
+			if (shown_width + character_width > width)
+				break;
+			memcpy(shell_field_line + shown_length, field->text + at, next - at);
+			shown_length += next - at;
+			shown_width += character_width;
+			at = next;
+		}
+	} else {
+		/* The line shown, again: measuring may have cut it. */
+		shown_length = shown_end - first;
+		memcpy(shell_field_line, field->text + first, shown_length);
+		at = shown_end;
 	}
 
-	/* What is drawn so far ends past the composed text. */
-	shown_width = cursor_x + preedit_width;
-
-	/* The characters after the cursor, as many as fit whole (no dots: the cursor may be at the field's end). */
-	at = field->cursor;
-	while (at < field->length) {
-		character_width = shell_field_char_width(server, at, &next);
-
-		/* A character that would pass the field's end is the first one not shown. */
-		if (shown_width + character_width > width)
-			break;
-		memcpy(shell_field_line + shown_length, field->text + at, next - at);
-		shown_length += next - at;
-		shown_width += character_width;
-		at = next;
-	}
+	/* Where what is shown ends, for a click. */
+	field->shown = at;
 
 	/* The whole line (or, while text is composed, what follows it from the composed text's right end). */
 	shell_field_line[shown_length] = '\0';
@@ -3150,6 +3207,39 @@ shell_field_scroll(
 		tail += character_width;
 		field->scroll = previous;
 	}
+}
+
+/*
+ * Finds where the text shown from the field's first character ends: after as
+ * many whole characters as fit in the width, but never before the cursor.
+ */
+static size_t
+shell_field_end(
+	struct kwl_server *server,
+	int32_t width)
+{
+	const struct shell_field *field;
+	size_t at;
+	size_t next;
+	int32_t shown_width;
+	int32_t character_width;
+
+	/* A character at a time from the first one shown. */
+	field = &shell_titlebar.field;
+	at = field->scroll;
+	shown_width = 0;
+	while (at < field->length) {
+		character_width = shell_field_char_width(server, at, &next);
+
+		/* Past the cursor, a character that would pass the field's end is the first one not shown. */
+		if (at >= field->cursor && shown_width + character_width > width)
+			break;
+		shown_width += character_width;
+		at = next;
+	}
+
+	/* Succeeded: the offset after the last one shown. */
+	return at;
 }
 
 /* Measures the field's character at a byte offset, and finds the offset after it. */
@@ -3979,7 +4069,8 @@ shell_release(
  * Finds the place in the field's text nearest to a point across it: the
  * character boundary whose text before it, from the first character shown
  * (shell_field_scroll), is as wide as the point is from where the text
- * starts.
+ * starts; or, when the line shown has right-to-left text, the one whose caret
+ * stands nearest to the point.
  */
 static size_t
 shell_field_at(
@@ -3992,15 +4083,63 @@ shell_field_at(
 	int32_t width;
 	int32_t previous;
 	int32_t character_width;
+	int32_t place;
+	int32_t distance;
+	int32_t nearest;
 	size_t at;
 	size_t next;
+	size_t first;
+	size_t end;
+	size_t found;
+
+	/* The first character shown and where what is shown ends (the text's end when not drawn, or changed since). */
+	field = &shell_titlebar.field;
+	first = field->scroll;
+	if (first > field->length)
+		first = field->length;
+	end = field->shown;
+	if (end == 0U || end <= first || end > field->length)
+		end = field->length;
+	while (end > first && end < field->length && ((unsigned char)field->text[end] & 0xc0U) == 0x80U)
+		end--;
+
+	/* The line shown, and its first caret when it has right-to-left text. */
+	target = x - text_x;
+	memcpy(shell_field_line, field->text + first, end - first);
+	shell_field_line[end - first] = '\0';
+	place = glass_text_caret(server, SIZE_BAR, shell_field_line, 0U);
+
+	/* Then its characters are not in the order written: the boundary whose caret is nearest, the first of equals. */
+	if (place >= 0) {
+		found = first;
+		nearest = -1;
+		at = first;
+		for (;;) {
+			place = glass_text_caret(server, SIZE_BAR, shell_field_line, at - first);
+			distance = place - target;
+			if (distance < 0)
+				distance = -distance;
+
+			/* Nearer than any before it. */
+			if (nearest < 0 || distance < nearest) {
+				nearest = distance;
+				found = at;
+			}
+
+			/* The line's end is the last boundary. */
+			if (at >= end)
+				break;
+			at = shell_field_step(at, 1);
+		}
+		shell_wipe(shell_field_line, end - first + 1U);
+		return found;
+	}
+
+	/* The line held the text: it does not stay. */
+	shell_wipe(shell_field_line, end - first + 1U);
 
 	/* Left of the text shown is its first character shown. */
-	field = &shell_titlebar.field;
-	at = field->scroll;
-	if (at > field->length)
-		at = field->length;
-	target = x - text_x;
+	at = first;
 	if (target <= 0)
 		return at;
 
@@ -4893,6 +5032,7 @@ shell_field_give(
 	field->anchor = 0;
 	field->cursor = length;
 	field->scroll = 0;
+	field->shown = 0;
 }
 
 /*

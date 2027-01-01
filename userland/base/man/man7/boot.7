@@ -178,6 +178,21 @@ when none is named.
 .B init=/bin/sh
 starts a shell instead, for repair.
 .PP
+When the first program ends,
+such as the repair shell after
+.BR exit ,
+the kernel stops the other processes
+and writes the file systems out.
+If it ran for a minute or more,
+the machine restarts as after a panic,
+unless
+.B panic.action=halt
+keeps it stopped.
+If it ended within a minute of its start,
+the machine stays stopped
+with the reason on the screen,
+and is turned off by hand.
+.PP
 The kernel mounts the memory file systems
 .IR /tmp ,
 .I /run

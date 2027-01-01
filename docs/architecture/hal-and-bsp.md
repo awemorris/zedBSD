@@ -689,6 +689,10 @@ describe what a person sees and how to turn it off). The decision and the wait
 belong to the generic kernel (`src/kern/panic.c`); the platform supplies only the
 last step, the hook `kern_platform_panic_reset()`.
 
+The end of an init that ran for a minute or more resets the machine the same
+way, once the volumes are written out
+([kernel-and-hal](kernel-and-hal.md#when-init-ends)).
+
 How the generic kernel gets there:
 
 1. The first CPU into the panic path (through `kern_fatal()`, through the

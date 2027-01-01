@@ -286,6 +286,8 @@ se_users_copy(
 			row->admin = 1;
 		if ((list[index].flags & KL_MACHINE_USER_NETWORK) != 0U)
 			row->network = 1;
+		if ((list[index].flags & KL_MACHINE_USER_AUTOMATIC) != 0U)
+			row->automatic = 1;
 		if ((list[index].flags & KL_MACHINE_USER_SELF) != 0U)
 			row->self = 1;
 		users->row_count++;

@@ -98,6 +98,7 @@ int __real_accept4(int descriptor, struct sockaddr *address, socklen_t *length, 
 
 /* The fakes of the compositor's other parts. */
 int kwl_system_dialog_showing(void) { return 0; }
+int kwl_system_account_running(void) { return 0; }
 int kwl_text_input_secret(struct kwl_server *server) { (void)server; return 0; }
 int kwl_text_input_enabled(struct kwl_server *server) { (void)server; return 1; }
 int kwl_network_secret(void) { return 0; }

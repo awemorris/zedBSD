@@ -13,25 +13,29 @@
  * destination's way, since what it would replace is the destination itself.
  * Nothing is moved: only the parser and the collision question are asked.
  * The log line of a dropped list has its length only when KL_LOG_TEXT is 1.
+ * A dropped picture is a new file of the folder, never over one that is there.
  */
 
 #include "userland/desktop/files/dnd.c"
 
 #include "userland/desktop/files/ops.h"
 
+#include <limits.h>
 #include <stdarg.h>
 
 static int failures;
 
-/* The last line of the log, and the list the window gives (NULL for none). */
+/* The last line of the log, and the list or the picture the window gives (NULL for none). */
 static char last_line[256];
 static const char *dropped_list;
+static const char *dropped_picture;
 
 static void check_path(const char *uri, const char *expected);
 static void check_dropped(const char *uri);
 static void check_own_host(void);
 static void check_free(const char *source, const char *destination);
 static void check_log(const char *value, const char *expected);
+static void check_picture(const char *folder, const char *data, const char *name);
 
 /* The log and the window calls dnd.c names; only the reading of a drop is reached here. */
 void
@@ -90,6 +94,14 @@ kl_window_receive_drop(
 	unsigned *type)
 {
 	(void)window;
+	if (dropped_picture != NULL) {
+		*data = strdup(dropped_picture);
+		if (*data == NULL)
+			return ENOMEM;
+		*length = strlen(dropped_picture);
+		*type = KL_DROP_IMAGE;
+		return 0;
+	}
 	if (dropped_list == NULL)
 		return ENOTSUP;
 	*data = strdup(dropped_list);
@@ -113,6 +125,10 @@ kl_window_finish_drop(
 int
 main(void)
 {
+	char folder[] = "/build/tmp/files-drop-XXXXXX";
+	char made[PATH_MAX];
+	char *top;
+
 	/* The slashes at the end go, however they are written. */
 	check_path("file:///a/dir", "/a/dir");
 	check_path("file:///a/dir/", "/a/dir");
@@ -140,6 +156,20 @@ main(void)
 	check_log(NULL, "DND receive items=1");
 	check_log("0", "DND receive items=1");
 	check_log("1", "DND receive bytes=13 items=1");
+
+	/* Pictures, each a file of its own. */
+	top = getcwd(NULL, 0U);
+	if (top == NULL)
+		return 1;
+	snprintf(made, sizeof(made), "%s%s", top, folder);
+	free(top);
+	if (mkdtemp(made) == NULL) {
+		printf("FAIL no folder: %d\n", errno);
+		return 1;
+	}
+	check_picture(made, "first", "Image.png");
+	check_picture(made, "second", "Image 2.png");
+	check_picture(made, "third", "Image 3.png");
 
 	/* Tells how it went. */
 	if (failures != 0) {
@@ -187,6 +217,53 @@ check_log(
 	differs = strcmp(last_line, expected);
 	if (differs != 0) {
 		printf("FAIL the log has \"%s\", not \"%s\"\n", last_line, expected);
+		failures++;
+	}
+}
+
+/* Checks the file a dropped picture becomes: its name in the folder, and what it holds. */
+static void
+check_picture(
+	const char *folder,
+	const char *data,
+	const char *name)
+{
+	struct fm_window window;
+	char path[PATH_MAX];
+	char expected[PATH_MAX];
+	char held[64];
+	FILE *file;
+	size_t length;
+	int differs;
+	int error;
+
+	/* The drop. */
+	memset(&window, 0, sizeof(window));
+	dropped_picture = data;
+	error = fm_dnd_receive_content(&window, folder, path, sizeof(path));
+	dropped_picture = NULL;
+
+	/* Its name. */
+	(void)snprintf(expected, sizeof(expected), "%s/%s", folder, name);
+	differs = strcmp(path, expected);
+	if (error != 0 || differs != 0) {
+		printf("picture: error %d, \"%s\", not \"%s\"\n", error, path, expected);
+		failures++;
+		return;
+	}
+
+	/* What it holds. */
+	length = 0U;
+	file = fopen(path, "rb");
+	if (file != NULL) {
+		length = fread(held, 1U, sizeof(held), file);
+		(void)fclose(file);
+	}
+	differs = 1;
+	if (length == strlen(data))
+		differs = memcmp(held, data, length);
+	if (differs != 0) {
+		printf("picture: %s does not hold what was dropped\n", name);
 		failures++;
 	}
 }

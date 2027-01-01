@@ -8,19 +8,28 @@
 /*
  * Image Viewer: the parts that know neither Wayland nor Vulkan.
  *
- * An image (image.c) is decoded once into premultiplied 0xAARRGGBB words
- * on the CPU (transparent parts are laid over a checkerboard only as it is
- * shown, so that every texel is opaque), with levels of halves for showing it small, and the
- * composed frames of an animated GIF.  The presenter (present.c) keeps the
- * levels in textures and draws the image as one quad where the view
- * (view.c) places it: its scale, where it is scrolled to and its quarter
- * turns.  Over it goes a canvas of the viewer's own words and cards,
- * drawn on the CPU (draw.c) only when they change.  The images of the
- * folder (folder.c) are gone through in order.
+ * An image (image.c) is read once as premultiplied 0xAARRGGBB words, with
+ * levels of halves for showing it small, and the composed frames of an
+ * animated GIF: a helper that can do nothing but compute decodes it, and the
+ * pixels are a copy of what it wrote, in one piece.  Transparent parts are
+ * laid over a checkerboard only as it is shown, so that every texel is
+ * opaque.  The presenter (present.c) keeps the levels in textures and draws
+ * the image as one quad where the view (view.c) places it: its scale, where
+ * it is scrolled to and its quarter turns.  Over it goes a canvas of the
+ * viewer's own words and cards, drawn on the CPU (draw.c) only when they
+ * change.  The images of the folder (folder.c) are gone through in order.
+ *
+ * The window's thread never waits for an image: one at a time is being read
+ * (load.c), the viewer's tick looks at it without waiting, and what it turns
+ * into (the image shown, or a neighbour held) is decided when it is done.
+ * Going on through the images faster than they are read skips to the one
+ * asked for last (view.c).
  */
 
 #ifndef IMAGEVIEW_IMAGEVIEW_H
 #define IMAGEVIEW_IMAGEVIEW_H
+
+#include "userland/desktop/preview/client.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -41,14 +50,8 @@ struct kl_text;
 /* The longest file name the folder keeps. */
 #define IV_NAME_MAX		256
 
-/* The most levels of halves an image has (32768 pixels down to one). */
-#define IV_LEVELS_MAX		16U
-
-/* The largest image kept at its full size, in pixels (larger ones are halved until they fit). */
-#define IV_IMAGE_PIXELS_MAX	(64U * 1024U * 1024U)
-
-/* The most memory the frames of one animated GIF may take, in bytes (more: its first frame only). */
-#define IV_FRAMES_BYTES_MAX	(256U * 1024U * 1024U)
+/* The most levels of halves an image has, as many as a view does. */
+#define IV_LEVELS_MAX		PREVIEW_VIEW_LEVELS_MAX
 
 /* How many applications Open With offers, and the longest name of one shown. */
 #define IV_OPENERS		8
@@ -56,6 +59,12 @@ struct kl_text;
 
 /* How long a slideshow shows each image, in milliseconds. */
 #define IV_SLIDESHOW_MS		3000U
+
+/* How long an image may take to open before the window says it is opening, in milliseconds. */
+#define IV_LOADING_MS		300U
+
+/* The longest the viewer waits before it looks at an image being read, in milliseconds. */
+#define IV_LOAD_LOOK_MS		4
 
 /* The modifiers of an input. */
 #define IV_MOD_SHIFT		0x01U
@@ -178,18 +187,19 @@ struct iv_canvas {
 };
 
 /*
- * One level of an image: its opaque premultiplied pixels (0xAARRGGBB, a
- * row of width words after another) and its size.  Level 0 is the image
- * itself; each further level is half the one before, rounded up.
+ * One level of an image: its premultiplied pixels (0xAARRGGBB, a row of
+ * width words after another) and its size.  Level 0 is the image itself;
+ * each further level is half the one before, rounded up.  The pixels belong
+ * to the image's view.
  */
 struct iv_level {
-	uint32_t *pixels;
+	const uint32_t *pixels;
 	int width;
 	int height;
 };
 
 /*
- * A decoded image, or the reason it could not be decoded.
+ * A read image, or the reason it could not be read.
  *
  * width and height are level 0's (the image turned as its EXIF orientation
  * says, and halved when it was larger than the viewer keeps);
@@ -199,6 +209,12 @@ struct iv_level {
  * pixels are then the first frame, and the image has no further levels.
  * error is 0 for an image that can be shown, otherwise an errno value with
  * reason saying why in the viewer's words.
+ *
+ * view is a copy of what the helper that decoded the file wrote, in one
+ * piece of memory, which every level and frame points into.  The tables
+ * frames and delays are allocations of their own.  The image owns all of it
+ * until iv_image_free.  started is when the reading began (iv_clock), for the
+ * log.
  */
 struct iv_image {
 	char path[IV_PATH_MAX];
@@ -207,10 +223,11 @@ struct iv_image {
 	int height;
 	int file_width;
 	int file_height;
-	int has_alpha;
+	struct preview_view view;
+	uint64_t started;
 	struct iv_level levels[IV_LEVELS_MAX];
 	size_t level_count;
-	uint32_t **frames;
+	const uint32_t **frames;
 	unsigned *delays;
 	size_t frame_count;
 	int error;
@@ -228,6 +245,34 @@ struct iv_folder {
 	size_t count;
 	size_t index;
 	time_t modified;
+};
+
+/* What the image being read is for. */
+enum iv_load_use {
+	IV_LOAD_NONE = 0,
+	IV_LOAD_OPEN,
+	IV_LOAD_NEXT,
+	IV_LOAD_PREVIOUS,
+	IV_LOAD_SHOW
+};
+
+/*
+ * The one image being read ahead of being shown: what it is for, the image
+ * it fills, the helper reading it, when that began, and for an opened file
+ * the folder read for it, which replaces the viewer's when it is shown.
+ * place is the image's place in the viewer's folder, for one read from it
+ * (ahead, or to be shown).  slow is set once an opening has taken
+ * IV_LOADING_MS, when the window says so.  An image refused at its start has
+ * no helper and is done at once.
+ */
+struct iv_load {
+	enum iv_load_use use;
+	struct iv_image *image;
+	struct preview_pending pending;
+	uint64_t started;
+	struct iv_folder folder;
+	size_t place;
+	int slow;
 };
 
 /*
@@ -285,7 +330,16 @@ struct iv_animation {
  * from slide_from to 0 after the next image came in.
  *
  * current is the image shown; previous and next hold the neighbours once
- * decoded ahead (NULL before).  image_serial changes whenever current
+ * read ahead (NULL before).  load is the one image being read; while it is
+ * read for opening, the image and the folder shown stay as they were.
+ *
+ * folder.index is the place of the image shown.  wanting is set while an
+ * image of the folder asked for is being read to be shown (load.use is then
+ * IV_LOAD_SHOW): wanted is the place asked for last, which need not be the
+ * one being read, and wanted_slow is set once the wait has taken long, until
+ * that image is shown.  departed is set while the image shown is no longer
+ * in the folder (moved to the trash, or taken away), so that folder.index is
+ * not its place.  image_serial changes whenever current
  * changes, and frame_serial whenever the frame of an animated GIF shown
  * changes, for the presenter.  ui_dirty says the canvas of words and
  * cards must be drawn again; dirty that a frame must be shown.  chip_*
@@ -307,6 +361,11 @@ struct iv_app {
 	struct iv_image *previous;
 	struct iv_image *next;
 	struct iv_folder folder;
+	struct iv_load load;
+	int wanting;
+	size_t wanted;
+	int wanted_slow;
+	int departed;
 	int has_image;
 	/* The presenter requested CPU image drawing after a texture allocation failed. */
 	int cpu_image;
@@ -400,10 +459,10 @@ struct iv_place {
 #define IV_CARD_RADIUS		18
 
 /* The images (image.c). */
-int iv_image_load(struct iv_image *image, const char *path, int max_dimension);
+int iv_image_begin(struct iv_image *image, const char *path, int max_dimension, struct preview_pending *pending);
+int iv_image_follow(struct iv_image *image, struct preview_pending *pending);
 void iv_image_free(struct iv_image *image);
 uint32_t iv_image_shown(uint32_t pixel, int x, int y);
-int iv_image_orientation(const unsigned char *data, size_t size);
 int iv_image_is_name(const char *name);
 
 /* The folder (folder.c). */
@@ -422,6 +481,9 @@ void iv_app_event(struct iv_app *app, const struct iv_event *event);
 void iv_app_action(struct iv_app *app, enum iv_action action);
 int iv_app_tick(struct iv_app *app, uint64_t now);
 int iv_app_prefetch(struct iv_app *app);
+void iv_view_show(struct iv_app *app, struct iv_image *image, int keep_neighbours);
+void iv_view_arrive(struct iv_app *app, struct iv_image *image);
+void iv_view_overdue(struct iv_app *app, uint64_t elapsed);
 double iv_app_fit_scale(const struct iv_app *app);
 double iv_app_content_width(const struct iv_app *app);
 double iv_app_content_height(const struct iv_app *app);
@@ -442,6 +504,11 @@ void iv_app_layout(struct iv_app *app);
 void iv_app_chosen(struct iv_app *app, const char *path);
 void iv_app_removed(struct iv_app *app);
 void iv_app_slideshow(struct iv_app *app, int on);
+
+/* The one image being read ahead of being shown (load.c). */
+int iv_load_begin(struct iv_app *app, enum iv_load_use use, const char *path);
+void iv_load_cancel(struct iv_app *app);
+void iv_load_tick(struct iv_app *app, uint64_t now, int *due);
 
 /* The application and the window Open With starts programs from (<keiland/keiland.h>). */
 struct kl_app;

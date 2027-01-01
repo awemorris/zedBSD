@@ -205,6 +205,7 @@ msg	Mail reads with IMAP and sends with SMTP. With Gmail, use an app password.	M
 msg	For this address, go back and choose Outlook.com.	Gehen Sie für diese Adresse zurück und wählen Sie Outlook.com.
 msg	For this address, go back and choose Google.	Gehen Sie für diese Adresse zurück und wählen Sie Google.
 msg	For this address, go back and choose Apple Account.	Gehen Sie für diese Adresse zurück und wählen Sie Apple Account.
+msg	With iCloud, use an app-specific password made at account.apple.com.	Verwenden Sie für iCloud ein auf account.apple.com erstelltes app-spezifisches Passwort.
 msg	Write the email address and its password.	Geben Sie die E-Mail-Adresse und das Passwort ein.
 msg	A server is not written right.	Ein Server ist nicht richtig angegeben.
 msg	Signing in...	Anmeldung läuft...

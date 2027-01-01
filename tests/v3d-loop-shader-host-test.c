@@ -41,6 +41,9 @@
 #define TEST_UBO_MAX_BYTES	4096U
 #define TEST_STEP_LIMIT		2000000U
 #define TEST_CASES_PER_SHADER	200U
+
+/* The operations whose branches the interpreter counts a loop's passes of. */
+#define TEST_BRANCH_MAX		8192U
 #define TEST_PATH_MAX		1024U
 #define TEST_IR_MAX_VALUES	16384U
 
@@ -103,6 +106,9 @@ struct test_inputs {
 	uint32_t frag_z_bits;
 	uint32_t front_facing;
 	uint32_t swap_red_blue;
+
+	/* How many more passes the lanes beside this one run of each loop. */
+	uint32_t neighbor_passes;
 };
 
 /* Result of interpreting one fragment shader invocation. */
@@ -295,7 +301,10 @@ main(
 		"paint_blend_frag",
 		"paint_mirror_frag",
 		"paint_shadow_frag",
-		"paint_filter_frag"
+		"paint_filter_frag",
+		"mview_pixel_fragment_shader",
+		"mview_pixel_cutout_shader",
+		"own_in_if"
 	};
 	const char *mode;
 	size_t index;
@@ -378,7 +387,7 @@ main(
 	if (failed != 0)
 		failures++;
 
-	/* Runs all seven browser fragment shaders across 200 inputs each. */
+	/* Runs the browser's, mview's and this test's fragment shaders across 200 inputs each. */
 	for (index = 0; index < sizeof(shaders) / sizeof(shaders[0]); index++) {
 		failed = test_browser_shader(argv[1], shaders[index]);
 		if (failed != 0)
@@ -1202,6 +1211,7 @@ run_qpu_interpreter(
 	uint32_t uniform_count;
 	enum test_reg_state reg_state[64];
 	uint32_t reg_bits[64];
+	uint32_t passes[TEST_BRANCH_MAX];
 	uint32_t tmu_fifo[16];
 	uint32_t tmu_head;
 	uint32_t tmu_tail;
@@ -1252,6 +1262,7 @@ run_qpu_interpreter(
 	}
 
 	/* Materializes the flat uniform stream in exact op order, mirroring the driver's uniform builder. */
+	memset(passes, 0, sizeof(passes));
 	uniform_count = 0;
 	for (index = 0; index < cap->op_count; index++) {
 		op = &cap->ops[index];
@@ -1389,6 +1400,14 @@ run_qpu_interpreter(
 			case BCM2711_QPU_BRANCH_ALL_NOT_A:
 			case BCM2711_QPU_BRANCH_LANE0_NOT_A:
 				branch_taken = flag_a == 0 ? 1U : 0U;
+
+				/* A loop's body runs on for this lane, done with it, while a lane beside it goes round. */
+				if (branch_taken == 0U && pc < TEST_BRANCH_MAX && passes[pc] < inputs->neighbor_passes) {
+					branch_taken = 1U;
+					passes[pc]++;
+				} else if (branch_taken == 0U && pc < TEST_BRANCH_MAX) {
+					passes[pc] = 0U;
+				}
 				break;
 			default:
 				res->error = "unknown branch condition";
@@ -1971,12 +1990,13 @@ run_ir_interpreter(
 			values[inst->dst] = bits_of_float(1.0f / sqrtf(float_of_bits(values[inst->src[0]])));
 			break;
 		case DRV_GPU_IR_SQRT:
+			/* The product with the inverse root the lowering makes it, whose last bit may differ from sqrtf()'s. */
 			a = values[inst->src[0]];
 			fa = float_of_bits(a);
 			if ((a & 0x7fffffffU) == 0 || a == 0x7f800000U)
 				values[inst->dst] = a;
 			else
-				values[inst->dst] = bits_of_float(sqrtf(fa));
+				values[inst->dst] = bits_of_float(fa * (1.0f / sqrtf(fa)));
 			break;
 		case DRV_GPU_IR_EXP2:
 			values[inst->dst] = bits_of_float(exp2f(float_of_bits(values[inst->src[0]])));
@@ -2472,6 +2492,33 @@ fill_shader_inputs(
 		return;
 	}
 
+	/* mview's lit shaders: a scene of 26 vec4, a material and the three inputs. */
+	match = strncmp(name, "mview_", 6);
+	if (match == 0) {
+		inputs->ubo_bytes = 26U * 16U;
+		for (index = 0; index < 104U; index++)
+			ubo_write_word(inputs, index * 4U, bits_of_float(rng_range(rng, -1.0f, 1.0f)));
+
+		/* The colours and the attenuations are positive, as a scene's are. */
+		for (index = 80U; index < 104U; index++)
+			ubo_write_word(inputs, index * 4U, bits_of_float(rng_range(rng, 0.1f, 1.0f)));
+		for (index = 28U; index < 31U; index++)
+			inputs->push[index] = bits_of_float(rng_unit(rng));
+		inputs->push[31] = bits_of_float(rng_range(rng, 1.0f, 32.0f));
+		for (index = 0; index < key->varying_count; index++)
+			inputs->varyings[index] = bits_of_float(rng_range(rng, -1.0f, 1.0f));
+		return;
+	}
+
+	/* The loop in a condition: three of four inputs run it, for up to its six passes. */
+	match = strcmp(name, "own_in_if");
+	if (match == 0) {
+		inputs->varyings[0] = bits_of_float((case_index & 3U) != 1U ? 1.0f : -1.0f);
+		for (index = 1U; index < 4U; index++)
+			inputs->varyings[index] = bits_of_float(rng_range(rng, -0.1f, 0.4f));
+		return;
+	}
+
 	/* Filter point shader: covers flood, matrix, shadow shade, copy and coverage modes. */
 	inputs->ubo_bytes = 64U * 16U;
 	w = 64.0f;
@@ -2563,6 +2610,7 @@ test_browser_shader(
 	rng.state = 0x123456789abcdef0ULL ^ (uint64_t)word_count;
 	for (case_index = 0; case_index < TEST_CASES_PER_SHADER; case_index++) {
 		fill_shader_inputs(name, &key, case_index, &rng, &inputs);
+		inputs.neighbor_passes = case_index % 3U;
 		error = run_qpu_interpreter(&cap, &inputs, &qpu_res);
 		if (error != 0) {
 			printf("FAIL %s case %u: QPU interpreter error (%d): %s at pc=%u reg=%u\n",

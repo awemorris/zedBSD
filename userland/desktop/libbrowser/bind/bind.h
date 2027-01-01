@@ -1750,10 +1750,23 @@ struct bind_key {
 #define BIND_POINTER_NONE 3
 
 /*
+ * One of the movements a pointermove stands for: its place in the viewport,
+ * in the units of bind_mouse, and when it was made (monotonic microseconds).
+ */
+struct bind_move {
+	double client_x;
+	double client_y;
+	int64_t made_us;
+};
+
+/*
  * The pointer a PointerEvent says it comes from, for bind_fire_pointer_event:
  * its number, its kind (BIND_POINTER_MOUSE, BIND_POINTER_TOUCH or
  * BIND_POINTER_PEN), whether it is the primary pointer of its kind, the
- * size of its contact in CSS pixels, and its pressure from 0 to 1.
+ * size of its contact in CSS pixels, and its pressure from 0 to 1.  moves
+ * are the movements a merged pointermove stands for, the oldest first and
+ * its own place last (move_count 0: it stands for itself alone); the caller
+ * keeps them only for the call.
  */
 struct bind_pointer {
 	int32_t id;
@@ -1762,6 +1775,8 @@ struct bind_pointer {
 	double width;
 	double height;
 	double pressure;
+	const struct bind_move *moves;
+	size_t move_count;
 };
 
 struct bind_window;
@@ -2771,7 +2786,7 @@ int bind_fire_mouse_event_ex_covered(struct vm_cover cover, struct bind_window *
 #define BIND_CLICK_USER		1
 #define BIND_CLICK_APART	2
 int bind_click_follow(struct bind_window *window, struct dom_element *element, int user);
-int bind_click_activate(struct bind_window *window, struct dom_element *element, const struct bind_mouse *mouse, int *handled);
+int bind_click_activate(struct bind_window *window, struct dom_element *element, const struct bind_mouse *mouse, int selected, int *handled);
 int bind_click_made_summary(struct bind_window *window, struct dom_element *details);
 int bind_click_targeted(struct dom_element *element);
 int bind_target_named(struct dom_element *element, struct dom_element *submitter);

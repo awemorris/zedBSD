@@ -129,7 +129,42 @@ void
 kern_gpu_pool_set(
 	kern_gpu_pool_read_t read);
 
+/*
+ * The memory the GPUs hold for one process, in bytes: system memory,
+ * memory of the GPU's own, and buffers other processes made that it opened.
+ * A buffer is in system or local of the process that made it alone.
+ */
+struct kern_gpu_memory {
+	uint64_t system_bytes;
+	uint64_t local_bytes;
+	uint64_t imported_bytes;
+};
+
+/*
+ * Counts the memory the GPUs hold for the process with an ID into memory,
+ * which is zero on entry.  Returns 1, or 0 when a driver the process uses
+ * does not tell.
+ */
+typedef int (*kern_gpu_memory_read_t)(int32_t pid, struct kern_gpu_memory *memory);
+
+/*
+ * Installs the function that counts a process's GPU memory; the GPU
+ * framework calls it when a device registers, always with the same one.
+ */
+void
+kern_gpu_memory_set(
+	kern_gpu_memory_read_t read);
+
 #ifndef KERN_HEADER_DRIVER_ONLY
+/*
+ * Counts a process's GPU memory.  Returns 1, or 0 with zeros when it is not
+ * known: no GPU registered, or a driver that does not tell.
+ */
+int
+kern_gpu_memory_read(
+	int32_t pid,
+	struct kern_gpu_memory *memory);
+
 /* The sysctl tree's own calls and limit, which only the kernel uses. */
 
 void

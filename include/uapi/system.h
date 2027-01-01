@@ -892,6 +892,79 @@ _Static_assert(offsetof(struct system_mqueue_info, name) == 56U,
 #define KERN_SYSTEM_CONSOLE_LOG                                             \
 	_IOW(KERN_SYSTEM_IOC_GROUP, 31, uint32_t)
 
+/*
+ * The memory one process uses.  Set pid, version
+ * (KERN_SYSTEM_PROCESS_MEMORY_VERSION) and struct_size, with every other
+ * field zero.  All sizes are in bytes, and every field has a fixed width so
+ * one layout serves ILP32 and LP64 processes.
+ *
+ * resident is every page in memory that the process maps, and shared the
+ * part of it that files and shared memory hold.  A page that several
+ * processes map counts whole in each of them.  Memory of the kernel (page
+ * tables), a device's memory that the process maps, and pages on swap are
+ * not in it.  A process without an address space has zeros.
+ *
+ * With KERN_SYSTEM_PROCESS_MEMORY_DETAIL in flags the pages are measured
+ * one by one, which takes longer the more memory the process has: unique is
+ * the pages no other mapping has, proportional is every page divided by the
+ * number of its mappings, and swapped is the pages on swap.  resident and
+ * shared are from the same measure then, so unique <= proportional <=
+ * resident.  A page that one process maps twice has two mappings.  The sum
+ * of proportional over all processes is the memory they map together.  Only
+ * root and a caller with the process's user are given these; others have
+ * resident and shared alone.
+ *
+ * gpu_system and gpu_local are the system memory and the GPU's own memory
+ * that the GPU drivers hold for the process: the buffers it made, and the
+ * page tables and command buffers of its opens.  They are not in resident
+ * nor in the fields of the measure, also when the process maps a buffer, so
+ * gpu_system can be added to proportional.  gpu_imported is the buffers of
+ * other processes that it opened; each is in gpu_system or gpu_local of the
+ * process that made it, so it is not to be added to them.  The count is
+ * for the process that opened the GPU, and for any caller.
+ *
+ * valid names the groups of fields that are filled in; a reader shows the
+ * others as not known.
+ *
+ * Errors: EINVAL for another version, size or flag, ENOENT for a pid no
+ * process has, and ENOTTY from a kernel without this request.
+ */
+#define KERN_SYSTEM_PROCESS_MEMORY_VERSION	1U
+
+/* What a caller asks for in flags. */
+#define KERN_SYSTEM_PROCESS_MEMORY_DETAIL	0x1U	/* measure the pages */
+
+/* What an answer has, in valid. */
+#define KERN_SYSTEM_PROCESS_MEMORY_HAS_RESIDENT	0x1U	/* resident and shared */
+#define KERN_SYSTEM_PROCESS_MEMORY_HAS_DETAIL	0x2U	/* proportional, unique and swapped */
+#define KERN_SYSTEM_PROCESS_MEMORY_HAS_GPU	0x4U	/* gpu_system, gpu_local and gpu_imported */
+
+struct system_process_memory {
+	int32_t pid;
+	uint32_t version;
+	uint32_t struct_size;
+	uint32_t flags;
+	uint32_t valid;
+	uint32_t reserved0;
+	uint64_t resident;
+	uint64_t shared;
+	uint64_t proportional;
+	uint64_t unique;
+	uint64_t swapped;
+	uint64_t gpu_system;
+	uint64_t gpu_local;
+	uint64_t gpu_imported;
+	uint64_t reserved[4];
+};
+
+_Static_assert(sizeof(struct system_process_memory) == 120U,
+    "process memory ABI must be identical on ILP32 and LP64");
+_Static_assert(offsetof(struct system_process_memory, resident) == 24U,
+    "process memory sizes offset is an ABI contract");
+
+#define KERN_SYSTEM_GET_PROCESS_MEMORY                                      \
+	_IOWR(KERN_SYSTEM_IOC_GROUP, 32, struct system_process_memory)
+
 #ifdef __cplusplus
 }
 #endif

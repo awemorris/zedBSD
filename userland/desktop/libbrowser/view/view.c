@@ -103,12 +103,6 @@
 /* The most places find_next moves in one round. */
 #define VIEW_FIND_STEPS_MAX	1000
 
-/* How long a scroll rests before what it brought under the pointer is told of the pointer, in nanoseconds. */
-#define VIEW_OVER_REST_NS	100000000U
-
-/* How long after a layout what it brought under the pointer is told of the pointer, in nanoseconds (about a frame). */
-#define VIEW_OVER_LAYOUT_NS	16000000U
-
 /*
  * How long one browser_view_process spends on the requests that ended (the
  * scripts that arrived run in their callbacks), in nanoseconds: the rest
@@ -668,6 +662,9 @@ struct browser_view {
 	uint64_t press_frame;
 	/* When the program handed over the input that runs now, which waited for the view's own thread (0: it did not wait). */
 	int64_t input_us;
+	/* The movements the move of the pointer that runs now merged (NULL: none), owned by the mailbox entry that runs. */
+	const struct bind_move *moves;
+	size_t move_count;
 	/* Who the keys go to (view_focus_settle): the frame of another agent (0: the page), the origin of the page's document that has them, and when that last changed. */
 	uint64_t owner_frame;
 	struct bind_origin owner_origin;
@@ -693,14 +690,6 @@ struct browser_view {
 	int pointer_inside;
 	/* Whether that place is a tap's, whose finger is gone: what comes under it is not told of a pointer. */
 	int pointer_tapped;
-	/*
-	 * The scroll, the time of the inner scroller's mark and the count of the page's layouts at the last round, and when
-	 * the pointer is told what a scroll or a layout brought under it (wb_os_monotonic_ns; 0: neither since it was).
-	 */
-	layout_unit over_scroll_y;
-	double over_shown_due;
-	uint32_t over_layout;
-	uint64_t over_due;
 	int press_button;
 	unsigned buttons_down;
 	/* The mouse's buttons whose press was given up for a drag (view_press_give_up): their releases are nobody's. */
@@ -2672,32 +2661,21 @@ view_over_settle(
 	struct browser_view *view)
 {
 	struct page_pointer pointer;
-	uint64_t now;
 	int canceled;
 	int error;
+	int due;
 
-	/* No page, nothing scrolled. */
-	if (view->page == NULL) {
-		view->over_due = 0;
-		return;
-	}
-
-	/* A scroll since the last round, of the page or of a scroller in it (whose mark's time only ends otherwise), puts it off. */
-	now = wb_os_monotonic_ns();
-	if (view->scroll_y != view->over_scroll_y || view->page->scroll_shown_due > view->over_shown_due)
-		view->over_due = now + VIEW_OVER_REST_NS;
-	view->over_scroll_y = view->scroll_y;
-	view->over_shown_due = view->page->scroll_shown_due;
-
-	/* A layout since then may have moved or taken away what was under the pointer (it does not put off a round that waits). */
-	if (view->page->layout_serial != view->over_layout && view->over_due == 0 && !view->pointer_tapped)
-		view->over_due = now + VIEW_OVER_LAYOUT_NS;
-	view->over_layout = view->page->layout_serial;
-	if (view->over_due == 0 || now < view->over_due)
+	/* No page, nothing came under the pointer. */
+	if (view->page == NULL)
 		return;
 
-	/* It rests: told once, when the pointer is the page's. */
-	view->over_due = 0;
+	/* The round is noted; what it brought under the pointer is told once its time came. */
+	page_over_note(view->page, (double)view->scroll_y, !view->pointer_tapped);
+	due = page_over_take(view->page);
+	if (!due)
+		return;
+
+	/* The pointer left the page, a button is held, or a frame, a drag or an open picker has it. */
 	if (!view->pointer_inside || view->buttons_down != 0U || view->hover_frame != 0)
 		return;
 	if (view->drag_page == view->page || page_picker_shown(view->page))
@@ -2719,27 +2697,23 @@ static int
 view_over_timeout(
 	const struct browser_view *view)
 {
+	uint64_t due;
 	uint64_t now;
+	int layouts;
 
-	/* Nothing waits yet. */
-	if (view->over_due == 0) {
-		/* No page, or no mouse that rests over it. */
-		if (view->page == NULL || !view->pointer_inside || view->pointer_tapped)
-			return -1;
-
-		/* The frame drawn after the last round laid the page out: another round notes that soon, whatever else comes. */
-		if (view->page->layout_serial != view->over_layout)
-			return (int)(VIEW_OVER_LAYOUT_NS / 1000000U);
-
-		/* Nothing came under the pointer since it was told. */
+	/* No page, or nothing that waits for the pointer. */
+	if (view->page == NULL)
 		return -1;
-	}
+	layouts = view->pointer_inside && !view->pointer_tapped;
+	due = page_over_next(view->page, layouts);
+	if (due == UINT64_MAX)
+		return -1;
 
 	/* Up to the next millisecond. */
 	now = wb_os_monotonic_ns();
-	if (now >= view->over_due)
+	if (now >= due)
 		return 0;
-	return (int)((view->over_due - now + 999999U) / 1000000U);
+	return (int)((due - now + 999999U) / 1000000U);
 }
 
 /* Collects the page's heap while the view waits at most wait_ms (negative: no bound), when its collection is due soon; whether it did. */
@@ -3340,6 +3314,8 @@ browser_view_pointer_move(
 	if (error != 0)
 		return error;
 	view_pointer_at(view, x, y, 0, modifiers, &pointer);
+	pointer.moves = view->moves;
+	pointer.move_count = view->move_count;
 	error = page_pointer_mouse(view->page, PAGE_POINTER_MOVE, &pointer, &canceled);
 	if (error == 0 && !canceled)
 		error = page_list_box_drag(view->page, &pointer);
@@ -3795,7 +3771,7 @@ view_pointer_button_run(
 		wb_buffer_init(&link);
 		error = view_menu_link(view, &pointer, &link);
 		if (error == 0)
-			error = page_mouse_event(view->page, "contextmenu", &pointer, &menu);
+			error = page_mouse_menu(view->page, &pointer, &menu);
 		if (error != 0) {
 			wb_buffer_release(&link);
 			return error;
@@ -3846,13 +3822,13 @@ view_pointer_button_run(
 			return error;
 		view_pointer_at(view, x, y, button, modifiers, &pointer);
 		pointer.contact = contact;
-		error = page_mouse_event(view->page, "auxclick", &pointer, &menu);
+		error = page_mouse_click(view->page, &pointer, &menu);
 		if (error != 0)
 			return error;
 
 		/* The middle button's click the page did not cancel opens the link under it in a window behind the page. */
 		if (!menu && button == BROWSER_BUTTON_MIDDLE && view->page != NULL) {
-			error = page_link_click_apart(view->page, &pointer);
+			error = page_link_click_apart(view->page);
 			if (error != 0)
 				return error;
 		}
@@ -5556,6 +5532,20 @@ view_set_input_time(
 	int64_t input_us)
 {
 	view->input_us = input_us;
+}
+
+/*
+ * Tells the view the movements the move of the pointer that is about to run on
+ * the view's own thread merged (NULL, 0: none).
+ */
+void
+view_set_moves(
+	struct browser_view *view,
+	const struct bind_move *moves,
+	size_t move_count)
+{
+	view->moves = moves;
+	view->move_count = move_count;
 }
 
 /* Tells the frames of other agents which of them has the focus of the page, and reports the one a key goes to (0: the page). */

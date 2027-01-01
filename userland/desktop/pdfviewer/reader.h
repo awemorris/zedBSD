@@ -15,6 +15,7 @@
 
 #include <pdf.h>
 #include <stddef.h>
+#include <stdint.h>
 
 /* The times a document's helper may fail before the document is given up. */
 #define PV_READER_FAILURES_MAX	8U
@@ -72,6 +73,33 @@ int pv_reader_text(struct pv_reader *reader, size_t index, struct pdf_page_text 
 
 /* Frees a page's text; NULL does nothing. */
 void pv_text_free(struct pdf_page_text *text);
+
+/*
+ * Draws the part of a page whose top left is (left, top) in the page's
+ * pixels at scale (pixels a point) on white into pixels (width by height,
+ * 0xffRRGGBB, no padding).  flags receives the PDF_DISPLAY_* of the page.
+ * EINVAL also for a scale the helper does not draw at, and for an area
+ * without pixels or past what an int holds.  On a failure part of pixels
+ * may have been written.
+ */
+int pv_reader_draw(struct pv_reader *reader, size_t index, double scale, int left, int top, int width, int height, uint32_t *pixels, unsigned *flags);
+
+/*
+ * Reads the table of contents (NULL: none) and how the document asks to be
+ * shown (PDF_PAGE_MODE_*).  The outline is the caller's to free with
+ * pv_outline_free().  On a failure it is NULL and mode is
+ * PDF_PAGE_MODE_NONE.
+ */
+int pv_reader_outline(struct pv_reader *reader, struct pdf_document_outline **outline, unsigned *mode);
+
+/* Frees a table of contents; NULL does nothing. */
+void pv_outline_free(struct pdf_document_outline *outline);
+
+/*
+ * Finds the image at a point of a page (points from its top left); found is 0
+ * when there is none, and quad, the image's corners, is then left as it was.
+ */
+int pv_reader_image(struct pv_reader *reader, size_t index, double x, double y, double quad[8], int *found);
 
 /* 1 when the document has been given up, 0 otherwise. */
 int pv_reader_dead(const struct pv_reader *reader);

@@ -904,7 +904,9 @@ os_child_start(
 	if (error != 0)
 		return error;
 
-	/* The pipe the child reports a failure over. */
+	/* The pipe the child reports a failure over; neither end is a descriptor until it is made. */
+	read_end = -1;
+	write_end = -1;
 	error = os_child_status_pipe(&read_end, &write_end);
 	if (error != 0)
 		return error;

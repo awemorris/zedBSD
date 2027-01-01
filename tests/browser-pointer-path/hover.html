@@ -1,0 +1,11 @@
+<!DOCTYPE html><meta charset=utf-8><title>hover and the layouts of others</title>
+<style>body{margin:0} div{position:absolute;left:0;width:100px;height:60px;background:#9cf} #a{top:0} #a:hover{display:none} #z{top:300px} #m{top:100px} #m:hover{top:200px}</style>
+<div id=a></div><div id=m></div><div id=z></div>
+<script>
+var n=0,t0=0,first=1;
+for(const t of ['mouseover','mouseout']) document.addEventListener(t,e=>{
+  n++; if(n<30) console.log('TT',t,e.target.id||e.target.nodeName);
+  if(first){ first=0; for(const [at,w] of [[600,110],[1200,120],[1800,130]]) setTimeout(()=>{console.log('TT layout'); z.style.width=w+'px'; z.offsetWidth},at);
+    setTimeout(()=>console.log('TT count',n>12?'many':n), 2600); }
+},true);
+</script>

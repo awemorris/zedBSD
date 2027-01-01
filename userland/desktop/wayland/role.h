@@ -11,7 +11,8 @@
  * finite test run (--testing, with --timeout and --max-frames), or the
  * login screen (--greeter).  It knows nothing of the server: main.c hands
  * it what the options asked for and applies what it decides, so the host
- * tests run it alone.
+ * tests run it alone.  The same is done for the look (glass, solid or plain)
+ * the options ask for.
  */
 
 #ifndef KWL_ROLE_H
@@ -53,7 +54,36 @@ struct kwl_role {
 	const char *refusal;
 };
 
+/*
+ * What the options asked for about the look: a flag for each option that
+ * bears on it (given or not); --single is here too, as the plain look has
+ * no docked mode.
+ */
+struct kwl_look_request {
+	unsigned glass;
+	unsigned simple;
+	unsigned solid;
+	unsigned plain;
+	unsigned session;
+	unsigned greeter;
+	unsigned single;
+};
+
+/*
+ * The look that was decided: the glass look or the plain one, whether the
+ * glass look is drawn solid, whether the user's setting is left out of it,
+ * whether one window at a time is shown, always docked (single), and for a refusal the sentence that says why.
+ */
+struct kwl_look {
+	unsigned glass;
+	unsigned solid;
+	unsigned fixed;
+	unsigned single;
+	const char *refusal;
+};
+
 int kwl_role_resolve(const struct kwl_role_request *request, struct kwl_role *role);
+int kwl_look_resolve(const struct kwl_look_request *request, struct kwl_look *look);
 const char *kwl_role_name(unsigned role);
 
 #endif

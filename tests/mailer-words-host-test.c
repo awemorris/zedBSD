@@ -726,6 +726,9 @@ words_screens(
 	words_scene(mailer, "services");
 	mailer->view.choosing = 0;
 	words_scene(mailer, "form");
+	kl_field_set(&mailer->view.setup_address, "taro@icloud.com");
+	words_scene(mailer, "form-icloud");
+	kl_field_set(&mailer->view.setup_address, "");
 	ml_view_action(&mailer->view, ML_ACTION_CANCEL, test_now_us);
 
 	/* The form of an account there is, with Remove Account. */

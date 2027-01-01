@@ -6,11 +6,13 @@
  */
 
 /*
- * Opening documents in PDF Viewer's helper and reading their pages' sizes and
- * text (pdfviewer/reader.h), on a Linux host.  The same program is built three times, with PV_HELPER_PROGRAM naming
+ * Opening documents in PDF Viewer's helper and reading their pages' sizes,
+ * text, pixels, outline and images (pdfviewer/reader.h), on a Linux host.  The same program is built three times, with PV_HELPER_PROGRAM naming
  * the real keiland-pdf, a file that is not there and a helper that
  * misbehaves (pdfviewer-fake-helper.c); the first argument says which (real,
- * missing or fake) and the second where the documents are.  Run by
+ * missing or fake) and the second where the documents are.  A fourth mode,
+ * thread, is a build whose helper is a thread of this process: it runs the
+ * cases of the real helper and starts and stops one many times.  Run by
  * pdfviewer-reader-host-test.sh.
  */
 
@@ -24,8 +26,11 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
+#include <math.h>
 #include <pdf.h>
 #include <pthread.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -50,11 +55,24 @@
 #define TEST_ANY_MS		60000
 #define TEST_REFUSED_MS		1000
 
+/* How long the descriptors of a helper's thread may stay after it is stopped, and how often it is stopped. */
+#define TEST_SETTLE_MS		1000
+#define TEST_CHURN		100
+
+/* How far a corner of an image may be from where the document puts it, in points. */
+#define TEST_CORNER_SLACK	0.01
+
+/* The pixel the fake helper draws, as the reader has to give it: opaque. */
+#define TEST_FAKE_PIXEL		0xff123456U
+
 /* How many checks have failed in this run; the exit status follows it. */
 static int test_failures;
 
 /* Where the documents are, as the second argument names it. */
 static const char *test_documents;
+
+/* 1 when the helper is a thread, whose descriptors go a moment after it is stopped. */
+static int test_threaded;
 
 /* The cancel word of the readers that are never given up, which has to outlive them. */
 static int test_cancel;
@@ -64,6 +82,7 @@ static void test_real(void);
 static void test_missing(void);
 static void test_fake(void);
 static void test_short_file(void);
+static void test_churn(void);
 static void test_sizes(void);
 static void test_text(void);
 static void test_same_as_library(const struct pdf_page_text *text, const char *path, size_t index);
@@ -73,6 +92,17 @@ static void test_text_bad(void);
 static void test_die_once(void);
 static void test_pages_change(void);
 static void test_rewritten(void);
+static void test_draw(void);
+static void test_draw_refused(struct pv_reader *reader);
+static void test_draw_white(void);
+static void test_draw_area(struct pv_reader *reader, struct pdf_document *document, double scale, int left, int top, int width, int height);
+static uint32_t *test_direct(struct pdf_document *document, double scale, int left, int top, int width, int height, unsigned *flags);
+static void test_outline(void);
+static void test_image(void);
+static void test_tile_clear(void);
+static void test_tile_flags(void);
+static void test_outline_bad(void);
+static void test_quad_nan(void);
 static struct pv_reader *test_begin(const char *name, long *descriptors);
 static void test_end(struct pv_reader *reader, long descriptors, const char *name);
 static void test_ask(struct pv_reader *reader, size_t index, int expected, const char *what);
@@ -81,6 +111,7 @@ static void test_open(const char *name, const char *password, int expected, int 
 static void test_path(char *path, size_t size, const char *name);
 static void *test_cancel_later(void *argument);
 static long test_descriptors(void);
+static long test_descriptors_after(long before);
 static long long test_now_ms(void);
 static void test_check(int holds, const char *what);
 
@@ -95,6 +126,7 @@ main(
 	int real;
 	int missing;
 	int fake;
+	int thread;
 
 	/* A hung case ends the program rather than the run. */
 	(void)alarm(110U);
@@ -110,13 +142,22 @@ main(
 	real = strcmp(argv[1], "real");
 	missing = strcmp(argv[1], "missing");
 	fake = strcmp(argv[1], "fake");
+	thread = strcmp(argv[1], "thread");
+	if (thread == 0)
+		test_threaded = 1;
 
 	/* The cases of that program. */
-	if (real == 0) {
+	if (real == 0 || thread == 0) {
 		test_real();
 		test_short_file();
 		test_sizes();
 		test_text();
+		test_draw();
+		test_draw_white();
+		test_outline();
+		test_image();
+		if (thread == 0)
+			test_churn();
 	} else if (missing == 0) {
 		test_missing();
 	} else if (fake == 0) {
@@ -127,8 +168,12 @@ main(
 		test_die_once();
 		test_pages_change();
 		test_rewritten();
+		test_tile_clear();
+		test_tile_flags();
+		test_outline_bad();
+		test_quad_nan();
 	} else {
-		test_check(0, "the mode is real, missing or fake");
+		test_check(0, "the mode is real, missing, fake or thread");
 	}
 
 	/* A failed check fails the program. */
@@ -223,12 +268,15 @@ test_short_file(void)
 	struct pdfp_message reply;
 	struct stat information;
 	char path[1024];
+	long before;
+	long after;
 	int cancel;
 	int failed;
 	int file;
 	int error;
 
-	/* The document, and a helper to send it to. */
+	/* The descriptors before, the document, and a helper to send it to. */
+	before = test_descriptors();
 	test_path(path, sizeof(path), "one.pdf");
 	file = open(path, O_RDONLY);
 	test_check(file >= 0, "the document of the short case opens");
@@ -249,9 +297,40 @@ test_short_file(void)
 	error = pv_talk_open(&helper, file, (uint64_t)information.st_size + 10U, "", &reply);
 	test_check(error == EIO, "a file shorter than said is EIO");
 
-	/* Lets go of both. */
+	/* Lets go of both, and waits for the helper to be gone before the next case. */
 	pv_helper_stop(&helper);
 	(void)close(file);
+	after = test_descriptors_after(before);
+	test_check(after == before, "the short case leaves no descriptor");
+}
+
+/* Starting and stopping a helper many times leaves no descriptor. */
+static void
+test_churn(void)
+{
+	struct pv_helper helper;
+	long before;
+	long after;
+	int started;
+	int index;
+	int error;
+
+	/* The descriptors before. */
+	before = test_descriptors();
+
+	/* One helper after another, each stopped without a question. */
+	started = 0;
+	for (index = 0; index < TEST_CHURN; index++) {
+		error = pv_helper_start(&helper, &test_cancel);
+		if (error == 0)
+			started++;
+		pv_helper_stop(&helper);
+	}
+	test_check(started == TEST_CHURN, "churn: every helper starts");
+
+	/* Their descriptors go as their threads end. */
+	after = test_descriptors_after(before);
+	test_check(after == before, "churn: no descriptor is left");
 }
 
 /* The sizes of the three pages, whole and in part, and of pages there are not. */
@@ -586,6 +665,483 @@ test_rewritten(void)
 	test_end(reader, descriptors, "rewritten.pdf");
 }
 
+/* The pixels of a drawn page are the ones libpdf draws here, whole and in part. */
+static void
+test_draw(void)
+{
+	struct pv_reader *reader;
+	struct pdf_document *document;
+	char path[1024];
+	uint32_t pixel;
+	unsigned flags;
+	unsigned red;
+	unsigned green;
+	long descriptors;
+	int error;
+
+	/* The page with a drawing, in a helper and read here. */
+	reader = test_begin("draw.pdf", &descriptors);
+	if (reader == NULL)
+		return;
+	test_path(path, sizeof(path), "draw.pdf");
+	error = pdf_document_open(path, &document);
+	test_check(error == 0, "the library opens the drawing");
+	if (error != 0) {
+		test_end(reader, descriptors, "draw.pdf");
+		return;
+	}
+
+	/* The whole page at three scales, the larger ones in several tiles. */
+	test_draw_area(reader, document, 1.0, 0, 0, 612, 792);
+	test_draw_area(reader, document, 1.5, 0, 0, 918, 1188);
+	test_draw_area(reader, document, 2.7, 0, 0, 1652, 2138);
+
+	/* Just past one tile each way, one pixel, past the bottom right and past the top left. */
+	test_draw_area(reader, document, 2.7, 100, 200, 1025, 513);
+	test_draw_area(reader, document, 2.7, 400, 900, 1, 1);
+	test_draw_area(reader, document, 2.7, 1352, 1938, 600, 400);
+	test_draw_area(reader, document, 1.0, -30, -20, 200, 100);
+
+	/* The red rectangle covers (40, 242) to (240, 392): the pages compared are not empty ones. */
+	pixel = 0U;
+	error = pv_reader_draw(reader, 0U, 1.0, 140, 300, 1, 1, &pixel, &flags);
+	red = (pixel >> 16) & 0xffU;
+	green = (pixel >> 8) & 0xffU;
+	test_check(error == 0 && red > 180U && green < 60U, "draw: the red rectangle is there");
+
+	/* What cannot be drawn is refused, and the document stays. */
+	test_draw_refused(reader);
+	test_draw_area(reader, document, 1.0, 0, 0, 612, 792);
+
+	/* Lets go of both. */
+	pdf_document_close(document);
+	test_end(reader, descriptors, "draw.pdf");
+}
+
+/* Pages, scales and areas that are not drawn. */
+static void
+test_draw_refused(
+	struct pv_reader *reader)
+{
+	uint32_t pixel;
+	unsigned flags;
+	double none;
+	int error;
+
+	/* A page the document does not have. */
+	error = pv_reader_draw(reader, 1U, 1.0, 0, 0, 1, 1, &pixel, &flags);
+	test_check(error == EINVAL, "draw: a page past the last is EINVAL");
+
+	/* Scales below, above and not a number. */
+	none = strtod("nan", NULL);
+	error = pv_reader_draw(reader, 0U, 0.001, 0, 0, 1, 1, &pixel, &flags);
+	test_check(error == EINVAL, "draw: scale 0.001 is EINVAL");
+	error = pv_reader_draw(reader, 0U, 65.0, 0, 0, 1, 1, &pixel, &flags);
+	test_check(error == EINVAL, "draw: scale 65 is EINVAL");
+	error = pv_reader_draw(reader, 0U, none, 0, 0, 1, 1, &pixel, &flags);
+	test_check(error == EINVAL, "draw: a scale that is not a number is EINVAL");
+
+	/* An area without pixels, and one past what an int holds. */
+	error = pv_reader_draw(reader, 0U, 1.0, 0, 0, 0, 1, &pixel, &flags);
+	test_check(error == EINVAL, "draw: no columns is EINVAL");
+	error = pv_reader_draw(reader, 0U, 1.0, 0, 0, 1, -1, &pixel, &flags);
+	test_check(error == EINVAL, "draw: rows below 0 is EINVAL");
+	error = pv_reader_draw(reader, 0U, 1.0, INT_MAX, 0, 1, 1, &pixel, &flags);
+	test_check(error == EINVAL, "draw: a right edge past an int is EINVAL");
+	error = pv_reader_draw(reader, 0U, 1.0, 0, INT_MAX, 1, 1, &pixel, &flags);
+	test_check(error == EINVAL, "draw: a bottom edge past an int is EINVAL");
+}
+
+/* A page that draws nothing is all white. */
+static void
+test_draw_white(void)
+{
+	struct pv_reader *reader;
+	uint32_t *pixels;
+	unsigned flags;
+	long descriptors;
+	size_t count;
+	size_t other;
+	size_t at;
+	int error;
+
+	/* The first of the three pages has nothing on it. */
+	reader = test_begin("three.pdf", &descriptors);
+	if (reader == NULL)
+		return;
+	count = (size_t)1025 * 513;
+	pixels = calloc(count, sizeof(*pixels));
+	test_check(pixels != NULL, "white: the pixels are made");
+	if (pixels == NULL) {
+		test_end(reader, descriptors, "three.pdf");
+		return;
+	}
+
+	/* Four tiles, none of them written to the shared file. */
+	flags = 0x7fU;
+	error = pv_reader_draw(reader, 0U, 1.0, 0, 0, 1025, 513, pixels, &flags);
+	test_check(error == 0 && flags == 0U, "white: the page is drawn without flags");
+	other = 0U;
+	for (at = 0U; at < count; at++) {
+		if (pixels[at] != 0xffffffffU)
+			other++;
+	}
+	test_check(other == 0U, "white: every pixel is white");
+
+	/* Lets go of both. */
+	free(pixels);
+	test_end(reader, descriptors, "three.pdf");
+}
+
+/*
+ * Draws an area of the first page through the helper and with libpdf here and
+ * compares every pixel; outside the page the pixels have to be white.
+ */
+static void
+test_draw_area(
+	struct pv_reader *reader,
+	struct pdf_document *document,
+	double scale,
+	int left,
+	int top,
+	int width,
+	int height)
+{
+	uint32_t *mine;
+	uint32_t *theirs;
+	unsigned flags;
+	unsigned direct_flags;
+	long long start;
+	long long helped;
+	long long direct;
+	size_t count;
+	size_t differ;
+	size_t outside;
+	size_t at;
+	double across;
+	double down;
+	char what[256];
+	int error;
+
+	/* Through the helper, over pixels that are none of the page's. */
+	count = (size_t)width * (size_t)height;
+	mine = calloc(count, sizeof(*mine));
+	test_check(mine != NULL, "draw: the pixels are made");
+	if (mine == NULL)
+		return;
+	start = test_now_ms();
+	error = pv_reader_draw(reader, 0U, scale, left, top, width, height, mine, &flags);
+	helped = test_now_ms() - start;
+	(void)snprintf(what, sizeof(what), "draw %g at %d,%d %dx%d: result %d", scale, left, top, width, height, error);
+	test_check(error == 0, what);
+
+	/* The same area drawn here. */
+	start = test_now_ms();
+	theirs = test_direct(document, scale, left, top, width, height, &direct_flags);
+	direct = test_now_ms() - start;
+	if (theirs == NULL) {
+		free(mine);
+		return;
+	}
+	printf("draw %g at %d,%d %dx%d: helper %lld ms, direct %lld ms\n", scale, left, top, width, height, helped, direct);
+
+	/* Pixel by pixel, naming the first few that differ, and those outside the page that are not white. */
+	differ = 0U;
+	outside = 0U;
+	for (at = 0U; at < count; at++) {
+		across = (double)left + (double)(at % (size_t)width);
+		down = (double)top + (double)(at / (size_t)width);
+		if (across + 1.0 <= 0.0 || down + 1.0 <= 0.0 || across >= 612.0 * scale + 1.0 || down >= 792.0 * scale + 1.0) {
+			if (mine[at] != 0xffffffffU)
+				outside++;
+		}
+		if (mine[at] == theirs[at])
+			continue;
+		if (differ < 5U)
+			printf("differs at %zu,%zu: %08x, direct %08x\n", at % (size_t)width, at / (size_t)width, mine[at], theirs[at]);
+		differ++;
+	}
+	(void)snprintf(what, sizeof(what), "draw %g at %d,%d %dx%d: %zu of %zu pixels differ", scale, left, top, width, height, differ, count);
+	test_check(differ == 0U, what);
+	(void)snprintf(what, sizeof(what), "draw %g at %d,%d %dx%d: %zu pixels outside the page are not white", scale, left, top, width, height, outside);
+	test_check(outside == 0U, what);
+	(void)snprintf(what, sizeof(what), "draw %g: flags %u, direct %u", scale, flags, direct_flags);
+	test_check(flags == direct_flags, what);
+
+	/* Lets go of the pixels. */
+	free(theirs);
+	free(mine);
+}
+
+/*
+ * The area of the first page as libpdf draws it on white, moved so that
+ * (left, top) is the first pixel; the caller frees it.  The protocol carries
+ * the scale as a float, so that is the scale drawn at.
+ */
+static uint32_t *
+test_direct(
+	struct pdf_document *document,
+	double scale,
+	int left,
+	int top,
+	int width,
+	int height,
+	unsigned *flags)
+{
+	struct pdf_display_list *list;
+	uint32_t *pixels;
+	size_t count;
+	size_t at;
+	int error;
+
+	/* White pixels. */
+	count = (size_t)width * (size_t)height;
+	pixels = malloc(count * sizeof(*pixels));
+	test_check(pixels != NULL, "draw: the direct pixels are made");
+	if (pixels == NULL)
+		return NULL;
+	for (at = 0U; at < count; at++)
+		pixels[at] = 0xffffffffU;
+
+	/* The page's drawing over them. */
+	error = pdf_page_render(document, 0U, &list);
+	test_check(error == 0, "draw: the library reads the page");
+	if (error != 0) {
+		free(pixels);
+		return NULL;
+	}
+	*flags = list->flags;
+	error = pdf_display_list_rasterize(list, pixels, (size_t)width, (size_t)width, (size_t)height,
+					   (double)(float)scale, -(double)left, -(double)top);
+	test_check(error == 0, "draw: the library draws the page");
+	pdf_display_list_destroy(list);
+
+	/* Succeeded: the caller holds the pixels. */
+	return pixels;
+}
+
+/* The outline of a document that has one and of one that has none. */
+static void
+test_outline(void)
+{
+	static const char *const titles[5] = { "A", "B", "C", "D", "E" };
+	static const unsigned depths[5] = { 0U, 1U, 2U, 0U, 1U };
+	struct pv_reader *reader;
+	struct pdf_document_outline *outline;
+	const struct pdf_outline_row *row;
+	unsigned flags;
+	unsigned mode;
+	long descriptors;
+	size_t at;
+	int same;
+	int error;
+
+	/* The five rows, which the document asks to be shown. */
+	reader = test_begin("outline.pdf", &descriptors);
+	if (reader == NULL)
+		return;
+	outline = NULL;
+	mode = 99U;
+	error = pv_reader_outline(reader, &outline, &mode);
+	test_check(error == 0 && outline != NULL, "outline: it is read");
+	test_check(mode == PDF_PAGE_MODE_OUTLINE, "outline: the document asks for it");
+	if (outline != NULL) {
+		test_check(outline->count == 5U, "outline: five rows");
+		for (at = 0U; at < outline->count && at < 5U; at++) {
+			row = &outline->rows[at];
+			same = strcmp(row->title, titles[at]);
+			test_check(same == 0, "outline: the title");
+			test_check(row->depth == depths[at], "outline: the depth");
+			test_check(row->page == 0U && row->top < 0.0, "outline: the first page, no place said");
+			flags = 0U;
+			if (at == 3U)
+				flags = PDF_OUTLINE_CLOSED;
+			test_check(row->flags == flags, "outline: only the fourth row is closed");
+		}
+	}
+	pv_outline_free(outline);
+	pv_outline_free(NULL);
+	test_end(reader, descriptors, "outline.pdf");
+
+	/* A document without one. */
+	reader = test_begin("one.pdf", &descriptors);
+	if (reader == NULL)
+		return;
+	outline = (struct pdf_document_outline *)titles;
+	mode = 99U;
+	error = pv_reader_outline(reader, &outline, &mode);
+	test_check(error == 0 && outline == NULL, "outline: none is no rows");
+	test_check(mode == PDF_PAGE_MODE_NONE, "outline: and nothing is asked for");
+	test_end(reader, descriptors, "one.pdf");
+}
+
+/* The image of the drawing is found at its middle and nowhere else. */
+static void
+test_image(void)
+{
+	struct pv_reader *reader;
+	double quad[8];
+	double none;
+	long descriptors;
+	unsigned seen;
+	unsigned corner;
+	unsigned place;
+	int right;
+	int lower;
+	int found;
+	int error;
+
+	/* The image covers 100 to 200 from the left and, 792 down, 592 to 692. */
+	reader = test_begin("draw.pdf", &descriptors);
+	if (reader == NULL)
+		return;
+	found = -1;
+	memset(quad, 0, sizeof(quad));
+	error = pv_reader_image(reader, 0U, 150.0, 642.0, quad, &found);
+	test_check(error == 0 && found == 1, "image: found at its middle");
+
+	/* Each corner is one of the four, and all four are there. */
+	seen = 0U;
+	for (corner = 0U; corner < 4U; corner++) {
+		right = -1;
+		lower = -1;
+		if (fabs(quad[2U * corner] - 100.0) <= TEST_CORNER_SLACK)
+			right = 0;
+		if (fabs(quad[2U * corner] - 200.0) <= TEST_CORNER_SLACK)
+			right = 1;
+		if (fabs(quad[2U * corner + 1U] - 592.0) <= TEST_CORNER_SLACK)
+			lower = 0;
+		if (fabs(quad[2U * corner + 1U] - 692.0) <= TEST_CORNER_SLACK)
+			lower = 1;
+		test_check(right >= 0 && lower >= 0, "image: a corner is at 100 or 200 by 592 or 692");
+		if (right >= 0 && lower >= 0) {
+			place = (unsigned)(right + 2 * lower);
+			seen |= 1U << place;
+		}
+	}
+	test_check(seen == 0xfU, "image: the four corners");
+
+	/* Nothing away from it, and no question about places there are not. */
+	found = -1;
+	error = pv_reader_image(reader, 0U, 10.0, 10.0, quad, &found);
+	test_check(error == 0 && found == 0, "image: none at (10, 10)");
+	none = strtod("nan", NULL);
+	found = -1;
+	error = pv_reader_image(reader, 0U, none, 10.0, quad, &found);
+	test_check(error == 0 && found == 0, "image: none at a place that is not a number");
+	found = -1;
+	error = pv_reader_image(reader, 0U, 10.0, 2000000.0, quad, &found);
+	test_check(error == 0 && found == 0, "image: none past the protocol's places");
+	found = -1;
+	error = pv_reader_image(reader, 1U, 10.0, 10.0, quad, &found);
+	test_check(error == EINVAL && found == 0, "image: a page past the last is EINVAL");
+	test_end(reader, descriptors, "draw.pdf");
+}
+
+/* A helper's alpha is not believed: every pixel comes opaque. */
+static void
+test_tile_clear(void)
+{
+	struct pv_reader *reader;
+	uint32_t pixels[32];
+	unsigned flags;
+	long descriptors;
+	size_t other;
+	size_t at;
+	int error;
+
+	/* Opened. */
+	reader = test_begin("tile-clear.pdf", &descriptors);
+	if (reader == NULL)
+		return;
+
+	/* Eight by four pixels the helper wrote without alpha. */
+	memset(pixels, 0, sizeof(pixels));
+	error = pv_reader_draw(reader, 0U, 1.0, 0, 0, 8, 4, pixels, &flags);
+	test_check(error == 0, "tile-clear: the tile is drawn");
+	other = 0U;
+	for (at = 0U; at < 32U; at++) {
+		if (pixels[at] != TEST_FAKE_PIXEL)
+			other++;
+	}
+	test_check(other == 0U, "tile-clear: every pixel is opaque");
+	test_end(reader, descriptors, "tile-clear.pdf");
+}
+
+/* Flags no display list has are an answer that cannot be, and cost the helper. */
+static void
+test_tile_flags(void)
+{
+	struct pv_reader *reader;
+	uint32_t pixels[32];
+	unsigned flags;
+	long descriptors;
+	int error;
+
+	/* Opened. */
+	reader = test_begin("tile-flags.pdf", &descriptors);
+	if (reader == NULL)
+		return;
+
+	/* The tile is EIO, and the next question has a new helper. */
+	error = pv_reader_draw(reader, 0U, 1.0, 0, 0, 8, 4, pixels, &flags);
+	test_check(error == EIO, "tile-flags: EIO");
+	test_ask(reader, 0U, 0, "tile-flags: the first page is read after it");
+	test_opens("tile-flags", 2, "tile-flags: by a new helper");
+	test_end(reader, descriptors, "tile-flags.pdf");
+}
+
+/* A row whose title ends past the titles spoils the whole outline and costs the helper. */
+static void
+test_outline_bad(void)
+{
+	struct pv_reader *reader;
+	struct pdf_document_outline *outline;
+	unsigned mode;
+	long descriptors;
+	int error;
+
+	/* Opened. */
+	reader = test_begin("outline-bad.pdf", &descriptors);
+	if (reader == NULL)
+		return;
+
+	/* No outline at all, and the next question has a new helper. */
+	outline = NULL;
+	mode = 99U;
+	error = pv_reader_outline(reader, &outline, &mode);
+	test_check(error == EIO && outline == NULL, "outline-bad: EIO and no outline");
+	test_check(mode == PDF_PAGE_MODE_NONE, "outline-bad: and no wish");
+	pv_outline_free(outline);
+	test_ask(reader, 0U, 0, "outline-bad: the first page is read after it");
+	test_opens("outline-bad", 2, "outline-bad: by a new helper");
+	test_end(reader, descriptors, "outline-bad.pdf");
+}
+
+/* A corner that is not a number is an answer that cannot be, and costs the helper. */
+static void
+test_quad_nan(void)
+{
+	struct pv_reader *reader;
+	double quad[8];
+	long descriptors;
+	int found;
+	int error;
+
+	/* Opened. */
+	reader = test_begin("quad-nan.pdf", &descriptors);
+	if (reader == NULL)
+		return;
+
+	/* Nothing found, and the next question has a new helper. */
+	found = -1;
+	error = pv_reader_image(reader, 0U, 1.0, 1.0, quad, &found);
+	test_check(error == EIO && found == 0, "quad-nan: EIO and nothing found");
+	test_ask(reader, 0U, 0, "quad-nan: the first page is read after it");
+	test_opens("quad-nan", 2, "quad-nan: by a new helper");
+	test_end(reader, descriptors, "quad-nan.pdf");
+}
+
 /* Opens a document that has to open; NULL, with the failure counted, when it does not. */
 static struct pv_reader *
 test_begin(
@@ -622,7 +1178,7 @@ test_end(
 
 	/* Closed. */
 	pv_reader_close(reader);
-	after = test_descriptors();
+	after = test_descriptors_after(descriptors);
 	(void)snprintf(what, sizeof(what), "%s: no descriptor is left", name);
 	test_check(after == descriptors, what);
 	waited = waitpid(-1, NULL, WNOHANG);
@@ -753,7 +1309,7 @@ test_open(
 
 	/* Closed: no descriptor and no child is left. */
 	pv_reader_close(reader);
-	after = test_descriptors();
+	after = test_descriptors_after(before);
 	(void)snprintf(what, sizeof(what), "%s: no descriptor is left", name);
 	test_check(after == before, what);
 	waited = waitpid(-1, NULL, WNOHANG);
@@ -815,6 +1371,40 @@ test_descriptors(void)
 		count++;
 	}
 	(void)closedir(directory);
+
+	/* Reports how many there are. */
+	return count;
+}
+
+/*
+ * Counts the open descriptors once they are back to before: at once for a
+ * helper that is a process, and for a thread waits a moment for it to end.
+ */
+static long
+test_descriptors_after(
+	long before)
+{
+	struct timespec pause_time;
+	long long start;
+	long long passed;
+	long count;
+
+	/* A process's descriptors are gone when it is stopped. */
+	count = test_descriptors();
+	if (test_threaded == 0)
+		return count;
+
+	/* Looks again until the thread has closed its ends, or too long has passed. */
+	pause_time.tv_sec = 0;
+	pause_time.tv_nsec = 1000000L;
+	start = test_now_ms();
+	while (count != before) {
+		passed = test_now_ms() - start;
+		if (passed > TEST_SETTLE_MS)
+			break;
+		(void)nanosleep(&pause_time, NULL);
+		count = test_descriptors();
+	}
 
 	/* Reports how many there are. */
 	return count;

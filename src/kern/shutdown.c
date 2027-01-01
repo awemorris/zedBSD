@@ -12,6 +12,9 @@
  * goes away, and quiesces the network, USB, and PCI layers in dependency
  * order; every later caller waits until that preparation has finished.
  *
+ * system_shutdown_volumes() does the first part alone, for the end of init: it
+ * writes the volumes and flushes the disks, and stops no device.
+ *
  * A volume whose writes keep failing holds a preparation only for the limit
  * kern/shutdown-limit.h gives it, and no volume keeps another from being
  * written or a disk from being flushed.  Lines of a disk's cache that writing
@@ -60,6 +63,7 @@ extern uint64_t buf_take_lost_lines(struct disk *) __attribute__((weak));
 static atomic_uint_t shutdown_preparation_state;
 static struct readahead_boundary shutdown_readahead;
 
+static int shutdown_claim(void);
 static int shutdown_volumes(void);
 static void shutdown_readers_restore(void);
 static void shutdown_disks_flush(void);
@@ -77,19 +81,14 @@ int
 system_shutdown_prepare(
 	void)
 {
-	unsigned expected;
 	int network_stopped;
+	int claimed;
 	int error;
 
 	/* Joins a successful shutdown or retries preparation after a reported failure. */
-	for (;;) {
-		expected = 0;
-		if (atomic_compare_exchange(&shutdown_preparation_state, &expected, 1U))
-			break;
-		if (expected == 2U)
-			return 0;
-		sched_yield();
-	}
+	claimed = shutdown_claim();
+	if (!claimed)
+		return 0;
 
 	/* Writes the volumes out, charging those whose writes fail. */
 	shutdown_limit_begin(SHUTDOWN_LIMIT_MS);
@@ -168,6 +167,81 @@ system_shutdown_prepare(
 
 	/* Succeeded: the machine may be reset, halted or turned off. */
 	return 0;
+}
+
+/*
+ * Writes every volume out and flushes the disks, and stops no device.
+ *
+ * The preparation is given back whatever happens, so that it can be made
+ * again.  A failed try that is not the last one leaves the disks unflushed.
+ */
+int
+system_shutdown_volumes(
+	int last)
+{
+	int claimed;
+	int error;
+	int again;
+
+	/* Waits out another preparation; a successful shutdown leaves nothing to write. */
+	claimed = shutdown_claim();
+	if (!claimed)
+		return 0;
+
+	/* Writes the volumes out, charging those whose writes fail. */
+	shutdown_limit_begin(SHUTDOWN_LIMIT_MS);
+	error = shutdown_volumes();
+
+	/*
+	 * Lets the writeback go again, after a success too: ending it would stop
+	 * the kernel over the dirty pages of processes that cannot be stopped.
+	 */
+	if (writeback_shutdown_finish != NULL)
+		writeback_shutdown_finish(0);
+
+	/* Flushes every disk once the volumes are written, or at the last try. */
+	if (error == 0 || last)
+		shutdown_disks_flush();
+
+	/* Says on the screen that another try follows only where one does. */
+	again = 0;
+	if (error != 0 && !last)
+		again = 1;
+	shutdown_limit_end(again);
+
+	/* Gives the preparation back and lets the readers go again. */
+	shutdown_readers_restore();
+
+	/* Reports why not every volume was written. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: every volume is written out or given up, and the disks were told to flush. */
+	return 0;
+}
+
+/*
+ * Takes the preparation for the caller, waiting while another has it.
+ * Reports 1 once it is taken, or 0 when a preparation has already succeeded.
+ */
+static int
+shutdown_claim(
+	void)
+{
+	unsigned expected;
+
+	/* Joins a successful shutdown or retries preparation after a reported failure. */
+	for (;;) {
+		expected = 0;
+		if (atomic_compare_exchange(&shutdown_preparation_state, &expected, 1U))
+			break;
+		if (expected == 2U)
+			return 0;
+		sched_yield();
+	}
+
+	/* Succeeded: the caller has the preparation. */
+	return 1;
 }
 
 /*

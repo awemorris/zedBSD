@@ -205,6 +205,7 @@ msg	Mail reads with IMAP and sends with SMTP. With Gmail, use an app password.	�
 msg	For this address, go back and choose Outlook.com.	对于此地址，请返回并选择 Outlook.com。
 msg	For this address, go back and choose Google.	对于此地址，请返回并选择 Google。
 msg	For this address, go back and choose Apple Account.	对于此地址，请返回并选择 Apple Account。
+msg	With iCloud, use an app-specific password made at account.apple.com.	iCloud 请使用在 account.apple.com 创建的 App 专用密码。
 msg	Write the email address and its password.	请输入邮箱地址和密码。
 msg	A server is not written right.	服务器填写有误。
 msg	Signing in...	正在登录...

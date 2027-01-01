@@ -9,10 +9,10 @@
  * PDF Viewer: the parts that know neither Wayland nor Vulkan.
  *
  * The viewer draws each frame on the CPU into a canvas of premultiplied
- * 0xAARRGGBB words, which the presenter (present.c) shows with Vulkan.  Pages
- * are interpreted by libpdf into display lists and rasterized by libpdf's CPU
- * rasterizer at the zoom in force; the rasters are kept in a cache and copied
- * into the frame.  The view (view.c) lays the pages out in one of two modes:
+ * 0xAARRGGBB words, which libkeiland's window (main.c) shows with Vulkan.  A
+ * worker thread (worker.h) has a confined helper read the document and draw
+ * its pages at the zoom in force; the rasters that come back are kept in a
+ * cache and copied into the frame.  The view (view.c) lays the pages out in one of two modes:
  * a vertical continuous scroll, or one page at a time turned by a sideways
  * drag (a swipe) or the keys.  A sidebar of page thumbnails on the left, and
  * a card that asks for the password of an encrypted document.  The touch
@@ -30,6 +30,8 @@
 
 struct kl_canvas;
 struct kl_text;
+struct pv_answer;
+struct pv_worker;
 
 /* The window's size when it opens. */
 #define PV_WIDTH		1000U
@@ -182,19 +184,20 @@ struct pv_canvas {
 
 /*
  * One page of the open document: its shown size in points (after the
- * document's turns), its display list once interpreted (NULL before), its
- * raster at one scale once drawn, and its thumbnail once drawn for the
- * sidebar (NULL before).  used orders the rasters for the cache's eviction.
- * Its words as libpdf reads them (NULL: none), once read (text_read).  Its
- * words as Find's keys (find.c, NULL until made), and how many places the
- * words looked for are found on it (find_count, which holds while
- * find_generation is the viewer's).
+ * document's turns), its raster at one scale once drawn, and its thumbnail
+ * once drawn for the sidebar (NULL before).  used orders the rasters for the
+ * cache's eviction.  flags is the PDF_DISPLAY_* of the page drawn, and error
+ * why it could not be drawn (0: nothing went wrong).  Its words (NULL: none),
+ * once read (text_read), and the bytes they all take when copied
+ * (text_bytes).  Its words as Find's keys (find.c, NULL until made), and how
+ * many places the words looked for are found on it (find_count, which holds
+ * while find_generation is the viewer's).
  */
 struct pv_page {
 	double width;
 	double height;
-	struct pdf_display_list *list;
-	int list_error;
+	unsigned flags;
+	int error;
 	uint32_t *raster;
 	int raster_width;
 	int raster_height;
@@ -205,19 +208,26 @@ struct pv_page {
 	int thumbnail_height;
 	struct pdf_page_text *text;
 	int text_read;
+	size_t text_bytes;
 	struct pv_find_key *find_key;
 	size_t find_count;
 	unsigned long find_generation;
 };
 
 /*
- * The open document: its path, libpdf's document, its pages, the bytes the
- * page rasters and the thumbnails take, and the flags of the pages drawn
- * so far.
+ * The open document: its path, the worker that reads it, its pages, the bytes
+ * the page rasters and the thumbnails take, and the flags of the pages drawn
+ * so far.  mode is how the document asks to be shown (PDF_PAGE_MODE_*).
+ * frame is clock when the last frame began to be drawn, so that a page with
+ * used past it is in that frame; wanted says that a page in view has pixels
+ * that could not yet be asked for.
  */
 struct pv_document {
 	char path[PV_PATH_MAX];
-	struct pdf_document *document;
+	struct pv_worker *worker;
+	unsigned mode;
+	uint64_t frame;
+	int wanted;
 	struct pv_page *pages;
 	size_t count;
 	double widest;
@@ -235,6 +245,11 @@ struct pv_document {
  * The viewer: the document, how it is laid out and where the view is, the
  * pointer's drag or swipe, the page turn in progress, the message shown,
  * whether the file chooser is asked for, and what the window is asked to do.
+ *
+ * opening is the worker of a document being opened (NULL: none), for
+ * opening_path, with a password tried when opening_tried is set; the document
+ * shown stays until it opens.  wake (NULL: nobody) is handed to each worker,
+ * which calls it with wake_context from its own thread when an answer waits.
  *
  * scroll_y is the top of the view in the laid-out document, in pixels (the
  * scroll mode's whole column of pages, or the page mode's one page);
@@ -284,6 +299,12 @@ struct pv_document {
  * characters of the page's text); and the words copied that main.c puts on
  * the clipboard (copy_text, malloc'd, NULL when none waits).
  *
+ * The pages' words come from the worker, so a search and a copy may wait for
+ * them.  find_seeking says a search is on: its direction, whether it is still
+ * on the page it began on, that page and the place on it, and how many pages
+ * it has passed.  copy_waiting says Copy was asked for and waits for the
+ * words of the selection's pages.
+ *
  * The words' keys (find_keys, find_key_length), the place shown as a key
  * (find_key_at), and the count of the places: its generation (one more each
  * time the words change), whether every page is counted, the next page to
@@ -303,6 +324,11 @@ struct pv_document {
 struct pv_app {
 	struct pv_document document;
 	int has_document;
+	struct pv_worker *opening;
+	char opening_path[PV_PATH_MAX];
+	int opening_tried;
+	void (*wake)(void *context);
+	void *wake_context;
 	enum pv_mode mode;
 	enum pv_fit fit;
 	double zoom;
@@ -384,6 +410,13 @@ struct pv_app {
 	int find_counted;
 	size_t find_count_next;
 	size_t find_total;
+	int find_seeking;
+	int find_seek_direction;
+	int find_seek_first;
+	size_t find_seek_page;
+	size_t find_seek_at;
+	size_t find_seek_tried;
+	int copy_waiting;
 	size_t select_caret_page;
 	int click_count;
 	uint64_t click_time;
@@ -405,18 +438,26 @@ struct pv_app {
 
 	/*
 	 * Drag and drop out of the window: a press in the selection that
-	 * waits to drag its text (where it pressed), when the last press went
-	 * down (a press held still PV_DRAG_HOLD_MS on an image drags the
-	 * image), and the drag asked of main.c (PV_DRAG_*) with the image's
-	 * page and corners (page points, from the top left).
+	 * waits to drag its text (where it pressed), and the drag asked of
+	 * main.c (PV_DRAG_*).  A press held still PV_DRAG_HOLD_MS asks the
+	 * worker for the image under it: press_now is the view's clock when
+	 * the press went down, press_mark counts the presses and marks the
+	 * question, so that the answer of an older press is dropped, and
+	 * image_asked says the question is put.  drag_pixels (malloc'd, NULL:
+	 * none) are the image's pixels, drag_width by drag_height, on the
+	 * page drag_page; a move then drags them out of the window.
 	 */
 	int text_drag_armed;
 	int text_press_x;
 	int text_press_y;
-	uint64_t press_time;
+	uint64_t press_now;
+	uint64_t press_mark;
+	int image_asked;
 	int drag_request;
 	size_t drag_page;
-	double drag_quad[8];
+	uint32_t *drag_pixels;
+	int drag_width;
+	int drag_height;
 
 	/*
 	 * The context menu asked of main.c (a right press or a long press on
@@ -432,7 +473,7 @@ struct pv_app {
 #define PV_DRAG_TEXT		1
 #define PV_DRAG_IMAGE		2
 
-/* How long a press stays still on an image before its move drags the image, not the view (milliseconds). */
+/* How long a press stays still before the image under it is asked for, which a move then drags instead of the view (milliseconds). */
 #define PV_DRAG_HOLD_MS		400U
 
 /*
@@ -446,18 +487,26 @@ struct pv_place {
 };
 
 /* The document and its page cache (document.c). */
-int pv_document_open(struct pv_document *document, const char *path, const char *password);
+int pv_document_adopt(struct pv_document *document, const char *path, struct pv_worker *worker, struct pv_answer *answer);
 void pv_document_close(struct pv_document *document);
-int pv_document_raster(struct pv_document *document, size_t index, double scale, const struct pv_page **page);
+int pv_document_collect(struct pv_document *document, struct pv_answer *answer);
+void pv_document_frame(struct pv_document *document);
+int pv_document_raster(struct pv_document *document, size_t index, double scale, int ahead, const struct pv_page **page);
 void pv_document_trim(struct pv_document *document, size_t keep_first, size_t keep_last);
-int pv_document_thumbnail(struct pv_document *document, size_t index, const struct pv_page **page);
+void pv_document_thumbnail(struct pv_document *document, size_t index);
 void pv_document_trim_thumbnails(struct pv_document *document, size_t keep_first, size_t keep_last);
 
 /* Turns every page of the document by quarter turns clockwise (1 or 3); turns counts them (0 to 3). */
 void pv_document_turn(struct pv_document *document, unsigned quarters);
 
-/* A point of a page as shown, as the point of the page unturned that libpdf knows. */
+/* A point of a page as shown, as the point of the page unturned that the reader knows. */
 void pv_document_unturn_point(const struct pv_document *document, size_t index, double *x, double *y);
+
+/* A page's words (NULL: they cannot be read), 0; EAGAIN while they are not there yet. */
+int pv_document_text(struct pv_document *document, size_t index, const struct pdf_page_text **text);
+
+/* The bytes a page's characters from one to another (both included) take when copied, as UTF-8 with the newlines. */
+size_t pv_document_text_bytes(const struct pdf_page_text *text, size_t from, size_t to);
 
 /* Turns a page's words, just read, as the page is shown. */
 void pv_document_turn_text(const struct pv_document *document, size_t index, struct pdf_page_text *text);
@@ -471,7 +520,7 @@ void pv_app_resize(struct pv_app *app, int width, int height);
 void pv_app_event(struct pv_app *app, const struct pv_event *event);
 void pv_app_action(struct pv_app *app, enum pv_action action);
 int pv_app_tick(struct pv_app *app, uint64_t now);
-int pv_app_prefetch(struct pv_app *app);
+void pv_app_prefetch(struct pv_app *app);
 size_t pv_app_current_page(const struct pv_app *app);
 double pv_app_scale(const struct pv_app *app, size_t index);
 double pv_app_neighbour_distance(const struct pv_app *app, size_t neighbour);
@@ -521,7 +570,7 @@ void pv_find_text(struct pv_app *app, const char *query);
 void pv_find_next(struct pv_app *app, int direction);
 int pv_select_button(struct pv_app *app, const struct pv_event *event);
 int pv_select_motion(struct pv_app *app, const struct pv_event *event);
-void pv_select_copy(struct pv_app *app);
+void pv_select_copy(struct pv_app *app, int wait);
 void pv_find_clear(struct pv_app *app);
 void pv_find_draw(struct pv_app *app, struct pv_canvas *canvas, size_t index, int x, int y, double scale);
 int pv_find_tick(struct pv_app *app);

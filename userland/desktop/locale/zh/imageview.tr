@@ -64,6 +64,7 @@ msg	Image Viewer — zedBSD	图像查看器 — zedBSD
 msg	Open an image	打开图像
 msg	PNG, JPEG and GIF images	PNG、JPEG 和 GIF 图像
 msg	Open…	打开…
+msg	Opening…	正在打开…
 msg	Can't show this image	无法显示此图像
 # Why an image cannot be shown (image.c), translated where it is drawn.
 msg	The file cannot be read	无法读取文件
@@ -74,3 +75,4 @@ msg	The PNG image is damaged	PNG 图像已损坏
 msg	The image is too large	图像太大
 msg	The JPEG image is damaged or of a kind not supported	JPEG 图像已损坏或类型不受支持
 msg	The GIF image is damaged	GIF 图像已损坏
+msg	The image could not be read	无法读取图像

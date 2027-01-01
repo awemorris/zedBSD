@@ -266,6 +266,17 @@ rescue boot; there is no separate single-user parameter. If the selected file
 cannot be validated, opened or executed, the kernel reports it and stays idle;
 it never falls back to another init.
 
+When init ends, the kernel ends the other processes (`SIGTERM`, then
+`SIGKILL` 5 seconds later; no new process can be made), says why init ended,
+and writes the volumes out, waiting at most 300 seconds for that and then
+going on whether or not they are written. After an init that ran for a minute
+or more the machine restarts as after a panic (`panic.action=halt`, or a
+platform with no reset for a panic, keeps it stopped). After one that ended
+within a minute of its start the machine is left stopped with the reason on
+the screen, and is turned off by hand. So the rescue shell of `init=/bin/sh`
+is left with `exit`: more than a minute after it started, the volumes are
+written and the machine restarts; sooner, it stays stopped.
+
 ## 7. Console and login
 
 **`kmsg=console|quiet`.** Where kernel messages go. `console` (the default
@@ -1045,6 +1056,14 @@ the other CPUs to stop and, as its last step, calls the kernel, which then waits
 and resets or stays stopped as `panic.action=` says
 ([hal-and-bsp](../architecture/hal-and-bsp.md#28-fatal-stops-and-kernel_fatal_handler)).
 A fault in a user program ends that program with a signal and is not a panic.
+
+The end of init is such a stop when init ran for a minute or more: the kernel
+ends the other processes, writes the volumes out and then calls
+`KERN_FATAL()` with the reason
+([kernel-and-hal](../architecture/kernel-and-hal.md#when-init-ends)). An init
+that ends within a minute of its start is not a stop of this kind: the kernel
+leaves the machine idle with the reason on the screen, and `panic.action=`
+and `panic.wait=` have no effect.
 
 Some stops still halt the machine as before, whatever `panic.action=` says, with
 the report of the HAL when it can print one; a watchdog, where one is armed

@@ -178,6 +178,8 @@ main(
 
 	utmp_fill(&record, DEAD_PROCESS, child, "", tty);
 
+	/* The end takes the place of the login's record, which is looked for from the start of the database. */
+	setutxent();
 	(void)pututxline(&record);
 
 	/* Handles the waited condition. */

@@ -1973,11 +1973,12 @@ struct kl_backend_filesystem {
 	uint64_t used;
 };
 
-/* An account's flags: a person's, the compositor's own user's, an administrator's, allowed to control Wi-Fi. */
+/* An account's flags: a person's, the compositor's own user's, an administrator's, allowed to control Wi-Fi, signed in by itself at the start. */
 #define KL_BACKEND_USER_PERSON		0x1U
 #define KL_BACKEND_USER_SELF		0x2U
 #define KL_BACKEND_USER_ADMIN		0x4U
 #define KL_BACKEND_USER_NETWORK		0x8U
+#define KL_BACKEND_USER_AUTOMATIC	0x10U
 
 /*
  * One account: its name (never cut: an account whose name does not fit is

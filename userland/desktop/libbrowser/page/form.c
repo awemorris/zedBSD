@@ -7566,7 +7566,7 @@ page_list_box_release(
 	page->list_pressed = NULL;
 	page->list_scrolling = 0;
 	page->list_scroll_due = 0.0;
-	if (select == NULL || canceled || !dom_is_connected(&select->node) || !dom_select_changed_since(select))
+	if (select == NULL || canceled || !page_pointer_shows(page, &select->node) || !dom_select_changed_since(select))
 		return 0;
 	return page_select_changed(page, select);
 }
@@ -7868,7 +7868,7 @@ page_range_release(
 {
 	struct dom_element *element;
 	struct wb_units before;
-	int connected;
+	int shown;
 	int kind;
 	int error;
 
@@ -7892,10 +7892,10 @@ page_range_release(
 	/* It is painted at rest again. */
 	page->focus_generation++;
 
-	/* A slider a script took out or made something else has nothing to commit; drop its pending edit so a later blur does not fire change. */
-	connected = dom_is_connected(&element->node);
+	/* A slider the page no longer shows (a script took it or its iframe out), or made something else, has nothing to commit; drop its pending edit so a later blur does not fire change. */
+	shown = page_pointer_shows(page, &element->node);
 	kind = dom_control_kind(element);
-	if (connected && kind == DOM_CONTROL_RANGE) {
+	if (shown && kind == DOM_CONTROL_RANGE) {
 		error = page_edit_commit(page, element);
 	} else {
 		wb_units_init(&before);
@@ -8061,7 +8061,7 @@ page_range_touch_up(
 {
 	struct dom_element *element;
 	struct wb_units before;
-	int connected;
+	int shown;
 	int disabled;
 	int track;
 	int kind;
@@ -8078,11 +8078,11 @@ page_range_touch_up(
 	if (track)
 		return 0;
 
-	/* A slider that is one no more, or takes no input, has nothing to commit. */
-	connected = dom_is_connected(&element->node);
+	/* A slider the page no longer shows, or that is one no more or takes no input, has nothing to commit. */
+	shown = page_pointer_shows(page, &element->node);
 	disabled = dom_element_disabled(element);
 	kind = dom_control_kind(element);
-	if (!connected || disabled || kind != DOM_CONTROL_RANGE) {
+	if (!shown || disabled || kind != DOM_CONTROL_RANGE) {
 		wb_units_init(&before);
 		dom_control_take_edit(element, &before);
 		wb_units_release(&before);

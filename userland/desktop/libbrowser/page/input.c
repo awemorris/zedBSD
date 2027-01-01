@@ -227,32 +227,33 @@ static struct dom_node *input_anchor_of(struct dom_node *node);
 static int input_link_edited(struct dom_node *node);
 
 /*
- * Fires a mouse event of a type (click, auxclick, contextmenu) at the
- * element under a point of the page; *canceled says whether a listener
- * canceled its default action.
+ * Fires contextmenu for the press of a button that asks for a menu: at the element that captures the mouse, or that the
+ * press's listeners asked to, else at the one under the point.  *canceled says whether a listener canceled it.
  */
 int
-page_mouse_event(
+page_mouse_menu(
 	struct page *page,
-	const char *type,
 	const struct page_pointer *pointer,
 	int *canceled)
 {
 	struct dom_node *target;
 
-	/* The element under the point, or the document's root element. */
+	/* The element that has the mouse, the one under the point, or the document's root element. */
 	*canceled = 0;
-	target = page_input_element_at(page, pointer->x, pointer->y, 1);
+	target = page_pointer_holder(page);
+	if (target == NULL)
+		target = page_input_element_at(page, pointer->x, pointer->y, 1);
 	if (target == NULL)
 		return 0;
-	return input_mouse_event_at(page, target, type, pointer, 0, canceled);
+	return input_mouse_event_at(page, target, "contextmenu", pointer, 0, canceled);
 }
 
 /*
- * Fires the click of the main button's release: the mouse's goes to the element its release chose (page_pointer_mouse;
- * none when the element its press landed on left the document), a tap's to the element under it (page_mouse_event).
- * *canceled says a listener canceled it, or that there was nothing to click.  The click of a double click is followed by
- * dblclick at the same element: here when the click was canceled, else after what the click does (page_click_activate).
+ * Fires the click of a button's release, or of a tap: click for the main button, auxclick for another.  It goes to the
+ * element the release chose (page_pointer_mouse, page_pointer_compat), none when the element its press landed on left
+ * the document.  *canceled says a listener canceled it, or that there was nothing to click.  The click of a double
+ * click is followed by dblclick at the same element: here when the click was canceled, else after what the click does
+ * (page_click_activate).
  */
 int
 page_mouse_click(
@@ -262,24 +263,21 @@ page_mouse_click(
 {
 	struct dom_node *target;
 
-	/* A tap's, at the element under it. */
-	page->pointers[0].activated = 0;
-	if (pointer->contact != 0U) {
-		*canceled = 0;
-		target = page_input_element_at(page, pointer->x, pointer->y, 1);
-		if (target == NULL)
-			return 0;
-		return input_mouse_event_at(page, target, "click", pointer, 1, canceled);
-	}
-
-	/* The mouse's, while the element is in its document and the page shows that document; the link around it is found now, as the listeners may move the element out of it. */
+	/* The element, while it is in its document and the page shows that document. */
 	*canceled = 1;
+	page->pointers[0].activated = 0;
 	page->pointers[0].link = NULL;
 	target = page->pointers[0].click;
 	if (target == NULL || !input_in_document(target) || !input_shown_document(page, target->document, NULL))
 		return 0;
+
+	/* The link around it is found now, as the listeners may move the element out of it. */
 	page->pointers[0].link = input_anchor_of(target);
 	*canceled = 0;
+
+	/* Another button's click activates nothing. */
+	if (pointer->button != 0)
+		return input_mouse_event_at(page, target, "auxclick", pointer, 0, canceled);
 	return input_mouse_event_at(page, target, "click", pointer, 1, canceled);
 }
 
@@ -302,7 +300,7 @@ input_mouse_place(
 	page_input_frame_point(page, target, pointer->x, pointer->y, mouse);
 }
 
-/* Fires a mouse event of a type (click, auxclick, contextmenu) at an element, as page_mouse_event says. */
+/* Fires a mouse event of a type (click, auxclick, contextmenu) at an element; *canceled says whether a listener canceled its default action. */
 static int
 input_mouse_event_at(
 	struct page *page,
@@ -3293,7 +3291,7 @@ input_click_run(
 }
 
 /*
- * Carries out what a click that was not canceled does at a point of the page, on the element under it (found once):
+ * Carries out what a click that was not canceled does at a point of the page, on the element the release chose for it:
  * the activation of a link in an iframe's document, of a form control, of a link the page's window follows, and the
  * link whose href the view follows itself (*follow, with href).  The element is held while the activations run, and the dblclick of a double click follows them.
  */
@@ -3344,21 +3342,18 @@ input_click_user(
  */
 int
 page_link_click_apart(
-	struct page *page,
-	const struct page_pointer *pointer)
+	struct page *page)
 {
 	struct dom_node *target;
 	struct wb_buffer href;
-	int blank;
 	int found;
 	int error;
 
-	/* The element under the point on the page as the click's listeners left it. */
-	(void)page_layout_current(page);
-	error = input_element_at(page, pointer->x, pointer->y, 1, 0, &target, &blank);
-	if (error != 0)
-		return error;
-	if (blank || target == NULL || target->type != DOM_ELEMENT)
+	/* The element the click went to, taken once. */
+	target = page->pointers[0].click;
+	page->pointers[0].click = NULL;
+	page->pointers[0].link = NULL;
+	if (target == NULL || target->type != DOM_ELEMENT || !input_in_document(target))
 		return 0;
 
 	/* The element, held while its link is followed. */
@@ -3394,15 +3389,15 @@ input_click_carry(
 	struct dom_node *target;
 	struct dom_node *anchor;
 	struct dom_node *link;
+	int selected;
 	int handled;
 	int blank;
 	int taken;
 	int error;
 
 	/*
-	 * The mouse's click is the element its release chose, taken once, with the link that was around it when the click
-	 * was fired (when the listeners took it out of the document, only that link is followed); a tap's is the element
-	 * under it.
+	 * The click, a mouse's or a tap's, is the element its release chose, taken once, with the link that was around it
+	 * when the click was fired (when the listeners took it out of the document, only that link is followed).
 	 */
 	*follow = 0;
 	blank = 0;
@@ -3412,31 +3407,24 @@ input_click_carry(
 		page->pointers[0].link = NULL;
 		return 0;
 	}
-	if (pointer->contact == 0U) {
-		target = page->pointers[0].click;
-		link = page->pointers[0].link;
-		page->pointers[0].click = NULL;
-		page->pointers[0].link = NULL;
-		if (target == NULL)
+	target = page->pointers[0].click;
+	link = page->pointers[0].link;
+	page->pointers[0].click = NULL;
+	page->pointers[0].link = NULL;
+	if (target == NULL)
+		return 0;
+
+	/* Out of the document, the element still follows the link that was around it (an <a> may be followed when it is not in the document); a control or an area does nothing then. */
+	if (!input_in_document(target)) {
+		if (link == NULL || !dom_element_is(link, DOM_NS_HTML, DOM_TAG_A))
 			return 0;
-
-		/* Out of the document, the element still follows the link that was around it (an <a> may be followed when it is not in the document); a control or an area does nothing then. */
-		if (!input_in_document(target)) {
-			if (link == NULL || !dom_element_is(link, DOM_NS_HTML, DOM_TAG_A))
-				return 0;
-			target = link;
-		}
-
-		/* The listeners may have moved it to another link, or out of its link: the click follows the link it was fired in, or none. */
-		anchor = target;
-		if (input_anchor_of(target) != link)
-			anchor = link;
-	} else {
-		error = input_element_at(page, pointer->x, pointer->y, 1, 0, &target, &blank);
-		if (error != 0)
-			return error;
-		anchor = target;
+		target = link;
 	}
+
+	/* The listeners may have moved it to another link, or out of its link: the click follows the link it was fired in, or none. */
+	anchor = target;
+	if (input_anchor_of(target) != link)
+		anchor = link;
 
 	/* A link the person edits is not followed: the click places the caret in it. */
 	if (input_link_edited(anchor))
@@ -3464,7 +3452,12 @@ input_click_carry(
 			handled = 1;
 			error = bind_click_made_summary(page_input_window(page, target), (struct dom_element *)target);
 		} else {
-			error = bind_click_activate(page_input_window(page, target), (struct dom_element *)target, &mouse, &handled);
+			/* A tap selects nothing. */
+			selected = 0;
+			if (pointer->contact == 0U)
+				error = page_selecting_made(page, target, &selected);
+			if (error == 0)
+				error = bind_click_activate(page_input_window(page, target), (struct dom_element *)target, &mouse, selected, &handled);
 		}
 	}
 
@@ -6066,7 +6059,7 @@ input_activate_summary(
 	if (error == 0 && !canceled && dom_element_is(&summary->node, DOM_NS_HTML, DOM_TAG_DETAILS))
 		error = bind_click_made_summary(page_input_window(page, &summary->node), summary);
 	else if (error == 0 && !canceled)
-		error = bind_click_activate(page_input_window(page, &summary->node), summary, &mouse, &handled);
+		error = bind_click_activate(page_input_window(page, &summary->node), summary, &mouse, 0, &handled);
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&summary);
 	return error;
 }

@@ -36,6 +36,10 @@
  * exiting; and that a thread of init that ends while init goes on, and every
  * thread of any other process, still hands its mutexes on.
  *
+ * It also checks the two calls the end of init makes: the one that kills the
+ * calling process's other threads again and counts those not ended, and the
+ * one that refuses every new process.
+ *
  * It does not include the C library of the host: the kernel's own headers
  * are read (KERN_UAPI_NATIVE), and the host C library is only linked, for
  * printf and exit.
@@ -136,7 +140,13 @@ hal_task_get_private(hal_task_t task)
 	return task;
 }
 
-/* The end of the exiting thread: back to the test. */
+/*
+ * The end of the exiting thread: back to the test.
+ *
+ * Each case that sets the buffer is marked never to be inlined.  Several
+ * built-in setjmps merged into one function are not kept apart reliably by
+ * the optimizer, and a case would then run on in the code of another.
+ */
 static void *exit_buffer[5];
 static unsigned exit_reached;
 
@@ -183,7 +193,17 @@ int waitq_sleep(struct wait_queue *queue, struct spinlock *lock,
 
 /* The calls the exit path makes that these tests do not look at. */
 void tty_detach_process(struct process *process) { (void)process; }
-void process_timer_cleanup(struct process *process) { (void)process; }
+
+/* How many times the teardown of a process stopped its timers and closed its files. */
+static unsigned timer_count;
+static unsigned destroy_count;
+
+void
+process_timer_cleanup(struct process *process)
+{
+	(void)process;
+	timer_count++;
+}
 
 /* The order the recorded calls were made in. */
 static unsigned sequence;
@@ -196,7 +216,12 @@ sysv_ipc_process_exit(struct process *process)
 	sysv_at = ++sequence;
 }
 
-void filedesc_destroy(struct filedesc *files) { (void)files; }
+void
+filedesc_destroy(struct filedesc *files)
+{
+	(void)files;
+	destroy_count++;
+}
 void cwdinfo_release(struct cwdinfo *cwd) { (void)cwd; }
 void cred_release(struct ucred *cred) { (void)cred; }
 void vmspace_put(struct vmspace *vmspace) { (void)vmspace; }
@@ -221,7 +246,16 @@ int signal_send_process(struct process *process, int signo)
 int signal_send_process_info(struct process *process, int signo,
     const struct signal_info *info)
 { (void)process; (void)signo; (void)info; return 0; }
-void signal_kill_thread_locked(struct thread *thread) { (void)thread; }
+/* How many threads were killed, and the last of them. */
+static unsigned kill_count;
+static struct thread *kill_thread;
+
+void
+signal_kill_thread_locked(struct thread *thread)
+{
+	kill_count++;
+	kill_thread = thread;
+}
 int signal_cred_may_send(const struct ucred *sender_cred,
     struct process *target)
 { (void)sender_cred; (void)target; return 1; }
@@ -247,6 +281,18 @@ sched_sleep(uint64_t deadline)
 }
 
 void kern_free(void *pointer) { (void)pointer; }
+
+/* How many times memory was asked for; none is ever given. */
+static unsigned calloc_count;
+
+void *
+kern_calloc(size_t count, size_t size)
+{
+	(void)count;
+	(void)size;
+	calloc_count++;
+	return NULL;
+}
 void hal_fatal(const char *file, int line, const char *message)
 {
 	printf("unexpected HAL fatal at %s:%d: %s\n", file, line, message);
@@ -284,7 +330,6 @@ UNUSED_STUB(hal_irq_enable);
 UNUSED_STUB(hal_task_destroy);
 UNUSED_STUB(hal_task_fork_current);
 UNUSED_STUB(hal_task_set_private);
-UNUSED_STUB(kern_calloc);
 UNUSED_STUB(kern_clock_timer_armed);
 UNUSED_STUB(kernel_wait_task);
 UNUSED_STUB(resource_limits_default);
@@ -363,6 +408,23 @@ robust_release_current(void)
 	robust_state = current_thread->proc->state;
 }
 
+/* What the stand-in of the end of init saw. */
+static unsigned ended_count;
+static int ended_locks_held;
+static unsigned ended_sysv_at;
+static enum process_state ended_state;
+
+/* The end of init does not return: back to the test. */
+void
+kern_init_ended(void)
+{
+	ended_count++;
+	ended_locks_held = locks_held();
+	ended_sysv_at = sysv_at;
+	ended_state = current_thread->proc->state;
+	__builtin_longjmp(exit_buffer, 1);
+}
+
 /* The processes of one case: init, its child, and a second thread. */
 static struct fixture init_fx;
 static struct fixture child_fx;
@@ -386,10 +448,19 @@ world_init(void)
 	sysv_at = 0;
 	exit_reached = 0;
 	retiring = NULL;
+	kill_count = 0;
+	kill_thread = NULL;
+	calloc_count = 0;
+	timer_count = 0;
+	destroy_count = 0;
+	ended_count = 0;
+	ended_locks_held = -1;
+	ended_sysv_at = 0;
+	ended_state = PROCESS_RUNNING;
 }
 
 /* The only thread of a process ends by exit(2) or by a fatal signal. */
-static void
+static __attribute__((noinline)) void
 test_owner_exit(
 	int by_signal)
 {
@@ -411,11 +482,14 @@ test_owner_exit(
 	CHECK(robust_at != 0);
 	CHECK(robust_at < sysv_at);
 	CHECK(robust_state == PROCESS_RUNNING);
+	CHECK(ended_count == 0);
+	CHECK(timer_count == 1);
+	CHECK(destroy_count == 1);
 	current_thread = NULL;
 }
 
 /* A thread killed by the owner of the exit walks its own list, too. */
-static void
+static __attribute__((noinline)) void
 test_killed_sibling(void)
 {
 	world_init();
@@ -453,7 +527,7 @@ test_killed_sibling(void)
  * leaves the stop generation once, at the exit, and not again when it is
  * retired.  The thread that execs stays a target.
  */
-static void
+static __attribute__((noinline)) void
 test_retired_thread_leaves_stop(
 	int acknowledged)
 {
@@ -529,10 +603,27 @@ add_second_thread(
 }
 
 /*
- * The only thread of init ends by exit(2), by a fatal signal or by
- * thread_exit(): init's memory is not read.
+ * init ended: the hook was reached once, with no lock held and the process
+ * exiting, before anything of the teardown, which is not gone on with.
  */
 static void
+check_init_ended(void)
+{
+	CHECK(ended_count == 1);
+	CHECK(ended_locks_held == 0);
+	CHECK(ended_state == PROCESS_EXITING);
+	CHECK(ended_sysv_at == 0);
+	CHECK(sysv_at == 0);
+	CHECK(exit_reached == 0);
+	CHECK(timer_count == 0);
+	CHECK(destroy_count == 0);
+}
+
+/*
+ * The only thread of init ends by exit(2), by a fatal signal or by
+ * thread_exit(): init's memory is not read, and its end is not torn down.
+ */
+static __attribute__((noinline)) void
 test_init_owner_exit(
 	int how)
 {
@@ -546,14 +637,13 @@ test_init_owner_exit(
 		else
 			thread_exit(0);
 	}
-	CHECK(exit_reached == 1);
 	CHECK(!locks_held());
 	CHECK(init_fx.thread.exit_committed == 1);
 	CHECK(robust_count == 0);
 
-	/* It was the last thread, so the process is taken down. */
+	/* It was the last thread, so the system ends. */
 	CHECK(init_fx.process.state == PROCESS_EXITING);
-	CHECK(sysv_at != 0);
+	check_init_ended();
 	current_thread = NULL;
 }
 
@@ -561,7 +651,7 @@ test_init_owner_exit(
  * A thread of init ends while init goes on: it hands its mutexes to the
  * others, which live.
  */
-static void
+static __attribute__((noinline)) void
 test_init_other_thread_goes_on(void)
 {
 	world_init();
@@ -576,6 +666,7 @@ test_init_other_thread_goes_on(void)
 	CHECK(robust_count == 1);
 	CHECK(robust_thread == &second);
 	CHECK(robust_locks_held == 0);
+	CHECK(ended_count == 0);
 	current_thread = NULL;
 }
 
@@ -583,7 +674,7 @@ test_init_other_thread_goes_on(void)
  * The first thread of init, which stays on the list, ends while the second
  * one lives: the second is not overlooked, so the first hands its mutexes on.
  */
-static void
+static __attribute__((noinline)) void
 test_init_first_thread_goes_on(void)
 {
 	world_init();
@@ -597,6 +688,7 @@ test_init_first_thread_goes_on(void)
 	CHECK(init_fx.process.state == PROCESS_RUNNING);
 	CHECK(robust_count == 1);
 	CHECK(robust_thread == &init_fx.thread);
+	CHECK(ended_count == 0);
 	current_thread = NULL;
 }
 
@@ -605,7 +697,7 @@ test_init_first_thread_goes_on(void)
  * its exit and not yet stopped running (0), or is a zombie that carries no
  * mark of a commit (1); neither keeps init alive.
  */
-static void
+static __attribute__((noinline)) void
 test_init_last_of_two(
 	int how)
 {
@@ -620,12 +712,11 @@ test_init_last_of_two(
 	current_thread = &second;
 	if (__builtin_setjmp(exit_buffer) == 0)
 		thread_exit(0);
-	CHECK(exit_reached == 1);
 	CHECK(!locks_held());
 	CHECK(second.exit_committed == 1);
 	CHECK(robust_count == 0);
 	CHECK(init_fx.process.state == PROCESS_EXITING);
-	CHECK(sysv_at != 0);
+	check_init_ended();
 	current_thread = NULL;
 }
 
@@ -633,7 +724,7 @@ test_init_last_of_two(
  * init is exiting, and another of its threads, still to commit beside it,
  * ends: by thread_exit() (0) or by the kill the owner of the exit sent (1).
  */
-static void
+static __attribute__((noinline)) void
 test_init_thread_while_exiting(
 	int how)
 {
@@ -651,11 +742,12 @@ test_init_thread_while_exiting(
 	CHECK(!locks_held());
 	CHECK(second.exit_committed == 1);
 	CHECK(robust_count == 0);
+	CHECK(ended_count == 0);
 	current_thread = NULL;
 }
 
 /* The last thread of any other process walks its list on thread_exit(), too. */
-static void
+static __attribute__((noinline)) void
 test_owner_thread_exit(void)
 {
 	world_init();
@@ -669,6 +761,79 @@ test_owner_thread_exit(void)
 	CHECK(child_fx.process.state == PROCESS_EXITING);
 	CHECK(sysv_at != 0);
 	current_thread = NULL;
+}
+
+/*
+ * An exiting process kills its other threads again and counts those that
+ * have yet to end: a running one is killed, one that has committed its exit
+ * is only counted, and a zombie is not counted.
+ */
+static void
+test_kill_threads(void)
+{
+	unsigned remaining;
+
+	world_init();
+	add_second_thread(&init_fx);
+	init_fx.process.state = PROCESS_EXITING;
+	current_thread = &init_fx.thread;
+
+	/* A live thread is killed and counted. */
+	remaining = process_exit_kill_threads();
+	CHECK(remaining == 1);
+	CHECK(kill_count == 1);
+	CHECK(kill_thread == &second);
+	CHECK(!locks_held());
+
+	/* A thread whose exit is committed is counted and not killed. */
+	second.exit_committed = 1;
+	remaining = process_exit_kill_threads();
+	CHECK(remaining == 1);
+	CHECK(kill_count == 1);
+	CHECK(!locks_held());
+
+	/* A zombie has ended. */
+	second.state = THREAD_ZOMBIE;
+	remaining = process_exit_kill_threads();
+	CHECK(remaining == 0);
+	CHECK(kill_count == 1);
+	CHECK(!locks_held());
+	current_thread = NULL;
+}
+
+/*
+ * Once process creation is closed, every new process is refused before any
+ * memory is asked for, and a bad argument is still a bad argument.  It is
+ * never opened again, so this case runs last.
+ */
+static void
+test_creation_closed(void)
+{
+	struct process *result;
+	int error;
+
+	world_init();
+
+	/* Before the close the call goes on to ask for memory. */
+	error = process_create(&child_fx.process, 0, &result);
+	CHECK(error == ENOMEM);
+	CHECK(calloc_count == 1);
+
+	/* After it the call is refused and asks for nothing. */
+	process_creation_close();
+	error = process_create(&child_fx.process, 0, &result);
+	CHECK(error == EAGAIN);
+	CHECK(calloc_count == 1);
+	CHECK(!locks_held());
+
+	/* The arguments are checked first. */
+	error = process_create(NULL, 0, &result);
+	CHECK(error == EINVAL);
+	error = process_create(&child_fx.process, 0, NULL);
+	CHECK(error == EINVAL);
+	error = process_create(&child_fx.process, -1, &result);
+	CHECK(error == EINVAL);
+	CHECK(calloc_count == 1);
 }
 
 int
@@ -689,6 +854,8 @@ main(void)
 	test_init_thread_while_exiting(0);
 	test_init_thread_while_exiting(1);
 	test_owner_thread_exit();
+	test_kill_threads();
+	test_creation_closed();
 	printf("process-exit-robust-host-test: PASS\n");
 	return 0;
 }

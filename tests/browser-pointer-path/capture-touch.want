@@ -1,0 +1,10 @@
+pointerover i
+pointerdown i
+pointerout i
+pointerover o
+gotpointercapture o
+pointermove o
+pointermove o
+pointerup o
+lostpointercapture o
+pointerout o

@@ -3034,7 +3034,8 @@ view_no_account(
 
 /*
  * Gives the line under the form's title: for a new account whose address is
- * of a service the page offers, the row to choose; else what the form is for.
+ * of a service the page offers, the row to choose; for another of iCloud's,
+ * the password it takes; else what the form is for.
  */
 static const char *
 view_setup_hint(
@@ -3074,6 +3075,8 @@ view_setup_hint(
 			offered = ml_services_has(view, domains[index].service);
 			if (offered)
 				return domains[index].words;
+			if (domains[index].service == KL_ONLINE_SERVICE_APPLE)
+				return "With iCloud, use an app-specific password made at account.apple.com.";
 		}
 	}
 

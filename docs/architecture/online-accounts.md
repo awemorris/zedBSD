@@ -93,8 +93,8 @@ out before a use was turned off works until it expires.
 
 The key is 32 random bytes made at the first start, the same whatever way the
 user logs in, so that a PIN, a security key, automatic login and programs that
-run before login work. A stolen disk is covered by disk encryption; a service
-can also revoke its tokens.
+run before login work. The disk is not encrypted, so a stolen disk gives up
+the key and the files; the service can revoke its tokens.
 
 ## Who may use it
 

@@ -48,6 +48,7 @@
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -55,6 +56,9 @@
 
 /* The most presses that wait in the mailbox at once (more are refused with ENOBUFS). */
 #define FRONT_PRESSES_MAX	1024U
+
+/* The most movements a merged move of the pointer keeps for its coalesced events (the oldest goes first). */
+#define FRONT_MOVES_MAX		256U
 
 /* The most notifications that wait for the program at once (more console lines are counted, then told in one line). */
 #define FRONT_NOTES_MAX		1024U
@@ -211,7 +215,8 @@ struct front_call {
  * shown shorter than it was.  made_us is when the last input that merged into
  * it was queued, the time the page's events of it carry.  place is the
  * number of a placement (a scroll or a shift past an end) in the order the
- * program made them (0 for the rest).
+ * program made them (0 for the rest).  moves are the movements a move of the
+ * pointer merged, its own last (NULL: it merged none).
  */
 struct front_item {
 	int kind;
@@ -246,6 +251,9 @@ struct front_item {
 	struct browser_open_request *open;
 	/* A drag from outside, copied with its lists and bytes in one block. */
 	struct browser_drop *drop;
+	/* The movements of a merged move of the pointer, and how many. */
+	struct bind_move *moves;
+	size_t move_count;
 	/* The entry leaves the page (counted in leaves_sent as it is queued). */
 	int leaves;
 	int64_t pushed_us;
@@ -480,6 +488,8 @@ static int front_commit_allowed(struct view_front *front, const struct view_snap
 static void front_commit_deadline(struct view_front *front, int *timeout);
 static void front_tick_deadline(struct view_front *front, int *timeout);
 static int front_push(struct browser_view *view, struct front_item *item);
+static void front_moves_merge(struct front_item *last, struct front_item *item);
+static void front_move_of(struct bind_move *move, const struct front_item *item);
 static int front_input_kind(int kind);
 static int front_input_demand(const struct front_item *item);
 static void front_input_settle(struct view_front *front, const struct wb_vector *taken, size_t index);
@@ -3375,7 +3385,9 @@ front_execute(
 		front->place_done = item->place;
 		break;
 	case FRONT_MOVE:
+		view_set_moves(view, item->moves, item->move_count);
 		error = browser_view_pointer_move(view, (float)item->x, (float)item->y, item->modifiers);
+		view_set_moves(view, NULL, 0);
 		break;
 	case FRONT_BUTTON:
 		if (front->watch != NULL && item->pressed)
@@ -4379,6 +4391,10 @@ front_push(
 			/* A size with no scale of its own keeps the scale of the one it stands for. */
 			if (item->kind == FRONT_RESIZE && item->x == 0.0)
 				item->x = last->x;
+
+			/* A move of the pointer keeps the movements it merges, for the page's coalesced events. */
+			if (item->kind == FRONT_MOVE)
+				front_moves_merge(last, item);
 			*last = *item;
 			last->pushed_us = older_pushed_us;
 			last->stamp_us = older_stamp_us;
@@ -4472,6 +4488,71 @@ front_push(
 
 	/* Succeeded: the entry waits for the script thread. */
 	return 0;
+}
+
+/*
+ * Gives a move of the pointer that replaces the one before it the movements
+ * of both: the list of the entry before (begun with its own movement when it
+ * has none) and the newer one's; the newer entry takes the list.  A full
+ * list lets its oldest movement go; without the memory the newer movement is
+ * not kept.
+ */
+static void
+front_moves_merge(
+	struct front_item *last,
+	struct front_item *item)
+{
+	struct bind_move *moves;
+	size_t count;
+	size_t room;
+
+	/* Makes the room for the newer movement. */
+	count = last->move_count;
+	if (count >= FRONT_MOVES_MAX) {
+		memmove(last->moves, last->moves + 1, (count - 1U) * sizeof(*last->moves));
+		moves = last->moves;
+		count--;
+	} else {
+		/* A list that begins holds the movement of the entry before as well. */
+		room = count + 1U;
+		if (count == 0U)
+			room = 2U;
+
+		/* Grows the list; the old one stays when the memory is short. */
+		moves = realloc(last->moves, room * sizeof(*moves));
+		if (moves != NULL) {
+			last->moves = moves;
+
+			/* Begins a new list with the movement of the entry before. */
+			if (count == 0U) {
+				front_move_of(&moves[0], last);
+				count = 1U;
+			}
+		}
+	}
+
+	/* Adds the newer movement. */
+	if (moves != NULL) {
+		front_move_of(&moves[count], item);
+		count++;
+	}
+
+	/* The newer entry takes the list. */
+	item->moves = last->moves;
+	item->move_count = count;
+	last->moves = NULL;
+	last->move_count = 0U;
+}
+
+/* Writes the movement a move of the pointer stands for: its whole pixels of the view, as the page is told them, and its time. */
+static void
+front_move_of(
+	struct bind_move *move,
+	const struct front_item *item)
+{
+	move->client_x = floor(item->x);
+	move->client_y = floor(item->y);
+	move->made_us = item->made_us;
 }
 
 /*
@@ -5011,6 +5092,9 @@ front_item_free(
 	item->open = NULL;
 	free(item->drop);
 	item->drop = NULL;
+	free(item->moves);
+	item->moves = NULL;
+	item->move_count = 0U;
 	item->text = NULL;
 	item->code = NULL;
 	item->typed = NULL;

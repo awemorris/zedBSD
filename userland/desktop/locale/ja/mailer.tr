@@ -205,6 +205,7 @@ msg	Mail reads with IMAP and sends with SMTP. With Gmail, use an app password.	I
 msg	For this address, go back and choose Outlook.com.	このアドレスでは、前の画面に戻って Outlook.com を選んでください。
 msg	For this address, go back and choose Google.	このアドレスでは、前の画面に戻って Google を選んでください。
 msg	For this address, go back and choose Apple Account.	このアドレスでは、前の画面に戻って Apple Account を選んでください。
+msg	With iCloud, use an app-specific password made at account.apple.com.	iCloud では、account.apple.com で作った「App 用パスワード」を使ってください。
 msg	Write the email address and its password.	メールアドレスとパスワードを入力してください。
 msg	A server is not written right.	サーバーの書き方が正しくありません。
 msg	Signing in...	サインインしています...

@@ -425,7 +425,7 @@ layout_block_beside(
 		error = layout_control_fit(tree, box, containing_width, room);
 		if (error != 0)
 			return error;
-		layout_replaced_size(box, containing_width, room, tree->containing_height, tree->containing_height_definite);
+		layout_replaced_size(box, layout_replaced_basis(tree, box, containing_width), room, tree->containing_height, tree->containing_height_definite);
 		layout_auto_margins(box, room);
 		box->collapsed_top = layout_margin_from(box->margin[CSS_TOP]);
 		box->collapsed_bottom = layout_margin_from(box->margin[CSS_BOTTOM]);
@@ -2314,9 +2314,9 @@ block_max_width_free(
 		return 0;
 	if (box->style->display != CSS_DISPLAY_BLOCK && box->style->display != CSS_DISPLAY_LIST_ITEM)
 		return 0;
-	if (box->parent->kind != LAYOUT_BLOCK || box->parent->children_inline)
-		return 0;
 	display = box->parent->style->display;
+	if ((box->parent->kind != LAYOUT_BLOCK && display != CSS_DISPLAY_TABLE_CELL) || box->parent->children_inline)
+		return 0;
 
 	/* An item of a column flex container that does not wrap is a block in the flow of the container's width. */
 	if ((display == CSS_DISPLAY_FLEX || display == CSS_DISPLAY_INLINE_FLEX) &&

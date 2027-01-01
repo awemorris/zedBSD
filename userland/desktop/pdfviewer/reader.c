@@ -23,10 +23,12 @@
 #include "helper.h"
 #include "talk.h"
 
+#include "base/os-child.h"
 #include "userland/desktop/pdfhelper/protocol.h"
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <pdf.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -45,6 +47,7 @@ struct pv_reader {
 	unsigned failures;			/* the helpers that failed */
 	int dead;				/* 1: no further helper is started */
 	int *cancel;				/* set to 1 when the document is no longer wanted */
+	uint32_t *tile;				/* a tile's pixels as read from the helper; NULL until a page is drawn */
 };
 
 static int reader_file(struct pv_reader *reader, const char *path);
@@ -55,6 +58,11 @@ static int reader_exchange(struct pv_reader *reader, struct pdfp_message *reques
 static void reader_fail(struct pv_reader *reader);
 static int reader_text_make(const unsigned char *payload, uint32_t count, struct pdf_page_text **text);
 static void reader_character(const struct pdfp_character *entry, struct pdf_text_character *character);
+static int reader_tile(struct pv_reader *reader, struct pdfp_message *request, uint32_t *place, size_t stride, unsigned *flags);
+static void reader_tile_white(uint32_t *place, size_t stride, size_t width, size_t height);
+static void reader_tile_copy(const uint32_t *tile, uint32_t *place, size_t stride, size_t width, size_t height);
+static int reader_outline_make(const unsigned char *payload, const struct pdfp_message *reply, uint32_t page_count, struct pdf_document_outline **outline);
+static void reader_row(const struct pdfp_row *entry, const unsigned char *titles, char *title, struct pdf_outline_row *row);
 
 /*
  * Opens a PDF file in a helper of its own.
@@ -261,6 +269,217 @@ pv_text_free(
 }
 
 /*
+ * Draws part of a page, a tile at a time, through the helper.
+ */
+int
+pv_reader_draw(
+	struct pv_reader *reader,
+	size_t index,
+	double scale,
+	int left,
+	int top,
+	int width,
+	int height,
+	uint32_t *pixels,
+	unsigned *flags)
+{
+	struct pdfp_message request;
+	uint32_t *place;
+	int down;
+	int across;
+	int columns;
+	int rows;
+	int error;
+
+	/* Nothing is said of the page until it has been drawn. */
+	*flags = 0U;
+
+	/* The page is the document's. */
+	if (index >= reader->page_count)
+		return EINVAL;
+
+	/* The helper draws at these scales only; written so that a value that is not a number fails too. */
+	if (!(scale >= PDFP_SCALE_MIN && scale <= PDFP_SCALE_MAX))
+		return EINVAL;
+
+	/* There are pixels to draw. */
+	if (width <= 0 || height <= 0)
+		return EINVAL;
+
+	/* The corner of every tile has to be a number of pixels the protocol carries. */
+	if (left > INT_MAX - width || top > INT_MAX - height)
+		return EINVAL;
+
+	/* Room for one tile's pixels, made at the first drawing and kept. */
+	if (reader->tile == NULL) {
+		reader->tile = malloc(PDFP_SLOT_BYTES);
+		if (reader->tile == NULL)
+			return ENOMEM;
+	}
+
+	/* The tiles from the top left, to the right and then downward. */
+	for (down = 0; down < height; down += rows) {
+		rows = height - down;
+		if (rows > (int)PDFP_TILE_HEIGHT_MAX)
+			rows = (int)PDFP_TILE_HEIGHT_MAX;
+		for (across = 0; across < width; across += columns) {
+			columns = width - across;
+			if (columns > (int)PDFP_TILE_WIDTH_MAX)
+				columns = (int)PDFP_TILE_WIDTH_MAX;
+
+			/* Asks for this tile, always through the first slot. */
+			memset(&request, 0, sizeof(request));
+			request.kind = PDFP_TILE;
+			request.page = (uint32_t)index;
+			request.scale = (float)scale;
+			request.x = left + across;
+			request.y = top + down;
+			request.width = (uint32_t)columns;
+			request.height = (uint32_t)rows;
+			request.slot = 0U;
+
+			/* Puts the tile at its place among the caller's pixels. */
+			place = pixels + (size_t)down * (size_t)width + (size_t)across;
+			error = reader_tile(reader, &request, place, (size_t)width, flags);
+			if (error != 0)
+				return error;
+		}
+	}
+
+	/* Succeeded: every pixel is drawn. */
+	return 0;
+}
+
+/*
+ * Reads the table of contents and how the document asks to be shown.
+ */
+int
+pv_reader_outline(
+	struct pv_reader *reader,
+	struct pdf_document_outline **outline,
+	unsigned *mode)
+{
+	struct pdfp_message request;
+	struct pdfp_message reply;
+	struct pdf_document_outline *made;
+	unsigned char *payload;
+	int error;
+
+	/* No outline and no wish until a whole answer has been read. */
+	*outline = NULL;
+	*mode = PDF_PAGE_MODE_NONE;
+
+	/* Asks for the outline. */
+	memset(&request, 0, sizeof(request));
+	request.kind = PDFP_OUTLINE;
+	error = reader_exchange(reader, &request, &reply, &payload);
+	if (error != 0)
+		return error;
+
+	/* Makes the rows into the viewer's form. */
+	made = NULL;
+	error = reader_outline_make(payload, &reply, reader->page_count, &made);
+	free(payload);
+
+	/* A row that cannot be is an answer that cannot be, from a helper to be replaced. */
+	if (error == EPROTO) {
+		reader_fail(reader);
+		return EIO;
+	}
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the caller holds the outline; the wish is in range, as decoding checked. */
+	*outline = made;
+	*mode = reply.mode;
+	return 0;
+}
+
+/*
+ * Frees a table of contents.
+ */
+void
+pv_outline_free(
+	struct pdf_document_outline *outline)
+{
+	/* No outline holds nothing. */
+	if (outline == NULL)
+		return;
+
+	/* The titles are one block, which the first row's title starts. */
+	free((char *)outline->rows[0].title);
+
+	/* The rows, then the outline itself. */
+	free(outline->rows);
+	free(outline);
+}
+
+/*
+ * Finds the image at a point of a page.
+ */
+int
+pv_reader_image(
+	struct pv_reader *reader,
+	size_t index,
+	double x,
+	double y,
+	double quad[8],
+	int *found)
+{
+	struct pdfp_message request;
+	struct pdfp_message reply;
+	unsigned char *payload;
+	float corners[8];
+	size_t at;
+	int valid;
+	int error;
+
+	/* Nothing is found until the helper says so. */
+	*found = 0;
+
+	/* The page is the document's. */
+	if (index >= reader->page_count)
+		return EINVAL;
+
+	/* No image is where the protocol has no place; written so that a value that is not a number fails too. */
+	if (!(x >= -PDFP_PLACE_MAX && x <= PDFP_PLACE_MAX))
+		return 0;
+	if (!(y >= -PDFP_PLACE_MAX && y <= PDFP_PLACE_MAX))
+		return 0;
+
+	/* Asks what is at the point. */
+	memset(&request, 0, sizeof(request));
+	request.kind = PDFP_IMAGE;
+	request.page = (uint32_t)index;
+	request.place_x = (float)x;
+	request.place_y = (float)y;
+	error = reader_exchange(reader, &request, &reply, &payload);
+	if (error != 0)
+		return error;
+
+	/* No image there carries no corners. */
+	if (reply.found == 0U) {
+		free(payload);
+		return 0;
+	}
+
+	/* Reads the corners, which have to be places. */
+	pdfp_quad_decode(payload, corners);
+	free(payload);
+	valid = pdfp_quad_valid(corners);
+	if (!valid) {
+		reader_fail(reader);
+		return EIO;
+	}
+
+	/* Succeeded: the caller has the image's corners. */
+	for (at = 0U; at < 8U; at++)
+		quad[at] = corners[at];
+	*found = 1;
+	return 0;
+}
+
+/*
  * Reports whether the document has been given up.
  */
 int
@@ -288,6 +507,9 @@ pv_reader_close(
 	/* Closes the file, if it was opened. */
 	if (reader->file >= 0)
 		(void)close(reader->file);
+
+	/* Gives back the tile's room, if a page was drawn. */
+	free(reader->tile);
 
 	/* Leaves no password in the memory given back. */
 	explicit_bzero(reader->password, sizeof(reader->password));
@@ -471,7 +693,7 @@ reader_exchange(
 			return EIO;
 
 		/* A helper that was stopped is replaced now. */
-		if (reader->helper.child == NULL) {
+		if (reader->helper.request_fd < 0) {
 			error = reader_restart(reader);
 			if (error != 0)
 				return error;
@@ -592,4 +814,190 @@ reader_character(
 	character->quad[5] = entry->bottom;
 	character->quad[6] = entry->left;
 	character->quad[7] = entry->bottom;
+}
+
+/*
+ * Asks for one tile and puts it at place, whose rows are stride pixels apart;
+ * flags gathers the page's.  Returns 0, ECANCELED, ENOMEM or EIO.
+ */
+static int
+reader_tile(
+	struct pv_reader *reader,
+	struct pdfp_message *request,
+	uint32_t *place,
+	size_t stride,
+	unsigned *flags)
+{
+	struct pdfp_message reply;
+	unsigned char *payload;
+	size_t bytes;
+	int error;
+
+	/* Has the helper draw the tile. */
+	error = reader_exchange(reader, request, &reply, &payload);
+	if (error != 0)
+		return error;
+
+	/* A tile's answer carries no payload; this frees nothing. */
+	free(payload);
+	*flags |= reply.flags;
+
+	/* A tile all white was not written to the shared file. */
+	if (reply.blank != 0U) {
+		reader_tile_white(place, stride, request->width, request->height);
+		return 0;
+	}
+
+	/* Reads the pixels from the first slot; they are copied, never mapped, as the helper can still write them. */
+	bytes = (size_t)request->width * (size_t)request->height * sizeof(reader->tile[0]);
+	error = wb_os_child_read_at(reader->helper.slot_fd, reader->tile, bytes, 0U);
+	if (error != 0) {
+		pv_helper_stop(&reader->helper);
+		return EIO;
+	}
+
+	/* Succeeded: the tile is at its place. */
+	reader_tile_copy(reader->tile, place, stride, request->width, request->height);
+	return 0;
+}
+
+/* Fills a tile's place with white. */
+static void
+reader_tile_white(
+	uint32_t *place,
+	size_t stride,
+	size_t width,
+	size_t height)
+{
+	size_t row;
+	size_t column;
+
+	/* Each pixel of the place. */
+	for (row = 0U; row < height; row++) {
+		for (column = 0U; column < width; column++)
+			place[row * stride + column] = 0xffffffffU;
+	}
+}
+
+/* Copies a tile's rows to its place, every pixel opaque whatever the helper wrote. */
+static void
+reader_tile_copy(
+	const uint32_t *tile,
+	uint32_t *place,
+	size_t stride,
+	size_t width,
+	size_t height)
+{
+	size_t row;
+	size_t column;
+
+	/* Each pixel of the tile, whose rows have no padding. */
+	for (row = 0U; row < height; row++) {
+		for (column = 0U; column < width; column++)
+			place[row * stride + column] = tile[row * width + column] | 0xff000000U;
+	}
+}
+
+/*
+ * Makes a table of contents from an OUTLINE answer.  Returns 0 (with NULL for
+ * no rows), ENOMEM, or EPROTO for a row that cannot be, with no outline.
+ */
+static int
+reader_outline_make(
+	const unsigned char *payload,
+	const struct pdfp_message *reply,
+	uint32_t page_count,
+	struct pdf_document_outline **outline)
+{
+	struct pdf_document_outline *made;
+	struct pdfp_row entry;
+	const unsigned char *titles;
+	char *block;
+	size_t bytes;
+	size_t used;
+	size_t at;
+	int valid;
+
+	/* A document without an outline has no rows. */
+	*outline = NULL;
+	if (reply->count == 0U)
+		return 0;
+
+	/* Every row is checked before any is used, and the bytes its title takes with a NUL are counted. */
+	bytes = 0U;
+	for (at = 0U; at < reply->count; at++) {
+		pdfp_row_decode(payload + at * PDFP_ROW_ENTRY, &entry);
+		valid = pdfp_row_valid(&entry, reply->titles_length, page_count);
+		if (!valid)
+			return EPROTO;
+		bytes += (size_t)entry.title_length + 1U;
+	}
+
+	/* The outline, without rows yet. */
+	made = calloc(1, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+
+	/* Room for the rows. */
+	made->rows = calloc(reply->count, sizeof(made->rows[0]));
+	if (made->rows == NULL) {
+		free(made);
+		return ENOMEM;
+	}
+
+	/* One block for all the titles. */
+	block = malloc(bytes);
+	if (block == NULL) {
+		free(made->rows);
+		free(made);
+		return ENOMEM;
+	}
+
+	/* Each row, its title after those of the rows before; the titles follow the entries. */
+	titles = payload + (size_t)reply->count * PDFP_ROW_ENTRY;
+	used = 0U;
+	for (at = 0U; at < reply->count; at++) {
+		pdfp_row_decode(payload + at * PDFP_ROW_ENTRY, &entry);
+		reader_row(&entry, titles, block + used, &made->rows[at]);
+		used += (size_t)entry.title_length + 1U;
+	}
+
+	/* Succeeded: the caller holds the outline. */
+	made->count = reply->count;
+	*outline = made;
+	return 0;
+}
+
+/* Writes one row as libpdf gives it, its title copied to title and ended there. */
+static void
+reader_row(
+	const struct pdfp_row *entry,
+	const unsigned char *titles,
+	char *title,
+	struct pdf_outline_row *row)
+{
+	unsigned char byte;
+	size_t at;
+
+	/* The title's bytes, a control character among them shown as a space. */
+	for (at = 0U; at < entry->title_length; at++) {
+		byte = titles[entry->title + at];
+		if (byte < 0x20U || byte == 0x7fU)
+			byte = ' ';
+		title[at] = (char)byte;
+	}
+	title[entry->title_length] = '\0';
+	row->title = title;
+
+	/* The page it goes to, or none. */
+	row->page = entry->page;
+	if (entry->page == PDFP_NO_PAGE)
+		row->page = PDF_OUTLINE_NO_PAGE;
+
+	/* How far down the page (below 0 when not said), and where the row sits in the tree. */
+	row->top = entry->top;
+	row->depth = entry->depth;
+	row->flags = 0U;
+	if ((entry->flags & PDFP_ROW_CLOSED) != 0U)
+		row->flags = PDF_OUTLINE_CLOSED;
 }

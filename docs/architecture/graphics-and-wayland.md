@@ -143,6 +143,28 @@ The importing process calls `GPU_RESOURCE_IMPORT`:
 
 ---
 
+### 2.4 The GPU Memory of a Process
+
+The resident size of a process does not have its GPU buffers: a buffer is memory
+of the driver, mapped or not, and a mapping of it is a device mapping, which the
+counts of the address space leave out. The GPU framework counts it apart, per
+open of the node and for the process that opened it.
+`KERN_SYSTEM_GET_PROCESS_MEMORY` adds the opens up.
+
+- The driver counts what each open holds into an account the framework gives it
+  right after the open (`memory_account` in `struct drv_gpu_ops`): the objects
+  it made, its page tables and its command buffers, as system memory or as the
+  GPU's own. The framework cannot count these itself, because a driver makes
+  objects no resource of the framework stands for.
+- The framework counts imports. A shared buffer is in the count of the process
+  that made it, and in `gpu_imported` of each that opened it, so the sum over
+  all processes has it once. A compositor's `gpu_imported` is its clients'
+  windows.
+- A driver without `memory_account` makes the memory of the processes that use
+  it not known, which is shown as such and not as zero.
+
+---
+
 ## 3. The `kl_gpu_buffer_v1` Wayland Protocol
 
 Instead of `zwp_linux_dmabuf_v1`, zedBSD defines the native `kl_gpu_buffer_v1`
@@ -512,6 +534,10 @@ The role is resolved once during startup by `userland/desktop/wayland/role.c`:
 | `--auth-fd=` | `<fd>` | IPC descriptor connecting the greeter to `sessiond`. |
 | `--control-fd=` | `<fd>` | Descriptor to notify `sessiond` when the user session is `READY`. |
 | `--lock-idle=` | `<seconds>` | Screen lock idle timeout (0 to disable). |
+| `--glass` | *None* | Holds the glass look against the user's setting. Beside `--session` it only names the default, and the setting decides. |
+| `--simple` | *None* | Holds the solid look (the glass look without blur and see-through windows and panels) against the user's setting. |
+| `--plain` | *None* | The plain look, which has no title bars either; for development. |
+| `--single` | *None* | Shows one window at a time, always maximized; not with `--plain`. |
 | `--keyboard-blur` | *None* | Enables dynamic scene background blur under the on-screen keyboard. |
 | `--no-layer-cache`| *None* | Disables intermediate layer surface caching (forces full redraw). |
 | `--log-frames` | *None* | Logs per-frame presentation latency and timing to the console/log. |

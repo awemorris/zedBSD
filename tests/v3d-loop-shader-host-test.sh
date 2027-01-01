@@ -1,8 +1,8 @@
 #!/bin/sh
 # Semantic host test for the V3D 7.1 shader compiler's indirect uniform block
 # reads, fragment input register release and block-load sinking
-# (tests/v3d-loop-shader-host-test.c).  Neither Mesa nor a shader compiler is
-# needed.
+# (tests/v3d-loop-shader-host-test.c).  glslc compiles the shaders of
+# tests/v3d-loop-shader/; Mesa is not needed.
 #
 #   sh tests/v3d-loop-shader-host-test.sh [WORKDIR]
 #
@@ -20,11 +20,20 @@ COMPILER=$ROOT/src/drivers/gpu/videocore/compiler
 
 mkdir -p "$WORK/spv" "$WORK/mut-loop" "$WORK/mut-clamp/drivers/gpu/videocore/compiler"
 
-# Extracts the checked-in browser SPIR-V modules.
-if ! timeout 120 /usr/bin/python3 -I "$PAINT/shaders/regenerate.py" --extract="$WORK/spv" "$PAINT/shaders.h"; then
+# Extracts the checked-in SPIR-V modules of the browser and of mview.
+if ! timeout 120 /usr/bin/python3 -I "$PAINT/shaders/regenerate.py" --extract="$WORK/spv" "$PAINT/shaders.h" \
+    "$ROOT/userland/tests/mview/shaders.h"; then
 	echo "v3d-loop-shader-host-test: FAIL"
 	exit 1
 fi
+
+# The shaders of this test, which glslc leaves without a store at a declaration.
+for source in "$ROOT"/tests/v3d-loop-shader/*.frag; do
+	if ! glslc --target-env=vulkan1.0 -fshader-stage=fragment -o "$WORK/spv/$(basename "$source" .frag).spv" "$source"; then
+		echo "v3d-loop-shader-host-test: FAIL"
+		exit 1
+	fi
+done
 
 # Compiles the shared compiler objects once so the normal and mutant builds link quickly.
 compile_obj() {

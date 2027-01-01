@@ -74,7 +74,7 @@ pv_contents_start(
 	int outline;
 
 	/* What the document asks; a table of contents with no rows asks nothing. */
-	mode = pdf_document_page_mode(app->document.document);
+	mode = app->document.mode;
 	if (mode == PDF_PAGE_MODE_OUTLINE) {
 		outline = contents_has_outline(app);
 		if (!outline)

@@ -8,7 +8,8 @@
 /*
  * The making of a preview (preview.h): the input read whole from a descriptor
  * (96 MiB at most), decoded (decode.c) and scaled (scale.c), and the PPM
- * written to another descriptor.  keiland-preview runs it in its sandbox; on
+ * written to another descriptor; or, for --view, the input (192 MiB at most)
+ * given to view-make.c.  keiland-preview runs it in its sandbox; on
  * FreeBSD, until the program confines itself with Capsicum, the callers run
  * it in their own process (freebsd/spawn.c).
  */
@@ -26,8 +27,7 @@
 /* The piece read at once. */
 #define MAKE_CHUNK		(256U * 1024U)
 
-static int make_read(int fd, unsigned char **data, size_t *size);
-static int make_write_all(int fd, const void *data, size_t size);
+static int make_read(int fd, size_t limit, unsigned char **data, size_t *size);
 static void make_escape(int escape, int output);
 
 /*
@@ -44,6 +44,7 @@ preview_make(
 	struct preview_image scaled;
 	unsigned char *data;
 	size_t size;
+	size_t limit;
 	int error;
 	int result;
 
@@ -53,8 +54,11 @@ preview_make(
 		return result;
 	}
 
-	/* The input, whole. */
-	error = make_read(input, &data, &size);
+	/* The input, whole: a larger one for a view. */
+	limit = PREVIEW_INPUT_MAX;
+	if (request->view)
+		limit = PREVIEW_VIEW_INPUT_MAX;
+	error = make_read(input, limit, &data, &size);
 	if (error == EFBIG)
 		return PREVIEW_TOO_LARGE;
 	if (error == ENOMEM)
@@ -65,6 +69,13 @@ preview_make(
 	/* A test build's escape, where planted code would run. */
 	if (PREVIEW_TEST_ESCAPE && request->escape != PREVIEW_ESCAPE_NONE)
 		make_escape(request->escape, output);
+
+	/* Every pixel of it, asked instead of a preview (view-make.c). */
+	if (request->view) {
+		result = preview_view_make(data, size, request, output);
+		free(data);
+		return result;
+	}
 
 	/* Decoded. */
 	result = preview_decode(data, size, request, &decoded);
@@ -113,7 +124,7 @@ preview_write_ppm(
 		length = snprintf(header, sizeof(header), "P6\n%d %d\n255\n", image->width, image->height);
 	if (length < 0 || (size_t)length >= sizeof(header))
 		return EINVAL;
-	error = make_write_all(fd, header, (size_t)length);
+	error = preview_write_all(fd, header, (size_t)length);
 	if (error != 0)
 		return error;
 
@@ -133,7 +144,7 @@ preview_write_ppm(
 		}
 
 		/* Written. */
-		error = make_write_all(fd, row, (size_t)image->width * 3U);
+		error = preview_write_all(fd, row, (size_t)image->width * 3U);
 		if (error != 0)
 			break;
 	}
@@ -143,10 +154,39 @@ preview_write_ppm(
 	return error;
 }
 
-/* Reads a descriptor to its end; 0 with the bytes (the caller's), EFBIG, ENOMEM, or EIO. */
+/*
+ * Writes all the bytes.  Returns 0, or an errno value.
+ */
+int
+preview_write_all(
+	int fd,
+	const void *data,
+	size_t size)
+{
+	const unsigned char *cursor;
+	ssize_t wrote;
+
+	/* Until every byte is out. */
+	cursor = data;
+	while (size > 0U) {
+		wrote = write(fd, cursor, size);
+		if (wrote < 0 && errno == EINTR)
+			continue;
+		if (wrote <= 0)
+			return EIO;
+		cursor += wrote;
+		size -= (size_t)wrote;
+	}
+
+	/* Succeeded: every byte is out. */
+	return 0;
+}
+
+/* Reads a descriptor to its end, limit bytes at most; 0 with the bytes (the caller's), EFBIG, ENOMEM, or EIO. */
 static int
 make_read(
 	int fd,
+	size_t limit,
 	unsigned char **data,
 	size_t *size)
 {
@@ -162,7 +202,7 @@ make_read(
 	capacity = 0;
 	for (;;) {
 		if (capacity - length < MAKE_CHUNK) {
-			if (capacity >= PREVIEW_INPUT_MAX) {
+			if (capacity >= limit) {
 				free(buffer);
 				return EFBIG;
 			}
@@ -192,7 +232,7 @@ make_read(
 		if (got == 0)
 			break;
 		length += (size_t)got;
-		if (length > PREVIEW_INPUT_MAX) {
+		if (length > limit) {
 			free(buffer);
 			return EFBIG;
 		}
@@ -201,32 +241,6 @@ make_read(
 	/* Read through. */
 	*data = buffer;
 	*size = length;
-	return 0;
-}
-
-/* Writes all the bytes; 0, or an errno value. */
-static int
-make_write_all(
-	int fd,
-	const void *data,
-	size_t size)
-{
-	const unsigned char *cursor;
-	ssize_t wrote;
-
-	/* Until every byte is out. */
-	cursor = data;
-	while (size > 0U) {
-		wrote = write(fd, cursor, size);
-		if (wrote < 0 && errno == EINTR)
-			continue;
-		if (wrote <= 0)
-			return EIO;
-		cursor += wrote;
-		size -= (size_t)wrote;
-	}
-
-	/* Written. */
 	return 0;
 }
 
@@ -252,6 +266,6 @@ make_escape(
 	/* Still here: the confinement let it through or refused it without ending the process. */
 	length = snprintf(line, sizeof(line), "ESCAPED result=%d errno=%d\n", result, errno);
 	if (length > 0)
-		(void)make_write_all(output, line, (size_t)length);
+		(void)preview_write_all(output, line, (size_t)length);
 	_exit(PREVIEW_NO_SANDBOX);
 }

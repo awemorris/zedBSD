@@ -1111,7 +1111,9 @@ int kl_system_displays_set_scale(struct kl_system *system, const char *key, unsi
  * person's account (KL_MACHINE_USER_PERSON: a user ID from 1000 and a shell
  * to log in with), the program's own (KL_MACHINE_USER_SELF, the only one
  * with its home), or both, with whether it is an administrator and may
- * control Wi-Fi.  The login language is "en", "ja", or "" when it is not
+ * control Wi-Fi.  KL_MACHINE_USER_AUTOMATIC names the one that the computer
+ * signs in by itself when it starts (none has it when the login screen is
+ * shown).  The login language is "en", "ja", or "" when it is not
  * set.  The time zone is an Olson name, or "" when none is set.  install's
  * release is the installed release tag ("" when none is known) and flags has
  * KL_MACHINE_INSTALL_MEDIUM when running from install media.
@@ -1129,6 +1131,7 @@ int kl_system_displays_set_scale(struct kl_system *system, const char *key, unsi
 #define KL_MACHINE_USER_SELF		0x2U
 #define KL_MACHINE_USER_ADMIN		0x4U
 #define KL_MACHINE_USER_NETWORK		0x8U
+#define KL_MACHINE_USER_AUTOMATIC	0x10U	/* KL_VERSION 145: signed in by itself when the computer starts */
 #define KL_MACHINE_FILESYSTEMS_MAX	8U
 #define KL_MACHINE_USERS_MAX		64U
 #define KL_MACHINE_MOUNTS_MAX		64U

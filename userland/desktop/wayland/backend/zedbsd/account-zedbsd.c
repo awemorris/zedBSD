@@ -48,9 +48,16 @@
 #define ACCOUNT_OPERATION_MAX	1024U
 #define ACCOUNT_ANSWER_MAX	64U
 
+/* The file that names the account sessiond logs in by itself at boot (a host test names its own), and the longest name read with its NUL. */
+#ifndef ACCOUNT_AUTOLOGIN_FILE
+#define ACCOUNT_AUTOLOGIN_FILE	"/etc/keiland/autologin"
+#endif
+#define ACCOUNT_AUTOLOGIN_NAME	64U
+
 static int account_write(int descriptor, const char *text, size_t length);
 static size_t account_read_answer(int descriptor, char *answer, size_t size);
 static void account_wipe(char *text, size_t size);
+static void account_mark_automatic(struct kl_backend_user *list, size_t count);
 
 /*
  * Changes the password of the compositor's user from current to fresh.
@@ -349,6 +356,7 @@ kl_backend_account_administer(
 /*
  * Reads the people's accounts: zedBSD's administrators are
  * wheel's members (account-admin's rule, docs/architecture/security.md).
+ * The account the computer signs in by itself when it starts is marked.
  */
 size_t
 kl_backend_users_read(
@@ -361,6 +369,9 @@ kl_backend_users_read(
 
 	/* The shared reading with zedBSD's group. */
 	count = kl_backend_users_posix(list, capacity, skipped, admin_groups);
+
+	/* The account signed in by itself at boot, marked. */
+	account_mark_automatic(list, count);
 
 	/* Succeeded: the accounts read. */
 	return count;
@@ -443,4 +454,43 @@ account_wipe(
 	byte = text;
 	for (index = 0; index < size; index++)
 		byte[index] = '\0';
+}
+
+/*
+ * Marks the row of the account that /etc/keiland/autologin names, read as
+ * sessiond reads it; no row is marked without a file or a name in it.
+ */
+static void
+account_mark_automatic(
+	struct kl_backend_user *list,
+	size_t count)
+{
+	char name[ACCOUNT_AUTOLOGIN_NAME];
+	size_t length;
+	size_t index;
+	FILE *file;
+	char *line;
+	int same;
+
+	/* The file's first line. */
+	file = fopen(ACCOUNT_AUTOLOGIN_FILE, "r");
+	if (file == NULL)
+		return;
+	line = fgets(name, sizeof(name), file);
+	(void)fclose(file);
+	if (line == NULL)
+		return;
+
+	/* The name, without its end. */
+	length = strcspn(name, "\r\n \t");
+	name[length] = '\0';
+	if (length == 0U)
+		return;
+
+	/* The account of that name. */
+	for (index = 0; index < count; index++) {
+		same = strcmp(list[index].name, name);
+		if (same == 0)
+			list[index].flags |= KL_BACKEND_USER_AUTOMATIC;
+	}
 }

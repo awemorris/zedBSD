@@ -1,0 +1,8 @@
+mousedown la d1 sel=None active=BODY
+click la d1 sel=Caret active=BODY
+click ca d1 sel=Caret active=ca
+change ca d0 sel=Caret active=ca
+mousedown la d2 sel=Caret active=ca
+click la d2 sel=Range active=BODY
+click ca d2 sel=Range active=BODY
+change ca d0 sel=Range active=BODY

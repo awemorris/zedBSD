@@ -284,6 +284,15 @@ kwl_compose_open(
 		if (error != 0) {
 			printf("KWL GLASS unavailable errno=%d\n", error);
 			server->glass = 0;
+
+			/* The plain look has no docked mode for --single to keep. */
+			if (server->single) {
+				printf("KWL LAYOUT single ignored (no glass)\n");
+				server->single = 0U;
+			}
+		} else {
+			/* With --single every output starts in the docked mode. */
+			kwl_glass_single_begin(server);
 		}
 	}
 

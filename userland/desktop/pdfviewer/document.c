@@ -8,22 +8,27 @@
 /*
  * The open document of PDF Viewer and the cache of its pages.
  *
- * A page is interpreted once into its display list, when it is first
- * shown, and rasterized on white at the scale it is shown at; the raster
- * is kept until the scale changes or the cache needs its memory, the least
- * recently shown page going first.
+ * The document is read by a worker of its own (worker.h), which has a
+ * confined helper draw each page on white at the scale it is shown at.  No
+ * call here waits: a raster that is not there is asked for, one question at a
+ * time, and is put in its page when the answer is collected.  A page's words
+ * are asked for the same way, once, and only while no page in view waits for
+ * its pixels.  A raster is
+ * kept until another scale of it arrives or the cache needs its memory, the
+ * least recently shown page going first, and never one in the last frame.
  *
- * A page's thumbnail is rasterized once to fit the sidebar's box.  A page
- * interpreted only for its thumbnail gives its display list up again, so that
- * a long document's thumbnails do not keep every page's list; the thumbnails
+ * A page's thumbnail is drawn once to fit the sidebar's box; the thumbnails
  * far from the sidebar's view go when they pass their share of memory.
  *
  * The pages may be turned by quarter turns clockwise (Rotate): their sizes
- * and their words are then as shown, and their rasters are drawn unturned
- * and copied turned.
+ * and their words are then as shown, and their pixels arrive unturned and are
+ * copied turned.
  */
 
 #include "viewer.h"
+
+#include "reader.h"
+#include "worker.h"
 
 #include <errno.h>
 #include <math.h>
@@ -37,98 +42,132 @@
 /* The largest raster side, in pixels. */
 #define DOCUMENT_RASTER_SIDE	8192
 
-/* The white of a page. */
-#define DOCUMENT_PAGE_WHITE	0xffffffffU
-
 /* The memory the thumbnails may take together before those out of view go. */
 #define DOCUMENT_THUMBNAIL_BYTES	((size_t)32 * 1024 * 1024)
 
 static int usable_size(double width, double height);
-static void read_outline(struct pv_document *document);
+static void open_outline(struct pv_document *document);
 static void turn_point(double width, double height, unsigned quarters, double *x, double *y);
 static void turn_text(double width, double height, unsigned quarters, struct pdf_page_text *text);
-static uint32_t *draw_turned(struct pv_document *document, struct pv_page *page, double scale, int width, int height, const char *what, size_t index);
+static void keep_text(struct pv_document *document, struct pv_answer *answer);
+static void keep_drawing(struct pv_document *document, struct pv_answer *answer);
+static void keep_raster(struct pv_document *document, struct pv_page *page, size_t index, struct pv_answer *answer);
+static void keep_thumbnail(struct pv_document *document, struct pv_page *page, size_t index, struct pv_answer *answer);
+static uint32_t *take_pixels(const struct pv_document *document, struct pv_answer *answer, int *width, int *height);
+static void thumbnail_size(const struct pv_page *page, double *scale, int *width, int *height);
 static void turn_pixels(const uint32_t *source, int width, int height, unsigned quarters, uint32_t *out);
 static void unturned_size(const struct pv_document *document, const struct pv_page *page, double *width, double *height);
-static int interpret(struct pv_document *document, size_t index);
 static void drop_thumbnail(struct pv_document *document, struct pv_page *page);
 static void drop_raster(struct pv_document *document, struct pv_page *page);
 static void evict(struct pv_document *document, size_t needed, size_t keep);
 
 /*
- * Opens a PDF file with a password (NULL: none) and reads the shown size of
- * each of its pages.
+ * Makes an open document of a worker and of its answer to the opening (no
+ * error): the pages with their shown sizes, and the table of contents.  The
+ * document takes the worker and what it needs of the answer, and the caller
+ * releases the rest.
  *
- * Returns 0, or an errno value (libpdf's: ENOTSUP for a PDF that uses what
- * the reader does not read yet, PDF_EFORMAT for a malformed one,
- * PDF_EPASSWORD for an encrypted one the password does not open, EINVAL
- * for a document without pages).
+ * Returns 0, or an errno value (EINVAL for a document without pages, ENOMEM),
+ * with the document empty and the worker and the answer still the caller's.
  */
 int
-pv_document_open(
+pv_document_adopt(
 	struct pv_document *document,
 	const char *path,
-	const char *password)
+	struct pv_worker *worker,
+	struct pv_answer *answer)
 {
-	struct pdf_page_box box;
+	struct pv_page *page;
+	double width;
+	double height;
 	size_t index;
 	int usable;
-	int error;
 
 	/* Starts with nothing open. */
 	memset(document, 0, sizeof(*document));
 	snprintf(document->path, sizeof(document->path), "%s", path);
 
-	/* Opens the file with libpdf. */
-	error = pdf_document_open_password(path, password, &document->document);
-	if (error != 0) {
-		document->document = NULL;
-		return error;
-	}
-
 	/* A document without pages has nothing to show. */
-	document->count = pdf_document_page_count(document->document);
-	if (document->count == 0) {
-		pv_document_close(document);
+	if (answer->count == 0U || answer->sides == NULL)
 		return EINVAL;
-	}
 
 	/* Allocates the pages. */
-	document->pages = calloc(document->count, sizeof(document->pages[0]));
-	if (document->pages == NULL) {
-		pv_document_close(document);
+	document->pages = calloc(answer->count, sizeof(document->pages[0]));
+	if (document->pages == NULL)
 		return ENOMEM;
-	}
+	document->count = answer->count;
 
-	/* Reads each page's shown size; a page whose boxes cannot be read is shown as A4. */
+	/* Takes each page's shown size; a size that cannot be laid out is shown as A4. */
 	for (index = 0; index < document->count; index++) {
-		document->pages[index].width = 595.276;
-		document->pages[index].height = 841.89;
-		error = pdf_document_page_box(document->document, index, &box);
-		if (error == 0) {
-			usable = usable_size(box.width, box.height);
-			if (usable) {
-				document->pages[index].width = box.width;
-				document->pages[index].height = box.height;
-			}
+		page = &document->pages[index];
+		page->width = 595.276;
+		page->height = 841.89;
+		width = (double)answer->sides[2U * index];
+		height = (double)answer->sides[2U * index + 1U];
+		usable = usable_size(width, height);
+		if (usable) {
+			page->width = width;
+			page->height = height;
 		}
 
 		/* The widest and the tallest page, which the scroll mode fits. */
-		if (document->pages[index].width > document->widest)
-			document->widest = document->pages[index].width;
-		if (document->pages[index].height > document->tallest)
-			document->tallest = document->pages[index].height;
+		if (page->width > document->widest)
+			document->widest = page->width;
+		if (page->height > document->tallest)
+			document->tallest = page->height;
 	}
 
-	/* The table of contents, when the document has one. */
-	read_outline(document);
+	/* The worker, and the table of contents and the way the document asks to be shown. */
+	document->worker = worker;
+	document->outline = answer->outline;
+	answer->outline = NULL;
+	document->mode = answer->mode;
+	open_outline(document);
 
 	/* Succeeded: the pages can be shown. */
 	return 0;
 }
 
 /*
- * Closes the document and frees its pages' lists and rasters.
+ * Tells how many bytes a page's characters from one to another (both
+ * included, within the page) take when copied: each character's as UTF-8, and
+ * a newline after each line's end but the last character's.
+ */
+size_t
+pv_document_text_bytes(
+	const struct pdf_page_text *text,
+	size_t from,
+	size_t to)
+{
+	uint32_t character;
+	size_t bytes;
+	size_t at;
+
+	/* Each character of the range. */
+	bytes = 0;
+	for (at = from; at <= to; at++) {
+		/* One to four bytes, by the character's size. */
+		character = text->characters[at].character;
+		bytes++;
+		if (character >= 0x80U)
+			bytes++;
+		if (character >= 0x800U)
+			bytes++;
+		if (character >= 0x10000U)
+			bytes++;
+
+		/* A newline after a line's end. */
+		if ((text->characters[at].flags & PDF_TEXT_LINE_END) != 0U && at < to)
+			bytes++;
+	}
+
+	/* Succeeded: the bytes. */
+	return bytes;
+}
+
+/*
+ * Closes the document: frees its pages' rasters and words and lets go of its
+ * worker, without waiting for it.
  */
 void
 pv_document_close(
@@ -136,61 +175,174 @@ pv_document_close(
 {
 	size_t index;
 
-	/* Frees each page's list, raster, thumbnail, words and Find's keys. */
+	/* Frees each page's raster, thumbnail, words and Find's keys. */
 	for (index = 0; document->pages != NULL && index < document->count; index++) {
-		pdf_display_list_destroy(document->pages[index].list);
 		free(document->pages[index].raster);
 		free(document->pages[index].thumbnail);
-		pdf_page_text_close(document->pages[index].text);
+		pv_text_free(document->pages[index].text);
 		pv_find_key_free(document->pages[index].find_key);
 	}
 
 	/* The pages themselves, and the table of contents. */
 	free(document->pages);
-	pdf_document_outline_close(document->outline);
+	pv_outline_free(document->outline);
 	free(document->outline_open);
 
-	/* Closes libpdf's document. */
-	if (document->document != NULL)
-		pdf_document_close(document->document);
+	/* The worker, whose thread ends the helper. */
+	pv_worker_close(document->worker);
 
 	/* Nothing is open any more. */
 	memset(document, 0, sizeof(*document));
 }
 
 /*
- * Makes a page's raster at a scale (pixels per point), interpreting the
- * page first when it has not been.
+ * Takes the worker's answer, if there is one.  A drawing or a page's words
+ * are put in their page.
  *
- * The page's raster may be at another scale when the requested one is too
- * large (larger than DOCUMENT_RASTER_SIDE a side) or cannot be made; the
- * caller draws raster_scale's size.  Returns 0, or an errno value when the
- * page has no raster at all.
+ * Returns 0 when there was none; 1 for a drawing or words, answer then
+ * holding only its question; 2 for any other answer, which the caller uses
+ * and releases.
+ */
+int
+pv_document_collect(
+	struct pv_document *document,
+	struct pv_answer *answer)
+{
+	struct pv_ask ask;
+	int taken;
+
+	/* Nothing to take without a worker or without an answer. */
+	if (document->worker == NULL)
+		return 0;
+	taken = pv_worker_take(document->worker, answer);
+	if (taken == 0)
+		return 0;
+
+	/* Only a drawing and a page's words are put in the pages here. */
+	if (answer->ask.kind != PV_ASK_DRAW && answer->ask.kind != PV_ASK_TEXT)
+		return 2;
+
+	/* Keeps it, then frees what was not kept, the question staying. */
+	if (answer->ask.kind == PV_ASK_TEXT) {
+		keep_text(document, answer);
+	} else {
+		keep_drawing(document, answer);
+	}
+	ask = answer->ask;
+	pv_answer_release(answer);
+	answer->ask = ask;
+
+	/* Succeeded: a drawing or a page's words were collected. */
+	return 1;
+}
+
+/*
+ * Reports a page's words, asking the worker for them when they are not there
+ * and no page in view waits for its pixels.
+ *
+ * Returns 0 with *text (NULL: the page's words cannot be read, or the
+ * document does not have the page), or EAGAIN when they are not there yet.
+ */
+int
+pv_document_text(
+	struct pv_document *document,
+	size_t index,
+	const struct pdf_page_text **text)
+{
+	struct pv_page *page;
+	struct pv_ask ask;
+	int error;
+
+	/* Nothing until the words are known. */
+	*text = NULL;
+	if (index >= document->count)
+		return 0;
+
+	/* Words that have come, or that could not be read, are kept. */
+	page = &document->pages[index];
+	if (page->text_read) {
+		*text = page->text;
+		return 0;
+	}
+
+	/* The pixels of a page in view come first. */
+	if (document->wanted)
+		return EAGAIN;
+
+	/* The question; a busy worker is asked again once it answers. */
+	memset(&ask, 0, sizeof(ask));
+	ask.kind = PV_ASK_TEXT;
+	ask.page = index;
+	ask.mark = pv_clock();
+	error = pv_worker_ask(document->worker, &ask);
+	if (error == 0 || error == EBUSY)
+		return EAGAIN;
+
+	/* No question can be put: the page has no words. */
+	page->text_read = 1;
+	pv_log("TEXT failed page=%lu error=%d", (unsigned long)index, error);
+	return 0;
+}
+
+/*
+ * Says that a frame is about to be drawn: the rasters it asks for are the
+ * ones in view, which the cache keeps.
+ */
+void
+pv_document_frame(
+	struct pv_document *document)
+{
+	/* What is used past this point is in the frame. */
+	document->frame = document->clock;
+	document->wanted = 0;
+}
+
+/*
+ * Reports a page's raster at a scale (pixels a point), asking the worker for
+ * it when it is not there; ahead says that the page is not in view, which
+ * neither marks it used nor lets it push other rasters out.
+ *
+ * *shown is the page, with the raster it has at another scale still in it.
+ * A page too large for DOCUMENT_RASTER_SIDE a side is drawn at a smaller
+ * scale, which raster_scale says.  Returns 0 with the raster; EAGAIN when it
+ * was asked for or the worker is busy; ENOSPC (ahead only) when the cache has
+ * no room for it; the page's error; or EINVAL for a page the document does
+ * not have.
  */
 int
 pv_document_raster(
 	struct pv_document *document,
 	size_t index,
 	double scale,
+	int ahead,
 	const struct pv_page **shown)
 {
 	struct pv_page *page;
-	uint32_t *pixels;
+	struct pv_ask ask;
 	double difference;
-	size_t count;
+	size_t held;
+	size_t needed;
 	int width;
 	int height;
+	int error;
 
 	/* Refuses a page the document does not have. */
 	if (index >= document->count)
 		return EINVAL;
 	page = &document->pages[index];
-	document->clock++;
-	page->used = document->clock;
 	*shown = page;
 
-	/* Interprets the page once; a page that cannot be interpreted stays blank. */
-	(void)interpret(document, index);
+	/* A page in view is used now; one drawn ahead is not, so that it goes first. */
+	if (!ahead) {
+		document->clock++;
+		page->used = document->clock;
+	}
+
+	/* Keeps the raster within the largest side, before the scale is compared. */
+	if (page->width * scale > (double)DOCUMENT_RASTER_SIDE)
+		scale = (double)DOCUMENT_RASTER_SIDE / page->width;
+	if (page->height * scale > (double)DOCUMENT_RASTER_SIDE)
+		scale = (double)DOCUMENT_RASTER_SIDE / page->height;
 
 	/* A raster at the scale is kept. */
 	if (page->raster != NULL) {
@@ -199,11 +351,11 @@ pv_document_raster(
 			return 0;
 	}
 
-	/* Keeps the raster within the largest side. */
-	if (page->width * scale > (double)DOCUMENT_RASTER_SIDE)
-		scale = (double)DOCUMENT_RASTER_SIDE / page->width;
-	if (page->height * scale > (double)DOCUMENT_RASTER_SIDE)
-		scale = (double)DOCUMENT_RASTER_SIDE / page->height;
+	/* A page that could not be drawn is not asked for again. */
+	if (page->error != 0)
+		return page->error;
+
+	/* The raster's size. */
 	width = (int)ceil(page->width * scale - 1e-6);
 	height = (int)ceil(page->height * scale - 1e-6);
 	if (width < 1)
@@ -211,30 +363,48 @@ pv_document_raster(
 	if (height < 1)
 		height = 1;
 
-	/* The old raster goes, and others when the cache would pass its size. */
-	drop_raster(document, page);
-	count = (size_t)width * (size_t)height;
-	evict(document, count * 4, index);
+	/* One drawn ahead must fit without pushing another raster out, its own old one aside. */
+	if (ahead) {
+		needed = (size_t)width * (size_t)height * 4;
+		held = document->raster_bytes;
+		if (page->raster != NULL)
+			held -= (size_t)page->raster_width * (size_t)page->raster_height * 4;
+		if (held + needed > DOCUMENT_CACHE_BYTES)
+			return ENOSPC;
+	}
 
-	/* Draws the new one on white, turned as the document is. */
-	pixels = draw_turned(document, page, scale, width, height, "RASTER", index);
-	if (pixels == NULL)
-		return ENOMEM;
+	/* The question, whose pixels are unturned; the mark is when it was put. */
+	memset(&ask, 0, sizeof(ask));
+	ask.kind = PV_ASK_DRAW;
+	ask.page = index;
+	ask.scale = scale;
+	ask.width = width;
+	ask.height = height;
+	if (document->turns % 2U != 0U) {
+		ask.width = height;
+		ask.height = width;
+	}
+	ask.mark = pv_clock();
 
-	/* Keeps the raster. */
-	page->raster = pixels;
-	page->raster_width = width;
-	page->raster_height = height;
-	page->raster_scale = scale;
-	document->raster_bytes += count * 4;
+	/* A busy worker is asked again once it answers; a page in view is then wanted. */
+	error = pv_worker_ask(document->worker, &ask);
+	if (error == EBUSY) {
+		if (!ahead)
+			document->wanted = 1;
+		return EAGAIN;
+	}
 
-	/* Succeeded: the page has a raster. */
-	return 0;
+	/* Anything else says that no question can be put. */
+	if (error != 0)
+		return error;
+
+	/* Asked: the raster comes with the answer. */
+	return EAGAIN;
 }
 
 /*
  * Frees the rasters of the pages outside a range, which the view no
- * longer shows (their lists are kept).
+ * longer shows (their sizes, words and thumbnails are kept).
  */
 void
 pv_document_trim(
@@ -255,73 +425,48 @@ pv_document_trim(
 }
 
 /*
- * Makes a page's thumbnail, once: the page on white, scaled to fit the
- * sidebar's box.
- *
- * Returns 0 (a page that cannot be interpreted has a white thumbnail), or
- * ENOMEM.
+ * Asks the worker for a page's thumbnail, the page on white scaled to fit the
+ * sidebar's box, when it has none; a busy worker is asked another time.
  */
-int
+void
 pv_document_thumbnail(
 	struct pv_document *document,
-	size_t index,
-	const struct pv_page **shown)
+	size_t index)
 {
 	struct pv_page *page;
-	uint32_t *pixels;
+	struct pv_ask ask;
 	double scale;
-	double tall_scale;
-	size_t count;
-	int interpreted_here;
 	int width;
 	int height;
 
 	/* Refuses a page the document does not have. */
 	if (index >= document->count)
-		return EINVAL;
+		return;
 	page = &document->pages[index];
-	*shown = page;
 
-	/* A thumbnail is made once. */
-	if (page->thumbnail != NULL)
-		return 0;
+	/* A thumbnail is made once, and none for a page that could not be drawn. */
+	if (page->thumbnail != NULL || page->error != 0)
+		return;
 
-	/* The scale that fits the page in the box, and the thumbnail's size. */
-	scale = (double)PV_THUMBNAIL_WIDTH / page->width;
-	tall_scale = (double)PV_THUMBNAIL_HEIGHT / page->height;
-	if (tall_scale < scale)
-		scale = tall_scale;
-	width = (int)ceil(page->width * scale - 1e-6);
-	height = (int)ceil(page->height * scale - 1e-6);
-	if (width < 1)
-		width = 1;
-	if (height < 1)
-		height = 1;
+	/* The size that fits the page in the box. */
+	thumbnail_size(page, &scale, &width, &height);
 
-	/* Interprets the page when it has not been. */
-	interpreted_here = 0;
-	if (page->list == NULL && page->list_error == 0)
-		interpreted_here = 1;
-	(void)interpret(document, index);
-
-	/* Draws it on white, turned as the document is. */
-	count = (size_t)width * (size_t)height;
-	pixels = draw_turned(document, page, scale, width, height, "THUMBNAIL", index);
-	if (pixels == NULL)
-		return ENOMEM;
-
-	/* A list made only for the thumbnail is given up while the page is not shown. */
-	if (interpreted_here && page->raster == NULL) {
-		pdf_display_list_destroy(page->list);
-		page->list = NULL;
+	/* The question, whose pixels are unturned; the mark is when it was put. */
+	memset(&ask, 0, sizeof(ask));
+	ask.kind = PV_ASK_DRAW;
+	ask.page = index;
+	ask.scale = scale;
+	ask.width = width;
+	ask.height = height;
+	if (document->turns % 2U != 0U) {
+		ask.width = height;
+		ask.height = width;
 	}
+	ask.thumbnail = 1;
+	ask.mark = pv_clock();
 
-	/* Succeeded: the page keeps its thumbnail. */
-	page->thumbnail = pixels;
-	page->thumbnail_width = width;
-	page->thumbnail_height = height;
-	document->thumbnail_bytes += count * 4;
-	return 0;
+	/* A refused question leaves the thumbnail missing, to be asked for again. */
+	(void)pv_worker_ask(document->worker, &ask);
 }
 
 /*
@@ -388,7 +533,7 @@ pv_document_turn(
 
 /*
  * Gives a point of a page as shown as the point of the page unturned that
- * libpdf knows.
+ * the reader knows.
  */
 void
 pv_document_unturn_point(
@@ -405,7 +550,7 @@ pv_document_unturn_point(
 }
 
 /*
- * Turns a page's words, just read from libpdf (the page unturned), as the
+ * Turns a page's words, just read by the reader (the page unturned), as the
  * page is shown.
  */
 void
@@ -420,45 +565,6 @@ pv_document_turn_text(
 	/* The page's size before the turns, then the turns. */
 	unturned_size(document, &document->pages[index], &width, &height);
 	turn_text(width, height, document->turns, text);
-}
-
-/*
- * Interprets a page into its display list once, logging the outcome; a
- * page that cannot be interpreted keeps the error and stays blank.
- *
- * Returns 0, or libpdf's error for the page.
- */
-static int
-interpret(
-	struct pv_document *document,
-	size_t index)
-{
-	struct pv_page *page;
-	uint64_t started;
-	int error;
-
-	/* A page is interpreted once. */
-	page = &document->pages[index];
-	if (page->list != NULL)
-		return 0;
-	if (page->list_error != 0)
-		return page->list_error;
-
-	/* Interprets it, timing it for the log. */
-	started = pv_clock();
-	error = pdf_page_render(document->document, index, &page->list);
-	if (error != 0) {
-		page->list = NULL;
-		page->list_error = error;
-		pv_log("PAGE index=%lu render-error=%d", (unsigned long)index, error);
-		return error;
-	}
-
-	/* Succeeded: the flags of what the page left out join the document's. */
-	document->flags |= page->list->flags;
-	pv_log("PAGE index=%lu items=%lu flags=%u ms=%lu", (unsigned long)index, (unsigned long)page->list->count, page->list->flags,
-	    (unsigned long)(pv_clock() - started));
-	return 0;
 }
 
 /* Frees a page's thumbnail and uncounts its bytes. */
@@ -500,35 +606,22 @@ usable_size(
 	return 1;
 }
 
-/* Reads the document's table of contents, its first two levels shown; without one, or on failure, there is none. */
+/* Opens the rows of the table of contents taken from the worker, the top rows' own; on failure there is no table. */
 static void
-read_outline(
+open_outline(
 	struct pv_document *document)
 {
 	const struct pdf_outline_row *row;
 	size_t index;
-	int error;
 
-	/* What libpdf reads of it; the document is shown even when it cannot. */
-	error = pdf_document_outline_open(document->document, &document->outline);
-	if (error != 0) {
-		document->outline = NULL;
-		pv_log("OUTLINE failed error=%d", error);
-		return;
-	}
-
+	/* A document without one has none to open. */
 	if (document->outline == NULL)
 		return;
-	if (document->outline->count == 0U) {
-		pdf_document_outline_close(document->outline);
-		document->outline = NULL;
-		return;
-	}
 
 	/* Which rows' children are shown. */
 	document->outline_open = calloc(document->outline->count, sizeof(document->outline_open[0]));
 	if (document->outline_open == NULL) {
-		pdf_document_outline_close(document->outline);
+		pv_outline_free(document->outline);
 		document->outline = NULL;
 		return;
 	}
@@ -565,7 +658,7 @@ drop_raster(
 	page->raster_scale = 0.0;
 }
 
-/* Frees the least recently shown rasters until a new one of some bytes fits, never the page kept. */
+/* Frees the least recently shown rasters until a new one of some bytes fits, never the page kept or one in the last frame. */
 static void
 evict(
 	struct pv_document *document,
@@ -583,6 +676,8 @@ evict(
 		oldest_used = 0;
 		for (index = 0; index < document->count; index++) {
 			if (index == keep || document->pages[index].raster == NULL)
+				continue;
+			if (document->pages[index].used > document->frame)
 				continue;
 			if (oldest == document->count || document->pages[index].used < oldest_used) {
 				oldest = index;
@@ -641,71 +736,203 @@ turn_text(
 	}
 }
 
-/*
- * Draws a page's list on white into pixels of a shown size (NULL without
- * memory): unturned into pixels whose sides are swapped for an odd turn, and
- * copied turned.
- */
-static uint32_t *
-draw_turned(
+/* Puts a page's words in it, turned as the page is shown; a page whose words could not be read has none. */
+static void
+keep_text(
+	struct pv_document *document,
+	struct pv_answer *answer)
+{
+	struct pv_page *page;
+	size_t index;
+
+	/* The page they were asked for, whose words are now known. */
+	index = answer->ask.page;
+	if (index >= document->count)
+		return;
+	page = &document->pages[index];
+	page->text_read = 1;
+
+	/* Words that could not be read are not asked for again. */
+	if (answer->error != 0) {
+		pv_log("TEXT failed page=%lu error=%d", (unsigned long)index, answer->error);
+		return;
+	}
+
+	/* Turned as the document is now, and the page's from here on. */
+	pv_document_turn_text(document, index, answer->text);
+	page->text = answer->text;
+	answer->text = NULL;
+
+	/* The bytes all of them take, for a copy of the whole page. */
+	if (page->text->count > 0U)
+		page->text_bytes = pv_document_text_bytes(page->text, 0U, page->text->count - 1U);
+	pv_log("TEXT page=%lu characters=%lu", (unsigned long)index, (unsigned long)page->text->count);
+}
+
+/* Puts a drawing's answer in its page: why it failed, or its raster or thumbnail and flags. */
+static void
+keep_drawing(
+	struct pv_document *document,
+	struct pv_answer *answer)
+{
+	struct pv_page *page;
+	size_t index;
+
+	/* The page it was asked for. */
+	index = answer->ask.page;
+	if (index >= document->count)
+		return;
+	page = &document->pages[index];
+
+	/* A page that could not be drawn keeps the error, and the pixels it has. */
+	if (answer->error != 0) {
+		page->error = answer->error;
+		pv_log("PAGE index=%lu render-error=%d", (unsigned long)index, answer->error);
+		return;
+	}
+
+	/* The flags of what the page left out join the document's. */
+	page->flags = answer->flags;
+	document->flags |= answer->flags;
+
+	/* The sidebar's thumbnail, or the raster of the page. */
+	if (answer->ask.thumbnail) {
+		keep_thumbnail(document, page, index, answer);
+		return;
+	}
+	keep_raster(document, page, index, answer);
+}
+
+/* Keeps a drawing as a page's raster, in place of the one it had. */
+static void
+keep_raster(
 	struct pv_document *document,
 	struct pv_page *page,
-	double scale,
-	int width,
-	int height,
-	const char *what,
-	size_t index)
+	size_t index,
+	struct pv_answer *answer)
 {
 	uint32_t *pixels;
-	uint32_t *turned;
-	uint64_t started;
 	size_t count;
-	size_t cell;
-	int drawn_width;
-	int drawn_height;
-	int error;
+	int width;
+	int height;
 
-	/* The sides as the page is drawn, unturned. */
-	drawn_width = width;
-	drawn_height = height;
-	if (document->turns % 2U != 0U) {
-		drawn_width = height;
-		drawn_height = width;
+	/* The pixels turned as the document is now. */
+	pixels = take_pixels(document, answer, &width, &height);
+	if (pixels == NULL) {
+		page->error = ENOMEM;
+		return;
 	}
 
-	/* White paper. */
+	/* The old raster goes, and others out of view when the cache would pass its size. */
+	drop_raster(document, page);
 	count = (size_t)width * (size_t)height;
-	pixels = malloc(count * 4);
-	if (pixels == NULL)
-		return NULL;
-	for (cell = 0; cell < count; cell++)
-		pixels[cell] = DOCUMENT_PAGE_WHITE;
+	evict(document, count * 4, index);
 
-	/* The page's list, when it has one. */
-	if (page->list != NULL) {
-		started = pv_clock();
-		error = pdf_display_list_rasterize(page->list, pixels, (size_t)drawn_width, (size_t)drawn_width, (size_t)drawn_height,
-						   scale, 0.0, 0.0);
-		if (error != 0)
-			pv_log("%s index=%lu raster-error=%d", what, (unsigned long)index, error);
-		pv_log("%s index=%lu size=%dx%d ms=%lu", what, (unsigned long)index, width, height, (unsigned long)(pv_clock() - started));
+	/* Keeps the raster. */
+	page->raster = pixels;
+	page->raster_width = width;
+	page->raster_height = height;
+	page->raster_scale = answer->ask.scale;
+	document->raster_bytes += count * 4;
+	pv_log("RASTER index=%lu size=%dx%d ms=%lu", (unsigned long)index, width, height, (unsigned long)(pv_clock() - answer->ask.mark));
+}
+
+/* Keeps a drawing as a page's thumbnail, unless a turn since it was asked for changed its size. */
+static void
+keep_thumbnail(
+	struct pv_document *document,
+	struct pv_page *page,
+	size_t index,
+	struct pv_answer *answer)
+{
+	uint32_t *pixels;
+	double scale;
+	int width;
+	int height;
+
+	/* A thumbnail asked for before a turn is of the wrong scale, and is asked for again. */
+	thumbnail_size(page, &scale, &width, &height);
+	if (answer->ask.scale != scale)
+		return;
+
+	/* The pixels turned as the document is now. */
+	pixels = take_pixels(document, answer, &width, &height);
+	if (pixels == NULL) {
+		page->error = ENOMEM;
+		return;
 	}
 
-	/* Unturned, it is drawn as it is. */
-	if (document->turns == 0U)
+	/* The page keeps its thumbnail. */
+	drop_thumbnail(document, page);
+	page->thumbnail = pixels;
+	page->thumbnail_width = width;
+	page->thumbnail_height = height;
+	document->thumbnail_bytes += (size_t)width * (size_t)height * 4;
+	pv_log("THUMBNAIL index=%lu size=%dx%d ms=%lu", (unsigned long)index, width, height, (unsigned long)(pv_clock() - answer->ask.mark));
+}
+
+/*
+ * Takes the pixels of a drawing's answer turned as the document is, with
+ * their shown size (NULL without memory, the answer then keeping its own).
+ */
+static uint32_t *
+take_pixels(
+	const struct pv_document *document,
+	struct pv_answer *answer,
+	int *width,
+	int *height)
+{
+	uint32_t *turned;
+	uint32_t *pixels;
+
+	/* The sides as shown: an odd turn swaps them. */
+	*width = answer->width;
+	*height = answer->height;
+	if (document->turns % 2U != 0U) {
+		*width = answer->height;
+		*height = answer->width;
+	}
+
+	/* Unturned, the answer's pixels move to the page as they are. */
+	if (document->turns == 0U) {
+		pixels = answer->pixels;
+		answer->pixels = NULL;
 		return pixels;
+	}
 
 	/* Turned into pixels of the shown sides. */
-	turned = malloc(count * 4);
-	if (turned == NULL) {
-		free(pixels);
+	turned = malloc((size_t)*width * (size_t)*height * 4);
+	if (turned == NULL)
 		return NULL;
-	}
-	turn_pixels(pixels, drawn_width, drawn_height, document->turns, turned);
-	free(pixels);
+	turn_pixels(answer->pixels, answer->width, answer->height, document->turns, turned);
 
 	/* Succeeded: the page turned. */
 	return turned;
+}
+
+/* The scale that fits a page in the sidebar's box, and the thumbnail's size. */
+static void
+thumbnail_size(
+	const struct pv_page *page,
+	double *scale,
+	int *width,
+	int *height)
+{
+	double tall_scale;
+
+	/* Fits the width, or the height when that is the tighter. */
+	*scale = (double)PV_THUMBNAIL_WIDTH / page->width;
+	tall_scale = (double)PV_THUMBNAIL_HEIGHT / page->height;
+	if (tall_scale < *scale)
+		*scale = tall_scale;
+
+	/* At least a pixel each way. */
+	*width = (int)ceil(page->width * *scale - 1e-6);
+	*height = (int)ceil(page->height * *scale - 1e-6);
+	if (*width < 1)
+		*width = 1;
+	if (*height < 1)
+		*height = 1;
 }
 
 /* Copies pixels of a size turned by quarter turns (1 to 3) clockwise. */

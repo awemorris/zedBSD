@@ -124,10 +124,12 @@ static void expected_frame(uint32_t group, uint32_t *out);
 static void expected_frame_in_loop(uint32_t group, uint32_t *out);
 static void expected_call_early_return(uint32_t group, uint32_t *out);
 static void expected_single(uint32_t group, uint32_t *out);
+static void expected_own_in_if(uint32_t group, uint32_t *out);
 static int t_lane(const struct drv_gpu_shader_ir *ir, const struct drv_gpu_shader_ir_inst *inst, struct t_thread *thread, struct t_memory *memory, uint32_t lane);
 static enum t_stretch t_stretch_run(const struct drv_gpu_shader_ir *ir, struct t_thread *thread, struct t_memory *memory);
 static const char *t_run(const struct drv_gpu_shader_ir *ir, uint32_t width, uint32_t group, uint32_t *out);
 static int t_parse(const uint32_t *words, size_t count, struct drv_gpu_shader_ir **ir, struct drv_gpu_compile_diagnostic *diagnostic);
+static int t_check_loop_values(const struct t_module *module, const struct drv_gpu_shader_ir *ir);
 static int t_check_accepted(const struct t_module *module, const struct drv_gpu_shader_ir *ir);
 static int t_check_refused(const uint32_t *words, size_t count, const struct drv_gpu_compile_diagnostic *diagnostic);
 static int t_check_allocations(const struct t_module *module, const uint32_t *words, size_t count);
@@ -152,6 +154,7 @@ static const struct t_module t_modules[] = {
 	{ "frame_in_loop", expected_frame_in_loop },
 	{ "call_early_return", expected_call_early_return },
 	{ "OK_single_varying_today", expected_single },
+	{ "own_in_if", expected_own_in_if },
 	{ "NO_loopbar", NULL },
 	{ "NO_inner_varying_trip", NULL },
 	{ "NO_outer_varying", NULL },
@@ -682,6 +685,38 @@ expected_single(
 		out[index] = index + 3U;
 }
 
+/* Three of four invocations run the loop, each leaving it at the low three bits of its number. */
+static void
+expected_own_in_if(
+	uint32_t group,
+	uint32_t *out)
+{
+	uint32_t index;
+	uint32_t sum;
+	uint32_t last;
+	uint32_t own;
+	uint32_t i;
+	uint32_t p;
+
+	(void)group;
+
+	/* The shader's statements for each invocation by itself. */
+	for (index = 0U; index < T_GROUP; index++) {
+		sum = 1U;
+		last = 2U;
+		if ((index & 3U) != 1U) {
+			for (i = 0U; i < 6U && i != (index & 7U); i++) {
+				own = index * 3U + i;
+				for (p = 0U; p < index >> 4; p++)
+					sum += own * 2U + p;
+				last = own + sum;
+			}
+			sum += last;
+		}
+		out[index] = sum * 5U + last;
+	}
+}
+
 /* Runs one instruction for one lane of a thread; fails on an operation these modules should not have. */
 static int
 t_lane(
@@ -1089,6 +1124,11 @@ t_check_accepted(
 		failed = 1;
 	}
 
+	/* No loop's own value is read after the loop. */
+	differs = t_check_loop_values(module, ir);
+	if (differs != 0)
+		failed = 1;
+
 	/* Every workgroup and every width give the answer of the C computation. */
 	for (group = 0U; group < T_GROUPS; group++) {
 		module->expected(group, expected);
@@ -1109,6 +1149,65 @@ t_check_accepted(
 
 	/* Whether the module ran right. */
 	return failed;
+}
+
+/*
+ * Checks that no instruction after a loop reads a value first made in it: a
+ * backend may give such a value's register away at the loop's end.
+ */
+static int
+t_check_loop_values(
+	const struct t_module *module,
+	const struct drv_gpu_shader_ir *ir)
+{
+	const struct drv_gpu_shader_ir_inst *inst;
+	uint32_t begin[T_DEPTH];
+	uint32_t *made;
+	uint32_t depth;
+	uint32_t index;
+	uint32_t source;
+	uint32_t value;
+
+	/* The place after each value's first instruction: 0 for none yet, NO_VALUE once its loop has ended. */
+	made = calloc((size_t)ir->value_count + 1U, sizeof(*made));
+	if (made == NULL)
+		return 1;
+
+	/* Takes the instructions in order. */
+	depth = 0U;
+	for (index = 0U; index < ir->instruction_count; index++) {
+		inst = &ir->instructions[index];
+
+		/* No source is of an ended loop (one the operation does not have is 0, a value made before every loop). */
+		for (source = 0U; source < 3U; source++) {
+			if (inst->src[source] < ir->value_count && made[inst->src[source]] == NO_VALUE) {
+				printf("%s: FAIL instruction %u reads a value of an ended loop\n", module->name, index);
+				free(made);
+				return 1;
+			}
+		}
+
+		/* Notes the value's first instruction. */
+		if (inst->dst < ir->value_count && made[inst->dst] == 0U)
+			made[inst->dst] = index + 1U;
+
+		/* A loop's own values end with it. */
+		if (inst->op == DRV_GPU_IR_LOOP_BEGIN && depth < T_DEPTH) {
+			begin[depth] = index;
+			depth++;
+		}
+		if (inst->op == DRV_GPU_IR_LOOP_END && depth != 0U) {
+			depth--;
+			for (value = 0U; value < ir->value_count; value++) {
+				if (made[value] > begin[depth])
+					made[value] = NO_VALUE;
+			}
+		}
+	}
+
+	/* Succeeded: every loop's values stay in it. */
+	free(made);
+	return 0;
 }
 
 /* Checks that a refusal names the barrier, the reason and the error of the existing refusal. */

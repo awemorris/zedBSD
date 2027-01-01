@@ -465,6 +465,7 @@ msg	Sign in with a browser	Se connecter dans le navigateur
 msg	Next	Suivant
 # userland/desktop/settings/cloud-dialog.c:509
 msg	Choose what to use on this computer. Only the permissions for the chosen things are asked for.	Choisissez ce que cet ordinateur utilisera. Seules les autorisations correspondantes sont demandées.
+msg	Choose what to use on this computer. To use iCloud Mail, add it in Mail with Other (IMAP).	Choisissez ce que cet ordinateur utilisera. iCloud Mail s’ajoute dans Courrier, avec Autre (IMAP).
 # userland/desktop/settings/cloud-dialog.c:607
 msg	You are done in the browser. Close this page and go back to Settings.	C’est terminé dans le navigateur. Fermez cette page et revenez aux Paramètres.
 # userland/desktop/settings/cloud-dialog.c:620, userland/desktop/settings/cloud-dialog.c:638
@@ -882,7 +883,7 @@ msg	Other mail (IMAP) is added in Mail.	Les autres messageries (IMAP) s’ajoute
 # userland/desktop/settings/page-cloud.c:1477
 msg	Choose a service	Choisir un service
 # userland/desktop/settings/page-cloud.c:1562
-msg	iCloud Mail and Calendar (with an app-specific password)	Mail et Calendrier iCloud (avec un mot de passe d’application)
+msg	iCloud Calendar (with an app-specific password)	Calendrier iCloud (avec un mot de passe d’application)
 # userland/desktop/settings/page-cloud.c:1670
 msg	Work or school account	Compte professionnel ou scolaire
 # userland/desktop/settings/page-cloud.c:1672
@@ -890,7 +891,7 @@ msg	Personal Microsoft account	Compte Microsoft personnel
 # userland/desktop/settings/page-cloud.c:1674
 msg	Gmail, Google Calendar, Google Drive	Gmail, Google Agenda, Google Drive
 # userland/desktop/settings/page-cloud.c:1680
-msg	iCloud Mail and Calendar	Mail et Calendrier iCloud
+msg	iCloud Calendar	Calendrier iCloud
 # userland/desktop/settings/page-cloud.c:1805
 msg	Microsoft 365 · Exchange Online	Microsoft 365 · Exchange Online
 # userland/desktop/settings/page-cloud.c:1807
@@ -901,6 +902,7 @@ msg	Google	Google
 msg	Apple Account	Apple Account
 # userland/desktop/settings/page-cloud.c:1849
 msg	Storage is not available	Le stockage n’est pas disponible
+msg	Mail is not available	Le courrier n’est pas disponible
 # userland/desktop/settings/page-cloud-files.c:232
 msg	Files that could not be synced: {1}	Fichiers non synchronisés : {1}
 # userland/desktop/settings/page-cloud-files.c:233, userland/desktop/settings/page-network.c:881
@@ -2114,3 +2116,9 @@ msg	The security key is added. The login and locked screens take it from now on.
 msg	The key's name or PIN is not accepted.	Le nom ou le code PIN de la clé est refusé.
 msg	This desktop cannot use security keys.	Ce bureau ne peut pas utiliser de clés de sécurité.
 msg	The key may or may not have been reset. If it no longer signs in, add it again.	La clé a peut-être été réinitialisée. Si elle ne permet plus de se connecter, ajoutez-la à nouveau.
+msg	Sign in automatically	Se connecter automatiquement
+msg	Sign In Automatically	Connecter automatiquement
+msg	Stop Automatic Sign-in	Arrêter la connexion automatique
+msg	Change whether the chosen user is signed in when the computer starts	Modifier la connexion de l’utilisateur choisi au démarrage
+msg	On: whoever turns this computer on is signed in to this account.	Activé : toute personne qui allume cet ordinateur est connectée à ce compte.
+msg	This account is locked, expired or not set up to sign in.	Ce compte est verrouillé, a expiré ou n’est pas configuré pour se connecter.

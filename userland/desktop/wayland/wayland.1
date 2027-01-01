@@ -41,10 +41,16 @@ Lock the screen after this much idle time (at most 86400).
 The descriptors given by \fBsessiond\fR: the control connection (the compositor says \fBREADY\fR on it before it takes the display from the greeter), the socket on which \fBsessiond\fR opens the input devices, and the authentication.
 .TP
 \fB\-\-glass\fR
-Use the glass look.
+Use the glass look. Without a look option the look is glass too, and the setting \fBdesktop.look\fR of the session's user may choose the solid look (no blur, no wallpaper picture, opaque windows and panels); \fB\-\-glass\fR holds glass against the setting. Beside \fB\-\-session\fR it only names the default, and the setting decides. It cannot be given with \fB\-\-simple\fR. The login screen is always glass.
+.TP
+\fB\-\-simple\fR
+Use the glass look without blur, wallpaper picture and see\-through windows and panels (the solid look); the title bars and the system bar stay. It holds against the setting, beside \fB\-\-session\fR too. Who adds it to a session's script takes a \fB\-\-glass\fR there out.
 .TP
 \fB\-\-solid\fR
-With \fB\-\-glass\fR, draw the glass look as the solid look: no blur, no wallpaper picture, opaque windows and panels. Ignored without \fB\-\-glass\fR, and for the login screen. The setting \fBdesktop.look\fR of the session's user decides over it.
+The older name of \fB\-\-simple\fR, except that beside \fB\-\-session\fR the setting decides over it.
+.TP
+\fB\-\-single\fR
+Show one window at a time, always maximized: every display starts with its windows docked under the system bar, and no window leaves that. A dialog shows over its parent and is not maximized itself. It works with \fB\-\-glass\fR and \fB\-\-simple\fR, not with \fB\-\-plain\fR.
 .TP
 \fB\-\-font=\fR\fIpath\fR, \fB\-\-fallback\-font=\fR\fIpath\fR
 Absolute paths of the fonts.
@@ -55,8 +61,8 @@ The absolute path of the wallpaper picture.
 \fB\-\-window\-opacity=\fR\fIpercent\fR
 The opacity of the windows, 0 to 100.
 .TP
-\fB\-\-keyboard\-blur\fR, \fB\-\-log\-frames\fR, \fB\-\-no\-layer\-cache\fR
-Options for the development of the compositor. \fB\-\-log\-frames\fR writes a line for each frame, key and touch, and for how a two\-finger swipe from a touch pad's top or bottom edge was taken; which key was pressed, and where on the on\-screen keyboard it was touched, are left out of them unless \fBKL_LOG_TEXT\fR is \fB1\fR.
+\fB\-\-keyboard\-blur\fR, \fB\-\-log\-frames\fR, \fB\-\-no\-layer\-cache\fR, \fB\-\-plain\fR
+Options for the development of the compositor. \fB\-\-log\-frames\fR writes a line for each frame, key and touch, and for how a two\-finger swipe from a touch pad's top or bottom edge was taken; which key was pressed, and where on the on\-screen keyboard it was touched, are left out of them unless \fBKL_LOG_TEXT\fR is \fB1\fR. \fB\-\-plain\fR draws the plain look, without title bars and see\-through panels, the one the compositor falls back to when the GPU cannot draw the glass look; it cannot be given with \fB\-\-glass\fR, \fB\-\-simple\fR, \fB\-\-solid\fR or \fB\-\-single\fR.
 .TP
 \fB\-\-no\-overlay\fR
 Show no video on the display's overlay plane: every video is drawn into the frame. For a display whose overlay shows pictures wrongly, such as the Raspberry Pi 5's early boards (BCM2712 C0), where the overlay has not been verified on real hardware. Add it to the compositor's line in \fB/etc/keiland/session\fR.

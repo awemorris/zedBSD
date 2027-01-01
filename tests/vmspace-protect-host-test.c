@@ -1589,6 +1589,7 @@ vm_object_mapping_add(
 	object_page->mappings = mapping;
 	object_page->mapping_count++;
 	object_page->hold_count--;
+	(void)atomic_fetch_add_relaxed(&mapping->vm->resident_object, 1U);
 }
 
 void
@@ -1608,6 +1609,7 @@ vm_object_mapping_remove_locked(
 	mapping->object_link = NULL;
 	CHECK(object_page->mapping_count > 0);
 	object_page->mapping_count--;
+	(void)atomic_fetch_add_relaxed(&mapping->vm->resident_object, (unsigned)-1);
 }
 
 void

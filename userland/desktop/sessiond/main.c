@@ -162,6 +162,7 @@ static int main_wait_display(void);
 static unsigned main_gpu_attaching(void);
 static void main_stop(int signal_number);
 static void main_open_log(void);
+static int main_autologin_turn(void);
 static int main_autologin(struct sessiond_account *account);
 static int main_autologin_allowed(const char *name);
 static void main_console_back(const char *reason);
@@ -295,9 +296,11 @@ main(
 		return 0;
 	}
 
-	/* The account /etc/keiland/autologin names is logged in once at boot; its Log Out brings the greeter. */
+	/* The account /etc/keiland/autologin names is logged in once in a boot; its Log Out, or a sessiond started again, brings the greeter. */
 	memset(&account, 0, sizeof(account));
-	error = main_autologin(&account);
+	error = main_autologin_turn();
+	if (error == 0)
+		error = main_autologin(&account);
 	if (error == 0 && !sessiond_stopping) {
 		sessiond_log("SESSIOND AUTOLOGIN user=%s", account.passwd.pw_name);
 		syslog(LOG_NOTICE, "automatic login of %s", account.passwd.pw_name);
@@ -920,6 +923,40 @@ main_open_log(
 	(void)dup2(descriptor, STDERR_FILENO);
 	(void)close(descriptor);
 	setvbuf(stdout, NULL, _IOLBF, 0);
+}
+
+/*
+ * Takes this boot's one turn of the automatic login.
+ *
+ * The mark (KERN_AUTOLOGIN_DONE) is made before the login, and also when no
+ * account is logged in by itself: whatever ends this sessiond later, the next
+ * one of the boot finds it and shows the login screen.  Returns 0 with the
+ * turn taken, EINTR when sessiond is being stopped (the turn is left), EEXIST
+ * when it was taken before, or the error of a mark that cannot be made, when
+ * nobody is logged in by itself either.
+ */
+static int
+main_autologin_turn(
+	void)
+{
+	int descriptor;
+	int error;
+
+	/* A sessiond being stopped logs nobody in. */
+	if (sessiond_stopping)
+		return EINTR;
+
+	/* The mark, which only one sessiond of the boot can make. */
+	descriptor = open(KERN_AUTOLOGIN_DONE, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+	if (descriptor < 0) {
+		error = errno;
+		sessiond_log("SESSIOND AUTOLOGIN no turn errno=%d", error);
+		return error;
+	}
+
+	/* Succeeded: an empty file is the mark. */
+	(void)close(descriptor);
+	return 0;
 }
 
 /*

@@ -4,15 +4,21 @@ keiland-preview \- make a small preview of a picture or a PDF document
 .SH SYNOPSIS
 \fB/usr/libexec/keiland\-preview\fR \fB\-\-width=\fR\fIn\fR \fB\-\-height=\fR\fIn\fR [\fB\-\-fit=contain\fR | \fB\-\-fit=cover\fR] [\fB\-\-stamp=\fR\fItext\fR] < \fIinput\fR > \fIoutput\fR
 .br
+\fB/usr/libexec/keiland\-preview\fR \fB\-\-view\fR [\fB\-\-side=\fR\fIn\fR] < \fIinput\fR > \fIoutput\fR
+.br
 \fB/usr/libexec/keiland\-preview\fR \fB\-\-info\fR < \fIinput\fR > \fIoutput\fR
 .SH DESCRIPTION
-\fBkeiland\-preview\fR is a helper of the desktop applications (\fBfiles\fR, \fBphotos\fR and others) that makes the preview of a file in a process that can do nothing but compute: the caller opens the input file as descriptor 0 and the output file as descriptor 1 (both must be regular files) and starts the program in a sandbox with no other descriptor, no path, no network and no new process. It reads the input whole (at most 96 MiB), tells its kind from its first bytes (PNG, JPEG, GIF, PPM and PGM, or the first page of a PDF), decodes it and scales it, and writes a binary PPM (P6), what is transparent laid on white, with the stamp as a comment \fB# \fR\fItext\fR if one is given. Nothing is written to the standard error; the exit status says what happened.
+\fBkeiland\-preview\fR is a helper of the desktop applications (\fBfiles\fR, \fBphotos\fR, \fBimageview\fR and others) that makes the preview of a file in a process that can do nothing but compute: the caller opens the input file as descriptor 0 and the output file as descriptor 1 (both must be regular files) and starts the program in a sandbox with no other descriptor, no path, no network and no new process. It reads the input whole (at most 96 MiB), tells its kind from its first bytes (PNG, JPEG, GIF, PPM and PGM, or the first page of a PDF), decodes it and scales it, and writes a binary PPM (P6), what is transparent laid on white, with the stamp as a comment \fB# \fR\fItext\fR if one is given. Nothing is written to the standard error; the exit status says what happened.
+.PP
+With \fB\-\-view\fR it writes instead every pixel of a PNG, a JPEG or a GIF, for a program that shows the picture (other kinds are not read). It reads at most 192 MiB of input. The output is the binary form of \fIuserland/desktop/preview/view.h\fR: a header of 64 bytes with the size of the file's picture (turned as a JPEG's orientation says) and the size written, then the premultiplied pixels of the picture and of its levels, each half of the one before, until neither side is over 256. The picture has its own size unless it has more than 64 Mi pixels or a side longer than \fB\-\-side\fR allows, and is then halved until it fits (a very large JPEG is decoded scaled down instead). A file with a side over 32768 pixels, or a PNG or a GIF screen of more than 128 Mi pixels, is over the limits.
+.PP
+An animated GIF is written with \fB\-\-view\fR as its frames instead of levels, each composed as the file says, after the delay of each in milliseconds (a delay under 20 is taken for 100). One of more than 16384 frames, of more than 256 MiB in all its composed frames, or too large to be read whole in the program's memory is written as a still picture of its first frame.
 .PP
 With \fB\-\-info\fR it reads only the first 4 MiB of the input and writes, instead of a picture, what the file is as text: its kind, the size of a picture, and the date of a JPEG.
 .SH OPTIONS
 .TP
 \fB\-\-width=\fR\fIn\fR, \fB\-\-height=\fR\fIn\fR
-The size to fit, at most 4096 each. Both are needed unless \fB\-\-info\fR is given.
+The size to fit, at most 4096 each. Both are needed unless \fB\-\-view\fR or \fB\-\-info\fR is given.
 .TP
 \fB\-\-fit=contain\fR
 Fit inside the size, keeping the shape and never making the picture larger (the default).
@@ -22,6 +28,12 @@ Fill the size and cut the picture to it.
 .TP
 \fB\-\-stamp=\fR\fItext\fR
 The text of the comment in the output (at most 255 bytes, one line).
+.TP
+\fB\-\-view\fR
+Write every pixel of the picture instead of a preview. Only \fB\-\-side\fR may be given with it.
+.TP
+\fB\-\-side=\fR\fIn\fR
+With \fB\-\-view\fR, halve the picture until neither side is longer than \fIn\fR (1 to 32768).
 .TP
 \fB\-\-info\fR
 Write the kind of the file instead of a preview. No other option may be given with it.
@@ -45,6 +57,9 @@ Out of memory.
 5
 The output cannot be written.
 .TP
+6
+The input is of a kind but of a form the program does not read (\fB\-\-view\fR: a PNG of an unknown interlace method).
+.TP
 64
 The arguments are wrong, or the descriptors are not regular files.
 .TP
@@ -52,4 +67,5 @@ The arguments are wrong, or the descriptors are not regular files.
 The confinement of the system could not be entered (Linux and FreeBSD only).
 .SH SEE ALSO
 .BR files (1),
-.BR photos (1)
+.BR photos (1),
+.BR imageview (1)

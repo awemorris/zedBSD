@@ -1,0 +1,36 @@
+#version 450
+// A loop in a condition, left early by some invocations, whose body has locals of its own beside one read after both.
+// Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) buffer O { uint o[]; };
+shared uint s[64];
+
+void main()
+{
+	uint l = gl_LocalInvocationIndex;
+	uint sum = 1u;
+	uint last = 2u;
+
+	s[l] = l;
+	memoryBarrierShared();
+	barrier();
+	if ((l & 3u) != 1u)
+	{
+		for (uint i = 0u; i < 6u; i++)
+		{
+			uint own = s[l] * 3u + i;
+			if (i == (l & 7u))
+				break;
+			uint twice = own * 2u;
+			for (uint p = 0u; p < (l >> 4); p++)
+			{
+				uint inner = twice + p;
+				sum += inner;
+			}
+			own += sum;
+			last = own;
+		}
+		sum += last;
+	}
+	o[l] = sum * 5u + last;
+}

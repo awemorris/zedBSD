@@ -44,7 +44,7 @@ system の Vulkan loader と対応する ICD が必要。検証環境は Mesa la
 
 ```sh
 sudo env KEILAND_SEAT=direct /opt/keiland/bin/wayland \
-  --session --glass --wallpaper=/opt/keiland/share/keiland/wallpaper.png
+  --session --wallpaper=/opt/keiland/share/keiland/wallpaper.png
 ```
 
 `direct` は DRM / evdev device を直接開く。`--socket=/absolute/path` で socket を指定できる。

@@ -32,6 +32,7 @@
 
 static int xe_open(void *opaque, void **result);
 static void xe_close(void *opaque, void *private_session);
+static void xe_memory_account(void *opaque, void *private_session, struct drv_gpu_memory_account *account);
 static int xe_get_info(void *opaque, void *private_session, struct gpu_info *info);
 static uint32_t xe_address_space_take_locked(struct xe_node *node);
 static void xe_session_unlink_locked(struct xe_node *node, struct xe_session *session);
@@ -49,6 +50,7 @@ drv_xe_session_bind_ops(
 	ops->open = xe_open;
 	ops->close = xe_close;
 	ops->get_info = xe_get_info;
+	ops->memory_account = xe_memory_account;
 }
 
 /*
@@ -285,6 +287,9 @@ xe_close(
 	if (error == 0)
 		drv_xe_rpm_put(&device->rpm);
 
+	/* The account goes with the session; the address space may outlive both. */
+	session->ppgtt.account = NULL;
+
 	/* The address space goes now, or once each GT that may still walk its tables was reset. */
 	if (session->kept.gts != 0U) {
 		kern_logf("xe: session %u: its address space is kept until the GT is reset\n", session->identifier);
@@ -293,6 +298,34 @@ xe_close(
 	}
 
 	xe_session_free(session);
+}
+
+/* Starts counting a new session's memory, with the tables its address space was made with. */
+static void
+xe_memory_account(
+	void *opaque,
+	void *private_session,
+	struct drv_gpu_memory_account *account)
+{
+	struct xe_session *session;
+	uint64_t tables;
+	unsigned level;
+
+	(void)opaque;
+	session = private_session;
+
+	/* The root and the scratch tables are there from the create on. */
+	mutex_lock(&session->lock);
+
+	session->ppgtt.account = account;
+	tables = 1U;
+	for (level = 0U; level < XE_PT_LEVELS_MAX; level++) {
+		if (session->ppgtt.scratch[level].allocated != 0U)
+			tables++;
+	}
+	drv_gpu_account_system(account, tables * XE_PAGE_BYTES, 1);
+
+	mutex_unlock(&session->lock);
 }
 
 /* Describes the node to the program. */

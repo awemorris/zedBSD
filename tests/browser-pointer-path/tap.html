@@ -1,0 +1,13 @@
+<!DOCTYPE html><meta charset=utf-8><title>tap</title>
+<style>body{margin:0} #p{position:absolute;left:0;top:0;width:300px;height:100px;background:#ddd} #a{position:absolute;left:20px;top:20px;width:80px;height:40px;background:#9cf}
+#q{position:absolute;left:0;top:200px;width:300px;height:100px;background:#ddd} #r{position:absolute;left:20px;top:20px;width:80px;height:40px;background:#9cf}
+#s{position:absolute;left:0;top:400px;width:300px;height:100px;background:#ddd} #u{position:absolute;left:20px;top:20px;width:80px;height:40px;background:#9cf}</style>
+<div id=p><div id=a></div></div><div id=q><div id=r></div></div><div id=s><div id=u></div></div>
+<script>
+function name(t){return t.id||t.nodeName}
+for (const t of ['pointerdown','pointerup','mousedown','mouseup','click'])
+ document.addEventListener(t,e=>console.log('TT',t,name(e.target)),true);
+a.addEventListener('mousedown',()=>{a.style.display='none'});
+r.addEventListener('mouseup',()=>{r.style.display='none'});
+u.addEventListener('mousedown',()=>{u.remove()});
+</script>

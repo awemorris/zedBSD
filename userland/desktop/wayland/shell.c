@@ -144,6 +144,9 @@
 /* How long a sheet takes to slide down out of its parent's title bar (ws090-p014). */
 #define SHEET_MS		200U
 
+/* How many parents of a dialog are followed at most: a client may make them a ring. */
+#define LAYOUT_PARENT_STEPS	16U
+
 /* Set while window_lower sends a sheet under the other windows, before its parent (ws090-p014). */
 static unsigned sheet_lowering;
 
@@ -416,6 +419,8 @@ struct shell_bar {
 	int32_t buttons[BUTTON_COUNT];
 	int32_t buttons_x;
 	int32_t buttons_width;
+	/* Nonzero with --single: the button that brings a window back is left out. */
+	unsigned single;
 	int32_t menu_line;
 	int32_t title_x;
 	int32_t top;
@@ -486,6 +491,7 @@ static int glass_motion_take(struct kwl_server *server);
 static int button_at(const struct kwl_object *surface, int32_t x, int32_t y);
 static void probe_buttons(struct kwl_server *server, const struct kwl_object *surface);
 static void probe_bar_buttons(struct kwl_server *server, const struct shell_bar *bar);
+static int bar_button_shown(const struct shell_bar *bar, int button);
 static int drag_measured(struct kwl_server *server);
 static void drag_damage(struct kwl_server *server, const struct kwl_object *surface);
 static void button_centre(const struct kwl_object *surface, int button, int32_t *x, int32_t *y);
@@ -499,12 +505,15 @@ static void sheet_narrow(struct kwl_server *server, struct kwl_object *surface, 
 static void sheet_anchor(struct kwl_server *server, struct kwl_object *parent, int32_t width, int32_t height, int32_t *x, int32_t *top);
 static int sheet_centred(struct kwl_server *server, const struct kwl_object *parent);
 static void draw_sheet(struct kwl_server *server, struct kwl_list *command, struct kwl_object *surface, struct kwl_object *parent, unsigned focused);
+static int single_dialog(const struct kwl_server *server, const struct kwl_object *surface);
 static void window_dock(struct kwl_server *server, struct kwl_object *surface, int32_t restore_x, int32_t restore_y, const char *via);
 static void window_undock(struct kwl_server *server, struct kwl_object *surface, int32_t x, int32_t y, const char *via);
 static void window_configure(struct kwl_object *surface);
 static void layout_window(const struct kwl_object *surface, struct kwl_layout_window *window);
 static void layout_set(struct kwl_server *server, unsigned slot, unsigned mode, const char *via);
 static void layout_match(struct kwl_server *server, struct kwl_object *surface, const char *via);
+static const struct kwl_object *layout_root(const struct kwl_object *surface);
+static int layout_with_front(const struct kwl_server *server, const struct kwl_object *top, const struct kwl_object *surface);
 static int layout_hides(struct kwl_server *server, const struct kwl_object *surface);
 static int layout_takes_press(struct kwl_server *server);
 static void layout_leave(struct kwl_server *server, unsigned slot, struct kwl_object *front, int32_t x, int32_t y, const char *via);
@@ -2182,6 +2191,12 @@ kwl_glass_press_move(
 	if (docked != 0U) {
 		if (!surface->maximized)
 			return;
+
+		/* One window at a time, always docked (--single): no title is pulled out. */
+		if (server->single)
+			return;
+
+		/* The pull starts at the press. */
 		server->pull = surface;
 		server->pull_start_x = x;
 		server->pull_start_y = y;
@@ -2787,6 +2802,10 @@ kwl_glass_toplevel_request(
 		if (server->drag != NULL || server->pull != NULL)
 			break;
 
+		/* One window at a time, always docked (--single): a docked window does not move. */
+		if (surface->maximized && server->single)
+			break;
+
 		/*
 		 * A docked window drawing its own title (no title of it in the
 		 * system bar to pull) comes off as a pull does (WS181): floating,
@@ -2826,6 +2845,14 @@ kwl_glass_toplevel_request(
 		 */
 		if (!surface->maximized)
 			break;
+
+		/* With --single it stays docked, and the client is told its size again. */
+		if (server->single) {
+			window_configure(surface);
+			break;
+		}
+
+		/* The window in front of the output, a sheet's parent for a sheet. */
 		front = sheet_owner(kwl_output_top_window(server, window_slot(surface)));
 		if (surface != front) {
 			window_float_quiet(server, surface);
@@ -4043,6 +4070,9 @@ bar_layout_on(
 	int online_width;
 	int bluetooth_width;
 	int button;
+	int button_place;
+	int button_count;
+	int shown;
 	int record_width;
 
 	/* The output's rectangle, the bar along its top. */
@@ -4064,12 +4094,34 @@ bar_layout_on(
 	/*
 	 * A docked window's buttons in a pill at the right end (ws099-p034b, the
 	 * 2026-10-06 user decision); the status and the clock make room left of
-	 * it as the docked layout comes in (bar_dock, animated).
+	 * it as the docked layout comes in (bar_dock, animated).  One window at a
+	 * time (--single), the button that brings a window back is left out.
 	 */
-	bar->buttons_width = BUTTON_COUNT * BAR_BUTTON_SPACING + 6;
+	bar->single = server->single;
+	button_count = BUTTON_COUNT;
+
+	/* One window at a time has one button fewer. */
+	if (bar->single)
+		button_count = BUTTON_COUNT - 1;
+
+	/* The pill is its buttons and a little padding, at the right edge. */
+	bar->buttons_width = button_count * BAR_BUTTON_SPACING + 6;
 	bar->buttons_x = right - BAR_EDGE - bar->buttons_width;
-	for (button = 0; button < BUTTON_COUNT; button++)
-		bar->buttons[button] = bar->buttons_x + 3 + BAR_BUTTON_SPACING / 2 + (BUTTON_COUNT - 1 - button) * BAR_BUTTON_SPACING;
+
+	/* The buttons' centres from the right end, the closing button first. */
+	button_place = button_count - 1;
+	for (button = 0; button < BUTTON_COUNT; button++) {
+		/* One left out has the closing button's centre, so the log still gives three places. */
+		shown = bar_button_shown(bar, button);
+		if (!shown) {
+			bar->buttons[button] = bar->buttons[BUTTON_CLOSE];
+			continue;
+		}
+
+		/* One shown takes the next place to the left. */
+		bar->buttons[button] = bar->buttons_x + 3 + BAR_BUTTON_SPACING / 2 + button_place * BAR_BUTTON_SPACING;
+		button_place--;
+	}
 
 	/* How far the docked layout has come in: the system bar's animation, a head's at once. */
 	dock = server->bar_dock;
@@ -5318,6 +5370,7 @@ draw_head_bar(
 	int logged;
 	int button;
 	int over;
+	int shown;
 
 	/* The bar's colours and its strip. */
 	(void)kwl_output_rect(server, slot, &output);
@@ -5364,8 +5417,15 @@ draw_head_bar(
 		probe_bar_buttons(server, &bar);
 		if (server->pointer_output == slot)
 			over = bar_button_at(&bar, server->pointer_x, server->pointer_y);
-		for (button = 0; button < BUTTON_COUNT; button++)
+		for (button = 0; button < BUTTON_COUNT; button++) {
+			/* One window at a time leaves one button out. */
+			shown = bar_button_shown(&bar, button);
+			if (!shown)
+				continue;
+
+			/* Its picture, lit under the pointer. */
 			draw_sign(server, command, button, bar.buttons[button], middle, 1, over == button, 1.0f, colours.ink);
+		}
 	}
 
 	/* Without a docked title, the icons of the applications on the head in its place (apps-bar.c). */
@@ -5455,6 +5515,10 @@ head_bar_press(
 		layout_leave(server, slot, surface, surface->restore_x, surface->restore_y, "double-click");
 		return 1;
 	}
+
+	/* One window at a time, always docked (--single): the press moves nothing. */
+	if (server->single)
+		return 1;
 
 	/* A single press may become a pull. */
 	server->pull = surface;
@@ -5633,6 +5697,7 @@ draw_bar_buttons(
 	int32_t middle;
 	int button;
 	int over;
+	int shown;
 
 	/* Nothing while the floating layout shows. */
 	t = server->bar_dock;
@@ -5653,6 +5718,12 @@ draw_bar_buttons(
 	if (docked != NULL)
 		over = bar_button_at(bar, server->pointer_x, server->pointer_y);
 	for (button = 0; button < BUTTON_COUNT; button++) {
+		/* One window at a time leaves one button out. */
+		shown = bar_button_shown(bar, button);
+		if (!shown)
+			continue;
+
+		/* Its picture where the pill's size puts its centre. */
 		cx = middle + (int32_t)((float)(bar->buttons[button] - middle) * scale);
 		draw_sign(server, command, button, cx, KWL_GLASS_BAR / 2, 1, over == button, t, ink);
 	}
@@ -5973,11 +6044,18 @@ draw_dock_hint(
 	struct kwl_arrange_rect frame;
 	struct shell_rect body;
 	int shown;
+	int dialog;
+
+	/* A dialog that may not dock (--single) has no docked space to show. */
+	dialog = 0;
+	if (server->drag != NULL)
+		dialog = single_dialog(server, server->drag);
 
 	/* The docked space, while a move is in the system bar (the anchor's). */
 	if (server->drag != NULL &&
 	    server->pointer_y < KWL_GLASS_BAR &&
-	    server->view_output == KWL_PLANE_ANCHOR) {
+	    server->view_output == KWL_PLANE_ANCHOR &&
+	    !dialog) {
 		docked_rect(server, KWL_PLANE_ANCHOR, &body);
 		draw_place_hint(server, command, body.x, body.y, body.width, body.height);
 	}
@@ -6654,10 +6732,36 @@ probe_bar_buttons(
 	const struct shell_bar *bar)
 {
 	int button;
+	int shown;
 
 	/* The same boxes bar_button_at tests. */
-	for (button = 0; button < BUTTON_COUNT; button++)
+	for (button = 0; button < BUTTON_COUNT; button++) {
+		/* One window at a time leaves one button out. */
+		shown = bar_button_shown(bar, button);
+		if (!shown)
+			continue;
+
+		/* Records its box. */
 		kwl_hover_probe(server, bar->buttons[button] - BUTTON_WIDTH / 2, bar->top, BUTTON_WIDTH, KWL_GLASS_BAR);
+	}
+}
+
+/* Tells whether a bar's pill has a button: with --single, not the one that brings a window back. */
+static int
+bar_button_shown(
+	const struct shell_bar *bar,
+	int button)
+{
+	/* Only one button is ever left out. */
+	if (button != BUTTON_MAXIMIZE)
+		return 1;
+
+	/* One window at a time, always docked: nothing to bring back. */
+	if (bar->single)
+		return 0;
+
+	/* Succeeded: it is in the pill. */
+	return 1;
 }
 
 /* The centre of a floating title bar button (counted from the right edge). */
@@ -6685,11 +6789,18 @@ bar_button_at(
 	int32_t y)
 {
 	int button;
+	int shown;
 
 	/* Each button's box in the bar. */
 	if (y < bar->top || y >= bar->top + KWL_GLASS_BAR)
 		return -1;
 	for (button = 0; button < BUTTON_COUNT; button++) {
+		/* A button left out takes no press. */
+		shown = bar_button_shown(bar, button);
+		if (!shown)
+			continue;
+
+		/* The press is in this button's box. */
 		if (x >= bar->buttons[button] - BUTTON_WIDTH / 2 && x < bar->buttons[button] + BUTTON_WIDTH / 2)
 			return button;
 	}
@@ -7063,6 +7174,28 @@ draw_sheet(
 }
 
 /*
+ * Tells whether a window is a dialog or a sheet while one window at a time is
+ * shown (--single): it is never docked, as it could not be brought back.
+ * Returns 1 when it is.
+ */
+static int
+single_dialog(
+	const struct kwl_server *server,
+	const struct kwl_object *surface)
+{
+	/* Without --single a dialog may be docked and brought back. */
+	if (!server->single)
+		return 0;
+
+	/* A window with a parent is a dialog or a sheet. */
+	if (surface->parent_window == NULL)
+		return 0;
+
+	/* Succeeded: one to leave as it is. */
+	return 1;
+}
+
+/*
  * Docks a window to the system bar: its body takes the space under the bar
  * and it is told that size; it comes back to (restore_x, restore_y) at its
  * present size.  The change is animated.
@@ -7080,6 +7213,9 @@ window_dock(
 	struct shell_bar bar;
 	uint32_t geometry_width;
 	uint32_t geometry_height;
+	int32_t width;
+	int32_t height;
+	int dialog;
 
 	/* A docked window stays docked. */
 	if (surface->maximized)
@@ -7088,6 +7224,18 @@ window_dock(
 	/* A fullscreen window is not docked; it is docked on leaving only when it was docked before (BUG-208). */
 	if (surface->fullscreen)
 		return;
+
+	/* With --single a dialog stays floating: back where it was let go from, inside the space. */
+	dialog = single_dialog(server, surface);
+	if (dialog) {
+		surface->x = restore_x;
+		surface->y = restore_y;
+		window_size(surface, &width, &height);
+		glass_fit_on(server, window_slot(surface), width, height, &surface->x, &surface->y);
+		server->dirty = 1;
+		printf("KWL GLASS dock refused surface=%u via=%s why=dialog\n", surface->id, via);
+		return;
+	}
 
 	/* The place and size to come back to (its own, not a made-up one), and where the body is now. */
 	surface->restore_default = 0U;
@@ -7118,7 +7266,7 @@ window_dock(
 	 */
 	anim_begin(server, surface, 1U, &from, &to, 1U);
 
-	/* The log gives where the bar's buttons are (close, restore, minimize) and the docked body. */
+	/* The log gives where the bar's buttons are (close, restore, minimize; with --single restore has close's place) and the docked body. */
 	bar_layout(server, &bar);
 	printf("KWL GLASS dock surface=%u via=%s buttons=%d,%d,%d title=%d x=%d y=%d w=%d h=%d client=%llu\n", surface->id, via,
 	       bar.buttons[BUTTON_CLOSE], bar.buttons[BUTTON_MAXIMIZE], bar.buttons[BUTTON_MINIMIZE], bar.title_x,
@@ -7464,10 +7612,72 @@ layout_match(
 }
 
 /*
+ * Finds the window a dialog or a sheet stands on: its parents followed up,
+ * to the last shown one.  The steps are limited, as a client may make its
+ * toplevels each other's parents.
+ */
+static const struct kwl_object *
+layout_root(
+	const struct kwl_object *surface)
+{
+	const struct kwl_object *parent;
+	unsigned step;
+
+	/* Up to the window with no shown parent. */
+	for (step = 0U; step < LAYOUT_PARENT_STEPS; step++) {
+		parent = surface->parent_window;
+		if (parent == NULL || parent->dead || !parent->mapped)
+			break;
+		surface = parent;
+	}
+
+	/* Succeeded: the window the others stand on. */
+	return surface;
+}
+
+/*
+ * Tells whether a window shows beside the window in front of its output
+ * (top, NULL for none): a window of the front's application, and when one
+ * window at a time is shown (--single) only the front's window with its
+ * dialogs.  Returns 1 when it does.
+ */
+static int
+layout_with_front(
+	const struct kwl_server *server,
+	const struct kwl_object *top,
+	const struct kwl_object *surface)
+{
+	const struct kwl_object *top_root;
+	const struct kwl_object *surface_root;
+
+	/* With no window in front, every window is the front's. */
+	if (top == NULL)
+		return 1;
+
+	/* Another application's window is not beside it. */
+	if (top->client != surface->client)
+		return 0;
+
+	/* Without --single the application's windows all show. */
+	if (!server->single)
+		return 1;
+
+	/* One at a time: the same window under the dialogs. */
+	top_root = layout_root(top);
+	surface_root = layout_root(surface);
+	if (top_root != surface_root)
+		return 0;
+
+	/* Succeeded: the window in front, or a dialog of it. */
+	return 1;
+}
+
+/*
  * Tells whether a window is left out of the scene (not drawn, no press): in
  * the docked mode a window of another application than the top window's on
- * the desktop shown, while no overview (App Home, Wiseview, the switcher)
- * shows them all.  Returns 1 when it is hidden.
+ * the desktop shown (with --single, another window than the top one), while
+ * no overview (App Home, Wiseview, the switcher) shows them all.  Returns 1
+ * when it is hidden.
  */
 static int
 layout_hides(
@@ -7495,11 +7705,9 @@ layout_hides(
 	if (desktop_surface)
 		return 0;
 
-	/* The current application is the top window's client on that output (none: every window is its). */
+	/* What shows beside the top window of that output (none: every window). */
 	top = kwl_output_top_window(server, slot);
-	same_application = 0;
-	if (top == NULL || top->client == surface->client)
-		same_application = 1;
+	same_application = layout_with_front(server, top, surface);
 
 	/*
 	 * Wiseview and the switcher show every application.  App Home does not
@@ -7588,6 +7796,12 @@ layout_leave(
 	unsigned desktop;
 	unsigned pass;
 
+	/* One window at a time, always docked: none is brought back. */
+	if (server->single && front != NULL) {
+		printf("KWL LAYOUT stay via=%s surface=%u\n", via, front->id);
+		return;
+	}
+
 	/* The window brought back is seen coming back. */
 	front_id = 0U;
 	if (front != NULL) {
@@ -7639,8 +7853,14 @@ layout_leave(
 		server->dock_owner_gone[desktop][slot] = 0U;
 	}
 
-	/* The output's mode is windowed; the log says why, and what every window is now (the tests read it; a head's line names it). */
-	layout_set(server, slot, KWL_LAYOUT_WINDOWED, via);
+	/*
+	 * The output's mode is windowed; the log says why, and what every window
+	 * is now (the tests read it; a head's line names it).  With --single the
+	 * mode stays docked: the windows of an output going away float to be
+	 * carried, and dock again as they come to the front.
+	 */
+	if (!server->single)
+		layout_set(server, slot, KWL_LAYOUT_WINDOWED, via);
 	if (slot == KWL_PLANE_ANCHOR) {
 		printf("KWL LAYOUT leave via=%s front=%u quiet=%u\n", via, front_id, quiet);
 	} else {
@@ -7756,6 +7976,10 @@ layout_follow_output(
 
 		/* What the rule finds (layout.c). */
 		found = kwl_layout_owner_check(&seen, desktop, server->desktop, &reason);
+
+		/* With --single an owner that left is only forgotten: the next window takes its place. */
+		if (server->single && found == KWL_LAYOUT_OWNER_LEAVE)
+			found = KWL_LAYOUT_OWNER_FORGET;
 
 		/* The docked mode ends, is forgotten on this desktop, or follows the owner to the desktop shown. */
 		switch (found) {
@@ -7920,9 +8144,7 @@ layout_log_windows(
 				continue;
 
 			/* Its state. */
-			front = 0;
-			if (top == NULL || top->client == surface->client)
-				front = 1;
+			front = layout_with_front(server, top, surface);
 			layout_window(surface, &window);
 			state = kwl_layout_state(server->layout_mode[slot], &window, (int)surface->minimized, front);
 			counts[state]++;
@@ -8544,6 +8766,10 @@ bar_press(
 		layout_leave(server, window_slot(surface), surface, surface->restore_x, surface->restore_y, "double-click");
 		return 1;
 	}
+
+	/* One window at a time, always docked (--single): the press moves nothing. */
+	if (server->single)
+		return 1;
 
 	/* A single press may become a pull. */
 	server->pull = surface;
@@ -10321,6 +10547,29 @@ kwl_glass_activate(
 
 	/* Back, on top, with the focus, as the session's layout mode is. */
 	kwl_glass_switch_to(server, surface, via);
+}
+
+/*
+ * Starts every output in the docked mode when one window at a time is shown
+ * (--single); no window leaves it.  Calling it again changes nothing.
+ */
+void
+kwl_glass_single_begin(
+	struct kwl_server *server)
+{
+	unsigned slot;
+
+	/* Without --single the desktop starts windowed. */
+	if (!server->single)
+		return;
+
+	/*
+	 * Docked from the start on every output.  The mode is set directly:
+	 * there is no arrangement to end and no change to tell.
+	 */
+	for (slot = 0U; slot < KWL_PLANE_SLOTS; slot++)
+		server->layout_mode[slot] = KWL_LAYOUT_DOCKED;
+	printf("KWL LAYOUT single\n");
 }
 
 /*

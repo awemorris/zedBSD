@@ -251,10 +251,26 @@ or single-user workstations:
 
 - **Configuration**:
   Specified in `/etc/keiland/autologin` containing the target username.
+  Settings > Users, for an administrator, and the Installer set it; an empty
+  file or none means the login screen.
 - **Boot Flow**:
   `sessiond` directly reads `/etc/keiland/autologin`. If the user exists and the
   account is valid, `sessiond` skips the greeter phase and immediately launches
   `/etc/keiland/session` for that user.
+- **Once in a Boot**:
+  `sessiond` makes the mark `/run/autologin-done` before it reads the file, and
+  makes it also when no account is named. A later `sessiond` of the same boot
+  finds the mark and shows the login screen, and so does one that cannot make
+  the mark. `init` removes the mark at each boot, because `/run` is a directory
+  of the root file system and is kept over a restart. A Ctrl-C under the
+  system's line leaves the turn to a later `service start greeter`.
+- **What it opens**:
+  No store derives its key from the sign-in password, so the online accounts,
+  the saved passwords and Wi-Fi work as they do after a sign-in by hand. The
+  screen lock, the return from sleep and Log Out still ask for a secret, but
+  turning the computer off and on again brings up the desktop without passing
+  the lock. The setting stays when the password is changed and goes when the
+  user is removed; a locked or expired account is left at the login screen.
 - **Fail-safe**:
   If the automatically logged-in session fails to claim the display or crashes
   within 60 seconds, automatic login is aborted and the system reverts to the

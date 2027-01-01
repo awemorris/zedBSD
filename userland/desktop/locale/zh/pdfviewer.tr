@@ -82,6 +82,7 @@ msg	there is no such file	没有该文件
 msg	permission denied	权限不足
 msg	not enough memory	内存不足
 msg	the file is too large	文件太大
+msg	the PDF reader could not be started	无法启动 PDF 读取程序
 msg	the document has no pages	文档没有页面
 # The system's reasons (strerror), said after a failure.
 msg	No such file or directory	没有该文件或目录

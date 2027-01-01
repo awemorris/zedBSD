@@ -22158,9 +22158,10 @@ list_picture_keep(
 
 /*
  * Makes what a list painted for a picture points at last without the page: each canvas's frame is taken, a record
- * without pixels (a video's stand-in, a picture still waited for) is copied into the list and waits no longer, nothing
- * is live, no item names a box of the tree, and a frame of another agent is drawn by its latest scene (lookup; NULL or
- * none yet: its item goes).  An item whose canvas gives no frame goes too.  0 or ENOMEM.
+ * without pixels (a video's stand-in, a picture still waited for) is copied into the list and waits no longer, as is a
+ * moving picture's record, which moves no longer, nothing is live, no item names a box of the tree, and a frame of
+ * another agent is drawn by its latest scene (lookup; NULL or none yet: its item goes).  An item whose canvas gives no
+ * frame goes too.  0 or ENOMEM.
  */
 static int
 list_picture_settle(
@@ -22176,6 +22177,7 @@ list_picture_settle(
 	layout_unit scroll_y;
 	size_t index;
 	size_t kept;
+	int changing;
 	int error;
 
 	items = list->items.items;
@@ -22194,14 +22196,20 @@ list_picture_settle(
 				continue;
 		}
 
-		/* A record with no pixels is the page's to change: the picture keeps it as it is now. */
-		if (item.image != NULL && item.image->hold == NULL && item.image->pixels == NULL) {
+		/* A record with no pixels, or of a moving picture, is the page's to change: the picture keeps it as it is now. */
+		changing = 0;
+		if (item.image != NULL && item.image->hold == NULL && item.image->pixels == NULL)
+			changing = 1;
+		if (item.image != NULL && item.image->moving != 0)
+			changing = 1;
+		if (changing) {
 			record = wb_arena_alloc(&list->arena, sizeof(*record));
 			if (record == NULL)
 				return ENOMEM;
 			*record = *item.image;
 			record->record = NULL;
 			record->waiting = 0;
+			record->moving = 0;
 			item.image = record;
 		}
 
@@ -22979,7 +22987,7 @@ list_region_unmove(
 
 /*
  * Tells whether the items of a run painted again may stand in for the
- * list's: no frame, video, layer's or live or waiting picture, none where
+ * list's: no frame, video, layer's or live, waiting or moving picture, none where
  * the list has a frame's place, pins that move them only as the list's may,
  * and no backdrop in a list that may show a layer (which the whole list
  * decides).  Reports 0 or EAGAIN.
@@ -23009,7 +23017,7 @@ list_region_check(
 		large = list_text_large(item);
 		if (large)
 			return EAGAIN;
-		if (item->image != NULL && (item->image->layer != 0 || item->image->waiting))
+		if (item->image != NULL && (item->image->layer != 0 || item->image->waiting || item->image->moving != 0))
 			return EAGAIN;
 		if (item->kind == PAINT_BACKDROP && list->cuts->layers)
 			return EAGAIN;

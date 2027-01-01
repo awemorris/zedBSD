@@ -16,6 +16,9 @@
 #include "compose.h"
 #include "icons.h"
 
+/* A part of a line of text (line-order.h). */
+struct kwl_line_span;
+
 /* The atlas's index of the multiplication sign (the close button). */
 #define GLASS_CLOSE_GLYPH	95U
 
@@ -135,6 +138,13 @@ int glass_shape_crop(const struct glass_shape *shape, const float *rect, struct 
 void glass_opaque_inside(const float *box, float radius, float *hole);
 void glass_draw_solid(struct kwl_server *server, struct kwl_list *command, float x, float y, float width, float height, float radius, const float *color);
 int32_t glass_text_width(struct kwl_server *server, enum glass_size size, const char *text);
+/*
+ * Where a caret and a selection (byte offsets) fall in a line with
+ * right-to-left text as glass_draw_text draws it: -1 and no part for a line
+ * without such text, whose places are the widths of its beginnings.
+ */
+int32_t glass_text_caret(struct kwl_server *server, enum glass_size size, const char *text, size_t offset);
+unsigned glass_text_spans(struct kwl_server *server, enum glass_size size, const char *text, size_t from, size_t to, struct kwl_line_span *spans);
 void glass_draw_text(struct kwl_server *server, struct kwl_list *command, enum glass_size size, int32_t x, int32_t baseline, const char *text, int32_t limit, const float *color);
 void glass_draw_text_middle(struct kwl_server *server, struct kwl_list *command, enum glass_size size, int32_t x, int32_t baseline, const char *text, int32_t limit, const float *color);
 void glass_draw_text_centred(struct kwl_server *server, struct kwl_list *command, enum glass_size size, int32_t centre, int32_t baseline, const char *text, int32_t limit, const float *color);
