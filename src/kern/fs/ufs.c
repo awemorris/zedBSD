@@ -1932,6 +1932,7 @@ static void j3_ordered_add_cached(struct ufs_mount_state *ms, uint64_t sector, u
 static int j3_ordered_new_run(struct inode *inode, struct ufs_mount_state *ms, uint64_t logical, uint64_t first, size_t bytes, int cached);
 static void j3_ordered_wait_zeroing(struct ufs_j3 *j3, uint64_t sector, uint64_t count);
 static uint32_t j3_ordered_unwritten_map(const struct ufs_j3 *j3, uint64_t sector, uint64_t sectors);
+static int ufs_ordered_pages_marked(const struct ufs_j3 *j3);
 static uint32_t ufs_unwritten_map(struct ufs_mount_state *ms, uint64_t sector, uint64_t sectors);
 static void ufs_unwritten_find(struct ufs_mount_state *ms, uint64_t sector, uint64_t sectors, uint64_t *skip, uint64_t *length);
 static void j3_ordered_line_busy(struct mount *mountp, struct ufs_j3 *j3);
@@ -27595,6 +27596,13 @@ j3_ordered_new_run(
 	if (added != 0)
 		return ENOMEM;
 
+	/*
+	 * Orders the mark before the block's address, which the caller stores
+	 * next.  A store that follows the store-release above, or the unlock,
+	 * may otherwise be seen first.  ufs_ordered_pages_marked() pairs with it.
+	 */
+	__atomic_thread_fence(__ATOMIC_RELEASE);
+
 	/* Succeeded: the run is ordered before its commit. */
 	return 0;
 }
@@ -27645,6 +27653,28 @@ j3_ordered_unwritten_map(
 }
 
 /*
+ * Reports whether a page run may be in either table, to a reader that has
+ * already loaded the address of the block it asks about.
+ *
+ * A reader of a page of a mapping need not hold the lock the address was
+ * stored under, so the load of the address is ordered before the load of the
+ * mark here; an acquire load of the mark alone orders only what follows it.
+ */
+static int
+ufs_ordered_pages_marked(
+	const struct ufs_j3 *j3)
+{
+	int marked;
+
+	/* An address that is seen comes with the mark that was set before it. */
+	__atomic_thread_fence(__ATOMIC_ACQUIRE);
+	marked = __atomic_load_n(&j3->ordered_pages, __ATOMIC_ACQUIRE);
+
+	/* Reports the mark. */
+	return marked;
+}
+
+/*
  * The pages of a block no write has reached yet, bit n the block's n-th page;
  * none when no page run is waited for.
  */
@@ -27656,6 +27686,7 @@ ufs_unwritten_map(
 {
 	struct ufs_j3 *j3;
 	uint32_t map;
+	int marked;
 
 	/* A block that does not begin on a page is a tail of fragments, which no page run holds. */
 	if (sector % UFS_ORDERED_PAGE_SECTORS != 0)
@@ -27663,7 +27694,8 @@ ufs_unwritten_map(
 
 	/* Asks the tables only while a page run may be in them. */
 	j3 = &ms->j3;
-	if (!__atomic_load_n(&j3->ordered_pages, __ATOMIC_ACQUIRE))
+	marked = ufs_ordered_pages_marked(j3);
+	if (!marked)
 		return 0;
 	mutex_lock(&j3->lock);
 	map = j3_ordered_unwritten_map(j3, sector, sectors);
@@ -27686,6 +27718,7 @@ ufs_unwritten_find(
 	uint64_t *length)
 {
 	struct ufs_j3 *j3;
+	int marked;
 
 	/* Starts with the whole range skipped. */
 	*skip = sectors;
@@ -27693,7 +27726,8 @@ ufs_unwritten_find(
 
 	/* Asks the tables only while a page run may be in them. */
 	j3 = &ms->j3;
-	if (!__atomic_load_n(&j3->ordered_pages, __ATOMIC_ACQUIRE))
+	marked = ufs_ordered_pages_marked(j3);
+	if (!marked)
 		return;
 	mutex_lock(&j3->lock);
 	ufs_ordered_unwritten_stretch(j3->ordered, j3->ordered_count, sector, sectors, skip, length);
