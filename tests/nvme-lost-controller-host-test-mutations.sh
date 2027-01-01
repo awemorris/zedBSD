@@ -124,6 +124,12 @@ mutate fell-blind-after-failure 's/\|\| controller->stop_unproven != 0\) && mast
 # A teardown does not wait after a disable that showed nothing.
 mutate cleanup-blind 's/error = nvme_bus_stop\(context\);/error = nvme_bus_master_disable(context);/' \
     cleanup-fell cleanup-busy cleanup-not-ready
+# A shutdown does not wait after a disable that showed nothing.
+mutate shutdown-blind 's/disable_error != 0 \|\| controller->stop_unproven != 0\)\)\n/disable_error != 0 || (controller->stop_unproven != 0 \&\& 0)))\n/' \
+    shutdown-fell shutdown-busy
+# A wait that failed gives the pages back all the same.
+mutate shutdown-settle-blind 's/    settle_error == 0 && drain_error == 0 && controller->io_slot_count/    drain_error == 0 \&\& controller->io_slot_count/' \
+    shutdown-busy
 # A teardown waits although the ready bit answered.
 mutate cleanup-always 's/if \(controller->stop_unproven == 0\)/if (controller->stop_unproven == 0 \&\& 0)/' cleanup-sound
 # A wait that ran out counts as the end of the accesses.
