@@ -94,6 +94,30 @@ Fails with
 when there is no such process.
 A process of another user answers an empty line to a caller that is not root.
 .TP
+.B KERN_SYSTEM_GET_PROCESS_MEMORY
+Return the memory one process uses, in bytes, in a
+.BR "struct system_process_memory" .
+The caller sets
+.IR pid ,
+.I version
+and
+.IR struct_size .
+.I resident
+is every page in memory that the process maps, and
+.I shared
+the part of it that files and shared memory hold.
+A page that several processes map counts whole in each of them, so these
+numbers do not add up to the memory of the machine.
+Page tables and other memory of the kernel, the memory of a device that the
+process maps, and pages on swap are not in them.
+.I valid
+says which fields the kernel filled in.
+Any caller may ask for any process; a process without an address space answers
+zeros.
+Fails with
+.B ENOENT
+when there is no such process.
+.TP
 .B KERN_SYSTEM_GET_FILE_USAGE
 Find the next process that uses a path or a mount, and say how: as its current
 directory, root directory, executable, open file, memory mapping or socket.

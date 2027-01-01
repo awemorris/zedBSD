@@ -86,6 +86,17 @@ Nothing else adopts the orphans or shuts the system down, so the kernel does not
 
 **Whose child it is.** A traced process stays a child to wait for of the parent it was taken from: that parent's wait sleeps instead of failing. Its end is reported to the tracer first and then, once, to that parent, which reaps it; if that parent has ended, init takes its place. Whether its process group is orphaned is likewise judged by that parent and not by the tracer, so to attach or to detach a debugger sends a job no `SIGHUP`; nor is a process stopped under a tracer counted as a stopped member of its job.
 
+#### The memory a process uses
+
+Each address space keeps two counts of the pages in memory that it maps: those
+of private backings and those of memory objects (files and shared memory). Every
+mapping counts its page, so a page two spaces share is in both. The counts move
+where a mapping joins or leaves a tracked backing or an object page, and where a
+backing goes to swap or comes back, always with the metadata lock held, and are
+read without a lock. `KERN_SYSTEM_GET_PROCESS_MEMORY` on `/dev/system` gives
+them; it is a request of its own because `struct process_info` has a fixed size.
+A device's memory that a process maps is in neither count: its driver owns it.
+
 #### The C library's heap and `RLIMIT_DATA`
 The heap of the C library ([heap.c](../../src/libc/heap.c)) has three sources of memory, and every byte it takes is committed when it is taken, so a request the system cannot back fails at `malloc` with `ENOMEM` and never later at a fault:
 - the memory at the break, for blocks below a threshold (a quarter of a mebibyte on 64-bit systems, an eighth on 32-bit ones), which a free end of is given back when it is large;
