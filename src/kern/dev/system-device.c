@@ -71,6 +71,12 @@
 #include <uapi/fcntl.h>
 #include <uapi/poll.h>
 
+/*
+ * How many ticks KERN_SYSTEM_CONSOLE_LOG waits for a record that is still
+ * being drawn before it returns.
+ */
+#define SYSTEM_CONSOLE_LOG_WAITS 100U
+
 static int system_ioctl(struct file *file, unsigned long request, uintptr_t argument);
 static int system_close(struct file *file);
 static ssize_t system_read(struct file *file, void *buffer, size_t size);
@@ -89,6 +95,7 @@ static int system_get_interrupt(uintptr_t argument);
 static int system_get_mqueue(uintptr_t argument);
 static void system_drop_caches(void);
 static int system_show_console(void);
+static int system_console_log(uintptr_t argument);
 static int system_stop(unsigned long request);
 static int system_get_resources(uintptr_t argument);
 static int system_get_process(uintptr_t argument);
@@ -796,6 +803,9 @@ system_ioctl(
 	case KERN_SYSTEM_SHOW_CONSOLE:
 		error = system_show_console();
 		break;
+	case KERN_SYSTEM_CONSOLE_LOG:
+		error = system_console_log(argument);
+		break;
 	case KERN_SYSTEM_GET_PROCESS:
 		error = system_get_process(argument);
 		break;
@@ -1327,8 +1337,8 @@ system_drop_caches(
 
 /*
  * Gives the screen back to the text console when the graphical login could
- * not start: kernel messages go to the console again and a
- * quiet boot's logo goes.  Only root may ask.
+ * not start: a quiet log is drawn again and a quiet boot's logo goes; a hold
+ * of the log stays.  Only root may ask.
  */
 static int
 system_show_console(
@@ -1356,15 +1366,73 @@ system_show_console(
 	 */
 	(void)kern_text_return();
 
-	/* The log is loud again, and the console draws what it kept, over the logo. */
-	kern_text_reveal();
+	/* A quiet log is loud again, and the console draws what it kept, over the logo. */
+	kern_text_reveal_screen();
 
 	/* The first line the console shows again says why. */
 	kern_logf("system: the console is shown again (pid %d asked; the log was %s)\n",
 		  (int)curthread->proc->pid,
 		  quiet ? "quiet" : "shown");
 
-	/* Succeeded: kernel messages reach the console. */
+	/* Succeeded: the screen is the console's again. */
+	return 0;
+}
+
+/*
+ * Keeps the kernel's messages off the console, or writes them there again.
+ * Only root may ask.
+ */
+static int
+system_console_log(
+	uintptr_t argument)
+{
+	struct ucred *credential;
+	uint32_t value;
+	uint64_t now;
+	unsigned attempts;
+	int superuser;
+	int settled;
+	int hold;
+	int error;
+
+	/* Refuses a caller that is not root, before the value is read. */
+	credential = cred_current_ref();
+	superuser = cred_is_superuser(credential);
+	cred_release(credential);
+	if (!superuser)
+		return EPERM;
+
+	/* Reads the value asked for. */
+	error = copyin(argument, &value, sizeof(value));
+	if (error != 0)
+		return error;
+
+	/* Only off and on are known. */
+	if (value != KERN_SYSTEM_CONSOLE_LOG_OFF && value != KERN_SYSTEM_CONSOLE_LOG_ON)
+		return EINVAL;
+
+	/* Sets the hold; off holds the log off the console. */
+	hold = 0;
+	if (value == KERN_SYSTEM_CONSOLE_LOG_OFF)
+		hold = 1;
+	settled = kern_log_hold_console(hold);
+
+	/*
+	 * A record may still be drawing: a thread preempted on this CPU while it
+	 * draws one cannot be waited for by spinning.  Lets it run, a tick at a
+	 * time, for a while; the hold stands either way.
+	 */
+	for (attempts = 0; attempts < SYSTEM_CONSOLE_LOG_WAITS; attempts++) {
+		if (settled)
+			break;
+
+		/* Sleeps one tick, then looks again. */
+		now = clock_ticks();
+		kern_thread_sleep_until(now + 1U);
+		settled = kern_log_hold_console(hold);
+	}
+
+	/* Succeeded: the kernel's messages are where the caller asked. */
 	return 0;
 }
 

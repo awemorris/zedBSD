@@ -530,9 +530,9 @@ _Static_assert(offsetof(struct system_sleep_request, device) == 16U,
 	_IOWR(KERN_SYSTEM_IOC_GROUP, 19, struct system_sleep_request)
 
 /*
- * Gives the screen back to the text console (ws239-p001): the kernel's
- * messages go to the console again, as with the boot parameter
- * kmsg=console, and a quiet boot's logo and spinner go.  sessiond asks for
+ * Gives the screen back to the text console: a quiet boot's logo and spinner
+ * go, and the console draws again.  The kernel's messages that
+ * KERN_SYSTEM_CONSOLE_LOG turned off stay off the console.  sessiond asks for
  * it when the graphical login cannot start, before init starts the
  * console's getty.  Only root may ask (EPERM); asking again changes
  * nothing.
@@ -863,6 +863,27 @@ _Static_assert(offsetof(struct system_mqueue_info, name) == 56U,
 
 #define KERN_SYSTEM_GET_MQUEUE                                              \
 	_IOWR(KERN_SYSTEM_IOC_GROUP, 30, struct system_mqueue_info)
+
+/*
+ * Keeps the kernel's messages off the console, or writes them there again.
+ * The argument points to one of the two values below.  While they are off,
+ * every message is still in the log (dmesg), and a class that the boot
+ * parameter kmsg.debug= names is still written to the console.  A boot with
+ * kmsg=console or kmsg.debug=all answers success and changes nothing.  A
+ * panic and a stop that cannot be stopped are always shown.  On return a
+ * message that was being drawn has been drawn whole (unless the console was
+ * kept busy for long).  Asking for the same value again succeeds.  init asks
+ * for OFF as it starts.
+ *
+ * Errors: EPERM for a caller that is not root (before the value is read),
+ * EFAULT for an argument that cannot be read, EINVAL for another value, and
+ * ENOTTY from a kernel without this request.
+ */
+#define KERN_SYSTEM_CONSOLE_LOG_OFF	0U	/* keep the kernel's messages off the console */
+#define KERN_SYSTEM_CONSOLE_LOG_ON	1U	/* write them on the console again */
+
+#define KERN_SYSTEM_CONSOLE_LOG                                             \
+	_IOW(KERN_SYSTEM_IOC_GROUP, 31, uint32_t)
 
 #ifdef __cplusplus
 }

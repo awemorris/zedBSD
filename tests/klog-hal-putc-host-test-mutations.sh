@@ -28,7 +28,7 @@ mutate() {
 		survived=$((survived + 1))
 		return
 	fi
-	if ! cc -std=gnu11 -O1 -g -Wall -Wextra -DKERN_UAPI_NATIVE \
+	if ! cc -std=gnu11 -O1 -g -Wall -Wextra -DKERN_UAPI_NATIVE -DKERN_TEST_KLOG_HELD \
 	    -fsanitize=address,undefined -fno-sanitize-recover=all \
 	    -I"$ROOT/include" -I"$WORK/$id/src" -I"$ROOT/src" \
 	    "$WORK/$id/tests/klog-hal-putc-host-test.c" -o "$WORK/$id/test" \
@@ -116,6 +116,13 @@ mutate M33 's/\t\tposition--;\n\twhile \(remaining/\twhile (remaining/'
 mutate M34 's/\t\tput\(\(unsigned char\)klog_buffer\[\(klog_oldest \+ at\) % KLOG_CAPACITY\]\);/\t\tput((unsigned char)klog_buffer[at]);/'
 # M35: the lock is not given back after a replay.
 mutate M35 's/(\t\/\* Gives the lock back when it was taken\. \*\/\n\tif \(locked\)\n)\t\tspin_unlock\(&klog_lock\);(\n\n\t\/\* Reports how many bytes were drawn)/$1\t\t(void)0;$2/'
+
+# M36: the hold of the log is not looked at.
+mutate M36 's/\tif \(!held\)\n\t\treturn 0;/\tif (1)\n\t\treturn 0;/'
+# M37: a held log holds also when every class is named.
+mutate M37 's/\tif \(shown == KLOG_CLASSES_ALL\)\n\t\treturn 0;/\t(void)shown;/'
+# M38: a held log draws the HAL's characters.
+mutate M38 's/\t\} else if \(held_back\) \{\n\t\t__atomic_store_n\(&klog_debug_hidden_any, 1, __ATOMIC_RELAXED\);\n//'
 
 echo "mutations: $n, not killed: $survived"
 test "$survived" -eq 0

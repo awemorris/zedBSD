@@ -34,14 +34,19 @@
  *     kernel's records to the other, and without the first one the other
  *     draws both;
  *   - a CPU that is inside the console's lock when the HAL prints (an NMI
- *     or a fault) does not trap, and its line reaches the ring.
+ *     or a fault) does not trap, and its line reaches the ring;
+ *   - while the log is held (kern_log_hold_console()) the HAL's characters
+ *     reach the ring and not the console, unless the class hal or every class
+ *     is named, and a stop draws them again.  Built without
+ *     KERN_TEST_KLOG_HELD, as for a HAL whose stops never reach the kernel,
+ *     the held log still draws them.
  *
  * The kernel's string and print functions are the host's (the kcrt host
  * face), so the file is built with the host C library.
  *
  * Build and run from the top of the tree:
  *   cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -DKERN_UAPI_NATIVE \
- *      -fsanitize=address,undefined -fno-sanitize-recover=all \
+ *      -DKERN_TEST_KLOG_HELD -fsanitize=address,undefined -fno-sanitize-recover=all \
  *      -Iinclude -Isrc tests/klog-hal-putc-host-test.c \
  *      -o build/tmp/klog-hal-putc-host-test
  *   build/tmp/klog-hal-putc-host-test
@@ -268,6 +273,9 @@ reset(void)
 	memset(klog_hal_depth, 0, sizeof(klog_hal_depth));
 	kern_log_init();
 	klog_quiet = 0;
+	klog_held = 0;
+	klog_debug_shown = 0;
+	klog_debug_hidden_any = 0;
 	klog_console_draw = NULL;
 	klog_console_draw_hal = NULL;
 	kernel_putc = NULL;
@@ -929,6 +937,61 @@ test_replay_busy(void)
 	other_gives_ring();
 }
 
+/* H1: the HAL's line while the log is held. */
+static void
+test_hal_line_held(void)
+{
+	reset();
+	kern_log_console_publish(draw_record, NULL);
+	(void)kern_log_hold_console(1);
+
+	hal_print("H\n");
+	read_ring();
+	CHECK(same(ring_text, ring_length, "H\n"));
+#ifdef KERN_TEST_KLOG_HELD
+	CHECK(drawn_length == 0);
+	CHECK(debug_length == 0);
+	CHECK(kern_log_debug_hidden() == 1);
+
+	/* A stop draws it again from the ring. */
+	CHECK(replay(1, 2048) == 2);
+	CHECK(same(replayed, replayed_length, "H\n"));
+#else
+	/* A HAL whose stops never reach the kernel keeps its text on the screen. */
+	CHECK(same(drawn, drawn_length, "H\n"));
+	CHECK(kern_log_debug_hidden() == 0);
+#endif
+}
+
+/* H2: a held log draws the HAL's line when the class hal or every class is named. */
+static void
+test_hal_line_held_named(void)
+{
+	reset();
+	kern_log_console_publish(draw_record, NULL);
+	kern_log_debug_configure("hal", 3, 0);
+	(void)kern_log_hold_console(1);
+	hal_print("H\n");
+	CHECK(same(drawn, drawn_length, "H\n"));
+
+	reset();
+	kern_log_console_publish(draw_record, NULL);
+	kern_log_debug_configure(NULL, 0, 1);
+	(void)kern_log_hold_console(1);
+	hal_print("A\n");
+	kern_logf("K\n");
+	CHECK(same(drawn, drawn_length, "A\nK\n"));
+
+	/* Quiet as well: the character goes to the debug console only, as before. */
+	reset();
+	kern_log_console_publish(draw_record, NULL);
+	kern_log_set_quiet(1);
+	(void)kern_log_hold_console(1);
+	hal_print("Q\n");
+	CHECK(drawn_length == 0);
+	CHECK(same(debug, debug_length, "Q\n"));
+}
+
 int
 main(void)
 {
@@ -952,6 +1015,8 @@ main(void)
 	test_replay_waiting_line();
 	test_replay_holder();
 	test_replay_busy();
+	test_hal_line_held();
+	test_hal_line_held_named();
 	printf("klog-hal-putc-host-test: PASS\n");
 	return 0;
 }

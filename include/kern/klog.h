@@ -133,6 +133,29 @@ kern_log_set_quiet(
 	int quiet);
 
 /*
+ * Holds the log off a loud console (nonzero), or lets it draw there again
+ * (zero).  While held, a record of the kernel, a diagnostic whose class
+ * kmsg.debug= does not name and the HAL's characters (unless the class hal
+ * is named) go to the ring only; with every class named (kmsg=console) the
+ * hold has no effect.  Apart from the quiet log: neither changes the other.
+ * A HAL whose stops never reach kernel_fatal_handler() keeps its characters
+ * on the console, because nothing would draw them again.
+ *
+ * Reports 1 when no record that started before the hold is being drawn any
+ * more, and 0 when one still may be (this CPU holds the consoles, or another
+ * CPU kept them past the bound); the hold is in force either way.  Letting go
+ * waits for nothing and reports 1.  Takes no lock, and holding waits, so a
+ * path of a stop only lets go.
+ */
+int
+kern_log_hold_console(
+	int hold);
+
+/* Reports whether the hold was asked for (not whether it has an effect). */
+int
+kern_log_console_held(void);
+
+/*
  * Keeps the text of a fatal stop in the ring only: no console is
  * written, and the ring's lock is taken only when this CPU does not already
  * hold it and another CPU gives it up within a bound.  Called with
@@ -250,11 +273,11 @@ kern_log_debug_unknown(
 	const char **first);
 
 /*
- * Reports whether a diagnostic record has been kept off the console since
- * the log started (a class kmsg.debug= does not name, while the log was
- * loud).  A panic draws the ring's last lines again when it has, so what
- * came just before the stop is on the screen.  Safe on the fatal path: it
- * only loads a flag.
+ * Reports whether a record or a character of the HAL has been kept off a
+ * loud console since the log started (a class kmsg.debug= does not name, or
+ * one the hold kept back).  A panic draws the ring's last lines again when it
+ * has, so what came just before the stop is on the screen.  Safe on the
+ * fatal path: it only loads a flag.
  */
 int
 kern_log_debug_hidden(void);

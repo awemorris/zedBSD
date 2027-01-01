@@ -27,6 +27,13 @@
  * port as every record does, and to the console only when the boot parameter
  * kmsg.debug= names its class.  The log counts what the console costs it, so
  * that a boot can say how much of its time the drawing took.
+ *
+ * The log can be held off a loud console (kern_log_hold_console(), asked for
+ * once the boot is over): a record or a character of the HAL then goes to the
+ * ring only, not to the console and not to the debug port, unless its class
+ * was named by kmsg.debug=.  With every class named (kmsg=console) the hold
+ * has no effect.  The hold is apart from the quiet log: revealing a quiet
+ * console does not end it.
  */
 
 #include "kern/klog.h"
@@ -89,6 +96,19 @@
 #define KLOG_TIMED 1
 #else
 #define KLOG_TIMED 0
+#endif
+
+/*
+ * Whether a held log holds the HAL's characters off the console too.  Only a
+ * HAL that hands its stops to kernel_fatal_handler() does, because that is
+ * what draws them again; elsewhere the HAL's own text of a stop would never
+ * be on the screen.  The host test turns it on.
+ */
+#if defined(HAL_ARCH_X86_64) || defined(HAL_ARCH_I386) || defined(HAL_ARCH_ARM64) || \
+	defined(HAL_ARCH_RISCV64) || defined(KERN_TEST_KLOG_HELD)
+#define KLOG_HAL_STOP_HANDED 1
+#else
+#define KLOG_HAL_STOP_HANDED 0
 #endif
 
 /*
@@ -183,6 +203,15 @@ static volatile unsigned klog_mirror_owner;
 static volatile int klog_quiet;
 
 /*
+ * Nonzero while the log is held off a loud console: set and cleared by
+ * kern_log_hold_console() only, and apart from klog_quiet.  It has no effect
+ * while every class is named.  Read without the lock; a record reads it while
+ * its CPU holds the consoles, which is what lets the one who sets it wait
+ * until no record is being drawn.
+ */
+static volatile int klog_held;
+
+/*
  * The routine that draws one character of the kernel's console, or NULL
  * until a console publishes it.  Read without the lock.
  */
@@ -225,7 +254,8 @@ static struct klog_cost klog_cost;
 static unsigned klog_cost_untimed;
 
 /*
- * Nonzero once a diagnostic record has been kept off a loud console.  The
+ * Nonzero once a record or a character of the HAL has been kept off a loud
+ * console: a diagnostic of a class not named, or one the hold kept back.  The
  * panic reads it to decide whether to draw the ring's last lines again.
  */
 static int klog_debug_hidden_any;
@@ -249,6 +279,7 @@ static void mirror_leave(int owned);
 static int slot_before(uint32_t first, uint32_t second);
 static void log_write(const char *bytes, size_t length, int diagnostic, enum kern_log_class log_class);
 static int log_class_shown(enum kern_log_class log_class);
+static int log_held_back(int named);
 static int log_class_bits(const char *name, size_t length, unsigned *bits);
 static int log_counter(uint64_t *ticks, uint64_t *frequency);
 static uint64_t log_ticks_between(uint64_t first, uint64_t second);
@@ -289,7 +320,9 @@ kern_log_write(
  *
  * diagnostic: nonzero for a diagnostic record, which is drawn only when
  * log_class is one kmsg.debug= named; a record of the kernel (zero) is drawn
- * whenever the log is loud.  The order is the ring, the consoles whole, the
+ * whenever the log is loud.  A held log draws neither of them, unless the
+ * class was named or every class is, and such a record is not written to the
+ * debug port either.  The order is the ring, the consoles whole, the
  * console, the progress of a quiet log, the debug port.
  */
 static void
@@ -309,6 +342,8 @@ log_write(
 	int owned;
 	int quiet;
 	int shown;
+	int named;
+	int held_back;
 	int draw;
 	int timed;
 	int read_ok;
@@ -360,8 +395,22 @@ log_write(
 	 */
 	console_output = kern_log_console_current();
 	quiet = __atomic_load_n(&klog_quiet, __ATOMIC_ACQUIRE);
+
+	/*
+	 * A loud console is held off unless the record's class was named.  The
+	 * hold is read after the consoles were taken, which is what lets the one
+	 * who sets it wait for this record.
+	 */
+	named = 0;
+	if (diagnostic && shown)
+		named = 1;
+	held_back = 0;
+	if (!quiet)
+		held_back = log_held_back(named);
+
+	/* Draws the record when a console is there and nothing keeps it off. */
 	draw = 0;
-	if (console_output != NULL && !quiet && shown)
+	if (console_output != NULL && !quiet && shown && !held_back)
 		draw = 1;
 	if (draw) {
 		if (timed) {
@@ -380,12 +429,18 @@ log_write(
 	if (quiet)
 		kern_text_progress();
 
-	/* Mirrors the record to the debug console in terminated chunks. */
+	/*
+	 * Mirrors the record to the debug console in terminated chunks.  A record
+	 * the hold keeps off the console is not written there either: on some
+	 * machines the debug console is the screen.
+	 */
 	if (timed) {
 		if (!log_counter(&ticks[4], &frequency))
 			read_ok = 0;
 	}
 	at = 0;
+	if (held_back)
+		at = length;
 	while (at < length) {
 		n = length - at;
 		if (n > sizeof(chunk) - 1U)
@@ -400,8 +455,8 @@ log_write(
 			read_ok = 0;
 	}
 
-	/* Notes that a diagnostic was kept off a loud console, for a panic to draw again. */
-	if (diagnostic && !shown && !quiet)
+	/* Notes that a record was kept off a loud console, for a panic to draw again. */
+	if (!quiet && (held_back || (diagnostic && !shown)))
 		__atomic_store_n(&klog_debug_hidden_any, 1, __ATOMIC_RELAXED);
 
 	/* Counts the record while the consoles are held, so that a record's counts go in whole. */
@@ -456,6 +511,47 @@ kern_log_quiet(
 	/* The current state. */
 	quiet = __atomic_load_n(&klog_quiet, __ATOMIC_ACQUIRE);
 	return quiet;
+}
+
+/*
+ * Holds the log off a loud console, or lets it draw there again.
+ *
+ * A record that read the hold before it was set may still be drawing; the
+ * consoles are taken and given back, so that it has finished on return.
+ */
+int
+kern_log_hold_console(
+	int hold)
+{
+	int owned;
+
+	/* The next record that takes the consoles sees it. */
+	__atomic_store_n(&klog_held, hold != 0, __ATOMIC_RELEASE);
+
+	/* Letting go waits for nothing: it is also called on the way to a stop. */
+	if (hold == 0)
+		return 1;
+
+	/* Waits for the record that holds the consoles, within the bound every record waits. */
+	owned = mirror_enter();
+	mirror_leave(owned);
+
+	/* Succeeded: tells whether no record is being drawn any more. */
+	return owned;
+}
+
+/*
+ * Reports whether the hold of the log was asked for.
+ */
+int
+kern_log_console_held(
+	void)
+{
+	int held;
+
+	/* The wish, whether or not it has an effect. */
+	held = __atomic_load_n(&klog_held, __ATOMIC_ACQUIRE);
+	return held;
 }
 
 /*
@@ -615,7 +711,8 @@ kern_log_debug_unknown(
 }
 
 /*
- * Reports whether a diagnostic record has been kept off a loud console.
+ * Reports whether a record or a character of the HAL has been kept off a
+ * loud console.
  */
 int
 kern_log_debug_hidden(void)
@@ -1162,6 +1259,8 @@ kern_log_hal_putc(
 	bool enabled;
 	int complete;
 	int quiet;
+	int named;
+	int held_back;
 
 	/* Nothing on this CPU interleaves while the character is put into its line. */
 	enabled = hal_irq_disable();
@@ -1184,12 +1283,25 @@ kern_log_hal_putc(
 	if (complete)
 		try_drain();
 
-	/* A quiet console keeps the character off the screen, on the debug console only. */
+	/* Reads what keeps the character off the screen: a quiet log, or a held one. */
 	quiet = __atomic_load_n(&klog_quiet, __ATOMIC_ACQUIRE);
+	held_back = 0;
+	if (!quiet && KLOG_HAL_STOP_HANDED != 0) {
+		named = log_class_shown(KERN_LOG_CLASS_HAL);
+		held_back = log_held_back(named);
+	}
+
+	/*
+	 * A quiet console keeps the character off the screen, on the debug console
+	 * only; a held one keeps it off both, and notes it for a panic to draw
+	 * again.
+	 */
 	if (quiet) {
 		text[0] = (char)character;
 		text[1] = '\0';
 		kern_platform_debug_write(text);
+	} else if (held_back) {
+		__atomic_store_n(&klog_debug_hidden_any, 1, __ATOMIC_RELAXED);
 	} else {
 		draw = kern_log_console_current();
 		draw_hal = __atomic_load_n(&klog_console_draw_hal, __ATOMIC_ACQUIRE);
@@ -1413,6 +1525,38 @@ log_class_shown(
 
 	/* This class is not drawn. */
 	return 0;
+}
+
+/*
+ * Reports whether the hold keeps something off a loud console.
+ *
+ * named: nonzero when kmsg.debug= named the class of what is to be written.
+ * Reports 1 while the log is held, not every class is named and this one is
+ * not.
+ */
+static int
+log_held_back(
+	int named)
+{
+	unsigned shown;
+	int held;
+
+	/* Nothing is held until somebody asks. */
+	held = __atomic_load_n(&klog_held, __ATOMIC_ACQUIRE);
+	if (!held)
+		return 0;
+
+	/* A console that is to show every class shows everything (kmsg=console). */
+	shown = __atomic_load_n(&klog_debug_shown, __ATOMIC_ACQUIRE);
+	if (shown == KLOG_CLASSES_ALL)
+		return 0;
+
+	/* A class the boot named stays on the console. */
+	if (named)
+		return 0;
+
+	/* Held back: the ring alone keeps it. */
+	return 1;
 }
 
 /*

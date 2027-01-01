@@ -788,8 +788,8 @@ console_read(
 	unsigned vt;
 	ssize_t result;
 
-	/* A reader (a login prompt) shows a quiet console (ws035-p097). */
-	kern_text_reveal();
+	/* A reader (a login prompt) shows a quiet console; a hold of the log stays. */
+	kern_text_reveal_screen();
 
 	/* Canonical and noncanonical reads share the same terminal owner. */
 	vt = console_file_vt(file);

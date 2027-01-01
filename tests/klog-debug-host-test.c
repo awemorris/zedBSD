@@ -32,7 +32,12 @@
  *     the drawing), at 1000 ticks, so 1000 us, a reading apart;
  *   - a record logged while its CPU holds the consoles, a console that is not
  *     published, and a counter that cannot be read are counted as not timed;
- *   - kern_log_debug_hidden() and kern_log_debug_unknown().
+ *   - kern_log_debug_hidden() and kern_log_debug_unknown();
+ *   - a held log (kern_log_hold_console()) keeps records off the console and
+ *     the debug console, except the classes kmsg.debug= named, and holds
+ *     nothing when every class is named; it is apart from the quiet log, the
+ *     records held back are never drawn later, and setting it reports
+ *     whether a record could still be drawing.
  *
  * Build and run from the top of the tree:
  *   cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -DKERN_UAPI_NATIVE \
@@ -78,6 +83,10 @@ static unsigned counter_reads;
 
 /* A record the console's routine writes when it draws its first character. */
 static int draw_logs_inside;
+
+/* The hold the console's routine sets when it draws its first character (-1 sets none), and what that reported. */
+static int draw_holds_inside = -1;
+static int inside_reported;
 
 bool
 hal_irq_disable(void)
@@ -208,6 +217,11 @@ draw_record(int character)
 		if (again != 0)
 			kern_logf("in\n");
 	}
+	if (draw_holds_inside >= 0) {
+		again = draw_holds_inside;
+		draw_holds_inside = -1;
+		inside_reported = kern_log_hold_console(again);
+	}
 }
 
 /* Starts a case: an empty log, no class, a console that draws, a counter that works. */
@@ -216,6 +230,7 @@ reset(void)
 {
 	kern_log_init();
 	kern_log_set_quiet(0);
+	klog_held = 0;
 	klog_console_draw = NULL;
 	klog_mirror_owner = 0;
 	memset(&klog_cost, 0, sizeof(klog_cost));
@@ -231,6 +246,8 @@ reset(void)
 	counter_works = 1;
 	counter_reads = 0;
 	draw_logs_inside = 0;
+	draw_holds_inside = -1;
+	inside_reported = -1;
 	memset(drawn, 0, sizeof(drawn));
 	memset(debug, 0, sizeof(debug));
 	kern_log_console_publish(draw_record, NULL);
@@ -733,6 +750,141 @@ test_counter_fails(void)
 	    "1 records not timed\n"));
 }
 
+/* Case 16: a held log keeps a record off the console and off the debug console. */
+static void
+test_held(void)
+{
+	reset();
+	CHECK(kern_log_console_held() == 0);
+	CHECK(kern_log_hold_console(1) == 1);
+	CHECK(kern_log_console_held() == 1);
+	CHECK(kern_log_debug_hidden() == 0);
+	kern_logf("a\n");
+	CHECK(drawn_length == 0U);
+	CHECK(debug_length == 0U);
+	CHECK(ring_is("a\n"));
+	CHECK(kern_log_debug_hidden() == 1);
+	CHECK(progress_calls == 0U);
+}
+
+/* Case 17: a held log still draws the classes kmsg.debug= named, and nothing else. */
+static void
+test_held_named(void)
+{
+	reset();
+	kern_log_debug_configure("net", 3, 0);
+	(void)kern_log_hold_console(1);
+	kern_logf_debug(KERN_LOG_CLASS_NET, "t\n");
+	kern_logf_debug(KERN_LOG_CLASS_XE, "x\n");
+	kern_logf("k\n");
+	CHECK(drawn_is("t\n"));
+	CHECK(debug_is("t\n"));
+	CHECK(ring_is("t\nx\nk\n"));
+}
+
+/* Logs a record of the kernel and one of each class, on a held log, and checks that all are drawn. */
+static void
+check_held_all(void)
+{
+	(void)kern_log_hold_console(1);
+	kern_logf("K\n");
+	log_each_class();
+	CHECK(drawn_is("K\ni\nx\nn\na\nv\np\nm\ng\ne\nb\nh\nf\ns\nu\nt\nk\nc\nd\nw\n"));
+	CHECK(debug_is("K\ni\nx\nn\na\nv\np\nm\ng\ne\nb\nh\nf\ns\nu\nt\nk\nc\nd\nw\n"));
+	CHECK(kern_log_debug_hidden() == 0);
+}
+
+/* Case 18: with every class named, the hold has no effect (kmsg=console, all, or every name). */
+static void
+test_held_all(void)
+{
+	static const char names[] = "i915,xe,nvrtx,amdrdna,videocore,powervr,mali,ghci,venus,"
+	    "boot,hal,ucsi,platform,storage,usb,net,input,acpi,audio,power";
+
+	reset();
+	kern_log_debug_configure(NULL, 0, 1);
+	check_held_all();
+
+	reset();
+	kern_log_debug_configure("all", 3, 0);
+	check_held_all();
+
+	reset();
+	kern_log_debug_configure(names, sizeof(names) - 1U, 0);
+	check_held_all();
+}
+
+/* Case 19: quiet and held together: nothing is drawn, progress is shown, and loud again stays held. */
+static void
+test_held_quiet(void)
+{
+	reset();
+	kern_log_set_quiet(1);
+	(void)kern_log_hold_console(1);
+	kern_logf("a\n");
+	kern_logf("b\n");
+	CHECK(drawn_length == 0U);
+	CHECK(progress_calls == 2U);
+	CHECK(debug_is("a\nb\n"));
+
+	kern_log_set_quiet(0);
+	kern_logf("c\n");
+	CHECK(drawn_length == 0U);
+	CHECK(progress_calls == 2U);
+	CHECK(debug_is("a\nb\n"));
+	CHECK(ring_is("a\nb\nc\n"));
+}
+
+/* Case 20: let go and held again; only what came while let go is drawn. */
+static void
+test_held_let_go(void)
+{
+	reset();
+	(void)kern_log_hold_console(1);
+	kern_logf("a\n");
+	CHECK(kern_log_hold_console(0) == 1);
+	CHECK(kern_log_console_held() == 0);
+	kern_logf("b\n");
+	(void)kern_log_hold_console(1);
+	kern_logf("c\n");
+	CHECK(drawn_is("b\n"));
+	CHECK(debug_is("b\n"));
+	CHECK(ring_is("a\nb\nc\n"));
+}
+
+/* Case 21: what was drawn before the hold stays drawn; what came after is never drawn. */
+static void
+test_held_order(void)
+{
+	reset();
+	kern_logf("A\n");
+	(void)kern_log_hold_console(1);
+	kern_logf("B\n");
+	CHECK(drawn_is("A\n"));
+	CHECK(ring_is("A\nB\n"));
+}
+
+/* Case 22: holding while this CPU draws cannot wait for the record; letting go never waits. */
+static void
+test_held_while_drawing(void)
+{
+	reset();
+	draw_holds_inside = 1;
+	kern_logf("abc\n");
+	CHECK(inside_reported == 0);
+	CHECK(kern_log_console_held() == 1);
+
+	/* The record being drawn is finished, and the next one is not drawn. */
+	kern_logf("d\n");
+	CHECK(drawn_is("abc\n"));
+	CHECK(ring_is("abc\nd\n"));
+
+	reset();
+	draw_holds_inside = 0;
+	kern_logf("e\n");
+	CHECK(inside_reported == 1);
+}
+
 int
 main(void)
 {
@@ -749,6 +901,13 @@ main(void)
 	test_hidden();
 	test_console_flag();
 	test_counter_fails();
+	test_held();
+	test_held_named();
+	test_held_all();
+	test_held_quiet();
+	test_held_let_go();
+	test_held_order();
+	test_held_while_drawing();
 	printf("klog-debug-host-test: PASS\n");
 	return 0;
 }

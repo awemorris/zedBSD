@@ -38,6 +38,7 @@
 #include <kern/process.h>
 #include <kern/sched.h>
 #include <kern/signal.h>
+#include <kern/text-display.h>
 #include <kern/thermal.h>
 #include "thermal_private.h"
 #include <kern/thread.h>
@@ -238,6 +239,9 @@ kern_thermal_emergency_run(
 	advanced = thermal_state_advance(KERN_THERMAL_EMERGENCY_NONE, KERN_THERMAL_EMERGENCY_SIGNALED);
 	if (!advanced)
 		return;
+
+	/* The machine goes off within minutes: the screen takes the kernel's messages again, also one held off them. */
+	kern_text_reveal();
 
 	/* Says which sensor began the emergency, to whoever reads the log. */
 	kern_logf("thermal: emergency: sensor %u at %d mC reached its critical level; turning the power off\n",
