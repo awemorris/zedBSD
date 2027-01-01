@@ -523,9 +523,53 @@ check_hang_no_reset(void)
 	world_end(&world);
 }
 
-/* The hang past the limit: the engine is still reset before anything is given back. */
+/* Runs one batch of a session of its own that hangs, and closes the session. */
 static void
-check_hang_past_limit(
+hang_once(
+	struct world *world,
+	unsigned started)
+{
+	struct i915_session *session;
+	int running;
+
+	/* Starts the batch. */
+	session = session_open(world);
+	(void)submit(world, session, 0U, 0U, 0U);
+	running = lifetime_engine_wait_started(started);
+	contract_check(running != 0, "the engine runs the batch that hangs");
+
+	/* Lets its time run out, and closes the session. */
+	lifetime_engine_hang();
+	world->ops.commands->drain(world->device, session);
+	world->ops.close(world->device, session);
+}
+
+/* Checks that a batch of a session runs to its end. */
+static void
+runs(
+	struct world *world,
+	struct i915_session *session,
+	const char *what)
+{
+	struct completion *completion;
+	int delivered;
+	int error;
+
+	/* Lets the engine end one batch, and waits for it. */
+	lifetime_engine_allow(1U);
+	completion = submit(world, session, 0U, 0U, 0U);
+	world->ops.commands->drain(world->device, session);
+
+	/* The batch was completed, and without an error. */
+	delivered = __atomic_load_n(&completion->delivered, __ATOMIC_SEQ_CST);
+	error = __atomic_load_n(&completion->error, __ATOMIC_SEQ_CST);
+	contract_check(delivered != 0 && error == 0, what);
+}
+
+/* Hangs of many processes: each is reset, and the engine stops only when a reset fails. */
+static void
+check_many_hangs(
+	const char *name,
 	int reset_error)
 {
 	struct world world;
@@ -535,51 +579,132 @@ check_hang_past_limit(
 	struct call call;
 	void *refused;
 	uint64_t physical;
+	unsigned releases;
 	unsigned hang;
+	int answer;
 	int error;
 
-	world_start(&world, reset_error == 0 ? "the ninth hang, reset" : "the ninth hang, not reset");
-	for (hang = 0U; hang < 8U; hang++) {
-		session = session_open(&world);
-		(void)submit(&world, session, 0U, 0U, 0U);
-		contract_check(lifetime_engine_wait_started(hang + 1U) != 0, "the engine runs the batch");
-		lifetime_engine_hang();
-		world.ops.commands->drain(world.device, session);
-		world.ops.close(world.device, session);
-	}
-	contract_check(lifetime_engine_resets() == 8U, "each of the first hangs is reset");
-	contract_check(lifetime_context_releases() == 8U, "each of their contexts is freed");
+	world_start(&world, name);
 
+	/* Hangs the engine once from each of twelve processes. */
+	for (hang = 0U; hang < 12U; hang++) {
+		lifetime_process_set(100 + (int)hang);
+		hang_once(&world, hang + 1U);
+	}
+
+	/* Each hang was recovered. */
+	contract_check(lifetime_engine_resets() == 12U, "each of the first hangs is reset");
+	contract_check(lifetime_context_releases() == 12U, "each of their contexts is freed");
+
+	/* Starts one more batch, which uses an object and hangs too. */
+	lifetime_process_set(200);
 	session = session_open(&world);
 	object = object_create(&world, session, SMALL_BYTES, 1U);
 	physical = object->run.paddr;
 	lifetime_engine_watch(0U, object->va);
 	lifetime_engine_fail_reset(reset_error);
 	(void)submit(&world, session, 1U, 0U, 1U);
-	contract_check(lifetime_engine_wait_started(9U) != 0, "the engine runs the ninth batch");
+	answer = lifetime_engine_wait_started(13U);
+	contract_check(answer != 0, "the engine runs the last batch");
+
+	/* The object's destroy waits for it. */
 	destroy_start(&probe, &call, &world, session, object);
-	contract_check(lifetime_probe_settle(&probe) != 0, "the destroy blocks or returns");
-	contract_check(lifetime_probe_returned(&probe) == 0, "the destroy waits while the ninth batch hangs");
+	answer = lifetime_probe_settle(&probe);
+	contract_check(answer != 0, "the destroy blocks or returns");
+	answer = lifetime_probe_returned(&probe);
+	contract_check(answer == 0, "the destroy waits while the last batch hangs");
+
+	/* Its time runs out: a reset is tried. */
 	lifetime_engine_hang();
 	lifetime_probe_join(&probe);
 	world.ops.commands->drain(world.device, session);
-	contract_check(lifetime_engine_resets() == 9U, "the ninth hang is reset too");
+	contract_check(lifetime_engine_resets() == 13U, "the last hang is reset too");
+
+	/* The page goes back after a reset, and stays when none ended the engine's access. */
 	if (reset_error == 0) {
 		contract_check(lifetime_page_returns(physical) == 1U, "the page is given back once");
-		contract_check(lifetime_page_resets_before_return(physical) == 9U, "the page is given back after the reset");
+		contract_check(lifetime_page_resets_before_return(physical) == 13U, "the page is given back after the reset");
 	} else {
 		contract_check(lifetime_page_live(physical) != 0, "the page is kept");
 		lifetime_engine_write_late();
 		contract_check(lifetime_engine_bad_writes() == 0U, "a late write meets no returned page");
 	}
 
-	world.ops.commands->drain(world.device, session);
+	/* So does the context. */
+	releases = 12U;
+	if (reset_error == 0)
+		releases = 13U;
 	world.ops.close(world.device, session);
-	contract_check(lifetime_context_releases() == (reset_error == 0 ? 9U : 8U),
-	    "the ninth context is freed only when its hang was reset");
+	contract_check(lifetime_context_releases() == releases, "the last context is freed only when its hang was reset");
+
+	/* Another process draws on after a reset, and none does once a reset failed. */
+	lifetime_process_set(300);
+	if (reset_error == 0) {
+		session = session_open(&world);
+		runs(&world, session, "another process draws after every hang");
+	} else {
+		refused = NULL;
+		error = world.ops.open(world.device, &refused);
+		contract_check(error == EIO, "the engine stays stopped once its reset failed");
+	}
+
+	/* Leaves the process every other case runs as. */
+	lifetime_process_set(1);
+	world_end(&world);
+}
+
+/* A process that hangs the engine again and again is refused, and only that process. */
+static void
+check_hanging_process(void)
+{
+	struct world world;
+	struct i915_session *kept;
+	struct i915_session *other;
+	struct i915_session *again;
+	void *refused;
+	int error;
+
+	world_start(&world, "a process that hangs the engine again and again");
+
+	/* Opens a session of another process, and a healthy one of the process that will hang. */
+	lifetime_process_set(20);
+	other = session_open(&world);
+	lifetime_process_set(10);
+	kept = session_open(&world);
+
+	/* The third hang is the last one the process gets a session for. */
+	hang_once(&world, 1U);
+	hang_once(&world, 2U);
+	hang_once(&world, 3U);
 	refused = NULL;
 	error = world.ops.open(world.device, &refused);
-	contract_check(error == EIO, "the engine stays stopped past the limit");
+	contract_check(error == EIO, "the process gets no new session after its third hang");
+
+	/* Everyone else, and what the process has already, goes on. */
+	runs(&world, kept, "the process's healthy session goes on");
+	lifetime_process_set(20);
+	runs(&world, other, "the other process's session goes on");
+	again = session_open(&world);
+	runs(&world, again, "the other process gets a new session");
+
+	/* The process is still refused ten seconds before the ten minutes are over. */
+	lifetime_process_set(10);
+	lifetime_clock_advance(590000U);
+	error = world.ops.open(world.device, &refused);
+	contract_check(error == EIO, "the process is still refused before ten minutes have passed");
+
+	/* It is taken back after them. */
+	lifetime_clock_advance(11000U);
+	again = session_open(&world);
+	runs(&world, again, "the process draws again after ten minutes");
+
+	/* Its count starts again: one more hang does not refuse it. */
+	hang_once(&world, 8U);
+	again = session_open(&world);
+	runs(&world, again, "one hang after the ten minutes does not refuse the process");
+
+	/* Leaves the process every other case runs as. */
+	lifetime_process_set(1);
 	world_end(&world);
 }
 
@@ -998,8 +1123,9 @@ main(void)
 	check_destroy_running(2U);
 	check_hang_reset();
 	check_hang_no_reset();
-	check_hang_past_limit(0);
-	check_hang_past_limit(ETIMEDOUT);
+	check_many_hangs("the thirteenth hang, reset", 0);
+	check_many_hangs("the thirteenth hang, not reset", ETIMEDOUT);
+	check_hanging_process();
 	check_reservations();
 	check_close();
 	check_create_failure();

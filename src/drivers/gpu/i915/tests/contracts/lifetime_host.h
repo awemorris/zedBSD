@@ -52,6 +52,8 @@ uint64_t lifetime_engine_saw(unsigned request, unsigned slot);
 unsigned lifetime_engine_bad_writes(void);
 void lifetime_engine_write_late(void);
 void lifetime_engine_hang(void);
+void lifetime_clock_advance(uint64_t milliseconds);
+void lifetime_process_set(int process);
 void lifetime_engine_fail_reset(int error);
 void lifetime_engine_fail_submit(unsigned count);
 void lifetime_engine_fail_status(unsigned count);

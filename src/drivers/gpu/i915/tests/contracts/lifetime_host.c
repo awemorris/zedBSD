@@ -104,6 +104,14 @@ static __thread struct lifetime_probe *thread_probe;
 /* How far the clock was moved, in milliseconds. */
 static uint64_t clock_offset;
 
+/* The process every call is made by, as a test sets it. */
+static int current_process = 1;
+
+struct thread;
+
+struct thread *thread_current(void);
+int kern_thread_pid(const struct thread *thread);
+
 /* The engine; everything below is under the world lock. */
 static struct {
 	/* The request on the engine, or NULL, and the execlists it was loaded into. */
@@ -661,7 +669,39 @@ lifetime_engine_write_late(void)
 void
 lifetime_engine_hang(void)
 {
-	__atomic_add_fetch(&clock_offset, HOST_HANG_JUMP_MS, __ATOMIC_SEQ_CST);
+	lifetime_clock_advance(HOST_HANG_JUMP_MS);
+}
+
+/* Moves the clock forward. */
+void
+lifetime_clock_advance(
+	uint64_t milliseconds)
+{
+	__atomic_add_fetch(&clock_offset, milliseconds, __ATOMIC_SEQ_CST);
+}
+
+/* Makes the calls from now on those of another process. */
+void
+lifetime_process_set(
+	int process)
+{
+	__atomic_store_n(&current_process, process, __ATOMIC_SEQ_CST);
+}
+
+/* The calling thread; no test looks into it. */
+struct thread *
+thread_current(void)
+{
+	return NULL;
+}
+
+/* The process the tests set last. */
+int
+kern_thread_pid(
+	const struct thread *thread)
+{
+	(void)thread;
+	return __atomic_load_n(&current_process, __ATOMIC_SEQ_CST);
 }
 
 void

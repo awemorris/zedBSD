@@ -20,13 +20,15 @@
  * the render engine: a logical ring context over the session's own address
  * space, with a timeline page in the GGTT for its breadcrumbs.
  *
- * A request on the video decode engine that hangs or fails has that engine
- * reset and resumed by the worker, up to a bound of hangs.
+ * A request that hangs or fails has its engine reset and resumed by the
+ * worker, and the session it came from runs nothing more on that engine.  The
+ * video decode engine is stopped after a bound of hangs.  The render engine
+ * is stopped only when its reset fails: its hangs are counted against the
+ * process that opened the session, and a process that hangs it again and
+ * again is refused new sessions for a while, so the others draw on.
  *
  * XXX: the copy engine is a record only, requests on it fail; the ring never
- * wraps and is rewound when an idle context's ring is nearly full; a request
- * on the render engine that does not complete is failed with no reset and
- * no recovery.
+ * wraps and is rewound when an idle context's ring is nearly full.
  */
 
 #ifndef DRIVERS_GPU_I915_WORKER_H
@@ -111,7 +113,7 @@ int drv_i915_worker_park(struct i915_device *device, unsigned timeout_ms);
 void drv_i915_worker_unpark(struct i915_device *device);
 void drv_i915_worker_destroy(struct i915_device *device);
 
-int drv_i915_worker_context_create(struct i915_device *device, struct i915_engine *engine, struct i915_ppgtt *vm, uint32_t sw_id, struct i915_context *context);
+int drv_i915_worker_context_create(struct i915_device *device, struct i915_engine *engine, struct i915_ppgtt *vm, uint32_t sw_id, int client, struct i915_context *context);
 void drv_i915_worker_context_destroy(struct i915_device *device, struct i915_context *context);
 int drv_i915_worker_context_attach(struct i915_device *device, struct i915_context *context);
 int drv_i915_worker_video_state(struct i915_device *device);
