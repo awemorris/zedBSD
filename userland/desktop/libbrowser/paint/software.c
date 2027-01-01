@@ -547,6 +547,19 @@ paint_software_part(
 	return error;
 }
 
+/* Draws one rectangle over a picture of a list: what a view shows over the page apart from its list (the rectangle is from the bitmap's top left). */
+void
+paint_software_over(
+	struct paint_bitmap *bitmap,
+	const struct paint_item *rect)
+{
+	struct paint_clips clips;
+
+	/* The whole bitmap may be drawn into. */
+	paint_clips_init(&clips, bitmap->width, bitmap->height);
+	software_rect(bitmap, rect, 0, paint_clips_top(&clips));
+}
+
 /*
  * Reports the opaque pixel a canvas color makes over white: the color the
  * CPU renderer starts from and the GPU renderer clears to.

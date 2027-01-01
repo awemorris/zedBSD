@@ -308,7 +308,8 @@ struct front_note {
  * is never drawn; and the picture the drawing thread draws or drew last
  * (the frame's number, 0 for none, and the scroll and the scroll of the
  * boxes that stay with the viewport it is drawn at: picture_serial,
- * picture_scroll, picture_pin).
+ * picture_scroll, picture_pin; and picture_marked, whether the page's place
+ * is drawn over it).
  *
  * The script thread's alone: dirty (the view asked for a redraw since the
  * last committed frame), serial (the number of the last state), the
@@ -415,6 +416,7 @@ struct view_front {
 	uint64_t picture_serial;
 	layout_unit picture_scroll;
 	layout_unit picture_pin;
+	int picture_marked;
 	uint64_t commit_serial;
 	struct view_style *style;
 	struct view_presenter *presenter;
@@ -2297,17 +2299,18 @@ view_front_drawn(
 /*
  * Notes, from the drawing thread, the picture it starts to draw: a committed
  * frame at a scroll and the scroll of the boxes that stay with the
- * viewport, or none (commit NULL: a drawing that failed, or one that
- * differs at each drawing).  A frame committed since with the same scene at
- * that scroll, or with one that draws the same picture there, is not drawn
- * again.
+ * viewport, with the page's place over it or without (marked), or none
+ * (commit NULL: a drawing that failed, or one that differs at each drawing).
+ * A frame committed since with the same scene at that scroll, or with one
+ * that draws the same picture there, is not drawn again.
  */
 void
 view_front_drawing(
 	struct browser_view *view,
 	const struct view_commit *commit,
 	layout_unit scroll,
-	layout_unit pin)
+	layout_unit pin,
+	int marked)
 {
 	struct view_front *front;
 
@@ -2322,6 +2325,7 @@ view_front_drawing(
 	front->picture_serial = commit != NULL ? commit->serial : 0U;
 	front->picture_scroll = scroll;
 	front->picture_pin = pin;
+	front->picture_marked = marked;
 
 	wb_mutex_unlock(&front->lock);
 }
@@ -3799,6 +3803,7 @@ front_commit(
 	commit->overscroll = place.overscroll;
 	commit->document_height = place.document_height;
 	commit->user_fixed = place.user_fixed;
+	commit->scroll_mark = place.scroll_mark;
 	commit->page_serial = place.page_serial;
 	commit->place_done = front->place_done;
 	commit->scale = scale;
@@ -3981,6 +3986,8 @@ front_commit_shown(
 	const struct view_commit *old,
 	const struct view_commit *commit)
 {
+	int marked;
+
 	/* The same size. */
 	if (old == NULL)
 		return 0;
@@ -3995,6 +4002,13 @@ front_commit_shown(
 	if (front->picture_serial != old->serial)
 		return 0;
 	if (front->picture_scroll != commit->scroll_y || front->picture_pin != commit->layout_scroll)
+		return 0;
+
+	/* The page's place over both or neither, and of a document as high. */
+	marked = commit->scroll_mark == PAGE_SCROLL_MARK_SHOWN;
+	if (front->picture_marked != marked)
+		return 0;
+	if (marked && old->document_height != commit->document_height)
 		return 0;
 
 	/* The same scene, or one that draws the same there. */

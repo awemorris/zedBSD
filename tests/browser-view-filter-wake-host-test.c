@@ -242,7 +242,7 @@ write_shadows(const char *path)
 	file = fopen(path, "w");
 	if (file == NULL)
 		return errno;
-	fprintf(file, "<!DOCTYPE html>\n<meta charset=\"utf-8\">\n<style>body { margin: 0; background: #fff; } "
+	fprintf(file, "<!DOCTYPE html>\n<meta charset=\"utf-8\">\n<style>html { scrollbar-width: none } body { margin: 0; background: #fff; } "
 	    ".b { float: left; margin: 20px; width: 600px; height: 420px; filter: url(#f); background: #fff; "
 	    "border: 1px solid #ccc; box-sizing: border-box; } canvas { position: fixed; left: 625px; top: 500px; }</style>\n"
 	    "<svg width=\"0\" height=\"0\" style=\"position:absolute\"><filter id=\"f\"><feGaussianBlur in=\"SourceAlpha\" stdDeviation=\"6\"/>"

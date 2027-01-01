@@ -341,6 +341,8 @@ static int gpu_draws_program(void *context, const struct paint_item *group);
 static int gpu_group_held(struct paint_gpu *gpu, const struct img_bitmap *image);
 static int gpu_group_find(struct paint_gpu *gpu, const struct paint_list *list, size_t start, size_t end, const struct paint_scroll *scroll, VkExtent2D extent, const struct paint_clip *clip, struct paint_group_picture *place, uint64_t *key, uint32_t *unread, struct img_bitmap *image);
 static VkResult gpu_commands(struct paint_gpu *gpu);
+static void gpu_over_drop(struct paint_gpu *gpu);
+static int gpu_over_stage(struct paint_gpu *gpu, VkExtent2D extent);
 static void gpu_prefetch_textures(struct paint_gpu *gpu, const struct paint_list *list, const struct paint_scroll *scroll, VkExtent2D extent);
 static size_t gpu_stage_cover(const struct paint_list *list, const struct paint_scroll *scroll, VkExtent2D extent);
 static int gpu_item_away(const struct paint_item *item, layout_unit item_scroll, unsigned height);
@@ -530,6 +532,24 @@ paint_gpu_prepare_at(
 	return error;
 }
 
+/*
+ * Says what the frames prepared from now on show over the page, apart from
+ * its list: a rectangle from the page's top left (NULL: nothing).  It changes
+ * from frame to frame while the list's own instances may be drawn again.
+ */
+void
+paint_gpu_over(
+	struct paint_gpu *gpu,
+	const struct paint_item *rect)
+{
+	/* Nothing, or a copy of the rectangle. */
+	gpu->over_set = 0;
+	if (rect == NULL)
+		return;
+	gpu->over = *rect;
+	gpu->over_set = 1;
+}
+
 /* The counters the staging of a frame adds to, put back when the frame is staged again. */
 #define GPU_STAGE_COUNTS	10U
 static const enum wb_stat gpu_stage_counts[GPU_STAGE_COUNTS] = {
@@ -565,6 +585,9 @@ gpu_prepare(
 	int refused;
 	int lowered;
 	VkResult error;
+
+	/* What the last frame showed over the page is not a part of the list's instances, which this frame may draw again. */
+	gpu_over_drop(gpu);
 
 	/* The last frame has finished: the shared images it held are let go, the pictures over the budget go, and the new frame is counted. */
 	shared_image_frame_done(gpu);
@@ -651,6 +674,13 @@ gpu_prepare(
 	/* The images of the screen the page is scrolling to get their textures while this frame has the time. */
 	gpu_prefetch_textures(gpu, list, scroll, extent);
 
+	/* What is shown over the page, after all of it. */
+	status = gpu_over_stage(gpu, extent);
+	if (status != 0) {
+		gpu->operation = "staging what is over the page";
+		return VK_ERROR_OUT_OF_HOST_MEMORY;
+	}
+
 	/* A buffer large enough for them. */
 	if (gpu->staged.count > gpu->instance_capacity) {
 		error = gpu_instances(gpu, gpu->staged.count * 2U);
@@ -690,6 +720,70 @@ gpu_prepare(
 
 	/* Succeeded: the frame can be recorded. */
 	return VK_SUCCESS;
+}
+
+/* Takes the instances of what the last frame showed over the page, and the command that draws them, off the frame's. */
+static void
+gpu_over_drop(
+	struct paint_gpu *gpu)
+{
+	/* The last ones of each. */
+	if (gpu->over_staged == 0U)
+		return;
+	gpu->staged.count -= gpu->over_staged;
+	gpu->commands.count--;
+	gpu->over_staged = 0U;
+}
+
+/*
+ * Stages what is shown over the page after the list's instances, with a
+ * command of its own.  0, or ENOMEM.
+ */
+static int
+gpu_over_stage(
+	struct paint_gpu *gpu,
+	VkExtent2D extent)
+{
+	struct paint_gpu_command command;
+	struct paint_clips clips;
+	size_t first;
+	size_t index;
+	int error;
+
+	/* Nothing is. */
+	if (!gpu->over_set)
+		return 0;
+
+	/* Its instances, inside the target. */
+	first = gpu->staged.count;
+	paint_clips_init(&clips, (int)extent.width, (int)extent.height);
+	error = gpu_stage_rect(gpu, &gpu->over, 0, extent, paint_clips_top(&clips));
+	if (error == 0 && gpu->staged.count == first)
+		return 0;
+
+	/* A frame drawn again packs only the instances it is told of. */
+	if (gpu->replayed) {
+		for (index = first; index < gpu->staged.count && error == 0; index++)
+			error = wb_vector_push(&gpu->replay_dirty, &index);
+	}
+
+	/* The command that draws them. */
+	if (error == 0) {
+		command.kind = GPU_COMMAND_RANGE;
+		command.first = first;
+		command.count = gpu->staged.count - first;
+		error = wb_vector_push(&gpu->commands, &command);
+	}
+
+	/* Without all of it the list's instances stay as they were. */
+	if (error != 0) {
+		gpu->staged.count = first;
+		return error;
+	}
+
+	/* Succeeded: the last instances are what is over the page. */
+	gpu->over_staged = command.count;
+	return 0;
 }
 
 /*
