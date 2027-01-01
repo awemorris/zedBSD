@@ -18,14 +18,14 @@
     var CLOSED = { __proto__: null, 'script': 1, 'style': 1, 'noscript': 1, 'template': 1, 'select': 1, 'textarea': 1, 'input': 1, 'progress': 1, 'meter': 1, 'canvas': 1, 'video': 1, 'audio': 1, 'iframe': 1 };
     // A character with what joins it: marks, joiners, variation selectors, skin tones and tags.
     var CLUSTER = /\r\n|[^](?:[\p{M}\u200C\uFE00-\uFE0F\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}\u{E0100}-\u{E01EF}]|\u200D[^])*/gu;
-    // A word: a line break; a run of Han, of hiragana or of katakana; other letters and digits (a soft hyphen among them,
-    // an apostrophe between letters, a dot or a comma between digits); or a run of other marks.
-    var WORD = /\n|(?:[\p{Script=Han}\u3006]\p{M}*)+|(?:\p{Script=Hiragana}\p{M}*)+|(?:[\p{Script=Katakana}\u30FC\uFF70\uFF9E\uFF9F]\p{M}*)+|(?:(?![\p{Script=Han}\u3006\p{Script=Hiragana}\p{Script=Katakana}\u30FC\uFF70\uFF9E\uFF9F])(?:[\p{L}\p{N}\p{M}_\u00AD]|(?<=\p{L})['\u2019](?=\p{L})|(?<=\p{N})[.,'](?=\p{N})))+|[^\s\p{L}\p{N}_]+/gu;
+    // A word: a line break; a run of Han, of hiragana or of katakana; other letters and digits (a soft hyphen and the
+    // joiners among them, an apostrophe between letters, a dot or a comma between digits); or a run of other marks.
+    var WORD = /\n|(?:[\p{Script=Han}\u3006]\p{M}*)+|(?:\p{Script=Hiragana}\p{M}*)+|(?:[\p{Script=Katakana}\u30FC\uFF70\uFF9E\uFF9F]\p{M}*)+|(?:(?![\p{Script=Han}\u3006\p{Script=Hiragana}\p{Script=Katakana}\u30FC\uFF70\uFF9E\uFF9F])(?:[\p{L}\p{N}\p{M}_\u00AD\u200C\u200D]|(?<=\p{L})['\u2019](?=\p{L})|(?<=\p{N})[.,'](?=\p{N})))+|[^\s\p{L}\p{N}_]+/gu;
     // What a word of letters and digits starts with (else it is a run of other marks), and white space.
     var LETTERS = /^[\p{L}\p{N}\p{M}_\u00AD]/u, WHITE = /\s/;
     // Text that has white space after or before a character that is not (a point has passed a word there), a character that
-    // is not white space, and one that joins what is before it (a mark or the second half of a pair).
-    var WORD_THEN_WHITE = /\S\s/, WHITE_THEN_WORD = /\s\S/, NOT_WHITE = /\S/, JOINED = /[\p{M}\uDC00-\uDFFF]/u;
+    // is not white space, and one that joins what is before it (a mark, a joiner or the second half of a pair).
+    var WORD_THEN_WHITE = /\S\s/, WHITE_THEN_WORD = /\s\S/, NOT_WHITE = /\S/, JOINED = /[\p{M}\u200C\u200D\uDC00-\uDFFF]/u;
     // What may end a sentence: its stop, what closes after it, and the white space; or a line break.
     var STOP = /[.!?。！？]+["'”’)\]]*\s*|\n/g;
     // What tells that it does not (Unicode's sentence boundaries): the sentence goes on with a comma and the like or another

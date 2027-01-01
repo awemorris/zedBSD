@@ -1,8 +1,8 @@
 #!/bin/sh
 # Checks Control+Backspace and Control+Delete in a contenteditable: a word
 # goes, at the same word bounds as in a text control (the white space first,
-# an apostrophe and a decimal point inside a word, each script of Japanese a
-# word of its own), a line's join alone at a line's edge, the selection when
+# an apostrophe, a decimal point and a joiner inside a word, each script of
+# Japanese a word of its own), a line's join alone at a line's edge, the selection when
 # there is one, and nothing with Shift or past the host's ends, where only an
 # empty item or a host's one empty block goes.  A word stops
 # at what is no text (a picture, a field, what is not edited, a br) and at a
@@ -36,6 +36,8 @@ var contents = {
 	'inline': ['<div>al<b>pha</b> beta</div>', function () { var t = h.firstChild.lastChild; sel.collapse(t, t.length); }],
 	'japanese': ['<div>&#x65E5;&#x672C;&#x8A9E;&#x306E;&#x30C6;&#x30AD;&#x30B9;&#x30C8;&#x3067;&#x3059;</div>', function () { var t = h.firstChild.firstChild; sel.collapse(t, t.length); }],
 	'number': ['<div>x 3.14 don\'t</div>', function () { var t = h.firstChild.firstChild; sel.collapse(t, t.length); }],
+	'joiner': ['<div>baz foo&#x200C;bar&#x200D;foo</div>', function () { var t = h.firstChild.firstChild; sel.collapse(t, t.length); }],
+	'joiner-forward': ['<div>foo&#x200C;bar&#x200D;foo baz</div>', at(0, 0, 0)],
 	'selection': ['<div>alpha beta</div>', function () { var t = h.firstChild.firstChild; sel.setBaseAndExtent(t, 1, t, 4); }],
 	'start': ['<div>alpha</div>', function () { sel.collapse(h.firstChild.firstChild, 0); }],
 	'finish': ['<div>alpha</div>', function () { var t = h.firstChild.firstChild; sel.collapse(t, t.length); }],
@@ -120,6 +122,14 @@ TEXT
 cat > "$work/number.expected" <<'TEXT'
 ctrl+Backspace [x 3.14 ] deleteWordBackward
 ctrl+Backspace [x ] deleteWordBackward
+TEXT
+cat > "$work/joiner.expected" <<'TEXT'
+ctrl+Backspace [baz ] deleteWordBackward
+ctrl+Backspace [] deleteWordBackward
+TEXT
+cat > "$work/joiner-forward.expected" <<'TEXT'
+ctrl+Delete [ baz] deleteWordForward
+ctrl+Delete [] deleteWordForward
 TEXT
 cat > "$work/selection.expected" <<'TEXT'
 ctrl+Backspace [aa beta] deleteWordBackward
@@ -222,7 +232,7 @@ TEXT
 
 # Runs the page from each of its begins with the keys its expected lines name, and compares.
 failed=0
-for label in end lines joined inline japanese number selection start finish shift markup-empty markup-item markup-img markup-input markup-img-forward \
+for label in end lines joined inline japanese number joiner joiner-forward selection start finish shift markup-empty markup-item markup-img markup-input markup-img-forward \
 	markup-img-space markup-chip-space markup-chip-word markup-chip-forward markup-rule markup-fixed-block markup-block-forward \
 	markup-br-forward markup-br-backward markup-pre-forward markup-pre-blank markup-prewrap markup-chip-touch \
 	markup-chip-touch-forward markup-chip-next-forward markup-chip-touch-middle markup-chip-touch-inline markup-chip-apart \
