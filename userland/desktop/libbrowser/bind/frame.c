@@ -860,8 +860,8 @@ bind_frame_navigate(
 	if (window->detached || window->frame == NULL)
 		return 0;
 
-	/* The location is a string of the heap, which the element keeps alive. */
-	string = vm_string_from_utf8(window->realm->heap, location, length);
+	/* The location is a string that is never moved, which the element keeps alive. */
+	string = vm_string_fixed_utf8(window->realm->heap, location, length);
 	if (string == NULL)
 		return ENOMEM;
 	copy = NULL;
