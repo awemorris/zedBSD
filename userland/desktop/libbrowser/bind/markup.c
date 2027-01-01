@@ -65,8 +65,8 @@ static int markup_xml_append_escaped(struct wb_units *out, const uint16_t *units
 static int markup_xml_seen(const struct wb_vector *seen, const struct vm_string *prefix);
 static int markup_xml_scopes(struct dom_element *context, struct wb_units *out);
 static int markup_set_children(struct vm_realm *realm, vm_value this_value, vm_value text, int shadow_roots, const struct bind_trusted_sink *element_sink, const struct bind_trusted_sink *shadow_sink, int null_empty);
-static int markup_set_outer(struct vm_realm *realm, struct dom_element *element, vm_value text);
-static int markup_insert_text(struct vm_realm *realm, struct dom_element *element, vm_value place_name, vm_value text);
+static int markup_set_outer(struct vm_realm *realm, struct dom_element *element, const vm_value *text);
+static int markup_insert_text(struct vm_realm *realm, struct dom_element *element, vm_value place_name, const vm_value *text);
 static int markup_mark_scripts(struct dom_node *node, int started);
 static int markup_body(struct bind_window *window, struct dom_document *document, struct dom_element **context);
 static int markup_context(struct bind_window *window, struct dom_node *node, struct dom_element **context);
@@ -506,16 +506,16 @@ bind_outer_html_set(
 		return vm_pin_return(realm->heap, mark, status);
 
 	/* The replacement, which reads the element's parent only now. */
-	status = markup_set_outer(realm, element, text);
+	status = markup_set_outer(realm, element, &text);
 	return vm_pin_return(realm->heap, mark, status);
 }
 
-/* Replaces an element with the nodes of the HTML text, which the caller has pinned. */
+/* Replaces an element with the nodes of the HTML text, a slot the caller has pinned: what the unloaded frames run may move the string. */
 static int
 markup_set_outer(
 	struct vm_realm *realm,
 	struct dom_element *element,
-	vm_value text)
+	const vm_value *text)
 {
 	struct bind_window *window;
 	struct dom_element *context;
@@ -544,7 +544,7 @@ markup_set_outer(
 	status = markup_context(window, parent, &context);
 	if (status != 0)
 		return status;
-	status = markup_parse(realm, context, parent, text, 0, 1, &fragment);
+	status = markup_parse(realm, context, parent, *text, 0, 1, &fragment);
 	if (status != 0)
 		return status;
 
@@ -598,17 +598,21 @@ bind_insert_adjacent_html(
 		return vm_pin_return(realm->heap, mark, status);
 
 	/* The insertion at the named position. */
-	status = markup_insert_text(realm, element, js_argument(args, count, 0), text);
+	status = markup_insert_text(realm, element, js_argument(args, count, 0), &text);
 	return vm_pin_return(realm->heap, mark, status);
 }
 
-/* Inserts the nodes of the HTML text, which the caller has pinned, at the position place_name names by the element. */
+/*
+ * Inserts the nodes of the HTML text at the position place_name names by the
+ * element.  text is a slot the caller has pinned: the conversion of place_name
+ * may run script, which may move the string.
+ */
 static int
 markup_insert_text(
 	struct vm_realm *realm,
 	struct dom_element *element,
 	vm_value place_name,
-	vm_value text)
+	const vm_value *text)
 {
 	struct bind_window *window;
 	struct dom_element *context;
@@ -639,7 +643,7 @@ markup_insert_text(
 	status = markup_context(window, place, &context);
 	if (status != 0)
 		return status;
-	status = markup_parse(realm, context, place, text, 0, 0, &fragment);
+	status = markup_parse(realm, context, place, *text, 0, 0, &fragment);
 	if (status != 0)
 		return status;
 

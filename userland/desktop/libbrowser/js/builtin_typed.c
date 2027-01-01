@@ -4646,8 +4646,9 @@ js_builtin_install_typed(
 		error = js_builtin_constructor(realm, typed_names[type], 3, typed_calls[type], typed_news[type], vm_object_of(prototype), &constructor);
 		if (error != 0)
 			return vm_pin_return(realm->heap, mark, error);
-		vm_object_put_prototype(realm->heap, &vm_function_now(constructor)->object, vm_object_of(base));
-		error = js_builtin_value(realm, &constructor->object, "BYTES_PER_ELEMENT", vm_value_int32((int32_t)typed_sizes[type]), 0);
+		function = vm_value_cell(constructor);
+		vm_object_put_prototype(realm->heap, vm_object_of(function), vm_object_of(base));
+		error = js_builtin_value(realm, vm_object_of(function), "BYTES_PER_ELEMENT", vm_value_int32((int32_t)typed_sizes[type]), 0);
 		if (error == 0)
 			error = js_builtin_value(realm, vm_object_of(prototype), "BYTES_PER_ELEMENT", vm_value_int32((int32_t)typed_sizes[type]), 0);
 		if (error != 0)
@@ -4655,7 +4656,7 @@ js_builtin_install_typed(
 
 		/* Uint8Array alone has the base64 and hex conversions. */
 		if (type == TYPED_UINT8) {
-			error = js_builtin_install_base64(realm, vm_value_cell(&vm_function_now(constructor)->object), prototype);
+			error = js_builtin_install_base64(realm, function, prototype);
 			if (error != 0)
 				return vm_pin_return(realm->heap, mark, error);
 		}

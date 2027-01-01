@@ -5737,8 +5737,8 @@ page_remote_navigate(
 	char *from;
 	char *carried;
 
-	/* The location is a string of the heap, which the element keeps alive. */
-	string = vm_string_from_utf8(page->heap, url, strlen(url));
+	/* The location is a string that is never moved, which the element keeps alive. */
+	string = vm_string_fixed_utf8(page->heap, url, strlen(url));
 	if (string == NULL)
 		return ENOMEM;
 	copy = NULL;

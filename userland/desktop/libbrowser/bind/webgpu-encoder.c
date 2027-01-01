@@ -130,7 +130,7 @@ static int gpu_argument_handle(struct vm_realm *realm, vm_value value, enum gpu_
 static int gpu_copy_read(struct vm_realm *realm, const vm_value *values, unsigned count, struct gpu_transfer_request *request, unsigned *target);
 static int gpu_whole_argument(vm_value value, uint32_t *number);
 static int gpu_slot_direct(const vm_value *args, unsigned count, const struct gpu_body *pass, uint32_t *index, struct webgpu_object **group, int *husk);
-static int gpu_slot_read(struct vm_realm *realm, vm_value self, const vm_value *values, unsigned count);
+static int gpu_slot_read(struct vm_realm *realm, const vm_value *self, const vm_value *values, unsigned count);
 static void gpu_slot_put(const struct gpu_body *pass, uint32_t index, struct webgpu_object *group, const uint32_t *offsets, uint32_t count);
 static int gpu_dispatch_direct(const vm_value *args, unsigned count, struct gpu_dispatch_request *request);
 static void gpu_dispatch_put(const struct gpu_body *pass, const struct gpu_dispatch_request *request);
@@ -581,7 +581,7 @@ gpu_pass_set_bind_group(
 			values[index] = args[index];
 		vm_pin_argument(realm->heap, &values[index]);
 	}
-	status = gpu_slot_read(realm, self, values, count);
+	status = gpu_slot_read(realm, &self, values, count);
 
 	/* Reports the bind group set or why there is none. */
 	return vm_pin_return(realm->heap, mark, status);
@@ -1171,12 +1171,12 @@ gpu_slot_direct(
 
 /*
  * Reads the arguments of setBindGroup in either form, and queues its command.
- * The values are pinned by the caller.
+ * self and the values are slots the caller has pinned.
  */
 static int
 gpu_slot_read(
 	struct vm_realm *realm,
-	vm_value self,
+	const vm_value *self,
 	const vm_value *values,
 	unsigned count)
 {
@@ -1239,7 +1239,7 @@ gpu_slot_read(
 		taken = GPU_SEQUENCE_MOST;
 
 	/* The command, when everything it names lives. */
-	pass = gpu_body_of(self, GPU_OBJECT_COMPUTE_PASS);
+	pass = gpu_body_of(*self, GPU_OBJECT_COMPUTE_PASS);
 	live = gpu_recorder_live(pass);
 	husk = 0;
 	if (!live)

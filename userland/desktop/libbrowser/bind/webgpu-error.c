@@ -583,7 +583,7 @@ gpu_scope_settle(
 	settled = promise;
 	caught = VM_VALUE_NULL;
 	vm_pin_argument(realm->heap, &settled);
-	vm_pin_local(realm->heap, &caught);
+	vm_pin_argument(realm->heap, &caught);
 
 	/* Nothing to pop. */
 	if (event != NULL && event->state != 0U) {
