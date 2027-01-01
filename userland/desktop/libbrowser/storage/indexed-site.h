@@ -172,6 +172,9 @@ uint64_t wb_idb_store_make_room(struct wb_idb_store *store, const struct wb_idb_
  */
 uint64_t wb_idb_store_short_by(const struct wb_idb_store *store);
 
+/* Forgets what the last refusal lacked, so that wb_idb_store_short_by tells only of what comes after. */
+void wb_idb_store_short_reset(struct wb_idb_store *store);
+
 /*
  * Gives what a storage key uses (usage) and may use (quota), as
  * navigator.storage.estimate() tells a page.  It makes and reads no site: a

@@ -131,6 +131,9 @@ enum wb_idb_result wb_idb_transaction_index_build(struct wb_idb_transaction *tra
  */
 void wb_idb_transaction_tree(struct wb_idb_transaction *transaction, uint32_t store, uint32_t tree, uint32_t index, struct wb_idb_tree *out);
 
+/* Gives what its V records have come to so far: WB_IDB_OK, or the first failure of their writes. */
+enum wb_idb_result wb_idb_transaction_values_result(const struct wb_idb_transaction *transaction);
+
 /* Takes the changes back and frees the transaction. */
 void wb_idb_transaction_abort(struct wb_idb_transaction *transaction);
 
