@@ -1,0 +1,396 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>webgpu textures</title>
+<body>
+<script>
+// Each line is "WEBGPU PASS texture name" or "WEBGPU FAIL texture name why"; the last one is "WEBGPU DONE".
+//
+// Textures and their views: GPUTextureUsage, createTexture with the conversions of its descriptor, the getters,
+// destroy, createView, labels, the order the descriptors are read in, objects of a device that is destroyed or whose
+// frame is removed, and more textures than the memory of the sessions holds.  The expected values are those of the
+// WebGPU specification and of WebIDL.
+
+function check(name, value, why) {
+	console.log(value ? 'WEBGPU PASS texture ' + name : 'WEBGPU FAIL texture ' + name + ' ' + (why || ''));
+}
+
+function thrown(run) {
+	try {
+		run();
+	} catch (error) {
+		return error;
+	}
+	return null;
+}
+
+const named = (error, name) => error !== null && error !== undefined && error.name === name;
+const said = error => error ? String(error.name) + ': ' + String(error.message) : String(error);
+const refused = run => named(thrown(run), 'TypeError');
+const invalid = error => error instanceof GPUValidationError;
+const tagged = (object, name) => Object.prototype.toString.call(object) === '[object ' + name + ']';
+
+function wait(milliseconds) {
+	return new Promise(resolve => setTimeout(resolve, milliseconds));
+}
+
+// Allocates and drops enough for the collector to run over what was let go.
+function churn() {
+	let kept = [];
+	for (let index = 0; index < 2000; index++)
+		kept.push({ index: index, text: 'x' + index, list: [index, index + 1] });
+	kept = null;
+}
+
+async function deviceMade(gpu, features) {
+	const adapter = await (gpu || navigator.gpu).requestAdapter();
+	return adapter.requestDevice({ requiredFeatures: features || [] });
+}
+
+let device;
+
+async function scoped(of, run, filter) {
+	of.pushErrorScope(filter || 'validation');
+	const made = run();
+	const error = await of.popErrorScope();
+	return { made: made, error: error };
+}
+
+async function clean(name, run) {
+	const result = await scoped(device, run);
+	check(name, result.error === null, said(result.error));
+	return result.made;
+}
+
+async function faulty(name, run) {
+	const result = await scoped(device, run);
+	check(name, invalid(result.error), said(result.error));
+	return result.made;
+}
+
+const TEXEL = () => GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST;
+
+// A plain 2d texture of a size, with the members given put over it.
+function textureOf(size, more, of) {
+	return (of || device).createTexture(Object.assign({ size: size, format: 'rgba8unorm', usage: TEXEL() }, more || {}));
+}
+
+// The getters of a texture as one string.
+function shape(texture) {
+	return [texture.width, texture.height, texture.depthOrArrayLayers, texture.mipLevelCount, texture.sampleCount,
+		texture.dimension, texture.format, texture.usage].join(',');
+}
+
+function surface() {
+	const usages = { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16,
+			 TRANSIENT_ATTACHMENT: 32 };
+	check('usage-object', typeof GPUTextureUsage === 'object' && tagged(GPUTextureUsage, 'GPUTextureUsage'));
+	check('usage-names', Object.keys(usages).every(name => GPUTextureUsage[name] === usages[name]),
+	      JSON.stringify(Object.keys(usages).map(name => GPUTextureUsage[name])));
+	const constant = Object.getOwnPropertyDescriptor(GPUTextureUsage, 'COPY_SRC');
+	check('usage-constant', constant !== undefined && constant.enumerable && !constant.writable &&
+	      !constant.configurable);
+	const like = name => {
+		const own = Object.getOwnPropertyDescriptor(self, name);
+		return [own.enumerable, own.writable, own.configurable].join();
+	};
+	check('usage-global', like('GPUTextureUsage') === like('GPUBufferUsage'));
+
+	for (const name of ['GPUTexture', 'GPUTextureView']) {
+		check(name + '-illegal', refused(() => new self[name]()));
+		check(name + '-tag', self[name].prototype[Symbol.toStringTag] === name);
+	}
+	for (const member of ['createView', 'destroy', 'width', 'height', 'depthOrArrayLayers', 'mipLevelCount',
+			      'sampleCount', 'dimension', 'format', 'usage', 'textureBindingViewDimension', 'label'])
+		check('there-' + member, member in GPUTexture.prototype);
+	check('there-view-label', 'label' in GPUTextureView.prototype);
+	check('there-create', typeof GPUDevice.prototype.createTexture === 'function' &&
+	      GPUDevice.prototype.createTexture.length === 1);
+	check('lengths', GPUTexture.prototype.createView.length === 0 && GPUTexture.prototype.destroy.length === 0);
+}
+
+async function created() {
+	const texture = await clean('create', () => textureOf([4, 8, 2], { mipLevelCount: 2, label: 'first' }));
+	check('create-object', texture instanceof GPUTexture);
+	check('create-shape', shape(texture) === '4,8,2,2,1,2d,rgba8unorm,' + TEXEL(), shape(texture));
+	check('create-no-descriptor', refused(() => device.createTexture()));
+	check('create-no-size', refused(() => device.createTexture({ format: 'rgba8unorm', usage: 4 })));
+	check('create-no-format', refused(() => device.createTexture({ size: [4, 4], usage: 4 })));
+	check('create-no-usage', refused(() => device.createTexture({ size: [4, 4], format: 'rgba8unorm' })));
+	check('create-brand', refused(() => GPUDevice.prototype.createTexture.call({}, { size: [1], format: 'rgba8unorm', usage: 4 })));
+
+	// What the device finds invalid is an object too.
+	const bad = await faulty('create-usage-zero', () => textureOf([4, 4], { usage: 0, label: 't-bad' }));
+	check('invalid-object', bad instanceof GPUTexture && shape(bad) === '4,4,1,1,1,2d,rgba8unorm,0', shape(bad));
+	const named_ = await scoped(device, () => textureOf([4, 4], { usage: 0, label: 't-name' }));
+	check('invalid-label', invalid(named_.error) && named_.error.message.includes('t-name'), said(named_.error));
+	await faulty('create-width-zero', () => textureOf([0, 4]));
+	await faulty('create-width-large', () => textureOf([8193, 1]));
+	await faulty('create-levels-zero', () => textureOf([4, 4], { mipLevelCount: 0 }));
+	await faulty('create-samples', () => textureOf([4, 4], { sampleCount: 3 }));
+	await faulty('create-view-format', () => textureOf([4, 4], { viewFormats: ['r32float'] }));
+	await clean('create-view-format-srgb', () => textureOf([4, 4], { viewFormats: ['rgba8unorm-srgb'] }));
+}
+
+function sizes() {
+	const of = size => textureOf(size);
+	const forms = [
+		['one', [4], '4,1,1'],
+		['two', [4, 8], '4,8,1'],
+		['three', [4, 8, 2], '4,8,2'],
+		['set', new Set([4, 8]), '4,8,1'],
+		['strings', ['4', '8'], '4,8,1'],
+		['width', { width: 3 }, '3,1,1'],
+		['all', { width: 3, height: 5, depthOrArrayLayers: 7 }, '3,5,7']
+	];
+	for (const [name, size, expected] of forms) {
+		const texture = of(size);
+		const got = [texture.width, texture.height, texture.depthOrArrayLayers].join();
+		check('size-' + name, got === expected, got);
+	}
+	for (const [name, size] of [['empty', []], ['four', [1, 1, 1, 1]], ['no-width', {}], ['null', null], ['number', 5],
+				    ['string', 'ab'], ['negative', [-1]], ['too-big', [4294967296]], ['nan', [NaN]],
+				    ['negative-width', { width: -1 }]])
+		check('size-refused-' + name, refused(() => of(size)), said(thrown(() => of(size))));
+	check('levels-negative', refused(() => textureOf([4, 4], { mipLevelCount: -1 })));
+	check('usage-negative', refused(() => textureOf([4, 4], { usage: -1 })));
+}
+
+async function formats() {
+	check('format-unknown', refused(() => textureOf([4, 4], { format: 'rgba9' })));
+	check('view-formats-unknown', refused(() => textureOf([4, 4], { viewFormats: ['rgba9'] })));
+	check('dimension-unknown', refused(() => textureOf([4, 4], { dimension: '4d' })));
+	for (const format of ['bc1-rgba-unorm', 'bc7-rgba-unorm', 'depth32float-stencil8']) {
+		check('feature-' + format, refused(() => textureOf([4, 4], { format: format })));
+		check('feature-view-formats-' + format, refused(() => textureOf([4, 4], { viewFormats: [format] })));
+	}
+	const plain = textureOf([4, 4]);
+	check('feature-view', refused(() => plain.createView({ format: 'bc1-rgba-unorm' })));
+
+	const adapter = await navigator.gpu.requestAdapter();
+	if (adapter.features.has('texture-compression-bc')) {
+		const own = await adapter.requestDevice({ requiredFeatures: ['texture-compression-bc'] });
+		const result = await scoped(own, () => textureOf([4, 4], { format: 'bc1-rgba-unorm' }, own));
+		check('feature-granted', result.error === null && result.made.format === 'bc1-rgba-unorm', said(result.error));
+		own.destroy();
+	}
+}
+
+async function views() {
+	const texture = textureOf([4, 4, 6], { mipLevelCount: 3, viewFormats: ['rgba8unorm-srgb'] });
+	const view = await clean('view', () => texture.createView());
+	check('view-object', view instanceof GPUTextureView && view.label === '');
+	await clean('view-undefined', () => texture.createView(undefined));
+	await clean('view-cube', () => texture.createView({ dimension: 'cube' }));
+	await clean('view-2d', () => texture.createView({ dimension: '2d', baseArrayLayer: 3, mipLevelCount: 1 }));
+	await clean('view-array', () => texture.createView({ dimension: '2d-array', baseArrayLayer: 1, arrayLayerCount: 2,
+							    baseMipLevel: 1, aspect: 'all' }));
+	await clean('view-srgb', () => texture.createView({ format: 'rgba8unorm-srgb' }));
+	await clean('view-usage', () => texture.createView({ usage: GPUTextureUsage.TEXTURE_BINDING }));
+	await faulty('view-level', () => texture.createView({ baseMipLevel: 5 }));
+	await faulty('view-levels-most', () => texture.createView({ mipLevelCount: 4294967295 }));
+	await faulty('view-layers-most', () => texture.createView({ arrayLayerCount: 4294967295 }));
+	await faulty('view-format', () => texture.createView({ format: 'r32float' }));
+	await faulty('view-usage-more', () => texture.createView({ usage: GPUTextureUsage.STORAGE_BINDING }));
+	const bad = await scoped(device, () => texture.createView({ baseMipLevel: 5, label: 'v-bad' }));
+	check('view-invalid-label', bad.made instanceof GPUTextureView && bad.made.label === 'v-bad' &&
+	      invalid(bad.error) && bad.error.message.includes('v-bad'), said(bad.error));
+	check('view-dimension-unknown', refused(() => texture.createView({ dimension: '4d' })));
+	check('view-aspect-unknown', refused(() => texture.createView({ aspect: 'color' })));
+	check('view-format-unknown', refused(() => texture.createView({ format: 'rgba9' })));
+	check('view-level-negative', refused(() => texture.createView({ baseMipLevel: -1 })));
+	check('view-not-object', refused(() => texture.createView(5)));
+	check('view-brand', refused(() => GPUTexture.prototype.createView.call(device)));
+	const other = await faulty('view-of-invalid', () => textureOf([4, 4], { usage: 0 }).createView());
+	check('view-of-invalid-object', other instanceof GPUTextureView);
+
+	// A swizzle is four of r, g, b, a, 0 and 1; other than "rgba" the device has no feature for it.
+	await clean('swizzle-plain', () => texture.createView({ swizzle: 'rgba' }));
+	await faulty('swizzle-turned', () => texture.createView({ swizzle: 'abgr' }));
+	await faulty('swizzle-constant', () => texture.createView({ swizzle: '0101' }));
+	for (const swizzle of ['xyzw', 'rgb', 'rgbaa', '', 'RGBA', 'rg\u0000a'])
+		check('swizzle-refused-' + JSON.stringify(swizzle), refused(() => texture.createView({ swizzle: swizzle })));
+}
+
+async function destroyed() {
+	const texture = textureOf([4, 8], { mipLevelCount: 2 });
+	const before = shape(texture);
+	check('destroy', texture.destroy() === undefined);
+	check('destroy-again', texture.destroy() === undefined);
+	check('destroy-shape', shape(texture) === before, shape(texture));
+	const view = await clean('destroy-view', () => texture.createView());
+	check('destroy-view-object', view instanceof GPUTextureView);
+	const bad = textureOf([4, 4], { usage: 0 });
+	check('destroy-invalid', thrown(() => bad.destroy()) === null);
+	check('destroy-brand', refused(() => GPUTexture.prototype.destroy.call(texture.createView())));
+	const width = Object.getOwnPropertyDescriptor(GPUTexture.prototype, 'width').get;
+	check('getter-brand', refused(() => width.call({})) && refused(() => width.call(texture.createView())));
+
+	// A device of the core feature binds a texture in any dimension.
+	check('binding-none', textureOf([4, 4]).textureBindingViewDimension === undefined);
+	check('binding-core', textureOf([4, 4], { textureBindingViewDimension: '2d' }).textureBindingViewDimension === undefined);
+	check('binding-unknown', refused(() => textureOf([4, 4], { textureBindingViewDimension: '4d' })));
+}
+
+function labels() {
+	const texture = textureOf([4, 4], { label: 'tex' });
+	const view = texture.createView({ label: 'seen' });
+	check('label', texture.label === 'tex' && view.label === 'seen', texture.label + ',' + view.label);
+	for (const [object, name] of [[texture, 'texture'], [view, 'view']]) {
+		object.label = 'a\ud800b';
+		check('label-set-' + name, object.label === 'a\ufffdb', object.label);
+		const property = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(object), 'label');
+		check('label-brand-' + name, refused(() => property.get.call({})));
+	}
+}
+
+// A view stays after the page lets its texture go.
+async function held() {
+	const view = (() => textureOf([16, 16], { label: 'gone' }).createView({ label: 'kept' }))();
+	churn();
+	await wait(20);
+	churn();
+	check('held', view.label === 'kept' && tagged(view, 'GPUTextureView'));
+}
+
+// A descriptor whose getters note the order they are read in.
+function noting(members, log, then) {
+	const descriptor = {};
+	for (const [name, value] of Object.entries(members))
+		Object.defineProperty(descriptor, name, { enumerable: true, get() {
+			log.push(name);
+			if (then)
+				then(name);
+			return value;
+		} });
+	return descriptor;
+}
+
+async function ordered() {
+	const log = [];
+	const size = noting({ width: 4, height: 4, depthOrArrayLayers: 1 }, log);
+	const members = { viewFormats: [], usage: 4, textureBindingViewDimension: '2d', size: size, sampleCount: 1,
+			  mipLevelCount: 1, format: 'rgba8unorm', dimension: '2d', label: 'order' };
+	device.createTexture(noting(members, log));
+	const expected = 'label,dimension,format,mipLevelCount,sampleCount,size,depthOrArrayLayers,height,width,' +
+		'textureBindingViewDimension,usage,viewFormats';
+	check('order', log.join() === expected, log.join());
+
+	const seen = [];
+	const view = { usage: 0, swizzle: 'rgba', mipLevelCount: 1, format: undefined, dimension: '2d',
+		       baseMipLevel: 0, baseArrayLayer: 0, aspect: 'all', arrayLayerCount: 1, label: 'order' };
+	textureOf([4, 4]).createView(noting(view, seen));
+	const viewExpected = 'label,arrayLayerCount,aspect,baseArrayLayer,baseMipLevel,dimension,format,mipLevelCount,' +
+		'swizzle,usage';
+	check('view-order', seen.join() === viewExpected, seen.join());
+
+	// The device is destroyed while a descriptor is read.
+	const own = await deviceMade();
+	const made = own.createTexture(noting(members, [], name => {
+		if (name === 'format')
+			own.destroy();
+	}));
+	check('destroyed-during', tagged(made, 'GPUTexture') && made.width === 4, shape(made));
+	check('destroyed-after', tagged(made.createView(), 'GPUTextureView'));
+	made.destroy();
+	const texture = textureOf([4, 4]);
+	const seenView = texture.createView(noting(view, [], name => {
+		if (name === 'aspect')
+			texture.destroy();
+	}));
+	check('texture-destroyed-during', tagged(seenView, 'GPUTextureView'));
+}
+
+async function frameMade() {
+	const frame = document.createElement('iframe');
+	frame.srcdoc = '<p>frame</p>';
+	const loaded = new Promise(resolve => { frame.onload = resolve; });
+	document.body.appendChild(frame);
+	await loaded;
+	return frame;
+}
+
+// The frame of a device goes, before or while its descriptors are read.
+async function husks() {
+	let frame = await frameMade();
+	let own = await deviceMade(frame.contentWindow.navigator.gpu);
+	const before = textureOf([4, 8], {}, own);
+	frame.remove();
+	churn();
+	await wait(50);
+	const husk = textureOf([2, 3], { label: 'husk' }, own);
+	check('husk', tagged(husk, 'GPUTexture') && husk.label === 'husk' &&
+	      shape(husk) === '2,3,1,1,1,2d,rgba8unorm,' + TEXEL(), shape(husk));
+	check('husk-feature', thrown(() => textureOf([4, 4], { format: 'bc1-rgba-unorm' }, own)) === null);
+	check('husk-unknown', refused(() => textureOf([4, 4], { format: 'rgba9' }, own)));
+	check('husk-view', tagged(husk.createView(), 'GPUTextureView'));
+	check('husk-destroy', husk.destroy() === undefined);
+	check('husk-before', shape(before) === '4,8,1,1,1,2d,rgba8unorm,' + TEXEL() &&
+	      tagged(before.createView({ label: 'late' }), 'GPUTextureView') && before.destroy() === undefined);
+
+	frame = await frameMade();
+	own = await deviceMade(frame.contentWindow.navigator.gpu);
+	const window_ = frame.contentWindow;
+	const descriptor = noting({ format: 'rgba8unorm', usage: 4, viewFormats: ['rgba8unorm-srgb'], label: 'leaving',
+				    size: { [Symbol.iterator]() { return [4, 4][Symbol.iterator](); } } }, [], name => {
+		if (name === 'size') {
+			frame.remove();
+			churn();
+		}
+	});
+	const made = own.createTexture(descriptor);
+	check('removed-during', window_ !== null && tagged(made, 'GPUTexture') && made.width === 4, shape(made));
+	check('removed-during-view', tagged(made.createView(), 'GPUTextureView'));
+
+	frame = await frameMade();
+	own = await deviceMade(frame.contentWindow.navigator.gpu);
+	const texture = textureOf([4, 4], {}, own);
+	const view = texture.createView(noting({ aspect: 'all', label: 'going', swizzle: 'rgba' }, [], name => {
+		if (name === 'aspect') {
+			frame.remove();
+			churn();
+		}
+	}));
+	check('removed-view-during', tagged(view, 'GPUTextureView'));
+
+	frame = await frameMade();
+	own = await deviceMade(frame.contentWindow.navigator.gpu);
+	const iterated = own.createTexture({ format: 'rgba8unorm', usage: 4, size: { [Symbol.iterator]() {
+		frame.remove();
+		churn();
+		return [6][Symbol.iterator]();
+	} } });
+	check('removed-iterating', tagged(iterated, 'GPUTexture') && iterated.width === 6 && iterated.height === 1);
+}
+
+// A hundred textures of 256 MiB are more than the memory of the sessions: out-of-memory errors, and no more.
+async function crowded() {
+	const textures = [];
+	const result = await scoped(device, () => {
+		for (let index = 0; index < 100; index++)
+			textures.push(textureOf([8192, 8192]));
+	}, 'out-of-memory');
+	check('crowded', result.error instanceof GPUOutOfMemoryError, said(result.error));
+	check('crowded-objects', textures.length === 100 && textures.every(texture => texture.width === 8192));
+	for (const texture of textures)
+		texture.destroy();
+	const again = await scoped(device, () => textureOf([8192, 8192]), 'out-of-memory');
+	check('crowded-returned', again.error === null, said(again.error));
+	again.made.destroy();
+	await clean('crowded-after', () => textureOf([4, 4]).createView());
+}
+
+(async () => {
+	device = await deviceMade();
+	const steps = [surface, created, sizes, formats, views, destroyed, labels, held, ordered, husks, crowded];
+	for (const step of steps) {
+		try {
+			await step();
+		} catch (error) {
+			check(step.name, false, String(error));
+		}
+	}
+	console.log('WEBGPU DONE');
+})();
+</script>
+</body>
+</html>
