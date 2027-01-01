@@ -371,8 +371,12 @@ switch_port_on(
 			*csr_rate = 0;
 	}
 
-	/* Writes the rate to the boot log, zero when it could not be computed. */
-	kern_logf("vf2-ethernet: bus clock %llu Hz (%d)\n", (unsigned long long)*csr_rate, error);
+	/* A rate that could not be computed, zero here, is for everyone; a good one only for a reader of the diagnostics. */
+	if (error != 0) {
+		kern_logf("vf2-ethernet: bus clock %llu Hz (%d)\n", (unsigned long long)*csr_rate, error);
+	} else {
+		kern_logf_debug(KERN_LOG_CLASS_NET, "vf2-ethernet: bus clock %llu Hz (%d)\n", (unsigned long long)*csr_rate, error);
+	}
 
 	/* Succeeded: the controller runs in RGMII mode. */
 	return 0;

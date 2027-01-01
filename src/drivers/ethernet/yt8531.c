@@ -201,8 +201,8 @@ drv_yt8531_configure(
 	if (error != 0)
 		return error;
 
-	/* Writes what the PHY was set to the boot log, for checking against the board. */
-	kern_logf("yt8531: rx delay step %u%s, tx delay step %u, drive clock %u data %u\n",
+	/* Writes what the PHY was set to, for a reader of the diagnostics who checks it against the board. */
+	kern_logf_debug(KERN_LOG_CLASS_NET, "yt8531: rx delay step %u%s, tx delay step %u, drive clock %u data %u\n",
 		  (unsigned)rx_step,
 		  fixed ? " + 1900 ps" : "",
 		  (unsigned)tx_step,

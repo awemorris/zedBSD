@@ -3835,14 +3835,14 @@ log_card(
 
 	/* Writes the controller's version, its FIFO and its interface clock. */
 	card = &unit->card;
-	kern_logf("dw-mmc: %s controller version %x, FIFO %u x %u bytes, ciu %llu Hz\n",
+	kern_logf_debug(KERN_LOG_CLASS_STORAGE, "dw-mmc: %s controller version %x, FIFO %u x %u bytes, ciu %llu Hz\n",
 		  unit->disk->d_name,
 		  card->controller_version,
 		  card->fifo_depth,
 		  card->fifo_width,
 		  (unsigned long long)unit->clock_rate);
 
-	/* Writes the card's kind, identity and size. */
+	/* Writes the card's kind and identity, the one line everyone is shown, and its size. */
 	kern_logf("dw-mmc: %s %s card %s, manufacturer %02x, OEM %s, revision %u.%u, serial %08x\n",
 		  unit->disk->d_name,
 		  card_kind(card),
@@ -3852,7 +3852,7 @@ log_card(
 		  card->revision >> 4,
 		  card->revision & 0x0fU,
 		  card->serial);
-	kern_logf("dw-mmc: %s %llu blocks of 512 bytes (%llu MiB)\n",
+	kern_logf_debug(KERN_LOG_CLASS_STORAGE, "dw-mmc: %s %llu blocks of 512 bytes (%llu MiB)\n",
 		  unit->disk->d_name,
 		  (unsigned long long)card->block_count,
 		  (unsigned long long)(card->block_count / 2048ULL));
@@ -3861,16 +3861,16 @@ log_card(
 	speed = "default speed";
 	if (card->high_speed)
 		speed = "high speed";
-	kern_logf("dw-mmc: %s bus %u-bit, %llu Hz, %s\n",
+	kern_logf_debug(KERN_LOG_CLASS_STORAGE, "dw-mmc: %s bus %u-bit, %llu Hz, %s\n",
 		  unit->disk->d_name,
 		  card->bus_width,
 		  (unsigned long long)card->card_clock,
 		  speed);
 
-	/* Writes how the data moves, and why it does not go by the DMA when it does not. */
+	/* Writes how the data moves; why it does not go by the DMA, when it does not, is for everyone. */
 	if (unit->data_path == DW_MMC_DATA_DMA) {
 		completion = "completion polled";
-		kern_logf("dw-mmc: %s data by internal DMA, 32-bit descriptors, %s, hardware %x\n",
+		kern_logf_debug(KERN_LOG_CLASS_STORAGE, "dw-mmc: %s data by internal DMA, 32-bit descriptors, %s, hardware %x\n",
 			  unit->disk->d_name,
 			  completion,
 			  card->hardware);
