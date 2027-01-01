@@ -418,7 +418,7 @@ kern_sleep_progress(
 
 	/* Moves the limit on, unless the part ended meanwhile. */
 	next = sched_ticks() + kern_ms_to_ticks(SLEEP_WATCH_MS) + 1U;
-	(void)__atomic_compare_exchange_n(&sleep_watch_deadline, &previous, next, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+	(void)atomic_u64_compare_exchange(&sleep_watch_deadline, &previous, next);
 }
 
 /* Starts the limit of a part of the sleep from now, or ends it. */
