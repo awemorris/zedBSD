@@ -45,13 +45,22 @@ describes the device's interrupt:
 .IP \(bu 3
 When it is a
 .B GpioInt
-on a pad of the chipset's GPIO controller that can interrupt (see
+on a pad of the chipset's GPIO controller (see
 .BR lpss-gpio (4)),
-the thread sleeps until the pad fires, reads while the line stays asserted,
-and turns the interrupt on again.
-It also looks at the line once a second in case a firing was lost.
+the thread first samples the device, as below, and looks at the line before
+each read, which should find it asserted when a report comes and not
+otherwise.
+A line that agreed with four reports and with a read that found none is
+trusted.
+A line that disagreed 16 times is left alone, and the device stays sampled.
 .IP \(bu 3
-When it is a pad that cannot interrupt, the thread looks at the pad every 4 ms
+When a trusted pad can interrupt, the thread sleeps until the pad fires, reads
+while the line stays asserted, and turns the interrupt on again.
+It also looks at the line once a second in case a firing was lost; a line found
+asserted without a firing is looked at every 4 ms until one comes, and after
+eight such looks the interrupt is given up and the line is watched.
+.IP \(bu 3
+When a trusted pad cannot interrupt, the thread looks at the pad every 4 ms
 and reads the device while the line is asserted.
 .IP \(bu 3
 When the device has an interrupt line of the interrupt controller, the
@@ -87,6 +96,12 @@ The device reports no fingers.
 .BI "i2c-hid: " path " reads on its interrupt (" ... )
 .TP
 .BI "i2c-hid: " path " reads on its line (" ... )
+.TP
+.BI "i2c-hid: " path ": its line (" ... ") does not follow its reports; samples its input"
+The pad found for the line is not the device's, so the line is not used.
+.TP
+.BI "i2c-hid: " path ": the interrupt was given up; watches its line"
+The pad's firings stopped, or the controller's line was given up.
 .TP
 .BI "i2c-hid: " path " samples its input (" ... )
 How the device is read; a device that is sampled is read by polling.

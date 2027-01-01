@@ -12,7 +12,7 @@ The operands are applied in order to a copy of the settings, which is then set t
 .SH OPERANDS
 .TP
 \fImode\fR, \fB\-\fR\fImode\fR
-A mode by name, turned on, or turned off with the \fB\-\fR. Control modes: \fBparenb\fR, \fBparodd\fR, \fBhupcl\fR, \fBcstopb\fR, \fBcread\fR, \fBclocal\fR. Input modes: \fBignbrk\fR, \fBbrkint\fR, \fBignpar\fR, \fBparmrk\fR, \fBinpck\fR, \fBistrip\fR, \fBinlcr\fR, \fBigncr\fR, \fBicrnl\fR, \fBixon\fR, \fBixoff\fR, \fBixany\fR. Output modes: \fBopost\fR, \fBonlcr\fR, \fBocrnl\fR, \fBonocr\fR, \fBonlret\fR, \fBofill\fR, \fBofdel\fR. Local modes: \fBisig\fR, \fBicanon\fR, \fBiexten\fR, \fBecho\fR, \fBechoe\fR, \fBechok\fR, \fBechonl\fR, \fBnoflsh\fR, \fBtostop\fR, \fBechoctl\fR.
+A mode by name, turned on, or turned off with the \fB\-\fR. Control modes: \fBparenb\fR, \fBparodd\fR, \fBhupcl\fR, \fBcstopb\fR, \fBcread\fR, \fBclocal\fR. Input modes: \fBignbrk\fR, \fBbrkint\fR, \fBignpar\fR, \fBparmrk\fR, \fBinpck\fR, \fBistrip\fR, \fBinlcr\fR, \fBigncr\fR, \fBicrnl\fR, \fBixon\fR, \fBixoff\fR, \fBixany\fR. Output modes: \fBopost\fR, \fBonlcr\fR, \fBocrnl\fR, \fBonocr\fR, \fBonlret\fR, \fBofill\fR, \fBofdel\fR. Local modes: \fBisig\fR, \fBicanon\fR, \fBiexten\fR, \fBecho\fR, \fBechoe\fR, \fBechok\fR, \fBechonl\fR, \fBnoflsh\fR, \fBtostop\fR, \fBechoctl\fR, \fBechoke\fR.
 .TP
 \fBcs5\fR, \fBcs6\fR, \fBcs7\fR, \fBcs8\fR
 The number of bits of a character.
@@ -60,7 +60,7 @@ Turn the usual processing on again: \fBbrkint\fR, \fBignpar\fR, \fBistrip\fR, \f
 Set \fBerase\fR to delete (\fB^?\fR) and \fBkill\fR to \fB^U\fR.
 .TP
 \fBsane\fR
-Set all the modes and the control characters to reasonable values.
+Set the modes and the control characters to those a terminal starts with, and turn on \fBbrkint\fR. The speeds, the character size and the parity are kept.
 .TP
 \fBtabs\fR, \fB\-tabs\fR
 \fBtab0\fR, or \fBtab3\fR (tabs expanded to spaces).

@@ -56,6 +56,22 @@ the desktop moves the light of the built-in panel.
 Their other notifications (switching the output, cycling or zeroing the
 brightness, turning the screen off) are not acted on.
 .TP
+Intel HID events
+The device INT33D5 or INTC1051 to INTC1078, which the volume and home buttons of
+a 2-in-1 and the wireless key of a laptop report through.
+The buttons become KEY_VOLUMEUP, KEY_VOLUMEDOWN and KEY_LEFTMETA on the input
+device named
+.BR "Intel HID events" ,
+and the wireless key a press and a release of the key 247, which the public
+headers do not name.
+The wireless key is reported only after the kernel asks the firmware to announce
+its events, which it does when the device is in its ordinary mode and the event
+can be read back; the firmware waits for that read.
+The form of a 2-in-1 is read from the same device, only when the machine has a
+display sensor (PNP0C60) that is present, and posted as a system event (see
+.BR system (4));
+without the sensor the form is not known.
+.TP
 The PCI root bridges
 The devices PNP0A03 and PNP0A08 give the windows of address space that
 a PCI base address register may take, and the resource devices PNP0C01 and
@@ -215,6 +231,7 @@ The first eight of each are logged.
 .TP
 .BI "ACPI: Notify(" path ", " value ") has no handler"
 The firmware notified a device that no driver follows; nothing is done.
+It is logged once for each device and value.
 .TP
 .B "acpi: the state of the lid cannot be read"
 The lid's closing and opening will not be seen.

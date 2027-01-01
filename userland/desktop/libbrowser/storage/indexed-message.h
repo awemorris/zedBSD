@@ -178,8 +178,8 @@ struct wb_idb_answer {
 	struct wb_idb_manifest *shape;	/* OPEN's result, UPGRADE: without leaves and values */
 	struct wb_vector databases;	/* struct wb_idb_database_info: DATABASES */
 	int note;
-	struct wb_units name;		/* NOTE */
-	struct wb_buffer site;		/* NOTE */
+	struct wb_units name;		/* NOTE: empty when about another storage key */
+	struct wb_buffer site;		/* NOTE: empty when about another storage key */
 	size_t bytes;			/* what it holds, for the limit of answers not taken */
 };
 

@@ -33,6 +33,9 @@
 #define SIDE			8
 #define TEXELS			4
 
+/* The side of the large faces of a cube map copied into. */
+#define FACE_SIDE		64
+
 /* The bytes kept before and after a view, and what fills them and the view. */
 #define GUARD			16U
 #define SENTINEL		0xa5U
@@ -132,6 +135,7 @@ static void test_read_framebuffers(struct gpu_share *share);
 static void test_copy_formats(struct gpu_share *share);
 static void test_copy_places(struct gpu_share *share);
 static void test_copy_sub(struct gpu_share *share);
+static void test_copy_faces(struct gpu_share *share);
 static void test_picture(struct gpu_share *share);
 static void test_float_reads(struct gpu_share *share);
 static int floats_are(const float *got, float red, float green, float blue, float alpha);
@@ -192,6 +196,7 @@ main(
 	test_copy_formats(share);
 	test_copy_places(share);
 	test_copy_sub(share);
+	test_copy_faces(share);
 	test_picture(share);
 	test_float_reads(share);
 	test_feedback(share);
@@ -1119,6 +1124,113 @@ test_copy_sub(
 	sample_read(context, program, target, alphas, texels);
 	right = near_to(texels, alone) && near_to(texels + (TEXELS * TEXELS - 1) * 4, alone);
 	check(right, "is the alpha alone");
+	page_close(&page);
+}
+
+/*
+ * Copies into a face of a cube map whose faces have other sizes or types:
+ * the face takes the copy, and once the others are like it, it reads as it
+ * was left.
+ */
+static void
+test_copy_faces(
+	struct gpu_share *share)
+{
+	static const unsigned kept[4] = { 10U, 20U, 30U, 40U };
+	static const unsigned cleared[4] = { 64U, 255U, 191U, 128U };
+	static const GLsizei first_sides[3] = { 1, FACE_SIDE, FACE_SIDE * 2 };
+	static const GLenum first_types[3] = { GL_UNSIGNED_BYTE, GL_FLOAT, GL_UNSIGNED_BYTE };
+	static unsigned char filled[FACE_SIDE * FACE_SIDE * 4];
+	static unsigned char texels[FACE_SIDE * FACE_SIDE * 4];
+	struct page page;
+	struct webgl_context *context;
+	struct webgl_object *source;
+	struct webgl_object *cube;
+	struct webgl_object *target;
+	struct webgl_bytes bytes;
+	struct webgl_bytes none;
+	const unsigned *wanted;
+	GLenum status;
+	GLenum face;
+	unsigned index;
+	unsigned kind;
+	int whole;
+	int column;
+	int row;
+	int same;
+	int right;
+	int error;
+
+	/* A source of one colour to copy from, and the texels of the large faces. */
+	error = page_open(share, &page, 1, 0, 1);
+	if (error != 0)
+		return;
+	context = page.context;
+	webgl_extension_enable(context, WEBGL_EXT_FLOAT);
+	source = framebuffer_of(context, texture_make(context, TEXELS, GL_RGBA, NULL, 0U));
+	clear_to(context, 0.25, 1.0, 0.75, 0.5);
+	target = keep(webgl_create_framebuffer(context));
+	for (index = 0U; index < sizeof(filled); index++)
+		filled[index] = (unsigned char)kept[index % 4U];
+	memset(&none, 0, sizeof(none));
+	bytes.data = filled;
+	bytes.count = sizeof(filled);
+	bytes.element = GL_UNSIGNED_BYTE;
+
+	/* Each first face, with a part of a later face replaced (whole 0) or the later face made by the copy (whole 1). */
+	for (index = 0U; index < 6U; index++) {
+		kind = index / 2U;
+		whole = (int)(index % 2U);
+		cube = keep(webgl_create_texture(context));
+		webgl_bind_texture(context, GL_TEXTURE_CUBE_MAP, cube);
+		webgl_tex_image_2d(context, GL_TEXTURE_CUBE_MAP_POSITIVE_X, 0, GL_RGBA, first_sides[kind], first_sides[kind], 0, GL_RGBA, first_types[kind], &none);
+		webgl_tex_image_2d(context, GL_TEXTURE_CUBE_MAP_NEGATIVE_X, 0, GL_RGBA, FACE_SIDE, FACE_SIDE, 0, GL_RGBA, GL_UNSIGNED_BYTE, &bytes);
+		webgl_bind_framebuffer(context, GL_FRAMEBUFFER, source);
+		if (whole) {
+			webgl_copy_tex_image_2d(context, GL_TEXTURE_CUBE_MAP_NEGATIVE_X, 0, GL_RGBA, 0, 0, TEXELS, TEXELS, 0);
+		} else {
+			webgl_copy_tex_sub_image_2d(context, GL_TEXTURE_CUBE_MAP_NEGATIVE_X, 0, 1, 2, 0, 0, TEXELS, TEXELS);
+		}
+		expect(context, GL_NO_ERROR, "a copy into a face unlike the first");
+
+		/* The other faces like it, with which the cube map is whole. */
+		for (face = GL_TEXTURE_CUBE_MAP_POSITIVE_X; face <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z; face++) {
+			if (face == GL_TEXTURE_CUBE_MAP_NEGATIVE_X)
+				continue;
+			if (whole) {
+				webgl_tex_image_2d(context, face, 0, GL_RGBA, TEXELS, TEXELS, 0, GL_RGBA, GL_UNSIGNED_BYTE, &none);
+			} else {
+				webgl_tex_image_2d(context, face, 0, GL_RGBA, FACE_SIDE, FACE_SIDE, 0, GL_RGBA, GL_UNSIGNED_BYTE, &none);
+			}
+		}
+
+		/* The face copied into, read back. */
+		webgl_bind_framebuffer(context, GL_FRAMEBUFFER, target);
+		webgl_framebuffer_texture_2d(context, GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_CUBE_MAP_NEGATIVE_X, cube, 0);
+		status = webgl_check_framebuffer_status(context, GL_FRAMEBUFFER);
+		check(status == GL_FRAMEBUFFER_COMPLETE, "the faces made alike are whole");
+		memset(texels, 0, sizeof(texels));
+		right = 1;
+		if (whole) {
+			webgl_read_pixels(context, 0, 0, TEXELS, TEXELS, GL_RGBA, GL_UNSIGNED_BYTE, texels, sizeof(texels), GL_UNSIGNED_BYTE);
+			right = all_are(texels, cleared[0], cleared[1], cleared[2], cleared[3]);
+		} else {
+			webgl_read_pixels(context, 0, 0, FACE_SIDE, FACE_SIDE, GL_RGBA, GL_UNSIGNED_BYTE, texels, sizeof(texels), GL_UNSIGNED_BYTE);
+			for (row = 0; row < FACE_SIDE; row++) {
+				for (column = 0; column < FACE_SIDE; column++) {
+					wanted = kept;
+					if (column >= 1 && column < 1 + TEXELS && row >= 2 && row < 2 + TEXELS)
+						wanted = cleared;
+					same = near_to(texels + (row * FACE_SIDE + column) * 4, wanted);
+					if (!same)
+						right = 0;
+				}
+			}
+		}
+		expect(context, GL_NO_ERROR, "the face is read");
+		check(right, "and holds its texels and the copy");
+	}
+
 	page_close(&page);
 }
 

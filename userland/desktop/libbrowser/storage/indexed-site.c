@@ -890,6 +890,18 @@ wb_idb_store_short_by(
 }
 
 /*
+ * Forgets what the last refusal for the whole limit lacked.
+ */
+void
+wb_idb_store_short_reset(
+	struct wb_idb_store *store)
+{
+	/* A missing store has nothing to forget. */
+	if (store != NULL)
+		store->budget.short_by = 0;
+}
+
+/*
  * Gives what a storage key uses and may use, reading no site.
  */
 enum wb_idb_result
@@ -1987,6 +1999,10 @@ site_expire(
 	uint32_t day;
 	size_t i;
 	int expired;
+
+	/* A clock that was not believed removes nothing for the rest of the run. */
+	if (site->store->ledger.clock_doubted != 0)
+		return;
 
 	/* The C is read again only when something may be old. */
 	day = site_day(site);

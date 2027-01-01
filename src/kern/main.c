@@ -186,9 +186,9 @@ boot_start(
 	if (!drawn)
 		kern_logf("%s", kern_boot_banner());
 
-	/* Reports the boot parameter line the loader handed over. */
+	/* Records the boot parameter line the loader handed over, for dmesg. */
 	boot_parameter_line = hal_get_arch_handoff("boot.command-line");
-	kern_logf("boot: parameters: %s\n",
+	kern_logf_debug(KERN_LOG_CLASS_BOOT, "boot: parameters: %s\n",
 	    boot_parameter_line != NULL ? boot_parameter_line : "");
 
 	/* Parses the parameters; a malformed line leaves the system idle. */

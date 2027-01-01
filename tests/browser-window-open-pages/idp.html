@@ -9,5 +9,6 @@ else setTimeout(function () {
   else if (end === 'post') opener.postMessage({ type: 'authorization_response', response: { code: 'abc' } }, APP);
   else if (end === 'string') { opener.postMessage(JSON.stringify({ params: { type: 'authResult', authResult: { code: 'abc' } } }), APP); close(); }
   else if (end === 'close') close();
+  else if (end === 'port') { addEventListener('message', function (e) { if (e.origin !== APP || e.source !== opener) return; e.ports[0].postMessage({ credential: 'abc', nonce: e.data.nonce, name: name }); close(); }); opener.postMessage({ type: 'ready' }, APP); }
 }, 150);
 </script>

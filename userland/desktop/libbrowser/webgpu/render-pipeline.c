@@ -103,6 +103,8 @@ webgpu_render_pipeline_free(
 	pipeline = (struct webgpu_render_pipeline *)object;
 	free(pipeline->requirements);
 	free(pipeline->descriptor);
+	if (pipeline->form != NULL)
+		webgpu_form_drop(object->device, pipeline->form);
 	webgpu_stage_release(&pipeline->stages[0]);
 	webgpu_stage_release(&pipeline->stages[1]);
 	if (pipeline->layout != NULL)
@@ -134,6 +136,11 @@ webgpu_render_make(
 
 	/* The descriptor, the stages and the layout. */
 	error = webgpu_render_check(device, pipeline, layout, vertex, fragment, descriptor, text, room);
+	if (error != 0)
+		return error;
+
+	/* The shape of its descriptors, which numbers the bindings of the stages. */
+	error = webgpu_form_make(device, pipeline->layout, pipeline->stages, stages, &pipeline->form);
 	if (error != 0)
 		return error;
 

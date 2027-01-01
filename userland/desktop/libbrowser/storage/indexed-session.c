@@ -20,6 +20,14 @@
  * a commit is handed to the store once the requests before it are done.  Every
  * end of a session goes through session_end, which sends its one ENDED.
  *
+ * A request or a commit that finds the database damaged marks it lost, and the
+ * connections are forced shut (idb_door_lose) after the request's result.
+ *
+ * Room is made in two ways, each by its own function so that the whole sites
+ * are never removed for a full disk: a put refused for the limit of every site
+ * together may remove whole sites not open, and is tried once more; a disk
+ * found full removes only what no page can see, once in the life of the engine.
+ *
  * A change of version is a session too, made started by
  * storage/indexed-door-change.c: it takes the same requests, commit and abort,
  * may use the stores it makes, and its end goes through the door, which tells
@@ -48,6 +56,9 @@ static int session_in_scope(const struct idb_session *session, uint32_t store);
 static int session_has_store(const struct idb_session *session, uint32_t store);
 static void session_start(struct idb_session *session);
 static void session_step(struct idb_session *session);
+static void session_write(struct idb_session *session, const struct wb_idb_request *request, struct wb_idb_answer *answer, struct wb_idb_request_outcome *outcome);
+static uint64_t session_room_for_put(struct idb_session *session);
+static void session_room_for_full_disk(struct idb_session *session);
 static struct idb_mail *session_shift(struct idb_session *session);
 static void session_end(struct idb_session *session, int failure);
 static void session_done(void *context, enum wb_idb_result result);
@@ -137,7 +148,9 @@ idb_sessions_work(
 		if (session != NULL) {
 			engine->turns++;
 			session->turn = engine->turns;
+			engine->serving = session->connection->client;
 			session_step(session);
+			engine->serving = NULL;
 			moved = 1;
 		}
 
@@ -316,7 +329,23 @@ sessions_end_finished(
 			/* Its commit is not done, or was not asked. */
 			if (session->finished == 0)
 				continue;
+
+			/*
+			 * A damaged database is forced shut before this transaction ends,
+			 * while its connection is there; that ends only transactions not
+			 * asked to commit.  A commit that found the disk full makes room
+			 * before the page hears.
+			 */
+			engine->serving = session->connection->client;
+			if (session->result == WB_IDB_LOST) {
+				session->connection->database->lost = 1;
+				idb_door_lose(door);
+				next = session->next;
+			}
+			if (session->result == WB_IDB_FULL)
+				session_room_for_full_disk(session);
 			session_end(session, wb_idb_failure_of(session->result));
+			engine->serving = NULL;
 			moved = 1;
 		}
 	}
@@ -348,7 +377,9 @@ sessions_start(
 			blocked = session_blocked(session);
 			if (blocked != 0)
 				continue;
+			engine->serving = session->connection->client;
 			session_start(session);
+			engine->serving = NULL;
 			moved = 1;
 		}
 	}
@@ -382,7 +413,9 @@ sessions_commit(
 			/* The transaction is the store's from here on. */
 			transaction = session->transaction;
 			session->transaction = NULL;
+			engine->serving = session->connection->client;
 			wb_idb_transaction_commit(transaction, session_done, session);
+			engine->serving = NULL;
 			moved = 1;
 		}
 	}
@@ -569,12 +602,16 @@ session_step(
 	struct wb_idb_answer *answer;
 	struct wb_idb_client *client;
 	struct idb_mail *mail;
+	struct idb_door *door;
 	enum wb_idb_result result;
 	int changes;
 	int shapes;
 	int inside;
 	int failure;
 	int fatal;
+	int lost;
+	int full;
+	int aborted;
 
 	/* The answer, made with the request; one done in steps kept it. */
 	request = session->waiting_head->request;
@@ -596,22 +633,36 @@ session_step(
 	 * wrong, and the transaction goes.
 	 */
 	fatal = 0;
+	lost = 0;
+	full = 0;
 	if (inside == 0 || (changes != 0 && session->write == 0)) {
 		answer->failure = WB_IDB_FAILURE_UNKNOWN;
 		fatal = 1;
 	} else if (changes != 0) {
 		/* A change; the answer and the request stay while there is more of it. */
-		wb_idb_request_write(session->transaction, request, &session->run, answer, &outcome);
+		session_write(session, request, answer, &outcome);
 		if (outcome.more != 0) {
 			session->answer = answer;
 			return;
 		}
 		fatal = outcome.fatal;
+		lost = outcome.lost;
+
+		/* Values the disk has no room for fail the commit: the transaction goes now. */
+		if (outcome.result == WB_IDB_FULL && wb_idb_transaction_values_result(session->transaction) == WB_IDB_FULL)
+			full = 1;
 	} else {
 		/* A read. */
 		result = wb_idb_request_read(session->transaction, request, answer);
 		answer->failure = wb_idb_failure_of(result);
+		if (result == WB_IDB_LOST)
+			lost = 1;
 	}
+
+	/* A damaged database is not to be used again. */
+	door = session->connection->door;
+	if (lost != 0)
+		session->connection->database->lost = 1;
 
 	/* The request is done: its result goes, and what it held. */
 	failure = answer->failure;
@@ -620,9 +671,109 @@ session_step(
 	idb_engine_post(client, answer);
 	idb_engine_done(mail);
 
-	/* The end of the transaction tells the same failure. */
-	if (fatal != 0)
+	/*
+	 * A damaged database forces its connections shut, after the result and
+	 * before a failure ends this transaction, so that the connection of a
+	 * change of version is told too.  That ends this transaction as well,
+	 * unless its commit was asked or the engine only finishes.
+	 */
+	if (lost != 0) {
+		aborted = session->commit == 0 && client->engine->finishing == 0;
+		idb_door_lose(door);
+		if (aborted != 0)
+			return;
+	}
+
+	/*
+	 * The end of the transaction tells the same failure; a full disk is made
+	 * room on before it, for what comes after.
+	 */
+	if (full != 0) {
+		session_room_for_full_disk(session);
+		idb_session_abort(session, WB_IDB_FAILURE_QUOTA);
+	} else if (fatal != 0) {
 		idb_session_abort(session, failure);
+	}
+}
+
+/*
+ * Does a request that changes the database; a put refused for the limit of
+ * every site together is done once more when room could be made.
+ */
+static void
+session_write(
+	struct idb_session *session,
+	const struct wb_idb_request *request,
+	struct wb_idb_answer *answer,
+	struct wb_idb_request_outcome *outcome)
+{
+	uint64_t freed;
+
+	/* What an earlier refusal lacked says nothing of this request. */
+	wb_idb_store_short_reset(session->connection->door->store);
+	wb_idb_request_write(session->transaction, request, &session->run, answer, outcome);
+	if (outcome->result != WB_IDB_FULL || request->kind != WB_IDB_REQUEST_PUT)
+		return;
+
+	/* Room is made, and when some was, the same put is done once more. */
+	freed = session_room_for_put(session);
+	if (freed == 0)
+		return;
+	wb_idb_request_write(session->transaction, request, &session->run, answer, outcome);
+}
+
+/*
+ * Makes the room a put refused for the limit of every site together lacked,
+ * removing whole sites not open when it has to; gives the bytes freed, 0 also
+ * when the site's own limit refused.
+ */
+static uint64_t
+session_room_for_put(
+	struct idb_session *session)
+{
+	struct wb_idb_engine *engine;
+	struct wb_idb_store *store;
+	uint64_t lacking;
+	uint64_t freed;
+
+	/* A closing engine only finishes its commits. */
+	engine = session->connection->client->engine;
+	if (engine->finishing != 0)
+		return 0;
+
+	/*
+	 * Nothing lacking of the whole limit: room would not help.  A count that
+	 * stopped at the largest number asks for what cannot be had, and would read
+	 * as a full disk.
+	 */
+	store = session->connection->door->store;
+	lacking = wb_idb_store_short_by(store);
+	if (lacking == 0 || lacking == WB_IDB_SITE_ALL_ROOM)
+		return 0;
+	freed = wb_idb_store_make_room(store, session->connection->site, lacking, 1);
+
+	/* Succeeded: what was freed. */
+	return freed;
+}
+
+/*
+ * Removes, the first time a disk is found full, all that no page can see; no
+ * whole site is removed for it.
+ */
+static void
+session_room_for_full_disk(
+	struct idb_session *session)
+{
+	struct wb_idb_engine *engine;
+	struct wb_idb_store *store;
+
+	/* Once in the life of the engine; the memory store is not on the disk. */
+	engine = session->connection->client->engine;
+	store = session->connection->door->store;
+	if (engine->finishing != 0 || engine->disk_swept != 0 || store == engine->memory)
+		return;
+	engine->disk_swept = 1;
+	(void)wb_idb_store_make_room(store, session->connection->site, WB_IDB_SITE_ALL_ROOM, 0);
 }
 
 /* Takes the first waiting request out of a session, with how far it got. */

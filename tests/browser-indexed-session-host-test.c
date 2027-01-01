@@ -1281,7 +1281,7 @@ test_refused(void)
 	CHECK(engine_rig_wait_held(&rig));
 	CHECK(window.client->connections == NULL);
 	engine_rig_gate(&rig, 0);
-	CHECK(expect_result(&window, 110, WB_IDB_FAILURE_UNKNOWN));
+	CHECK(expect_result(&window, 110, WB_IDB_FAILURE_NONE));
 	stop_rig(&rig, &window);
 }
 

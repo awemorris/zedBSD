@@ -95,7 +95,10 @@ idb_doors_work(
 	int more;
 
 	/* One database of one listing a round, so that other pages do not wait. */
+	if (engine->listings_head != NULL)
+		engine->serving = engine->listings_head->mail->client;
 	listing_step(engine);
+	engine->serving = NULL;
 
 	/* The waiting requests of each door, first come first, as long as the head can go on. */
 	more = 0;
@@ -113,11 +116,13 @@ idb_doors_work(
 			}
 
 			/* A head not looked at yet is carried out; one that waited moves on. */
+			engine->serving = door->waiting_head->client;
 			if (door->state == IDB_DOOR_IDLE) {
 				door_run(door);
 			} else {
 				idb_door_advance(door);
 			}
+			engine->serving = NULL;
 		}
 	}
 
@@ -153,6 +158,54 @@ idb_connection_find(
 }
 
 /*
+ * Forces shut every connection of a door whose database is damaged, so that the
+ * next open gets an empty one.  The connections of a door share one database.
+ */
+void
+idb_door_lose(
+	struct idb_door *door)
+{
+	struct idb_connection *connection;
+	struct idb_connection *next_connection;
+	struct wb_idb_database *database;
+	struct wb_idb_site *site;
+	struct idb_session *session;
+	struct idb_session *next;
+
+	/* No connection sees it, or the engine only finishes its commits. */
+	connection = door->connections;
+	if (connection == NULL || connection->client->engine->finishing != 0)
+		return;
+
+	/* The database is not to be used again. */
+	database = connection->database;
+	site = connection->site;
+	database->lost = 1;
+	for (; connection != NULL; connection = connection->next)
+		connection->forced = 1;
+
+	/* Every transaction not asked to commit is over; one that was waits for its done. */
+	for (session = door->sessions_head; session != NULL; session = next) {
+		next = session->next;
+		if (session->commit == 0)
+			idb_session_abort(session, WB_IDB_FAILURE_UNKNOWN);
+	}
+
+	/*
+	 * Out of the page's sight, its records kept.  A catalogue that cannot be
+	 * written yet is written again by the store, which refuses opens until
+	 * then; without memory the next call tries again.
+	 */
+	(void)wb_idb_site_set_aside(site, database);
+
+	/* Each connection goes once its last transaction has ended. */
+	for (connection = door->connections; connection != NULL; connection = next_connection) {
+		next_connection = connection->next;
+		idb_connection_close(connection);
+	}
+}
+
+/*
  * Closes a connection: at once when it has no transaction, otherwise when the
  * last of them ends.
  */
@@ -183,8 +236,15 @@ idb_connection_close(
 		}
 	}
 
-	/* The answer it was never asked with. */
+	/* One the engine forced shut is told so, after the ends of its transactions. */
+	if (connection->forced != 0) {
+		idb_engine_post(connection->client, connection->closed);
+		connection->closed = NULL;
+	}
+
+	/* The answers it was never sent. */
 	wb_idb_answer_free(connection->version_change);
+	wb_idb_answer_free(connection->closed);
 
 	/* Its use of the database is given back; the database is not touched after. */
 	wb_idb_site_leave(connection->site, connection->database);
@@ -538,6 +598,7 @@ door_open(
 	connection->client_next = mail->client->connections;
 	mail->client->connections = connection;
 	connection->version_change = wb_idb_request_answer(request, WB_IDB_ANSWER_VERSION_CHANGE);
+	connection->closed = wb_idb_request_answer(request, WB_IDB_ANSWER_CLOSED);
 
 	/* The result, made with the request. */
 	answer = wb_idb_request_answer(request, WB_IDB_ANSWER_RESULT);

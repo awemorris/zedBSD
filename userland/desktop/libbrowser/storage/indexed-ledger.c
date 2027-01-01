@@ -39,6 +39,7 @@ wb_idb_ledger_read(
 	/* An empty ledger first. */
 	wb_vector_init(&ledger->sites, sizeof(struct wb_idb_ledger_site));
 	ledger->used = 0;
+	ledger->clock_doubted = 0;
 
 	/* Without the names nothing is known. */
 	ready = wb_idb_io_ready(io);
@@ -123,6 +124,7 @@ wb_idb_ledger_release(
 	}
 	wb_vector_release(&ledger->sites);
 	ledger->used = 0;
+	ledger->clock_doubted = 0;
 }
 
 /*
@@ -247,7 +249,20 @@ wb_idb_ledger_expire(
 	uint32_t day)
 {
 	struct wb_idb_ledger_site *row;
+	uint32_t latest;
 	size_t i;
+
+	/* A clock far past every day the sites were used would remove what is not old. */
+	latest = 0;
+	for (i = 0; i < ledger->sites.count; i++) {
+		row = wb_vector_at(&ledger->sites, i);
+		if (row->day > latest)
+			latest = row->day;
+	}
+	if (ledger->sites.count != 0 && day > latest && day - latest >= WB_IDB_LEDGER_CLOCK_DAYS) {
+		ledger->clock_doubted = 1;
+		return;
+	}
 
 	/* Only a site that sets something aside has anything that may be old. */
 	for (i = 0; i < ledger->sites.count; i++) {

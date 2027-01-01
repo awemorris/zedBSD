@@ -1290,7 +1290,7 @@ describe_sd_partitions(
 	}
 
 	/* Writes how many partitions there are. */
-	kern_logf("visionfive2: %s has %d partitions\n", sd_card->d_name, count);
+	kern_logf_debug(KERN_LOG_CLASS_STORAGE, "visionfive2: %s has %d partitions\n", sd_card->d_name, count);
 
 	/* Writes each partition. */
 	for (index = 0; index < count; index++) {
@@ -1306,7 +1306,8 @@ describe_sd_partitions(
 			kind = ", EFI system";
 
 		/* Writes the partition's line. */
-		kern_logf("visionfive2: %s partition %u start %llu blocks %llu (%llu MiB) \"%s\"%s\n",
+		kern_logf_debug(KERN_LOG_CLASS_STORAGE,
+			  "visionfive2: %s partition %u start %llu blocks %llu (%llu MiB) \"%s\"%s\n",
 			  sd_card->d_name,
 			  entry->p_index + 1U,
 			  (unsigned long long)entry->p_start_block,

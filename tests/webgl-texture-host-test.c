@@ -141,6 +141,7 @@ static void float_draw(struct webgl_context *context, GLsizei height, unsigned c
 static void test_float_checks(struct gpu_share *share);
 static void test_float_values(struct gpu_share *share);
 static void test_float_unpack(struct gpu_share *share);
+static void test_pictures(struct gpu_share *share);
 static void test_float_linear(struct gpu_share *share);
 static void test_depth_checks(struct gpu_share *share);
 static void test_depth_values(struct gpu_share *share);
@@ -214,6 +215,7 @@ main(
 	test_float_checks(share);
 	test_float_values(share);
 	test_float_unpack(share);
+	test_pictures(share);
 	test_float_linear(share);
 	test_depth_checks(share);
 	test_depth_values(share);
@@ -1487,7 +1489,7 @@ static void
 test_bytes(
 	struct gpu_share *share)
 {
-	static unsigned char data[4 * 4 * 4];
+	static unsigned char data[64 * 64 * 4];
 	struct page page;
 	struct webgl_context *context;
 	struct webgl_object *texture;
@@ -1508,19 +1510,19 @@ test_bytes(
 	texture = texture_make(context, GL_TEXTURE_2D);
 	count = webgl_object_bytes(texture);
 	check(count == 0U, "a new texture keeps nothing");
-	upload(context, GL_TEXTURE_2D, 0, 4, 4, GL_RGBA, GL_UNSIGNED_BYTE, &bytes);
+	upload(context, GL_TEXTURE_2D, 0, 64, 64, GL_RGBA, GL_UNSIGNED_BYTE, &bytes);
 	count = webgl_object_bytes(texture);
-	check(count == 128U, "a 4x4 level keeps 128 bytes");
-	upload(context, GL_TEXTURE_2D, 1, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, &none);
+	check(count == 32768U, "a 64x64 level keeps 32 KiB");
+	upload(context, GL_TEXTURE_2D, 1, 32, 32, GL_RGBA, GL_UNSIGNED_BYTE, &none);
 	count = webgl_object_bytes(texture);
-	check(count == 160U, "a level of 2x2 adds 32");
-	upload(context, GL_TEXTURE_2D, 0, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, &bytes);
+	check(count == 40960U, "a level of 32x32 adds 8 KiB");
+	upload(context, GL_TEXTURE_2D, 0, 32, 32, GL_RGBA, GL_UNSIGNED_BYTE, &bytes);
 	count = webgl_object_bytes(texture);
-	check(count == 64U, "a level made smaller counts its new size");
-	upload(context, GL_TEXTURE_2D, 0, 4, 4, GL_RGBA, GL_UNSIGNED_BYTE, &bytes);
+	check(count == 16384U, "a level made smaller counts its new size");
+	upload(context, GL_TEXTURE_2D, 0, 64, 64, GL_RGBA, GL_UNSIGNED_BYTE, &bytes);
 	webgl_generate_mipmap(context, GL_TEXTURE_2D);
 	count = webgl_object_bytes(texture);
-	check(count == 168U, "a chain of 4x4 keeps 168 bytes");
+	check(count == 43688U, "a chain of 64x64 keeps every level");
 	webgl_delete_texture(context, texture);
 	count = webgl_object_bytes(texture);
 	check(count == 0U, "a deleted texture keeps nothing");
@@ -1993,6 +1995,90 @@ test_float_unpack(
 	near = got[0] >= 127U && got[0] <= 129U && got[1] == got[0] && got[2] == got[0] && got[3] >= 127U && got[3] <= 129U;
 	check(near, "a picture as float luminance and alpha");
 	expect(context, GL_NO_ERROR, "the unpacking records nothing");
+
+	page_close(&page);
+}
+
+/* Pictures of rows the page's alignment would pad, and ones that no level can be made of. */
+static void
+test_pictures(
+	struct gpu_share *share)
+{
+	/* A red row, then a green one; and the same the other way round with the padding of an alignment of 4. */
+	static const uint32_t pixels[2] = { 0xFFFF0000U, 0xFF00FF00U };
+	static const unsigned char padded[8] = { 0U, 255U, 0U, 9U, 255U, 0U, 0U, 9U };
+	static const unsigned char red_green[8] = { 255U, 0U, 0U, 255U, 0U, 255U, 0U, 255U };
+	static const unsigned char green_red[8] = { 0U, 255U, 0U, 255U, 255U, 0U, 0U, 255U };
+	struct webgl_picture picture;
+	struct page page;
+	struct webgl_context *context;
+	struct webgl_bytes view;
+	unsigned char got[8];
+	int near;
+	int error;
+
+	error = page_open(share, &page);
+	if (error != 0)
+		return;
+	context = page.context;
+	webgl_extension_enable(context, WEBGL_EXT_FLOAT);
+	quad_make(context);
+	texture_make(context, GL_TEXTURE_2D);
+	nearest(context, GL_TEXTURE_2D);
+
+	/* A picture of RGB, one pixel wide, then the page's bytes, whose rows are still aligned. */
+	memset(&picture, 0, sizeof(picture));
+	picture.pixels = pixels;
+	picture.width = 1;
+	picture.height = 2;
+	webgl_tex_image_picture(context, GL_TEXTURE_2D, 0, GL_RGB, GL_RGB, GL_UNSIGNED_BYTE, &picture);
+	quad_draw(context, 1, 2, got);
+	near = pixels_near(got, red_green, 2U, 1);
+	check(near, "a picture of RGB");
+	view = bytes_of(padded, sizeof(padded), GL_UNSIGNED_BYTE);
+	upload(context, GL_TEXTURE_2D, 0, 1, 2, GL_RGB, GL_UNSIGNED_BYTE, &view);
+	quad_draw(context, 1, 2, got);
+	near = pixels_near(got, green_red, 2U, 1);
+	check(near, "bytes of RGB after it");
+	webgl_tex_sub_image_picture(context, GL_TEXTURE_2D, 0, 0, 0, GL_RGB, GL_UNSIGNED_BYTE, &picture);
+	quad_draw(context, 1, 2, got);
+	near = pixels_near(got, red_green, 2U, 1);
+	check(near, "a picture of RGB over the level");
+
+	/* A settled picture is not turned over, another is. */
+	webgl_pixel_storei(context, WEBGL_UNPACK_FLIP_Y, 1);
+	webgl_tex_image_picture(context, GL_TEXTURE_2D, 0, GL_RGB, GL_RGB, GL_UNSIGNED_BYTE, &picture);
+	quad_draw(context, 1, 2, got);
+	near = pixels_near(got, green_red, 2U, 1);
+	check(near, "a picture turned over");
+	picture.settled = 1;
+	webgl_tex_image_picture(context, GL_TEXTURE_2D, 0, GL_RGB, GL_RGB, GL_UNSIGNED_BYTE, &picture);
+	quad_draw(context, 1, 2, got);
+	near = pixels_near(got, red_green, 2U, 1);
+	check(near, "a settled picture stays as it is");
+	webgl_pixel_storei(context, WEBGL_UNPACK_FLIP_Y, 0);
+	expect(context, GL_NO_ERROR, "the pictures record nothing");
+
+	/* One past the largest size is refused for its size, and a wrong call for what is wrong, whatever the size. */
+	picture.pixels = NULL;
+	picture.width = 1 << 24;
+	picture.height = 1 << 24;
+	webgl_tex_image_picture(context, GL_TEXTURE_2D, 0, GL_RGBA, GL_RGBA, GL_FLOAT, &picture);
+	expect(context, GL_INVALID_VALUE, "a picture past the largest");
+	webgl_tex_image_picture(context, GL_TEXTURE_2D, 0, GL_RGB, GL_RGBA, GL_FLOAT, &picture);
+	expect(context, GL_INVALID_VALUE, "a picture past the largest of another format");
+	webgl_tex_image_picture(context, GL_ARRAY_BUFFER, 0, GL_RGBA, GL_RGBA, GL_FLOAT, &picture);
+	expect(context, GL_INVALID_ENUM, "a picture into no image target");
+	webgl_tex_sub_image_picture(context, GL_TEXTURE_2D, 0, 0, 0, GL_RGB, GL_UNSIGNED_BYTE, &picture);
+	expect(context, GL_INVALID_VALUE, "a picture past the end of the level");
+	webgl_tex_sub_image_picture(context, GL_TEXTURE_2D, 1, 0, 0, GL_RGB, GL_UNSIGNED_BYTE, &picture);
+	expect(context, GL_INVALID_OPERATION, "a picture over a level that is not there");
+
+	/* A picture of nothing makes an empty level. */
+	picture.width = 0;
+	picture.height = 0;
+	webgl_tex_image_picture(context, GL_TEXTURE_2D, 0, GL_RGBA, GL_RGBA, GL_UNSIGNED_BYTE, &picture);
+	expect(context, GL_NO_ERROR, "a picture of no size");
 
 	page_close(&page);
 }

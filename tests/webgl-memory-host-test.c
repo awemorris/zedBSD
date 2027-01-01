@@ -55,6 +55,7 @@ static int attached_colour(struct webgl_context *context, struct webgl_object *t
 static void test_drawbuffer(struct gpu_share *share);
 static void test_textures(struct gpu_share *share);
 static void test_float_textures(struct gpu_share *share);
+static void test_level_bound(struct gpu_share *share);
 static void test_buffers(struct gpu_share *share);
 static void test_renderbuffers(struct gpu_share *share);
 static void test_mipmap(struct gpu_share *share);
@@ -124,6 +125,7 @@ main(
 	test_drawbuffer(share);
 	test_textures(share);
 	test_float_textures(share);
+	test_level_bound(share);
 	test_buffers(share);
 	test_renderbuffers(share);
 	test_mipmap(share);
@@ -435,6 +437,14 @@ test_textures(
 	small = texture_make(context, 64, NULL);
 	check(webgl_memory_held() == held + 32U * 1024U, "a 64 level counts 32 KiB");
 
+	/* One of a texel counts the least of an image, and an empty one nothing. */
+	held = webgl_memory_held();
+	webgl_bind_texture(context, GL_TEXTURE_2D, small);
+	upload(context, 1, NULL);
+	check(webgl_memory_held() == held - 32U * 1024U + WEBGL_IMAGE_LEAST, "a 1 by 1 texture counts the least of an image");
+	upload(context, 0, NULL);
+	check(webgl_memory_held() == held - 32U * 1024U, "an empty texture counts nothing");
+
 	free(pixels);
 	webgl_object_drop(first);
 	webgl_object_drop(second);
@@ -477,14 +487,79 @@ test_float_textures(
 	/* A float chain from 4 by 4: 16, 4 and 1 texels of 16 bytes, each small level kept twice. */
 	webgl_tex_image_2d(context, GL_TEXTURE_2D, 0, GL_LUMINANCE, 4, 4, 0, GL_LUMINANCE, GL_FLOAT, &none);
 	held = webgl_memory_held();
-	check(held == PLAIN_BUFFER + 16U * 16U * 2U, "a small float level counts twice");
+	check(held == PLAIN_BUFFER + WEBGL_IMAGE_LEAST, "a small float texture counts the least of an image");
 	webgl_generate_mipmap(context, GL_TEXTURE_2D);
-	check(webgl_memory_held() == PLAIN_BUFFER + (16U + 4U + 1U) * 16U * 2U, "a float chain counts its levels");
+	check(webgl_memory_held() == PLAIN_BUFFER + WEBGL_IMAGE_LEAST, "its chain below the least counts no more");
+
+	/* From 32 by 32 the texels, of each level twice, are past the least. */
+	webgl_tex_image_2d(context, GL_TEXTURE_2D, 0, GL_LUMINANCE, 32, 32, 0, GL_LUMINANCE, GL_FLOAT, &none);
+	check(webgl_memory_held() == PLAIN_BUFFER + (1024U + 4U + 1U) * 16U * 2U, "a small float level counts twice");
+	webgl_generate_mipmap(context, GL_TEXTURE_2D);
+	check(webgl_memory_held() == PLAIN_BUFFER + (1024U + 256U + 64U + 16U + 4U + 1U) * 16U * 2U, "a float chain counts its levels");
 	expect(context, GL_NO_ERROR, "the float levels record nothing");
 
 	webgl_object_drop(texture);
 	page_close(session, context);
 	check(webgl_memory_held() == 0U, "float textures go with their context");
+}
+
+/* A level larger than OpenGL ES keeps is refused for good, from the page's bytes and from a copy alike. */
+static void
+test_level_bound(
+	struct gpu_share *share)
+{
+	struct webgl_session *session;
+	struct webgl_context *context;
+	struct webgl_object *framebuffer;
+	struct webgl_object *source;
+	struct webgl_object *texture;
+	struct webgl_bytes none;
+	uint64_t held;
+	GLint largest;
+	int refused;
+	int error;
+
+	error = page_open(share, 0, &session, &context);
+	if (error != 0)
+		return;
+	webgl_extension_enable(context, WEBGL_EXT_FLOAT);
+	memset(&none, 0, sizeof(none));
+
+	/* A framebuffer of floats to copy from, and a texture to copy into. */
+	source = webgl_create_texture(context);
+	webgl_bind_texture(context, GL_TEXTURE_2D, source);
+	webgl_tex_image_2d(context, GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_FLOAT, &none);
+	framebuffer = webgl_create_framebuffer(context);
+	webgl_bind_framebuffer(context, GL_FRAMEBUFFER, framebuffer);
+	webgl_framebuffer_texture_2d(context, GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, source, 0);
+	texture = webgl_create_texture(context);
+	webgl_bind_texture(context, GL_TEXTURE_2D, texture);
+	expect(context, GL_NO_ERROR, "a framebuffer of floats");
+
+	/* The largest size of floats, where it is more than a level may take; no memory freed would make it fit. */
+	largest = context->limits.texture_size;
+	held = webgl_memory_held();
+	(void)webgl_context_short(context);
+	if ((uint64_t)largest * (uint64_t)largest * 16U > WEBGL_MOST_LEVEL_BYTES) {
+		webgl_tex_image_2d(context, GL_TEXTURE_2D, 0, GL_RGBA, largest, largest, 0, GL_RGBA, GL_FLOAT, &none);
+		expect(context, GL_OUT_OF_MEMORY, "a level of floats too large");
+		refused = webgl_context_short(context);
+		check(!refused, "it is not for want of room");
+		webgl_copy_tex_image_2d(context, GL_TEXTURE_2D, 0, GL_RGBA, 0, 0, largest, largest, 0);
+		expect(context, GL_OUT_OF_MEMORY, "a copy of floats too large");
+		refused = webgl_context_short(context);
+		check(!refused, "nor is that");
+	}
+	check(webgl_memory_held() == held, "the refused levels count nothing");
+
+	/* One that fits is made. */
+	webgl_copy_tex_image_2d(context, GL_TEXTURE_2D, 0, GL_RGBA, 0, 0, 1, 1, 0);
+	expect(context, GL_NO_ERROR, "a copy of floats that fits");
+
+	webgl_object_drop(texture);
+	webgl_object_drop(framebuffer);
+	webgl_object_drop(source);
+	page_close(session, context);
 }
 
 /* A buffer past the ceiling keeps the old store; indices count their copy. */
@@ -570,6 +645,13 @@ test_renderbuffers(
 	check(webgl_memory_held() == PLAIN_BUFFER + 1U * MIB, "and a smaller storage gives back");
 	expect(context, GL_NO_ERROR, "the float storages record nothing");
 
+	/* A small storage counts the least of an image, and an empty one nothing. */
+	webgl_renderbuffer_storage(context, GL_RENDERBUFFER, GL_RGBA4, 1, 1);
+	check(webgl_memory_held() == PLAIN_BUFFER + WEBGL_IMAGE_LEAST, "a 1 by 1 renderbuffer counts the least of an image");
+	webgl_renderbuffer_storage(context, GL_RENDERBUFFER, GL_RGBA4, 0, 0);
+	check(webgl_memory_held() == PLAIN_BUFFER, "an empty renderbuffer counts nothing");
+	webgl_renderbuffer_storage(context, GL_RENDERBUFFER, GL_RGBA4, 512, 512);
+
 	/* A delete gives back. */
 	webgl_delete_renderbuffer(context, renderbuffer);
 	check(webgl_memory_held() == PLAIN_BUFFER, "a deleted renderbuffer gives back");
@@ -595,12 +677,12 @@ test_mipmap(
 	if (error != 0)
 		return;
 
-	/* A chain below 4 by 4: 2 by 2 and 1 by 1, eight bytes a texel. */
-	small = texture_make(context, 4, NULL);
+	/* A chain below 64 by 64, eight bytes a texel. */
+	small = texture_make(context, 64, NULL);
 	webgl_generate_mipmap(context, GL_TEXTURE_2D);
-	check(webgl_memory_held() == PLAIN_BUFFER + (16U + 4U + 1U) * 8U, "a chain counts its levels");
+	check(webgl_memory_held() == PLAIN_BUFFER + (4096U + 1024U + 256U + 64U + 16U + 4U + 1U) * 8U, "a chain counts its levels");
 	webgl_generate_mipmap(context, GL_TEXTURE_2D);
-	check(webgl_memory_held() == PLAIN_BUFFER + (16U + 4U + 1U) * 8U, "a chain made again counts once");
+	check(webgl_memory_held() == PLAIN_BUFFER + (4096U + 1024U + 256U + 64U + 16U + 4U + 1U) * 8U, "a chain made again counts once");
 
 	/* With 2048 (16 MiB) and a buffer of 22 MiB (44 MiB), a chain below it (5.4 MiB) does not fit. */
 	large = texture_make(context, 2048, NULL);
@@ -811,18 +893,18 @@ test_depth_textures(
 	texture = webgl_create_texture(context);
 	webgl_bind_texture(context, GL_TEXTURE_2D, texture);
 
-	/* 1024 by 1024 of each type. */
+	/* 1024 by 1024 of each type: the image and the copy OpenGL ES keeps of every level of depths. */
 	webgl_tex_image_2d(context, GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT, 1024, 1024, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, &none);
 	expect(context, GL_NO_ERROR, "a depth level of shorts");
-	check(webgl_memory_held() == PLAIN_BUFFER + 2U * MIB, "a 1024 depth texture of shorts counts 2 MiB");
+	check(webgl_memory_held() == PLAIN_BUFFER + 4U * MIB, "a 1024 depth texture of shorts counts 4 MiB");
 	webgl_tex_image_2d(context, GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT, 1024, 1024, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, &none);
 	check(webgl_memory_held() == PLAIN_BUFFER + 8U * MIB, "of integers 8 MiB");
 	webgl_tex_image_2d(context, GL_TEXTURE_2D, 0, GL_DEPTH_STENCIL, 1024, 1024, 0, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, &none);
-	check(webgl_memory_held() == PLAIN_BUFFER + 8U * MIB, "with stencil 8 MiB");
+	check(webgl_memory_held() == PLAIN_BUFFER + 16U * MIB, "with stencil 16 MiB");
 
-	/* A small level counts its copy too. */
+	/* A small one. */
 	webgl_tex_image_2d(context, GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT, 4, 4, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, &none);
-	check(webgl_memory_held() == PLAIN_BUFFER + 4U * 4U * 2U * 2U, "a small depth level counts twice");
+	check(webgl_memory_held() == PLAIN_BUFFER + WEBGL_IMAGE_LEAST, "a small depth texture counts the least of an image");
 	expect(context, GL_NO_ERROR, "the depth levels record nothing");
 
 	webgl_object_drop(texture);

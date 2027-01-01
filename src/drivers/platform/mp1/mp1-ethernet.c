@@ -1149,8 +1149,9 @@ mp1_ethernet_open(
 	/* Lets the PLIC deliver the interrupt and announces the fixed link. */
 	kern_irq_unmask((int)device->irq);
 	(void)net_device_set_carrier(net, 1);
-	kern_logf("mp1-ethernet: %s: fixed 1000 Mbps link (the PHY's management bus is not wired)\n",
-		  MP1_ETHERNET_NAME);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+		"mp1-ethernet: %s: fixed 1000 Mbps link (the PHY's management bus is not wired)\n",
+		MP1_ETHERNET_NAME);
 
 	/* Lets the next change of the interface's state in. */
 	mutex_unlock(&device->transition);

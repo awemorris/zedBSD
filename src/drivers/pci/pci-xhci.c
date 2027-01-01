@@ -8316,7 +8316,7 @@ xhci_resume(
 
 		/* Opens the gates; the port worker takes the old devices away and enumerates the ports. */
 		xhci_suspend_end(c, false);
-		kern_logf("xhci: resumed after a reset\n");
+		kern_logf_debug(KERN_LOG_CLASS_USB, "xhci: resumed after a reset\n");
 		return 0;
 	}
 
@@ -9209,9 +9209,10 @@ xhci_resume_port_log(
 
 	/* A port that came back late is worth a line; one that came back at once is not. */
 	if (drv_xhci_port_resume_slow(c->port_resume[port].super, elapsed_ms))
-		kern_logf("xhci: pci %04x:%02x:%02x.%u port %u resumed after %u ms\n",
-			   address.segment, address.bus, address.device,
-			   address.function, port + 1U, (unsigned)elapsed_ms);
+		kern_logf_debug(KERN_LOG_CLASS_USB,
+			"xhci: pci %04x:%02x:%02x.%u port %u resumed after %u ms\n",
+			address.segment, address.bus, address.device,
+			address.function, port + 1U, (unsigned)elapsed_ms);
 }
 
 /*

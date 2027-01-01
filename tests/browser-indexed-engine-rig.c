@@ -23,9 +23,12 @@
 /* Set on a thread that is not a bench's owner once it read the clock. */
 static __thread int rig_engine_thread;
 
+static int rig_engine_open(struct engine_rig *rig);
 static uint64_t rig_now(void *context);
+static void rig_note(void *context, int what, const struct wb_buffer *site, const struct wb_units *name);
 static int rig_random(void *context, void *bytes, size_t length);
 static int window_ring(void *context);
+static void window_note(struct engine_window *window, struct wb_idb_answer *answer);
 static uint64_t real_ns(void);
 static void deadline_after(struct timespec *deadline, int seconds);
 
@@ -38,7 +41,6 @@ engine_rig_open(
 	int memory_only,
 	int real_clock)
 {
-	struct wb_idb_io_calls calls;
 	int error;
 
 	/* An empty bench whose numbers are always the same. */
@@ -59,13 +61,34 @@ engine_rig_open(
 			return error;
 	}
 
-	/* The engine over them, with the bench's numbers and maybe its clock. */
-	memset(&calls, 0, sizeof(calls));
-	calls.context = rig;
-	calls.random = rig_random;
-	if (real_clock == 0)
-		calls.now_ms = rig_now;
-	error = wb_idb_engine_open(rig->queue, &calls, &rig->engine);
+	/* The engine over them. */
+	rig->real_clock = real_clock;
+	error = rig_engine_open(rig);
+
+	/* Reports what the engine said. */
+	return error;
+}
+
+/*
+ * Starts the engine and the queue again over the store.
+ */
+int
+engine_rig_reboot(
+	struct engine_rig *rig)
+{
+	int error;
+
+	wb_idb_engine_close(rig->engine);
+	rig->engine = NULL;
+	wb_storage_queue_close(rig->queue);
+	rig->queue = NULL;
+	wb_crash_store_reset_controls(rig->store);
+
+	/* New ones over what is there. */
+	error = wb_storage_queue_open(wb_crash_store_calls(), rig->store, &rig->queue);
+	if (error != 0)
+		return error;
+	error = rig_engine_open(rig);
 
 	/* Reports what the engine said. */
 	return error;
@@ -87,6 +110,24 @@ engine_rig_close(
 	rig->store = NULL;
 	pthread_cond_destroy(&rig->changed);
 	pthread_mutex_destroy(&rig->lock);
+}
+
+/*
+ * Gives how often the program was told a note.
+ */
+unsigned long
+engine_rig_told(
+	struct engine_rig *rig)
+{
+	unsigned long told;
+
+	pthread_mutex_lock(&rig->lock);
+
+	told = rig->told;
+
+	pthread_mutex_unlock(&rig->lock);
+
+	return told;
 }
 
 /*
@@ -274,8 +315,14 @@ engine_window_next(
 	for (;;) {
 		seen = engine_window_rings(window);
 		answer = wb_idb_client_take(window->client);
-		if (answer != NULL)
+		if (answer != NULL && answer->kind != WB_IDB_ANSWER_NOTE)
 			return answer;
+
+		/* A note is counted and passed over. */
+		if (answer != NULL) {
+			window_note(window, answer);
+			continue;
+		}
 
 		/* A ring that came between the count and the take is not waited for again. */
 		pthread_mutex_lock(&window->lock);
@@ -395,6 +442,52 @@ engine_window_rings(
 	return rings;
 }
 
+/* Opens the engine over the queue, with the bench's numbers and maybe its clock. */
+static int
+rig_engine_open(
+	struct engine_rig *rig)
+{
+	struct wb_idb_io_calls calls;
+	int error;
+
+	memset(&calls, 0, sizeof(calls));
+	calls.context = rig;
+	calls.random = rig_random;
+	calls.note = rig_note;
+	if (rig->real_clock == 0)
+		calls.now_ms = rig_now;
+	error = wb_idb_engine_open(rig->queue, &calls, &rig->engine);
+	return error;
+}
+
+/* The program's note of the engine: keeps the last one. */
+static void
+rig_note(
+	void *context,
+	int what,
+	const struct wb_buffer *site,
+	const struct wb_units *name)
+{
+	struct engine_rig *rig;
+	size_t length;
+
+	(void)what;
+	rig = context;
+	pthread_mutex_lock(&rig->lock);
+
+	rig->told++;
+	length = site->length;
+	if (length >= sizeof(rig->told_site))
+		length = sizeof(rig->told_site) - 1U;
+	memcpy(rig->told_site, site->data, length);
+	rig->told_site[length] = '\0';
+	rig->told_name = 0;
+	if (name != NULL)
+		rig->told_name = name->length;
+
+	pthread_mutex_unlock(&rig->lock);
+}
+
 /* The bench's clock; a thread other than the owner is counted, and held while the gate is closed. */
 static uint64_t
 rig_now(
@@ -452,6 +545,26 @@ rig_random(
 
 	/* Succeeded: the bytes are filled. */
 	return 0;
+}
+
+/* Keeps what a note said, and frees it. */
+static void
+window_note(
+	struct engine_window *window,
+	struct wb_idb_answer *answer)
+{
+	size_t length;
+
+	window->notes++;
+	window->note = answer->note;
+	length = answer->site.length;
+	if (length >= sizeof(window->note_site))
+		length = sizeof(window->note_site) - 1U;
+	if (length != 0)
+		memcpy(window->note_site, answer->site.data, length);
+	window->note_site[length] = '\0';
+	window->note_name = answer->name.length;
+	wb_idb_answer_free(answer);
 }
 
 /* The ring of a window: counts, notes the time and fails as often as told. */

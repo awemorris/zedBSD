@@ -34,7 +34,8 @@
 
 #define WIDTH		600U
 #define HEIGHT		400U
-#define ROWS		60
+/* Enough rows that the boxes that fade are less than half of what a page paints. */
+#define ROWS		700
 #define LIMIT_MS	20000.0
 #define PIXELS		(WIDTH * HEIGHT)
 
@@ -47,15 +48,17 @@ struct page_case {
 	int remade;
 };
 
-/* A scene holds 64 runs painted again: with more boxes that fade the page is painted whole, whatever turns beside them. */
+/* A scene holds 256 runs painted again: with more boxes that fade the page is painted whole, whatever turns beside them. */
 static const struct page_case cases[] = {
 	{ "turn1", 1, 0, "relative", 1 },
 	{ "turn64", 64, 0, "relative", 1 },
 	{ "turn65", 65, 0, "relative", 1 },
 	{ "turn300", 300, 0, "relative", 1 },
-	{ "turn100fixed", 100, 0, "fixed", 0 },
+	{ "turn100fixed", 100, 0, "fixed", 1 },
 	{ "turn100fade64", 100, 64, "relative", 1 },
-	{ "turn100fade65", 100, 65, "relative", 0 }
+	{ "turn100fade65", 100, 65, "relative", 1 },
+	{ "turn100fade256", 100, 256, "relative", 1 },
+	{ "turn100fade257", 100, 257, "relative", 0 }
 };
 
 /* The scrolls a page is put to, in order. */
@@ -146,7 +149,7 @@ write_page(const char *path, const struct page_case *page)
 	fprintf(file, "<!DOCTYPE html><meta charset=utf-8><style>body{margin:0;font:14px sans-serif}"
 	    "@keyframes t{to{transform:rotate(1turn)}}@keyframes f{to{opacity:0}}"
 	    "#h{position:%s;top:0;display:flex;flex-wrap:wrap;width:600px;height:320px;align-content:start;padding-top:170px;box-sizing:border-box}"
-	    "i{width:14px;height:10px;margin:2px;background:#36c;animation:t linear;animation-timeline:scroll()}"
+	    "i{width:14px;height:10px;margin:2px;background:#36c;animation:t linear;animation-timeline:scroll();animation-range:0 800px}"
 	    "i.f{animation-name:f}</style><div id=h>", page->place);
 	for (index = 0; index < page->turning; index++)
 		fprintf(file, "<i></i>");

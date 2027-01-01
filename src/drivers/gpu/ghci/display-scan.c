@@ -3315,7 +3315,7 @@ event_handle(
 		display->connected = connected;
 		if (connected)
 			display->generation++;
-		kern_logf("ghci: %s: display %s\n", device->name, connected ? "connected" : "disconnected");
+		kern_logf_debug(KERN_LOG_CLASS_GHCI, "ghci: %s: display %s\n", device->name, connected ? "connected" : "disconnected");
 		topology_move(device);
 		*changed = 1;
 		break;

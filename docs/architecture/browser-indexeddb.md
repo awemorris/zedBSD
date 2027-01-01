@@ -97,7 +97,9 @@ a limit is refused; a store in memory only has 64 MiB per site.
 
 A database set aside stays 30 days (by the day its catalogue says), then its
 records are removed after a later write; this happens when the limits are
-decided and when a site is read.
+decided and when a site is read. A clock that says today is 366 days or more
+after the last day any site was used is not believed, and nothing is removed
+for its age in that run.
 
 `wb_idb_store_make_room` frees room, in this order, and stops when enough is
 free:
@@ -153,6 +155,24 @@ a door are carried out first come first, one at a time, so two windows that
 delete and open the same name never race. A connection keeps one use of its
 database until it is closed and has no transaction. A door is freed at the end
 of a round once it holds no request, connection or transaction.
+
+A database found damaged (by a request, a commit or a checkpoint) is forced
+shut: its transactions not asked to commit are aborted, it is set aside, and
+each connection is closed once its last transaction has ended and then told
+`CLOSED`. The next open gets an empty database; the records stay. A put
+refused for the limit of all sites together is done once more after room was
+made, which may remove whole sites not open; a commit that finds the disk full
+ends as quota exceeded, and the first time in a run of the engine all that no
+page can see is removed, so that later transactions can go through. A closing
+engine does neither. What the store tells of (a database set aside, a storage
+key removed) is a `NOTE` answer to the window whose request is carried out,
+otherwise to one of the storage key it names; a window of another storage key
+is told neither that key nor the database's name, so that no page learns of
+another site. The program's own note gets both.
+
+One process writes a storage directory: the files backend takes a lock on it
+(`storage/files.c`, the file `lock` beside the records' directories), so a
+second browser on the same directory keeps nothing on the disk.
 
 An open at a higher version, or a delete, of a database that has connections
 waits at the head of its door. The connections that are not closing are told

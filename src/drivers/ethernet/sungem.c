@@ -1614,11 +1614,11 @@ update_link(
 
 	/* Reports the change: a pulled cable, or a negotiated speed. */
 	if (link.speed_mbps == 0) {
-		kern_logf("sungem: %s link down\n", unit->name);
+		kern_logf_debug(KERN_LOG_CLASS_NET, "sungem: %s link down\n", unit->name);
 	} else if (full_duplex != 0) {
-		kern_logf("sungem: %s link up %u Mbps full duplex\n", unit->name, link.speed_mbps);
+		kern_logf_debug(KERN_LOG_CLASS_NET, "sungem: %s link up %u Mbps full duplex\n", unit->name, link.speed_mbps);
 	} else {
-		kern_logf("sungem: %s link up %u Mbps half duplex\n", unit->name, link.speed_mbps);
+		kern_logf_debug(KERN_LOG_CLASS_NET, "sungem: %s link up %u Mbps half duplex\n", unit->name, link.speed_mbps);
 	}
 
 	/* Publishes the link and sets the MAC for it. */

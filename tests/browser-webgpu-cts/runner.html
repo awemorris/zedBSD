@@ -36,12 +36,15 @@ function breathe() {
   });
 }
 
-// The first line of the log that gave the case its status.
+// The first line of the log that gave the case its status; the subcase, which its name begins with, goes last.
 function reason(result) {
   const names = { fail: ['EXCEPTION', 'EXPECTATION FAILED', 'VALIDATION FAILED'], warn: ['WARN'], skip: ['SKIP'] };
   const wanted = names[result.status] || [];
-  const log = (result.logs || []).find((entry) => wanted.some((name) => entry.name.startsWith(name)));
-  return log ? (log.name + ': ' + log.message).split('\n')[0].slice(0, 300) : '';
+  const log = (result.logs || []).find((entry) => wanted.some((name) => entry.name.includes(name)));
+  if (!log) return '';
+  const sub = /^\((in subcase: .*)\) /.exec(log.name);
+  const line = (log.name.slice(sub ? sub[0].length : 0) + ': ' + log.message).split('\n')[0];
+  return (sub ? line + ' [' + sub[1] + ']' : line).slice(0, 300);
 }
 
 async function main() {

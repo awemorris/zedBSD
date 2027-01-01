@@ -2145,9 +2145,10 @@ ncm_notification_take(
 
 	/* Logs a speed that changed, for a look at the link without the desktop. */
 	if (adapter->net_device->link_mbps != mbps) {
-		kern_logf("usb-cdc-ncm: %s link %u Mb/s\n",
-			  adapter->net_device->name,
-			  (unsigned)mbps);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+			"usb-cdc-ncm: %s link %u Mb/s\n",
+			adapter->net_device->name,
+			(unsigned)mbps);
 	}
 
 	/* The speed ifconfig and Settings read (SIOCGIFSTATS). */
@@ -2264,8 +2265,9 @@ ncm_rearm(
 				  adapter->net_device->name, kind, error);
 		}
 		if (fed) {
-			kern_logf("usb-cdc-ncm: %s %s transfers back on\n",
-				  adapter->net_device->name, kind);
+			kern_logf_debug(KERN_LOG_CLASS_NET,
+				"usb-cdc-ncm: %s %s transfers back on\n",
+				adapter->net_device->name, kind);
 		}
 	}
 
@@ -2457,8 +2459,9 @@ ncm_recover(
 	/* Tells the first attempt and every tenth after it. */
 	tell = drv_usb_net_recovery_tell(tries);
 	if (tell && adapter->net_device != NULL) {
-		kern_logf("usb-cdc-ncm: %s recovering the transfers (try %u)\n",
-			  adapter->net_device->name, tries);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+			"usb-cdc-ncm: %s recovering the transfers (try %u)\n",
+			adapter->net_device->name, tries);
 	}
 
 	/* Stops the adapter and starts it again. */
@@ -2476,8 +2479,9 @@ ncm_recover(
 
 	/* Tells that the transfers are back. */
 	if (error == 0 && adapter->net_device != NULL) {
-		kern_logf("usb-cdc-ncm: %s recovered\n",
-			  adapter->net_device->name);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+			"usb-cdc-ncm: %s recovered\n",
+			adapter->net_device->name);
 	}
 }
 
@@ -3685,17 +3689,18 @@ ncm_attach(
 	if (error != 0)
 		return error;
 	ncm_set_ready(adapter, 1);
-	kern_logf("usb-cdc-ncm: %s mac=%02x:%02x:%02x:%02x:%02x:%02x "
-		   "segment=%u ntb_in=%u ntb_out=%u max_datagram=%u read_back=%u "
-		   "caps=0x%02x mtu_max=%u urbs=%u/%u reserved=%u\n",
-		   adapter->net_device->name, mac[0], mac[1], mac[2], mac[3],
-		   mac[4], mac[5], adapter->max_segment_size,
-		   (unsigned)adapter->profile.ntb_in_max_size,
-		   (unsigned)adapter->profile.ntb_out_max_size,
-		   adapter->profile.max_datagram_size,
-		   adapter->max_datagram_read_back, adapter->capabilities,
-		   adapter->net_device->mtu_max, adapter->rx_urb_count,
-		   adapter->tx_urb_count, adapter->buffers_reserved);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+		"usb-cdc-ncm: %s mac=%02x:%02x:%02x:%02x:%02x:%02x "
+		"segment=%u ntb_in=%u ntb_out=%u max_datagram=%u read_back=%u "
+		"caps=0x%02x mtu_max=%u urbs=%u/%u reserved=%u\n",
+		adapter->net_device->name, mac[0], mac[1], mac[2], mac[3],
+		mac[4], mac[5], adapter->max_segment_size,
+		(unsigned)adapter->profile.ntb_in_max_size,
+		(unsigned)adapter->profile.ntb_out_max_size,
+		adapter->profile.max_datagram_size,
+		adapter->max_datagram_read_back, adapter->capabilities,
+		adapter->net_device->mtu_max, adapter->rx_urb_count,
+		adapter->tx_urb_count, adapter->buffers_reserved);
 
 	/* Succeeded. */
 	return 0;

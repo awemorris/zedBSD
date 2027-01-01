@@ -245,6 +245,7 @@ log_line(const char *format, ...)
 }
 
 #define VFS_LOG(...) log_line(__VA_ARGS__)
+#define VFS_LOG_DEBUG(...) log_line(__VA_ARGS__)
 
 #include "mount-run.inc"
 

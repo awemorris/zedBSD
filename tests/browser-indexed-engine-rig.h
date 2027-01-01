@@ -49,12 +49,19 @@ struct engine_rig {
 	pthread_t owner;			/* the thread that opened the bench: never held */
 	uint64_t now_ms;
 	uint64_t random;
+	int real_clock;				/* as opened */
 	int gated;				/* other threads stop at their next read of the clock */
 	int held;				/* one is stopped there */
 	unsigned long clock_reads;		/* reads by other threads */
+	unsigned long told;			/* notes the program was told */
+	char told_site[64];			/* the storage key of the last one, cut off when longer */
+	size_t told_name;			/* the units of its database name */
 };
 
-/* One false window: a client and what its ring saw.  The lock guards all but client. */
+/*
+ * One false window: a client and what its ring saw.  The lock guards all but
+ * client and the notes, which only the thread that takes the answers touches.
+ */
 struct engine_window {
 	struct wb_idb_client *client;		/* NULL once it left */
 	pthread_mutex_t lock;
@@ -64,6 +71,10 @@ struct engine_window {
 	int left;				/* leave returned */
 	unsigned long late;			/* rings after that */
 	uint64_t ring_ns[ENGINE_WINDOW_TIMES];	/* when the first ones came */
+	unsigned long notes;			/* NOTE answers passed over */
+	int note;				/* of the last one (WB_IDB_NOTE_*) */
+	char note_site[64];			/* its storage key, cut off when longer */
+	size_t note_name;			/* the units of its database name */
 };
 
 /*
@@ -72,6 +83,13 @@ struct engine_window {
  * Returns 0 or an errno value.
  */
 int engine_rig_open(struct engine_rig *rig, int memory_only, int real_clock);
+
+/*
+ * Closes the engine and the queue, clears the store's faults and opens a queue
+ * and an engine over what the store holds.  Windows of the old engine are to
+ * have left.  Returns 0 or an errno value.
+ */
+int engine_rig_reboot(struct engine_rig *rig);
 
 /* Closes the engine, then the queue, and destroys the store. */
 void engine_rig_close(struct engine_rig *rig);
@@ -88,6 +106,12 @@ void engine_rig_gate(struct engine_rig *rig, int gated);
 /* Waits until a thread is held at the gate; returns 1, or 0 when none came in time. */
 int engine_rig_wait_held(struct engine_rig *rig);
 
+/*
+ * Gives how often the engine told the program a note; the last one is in
+ * told_site and told_name, read while the engine does nothing.
+ */
+unsigned long engine_rig_told(struct engine_rig *rig);
+
 /* Gives how often threads other than the owner read the clock. */
 unsigned long engine_rig_clock_reads(struct engine_rig *rig);
 
@@ -103,7 +127,11 @@ void engine_window_destroy(struct engine_window *window);
 /* Sends a request of a kind with a number (connection 1, transaction 1); returns what send returned. */
 int engine_window_send(struct engine_window *window, int kind, uint64_t number);
 
-/* Takes the next answer, waiting for a ring when there is none; NULL when none came in time. */
+/*
+ * Takes the next answer that is not a NOTE, waiting for a ring when there is
+ * none; NULL when none came in time.  The NOTEs passed over are counted in the
+ * window.
+ */
 struct wb_idb_answer *engine_window_next(struct engine_window *window);
 
 /* Takes the next answer and tells whether it is this one (1) or not (0). */

@@ -624,7 +624,7 @@ hda_suspend(
 	hda_write32(controller, HDA_GCTL, control & ~HDA_GCTL_CRST);
 
 	/* Succeeded: the controller may go to D3hot. */
-	kern_logf("hda: suspended (playback running %u)\n", controller->streams[HDA_PLAYBACK].saved_running);
+	kern_logf_debug(KERN_LOG_CLASS_AUDIO, "hda: suspended (playback running %u)\n", controller->streams[HDA_PLAYBACK].saved_running);
 	return 0;
 }
 
@@ -684,7 +684,7 @@ hda_resume(
 	}
 
 	/* Succeeded: the controller plays again. */
-	kern_logf("hda: resumed\n");
+	kern_logf_debug(KERN_LOG_CLASS_AUDIO, "hda: resumed\n");
 	return 0;
 }
 

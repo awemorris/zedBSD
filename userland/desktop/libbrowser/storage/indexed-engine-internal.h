@@ -34,6 +34,19 @@
  *    and has no transaction.
  *  - A session is one transaction as the client sees it, from BEGIN (or the
  *    change of version) to the ENDED answer (storage/indexed-session.c).
+ *
+ * A database that turns out damaged is forced shut (idb_door_lose): its
+ * transactions not asked to commit are aborted, it is set aside, and each
+ * connection is told CLOSED once its last transaction has ended.
+ *
+ * A put refused for the limit of every site together is tried once more after
+ * room was made (storage/indexed-session.c); a commit or a batch of values that
+ * finds the disk full aborts its transaction, and the first time in the life of
+ * the engine removes what no page can see.  A closing engine does neither.
+ *
+ * What a store tells of by its note goes as a NOTE answer to the client whose
+ * request is carried out, otherwise to a client of the storage key it names; a
+ * client of another storage key is told neither that key nor the database.
  */
 
 #ifndef KEILAND_BROWSER_STORAGE_INDEXED_ENGINE_INTERNAL_H
@@ -78,7 +91,9 @@ struct idb_connection {
 	struct wb_idb_database *database;	/* one use of it */
 	size_t sessions;			/* its transactions not yet ended */
 	int closing;				/* goes when sessions is 0 */
+	int forced;				/* the engine shut it: it is told CLOSED when it goes */
 	int told;				/* it answered the change of version that waits */
+	struct wb_idb_answer *closed;		/* made with its open, for CLOSED; NULL once sent */
 	struct wb_idb_answer *version_change;	/* made with its open, for the first time it is asked; NULL once used */
 };
 
@@ -179,6 +194,9 @@ struct wb_idb_engine {
 	uint64_t turns;				/* the requests of transactions given a turn so far */
 	struct idb_listing *listings_head;
 	struct idb_listing *listings_tail;
+	int finishing;				/* closing: only the commits are finished */
+	int disk_swept;				/* room was made once for a full disk */
+	struct wb_idb_client *serving;		/* whose request is carried out now, NULL for none; told the notes */
 };
 
 /* The engine's monotonic clock, in ms. */
@@ -222,6 +240,15 @@ struct idb_connection *idb_connection_find(struct wb_idb_client *client, uint64_
 
 /* Closes a connection, at once or when its last transaction ends; then it is freed. */
 void idb_connection_close(struct idb_connection *connection);
+
+/*
+ * Forces shut every connection of a door, whose database is damaged: the
+ * transactions not asked to commit are aborted, the database is set aside and
+ * each connection is closed, to be told CLOSED when it goes.  Does nothing on
+ * a door with no connection or in a closing engine; calling it again goes on
+ * with what could not be done for lack of memory.
+ */
+void idb_door_lose(struct idb_door *door);
 
 /* Drops the waiting requests of a client that left and closes its connections. */
 void idb_door_client_left(struct wb_idb_client *client);
