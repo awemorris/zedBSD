@@ -71,6 +71,7 @@
     var ATTRIBUTE_KIND = new SAFE_WEAK_MAP(); // the kind its attribute said then
     var HIDING = new SAFE_WEAK_MAP();     // the popovers whose beforetoggle for being hidden is under way, and how many
     var hiding = 0;
+    var showing = false;                  // a popover is being shown: none of its listeners may show another
     var hintParent = null;                // the auto popover the first of the hints shown is in: hiding it hides them (null: none)
     var pressedPopover = null;            // what the pointerdown under way was on, for light dismiss
     var TARGET_ELEM = new SAFE_WEAK_MAP(), COMMAND_ELEM = new SAFE_WEAK_MAP();
@@ -209,18 +210,23 @@
       return function (popover) { return within(popover, element) || (source && within(popover, source)); };
     }
     function showWithSource(element, source) {
-      var type = kind(element), doc = OWNER_DOCUMENT(element), focused, first, shown;
       need(element);
       if (open(element)) return;
       needShowable(element, null);
       if (hiding) throw new SAFE_DOM_EXCEPTION('A popover is being hidden.', 'InvalidStateError');
+      if (showing) throw new SAFE_DOM_EXCEPTION('Another popover is being shown.', 'InvalidStateError');
+      showing = true;
+      try { showAs(element, source); } finally { showing = false; }
+    }
+    // Shows a popover that may be shown: its event, what is hidden for it, then the popover with its place in the list and the focus.
+    function showAs(element, source) {
+      var type = kind(element), doc = OWNER_DOCUMENT(element), focused, first, shown;
       if (!fireOwn(element, toggleEvent('beforetoggle', { __proto__: null, oldState: 'closed', newState: 'open', source: source || null, cancelable: true }), 'beforetoggle')) return;
-      // The listener of that event may have opened it, or taken it away; so may those of what is hidden for it.
-      if (open(element)) return;
+      // The listener of that event may have taken it away, or its attribute; so may those of what is hidden for it.
+      need(element);
       if (kind(element) === type) needShowable(element, doc);
       if (type === 'auto') closeAbove(around(element, source), always, false);
       if (type === 'hint') closeAbove(around(element, source), isHint, false);
-      if (open(element)) return;
       if (kind(element) !== type) throw new SAFE_DOM_EXCEPTION('The popover attribute changed while the element was being shown.', 'InvalidStateError');
       needShowable(element, doc);
       focused = native.focused();
