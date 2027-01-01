@@ -2398,6 +2398,10 @@ block_width(
 	} else if (box->style->width.unit == CSS_UNIT_AUTO ||
 	    (cyclic && (css_length_relative(&box->style->width) || box->style->width.unit == CSS_UNIT_STRETCH))) {
 		width = block_clamp_unit((int64_t)room - box->margin[CSS_LEFT] - box->margin[CSS_RIGHT] - frame);
+
+		/* The limits of its height limit it too, through the ratio (a measurement of the widest content goes without limits). */
+		if (box->style->width.unit == CSS_UNIT_AUTO && tree->logical_mode == CSS_WRITING_HORIZONTAL_TB && containing_width < LAYOUT_MEASURE_ROOM)
+			width = layout_carried_limits(box, tree->containing_height_definite ? tree->containing_height : -1, width);
 	} else {
 		width = block_resolve(&box->style->width, containing_width) - sizing;
 	}

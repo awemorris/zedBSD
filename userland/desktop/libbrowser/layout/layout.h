@@ -2751,6 +2751,7 @@ void layout_cuts_release(struct layout_tree *tree);
 int layout_max_content(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
 int layout_content_widths(struct layout_tree *tree, struct layout_box *box, layout_unit *most, layout_unit *least);
 int layout_carried_width(const struct layout_tree *tree, const struct layout_box *box, layout_unit *width);
+layout_unit layout_carried_limits(const struct layout_box *box, layout_unit basis, layout_unit width);
 int layout_ratio_floors(const struct layout_box *box);
 int layout_ratio_floor(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
 int layout_length_keyword(const struct css_length *length);

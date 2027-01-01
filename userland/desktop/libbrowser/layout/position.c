@@ -1634,6 +1634,24 @@ position_carried_limits(
 }
 
 /*
+ * Holds the content width of a horizontal box within what its ratio carries over from the limits of its automatic height;
+ * basis is the height their percentages are of, or -1 for none.  The caller resolved the box's frame.
+ */
+layout_unit
+layout_carried_limits(
+	const struct layout_box *box,
+	layout_unit basis,
+	layout_unit width)
+{
+	/* The ratio is of the box's own axes. */
+	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		return width;
+
+	/* Succeeded: the width within them. */
+	return position_carried_limits(box, position_frame(box), position_upright_frame(box, 0), basis, width);
+}
+
+/*
  * Tells whether a width that a box's ratio gives is raised to the narrowest
  * width of its content: it has no minimum of its own, and it does not scroll
  * (clip does not make it a scroll container).
