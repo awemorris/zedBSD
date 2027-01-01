@@ -315,8 +315,11 @@ mutate file-success-counted "$LIMIT" 's/(if \(error == 0 \|\| limit->gave_up\) \
 mutate sync-success-counted "$LIMIT" 's/(if \(error == 0 && !limit->gave_up\) \{\n)\t\tpending = 0;/$1\t\tlimit->failing += pending;\n\t\tpending = 0;/' \
     pass:retried-kept pass:recovered-kept objects:retried-kept objects:recovered-kept
 # A private volume that no bind shows is not written.
-mutate private-left "$MOUNT" 's/if \(!private\)\n\t\t\t\tcontinue;/if (private >= 0)\n\t\t\t\tcontinue;/' \
-    pass:private-writer objects:private-writer
+mutate private-left "$MOUNT" 's/if \(!private\)\n\t\t\tcontinue;/if (private >= 0)\n\t\t\tcontinue;/' \
+    pass:private-writer objects:private-writer pass:private-sync
+# Only a shutdown writes it.
+mutate private-final-only "$MOUNT" 's/if \(!private\)\n\t\t\tcontinue;/if (!private || !final)\n\t\t\tcontinue;/' \
+    pass:private-sync objects:private-sync
 # A volume given up is written again.
 mutate given-up-again "$MOUNT" 's/if \(gave_up\) \{\n\t\t\tmount_release/if (gave_up \&\& !final) {\n\t\t\tmount_release/' \
     pass:given-up-skipped objects:given-up-skipped

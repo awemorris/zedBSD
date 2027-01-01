@@ -220,6 +220,43 @@ vm_object_sync_range(
 }
 
 /*
+ * Notes that bytes of a file, already written back from its pages, were
+ * given up below them.
+ *
+ * The file system calls it when it drops content that the disk did not take,
+ * or loads a file that lost some; it may hold its own inode locks.  The pages went clean when the file system took
+ * them, so only this lets the next msync() of a mapping tell of the loss.
+ */
+void
+vm_object_content_lost(
+	struct inode *inode,
+	int error)
+{
+	struct vm_object *object;
+	unsigned long irq;
+	bool enabled;
+
+	/* Looks for the object the file's mappings share. */
+	enabled = vm_object_registry_lock();
+
+	for (object = object_hash[vm_object_hash_index(inode)]; object != NULL;
+	     object = object->hash_next) {
+		if (object->inode != inode)
+			continue;
+
+		/* Keeps the loss where a mapping could have stored the bytes. */
+		irq = spin_lock_irqsave(&object->lock);
+
+		if (object->store_mapped != 0)
+			object->lost_error = error;
+
+		spin_unlock_irqrestore(&object->lock, irq);
+	}
+
+	vm_object_registry_unlock(enabled);
+}
+
+/*
  * Writes back an inode's object, unlinking a retained one that becomes
  * clean.
  */

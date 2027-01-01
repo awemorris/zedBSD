@@ -82,6 +82,7 @@
  *   passing-then-broken a passing error on the first file hides no broken one
  *   passing-kept        a passing error gives nothing up
  *   private-writer      a private volume that no bind shows is written
+ *   private-sync        a sync writes it as well, and tells its failures once
  *   given-up-skipped    a volume given up is left alone by later tries
  *   stopped-barrier-slow  no barrier of a stopped volume's file is waited for
  *   failing-in-turn     two volumes that fail in turn still end the shutdown
@@ -1407,6 +1408,26 @@ private_writer(void)
 	CHECK(system_shutdown_prepare() == 0);
 
 	CHECK(dirty(TEST_PART2) == 0 && volumes[TEST_PART2].syncs != 0);
+}
+
+/* A sync on a running machine writes a private volume, as an overlay's upper one, and tells of its failures. */
+static void
+private_sync(void)
+{
+	struct mount *private;
+
+	with_writer = 1;
+	CHECK(mount_private("volume", &disks[TEST_PART2], 0, NULL, &private) == 0);
+	store(TEST_PART2, 5, 0);
+
+	CHECK(mount_sync_all() == 0);
+	CHECK(dirty(TEST_PART2) == 0 && volumes[TEST_PART2].syncs != 0);
+
+	/* A write that failed when nobody waited for it is told of once. */
+	io_error_record(&private->m_write_error, EIO);
+	CHECK(mount_sync_all() == EIO);
+	CHECK(mount_sync_all() == 0);
+	CHECK(system_shutdown_prepare() == 0);
 }
 
 /* A volume given up, whose pages stay, is not written again while another refuses the tries. */
@@ -2805,6 +2826,7 @@ static const struct scenario scenarios[] = {
 	{ "passing-then-broken", passing_then_broken, 1, 0 },
 	{ "passing-kept", passing_kept, 1, 0 },
 	{ "private-writer", private_writer, 1, 0 },
+	{ "private-sync", private_sync, 1, 0 },
 	{ "given-up-skipped", given_up_skipped, 1, 0 },
 	{ "stopped-barrier-slow", stopped_barrier_slow, 1, 0 },
 	{ "failing-in-turn", failing_in_turn, 1, 0 },
