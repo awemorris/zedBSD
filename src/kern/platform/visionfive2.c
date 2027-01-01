@@ -1224,7 +1224,7 @@ attach_sd_card(
 	}
 
 	/* Succeeded: the card is a disk. */
-	kern_logf("visionfive2: SD card is %s\n", sd_card->d_name);
+	kern_logf_debug(KERN_LOG_CLASS_STORAGE, "visionfive2: SD card is %s\n", sd_card->d_name);
 }
 
 #if CONFIG_DRIVER_VF2_ETHERNET
@@ -1258,7 +1258,7 @@ attach_ethernet(
 		}
 
 		/* The port is a network interface. */
-		kern_logf("visionfive2: Ethernet is en%u\n", port);
+		kern_logf_debug(KERN_LOG_CLASS_NET, "visionfive2: Ethernet is en%u\n", port);
 	}
 }
 #endif

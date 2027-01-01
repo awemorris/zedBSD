@@ -124,7 +124,7 @@ fn_probe(
 
 	fn = (struct cs35l56_fn *)priv;
 
-	kern_logf("cs35l56: amp %u acpi type %#x spi mask %#x\n", fn->number,
+	kern_logf_debug(KERN_LOG_CLASS_AUDIO, "cs35l56: amp %u acpi type %#x spi mask %#x\n", fn->number,
 		  (unsigned)fn->type, (unsigned)fn->select_mask);
 
 	/* Reads the identity, and then resets it to learn its firmware state. */
@@ -201,7 +201,7 @@ fn_start(
 	uid = 0;
 	(void)cs35l56_uid_build(fw_state.otp, &uid);
 	uid_log = (unsigned long long)uid;
-	kern_logf("cs35l56: amp %u uid %#llx\n", fn->number, uid_log);
+	kern_logf_debug(KERN_LOG_CLASS_AUDIO, "cs35l56: amp %u uid %#llx\n", fn->number, uid_log);
 
 	/* Says which files fit this amplifier on this machine. */
 	kern_memset(&key, 0, sizeof(key));
@@ -243,9 +243,9 @@ fn_start(
 	if (wmfw_name == NULL && bin_name == NULL)
 		kern_logf("cs35l56: amp %u firmware %s file none\n", fn->number, kind);
 	if (wmfw_name != NULL)
-		kern_logf("cs35l56: amp %u firmware %s file %s\n", fn->number, kind, wmfw_name);
+		kern_logf_debug(KERN_LOG_CLASS_AUDIO, "cs35l56: amp %u firmware %s file %s\n", fn->number, kind, wmfw_name);
 	if (bin_name != NULL)
-		kern_logf("cs35l56: amp %u firmware %s file %s\n", fn->number, kind, bin_name);
+		kern_logf_debug(KERN_LOG_CLASS_AUDIO, "cs35l56: amp %u firmware %s file %s\n", fn->number, kind, bin_name);
 
 	/* Applies what was read. */
 	wmfw_use = NULL;

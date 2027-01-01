@@ -852,7 +852,7 @@ ace_pci_attach(
 		return error;
 	}
 
-	kern_logf("ace: attach done in %u ms\n",
+	kern_logf_debug(KERN_LOG_CLASS_AUDIO, "ace: attach done in %u ms\n",
 		  (unsigned)kern_ticks_to_ms(clock_ticks() - started));
 
 	/* Succeeded: the worker takes over from the link up. */
@@ -1624,7 +1624,7 @@ ace_pci_discover(
 	for (index = 0;
 	     index < ctl->ml_count;
 	     index++)
-		kern_logf("ace: ml link %u id %u alt %u cap %#010x sublinks %u leptr %#x\n",
+		kern_logf_debug(KERN_LOG_CLASS_AUDIO, "ace: ml link %u id %u alt %u cap %#010x sublinks %u leptr %#x\n",
 			  ctl->ml_links[index].index, ctl->ml_links[index].id,
 			  ctl->ml_links[index].alt, (unsigned)ctl->ml_links[index].cap,
 			  ctl->ml_links[index].sublinks, (unsigned)ctl->ml_links[index].leptr);
@@ -2203,7 +2203,7 @@ ace_pci_log_caps(
 	ace_pci_hex_text(drsm, caps->drsm);
 	ace_pci_hex_text(gts, caps->gts);
 
-	kern_logf("ace: caps pp %s ml %s spb %s drsm %s gts %s\n", pp, ml, spb, drsm, gts);
+	kern_logf_debug(KERN_LOG_CLASS_AUDIO, "ace: caps pp %s ml %s spb %s drsm %s gts %s\n", pp, ml, spb, drsm, gts);
 }
 
 /*
@@ -2228,7 +2228,7 @@ ace_pci_log_nhlt(
 	/* A machine without the table has nothing to list. */
 	error = drv_acpi_table_lookup("NHLT", &table, &length);
 	if (error != 0) {
-		kern_logf("ace: nhlt table absent\n");
+		kern_logf_debug(KERN_LOG_CLASS_AUDIO, "ace: nhlt table absent\n");
 
 		return;
 	}
@@ -2240,7 +2240,7 @@ ace_pci_log_nhlt(
 		return;
 	}
 
-	kern_logf("ace: nhlt %u endpoints\n", count);
+	kern_logf_debug(KERN_LOG_CLASS_AUDIO, "ace: nhlt %u endpoints\n", count);
 
 	/* Only the endpoints the parse stored can be shown. */
 	shown = count;
@@ -2250,7 +2250,7 @@ ace_pci_log_nhlt(
 	for (index = 0;
 	     index < shown;
 	     index++)
-		kern_logf("ace: nhlt ep %u link %u dev %u dir %u vbus %u\n",
+		kern_logf_debug(KERN_LOG_CLASS_AUDIO, "ace: nhlt ep %u link %u dev %u dir %u vbus %u\n",
 			  index, endpoints[index].link_type, endpoints[index].device_type,
 			  endpoints[index].direction, endpoints[index].virtual_bus);
 
