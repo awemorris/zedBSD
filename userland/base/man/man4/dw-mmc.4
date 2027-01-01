@@ -36,7 +36,7 @@ come from the properties of the node.
 When the tree names a card detect pin and the pin reads that no card is in, the
 attach fails with
 .B ENODEV
-and no disk is published.
+and no disk is published; the slot is watched all the same (see below).
 .PP
 The driver moves the data through the FIFO of the controller by programmed I/O
 and polls the raw interrupt status; it uses no DMA and takes no interrupt.
@@ -104,9 +104,9 @@ when it keeps failing.
 The card clock is not lowered for such an error: the bus was not at fault, so a
 slower clock does not cure it.
 .PP
-When the slot had a card at the boot, the kernel watches it once the root file
-system is mounted.
-When the card detect pin read that card as in, the pin is read every second,
+The kernel watches the slot once the root file system is mounted, whether or
+not a card was brought up at the boot.
+When the card detect pin has read a card that works as in, the pin is read every second,
 and a reading of no card asks the card at once; otherwise the card is asked
 every five seconds.
 The pin alone never takes the disk away.
@@ -118,8 +118,9 @@ Once nothing holds the disk any more, such as after its mounts are released,
 the disk is destroyed, and a card found in the slot is published as a new disk,
 whose partition table is read.
 A card taken out and put back is such a new disk.
-A slot that had no card at the boot is not watched, so a card put into it
-afterwards is not used until the next boot.
+A slot that had no card, or a card that did not come up, at the boot is tried
+every five seconds in the same way; while the card detect pin reads that no
+card is in, the card is not brought up.
 .PP
 When a read at a clock above the default speed fails with a data CRC, a
 missing start bit or a missing end bit, the driver first reads the failed run
@@ -145,7 +146,8 @@ the system control block that the node names.
 .B visionfive2: SD card slot not brought up: SoC blocks unavailable
 The card was published as a disk, the attach failed with this error number
 (an empty slot gives
-.BR ENODEV ),
+.BR ENODEV ;
+the slot is watched all the same),
 or the clocks and resets that the slot needs could not be brought up.
 .TP
 .B dw-mmc: controller %u unusable (%d)
@@ -194,7 +196,8 @@ A card was taken out of the slot, or put into it.
 .B vf2-mmc: the slot is not watched (%d)
 .TP
 .B mmc-slot: the slots are not watched (%d)
-The disk works, but a card taken out is not noticed until a transfer fails.
+A disk that was published works, but a card taken out is not noticed until a
+transfer fails, and a card put in is not used.
 .SH SEE ALSO
 .BR disk (4),
 .BR ramdisk (4),

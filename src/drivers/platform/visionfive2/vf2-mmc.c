@@ -93,6 +93,7 @@ static struct drv_vf2_gpio vf2_mmc_card_detect;
 static int find_slot(const struct drv_fdt *fdt, uint32_t *node, uint64_t *address, uint64_t *size);
 static int switch_slot_on(const struct drv_fdt *fdt, uint32_t node, uint64_t *clock_rate);
 static int prepare_card_detect(const struct drv_fdt *fdt, uint32_t node, int *has_detect);
+static void watch_slot(const struct drv_dw_mmc_config *config, struct disk *disk);
 static int card_present(void *context, int *present);
 static uint32_t read_number(const struct drv_fdt *fdt, uint32_t node, const char *name, uint32_t fallback);
 static int has_property(const struct drv_fdt *fdt, uint32_t node, const char *name);
@@ -100,7 +101,8 @@ static uint32_t describe_sample_phase(const struct drv_fdt *fdt, uint32_t node, 
 static void set_sample_phase(void *context, uint32_t phase);
 
 /*
- * Brings up the SD card slot and publishes its card.
+ * Brings up the SD card slot and publishes its card.  A slot that gives no
+ * disk is watched all the same, and the errno of the attach is returned.
  */
 int
 drv_vf2_mmc_attach(
@@ -108,7 +110,6 @@ drv_vf2_mmc_attach(
 	struct disk **disk)
 {
 	struct drv_dw_mmc_config config;
-	struct mmc_slot_config slot;
 	uint64_t clock_rate;
 	uint32_t phase;
 	uint64_t address;
@@ -117,6 +118,7 @@ drv_vf2_mmc_attach(
 	void *mapped;
 	int has_detect;
 	int error;
+	int watch_error;
 
 	/* Finds the slot's controller. */
 	error = find_slot(fdt, &node, &address, &size);
@@ -172,21 +174,46 @@ drv_vf2_mmc_attach(
 
 	/* Brings the card up and publishes it. */
 	error = drv_dw_mmc_attach(&config, disk);
-	if (error != 0)
-		return error;
+	if (error != 0) {
+		/* A slot without a card that works is watched for one put in later. */
+		watch_error = drv_dw_mmc_attach_empty(&config);
+		if (watch_error == 0) {
+			watch_slot(&config, NULL);
+		} else {
+			kern_logf("vf2-mmc: the slot is not watched (%d)\n", watch_error);
+		}
 
-	/* Watches the slot for the card being taken out and put back, by its detect pin when it has one. */
-	slot.unit = VF2_MMC_UNIT;
-	slot.check = drv_dw_mmc_check;
-	slot.attach = drv_dw_mmc_reattach;
-	slot.card_present = config.card_present;
-	slot.context = config.context;
-	error = mmc_slot_register(&slot, *disk);
-	if (error != 0)
-		kern_logf("vf2-mmc: the slot is not watched (%d)\n", error);
+		/* Failed: there is no disk now, for the reason the attach gave. */
+		return error;
+	}
+
+	/* Watches the slot for the card being taken out and put back. */
+	watch_slot(&config, *disk);
 
 	/* Succeeded: the slot's card is a disk. */
 	return 0;
+}
+
+/* Registers the slot with the watcher, which reads its detect pin when it has one. */
+static void
+watch_slot(
+	const struct drv_dw_mmc_config *config,
+	struct disk *disk)
+{
+	struct mmc_slot_config slot;
+	int error;
+
+	/* Describes the slot to the watcher. */
+	slot.unit = VF2_MMC_UNIT;
+	slot.check = drv_dw_mmc_check;
+	slot.attach = drv_dw_mmc_reattach;
+	slot.card_present = config->card_present;
+	slot.context = config->context;
+
+	/* Hands it over, with the disk of the card or none yet. */
+	error = mmc_slot_register(&slot, disk);
+	if (error != 0)
+		kern_logf("vf2-mmc: the slot is not watched (%d)\n", error);
 }
 
 /* Finds the enabled controller of the JH7110 whose registers are the SD slot's. */

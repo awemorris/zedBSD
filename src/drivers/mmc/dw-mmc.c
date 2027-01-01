@@ -544,7 +544,8 @@ struct dw_mmc_command {
 /*
  * One controller and the card in its slot.
  *
- * A unit is claimed by an attach and kept for the life of the system.  It
+ * A unit is claimed by an attach, or by drv_dw_mmc_attach_empty() for a slot
+ * without a card, and kept for the life of the system.  It
  * keeps the glue's description, so that the slot can be brought up again as
  * a new disk after its card was taken out.
  * Its lock serializes the commands once the disk is published, since the
@@ -552,7 +553,7 @@ struct dw_mmc_command {
  * attach touches it.
  */
 struct dw_mmc_unit {
-	/* Whether the unit is claimed by an attach. */
+	/* Whether the unit is claimed, by an attach or as an empty slot to watch. */
 	int in_use;
 
 	/* The glue's description, copied by the claim. */
@@ -699,13 +700,15 @@ struct dw_mmc_unit {
 /*
  * The controllers the driver serves.
  *
- * A slot is claimed by drv_dw_mmc_attach() and never released; the disk
- * the slot publishes points back at it through d_data.
+ * A slot is claimed by drv_dw_mmc_attach() or drv_dw_mmc_attach_empty() and
+ * never released; the disk the slot publishes points back at it through
+ * d_data.
  */
 static struct dw_mmc_unit dw_mmc_units[DRV_DW_MMC_UNIT_MAX];
 
 static uint32_t read_register(const struct dw_mmc_unit *unit, uint32_t offset);
 static void write_register(struct dw_mmc_unit *unit, uint32_t offset, uint32_t value);
+static int claim_unit(const struct drv_dw_mmc_config *config, struct dw_mmc_unit **claimed);
 static int start_deadline(uint64_t microseconds, uint64_t *deadline);
 static int deadline_passed(uint64_t deadline);
 static void pause_microseconds(uint64_t microseconds);
@@ -794,42 +797,24 @@ drv_dw_mmc_attach(
 	struct dw_mmc_unit *unit;
 	int error;
 
-	/* Refuses a description without registers or a clock. */
-	if (config == NULL || disk == NULL)
+	/* Refuses nowhere to put the disk. */
+	if (disk == NULL)
 		return EINVAL;
-	if (config->registers == NULL || config->clock_rate == 0)
-		return EINVAL;
-	if (config->unit >= DRV_DW_MMC_UNIT_MAX)
-		return EBUSY;
 
-	/* Claims the unit the glue numbered. */
-	unit = &dw_mmc_units[config->unit];
-	if (unit->in_use)
-		return EBUSY;
+	/* Takes the unit the glue numbered, with its description. */
+	error = claim_unit(config, &unit);
+	if (error != 0)
+		return error;
 
 	/* Starts without a disk, which every failure below leaves. */
 	*disk = NULL;
 
-	/* An empty slot has nothing to publish. */
+	/* An empty slot has nothing to publish; the unit is free again. */
 	error = slot_has_card(config);
-	if (error != 0)
+	if (error != 0) {
+		unit->in_use = 0;
 		return error;
-
-	/* Prepares the lock that serializes the commands, once for the unit's life. */
-	if (!unit->lock_ready) {
-		error = mutex_init(&unit->lock, LOCK_RANK_DISK, "dw-mmc");
-		if (error != 0)
-			return error;
-		unit->lock_ready = 1;
 	}
-
-	/* Takes the unit, keeps the glue's description, and clears what an earlier failed attach left. */
-	unit->in_use = 1;
-	unit->config = *config;
-	unit->dma = NULL;
-	unit->ring_ready = 0;
-	unit->bounce_ready = 0;
-	forget_card(unit);
 
 	/* Brings the card up and publishes it; a unit that failed is free again. */
 	error = bring_up_card(unit);
@@ -841,6 +826,31 @@ drv_dw_mmc_attach(
 
 	/* Succeeded: the card is a disk. */
 	*disk = unit->disk;
+	return 0;
+}
+
+/*
+ * Takes a controller whose slot had no card, or a card that did not come up,
+ * when it was attached, so that drv_dw_mmc_reattach() can bring up a card that
+ * is put in later.  The controller is not touched.
+ *
+ * Returns 0, EINVAL for a description without registers or a clock, EBUSY for
+ * a unit that is taken or outside the table, or the errno of the lock's
+ * preparation.
+ */
+int
+drv_dw_mmc_attach_empty(
+	const struct drv_dw_mmc_config *config)
+{
+	struct dw_mmc_unit *unit;
+	int error;
+
+	/* Takes the unit the glue numbered, with its description. */
+	error = claim_unit(config, &unit);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the unit is taken, without a disk. */
 	return 0;
 }
 
@@ -978,6 +988,54 @@ drv_dw_mmc_card_info(
 
 	/* Succeeded: the card's description. */
 	*card = unit->card;
+	return 0;
+}
+
+/*
+ * Checks the glue's description and takes the unit it numbered: prepares its
+ * lock, keeps the description and clears what an earlier failed attach left.
+ */
+static int
+claim_unit(
+	const struct drv_dw_mmc_config *config,
+	struct dw_mmc_unit **claimed)
+{
+	struct dw_mmc_unit *unit;
+	int error;
+
+	/* Refuses a description without registers or a clock. */
+	if (config == NULL)
+		return EINVAL;
+	if (config->registers == NULL || config->clock_rate == 0)
+		return EINVAL;
+
+	/* Refuses a unit number outside the table. */
+	if (config->unit >= DRV_DW_MMC_UNIT_MAX)
+		return EBUSY;
+
+	/* Refuses a unit that is taken. */
+	unit = &dw_mmc_units[config->unit];
+	if (unit->in_use)
+		return EBUSY;
+
+	/* Prepares the lock that serializes the commands, once for the unit's life. */
+	if (!unit->lock_ready) {
+		error = mutex_init(&unit->lock, LOCK_RANK_DISK, "dw-mmc");
+		if (error != 0)
+			return error;
+		unit->lock_ready = 1;
+	}
+
+	/* Takes the unit, keeps the glue's description, and clears what an earlier failed attach left. */
+	unit->in_use = 1;
+	unit->config = *config;
+	unit->dma = NULL;
+	unit->ring_ready = 0;
+	unit->bounce_ready = 0;
+	forget_card(unit);
+
+	/* Succeeded: the unit holds the description. */
+	*claimed = unit;
 	return 0;
 }
 
