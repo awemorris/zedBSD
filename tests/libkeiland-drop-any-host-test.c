@@ -193,6 +193,14 @@ wl_data_device_release(
 	(void)wl_data_device;
 }
 
+/* Stubs the destruction of a paste's question at the window's close. */
+void
+wl_callback_destroy(
+	struct wl_callback *wl_callback)
+{
+	(void)wl_callback;
+}
+
 /* Stubs the data device manager's destruction at the window's close. */
 void
 wl_data_device_manager_destroy(

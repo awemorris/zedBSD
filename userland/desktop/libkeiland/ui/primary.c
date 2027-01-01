@@ -21,8 +21,6 @@
 
 #include <primary-selection-unstable-v1-client-protocol.h>
 
-#include <errno.h>
-#include <poll.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -30,9 +28,6 @@
 /* The text types the window offers and takes. */
 #define PRIMARY_TYPE_UTF8	"text/plain;charset=utf-8"
 #define PRIMARY_TYPE_PLAIN	"text/plain"
-
-/* How long a paste waits for the text. */
-#define PRIMARY_RECEIVE_MS	2000U
 
 static void primary_offer(void *data, struct zwp_primary_selection_device_v1 *device, struct zwp_primary_selection_offer_v1 *offer);
 static void primary_selection(void *data, struct zwp_primary_selection_device_v1 *device, struct zwp_primary_selection_offer_v1 *offer);
@@ -127,8 +122,8 @@ kl_window_select(
 
 /*
  * Receives the primary selection's text into a buffer (a middle click):
- * the window's own directly, another client's through a pipe (read until
- * its end or PRIMARY_RECEIVE_MS).  Returns the bytes (0 for none).
+ * the window's own directly, another client's through a pipe
+ * (keiui_clipboard_receive).  Returns the bytes (0 for none).
  */
 size_t
 kl_window_paste_primary(
@@ -136,14 +131,9 @@ kl_window_paste_primary(
 	char *text,
 	size_t size)
 {
-	struct pollfd descriptor;
-	uint64_t deadline;
-	uint64_t now;
 	size_t length;
-	ssize_t got;
 	int pipes[2];
 	int error;
-	int ready;
 
 	/* The window's own text (or the only one, without the compositor's). */
 	if (window->primary_device == NULL || window->primary_source != NULL) {
@@ -155,8 +145,8 @@ kl_window_paste_primary(
 		return length;
 	}
 
-	/* No text to receive. */
-	if (window->primary_offer == NULL || !window->primary_offer_text)
+	/* No text to receive, or asked from inside another paste's wait. */
+	if (window->primary_offer == NULL || !window->primary_offer_text || window->paste_asking)
 		return 0;
 
 	/* The pipe; its writing end goes to the offer's client. */
@@ -167,31 +157,8 @@ kl_window_paste_primary(
 	close(pipes[1]);
 	(void)wl_display_flush(window->display);
 
-	/* The data, until the writer closes (or the time is up). */
-	length = 0;
-	deadline = keiui_clock_ms() + PRIMARY_RECEIVE_MS;
-	while (length < size) {
-		/* The time is up. */
-		now = keiui_clock_ms();
-		if (now >= deadline)
-			break;
-
-		/* The pipe becomes readable. */
-		descriptor.fd = pipes[0];
-		descriptor.events = POLLIN;
-		descriptor.revents = 0;
-		ready = poll(&descriptor, 1, 100);
-		if (ready <= 0)
-			continue;
-
-		/* What came; nothing more is the end. */
-		got = read(pipes[0], text + length, size - length);
-		if (got <= 0)
-			break;
-		length += (size_t)got;
-	}
-
-	/* The reading end goes. */
+	/* The data, and the reading end goes. */
+	length = keiui_clipboard_receive(window, pipes[0], KL_SELECTION_PRIMARY, text, size);
 	close(pipes[0]);
 
 	/* Succeeded: the bytes received. */
