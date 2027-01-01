@@ -59,6 +59,7 @@
 #include <sys/sysctl.h>
 #include <sys/wait.h>
 #include <syslog.h>
+#include <termios.h>
 #include <time.h>
 #include <unistd.h>
 #include <uapi/system.h>
@@ -89,6 +90,9 @@
 
 /* How long, in milliseconds, the line stays on the text console before the first desktop of a boot. */
 #define MAIN_BANNER_WAIT_MS	1000LL
+
+/* Ctrl-C, which asks for the console's login while the line is there. */
+#define MAIN_INTERRUPT_BYTE	0x03
 
 /* The kernel's count of GPU devices whose node is still on its way. */
 #define MAIN_GPU_ATTACHING_SYSCTL	"hw.gpu.attaching"
@@ -175,7 +179,8 @@ static enum main_gpu main_gpu_decide(unsigned recoveries);
 static int main_gpu_probe(void);
 static int main_probe_open(const char *path, int flags);
 static int main_stop_wait(long long milliseconds);
-static void main_boot_banner(void);
+static int main_boot_banner(void);
+static int main_wait_interrupt(int console, long long milliseconds);
 static int main_read_line(int descriptor, char *line, size_t size, int timeout_ms, int serve_seat);
 
 /*
@@ -204,6 +209,7 @@ main(
 	uid_t uid;
 	int error;
 	int ready;
+	int interrupted;
 
 	/* Only root can give devices away and start sessions as other users. */
 	uid = geteuid();
@@ -279,7 +285,15 @@ main(
 	sessiond_session_left();
 
 	/* The system names itself on the text console before the first desktop of the boot. */
-	main_boot_banner();
+	interrupted = main_boot_banner();
+
+	/* Ctrl-C under the line: no desktop, and init starts the console's getty when this exits. */
+	if (interrupted) {
+		sessiond_log("SESSIOND CONSOLE reason=interrupt");
+		main_desktop_mark("refused");
+		sessiond_seat_restore();
+		return 0;
+	}
 
 	/* The account /etc/keiland/autologin names is logged in once at boot; its Log Out brings the greeter. */
 	memset(&account, 0, sizeof(account));
@@ -1310,25 +1324,32 @@ main_stop_wait(
  * meant.  Init's mark of the boot's first desktop keeps a Log Out and a
  * sessiond started again from showing it.  A console kept off the screen
  * (kmsg=quiet) shows nothing, so there is no wait either.
+ *
+ * Returns 1 when Ctrl-C was typed meanwhile: the console's login is wanted
+ * instead of a desktop.  Else 0.
  */
-static void
+static int
 main_boot_banner(
 	void)
 {
 	char banner[MAIN_BANNER_MAX];
 	char line[MAIN_BANNER_MAX + 2U];
 	char kmsg[32];
+	struct termios saved;
+	struct termios typed;
 	size_t size;
 	ssize_t written;
 	int descriptor;
 	int length;
 	int differs;
+	int interrupted;
+	int changed;
 	int error;
 
 	/* Only before the first desktop of the boot. */
 	error = access(KERN_INIT_DESKTOP_SHOWN, F_OK);
 	if (error == 0)
-		return;
+		return 0;
 
 	/* A quiet boot keeps the text console off the screen. */
 	memset(kmsg, 0, sizeof(kmsg));
@@ -1336,28 +1357,103 @@ main_boot_banner(
 	error = sysctlbyname(MAIN_KMSG_SYSCTL, kmsg, &size, NULL, 0);
 	differs = strcmp(kmsg, "quiet");
 	if (error == 0 && differs == 0)
-		return;
+		return 0;
 
 	/* The kernel's line; an older kernel does not give it. */
 	memset(banner, 0, sizeof(banner));
 	size = sizeof(banner) - 1U;
 	error = sysctlbyname(MAIN_BANNER_SYSCTL, banner, &size, NULL, 0);
 	if (error != 0 || banner[0] == '\0')
-		return;
+		return 0;
 
-	/* The console the line goes to. */
-	descriptor = open(MAIN_CONSOLE_PATH, O_WRONLY | O_NOCTTY | O_CLOEXEC);
+	/* The console the line goes to, and the keys come from. */
+	descriptor = open(MAIN_CONSOLE_PATH, O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
 	if (descriptor < 0)
-		return;
+		return 0;
 
-	/* The line under an empty one, in one write. */
+	/* Each key as it is typed, unseen, and Ctrl-C as a byte: it signals no one here. */
+	changed = 0;
+	error = tcgetattr(descriptor, &saved);
+	if (error == 0) {
+		typed = saved;
+		typed.c_lflag &= ~(tcflag_t)(ECHO | ICANON | IEXTEN | ISIG);
+		typed.c_cc[VMIN] = 1;
+		typed.c_cc[VTIME] = 0;
+		error = tcsetattr(descriptor, TCSANOW, &typed);
+		if (error == 0)
+			changed = 1;
+	}
+
+	/* The line under an empty one, in one write, then time to read it. */
 	length = snprintf(line, sizeof(line), "\n%s\n", banner);
 	written = write(descriptor, line, (size_t)length);
-	(void)close(descriptor);
-	if (written != (ssize_t)length)
-		return;
+	interrupted = 0;
+	if (written == (ssize_t)length) {
+		sessiond_log("SESSIOND BANNER at_ms=%lld", sessiond_milliseconds());
+		interrupted = main_wait_interrupt(changed ? descriptor : -1, MAIN_BANNER_WAIT_MS);
+	}
 
-	/* Time to read it, or until sessiond is asked to stop. */
-	sessiond_log("SESSIOND BANNER at_ms=%lld", sessiond_milliseconds());
-	(void)main_stop_wait(MAIN_BANNER_WAIT_MS);
+	/* The console as it was, however the wait ended. */
+	if (changed)
+		(void)tcsetattr(descriptor, TCSANOW, &saved);
+	(void)close(descriptor);
+
+	/* Whether the console's login is wanted. */
+	return interrupted;
+}
+
+/*
+ * Waits up to the time for Ctrl-C on the console (-1: no console to listen
+ * to) or for sessiond to be asked to stop.  Other keys are dropped, as the
+ * getty drops what was typed before its prompt.  Returns 1 for Ctrl-C, else 0;
+ * a request to stop comes before a Ctrl-C.
+ */
+static int
+main_wait_interrupt(
+	int console,
+	long long milliseconds)
+{
+	struct pollfd entries[2];
+	char bytes[32];
+	const char *found;
+	long long deadline;
+	long long left;
+	ssize_t count;
+	int stop;
+	int ready;
+
+	/* Until the time is up, a stop or Ctrl-C. */
+	deadline = sessiond_milliseconds() + milliseconds;
+	for (;;) {
+		if (sessiond_stopping)
+			return 0;
+		left = deadline - sessiond_milliseconds();
+		if (left <= 0)
+			return 0;
+
+		/* The stop pipe wakes the wait; without one it looks again every 100 ms.  poll passes over -1. */
+		stop = sessiond_stop_fd();
+		if (stop < 0 && left > 100)
+			left = 100;
+		memset(entries, 0, sizeof(entries));
+		entries[0].fd = stop;
+		entries[0].events = POLLIN;
+		entries[1].fd = console;
+		entries[1].events = POLLIN;
+		ready = poll(entries, 2, (int)left);
+		if (ready <= 0 || entries[1].revents == 0)
+			continue;
+
+		/* What was typed; a console that cannot be read is listened to no more. */
+		count = read(console, bytes, sizeof(bytes));
+		if (count < 0 && (errno == EAGAIN || errno == EINTR))
+			continue;
+		if (count <= 0) {
+			console = -1;
+			continue;
+		}
+		found = memchr(bytes, MAIN_INTERRUPT_BYTE, (size_t)count);
+		if (found != NULL && !sessiond_stopping)
+			return 1;
+	}
 }

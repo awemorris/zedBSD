@@ -176,7 +176,8 @@ rounds:
    login screen has the display, or when its first start failed. Before that,
    and only then, `sessiond` shows the system's line (`kern.banner`) on the
    text console for one second (not with `kmsg=quiet`), so the second round
-   starts that much later. Init starts
+   starts that much later; Ctrl-C in that second gives the boot to the
+   console's login. Init starts
    the round when the mark exists, when no `desktop` service runs any more,
    or after 30 seconds. A boot whose login is the console getty starts the
    round at once.

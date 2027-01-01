@@ -9,7 +9,7 @@
 
 /*
  * Host test of the line sessiond shows on the text console before the first
- * desktop of a boot: userland/desktop/sessiond/main.c, unchanged.
+ * desktop of a boot, and of Ctrl-C under it: userland/desktop/sessiond/main.c, unchanged.
  *
  * The mark of the desktop, the kernel's variables, the console and the clock
  * are the test's own, and sessiond's main is never run.  It is built and run
@@ -26,6 +26,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <termios.h>
 #include <time.h>
 #include <unistd.h>
 #include <uapi/system.h>
@@ -55,6 +56,12 @@ static const char *banner_value;
 static int console_there;
 static long long stop_at;
 
+/* What is typed on the console and when (-1: nothing), whether its settings can be read, and a broken console. */
+static long long typed_at;
+static const char *typed_text;
+static int settings_there;
+static int console_broken;
+
 /* The pretended time in milliseconds, and what reached the console and when. */
 static long long now_ms;
 static char console_text[512];
@@ -63,11 +70,19 @@ static int console_writes;
 static int console_closed;
 static long long written_at;
 
+/* The console's settings now, those of the moment the line came, and how often they were changed. */
+static struct termios console_settings;
+static struct termios settings_at_line;
+static int settings_changes;
+
 static int test_access(const char *path, int mode);
 static int test_sysctlbyname(const char *name, void *value, size_t *size, const void *new_value, size_t new_size);
 static int test_open(const char *path, int flags, ...);
 static ssize_t test_write(int descriptor, const void *bytes, size_t size);
 static int test_close(int descriptor);
+static ssize_t test_read(int descriptor, void *bytes, size_t size);
+static int test_tcgetattr(int descriptor, struct termios *settings);
+static int test_tcsetattr(int descriptor, int action, const struct termios *settings);
 static int test_poll(struct pollfd *entries, nfds_t count, int milliseconds);
 static int test_nanosleep(const struct timespec *wanted, struct timespec *left);
 static int test_clock_gettime(clockid_t clock, struct timespec *result);
@@ -79,6 +94,12 @@ static void case_quiet(void);
 static void case_no_line(void);
 static void case_no_console(void);
 static void case_stopped(int pipe_there);
+static void case_interrupt(int pipe_there);
+static void case_other_keys(void);
+static void case_stop_wins(void);
+static void case_no_settings(void);
+static void case_broken_console(void);
+static void check_settings_back(void);
 
 /* The included source meets the test's calls, not the system's. */
 #define access test_access
@@ -86,6 +107,9 @@ static void case_stopped(int pipe_there);
 #define open test_open
 #define write test_write
 #define close test_close
+#define read test_read
+#define tcgetattr test_tcgetattr
+#define tcsetattr test_tcsetattr
 #define poll test_poll
 #define nanosleep test_nanosleep
 #define clock_gettime test_clock_gettime
@@ -100,6 +124,9 @@ static void case_stopped(int pipe_there);
 #undef open
 #undef write
 #undef close
+#undef read
+#undef tcgetattr
+#undef tcsetattr
 #undef poll
 #undef nanosleep
 #undef clock_gettime
@@ -119,6 +146,12 @@ main(
 	case_no_console();
 	case_stopped(1);
 	case_stopped(0);
+	case_interrupt(1);
+	case_interrupt(0);
+	case_other_keys();
+	case_stop_wins();
+	case_no_settings();
+	case_broken_console();
 
 	/* Reports the failed checks. */
 	if (failures != 0) {
@@ -221,6 +254,7 @@ test_write(
 	}
 	console_writes++;
 	written_at = now_ms;
+	settings_at_line = console_settings;
 	return (ssize_t)size;
 }
 
@@ -234,19 +268,90 @@ test_close(
 	return 0;
 }
 
-/* Waits in the pretended time; the stop pipe wakes it when the stop comes. */
+/* Gives what was typed, once. */
+static ssize_t
+test_read(
+	int descriptor,
+	void *bytes,
+	size_t size)
+{
+	size_t length;
+
+	CHECK(descriptor == CONSOLE_DESCRIPTOR, "only the console is read");
+	if (console_broken) {
+		errno = EIO;
+		return -1;
+	}
+	length = strlen(typed_text);
+	if (length > size)
+		length = size;
+	memcpy(bytes, typed_text, length);
+	typed_at = -1;
+	return (ssize_t)length;
+}
+
+/* Gives the console's settings. */
+static int
+test_tcgetattr(
+	int descriptor,
+	struct termios *settings)
+{
+	CHECK(descriptor == CONSOLE_DESCRIPTOR, "the settings are the console's");
+	if (!settings_there) {
+		errno = ENOTTY;
+		return -1;
+	}
+	*settings = console_settings;
+	return 0;
+}
+
+/* Changes the console's settings. */
+static int
+test_tcsetattr(
+	int descriptor,
+	int action,
+	const struct termios *settings)
+{
+	(void)action;
+	CHECK(descriptor == CONSOLE_DESCRIPTOR, "the settings changed are the console's");
+	console_settings = *settings;
+	settings_changes++;
+	return 0;
+}
+
+/* Waits in the pretended time; the stop pipe and the console's keys wake it. */
 static int
 test_poll(
 	struct pollfd *entries,
 	nfds_t count,
 	int milliseconds)
 {
-	(void)count;
+	nfds_t index;
+	int ready;
+
+	/* A key already typed, or a broken console, is there at once; else the time goes by up to what comes first. */
+	for (index = 0; index < count; index++) {
+		entries[index].revents = 0;
+		if (entries[index].fd == CONSOLE_DESCRIPTOR && typed_at >= 0 && typed_at - now_ms < milliseconds)
+			milliseconds = typed_at > now_ms ? (int)(typed_at - now_ms) : 0;
+		if (entries[index].fd == CONSOLE_DESCRIPTOR && console_broken)
+			milliseconds = 0;
+	}
 	pass_time(milliseconds);
-	if (!sessiond_stopping)
-		return 0;
-	entries[0].revents = POLLIN;
-	return 1;
+
+	/* What woke the wait. */
+	ready = 0;
+	for (index = 0; index < count; index++) {
+		if (entries[index].fd == 3 && sessiond_stopping)
+			entries[index].revents = POLLIN;
+		if (entries[index].fd == CONSOLE_DESCRIPTOR && typed_at >= 0 && now_ms >= typed_at)
+			entries[index].revents = POLLIN;
+		if (entries[index].fd == CONSOLE_DESCRIPTOR && console_broken)
+			entries[index].revents = POLLERR;
+		if (entries[index].revents != 0)
+			ready++;
+	}
+	return ready;
 }
 
 /* Sleeps in the pretended time. */
@@ -295,6 +400,14 @@ reset(
 	banner_value = BANNER_LINE;
 	console_there = 1;
 	stop_at = -1;
+	typed_at = -1;
+	typed_text = "";
+	settings_there = 1;
+	console_broken = 0;
+	memset(&console_settings, 0, sizeof(console_settings));
+	console_settings.c_lflag = ECHO | ICANON | IEXTEN | ISIG;
+	console_settings.c_cc[VMIN] = 7;
+	settings_changes = 0;
 	now_ms = 5000;
 	memset(console_text, 0, sizeof(console_text));
 	console_used = 0;
@@ -311,25 +424,30 @@ static void
 case_first_desktop(
 	void)
 {
+	int interrupted;
 	int differs;
 
 	reset();
-	main_boot_banner();
+	interrupted = main_boot_banner();
+	CHECK(!interrupted, "no Ctrl-C: a desktop");
 	differs = strcmp(console_text, "\n" BANNER_LINE "\n");
 	CHECK(differs == 0, "first desktop: the line under an empty one");
 	CHECK(console_writes == 1, "first desktop: one write");
 	CHECK(console_closed == 1, "first desktop: the console is closed");
 	CHECK(written_at == 5000, "first desktop: the line comes at once");
 	CHECK(now_ms == 6000, "first desktop: a second passes");
+	check_settings_back();
 
 	/* The debug boot has its console on the screen too, and a kernel without the variable. */
 	reset();
 	kmsg_value = "console";
-	main_boot_banner();
+	interrupted = main_boot_banner();
+	CHECK(!interrupted, "no Ctrl-C: a desktop");
 	CHECK(console_writes == 1 && now_ms == 6000, "debug boot: the line and the second");
 	reset();
 	kmsg_value = NULL;
-	main_boot_banner();
+	interrupted = main_boot_banner();
+	CHECK(!interrupted, "no Ctrl-C: a desktop");
 	CHECK(console_writes == 1 && now_ms == 6000, "no kern.boot.kmsg: the line and the second");
 }
 
@@ -338,9 +456,12 @@ static void
 case_shown_once(
 	void)
 {
+	int interrupted;
+
 	reset();
 	mark_there = 1;
-	main_boot_banner();
+	interrupted = main_boot_banner();
+	CHECK(!interrupted, "no Ctrl-C: a desktop");
 	CHECK(console_writes == 0, "after a desktop: no line");
 	CHECK(now_ms == 5000, "after a desktop: no wait");
 }
@@ -350,9 +471,12 @@ static void
 case_quiet(
 	void)
 {
+	int interrupted;
+
 	reset();
 	kmsg_value = "quiet";
-	main_boot_banner();
+	interrupted = main_boot_banner();
+	CHECK(!interrupted, "no Ctrl-C: a desktop");
 	CHECK(console_writes == 0, "quiet boot: no line");
 	CHECK(now_ms == 5000, "quiet boot: no wait");
 }
@@ -362,13 +486,17 @@ static void
 case_no_line(
 	void)
 {
+	int interrupted;
+
 	reset();
 	banner_value = NULL;
-	main_boot_banner();
+	interrupted = main_boot_banner();
+	CHECK(!interrupted, "no Ctrl-C: a desktop");
 	CHECK(console_writes == 0 && now_ms == 5000, "no kern.banner: no line and no wait");
 	reset();
 	banner_value = "";
-	main_boot_banner();
+	interrupted = main_boot_banner();
+	CHECK(!interrupted, "no Ctrl-C: a desktop");
 	CHECK(console_writes == 0 && now_ms == 5000, "empty kern.banner: no line and no wait");
 }
 
@@ -377,9 +505,12 @@ static void
 case_no_console(
 	void)
 {
+	int interrupted;
+
 	reset();
 	console_there = 0;
-	main_boot_banner();
+	interrupted = main_boot_banner();
+	CHECK(!interrupted, "no Ctrl-C: a desktop");
 	CHECK(console_writes == 0 && now_ms == 5000, "no console: no line and no wait");
 }
 
@@ -388,11 +519,115 @@ static void
 case_stopped(
 	int pipe_there)
 {
+	int interrupted;
+
 	reset();
 	if (!pipe_there)
 		main_stop_pipe[0] = -1;
 	stop_at = 5300;
-	main_boot_banner();
+	interrupted = main_boot_banner();
+	CHECK(!interrupted, "no Ctrl-C: a desktop");
 	CHECK(console_writes == 1, "stopped: the line was shown");
 	CHECK(now_ms == 5300, "stopped: the wait ends with the request");
+	check_settings_back();
+}
+
+/* Ctrl-C under the line: the console's login, at once, with the stop pipe and without it. */
+static void
+case_interrupt(
+	int pipe_there)
+{
+	int interrupted;
+
+	reset();
+	if (!pipe_there)
+		main_stop_pipe[0] = -1;
+	typed_at = 5400;
+	typed_text = "\003";
+	interrupted = main_boot_banner();
+	CHECK(interrupted == 1, "Ctrl-C: the console is wanted");
+	CHECK(now_ms == 5400, "Ctrl-C: the wait ends with it");
+	CHECK((settings_at_line.c_lflag & (ECHO | ICANON | ISIG)) == 0, "Ctrl-C: it is a byte, unseen, when the line comes");
+	CHECK(console_closed == 1, "Ctrl-C: the console is closed");
+	check_settings_back();
+
+	/* Among other keys too, and when it was typed by the time the wait begins. */
+	reset();
+	typed_at = 5000;
+	typed_text = "ab\003c";
+	interrupted = main_boot_banner();
+	CHECK(interrupted == 1 && now_ms == 5000, "Ctrl-C among other keys");
+	check_settings_back();
+}
+
+/* Other keys change nothing. */
+static void
+case_other_keys(
+	void)
+{
+	int interrupted;
+
+	reset();
+	typed_at = 5400;
+	typed_text = "abc\r";
+	interrupted = main_boot_banner();
+	CHECK(!interrupted, "other keys: a desktop");
+	CHECK(now_ms == 6000, "other keys: the whole second");
+	check_settings_back();
+}
+
+/* A request to stop at the same moment wins over Ctrl-C. */
+static void
+case_stop_wins(
+	void)
+{
+	int interrupted;
+
+	reset();
+	stop_at = 5300;
+	typed_at = 5300;
+	typed_text = "\003";
+	interrupted = main_boot_banner();
+	CHECK(!interrupted, "stop and Ctrl-C: the stop wins");
+	check_settings_back();
+}
+
+/* A console whose settings cannot be read: the line and the second, and no keys. */
+static void
+case_no_settings(
+	void)
+{
+	int interrupted;
+
+	reset();
+	settings_there = 0;
+	typed_at = 5400;
+	typed_text = "\003";
+	interrupted = main_boot_banner();
+	CHECK(!interrupted && now_ms == 6000, "no settings: the line and the whole second");
+	CHECK(settings_changes == 0, "no settings: none are changed");
+}
+
+/* A console that fails is listened to no more, and the second goes by. */
+static void
+case_broken_console(
+	void)
+{
+	int interrupted;
+
+	reset();
+	console_broken = 1;
+	interrupted = main_boot_banner();
+	CHECK(!interrupted && now_ms == 6000, "broken console: the whole second");
+	check_settings_back();
+}
+
+/* Checks that the console has the settings the case began with. */
+static void
+check_settings_back(
+	void)
+{
+	CHECK(settings_changes == 2, "the settings are changed and given back");
+	CHECK(console_settings.c_lflag == (ECHO | ICANON | IEXTEN | ISIG), "the modes are as before");
+	CHECK(console_settings.c_cc[VMIN] == 7, "the characters are as before");
 }
