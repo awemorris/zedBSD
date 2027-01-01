@@ -2338,6 +2338,7 @@ position_min_content_under(
 	held->containing = tree->containing_height;
 	held->definite = tree->containing_height_definite;
 	held->indefinite = box->height_indefinite;
+	held->around = layout_given_around(tree, box);
 }
 
 /*
@@ -2448,6 +2449,7 @@ position_min_content_kept(
 {
 	struct css_length sizes[5];
 	struct layout_kept_narrow held;
+	uint64_t around;
 	int fits;
 	int same;
 	int read;
@@ -2461,6 +2463,7 @@ position_min_content_kept(
 
 	/* What the box's layout reads, and the sizes it has now. */
 	position_min_content_sizes(box, sizes);
+	around = layout_given_around(tree, box);
 	read = position_height_read(tree, box);
 
 	/* The first that holds; the content is walked for its heights once at most. */
@@ -2468,7 +2471,7 @@ position_min_content_kept(
 	walked = 0;
 	for (place = 0; place < LAYOUT_KEPT_NARROW; place++) {
 		fits = position_min_content_fits(box, &box->min_content[place], sizes);
-		if (!fits)
+		if (!fits || box->min_content[place].around != around)
 			continue;
 		same = position_min_content_same_heights(tree, box, &box->min_content[place], sizes, read);
 		if (!same) {
@@ -2689,6 +2692,7 @@ position_max_content_key(
 {
 	const struct css_style *style;
 	uint64_t key;
+	uint64_t around;
 	float ratio;
 	uint32_t bits;
 	int read;
@@ -2701,25 +2705,15 @@ position_max_content_key(
 	key = position_fold_length(key, &style->max_width);
 	key = layout_trace_fold(key, (uint64_t)style->box_sizing);
 	key = layout_trace_fold(key, (uint64_t)style->writing_mode);
-	key = layout_trace_fold(key, (uint64_t)tree->logical_mode);
 
 	/* The ratio, by its bits. */
 	ratio = style->aspect_ratio;
 	memcpy(&bits, &ratio, sizeof(bits));
 	key = layout_trace_fold(key, bits);
 
-	/* A width limit set aside still bounds the repeated tracks of a grid. */
-	key = layout_trace_fold(key, (uint64_t)box->max_width_hidden);
-	if (box->max_width_hidden)
-		key = layout_trace_fold(key, (uint64_t)(int64_t)box->max_width_aside);
-	key = layout_trace_fold(key, (uint64_t)box->min_width_hidden);
-	if (box->min_width_hidden)
-		key = layout_trace_fold(key, (uint64_t)(int64_t)box->min_width_aside);
-
-	/* An item laid out along its row has the row's room. */
-	key = layout_trace_fold(key, (uint64_t)box->grid_orthogonal);
-	if (box->grid_orthogonal)
-		key = layout_trace_fold(key, (uint64_t)(int64_t)box->grid_room);
+	/* What is around the box. */
+	around = layout_given_around(tree, box);
+	key = layout_trace_fold(key, around);
 	*rest = key;
 
 	/* The box's own heights. */

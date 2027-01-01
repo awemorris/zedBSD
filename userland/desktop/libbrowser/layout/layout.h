@@ -324,6 +324,8 @@ struct layout_kept_narrow {
 	layout_unit containing;
 	int definite;
 	int indefinite;
+	/* What is around the box (layout_given_around). */
+	uint64_t around;
 	layout_unit box;
 };
 
@@ -2745,6 +2747,8 @@ layout_unit layout_measured_width(const struct layout_box *box, int narrow);
 int layout_grid_item(struct layout_tree *tree, struct layout_box *child, layout_unit width);
 int layout_block_kept(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width);
 void layout_flex_memo_check(const struct layout_box *box);
+/* Makes a number of what a layout of a box reads of its surroundings besides its room and its containing block's height (given.c). */
+uint64_t layout_given_around(const struct layout_tree *tree, const struct layout_box *box);
 /* Whether the layouts left out of a flex container are made all the same and compared (BROWSER_LAYOUT_MEMO_VERIFY). */
 int layout_memo_verifying(void);
 void layout_multicol_uncut(struct layout_box *box, int depth);

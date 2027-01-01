@@ -400,8 +400,7 @@ flex_memo_context(
 	int narrow;
 	int narrowest_width;
 	int free_widths;
-	layout_unit limit_basis;
-	int limit_found;
+	uint64_t around;
 
 	/* An indefinite containing height is never read, so its stale value must not split the records. */
 	definite = heightless ? 0 : tree->containing_height_definite;
@@ -409,7 +408,6 @@ flex_memo_context(
 	context = FLEX_MEMO_SEED;
 	context = flex_hash(context, &shrink, sizeof(shrink));
 	context = flex_hash(context, &room, sizeof(room));
-	context = flex_hash(context, &tree->logical_mode, sizeof(tree->logical_mode));
 
 	/* Of the depth of the measurements a layout reads only what these say, so the same layout at another depth keys alike. */
 	measuring = tree->measuring != 0;
@@ -420,34 +418,8 @@ flex_memo_context(
 	context = flex_hash(context, &narrowest_width, sizeof(narrowest_width));
 	context = flex_hash(context, &height, sizeof(height));
 	context = flex_hash(context, &definite, sizeof(definite));
-	context = flex_hash(context, &child->table_wrapper_height, sizeof(child->table_wrapper_height));
-	context = flex_hash(context, &child->grid_orthogonal, sizeof(child->grid_orthogonal));
-	context = flex_hash(context, &child->grid_room, sizeof(child->grid_room));
-	context = flex_hash(context, &child->max_width_hidden, sizeof(child->max_width_hidden));
-
-	/*
-	 * A grid's percentage limits of its height are of its parent's height as written, which a container may have
-	 * overridden for this layout and which the containing height above does not say.
-	 */
-	if ((child->style->display == CSS_DISPLAY_GRID || child->style->display == CSS_DISPLAY_INLINE_GRID) &&
-	    (css_length_relative(&child->style->min_height) || css_length_relative(&child->style->max_height) ||
-	    css_length_relative(&child->style->min_width) || css_length_relative(&child->style->max_width))) {
-		limit_basis = 0;
-		limit_found = layout_grid_parent_height(tree, child, &limit_basis);
-		context = flex_hash(context, &limit_found, sizeof(limit_found));
-		context = flex_hash(context, &limit_basis, sizeof(limit_basis));
-	}
-
-	/*
-	 * The repeated tracks of a grid read its percentage limits of the width of the box it is in, which may not be the
-	 * room.  The limits of a vertical item's height are the ones of its width once it has its logical style.
-	 */
-	limit_found = css_length_relative(&child->style->min_width) || css_length_relative(&child->style->max_width);
-	if (child->style->writing_mode != CSS_WRITING_HORIZONTAL_TB &&
-	    (css_length_relative(&child->style->min_height) || css_length_relative(&child->style->max_height)))
-		limit_found = 1;
-	if (child->parent != NULL && limit_found)
-		context = flex_hash(context, &child->parent->width, sizeof(child->parent->width));
+	around = layout_given_around(tree, child);
+	context = flex_hash(context, &around, sizeof(around));
 	free_widths = tree->max_content_level != 0 && tree->measuring == tree->max_content_level;
 	return flex_hash(context, &free_widths, sizeof(free_widths));
 }
