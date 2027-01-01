@@ -242,8 +242,18 @@ struct input_absinfo {
 #define ABS_MT_SLOT		0x2f
 #define ABS_MT_POSITION_X	0x35
 #define ABS_MT_POSITION_Y	0x36
+#define ABS_MT_TOOL_TYPE	0x37
 #define ABS_MT_TRACKING_ID	0x39
 #define ABS_MAX		0x3f
+
+/*
+ * What touches in a slot (ABS_MT_TOOL_TYPE).  A touch pad's palm is a
+ * contact that the pad does not take for a finger: a reader moves, taps and
+ * scrolls nothing with it, and BTN_TOUCH, BTN_TOOL_* and ABS_X/ABS_Y leave it
+ * out.  It may become a finger, and a finger a palm, within one contact.
+ */
+#define MT_TOOL_FINGER	0x00
+#define MT_TOOL_PALM	0x02
 
 #define REP_DELAY	0x00
 #define REP_PERIOD	0x01

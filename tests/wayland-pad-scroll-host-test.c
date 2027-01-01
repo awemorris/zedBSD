@@ -18,7 +18,8 @@
  *
  * Two fingers from the bottom or the top edge are that edge's gesture only
  * when they rested half a second where they landed; others scroll, by the
- * travel held back too.
+ * travel held back too.  Contacts that the pad takes for palms do nothing,
+ * but the time one rested at the edge counts once it becomes a finger.
  *
  * Run by tests/wayland-pad-scroll-host-test.sh.
  */
@@ -61,6 +62,13 @@ static unsigned test_begins;
 static unsigned test_edges;
 static unsigned test_edge_rest;
 
+/* The pointer's motions and the buttons' changes of the last case, and the last button. */
+static unsigned test_motions;
+static long long test_motion_x;
+static long long test_motion_y;
+static unsigned test_buttons;
+static uint32_t test_button;
+
 /* The place of each finger, in the pad's units (the third is only for a finger more). */
 static int32_t test_x[3];
 static int32_t test_y[3];
@@ -81,6 +89,8 @@ int kwl_log_frames(struct kwl_server *server) { (void)server; return 0; }
 int kwl_system_dialog_holds(struct kwl_server *server) { (void)server; return test_dialog; }
 void kwl_seat_frame(struct kwl_server *server) { (void)server; }
 unsigned kwl_bar_popups_open(void) { return 0U; }
+int kwl_menu_is_open(void) { return 0; }
+int kwl_keyboard_at(int32_t x, int32_t y) { (void)x; (void)y; return 0; }
 void kwl_seat_button(struct kwl_server *server, uint32_t time, uint32_t button, uint32_t state) { (void)server; (void)time; (void)button; (void)state; }
 void kwl_greeter_pad_scroll(struct kwl_server *server, int64_t down_um) { (void)server; (void)down_um; }
 void kwl_greeter_pad_end(struct kwl_server *server, int64_t gesture_up_um) { (void)server; (void)gesture_up_um; }
@@ -180,6 +190,15 @@ report(void)
 			test_gesture = action->gesture;
 			test_begins++;
 		}
+		if (action->kind == KWL_TOUCHPAD_MOTION) {
+			test_motions++;
+			test_motion_x += action->dx;
+			test_motion_y += action->dy;
+		}
+		if (action->kind == KWL_TOUCHPAD_BUTTON) {
+			test_buttons++;
+			test_button = action->button;
+		}
 		if (action->kind == KWL_TOUCHPAD_EDGE) {
 			test_edges++;
 			test_edge_rest = action->rest_ms;
@@ -203,6 +222,33 @@ finger_down(
 	test_y[slot] = y;
 	kwl_touchpad_event(&test_pad, 3U, 0x2fU, slot);
 	kwl_touchpad_event(&test_pad, 3U, 0x39U, ++test_tracking);
+	kwl_touchpad_event(&test_pad, 3U, 0x35U, x);
+	kwl_touchpad_event(&test_pad, 3U, 0x36U, y);
+}
+
+/* Sets one palm down at a place, its own slot. */
+static void
+palm_down(
+	int slot,
+	int32_t x,
+	int32_t y)
+{
+	finger_down(slot, x, y);
+	kwl_touchpad_event(&test_pad, 3U, 0x37U, 2);
+}
+
+/* Makes a palm a finger (0) or a finger a palm (2) at a place. */
+static void
+retool(
+	int slot,
+	int32_t tool,
+	int32_t x,
+	int32_t y)
+{
+	test_x[slot] = x;
+	test_y[slot] = y;
+	kwl_touchpad_event(&test_pad, 3U, 0x2fU, slot);
+	kwl_touchpad_event(&test_pad, 3U, 0x37U, tool);
 	kwl_touchpad_event(&test_pad, 3U, 0x35U, x);
 	kwl_touchpad_event(&test_pad, 3U, 0x36U, y);
 }
@@ -249,6 +295,11 @@ counts_clear(void)
 	test_begins = 0U;
 	test_edges = 0U;
 	test_edge_rest = 0U;
+	test_motions = 0U;
+	test_motion_x = 0;
+	test_motion_y = 0;
+	test_buttons = 0U;
+	test_button = 0U;
 	test_seat_rests = 0U;
 	test_seat_scrolls = 0U;
 	test_seat_stops = 0U;
@@ -819,6 +870,331 @@ test_edge_sides(void)
 	}
 }
 
+/* Two palms that landed first_ms apart at a place by an edge, rested, and became fingers 2 mm further in, late_ms apart; then 20 mm inward and the lift. */
+static void
+palm_swipe(
+	const struct edge_case *edge,
+	int32_t in,
+	unsigned first_ms,
+	unsigned rest_ms,
+	unsigned finger_ms,
+	unsigned late_ms)
+{
+	int32_t place;
+	unsigned step;
+
+	/* The palms, which do nothing. */
+	begin(1);
+	place = edge->start + edge->way * in;
+	palm_down(0, 400, place);
+	report();
+	test_now += first_ms;
+	palm_down(1, 500, place);
+	report();
+	test_now += rest_ms;
+	check(test_rests == 0U && test_motions == 0U && test_begins == 0U, "palms that rest do nothing", (double)test_motions);
+
+	/* They become fingers and may rest on as such. */
+	place += edge->way * 20;
+	retool(0, 0, 400, place);
+	report();
+	test_now += late_ms;
+	retool(1, 0, 500, place);
+	report();
+	test_now += finger_ms;
+	for (step = 0U; step < 10U; step++)
+		move_both(0, edge->way * 20);
+	lift_two();
+}
+
+/* Palms' rest counts at the edges once they are fingers, and palms do nothing else. */
+static void
+test_palms(void)
+{
+	const struct edge_case *edge;
+	unsigned side;
+	unsigned step;
+
+	for (side = 0U; side < 2U; side++) {
+		edge = &edge_cases[side];
+
+		/* Rested 0.6 s as palms; 0.3 s; 0.3 s as palms and 0.3 s as fingers. */
+		palm_swipe(edge, 10, 0U, 600U, 0U, 0U);
+		check_edge(edge, "palms for 0.6 s", edge->gesture);
+		check(test_edge_rest >= 600U && test_edge_rest < 650U, "the rest told is the palms'", (double)test_edge_rest);
+		palm_swipe(edge, 10, 0U, 300U, 0U, 0U);
+		check_edge(edge, "palms for 0.3 s", KWL_TOUCHPAD_GESTURE_NONE);
+		palm_swipe(edge, 10, 0U, 300U, 300U, 0U);
+		check_edge(edge, "palms for 0.3 s and fingers for 0.3 s", edge->gesture);
+
+		/* The rest is counted from the second palm, and one may become a finger later than the other. */
+		palm_swipe(edge, 10, 400U, 300U, 0U, 0U);
+		check_edge(edge, "the second palm for 0.3 s", KWL_TOUCHPAD_GESTURE_NONE);
+		palm_swipe(edge, 10, 0U, 300U, 0U, 400U);
+		check_edge(edge, "one a finger 0.4 s before the other", edge->gesture);
+
+		/* One is a finger from the start and moves off while the other is still a palm. */
+		begin(1);
+		finger_down(0, 400, edge->start + edge->way * 35);
+		palm_down(1, 500, edge->start + edge->way * 10);
+		report();
+		test_now += 700U;
+		for (step = 0U; step < 2U; step++) {
+			kwl_touchpad_event(&test_pad, 3U, 0x2fU, 0);
+			test_y[0] += edge->way * 12;
+			kwl_touchpad_event(&test_pad, 3U, 0x36U, test_y[0]);
+			report();
+		}
+		retool(1, 0, 500, edge->start + edge->way * 36);
+		report();
+		for (step = 0U; step < 10U; step++)
+			move_both(0, edge->way * 20);
+		lift_two();
+		check(test_begins == 1U && test_gesture == edge->gesture && test_scrolls == 0U, "a finger and a palm that follows: the gesture", (double)test_begins);
+
+		/* Palms that came far from where they became fingers did not rest there. */
+		begin(1);
+		palm_down(0, 400, edge->start + edge->way * 200);
+		palm_down(1, 500, edge->start + edge->way * 200);
+		report();
+		test_now += 700U;
+		retool(0, 0, 400, edge->start + edge->way * 30);
+		retool(1, 0, 500, edge->start + edge->way * 30);
+		report();
+		for (step = 0U; step < 10U; step++)
+			move_both(0, edge->way * 20);
+		lift_two();
+		check(test_begins == 0U && test_scrolls > 0U, "palms from elsewhere: a scroll", (double)test_begins);
+	}
+
+	/* A palm that moves and lifts does nothing at all. */
+	begin(1);
+	palm_down(0, 400, 20);
+	report();
+	retool(0, 2, 450, 300);
+	report();
+	finger_up(0);
+	report();
+	check(test_motions == 0U && test_buttons == 0U && test_scrolls == 0U && test_rests == 0U && test_ends == 0U, "a palm alone", (double)test_motions);
+
+	/* A finger beside a resting palm moves the pointer, and its tap is one finger's. */
+	begin(1);
+	palm_down(0, 100, 20);
+	report();
+	finger_down(1, 500, 300);
+	kwl_touchpad_event(&test_pad, 3U, 0x37U, 0);
+	report();
+	for (step = 0U; step < 5U; step++) {
+		kwl_touchpad_event(&test_pad, 3U, 0x35U, 520 + (int32_t)step * 20);
+		report();
+	}
+	finger_up(1);
+	report();
+	check(test_motions == 5U && test_scrolls == 0U && test_rests == 0U && test_buttons == 0U, "a finger beside a palm moves the pointer", (double)test_motions);
+	test_now += 1000U;
+	finger_down(1, 500, 300);
+	report();
+	finger_up(1);
+	report();
+	check(test_buttons == 2U && test_button == KWL_TOUCHPAD_BUTTON_LEFT, "and taps as one finger", (double)test_button);
+
+	/* The slot keeps its tool for the next contact, as evdev tells only changes. */
+	finger_up(0);
+	report();
+	counts_clear();
+	finger_down(0, 300, 300);
+	report();
+	finger_up(0);
+	report();
+	check(test_buttons == 0U, "the next contact of a palm's slot is a palm until told", (double)test_buttons);
+}
+
+/* Ends a report in which the pad is pressed or let go. */
+static void
+press(
+	int down)
+{
+	kwl_touchpad_event(&test_pad, 1U, 0x110U, down);
+	report();
+}
+
+/* A palm that becomes a finger starts where it is: the pointer stays, nothing clicks, and only its motion from there counts. */
+static void
+test_palm_turns(void)
+{
+	unsigned step;
+
+	/* Alone, 30 mm from where it came; then 1 mm of motion, one report. */
+	begin(1);
+	palm_down(0, 100, 20);
+	report();
+	test_now += 600U;
+	retool(0, 0, 300, 300);
+	report();
+	check(test_motions == 0U && test_buttons == 0U, "a palm that becomes a finger moves no pointer", (double)test_motions);
+	kwl_touchpad_event(&test_pad, 3U, 0x35U, 310);
+	report();
+	check(test_motions == 1U, "its own motion does", (double)test_motions);
+	check(test_motion_x > 0 && test_motion_x <= 20 && test_motion_y == 0, "by no more than it moved", (double)test_motion_x);
+
+	/* Beside a finger that rests: neither the pointer nor the page moves. */
+	begin(1);
+	palm_down(0, 100, 20);
+	finger_down(1, 500, 300);
+	kwl_touchpad_event(&test_pad, 3U, 0x37U, 0);
+	report();
+	test_now += 600U;
+	retool(0, 0, 300, 400);
+	report();
+	check(test_motions == 0U && test_scrolls == 0U && test_buttons == 0U, "a palm that becomes the second finger moves nothing", (double)test_motions);
+
+	/* Back and forth in one place: still nothing. */
+	for (step = 0U; step < 6U; step++) {
+		retool(0, step % 2U == 0U ? 2 : 0, 300, 400);
+		report();
+	}
+	check(test_motions == 0U && test_scrolls == 0U && test_buttons == 0U, "a contact that turns to and fro moves nothing", (double)test_motions);
+
+	/* A palm that lay for 0.6 s and lifts as a finger soon after is no tap; near and far from where it came. */
+	for (step = 0U; step < 2U; step++) {
+		begin(1);
+		palm_down(0, 400, 20);
+		report();
+		test_now += 600U;
+		retool(0, 0, 400, 20 + (int32_t)step * 200);
+		report();
+		test_now += 40U;
+		finger_up(0);
+		report();
+		check(test_buttons == 0U && test_motions == 0U, "a palm that lifts as a finger clicks nothing", (double)test_buttons);
+	}
+
+	/* Two of them are no right click. */
+	begin(1);
+	palm_down(0, 400, 20);
+	palm_down(1, 500, 20);
+	report();
+	test_now += 600U;
+	retool(0, 0, 400, 20);
+	retool(1, 0, 500, 20);
+	report();
+	finger_up(0);
+	finger_up(1);
+	report();
+	check(test_buttons == 0U, "nor do two", (double)test_buttons);
+
+	/* A whole touch as short as a tap is one, though it began as a palm. */
+	begin(1);
+	palm_down(0, 400, 300);
+	report();
+	retool(0, 0, 400, 300);
+	report();
+	finger_up(0);
+	report();
+	check(test_buttons == 2U && test_button == KWL_TOUCHPAD_BUTTON_LEFT, "a tap that began as a palm clicks", (double)test_buttons);
+
+	/* A palm from before a tap that becomes a finger right after it drags nothing. */
+	begin(1);
+	palm_down(0, 100, 300);
+	report();
+	test_now += 600U;
+	finger_down(1, 500, 300);
+	kwl_touchpad_event(&test_pad, 3U, 0x37U, 0);
+	report();
+	finger_up(1);
+	report();
+	check(test_buttons == 2U, "the tap beside a palm", (double)test_buttons);
+	retool(0, 0, 100, 300);
+	report();
+	for (step = 1U; step < 5U; step++) {
+		kwl_touchpad_event(&test_pad, 3U, 0x35U, 100 + (int32_t)step * 20);
+		report();
+	}
+	finger_up(0);
+	report();
+	check(test_buttons == 2U, "the palm after the tap is no drag", (double)test_buttons);
+	check(test_motions == 4U, "it moves the pointer", (double)test_motions);
+
+	/* Pressing the pad with a finger beside a palm is the left button. */
+	begin(1);
+	palm_down(0, 100, 300);
+	finger_down(1, 500, 300);
+	kwl_touchpad_event(&test_pad, 3U, 0x37U, 0);
+	report();
+	press(1);
+	check(test_buttons == 1U && test_button == KWL_TOUCHPAD_BUTTON_LEFT, "a press beside a palm is the left button", (double)test_button);
+	press(0);
+}
+
+/* One touch of two fingers: where they land, how long they rest, and their way in ten reports. */
+struct beside_case {
+	const char *name;
+	int32_t x;
+	int32_t y;
+	unsigned rest_ms;
+	int32_t dx;
+	int32_t dy;
+	uint32_t gesture;
+};
+
+/* The left, the right and the bottom edges, and scrolls. */
+static const struct beside_case beside_cases[6] = {
+	{ "the left edge", 10, 300, 0U, 20, 0, KWL_TOUCHPAD_GESTURE_LEFT2 },
+	{ "the right edge", 990, 300, 0U, -20, 0, KWL_TOUCHPAD_GESTURE_RIGHT2 },
+	{ "the bottom edge, rested", 400, 600, 600U, 0, -20, KWL_TOUCHPAD_GESTURE_BOTTOM2 },
+	{ "the bottom edge, at once", 400, 600, 0U, 0, -20, KWL_TOUCHPAD_GESTURE_NONE },
+	{ "a scroll down", 400, 200, 0U, 0, 20, KWL_TOUCHPAD_GESTURE_NONE },
+	{ "a scroll across", 400, 200, 0U, 20, 0, KWL_TOUCHPAD_GESTURE_NONE }
+};
+
+/* Edges and scrolls are the same with a palm resting beside the fingers as without one. */
+static void
+test_beside_palm(void)
+{
+	const struct beside_case *one;
+	long long fixed_x;
+	long long fixed_y;
+	unsigned scrolls;
+	unsigned index;
+	unsigned palm;
+	unsigned step;
+
+	for (index = 0U; index < 6U; index++) {
+		one = &beside_cases[index];
+		fixed_x = 0;
+		fixed_y = 0;
+		scrolls = 0U;
+		for (palm = 0U; palm < 2U; palm++) {
+			/* The palm first, then the touch. */
+			begin(1);
+			if (palm != 0U) {
+				palm_down(2, 700, 20);
+				report();
+				test_now += 300U;
+			}
+			finger_down(0, one->x, one->y);
+			kwl_touchpad_event(&test_pad, 3U, 0x37U, 0);
+			finger_down(1, one->x, one->y - 100);
+			kwl_touchpad_event(&test_pad, 3U, 0x37U, 0);
+			report();
+			test_now += one->rest_ms;
+			for (step = 0U; step < 10U; step++)
+				move_both(one->dx, one->dy);
+			lift_two();
+
+			/* What it is, and that the palm changed nothing. */
+			check(test_gesture == one->gesture && test_motions == 0U && test_buttons == 0U, one->name, (double)test_gesture);
+			if (one->gesture == KWL_TOUCHPAD_GESTURE_NONE)
+				check(test_scrolls > 0U, one->name, (double)test_scrolls);
+			if (palm != 0U)
+				check(test_scrolls == scrolls && test_fixed_x == fixed_x && test_fixed_y == fixed_y, one->name, (double)test_scrolls);
+			scrolls = test_scrolls;
+			fixed_x = test_fixed_x;
+			fixed_y = test_fixed_y;
+		}
+	}
+}
+
 int
 main(void)
 {
@@ -835,6 +1211,9 @@ main(void)
 	test_edge_places();
 	test_edge_home();
 	test_edge_sides();
+	test_palms();
+	test_palm_turns();
+	test_beside_palm();
 
 	/* The result. */
 	printf("wayland-pad-scroll: %u checks, %u failures\n", test_checks, test_failures);

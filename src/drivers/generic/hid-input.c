@@ -975,7 +975,7 @@ hid_input_touch_report(
 	/* The fingers down now; more than ever before leaves a line: it tells whether several fingers reach the slots. */
 	down = 0U;
 	for (index = 0; index < input->touch.slot_count; index++) {
-		if (input->touch.slots[index].active)
+		if (input->touch.slots[index].active && !input->touch.slots[index].palm)
 			down++;
 	}
 

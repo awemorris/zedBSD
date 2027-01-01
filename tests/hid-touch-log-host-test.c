@@ -12,6 +12,7 @@
 
 #include <drivers/generic/hid-input.h>
 #include <drivers/kapi/input-device.h>
+#include <uapi/input.h>
 
 #include <stdarg.h>
 #include <stddef.h>
@@ -56,7 +57,7 @@ static const char *boot_line;
 static char lines[LINE_COUNT][LINE_SIZE];
 static unsigned line_count;
 
-/* The events the input layer was given, and the failures so far. */
+/* The fingers the input layer was told of (its keys' events; a palm has none), and the failures so far. */
 static unsigned event_count;
 static unsigned failures;
 
@@ -141,7 +142,7 @@ test_palm_then_finger(
 	for (now = 1000U; now < 1700U; now += 7U)
 		pad_report(pad, now, 2U, TIP, 20U, TIP, 22U);
 
-	/* No event reached the programs, and each finger left a line when it came and every 200 ms. */
+	/* No finger reached the programs, and each finger left a line when it came and every 200 ms. */
 	if (event_count != 0U) {
 		printf("FAIL: a finger the pad does not trust reached the input layer\n");
 		failures++;
@@ -439,7 +440,7 @@ drv_input_device_number(
 	return 0U;
 }
 
-/* Counts an event. */
+/* Counts the events that tell of a finger on the pad. */
 void
 drv_input_device_emit_at(
 	struct input_device *device,
@@ -450,11 +451,11 @@ drv_input_device_emit_at(
 {
 	/* The test asks only whether any came. */
 	(void)device;
-	(void)type;
 	(void)code;
 	(void)value;
 	(void)milliseconds;
-	event_count++;
+	if (type == EV_KEY)
+		event_count++;
 }
 
 /* Gives memory as the kernel's allocator does. */

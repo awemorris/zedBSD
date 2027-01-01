@@ -100,6 +100,18 @@ A touch screen or touch pad has an event device of its own, in addition to the
 event device of the interface, that speaks the multitouch protocol B of
 evdev: the fingers have slots, tracking identifiers and positions, and a touch
 pad also reports how many fingers touch and its buttons.
+A contact of a touch pad that the pad does not take for a finger (a palm, or on
+some pads a fingertip resting at an edge) has a slot with
+.B ABS_MT_TOOL_TYPE
+set to
+.BR MT_TOOL_PALM ;
+the finger count,
+.BR BTN_TOUCH ,
+.B ABS_X
+and
+.B ABS_Y
+leave it out.
+A touch screen does not publish such a contact.
 A pen goes through a state machine that gives the tool (pen or eraser), the
 contact and the pressure in the order that evdev readers expect.
 Every other report is a set of held keys, buttons and values.

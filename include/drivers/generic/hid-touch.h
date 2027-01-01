@@ -74,17 +74,18 @@
 
 /*
  * The most events one report can turn into: an unfinished frame closed early
- * and a whole frame, each at most four events a slot, BTN_TOUCH, ABS_X,
+ * and a whole frame, each at most five events a slot, BTN_TOUCH, ABS_X,
  * ABS_Y, MSC_TIMESTAMP and SYN_REPORT.
  */
-#define HID_TOUCH_EVENT_MAX		(2U * (4U * HID_TOUCH_SLOTS_MAX + 5U + 2U + HID_TOUCH_BUTTONS_MAX))
+#define HID_TOUCH_EVENT_MAX		(2U * (5U * HID_TOUCH_SLOTS_MAX + 5U + 2U + HID_TOUCH_BUTTONS_MAX))
 
 /*
  * The capabilities (MSC_TIMESTAMP only with a Scan Time) and axes a touch
- * screen declares; a touch pad adds its five finger counts and its buttons.
+ * screen declares; a touch pad adds its five finger counts, its buttons and
+ * what touches in each slot.
  */
-#define HID_TOUCH_CAPABILITY_COUNT	(9U + 5U + HID_TOUCH_BUTTONS_MAX)
-#define HID_TOUCH_AXIS_COUNT		6U
+#define HID_TOUCH_CAPABILITY_COUNT	(9U + 5U + HID_TOUCH_BUTTONS_MAX + 1U)
+#define HID_TOUCH_AXIS_COUNT		7U
 
 /*
  * One slot: a finger on the screen, as its readers know it.
@@ -109,7 +110,13 @@ struct hid_touch_slot {
 	uint8_t closing;
 	uint8_t moved_x;
 	uint8_t moved_y;
-	uint8_t reserved[2];
+	/*
+	 * A touch pad's contact that the pad does not take for a finger, and
+	 * whether that changed in the frame being built.  Readers hear where a
+	 * palm landed, and its place again when it becomes a finger.
+	 */
+	uint8_t palm;
+	uint8_t retooled;
 };
 
 /*

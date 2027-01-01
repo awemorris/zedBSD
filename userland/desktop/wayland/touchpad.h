@@ -123,6 +123,13 @@ struct kwl_touchpad_actions {
  * finger), its place, its place at the last report's end, whether it came
  * in this report, and where and when it landed (the edges' gestures judge
  * a touch by where its fingers landed).
+ *
+ * A palm is a contact that the pad does not take for a finger.  It counts
+ * nowhere, and a contact that turns from a palm into a finger lands then
+ * (start_*).  Only how long it has rested goes back to where the contact
+ * itself came to the pad (contact_*), since some pads take a fingertip
+ * resting at an edge for a palm until it moves.  A tap is measured from
+ * there too (came_ms), so a palm that lifts as a finger is no tap.
  */
 struct kwl_touchpad_finger {
 	int32_t tracking;
@@ -134,6 +141,17 @@ struct kwl_touchpad_finger {
 	int32_t start_x;
 	int32_t start_y;
 	uint64_t start_ms;
+	/* Whether the slot holds a palm (kept from contact to contact, as the events tell only changes), and whether it held a finger at the last report's end. */
+	uint32_t palm;
+	uint32_t counted;
+	/* Whether the contact came in this report, where and when it came, and when it left that place (0: it rests there). */
+	uint32_t contact_new;
+	int32_t contact_x;
+	int32_t contact_y;
+	uint64_t contact_ms;
+	uint64_t left_ms;
+	/* When the contact came to the pad, wherever it went since. */
+	uint64_t came_ms;
 };
 
 /*

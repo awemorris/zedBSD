@@ -30,6 +30,12 @@
  * reaches the reader.  The file touches no hardware, so the host tests run
  * it unchanged.
  *
+ * A contact without Confidence is a palm.  On a screen it does not touch.  A
+ * pad says the same of a finger resting at its edge, which a reader may want
+ * to know of, so a pad's palm has a slot with ABS_MT_TOOL_TYPE MT_TOOL_PALM
+ * and is left out of BTN_TOUCH, ABS_X/ABS_Y and the finger count; a contact
+ * may turn from one into the other.  A palm's motion is not written.
+ *
  * A touch pad (ws159-p003, a Windows Precision Touchpad over I2C-HID) is
  * the same fingers with two more things in each frame: the BTN_TOOL_* of
  * how many fingers touch (BTN_TOOL_FINGER for one up to
@@ -94,6 +100,7 @@ static struct hid_touch_slot * slot_of_contact(struct hid_touch_state *state, in
 static struct hid_touch_slot * free_slot(struct hid_touch_state *state);
 static int frame_write(struct hid_touch_state *state, int lift_unseen, struct hid_touch_output *output);
 static int write_slot(struct hid_touch_state *state, unsigned index, struct hid_touch_output *output);
+static int write_tool(const struct hid_touch_state *state, const struct hid_touch_slot *slot, struct hid_touch_output *output);
 static int select_slot(struct hid_touch_state *state, unsigned index, struct hid_touch_output *output);
 static int write_pointer(struct hid_touch_state *state, struct hid_touch_output *output);
 static int append_event(struct hid_touch_output *output, uint16_t type, uint16_t code, int32_t value);
@@ -163,6 +170,7 @@ drv_hid_touch_describe(
 		describe_capability(description, EV_KEY, BTN_TOOL_TRIPLETAP);
 		describe_capability(description, EV_KEY, BTN_TOOL_QUADTAP);
 		describe_capability(description, EV_KEY, BTN_TOOL_QUINTTAP);
+		describe_capability(description, EV_ABS, ABS_MT_TOOL_TYPE);
 
 		/* Its buttons, left first. */
 		if (info->buttons >= 1U)
@@ -200,6 +208,12 @@ drv_hid_touch_describe(
 	describe_axis(description, ABS_MT_POSITION_X, &info->x);
 	describe_axis(description, ABS_MT_POSITION_Y, &info->y);
 
+	/* A touch pad also says whether a finger or a palm touches. */
+	if (info->pad) {
+		range.maximum = MT_TOOL_PALM;
+		describe_axis(description, ABS_MT_TOOL_TYPE, &range);
+	}
+
 	/* Succeeded: the description is complete. */
 	return 0;
 }
@@ -230,8 +244,8 @@ drv_hid_touch_reset(
 		state->slots[index].closing = 0;
 		state->slots[index].moved_x = 0;
 		state->slots[index].moved_y = 0;
-		state->slots[index].reserved[0] = 0;
-		state->slots[index].reserved[1] = 0;
+		state->slots[index].palm = 0;
+		state->slots[index].retooled = 0;
 	}
 
 	/* Keeps the number of slots within what the state holds. */
@@ -675,7 +689,8 @@ frame_begin(
 /*
  * Takes one finger of the frame: a touching finger keeps its slot, or opens
  * a free one; a finger that does not touch is left for the end of the frame
- * to lift.  Tells which of these it was.
+ * to lift.  A pad's contact that it does not take for a finger keeps or
+ * opens a slot as a palm.  Tells which of these it was.
  */
 static enum hid_touch_verdict
 take_entry(
@@ -684,7 +699,9 @@ take_entry(
 	unsigned finger)
 {
 	struct hid_touch_slot *slot;
+	enum hid_touch_verdict verdict;
 	int32_t contact_id;
+	uint8_t palm;
 
 	/* A finger without a position is not a finger the screen can place. */
 	if (!entry->x_present)
@@ -692,11 +709,19 @@ take_entry(
 	if (!entry->y_present)
 		return HID_TOUCH_VERDICT_NO_PLACE;
 
-	/* A finger that lifted, or that the screen takes for a palm, does not touch. */
+	/* A finger that lifted does not touch. */
 	if (!entry->tip)
 		return HID_TOUCH_VERDICT_NO_TIP;
-	if (entry->confidence_present && !entry->confidence)
-		return HID_TOUCH_VERDICT_NOT_CONFIDENT;
+
+	/* What the device takes for a palm does not touch a screen; a pad's readers hear of it. */
+	palm = 0;
+	verdict = HID_TOUCH_VERDICT_TAKEN;
+	if (entry->confidence_present && !entry->confidence) {
+		if (!state->pad)
+			return HID_TOUCH_VERDICT_NOT_CONFIDENT;
+		palm = 1;
+		verdict = HID_TOUCH_VERDICT_NOT_CONFIDENT;
+	}
 
 	/* A screen without Contact Identifiers names a finger by its place. */
 	contact_id = (int32_t)finger;
@@ -718,9 +743,25 @@ take_entry(
 			slot->moved_y = 1;
 		}
 
+		/* A palm that becomes a finger gives its whole place, and is the youngest finger. */
+		if (slot->palm != palm) {
+			slot->palm = palm;
+			slot->retooled = 1;
+			slot->moved_x = 1;
+			slot->moved_y = 1;
+			slot->age = state->next_age;
+			state->next_age++;
+		}
+
+		/* A palm's place is not followed. */
+		if (palm) {
+			slot->moved_x = 0;
+			slot->moved_y = 0;
+		}
+
 		/* The finger touches in this frame, so the frame's end keeps it. */
 		slot->seen = 1;
-		return HID_TOUCH_VERDICT_TAKEN;
+		return verdict;
 	}
 
 	/* A new finger takes a free slot; with none free it is not tracked. */
@@ -740,6 +781,8 @@ take_entry(
 	slot->active = 1;
 	slot->seen = 1;
 	slot->opened = 1;
+	slot->palm = palm;
+	slot->retooled = 0;
 	slot->moved_x = 0;
 	slot->moved_y = 0;
 	state->next_age++;
@@ -749,8 +792,8 @@ take_entry(
 	if (state->next_tracking_id > HID_TOUCH_TRACKING_MAX)
 		state->next_tracking_id = 0;
 
-	/* Succeeded: the finger has a slot. */
-	return HID_TOUCH_VERDICT_TAKEN;
+	/* Succeeded: the finger, or the palm, has a slot. */
+	return verdict;
 }
 
 /* Notes one finger of the report as the screen sent it, and what became of it. */
@@ -879,10 +922,10 @@ frame_write(
 			return error;
 	}
 
-	/* BTN_TOUCH is set while any finger touches. */
+	/* BTN_TOUCH is set while any finger touches; a palm does not count. */
 	touching = 0;
 	for (index = 0; index < state->slot_count; index++) {
-		if (state->slots[index].active)
+		if (state->slots[index].active && !state->slots[index].palm)
 			touching = 1;
 	}
 
@@ -936,7 +979,8 @@ frame_write(
 
 /*
  * Writes what the frame changed in one slot: a lift (tracking identifier
- * -1), a new finger (its tracking identifier and position), or a move.
+ * -1), a new finger (its tracking identifier, a pad's tool and its
+ * position), a finger that became a palm or the other way round, or a move.
  */
 static int
 write_slot(
@@ -951,6 +995,7 @@ write_slot(
 	slot = &state->slots[index];
 	if (!slot->closing &&
 	    !slot->opened &&
+	    !slot->retooled &&
 	    !slot->moved_x &&
 	    !slot->moved_y)
 		return 0;
@@ -968,6 +1013,7 @@ write_slot(
 
 		/* The lift is written: the slot may take a new finger. */
 		slot->closing = 0;
+		slot->retooled = 0;
 		slot->tracking_id = -1;
 		slot->moved_x = 0;
 		slot->moved_y = 0;
@@ -979,6 +1025,9 @@ write_slot(
 		error = append_event(output, EV_ABS, ABS_MT_TRACKING_ID, slot->tracking_id);
 		if (error != 0)
 			return error;
+		error = write_tool(state, slot, output);
+		if (error != 0)
+			return error;
 		error = append_event(output, EV_ABS, ABS_MT_POSITION_X, slot->x);
 		if (error != 0)
 			return error;
@@ -988,9 +1037,20 @@ write_slot(
 
 		/* Readers now know the finger. */
 		slot->opened = 0;
+		slot->retooled = 0;
 		slot->moved_x = 0;
 		slot->moved_y = 0;
 		return 0;
+	}
+
+	/* A finger that became a palm, or a palm that became a finger, says so before its place. */
+	if (slot->retooled) {
+		error = write_tool(state, slot, output);
+		if (error != 0)
+			return error;
+
+		/* Readers now know which it is. */
+		slot->retooled = 0;
 	}
 
 	/* A finger that moved gives the coordinates that changed. */
@@ -1014,6 +1074,32 @@ write_slot(
 	}
 
 	/* Succeeded: the slot's changes are written. */
+	return 0;
+}
+
+/* Writes whether a touch pad's slot holds a finger or a palm; a screen has fingers only and says nothing. */
+static int
+write_tool(
+	const struct hid_touch_state *state,
+	const struct hid_touch_slot *slot,
+	struct hid_touch_output *output)
+{
+	int32_t tool;
+	int error;
+
+	/* A screen's palms have no slot. */
+	if (!state->pad)
+		return 0;
+
+	/* The slot's tool. */
+	tool = MT_TOOL_FINGER;
+	if (slot->palm)
+		tool = MT_TOOL_PALM;
+	error = append_event(output, EV_ABS, ABS_MT_TOOL_TYPE, tool);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the tool is written. */
 	return 0;
 }
 
@@ -1057,7 +1143,7 @@ write_pointer(
 	oldest = NULL;
 	for (index = 0; index < state->slot_count; index++) {
 		slot = &state->slots[index];
-		if (!slot->active)
+		if (!slot->active || slot->palm)
 			continue;
 		if (oldest != NULL && slot->age >= oldest->age)
 			continue;
@@ -1112,10 +1198,10 @@ write_pad(
 	int32_t pressed;
 	int error;
 
-	/* Counts the fingers that touch. */
+	/* Counts the fingers that touch; a palm is none. */
 	fingers = 0;
 	for (index = 0; index < state->slot_count; index++) {
-		if (state->slots[index].active)
+		if (state->slots[index].active && !state->slots[index].palm)
 			fingers++;
 	}
 
