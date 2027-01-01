@@ -912,7 +912,7 @@ drv_i915_shader_compile_gen(
 	state.forward = state.skip_ok + ir->instruction_count;
 
 	/* Decides once which skippable regions are really skipped, and which values are read without a register. */
-	drv_gpu_ir_skip_regions(ir, state.skip_ok);
+	drv_gpu_ir_skip_regions(ir, 0U, state.skip_ok);
 	i915_compile_forwarding(&state);
 	i915_compile_products(&state);
 

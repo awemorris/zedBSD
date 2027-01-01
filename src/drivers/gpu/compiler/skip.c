@@ -35,6 +35,9 @@ struct skip_check {
 	/* The shader. */
 	const struct drv_gpu_shader_ir *ir;
 
+	/* What the backend asks for beside the proof (DRV_GPU_IR_SKIP_*). */
+	uint32_t flags;
+
 	/* Per value: made inside the region being checked, or from such a value. */
 	uint32_t *taint;
 
@@ -49,11 +52,17 @@ struct skip_check {
 	uint32_t atom_count;
 };
 
+static uint32_t skip_short_end(const struct skip_check *check, uint32_t begin, uint32_t end);
 static int skip_region(struct skip_check *check, uint32_t begin, uint32_t end);
+static int skip_constant(const struct skip_check *check, const struct drv_gpu_shader_ir_inst *inst);
+static void skip_mark_constants(const struct skip_check *check, uint32_t begin, uint32_t end, uint32_t *ok);
 static int skip_volatile_load(const struct drv_gpu_shader_ir_inst *inst);
 static int skip_garbage(struct skip_check *check, const struct drv_gpu_shader_ir_inst *inst, uint64_t garbage[SKIP_WORDS]);
 static const uint64_t *skip_value_garbage(const struct skip_check *check, uint32_t value);
+static int skip_loop_mask(const struct skip_check *check, uint32_t value, uint32_t *start);
 static int skip_bool_table(struct skip_check *check, uint32_t value, uint64_t table[SKIP_WORDS], uint32_t depth);
+static int skip_reads_memory(const struct skip_check *check, const struct drv_gpu_shader_ir_inst *inst);
+static int skip_reads_quad(const struct skip_check *check, const struct drv_gpu_shader_ir_inst *inst);
 static int skip_table_within(const uint64_t table[SKIP_WORDS], const uint64_t within[SKIP_WORDS]);
 
 /*
@@ -280,6 +289,7 @@ drv_gpu_ir_results(
 void
 drv_gpu_ir_skip_regions(
 	const struct drv_gpu_shader_ir *ir,
+	uint32_t flags,
 	uint32_t *ok)
 {
 	struct skip_check check;
@@ -301,6 +311,7 @@ drv_gpu_ir_skip_regions(
 	/* The check's tables: the garbage, then the taint and the definitions in one allocation; without them nothing is skipped. */
 	kern_memset(&check, 0, sizeof(check));
 	check.ir = ir;
+	check.flags = flags;
 	check.garbage = kern_calloc((size_t)ir->value_count * SKIP_WORDS + 1U, sizeof(uint64_t));
 	if (check.garbage == NULL)
 		return;
@@ -340,10 +351,15 @@ drv_gpu_ir_skip_regions(
 		if (end >= ir->instruction_count || ir->instructions[end].op != DRV_GPU_IR_SKIP_END)
 			continue;
 
-		/* Skipped only when what leaves it is proven masked. */
+		/* Leaves out of it the selections and the output writes at its end, for a backend that closes it before them. */
+		end = skip_short_end(&check, index, end);
+
+		/* Skipped only when what leaves it is proven masked; the backend is told where it ends. */
 		sound = skip_region(&check, index, end);
-		if (sound)
-			ok[index] = 1U;
+		if (!sound)
+			continue;
+		ok[index] = end;
+		skip_mark_constants(&check, index, end, ok);
 	}
 
 	/* The tables are needed no more. */
@@ -352,8 +368,42 @@ drv_gpu_ir_skip_regions(
 }
 
 /*
- * Reports whether the region from SKIP_BEGIN `begin` to SKIP_END `end` may be
- * skipped: when a thread skips it, no channel is in its predicate P, so a
+ * Returns where the region from SKIP_BEGIN `begin` to SKIP_END `end` may
+ * end earlier: before the selections and the output writes it closes with.
+ *
+ * A branch that writes an output ends with a selection between its own
+ * value and the one before it, and the write of the selection, which every
+ * channel needs.  Run for every thread they cost little, and the long part
+ * before them can be skipped.  Returns `end` for a backend that closes a
+ * region only at its SKIP_END.
+ */
+static uint32_t
+skip_short_end(
+	const struct skip_check *check,
+	uint32_t begin,
+	uint32_t end)
+{
+	enum drv_gpu_shader_ir_op op;
+
+	/* Only where the backend asks for it. */
+	if ((check->flags & DRV_GPU_IR_SKIP_SHORT_END) == 0U)
+		return end;
+
+	/* Steps back over the selections and the output writes. */
+	while (end > begin + 1U) {
+		op = check->ir->instructions[end - 1U].op;
+		if (op != DRV_GPU_IR_SELECT && op != DRV_GPU_IR_STORE_OUTPUT)
+			break;
+		end--;
+	}
+
+	/* Succeeded: the first instruction every thread runs. */
+	return end;
+}
+
+/*
+ * Reports whether the region from SKIP_BEGIN `begin` up to, not with,
+ * instruction `end` may be skipped: when a thread skips it, no channel is in its predicate P, so a
  * channel where P holds does not exist, and a value the region would have
  * made may only be seen on such channels.
  *
@@ -387,6 +437,8 @@ skip_region(
 	uint32_t results;
 	uint32_t operands;
 	int volatile_load;
+	int memory;
+	int constant;
 	int known;
 	int clean;
 	int word;
@@ -474,6 +526,11 @@ skip_region(
 				return 0;
 		}
 
+		/* A constant is there for a thread that jumps, when the backend makes it first. */
+		constant = skip_constant(check, inst);
+		if (constant != 0)
+			continue;
+
 		/* Marks what it makes as garbage on every channel. */
 		results = drv_gpu_ir_results(inst);
 		for (value = inst->dst; results != 0U && value < ir->value_count; value++, results--) {
@@ -484,7 +541,7 @@ skip_region(
 	}
 
 	/* After it: follows the garbage in order. */
-	for (index = end + 1U; index < ir->instruction_count; index++) {
+	for (index = end; index < ir->instruction_count; index++) {
 		inst = &ir->instructions[index];
 
 		/* Where the instruction's results may be garbage; nothing when it reads none. */
@@ -499,10 +556,13 @@ skip_region(
 		/*
 		 * Garbage that could be seen must not reach an effect or control; a
 		 * raw load is one whatever reads its word, since its address and
-		 * predicate reach memory.
+		 * predicate reach memory, and so is a load of a buffer for a backend
+		 * that asks for it.
 		 */
+		memory = skip_reads_memory(check, inst);
 		if (!clean &&
-		    (inst->op == DRV_GPU_IR_LOAD_RAW ||
+		    (memory != 0 ||
+		     inst->op == DRV_GPU_IR_LOAD_RAW ||
 		     inst->op == DRV_GPU_IR_STORE_RAW ||
 		     inst->op == DRV_GPU_IR_ATOMIC_RAW ||
 		     inst->op == DRV_GPU_IR_STORE_OUTPUT ||
@@ -530,6 +590,60 @@ skip_region(
 
 	/* Succeeded: nothing the region makes is seen where it could exist. */
 	return 1;
+}
+
+/* Says whether an instruction only makes a constant, for a backend that makes the constants read after a region before its jump. */
+static int
+skip_constant(
+	const struct skip_check *check,
+	const struct drv_gpu_shader_ir_inst *inst)
+{
+	/* Only where the backend asks for it. */
+	if ((check->flags & DRV_GPU_IR_SKIP_CONSTANTS_FIRST) == 0U)
+		return 0;
+
+	/* A float, an integer or a Boolean constant reads nothing. */
+	if (inst->op == DRV_GPU_IR_CONST || inst->op == DRV_GPU_IR_ICONST || inst->op == DRV_GPU_IR_BOOL)
+		return 1;
+
+	/* Anything else is made where it stands. */
+	return 0;
+}
+
+/* Marks in `ok` the constants of the proven region from `begin` up to `end` that something reads after it. */
+static void
+skip_mark_constants(
+	const struct skip_check *check,
+	uint32_t begin,
+	uint32_t end,
+	uint32_t *ok)
+{
+	const struct drv_gpu_shader_ir_inst *inst;
+	uint32_t index;
+	uint32_t source;
+	uint32_t sources;
+	uint32_t value;
+	uint32_t def;
+	int constant;
+
+	/* Looks at what every instruction after the region reads. */
+	for (index = end; index < check->ir->instruction_count; index++) {
+		inst = &check->ir->instructions[index];
+		sources = drv_gpu_ir_sources(inst);
+		for (source = 0U; source < sources; source++) {
+			value = drv_gpu_ir_source(inst, source);
+			if (value >= check->ir->value_count)
+				continue;
+
+			/* Made in the region, by an instruction that makes a constant. */
+			def = check->def[value];
+			if (def <= begin + 1U || def > end)
+				continue;
+			constant = skip_constant(check, &check->ir->instructions[def - 1U]);
+			if (constant != 0)
+				ok[def - 1U] = 1U;
+		}
+	}
 }
 
 /* Says whether an instruction is a raw load that must happen even when nothing reads it. */
@@ -566,6 +680,7 @@ skip_garbage(
 	uint32_t source;
 	uint32_t read;
 	int tainted;
+	int quad;
 	int known;
 	int word;
 
@@ -648,8 +763,62 @@ skip_garbage(
 			garbage[word] |= first[word];
 	}
 
+	/* A derivative is garbage on a channel whose neighbour's operand is: the tables do not know neighbours, so it is garbage everywhere. */
+	quad = skip_reads_quad(check, inst);
+	if (tainted && quad != 0) {
+		for (word = 0; word < (int)SKIP_WORDS; word++)
+			garbage[word] = ~(uint64_t)0;
+	}
+
 	/* Reports whether it read garbage. */
 	return tainted;
+}
+
+/* Says whether an instruction reads a buffer or the shared memory, for a backend that asks that no garbage reaches such an offset. */
+static int
+skip_reads_memory(
+	const struct skip_check *check,
+	const struct drv_gpu_shader_ir_inst *inst)
+{
+	/* Only where the backend asks for it. */
+	if ((check->flags & DRV_GPU_IR_SKIP_CLEAN_LOADS) == 0U)
+		return 0;
+
+	/* The loads at an offset of the program's own. */
+	if (inst->op == DRV_GPU_IR_LOAD_STORAGE || inst->op == DRV_GPU_IR_LOAD_SHARED)
+		return 1;
+
+	/* Anything else reads no buffer at such an offset. */
+	return 0;
+}
+
+/* Says whether a channel's result depends on its neighbours' operands, for a backend that asks that no garbage reaches them. */
+static int
+skip_reads_quad(
+	const struct skip_check *check,
+	const struct drv_gpu_shader_ir_inst *inst)
+{
+	/* Only where the backend asks for it, and only a fragment shader has neighbours. */
+	if ((check->flags & DRV_GPU_IR_SKIP_CLEAN_QUADS) == 0U || check->ir->stage != DRV_GPU_STAGE_FRAGMENT)
+		return 0;
+
+	/* The derivatives, and the texture messages that choose their level by one. */
+	switch (inst->op) {
+	case DRV_GPU_IR_DDX:
+	case DRV_GPU_IR_DDX_FINE:
+	case DRV_GPU_IR_DDY:
+	case DRV_GPU_IR_DDY_FINE:
+	case DRV_GPU_IR_SAMPLE:
+	case DRV_GPU_IR_SAMPLE_BIAS:
+	case DRV_GPU_IR_TEXTURE:
+		return 1;
+
+	default:
+		break;
+	}
+
+	/* Anything else is worked out in each channel alone. */
+	return 0;
 }
 
 /* Returns the garbage table of a value, or NULL for a clean one (or one outside the IR). */
@@ -666,6 +835,55 @@ skip_value_garbage(
 
 	/* Succeeded: its table. */
 	return &check->garbage[(size_t)value * SKIP_WORDS];
+}
+
+/*
+ * Says whether `value` is a loop's mask: a loop variable first moved from
+ * `*start`, a Boolean that is no loop variable itself, and moved afterwards
+ * only from an AND of itself with something.  A channel true in it is then
+ * true in `*start`.
+ */
+static int
+skip_loop_mask(
+	const struct skip_check *check,
+	uint32_t value,
+	uint32_t *start)
+{
+	const struct drv_gpu_shader_ir_inst *inst;
+	const struct drv_gpu_shader_ir_inst *made;
+	uint32_t index;
+	uint32_t def;
+
+	/* Only where the backend asks for it. */
+	if ((check->flags & DRV_GPU_IR_SKIP_LOOP_MASKS) == 0U)
+		return 0;
+
+	/* The first move, and what it moves: made once, before it. */
+	index = check->def[value] - 1U;
+	*start = check->ir->instructions[index].src[0];
+	if (*start >= check->ir->value_count)
+		return 0;
+	def = check->def[*start];
+	if (def == 0U || def > index || check->ir->instructions[def - 1U].op == DRV_GPU_IR_MOVE)
+		return 0;
+
+	/* Every later move takes an AND of the mask itself. */
+	for (index++; index < check->ir->instruction_count; index++) {
+		inst = &check->ir->instructions[index];
+		if (inst->op != DRV_GPU_IR_MOVE || inst->dst != value)
+			continue;
+		if (inst->src[0] >= check->ir->value_count)
+			return 0;
+		def = check->def[inst->src[0]];
+		if (def == 0U || def > index)
+			return 0;
+		made = &check->ir->instructions[def - 1U];
+		if (made->op != DRV_GPU_IR_AND || (made->src[0] != value && made->src[1] != value))
+			return 0;
+	}
+
+	/* Succeeded: the mask only loses channels. */
+	return 1;
 }
 
 /*
@@ -688,6 +906,8 @@ skip_bool_table(
 	uint32_t def;
 	uint32_t atom;
 	uint32_t entry;
+	uint32_t start;
+	int entered;
 	int known;
 	int word;
 
@@ -739,6 +959,16 @@ skip_bool_table(
 		return 1;
 	}
 
+	/* The channels still in a loop are some of those that entered it: the entering ones' table and the value's own atom. */
+	entered = 0;
+	if (inst != NULL && inst->op == DRV_GPU_IR_MOVE)
+		entered = skip_loop_mask(check, value, &start);
+	if (entered) {
+		known = skip_bool_table(check, start, left, depth + 1U);
+		if (!known)
+			entered = 0;
+	}
+
 	/* Any other Boolean is an atom: found, or added while there is room. */
 	for (atom = 0U; atom < check->atom_count; atom++) {
 		if (check->atoms[atom] == value)
@@ -760,6 +990,10 @@ skip_bool_table(
 		if (((entry >> atom) & 1U) != 0U)
 			table[entry / 64U] |= (uint64_t)1 << (entry % 64U);
 	}
+
+	/* A loop's channels are within the ones that entered it. */
+	for (word = 0; entered && word < (int)SKIP_WORDS; word++)
+		table[word] &= left[word];
 
 	/* Succeeded: the atom's table. */
 	return 1;
