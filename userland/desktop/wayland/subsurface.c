@@ -16,6 +16,11 @@
  * and every sub-surface under a synchronized one) keeps its commit in a
  * cache until then; a desynchronized one shows its commit at once.
  *
+ * A parent's commit may wait for its image to be drawn (its acquire fence).
+ * Its earlier image is shown until then, so the positions and the cached
+ * commits that came with it wait for the image too: they are applied when
+ * the scheduler takes it (kwl_subsurface_adopted, kwl_subsurface_waits).
+ *
  * The stacking requests (place_above, place_below) are applied at once,
  * not with the parent's next commit, and a sub-surface's whole image takes
  * the pointer (input regions are not kept).
@@ -217,21 +222,99 @@ kwl_subsurface_applied(
 
 	/* Each child. */
 	for (child = surface->sub_children; child != NULL; child = child->sub_next) {
-		/* The position set for this commit. */
+		/* The position set for this commit goes with the commit's image. */
 		if (child->sub_moved) {
 			child->sub_moved = 0;
-			if (child->sub_x != child->sub_pending_x || child->sub_y != child->sub_pending_y) {
-				child->sub_x = child->sub_pending_x;
-				child->sub_y = child->sub_pending_y;
-				surface->client->server->dirty = 1;
-			}
+			child->sub_taken_x = child->sub_pending_x;
+			child->sub_taken_y = child->sub_pending_y;
+			child->sub_taken = 1;
 		}
 
 		/* A synchronized child's cached commit shows with its parent. */
 		synchronized = effective_sync(child);
-		if (synchronized)
-			flush_cached(child);
+		if (!synchronized)
+			continue;
+
+		/* The commit waits for the parent's image (kwl_subsurface_waits). */
+		if (child->sub_cached)
+			child->sub_joined = 1;
+
+		/* It is the child's queued commit from now on. */
+		flush_cached(child);
 	}
+}
+
+/*
+ * Moves a surface's children to the positions its commits took, as the
+ * scheduler takes the image of the latest (display.c).
+ */
+void
+kwl_subsurface_adopted(
+	struct kwl_object *surface)
+{
+	struct kwl_object *child;
+
+	/* Its own commit is taken: it waits for its parent no more. */
+	surface->sub_joined = 0;
+
+	/* Moves each child the commits gave a position. */
+	for (child = surface->sub_children; child != NULL; child = child->sub_next) {
+		/* No position came with them. */
+		if (!child->sub_taken)
+			continue;
+
+		/* The position is used once. */
+		child->sub_taken = 0;
+		if (child->sub_x == child->sub_taken_x && child->sub_y == child->sub_taken_y)
+			continue;
+
+		/* The child is drawn there from the next frame on. */
+		child->sub_x = child->sub_taken_x;
+		child->sub_y = child->sub_taken_y;
+		surface->client->server->dirty = 1;
+	}
+}
+
+/*
+ * Tells whether a sub-surface's commit has to wait for its parent's image:
+ * one that came with the parent's commit, or one that takes the image away.
+ * The parent's image may still be being drawn: until it is taken, the
+ * parent's earlier image is shown, whose hole is in another place, or would
+ * have nothing under it.  The parent's fence wakes the pass that takes both.
+ */
+int
+kwl_subsurface_waits(
+	const struct kwl_object *surface)
+{
+	const struct kwl_object *parent;
+	int waits;
+
+	/* A surface that is under no other waits for none. */
+	parent = surface->sub_parent;
+	if (parent == NULL)
+		return 0;
+
+	/* A commit of its own waits only when it takes away an image shown now. */
+	if (!surface->sub_joined &&
+	    (surface->queued != NULL ||
+	     surface->current == NULL))
+		return 0;
+
+	/* A parent with no commit waiting has its new image already. */
+	if (!parent->ready || parent->dead)
+		return 0;
+
+	/* The parent's image is still being drawn. */
+	if (!parent->fence_done)
+		return 1;
+
+	/* The parent may wait for its own parent (no surface is under itself, so this ends). */
+	waits = kwl_subsurface_waits(parent);
+	if (waits)
+		return 1;
+
+	/* The parent's image is drawn: this pass takes both. */
+	return 0;
 }
 
 /*
@@ -465,6 +548,8 @@ subsurface_create(
 	surface->sub_x = 0;
 	surface->sub_y = 0;
 	surface->sub_moved = 0;
+	surface->sub_taken = 0;
+	surface->sub_joined = 0;
 
 	/* On top of the parent's children. */
 	insert_child(parent, surface, NULL, 1U);

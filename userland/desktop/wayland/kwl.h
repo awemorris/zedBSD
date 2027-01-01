@@ -926,11 +926,13 @@ struct kwl_object {
 	 * its wl_subsurface (whose own surface field names the surface back)
 	 * and its parent; a parent has its children, bottom to top, linked by
 	 * sub_next, each below or above the parent.  The position applied, the
-	 * one set for the parent's next commit and whether one was set, and the
-	 * synchronized mode.  A synchronized sub-surface's commit is cached
-	 * (the buffer and whether one was attached, the frame callbacks) until
-	 * its parent's state is applied.  Each link is cleared from both ends
-	 * when either object goes.
+	 * one set for the parent's next commit and whether one was set, the one
+	 * the parent's commit took and whether it waits for that commit's image
+	 * to be taken, and the synchronized mode.  A synchronized sub-surface's
+	 * commit is cached (the buffer and whether one was attached, the frame
+	 * callbacks) until its parent's state is applied; sub_joined says that
+	 * the commit queued now came so, and is taken with the parent's image.
+	 * Each link is cleared from both ends when either object goes.
 	 */
 	struct kwl_object *sub_role;
 	struct kwl_object *sub_parent;
@@ -942,6 +944,10 @@ struct kwl_object {
 	int32_t sub_pending_x;
 	int32_t sub_pending_y;
 	unsigned sub_moved;
+	int32_t sub_taken_x;
+	int32_t sub_taken_y;
+	unsigned sub_taken;
+	unsigned sub_joined;
 	unsigned sub_sync;
 	unsigned sub_cached;
 	struct kwl_object *sub_cached_buffer;

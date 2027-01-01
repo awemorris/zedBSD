@@ -181,6 +181,12 @@ global interface in the compositor.
    taken as a commit without attach: the surface keeps its earlier content,
    the buffer is released at once, and the acquire fences that came for it are
    not waited for.
+   While a commit's acquire fence is not done, the surface's earlier image is
+   shown.  What goes with the commit waits with it: the positions of its
+   sub-surfaces and the commits its synchronized sub-surfaces cached are taken
+   in the pass that takes the image (`kwl_subsurface_adopted`,
+   `kwl_subsurface_waits` in `userland/desktop/wayland/subsurface.c`), so a
+   picture under a hole of the window never moves before the hole does.
 
 ---
 

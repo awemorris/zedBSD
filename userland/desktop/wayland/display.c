@@ -26,6 +26,7 @@
 #include "plain-bar-layout.h"
 #include "popup.h"
 #include "record-window.h"
+#include "subsurface.h"
 #include "toplevel.h"
 #include "extras.h"
 #include <poll.h>
@@ -36,7 +37,6 @@
 
 static void adopt_commit(struct kwl_server *server, struct kwl_object *surface);
 static void check_fences(struct kwl_server *server);
-static int subsurface_hide_waits(const struct kwl_object *surface);
 static void schedule_lost(struct kwl_server *server);
 static void lost_release_shm(struct kwl_object *surface);
 static void place_window(struct kwl_server *server, struct kwl_object *surface);
@@ -191,8 +191,8 @@ kwl_schedule(
 			    surface->dead)
 				continue;
 
-			/* A sub-surface taken away stays until its parent's image without it is drawn. */
-			waits = subsurface_hide_waits(surface);
+			/* A sub-surface's commit that came with its parent's waits for the parent's image. */
+			waits = kwl_subsurface_waits(surface);
 			if (waits)
 				continue;
 
@@ -369,35 +369,6 @@ check_fences(
 				surface->fence_done = kwl_fence_ready(server, surface);
 		}
 	}
-}
-
-/*
- * Tells whether a sub-surface's commit that takes its image away has to wait
- * for its parent's.  The two are committed together, but the parent's image
- * may still be being drawn: until it is taken, the parent's earlier image is
- * shown, whose hole would have nothing under it.
- */
-static int
-subsurface_hide_waits(
-	const struct kwl_object *surface)
-{
-	const struct kwl_object *parent;
-
-	/* Only an image shown now that the commit takes away. */
-	parent = surface->sub_parent;
-	if (parent == NULL || surface->queued != NULL || surface->current == NULL)
-		return 0;
-
-	/* A parent with no commit waiting has its new image already. */
-	if (!parent->ready || parent->dead)
-		return 0;
-
-	/* The parent's image is drawn: this pass takes both. */
-	if (parent->fence_done)
-		return 0;
-
-	/* Succeeded: it waits, and the parent's fence wakes the pass that takes both. */
-	return 1;
 }
 
 /*
@@ -681,6 +652,9 @@ adopt_commit(
 	kwl_damage_commit(server, surface, previous);
 	surface->ready = 0;
 	surface->fresh = 1;
+
+	/* The sub-surfaces move to where this image has them. */
+	kwl_subsurface_adopted(surface);
 
 	/*
 	 * A wl_shm image copies its damaged rows before the next frame, which
