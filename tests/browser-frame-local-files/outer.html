@@ -1,0 +1,11 @@
+<!DOCTYPE html>
+<!-- A page of the web whose frames' documents are strings.
+     Copyright (C) 2027 Awe Morris; SPDX-License-Identifier: Zlib -->
+<meta charset="utf-8">
+<base href="file://@DIR@/">
+<body>
+<script src="http://127.0.0.1:@PORT@/frames.js"></script>
+<script>
+frameOf("web string", null, "");
+frameOf("web string sandboxed", null, "allow-scripts");
+</script>

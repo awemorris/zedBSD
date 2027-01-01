@@ -3585,7 +3585,7 @@ images_fetch_as(
 		wb_buffer_init(&bytes);
 		wb_buffer_init(&final);
 		begun = wb_stats_now_us();
-		error = page_fetch(page_cookies(page), page->base, image->location, &bytes, &final);
+		error = page_fetch(page_cookies(page), page_window_fetch_base(page, window != NULL ? window : asker), image->location, &bytes, &final);
 		if (error == 0 && image->timing_own && !blob && strncmp(image->location, "data:", 5U) != 0)
 			page_resource_timing_sync(page, image->initiator, image->location, wb_buffer_string(&final), 0, 200, NULL, 0, NULL, 0, bytes.length, begun, 0);
 		if (error == 0)
