@@ -45,6 +45,12 @@ struct page_inline_module {
 	int async;
 };
 
+/* A module whose fetch was redirected: the URL the graph names it by, and the URL its response came from, which is its base. */
+struct page_module_arrival {
+	char *url;
+	char *base;
+};
+
 /* Where a module fetched ahead is: on its way, come (not yet made into a module), or done with. */
 enum {
 	AHEAD_FLIGHT,
@@ -155,9 +161,10 @@ static int module_fetch_ahead(struct page_modules *m, const char *url, const cha
 static int module_preload_wait(struct page_modules *m, struct page_prefetched *preload, struct net_response *response);
 static int module_refused(struct page_modules *m, const char *url, const char *origin);
 static int module_json_policy(struct page_modules *m, const char *url, const char *reached);
-static int module_redirect_check(struct page_modules *m, const char *url, int json, const struct net_response *response);
-static int module_left_readable(struct page_modules *m, const char *origin, const char *final_url, int origin_tainted, int json, const char *headers, size_t length, int credentials);
-static int module_response_at(const char *url, const struct net_response *response, int *same);
+static int module_redirect_check(struct page_modules *m, const char *url, const struct net_response *response);
+static int module_left_readable(const char *origin, int origin_tainted, const char *headers, size_t length, int credentials);
+static int module_arrival_note(struct page_modules *m, const char *url, const char *final_url);
+static void module_arrival_forget(struct page_modules *m, const char *url);
 static int module_url_same(const char *final_url, const char *url, int *same);
 static int module_integrity_ok(const struct page_modules *m, const char *url, const unsigned char *bytes, size_t length);
 static int module_root_options(const struct page_modules *m, const char *url, const struct page_module_ahead *from, int *referrer_policy);
@@ -207,6 +214,7 @@ page_modules_init(
 {
 	page->modules.page = page;
 	wb_vector_init(&page->modules.scripts, sizeof(struct page_inline_module *));
+	wb_vector_init(&page->modules.arrivals, sizeof(struct page_module_arrival));
 	wb_vector_init(&page->modules.ahead, sizeof(struct page_module_ahead *));
 	wb_vector_init(&page->modules.deferred, sizeof(void *));
 	wb_vector_init(&page->modules.imports, sizeof(struct page_import *));
@@ -366,6 +374,7 @@ page_modules_of(
 	m->page = page;
 	m->window = window;
 	wb_vector_init(&m->scripts, sizeof(struct page_inline_module *));
+	wb_vector_init(&m->arrivals, sizeof(struct page_module_arrival));
 	wb_vector_init(&m->deferred, sizeof(void *));
 	wb_vector_init(&m->ahead, sizeof(struct page_module_ahead *));
 	wb_vector_init(&m->imports, sizeof(struct page_import *));
@@ -396,6 +405,7 @@ modules_release(
 	struct page_modules *m)
 {
 	struct page_inline_module *entry;
+	struct page_module_arrival *arrival;
 	size_t index;
 
 	page_deferred_release(m);
@@ -425,6 +435,16 @@ modules_release(
 		free(entry);
 	}
 	wb_vector_release(&m->scripts);
+
+	/* Where the redirected modules came from. */
+	for (index = 0; index < m->arrivals.count; index++) {
+		arrival = wb_vector_at(&m->arrivals, index);
+		free(arrival->url);
+		free(arrival->base);
+	}
+	wb_vector_release(&m->arrivals);
+
+	/* A frame's state is an allocation of its own. */
 	if (m->window != NULL) {
 		vm_heap_remove_root(m->page->heap, &m->realm_root);
 		free(m);
@@ -1262,6 +1282,7 @@ module_source(
 	struct vm_string *text;
 	struct page_modules *m;
 	struct vm_realm *realm;
+	const char *base;
 	size_t index;
 
 	/* An inline module's root has no URL of its own: it is named by the document's URL, and is trusted when a policy let in the script that loads it. */
@@ -1278,8 +1299,9 @@ module_source(
 		}
 	}
 
-	/* Any other module was fetched from its URL (an absolute one); its errors are not muted, as modules are read with CORS. */
-	text = module_url_string(realm->heap, url);
+	/* Any other module is at the URL its response came from (an absolute one); its errors are not muted, as modules are read with CORS. */
+	base = module_base_of(m, url);
+	text = module_url_string(realm->heap, base);
 	if (text == NULL)
 		return ENOMEM;
 	made = vm_script_source_create(realm->heap, text, text, m->loading_trusted ? VM_SOURCE_CSP_TRUSTED : 0U);
@@ -2279,19 +2301,30 @@ module_resolve_url(
 	return 0;
 }
 
-/* Tells the base URL of the module the graph names url: an inline root's is the document's, any other its name. */
+/* Tells the base URL of the module the graph names url: an inline root's is the document's, a redirected one's the URL its response came from, any other's its name. */
 static const char *
 module_base_of(
 	const struct page_modules *m,
 	const char *url)
 {
 	const struct page_inline_module *entry;
+	const struct page_module_arrival *arrival;
 	size_t index;
+	int differs;
 
+	/* An inline root. */
 	for (index = 0; index < m->scripts.count; index++) {
 		entry = *(struct page_inline_module **)wb_vector_at(&m->scripts, index);
 		if (!entry->external && entry->base != NULL && strcmp(entry->url, url) == 0)
 			return entry->base;
+	}
+
+	/* One a redirect led elsewhere. */
+	for (index = 0; index < m->arrivals.count; index++) {
+		arrival = wb_vector_at(&m->arrivals, index);
+		differs = strcmp(arrival->url, url);
+		if (differs == 0)
+			return arrival->base;
 	}
 
 	/* Succeeded: any other module is at its name. */
@@ -2335,7 +2368,7 @@ module_fetch(
 
 /*
  * Fetches an HTTP JavaScript dependency and judges it: a policy that does not let it in or where its redirects go
- * (which it tells of), a redirect, a status other than 2xx, a type that is not JavaScript, and an integrity that does not match are EINVAL.  The response is the caller's
+ * (which it tells of), a status other than 2xx, a type that is not JavaScript, and an integrity that does not match are EINVAL.  The response is the caller's
  * when this returns 0.
  */
 static int
@@ -2351,7 +2384,7 @@ module_fetch_checked(
 	int refused;
 	int judged;
 	int status;
-	int same;
+	int usable;
 	int root;
 
 	/* Whether an element named the URL. */
@@ -2397,22 +2430,31 @@ module_fetch_checked(
 	}
 	if (status != 0)
 		return status;
-	status = module_redirect_check(m, url, 0, response);
+	status = module_redirect_check(m, url, response);
 	if (status != 0) {
 		net_response_release(response);
 		return status;
 	}
-	status = module_response_at(url, response, &same);
-	if (status != 0) {
-		net_response_release(response);
-		return status;
-	}
-	if (response->status < 200 || response->status > 299 || !same ||
-	    !module_javascript_mime(&response->content_type) ||
-	    !module_integrity_ok(m, url, response->body.data, response->body.length)) {
+
+	/* Only a successful response of a JavaScript type whose bytes match the integrity metadata is a module. */
+	usable = 0;
+	if (response->status >= 200 && response->status <= 299)
+		usable = module_javascript_mime(&response->content_type);
+	if (usable)
+		usable = module_integrity_ok(m, url, response->body.data, response->body.length);
+	if (!usable) {
 		net_response_release(response);
 		return EINVAL;
 	}
+
+	/* What it imports is resolved against where its response came from. */
+	status = module_arrival_note(m, url, wb_buffer_string(&response->url));
+	if (status != 0) {
+		net_response_release(response);
+		return status;
+	}
+
+	/* Succeeded: the response is the caller's. */
 	return 0;
 }
 
@@ -2553,17 +2595,81 @@ module_request_origin(
 }
 
 /*
- * Tells whether a response is of the URL it was asked for (it was not
- * redirected): its URL, written as a module's URL is (a local file's path),
- * is the same.
+ * Keeps where the response of the module the graph names url came from, for
+ * module_base_of, when a redirect led it to another URL.  The last response
+ * read for the URL is the one that counts: the URL of a module that failed is
+ * asked for again.  Returns 0 or ENOMEM.
  */
 static int
-module_response_at(
+module_arrival_note(
+	struct page_modules *m,
 	const char *url,
-	const struct net_response *response,
-	int *same)
+	const char *final_url)
 {
-	return module_url_same(wb_buffer_string(&response->url), url, same);
+	struct page_module_arrival arrival;
+	int same;
+	int status;
+
+	/* What an earlier response of the URL said no longer holds. */
+	module_arrival_forget(m, url);
+
+	/* A module whose response came from its name, or from no URL, is at its name. */
+	status = module_url_same(final_url, url, &same);
+	if (status != 0)
+		return status;
+	if (same || final_url[0] == '\0')
+		return 0;
+
+	/* Copies the name. */
+	arrival.url = strdup(url);
+	if (arrival.url == NULL)
+		return ENOMEM;
+
+	/* Copies the URL the response came from. */
+	arrival.base = strdup(final_url);
+	if (arrival.base == NULL) {
+		free(arrival.url);
+		return ENOMEM;
+	}
+
+	/* The table owns the two copies from here on. */
+	status = wb_vector_push(&m->arrivals, &arrival);
+	if (status != 0) {
+		free(arrival.url);
+		free(arrival.base);
+		return status;
+	}
+
+	/* Succeeded: the base is kept. */
+	return 0;
+}
+
+/* Takes what is kept of where the response of a URL came from out of the table. */
+static void
+module_arrival_forget(
+	struct page_modules *m,
+	const char *url)
+{
+	struct page_module_arrival *arrival;
+	struct page_module_arrival *last;
+	size_t index;
+	int differs;
+
+	/* Looks for the one entry a URL may have. */
+	for (index = 0; index < m->arrivals.count; index++) {
+		arrival = wb_vector_at(&m->arrivals, index);
+		differs = strcmp(arrival->url, url);
+		if (differs != 0)
+			continue;
+
+		/* The last entry takes its place. */
+		free(arrival->url);
+		free(arrival->base);
+		last = wb_vector_at(&m->arrivals, m->arrivals.count - 1U);
+		*arrival = *last;
+		m->arrivals.count--;
+		return;
+	}
 }
 
 /* Tells whether the URL a response came from, written as a module's URL is, is the URL asked for. */
@@ -2649,7 +2755,7 @@ module_fetch_json(
 	}
 	if (status != 0)
 		return status;
-	status = module_redirect_check(m, url, 1, &response);
+	status = module_redirect_check(m, url, &response);
 	if (status != 0) {
 		net_response_release(&response);
 		return status;
@@ -3062,7 +3168,6 @@ static int
 module_redirect_check(
 	struct page_modules *m,
 	const char *url,
-	int json,
 	const struct net_response *response)
 {
 	struct wb_buffer origin;
@@ -3085,7 +3190,7 @@ module_redirect_check(
 
 	/* The page's own, judged by where it ended. */
 	credentials = module_root_options(m, url, NULL, NULL);
-	readable = module_left_readable(m, wb_buffer_string(&origin), wb_buffer_string(&response->url), response->origin_tainted, json,
+	readable = module_left_readable(wb_buffer_string(&origin), response->origin_tainted,
 	    (const char *)response->headers.data, response->headers.length, credentials);
 	if (!readable)
 		status = module_refused(m, url, wb_buffer_string(&origin));
@@ -3095,37 +3200,31 @@ module_redirect_check(
 
 /*
  * Tells whether the response of the page's own request that left its origin
- * may be read.  A script's may only when it ended at the origin again.  After
- * one change of origin the header may name the page's origin; after more the
- * request's origin is none, so it must let "null" (or any, without
- * credentials) read it.
+ * may be read.  After one change of origin the header may name the page's
+ * origin; after more the request's origin is none, so it must let "null" (or
+ * any, without credentials) read it.
  */
 static int
 module_left_readable(
-	struct page_modules *m,
 	const char *origin,
-	const char *final_url,
 	int origin_tainted,
-	int json,
 	const char *headers,
 	size_t length,
 	int credentials)
 {
-	struct wb_buffer reached;
 	const char *named;
-	int status;
-	int own;
+	int readable;
 
-	/* A script that ended at another origin is not run. */
-	wb_buffer_init(&reached);
-	status = module_request_origin(m, final_url, &reached, &own);
-	wb_buffer_release(&reached);
-	if (status != 0 || (!own && !json))
-		return 0;
+	/* The request's origin as it is now. */
+	named = origin;
+	if (origin_tainted)
+		named = "null";
 
-	/* What the response lets the request's origin, now, read. */
-	named = origin_tainted ? "null" : origin;
-	return page_cors_allows_origin(named, headers, length, credentials);
+	/* What the response lets that origin read. */
+	readable = page_cors_allows_origin(named, headers, length, credentials);
+
+	/* Succeeded: whether it may be read. */
+	return readable;
 }
 
 /* Reads the Blob an object URL names as a response: its bytes, its type, the URL (a frame's graph reads the page's own too when it is of the page's origin). */
@@ -3878,7 +3977,6 @@ module_ahead_usable(
 	int origin_tainted;
 	int status;
 	int code;
-	int same;
 	int own;
 	int usable;
 
@@ -3913,16 +4011,23 @@ module_ahead_usable(
 		*bytes = a->response.body.data;
 		*length = a->response.body.length;
 	}
-	if (code < 200 || code > 299 || (!a->json && (module_url_same(final_url, a->url, &same) != 0 || !same)))
+	if (code < 200 || code > 299)
 		goto done;
 	if (a->json ? !module_json_mime(type) : !module_javascript_mime(type))
 		goto done;
 	if (!own && !page_cors_allows_origin(origin_tainted ? "null" : wb_buffer_string(&origin), headers, headers_length, credentials))
 		goto done;
 	if (own && origin_changes != 0 &&
-	    !module_left_readable(m, wb_buffer_string(&origin), final_url, origin_tainted, a->json, headers, headers_length, credentials))
+	    !module_left_readable(wb_buffer_string(&origin), origin_tainted, headers, headers_length, credentials))
 		goto done;
 	usable = module_integrity_ok(m, a->url, *bytes, *length);
+
+	/* What its text imports is resolved against where the response came from; one whose base cannot be kept is not used. */
+	if (usable && !a->json) {
+		status = module_arrival_note(m, a->url, final_url);
+		if (status != 0)
+			usable = 0;
+	}
 
 done:
 	wb_buffer_release(&origin);

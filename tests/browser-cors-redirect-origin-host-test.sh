@@ -294,11 +294,7 @@ def expected_row(chain, acao):
         base = 'ok'
     else:  # fixedA
         base = 'err' if tainted else 'ok'
-    row = {k: base for k in ('css', 'font', 'img', 'module', 'preload', 'script')}
-    # Single-hop or cross-URL module redirects stay rejected (URL changes).
-    if chain in ('abc', 'ab'):
-        row['module'] = 'err'
-    return row
+    return {k: base for k in ('css', 'font', 'img', 'module', 'preload', 'script')}
 
 failures = 0
 for mode in ('sync', 'async'):
