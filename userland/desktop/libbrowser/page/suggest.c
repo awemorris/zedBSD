@@ -13,7 +13,8 @@
  * the person typed into, clicked or pressed an arrow in, a color input or a
  * date input they opened.  Its rows are copies of the options whose value or
  * label holds what the field holds (a date or a color input shows all of them),
- * of the values the input would take.  They are made again when the value or
+ * of the values the input would take.  A color input with no such option shows
+ * the engine's own colors.  They are made again when the value or
  * the document changes, so options a script adds after the typing show too;
  * with no row the picker is closed, and the input stays the one wanted until
  * the person leaves it or closes the list.
@@ -51,12 +52,29 @@
 #define SUGGEST_UNFIT	(DOM_VALIDITY_TYPE_MISMATCH | DOM_VALIDITY_PATTERN_MISMATCH | DOM_VALIDITY_TOO_LONG | DOM_VALIDITY_RANGE_UNDERFLOW | \
     DOM_VALIDITY_RANGE_OVERFLOW | DOM_VALIDITY_STEP_MISMATCH | DOM_VALIDITY_BAD_INPUT)
 
+/* The colors a color input offers when its page gives none: the grays, then ten hues, each light, full and dark. */
+static const char *const suggest_palette[] = {
+	"#000000", "#333333", "#666666", "#999999", "#cccccc", "#ffffff",
+	"#ff9999", "#ff0000", "#990000",
+	"#ffcc99", "#ff8000", "#994d00",
+	"#ffff99", "#ffff00", "#999900",
+	"#99ff99", "#00ff00", "#009900",
+	"#99ffff", "#00ffff", "#009999",
+	"#99ccff", "#0080ff", "#004d99",
+	"#9999ff", "#0000ff", "#000099",
+	"#cc99ff", "#8000ff", "#4d0099",
+	"#ff99ff", "#ff00ff", "#990099",
+	"#ff99cc", "#ff0080", "#99004d"
+};
+
 static int suggest_wanted(struct page *page, const struct dom_element *element);
 static int suggest_dated(const struct dom_element *element);
 static int suggest_filter_of(struct dom_element *element, struct wb_units *out);
 static int suggest_build(struct dom_element *element, const struct wb_units *filter, struct page_suggest *suggest);
+static int suggest_add_palette(struct dom_element *element, struct page_suggest *suggest);
 static int suggest_add(struct page_suggest *suggest, const struct wb_units *value, const struct wb_units *label, int type);
 static int suggest_fits(struct dom_element *element, int type, const struct wb_units *value, int *fits);
+static int suggest_color_held(struct dom_element *element, struct wb_units *out);
 static int suggest_colour(const struct wb_units *value, uint32_t *colour);
 static int suggest_fold(const struct wb_units *text, struct wb_units *out);
 static int suggest_contains(const struct wb_units *text, const struct wb_units *part, int *found);
@@ -69,7 +87,8 @@ static size_t suggest_shown_length(const struct wb_units *units);
 
 /*
  * The person's edit of a text field: it wants its suggestions from now on.
- * Nothing for another element, or one without a datalist.
+ * Nothing for another element, or one without a datalist (a color input needs
+ * none).
  */
 void
 page_suggest_edited(
@@ -90,7 +109,7 @@ page_suggest_edited(
 }
 
 /*
- * A click on an input: a text field or a color input with a datalist wants
+ * A click on an input: a text field with a datalist or a color input wants
  * its suggestions (a date input opens them with its indicator, as its
  * calendar).  Returns 0 or an error number.
  */
@@ -126,13 +145,17 @@ page_suggest_arrow(
 	struct dom_element *element,
 	int *handled)
 {
+	struct dom_element *list;
 	int dated;
 	int open;
 
-	/* A date input's arrows step its fields. */
+	/* A date input's arrows step its fields; an input without a datalist leaves them to the page. */
 	*handled = 0;
 	dated = suggest_dated(element);
-	if (dated || page->picker.owner != NULL)
+	if (element == NULL || dated || page->picker.owner != NULL)
+		return 0;
+	list = dom_input_datalist(element);
+	if (list == NULL)
 		return 0;
 	page_suggest_edited(page, element);
 	open = page->picker.owner == element && page->picker.kind == PAGE_PICKER_SUGGEST;
@@ -448,8 +471,8 @@ page_suggest_highlight(
 /*
  * Chooses a row of the open list: closes, gives the field the value (an email
  * list keeps the addresses before the one typed), and tells the page input and
- * change.  The row that opens the calendar opens it.  Returns 0 or an error
- * number.
+ * change; a color input that has the color already hears nothing.  The row that
+ * opens the calendar opens it.  Returns 0 or an error number.
  */
 int
 page_suggest_accept(
@@ -465,6 +488,7 @@ page_suggest_accept(
 	size_t keep;
 	int type;
 	int other;
+	int same;
 	int canceled;
 	int connected;
 	int error;
@@ -521,6 +545,21 @@ page_suggest_accept(
 		chosen = before;
 	}
 
+	/* A color as the input writes it; the one it has already is no change. */
+	if (error == 0 && type == DOM_INPUT_COLOR) {
+		wb_units_init(&current);
+		error = bind_input_sanitize(element, &chosen);
+		if (error == 0)
+			error = suggest_color_held(element, &current);
+		same = suggest_same(&current, &chosen);
+		wb_units_release(&current);
+		if (error != 0 || same) {
+			vm_heap_remove_root(page->heap, (struct vm_cell **)&element);
+			wb_units_release(&chosen);
+			return error;
+		}
+	}
+
 	/* The value, as one edit of the person's. */
 	if (error == 0) {
 		if (type >= DOM_INPUT_DATE && type <= DOM_INPUT_DATETIME_LOCAL) {
@@ -528,9 +567,7 @@ page_suggest_accept(
 			if (error == 0)
 				dom_datetime_read(element);
 		} else if (type == DOM_INPUT_COLOR) {
-			error = bind_input_sanitize(element, &chosen);
-			if (error == 0)
-				error = dom_control_set_value(element, chosen.data, chosen.length);
+			error = dom_control_set_value(element, chosen.data, chosen.length);
 		} else {
 			error = page_control_replace_value(page, element, chosen.data, chosen.length);
 		}
@@ -727,7 +764,11 @@ page_suggest_view(
 	}
 }
 
-/* Tells whether an element is an input that may show its suggestions now: connected, focused, usable and with a datalist. */
+/*
+ * Tells whether an element is an input that may show its suggestions now:
+ * connected, focused, usable and with a datalist.  A color input needs no
+ * datalist, and readonly does not apply to it.
+ */
 static int
 suggest_wanted(
 	struct page *page,
@@ -735,7 +776,10 @@ suggest_wanted(
 {
 	struct dom_element *list;
 	struct dom_element *focused;
+	struct vm_string *readonly;
 	int type;
+	int connected;
+	int disabled;
 
 	if (element == NULL || element->ns != DOM_NS_HTML || element->tag != DOM_TAG_INPUT)
 		return 0;
@@ -743,9 +787,12 @@ suggest_wanted(
 	if (type == DOM_INPUT_RANGE)
 		return 0;
 	list = dom_input_datalist(element);
-	if (list == NULL || !dom_is_connected(&element->node))
+	readonly = dom_attribute_ascii(element, "readonly");
+	if (type != DOM_INPUT_COLOR && (list == NULL || readonly != NULL))
 		return 0;
-	if (dom_element_disabled(element) || dom_attribute_ascii(element, "readonly") != NULL)
+	connected = dom_is_connected(&element->node);
+	disabled = dom_element_disabled(element);
+	if (!connected || disabled)
 		return 0;
 	focused = page_focused_element(page);
 	return focused == element;
@@ -815,7 +862,7 @@ suggest_filter_of(
 	return error;
 }
 
-/* Makes the rows of an input's datalist that hold the filter (empty: every one). */
+/* Makes the rows of an input's datalist that hold the filter (empty: every one); a color input with none gets the engine's colors. */
 static int
 suggest_build(
 	struct dom_element *element,
@@ -825,6 +872,7 @@ suggest_build(
 	struct dom_element *list;
 	struct dom_element *option;
 	struct dom_node *node;
+	struct dom_node *root;
 	struct wb_units value;
 	struct wb_units label;
 	struct wb_units folded;
@@ -845,7 +893,15 @@ suggest_build(
 	wb_units_init(&folded);
 	seen = 0U;
 	error = 0;
-	for (node = list->node.first_child; node != NULL && error == 0; node = suggest_following(node, &list->node)) {
+
+	/* Each option of the datalist, when there is one. */
+	root = NULL;
+	node = NULL;
+	if (list != NULL) {
+		root = &list->node;
+		node = root->first_child;
+	}
+	for (; node != NULL && error == 0; node = suggest_following(node, root)) {
 		if (node->type != DOM_ELEMENT)
 			continue;
 		option = (struct dom_element *)node;
@@ -886,6 +942,10 @@ suggest_build(
 		error = suggest_add(suggest, &value, &label, type);
 	}
 
+	/* A color input with no color of its page's offers the engine's. */
+	if (error == 0 && type == DOM_INPUT_COLOR && suggest->count == 0U)
+		error = suggest_add_palette(element, suggest);
+
 	/* A date input keeps a way to its calendar, after its values. */
 	dated = type >= DOM_INPUT_DATE && type <= DOM_INPUT_DATETIME_LOCAL;
 	if (error == 0 && dated && suggest->count != 0U) {
@@ -903,6 +963,43 @@ suggest_build(
 	wb_units_release(&value);
 	wb_units_release(&label);
 	wb_units_release(&folded);
+	return error;
+}
+
+/* Puts the engine's own colors in an empty list, the one the input has now highlighted. */
+static int
+suggest_add_palette(
+	struct dom_element *element,
+	struct page_suggest *suggest)
+{
+	struct wb_units value;
+	struct wb_units label;
+	const char *color;
+	size_t index;
+	int error;
+
+	wb_units_init(&value);
+	wb_units_init(&label);
+
+	/* Each color, as a row without a label. */
+	error = 0;
+	for (index = 0; index < sizeof(suggest_palette) / sizeof(suggest_palette[0]) && error == 0; index++) {
+		color = suggest_palette[index];
+		wb_units_clear(&value);
+		error = wb_utf8_to_units((const unsigned char *)color, strlen(color), &value);
+		if (error == 0)
+			error = suggest_add(suggest, &value, &label, DOM_INPUT_COLOR);
+	}
+
+	/* The input's own color, when it is one of them. */
+	wb_units_clear(&value);
+	if (error == 0)
+		error = suggest_color_held(element, &value);
+	if (error == 0)
+		suggest->active = suggest_index(suggest, &value);
+
+	wb_units_release(&value);
+	wb_units_release(&label);
 	return error;
 }
 
@@ -1005,6 +1102,20 @@ suggest_fits(
 	}
 	*fits = 1;
 	return 0;
+}
+
+/* Writes the color a color input holds into cleared storage, as the page reads it (black when it has no value). */
+static int
+suggest_color_held(
+	struct dom_element *element,
+	struct wb_units *out)
+{
+	int error;
+
+	error = dom_control_value(element, out);
+	if (error != 0)
+		return error;
+	return bind_input_sanitize(element, out);
 }
 
 /* Reads "#rrggbb" as an opaque colour; 0 for another text. */
