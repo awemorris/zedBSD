@@ -26,6 +26,7 @@ check() {
 
 check shapes js.shape.bytes 500000 4000000
 check code js.code.bytes 3000000 6400000
+check paths mem.heap.bytes 1000000 30000000
 if [ "$failed" -ne 0 ]; then
 	echo "browser-js-memory-host-test: FAIL"
 	exit 1
