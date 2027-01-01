@@ -17,6 +17,9 @@ A scroller whose `overscroll-behavior` is `contain` or `none` on the axis of the
 fingers or a touch pad belongs to that scroller (`state.keeper`, `BROWSER_SCROLL_TARGET_INNER`): it stays at its end and
 follows a move back. `BROWSER_SCROLL_TARGET_HELD` does not keep the page still, since the program moves the page for it.
 
+A key starts that walk at the focused element, whatever it is (a form control's own keys never come here), or while
+nothing has the focus at what was pressed last (`input_scroll_start`, `page/input.c`).
+
 ## A scroll under way
 
 `struct page_scroll_motion` (`page/scroll-motion.c`) is one scroller moving: an element, or the document node, whose

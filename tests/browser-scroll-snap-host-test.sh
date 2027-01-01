@@ -323,7 +323,7 @@ addEventListener('keyup', function (e) {
 </script>
 PAGE
 
-# A field inside a scroller, in a frame from another origin: its keys do not scroll the box around it.
+# A field inside a scroller, in a frame from another origin: an arrow is the field's and does not scroll the box around it.
 cat > "$work/pages/field.html" <<'PAGE'
 <!DOCTYPE html><meta charset="utf-8"><style>body{margin:0;overflow:hidden}
 #f{width:300px;height:300px;overflow:auto}#i{height:1000px}</style>
@@ -632,7 +632,7 @@ expect own-pagedown "AT 576"
 run own-ends feed.html --threads --key=End,q,Home,q
 expect own-ends "AT 4584" "AT 0"
 
-# A key from a field does not scroll the box around it, in a frame too (the wheel moves the box 40 px first).
+# An arrow in a field does not scroll the box around it, in a frame too (the wheel moves the box 40 px first).
 run field field-frame.html --threads --click=10,10 --wheel=10,10,40 --key=ArrowDown,q
 expect field "AT 40"
 

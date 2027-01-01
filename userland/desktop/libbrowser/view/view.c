@@ -17509,7 +17509,7 @@ view_key_default(
 	if (named != VIEW_KEY_TAB && named != VIEW_KEY_ENTER && page_key_edits(view->page, key, shift))
 		return 0;
 
-	/* A scroller around what has the keys takes a key's scroll before the page does (not from a form field). */
+	/* A scroller around what has the keys takes a key's scroll before the page does, from a form field too. */
 	step = page_scroll_key_step(view->page, key, shift);
 	if (step != PAGE_SCROLL_NONE) {
 		/* It is found on the page as it is laid out now. */

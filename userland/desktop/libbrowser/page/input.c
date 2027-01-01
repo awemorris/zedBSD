@@ -133,7 +133,6 @@ static const struct input_scroll_key input_scroll_keys[] = {
 };
 
 static struct dom_node *input_key_target(struct page *page);
-static int input_scrolls_around(struct page *page);
 static struct dom_node *input_scroll_start(struct page *page);
 static struct dom_element *input_focused(struct page *page);
 static int input_node_in_subtree(const struct dom_node *descendant, const struct dom_node *ancestor);
@@ -3652,41 +3651,6 @@ input_scroll_shown_touch(
 }
 
 /*
- * Tells whether a key's scroll starts at what has the keys, in the scrollers around it: not from an input of any kind, a
- * textarea or what is edited, whose keys scroll the page (as Chromium does).
- */
-static int
-input_scrolls_around(
-	struct page *page)
-{
-	struct dom_node *target;
-	int input;
-	int textarea;
-	int edited;
-
-	/* What has the keys: the focused element, or the body. */
-	target = input_key_target(page);
-	if (target == NULL || target->type != DOM_ELEMENT)
-		return 0;
-
-	/* A form field takes its keys, or leaves them to the page. */
-	input = dom_element_is(target, DOM_NS_HTML, DOM_TAG_INPUT);
-	if (input)
-		return 0;
-	textarea = dom_element_is(target, DOM_NS_HTML, DOM_TAG_TEXTAREA);
-	if (textarea)
-		return 0;
-
-	/* So does what is edited. */
-	edited = dom_element_edited((const struct dom_element *)target);
-	if (edited)
-		return 0;
-
-	/* Succeeded: any other element is scrolled around. */
-	return 1;
-}
-
-/*
  * Finds where a key's scroll starts: the focused element, or the node the person pressed last in the document that has
  * the focus while it is still drawn there, or else what has the keys (as Chromium does).
  */
@@ -3840,17 +3804,12 @@ page_scroll_step(
 	struct dom_node *scroller;
 	double delta_x;
 	double delta_y;
-	int around;
 	int moved;
 	int way;
 
-	/* What has the keys: the focused element, or the body, unless its keys are the page's. */
-	if (node == NULL) {
-		around = input_scrolls_around(page);
-		if (!around)
-			return 0;
+	/* Without a node, what the keys scroll from: the focused element, a form control too, or what was pressed last. */
+	if (node == NULL)
 		node = input_scroll_start(page);
-	}
 	if (node == NULL)
 		return 0;
 
