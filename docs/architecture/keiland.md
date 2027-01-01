@@ -1959,6 +1959,15 @@ refused (fullscreen, the clipboard, a security key); a sign-in code is offered
 to the front tab's page only, and the question about a page that does not
 respond is asked for the front one only.
 
+A view whose first page has not come 0.2 seconds after the view was made commits
+the frame of an empty page (`front_commit_empty` in
+[view/front.c](../../userland/desktop/libbrowser/view/front.c)): the canvas
+alone, in the color of a page that gives none in the program's color scheme.  A
+new window or a new tab on a late page is therefore on the screen with the
+location and the progress of the load, and stays there when the load is
+stopped.  A page that comes sooner is the first picture.  A view that shows a
+page keeps it until the next one comes.
+
 A switch is made on the window's thread: the page shown lets go of what is
 held on it (fullscreen ended, a security key's request answered as not
 allowed, keys, buttons, fingers, composed text), the drawing thread stops, and

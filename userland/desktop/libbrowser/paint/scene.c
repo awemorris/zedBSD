@@ -156,8 +156,8 @@ static int scene_item_repainted(const struct paint_scene *scene, size_t index);
 /*
  * Makes a scene of a list: the list's contents are taken (it is left empty
  * and ready for the next one), its images are held and copied, and the
- * font files of the text system are held.  Reports 0, or ENOMEM (the list
- * is then released).
+ * font files of the text system are held (text NULL: none, for a list
+ * without text).  Reports 0, or ENOMEM (the list is then released).
  */
 int
 paint_scene_make(
@@ -206,10 +206,12 @@ paint_scene_make(
 		scene->partial = 0;
 
 	/* The font files the glyphs are drawn from, face by face. */
-	for (face = 0; face < TEXT_FACES; face++)
-		scene->faces[face] = text_face_bytes(text, face);
-	for (face = 0; face < TEXT_FACES; face++)
-		text_face_adjust(text, face, &scene->adjust[face]);
+	if (text != NULL) {
+		for (face = 0; face < TEXT_FACES; face++)
+			scene->faces[face] = text_face_bytes(text, face);
+		for (face = 0; face < TEXT_FACES; face++)
+			text_face_adjust(text, face, &scene->adjust[face]);
+	}
 
 	/* The runs of its items a drawing may pass over (none without memory: every item is walked). */
 	scene_spans(&scene->list);

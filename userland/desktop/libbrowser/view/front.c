@@ -92,6 +92,15 @@
 /* How long the script thread finalizes the dead cells the last collection left before it looks at its mailbox again, in microseconds. */
 #define FRONT_IDLE_SWEEP_US	2000
 
+/*
+ * How long a view waits for its first page before it shows an empty one, from when it was made, in microseconds: a page
+ * that comes sooner is the first picture, with no empty one before it.
+ */
+#define FRONT_EMPTY_WAIT_US	200000
+
+/* The navigation number (struct view_commit) of the frame of an empty page, which no navigation has. */
+#define FRONT_EMPTY_NAV		(-1)
+
 /* What an entry of the mailbox asks the script thread. */
 enum front_kind {
 	FRONT_LOAD,
@@ -312,7 +321,8 @@ struct front_note {
  * animation frame has by the clock when the window shows the page as it is
  * already, for which nothing is drawn and no present comes: when it is due
  * (tick_us, 0 for none), how many came since the last present (ticks) and
- * when the last chance, a present or one of these, was (chance_us).  The
+ * when the last chance, a present or one of these, was (chance_us), and
+ * when a view whose first page has not come shows an empty one (empty_us).  The
  * program's thread's alone: shown (the state its getters read, replaced in
  * browser_view_process), the copy of the options and callbacks and
  * place_sent (the number of the last placement it made, a scroll or a
@@ -398,6 +408,7 @@ struct view_front {
 	int hidden;
 	int64_t tick_us;
 	int64_t chance_us;
+	int64_t empty_us;
 	unsigned ticks;
 	/* What the last round took without the turn of the page's tasks, and how long that turn is in this one so far (the script thread's). */
 	int64_t round_us;
@@ -430,6 +441,7 @@ static void front_show(struct view_front *front, int visible);
 static void front_publish(struct view_front *front);
 static void front_publish_answers(struct view_front *front);
 static int front_commit(struct view_front *front, unsigned width, unsigned height, double scale, int *shown);
+static int front_commit_empty(struct view_front *front, unsigned width, unsigned height, double scale, int64_t now);
 static int front_commit_held(struct view_front *front, uint32_t page_serial, unsigned width, unsigned height, double scale);
 static int front_commit_shown(struct view_front *front, const struct view_commit *old, const struct view_commit *commit);
 static int front_commit_allowed(struct view_front *front, const struct view_snapshot *next, int64_t now);
@@ -521,6 +533,7 @@ view_front_create(
 	front->shown.range_error = ENOENT;
 	front->shown.progress = -1;
 	front->present_seen = 1;
+	front->empty_us = wb_stats_now_us() + FRONT_EMPTY_WAIT_US;
 
 	/* The callbacks the view calls on the script thread, which become notifications. */
 	front->inner.redraw = front_redraw;
@@ -3237,6 +3250,7 @@ front_execute(
 		break;
 	case FRONT_SCHEME:
 		browser_view_set_color_scheme(view, (enum browser_color_scheme)item->number);
+		front->dirty = 1;
 		break;
 	case FRONT_FULLSCREEN:
 		browser_view_set_fullscreen(view, (enum browser_fullscreen)item->number);
@@ -3532,6 +3546,10 @@ front_publish(
 	if (front->dirty || front->latest == NULL || front->latest->width != next.width || front->latest->height != next.height) {
 		if (front_commit_allowed(front, &next, started)) {
 			error = front_commit(front, next.width, next.height, next.scale, again ? NULL : &shown);
+
+			/* No page yet: an empty one once the first took its time. */
+			if (error == ENOENT)
+				error = front_commit_empty(front, next.width, next.height, next.scale, started);
 			if (error == 0)
 				painted = 1;
 		} else {
@@ -3792,6 +3810,73 @@ front_commit(
 }
 
 /*
+ * Commits the frame of an empty page, on the script thread, while the
+ * view's first page has not come (or its load was stopped): the program's
+ * window is on the screen with it.  Reports 0, EAGAIN while the page may
+ * still come in time, ENOENT when a page is or was shown, or ENOMEM.
+ */
+static int
+front_commit_empty(
+	struct view_front *front,
+	unsigned width,
+	unsigned height,
+	double scale,
+	int64_t now)
+{
+	struct view_commit *commit;
+	struct view_commit *old;
+	struct view_stats *stats;
+	int error;
+
+	/* Only before the first page, after its time; an empty page shown already is made again for another size or color scheme. */
+	old = front->latest;
+	if (old != NULL && old->nav != FRONT_EMPTY_NAV)
+		return ENOENT;
+	if (old == NULL && now < front->empty_us)
+		return EAGAIN;
+
+	/* The frame, of no navigation: the page's first frame is its navigation's first, which waits for no present. */
+	commit = calloc(1, sizeof(*commit));
+	if (commit == NULL)
+		return ENOMEM;
+	error = view_empty_scene(front->view, &commit->scene);
+	if (error != 0) {
+		free(commit);
+		return error;
+	}
+
+	/* Numbers the frame, which scrolls nowhere. */
+	front->commit_serial++;
+	commit->refs = 1U;
+	commit->place_done = front->place_done;
+	commit->scale = scale;
+	commit->width = width;
+	commit->height = height;
+	commit->serial = front->commit_serial;
+	commit->nav = FRONT_EMPTY_NAV;
+	commit->user_fixed = 1;
+
+	/* The latest; the one before goes when nobody draws from it. */
+	wb_mutex_lock(&front->lock);
+
+	front->latest = commit;
+
+	wb_mutex_unlock(&front->lock);
+	view_commit_release(old);
+
+	/* No input changed it. */
+	stats = view_stats_of(front->view);
+	portable_atomic_fetch_add(&stats->input_unpainted, front->input_pending, PORTABLE_RELAXED);
+	front->input_oldest_us = 0;
+	front->input_pending = 0;
+	front->commit_us = now;
+	front->present_seen = 0;
+
+	/* Succeeded: the drawing thread draws the empty page. */
+	return 0;
+}
+
+/*
  * Tells, on the script thread (which alone replaces the latest committed
  * frame), whether the latest stays in place of a new one (1): a view
  * transition holds the picture, and the latest is of the same page
@@ -3918,13 +4003,18 @@ front_commit_allowed(
 	return 0;
 }
 
-/* Bounds the next wait (timeout, -1 for none) by when a frame owed and waiting for a present is committed anyway. */
+/*
+ * Bounds the next wait (timeout, -1 for none) by when a frame owed and waiting for a present is committed anyway, or
+ * by when the empty page is shown in the place of the first one.
+ */
 static void
 front_commit_deadline(
 	struct view_front *front,
 	int *timeout)
 {
+	const struct page *page;
 	int64_t now;
+	int64_t left;
 	int64_t wait;
 	int hidden;
 
@@ -3932,6 +4022,18 @@ front_commit_deadline(
 	hidden = view_hidden(front->view);
 	if (hidden)
 		return;
+
+	/* The empty page's time, while the first page has not come (looked at a frame later when it passed just now). */
+	page = view_page_shown(front->view);
+	if (front->latest == NULL && page == NULL) {
+		left = front->empty_us - wb_stats_now_us();
+		if (left < FRONT_FRAME_US)
+			left = FRONT_FRAME_US;
+		wait = (left + 999) / 1000;
+		if (*timeout < 0 || wait < *timeout)
+			*timeout = (int)wait;
+		return;
+	}
 
 	/* Only a frame that waits for a present has a deadline. */
 	if (!front->dirty || front->present_seen || front->latest == NULL)

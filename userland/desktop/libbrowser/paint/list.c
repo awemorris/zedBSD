@@ -1392,6 +1392,22 @@ paint_list_init(
 }
 
 /*
+ * Makes the list of an empty page, which draws the canvas alone: white, or
+ * the dark scheme's color (dark).
+ */
+void
+paint_list_empty_page(
+	struct paint_list *list,
+	int dark)
+{
+	/* No items over the color a page has when it gives none. */
+	paint_list_init(list);
+	list->canvas_color = LIST_CANVAS_DEFAULT;
+	if (dark)
+		list->canvas_color = LIST_CANVAS_DEFAULT_DARK;
+}
+
+/*
  * Paints again the runs of the turns of the stacking contexts around some
  * boxes of the tree a list was painted of, each as the whole list has it,
  * into a region pushed to regions.  A run has as many items as it has in
