@@ -171,12 +171,16 @@ From then on the volume cannot be unmounted
 until the snapshot is deleted.
 A volume that takes no writes cannot delete it and is unmounted with its
 snapshot, unless the snapshot's disk is open; the next mount has it again.
+A snapshot whose storage is full is lost: the volume goes on being written, a
+line in the kernel log says so, and every read of the snapshot's disk fails.
+The disk stays until the snapshot is deleted or the volume is unmounted.
 .TP
 .B KERN_SNAPSHOT_DELETE
 Remove the snapshot and its disk.
+It removes the disk of a lost snapshot too.
 It fails with
 .B ENOENT
-when there is no snapshot.
+when there is neither.
 .TP
 .B KERN_SNAPSHOT_STATUS
 Return whether a snapshot is active

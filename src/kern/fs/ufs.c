@@ -2069,6 +2069,7 @@ static uint32_t digest(const void *buffer, size_t length);
 static size_t hash_sector(uint64_t sector, size_t count);
 static struct ufs_snapshot_entry *map_find(struct ufs_snapshot *snapshot, uint64_t sector, int insert);
 static void map_clear(struct ufs_snapshot *snapshot);
+static int snapshot_give_up(struct ufs_snapshot *snapshot);
 static int write_control(struct ufs_snapshot *snapshot, unsigned active, uint32_t next);
 static int power2(uint32_t value);
 
@@ -3393,8 +3394,10 @@ ufs_snapshot_preserve(
 		 * free.
 		 */
 		entry = map_find(snapshot, target, 1);
-		if (entry == NULL)
-			return ENOSPC;
+		if (entry == NULL) {
+			error = snapshot_give_up(snapshot);
+			return error;
+		}
 
 		/*
 		 * Succeeded: a sector already preserved is not preserved twice.
@@ -3406,8 +3409,10 @@ ufs_snapshot_preserve(
 		 * A snapshot with no records left cannot preserve another
 		 * sector.
 		 */
-		if (snapshot->next_record >= snapshot->max_records)
-			return ENOSPC;
+		if (snapshot->next_record >= snapshot->max_records) {
+			error = snapshot_give_up(snapshot);
+			return error;
+		}
 		record = snapshot->next_record;
 
 		/*
@@ -25195,8 +25200,8 @@ create_finished:
 		if (!ms->writable)
 			return EROFS;
 
-		/* A snapshot that is not active has nothing to delete. */
-		if (!ms->snapshot.active)
+		/* Nothing is left to delete without a snapshot and without the disk of a lost one. */
+		if (!ms->snapshot.active && ms->snapshot_disk == NULL)
 			return ENOENT;
 
 		/*
@@ -25206,7 +25211,8 @@ create_finished:
 		if (error != 0)
 			return error;
 		mutex_lock(&ms->snapshot_lock);
-		error = ufs_snapshot_delete(&ms->snapshot);
+		if (ms->snapshot.active)
+			error = ufs_snapshot_delete(&ms->snapshot);
 		mutex_unlock(&ms->snapshot_lock);
 		if (error != 0)
 			(void)snapshot_disk_publish(ms);
@@ -25255,11 +25261,12 @@ ufs_prepare_unmount(
 	 * A snapshot in service keeps a volume that takes writes mounted until
 	 * it is deleted.  One that takes none cannot delete it, so its device
 	 * goes with the mount, unless it is in use; the snapshot stays on the
-	 * disk, for the next mount.
+	 * disk, for the next mount.  So does the device of a snapshot that was
+	 * lost.
 	 */
 	if (ms != NULL && ms->snapshot_disk != NULL) {
 		writable = j3_writable(ms);
-		if (writable)
+		if (writable && ms->snapshot.active)
 			return EBUSY;
 		error = snapshot_disk_remove(ms);
 		if (error != 0)
@@ -26656,6 +26663,37 @@ map_clear(
 		snapshot->map[n].sector = UFS_SNAPSHOT_EMPTY;
 		snapshot->map[n].record = 0;
 	}
+}
+
+/*
+ * Ends a snapshot whose storage is full, so that the volume's own write goes
+ * on: the volume's data comes before the snapshot of it.
+ *
+ * The control record says that there is no snapshot before the caller
+ * overwrites a sector nothing keeps, so that no mount takes what is left for
+ * one.  A record that cannot be written leaves the snapshot as it was, and
+ * the caller's write fails.
+ */
+static int
+snapshot_give_up(
+	struct ufs_snapshot *snapshot)
+{
+	int error;
+
+	/* Publishes the control record that makes the snapshot inactive. */
+	error = write_control(snapshot, 0, 0);
+	if (error != 0)
+		return error;
+
+	/* Nothing is preserved, and nothing can be read from it, from here on. */
+	snapshot->active = 0;
+	map_clear(snapshot);
+	kern_logf("ufs: the snapshot's storage is full (%u sectors); the snapshot is lost, and the volume goes on\n",
+		  snapshot->next_record);
+	snapshot->next_record = 0;
+
+	/* Succeeded: the caller may write. */
+	return 0;
 }
 
 /* Writes the control sector that describes a snapshot. */
