@@ -2639,6 +2639,38 @@ test_unsettled_outlives_object(void)
 	CHECK(!wants_barrier(map_again(&inodes[7])));
 }
 
+/*
+ * The inode left memory with the barrier its last object owed, and only the
+ * mount remembers: every object made on the mount since starts as owing one,
+ * and pays it once.  Another mount's objects owe nothing.
+ */
+static void
+test_unsettled_outlives_inode(void)
+{
+	struct vm_object *object;
+	struct inode *inode;
+
+	reset();
+	object = make_object(0, 0);
+	inode = object->inode;
+	inode->i_mount = &disk_mount;
+	put_and_evict(object);
+	CHECK(!wants_barrier(map_again(inode)));
+
+	reset();
+	object = make_object(0, 0);
+	inode = object->inode;
+	inode->i_mount = &disk_mount;
+	disk_mount.m_vm_unsettled = 1;
+	put_and_evict(object);
+	object = map_again(inode);
+	CHECK(wants_barrier(object));
+	object->settled = object->unsettled;
+	CHECK(!wants_barrier(object));
+	CHECK(!wants_barrier(map_again(&inodes[7])));
+	disk_mount.m_vm_unsettled = 0;
+}
+
 /* A barrier covered every write: the next object starts with nothing to settle. */
 static void
 test_settled_object_leaves_nothing(void)
@@ -2775,6 +2807,7 @@ main(void)
 	test_named_cached_stays();
 	test_rename_discards_replaced_cache();
 	test_unsettled_outlives_object();
+	test_unsettled_outlives_inode();
 	test_settled_object_leaves_nothing();
 	test_unsettled_outlives_retired_object();
 	test_unsettled_kept_by_failed_creation();

@@ -3427,8 +3427,16 @@ destroy_inode(
 	if (inode->i_op != NULL && inode->i_op->reclaim != NULL)
 		inode->i_op->reclaim(inode);
 
-	/* Returns the storage to the pool, the heap, or the filesystem. */
+	/*
+	 * Leaves the mount the barrier the file still owes: nothing else keeps
+	 * it for the msync() of a later mapping.  A file with no name left is
+	 * never mapped again.
+	 */
 	mountp = inode->i_mount;
+	if (mountp != NULL && inode->i_vm_unsettled != 0 && inode->i_linkcount != 0)
+		__atomic_store_n(&mountp->m_vm_unsettled, 1U, __ATOMIC_RELEASE);
+
+	/* Returns the storage to the pool, the heap, or the filesystem. */
 	storage = inode->i_storage;
 	pindex = common_index(inode);
 	if (storage == INODE_STORAGE_HEAP) {

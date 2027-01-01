@@ -403,8 +403,9 @@ struct inode {
 	/*
 	 * Nonzero while the file has no VM object and the last one left pages
 	 * that went clean with no barrier after their writes.  The next
-	 * object takes it over, so that its first msync() calls the barrier.
-	 * Protected by the VM object registry lock.
+	 * object takes it over, so that its first msync() calls the barrier;
+	 * an inode that leaves memory first hands it to the mount
+	 * (m_vm_unsettled).  Protected by the VM object registry lock.
 	 */
 	unsigned i_vm_unsettled;
 
