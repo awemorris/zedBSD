@@ -365,6 +365,7 @@ void media_sound_gain(struct page_media *media);
 void media_engine_rate(struct page_media *media);
 struct page_media *media_find(const struct page *page, const struct dom_element *element);
 int media_open_feed(struct page_media *media, const struct media_feed *feed);
+void media_status_read(struct page_media *media);
 int media_seek_pictured(struct page_media *media);
 void media_poster_end(struct page_media *media);
 
