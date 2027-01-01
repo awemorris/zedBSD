@@ -9196,6 +9196,25 @@ test_cut_saved_sending(void)
 	spy.write_delay_ms = 0;
 	(void)pthread_mutex_unlock(&spy.lock);
 	scene_close(&scene);
+
+	/* The same with a save over it: the new change reads what the server has before it writes. */
+	scene_open(&scene, 40U * UNIT - 100U);
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	(void)pthread_mutex_lock(&spy.lock);
+	spy.write_delay_ms = 50;
+	(void)pthread_mutex_unlock(&spy.lock);
+	scene_first(&scene, 40U * UNIT - 100U, 2, 1);
+	wait_calls(SPY_WRITE, 2);
+	CHECK(scene_over(&scene, 40U * UNIT - 100U, 3));
+	scene_cut(SPY_WRITE, 1, SPY_CUT_BEFORE);
+	CHECK(scene_offline(&scene));
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	scene_back(&scene);
+	scene_done(&scene, "saved over while sent, then cut");
+	(void)pthread_mutex_lock(&spy.lock);
+	spy.write_delay_ms = 0;
+	(void)pthread_mutex_unlock(&spy.lock);
+	scene_close(&scene);
 	printf("saved while sent, then cut: the new save arrives\n");
 }
 
