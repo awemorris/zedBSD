@@ -1258,7 +1258,7 @@ struct css_engine {
 	int layers_valid;
 	/* How many places of the list of sheets hold a sheet with an @view-transition rule: 0 lets css_engine_navigation_transition answer at once. */
 	size_t transition_sheets;
-	/* The @property rules of the sheets, in the order of the sheets (struct cascade_registration; the last that holds of a name wins). */
+	/* The @property rules of the sheets, in the order of the sheets (struct cascade_registration). */
 	struct wb_vector registry;
 	/* The list of sheets as css_engine_sheets_begin found it, for css_engine_sheets_end to compare with (empty otherwise). */
 	struct wb_vector sheets_before;
@@ -2047,6 +2047,7 @@ static int cascade_layers_name(struct css_engine *engine, struct wb_vector *node
 static int cascade_layers_keep(struct css_engine *engine, const struct cascade_layer_node *nodes, const size_t *map);
 static int cascade_layers_order(struct css_engine *engine);
 static const int *cascade_layer_ranks(const struct css_engine *engine, const struct cascade_sheet *entry);
+static int cascade_layer_rank(const struct css_engine *engine, const struct cascade_sheet *entry, int layer);
 static struct dom_element *cascade_parent_element(struct dom_element *element);
 static struct dom_element *cascade_selector_parent(const struct css_engine *engine, struct dom_element *element);
 static struct dom_node *cascade_tree_scope(const struct dom_element *element);
@@ -3686,7 +3687,7 @@ cascade_registration_holds(
 	return css_media_matches(registration->rule->media, &env);
 }
 
-/* The registration of a custom property that holds now (the last of its name), NULL when it is not registered. */
+/* The registration of a custom property that holds now (the winner of its name), NULL when it is not registered. */
 static const struct css_property_rule *
 cascade_registration_find(
 	const struct css_engine *engine,
@@ -3704,8 +3705,8 @@ cascade_registration_find(
 }
 
 /*
- * Makes the table of the registrations that hold now, unless it stands: for each name the last registration that holds.  Returns 0, or
- * ENOMEM with the table made before kept and none standing.
+ * Makes the table of the registrations that hold now, unless it stands: for each name the registration that holds of the last layer (one
+ * in none comes after all), and there the last.  Returns 0, or ENOMEM with the table made before kept and none standing.
  */
 static int
 cascade_registry_make(
@@ -3714,12 +3715,21 @@ cascade_registry_make(
 	const struct cascade_registration *registrations;
 	const struct css_property_rule **registered;
 	const struct css_property_rule *rule;
+	const struct cascade_sheet *entry;
 	uint32_t *places;
+	int *ranks;
 	size_t capacity;
 	size_t count;
 	size_t place;
 	size_t index;
 	int holds;
+	int rank;
+	int error;
+
+	/* The rules are weighed by the order of their layers: another order ends the table. */
+	error = cascade_layers_order(engine);
+	if (error != 0)
+		return error;
 
 	/* It stands. */
 	if (engine->registered_valid)
@@ -3731,6 +3741,7 @@ cascade_registry_make(
 	/* The list is as long as there are registrations, and the places are at least twice as many; none is made for none. */
 	registered = NULL;
 	places = NULL;
+	ranks = NULL;
 	capacity = 0U;
 	count = 0U;
 	if (engine->registry.count != 0) {
@@ -3739,17 +3750,19 @@ cascade_registry_make(
 		while (capacity < engine->registry.count * 2U)
 			capacity *= 2U;
 
-		/* Takes both, or neither. */
+		/* Takes all with the ranks of the winners, or none. */
 		registered = calloc(engine->registry.count, sizeof(*registered));
 		places = calloc(capacity, sizeof(*places));
-		if (registered == NULL || places == NULL) {
+		ranks = calloc(engine->registry.count, sizeof(*ranks));
+		if (registered == NULL || places == NULL || ranks == NULL) {
 			free(registered);
 			free(places);
+			free(ranks);
 			return ENOMEM;
 		}
 	}
 
-	/* From the last to the first: a later registration of a name wins, and one that does not hold leaves the name to an earlier one. */
+	/* From the last to the first: a later registration of a name wins in its layer, and one that does not hold leaves the name to an earlier one. */
 	registrations = engine->registry.items;
 	for (index = engine->registry.count; index-- > 0;) {
 		rule = registrations[index].rule;
@@ -3759,8 +3772,10 @@ cascade_registry_make(
 		while (places[place] != 0U && registered[places[place] - 1U]->name != rule->name)
 			place = (place + 1U) & (capacity - 1U);
 
-		/* The name is taken by a later one. */
-		if (places[place] != 0U)
+		/* The name is taken by a later one of the same layer or of a later one. */
+		entry = wb_vector_at(&engine->sheets, registrations[index].sheet);
+		rank = cascade_layer_rank(engine, entry, rule->layer);
+		if (places[place] != 0U && ranks[places[place] - 1U] >= rank)
 			continue;
 
 		/* One that does not hold now is no registration. */
@@ -3768,13 +3783,22 @@ cascade_registry_make(
 		if (!holds)
 			continue;
 
+		/* It takes the name from one written later in an earlier layer. */
+		if (places[place] != 0U) {
+			registered[places[place] - 1U] = rule;
+			ranks[places[place] - 1U] = rank;
+			continue;
+		}
+
 		/* The next of the list. */
 		registered[count] = rule;
+		ranks[count] = rank;
 		count++;
 		places[place] = (uint32_t)count;
 	}
 
 	/* The table takes the place of the one made before. */
+	free(ranks);
 	free(engine->registered);
 	free(engine->registered_places);
 	engine->registered = registered;
@@ -11918,8 +11942,9 @@ cascade_layers_order(
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the layers are ordered. */
+	/* Succeeded: the layers are ordered, and the registrations are weighed again. */
 	engine->layers_valid = 1;
+	engine->registered_valid = 0;
 	return 0;
 }
 
@@ -11940,6 +11965,29 @@ cascade_layer_ranks(
 	layered = wb_vector_at(&engine->layered, entry->layered - 1U);
 	ranks = engine->layer_ranks.items;
 	return ranks + layered->ranks;
+}
+
+/*
+ * The rank of a rule of a sheet by its layer's number in the sheet, INT_MAX for one in no layer, which outranks all.  While
+ * the layers are not ordered (a caller that asks only whether there is a rule) every rule is as good.
+ */
+static int
+cascade_layer_rank(
+	const struct css_engine *engine,
+	const struct cascade_sheet *entry,
+	int layer)
+{
+	const int *ranks;
+
+	/* No layer to rank by. */
+	if (!engine->layers_valid)
+		return INT_MAX;
+	ranks = cascade_layer_ranks(engine, entry);
+	if (ranks == NULL || ranks[layer] == 0)
+		return INT_MAX;
+
+	/* The layer's. */
+	return ranks[layer];
 }
 
 /* Gathers every declaration that applies to an element: the matching rules' and the style attribute's. */
@@ -33750,21 +33798,32 @@ cascade_keyframes_rule(
 	const struct cascade_sheet *sheets;
 	const struct cascade_sheet *entry;
 	const struct css_keyframes_rule *rule;
+	const struct css_keyframes_rule *found;
 	struct css_media_env env;
 	size_t index;
 	size_t at;
 	size_t media;
+	int origin;
 	int ready;
 	int holds;
 	int same;
+	int rank;
+	int best;
 
-	/* From the last sheet and its last rule back, so the first one found is the last written. */
+	/* From the last sheet and its last rule back, so the first one found of a layer is the last written there. */
 	sheets = engine->sheets.items;
+	found = NULL;
+	origin = 0;
+	best = 0;
 	ready = 0;
 	for (index = engine->sheets.count; index > 0; index--) {
 		entry = &sheets[index - 1U];
 		if (entry->sheet == NULL)
 			continue;
+
+		/* The sheets of a weaker origin come before all of a stronger one's. */
+		if (found != NULL && entry->sheet->origin != origin)
+			break;
 
 		/* An author sheet names its keyframes to its own tree only. */
 		if (engine->shadow_scopes && entry->sheet->origin == CSS_ORIGIN_AUTHOR && entry->scope != tree)
@@ -33787,10 +33846,22 @@ cascade_keyframes_rule(
 				holds = css_media_matches(entry->media[media], &env);
 			if (holds && rule->media != NULL)
 				holds = css_media_matches(rule->media, &env);
-			if (holds)
+			if (!holds)
+				continue;
+
+			/* One in no layer outranks all, and one in a later layer those written after it in an earlier one. */
+			rank = cascade_layer_rank(engine, entry, rule->layer);
+			if (rank == INT_MAX)
 				return rule;
+			if (found != NULL && rank <= best)
+				continue;
+			found = rule;
+			origin = entry->sheet->origin;
+			best = rank;
 		}
 	}
+	if (found != NULL)
+		return found;
 
 	/* A view transition's rules name keyframes of their own, one group's each, which no sheet has. */
 	if (engine->home->transition_sheet != NULL) {
