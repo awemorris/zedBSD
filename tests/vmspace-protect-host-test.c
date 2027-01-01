@@ -40,6 +40,10 @@
  * before an entry lets it through, with no lock and no hold kept meanwhile.
  * The stored-as-before case maps pages that have their storage.
  *
+ * The counted cases do the same while the background writer serves the file.
+ * A page is charged as dirty once, before an entry lets a store through, and
+ * only the thread of a user's store is held back, with nothing held.
+ *
  * Each case runs in its own process, named by the argument, because a case
  * that fails may stop the kernel code under it.  A case that passes prints
  * "<name>: PASS".
@@ -68,6 +72,7 @@
 #include <kern/vm-phys.h>
 #include <kern/vm-reclaim.h>
 #include <kern/waitq.h>
+#include <kern/writeback.h>
 #include <kern/kcrt.h>
 #include <uapi/errno.h>
 #include <uapi/mman.h>
@@ -273,6 +278,17 @@ static unsigned page_waits;
 /* Whether a neighbour of a fault finds its page cached. */
 static int pages_resident;
 
+/*
+ * Whether the background writer serves the fake file, the budget it charges,
+ * how many pages were charged, how often a store was held back, and whether
+ * the last charge came before any entry let a store into the page.
+ */
+static int stores_counted;
+static struct writeback_budget store_budget;
+static unsigned store_charges;
+static unsigned store_waits;
+static int charged_before_store;
+
 /* The address whose next protection change fails. */
 static uintptr_t fail_prot_address;
 
@@ -364,6 +380,13 @@ static void run_hole_busy(void);
 static void run_hole_prot_refused(void);
 static void run_hole_copyout(void);
 static void run_stored_as_before(void);
+static struct vmspace *counted_new(void);
+static void write_page_back(void);
+static void run_counted_store_first(void);
+static void run_counted_read_then_store(void);
+static void run_counted_again(void);
+static void run_counted_user_waits(void);
+static void run_counted_hole(void);
 
 /* The cases by the name the command line gives. */
 static const struct test_case cases[] = {
@@ -414,6 +437,11 @@ static const struct test_case cases[] = {
 	{ "hole-busy", run_hole_busy },
 	{ "hole-prot-refused", run_hole_prot_refused },
 	{ "hole-copyout", run_hole_copyout },
+	{ "counted-store-first", run_counted_store_first },
+	{ "counted-read-then-store", run_counted_read_then_store },
+	{ "counted-again", run_counted_again },
+	{ "counted-user-waits", run_counted_user_waits },
+	{ "counted-hole", run_counted_hole },
 	{ "stored-as-before", run_stored_as_before },
 };
 
@@ -1405,6 +1433,53 @@ vm_object_page_storable(
 		*busy = 1;
 	storable = page_has_storage(page);
 	return storable;
+}
+
+int
+vm_object_page_store_faults(
+	struct vm_object_page *page)
+{
+	/* Only a held page's answer stands. */
+	CHECK(page->hold_count > 0);
+	if (!stores_counted || page->owner != &file_object)
+		return 0;
+
+	return page->writeback_budget == NULL;
+}
+
+struct writeback_budget *
+vm_object_store_note(
+	struct vm_object_page *page)
+{
+	const struct vm_page *mapping;
+
+	/* A hold of the page or the metadata lock keeps its write-back away. */
+	CHECK(page->hold_count > 0 || metadata_depth > 0);
+	if (!stores_counted || page->owner != &file_object || page->writeback_budget != NULL)
+		return NULL;
+
+	/* Notes whether a store could have come before its charge. */
+	charged_before_store = 1;
+	for (mapping = page->mappings; mapping != NULL; mapping = mapping->object_next) {
+		if ((mapping->flags & VM_MAPPING_MAPPED) != 0 &&
+		    (mapping->flags & VM_MAPPING_COW) == 0)
+			charged_before_store = 0;
+	}
+
+	store_charges++;
+	page->writeback_budget = &store_budget;
+	page->flags |= VM_OBJECT_PAGE_DIRTY;
+	return &store_budget;
+}
+
+/* The thread that stored holds nothing the write-back could need. */
+void
+writeback_store_wait(
+	struct writeback_budget *budget)
+{
+	CHECK(budget == &store_budget);
+	store_hold_check();
+	store_waits++;
 }
 
 void
@@ -3533,6 +3608,189 @@ run_stored_as_before(
 	recording = 0;
 	CHECK(store_reserves == 0 && target_takes == 0);
 	store_clean_check();
+}
+
+/* A first access that stores is charged before its entry lets the store through. */
+static void
+run_counted_store_first(
+	void)
+{
+	struct vmspace *vm;
+	uint32_t prot;
+
+	vm = counted_new();
+	fault(vm, BASE, HAL_SPACE_WRITE);
+	CHECK(store_charges == 1);
+	CHECK(charged_before_store);
+	CHECK((file_page.flags & VM_OBJECT_PAGE_DIRTY) != 0);
+	prot = pte_prot(vm, BASE);
+	CHECK(prot == (HAL_SPACE_READ | HAL_SPACE_WRITE));
+
+	/* The stores that follow cost nothing. */
+	log_start();
+	fault(vm, BASE, HAL_SPACE_WRITE);
+	recording = 0;
+	CHECK(call_count == 0);
+	CHECK(store_charges == 1);
+	store_clean_check();
+}
+
+/* A read charges nothing and maps the page without write, so that the first store is seen. */
+static void
+run_counted_read_then_store(
+	void)
+{
+	struct vmspace *vm;
+	struct vm_page *page;
+	uint32_t prot;
+
+	vm = counted_new();
+	fault(vm, BASE, HAL_SPACE_READ);
+	CHECK(store_charges == 0);
+	CHECK((file_page.flags & VM_OBJECT_PAGE_DIRTY) == 0);
+	prot = pte_prot(vm, BASE);
+	CHECK((prot & HAL_SPACE_WRITE) == 0);
+
+	/* The store changes the one entry and charges the page. */
+	log_start();
+	fault(vm, BASE, HAL_SPACE_WRITE);
+	recording = 0;
+	CHECK(call_count == 1);
+	log_expect(0, CALL_PROT, vm->space, BASE, PAGE_SIZE, HAL_SPACE_READ | HAL_SPACE_WRITE);
+	CHECK(store_charges == 1);
+	CHECK(charged_before_store);
+	page = page_of(vm, BASE);
+	CHECK((page->flags & VM_MAPPING_COW) == 0);
+	CHECK(store_reserves == 0);
+	store_clean_check();
+}
+
+/* A page is charged again by the first store after its write-back. */
+static void
+run_counted_again(
+	void)
+{
+	struct vmspace *vm;
+	uint32_t prot;
+
+	vm = counted_new();
+	fault(vm, BASE, HAL_SPACE_WRITE);
+	write_page_back();
+	fault(vm, BASE, HAL_SPACE_READ);
+	prot = pte_prot(vm, BASE);
+	CHECK((prot & HAL_SPACE_WRITE) == 0);
+	CHECK(store_charges == 1);
+	fault(vm, BASE, HAL_SPACE_WRITE);
+	CHECK(store_charges == 2);
+	store_clean_check();
+}
+
+/* A user's store is held back once for a page it charged, and a kernel path never. */
+static void
+run_counted_user_waits(
+	void)
+{
+	struct vmspace *vm;
+	int error;
+
+	/* The kernel's own fault. */
+	vm = counted_new();
+	fault(vm, BASE, HAL_SPACE_WRITE);
+	CHECK(store_charges == 1);
+	CHECK(store_waits == 0);
+
+	/* A user's read, its store, and a store into the page already charged. */
+	error = vmspace_fault_user(vm, BASE + PAGE_SIZE, HAL_SPACE_READ);
+	CHECK(error == 0);
+	CHECK(store_waits == 0);
+	error = vmspace_fault_user(vm, BASE + PAGE_SIZE, HAL_SPACE_WRITE);
+	CHECK(error == 0);
+	CHECK(store_charges == 2);
+	CHECK(store_waits == 1);
+	error = vmspace_fault_user(vm, BASE + PAGE_SIZE, HAL_SPACE_WRITE);
+	CHECK(error == 0);
+	CHECK(store_waits == 1);
+
+	/* A file the writer does not serve. */
+	stores_counted = 0;
+	write_page_back();
+	error = vmspace_fault_user(vm, BASE, HAL_SPACE_WRITE);
+	CHECK(error == 0);
+	CHECK(store_charges == 2);
+	CHECK(store_waits == 1);
+
+	/* A store whose map ran short of memory after its charge is held back once as well. */
+	stores_counted = 1;
+	write_page_back();
+	fail_map_address = BASE;
+	retry_waits_allowed = 1;
+	error = vmspace_fault_user(vm, BASE, HAL_SPACE_WRITE);
+	CHECK(error == 0);
+	CHECK(retry_waits_allowed == 0);
+	CHECK(store_charges == 3);
+	CHECK(store_waits == 2);
+	store_clean_check();
+}
+
+/* A hole has its storage taken first, and a store that fails for it is not charged. */
+static void
+run_counted_hole(
+	void)
+{
+	struct vmspace *vm;
+	int error;
+
+	vm = counted_new();
+	hole_pages[0] = 1;
+	hole_pages[1] = 1;
+	reserve_error = ENOSPC;
+	error = vmspace_fault_user(vm, BASE, HAL_SPACE_WRITE);
+	CHECK(error == ENOSPC);
+	fault(vm, BASE, HAL_SPACE_READ);
+	error = vmspace_fault_user(vm, BASE, HAL_SPACE_WRITE);
+	CHECK(error == ENOSPC);
+	CHECK(store_charges == 0);
+	CHECK(store_waits == 0);
+
+	/* With room, both ways to store are charged once. */
+	reserve_error = 0;
+	error = vmspace_fault_user(vm, BASE, HAL_SPACE_WRITE);
+	CHECK(error == 0);
+	error = vmspace_fault_user(vm, BASE + PAGE_SIZE, HAL_SPACE_WRITE);
+	CHECK(error == 0);
+	CHECK(store_charges == 2);
+	CHECK(store_waits == 2);
+	store_clean_check();
+}
+
+/* Maps two pages of the fake file, with their storage, on a mount the writer serves. */
+static struct vmspace *
+counted_new(
+	void)
+{
+	struct vmspace *vm;
+
+	vm = hole_new(HAL_SPACE_READ | HAL_SPACE_WRITE);
+	hole_pages[0] = 0;
+	hole_pages[1] = 0;
+	stores_counted = 1;
+	return vm;
+}
+
+/* Does to the file's first page what its write-back does: every mapping goes, then the charge. */
+static void
+write_page_back(
+	void)
+{
+	uint32_t observed;
+	int error;
+
+	file_page.flags |= VM_OBJECT_PAGE_BUSY;
+	error = vmspace_object_page_revoke(&file_page, &observed);
+	CHECK(error == 0);
+	CHECK(file_page.mapping_count == 0);
+	file_page.writeback_budget = NULL;
+	file_page.flags &= ~(VM_OBJECT_PAGE_BUSY | VM_OBJECT_PAGE_DIRTY);
 }
 
 /*

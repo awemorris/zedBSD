@@ -40,6 +40,13 @@
 #include "reclaim-internal.h"
 #include "object-internal.h"
 
+/*
+ * Optional collaborators: a build without the background writer leaves its
+ * translation unit out, and then no store is counted.
+ */
+extern int writeback_mount_active(struct mount *mount) __attribute__((weak));
+extern struct writeback_budget *writeback_store_charge(struct mount *mount, size_t bytes) __attribute__((weak));
+
 static int vm_object_page_pin_copy(struct vm_object_page *page, size_t offset, void *buffer, size_t length, int write, int nowait);
 static unsigned fault_around_prepare(struct vm_object *object, struct vm_object_page *page, off_t size, struct vm_object_page **pages);
 static ssize_t fault_read(struct vm_object *object, struct file_io *io, struct vm_object_page *const *pages, unsigned count, off_t size, unsigned *filled);
@@ -47,6 +54,7 @@ static unsigned fault_around_publish_locked(struct vm_object *object, struct vm_
 static void vm_object_busy_waiter_enter(struct vm_object *object);
 static void vm_object_busy_waiter_leave(struct vm_object *object);
 static int page_storable_locked(const struct vm_object_page *page);
+static int page_store_counts_locked(const struct vm_object_page *page);
 
 /*
  * The pages a fault on a file whose data the page cache reads itself
@@ -171,6 +179,34 @@ page_storable_locked(
 
 	/* Reports that the storage is there. */
 	return 1;
+}
+
+/*
+ * Reports whether the next store into a page has to be counted as dirty
+ * data: a page of a file on a mount, not charged yet.  The caller holds the
+ * owner's lock.
+ */
+static int
+page_store_counts_locked(
+	const struct vm_object_page *page)
+{
+	const struct vm_object *object;
+
+	/* A charged page is counted until its write-back. */
+	if (page->writeback_budget != NULL)
+		return 0;
+
+	/* Anonymous memory goes to no file. */
+	object = page->owner;
+	if ((object->flags & VM_OBJECT_ANONYMOUS) != 0 || object->inode == NULL)
+		return 0;
+
+	/* A page cut off its file goes nowhere either. */
+	if ((page->flags & VM_OBJECT_PAGE_ORPHANED) != 0)
+		return 0;
+
+	/* Reports whether the file is on a mount. */
+	return object->inode->i_mount != NULL;
 }
 
 /*
@@ -953,6 +989,91 @@ vm_object_page_storable(
 
 	/* Reports whether a store can be written back. */
 	return storable;
+}
+
+/*
+ * Reports whether a mapping of a held page has to be made without write, so
+ * that the first store into it faults and vm_object_store_note() counts it.
+ */
+int
+vm_object_page_store_faults(
+	struct vm_object_page *page)
+{
+	struct vm_object *owner;
+	struct mount *mount;
+	unsigned long irq;
+	int counts;
+	int active;
+
+	/* Only a file's page is counted, and only where the writer exists. */
+	owner = page->owner;
+	if (owner == NULL || writeback_mount_active == NULL)
+		return 0;
+
+	/* Looks for a charge the page already has. */
+	mount = NULL;
+	irq = spin_lock_irqsave(&owner->lock);
+
+	counts = page_store_counts_locked(page);
+	if (counts)
+		mount = owner->inode->i_mount;
+
+	spin_unlock_irqrestore(&owner->lock, irq);
+
+	/* A page that needs no charge takes stores at once. */
+	if (mount == NULL)
+		return 0;
+
+	/* Only a mount the writer serves counts its stores. */
+	active = writeback_mount_active(mount);
+
+	/* Reports whether the first store has to be seen. */
+	return active;
+}
+
+/*
+ * Counts a page that a shared mapping is about to let stores into as dirty.
+ *
+ * The page stays charged, and dirty, until its write-back has revoked every
+ * mapping of it, so the store after that faults and is counted again.
+ * Returns the budget this call charged, which writeback_store_wait() takes
+ * once the caller holds nothing, or NULL when it charged nothing.  The
+ * caller keeps the page from being written back meanwhile, by a hold of it
+ * or by the VM metadata lock.
+ */
+struct writeback_budget *
+vm_object_store_note(
+	struct vm_object_page *page)
+{
+	struct writeback_budget *budget;
+	struct vm_object *owner;
+	unsigned long irq;
+	int counts;
+
+	/* Only a file's page is counted, and only where the writer exists. */
+	owner = page->owner;
+	if (owner == NULL || writeback_store_charge == NULL)
+		return NULL;
+
+	/*
+	 * Charges the page and marks it dirty in one hold of the lock: only
+	 * the write-back of a dirty page gives its charge back.
+	 */
+	budget = NULL;
+	irq = spin_lock_irqsave(&owner->lock);
+
+	counts = page_store_counts_locked(page);
+	if (counts)
+		budget = writeback_store_charge(owner->inode->i_mount, PAGE_SIZE);
+	if (budget != NULL) {
+		page->writeback_budget = budget;
+		vm_object_page_store_mark(page);
+	}
+
+	spin_unlock_irqrestore(&owner->lock, irq);
+
+	/* Reports the budget charged, or none. */
+	return budget;
 }
 
 /*

@@ -590,6 +590,23 @@ vm_object_page_storable(
 	int *busy);
 
 /*
+ * Reports whether a held page has to be mapped without write, so that the
+ * first store into it faults and is counted as dirty data.
+ */
+int
+vm_object_page_store_faults(
+	struct vm_object_page *page);
+
+/*
+ * Counts a page a shared mapping is about to let stores into as dirty, and
+ * returns the budget charged by this call, or NULL.  The caller holds the
+ * page or the VM metadata lock.
+ */
+struct writeback_budget *
+vm_object_store_note(
+	struct vm_object_page *page);
+
+/*
  * Takes what a store's reservation of an object's storage needs.  The caller
  * sees a region point at the object under the address space's lock; it does
  * not sleep.
