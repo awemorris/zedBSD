@@ -1410,7 +1410,7 @@ thread_rdp_certificate_run(
 	/* Formats the observed fingerprint for the warning or confirmation prompt. */
 	thread_rdp_format_fingerprint(fingerprint, grouped, sizeof(grouped));
 
-	/* A changed certificate is warned about and refused without prompting or replacing. */
+	/* A changed certificate is warned about and refused; no answer accepts or replaces it. */
 	if (trust == RDP_TLS_TRUST_CHANGED) {
 		changed_line = rdp_known_line(text, size, target->host_name, target->port);
 		free(text);
@@ -1438,6 +1438,13 @@ thread_rdp_certificate_run(
 		}
 		if (io->status != NULL)
 			io->status(io->user, status);
+
+		/* The launch screen empties the grid: the warning stays until the user has read it. */
+		error = io->ask(io->user, "Press Enter to go back. ", SESSION_ASK_LINE, answer, sizeof(answer));
+		if (error == EPIPE)
+			return EPIPE;
+
+		/* Whatever was typed, the computer is not connected to. */
 		return EAGAIN;
 	}
 	free(text);
