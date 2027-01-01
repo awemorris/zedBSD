@@ -19,8 +19,13 @@
  * with the same anti-aliasing as a regular one.  There is no kerning and no shaping:
  * file names and labels are set one character after another, except that a
  * Devanagari or Bengali vowel sign written after its consonant and drawn before
- * it is drawn there (truetype_indic_order), and a Thai or Lao tone mark over
- * a vowel mark is drawn higher (truetype_tone_raised).
+ * it is drawn there (truetype_indic_order), a Thai or Lao tone mark over
+ * a vowel mark is drawn higher (truetype_tone_raised), and an Arabic letter
+ * takes the form its neighbours give it (truetype_arabic_form).
+ *
+ * A string with right-to-left text is drawn in the order it is read
+ * (truetype_bidi_runs), its direction that of its first strong character; it
+ * still starts at the left end it was given.
  *
  * A character neither font has is looked for in the colour emoji font
  * (KL_TEXT_EMOJI, opened the first time one is drawn) and
@@ -93,9 +98,42 @@
 #define TEXT_FACE_EMOJI		3
 #define TEXT_FACE_SCRIPT	4
 
+/* The Arabic letters that have forms, and the marks of a direction, which are not seen. */
+#define TEXT_ARABIC_FIRST	0x0621U
+#define TEXT_ARABIC_LAST	0x06d3U
+#define TEXT_MARK_LEFT		0x200eU
+#define TEXT_MARK_RIGHT		0x200fU
+
 _Static_assert(KL_TEXT_FACES >= TEXT_FACE_SCRIPT + TRUETYPE_SCRIPTS, "struct kl_text has a face for each script");
 _Static_assert(KL_TEXT_FACES <= 64, "a face's number fits the 6 bits of a glyph's key");
 
+/*
+ * A walk over the glyphs of a string in the order they stand from the left
+ * (text_walk_begin): its runs and the one the walk is in, the next byte, and
+ * the characters drawn together that were read last.  pen is where the runs
+ * before the walk's place end, right where the next glyph of a right-to-left run ends,
+ * and place where the glyph given last stands.
+ */
+struct text_walk {
+	const char *string;
+	size_t length;
+	struct truetype_bidi_run runs[TRUETYPE_BIDI_RUNS];
+	unsigned run_count;
+	unsigned run;
+	size_t index;
+	uint32_t points[TRUETYPE_INDIC_GLYPHS];
+	unsigned count;
+	unsigned at;
+	int inside;
+	int pen;
+	int right;
+	int place;
+};
+
+static void text_walk_begin(struct text_walk *walk, const char *string, size_t length);
+static const struct kl_glyph *text_walk_next(struct text_walk *walk, struct kl_text *text, unsigned pixels, int bold);
+static int text_run_width(struct kl_text *text, const char *string, size_t length, const struct truetype_bidi_run *run, unsigned pixels, int bold);
+static int text_run_place(struct kl_text *text, const char *string, size_t length, const struct truetype_bidi_run *run, size_t offset, unsigned pixels, int bold);
 static unsigned text_next(const char *string, size_t length, size_t *index, uint32_t *points);
 static int text_face_open(struct kl_text_face *face, const char *path);
 static const struct kl_glyph *text_glyph(struct kl_text *text, uint32_t codepoint, unsigned pixels, int bold);
@@ -289,6 +327,32 @@ kl_text_width(
 	unsigned pixels,
 	int bold)
 {
+	size_t end;
+	int width;
+
+	/* The advances of all its characters. */
+	end = length;
+	width = keiui_text_part(text, string, length, 0U, &end, pixels, bold);
+
+	/* Reports their sum. */
+	return width;
+}
+
+/*
+ * Reports how wide the characters of a string from start to *end are, set as
+ * they are in the whole string, and moves *end past the last of them when it
+ * stood inside one drawn with the character before (a lam and an alef).
+ */
+int
+keiui_text_part(
+	struct kl_text *text,
+	const char *string,
+	size_t length,
+	size_t start,
+	size_t *end,
+	unsigned pixels,
+	int bold)
+{
 	const struct kl_glyph *glyph;
 	uint32_t points[TRUETYPE_INDIC_GLYPHS];
 	unsigned count;
@@ -298,8 +362,8 @@ kl_text_width(
 
 	/* Each character's advance. */
 	width = 0;
-	index = 0;
-	while (index < length) {
+	index = start;
+	while (index < *end) {
 		count = text_next(string, length, &index, points);
 		for (at = 0; at < count; at++) {
 			glyph = text_glyph(text, points[at], pixels, bold);
@@ -308,8 +372,160 @@ kl_text_width(
 		}
 	}
 
-	/* Reports the sum of the advances. */
+	/* Reports the sum of the advances, and where the last character ends. */
+	*end = index;
 	return width;
+}
+
+/*
+ * Reports where a caret at a byte offset of a string stands, in pixels from
+ * the left end the string is drawn from: at the end of the character before it
+ * or the start of the one after it, whichever's run has the lower level (the
+ * one before at equal levels).  Without right-to-left text it is the width of
+ * the string before the offset.
+ */
+int
+kl_text_place(
+	struct kl_text *text,
+	const char *string,
+	size_t length,
+	size_t offset,
+	unsigned pixels,
+	int bold)
+{
+	struct truetype_bidi_run runs[TRUETYPE_BIDI_RUNS];
+	unsigned count;
+	unsigned index;
+	int levels[2];
+	int places[2];
+	int base;
+	int pen;
+	int width;
+
+	/* A string drawn as it is written. */
+	if (offset > length)
+		offset = length;
+	count = truetype_bidi_runs(string, length, runs, &base);
+	if (count == 0U) {
+		width = kl_text_width(text, string, offset, pixels, bold);
+		return width;
+	}
+
+	/* Before the string and after it stands its direction: the left end and the right end, or the other way round. */
+	width = kl_text_width(text, string, length, pixels, bold);
+	levels[0] = base;
+	levels[1] = base;
+	places[0] = 0;
+	places[1] = width;
+	if (base != 0) {
+		places[0] = width;
+		places[1] = 0;
+	}
+
+	/* The runs of the characters before the offset and after it. */
+	pen = 0;
+	for (index = 0; index < count; index++) {
+		if (runs[index].start < offset && offset <= runs[index].end) {
+			levels[0] = runs[index].level;
+			places[0] = pen + text_run_place(text, string, length, &runs[index], offset, pixels, bold);
+		}
+
+		/* The one after it. */
+		if (runs[index].start <= offset && offset < runs[index].end) {
+			levels[1] = runs[index].level;
+			places[1] = pen + text_run_place(text, string, length, &runs[index], offset, pixels, bold);
+		}
+		pen += text_run_width(text, string, length, &runs[index], pixels, bold);
+	}
+
+	/* The side of the lower level. */
+	if (levels[0] <= levels[1])
+		return places[0];
+	return places[1];
+}
+
+/*
+ * Finds the parts of a drawn string that show its bytes from one offset to
+ * another, such as a selection's grounds: one for a string without
+ * right-to-left text, else one for each stretch they are drawn in, from the
+ * left.  spans holds KL_TEXT_SPANS; the last takes what there is no room for.
+ * Returns their count, 0 when nothing of the bytes shows.
+ */
+unsigned
+kl_text_spans(
+	struct kl_text *text,
+	const char *string,
+	size_t length,
+	size_t from,
+	size_t to,
+	unsigned pixels,
+	int bold,
+	struct kl_text_span *spans)
+{
+	struct truetype_bidi_run runs[TRUETYPE_BIDI_RUNS];
+	unsigned count;
+	unsigned index;
+	unsigned made;
+	size_t start;
+	size_t end;
+	int base;
+	int pen;
+	int left;
+	int right;
+
+	/* A string drawn as it is written is one run. */
+	if (to > length)
+		to = length;
+	count = truetype_bidi_runs(string, length, runs, &base);
+	if (count == 0U) {
+		spans[0].left = kl_text_width(text, string, from, pixels, bold);
+		spans[0].right = kl_text_width(text, string, to, pixels, bold);
+		if (spans[0].right <= spans[0].left)
+			return 0U;
+		return 1U;
+	}
+
+	/* What each run shows of them. */
+	made = 0;
+	pen = 0;
+	for (index = 0; index < count; index++) {
+		start = runs[index].start;
+		end = runs[index].end;
+		if (start < from)
+			start = from;
+		if (end > to)
+			end = to;
+
+		/* The part's two ends; in a right-to-left run its start is the right one. */
+		left = 0;
+		right = 0;
+		if (start < end) {
+			left = pen + text_run_place(text, string, length, &runs[index], start, pixels, bold);
+			right = pen + text_run_place(text, string, length, &runs[index], end, pixels, bold);
+		}
+		pen += text_run_width(text, string, length, &runs[index], pixels, bold);
+		if (left > right) {
+			base = left;
+			left = right;
+			right = base;
+		}
+		if (left == right)
+			continue;
+
+		/* One beside the part before, or without room, goes on with it. */
+		if (made > 0U && (spans[made - 1U].right == left || made == KL_TEXT_SPANS)) {
+			spans[made - 1U].right = right;
+			continue;
+		}
+
+		/* A part of its own. */
+		spans[made].left = left;
+		spans[made].right = right;
+		made++;
+	}
+
+	/* Reports how many. */
+	return made;
 }
 
 /*
@@ -331,10 +547,7 @@ kl_text_draw(
 {
 	const struct kl_glyph *glyph;
 	struct kl_image image;
-	uint32_t points[TRUETYPE_INDIC_GLYPHS];
-	unsigned count;
-	unsigned at;
-	size_t index;
+	struct text_walk walk;
 	int clip_top;
 	int clip_bottom;
 	int drawn;
@@ -351,34 +564,24 @@ kl_text_draw(
 	clip_top = canvas->clip.y;
 	clip_bottom = canvas->clip.y + canvas->clip.height;
 
-	/* Each character at the pen, which then moves by its advance. */
-	pen = x;
-	index = 0;
-	count = 0;
-	at = 0;
-	while (index < length || at < count) {
-		/* The next characters drawn together are read once those before are drawn. */
-		if (at >= count) {
-			count = text_next(string, length, &index, points);
-			at = 0;
-		}
-		glyph = text_glyph(text, points[at], pixels, bold);
-		at++;
+	/* Each glyph where it stands, from the left. */
+	text_walk_begin(&walk, string, length);
+	for (;;) {
+		glyph = text_walk_next(&walk, text, pixels, bold);
 		if (glyph == NULL)
-			continue;
+			break;
 
 		/*
-		 * A glyph above or below the rows being drawn only moves the pen
+		 * A glyph above or below the rows being drawn is passed over
 		 * (a frame of a few lit rows lays out every line of the window,
 		 * and each glyph's drawing would find nothing to draw).
 		 */
 		top = baseline - glyph->top;
-		if (top >= clip_bottom || top + glyph->height <= clip_top) {
-			pen += glyph->advance;
+		if (top >= clip_bottom || top + glyph->height <= clip_top)
 			continue;
-		}
 
 		/* The glyph's coverage, in the color; a colour glyph in its own colours, as opaque as the color. */
+		pen = x + walk.place;
 		if (glyph->bitmap != NULL)
 			kl_canvas_mask(canvas, pen + glyph->left, baseline - glyph->top, glyph->bitmap, glyph->width, glyph->height, (size_t)glyph->width, color);
 		if (glyph->pixels != NULL) {
@@ -389,13 +592,10 @@ kl_text_draw(
 			kl_canvas_image(canvas, &image, (float)(pen + glyph->left), (float)(baseline - glyph->top), (float)glyph->width, (float)glyph->height, 0.0f,
 					 (float)(color >> 24) / 255.0f);
 		}
-
-		/* The pen moves past it. */
-		pen += glyph->advance;
 	}
 
 	/* Reports how far the pen moved. */
-	return pen - x;
+	return walk.pen;
 }
 
 /*
@@ -448,7 +648,9 @@ kl_text_fit(
 	size_t kept;
 	size_t mark_length;
 	const char *mark;
+	uint32_t codepoint;
 	int ellipsis;
+	int joined;
 	int used;
 	int total;
 
@@ -467,15 +669,18 @@ kl_text_fit(
 	mark = text_ellipsis(text);
 	mark_length = strlen(mark);
 	ellipsis = kl_text_width(text, mark, mark_length, pixels, bold);
+	joined = 0;
 	used = 0;
 	kept = 0;
 	index = 0;
 	while (index < length) {
 		/* A character and the signs drawn with it are kept or cut together. */
 		start = index;
-		(void)kl_utf8_next(string, length, &index);
+		codepoint = kl_utf8_next(string, length, &index);
 		index = truetype_indic_signs(string, length, index);
-		used += kl_text_width(text, string + start, index - start, pixels, bold);
+		if (codepoint >= TEXT_ARABIC_FIRST && codepoint <= TEXT_ARABIC_LAST)
+			joined = 1;
+		used += keiui_text_part(text, string, length, start, &index, pixels, bold);
 
 		/* The character that would cross the width is where the cut goes. */
 		if (used + ellipsis > width)
@@ -490,6 +695,19 @@ kl_text_fit(
 	/* The kept characters and the ellipsis. */
 	memcpy(out, string, kept);
 	memcpy(out + kept, mark, mark_length + 1U);
+
+	/* An Arabic letter that no longer joins the one cut off may be wider: characters go until the string fits. */
+	while (joined && kept > 0U) {
+		total = kl_text_width(text, out, kept + mark_length, pixels, bold);
+		if (total <= width)
+			break;
+
+		/* The last one goes, with every byte of it. */
+		kept--;
+		while (kept > 0U && ((unsigned char)out[kept] & 0xc0U) == 0x80U)
+			kept--;
+		memcpy(out + kept, mark, mark_length + 1U);
+	}
 
 	/* Reports the length of the cut string. */
 	return kept + mark_length;
@@ -614,7 +832,7 @@ kl_text_break(
 		start = index;
 		codepoint = kl_utf8_next(string, length, &index);
 		index = truetype_indic_signs(string, length, index);
-		used += kl_text_width(text, string + start, index - start, pixels, bold);
+		used += keiui_text_part(text, string, length, start, &index, pixels, bold);
 
 		/* The first character past the width ends the line. */
 		if (used > width)
@@ -656,7 +874,9 @@ kl_text_break(
 	if (fits == 0) {
 		index = 0;
 		(void)kl_utf8_next(string, length, &index);
-		return truetype_indic_signs(string, length, index);
+		index = truetype_indic_signs(string, length, index);
+		(void)keiui_text_part(text, string, length, 0U, &index, pixels, bold);
+		return index;
 	}
 
 	/* Reports the break after the last character that fits, a full stop or a small kana not left to start the next line. */
@@ -740,7 +960,7 @@ kl_utf8_next(
  * moves *index past them: one character, or a syllable of a script of India or
  * Sri Lanka whose vowel sign is drawn before its consonant.  Writes the code points to
  * draw, in the order drawn, to points (TRUETYPE_INDIC_GLYPHS long) and
- * returns their count.
+ * returns their count, 0 for a mark of a direction, which is not seen.
  */
 static unsigned
 text_next(
@@ -763,8 +983,12 @@ text_next(
 	points[0] = characters[0];
 	if (characters[0] >= 0x0e48U && characters[0] <= 0x0eccU)
 		points[0] = text_tone(string, length, start, *index, characters[0]);
+	if (characters[0] >= TEXT_ARABIC_FIRST && characters[0] <= TEXT_ARABIC_LAST)
+		points[0] = truetype_arabic_form(string, length, start, index, characters[0]);
 	if (characters[0] < TRUETYPE_INDIC_FIRST)
 		return 1U;
+	if (characters[0] == TEXT_MARK_LEFT || characters[0] == TEXT_MARK_RIGHT)
+		return 0U;
 	if (characters[0] > TRUETYPE_INDIC_LAST)
 		return 1U;
 
@@ -784,6 +1008,153 @@ text_next(
 		return 1U;
 	*index = ends[covered - 1U];
 	return ordered;
+}
+
+/* Starts a walk over the glyphs of a string, in the order they stand from the left. */
+static void
+text_walk_begin(
+	struct text_walk *walk,
+	const char *string,
+	size_t length)
+{
+	int base;
+
+	/* The string's runs; one drawn as it is written is a run of its own. */
+	memset(walk, 0, sizeof(*walk));
+	walk->string = string;
+	walk->length = length;
+	walk->run_count = truetype_bidi_runs(string, length, walk->runs, &base);
+	if (walk->run_count == 0U) {
+		walk->runs[0].start = 0U;
+		walk->runs[0].end = length;
+		walk->runs[0].level = 0;
+		walk->run_count = 1U;
+	}
+
+	/* The walk is at the first run's start. */
+	walk->index = walk->runs[0].start;
+}
+
+/*
+ * Gives the next glyph of a walk, NULL past the last, with where its pen stands
+ * from the string's left end in walk->place.  A right-to-left run is gone over
+ * in the order written, its pen moving left from its right end.
+ */
+static const struct kl_glyph *
+text_walk_next(
+	struct text_walk *walk,
+	struct kl_text *text,
+	unsigned pixels,
+	int bold)
+{
+	const struct truetype_bidi_run *run;
+	const struct kl_glyph *glyph;
+	int turned;
+
+	/* Each character until one has a glyph. */
+	while (walk->run < walk->run_count) {
+		run = &walk->runs[walk->run];
+		turned = run->level & 1;
+
+		/* The next characters drawn together are read once those before are drawn. */
+		if (walk->at >= walk->count) {
+			/* The run is over. */
+			if (walk->index >= run->end) {
+				walk->run++;
+				walk->inside = 0;
+				if (walk->run < walk->run_count)
+					walk->index = walk->runs[walk->run].start;
+				continue;
+			}
+
+			/* A right-to-left run starts at its right end. */
+			if (turned && !walk->inside) {
+				walk->inside = 1;
+				walk->pen += text_run_width(text, walk->string, walk->length, run, pixels, bold);
+				walk->right = walk->pen;
+			}
+			walk->count = text_next(walk->string, walk->length, &walk->index, walk->points);
+			walk->at = 0;
+			continue;
+		}
+
+		/* The glyph; read from the right, a bracket is its mirror image. */
+		if (turned)
+			walk->points[walk->at] = truetype_bidi_mirror(walk->points[walk->at]);
+		glyph = text_glyph(text, walk->points[walk->at], pixels, bold);
+		walk->at++;
+		if (glyph == NULL)
+			continue;
+
+		/* Its place, and the pen past it. */
+		if (turned) {
+			walk->right -= glyph->advance;
+			walk->place = walk->right;
+		} else {
+			walk->place = walk->pen;
+			walk->pen += glyph->advance;
+		}
+		return glyph;
+	}
+
+	/* Every glyph was given. */
+	return NULL;
+}
+
+/* Reports how wide a run of a string is. */
+static int
+text_run_width(
+	struct kl_text *text,
+	const char *string,
+	size_t length,
+	const struct truetype_bidi_run *run,
+	unsigned pixels,
+	int bold)
+{
+	size_t end;
+	int width;
+
+	/* Its characters, as they are set in the string. */
+	end = run->end;
+	width = keiui_text_part(text, string, length, run->start, &end, pixels, bold);
+	return width;
+}
+
+/*
+ * Reports where a byte offset in a run of a string stands from the run's left
+ * end.  One inside characters of one glyph stands in the same part of it.
+ */
+static int
+text_run_place(
+	struct kl_text *text,
+	const char *string,
+	size_t length,
+	const struct truetype_bidi_run *run,
+	size_t offset,
+	unsigned pixels,
+	int bold)
+{
+	size_t start;
+	size_t end;
+	int width;
+	int part;
+
+	/* The characters before the offset. */
+	width = 0;
+	end = run->start;
+	while (end < offset) {
+		start = end;
+		end = start + 1U;
+		part = keiui_text_part(text, string, length, start, &end, pixels, bold);
+		if (end > offset)
+			part = part * (int)(offset - start) / (int)(end - start);
+		width += part;
+	}
+
+	/* A right-to-left run starts at its right end. */
+	if ((run->level & 1) != 0)
+		width = text_run_width(text, string, length, run, pixels, bold) - width;
+	return width;
 }
 
 /*
@@ -1284,10 +1655,7 @@ text_draw_scaled(
 {
 	const struct kl_glyph *glyph;
 	struct kl_image image;
-	uint32_t points[TRUETYPE_INDIC_GLYPHS];
-	unsigned count;
-	unsigned at;
-	size_t index;
+	struct text_walk walk;
 	unsigned size;
 	float factor;
 	int clip_top;
@@ -1312,30 +1680,20 @@ text_draw_scaled(
 	clip_top = canvas->clip.y;
 	clip_bottom = canvas->clip.y + canvas->clip.height;
 
-	/* Each character at the pen, which then moves by its advance. */
-	pen = origin;
-	index = 0;
-	count = 0;
-	at = 0;
-	while (index < length || at < count) {
-		/* The next characters drawn together are read once those before are drawn. */
-		if (at >= count) {
-			count = text_next(string, length, &index, points);
-			at = 0;
-		}
-		glyph = text_glyph(text, points[at], size, bold);
-		at++;
+	/* Each glyph where it stands, from the left. */
+	text_walk_begin(&walk, string, length);
+	for (;;) {
+		glyph = text_walk_next(&walk, text, size, bold);
 		if (glyph == NULL)
-			continue;
+			break;
 
-		/* A glyph above or below the rows being drawn only moves the pen. */
+		/* A glyph above or below the rows being drawn is passed over. */
 		top = line - glyph->top;
-		if (top >= clip_bottom || top + glyph->height <= clip_top) {
-			pen += glyph->advance;
+		if (top >= clip_bottom || top + glyph->height <= clip_top)
 			continue;
-		}
 
 		/* The glyph's coverage in the color, a colour glyph in its own colours, in the canvas's pixels. */
+		pen = origin + walk.place;
 		if (glyph->bitmap != NULL)
 			keiui_canvas_mask_pixels(canvas, pen + glyph->left, top, glyph->bitmap, glyph->width, glyph->height, (size_t)glyph->width, color);
 		if (glyph->pixels != NULL) {
@@ -1352,12 +1710,9 @@ text_draw_scaled(
 						  0.0f,
 						  (float)(color >> 24) / 255.0f);
 		}
-
-		/* The pen moves past it. */
-		pen += glyph->advance;
 	}
 
 	/* Reports how far the pen moved, in units (rounded to the nearest). */
-	moved = (int)floorf((float)(pen - origin) / factor + 0.5f);
+	moved = (int)floorf((float)walk.pen / factor + 0.5f);
 	return moved;
 }

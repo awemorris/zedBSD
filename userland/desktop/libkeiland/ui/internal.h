@@ -499,6 +499,9 @@ int keiui_button(struct kl_ui *ui, const struct kl_style *style, uint32_t id, ui
 /* The line pictures, from KL_ICON_TILES on (icons-line.c). */
 void keiui_icon_line_draw(struct kl_canvas *canvas, enum kl_icon icon, float x, float y, float size, kl_color color);
 
+/* Reports how wide the characters of a string from start to *end are as they are set in the whole string, *end moved past one it stood inside of (text.c). */
+int keiui_text_part(struct kl_text *text, const char *string, size_t length, size_t start, size_t *end, unsigned pixels, int bold);
+
 /*
  * A mask and a picture placed in a canvas's pixels whatever its scale
  * (canvas.c), for the text drawn at a scale's size (text.c).
