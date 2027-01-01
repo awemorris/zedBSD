@@ -31,6 +31,7 @@ LIBPDF_SOURCES := \
 	userland/desktop/libpdf/font.c \
 	userland/desktop/libpdf/encoding.c \
 	userland/desktop/libpdf/shading.c \
+	userland/desktop/libpdf/space.c \
 	userland/desktop/libpdf/charstrings.c \
 	userland/desktop/libpdf/type1.c \
 	userland/desktop/libpdf/cff.c \

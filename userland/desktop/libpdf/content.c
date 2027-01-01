@@ -209,6 +209,8 @@ struct content_operand {
  * The colours are RGB from 0 to 1; a colour space the interpreter
  * cannot read leaves its colour unusable (fill_usable,
  * stroke_usable), and what would be painted with it is left out.
+ * fill_space and stroke_space are the spaces sc and scn read their
+ * values in (PDF_SPACE_NONE when the space cannot be read).
  * clips counts the clips pushed on the list at this level, which its
  * Q pops.
  *
@@ -225,8 +227,8 @@ struct content_state {
 	double ctm[6];
 	double fill[3];
 	double stroke[3];
-	int fill_components;
-	int stroke_components;
+	struct pdf_color_space fill_space;
+	struct pdf_color_space stroke_space;
 	int fill_usable;
 	int stroke_usable;
 	double fill_alpha;
@@ -531,9 +533,9 @@ static int run_cell(struct content_run *run, const unsigned char *data, size_t s
 static int take_cell_image(struct pdf_display_builder *cell, const double space[6], const double box[4], size_t width, size_t height, struct content_tile *tile, unsigned char **pixels);
 static int draw_cell(struct pdf_display_builder *cell, const double steps[2], const double box[4], size_t width, size_t height, unsigned char **pixels);
 static void init_state(struct content_state *state);
-static int space_components(struct content_run *run, struct pdf_object *resources, int *components);
+static int find_space(struct content_run *run, struct pdf_object *resources, struct pdf_color_space *space);
 static int device_components(const unsigned char *name, size_t length);
-static void set_color(struct content_run *run, int stroke, int components, const double *values);
+static void set_color(struct content_run *run, int stroke, const struct pdf_color_space *space, const double *values);
 static int path_add(struct content_run *run, enum pdf_path_verb verb, const double *coordinates, size_t count);
 static int add_rectangle(struct content_run *run, double left, double bottom, double right, double top);
 static void path_clear(struct content_run *run);
@@ -1488,8 +1490,9 @@ execute_color(
 	struct pdf_object *resources)
 {
 	struct content_state *state;
-	double numbers[4];
-	int components;
+	struct pdf_color_space device;
+	struct pdf_color_space *space;
+	double numbers[PDF_SPACE_COMPONENTS_MAX];
 	int stroke;
 	int is_pattern;
 	int in_pattern;
@@ -1505,25 +1508,39 @@ execute_color(
 	    code == OP_COLOR_STROKE)
 		stroke = 1;
 
-	/* Sets the colour, and the device space it is in, by the operator. */
+	/* The space in force on that side. */
+	space = &state->fill_space;
+	if (stroke)
+		space = &state->stroke_space;
+
+	/* Sets the colour, and the space it is in, by the operator. */
 	switch (code) {
 	case OP_GRAY_FILL:
 	case OP_GRAY_STROKE:
 		error = read_numbers(run, 1, numbers);
-		if (error == 0)
-			set_color(run, stroke, 1, numbers);
+		if (error == 0) {
+			pdf_space_device(1, &device);
+			set_color(run, stroke, &device, numbers);
+		}
+
 		break;
 	case OP_RGB_FILL:
 	case OP_RGB_STROKE:
 		error = read_numbers(run, 3, numbers);
-		if (error == 0)
-			set_color(run, stroke, 3, numbers);
+		if (error == 0) {
+			pdf_space_device(3, &device);
+			set_color(run, stroke, &device, numbers);
+		}
+
 		break;
 	case OP_CMYK_FILL:
 	case OP_CMYK_STROKE:
 		error = read_numbers(run, 4, numbers);
-		if (error == 0)
-			set_color(run, stroke, 4, numbers);
+		if (error == 0) {
+			pdf_space_device(4, &device);
+			set_color(run, stroke, &device, numbers);
+		}
+
 		break;
 	case OP_SPACE_FILL:
 	case OP_SPACE_STROKE:
@@ -1544,27 +1561,27 @@ execute_color(
 			break;
 		}
 
-		/* A new space starts at its initial colour, black. */
-		error = space_components(run, resources, &components);
-		numbers[0] = 0.0;
-		numbers[1] = 0.0;
-		numbers[2] = 0.0;
-		numbers[3] = 1.0;
+		/* Finds the space the operator names. */
+		error = find_space(run, resources, &device);
 		if (error != 0) {
-			/* A space the interpreter cannot read makes the colour unusable. */
+			/* A space that cannot be read paints nothing, until another colour or space is set. */
+			memset(space, 0, sizeof(*space));
 			if (stroke) {
 				state->stroke_usable = 0;
+				state->stroke_pattern_space = 0;
+				state->stroke_pattern = NULL;
 			} else {
 				state->fill_usable = 0;
+				state->fill_pattern_space = 0;
+				state->fill_pattern = NULL;
 			}
 
 			break;
 		}
 
 		/* The space's initial colour. */
-		if (components == 1)
-			numbers[0] = 0.0;
-		set_color(run, stroke, components, numbers);
+		pdf_space_initial(&device, numbers);
+		set_color(run, stroke, &device, numbers);
 		break;
 	case OP_COLOR_FILL:
 	case OP_COLOR_STROKE:
@@ -1577,13 +1594,14 @@ execute_color(
 			break;
 		}
 
+		/* In a space that cannot be read there is no colour to set. */
+		if (space->components == 0)
+			break;
+
 		/* The values of the space in force; a wrong count is not read. */
-		components = state->fill_components;
-		if (stroke)
-			components = state->stroke_components;
-		error = read_numbers(run, (size_t)components, numbers);
+		error = read_numbers(run, (size_t)space->components, numbers);
 		if (error == 0)
-			set_color(run, stroke, components, numbers);
+			set_color(run, stroke, space, numbers);
 		break;
 	default:
 		break;
@@ -2098,20 +2116,18 @@ find_named_resource(
 }
 
 /*
- * Tells how many components the colour space named by the operand has:
- * a device space by its name, or a space of the resources built on one.
+ * Finds the colour space the last operand names: a device space by its
+ * name, or a space of the resources.
  */
 static int
-space_components(
+find_space(
 	struct content_run *run,
 	struct pdf_object *resources,
-	int *components)
+	struct pdf_color_space *space)
 {
 	const struct content_operand *operand;
-	struct pdf_object *space;
-	struct pdf_object *family;
-	struct pdf_object *count;
-	int is_name;
+	struct pdf_object *object;
+	int components;
 	int error;
 
 	/* The name is the last operand. */
@@ -2122,67 +2138,21 @@ space_components(
 		return PDF_EFORMAT;
 
 	/* The device spaces by name. */
-	*components = device_components(operand->bytes, operand->length);
-	if (*components != 0)
-		return 0;
-
-	/* Any other name is a resource: a device space's name, or an array whose family decides. */
-	error = find_resource(run, resources, "ColorSpace", &space);
-	if (error != 0)
-		return error;
-	if (space->type == PDF_OBJECT_NAME) {
-		*components = device_components(space->bytes, space->length);
-		if (*components == 0)
-			return ENOTSUP;
+	components = device_components(operand->bytes, operand->length);
+	if (components != 0) {
+		pdf_space_device(components, space);
 		return 0;
 	}
 
-	/* Any other space is an array whose first element names its family. */
-	if (space->type != PDF_OBJECT_ARRAY)
-		return PDF_EFORMAT;
-	if (space->count == 0)
-		return PDF_EFORMAT;
-	error = pdf_reader_resolve(run->document, space->values[0], &family);
+	/* Any other name is a resource. */
+	error = find_resource(run, resources, "ColorSpace", &object);
+	if (error != 0)
+		return error;
+	error = pdf_space_read(run->document, object, space);
 	if (error != 0)
 		return error;
 
-	/* The calibrated spaces. */
-	is_name = pdf_object_is_name(family, "CalGray");
-	if (is_name) {
-		*components = 1;
-		return 0;
-	}
-
-	/* The calibrated RGB space. */
-	is_name = pdf_object_is_name(family, "CalRGB");
-	if (is_name) {
-		*components = 3;
-		return 0;
-	}
-
-	/* An ICC-based space by its profile's component count; anything else is from later stages. */
-	is_name = pdf_object_is_name(family, "ICCBased");
-	if (!is_name)
-		return ENOTSUP;
-	if (space->count < 2)
-		return ENOTSUP;
-	error = pdf_reader_resolve(run->document, space->values[1], &family);
-	if (error != 0)
-		return error;
-	if (family->type != PDF_OBJECT_STREAM)
-		return PDF_EFORMAT;
-	error = pdf_reader_resolve_key(run->document, family, "N", &count);
-	if (error != 0)
-		return error;
-	if (count->type != PDF_OBJECT_INTEGER)
-		return PDF_EFORMAT;
-	if (count->integer != 1 &&
-	    count->integer != 3 &&
-	    count->integer != 4)
-		return ENOTSUP;
-
-	/* Succeeded: the space's component count. */
-	*components = (int)count->integer;
+	/* Succeeded: space is the named space. */
 	return 0;
 }
 
@@ -2219,43 +2189,34 @@ device_components(
 	return 0;
 }
 
-/* Sets the fill or stroke colour from a device space's values (1 gray, 3 RGB, 4 CMYK). */
+/* Sets the fill or stroke colour from a colour space's values; an approximated colour is said in the flags. */
 static void
 set_color(
 	struct content_run *run,
 	int stroke,
-	int components,
+	const struct pdf_color_space *space,
 	const double *values)
 {
 	struct content_state *state;
 	double rgb[3];
+	int error;
 
-	/* Converts the values to RGB. */
-	if (components == 1) {
-		rgb[0] = clamp_unit(values[0]);
-		rgb[1] = rgb[0];
-		rgb[2] = rgb[0];
-	} else if (components == 3) {
-		rgb[0] = clamp_unit(values[0]);
-		rgb[1] = clamp_unit(values[1]);
-		rgb[2] = clamp_unit(values[2]);
-	} else {
-		rgb[0] = (1.0 - clamp_unit(values[0])) * (1.0 - clamp_unit(values[3]));
-		rgb[1] = (1.0 - clamp_unit(values[1])) * (1.0 - clamp_unit(values[3]));
-		rgb[2] = (1.0 - clamp_unit(values[2])) * (1.0 - clamp_unit(values[3]));
-	}
+	/* Converts the values to RGB; what could only be approximated is still painted. */
+	error = pdf_space_rgb(run->document, space, values, rgb);
+	if (error != 0)
+		run->flags |= PDF_DISPLAY_SKIPPED;
 
 	/* Stores the colour and its space in the level in force, which is no longer a pattern. */
 	state = &run->stack[run->depth];
 	if (stroke) {
 		memcpy(state->stroke, rgb, sizeof(rgb));
-		state->stroke_components = components;
+		state->stroke_space = *space;
 		state->stroke_usable = 1;
 		state->stroke_pattern_space = 0;
 		state->stroke_pattern = NULL;
 	} else {
 		memcpy(state->fill, rgb, sizeof(rgb));
-		state->fill_components = components;
+		state->fill_space = *space;
 		state->fill_usable = 1;
 		state->fill_pattern_space = 0;
 		state->fill_pattern = NULL;
@@ -4293,8 +4254,8 @@ init_state(
 {
 	/* The colours and their spaces. */
 	state->horizontal_scale = 1.0;
-	state->fill_components = 1;
-	state->stroke_components = 1;
+	pdf_space_device(1, &state->fill_space);
+	pdf_space_device(1, &state->stroke_space);
 	state->fill_usable = 1;
 	state->stroke_usable = 1;
 

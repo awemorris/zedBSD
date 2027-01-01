@@ -198,6 +198,40 @@ pdf_shading_image(
 }
 
 /*
+ * Evaluates a function of one input at a value, as a colour space's tint
+ * function is: outputs values, each one a number a colour may have.
+ */
+int
+pdf_function_evaluate(
+	struct pdf_document *document,
+	struct pdf_object *function,
+	double input,
+	double *output,
+	int outputs)
+{
+	int index;
+	int error;
+
+	/* A function here has at least one output and at most as many as a colour's. */
+	if (outputs < 1 || outputs > SHADING_COMPONENTS_MAX)
+		return EINVAL;
+
+	/* Evaluates it from the top of its nesting. */
+	error = evaluate(document, function, input, output, outputs, 0);
+	if (error != 0)
+		return error;
+
+	/* Refuses values no colour has: NaN, the infinities and the enormous. */
+	for (index = 0; index < outputs; index++) {
+		if (!(output[index] > -1e9 && output[index] < 1e9))
+			return PDF_EFORMAT;
+	}
+
+	/* Succeeded: output holds the values. */
+	return 0;
+}
+
+/*
  * Reads an axial or radial shading dictionary (or stream) and samples its
  * function's colours across its domain.
  */

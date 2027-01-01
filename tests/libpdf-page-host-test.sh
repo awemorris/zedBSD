@@ -2,7 +2,8 @@
 # Builds libpdf for the Linux host and checks pixels of pages made here
 # (tests/libpdf-page-host-test.c): images with a stencil mask, a soft mask
 # and a colour-key mask, masks finer than their image, masks that name
-# themselves, and annotations' looks drawn over a page.
+# themselves, annotations' looks drawn over a page, and colour spaces
+# (Separation and DeviceN inks, and a space that cannot be read).
 # Last line: libpdf-page-host-test: PASS or FAIL.
 #   sh tests/libpdf-page-host-test.sh [WORK_DIR]
 # Set CC to pick the compiler (default: clang).
@@ -179,6 +180,47 @@ document("annot-broken", 0, ["25,70,ff0000"], b"", GROUND, {
     5: annotation(b"/AP << /N 6 0 R >>"), 6: LOOK,
     7: annotation(b"/AP << /N 8 0 R >>", b"20 20 80"), 8: LOOK},
     b"/Annots [99 0 R (text) 7 0 R 5 0 R null]")
+
+# Colours in a Separation space go through its function into the alternate space.
+def spaces(*names):
+    return b"/ColorSpace << " + b" ".join(b"/S%d %s" % pair for pair in enumerate(names)) + b" >>"
+
+
+LEFT = b" 0 0 50 100 re f "
+RIGHT = b" 50 0 50 100 re f"
+INK = b"<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 0 1] /N 1 >>"
+ORANGE = b"<< /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [1 0.5 0] /N 1 >>"
+BLACK = b"[/Separation /Black /DeviceCMYK 5 0 R]"
+document("ink", 0, ["25,50,000000", "75,50,808080"], spaces(BLACK),
+         b"/S0 cs 1 scn" + LEFT + b"0.5 scn" + RIGHT, {5: INK})
+
+# No ink is white, and a new space starts at full ink.
+document("ink-none", 0, ["25,50,ffffff", "75,50,000000"], spaces(BLACK),
+         b"0 0 100 100 re f /S0 cs 0 scn" + LEFT + b"1 0 0 rg /S0 cs" + RIGHT, {5: INK})
+document("spot", 0, ["25,50,ff8000", "75,50,ffffff"], spaces(b"[/Separation /Spot /DeviceRGB 5 0 R]"),
+         b"/S0 cs 1 scn" + LEFT + b"0 scn" + RIGHT, {5: ORANGE})
+
+# The stroke has its own, and q and Q keep both.
+document("ink-stroke", 0, ["25,50,ff8000", "75,50,000000"],
+         spaces(b"[/Separation /Spot /DeviceRGB 5 0 R]", b"[/Separation /Black /DeviceCMYK 6 0 R]"),
+         b"/S0 CS 1 SCN 50 w q /S1 CS 1 SCN 75 0 m 75 100 l S Q 1 SCN 25 0 m 25 100 l S", {5: ORANGE, 6: INK})
+
+# A DeviceN space of one ink is read as a Separation space.
+document("ink-n", 0, ["50,50,000000"], spaces(b"[/DeviceN [/Black] /DeviceCMYK 5 0 R]"),
+         b"/S0 cs 1 scn 0 0 100 100 re f", {5: INK})
+
+# A function the reader does not evaluate shows the ink as gray, and the list says so.
+CALCULATOR = stream(b"/FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1]", b"{dup 0.5 mul exch dup}")
+document("ink-calculator", 1, ["25,50,000000", "75,50,808080"],
+         spaces(b"[/Separation /Spot /DeviceRGB 5 0 R]"),
+         b"/S0 cs 1 scn" + LEFT + b"0.5 scn" + RIGHT, {5: CALCULATOR})
+document("ink-two", 1, ["25,50,808080", "75,50,ffffff"],
+         spaces(b"[/DeviceN [/Cyan /Spot] /DeviceRGB 5 0 R]"),
+         b"/S0 cs 0.5 0 scn" + LEFT + b"0 0 scn" + RIGHT, {5: CALCULATOR})
+
+# A space the reader cannot read paints nothing, whatever colour came before.
+document("space-unknown", 1, ["25,50,ffffff", "75,50,ffffff"], spaces(b"[/Unknown 1]"),
+         b"/S0 cs 1 scn" + LEFT + b"0 scn" + RIGHT)
 PY
 
 failures=0
