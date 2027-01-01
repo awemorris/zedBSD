@@ -100,14 +100,28 @@ static const struct expected last_expected[] = {
 	{ 0x10d0U, TRUETYPE_SCRIPT_GEORGIAN },
 	{ 0x1200U, TRUETYPE_SCRIPT_ETHIOPIC },
 	{ 0x1401U, TRUETYPE_SCRIPT_CANADIAN },
+	{ 0x1770U, TRUETYPE_SCRIPT_TAGBANWA },
+	{ 0x196bU, TRUETYPE_SCRIPT_TAI_LE },
+	{ 0x1b61U, TRUETYPE_SCRIPT_BALINESE },
+	{ 0x1bd3U, TRUETYPE_SCRIPT_BATAK },
+	{ 0x1be4U, TRUETYPE_SCRIPT_BATAK },
+	{ 0x1c3bU, TRUETYPE_SCRIPT_LEPCHA },
 	{ 0x1c90U, TRUETYPE_SCRIPT_GEORGIAN },
 	{ 0x2d00U, TRUETYPE_SCRIPT_GEORGIAN },
 	{ 0x2d80U, TRUETYPE_SCRIPT_ETHIOPIC },
 	{ 0x4e00U, TRUETYPE_SCRIPT_NONE },
 	{ 0xa000U, TRUETYPE_SCRIPT_YI },
+	{ 0xa51bU, TRUETYPE_SCRIPT_VAI },
+	{ 0xa564U, TRUETYPE_SCRIPT_VAI },
+	{ 0xaa04U, TRUETYPE_SCRIPT_CHAM },
+	{ 0xaa5cU, TRUETYPE_SCRIPT_CHAM },
+	{ 0xaa86U, TRUETYPE_SCRIPT_TAI_VIET },
+	{ 0xaa94U, TRUETYPE_SCRIPT_TAI_VIET },
 	{ 0xab01U, TRUETYPE_SCRIPT_ETHIOPIC },
 	{ 0xac00U, TRUETYPE_SCRIPT_NONE },
 	{ 0xfb13U, TRUETYPE_SCRIPT_ARMENIAN },
+	{ 0x1065aU, TRUETYPE_SCRIPT_LINEAR_A },
+	{ 0x10b69U, TRUETYPE_SCRIPT_PAHLAVI },
 	{ 0x1d400U, TRUETYPE_SCRIPT_MATH },
 	{ 0x1e7e0U, TRUETYPE_SCRIPT_ETHIOPIC }
 };
@@ -133,7 +147,17 @@ static const char *const names_expected[] = {
 	"keiland-georgian.ttf",
 	"keiland-ethiopic.ttf",
 	"keiland-lao.ttf",
-	"keiland-thaana.ttf"
+	"keiland-thaana.ttf",
+	"keiland-cham.ttf",
+	"keiland-batak.ttf",
+	"keiland-tai-viet.ttf",
+	"keiland-tai-le.ttf",
+	"keiland-vai.ttf",
+	"keiland-linear-a.ttf",
+	"keiland-tagbanwa.ttf",
+	"keiland-lepcha.ttf",
+	"keiland-pahlavi.ttf",
+	"keiland-balinese.ttf"
 };
 
 int
