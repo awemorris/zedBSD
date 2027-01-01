@@ -188,6 +188,8 @@ static PORTABLE_THREAD_LOCAL int parser_after;
 #define PARSER_AFTER_MARKER 6
 #define PARSER_AFTER_BUTTON 7
 #define PARSER_AFTER_PICKER 8
+#define PARSER_AFTER_PART 9
+#define PARSER_AFTER_SLOTTED 10
 
 /* How a pseudo-element is written: as a name, as a function, or either way. */
 #define PARSER_FORM_NAME 1
@@ -4886,13 +4888,23 @@ parser_compound(
 					error = parser_shadow_pseudo(heap, arena, tokens, count, index, simple, specificity);
 					if (error != 0)
 						return error;
+					rule = PARSER_AFTER_SLOTTED;
+					if (simple->kind == CSS_SIMPLE_PART)
+						rule = PARSER_AFTER_PART;
 					made++;
 					(*index)++;
 					continue;
 				}
 
-				/* After another pseudo-element only ::marker of ::before or ::after, and ::scroll-marker of ::column. */
-				if (before >= 0) {
+				/*
+				 * After another pseudo-element only ::marker of ::before or ::after, and ::scroll-marker of ::column.  The
+				 * element ::part() or ::slotted() names has the pseudo-elements of any other.
+				 */
+				if (before == PARSER_AFTER_PART || before == PARSER_AFTER_SLOTTED) {
+					if (parser_after != 0)
+						return EINVAL;
+					allowed = 1;
+				} else if (before >= 0) {
 					if (parser_after != 0 || element == NULL)
 						return EINVAL;
 					allowed = (compound->pseudo_element == CSS_PSEUDO_ELEMENT_BEFORE ||
@@ -5650,8 +5662,24 @@ parser_after_allows(
 	static const char *const marker[] = { "target-current", "target-before", "target-after", NULL };
 	static const char *const button[] = { "enabled", "disabled", NULL };
 	static const char *const picker[] = { "open", "popover-open", NULL };
+	static const char *const tree[] = {
+		"empty", "first-child", "last-child", "only-child", "first-of-type", "last-of-type", "only-of-type", "root", "scope",
+		"host", "current", "horizontal", "vertical", "decrement", "increment", "start", "end", "double-button",
+		"single-button", "no-button", "corner-present", NULL
+	};
 	const char *const *names;
 	size_t position;
+
+	/* No pseudo-class may follow ::slotted(). */
+	if (after == PARSER_AFTER_SLOTTED)
+		return 0;
+
+	/* An element's own language, direction and states may be asked of a ::part() too. */
+	if (after == PARSER_AFTER_PART && token->type == CSS_TOKEN_FUNCTION) {
+		if (css_ident_equal(token, "lang") || css_ident_equal(token, "dir") || css_ident_equal(token, "state") ||
+		    css_ident_equal(token, "active-view-transition-type"))
+			return 1;
+	}
 
 	/* :is(), :where() and :not(). */
 	if (token->type == CSS_TOKEN_FUNCTION)
@@ -5659,6 +5687,15 @@ parser_after_allows(
 		    css_ident_equal(token, "not");
 	if (token->type != CSS_TOKEN_IDENT)
 		return 0;
+
+	/* After ::part() any but the ones that tell of the element's place in its tree, or of a scrollbar. */
+	if (after == PARSER_AFTER_PART) {
+		for (position = 0; tree[position] != NULL; position++) {
+			if (css_ident_equal(token, tree[position]))
+				return 0;
+		}
+		return 1;
+	}
 
 	/* The few that the rule names. */
 	switch (after) {
