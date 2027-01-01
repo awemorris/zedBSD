@@ -2370,6 +2370,13 @@ greeter_draw_clock(
 	middle = (int32_t)server->width / 2;
 	kwl_lock_clock_layout((int32_t)server->width, (int32_t)server->height, layout->card[1], &clock);
 
+	/* A low output whose card leaves no room above it has a clock only while the card does not show. */
+	if (clock.pixels == 0) {
+		if (!server->locked || greeter_lock_card || greeter_powering[0] != '\0')
+			return;
+		kwl_lock_clock_layout((int32_t)server->width, (int32_t)server->height, (int32_t)server->height, &clock);
+	}
+
 	/* The time's digits at that size, or the atlas's clock size when they cannot be made. */
 	large_error = glass_large_prepare(server, (unsigned)clock.pixels);
 	time_width = glass_text_width(server, SIZE_CLOCK, text);

@@ -114,7 +114,8 @@ int kl_app_dispatch(struct kl_app *app, int timeout_ms);
 
 /*
  * KL_VERSION 101: the desktop's language as the application last heard it
- * ("en", "ja", ...; "en" when the compositor does not tell): at
+ * ("en", "ja", ...; the language of the environment's locale when the
+ * compositor does not tell, "en" when the desktop does not have it): at
  * kl_app_open, then at each change a dispatch reads (the change's
  * KL_APP_LANGUAGE event comes after).
  */

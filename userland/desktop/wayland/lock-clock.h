@@ -25,7 +25,8 @@
 /*
  * Where the clock goes: the time's size in pixels (its em), the baselines
  * of the time and of the date, and the top and the bottom of the two lines
- * together (the time's digits' top, the date's descent).
+ * together (the time's digits' top, the date's descent).  A size of 0 is no
+ * clock: there is no room for one above the card.
  */
 struct kwl_lock_clock {
 	int32_t pixels;

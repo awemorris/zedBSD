@@ -48,6 +48,8 @@ struct kwl_key_view_account {
 
 /* What a point or the keys' choice is on. */
 enum key_view_item {
+	/* Not known since the screen changed (the hover alone): the next frame lights what the pointer is on itself. */
+	KEY_VIEW_UNKNOWN = -2,
 	KEY_VIEW_NONE = -1,
 	KEY_VIEW_FIELD = 0,
 	/* The arrow beside the field. */

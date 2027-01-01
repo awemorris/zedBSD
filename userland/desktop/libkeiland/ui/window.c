@@ -3817,9 +3817,16 @@ window_touch_down(
 {
 	struct kl_window *window;
 
-	/* A finger on another surface of the program (the file chooser's) is remembered and left alone. */
+	/*
+	 * A finger that touches is not down anywhere else: one remembered by
+	 * this number lifted unheard, as its surface went while it was down (a
+	 * popup's).
+	 */
 	(void)touch;
 	window = data;
+	(void)window_touch_foreign(window, id, 1);
+
+	/* A finger on another surface of the program (the file chooser's) is remembered and left alone. */
 	if (surface == NULL || surface != window->surface) {
 		if (window->foreign_count < KEIUI_WINDOW_FOREIGN) {
 			window->foreign[window->foreign_count] = id;
