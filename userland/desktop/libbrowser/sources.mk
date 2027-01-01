@@ -722,6 +722,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webgpu/run-staging.c \
 	$(LIBBROWSER_DIR)/webgpu/run-steps.c \
 	$(LIBBROWSER_DIR)/webgpu/run-submit.c \
+	$(LIBBROWSER_DIR)/webgpu/run-target.c \
 	$(LIBBROWSER_DIR)/webgpu/run-texture.c \
 	$(LIBBROWSER_DIR)/webgpu/run-write.c \
 	$(LIBBROWSER_DIR)/paint/shared-image.c \
