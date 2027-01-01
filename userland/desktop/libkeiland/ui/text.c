@@ -19,7 +19,8 @@
  * with the same anti-aliasing as a regular one.  There is no kerning and no shaping:
  * file names and labels are set one character after another, except that a
  * Devanagari or Bengali vowel sign written after its consonant and drawn before
- * it is drawn there (truetype_indic_order).
+ * it is drawn there (truetype_indic_order), and a Thai or Lao tone mark over
+ * a vowel mark is drawn higher (truetype_tone_raised).
  *
  * A character neither font has is looked for in the colour emoji font
  * (KL_TEXT_EMOJI, opened the first time one is drawn) and
@@ -103,6 +104,8 @@ static const char *text_ellipsis(struct kl_text *text);
 static void text_clear(struct kl_text *text);
 static int text_render_color(struct kl_text *text, unsigned glyph_index, unsigned pixels, struct kl_glyph *glyph);
 static int text_draw_scaled(struct kl_text *text, struct kl_canvas *canvas, int x, int baseline, const char *string, size_t length, unsigned pixels, int bold, kl_color color);
+static uint32_t text_tone(const char *string, size_t length, size_t start, size_t end, uint32_t mark);
+static void text_raise(struct kl_text *text, int face_index, unsigned pixels, uint32_t mark, struct kl_glyph *glyph);
 static unsigned text_script_find(struct kl_text *text, enum truetype_script script, uint32_t codepoint, int *face_index);
 static int text_breaks_after(uint32_t codepoint, char next);
 
@@ -747,13 +750,17 @@ text_next(
 	uint32_t characters[TRUETYPE_INDIC_READ];
 	size_t ends[TRUETYPE_INDIC_READ];
 	size_t at;
+	size_t start;
 	unsigned count;
 	unsigned ordered;
 	unsigned covered;
 
 	/* One character; only one of the two scripts may start a syllable drawn in another order. */
+	start = *index;
 	characters[0] = kl_utf8_next(string, length, index);
 	points[0] = characters[0];
+	if (characters[0] >= 0x0e48U && characters[0] <= 0x0eccU)
+		points[0] = text_tone(string, length, start, *index, characters[0]);
 	if (characters[0] < 0x0915U)
 		return 1U;
 	if (characters[0] > 0x09f1U)
@@ -775,6 +782,45 @@ text_next(
 		return 1U;
 	*index = ends[covered - 1U];
 	return ordered;
+}
+
+/*
+ * Gives the code point a mark of Thai or Lao is drawn by, which stands from
+ * start to end of a UTF-8 string: a tone mark's raised one (TRUETYPE_RAISED)
+ * where the characters beside it put a mark under it, else its own.
+ */
+static uint32_t
+text_tone(
+	const char *string,
+	size_t length,
+	size_t start,
+	size_t end,
+	uint32_t mark)
+{
+	uint32_t before;
+	uint32_t after;
+	size_t at;
+	int raised;
+
+	/* The character before it: every mark of the two scripts is three bytes long. */
+	before = 0;
+	if (start >= 3U) {
+		at = start - 3U;
+		before = kl_utf8_next(string, start, &at);
+		if (at != start)
+			before = 0;
+	}
+
+	/* The one after it. */
+	after = 0;
+	if (end < length)
+		after = kl_utf8_next(string, length, &end);
+
+	/* The two decide whether it is raised. */
+	raised = truetype_tone_raised(before, mark, after);
+	if (raised)
+		return TRUETYPE_RAISED + mark;
+	return mark;
 }
 
 /* Reads a font file into memory and opens its face. */
@@ -856,9 +902,17 @@ text_glyph(
 	unsigned glyph_index;
 	int face_index;
 	uint32_t weight;
+	uint32_t raised;
 	uint32_t key;
 	int index;
 	int error;
+
+	/* A raised tone mark is the mark's own glyph, standing higher. */
+	raised = 0U;
+	if (TRUETYPE_IS_RAISED(codepoint)) {
+		raised = 1U;
+		codepoint -= TRUETYPE_RAISED;
+	}
 
 	/* Sizes are kept within what the key holds (eight bits: a size of 64 units at 300 % and more). */
 	if (pixels == 0U || pixels > TEXT_PIXELS_MAX)
@@ -901,11 +955,11 @@ text_glyph(
 	if (glyph_index == 0U)
 		glyph_index = text_script_find(text, truetype_script_last(codepoint), codepoint, &face_index);
 
-	/* The key: glyph (16 bits), size (8), face (5) and weight (1), with the top bit set (zero marks an empty slot). */
+	/* The key: glyph (16 bits), size (8), face (5), weight (1) and whether it is raised (1), with the top bit set (zero marks an empty slot). */
 	weight = 0U;
 	if (bold != 0)
 		weight = 1U;
-	key = (glyph_index & 0xffffU) | ((uint32_t)pixels << 16) | ((uint32_t)face_index << 24) | (weight << 29) | 0x80000000U;
+	key = (glyph_index & 0xffffU) | ((uint32_t)pixels << 16) | ((uint32_t)face_index << 24) | (weight << 29) | (raised << 30) | 0x80000000U;
 
 	/* A glyph drawn before is in its slot. */
 	glyph = text_slot(text, key);
@@ -922,6 +976,10 @@ text_glyph(
 	error = text_render(text, face_index, glyph_index, pixels, bold, glyph);
 	if (error != 0)
 		return NULL;
+
+	/* A raised mark clears the one under it. */
+	if (raised != 0U)
+		text_raise(text, face_index, pixels, codepoint, glyph);
 
 	/* Succeeded: the slot holds the glyph from now on. */
 	glyph->key = key;
@@ -1089,6 +1147,44 @@ text_render(
 
 	/* Succeeded: the glyph is in the slot. */
 	return 0;
+}
+
+/*
+ * Moves the glyph of a tone mark of Thai or Lao, just drawn with a face at a
+ * size, up until its foot stands a little over the tallest vowel mark of its
+ * script.  A font that draws it that high already leaves it where it is.
+ */
+static void
+text_raise(
+	struct kl_text *text,
+	int face_index,
+	unsigned pixels,
+	uint32_t mark,
+	struct kl_glyph *glyph)
+{
+	struct truetype_glyph vowel;
+	unsigned index;
+	int foot;
+	int clear;
+	int error;
+
+	/* A picture of the emoji font is no mark. */
+	if (face_index == TEXT_FACE_EMOJI || glyph->height <= 0)
+		return;
+
+	/* The vowel mark's box in the same face, which has its size and weight set. */
+	index = truetype_glyph_index(text->faces[face_index].face, truetype_tone_vowel(mark));
+	if (index == 0U)
+		return;
+	error = truetype_glyph_metrics(text->faces[face_index].face, index, &vowel);
+	if (error != 0 || vowel.height == 0U)
+		return;
+
+	/* The foot belongs over the vowel's top by a thirteenth of the size, the room a Thai font leaves. */
+	foot = glyph->top - glyph->height;
+	clear = vowel.top + (int)((pixels * 2U + 13U) / 26U);
+	if (foot < clear)
+		glyph->top += clear - foot;
 }
 
 /* Sets a face's size when it is not set already. */

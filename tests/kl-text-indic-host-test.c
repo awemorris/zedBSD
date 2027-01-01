@@ -7,7 +7,8 @@
 
 /*
  * Host test: libkeiland's text of a Bengali or Devanagari syllable whose vowel
- * sign is drawn before its consonant, and UTF-8 cut off at the end of a buffer
+ * sign is drawn before its consonant, a Thai or Lao tone mark over a vowel
+ * mark, and UTF-8 cut off at the end of a buffer
  * that has no NUL after it (ASan catches a read past the end).
  *
  * libkeiland's text.c, canvas.c and libtruetype are compiled unchanged;
@@ -137,6 +138,61 @@ check_order(
 	drawn = kl_text_draw(text, &canvas, 2, 48, mixed, strlen(mixed), SIZE, 0, 0xff000000U);
 	CHECK(drawn == width_of(text, mixed));
 	kl_canvas_release(&canvas);
+}
+
+/* The first row of the canvas with ink once a string is drawn on an empty one, or -1. */
+static int
+ink_top(
+	struct kl_text *text,
+	const char *string)
+{
+	struct kl_canvas canvas;
+	int at;
+
+	memset(pixels, 0, sizeof(pixels));
+	CHECK(kl_canvas_init(&canvas, pixels, CANVAS_W, CANVAS_W, CANVAS_H) == 0);
+	(void)kl_text_draw(text, &canvas, 8, 56, string, strlen(string), SIZE, 0, 0xffffffffU);
+	kl_canvas_release(&canvas);
+	for (at = 0; at < CANVAS_W * CANVAS_H; at++) {
+		if ((pixels[at] & 0xffU) > 0x60U)
+			return at / CANVAS_W;
+	}
+	return -1;
+}
+
+/* A tone mark is raised over a vowel mark (by about 0.24 of the size in Thai, 0.31 in Lao), and only over one. */
+static void
+check_tone(
+	struct kl_text *text)
+{
+	static const char thai[] = "\xe0\xb8\x97\xe0\xb8\xb5\xe0\xb9\x88";
+	static const char thai_alone[] = "\xe0\xb8\x97\xe0\xb9\x88";
+	static const char thai_am[] = "\xe0\xb8\x97\xe0\xb9\x88\xe0\xb8\xb3";
+	static const char thai_aa[] = "\xe0\xb8\x97\xe0\xb9\x88\xe0\xb8\xb2";
+	static const char thai_below[] = "\xe0\xb8\x97\xe0\xb8\xb9\xe0\xb9\x88";
+	static const char lao[] = "\xe0\xba\x97\xe0\xba\xb5\xe0\xbb\x88";
+	static const char lao_alone[] = "\xe0\xba\x97\xe0\xbb\x88";
+	int alone;
+	int raised;
+
+	/* Over the long i, and over the ring of the am written after it. */
+	alone = ink_top(text, thai_alone);
+	raised = alone - ink_top(text, thai);
+	CHECK(raised >= 8 && raised <= 12);
+	raised = alone - ink_top(text, thai_am);
+	CHECK(raised >= 8 && raised <= 12);
+
+	/* Not over a vowel that leaves the room above free; the mark drawn alone again is not the raised one. */
+	CHECK(ink_top(text, thai_aa) == alone);
+	CHECK(ink_top(text, thai_below) == alone);
+	CHECK(ink_top(text, thai_alone) == alone);
+
+	/* The same in Lao. */
+	raised = ink_top(text, lao_alone) - ink_top(text, lao);
+	CHECK(raised >= 9 && raised <= 15);
+
+	/* The marks take no room, raised or not. */
+	CHECK(width_of(text, thai) == width_of(text, "\xe0\xb8\x97"));
 }
 
 /* A cut string ends between syllables, never between a consonant and a sign after it. */
@@ -296,6 +352,7 @@ main(void)
 	}
 
 	check_order(&text);
+	check_tone(&text);
 	check_fit(&text);
 	check_break(&text);
 	check_whole();
