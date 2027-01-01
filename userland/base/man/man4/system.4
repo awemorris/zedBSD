@@ -135,6 +135,34 @@ others
 .I valid
 lacks
 .BR KERN_SYSTEM_PROCESS_MEMORY_HAS_DETAIL .
+.I gpu_system
+and
+.I gpu_local
+are the system memory and the GPU's own memory that the GPU drivers hold for
+the opens of a GPU the process made: the buffers it created, and the page
+tables and command buffers of those opens.
+They are not in
+.IR resident ,
+.I proportional
+or
+.IR unique ,
+also when the process maps a buffer, so
+.I gpu_system
+can be added to
+.IR proportional .
+.I gpu_imported
+is the buffers of other processes that it opened; each is already in
+.I gpu_system
+or
+.I gpu_local
+of the process that created it.
+A buffer whose creator has ended and that only an importer still holds is in
+.I gpu_imported
+alone, and memory a driver holds for the whole machine is in none of them.
+.I valid
+lacks
+.B KERN_SYSTEM_PROCESS_MEMORY_HAS_GPU
+without a GPU, and when the process uses a GPU whose driver does not count.
 .I valid
 says which fields the kernel filled in.
 Any caller may ask for any process; a process without an address space answers

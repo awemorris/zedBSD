@@ -108,7 +108,7 @@ privileged operation; each handler checks the caller.
 | 6 | `GET_RESOURCES` | Live kernel object counts (not a history) |
 | 7 | `GET_PROCESS` | `process_info`: the next process after the PID cursor; `ENOENT` at the end. `sleeping_threads` says how many threads sleep; for root, `wait_pc`, `wait_name` and `uninterruptible_threads` say where the first sleeping thread waits |
 | 20 | `GET_PROCESS_ARGUMENTS` | `system_process_arguments`: a process's command line (at most 256 bytes), empty for another identity's process |
-| 32 | `GET_PROCESS_MEMORY` | `system_process_memory`: the resident and shared bytes of one process, for any caller, and with the `DETAIL` flag, for its own UID or root, the proportional, unique and swapped bytes from a walk of its pages; `valid` names the fields that are filled in |
+| 32 | `GET_PROCESS_MEMORY` | `system_process_memory`: the resident and shared bytes of one process, for any caller, and with the `DETAIL` flag, for its own UID or root, the proportional, unique and swapped bytes from a walk of its pages; the GPU memory held for its opens, apart from all of these; `valid` names the fields that are filled in |
 | 8 | `GET_FILE_USAGE` | Who uses a path (cwd, root, executable, open, mapped, socket); own UID or root |
 | 9, 10 | `SWAP_ADD`, `SWAP_REMOVE` | `system_swap_control`; superuser |
 | 11 | `GET_SWAP_SOURCE` | `system_swap_source_info`: source state (inactive, active, draining) and slots |

@@ -24,6 +24,11 @@
  *   - a backend refusal and a full completion table give the storage back;
  *   - the close leaves nothing allocated.
  *
+ * It also checks the memory the core counts for a process: what the driver
+ * puts in each open's account and what the open imported, for the process
+ * that opened alone, until the close; and that it is not known while a
+ * driver that does not count has an open of the process.
+ *
  * The kernel source src/drivers/gpu/gpu.c is included into this file, and
  * whatever else it names that these paths never call is left unresolved.
  *
@@ -82,6 +87,10 @@ static struct drv_gpu_command_ops test_commands;
 /* The stream the caller's memory holds. */
 static uint32_t stream[LONG_BYTES / 4U];
 
+/* The process that opens, and the account the driver was given last. */
+static pid_t opener;
+static struct drv_gpu_memory_account *given_account;
+
 static unsigned check_count;
 
 static int test_open(void *private_data, void **session);
@@ -98,6 +107,9 @@ static void test_open_short(void);
 static void test_carried(void);
 static void test_long(void);
 static void test_given_back(void);
+static void test_memory(void);
+static void test_memory_account(void *private_data, void *session, struct drv_gpu_memory_account *account);
+static void test_resource_destroy(void *private_data, void *session, void *object);
 
 /*
  * Runs every case; a check that does not hold ends the run.
@@ -119,6 +131,7 @@ main(void)
 	test_carried();
 	test_long();
 	test_given_back();
+	test_memory();
 
 	/* Succeeded: every check held and nothing is left allocated. */
 	CHECK(live == 0U);
@@ -239,6 +252,91 @@ test_given_back(void)
 	consume(session, sequence);
 	shortage = 0;
 	CHECK(gpu_close((struct file *)test_file) == 0);
+}
+
+/* The memory of a process is what its opens hold, when every driver counts. */
+static void
+test_memory(void)
+{
+	struct kern_gpu_memory memory;
+	struct gpu_resource *resource;
+	struct gpu_session *first;
+	struct gpu_session *second;
+
+	gpu_devices = &test_device;
+	test_ops.resource_destroy = test_resource_destroy;
+
+	/* A process without an open has nothing, and that is known. */
+	kern_memset(&memory, 0, sizeof(memory));
+	CHECK(gpu_memory_read(7, &memory) == 1);
+	CHECK(memory.system_bytes == 0U);
+
+	/* A driver that does not count leaves only its own process not known. */
+	opener = 7;
+	first = open_session();
+	CHECK(gpu_memory_read(7, &memory) == 0);
+	CHECK(gpu_memory_read(8, &memory) == 1);
+	file_private = first;
+	CHECK(gpu_close((struct file *)test_file) == 0);
+	CHECK(gpu_memory_read(7, &memory) == 1);
+
+	/* Two opens of one process, and one import. */
+	test_ops.memory_account = test_memory_account;
+	first = open_session();
+	given_account->local_bytes = 500U;
+	second = open_session();
+	resource = kern_calloc(1U, sizeof(*resource));
+	CHECK(resource != NULL);
+	resource->bytes = 0x100000000ULL;
+	gpu_account_import(second, resource);
+	gpu_resource_publish(second, resource);
+	second->resource_count++;
+	kern_memset(&memory, 0, sizeof(memory));
+	CHECK(gpu_memory_read(7, &memory) == 1);
+	CHECK(memory.system_bytes == 8192U);
+	CHECK(memory.local_bytes == 500U);
+	CHECK(memory.imported_bytes == 0x100000000ULL);
+
+	/* Another process has none of it. */
+	kern_memset(&memory, 0, sizeof(memory));
+	CHECK(gpu_memory_read(8, &memory) == 1);
+	CHECK(memory.system_bytes == 0U && memory.imported_bytes == 0U);
+
+	/* A close takes its own share away. */
+	file_private = second;
+	CHECK(gpu_close((struct file *)test_file) == 0);
+	kern_memset(&memory, 0, sizeof(memory));
+	CHECK(gpu_memory_read(7, &memory) == 1);
+	CHECK(memory.system_bytes == 4096U && memory.local_bytes == 500U);
+	CHECK(memory.imported_bytes == 0U);
+	file_private = first;
+	CHECK(gpu_close((struct file *)test_file) == 0);
+	gpu_devices = NULL;
+}
+
+/* A driver that counts: each open took one page. */
+static void
+test_memory_account(
+	void *private_data,
+	void *session,
+	struct drv_gpu_memory_account *account)
+{
+	(void)private_data;
+	(void)session;
+	given_account = account;
+	account->system_bytes += 4096U;
+}
+
+/* The resource has nothing behind it. */
+static void
+test_resource_destroy(
+	void *private_data,
+	void *session,
+	void *object)
+{
+	(void)private_data;
+	(void)session;
+	(void)object;
 }
 
 /* Opens the device through the core's own open. */
@@ -505,6 +603,14 @@ cdev_caller_access(
 	(void)file;
 	(void)euid;
 	return 0;
+}
+
+pid_t
+kern_thread_pid(
+	const struct thread *thread)
+{
+	(void)thread;
+	return opener;
 }
 
 int
