@@ -150,8 +150,10 @@ run_view_variant() {
 		failed=1
 		return
 	}
+	# What the engine hands to the registry goes through the test, which counts it and its release.
 	"$cc_san" -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror $heap_flags \
 	    -fsanitize="$sanitize" -fno-omit-frame-pointer -DOPENER_VIEW_TEST \
+	    -Wl,--wrap=opener_post -Wl,--wrap=opener_send \
 	    -I. -Iapps/keiland/include -I"$build_dir/include" -Iuserland/desktop/libbrowser -Iuserland/desktop/libmedia \
 	    tests/browser-opener-host-test.c userland/tests/browser-threads/threads-posix.c userland/desktop/libbrowser/bind/webgl-none.c userland/desktop/libbrowser/bind/webgpu-none.c $objects \
 	    -L"$build_dir/lib" -ltruetype -ljpeg -lpng -lz -lgif -lzed-egl -lzed-gles -l:libvulkan.so.1 \
