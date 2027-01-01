@@ -78,6 +78,7 @@
 #define SCREENSHOT_VIEWER	KEILAND_BINDIR "/imageview"
 #define SCREENSHOT_COMMAND	256U
 
+/* What the capture holds for one display: how far its picture is, the buffer the frame copies it into, and that picture's shape. */
 struct screenshot_state {
 	int stage;
 	VkBuffer buffer;
@@ -87,6 +88,8 @@ struct screenshot_state {
 	uint32_t height;
 	/* The angle the image copied is turned by (KWL_ROTATE_*), set with the copy. */
 	unsigned rotation;
+	/* The head's name as its file and notification give it; empty for the output. */
+	char name[KWL_COMPOSE_NAME];
 };
 
 /*
@@ -107,15 +110,18 @@ struct screenshot_job {
 	unsigned rotation;
 	int bgr;
 	char directory[384];
-	char stem[64];
+	char stem[128];
+	char name[KWL_COMPOSE_NAME];
 	char path[512];
 	int error;
 	int latest_error;
 };
 
-static struct screenshot_state screenshot = {
-	SCREENSHOT_IDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, 0, 0U, 0U, KWL_ROTATE_0
-};
+/*
+ * One state for the output (0) and one for each head (its number plus one).
+ * Only the main thread touches them.  All zero is idle, with no buffer.
+ */
+static struct screenshot_state screenshots[KWL_COMPOSE_DISPLAYS];
 
 /*
  * The thread that encodes and writes the pictures, apart from the file I/O
@@ -135,10 +141,15 @@ static void screenshot_drop(struct kwl_lane_job *lane);
 static void screenshot_submit(struct kwl_server *server, struct screenshot_job *job);
 static void screenshot_log(const struct screenshot_job *job);
 static void screenshot_tell_saved(struct kwl_server *server, const struct screenshot_job *job);
-static void screenshot_tell_failed(struct kwl_server *server, const char *reason);
+static void screenshot_tell_failed(struct kwl_server *server, const char *display, const char *reason);
 static void screenshot_reason(const struct screenshot_job *job, char *out, size_t out_size);
 static void screenshot_home_path(const char *path, char *out, size_t out_size);
 static int screenshot_vulkan_error(VkResult result);
+static void screenshot_buffer_free(struct kwl_compose *compose, struct screenshot_state *state);
+static int screenshot_buffer(struct kwl_compose *compose, struct screenshot_state *state, uint32_t width, uint32_t height);
+static void screenshot_copy(struct kwl_list *command, struct screenshot_state *state, VkImage image);
+static void screenshot_finish_copy(struct kwl_server *server, struct screenshot_state *state);
+static void screenshot_build_path(struct screenshot_job *job);
 
 /* What the thread does with a picture, and what the main thread does after. */
 static const struct kwl_lane_ops screenshot_ops = {
@@ -548,9 +559,9 @@ screenshot_done(
 	screenshot_reason(job, reason, sizeof(reason));
 	if (job->latest_error == 0) {
 		(void)kl_tr_format(body, sizeof(body), kl_tr("{1} A copy is in {2}."), reason, SCREENSHOT_LATEST_DIRECTORY, (const char *)NULL);
-		screenshot_tell_failed(server, body);
+		screenshot_tell_failed(server, job->name, body);
 	} else {
-		screenshot_tell_failed(server, reason);
+		screenshot_tell_failed(server, job->name, reason);
 	}
 	free(job);
 }
@@ -643,14 +654,24 @@ screenshot_tell_saved(
 	(void)kwl_notify_system_post(server, kl_tr("Screenshot saved"), shown, 0U, opens);
 }
 
-/* Posts the notification of a screenshot that was not saved, with the reason. */
+/* Posts the notification of a screenshot that was not saved, with the reason, named by its display when that is not the output. */
 static void
 screenshot_tell_failed(
 	struct kwl_server *server,
+	const char *display,
 	const char *reason)
 {
+	char body[KWL_NOTIFY_BODY_MAX + 1U];
+
+	/* The output's words stand alone; another display's name goes before them. */
+	if (display[0] == '\0') {
+		(void)snprintf(body, sizeof(body), "%s", reason);
+	} else {
+		(void)snprintf(body, sizeof(body), "%.63s: %.440s", display, reason);
+	}
+
 	/* As any other of the compositor's own notifications. */
-	(void)kwl_notify_post_system(server, kl_tr("Screenshot not saved"), reason, 0U);
+	(void)kwl_notify_post_system(server, kl_tr("Screenshot not saved"), body, 0U);
 }
 
 /* Words why a picture could not be kept. */
@@ -738,26 +759,37 @@ screenshot_vulkan_error(
 	return EIO;
 }
 
+/* Lets go of the buffer of one display's state, if the device is still there. */
 static void
 screenshot_buffer_free(
-	struct kwl_compose *compose)
+	struct kwl_compose *compose,
+	struct screenshot_state *state)
 {
+	/* Without a device there is nothing to let go of. */
 	if (compose == NULL || compose->device == VK_NULL_HANDLE)
 		return;
-	if (screenshot.buffer != VK_NULL_HANDLE)
-		vkDestroyBuffer(compose->device, screenshot.buffer, NULL);
-	if (screenshot.memory != VK_NULL_HANDLE)
-		vkFreeMemory(compose->device, screenshot.memory, NULL);
-	screenshot.buffer = VK_NULL_HANDLE;
-	screenshot.memory = VK_NULL_HANDLE;
-	screenshot.size = 0;
-	screenshot.width = 0U;
-	screenshot.height = 0U;
+
+	/* The buffer and its memory. */
+	if (state->buffer != VK_NULL_HANDLE)
+		vkDestroyBuffer(compose->device, state->buffer, NULL);
+	if (state->memory != VK_NULL_HANDLE)
+		vkFreeMemory(compose->device, state->memory, NULL);
+
+	/* The state holds none now. */
+	state->buffer = VK_NULL_HANDLE;
+	state->memory = VK_NULL_HANDLE;
+	state->size = 0;
+	state->width = 0U;
+	state->height = 0U;
 }
 
+/* Gives a display's state a host-visible buffer for a picture of that size; one it has of the same size is kept.  Returns 0 or an errno value. */
 static int
 screenshot_buffer(
-	struct kwl_compose *compose)
+	struct kwl_compose *compose,
+	struct screenshot_state *state,
+	uint32_t width,
+	uint32_t height)
 {
 	VkBufferCreateInfo create;
 	VkMemoryRequirements requirements;
@@ -768,29 +800,33 @@ screenshot_buffer(
 	uint32_t index;
 	VkResult result;
 
-	size = (VkDeviceSize)compose->output.width * compose->output.height * 4U;
-	if (screenshot.buffer != VK_NULL_HANDLE &&
-	    screenshot.width == compose->output.width &&
-	    screenshot.height == compose->output.height)
+	/* The one already there, when it fits. */
+	size = (VkDeviceSize)width * height * 4U;
+	if (state->buffer != VK_NULL_HANDLE &&
+	    state->width == width &&
+	    state->height == height)
 		return 0;
 
-	screenshot_buffer_free(compose);
-	screenshot.width = compose->output.width;
-	screenshot.height = compose->output.height;
-	screenshot.size = size;
+	/* A new one of this size. */
+	screenshot_buffer_free(compose, state);
+	state->width = width;
+	state->height = height;
+	state->size = size;
 
+	/* The buffer the frame copies into. */
 	memset(&create, 0, sizeof(create));
 	create.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
 	create.size = size;
 	create.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 	create.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-	result = vkCreateBuffer(compose->device, &create, NULL, &screenshot.buffer);
+	result = vkCreateBuffer(compose->device, &create, NULL, &state->buffer);
 	if (result != VK_SUCCESS) {
-		screenshot.buffer = VK_NULL_HANDLE;
+		state->buffer = VK_NULL_HANDLE;
 		return screenshot_vulkan_error(result);
 	}
 
-	vkGetBufferMemoryRequirements(compose->device, screenshot.buffer, &requirements);
+	/* Memory the computer can read without a flush. */
+	vkGetBufferMemoryRequirements(compose->device, state->buffer, &requirements);
 	vkGetPhysicalDeviceMemoryProperties(compose->physical, &memory);
 	wanted = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
 	for (index = 0U; index < memory.memoryTypeCount; index++) {
@@ -799,21 +835,24 @@ screenshot_buffer(
 			break;
 	}
 	if (index == memory.memoryTypeCount) {
-		screenshot_buffer_free(compose);
+		screenshot_buffer_free(compose, state);
 		return EIO;
 	}
 
+	/* The buffer takes it. */
 	memset(&allocate, 0, sizeof(allocate));
 	allocate.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
 	allocate.allocationSize = requirements.size;
 	allocate.memoryTypeIndex = index;
-	result = vkAllocateMemory(compose->device, &allocate, NULL, &screenshot.memory);
+	result = vkAllocateMemory(compose->device, &allocate, NULL, &state->memory);
 	if (result == VK_SUCCESS)
-		result = vkBindBufferMemory(compose->device, screenshot.buffer, screenshot.memory, 0U);
+		result = vkBindBufferMemory(compose->device, state->buffer, state->memory, 0U);
 	if (result != VK_SUCCESS) {
-		screenshot_buffer_free(compose);
+		screenshot_buffer_free(compose, state);
 		return screenshot_vulkan_error(result);
 	}
+
+	/* Succeeded: the state has its buffer. */
 	return 0;
 }
 
@@ -850,68 +889,18 @@ screenshot_build_path(
 	(void)screenshot_name(job, 1U);
 }
 
-int
-kwl_screenshot_waiting(void)
-{
-	return screenshot.stage == SCREENSHOT_REQUESTED;
-}
-
-void
-kwl_screenshot_trigger(
-	struct kwl_server *server)
-{
-	int error;
-
-	if (server == NULL)
-		return;
-
-	/* No GPU to read from (it was lost and is not back). */
-	if (server->compose == NULL || server->compose->device == VK_NULL_HANDLE) {
-		printf("KWL SCREENSHOT error=no-device\n");
-		screenshot_tell_failed(server, kl_tr("The screen could not be read."));
-		return;
-	}
-
-	/* A display whose images cannot be copied from. */
-	if (!server->compose->readback) {
-		printf("KWL SCREENSHOT error=unreadable\n");
-		screenshot_tell_failed(server, kl_tr("This display cannot be captured."));
-		return;
-	}
-
-	/* One asked for already is on its way, and says itself how it went. */
-	if (screenshot.stage != SCREENSHOT_IDLE)
-		return;
-
-	error = screenshot_buffer(server->compose);
-	if (error != 0) {
-		printf("KWL SCREENSHOT error=buffer errno=%d\n", error);
-		if (error == ENOMEM) {
-			screenshot_tell_failed(server, kl_tr("There is not enough memory."));
-		} else {
-			screenshot_tell_failed(server, kl_tr("The screen could not be read."));
-		}
-		return;
-	}
-
-	screenshot.stage = SCREENSHOT_REQUESTED;
-	server->dirty = 1;
-	printf("KWL SCREENSHOT requested width=%u height=%u\n", screenshot.width, screenshot.height);
-}
-
-void
-kwl_screenshot_record(
-	struct kwl_server *server,
+/* Records the copy of a finished image, as it is presented, into a state's buffer. */
+static void
+screenshot_copy(
 	struct kwl_list *command,
+	struct screenshot_state *state,
 	VkImage image)
 {
 	VkImageMemoryBarrier barrier;
 	VkBufferMemoryBarrier visible;
 	VkBufferImageCopy copy;
 
-	if (screenshot.stage != SCREENSHOT_REQUESTED)
-		return;
-
+	/* The image leaves its presented layout to be read. */
 	memset(&barrier, 0, sizeof(barrier));
 	barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
 	barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
@@ -927,26 +916,29 @@ kwl_screenshot_record(
 	kwl_list_pipeline_barrier(command, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
 	    VK_PIPELINE_STAGE_TRANSFER_BIT, 0U, 0U, NULL, 0U, NULL, 1U, &barrier);
 
+	/* The whole picture into the buffer. */
 	memset(&copy, 0, sizeof(copy));
 	copy.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 	copy.imageSubresource.layerCount = 1U;
-	copy.imageExtent.width = screenshot.width;
-	copy.imageExtent.height = screenshot.height;
+	copy.imageExtent.width = state->width;
+	copy.imageExtent.height = state->height;
 	copy.imageExtent.depth = 1U;
 	kwl_list_copy_image_to_buffer(command, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-	    screenshot.buffer, 1U, &copy);
+	    state->buffer, 1U, &copy);
 
+	/* The computer may read the buffer once the copy is done. */
 	memset(&visible, 0, sizeof(visible));
 	visible.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
 	visible.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
 	visible.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
 	visible.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 	visible.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-	visible.buffer = screenshot.buffer;
+	visible.buffer = state->buffer;
 	visible.size = VK_WHOLE_SIZE;
 	kwl_list_pipeline_barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
 	    VK_PIPELINE_STAGE_HOST_BIT, 0U, 0U, NULL, 1U, &visible, 0U, NULL);
 
+	/* The image goes back to be presented. */
 	barrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
 	barrier.dstAccessMask = 0U;
 	barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
@@ -954,16 +946,15 @@ kwl_screenshot_record(
 	kwl_list_pipeline_barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
 	    VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0U, 0U, NULL, 0U, NULL, 1U, &barrier);
 
-	/* The image is the panel's: a desktop the compositor turns is in it turned. */
-	screenshot.rotation = KWL_ROTATE_0;
-	if (server->compose->turn.image != VK_NULL_HANDLE)
-		screenshot.rotation = server->compose->turn.rotation;
-	screenshot.stage = SCREENSHOT_RECORDED;
+	/* The frame carries the copy. */
+	state->stage = SCREENSHOT_RECORDED;
 }
 
-void
-kwl_screenshot_complete(
-	struct kwl_server *server)
+/* Takes the picture of a finished frame out of a state's buffer and gives it to the writer. */
+static void
+screenshot_finish_copy(
+	struct kwl_server *server,
+	struct screenshot_state *state)
 {
 	struct screenshot_job *job;
 	void *map;
@@ -971,50 +962,128 @@ kwl_screenshot_complete(
 	VkFormat format;
 	int bgr;
 
-	if (screenshot.stage != SCREENSHOT_RECORDED)
-		return;
-	screenshot.stage = SCREENSHOT_IDLE;
-
+	/* Only the formats the writer knows. */
 	format = server->compose->format;
 	if (format != VK_FORMAT_R8G8B8A8_UNORM && format != VK_FORMAT_R8G8B8A8_SRGB &&
 	    format != VK_FORMAT_B8G8R8A8_UNORM && format != VK_FORMAT_B8G8R8A8_SRGB) {
 		printf("KWL SCREENSHOT error=format %d\n", (int)format);
-		screenshot_tell_failed(server, kl_tr("This display cannot be captured."));
+		screenshot_tell_failed(server, state->name, kl_tr("This display cannot be captured."));
 		return;
 	}
 	bgr = (format == VK_FORMAT_B8G8R8A8_UNORM || format == VK_FORMAT_B8G8R8A8_SRGB);
 
-	result = vkMapMemory(server->compose->device, screenshot.memory, 0U, screenshot.size, 0U, &map);
+	/* The buffer in the computer's address space. */
+	result = vkMapMemory(server->compose->device, state->memory, 0U, state->size, 0U, &map);
 	if (result != VK_SUCCESS) {
 		printf("KWL SCREENSHOT error=map %d\n", (int)result);
-		screenshot_tell_failed(server, kl_tr("The screen could not be read."));
+		screenshot_tell_failed(server, state->name, kl_tr("The screen could not be read."));
 		return;
 	}
 
+	/* The writer's job and its own copy of the pixels. */
 	job = calloc(1U, sizeof(*job));
 	if (job != NULL)
-		job->pixels = malloc((size_t)screenshot.size);
+		job->pixels = malloc((size_t)state->size);
 	if (job == NULL || job->pixels == NULL) {
-		vkUnmapMemory(server->compose->device, screenshot.memory);
+		vkUnmapMemory(server->compose->device, state->memory);
 		if (job != NULL) {
 			free(job->pixels);
 			free(job);
 		}
 		printf("KWL SCREENSHOT error=nomem\n");
-		screenshot_tell_failed(server, kl_tr("There is not enough memory."));
+		screenshot_tell_failed(server, state->name, kl_tr("There is not enough memory."));
 		return;
 	}
 
-	memcpy(job->pixels, map, (size_t)screenshot.size);
-	vkUnmapMemory(server->compose->device, screenshot.memory);
-	job->width = screenshot.width;
-	job->height = screenshot.height;
-	job->rotation = screenshot.rotation;
+	/* The picture and what the writer needs of it. */
+	memcpy(job->pixels, map, (size_t)state->size);
+	vkUnmapMemory(server->compose->device, state->memory);
+	job->width = state->width;
+	job->height = state->height;
+	job->rotation = state->rotation;
 	job->bgr = bgr;
+	(void)snprintf(job->name, sizeof(job->name), "%s", state->name);
 	screenshot_build_path(job);
 
 	/* The thread writes it; kwl_screenshot_take says how it went. */
 	screenshot_submit(server, job);
+}
+
+int
+kwl_screenshot_waiting(void)
+{
+	return screenshots[0].stage == SCREENSHOT_REQUESTED;
+}
+
+void
+kwl_screenshot_trigger(
+	struct kwl_server *server)
+{
+	int error;
+
+	if (server == NULL)
+		return;
+
+	/* No GPU to read from (it was lost and is not back). */
+	if (server->compose == NULL || server->compose->device == VK_NULL_HANDLE) {
+		printf("KWL SCREENSHOT error=no-device\n");
+		screenshot_tell_failed(server, "", kl_tr("The screen could not be read."));
+		return;
+	}
+
+	/* A display whose images cannot be copied from. */
+	if (!server->compose->readback) {
+		printf("KWL SCREENSHOT error=unreadable\n");
+		screenshot_tell_failed(server, "", kl_tr("This display cannot be captured."));
+		return;
+	}
+
+	/* One asked for already is on its way, and says itself how it went. */
+	if (screenshots[0].stage != SCREENSHOT_IDLE)
+		return;
+
+	error = screenshot_buffer(server->compose, &screenshots[0], server->compose->output.width, server->compose->output.height);
+	if (error != 0) {
+		printf("KWL SCREENSHOT error=buffer errno=%d\n", error);
+		if (error == ENOMEM) {
+			screenshot_tell_failed(server, "", kl_tr("There is not enough memory."));
+		} else {
+			screenshot_tell_failed(server, "", kl_tr("The screen could not be read."));
+		}
+		return;
+	}
+
+	screenshots[0].stage = SCREENSHOT_REQUESTED;
+	server->dirty = 1;
+	printf("KWL SCREENSHOT requested width=%u height=%u\n", screenshots[0].width, screenshots[0].height);
+}
+
+void
+kwl_screenshot_record(
+	struct kwl_server *server,
+	struct kwl_list *command,
+	VkImage image)
+{
+	if (screenshots[0].stage != SCREENSHOT_REQUESTED)
+		return;
+
+	screenshot_copy(command, &screenshots[0], image);
+
+	/* The image is the panel's: a desktop the compositor turns is in it turned. */
+	screenshots[0].rotation = KWL_ROTATE_0;
+	if (server->compose->turn.image != VK_NULL_HANDLE)
+		screenshots[0].rotation = server->compose->turn.rotation;
+}
+
+void
+kwl_screenshot_complete(
+	struct kwl_server *server)
+{
+	if (screenshots[0].stage != SCREENSHOT_RECORDED)
+		return;
+
+	screenshot_finish_copy(server, &screenshots[0]);
+	screenshots[0].stage = SCREENSHOT_IDLE;
 }
 
 /*
@@ -1040,14 +1109,14 @@ kwl_screenshot_close(
 {
 	/* The buffer the frame is copied to. */
 	if (server != NULL && server->compose != NULL)
-		screenshot_buffer_free(server->compose);
+		screenshot_buffer_free(server->compose, &screenshots[0]);
 
 	/* The one asked for will not be taken. */
-	if (server != NULL && screenshot.stage != SCREENSHOT_IDLE) {
+	if (server != NULL && screenshots[0].stage != SCREENSHOT_IDLE) {
 		printf("KWL SCREENSHOT error=closed\n");
-		screenshot_tell_failed(server, kl_tr("The screen could not be read."));
+		screenshot_tell_failed(server, "", kl_tr("The screen could not be read."));
 	}
-	screenshot.stage = SCREENSHOT_IDLE;
+	screenshots[0].stage = SCREENSHOT_IDLE;
 }
 
 /*
