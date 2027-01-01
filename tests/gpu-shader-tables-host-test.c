@@ -36,6 +36,13 @@ kern_calloc(
 	return calloc(count, size);
 }
 
+void *
+kern_malloc(
+	size_t size)
+{
+	return malloc(size);
+}
+
 void
 kern_free(
 	void *pointer)

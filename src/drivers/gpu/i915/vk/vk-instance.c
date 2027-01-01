@@ -1395,9 +1395,8 @@ i915_instance_image_format_properties(
 	/*
 	 * One sample; two or four for an optimal 2D image that is rendered to
 	 * and not stored: a colour image may also be sampled (texelFetch of a
-	 * sampler2DMS reads its samples as layers), a depth or
-	 * stencil one not (its samples are interleaved); a resource of up to
-	 * 1 GiB.
+	 * sampler2DMS), a depth or stencil one not (its samples are
+	 * interleaved); a resource of up to 1 GiB.
 	 */
 	image.sampleCounts = VK_SAMPLE_COUNT_1_BIT;
 	if (type == VK_IMAGE_TYPE_2D &&

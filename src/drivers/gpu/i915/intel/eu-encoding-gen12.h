@@ -399,13 +399,13 @@
 /*
  * A sampler descriptor before Xe2: the binding table index in bits 7:0, the
  * sampler in 11:8, the message type in 16:12 and the SIMD mode in 18:17 (1:
- * SIMD8).  The message types are sample, sample with bias and sample with
- * LOD.
+ * SIMD8).  The message types are sample, sample with bias, sample with LOD
+ * and the fetch of one sample of a multisampled surface (ld2dms_w).
  *
  * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_eu.h
  * (brw_sampler_desc), brw_eu_defines.h (BRW_SAMPLER_SIMD_MODE_SIMD8,
  * GFX5_SAMPLER_MESSAGE_SAMPLE, GFX5_SAMPLER_MESSAGE_SAMPLE_BIAS,
- * GFX5_SAMPLER_MESSAGE_SAMPLE_LOD).
+ * GFX5_SAMPLER_MESSAGE_SAMPLE_LOD, GFX9_SAMPLER_MESSAGE_SAMPLE_LD2DMS_W).
  */
 #define EU_SAMPLER_INDEX_SHIFT		8
 #define EU_SAMPLER_TYPE_SHIFT		12
@@ -415,6 +415,7 @@
 #define EU_SAMPLER_MESSAGE_SAMPLE	0U
 #define EU_SAMPLER_MESSAGE_SAMPLE_BIAS	1U
 #define EU_SAMPLER_MESSAGE_SAMPLE_LOD	2U
+#define EU_SAMPLER_MESSAGE_LD2DMS_W	28U
 
 /*
  * The sampler message header of Gen11 and later: cleared, the texel offsets
