@@ -1795,12 +1795,20 @@ gem_interrupt(
 	if ((pending & GEM_IXR_RXOVR) != 0 && gem->net != NULL)
 		gem->net->rx_errors++;
 
-	/* Stops the interface after a DMA error, to limit the damage. */
-	if ((pending & GEM_IXR_HRESP) != 0) {
+	/*
+	 * Stops the interface after a DMA error, to limit the damage.  It counts
+	 * as closed from here: a transmit is refused, the worker withdraws the
+	 * carrier, and the next open resets the controller and the rings.
+	 */
+	if (gem->opened != 0 && (pending & GEM_IXR_HRESP) != 0) {
 		gem->netctl &= ~GEM_NETCTL_RXEN;
 		gem->netctl &= ~GEM_NETCTL_TXEN;
 		write_register(gem, GEM_NETCTL, gem->netctl);
 		write_register(gem, GEM_IDR, 0xffffffffU);
+		gem->opened = 0;
+		gem->link = 0;
+		gem->speed = 0;
+		schedule = 1;
 		kern_logf("gem: DMA error, interface stopped\n");
 	}
 

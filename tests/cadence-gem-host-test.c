@@ -1093,10 +1093,24 @@ check_32_bit(
 	pending_interrupts = FAKE_IXR_HRESP | FAKE_IXR_TXDONE;
 	hooks.handler(hooks.argument);
 	(void)net->ops->poll_receive(net, 8U);
+
+	/* The stopped interface refuses a frame instead of filling its ring. */
+	packet = make_frame(60U, 11U);
+	error = net->ops->transmit(net, packet);
+	check(error == ENETDOWN, "no transmit after a DMA error");
+	packet_buf_free(packet);
 	net->ops->close(net);
 	(void)net->ops->poll_receive(net, 8U);
 	count = count_starts(mark);
 	check(count == 0, "no start after a DMA error or a close");
+
+	/* The next open starts it again. */
+	error = net->ops->open(net);
+	check(error == 0, "open after a DMA error");
+	packet = make_frame(60U, 12U);
+	error = net->ops->transmit(net, packet);
+	check(error == 0, "transmit after the next open");
+	net->ops->close(net);
 
 	/* Nothing in the whole case reached the upper-address registers. */
 	count = count_accesses(FAKE_RXQBASEHI);
