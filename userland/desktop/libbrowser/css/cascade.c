@@ -12620,7 +12620,8 @@ cascade_directionality(
  * Adds the user agent's declarations of an SVG element: an svg element that
  * is not the root clips to its viewport, and every SVG element but an
  * outermost svg (one with no SVG element around it, or in a foreignObject)
- * has its transform-origin at the origin of its user space.
+ * has its transform-origin at the origin of its user space; a text is a block,
+ * which a copy gives a line and a third press selects.
  *
  * The user agent's sheet holds the rules of the HTML namespace only and is
  * not matched with an SVG element, which gets its rules here.
@@ -12639,6 +12640,7 @@ cascade_svg_default(
 	size_t count;
 	int outermost;
 	int clips;
+	int text;
 	int error;
 
 	/* Only an SVG element has these rules. */
@@ -12663,6 +12665,9 @@ cascade_svg_default(
 		error = cascade_hint_ascii(&units, "overflow:hidden;overflow-clip-margin:content-box;");
 	if (error == 0 && !outermost)
 		error = cascade_hint_ascii(&units, "transform-origin:0 0;");
+	text = vm_string_equal_ascii(element->local_name, "text");
+	if (error == 0 && text)
+		error = cascade_hint_ascii(&units, "display:block;");
 	if (error == 0)
 		error = cascade_hint_parse(engine, scratch, CASCADE_HINT_PRESENTATIONAL, units.data, units.length, &declarations, &count);
 	wb_units_release(&units);

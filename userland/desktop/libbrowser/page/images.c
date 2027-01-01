@@ -466,6 +466,7 @@ static void images_origin_record(struct page_image *image, const char *final_url
 static int images_origin_text(const char *url, int *web, struct wb_buffer *origin);
 static void images_svg_paint(struct page *page, const struct dom_element *element, struct text_system *text, struct css_engine *css, const struct css_style *style, struct page_svg_paint *paint);
 static int images_svg_shown(const struct layout_tree *tree, const struct dom_element *element, const struct layout_box **box_out, layout_unit *left, layout_unit *top, struct page_svg_paint *paint);
+static int images_svg_point(const struct layout_tree *tree, const struct dom_node *node, layout_unit x, layout_unit y, struct page_svg_paint *paint, int size[2], float point[2]);
 static const char *images_header_value(const char *headers, size_t length, const char *name, size_t *value_length);
 static int images_clean(const struct page_image *image, const struct bind_origin *origin);
 static void images_cors_check(struct page *page, struct page_image *image);
@@ -5142,6 +5143,57 @@ page_svg_element_geometry(
 }
 
 /*
+ * Finds the point of an inline svg's picture under a point of a layout, when
+ * the node hit there is an svg drawn as a picture: the point in the pixels of
+ * the picture drawn at a width and height (the svg's content box size) with a
+ * paint.  Returns 0 for any other node, and for a point on the svg's padding
+ * or border.
+ */
+static int
+images_svg_point(
+	const struct layout_tree *tree,
+	const struct dom_node *node,
+	layout_unit x,
+	layout_unit y,
+	struct page_svg_paint *paint,
+	int size[2],
+	float point[2])
+{
+	const struct layout_box *box;
+	const struct dom_element *element;
+	layout_unit left;
+	layout_unit top;
+	int shown;
+	int found;
+
+	/* Only an svg element drawn as a replaced box's picture. */
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return 0;
+	element = (const struct dom_element *)node;
+	if (element->ns != DOM_NS_SVG || element->tag != DOM_TAG_SVG)
+		return 0;
+	shown = images_svg_shown(tree, element, &box, &left, &top, paint);
+	if (!shown)
+		return 0;
+
+	/* The point where the box is laid out, the scales it is painted in undone; none is under a box scaled to nothing. */
+	found = layout_point_into(box, &x, &y);
+	if (!found)
+		return 0;
+
+	/* Outside the content box the point is on no part of the picture. */
+	if (x < left || y < top || x >= left + box->width || y >= top + box->height)
+		return 0;
+	point[0] = layout_to_px(x - left);
+	point[1] = layout_to_px(y - top);
+	size[0] = (int)(layout_to_px(box->width) + 0.5f);
+	size[1] = (int)(layout_to_px(box->height) + 0.5f);
+
+	/* Succeeded: the point is on the picture. */
+	return 1;
+}
+
+/*
  * Finds what a point of a layout hits inside an inline svg, when the node
  * hit there is one drawn as a picture: the SVG element drawn topmost at the
  * point (the picture is drawn at the svg's content box size), or the svg
@@ -5154,41 +5206,57 @@ page_hit_svg(
 	layout_unit x,
 	layout_unit y)
 {
-	const struct layout_box *box;
-	const struct dom_element *element;
 	const struct dom_element *hit;
 	struct page_svg_paint paint;
-	layout_unit left;
-	layout_unit top;
-	float picture_x;
-	float picture_y;
-	int shown;
+	float point[2];
+	int size[2];
+	int inside;
 
-	/* Only an svg element drawn as a replaced box's picture. */
-	if (node == NULL || node->type != DOM_ELEMENT)
+	/* The point in the picture; a node that is none, and a point on the svg's padding or border, keep the node. */
+	inside = images_svg_point(tree, node, x, y, &paint, size, point);
+	if (!inside)
 		return node;
-	element = (const struct dom_element *)node;
-	if (element->ns != DOM_NS_SVG || element->tag != DOM_TAG_SVG)
-		return node;
-	shown = images_svg_shown(tree, element, &box, &left, &top, &paint);
-	if (!shown)
-		return node;
-
-	/* The point where the box is laid out, the scales it is painted in undone; none is under a box scaled to nothing. */
-	if (!layout_point_into(box, &x, &y))
-		return node;
-
-	/* The point in the picture's pixels; outside the content box (on the padding or border) it is the svg's. */
-	if (x < left || y < top || x >= left + box->width || y >= top + box->height)
-		return node;
-	picture_x = layout_to_px(x - left);
-	picture_y = layout_to_px(y - top);
 
 	/* The element drawn there, in a viewport of the box's size. */
-	hit = page_svg_hit(element, &paint, (int)(layout_to_px(box->width) + 0.5f), (int)(layout_to_px(box->height) + 0.5f), picture_x, picture_y);
+	hit = page_svg_hit((const struct dom_element *)node, &paint, size[0], size[1], point[0], point[1]);
 	if (hit == NULL)
 		return node;
 	return (struct dom_node *)&hit->node;
+}
+
+/*
+ * Finds the boundary point of a document nearest a point of its layout, as
+ * layout_position_at does, and inside an inline svg with texts the one in the
+ * text nearest the point.  A root (an editing host) keeps an svg in it whole.
+ */
+int
+page_tree_position_at(
+	const struct layout_tree *tree,
+	const struct dom_node *root,
+	layout_unit x,
+	layout_unit y,
+	struct dom_node **node,
+	size_t *offset)
+{
+	struct page_svg_paint paint;
+	struct dom_node *hit;
+	float point[2];
+	int size[2];
+	int found;
+
+	/* In the texts of the svg the point is on. */
+	if (root == NULL && tree->root != NULL) {
+		hit = layout_hit_node(tree, x, y);
+		found = images_svg_point(tree, hit, x, y, &paint, size, point);
+		if (found)
+			found = page_svg_text_near((const struct dom_element *)hit, &paint, size[0], size[1], point[0], point[1], node, offset);
+		if (found)
+			return 1;
+	}
+
+	/* Else among the layout's lines. */
+	found = layout_position_at(tree, root, x, y, node, offset);
+	return found;
 }
 
 /*

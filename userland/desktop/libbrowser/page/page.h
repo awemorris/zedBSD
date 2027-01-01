@@ -3825,6 +3825,7 @@ int page_svg_coverage(const struct page_svg_picture *picture, const struct page_
 void page_svg_picture_retain(struct page_svg_picture *picture);
 void page_svg_picture_release(struct page_svg_picture *picture);
 const struct dom_element *page_svg_hit(const struct dom_element *svg, const struct page_svg_paint *paint, int width, int height, float x, float y);
+int page_svg_text_near(const struct dom_element *svg, const struct page_svg_paint *paint, int width, int height, float x, float y, struct dom_node **node, size_t *offset);
 
 /*
  * Where an element inside an svg is: the rectangle around it in the picture's pixels, its bounding box in its own user
@@ -3850,6 +3851,7 @@ int page_svg_geometry(const struct dom_element *svg, const struct page_svg_paint
 int page_svg_element_place(const struct layout_tree *tree, const struct dom_element *element, struct layout_rect *rect, const struct layout_box **svg_box, struct page_svg_place *place);
 int page_svg_element_geometry(const struct layout_tree *tree, const struct dom_element *element, const struct layout_box **svg_box, layout_unit *left, layout_unit *top, struct page_svg_place *place, struct bind_svg_chars *chars);
 struct dom_node *page_hit_svg(const struct layout_tree *tree, struct dom_node *node, layout_unit x, layout_unit y);
+int page_tree_position_at(const struct layout_tree *tree, const struct dom_node *root, layout_unit x, layout_unit y, struct dom_node **node, size_t *offset);
 int page_hit_target(struct page *page, int x, int y, int make, struct dom_node **node, int *blank);
 struct dom_node *page_hit_list_box(const struct layout_tree *tree, struct dom_node *node, layout_unit x, layout_unit y);
 struct dom_node *page_hit_image_map(const struct layout_tree *tree, struct dom_node *node, layout_unit x, layout_unit y);

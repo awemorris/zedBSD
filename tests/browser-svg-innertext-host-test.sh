@@ -51,7 +51,7 @@ var cases = [
 	['c_desc', 'inline', ''],
 	['c_metadata', 'inline', ''],
 	['c_defs', 'inline', 'svg-defs-text'],
-	['c_text', 'inline', 'svg-text'],
+	['c_text', 'block', 'svg-text'],
 	['c_fo', 'inline', 'svg-fo'],
 	['c_html_script', 'none', ''],
 	['c_html_style', 'none', '']

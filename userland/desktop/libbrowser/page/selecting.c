@@ -622,6 +622,8 @@ selecting_press_on(
 		/* A link is dragged, except one being edited. */
 		link = 0;
 		anchor = dom_element_is(walk, DOM_NS_HTML, DOM_TAG_A);
+		if (!anchor && element->ns == DOM_NS_SVG)
+			anchor = vm_string_equal_ascii(element->local_name, "a");
 		if (anchor) {
 			href = dom_attribute_ascii(element, "href");
 			if (href != NULL)
@@ -846,7 +848,7 @@ selecting_point(
 		root = &host->node;
 	node = NULL;
 	offset = 0;
-	found = layout_position_at(tree, root, point_x - left, point_y - top, &node, &offset);
+	found = page_tree_position_at(tree, root, point_x - left, point_y - top, &node, &offset);
 	if (!found && host != NULL) {
 		node = &host->node;
 		offset = 0;
