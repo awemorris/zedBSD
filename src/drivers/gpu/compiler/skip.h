@@ -75,7 +75,8 @@ uint32_t drv_gpu_ir_results(const struct drv_gpu_shader_ir_inst *inst);
  * every thread runs: the region's SKIP_END, or earlier with SHORT_END.
  * With CONSTANTS_FIRST, ok[i] is 1 when instruction i is a constant inside
  * such a region that is read after it.  ok[i] is 0 for every other
- * instruction.  A region that could
+ * instruction.  The regions that may be jumped over never nest: one that
+ * holds another SKIP_BEGIN gets 0.  A region that could
  * not be proven (or a shader too long to check, or no memory for the check)
  * gets 0: it runs for every thread, which is always correct.
  *
