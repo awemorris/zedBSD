@@ -62,6 +62,12 @@ file systems, devices or pipes from getting inodes.
 The file system supports regular files, directories, symbolic links, hard
 links, device nodes, rename, truncation and extended attributes.
 Reading a part of a file that was never written, a hole, gives zeros.
+A store into a hole through a shared mapping takes the page's room at once;
+when a limit is reached the thread receives
+.B SIGBUS
+and nothing is stored, as
+.BR mmap (2)
+describes.
 The root of a new mount is world-writable with the sticky bit set (mode 01777).
 The exception is
 .BR /run ,
