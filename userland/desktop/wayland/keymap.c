@@ -23,6 +23,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -568,7 +569,7 @@ int
 kwl_keymap_set_layout(
 	int layout)
 {
-	char path[64];
+	char path[] = "/tmp/keiland-keymap-XXXXXX";
 	ssize_t written;
 	int writer;
 	int reader;
@@ -577,16 +578,20 @@ kwl_keymap_set_layout(
 	if (layout < 0 || layout >= KWL_KEYMAP_LAYOUT_COUNT)
 		layout = KWL_KEYMAP_LAYOUT_US;
 
+	/* The layout's text. */
 	error = keymap_build(layout);
 	if (error != 0)
 		return error;
 
-	(void)snprintf(path, sizeof(path), "/tmp/keiland-keymap-%ld-%d",
-	    (long)getpid(), layout);
-	writer = open(path, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+	/* A new file of this process's own, with mode 0600, whatever else is in /tmp. */
+	writer = mkstemp(path);
 	if (writer < 0)
 		return errno;
 
+	/* The programs the compositor starts do not get it. */
+	(void)fcntl(writer, F_SETFD, FD_CLOEXEC);
+
+	/* The text, with its end. */
 	written = write(writer, keymap_buf, keymap_buf_size);
 	if (written != (ssize_t)keymap_buf_size) {
 		close(writer);
@@ -594,11 +599,13 @@ kwl_keymap_set_layout(
 		return EIO;
 	}
 
+	/* Read only for the clients, and without a name from here. */
 	reader = open(path, O_RDONLY | O_CLOEXEC);
+	error = errno;
 	close(writer);
 	(void)unlink(path);
 	if (reader < 0)
-		return errno;
+		return error;
 
 	if (keymap_fd >= 0)
 		close(keymap_fd);
