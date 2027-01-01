@@ -28,8 +28,7 @@
 #include <stdio.h>
 #include <string.h>
 
-/* The places of the two panels, and the list's panel's width in a wide and a narrow window. */
-#define HOSTS_MARGIN		12
+/* The gap between the two panels, and the list's panel's width in a wide and a narrow window. */
 #define HOSTS_GAP		12
 #define HOSTS_SIDE_WIDTH	270
 #define HOSTS_SIDE_NARROW	180
@@ -612,7 +611,7 @@ hosts_view_panels(
 	return count;
 }
 
-/* Places the list's panel on the left, narrower in a narrow window, and the card over the rest. */
+/* Places the two panels, which reach the window's edges: the list's on the left, narrower in a narrow window, and the card over the rest. */
 static void
 view_rects(
 	int width,
@@ -621,20 +620,18 @@ view_rects(
 	struct kl_rect *card)
 {
 	/* The list's panel. */
-	side->x = HOSTS_MARGIN;
-	side->y = HOSTS_MARGIN;
+	side->x = 0;
+	side->y = 0;
+	side->height = height;
 	side->width = HOSTS_SIDE_WIDTH;
 	if (width < HOSTS_NARROW_WINDOW)
 		side->width = HOSTS_SIDE_NARROW;
 
-	/* The panels reach from margin to margin. */
-	side->height = height - 2 * HOSTS_MARGIN;
-
 	/* The card takes the rest. */
-	card->x = side->x + side->width + HOSTS_GAP;
-	card->y = HOSTS_MARGIN;
-	card->width = width - card->x - HOSTS_MARGIN;
-	card->height = height - 2 * HOSTS_MARGIN;
+	card->x = side->width + HOSTS_GAP;
+	card->y = 0;
+	card->width = width - card->x;
+	card->height = height;
 }
 
 /* Copies a list into the view, without any password it carried. */

@@ -29,7 +29,7 @@
 #define SECRET		"hunter2secret"
 
 /* Where the list's rows and New Connection are in the window. */
-#define ROW_TOP		53
+#define ROW_TOP		41
 #define ROW_HEIGHT	62
 #define ROW_X		120
 #define NEW_X		100
@@ -266,7 +266,7 @@ static enum hosts_action
 click_new(
 	void)
 {
-	return click(NEW_X, 12 + (height - 24) - 45 + 15);
+	return click(NEW_X, height - 45 + 15);
 }
 
 /* Fills one entry. */
