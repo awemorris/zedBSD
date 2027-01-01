@@ -407,6 +407,7 @@ enum pdf_space_kind {
 	PDF_SPACE_GRAY,
 	PDF_SPACE_RGB,
 	PDF_SPACE_CMYK,
+	PDF_SPACE_LAB,
 	PDF_SPACE_TINT
 };
 
@@ -416,13 +417,15 @@ enum pdf_space_kind {
  * components is how many values a colour has (0 for PDF_SPACE_NONE, a space
  * that cannot be read).  A Separation or DeviceN space (PDF_SPACE_TINT) maps
  * its inks through the function tint into the space alternate, one of the
- * kinds before it.  tint lives in the document's arena.
+ * kinds before it.  tint lives in the document's arena.  lab_range is the
+ * least and the greatest a and b of a Lab space, or of a Lab alternate.
  */
 struct pdf_color_space {
 	enum pdf_space_kind kind;
 	int components;
 	enum pdf_space_kind alternate;
 	struct pdf_object *tint;
+	double lab_range[4];
 };
 
 int pdf_space_read(struct pdf_document *document, struct pdf_object *object, struct pdf_color_space *space);

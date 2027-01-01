@@ -8,8 +8,9 @@
 /*
  * The colour spaces of libpdf's reader the content's colours are read
  * in: the device spaces, the calibrated and ICC-based spaces read as the
- * device space of their component count, and the Separation and DeviceN
- * spaces, whose inks go through a tint function into one of those.
+ * device space of their component count, the Lab space, converted to RGB,
+ * and the Separation and DeviceN spaces, whose inks go through a tint
+ * function into one of those.
  *
  * A Separation space, and a DeviceN space of one ink, is shown by its
  * function (shading.c).  Where the function is not evaluated (a
@@ -18,6 +19,7 @@
  */
 
 #include <errno.h>
+#include <math.h>
 #include <string.h>
 
 #include <pdf.h>
@@ -26,10 +28,15 @@
 
 static int read_device(const struct pdf_object *name, struct pdf_color_space *space);
 static int read_profile(struct pdf_document *document, const struct pdf_object *array, struct pdf_color_space *space);
+static int read_lab(struct pdf_document *document, const struct pdf_object *array, struct pdf_color_space *space);
 static int read_tint(struct pdf_document *document, const struct pdf_object *array, int separation, struct pdf_color_space *space);
 static int evaluate_tint(struct pdf_document *document, const struct pdf_color_space *space, const double *values, double rgb[3]);
 static void approximate_rgb(const double *values, int components, double rgb[3]);
-static void to_rgb(enum pdf_space_kind kind, const double *values, double rgb[3]);
+static void to_rgb(enum pdf_space_kind kind, const double lab_range[4], const double *values, double rgb[3]);
+static void lab_to_rgb(const double lab_range[4], const double *values, double rgb[3]);
+static double lab_cube(double value);
+static double encode_srgb(double value);
+static double clamp_range(double value, double low, double high);
 static double clamp_unit(double value);
 
 /*
@@ -96,6 +103,17 @@ pdf_space_read(
 		return 0;
 	}
 
+	/* The Lab space has its own conversion. */
+	is_name = pdf_object_is_name(family, "Lab");
+	if (is_name) {
+		error = read_lab(document, object, space);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the Lab space. */
+		return 0;
+	}
+
 	/* A Separation space has one ink. */
 	is_name = pdf_object_is_name(family, "Separation");
 	if (is_name) {
@@ -153,8 +171,9 @@ pdf_space_device(
 
 /*
  * Gives a space's initial colour: black in the gray and RGB spaces and in
- * CMYK, and every ink at full strength in a tint space.  values holds at
- * least as many numbers as the space has components.
+ * CMYK, every ink at full strength in a tint space, and in a Lab space
+ * lightness 0 with a and b 0, or the end of their range nearest to 0.
+ * values holds at least as many numbers as the space has components.
  */
 void
 pdf_space_initial(
@@ -174,6 +193,12 @@ pdf_space_initial(
 	/* CMYK is black by its black ink alone. */
 	if (space->kind == PDF_SPACE_CMYK)
 		values[3] = 1.0;
+
+	/* A Lab space's a and b start inside their range. */
+	if (space->kind == PDF_SPACE_LAB) {
+		values[1] = clamp_range(values[1], space->lab_range[0], space->lab_range[1]);
+		values[2] = clamp_range(values[2], space->lab_range[2], space->lab_range[3]);
+	}
 }
 
 /*
@@ -212,8 +237,8 @@ pdf_space_rgb(
 		return 0;
 	}
 
-	/* A device space's values are the colour. */
-	to_rgb(space->kind, values, rgb);
+	/* A device space's values are the colour, and a Lab space's are converted. */
+	to_rgb(space->kind, space->lab_range, values, rgb);
 
 	/* Succeeded: rgb is the colour. */
 	return 0;
@@ -289,6 +314,84 @@ read_profile(
 }
 
 /*
+ * Reads a Lab space: the ranges of a and b from its dictionary's /Range,
+ * -100 to 100 each when that is absent or not four ordered numbers.
+ */
+static int
+read_lab(
+	struct pdf_document *document,
+	const struct pdf_object *array,
+	struct pdf_color_space *space)
+{
+	struct pdf_object *dictionary;
+	struct pdf_object *range;
+	struct pdf_object *element;
+	double numbers[4];
+	double number;
+	int usable;
+	int index;
+	int error;
+
+	/* The second element is the space's dictionary. */
+	if (array->count < 2)
+		return PDF_EFORMAT;
+	error = pdf_reader_resolve(document, array->values[1], &dictionary);
+	if (error != 0)
+		return error;
+	if (dictionary->type != PDF_OBJECT_DICTIONARY)
+		return PDF_EFORMAT;
+
+	/*
+	 * /WhitePoint is not read: the conversion takes the space's white to
+	 * the screen's white, whatever the white point is.
+	 */
+	error = pdf_reader_resolve_key(document, dictionary, "Range", &range);
+	if (error != 0)
+		return error;
+
+	/* Only an array of four can be the ranges. */
+	usable = 0;
+	if (range->type == PDF_OBJECT_ARRAY && range->count == 4)
+		usable = 1;
+
+	/* Reads the four numbers; one that is not sound leaves the array unused. */
+	for (index = 0;
+	     usable && index < 4;
+	     index++) {
+		error = pdf_reader_resolve(document, range->values[index], &element);
+		if (error != 0)
+			return error;
+
+		/* Refuses what is not a number, NaN and the enormous. */
+		error = pdf_object_number(element, &number);
+		if (error != 0 || !(number > -1e9 && number < 1e9)) {
+			usable = 0;
+		} else {
+			numbers[index] = number;
+		}
+	}
+
+	/* Each pair is the least and then the greatest. */
+	if (usable && (numbers[0] > numbers[1] || numbers[2] > numbers[3]))
+		usable = 0;
+
+	/* Publishes the space, with the default ranges first. */
+	space->kind = PDF_SPACE_LAB;
+	space->components = 3;
+	space->lab_range[0] = -100.0;
+	space->lab_range[1] = 100.0;
+	space->lab_range[2] = -100.0;
+	space->lab_range[3] = 100.0;
+
+	/* The space's own ranges replace them. */
+	if (usable)
+		memcpy(space->lab_range, numbers, sizeof(space->lab_range));
+
+	/* Succeeded: space is the Lab space. */
+	return 0;
+}
+
+/*
  * Reads a Separation or DeviceN space: its inks, the alternate space they
  * are shown in, and the tint function from the one to the other.
  */
@@ -346,7 +449,7 @@ read_tint(
 			return ENOTSUP;
 	}
 
-	/* Reads it: only a device space, or one read as such, shows the inks. */
+	/* Reads it: only a device space, one read as such, or a Lab space shows the inks. */
 	error = pdf_space_read(document, other, &alternate);
 	if (error != 0)
 		return error;
@@ -363,6 +466,7 @@ read_tint(
 	space->components = components;
 	space->alternate = alternate.kind;
 	space->tint = tint;
+	memcpy(space->lab_range, alternate.lab_range, sizeof(space->lab_range));
 
 	/* Succeeded: space is the tint space. */
 	return 0;
@@ -385,7 +489,7 @@ evaluate_tint(
 	if (space->components != 1)
 		return ENOTSUP;
 
-	/* The function's outputs are the alternate space's components. */
+	/* The function's outputs are the alternate space's components, three in an RGB or a Lab space. */
 	outputs = 3;
 	if (space->alternate == PDF_SPACE_GRAY)
 		outputs = 1;
@@ -397,7 +501,7 @@ evaluate_tint(
 	error = pdf_function_evaluate(document, space->tint, ink, output, outputs);
 	if (error != 0)
 		return error;
-	to_rgb(space->alternate, output, rgb);
+	to_rgb(space->alternate, space->lab_range, output, rgb);
 
 	/* Succeeded: rgb is the ink's colour. */
 	return 0;
@@ -424,10 +528,11 @@ approximate_rgb(
 	rgb[2] = gray;
 }
 
-/* Converts the values of a gray, RGB or CMYK space to RGB. */
+/* Converts the values of a gray, RGB, CMYK or Lab space to RGB. */
 static void
 to_rgb(
 	enum pdf_space_kind kind,
+	const double lab_range[4],
 	const double *values,
 	double rgb[3])
 {
@@ -440,11 +545,111 @@ to_rgb(
 		rgb[0] = clamp_unit(values[0]);
 		rgb[1] = clamp_unit(values[1]);
 		rgb[2] = clamp_unit(values[2]);
+	} else if (kind == PDF_SPACE_LAB) {
+		lab_to_rgb(lab_range, values, rgb);
 	} else {
 		rgb[0] = (1.0 - clamp_unit(values[0])) * (1.0 - clamp_unit(values[3]));
 		rgb[1] = (1.0 - clamp_unit(values[1])) * (1.0 - clamp_unit(values[3]));
 		rgb[2] = (1.0 - clamp_unit(values[2])) * (1.0 - clamp_unit(values[3]));
 	}
+}
+
+/*
+ * Converts a Lab colour to sRGB.  The Lab values go to XYZ as ISO 32000-1
+ * section 8.6.5.4 gives, with the D50 white point, and XYZ to linear RGB by
+ * the IEC 61966-2-1 sRGB matrix adapted to D50 by the Bradford method.
+ */
+static void
+lab_to_rgb(
+	const double lab_range[4],
+	const double *values,
+	double rgb[3])
+{
+	double lightness;
+	double green_red;
+	double blue_yellow;
+	double middle;
+	double x;
+	double y;
+	double z;
+	double red;
+	double green;
+	double blue;
+
+	/* The values are kept within the space's ranges. */
+	lightness = clamp_range(values[0], 0.0, 100.0);
+	green_red = clamp_range(values[1], lab_range[0], lab_range[1]);
+	blue_yellow = clamp_range(values[2], lab_range[2], lab_range[3]);
+
+	/* XYZ relative to the D50 white (ISO 32000-1 section 8.6.5.4). */
+	middle = (lightness + 16.0) / 116.0;
+	x = 0.9642 * lab_cube(middle + green_red / 500.0);
+	y = lab_cube(middle);
+	z = 0.8249 * lab_cube(middle - blue_yellow / 200.0);
+
+	/* Linear sRGB (IEC 61966-2-1, adapted to D50 by Bradford). */
+	red = 3.1338561 * x - 1.6168667 * y - 0.4906146 * z;
+	green = -0.9787684 * x + 1.9161415 * y + 0.0334540 * z;
+	blue = 0.0719453 * x - 0.2289914 * y + 1.4052427 * z;
+
+	/* The screen's values are encoded by the sRGB curve. */
+	rgb[0] = encode_srgb(red);
+	rgb[1] = encode_srgb(green);
+	rgb[2] = encode_srgb(blue);
+}
+
+/* The inverse of the Lab curve: the cube, and a straight line near 0 (ISO 32000-1 section 8.6.5.4). */
+static double
+lab_cube(
+	double value)
+{
+	/* The cube from 6/29 up. */
+	if (value >= 6.0 / 29.0)
+		return value * value * value;
+
+	/* The straight line below it. */
+	return 108.0 / 841.0 * (value - 4.0 / 29.0);
+}
+
+/* Encodes a linear light value, clamped to 0..1, by the sRGB curve (IEC 61966-2-1). */
+static double
+encode_srgb(
+	double value)
+{
+	double light;
+	double curve;
+
+	/* Brings the light within the screen's range. */
+	light = clamp_unit(value);
+
+	/* The straight part near black. */
+	if (light <= 0.0031308)
+		return 12.92 * light;
+
+	/* Raises the light to the curve's power. */
+	curve = pow(light, 1.0 / 2.4);
+
+	/* The power part above it. */
+	return 1.055 * curve - 0.055;
+}
+
+/* Clamps a value to low..high, NaN to low. */
+static double
+clamp_range(
+	double value,
+	double low,
+	double high)
+{
+	/* Below the range, NaN included. */
+	if (!(value > low))
+		return low;
+
+	/* Above the range. */
+	if (value > high)
+		return high;
+
+	/* Within the range. */
+	return value;
 }
 
 /* Clamps a colour value to 0..1, NaN to 0. */

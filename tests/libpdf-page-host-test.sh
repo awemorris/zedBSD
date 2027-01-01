@@ -3,7 +3,7 @@
 # (tests/libpdf-page-host-test.c): images with a stencil mask, a soft mask
 # and a colour-key mask, masks finer than their image, masks that name
 # themselves, annotations' looks drawn over a page, and colour spaces
-# (Separation and DeviceN inks, and a space that cannot be read).
+# (Separation and DeviceN inks, Lab, and a space that cannot be read).
 # Last line: libpdf-page-host-test: PASS or FAIL.
 #   sh tests/libpdf-page-host-test.sh [WORK_DIR]
 # Set CC to pick the compiler (default: clang).
@@ -217,6 +217,14 @@ document("ink-calculator", 1, ["25,50,000000", "75,50,808080"],
 document("ink-two", 1, ["25,50,808080", "75,50,ffffff"],
          spaces(b"[/DeviceN [/Cyan /Spot] /DeviceRGB 5 0 R]"),
          b"/S0 cs 0.5 0 scn" + LEFT + b"0 0 scn" + RIGHT, {5: CALCULATOR})
+
+# Lab, by itself and as the alternate space.
+LAB = b"[/Lab << /WhitePoint [0.9642 1 0.8249] /Range [-128 127 -128 127] >>]"
+document("lab", 0, ["25,50,777777", "75,50,c33133"], spaces(LAB),
+         b"/S0 cs 50 0 0 scn" + LEFT + b"45 58 36 scn" + RIGHT)
+document("ink-lab", 0, ["25,50,c33133", "75,50,ffffff"], spaces(b"[/Separation /Red " + LAB + b" 5 0 R]"),
+         b"/S0 cs 1 scn" + LEFT + b"0 scn" + RIGHT, {
+    5: b"<< /FunctionType 2 /Domain [0 1] /C0 [100 0 0] /C1 [45 58 36] /N 1 >>"})
 
 # A space the reader cannot read paints nothing, whatever colour came before.
 document("space-unknown", 1, ["25,50,ffffff", "75,50,ffffff"], spaces(b"[/Unknown 1]"),
