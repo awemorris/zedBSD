@@ -59,6 +59,14 @@ the phone mode is planned.
   given pointer, touch, and pen places in pixels, so that it draws and reads as
   on a display at 100 %. The compositor's own menus and notifications keep the
   display's scale. Leaving fullscreen brings the scale back.
+- While a game's window (content type `game`) is fullscreen, the screen's edges
+  and corners have no gesture: a touch, the mouse or two fingers on a touch pad
+  that start there reach the game at once, without the pad's rest. The Windows
+  key opens App Home.
+- While App Home or Wiseview covers a game, the game's input is taken from it:
+  the button held is released, the fingers are cancelled and the keyboard
+  leaves. The cursor is shown, and the input comes back when the cover has gone.
+  The game is not told to stop drawing.
 
 ### Application lifecycle messages
 
@@ -2446,6 +2454,13 @@ after what the press does in the shell: the window comes to the front, and its
 frame resizes it. The corner keeps the press where another edge's swipe begins,
 within 16 pixels of the side and, for a finger, 20 pixels of the bottom
 (`kwl_glass_corner_window`, `shell.c`), and on the desktop.
+
+None of the rules above applies to a fullscreen game (**Game mode**): its edges
+and corners are the window's, a press there does not wait, and two fingers from
+an edge of a touch pad scroll at once, without a rest. The on-screen keyboard's
+open panel keeps its own corners. One function says whether the edges are the
+game's (`kwl_game_mode_edges_off`, `game-mode.c`); the shell, the touch screen,
+the touch pad and the gestures all ask it.
 
 A swipe down from the top edge opens Wiseview: a finger's on a touch screen, or
 two fingers' on a touch pad, where two fingers up from the bottom edge open App

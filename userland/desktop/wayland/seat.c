@@ -26,9 +26,11 @@
 #include "subsurface.h"
 #include "data.h"
 #include "extras.h"
+#include "game-mode.h"
 #include "keymap.h"
 #include "ime.h"
 #include "record.h"
+#include "touch.h"
 #include "typed-character.h"
 #include "userland/desktop/typed-log.h"
 #include <fcntl.h>
@@ -107,6 +109,8 @@ static int keyboard_keymap(struct kwl_object *keyboard);
 static uint32_t pointer_button(struct kwl_object *target, uint32_t time, uint32_t button, uint32_t state, unsigned complete);
 static void interactive_clear(struct kwl_server *server);
 static void seat_key_pressed(struct kwl_server *server, uint32_t state);
+static void seat_let_go(struct kwl_server *server);
+static void super_opens(struct kwl_server *server);
 
 /*
  * Reserves the next nonzero event serial shared by configure and input events.
@@ -272,6 +276,7 @@ kwl_seat_focus(
 	struct kwl_object *target;
 	struct kwl_object *previous;
 	int showing;
+	int away;
 
 	/* A dying surface or a failed client cannot take focus. */
 	target = server->front_surface;
@@ -288,6 +293,14 @@ kwl_seat_focus(
 	showing = kwl_system_dialog_showing();
 	if (showing)
 		target = NULL;
+
+	/* Nor a fullscreen game while App Home or Wiseview covers it (game-mode.c); what it holds is let go first. */
+	away = kwl_game_mode_covered(server);
+	if (away) {
+		target = NULL;
+		if (server->focus != NULL)
+			seat_let_go(server);
+	}
 
 	/* A new focus: the old surface's keyboards hear leave before the new one's hear enter; the arrow comes back. */
 	if (target != server->focus) {
@@ -320,6 +333,37 @@ kwl_seat_focus(
 	 */
 	if (!server->pointer_taken)
 		kwl_seat_pointer_update(server);
+}
+
+/* Opens, or closes, what the Windows key pressed alone is for, over a game too: the one place that says what that is. */
+static void
+super_opens(
+	struct kwl_server *server)
+{
+	/* App Home. */
+	printf("KWL SUPER home\n");
+	kwl_home_toggle(server, "super");
+}
+
+/*
+ * Lets go what the clients hold of the pointer and the touch screens, as
+ * the game that has the focus is about to lose it: the button held is
+ * released to the surface that heard its press (its real release then
+ * reaches nobody), and the fingers are cancelled.  The keys need no event:
+ * wl_keyboard.leave lifts every key and modifier.
+ */
+static void
+seat_let_go(
+	struct kwl_server *server)
+{
+	/* The button, in a group of events of its own. */
+	if (server->press_surface != NULL) {
+		kwl_seat_button_deliver(server, server->input_time, server->press_button, 0U);
+		kwl_seat_frame(server);
+	}
+
+	/* The fingers. */
+	kwl_touch_clients_cancel("covered");
 }
 
 /*
@@ -1367,8 +1411,7 @@ kwl_seat_key(
 	    server->glass &&
 	    !server->locked &&
 	    !server->greeter) {
-		printf("KWL SUPER home\n");
-		kwl_home_toggle(server, "super");
+		super_opens(server);
 	}
 
 	/* The plain look's tap opens and closes Home too, once its bar is up (Home brings the bar over a fullscreen window). */
@@ -1378,8 +1421,7 @@ kwl_seat_key(
 	    !server->greeter &&
 	    kwl_plain_bar_top(server) != 0 &&
 	    server->plain_bar.ready) {
-		printf("KWL SUPER home\n");
-		kwl_home_toggle(server, "super");
+		super_opens(server);
 	}
 
 	/*

@@ -120,7 +120,8 @@ struct kwl_input_attach {
  * the mouse's speed and acceleration, the touch pads' speed (a
  * percentage), acceleration, scrolling direction and scrolling speed (a
  * percentage); and the shell's ask of the touch pads, whether two fingers
- * moving down are a gesture (App Home shows).
+ * moving down are a gesture (App Home shows) and whether their edges are
+ * none (a game has the screen).
  */
 struct kwl_input_settings {
 	int32_t mouse_speed;
@@ -130,6 +131,7 @@ struct kwl_input_settings {
 	int32_t touchpad_natural;
 	int32_t touchpad_scroll_speed;
 	int32_t touchpad_down;
+	int32_t touchpad_edges_off;
 };
 
 /*

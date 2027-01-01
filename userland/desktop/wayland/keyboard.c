@@ -132,6 +132,7 @@
 #include "desktop.h"
 #include "edge.h"
 #include "extras.h"
+#include "game-mode.h"
 #include "glass.h"
 #include "ime.h"
 #include "key-ask.h"
@@ -1523,6 +1524,7 @@ keyboard_contact_begin(
 	enum keyboard_kind corner;
 	float home;
 	int open;
+	int off;
 	char place[KWL_SECRET_PLACE];
 	const char *at;
 
@@ -1533,6 +1535,11 @@ keyboard_contact_begin(
 	if (home > 0.0f || server->home_to > 0.0f)
 		return 0;
 	if (server->wiseview > 0.0f || server->wiseview_gesture || server->wiseview_moving)
+		return 0;
+
+	/* Nor have a game's corners, which are its window's (game-mode.c); an open panel keeps its own. */
+	off = kwl_game_mode_edges_off(server);
+	if (off && keyboard.open == PANEL_NONE)
 		return 0;
 
 	/* A contact already followed keeps the gesture. */

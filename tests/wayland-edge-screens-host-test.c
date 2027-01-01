@@ -23,6 +23,10 @@
  * other corner's panel is open; on the open panel it is the panel's key.
  * A docked or floating window hears it too, where no other edge's swipe is.
  *
+ * Over a fullscreen game (a window whose content type is a game's) no edge
+ * and no corner is the shell's: the window hears the press at once and what
+ * follows, nothing opens and it stays fullscreen; App Home still opens.
+ *
  * The real shell (shell.c), App Home (home.c), on-screen keyboard
  * (keyboard.c) and rules (edge.c), with the
  * rest of the compositor faked; there is no window but in the fullscreen
@@ -33,6 +37,7 @@
 
 #include "userland/desktop/wayland/kwl.h"
 #include "userland/desktop/wayland/edge.h"
+#include "userland/desktop/wayland/game-mode.h"
 #include "userland/desktop/wayland/glass.h"
 #include "userland/desktop/wayland/plane.h"
 #include "userland/desktop/wayland/touchpad.h"
@@ -47,6 +52,12 @@
 
 /* Longer than any of the shell's animations, in milliseconds. */
 #define TEST_SETTLED	2000U
+
+/* A content type of a game (wp_content_type_v1). */
+#define TEST_CONTENT_GAME	3U
+
+/* How far a game's press is moved, in as many steps. */
+#define TEST_GAME_STEPS		10
 
 /* What covers the desktop at the start of a case. */
 enum test_screen {
@@ -99,6 +110,9 @@ static struct {
 	int32_t press_y;
 } test_heard;
 
+/* Whether the shell took the last button given to it by test_seat_button. */
+static int test_shell_took;
+
 /* The checks done and failed. */
 static unsigned test_checks;
 static unsigned test_failures;
@@ -128,6 +142,8 @@ static void case_fullscreen_swipe(void);
 static void case_fullscreen_drag(void);
 static void case_fullscreen_changed(void);
 static void case_fullscreen_not(void);
+static void case_game(void);
+static void test_game(void);
 static void case_corner_click(void);
 static void case_corner_drag(void);
 static void case_corner_changed(void);
@@ -211,6 +227,7 @@ int32_t kwl_media_width(void) { return 0; }
 int32_t glass_text_width(struct kwl_server *server, enum glass_size size, const char *text) { (void)server; (void)size; (void)text; return 0; }
 
 /* The fakes of the other parts the paths reach. */
+void kwl_arrange_end_all(struct kwl_server *server, unsigned slot, const char *why) { (void)server; (void)slot; (void)why; }
 struct kwl_object *kwl_sheet_parent(const struct kwl_object *surface) { (void)surface; return NULL; }
 struct kwl_object *kwl_output_top_window(struct kwl_server *server, unsigned slot) { (void)server; (void)slot; return NULL; }
 struct kwl_object *kwl_top_window(struct kwl_server *server) { (void)server; return test_top; }
@@ -397,6 +414,7 @@ main(
 	case_fullscreen_drag();
 	case_fullscreen_changed();
 	case_fullscreen_not();
+	case_game();
 	case_corner_click();
 	case_corner_drag();
 	case_corner_changed();
@@ -859,6 +877,92 @@ case_fullscreen_not(
 	test_check(test_home_open() && test_heard.fingers == 0U && test_heard.left == 0U, "a swipe there opens Home", TEST_DESKTOP);
 }
 
+/* A press from any edge or corner of a game's is the window's at once, as all that follows it; App Home still opens. */
+static void
+case_game(
+	void)
+{
+	/* Where each press begins and how far it goes, inward. */
+	static const int32_t places[8][4] = {
+		{ TEST_MIDDLE, TEST_HEIGHT - 5, 0, -300 },
+		{ TEST_MIDDLE, 5, 0, 300 },
+		{ 1, 400, 300, 0 },
+		{ TEST_WIDTH - 1, 400, -300, 0 },
+		{ 5, 5, 200, 200 },
+		{ TEST_WIDTH - 5, 5, -200, 200 },
+		{ 5, TEST_HEIGHT - 5, 200, -200 },
+		{ TEST_WIDTH - 5, TEST_HEIGHT - 5, -200, -200 }
+	};
+	static const enum kwl_contact_source sources[] = { KWL_CONTACT_POINTER, KWL_CONTACT_TOUCH };
+	unsigned index;
+	unsigned place;
+	unsigned presses;
+	unsigned releases;
+	int32_t step;
+	int32_t x;
+	int32_t y;
+
+	/* The mouse, then a finger, from each place. */
+	for (index = 0U; index < 2U; index++) {
+		/* A finger's press and release reach the window by its own touch events, which the seat's delivery does not count. */
+		presses = 0U;
+		releases = 0U;
+		if (sources[index] == KWL_CONTACT_POINTER) {
+			presses = 1U;
+			releases = 1U;
+		}
+
+		for (place = 0U; place < 8U; place++) {
+			test_game();
+			test_seat_press(places[place][0], places[place][1], sources[index]);
+			test_check(!test_shell_took && test_heard.presses == presses, "a game's press at an edge is the window's at once", TEST_DESKTOP);
+
+			/* Each motion inward is the window's. */
+			for (step = 1; step <= TEST_GAME_STEPS; step++) {
+				x = places[place][0] + places[place][2] * step / TEST_GAME_STEPS;
+				y = places[place][1] + places[place][3] * step / TEST_GAME_STEPS;
+				test_seat_motion(x, y, sources[index]);
+			}
+			test_check(test_heard.motions == TEST_GAME_STEPS, "each motion is the window's", TEST_DESKTOP);
+
+			/* The release too, and nothing has opened or left fullscreen. */
+			test_seat_button(KWL_BUTTON_LEFT, 0U, sources[index]);
+			test_check(!test_shell_took && test_heard.releases == releases, "its release is the window's", TEST_DESKTOP);
+			test_check(kwl_glass_covers(&test_server) == 0U && !kwl_keyboard_showing(), "nothing opens", TEST_DESKTOP);
+			test_check(test_heard.left == 0U && test_window.fullscreen == 1U, "it stays fullscreen", TEST_DESKTOP);
+			test_check(test_heard.fingers == 0U, "nothing is given back", TEST_DESKTOP);
+		}
+	}
+
+	/* The touch pad's edges do nothing. */
+	test_game();
+	test_pad(KWL_TOUCHPAD_GESTURE_BOTTOM2);
+	test_check(test_heard.left == 0U && kwl_glass_covers(&test_server) == 0U, "the pad's bottom edge does nothing", TEST_DESKTOP);
+	test_game();
+	test_pad(KWL_TOUCHPAD_GESTURE_TOP2);
+	test_check(test_heard.left == 0U && kwl_glass_covers(&test_server) == 0U, "nor its top edge", TEST_DESKTOP);
+
+	/* The Windows key's toggle opens App Home over a game. */
+	test_game();
+	kwl_home_toggle(&test_server, "super");
+	test_pass(TEST_SETTLED);
+	test_check(test_home_open(), "the Windows key opens App Home over a game", TEST_DESKTOP);
+
+	/* Another fullscreen window leaves fullscreen as before. */
+	test_fullscreen();
+	test_pad(KWL_TOUCHPAD_GESTURE_BOTTOM2);
+	test_check(test_heard.left == 1U, "a window that is no game leaves fullscreen", TEST_DESKTOP);
+}
+
+/* The desktop with a game's fullscreen window on top, which has heard nothing. */
+static void
+test_game(
+	void)
+{
+	test_fullscreen();
+	test_window.content_type = TEST_CONTENT_GAME;
+}
+
 /* A press in a bottom corner let go without a swipe is one click of the fullscreen window, at the point of the press. */
 static void
 case_corner_click(
@@ -1210,6 +1314,7 @@ test_seat_button(
 		taken = kwl_glass_edge_button(&test_server, button, state);
 	else
 		taken = kwl_glass_button(&test_server, button, state);
+	test_shell_took = taken;
 	test_server.shell_source = KWL_CONTACT_POINTER;
 	if (!taken && source == KWL_CONTACT_POINTER)
 		kwl_seat_button_deliver(&test_server, 0U, button, state);

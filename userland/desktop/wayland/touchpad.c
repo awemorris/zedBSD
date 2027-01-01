@@ -366,6 +366,20 @@ kwl_touchpad_set_down(
 }
 
 /*
+ * Takes whether the pad has no edges (the shell asks it while a game has the
+ * screen): two fingers then scroll at once wherever they landed, without the
+ * rest.  A touch on the pad keeps the edges it landed at.
+ */
+void
+kwl_touchpad_set_edges_off(
+	struct kwl_touchpad *pad,
+	int32_t off)
+{
+	/* From the next landing on. */
+	pad->edges_off = off != 0;
+}
+
+/*
  * Takes one event of a report: a slot chosen, a finger's tracking
  * identifier or place, or the pad's button.
  */
@@ -1280,7 +1294,7 @@ fingers_changed(
 
 /*
  * Tells the edges the fingers on the pad landed in (EDGE_* bits; none
- * while the pad's size is not known).  One finger of the two in an edge's
+ * while the pad's size is not known or the shell wants none).  One finger of the two in an edge's
  * band is enough (fingers seldom land side by side along an edge), and a
  * wider band beside each edge counts when both fingers are in it.  Each
  * band is measured inward from its own end of the axis, the least place
@@ -1304,6 +1318,10 @@ edges_of_fingers(
 	unsigned bottom;
 	unsigned index;
 	int present;
+
+	/* The shell wants none now. */
+	if (pad->edges_off != 0U)
+		return 0;
 
 	/* Without the size there is no edge. */
 	if (pad->x_max <= 0 || pad->y_max <= 0)

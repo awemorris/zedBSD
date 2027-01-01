@@ -96,6 +96,7 @@
 #include "record.h"
 #include "layout.h"
 #include "edge.h"
+#include "game-mode.h"
 #include "arrange.h"
 #include "half.h"
 #include "../artwork/theme-colors.h"
@@ -1558,6 +1559,7 @@ kwl_glass_edge_button(
 	float home;
 	int corner_press;
 	int pressed;
+	int off;
 
 	/* The login screen is never over a fullscreen window. */
 	if (server->greeter)
@@ -1605,6 +1607,11 @@ kwl_glass_edge_button(
 		pressed = kwl_home_button(server, button, state);
 		return pressed;
 	}
+
+	/* A game's edges and corners are its window's, which hears the press at once (game-mode.c). */
+	off = kwl_game_mode_edges_off(server);
+	if (off)
+		return 0;
 
 	/* A left press in the top-left corner may open App Home (the launcher is under the window). */
 	corner_press = 0;
@@ -3886,6 +3893,9 @@ kwl_glass_tick(
 
 	/* App Home's animation, and the applications it started that have ended. */
 	kwl_home_tick(server);
+
+	/* The input a game gave App Home or Wiseview comes back to it once they are away (game-mode.c). */
+	kwl_game_mode_tick(server);
 
 	/* The top-right corner's swipe: its time limit and its hint settling (corner.c). */
 	kwl_corner_tick(server);
@@ -8889,6 +8899,7 @@ band_button(
 	unsigned edge;
 	int32_t depth;
 	int dead;
+	int off;
 
 	/* A press being given again goes past the band. */
 	if (server->band_replay)
@@ -8913,6 +8924,11 @@ band_button(
 
 	/* Only a touch's press (the 2026-10-07 user decision: a touch only). */
 	if (server->shell_source != KWL_CONTACT_TOUCH)
+		return 0;
+
+	/* Not over a game, whose edges are its window's (game-mode.c). */
+	off = kwl_game_mode_edges_off(server);
+	if (off)
 		return 0;
 
 	/* Only in the band, as deep as the bar where it holds nothing a finger drags (edge.c, BUG-270). */
@@ -10739,6 +10755,7 @@ kwl_glass_gesture(
 	int taken;
 	int dead;
 	int may;
+	int off;
 	int secret;
 
 	/* Logged, for the tests; not while a secret is typed, whose touches the gestures may be (input-secret.c). */
@@ -10841,6 +10858,11 @@ kwl_glass_gesture(
 		if (taken)
 			return;
 	}
+
+	/* Over a game no edge has a gesture: one of a touch from before the game does nothing (game-mode.c). */
+	off = kwl_game_mode_edges_off(server);
+	if (off)
+		return;
 
 	/* A fullscreen window: two fingers from the bottom or the top edge dock it (BUG-228, ws142-p009). */
 	taken = gesture_fullscreen(server, gesture);

@@ -17,10 +17,13 @@
  * the top-right corner's Notes, and the top-left corner's tap still toggles
  * Home once;
  * and that the touch which follows a touchpad's tap at once (the tap's drag
- * that begins at the corner the tap opened Home from) is not taken either.
+ * that begins at the corner the tap opened Home from) is not taken either;
+ * and that over a fullscreen game neither corner's press is the gesture's.
  *
  * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. \
- *    -Iuserland/desktop/wayland tests/corner-host-test.c -o <out> && <out>
+ *    -Iuserland/desktop/wayland -no-pie -Wl,--unresolved-symbols=ignore-all \
+ *    tests/corner-host-test.c userland/desktop/wayland/game-mode.c \
+ *    -o <out> && <out>
  */
 
 #include "userland/desktop/wayland/corner.c"
@@ -225,12 +228,23 @@ glass_draw_text(struct kwl_server *server, struct kwl_list *command, enum glass_
 	(void)color;
 }
 
-/* No window is on top. */
+/* The window on top: none, but in the game's case. */
+static struct kwl_object stub_game;
+static struct kwl_object *stub_top;
+
 struct kwl_object *
 kwl_top_window(struct kwl_server *server)
 {
 	(void)server;
-	return NULL;
+	return stub_top;
+}
+
+/* Nothing covers the desktop. */
+unsigned
+kwl_glass_covers(struct kwl_server *server)
+{
+	(void)server;
+	return 0U;
 }
 
 static struct kwl_server server;
@@ -400,6 +414,21 @@ main(void)
 	assert(taken == 0U);
 	taken = drag(RIGHT_X, CORNER_Y, 1300, 400, 10U, 200U, KWL_CONTACT_PEN);
 	assert(taken == 0U);
+	assert(stub_dismiss == 0U);
+	assert(stub_spawn == 0U);
+
+	/* (g) A fullscreen game's corners are its window's: a drag and a tap in them are not the gesture's. */
+	stub_game.fullscreen = 1U;
+	stub_game.content_type = 3U;
+	stub_top = &stub_game;
+	home_state(0.0f, 0.0f);
+	taken = drag(LEFT_X, CORNER_Y, 400, 400, 10U, 200U, KWL_CONTACT_TOUCH);
+	assert(taken == 0U);
+	taken = drag(RIGHT_X, CORNER_Y, SCREEN_WIDTH - 400, 400, 10U, 200U, KWL_CONTACT_POINTER);
+	assert(taken == 0U);
+	taken = drag(LEFT_X, CORNER_Y, LEFT_X, CORNER_Y, 1U, 50U, KWL_CONTACT_POINTER);
+	assert(taken == 0U);
+	assert(stub_toggle == 0U);
 	assert(stub_dismiss == 0U);
 	assert(stub_spawn == 0U);
 

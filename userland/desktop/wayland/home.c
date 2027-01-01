@@ -56,6 +56,7 @@
 #include "touchpad.h"
 #include "activation.h"
 #include "ime.h"
+#include "game-mode.h"
 #include "notify.h"
 #include "language.h"
 #include "home-grid.h"
@@ -479,6 +480,12 @@ kwl_home_edge_press(
 {
 	unsigned edge;
 	float progress;
+	int off;
+
+	/* A game's bottom edge is its window's (game-mode.c). */
+	off = kwl_game_mode_edges_off(server);
+	if (off)
+		return 0;
 
 	/* Only a press in the bottom edge's strip (edge.c). */
 	edge = kwl_edge_classify(server->pointer_x, server->pointer_y, (int32_t)server->width, (int32_t)server->height, 0);

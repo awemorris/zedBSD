@@ -266,6 +266,8 @@ struct kwl_touchpad {
 	unsigned gesture_sample_count;
 	/* Whether two fingers moving down are DOWN2 rather than a scroll (the shell asks it while App Home shows). */
 	uint32_t down2;
+	/* Whether the pad has no edges (the shell asks it while a game has the screen). */
+	uint32_t edges_off;
 };
 
 void kwl_touchpad_init(struct kwl_touchpad *pad, int32_t resolution_x, int32_t resolution_y);
@@ -273,6 +275,7 @@ void kwl_touchpad_set_size(struct kwl_touchpad *pad, int32_t x_max, int32_t y_ma
 void kwl_touchpad_set_range(struct kwl_touchpad *pad, int32_t x_min, int32_t x_max, int32_t y_min, int32_t y_max);
 void kwl_touchpad_set_feel(struct kwl_touchpad *pad, int32_t acceleration, int32_t natural, int32_t scroll_speed);
 void kwl_touchpad_set_down(struct kwl_touchpad *pad, int32_t on);
+void kwl_touchpad_set_edges_off(struct kwl_touchpad *pad, int32_t off);
 void kwl_touchpad_event(struct kwl_touchpad *pad, uint16_t type, uint16_t code, int32_t value);
 void kwl_touchpad_frame(struct kwl_touchpad *pad, uint64_t now_ms, struct kwl_touchpad_actions *actions);
 void kwl_touchpad_tick(struct kwl_touchpad *pad, uint64_t now_ms, struct kwl_touchpad_actions *actions);

@@ -32,6 +32,7 @@
 #include "confirm-ask.h"
 #include "keymap.h"
 #include "data.h"
+#include "game-mode.h"
 #include "menu.h"
 #include "tablet.h"
 #include "touch.h"
@@ -2272,7 +2273,8 @@ input_retire(
  * Gives the settings the input thread applies, as the user has them now,
  * and whether the touch pads make two fingers moving down a gesture: while
  * App Home shows, outside the login and lock screens, its swipe down
- * closes it (ws181-p012).
+ * closes it.  While a game has the screen the pads have no
+ * edges (game-mode.c).
  */
 static void
 input_settings(
@@ -2294,6 +2296,9 @@ input_settings(
 	home = kwl_home_progress(server);
 	if ((home > 0.0f || server->home_to > 0.0f) && !server->greeter && !server->locked)
 		settings->touchpad_down = 1;
+
+	/* A game's two fingers scroll at once, also from an edge. */
+	settings->touchpad_edges_off = kwl_game_mode_edges_off(server);
 }
 
 /* Gives the place an absolute device put the pointer at (a warp's move). */

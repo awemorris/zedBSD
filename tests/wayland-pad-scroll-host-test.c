@@ -21,6 +21,9 @@
  * travel held back too.  Contacts that the pad takes for palms do nothing,
  * but the time one rested at the edge counts once it becomes a finger.
  *
+ * While the shell wants no edges (a game has the screen) two fingers from an
+ * edge scroll as from the middle, whatever they rested.
+ *
  * Run by tests/wayland-pad-scroll-host-test.sh.
  */
 
@@ -79,6 +82,9 @@ static unsigned test_seat_scrolls;
 static unsigned test_seat_stops;
 static unsigned test_glass_scrolls;
 static long long test_seat_fixed_y;
+
+/* Whether the pad of edge_swipe has no edges. */
+static int32_t test_edges_off;
 
 /* The checks done and failed. */
 static unsigned test_checks;
@@ -599,6 +605,7 @@ edge_swipe(
 	kwl_touchpad_init(&test_pad, 100, 100);
 	kwl_touchpad_set_size(&test_pad, 11000, 6000);
 	kwl_touchpad_set_down(&test_pad, down);
+	kwl_touchpad_set_edges_off(&test_pad, test_edges_off);
 	test_now += 5000U;
 	counts_clear();
 	place = edge->start * 10;
@@ -711,6 +718,44 @@ test_edge_least_rest(void)
 				check(test_begins == 1U && test_gesture == edge->gesture && test_scrolls == 0U, "rested 200 ms: the swipe", (double)test_begins);
 		}
 	}
+}
+
+/* A pad with no edges scrolls two fingers from an edge as from the middle, whatever they rested and however quickly they move. */
+static void
+test_edges_none(void)
+{
+	static const unsigned rests[3] = { 0U, 104U, 304U };
+	static const double speeds[4] = { 30.0, 62.0, 250.0, 600.0 };
+	struct edge_case middle;
+	const struct edge_case *edge;
+	unsigned scrolls;
+	long long notches;
+	unsigned quick;
+	unsigned side;
+	unsigned rest;
+
+	test_edges_off = 1;
+	for (side = 0U; side < 2U; side++) {
+		edge = &edge_cases[side];
+
+		/* Fingers 30 mm down the pad that move the same way are no edge's. */
+		middle = *edge;
+		middle.name = "middle";
+		middle.start = 300;
+		for (rest = 0U; rest < 3U; rest++) {
+			for (quick = 0U; quick < 4U; quick++) {
+				edge_swipe(&middle, speeds[quick], 0.0, rests[rest], 8U, 0);
+				scrolls = test_scrolls;
+				notches = test_notches_y;
+
+				/* The same touch from the edge. */
+				edge_swipe(edge, speeds[quick], 0.0, rests[rest], 8U, 0);
+				check(test_begins == 0U && test_edges == 0U, "no edges: no gesture and no edge told", (double)test_begins);
+				check(test_scrolls == scrolls && test_notches_y == notches, "no edges: the scroll of the middle", (double)test_scrolls);
+			}
+		}
+	}
+	test_edges_off = 0;
 }
 
 /* A touch once decided stays so, and what counts is where and how the fingers landed. */
@@ -1245,6 +1290,7 @@ main(void)
 	test_palms();
 	test_palm_turns();
 	test_beside_palm();
+	test_edges_none();
 
 	/* The result. */
 	printf("wayland-pad-scroll: %u checks, %u failures\n", test_checks, test_failures);

@@ -647,6 +647,7 @@ input_commands(
 				continue;
 			kwl_touchpad_set_feel(&input->readers[index].pad, settings.touchpad_acceleration, settings.touchpad_natural, settings.touchpad_scroll_speed);
 			kwl_touchpad_set_down(&input->readers[index].pad, settings.touchpad_down);
+			kwl_touchpad_set_edges_off(&input->readers[index].pad, settings.touchpad_edges_off);
 		}
 	}
 
@@ -693,6 +694,7 @@ input_attach_reader(
 		kwl_touchpad_set_range(&reader->pad, device->pad_x_minimum, device->pad_x_maximum, device->pad_y_minimum, device->pad_y_maximum);
 		kwl_touchpad_set_feel(&reader->pad, input->own_settings.touchpad_acceleration, input->own_settings.touchpad_natural, input->own_settings.touchpad_scroll_speed);
 		kwl_touchpad_set_down(&reader->pad, input->own_settings.touchpad_down);
+		kwl_touchpad_set_edges_off(&reader->pad, input->own_settings.touchpad_edges_off);
 	}
 
 	/* Read from the next poll on. */

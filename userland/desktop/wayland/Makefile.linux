@@ -88,6 +88,7 @@ WAYLAND_LINUX_SOURCES := userland/desktop/wayland/main.c \
 	userland/desktop/wayland/home.c \
 	userland/desktop/wayland/spawn.c \
 	userland/desktop/wayland/corner.c \
+	userland/desktop/wayland/game-mode.c \
 	userland/desktop/wayland/keyboard.c \
 	userland/desktop/wayland/keyboard-layout.c \
 	userland/desktop/wayland/keyboard-hand.c \

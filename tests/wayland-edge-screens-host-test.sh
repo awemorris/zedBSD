@@ -30,6 +30,7 @@ $CC -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
     userland/desktop/wayland/home.c \
     userland/desktop/wayland/home-grid.c \
     userland/desktop/wayland/edge.c \
+    userland/desktop/wayland/game-mode.c \
     userland/desktop/wayland/keyboard.c \
     userland/desktop/wayland/keyboard-layout.c \
     userland/desktop/wayland/layout.c \

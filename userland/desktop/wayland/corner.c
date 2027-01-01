@@ -39,6 +39,7 @@
  * commit does not start a second one.
  */
 
+#include "game-mode.h"
 #include "glass.h"
 #include "menu.h"
 
@@ -231,9 +232,15 @@ kwl_corner_contact_begin(
 	enum corner_side side;
 	int control;
 	int open;
+	int off;
 
 	/* The login and lock screens have no corner gesture. */
 	if (server->greeter || server->locked)
+		return 0;
+
+	/* Nor has a game: the corner is its window's (game-mode.c). */
+	off = kwl_game_mode_edges_off(server);
+	if (off)
 		return 0;
 
 	/*

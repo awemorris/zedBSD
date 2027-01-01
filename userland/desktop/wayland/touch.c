@@ -87,6 +87,7 @@
 #include "data.h"
 #include "edge.h"
 #include "extras.h"
+#include "game-mode.h"
 #include "popup.h"
 #include "record.h"
 #include "subsurface.h"
@@ -510,6 +511,18 @@ kwl_touch_cancel(
 	/* The clients hearing a finger. */
 	cancel_clients(reason);
 	printf("KWL TOUCH cancel all reason=%s fingers=%u\n", reason, fingers);
+}
+
+/*
+ * Cancels the fingers the clients hear by wl_touch (a game's, which App Home
+ * covers), which go nowhere until they lift; the shell keeps its own.
+ */
+void
+kwl_touch_clients_cancel(
+	const char *reason)
+{
+	/* Each client hears wl_touch.cancel once. */
+	cancel_clients(reason);
 }
 
 /*
@@ -1167,6 +1180,7 @@ contact_begin(
 	int held;
 	int area_covers;
 	int shown;
+	int off;
 	char place[KWL_SECRET_PLACE];
 	const char *at;
 
@@ -1332,6 +1346,11 @@ contact_begin(
 
 	/* What the compositor left goes to the surface under the finger. */
 	deliver_first(server, screen, slot, report);
+
+	/* A game keeps its fingers: no group of them is an edge's swipe (game-mode.c). */
+	off = kwl_game_mode_edges_off(server);
+	if (off)
+		return;
 
 	/* Succeeded: a finger a client has near an edge may be one of a group swiping in from it. */
 	group_gather(screen, slot, report->time);
