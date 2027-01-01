@@ -367,6 +367,17 @@ enum truetype_script truetype_script_of(uint32_t code_point);
 enum truetype_script truetype_script_last(uint32_t code_point);
 
 /*
+ * The script whose font draws a Latin, Greek or Cyrillic letter that a face
+ * has only from its next companion (truetype_open_companions): glyph is what
+ * truetype_glyph_index gave for the code point.  The companion of the
+ * desktop's font is monospaced, so a caller looks in that font and keeps the
+ * companion's glyph when it has none.  TRUETYPE_SCRIPT_NONE for the face's own
+ * glyph, for a face without a next companion, for a monospaced face, whose
+ * letters stay as wide as its others, and for other characters.
+ */
+enum truetype_script truetype_script_letter(const struct truetype_face *face, unsigned glyph, uint32_t code_point);
+
+/*
  * The file name of a script's font in the desktop's font directory, or NULL
  * for TRUETYPE_SCRIPT_NONE.  A font that is not installed is left out.
  */

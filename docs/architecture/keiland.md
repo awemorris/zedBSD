@@ -1325,6 +1325,15 @@ compositor builds for Linux and FreeBSD, where the compositor offers
 
 ## Text of other scripts
 
+The desktop's sans-serif font (Mahora) has the letters of Latin-1 but for a
+few, and its next companion, which has the others, is monospaced. A Latin,
+Greek or Cyrillic letter that only the companion has is therefore drawn with
+Noto Sans (`keiland-latin.ttf`), so that Polish, Czech, Turkish or Russian text
+is spaced as proportional text is (libtruetype `truetype_script_letter`; the
+browser, libkeiland's text, the text editor and the compositor's titlebar look
+there first). Without that font the companion draws them. The monospaced font
+keeps its companion's letters, which are as wide as its own.
+
 Armenian, Georgian (Mkhedruli, Mtavruli, Asomtavruli and Nuskhuri), Ethiopic,
 Lao and Thaana are drawn with the desktop's Noto Sans of each
 (`keiland-armenian.ttf`, `keiland-georgian.ttf`, `keiland-ethiopic.ttf`,

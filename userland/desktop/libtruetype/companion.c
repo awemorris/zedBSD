@@ -20,7 +20,10 @@
  * them there and numbers them after the face's own glyphs, and every
  * call given such a number draws from the companion at the face's
  * size and weight (widened when bold).  The calls in design units
- * scale a companion's units to the face's em.
+ * scale a companion's units to the face's em.  A caller that has the font of
+ * the Latin, Greek and Cyrillic letters takes those letters from it instead
+ * (truetype_script_letter): the monospaced companion would space them wider
+ * than the letters around them.
  *
  * The face's line (truetype_metrics, truetype_design_metrics) stays
  * its own, so that whether a companion is installed never moves a
@@ -56,6 +59,33 @@
 #ifndef O_BINARY
 #define O_BINARY	0
 #endif
+
+/* A range of code points, from first to last. */
+struct companion_span {
+	uint32_t first;
+	uint32_t last;
+};
+
+/*
+ * The blocks of the Latin, Greek and Cyrillic letters, from first to last:
+ * Latin-1 to the modifier letters; Greek, Coptic and Cyrillic; Cyrillic
+ * Extended-C; the phonetic extensions; Latin Extended Additional and Greek
+ * Extended; Latin Extended-C; Cyrillic Extended-A and -B; Latin Extended-D and
+ * -E.  The combining marks (U+0300 to U+036F) are left out: a mark stands on a
+ * letter of another font.
+ */
+static const struct companion_span companion_letters[] = {
+	{ 0x00a0U, 0x02ffU },
+	{ 0x0370U, 0x052fU },
+	{ 0x1c80U, 0x1c8fU },
+	{ 0x1d00U, 0x1dbfU },
+	{ 0x1e00U, 0x1fffU },
+	{ 0x2c60U, 0x2c7fU },
+	{ 0x2de0U, 0x2dffU },
+	{ 0xa640U, 0xa69fU },
+	{ 0xa720U, 0xa7ffU },
+	{ 0xab30U, 0xab6fU }
+};
 
 static int companion_open(const char *path, struct truetype_face **face);
 static int companion_same_widths(const struct truetype_face *face, const struct truetype_face *bold);
@@ -141,6 +171,58 @@ truetype_glyph_bold_face(
 
 	/* Succeeded: the bold companion has the glyph. */
 	return 1;
+}
+
+/*
+ * Names the script whose font draws a letter that a face has only from its
+ * next companion, or TRUETYPE_SCRIPT_NONE.  glyph is the face's glyph of the
+ * code point (truetype_glyph_index).
+ */
+enum truetype_script
+truetype_script_letter(
+	const struct truetype_face *face,
+	unsigned glyph,
+	uint32_t code_point)
+{
+	unsigned narrow_glyph;
+	unsigned wide_glyph;
+	size_t index;
+	int narrow;
+	int wide;
+	int error;
+
+	/* The ASCII letters are every face's own. */
+	if (code_point < companion_letters[0].first)
+		return TRUETYPE_SCRIPT_NONE;
+
+	/* Only a glyph that is not the face's own, of a face with a next companion. */
+	if (face == NULL || face->next == NULL)
+		return TRUETYPE_SCRIPT_NONE;
+	if (glyph != 0U && glyph < face->glyph_count)
+		return TRUETYPE_SCRIPT_NONE;
+
+	/* The block the code point is in. */
+	for (index = 0; index < sizeof(companion_letters) / sizeof(companion_letters[0]); index++) {
+		if (code_point >= companion_letters[index].first && code_point <= companion_letters[index].last)
+			break;
+	}
+	if (index == sizeof(companion_letters) / sizeof(companion_letters[0]))
+		return TRUETYPE_SCRIPT_NONE;
+
+	/* A monospaced face, whose i is as wide as its M, keeps the companion's letter, which is as wide too. */
+	narrow_glyph = truetype_glyph_index(face, 'i');
+	wide_glyph = truetype_glyph_index(face, 'M');
+	error = truetype_glyph_design_advance(face, narrow_glyph, &narrow);
+	if (error != 0)
+		return TRUETYPE_SCRIPT_NONE;
+	error = truetype_glyph_design_advance(face, wide_glyph, &wide);
+	if (error != 0)
+		return TRUETYPE_SCRIPT_NONE;
+	if (narrow == wide)
+		return TRUETYPE_SCRIPT_NONE;
+
+	/* The font of the Latin, Greek and Cyrillic letters. */
+	return TRUETYPE_SCRIPT_LATIN;
 }
 
 /*
