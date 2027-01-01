@@ -181,6 +181,12 @@
  *   drop-range           invalidations of ranges, against a model of the lines
  *   drop-range-wide      the same with ranges wider than the hash table
  *   drop-range-many      many one-block ranges of a large cache, and its time
+ *   told-mapping  the page cache is told of content given up, as a barrier then answers 0
+ *   told-evicted  a file with a loss nobody was told of leaves the memory last
+ *   told-absent   a file out of memory when it lost content is told when it is back
+ *   told-full     a file with a loss leaves the memory when no other can
+ *   reclaim-short  an unlinked file that could not be freed is freed by the next mount
+ *   reclaim-short-through  the same on a volume that writes through
  *
  * The volume stops only for metadata and the flush: the scenarios with bad
  * content above check that no line says that it stopped.
@@ -190,6 +196,7 @@
  */
 
 #include <uapi/snapshot.h>
+#include <uapi/statvfs.h>
 #include "kern/vm/object-internal.h"
 #include "volume-host-harness.inc"
 #include "volume-host-vm-resize.inc"
@@ -199,6 +206,12 @@
 
 /* The blocks of a line of a 512-byte disk. */
 #define TEST_LINE_BLOCKS	8U
+
+/* More files than the inode cache holds. */
+#define TEST_INODES	16385U
+
+/* Where the superblock says that the volume was unmounted whole, in bytes. */
+#define TEST_CLEAN_MARK	(65536U + 209U)
 
 /* The volume as it was after its last commit, for the journal scenarios. */
 static uint8_t range_before[64U * 1024U * 1024U];
@@ -243,6 +256,10 @@ struct drop_model {
 
 /* The stored blocks of the wide disk; the rest of it reads as zero. */
 static uint8_t wide_stored[WIDE_STORED * TEST_SECTOR];
+
+/* The file the page cache was told of last that it lost content, and why. */
+static struct inode *mapping_lost;
+static int mapping_error;
 
 /* The processor time used, in microseconds on the host. */
 long clock(void);
@@ -369,6 +386,15 @@ static void scenario_left_revoked_backing(void);
 static void scenario_number_again(void);
 static void scenario_rename_shorter(void);
 static void scenario_sync_flushes_rest(void);
+void vm_object_content_lost(struct inode *inode, int error);
+static void put_out(ino_t number);
+static int in_memory(ino_t number);
+static struct inode *find_file(const char *name);
+static int fsync_opened(const char *name);
+static void scenario_told_mapping(void);
+static void scenario_told_evicted(void);
+static void scenario_told_absent(void);
+static void scenario_told_full(void);
 static void scenario_lost_lines_discard(void);
 static void scenario_lost_lines_partition(void);
 static void scenario_lost_lines_none(void);
@@ -448,6 +474,10 @@ static void edge_disks(int start, struct disk **own, struct disk **other);
 static uint8_t disk_byte(struct disk *disk, uint64_t block);
 static void release_held_line(void);
 static struct inode *small_file(const char *name, unsigned bytes, uint8_t value);
+static void reclaim_short(int flags);
+static void volume_room(uint64_t *blocks, uint64_t *files);
+static void scenario_reclaim_short(void);
+static void scenario_reclaim_short_through(void);
 static int small_write(struct inode *inode, unsigned bytes, uint8_t value);
 static uint64_t small_sector(struct inode *inode, unsigned bytes);
 static uint64_t find_value(uint8_t value);
@@ -640,7 +670,13 @@ static const struct scenario scenarios[] = {
 	{ "drop-range-many", scenario_drop_range_many },
 	{ "number-again", scenario_number_again },
 	{ "rename-shorter", scenario_rename_shorter },
-	{ "sync-flushes-rest", scenario_sync_flushes_rest }
+	{ "sync-flushes-rest", scenario_sync_flushes_rest },
+	{ "told-mapping", scenario_told_mapping },
+	{ "told-evicted", scenario_told_evicted },
+	{ "told-absent", scenario_told_absent },
+	{ "told-full", scenario_told_full },
+	{ "reclaim-short", scenario_reclaim_short },
+	{ "reclaim-short-through", scenario_reclaim_short_through }
 };
 
 /*
@@ -2513,6 +2549,88 @@ fsync_inode(
 	file.f_ops = inode->i_fop;
 	error = file_fsync(&file);
 	return error;
+}
+
+/*
+ * A file without a name whose blocks cannot be freed for want of memory, on a
+ * volume without a journal: the volume is not marked clean, and the next
+ * mount gives the file's room back.
+ */
+static void
+scenario_reclaim_short(void)
+{
+	reclaim_short(MOUNT_NO_JOURNAL);
+}
+
+/* The same on a volume that writes through. */
+static void
+scenario_reclaim_short_through(void)
+{
+	reclaim_short(MOUNT_NO_JOURNAL | MOUNT_WRITE_THROUGH);
+}
+
+/* Lets go of an unlinked file while memory is short, and counts the room before and after. */
+static void
+reclaim_short(
+	int flags)
+{
+	struct componentname component;
+	struct inode *file;
+	uint64_t blocks;
+	uint64_t files;
+	uint64_t blocks_after;
+	uint64_t files_after;
+
+	/* A file with blocks, without a name and open. */
+	volume_mount(flags);
+	volume_room(&blocks, &files);
+	file = small_file("a", 8000, 1);
+	ANSWER(mount_sync_all(), 0);
+	component.cn_nameptr = "a";
+	component.cn_namelen = 1;
+	component.cn_flags = 0;
+	ANSWER(inode_unlink(volume->m_root, &component), 0);
+	ANSWER(mount_sync_all(), 0);
+
+	/* The last close finds neither memory nor what it needs in the cache. */
+	ANSWER(buf_invalidate_disk(volume_disk, 0), 0);
+	heap_refuse = 1;
+	line_refuse = 1;
+	inode_release(file);
+	heap_refuse = 0;
+	line_refuse = 0;
+	volume_room(&blocks_after, &files_after);
+	CHECK(files_after == files - 1U);
+
+	/* The unmount does not say that the volume is clean. */
+	ANSWER(mount_sync_all(), 0);
+	ANSWER(unmount("/vol", 0), 0);
+	CHECK(image[TEST_CLEAN_MARK] == 0);
+
+	/* The next mount frees the file. */
+	volume_mount(flags);
+	volume_room(&blocks_after, &files_after);
+	CHECK(blocks_after == blocks);
+	CHECK(files_after == files);
+	ANSWER(mount_sync_all(), 0);
+	ANSWER(unmount("/vol", 0), 0);
+	CHECK(image[TEST_CLEAN_MARK] != 0);
+}
+
+/* The free blocks and inodes of the volume. */
+static void
+volume_room(
+	uint64_t *blocks,
+	uint64_t *files)
+{
+	struct statvfs status;
+
+	kern_memset(&status, 0, sizeof(status));
+	ANSWER(mount_statvfs(volume, &status), 0);
+	printf("%llu blocks and %llu inodes free\n",
+	    (unsigned long long)status.f_bfree, (unsigned long long)status.f_ffree);
+	*blocks = status.f_bfree;
+	*files = status.f_ffree;
 }
 
 /*
@@ -6254,4 +6372,223 @@ scenario_sync_flushes_rest(void)
 	ANSWER(disk_sync(volume_disk), EIO);
 	CHECK(image_byte(1600) == 0x22);
 	CHECK(flushes > flushed);
+}
+
+/* The page cache's side of a loss: notes the file and why, for the next msync() of it. */
+void
+vm_object_content_lost(
+	struct inode *inode,
+	int error)
+{
+	mapping_lost = inode;
+	mapping_error = error;
+}
+
+/* A file's barrier, which an msync() calls, answers 0 once the bytes are given up, so the page cache is told. */
+static void
+scenario_told_mapping(void)
+{
+	struct inode *a;
+	struct file file;
+	uint64_t sa;
+	unsigned n;
+
+	/* Its bytes are given up at the third sync, and not before. */
+	volume_mount(0);
+	a = small_file("a", 3000, 1);
+	ANSWER(mount_sync_all(), 0);
+	sa = small_sector(a, 3000);
+	ANSWER(small_write(a, 3000, 2), 0);
+	bad(sa + 1, 1);
+	for (n = 0; n < 3; n++) {
+		CHECK(mapping_lost == NULL);
+		pass_time(5000);
+		ANSWER(mount_sync_all(), EIO);
+	}
+
+	/* The barrier finds nothing left to write. */
+	kern_memset(&file, 0, sizeof(file));
+	file.f_inode = a;
+	ANSWER(a->i_fop->fsync(&file), 0);
+	CHECK(mapping_lost == a);
+	CHECK(mapping_error == EIO);
+	inode_release(a);
+	ANSWER(unmount("/vol", 0), 0);
+}
+
+/* Opens new files until the volume's inode of a number has left the memory, and closes them. */
+static void
+put_out(
+	ino_t number)
+{
+	static struct inode *opened[TEST_INODES];
+	unsigned count;
+	unsigned n;
+	int there;
+
+	/* A name that was looked up holds its file. */
+	namecache_purge_mount(volume);
+
+	/* Each new file takes a free place first, then that of a file nobody uses. */
+	count = 0;
+	for (;;) {
+		there = in_memory(number);
+		if (!there)
+			break;
+		CHECK(count < TEST_INODES);
+		CHECK(inode_alloc(volume, &opened[count]) == 0);
+		count++;
+	}
+
+	/* They are files without a number, which nothing finds again. */
+	for (n = 0; n < count; n++)
+		inode_release(opened[n]);
+}
+
+/* Tells whether the volume's inode of a number is in memory. */
+static int
+in_memory(
+	ino_t number)
+{
+	struct inode *inode;
+	int error;
+
+	error = inode_get(volume, number, &inode);
+	if (error != 0)
+		return 0;
+	inode_release(inode);
+	return 1;
+}
+
+/* Finds a file of the volume's root by its name, as an open does; the caller releases it. */
+static struct inode *
+find_file(
+	const char *name)
+{
+	struct componentname component;
+	struct inode *found;
+
+	component.cn_nameptr = name;
+	component.cn_namelen = kern_strlen(name);
+	component.cn_flags = 0;
+	ANSWER(inode_lookup(volume->m_root, &component, &found), 0);
+	return found;
+}
+
+/* Calls fsync() on a file of the volume's root through a new open of it. */
+static int
+fsync_opened(
+	const char *name)
+{
+	struct inode *inode;
+	struct file file;
+	int error;
+
+	inode = find_file(name);
+	kern_memset(&file, 0, sizeof(file));
+	file.f_inode = inode;
+	file.f_vm_inode = inode;
+	file.f_ops = inode->i_fop;
+	file.f_write_error_cursor = io_error_open(&inode->i_write_error);
+	error = file_fsync(&file);
+	inode_release(inode);
+	return error;
+}
+
+/* A file whose bytes were lost stays in memory until it is told, however many others are read. */
+static void
+scenario_told_evicted(void)
+{
+	struct inode *a;
+	struct inode *b;
+	uint64_t sa;
+	ino_t number;
+	ino_t other;
+	unsigned n;
+
+	/* Its bytes are given up at the third sync; the other file's are not. */
+	volume_mount(0);
+	a = small_file("a", 3000, 1);
+	b = small_file("b", 3000, 1);
+	number = a->i_ino;
+	other = b->i_ino;
+	ANSWER(mount_sync_all(), 0);
+	sa = small_sector(a, 3000);
+	ANSWER(small_write(a, 3000, 2), 0);
+	bad(sa + 1, 1);
+	for (n = 0; n < 3; n++) {
+		pass_time(5000);
+		ANSWER(mount_sync_all(), EIO);
+	}
+	inode_release(a);
+	inode_release(b);
+
+	/* The other one goes first, and the next fsync() of this one says so, once. */
+	put_out(other);
+	CHECK(in_memory(number));
+	ANSWER(fsync_opened("a"), EIO);
+	ANSWER(fsync_opened("a"), 0);
+
+	/* Nothing keeps it in memory from then on. */
+	put_out(number);
+	ANSWER(fsync_opened("a"), 0);
+	ANSWER(unmount("/vol", 0), 0);
+}
+
+/* A file that is out of memory when its bytes are lost is told when it comes back. */
+static void
+scenario_told_absent(void)
+{
+	struct inode *a;
+	struct inode *b;
+	uint64_t sa;
+	ino_t number;
+	unsigned n;
+
+	/* The first sync fails, and the file leaves the memory. */
+	volume_mount(0);
+	a = small_file("a", 3000, 1);
+	b = small_file("b", 3000, 1);
+	number = a->i_ino;
+	ANSWER(mount_sync_all(), 0);
+	sa = small_sector(a, 3000);
+	ANSWER(small_write(a, 3000, 2), 0);
+	bad(sa + 1, 1);
+	pass_time(5000);
+	ANSWER(mount_sync_all(), EIO);
+	inode_release(a);
+	put_out(number);
+
+	/* The third sync gives its bytes up. */
+	for (n = 0; n < 2; n++) {
+		pass_time(5000);
+		ANSWER(mount_sync_all(), EIO);
+	}
+	pass_time(5000);
+	ANSWER(mount_sync_all(), 0);
+	CHECK(!in_memory(number));
+
+	/* Only its own fsync() says so, once. */
+	inode_release(b);
+	ANSWER(fsync_opened("b"), 0);
+	ANSWER(fsync_opened("a"), EIO);
+	ANSWER(fsync_opened("a"), 0);
+	ANSWER(unmount("/vol", 0), 0);
+}
+
+/* A file with a failure nobody was told of gives its place when there is no other. */
+static void
+scenario_told_full(void)
+{
+	struct inode *a;
+	ino_t number;
+
+	volume_mount(0);
+	a = small_file("a", 3000, 1);
+	number = a->i_ino;
+	ANSWER(mount_sync_all(), 0);
+	io_error_record(&a->i_write_error, EIO);
+	inode_release(a);
+	put_out(number);
+	ANSWER(unmount("/vol", 0), 0);
 }

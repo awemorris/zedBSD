@@ -62,6 +62,9 @@
 /* Two edges whose directions differ by a smaller sine than this count as parallel. */
 #define PARALLEL_SINE	1.0e-4
 
+/* At how many places along a contour, about, its fill side is asked. */
+#define SIDE_PLACES	8U
+
 /*
  * The elliptical pen the outline is thickened with, held as its two radii.
  */
@@ -106,6 +109,9 @@ static int trace_contour(struct truetype_outline *outline, const struct truetype
 static int load_composite(struct truetype_face *face, unsigned glyph, struct truetype_outline *outline, unsigned depth);
 static void emit_quadratic(struct truetype_outline *outline, struct truetype_point start, struct truetype_point control, struct truetype_point end);
 static int outline_fill_side(const struct truetype_outline *outline);
+static double contour_twice_area(const struct truetype_point *points, unsigned count);
+static int contour_fill_side(const struct truetype_outline *outline, unsigned contour, unsigned start, int side);
+static int outline_winding(const struct truetype_outline *outline, unsigned passed_over, double x, double y);
 static int same_place(const struct truetype_point *one, const struct truetype_point *other);
 static int contour_has_three_places(const struct truetype_point *points, unsigned count);
 static void embolden_contour(struct truetype_point *points, unsigned count, int side, const struct bold_pen *pen, struct bold_corner *corners);
@@ -382,6 +388,7 @@ truetype_outline_embolden(
 {
 	struct bold_corner *corners;
 	struct bold_pen pen;
+	int sides[TRUETYPE_CONTOURS_MAX];
 	unsigned contour;
 	unsigned start;
 	unsigned end;
@@ -405,13 +412,19 @@ truetype_outline_embolden(
 	pen.radius_x = (double)x_strength * 0.5;
 	pen.radius_y = (double)y_strength * 0.5;
 
-	/* Decides once, for all contours, on which side of an edge the fill lies. */
+	/* Decides on which side of each contour's edges the fill lies, before any contour moves. */
 	side = outline_fill_side(outline);
+	start = 0;
+	for (contour = 0; contour < outline->contour_count; contour++) {
+		sides[contour] = contour_fill_side(outline, contour, start, side);
+		start = outline->ends[contour];
+	}
 
 	/* Thickens each contour in turn. */
 	start = 0;
 	for (contour = 0; contour < outline->contour_count; contour++) {
 		end = outline->ends[contour];
+		side = sides[contour];
 
 		/* Finds out whether the contour spans enough places to have corners. */
 		three_places = contour_has_three_places(outline->points + start, end - start);
@@ -458,42 +471,17 @@ static int
 outline_fill_side(
 	const struct truetype_outline *outline)
 {
-	const struct truetype_point *base;
-	const struct truetype_point *here;
-	const struct truetype_point *next;
 	double twice_area;
-	double here_x;
-	double here_y;
-	double next_x;
-	double next_y;
 	unsigned contour;
 	unsigned start;
 	unsigned end;
-	unsigned index;
-	unsigned following;
 
-	/* Sums the shoelace terms of every contour, each around its own first point. */
+	/* Adds up the areas of every contour. */
 	twice_area = 0.0;
 	start = 0;
 	for (contour = 0; contour < outline->contour_count; contour++) {
 		end = outline->ends[contour];
-		for (index = start; index < end; index++) {
-			/* The last point's edge leads back to the first. */
-			following = index + 1;
-			if (following == end)
-				following = start;
-
-			/* Measures from the first point to keep the terms small. */
-			base = &outline->points[start];
-			here = &outline->points[index];
-			next = &outline->points[following];
-			here_x = (double)here->x - (double)base->x;
-			here_y = (double)here->y - (double)base->y;
-			next_x = (double)next->x - (double)base->x;
-			next_y = (double)next->y - (double)base->y;
-			twice_area += here_x * next_y - next_x * here_y;
-		}
-
+		twice_area += contour_twice_area(outline->points + start, end - start);
 		start = end;
 	}
 
@@ -507,6 +495,175 @@ outline_fill_side(
 
 	/* Without any net area neither side can be called the fill. */
 	return 0;
+}
+
+/* Twice the signed area of one contour: positive when it turns counterclockwise. */
+static double
+contour_twice_area(
+	const struct truetype_point *points,
+	unsigned count)
+{
+	const struct truetype_point *here;
+	const struct truetype_point *next;
+	double twice_area;
+	double here_x;
+	double here_y;
+	double next_x;
+	double next_y;
+	unsigned index;
+
+	/* Sums the shoelace terms, measured from the first point to keep them small. */
+	twice_area = 0.0;
+	for (index = 0; index < count; index++) {
+		/* The last point's edge leads back to the first. */
+		here = &points[index];
+		next = &points[0];
+		if (index + 1U < count)
+			next = &points[index + 1U];
+
+		/* Adds the term of the edge. */
+		here_x = (double)here->x - (double)points[0].x;
+		here_y = (double)here->y - (double)points[0].y;
+		next_x = (double)next->x - (double)points[0].x;
+		next_y = (double)next->y - (double)points[0].y;
+		twice_area += here_x * next_y - next_x * here_y;
+	}
+
+	/* Reports twice the area. */
+	return twice_area;
+}
+
+/*
+ * Tells the fill side of one contour as outline_fill_side does for them all.
+ *
+ * A contour need not turn the way the rest of the glyph has it: one that lies
+ * in a hole is filled whichever way it turns, because the fill is where the
+ * winding is not zero.  The winding of the other contours at places along it
+ * tells whether it holds ink or a hole; contours that cross can answer both
+ * ways, and the answer most places give is taken.  side is the outline's, for
+ * a contour that tells neither.
+ */
+static int
+contour_fill_side(
+	const struct truetype_outline *outline,
+	unsigned contour,
+	unsigned start,
+	int side)
+{
+	const struct truetype_point *points;
+	double twice_area;
+	double middle_x;
+	double middle_y;
+	unsigned count;
+	unsigned step;
+	unsigned index;
+	unsigned ink;
+	unsigned hole;
+	int turn;
+	int around;
+
+	/* The way the contour turns; one without an area has no inside. */
+	points = outline->points + start;
+	count = outline->ends[contour] - start;
+	twice_area = contour_twice_area(points, count);
+	if (twice_area == 0.0)
+		return side;
+	turn = 1;
+	if (twice_area < 0.0)
+		turn = -1;
+
+	/* Asks the middles of a few edges, spread over the contour. */
+	step = count / SIDE_PLACES + 1U;
+	ink = 0;
+	hole = 0;
+	for (index = 0; index + 1U < count; index += step) {
+		middle_x = ((double)points[index].x + (double)points[index + 1U].x) * 0.5;
+		middle_y = ((double)points[index].y + (double)points[index + 1U].y) * 0.5;
+		around = outline_winding(outline, contour, middle_x, middle_y);
+
+		/* With no winding around it there, the contour holds ink. */
+		if (around == 0)
+			ink++;
+
+		/* One that undoes the winding there holds a hole. */
+		if (around + turn == 0)
+			hole++;
+	}
+
+	/* The contour holds ink. */
+	if (ink > hole)
+		return turn;
+
+	/* The contour holds a hole. */
+	if (hole > ink)
+		return -turn;
+
+	/* Neither, as for a contour that lies in ink: it moves as the outline's do. */
+	return side;
+}
+
+/* The winding number of an outline around a place, one contour passed over. */
+static int
+outline_winding(
+	const struct truetype_outline *outline,
+	unsigned passed_over,
+	double x,
+	double y)
+{
+	const struct truetype_point *here;
+	const struct truetype_point *next;
+	double crossing;
+	unsigned contour;
+	unsigned start;
+	unsigned end;
+	unsigned index;
+	int winding;
+
+	/* Counts the edges that cross the line going right from the place. */
+	winding = 0;
+	start = 0;
+	for (contour = 0; contour < outline->contour_count; contour++) {
+		end = outline->ends[contour];
+
+		/* Passes over the contour that is asked about. */
+		if (contour == passed_over) {
+			start = end;
+			continue;
+		}
+
+		/* Looks at each edge of another one. */
+		for (index = start; index < end; index++) {
+			/* The last point's edge leads back to the first. */
+			here = &outline->points[index];
+			next = &outline->points[start];
+			if (index + 1U < end)
+				next = &outline->points[index + 1U];
+
+			/* Skips an edge that stays on one side of the line. */
+			if (((double)here->y <= y && (double)next->y <= y) ||
+			    ((double)here->y > y && (double)next->y > y))
+				continue;
+
+			/* Skips one that crosses it left of the place. */
+			crossing = (double)next->x - (double)here->x;
+			crossing *= (y - (double)here->y) / ((double)next->y - (double)here->y);
+			crossing += (double)here->x;
+			if (crossing <= x)
+				continue;
+
+			/* An edge going up turns counterclockwise around the place. */
+			if (next->y > here->y) {
+				winding++;
+			} else {
+				winding--;
+			}
+		}
+
+		start = end;
+	}
+
+	/* Reports the winding. */
+	return winding;
 }
 
 /* Tells whether two points have the same coordinates. */

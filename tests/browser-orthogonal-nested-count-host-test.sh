@@ -1,8 +1,8 @@
 #!/bin/sh
-# Checks that flex and grid containers of vertical and horizontal writing
-# modes nested in each other are laid out a number of times that grows with
-# the number of levels, not with its power: the layouts of the innermost
-# container, counted in the layout profile, of 12 pairs of levels are no more
+# Checks that flex and grid containers, blocks, floats, inline blocks and table
+# cells of vertical and horizontal writing modes nested in each other are laid
+# out a number of times that grows with the number of levels, not with its
+# power: the layouts of the innermost container, counted in the layout profile, of 12 pairs of levels are no more
 # than three times those of 6, and the deeper page is done within two seconds;
 # and that the sizes of such nests are right, also with the kept layouts
 # checked against new ones and laid out in parallel.  Of the shapes whose
@@ -22,14 +22,20 @@ mkdir -p "$work" || exit 1
 
 # Writes a page of one shape nested to a number of pairs of levels; the script
 # tells the sizes of the outermost and innermost boxes of the shape.  A part is
-# two letters: F a flex row, C a flex column, G a grid, B a block, and then v
-# vertical-rl, h horizontal-tb, l vertical-lr, s sideways-lr.  An absolute
-# vertical box at the end makes the page one that has vertical writing.
+# two letters: F a flex row, C a flex column, G a grid, B a block, E an inline
+# block, O a float, K a table cell, and then v vertical-rl, h horizontal-tb,
+# l vertical-lr, s sideways-lr.  An absolute vertical box at the end makes the
+# page one that has vertical writing.
 page() {
 	shape=$1
 	pairs=$2
 	nest=
 	ends=
+	# A shape without a container has one inside, whose layouts are the ones counted.
+	case $shape in
+	*[FCG]*) leaf='<p></p>' ;;
+	*) leaf='<p style="display:flex"><b></b></p>' ;;
+	esac
 	pair=0
 	while [ "$pair" -lt "$pairs" ]; do
 		for part in $(echo "$shape" | tr , ' '); do
@@ -38,6 +44,9 @@ page() {
 			C?) display='display:flex;flex-direction:column;' ;;
 			G?) display='display:grid;' ;;
 			B?) display= ;;
+			E?) display='display:inline-block;' ;;
+			O?) display='float:left;' ;;
+			K?) display='display:table-cell;' ;;
 			esac
 			case $part in
 			?v) mode=vertical-rl ;;
@@ -52,7 +61,7 @@ page() {
 	done
 	cat <<PAGE
 <!DOCTYPE html><meta charset=utf-8><title>orthogonal-nested-count</title><style>body{margin:0;font:10px/10px monospace}p{margin:0;width:20px;height:10px}</style>
-$nest<p></p>$ends<i style="writing-mode:vertical-rl;position:absolute">a</i><script>
+$nest$leaf$ends<i style="writing-mode:vertical-rl;position:absolute">a</i><script>
 const all = document.querySelectorAll('div'), of = e => { const r = e.getBoundingClientRect(); return r.width.toFixed(1) + ',' + r.height.toFixed(1); };
 console.log('NEST ' + of(all[0]) + ' ' + of(all[all.length - 1]));
 </script>
@@ -69,10 +78,10 @@ count() {
 	awk '/^layout-profile: /{for(i=2;i<=NF;i++)if($i~/^depth=/){split($i,a,"=");c[a[2]]++;if(a[2]+0>m)m=a[2]+0}}END{print c[m]+0}' "$work/profile"
 }
 
-# Tells whether a shape's counts and speed are read: not yet for a row of blocks, columns or grids between vertical containers.
+# Tells whether a shape's counts and speed are read: not yet for columns between vertical columns or grids.
 counted() {
 	case $1 in
-	Gv,Ch|Fv,Bh|Cv,Bh|Cv,Ch) return 1 ;;
+	Gv,Ch|Cv,Ch) return 1 ;;
 	esac
 	return 0
 }
@@ -144,6 +153,11 @@ Fv,Fl 20.0,10.0 20.0,10.0
 Fs,Fh 20.0,10.0 20.0,10.0
 Fv,Fv,Fh,Fh 20.0,10.0 20.0,10.0
 Fh 800.0,10.0 20.0,10.0
+Bv,Bh 20.0,10.0 20.0,10.0
+Ev,Eh 20.0,12.0 20.0,10.0
+Ov,Oh 20.0,10.0 20.0,10.0
+Kv,Bh 20.0,10.0 20.0,10.0
+Bv,Kh 20.0,10.0 20.0,10.0
 SIZES
 
 if diff -u "$work/expected" "$work/actual"; then

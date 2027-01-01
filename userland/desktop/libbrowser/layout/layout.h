@@ -49,8 +49,21 @@
 #define LAYOUT_ENDLESS_PX	33554428.0f
 #define LAYOUT_LENGTH_MAX	(((layout_unit)1 << 30) - ((layout_unit)1 << 24) - 1)
 
-/* The deepest box nesting laid out (deeper boxes are dropped). */
-#define LAYOUT_DEPTH_MAX	256
+/*
+ * The most layout units a place has (a scroll, or an edge of what was laid out), about 33.3 million pixels.  A document
+ * of many boxes is longer than any one length may be, and a view's height past this still fits a layout_unit.
+ */
+#define LAYOUT_PLACE_MAX	(INT32_MAX - ((layout_unit)1 << 24))
+
+/*
+ * The deepest element given boxes (deeper ones are dropped): a few levels past the deepest one the HTML parser makes (512
+ * of open elements).  The layout of an element takes up to about 10 KiB of the stack of the thread it runs on, so it is
+ * lower where the stacks are small.
+ */
+#define LAYOUT_ELEMENT_DEPTH_MAX	(sizeof(void *) < 8U ? 256 : 520)
+
+/* The deepest box the walks over a tree go down to: an element may have boxes without an element around its own. */
+#define LAYOUT_DEPTH_MAX	(sizeof(void *) < 8U ? 256 : 1024)
 
 /* A containing width at least this wide is the room a max-content width is measured in, less the frames around the box: a percentage of it has no basis. */
 #define LAYOUT_MEASURE_ROOM	((layout_unit)1 << 23)
@@ -615,6 +628,9 @@ struct layout_subgrid {
 	const layout_unit *most[2];
 };
 
+/* The largest font and text stroke (layout pixels) whose glyphs stay near their lines (layout_box_paints_far). */
+#define LAYOUT_NEAR_FONT	64.0f
+
 /*
  * What a box and the boxes below it hold that a walk over the tree after its
  * layout looks for (layout_box.within).  A walk passes by a box whose bits have
@@ -626,6 +642,7 @@ struct layout_subgrid {
 #define LAYOUT_WITHIN_CONTENTS	0x02U	/* a node whose parent element is of display: contents */
 #define LAYOUT_WITHIN_CONTAINER	0x04U	/* a query container */
 #define LAYOUT_WITHIN_FRAME	0x08U	/* an iframe, object or embed element */
+#define LAYOUT_WITHIN_FAR	0x10U	/* a box whose painting may reach far out of it, or that shows a picture (layout_box_paints_far) */
 #define LAYOUT_WITHIN_UNKNOWN	0x80U	/* the bits may not tell what is within */
 
 struct layout_box {
@@ -1835,6 +1852,8 @@ struct layout_tree {
 	int replay_off;
 	/* How many of the boxes being laid out are tried beside floats, one in another. */
 	int beside_depth;
+	/* How many boxes of another writing mode than the system they are laid out in are being laid out, one inside the other (layout_block_kept). */
+	int across_depth;
 	/* Whether the boxes fold the operations laid on them into their trace (set when the tree is built; layout_trace_enable). */
 	int trace;
 	/* The build's state of its parallel layout (NULL: it is serial), and the task this copy of the tree is run by (NULL: it is the tree itself). */
@@ -2671,6 +2690,9 @@ void layout_release(struct layout_tree *tree);
 /* Combines again what every box of a tree holds for the walks (layout_box.within), and marks a box changed in place and those above it as not known. */
 void layout_within_refresh(struct css_engine *css, const struct layout_tree *tree);
 void layout_within_unknown(struct layout_box *box);
+
+/* Tells whether what a box paints by itself may reach far out of it, or shows a picture whose place the page keeps count of. */
+int layout_box_paints_far(const struct layout_box *box);
 size_t layout_box_count(const struct layout_tree *tree);
 
 /* Tells whether a box paints a background image or gradient in any layer (a background color is not asked). */
@@ -2697,6 +2719,7 @@ int layout_reuse_replayable(const struct layout_tree *tree, const struct layout_
 unsigned layout_inner_baselines(const struct layout_box *box, layout_unit *first, layout_unit *last);
 layout_unit layout_measured_width(const struct layout_box *box, int narrow);
 int layout_grid_item(struct layout_tree *tree, struct layout_box *child, layout_unit width);
+int layout_block_kept(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width);
 void layout_flex_memo_check(const struct layout_box *box);
 /* Whether the layouts left out of a flex container are made all the same and compared (BROWSER_LAYOUT_MEMO_VERIFY). */
 int layout_memo_verifying(void);
@@ -2820,6 +2843,8 @@ size_t layout_text_rects_in(const struct layout_tree *tree, const struct layout_
 void layout_fragment_part(const struct layout_tree *tree, const struct layout_fragment *fragment, size_t start, size_t end, layout_unit *from, layout_unit *to);
 int layout_line_above_reach(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node, const struct layout_rect *rect, layout_unit *reach);
 layout_unit layout_from_px(float px);
+/* A place in layout units: no number is 0, and one past LAYOUT_PLACE_MAX is that, never an endless length. */
+layout_unit layout_place_from_px(float px);
 /* A number of layout units a calculation in floats gave: no number is 0, and one past what a length can be is an endless one. */
 layout_unit layout_from_units(float units);
 float layout_to_px(layout_unit value);

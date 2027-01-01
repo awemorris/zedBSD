@@ -449,6 +449,12 @@ reported (the Windows and Android backends keep no whole text). The widgets
 (`kl_ui`) take the whole text, and when the keyboard's focus leaves a widget
 while something is composed in it, they commit all of it there.
 
+A page of the Browser does the same: when it loses the keyboard (another
+window, another tab, the location's field, the find bar), the text composed in
+its field stays there once, `compositionend` is told before `change` and
+`blur`, and its text input gets a new session, so that the same text committed
+late by the input method is dropped.
+
 When Text Editor opens a dialog or the file chooser, it first puts the text
 being composed into the document as one step of undo. It then turns the text
 input off once, so that the input method ends its composition.
@@ -986,8 +992,10 @@ it, canceling `mousemove` does not.
   ([selection-modify.js](../../userland/desktop/libbrowser/bind/prelude/selection-modify.js)):
   letters and digits (marks apart from them), Japanese by kind of character,
   other marks one at a time, white space as a run. A word also stops at a
-  drawn image or input field and at a button's edge. A paragraph is a block's
-  text, cut at `<br>` and the line breaks of pre-formatted text; the selection
+  drawn image, field (`select` and `textarea` too), `iframe`, `object`,
+  `audio`, `meter` or `progress`, and at a button's edge. A paragraph is a
+  block's text, cut at `<br>`, the line breaks of pre-formatted text and a
+  drawn block in the flow, even one without text (`hr`); the selection
   ends at its last character, without the line break after it. Right of a
   line's end a second press takes the last word. A finger's tap counts one
   press.
@@ -1331,31 +1339,51 @@ titlebar draw the two over each other.
 Thaana runs from the right; in the browser its vowel marks stand at their
 consonant's left edge as the Arabic ones do (libbrowser `paint/list.c`).
 
+Cham, Batak, Tai Viet, Tai Le, Vai, Linear A, Tagbanwa, Lepcha, Inscriptional
+Pahlavi, Balinese and the Egyptian hieroglyphs have a Noto Sans each too
+(`keiland-cham.ttf`, `keiland-batak.ttf`, `keiland-tai-viet.ttf`,
+`keiland-tai-le.ttf`, `keiland-vai.ttf`, `keiland-linear-a.ttf`,
+`keiland-tagbanwa.ttf`, `keiland-lepcha.ttf`, `keiland-pahlavi.ttf`,
+`keiland-balinese.ttf`, `keiland-egyptian.ttf`), for the single characters
+pages take from them as ornaments. Text written in these scripts is not shaped:
+its characters stand one after the other, a vowel sign drawn before its
+consonant too, and the hieroglyphs are not put together in groups.
+
 ## Text of Indic and Arabic scripts
 
-Devanagari and Bengali text is drawn with the desktop's Noto Sans Devanagari
-and Noto Sans Bengali (`keiland-devanagari.ttf`, `keiland-bengali.ttf`, looked
-in after every other font, by libtruetype's script table). The desktop does not
+Devanagari, Bengali, Gurmukhi, Gujarati, Oriya, Tamil, Telugu, Malayalam and
+Sinhala text is drawn with the desktop's Noto Sans of each
+(`keiland-devanagari.ttf`, `keiland-bengali.ttf`, `keiland-gurmukhi.ttf`,
+`keiland-gujarati.ttf`, `keiland-oriya.ttf`, `keiland-tamil.ttf`,
+`keiland-telugu.ttf`, `keiland-malayalam.ttf`, `keiland-sinhala.ttf`, looked in
+after every other font, by libtruetype's script table). The desktop does not
 shape: only the order of the vowel signs written after their consonant and drawn
 before it is changed, by one table in libtruetype (`indic.c`,
-`truetype_indic_order`). The two Bengali signs drawn on both sides of their
-consonant (U+09CB, U+09CC) are drawn as their two parts. The sign goes right
-before the consonant before it (and its nukta), so a conjunct keeps its virama
-(hasanta, halant) visible and drawn as separate letters. There is no reph, no
-half form, no ya-phala or ra-phala and no dotted circle. A mark stands where its
-glyph's own outline puts it (GPOS is not read), so the Bengali font stays a 2.x
-release, whose marks are drawn that way. Under `<bdo dir=rtl>` a syllable's
-glyphs are turned with the other characters, so a sign drawn before its
-consonant shows after it.
+`truetype_indic_order`). A sign drawn on both sides of its consonant (U+09CB,
+U+0BCA, U+0D4A and the like) is drawn as its two parts, or three for U+0DDD;
+`truetype_indic_extra` tells how many glyphs more that is, for a caller's
+arrays. The sign goes right before the consonant before it (and its nukta), so a
+conjunct keeps its virama (hasanta, halant) visible and drawn as separate
+letters. There is no reph, no half form, no ya-phala or ra-phala and no dotted
+circle. A Telugu vowel sign over a consonant that has a headstroke lies over it,
+and a Telugu or Kannada conjunct's letters run into each other. Kannada and the
+scripts of other countries are drawn in the order written. A mark stands where
+its glyph's own outline puts it (GPOS is not read), so the Bengali and Sinhala
+fonts stay 2.x releases, whose marks are drawn that way. Every release of the
+Oriya font leaves its marks right of their origins; libtruetype moves those back
+over their consonant by a fixed distance for each (`design.c`,
+`truetype_marks_find`), which is right for a consonant of the common width and a
+little off for a wide one. Under `<bdo dir=rtl>` a syllable's glyphs are turned
+with the other characters, so a sign drawn before its consonant shows after it.
 
 It applies to the browser's page text, its canvas and SVG text (libbrowser
 `text/shape.c`), where a caret, a selection and a line break still move by
 grapheme cluster, and to the text of libkeiland (`ui/text.c`): widths, drawing
 and cutting. Where libkeiland and Settings cut or wrap a string themselves
 (`kl_text_fit`, `kl_text_break`, the text area and the licenses page) no cut and
-no line break comes between a character and the Devanagari or Bengali signs
-after it (`truetype_indic_signs`). The terminal, the text editor and the
-compositor's titlebar draw the characters in the order written.
+no line break comes between a character and the signs of these scripts after it
+(`truetype_indic_signs`). The terminal, the text editor and the compositor's
+titlebar draw the characters in the order written.
 
 Arabic text is drawn with Noto Sans Arabic (`keiland-arabic.ttf`), and in the
 browser each letter of U+0621 to U+06D3 takes the glyph of its isolated, final,
@@ -1941,6 +1969,18 @@ frame of it, or lifted a finger; an untouched document is left as a whole, and a
 page that a script sent on to a new step without such a touch is passed over, so
 that a redirect or entries a page added by itself do not catch the user.
 `history.back()` and `history.go()` pass over nothing.
+
+## libbrowser: leaving a page whose script runs
+
+A navigation the program asks for (an address, a step through the history, a
+reload) waits, as HTML has it, for the task the page runs: the page may stay
+(an answer with no document, a file to save), and one that goes hears
+`beforeunload` and `pagehide` after that task. A task that has not ended a
+second later is stopped where it is, with the request it waits for, so that any
+page can be left. In a view of its own threads the program never waits: the
+navigation is an entry of the script thread's mailbox, and a thread of the view,
+made when a navigation first finds a task running, watches the second
+(`view/front.c`).
 
 ## The Browser App's tabs and the views behind
 

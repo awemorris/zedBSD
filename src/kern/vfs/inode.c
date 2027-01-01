@@ -40,6 +40,7 @@
 extern int posix_acl_chmod(struct inode *inode, mode_t mode) __attribute__((weak));
 extern int posix_acl_inherit(struct inode *parent, struct inode *child,
     mode_t *mode) __attribute__((weak));
+extern int io_error_untold(struct io_error_state *state) __attribute__((weak));
 extern int vm_object_inode_io_wait(struct inode *inode) __attribute__((weak));
 extern int vm_object_inode_resize_active(struct inode *inode)
     __attribute__((weak));
@@ -148,6 +149,7 @@ static int inode_symlink_locked(struct inode *directory, const struct componentn
 static int common_index(const struct inode *inode);
 static int inode_storage_take(struct mount *mountp, struct inode **result);
 static int evict_filesystem_inode(const struct filesystem_type *type);
+static int inode_failure_untold(struct inode *inode);
 static void inode_cache_clear_slot(unsigned slot);
 static unsigned inode_hash_bucket(const struct mount *mountp, ino_t ino);
 static void inode_hash_insert_locked(unsigned slot);
@@ -3085,7 +3087,9 @@ inode_storage_take(
  * Only an inode that the cache alone holds is taken: not one that is open
  * or referenced (a swap file or loop image is), not a dirty one, not a
  * mount root, and not a dead one (an unlinked file whose storage its
- * filesystem still has to release).  Reports whether one was given back.
+ * filesystem still has to release).  One that holds a failure nobody was
+ * told of is taken only when there is no other.  Reports whether one was
+ * given back.
  */
 static int
 evict_filesystem_inode(
@@ -3096,9 +3100,14 @@ evict_filesystem_inode(
 	unsigned long irq;
 	unsigned refs;
 	unsigned i;
+	unsigned found;
+	unsigned last;
+	int untold;
 
 	/* Nothing is taken yet. */
 	victim = NULL;
+	found = INODE_CACHE_MAX;
+	last = INODE_CACHE_MAX;
 	irq = spin_lock_irqsave(&inode_cache_lock);
 
 	/* Looks for a clean inode of the type that only the cache holds. */
@@ -3117,11 +3126,27 @@ evict_filesystem_inode(
 		    INODE_SWAPFILE | INODE_LOOPFILE)) != 0)
 			continue;
 
-		/* Takes it and the cache's reference out of the cache. */
-		inode_cache_clear_slot(i);
-		(void)refcount_put(&inode->i_refs);
-		victim = inode;
+		/* Keeps one that alone knows of a failure for the last. */
+		untold = inode_failure_untold(inode);
+		if (untold) {
+			if (last == INODE_CACHE_MAX)
+				last = i;
+			continue;
+		}
+
+		found = i;
 		break;
+	}
+
+	/* Falls back on one that holds a failure; its mount has it too. */
+	if (found == INODE_CACHE_MAX)
+		found = last;
+
+	/* Takes it and the cache's reference out of the cache. */
+	if (found != INODE_CACHE_MAX) {
+		victim = inode_cache[found];
+		inode_cache_clear_slot(found);
+		(void)refcount_put(&victim->i_refs);
 	}
 
 	/* Lets the cache change again. */
@@ -3134,6 +3159,30 @@ evict_filesystem_inode(
 	/* Succeeded: its storage returns to the filesystem. */
 	destroy_inode(victim);
 	return 1;
+}
+
+/*
+ * Tells whether an inode holds the only record of a write of its file that
+ * failed: nobody was told yet, and a file opened later would be.  A file
+ * without a name has nobody left to ask.
+ */
+static int
+inode_failure_untold(
+	struct inode *inode)
+{
+	int untold;
+
+	/* A kernel without the records has none to keep. */
+	if (io_error_untold == NULL)
+		return 0;
+	if ((inode->i_flags & INODE_DEAD) != 0)
+		return 0;
+
+	/* Asks the file's record. */
+	untold = io_error_untold(&inode->i_write_error);
+
+	/* Succeeded: whether the record is still wanted. */
+	return untold;
 }
 
 /* Empties one cache slot and its mount; the caller holds the cache lock. */
@@ -3395,14 +3444,22 @@ destroy_inode(
 	}
 }
 
-/* Reserves a cache slot, evicting a clean unreferenced inode if needed. */
+/*
+ * Reserves a cache slot, evicting a clean unreferenced inode if needed.
+ *
+ * An inode that holds a failure nobody was told of is evicted only when
+ * there is no other: a later fsync() of its file would answer success.
+ */
 static int
 reserve_cache_slot(
 	struct inode **victim)
 {
 	unsigned i;
+	unsigned found;
+	unsigned last;
 	unsigned long irq;
 	struct inode *inode;
+	int untold;
 
 	irq = spin_lock_irqsave(&inode_cache_lock);
 
@@ -3417,26 +3474,53 @@ reserve_cache_slot(
 		}
 	}
 
-	/* Otherwise a clean inode held only by the cache is evicted. */
+	/* Otherwise a clean inode held only by the cache is looked for. */
+	found = INODE_CACHE_MAX;
+	last = INODE_CACHE_MAX;
 	for (i = 0; i < INODE_CACHE_MAX; i++) {
 		inode = inode_cache[i];
-		if (inode != INODE_CACHE_RESERVED && refcount_load(&inode->i_refs) == 1 &&
-		    !(inode->i_flags & (INODE_DIRTY | INODE_ROOT))) {
-			/* The victim leaves the index and the slot, which stays reserved. */
-			inode_hash_remove_locked(i);
-			inode->i_cache_slot = 0;
-			inode_cache[i] = INODE_CACHE_RESERVED;
-			inode_cache_mount[i] = NULL;
-			(void)refcount_put(&inode->i_refs);
-			*victim = inode;
-			spin_unlock_irqrestore(&inode_cache_lock, irq);
-			return (int)i;
+		if (inode == INODE_CACHE_RESERVED)
+			continue;
+		if (refcount_load(&inode->i_refs) != 1)
+			continue;
+		if ((inode->i_flags & (INODE_DIRTY | INODE_ROOT)) != 0)
+			continue;
+
+		/* Keeps one that alone knows of a failure for the last. */
+		untold = inode_failure_untold(inode);
+		if (untold) {
+			if (last == INODE_CACHE_MAX)
+				last = i;
+			continue;
 		}
+
+		found = i;
+		break;
 	}
+
+	/* Falls back on one that holds a failure; its mount has it too. */
+	if (found == INODE_CACHE_MAX)
+		found = last;
+
+	/* Every inode is in use. */
+	if (found == INODE_CACHE_MAX) {
+		spin_unlock_irqrestore(&inode_cache_lock, irq);
+		return -1;
+	}
+
+	/* The victim leaves the index and the slot, which stays reserved. */
+	inode = inode_cache[found];
+	inode_hash_remove_locked(found);
+	inode->i_cache_slot = 0;
+	inode_cache[found] = INODE_CACHE_RESERVED;
+	inode_cache_mount[found] = NULL;
+	(void)refcount_put(&inode->i_refs);
+	*victim = inode;
 
 	spin_unlock_irqrestore(&inode_cache_lock, irq);
 
-	return -1;
+	/* Succeeded: the reserved slot. */
+	return (int)found;
 }
 
 /* Tests whether an inode lives on a read-only mount. */

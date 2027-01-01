@@ -90,7 +90,8 @@ out: the disk is closed, every later request fails with
 and a mount of the disk can only be released by force.
 .SS Cards taken out and put in
 Once the root file system is mounted, the kernel watches the slot of each
-controller that had a card at the boot.
+controller that had a card at the boot, and, on x86_64, the slot of a
+controller that had none (see below).
 No platform that uses the driver gives the watcher a card detect line, so
 every five seconds, unless a read or a write went through in the last five
 seconds, the card is asked for its status.
@@ -103,8 +104,8 @@ the disk is destroyed.
 Then the slot is tried every five seconds, and a card found there is published
 as a new disk, whose partition table is read, with up to three tries when the
 card gives an error; it is never joined to the old disk.
-A slot that had no card at the boot is not watched, so a card put into it
-afterwards is not used until the next boot.
+A watched slot that had no card at the boot is tried in the same way, and a
+card put into it is published as the disk of the number the slot was given.
 .SS Raspberry Pi 4 and Raspberry Pi 5
 The platform takes the address of the controller from the boot handoff and
 attaches it at boot as unit 0.
@@ -116,6 +117,8 @@ not answer, and it is the one at 0xfe340000, the kernel tries the one at
 On the Raspberry Pi 5 the handoff also gives the base clock of the controller,
 which the driver uses instead of the one in the capabilities register.
 The disk is the boot device of the platform, with an MBR partition table.
+A slot without a card at the boot is not watched on these platforms, so a card
+put into it afterwards is not used until the next boot.
 .PP
 The platform also contains a dispatcher for an interrupt line that SD host
 controllers share.
@@ -150,10 +153,18 @@ says it is not present is skipped.
 The registers are the first memory resource of the
 .B _CRS
 of the device, mapped as uncached device memory.
-At most two controllers are attached, in the order of the namespace, as
+At most two controllers are served, as
 .B mmcblk0
 and
 .BR mmcblk1 .
+The controllers with a card are numbered first, in the order of the namespace.
+A controller whose slot is empty then takes a number that is left, so that an
+empty slot does not change the number of a card found at the boot, and its
+card is published under that number when it is put in.
+A slot whose capabilities register says that it is not for a removable card
+(its slot type is not 0), such as that of a device soldered to the board, is
+not watched when nothing answers in it, nor is an empty slot for which no
+number is left.
 .PP
 The attach of an ACPI controller asks the driver to force card detection: after
 the reset the driver sets two bits (0xc0) of the host control register.
@@ -244,7 +255,8 @@ A card was taken out of a watched slot, or put into it.
 .B sdhci-acpi: %s is not watched (%d)
 .TP
 .B mmc-slot: the slots are not watched (%d)
-The disk works, but a card taken out is not noticed until a transfer fails.
+A disk that was published works, but a card taken out is not noticed until a
+transfer fails, and a card put in is not used.
 .TP
 .B sdhci: op=%u lba=%llu count=%u error=%d
 A request failed.
@@ -252,12 +264,19 @@ A request failed.
 .B sdhci-acpi: %s at 0x%llx attached as %s
 An ACPI controller was attached, with its path and register address.
 .TP
+.B sdhci-acpi: %s at 0x%llx has no card, watched as mmcblk%u
+An ACPI controller with an empty slot is watched; a card put in becomes that
+disk.
+.TP
 .B sdhci-acpi: %s has no memory resource in _CRS
 .TP
 .B sdhci-acpi: failed to map MMIO 0x%llx for %s (error %d)
 .TP
 .B sdhci-acpi: attach failed at 0x%llx for %s (error %d)
 The controller was skipped.
+When its slot was empty and could still not be watched,
+.B sdhci-acpi: %s is not watched (%d)
+follows with the reason.
 .SH SEE ALSO
 .BR disk (4),
 .BR acpi (4),

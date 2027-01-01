@@ -173,6 +173,9 @@
 #define MAIN_DOWNLOAD_WAIT_MS	30000U
 #define MAIN_DOWNLOAD_POLL_MS	50U
 
+/* The time of a frame of the display the stand-in for the window's drawing keeps the pace of (60 frames a second), in microseconds. */
+#define MAIN_FRAME_US		16667U
+
 /* What one of them is. */
 #define MAIN_GESTURE_WHEEL	0
 #define MAIN_GESTURE_DRAG	1
@@ -357,6 +360,7 @@ static void main_stats_drawn(struct main_page *page);
 static int main_drawer_start(struct main_page *page);
 static void main_drawer_stop(struct main_page *page);
 static void main_drawer_run(void *argument);
+static void main_drawer_pace(struct main_page *page, uint64_t *due);
 static void main_frame_wake(void *context);
 static enum browser_policy main_link(void *context, struct browser_view *view, const char *href);
 static int main_draw_gpu_frame(struct browser_view *view, const struct browser_gpu *gpu, const struct browser_target *target);
@@ -1850,7 +1854,7 @@ main_drawer_stop(
  * The stand-in for the window's drawing thread: waits for a committed
  * frame, draws it with the CPU as the window does without the GPU, and
  * tells the view of its present (the chance for the page's animation
- * frames), until it is told to end.
+ * frames) at the pace of a display, until it is told to end.
  */
 static void
 main_drawer_run(
@@ -1858,6 +1862,7 @@ main_drawer_run(
 {
 	struct main_page *page;
 	uint32_t *pixels;
+	uint64_t due;
 	unsigned width;
 	unsigned height;
 	int ending;
@@ -1868,6 +1873,7 @@ main_drawer_run(
 	width = page->options->shell.width;
 	height = page->options->shell.height;
 	pixels = calloc((size_t)width * (size_t)height, sizeof(uint32_t));
+	due = 0;
 
 	/* Each frame committed, until the end. */
 	for (;;) {
@@ -1889,12 +1895,47 @@ main_drawer_run(
 		error = 0;
 		if (pixels != NULL)
 			error = browser_view_render_pixels(page->view, pixels, width, height, (size_t)width * sizeof(uint32_t));
-		if (error == 0)
-			browser_view_presented(page->view, 0);
+		if (error != 0)
+			continue;
+
+		/* Shown when the display would take it. */
+		main_drawer_pace(page, &due);
+		browser_view_presented(page->view, 0);
 	}
 
 	/* The picture goes. */
 	free(pixels);
+}
+
+/*
+ * Waits until a display of 60 frames a second would show the next frame, or
+ * the drawing is to end.  *due is when that is (0 before the first frame);
+ * it becomes the time of the frame after.
+ */
+static void
+main_drawer_pace(
+	struct main_page *page,
+	uint64_t *due)
+{
+	uint64_t now;
+	uint32_t left;
+
+	/* The rest of the last frame's time (a wake for a newer frame does not end it). */
+	page->table->mutex_lock(page->table->context, page->lock);
+
+	now = kl_clock_us();
+	while (now < *due && !page->ending) {
+		left = (uint32_t)((*due - now + 999U) / 1000U);
+		(void)page->table->cond_wait_for(page->table->context, page->cond, page->lock, left);
+		now = kl_clock_us();
+	}
+
+	page->table->mutex_unlock(page->table->context, page->lock);
+
+	/* The next frame's time: one frame on, or from now after a pause. */
+	if (now >= *due + MAIN_FRAME_US)
+		*due = now;
+	*due += MAIN_FRAME_US;
 }
 
 /* The view's frame wake (on its thread): the stand-in drawing has a committed frame to draw. */

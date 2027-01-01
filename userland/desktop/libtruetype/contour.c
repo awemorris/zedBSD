@@ -107,7 +107,6 @@ static int contour_count_components(const uint8_t *entry, uint32_t length, unsig
 static uint32_t contour_component_size(unsigned flags);
 static int contour_read_flags(struct truetype_outline_point *points, unsigned count, const uint8_t *entry, uint32_t length, uint32_t *position);
 static int contour_read_coordinates(struct truetype_outline_point *points, unsigned count, const uint8_t *entry, uint32_t length, uint32_t *position, unsigned vertical);
-static int contour_read_side_bearing(const struct truetype_face *face, unsigned glyph, int *bearing);
 static float contour_f2dot14(const uint8_t *bytes);
 
 /*
@@ -208,6 +207,8 @@ contour_outline(
 	const uint8_t *entry;
 	uint32_t offset;
 	uint32_t length;
+	float back;
+	unsigned index;
 	int advance;
 	int bearing;
 	int error;
@@ -252,7 +253,7 @@ contour_outline(
 		return error;
 
 	/* Reads where the glyph's box starts from the pen position. */
-	error = contour_read_side_bearing(face, glyph, &bearing);
+	error = truetype_side_bearing(face, glyph, &bearing);
 	if (error != 0)
 		return error;
 
@@ -272,6 +273,16 @@ contour_outline(
 	error = truetype_contour_points(face, glyph, 0, outline);
 	if (error != 0)
 		return error;
+
+	/* A mark whose font leaves its place to the layout tables goes back over the character before it, with its box. */
+	back = truetype_mark_back(face, glyph);
+	if (back > 0.0f) {
+		for (index = 0; index < outline->point_count; index++)
+			outline->points[index].x -= back;
+		outline->left_side_bearing -= (int)lroundf(back);
+		outline->x_min -= (int)lroundf(back);
+		outline->x_max -= (int)lroundf(back);
+	}
 
 	/* A CFF glyph records no box, and a varied one's header box is the default shape's: it is the box of its points. */
 	if (face->cff != NULL || face->variation != NULL)
@@ -1103,8 +1114,8 @@ contour_read_coordinates(
  * Glyphs past the long metrics keep the last advance but have a bearing of
  * their own, in the array of bearings that follows.
  */
-static int
-contour_read_side_bearing(
+int
+truetype_side_bearing(
 	const struct truetype_face *face,
 	unsigned glyph,
 	int *bearing)

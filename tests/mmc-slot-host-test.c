@@ -11,8 +11,9 @@
  *
  * It checks that only the card's own answer revokes a disk, that a disk in
  * use waits, that a new card is a new disk, that the empty slot is tried at
- * its interval without filling the log, that the partition table of a new
- * disk is read once, and that the watcher's thread sleeps until each look.
+ * its interval without filling the log, that a slot registered empty gets a
+ * disk for a card put in later, that the partition table of a new disk is
+ * read once, and that the watcher's thread sleeps until each look.
  *
  * The build copies the watcher with its include lines removed, and this file
  * includes that copy after the header and the kernel types and functions it
@@ -586,6 +587,53 @@ test_empty_slot(
 	check(units[0].attaches == 101U, "empty: then it is tried again");
 }
 
+/* A slot registered without a disk is tried for a card once the root is mounted. */
+static void
+test_boot_empty(
+	void)
+{
+	struct mmc_slot_config config;
+	unsigned i;
+
+	/* The line reads present, but no card has worked, so it is not believed. */
+	reset();
+	units[0].line = 1;
+	units[0].attach_result = ENODEV;
+	memset(&config, 0, sizeof(config));
+	config.unit = 0;
+	config.check = unit_check;
+	config.attach = unit_attach;
+	config.card_present = unit_line;
+	config.context = &units[0];
+	check(mmc_slot_register(&config, NULL) == 0, "boot empty: a slot without a disk is taken");
+	check(threads_made == 1, "boot empty: the watcher is started");
+	check(!mmc_slots[0].detect_trusted, "boot empty: the line is not believed");
+
+	/* Nothing is brought up before the root is mounted. */
+	root_mounted = 0;
+	for (i = 0; i < 20U; i++)
+		step_after(5000);
+	check(units[0].attaches == 0, "boot empty: nothing is tried before the root");
+
+	/* Then the slot is tried once in five seconds, and nothing is logged. */
+	root_mounted = 1;
+	check(step_after(0) == 5000U, "boot empty: the empty slot is due in five seconds");
+	check(units[0].attaches == 1U, "boot empty: it is tried once the root is mounted");
+	for (i = 0; i < 4U; i++)
+		step_after(1000);
+	check(units[0].attaches == 1U, "boot empty: nothing is tried within five seconds");
+	step_after(1000);
+	check(units[0].attaches == 2U, "boot empty: then it is tried again");
+	check(log_lines == 0, "boot empty: nothing is logged");
+
+	/* A card put in is a disk whose partitions are read. */
+	units[0].attach_result = 0;
+	step_after(5000);
+	check(mmc_slots[0].disk == &disks[0] && disk_count == 1U, "boot empty: the card is published");
+	check(reloads == 1U, "boot empty: its partitions are read");
+	check(mmc_slots[0].detect_trusted, "boot empty: the line is believed once the card works");
+}
+
 /* The partition table of a new disk is read once, or again after a busy disk. */
 static void
 test_partitions(
@@ -673,7 +721,6 @@ test_register(
 	check(mmc_slot_register(&config, disk) == EINVAL, "register: a slot without functions is refused");
 	config.check = unit_check;
 	config.attach = unit_attach;
-	check(mmc_slot_register(&config, NULL) == EINVAL, "register: a slot without a disk is refused");
 	check(mmc_slot_register(NULL, disk) == EINVAL, "register: nothing is refused");
 
 	thread_fails = 1;
@@ -725,6 +772,7 @@ main(
 	test_line_error();
 	test_line_believed_again();
 	test_empty_slot();
+	test_boot_empty();
 	test_partitions();
 	test_register();
 	test_worker();

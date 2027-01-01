@@ -14,6 +14,7 @@
  * at block 1, its 128 entries from block 2 and the backup at the end.
  */
 
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,6 +41,9 @@ static unsigned failures;
 
 /* The kind of partition table the reader of the last scan recorded. */
 static char recorded[8];
+
+/* How many of the readers' messages told of partitions that are not used. */
+static unsigned told_unused;
 
 /* The kernel's block read, from the disk of the case. */
 int
@@ -95,13 +99,24 @@ kern_free(
 	free(memory);
 }
 
-/* The readers' messages are not looked at. */
+/* Of the readers' messages, only the one about unused partitions is looked at. */
 void
 kern_logf(
 	const char *format,
 	...)
 {
-	(void)format;
+	char text[256];
+	va_list arguments;
+	const char *found;
+
+	va_start(arguments, format);
+	(void)vsnprintf(text, sizeof(text), format, arguments);
+	va_end(arguments);
+
+	/* Counts it when it gives both numbers. */
+	found = strstr(text, "has 17 partitions; only the first 16 are used");
+	if (found != NULL)
+		told_unused++;
 }
 
 /* Their diagnostic records are not looked at either. */
@@ -216,6 +231,33 @@ make_gpt(void)
 	gpt_header(BLOCKS - 1U, 1U, BLOCKS - 1U - TABLE_BLOCKS);
 }
 
+/*
+ * Makes a GPT disk whose first count entries are partitions of 8 blocks that
+ * follow each other from block 2048.
+ */
+static void
+make_gpt_of(
+	unsigned count)
+{
+	uint8_t *entry;
+	unsigned index;
+
+	/* Begins with the table of one partition, and writes its entries again. */
+	make_gpt();
+	for (index = 0U; index < count; index++) {
+		entry = image + 2U * BLOCK + (size_t)index * ENTRY_SIZE;
+		memset(entry, 0x11, 16U);
+		memset(entry + 16U, (int)(0x22U + index), 16U);
+		put64(entry + 32U, 2048U + 8U * index);
+		put64(entry + 40U, 2055U + 8U * index);
+	}
+
+	/* The backup holds the same, and both headers their checksums. */
+	memcpy(image + (size_t)(BLOCKS - 1U - TABLE_BLOCKS) * BLOCK, image + 2U * BLOCK, (size_t)ENTRIES * ENTRY_SIZE);
+	gpt_header(1U, BLOCKS - 1U, 2U);
+	gpt_header(BLOCKS - 1U, 1U, BLOCKS - 1U - TABLE_BLOCKS);
+}
+
 /* Writes an MBR with two partitions over the start of the disk. */
 static void
 make_mbr(void)
@@ -284,6 +326,12 @@ main(void)
 	/* The MBR reader reports its four entries; two of them hold blocks. */
 	const char *mbr_blocks = "2048 4096 6144 2048";
 
+	/* The first sixteen partitions of make_gpt_of(). */
+	const char *first_blocks =
+	    "2048 8 2056 8 2064 8 2072 8 2080 8 2088 8 2096 8 2104 8 "
+	    "2112 8 2120 8 2128 8 2136 8 2144 8 2152 8 2160 8 2168 8";
+	uint8_t *last;
+
 	/* A disk that held a GPT: its backup header is still in the last block. */
 	make_gpt();
 	make_mbr();
@@ -327,6 +375,36 @@ main(void)
 	image[510] = 0x55U;
 	image[511] = 0xaaU;
 	expect("a signature without partitions", 4, "", "");
+
+	/* As many partitions as the caller takes. */
+	make_gpt_of(CAPACITY);
+	expect("GPT with sixteen partitions", 16, first_blocks, "gpt");
+	if (told_unused != 0U) {
+		printf("FAIL sixteen partitions: told of unused ones\n");
+		failures++;
+	}
+
+	/* One more: the first sixteen are reported, and the rest is told of. */
+	make_gpt_of(CAPACITY + 1U);
+	expect("GPT with seventeen partitions", 16, first_blocks, "gpt");
+	if (told_unused != 1U) {
+		printf("FAIL seventeen partitions: told %u times of the unused one\n", told_unused);
+		failures++;
+	}
+
+	/* The same from the backup copy. */
+	make_gpt_of(CAPACITY + 1U);
+	image[BLOCK + 40U] ^= 0xffU;
+	expect("GPT with seventeen partitions and a damaged primary header", 16, first_blocks, "gpt");
+
+	/* A seventeenth that overlaps the first still refuses the table. */
+	make_gpt_of(CAPACITY + 1U);
+	last = image + 2U * BLOCK + (size_t)CAPACITY * ENTRY_SIZE;
+	put64(last + 32U, 2048U);
+	memcpy(image + (size_t)(BLOCKS - 1U - TABLE_BLOCKS) * BLOCK, image + 2U * BLOCK, (size_t)ENTRIES * ENTRY_SIZE);
+	gpt_header(1U, BLOCKS - 1U, 2U);
+	gpt_header(BLOCKS - 1U, 1U, BLOCKS - 1U - TABLE_BLOCKS);
+	expect("GPT whose seventeenth partition overlaps the first", -EINVAL, "", "");
 
 	if (failures != 0U) {
 		printf("disklabel-pcat: FAIL (%u)\n", failures);

@@ -203,6 +203,34 @@ io_error_open(
 }
 
 /*
+ * Tells whether a failure was recorded that no open file description has
+ * been told of yet.  A record with such a failure is all that keeps it.
+ */
+int
+io_error_untold(
+	struct io_error_state *state)
+{
+	bool enabled;
+	int untold;
+
+	/* Owners without a ledger have nothing to tell. */
+	if (state == NULL)
+		return 0;
+
+	/* Compares the last failure with the last one told under the state guard. */
+	enabled = io_error_lock(state);
+
+	untold = 0;
+	if (state->sequence > state->seen)
+		untold = 1;
+
+	io_error_unlock(state, enabled);
+
+	/* Succeeded: whether somebody still has to be told. */
+	return untold;
+}
+
+/*
  * Reports whether an error passes by itself: it says that the sync could not
  * be made now, not that anything was lost.
  */

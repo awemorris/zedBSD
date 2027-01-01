@@ -147,6 +147,16 @@ struct drv_dw_mmc_card {
 int drv_dw_mmc_attach(const struct drv_dw_mmc_config *config, struct disk **disk);
 
 /*
+ * Takes a controller whose slot had no card, or a card that did not come up,
+ * when it was attached, so that drv_dw_mmc_reattach() can bring up a card that
+ * is put in later.  Called from the boot thread after a failed attach; the
+ * controller is not touched.  Returns 0, EINVAL for a description without
+ * registers or a clock, EBUSY for a unit that is taken or outside the table,
+ * or the errno of the lock's preparation.
+ */
+int drv_dw_mmc_attach_empty(const struct drv_dw_mmc_config *config);
+
+/*
  * Brings up the card in the slot of an attached unit as a new disk; the disk
  * the unit published before must have been destroyed.
  */

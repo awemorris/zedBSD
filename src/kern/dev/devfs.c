@@ -31,6 +31,8 @@
 #include "kern/disk.h"
 #include "kern/file.h"
 #include "kern/inode.h"
+#include "kern/io-error.h"
+#include "kern/klog.h"
 #include "kern/kmem.h"
 #include "kern/mount.h"
 #include "kern/namei.h"
@@ -1752,22 +1754,33 @@ block_open(
 	return 0;
 }
 
-/* Closes the disk behind a block device file. */
+/* Closes the disk behind a block device file, and reports what a writer left that the disk does not take. */
 static DEVFS_HIGH int
 block_close(
 	struct file *file)
 {
+	int error;
+	int passes;
+
 	/* Forgets the description's read-ahead stream. */
 	buf_readahead_forget(file);
 
 	/*
 	 * Writes back what a writer of the raw device left in the cache, as
-	 * its last act on the device (a failure stays with the lines, for the
-	 * flusher to retry).
+	 * its last act on the device.  What failed stays in the cache, for the
+	 * flusher to retry.
 	 */
+	error = 0;
 	if (file->f_data != NULL && file->f_block_claim == NULL &&
 	    (file_status_flags_get(file) & O_ACCMODE) != O_RDONLY)
-		(void)buf_sync(file->f_data);
+		error = buf_sync(file->f_data);
+
+	/* A failure that passes by itself is the flusher's alone. */
+	if (error != 0) {
+		passes = io_error_passes(error);
+		if (passes)
+			error = 0;
+	}
 
 	/* Final close owns the description; no ioctl or I/O can still borrow it. */
 	if (file->f_block_claim != NULL) {
@@ -1781,7 +1794,11 @@ block_close(
 		disk_close(file->f_data);
 	file->f_data = NULL;
 
-	/* Reports the closed disk. */
+	/* The description is closed all the same; the writer learns that its data is not on the disk. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the disk is closed. */
 	return 0;
 }
 
@@ -2411,6 +2428,55 @@ block_fsync(
 	return 0;
 }
 
+/*
+ * Writes what the cache holds of a disk that is about to be reserved: once
+ * the reservation's claim is made, the cache leaves the claimed blocks to the
+ * owner and drops its own copies.  What the disk does not take is lost then,
+ * which the log says; it must not keep a failing disk from being formatted.
+ * Returns an error only for a disk in use and for a failure that passes.
+ */
+static DEVFS_HIGH int
+block_write_cached(
+	struct disk *disk)
+{
+	struct buf_left left;
+	uint64_t lines;
+	int passes;
+	int error;
+
+	/* A mounted volume's lines are the volume's to write. */
+	error = mount_disk_writable_busy(disk);
+	if (error != 0)
+		return error;
+
+	/* Writes them; most disks take them all. */
+	error = buf_sync(disk);
+	if (error == 0)
+		return 0;
+
+	/* A want of memory, say, may be over at the caller's next try. */
+	passes = io_error_passes(error);
+	if (passes)
+		return error;
+
+	/* A sync ends early on a failing disk: tries every line once more, for a bounded time. */
+	buf_write_left(disk, BUF_LAST_WRITE_MS, &left);
+	if (left.no_memory)
+		return ENOMEM;
+
+	/* Says what the disk did not take. */
+	lines = buf_dirty_lines(disk);
+	if (lines != 0) {
+		kern_logf("disk: %s: %llu blocks of the cache that it had not taken are discarded, as it is reserved (error %d)\n",
+			  disk->d_name,
+			  (unsigned long long)lines,
+			  error);
+	}
+
+	/* Succeeded: what is left is not to be kept. */
+	return 0;
+}
+
 /* Acquires the raw claim and open gate together, or releases both on failure.
  * The caller holds f_lock, so descriptor I/O cannot race publication. */
 static DEVFS_HIGH int
@@ -2446,6 +2512,11 @@ block_reserve(
 	if ((disk->d_flags & DISK_READ_ONLY) != 0)
 		return EROFS;
 
+	/* Writes the cached data while the cache may still write these blocks. */
+	error = block_write_cached(disk);
+	if (error != 0)
+		return error;
+
 	/* The claim closes the writer race before the registry closes new opens. */
 	error = backing_claim_prepare_disk(disk, 0, disk->d_block_count,
 	    BACKING_CLAIM_ADMIN, &claim);
@@ -2456,8 +2527,8 @@ block_reserve(
 		backing_claim_release(claim);
 		return error;
 	}
-	/* Drop old clean aliases before any direct write. A retained dirty line
-	 * cannot write without its old authority, so invalidation refuses safely. */
+	/* Drop the cached aliases before any direct write; the cache writes none
+	 * of the claimed blocks any more. */
 	error = disk_admin_io_begin(disk, claim);
 	if (error == 0) {
 		error = buf_invalidate_disk(disk, 0);

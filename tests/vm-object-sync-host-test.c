@@ -55,6 +55,10 @@
  *     nothing against the file or its mount and keeps the pages to be written
  *     and waited for again; any other failure is recorded, whichever of the
  *     two came first;
+ *   - the background writer writes a large file back in parts and lets the
+ *     file's I/O lock go between them, looks at each page of the file as it
+ *     was at the start once, goes on with the rest after a part that failed,
+ *     and comes back for a file that became busy;
  *   - a sync that invalidates does not sleep for a page that is only pinned:
  *     it writes the page and leaves it cached and clean, as an exec's text
  *     stays pinned while the program runs, but waits for any other holder.
@@ -177,6 +181,10 @@ static int cache_full;
 /* The locks' balance. */
 static int locks_held;
 static int io_locks_held;
+
+/* How often an I/O lock was taken, and after how many of them a try finds it busy (0 for never). */
+static unsigned io_locks_taken;
+static unsigned io_busy_after;
 
 /* The page a lookup by offset finds, or NULL while no case looks one up. */
 static struct vm_object_page *looked_up;
@@ -661,12 +669,17 @@ mutex_lock(
 	}
 	CHECK(io_locks_held == 0);
 	io_locks_held++;
+	io_locks_taken++;
 }
 
 int
 mutex_trylock(
 	struct mutex *mutex)
 {
+	/* Another holder came between two tries. */
+	if (io_busy_after != 0 && io_locks_taken >= io_busy_after)
+		return 0;
+
 	mutex_lock(mutex);
 	return 1;
 }
@@ -997,6 +1010,8 @@ lay_out(
 	takes_part = 0;
 	stored_behind = NULL;
 	cache_full = 0;
+	io_locks_taken = 0;
+	io_busy_after = 0;
 }
 
 /* Lays out the small object most of the steps use. */
@@ -1236,6 +1251,30 @@ test_loss_own(void)
 	write_error = EROFS;
 	CHECK(vm_object_sync_range(&object, 0, SIZE_MAX, MS_SYNC) == EROFS);
 	CHECK(vm_object_sync_range(&object, 0, SIZE_MAX, MS_SYNC) == 0);
+}
+
+/* Bytes the file system gives up after their pages were written back are told of by the next msync(), once. */
+static void
+test_loss_below(void)
+{
+	struct inode other;
+
+	/* The writer writes the pages, and the disk does not take what the file system kept of them. */
+	setup(1);
+	object.store_mapped = 1;
+	CHECK(vm_object_writeback_mount(&volume, staging, sizeof(staging)) == 0);
+	CHECK(dirty_pages(0, TEST_PAGES) == 0);
+	kern_memset(&other, 0, sizeof(other));
+	vm_object_content_lost(&other, EROFS);
+	CHECK(object.lost_error == 0);
+	vm_object_content_lost(&inode, EIO);
+	CHECK(vm_object_sync_range(&object, 0, PAGE_SIZE, MS_SYNC) == EIO);
+	CHECK(vm_object_sync_range(&object, 0, PAGE_SIZE, MS_SYNC) == 0);
+
+	/* Without a mapping that could have stored them the records alone have it. */
+	object.store_mapped = 0;
+	vm_object_content_lost(&inode, EIO);
+	CHECK(vm_object_sync_range(&object, 0, PAGE_SIZE, MS_SYNC) == 0);
 }
 
 /* Bytes given up with no mapping that could have stored them are left to the records alone. */
@@ -1540,7 +1579,7 @@ test_resize_fails(void)
 	page_error[0] = EIO;
 	object.flags |= VM_OBJECT_RESIZING;
 	CHECK(vm_object_sync_range_buffer(&object, 0, SIZE_MAX, MS_SYNC | MS_INVALIDATE, 0, 1,
-	    (off_t)(2U * BATCH_PAGES) * PAGE_SIZE, staging, sizeof(staging)) == EIO);
+	    (off_t)(2U * BATCH_PAGES) * PAGE_SIZE, staging, sizeof(staging), NULL) == EIO);
 	CHECK(dirty_pages(0, TEST_PAGES) == TEST_PAGES);
 	CHECK(written_pages() == TEST_PAGES - BATCH_PAGES);
 }
@@ -2037,7 +2076,7 @@ test_settle_passes(void)
 	setup(0);
 	object.flags |= VM_OBJECT_RESIZING;
 	CHECK(vm_object_sync_range_buffer(&object, (off_t)BATCH_PAGES * PAGE_SIZE, PAGE_SIZE, MS_SYNC | MS_INVALIDATE, 0, 1,
-	    (off_t)BATCH_PAGES * PAGE_SIZE, staging, sizeof(staging)) == 0);
+	    (off_t)BATCH_PAGES * PAGE_SIZE, staging, sizeof(staging), NULL) == 0);
 	object.flags &= ~VM_OBJECT_RESIZING;
 	CHECK(barriers == 0);
 	CHECK(vm_object_sync_range(&object, (off_t)BATCH_PAGES * PAGE_SIZE, PAGE_SIZE, MS_SYNC) == 0);
@@ -2134,7 +2173,7 @@ test_locked_resize(void)
 	pages[3].locked = 1;
 	object.flags |= VM_OBJECT_RESIZING;
 	CHECK(vm_object_sync_range_buffer(&object, 0, SIZE_MAX, MS_SYNC | MS_INVALIDATE, 0, 1,
-	    0, staging, sizeof(staging)) == 0);
+	    0, staging, sizeof(staging), NULL) == 0);
 	CHECK(dirty_pages(0, TEST_PAGES) == 0);
 	check_cached(TEST_PAGES);
 }
@@ -4219,6 +4258,128 @@ test_mount_failing_limit_with_advancing_holes(void)
 	CHECK(multi_order_count == 2U);
 }
 
+/* The device's writer lets a large file go between its parts; any other sync holds it to the end. */
+static void
+test_parts(void)
+{
+	unsigned index;
+
+	/* Two full parts, and a third that finds nothing more. */
+	lay_out(0, LARGE_PAGES);
+	CHECK(write_behind() == 0);
+	CHECK(io_locks_taken == LARGE_PAGES / VM_OBJECT_SYNC_PART_PAGES + 1U);
+	CHECK(dirty_pages(0, LARGE_PAGES) == 0);
+	for (index = 0; index < LARGE_PAGES; index++)
+		CHECK(page_written[index] == 1);
+
+	/* No page is taken for durable: a sync that promises it still waits for the barrier. */
+	CHECK(barriers == 0);
+	CHECK(object.unsettled == LARGE_PAGES);
+	CHECK(object.settled == 0);
+
+	/* The mount's sync and the file's own take the file whole. */
+	lay_out(0, LARGE_PAGES);
+	CHECK(sync_mount() == 0);
+	CHECK(io_locks_taken == 1);
+	CHECK(barriers == 1);
+	lay_out(0, LARGE_PAGES);
+	CHECK(vm_object_sync_inode(&inode) == 0);
+	CHECK(io_locks_taken == 1);
+	CHECK(barriers == 1);
+}
+
+/* Makes the file twice as long, with every new page dirty. */
+static void
+grow_meanwhile(
+	unsigned first,
+	unsigned count)
+{
+	unsigned index;
+
+	(void)first;
+	(void)count;
+	during_write = NULL;
+	object.logical_size = (off_t)LARGE_PAGES * PAGE_SIZE;
+	for (index = LARGE_PAGES / 2U; index < LARGE_PAGES; index++)
+		vm_object_page_store_mark(&pages[index]);
+}
+
+/* A file that grows while it is written back is not chased; its new pages wait for the next pass. */
+static void
+test_parts_grows(void)
+{
+	unsigned long irq;
+	unsigned index;
+
+	lay_out(0, LARGE_PAGES);
+	object.logical_size = (off_t)(LARGE_PAGES / 2U) * PAGE_SIZE;
+	irq = spin_lock_irqsave(&object.lock);
+	for (index = 0; index < LARGE_PAGES; index++)
+		vm_object_clear_page_dirty_locked(&pages[index]);
+	for (index = 0; index < LARGE_PAGES / 2U; index++)
+		vm_object_page_store_mark(&pages[index]);
+	spin_unlock_irqrestore(&object.lock, irq);
+	during_write = grow_meanwhile;
+	CHECK(write_behind() == 0);
+	CHECK(dirty_pages(0, LARGE_PAGES / 2U) == 0);
+	CHECK(dirty_pages(LARGE_PAGES / 2U, LARGE_PAGES) == LARGE_PAGES / 2U);
+	CHECK(write_behind() == 0);
+	CHECK(dirty_pages(0, LARGE_PAGES) == 0);
+	CHECK(written_pages() == LARGE_PAGES);
+}
+
+/* A part that fails keeps its pages, and the rest of the file is still written in the same pass. */
+static void
+test_parts_fails(void)
+{
+	unsigned left;
+
+	lay_out(0, LARGE_PAGES);
+	page_error[0] = EIO;
+	CHECK(write_behind() == EIO);
+	CHECK(io_locks_taken == 2);
+	left = dirty_pages(0, BATCH_PAGES);
+	CHECK(left == BATCH_PAGES);
+	CHECK(dirty_pages(BATCH_PAGES, LARGE_PAGES) == 0);
+	CHECK(pages[0].write_failures == 1);
+	CHECK(object.writeback_error == EIO);
+	CHECK(last_failure == EIO);
+
+	/* The medium takes the page again. */
+	page_error[0] = 0;
+	CHECK(write_behind() == 0);
+	CHECK(dirty_pages(0, LARGE_PAGES) == 0);
+	CHECK(written_pages() == LARGE_PAGES);
+}
+
+/* A volume that stopped gives every page up in one pass, as it does for a file of one part. */
+static void
+test_parts_stops(void)
+{
+	lay_out(0, LARGE_PAGES);
+	write_error = EROFS;
+	CHECK(write_behind() == EROFS);
+	CHECK(dirty_pages(0, LARGE_PAGES) == 0);
+	CHECK(mount_failures != 0);
+	CHECK(last_failure == EROFS);
+}
+
+/* A file that becomes busy between two parts is come back for, and no page is lost or written twice. */
+static void
+test_parts_busy(void)
+{
+	unsigned index;
+
+	lay_out(0, LARGE_PAGES);
+	io_busy_after = 1;
+	CHECK(write_behind() == 0);
+	CHECK(dirty_pages(0, LARGE_PAGES) == 0);
+	for (index = 0; index < LARGE_PAGES; index++)
+		CHECK(page_written[index] == 1);
+	CHECK(file_failures == 0);
+	CHECK(mount_failures == 0);
+}
+
 int
 main(void)
 {
@@ -4248,6 +4409,7 @@ main(void)
 		test_loss_told(1, rounds[index], 0);
 	}
 	test_loss_own();
+	test_loss_below();
 	test_loss_unmapped();
 	test_loss_kept();
 
@@ -4349,6 +4511,13 @@ main(void)
 	test_background_barrier(BACKGROUND_RECLAIM);
 	test_background_barrier_again();
 	test_waited_short();
+
+	/* A large file written back in parts. */
+	test_parts();
+	test_parts_grows();
+	test_parts_fails();
+	test_parts_stops();
+	test_parts_busy();
 
 	/* Splitting ENOSPC/EDQUOT batches so pages with blocks are still written. */
 	test_split_leading_hole(ENOSPC, 0);

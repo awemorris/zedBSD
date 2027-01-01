@@ -43,6 +43,16 @@
 /* Maximum UTF-8 byte length of a document produced by a javascript: URL string result. */
 #define FRAME_MADE_BODY_MAX	((size_t)64U * 1024U * 1024U)
 
+/* What an iframe's source says of a blank document (frame_source_blank). */
+enum frame_blank {
+	/* It names another document, or none. */
+	FRAME_BLANK_NOT,
+	/* It names a blank document, which is loaded. */
+	FRAME_BLANK_WHOLE,
+	/* It names about:blank with a fragment alone: a place in the blank document the frame shows, or else a blank document. */
+	FRAME_BLANK_FRAGMENT
+};
+
 /* How far a frame's load is once its document is parsed (frame_load_end). */
 enum frame_step {
 	/* Not there yet, or over. */
@@ -87,6 +97,8 @@ struct frame_load {
 	/* What a made document takes from the one it replaces: the base URL of an about: document and what document.referrer reads (allocated; NULL: none). */
 	char *made_base;
 	char *made_referrer;
+	/* The URL of a blank load's document (NULL: not one, or the document keeps the URL it has). */
+	char *blank_url;
 	/* A blank load a window navigated to: that window's origin, which the document takes (initiated). */
 	struct bind_origin initiator;
 	int initiated;
@@ -259,7 +271,7 @@ static void frame_load_whole(struct dom_element *element, int attribute);
 static int frame_load_fragment_go(struct frame_load *load);
 static int frame_load_is_object(const struct dom_element *element);
 static int frame_srcdoc_again(struct dom_element *element, const struct bind_origin *initiator);
-static int frame_source_blank(struct dom_element *element, struct vm_string *source, int *blank);
+static int frame_source_blank(struct dom_element *element, struct vm_string *source, int *blank, struct wb_buffer *url);
 static int frame_source_script(struct dom_element *element, struct vm_string *source, struct wb_buffer *location, int *script);
 static int frame_load_script_matches(const struct frame_load *load);
 static int frame_load_javascript(struct frame_load *load, int *shown);
@@ -1463,23 +1475,29 @@ page_path_blank(
 	return path[5] == '/' && path[6] == '\0';
 }
 
-/* Tells whether an iframe's source names the initial blank document: none, empty, or about:blank (with a fragment only after a query, as a fragment alone only navigates within the document). */
+/*
+ * Tells whether an iframe's source names a blank document (FRAME_BLANK_*): none, empty, or an about: URL but
+ * about:srcdoc, which names no document of its own.  url is given the document's URL then.  Returns 0, or ENOMEM.
+ */
 static int
 frame_source_blank(
 	struct dom_element *element,
 	struct vm_string *source,
-	int *blank)
+	int *blank,
+	struct wb_buffer *url)
 {
 	struct net_url base;
 	struct net_url parsed;
 	struct wb_buffer raw;
+	int differs;
 	int error;
 
 	/* No source, or one of only spaces, is blank. */
-	*blank = 0;
+	*blank = FRAME_BLANK_NOT;
 	if (source == NULL || frame_load_blank(source)) {
-		*blank = 1;
-		return 0;
+		*blank = FRAME_BLANK_WHOLE;
+		error = wb_buffer_append_string(url, "about:blank");
+		return error;
 	}
 
 	/* Resolves the text against the document's base as a navigation would. */
@@ -1491,8 +1509,17 @@ frame_source_blank(
 		error = bind_reflection_base(element->node.document, &base);
 	if (error == 0)
 		error = net_url_parse(wb_buffer_string(&raw), raw.length, &base, &parsed);
-	if (error == 0 && parsed.scheme != NULL && strcmp(parsed.scheme, "about") == 0 && parsed.host == NULL && (parsed.fragment == NULL || parsed.query != NULL))
-		*blank = page_path_blank(parsed.path);
+	differs = 1;
+	if (error == 0 && parsed.scheme != NULL && parsed.host == NULL)
+		differs = strcmp(parsed.scheme, "about");
+	if (differs == 0 && parsed.path != NULL)
+		differs = strcmp(parsed.path, "srcdoc") == 0;
+	if (differs == 0) {
+		*blank = FRAME_BLANK_WHOLE;
+		if (page_path_blank(parsed.path) && parsed.fragment != NULL && parsed.query == NULL)
+			*blank = FRAME_BLANK_FRAGMENT;
+		error = net_url_serialize(&parsed, 0, url);
+	}
 
 	/* Only exhaustion is an error; an unparsable source is not blank. */
 	net_url_release(&base);
@@ -1558,6 +1585,7 @@ frame_iframe_inserted(
 	struct bind_window *owner;
 	struct bind_window *child;
 	struct vm_string *source;
+	struct wb_buffer url;
 	int blank;
 	int error;
 
@@ -1581,9 +1609,12 @@ frame_iframe_inserted(
 
 	/* Only a source naming the blank document loads at once. */
 	source = dom_attribute_ascii(element, "src");
-	error = frame_source_blank(element, source, &blank);
-	if (error != 0 || !blank)
+	wb_buffer_init(&url);
+	error = frame_source_blank(element, source, &blank, &url);
+	if (error != 0 || blank == FRAME_BLANK_NOT) {
+		wb_buffer_release(&url);
 		return error;
+	}
 
 	/* The attempt's generation is taken before any context is made, which records it as the loaded one. */
 	element->child_epoch++;
@@ -1591,16 +1622,21 @@ frame_iframe_inserted(
 	if (bind_frame_blank_later(owner, element)) {
 		/* The browsing context made later takes its name, its sandbox, its base URL and its policies as they are now. */
 		bind_frame_name_start(element);
-		error = bind_frame_blank_keep(owner, element);
-		if (error != 0)
-			return error;
+		error = bind_frame_blank_keep(owner, element, wb_buffer_string(&url));
 	} else {
 		error = bind_frame_initial(owner, element, &child);
-		if (error != 0)
-			return error;
-		if (child == NULL || child->document->resource_url != NULL)
+		if (error == 0 && (child == NULL || child->document->resource_url != NULL)) {
+			wb_buffer_release(&url);
 			return 0;
+		}
+		if (error == 0) {
+			error = bind_document_set_blank_url(child->document, wb_buffer_string(&url));
+			bind_session_note_url(child, wb_buffer_string(&url));
+		}
 	}
+	wb_buffer_release(&url);
+	if (error != 0)
+		return error;
 
 	/* The scan then sees this source as loaded, as after a load of the blank document. */
 	element->child_loaded_epoch = element->child_epoch;
@@ -1615,6 +1651,10 @@ frame_iframe_inserted(
 		child->showing = 1;
 		child->element_loaded = 1;
 	}
+
+	/* A fragment alone only goes to a place of the document that was there. */
+	if (blank == FRAME_BLANK_FRAGMENT)
+		return 0;
 
 	/* Only the element hears the event: the blank document was complete from its start. */
 	error = frame_load_tell_element(owner, element);
@@ -1868,6 +1908,7 @@ frame_load_release(
 	free(load->made_base);
 	free(load->made_referrer);
 	free(load->text_directive);
+	free(load->blank_url);
 	free(load);
 
 	/* Succeeded: neither loader nor heap retains this task record. */
@@ -2779,6 +2820,8 @@ frame_load_send(
 	struct net_url parsed;
 	struct wb_buffer raw;
 	struct wb_buffer location;
+	struct wb_buffer blank_url;
+	struct bind_window *child;
 	int blank;
 	int srcdoc;
 	int allowed;
@@ -2823,7 +2866,8 @@ frame_load_send(
 	element->child_load_seen = 1;
 	element->child_epoch++;
 	bind_frame_container_note(element, 0);
-	blank = 0;
+	blank = FRAME_BLANK_NOT;
+	wb_buffer_init(&blank_url);
 	srcdoc = initiator == NULL && element->tag == DOM_TAG_IFRAME && dom_attribute_ascii(element, "srcdoc") != NULL;
 
 	/* A navigation to about:srcdoc (a traversal back to that entry, say) loads the attribute's text again, where it may. */
@@ -2834,12 +2878,19 @@ frame_load_send(
 	}
 	if (srcdoc) {
 		/* The document is the attribute's text, given as the frame's own resource. */
-		blank = 0;
+		blank = FRAME_BLANK_NOT;
 	} else if (element->tag == DOM_TAG_IFRAME) {
 		/* Absence, empty source and about:blank use the genuine initial blank owner. */
-		error = frame_source_blank(element, source, &blank);
-		if (error != 0)
+		error = frame_source_blank(element, source, &blank, &blank_url);
+		if (error != 0) {
+			wb_buffer_release(&blank_url);
 			return error;
+		}
+
+		/* A fragment of the blank document the frame shows loads nothing; over any other document it is loaded. */
+		child = bind_frame_child(&element->node);
+		if (blank == FRAME_BLANK_FRAGMENT && (child == NULL || child->document->resource_url == NULL))
+			blank = FRAME_BLANK_NOT;
 	}
 
 	/*
@@ -2849,8 +2900,10 @@ frame_load_send(
 	nothing = 0;
 	object = frame_load_is_object(element);
 	if (!blank && !srcdoc && (source == NULL || frame_load_blank(source))) {
-		if (element->child_context == NULL)
+		if (element->child_context == NULL) {
+			wb_buffer_release(&blank_url);
 			return 0;
+		}
 		nothing = 1;
 	} else if (object && element->child_context != NULL && vm_string_equal_ascii(source, "about:blank")) {
 		nothing = 1;
@@ -2952,6 +3005,7 @@ release_urls:
 		allowed = 1;
 	}
 	if (error != 0 || !allowed) {
+		wb_buffer_release(&blank_url);
 		wb_buffer_release(&location);
 		if (error == ENOMEM)
 			return error;
@@ -2961,15 +3015,28 @@ release_urls:
 	/* A stable allocated slot owns the temporary embedding element root. */
 	load = calloc(1, sizeof(*load));
 	if (load == NULL) {
+		wb_buffer_release(&blank_url);
 		wb_buffer_release(&location);
 		return ENOMEM;
 	}
+
+	/* A blank document's URL is the load's own copy. */
+	if (blank) {
+		load->blank_url = strdup(wb_buffer_string(&blank_url));
+		if (load->blank_url == NULL) {
+			wb_buffer_release(&blank_url);
+			wb_buffer_release(&location);
+			free(load);
+			return ENOMEM;
+		}
+	}
+	wb_buffer_release(&blank_url);
 
 	/* Initialize owning response buffers before any request can complete synchronously. */
 	load->page = page;
 	load->element = element;
 	load->epoch = element->child_epoch;
-	load->blank = blank;
+	load->blank = blank != FRAME_BLANK_NOT;
 	load->srcdoc = srcdoc;
 	load->script = script;
 	load->nothing = nothing;
@@ -2996,6 +3063,7 @@ release_urls:
 	if (error != 0) {
 		wb_buffer_release(&location);
 		net_response_release(&load->response);
+		free(load->blank_url);
 		free(load);
 		return error;
 	}
@@ -5171,6 +5239,14 @@ frame_load_activate(
 		document = window->document;
 		roots[0] = &document->node.cell;
 		roots[1] = &realm->cell;
+
+		/* Its URL is the one this attempt asked for (a javascript: URL leaves the one it had). */
+		if (load->blank_url != NULL) {
+			error = bind_document_set_blank_url(document, load->blank_url);
+			if (error != 0)
+				goto release_roots;
+			bind_session_note_url(window, load->blank_url);
+		}
 	} else {
 		/* No earlier blank context can stand in for a refused response. */
 		window = NULL;
@@ -5235,6 +5311,11 @@ frame_load_activate(
 
 		/* Publishes the parsed Document root before metadata allocates VM strings. */
 		roots[0] = &document->node.cell;
+		if (load->blank_url != NULL) {
+			error = bind_document_set_blank_url(document, load->blank_url);
+			if (error != 0)
+				goto release_roots;
+		}
 		if (!load->blank) {
 			error = frame_load_metadata(load, document, choice.shown ? &choice : NULL);
 			if (error != 0)
@@ -7974,8 +8055,8 @@ frame_tree(
 	scroll_y = document->scroll_y;
 
 	/* The page's table's layout of the document when it was made of all this one is made of, or one made now. */
-	status = page_child_tree_make(page, document, engine, viewport_width, viewport_height, layout_from_px((float)(scroll_x * zoom)),
-	    layout_from_px((float)(scroll_y * zoom)), transition, apart, &record, &built);
+	status = page_child_tree_make(page, document, engine, viewport_width, viewport_height, layout_place_from_px((float)(scroll_x * zoom)),
+	    layout_place_from_px((float)(scroll_y * zoom)), transition, apart, &record, &built);
 
 	/* A scroll the document no longer reaches (it shrank, or its frame grew) is kept inside it, and laid out at that. */
 	if (status == 0) {
@@ -8012,8 +8093,8 @@ frame_tree(
 			if (styles == NULL)
 				return 0;
 			css_engine_set_base_zoom(engine, zoom);
-			status = page_child_tree_make(page, document, engine, viewport_width, viewport_height, layout_from_px((float)(scroll_x * zoom)),
-			    layout_from_px((float)(scroll_y * zoom)), transition, apart, &record, &built);
+			status = page_child_tree_make(page, document, engine, viewport_width, viewport_height, layout_place_from_px((float)(scroll_x * zoom)),
+			    layout_place_from_px((float)(scroll_y * zoom)), transition, apart, &record, &built);
 		}
 	}
 	if (status != 0) {
@@ -9944,28 +10025,6 @@ page_scroll_chain_by(
 	if (scroller == NULL)
 		return state.kept;
 	return page_scroll_move(page, scroller, delta_x, delta_y, NULL);
-}
-
-/*
- * Scrolls by a wheel's distance the innermost scroller under a point of the page (document coordinates in pixels) that
- * can move that way (page_scroll_chain_by).  Returns whether one moved (0: the view scrolls the page).
- */
-int
-page_scroll_wheel(
-	struct page *page,
-	int x,
-	int y,
-	double delta_x,
-	double delta_y)
-{
-	struct dom_node *node;
-	int offset_x;
-	int offset_y;
-
-	node = page_hit_node(page, x, y, &offset_x, &offset_y);
-	if (node == NULL)
-		return 0;
-	return page_scroll_chain_by(page, node, delta_x, delta_y);
 }
 
 /* Finds the node under a point of the page, going into the documents of its iframes (page_hit_node_in without the layout). */

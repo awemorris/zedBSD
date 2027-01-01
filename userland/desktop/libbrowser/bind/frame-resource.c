@@ -51,6 +51,10 @@ bind_document_url(
 	if (use_base && window == NULL && document->fallback_base != NULL)
 		url = document->fallback_base;
 
+	/* A frame's blank document may have been asked for with more than about:blank. */
+	if (url == NULL)
+		url = document->blank_url;
+
 	/* Copy native strings without allocating VM objects or invoking script. */
 	if (url != NULL) {
 		error = vm_string_to_utf8(url, out);
@@ -65,6 +69,33 @@ bind_document_url(
 		return error;
 
 	/* Succeeded: the caller owns the actual URL text. */
+	return 0;
+}
+
+/* Gives a frame's blank document the about: URL it was asked for as: nothing is kept for about:blank itself.  0, or ENOMEM. */
+int
+bind_document_set_blank_url(
+	struct dom_document *document,
+	const char *url)
+{
+	struct vm_string *kept;
+	int differs;
+
+	/* about:blank is what a document without a URL says already. */
+	differs = strcmp(url, "about:blank");
+	if (differs == 0) {
+		document->blank_url = NULL;
+		return 0;
+	}
+
+	/* A copy in the document's heap. */
+	kept = vm_string_from_utf8(document->heap, url, strlen(url));
+	if (kept == NULL)
+		return ENOMEM;
+	document->blank_url = kept;
+	dom_node_barrier(&document->node, kept);
+
+	/* Succeeded: the document says the URL. */
 	return 0;
 }
 
@@ -383,13 +414,14 @@ bind_frame_location(
 	struct wb_buffer *out)
 {
 	struct wb_buffer text;
+	int differs;
 	int error;
 
 	/* A sandboxed frame's origin is opaque. */
 	if (part == BIND_LOCATION_ORIGIN && window->opaque)
 		return wb_buffer_append(out, "null", 4);
 
-	/* An about:blank or about:srcdoc frame has its parent's origin. */
+	/* A frame at an about: URL (blank or srcdoc) has its parent's origin. */
 	if (part == BIND_LOCATION_ORIGIN && window->frame != NULL) {
 		struct bind_window *parent;
 		const char *shown;
@@ -397,7 +429,8 @@ bind_frame_location(
 		wb_buffer_init(&text);
 		error = bind_document_url(window->document, 0, &text);
 		shown = error == 0 ? wb_buffer_string(&text) : "";
-		if (strncmp(shown, "about:srcdoc", 12) == 0 || strncmp(shown, "about:blank", 11) == 0) {
+		differs = strncmp(shown, "about:", 6U);
+		if (differs == 0) {
 			wb_buffer_release(&text);
 			parent = window->frame->node.document->view;
 			if (parent != NULL && !parent->detached) {
@@ -1123,16 +1156,18 @@ frame_hand_on(
 
 /*
  * Keeps what the context of an iframe's blank document, made later, takes from the time of the iframe's insertion:
- * the flags of its sandbox attribute, its parent's document base URL and how many policies its parent is under.
- * What it kept before goes.  Returns 0, or ENOMEM (nothing is kept then).
+ * the flags of its sandbox attribute, its parent's document base URL and how many policies its parent is under; and
+ * the document's own URL.  What it kept before goes.  Returns 0, or ENOMEM (nothing is kept then).
  */
 int
 bind_frame_blank_keep(
 	struct bind_window *parent,
-	struct dom_element *element)
+	struct dom_element *element,
+	const char *url)
 {
 	struct bind_frame_blank *blank;
 	struct wb_buffer base;
+	size_t length;
 	int error;
 
 	/* What an earlier insertion kept is not this one's. */
@@ -1146,13 +1181,18 @@ bind_frame_blank_keep(
 		wb_buffer_release(&base);
 		return error;
 	}
-	blank = malloc(sizeof(*blank) + base.length + 1U);
+	length = strlen(url);
+	blank = malloc(sizeof(*blank) + base.length + 1U + length + 1U);
 	if (blank == NULL) {
 		wb_buffer_release(&base);
 		return ENOMEM;
 	}
 	memcpy(blank->base, wb_buffer_string(&base), base.length);
 	blank->base[base.length] = '\0';
+
+	/* The document's own URL after it, with its end. */
+	blank->url = base.length + 1U;
+	memcpy(blank->base + blank->url, url, length + 1U);
 	wb_buffer_release(&base);
 
 	/* The flags the sandbox attribute sets now, and the policies the parent is under now. */

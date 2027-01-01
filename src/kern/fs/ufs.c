@@ -79,6 +79,8 @@
 #define UFS_ROOT_INO			2U
 /* The files with blocks past their end that a mount's reclaim worker holds at once. */
 #define UFS_TAILS			64U
+/* The files out of memory a mount remembers a loss of content of. */
+#define UFS_LOST_FILES			32U
 
 #define UFS_NDADDR			12U
 #define UFS_NIADDR			3U
@@ -330,7 +332,7 @@ enum ufs_stage {
 #define J3_RECLAIM_SHORT_MS	10000U
 /*
  * How long an allocation that found no free block waits for the reclaim
- * worker to end the entries queued before it, before it commits to give
+ * worker to end the entries it was given before it, before it commits to give
  * the blocks the journal holds back as freed (j3_retry_nospace).
  */
 #define J3_NOSPACE_WAIT_MS	5000U
@@ -1092,7 +1094,10 @@ struct ufs_orphan_state {
 	int recovering;
 	/* And steps a crash already did are passed over (the batched journal is present). */
 	int lenient;
-	/* An orphan, or an orphan's blocks, were left to fsck: the volume is not marked clean. */
+	/*
+	 * An orphan, or an orphan's blocks, were left to fsck, or a reclaim
+	 * since the mount left one: the volume is not marked clean.
+	 */
 	int left;
 	/* The device failed a read, a write or a flush of the current orphan's recovery. */
 	int device_error;
@@ -1142,10 +1147,30 @@ struct ufs_orphan_state {
 	int tail_overflow;
 };
 
+/*
+ * A file that lost content while it was not in memory.
+ *
+ * The failure is kept here until the file is loaded again, and then goes to
+ * the record its fsync() reads.  An entry whose error is 0 is free.
+ */
+struct ufs_lost_file {
+	uint32_t number;
+	uint32_t generation;
+	int error;
+};
+
 /* Share internal object layouts with production-linked lifetime fixtures. */
 struct ufs_mount_state {
 	/* Guards the read-ahead state of the mount's inodes (ra_*); nothing is taken under it. */
 	struct spinlock readahead_lock;
+	/*
+	 * The files that lost content while out of memory; lost_lock guards
+	 * both and nothing is taken under it.
+	 * lost_next is the entry given up next when none is free.
+	 */
+	struct spinlock lost_lock;
+	struct ufs_lost_file lost_files[UFS_LOST_FILES];
+	unsigned lost_next;
 	/* Each borrowed context is protected by its corresponding I/O lock. */
 	struct ufs_io_owner journal_io;
 	struct ufs_io_owner snapshot_io;
@@ -1522,6 +1547,7 @@ static const struct file_ops ufs_directory_ops;
 static unsigned snapshot_disk_sequence;
 
 extern void io_error_record(struct io_error_state *, int) __attribute__((weak));
+extern void vm_object_content_lost(struct inode *inode, int error) __attribute__((weak));
 
 /*
  * XXX: The following should be privatized. Dependent tests should be removed.
@@ -1575,6 +1601,8 @@ static int write_sectors_impl(struct mount *mountp, uint64_t lba, uint32_t count
 static int write_content_sectors_context(struct mount *mountp, uint64_t lba, uint32_t count, const void *buffer, const struct io_context *context, uint64_t owner, enum ufs_write_kind kind);
 static uint64_t content_owner(const struct inode *inode);
 static void content_lost(struct mount *mountp, const struct disk_tries *tries);
+static void lost_file_keep(struct ufs_mount_state *ms, uint32_t number, uint32_t generation, int error);
+static void lost_file_tell(struct inode *inode);
 static int write_sectors_context(struct mount *mountp, uint64_t lba, uint32_t count, const void *buffer, const struct io_context *context);
 static int write_sectors(struct mount *mountp, uint64_t lba, uint32_t count, const void *buffer);
 static int observed_disk_read(struct disk *disk, uint64_t block, uint32_t count, void *buffer);
@@ -1728,6 +1756,8 @@ static int truncate_commit_size(struct inode *inode, off_t size, uint8_t *block,
 static int truncate_step(struct inode *inode, off_t size, uint8_t *staging, struct ufs_j3_op *op, int soft_fail, int probe, uint64_t *freed, int *done);
 static int ufs_truncate_driver(struct inode *inode, off_t size, struct ufs_truncate_run *run);
 static void truncate_note_failure(struct inode *inode, int same_size, int settled, int error);
+static int j3_tail_give(struct inode *inode);
+static int j3_tail_persist(struct ufs_mount_state *ms);
 static void past_end_set(struct inode *inode, int blocks, int bytes);
 static int past_end_settle(struct inode *inode);
 static int past_end_found(struct mount *mountp, const uint64_t *direct, const uint64_t *indirect, uint64_t keep, uint8_t *block, int *present);
@@ -5045,17 +5075,20 @@ content_lost(
 		number = (uint32_t)lost->owner;
 		generation = (uint32_t)(lost->owner >> 32);
 
-		/* The file is told only when it is still the one that wrote the blocks. */
+		/*
+		 * The loss is kept for the file before the file is looked up:
+		 * one that is being loaded meanwhile finds it there.
+		 */
 		inode = NULL;
 		error = ENOENT;
-		if (lost->owner != IO_CONTENT_UNKNOWN)
+		if (lost->owner != IO_CONTENT_UNKNOWN) {
+			lost_file_keep(state(mountp), number, generation, lost->error);
 			error = inode_get(mountp, (ino_t)number, &inode);
-		if (error == 0) {
-			/* A later file given the number is not told. */
-			if (info(inode)->generation == generation && io_error_record != NULL)
-				io_error_record(&inode->i_write_error, lost->error);
+		}
 
-			/* Gives the inode back. */
+		/* A file in memory is told now. */
+		if (error == 0) {
+			lost_file_tell(inode);
 			inode_release(inode);
 		}
 
@@ -5081,6 +5114,97 @@ content_lost(
 			  (unsigned long long)lost->block,
 			  lost->error);
 	}
+}
+
+/* Keeps a loss of content of a file until the file can be told. */
+static void
+lost_file_keep(
+	struct ufs_mount_state *ms,
+	uint32_t number,
+	uint32_t generation,
+	int error)
+{
+	struct ufs_lost_file *entry;
+	unsigned long irq;
+	unsigned index;
+	unsigned place;
+
+	irq = spin_lock_irqsave(&ms->lost_lock);
+
+	/* Looks for the file's own entry, or else for a free one. */
+	place = UFS_LOST_FILES;
+	for (index = 0; index < UFS_LOST_FILES; index++) {
+		entry = &ms->lost_files[index];
+		if (entry->error == 0) {
+			if (place == UFS_LOST_FILES)
+				place = index;
+			continue;
+		}
+		if (entry->number == number && entry->generation == generation) {
+			place = index;
+			break;
+		}
+	}
+
+	/* A full table gives up one entry, each in its turn; the volume's record still has that failure. */
+	if (place == UFS_LOST_FILES) {
+		place = ms->lost_next;
+		ms->lost_next = (ms->lost_next + 1U) % UFS_LOST_FILES;
+	}
+
+	/* Notes the file and why its content was lost. */
+	entry = &ms->lost_files[place];
+	entry->number = number;
+	entry->generation = generation;
+	entry->error = error;
+
+	spin_unlock_irqrestore(&ms->lost_lock, irq);
+}
+
+/*
+ * Records a kept loss of content against the file it is of, which is in
+ * memory now.  A later file given the number is not told: its generation is
+ * another one.
+ */
+static void
+lost_file_tell(
+	struct inode *inode)
+{
+	struct ufs_mount_state *ms;
+	struct ufs_lost_file *entry;
+	unsigned long irq;
+	unsigned index;
+	int error;
+
+	/* Takes the file's entry out of the table. */
+	ms = state(inode->i_mount);
+	error = 0;
+	irq = spin_lock_irqsave(&ms->lost_lock);
+
+	for (index = 0; index < UFS_LOST_FILES; index++) {
+		entry = &ms->lost_files[index];
+		if (entry->error == 0)
+			continue;
+		if (entry->number != (uint32_t)inode->i_ino)
+			continue;
+		if (entry->generation != info(inode)->generation)
+			continue;
+		error = entry->error;
+		entry->error = 0;
+		break;
+	}
+
+	spin_unlock_irqrestore(&ms->lost_lock, irq);
+
+	/* Nothing of the file was lost. */
+	if (error == 0)
+		return;
+
+	/* The next fsync() of the file says so, and the next msync() of a mapping of it. */
+	if (io_error_record != NULL)
+		io_error_record(&inode->i_write_error, error);
+	if (vm_object_content_lost != NULL)
+		vm_object_content_lost(inode, error);
 }
 
 /* Takes the private state this driver keeps beside a mount. */
@@ -13516,7 +13640,9 @@ ufs_truncate_driver(
  * Notes a truncate that failed on a named file: the next mount looks for the
  * blocks it may have left past the end.  Before the new size was recorded
  * that can only happen to a cut to the same size, whose blocks past the end
- * were there before; after it, it is also reported.
+ * were there before; after it, it is also reported.  A file whose size was
+ * not recorded goes to the reclaim worker first, as its caller may end it
+ * where the disk does not.
  */
 static void
 truncate_note_failure(
@@ -13528,6 +13654,7 @@ truncate_note_failure(
 	struct ufs_mount_state *ms;
 	struct ufs_j3 *j3;
 	nlink_t links;
+	int given;
 
 	ms = state(inode->i_mount);
 	j3 = &ms->j3;
@@ -13542,6 +13669,13 @@ truncate_note_failure(
 	mutex_unlock(&inode->i_lock);
 	if (links == 0)
 		return;
+
+	/* The worker writes the size the file is left with, and frees what lies past it. */
+	if (!settled) {
+		given = j3_tail_give(inode);
+		if (given)
+			return;
+	}
 
 	/* A shrink that changed nothing left nothing behind. */
 	if (!settled && !same_size)
@@ -14255,6 +14389,10 @@ load_inode_locked(
 	}
 
 	kern_free(block);
+
+	/* Content it lost while it was out of memory is the file's to tell. */
+	lost_file_tell(inode);
+
 	*result = inode;
 	/* Succeeded. */
 	return 0;
@@ -21127,6 +21265,7 @@ ufs_reclaim(
 	struct ufs_inode_info *ui;
 	struct ufs_j3_reclaim *entry;
 	int queued;
+	int error;
 
 	/* Takes the mount state this inode belongs to, and the entry its last unlink took. */
 	ms = state(inode->i_mount);
@@ -21156,11 +21295,22 @@ ufs_reclaim(
 		ms->j3.clean_written = 0;
 	}
 
+	/* The callback has no errno channel; explicit owners call the checked helper. */
+	error = reclaim_unlinked_inode(inode);
+	if (error == 0)
+		return;
+
 	/*
-	 * The callback has no errno channel; explicit owners call the checked
-	 * helper.
+	 * The inode and its blocks stay allocated without a name.  The next
+	 * mount frees them: with the tail journal it always looks for such
+	 * inodes, and without one only on a volume not marked clean.
 	 */
-	(void)reclaim_unlinked_inode(inode);
+	if (!ms->journal_enabled)
+		ms->orphan.left = 1;
+	kern_logf("ufs: %s: inode %llu could not be reclaimed (error %d); it is left for the next mount\n",
+		  inode->i_mount->m_disk->d_name,
+		  (unsigned long long)inode->i_ino,
+		  error);
 }
 
 /*
@@ -23876,6 +24026,7 @@ ufs_mount_steps(
 	(void)mutex_init(&ms->namespace_lock, LOCK_RANK_NAMESPACE, "ufs namespace");
 	spin_init(&ms->namespace_guard, LOCK_RANK_NAMESPACE, "ufs namespace readers");
 	spin_init(&ms->readahead_lock, LOCK_RANK_DISK, "ufs read-ahead");
+	spin_init(&ms->lost_lock, LOCK_RANK_DISK, "ufs lost files");
 	ms->namespace_readers = 0;
 	waitq_init(&ms->namespace_drained, "ufs namespace drained");
 	(void)mutex_init(&ms->load_lock, LOCK_RANK_INODE_IO, "ufs inode load");
@@ -24348,6 +24499,115 @@ j3_tail_collect(
 	}
 	waitq_wake_all(&j3->reclaim_wake);
 	mutex_unlock(&j3->lock);
+}
+
+/*
+ * Gives a named file to the reclaim worker, which truncates it to the size it
+ * has once its I/O lock is free: that writes the size and frees the blocks
+ * past it.  Returns 1 when the worker holds the file, and 0 when it cannot
+ * take it.  The caller holds the inode's I/O lock, and no lock of the volume.
+ */
+static int
+j3_tail_give(
+	struct inode *inode)
+{
+	struct ufs_mount_state *ms;
+	struct ufs_j3 *j3;
+	unsigned n;
+	int writable;
+	int held;
+	int taken;
+
+	/* A stopped volume takes no size. */
+	ms = state(inode->i_mount);
+	writable = j3_writable(ms);
+	if (!writable)
+		return 0;
+
+	/* The worker's reference does not keep the volume busy. */
+	j3 = &ms->j3;
+	inode_namespace_ref(inode);
+
+	/* Puts the file in the worker's table. */
+	mutex_lock(&j3->lock);
+
+	/* A file it holds already stays, unless the worker may be letting it go just now. */
+	held = 0;
+	for (n = 0; n < j3->tail_count; n++) {
+		if (j3->tails[n] == inode && j3->tail_running == 0)
+			held = 1;
+	}
+
+	/* Takes the file while there is a worker and room in its table. */
+	taken = 0;
+	if (!held && j3->worker != NULL && !j3->reclaim_stop && j3->tail_count < UFS_TAILS) {
+		j3->tails[j3->tail_count] = inode;
+		j3->tail_count++;
+		taken = 1;
+		waitq_wake_all(&j3->reclaim_wake);
+	}
+
+	mutex_unlock(&j3->lock);
+
+	/* The table keeps the reference of a file it took. */
+	if (!taken)
+		inode_namespace_release(inode);
+
+	/* Reports whether the worker holds the file. */
+	if (held || taken)
+		return 1;
+
+	return 0;
+}
+
+/*
+ * Writes the inode of every file the worker holds, for an unmount that does
+ * not wait for it: the size of one may not be on the disk yet.  Nobody uses
+ * the volume and the worker takes no step, so the table stays as it is.  A
+ * file whose inode cannot be written is left as it is, but for a want of
+ * memory, which is returned.
+ */
+static int
+j3_tail_persist(
+	struct ufs_mount_state *ms)
+{
+	struct ufs_j3 *j3;
+	struct inode *inode;
+	unsigned n;
+	int error;
+
+	/* Writes the files one by one, with no lock held. */
+	j3 = &ms->j3;
+	for (n = 0; n < UFS_TAILS; n++) {
+		/* Takes the next file of the table, if there is one. */
+		inode = NULL;
+		mutex_lock(&j3->lock);
+
+		if (n < j3->tail_count)
+			inode = j3->tails[n];
+
+		mutex_unlock(&j3->lock);
+
+		/* Ends after the last one. */
+		if (inode == NULL)
+			break;
+
+		/* The next mount cannot tell a size that was not written. */
+		error = ufs_inode_sync(inode);
+		if (error == ENOMEM)
+			return error;
+
+		/* Any other failure leaves the file to what the disk says of it. */
+		if (error != 0) {
+			kern_logf("ufs: %s: inode %llu: its size could not be written (error %d)\n",
+				  inode->i_mount->m_disk->d_name,
+				  (unsigned long long)inode->i_ino,
+				  error);
+		}
+	}
+
+	/* Succeeded: the sizes are in the running transaction. */
+	return 0;
 }
 
 /*
@@ -30659,11 +30919,12 @@ j3_commit(
 /*
  * Makes room for an allocation that found no free block while the journal
  * holds blocks back as freed by commits not yet durable: waits a while
- * for the reclaim worker to end the entries queued when it was called
- * (not the ones queued after) and to free blocks past the ends of files it
- * holds, then, when any block is held back or it waited, commits once (J3_COMMIT_NOSPACE), whose seal gives the held
- * blocks back.  Reports 1 when the caller should try once more, else 0.
- * The caller holds no operation and no lock of the volume.
+ * for the reclaim worker to end the entries queued or under way when it was
+ * called (not the ones queued after) and to free blocks past the ends of
+ * files it holds, then, when any block is held back or it waited, commits
+ * once (J3_COMMIT_NOSPACE), whose seal gives the held blocks back.  Reports
+ * 1 when the caller should try once more, else 0.  The caller holds no
+ * operation and no lock of the volume.
  */
 static int
 j3_retry_nospace(
@@ -30675,7 +30936,7 @@ j3_retry_nospace(
 	uint64_t tail_blocks;
 	uint64_t deadline;
 	unsigned pending;
-	int queued;
+	unsigned entries;
 	int waited;
 	int error;
 
@@ -30691,11 +30952,15 @@ j3_retry_nospace(
 		return 0;
 	}
 
-	/* Waits for the worker to end the entries queued now and to free past files' ends, for a while. */
+	/* The entry the worker took off the queue may have freed nothing yet, and counts with the queued ones. */
+	entries = j3->reclaim_count;
+	if (j3->reclaim_running)
+		entries++;
+
+	/* Waits for the worker to end those entries and to free past files' ends, for a while. */
 	waited = 0;
-	if (j3->worker != NULL && (j3->reclaim_count != 0 || (j3->tail_count != 0 && !j3->tail_hold))) {
-		queued = j3->reclaim_count != 0;
-		target = j3->reclaim_generation + j3->reclaim_count;
+	if (j3->worker != NULL && (entries != 0 || (j3->tail_count != 0 && !j3->tail_hold))) {
+		target = j3->reclaim_generation + entries;
 		tail_blocks = j3->stats.tail_blocks;
 
 		/* An earlier round that freed nothing must not end this wait at once. */
@@ -30713,7 +30978,7 @@ j3_retry_nospace(
 		       clock_ticks() < deadline)
 			j3_gate_sleep(j3, &j3->reclaim_idle, deadline);
 		j3->stats.enospc_wait++;
-		if (queued || j3->stats.tail_blocks != tail_blocks)
+		if (entries != 0 || j3->stats.tail_blocks != tail_blocks)
 			waited = 1;
 	}
 
@@ -33829,6 +34094,10 @@ j3_close(
 
 		/* The worker reclaims what is queued first. */
 		error = j3_reclaim_wait_empty(ms);
+
+		/* The files it still holds get their sizes written. */
+		if (error == 0)
+			error = j3_tail_persist(ms);
 
 		/* Commits until nothing is pending; a failure leaves the mount running. */
 		pending = 0;

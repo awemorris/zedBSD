@@ -65,11 +65,29 @@ enum truetype_script {
 	TRUETYPE_SCRIPT_GEORGIAN,
 	TRUETYPE_SCRIPT_ETHIOPIC,
 	TRUETYPE_SCRIPT_LAO,
-	TRUETYPE_SCRIPT_THAANA
+	TRUETYPE_SCRIPT_THAANA,
+	TRUETYPE_SCRIPT_CHAM,
+	TRUETYPE_SCRIPT_BATAK,
+	TRUETYPE_SCRIPT_TAI_VIET,
+	TRUETYPE_SCRIPT_TAI_LE,
+	TRUETYPE_SCRIPT_VAI,
+	TRUETYPE_SCRIPT_LINEAR_A,
+	TRUETYPE_SCRIPT_TAGBANWA,
+	TRUETYPE_SCRIPT_LEPCHA,
+	TRUETYPE_SCRIPT_PAHLAVI,
+	TRUETYPE_SCRIPT_BALINESE,
+	TRUETYPE_SCRIPT_EGYPTIAN,
+	TRUETYPE_SCRIPT_TAMIL,
+	TRUETYPE_SCRIPT_TELUGU,
+	TRUETYPE_SCRIPT_GUJARATI,
+	TRUETYPE_SCRIPT_GURMUKHI,
+	TRUETYPE_SCRIPT_MALAYALAM,
+	TRUETYPE_SCRIPT_SINHALA,
+	TRUETYPE_SCRIPT_ORIYA
 };
 
 /* How many scripts follow TRUETYPE_SCRIPT_NONE. */
-#define TRUETYPE_SCRIPTS 19
+#define TRUETYPE_SCRIPTS 37
 
 /*
  * Where one glyph sits and how far the pen moves after it.
@@ -358,9 +376,14 @@ const char *truetype_script_font(enum truetype_script script);
 #define TRUETYPE_INDIC_READ	3U
 #define TRUETYPE_INDIC_GLYPHS	4U
 
+/* The first and last consonants truetype_indic_order starts at, and the last sign of their scripts. */
+#define TRUETYPE_INDIC_FIRST	0x0915U
+#define TRUETYPE_INDIC_LAST	0x0dc6U
+#define TRUETYPE_INDIC_END	0x0df3U
+
 /*
- * The order in which Devanagari and Bengali draw the characters at a place of
- * a text, when a vowel sign there is drawn before its consonant: writes to
+ * The order in which the scripts of India and Sri Lanka draw the characters at
+ * a place of a text, when a vowel sign there is drawn before its consonant: writes to
  * order (TRUETYPE_INDIC_GLYPHS long) the code points to draw for the count
  * characters from that place, the first *covered of which they stand for, and
  * returns how many code points; 0, writing nothing, when no reordering starts
@@ -368,12 +391,18 @@ const char *truetype_script_font(enum truetype_script script);
  */
 unsigned truetype_indic_order(const uint32_t *code_points, unsigned count, uint32_t *order, unsigned *covered);
 
+/*
+ * How many more glyphs than one a code point can add to a text drawn in that
+ * order (a vowel sign drawn on both sides of its consonant adds one or two).
+ */
+unsigned truetype_indic_extra(uint32_t code_point);
+
 /* The most signs truetype_indic_signs passes over. */
 #define TRUETYPE_INDIC_SIGNS	8U
 
 /*
- * Finds where the Devanagari and Bengali signs that start at offset of a UTF-8
- * text of length bytes end (offset when none does).  A line is not broken
+ * Finds where the signs of these scripts that start at offset of a UTF-8 text
+ * of length bytes end (offset when none does).  A line is not broken
  * between a character and the signs after it (indic.c).
  */
 size_t truetype_indic_signs(const char *text, size_t length, size_t offset);

@@ -971,12 +971,10 @@ struct page_text_drag {
 #define PAGE_TEXT_SCROLL_MS	50.0
 
 /*
- * The levels of boxes the collector's walk of a layout holds a place for.  An element's level (LAYOUT_DEPTH_MAX of them) has
- * at most the boxes of an svg and of a foreignObject in it, each with up to 14 boxes without an element before the next
- * element's: the wrapper of a details' content, a table, a row, a cell, an anonymous block, a part of a cut inline box and an
- * item of text, each at most twice.
+ * The boxes the collector's walk of a layout holds a place for: one for each box on its way down that has both a child and
+ * a next box.  A tree that needs more is walked on by a call for each such box past these (page_trace_boxes).
  */
-#define PAGE_TRACE_DEPTH	((LAYOUT_DEPTH_MAX + 1) * 32)
+#define PAGE_TRACE_DEPTH	8224
 
 /* The most rows a select's picker keeps, and the most it shows at once. */
 #define PAGE_PICKER_ROWS_MAX	10000
@@ -1837,6 +1835,15 @@ struct page {
 	/* The scroller the program's scroll gesture moves (an element or a frame's document, a root of the heap; NULL: the page's own scroll) and the gesture's number (0: none). */
 	struct dom_node *scroll_latch;
 	uint32_t scroll_gesture;
+	/*
+	 * The scroller the turns of the wheel move while they go on (an element, a frame's document, or the page's own document
+	 * for the page's scroll; a root of the heap; NULL: none moved yet), where the pointer was at the first of them (in the
+	 * viewport, device pixels), and when the last was carried out (the monotonic clock, nanoseconds).
+	 */
+	struct dom_node *wheel_latch;
+	int wheel_latch_x;
+	int wheel_latch_y;
+	uint64_t wheel_latch_ns;
 	/* What the snapping scrollers rest on, the newest first (snap.c). */
 	struct page_snap_record *snap_records;
 	/* The person's run on a scroller that snaps (snap.c). */
@@ -3414,7 +3421,6 @@ void page_child_node_removed(void *context, struct bind_window *window, struct d
 void page_scroll_limits(const struct layout_tree *tree, double width, double height, double *low_x, double *high_x, double *low_y, double *high_y);
 void page_scroll_clamp(double *value, double low, double high);
 void page_viewport_user_axes(const struct layout_tree *tree, int *user_x, int *user_y);
-int page_scroll_wheel(struct page *page, int x, int y, double delta_x, double delta_y);
 /*
  * A scroller the person moves (an element or a frame's document): where it is scrolled (x, y), how far it goes
  * (low_x..high_x, low_y..high_y, from the scroll origin) and the size it shows (width, height), in the page's pixels;

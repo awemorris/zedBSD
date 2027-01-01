@@ -130,7 +130,7 @@ static void list_row_side(struct layout_list_row *row, const struct css_style *s
 static layout_unit list_collapse(layout_unit above, layout_unit below);
 static int list_label_width(struct layout_tree *tree, const struct css_style *select_style, const struct text_font *select_font, const struct layout_list_row *row, struct dom_node *node, int kind, layout_unit *width);
 static void list_group_close(struct list_state *state);
-static layout_unit control_characters_width(long count, layout_unit average, layout_unit extra);
+static layout_unit control_characters_width(long count, float average, float extra);
 static long control_number_length(const struct dom_element *element);
 static void control_number_parts(const struct vm_string *text, long *whole, long *fraction);
 static int control_widest_option(struct layout_tree *tree, struct dom_element *select, const struct text_font *font, int kind, layout_unit *widest);
@@ -197,8 +197,6 @@ layout_control_measure(
 	layout_unit thickness;
 	layout_unit used;
 	layout_unit ascent;
-	layout_unit average;
-	layout_unit extra;
 	layout_unit zero;
 	layout_unit width;
 	layout_unit height;
@@ -209,8 +207,10 @@ layout_control_measure(
 	long count;
 	long rows;
 	long digits;
+	float average;
 	float average_exact;
-	int average_pixels;
+	float average_rounded;
+	float extra;
 	int maximum_pixels;
 	int input_type;
 	int image_button;
@@ -307,31 +307,36 @@ layout_control_measure(
 
 	/*
 	 * A character's width, as Chromium takes it: the font's average width,
-	 * with the room of its widest character past that added once to a field
-	 * (not to a textarea).  The average of a font of full-width characters,
-	 * far wider than its digit zero, says nothing of a letter's: the zero's
-	 * width is taken then, and no more room.  Without those measures, the
-	 * advance of the digit zero.
+	 * rounded to whole pixels only when that makes it wider, with the room
+	 * of its widest character past that added once to a field (not to a
+	 * textarea).  The average of a font of full-width characters, far wider
+	 * than its digit zero, says nothing of a letter's: the zero's width is
+	 * taken then, and no more room.  Without those measures, the advance of
+	 * the digit zero.  An advance in layout units is up to half a unit too
+	 * wide, which the widths below leave out.
 	 */
-	extra = 0;
+	extra = 0.0f;
 	error = text_font_char_widths(tree->text, &font, &average_exact, &maximum_pixels);
 	if (error == 0) {
-		average_pixels = (int)(average_exact + 0.5f);
-		average = (layout_unit)average_pixels * LAYOUT_UNIT;
-		if (maximum_pixels > average_pixels)
-			extra = (layout_unit)(maximum_pixels - average_pixels) * LAYOUT_UNIT;
+		average = average_exact;
+		average_rounded = floorf(average_exact + 0.5f);
+		if (average_rounded > average)
+			average = average_rounded;
+		if ((float)maximum_pixels > average)
+			extra = (float)maximum_pixels - average;
 		zero = control_zero_width(tree, &font);
 		if (average_exact * (float)LAYOUT_UNIT > (float)zero * 1.7f) {
-			average = zero;
-			extra = 0;
+			average = ((float)zero - 0.5f) / (float)LAYOUT_UNIT;
+			extra = 0.0f;
 		}
 	} else {
 		/* Intrinsic size and cols widths measure the digit zero without letter-spacing. */
 		zero_font = font;
 		zero_font.letter = 0;
-		error = layout_units_width(tree->text, &zero_font, control_zero, 1, &average);
+		error = layout_units_width(tree->text, &zero_font, control_zero, 1, &zero);
 		if (error != 0)
 			return error;
+		average = ((float)zero - 0.5f) / (float)LAYOUT_UNIT;
 	}
 
 	/* A button is as wide as its label and one line tall. */
@@ -422,7 +427,7 @@ layout_control_measure(
 	if (box->control == DOM_CONTROL_TEXTAREA) {
 		count = control_number(element, "cols", CONTROL_COLS_DEFAULT);
 		rows = control_number(element, "rows", CONTROL_ROWS_DEFAULT);
-		box->natural_width = control_characters_width(count, average, 0);
+		box->natural_width = control_characters_width(count, average, 0.0f);
 		box->natural_width += control_list_bar_width(box->style) * LAYOUT_UNIT;
 		box->natural_height = (layout_unit)rows * line;
 		box->control_baseline = ascent;
@@ -3577,17 +3582,28 @@ layout_list_row_font(
 	font->letter = select_font->letter;
 }
 
-/* Gives how wide a field of some characters is, in whole pixels (each of the characters is up to half a unit too wide). */
+/*
+ * Gives how wide a field of some characters is, in layout units of whole
+ * pixels: the width of the characters (pixels each) up to the next unit,
+ * and the extra room (pixels), cut to units, up to the next pixel.
+ */
 static layout_unit
 control_characters_width(
 	long count,
-	layout_unit average,
-	layout_unit extra)
+	float average,
+	float extra)
 {
-	layout_unit width;
+	layout_unit room;
+	float units;
+	float pixels;
 
-	width = (layout_unit)count * average - (layout_unit)(count / 2) + extra;
-	return (width + LAYOUT_UNIT - 1) / LAYOUT_UNIT * LAYOUT_UNIT;
+	/* The characters, and the room past them. */
+	units = ceilf((float)count * average * (float)LAYOUT_UNIT);
+	room = (layout_unit)(extra * (float)LAYOUT_UNIT);
+
+	/* Whole pixels; a width past the longest length is that length. */
+	pixels = ceilf((units + (float)room) / (float)LAYOUT_UNIT);
+	return layout_from_px(pixels);
 }
 
 /*

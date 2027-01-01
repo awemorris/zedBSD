@@ -331,6 +331,26 @@ struct view_part {
 	uint32_t entries;
 };
 
+/*
+ * A document not shown yet whose script started another load: it is kept
+ * while that load runs, for a response that brings no document, and nothing of
+ * it runs meanwhile.  url is its final URL, path the location its load was
+ * asked for, step and index how it joins the history, parsing whether its
+ * parse was not at its end, post what its own load posted, and the last two
+ * what view_navigate noted of that load.
+ */
+struct view_aside {
+	struct page *page;
+	char *url;
+	char *path;
+	struct view_post post;
+	size_t index;
+	int step;
+	int parsing;
+	int leaving_scripted;
+	int leaving_program;
+};
+
 struct view_prefetch_script {
 	struct browser_view *view;
 	char *location;
@@ -742,6 +762,10 @@ struct browser_view {
 	 * it waits.  pending_path stays the load's until it is shown.
 	 */
 	struct page *finishing;
+	/* The document not shown yet that the load in flight was started from (page NULL: none). */
+	struct view_aside aside;
+	/* Set while the navigation being started is one the document being made asked for, which is then kept aside. */
+	int navigation_aside;
 	/* The page published to the window registry and not yet shown (NULL: none); only compared by address. */
 	struct page *opener_page;
 	/* The published page whose first scripts run inside the call that loads it (NULL: none). */
@@ -947,6 +971,9 @@ static void view_document_arrived(void *context, struct net_request *request);
 static void view_document_progress(void *context, struct net_request *request);
 static void view_document_none(struct browser_view *view, int error, const char *reason);
 static void view_document_downloaded(struct browser_view *view);
+static void view_aside_take(struct browser_view *view, struct view_aside *aside);
+static void view_aside_return(struct browser_view *view);
+static void view_aside_drop(struct browser_view *view);
 static char *view_document_drop(struct browser_view *view);
 static void view_form_stopped(struct browser_view *view, const char *rules, const char *stopped);
 static void view_arrival_head(struct browser_view *view, struct net_request *request, const struct net_progress *progress);
@@ -1125,6 +1152,7 @@ static int view_selecting_release(struct browser_view *view, float x, float y, i
 static void view_follow_link(struct browser_view *view, const char *href, const char *referrer, int referrer_policy, const char *initiator, const struct bind_post *post);
 static int view_refuses_top_data(struct browser_view *view, const char *href);
 static int view_link_runs_script(const char *href);
+static int view_refuses_scheme(struct browser_view *view, const char *from, const char *href, int shown);
 static void view_before_unload(struct browser_view *view);
 static int view_key_default(struct browser_view *view, const char *key, const char *text, int repeat, uint32_t modifiers);
 static int view_key_action(const char *key, int repeat, uint32_t modifiers);
@@ -2690,9 +2718,19 @@ view_over_timeout(
 {
 	uint64_t now;
 
-	/* No scroll since the pointer was told. */
-	if (view->over_due == 0)
+	/* Nothing waits yet. */
+	if (view->over_due == 0) {
+		/* No page, or no mouse that rests over it. */
+		if (view->page == NULL || !view->pointer_inside || view->pointer_tapped)
+			return -1;
+
+		/* The frame drawn after the last round laid the page out: another round notes that soon, whatever else comes. */
+		if (view->page->layout_serial != view->over_layout)
+			return (int)(VIEW_OVER_LAYOUT_NS / 1000000U);
+
+		/* Nothing came under the pointer since it was told. */
 		return -1;
+	}
 
 	/* Up to the next millisecond. */
 	now = wb_os_monotonic_ns();
@@ -3098,7 +3136,7 @@ browser_view_scroll_to(
 
 	/* The new place, within the document. */
 	before = view->scroll_y;
-	view->scroll_y = layout_from_px((float)y);
+	view->scroll_y = layout_place_from_px((float)y);
 	view_clamp_scroll(view, 1);
 
 	/* A change is drawn again. */
@@ -4907,6 +4945,7 @@ browser_view_wheel(
 	uint32_t modifiers)
 {
 	struct page_pointer pointer;
+	layout_unit before;
 	int canceled;
 	int error;
 	int routed;
@@ -4989,8 +5028,11 @@ browser_view_wheel(
 	if (canceled || scrolled)
 		return 0;
 
-	/* The scroll, by the vertical distance (the page does not scroll sideways yet). */
+	/* The scroll, by the vertical distance (the page does not scroll sideways yet); the turns after one that moved it are the page's too. */
+	before = view->scroll_y;
 	view_user_scroll(view, layout_from_px(delta_y));
+	if (view->page != NULL && view->scroll_y != before)
+		view->page->wheel_latch = &view->page->document->node;
 
 	/* Succeeded: the wheel is carried out. */
 	return 0;
@@ -7395,7 +7437,7 @@ view_render_place(
 
 		/* The place goes with the content the page moved its scroll for since it was placed. */
 		y += (commit->scroll_held - draw->y_held) * commit->scale;
-		layout = view_scroll_clamped(layout_from_px((float)y), commit->document_height, commit->height);
+		layout = view_scroll_clamped(layout_place_from_px((float)y), commit->document_height, commit->height);
 	}
 	over = commit->overscroll;
 	if (placed_over)
@@ -8857,6 +8899,10 @@ view_opener_settle(
 	if (view->opener_page == view->parsing || view->opener_page == view->finishing)
 		return;
 
+	/* So may one be that waits for what the load it started brings. */
+	if (view->opener_page == view->aside.page)
+		return;
+
 	/* Clears the remembered address and notifies the registry. */
 	view->opener_page = NULL;
 	page_left = 0;
@@ -10016,8 +10062,8 @@ view_restore_give(
 /*
  * Gives a page about to load at url for a step of the history gone to what
  * that step left: its document's entries, before any script runs, at its
- * entry of number entry (-1: the one left at), and where it was scrolled when
- * it goes to the entry left at.  whole is zero to give no entries and no
+ * entry of number entry (-1: the one left at), and where that entry was
+ * scrolled when it was left.  whole is zero to give no entries and no
  * states, only the scroll restoration mode and the place.
  */
 static void
@@ -10033,8 +10079,11 @@ view_left_give(
 	const struct view_left *left;
 	const char *expected;
 	const char *entry_url;
+	double place_x;
+	double place_y;
 	int at;
 	int current;
+	int placed;
 	int same;
 	int error;
 
@@ -10068,16 +10117,21 @@ view_left_give(
 	if (error != 0 && view->callbacks.script_error != NULL)
 		view->callbacks.script_error(view->callbacks.context, view, error);
 
-	/* The place was that of the entry left at: another starts at the top. */
-	if (at >= 0) {
+	/* The place the step was left at is that of the entry it was left at: another has its own, or starts at the top. */
+	place_x = left->scroll_x;
+	place_y = left->scroll_y;
+	current = 1;
+	if (at >= 0)
 		current = bind_history_copy_current(left->copy, (uint32_t)at);
-		if (!current)
+	if (!current) {
+		placed = bind_window_history_place(page->window, &place_x, &place_y);
+		if (!placed)
 			return;
 	}
 
 	/* The place, in the device pixels of the view's scale now, which the new page has. */
-	page->restore_x = left->scroll_x * view->device_scale;
-	page->restore_y = left->scroll_y * view->device_scale;
+	page->restore_x = place_x * view->device_scale;
+	page->restore_y = place_y * view->device_scale;
 	page->restore_pending = 1;
 }
 
@@ -10642,6 +10696,7 @@ view_start_request(
 {
 	struct net_send send;
 	struct wb_buffer headers;
+	struct view_aside aside;
 	const char *origin;
 	char *copy;
 	int web;
@@ -10650,8 +10705,15 @@ view_start_request(
 	/* The document after the blank page a view begins with takes its place. */
 	view_blank_step(view, &step, &history_index);
 
+	/* A document being made whose script asks for the load is kept, for an answer that brings no document. */
+	memset(&aside, 0, sizeof(aside));
+	if (view->navigation_aside)
+		view_aside_take(view, &aside);
+	view->navigation_aside = 0;
+
 	/* One load at a time, which takes the place of one that was stopped. */
 	view_stop_load(view, 0);
+	view->aside = aside;
 	free(view->stopped_path);
 	view->stopped_path = NULL;
 
@@ -10797,6 +10859,7 @@ view_document_arrived(
 	if (view->parsing != NULL && (error == EILSEQ || error == ECONNRESET || error == ETIMEDOUT)) {
 		free(view->pending_rules);
 		view->pending_rules = NULL;
+		view_aside_drop(view);
 		view_arrival_cut_short(view);
 		return;
 	}
@@ -10819,7 +10882,8 @@ view_document_arrived(
 
 	/* A request that failed leaves the page shown. */
 	if (error != 0) {
-		/* What was parsed of it as it came goes too; the page shown stays. */
+		/* What was parsed of it as it came goes too, and the document that asked for it; the page shown stays. */
+		view_aside_drop(view);
 		if (view->parsing != NULL) {
 			view_prefetch_clear(view);
 			view_parse_discard(view);
@@ -10871,6 +10935,9 @@ view_document_arrived(
 		view_document_none(view, kept, reason);
 		return;
 	}
+
+	/* A document takes the place of the one that asked for it, which is not shown any more. */
+	view_aside_drop(view);
 	mime = wb_buffer_string(&response->content_type);
 	mime_length = response->content_type.length;
 	view->arrived_no_store = response->no_store;
@@ -10951,8 +11018,8 @@ view_document_none(
 	/* Nothing read of it as it came goes on. */
 	path = view_document_drop(view);
 
-	/* With no page to leave shown (a view's first), the load says why the view shows none. */
-	if (view->page == NULL)
+	/* With no page to leave shown (a view's first) nor one to show after all, the load says why the view shows none. */
+	if (view->page == NULL && view->parsing == NULL && view->finishing == NULL)
 		view_failed(view, path, error, reason);
 	else
 		view_tell_load(view, BROWSER_LOAD_STOPPED, path, 0, "");
@@ -10974,7 +11041,7 @@ view_document_downloaded(
 	free(path);
 }
 
-/* Lets go of what a load that brings no document kept, and gives its location, which the caller frees. */
+/* Lets go of what a load that brings no document kept, and gives its location, which the caller frees; the document that asked for it goes on. */
 static char *
 view_document_drop(
 	struct browser_view *view)
@@ -10989,8 +11056,109 @@ view_document_drop(
 	free(view->pending_referrer);
 	view->pending_referrer = NULL;
 
+	/* The document not shown yet whose script asked for the load is made on, to be shown. */
+	view_aside_return(view);
+
 	/* The location the load was of. */
 	return path;
+}
+
+/*
+ * Takes the document being made from the view, for a load its script asked
+ * for to be started (aside is left as it is when none is made).
+ */
+static void
+view_aside_take(
+	struct browser_view *view,
+	struct view_aside *aside)
+{
+	/* The one being parsed, whose step is still the load's.  What was fetched ahead for it goes: its page asks for it once its parse goes on. */
+	if (view->parsing != NULL) {
+		aside->page = view->parsing;
+		aside->url = view->parsing_url;
+		aside->step = view->pending_step;
+		aside->index = view->pending_index;
+		aside->parsing = 1;
+		view->parsing = NULL;
+		view->parsing_url = NULL;
+		view_prefetch_clear(view);
+	}
+
+	/* Else the one that waits for its sheets. */
+	if (view->finishing != NULL) {
+		aside->page = view->finishing;
+		aside->url = view->finishing_url;
+		aside->step = view->finishing_step;
+		aside->index = view->finishing_index;
+		view->finishing = NULL;
+		view->finishing_url = NULL;
+	}
+
+	/* None is made. */
+	if (aside->page == NULL)
+		return;
+
+	/* The location its load was asked for and what that load posted stay its own. */
+	aside->path = view->pending_path;
+	aside->post = view->pending_post;
+	view->pending_path = NULL;
+	memset(&view->pending_post, 0, sizeof(view->pending_post));
+}
+
+/* Goes on with the document kept aside, whose script's load brought no document: it is shown as any that arrived. */
+static void
+view_aside_return(
+	struct browser_view *view)
+{
+	struct view_aside *aside;
+
+	/* None is kept. */
+	aside = &view->aside;
+	if (aside->page == NULL)
+		return;
+
+	/* Its parse goes on to the end of what came of it, or it waits for its sheets again. */
+	if (aside->parsing) {
+		view->parsing = aside->page;
+		view->parsing_url = aside->url;
+		view->source_complete = 1;
+		view->pending_step = aside->step;
+		view->pending_index = aside->index;
+	} else {
+		view->finishing = aside->page;
+		view->finishing_url = aside->url;
+		view->finishing_step = aside->step;
+		view->finishing_index = aside->index;
+		view->finishing_since = view_clock();
+	}
+
+	/* Its load is the view's again. */
+	view->pending_path = aside->path;
+	view_post_release(&view->pending_post);
+	view->pending_post = aside->post;
+	view->leaving_scripted = aside->leaving_scripted;
+	view->leaving_program = aside->leaving_program;
+	memset(aside, 0, sizeof(*aside));
+}
+
+/* Lets the document kept aside go, if any. */
+static void
+view_aside_drop(
+	struct browser_view *view)
+{
+	struct view_aside *aside;
+
+	/* None is kept. */
+	aside = &view->aside;
+	if (aside->page == NULL)
+		return;
+
+	/* Its page, and what was kept of its load. */
+	page_destroy(aside->page);
+	free(aside->url);
+	free(aside->path);
+	view_post_release(&aside->post);
+	memset(aside, 0, sizeof(*aside));
 }
 
 /*
@@ -13489,8 +13657,9 @@ view_stop_load(
 	struct browser_view *view,
 	int report)
 {
-	/* What was handed on to a load goes with it. */
+	/* What was handed on to a load goes with it, and so does the document whose script asked for it. */
 	view_left_drop(&view->pending_left);
+	view_aside_drop(view);
 
 	/* The headers of a document that arrived are no longer wanted, nor what came of one still coming. */
 	free(view->arrived_headers);
@@ -13891,7 +14060,7 @@ view_take_scroll(
 {
 	/* The place. */
 	view->page->scroll_requested = 0;
-	view->scroll_y = layout_from_px((float)view->page->scroll_y);
+	view->scroll_y = layout_place_from_px((float)view->page->scroll_y);
 
 	/* The part that kept what is shown where it was, in CSS pixels (a change of the scale leaves the sum as it is). */
 	view->scroll_held += view->page->scroll_held / view->device_scale;
@@ -16223,6 +16392,12 @@ view_script_open(
 		return;
 	}
 
+	/* Nor a URL of a scheme that no view opens, whose window would stay empty. */
+	if (view_refuses_scheme(view, asked.base, asked.url, 0)) {
+		bind_open_request_release(&asked);
+		return;
+	}
+
 	/* A document that is not a local file opens no local file (the console says so, as other browsers do); it is the asking document that counts, not the top's. */
 	if (!page_may_open(asked.base, asked.url)) {
 		wb_buffer_init(&line);
@@ -17181,15 +17356,34 @@ static void
 view_parse_navigation(
 	struct browser_view *view)
 {
+	int scripted;
+	int program;
+
 	/* None is made, or its feed or its timers run now (the round after them carries it out). */
 	if (view->parsing_feeding != NULL)
 		return;
+
+	/* A load it starts keeps the document for its answer (view_start_request clears the mark when it does). */
+	scripted = view->leaving_scripted;
+	program = view->leaving_program;
+	view->navigation_aside = 1;
 	if (view->parsing != NULL && bind_navigation_pending(view->parsing->window))
 		view_script_navigation_of(view, view->parsing, view->parsing_url, view->pending_step == VIEW_STEP_KEEP ? VIEW_STEP_REPLACE : view->pending_step,
 		    view->pending_index);
 	else if (view->finishing != NULL && bind_navigation_pending(view->finishing->window))
 		view_script_navigation_of(view, view->finishing, view->finishing_url,
 		    view->finishing_step == VIEW_STEP_KEEP ? VIEW_STEP_REPLACE : view->finishing_step, view->finishing_index);
+
+	/* How the document's own load was started is kept with it. */
+	if (!view->navigation_aside) {
+		view->aside.leaving_scripted = scripted;
+		view->aside.leaving_program = program;
+	}
+	view->navigation_aside = 0;
+
+	/* A load that could not be started brings no answer to wait for. */
+	if (view->pending == NULL)
+		view_aside_drop(view);
 }
 
 /*
@@ -17291,6 +17485,15 @@ view_script_navigation_of(
 	if (view->callbacks.link != NULL)
 		policy = view->callbacks.link(view->callbacks.context, view, location);
 	if (policy != BROWSER_POLICY_ALLOW) {
+		free(rules);
+		free(post);
+		free(location);
+		wb_buffer_release(&given);
+		return;
+	}
+
+	/* One of a scheme that no view opens leaves the page, or the page on its way, as it is. */
+	if (view_refuses_scheme(view, from, location, page == view->page)) {
 		free(rules);
 		free(post);
 		free(location);
@@ -17402,9 +17605,75 @@ view_follow_link(
 	if (view->callbacks.link != NULL)
 		policy = view->callbacks.link(view->callbacks.context, view, href);
 
+	/* A refused one goes nowhere. */
+	if (policy != BROWSER_POLICY_ALLOW)
+		return;
+
+	/* Nor does one of a scheme that no view opens. */
+	if (view_refuses_scheme(view, view->path, href, 1))
+		return;
+
 	/* An allowed link is followed. */
-	if (policy == BROWSER_POLICY_ALLOW)
-		(void)view_follow(view, href, 1, referrer, referrer_policy, initiator, post);
+	(void)view_follow(view, href, 1, referrer, referrer_policy, initiator, post);
+}
+
+/*
+ * Tells whether a location a page asks for (href, read against from) is of a
+ * scheme that no view opens: mailto:, tel:, an application's own.  The page
+ * stays, the program hears of no load and the console says so, as in other
+ * browsers; the page shown (shown) hears beforeunload, as it does before any
+ * navigation.
+ */
+static int
+view_refuses_scheme(
+	struct browser_view *view,
+	const char *from,
+	const char *href,
+	int shown)
+{
+	static const char *const opened[] = { "http", "https", "file", "data", "blob", "about", "javascript" };
+	struct wb_buffer path;
+	struct wb_buffer line;
+	struct net_url url;
+	size_t index;
+	int differs;
+	int local;
+	int error;
+
+	/* The whole location; a file's path, absolute or what is no URL, is opened (a drive's path, C:\x, would parse as a URL). */
+	wb_buffer_init(&path);
+	memset(&url, 0, sizeof(url));
+	local = 0;
+	error = page_resolve_document(from, href, &path);
+	if (error == 0)
+		local = wb_os_path_is_absolute(wb_buffer_string(&path));
+	if (error == 0 && !local)
+		error = net_url_parse(wb_buffer_string(&path), path.length, NULL, &url);
+	if (error != 0 || local) {
+		wb_buffer_release(&path);
+		return 0;
+	}
+
+	/* A scheme a view opens, or refuses on its own account. */
+	differs = 1;
+	for (index = 0; index < sizeof(opened) / sizeof(opened[0]) && differs != 0; index++)
+		differs = strcmp(url.scheme, opened[index]);
+	net_url_release(&url);
+	if (differs == 0) {
+		wb_buffer_release(&path);
+		return 0;
+	}
+
+	/* Refused, with the line other browsers write. */
+	wb_buffer_init(&line);
+	error = wb_buffer_printf(&line, "Failed to launch '%s' because the scheme does not have a registered handler.", wb_buffer_string(&path));
+	wb_buffer_release(&path);
+	if (shown)
+		view_before_unload(view);
+	if (error == 0)
+		view_console(view, 2, wb_buffer_string(&line), line.length);
+	wb_buffer_release(&line);
+	return 1;
 }
 
 /*

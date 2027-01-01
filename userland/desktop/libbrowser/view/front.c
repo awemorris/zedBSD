@@ -65,6 +65,12 @@
 /* How long the program waits at the view's end for the task that runs to end by itself, in milliseconds. */
 #define FRONT_CLOSE_WAIT_MS	1000U
 
+/* How long a navigation the program asks for waits for the task that runs to end by itself before that task is stopped, in milliseconds. */
+#define FRONT_LEAVE_WAIT_MS	1000U
+
+/* The stack of the thread that waits so long, in bytes. */
+#define FRONT_LEAVE_STACK	(128U * 1024U)
+
 /* The time between two frames a view commits at most when no present came (60 frames a second), in microseconds. */
 #define FRONT_FRAME_US		16667
 
@@ -238,6 +244,8 @@ struct front_item {
 	struct browser_open_request *open;
 	/* A drag from outside, copied with its lists and bytes in one block. */
 	struct browser_drop *drop;
+	/* The entry leaves the page (counted in leaves_sent as it is queued). */
+	int leaves;
 	int64_t pushed_us;
 	int64_t stamp_us;
 };
@@ -340,6 +348,13 @@ struct front_note {
  * written under the lock, read by any thread through __atomic
  * (view_front_input_waiting).  An input waits from its queuing until the
  * script thread has run it (or passed it over).
+ *
+ * The leaving thread (leaver) stops a task that holds up a navigation the
+ * program asked for.  Under lock: how many such entries were queued and
+ * begun (leaves_sent, leaves_begun; one waits while they differ), when the
+ * wait under way ends (leave_until_ns) and the thread's own end
+ * (leave_ending); leave_changed is signalled for each of them.
+ * leaver_started is the program's thread's alone.
  */
 struct view_front {
 	struct browser_view *view;
@@ -353,8 +368,16 @@ struct view_front {
 	int ending;
 	/* The script thread left its loop for the view's end (set under the lock; the program waits for it a moment). */
 	int closing;
-	/* The program is stopping the page's work (front_navigation) at the end: the script thread waits before it closes the view. */
+	/* The program is stopping the page's work (front_stop_work) at the end: the script thread waits before it closes the view. */
 	int stopping;
+	/* The navigations the program asked for and the thread that waits for the task before them. */
+	struct wb_thread leaver;
+	struct wb_cond leave_changed;
+	uint64_t leaves_sent;
+	uint64_t leaves_begun;
+	uint64_t leave_until_ns;
+	int leave_ending;
+	int leaver_started;
 	int created;
 	int error;
 	struct browser_view_options options;
@@ -453,7 +476,11 @@ static int front_input_demand(const struct front_item *item);
 static void front_input_settle(struct view_front *front, const struct wb_vector *taken, size_t index);
 static void front_unit_noted(void *context, int64_t length_us, int counted);
 static int front_scroll_superseded(const struct wb_vector *taken, size_t index);
-static void front_navigation(struct view_front *front);
+static void front_stop_work(struct view_front *front, uint32_t task);
+static int front_leave(struct browser_view *view, struct front_item *item);
+static void front_leave_begun(struct view_front *front);
+static void front_leave_end(struct view_front *front);
+static void front_leaver_run(void *argument);
 static void front_watch_pressed(struct browser_view *view, int pressed);
 static void front_abort_waits(struct view_front *front);
 static int front_note(struct view_front *front, struct front_note *note);
@@ -479,7 +506,7 @@ static void front_choose_file(void *context, struct browser_view *view, const st
 static int front_open_window(void *context, struct browser_view *view, const struct browser_open_request *request);
 static int front_fullscreen(void *context, struct browser_view *view, int on);
 static int front_resubmit(void *context, struct browser_view *view, uint64_t id);
-static int front_resubmit_push(struct browser_view *view, uint64_t id, int number);
+static int front_resubmit_push(struct browser_view *view, uint64_t id, int number, int leaves);
 static void front_focus_left(void *context, struct browser_view *view, int backward);
 static void front_drag_text(void *context, struct browser_view *view, const struct browser_clipboard_item *items, size_t count);
 static int front_drag_start(void *context, struct browser_view *view, const struct browser_drag *drag);
@@ -583,7 +610,10 @@ view_front_create(
 		error = wb_cond_init(&front->changed);
 	if (error == 0)
 		error = wb_cond_init(&front->answered);
+	if (error == 0)
+		error = wb_cond_init(&front->leave_changed);
 	if (error != 0) {
+		wb_cond_destroy(&front->leave_changed);
 		wb_cond_destroy(&front->answered);
 		wb_cond_destroy(&front->changed);
 		wb_mutex_destroy(&front->lock);
@@ -600,6 +630,7 @@ view_front_create(
 		stack = WB_SCRIPT_STACK_32;
 	error = wb_thread_start("browser-script", stack, front_run, front, &front->thread);
 	if (error != 0) {
+		wb_cond_destroy(&front->leave_changed);
 		wb_cond_destroy(&front->answered);
 		wb_cond_destroy(&front->changed);
 		wb_mutex_destroy(&front->lock);
@@ -625,6 +656,7 @@ view_front_create(
 	/* A view that could not be made ended its thread. */
 	if (error != 0) {
 		wb_thread_join(&front->thread);
+		wb_cond_destroy(&front->leave_changed);
 		wb_cond_destroy(&front->answered);
 		wb_cond_destroy(&front->changed);
 		wb_mutex_destroy(&front->lock);
@@ -656,10 +688,14 @@ view_front_destroy(
 	uint64_t until;
 	uint64_t now;
 	uint32_t left;
+	uint32_t task;
 	int stop;
 
-	/* The end, which the script thread sees before any entry left. */
+	/* No task is stopped for a navigation any more: the end has a wait of its own. */
 	front = view_front_of(view);
+	front_leave_end(front);
+
+	/* The end, which the script thread sees before any entry left. */
 	wb_mutex_lock(&front->lock);
 
 	portable_atomic_store(&front->ending, 1, PORTABLE_RELEASE);
@@ -684,7 +720,8 @@ view_front_destroy(
 
 	/* A task that did not end in time is stopped where it is (its page hears nothing then), and the waits are woken. */
 	if (stop) {
-		front_navigation(front);
+		task = vm_agent_task_current(&front->agent);
+		front_stop_work(front, task);
 		wb_mutex_lock(&front->lock);
 
 		front->stopping = 0;
@@ -714,6 +751,7 @@ view_front_destroy(
 	front_snapshot_free(&front->published);
 	front_snapshot_free(&front->shown);
 	view_commit_release(front->latest);
+	wb_cond_destroy(&front->leave_changed);
 	wb_cond_destroy(&front->answered);
 	wb_cond_destroy(&front->changed);
 	wb_mutex_destroy(&front->lock);
@@ -764,9 +802,8 @@ view_front_load(
 	if (item.text == NULL)
 		return ENOMEM;
 
-	/* The page shown goes away: its work stops first. */
-	front_navigation(view_front_of(view));
-	error = front_push(view, &item);
+	/* The page shown may go away: the task it runs ends first. */
+	error = front_leave(view, &item);
 	if (error != 0)
 		return error;
 
@@ -790,9 +827,8 @@ view_front_open(
 	if (item.open == NULL)
 		return ENOMEM;
 
-	/* The page shown goes away: its work stops first. */
-	front_navigation(view_front_of(view));
-	error = front_push(view, &item);
+	/* The page shown may go away: the task it runs ends first. */
+	error = front_leave(view, &item);
 	if (error != 0)
 		return error;
 
@@ -824,9 +860,9 @@ view_front_go(
 	item.number = steps;
 
 	/*
-	 * A step among the page's own entries leaves the page and what it does;
-	 * one that leaves the document, or a reload, stops its work first.  A
-	 * reload that only asks whether to send a POST again leaves it working.
+	 * A step among the page's own entries leaves the page and what it does,
+	 * as does a reload that only asks whether to send a POST again; one that
+	 * leaves the document, or a reload, waits only so long for its task.
 	 */
 	shown = view_front_snapshot(view);
 	moves = steps;
@@ -836,8 +872,9 @@ view_front_go(
 		moves = shown->reach.forward;
 	within = view_reach_within(&shown->reach, moves);
 	if (!within && (steps != 0 || !shown->resubmits))
-		front_navigation(view_front_of(view));
-	error = front_push(view, &item);
+		error = front_leave(view, &item);
+	else
+		error = front_push(view, &item);
 	if (error != 0)
 		return error;
 
@@ -920,19 +957,20 @@ view_front_resubmit_answer(
 {
 	const struct view_snapshot *shown;
 	int number;
+	int leaves;
 	int error;
 
-	/* A POST sent again is a navigation, which stops the page's work first as a reload does. */
+	/* A POST sent again is a navigation, which waits only so long for the page's task as a reload does. */
 	number = 0;
+	leaves = 0;
 	shown = view_front_snapshot(view);
 	if (again) {
 		number = 1;
-		if (shown->resubmits)
-			front_navigation(view_front_of(view));
+		leaves = shown->resubmits;
 	}
 
 	/* The entry. */
-	error = front_resubmit_push(view, id, number);
+	error = front_resubmit_push(view, id, number, leaves);
 	if (error != 0)
 		return ENOMEM;
 
@@ -940,12 +978,13 @@ view_front_resubmit_answer(
 	return 0;
 }
 
-/* Queues an answer about a resubmit question: 1 to send again, 0 not to, -1 when the program could not ask. */
+/* Queues an answer about a resubmit question: 1 to send again (leaves: the page is left by it), 0 not to, -1 when the program could not ask. */
 static int
 front_resubmit_push(
 	struct browser_view *view,
 	uint64_t id,
-	int number)
+	int number,
+	int leaves)
 {
 	struct front_item item;
 	int error;
@@ -955,7 +994,10 @@ front_resubmit_push(
 	item.kind = FRONT_RESUBMIT;
 	item.sequence = id;
 	item.number = number;
-	error = front_push(view, &item);
+	if (leaves)
+		error = front_leave(view, &item);
+	else
+		error = front_push(view, &item);
 	if (error != 0)
 		return error;
 
@@ -1923,7 +1965,7 @@ view_front_script_busy(
 
 /*
  * Ends the task of the view's pages of a number, from the program's
- * thread, as a navigation ends the page's (front_navigation) but leaving
+ * thread, as front_stop_work ends the page's for a navigation but leaving
  * the page: the task leaves at the engine's next look, and what it waits
  * for (a synchronous XMLHttpRequest, a parser's script) is woken.  Only
  * the agent that runs the task is asked (task numbers are the process's):
@@ -2898,6 +2940,12 @@ front_loop(
 
 				/* The entry, with when the program made it; what it did with the focus is told as it ends, so that what is typed later is not taken for older. */
 				view_set_input_time(front->view, item->pushed_us);
+
+				/* One that leaves the page has waited for the task before it: that is over as the entry's own task begins. */
+				if (item->leaves)
+					front_leave_begun(front);
+
+				/* The entry's task. */
 				unit = vm_agent_unit_begin(&front->agent, 0);
 				front_execute(front, item);
 				vm_agent_unit_end(unit);
@@ -4313,6 +4361,14 @@ front_push(
 	if (error == 0)
 		wb_cond_signal(&front->changed);
 
+	/* An entry that leaves the page is counted; the first to wait begins the wait for the page's task. */
+	if (error == 0 && item->leaves) {
+		if (front->leaves_sent == front->leaves_begun)
+			front->leave_until_ns = wb_os_monotonic_ns() + (uint64_t)FRONT_LEAVE_WAIT_MS * 1000000U;
+		front->leaves_sent++;
+		wb_cond_signal(&front->leave_changed);
+	}
+
 	/* A placement is the drawing's at once: what the program placed last, and its number (the drawing thread draws it before this thread runs it). */
 	placed = 0;
 	if (!merged && error == 0 && item->kind == FRONT_SCROLL_TO) {
@@ -4514,27 +4570,154 @@ front_unit_noted(
 }
 
 /*
- * Stops the work of the page shown, from the program's thread, before a
- * navigation or the view's end: the task that runs is asked to end, and a
- * request the script thread waits for (a synchronous XMLHttpRequest, a
- * parser's script) is woken.
+ * Queues an entry that leaves the page shown, from the program's thread.
+ * HTML has the navigation wait for the task that runs, as a task of its own
+ * does: the page may stay (an answer with no document, a file saved, a place
+ * in the same document), and else its beforeunload and pagehide follow.  A
+ * task that does not end in FRONT_LEAVE_WAIT_MS is stopped, so that the
+ * person can leave any page.  Reports 0, or front_push's error.
  */
-static void
-front_navigation(
-	struct view_front *front)
+static int
+front_leave(
+	struct browser_view *view,
+	struct front_item *item)
 {
+	struct view_front *front;
 	uint32_t task;
+	int error;
 
-	/* The task that runs now, whatever it is. */
+	/* The task that runs now, before the entry makes one. */
+	front = view_front_of(view);
 	task = vm_agent_task_current(&front->agent);
-	vm_agent_request_termination(&front->agent, task);
-
-	/* The requests it waits for. */
-	front_abort_waits(front);
 
 	/* The lines of the times of the page's loading: what is shown now no longer counts as standing still. */
 	if (front->watch != NULL)
 		view_watch_left(front->watch);
+
+	/* The entry, counted. */
+	item->leaves = 1;
+	error = front_push(view, item);
+	if (error != 0)
+		return error;
+
+	/* The thread that waits for the task, from the first time there is one; without it the task is stopped now. */
+	if (task != 0U && !front->leaver_started) {
+		error = wb_thread_start("browser-leave", FRONT_LEAVE_STACK, front_leaver_run, front, &front->leaver);
+		if (error == 0)
+			front->leaver_started = 1;
+		else
+			front_stop_work(front, task);
+	}
+
+	/* Succeeded: the entry is queued. */
+	return 0;
+}
+
+/* Notes, on the script thread, that an entry that leaves the page begins: no task is stopped for it any more. */
+static void
+front_leave_begun(
+	struct view_front *front)
+{
+	/* One fewer waits; the next has its whole time. */
+	wb_mutex_lock(&front->lock);
+
+	front->leaves_begun++;
+	front->leave_until_ns = wb_os_monotonic_ns() + (uint64_t)FRONT_LEAVE_WAIT_MS * 1000000U;
+	wb_cond_signal(&front->leave_changed);
+
+	wb_mutex_unlock(&front->lock);
+}
+
+/* Ends the thread that waits for the tasks before navigations, from the program's thread. */
+static void
+front_leave_end(
+	struct view_front *front)
+{
+	/* A view that never needed it. */
+	if (!front->leaver_started)
+		return;
+
+	/* Its end, which it sees at once. */
+	wb_mutex_lock(&front->lock);
+
+	front->leave_ending = 1;
+	wb_cond_signal(&front->leave_changed);
+
+	wb_mutex_unlock(&front->lock);
+
+	wb_thread_join(&front->leaver);
+	front->leaver_started = 0;
+}
+
+/*
+ * The leaving thread: while an entry that leaves the page waits for the
+ * script thread, stops the task that runs each time the entry has waited
+ * FRONT_LEAVE_WAIT_MS more.  A task is asked by its number, so one that
+ * ended meanwhile, or the entry's own, is never stopped for another.
+ */
+static void
+front_leaver_run(
+	void *argument)
+{
+	struct view_front *front;
+	uint64_t now;
+	uint32_t left;
+	uint32_t task;
+
+	/* The front, whose lock is held but while a task is stopped or a wait goes on. */
+	front = argument;
+	wb_mutex_lock(&front->lock);
+
+	/* Wait after wait, until the view's end. */
+	while (!front->leave_ending) {
+		/* Nothing waits. */
+		if (front->leaves_sent == front->leaves_begun) {
+			wb_cond_wait(&front->leave_changed, &front->lock);
+			continue;
+		}
+
+		/* The rest of the entry's time. */
+		now = wb_os_monotonic_ns();
+		if (now < front->leave_until_ns) {
+			left = (uint32_t)((front->leave_until_ns - now + 999999U) / 1000000U);
+			(void)wb_cond_wait_for(&front->leave_changed, &front->lock, left);
+			continue;
+		}
+
+		/* The time is over: the task read while the entry waits is not the entry's own.  The entry waits again. */
+		front->leave_until_ns = now + (uint64_t)FRONT_LEAVE_WAIT_MS * 1000000U;
+		task = vm_agent_task_current(&front->agent);
+
+		wb_mutex_unlock(&front->lock);
+
+		/* Stopped without the lock, which the loader's news take. */
+		if (task != 0U)
+			front_stop_work(front, task);
+
+		/* The next look. */
+		wb_mutex_lock(&front->lock);
+	}
+
+	wb_mutex_unlock(&front->lock);
+}
+
+/*
+ * Stops the work of the page shown, from the leaving thread for a navigation
+ * that has waited its time, or from the program's thread at the view's end:
+ * the task of a number (0: none runs) is asked to end, and a request the
+ * script thread waits for (a synchronous XMLHttpRequest, a parser's script)
+ * is woken.
+ */
+static void
+front_stop_work(
+	struct view_front *front,
+	uint32_t task)
+{
+	/* The task, if it still runs. */
+	vm_agent_request_termination(&front->agent, task);
+
+	/* The requests it waits for. */
+	front_abort_waits(front);
 }
 
 /* Tells the lines of the times of the page's loading, on the program's thread, of a press that is about to be queued: what is shown stands still from now. */
@@ -5764,7 +5947,7 @@ front_tell(
 		/* A program that cannot ask is answered for, so that the console says why nothing is sent. */
 		error = calls->resubmit(calls->context, view, note->id);
 		if (error != 0 && note->id != 0)
-			(void)front_resubmit_push(view, note->id, -1);
+			(void)front_resubmit_push(view, note->id, -1, 0);
 		break;
 	case FRONT_NOTE_CLIPBOARD:
 		if (calls->clipboard == NULL)

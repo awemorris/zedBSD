@@ -257,6 +257,7 @@ EOF
 check gone-field gone.html "x,ArrowDown,Enter" <<'EOF'
 keydown [x]
 input [x] typed
+change [x]
 gone
 keydown [ArrowDown]
 keydown [Enter]

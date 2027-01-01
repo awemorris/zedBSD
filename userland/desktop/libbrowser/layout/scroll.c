@@ -32,8 +32,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The most nested boxes searched. */
-#define SCROLL_DEPTH	256
+/* The most nested boxes searched: as deep as the layout's other walks go. */
+#define SCROLL_DEPTH	LAYOUT_DEPTH_MAX
 
 /*
  * One measure of what a box scrolls over (layout_scroll_measure): the box
@@ -139,8 +139,8 @@ layout_scroll_apply(
 			wb_vector_release(&containers);
 			return error;
 		}
-		dx = -layout_from_px((float)x);
-		dy = -layout_from_px((float)y);
+		dx = -layout_place_from_px((float)x);
+		dy = -layout_place_from_px((float)y);
 		scroll_shift((struct layout_box *)box, box, dx, dy, 0, 0);
 
 		/*
@@ -590,8 +590,8 @@ scroll_clamp(
 	*y += (double)layout_to_px(moved);
 
 	/* The distance within the range from the scroll origin, compared in layout units. */
-	at_x = layout_from_px((float)*x);
-	at_y = layout_from_px((float)*y);
+	at_x = layout_place_from_px((float)*x);
+	at_y = layout_place_from_px((float)*y);
 	held_x = scroll_within(at_x, range_x, extent.flip_x);
 	held_y = scroll_within(at_y, range_y, extent.flip_y);
 	if (held_x == at_x && held_y == at_y && moved == 0)

@@ -2146,15 +2146,13 @@ window_script_run(
 		return vm_pin_return(window->realm->heap, mark, status);
 	}
 
-	/* Running out of memory stops the page; say which script it was. */
-	if (status == ENOMEM) {
-		window_report_internal(window, status, name);
-		return vm_pin_return(window->realm->heap, mark, status);
-	}
-
-	/* Any other failure (the engine reached a limit it cannot report as an exception) ends the script; say so. */
+	/* Any other failure (memory ran out, or the engine reached a limit it cannot report as an exception) ends the script; say so. */
 	if (status != 0)
 		window_report_internal(window, status, name);
+
+	/* A worker out of memory ends, and its owner hears of it; a page goes on without the script. */
+	if (status == ENOMEM && window->worker)
+		return vm_pin_return(window->realm->heap, mark, status);
 
 	/* The microtasks the script queued. */
 	status = bind_checkpoint_covered(cover, window);
@@ -2508,8 +2506,12 @@ window_jobs_run(
 
 	/* Observers that wait with no notification queued (its microtask was dropped) get one. */
 	status = bind_mutation_requeue(window);
-	if (status == 0)
+	if (status == 0) {
+		/* A job that ran out of memory was said when it ended, and the rest ran: only a worker ends for it. */
 		status = vm_run_jobs_covered(cover, window->realm, window_report_job, window_report_job_failure, window);
+		if (status == ENOMEM && !window->worker)
+			status = 0;
+	}
 
 	/* The queue is empty after a run, so no notification microtask is queued any more. */
 	bind_mutation_dropped(window, 1);
@@ -2555,9 +2557,11 @@ bind_window_terminated(
 /*
  * Settles how a call into script ended for a caller that goes on with its
  * task: an exception is reported, a task asked to end is noted, and any other
- * error is said as an InternalError naming the callback (running out of
- * memory only by the outermost caller, so that it is said once).  Returns 0 to
- * go on, or ENOMEM or VM_TERMINATED, which stop the task.
+ * error is said as an InternalError naming the callback.  Running out of
+ * memory ends the callback of a page as any other error does, but ends a
+ * worker (said by the outermost caller only, so that it is said once).
+ * Returns 0 to go on, or ENOMEM (a worker's) or VM_TERMINATED, which stop
+ * the task.
  */
 int
 bind_callback_status(
@@ -2584,8 +2588,8 @@ bind_callback_status(
 		return VM_TERMINATED;
 	}
 
-	/* Running out of memory stops the page; say what it stopped, unless a script around this call is stopped by it too and is said. */
-	if (status == ENOMEM) {
+	/* Running out of memory stops a worker; say what it stopped, unless a script around this call is stopped by it too and is said. */
+	if (status == ENOMEM && window->worker) {
 		depth = vm_script_depth(window->realm->heap);
 		if (depth == 0)
 			window_report_internal(window, status, name);

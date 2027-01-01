@@ -78,7 +78,13 @@ A write that would run past the end fails with
 and one to a read-only disk fails with
 .BR EROFS .
 When the last descriptor of a node opened for writing is closed, the kernel
-writes the cached data of the disk out.
+writes the cached data of the disk out, and
+.BR close (2)
+fails with the error of the disk, usually
+.BR EIO ,
+when the disk does not take all of it.
+The descriptor is closed all the same, and the kernel keeps the data and tries
+again later.
 .BR fsync (2)
 writes it out at once.
 .PP
@@ -161,6 +167,8 @@ one for a read-only disk with
 .BR EROFS ,
 and one for a file-backed disk with
 .BR EOPNOTSUPP .
+The cached data of the disk is written out first; what the disk does not take
+is discarded, and the kernel log says so.
 While a file holds a reservation its reads and writes bypass the cache.
 .PP
 Other requests are passed to the disk's driver.

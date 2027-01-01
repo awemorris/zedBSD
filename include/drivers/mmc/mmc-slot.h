@@ -50,10 +50,11 @@ struct mmc_slot_config {
 };
 
 /*
- * Watches a slot whose card was brought up and published as disk.  The glue
+ * Watches a slot.  disk is the disk of the card that was brought up, or NULL
+ * for a slot without a card, whose disk is made when one is put in.  The glue
  * registers from the boot thread only.  Returns 0, EINVAL for a description
- * without check() or attach() or without a disk, or ENOSPC when every slot is
- * taken; the disk works either way.
+ * without check() or attach(), or ENOSPC when every slot is taken; a disk
+ * works either way.
  */
 int mmc_slot_register(const struct mmc_slot_config *config, struct disk *disk);
 

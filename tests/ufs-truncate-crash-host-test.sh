@@ -39,14 +39,24 @@ if ! build_test "$ROOT/tests/ufs-truncate-crash-host-test.c" "$WORK/crash" >"$WO
 	exit 1
 fi
 
-# One scenario, on a copy of the plain volume.
+# A volume whose journal is so small that a large file's truncate takes more
+# than one operation, for the scenarios that look between them.
+"$WORK/format" small "$WORK/small.img" || exit 1
+
+# One scenario, on a copy of its volume.
 cat > "$WORK/one.sh" <<'EOF'
 #!/bin/sh
 work=$1
 name=$2
 log=$work/$name.log
+image=$work/plain.img
+case $name in
+c1 | c2 | c5)
+	image=$work/small.img
+	;;
+esac
 if ! ASAN_OPTIONS=detect_leaks=0 CRASH_FSCK=$work/fsck CRASH_DUMP=$work/dump-$name.img \
-    timeout ${CRASH_TIMEOUT:-1800} "$work/crash" "$name" "$work/plain.img" >"$log" 2>&1; then
+    timeout ${CRASH_TIMEOUT:-1800} "$work/crash" "$name" "$image" >"$log" 2>&1; then
 	echo "$name: FAIL ($(grep -m 1 -E '^FAIL|ERROR|runtime error' "$log"))"
 	exit 1
 fi

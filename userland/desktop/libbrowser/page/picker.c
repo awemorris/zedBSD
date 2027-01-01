@@ -841,8 +841,8 @@ page_picker_place(
 	/* The element's box and the part of the page the view shows, in the page's document. */
 	rect.x += left;
 	rect.y += top;
-	view_x = layout_from_px((float)page->scroll_x);
-	view_y = layout_from_px((float)page->scroll_y);
+	view_x = layout_place_from_px((float)page->scroll_x);
+	view_y = layout_place_from_px((float)page->scroll_y);
 	view_width = (layout_unit)page->viewport_width * LAYOUT_UNIT;
 	view_height = (layout_unit)page->viewport_height * LAYOUT_UNIT;
 
@@ -1680,8 +1680,8 @@ picker_position(
 	layout_unit y;
 
 	picker = &page->picker;
-	view_x = layout_from_px((float)page->scroll_x);
-	view_y = layout_from_px((float)page->scroll_y);
+	view_x = layout_place_from_px((float)page->scroll_x);
+	view_y = layout_place_from_px((float)page->scroll_y);
 	view_width = (layout_unit)page->viewport_width * LAYOUT_UNIT;
 	view_height = (layout_unit)page->viewport_height * LAYOUT_UNIT;
 

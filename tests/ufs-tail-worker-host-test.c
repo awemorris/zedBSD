@@ -81,6 +81,10 @@ static void scenario_c15_commit(void);
 static void scenario_c17_other(void);
 static void scenario_c17_own(void);
 static void scenario_c17_busy(void);
+static void scenario_undo_failed(void);
+static void scenario_undo_unmount(void);
+static void leave_undo(void);
+static void check_undone(void);
 static void stall_request(const struct bio *bio, int error);
 static void arm_stall(void);
 static void wait_stalled(void);
@@ -110,6 +114,7 @@ static void create_empty(const char *name);
 static void unlink_name(const char *name);
 static ssize_t write_locked(struct inode *file, const void *data, size_t length, off_t offset);
 static void fill_volume(void);
+static void write_after_unlink(void);
 
 /* The scenarios by name. */
 static const struct scenario scenarios[] = {
@@ -122,7 +127,9 @@ static const struct scenario scenarios[] = {
 	{ "c15-commit", scenario_c15_commit },
 	{ "c17-other", scenario_c17_other },
 	{ "c17-own", scenario_c17_own },
-	{ "c17-busy", scenario_c17_busy }
+	{ "c17-busy", scenario_c17_busy },
+	{ "undo-failed", scenario_undo_failed },
+	{ "undo-unmount", scenario_undo_unmount }
 };
 
 /*
@@ -547,8 +554,8 @@ scenario_c15_commit(
 }
 
 /*
- * Scenario C17 (a): on a full volume, a write gets the room the worker makes
- * by freeing past another file's end.
+ * Scenario C17 (a): on a full volume, a write gets the room the worker makes,
+ * by freeing an unlinked file and by freeing past another file's end.
  */
 static void
 scenario_c17_other(
@@ -558,13 +565,17 @@ scenario_c17_other(
 	struct inode *file;
 	uint64_t waits;
 
+	write_after_unlink();
+
+	/* The worker is kept from the file's end from the first mount that holds it. */
 	prepare_big();
+	step_budget = 0;
 	mount_volume();
 	create_empty("w");
 	unmount_volume();
-	step_budget = 0;
 	mount_volume();
 	fill_volume();
+	CHECK(tails_held() == 1U);
 	file = find_file("w");
 	kern_memset(data, 0x55, sizeof(data));
 	waits = room_wait_count();
@@ -640,13 +651,15 @@ scenario_c17_busy(
 	uint64_t began;
 	ssize_t written;
 
+	/* The worker is kept from the file's end from the first mount that holds it. */
 	prepare_big();
+	step_budget = 0;
 	mount_volume();
 	create_empty("w");
 	unmount_volume();
-	step_budget = 0;
 	mount_volume();
 	fill_volume();
+	CHECK(tails_held() == 1U);
 	file = find_file("w");
 	waits = room_wait_count();
 	began = harness_milliseconds();
@@ -660,6 +673,86 @@ scenario_c17_busy(
 	step_budget = -1;
 	wait_held(0U);
 	unmount_volume();
+	fsck_image();
+}
+
+/*
+ * A write past a file's end allocates, its grown size reaches the disk, and
+ * then the write and the cut back to the old end both fail for memory: the
+ * file system gets the old size to the disk once there is memory.
+ */
+static void
+scenario_undo_failed(
+	void)
+{
+	leave_undo();
+	wait_held(0U);
+	CHECK(mount_sync_all() == 0);
+	unmount_volume();
+	check_undone();
+}
+
+/* The same when the volume is unmounted before the worker came to the file. */
+static void
+scenario_undo_unmount(
+	void)
+{
+	step_budget = 0;
+	leave_undo();
+	unmount_volume();
+	step_budget = -1;
+	check_undone();
+}
+
+/* Leaves the file "a" of a mounted volume cut back in memory alone, as the write path does. */
+static void
+leave_undo(
+	void)
+{
+	struct inode_data_extent extent;
+	struct inode *file;
+	off_t size;
+	int error;
+
+	/* The allocation, which a commit takes to the disk. */
+	mount_volume();
+	size = 3 * (off_t)BLOCK;
+	file = make_file("a", size);
+	CHECK(mount_sync_all() == 0);
+	mutex_lock(&file->i_io_lock);
+	CHECK(file->i_op->data_map(file, size, 8U * BLOCK, INODE_DATA_ALLOCATE, NULL, &extent) == 0);
+	CHECK(file->i_size > size);
+	mutex_unlock(&file->i_io_lock);
+	CHECK(mount_sync_all() == 0);
+	(void)buf_reclaim((size_t)1U << 30, 0);
+
+	/* The cut, for which there is no memory. */
+	mutex_lock(&file->i_io_lock);
+	read_error = ENOMEM;
+	error = file->i_op->truncate(file, size);
+	read_error = 0;
+	printf("the cut answered %d\n", error);
+	CHECK(error == ENOMEM);
+	file->i_size = size;
+	mutex_unlock(&file->i_io_lock);
+	inode_release(file);
+}
+
+/* The disk has the old size, and nothing for fsck. */
+static void
+check_undone(
+	void)
+{
+	struct inode *file;
+
+	mount_volume();
+	file = find_file("a");
+	printf("the size is %lld\n", (long long)file->i_size);
+	CHECK(file->i_size == 3 * (off_t)BLOCK);
+	inode_release(file);
+	wait_held(0U);
+	unmount_volume();
+	CHECK(image[SUPERBLOCK_CLEAN] != 0);
 	fsck_image();
 }
 
@@ -1165,4 +1258,42 @@ fill_volume(
 	CHECK(written == -ENOSPC || (written >= 0 && written < (ssize_t)BLOCK));
 	inode_release(file);
 	CHECK(mount_sync_all() == 0);
+}
+
+/*
+ * Writes on a full volume while the worker is at an unlinked file it has
+ * taken off its queue but has freed nothing of: the write gets its room.
+ */
+static void
+write_after_unlink(
+	void)
+{
+	static uint8_t data[BLOCK];
+	struct inode *file;
+	unsigned long releaser;
+	ssize_t written;
+
+	/* A full volume, with an empty file to write into. */
+	mount_volume();
+	create_empty("w");
+	fill_volume();
+	file = find_file("w");
+
+	/* The worker stops where it reads what the unlinked file holds. */
+	(void)buf_reclaim((size_t)1U << 30, 0);
+	arm_stall();
+	unlink_name("filler");
+	wait_stalled();
+
+	/* The write waits for the worker, which goes on a little later. */
+	start_release(&releaser);
+	written = write_locked(file, data, BLOCK, 0);
+	CHECK(pthread_join(releaser, NULL) == 0);
+	CHECK(written == (ssize_t)BLOCK);
+
+	/* Leaves the volume empty again. */
+	inode_release(file);
+	unlink_name("w");
+	unmount_volume();
+	fsck_image();
 }

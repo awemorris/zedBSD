@@ -791,7 +791,7 @@ snap_port_measure(
 		height = (double)layout_to_px(container->padding[CSS_TOP] + container->height + container->padding[CSS_BOTTOM]);
 
 		/* The range: what is scrolled over past the padding box, toward the end or back toward the start. */
-		layout_scroll_measure(container, layout_from_px((float)port->current[0]), layout_from_px((float)port->current[1]), &extent);
+		layout_scroll_measure(container, layout_place_from_px((float)port->current[0]), layout_place_from_px((float)port->current[1]), &extent);
 		range_x = (double)layout_to_px(extent.width) - width;
 		range_y = (double)layout_to_px(extent.height) - height;
 		if (range_x < 0.0)

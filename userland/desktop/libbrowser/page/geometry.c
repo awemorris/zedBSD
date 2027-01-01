@@ -161,6 +161,7 @@ static int geometry_tree_box(const struct layout_tree *tree, const struct layout
 static int geometry_tree_box_layout(const struct layout_tree *tree, const struct layout_box *first, struct dom_node *node, struct bind_box *box, int scroll);
 static int geometry_scroll_range(const struct layout_tree *tree, const struct dom_element *element, struct page_scroll_state *state, int person);
 static struct dom_node *geometry_list_select(struct dom_node *node);
+static int geometry_edges_into(const struct layout_box *box, double edges[4]);
 static int geometry_list_row(const struct layout_tree *tree, const struct layout_box *first, struct dom_node *select, struct dom_node *node, struct bind_box *box);
 static int geometry_list_inner(const struct layout_tree *tree, const struct layout_box *first, struct dom_node *select, double edges[4]);
 static double geometry_page_zoom(const struct page *page);
@@ -520,8 +521,8 @@ page_node_local_point(
 
 	/* The point in the layout's pixels, taken back, and in CSS pixels again. */
 	zoom = geometry_box_zoom(box);
-	point_x = layout_from_px((float)(*x * zoom));
-	point_y = layout_from_px((float)(*y * zoom));
+	point_x = layout_place_from_px((float)(*x * zoom));
+	point_y = layout_place_from_px((float)(*y * zoom));
 	found = layout_point_into(box, &point_x, &point_y);
 	if (!found)
 		return 0;
@@ -1038,15 +1039,70 @@ geometry_edges_map(
 		return;
 
 	/* In layout units, as the maps are. */
-	rect.x = layout_from_px((float)edges[0]);
-	rect.y = layout_from_px((float)edges[1]);
-	rect.width = layout_from_px((float)edges[2]) - rect.x;
-	rect.height = layout_from_px((float)edges[3]) - rect.y;
+	rect.x = layout_place_from_px((float)edges[0]);
+	rect.y = layout_place_from_px((float)edges[1]);
+	rect.width = layout_place_from_px((float)edges[2]) - rect.x;
+	rect.height = layout_place_from_px((float)edges[3]) - rect.y;
 	geometry_map_rect(box, end, &rect);
 	edges[0] = layout_to_px(rect.x);
 	edges[1] = layout_to_px(rect.y);
 	edges[2] = layout_to_px(rect.x + rect.width);
 	edges[3] = layout_to_px(rect.y + rect.height);
+}
+
+/*
+ * Moves a rectangle (left, top, right, bottom, in pixels) of the document a box is in back to where the box is laid out, the
+ * other way than geometry_edges_map does up to the tree's root: the bounds of where its corners come from.  Reports 0 when
+ * the box or one above it is scaled to nothing, so that no place in the box is anywhere.
+ */
+static int
+geometry_edges_into(
+	const struct layout_box *box,
+	double edges[4])
+{
+	struct layout_paint_map map;
+	const struct layout_box *up;
+	double from[4];
+	double place_x;
+	double place_y;
+	layout_unit x;
+	layout_unit y;
+	unsigned corner;
+	int mapped;
+	int inside;
+
+	/* One that nothing maps stays as it is. */
+	mapped = 0;
+	for (up = box; up != NULL; up = layout_map_above(up)) {
+		mapped = layout_paint_map(up, &map);
+		if (mapped)
+			break;
+	}
+	if (!mapped)
+		return 1;
+
+	/* Each corner (left or right, top or bottom), and the bounds of them. */
+	memcpy(from, edges, sizeof(from));
+	for (corner = 0; corner < 4U; corner++) {
+		x = layout_place_from_px((float)from[(corner & 1U) * 2U]);
+		y = layout_place_from_px((float)from[(corner & 2U) + 1U]);
+		inside = layout_point_into(box, &x, &y);
+		if (!inside)
+			return 0;
+		place_x = layout_to_px(x);
+		place_y = layout_to_px(y);
+		if (corner == 0U || place_x < edges[0])
+			edges[0] = place_x;
+		if (corner == 0U || place_y < edges[1])
+			edges[1] = place_y;
+		if (corner == 0U || place_x > edges[2])
+			edges[2] = place_x;
+		if (corner == 0U || place_y > edges[3])
+			edges[3] = place_y;
+	}
+
+	/* Succeeded: the rectangle is where the box is laid out. */
+	return 1;
 }
 
 /* Cuts a rectangle to what it shares with another (edges that touch share a line); 0 when nothing is shared. */
@@ -1074,30 +1130,29 @@ geometry_edges_meet(
 /*
  * What the top-level viewport shows of a document's viewport: clip (left, top, right, bottom, in the document's
  * viewport; bounded 0: no iframe and no frame of another agent cut it yet), any (0: none of it), top (the top-level
- * viewport is the page's own; 0 in a page a frame of another agent shows) and origin (where the document's viewport's
- * top left is in the top-level viewport, when top).
+ * viewport is the page's own; 0 in a page a frame of another agent shows) and view (the top-level viewport, grown by an
+ * observer's margins, in the document's viewport, when top).
  */
 struct geometry_seen {
 	double clip[4];
 	int bounded;
 	int any;
 	int top;
-	double origin[2];
+	double view[4];
 };
 
 /*
  * Cuts clip (the border box of the element of first) by the clipping boxes between it and root_box (NULL: the tree's
  * root), except the ones it escapes (fixed in the viewport: all; absolute or fixed in a box: up to its containing block), each grown by
- * scroll_margins (NULL: not grown; in the document's pixels, enlarged by each box's own zoom).  With painted nonzero, clip is where
- * the transforms below root_box put it, and so is what each box cuts it by; else no transform counts.  Reports 0 when nothing is
- * left; *reached is 0 when the element escapes the root.
+ * scroll_margins (NULL: not grown; in the document's pixels, enlarged by each box's own zoom).  The clip is where the transforms
+ * below root_box put it, and so is what each box cuts it by.  Reports 0 when nothing is left; *reached is 0 when the element
+ * escapes the root.
  */
 static int
 geometry_clip_up(
 	const struct layout_box *first,
 	const struct layout_box *root_box,
 	const struct bind_margins *scroll_margins,
-	int painted,
 	double clip[4],
 	int *reached)
 {
@@ -1144,8 +1199,7 @@ geometry_clip_up(
 				step[1] = -GEOMETRY_OPEN;
 				step[3] = GEOMETRY_OPEN;
 			}
-			if (painted)
-				geometry_edges_map(up, root_box, step);
+			geometry_edges_map(up, root_box, step);
 			ok = geometry_edges_meet(clip, step);
 		}
 		if (layout_fixed_to_viewport(up))
@@ -1174,6 +1228,7 @@ geometry_seen_step(
 	double sx;
 	double sy;
 	double zoom;
+	unsigned side;
 	int width;
 	int height;
 	int child;
@@ -1222,27 +1277,36 @@ geometry_seen_step(
 		edges[1] += layout_to_px(first->padding[CSS_TOP]);
 		edges[2] -= layout_to_px(first->padding[CSS_RIGHT]);
 		edges[3] -= layout_to_px(first->padding[CSS_BOTTOM]);
-		memcpy(clip, edges, sizeof(clip));
-		ok = geometry_clip_up(first, NULL, NULL, 0, clip, &reached);
 
-		/* In the document's viewport. */
-		edges[0] -= sx;
-		edges[2] -= sx;
-		edges[1] -= sy;
-		edges[3] -= sy;
-		clip[0] -= sx;
-		clip[2] -= sx;
-		clip[1] -= sy;
-		clip[3] -= sy;
+		/* What the boxes around the iframe leave of it, where their transforms put it in the document. */
+		memcpy(clip, edges, sizeof(clip));
+		geometry_edges_map(first, NULL, clip);
+		ok = geometry_clip_up(first, NULL, NULL, clip, &reached);
+
+		/* Cut by what is seen of the document, whose viewport is scrolled over it. */
+		for (side = 0; side < 4U; side += 2U) {
+			seen->clip[side] += sx;
+			seen->clip[side + 1U] += sy;
+			seen->view[side] += sx;
+			seen->view[side + 1U] += sy;
+		}
 		if (ok && seen->bounded)
 			ok = geometry_edges_meet(clip, seen->clip);
-		seen->clip[0] = clip[0] - edges[0];
-		seen->clip[1] = clip[1] - edges[1];
-		seen->clip[2] = clip[2] - edges[0];
-		seen->clip[3] = clip[3] - edges[1];
+
+		/* Back to where the iframe is laid out; the bounds of a turned one may be wider than it is. */
+		if (ok)
+			ok = geometry_edges_into(first, clip);
+		if (ok)
+			ok = geometry_edges_into(first, seen->view);
+		if (ok)
+			ok = geometry_edges_meet(clip, edges);
+
+		/* In the viewport of the document it holds. */
+		for (side = 0; side < 4U; side++) {
+			seen->clip[side] = clip[side] - edges[side & 1U];
+			seen->view[side] -= edges[side & 1U];
+		}
 		seen->bounded = 1;
-		seen->origin[0] += edges[0];
-		seen->origin[1] += edges[1];
 	}
 	if (!ok)
 		seen->any = 0;
@@ -1250,11 +1314,15 @@ geometry_seen_step(
 		geometry_child_return(page, &local);
 }
 
-/* Finds what the top-level viewport shows of a document of the page: its viewport as the iframes above it, and the page's own frame, cut it. */
+/*
+ * Finds what the top-level viewport, grown by margins (NULL: not grown), shows of a document of the page: its viewport as
+ * the iframes above it, and the page's own frame, cut it.
+ */
 static void
 geometry_document_seen(
 	struct page *page,
 	const struct dom_document *document,
+	const struct bind_margins *margins,
 	struct geometry_seen *seen)
 {
 	struct dom_element *chain[PAGE_FRAME_DEPTH + 1];
@@ -1266,6 +1334,12 @@ geometry_document_seen(
 	memset(seen, 0, sizeof(*seen));
 	seen->any = 1;
 	seen->top = !page->frame_seen_given;
+	if (seen->top) {
+		seen->view[2] = page->viewport_width;
+		seen->view[3] = page->viewport_height;
+		if (margins != NULL)
+			geometry_edges_grow(seen->view, margins);
+	}
 	if (page->frame_seen_given) {
 		memcpy(seen->clip, page->frame_seen, sizeof(seen->clip));
 		seen->bounded = 1;
@@ -1298,17 +1372,14 @@ page_frame_seen(
 	int *any)
 {
 	struct geometry_seen seen;
-	double view[4];
+	int met;
 
-	geometry_document_seen(page, element->node.document, &seen);
+	geometry_document_seen(page, element->node.document, NULL, &seen);
 	if (seen.any)
 		geometry_seen_step(page, element, &seen);
 	if (seen.any && seen.top) {
-		view[0] = -seen.origin[0];
-		view[1] = -seen.origin[1];
-		view[2] = page->viewport_width - seen.origin[0];
-		view[3] = page->viewport_height - seen.origin[1];
-		if (!geometry_edges_meet(seen.clip, view))
+		met = geometry_edges_meet(seen.clip, seen.view);
+		if (!met)
 			seen.any = 0;
 	}
 	*any = seen.any && seen.bounded;
@@ -1405,10 +1476,10 @@ geometry_uncovered(
 	struct layout_rect rect;
 	int covered;
 
-	rect.x = layout_from_px((float)edges[0]);
-	rect.y = layout_from_px((float)edges[1]);
-	rect.width = layout_from_px((float)edges[2]) - rect.x;
-	rect.height = layout_from_px((float)edges[3]) - rect.y;
+	rect.x = layout_place_from_px((float)edges[0]);
+	rect.y = layout_place_from_px((float)edges[1]);
+	rect.width = layout_place_from_px((float)edges[2]) - rect.x;
+	rect.height = layout_place_from_px((float)edges[3]) - rect.y;
 	covered = layout_rect_covered(tree, box, &rect);
 	return !covered;
 }
@@ -1529,6 +1600,7 @@ page_intersections(
 	struct bind_margins grown_scroll;
 	struct bind_margins grown_inner;
 	const struct bind_margins *original;
+	const struct bind_margins *original_scroll;
 	double scroll_x;
 	double scroll_y;
 	double zoom;
@@ -1541,6 +1613,7 @@ page_intersections(
 	int hidden;
 	int dead;
 	int frames;
+	int error;
 	int ok;
 
 	/* Nothing is found until the layout says. */
@@ -1559,6 +1632,7 @@ page_intersections(
 
 	/* The margins are in CSS pixels; the viewport the implicit root of a frame's document is counts device pixels. */
 	original = margins;
+	original_scroll = scroll_margins;
 	geometry_margins_scale(original, geometry_page_zoom(page), &grown);
 	margins = &grown;
 
@@ -1567,7 +1641,7 @@ page_intersections(
 	hidden = 0;
 	if (root == NULL && (document != page->document || page->frame_seen_given)) {
 		framed = 1;
-		geometry_document_seen(page, document, &seen);
+		geometry_document_seen(page, document, margins, &seen);
 		if (seen.top) {
 			frame_rr[0] = 0.0;
 			frame_rr[1] = 0.0;
@@ -1578,10 +1652,7 @@ page_intersections(
 			root_rect[1] = frame_rr[1] / geometry_page_zoom(page);
 			root_rect[2] = (frame_rr[2] - frame_rr[0]) / geometry_page_zoom(page);
 			root_rect[3] = (frame_rr[3] - frame_rr[1]) / geometry_page_zoom(page);
-			frame_rr[0] -= seen.origin[0];
-			frame_rr[2] -= seen.origin[0];
-			frame_rr[1] -= seen.origin[1];
-			frame_rr[3] -= seen.origin[1];
+			memcpy(frame_rr, seen.view, sizeof(frame_rr));
 			if (seen.bounded && !geometry_edges_meet(frame_rr, seen.clip))
 				hidden = 1;
 		} else {
@@ -1745,7 +1816,7 @@ page_intersections(
 				ok = geometry_edges_meet(clip, inner);
 			}
 			if (ok)
-				ok = geometry_clip_up(first, root_box, scroll_margins, 1, clip, &reached);
+				ok = geometry_clip_up(first, root_box, scroll_margins, clip, &reached);
 		}
 
 		/* Then the root's rectangle. */
@@ -1763,11 +1834,23 @@ page_intersections(
 			items[index].visible = geometry_box_plain(first) && geometry_uncovered(tree, first, clip);
 	}
 
-	/* Succeeded: the targets are measured. */
+	/* This document's targets are measured. */
 	free(targets);
 	free(firsts);
 	if (child)
 		geometry_child_return(page, &local);
+
+	/* One in another document of the page (a frame's) meets the implicit root as one observed there does; no element root is above it. */
+	for (index = 0; index < count && root == NULL; index++) {
+		node = items[index].target;
+		if (node->document == NULL || node->document == document)
+			continue;
+		error = page_intersections(context, node->document, NULL, original, original_scroll, place, &reached, &items[index], 1U);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: every target is measured. */
 	return 0;
 }
 
@@ -1909,7 +1992,7 @@ page_position_at(
 	x = x * geometry_page_zoom(page) + page->scroll_x;
 	y = y * geometry_page_zoom(page) + page->scroll_y;
 	found = 0;
-	if (!layout_position_at(&page->layout, root, layout_from_px((float)x), layout_from_px((float)y), node, &found))
+	if (!layout_position_at(&page->layout, root, layout_place_from_px((float)x), layout_place_from_px((float)y), node, &found))
 		return 0;
 	if (found > 4294967295U)
 		return 0;
@@ -2298,13 +2381,20 @@ page_auto_anchor(
 	if (!page->laid_out || !(page->scroll_y > 0.0))
 		return;
 
+	/* None when the root element opts out (overflow-anchor: none), and so all in it. */
+	box = page->layout.root;
+	if (box != NULL &&
+	    box->style != NULL &&
+	    box->style->overflow_anchor == CSS_OVERFLOW_ANCHOR_NONE)
+		return;
+
 	/* None when the scale changed since the layout: its boxes do not measure the scroll. */
 	if (page->laid_out_scale != page->device_scale)
 		return;
 
 	/* What the viewport shows. */
-	view[0] = layout_from_px((float)page->scroll_x);
-	view[1] = layout_from_px((float)page->scroll_y);
+	view[0] = layout_place_from_px((float)page->scroll_x);
+	view[1] = layout_place_from_px((float)page->scroll_y);
 	view[2] = view[0] + (layout_unit)page->viewport_width * LAYOUT_UNIT;
 	view[3] = view[1] + (layout_unit)page->viewport_height * LAYOUT_UNIT;
 	box = NULL;
@@ -2356,7 +2446,7 @@ page_auto_hold(
 		return;
 
 	/* The place it is at now less where it was, on the scroll the view counts, within the document. */
-	y = layout_to_px(layout_from_px((float)page->scroll_y) + box->y - anchor->top);
+	y = layout_to_px(layout_place_from_px((float)page->scroll_y) + box->y - anchor->top);
 	page_scroll_limits(&page->layout, page->viewport_width, page->viewport_height, &low_x, &high_x, &low_y, &high_y);
 	page_scroll_clamp(&y, low_y, high_y);
 
@@ -2583,7 +2673,7 @@ geometry_scroll_place(
 
 	/* The boxes that stay with the viewport (fixed ones) move with the scroll now; the display list is kept or dropped. */
 	if (laid_out) {
-		moved = layout_sticky_apply(&page->layout, layout_from_px((float)x), layout_from_px((float)y));
+		moved = layout_sticky_apply(&page->layout, layout_place_from_px((float)x), layout_place_from_px((float)y));
 		page_paint_scrolled(page, moved);
 	}
 
@@ -4072,8 +4162,8 @@ page_scroll_motion_place(
 	x *= geometry_page_zoom(page);
 	y *= geometry_page_zoom(page);
 	if (last) {
-		x = layout_to_px(layout_from_px((float)x));
-		y = layout_to_px(layout_from_px((float)y));
+		x = layout_to_px(layout_place_from_px((float)x));
+		y = layout_to_px(layout_place_from_px((float)y));
 	} else {
 		x = rint(x);
 		y = rint(y);
@@ -5189,7 +5279,7 @@ geometry_list_row(
 	zoom = geometry_box_zoom(first);
 	layout_list_bar(first, 0, &bar);
 	rect.x = left + bar.rows_x + entry->x;
-	rect.y = top + entry->y - layout_from_px((float)(((struct dom_element *)select)->scroll_y * first->style->zoom_eff));
+	rect.y = top + entry->y - layout_place_from_px((float)(((struct dom_element *)select)->scroll_y * first->style->zoom_eff));
 	rect.width = first->width - bar.width - entry->x - entry->inset;
 	if (rect.width < 0)
 		rect.width = 0;
@@ -5302,8 +5392,8 @@ geometry_scroll_size(
 	moved_y = 0;
 	if (first->node != NULL && first->node->type == DOM_ELEMENT) {
 		element = (const struct dom_element *)first->node;
-		moved_x = layout_from_px((float)(element->scroll_x * geometry_box_zoom(first)));
-		moved_y = layout_from_px((float)(element->scroll_y * geometry_box_zoom(first)));
+		moved_x = layout_place_from_px((float)(element->scroll_x * geometry_box_zoom(first)));
+		moved_y = layout_place_from_px((float)(element->scroll_y * geometry_box_zoom(first)));
 	}
 
 	/* What the block scrolls over. */
@@ -5527,8 +5617,8 @@ geometry_child_lend(
 	/* The layout of the document as it is now. */
 	lease->tree = NULL;
 	lease->record = NULL;
-	scroll_x = layout_from_px((float)(document->scroll_x * zoom));
-	scroll_y = layout_from_px((float)(document->scroll_y * zoom));
+	scroll_x = layout_place_from_px((float)(document->scroll_x * zoom));
+	scroll_y = layout_place_from_px((float)(document->scroll_y * zoom));
 	status = page_child_tree_make(page, document, engine, width, height, scroll_x, scroll_y, NULL, 0, &record, &built);
 	if (status != 0)
 		return status;
@@ -5620,8 +5710,8 @@ geometry_child_settle(
 		page_scroll_settle(page, &record->tree);
 		document->scroll_x = x;
 		document->scroll_y = y;
-		scroll_x = layout_from_px((float)(x * zoom));
-		scroll_y = layout_from_px((float)(y * zoom));
+		scroll_x = layout_place_from_px((float)(x * zoom));
+		scroll_y = layout_place_from_px((float)(y * zoom));
 		reuse = record->restyled && record->laid.serial == css_engine_serial(engine) && document->change_full_layout == 0U &&
 		    !css_engine_container_unkept(engine);
 		page->frame_why = PAGE_FRAME_WHY_SCROLL;
@@ -5646,8 +5736,8 @@ geometry_child_settle(
 	if (seen)
 		snapped = page_snap_settle(page, document, &record->tree, (double)width, (double)height, zoom);
 	if (snapped) {
-		scroll_x = layout_from_px((float)(document->scroll_x * zoom));
-		scroll_y = layout_from_px((float)(document->scroll_y * zoom));
+		scroll_x = layout_place_from_px((float)(document->scroll_x * zoom));
+		scroll_y = layout_place_from_px((float)(document->scroll_y * zoom));
 		page->frame_why = PAGE_FRAME_WHY_SCROLL;
 		status = geometry_child_build(page, record, engine, record->styles, document, width, height, scroll_x, scroll_y, NULL, 0, record->restyled,
 		    &record->laid.serial);
@@ -6778,8 +6868,8 @@ geometry_unskipped_tree(
 		return NULL;
 
 	/* What the layout is made from, taken before it is made (what changes while it is made makes the next one again). */
-	scroll_x = layout_from_px((float)page->scroll_x);
-	scroll_y = layout_from_px((float)page->scroll_y);
+	scroll_x = layout_place_from_px((float)page->scroll_x);
+	scroll_y = layout_place_from_px((float)page->scroll_y);
 	generation = page->document->generation;
 	images = page->images_generation;
 	images_whole = page->images_whole_generation;
@@ -7160,8 +7250,8 @@ geometry_box_moved(
 		if (next == NULL)
 			break;
 		if (layout_scroll_offset(next, &sx, &sy)) {
-			box->moved_x -= layout_to_px(layout_from_px((float)sx));
-			box->moved_y -= layout_to_px(layout_from_px((float)sy));
+			box->moved_x -= layout_to_px(layout_place_from_px((float)sx));
+			box->moved_y -= layout_to_px(layout_place_from_px((float)sy));
 		}
 	}
 }

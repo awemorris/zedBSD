@@ -8351,10 +8351,14 @@ remote_wheel(
 	if (error != 0 || canceled || scrolled)
 		return;
 
-	/* The frame's document, then what is around the frame, unless the document keeps the scroll to itself. */
+	/* The frame's document, which the turns after one that moved it are for, also at its end. */
 	scrolled = !still && page_scroll_own(page, 1, pointer->delta_x, pointer->delta_y);
 	if (scrolled)
+		page->wheel_latch = &page->document->node;
+	if (page->wheel_latch == &page->document->node)
 		return;
+
+	/* Then what is around the frame, unless the document keeps the scroll to itself. */
 	kept = page_scroll_root_kept(page, pointer->delta_x, pointer->delta_y);
 	if (!kept)
 		remote_scroll_unused(remote, PAGE_SCROLL_NONE, pointer->delta_x, pointer->delta_y);
@@ -8778,7 +8782,7 @@ remote_text_tell(
 		/* The session first: finding the focused document may end a composition. */
 		state.session = (uint64_t)remote->documents << 32;
 		state.session |= page_compose_session(page);
-		view_text_target_of(page, layout_from_px((float)page->scroll_x), layout_from_px((float)page->scroll_y), &state);
+		view_text_target_of(page, layout_place_from_px((float)page->scroll_x), layout_place_from_px((float)page->scroll_y), &state);
 
 		/* The value around the caret. */
 		text = malloc(VIEW_SNAPSHOT_TEXT_MAX);
@@ -9299,7 +9303,7 @@ remote_commit(
 		stuck = 0;
 		if (error == 0) {
 			page_scroll_keep(page);
-			stuck = page_sticky_sync(page, layout_from_px((float)page->scroll_y));
+			stuck = page_sticky_sync(page, layout_place_from_px((float)page->scroll_y));
 		}
 		kept = 0;
 		reframed = 0;
@@ -9325,7 +9329,7 @@ remote_commit(
 			changed = 0;
 	} else {
 		/* The boxes that stay with the viewport move with the scroll, and the list is painted again with them. */
-		stuck = page_sticky_sync(page, layout_from_px((float)page->scroll_y));
+		stuck = page_sticky_sync(page, layout_place_from_px((float)page->scroll_y));
 		needs_paint = page_needs_paint(page);
 		if (needs_paint && !stuck) {
 			/* Only boxes that turned, or frames inside, moved on: the scene is made again with them. */
@@ -9360,8 +9364,8 @@ remote_commit(
 	page_pdf_frame(page);
 
 	/* Checks a cached scene when a hidden remote document or child frame becomes visible, or an unrecorded remote scrolls. */
-	scroll_x = layout_from_px((float)page->scroll_x);
-	scroll_y = layout_from_px((float)page->scroll_y);
+	scroll_x = layout_place_from_px((float)page->scroll_x);
+	scroll_y = layout_place_from_px((float)page->scroll_y);
 	if (!changed && remote->scene != NULL &&
 	    (page->paint_skipped_hidden ||
 	     page->frame_paint_skipped_hidden ||

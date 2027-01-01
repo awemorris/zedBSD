@@ -55,7 +55,7 @@
 #include <string.h>
 
 /*
- * The most text nodes one paint highlights: in the page's layout, and in a
+ * The most text nodes and pictures one paint highlights: in the page's layout, and in a
  * frame's, where each node is looked for in the whole tree.  In the page's,
  * the nodes with nothing to highlight (hidden, or kept from being selected)
  * are not counted, but no more than EDITING_LOOKED times as many are looked
@@ -152,6 +152,8 @@ static int editing_paint_range(struct page *page, struct paint_list *list, const
 static int editing_paint_uncovered(struct page *page, struct paint_list *list, const struct layout_tree *tree, struct dom_node *node, size_t from, size_t to, int underline, const struct wb_vector *covered, int *drawn);
 static int editing_selection_styled(const struct layout_tree *tree, const struct dom_node *node);
 static int editing_paint_text(struct page *page, struct paint_list *list, const struct layout_tree *tree, struct dom_node *node, size_t from, size_t to, int underline, int *drawn);
+static int editing_is_picture(const struct dom_node *node);
+static int editing_paint_picture(struct page *page, struct paint_list *list, const struct layout_tree *tree, struct dom_node *node, int *drawn);
 static const struct layout_box *editing_box_lookup(void *context, const struct dom_node *node);
 static const struct layout_box *editing_page_lookup(void *context, const struct dom_node *node);
 
@@ -2800,7 +2802,7 @@ editing_mark_order(
 	return 0;
 }
 
-/* Highlights the text of a range from its start to its end point, or with underline draws a line under it; what covered holds is left off. */
+/* Highlights the text and the pictures of a range from its start to its end point, or with underline draws a line under it; what covered holds is left off. */
 static int
 editing_paint_range(
 	struct page *page,
@@ -2821,6 +2823,7 @@ editing_paint_range(
 	unsigned looked;
 	unsigned most;
 	unsigned reach;
+	int picture;
 	int drawn;
 	int error;
 
@@ -2846,7 +2849,7 @@ editing_paint_range(
 			stop = editing_after(end);
 	}
 
-	/* Each text node of it, its part inside the range. */
+	/* Each text node of it, its part inside the range, and each picture. */
 	texts = 0;
 	looked = 0;
 	while (node != NULL && node != stop && texts < most && looked < reach) {
@@ -2865,6 +2868,17 @@ editing_paint_range(
 			looked++;
 			if (node == end)
 				break;
+		} else if (!underline) {
+			/* A picture is highlighted whole. */
+			picture = editing_is_picture(node);
+			if (picture) {
+				error = editing_paint_picture(page, list, tree, node, &drawn);
+				if (error != 0)
+					return error;
+				if (drawn)
+					texts++;
+				looked++;
+			}
 		}
 		node = editing_next(node);
 	}
@@ -3096,6 +3110,94 @@ editing_paint_text(
 		return error;
 
 	/* Succeeded: the part is highlighted. */
+	return 0;
+}
+
+/* Tells whether a node is an element a selection highlights as a whole: an img, a video or an input of type image. */
+static int
+editing_is_picture(
+	const struct dom_node *node)
+{
+	const struct dom_element *element;
+	int matches;
+	int type;
+
+	/* An img or a video. */
+	matches = dom_element_is(node, DOM_NS_HTML, DOM_TAG_IMG);
+	if (!matches)
+		matches = dom_element_is(node, DOM_NS_HTML, DOM_TAG_VIDEO);
+	if (matches)
+		return 1;
+
+	/* An input that shows a picture. */
+	matches = dom_element_is(node, DOM_NS_HTML, DOM_TAG_INPUT);
+	if (!matches)
+		return 0;
+	element = (const struct dom_element *)node;
+	type = dom_input_type(element);
+	if (type != DOM_INPUT_IMAGE)
+		return 0;
+
+	/* Succeeded: it is one. */
+	return 1;
+}
+
+/* Puts the selection's color over the box of a picture, its borders too, when it is seen; *drawn says it was. */
+static int
+editing_paint_picture(
+	struct page *page,
+	struct paint_list *list,
+	const struct layout_tree *tree,
+	struct dom_node *node,
+	int *drawn)
+{
+	const struct layout_box *box;
+	struct layout_finder find;
+	struct layout_rect rect;
+	struct paint_around around;
+	size_t first;
+	uint32_t pin;
+	int allowed;
+	int found;
+	int seen;
+	int error;
+
+	/* A picture that has a box that is seen, and is not a broken one's. */
+	*drawn = 0;
+	editing_finder(page, tree, &find);
+	box = find.lookup(find.context, node);
+	if (box == NULL || box->broken != 0)
+		return 0;
+	seen = page_box_seen(box);
+	if (!seen)
+		return 0;
+
+	/* One the page keeps from being selected is not highlighted. */
+	allowed = page_selection_allows(box->style, node);
+	if (!allowed)
+		return 0;
+
+	/* Where it is. */
+	found = layout_node_bounds_from(tree, box, node, &rect);
+	if (!found || rect.width <= 0 || rect.height <= 0)
+		return 0;
+
+	/* The color over it, moving as the box does; the box's own clip, which its picture has, does not cut it. */
+	error = paint_around_begin(list, tree, box, 0, &around);
+	if (error != 0)
+		return error;
+	first = list->items.count;
+	error = paint_add_rect(list, rect.x, rect.y, rect.width, rect.height, PAGE_SELECTION_COLOR);
+	if (error != 0)
+		return error;
+	pin = layout_pin_of(tree, box);
+	paint_pin_items(list, first, pin);
+	error = paint_around_end(list, &around, pin);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the picture is highlighted. */
+	*drawn = 1;
 	return 0;
 }
 

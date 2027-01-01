@@ -206,6 +206,9 @@ static int flex_item_layout(struct layout_tree *tree, struct layout_box *child, 
 /* The seed of the hashes of a record. */
 #define FLEX_MEMO_SEED	0xcbf29ce484222325ULL
 
+/* How deep a box of another writing mode lies in others of their own before its layouts are kept (layout_block_kept). */
+#define FLEX_ACROSS_DEPTH	3
+
 /* The largest size a ratio gives, in layout units: what a layout unit holds, less a room for the frame and the margins added to it. */
 #define FLEX_RATIO_LIMIT	((layout_unit)(INT32_MAX - (1 << 24)))
 
@@ -1540,6 +1543,56 @@ layout_grid_item(
 	/* The width is kept while the item still has the sizes the grid wrote in its style, which no grid reads it for. */
 	if (error == 0)
 		flex_memo_keep_inner(tree, child);
+	return error;
+}
+
+/*
+ * Lays out a block, a table cell, a float or an inline block in a containing
+ * block of a width as layout_block does, through a record of its layouts when
+ * it has coordinates of its own and lies deep in boxes that have theirs.  Such a
+ * box is measured without a limit and in no room before it is laid out, each
+ * time it is laid out, so a nest of them would otherwise lay its innermost one
+ * out a number of times that is a power of its depth.  An item of a flex
+ * container or a grid has its container's record already, and is laid out
+ * without this one.
+ */
+int
+layout_block_kept(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	layout_unit containing_width)
+{
+	int display;
+	int wanted;
+	int vertical;
+	int outer;
+	int error;
+
+	/* Only a box whose lines run across the system it is laid out in, deep among such boxes. */
+	wanted = layout_logical_wanted(tree, box);
+	vertical = box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+	outer = tree->logical_mode != CSS_WRITING_HORIZONTAL_TB;
+	if (!wanted || vertical == outer || tree->across_depth < FLEX_ACROSS_DEPTH || box->parent == NULL) {
+		error = layout_block(tree, box, containing_width);
+		return error;
+	}
+
+	/* An item is recorded by its container. */
+	display = box->parent->style->display;
+	if (display == CSS_DISPLAY_FLEX || display == CSS_DISPLAY_INLINE_FLEX ||
+	    display == CSS_DISPLAY_GRID || display == CSS_DISPLAY_INLINE_GRID) {
+		error = layout_block(tree, box, containing_width);
+		return error;
+	}
+
+	/* The baseline an inline block stood on its line with is the line's, written after its layout: it is no part of what the layout makes. */
+	if (box->atomic) {
+		box->has_baseline = 0;
+		box->control_baseline = 0;
+	}
+
+	/* The layout, or what a layout given the same made. */
+	error = layout_grid_item(tree, box, containing_width);
 	return error;
 }
 
@@ -2943,6 +2996,7 @@ flex_base_size(
 	int given;
 	int sideways;
 	int across;
+	int sized;
 	int error;
 	const struct img_bitmap *shown;
 
@@ -3168,9 +3222,14 @@ flex_base_size(
 			own->min_height.unit = CSS_UNIT_AUTO;
 			own->min_height.value = 0.0f;
 		}
+
+		/* Only its height is read: it is laid out in full at its final size, and a nest must not be laid out in full twice at each level. */
+		sized = !child->replaced;
+		tree->sizing += sized;
 		error = flex_item_layout(tree, child,
 		    !child->replaced && own->writing_mode == box->style->writing_mode && flex_column_shrinks(box, child),
 		    box->width, 0, NULL);
+		tree->sizing -= sized;
 		own->min_height = saved_min_height;
 		if (error != 0)
 			return error;
@@ -5155,12 +5214,15 @@ flex_lay_item(
 }
 
 /*
- * Tells whether a row item's first layout is asked only for its sizes: the
- * item is sure to be laid out again at its line's height (flex_relay_item),
- * as it is stretched to it.  The stretch then leaves its layout out only of a
- * box that is neither sized nor hollow (flex_relay_cross_item), so an item
- * asked for its sizes is laid out in full there.  Any other item is laid out in
- * full at once.
+ * Tells whether an item's first layout is asked only for its sizes: the item
+ * is sure to be laid out again at its line's cross size (flex_relay_cross).  A
+ * row's item is, as it is stretched to the line's height or has a percentage of
+ * the height of a container of one line; so is an item of a wrapping column
+ * that is stretched to the line's width.  The stretch of a row then leaves its
+ * layout out only of a box that is neither sized nor hollow
+ * (flex_relay_cross_item), and the other two leave none out, so an item asked
+ * for its sizes is laid out in full there.  Any other item is laid out in full
+ * at once.
  */
 static int
 flex_lays_for_sizes(
@@ -5170,11 +5232,12 @@ flex_lays_for_sizes(
 	int row)
 {
 	const struct css_style *style;
+	int relative;
 	int usable;
 	int align;
 
-	/* Only in a row laid out for its content: nothing asking only for sizes or a width, no columns, no replay off. */
-	if (!row)
+	/* A column of one line lays its items out once; the others only when laid out for their content: nothing asking only for sizes or a width, no columns, no replay off. */
+	if (!row && box->style->flex_wrap == CSS_FLEX_NOWRAP)
 		return 0;
 	if (tree->sizing != 0 || tree->measuring != 0 || tree->in_columns != 0 || tree->replay_off != 0)
 		return 0;
@@ -5186,12 +5249,28 @@ flex_lays_for_sizes(
 	if (!usable)
 		return 0;
 
-	/* Stretched to the line's height: an auto height, stretched across, and no auto margin that takes the room instead. */
+	/* A percentage of the height of a container of one line is laid out at that height, whatever its alignment (flex_relay_cross_item). */
 	style = child->style;
-	if (style->height.unit != CSS_UNIT_AUTO)
-		return 0;
+	relative = css_length_relative(&style->height);
+	if (row && relative && box->style->flex_wrap == CSS_FLEX_NOWRAP && box->style->height.unit == CSS_UNIT_PX)
+		return 1;
+
+	/* Only an item stretched across is laid out again. */
 	align = flex_align_of(box, child);
 	if (align != CSS_ALIGN_STRETCH)
+		return 0;
+
+	/* Stretched to the width of a column's line: an auto width, and no auto margin that takes the room instead. */
+	if (!row) {
+		if (style->width.unit != CSS_UNIT_AUTO)
+			return 0;
+		if (style->margin[CSS_LEFT].unit == CSS_UNIT_AUTO || style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO)
+			return 0;
+		return 1;
+	}
+
+	/* Stretched to the height of a row's line: an auto height, and no auto margin that takes the room instead. */
+	if (style->height.unit != CSS_UNIT_AUTO)
 		return 0;
 	if (style->margin[CSS_TOP].unit == CSS_UNIT_AUTO || style->margin[CSS_BOTTOM].unit == CSS_UNIT_AUTO)
 		return 0;

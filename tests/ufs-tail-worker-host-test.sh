@@ -2,7 +2,7 @@
 # Builds tests/ufs-tail-worker-host-test.c and runs its scenarios on a volume
 # with the batched journal, or the ones named after the work directory: c12
 # c15-unmount c15-unlink c15-truncate c15-read c15-revoke c15-commit
-# c17-other c17-own c17-busy.
+# c17-other c17-own c17-busy undo-failed undo-unmount.
 #
 #   sh tests/ufs-tail-worker-host-test.sh [WORKDIR [NAME...]]
 #
@@ -50,7 +50,7 @@ fi
 echo "$name: PASS $(grep -E '^c17' "$log" | tail -1)"
 EOF2
 
-names=${*:-"c12 c15-unmount c15-unlink c15-truncate c15-read c15-revoke c15-commit c17-other c17-own c17-busy"}
+names=${*:-"c12 c15-unmount c15-unlink c15-truncate c15-read c15-revoke c15-commit c17-other c17-own c17-busy undo-failed undo-unmount"}
 for name in $names; do
 	echo "$name"
 done | xargs -n 1 -P "$JOBS" sh "$WORK/one.sh" "$WORK"

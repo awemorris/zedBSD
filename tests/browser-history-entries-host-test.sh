@@ -3,10 +3,9 @@
 # gone back to with popstate alone (by the keys and by history.back() alike), a step past a document's first or last
 # entry goes to the other document, and there is nothing before the first entry of the first one.  A step to an entry
 # of a document no page was kept of loads that entry's own URL and gives its state.  The values expected are what HTML
-# says and Chromium does (but that an entry's scroll is restored for the one the document was left at only).  Also that a
-# script's reload of a page a form's POST brought posts it again, from where it was posted first.  Uses a local server on
-# two ports.  tests/browser-history-entries-host-test.c checks the program's browser_view_go and browser_view_can_go,
-# and what a history of the most steps it holds lets go of.
+# says and Chromium does.  Also that a script's reload of a page a form's POST brought posts it again, from where it was
+# posted first.  Uses a local server on two ports.  tests/browser-history-entries-host-test.c checks the program's
+# browser_view_go and browser_view_can_go, and what a history of the most steps it holds lets go of.
 # Last line: browser-history-entries-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser LINUX_BUILD=dir sh tests/browser-history-entries-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -59,6 +58,8 @@ addEventListener('keydown', function (e) {
 	if (e.key === 'y') location.hash = 'y';
 	if (e.key === 's') scrollTo(0, 700);
 	if (e.key === 't') scrollTo(0, 300);
+	if (e.key === 'k') console.log('at ' + scrollY);
+	if (e.key === 'm') location.hash = 'mark';
 	if (e.key === 'c') location.replace('/third');
 	if (e.key === 'r') location.reload();
 });
@@ -151,7 +152,7 @@ addEventListener('keydown', function (e) {
 </script>"""
 
 def full(name, next='/second', tall=False):
-    return FULL % {'name': name, 'next': next, 'tall': tall, 'style': 'body { margin: 0; height: 6000px }' if tall else ''}
+    return FULL % {'name': name, 'next': next, 'tall': tall, 'style': 'body { margin: 0; height: 6000px }' if tall else ''} + ('<div id="mark" style="position: absolute; top: 400px"></div>' if tall else '')
 
 # What a page that reloads itself while it waits for a style sheet, before it is shown, runs after its own script.
 EARLY = """<script>%s
@@ -355,9 +356,12 @@ check hash x,y,n,g,z,f,z "$read1,first popstate null #x 2,first popstate null #y
 check away a,p,q,n,g,z,f,z,b,z "$read1,second script null - 4,other script null,second shown null - 2,other shown null" /away
 # A load redirected within the origin is where its step is, and the page kept for it comes back.
 check turn n,b,z,f,z,b,z "$read1,second script null - 2,stay script null - 2,second shown null - 2,stay shown null - 2" /turn
-# The scroll kept for a step is that of the entry the document was left at.
+# Each entry has the scroll it was left at, whether or not it is the one the document was left at, and keeps it in the
+# document loaded for the step; one left where its fragment had put it goes to the fragment.
 check scroll_left s,p,t,n,b,z "tall script null - 1,y 0,second script null - 3,tall script one ?one 3,y 300" /tall
-check scroll_other s,p,t,n,h,z "tall script null - 1,y 0,second script null - 3,tall script null - 3,y 0" /tall
+check scroll_other s,p,t,n,h,z "tall script null - 1,y 0,second script null - 3,tall script null - 3,y 700" /tall
+check scroll_on s,p,t,n,h,z,f,z,k "tall script null - 1,y 0,second script null - 3,tall script null - 3,y 700,tall popstate one ?one 3,at 300" /tall
+check scroll_target m,p,t,n,h,z,k "tall script null - 1,y 0,tall popstate null #mark 2,second script null - 4,tall script null #mark 4,y 400,at 400" /tall
 # A document replaced at one of its entries gives up that entry alone: the others stay, and are loaded again, even from a
 # page that would be kept.  One replaced that has no other is replaced whole, and a reload splits nothing off.
 check replace n,a,p,c,z,b,z,b,z "$read1,second script null - 2,third script null - 3,second script zero - 3,first shown null - 3"

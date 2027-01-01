@@ -33,9 +33,9 @@
  * The decoration is made of the same rectangles, so that both
  * renderers draw it alike: a box with rounded corners fills its background
  * with one rounded rectangle (its corners anti-aliased by area, the same
- * formula in both renderers) and borders each pixel row of its corners with
- * a rectangle as wide as the curve at the row's middle (the straight part
- * between them is one rectangle); a shadow is its box's shape spread and
+ * formula in both renderers) and its borders are one such ring, or what the
+ * border box's shape covers outside the padding box's, in rectangles a side
+ * that turn the corners on the diagonals; a shadow is its box's shape spread and
  * offset, blurred by the renderer (it computes each pixel's share of the
  * shape under a Gaussian of half the blur radius); an outline is four rectangles around the border box (rows of
  * its corners as a border's around a round one); and
@@ -517,7 +517,16 @@ struct list_walk {
 	const struct layout_box *inline_block;
 	/* Where the last run of lines of such a box started (where the next one is looked for first). */
 	struct layout_run_hint run;
+	/*
+	 * While the content of a scroller is painted in its box's turn (shown_set): the part of the page that may show it, its
+	 * clip and those around it in the turn with room for what reaches out of a box (left, top, right, bottom).
+	 */
+	int shown_set;
+	layout_unit shown[4];
 };
+
+/* How far outside a scroller's clip what it holds is still painted (layout pixels): farther than a box near its place paints out of it. */
+#define LIST_SHOWN_ROOM	256
 
 /* The most items after a text shadow group that a fragment's shadow is moved in front of to join it (past it, a new group starts). */
 #define LIST_BLUR_JOIN_MAX	64
@@ -692,6 +701,8 @@ static void list_box_own(struct list_walk *walk, const struct layout_box *box, c
 static void list_layer_turn(struct list_walk *walk, const struct layout_stack_entry *turn);
 static void list_replaced_turn(struct list_walk *walk, const struct layout_box *box);
 static void list_inline_turn(struct list_walk *walk, const struct layout_box *box);
+static void list_shown_enter(struct list_walk *walk, const struct layout_box *box);
+static int list_shown_past(const struct list_walk *walk, const struct layout_box *box);
 static void list_flow(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth, int phase);
 static const struct layout_box **list_children_ordered(const struct layout_box *box);
 static const struct layout_box *list_child(const struct layout_box *from, const struct layout_box **ordered, size_t index);
@@ -710,8 +721,9 @@ static void list_filter_stretch(struct css_filter *filter, float scale_x, float 
 static int list_item_filters_scale(struct wb_arena *arena, struct paint_item *item, float scale_x, float scale_y);
 static struct css_filter *list_filters_copy(struct wb_arena *arena, const struct css_filter *filters, int count);
 static void list_blur_begin(struct list_walk *walk, const struct paint_item *inside, float blur);
-static int list_text_shadows(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *item, layout_unit baseline, int vertical, float opacity);
-static int list_blur_join(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit baseline, int vertical, const struct paint_item *shadows, const float *blurs, int count);
+static int list_text_shadows(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *item, layout_unit baseline, int vertical, float opacity, int lined);
+static int list_blur_join(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit baseline, int vertical, const struct paint_item *shadows, const float *blurs, int count, int lined);
+static void list_shadow_draw(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *shadow, int vertical, int lined);
 static int list_glyphs_blank(const struct paint_glyph *glyphs, size_t count);
 static void list_glyphs_turn(struct paint_glyph *glyphs, const layout_unit *ends, size_t count, layout_unit width);
 static void list_group_fit(struct list_walk *walk, size_t start, size_t end);
@@ -768,17 +780,25 @@ static int list_inset_shape(const struct list_shape *shape, const layout_unit in
 static void list_round_fill(struct list_walk *walk, const struct list_shape *shape, uint32_t color);
 static void list_round_ring(struct list_walk *walk, const struct list_shape *outer, const layout_unit widths[4], const uint32_t colors[4]);
 static int list_ring_even(const layout_unit widths[4], const uint32_t colors[4]);
+static void list_ring_sides(struct list_walk *walk, const struct list_shape *outer, const struct list_shape *inner, const layout_unit widths[4], const uint32_t colors[4], const struct paint_shadow *hole);
+static layout_unit list_ring_reach(layout_unit width, layout_unit first, layout_unit second);
+static void list_ring_split(const struct list_shape *outer, const struct list_shape *inner, const layout_unit widths[4], const uint32_t colors[4], int across, layout_unit y, layout_unit depth, layout_unit *left, layout_unit *right);
+static void list_ring_band(struct list_walk *walk, const struct list_shape *outer, const struct list_shape *inner, const layout_unit edges[4], const uint32_t colors[4], int across, const struct paint_shadow *hole);
+static void list_ring_part(struct list_walk *walk, const struct list_area *area, uint32_t color, const struct list_shape *inner, const struct paint_shadow *hole);
 static void list_round_item(struct list_walk *walk, const struct list_shape *shape, uint32_t color, layout_unit ring);
-static void list_round_fill_around(struct list_walk *walk, const struct list_shape *shape, uint32_t color, const struct list_shape *hole);
 static void list_rect_around(struct list_walk *walk, const struct list_area *area, uint32_t color, const struct list_shape *hole);
 static void list_rect_beside(struct list_walk *walk, const struct list_area *area, layout_unit top, layout_unit bottom, layout_unit cut_left, layout_unit cut_right, uint32_t color);
 static layout_unit list_snap_pixel(layout_unit value, int up);
-static void list_round_row(struct list_walk *walk, const struct list_shape *shape, layout_unit top, layout_unit bottom, uint32_t color, const struct list_shape *hole);
 static void list_round_span(const struct list_shape *shape, layout_unit y, layout_unit *left, layout_unit *right);
 static void list_round_borders(struct list_walk *walk, const struct layout_box *box, const struct list_shape *outer);
 static void list_background_color(struct list_walk *walk, const struct layout_box *box);
 static void list_shadows(struct list_walk *walk, const struct layout_box *box, int open);
-static void list_shadow(struct list_walk *walk, const struct list_shape *border, const struct css_shadow *shadow, int open);
+static void list_shadow(struct list_walk *walk, const struct list_shape *border, const struct css_shadow *shadow, int open, int opaque);
+static void list_shadow_sharp(struct list_walk *walk, const struct list_shape *moved, const struct list_shape *border, uint32_t color, int opaque);
+static int list_shape_round(const struct list_shape *shape);
+static void list_round_clip(struct list_walk *walk, const struct list_shape *shape, unsigned open);
+static struct paint_shadow *list_hole_shape(struct list_walk *walk, const struct list_shape *hole, layout_unit deviation);
+static void list_hole_around(struct list_walk *walk, const struct list_area *area, uint32_t color, const struct list_shape *hole, const struct paint_shadow *shape);
 static void list_shadow_open(layout_unit *x, layout_unit *y, layout_unit *width, layout_unit *height, const struct list_shape *border, int open,
     layout_unit beyond);
 static layout_unit list_shadow_unit(int64_t value);
@@ -4638,6 +4658,8 @@ list_box_own(
 	int before;
 	int clips;
 	int blank;
+	int shown_set;
+	layout_unit shown[4];
 	size_t clip_at;
 
 	/* A hidden box paints nothing of its own, but its children may be visible. */
@@ -4778,8 +4800,12 @@ list_box_own(
 	/* A box that clips its overflow, or whose painting is contained, clips its content to its padding box. */
 	clips = layout_clip_axes(box) != 0U;
 	clip_at = walk->list->items.count;
-	if (clips)
+	shown_set = walk->shown_set;
+	memcpy(shown, walk->shown, sizeof(shown));
+	if (clips) {
 		list_clip(walk, box);
+		list_shown_enter(walk, box);
+	}
 
 	/* Paints an outside marker carried by a block that has no lines of its own (such as a list item wrapping a nested list or replaced block). */
 	if (box->marker_length != 0 &&
@@ -4803,11 +4829,105 @@ list_box_own(
 		list_flow(walk, box, layer, depth, LIST_FLOW_INLINE);
 	}
 
+	/* Past the content, what shows the box itself counts again. */
+	walk->shown_set = shown_set;
+	memcpy(walk->shown, shown, sizeof(shown));
+
 	/* The clip ends with the content; a phase that painted nothing inside it drops it. */
 	if (clips && walk->error == 0 && walk->list->items.count == clip_at + 1U)
 		wb_vector_pop(&walk->list->items);
 	else if (clips)
 		list_unclip(walk);
+}
+
+/*
+ * Enters the content of a box that clips it: when the box is a scroller, what stands farther out of its clip than
+ * LIST_SHOWN_ROOM is left out of the list from here on.  The scroller and what its turn paints of its content move, turn
+ * and scale together, and the list is painted again when the scroller scrolls.
+ */
+static void
+list_shown_enter(
+	struct list_walk *walk,
+	const struct layout_box *box)
+{
+	struct paint_item item;
+	layout_unit room;
+	layout_unit edge[4];
+	int index;
+
+	/* Only in the painting of the page. */
+	if (!walk->pinning)
+		return;
+
+	/* Only for a box that scrolls on both axes (as one that scrolls on one does). */
+	if (box->style->overflow_x == CSS_OVERFLOW_VISIBLE || box->style->overflow_x == CSS_OVERFLOW_CLIP)
+		return;
+	if (box->style->overflow_y == CSS_OVERFLOW_VISIBLE || box->style->overflow_y == CSS_OVERFLOW_CLIP)
+		return;
+
+	/* The clip, with the room around it. */
+	list_clip_item(box, &item);
+	room = LIST_SHOWN_ROOM * LAYOUT_UNIT;
+	edge[0] = list_pen_sub(item.x, room);
+	edge[1] = list_pen_sub(item.y, room);
+	edge[2] = list_pen_add(list_pen_add(item.x, item.width), room);
+	edge[3] = list_pen_add(list_pen_add(item.y, item.height), room);
+
+	/* Cut by what shows the scroller itself: the farther of the left and top edges, the nearer of the right and bottom ones. */
+	for (index = 0; index < 4; index++) {
+		if (!walk->shown_set ||
+		    (index < 2 && edge[index] > walk->shown[index]) ||
+		    (index >= 2 && edge[index] < walk->shown[index]))
+			walk->shown[index] = edge[index];
+	}
+
+	/* The content is painted for that part from here on. */
+	walk->shown_set = 1;
+}
+
+/*
+ * Tells whether a box and all inside it stand where the scroller around them shows nothing: what it covers was measured
+ * for its last layout (layout_box.cover, kept when nothing inside is placed or moved apart from it), and nothing in it
+ * paints far out of its box.
+ */
+static int
+list_shown_past(
+	const struct list_walk *walk,
+	const struct layout_box *box)
+{
+	layout_unit width;
+	layout_unit height;
+	layout_unit low;
+	layout_unit high;
+
+	/* Only in a scroller. */
+	if (!walk->shown_set)
+		return 0;
+
+	/* Only with what is inside known, and near. */
+	if (!box->cover_known || (box->within & (LAYOUT_WITHIN_FAR | LAYOUT_WITHIN_FRAME | LAYOUT_WITHIN_UNKNOWN)) != 0U)
+		return 0;
+
+	/* Only when it was measured at the size it has. */
+	width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
+	height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+	if (box->cover_width != width || box->cover_height != height)
+		return 0;
+
+	/* Wholly past the left or the right side. */
+	low = list_pen_add(box->x, box->cover[0]);
+	high = list_pen_add(box->x, box->cover[2]);
+	if (high < walk->shown[0] || low > walk->shown[2])
+		return 1;
+
+	/* Wholly past the top or the bottom. */
+	low = list_pen_add(box->y, box->cover[1]);
+	high = list_pen_add(box->y, box->cover[3]);
+	if (high < walk->shown[1] || low > walk->shown[3])
+		return 1;
+
+	/* Some of it may show. */
+	return 0;
 }
 
 /*
@@ -4829,6 +4949,7 @@ list_flow(
 	const struct layout_box *child;
 	const struct layout_box **ordered;
 	size_t index;
+	int unseen;
 
 	/* A block of lines. */
 	if (box->children_inline) {
@@ -4845,14 +4966,20 @@ list_flow(
 		if (phase != LIST_FLOW_INLINE)
 			return;
 		ordered = list_children_ordered(box);
-		for (index = 0, child = list_child(box, ordered, 0); child != NULL; child = list_child(child, ordered, ++index))
-			list_box(walk, child, layer, depth + 1);
+		for (index = 0, child = list_child(box, ordered, 0); child != NULL; child = list_child(child, ordered, ++index)) {
+			unseen = list_shown_past(walk, child);
+			if (!unseen)
+				list_box(walk, child, layer, depth + 1);
+		}
 		free(ordered);
 		return;
 	}
 
 	/* The children in tree order (a positioned one paints in its own turn). */
 	for (child = box->first_child; child != NULL; child = child->next) {
+		unseen = list_shown_past(walk, child);
+		if (unseen)
+			continue;
 		if (child->floating != CSS_FLOAT_NONE) {
 			if (phase == LIST_FLOW_FLOATS)
 				list_box(walk, child, layer, depth + 1);
@@ -7835,9 +7962,13 @@ list_lines(
 	layout_unit left;
 	layout_unit top;
 	struct list_clipset set;
+	layout_unit line_top;
+	layout_unit line_bottom;
 	size_t index;
 	size_t item;
 	int whole;
+	int unseen;
+	int far;
 
 	/* The content box's origin, which the lines are placed from. */
 	left = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
@@ -7878,12 +8009,27 @@ list_lines(
 			list_line_ellipsis(walk, box, layer, depth, line, left, top);
 			continue;
 		}
+
+		/* The text of a line that the scroller around it does not show is left out. */
+		unseen = 0;
+		if (walk->shown_set && !box->vertical_inline && !box->fragmented) {
+			line_top = list_pen_add(top, line->y);
+			line_bottom = list_pen_add(line_top, line->height);
+			if (line_top > walk->shown[3] || line_bottom < walk->shown[1])
+				unseen = 1;
+		}
+
 		for (item = 0; item < line->fragment_count; item++) {
 			fragment = &line->fragments[item];
 			if (list_vt_inline_left_out(walk, fragment->box, box))
 				continue;
 			if (!list_line_holds(walk, fragment->box, box))
 				continue;
+			if (unseen && fragment->box->kind == LAYOUT_TEXT) {
+				far = layout_box_paints_far(fragment->box);
+				if (!far)
+					continue;
+			}
 			list_inline_clip_to(walk, &set, box, fragment->box->kind == LAYOUT_INLINE ? fragment->box : fragment->box->parent);
 			list_line_fragment(walk, box, layer, depth, line, fragment, left, top);
 		}
@@ -8598,6 +8744,8 @@ list_fragment(
 	int measured;
 	int marked;
 	int joined;
+	int lined;
+	int shadowed;
 	int more;
 	int hidden;
 	int colored;
@@ -8783,9 +8931,15 @@ list_fragment(
 		item.color = fragment->box->style->text_fill_color;
 	if (opacity < 1.0f)
 		item.color = (item.color & 0x00ffffffU) | ((uint32_t)((float)(item.color >> 24) * opacity + 0.5f) << 24);
+
+	/* The shadows of the text and of its lines go under both; a blank text without a line casts none. */
 	joined = 0;
-	if (list_shadow_style(walk, fragment)->text_shadow_count > 0 && !hidden && !list_glyphs_blank(glyphs, count)) {
-		joined = list_text_shadows(walk, fragment, &item, baseline, vertical, opacity);
+	lined = fragment->underline != 0;
+	shadowed = list_shadow_style(walk, fragment)->text_shadow_count > 0 && !hidden;
+	if (shadowed && !lined)
+		shadowed = !list_glyphs_blank(glyphs, count);
+	if (shadowed) {
+		joined = list_text_shadows(walk, fragment, &item, baseline, vertical, opacity, lined);
 		if (walk->error != 0)
 			return;
 	} else if (walk->blur_box == fragment->box && walk->blur_tail == walk->list->items.count &&
@@ -8803,7 +8957,7 @@ list_fragment(
 	if (marked && list_shadow_style(walk, fragment)->text_shadow_count > 0) {
 		if (joined)
 			walk->blur_tail = walk->list->items.count;
-		joined = list_text_shadows(walk, fragment, &marks, baseline, vertical, opacity);
+		joined = list_text_shadows(walk, fragment, &marks, baseline, vertical, opacity, 0);
 		if (walk->error != 0)
 			return;
 	}
@@ -10087,7 +10241,8 @@ list_glyphs_blank(
  * the last blurred one join the layers of the same shadows of the box's
  * fragments before it on the line when they can (list_blur_join); the sharp
  * ones after it go on at the end of the list.  A transparent shadow is left
- * out.  Tells whether the shadows are in layers the box's next fragment on
+ * out.  With lined set, each shadow is of the fragment's underline, overline
+ * and line-through too.  Tells whether the shadows are in layers the box's next fragment on
  * the line may join: there are blurred ones.
  */
 static int
@@ -10097,7 +10252,8 @@ list_text_shadows(
 	const struct paint_item *item,
 	layout_unit baseline,
 	int vertical,
-	float opacity)
+	float opacity,
+	int lined)
 {
 	const struct css_style *style;
 	const struct css_shadow *from;
@@ -10109,7 +10265,6 @@ list_text_shadows(
 	int count;
 	int layers;
 	int joined;
-	int error;
 
 	/* The shadows that show, in the order they are drawn (currentcolor the text's color), faded by the inline boxes around the text. */
 	style = list_shadow_style(walk, fragment);
@@ -10136,7 +10291,7 @@ list_text_shadows(
 	/* The shadows up to the last blurred one join the layers before them on the line when they can. */
 	joined = 0;
 	if (layers > 0)
-		joined = list_blur_join(walk, fragment, baseline, vertical, shadows, blurs, layers);
+		joined = list_blur_join(walk, fragment, baseline, vertical, shadows, blurs, layers, lined);
 	if (walk->error != 0)
 		return 0;
 
@@ -10148,11 +10303,9 @@ list_text_shadows(
 			if (walk->error != 0)
 				return 0;
 		}
-		error = list_push_text(walk, &shadows[index]);
-		if (error != 0) {
-			walk->error = error;
+		list_shadow_draw(walk, fragment, &shadows[index], vertical, lined);
+		if (walk->error != 0)
 			return 0;
-		}
 		if (blurs[index] > 0.0f) {
 			list_group_end(walk, start, NULL, NULL, 0, 1.0f);
 			if (walk->error != 0)
@@ -10210,7 +10363,7 @@ list_shadow_style(
  * shadows of its box's fragments before it on the line, a blurred one in front
  * of its group's end and a sharp one past the layer's items, when nothing but
  * those fragments came after the layers (and not too much of it), and fits the
- * groups again.  Tells whether it did.
+ * groups again (the shadows with the fragment's lines when lined is set).  Tells whether it did.
  */
 static int
 list_blur_join(
@@ -10220,7 +10373,8 @@ list_blur_join(
 	int vertical,
 	const struct paint_item *shadows,
 	const float *blurs,
-	int count)
+	int count,
+	int lined)
 {
 	struct paint_item moved;
 	struct paint_item *base;
@@ -10228,7 +10382,6 @@ list_blur_join(
 	size_t added;
 	int group;
 	int later;
-	int error;
 
 	if (walk->blur_box != fragment->box || walk->blur_line != baseline || walk->blur_vertical != vertical ||
 	    walk->blur_layers != count || walk->blur_tail != walk->list->items.count ||
@@ -10238,11 +10391,9 @@ list_blur_join(
 	for (group = 0; group < count; group++) {
 		/* The shadow's items are added at the end, then moved one by one to where its layer takes them. */
 		first = walk->list->items.count;
-		error = list_push_text(walk, &shadows[group]);
-		if (error != 0) {
-			walk->error = error;
+		list_shadow_draw(walk, fragment, &shadows[group], vertical, lined);
+		if (walk->error != 0)
 			return 0;
-		}
 		base = wb_vector_at(&walk->list->items, 0);
 		for (added = 0; first + added < walk->list->items.count; added++) {
 			moved = base[first + added];
@@ -10261,6 +10412,38 @@ list_blur_join(
 			list_group_fit(walk, walk->blur_start[group], walk->blur_end[group]);
 	}
 	return 1;
+}
+
+/*
+ * Draws one shadow of a fragment: the glyphs of shadow, moved and colored as the shadow is, unless they are all blank,
+ * and with lined set the fragment's decoration at the same move, every line in the shadow's color.
+ */
+static void
+list_shadow_draw(
+	struct list_walk *walk,
+	const struct layout_fragment *fragment,
+	const struct paint_item *shadow,
+	int vertical,
+	int lined)
+{
+	int blank;
+	int error;
+
+	/* The glyphs. */
+	blank = list_glyphs_blank(shadow->glyphs, shadow->glyph_count);
+	if (!blank) {
+		error = list_push_text(walk, shadow);
+		if (error != 0) {
+			walk->error = error;
+			return;
+		}
+	}
+
+	/* The lines, along the moved baseline; the shadow's color has the opacity in it. */
+	if (lined) {
+		list_text_decoration(walk, fragment, shadow->glyphs, shadow->glyph_count, shadow->x, shadow->y, shadow->color, 1.0f,
+		    vertical, shadow->middle, &shadow->color);
+	}
 }
 
 /*
@@ -13784,8 +13967,8 @@ list_textarea(
 		list_control_selected(control, length, &shown, &selected_start, &selected_end);
 
 	/* How far it is scrolled: the element keeps its document's CSS pixels, the layout the document's zoom times them. */
-	shift_x = layout_from_px((float)(element->scroll_x * box->style->zoom_base));
-	shift_y = layout_from_px((float)(element->scroll_y * box->style->zoom_base));
+	shift_x = layout_place_from_px((float)(element->scroll_x * box->style->zoom_base));
+	shift_y = layout_place_from_px((float)(element->scroll_y * box->style->zoom_base));
 
 	/* What an input method composes shows on its grounds, unless the text's color does not show or it is composed bare. */
 	grounded = composing && !control->compose_bare && (color >> 24) != 0U;
@@ -14083,7 +14266,7 @@ list_list_box(
 	rows = box->style->scheme_dark ? &list_control_dark : &list_control_light;
 
 	/* The rows are drawn clipped horizontally to the content box less the scroll bar and vertically to the padding box. */
-	layout_list_bar(box, layout_from_px((float)(element->scroll_y * box->style->zoom_eff)), &bar);
+	layout_list_bar(box, layout_place_from_px((float)(element->scroll_y * box->style->zoom_eff)), &bar);
 	inner = *content;
 	inner.y = content->y - box->padding[CSS_TOP];
 	inner.x = content->x + bar.rows_x;
@@ -14092,7 +14275,7 @@ list_list_box(
 	if (inner.width < 0)
 		inner.width = 0;
 	list_clip_rect(walk, &inner);
-	start = content->y - layout_from_px((float)(element->scroll_y * box->style->zoom_eff));
+	start = content->y - layout_place_from_px((float)(element->scroll_y * box->style->zoom_eff));
 	wb_units_init(&label);
 	layout_shown_init(&shown);
 	disabled = dom_element_disabled(element);
@@ -16719,8 +16902,8 @@ list_background_layer(
 		scroll_x = 0.0;
 		scroll_y = 0.0;
 		(void)layout_scroll_offset(box, &scroll_x, &scroll_y);
-		moved_x = layout_from_px((float)scroll_x);
-		moved_y = layout_from_px((float)scroll_y);
+		moved_x = layout_place_from_px((float)scroll_x);
+		moved_y = layout_place_from_px((float)scroll_y);
 		layout_scroll_measure(box, moved_x, moved_y, &extent);
 		local.x = box->x + box->border[CSS_LEFT] - moved_x;
 		local.y = box->y + box->border[CSS_TOP] - moved_y;
@@ -18995,72 +19178,6 @@ list_round_item(
 	walk->error = wb_vector_push(&walk->list->items, &item);
 }
 
-/* Fills a rounded shape as list_round_fill does, leaving out the whole pixels inside a second rounded shape (NULL: none). */
-static void
-list_round_fill_around(
-	struct list_walk *walk,
-	const struct list_shape *shape,
-	uint32_t color,
-	const struct list_shape *hole)
-{
-	struct list_area straight;
-	layout_unit top_band;
-	layout_unit bottom_band;
-	layout_unit row;
-	layout_unit next;
-	layout_unit bottom;
-
-	/* An empty shape fills nothing. */
-	if (shape->width <= 0 || shape->height <= 0)
-		return;
-
-	/* The straight part starts at the pixel row under the lower top corner, and ends above the higher bottom corner. */
-	bottom = shape->y + shape->height;
-	top_band = shape->radius[CSS_TOP_LEFT][1];
-	if (shape->radius[CSS_TOP_RIGHT][1] > top_band)
-		top_band = shape->radius[CSS_TOP_RIGHT][1];
-	top_band = (shape->y + top_band + LAYOUT_UNIT - 1) / LAYOUT_UNIT * LAYOUT_UNIT;
-	bottom_band = shape->radius[CSS_BOTTOM_LEFT][1];
-	if (shape->radius[CSS_BOTTOM_RIGHT][1] > bottom_band)
-		bottom_band = shape->radius[CSS_BOTTOM_RIGHT][1];
-	bottom_band = (bottom - bottom_band) / LAYOUT_UNIT * LAYOUT_UNIT;
-	if (top_band > bottom_band) {
-		top_band = bottom;
-		bottom_band = bottom;
-	}
-
-	/* The rows of the top corners, one pixel row at a time. */
-	row = shape->y;
-	while (row < top_band && walk->error == 0) {
-		next = (row / LAYOUT_UNIT + 1) * LAYOUT_UNIT;
-		if (next > top_band)
-			next = top_band;
-		list_round_row(walk, shape, row, next, color, hole);
-		row = next;
-	}
-
-	/* The straight part between the corners. */
-	if (bottom_band > top_band) {
-		straight.x = shape->x;
-		straight.y = top_band;
-		straight.width = shape->width;
-		straight.height = bottom_band - top_band;
-		list_rect_around(walk, &straight, color, hole);
-	}
-
-	/* The rows of the bottom corners. */
-	row = bottom_band;
-	if (row < top_band)
-		row = top_band;
-	while (row < bottom && walk->error == 0) {
-		next = (row / LAYOUT_UNIT + 1) * LAYOUT_UNIT;
-		if (next > bottom)
-			next = bottom;
-		list_round_row(walk, shape, row, next, color, hole);
-		row = next;
-	}
-}
-
 /*
  * Fills a rectangle but its whole pixels inside a rounded shape (NULL:
  * none): the rows above and below the shape, and in the rows beside it,
@@ -19177,31 +19294,6 @@ list_snap_pixel(
 	return pixels * LAYOUT_UNIT;
 }
 
-/* Fills one row of a rounded shape between its curves at the row's middle, but the part a hole (NULL: none) covers. */
-static void
-list_round_row(
-	struct list_walk *walk,
-	const struct list_shape *shape,
-	layout_unit top,
-	layout_unit bottom,
-	uint32_t color,
-	const struct list_shape *hole)
-{
-	struct list_area span;
-	layout_unit left;
-	layout_unit right;
-
-	/* The shape's width at the row's middle. */
-	list_round_span(shape, (top + bottom) / 2, &left, &right);
-
-	/* The row's rectangle. */
-	span.x = left;
-	span.y = top;
-	span.width = right - left;
-	span.height = bottom - top;
-	list_rect_around(walk, &span, color, hole);
-}
-
 /* Finds where a rounded shape starts and ends across at a height (both corners' curves on each side). */
 static void
 list_round_span(
@@ -19302,10 +19394,10 @@ list_inset_shape(
 }
 
 /*
- * Paints a ring of a rounded shape: each pixel row between the shape and
- * the one inside it (the shape moved in by the widths), in the color of the
- * side it belongs to (the top and bottom rows in theirs, the rows beside the
- * inner shape in the left and right colors).
+ * Paints a ring of a rounded shape: what the shape covers outside the one
+ * inside it (the shape moved in by the widths), each pixel a curve crosses
+ * by the share covered.  Sides of more than one color meet on the line from
+ * the outer to the inner corner.
  */
 static void
 list_round_ring(
@@ -19314,19 +19406,15 @@ list_round_ring(
 	const layout_unit widths[4],
 	const uint32_t colors[4])
 {
+	struct list_shape whole;
 	struct list_shape inner;
-	layout_unit outer_left;
-	layout_unit outer_right;
-	layout_unit inner_left;
-	layout_unit inner_right;
-	layout_unit row;
-	layout_unit next;
-	layout_unit middle;
-	layout_unit bottom;
+	const struct paint_shadow *hole;
 	layout_unit ring;
 	int even;
 
-	/* No width draws nothing. */
+	/* No width, or an error, draws nothing. */
+	if (walk->error != 0)
+		return;
 	if (widths[CSS_TOP] <= 0 && widths[CSS_RIGHT] <= 0 && widths[CSS_BOTTOM] <= 0 && widths[CSS_LEFT] <= 0)
 		return;
 
@@ -19343,41 +19431,265 @@ list_round_ring(
 		list_round_item(walk, outer, colors[CSS_TOP], ring);
 		return;
 	}
-	list_inset_shape(outer, widths, &inner);
 
-	/* Each row of the outer shape: at pixel rows, and at the inner shape's top and bottom. */
-	bottom = outer->y + outer->height;
-	row = outer->y;
-	while (row < bottom && walk->error == 0) {
-		next = (row / LAYOUT_UNIT + 1) * LAYOUT_UNIT;
-		if (row < inner.y && next > inner.y)
-			next = inner.y;
-		if (row < inner.y + inner.height && next > inner.y + inner.height)
-			next = inner.y + inner.height;
-		if (next > bottom)
-			next = bottom;
-		middle = (row + next) / 2;
-		list_round_span(outer, middle, &outer_left, &outer_right);
+	/* Any other is cut by the shape and leaves out the one inside it, both on whole pixels. */
+	whole = *outer;
+	list_whole_shape(&whole);
+	list_inset_shape(&whole, widths, &inner);
+	list_whole_shape(&inner);
 
-		/* A row above or below the inner shape is the top or bottom side. */
-		if (middle < inner.y || middle >= inner.y + inner.height || inner.width <= 0) {
-			if (middle < inner.y) {
-				list_rect(walk, outer_left, row, outer_right - outer_left, next - row, colors[CSS_TOP]);
-			} else {
-				list_rect(walk, outer_left, row, outer_right - outer_left, next - row, colors[CSS_BOTTOM]);
-			}
+	/* The hole, which the pieces share (none when the sides meet). */
+	hole = NULL;
+	if (inner.width > 0 && inner.height > 0) {
+		hole = list_hole_shape(walk, &inner, 0);
+		if (hole == NULL)
+			return;
+	}
 
-			/* On to the next row. */
-			row = next;
+	/* Each side in its color. */
+	list_round_clip(walk, &whole, 0U);
+	list_ring_sides(walk, &whole, &inner, widths, colors, hole);
+	list_unclip(walk);
+}
+
+/*
+ * Paints the sides of a ring in their colors: the shape's pixel rows, those
+ * above the top corners' ends split between the left, top and right sides,
+ * those below the bottom corners' likewise with the bottom, and those
+ * between them between the left and right.  Rows that split alike are
+ * painted together.  A side without a width paints nothing: where both sides
+ * of a corner have none, the shape and the hole are the same curve there.
+ */
+static void
+list_ring_sides(
+	struct list_walk *walk,
+	const struct list_shape *outer,
+	const struct list_shape *inner,
+	const layout_unit widths[4],
+	const uint32_t colors[4],
+	const struct paint_shadow *hole)
+{
+	uint32_t shown[4];
+	layout_unit edges[4];
+	layout_unit top;
+	layout_unit bottom;
+	layout_unit step;
+	layout_unit row;
+	layout_unit next;
+	layout_unit left;
+	layout_unit right;
+	int across;
+	int kept;
+	int side;
+
+	/* The color of each side that has a width. */
+	for (side = 0; side < 4; side++) {
+		shown[side] = 0;
+		if (widths[side] > 0)
+			shown[side] = colors[side];
+	}
+
+	/* How far down the top side and its corners reach, and up the bottom's. */
+	top = list_ring_reach(widths[CSS_TOP], outer->radius[CSS_TOP_LEFT][1], outer->radius[CSS_TOP_RIGHT][1]);
+	bottom = list_ring_reach(widths[CSS_BOTTOM], outer->radius[CSS_BOTTOM_LEFT][1], outer->radius[CSS_BOTTOM_RIGHT][1]);
+
+	/* Where they meet, the top gives way down to its own width. */
+	if (top > outer->height - bottom) {
+		top = outer->height - bottom;
+		if (top < widths[CSS_TOP])
+			top = widths[CSS_TOP];
+		if (top > outer->height)
+			top = outer->height;
+		bottom = outer->height - top;
+	}
+
+	/* Each row, from the shape's top; edges keeps the band of rows before it that split alike (top, right, bottom, left). */
+	step = list_corner_step(top > bottom ? top : bottom);
+	kept = -1;
+	memset(edges, 0, sizeof(edges));
+	for (row = 0; row < outer->height && walk->error == 0; row = next) {
+		/* The row's end, the side it is split with, and where. */
+		if (row < top) {
+			across = CSS_TOP;
+			next = row + step;
+			if (next > top)
+				next = top;
+			list_ring_split(outer, inner, widths, shown, across, outer->y + (row + next) / 2, (row + next) / 2, &left, &right);
+		} else if (row < outer->height - bottom) {
+			/* Between the corners only the left and right sides are. */
+			across = CSS_LEFT;
+			next = outer->height - bottom;
+			list_ring_split(outer, inner, widths, shown, across, outer->y + (row + next) / 2, 0, &left, &right);
+		} else {
+			across = CSS_BOTTOM;
+			next = row + step;
+			if (next > outer->height)
+				next = outer->height;
+			list_ring_split(outer, inner, widths, shown, across, outer->y + (row + next) / 2, outer->height - (row + next) / 2, &left, &right);
+		}
+
+		/* A row that splits as the band before it does goes on with it. */
+		if (kept == across && edges[CSS_LEFT] == left && edges[CSS_RIGHT] == right) {
+			edges[CSS_BOTTOM] = outer->y + next;
 			continue;
 		}
 
-		/* A row beside the inner shape is the left and right sides. */
-		list_round_span(&inner, middle, &inner_left, &inner_right);
-		list_rect(walk, outer_left, row, inner_left - outer_left, next - row, colors[CSS_LEFT]);
-		list_rect(walk, inner_right, row, outer_right - inner_right, next - row, colors[CSS_RIGHT]);
-		row = next;
+		/* Otherwise the band is painted, and another starts. */
+		if (kept >= 0)
+			list_ring_band(walk, outer, inner, edges, shown, kept, hole);
+		kept = across;
+		edges[CSS_TOP] = outer->y + row;
+		edges[CSS_BOTTOM] = outer->y + next;
+		edges[CSS_LEFT] = left;
+		edges[CSS_RIGHT] = right;
 	}
+
+	/* The last band. */
+	if (kept >= 0)
+		list_ring_band(walk, outer, inner, edges, shown, kept, hole);
+}
+
+/* How far in a side of a ring and the corners at its ends reach: the most of its width and their radii, in whole pixels. */
+static layout_unit
+list_ring_reach(
+	layout_unit width,
+	layout_unit first,
+	layout_unit second)
+{
+	layout_unit reach;
+
+	/* The most of the three. */
+	reach = width;
+	if (first > reach)
+		reach = first;
+	if (second > reach)
+		reach = second;
+	return list_snap_pixel(reach, 1);
+}
+
+/*
+ * Finds where a row (at the height y) of a ring goes over from the left side
+ * to the one across (the top or bottom, the depth of the row in it; the left
+ * for none) and from that to the right: on the lines from the outer corners
+ * through the inner ones.  A line between two sides of one color, or one that
+ * is in the row outside the shape or in the hole, splits nothing there, and is
+ * moved to where the rows beside have it, so that they are painted together.
+ */
+static void
+list_ring_split(
+	const struct list_shape *outer,
+	const struct list_shape *inner,
+	const layout_unit widths[4],
+	const uint32_t colors[4],
+	int across,
+	layout_unit y,
+	layout_unit depth,
+	layout_unit *left,
+	layout_unit *right)
+{
+	layout_unit outer_left;
+	layout_unit outer_right;
+	layout_unit inner_left;
+	layout_unit inner_right;
+	layout_unit middle;
+	layout_unit slack;
+
+	/* Where the left and right sides meet without one across: as their widths divide the shape, or at the end of the corners of the only one. */
+	middle = outer->width / 2;
+	if (widths[CSS_LEFT] > 0 && widths[CSS_RIGHT] > 0) {
+		middle = (layout_unit)((int64_t)outer->width * widths[CSS_LEFT] / ((int64_t)widths[CSS_LEFT] + widths[CSS_RIGHT]));
+	} else if (widths[CSS_LEFT] > 0) {
+		middle = list_ring_reach(widths[CSS_LEFT], outer->radius[CSS_TOP_LEFT][0], outer->radius[CSS_BOTTOM_LEFT][0]);
+	} else if (widths[CSS_RIGHT] > 0) {
+		middle = outer->width - list_ring_reach(widths[CSS_RIGHT], outer->radius[CSS_TOP_RIGHT][0], outer->radius[CSS_BOTTOM_RIGHT][0]);
+	}
+
+	/* It alone splits a row with no side across. */
+	middle = list_snap_pixel(outer->x + middle, 0);
+	*left = middle;
+	*right = middle;
+	if (across == CSS_LEFT || widths[across] <= 0)
+		return;
+
+	/* The lines at the row's depth, on whole pixels, neither past the middle. */
+	if ((int64_t)widths[CSS_LEFT] * depth / widths[across] < middle - outer->x)
+		*left = list_snap_pixel(outer->x + (layout_unit)((int64_t)widths[CSS_LEFT] * depth / widths[across]) + LAYOUT_UNIT / 2, 0);
+	if ((int64_t)widths[CSS_RIGHT] * depth / widths[across] < outer->x + outer->width - middle)
+		*right = list_snap_pixel(outer->x + outer->width - (layout_unit)((int64_t)widths[CSS_RIGHT] * depth / widths[across]) + LAYOUT_UNIT / 2, 0);
+
+	/* Sides of one color are not split. */
+	if (colors[CSS_LEFT] == colors[across])
+		*left = outer->x;
+	if (colors[CSS_RIGHT] == colors[across])
+		*right = outer->x + outer->width;
+
+	/* Outside the shape's curves (by more than the pixels they cross), the row is the side across's to its end. */
+	slack = 2 * LAYOUT_UNIT;
+	list_round_span(outer, y, &outer_left, &outer_right);
+	if (*left + slack < outer_left)
+		*left = outer->x;
+	if (*right - slack > outer_right)
+		*right = outer->x + outer->width;
+
+	/* In the hole, the row is the left or right side's up to the middle. */
+	if (inner->width <= 0 || y < inner->y || y >= inner->y + inner->height)
+		return;
+	list_round_span(inner, y, &inner_left, &inner_right);
+	if (*left - slack > inner_left)
+		*left = middle;
+	if (*right + slack < inner_right)
+		*right = middle;
+}
+
+/* Paints a band of rows of a ring (edges: its top and bottom, and where it goes over from the left side to the one across and to the right). */
+static void
+list_ring_band(
+	struct list_walk *walk,
+	const struct list_shape *outer,
+	const struct list_shape *inner,
+	const layout_unit edges[4],
+	const uint32_t colors[4],
+	int across,
+	const struct paint_shadow *hole)
+{
+	struct list_area area;
+
+	/* The left side's part. */
+	area.y = edges[CSS_TOP];
+	area.height = edges[CSS_BOTTOM] - edges[CSS_TOP];
+	area.x = outer->x;
+	area.width = edges[CSS_LEFT] - outer->x;
+	list_ring_part(walk, &area, colors[CSS_LEFT], inner, hole);
+
+	/* The top or bottom's. */
+	area.x = edges[CSS_LEFT];
+	area.width = edges[CSS_RIGHT] - edges[CSS_LEFT];
+	list_ring_part(walk, &area, colors[across], inner, hole);
+
+	/* The right's. */
+	area.x = edges[CSS_RIGHT];
+	area.width = outer->x + outer->width - edges[CSS_RIGHT];
+	list_ring_part(walk, &area, colors[CSS_RIGHT], inner, hole);
+}
+
+/* Fills a part of a ring: an area but the hole (NULL: none). */
+static void
+list_ring_part(
+	struct list_walk *walk,
+	const struct list_area *area,
+	uint32_t color,
+	const struct list_shape *inner,
+	const struct paint_shadow *hole)
+{
+	/* An empty area or a transparent color fills nothing. */
+	if (area->width <= 0 || area->height <= 0 || (color >> 24) == 0)
+		return;
+
+	/* Around the hole, or all of it. */
+	if (hole != NULL)
+		list_hole_around(walk, area, color, inner, hole);
+	else
+		list_rect(walk, area->x, area->y, area->width, area->height, color);
 }
 
 /* Whether a ring is of one width of whole pixels and one color, and narrow enough for the renderers' one item. */
@@ -19986,11 +20298,17 @@ list_shadows(
 	int open)
 {
 	struct list_shape border;
+	int opaque;
 	int index;
 
 	/* A box without shadows paints none. */
 	if (box->style->shadow_count == 0)
 		return;
+
+	/* Whether the box's background color hides all that is under its border box. */
+	opaque = 0;
+	if ((box->style->background_color >> 24) == 255U && box->style->background_clip == 0 && box->style->background_more == NULL)
+		opaque = 1;
 
 	/*
 	 * The border box's shape, which the shadows follow, on the whole pixels
@@ -20004,7 +20322,7 @@ list_shadows(
 	for (index = box->style->shadow_count - 1; index >= 0; index--) {
 		if (box->style->shadows[index].inset)
 			continue;
-		list_shadow(walk, &border, &box->style->shadows[index], open);
+		list_shadow(walk, &border, &box->style->shadows[index], open, opaque);
 	}
 }
 
@@ -20130,7 +20448,8 @@ list_shadow_scaled(
 
 /*
  * Paints one outer shadow: the border box's shape moved by the offset and
- * grown by the spread.  A sharp one is the shape in the color; a blurred one
+ * grown by the spread.  A sharp one is the shape in the color
+ * (list_shadow_sharp, which takes opaque); a blurred one
  * is the rectangle around the shape, as far out as the blur reaches, in
  * pieces that leave out the border box's whole pixels, each carrying the
  * shape so that the renderer computes the Gaussian blur of it at each pixel
@@ -20141,7 +20460,8 @@ list_shadow(
 	struct list_walk *walk,
 	const struct list_shape *border,
 	const struct css_shadow *shadow,
-	int open)
+	int open,
+	int opaque)
 {
 	struct list_shape moved;
 	struct list_area area;
@@ -20172,7 +20492,7 @@ list_shadow(
 	blur = layout_from_px(shadow->blur);
 	if (blur < LAYOUT_UNIT / 2) {
 		list_shadow_open(&moved.x, &moved.y, &moved.width, &moved.height, border, open, 0);
-		list_round_fill_around(walk, &moved, shadow->color, border);
+		list_shadow_sharp(walk, &moved, border, shadow->color, opaque);
 		return;
 	}
 
@@ -20226,6 +20546,208 @@ list_shadow(
 	}
 }
 
+/*
+ * Paints a sharp shadow: what its shape (moved: the border box's, moved and
+ * spread) covers outside the border box, each pixel a curve crosses by the
+ * share covered.  Under a background that hides the border box (opaque) the
+ * part left out is a pixel smaller on each side, so that what is under the
+ * box does not show between the two curves.
+ */
+static void
+list_shadow_sharp(
+	struct list_walk *walk,
+	const struct list_shape *moved,
+	const struct list_shape *border,
+	uint32_t color,
+	int opaque)
+{
+	struct list_shape hole;
+	struct list_area area;
+	struct paint_shadow *shape;
+	int moved_round;
+	int border_round;
+
+	/* An empty shape, or one after an error, paints nothing. */
+	if (walk->error != 0 || moved->width <= 0 || moved->height <= 0)
+		return;
+
+	/* Square corners are on whole pixels, and need no share. */
+	area.x = moved->x;
+	area.y = moved->y;
+	area.width = moved->width;
+	area.height = moved->height;
+	moved_round = list_shape_round(moved);
+	border_round = list_shape_round(border);
+	if (!moved_round && !border_round) {
+		list_rect_around(walk, &area, color, border);
+		return;
+	}
+
+	/* The part of the border box left out. */
+	hole = *border;
+	if (opaque)
+		list_grow_shape(border, -LAYOUT_UNIT, &hole);
+
+	/* A box too small to leave any out has the whole shape under it. */
+	if (hole.width <= 0 || hole.height <= 0) {
+		list_round_fill(walk, moved, color);
+		return;
+	}
+
+	/* The hole, which the pieces share. */
+	shape = list_hole_shape(walk, &hole, 0);
+	if (shape == NULL)
+		return;
+
+	/* The whole pixels the shape is in around the hole, cut by the shape, its edges at a fraction too. */
+	area.x = list_snap_pixel(moved->x, 0);
+	area.y = list_snap_pixel(moved->y, 0);
+	area.width = list_snap_pixel(moved->x + moved->width, 1) - area.x;
+	area.height = list_snap_pixel(moved->y + moved->height, 1) - area.y;
+	if (moved_round)
+		list_round_clip(walk, moved, PAINT_CLIP_EXACT);
+	list_hole_around(walk, &area, color, &hole, shape);
+	if (moved_round)
+		list_unclip(walk);
+}
+
+/* Whether any corner of a shape is round. */
+static int
+list_shape_round(
+	const struct list_shape *shape)
+{
+	int corner;
+
+	/* A corner is round when it has a radius on both axes. */
+	for (corner = 0; corner < 4; corner++) {
+		if (shape->radius[corner][0] > 0 && shape->radius[corner][1] > 0)
+			return 1;
+	}
+
+	/* Every corner is square. */
+	return 0;
+}
+
+/* Adds the start of a clip to a rounded shape (list_unclip ends it), on whole pixels but with PAINT_CLIP_EXACT in open. */
+static void
+list_round_clip(
+	struct list_walk *walk,
+	const struct list_shape *shape,
+	unsigned open)
+{
+	struct paint_item item;
+
+	/* Nothing to add after an error. */
+	if (walk->error != 0)
+		return;
+
+	/* The shape's rectangle and corners. */
+	memset(&item, 0, sizeof(item));
+	item.kind = PAINT_CLIP;
+	item.x = shape->x;
+	item.y = shape->y;
+	item.width = shape->width;
+	item.height = shape->height;
+	item.rounded = 1;
+	item.open = open;
+	memcpy(item.radius, shape->radius, sizeof(item.radius));
+	walk->error = wb_vector_push(&walk->list->items, &item);
+}
+
+/*
+ * Makes the hole that pieces of a color share (list_hole_around) in the
+ * list's arena: a rounded rectangle whose edge is blurred by a deviation
+ * (0: sharp, covered by area).  NULL after an error.
+ */
+static struct paint_shadow *
+list_hole_shape(
+	struct list_walk *walk,
+	const struct list_shape *hole,
+	layout_unit deviation)
+{
+	struct paint_shadow *shape;
+
+	/* Nothing after an error. */
+	if (walk->error != 0)
+		return NULL;
+
+	/* Allocates the shape. */
+	shape = wb_arena_alloc(&walk->list->arena, sizeof(*shape));
+	if (shape == NULL) {
+		walk->error = ENOMEM;
+		return NULL;
+	}
+
+	/* What the pieces cover is what it leaves. */
+	shape->width = hole->width;
+	shape->height = hole->height;
+	memcpy(shape->radius, hole->radius, sizeof(shape->radius));
+	shape->deviation = deviation;
+	shape->inset = 1;
+
+	/* Succeeded: the hole. */
+	return shape;
+}
+
+/*
+ * Fills an area but a hole (shape: list_hole_shape's of it).  The area is
+ * in pieces that leave out the whole pixels of the hole as far in as its
+ * blur reaches, which the color does not reach, each carrying the hole so
+ * that the renderer computes the share it leaves of each pixel.
+ */
+static void
+list_hole_around(
+	struct list_walk *walk,
+	const struct list_area *area,
+	uint32_t color,
+	const struct list_shape *hole,
+	const struct paint_shadow *shape)
+{
+	struct list_shape inner;
+	struct paint_item *item;
+	layout_unit cut_x;
+	layout_unit cut_y;
+	size_t first;
+	size_t index;
+	int corner;
+
+	/*
+	 * The hole shrunk by the blur's reach, cut square (each axis in by 3/10
+	 * of its largest radius puts the corners inside the curves), so that the
+	 * pieces are a few rectangles.
+	 */
+	list_grow_shape(hole, -(shape->deviation * PAINT_SHADOW_REACH), &inner);
+	cut_x = 0;
+	cut_y = 0;
+	for (corner = 0; corner < 4; corner++) {
+		/* The hole's own radii: moving a curve in along both axes keeps it inside any ellipse's offset. */
+		if (hole->radius[corner][0] > cut_x)
+			cut_x = hole->radius[corner][0];
+		if (hole->radius[corner][1] > cut_y)
+			cut_y = hole->radius[corner][1];
+		inner.radius[corner][0] = 0;
+		inner.radius[corner][1] = 0;
+	}
+	cut_x = list_shadow_unit(((int64_t)cut_x * 3 + 9) / 10);
+	cut_y = list_shadow_unit(((int64_t)cut_y * 3 + 9) / 10);
+	inner.x += cut_x;
+	inner.y += cut_y;
+	inner.width -= 2 * cut_x;
+	inner.height -= 2 * cut_y;
+
+	/* The pieces. */
+	first = walk->list->items.count;
+	list_rect_around(walk, area, color, &inner);
+
+	/* Each piece knows where the hole is from its own place. */
+	for (index = first; index < walk->list->items.count; index++) {
+		item = wb_vector_at(&walk->list->items, index);
+		item->shadow = shape;
+		item->shadow_x = hole->x - item->x;
+		item->shadow_y = hole->y - item->y;
+	}
+}
+
 /* A position on the nearest whole pixel, as the renderers place a rectangle. */
 static layout_unit
 list_whole_pixel(int64_t position)
@@ -20266,7 +20788,6 @@ list_inset_shadows(
 	int open)
 {
 	struct list_shape padding;
-	struct paint_item item;
 	int rounded;
 	int index;
 	int any;
@@ -20285,19 +20806,8 @@ list_inset_shadows(
 		return;
 
 	/* A rounded padding box cuts them by its corners. */
-	if (rounded) {
-		memset(&item, 0, sizeof(item));
-		item.kind = PAINT_CLIP;
-		item.x = padding.x;
-		item.y = padding.y;
-		item.width = padding.width;
-		item.height = padding.height;
-		item.rounded = 1;
-		memcpy(item.radius, padding.radius, sizeof(item.radius));
-		walk->error = wb_vector_push(&walk->list->items, &item);
-		if (walk->error != 0)
-			return;
-	}
+	if (rounded)
+		list_round_clip(walk, &padding, 0U);
 
 	/* The shadows from the last to the first. */
 	for (index = box->style->shadow_count - 1; index >= 0; index--) {
@@ -20311,11 +20821,8 @@ list_inset_shadows(
 /*
  * Paints one inset shadow: the padding box moved by the offset and shrunk
  * by the spread is a hole, and the shadow is what is left of the padding
- * box, blurred.  The padding box is in pieces that leave out the whole
- * pixels of the hole as far in as the blur reaches (the shadow does not
- * reach them), each carrying the hole so that the renderer computes the
- * share the blurred hole leaves of each pixel (the share the hole leaves by
- * area for a sharp one).  Without a hole the padding box is in the color.
+ * box, blurred (list_hole_around).  Without a hole the padding box is in the
+ * color.
  */
 static void
 list_inset_shadow(
@@ -20326,22 +20833,16 @@ list_inset_shadow(
 {
 	struct list_shape hole;
 	struct list_shape edge;
-	struct list_shape inner;
 	struct list_area area;
 	struct paint_shadow *shape;
-	struct paint_item *item;
 	layout_unit blur;
+	layout_unit deviation;
 	layout_unit offset_x;
 	layout_unit offset_y;
 	layout_unit away_left;
 	layout_unit away_right;
 	layout_unit away_top;
 	layout_unit away_bottom;
-	layout_unit cut_x;
-	layout_unit cut_y;
-	size_t first;
-	size_t index;
-	int corner;
 
 	/* A transparent shadow, or one after an error, paints nothing. */
 	if ((shadow->color >> 24) == 0 || walk->error != 0)
@@ -20371,56 +20872,21 @@ list_inset_shadow(
 	}
 
 	/* The hole, which the pieces share, with half the blur as its deviation (none for a sharp one). */
-	shape = wb_arena_alloc(&walk->list->arena, sizeof(*shape));
-	if (shape == NULL) {
-		walk->error = ENOMEM;
+	deviation = 0;
+	if (blur >= LAYOUT_UNIT / 2)
+		deviation = blur / 2;
+	if (deviation > PAINT_SHADOW_DEVIATION_MAX * LAYOUT_UNIT)
+		deviation = PAINT_SHADOW_DEVIATION_MAX * LAYOUT_UNIT;
+	shape = list_hole_shape(walk, &hole, deviation);
+	if (shape == NULL)
 		return;
-	}
-	shape->width = hole.width;
-	shape->height = hole.height;
-	memcpy(shape->radius, hole.radius, sizeof(shape->radius));
-	shape->deviation = blur < LAYOUT_UNIT / 2 ? 0 : blur / 2;
-	if (shape->deviation > PAINT_SHADOW_DEVIATION_MAX * LAYOUT_UNIT)
-		shape->deviation = PAINT_SHADOW_DEVIATION_MAX * LAYOUT_UNIT;
-	shape->inset = 1;
 
-	/*
-	 * The padding box in pieces around the hole shrunk by the blur's reach,
-	 * that cut square (each axis in by 3/10 of its largest radius puts the
-	 * corners inside the curves), so that the pieces are a few rectangles.
-	 */
-	list_grow_shape(&hole, -(shape->deviation * PAINT_SHADOW_REACH), &inner);
-	cut_x = 0;
-	cut_y = 0;
-	for (corner = 0; corner < 4; corner++) {
-		/* The hole's own radii: moving a curve in along both axes keeps it inside any ellipse's offset. */
-		if (hole.radius[corner][0] > cut_x)
-			cut_x = hole.radius[corner][0];
-		if (hole.radius[corner][1] > cut_y)
-			cut_y = hole.radius[corner][1];
-		inner.radius[corner][0] = 0;
-		inner.radius[corner][1] = 0;
-	}
-	cut_x = list_shadow_unit(((int64_t)cut_x * 3 + 9) / 10);
-	cut_y = list_shadow_unit(((int64_t)cut_y * 3 + 9) / 10);
-	inner.x += cut_x;
-	inner.y += cut_y;
-	inner.width -= 2 * cut_x;
-	inner.height -= 2 * cut_y;
+	/* The padding box around it. */
 	area.x = padding->x;
 	area.y = padding->y;
 	area.width = padding->width;
 	area.height = padding->height;
-	first = walk->list->items.count;
-	list_rect_around(walk, &area, shadow->color, &inner);
-
-	/* Each piece knows where the hole is from its own place. */
-	for (index = first; index < walk->list->items.count; index++) {
-		item = wb_vector_at(&walk->list->items, index);
-		item->shadow = shape;
-		item->shadow_x = hole.x - item->x;
-		item->shadow_y = hole.y - item->y;
-	}
+	list_hole_around(walk, &area, shadow->color, &hole, shape);
 }
 
 /*

@@ -1932,7 +1932,7 @@ ahead_weigh_element(
 	int fitted;
 
 	/* Boxes past the depth limit are dropped. */
-	if (depth > LAYOUT_DEPTH_MAX)
+	if (depth > LAYOUT_ELEMENT_DEPTH_MAX)
 		return;
 	slot = ahead_slot_new(ahead, element, parent_slot);
 	if (slot == NULL)

@@ -36,8 +36,8 @@
  * (text_arabic_form), where a font has that form; the letters outside the
  * range are looked at for the joining.
  *
- * A Devanagari or Bengali syllable whose vowel sign is drawn before its
- * consonant gives its glyphs in the order they are drawn
+ * A syllable of Devanagari, Bengali or another script of India or Sri Lanka
+ * whose vowel sign is drawn before its consonant gives its glyphs in the order they are drawn
  * (truetype_indic_order).  Each still stands at the place of one of the
  * syllable's characters, so a caret and a line break move as before; a part
  * of a sign drawn after the consonant covers no units, and follows a glyph
@@ -851,8 +851,8 @@ shape_stands(
 
 /*
  * Counts the glyphs a walk over length units of a text can give at most: one
- * for each unit, and one more for each Bengali vowel sign drawn on both sides
- * of its consonant, which is drawn as two.
+ * for each unit, and the further parts of each vowel sign drawn on both sides
+ * of its consonant (truetype_indic_extra).
  */
 size_t
 text_shape_room(
@@ -862,13 +862,13 @@ text_shape_room(
 	size_t room;
 	size_t index;
 
-	/* A sign on both sides adds one, up to a count no array can reach. */
+	/* A sign on both sides adds its further parts, up to a count no array can reach. */
 	room = length;
 	for (index = 0; index < length; index++) {
 		if (room >= SIZE_MAX / 2U)
 			break;
-		if (text[index] == 0x09cbU || text[index] == 0x09ccU)
-			room++;
+		if (text[index] >= TRUETYPE_INDIC_FIRST && text[index] <= TRUETYPE_INDIC_END)
+			room += truetype_indic_extra(text[index]);
 	}
 	return room;
 }
@@ -888,12 +888,12 @@ shape_order_begin(
 	unsigned length;
 	size_t at;
 
-	/* A syllable is given to its end first, and only characters of the two scripts start one. */
+	/* A syllable is given to its end first, and only consonants of the scripts reordered start one. */
 	if (walk->order_count != 0U)
 		return;
-	if (code_point < 0x0915U)
+	if (code_point < TRUETYPE_INDIC_FIRST)
 		return;
-	if (code_point > 0x09f1U)
+	if (code_point > TRUETYPE_INDIC_LAST)
 		return;
 
 	/* The character and the ones after it in the range, as many as the order looks at. */

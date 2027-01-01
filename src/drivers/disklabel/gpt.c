@@ -1154,6 +1154,7 @@ gpt_scan(
 	const struct gpt_copy *selected;
 	const struct partition *selected_entries;
 	uint8_t *block;
+	unsigned reported;
 	uint64_t logical_last = 0U, physical_last;
 	uint32_t protective_blocks = 0U;
 	int bounded = 0;
@@ -1314,10 +1315,16 @@ selected_copy:
 	if (protective_mbr_matches_extent(protective_blocks, logical_last) != 0)
 		protective_mismatch = 1;
 
-	/* Handles the selected condition. */
-	if (selected->active_count > capacity) {
-		error = -ENOSPC;
-		goto out;
+	/*
+	 * Reports the partitions that come first in the table when it holds more
+	 * than the caller takes.  Every entry was validated, so the rest of the
+	 * disk is known to be theirs and is only not published.
+	 */
+	reported = selected->active_count;
+	if (reported > capacity) {
+		kern_logf("gpt: %s has %u partitions; only the first %u are used\n",
+			  disk->d_name, selected->active_count, capacity);
+		reported = capacity;
 	}
 
 	/* Handles the protective mismatch condition. */
@@ -1329,8 +1336,7 @@ selected_copy:
 			   disk->d_name, advertised_last_text, gpt_last_text);
 	}
 
-	kern_memcpy(entries, selected_entries,
-	       selected->active_count * sizeof(*entries));
+	kern_memcpy(entries, selected_entries, reported * sizeof(*entries));
 
 	/* Records the kind of table the entries came from. */
 	disk_set_table(disk, "gpt");
@@ -1352,7 +1358,7 @@ selected_copy:
 			   ignored_tail_text);
 	}
 
-	error = (int)selected->active_count;
+	error = (int)reported;
 out:
 	kern_free(block);
 	kern_free(primary_entries);

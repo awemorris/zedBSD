@@ -590,6 +590,23 @@ vm_object_page_storable(
 	int *busy);
 
 /*
+ * Reports whether a held page has to be mapped without write, so that the
+ * first store into it faults and is counted as dirty data.
+ */
+int
+vm_object_page_store_faults(
+	struct vm_object_page *page);
+
+/*
+ * Counts a page a shared mapping is about to let stores into as dirty, and
+ * returns the budget charged by this call, or NULL.  The caller holds the
+ * page or the VM metadata lock.
+ */
+struct writeback_budget *
+vm_object_store_note(
+	struct vm_object_page *page);
+
+/*
  * Takes what a store's reservation of an object's storage needs.  The caller
  * sees a region point at the object under the address space's lock; it does
  * not sleep.
@@ -670,6 +687,9 @@ vm_object_sync_range(
 	off_t offset,
 	size_t size,
 	int flags);
+
+/* Lets the next msync() of a file tell that the file system gave up bytes written back before. */
+void vm_object_content_lost(struct inode *inode, int error);
 
 /* Caller-owned scratch allows an independent syncer to drain under pressure. */
 int vm_object_sync_inode_buffer(struct inode *inode, void *scratch, size_t capacity);

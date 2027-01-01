@@ -83,6 +83,16 @@ struct drv_sdhci_card {
 int drv_sdhci_attach(const struct drv_sdhci_config *config, struct disk **disk);
 
 /*
+ * Takes a controller whose slot had no card when it was attached, so that
+ * drv_sdhci_reattach() can bring up a card that is put in later.  Called from
+ * the boot thread after a failed attach.  Returns 0, EINVAL for a description
+ * without registers, EBUSY for a unit that is taken or outside the table,
+ * ENODEV for a slot whose card cannot be changed, ENXIO for a controller that
+ * does not answer, or the errno of the lock's preparation.
+ */
+int drv_sdhci_attach_empty(const struct drv_sdhci_config *config);
+
+/*
  * Brings up the card in the slot of an attached unit as a new disk; the disk
  * the unit published before must have been destroyed.
  */

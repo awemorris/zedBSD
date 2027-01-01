@@ -30,7 +30,7 @@ struct truetype_face;
  * each opened the first time a character needs it).  It has room to spare,
  * so that one more font does not change struct kl_text again.
  */
-#define KL_TEXT_FACES		24
+#define KL_TEXT_FACES		48
 #define KL_TEXT_EMOJI		"/usr/share/fonts/keiland-emoji.ttf"
 
 /*
@@ -74,7 +74,7 @@ struct kl_text {
 	int face_count;
 	int ja_tried;
 	int emoji_tried;
-	unsigned scripts_tried;
+	uint64_t scripts_tried;
 	struct kl_glyph *cache;
 	unsigned cache_size;
 	unsigned cache_used;

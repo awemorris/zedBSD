@@ -51,6 +51,9 @@ later I/O fails rather than switching to a newly registered disk.
   usable, and two disjoint partitions may be reserved separately. Nested
   partitions and file-backed disks are unsupported. `BLKREREADPART` on a
   partition returns `EINVAL`.
+- A disk publishes at most 16 partitions. A GPT with more publishes the first
+  16 used entries of its table, and the kernel log says how many there are;
+  the others have no device, and `diskpart show` still lists them all.
 - After writing a table, the owner checks every returned byte count, calls
   `fsync`, then `BLKREREADPART` on the same description. The reservation
   survives the reload. A reload error does not restore the old metadata, and

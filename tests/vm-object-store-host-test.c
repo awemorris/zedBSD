@@ -30,7 +30,9 @@
  *   - a store target holds one reference of the object and one of its write
  *     handle until it is released;
  *   - a page of a file system that keeps room ahead has no storage until the
- *     room is taken, and its refusal is reported and marks nothing.
+ *     room is taken, and its refusal is reported and marks nothing;
+ *   - a page is charged as dirty data by its first store through a mapping,
+ *     once, and only on a volume the background writer serves.
  *
  * Build and run from the top of the tree:
  *   sh tests/vm-object-store-host-test.sh
@@ -133,6 +135,13 @@ static void test_target(void);
 static void test_reserve_room(void);
 static void test_reserve_room_full(void);
 static ssize_t test_fallback(void *argument, off_t offset, void *buffer, size_t length);
+static void test_note(void);
+static void test_note_nothing(void);
+
+/* Whether the writer serves the volume, the budget it charges, and how many pages were charged. */
+static int writer_live;
+static struct writeback_budget budget;
+static unsigned charges;
 
 int
 main(void)
@@ -165,6 +174,10 @@ main(void)
 
 	/* What a store target keeps. */
 	test_target();
+
+	/* What a store through a mapping is charged. */
+	test_note();
+	test_note_nothing();
 
 	/* Succeeded: every check held. */
 	printf("vm-object-store-host-test: PASS\n");
@@ -663,6 +676,68 @@ test_store_reserve(
 	return room_error;
 }
 
+/* A page is charged and dirty from its first store on, once. */
+static void
+test_note(void)
+{
+	lay_out("note");
+	writer_live = 1;
+	charges = 0;
+
+	/* The first store has to be seen, and charges the page. */
+	CHECK(vm_object_page_store_faults(&pages[0]) == 1);
+	CHECK(vm_object_store_note(&pages[0]) == &budget);
+	CHECK(pages[0].writeback_budget == &budget);
+	CHECK((pages[0].flags & VM_OBJECT_PAGE_DIRTY) != 0);
+	CHECK((pages[0].flags & VM_OBJECT_PAGE_STORED) != 0);
+
+	/* The next one need not be, and charges nothing. */
+	CHECK(vm_object_page_store_faults(&pages[0]) == 0);
+	CHECK(vm_object_store_note(&pages[0]) == NULL);
+	CHECK(charges == 1);
+
+	/* A page that is dirty without a charge takes one. */
+	pages[1].flags = VM_OBJECT_PAGE_DIRTY;
+	CHECK(vm_object_store_note(&pages[1]) == &budget);
+	CHECK(charges == 2);
+	check_balance();
+}
+
+/* A page that no writer would clean is neither charged nor made dirty. */
+static void
+test_note_nothing(void)
+{
+	lay_out("note-nothing");
+	charges = 0;
+
+	/* A volume without the writer. */
+	writer_live = 0;
+	CHECK(vm_object_page_store_faults(&pages[0]) == 0);
+	CHECK(vm_object_store_note(&pages[0]) == NULL);
+	CHECK(pages[0].flags == 0);
+	writer_live = 1;
+
+	/* A page cut off its file, and one of no object. */
+	pages[1].flags = VM_OBJECT_PAGE_ORPHANED;
+	CHECK(vm_object_page_store_faults(&pages[1]) == 0);
+	CHECK(vm_object_store_note(&pages[1]) == NULL);
+	pages[2].owner = NULL;
+	CHECK(vm_object_page_store_faults(&pages[2]) == 0);
+	CHECK(vm_object_store_note(&pages[2]) == NULL);
+
+	/* A file on no mount, and anonymous memory. */
+	inode.i_mount = NULL;
+	CHECK(vm_object_page_store_faults(&pages[0]) == 0);
+	CHECK(vm_object_store_note(&pages[0]) == NULL);
+	inode.i_mount = &volume;
+	object.flags = VM_OBJECT_ANONYMOUS;
+	CHECK(vm_object_page_store_faults(&pages[0]) == 0);
+	CHECK(vm_object_store_note(&pages[0]) == NULL);
+	CHECK(pages[0].flags == 0);
+	CHECK(charges == 0);
+	check_balance();
+}
+
 /* Reads a run as one of holes and blocks, and allocates as a case says. */
 static int
 test_data_map(
@@ -866,6 +941,37 @@ vm_object_find_page(
 	if (offset / PAGE_SIZE >= TEST_PAGES)
 		return NULL;
 	return resident[offset / PAGE_SIZE];
+}
+
+int
+writeback_mount_active(
+	struct mount *mount)
+{
+	CHECK(mount == &volume);
+	return writer_live;
+}
+
+struct writeback_budget *
+writeback_store_charge(
+	struct mount *mount,
+	size_t bytes)
+{
+	/* The page's object is locked, so no write-back can miss the charge. */
+	CHECK(locks_held == 1);
+	CHECK(mount == &volume);
+	CHECK(bytes == PAGE_SIZE);
+	if (!writer_live)
+		return NULL;
+	charges++;
+	return &budget;
+}
+
+void
+vm_object_page_store_mark(
+	struct vm_object_page *page)
+{
+	CHECK(locks_held == 1);
+	page->flags |= VM_OBJECT_PAGE_DIRTY | VM_OBJECT_PAGE_STORED;
 }
 
 void

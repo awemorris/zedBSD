@@ -318,12 +318,6 @@ summary_failure(
 	size_t *used,
 	int count)
 {
-	/* A table that holds more partitions than the kernel publishes. */
-	if (count == -ENOSPC) {
-		summary_append(text, capacity, used, "more than %u partitions; none is used", PARTITION_MAX);
-		return;
-	}
-
 	/* A disk that did not give its table. */
 	if (count == -EIO) {
 		summary_append(text, capacity, used, "partition table not read (I/O error)");
