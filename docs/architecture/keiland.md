@@ -1968,6 +1968,18 @@ page that a script sent on to a new step without such a touch is passed over, so
 that a redirect or entries a page added by itself do not catch the user.
 `history.back()` and `history.go()` pass over nothing.
 
+## libbrowser: leaving a page whose script runs
+
+A navigation the program asks for (an address, a step through the history, a
+reload) waits, as HTML has it, for the task the page runs: the page may stay
+(an answer with no document, a file to save), and one that goes hears
+`beforeunload` and `pagehide` after that task. A task that has not ended a
+second later is stopped where it is, with the request it waits for, so that any
+page can be left. In a view of its own threads the program never waits: the
+navigation is an entry of the script thread's mailbox, and a thread of the view,
+made when a navigation first finds a task running, watches the second
+(`view/front.c`).
+
 ## The Browser App's tabs and the views behind
 
 A window of the Browser App holds up to 32 pages in tabs, each with its own
