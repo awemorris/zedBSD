@@ -8,21 +8,26 @@
 /*
  * What a document remembers about the shape of its tree.
  *
- * Two lists are made by walks of the tree and kept until what they hold
- * may change: the HTML iframe and object elements in tree order, until the
+ * A list is made by a walk of the tree and kept until what it holds may
+ * change: the HTML iframe and object elements in tree order, until the
  * document's embed_generation grows (change.c grows it only when a subtree
  * going in or out holds such an element, or when the whole document
- * changes), and a table of the elements by their id, until its
- * tree_generation grows (as embed_generation does, and also when such a
- * subtree holds an element with an id or an id attribute changes); neither
- * grows on every change of the tree's shape.  What
- * asks for them (the timers of the frames, the load of a frame's source, the
- * names a Window answers) asks on every task, and the tree changes far less
- * often than that.  A subtree that comes into the document's tree is
- * counted into a table of ids that was as of the tree before, which then
- * stays as of the tree (dom_lookup_inserted).  The walk is the one a caller made itself before: the
- * document's descendants in tree order; the list of embedding elements goes through shadow trees (a host's shadow
- * tree comes before its children), the table of ids does not.
+ * changes).  What asks for it (the timers of the frames, the load of a
+ * frame's source) asks on every task, and the tree changes far less often
+ * than that.  The walk is the one a caller made itself before: the document's
+ * descendants in shadow-including tree order (a host's shadow tree comes
+ * before its children).
+ *
+ * A table of the elements of the document's own tree by their id (shadow
+ * trees not entered) is made by a walk when it is first asked, and then kept
+ * up with each change: a subtree that comes in adds the ids it holds, one
+ * that goes out takes them away, and an id that changes does both
+ * (dom_lookup_ids_subtree, dom_lookup_ids_changed; change.c calls them).  An
+ * entry is of the hash of an id: how many elements have an id of that hash,
+ * and the first of them in tree order that has the id last asked, while it
+ * is known.  A lookup that does not know it walks the tree and keeps what it
+ * finds.  So an id one element has, and one no element has, are found without
+ * a walk whatever the page changes in between.
  *
  * A third list holds the HTML img, form, embed, iframe and object elements
  * a document answers to by a name (dom_named_key), in tree order, with a
@@ -32,8 +37,10 @@
  * into the tree, so that a page that has none does not pay for the document
  * answering to names.
  *
- * The lists hold elements only, never strings: an element that is in the
- * tree stays alive with it, and a list made before a change is never read.
+ * The lists and the table hold elements only, never strings, and keep none of
+ * them alive: an element that is in the tree stays alive with it, a list made
+ * before a change is never read, and the table forgets an element as it
+ * leaves the tree.
  */
 
 #include "dom/dom.h"
@@ -60,9 +67,15 @@ static void lookup_named_insert(struct dom_named_slot *slots, size_t capacity, u
 static int lookup_named_grow(struct dom_document *document);
 static int lookup_named_add(struct dom_document *document, struct vm_string *key, uint32_t entry);
 static int lookup_ids_make(struct dom_document *document);
+static int lookup_ids_add(struct dom_document *document, struct dom_element *element, const struct vm_string *id, int ordered);
+static void lookup_ids_take(struct dom_document *document, const struct dom_element *element, const struct vm_string *id);
+static struct dom_id_slot *lookup_ids_slot(const struct dom_document *document, uint32_t hash);
+static struct dom_element *lookup_ids_walk(const struct dom_node *node, const struct dom_node *root, const struct vm_string *value, size_t start, size_t end);
+static int lookup_id_is(const struct dom_element *element, const struct vm_string *value, size_t start, size_t end);
 static int lookup_ids_insert(struct dom_id_slot *slots, size_t capacity, uint32_t hash, struct dom_element *element, uint32_t count);
 static int lookup_ids_grow(struct dom_document *document);
 static uint32_t lookup_hash(const struct vm_string *string);
+static uint32_t lookup_hash_part(const struct vm_string *string, size_t start, size_t end);
 static int lookup_any_ids_make(struct dom_document *document);
 
 /*
@@ -635,20 +648,32 @@ static uint32_t
 lookup_hash(
 	const struct vm_string *string)
 {
+	return lookup_hash_part(string, 0, string->length);
+}
+
+/* Hashes the units of a string from start to end. */
+static uint32_t
+lookup_hash_part(
+	const struct vm_string *string,
+	size_t start,
+	size_t end)
+{
 	uint32_t hash;
 	size_t index;
 
 	/* Folds each unit into the hash. */
 	hash = LOOKUP_HASH_BASIS;
-	for (index = 0; index < string->length; index++) {
+	for (index = start; index < end; index++) {
 		hash ^= vm_string_at(string, index);
 		hash *= LOOKUP_HASH_PRIME;
 	}
+
+	/* The hash of the whole part. */
 	return hash;
 }
 
 /*
- * Counts an element under its id's hash in a table (a power of two
+ * Counts an element under its id in a table of the first elements (a power of two
  * entries, never full): the first element of an id is kept, and count says
  * how many have it (the element the entry keeps is not counted again).
  * Reports 1 when the id took a new entry, 0 when it only counted.
@@ -689,36 +714,167 @@ lookup_ids_insert(
 	}
 }
 
+/* Finds the entry of a hash in the table of ids (which has entries), or the free one where it would go. */
+static struct dom_id_slot *
+lookup_ids_slot(
+	const struct dom_document *document,
+	uint32_t hash)
+{
+	size_t index;
+
+	/* The table is never full. */
+	index = hash & (document->id_capacity - 1U);
+	while (document->ids[index].count != 0U && document->ids[index].hash != hash)
+		index = (index + 1U) & (document->id_capacity - 1U);
+
+	/* The entry, or the free one. */
+	return &document->ids[index];
+}
+
 /* Makes the table of ids twice as big, with what it holds.  Reports 0, or ENOMEM. */
 static int
 lookup_ids_grow(
 	struct dom_document *document)
 {
+	struct dom_id_slot *old;
 	struct dom_id_slot *slots;
+	struct dom_id_slot *slot;
+	size_t count;
 	size_t capacity;
 	size_t index;
 
 	/* An empty table of the new size. */
-	capacity = document->id_capacity == 0 ? LOOKUP_IDS_MINIMUM : document->id_capacity * 2U;
+	capacity = document->id_capacity * 2U;
+	if (capacity == 0U)
+		capacity = LOOKUP_IDS_MINIMUM;
+
+	/* The table of before stays when there is no memory for it. */
 	slots = calloc(capacity, sizeof(*slots));
 	if (slots == NULL)
 		return ENOMEM;
 
-	/* Each entry moves, each id once. */
-	for (index = 0; index < document->id_capacity; index++) {
-		if (document->ids[index].element != NULL)
-			lookup_ids_insert(slots, capacity, document->ids[index].hash, document->ids[index].element, document->ids[index].count);
-	}
-	free(document->ids);
+	/* The new one takes its place. */
+	old = document->ids;
+	count = document->id_capacity;
 	document->ids = slots;
 	document->id_capacity = capacity;
+
+	/* Each entry moves as it is. */
+	for (index = 0; index < count; index++) {
+		if (old[index].count == 0U)
+			continue;
+
+		/* Its place in the new table. */
+		slot = lookup_ids_slot(document, old[index].hash);
+		*slot = old[index];
+	}
+
+	/* Succeeded: the table of before is done with. */
+	free(old);
 	return 0;
 }
 
 /*
+ * Counts an element of the document's tree in the table under its id, which
+ * is not empty.  ordered tells that the element follows, in tree order, every
+ * one the table has: the first of them stays the first.  Reports 0, or ENOMEM.
+ */
+static int
+lookup_ids_add(
+	struct dom_document *document,
+	struct dom_element *element,
+	const struct vm_string *id,
+	int ordered)
+{
+	struct dom_id_slot *slot;
+	uint32_t hash;
+	int error;
+
+	/* Room for it, at most half full. */
+	if (document->id_capacity == 0 || (document->id_used + 1U) * 2U > document->id_capacity) {
+		error = lookup_ids_grow(document);
+		if (error != 0)
+			return error;
+	}
+
+	/* The only element of the hash is the first; which of several is, is found when it is asked. */
+	hash = lookup_hash(id);
+	slot = lookup_ids_slot(document, hash);
+	if (slot->count == 0U) {
+		document->id_used++;
+		slot->hash = hash;
+		slot->element = element;
+	} else if (!ordered) {
+		slot->element = NULL;
+	}
+
+	/* Succeeded: the element counts. */
+	slot->count++;
+	slot->several = DOM_ID_UNKNOWN;
+	return 0;
+}
+
+/* Takes an element that had an id, which is not empty, out of the table of ids. */
+static void
+lookup_ids_take(
+	struct dom_document *document,
+	const struct dom_element *element,
+	const struct vm_string *id)
+{
+	struct dom_id_slot *slot;
+	uint32_t hash;
+	size_t mask;
+	size_t hole;
+	size_t index;
+	size_t home;
+
+	/* An empty table does not know the element: it is made again when it is next asked. */
+	if (document->id_used == 0) {
+		document->ids_valid = 0;
+		return;
+	}
+
+	/* Nor does one without an entry of the hash. */
+	hash = lookup_hash(id);
+	slot = lookup_ids_slot(document, hash);
+	if (slot->count == 0U) {
+		document->ids_valid = 0;
+		return;
+	}
+
+	/* Others have an id of the hash: the first stays, unless it is the one that goes. */
+	slot->count--;
+	slot->several = DOM_ID_UNKNOWN;
+	if (slot->element == element)
+		slot->element = NULL;
+
+	/* They keep the entry. */
+	if (slot->count != 0U)
+		return;
+
+	/* The entry is free, and those after it that looked past it move up, so that each is found from its own place. */
+	document->id_used--;
+	mask = document->id_capacity - 1U;
+	hole = (size_t)(slot - document->ids);
+	for (index = (hole + 1U) & mask; document->ids[index].count != 0U; index = (index + 1U) & mask) {
+		home = document->ids[index].hash & mask;
+		if (((index - home) & mask) < ((index - hole) & mask))
+			continue;
+
+		/* It looked past the free entry. */
+		document->ids[hole] = document->ids[index];
+		hole = index;
+	}
+
+	/* The last one left is free. */
+	document->ids[hole].count = 0U;
+	document->ids[hole].element = NULL;
+}
+
+/*
  * Makes the table of ids again: one walk, counting the elements of any
- * namespace that have an id that is not empty.  Reports 0, or ENOMEM (the table is then not
- * valid).
+ * namespace that have an id that is not empty.  Reports 0, or ENOMEM (the
+ * table is then not valid).
  */
 static int
 lookup_ids_make(
@@ -727,46 +883,281 @@ lookup_ids_make(
 	struct dom_node *walk;
 	struct dom_element *element;
 	struct vm_string *id;
-	size_t index;
 	int error;
 
 	/* Empties the table. */
 	document->ids_valid = 0;
 	document->id_used = 0;
-	for (index = 0; index < document->id_capacity; index++)
-		document->ids[index].element = NULL;
+	if (document->id_capacity != 0)
+		memset(document->ids, 0, document->id_capacity * sizeof(*document->ids));
 
 	/* A walk of the document's descendants in tree order. */
 	for (walk = document->node.first_child; walk != NULL; walk = lookup_following(walk, &document->node)) {
 		if (walk->type != DOM_ELEMENT)
 			continue;
+
+		/* An element without an id, or with an empty one, is not in the table. */
 		element = (struct dom_element *)walk;
 		id = dom_attribute_ascii(element, "id");
 		if (id == NULL || id->length == 0U)
 			continue;
 
-		/* Room for it, at most half full; an id met again only counts, the entries used are those of distinct ids. */
-		if (document->id_capacity == 0 || (document->id_used + 1U) * 2U > document->id_capacity) {
-			error = lookup_ids_grow(document);
-			if (error != 0)
-				return error;
-		}
-		document->id_used += (size_t)lookup_ids_insert(document->ids, document->id_capacity, lookup_hash(id), element, 1U);
+		/* It follows those the walk found before. */
+		error = lookup_ids_add(document, element, id, 1);
+		if (error != 0)
+			return error;
 	}
 
-	/* Succeeded: the table is as of the tree now. */
-	document->ids_generation = document->tree_generation;
+	/* Succeeded: the table is as of the tree now, and follows it. */
 	document->ids_valid = 1;
 	return 0;
 }
 
+/* Tells whether an element's id is the units of a string from start to end (which are not none). */
+static int
+lookup_id_is(
+	const struct dom_element *element,
+	const struct vm_string *value,
+	size_t start,
+	size_t end)
+{
+	const struct vm_string *id;
+	size_t index;
+	uint16_t unit;
+	uint16_t wanted;
+
+	/* An id of another length is another id. */
+	id = dom_attribute_ascii(element, "id");
+	if (id == NULL || id->length != end - start)
+		return 0;
+
+	/* Each unit. */
+	for (index = 0; index < id->length; index++) {
+		unit = vm_string_at(id, index);
+		wanted = vm_string_at(value, start + index);
+		if (unit != wanted)
+			return 0;
+	}
+
+	/* Succeeded: the units are the same. */
+	return 1;
+}
+
+/* Finds the first element after a node, in tree order within root's subtree, whose id is a part of a string; or NULL. */
+static struct dom_element *
+lookup_ids_walk(
+	const struct dom_node *node,
+	const struct dom_node *root,
+	const struct vm_string *value,
+	size_t start,
+	size_t end)
+{
+	struct dom_node *walk;
+	int same;
+
+	/* The rest of the subtree. */
+	for (walk = lookup_following(node, root); walk != NULL; walk = lookup_following(walk, root)) {
+		if (walk->type != DOM_ELEMENT)
+			continue;
+
+		/* The first that has it. */
+		same = lookup_id_is((struct dom_element *)walk, value, start, end);
+		if (same)
+			return (struct dom_element *)walk;
+	}
+
+	/* None has it. */
+	return NULL;
+}
+
+/*
+ * Follows a subtree that came into the document's own tree (in: child is in
+ * it), or went out of it, in the table of ids.  A table that was never asked
+ * for, or that memory runs out for, is made when it is next asked.
+ */
+void
+dom_lookup_ids_subtree(
+	struct dom_document *document,
+	struct dom_node *child,
+	int in)
+{
+	struct dom_node *walk;
+	struct dom_element *element;
+	struct vm_string *id;
+	int error;
+
+	/* The subtree's elements with an id that is not empty, the child first. */
+	for (walk = child; walk != NULL && document->ids_valid; walk = lookup_following(walk, child)) {
+		if (walk->type != DOM_ELEMENT)
+			continue;
+
+		/* An element without an id, or with an empty one, is not in the table. */
+		element = (struct dom_element *)walk;
+		id = dom_attribute_ascii(element, "id");
+		if (id == NULL || id->length == 0U)
+			continue;
+
+		/* One that went out. */
+		if (!in) {
+			lookup_ids_take(document, element, id);
+			continue;
+		}
+
+		/* One that came in. */
+		error = lookup_ids_add(document, element, id, 0);
+		if (error != 0)
+			document->ids_valid = 0;
+	}
+}
+
+/*
+ * Follows a changed id of an element of the document's own tree in the table
+ * of ids.  old_value is the one it had (dom_attribute_absent for none, NULL
+ * when it is not known: the table is then made again when it is next asked).
+ */
+void
+dom_lookup_ids_changed(
+	struct dom_element *element,
+	const struct vm_string *old_value)
+{
+	struct dom_document *document;
+	struct vm_string *id;
+	int error;
+
+	/* A table that does not know which id went is of no use. */
+	document = element->node.document;
+	if (old_value == NULL)
+		document->ids_valid = 0;
+
+	/* A table that is not made has nothing to follow. */
+	if (!document->ids_valid)
+		return;
+
+	/* The id it had goes. */
+	if (old_value != dom_attribute_absent && old_value->length != 0U)
+		lookup_ids_take(document, element, old_value);
+
+	/* The one it has comes, if it has one. */
+	id = dom_attribute_ascii(element, "id");
+	if (!document->ids_valid || id == NULL || id->length == 0U)
+		return;
+
+	/* It is counted, or the table is made again when it is next asked. */
+	error = lookup_ids_add(document, element, id, 0);
+	if (error != 0)
+		document->ids_valid = 0;
+}
+
+/*
+ * Finds the first element below root, in tree order (shadow trees not
+ * entered), whose id is the units of value from start to end.  Reports 1 with
+ * *first (NULL: none has it) and *several (0: no other element of the
+ * document has it, else one may), or 0 when the table of ids does not tell:
+ * root is in another tree than the document's, or several have the id and the
+ * first of all is not below root, or memory ran out.  The caller then walks
+ * root's subtree.
+ */
+int
+dom_lookup_id_below(
+	const struct dom_node *root,
+	const struct vm_string *value,
+	size_t start,
+	size_t end,
+	struct dom_element **first,
+	int *several)
+{
+	struct dom_document *document;
+	struct dom_id_slot *slot;
+	const struct dom_node *top;
+	uint32_t hash;
+	int error;
+	int same;
+
+	/* An empty id is no element's. */
+	*first = NULL;
+	*several = 0;
+	if (start >= end)
+		return 1;
+
+	/* The table is made for the document; an element's own query only reads one that is there. */
+	document = root->document;
+	if (!document->ids_valid) {
+		if (root != &document->node)
+			return 0;
+
+		/* Without memory for it the caller walks. */
+		error = lookup_ids_make(document);
+		if (error != 0)
+			return 0;
+	}
+
+	/* The root of the tree root is in, which is the document's for a tree of the table. */
+	for (top = root; top->parent != NULL; top = top->parent)
+		continue;
+
+	/* Another tree is not in the table. */
+	if (top != &document->node)
+		return 0;
+
+	/* No element has an id. */
+	if (document->id_used == 0)
+		return 1;
+
+	/* No element has one of the hash. */
+	hash = lookup_hash_part(value, start, end);
+	slot = lookup_ids_slot(document, hash);
+	if (slot->count == 0U)
+		return 1;
+
+	/* The one that is known has the id, or is the only one of the hash and has another. */
+	same = 0;
+	if (slot->element != NULL) {
+		same = lookup_id_is(slot->element, value, start, end);
+		if (!same && slot->count == 1U)
+			return 1;
+	}
+
+	/* Which one is the first is not known: a walk of the document tells.  Below an element, its own walk is the shorter. */
+	if (!same) {
+		if (root != &document->node)
+			return 0;
+
+		/* None has it: the others have another id of the hash. */
+		*first = lookup_ids_walk(root, root, value, start, end);
+		if (*first == NULL)
+			return 1;
+
+		/* It is known from now on. */
+		slot->element = *first;
+		slot->several = DOM_ID_UNKNOWN;
+	}
+
+	/* Whether another may have it. */
+	if (slot->count > 1U)
+		*several = 1;
+
+	/* Whether it is below root. */
+	for (top = slot->element->node.parent; top != NULL && top != root; top = top->parent)
+		continue;
+
+	/* The first of the document is the first below root if it is there. */
+	if (top != NULL) {
+		*first = slot->element;
+		return 1;
+	}
+
+	/* It is not: another one may be. */
+	if (*several)
+		return 0;
+
+	/* Succeeded: the only one is not below root. */
+	return 1;
+}
+
 /*
  * Records that a subtree came into the document (child, whose parent is in
- * the document): the lists are out of date (tree_generation grows), but a
- * table of ids that was as of the tree before counts the ids of the
- * subtree's elements and stays as of the tree.  A subtree that went
- * into a shadow tree (which the table does not enter), or memory that runs
- * out, leaves the table to be made again when it is next asked.
+ * the document): the lists may change (tree_generation grows), and the
+ * iframes it holds get their places among the document's frames.
  */
 void
 dom_lookup_inserted(
@@ -775,8 +1166,6 @@ dom_lookup_inserted(
 {
 	struct dom_node *walk;
 	struct dom_element *element;
-	struct vm_string *id;
-	int current;
 
 	/* The iframes that came in stand after the frames the document has. */
 	for (walk = child; walk != NULL; walk = dom_shadow_following(walk, child)) {
@@ -788,41 +1177,13 @@ dom_lookup_inserted(
 	}
 
 	/* The lists may change. */
-	current = document->ids_valid && document->ids_generation == document->tree_generation;
 	document->tree_generation++;
-	if (!current)
-		return;
-
-	/* Only a subtree of the document's own tree. */
-	for (walk = child; walk->parent != NULL; walk = walk->parent)
-		continue;
-	if (walk != &document->node)
-		return;
-
-	/* The subtree's elements with an id that is not empty, the child first, as lookup_ids_make counts them. */
-	for (walk = child; walk != NULL; walk = lookup_following(walk, child)) {
-		if (walk->type != DOM_ELEMENT)
-			continue;
-		element = (struct dom_element *)walk;
-		id = dom_attribute_ascii(element, "id");
-		if (id == NULL || id->length == 0U)
-			continue;
-		if (document->id_capacity == 0 || (document->id_used + 1U) * 2U > document->id_capacity) {
-			if (lookup_ids_grow(document) != 0)
-				return;
-		}
-		document->id_used += (size_t)lookup_ids_insert(document->ids, document->id_capacity, lookup_hash(id), element, 1U);
-	}
-
-	/* Succeeded: the table is as of the tree now. */
-	document->ids_generation = document->tree_generation;
 }
 
 /*
  * Finds the elements of any namespace whose id is name (the elements of the
  * document's tree, shadow trees not entered): *count is how many have it, up
- * to 2, and *first one of them (NULL for none).  With several it is the one
- * the table keeps, which need not be the first in tree order.  Reports 0, or
+ * to 2, and *first the first in tree order (NULL for none).  Reports 0, or
  * ENOMEM (the table could not be made: the caller walks the tree itself).
  */
 int
@@ -833,39 +1194,42 @@ dom_document_named_id(
 	unsigned *count)
 {
 	struct dom_id_slot *slot;
-	struct vm_string *id;
+	struct dom_element *second;
 	uint32_t hash;
-	size_t index;
-	int error;
+	int several;
+	int told;
 
-	/* The table as of the tree now. */
-	*first = NULL;
+	/* The first of them. */
 	*count = 0;
-	if (!document->ids_valid || document->ids_generation != document->tree_generation) {
-		error = lookup_ids_make(document);
-		if (error != 0)
-			return error;
-	}
-	if (document->id_capacity == 0 || name->length == 0U)
+	told = dom_lookup_id_below(&document->node, name, 0, name->length, first, &several);
+	if (!told)
+		return ENOMEM;
+
+	/* None has it. */
+	if (*first == NULL)
 		return 0;
 
-	/* The entry of this id, or a free one. */
+	/* It is the only one of its hash. */
+	*count = 1;
+	if (!several)
+		return 0;
+
+	/* Others have an id of the hash: whether it is this one is found once, and kept with the entry. */
 	hash = lookup_hash(name);
-	index = hash & (document->id_capacity - 1U);
-	for (;;) {
-		slot = &document->ids[index];
-		if (slot->element == NULL)
-			return 0;
-		if (slot->hash == hash) {
-			id = dom_attribute_ascii(slot->element, "id");
-			if (id != NULL && vm_string_equal(id, name)) {
-				*first = slot->element;
-				*count = slot->count > 1U ? 2U : slot->count;
-				return 0;
-			}
-		}
-		index = (index + 1U) & (document->id_capacity - 1U);
+	slot = lookup_ids_slot(document, hash);
+	if (slot->several == DOM_ID_UNKNOWN) {
+		second = lookup_ids_walk(&(*first)->node, &document->node, name, 0, name->length);
+		slot->several = DOM_ID_SINGLE;
+		if (second != NULL)
+			slot->several = DOM_ID_SEVERAL;
 	}
+
+	/* Another one has it too. */
+	if (slot->several == DOM_ID_SEVERAL)
+		*count = 2;
+
+	/* Succeeded: the count is as of the tree. */
+	return 0;
 }
 
 /*

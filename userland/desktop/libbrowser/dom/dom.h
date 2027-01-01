@@ -1307,11 +1307,10 @@ struct dom_document {
 	int embedders_valid;
 	/* The last place given to a frame of the document (frame_order). */
 	uint64_t frame_orders;
-	/* The elements by their id, as of ids_generation (lookup.c). */
+	/* The elements by their id, which follow every change of the tree while ids_valid is set (lookup.c). */
 	struct dom_id_slot *ids;
 	size_t id_capacity;
 	size_t id_used;
-	uint32_t ids_generation;
 	int ids_valid;
 	/* The HTML img, form, embed, iframe and object elements the document answers to by a name (dom_named_key), in tree order, as of named_list_generation (a named_generation, lookup.c). */
 	struct dom_element **named;
@@ -1453,13 +1452,20 @@ struct dom_document {
 };
 
 /*
- * One entry of a document's table of ids: the hash of the id, the first
- * element that has it (NULL: the entry is free) and how many elements do.
+ * One entry of a document's table of ids: a hash, how many elements have an
+ * id of that hash (0: the entry is free) and the first of them in tree order
+ * that has the id last looked for (NULL: not known).  several tells whether
+ * another element has that one's id too (DOM_ID_*).  The table of the first
+ * elements (any_ids) has an entry for each id, and always its first element.
  */
+#define DOM_ID_UNKNOWN	0U
+#define DOM_ID_SINGLE	1U
+#define DOM_ID_SEVERAL	2U
 struct dom_id_slot {
 	uint32_t hash;
 	uint32_t count;
 	struct dom_element *element;
+	uint32_t several;
 };
 
 /*
@@ -1524,6 +1530,10 @@ int dom_document_named_id(struct dom_document *document, const struct vm_string 
 #define DOM_LOOKUP_NAMED	0x4U
 unsigned dom_lookup_affected_by(const struct dom_node *root);
 void dom_lookup_inserted(struct dom_document *document, struct dom_node *child);
+/* The table of ids: what a subtree that came in or went out, or an id that changed, makes of it (change.c calls them), and the first element below a node with an id. */
+void dom_lookup_ids_subtree(struct dom_document *document, struct dom_node *child, int in);
+void dom_lookup_ids_changed(struct dom_element *element, const struct vm_string *old_value);
+int dom_lookup_id_below(const struct dom_node *root, const struct vm_string *value, size_t start, size_t end, struct dom_element **first, int *several);
 struct vm_string *dom_named_key(const struct dom_element *element, int which);
 int dom_document_named(struct dom_document *document, struct vm_string *name, struct dom_element **first, unsigned *count);
 void dom_lookup_named_seen(struct dom_document *document);
