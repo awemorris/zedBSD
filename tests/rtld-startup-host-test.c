@@ -39,6 +39,13 @@
  *             ask() hands RTLD_DEFAULT to dlsym() from inside its library
  *   rN        N rounds in which two threads open libt.so and libu.so at once,
  *             which both need libs.so
+ *   TN        three threads throw C++ exceptions and catch them while a fourth
+ *             opens and closes libs.so: two throw N each from libu.so through
+ *             libt.so, which stay open, and one opens libv.so N/8 times, throws
+ *             in it and closes it, and its constructor and its destructor throw
+ *             too.  The unwinder's look at the objects sleeps now and then, so
+ *             that another thread may unload one.  Writes "caught" when every exception was, the numbers when
+ *             not.  libr.so is the C++ runtime they all need; it counts
  *   kNAME     opens NAME and closes it again, 20 times; "cycled" when every
  *             open worked, "none" when every one failed, "mixed" otherwise
  *   m         "same" when the process maps as many pages as at the last m,
@@ -275,6 +282,27 @@ static unsigned test_early;
 static void *test_round_handles[2];
 static char test_round_paths[2][RTLD_PATH_MAX];
 
+/*
+ * The exceptions each thread of the command TN throws, zero outside it, and the
+ * function of the library that stays open, which throws and catches one.
+ */
+static unsigned test_throws;
+static int (*test_throw_function)(int value);
+
+/* The threads of that command that have thrown all theirs, and the calls that failed. */
+static unsigned test_throwers_ended;
+static unsigned test_throw_failures;
+
+/* What the unwinder asked to be called with, while test_look_visit() stands between. */
+struct test_look {
+	int (*callback)(struct dl_phdr_info *, size_t, void *);
+	void *argument;
+};
+
+/* Of how many looks at an object one sleeps, and the looks so far. */
+#define TEST_LOOKS_A_SLEEP	64U
+static unsigned test_looks;
+
 /* Holds the program or the interpreter while its segments are copied. */
 static unsigned char test_file[TEST_IMAGE_SIZE];
 
@@ -329,6 +357,12 @@ static void test_sleep(unsigned long microseconds);
 static int test_list_whole(void);
 static void test_stress(const char *count);
 static void test_stress_thread(unsigned me);
+static void test_throw(const char *count);
+static int test_look_iterate(int (*callback)(struct dl_phdr_info *, size_t, void *), void *argument);
+static int test_look_visit(struct dl_phdr_info *info, size_t size, void *argument);
+static void test_throw_thread(unsigned long number);
+static void test_throw_in_reloaded(void);
+static void test_reload_until_thrown(void);
 static long test_clone(unsigned long flags, void *stack, void *tls, unsigned long number);
 void test_thread_entry(unsigned long number);
 
@@ -809,6 +843,12 @@ test_command(
 	/* The rounds of two threads that open at once. */
 	if (command[0] == 'r') {
 		test_stress(command + 1);
+		return;
+	}
+
+	/* The threads that throw while another opens and closes. */
+	if (command[0] == 'T') {
+		test_throw(command + 1);
 		return;
 	}
 
@@ -2035,6 +2075,218 @@ test_stress_thread(
 }
 
 /*
+ * Carries out the command TN: the threads that throw and the one that opens and
+ * closes meanwhile.  A thread that waits for ever keeps the command from
+ * ending, which the caller's time limit shows.
+ */
+static void
+test_throw(
+	const char *count)
+{
+	char path[RTLD_PATH_MAX];
+	void *handle;
+	void *runtime;
+	uintptr_t *iterate;
+	unsigned *thrown;
+	unsigned *caught;
+	unsigned throws;
+	unsigned least;
+	unsigned failures;
+	unsigned number;
+
+	/* The number of exceptions, in decimal. */
+	throws = 0;
+	for (; *count != '\0'; count++)
+		throws = throws * 10U + (unsigned)(*count - '0');
+
+	/* The library that catches, and with it the one that throws and the runtime. */
+	test_library_path('t', path);
+	handle = __rtld_dlopen(path, RTLD_NOW);
+	test_library_path('r', path);
+	runtime = __rtld_dlopen(path, RTLD_NOW);
+	if (handle == NULL || runtime == NULL) {
+		test_write("none");
+		return;
+	}
+
+	/* The unwinder asks the loader under test for the objects. */
+	iterate = __rtld_dlsym(runtime, "throw_iterate");
+	thrown = __rtld_dlsym(runtime, "throw_thrown");
+	caught = __rtld_dlsym(runtime, "throw_caught");
+	test_throw_function = (int (*)(int))(uintptr_t)__rtld_dlsym(handle, "throw_through");
+	if (iterate == NULL || thrown == NULL || caught == NULL || test_throw_function == NULL) {
+		test_write("no-function");
+		return;
+	}
+	*iterate = (uintptr_t)test_look_iterate;
+
+	/* All four threads at once; the numbers say which part each has. */
+	__atomic_store_n(&test_throws, throws, __ATOMIC_SEQ_CST);
+	for (number = 1; number <= TEST_THREADS; number++)
+		test_spawn(number);
+	for (number = 1; number <= TEST_THREADS; number++)
+		test_join(number);
+	__atomic_store_n(&test_throws, 0U, __ATOMIC_SEQ_CST);
+
+	/*
+	 * Two threads threw all theirs, and the third one each round, with a
+	 * constructor and a destructor at least once.  A library may be opened
+	 * again before the thread that unloads it has come to it, and then
+	 * neither runs, so how often they did is not known.
+	 */
+	least = 2U * throws + throws / 8U + 2U;
+	failures = __atomic_load_n(&test_throw_failures, __ATOMIC_SEQ_CST);
+	if (*thrown >= least && *caught == *thrown && failures == 0) {
+		test_write("caught");
+		return;
+	}
+
+	/* What was missing. */
+	test_write("least=");
+	test_write_number((int)least);
+	test_write(" thrown=");
+	test_write_number((int)*thrown);
+	test_write(" caught=");
+	test_write_number((int)*caught);
+	test_write(" failed=");
+	test_write_number((int)failures);
+}
+
+/* The dl_iterate_phdr() of the unwinder: the loader's, with a look that may sleep. */
+static int
+test_look_iterate(
+	int (*callback)(struct dl_phdr_info *, size_t, void *),
+	void *argument)
+{
+	struct test_look look;
+	int answer;
+
+	look.callback = callback;
+	look.argument = argument;
+	answer = __rtld_dl_iterate_phdr(test_look_visit, &look);
+
+	/* What the unwinder's callback returned last. */
+	return answer;
+}
+
+/*
+ * Hands one object on, sometimes long after the loader named it, and then looks
+ * first that it is still there.
+ */
+static int
+test_look_visit(
+	struct dl_phdr_info *info,
+	size_t size,
+	void *argument)
+{
+	struct test_look *look;
+	const unsigned char *header;
+	unsigned count;
+	int answer;
+
+	/* The ELF header faults, or is another's, when the object went meanwhile. */
+	count = __atomic_fetch_add(&test_looks, 1U, __ATOMIC_RELAXED);
+	if (count % TEST_LOOKS_A_SLEEP == 0) {
+		test_sleep(100);
+		header = (const unsigned char *)info->dlpi_addr;
+		if (header[0] != 0x7f || header[1] != 'E')
+			__atomic_fetch_add(&test_throw_failures, 1U, __ATOMIC_SEQ_CST);
+	}
+
+	look = argument;
+	answer = look->callback(info, size, look->argument);
+
+	/* Nonzero once the unwinder found the object it looks for. */
+	return answer;
+}
+
+/* The part of each of the four threads of the command TN. */
+static void
+test_throw_thread(
+	unsigned long number)
+{
+	unsigned throws;
+	unsigned i;
+	int value;
+
+	/* The last thread opens and closes until the others are done. */
+	if (number == TEST_THREADS) {
+		test_reload_until_thrown();
+		return;
+	}
+
+	/* The third one throws in a library that comes and goes. */
+	if (number == TEST_THREADS - 1) {
+		test_throw_in_reloaded();
+		__atomic_fetch_add(&test_throwers_ended, 1U, __ATOMIC_SEQ_CST);
+		return;
+	}
+
+	/* The first two throw through the libraries that stay. */
+	throws = __atomic_load_n(&test_throws, __ATOMIC_SEQ_CST);
+	for (i = 0; i < throws; i++) {
+		value = test_throw_function((int)i);
+		if (value != (int)i)
+			__atomic_fetch_add(&test_throw_failures, 1U, __ATOMIC_SEQ_CST);
+	}
+	__atomic_fetch_add(&test_throwers_ended, 1U, __ATOMIC_SEQ_CST);
+}
+
+/* Opens libv.so, throws in it and closes it, over and over. */
+static void
+test_throw_in_reloaded(
+	void)
+{
+	char path[RTLD_PATH_MAX];
+	void *handle;
+	int (*function)(int value);
+	unsigned rounds;
+	unsigned i;
+	int value;
+	int closed;
+
+	/* Nothing else uses the library, so each round maps and unmaps it. */
+	test_library_path('v', path);
+	rounds = __atomic_load_n(&test_throws, __ATOMIC_SEQ_CST) / 8U;
+	for (i = 0; i < rounds; i++) {
+		handle = __rtld_dlopen(path, RTLD_NOW);
+		function = (int (*)(int))(uintptr_t)__rtld_dlsym(handle, "throw_within");
+		if (handle == NULL || function == NULL) {
+			__atomic_fetch_add(&test_throw_failures, 1U, __ATOMIC_SEQ_CST);
+			continue;
+		}
+
+		/* The value comes back with the exception. */
+		value = function((int)i);
+		if (value != (int)i)
+			__atomic_fetch_add(&test_throw_failures, 1U, __ATOMIC_SEQ_CST);
+
+		closed = __rtld_dlclose(handle);
+		if (closed != 0)
+			__atomic_fetch_add(&test_throw_failures, 1U, __ATOMIC_SEQ_CST);
+	}
+}
+
+/* Opens and closes libs.so until the three threads have thrown all theirs. */
+static void
+test_reload_until_thrown(
+	void)
+{
+	char path[RTLD_PATH_MAX];
+	void *handle;
+	unsigned ended;
+
+	/* At least once, however fast the others are. */
+	test_library_path('s', path);
+	do {
+		handle = __rtld_dlopen(path, RTLD_NOW);
+		if (handle == NULL || __rtld_dlclose(handle) != 0)
+			__atomic_fetch_add(&test_throw_failures, 1U, __ATOMIC_SEQ_CST);
+		ended = __atomic_load_n(&test_throwers_ended, __ATOMIC_SEQ_CST);
+	} while (ended != TEST_THREADS - 1);
+}
+
+/*
  * Makes a thread with the host's clone(), which enters test_thread_entry() with
  * the number on the new stack.
  */
@@ -2061,25 +2313,31 @@ test_clone(
 }
 
 /*
- * The start of a thread: carries out its part of the script, or the rounds of
- * the command rN, then ends the thread alone.
+ * The start of a thread: carries out its part of the script, or of the command
+ * rN or TN, then ends the thread alone.
  */
 __attribute__((used)) void
 test_thread_entry(
 	unsigned long number)
 {
 	unsigned rounds;
+	unsigned throws;
 	unsigned releasing;
 
 	/* The rounds take the place of the script while they run. */
 	rounds = __atomic_load_n(&test_rounds, __ATOMIC_SEQ_CST);
 
-	/* So does the release of the holds. */
+	/* So do the exceptions, */
+	throws = __atomic_load_n(&test_throws, __ATOMIC_SEQ_CST);
+
+	/* and the release of the holds. */
 	releasing = __atomic_load_n(&test_releasing, __ATOMIC_SEQ_CST);
 	if (releasing) {
 		test_release_holds();
 	} else if (rounds != 0) {
 		test_stress_thread((unsigned)number - 1U);
+	} else if (throws != 0) {
+		test_throw_thread(number);
 	} else {
 		test_script_run((char)('0' + number));
 	}
