@@ -57,6 +57,7 @@ static void check_number(const char *what, uint64_t actual, uint64_t expected);
 static int32_t fake_pid(size_t index);
 static uint64_t fake_ticks(size_t index);
 static unsigned fake_state(size_t index);
+static unsigned fake_kernel_state(size_t index);
 static void check_snapshot(size_t total);
 static void check_remember(size_t total);
 static void check_match(const char *what, size_t previous_total, size_t previous_step, size_t current_total,
@@ -125,7 +126,12 @@ ioctl(
 			return -1;
 		}
 		process->pid = fake_pid(index);
-		process->state = fake_state(index);
+		process->state = fake_kernel_state(index);
+
+		/* A sleeping process is a running one whose only thread sleeps. */
+		process->threads = 1;
+		if (fake_state(index) == 0U)
+			process->sleeping_threads = 1;
 		process->cpu_ticks = fake_ticks(index);
 		snprintf(process->command, sizeof(process->command), "/bin/cmd%zu", index);
 		return 0;
@@ -248,6 +254,19 @@ fake_state(
 	return states[index % (sizeof(states) / sizeof(states[0]))];
 }
 
+/* Gives the state the kernel has for the process at an index: a sleeping one is in the running state. */
+static unsigned
+fake_kernel_state(
+	size_t index)
+{
+	unsigned state;
+
+	state = fake_state(index);
+	if (state == 0U)
+		return 1U;
+	return state;
+}
+
 /* Takes the snapshot of total processes and checks each is held, in order, whole. */
 static void
 check_snapshot(
@@ -273,7 +292,7 @@ check_snapshot(
 	wrong = 0;
 	for (index = 0; index < count && index < total; index++) {
 		snprintf(expected, sizeof(expected), "/bin/cmd%zu", index);
-		if (processes[index].pid != fake_pid(index) || processes[index].state != fake_state(index) ||
+		if (processes[index].pid != fake_pid(index) || processes[index].state != fake_kernel_state(index) ||
 		    processes[index].cpu_ticks != fake_ticks(index) ||
 		    strcmp(processes[index].command, expected) != 0)
 			wrong++;
@@ -449,7 +468,7 @@ check_draw(
 	fake_calls = 0;
 	forget();
 
-	/* The counts by the rule: state 1 running, 2 stopped, 4 zombie, the others sleeping. */
+	/* The counts by the rule: state 1 running, 2 stopped, 4 zombie, 0 sleeping here; 3, exiting, is in the total only. */
 	running = 0;
 	stopped = 0;
 	zombie = 0;
@@ -461,7 +480,7 @@ check_draw(
 			stopped++;
 		else if (fake_state(index) == 4U)
 			zombie++;
-		else
+		else if (fake_state(index) == 0U)
 			sleeping++;
 	}
 
