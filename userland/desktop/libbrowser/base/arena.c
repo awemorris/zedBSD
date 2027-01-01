@@ -18,8 +18,7 @@
 /* The block size used when the caller asks for none. */
 #define ARENA_DEFAULT_BLOCK	(64U * 1024U)
 
-/* A new block of a growing arena is this part of what the arena holds, up to the largest block. */
-#define ARENA_GROWTH_PART	4U
+/* A new block of a growing arena is as large as what the arena holds already, up to this size. */
 #define ARENA_LARGEST_BLOCK	(1024U * 1024U)
 
 /* The alignment of every piece, enough for any scalar and a pointer. */
@@ -385,10 +384,10 @@ arena_add_block(
 	/* Under the sanitizer a block holds one piece and nothing beyond it. */
 	capacity = size;
 #else
-	/* A growing arena takes a part of what it holds already, within the largest block. */
+	/* A growing arena takes as much as it holds already, within the largest block. */
 	capacity = arena->block_size;
 	if (arena->growing) {
-		grown = wb_arena_bytes(arena) / ARENA_GROWTH_PART;
+		grown = wb_arena_bytes(arena);
 		if (grown > ARENA_LARGEST_BLOCK)
 			grown = ARENA_LARGEST_BLOCK;
 		if (grown > capacity)
