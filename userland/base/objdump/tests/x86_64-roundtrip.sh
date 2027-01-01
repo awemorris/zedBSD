@@ -54,13 +54,11 @@ awk -F'\t' '/^[^#]/ && $2 != "-" && $2 != "" { text = $2; sub(/  # .*$/, "", tex
 # Leaves out what the decoder does not cover and what the assembler cannot round-trip:
 # a prefix word, alone in its statement (it becomes the prefix of the text after it) or
 # before an instruction (the listing has it as a byte of its own, or as a part of the
-# instruction in another place), a repeat prefix that has no meaning or two places, the
-# instructions the decoder does not know, and a branch, which comes out with an address,
-# also one to a numeric label.
+# instruction in another place), a repeat prefix that has no meaning or two places, and a
+# branch, which comes out with an address, also one to a numeric label.
 filter() {
 	grep -v -E \
-	    -e '^(data16|addr32|rex64|[c-gs]s)( |$)' -e '^(lock|repn?[ez]?)$' -e '^(repne ret|repz bsfw )' \
-	    -e '^(prefetch|prefetchwt1|crc32[bwlq]?|movbe[wlq]?|lar[wlq]?|lsl[wlq]?) ' -e '^endbr' "$1" |
+	    -e '^(data16|addr32|rex64|[c-gs]s)( |$)' -e '^(lock|repn?[ez]?)$' -e '^(repne ret|repz bsfw )' "$1" |
 	    grep -v -e '@' -e foo -e '^\.' \
 	    -e '^j[a-z]* [0-9]' -e '^call [0-9]' -e '^loop' -e '^jrcxz' \
 	    -e ' [0-9]*[bf]$' -e ' 0x[0-9a-f]*$' | sort -u

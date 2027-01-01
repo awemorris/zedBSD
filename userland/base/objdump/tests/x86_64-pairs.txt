@@ -650,7 +650,9 @@ F3 0F BD C1	lzcntl %ecx, %eax	LZCNT = F3 0F BD /r
 41 0F C9	bswapl %r9d	REX.B 0F C8+1: r9d
 0F CF	bswapl %edi	0F C8+7
 66 0F C8	-	BSWAP has no 16-bit form
-0F 0D 00	-	PREFETCHW is not in the integer tables
+0F 0D 00	prefetch (%rax)	PREFETCH m8 = 0F 0D /0
+0F 0D 10	prefetchwt1 (%rax)	PREFETCHWT1 m8 = 0F 0D /2
+0F 0D C0	-	the prefetches take a memory operand
 # --- prefixes ---
 66 01 C8	addw %cx, %ax	66 01 /r: reg=cx rm=ax
 67 8B 00	movl (%eax), %eax	67: the base register is 32 bits wide
@@ -1276,6 +1278,22 @@ F0 0F C7 08	lock cmpxchg8b (%rax)	CMPXCHG8B can be locked
 0F 18 18	prefetcht2 (%rax)	group 16 /3 PREFETCHT2 = 0F 18 /3
 0F 18 C0	-	the prefetches take a memory operand
 0F 0D 08	prefetchw (%rax)	PREFETCHW m8 = 0F 0D /1
+# --- the checksum, the swapping moves, the branch marks and the selector instructions ---
+F2 0F 38 F0 C8	crc32b %al, %ecx	CRC32 r32,r/m8 = F2 0F 38 F0 /r
+F2 48 0F 38 F0 06	crc32b (%rsi), %rax	REX.W: the sum in 64 bits
+66 F2 0F 38 F1 06	crc32w (%rsi), %eax	CRC32 r32,r/m16 = 66 F2 0F 38 F1 /r
+F2 0F 38 F1 C6	crc32l %esi, %eax	CRC32 r32,r/m32 = F2 0F 38 F1 /r
+F2 48 0F 38 F1 C2	crc32q %rdx, %rax	CRC32 r64,r/m64 = F2 REX.W 0F 38 F1 /r
+66 F2 48 0F 38 F1 C2	-	REX.W and 66 do not go together
+66 0F 38 F0 08	movbew (%rax), %cx	MOVBE r16,m16 = 66 0F 38 F0 /r
+4C 0F 38 F1 48 08	movbeq %r9, 0x8(%rax)	MOVBE m64,r64 = REX.WR 0F 38 F1 /r
+0F 38 F0 C8	-	MOVBE takes a memory operand
+F3 0F 1E FA	endbr64	ENDBR64 = F3 0F 1E FA
+F3 0F 1E FB	endbr32	ENDBR32 = F3 0F 1E FB
+0F 1E FA	-	without F3 it is a nop that is not in the tables
+66 0F 02 C8	larw %ax, %cx	LAR r16,r16/m16 = 66 0F 02 /r
+0F 02 08	larl (%rax), %ecx	LAR r32,r32/m16 = 0F 02 /r
+48 0F 03 C8	lslq %rax, %rcx	LSL r64,r32/m16 = REX.W 0F 03 /r
 # --- of the VEX prefix only vmovdqu is decoded, and of the EVEX prefix nothing ---
 C5 FE 6F 07	vmovdqu (%rdi), %ymm0	VEX.256.F3.0F 6F /r: C5, then ~R=1 vvvv=1111 L=1 pp=10; ModRM 00 000 111
 C5 FA 7F 0F	vmovdqu %xmm1, (%rdi)	VEX.128.F3.0F 7F /r: L=0; reg=1

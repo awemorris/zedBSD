@@ -46,6 +46,13 @@
 #define A64_SCALAR_Q		4
 
 /*
+ * The encodings of the breakpoint and watchpoint registers: op0 2, op1 0, CRn 0
+ * and an op2 of 4 to 7, which says the kind; CRm is the number.
+ */
+#define A64_DEBUG_REGISTER	0x8004U
+#define A64_DEBUG_REGISTER_MASK	0xFF84U
+
+/*
  * Where the text of one instruction is built: the caller's buffer, its size and
  * how much of it is written.  A text that does not fit is cut off.
  */
@@ -57,6 +64,9 @@ struct a64_text {
 	int has_reference;	/* the target of a branch, or a PC-relative address, is written (last) */
 	uint64_t reference;	/* that address */
 };
+
+/* The names of the breakpoint and watchpoint registers, by the two low bits of op2. */
+static const char *const a64_debug_registers[4] = { "dbgbvr", "dbgbcr", "dbgwvr", "dbgwcr" };
 
 static int a64_decode(const unsigned char *bytes, size_t length, uint64_t address, char *text, size_t text_size, size_t *consumed, struct objdump_reference *reference);
 static int a64_decode_word(uint32_t word, uint64_t address, struct a64_text *text);
@@ -1041,11 +1051,14 @@ a64_decode_state(
 
 /*
  * Decodes MRS and MSR of a system register, which is written by its name or,
- * when the decoder has no name for it, by its five fields.
+ * when the decoder has no name for it, by its five fields.  The breakpoint and
+ * watchpoint registers are named after their number, which is CRm.
  *
  * Values referenced: [ARMARM] "Branches, Exception Generating and System
  * instructions", the diagram "System register move" (L, o0, op1, CRn, CRm, op2,
- * Rt) and the instruction descriptions of MRS and MSR (register).
+ * Rt), the instruction descriptions of MRS and MSR (register), and the
+ * descriptions of DBGBVR<n>_EL1, DBGBCR<n>_EL1, DBGWVR<n>_EL1 and
+ * DBGWCR<n>_EL1.
  */
 static int
 a64_decode_system_register(
@@ -1083,6 +1096,10 @@ a64_decode_system_register(
 	a64_text_separator(text);
 	if (name != NULL) {
 		a64_text_string(text, name);
+	} else if ((key & A64_DEBUG_REGISTER_MASK) == A64_DEBUG_REGISTER) {
+		a64_text_string(text, a64_debug_registers[key & 3U]);
+		a64_text_decimal(text, a64_field(word, 11, 8));
+		a64_text_string(text, "_el1");
 	} else {
 		a64_text_char(text, 's');
 		a64_text_decimal(text, a64_field(word, 20, 19));

@@ -194,7 +194,8 @@ enum dis_x86_64_extended_group {
 	DIS_X64_XGROUP_14,	/* 0F 73: shifts of quadwords by an immediate */
 	DIS_X64_XGROUP_15,	/* 0F AE: fxsave, ldmxcsr, xsave, clflush and the fences */
 	DIS_X64_XGROUP_16,	/* 0F 18: prefetches */
-	DIS_X64_XGROUP_PREFETCHW	/* 0F 0D: prefetchw */
+	DIS_X64_XGROUP_PREFETCHW,	/* 0F 0D: prefetch, prefetchw, prefetchwt1 */
+	DIS_X64_XGROUP_ENDBR	/* F3 0F 1E: endbr32 and endbr64, which the whole ModRM byte chooses */
 };
 
 /*
