@@ -756,8 +756,6 @@ js_emit_finish(
 	model.constant_count = (uint32_t)fc->constants.count;
 	model.handlers = fc->handlers.items;
 	model.handler_count = (uint32_t)fc->handlers.count;
-	model.positions = fc->positions.items;
-	model.position_count = (uint32_t)fc->positions.count;
 	model.flags = flags;
 	model.arguments_register = fc->arguments_register;
 	model.length = fc->info->length;
@@ -775,6 +773,14 @@ js_emit_finish(
 	if (!lazy_root)
 		model.inferred_name = js_emit_inferred_name(compiler, node, name_length);
 
+	/* Where the instructions came from, packed. */
+	error = vm_positions_pack(fc->positions.items, (uint32_t)fc->positions.count, &model.positions);
+	if (error != 0) {
+		js_compile_out_of_memory(compiler);
+		js_emit_release(fc);
+		return NULL;
+	}
+
 	/* The stub being compiled takes the unit: all or nothing (a unit that fails the check is the compiler's fault). */
 	if (lazy_root) {
 		code = compiler->lazy_root;
@@ -783,9 +789,8 @@ js_emit_finish(
 		error = vm_code_create_taking(compiler->realm->heap, &model, &code, &bad_offset);
 		if (model.words == NULL)
 			fc->words.items = NULL;
-		if (model.positions == NULL)
-			fc->positions.items = NULL;
 	}
+	free(model.positions);
 	if (error == ENOMEM)
 		js_compile_out_of_memory(compiler);
 	if (error != 0) {
