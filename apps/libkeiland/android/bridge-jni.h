@@ -38,8 +38,8 @@ int keiland_java_set_fullscreen(int fullscreen);
 /* Suppresses (1) or restores (0) soft keyboard activation. */
 int keiland_java_set_keyboard_suppressed(int suppressed);
 
-/* Puts length bytes of UTF-8 text on the clipboard; NULL or length 0 empties it. */
-int keiland_java_clipboard_set(const char *text, size_t length);
+/* Puts length bytes of UTF-8 text on the clipboard; NULL or length 0 empties it.  secret (1 or 0) asks Android not to show it. */
+int keiland_java_clipboard_set(const char *text, size_t length, int secret);
 
 /*
  * Shows a menu at a place.  Each of the count items has a label, the number of
