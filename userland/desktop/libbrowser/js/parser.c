@@ -31,7 +31,7 @@
 /* How many stack checks (about one for each operand) a parse that may be stopped goes on between two times it asks. */
 #define PARSER_STOP_STEPS	2048U
 
-/* The block size of a program's arena. */
+/* The size of the first blocks of a program's arena; those of a large tree grow. */
 #define PARSER_ARENA_BLOCK	(64U * 1024U)
 
 static struct js_node *parser_program(struct js_parser *parser);
@@ -143,7 +143,7 @@ parser_run(
 	/* An empty tree and no error yet. */
 	memset(program, 0, sizeof(*program));
 	memset(error, 0, sizeof(*error));
-	wb_arena_init(&program->arena, PARSER_ARENA_BLOCK);
+	wb_arena_init_growing(&program->arena, PARSER_ARENA_BLOCK);
 
 	/* The parser lives in the arena too (its jump buffer must outlive setjmp's frame). */
 	parser = wb_arena_zalloc(&program->arena, sizeof(*parser));
@@ -284,7 +284,7 @@ js_parse_function_expression(
 	/* An empty tree and no error yet. */
 	memset(program, 0, sizeof(*program));
 	memset(error, 0, sizeof(*error));
-	wb_arena_init(&program->arena, PARSER_ARENA_BLOCK);
+	wb_arena_init_growing(&program->arena, PARSER_ARENA_BLOCK);
 
 	/* The parser lives in the arena so its jump buffer outlives setjmp's frame. */
 	parser = wb_arena_zalloc(&program->arena, sizeof(*parser));
@@ -386,7 +386,7 @@ parser_run_lazy(
 	/* An empty tree and no error yet. */
 	memset(program, 0, sizeof(*program));
 	memset(error, 0, sizeof(*error));
-	wb_arena_init(&program->arena, PARSER_ARENA_BLOCK);
+	wb_arena_init_growing(&program->arena, PARSER_ARENA_BLOCK);
 
 	/* The parser lives in the arena too. */
 	parser = wb_arena_zalloc(&program->arena, sizeof(*parser));
