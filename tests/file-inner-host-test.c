@@ -1503,11 +1503,13 @@ vm_object_fault(
 	struct vm_object *object,
 	off_t offset,
 	int access,
+	int *storable,
 	struct vm_object_page **result)
 {
 	(void)object;
 	(void)offset;
 	(void)access;
+	(void)storable;
 	(void)result;
 	return EOPNOTSUPP;
 }

@@ -401,7 +401,9 @@ vm_object_io_read_pages(
 	unsigned limit;
 	unsigned slots;
 	unsigned index;
+	unsigned filled;
 	unsigned run;
+	unsigned backed;
 	int dirty;
 	int error;
 
@@ -478,6 +480,15 @@ vm_object_io_read_pages(
 			if (error != 0)
 				break;
 		}
+
+		/* A hole has no storage for what a mapping stores into its pages. */
+		backed = 0;
+		if (extent.kind == INODE_DATA_MAPPED)
+			backed = 1;
+
+		/* Notes it in the pages, which nobody else can reach yet. */
+		for (filled = index; filled < index + run; filled++)
+			pages[filled]->backed = backed;
 
 		/* Stops after the last page; maps the next run otherwise. */
 		index += run;

@@ -803,7 +803,7 @@ retry_lookup:
 		 * Faults the page in and copies the overlapping bytes out of
 		 * it; a page under write-back is read without waiting for it.
 		 */
-		error = vm_object_fault(object, page_offset, 0, &page);
+		error = vm_object_fault(object, page_offset, 0, NULL, &page);
 		if (error == ENOMEM) {
 			/*
 			 * The fault gave up its frame and holds nothing: waits
@@ -1168,6 +1168,9 @@ resize_grow_keep_eof_page(
 		if (index < PAGE_SIZE)
 			kern_memset(bytes + keep, 0, PAGE_SIZE - keep);
 	}
+
+	/* The file's bytes now go on past the storage the page was known to have. */
+	page->backed = 0;
 
 	/* Puts the page back into service. */
 	page->flags &= ~VM_OBJECT_PAGE_BUSY;

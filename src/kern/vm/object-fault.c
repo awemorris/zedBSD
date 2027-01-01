@@ -46,6 +46,7 @@ static ssize_t fault_read(struct vm_object *object, struct file_io *io, struct v
 static unsigned fault_around_publish_locked(struct vm_object *object, struct vm_object_page **pages, unsigned count);
 static void vm_object_busy_waiter_enter(struct vm_object *object);
 static void vm_object_busy_waiter_leave(struct vm_object *object);
+static int page_storable_locked(const struct vm_object_page *page);
 
 /*
  * The pages a fault on a file whose data the page cache reads itself
@@ -53,6 +54,9 @@ static void vm_object_busy_waiter_leave(struct vm_object *object);
  * sequential reader or an executable's loader goes on to use them.
  */
 #define VM_OBJECT_FAULT_AROUND	16U
+
+/* The bytes a reservation asks for at once: the rest of the block comes with the page. */
+#define VM_OBJECT_STORE_WINDOW	((uint64_t)16U * PAGE_SIZE)
 
 /*
  * Reports whether an object's pages are read from the disk by the page
@@ -135,19 +139,55 @@ vm_object_busy_waiter_leave(
 }
 
 /*
+ * Reports whether a store into a page can be written back, under the
+ * owner's lock.  Only a file whose file system maps its data to the disk
+ * has pages without storage.
+ */
+static int
+page_storable_locked(
+	const struct vm_object_page *page)
+{
+	const struct vm_object *object;
+
+	/* A page of no object needs no file storage. */
+	object = page->owner;
+	if (object == NULL)
+		return 1;
+
+	/* Neither does anonymous memory, which no file takes back. */
+	if ((object->flags & VM_OBJECT_ANONYMOUS) != 0)
+		return 1;
+
+	/* A file system that maps no data takes what it needs in its own write. */
+	if (object->inode == NULL ||
+	    object->inode->i_op == NULL ||
+	    object->inode->i_op->data_map == NULL)
+		return 1;
+
+	/* Refuses a page over a hole nothing holds storage for yet. */
+	if (page->backed == 0)
+		return 0;
+
+	/* Reports that the storage is there. */
+	return 1;
+}
+
+/*
  * Faults a page of an object in, returning it with a hold.
  *
  * The fault waits out resize and content transactions, retries when
  * one starts underneath it, and reads the backend outside every lock.
  * A page under write-back alone is held at once for a reader, whose use
  * cannot change its bytes; a caller that may store into it (store) waits
- * for the write-back to end, as a writer does.
+ * for the write-back to end, as a writer does.  storable, unless NULL,
+ * is read in the same hold of the object lock that takes the page hold.
  */
 int
 vm_object_fault(
 	struct vm_object *object,
 	off_t offset,
 	int store,
+	int *storable,
 	struct vm_object_page **result)
 {
 	struct vm_object_page *around[VM_OBJECT_FAULT_AROUND];
@@ -254,6 +294,7 @@ retry:
 			page->flags |= VM_OBJECT_PAGE_BUSY | VM_OBJECT_PAGE_FILL;
 			vm_object_page_isync_drop(page);
 			page->error = 0;
+			page->backed = 0;
 			spin_unlock_irqrestore(&object->lock, irq);
 			goto read_page;
 		}
@@ -261,6 +302,11 @@ retry:
 		/* Holds the hit for the caller and gives it a second chance on the clock. */
 		page->hold_count++;
 		vm_object_page_touch(page);
+
+		/* Reads, under the lock that took the hold, whether it may be stored into. */
+		if (storable != NULL)
+			*storable = page_storable_locked(page);
+
 		*result = page;
 		spin_unlock_irqrestore(&object->lock, irq);
 		return 0;
@@ -403,6 +449,10 @@ read_io_retry:
 		around_kept = fault_around_publish_locked(object, around, around_count);
 
 	waitq_wake_all(&object->page_waitq);
+
+	/* Reports, with the hold, whether a store has storage to go to. */
+	if (storable != NULL)
+		*storable = page_storable_locked(page);
 
 	*result = page;
 
@@ -807,6 +857,7 @@ vm_object_fault_resident(
 	struct vm_object *object,
 	off_t offset,
 	int store,
+	int *storable,
 	struct vm_object_page **result)
 {
 	struct vm_object_page *page;
@@ -854,6 +905,11 @@ vm_object_fault_resident(
 	if (error == 0) {
 		page->hold_count++;
 		vm_object_page_touch(page);
+
+		/* Reads, under the lock that took the hold, whether it may be stored into. */
+		if (storable != NULL)
+			*storable = page_storable_locked(page);
+
 		*result = page;
 	}
 
@@ -862,6 +918,223 @@ vm_object_fault_resident(
 
 	/* Reports whether the page was held. */
 	return error;
+}
+
+/*
+ * Reports whether a store into a page has storage to be written back to,
+ * and in *busy whether a transaction or a write-back holds the page.
+ */
+int
+vm_object_page_storable(
+	struct vm_object_page *page,
+	int *busy)
+{
+	struct vm_object *owner;
+	unsigned long irq;
+	int storable;
+
+	/* A page of no object is held by nobody and needs no file storage. */
+	*busy = 0;
+	owner = page->owner;
+	if (owner == NULL)
+		return 1;
+
+	/* Reads the page's state and its storage together. */
+	irq = spin_lock_irqsave(&owner->lock);
+
+	storable = page_storable_locked(page);
+
+	/* A transaction or a write-back that holds the page is told of. */
+	if ((page->flags & (VM_OBJECT_PAGE_BUSY | VM_OBJECT_PAGE_WRITEBACK)) != 0)
+		*busy = 1;
+
+	spin_unlock_irqrestore(&owner->lock, irq);
+
+	/* Reports whether a store can be written back. */
+	return storable;
+}
+
+/*
+ * Takes what a store's reservation of an object's storage needs: a mapping
+ * reference of the object and a reference of its write handle.  The caller
+ * sees a region point at the object under the address space's lock; it
+ * does not sleep.
+ */
+void
+vm_object_store_target_take(
+	struct vm_object *object,
+	struct vm_object_store_target *target)
+{
+	bool enabled;
+
+	/* Keeps the object mapped while the caller holds nothing else. */
+	vm_object_ref(object);
+	target->object = object;
+	target->file = NULL;
+
+	/* Keeps the write handle, which the registry lock guards. */
+	enabled = vm_object_registry_lock();
+
+	if (object->write_file != NULL) {
+		file_ref(object->write_file);
+		target->file = object->write_file;
+	}
+
+	vm_object_registry_unlock(enabled);
+}
+
+/*
+ * Gives a target back.  The last reference of the object writes it back and
+ * tears it down, so this may sleep and the caller holds nothing.
+ */
+void
+vm_object_store_target_release(
+	struct vm_object_store_target *target)
+{
+	/* Closes the write handle before the object goes. */
+	if (target->file != NULL)
+		(void)file_close(target->file);
+
+	/* Drops the mapping reference and leaves the target empty. */
+	vm_object_put(target->object);
+	target->object = NULL;
+	target->file = NULL;
+}
+
+/*
+ * Has the file system hold storage for the page at offset and notes it in
+ * the resident pages the allocation covers.  The file's size and times stay
+ * as they are.  The caller holds nothing but the target.
+ *
+ * A transaction on the object is not waited for, because its owner may be
+ * waiting for the inode's I/O lock taken here: 0 is reported with nothing
+ * noted, and the caller's next fault waits it out.
+ */
+int
+vm_object_store_reserve(
+	const struct vm_object_store_target *target,
+	off_t offset)
+{
+	struct inode_data_extent extent;
+	struct vm_object *object;
+	struct vm_object_page *page;
+	struct inode *inode;
+	struct file_io io;
+	uint64_t length;
+	uint64_t least;
+	off_t size;
+	off_t position;
+	off_t end;
+	unsigned long irq;
+	unsigned changing;
+	int error;
+
+	/* Rejects an offset that is not the start of a page. */
+	if (offset < 0 || (offset & (PAGE_SIZE - 1U)) != 0)
+		return EINVAL;
+
+	/* Refuses an object that has no handle to write it through. */
+	if (target->file == NULL)
+		return EIO;
+
+	/* Takes the inode's I/O lock, as a write of the file does. */
+	error = file_io_begin(target->file, FILE_IO_PWRITE, offset,
+	    FILE_IO_VM_OBJECT, &io);
+	if (error != 0)
+		return error;
+
+	/* Samples the size and any transaction that is changing the file. */
+	object = target->object;
+	irq = spin_lock_irqsave(&object->lock);
+
+	changing = object->flags & (VM_OBJECT_RESIZING | VM_OBJECT_CONTENT);
+	size = object->logical_size;
+
+	spin_unlock_irqrestore(&object->lock, irq);
+
+	/* Leaves a file under a transaction to the caller's next fault. */
+	if (changing != 0) {
+		file_io_end(&io);
+		return 0;
+	}
+
+	/* Asks for nothing past the end the file system knows, which would grow the file. */
+	inode = object->inode;
+	if (size > inode->i_size)
+		size = inode->i_size;
+
+	/* Refuses a page past the end of the file. */
+	if (offset >= size) {
+		file_io_end(&io);
+		return ENXIO;
+	}
+
+	/*
+	 * Allocates the blocks under the page and those that follow in the
+	 * window.  A stacked file, or a file system that maps no data, takes
+	 * none ahead of its write.
+	 */
+	error = EOPNOTSUPP;
+	if (io.content_inode == inode &&
+	    inode->i_op != NULL &&
+	    inode->i_op->data_map != NULL) {
+		length = (uint64_t)(size - offset);
+		if (length > VM_OBJECT_STORE_WINDOW)
+			length = VM_OBJECT_STORE_WINDOW;
+		error = inode->i_op->data_map(inode, offset, length,
+		    INODE_DATA_ALLOCATE, &io.context, &extent);
+	}
+
+	/* Reports why the file system could not take the storage. */
+	if (error != 0 && error != EOPNOTSUPP) {
+		file_io_end(&io);
+		return error;
+	}
+
+	/* A volume that allocates in its own write has only the one page noted. */
+	if (error == EOPNOTSUPP) {
+		length = PAGE_SIZE;
+	} else {
+		/* Refuses a run that is not where it was asked for, or falls short of the page. */
+		least = (uint64_t)(size - offset);
+		if (least > PAGE_SIZE)
+			least = PAGE_SIZE;
+		if (extent.offset != offset ||
+		    extent.length > length ||
+		    extent.length < least) {
+			file_io_end(&io);
+			return EIO;
+		}
+
+		length = extent.length;
+	}
+
+	/* Notes the storage in the resident pages the run covers whole, up to the end of file. */
+	irq = spin_lock_irqsave(&object->lock);
+
+	for (position = offset;
+	     (uint64_t)(position - offset) < length;
+	     position += (off_t)PAGE_SIZE) {
+		/* A page only partly inside the run is not counted. */
+		end = position + (off_t)PAGE_SIZE;
+		if (end > size)
+			end = size;
+		if ((uint64_t)(end - offset) > length)
+			break;
+
+		/* A page being filled takes what its own read finds. */
+		page = vm_object_find_page(object, position);
+		if (page != NULL && (page->flags & VM_OBJECT_PAGE_FILL) == 0)
+			page->backed = 1;
+	}
+
+	spin_unlock_irqrestore(&object->lock, irq);
+
+	/* Releases the inode; nothing was transferred, so the times stand. */
+	file_io_end(&io);
+
+	/* Succeeded: a store into the page at offset can be written back. */
+	return 0;
 }
 
 /*

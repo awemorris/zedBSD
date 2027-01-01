@@ -66,6 +66,11 @@ struct vm_lock_table {
 #define VM_PAGE_BUSY			0x0004U
 #define VM_PAGE_SWAPPED			0x0008U
 
+/*
+ * A store through the mapping faults first: into a private page, which is
+ * then copied, or into a page of a shared file mapping whose storage in the
+ * file system has not been taken yet.
+ */
 #define VM_MAPPING_COW			0x0100U
 #define VM_MAPPING_MAPPED		0x0200U
 #define VM_MAPPING_BUSY			0x0400U

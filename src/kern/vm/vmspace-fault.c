@@ -48,6 +48,8 @@ _Static_assert((uint64_t)VM_FAULT_AROUND_PAGES * PAGE_SIZE <=
 static int fault_begin(struct vmspace *vm, uint32_t required);
 static int fault_attempt(struct vmspace *vm, uintptr_t address, uint32_t required);
 static int vmspace_fault_once(struct vmspace *vm, uintptr_t address, uint32_t required);
+static int store_prepare(const struct vm_object_store_target *target, off_t offset);
+static int shared_store_locked(struct vmspace *vm, struct vm_region *region, struct vm_page *page);
 static int map_error(int status);
 static void vmspace_fault_around_locked(struct vmspace *vm, struct vm_region *region, uintptr_t address, int copy_on_write);
 static int vmspace_fault_around_page_locked(struct vmspace *vm, struct vm_region *region, uintptr_t address, uint32_t prot, int copy_on_write, struct vm_space_map_run *run);
@@ -458,6 +460,7 @@ vmspace_fault_once(
 {
 	struct vm_private_page *reserved_backing;
 	struct vm_object_page *object_page;
+	struct vm_object_store_target target;
 	struct vm_region *region;
 	struct vm_page *page;
 	int linked;
@@ -487,6 +490,8 @@ vmspace_fault_once(
 	int retry_fault;
 	int snapshot_cached;
 	int may_store;
+	int storable;
+	int reserve_store;
 	int cow_object;
 	int swapped;
 	uint64_t maximum_offset;
@@ -507,6 +512,7 @@ vmspace_fault_once(
 	mapped = 0;
 	private_io_owned = 0;
 	private_io_hold = 0;
+	reserve_store = 0;
 
 retry:
 	/* Finds the region and any existing page, waiting out a BUSY one. */
@@ -599,8 +605,36 @@ retry:
 			return error;
 		}
 
+		/* A store into a shared page mapped without write needs the page's storage. */
+		error = 0;
+		if (!cow_object &&
+		    required == HAL_SPACE_WRITE &&
+		    (page->flags & VM_MAPPING_COW) != 0)
+			error = shared_store_locked(vm, region, page);
+
+		/* Readies the page with nothing held and faults again. */
+		if (error == EAGAIN) {
+			object_offset = region->file_offset + (off_t)(page_address - region->start);
+			vm_object_store_target_take(region->object, &target);
+			rwlock_wunlock(&vm->lock);
+			vm_metadata_leave();
+			error = store_prepare(&target, object_offset);
+			vm_object_store_target_release(&target);
+			if (error == 0 || error == EAGAIN)
+				goto retry;
+
+			/* Reports why the page could not be made ready. */
+			return error;
+		}
+
 		rwlock_wunlock(&vm->lock);
 		vm_metadata_leave();
+
+		/* Reports a protection change the HAL refused. */
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the page allows the access. */
 		return 0;
 	}
 
@@ -976,14 +1010,33 @@ retry:
 		    ((region->prot | region->max_prot) & HAL_SPACE_WRITE) != 0;
 
 		/* Reads the page in through the object, or through the snapshot. */
+		storable = 1;
 		error = vm_object_fault(region->snapshot != NULL ?
 					region->snapshot->input.read_object :
 					region->object,
 					object_offset,
 					may_store,
+					&storable,
 					&object_page);
 		if (error != 0)
 			goto remove_placeholder;
+
+		/*
+		 * A page with no storage takes no store.  A store gives the page
+		 * back, has the storage taken with nothing held and faults
+		 * again; any other access maps the page marked, so that it stays
+		 * without write also when a protection change adds write.
+		 */
+		if (may_store && !storable) {
+			if (required == HAL_SPACE_WRITE) {
+				reserve_store = 1;
+				error = EAGAIN;
+				goto remove_placeholder;
+			}
+
+			/* Marks the page any other access maps. */
+			page->flags |= VM_MAPPING_COW;
+		}
 
 		/*
 		 * A snapshot keeps the page its offset is first mapped with,
@@ -1224,6 +1277,10 @@ unlink_locked:
 	if (linked)
 		vmspace_region_page_unlink(region, page);
 
+	/* Takes what a store's reservation needs while the held region shows its object. */
+	if (reserve_store)
+		vm_object_store_target_take(region->object, &target);
+
 	if (region->hold_count == 0)
 		HAL_FATAL("VM fault region hold underflow");
 	region->hold_count--;
@@ -1247,6 +1304,15 @@ unlink_locked:
 	}
 
 	vm_page_free_metadata(page);
+
+	/* Has the storage of a store taken, with nothing held, and faults again. */
+	if (reserve_store) {
+		reserve_store = 0;
+		error = store_prepare(&target, object_offset);
+		vm_object_store_target_release(&target);
+		if (error == 0)
+			goto retry;
+	}
 
 	if (error == EAGAIN)
 		goto retry;
@@ -1272,6 +1338,81 @@ release_region:
 		return error;
 
 	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Gets the page of a shared file mapping ready to be stored into: waits out
+ * a write-back of it, and has the file system hold storage for it.  The
+ * caller holds the target's references and nothing else: no VM lock, no
+ * region hold, no busy mapping and no page hold.  The fault is made again
+ * after it.
+ */
+static int
+store_prepare(
+	const struct vm_object_store_target *target,
+	off_t offset)
+{
+	struct vm_object_page *object_page;
+	int storable;
+	int error;
+
+	/* Faults the page in as a store does, which waits out what holds it, and lets it go. */
+	storable = 1;
+	error = vm_object_fault(target->object, offset, 1, &storable, &object_page);
+	if (error != 0)
+		return error;
+
+	/* Gives the hold back before anything that waits for holds to go. */
+	vm_object_fault_release(object_page);
+
+	/* A page that has its storage needs nothing more. */
+	if (storable)
+		return 0;
+
+	/* Has the file system take the storage under the page. */
+	error = vm_object_store_reserve(target, offset);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the next fault may let the store through. */
+	return 0;
+}
+
+/*
+ * Lets a present page of a shared mapping take stores.  The caller holds the
+ * VM locks.  Reports 0 when it does now, EFAULT when the HAL refused, or
+ * EAGAIN when the page has to be made ready first (store_prepare()).
+ */
+static int
+shared_store_locked(
+	struct vmspace *vm,
+	struct vm_region *region,
+	struct vm_page *page)
+{
+	int storable;
+	int busy;
+	int status;
+
+	/* A page with no translation has none to change. */
+	if ((page->flags & VM_MAPPING_MAPPED) == 0)
+		return 0;
+
+	/* Leaves a page a write-back holds, or one with no storage, to be made ready. */
+	storable = vm_object_page_storable(page->object_page, &busy);
+	if (busy || !storable)
+		return EAGAIN;
+
+	/* Lets the entry take stores; the mark stays when the HAL refuses. */
+	status = hal_space_prot(vm->space, (void *)page->address, PAGE_SIZE, region->prot);
+	if (status != HAL_OK)
+		return EFAULT;
+
+	/* Takes the mark off: a store no longer faults first. */
+	page->flags &= ~VM_MAPPING_COW;
+	vmspace_generation_advance_locked(vm);
+
+	/* Succeeded: the page takes stores. */
 	return 0;
 }
 
@@ -1611,8 +1752,9 @@ vmspace_exec_cache_fault(
  * copies on write; nothing is read and nothing waits, so a neighbour that is
  * not ready simply takes its own fault later.
  *
- * A shared writable region is left alone: its pages are mapped writable at
- * their fault, and a read-only neighbour would never be upgraded.
+ * A shared writable region is left alone: whether a page of it may take
+ * stores, and the storage a store needs, are settled by the page's own
+ * fault, so no neighbour is mapped ahead.
  *
  * The window is aligned and mapped as one run, so on a HAL with leaf tables
  * the tables its maps may take are claimed once for the whole window, at its
@@ -1701,6 +1843,7 @@ vmspace_fault_around_page_locked(
 	uint32_t map_attr;
 	unsigned isync_stamp;
 	int store;
+	int storable;
 	int error;
 
 	/* Skips an address that already has a mapping of its own. */
@@ -1738,7 +1881,8 @@ vmspace_fault_around_page_locked(
 	object_page = NULL;
 	store = !copy_on_write &&
 	    ((region->prot | region->max_prot) & HAL_SPACE_WRITE) != 0;
-	error = vm_object_fault_resident(object, offset, store, &object_page);
+	storable = 1;
+	error = vm_object_fault_resident(object, offset, store, &storable, &object_page);
 	if (error != 0)
 		return 0;
 	if (region->snapshot != NULL) {
@@ -1764,6 +1908,10 @@ vmspace_fault_around_page_locked(
 	page->object_page = object_page;
 	page->flags = VM_PAGE_RESIDENT;
 	if (copy_on_write)
+		page->flags |= VM_MAPPING_COW;
+
+	/* A page with no storage takes no store before its own fault has the storage taken. */
+	if (store && !storable)
 		page->flags |= VM_MAPPING_COW;
 
 	/* Installs the translation, with the hint where the page has it. */

@@ -161,6 +161,15 @@ struct vm_object_page {
 	 * (object lock).
 	 */
 	unsigned locked;
+
+	/*
+	 * The file system holds storage for every byte of the page up to the
+	 * end of file, so that a store through a mapping can be written back.
+	 * Set by the owner of a fill before the page is published, or under
+	 * the inode's I/O lock and the object lock; read under the object lock.
+	 */
+	unsigned backed;
+
 	uint64_t dirty_generation;
 	uint64_t write_generation;
 	uint64_t write_dirty_generation;
@@ -489,15 +498,27 @@ vm_object_put(
 	struct vm_object *object);
 
 /*
+ * What a store's reservation keeps while it holds no lock and no hold: a
+ * mapping reference of the object and a reference of its write handle.
+ */
+struct vm_object_store_target {
+	struct vm_object *object;
+	struct file *file;
+};
+
+/*
  * Faults a page in and holds it.  store says the caller may store into the
  * page through what it does with the hold (a shared mapping that may be made
  * writable); such a fault also waits out a write-back, which a reader does not.
+ * storable, unless NULL, reports whether a store into the held page has
+ * storage to be written back to, as of the moment the hold was taken.
  */
 int
 vm_object_fault(
 	struct vm_object *object,
 	off_t offset,
 	int store,
+	int *storable,
 	struct vm_object_page **result);
 
 /*
@@ -550,13 +571,49 @@ int
 vm_object_page_pin_wait(
 	struct vm_object_page *page);
 
-/* Holds a cached page without waiting; store is as for vm_object_fault(). */
+/* Holds a cached page without waiting; store and storable are as for vm_object_fault(). */
 int
 vm_object_fault_resident(
 	struct vm_object *object,
 	off_t offset,
 	int store,
+	int *storable,
 	struct vm_object_page **result);
+
+/*
+ * Reports whether a store into a page has storage to be written back to,
+ * and in *busy whether a transaction or a write-back holds the page.
+ */
+int
+vm_object_page_storable(
+	struct vm_object_page *page,
+	int *busy);
+
+/*
+ * Takes what a store's reservation of an object's storage needs.  The caller
+ * sees a region point at the object under the address space's lock; it does
+ * not sleep.
+ */
+void
+vm_object_store_target_take(
+	struct vm_object *object,
+	struct vm_object_store_target *target);
+
+/* Gives a target back; it may sleep, so the caller holds nothing. */
+void
+vm_object_store_target_release(
+	struct vm_object_store_target *target);
+
+/*
+ * Has the file system hold storage for the page at offset and notes it in
+ * the resident pages it covers.  Reports the file system's errno when it
+ * cannot, and ENXIO past the end of file.  The caller holds nothing but the
+ * target.
+ */
+int
+vm_object_store_reserve(
+	const struct vm_object_store_target *target,
+	off_t offset);
 
 void
 vm_object_fault_release(

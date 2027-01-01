@@ -35,6 +35,11 @@
  *
  * The shared-sync case runs msync() over anonymous, file and private memory.
  *
+ * The hole cases map pages of the file that its file system holds no storage
+ * for, shared and writable: a store must have the file system take the storage
+ * before an entry lets it through, with no lock and no hold kept meanwhile.
+ * The stored-as-before case maps pages that have their storage.
+ *
  * Each case runs in its own process, named by the argument, because a case
  * that fails may stop the kernel code under it.  A case that passes prints
  * "<name>: PASS".
@@ -241,6 +246,36 @@ static size_t object_sync_size;
 static int object_sync_flags;
 static int object_sync_error;
 
+/*
+ * The pages of the fake file that have no storage, by their place in the file,
+ * and the address space whose holds a reservation is checked against.
+ */
+static unsigned char hole_pages[OBJECT_PAGES];
+static struct vmspace *store_vm;
+
+/* How deep the lock of an address space is held. */
+static int vm_lock_depth;
+
+/* How many targets of a reservation were taken and given back, and how many reservations ran. */
+static unsigned target_takes;
+static unsigned target_releases;
+static unsigned store_reserves;
+
+/* The errno every reservation reports, how many report a lack of memory first, and what one runs. */
+static int reserve_error;
+static unsigned reserve_shortage;
+static void (*reserve_hook)(void);
+
+/* How many waits for memory are granted, and how many page transactions a fault waited out. */
+static unsigned retry_waits_allowed;
+static unsigned page_waits;
+
+/* Whether a neighbour of a fault finds its page cached. */
+static int pages_resident;
+
+/* The address whose next protection change fails. */
+static uintptr_t fail_prot_address;
+
 static struct fake_pte *pte_find(hal_space_t space, uintptr_t address);
 static struct fake_pte *pte_add(hal_space_t space, uintptr_t address);
 static void call_record(enum hal_call call, hal_space_t space, void *address, size_t size, uint32_t prot);
@@ -310,6 +345,25 @@ static void run_tail_made_writable_large(void);
 static void run_tail_read_only(void);
 static void run_unmap_wired(void);
 static void run_fixed_over_wired(void);
+static struct vmspace *hole_new(uint32_t prot);
+static int page_has_storage(const struct vm_object_page *page);
+static void store_hold_check(void);
+static void store_clean_check(void);
+static void hook_expect_unmapped(void);
+static void hook_unmap_hole(void);
+static void hook_protect_hole(void);
+static void hook_finish_page(struct vm_object *object, struct vm_object_page *page);
+static void run_hole_read_then_store(void);
+static void run_hole_store_first(void);
+static void run_hole_full(void);
+static void run_hole_short_memory(void);
+static void run_hole_made_writable(void);
+static void run_hole_unmap_meanwhile(void);
+static void run_hole_protect_meanwhile(void);
+static void run_hole_busy(void);
+static void run_hole_prot_refused(void);
+static void run_hole_copyout(void);
+static void run_stored_as_before(void);
 
 /* The cases by the name the command line gives. */
 static const struct test_case cases[] = {
@@ -350,6 +404,17 @@ static const struct test_case cases[] = {
 	{ "file-split-uncached", run_file_split_uncached },
 	{ "shared-merge-offset", run_shared_merge_offset },
 	{ "shared-sync", run_shared_sync },
+	{ "hole-read-then-store", run_hole_read_then_store },
+	{ "hole-store-first", run_hole_store_first },
+	{ "hole-full", run_hole_full },
+	{ "hole-short-memory", run_hole_short_memory },
+	{ "hole-made-writable", run_hole_made_writable },
+	{ "hole-unmap-meanwhile", run_hole_unmap_meanwhile },
+	{ "hole-protect-meanwhile", run_hole_protect_meanwhile },
+	{ "hole-busy", run_hole_busy },
+	{ "hole-prot-refused", run_hole_prot_refused },
+	{ "hole-copyout", run_hole_copyout },
+	{ "stored-as-before", run_stored_as_before },
 };
 
 #ifndef VMSPACE_TEST_OWN_STUBS
@@ -553,6 +618,12 @@ hal_space_prot_query(
 		return HAL_ERR_INVALID;
 	}
 
+	/* Refuses the change a case told to fail. */
+	if (fail_prot_address != 0 && (uintptr_t)address == fail_prot_address) {
+		fail_prot_address = 0;
+		return HAL_ERR_STATE;
+	}
+
 	/* Refuses a range with a page that is not mapped. */
 	for (offset = 0; offset < size; offset += PAGE_SIZE) {
 		pte = pte_find(space, (uintptr_t)address + offset);
@@ -741,10 +812,28 @@ rwlock_init(
 
 #ifndef VMSPACE_TEST_OWN_STUBS
 void
+rwlock_rlock(
+	struct rwlock *lock)
+{
+	(void)lock;
+	vm_lock_depth++;
+}
+
+void
+rwlock_runlock(
+	struct rwlock *lock)
+{
+	(void)lock;
+	CHECK(vm_lock_depth > 0);
+	vm_lock_depth--;
+}
+
+void
 rwlock_wlock(
 	struct rwlock *lock)
 {
 	(void)lock;
+	vm_lock_depth++;
 }
 
 void
@@ -752,6 +841,8 @@ rwlock_wunlock(
 	struct rwlock *lock)
 {
 	(void)lock;
+	CHECK(vm_lock_depth > 0);
+	vm_lock_depth--;
 }
 #endif
 
@@ -948,7 +1039,7 @@ vm_reclaim_wait_free(
 }
 
 #ifndef VMSPACE_TEST_OWN_STUBS
-/* No case here runs short of memory for good: a wait gives up at once. */
+/* No case here runs short of memory for good: a wait gives up unless a case grants it. */
 int
 vm_reclaim_wait_retry(
 	uint64_t *started,
@@ -958,7 +1049,13 @@ vm_reclaim_wait_retry(
 	(void)started;
 	(void)site;
 	(void)flags;
-	return ENOMEM;
+	if (retry_waits_allowed == 0)
+		return ENOMEM;
+
+	/* A wait for memory is made with nothing held. */
+	store_hold_check();
+	retry_waits_allowed--;
+	return 0;
 }
 #endif
 
@@ -1218,6 +1315,7 @@ vm_object_fault(
 	struct vm_object *object,
 	off_t offset,
 	int store,
+	int *storable,
 	struct vm_object_page **result)
 {
 	struct vm_object_page *page;
@@ -1231,6 +1329,8 @@ vm_object_fault(
 	if (object_fault_hook != NULL)
 		object_fault_hook(object, page);
 	page->hold_count++;
+	if (storable != NULL)
+		*storable = page_has_storage(page);
 	*result = page;
 	return 0;
 }
@@ -1273,13 +1373,118 @@ vm_object_fault_resident(
 	struct vm_object *object,
 	off_t offset,
 	int store,
+	int *storable,
 	struct vm_object_page **result)
 {
-	(void)object;
-	(void)offset;
+	struct vm_object_page *page;
+
 	(void)store;
-	(void)result;
-	return EAGAIN;
+
+	/* Leaves every neighbour to its own fault unless a case has them cached. */
+	if (!pages_resident)
+		return EAGAIN;
+
+	/* Holds the cached page as a fault does. */
+	page = object_page_at(object, offset);
+	page->hold_count++;
+	if (storable != NULL)
+		*storable = page_has_storage(page);
+	*result = page;
+	return 0;
+}
+
+int
+vm_object_page_storable(
+	struct vm_object_page *page,
+	int *busy)
+{
+	int storable;
+
+	*busy = 0;
+	if ((page->flags & (VM_OBJECT_PAGE_BUSY | VM_OBJECT_PAGE_WRITEBACK)) != 0)
+		*busy = 1;
+	storable = page_has_storage(page);
+	return storable;
+}
+
+void
+vm_object_store_target_take(
+	struct vm_object *object,
+	struct vm_object_store_target *target)
+{
+	/* A target is taken while the lock that shows the region's object is held. */
+	CHECK(vm_lock_depth > 0);
+	CHECK(object == &file_object);
+	target->object = object;
+	target->file = &fake_file;
+	target_takes++;
+}
+
+void
+vm_object_store_target_release(
+	struct vm_object_store_target *target)
+{
+	store_hold_check();
+	CHECK(target->object == &file_object && target->file == &fake_file);
+	target->object = NULL;
+	target->file = NULL;
+	target_releases++;
+}
+
+int
+vm_object_store_reserve(
+	const struct vm_object_store_target *target,
+	off_t offset)
+{
+	store_hold_check();
+	CHECK(target->object == &file_object && target->file == &fake_file);
+	CHECK(offset >= 0 && offset % (off_t)PAGE_SIZE == 0);
+	CHECK(offset / (off_t)PAGE_SIZE < OBJECT_PAGES);
+	store_reserves++;
+
+	/* Runs what another thread does while the file system takes the storage. */
+	if (reserve_hook != NULL)
+		reserve_hook();
+
+	if (reserve_shortage != 0) {
+		reserve_shortage--;
+		return ENOMEM;
+	}
+
+	if (reserve_error != 0)
+		return reserve_error;
+
+	hole_pages[offset / (off_t)PAGE_SIZE] = 0;
+	return 0;
+}
+
+int
+vm_object_page_pin_read(
+	struct vm_object_page *page,
+	size_t offset,
+	void *buffer,
+	size_t length)
+{
+	kern_memcpy(buffer, (const char *)(uintptr_t)page->pmem.paddr + offset, length);
+	return 0;
+}
+
+int
+vm_object_page_pin_write(
+	struct vm_object_page *page,
+	size_t offset,
+	const void *buffer,
+	size_t length)
+{
+	kern_memcpy((char *)(uintptr_t)page->pmem.paddr + offset, buffer, length);
+	return 0;
+}
+
+void
+vm_object_mark_dirty(
+	struct vm_object_page *page)
+{
+	page->flags |= VM_OBJECT_PAGE_DIRTY;
 }
 
 void
@@ -2964,6 +3169,501 @@ run_shared_sync(
 	CHECK(error == EINVAL);
 	error = vmspace_sync(vm, BASE, PAGE_SIZE, MS_ASYNC | MS_SYNC);
 	CHECK(error == EINVAL);
+}
+
+/*
+ * A read of a hole takes no storage and maps it without write; the first store
+ * has the file system take the storage and then lets the entry take stores.
+ */
+static void
+run_hole_read_then_store(
+	void)
+{
+	struct vmspace *vm;
+	struct vm_page *page;
+	uint32_t prot;
+
+	vm = hole_new(HAL_SPACE_READ | HAL_SPACE_WRITE);
+	fault(vm, BASE, HAL_SPACE_READ);
+	prot = pte_prot(vm, BASE);
+	CHECK((prot & HAL_SPACE_WRITE) == 0);
+	page = page_of(vm, BASE);
+	CHECK((page->flags & VM_MAPPING_COW) != 0);
+	CHECK(store_reserves == 0);
+
+	/* The store changes the one entry and nothing else. */
+	log_start();
+	fault(vm, BASE, HAL_SPACE_WRITE);
+	recording = 0;
+	CHECK(store_reserves == 1);
+	CHECK(call_count == 1);
+	log_expect(0, CALL_PROT, vm->space, BASE, PAGE_SIZE, HAL_SPACE_READ | HAL_SPACE_WRITE);
+	prot = pte_prot(vm, BASE);
+	CHECK(prot == (HAL_SPACE_READ | HAL_SPACE_WRITE));
+	CHECK((page->flags & VM_MAPPING_COW) == 0);
+	store_clean_check();
+}
+
+/* A first access that stores has the storage taken before any entry is made. */
+static void
+run_hole_store_first(
+	void)
+{
+	struct vmspace *vm;
+	struct vm_page *page;
+	uint32_t prot;
+
+	vm = hole_new(HAL_SPACE_READ | HAL_SPACE_WRITE);
+	reserve_hook = hook_expect_unmapped;
+	fault(vm, BASE, HAL_SPACE_WRITE);
+	CHECK(store_reserves == 1);
+	prot = pte_prot(vm, BASE);
+	CHECK(prot == (HAL_SPACE_READ | HAL_SPACE_WRITE));
+	page = page_of(vm, BASE);
+	CHECK((page->flags & VM_MAPPING_COW) == 0);
+	store_clean_check();
+}
+
+/* A full file system fails the store and leaves the mapping; with room the same store passes. */
+static void
+run_hole_full(
+	void)
+{
+	struct vmspace *vm;
+	struct vm_page *page;
+	uint32_t prot;
+	int error;
+
+	vm = hole_new(HAL_SPACE_READ | HAL_SPACE_WRITE);
+	fault(vm, BASE, HAL_SPACE_READ);
+	reserve_error = ENOSPC;
+
+	/* A page already there stays without write. */
+	error = vmspace_fault(vm, BASE, HAL_SPACE_WRITE);
+	CHECK(error == ENOSPC);
+	prot = pte_prot(vm, BASE);
+	CHECK((prot & HAL_SPACE_WRITE) == 0);
+	page = page_of(vm, BASE);
+	CHECK((page->flags & VM_MAPPING_COW) != 0);
+
+	/* A page that was not there is not mapped at all. */
+	error = vmspace_fault(vm, BASE + PAGE_SIZE, HAL_SPACE_WRITE);
+	CHECK(error == ENOSPC);
+	page = page_of(vm, BASE + PAGE_SIZE);
+	CHECK(page == NULL);
+	store_clean_check();
+
+	/* Room was made. */
+	reserve_error = 0;
+	fault(vm, BASE, HAL_SPACE_WRITE);
+	fault(vm, BASE + PAGE_SIZE, HAL_SPACE_WRITE);
+	prot = pte_prot(vm, BASE);
+	CHECK((prot & HAL_SPACE_WRITE) != 0);
+	prot = pte_prot(vm, BASE + PAGE_SIZE);
+	CHECK((prot & HAL_SPACE_WRITE) != 0);
+	store_clean_check();
+}
+
+/* A lack of memory in the reservation is waited out with nothing held. */
+static void
+run_hole_short_memory(
+	void)
+{
+	struct vmspace *vm;
+	uint32_t prot;
+
+	/* A page that is not there yet. */
+	vm = hole_new(HAL_SPACE_READ | HAL_SPACE_WRITE);
+	reserve_shortage = 2;
+	retry_waits_allowed = 2;
+	fault(vm, BASE, HAL_SPACE_WRITE);
+	CHECK(store_reserves == 3);
+	prot = pte_prot(vm, BASE);
+	CHECK((prot & HAL_SPACE_WRITE) != 0);
+	store_clean_check();
+
+	/* A page that is there without write. */
+	fault(vm, BASE + PAGE_SIZE, HAL_SPACE_READ);
+	reserve_shortage = 2;
+	retry_waits_allowed = 2;
+	fault(vm, BASE + PAGE_SIZE, HAL_SPACE_WRITE);
+	CHECK(store_reserves == 6);
+	prot = pte_prot(vm, BASE + PAGE_SIZE);
+	CHECK((prot & HAL_SPACE_WRITE) != 0);
+	store_clean_check();
+}
+
+/*
+ * A hole read through a mapping that may not be written, its neighbour with it,
+ * stays without write when mprotect() adds write, until it is stored into.
+ */
+static void
+run_hole_made_writable(
+	void)
+{
+	struct vmspace *vm;
+	struct vm_page *page;
+	uint32_t prot;
+	size_t index;
+	int error;
+
+	vm = hole_new(HAL_SPACE_READ);
+	pages_resident = 1;
+	fault(vm, BASE, HAL_SPACE_READ);
+	for (index = 0; index < 2; index++) {
+		page = page_of(vm, BASE + index * PAGE_SIZE);
+		CHECK(page != NULL);
+		CHECK((page->flags & VM_MAPPING_COW) != 0);
+	}
+
+	error = vmspace_protect(vm, BASE, 2 * PAGE_SIZE, HAL_SPACE_READ | HAL_SPACE_WRITE);
+	CHECK(error == 0);
+	for (index = 0; index < 2; index++) {
+		prot = pte_prot(vm, BASE + index * PAGE_SIZE);
+		CHECK((prot & HAL_SPACE_WRITE) == 0);
+	}
+
+	CHECK(store_reserves == 0);
+
+	/* Each page takes its storage at its own first store. */
+	for (index = 0; index < 2; index++) {
+		fault(vm, BASE + index * PAGE_SIZE, HAL_SPACE_WRITE);
+		CHECK(store_reserves == index + 1U);
+		prot = pte_prot(vm, BASE + index * PAGE_SIZE);
+		CHECK((prot & HAL_SPACE_WRITE) != 0);
+	}
+
+	store_clean_check();
+}
+
+/* A munmap() while the storage is taken does not wait for the fault, which then fails. */
+static void
+run_hole_unmap_meanwhile(
+	void)
+{
+	struct vmspace *vm;
+	int error;
+
+	/* A page that is not there yet. */
+	vm = hole_new(HAL_SPACE_READ | HAL_SPACE_WRITE);
+	reserve_hook = hook_unmap_hole;
+	error = vmspace_fault(vm, BASE, HAL_SPACE_WRITE);
+	CHECK(error == EFAULT);
+	CHECK(store_reserves == 1);
+	CHECK(target_takes == 1);
+	store_clean_check();
+
+	/* A page that is there without write. */
+	reserve_hook = NULL;
+	vm = hole_new(HAL_SPACE_READ | HAL_SPACE_WRITE);
+	fault(vm, BASE, HAL_SPACE_READ);
+	reserve_hook = hook_unmap_hole;
+	error = vmspace_fault(vm, BASE, HAL_SPACE_WRITE);
+	CHECK(error == EFAULT);
+	CHECK(store_reserves == 2);
+	CHECK(target_takes == 2);
+	store_clean_check();
+}
+
+/* An mprotect() while the storage is taken does not wait for the fault, which then fails. */
+static void
+run_hole_protect_meanwhile(
+	void)
+{
+	struct vmspace *vm;
+	uint32_t prot;
+	int error;
+
+	/* A page that is not there yet. */
+	vm = hole_new(HAL_SPACE_READ | HAL_SPACE_WRITE);
+	reserve_hook = hook_protect_hole;
+	error = vmspace_fault(vm, BASE, HAL_SPACE_WRITE);
+	CHECK(error == EFAULT);
+	CHECK(store_reserves == 1);
+	CHECK(target_takes == 1);
+	store_clean_check();
+
+	/* A page that is there without write. */
+	reserve_hook = NULL;
+	vm = hole_new(HAL_SPACE_READ | HAL_SPACE_WRITE);
+	fault(vm, BASE, HAL_SPACE_READ);
+	reserve_hook = hook_protect_hole;
+	error = vmspace_fault(vm, BASE, HAL_SPACE_WRITE);
+	CHECK(error == EFAULT);
+	CHECK(store_reserves == 2);
+	CHECK(target_takes == 2);
+	prot = pte_prot(vm, BASE);
+	CHECK((prot & HAL_SPACE_WRITE) == 0);
+	store_clean_check();
+}
+
+/*
+ * A store into a present page under a write-back or a transaction waits it
+ * out first, and no entry takes a store while it waits.
+ */
+static void
+run_hole_busy(
+	void)
+{
+	struct vmspace *vm;
+	struct vm_object_page *second;
+	uint32_t prot;
+
+	vm = hole_new(HAL_SPACE_READ | HAL_SPACE_WRITE);
+	fault(vm, BASE, HAL_SPACE_READ);
+	fault(vm, BASE + PAGE_SIZE, HAL_SPACE_READ);
+	object_fault_hook = hook_finish_page;
+
+	/* A page that has its storage but is under write-back. */
+	hole_pages[0] = 0;
+	file_page.flags |= VM_OBJECT_PAGE_WRITEBACK;
+	fault(vm, BASE, HAL_SPACE_WRITE);
+	CHECK(page_waits == 1);
+	CHECK(store_reserves == 0);
+	prot = pte_prot(vm, BASE);
+	CHECK((prot & HAL_SPACE_WRITE) != 0);
+
+	/* A hole whose page a transaction holds. */
+	second = object_page_at(&file_object, (off_t)PAGE_SIZE);
+	second->flags |= VM_OBJECT_PAGE_BUSY;
+	fault(vm, BASE + PAGE_SIZE, HAL_SPACE_WRITE);
+	CHECK(page_waits == 2);
+	CHECK(store_reserves == 1);
+	prot = pte_prot(vm, BASE + PAGE_SIZE);
+	CHECK((prot & HAL_SPACE_WRITE) != 0);
+	store_clean_check();
+}
+
+/* A protection change the HAL refuses leaves the page as one a store still faults on. */
+static void
+run_hole_prot_refused(
+	void)
+{
+	struct vmspace *vm;
+	struct vm_page *page;
+	uint32_t prot;
+	int error;
+
+	vm = hole_new(HAL_SPACE_READ | HAL_SPACE_WRITE);
+	fault(vm, BASE, HAL_SPACE_READ);
+	fail_prot_address = BASE;
+	error = vmspace_fault(vm, BASE, HAL_SPACE_WRITE);
+	CHECK(error == EFAULT);
+	prot = pte_prot(vm, BASE);
+	CHECK((prot & HAL_SPACE_WRITE) == 0);
+	page = page_of(vm, BASE);
+	CHECK((page->flags & VM_MAPPING_COW) != 0);
+	store_clean_check();
+
+	/* The same store passes once the HAL takes the change. */
+	fault(vm, BASE, HAL_SPACE_WRITE);
+	prot = pte_prot(vm, BASE);
+	CHECK((prot & HAL_SPACE_WRITE) != 0);
+	CHECK((page->flags & VM_MAPPING_COW) == 0);
+	store_clean_check();
+}
+
+/* The kernel's copy into a hole takes the storage the same way, or fails with EFAULT. */
+static void
+run_hole_copyout(
+	void)
+{
+	static const char byte = 'x';
+	struct vmspace *vm;
+	struct vm_object_page *second;
+	const char *frame;
+	int error;
+
+	vm = hole_new(HAL_SPACE_READ | HAL_SPACE_WRITE);
+	error = vmspace_copy_to(vm, BASE + 10, &byte, 1);
+	CHECK(error == 0);
+	CHECK(store_reserves == 1);
+	frame = hal_pmem_to_kernel(file_page.pmem.paddr);
+	CHECK(frame[10] == 'x');
+	CHECK(file_page.pin_count == 0);
+	store_clean_check();
+
+	/* A full file system, with the page not there and then there without write. */
+	reserve_error = ENOSPC;
+	error = vmspace_copy_to(vm, BASE + PAGE_SIZE, &byte, 1);
+	CHECK(error == EFAULT);
+	fault(vm, BASE + PAGE_SIZE, HAL_SPACE_READ);
+	error = vmspace_copy_to(vm, BASE + PAGE_SIZE, &byte, 1);
+	CHECK(error == EFAULT);
+	second = object_page_at(&file_object, (off_t)PAGE_SIZE);
+	frame = hal_pmem_to_kernel(second->pmem.paddr);
+	CHECK(frame[0] == 0);
+	CHECK(second->pin_count == 0);
+	store_clean_check();
+}
+
+/* Pages that have their storage reach the HAL as before and reserve nothing. */
+static void
+run_stored_as_before(
+	void)
+{
+	struct vmspace *vm;
+	int error;
+
+	vm = hole_new(HAL_SPACE_READ | HAL_SPACE_WRITE);
+	hole_pages[0] = 0;
+	hole_pages[1] = 0;
+
+	/* A read maps the page writable, and the store that follows calls nothing. */
+	log_start();
+	fault(vm, BASE, HAL_SPACE_READ);
+	fault(vm, BASE, HAL_SPACE_WRITE);
+	CHECK(call_count == 1);
+	log_expect(0, CALL_MAP, vm->space, BASE, PAGE_SIZE, HAL_SPACE_READ | HAL_SPACE_WRITE);
+
+	/* Each protection change is one call. */
+	error = vmspace_protect(vm, BASE, 2 * PAGE_SIZE, HAL_SPACE_READ);
+	CHECK(error == 0);
+	error = vmspace_protect(vm, BASE, 2 * PAGE_SIZE, HAL_SPACE_READ | HAL_SPACE_WRITE);
+	CHECK(error == 0);
+	fault(vm, BASE, HAL_SPACE_WRITE);
+	CHECK(call_count == 3);
+	log_expect(1, CALL_PROT, vm->space, BASE, PAGE_SIZE, HAL_SPACE_READ);
+	log_expect(2, CALL_PROT, vm->space, BASE, PAGE_SIZE, HAL_SPACE_READ | HAL_SPACE_WRITE);
+
+	/* A first store maps the page writable at once. */
+	fault(vm, BASE + PAGE_SIZE, HAL_SPACE_WRITE);
+	CHECK(call_count == 4);
+	log_expect(3, CALL_MAP, vm->space, BASE + PAGE_SIZE, PAGE_SIZE, HAL_SPACE_READ | HAL_SPACE_WRITE);
+	recording = 0;
+	CHECK(store_reserves == 0 && target_takes == 0);
+	store_clean_check();
+}
+
+/*
+ * Maps the fake file's first two pages shared at BASE with the protection
+ * asked, both over holes, in a mapping that may be made writable.
+ */
+static struct vmspace *
+hole_new(
+	uint32_t prot)
+{
+	struct vmspace *vm;
+	struct vm_region *region;
+	void *frame;
+	int error;
+
+	/* Gives the file's first page, which is filled by hand, a frame and its object. */
+	if (file_page.owner == NULL) {
+		frame = frame_new();
+		file_page.owner = &file_object;
+		file_page.pmem.paddr = (hal_physaddr_t)(uintptr_t)frame;
+		file_page.pmem.size = PAGE_SIZE;
+	}
+
+	hole_pages[0] = 1;
+	hole_pages[1] = 1;
+
+	/* The fake file is not open for writing, so the right to write is added by hand. */
+	vm = space_new();
+	error = vmspace_map_file_shared(vm, BASE, 2 * PAGE_SIZE, HAL_SPACE_READ, &fake_file, 0, 2 * PAGE_SIZE, &region);
+	CHECK(error == 0);
+	region->max_prot |= HAL_SPACE_WRITE;
+	region->prot = prot;
+	store_vm = vm;
+	return vm;
+}
+
+/* Reports whether the file system holds storage for a page; only the file's pages may lack it. */
+static int
+page_has_storage(
+	const struct vm_object_page *page)
+{
+	if (page->owner != &file_object)
+		return 1;
+	if (hole_pages[page->offset / (off_t)PAGE_SIZE] != 0)
+		return 0;
+	return 1;
+}
+
+/* Checks that nothing a write-back, a resize or an unmap would wait for is held. */
+static void
+store_hold_check(
+	void)
+{
+	struct vm_region *region;
+	struct vm_page *page;
+	size_t index;
+
+	CHECK(vm_lock_depth == 0);
+	CHECK(metadata_depth == 0);
+	CHECK(file_page.hold_count == 0);
+	for (index = 0; index < OBJECT_PAGES; index++) {
+		if (pages_of_objects[1][index] != NULL)
+			CHECK(pages_of_objects[1][index]->hold_count == 0);
+	}
+
+	if (store_vm == NULL)
+		return;
+
+	for (region = store_vm->regions; region != NULL; region = region->next) {
+		CHECK(region->hold_count == 0);
+		for (page = region->pages; page != NULL; page = page->next)
+			CHECK((page->flags & VM_MAPPING_BUSY) == 0);
+	}
+}
+
+/* Checks, after a fault, that every target was given back and nothing stays held. */
+static void
+store_clean_check(
+	void)
+{
+	CHECK(target_takes == target_releases);
+	store_hold_check();
+}
+
+/* No entry is there while the storage of a page that was never mapped is taken. */
+static void
+hook_expect_unmapped(
+	void)
+{
+	struct fake_pte *pte;
+
+	pte = pte_find(store_vm->space, BASE);
+	CHECK(pte == NULL);
+}
+
+/* Another thread unmaps the region while the storage is taken. */
+static void
+hook_unmap_hole(
+	void)
+{
+	int error;
+
+	error = vmspace_unmap(store_vm, BASE, 2 * PAGE_SIZE);
+	CHECK(error == 0);
+}
+
+/* Another thread takes write from the region while the storage is taken. */
+static void
+hook_protect_hole(
+	void)
+{
+	int error;
+
+	error = vmspace_protect(store_vm, BASE, 2 * PAGE_SIZE, HAL_SPACE_READ);
+	CHECK(error == 0);
+}
+
+/* Ends the transaction on a page a fault waits for, which no entry may store into meanwhile. */
+static void
+hook_finish_page(
+	struct vm_object *object,
+	struct vm_object_page *page)
+{
+	uint32_t prot;
+
+	CHECK(object == &file_object);
+	store_hold_check();
+	prot = pte_prot(store_vm, BASE + (uintptr_t)page->offset);
+	CHECK((prot & HAL_SPACE_WRITE) == 0);
+	page->flags &= ~(VM_OBJECT_PAGE_BUSY | VM_OBJECT_PAGE_WRITEBACK);
+	page_waits++;
 }
 
 /*

@@ -178,6 +178,9 @@ static int cache_full;
 static int locks_held;
 static int io_locks_held;
 
+/* The page a lookup by offset finds, or NULL while no case looks one up. */
+static struct vm_object_page *looked_up;
+
 /* Multi-file mount-pass fixture, used when multi_count != 0. */
 #define MULTI_OBJECTS	128U
 #define MULTI_ORDER_MAX	512U
@@ -824,7 +827,7 @@ struct vm_object_page *vm_object_alloc_page(struct vm_object *owner, off_t offse
 int vm_object_cache_discard_inode(struct inode *target) { (void)target; unexpected(__func__); return 0; }
 int vm_object_cache_evict_one(struct mount *target) { (void)target; unexpected(__func__); return 0; }
 void vm_object_destroy(struct vm_object *owner) { (void)owner; unexpected(__func__); }
-struct vm_object_page *vm_object_find_page(struct vm_object *owner, off_t offset) { (void)owner; (void)offset; unexpected(__func__); return NULL; }
+struct vm_object_page *vm_object_find_page(struct vm_object *owner, off_t offset) { (void)owner; (void)offset; if (looked_up == NULL) unexpected(__func__); return looked_up; }
 int vm_object_get_shared_internal(struct file *file, struct vm_object **result, int cache_only) { (void)file; (void)result; (void)cache_only; unexpected(__func__); return 0; }
 void vm_object_page_index_insert(struct vm_object *owner, struct vm_object_page *page) { (void)owner; (void)page; unexpected(__func__); }
 void vm_object_release_page_storage(struct vm_object_page *page) { (void)page; unexpected(__func__); }
@@ -845,12 +848,14 @@ vm_object_fault(
 	struct vm_object *owner,
 	off_t offset,
 	int store,
+	int *storable,
 	struct vm_object_page **result)
 {
 	unsigned index;
 
 	CHECK(owner == &object);
 	CHECK(!store);
+	CHECK(storable == NULL);
 	index = (unsigned)(offset / PAGE_SIZE);
 	CHECK(index < TEST_PAGES);
 	if (fault_short[index] != 0) {
@@ -1538,6 +1543,20 @@ test_resize_fails(void)
 	    (off_t)(2U * BATCH_PAGES) * PAGE_SIZE, staging, sizeof(staging)) == EIO);
 	CHECK(dirty_pages(0, TEST_PAGES) == TEST_PAGES);
 	CHECK(written_pages() == TEST_PAGES - BATCH_PAGES);
+}
+
+/* A file that grows past an end inside a page leaves the page without the note of its storage. */
+static void
+test_grow_unbacks(void)
+{
+	setup(0);
+	pages[1].backed = 1;
+	looked_up = &pages[1];
+	CHECK(resize_grow_keep_eof_page(&object, (off_t)PAGE_SIZE + 100) == 0);
+	looked_up = NULL;
+	CHECK(pages[1].backed == 0);
+	CHECK((pages[1].flags & VM_OBJECT_PAGE_BUSY) == 0);
+	CHECK(locks_held == 0);
 }
 
 /* Gives the first page up after three failed syncs, and leaves the object nothing to write. */
@@ -4315,6 +4334,7 @@ main(void)
 	test_locked_kept();
 	test_locked_full();
 	test_locked_resize();
+	test_grow_unbacks();
 	test_held(0);
 	test_held(1);
 
