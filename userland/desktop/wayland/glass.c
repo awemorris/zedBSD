@@ -47,6 +47,7 @@
 #include "glass.h"
 #include "glyph-worker.h"
 #include "lane.h"
+#include "line-order.h"
 #include "../artwork/mark.h"
 #include "../artwork/theme-colors.h"
 #include "../picture/color-glyph.h"
@@ -654,6 +655,8 @@ static const struct glass_glyph *glass_glyph_of(struct kwl_glass *glass, struct 
 static const struct glass_glyph *glass_cache_glyph(struct kwl_glass *glass, struct glass_atlas *atlas, enum glass_size size, uint32_t codepoint);
 static const struct glass_glyph *glass_cache_color(struct kwl_glass *glass, struct glass_atlas *atlas, enum glass_size size, uint32_t codepoint, unsigned id, unsigned slot);
 static uint32_t glass_utf8_next(const char **text);
+static int32_t glass_points_width(struct kwl_glass *glass, enum glass_size size, const uint32_t *points, unsigned count);
+static void glass_draw_ordered(struct kwl_server *server, struct kwl_list *command, enum glass_size size, int32_t x, int32_t baseline, const char *text, int32_t limit, const float *color);
 static void glass_draw_glyph_at(struct kwl_server *server, struct kwl_list *command, const struct glass_glyph *glyph, const struct glass_atlas *atlas, const struct glass_glyph *sharp, int32_t x, int32_t baseline, const float *color);
 static void *file_read(const char *path, size_t *size);
 static int wallpaper_load(const char *path, struct wallpaper_picture *picture);
@@ -3644,7 +3647,9 @@ glass_text_width(
 {
 	const struct glass_glyph *glyph;
 	struct kwl_glass *glass;
+	uint32_t points[KWL_LINE_POINTS];
 	uint32_t codepoint;
+	unsigned count;
 	int32_t width;
 
 	/* Nothing without the device (the GPU lost) or without glyphs. */
@@ -3654,6 +3659,13 @@ glass_text_width(
 	glass = server->compose->glass;
 	if (glass == NULL || !glass->text)
 		return 0;
+
+	/* A line with right-to-left text is as wide as the forms it is drawn with. */
+	count = kwl_line_points(text, strlen(text), points);
+	if (count != 0U) {
+		width = glass_points_width(glass, size, points, count);
+		return width;
+	}
 
 	/* The sum of the advances (logical units, the atlas at 100 %) of the characters there are glyphs for. */
 	while (*text != '\0') {
@@ -3687,15 +3699,24 @@ glass_draw_text(
 	struct glass_atlas *sharp;
 	struct kwl_glass *glass;
 	uint32_t codepoint;
+	uint32_t points[KWL_LINE_POINTS];
 	int32_t start;
 	int32_t width;
 	int32_t dots;
+	unsigned count;
 	unsigned index;
 
 	/* Nothing without glyphs. */
 	glass = server->compose->glass;
 	if (!glass->text)
 		return;
+
+	/* A line with right-to-left text is drawn in the order it is read. */
+	count = kwl_line_points(text, strlen(text), points);
+	if (count != 0U) {
+		glass_draw_ordered(server, command, size, x, baseline, text, limit, color);
+		return;
+	}
 
 	/* The glyphs at the pass's scale, when it is not 100 %. */
 	sharp = glass_sharp(server);
@@ -3793,6 +3814,8 @@ glass_draw_text_middle(
 	int32_t before;
 	int32_t tail_width;
 	int32_t head_end;
+	uint32_t points[KWL_LINE_POINTS];
+	unsigned count;
 	unsigned index;
 
 	/* Nothing without glyphs. */
@@ -3800,9 +3823,10 @@ glass_draw_text_middle(
 	if (!glass->text)
 		return;
 
-	/* A text that fits is drawn whole. */
+	/* A text that fits is drawn whole; one with right-to-left text is cut at its end. */
 	width = glass_text_width(server, size, text);
-	if (width <= limit) {
+	count = kwl_line_points(text, strlen(text), points);
+	if (width <= limit || count != 0U) {
 		glass_draw_text(server, command, size, x, baseline, text, limit, color);
 		return;
 	}
@@ -3887,6 +3911,96 @@ glass_draw_text_middle(
 		sharp_glyph = NULL;
 		if (sharp != NULL)
 			sharp_glyph = glass_glyph_of(glass, sharp, size, codepoint);
+		glass_draw_glyph_at(server, command, glyph, sharp, sharp_glyph, x, baseline, color);
+		x += glyph->advance;
+	}
+}
+
+/* The width of the characters of a line in the order they are drawn, in logical units. */
+static int32_t
+glass_points_width(
+	struct kwl_glass *glass,
+	enum glass_size size,
+	const uint32_t *points,
+	unsigned count)
+{
+	const struct glass_glyph *glyph;
+	int32_t width;
+	unsigned index;
+
+	/* The sum of the advances of those there are glyphs for. */
+	width = 0;
+	for (index = 0; index < count; index++) {
+		glyph = glass_glyph_of(glass, &glass->atlas, size, points[index]);
+		if (glyph != NULL)
+			width += glyph->advance;
+	}
+
+	/* Reports the sum. */
+	return width;
+}
+
+/*
+ * Draws a line with right-to-left text from x on a baseline, its characters
+ * in the order it is read.  One wider than limit is cut at its end, where
+ * three dots follow the characters that are kept.
+ */
+static void
+glass_draw_ordered(
+	struct kwl_server *server,
+	struct kwl_list *command,
+	enum glass_size size,
+	int32_t x,
+	int32_t baseline,
+	const char *text,
+	int32_t limit,
+	const float *color)
+{
+	const struct glass_glyph *glyph;
+	const struct glass_glyph *sharp_glyph;
+	struct glass_atlas *sharp;
+	struct kwl_glass *glass;
+	uint32_t points[KWL_LINE_POINTS];
+	char cut[KWL_LINE_POINTS + 4U];
+	size_t length;
+	unsigned count;
+	unsigned index;
+	int32_t width;
+
+	/* The line as it is, when it fits. */
+	glass = server->compose->glass;
+	length = strlen(text);
+	count = kwl_line_points(text, length, points);
+	width = glass_points_width(glass, size, points, count);
+
+	/* Else what is kept of it and the dots, a character less each time until they fit. */
+	if (length > KWL_LINE_POINTS)
+		length = KWL_LINE_POINTS;
+	memcpy(cut, text, length);
+	while (width > limit && length > 0U) {
+		length--;
+		while (length > 0U && ((unsigned char)text[length] & 0xc0U) == 0x80U)
+			length--;
+		memcpy(cut + length, "...", 4U);
+		count = kwl_line_points(cut, length + 3U, points);
+		width = glass_points_width(glass, size, points, count);
+	}
+
+	/* What is kept may have no right-to-left text any more. */
+	if (count == 0U) {
+		glass_draw_text(server, command, size, x, baseline, cut, limit, color);
+		return;
+	}
+
+	/* Each character there is a glyph for (the sharp one where there is one), and the pen after it. */
+	sharp = glass_sharp(server);
+	for (index = 0; index < count; index++) {
+		glyph = glass_glyph_of(glass, &glass->atlas, size, points[index]);
+		if (glyph == NULL)
+			continue;
+		sharp_glyph = NULL;
+		if (sharp != NULL)
+			sharp_glyph = glass_glyph_of(glass, sharp, size, points[index]);
 		glass_draw_glyph_at(server, command, glyph, sharp, sharp_glyph, x, baseline, color);
 		x += glyph->advance;
 	}
