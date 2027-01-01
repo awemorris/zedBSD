@@ -93,8 +93,8 @@ If a failed device is not used by any open and its driver can reset it, the
 kernel resets it when it is next opened.
 An open that arrives while a reset runs waits for the reset.
 .PP
-On Intel GPUs of the i915 driver, work that does not finish within ten seconds
-is ended, and the open it came from can run nothing more.
+On Intel GPUs of the i915 driver, work that does not finish within two seconds
+of its start is ended, and the open it came from can run nothing more.
 A process with three such hangs gets
 .B EIO
 from every further open until ten minutes have passed since its last one.

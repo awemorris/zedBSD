@@ -542,6 +542,28 @@ settle(void)
 	CHECK(wait_jack(5000));
 }
 
+/* Waits until nothing is asked of the worker and it sleeps. */
+static int
+wait_idle(
+	unsigned ms)
+{
+	struct ace_controller *ctl;
+	unsigned long irq_flags;
+	unsigned requests;
+	unsigned waited;
+
+	ctl = controller();
+	for (waited = 0; waited < ms; waited++) {
+		irq_flags = spin_lock_irqsave(&ctl->irq_lock);
+		requests = ctl->requests;
+		spin_unlock_irqrestore(&ctl->irq_lock, irq_flags);
+		if (requests == 0U && fake_waitq_sleepers(&ctl->worker_wq) == 1U)
+			return 1;
+		usleep(1000);
+	}
+	return 0;
+}
+
 /*
  * Waits for a resumed controller whose device node exists: the worker runs
  * the rebuild, which finds the codec again, boots it and ends in the
@@ -1747,6 +1769,9 @@ test_interrupt_restore(void)
 	settle();
 	ctl = controller();
 
+	/* The worker gives the enable bit back itself at the end of its turn. */
+	CHECK(wait_idle(5000));
+
 	/* The enable bit, once off, comes back by the call and by nothing else. */
 	pthread_mutex_lock(&world_mutex);
 	mem_put(LCTL, 4, mem_get(LCTL, 4) & ~LCTL_INTEN);
@@ -2065,37 +2090,15 @@ early_wake_hook(
 	early_wake_in_hook = 0;
 }
 
-/* Waits until nothing is asked of the worker and it sleeps. */
-static int
-wait_idle(
-	unsigned ms)
-{
-	struct ace_controller *ctl;
-	unsigned long irq_flags;
-	unsigned requests;
-	unsigned waited;
-
-	ctl = controller();
-	for (waited = 0; waited < ms; waited++) {
-		irq_flags = spin_lock_irqsave(&ctl->irq_lock);
-		requests = ctl->requests;
-		spin_unlock_irqrestore(&ctl->irq_lock, irq_flags);
-		if (requests == 0U && fake_waitq_sleepers(&ctl->worker_wq) == 1U)
-			return 1;
-		usleep(1000);
-	}
-	return 0;
-}
-
 /* A worker that wakes as soon as the attach gives back the state runs the set-up once. */
 static void
 test_attach_early_wake(void)
 {
 	world(1);
 	early_wake_armed = 1;
-	fake_mutex_unlock_hook = early_wake_hook;
+	__atomic_store_n(&fake_mutex_unlock_hook, early_wake_hook, __ATOMIC_RELEASE);
 	CHECK_EQ_INT(fake_pci_attach(&pci, 0), 0);
-	fake_mutex_unlock_hook = NULL;
+	__atomic_store_n(&fake_mutex_unlock_hook, NULL, __ATOMIC_RELEASE);
 	CHECK_EQ_U32(early_wake_armed, 0);
 	CHECK(wait_idle(5000));
 	CHECK_EQ_INT(fake_log_count("ace: setup done in "), 1);

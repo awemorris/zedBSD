@@ -48,6 +48,7 @@ void lifetime_engine_reset_state(void);
 void lifetime_engine_watch(unsigned slot, uint64_t va);
 void lifetime_engine_allow(unsigned count);
 int lifetime_engine_wait_started(unsigned count);
+int lifetime_engine_wait_awaited(unsigned count);
 uint64_t lifetime_engine_saw(unsigned request, unsigned slot);
 unsigned lifetime_engine_bad_writes(void);
 void lifetime_engine_write_late(void);
@@ -58,6 +59,10 @@ void lifetime_engine_fail_reset(int error);
 void lifetime_engine_fail_submit(unsigned count);
 void lifetime_engine_fail_status(unsigned count);
 unsigned lifetime_engine_resets(void);
+
+/* The log: how many lines since the watch began have a format with this part. */
+void lifetime_log_watch(const char *part);
+unsigned lifetime_log_hits(void);
 
 /* The GT objects the worker's contexts take. */
 unsigned lifetime_context_releases(void);

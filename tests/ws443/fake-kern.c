@@ -822,6 +822,7 @@ void
 mutex_unlock(
 	struct mutex *mutex)
 {
+	void (*hook)(struct mutex *);
 	struct fake_lock *fake;
 
 	fake = lock_get(mutex);
@@ -833,8 +834,11 @@ mutex_unlock(
 		return;
 	}
 	lock_leave(fake);
-	if (fake_mutex_unlock_hook != NULL)
-		fake_mutex_unlock_hook(mutex);
+
+	/* The test may change the hook while another thread unlocks. */
+	hook = __atomic_load_n(&fake_mutex_unlock_hook, __ATOMIC_ACQUIRE);
+	if (hook != NULL)
+		hook(mutex);
 }
 
 int

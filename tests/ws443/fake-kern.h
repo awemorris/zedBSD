@@ -92,7 +92,8 @@ extern void (*fake_usleep_hook)(void);
 /*
  * A function that every mutex_unlock runs after the mutex is given back, for
  * a test that must run something between a thread's unlock and its next
- * step; null when unused.
+ * step; null when unused.  Every thread reads it, so it is set with an atomic
+ * store.
  */
 extern void (*fake_mutex_unlock_hook)(struct mutex *mutex);
 
