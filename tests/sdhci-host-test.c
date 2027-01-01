@@ -14,6 +14,8 @@
  * version 3.00 is limited to, and the card size the driver takes from the
  * CSD of either version, with an unknown version left without a size, and
  * that the CSD confirms whether the card is addressed by block or by byte.
+ * A controller whose slot was empty at the attach is taken over, and brings
+ * up a card put in later.
  *
  * The build copies the driver with its include lines removed, and this file
  * includes that copy after the driver's own header and the few kernel types
@@ -261,6 +263,17 @@ static struct disk fake_disk;
 static int live_disks;
 static int create_fails;
 
+/* The unit whose disk is being published. */
+static unsigned publishing_unit;
+
+/*
+ * What a controller that is not a working SD slot reads as: the present state,
+ * a reset that never ends, and the slot type of the capabilities.
+ */
+static uint32_t fake_present;
+static int fake_reset_stuck;
+static uint32_t fake_slot_type;
+
 /* How often the driver prepared a lock and took memory. */
 static unsigned mutex_init_count;
 static unsigned malloc_count;
@@ -324,6 +337,7 @@ static void test_standard_capacity(void);
 static void test_reported_errors(void);
 static void test_acmd6_response_drop(void);
 static void test_reinit_cmd8_drop(void);
+static void test_boot_empty(void);
 static void report(uint32_t index, uint32_t bits, unsigned after, unsigned count);
 static void pack_csd(const uint8_t csd[CSD_BYTES], uint32_t response[CSD_WORDS]);
 static void make_csd_v1(uint32_t device_size, uint32_t multiplier, uint32_t block_length, uint32_t response[CSD_WORDS]);
@@ -425,6 +439,9 @@ main(
 	/* Runs the tests of CMD8 drops, quiet single-try and ETIMEDOUT. */
 	test_reinit_cmd8_drop();
 
+	/* Runs the test of a slot that was empty at the attach, on the second unit. */
+	test_boot_empty();
+
 	/* Reports the failed checks. */
 	if (failures != 0) {
 		fprintf(stderr, "sdhci-host-test: FAIL (%d)\n", failures);
@@ -476,7 +493,7 @@ disk_create(
 	struct disk *disk)
 {
 	/* The unit names the disk before it is published. */
-	check(sdhci_units[0].disk == disk, "the unit names the disk it publishes");
+	check(sdhci_units[publishing_unit].disk == disk, "the unit names the disk it publishes");
 	if (create_fails)
 		return ENOSPC;
 
@@ -681,19 +698,21 @@ kern_mmio_read32(
 
 	/* The present state shows no inhibit: the fake is never busy between calls. */
 	if (offset == REG_PRESENT)
-		return 0;
+		return fake_present;
 
 	/* The clock reports itself stable once enabled, and a reset ends at once. */
 	if (offset == REG_CLOCK_CONTROL) {
 		word = fake_registers[offset / 4U] & 0x00ffffffU;
 		if ((word & 1U) != 0)
 			word |= 2U;
+		if (fake_reset_stuck)
+			word |= (uint32_t)SOFTWARE_RESET_ALL << 24;
 		return word;
 	}
 
-	/* A 100 MHz base clock. */
+	/* A 100 MHz base clock, and a removable card's slot unless the test says otherwise. */
 	if (offset == REG_CAPABILITIES)
-		return 100U << 8;
+		return (100U << 8) | (fake_slot_type << 30);
 
 	/* Anything else reads back what was written. */
 	return fake_registers[offset / 4U];
@@ -2519,4 +2538,81 @@ test_reinit_cmd8_drop(
 	stall_remaining = 0;
 
 	leave_card_working();
+}
+
+/*
+ * A controller whose slot had no card at the attach is taken over, unless it
+ * does not answer or its card cannot be changed, and a card put in later is
+ * brought up as the unit's disk.
+ */
+static void
+test_boot_empty(
+	void)
+{
+	static uint8_t write_data[4U * 512U];
+	struct drv_sdhci_config config;
+	struct disk *disk;
+	struct bio bio;
+	int error;
+
+	/* Describes the second controller, whose slot is empty. */
+	memset(&config, 0, sizeof(config));
+	config.registers = (volatile uint8_t *)fake_registers;
+	config.physical_base = 0xfe300000U;
+	config.unit = 1;
+	card_inserted = 0;
+
+	/* A controller whose registers read all ones is not taken. */
+	fake_present = 0xffffffffU;
+	error = drv_sdhci_attach_empty(&config);
+	check(error == ENXIO, "boot empty: a controller that reads all ones is refused");
+	fake_present = 0;
+
+	/* Nor is one whose reset never ends. */
+	fake_reset_stuck = 1;
+	error = drv_sdhci_attach_empty(&config);
+	check(error == ENXIO, "boot empty: a controller stuck in reset is refused");
+	fake_reset_stuck = 0;
+
+	/* Nor a slot whose card cannot be changed. */
+	fake_slot_type = 1U;
+	error = drv_sdhci_attach_empty(&config);
+	check(error == ENODEV, "boot empty: an embedded slot is refused");
+	fake_slot_type = 0;
+
+	/* A refused unit stays free: the attach may use it, and fails as for an empty slot. */
+	error = drv_sdhci_reattach(1, &disk);
+	check(error == ENODEV, "boot empty: a refused unit is not taken");
+	disk = &fake_disk;
+	error = drv_sdhci_attach(&config, &disk);
+	check(error == ETIMEDOUT && disk == NULL, "boot empty: the attach of an empty slot times out");
+
+	/* The empty slot is taken, once, and left without clock and power. */
+	error = drv_sdhci_attach_empty(&config);
+	check(error == 0, "boot empty: the empty slot is taken");
+	check((fake_registers[REG_CLOCK_CONTROL / 4U] & 0xffffU) == 0, "boot empty: the card clock is left off");
+	check((fake_registers[REG_POWER_CONTROL / 4U] >> (8U * (REG_POWER_CONTROL % 4U)) & 0xffU) == 0,
+	      "boot empty: the bus is left without power");
+	error = drv_sdhci_attach_empty(&config);
+	check(error == EBUSY, "boot empty: a taken unit is not taken again");
+	error = drv_sdhci_attach(&config, &disk);
+	check(error == EBUSY, "boot empty: a taken unit is not attached");
+
+	/* A look at the slot that is still empty gives no disk and writes nothing. */
+	log_lines = 0;
+	disk = &fake_disk;
+	error = drv_sdhci_reattach(1, &disk);
+	check(error == ENODEV && disk == NULL, "boot empty: no disk while the slot is empty");
+	check(log_lines == 0, "boot empty: the look writes nothing");
+
+	/* A card put in is the disk of the second unit, and it works. */
+	insert_card(1U, 3U);
+	publishing_unit = 1;
+	error = drv_sdhci_reattach(1, &disk);
+	check(error == 0 && disk == &fake_disk, "boot empty: a card put in is a new disk");
+	check(strcmp(fake_disk.d_name, "mmcblk1") == 0, "boot empty: the disk is mmcblk1");
+	fill_pattern(write_data, 4U, 51U);
+	error = submit(BIO_WRITE, 720U, 4U, write_data, &bio);
+	check(error == 0 && memcmp(card_data + 720U * 512U, write_data, sizeof(write_data)) == 0,
+	      "boot empty: the disk writes to the card");
 }
