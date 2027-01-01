@@ -272,6 +272,7 @@ int archive_load(const char *path, uint8_t **archive, size_t *length);
 
 /* install.c */
 int install_package(const struct pkg_conf *conf, const char *file);
+int upgrade_package_file(const struct pkg_conf *conf, const char *file);
 int install_package_as(const struct pkg_conf *conf, const char *file, const struct install_request *request);
 
 /* remove.c */
