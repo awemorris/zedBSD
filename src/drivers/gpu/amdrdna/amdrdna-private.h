@@ -1613,6 +1613,10 @@ amdrdna_space_newest(
 	const struct amdrdna_space_ticket *ticket);
 
 bool
+amdrdna_space_settle(
+	struct amdrdna_space *space);
+
+bool
 amdrdna_space_quiet(
 	struct amdrdna_space *space);
 
