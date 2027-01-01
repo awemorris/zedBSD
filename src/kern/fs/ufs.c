@@ -332,7 +332,7 @@ enum ufs_stage {
 #define J3_RECLAIM_SHORT_MS	10000U
 /*
  * How long an allocation that found no free block waits for the reclaim
- * worker to end the entries queued before it, before it commits to give
+ * worker to end the entries it was given before it, before it commits to give
  * the blocks the journal holds back as freed (j3_retry_nospace).
  */
 #define J3_NOSPACE_WAIT_MS	5000U
@@ -30919,11 +30919,12 @@ j3_commit(
 /*
  * Makes room for an allocation that found no free block while the journal
  * holds blocks back as freed by commits not yet durable: waits a while
- * for the reclaim worker to end the entries queued when it was called
- * (not the ones queued after) and to free blocks past the ends of files it
- * holds, then, when any block is held back or it waited, commits once (J3_COMMIT_NOSPACE), whose seal gives the held
- * blocks back.  Reports 1 when the caller should try once more, else 0.
- * The caller holds no operation and no lock of the volume.
+ * for the reclaim worker to end the entries queued or under way when it was
+ * called (not the ones queued after) and to free blocks past the ends of
+ * files it holds, then, when any block is held back or it waited, commits
+ * once (J3_COMMIT_NOSPACE), whose seal gives the held blocks back.  Reports
+ * 1 when the caller should try once more, else 0.  The caller holds no
+ * operation and no lock of the volume.
  */
 static int
 j3_retry_nospace(
@@ -30935,7 +30936,7 @@ j3_retry_nospace(
 	uint64_t tail_blocks;
 	uint64_t deadline;
 	unsigned pending;
-	int queued;
+	unsigned entries;
 	int waited;
 	int error;
 
@@ -30951,11 +30952,15 @@ j3_retry_nospace(
 		return 0;
 	}
 
-	/* Waits for the worker to end the entries queued now and to free past files' ends, for a while. */
+	/* The entry the worker took off the queue may have freed nothing yet, and counts with the queued ones. */
+	entries = j3->reclaim_count;
+	if (j3->reclaim_running)
+		entries++;
+
+	/* Waits for the worker to end those entries and to free past files' ends, for a while. */
 	waited = 0;
-	if (j3->worker != NULL && (j3->reclaim_count != 0 || (j3->tail_count != 0 && !j3->tail_hold))) {
-		queued = j3->reclaim_count != 0;
-		target = j3->reclaim_generation + j3->reclaim_count;
+	if (j3->worker != NULL && (entries != 0 || (j3->tail_count != 0 && !j3->tail_hold))) {
+		target = j3->reclaim_generation + entries;
 		tail_blocks = j3->stats.tail_blocks;
 
 		/* An earlier round that freed nothing must not end this wait at once. */
@@ -30973,7 +30978,7 @@ j3_retry_nospace(
 		       clock_ticks() < deadline)
 			j3_gate_sleep(j3, &j3->reclaim_idle, deadline);
 		j3->stats.enospc_wait++;
-		if (queued || j3->stats.tail_blocks != tail_blocks)
+		if (entries != 0 || j3->stats.tail_blocks != tail_blocks)
 			waited = 1;
 	}
 

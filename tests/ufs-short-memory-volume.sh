@@ -39,6 +39,8 @@ main(int argc, char **argv)
 		return 2;
 	if (argv[1][0] == '4')
 		bytes = UINT64_C(67108864);
+	if (argv[1][0] == 's')
+		ufs_format_set_journal_mib(1);
 	fd = open(argv[2], O_RDWR | O_CREAT | O_TRUNC, 0644);
 	if (fd < 0 || ftruncate(fd, (off_t)bytes) != 0)
 		return 1;
