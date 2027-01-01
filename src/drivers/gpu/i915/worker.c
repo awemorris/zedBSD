@@ -80,18 +80,28 @@
 #define I915_WORKER_RING_BYTES		16384U
 
 /*
- * How long a request may run before it is failed as a hang: a render
- * request, and a video request (one decode takes tens of
- * milliseconds even at level 5.1, and the one worker holds the desktop's
- * drawing while it waits, so a hung decode is given up sooner).
+ * How long a request may run on its engine before it is failed as a hang:
+ * a render request, and a video request (one decode takes tens of
+ * milliseconds even at level 5.1, so a hung decode is given up sooner).
+ *
+ * The one worker runs one request at a time and cannot take the engine
+ * from a running one, so everyone's drawing waits for as long as this.
+ * The time a request waits for its turn is not counted.
  */
-#define I915_WORKER_TIMEOUT_MS		10000U
+#define I915_WORKER_TIMEOUT_MS		2000U
 #define I915_WORKER_VIDEO_TIMEOUT_MS	1000U
 #if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
 #define I915_WORKER_NATIVE_TIMEOUT_MS	2000U
 #define I915_WORKER_NATIVE_HANG_LIMIT	8U
 #define I915_WORKER_NATIVE_DECAY_MS	(10U * 60U * 1000U)
 #endif
+
+/*
+ * A render request that ended but ran for at least this long came near the
+ * timeout; the log names the first I915_WORKER_SLOW_LINES of them.
+ */
+#define I915_WORKER_SLOW_MS		1000U
+#define I915_WORKER_SLOW_LINES		8U
 
 /*
  * The longest sleep between two looks at the context status buffer, in
@@ -384,6 +394,9 @@ struct i915_worker {
 	unsigned executed;
 	unsigned failed;
 
+	/* How many slow render requests the log has named (only the worker's thread uses it). */
+	unsigned slow_lines;
+
 	/* How many context records are in use, and how many were ever filled. */
 	unsigned live_contexts;
 	unsigned contexts_ever;
@@ -417,6 +430,7 @@ static int i915_worker_context_fill(struct i915_device *device, struct i915_work
 static void i915_worker_vm_running(struct i915_worker *worker, struct i915_ppgtt *vm);
 static void i915_worker_vm_stopped(struct i915_worker *worker);
 static void i915_worker_video_hung(struct i915_worker *worker, struct i915_context *context, struct i915_worker_context *record, int error);
+static void i915_worker_slow(struct i915_worker *worker, const struct i915_context *context, uint64_t engine_ns);
 static void i915_worker_client_hung(struct i915_worker *worker, int client);
 static int i915_worker_client_refused(struct i915_worker *worker, int client);
 static int i915_worker_engine_reset(struct i915_worker *worker, int gt_index);
@@ -2121,6 +2135,7 @@ i915_worker_run_ext(
 	struct i915_worker_context *record;
 	struct i915_gt_request *rq;
 	uint64_t start;
+	uint64_t engine_ns;
 	int completed;
 	int gt_index;
 	int error;
@@ -2253,7 +2268,8 @@ i915_worker_run_ext(
 #else
 		error = i915_worker_wait(worker, gt_index, rq, batch_va, label);
 #endif
-		record->engine_ns += drv_i915_perf_now() - start;
+		engine_ns = drv_i915_perf_now() - start;
+		record->engine_ns += engine_ns;
 		record->engine_runs++;
 
 		/* The engine is done with it, whichever way it ended. */
@@ -2273,7 +2289,12 @@ i915_worker_run_ext(
 		} else if (context->engine->index == I915_ENGINE_RCS0) {
 #if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
 			unsigned long dirty_irq;
+#endif
 
+			/* A request that came near the timeout is named. */
+			i915_worker_slow(worker, context, engine_ns);
+
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
 			dirty_irq = spin_lock_irqsave(&device->irq_lock);
 			worker->render_state_dirty = 1;
 			spin_unlock_irqrestore(&device->irq_lock, dirty_irq);
@@ -2975,6 +2996,31 @@ i915_worker_render_hung(
 	i915_worker_client_hung(worker, context->client);
 }
 #endif
+
+/* Names in the log a render request that ended after a long time, the first few times. */
+static void
+i915_worker_slow(
+	struct i915_worker *worker,
+	const struct i915_context *context,
+	uint64_t engine_ns)
+{
+	uint64_t engine_ms;
+
+	/* Most requests end long before. */
+	engine_ms = engine_ns / 1000000U;
+	if (engine_ms < I915_WORKER_SLOW_MS)
+		return;
+
+	/* A client whose every request is slow does not fill the log. */
+	if (worker->slow_lines >= I915_WORKER_SLOW_LINES)
+		return;
+	worker->slow_lines++;
+
+	kern_logf("i915: render: a request of process %d ran for %u ms (at most %u)\n",
+	    context->client,
+	    (unsigned)engine_ms,
+	    (unsigned)I915_WORKER_TIMEOUT_MS);
+}
 
 /*
  * Counts a render hang against the process whose request hung.

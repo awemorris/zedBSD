@@ -44,6 +44,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 /* The bytes of an ordinary object, and of one whose pages need two leaf tables. */
@@ -564,6 +565,57 @@ runs(
 	delivered = __atomic_load_n(&completion->delivered, __ATOMIC_SEQ_CST);
 	error = __atomic_load_n(&completion->error, __ATOMIC_SEQ_CST);
 	contract_check(delivered != 0 && error == 0, what);
+}
+
+/* How long a request may run: one that ends within two seconds is kept, one that does not is given up then. */
+static void
+check_time_limit(void)
+{
+	struct world world;
+	struct i915_session *session;
+	struct completion *completion;
+	struct timespec pause;
+	unsigned looks;
+	int running;
+
+	world_start(&world, "a batch may run for two seconds");
+	session = session_open(&world);
+	lifetime_log_watch("ran for");
+
+	/* A batch that ends after 1.5 seconds is completed, and named in the log. */
+	completion = submit(&world, session, 0U, 0U, 0U);
+	running = lifetime_engine_wait_awaited(1U);
+	contract_check(running != 0, "the worker waits for the slow batch");
+	lifetime_clock_advance(1500U);
+	lifetime_engine_allow(1U);
+	world.ops.commands->drain(world.device, session);
+	contract_check(__atomic_load_n(&completion->error, __ATOMIC_SEQ_CST) == 0, "a batch of 1.5 seconds ends well");
+	contract_check(lifetime_engine_resets() == 0U, "the slow batch is no hang");
+	contract_check(lifetime_log_hits() == 1U, "the slow batch is named in the log");
+
+	/* A short batch is not named. */
+	runs(&world, session, "a short batch runs after the slow one");
+	contract_check(lifetime_log_hits() == 1U, "a short batch is not named");
+
+	/* A batch that runs on is given up before three seconds are over: waits a second at most for the worker to see it. */
+	completion = submit(&world, session, 0U, 0U, 0U);
+	running = lifetime_engine_wait_awaited(3U);
+	contract_check(running != 0, "the worker waits for the batch that hangs");
+	lifetime_clock_advance(2000U);
+	pause.tv_sec = 0;
+	pause.tv_nsec = 10000000L;
+	for (looks = 0U; looks < 100U; looks++) {
+		if (lifetime_engine_resets() != 0U)
+			break;
+		nanosleep(&pause, NULL);
+	}
+	contract_check(lifetime_engine_resets() == 1U, "a batch that runs on is given up after two seconds");
+
+	/* Ends it whatever the limit is, and the world. */
+	lifetime_engine_hang();
+	world.ops.commands->drain(world.device, session);
+	contract_check(__atomic_load_n(&completion->error, __ATOMIC_SEQ_CST) != 0, "the batch that hung reports an error");
+	world_end(&world);
 }
 
 /* Hangs of many processes: each is reset, and the engine stops only when a reset fails. */
@@ -1122,6 +1174,7 @@ main(void)
 	check_destroy_running(1U);
 	check_destroy_running(2U);
 	check_hang_reset();
+	check_time_limit();
 	check_hang_no_reset();
 	check_many_hangs("the thirteenth hang, reset", 0);
 	check_many_hangs("the thirteenth hang, not reset", ETIMEDOUT);

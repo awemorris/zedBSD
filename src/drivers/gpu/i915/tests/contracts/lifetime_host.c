@@ -107,6 +107,10 @@ static uint64_t clock_offset;
 /* The process every call is made by, as a test sets it. */
 static int current_process = 1;
 
+/* The part of a log line's format that is counted, and how many lines had it; under the world's lock. */
+static const char *log_part;
+static unsigned log_hits;
+
 struct thread;
 
 struct thread *thread_current(void);
@@ -121,6 +125,9 @@ static struct {
 	/* How many requests may still end, how many started. */
 	unsigned allowed;
 	unsigned started;
+
+	/* How many requests had started when the worker last slept for the engine. */
+	unsigned awaited;
 
 	/* The watched addresses, what each request saw of them, and the writes that met a returned page. */
 	uint64_t watch[LIFETIME_WATCHES];
@@ -351,6 +358,29 @@ kern_free(
 	free(pointer);
 }
 
+/* Counts from now on the log lines whose format has a part. */
+void
+lifetime_log_watch(
+	const char *part)
+{
+	world_enter();
+	log_part = part;
+	log_hits = 0U;
+	world_leave();
+}
+
+/* How many lines had it. */
+unsigned
+lifetime_log_hits(void)
+{
+	unsigned hits;
+
+	world_enter();
+	hits = log_hits;
+	world_leave();
+	return hits;
+}
+
 void
 kern_logf(
 	const char *format,
@@ -359,6 +389,8 @@ kern_logf(
 	va_list arguments;
 
 	world_enter();
+	if (log_part != NULL && strstr(format, log_part) != NULL)
+		log_hits++;
 	printf("kern: ");
 	va_start(arguments, format);
 	vprintf(format, arguments);
@@ -630,6 +662,23 @@ lifetime_engine_wait_started(
 	while (engine.started < count && host_now_ms() < deadline)
 		world_wait();
 	reached = engine.started >= count;
+	world_leave();
+	return reached;
+}
+
+/* Waits until the worker sleeps for the end of a request, which it has then begun to time. */
+int
+lifetime_engine_wait_awaited(
+	unsigned count)
+{
+	uint64_t deadline;
+	int reached;
+
+	deadline = host_now_ms() + HOST_PATIENCE_MS;
+	world_enter();
+	while (engine.awaited < count && host_now_ms() < deadline)
+		world_wait();
+	reached = engine.awaited >= count;
 	world_leave();
 	return reached;
 }
@@ -919,6 +968,12 @@ drv_i915_irq_engine_wait(
 	(void)irq;
 	(void)observed;
 	(void)ticks;
+
+	/* The request that runs is the newest one. */
+	world_enter();
+	engine.awaited = engine.started;
+	pthread_cond_broadcast(&world_changed);
+	world_leave();
 
 	pause.tv_sec = 0;
 	pause.tv_nsec = 1000000L;
