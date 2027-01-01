@@ -242,10 +242,11 @@ static int loc_count;
 /*
  * Diagnostic file name, source line, and error message buffer.
  *
- * Retained across lir_build() failure so callers can query them until
- * lir_cleanup() frees lir_file_name.
+ * Retained across lir_build() failure so callers can query them.  The name is
+ * the one that the HIR function owns, so it is valid until hir_cleanup().  A
+ * copy could not be made when the memory has run out.
  */
-static char *lir_file_name;
+static const char *lir_file_name;
 static int lir_error_line;
 static char lir_error_message[1024];
 
@@ -403,14 +404,8 @@ lir_build(
 	*lir_func = NULL;
 	prefix = 0;
 
-	/* Copies the source file name for error reporting. */
-	noct_free(lir_file_name);
-	lir_file_name = NULL;
-	lir_file_name = noct_strdup(hir_func->val.func.file_name);
-	if (lir_file_name == NULL) {
-		lir_out_of_memory();
-		return false;
-	}
+	/* Keeps the source file name for error reporting. */
+	lir_file_name = hir_func->val.func.file_name;
 
 	/* Allocates a fresh bytecode scratch buffer. */
 	if (bytecode != NULL) {
@@ -679,7 +674,7 @@ fail_func:
 }
 
 /*
- * Frees a constructed LIR function and clears the file-name diagnostic state.
+ * Frees a constructed LIR function.
  */
 void
 lir_cleanup(
@@ -687,10 +682,8 @@ lir_cleanup(
 {
 	assert(func != NULL);
 
-	/* Releases the function body and diagnostic file-name copy. */
+	/* Releases the function body. */
 	lir_free_func_body(func);
-	noct_free(lir_file_name);
-	lir_file_name = NULL;
 }
 
 /*

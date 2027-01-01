@@ -1,0 +1,44 @@
+func test_int(imax, imin) {
+    print(imax + 1);
+    print(imin - 1);
+    print(imax * 3);
+    print(-imin);
+}
+
+func test_long(lmax, lmin) {
+    print(lmax + 1L);
+    print(lmin - 1L);
+    print(lmax * 3L);
+    print(-lmin);
+    print(lmax + 1);
+    print(1 + lmax);
+    print(lmin - 1);
+    print(lmax * 3);
+    print(3 * lmax);
+}
+
+func main() {
+    var imax = 2147483647;
+    var imin = -2147483647 - 1;
+    test_int(imax, imin);
+
+    var lmax = 9223372036854775807L;
+    var lmin = -9223372036854775807L - 1L;
+    test_long(lmax, lmin);
+
+    var i = 2147483646;
+    var k = 0;
+    while (k < 3) {
+        i++;
+        print(i);
+        k++;
+    }
+
+    var j = -2147483647;
+    k = 0;
+    while (k < 3) {
+        j--;
+        print(j);
+        k++;
+    }
+}

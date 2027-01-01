@@ -1,0 +1,16 @@
+// Unjoined threads release their platform resources as soon as they finish.
+// Run with ulimit -v 1000000.
+
+func worker(n) {
+    return n + 1;
+}
+
+func main() {
+    var ok = 0;
+    for (i in 0..2000) {
+        var h = Thread.createThread(worker, i);
+        ok = ok + 1;
+        Thread.sleep(1);
+    }
+    print(ok);
+}

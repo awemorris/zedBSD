@@ -30,7 +30,9 @@ static struct napi_item napi_items[] = {
 	{"print", 1, {"msg"}, cfunc_print},
 };
 
-static bool serialize_printer(NoctEnv *env, char *buf, size_t size, NoctValue *value, bool is_inside_obj);
+static bool serialize_printer(NoctEnv *env, char *buf, size_t size, NoctValue *value);
+static bool serialize_printer_containers(NoctEnv *env, char *buf, size_t size, NoctValue *value, NoctValue *stack, NoctValue *container, NoctValue *key, NoctValue *elem);
+static bool printer_append_scalar(NoctEnv *env, char *buf, size_t size, NoctValue *value, bool is_inside_obj);
 static void printer_append(char *buf, size_t size, const char *text);
 
 /*
@@ -114,7 +116,7 @@ cfunc_print(
 
 	/* Formats non-string values into the diagnostic output buffer. */
 	memset(buf, 0, sizeof(buf));
-	serialize_printer(env, buf, sizeof(buf), &arg_val, false);
+	(void)serialize_printer(env, buf, sizeof(buf), &arg_val);
 	wide_printf("%s\n", buf);
 
 	/* Releases the pinned local slot before returning. */
@@ -152,6 +154,180 @@ serialize_printer(
 	NoctEnv *env,
 	char *buf,
 	size_t size,
+	NoctValue *value)
+{
+	NoctValue stack;
+	NoctValue container;
+	NoctValue key;
+	NoctValue elem;
+	bool ok;
+
+	/* Ignores serialization when the output buffer has no capacity. */
+	if (size == 0)
+		return true;
+
+	/* Initializes and pins the four local GC roots used for traversal. */
+	memset(&stack, 0, sizeof(stack));
+	memset(&container, 0, sizeof(container));
+	memset(&key, 0, sizeof(key));
+	memset(&elem, 0, sizeof(elem));
+	if (!noct_pin_local(env, 4, &stack, &container, &key, &elem))
+		return false;
+
+	/* Serializes scalar or container values using the pinned state. */
+	ok = serialize_printer_containers(
+		env,
+		buf,
+		size,
+		value,
+		&stack,
+		&container,
+		&key,
+		&elem);
+
+	/* Unpins the local GC roots on the single exit path. */
+	(void)noct_unpin_local(env, 4, &stack, &container, &key, &elem);
+
+	/* Reports whether serialization completed without an API error. */
+	return ok;
+}
+
+/* Iteratively serialize containers using an explicit Noct array stack. */
+static bool
+serialize_printer_containers(
+	NoctEnv *env,
+	char *buf,
+	size_t size,
+	NoctValue *value,
+	NoctValue *stack,
+	NoctValue *container,
+	NoctValue *key,
+	NoctValue *elem)
+{
+	int type;
+	int elem_type;
+	size_t depth;
+	size_t index;
+	size_t item_count;
+	const char *key_str;
+	bool ok;
+
+	/* Queries the top-level value type. */
+	if (!noct_get_value_type(env, value, &type))
+		return false;
+
+	/* Serializes non-container values directly. */
+	if (type != NOCT_VALUE_ARRAY && type != NOCT_VALUE_DICT) {
+		ok = printer_append_scalar(env, buf, size, value, false);
+		if (!ok)
+			return false;
+
+		/* Succeeded: serialized the scalar value. */
+		return true;
+	}
+
+	/* Allocates the explicit traversal stack as a Noct array. */
+	if (!noct_make_empty_array(env, stack))
+		return false;
+
+	/* Starts traversal at the outer container and emits its opening brace. */
+	*container = *value;
+	index = 0;
+	depth = 0;
+	if (type == NOCT_VALUE_ARRAY) {
+		printer_append(buf, size, "[");
+	} else {
+		printer_append(buf, size, "{");
+	}
+
+	/* Walks nested arrays and dictionaries until the buffer fills or finishes. */
+	while (strlen(buf) < size - 1) {
+		/* Reads the current container type and current item count on each step. */
+		if (!noct_get_value_type(env, container, &type))
+			return false;
+		if (type == NOCT_VALUE_ARRAY) {
+			if (!noct_get_array_size(env, container, &item_count))
+				return false;
+		} else if (type == NOCT_VALUE_DICT) {
+			if (!noct_get_dict_size(env, container, &item_count))
+				return false;
+		} else {
+			return false;
+		}
+
+		/* Closes the container and pops the parent frame at the end. */
+		if (index >= item_count) {
+			if (type == NOCT_VALUE_ARRAY) {
+				printer_append(buf, size, "]");
+			} else {
+				printer_append(buf, size, "}");
+			}
+			if (depth == 0)
+				break;
+
+			/* Restores the parent container and continuation index. */
+			depth--;
+			if (!noct_get_array_elem(env, stack, 2 * depth, container))
+				return false;
+			if (!noct_get_array_elem(env, stack, 2 * depth + 1, key))
+				return false;
+			if (!noct_get_size_t(env, key, &index))
+				return false;
+			continue;
+		}
+
+		/* Emits the element separator before subsequent entries. */
+		if (index > 0)
+			printer_append(buf, size, ", ");
+
+		/* Reads the next item and emits dictionary keys before values. */
+		if (type == NOCT_VALUE_ARRAY) {
+			if (!noct_get_array_elem(env, container, index, elem))
+				return false;
+		} else {
+			if (!noct_get_dict_by_index(env, container, index, key, elem))
+				return false;
+			if (!noct_get_string(env, key, &key_str))
+				return false;
+			printer_append(buf, size, key_str);
+			printer_append(buf, size, ": ");
+		}
+		index++;
+
+		/* Pushes nested containers onto the stack or appends scalar items. */
+		if (!noct_get_value_type(env, elem, &elem_type))
+			return false;
+		if (elem_type == NOCT_VALUE_ARRAY || elem_type == NOCT_VALUE_DICT) {
+			if (!noct_set_array_elem(env, stack, 2 * depth, container))
+				return false;
+			if (!noct_make_int_long(env, key, index))
+				return false;
+			if (!noct_set_array_elem(env, stack, 2 * depth + 1, key))
+				return false;
+			depth++;
+			*container = *elem;
+			index = 0;
+			if (elem_type == NOCT_VALUE_ARRAY) {
+				printer_append(buf, size, "[");
+			} else {
+				printer_append(buf, size, "{");
+			}
+		} else {
+			if (!printer_append_scalar(env, buf, size, elem, true))
+				return false;
+		}
+	}
+
+	/* Succeeded: serialized the container value into buf. */
+	return true;
+}
+
+/* Append one non-container value to the bounded print output buffer. */
+static bool
+printer_append_scalar(
+	NoctEnv *env,
+	char *buf,
+	size_t size,
 	NoctValue *value,
 	bool is_inside_obj)
 {
@@ -161,11 +337,6 @@ serialize_printer(
 	float fval;
 	double lfval;
 	const char *sval;
-	size_t items;
-	size_t i;
-	NoctValue elem;
-	NoctValue key;
-	NoctValue val;
 	char digits[1024];
 	bool ok;
 
@@ -174,7 +345,7 @@ serialize_printer(
 	if (!ok)
 		return false;
 
-	/* Formats the value according to its Noct runtime type. */
+	/* Formats the scalar value according to its Noct runtime type. */
 	switch (type) {
 	case NOCT_VALUE_INT:
 		ok = noct_get_int(env, value, &ival);
@@ -214,51 +385,14 @@ serialize_printer(
 		if (is_inside_obj)
 			printer_append(buf, size, "\"");
 		break;
-	case NOCT_VALUE_ARRAY:
-		ok = noct_get_array_size(env, value, &items);
-		if (!ok)
-			return false;
-		printer_append(buf, size, "[");
-		for (i = 0; i < items; i++) {
-			ok = noct_get_array_elem(env, value, i, &elem);
-			if (!ok)
-				return false;
-			ok = serialize_printer(env, buf, size, &elem, true);
-			if (!ok)
-				return false;
-			if (i != items - 1)
-				printer_append(buf, size, ", ");
-		}
-		printer_append(buf, size, "]");
-		break;
-	case NOCT_VALUE_DICT:
-		ok = noct_get_dict_size(env, value, &items);
-		if (!ok)
-			return false;
-		printer_append(buf, size, "{");
-		for (i = 0; i < items; i++) {
-			ok = noct_get_dict_by_index(env, value, i, &key, &val);
-			if (!ok)
-				return false;
-			ok = noct_get_string(env, &key, &sval);
-			if (!ok)
-				return false;
-			printer_append(buf, size, sval);
-			printer_append(buf, size, ": ");
-			serialize_printer(env, buf, size, &val, true);
-			if (i != items - 1)
-				printer_append(buf, size, ", ");
-		}
-		printer_append(buf, size, "}");
-		break;
 	case NOCT_VALUE_FUNC:
 		printer_append(buf, size, "<func>");
 		break;
+	case NOCT_VALUE_PACKED:
 	default:
-		assert(0);
 		break;
 	}
 
-	/* Succeeded: appended the serialized representation to buf. */
+	/* Succeeded: appended the scalar representation to buf. */
 	return true;
 }

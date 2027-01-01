@@ -2000,5 +2000,5 @@ static void
 scmback_out_of_memory(void)
 {
 	/* Print the localized out-of-memory message. */
-	printf(N_TR("Out of memory.\n"));
+	printf("%s", N_TR("Out of memory.\n"));
 }

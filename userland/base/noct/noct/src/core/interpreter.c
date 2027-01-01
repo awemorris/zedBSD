@@ -236,7 +236,8 @@ rt_get_string(
 	uint32_t *hash)
 {
 	/* Rejects a truncated string header. */
-	if (*pc + 8 > func->bytecode_size) {
+	if (*pc > func->bytecode_size ||
+	    func->bytecode_size - *pc < 8) {
 		rt_error(env, BROKEN_BYTECODE);
 		return false;
 	}
@@ -252,7 +253,7 @@ rt_get_string(
 		(uint32_t)func->bytecode[*pc + 7];
 
 	/* Rejects a string whose payload extends past the bytecode end. */
-	if (*pc + 8 + *len > func->bytecode_size) {
+	if (*len > func->bytecode_size - (*pc + 8)) {
 		rt_error(env, BROKEN_BYTECODE);
 		return false;
 	}
@@ -473,7 +474,7 @@ rt_visit_inc_op(
 		rt_error(env, BROKEN_BYTECODE);
 		return false;
 	}
-	val->val.i += step;
+	val->val.i = (int32_t)((uint32_t)val->val.i + (uint32_t)step);
 
 	return true;
 }
@@ -3196,7 +3197,7 @@ rt_visit_subjnz_op(
 		return false;
 	}
 
-	v->val.i -= decrement;
+	v->val.i = (int32_t)((uint32_t)v->val.i - (uint32_t)decrement);
 
 	if (v->val.i != 0)
 		*pc = target;

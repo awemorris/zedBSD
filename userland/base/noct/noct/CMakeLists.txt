@@ -869,11 +869,16 @@ if(NOCT_ENABLE_CLI)
   # Set the executable name.
   set_target_properties(noctcli PROPERTIES OUTPUT_NAME "noct")
 
+  set(NOCT_CLI_PUBLIC_CPPFLAGS ${NOCT_PUBLIC_CPPFLAGS})
+  if(WIN32 AND NOCT_ENABLE_SHARED)
+    list(REMOVE_ITEM NOCT_CLI_PUBLIC_CPPFLAGS NOCT_USE_DLL)
+  endif()
+
   # Define feature macros.
   target_compile_definitions(
     noctcli
     PRIVATE
-    ${NOCT_PUBLIC_CPPFLAGS}
+    ${NOCT_CLI_PUBLIC_CPPFLAGS}
     ${NOCT_PRIVATE_CPPFLAGS}
   )
 
@@ -951,7 +956,41 @@ if(NOCT_ENABLE_CLI)
   endif()
 
   # Link libnoct and libnoctapi.
-  target_link_libraries(noctcli PRIVATE noct noctapi)
+  if(NOCT_ENABLE_SHARED)
+    # The tool uses internal symbols that the shared library hides.
+    add_library(noct_tool STATIC $<TARGET_OBJECTS:noct>)
+    set_target_properties(noct_tool PROPERTIES LINKER_LANGUAGE C)
+    get_target_property(NOCT_TOOL_LIBS noct INTERFACE_LINK_LIBRARIES)
+    if(NOCT_TOOL_LIBS)
+      foreach(lib IN LISTS NOCT_TOOL_LIBS)
+        if(lib)
+          target_link_libraries(noct_tool PUBLIC ${lib})
+        endif()
+      endforeach()
+    endif()
+
+    if(NOCT_ENABLE_API)
+      add_library(noctapi_tool STATIC $<TARGET_OBJECTS:noctapi>)
+      set_target_properties(noctapi_tool PROPERTIES LINKER_LANGUAGE C)
+      get_target_property(NOCTAPI_TOOL_LIBS noctapi INTERFACE_LINK_LIBRARIES)
+      if(NOCTAPI_TOOL_LIBS)
+        list(REMOVE_ITEM NOCTAPI_TOOL_LIBS noct)
+        foreach(lib IN LISTS NOCTAPI_TOOL_LIBS)
+          if(lib)
+            target_link_libraries(noctapi_tool PUBLIC ${lib})
+          endif()
+        endforeach()
+      endif()
+      target_link_libraries(noctapi_tool PUBLIC noct_tool)
+      target_link_libraries(noctcli PRIVATE noctapi_tool noct_tool)
+    else()
+      target_link_libraries(noctcli PRIVATE noct_tool)
+    endif()
+
+    target_include_directories(noctcli PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include/noct)
+  else()
+    target_link_libraries(noctcli PRIVATE noct noctapi)
+  endif()
 
   if(NOCT_TARGET_ZEDBSD)
     enable_language(ASM)

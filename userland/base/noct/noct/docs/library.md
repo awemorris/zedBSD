@@ -36,7 +36,7 @@ refers to any more, but this may happen much later.  When an open fails because
 the process or the system has too many open files, the `File` and `FileUtil`
 functions and `HttpServer.listen` collect garbage and try to open again.  While
 the limit stays reached, a function that reports no error, such as
-`FileUtil.checkFileExists`, can answer as it does for a missing file.  Closing
+`FileUtil.listDirectory`, can answer as it does for a missing file.  Closing
 files is still the better way.
 
 ```
@@ -97,11 +97,23 @@ File.close(file);
 
 ### FileUtil.checkFileExists()
 
-Checks whether a file exists.
+Checks whether a path exists.  Returns `1` when it exists (including when
+the file has no read permission or when the path is a directory), and `0`
+otherwise.
 
 ```
-if (File.checkFileExists("text.txt"))
+if (FileUtil.checkFileExists("text.txt"))
     print("File exists!")
+```
+
+### FileUtil.getFileSize()
+
+Gets the byte size of a regular file.  Returns `0` when the path does not
+exist or is not a regular file (such as a directory).
+
+```
+var size = FileUtil.getFileSize("text.txt");
+print(size);
 ```
 
 ### FileUtil.readText(file)
@@ -218,6 +230,8 @@ stalls a collection running in another thread.
 ### Thread.createThread(func, param)
 
 Starts a thread that runs `func(param)` and returns a thread handle.
+A thread that is never joined still releases its system resources when
+it finishes.
 
 ```
 func worker(param) {

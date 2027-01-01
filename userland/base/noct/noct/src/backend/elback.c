@@ -1913,5 +1913,5 @@ elback_out_of_memory(
 	void)
 {
 	/* Prints the translated out-of-memory diagnostic. */
-	printf(N_TR("Out of memory.\n"));
+	printf("%s", N_TR("Out of memory.\n"));
 }

@@ -322,6 +322,12 @@ Lambda functions are simply translated to named functions in the
 compilation process. Therefore, they can't capture variables declared
 in outer functions.
 
+## Integer Arithmetic
+
+`int` values are signed 32-bit integers and `long` values are signed 64-bit
+integers.  Addition, subtraction, multiplication, and unary `-` wrap around in
+two's complement on overflow.
+
 ## Increment/Decrement (+=, -=, ++, --)
 
 ```

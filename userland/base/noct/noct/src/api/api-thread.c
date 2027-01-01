@@ -58,10 +58,20 @@ typedef pthread_t thr_thread;
 typedef pthread_mutex_t thr_mutex;
 #endif
 
+/* Thread handle states. */
+enum thread_state {
+	THREAD_NOT_STARTED = 0,
+	THREAD_RUNNING,
+	THREAD_JOINING,
+	THREAD_JOINED,
+	THREAD_FINISHED
+};
+
 /* Thread handle control block. */
 struct thread_obj {
 	int magic;
-	int joined;
+	int lock;
+	int state;
 	thr_thread handle;
 };
 
@@ -102,6 +112,7 @@ struct ffi_item {
 	bool (*cfunc)(NoctEnv *env);
 };
 
+static bool register_thread_pinned(NoctEnv *env, NoctValue *thread_dict);
 static const struct ffi_item *get_ffi_items(size_t *count);
 static bool thr_mutex_init(thr_mutex *m);
 static void thr_mutex_destroy(thr_mutex *m);
@@ -116,6 +127,7 @@ static DWORD WINAPI thread_entry(LPVOID arg);
 #else
 static void *thread_entry(void *arg);
 #endif
+static void thread_finish(NoctEnv *env, NoctValue *handle);
 static bool cfunc_Thread_createThread(NoctEnv *env);
 static void thread_finalizer(void *native_pointer);
 static bool cfunc_Thread_joinThread(NoctEnv *env);
@@ -141,6 +153,31 @@ noct_register_api_thread(
 	NoctEnv *env)
 {
 	NoctValue thread_dict;
+	bool result;
+
+	/* Initializes the dictionary before exposing it as a GC root. */
+	memset(&thread_dict, 0, sizeof(thread_dict));
+
+	/* Roots the Thread dictionary during registration. */
+	if (!noct_pin_local(env, 1, &thread_dict))
+		return false;
+
+	/* Registers every Thread function while the dictionary remains rooted. */
+	result = register_thread_pinned(env, &thread_dict);
+
+	/* Releases the dictionary root after registration. */
+	(void)noct_unpin_local(env, 1, &thread_dict);
+
+	/* Reports the Thread API registration result. */
+	return result;
+}
+
+/* Registers all Thread functions while the package dictionary is pinned. */
+static bool
+register_thread_pinned(
+	NoctEnv *env,
+	NoctValue *thread_dict)
+{
 	NoctValue funcval;
 	const struct ffi_item *ffi_items;
 	const char *param[NOCT_ARG_MAX];
@@ -149,11 +186,11 @@ noct_register_api_thread(
 	size_t j;
 
 	/* Creates the global Thread dictionary. */
-	if (!noct_make_empty_dict(env, &thread_dict))
+	if (!noct_make_empty_dict(env, thread_dict))
 		return false;
 
 	/* Publishes the global Thread dictionary. */
-	if (!noct_set_global(env, "Thread", &thread_dict))
+	if (!noct_set_global(env, "Thread", thread_dict))
 		return false;
 
 	/* Registers every Thread function in declaration order. */
@@ -178,7 +215,7 @@ noct_register_api_thread(
 			return false;
 
 		/* Publishes the function in the Thread dictionary. */
-		if (!noct_set_dict_elem_cstr(env, &thread_dict, ffi_items[i].field_name, &funcval))
+		if (!noct_set_dict_elem_cstr(env, thread_dict, ffi_items[i].field_name, &funcval))
 			return false;
 	}
 
@@ -607,7 +644,8 @@ thread_entry(
 
 	/* Resolves the child function value. */
 	if (!noct_get_func(env, &func_v, &f)) {
-		/* Parks the unusable child environment. */
+		/* Marks the thread finished before parking its environment. */
+		thread_finish(env, &handle_v);
 		noct_detach_thread_env(env);
 #if defined(NOCT_TARGET_WINDOWS)
 		/* Terminates the Windows thread entry routine. */
@@ -635,6 +673,9 @@ thread_entry(
 					       msg != NULL ? msg : "unknown error");
 	}
 
+	/* Marks the thread finished before parking its environment. */
+	thread_finish(env, &handle_v);
+
 	/* Parks the completed child environment for recycling. */
 	noct_detach_thread_env(env);
 
@@ -644,6 +685,37 @@ thread_entry(
 #else
 	/* Terminates the POSIX thread entry routine. */
 	return NULL;
+#endif
+}
+
+/* Marks a thread as finished and detaches it on POSIX if no joiner started. */
+static void
+thread_finish(
+	NoctEnv *env,
+	NoctValue *handle)
+{
+	struct thread_obj *obj;
+	bool should_detach;
+
+	/* Retrieves the thread control block while the handle is still pinned. */
+	if (!get_handle_native(env, handle, THREAD_MAGIC, (void **)&obj))
+		return;
+
+	/* Transitions a running thread to finished, leaving joining to the joiner. */
+	should_detach = false;
+	atomic_spin_lock(&obj->lock);
+	if (obj->state == THREAD_RUNNING) {
+		obj->state = THREAD_FINISHED;
+		should_detach = true;
+	}
+	atomic_spin_unlock(&obj->lock);
+
+	/* Detaches an unjoined POSIX thread outside the spinlock. */
+#if defined(NOCT_TARGET_POSIX)
+	if (should_detach)
+		pthread_detach(pthread_self());
+#else
+	UNUSED_PARAMETER(should_detach);
 #endif
 }
 
@@ -720,6 +792,11 @@ cfunc_Thread_createThread(
 	start->param_v = param;
 	start->handle_v = handle;
 
+	/* Marks the thread running before spawning because it can finish at once. */
+	atomic_spin_lock(&obj->lock);
+	obj->state = THREAD_RUNNING;
+	atomic_spin_unlock(&obj->lock);
+
 	/* Starts the platform thread with the transferred startup block. */
 #if defined(NOCT_TARGET_WINDOWS)
 	obj->handle = CreateThread(NULL, 0, thread_entry, start, 0, NULL);
@@ -730,6 +807,11 @@ cfunc_Thread_createThread(
 
 	/* Releases child resources after a platform thread creation failure. */
 	if (!created) {
+		/* Resets the thread state since no child thread was started. */
+		atomic_spin_lock(&obj->lock);
+		obj->state = THREAD_NOT_STARTED;
+		atomic_spin_unlock(&obj->lock);
+
 		noct_unpin_local(start->env, 3, &start->func_v, &start->param_v, &start->handle_v);
 		noct_release_thread_env(start->env);
 		noct_free(start);
@@ -762,16 +844,11 @@ thread_finalizer(
 	if (obj == NULL)
 		return;
 
-	/* Releases an unjoined thread's platform resources on exit. */
-	if (!obj->joined) {
 #if defined(NOCT_TARGET_WINDOWS)
-		/* Releases the Windows thread handle. */
+	/* Closes an unjoined Windows thread handle when the thread actually started. */
+	if (obj->state == THREAD_RUNNING || obj->state == THREAD_FINISHED)
 		CloseHandle(obj->handle);
-#else
-		/* Detaches the unjoined POSIX thread. */
-		pthread_detach(obj->handle);
 #endif
-	}
 
 	/* Releases the thread control block. */
 	noct_free(obj);
@@ -787,6 +864,7 @@ cfunc_Thread_joinThread(
 	NoctValue err;
 	struct thread_obj *obj;
 	const char *msg;
+	int state;
 	bool has_result;
 	bool has_error;
 
@@ -804,28 +882,48 @@ cfunc_Thread_joinThread(
 	if (!get_handle_native(env, &handle, THREAD_MAGIC, (void **)&obj))
 		return false;
 
-	/* Rejects a thread whose platform resources were already joined. */
-	if (obj->joined) {
+	/* Claims the right to join or observe an already finished thread. */
+	atomic_spin_lock(&obj->lock);
+	state = obj->state;
+	if (state == THREAD_RUNNING)
+		obj->state = THREAD_JOINING;
+	else if (state == THREAD_FINISHED)
+		obj->state = THREAD_JOINED;
+	atomic_spin_unlock(&obj->lock);
+
+	/* Rejects a thread that was not started or was already joined. */
+	if (state != THREAD_RUNNING && state != THREAD_FINISHED) {
 		noct_error(env, N_TR("Thread is already joined."));
 		return false;
 	}
 
-	/* Leaves VM execution before waiting for the child thread. */
-	noct_enter_blocking(env);
 #if defined(NOCT_TARGET_WINDOWS)
-	/* Waits for and releases the Windows thread handle. */
+	/* Waits for and closes the Windows thread handle without blocking the VM. */
+	noct_enter_blocking(env);
 	WaitForSingleObject(obj->handle, INFINITE);
 	CloseHandle(obj->handle);
-#else
-	/* Waits for the POSIX child thread. */
-	pthread_join(obj->handle, NULL);
-#endif
-
-	/* Returns the joining thread to VM execution. */
 	noct_leave_blocking(env);
 
-	/* Records that the platform thread resources were joined. */
-	obj->joined = 1;
+	/* Records that the join completed. */
+	if (state == THREAD_RUNNING) {
+		atomic_spin_lock(&obj->lock);
+		obj->state = THREAD_JOINED;
+		atomic_spin_unlock(&obj->lock);
+	}
+#else
+	/* Joins a POSIX child thread that did not already detach itself. */
+	if (state == THREAD_RUNNING) {
+		/* Leaves VM execution before waiting for the child thread. */
+		noct_enter_blocking(env);
+		pthread_join(obj->handle, NULL);
+		noct_leave_blocking(env);
+
+		/* Records that the join completed. */
+		atomic_spin_lock(&obj->lock);
+		obj->state = THREAD_JOINED;
+		atomic_spin_unlock(&obj->lock);
+	}
+#endif
 
 	/* Checks whether the child published an error. */
 	if (!noct_check_dict_key_cstr(env, &handle, "error", &has_error))

@@ -67,6 +67,7 @@ static const char *system_error_param[NOCT_ARG_MAX] = {
 	"message"
 };
 
+static bool register_system_pinned(NoctEnv *env, NoctValue *dict);
 static bool register_system_function(NoctEnv *env, NoctValue *dict, const char *global_name, const char *field_name, size_t param_count, const char *param[], bool (*cfunc)(NoctEnv *env));
 static bool cfunc_System_import(NoctEnv *env);
 static bool system_load_file(NoctEnv *env, const char *file_name, char **data, size_t *size);
@@ -91,18 +92,42 @@ noct_register_api_system(
 	NoctEnv *env)
 {
 	NoctValue dict;
+	bool result;
 
+	/* Initializes the dictionary before exposing it as a GC root. */
+	memset(&dict, 0, sizeof(dict));
+
+	/* Roots the System dictionary during registration. */
+	if (!noct_pin_local(env, 1, &dict))
+		return false;
+
+	/* Registers every System function while the dictionary remains rooted. */
+	result = register_system_pinned(env, &dict);
+
+	/* Releases the dictionary root after registration. */
+	(void)noct_unpin_local(env, 1, &dict);
+
+	/* Reports the System API registration result. */
+	return result;
+}
+
+/* Registers all System functions while the package dictionary is pinned. */
+static bool
+register_system_pinned(
+	NoctEnv *env,
+	NoctValue *dict)
+{
 	/* Creates the global System dictionary. */
-	if (!noct_make_empty_dict(env, &dict))
+	if (!noct_make_empty_dict(env, dict))
 		return false;
 
 	/* Publishes the empty System dictionary. */
-	if (!noct_set_global(env, "System", &dict))
+	if (!noct_set_global(env, "System", dict))
 		return false;
 
 	/* Registers System.import(). */
 	if (!register_system_function(env,
-				      &dict,
+				      dict,
 				      "System.import",
 				      "import",
 				      1,
@@ -113,7 +138,7 @@ noct_register_api_system(
 
 	/* Registers System.registerSource(). */
 	if (!register_system_function(env,
-				      &dict,
+				      dict,
 				      "System.registerSource",
 				      "registerSource",
 				      1,
@@ -124,7 +149,7 @@ noct_register_api_system(
 
 	/* Registers System.getEnv(). */
 	if (!register_system_function(env,
-				      &dict,
+				      dict,
 				      "System.getEnv",
 				      "getEnv",
 				      1,
@@ -135,7 +160,7 @@ noct_register_api_system(
 
 	/* Registers System.shell(). */
 	if (!register_system_function(env,
-				      &dict,
+				      dict,
 				      "System.shell",
 				      "shell",
 				      1,
@@ -146,7 +171,7 @@ noct_register_api_system(
 
 	/* Registers System.runCommand(). */
 	if (!register_system_function(env,
-				      &dict,
+				      dict,
 				      "System.runCommand",
 				      "runCommand",
 				      3,
@@ -157,7 +182,7 @@ noct_register_api_system(
 
 	/* Registers System.getOSName(). */
 	if (!register_system_function(env,
-				      &dict,
+				      dict,
 				      "System.getOSName",
 				      "getOSName",
 				      0,
@@ -168,7 +193,7 @@ noct_register_api_system(
 
 	/* Registers System.checkFileExists(). */
 	if (!register_system_function(env,
-				      &dict,
+				      dict,
 				      "System.checkFileExists",
 				      "checkFileExists",
 				      1,
@@ -179,7 +204,7 @@ noct_register_api_system(
 
 	/* Registers System.pcall(). */
 	if (!register_system_function(env,
-				      &dict,
+				      dict,
 				      "System.pcall",
 				      "pcall",
 				      3,
@@ -190,7 +215,7 @@ noct_register_api_system(
 
 	/* Registers System.error(). */
 	if (!register_system_function(env,
-				      &dict,
+				      dict,
 				      "System.error",
 				      "error",
 				      1,
@@ -623,7 +648,7 @@ cfunc_System_runCommand(
 		if (strcmp(work_directory, "") != 0) {
 			/* Reports a failed directory change in the child. */
 			if (chdir(work_directory) != 0) {
-				fprintf(stderr, N_TR("chdir() failed.\n"));
+				fprintf(stderr, "%s", N_TR("chdir() failed.\n"));
 				_exit(127);
 			}
 		}

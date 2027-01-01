@@ -156,7 +156,7 @@ bcback_write_app(
 		/* Rejects non-portable source names before compiling or rewriting. */
 		portable = bcback_app_source_is_portable(module[i].logical_source);
 		if (!portable) {
-			printf(N_TR("Error: Invalid application source name.\n"));
+			printf("%s", N_TR("Error: Invalid application source name.\n"));
 			goto cleanup;
 		}
 
@@ -197,7 +197,7 @@ bcback_write_app(
 				      &app_data,
 				      &app_size);
 	if (!built) {
-		printf(N_TR("Error: Cannot assemble application records.\n"));
+		printf("%s", N_TR("Error: Cannot assemble application records.\n"));
 		goto cleanup;
 	}
 
@@ -504,7 +504,7 @@ bcback_app_serialize_inspected_module(
 
 		safe_to_rewrite = bcback_app_inspected_safe_to_rewrite(module, &rename);
 		if (!safe_to_rewrite) {
-			printf(N_TR("Error: Cannot remove the source path from bytecode.\n"));
+			printf("%s", N_TR("Error: Cannot remove the source path from bytecode.\n"));
 			goto cleanup;
 		}
 	}
@@ -680,7 +680,7 @@ bcback_app_build_inspected_function(
 		memcpy(lir_function->bytecode, function->bytecode.data, function->bytecode.size);
 		renamed = bcback_app_rename_bytecode(lir_function->bytecode, lir_function->bytecode_size, rename);
 		if (!renamed) {
-			printf(N_TR("Error: Cannot remove the source path from bytecode.\n"));
+			printf("%s", N_TR("Error: Cannot remove the source path from bytecode.\n"));
 			return false;
 		}
 	}
@@ -740,7 +740,7 @@ bcback_app_make_rename(
 	/* Rejects a source path with no room for "#" and the module number. */
 	length = strlen(source);
 	if (length < digits + 1) {
-		printf(N_TR("Error: Cannot remove the source path from bytecode.\n"));
+		printf("%s", N_TR("Error: Cannot remove the source path from bytecode.\n"));
 		return false;
 	}
 

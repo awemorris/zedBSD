@@ -40,7 +40,7 @@ func close_all(held) {
 // Counts the files that can be open at once.
 func count_free(path) {
     var held = [];
-    while (FileUtil.checkFileExists(path) == 1) take(held, path, 1);
+    while (FileUtil.tryReadText(path) == "hello world") take(held, path, 1);
     var free = Array.size(held);
     close_all(held);
     return free;
@@ -155,7 +155,7 @@ func main() {
     held = [];
     take(held, data, free);
     for (i in 0..100000) {
-        if (FileUtil.checkFileExists(data) != 0) bad = bad + 1;
+        if (FileUtil.tryReadText(data) != 0) bad = bad + 1;
     }
     print("stuck " + bad);
 
@@ -163,12 +163,12 @@ func main() {
     bad = 0;
     drop(held);
     var tries = 0;
-    while (FileUtil.checkFileExists(data) == 0 && tries < 10000000) tries = tries + 1;
-    if (FileUtil.checkFileExists(data) != 1) bad = bad + 1;
+    while (FileUtil.tryReadText(data) == 0 && tries < 10000000) tries = tries + 1;
+    if (FileUtil.tryReadText(data) != "hello world") bad = bad + 1;
     for (round in 0..10) {
         held = [];
         take(held, data, free);
-        if (FileUtil.checkFileExists(data) != 0) bad = bad + 1;
+        if (FileUtil.tryReadText(data) != 0) bad = bad + 1;
         drop(held);
         File.close(File.open(data, "r"));
     }
@@ -194,7 +194,7 @@ func main() {
         // The live handles start a pause, which the missing file ends.
         held = [];
         take(held, data, free);
-        if (FileUtil.checkFileExists(data) != 0) bad = bad + 1;
+        if (FileUtil.tryReadText(data) != 0) bad = bad + 1;
         drop(held);
         lost = System.pcall(read_text, missing, 0);
         if (lost.ok != 0) bad = bad + 1;

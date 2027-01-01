@@ -22,14 +22,16 @@
 #include <windows.h>
 #endif
 
-#define NEVER_COME_HERE		(0)
-
 static const char *console_print_param[NOCT_ARG_MAX] = {
 	"msg"
 };
 
+static bool register_console_pinned(NoctEnv *env, NoctValue *dict);
 static bool cfunc_Console_print(NoctEnv *env);
-static bool serialize_printer(NoctEnv *env, char *buf, size_t size, NoctValue *value, bool is_inside_obj);
+static bool serialize_printer(NoctEnv *env, char *buf, size_t size, NoctValue *value);
+static bool serialize_printer_containers(NoctEnv *env, char *buf, size_t size, NoctValue *value, NoctValue *stack, NoctValue *container, NoctValue *key, NoctValue *elem);
+static bool printer_append_scalar(NoctEnv *env, char *buf, size_t size, NoctValue *value, bool is_inside_obj);
+static void printer_append(char *buf, size_t size, const char *text);
 static int console_wide_printf(const char *format, ...);
 
 /*
@@ -41,14 +43,39 @@ noct_register_api_console(
 	NoctEnv *env)
 {
 	NoctValue dict;
+	bool result;
+
+	/* Initializes the dictionary before exposing it as a GC root. */
+	memset(&dict, 0, sizeof(dict));
+
+	/* Roots the Console dictionary during registration. */
+	if (!noct_pin_local(env, 1, &dict))
+		return false;
+
+	/* Registers the Console API while the dictionary remains rooted. */
+	result = register_console_pinned(env, &dict);
+
+	/* Releases the dictionary root after registration. */
+	(void)noct_unpin_local(env, 1, &dict);
+
+	/* Reports the Console API registration result. */
+	return result;
+}
+
+/* Registers the Console API functions while the dictionary is pinned. */
+static bool
+register_console_pinned(
+	NoctEnv *env,
+	NoctValue *dict)
+{
 	NoctValue funcval;
 
 	/* Creates the global Console dictionary. */
-	if (!noct_make_empty_dict(env, &dict))
+	if (!noct_make_empty_dict(env, dict))
 		return false;
 
 	/* Publishes the empty Console dictionary. */
-	if (!noct_set_global(env, "Console", &dict))
+	if (!noct_set_global(env, "Console", dict))
 		return false;
 
 	/* Registers the native Console.print function. */
@@ -66,7 +93,7 @@ noct_register_api_console(
 		return false;
 
 	/* Publishes the function in the Console dictionary. */
-	if (!noct_set_dict_elem_cstr(env, &dict, "print", &funcval)) {
+	if (!noct_set_dict_elem_cstr(env, dict, "print", &funcval)) {
 		return false;
 	}
 
@@ -97,7 +124,7 @@ cfunc_Console_print(
 
 	/* Serializes the value through the existing best-effort path. */
 	memset(buf, 0, sizeof(buf));
-	(void)serialize_printer(env, buf, sizeof(buf), &value, false);
+	(void)serialize_printer(env, buf, sizeof(buf), &value);
 
 	/* Writes the serialized value and its trailing newline. */
 	(void)console_wide_printf("%s\n", buf);
@@ -115,157 +142,262 @@ serialize_printer(
 	NoctEnv *env,
 	char *buf,
 	size_t size,
+	NoctValue *value)
+{
+	NoctValue stack;
+	NoctValue container;
+	NoctValue key;
+	NoctValue elem;
+	bool ok;
+
+	/* Ignores serialization when the output buffer has no capacity. */
+	if (size == 0)
+		return true;
+
+	/* Initializes and pins the four local GC roots used for traversal. */
+	memset(&stack, 0, sizeof(stack));
+	memset(&container, 0, sizeof(container));
+	memset(&key, 0, sizeof(key));
+	memset(&elem, 0, sizeof(elem));
+	if (!noct_pin_local(env, 4, &stack, &container, &key, &elem))
+		return false;
+
+	/* Serializes scalar or container values using the pinned state. */
+	ok = serialize_printer_containers(
+		env,
+		buf,
+		size,
+		value,
+		&stack,
+		&container,
+		&key,
+		&elem);
+
+	/* Unpins the local GC roots on the single exit path. */
+	(void)noct_unpin_local(env, 4, &stack, &container, &key, &elem);
+
+	/* Reports whether serialization completed without an API error. */
+	return ok;
+}
+
+/* Iteratively serializes containers using an explicit Noct array stack. */
+static bool
+serialize_printer_containers(
+	NoctEnv *env,
+	char *buf,
+	size_t size,
+	NoctValue *value,
+	NoctValue *stack,
+	NoctValue *container,
+	NoctValue *key,
+	NoctValue *elem)
+{
+	int type;
+	int elem_type;
+	size_t depth;
+	size_t index;
+	size_t item_count;
+	const char *key_str;
+	bool ok;
+
+	/* Reads the top-level value type. */
+	if (!noct_get_value_type(env, value, &type))
+		return false;
+
+	/* Serializes non-container values directly. */
+	if (type != NOCT_VALUE_ARRAY && type != NOCT_VALUE_DICT) {
+		ok = printer_append_scalar(env, buf, size, value, false);
+		if (!ok)
+			return false;
+
+		/* Reports successful scalar serialization. */
+		return true;
+	}
+
+	/* Allocates the explicit traversal stack as a Noct array. */
+	if (!noct_make_empty_array(env, stack))
+		return false;
+
+	/* Starts traversal at the outer container and emits its opening brace. */
+	*container = *value;
+	index = 0;
+	depth = 0;
+	if (type == NOCT_VALUE_ARRAY) {
+		printer_append(buf, size, "[");
+	} else {
+		printer_append(buf, size, "{");
+	}
+
+	/* Walks nested arrays and dictionaries until the buffer fills or finishes. */
+	while (strlen(buf) < size - 1) {
+		/* Reads the current container type and current item count on each step. */
+		if (!noct_get_value_type(env, container, &type))
+			return false;
+		if (type == NOCT_VALUE_ARRAY) {
+			if (!noct_get_array_size(env, container, &item_count))
+				return false;
+		} else if (type == NOCT_VALUE_DICT) {
+			if (!noct_get_dict_size(env, container, &item_count))
+				return false;
+		} else {
+			return false;
+		}
+
+		/* Closes the container and pops the parent frame at the end. */
+		if (index >= item_count) {
+			if (type == NOCT_VALUE_ARRAY) {
+				printer_append(buf, size, "]");
+			} else {
+				printer_append(buf, size, "}");
+			}
+			if (depth == 0)
+				break;
+
+			/* Restores the parent container and continuation index. */
+			depth--;
+			if (!noct_get_array_elem(env, stack, 2 * depth, container))
+				return false;
+			if (!noct_get_array_elem(env, stack, 2 * depth + 1, key))
+				return false;
+			if (!noct_get_size_t(env, key, &index))
+				return false;
+			continue;
+		}
+
+		/* Emits the element separator before subsequent entries. */
+		if (index > 0)
+			printer_append(buf, size, ", ");
+
+		/* Reads the next item and emits dictionary keys before values. */
+		if (type == NOCT_VALUE_ARRAY) {
+			if (!noct_get_array_elem(env, container, index, elem))
+				return false;
+		} else {
+			if (!noct_get_dict_by_index(env, container, index, key, elem))
+				return false;
+			if (!noct_get_string(env, key, &key_str))
+				return false;
+			printer_append(buf, size, key_str);
+			printer_append(buf, size, ": ");
+		}
+		index++;
+
+		/* Pushes nested containers onto the stack or appends scalar items. */
+		if (!noct_get_value_type(env, elem, &elem_type))
+			return false;
+		if (elem_type == NOCT_VALUE_ARRAY || elem_type == NOCT_VALUE_DICT) {
+			if (!noct_set_array_elem(env, stack, 2 * depth, container))
+				return false;
+			if (!noct_make_int_long(env, key, index))
+				return false;
+			if (!noct_set_array_elem(env, stack, 2 * depth + 1, key))
+				return false;
+			depth++;
+			*container = *elem;
+			index = 0;
+			if (elem_type == NOCT_VALUE_ARRAY) {
+				printer_append(buf, size, "[");
+			} else {
+				printer_append(buf, size, "{");
+			}
+		} else {
+			if (!printer_append_scalar(env, buf, size, elem, true))
+				return false;
+		}
+	}
+
+	/* Reports successful container serialization. */
+	return true;
+}
+
+/* Appends one non-container value to the bounded print buffer. */
+static bool
+printer_append_scalar(
+	NoctEnv *env,
+	char *buf,
+	size_t size,
 	NoctValue *value,
 	bool is_inside_obj)
 {
-	NoctValue elem;
-	NoctValue key;
-	NoctValue dict_value;
 	const char *string_value;
 	char digits[1024];
 	double double_value;
 	float float_value;
 	int64_t long_value;
-	size_t item_count;
-	uint32_t i;
 	int int_value;
 	int type;
 
-	/* Reads the value representation to serialize. */
+	/* Reads the scalar value representation to serialize. */
 	if (!noct_get_value_type(env, value, &type))
 		return false;
 
-	/* Serializes the value according to its runtime type. */
+	/* Serializes the scalar value according to its runtime type. */
 	switch (type) {
 	case NOCT_VALUE_INT:
-		/* Reads the integer value. */
 		if (!noct_get_int(env, value, &int_value))
 			return false;
-
-		/* Formats and appends the integer value. */
 		snprintf(digits, sizeof(digits), "%d", int_value);
-		strncat(buf, digits, size - strlen(buf) - 1);
+		printer_append(buf, size, digits);
 		break;
 	case NOCT_VALUE_LONG:
-		/* Reads the long integer value. */
 		if (!noct_get_long(env, value, &long_value))
 			return false;
-
-		/* Formats and appends the long integer value. */
 		snprintf(digits, sizeof(digits), "%" PRId64, long_value);
-		strncat(buf, digits, size - strlen(buf) - 1);
+		printer_append(buf, size, digits);
 		break;
 	case NOCT_VALUE_FLOAT:
-		/* Reads the single-precision value. */
 		if (!noct_get_float(env, value, &float_value))
 			return false;
-
-		/* Formats and appends the single-precision value. */
 		snprintf(digits, sizeof(digits), "%.7g", float_value);
-		strncat(buf, digits, size - strlen(buf) - 1);
+		printer_append(buf, size, digits);
 		break;
 	case NOCT_VALUE_DOUBLE:
-		/* Reads the double-precision value. */
 		if (!noct_get_double(env, value, &double_value))
 			return false;
-
-		/* Formats and appends the double-precision value. */
 		snprintf(digits, sizeof(digits), "%.15g", double_value);
-		strncat(buf, digits, size - strlen(buf) - 1);
+		printer_append(buf, size, digits);
 		break;
 	case NOCT_VALUE_STRING:
-		/* Reads the string value. */
 		if (!noct_get_string(env, value, &string_value))
 			return false;
-
-		/* Opens a quoted string when it belongs to a container. */
-		if (is_inside_obj) {
-			strncat(buf, "\"", size - strlen(buf) - 1);
-		}
-
-		/* Appends the string bytes without escaping them. */
-		strncat(buf, string_value, size - strlen(buf) - 1);
-
-		/* Closes a quoted string when it belongs to a container. */
-		if (is_inside_obj) {
-			strncat(buf, "\"", size - strlen(buf) - 1);
-		}
-		break;
-	case NOCT_VALUE_ARRAY:
-		/* Reads the array extent. */
-		if (!noct_get_array_size(env, value, &item_count))
-			return false;
-
-		/* Opens the array representation. */
-		strncat(buf, "[", size - strlen(buf) - 1);
-
-		/* Serializes every array element in index order. */
-		for (i = 0; i < item_count; i++) {
-			/* Reads the next array element. */
-			if (!noct_get_array_elem(env, value, i, &elem))
-				return false;
-
-			/* Serializes the nested array element. */
-			if (!serialize_printer(env, buf, size, &elem, true)) {
-				return false;
-			}
-
-			/* Separates this element from the next element. */
-			if (i != item_count - 1) {
-				strncat(buf, ", ", size);
-			}
-		}
-
-		/* Closes the array representation. */
-		strncat(buf, "]", size - strlen(buf) - 1);
-		break;
-	case NOCT_VALUE_DICT:
-		/* Reads the dictionary extent. */
-		if (!noct_get_dict_size(env, value, &item_count))
-			return false;
-
-		/* Opens the dictionary representation. */
-		strncat(buf, "{", size - strlen(buf) - 1);
-
-		/* Serializes every dictionary entry in storage order. */
-		for (i = 0; i < item_count; i++) {
-			/* Reads the next dictionary key and value. */
-			if (!noct_get_dict_by_index(env, value, i, &key, &dict_value)) {
-				return false;
-			}
-
-			/* Reads the dictionary key as a string. */
-			if (!noct_get_string(env, &key, &string_value))
-				return false;
-
-			/* Appends the key and its separator. */
-			strncat(buf, string_value, size - strlen(buf) - 1);
-			strncat(buf, ": ", size - strlen(buf) - 1);
-
-			/* Serializes the value through the existing best-effort path. */
-			(void)serialize_printer(env, buf, size, &dict_value, true);
-
-			/* Separates this entry from the next entry. */
-			if (i != item_count - 1) {
-				strncat(buf, ", ", size - strlen(buf) - 1);
-			}
-		}
-
-		/* Closes the dictionary representation. */
-		strncat(buf, "}", size - strlen(buf) - 1);
+		if (is_inside_obj)
+			printer_append(buf, size, "\"");
+		printer_append(buf, size, string_value);
+		if (is_inside_obj)
+			printer_append(buf, size, "\"");
 		break;
 	case NOCT_VALUE_FUNC:
-		/* Appends the opaque function representation. */
-		strncat(buf, "<func>", size - strlen(buf) - 1);
+		printer_append(buf, size, "<func>");
 		break;
+	case NOCT_VALUE_PACKED:
 	default:
-		/* Rejects an unknown runtime value type in debug builds. */
-		assert(NEVER_COME_HERE);
 		break;
 	}
 
-	/* Reports successful serialization. */
+	/* Reports successful scalar serialization. */
 	return true;
+}
+
+/* Appends text to the bounded print output buffer. */
+static void
+printer_append(
+	char *buf,
+	size_t size,
+	const char *text)
+{
+	size_t used;
+
+	/* Ignores appends when the buffer has no capacity. */
+	if (size == 0)
+		return;
+
+	/* Stops appending once the buffer is already full. */
+	used = strlen(buf);
+	if (used >= size - 1)
+		return;
+
+	/* Copies as much of text as fits before the NUL terminator. */
+	strncat(buf, text, size - used - 1);
 }
 
 /* Writes formatted UTF-8 text to the platform console. */
@@ -274,29 +406,40 @@ console_wide_printf(
 	const char *format,
 	...)
 {
-	static char buf[4096];
 #if defined(_WIN32)
-	static wchar_t wide_buf[4096];
+	char buf[10240];
+	wchar_t wide_buf[10240];
 	DWORD written;
 	HANDLE output;
 	int wide_length;
+	size_t format_len;
 #endif
 	va_list ap;
 	int size;
 
+#if !defined(_WIN32)
+	/* Writes the formatted message directly to standard output. */
+	va_start(ap, format);
+	size = vprintf(format, ap);
+	va_end(ap);
+
+	/* Reports the formatter's byte count. */
+	return size;
+#else
 	/* Formats the complete console message in UTF-8. */
 	va_start(ap, format);
 	size = vsnprintf(buf, sizeof(buf), format, ap);
 	va_end(ap);
 
-#if !defined(_WIN32)
-	/* Writes the UTF-8 message to the standard output stream. */
-	printf("%s", buf);
+	/* Preserves the trailing newline when line output is truncated. */
+	if (size < 0 || (size_t)size >= sizeof(buf)) {
+		buf[sizeof(buf) - 1] = '\0';
+		format_len = strlen(format);
+		if (format_len > 0 && format[format_len - 1] == '\n')
+			buf[sizeof(buf) - 2] = '\n';
+	}
 
-	/* Reports the formatter's byte count. */
-	return size;
-#else
-	/* Converts the UTF-8 message into the fixed Windows console buffer. */
+	/* Converts the UTF-8 message into the Windows console buffer. */
 	memset(wide_buf, 0, sizeof(wide_buf));
 	(void)MultiByteToWideChar(CP_UTF8,
 				  0,

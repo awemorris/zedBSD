@@ -5,7 +5,7 @@ override ZEDBSD_NOCT_VERSION := 2.0.3
 # The commit of the NoctLang repository whose files are in noct/, without any
 # change.  An update replaces them with the files of another commit.  A change
 # that zedBSD needs goes into that repository first.
-override ZEDBSD_NOCT_SOURCE_COMMIT := 6b44ca940128a4007f887836f57ce5b2b7b10e76
+override ZEDBSD_NOCT_SOURCE_COMMIT := 9d78a831c6b7a2ae5d5bf2c9650ede5e9c3dd26a
 # The archive of the last release.  Nothing in the build reads the values
 # below, and the tree in noct/ is newer.
 # Upstream release v2.0.3 (tag v2.0.3 is this commit): the earlier post-2.0.1

@@ -179,6 +179,8 @@ This API creates a new sandboxed virtual mechine instance.
 It also returns a pointer to an environment for the calling thread.
 Note that an environment is a per-thread handle for API calls.
 
+On failure, it returns `false` and sets both pointers to `NULL`.
+
 ```
 bool
 noct_create_vm(
@@ -1469,7 +1471,7 @@ extern size_t noct_conf_gc_tenure_size = 256 * 1024 * 1024;
 
 ### GC Large-Object-Promotion Threshold
 
-32 KB by default.
+32 KB by default. Values larger than what fits in the nursery are lowered.
 
 ```
 extern size_t noct_conf_gc_lop_threshold = 32 * 1024;

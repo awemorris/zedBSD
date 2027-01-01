@@ -137,11 +137,11 @@ noct_ex_add_helper(
 		switch (src2_val->type) {
 		case NOCT_VALUE_INT:
 			dst_val->type = NOCT_VALUE_INT;
-			dst_val->val.i = src1_val->val.i + src2_val->val.i;
+			dst_val->val.i = (int32_t)((uint32_t)src1_val->val.i + (uint32_t)src2_val->val.i);
 			break;
 		case NOCT_VALUE_LONG:
 			dst_val->type = NOCT_VALUE_LONG;
-			dst_val->val.l = (int64_t)src1_val->val.i + src2_val->val.l;
+			dst_val->val.l = (int64_t)((uint64_t)(int64_t)src1_val->val.i + (uint64_t)src2_val->val.l);
 			break;
 		case NOCT_VALUE_FLOAT:
 			dst_val->type = NOCT_VALUE_FLOAT;
@@ -164,11 +164,11 @@ noct_ex_add_helper(
 		switch (src2_val->type) {
 		case NOCT_VALUE_INT:
 			dst_val->type = NOCT_VALUE_LONG;
-			dst_val->val.l = src1_val->val.l + (int64_t)src2_val->val.i;
+			dst_val->val.l = (int64_t)((uint64_t)src1_val->val.l + (uint64_t)(int64_t)src2_val->val.i);
 			break;
 		case NOCT_VALUE_LONG:
 			dst_val->type = NOCT_VALUE_LONG;
-			dst_val->val.l = src1_val->val.l + src2_val->val.l;
+			dst_val->val.l = (int64_t)((uint64_t)src1_val->val.l + (uint64_t)src2_val->val.l);
 			break;
 		case NOCT_VALUE_FLOAT:
 			dst_val->type = NOCT_VALUE_FLOAT;
@@ -301,11 +301,11 @@ noct_ex_sub_helper(
 		switch (src2_val->type) {
 		case NOCT_VALUE_INT:
 			dst_val->type = NOCT_VALUE_INT;
-			dst_val->val.i = src1_val->val.i - src2_val->val.i;
+			dst_val->val.i = (int32_t)((uint32_t)src1_val->val.i - (uint32_t)src2_val->val.i);
 			break;
 		case NOCT_VALUE_LONG:
 			dst_val->type = NOCT_VALUE_LONG;
-			dst_val->val.l = (int64_t)src1_val->val.i - src2_val->val.l;
+			dst_val->val.l = (int64_t)((uint64_t)(int64_t)src1_val->val.i - (uint64_t)src2_val->val.l);
 			break;
 		case NOCT_VALUE_FLOAT:
 			dst_val->type = NOCT_VALUE_FLOAT;
@@ -324,11 +324,11 @@ noct_ex_sub_helper(
 		switch (src2_val->type) {
 		case NOCT_VALUE_INT:
 			dst_val->type = NOCT_VALUE_LONG;
-			dst_val->val.l = src1_val->val.l - (int64_t)src2_val->val.i;
+			dst_val->val.l = (int64_t)((uint64_t)src1_val->val.l - (uint64_t)(int64_t)src2_val->val.i);
 			break;
 		case NOCT_VALUE_LONG:
 			dst_val->type = NOCT_VALUE_LONG;
-			dst_val->val.l = src1_val->val.l - src2_val->val.l;
+			dst_val->val.l = (int64_t)((uint64_t)src1_val->val.l - (uint64_t)src2_val->val.l);
 			break;
 		case NOCT_VALUE_FLOAT:
 			dst_val->type = NOCT_VALUE_FLOAT;
@@ -422,11 +422,11 @@ noct_ex_mul_helper(
 		switch (src2_val->type) {
 		case NOCT_VALUE_INT:
 			dst_val->type = NOCT_VALUE_INT;
-			dst_val->val.i = src1_val->val.i * src2_val->val.i;
+			dst_val->val.i = (int32_t)((uint32_t)src1_val->val.i * (uint32_t)src2_val->val.i);
 			break;
 		case NOCT_VALUE_LONG:
 			dst_val->type = NOCT_VALUE_LONG;
-			dst_val->val.l = (int64_t)src1_val->val.i * src2_val->val.l;
+			dst_val->val.l = (int64_t)((uint64_t)(int64_t)src1_val->val.i * (uint64_t)src2_val->val.l);
 			break;
 		case NOCT_VALUE_FLOAT:
 			dst_val->type = NOCT_VALUE_FLOAT;
@@ -445,11 +445,11 @@ noct_ex_mul_helper(
 		switch (src2_val->type) {
 		case NOCT_VALUE_INT:
 			dst_val->type = NOCT_VALUE_LONG;
-			dst_val->val.l = src1_val->val.l * (int64_t)src2_val->val.i;
+			dst_val->val.l = (int64_t)((uint64_t)src1_val->val.l * (uint64_t)(int64_t)src2_val->val.i);
 			break;
 		case NOCT_VALUE_LONG:
 			dst_val->type = NOCT_VALUE_LONG;
-			dst_val->val.l = src1_val->val.l * src2_val->val.l;
+			dst_val->val.l = (int64_t)((uint64_t)src1_val->val.l * (uint64_t)src2_val->val.l);
 			break;
 		case NOCT_VALUE_FLOAT:
 			dst_val->type = NOCT_VALUE_FLOAT;
@@ -1118,11 +1118,11 @@ noct_ex_neg_helper(
 	switch (src_val->type) {
 	case NOCT_VALUE_INT:
 		dst_val->type = NOCT_VALUE_INT;
-		dst_val->val.i = -src_val->val.i;
+		dst_val->val.i = (int32_t)(0U - (uint32_t)src_val->val.i);
 		break;
 	case NOCT_VALUE_LONG:
 		dst_val->type = NOCT_VALUE_LONG;
-		dst_val->val.l = -src_val->val.l;
+		dst_val->val.l = (int64_t)((uint64_t)0 - (uint64_t)src_val->val.l);
 		break;
 	case NOCT_VALUE_FLOAT:
 		dst_val->type = NOCT_VALUE_FLOAT;
