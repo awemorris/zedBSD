@@ -1207,4 +1207,17 @@
 #define I915_GT_GEN8_CTX_STATUS_IDLE_ACTIVE	(1U << 0)
 #define I915_GT_GEN8_CTX_STATUS_PREEMPTED	(1U << 1)
 
+/*
+ * Gen12's units of the render engine (the sampler and the row are
+ * multicast: a read takes one subslice's), and its last GPU fault.
+ *
+ * Values referenced: Linux v6.17 drivers/gpu/drm/i915/gt/intel_gt_regs.h.
+ */
+#define I915_GT_SC_INSTDONE		0x7100U
+#define I915_GT_SC_INSTDONE_EXTRA	0x7104U
+#define I915_GT_SAMPLER_INSTDONE	0xe160U
+#define I915_GT_ROW_INSTDONE		0xe164U
+#define I915_GT_GEN12_RING_FAULT	0xcec4U
+#define I915_GT_GEN12_FAULT_TLB_DATA0	0xceb8U
+
 #endif /* DRIVERS_GPU_I915_INTEL_GT_REGS_H */
