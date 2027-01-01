@@ -9,6 +9,8 @@ od \- dump files in octal and other formats
 Write the contents of the files, one after another, 16 bytes to a line, once for each \fItype\fR; each line after the first is indented by the width of the address. The default type is \fBo2\fR. A line equal to the one before is replaced by a single \fB*\fR until a line differs, unless \fB\-v\fR is given. The last line is the address of the end. The fields of every type take the same total width, so that the lines of different types line up.
 .PP
 The types are \fBa\fR (named characters), \fBc\fR (characters and escapes), \fBd\fR, \fBo\fR, \fBu\fR and \fBx\fR (signed decimal, octal, unsigned decimal and hexadecimal integers of 1, 2, 4 or 8 bytes, or \fBC\fR, \fBS\fR, \fBI\fR, \fBL\fR) and \fBf\fR (floating point of 4 or 8 bytes, or \fBF\fR, \fBD\fR).
+.PP
+Type \fBc\fR reads the characters of the locale. A character of several bytes that prints is written in the field of its first byte, and the field of each later byte holds \fB**\fR, also when the character goes on in the next line. A byte of a character that does not print, a byte that is part of no character, and a character that \fB\-j\fR or \fB\-N\fR cuts are written as octal numbers, one for each byte.
 .SH OPTIONS
 .TP
 \fB\-A\fR \fIbase\fR
@@ -43,6 +45,13 @@ Same as \fB\-t d2\fR.
 .TP
 \fB\-x\fR
 Same as \fB\-t x2\fR.
+.SH ENVIRONMENT
+.TP
+LC_ALL, LC_CTYPE, LANG
+The locale whose characters type \fBc\fR writes.
+.TP
+LC_ALL, LC_NUMERIC, LANG
+The locale whose radix character type \fBf\fR writes.
 .SH EXIT STATUS
 0 on success, nonzero on an error.
 .SH EXAMPLES

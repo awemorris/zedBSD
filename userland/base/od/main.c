@@ -19,7 +19,9 @@
  * escapes), d, o, u, x (signed, octal, unsigned, hexadecimal integers of 1,
  * 2, 4 or 8 bytes, or C S I L) and f (floating point of 4 or 8 bytes, or F
  * D).  -b, -c, -d, -o, -s and -x are o1, c, u2, o2, d2 and x2; the default
- * is o2.  A line equal to the one before is written as a single * until one
+ * is o2.  c takes the characters of the locale: one of several bytes that
+ * prints is written in the field of its first byte, with ** in the fields of
+ * the others.  A line equal to the one before is written as a single * until one
  * differs, unless -v.  The address is octal (-A o), decimal (d),
  * hexadecimal (x) or absent (n), and the last line is the address of the
  * end.
@@ -32,9 +34,13 @@
 #include "userland/base/common/command.h"
 
 #include <errno.h>
+#include <limits.h>
+#include <locale.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
+#include <wctype.h>
 
 /* How many bytes a line shows. */
 #define LINE_BYTES 16U
@@ -67,6 +73,22 @@ struct dump {
 	FILE *stream;
 	const char *stream_name;
 	int status;
+
+	/*
+	 * The line being written and the bytes read after it, which end its
+	 * last character.  ahead is how many bytes that can be: 0 unless type
+	 * c is given in a locale of characters of several bytes.
+	 */
+	unsigned char line[LINE_BYTES + MB_LEN_MAX];
+	size_t ahead;
+
+	/*
+	 * How many bytes the character that starts at each byte of the line
+	 * has, 0 in the later bytes of a character, and how many bytes of the
+	 * next line belong to the last character of this one.
+	 */
+	size_t spans[LINE_BYTES];
+	size_t continued;
 };
 
 static int read_options(int argc, char **argv, struct dump *dump);
@@ -77,11 +99,13 @@ static int integer_width(char letter, unsigned size);
 static unsigned long long parse_size(const char *text);
 static void layout(struct dump *dump);
 static size_t read_bytes(struct dump *dump, unsigned char *buffer, size_t wanted);
+static void find_characters(struct dump *dump, size_t available, size_t length);
 static int next_input(struct dump *dump);
 static void skip_input(struct dump *dump);
 static void print_address(const struct dump *dump, unsigned long long address);
-static void print_line(const struct dump *dump, const unsigned char *line, size_t length);
-static void print_fields(const struct type *type, const unsigned char *line, size_t length);
+static void print_line(const struct dump *dump, size_t length);
+static void print_fields(const struct dump *dump, const struct type *type, size_t length);
+static int format_span(const struct dump *dump, int field, char *text, size_t size);
 static void format_field(const struct type *type, const unsigned char *bytes, char *text, size_t size);
 static void format_integer(const struct type *type, const unsigned char *bytes, char *text, size_t size);
 static void format_float(const struct type *type, const unsigned char *bytes, char *text, size_t size);
@@ -99,14 +123,19 @@ main(
 {
 	static struct dump dump;
 	unsigned char previous[LINE_BYTES];
-	unsigned char line[LINE_BYTES];
 	unsigned long long address;
+	unsigned long long left;
+	size_t available;
 	size_t length;
 	size_t wanted;
+	size_t index;
 	int same;
 	int starred;
 	int have_previous;
 	int status;
+
+	/* Takes the characters, and the radix character, of the user's locale. */
+	(void)setlocale(LC_ALL, "");
 
 	/* The options, the types (o2 by default) and their layout. */
 	dump.address_base = 'o';
@@ -117,6 +146,12 @@ main(
 		add_type(&dump, 'o', 2);
 	layout(&dump);
 
+	/* Type c reads on to the end of the last character of each line. */
+	for (index = 0; index < dump.type_count; index++) {
+		if (dump.types[index].letter == 'c')
+			dump.ahead = MB_CUR_MAX - 1U;
+	}
+
 	/* The skipped bytes. */
 	skip_input(&dump);
 	address = dump.skip;
@@ -124,39 +159,44 @@ main(
 	/* Each line of output, with no line before it to repeat. */
 	have_previous = 0;
 	starred = 0;
+	available = 0;
 	for (;;) {
-		/* The next line of bytes, within -N. */
-		wanted = LINE_BYTES;
-		if (dump.have_limit &&
-		    dump.limit - (address - dump.skip) < (unsigned long long)wanted)
-			wanted = (size_t)(dump.limit - (address - dump.skip));
-		length = 0;
-		if (wanted > 0)
-			length = read_bytes(&dump, line, wanted);
-		if (length == 0)
+		/* The next line and the bytes after it, within -N. */
+		wanted = LINE_BYTES + dump.ahead;
+		left = dump.limit - (address - dump.skip);
+		if (dump.have_limit && left < (unsigned long long)wanted)
+			wanted = (size_t)left;
+		available += read_bytes(&dump, dump.line + available, wanted - available);
+		if (available == 0)
 			break;
+
+		/* The bytes of the line itself, and the characters they are in. */
+		length = available;
+		if (length > LINE_BYTES)
+			length = LINE_BYTES;
+		if (dump.ahead > 0)
+			find_characters(&dump, available, length);
 
 		/* A full line equal to the one before is a *. */
 		same = 0;
 		if (!dump.verbose && have_previous && length == LINE_BYTES)
-			same = memcmp(previous, line, LINE_BYTES) == 0;
-		if (same) {
-			if (!starred)
-				printf("*\n");
-			starred = 1;
-			address += length;
-			continue;
+			same = memcmp(previous, dump.line, LINE_BYTES) == 0;
+		if (same && !starred)
+			printf("*\n");
+
+		/* Any other line is written. */
+		if (!same) {
+			print_address(&dump, address);
+			print_line(&dump, length);
+			memcpy(previous, dump.line, LINE_BYTES);
+			have_previous = (length == LINE_BYTES);
 		}
 
-		/* A line that differs ends a run of repeats. */
-		starred = 0;
-
-		/* The line. */
-		print_address(&dump, address);
-		print_line(&dump, line, length);
-		memcpy(previous, line, LINE_BYTES);
-		have_previous = (length == LINE_BYTES);
+		/* The bytes read after the line start the next one. */
+		starred = same;
 		address += length;
+		available -= length;
+		memmove(dump.line, dump.line + length, available);
 	}
 
 	/* Succeeded: the address of the end. */
@@ -524,6 +564,45 @@ read_bytes(
 	return length;
 }
 
+/*
+ * Finds the characters of a line, whose last one may end in the bytes after
+ * the line.  A byte that is in no character that prints stands alone.
+ */
+static void
+find_characters(
+	struct dump *dump,
+	size_t available,
+	size_t length)
+{
+	mbstate_t state;
+	wchar_t character;
+	size_t position;
+	size_t used;
+	int printing;
+
+	/* The line starts with the end of the last character of the line before. */
+	memset(dump->spans, 0, sizeof(dump->spans));
+	position = dump->continued;
+	while (position < length) {
+		/* The character that starts at the byte, if there is one. */
+		memset(&state, 0, sizeof(state));
+		used = mbrtowc(&character, (const char *)dump->line + position,
+			       available - position, &state);
+		printing = 0;
+		if (used > 1 && used != (size_t)-1 && used != (size_t)-2)
+			printing = iswprint((wint_t)character);
+
+		/* A byte is taken alone unless it starts such a character. */
+		if (!printing)
+			used = 1;
+		dump->spans[position] = used;
+		position += used;
+	}
+
+	/* What the last character takes of the next line. */
+	dump->continued = position - length;
+}
+
 /* Opens the next input; standard input when there are no files. */
 static int
 next_input(
@@ -617,7 +696,6 @@ print_address(
 static void
 print_line(
 	const struct dump *dump,
-	const unsigned char *line,
 	size_t length)
 {
 	size_t index;
@@ -634,7 +712,7 @@ print_line(
 	for (index = 0; index < dump->type_count; index++) {
 		if (index > 0)
 			printf("%*s", indent, "");
-		print_fields(&dump->types[index], line, length);
+		print_fields(dump, &dump->types[index], length);
 		putchar('\n');
 	}
 }
@@ -646,8 +724,8 @@ print_line(
  */
 static void
 print_fields(
+	const struct dump *dump,
 	const struct type *type,
-	const unsigned char *line,
 	size_t length)
 {
 	unsigned char bytes[LINE_BYTES];
@@ -657,10 +735,11 @@ print_fields(
 	int field;
 	int remaining;
 	int next;
+	int width;
 
 	/* The bytes, zero past the end. */
 	memset(bytes, 0, sizeof(bytes));
-	memcpy(bytes, line, length);
+	memcpy(bytes, dump->line, length);
 	fields = (int)(LINE_BYTES / type->size);
 	shown = (int)((length + type->size - 1U) / type->size);
 
@@ -669,11 +748,55 @@ print_fields(
 	for (field = 0; field < shown; field++) {
 		/* This field's share of the spare width. */
 		next = type->pad * (fields - field - 1) / fields;
-		format_field(type, bytes + (size_t)field * type->size, text,
-			     sizeof(text));
-		printf("%*s", remaining - next + type->width, text);
+		width = remaining - next + type->width;
+		if (type->letter == 'c' && dump->ahead > 0 && dump->spans[field] != 1) {
+			width += format_span(dump, field, text, sizeof(text));
+		} else {
+			format_field(type, bytes + (size_t)field * type->size, text,
+				     sizeof(text));
+		}
+
+		/* The field, set to the right. */
+		printf("%*s", width, text);
 		remaining = next;
 	}
+}
+
+/*
+ * Formats a byte of a character of several bytes for -c: the character, or
+ * ** for its later bytes.  Returns how many more bytes than columns the text
+ * has, since printf pads by bytes.
+ */
+static int
+format_span(
+	const struct dump *dump,
+	int field,
+	char *text,
+	size_t size)
+{
+	mbstate_t state;
+	wchar_t character;
+	size_t span;
+	int columns;
+
+	/* A later byte of a character. */
+	span = dump->spans[field];
+	if (span == 0) {
+		(void)snprintf(text, size, "**");
+		return 0;
+	}
+
+	/* The character, whose last bytes may be after the line. */
+	memcpy(text, dump->line + field, span);
+	text[span] = '\0';
+
+	/* The columns it takes on a terminal. */
+	memset(&state, 0, sizeof(state));
+	(void)mbrtowc(&character, text, span, &state);
+	columns = wcwidth(character);
+
+	/* Succeeded: the bytes that take no column. */
+	return (int)span - columns;
 }
 
 /* Formats one element of a type. */
