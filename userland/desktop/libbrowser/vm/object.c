@@ -3256,7 +3256,7 @@ vm_object_map_attributes(
 	error = 0;
 	shape = object->shape;
 	if (changed) {
-		/* The new path from the root (each shape on it lives through its parent's transitions). */
+		/* The new path from the root (nothing holds it yet, and making a shape frees none). */
 		shape = vm_shape_root_of(heap, shape);
 		for (index = 0; error == 0 && index < count; index++) {
 			shape = vm_shape_add(heap, shape, keys[index], attributes[index]);
@@ -3374,7 +3374,7 @@ object_lazy_layout_make(
 	if (layout == NULL)
 		return ENOMEM;
 
-	/* The keys in the table's order (a shape is reachable from the root shape, so it needs no root). */
+	/* The keys in the table's order (the shapes need no root yet: making a key or a shape frees none). */
 	base = vm_shape_slot_count(from);
 	shape = from;
 	error = 0;

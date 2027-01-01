@@ -312,9 +312,8 @@ enum {
  * (vm_object_add_lazy_accessors): the shape it was added to, the shape with
  * the table's keys, the number of the table's indices and the attributes of
  * its properties (the same every time first is given), and the values of the
- * new slots.  Shapes are reachable
- * from the root shape and never move, and lazy values are no cells, so a
- * layout needs no root.
+ * new slots.  The collector visits the shapes of every layout (vm/shape.c),
+ * and lazy values are no cells.
  */
 struct vm_lazy_layout {
 	struct vm_lazy_layout *next;
@@ -674,15 +673,14 @@ struct vm_heap {
 	/*
 	 * The roots of the shape trees (no properties), by where the slots of
 	 * their objects begin (VM_SLOT_BASE, in values), made with the heap and
-	 * registered as roots, which keeps every shape made from them.
+	 * registered as roots.
 	 */
 	struct vm_shape *root_shapes[VM_SHAPE_ROOTS];
 
 	/*
 	 * The shapes of a new function's first properties (VM_FIRST_*), made
 	 * when the first function is given them and taken as they are by every
-	 * function after.  A shape made from the root lives as long as the heap
-	 * and never moves, so nothing traces or drops them.
+	 * function after.  They are roots too.
 	 */
 	struct vm_shape *first_shapes[VM_FIRST_COUNT];
 
@@ -1373,6 +1371,12 @@ int vm_code_fill_checked(struct vm_heap *heap, struct vm_code *stub, const struc
 
 /* Tells whether a cell is a shape (shape.c). */
 int vm_cell_is_shape(const struct vm_cell *cell);
+
+/* Takes the shapes that a marking did not reach out of the transitions (shape.c) and the inline caches (code.c) that have their addresses. */
+#if VM_HEAP_NEW
+void vm_shapes_prune(struct vm_heap *heap);
+void vm_code_forget_shapes(const struct heap_space *space, struct vm_code *code);
+#endif
 
 /* Adds what the global variable caches counted to the process's counters (access.c). */
 void vm_global_ic_flush(struct vm_heap *heap);
