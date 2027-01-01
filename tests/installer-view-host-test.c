@@ -1485,6 +1485,10 @@ test_report(
 		       control->rect.y + control->rect.height, test_height);
 	printf("\n");
 
+	/* The panel reaches the window's edges: the pane stands 28 from the sides, and 70 over the foot. */
+	test_expect(test_app.content.x == 28 && test_app.content.width == test_width - 56, "the pane's sides");
+	test_expect(test_app.content.y + test_app.content.height == test_height - 70, "the pane's foot");
+
 	/* Rows cut at the usual size are a failure, and on S3 at any size; elsewhere at the small size they are only reported. */
 	if (test_cut != 0 && (test_width >= TEST_WIDTH || strncmp(name, "s3-", 3U) == 0)) {
 		printf("installer-view-host-test: FAIL %s: a row's title or detail is cut\n", file);

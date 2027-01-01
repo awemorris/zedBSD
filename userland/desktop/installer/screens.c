@@ -24,8 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The panel's margin, the pane's inset, the bar's height and the room between the parts. */
-#define SCREEN_MARGIN		12
+/* The pane's inset, the bar's height and the room between the parts. */
 #define SCREEN_INSET		28
 #define SCREEN_BAR		64
 #define SCREEN_GAP		14
@@ -243,11 +242,8 @@ screen_ground(
 	whole.height = (int)app->logical_height;
 	kl_canvas_gradient(&app->canvas, &whole, theme->ground_top, theme->ground_bottom);
 
-	/* The panel. */
-	panel->x = SCREEN_MARGIN;
-	panel->y = SCREEN_MARGIN;
-	panel->width = (int)app->logical_width - 2 * SCREEN_MARGIN;
-	panel->height = (int)app->logical_height - 2 * SCREEN_MARGIN;
+	/* The panel reaches the window's edges. */
+	*panel = whole;
 	kl_panel(&app->style, panel, 0);
 }
 
