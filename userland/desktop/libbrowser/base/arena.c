@@ -18,6 +18,9 @@
 /* The block size used when the caller asks for none. */
 #define ARENA_DEFAULT_BLOCK	(64U * 1024U)
 
+/* A new block of a growing arena is as large as what the arena holds already, up to this size. */
+#define ARENA_LARGEST_BLOCK	(1024U * 1024U)
+
 /* The alignment of every piece, enough for any scalar and a pointer. */
 #define ARENA_ALIGN		16U
 
@@ -53,8 +56,27 @@ wb_arena_init(
 	/* Starts with no blocks, which is what release leaves too. */
 	arena->head = NULL;
 	arena->block_size = block_size;
+	arena->growing = 0;
 	if (block_size == 0)
 		arena->block_size = ARENA_DEFAULT_BLOCK;
+}
+
+/*
+ * Prepares an empty arena whose blocks become larger as it holds more.
+ *
+ * It is for what may become very large and is freed soon.  A C library gives
+ * a large block a mapping of its own, which goes back to the system when it is
+ * freed.  Small blocks would leave their memory with the library: whatever
+ * small thing is allocated after them and lives on keeps it from going back.
+ */
+void
+wb_arena_init_growing(
+	struct wb_arena *arena,
+	size_t block_size)
+{
+	/* An arena like any other, until it holds enough for a larger block. */
+	wb_arena_init(arena, block_size);
+	arena->growing = 1;
 }
 
 /*
@@ -354,13 +376,25 @@ arena_add_block(
 	struct wb_arena_block *block;
 	size_t capacity;
 	size_t header;
+#if !ARENA_EXACT
+	size_t grown;
+#endif
 
 #if ARENA_EXACT
 	/* Under the sanitizer a block holds one piece and nothing beyond it. */
 	capacity = size;
 #else
-	/* A piece larger than a block gets a block of exactly its size. */
+	/* A growing arena takes as much as it holds already, within the largest block. */
 	capacity = arena->block_size;
+	if (arena->growing) {
+		grown = wb_arena_bytes(arena);
+		if (grown > ARENA_LARGEST_BLOCK)
+			grown = ARENA_LARGEST_BLOCK;
+		if (grown > capacity)
+			capacity = grown;
+	}
+
+	/* A piece larger than a block gets a block of exactly its size. */
 	if (size > capacity)
 		capacity = size;
 #endif
