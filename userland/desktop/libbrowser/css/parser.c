@@ -5293,8 +5293,11 @@ parser_pseudo(
 		if ((simple->pseudo == CSS_PSEUDO_NATIVE_LOOK || simple->pseudo == CSS_PSEUDO_FULLSCREEN_ANCESTOR) && !parser_user_agent)
 			return EINVAL;
 
-		/* What a pseudo-element draws has no focus of its own, so the focus of the element it is in does not reach it. */
-		if (parser_after != 0 &&
+		/*
+		 * What a pseudo-element draws has no focus of its own, so the focus of the element it is in does not reach it
+		 * (a ::part() is an element, which has).
+		 */
+		if (parser_after != 0 && parser_after != PARSER_AFTER_PART + 1 &&
 		    (simple->pseudo == CSS_PSEUDO_FOCUS ||
 		     simple->pseudo == CSS_PSEUDO_FOCUS_VISIBLE ||
 		     simple->pseudo == CSS_PSEUDO_FOCUS_WITHIN))
