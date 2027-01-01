@@ -36,8 +36,13 @@ HTML
 
 # check LABEL PAGE OPTION STEPS PATTERN: the events the steps make, in a line, against a pattern of the shell's.
 check() {
-	events=$(timeout 60 "$browser" --run $3 --settle-ms=1000 --steps="$4" "$work/$2.html" 2>/dev/null |
-	    sed -n 's/^EV //p' | tr '\n' ';')
+	timeout 60 "$browser" --run $3 --settle-ms=1000 --steps="$4" "$work/$2.html" > "$work/log" 2>&1
+	status=$?
+	events=$(sed -n 's/^EV //p' "$work/log" | tr '\n' ';')
+	if [ "$status" -ne 0 ]; then
+		echo "FAIL: $1: the browser ended with $status"
+		failures=$((failures + 1))
+	fi
 	case $events in
 	$5)
 		;;
@@ -67,6 +72,20 @@ for (const type of ['play', 'pause', 'seeking'])
 </script>
 HTML
 
+# vanish NAME WORK: a page of the video where a script does WORK as soon as a drag has begun, and each release is told.
+vanish() {
+	page "$1" 'width:640px;height:360px'
+	cat >> "$work/$1.html" <<HTML
+<div style="height:500px"></div>
+<script>
+const video = v;
+let begun = false;
+v.addEventListener('seeking', () => { if (!begun) { begun = true; $2; console.log('EV done'); } });
+addEventListener('mouseup', () => console.log('EV up ' + video.isConnected + ' ' + video.controls));
+</script>
+HTML
+}
+
 page exact 'width:640px;height:360px'
 page tall 'width:640px;height:480px'
 page wide 'width:900px;height:360px'
@@ -93,6 +112,15 @@ check 'a drag past the start' exact --no-fullscreen 'down:400,337;move:5,337;up:
 check 'a drag of a video that plays' exact --no-fullscreen 'click:331,100;down:100,337;move:300,337;up:300,337' \
     'play;pause;seeking 1.9;*seeking 8.9;play;'
 check 'a drag of an audio' audio --no-fullscreen 'down:150,27;move:200,27;up:200,27' 'seeking 1.2;*seeking 3.9;'
+
+# A script that takes the video, its controls or its file away ends the drag: the moves seek no more, and the release and a later press are safe.
+vanish removed 'v.remove()'
+vanish bare 'v.controls = false'
+vanish emptied 'v.removeAttribute("src"); v.load()'
+twice='down:100,337;move:200,337;move:300,337;up:300,337;down:100,337;move:200,337;up:200,337'
+check 'a drag of a video that is taken out' removed --no-fullscreen "$twice" 'seeking 1.9;done;up false true;up false true;'
+check 'a drag of a video whose controls go' bare --no-fullscreen "$twice" 'seeking 1.9;done;up true false;up true false;'
+check 'a drag of a video whose file goes' emptied --no-fullscreen "$twice" 'seeking 1.9;done;up true true;up true true;'
 
 if [ "$failures" -eq 0 ]; then
 	echo "$name: PASS"
