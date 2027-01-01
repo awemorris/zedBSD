@@ -703,6 +703,80 @@ test_edge_stays(void)
 	check(test_fixed_y == 0, "along the edge only", (double)test_fixed_y);
 }
 
+/* How far in from the edge two fingers land (tenths of a millimetre), and whether they are at it. */
+struct edge_place {
+	const char *name;
+	int32_t first;
+	int32_t second;
+	int at_edge;
+};
+
+/* Both fingers within 10 mm of the edge, or one within 6 mm, are at it. */
+static const struct edge_place edge_places[8] = {
+	{ "both 1 mm in", 10, 10, 1 },
+	{ "3 and 5 mm in", 31, 50, 1 },
+	{ "both 9 mm in", 90, 90, 1 },
+	{ "both 10 mm in", 100, 100, 1 },
+	{ "5 and 20 mm in", 50, 200, 1 },
+	{ "9 and 12 mm in", 90, 120, 0 },
+	{ "both 11 mm in", 110, 110, 0 },
+	{ "both 25 mm in", 250, 250, 0 }
+};
+
+/* One touch of two fingers landed at a place by an edge: they rest there for rest_ms, move 20 mm inward in ten reports and lift. */
+static void
+edge_place_touch(
+	const struct edge_case *edge,
+	const struct edge_place *place,
+	unsigned rest_ms)
+{
+	unsigned step;
+
+	begin(1);
+	finger_down(0, 400, edge->start + edge->way * place->first);
+	finger_down(1, 500, edge->start + edge->way * place->second);
+	report();
+	test_now += rest_ms;
+	for (step = 0U; step < 10U; step++)
+		move_both(0, edge->way * 20);
+	lift_two();
+}
+
+/* Where the fingers landed says whether their rest makes the edge's swipe; without a rest they scroll by all their travel wherever they landed. */
+static void
+test_edge_places(void)
+{
+	const struct edge_place *place;
+	const struct edge_case *edge;
+	char name[128];
+	unsigned index;
+	unsigned side;
+
+	for (side = 0U; side < 2U; side++) {
+		edge = &edge_cases[side];
+		for (index = 0U; index < 8U; index++) {
+			place = &edge_places[index];
+
+			/* After a rest of 0.6 s. */
+			edge_place_touch(edge, place, 600U);
+			snprintf(name, sizeof(name), "%s edge, %s, rested", edge->name, place->name);
+			if (place->at_edge) {
+				check(test_begins == 1U && test_gesture == edge->gesture, name, (double)test_gesture);
+				check(test_scrolls == 0U, name, (double)test_scrolls);
+			} else {
+				check(test_begins == 0U, name, (double)test_gesture);
+				check(test_notches_y * edge->way == -8, name, (double)test_notches_y);
+			}
+
+			/* At once. */
+			edge_place_touch(edge, place, 0U);
+			snprintf(name, sizeof(name), "%s edge, %s, at once", edge->name, place->name);
+			check(test_begins == 0U, name, (double)test_gesture);
+			check(test_notches_y * edge->way == -8, name, (double)test_notches_y);
+		}
+	}
+}
+
 /* While App Home shows a swipe down from the top edge without a rest is its swipe down, as from anywhere on the pad; one up scrolls. */
 static void
 test_edge_home(void)
@@ -758,6 +832,7 @@ main(void)
 	test_seat();
 	test_edge_rests();
 	test_edge_stays();
+	test_edge_places();
 	test_edge_home();
 	test_edge_sides();
 
