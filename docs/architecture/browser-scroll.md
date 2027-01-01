@@ -8,6 +8,18 @@ The page holds its own scroll in `struct page` (device pixels); an element holds
 pixels). The view takes the page's place when a script moved it. The person's scrolls (wheel, keys, scrollbar, a
 selection's drag, the program's placement) all go through `page_set_scroll(..., user = 1)`.
 
+## Which scroller a person's scroll moves
+
+`page_scroll_find` (`page/frame-load.c`) walks from a node through the elements around it, then its document, then what
+is around the frame, and takes the first scroller that can move that way; when none can, the page's own scroll is next.
+A scroller whose `overscroll-behavior` is `contain` or `none` on the axis of the scroll ends the walk even at its end
+(`state.kept`), and the root element's does so for a frame's document. A wheel and a key then move nothing. A gesture of
+fingers or a touch pad belongs to that scroller (`state.keeper`, `BROWSER_SCROLL_TARGET_INNER`): it stays at its end and
+follows a move back. `BROWSER_SCROLL_TARGET_HELD` does not keep the page still, since the program moves the page for it.
+
+A key starts that walk at the focused element, whatever it is (a form control's own keys never come here), or while
+nothing has the focus at what was pressed last (`input_scroll_start`, `page/input.c`).
+
 ## A scroll under way
 
 `struct page_scroll_motion` (`page/scroll-motion.c`) is one scroller moving: an element, or the document node, whose

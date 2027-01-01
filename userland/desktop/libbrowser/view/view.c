@@ -4323,11 +4323,15 @@ view_scroll_choose(
 					scroller = page_scroll_find(view->page, node, (double)dx, (double)dy, &state);
 
 				/*
-				 * The page's own scroll may still be the page's to stop: a wheel over a frame of another agent, or one a
-				 * listener may cancel.  A scroller that keeps the scroll to itself holds it too: the page is not to move.
+				 * One that keeps the scroll to itself (overscroll-behavior) is the gesture's too: it stays at its end, a
+				 * move back moves it, and nothing around it moves.
 				 */
+				if (scroller == NULL && state.kept)
+					scroller = state.keeper;
+
+				/* The page's own scroll may still be the page's to stop: a wheel over a frame of another agent, or one a listener may cancel. */
 				if (scroller == NULL) {
-					if (framed || state.kept) {
+					if (framed) {
 						held = 1;
 					} else if (!blank && target != NULL) {
 						held = target->document != view->page->document || bind_wheel_held(page_input_window(view->page, target), target);
@@ -17505,7 +17509,7 @@ view_key_default(
 	if (named != VIEW_KEY_TAB && named != VIEW_KEY_ENTER && page_key_edits(view->page, key, shift))
 		return 0;
 
-	/* A scroller around what has the keys takes a key's scroll before the page does (not from a form field). */
+	/* A scroller around what has the keys takes a key's scroll before the page does, from a form field too. */
 	step = page_scroll_key_step(view->page, key, shift);
 	if (step != PAGE_SCROLL_NONE) {
 		/* It is found on the page as it is laid out now. */
