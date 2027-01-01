@@ -5924,9 +5924,10 @@ page_image_marks_list(
  * drawn needs none of them; the page's thread renewing a scene reads the
  * records of its live items again (paint_scene_renew), which a tree of the
  * page points at (the renewal comes only while the layout the list was made
- * of stands, and a picture waiting for its pixels is not an inline svg one).
- * Not while a work is lent, a list is built or a layout is verified: their
- * boxes and items are not all the page's yet.
+ * of stands).  Not while a work is lent, a list is built, a layout is
+ * verified or an iframe's tree is held on a stack (frame_cache_busy): their
+ * boxes and items are not all the page's yet (a later layout's sweep frees
+ * what this one leaves).
  */
 void
 page_images_sweep(
@@ -5941,7 +5942,7 @@ page_images_sweep(
 	size_t kept;
 	size_t svg;
 
-	if (page->lending != 0 || page->painting != 0 || page->gate_verifying || page->animations_syncing)
+	if (page->lending != 0 || page->painting != 0 || page->frame_cache_busy != 0 || page->gate_verifying || page->animations_syncing)
 		return;
 	if (page->images_svg_count <= page->images_svg_kept * 2U + IMAGES_SWEEP_SLACK)
 		return;

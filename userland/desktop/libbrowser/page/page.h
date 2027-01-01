@@ -1676,7 +1676,7 @@ struct page {
 	unsigned cookie_watchers;
 	/* The painted documents of the page's iframes, the last ones made (struct frame_cache_entry *, each allocated on its own). */
 	struct wb_vector frame_cache;
-	/* Non-zero while an entry of frame_cache is held on a stack (page_frames_prune lets none go). */
+	/* Non-zero while an entry of frame_cache, or a tree for one, is held on a stack (page_frames_prune lets none go, page_images_sweep no picture). */
 	unsigned frame_cache_busy;
 	/* The paint_generation page_frames_prune last let go of the frames no painting since asked for. */
 	uint64_t frames_pruned;
