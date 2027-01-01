@@ -232,7 +232,13 @@ backing_claim_prepare_inode(
 		}
 	}
 
-	/* Rejects every reserved mutation that aliases the file or volume. */
+	/*
+	 * Rejects every reserved mutation that aliases the file or volume.
+	 *
+	 * A write the file system makes itself does not count: it goes on beside
+	 * a claim that is preparing just the same when it begins after it, and
+	 * the publication of the extents refuses one that touches them.
+	 */
 	for (mutation = mutation_list; mutation != NULL; mutation = mutation->next) {
 		/* A keyed mutation of the same file conflicts. */
 		if (mutation->key_valid &&
@@ -243,6 +249,7 @@ backing_claim_prepare_inode(
 
 		/* A raw mutation inside the volume conflicts. */
 		if (!mutation->key_valid &&
+		    !mutation->filesystem &&
 		    mutation->range_valid &&
 		    range_overlap(&volume, &mutation->range)) {
 			error = EBUSY;
