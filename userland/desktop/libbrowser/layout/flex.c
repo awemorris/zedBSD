@@ -4199,7 +4199,9 @@ flex_picture_main(
 	layout_unit cross;
 	float ratio;
 	int error;
+	struct layout_natural natural;
 	int sideways;
+	int svg;
 	const struct img_bitmap *picture;
 
 	/* The picture's own ratio, or none. */
@@ -4208,6 +4210,9 @@ flex_picture_main(
 		return 0;
 	ratio = 0.0f;
 	picture = layout_replaced_picture(child);
+	svg = layout_svg_natural(child, &natural);
+	if (svg)
+		picture = NULL;
 	if (picture != NULL && picture->view_ratio > 0.0f)
 		ratio = picture->view_ratio;
 	else if (picture != NULL && picture->width > 0 && picture->height > 0 && (row || !picture->no_ratio))

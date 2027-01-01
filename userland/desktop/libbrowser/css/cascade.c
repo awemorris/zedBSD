@@ -1910,7 +1910,7 @@ static double cascade_math_measure(void *context, int unit, double number);
 static int cascade_sets_font(int property);
 static float cascade_zoom_factor(struct css_engine *engine, const struct css_style *style, const struct css_style *parent, const struct cascade_match *matches, size_t count, int *has_pending);
 static void cascade_zoom_scale_inherited(struct css_style *style, float factor);
-static int cascade_svg_sides(struct css_engine *engine, struct css_style *style, const struct cascade_match *matches, size_t count, struct wb_arena *scratch);
+static void cascade_svg_natural(struct css_style *style, const struct cascade_match *matches, size_t count);
 static int cascade_scheme_tokens(const struct css_style *style, const struct css_declaration *declaration, struct wb_arena *texts, struct wb_vector *tokens);
 static int cascade_color_scheme_early(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const struct cascade_match *matches, size_t count, struct wb_arena *scratch);
 static int cascade_color_early(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const struct cascade_match *matches, size_t count, struct wb_arena *scratch);
@@ -2155,7 +2155,6 @@ static int cascade_host_matches(struct css_engine *engine, struct dom_element *e
 static struct dom_element *cascade_previous_element(struct dom_element *element);
 static struct dom_element *cascade_next_element(struct dom_element *element);
 static void cascade_apply(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const struct css_declaration *declaration);
-static void cascade_svg_side_taken(struct css_style *style, int property);
 static int cascade_margin_property(int property, int writing_mode, int direction, int sideways);
 static void cascade_inherit(struct css_engine *engine, struct css_style *style, const struct css_style *parent, int property);
 static const struct css_spaced_color *cascade_spaced_find(const struct css_spaced_color *list, int slot);
@@ -9967,8 +9966,7 @@ cascade_compute(
 		error = cascade_color_scheme_early(engine, style, parent, matches, list.count, &scratch);
 	if (error == 0)
 		error = cascade_color_early(engine, style, parent, matches, list.count, &scratch);
-	if (error == 0)
-		error = cascade_svg_sides(engine, style, matches, list.count, &scratch);
+	cascade_svg_natural(style, matches, list.count);
 	if (error == 0)
 		error = cascade_resolve_pending(engine, style, parent != NULL ? parent->color : 0xff000000U, 0, &list, &scratch);
 	if (engine->work.times != NULL) {
@@ -10280,13 +10278,11 @@ cascade_compute(
 		cascade_apply(engine, style, parent, applied->declaration);
 		engine->work.apply_tree = NULL;
 
-		/* A presentational hint that gives the width or the height a length holds that side until a later value takes it. */
-		if (applied->context == 0U && applied->declaration->value.kind == CSS_VALUE_LENGTH) {
-			if (applied->declaration->property == CSS_PROP_WIDTH)
-				style->svg_side_hinted |= 1;
-			if (applied->declaration->property == CSS_PROP_HEIGHT)
-				style->svg_side_hinted |= 2;
-		}
+		/* A length that a presentational hint gives the width or the height is an <svg>'s natural size too, whatever takes the side later. */
+		if (applied->context == 0U && applied->declaration->property == CSS_PROP_WIDTH && style->width.unit == CSS_UNIT_PX)
+			style->svg_natural[0] = style->width;
+		if (applied->context == 0U && applied->declaration->property == CSS_PROP_HEIGHT && style->height.unit == CSS_UNIT_PX)
+			style->svg_natural[1] = style->height;
 
 		/* View transition names and classes belong to the tree they are declared in: a shadow tree's are not the document's. */
 		if (applied->tree != NULL && applied->declaration->property == CSS_PROP_VIEW_TRANSITION_NAME)
@@ -15390,6 +15386,7 @@ cascade_hint_svg_length(
 	size_t last;
 	size_t index;
 	uint16_t unit;
+	int sized;
 	int error;
 
 	/* Trims the ASCII whitespace around the value. */
@@ -15411,6 +15408,18 @@ cascade_hint_svg_length(
 	/* An empty value is not a hint. */
 	if (first == last)
 		return 0;
+
+	/* A width or a height below zero is nothing (a percentage below zero is no hint). */
+	sized = strcmp(property, "width") == 0 || strcmp(property, "height") == 0;
+	if (sized && last - first > 1U && vm_string_at(value, first) == '-' && vm_string_at(value, last - 1U) != '%') {
+		unit = vm_string_at(value, first + 1U);
+		if ((unit >= '0' && unit <= '9') || unit == '.') {
+			error = cascade_hint_ascii(units, property);
+			if (error == 0)
+				error = cascade_hint_ascii(units, ":0px;");
+			return error;
+		}
+	}
 
 	/* A value with a unit, a percent sign or a keyword is given to the CSS parser as it is. */
 	for (index = first; index < last; index++) {
@@ -20956,121 +20965,34 @@ cascade_scheme_tokens(
 	return 0;
 }
 
-/*
- * Keeps the pixels an element's width and height attribute hints give through var(), from a unitless number or a length in
- * px: for an <svg> they are its natural size, whatever the CSS widths say.  A side whose var() gives anything else is marked.
- */
-static int
-cascade_svg_sides(
-	struct css_engine *engine,
+/* Starts an element's natural size (css_style.svg_natural): none, and nothing on a side whose presentational hint waits for var(), until the hint gives a length. */
+static void
+cascade_svg_natural(
 	struct css_style *style,
 	const struct cascade_match *matches,
-	size_t count,
-	struct wb_arena *scratch)
+	size_t count)
 {
-	struct css_declaration expanded[CASCADE_EXPANSION_MAX];
 	const struct css_declaration *declaration;
-	struct css_parse parse;
-	struct wb_vector tokens;
-	struct cascade_subst_ctx ctx;
 	size_t index;
-	size_t made;
 	int side;
-	int error;
-	float pixels;
 
-	/* No side waits for var() until a hint says so. */
-	style->svg_side[0] = 0.0f;
-	style->svg_side[1] = 0.0f;
-	style->svg_side_hinted = 0;
-
-	/* The value parser's context: the heap's names, calculations in the scratch arena. */
-	parse.heap = engine->heap;
-	parse.arena = scratch;
-	parse.quirks = 0;
-
-	/* Reads each width and height hint that waits for var(), in cascade order, so the later one of a side wins. */
-	wb_vector_init(&tokens, sizeof(struct css_token));
-	error = cascade_subst_start(&ctx, scratch);
-	if (error != 0)
-		return error;
-	for (index = 0; index < count; index++) {
-		/* Only a presentational hint. */
-		if (matches[index].context != 0U)
-			continue;
-		declaration = matches[index].declaration;
-		if (declaration->property != CSS_PROP_PENDING)
-			continue;
-
-		/* Only of a width or a height. */
-		if (declaration->pending_property == CSS_PROP_WIDTH)
-			side = 0;
-		else if (declaration->pending_property == CSS_PROP_HEIGHT)
-			side = 1;
-		else
-			continue;
-
-		/* A side that waits for var() has nothing until its value turns out to be a number or a length. */
-		style->svg_side[side] = -1.0f;
-
-		/* The value with the element's custom properties, read as a number that is not negative (a calc() of numbers too). */
-		cascade_subst_reset(&ctx);
-		wb_vector_clear(&tokens);
-		made = 0;
-		error = cascade_substitute(engine, style->custom, style->custom, declaration->raw, declaration->raw_count, 0, scratch, &ctx, &tokens);
-		if (error == ENOMEM)
-			break;
-
-		/* A reference that cannot be substituted gives the side nothing. */
-		if (error != 0) {
-			error = 0;
-			continue;
-		}
-		error = css_parse_property(&parse, CSS_PROP_FLEX_GROW, tokens.items, tokens.count, expanded, &made);
-		if (error == ENOMEM)
-			break;
-
-		/* A number is the pixels. */
-		pixels = 0.0f;
-		if (error == 0 && made == 1U && expanded[0].value.kind == CSS_VALUE_NUMBER) {
-			pixels = expanded[0].value.number;
-		} else {
-			/* A value that is no number is read as a length, of which one in pixels counts. */
-			made = 0;
-			error = css_parse_property(&parse, CSS_PROP_WIDTH, tokens.items, tokens.count, expanded, &made);
-			if (error == ENOMEM)
-				break;
-			if (error == 0 && made == 1U && expanded[0].value.kind == CSS_VALUE_LENGTH && expanded[0].value.unit == CSS_DUNIT_PX)
-				pixels = expanded[0].value.number;
-		}
-
-		/* Anything else, and a size that is not above nothing, leaves the side marked as given nothing. */
-		if (pixels > 0.0f)
-			style->svg_side[side] = pixels;
-		error = 0;
+	/* No side has a length yet. */
+	for (side = 0; side < 2; side++) {
+		style->svg_natural[side].unit = CSS_UNIT_AUTO;
+		style->svg_natural[side].value = 0;
+		style->svg_natural[side].offset = 0;
 	}
 
-	/* The substituted tokens are no longer needed. */
-	wb_vector_release(&tokens);
-
-	/* Reports that there was no memory. */
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the sides hold the pixels the hints gave. */
-	return 0;
-}
-
-/* Takes the width or the height (a physical property) from the presentational hint that held it: a later value sets it. */
-static void
-cascade_svg_side_taken(
-	struct css_style *style,
-	int property)
-{
-	if (property == CSS_PROP_WIDTH)
-		style->svg_side_hinted &= ~1;
-	if (property == CSS_PROP_HEIGHT)
-		style->svg_side_hinted &= ~2;
+	/* The hints of a width or a height that wait for var(). */
+	for (index = 0; index < count; index++) {
+		declaration = matches[index].declaration;
+		if (matches[index].context != 0U || declaration->property != CSS_PROP_PENDING)
+			continue;
+		if (declaration->pending_property == CSS_PROP_WIDTH)
+			style->svg_natural[0].unit = CSS_UNIT_PX;
+		if (declaration->pending_property == CSS_PROP_HEIGHT)
+			style->svg_natural[1].unit = CSS_UNIT_PX;
+	}
 }
 
 /*
@@ -30479,7 +30401,6 @@ cascade_apply(
 	/* The CSS-wide keywords. */
 	value = &declaration->value;
 	property = cascade_margin_property(declaration->property, style->writing_mode, style->direction, style->writing_sideways);
-	cascade_svg_side_taken(style, property);
 
 	/* An outline-style the declarations set, other than a revert or a revert-layer that nothing below answers, replaces the focus ring. */
 	if (property == CSS_PROP_OUTLINE_STYLE && !(value->kind == CSS_VALUE_UNSET && value->keyword != 0))
@@ -37339,7 +37260,6 @@ cascade_animation_others(
 			if (mixed) {
 				cascade_svg_target(style, NULL, group);
 				cascade_text_target(style, NULL, group);
-				cascade_svg_side_taken(style, cascade_margin_property(group, style->writing_mode, style->direction, style->writing_sideways));
 				continue;
 			}
 
