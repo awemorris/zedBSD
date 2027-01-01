@@ -26,7 +26,7 @@
  *    -fsanitize=address,undefined -fno-sanitize-recover=all \
  *    -include tests/host-getprogname.h \
  *    tests/top-process-host-test.c userland/base/common/command.c \
- *    -o <out> && <out>
+ *    userland/base/ps/state.c -o <out> && <out>
  *
  * The last line is "top-process-host-test: PASS".
  */
@@ -38,6 +38,9 @@
 #undef main
 
 #include <stdarg.h>
+
+/* The memory of the fake machine: 1 GiB. */
+#define FAKE_MEMORY	(1024ULL * 1024U * 1024U)
 
 /* The number of checks that failed. */
 static unsigned failures;
@@ -59,6 +62,8 @@ static void check_remember(size_t total);
 static void check_match(const char *what, size_t previous_total, size_t previous_step, size_t current_total,
     size_t current_step);
 static void check_draw(size_t total);
+static void check_memory(void);
+static void check_memory_line(const char *text, size_t index, const char *expected);
 static void forget(void);
 
 /* The fake kernel: the processes of the system device. */
@@ -70,6 +75,7 @@ ioctl(
 {
 	struct process_info *process;
 	struct vm_statistics *vm;
+	struct system_process_memory *usage;
 	va_list ap;
 	void *argument;
 	size_t index;
@@ -83,7 +89,23 @@ ioctl(
 	if (request == KERN_SYSTEM_GET_VMSTAT) {
 		vm = argument;
 		memset(vm, 0, sizeof(*vm));
+		vm->physical_total = FAKE_MEMORY;
 		return 0;
+	}
+
+	/* The memory of the first process; the second has ended, and the third's is not told. */
+	if (request == KERN_SYSTEM_GET_PROCESS_MEMORY) {
+		usage = argument;
+		if (usage->pid == fake_pid(0) && usage->flags == 0) {
+			usage->valid = KERN_SYSTEM_PROCESS_MEMORY_HAS_RESIDENT;
+			usage->resident = FAKE_MEMORY / 8U;
+			usage->shared = FAKE_MEMORY / 64U;
+			return 0;
+		}
+		if (usage->pid == fake_pid(2))
+			return 0;
+		errno = ENOENT;
+		return -1;
 	}
 
 	/* The process after an ID, or the end. */
@@ -172,6 +194,9 @@ main(
 	check_draw(257);
 	check_draw(1000);
 	check_draw(5000);
+
+	/* The memory columns. */
+	check_memory();
 
 	/* Reports the result. */
 	if (failures != 0) {
@@ -493,4 +518,79 @@ check_draw(
 	snprintf(what, sizeof(what), "draw N=%zu sample", total);
 	check_number(what, top_previous_count, total);
 	free(text);
+}
+
+/*
+ * The memory columns of a draw: an eighth and a sixty-fourth of 1 GiB and
+ * 12.5 %, and "-" for a process that ended and for one whose memory the
+ * kernel does not tell.
+ */
+static void
+check_memory(
+	void)
+{
+	FILE *memory;
+	FILE *saved;
+	char *text;
+	size_t length;
+
+	/* Draws three processes into memory. */
+	fake_total = 3;
+	fake_calls = 0;
+	fake_fail_at = 0;
+	forget();
+	text = NULL;
+	length = 0;
+	memory = open_memstream(&text, &length);
+	if (memory == NULL)
+		abort();
+	saved = stdout;
+	stdout = memory;
+	draw(0, 1);
+	fflush(stdout);
+	stdout = saved;
+	fclose(memory);
+
+	/* Each process's line. */
+	check_memory_line(text, 0, "128M 16M 12.5");
+	check_memory_line(text, 1, "- - -");
+	check_memory_line(text, 2, "- - -");
+	free(text);
+}
+
+/* Checks RES, SHR and %MEM of the line of one process, found by its command. */
+static void
+check_memory_line(
+	const char *text,
+	size_t index,
+	const char *expected)
+{
+	char command[32];
+	char actual[64];
+	char fields[3][16];
+	const char *end;
+	const char *line;
+	int matched;
+
+	checks++;
+
+	/* Finds the line that ends with the command. */
+	snprintf(command, sizeof(command), " cmd%zu\n", index);
+	end = strstr(text, command);
+	if (end == NULL) {
+		failures++;
+		printf("FAIL: no line of process %zu\n", index);
+		return;
+	}
+	line = end;
+	while (line > text && line[-1] != '\n')
+		line--;
+
+	/* PID USER PR NI VIRT RES SHR S %CPU %MEM. */
+	matched = sscanf(line, "%*s %*s %*s %*s %*s %15s %15s %*s %*s %15s", fields[0], fields[1], fields[2]);
+	snprintf(actual, sizeof(actual), "%s %s %s", fields[0], fields[1], fields[2]);
+	if (matched != 3 || strcmp(actual, expected) != 0) {
+		failures++;
+		printf("FAIL: process %zu has \"%s\", not \"%s\"\n", index, actual, expected);
+	}
 }

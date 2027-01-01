@@ -74,8 +74,20 @@ static size_t top_previous_count;
 /* When the last sample was taken, on the monotonic clock. */
 static struct timespec top_previous_time;
 
+/*
+ * The memory columns of one process as they are written: the sizes, and
+ * the share of the machine's memory.  Each is "-" when the kernel does not
+ * tell it.
+ */
+struct top_memory {
+	char resident[16];
+	char shared[16];
+	char share[16];
+};
+
 static void draw(int fd, int batch);
 static int snapshot(int fd, struct process_info **p, size_t *n);
+static void memory_text(int fd, int32_t pid, uint64_t total, struct top_memory *text);
 static int grow(void **items, size_t *capacity, size_t element_size, size_t wanted);
 static void human(uint64_t bytes, char out[16]);
 static const char *user_name(uid_t uid, char b[16]);
@@ -206,6 +218,7 @@ draw(
 	struct vm_statistics vm;
 	struct vm_commit_statistics commit;
 	struct process_info *p;
+	struct top_memory memory;
 	struct timespec now;
 	double elapsed;
 	uint64_t ticks;
@@ -297,11 +310,13 @@ draw(
 	for (i = 0; i < count; i++) {
 		u = user_name(p[i].uid, ub);
 		human(p[i].virtual_bytes, virt);
+		memory_text(fd, p[i].pid, vm.physical_total, &memory);
 		ticks = p[i].cpu_ticks;
-		printf("%7d %-8.8s  20   0 %7s      0      0 %c %5.1f  0.0 "
+		printf("%7d %-8.8s  20   0 %7s %6s %6s %c %5.1f %4s "
 		       "%3llu:%02llu.%02llu %s\n",
-		       p[i].pid, u, virt, state_letter(&p[i]),
-		       cpu_percent(&p[i], elapsed, &cursor),
+		       p[i].pid, u, virt, memory.resident, memory.shared,
+		       state_letter(&p[i]),
+		       cpu_percent(&p[i], elapsed, &cursor), memory.share,
 		       (unsigned long long)(ticks / KERN_PROCESS_TIMES_HZ / 60U),
 		       (unsigned long long)(ticks / KERN_PROCESS_TIMES_HZ % 60U),
 		       (unsigned long long)(ticks % KERN_PROCESS_TIMES_HZ * 100U / KERN_PROCESS_TIMES_HZ),
@@ -313,6 +328,49 @@ draw(
 	/* This draw's CPU times are what the next one measures from. */
 	cpu_remember(p, count, &now);
 	free(p);
+}
+
+/*
+ * Writes the memory columns of one process from the counts the kernel
+ * keeps.  A process that ended since the snapshot, and a kernel without the
+ * request, leave them not known.
+ */
+static void
+memory_text(
+	int fd,
+	int32_t pid,
+	uint64_t total,
+	struct top_memory *text)
+{
+	struct system_process_memory memory;
+	double share;
+	int status;
+
+	/* Starts with nothing known. */
+	(void)snprintf(text->resident, sizeof(text->resident), "-");
+	(void)snprintf(text->shared, sizeof(text->shared), "-");
+	(void)snprintf(text->share, sizeof(text->share), "-");
+
+	/* Asks for the counts, which takes the kernel no walk of the pages. */
+	memset(&memory, 0, sizeof(memory));
+	memory.pid = pid;
+	memory.version = KERN_SYSTEM_PROCESS_MEMORY_VERSION;
+	memory.struct_size = sizeof(memory);
+	status = ioctl(fd, KERN_SYSTEM_GET_PROCESS_MEMORY, &memory);
+	if (status != 0)
+		return;
+	if ((memory.valid & KERN_SYSTEM_PROCESS_MEMORY_HAS_RESIDENT) == 0)
+		return;
+
+	/* The sizes. */
+	human(memory.resident, text->resident);
+	human(memory.shared, text->shared);
+
+	/* The share of the machine's memory. */
+	if (total == 0)
+		return;
+	share = 100.0 * (double)memory.resident / (double)total;
+	(void)snprintf(text->share, sizeof(text->share), "%.1f", share);
 }
 
 /*
