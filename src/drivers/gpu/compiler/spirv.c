@@ -1599,8 +1599,8 @@ static void drv_gpu_spirv_descriptor_copy(struct drv_gpu_spirv_id *record, const
 static uint32_t drv_gpu_spirv_descriptor_operand(uint32_t opcode, uint32_t count);
 static int drv_gpu_spirv_lower_elements(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_lower_query_lod(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t offset);
-static uint32_t drv_gpu_spirv_image_uniform(struct drv_gpu_spirv_parser *parser, uint32_t set, uint32_t binding);
-static uint32_t drv_gpu_spirv_resource_image_uniform(struct drv_gpu_spirv_parser *parser, const struct drv_gpu_spirv_id *image);
+static uint32_t drv_gpu_spirv_image_uniform(struct drv_gpu_spirv_parser *parser, uint32_t set, uint32_t binding, uint32_t format);
+static uint32_t drv_gpu_spirv_resource_image_uniform(struct drv_gpu_spirv_parser *parser, const struct drv_gpu_spirv_id *image, const struct drv_gpu_spirv_id *type);
 static uint32_t drv_gpu_spirv_consecutive(struct drv_gpu_spirv_parser *parser, const uint32_t *values, uint32_t count);
 static int drv_gpu_spirv_image_params(struct drv_gpu_spirv_parser *parser, const struct drv_gpu_spirv_id *type, uint32_t coordinate_id, const uint32_t *word, uint32_t count, uint32_t operands, uint32_t *params, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_lower_image_read(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t offset);

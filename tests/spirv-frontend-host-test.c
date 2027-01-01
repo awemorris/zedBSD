@@ -92,6 +92,7 @@ static int test_inline_doubling(void);
 static int test_valid_composites(void);
 static int test_switch_outside_loop(void);
 static int test_implicit_level(int compute, int bias);
+static int test_image_formats(void);
 
 /* The opcodes the modules here use. */
 #define T_OP_EXT_INST_IMPORT 11U
@@ -126,6 +127,7 @@ static int test_implicit_level(int compute, int bias);
 #define T_OP_COPY_OBJECT 83U
 #define T_OP_FADD 129U
 #define T_OP_IMAGE_SAMPLE_IMPLICIT_LOD 87U
+#define T_OP_IMAGE_READ 98U
 #define T_OP_SELECTION_MERGE 247U
 #define T_OP_LABEL 248U
 #define T_OP_SWITCH 251U
@@ -251,6 +253,8 @@ main(
 		failed |= test_implicit_level(0, 0);
 	if (only == 0 || only == 19)
 		failed |= test_implicit_level(0, 1);
+	if (only == 0 || only == 20)
+		failed |= test_image_formats();
 
 	/* Any failure fails the test. */
 	if (failed != 0) {
@@ -1048,4 +1052,88 @@ test_implicit_level(
 		name = "a fragment sample keeps its implicit level";
 	}
 	return report(name, outcome.error == 0 && passed, &outcome);
+}
+
+/*
+ * Two storage images of one binding, RGBA8 (not read) and R32F (read): the
+ * read took the first one's uniform and so its format.
+ */
+static int
+test_image_formats(void)
+{
+	struct drv_gpu_compile_diagnostic diagnostic;
+	struct drv_gpu_shader_ir *ir;
+	struct module m;
+	struct outcome outcome;
+	struct fragment f;
+	uint32_t image[2];
+	uint32_t pointer[2];
+	uint32_t variable[2];
+	uint32_t si;
+	uint32_t iv2;
+	uint32_t c0;
+	uint32_t at;
+	uint32_t loaded;
+	uint32_t texel;
+	uint32_t format;
+	uint32_t index;
+
+	/* The ids, then the decorations: both variables at set 0, binding 3. */
+	fragment_start(&m, &f);
+	for (index = 0U; index < 2U; index++) {
+		image[index] = module_id(&m);
+		pointer[index] = module_id(&m);
+		variable[index] = module_id(&m);
+		module_ins(&m, T_OP_DECORATE, 3U, variable[index], 34U, 0U);
+		module_ins(&m, T_OP_DECORATE, 3U, variable[index], 33U, 3U);
+	}
+
+	/* The two images (SPIR-V formats Rgba8 and R32f) and the texel's place. */
+	si = module_id(&m);
+	iv2 = module_id(&m);
+	c0 = module_id(&m);
+	at = module_id(&m);
+	module_ins(&m, T_OP_TYPE_INT, 3U, si, 32U, 1U);
+	module_ins(&m, T_OP_TYPE_VECTOR, 3U, iv2, si, 2U);
+	module_ins(&m, T_OP_CONSTANT, 3U, si, c0, 0U);
+	module_ins(&m, T_OP_CONSTANT_COMPOSITE, 4U, iv2, at, c0, c0);
+	module_ins(&m, T_OP_TYPE_IMAGE, 8U, image[0], f.fl, 1U, 0U, 0U, 0U, 2U, 4U);
+	module_ins(&m, T_OP_TYPE_IMAGE, 8U, image[1], f.fl, 1U, 0U, 0U, 0U, 2U, 3U);
+	for (index = 0U; index < 2U; index++) {
+		module_ins(&m, T_OP_TYPE_POINTER, 3U, pointer[index], 0U, image[index]);
+		module_ins(&m, T_OP_VARIABLE, 3U, pointer[index], variable[index], 0U);
+	}
+
+	/* Reads the second image. */
+	fragment_body(&m, &f);
+	loaded = module_id(&m);
+	texel = module_id(&m);
+	module_ins(&m, T_OP_LOAD, 3U, image[1], loaded, variable[1]);
+	module_ins(&m, T_OP_IMAGE_READ, 4U, f.v4, texel, loaded, at);
+	module_ins(&m, T_OP_STORE, 2U, f.out, texel);
+	fragment_epilogue(&m);
+
+	/* The format of the uniform the read names: VK_FORMAT_R32_SFLOAT is 100. */
+	ir = NULL;
+	format = 0U;
+	memset(&diagnostic, 0, sizeof(diagnostic));
+	memset(&outcome, 0, sizeof(outcome));
+	live_bytes = 0U;
+	limit_bytes = T_LIMIT_BYTES;
+	outcome.error = drv_gpu_shader_parse_features(m.word,
+						      m.count,
+						      DRV_GPU_STAGE_FRAGMENT,
+						      DRV_GPU_SPIRV_FEATURES_GHCI,
+						      &ir,
+						      &diagnostic);
+	outcome.reason = diagnostic.reason;
+	if (ir != NULL) {
+		for (index = 0U; index < ir->instruction_count; index++) {
+			if (ir->instructions[index].op == DRV_GPU_IR_IMAGE_READ)
+				format = ir->uniforms[ir->instructions[index].location].format;
+		}
+		drv_gpu_shader_ir_free(ir);
+	}
+	free(m.word);
+	return report("an image read uses its own declaration's format", outcome.error == 0 && format == 100U, &outcome);
 }

@@ -78,6 +78,15 @@ vulkan_context_jobs_usable(
 	return VK_TRUE;
 }
 
+/* The device is one of Vulkan 1.0, whose extensions ask for everything they depend on. */
+uint32_t
+vulkan_physical_version(
+	struct VkPhysicalDevice_T *target)
+{
+	(void)target;
+	return VK_API_VERSION_1_0;
+}
+
 /* The Vulkan 1.1 and 1.2 feature records are not asked of this renderer. */
 void
 vulkan_core11_features(

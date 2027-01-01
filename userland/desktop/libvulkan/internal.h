@@ -1343,6 +1343,10 @@ uint32_t
 vulkan_device_version(
 	struct VkDevice_T *device);
 
+uint32_t
+vulkan_physical_version(
+	struct VkPhysicalDevice_T *physical);
+
 void
 vulkan_command_begin(
 	struct vulkan_writer *writer,
