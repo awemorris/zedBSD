@@ -28,6 +28,7 @@
 #include <hal/hal.h>
 
 /* Forward declarations. */
+static int page_fault_is_bus(int error);
 static int fault_fpe_code(uintptr_t vector, uintptr_t error_code);
 
 /*
@@ -51,6 +52,7 @@ kernel_user_fault_handler(
 	uint32_t required;
 	int signo;
 	int page_fault_error;
+	int bus;
 	int send_error;
 	int withdrawn;
 	int result;
@@ -130,7 +132,8 @@ kernel_user_fault_handler(
 		signo = SIGILL;
 		break;
 	case HAL_TRAP_CAUSE_PAGE_FAULT:
-		if (page_fault_error == ENXIO)
+		bus = page_fault_is_bus(page_fault_error);
+		if (bus != 0)
 			signo = SIGBUS;
 		else
 			signo = SIGSEGV;
@@ -242,6 +245,29 @@ kernel_sys_fault_handler(
 
 	/* Failed: the HAL prints the registers and stops. */
 	return HAL_TRAP_RET_FAILED;
+}
+
+/* Reports whether a page fault failed for what is behind the mapping, not for the mapping itself. */
+static int
+page_fault_is_bus(
+	int error)
+{
+	/* The mapping stands, but the file's data or its storage cannot be had. */
+	switch (error) {
+	case ENXIO:
+	case ENOSPC:
+	case EDQUOT:
+	case EROFS:
+	case EFBIG:
+	case EIO:
+	case EBUSY:
+		return 1;
+	default:
+		break;
+	}
+
+	/* Every other failure is of the address or the access. */
+	return 0;
 }
 
 /*
