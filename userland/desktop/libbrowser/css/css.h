@@ -1081,6 +1081,31 @@ enum css_white_space {
 /* The two parts of a white-space value. */
 #define CSS_WHITE_SPACE_COLLAPSE_MASK	3
 
+/* The bits of text-box-trim: the edges of a block's text that are trimmed. */
+enum css_text_box_trim {
+	CSS_TEXT_BOX_TRIM_NONE = 0,
+	CSS_TEXT_BOX_TRIM_START = 1,
+	CSS_TEXT_BOX_TRIM_END = 2,
+	CSS_TEXT_BOX_TRIM_BOTH = 3
+};
+
+/*
+ * The metrics text-box-edge names.  A style keeps the one over the text and
+ * the one under it (both auto for auto), and css_text_box_edge_pair packs them.
+ */
+enum css_text_box_edge {
+	CSS_TEXT_BOX_EDGE_AUTO,
+	CSS_TEXT_BOX_EDGE_TEXT,
+	CSS_TEXT_BOX_EDGE_CAP,
+	CSS_TEXT_BOX_EDGE_EX,
+	CSS_TEXT_BOX_EDGE_ALPHABETIC
+};
+
+/* text-box-edge as one number: the metric over the text in the low bits, the one under it above them. */
+#define CSS_TEXT_BOX_EDGE_PAIR(over, under)	((over) | ((under) << 4))
+#define CSS_TEXT_BOX_EDGE_OVER(pair)		((pair) & 0xf)
+#define CSS_TEXT_BOX_EDGE_UNDER(pair)		((pair) >> 4)
+
 /* The values of text-wrap-style. */
 enum css_text_wrap_style {
 	CSS_TEXT_WRAP_STYLE_AUTO,
@@ -3113,6 +3138,9 @@ struct css_style {
 	int widows_target;
 	int white_space;
 	int text_wrap_style;
+	/* text-box-trim (css_text_box_trim bits; not inherited) and text-box-edge (CSS_TEXT_BOX_EDGE_PAIR; inherited). */
+	int text_box_trim;
+	int text_box_edge;
 	/* text-spacing-trim (css_text_spacing_trim). */
 	uint8_t text_spacing_trim;
 	/* The keyword properties of enum css_hint: all but the first (resize) are inherited. */
