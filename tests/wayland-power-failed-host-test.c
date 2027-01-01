@@ -757,6 +757,150 @@ test_still(
 	greeter_style = 0U;
 }
 
+/* Whether a part of the login screen is inside the output and clear of Restart and Shut Down. */
+static int
+test_clear(
+	const struct greeter_layout *layout,
+	const int32_t *rect)
+{
+	/* A part that does not show. */
+	if (rect[2] == 0)
+		return 1;
+
+	/* Inside the output. */
+	if (rect[0] < 0 || rect[1] < 0)
+		return 0;
+	if (rect[0] + rect[2] > (int32_t)test_server.width || rect[1] + rect[3] > (int32_t)test_server.height)
+		return 0;
+
+	/* Above the buttons, or at the left of them. */
+	if (rect[1] + rect[3] > layout->restart[1] && rect[0] + rect[2] > layout->restart[0])
+		return 0;
+	return 1;
+}
+
+/* Whether all the parts of the login screen's card that take a press are clear (test_clear). */
+static int
+test_card_clear(
+	const struct greeter_layout *layout)
+{
+	unsigned index;
+	int clear;
+
+	/* The field, Log In and the link's line. */
+	clear = test_clear(layout, layout->field) && test_clear(layout, layout->login) && test_clear(layout, layout->link);
+
+	/* The rows, the styles and the keys. */
+	for (index = 0U; index < layout->row_count; index++)
+		clear = clear && test_clear(layout, layout->rows[index]);
+	for (index = 0U; index < layout->style_count; index++)
+		clear = clear && test_clear(layout, layout->styles[index]);
+	for (index = 0U; index < layout->key_count; index++)
+		clear = clear && test_clear(layout, layout->keys[index].rect);
+	return clear;
+}
+
+/* Presses the row after the selected user's (step 1) or before it (-1); nothing where there is none. */
+static void
+test_next_row(
+	int step)
+{
+	struct greeter_layout layout;
+	unsigned index;
+	int next;
+
+	/* The selected user's row, and the one next to it. */
+	greeter_layout(&test_server, &layout);
+	for (index = 0U; index < layout.row_count; index++) {
+		if (layout.row_users[index] == greeter_selected)
+			break;
+	}
+	next = (int)index + step;
+	if (next < 0 || next >= (int)layout.row_count)
+		return;
+	test_tap(layout.rows[next]);
+}
+
+/*
+ * Three to eight users on small screens: what takes a press is inside the
+ * output and clear of the power buttons, the selected user has a row, and
+ * presses on the rows reach every user; with room, every user has a row.
+ */
+static void
+test_rows(
+	void)
+{
+	static const int32_t sizes[][2] = {
+		{ 512, 300 }, { 640, 360 }, { 640, 400 }, { 800, 480 }, { 853, 480 }, { 853, 533 }, { 960, 540 }, { 960, 600 },
+		{ 1024, 600 }, { 1097, 617 }, { 300, 512 }, { 400, 640 }, { 412, 853 }, { 1280, 720 }, { 1280, 800 }, { 1920, 1080 }
+	};
+	static const unsigned styles[] = { KL_BACKEND_STYLE_PASSWORD, KL_BACKEND_STYLE_PIN };
+	struct greeter_layout layout;
+	char what[96];
+	unsigned index;
+	unsigned style;
+	unsigned users;
+	unsigned user;
+	unsigned seen;
+	int clear;
+	int shown;
+
+	/* Each size, with the password typed on a keyboard and with the PIN's keypad. */
+	for (index = 0U; index < 2U * sizeof(sizes) / sizeof(sizes[0]); index++) {
+		style = styles[index % 2U];
+		for (users = 3U; users <= GREETER_USERS; users++) {
+			test_face(sizes[index / 2U], users, 0U, style);
+			test_server.capabilities = GREETER_SEAT_KEYBOARD;
+			for (user = 0U; user < users; user++) {
+				snprintf(greeter_users[user].name, sizeof(greeter_users[user].name), "user%u", user);
+				snprintf(greeter_users[user].shown, sizeof(greeter_users[user].shown), "User %u", user);
+			}
+
+			/* Each user selected: everything is clear, and one of the rows is the user's. */
+			clear = 1;
+			shown = 1;
+			for (greeter_selected = 0U; greeter_selected < users; greeter_selected++) {
+				greeter_layout(&test_server, &layout);
+				clear = clear && test_card_clear(&layout) && layout.row_count >= 2U;
+				seen = 0U;
+				for (user = 0U; user < layout.row_count; user++) {
+					if (layout.row_users[user] == greeter_selected)
+						seen++;
+				}
+				shown = shown && seen == 1U;
+			}
+			snprintf(what, sizeof(what), "rows: %dx%d, %u users, style %u: clear of the edges and the buttons", (int)test_server.width, (int)test_server.height, users, style);
+			test_check(clear, what);
+			snprintf(what, sizeof(what), "rows: %dx%d, %u users, style %u: the selected user has one row", (int)test_server.width, (int)test_server.height, users, style);
+			test_check(shown, what);
+
+			/* A large screen has every user's row, in order. */
+			if (sizes[index / 2U][1] >= 720 && sizes[index / 2U][0] >= 1280)
+				test_check(layout.row_count == users && layout.row_users[0] == 0U && layout.row_users[users - 1U] == users - 1U, "rows: a large screen shows every user");
+
+			/* Presses on the rows go from the first user to the last. */
+			greeter_selected = 0U;
+			for (user = 1U; user < users; user++)
+				test_next_row(1);
+			snprintf(what, sizeof(what), "rows: %dx%d, %u users, style %u: presses reach the last user", (int)test_server.width, (int)test_server.height, users, style);
+			test_check(greeter_selected == users - 1U, what);
+
+			/* And back to the first: up a row, or past the last one where only two show. */
+			greeter_layout(&test_server, &layout);
+			for (user = 1U; user < users && layout.row_count > 2U; user++)
+				test_next_row(-1);
+			if (layout.row_count == 2U)
+				test_next_row(1);
+			snprintf(what, sizeof(what), "rows: %dx%d, %u users, style %u: presses come back to the first user", (int)test_server.width, (int)test_server.height, users, style);
+			test_check(greeter_selected == 0U, what);
+		}
+	}
+
+	/* As the other cases found it. */
+	greeter_styles = 0U;
+	greeter_style = 0U;
+}
+
 /*
  * A PIN the chip did not judge: the words by what is left, on the login and
  * the lock screen; a PIN that cannot be used goes from the styles; a busy
@@ -839,6 +983,7 @@ main(
 	test_lines();
 	test_covered();
 	test_still();
+	test_rows();
 	test_pin_refused();
 
 	/* The count, and failure when a check failed. */
