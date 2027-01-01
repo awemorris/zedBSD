@@ -161,6 +161,9 @@ static const struct stty_mode stty_modes[] = {
 #ifdef ECHOCTL
 	{"echoctl", STTY_LOCAL, ECHOCTL, ECHOCTL, 1},
 #endif
+#ifdef ECHOKE
+	{"echoke", STTY_LOCAL, ECHOKE, ECHOKE, 1},
+#endif
 	{NULL, 0, 0, 0, 0}
 };
 
@@ -847,8 +850,12 @@ field_value(
 }
 
 /*
- * Sets sane: modes for an interactive terminal and the usual control
- * characters, keeping the speeds, the character size and the parity.
+ * Sets sane: the modes and the control characters a terminal starts with,
+ * and BRKINT, which getty adds for a login.
+ *
+ * The speeds, the character size and the parity are those of the line, and
+ * are kept.  The rest must agree with the kernel's own settings of a new
+ * terminal (tty_default_termios() of src/kern/tty/tty.c).
  */
 static void
 set_sane(
@@ -858,12 +865,18 @@ set_sane(
 
 	/* The modes. */
 	settings->c_cflag |= CREAD;
-	settings->c_iflag &= ~(IGNBRK | INLCR | IGNCR | IXOFF | IXANY);
+	settings->c_iflag &= ~(IGNBRK | IGNPAR | PARMRK | INPCK | ISTRIP | INLCR | IGNCR | IXOFF | IXANY);
 	settings->c_iflag |= BRKINT | ICRNL | IXON;
 	settings->c_oflag &= ~(OCRNL | ONOCR | ONLRET | OFILL | OFDEL | NLDLY | CRDLY | TABDLY | BSDLY | VTDLY | FFDLY);
 	settings->c_oflag |= OPOST | ONLCR;
 	settings->c_lflag &= ~(ECHONL | NOFLSH | TOSTOP);
 	settings->c_lflag |= ISIG | ICANON | IEXTEN | ECHO | ECHOE | ECHOK;
+#ifdef ECHOCTL
+	settings->c_lflag |= ECHOCTL;
+#endif
+#ifdef ECHOKE
+	settings->c_lflag &= ~ECHOKE;
+#endif
 
 	/* The control characters. */
 	for (character = stty_characters; character->name != NULL; character++)

@@ -21,6 +21,7 @@
 
 #include <drivers/disklabel/disklabel.h>
 #include <drivers/kapi/disk.h>
+#include <drivers/kapi/klog.h>
 #include <drivers/kapi/kmem.h>
 #include <drivers/kapi/partition.h>
 #include <uapi/errno.h>
@@ -100,6 +101,17 @@ kern_logf(
 	const char *format,
 	...)
 {
+	(void)format;
+}
+
+/* Their diagnostic records are not looked at either. */
+void
+kern_logf_debug(
+	enum kern_log_class log_class,
+	const char *format,
+	...)
+{
+	(void)log_class;
 	(void)format;
 }
 

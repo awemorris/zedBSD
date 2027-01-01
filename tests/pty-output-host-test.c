@@ -55,7 +55,9 @@ struct tty {
 	unsigned input_tail;
 	unsigned input_used;
 	unsigned line_used;
-	unsigned output_column;
+	struct tty_column output_column;
+	struct tty_column line_column;
+	unsigned line_shown;
 };
 
 struct pty_pair {
@@ -236,6 +238,25 @@ begin(unsigned oflag, unsigned filled, int reads)
 	delay_error = 0;
 }
 
+/*
+ * Types one byte of a line and takes it back as the erase character does,
+ * leaving the echo of the erasure in the result.
+ */
+static void
+erase_one(uint8_t byte, struct tty_input_result *result)
+{
+	unsigned before;
+
+	pair.slave.input[0] = byte;
+	pair.slave.input_head = 1;
+	pair.slave.input_used = 1;
+	pair.slave.line_shown = 1;
+	memset(result, 0, sizeof(*result));
+	before = tty_edit_column(&pair.slave);
+	tty_edit_remove_character_locked(&pair.slave);
+	tty_edit_show_taken_back_locked(&pair.slave, result, before);
+}
+
 static ssize_t
 send(struct file *file, const char *bytes, size_t size, int echo)
 {
@@ -260,17 +281,18 @@ test_erase(void)
 
 	begin(OPOST | ONLCR, 0, 1);
 	pair.slave.termios.c_lflag = ECHO | ECHOE | ECHOCTL;
-	pair.slave.output_column = 5;
-	memset(&result, 0, sizeof(result));
-	tty_echo_erase(&pair.slave, &result, 'a');
+	pair.slave.output_column.column = 5;
+	erase_one('a', &result);
 	CHECK(send(NULL, (const char *)result.echo, result.echo_length, 1) == 3);
 	CHECK(read_once("\b \b", 3));
-	CHECK(pair.slave.output_column == 4);
+	CHECK(pair.slave.output_column.column == 4);
+
+	/* An echo leaves the line shown as it is. */
+	CHECK(pair.slave.line_shown == 1U);
 
 	begin(OPOST | ONLCR, 0, 1);
 	pair.slave.termios.c_lflag = ECHO | ECHOE | ECHOCTL;
-	memset(&result, 0, sizeof(result));
-	tty_echo_erase(&pair.slave, &result, 0x01);
+	erase_one(0x01, &result);
 	(void)send(NULL, (const char *)result.echo, result.echo_length, 1);
 	CHECK(read_once("\b \b\b \b", 6));
 
@@ -280,6 +302,7 @@ test_erase(void)
 		pair.slave.termios.c_lflag = ECHO | ECHOE | ECHOKE;
 		pair.slave.input_used = 80U + index * 170U;
 		pair.slave.input_head = pair.slave.input_used;
+		pair.slave.line_shown = 1;
 		memset(pair.slave.input, 'x', sizeof(pair.slave.input));
 		memset(&result, 0, sizeof(result));
 		tty_kill_line_locked(&pair.slave, &result);
@@ -311,11 +334,11 @@ test_echo_full(void)
 	CHECK(pair.output_used == 4096U);
 
 	begin(OPOST, 4094U, 0);
-	pair.slave.output_column = 7;
+	pair.slave.output_column.column = 7;
 	sleep_error = EINTR;
 	(void)send(NULL, "\b \b", 3, 1);
 	CHECK(pair.output_used == 4094U);
-	CHECK(pair.slave.output_column == 7U);
+	CHECK(pair.slave.output_column.column == 7U);
 
 	/* A master that closed takes nothing. */
 	begin(OPOST, 4094U, 0);
@@ -331,16 +354,21 @@ test_write(void)
 {
 	struct file file = { 0 };
 
+	/* A program's write also leaves a line being edited not shown as typed. */
 	begin(OPOST | ONLCR, 0, 1);
+	pair.slave.line_shown = 1;
 	CHECK(send(&file, "ab\ncd", 5, 0) == 5);
 	CHECK(read_once("ab\r\ncd", 6));
-	CHECK(pair.slave.output_column == 2U);
+	CHECK(pair.slave.output_column.column == 2U);
+	CHECK(pair.slave.line_shown == 0U);
 
 	begin(0, 0, 1);
-	pair.slave.output_column = 9;
+	pair.slave.output_column.column = 9;
+	pair.slave.line_shown = 1;
 	CHECK(send(&file, "ab\ncd", 5, 0) == 5);
 	CHECK(read_once("ab\ncd", 5));
-	CHECK(pair.slave.output_column == 9U);
+	CHECK(pair.slave.output_column.column == 9U);
+	CHECK(pair.slave.line_shown == 0U);
 
 	/* An empty write does nothing. */
 	begin(OPOST, 0, 1);
@@ -357,14 +385,14 @@ test_nonblocking(void)
 	begin(OPOST | ONLCR, 4093U, 0);
 	CHECK(send(&file, "ab\ncd", 5, 0) == 2);
 	CHECK(pair.output_used == 4095U);
-	CHECK(pair.slave.output_column == 2U);
+	CHECK(pair.slave.output_column.column == 2U);
 
 	/* A newline does not go in by half. */
 	begin(OPOST | ONLCR, 4095U, 0);
-	pair.slave.output_column = 3;
+	pair.slave.output_column.column = 3;
 	CHECK(send(&file, "\nab", 3, 0) == -EAGAIN);
 	CHECK(pair.output_used == 4095U);
-	CHECK(pair.slave.output_column == 3U);
+	CHECK(pair.slave.output_column.column == 3U);
 	CHECK(sleep_count == 0U);
 
 	begin(OPOST | ONLCR, 4094U, 0);
@@ -395,12 +423,12 @@ test_blocking(void)
 	master_take(4096U);
 	CHECK(read_used == sizeof(text));
 	CHECK(memcmp(read_bytes, text, sizeof(text)) == 0);
-	CHECK(pair.slave.output_column == sizeof(text));
+	CHECK(pair.slave.output_column.column == sizeof(text));
 
 	begin(OPOST | ONLCR, 4000U, 0);
 	sleep_error = EINTR;
 	CHECK(send(&file, text, sizeof(text), 0) == 96);
-	CHECK(pair.slave.output_column == 96U);
+	CHECK(pair.slave.output_column.column == 96U);
 
 	begin(OPOST | ONLCR, 4096U, 0);
 	sleep_error = EINTR;
@@ -447,7 +475,7 @@ test_delay(void)
 	delay_error = EINTR;
 	CHECK(send(&file, "ab\bcd", 5, 0) == 3);
 	CHECK(read_used == 3U);
-	CHECK(pair.slave.output_column == 1U);
+	CHECK(pair.slave.output_column.column == 1U);
 
 	begin(OPOST | BS1, 0, 1);
 	(void)send(NULL, "\b \b", 3, 1);

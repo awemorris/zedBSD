@@ -788,6 +788,8 @@ validate_step(
 		break;
 	case WASM_OP_CALL:
 	case WASM_OP_CALL_INDIRECT:
+	case WASM_OP_RETURN_CALL:
+	case WASM_OP_RETURN_CALL_INDIRECT:
 		status = validate_step_call(validator);
 		break;
 	case WASM_OP_DROP:
@@ -1326,7 +1328,7 @@ validate_br_table(
 	return 0;
 }
 
-/* call and call_indirect. */
+/* call and call_indirect, and the same in the place of a return. */
 static int
 validate_step_call(
 	struct validator *validator)
@@ -1336,13 +1338,24 @@ validate_step_call(
 	struct validate_types takes;
 	struct validate_types gives;
 	uint32_t type;
+	uint32_t code;
 	uint8_t actual;
+	int indirect;
+	int tail;
+	int differs;
 	int status;
 
 	/* A direct call names a function; an indirect one a type and a table, and takes the index last. */
 	module = validator->module;
 	instruction = &validator->instruction;
-	if (instruction->info->code == WASM_OP_CALL) {
+	code = instruction->info->code;
+	indirect = 0;
+	if (code == WASM_OP_CALL_INDIRECT || code == WASM_OP_RETURN_CALL_INDIRECT)
+		indirect = 1;
+	tail = 0;
+	if (code == WASM_OP_RETURN_CALL || code == WASM_OP_RETURN_CALL_INDIRECT)
+		tail = 1;
+	if (indirect == 0) {
 		if (instruction->index >= module->function_count)
 			return wasm_reader_fail(&validator->reader, instruction->offset, "unknown function %u", (unsigned)instruction->index);
 
@@ -1352,7 +1365,7 @@ validate_step_call(
 			return wasm_reader_fail(&validator->reader, instruction->offset, "unknown table %u", (unsigned)instruction->second);
 
 		if (module->tables[instruction->second].element != WASM_TYPE_FUNCREF)
-			return wasm_reader_fail(&validator->reader, instruction->offset, "call_indirect needs a table of funcref");
+			return wasm_reader_fail(&validator->reader, instruction->offset, "%s needs a table of funcref", instruction->info->text);
 
 		type = instruction->index;
 		if (type >= module->type_count)
@@ -1361,7 +1374,17 @@ validate_step_call(
 
 	takes = validate_signature_types(module, type, 0);
 	gives = validate_signature_types(module, type, 1);
-	if (instruction->info->code == WASM_OP_CALL_INDIRECT) {
+
+	/* A call in the place of a return gives the function's results, so the callee's must be the same. */
+	if (tail != 0) {
+		differs = 1;
+		if (gives.count == validator->blocks[0].gives.count)
+			differs = memcmp(gives.types, validator->blocks[0].gives.types, gives.count);
+		if (differs != 0)
+			return wasm_reader_fail(&validator->reader, instruction->offset, "%s: tail call type error", instruction->info->text);
+	}
+
+	if (indirect != 0) {
 		status = validate_pop(validator, WASM_TYPE_I32, takes.count, &actual);
 		if (status != 0)
 			return status;
@@ -1371,6 +1394,12 @@ validate_step_call(
 	status = validate_pop_types(validator, takes);
 	if (status != 0)
 		return status;
+
+	/* Nothing after a call in the place of a return is run. */
+	if (tail != 0) {
+		validate_unreachable(validator);
+		return 0;
+	}
 
 	status = validate_push_types(validator, gives);
 	if (status != 0)

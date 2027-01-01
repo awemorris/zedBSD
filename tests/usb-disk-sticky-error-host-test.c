@@ -1730,6 +1730,17 @@ kern_logf(
 		repeats_said++;
 }
 
+void
+kern_logf_debug(
+	enum kern_log_class log_class,
+	const char *format,
+	...)
+{
+	/* The lines counted above are failures, which are never diagnostics. */
+	(void)log_class;
+	(void)format;
+}
+
 enum drv_usb_device_state
 drv_usb_device_state(
 	const struct drv_usb_device *device)

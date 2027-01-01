@@ -42,6 +42,7 @@
 #include <uapi/limits.h>
 #include <hal/hal.h>
 #include "kern/text-display.h"
+#include "tty-column.h"
 #include "tty-csi.h"
 #include "tty-input.h"
 #include "tty-line.h"
@@ -96,19 +97,19 @@
 #endif
 /*
  * The echo one input byte can produce.  An ordinary byte echoes at most two
- * characters; erasing a word or reprinting the line echoes up to six for each
- * byte of the line, so this covers a line of 256 bytes, and the echo of a
- * longer one is cut short (the line itself is kept whole).
+ * characters, rubbing out echoes three for each column taken back, and
+ * reprinting the line echoes up to two for each byte of the line; the echo of
+ * a line too long for this is cut short (the line itself is kept whole).
  */
 #define TTY_ECHO_MAX (256U * 6U + 4U)
 
 /*
- * The longest line the kill character can rub out under ECHOKE.  Rubbing
- * out a byte echoes up to six characters (two columns of caret notation,
- * three characters each), so this is what the echo's room, less its
- * reserve, takes.  A longer line is killed as ECHOK would, with a new line.
+ * The most columns that are rubbed out of the screen.  Rubbing out a column
+ * echoes three characters, so this is what the echo's room, less its reserve,
+ * takes.  A longer erasure starts a new screen line: the kill character as
+ * ECHOK would, and the others by showing what is left of the line again.
  */
-#define TTY_ECHO_KILL_RUBOUT_MAX ((TTY_ECHO_MAX - 4U) / 6U)
+#define TTY_ECHO_RUBOUT_MAX ((TTY_ECHO_MAX - 4U) / 3U)
 
 /*
  * The longest the last close of a serial port waits for the output it holds
@@ -182,7 +183,17 @@ struct tty {
 	unsigned literal_next;
 
 	/* The column the terminal's cursor is in, kept by the output processing. */
-	unsigned output_column;
+	struct tty_column output_column;
+
+	/*
+	 * The column the echo of the line being edited began in, and whether
+	 * the screen still shows that echo from there on.  The columns an
+	 * erasure takes back are counted from it.  A line that is not shown so
+	 * (a program wrote into it, say) is shown again when it is next
+	 * edited.  Both are set when the first byte of a line is typed.
+	 */
+	struct tty_column line_column;
+	unsigned line_shown;
 
 	/* Whether IXOFF has sent VSTOP and not yet VSTART, so the sender is stopped. */
 	unsigned input_stopped_sent;
@@ -539,14 +550,19 @@ static void tty_input_set_mark(uint8_t *marks, unsigned index, unsigned marked);
 static void tty_input_append_locked(struct tty *tty, uint8_t byte);
 static uint8_t tty_input_take_locked(struct tty *tty);
 static uint8_t tty_edit_last(const struct tty *tty);
-static uint8_t tty_edit_remove_last_locked(struct tty *tty);
+static void tty_edit_remove_last_locked(struct tty *tty);
 static void tty_end_line_locked(struct tty *tty, unsigned ends_file);
 static int tty_cc_matches(const struct tty *tty, unsigned index, uint8_t byte);
 static void tty_echo_append(struct tty_input_result *result, uint8_t byte);
+static unsigned tty_echo_form(const struct tty *tty, uint8_t byte, uint8_t *form);
 static void tty_echo_character(const struct tty *tty, struct tty_input_result *result, uint8_t byte);
-static void tty_echo_erase(const struct tty *tty, struct tty_input_result *result, uint8_t byte);
+static void tty_echo_rub_out(struct tty_input_result *result, unsigned columns);
 static void tty_echo_queue_full(const struct tty *tty, struct tty_input_result *result);
 static enum tty_edit_action tty_canonical_action(const struct tty *tty, uint8_t byte);
+static unsigned tty_edit_column(const struct tty *tty);
+static void tty_edit_remove_character_locked(struct tty *tty);
+static void tty_edit_reprint_locked(struct tty *tty, struct tty_input_result *result);
+static void tty_edit_show_taken_back_locked(struct tty *tty, struct tty_input_result *result, unsigned before);
 static void tty_erase_word_locked(struct tty *tty, struct tty_input_result *result);
 static void tty_kill_line_locked(struct tty *tty, struct tty_input_result *result);
 static void tty_canonical_byte_locked(struct tty *tty, uint8_t byte, int quoted, struct tty_input_result *result);
@@ -572,8 +588,8 @@ static ssize_t tty_backend_write(struct tty *tty, struct file *file, const void 
 static ssize_t tty_output_send(struct tty *tty, struct file *file, const uint8_t *bytes, size_t size, int echo);
 static int tty_output_nonblocking(struct file *file);
 static int tty_output_sleep(struct tty *tty, unsigned milliseconds);
-static void tty_output_snapshot(struct tty *tty, unsigned *oflag, unsigned *column);
-static void tty_output_set_column(struct tty *tty, unsigned oflag, unsigned column);
+static void tty_output_snapshot(struct tty *tty, unsigned *oflag, struct tty_column *column);
+static void tty_output_set_column(struct tty *tty, unsigned oflag, const struct tty_column *column, int echo);
 static ssize_t tty_output_console(struct tty *tty, struct file *file, const uint8_t *bytes, size_t size, int echo);
 static ssize_t tty_output_pty(struct tty *tty, struct pty_pair *pair, struct file *file, const uint8_t *bytes, size_t size, int echo);
 static int tty_send_control_now(struct tty *tty, uint8_t byte);
@@ -1075,6 +1091,10 @@ tty_input_feed(
 		tty_input_byte_locked(tty, byte, &result);
 	}
 
+	/* An echo that stopped output drops leaves the line not shown as typed. */
+	if (result.output_stopped && result.echo_length != 0)
+		tty->line_shown = 0;
+
 	spin_unlock_irqrestore(&tty->lock, irq);
 
 	/*
@@ -1355,7 +1375,7 @@ static void
 tty_output_snapshot(
 	struct tty *tty,
 	unsigned *oflag,
-	unsigned *column)
+	struct tty_column *column)
 {
 	unsigned long irq;
 
@@ -1373,18 +1393,21 @@ static void
 tty_output_set_column(
 	struct tty *tty,
 	unsigned oflag,
-	unsigned column)
+	const struct tty_column *column,
+	int echo)
 {
 	unsigned long irq;
 
-	/* Without OPOST the column is not kept, so there is nothing to record. */
-	if ((oflag & OPOST) == 0)
-		return;
-
-	/* Records the column under the lock that the flags are read under. */
+	/* Records what was sent under the lock that the flags are read under. */
 	irq = spin_lock_irqsave(&tty->lock);
 
-	tty->output_column = column;
+	/* A program's output moves the line away from where it was echoed. */
+	if (!echo)
+		tty->line_shown = 0;
+
+	/* Without OPOST the column is not kept, so there is nothing to record. */
+	if ((oflag & OPOST) != 0)
+		tty->output_column = *column;
 
 	spin_unlock_irqrestore(&tty->lock, irq);
 }
@@ -1410,7 +1433,7 @@ tty_output_console(
 	size_t pending_used;
 	size_t done;
 	unsigned oflag;
-	unsigned column;
+	struct tty_column column;
 	int nonblocking;
 	int error;
 
@@ -1434,7 +1457,7 @@ tty_output_console(
 		pending_used += step.length;
 
 		/* Records the column the cursor is left in. */
-		tty_output_set_column(tty, oflag, column);
+		tty_output_set_column(tty, oflag, &column, echo);
 
 		/* An echo and a file that must not sleep do not wait out a delay. */
 		if (echo || step.delay_milliseconds == 0)
@@ -1490,8 +1513,8 @@ tty_output_pty(
 	size_t taken;
 	size_t done;
 	unsigned oflag;
-	unsigned column;
-	unsigned next_column;
+	struct tty_column column;
+	struct tty_column next_column;
 	unsigned delay;
 	int nonblocking;
 	int error;
@@ -1540,7 +1563,7 @@ tty_output_pty(
 		}
 
 		/* The run is on its way, so the column moves with it. */
-		tty_output_set_column(tty, oflag, column);
+		tty_output_set_column(tty, oflag, &column, echo);
 		done += taken;
 		if (delay == 0)
 			continue;
@@ -1579,7 +1602,7 @@ tty_output_port(
 	struct tty_output_step step;
 	size_t done;
 	unsigned oflag;
-	unsigned column;
+	struct tty_column column;
 	int nonblocking;
 	int unkicked;
 	int error;
@@ -1617,7 +1640,7 @@ tty_output_port(
 		}
 
 		/* The byte is on its way, so the column moves with it. */
-		tty_output_set_column(tty, oflag, column);
+		tty_output_set_column(tty, oflag, &column, echo);
 		done++;
 
 		/* An echo and a file that must not sleep do not wait out a delay. */
@@ -2366,7 +2389,7 @@ tty_port_quiet_locked(
 	tty->hungup = 0;
 	tty->output_stopped = 0;
 	tty->output_stopped_by_ixon = 0;
-	tty->output_column = 0;
+	kern_memset(&tty->output_column, 0, sizeof(tty->output_column));
 	tty->input_stopped_sent = 0;
 }
 
@@ -2631,9 +2654,9 @@ tty_port_register(
 
 	/* Tells which node is which port. */
 	if (description->detail != NULL)
-		kern_logf("%s: %s %s\n", name, tp->driver, tp->detail);
+		kern_logf_debug(KERN_LOG_CLASS_USB, "%s: %s %s\n", name, tp->driver, tp->detail);
 	else
-		kern_logf("%s: %s\n", name, tp->driver);
+		kern_logf_debug(KERN_LOG_CLASS_USB, "%s: %s\n", name, tp->driver);
 
 	/* Succeeded: the port is a terminal. */
 	*result = tp;
@@ -2992,7 +3015,7 @@ tty_port_release(
 	spin_unlock_irqrestore(&tty_port_registry_lock, registry_irq);
 
 	/* Tells which node went. */
-	kern_logf("%s: removed\n", name);
+	kern_logf_debug(KERN_LOG_CLASS_USB, "%s: removed\n", name);
 }
 
 /*
@@ -4794,19 +4817,13 @@ tty_edit_last(
 }
 
 /* Takes back the last byte of the line being edited, which is not empty. */
-static uint8_t
+static void
 tty_edit_remove_last_locked(
 	struct tty *tty)
 {
-	uint8_t erased;
-
 	/* Frees the newest slot of the queue. */
 	tty->input_head = (tty->input_head + TTY_INPUT_MAX - 1U) % TTY_INPUT_MAX;
 	tty->input_used--;
-	erased = tty->input[tty->input_head];
-
-	/* Reports the byte taken back, for the echo that rubs it out. */
-	return erased;
 }
 
 /*
@@ -4863,6 +4880,32 @@ tty_echo_append(
 	}
 }
 
+/*
+ * Gives the bytes a typed byte is echoed as, and reports how many: a control
+ * character is caret notation under ECHOCTL, and every other byte is itself.
+ */
+static unsigned
+tty_echo_form(
+	const struct tty *tty,
+	uint8_t byte,
+	uint8_t *form)
+{
+	/* A control byte other than the newline and the tab shows as two characters. */
+	if ((tty->termios.c_lflag & ECHOCTL) != 0 &&
+	    ((byte < 0x20U && byte != '\n' && byte != '\t') || byte == 0x7fU)) {
+		form[0] = '^';
+		form[1] = (uint8_t)(byte + '@');
+		if (byte == 0x7fU)
+			form[1] = '?';
+
+		return 2U;
+	}
+
+	/* Succeeded: the byte is shown as it is. */
+	form[0] = byte;
+	return 1U;
+}
+
 /* Echoes a byte, showing a control character as caret notation. */
 static void
 tty_echo_character(
@@ -4870,40 +4913,32 @@ tty_echo_character(
 	struct tty_input_result *result,
 	uint8_t byte)
 {
-	if ((tty->termios.c_lflag & ECHOCTL) != 0 &&
-	    ((byte < 0x20U && byte != '\n' && byte != '\t') || byte == 0x7fU)) {
-		tty_echo_append(result, '^');
-		if (byte == 0x7fU)
-			tty_echo_append(result, '?');
-		else
-			tty_echo_append(result, (uint8_t)(byte + '@'));
-	} else {
-		tty_echo_append(result, byte);
-	}
+	uint8_t form[2];
+	unsigned length;
+	unsigned i;
+
+	/* Finds what the byte is shown as. */
+	length = tty_echo_form(tty, byte, form);
+
+	/* Appends each byte of it. */
+	for (i = 0;
+	     i < length;
+	     i++)
+		tty_echo_append(result, form[i]);
 }
 
-/* Echoes the erasure of a byte, wiping both columns of caret notation. */
+/* Echoes the wiping of columns to the left of the cursor. */
 static void
-tty_echo_erase(
-	const struct tty *tty,
+tty_echo_rub_out(
 	struct tty_input_result *result,
-	uint8_t byte)
+	unsigned columns)
 {
-	unsigned width;
-
-	/* A control byte was echoed as two characters. */
-	if ((tty->termios.c_lflag & ECHOCTL) != 0 &&
-	    ((byte < 0x20U && byte != '\n' && byte != '\t') || byte == 0x7fU))
-		width = 2U;
-	else
-		width = 1U;
-
-	/* Rubs out each echoed column. */
-	while (width != 0) {
+	/* Each column is a backspace, a blank over it and a backspace. */
+	while (columns != 0) {
 		tty_echo_append(result, '\b');
 		tty_echo_append(result, ' ');
 		tty_echo_append(result, '\b');
-		width--;
+		columns--;
 	}
 }
 
@@ -4934,7 +4969,7 @@ tty_canonical_action(
 {
 	int matches;
 
-	/* VERASE takes back the last byte of the line. */
+	/* VERASE takes back the last character of the line. */
 	matches = tty_cc_matches(tty, VERASE, byte);
 	if (matches)
 		return TTY_EDIT_ERASE;
@@ -4974,20 +5009,176 @@ tty_canonical_action(
 	return TTY_EDIT_TEXT;
 }
 
+/*
+ * Counts the column the echo of the line being edited ends in, by running the
+ * echo of the whole line again through the output processing from the column
+ * it began in, without sending it.  Bytes at the end that finish no character
+ * take the column of a replacement.
+ */
+static unsigned
+tty_edit_column(
+	const struct tty *tty)
+{
+	struct tty_column at;
+	struct tty_output_step step;
+	unsigned oflag;
+	unsigned edit_length;
+	unsigned length;
+	unsigned offset;
+	unsigned i;
+	uint8_t form[2];
+	uint8_t byte;
+
+	/* The tab, the backspace and the return work only with the output processing on. */
+	oflag = tty->termios.c_oflag | OPOST;
+	at = tty->line_column;
+	edit_length = tty->input_used - tty->line_used;
+
+	/* Runs each byte of the line as its echo shows it. */
+	for (offset = 0;
+	     offset < edit_length;
+	     offset++) {
+		byte = tty->input[tty_input_index(tty, tty->line_used + offset)];
+		length = tty_echo_form(tty, byte, form);
+		for (i = 0;
+		     i < length;
+		     i++)
+			tty_output_process(oflag, &at, form[i], &step);
+	}
+
+	/* A character still waiting for bytes shows as one replacement. */
+	if (at.remaining != 0)
+		at.column++;
+
+	/* Succeeded: the column the echo of the line ends in. */
+	return at.column;
+}
+
+/*
+ * Takes back the last character of the line being edited, which is not
+ * empty, with every byte of it.  A character of no column, such as a
+ * combining mark, is taken with the one before it, since the screen cannot
+ * wipe the mark alone.
+ */
+static void
+tty_edit_remove_character_locked(
+	struct tty *tty)
+{
+	uint8_t bytes[4];
+	unsigned edit_length;
+	unsigned count;
+	unsigned taken;
+	unsigned columns;
+	unsigned i;
+
+	/* Takes characters until one with a column is gone or the line is empty. */
+	do {
+		edit_length = tty->input_used - tty->line_used;
+		count = edit_length;
+		if (count > sizeof(bytes))
+			count = sizeof(bytes);
+
+		/* Copies the end of the line, oldest first. */
+		for (i = 0;
+		     i < count;
+		     i++)
+			bytes[i] = tty->input[tty_input_index(tty, tty->line_used + edit_length - count + i)];
+
+		/* Finds how many of them the last character has, and takes them back. */
+		taken = tty_column_last_character(bytes, count, &columns);
+		for (i = 0;
+		     i < taken;
+		     i++)
+			tty_edit_remove_last_locked(tty);
+	} while (columns == 0 && tty->input_used != tty->line_used);
+}
+
+/*
+ * Starts a new screen line and echoes the line being edited on it, as VREPRINT
+ * does, so that the screen shows it from a known column again.  An echo too
+ * long for its room is cut short, and the screen then does not show the line.
+ */
+static void
+tty_edit_reprint_locked(
+	struct tty *tty,
+	struct tty_input_result *result)
+{
+	struct tty_output_step step;
+	unsigned edit_length;
+	unsigned offset;
+
+	/* The line begins where the newline leaves the cursor. */
+	tty->line_column = tty->output_column;
+	tty_output_process(tty->termios.c_oflag | OPOST, &tty->line_column, '\n', &step);
+	tty->line_shown = 1;
+
+	/* Echoes the newline and then each byte of the line. */
+	tty_echo_append(result, '\n');
+	edit_length = tty->input_used - tty->line_used;
+	for (offset = 0;
+	     offset < edit_length;
+	     offset++)
+		tty_echo_character(tty, result, tty->input[tty_input_index(tty, tty->line_used + offset)]);
+
+	/* A full echo may have lost the end of the line. */
+	if (result->echo_length == sizeof(result->echo))
+		tty->line_shown = 0;
+}
+
+/*
+ * Shows on the screen that the end of the line being edited was taken back
+ * (ECHOE); before is the column its echo ended in.  The columns are wiped
+ * where the screen shows the line as typed, and the line is shown again
+ * otherwise.
+ */
+static void
+tty_edit_show_taken_back_locked(
+	struct tty *tty,
+	struct tty_input_result *result,
+	unsigned before)
+{
+	unsigned after;
+
+	/* Nothing is shown unless the terminal echoes erasures. */
+	if ((tty->termios.c_lflag & (ECHO | ECHOE)) != (ECHO | ECHOE))
+		return;
+
+	/* A line the screen does not show as typed cannot be wiped where it was. */
+	if (!tty->line_shown) {
+		tty_edit_reprint_locked(tty, result);
+		return;
+	}
+
+	/* The echo ends further left now, unless what was taken had no column. */
+	after = tty_edit_column(tty);
+	if (before <= after)
+		return;
+
+	/* Too many columns to wipe: the line is shown again on a new row. */
+	if (before - after > TTY_ECHO_RUBOUT_MAX) {
+		tty_edit_reprint_locked(tty, result);
+		return;
+	}
+
+	/* Wipes the columns taken back. */
+	tty_echo_rub_out(result, before - after);
+}
+
 /* Takes back the trailing blanks of the line being edited, then the word before them. */
 static void
 tty_erase_word_locked(
 	struct tty *tty,
 	struct tty_input_result *result)
 {
-	unsigned rub_out;
+	unsigned before;
 	uint8_t last;
-	uint8_t erased;
 
-	/* Each byte taken back is rubbed out on the screen under ECHOE. */
-	rub_out = 0;
-	if ((tty->termios.c_lflag & (ECHO | ECHOE)) == (ECHO | ECHOE))
-		rub_out = 1;
+	/* An empty line has no word to take. */
+	if (tty->input_used == tty->line_used)
+		return;
+
+	/* The column the echo ends in before anything is taken. */
+	before = tty_edit_column(tty);
 
 	/* Takes back the blanks at the end of the line. */
 	while (tty->input_used != tty->line_used) {
@@ -4995,10 +5186,7 @@ tty_erase_word_locked(
 		if (last != ' ' && last != '\t')
 			break;
 
-		/* Takes the byte back and rubs it out. */
-		erased = tty_edit_remove_last_locked(tty);
-		if (rub_out)
-			tty_echo_erase(tty, result, erased);
+		tty_edit_remove_last_locked(tty);
 	}
 
 	/* Takes back the word before them, up to the previous blank. */
@@ -5007,19 +5195,19 @@ tty_erase_word_locked(
 		if (last == ' ' || last == '\t')
 			break;
 
-		/* Takes the byte back and rubs it out. */
-		erased = tty_edit_remove_last_locked(tty);
-		if (rub_out)
-			tty_echo_erase(tty, result, erased);
+		tty_edit_remove_last_locked(tty);
 	}
+
+	/* Wipes all of it from the screen at once. */
+	tty_edit_show_taken_back_locked(tty, result, before);
 }
 
 /*
  * Takes back the whole line being edited, as the kill character does.
  *
- * ECHOKE wipes the line from the screen a byte at a time, as the erase
- * character does, as long as the echo has room for it.  A line too long for
- * that is killed as ECHOK says.
+ * ECHOKE wipes the line's columns from the screen, as the erase character
+ * does, where the screen shows the line as typed and the echo has room for
+ * them.  Otherwise the line is killed as ECHOK says.
  */
 static void
 tty_kill_line_locked(
@@ -5027,29 +5215,40 @@ tty_kill_line_locked(
 	struct tty_input_result *result)
 {
 	unsigned lflag;
-	unsigned edit_length;
-	uint8_t erased;
+	unsigned start;
+	unsigned column;
+	unsigned columns;
+	int wipe;
 
-	/* The line being edited is what follows the completed lines. */
+	/* The column the line began in, past a replacement for a character that was cut short there. */
 	lflag = tty->termios.c_lflag;
-	edit_length = tty->input_used - tty->line_used;
+	start = tty->line_column.column;
+	if (tty->line_column.remaining != 0)
+		start++;
 
-	/* Rubs the line out of the screen, a byte at a time, when ECHOKE asks and the echo can hold it. */
+	/* The columns the echo of the line takes, counted while the line is whole. */
+	column = tty_edit_column(tty);
+	columns = 0;
+	if (column > start)
+		columns = column - start;
+
+	/* ECHOKE wipes a line the screen shows as typed, and an empty one needs no wiping. */
+	wipe = 0;
 	if ((lflag & (ECHO | ECHOKE)) == (ECHO | ECHOKE) &&
-	    edit_length <= TTY_ECHO_KILL_RUBOUT_MAX) {
-		while (tty->input_used != tty->line_used) {
-			erased = tty_edit_remove_last_locked(tty);
-			tty_echo_erase(tty, result, erased);
-		}
-
-		return;
-	}
+	    (tty->line_shown != 0 || tty->input_used == tty->line_used) &&
+	    columns <= TTY_ECHO_RUBOUT_MAX)
+		wipe = 1;
 
 	/* Takes back the whole line: the queue ends with the completed lines. */
 	tty->input_head = tty_input_index(tty, tty->line_used);
 	tty->input_used = tty->line_used;
-	if ((lflag & ECHOK) != 0)
+
+	/* Wipes the line's columns, or ends the row as ECHOK says. */
+	if (wipe) {
+		tty_echo_rub_out(result, columns);
+	} else if ((lflag & ECHOK) != 0) {
 		tty_echo_append(result, '\n');
+	}
 }
 
 /*
@@ -5071,10 +5270,9 @@ tty_canonical_byte_locked(
 	unsigned lflag;
 	unsigned edit_length;
 	unsigned ends_file;
-	unsigned index;
 	unsigned count;
+	unsigned before;
 	unsigned i;
-	uint8_t erased;
 	uint8_t bytes[TTY_INPUT_BYTES_MAX];
 
 	/* The line being edited is what follows the completed lines. */
@@ -5089,14 +5287,14 @@ tty_canonical_byte_locked(
 	/* Applies the byte to the line. */
 	switch (action) {
 	case TTY_EDIT_ERASE:
-		/* Takes back the last byte typed, when the line has one. */
+		/* Takes back the last character typed, when the line has one. */
 		if (edit_length == 0)
 			break;
 
-		/* Rubs the byte out on the screen under ECHOE. */
-		erased = tty_edit_remove_last_locked(tty);
-		if ((lflag & (ECHO | ECHOE)) == (ECHO | ECHOE))
-			tty_echo_erase(tty, result, erased);
+		/* Takes the character back and wipes its columns under ECHOE. */
+		before = tty_edit_column(tty);
+		tty_edit_remove_character_locked(tty);
+		tty_edit_show_taken_back_locked(tty, result, before);
 
 		break;
 	case TTY_EDIT_KILL:
@@ -5113,11 +5311,7 @@ tty_canonical_byte_locked(
 			break;
 
 		/* Starts a new screen line, then echoes each byte of the line. */
-		tty_echo_append(result, '\n');
-		for (i = 0; i < edit_length; i++) {
-			index = tty_input_index(tty, tty->line_used + i);
-			tty_echo_character(tty, result, tty->input[index]);
-		}
+		tty_edit_reprint_locked(tty, result);
 
 		break;
 	case TTY_EDIT_END_LINE:
@@ -5158,6 +5352,16 @@ tty_canonical_byte_locked(
 			tty_echo_queue_full(tty, result);
 			break;
 		}
+
+		/* The first byte of a line is echoed at the column the cursor is in now. */
+		if (edit_length == 0) {
+			tty->line_column = tty->output_column;
+			tty->line_shown = 1;
+		}
+
+		/* A byte not echoed, or queued twice and echoed once, leaves the line not shown as it is. */
+		if ((lflag & ECHO) == 0 || count != 1)
+			tty->line_shown = 0;
 
 		/* Adds the byte to the line; it is echoed once however many places it takes. */
 		for (i = 0;
@@ -5384,8 +5588,13 @@ tty_input_byte_locked(
 		if (result->signal_number != 0) {
 			result->signal_session = tty->session;
 			result->signal_pgrp = tty->foreground_pgrp;
-			if ((lflag & ECHO) != 0)
+			/* The character shows on the screen but is no part of a line kept under NOFLSH. */
+			if ((lflag & ECHO) != 0) {
 				tty_echo_character(tty, result, byte);
+				tty->line_shown = 0;
+			}
+
+			/* The signal discards what is typed, unless NOFLSH keeps it. */
 			if ((lflag & NOFLSH) == 0)
 				tty_flush_input_locked(tty);
 			result->notify = 1;
@@ -6237,6 +6446,11 @@ tty_ioctl_instance(
 		old_lflag = tty->termios.c_lflag;
 		tty->termios = termios_value;
 		tty_switch_mode_locked(tty, old_lflag);
+
+		/* The echo of a line being edited may not look as the new settings would make it. */
+		tty->line_shown = 0;
+
+		/* Lets the readers and writers look at the new settings. */
 		waitq_wake_all(&tty->read_waitq);
 		waitq_wake_all(&tty->write_waitq);
 		spin_unlock_irqrestore(&tty->lock, irq);
@@ -7518,6 +7732,9 @@ tty_input_literal_locked(
 		if ((lflag & ICANON) == 0)
 			waitq_wake_all(&tty->read_waitq);
 
+		/* Only the byte the error stands for is echoed, so the screen no longer shows the line as typed. */
+		tty->line_shown = 0;
+
 		/* Echoes the byte the error stands for. */
 		if ((lflag & ECHO) != 0)
 			tty_echo_character(tty, result, bytes[count - 1U]);
@@ -7667,7 +7884,7 @@ pty_master_open(
 	pair->slave.output_stopped = 0;
 	pair->slave.output_stopped_by_ixon = 0;
 	pair->slave.literal_next = 0;
-	pair->slave.output_column = 0;
+	kern_memset(&pair->slave.output_column, 0, sizeof(pair->slave.output_column));
 	pair->slave.input_stopped_sent = 0;
 
 	spin_unlock_irqrestore(&pair->slave.lock, irq);

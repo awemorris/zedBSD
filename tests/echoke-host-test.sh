@@ -6,7 +6,8 @@
 # tty.c cannot be built on the host, so this cuts out of it the functions that
 # take the line back and echo the wiping (tty_kill_line_locked and what it
 # calls) and the two macros that bound the echo, and builds
-# tests/echoke-host-test.c over them.
+# tests/echoke-host-test.c over them and the output processing of
+# src/kern/tty.
 #
 # Environment: TTY_C and TERMIOS_H name copies of src/kern/tty/tty.c and
 # include/uapi/termios.h to test (the mutation check uses them) and WORK a
@@ -30,7 +31,7 @@ termios = open(os.environ["TERMIOS_H"]).read()
 out = []
 
 # The values of the flags the kill looks at.
-for name in ("ECHO", "ECHOE", "ECHOK", "ECHOCTL", "ECHOKE"):
+for name in ("ECHO", "ECHOE", "ECHOK", "ECHOCTL", "ECHOKE", "OPOST", "ONLCR"):
     match = re.search(r"^#define " + name + r"\s+.*$", termios, re.M)
     if match is None:
         print("no flag " + name)
@@ -38,7 +39,7 @@ for name in ("ECHO", "ECHOE", "ECHOK", "ECHOCTL", "ECHOKE"):
     out.append(match.group(0))
 
 # The macros that bound the echo.
-for name in ("TTY_ECHO_MAX", "TTY_ECHO_KILL_RUBOUT_MAX"):
+for name in ("TTY_ECHO_MAX", "TTY_ECHO_RUBOUT_MAX"):
     match = re.search(r"^#define " + name + r" .*$", text, re.M)
     if match is None:
         print("no macro " + name)
@@ -46,8 +47,8 @@ for name in ("TTY_ECHO_MAX", "TTY_ECHO_KILL_RUBOUT_MAX"):
     out.append(match.group(0))
 
 # The functions: a definition starts at the type line before "name(" and ends at the first "}" in column 0.
-for name in ("tty_input_index", "tty_edit_remove_last_locked", "tty_echo_append",
-             "tty_echo_erase", "tty_kill_line_locked"):
+for name in ("tty_input_index", "tty_echo_append",
+             "tty_echo_form", "tty_echo_rub_out", "tty_edit_column", "tty_kill_line_locked"):
     marker = "\n" + name + "(\n"
     begin = text.find(marker)
     if begin < 0:
@@ -61,7 +62,9 @@ open(os.path.join(os.environ["WORK"], "extracted.h"), "w").write("\n".join(out) 
 PY
 cc -std=c99 -O1 -Wall -Wextra -Werror -Wno-unused-function \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -DKERN_UAPI_NATIVE -I"$ROOT/src" -I"$ROOT/include" \
     -DECHOKE_EXTRACTED="\"$WORK/extracted.h\"" \
-    "$ROOT/tests/echoke-host-test.c" -o "$WORK/test" >"$WORK/build.log" 2>&1 ||
+    "$ROOT/tests/echoke-host-test.c" "$ROOT/src/kern/tty/tty-output.c" "$ROOT/src/kern/tty/tty-column.c" \
+    -o "$WORK/test" >"$WORK/build.log" 2>&1 ||
 	{ cat "$WORK/build.log"; echo "echoke-host-test: FAIL (does not build)"; exit 1; }
 "$WORK/test"

@@ -1562,11 +1562,11 @@ update_link(
 	if (speed != gem->speed) {
 		/* Tells a pulled cable from a negotiated speed. */
 		if (speed == 0) {
-			kern_logf("gem: %s link down\n", gem->net->name);
+			kern_logf_debug(KERN_LOG_CLASS_NET, "gem: %s link down\n", gem->net->name);
 		} else if (link.full_duplex) {
-			kern_logf("gem: %s link up %u Mbps full duplex\n", gem->net->name, speed);
+			kern_logf_debug(KERN_LOG_CLASS_NET, "gem: %s link up %u Mbps full duplex\n", gem->net->name, speed);
 		} else {
-			kern_logf("gem: %s link up %u Mbps half duplex\n", gem->net->name, speed);
+			kern_logf_debug(KERN_LOG_CLASS_NET, "gem: %s link up %u Mbps half duplex\n", gem->net->name, speed);
 		}
 
 		/* Retimes the transmit clock of a board that clocks it for the speed. */

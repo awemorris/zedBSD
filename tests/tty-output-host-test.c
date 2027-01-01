@@ -15,7 +15,8 @@
  *
  * Build and run from the top of the tree:
  *   cc -std=c99 -O2 -Wall -Wextra -Werror -DKERN_UAPI_NATIVE -Isrc -Iinclude \
- *      src/kern/tty/tty-output.c tests/tty-output-host-test.c \
+ *      src/kern/tty/tty-output.c src/kern/tty/tty-column.c \
+ *      tests/tty-output-host-test.c \
  *      -o build/tmp/tty-output-host-test
  *   build/tmp/tty-output-host-test
  */
@@ -45,6 +46,8 @@ static void test_newline(void);
 static void test_carriage_return(void);
 static void test_tab(void);
 static void test_column(void);
+static void test_text(const char *what, const char *text, unsigned column, unsigned expected_column);
+static void test_characters(void);
 static void test_timed_delay(void);
 static void test_fill(void);
 
@@ -61,6 +64,7 @@ main(
 	test_carriage_return();
 	test_tab();
 	test_column();
+	test_characters();
 	test_timed_delay();
 	test_fill();
 
@@ -111,6 +115,7 @@ test_step(
 	unsigned expected_delay)
 {
 	struct tty_output_step step;
+	struct tty_column at;
 	unsigned length_matches;
 	unsigned bytes_match;
 	unsigned i;
@@ -118,7 +123,9 @@ test_step(
 
 	/* Processes the byte under the flags. */
 	memset(&step, 0xaa, sizeof(step));
-	tty_output_process(oflag, &column, byte, &step);
+	memset(&at, 0, sizeof(at));
+	at.column = column;
+	tty_output_process(oflag, &at, byte, &step);
 
 	/* Checks how many bytes are sent. */
 	snprintf(label, sizeof(label), "%s: length", what);
@@ -144,7 +151,7 @@ test_step(
 
 	/* Checks the column the cursor is left in. */
 	snprintf(label, sizeof(label), "%s: column", what);
-	test_expect(column == expected_column, label);
+	test_expect(at.column == expected_column, label);
 
 	/* Checks the delay the byte asks for. */
 	snprintf(label, sizeof(label), "%s: delay", what);
@@ -224,13 +231,15 @@ test_column(
 	test_step("space", OPOST, 2, ' ', " ", 1, 3, 0);
 	test_step("tilde", OPOST, 2, '~', "~", 1, 3, 0);
 
-	/* The first byte of a UTF-8 character takes a column; its continuation does not. */
-	test_step("UTF-8 lead byte", OPOST, 2, 0xe3U, "\xe3", 1, 3, 0);
-	test_step("UTF-8 first byte of a pair", OPOST, 2, 0xc0U, "\xc0", 1, 3, 0);
-	test_step("UTF-8 last byte", OPOST, 2, 0xffU, "\xff", 1, 3, 0);
-	test_step("UTF-8 continuation", OPOST, 2, 0x81U, "\x81", 1, 2, 0);
-	test_step("UTF-8 last continuation", OPOST, 2, 0xbfU, "\xbf", 1, 2, 0);
-	test_step("UTF-8 first continuation", OPOST, 2, 0x80U, "\x80", 1, 2, 0);
+	/* A UTF-8 character takes its columns at its last byte, so a lead byte alone takes none. */
+	test_step("UTF-8 lead byte", OPOST, 2, 0xe3U, "\xe3", 1, 2, 0);
+
+	/* A byte that belongs to no character takes a column. */
+	test_step("byte that never leads", OPOST, 2, 0xc0U, "\xc0", 1, 3, 0);
+	test_step("byte past UTF-8", OPOST, 2, 0xffU, "\xff", 1, 3, 0);
+	test_step("stray continuation", OPOST, 2, 0x81U, "\x81", 1, 3, 0);
+	test_step("stray last continuation", OPOST, 2, 0xbfU, "\xbf", 1, 3, 0);
+	test_step("stray first continuation", OPOST, 2, 0x80U, "\x80", 1, 3, 0);
 
 	/* Other control characters and DEL leave the column. */
 	test_step("bell", OPOST, 2, 0x07U, "\x07", 1, 2, 0);
@@ -241,6 +250,47 @@ test_column(
 	/* A vertical tab and a form feed leave the column, with no delay set. */
 	test_step("vertical tab", OPOST, 7, '\v', "\v", 1, 7, 0);
 	test_step("form feed", OPOST, 7, '\f', "\f", 1, 7, 0);
+}
+
+/* Sends a text through the output processing and checks the column it ends in. */
+static void
+test_text(
+	const char *what,
+	const char *text,
+	unsigned column,
+	unsigned expected_column)
+{
+	struct tty_output_step step;
+	struct tty_column at;
+	size_t i;
+
+	/* Processes each byte of the text from the column. */
+	memset(&at, 0, sizeof(at));
+	at.column = column;
+	for (i = 0;
+	     text[i] != '\0';
+	     i++)
+		tty_output_process(OPOST, &at, (uint8_t)text[i], &step);
+
+	/* Checks where the cursor is left. */
+	test_expect(at.column == expected_column, what);
+}
+
+/* Checks the columns of whole UTF-8 characters. */
+static void
+test_characters(
+	void)
+{
+	/* A wide character takes two columns, a narrow one one, and a combining mark none. */
+	test_text("a wide character", "\xe3\x81\x82", 2, 4);
+	test_text("a narrow character of two bytes", "\xc3\xa9", 2, 3);
+	test_text("a combining mark", "\xe3\x82\x99", 2, 2);
+
+	/* A character cut short takes one column, and the byte that cut it its own. */
+	test_text("a cut character and a letter", "\xe3\x81" "a", 2, 4);
+
+	/* The spaces of a tab after a wide character stop at the next multiple of eight. */
+	test_step("TAB3 after a wide character", OPOST | TAB3, 2, '\t', "      ", 6, 8, 0);
 }
 
 /* Checks the time each delay type asks for when OFILL is clear. */
