@@ -80,6 +80,31 @@ From an application to the compositor:
 - A request to keep running while in the background. This is honoured only in
   tablet mode.
 
+A window that is out of sight is told so with the `suspended` state of
+`xdg_toplevel` (xdg-shell version 6), so that its application may rest from
+drawing. Its process keeps running, and `activated` does not change. The
+compositor decides it in one place (`wayland/suspended.c`, once each pass of
+its main loop), for each toplevel window that has an image; a sheet follows its
+parent. The first row that matches decides:
+
+| Order | Case | Decision |
+| --- | --- | --- |
+| 1 | The GPU is lost or being built again | Seen |
+| 2 | The window (or the parent of a sheet) is being recorded | Seen |
+| 3 | The screen is dark | Suspended |
+| 4 | The login screen or the lock screen | Suspended |
+| 5 | The window's own animation | Seen |
+| 6 | Wiseview, the switcher or the system bar's small pictures are shown | Seen |
+| 7 | App Home is wholly open, with no animation or drag | Suspended |
+| 8 | Minimized, on another desktop, or another application's in the docked mode | Suspended |
+| 9 | Another window of the same display is shown alone, fullscreen (composed or direct scanout) | Suspended |
+| 10 | Anything else | Seen |
+
+A window is told it is suspended once it has been out of sight for 500 ms, and
+told it is not as soon as it is about to be seen, each with one configure; a
+change of the reason alone sends nothing. A window covered by ordinary windows
+is not suspended. A client bound below version 6 is told nothing.
+
 ## Layers
 
 | Layer | What it is | Who uses it | Stability |
@@ -104,6 +129,12 @@ the system's input method, and `xdg_activation_v1` (a program brings its
 window, or a running copy's window, to the front with a token the desktop
 gave it when it started it). An unmodified GTK, Qt or SDL client runs as a
 normal Wayland window.
+
+`xdg_wm_base` is version 6. A window bound at version 5 or later is told the
+window manager's capabilities (maximize, fullscreen and minimize; fullscreen
+alone in the plain look) before its first configure; no window menu is offered.
+A window of version 6 is told when it is
+[suspended](#application-lifecycle-messages).
 
 The parts of the UI/UX that only Keiland has are carried by its own
 extensions, for example:

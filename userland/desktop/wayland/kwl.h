@@ -648,6 +648,16 @@ struct kwl_object {
 	unsigned configured;
 	unsigned acknowledged;
 	uint32_t configure_serial;
+	/*
+	 * A toplevel's surface (suspended.c): whether its wm_capabilities was
+	 * sent (xdg_toplevel version 5, once, before the first configure);
+	 * whether it is suspended, which every configure of version 6 says; and
+	 * when it went out of sight (kwl_milliseconds' clock, 0 while it is
+	 * seen).
+	 */
+	unsigned capabilities_told;
+	unsigned suspended;
+	uint64_t suspended_since_ms;
 	uint64_t commit_order;
 	/* The surface's commits taken (display.c), by which a window's recording tells that its picture changed (record-window.c). */
 	uint64_t adoptions;
@@ -3195,6 +3205,9 @@ void kwl_arrow_destroy(struct kwl_server *server);
 struct kwl_object *kwl_top_window(struct kwl_server *server);
 struct kwl_object *kwl_output_top_window(struct kwl_server *server, unsigned slot);
 int kwl_glass_still(struct kwl_server *server);
+int kwl_glass_window_drawn(struct kwl_server *server, struct kwl_object *surface);
+struct kwl_object *kwl_glass_alone(struct kwl_server *server);
+void kwl_suspended_sync(struct kwl_server *server);
 int kwl_glass_hover_still(struct kwl_server *server);
 int kwl_glass_body_damage(struct kwl_server *server, struct kwl_object *surface, int32_t *rect);
 int kwl_glass_pointer_calm(struct kwl_server *server, int32_t x, int32_t y);

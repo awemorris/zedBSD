@@ -157,6 +157,14 @@ kwl_fractional_scale_sync(
 	(void)called_server;
 }
 
+/* No window is suspended. */
+void
+kwl_suspended_sync(
+	struct kwl_server *called_server)
+{
+	(void)called_server;
+}
+
 /* There is no cursor plane: the held sleep ends the pass here, before anything is drawn. */
 void
 kwl_cursor_plane_hold(

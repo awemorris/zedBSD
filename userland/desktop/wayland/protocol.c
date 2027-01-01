@@ -69,6 +69,17 @@
 #define XDG_OUTPUT_DONE_IN_OUTPUT	3U
 #define OUTPUT_DONE			2U
 
+/* The xdg_toplevel state of a window out of sight, and the versions that have it and wm_capabilities (suspended.c). */
+#define TOPLEVEL_STATE_SUSPENDED	9U
+#define TOPLEVEL_SUSPENDED_VERSION	6U
+#define TOPLEVEL_CAPABILITIES_VERSION	5U
+
+/* The wm_capabilities event of xdg_toplevel, and the values it lists (window_menu, which is not offered, is 1). */
+#define TOPLEVEL_WM_CAPABILITIES	3U
+#define WM_CAPABILITY_MAXIMIZE		2U
+#define WM_CAPABILITY_FULLSCREEN	3U
+#define WM_CAPABILITY_MINIMIZE		4U
+
 /* xdg_wm_base's error for a binding destroyed under its own live xdg_surfaces. */
 #define WM_ERROR_DEFUNCT_SURFACES	1U
 
@@ -83,7 +94,7 @@ struct kwl_global {
 /* Stable global names are scoped to one compositor process generation. */
 static const struct kwl_global globals[] = {
 	{ 1, "wl_compositor", 4, KWL_COMPOSITOR },
-	{ 2, "xdg_wm_base", 4, KWL_WM },
+	{ 2, "xdg_wm_base", 6, KWL_WM },
 	{ 3, NULL, 0, KWL_FACTORY },
 	{ 4, "wl_output", 4, KWL_OUTPUT },
 	{ 5, "wl_seat", 5, KWL_SEAT },
@@ -144,6 +155,7 @@ static void region_add(struct kwl_object *region, const unsigned char *bytes);
 static void region_subtract(struct kwl_object *region, const unsigned char *bytes);
 static void surface_opaque_pending(struct kwl_object *surface, const struct kwl_object *region);
 static int send_bounds(struct kwl_object *surface);
+static int send_capabilities(struct kwl_object *surface);
 
 /*
  * Dispatches one validated frame through its client-local interface identity.
@@ -2168,8 +2180,10 @@ kwl_window_leave_fullscreen(
 /*
  * Sends a toplevel's configure: the output's size and the fullscreen and
  * activated states for a fullscreen window; otherwise its size before
- * fullscreen, or 0x0 (the client chooses), and activated.  The xdg_surface
- * configure with a new serial follows.
+ * fullscreen, or 0x0 (the client chooses), and activated.  A suspended
+ * window of version 6 has the suspended state too.  The xdg_surface
+ * configure with a new serial follows; a window of version 5 hears its
+ * wm_capabilities before its first one.
  */
 int
 kwl_window_send_configure(
@@ -2177,8 +2191,9 @@ kwl_window_send_configure(
 {
 	struct kwl_server *server;
 	struct kwl_object *role;
-	uint32_t configure[5];
+	uint32_t configure[6];
 	size_t size;
+	size_t words;
 	unsigned resizing;
 	unsigned pixels;
 	int error;
@@ -2226,6 +2241,22 @@ kwl_window_send_configure(
 		configure[2] = 4;
 		configure[3] = 4;
 		size = 4U * sizeof(uint32_t);
+	}
+
+	/* A window out of sight is told so after its other states (suspended.c); the third word counts the states' bytes. */
+	if (surface->suspended && role->top->version >= TOPLEVEL_SUSPENDED_VERSION) {
+		words = size / sizeof(uint32_t);
+		configure[words] = TOPLEVEL_STATE_SUSPENDED;
+		configure[2] += sizeof(uint32_t);
+		size += sizeof(uint32_t);
+	}
+
+	/* A window of xdg-shell version 5 learns before its first configure what the window manager can do. */
+	if (!surface->capabilities_told && role->top->version >= TOPLEVEL_CAPABILITIES_VERSION) {
+		error = send_capabilities(surface);
+		if (error != 0)
+			return error;
+		surface->capabilities_told = 1U;
 	}
 
 	/* A window of xdg-shell version 4 learns first how large it may make itself. */
@@ -2298,6 +2329,44 @@ send_bounds(
 
 	/* Succeeded. */
 	printf("KWL BOUNDS client=%llu surface=%u width=%d height=%d\n", (unsigned long long)surface->client->number, surface->id, width, height);
+	return 0;
+}
+
+/*
+ * Sends a window what the window manager can do with it
+ * (xdg_toplevel.wm_capabilities, version 5): maximize, fullscreen and
+ * minimize in the glass look, fullscreen alone in the plain one.  There is no
+ * window menu.
+ */
+static int
+send_capabilities(
+	struct kwl_object *surface)
+{
+	struct kwl_server *server;
+	uint32_t capabilities[4];
+	size_t size;
+	int error;
+
+	/* An array: the count of its bytes, then the capabilities of the look. */
+	server = surface->client->server;
+	if (server->glass) {
+		capabilities[0] = 3U * sizeof(uint32_t);
+		capabilities[1] = WM_CAPABILITY_MAXIMIZE;
+		capabilities[2] = WM_CAPABILITY_FULLSCREEN;
+		capabilities[3] = WM_CAPABILITY_MINIMIZE;
+		size = 4U * sizeof(uint32_t);
+	} else {
+		capabilities[0] = sizeof(uint32_t);
+		capabilities[1] = WM_CAPABILITY_FULLSCREEN;
+		size = 2U * sizeof(uint32_t);
+	}
+
+	/* The event of the toplevel's object. */
+	error = kwl_emit(surface->client, surface->role->top->id, TOPLEVEL_WM_CAPABILITIES, capabilities, size);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the window knows what it can ask for. */
 	return 0;
 }
 

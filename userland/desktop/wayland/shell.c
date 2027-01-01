@@ -2497,6 +2497,70 @@ kwl_glass_drag_mark_box(
 }
 
 /*
+ * Tells whether a window is drawn where the desktops are now (window_shown):
+ * not minimized, not on another desktop and not behind the docked
+ * application.  The plain look answers that every window is.
+ */
+int
+kwl_glass_window_drawn(
+	struct kwl_server *server,
+	struct kwl_object *surface)
+{
+	float home;
+	float position;
+	int shown;
+
+	/* Only the glass look hides windows this way. */
+	if (!server->glass)
+		return 1;
+
+	/* With Home and the desktops where they are now. */
+	home = kwl_home_progress(server);
+	position = desktop_position(server);
+	shown = window_shown(server, surface, home, position);
+
+	/* Succeeded: whether the window is drawn. */
+	return shown;
+}
+
+/*
+ * Gives the fullscreen window that is shown alone, which covers every other
+ * window of its display: the one shown straight in the game mode, or being
+ * entered, or the one a frame draws alone (fullscreen_whole).  NULL when
+ * there is none.
+ */
+struct kwl_object *
+kwl_glass_alone(
+	struct kwl_server *server)
+{
+	struct kwl_object *top;
+	float home;
+	int whole;
+
+	/* Only the glass look shows one window alone. */
+	if (!server->glass)
+		return NULL;
+
+	/* The game mode composes nothing, so the window it shows is the one alone. */
+	if (server->scanout != NULL)
+		return server->scanout_surface;
+
+	/* The output is closing for a window the game mode is about to show. */
+	if (server->scanout_entering != NULL)
+		return server->scanout_entering;
+
+	/* Whether the frames draw only the window on top. */
+	home = kwl_home_progress(server);
+	whole = fullscreen_whole(server, home);
+	if (!whole)
+		return NULL;
+
+	/* Succeeded: that window. */
+	top = fullscreen_top(server);
+	return top;
+}
+
+/*
  * Tells whether the glass look is still (ws035-p055): nothing moves or
  * fades by itself -- no window animation, move, pull or drag, no Home or
  * Wiseview, no desktop sliding, no see-through bodies -- so that a change

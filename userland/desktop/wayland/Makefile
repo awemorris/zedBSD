@@ -116,6 +116,8 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/game.c \
 	userland/desktop/wayland/scanout.c \
 	userland/desktop/wayland/scanout-rules.c \
+	userland/desktop/wayland/suspended.c \
+	userland/desktop/wayland/suspended-rules.c \
 	userland/desktop/wayland/overlay.c \
 	userland/desktop/wayland/overlay-state.c \
 	userland/desktop/wayland/frame-pace.c \

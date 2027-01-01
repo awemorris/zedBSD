@@ -166,6 +166,7 @@ void kwl_plain_bar_tick(struct kwl_server *server) { (void)server; }
 void kwl_desktop_tick(struct kwl_server *server) { (void)server; }
 void kwl_surface_outputs_sync(struct kwl_server *server) { (void)server; }
 void kwl_fractional_scale_sync(struct kwl_server *server) { (void)server; }
+void kwl_suspended_sync(struct kwl_server *server) { (void)server; }
 int kwl_scanout_pass(struct kwl_server *server, struct kwl_object *top) { (void)server; (void)top; return 0; }
 struct kwl_object *kwl_desktop_front(struct kwl_server *server, struct kwl_object *top) { (void)server; return top; }
 struct kwl_object *kwl_desktop_surface(struct kwl_server *server) { (void)server; return NULL; }

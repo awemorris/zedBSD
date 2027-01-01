@@ -218,9 +218,11 @@ kwl_toplevel_committed(
 	 * A client that acknowledged the last configure may still commit an
 	 * image it drew before reading it (Files acknowledges a configure when
 	 * it arrives and draws later), so another size settles the anchor only
-	 * once RESIZE_STALE_MS have passed since the resize ended.
+	 * once RESIZE_STALE_MS have passed since the resize ended.  A later
+	 * configure, such as the one that tells the window it is not seen, may
+	 * have been acknowledged since.
 	 */
-	if (surface->acked_serial != surface->resize_final_serial)
+	if (surface->acked_serial < surface->resize_final_serial)
 		return;
 
 	/* An image soon after the end may be one drawn before the last configure was read. */
@@ -230,6 +232,50 @@ kwl_toplevel_committed(
 
 	/* Succeeded: the client keeps a size of its own; the anchor goes. */
 	resize_settle(surface, width, height);
+}
+
+/*
+ * Keeps the size a floating window has now as the size its configures tell.
+ *
+ * A client may have changed its size by itself since the person resized it;
+ * a configure that only tells a state must not send it back to the old one.
+ * A window whose size the compositor has set, or is setting, keeps it.
+ */
+void
+kwl_toplevel_size_keep(
+	struct kwl_object *surface)
+{
+	struct kwl_server *server;
+	int32_t geometry_x;
+	int32_t geometry_y;
+	int32_t width;
+	int32_t height;
+
+	/* A fullscreen, docked or half window's size is the compositor's. */
+	if (surface->fullscreen || surface->maximized || surface->half != KWL_HALF_NONE)
+		return;
+
+	/* A window whose size is the client's choice (0x0) stays so. */
+	if (surface->window_width == 0U)
+		return;
+
+	/* A resize, going on or not yet settled, and a size sent but not drawn yet stand. */
+	server = surface->client->server;
+	if (surface->resize_edges != 0U || surface->resized_ms != 0U || server->resize == surface)
+		return;
+
+	/* So does the size of a configure not acknowledged yet, and of a window animated. */
+	if (surface->acked_serial < surface->configure_serial || server->anim == surface)
+		return;
+
+	/* The size of the window as its client draws it. */
+	window_extent(surface, &geometry_x, &geometry_y, &width, &height);
+	if (width <= 0 || height <= 0)
+		return;
+
+	/* Succeeded: the next configure tells that size. */
+	surface->window_width = (uint32_t)width;
+	surface->window_height = (uint32_t)height;
 }
 
 /*

@@ -29,6 +29,7 @@ int kwl_toplevel_request(struct kwl_object *toplevel, struct kwl_object *surface
 unsigned kwl_toplevel_resizing(const struct kwl_server *server, const struct kwl_object *surface);
 void kwl_toplevel_committed(struct kwl_server *server, struct kwl_object *surface);
 void kwl_toplevel_surface_gone(struct kwl_object *surface);
+void kwl_toplevel_size_keep(struct kwl_object *surface);
 int kwl_toplevel_motion(struct kwl_server *server);
 int kwl_toplevel_button(struct kwl_server *server, uint32_t state);
 int kwl_toplevel_resize_start(struct kwl_server *server, struct kwl_object *surface, uint32_t edges);

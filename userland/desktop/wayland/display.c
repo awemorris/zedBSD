@@ -136,6 +136,8 @@ kwl_schedule(
 
 	/* A lost GPU draws nothing: the commits are taken and answered, and the pass after its return draws again (gpu-lost.c). */
 	if (server->gpu_state != KWL_GPU_RUNNING) {
+		/* Every window counts as seen meanwhile, so that a resting one draws again and lets go of the device (suspended.c). */
+		kwl_suspended_sync(server);
 		schedule_lost(server);
 		return;
 	}
@@ -223,6 +225,9 @@ kwl_schedule(
 
 	/* And the scale each surface is best drawn at, when it changed (surface-outputs.c). */
 	kwl_fractional_scale_sync(server);
+
+	/* Each window hears whether it is seen, before a sleep's hold or the game mode ends the pass (suspended.c). */
+	kwl_suspended_sync(server);
 	server->perf.adopt_cycles += kwl_cycles() - part;
 
 	/*
