@@ -2718,9 +2718,19 @@ view_over_timeout(
 {
 	uint64_t now;
 
-	/* No scroll since the pointer was told. */
-	if (view->over_due == 0)
+	/* Nothing waits yet. */
+	if (view->over_due == 0) {
+		/* No page, or no mouse that rests over it. */
+		if (view->page == NULL || !view->pointer_inside || view->pointer_tapped)
+			return -1;
+
+		/* The frame drawn after the last round laid the page out: another round notes that soon, whatever else comes. */
+		if (view->page->layout_serial != view->over_layout)
+			return (int)(VIEW_OVER_LAYOUT_NS / 1000000U);
+
+		/* Nothing came under the pointer since it was told. */
 		return -1;
+	}
 
 	/* Up to the next millisecond. */
 	now = wb_os_monotonic_ns();
