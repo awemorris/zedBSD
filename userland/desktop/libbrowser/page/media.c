@@ -405,6 +405,9 @@ static int media_policy_hops(const struct page_media *media, struct net_send *se
 static int media_policy_answered(struct page_media *media, const struct net_request *request, int error);
 static void media_note_origin_url(struct page_media *media, const char *url, int origin_changes);
 static int media_bar_height(int height);
+static int media_bar_button(const struct dom_element *element, int width, int bar);
+static int media_track_width(const struct dom_element *element, int width, int bar);
+static size_t media_fullscreen_sign(struct layout_overlay_rect *rects, size_t count, size_t capacity, int x, int y, int bar, int inward);
 static int media_video_point_at(struct page *page, const struct dom_element *element, int x, int y, struct media_video_point *point);
 static size_t media_overlay_add(struct layout_overlay_rect *rects, size_t count, size_t capacity, int x, int y, int width, int height, uint32_t color);
 static void media_state_fill(const struct page_media *media, struct bind_media *state);
@@ -2033,8 +2036,9 @@ page_media_play(
 
 /*
  * The default action of a click on a <video> or <audio> with controls:
- * for <video>, on the bar's button or above the bar it plays or pauses and
- * on the track it seeks; for <audio>, the left zone toggles play/pause, the
+ * for <video>, on the bar's button or above the bar it plays or pauses, on
+ * the track it seeks, and on the button at the bar's right end it goes into
+ * the full screen or out of it; for <audio>, the left zone toggles play/pause, the
  * track seeks, and other areas do nothing.  x and y are the click's place in
  * the document (pixels).  Returns 1 when the click was the media's.
  */
@@ -2051,6 +2055,7 @@ page_media_click(
 	double fraction;
 	int bar;
 	int audio;
+	int button;
 	int found;
 	int moved;
 
@@ -2084,6 +2089,16 @@ page_media_click(
 	if (!found)
 		return 0;
 	bar = media_bar_height(point.height);
+
+	/* On the button at the right end of the bar: into the full screen or out of it. */
+	button = media_bar_button(element, point.width, bar);
+	if (button &&
+	    point.y >= (double)(point.height - bar) &&
+	    point.y < (double)point.height &&
+	    point.x >= (double)(point.width - bar)) {
+		bind_fullscreen_button_press(element);
+		return 1;
+	}
 
 	/* Off the bar, or on its button: play or pause. */
 	if (point.y < (double)(point.height - bar) ||
@@ -5837,6 +5852,7 @@ media_track_at(
 	double track_width;
 	int bar;
 	int audio;
+	int button;
 	int usable;
 	int found;
 
@@ -5849,7 +5865,7 @@ media_track_at(
 	    !(media->duration > 0.0))
 		return 0;
 
-	/* The track of an <audio>, which has room for none when it is narrow, and of a <video>, which reaches over the right end of its bar. */
+	/* The track of an <audio>, which has room for none when it is narrow, and of a <video>. */
 	audio = media_is_audio(media->element);
 	if (audio) {
 		usable = media_audio_usable(media);
@@ -5876,14 +5892,21 @@ media_track_at(
 			return 0;
 		bar = media_bar_height(seen.height);
 		track_left = (double)bar;
-		track_width = (double)seen.width - (double)bar * 1.5;
+		track_width = (double)media_track_width(media->element, seen.width, bar);
 		at = seen.x;
 
-		/* Off the bar, or on its button. */
+		/* Off the bar, or on its button at the left. */
 		if (inside &&
 		    (seen.y < (double)(seen.height - bar) ||
 		     seen.y >= (double)seen.height ||
 		     at < track_left))
+			return 0;
+
+		/* On its button at the right. */
+		button = media_bar_button(media->element, seen.width, bar);
+		if (inside &&
+		    button &&
+		    at >= (double)(seen.width - bar))
 			return 0;
 	}
 
@@ -6006,6 +6029,111 @@ media_bar_height(
 }
 
 /*
+ * Tells whether the controls' bar of a video of a width has the full screen
+ * button, a square at its right end: the document may go fullscreen, and the
+ * play button leaves room.
+ */
+static int
+media_bar_button(
+	const struct dom_element *element,
+	int width,
+	int bar)
+{
+	int able;
+
+	/* No room for both. */
+	if (width < bar * 2)
+		return 0;
+
+	/* The document and the program. */
+	able = bind_fullscreen_button_able(element);
+	if (!able)
+		return 0;
+
+	/* Succeeded: it has the button. */
+	return 1;
+}
+
+/*
+ * The width of the track of a video's controls, which begins right of the play
+ * button (pixels of the video; 0 or less: no room for one).
+ */
+static int
+media_track_width(
+	const struct dom_element *element,
+	int width,
+	int bar)
+{
+	int button;
+
+	/* Up to the full screen button, with a gap. */
+	button = media_bar_button(element, width, bar);
+	if (button)
+		return width - bar * 2 - bar / 4;
+
+	/* Up to a gap at the bar's end. */
+	return width - bar - bar / 2;
+}
+
+/*
+ * Adds the full screen button's sign, in the square of a bar at x and y: the
+ * four corners of a frame, which point out, or in when the video is
+ * fullscreen.  Returns the count of the rectangles after it.
+ */
+static size_t
+media_fullscreen_sign(
+	struct layout_overlay_rect *rects,
+	size_t count,
+	size_t capacity,
+	int x,
+	int y,
+	int bar,
+	int inward)
+{
+	int arm;
+	int corner;
+	int edge_x;
+	int edge_y;
+	int line;
+	int side;
+	int step;
+
+	/* The frame is half the bar wide; each corner has two arms of a third of it. */
+	side = bar / 2;
+	arm = side / 3;
+	line = side / 10 + 1;
+	x += (bar - side) / 2;
+	y += (bar - side) / 2;
+
+	/* The corners: bit 0 the right ones, bit 1 the lower ones. */
+	for (corner = 0; corner < 4; corner++) {
+		/* The corner's arm across, at the frame's outer edge, or at the arm's inner end. */
+		edge_x = x;
+		if ((corner & 1) != 0)
+			edge_x = x + side - arm;
+		step = 0;
+		if (inward)
+			step = arm - line;
+		edge_y = y + step;
+		if ((corner & 2) != 0)
+			edge_y = y + side - line - step;
+		count = media_overlay_add(rects, count, capacity, edge_x, edge_y, arm, line, MEDIA_BAR_MARK);
+
+		/* Its arm down, alike. */
+		edge_x = x + step;
+		if ((corner & 1) != 0)
+			edge_x = x + side - line - step;
+		edge_y = y;
+		if ((corner & 2) != 0)
+			edge_y = y + side - arm;
+		count = media_overlay_add(rects, count, capacity, edge_x, edge_y, line, arm, MEDIA_BAR_MARK);
+	}
+
+	/* Succeeded: the sign is added. */
+	return count;
+}
+
+/*
  * Gives what the list draws over a video's picture or an audio's box of a
  * size (pixels): its controls, when the element has the controls attribute,
  * as rectangles in those pixels and an optional ASCII label in *text.  Called
@@ -6034,6 +6162,8 @@ page_media_overlay(
 	int line;
 	int track_width;
 	int audio;
+	int button;
+	int inward;
 
 	/* Clears any optional text output up front. */
 	if (text != NULL)
@@ -6078,8 +6208,17 @@ page_media_overlay(
 		}
 	}
 
+	/* The full screen button at the right. */
+	button = media_bar_button(element, width, bar);
+	if (button) {
+		inward = 0;
+		if (element->fullscreen == 1)
+			inward = 1;
+		count = media_fullscreen_sign(rects, count, capacity, width - bar, top, bar, inward);
+	}
+
 	/* The track and the part played. */
-	track_width = width - bar - bar / 2;
+	track_width = media_track_width(element, width, bar);
 	if (track_width <= 0)
 		return count;
 	count = media_overlay_add(rects, count, capacity, bar, top + bar / 2 - 2, track_width, 4, MEDIA_BAR_TRACK);
@@ -6793,7 +6932,7 @@ media_overlay_played(
 	int played;
 
 	/* A bar with no room for a track, or a media of no known length, shows none. */
-	track_width = width - bar - bar / 2;
+	track_width = media_track_width(media->element, width, bar);
 	if (track_width <= 0 || !(media->status.duration > 0.0))
 		return 0;
 

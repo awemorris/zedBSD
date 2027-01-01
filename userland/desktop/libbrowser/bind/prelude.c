@@ -367,6 +367,7 @@ static void prelude_fullscreen_removed(void *context, struct dom_node *removed);
 static void prelude_fullscreen_ancestor(struct bind_window *window);
 static struct bind_window *prelude_fullscreen_root(struct bind_window *window);
 static int prelude_fullscreen_frame_ask(struct bind_window *root, struct dom_element *element, int enter);
+static int prelude_fullscreen_able(struct bind_window *window);
 static int prelude_fullscreen_element_call(struct bind_window *window, int op, struct dom_element *element, int *empty);
 static int prelude_fullscreen_chain_enter(struct bind_window *root, struct dom_element *asker);
 static int prelude_fullscreen_chain_leave(struct bind_window *root, struct dom_element *leaver);
@@ -10500,6 +10501,34 @@ prelude_set_fullscreen_hook(
 	return 0;
 }
 
+/* Tells whether a window's document may be fullscreen: its permissions policy gives it, in a program that can make its window so. */
+static int
+prelude_fullscreen_able(
+	struct bind_window *window)
+{
+	int permitted;
+	int able;
+
+	/* A retired document may not. */
+	if (window->detached)
+		return 0;
+
+	/* The permissions policy. */
+	permitted = bind_window_permitted(window, BIND_PERMISSION_FULLSCREEN);
+	if (!permitted)
+		return 0;
+
+	/* The program. */
+	if (window->host.program_fullscreen == NULL)
+		return 0;
+	able = window->host.program_fullscreen(window->host.context);
+	if (!able)
+		return 0;
+
+	/* Succeeded: it may be. */
+	return 1;
+}
+
 /* fullscreenEnabled(): whether this window's document may be fullscreen (its permissions policy gives it, in a program that can make its window so). */
 static int
 prelude_fullscreen_enabled(
@@ -10509,8 +10538,6 @@ prelude_fullscreen_enabled(
 	unsigned count,
 	vm_value *result)
 {
-	struct bind_window *window;
-	int permitted;
 	int able;
 
 	UNUSED_PARAMETER(this_value);
@@ -10518,11 +10545,7 @@ prelude_fullscreen_enabled(
 	UNUSED_PARAMETER(count);
 
 	/* Neither a retired document nor one whose program has no full screen. */
-	window = bind_window_of(realm);
-	permitted = !window->detached && bind_window_permitted(window, BIND_PERMISSION_FULLSCREEN);
-	able = 0;
-	if (permitted && window->host.program_fullscreen != NULL)
-		able = window->host.program_fullscreen(window->host.context);
+	able = prelude_fullscreen_able(bind_window_of(realm));
 	*result = vm_value_boolean(able);
 
 	/* Succeeded: the answer is given. */
@@ -10874,6 +10897,52 @@ prelude_fullscreen_frame_ask(
 
 	/* Succeeded: the answer comes. */
 	return 0;
+}
+
+/* Whether a media element's full screen button shows (bind.h). */
+int
+bind_fullscreen_button_able(
+	const struct dom_element *element)
+{
+	struct bind_window *window;
+	int able;
+
+	/* A document with no window has no script to ask. */
+	window = element->node.document->view;
+	if (window == NULL || window->fullscreen_hook == NULL)
+		return 0;
+
+	/* As document.fullscreenEnabled. */
+	able = prelude_fullscreen_able(window);
+	if (!able)
+		return 0;
+
+	/* Succeeded: the button shows. */
+	return 1;
+}
+
+/* A press of a media element's full screen button (bind.h). */
+void
+bind_fullscreen_button_press(
+	struct dom_element *element)
+{
+	struct bind_window *window;
+	vm_value held;
+	size_t mark;
+	int empty;
+	int status;
+
+	/* A document with no window, or a retired one, is not fullscreen. */
+	window = element->node.document->view;
+	if (window == NULL || window->detached)
+		return;
+
+	/* The element is held while the script runs; a failure is reported to the page by the call. */
+	mark = vm_pin_enter(window->realm->heap);
+	held = vm_value_cell(&element->node.cell);
+	vm_pin_argument(window->realm->heap, &held);
+	status = prelude_fullscreen_element_call(window, 7, element, &empty);
+	(void)vm_pin_return(window->realm->heap, mark, status);
 }
 
 /* A frame of another agent's request (bind.h). */

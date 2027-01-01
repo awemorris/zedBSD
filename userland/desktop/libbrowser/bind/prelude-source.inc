@@ -29495,7 +29495,7 @@ static const char prelude_source_100[] =
 	"    // request refused); 1: the rendering update's events; 2: the document is left; 3: a fullscreen element left the document;\n";
 static const char prelude_source_101[] =
 	"    // 4: a frame's document in the element went fullscreen; 5: that document left it (whether no element is left);\n"
-	"    // 6: whether none would be left.\n"
+	"    // 6: whether none would be left; 7: the person pressed the full screen button of a media element's controls.\n"
 	"    function hook(op, state, element) {\n"
 	"      var ask = running, list, index, target, why;\n"
 	"      if (op === 0) {\n"
@@ -29532,6 +29532,9 @@ static const char prelude_source_101[] =
 	"        return frameLeave(element);\n"
 	"      } else if (op === 6) {\n"
 	"        return frameAlone(element);\n"
+	"      } else if (op === 7) {\n"
+	"        if (top() === element) quiet(exit(g.document));\n"
+	"        else quiet(request(element, false));\n"
 	"      } else {\n"
 	"        while (stack.length !== 0) native.setFullscreen(ARRAY_POP(stack).element, false);\n"
 	"        asks = [];\n"
@@ -29740,9 +29743,9 @@ static const char prelude_source_101[] =
 	"      return fileList(files);\n"
 	"    };\n"
 	"    // What a file input holds.  The type is read with the getter taken here, which refuses an object that is no input.  The input\n"
-	"    // itself keeps the list; the first one's name goes with it, for the value and what draws the control.\n"
-	"    var INPUT_TYPE = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.HTMLInputElement.prototype, 'type').get);\n";
+	"    // itself keeps the list; the first one's name goes with it, for the value and what draws the control.\n";
 static const char prelude_source_102[] =
+	"    var INPUT_TYPE = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.HTMLInputElement.prototype, 'type').get);\n"
 	"    var NO_LIST = \"Failed to set the 'files' property on 'HTMLInputElement': Failed to convert value to 'FileList'.\";\n"
 	"    accessor(g.HTMLInputElement, 'files', function () {\n"
 	"      var list;\n"
@@ -30027,10 +30030,10 @@ static const char prelude_source_102[] =
 	"    // Puts the Files of chosen files (their names, bytes, types, times and paths) into a file input, and tells whether they differ\n"
 	"    // from the ones it had: as many, with the same names, paths, sizes and times, are the same, and then the input keeps its list.\n"
 	"    function chooseFiles(input, chosen) {\n"
-	"      var held = native.shared.inputFiles(input), same = held.length === chosen.length, files = [], i, one;\n"
-	"      for (i = 0; same && i < chosen.length; i++) {\n"
-	"        one = native.shared.clone.readBlob(held[i]);\n";
+	"      var held = native.shared.inputFiles(input), same = held.length === chosen.length, files = [], i, one;\n";
 static const char prelude_source_103[] =
+	"      for (i = 0; same && i < chosen.length; i++) {\n"
+	"        one = native.shared.clone.readBlob(held[i]);\n"
 	"        same = one !== null && one.name === chosen[i].name && one.path === chosen[i].path &&\n"
 	"          BYTES_LENGTH(one.bytes) === BYTES_LENGTH(chosen[i].bytes) && one.modified === chosen[i].modified;\n"
 	"      }\n"
@@ -30304,10 +30307,10 @@ static const char prelude_source_103[] =
 	"      return ask('read', true, function (forms) { return [itemFrom(forms, unsanitized)]; });\n"
 	"    });\n"
 	"    def(Clipboard.prototype, 'readText', function readText() {\n"
-	"      try { checked(this); } catch (e) { return PROMISE_REJECT(e); }\n"
-	"      return ask('readText', false, function (forms) { var text = forms['text/plain']; return text === undefined ? '' : text; });\n"
-	"    });\n";
+	"      try { checked(this); } catch (e) { return PROMISE_REJECT(e); }\n";
 static const char prelude_source_104[] =
+	"      return ask('readText', false, function (forms) { var text = forms['text/plain']; return text === undefined ? '' : text; });\n"
+	"    });\n"
 	"    def(Clipboard.prototype, 'writeText', function writeText(data) {\n"
 	"      var why, resolve, reject, promise;\n"
 	"      try { checked(this); need(arguments, 1, 'writeText', 'Clipboard'); data = `${data}`; } catch (e) { return PROMISE_REJECT(e); }\n"
@@ -30592,11 +30595,11 @@ static const char prelude_source_104[] =
 	"        try { result = c.cancel ? native.callAs(c.t, c.cancel, c.source, reason) : undefined; } catch (e) { return rsReject(e); }\n"
 	"      }\n"
 	"      return PROMISE_THEN(PROMISE_RESOLVE(result), function () { return undefined; });\n"
-	"    }\n"
+	"    }\n";
+static const char prelude_source_105[] =
 	"    // Reads a chunk and hands the result to resolve({ value, done }) or reject(e), with no promise in between.\n"
 	"    function rsReadWith(reader, resolve, reject) {\n"
-	"      var s = reader.stream, c, entry;\n";
-static const char prelude_source_105[] =
+	"      var s = reader.stream, c, entry;\n"
 	"      if (!s) { reject(new TypeError('This reader has released its stream, and cannot read from it')); return; }\n"
 	"      s.disturbed = true;\n"
 	"      if (s.state === 'closed') { resolve({ value: undefined, done: true }); return; }\n"
@@ -30887,12 +30890,12 @@ static const char prelude_source_105[] =
 	"      if (s.state === 'closed' || s.state === 'errored') return;\n"
 	"      if (s.state === 'erroring') { wsFinishErroring(s); return; }\n"
 	"      if (c.queue.length === 0) return;\n"
-	"      head = c.queue[0].value;\n"
+	"      head = c.queue[0].value;\n";
+static const char prelude_source_106[] =
 	"      if (head === CLOSE) wcProcessClose(c);\n"
 	"      else wcProcessWrite(c, head);\n"
 	"    }\n"
-	"    function sinkWrite(c, chunk) {\n";
-static const char prelude_source_106[] =
+	"    function sinkWrite(c, chunk) {\n"
 	"      try { return PROMISE_RESOLVE(c.write ? native.callAs(c.t, c.write, c.sink, chunk, c.self) : undefined); } catch (e) { return PROMISE_REJECT(e); }\n"
 	"    }\n"
 	"    function sinkClose(c) {\n"
@@ -31226,14 +31229,14 @@ static const char prelude_source_106[] =
 	"      PROMISE_THEN(tsCallAlgorithm(c, c.flush, c.self), function () {\n"
 	"        if (rs.state === 'errored') dReject(d, rs.storedError);\n"
 	"        else { rcClose(s.rc); dResolve(d, undefined); }\n"
-	"      }, function (e) {\n"
+	"      }, function (e) {\n";
+static const char prelude_source_107[] =
 	"        rcError(s.rc, e);\n"
 	"        dReject(d, e);\n"
 	"      });\n"
 	"      return d.promise;\n"
 	"    }\n"
-	"    function tsSinkAbort(s, reason) {\n";
-static const char prelude_source_107[] =
+	"    function tsSinkAbort(s, reason) {\n"
 	"      var c = s.controller, rs = s.readable, d;\n"
 	"      if (c.finish) return c.finish.promise;\n"
 	"      d = c.finish = dNew();\n"
@@ -31547,13 +31550,13 @@ static const char prelude_source_107[] =
 	"            }\n"
 	"          } catch (x) {\n"
 	"            dReject(d, new TypeError('Failed to fetch'));\n"
-	"            return;\n"
+	"            return;\n";
+static const char prelude_source_108[] =
 	"          }\n"
 	"          dResolve(d, out);\n"
 	"          return;\n"
 	"        }\n"
-	"        try {\n";
-static const char prelude_source_108[] =
+	"        try {\n"
 	"          if (OBJECT_TO_STRING(r.value) !== '[object Uint8Array]') throw 0;\n"
 	"          total += TA_LENGTH(r.value);\n"
 	"        } catch (x) {\n"
@@ -31841,12 +31844,12 @@ static const char prelude_source_108[] =
 	"        WEAK_MAP_SET(ZLIB_STATES, self, TS_SLOT.get(ts));\n"
 	"      }\n"
 	"      function zlibOf(o) {\n"
-	"        var ts = WEAK_MAP_GET(ZLIB_STATES, o);\n"
+	"        var ts = WEAK_MAP_GET(ZLIB_STATES, o);\n";
+static const char prelude_source_109[] =
 	"        if (!ts) throw new TypeError('Illegal invocation');\n"
 	"        return ts;\n"
 	"      }\n"
-	"      class CompressionStream {\n";
-static const char prelude_source_109[] =
+	"      class CompressionStream {\n"
 	"        constructor(format) { zlibSetUp(this, arguments.length, format, 'CompressionStream', true); }\n"
 	"        get readable() { return zlibOf(this).readable.self; }\n"
 	"        get writable() { return zlibOf(this).writable.self; }\n"
@@ -32135,9 +32138,9 @@ static const char prelude_source_109[] =
 	"      mediaErrors.set(this, current);\n"
 	"      return current.object;\n"
 	"    });\n"
-	"    mediaMethod(P, 'load', function load() { native.mediaCall(this, MEDIA_LOAD, -1); });\n"
-	"    mediaMethod(P, 'pause', function pause() { native.mediaCall(this, MEDIA_PAUSE, 0); });\n";
+	"    mediaMethod(P, 'load', function load() { native.mediaCall(this, MEDIA_LOAD, -1); });\n";
 static const char prelude_source_110[] =
+	"    mediaMethod(P, 'pause', function pause() { native.mediaCall(this, MEDIA_PAUSE, 0); });\n"
 	"    mediaMethod(P, 'fastSeek', function fastSeek(time) { native.mediaCall(this, MEDIA_SEEK, mediaDouble(time, 'HTMLMediaElement', 'fastSeek')); });\n"
 	"    mediaMethod(P, 'getStartDate', function getStartDate() { return new Date(NaN); });\n"
 	"    mediaMethod(P, 'play', function play() {\n"
@@ -32447,9 +32450,9 @@ static const char prelude_source_110[] =
 	"    }\n"
 	"    return cues;\n"
 	"  }\n"
-	"  // ---- Text tracks: TextTrack, TextTrackList, TextTrackCue, TextTrackCueList, VTTCue, the cues shown as the media goes (time marches on),\n"
-	"  // a VTTCue's text read into nodes (getCueAsHTML), and HTMLTrackElement with the file its cues are read from (web-vtt.js reads it).  A cue, a track and a list are the script's objects; what they hold is kept here.\n";
+	"  // ---- Text tracks: TextTrack, TextTrackList, TextTrackCue, TextTrackCueList, VTTCue, the cues shown as the media goes (time marches on),\n";
 static const char prelude_source_111[] =
+	"  // a VTTCue's text read into nodes (getCueAsHTML), and HTMLTrackElement with the file its cues are read from (web-vtt.js reads it).  A cue, a track and a list are the script's objects; what they hold is kept here.\n"
 	"  // The host is asked only for the next time at which a cue starts or ends (MEDIA_CUE_AT), and it says when the media reaches it.\n"
 	"  var trackToken = {}, trackCueToken = {};\n"
 	"  // A TextTrack: kind, label, language, id, mode, its cues in order, the ones active now, their two list objects, the list it is in\n"
@@ -32778,11 +32781,11 @@ static const char prelude_source_111[] =
 	"  }\n"
 	"  handlerAttributes(TextTrack, ['cuechange']);\n"
 	"  handlerAttributes(TextTrackList, ['change', 'addtrack', 'removetrack']);\n"
-	"  class TextTrackCue extends EventTarget {\n"
+	"  class TextTrackCue extends EventTarget {\n";
+static const char prelude_source_112[] =
 	"    constructor(token = undefined, start, end) {\n"
 	"      if (token !== trackCueToken) throw illegalConstructor('TextTrackCue', new.target);\n"
-	"      super();\n";
-static const char prelude_source_112[] =
+	"      super();\n"
 	"      WEAK_MAP_SET(cueStates, this, { track: null, id: '', start: start, end: end, pause: false, seq: 0, active: false, look: 0,\n"
 	"        text: '', vertical: '', snap: true, line: 'auto', position: 'auto', size: 100, align: 'center' });\n"
 	"    }\n"
@@ -33116,10 +33119,10 @@ static const char prelude_source_112[] =
 	"      t = WEAK_MAP_GET(trackStates, track);\n"
 	"      kind = trackKind(t);\n"
 	"      if (t.mode === 'disabled' && TRACK_HAS(t.source, 'default')) {\n"
-	"        if (trackIsCaption(t)) {\n"
-	"          if (!captionShowing(media)) trackSetMode(track, 'showing');\n"
-	"        } else if (kind === 'chapters') {\n";
+	"        if (trackIsCaption(t)) {\n";
 static const char prelude_source_113[] =
+	"          if (!captionShowing(media)) trackSetMode(track, 'showing');\n"
+	"        } else if (kind === 'chapters') {\n"
 	"          if (!kindEnabled(media, 'chapters')) trackSetMode(track, 'hidden');\n"
 	"        } else if (kind === 'metadata') {\n"
 	"          trackSetMode(track, 'hidden');\n"
@@ -33477,9 +33480,9 @@ static const char prelude_source_113[] =
 	"    }\n"
 	"    get mode() { return 'segments'; }\n"
 	"    set mode(value) {\n"
-	"      var mode = String(value);\n"
-	"      if (mode !== 'segments' && mode !== 'sequence') {\n";
+	"      var mode = String(value);\n";
 static const char prelude_source_114[] =
+	"      if (mode !== 'segments' && mode !== 'sequence') {\n"
 	"        throw new TypeError(\"Failed to set the 'mode' property on 'SourceBuffer': The provided value '\" + mode + \"' is not a valid enum value of type AppendMode.\");\n"
 	"      }\n"
 	"      if (this._id === 0 || this._updating) throw mseDOM(\"Failed to set the 'mode' property on 'SourceBuffer': This SourceBuffer is still processing an 'appendBuffer' or 'remove' operation, or has been removed.\", 'InvalidStateError');\n"
@@ -33745,10 +33748,10 @@ static const char prelude_source_114[] =
 	"  mediaObjectSelect = function (element, object) {\n"
 	"    var id;\n"
 	"    if (!(object instanceof MediaSource) || object._state !== 'closed') return 2;\n"
-	"    id = native.mseAttach(element);\n"
-	"    if (id === 0) return 2;\n"
-	"    object._id = id;\n";
+	"    id = native.mseAttach(element);\n";
 static const char prelude_source_115[] =
+	"    if (id === 0) return 2;\n"
+	"    object._id = id;\n"
 	"    object._element = element;\n"
 	"    object._state = 'open';\n"
 	"    mseAttached.set(element, object);\n"
@@ -34060,10 +34063,10 @@ static const char prelude_source_115[] =
 	"  }\n"
 	"\n"
 	"  // The COSE key of an attested credential's data, as its algorithm and the DER of its SubjectPublicKeyInfo.\n"
-	"  function waCbor(bytes, at) {\n"
-	"    var major = bytes[at.i] >> 5, info = bytes[at.i] & 31, n, i, v, k, map, items;\n"
-	"    at.i++;\n";
+	"  function waCbor(bytes, at) {\n";
 static const char prelude_source_116[] =
+	"    var major = bytes[at.i] >> 5, info = bytes[at.i] & 31, n, i, v, k, map, items;\n"
+	"    at.i++;\n"
 	"    if (info < 24) n = info;\n"
 	"    else if (info === 24) n = bytes[at.i++];\n"
 	"    else if (info === 25) { n = (bytes[at.i] << 8) | bytes[at.i + 1]; at.i += 2; }\n"
@@ -34359,9 +34362,9 @@ static const char prelude_source_116[] =
 	"      then: function (promise, fulfilled, rejected) { return LOCKS_THEN(promise, fulfilled, rejected); },\n"
 	"      isSignal: IS_SIGNAL,\n"
 	"      aborted: SIGNAL_ABORTED,\n"
-	"      reason: SIGNAL_REASON,\n"
-	"      addAbort: function (signal, listener) { LOCKS_LISTEN(signal, 'abort', listener); },\n";
+	"      reason: SIGNAL_REASON,\n";
 static const char prelude_source_117[] =
+	"      addAbort: function (signal, listener) { LOCKS_LISTEN(signal, 'abort', listener); },\n"
 	"      removeAbort: function (signal, listener) { LOCKS_UNLISTEN(signal, 'abort', listener); },\n"
 	"      incumbent: native.incumbent,\n"
 	"      callAs: native.callAs\n"

@@ -4,7 +4,9 @@
 # bottom of the picture, and not below it.  The mouse drags along the track, the
 # time following it, while a video that plays stands still; so it does along
 # the track of an <audio>.  A finger drags along the track as well, and off it
-# keeps what it does elsewhere.
+# keeps what it does elsewhere.  The button at the right end of the bar takes
+# the video into the full screen and out of it, and shows only where the
+# document may go there.
 # Needs ffmpeg with libx264, for the video.
 # Last line: browser-video-controls-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-video-controls-host-test.sh [WORK_DIR]
@@ -87,6 +89,14 @@ addEventListener('mouseup', () => console.log('EV up ' + video.isConnected + ' '
 HTML
 }
 
+# A document of the page's shown by another, with the full screen allowed to it and not.
+for allow in fullscreen "fullscreen 'none'"; do
+	file=framed
+	[ "$allow" = fullscreen ] || file=refused
+	printf '<!DOCTYPE html><style>body{margin:0}iframe{display:block;border:0;width:640px;height:360px}</style>%s\n' \
+	    "<iframe allow=\"$allow\" src=\"exact.html\"></iframe>" > "$work/$file.html"
+done
+
 page exact 'width:640px;height:360px'
 page tall 'width:640px;height:480px'
 page wide 'width:900px;height:360px'
@@ -135,6 +145,17 @@ check 'a finger on a video that is taken out' removed --no-fullscreen 'touch:1,1
     'seeking 1.9;done;'
 check 'a finger on a video whose controls go' bare --no-fullscreen 'touch:1,100,337,down;touch:1,200,337,move;touch:1,300,337,move;touch:1,300,337,up' \
     'seeking 1.9;done;'
+
+# The window is 1024 by 768: the picture is 1024 by 576 in it, and its bar 72 high, from 600 to 672, with the button from 952.
+check 'the full screen button' exact '' 'click:618,337' 'fullscreenchange true;'
+check 'the button again' exact '' 'click:618,337;click:988,636' 'fullscreenchange true;fullscreenchange false;'
+check 'the track in the full screen' exact '' 'click:618,337;click:503,636' 'fullscreenchange true;seeking 10.0;'
+check 'below the picture in the full screen' exact '' 'click:618,337;click:988,720' 'fullscreenchange true;play;'
+check 'the track beside the button' exact '' 'click:314,337' 'seeking 10.0;'
+check 'a tap on the button' exact '' 'tap:1,618,337' 'fullscreenchange true;'
+check 'the button of a framed video' framed '' 'click:618,337' 'fullscreenchange true;'
+check 'no button in a frame that may not' refused '' 'click:331,337' 'seeking 10.0;'
+check 'no button in a program with no full screen' exact --no-fullscreen 'click:618,337' 'seeking 20.0;'
 
 if [ "$failures" -eq 0 ]; then
 	echo "$name: PASS"

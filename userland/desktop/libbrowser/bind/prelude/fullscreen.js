@@ -176,7 +176,7 @@
     // op 0: the program told the window's state (0 not fullscreen, 1 fullscreen by itself, 2 fullscreen for the page, 3 the
     // request refused); 1: the rendering update's events; 2: the document is left; 3: a fullscreen element left the document;
     // 4: a frame's document in the element went fullscreen; 5: that document left it (whether no element is left);
-    // 6: whether none would be left.
+    // 6: whether none would be left; 7: the person pressed the full screen button of a media element's controls.
     function hook(op, state, element) {
       var ask = running, list, index, target, why;
       if (op === 0) {
@@ -213,6 +213,9 @@
         return frameLeave(element);
       } else if (op === 6) {
         return frameAlone(element);
+      } else if (op === 7) {
+        if (top() === element) quiet(exit(g.document));
+        else quiet(request(element, false));
       } else {
         while (stack.length !== 0) native.setFullscreen(ARRAY_POP(stack).element, false);
         asks = [];
