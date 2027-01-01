@@ -7,7 +7,7 @@
 
 /*
  * The making of a preview (preview.h): the input read whole from a descriptor
- * (64 MiB at most), decoded (decode.c) and scaled (scale.c), and the PPM
+ * (96 MiB at most), decoded (decode.c) and scaled (scale.c), and the PPM
  * written to another descriptor.  keiland-preview runs it in its sandbox; on
  * FreeBSD, until the program confines itself with Capsicum, the callers run
  * it in their own process (freebsd/spawn.c).

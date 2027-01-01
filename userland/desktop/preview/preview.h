@@ -16,7 +16,7 @@
  *   keiland-preview --width=N --height=N [--fit=contain|cover] [--stamp=TEXT]
  *   keiland-preview --info
  *
- * The input is read whole (64 MiB at most), its kind told by its first
+ * The input is read whole (96 MiB at most), its kind told by its first
  * bytes (PNG, JPEG, GIF, PPM and PGM, PDF's first page), decoded and
  * scaled: within the size, its shape kept and never made larger
  * (contain), or filling the size and cut to it (cover).  The output is a
@@ -102,6 +102,7 @@ int preview_decode(const unsigned char *data, size_t size, const struct preview_
 /* The scaling (scale.c). */
 void preview_fit(int width, int height, const struct preview_request *request, int *fitted_width, int *fitted_height);
 int preview_scale(const struct preview_image *source, const struct preview_request *request, struct preview_image *scaled);
+int preview_halve(const struct preview_image *source, struct preview_image *half);
 void preview_image_release(struct preview_image *image);
 
 /* What a file is (info.c). */
