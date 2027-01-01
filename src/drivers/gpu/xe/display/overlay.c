@@ -291,7 +291,7 @@ drv_xe_overlay_init(
 
 	/* Leaves the overlay out of a build that does not offer it, so every other function finds none. */
 	if (XE_OVERLAY_ENABLE == 0) {
-		kern_logf("xe: overlay: off in this build (XE_OVERLAY_ENABLE)\n");
+		kern_logf_debug(KERN_LOG_CLASS_XE, "xe: overlay: off in this build (XE_OVERLAY_ENABLE)\n");
 		return ENODEV;
 	}
 

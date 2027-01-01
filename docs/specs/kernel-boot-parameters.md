@@ -343,7 +343,7 @@ not a diagnostic record and is drawn as before.
 | `boot` | the steps of the boot with their times, and what the log measured of it (see below) |
 | `hal` | what the HAL read and measured while it brought the machine up (see below) |
 | `ucsi` | the UCSI (USB Type-C) driver |
-| `platform` | the Raspberry Pi's board, SoC and PCIe drivers |
+| `platform` | the Raspberry Pi's board, SoC and PCIe drivers, and how many address bits each PCI function's DMA has |
 | `storage` | the disk drivers (NVMe, AHCI, SD card), the disks and partition tables found at the start |
 | `usb` | the USB host controller, core and class drivers |
 | `net` | the Ethernet, Wi-Fi and Bluetooth chip drivers, USB ones included |
