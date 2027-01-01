@@ -40,6 +40,20 @@
 #define GLOBAL_LOCK_OWNED	0x2U
 
 /*
+ * How many different notifications without a handler are logged.
+ */
+#define UNHANDLED_MAX 32U
+
+/*
+ * A notification that had no handler: the node and the value, which are
+ * only compared.
+ */
+struct unhandled_notification {
+	const struct drv_acpi_node *node;
+	uint32_t value;
+};
+
+/*
  * The Global Lock's dword in the FACS, which firmware takes too.
  *
  * It is NULL until drv_acpi_global_lock_attach(), and while it is NULL
@@ -48,6 +62,15 @@
  * changed only by atomic exchanges, as firmware changes it concurrently.
  */
 static volatile uint32_t *hardware_lock;
+
+/*
+ * The notifications without a handler that were logged, and their number.
+ * A key or a power change may repeat one for as long as the system runs, so
+ * each is logged once.  Used only inside the interpreter, which Notify
+ * delivers from.
+ */
+static struct unhandled_notification unhandled[UNHANDLED_MAX];
+static unsigned unhandled_count;
 
 static int sync_object(struct drv_acpi_eval *eval, enum drv_acpi_type type, struct drv_acpi_object **result);
 static int mutex_acquire(struct drv_acpi_eval *eval, struct drv_acpi_object *mutex, uint64_t timeout, bool *timed_out);
@@ -58,6 +81,7 @@ static bool hardware_acquire(void);
 static bool hardware_release(void);
 static void held_mutex_drop(struct drv_acpi_thread *thread, struct drv_acpi_object *mutex);
 static int event_wait(struct drv_acpi_object *event, uint64_t timeout, bool *timed_out);
+static bool unhandled_is_new(const struct drv_acpi_node *node, uint32_t value);
 
 /*
  * Installs a handler for the notifications a node receives.
@@ -237,10 +261,16 @@ drv_acpi_notify(
 	struct drv_acpi_notify *notify;
 	struct drv_acpi_notify *next;
 	char path[128];
+	bool fresh;
 	int error;
 
-	/* Logs a notification that has no handler. */
+	/* Logs a notification that has no handler, the first time it comes. */
 	if (node->notify == NULL) {
+		/* One that was logged before is only dropped. */
+		fresh = unhandled_is_new(node, value);
+		if (!fresh)
+			return 0;
+
 		/* Finds the node's path, or a mark when it does not fit. */
 		error = drv_acpi_node_path(node, path, sizeof(path));
 		if (error != 0)
@@ -858,4 +888,31 @@ event_wait(
 
 	/* Succeeded: the wait took a signal. */
 	return 0;
+}
+
+/* Tells whether a notification without a handler comes for the first time, and remembers it; past the room none is new. */
+static bool
+unhandled_is_new(
+	const struct drv_acpi_node *node,
+	uint32_t value)
+{
+	unsigned index;
+
+	/* Looks for it among the ones logged before. */
+	for (index = 0; index < unhandled_count; index++) {
+		if (unhandled[index].node == node && unhandled[index].value == value)
+			return false;
+	}
+
+	/* A machine with more kinds than the room logs no further ones. */
+	if (unhandled_count >= UNHANDLED_MAX)
+		return false;
+
+	/* Remembers it. */
+	unhandled[unhandled_count].node = node;
+	unhandled[unhandled_count].value = value;
+	unhandled_count++;
+
+	/* Succeeded: it is new, and the caller logs it. */
+	return true;
 }
