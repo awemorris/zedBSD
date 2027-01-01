@@ -1441,6 +1441,35 @@ layout_from_px(
 }
 
 /*
+ * Turns a place in pixels (a scroll, or an edge of what was laid out) into layout units.  It goes as far as a document
+ * of many boxes does, past the longest length, and is never an endless one.
+ */
+layout_unit
+layout_place_from_px(
+	float px)
+{
+	float units;
+	float limit;
+
+	/* No number is the origin, and neither infinity nor what does not fit is cast. */
+	units = px * (float)LAYOUT_UNIT;
+	if (units != units)
+		return 0;
+	limit = (float)LAYOUT_PLACE_MAX;
+	if (units >= limit)
+		return LAYOUT_PLACE_MAX;
+	if (units <= -limit)
+		return -LAYOUT_PLACE_MAX;
+
+	/* Rounds away from zero at the half. */
+	if (units < 0)
+		return (layout_unit)(units - 0.5f);
+
+	/* A place at the origin or after it. */
+	return (layout_unit)(units + 0.5f);
+}
+
+/*
  * Takes a number of layout units a calculation in floats gave, truncated: no number is 0, and one past what a length
  * can be is an endless one.
  */

@@ -3126,7 +3126,7 @@ browser_view_scroll_to(
 
 	/* The new place, within the document. */
 	before = view->scroll_y;
-	view->scroll_y = layout_from_px((float)y);
+	view->scroll_y = layout_place_from_px((float)y);
 	view_clamp_scroll(view, 1);
 
 	/* A change is drawn again. */
@@ -7427,7 +7427,7 @@ view_render_place(
 
 		/* The place goes with the content the page moved its scroll for since it was placed. */
 		y += (commit->scroll_held - draw->y_held) * commit->scale;
-		layout = view_scroll_clamped(layout_from_px((float)y), commit->document_height, commit->height);
+		layout = view_scroll_clamped(layout_place_from_px((float)y), commit->document_height, commit->height);
 	}
 	over = commit->overscroll;
 	if (placed_over)
@@ -14022,7 +14022,7 @@ view_take_scroll(
 {
 	/* The place. */
 	view->page->scroll_requested = 0;
-	view->scroll_y = layout_from_px((float)view->page->scroll_y);
+	view->scroll_y = layout_place_from_px((float)view->page->scroll_y);
 
 	/* The part that kept what is shown where it was, in CSS pixels (a change of the scale leaves the sum as it is). */
 	view->scroll_held += view->page->scroll_held / view->device_scale;

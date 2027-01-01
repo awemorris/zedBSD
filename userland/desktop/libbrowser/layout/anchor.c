@@ -494,8 +494,8 @@ anchor_find_state(
 			;
 		if (inner != NULL)
 			continue;
-		rect->x -= layout_from_px((float)scroll_x);
-		rect->y -= layout_from_px((float)scroll_y);
+		rect->x -= layout_place_from_px((float)scroll_x);
+		rect->y -= layout_place_from_px((float)scroll_y);
 	}
 
 	/*
@@ -529,8 +529,8 @@ anchor_find_state(
 			if (inner != NULL)
 				continue;
 			if (layout_scroll_offset(up, &scroll_x, &scroll_y)) {
-				original.x -= layout_from_px((float)scroll_x);
-				original.y -= layout_from_px((float)scroll_y);
+				original.x -= layout_place_from_px((float)scroll_x);
+				original.y -= layout_place_from_px((float)scroll_y);
 			}
 			if (anchor_sticks(found, up))
 				continue;

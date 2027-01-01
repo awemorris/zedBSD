@@ -212,8 +212,8 @@ page_bubble_place(
 	}
 	rect.x += left;
 	rect.y += top;
-	view_x = layout_from_px((float)page->scroll_x);
-	view_y = layout_from_px((float)page->scroll_y);
+	view_x = layout_place_from_px((float)page->scroll_x);
+	view_y = layout_place_from_px((float)page->scroll_y);
 	view_width = (layout_unit)page->viewport_width * LAYOUT_UNIT;
 	view_height = (layout_unit)page->viewport_height * LAYOUT_UNIT;
 

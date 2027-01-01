@@ -433,6 +433,7 @@ test_long(struct browser_view *view)
 	/* 200 %: the top of page 15000 is 14999 * (2112 + 8). */
 	CHECK(fabs(at - 14999.0 * 2120.0) < 2.0, "at 200 %%: %.2f", at);
 	CHECK(painted(view, "200%"), "stopped at 200 %%");
+	CHECK(wait_pixel(view, 400, 300, RED), "page 15000 at 200 %%: %06x", pixel(400, 300));
 }
 
 /* A page's keys are its own; a frame's viewer takes them only with the focus. */

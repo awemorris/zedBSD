@@ -4290,7 +4290,7 @@ page_layout_run(
 		 * The boxes that stay with the viewport go where a layout at this scroll would put them (the sync keeps or drops
 		 * the display list, which has them where they were), and what an observer watches moved, as it does with a new layout.
 		 */
-		stuck = page_sticky_sync(page, layout_from_px((float)page->scroll_y));
+		stuck = page_sticky_sync(page, layout_place_from_px((float)page->scroll_y));
 		if (stuck)
 			page_observers_note(page, NULL, PAGE_OBSERVERS_LAYOUT);
 
@@ -4975,8 +4975,8 @@ page_lend_layout_unskipped(
 	args.document = page->document;
 	args.width = page->viewport_width;
 	args.height = page->viewport_height;
-	args.scroll_x = layout_from_px((float)page->scroll_x);
-	args.scroll_y = layout_from_px((float)page->scroll_y);
+	args.scroll_x = layout_place_from_px((float)page->scroll_x);
+	args.scroll_y = layout_place_from_px((float)page->scroll_y);
 	args.transition = page->transition_on ? &page->transition : NULL;
 	args.holder = holder;
 	args.whole = 1;
@@ -5078,7 +5078,7 @@ page_layout_work(
 	css_engine_set_container_lookup(page->css, page_container_size, page);
 	css_engine_container_lookups_clear(page->css);
 	page->cache.layouts++;
-	error = layout_build_reusing(&page->layout, previous, page_cache_mode() != PAGE_CACHE_OFF, page->css, &page->text, page->document, page_image_of, page_image_by_url, page, args->width, args->height, layout_from_px((float)page->scroll_x), layout_from_px((float)page->scroll_y), page->transition_on ? &page->transition : NULL, LAYOUT_REUSE_SLACK);
+	error = layout_build_reusing(&page->layout, previous, page_cache_mode() != PAGE_CACHE_OFF, page->css, &page->text, page->document, page_image_of, page_image_by_url, page, args->width, args->height, layout_place_from_px((float)page->scroll_x), layout_place_from_px((float)page->scroll_y), page->transition_on ? &page->transition : NULL, LAYOUT_REUSE_SLACK);
 	page->laid_out = 1;
 	page->layout.image_variant = page_image_variant;
 	page->layout.image_pending = page_image_url_pending;
@@ -5167,7 +5167,7 @@ page_layout_work(
 			css_engine_forget_styles(page->css);
 		}
 		page->cache.layouts++;
-		error = layout_build_reusing(&page->layout, again, page_cache_mode() != PAGE_CACHE_OFF, page->css, &page->text, page->document, page_image_of, page_image_by_url, page, args->width, args->height, layout_from_px((float)page->scroll_x), layout_from_px((float)page->scroll_y), page->transition_on ? &page->transition : NULL, LAYOUT_REUSE_SLACK);
+		error = layout_build_reusing(&page->layout, again, page_cache_mode() != PAGE_CACHE_OFF, page->css, &page->text, page->document, page_image_of, page_image_by_url, page, args->width, args->height, layout_place_from_px((float)page->scroll_x), layout_place_from_px((float)page->scroll_y), page->transition_on ? &page->transition : NULL, LAYOUT_REUSE_SLACK);
 		page->layout.image_variant = page_image_variant;
 		page->layout.image_pending = page_image_url_pending;
 		page->layout.frame_paint = page_frame_paint;
@@ -5616,7 +5616,7 @@ page_layout_gate(
 	previous = &page->previous_layout;
 	if (previous->viewport_width != (layout_unit)width * LAYOUT_UNIT || previous->viewport_height != (layout_unit)height * LAYOUT_UNIT)
 		return 0;
-	scrolled = previous->scroll_x != layout_from_px((float)page->scroll_x) || previous->scroll_y != layout_from_px((float)page->scroll_y);
+	scrolled = previous->scroll_x != layout_place_from_px((float)page->scroll_x) || previous->scroll_y != layout_place_from_px((float)page->scroll_y);
 	if (scrolled && (previous->scroll_apart || page->transition_on))
 		return 0;
 
@@ -6052,7 +6052,7 @@ page_layout_whole(
 		layout_serial_enter();
 	css_engine_set_container_lookup(fresh, page_container_size_in, given);
 	error = layout_build(whole, page->css, &page->text, page->document, page_image_of, page_image_by_url, page, args->width, args->height,
-	    layout_from_px((float)page->scroll_x), layout_from_px((float)page->scroll_y), page->transition_on ? &page->transition : NULL);
+	    layout_place_from_px((float)page->scroll_x), layout_place_from_px((float)page->scroll_y), page->transition_on ? &page->transition : NULL);
 	for (pass = 0; error == 0 && pass < PAGE_CONTAINER_DEEP_PASSES; pass++) {
 		if (!css_engine_container_missed(fresh) && !page_containers_moved(fresh, whole))
 			break;
@@ -6060,7 +6060,7 @@ page_layout_whole(
 		css_engine_forget_styles(fresh);
 		memset(&next, 0, sizeof(next));
 		error = layout_build(&next, page->css, &page->text, page->document, page_image_of, page_image_by_url, page, args->width, args->height,
-		    layout_from_px((float)page->scroll_x), layout_from_px((float)page->scroll_y), page->transition_on ? &page->transition : NULL);
+		    layout_place_from_px((float)page->scroll_x), layout_place_from_px((float)page->scroll_y), page->transition_on ? &page->transition : NULL);
 		layout_release(whole);
 		*whole = next;
 	}
@@ -9452,7 +9452,7 @@ page_sticky_sync(
 		return 0;
 
 	/* The same scroll leaves them where they are (read here: the style thread writes the tree only while it is lent). */
-	scroll_x = layout_from_px((float)page->scroll_x);
+	scroll_x = layout_place_from_px((float)page->scroll_x);
 	if (page->layout.sticky_scroll == scroll_y && page->layout.sticky_scroll_x == scroll_x)
 		return 0;
 
@@ -9480,7 +9480,7 @@ page_sticky_work(
 	/* The boxes, for the page's scroll across and the one given down. */
 	args = argument;
 	page = args->page;
-	moved = layout_sticky_apply(&page->layout, layout_from_px((float)page->scroll_x), args->scroll_y);
+	moved = layout_sticky_apply(&page->layout, layout_place_from_px((float)page->scroll_x), args->scroll_y);
 
 	/* Whether any moved. */
 	return moved;
@@ -10490,8 +10490,8 @@ page_paint_timing_record(
 			page->paint_skipped_hidden = 1;
 		} else {
 			page->paint_skipped_hidden = 0;
-			scroll_x = layout_from_px((float)page->scroll_x);
-			scroll_y = layout_from_px((float)page->scroll_y);
+			scroll_x = layout_place_from_px((float)page->scroll_x);
+			scroll_y = layout_place_from_px((float)page->scroll_y);
 
 			/* Skips rescanning when the display list was already verified empty for this state. */
 			same_state = 0;

@@ -8055,8 +8055,8 @@ frame_tree(
 	scroll_y = document->scroll_y;
 
 	/* The page's table's layout of the document when it was made of all this one is made of, or one made now. */
-	status = page_child_tree_make(page, document, engine, viewport_width, viewport_height, layout_from_px((float)(scroll_x * zoom)),
-	    layout_from_px((float)(scroll_y * zoom)), transition, apart, &record, &built);
+	status = page_child_tree_make(page, document, engine, viewport_width, viewport_height, layout_place_from_px((float)(scroll_x * zoom)),
+	    layout_place_from_px((float)(scroll_y * zoom)), transition, apart, &record, &built);
 
 	/* A scroll the document no longer reaches (it shrank, or its frame grew) is kept inside it, and laid out at that. */
 	if (status == 0) {
@@ -8093,8 +8093,8 @@ frame_tree(
 			if (styles == NULL)
 				return 0;
 			css_engine_set_base_zoom(engine, zoom);
-			status = page_child_tree_make(page, document, engine, viewport_width, viewport_height, layout_from_px((float)(scroll_x * zoom)),
-			    layout_from_px((float)(scroll_y * zoom)), transition, apart, &record, &built);
+			status = page_child_tree_make(page, document, engine, viewport_width, viewport_height, layout_place_from_px((float)(scroll_x * zoom)),
+			    layout_place_from_px((float)(scroll_y * zoom)), transition, apart, &record, &built);
 		}
 	}
 	if (status != 0) {
