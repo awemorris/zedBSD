@@ -396,7 +396,6 @@ of these that holds is used, and the log names it (`flush=`).
 |---|---|---|
 | `write-through` | Reports its write cache as off | Does nothing: a write is permanent when it completes |
 | `sync-cache` | Accepts SYNCHRONIZE CACHE | Sends that command |
-| `write-through` | Refuses SYNCHRONIZE CACHE as an invalid command, and a cache it reports is off | Does nothing |
 | `fua` | Refuses the command, and reports a cache with forced unit access | Every write carries the FUA bit |
 | `assumed-write-through` | Refuses the command, and tells nothing of a write cache | Does nothing: the device is taken to have no cache |
 | `unsafe/unknown` | Anything else, as a cache that is on with no way to flush it | The disk is read-only |
