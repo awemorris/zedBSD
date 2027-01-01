@@ -723,6 +723,8 @@ void net_request_take_response(struct net_request *request, struct net_response 
 int net_cookie_jar_open(struct wb_storage_queue *queue, struct net_cookie_jar **jar);
 void net_cookie_jar_close(struct net_cookie_jar *jar);
 int net_cookie_store(struct net_cookie_jar *jar, const struct net_url *url, int context, const char *header, size_t length);
+int net_cookie_store_served(struct net_cookie_jar *jar, const struct net_url *url, int context, int64_t served, const char *header, size_t length);
+int net_cookie_date(const char *text, size_t length, int64_t *time);
 int net_cookie_header(struct net_cookie_jar *jar, const struct net_url *url, int context, struct wb_buffer *out);
 int net_cookie_store_script(struct net_cookie_jar *jar, const struct net_url *url, int context, const char *text, size_t length);
 int net_cookie_string(struct net_cookie_jar *jar, const struct net_url *url, int context, struct wb_buffer *out);

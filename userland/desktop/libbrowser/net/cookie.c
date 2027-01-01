@@ -183,7 +183,7 @@ static const char *cookie_domain_key(const char *domain);
 static int cookie_domain_counts(const char *domain, const char *key);
 static size_t cookie_domain_victim(const struct net_cookie_jar *jar, const char *key, int64_t now);
 static void cookie_trim_domain(struct net_cookie_jar *jar, const char *domain, int64_t now);
-static int cookie_store(struct net_cookie_jar *jar, const struct net_url *url, int context, const char *header, size_t length, int from_script);
+static int cookie_store(struct net_cookie_jar *jar, const struct net_url *url, int context, int64_t served, const char *header, size_t length, int from_script);
 static int cookie_pairs(struct net_cookie_jar *jar, const struct net_url *url, int context, int for_script, struct wb_buffer *out);
 static int cookie_fits(const struct cookie *cookie, const struct net_url *url, int context, int for_script, int64_t now);
 static int cookie_list(struct net_cookie_jar *jar, const struct net_url *url, int context, struct wb_buffer *out);
@@ -200,7 +200,6 @@ static int cookie_site_address(const char *host);
 static const char *cookie_site_host(const char *host);
 static int64_t cookie_now(void);
 static int cookie_max_age(const char *value, size_t length, int64_t now, int64_t *expires);
-static int cookie_parse_date(const char *text, size_t length, int64_t *time);
 static int cookie_date_delimiter(unsigned char c);
 static int cookie_date_time(const char *token, size_t length, int *hour, int *minute, int *second);
 static int cookie_date_digits(const char *token, size_t length, size_t least, size_t most, int *number);
@@ -323,6 +322,31 @@ net_cookie_store(
 {
 	int error;
 
+	/* When the response was sent is not known. */
+	error = net_cookie_store_served(jar, url, context, -1, header, length);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the jar is up to date. */
+	return 0;
+}
+
+/*
+ * As net_cookie_store, for a response the server sent at served, its Date in
+ * milliseconds since 1970 UTC (-1: not known): an Expires is a time of the
+ * server's clock, and the cookie lasts here as long as it does by that clock.
+ */
+int
+net_cookie_store_served(
+	struct net_cookie_jar *jar,
+	const struct net_url *url,
+	int context,
+	int64_t served,
+	const char *header,
+	size_t length)
+{
+	int error;
+
 	/* Without a jar nothing is kept. */
 	if (jar == NULL)
 		return 0;
@@ -330,7 +354,7 @@ net_cookie_store(
 	/* A response may set any cookie. */
 	wb_mutex_lock(&jar->lock);
 
-	error = cookie_store(jar, url, context, header, length, 0);
+	error = cookie_store(jar, url, context, served, header, length, 0);
 
 	wb_mutex_unlock(&jar->lock);
 
@@ -365,7 +389,7 @@ net_cookie_store_script(
 	/* A script may not touch the cookies only HTTP sees. */
 	wb_mutex_lock(&jar->lock);
 
-	error = cookie_store(jar, url, context, text, length, 1);
+	error = cookie_store(jar, url, context, -1, text, length, 1);
 
 	wb_mutex_unlock(&jar->lock);
 
@@ -947,6 +971,7 @@ cookie_store(
 	struct net_cookie_jar *jar,
 	const struct net_url *url,
 	int context,
+	int64_t served,
 	const char *header,
 	size_t length,
 	int from_script)
@@ -1073,7 +1098,7 @@ cookie_store(
 		/* Expires: a cookie date (RFC 6265 section 5.1.1); one that does not parse is ignored. */
 		found = cookie_attribute(attributes, (size_t)(next - attributes), "expires", &value, &value_length);
 		if (found) {
-			found = cookie_parse_date(value, value_length, &date_expires);
+			found = net_cookie_date(value, value_length, &date_expires);
 			if (found)
 				has_expires = 1;
 		}
@@ -1106,6 +1131,15 @@ cookie_store(
 		cookie.expires = max_age_expires;
 	} else if (has_expires) {
 		cookie.expires = date_expires;
+
+		/* The date is by the server's clock: one that is off from this one's moves it by as much. */
+		if (served >= 0) {
+			cookie.expires += now - served;
+			if (cookie.expires < 0)
+				cookie.expires = 0;
+			if (cookie.expires > COOKIE_EXPIRY_MAX)
+				cookie.expires = COOKIE_EXPIRY_MAX;
+		}
 	}
 
 	/* Whether it is over already, and its times (a replaced cookie's creation time is kept below). */
@@ -1964,8 +1998,8 @@ cookie_max_age(
  * as 1970 to 2069.  Reports 1 with the time in milliseconds since 1970 UTC
  * (no later than COOKIE_EXPIRY_MAX), or 0 when it is not a date.
  */
-static int
-cookie_parse_date(
+int
+net_cookie_date(
 	const char *text,
 	size_t length,
 	int64_t *time)
