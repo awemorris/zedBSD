@@ -2813,6 +2813,8 @@ position_measured_width(
 	const struct position_floats *before,
 	int depth)
 {
+	struct layout_natural natural;
+	int fills;
 	const struct layout_box *child;
 	const struct position_floats *beside;
 	struct position_floats around;
@@ -2866,8 +2868,9 @@ position_measured_width(
 		if (narrow && layout_replaced_compressible(box))
 			return box->width;
 
-		/* One that fills its containing block. */
-		if (layout_replaced_fills(box))
+		/* One that fills its containing block, and an svg, whose width without the percentage its height may give. */
+		fills = layout_replaced_fills(box) || layout_svg_natural(box, &natural);
+		if (fills)
 			return box->width;
 		picture = layout_replaced_picture(box);
 		if (picture != NULL)

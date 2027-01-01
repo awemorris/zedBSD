@@ -162,6 +162,8 @@ struct img_bitmap {
 	int natural_height;
 	/* The width over the height of a vector picture that has only that of a size (a viewBox, and no width or height): it is laid out as wide as its room.  0 for any other. */
 	float view_ratio;
+	/* The width over the height of a vector picture's viewBox, whatever its attributes say; 0 for a picture without one. */
+	float box_ratio;
 	/* Set for a picture drawn from vector markup, which the page can draw again at the size it is shown. */
 	int vector;
 	/*
