@@ -833,6 +833,9 @@ main_sight(
 		app->suspended = 0;
 		app->visible = 1;
 		app->dirty = 1;
+
+		/* A callback asked before the rest has grown old: it must not mark the window hidden again. */
+		app->frame_asked_ms = main_now(app);
 		printf("ZMON VISIBLE 1\n");
 	}
 }
