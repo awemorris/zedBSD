@@ -904,15 +904,30 @@ _Static_assert(offsetof(struct system_mqueue_info, name) == 56U,
  * tables), a device's memory that the process maps, and pages on swap are
  * not in it.  A process without an address space has zeros.
  *
+ * With KERN_SYSTEM_PROCESS_MEMORY_DETAIL in flags the pages are measured
+ * one by one, which takes longer the more memory the process has: unique is
+ * the pages no other mapping has, proportional is every page divided by the
+ * number of its mappings, and swapped is the pages on swap.  resident and
+ * shared are from the same measure then, so unique <= proportional <=
+ * resident.  A page that one process maps twice has two mappings.  The sum
+ * of proportional over all processes is the memory they map together.  Only
+ * root and a caller with the process's user are given these; others have
+ * resident and shared alone.
+ *
  * valid names the groups of fields that are filled in; a reader shows the
- * others as not known.  The fields after shared are zero for now.
+ * others as not known.  The gpu fields are zero for now.
  *
  * Errors: EINVAL for another version, size or flag, ENOENT for a pid no
  * process has, and ENOTTY from a kernel without this request.
  */
 #define KERN_SYSTEM_PROCESS_MEMORY_VERSION	1U
 
+/* What a caller asks for in flags. */
+#define KERN_SYSTEM_PROCESS_MEMORY_DETAIL	0x1U	/* measure the pages */
+
+/* What an answer has, in valid. */
 #define KERN_SYSTEM_PROCESS_MEMORY_HAS_RESIDENT	0x1U	/* resident and shared */
+#define KERN_SYSTEM_PROCESS_MEMORY_HAS_DETAIL	0x2U	/* proportional, unique and swapped */
 
 struct system_process_memory {
 	int32_t pid;

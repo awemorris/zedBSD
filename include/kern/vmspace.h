@@ -890,11 +890,16 @@ vmspace_count(void);
 /*
  * The memory a process uses, in bytes.  resident is every page in memory
  * that the space maps, and shared is the part of it that memory objects
- * (files and shared memory) hold.
+ * (files and shared memory) hold.  The rest takes a walk of the pages:
+ * proportional gives each page divided by the mappings it has, unique is
+ * the pages with no other mapping, and swapped the pages on swap.
  */
 struct vm_memory_usage {
 	uint64_t resident;
 	uint64_t shared;
+	uint64_t proportional;
+	uint64_t unique;
+	uint64_t swapped;
 };
 
 /*
@@ -904,6 +909,16 @@ struct vm_memory_usage {
 void
 vmspace_memory_counts(
 	const struct vmspace *vm,
+	struct vm_memory_usage *usage);
+
+/*
+ * Measures a space page by page, all the fields from the same walk, and
+ * lets the locks go between batches.  EINTR for a caller that is ending,
+ * and EAGAIN for a space that changes faster than it can be walked.
+ */
+int
+vmspace_memory_measure(
+	struct vmspace *vm,
 	struct vm_memory_usage *usage);
 
 int

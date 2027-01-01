@@ -101,6 +101,7 @@ static int system_get_resources(uintptr_t argument);
 static int system_get_process(uintptr_t argument);
 static int system_get_process_arguments(uintptr_t argument);
 static int system_get_process_memory(uintptr_t argument);
+static int process_same_user(struct process *process);
 static int system_get_file_usage(uintptr_t argument);
 int system_get_process_file(uintptr_t argument);
 int system_get_process_lock(uintptr_t argument);
@@ -1778,6 +1779,8 @@ system_get_process_memory(
 	struct vm_memory_usage usage;
 	struct process *process;
 	struct vmspace *vmspace;
+	uint32_t valid;
+	int detail;
 	int error;
 
 	/* Reads and validates the query. */
@@ -1786,7 +1789,7 @@ system_get_process_memory(
 		return error;
 	if (query.version != KERN_SYSTEM_PROCESS_MEMORY_VERSION ||
 	    query.struct_size != sizeof(query) ||
-	    query.flags != 0)
+	    (query.flags & ~KERN_SYSTEM_PROCESS_MEMORY_DETAIL) != 0)
 		return EINVAL;
 
 	/* Finds the process. */
@@ -1794,23 +1797,42 @@ system_get_process_memory(
 	if (process == NULL)
 		return ENOENT;
 
-	/* Reads the counts its address space keeps; one without a space has none. */
+	/* The walk of the pages is for root and for the process's own user. */
+	detail = 0;
+	if ((query.flags & KERN_SYSTEM_PROCESS_MEMORY_DETAIL) != 0)
+		detail = process_same_user(process);
+
+	/* Measures its address space, or reads the counts it keeps; one without a space has none. */
+	error = 0;
 	kern_memset(&usage, 0, sizeof(usage));
 	vmspace = process_vmspace_ref(process);
 	if (vmspace != NULL) {
-		vmspace_memory_counts(vmspace, &usage);
+		if (detail)
+			error = vmspace_memory_measure(vmspace, &usage);
+		else
+			vmspace_memory_counts(vmspace, &usage);
 		vmspace_put(vmspace);
 	}
 	process_release(process);
+	if (error != 0)
+		return error;
+
+	/* Tells which fields the answer has. */
+	valid = KERN_SYSTEM_PROCESS_MEMORY_HAS_RESIDENT;
+	if (detail)
+		valid |= KERN_SYSTEM_PROCESS_MEMORY_HAS_DETAIL;
 
 	/* Fills the answer. */
 	kern_memset(&output, 0, sizeof(output));
 	output.pid = query.pid;
 	output.version = KERN_SYSTEM_PROCESS_MEMORY_VERSION;
 	output.struct_size = sizeof(output);
-	output.valid = KERN_SYSTEM_PROCESS_MEMORY_HAS_RESIDENT;
+	output.valid = valid;
 	output.resident = usage.resident;
 	output.shared = usage.shared;
+	output.proportional = usage.proportional;
+	output.unique = usage.unique;
+	output.swapped = usage.swapped;
 
 	/* Gives the caller the answer. */
 	error = copyout(&output, argument, sizeof(output));
@@ -1819,6 +1841,32 @@ system_get_process_memory(
 
 	/* Succeeded: the caller has the process's memory. */
 	return 0;
+}
+
+/* Tells whether the caller is root or has the user of a process. */
+static int
+process_same_user(
+	struct process *process)
+{
+	struct ucred *caller;
+	struct ucred *target;
+	int same;
+
+	/* Compares the two users; a process without one is no one's. */
+	caller = cred_process_ref(curthread->proc);
+	target = cred_process_ref(process);
+	same = 0;
+	if (caller != NULL && target != NULL) {
+		if (caller->euid == 0 || caller->euid == target->euid)
+			same = 1;
+	}
+
+	/* Gives both back. */
+	cred_release(target);
+	cred_release(caller);
+
+	/* 1 for root and for the same user. */
+	return same;
 }
 
 /* Finds the next process that uses a path or a mount. */

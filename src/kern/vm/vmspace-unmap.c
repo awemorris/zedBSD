@@ -18,8 +18,10 @@
 #include "kern/lock.h"
 #include "kern/page.h"
 #include "kern/sched.h"
+#include "kern/signal.h"
 #include "kern/swap.h"
 #include "kern/sysv-ipc.h"
+#include "kern/thread.h"
 #include "kern/ipc-logic.h"
 #include "kern/vm-commit.h"
 #include "kern/vm-lock.h"
@@ -30,6 +32,7 @@
 #include <uapi/mman.h>
 #include <kern/kcrt.h>
 #include "kern/clock.h"
+#include "reclaim-internal.h"
 #include "vmspace-internal.h"
 
 /*
@@ -39,6 +42,37 @@
  */
 #define BRK_UNMAP_BATCH_PAGES 512U
 
+/*
+ * How much of a space one hold of the locks measures, in pages, buckets of
+ * a region's index and regions; and how many times a walk starts a region
+ * again, because its index changed under it, before the walk is given up.
+ */
+#define MEASURE_BATCH		256U
+#define MEASURE_RESTARTS	64U
+
+/* A page's size is divided among its mappings with this many bits below one byte. */
+#define MEASURE_SHARE_BITS	12U
+
+/*
+ * The place a measure of a space has reached: the address the next region
+ * is looked for from, the size of that region's index and the bucket to go
+ * on at, and what the buckets before it held.  proportional is in parts of
+ * a byte (MEASURE_SHARE_BITS) until the walk ends.
+ */
+struct memory_walk {
+	uintptr_t cursor;
+	size_t index_size;
+	size_t bucket;
+	unsigned restarts;
+	unsigned looked;
+	struct vm_memory_usage region;
+	struct vm_memory_usage total;
+};
+
+static void measure_batch(struct vmspace *vm, struct memory_walk *walk, int *finished);
+static int measure_region(struct vm_region *region, struct memory_walk *walk);
+static void measure_page(const struct vm_page *page, struct memory_walk *walk);
+static void measure_add(struct vm_memory_usage *total, const struct vm_memory_usage *part);
 static void free_vm_page(struct vmspace *vm, struct vm_page *page, int unmap);
 static void detach_vm_page_for_unmap(struct vmspace *vm, struct vm_page *page);
 static int object_mapping_may_store(const struct vm_page *page);
@@ -489,6 +523,59 @@ vmspace_mincore_chunk(
 
 	rwlock_wunlock(&vm->lock);
 	vm_metadata_leave();
+	return 0;
+}
+
+/*
+ * Measures a space page by page, letting the locks go between batches.
+ *
+ * All the fields come from the one walk, so unique is never more than
+ * proportional, nor proportional than resident.  The space may change
+ * between two batches; what is given is then no single moment of it.
+ */
+int
+vmspace_memory_measure(
+	struct vmspace *vm,
+	struct vm_memory_usage *usage)
+{
+	struct memory_walk walk;
+	struct thread *thread;
+	enum signal_fatal fatal;
+	int finished;
+
+	/* The kernel's own space is not measured. */
+	if (vm == NULL || vm == &kernel_vmspace || usage == NULL)
+		return EINVAL;
+
+	/* Walks the space one batch per hold of the locks. */
+	kern_memset(&walk, 0, sizeof(walk));
+	finished = 0;
+	while (!finished) {
+		/* A thread that is ending stops between batches. */
+		thread = thread_current();
+		fatal = signal_fatal_pending(thread);
+		if (fatal != SIGNAL_FATAL_NONE)
+			return EINTR;
+
+		/* The metadata lock keeps the number of mappings of each page still. */
+		vm_metadata_enter();
+		rwlock_rlock(&vm->lock);
+
+		measure_batch(vm, &walk, &finished);
+
+		rwlock_runlock(&vm->lock);
+		vm_metadata_leave();
+
+		/* Gives up on a space that changes all the time. */
+		if (walk.restarts > MEASURE_RESTARTS)
+			return EAGAIN;
+	}
+
+	/* Gives the sums, the divided one in whole bytes. */
+	*usage = walk.total;
+	usage->proportional >>= MEASURE_SHARE_BITS;
+
+	/* Succeeded: the space is measured. */
 	return 0;
 }
 
@@ -2246,4 +2333,132 @@ vmspace_set_data_limit_locked(
 		return EINVAL;
 	vm->data_limit = limit;
 	return 0;
+}
+
+/* Measures one batch from where the walk is, or to the end of the space. */
+static void
+measure_batch(
+	struct vmspace *vm,
+	struct memory_walk *walk,
+	int *finished)
+{
+	struct vm_region *region;
+	int measured;
+
+	/* Measures regions until the batch is full or none is left. */
+	walk->looked = 0;
+	while (walk->looked < MEASURE_BATCH) {
+		region = vmspace_region_from(vm, walk->cursor);
+		if (region == NULL) {
+			*finished = 1;
+			return;
+		}
+
+		/* A device's memory is not the process's; its driver counts it. */
+		measured = 1;
+		if (region->backing != VM_BACKING_DEVICE)
+			measured = measure_region(region, walk);
+		if (!measured)
+			return;
+
+		/* Adds the region whole, and goes on after it. */
+		measure_add(&walk->total, &walk->region);
+		kern_memset(&walk->region, 0, sizeof(walk->region));
+		walk->bucket = 0;
+		walk->cursor = region->start + region->size;
+		walk->looked++;
+	}
+}
+
+/* Measures a region from the walk's bucket: 1 when it is done, 0 when the batch is full. */
+static int
+measure_region(
+	struct vm_region *region,
+	struct memory_walk *walk)
+{
+	const struct vm_page *page;
+
+	/* A region without an index has few pages, and is measured in one hold. */
+	if (region->page_index == NULL) {
+		kern_memset(&walk->region, 0, sizeof(walk->region));
+		for (page = region->pages; page != NULL; page = page->next)
+			measure_page(page, walk);
+		return 1;
+	}
+
+	/*
+	 * A region that was left half way goes on from its bucket while its
+	 * index has the same size.  After the index is made again its pages
+	 * are in other buckets, and the region is measured from its start.
+	 */
+	if (walk->bucket != 0 && walk->index_size != region->page_index_size) {
+		kern_memset(&walk->region, 0, sizeof(walk->region));
+		walk->bucket = 0;
+		walk->restarts++;
+	}
+	walk->index_size = region->page_index_size;
+
+	/* Measures whole buckets until the batch is full. */
+	while (walk->bucket < region->page_index_size) {
+		if (walk->looked >= MEASURE_BATCH)
+			return 0;
+		for (page = region->page_index[walk->bucket]; page != NULL; page = page->index_next)
+			measure_page(page, walk);
+		walk->bucket++;
+		walk->looked++;
+	}
+
+	/* Succeeded: every bucket of the region is measured. */
+	return 1;
+}
+
+/* Adds one page to the region being measured. */
+static void
+measure_page(
+	const struct vm_page *page,
+	struct memory_walk *walk)
+{
+	const struct vm_private_page *backing;
+	unsigned mappings;
+
+	walk->looked++;
+
+	/* A page of an object has its number of mappings there. */
+	mappings = 0;
+	if (page->object_link != NULL) {
+		mappings = page->object_page->mapping_count;
+		walk->region.shared += PAGE_SIZE;
+	} else if ((page->flags & VM_MAPPING_BUSY) == 0 && page->private_page != NULL) {
+		/* A private page counts once it is tracked, in memory or on swap. */
+		backing = page->private_page;
+		if ((backing->flags & VM_PAGE_TRACKED) == 0)
+			return;
+		if ((backing->flags & VM_PAGE_SWAPPED) != 0)
+			walk->region.swapped += PAGE_SIZE;
+		if ((backing->flags & VM_PAGE_RESIDENT) != 0)
+			mappings = backing->mapping_count;
+	}
+
+	/* A page that is not in memory adds nothing more. */
+	if (mappings == 0)
+		return;
+
+	/* Divides the page among its mappings. */
+	walk->region.resident += PAGE_SIZE;
+	walk->region.proportional += ((uint32_t)PAGE_SIZE << MEASURE_SHARE_BITS) / mappings;
+	if (mappings == 1)
+		walk->region.unique += PAGE_SIZE;
+}
+
+/* Adds the fields of one measure to another. */
+static void
+measure_add(
+	struct vm_memory_usage *total,
+	const struct vm_memory_usage *part)
+{
+	total->resident += part->resident;
+	total->shared += part->shared;
+	total->proportional += part->proportional;
+	total->unique += part->unique;
+	total->swapped += part->swapped;
 }

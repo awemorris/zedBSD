@@ -153,7 +153,8 @@ vmspace_memory_counts(
 	private_pages = atomic_load_acquire(&vm->resident_private);
 	object_pages = atomic_load_acquire(&vm->resident_object);
 
-	/* Gives them as bytes. */
+	/* Gives them as bytes; the fields a walk gives are left at nothing. */
+	kern_memset(usage, 0, sizeof(*usage));
 	usage->shared = object_pages * PAGE_SIZE;
 	usage->resident = private_pages * PAGE_SIZE + usage->shared;
 }
