@@ -700,9 +700,9 @@ struct kwl_frame_slot {
  * job's number (by which its shown messages name it), the compositor's
  * frame number and the frame's start (for the lines), the frame callbacks
  * of the surfaces it showed (sent, in request order, when the output's
- * present is shown), whether the output's present is still to be shown,
- * and the heads (by slot) whose presents are.  The main thread's alone;
- * it goes once every present is shown.
+ * present is shown, or at the early pace as the frame is given), whether
+ * the output's present is still to be shown, and the heads (by slot) whose
+ * presents are.  The main thread's alone; it goes once every present is shown.
  */
 struct kwl_frame_told {
 	struct kwl_frame_told *next;

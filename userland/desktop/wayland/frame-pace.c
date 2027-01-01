@@ -35,12 +35,16 @@
 /* A frame cheaper than the cost kept lowers it by this part of the difference. */
 #define PACE_COST_FALL		8U
 
-/* How many of the last eight answers have to be slow to be told as entered. */
+/* How many of the last eight answers have to be slow for the early pace, and of the last 32 at it for it to go on. */
 #define PACE_ENTER_SLOW		3U
 
 /* The bits of the last eight answers. */
 #define PACE_SLOW_MASK		0xffU
 
+/* The early pace ends with an answer this long after the last one, in microseconds. */
+#define PACE_EARLY_REST_US	1000000U
+
+static void pace_early_shown(struct kwl_frame_pace *pace, const struct kwl_frame_pace_sample *sample, uint64_t cost_us, uint64_t period_us);
 static uint64_t pace_period(struct kwl_frame_pace *pace, uint32_t refresh_mhz);
 static uint64_t pace_interval(uint32_t refresh_mhz);
 static uint64_t pace_blanks(uint64_t time_us, uint64_t margin_us, uint64_t period_us);
@@ -75,10 +79,17 @@ kwl_frame_pace_answered(
 	if (answer->ready_us < answer->told_us)
 		return;
 
+	/* After a rest the windows start at the ordinary pace (the first answer after one is often too long to count). */
+	if (pace->early && answer->ready_us >= pace->answered_us + PACE_EARLY_REST_US) {
+		pace->early = 0U;
+		pace->slow = 0U;
+	}
+
 	/* Two intervals or more: not an answer. */
 	app = answer->ready_us - answer->told_us;
 	if (app >= 2U * period)
 		return;
+	pace->answered_us = answer->ready_us;
 
 	/* The commit's time lies between the telling and the taking. */
 	sample = *answer;
@@ -100,6 +111,7 @@ kwl_frame_pace_take(
 	struct kwl_frame_pace_sample *sample)
 {
 	*sample = pace->answer;
+	sample->early = pace->early;
 	memset(&pace->answer, 0, sizeof(pace->answer));
 }
 
@@ -150,6 +162,15 @@ kwl_frame_pace_shown(
 	counts->cpu_us += sample->committed_us - sample->told_us;
 	counts->frame_us += cost_us;
 
+	/* A frame drawn at the pace left since tells nothing of the one now; the early pace is judged by itself. */
+	counts->early += sample->early;
+	if (sample->early != pace->early)
+		return;
+	if (pace->early) {
+		pace_early_shown(pace, sample, cost_us, period);
+		return;
+	}
+
 	/* A bit for this frame: the last eight are remembered. */
 	pace->slow = (pace->slow << 1) & PACE_SLOW_MASK;
 
@@ -169,11 +190,12 @@ kwl_frame_pace_shown(
 	counts->slow++;
 	pace->slow |= 1U;
 
-	/* Three of the last eight: told once, and the eight start anew. */
+	/* Three of the last eight: the pace is early from the next frame on, for 32 frames at the least. */
 	if (pace_count(pace->slow) < PACE_ENTER_SLOW)
 		return;
 	counts->entered++;
-	pace->slow = 0U;
+	pace->early = 1U;
+	pace->slow = ~0U;
 }
 
 /*
@@ -235,6 +257,42 @@ kwl_frame_pace_spare(
 
 	/* What is left of it. */
 	return period - used;
+}
+
+/*
+ * Judges a frame shown at the early pace, and ends the pace once hardly any of
+ * the last would be slow at the ordinary one.  The window's work on the GPU
+ * runs behind the compositor's now, so its answer may hold that wait: what is
+ * added to the longer of the two is the shorter of the commit's time and the
+ * compositor's.
+ */
+static void
+pace_early_shown(
+	struct kwl_frame_pace *pace,
+	const struct kwl_frame_pace_sample *sample,
+	uint64_t cost_us,
+	uint64_t period_us)
+{
+	uint64_t app;
+	uint64_t cpu;
+	uint64_t both;
+
+	/* The time both would take one after the other. */
+	app = sample->ready_us - sample->told_us;
+	cpu = sample->committed_us - sample->told_us;
+	both = app > cost_us ? app : cost_us;
+	both += cpu < cost_us ? cpu : cost_us;
+
+	/* A bit for this frame: more blanks than the compositor alone needs. */
+	pace->slow <<= 1;
+	if (pace_blanks(both, PACE_BOTH_MARGIN_US, period_us) > pace_blanks(cost_us, PACE_COST_MARGIN_US, period_us))
+		pace->slow |= 1U;
+	if (pace_count(pace->slow) >= PACE_ENTER_SLOW)
+		return;
+
+	/* They fit again. */
+	pace->early = 0U;
+	pace->slow = 0U;
 }
 
 /*

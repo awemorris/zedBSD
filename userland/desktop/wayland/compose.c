@@ -136,6 +136,7 @@ static VkResult compose_replay_commands(struct kwl_compose *compose, unsigned sl
 static void compose_rec_timed(struct kwl_server *server, const struct kwl_render_outcome *outcome);
 static void compose_tell(struct kwl_server *server, struct kwl_object **windows, unsigned count, const struct kwl_render_job *job);
 static void compose_shown(struct kwl_server *server, const struct kwl_render_message *message);
+static void compose_tell_early(struct kwl_server *server);
 static void compose_windows_told(struct kwl_server *server, uint64_t number, uint64_t now_us);
 static void compose_told_free(struct kwl_compose *compose, struct kwl_frame_told *told);
 static void compose_told_flush(struct kwl_server *server);
@@ -1134,6 +1135,9 @@ kwl_compose_draw(
 	kwl_count_frame(server);
 	compose->frame_number = server->frame;
 
+	/* At the early pace its windows draw their next images while it is drawn. */
+	compose_tell_early(server);
+
 	/*
 	 * A head that missed the frame (no image free) is drawn again when a
 	 * head's present is shown, which frees one; with no head's present
@@ -1424,6 +1428,10 @@ kwl_compose_holds(
 	/* Every frame given is shown. */
 	if (compose->showing == 0U)
 		return 0;
+
+	/* Told as a frame's drawing starts, the windows would otherwise run ahead of the display. */
+	if (compose->pace.early)
+		return 1;
 
 	/* Frames that fill the interval are drawn ahead, one behind the other. */
 	spare = kwl_frame_pace_spare(&compose->pace);
@@ -6506,6 +6514,10 @@ compose_tell(
 			server->awaiting++;
 		}
 
+		/* At the early pace a window whose image is still being drawn is told by the frame that shows it, not to replace it unshown. */
+		if (compose->pace.early && windows[index]->ready)
+			continue;
+
 		/*
 		 * The frame that sends the window's newest callbacks tells it (KWL
 		 * PERF pace).  A telling still to be made is replaced.  One not yet
@@ -7146,6 +7158,23 @@ compose_shown(
 	if (compose->told_tail == told)
 		compose->told_tail = previous;
 	compose_told_free(compose, told);
+}
+
+/* At the early pace (frame-pace.h), sends the callbacks of the frame just given at once; its shown message then finds none. */
+static void
+compose_tell_early(
+	struct kwl_server *server)
+{
+	struct kwl_frame_told *told;
+
+	/* The last frame's record (a frame without one sent its callbacks already). */
+	told = server->compose->told_tail;
+	if (!server->compose->pace.early || told == NULL)
+		return;
+
+	/* The windows are told now. */
+	compose_windows_told(server, told->number, kwl_microseconds());
+	kwl_callbacks_done(&told->callbacks);
 }
 
 /* Notes that the surfaces whose newest callbacks went with a frame are told now, for KWL PERF pace. */

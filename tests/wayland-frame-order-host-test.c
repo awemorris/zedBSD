@@ -7,17 +7,20 @@
 
 /*
  * The host check of when the compositor draws its next frame and how long it
- * waits for the windows (kwl_schedule in userland/desktop/wayland/display.c;
- * compose_may_draw, compose_tell, compose_completed, compose_shown and
- * kwl_compose_holds in compose.c; frame-pace.c).
+ * waits for the windows, and when it tells them (kwl_schedule in
+ * userland/desktop/wayland/display.c; compose_may_draw, compose_tell,
+ * compose_tell_early, compose_completed, compose_shown and kwl_compose_holds
+ * in compose.c; frame-pace.c).
  *
  * The real functions run against a made-up clock, one GPU that does its work
  * in the order it comes, and a 60 Hz output that shows one frame at a blank.
  * Each window draws when it is told, for its time on the CPU and then on the
- * GPU.  A pass of the scheduler runs only when something happened, as in the
+ * GPU; its commit comes between the two, or after both with a driver whose
+ * submission waits for the GPU.  A pass of the scheduler runs only when something happened, as in the
  * event loop, so a frame that nothing wakes the compositor for is never drawn.
  * The run lasts four seconds and the last two are counted: each window's
- * images taken, and the blanks from a frame's drawing to its showing.
+ * images taken, and the blanks from a frame's drawing to its showing.  No
+ * window is told more often than frames are drawn, nor left untold.
  */
 
 /* The walk and the recording of a frame are not looked at: the test draws in their place (kwl_compose_draw below). */
@@ -54,6 +57,7 @@ struct window {
 	uint64_t gpu_us;
 	uint64_t period_us;		/* 0: draws when told; else by itself at this period */
 	uint64_t commit_at;		/* when the CPU's part ends, 0 for no drawing */
+	uint64_t waited_at;		/* when a submission that waits for the GPU returns, 0 for none */
 	uint64_t next_at;		/* when a window of its own period draws next */
 	uint64_t fence_at;		/* when the committed image is drawn */
 	int fence_end;			/* the end that holds the image's fence back, -1 for none */
@@ -83,6 +87,8 @@ struct wanted {
 	unsigned blanks;		/* the most blanks from a drawing to its showing */
 	uint64_t arm;			/* the time from a drawing's end to its flip being armed */
 	unsigned lost;			/* whether the output says no refresh any more on the way */
+	unsigned waits;			/* whether a window's submission waits for the GPU */
+	unsigned early;			/* whether the windows are told early at the end */
 };
 
 static void check(int right, const char *name, const char *what, unsigned long long got);
@@ -112,9 +118,10 @@ static uint64_t test_now;
 static uint64_t test_gpu;
 static uint64_t test_wake;
 
-/* The case's time of a frame and of its flip's arming, and the most blanks one took since the counting started. */
+/* The case's time of a frame and of its flip's arming, whether submissions wait, and the most blanks a frame took since the counting started. */
 static uint64_t test_cost;
 static uint64_t test_arm;
+static unsigned test_waits;
 static unsigned test_blanks;
 
 /* The checks that failed, and the checks made. */
@@ -123,18 +130,29 @@ static unsigned checks;
 
 /*
  * The cases: two windows that fit together, one alone, one that draws by
- * itself, the frames that leave no time or too little, and no refresh.
+ * itself, the frames that leave no time or too little, and no refresh; then
+ * windows that do not fit before the compositor's frame, which are told early,
+ * among them the times measured on a laptop whose submissions wait, and a GPU
+ * whose work in a round nearly fills the interval or is more.
  */
 static const struct wanted cases[] = {
-	{ "light and medium", 5800U, 1U, { 1000U, 3000U }, { 1000U, 3000U }, { 0U, 0U }, { 57U, 57U }, { 61U, 61U }, 1U, ARM, 0U },
-	{ "light and heavy", 6600U, 1U, { 1000U, 5700U }, { 1600U, 1900U }, { 0U, 0U }, { 55U, 30U }, { 61U, 61U }, 1U, ARM, 0U },
-	{ "one alone", 5800U, 1U, { 3000U, 0U }, { 3000U, 0U }, { 0U, 0U }, { 59U, 0U }, { 61U, 0U }, 1U, ARM, 0U },
-	{ "medium and a video", 5800U, 1U, { 3000U, 500U }, { 3000U, 1500U }, { 0U, 33367U }, { 55U, 29U }, { 61U, 31U }, 1U, ARM, 0U },
-	{ "no time left", 15000U, 1U, { 1000U, 1000U }, { 1000U, 1000U }, { 0U, 0U }, { 29U, 29U }, { 31U, 31U }, 2U, ARM, 0U },
-	{ "presents not told", 5800U, 0U, { 1000U, 3000U }, { 1000U, 3000U }, { 0U, 0U }, { 60U, 60U }, { 68U, 68U }, 1U, ARM, 0U },
-	{ "little time left", 12000U, 1U, { 3000U, 5700U }, { 8000U, 1900U }, { 0U, 0U }, { 28U, 27U }, { 61U, 61U }, 3U, ARM, 0U },
-	{ "a slow present", 13500U, 1U, { 1000U, 1000U }, { 1000U, 1000U }, { 0U, 0U }, { 29U, 29U }, { 31U, 31U }, 2U, 2500U, 0U },
-	{ "the refresh lost", 5800U, 1U, { 1000U, 3000U }, { 1000U, 3000U }, { 0U, 0U }, { 29U, 29U }, { 31U, 31U }, 2U, ARM, 1U },
+	{ "light and medium", 5800U, 1U, { 1000U, 3000U }, { 1000U, 3000U }, { 0U, 0U }, { 57U, 57U }, { 61U, 61U }, 1U, ARM, 0U, 0U, 0U },
+	{ "one alone", 5800U, 1U, { 3000U, 0U }, { 3000U, 0U }, { 0U, 0U }, { 59U, 0U }, { 61U, 0U }, 1U, ARM, 0U, 0U, 0U },
+	{ "medium and a video", 5800U, 1U, { 3000U, 500U }, { 3000U, 1500U }, { 0U, 33367U }, { 55U, 29U }, { 61U, 31U }, 1U, ARM, 0U, 0U, 1U },
+	{ "no time left", 15000U, 1U, { 1000U, 1000U }, { 1000U, 1000U }, { 0U, 0U }, { 29U, 29U }, { 61U, 61U }, 2U, ARM, 0U, 0U, 1U },
+	{ "presents not told", 5800U, 0U, { 1000U, 3000U }, { 1000U, 3000U }, { 0U, 0U }, { 60U, 60U }, { 68U, 68U }, 1U, ARM, 0U, 0U, 0U },
+	{ "little time left", 12000U, 1U, { 3000U, 5700U }, { 8000U, 1900U }, { 0U, 0U }, { 28U, 27U }, { 61U, 61U }, 3U, ARM, 0U, 0U, 1U },
+	{ "a slow present", 13500U, 1U, { 1000U, 1000U }, { 1000U, 1000U }, { 0U, 0U }, { 29U, 29U }, { 61U, 61U }, 2U, 2500U, 0U, 0U, 1U },
+	{ "the refresh lost", 5800U, 1U, { 1000U, 3000U }, { 1000U, 3000U }, { 0U, 0U }, { 29U, 29U }, { 31U, 31U }, 2U, ARM, 1U, 0U, 0U },
+	{ "light and heavy", 6600U, 1U, { 1000U, 5700U }, { 1600U, 1900U }, { 0U, 0U }, { 57U, 57U }, { 61U, 61U }, 1U, ARM, 0U, 0U, 1U },
+	{ "heavy alone", 9100U, 1U, { 6000U, 0U }, { 4500U, 0U }, { 0U, 0U }, { 57U, 0U }, { 61U, 0U }, 1U, ARM, 0U, 0U, 1U },
+	{ "heavy and a video", 9100U, 1U, { 6000U, 500U }, { 4500U, 1500U }, { 0U, 33367U }, { 55U, 29U }, { 61U, 31U }, 1U, ARM, 0U, 0U, 1U },
+	{ "a laptop, over a still window", 8700U, 1U, { 6300U, 0U }, { 1900U, 0U }, { 0U, 0U }, { 57U, 0U }, { 61U, 0U }, 1U, ARM, 0U, 1U, 1U },
+	{ "a laptop, over a moving window", 7000U, 1U, { 500U, 5700U }, { 1400U, 1900U }, { 0U, 0U }, { 57U, 57U }, { 61U, 61U }, 1U, ARM, 0U, 1U, 1U },
+	{ "early, the refresh lost", 9100U, 1U, { 6000U, 0U }, { 4500U, 0U }, { 0U, 0U }, { 29U, 0U }, { 31U, 0U }, 2U, ARM, 1U, 0U, 0U },
+	{ "a nearly full GPU", 5800U, 1U, { 3000U, 12000U }, { 8000U, 2000U }, { 0U, 0U }, { 30U, 30U }, { 61U, 61U }, 2U, ARM, 0U, 0U, 1U },
+	{ "a full GPU beside a light window", 5800U, 1U, { 1000U, 5000U }, { 1000U, 9000U }, { 0U, 0U }, { 57U, 30U }, { 61U, 61U }, 2U, ARM, 0U, 0U, 1U },
+	{ "a light window and too heavy a one", 4000U, 1U, { 1000U, 1000U }, { 1000U, 20000U }, { 0U, 0U }, { 30U, 25U }, { 61U, 61U }, 2U, ARM, 0U, 0U, 1U },
 };
 
 /* What the scheduler and the compositor call on these paths, faked. */
@@ -277,6 +295,7 @@ kwl_compose_draw(
 	server->dirty = 0;
 	server->damaged = 0;
 	server->frame++;
+	compose_tell_early(server);
 	return 0;
 }
 
@@ -324,12 +343,14 @@ run_case(
 	const struct wanted *want)
 {
 	unsigned rate[WINDOWS];
+	uint64_t before;
 	unsigned index;
 	int happened;
 	int counting;
 
 	/* From the start, each step what the windows, the GPU, the output and the timer did, then a pass. */
 	start_case(want);
+	before = test_number;
 	counting = 0;
 	while (test_now < START + RUN) {
 		test_now += STEP;
@@ -369,11 +390,13 @@ run_case(
 		check(rate[index] <= want->most[index], want->name, "too many images a second", rate[index]);
 		check(test_windows[index].sent <= test_windows[index].asked, want->name, "callbacks sent twice", test_windows[index].sent);
 		check(test_windows[index].sent + 3U >= test_windows[index].asked, want->name, "callbacks not sent", test_windows[index].asked - test_windows[index].sent);
+		check(test_windows[index].sent <= test_number - before, want->name, "told more often than frames were drawn", test_windows[index].sent);
 	}
 
-	/* The frames' way to the screen, and what was seen. */
+	/* The frames' way to the screen, the pace at the end, and what was seen. */
 	check(test_blanks <= want->blanks, want->name, "blanks from a drawing to its showing", test_blanks);
-	printf("%s: %u and %u images a second, %u blanks at most\n", want->name, rate[0], rate[1], test_blanks);
+	check(test_compose.pace.early == want->early, want->name, "the early pace", test_compose.pace.early);
+	printf("%s: %u and %u images a second, %u blanks at most, %s\n", want->name, rate[0], rate[1], test_blanks, test_compose.pace.early ? "early" : "not early");
 }
 
 /* Starts a case: the output at 60 Hz, and the windows with their first drawing begun. */
@@ -396,6 +419,7 @@ start_case(
 	test_blanks = 0U;
 	test_cost = want->cost;
 	test_arm = want->arm;
+	test_waits = want->waits;
 
 	/* A windowed output whose presents are told as they are shown, or not. */
 	test_server.compose = &test_compose;
@@ -450,12 +474,18 @@ window_step(
 	struct kwl_object *callback;
 	int happened;
 
-	/* The commit: the image goes to the GPU after what is there, with a callback asked for. */
+	/* The image goes to the GPU after what is there; the commit follows at once, or once it is drawn. */
 	happened = 0;
 	if (window->commit_at != 0U && window->commit_at <= test_now) {
 		window->commit_at = 0U;
 		gpu_add(window->gpu_us);
 		window->fence_at = test_gpu;
+		window->waited_at = test_waits ? test_gpu : test_now;
+	}
+
+	/* The commit, with a callback asked for. */
+	if (window->waited_at != 0U && window->waited_at <= test_now) {
+		window->waited_at = 0U;
 		window->surface.queued = &window->callbacks[0];
 		window->surface.ready = 1;
 		window->surface.fence_done = 0;
