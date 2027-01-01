@@ -1293,7 +1293,11 @@ struct bind_host {
 	 * transforms of its boxes draw it; 0 when it has none.
 	 */
 	int (*caret_rect)(void *context, struct dom_node *node, uint32_t offset, int painted, struct bind_rect *rect);
-	/* The boundary point nearest a point of the viewport among the boxes inside the root node (all when NULL); 0 when the page has no line there. */
+	/*
+	 * The boundary point nearest a point of the viewport of the root node's document (a frame's too; the page's own
+	 * when NULL) among the boxes inside the root, all of them when it is the document or NULL; 0 when the document
+	 * has no line there.
+	 */
 	int (*position_at)(void *context, struct dom_node *root, double x, double y, struct dom_node **node, uint32_t *offset);
 	/* The rectangles of the part [start, end) of a text node's data, one for each line, in the page's pixels: returns 1 and the count (at most max). */
 	int (*text_rects)(void *context, struct dom_node *node, uint32_t start, uint32_t end, struct bind_rect *rects, size_t max, size_t *count);

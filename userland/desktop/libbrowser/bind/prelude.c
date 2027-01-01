@@ -3344,7 +3344,8 @@ prelude_caret_rect(
 
 /*
  * positionAt(root, x, y): the boundary point nearest a point of the viewport, as [node, offset], or null when the
- * page has no line there.  The root (a node, or null for the whole page) limits the boxes looked at.
+ * document has no line there.  The root (a node, or null for the page's own document) tells the document, whose
+ * viewport the point is in, and limits the boxes looked at; a document as the root is all of its boxes.
  */
 static int
 prelude_position_at(
