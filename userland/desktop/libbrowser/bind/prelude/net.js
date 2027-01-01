@@ -887,20 +887,31 @@
     var at = l.sinks.indexOf(sink);
     if (at >= 0) l.sinks.splice(at, 1);
   }
-  // Makes a response's body the live one: it is empty until the end, when it becomes the whole body.
+  // Makes a response's body (of the response's record) the live one: it is empty until the end, when it becomes the whole body.
   function attachLive(resp, l) {
-    resp._live = l;
-    resp._body = new Uint8Array(0);
-    l.sinks.push({ chunk: noop, end: function (rest, whole) { resp._body = whole; resp._owned = true; resp._live = null; }, fail: noop });
+    resp.live = l;
+    resp.body = new Uint8Array(0);
+    l.sinks.push({ chunk: noop, end: function (rest, whole) { resp.body = whole; resp.owned = true; resp.live = null; }, fail: noop });
   }
   // Whether the signal of the fetch a body came from was aborted, and its reason: a response shares it with its clones.
   function newAbort() { return { __proto__: null, aborted: false, reason: undefined }; }
-  // The members that read a body, put on C's prototype; returns the function that takes the body of an object of C's.
-  function bodyMixin(C) {
+  // The members that read a body, put on C's prototype, for the objects whose record slot keeps; returns the function that
+  // takes the body of a record of them.
+  function bodyMixin(C, slot) {
     var P = C.prototype;
+    function recordOf(self) {
+      var record = slot.get(self);
+      if (record === undefined) throw new SAFE_TYPE_ERROR('Illegal invocation');
+      return record;
+    }
+    // What a body reader answers: then of the body's source, or a rejection for a value without such a body.
+    function read(self, then) {
+      var record = slot.get(self);
+      return record === undefined ? PROMISE_REJECT(new SAFE_TYPE_ERROR('Illegal invocation')) : PROMISE_THEN(consume(record), then);
+    }
     // The byte stream of a body: one chunk (the whole body) when it is first read, then the end.  Nothing is pulled before a read.
-    function bodyStream(self) {
-      var live = self._live, sink, stream;
+    function bodyStream(record) {
+      var live = record.live, sink, stream;
       // A body still coming: the parts so far, then the rest as it comes.
       if (live) {
         return new ReadableStreamClass({
@@ -919,15 +930,15 @@
           },
           cancel: function () {
             if (sink) liveRemove(live, sink);
-            if (!self._cloned && live.state === 0 && live.cancel) live.cancel();
+            if (!record.cloned && live.state === 0 && live.cancel) live.cancel();
           }
         });
       }
       stream = new ReadableStreamClass({
         type: 'bytes',
         pull: function (c) {
-          var src = self._body;
-          if (self._abort.aborted) { native.shared.byteStream.error(c, self._abort.reason); return; }
+          var src = record.body;
+          if (record.abort.aborted) { native.shared.byteStream.error(c, record.abort.reason); return; }
           // The stream takes the buffer of what it is given, so the body keeps its own bytes.
           if (typeof src === 'string') src = utf8Encode(src);
           else src = copyBytes(src);
@@ -938,47 +949,51 @@
       });
       return stream;
     }
-    function consume(self) {
+    function consume(record) {
       var live;
-      if (self._used) return PROMISE_REJECT(new TypeError('Body has already been consumed.'));
-      if (self._stream && (self._stream.locked || self._stream._disturbed)) return PROMISE_REJECT(new TypeError('Body is unusable: Body has already been read'));
+      if (record.used) return PROMISE_REJECT(new TypeError('Body has already been consumed.'));
+      if (record.stream && (record.stream.locked || record.stream._disturbed)) return PROMISE_REJECT(new TypeError('Body is unusable: Body has already been read'));
       // A body whose fetch was aborted cannot be read any more, and is not used by the try.
-      if (self._abort.aborted) return PROMISE_REJECT(self._abort.reason);
-      if (self._body === STREAM_BODY) { self._used = true; return STREAMS.readAll(self._stream); }
-      if (self._body !== null) self._used = true;
+      if (record.abort.aborted) return PROMISE_REJECT(record.abort.reason);
+      if (record.body === STREAM_BODY) { record.used = true; return STREAMS.readAll(record.stream); }
+      if (record.body !== null) record.used = true;
       // A body still coming is the whole body once it has come.
-      live = self._live;
+      live = record.live;
       if (live) {
         if (live.state === 2) return PROMISE_REJECT(live.error);
         return new SAFE_PROMISE(function (resolve, reject) {
           live.sinks.push({ chunk: noop, end: function (rest, whole) { resolve(whole); }, fail: reject });
         });
       }
-      return PROMISE_RESOLVE(self._body);
+      return PROMISE_RESOLVE(record.body);
     }
-    OBJECT_DEFINE_PROPERTY(P, 'bodyUsed', { __proto__: null, get: function () { return this._body !== null && (!!this._used || (!!this._stream && this._stream._disturbed)); }, configurable: true });
+    OBJECT_DEFINE_PROPERTY(P, 'bodyUsed', { __proto__: null, get: function () {
+      var record = recordOf(this);
+      return record.body !== null && (!!record.used || (!!record.stream && record.stream._disturbed));
+    }, configurable: true });
     OBJECT_DEFINE_PROPERTY(P, 'body', { __proto__: null,
       get: function () {
-        if (this._body === null) return null;
-        if (!this._stream) {
-          hidden(this, '_stream', bodyStream(this));
-          if (this._used) { this._stream.getReader(); this._stream._disturbed = true; }
+        var record = recordOf(this);
+        if (record.body === null) return null;
+        if (!record.stream) {
+          record.stream = bodyStream(record);
+          if (record.used) { record.stream.getReader(); record.stream._disturbed = true; }
         }
-        return this._stream;
+        return record.stream;
       },
       configurable: true
     });
-    def(P, 'text', function text() { return PROMISE_THEN(consume(this), bodyText); });
-    def(P, 'json', function json() { return PROMISE_THEN(consume(this), function (src) { return JSON.parse(bodyText(src)); }); });
-    def(P, 'arrayBuffer', function arrayBuffer() { return PROMISE_THEN(consume(this), function (src) { return bodyBytes(src).buffer; }); });
-    def(P, 'bytes', function bytes() { return PROMISE_THEN(consume(this), bodyBytes); });
+    def(P, 'text', function text() { return read(this, bodyText); });
+    def(P, 'json', function json() { return read(this, function (src) { return JSON.parse(bodyText(src)); }); });
+    def(P, 'arrayBuffer', function arrayBuffer() { return read(this, function (src) { return bodyBytes(src).buffer; }); });
+    def(P, 'bytes', function bytes() { return read(this, bodyBytes); });
     def(P, 'blob', function blob() {
-      var type = this.headers.get('content-type') || '';
-      return PROMISE_THEN(consume(this), function (src) { return new Blob([src === null ? '' : src], { type: type }); });
+      var record = slot.get(this), type = record === undefined ? '' : record.headers.get('content-type') || '';
+      return read(this, function (src) { return new Blob([src === null ? '' : src], { type: type }); });
     });
     def(P, 'formData', function formData() {
-      var type = lower(this.headers.get('content-type') || '');
-      return PROMISE_THEN(consume(this), function (src) {
+      var record = slot.get(this), type = record === undefined ? '' : lower(record.headers.get('content-type') || '');
+      return read(this, function (src) {
         var fd = new FormData(), p;
         if (type.indexOf('application/x-www-form-urlencoded') !== 0) throw new TypeError('Failed to fetch');
         p = new g.URLSearchParams(bodyText(src));
@@ -990,13 +1005,19 @@
   }
 
   // ---- Response
-  // The Response objects made here (a brand the page cannot give another object).
-  var RESPONSES = new SAFE_WEAK_SET();
+  // The state of a Response is one record that no script sees, which is also its brand: the body it reads (body: null, a
+  // string, a Uint8Array or STREAM_BODY; used; stream; owned; cloned; abort, shared with its clones; live, while it is still
+  // coming) and status, statusText, headers, url, redirected and type.
+  var RESPONSE_SLOT = PRIVATE_SLOT('Response');
+  function responseOf(self) {
+    var record = RESPONSE_SLOT.get(self);
+    if (record === undefined) throw new SAFE_TYPE_ERROR('Illegal invocation');
+    return record;
+  }
   class Response {
     constructor(body = undefined, init) {
       var b, stream = null, status, statusText, headers;
       BRAND_PLATFORM(this, 'Response');
-      WEAK_SET_ADD(RESPONSES, this);
       if (STREAMS && STREAMS.is(body)) {
         if (STREAMS.unusable(body)) throw new SAFE_TYPE_ERROR("Failed to construct 'Response': Response body object should not be disturbed or locked");
         stream = body;
@@ -1013,49 +1034,46 @@
       if (status < 200 || status > 599) throw new RangeError("Failed to construct 'Response': The status provided (" + status + ') is outside the range [200, 599].');
       headers = responseHeaders(headers);
       if (b.src !== null && !headers.has('content-type') && b.type) headers.set('content-type', b.type);
-      hidden(this, '_body', b.src);
-      hidden(this, '_used', false);
-      hidden(this, '_stream', stream);
-      hidden(this, '_owned', false);
-      hidden(this, '_cloned', false);
-      hidden(this, '_abort', newAbort());
-      hidden(this, '_live', null);
-      hidden(this, '_status', status);
-      hidden(this, '_statusText', statusText);
-      hidden(this, '_headers', headers);
-      hidden(this, '_url', '');
-      hidden(this, '_redirected', false);
-      hidden(this, '_type', 'default');
+      RESPONSE_SLOT.put(this, {
+        __proto__: null,
+        body: b.src, used: false, stream: stream, owned: false, cloned: false, abort: newAbort(), live: null,
+        status: status, statusText: statusText, headers: headers, url: '', redirected: false, type: 'default'
+      });
     }
-    get status() { return this._status; }
-    get ok() { return this._status >= 200 && this._status < 300; }
-    get statusText() { return this._statusText; }
-    get headers() { return this._headers; }
-    get url() { return shownURL(this._url); }
-    get redirected() { return this._redirected; }
-    get type() { return this._type; }
+    get status() { return responseOf(this).status; }
+    get ok() { var record = responseOf(this); return record.status >= 200 && record.status < 300; }
+    get statusText() { return responseOf(this).statusText; }
+    get headers() { return responseOf(this).headers; }
+    get url() { return shownURL(responseOf(this).url); }
+    get redirected() { return responseOf(this).redirected; }
+    get type() { return responseOf(this).type; }
     clone() {
-      var r, branches;
-      if (this._used || (this._stream && (this._stream.locked || this._stream._disturbed))) throw new TypeError("Failed to execute 'clone' on 'Response': Response body is already used");
+      var s = responseOf(this), r, copy, branches;
+      if (s.used || (s.stream && (s.stream.locked || s.stream._disturbed))) throw new TypeError("Failed to execute 'clone' on 'Response': Response body is already used");
       // The status is put in afterwards: one from the network may be outside what the constructor takes.
-      r = new Response(null, { __proto__: null, status: 200, statusText: this._statusText, headers: this._headers });
-      this._cloned = r._cloned = true;
-      headersOf(r._headers).guard = headersOf(this._headers).guard;
-      r._abort = this._abort;
-      r._body = this._body; r._url = this._url; r._redirected = this._redirected; r._type = this._type; r._status = this._status;
+      r = new Response(null, { __proto__: null, status: 200, statusText: s.statusText, headers: s.headers });
+      copy = responseOf(r);
+      s.cloned = copy.cloned = true;
+      headersOf(copy.headers).guard = headersOf(s.headers).guard;
+      copy.abort = s.abort;
+      copy.body = s.body; copy.url = s.url; copy.redirected = s.redirected; copy.type = s.type; copy.status = s.status;
       // A body made of a stream is split into two streams that each give every chunk.
-      if (this._body === STREAM_BODY) {
-        branches = STREAMS.tee(this._stream);
-        this._stream = branches[0];
-        r._stream = branches[1];
+      if (s.body === STREAM_BODY) {
+        branches = STREAMS.tee(s.stream);
+        s.stream = branches[0];
+        copy.stream = branches[1];
       }
-      if (this._live) attachLive(r, this._live);
+      if (s.live) attachLive(copy, s.live);
       return r;
     }
-    static error() { var r = new Response(null, { __proto__: null, status: 200 }); r._status = 0; r._type = 'error'; headersOf(r._headers).guard = 'immutable'; return r; }
+    static error() {
+      var r = new Response(null, { __proto__: null, status: 200 }), record = responseOf(r);
+      record.status = 0; record.type = 'error'; headersOf(record.headers).guard = 'immutable';
+      return r;
+    }
     static json(data, init = undefined) {
       var r = new Response(JSON.stringify(data), init);
-      if (!(init && init.headers && new Headers(init.headers).has('content-type'))) r._headers.set('content-type', 'application/json');
+      if (!(init && init.headers && new Headers(init.headers).has('content-type'))) responseOf(r).headers.set('content-type', 'application/json');
       return r;
     }
     static redirect(url, status = undefined) {
@@ -1065,12 +1083,12 @@
       href = absoluteURL(url, apiBase());
       if (status !== 301 && status !== 302 && status !== 303 && status !== 307 && status !== 308) throw new RangeError("Failed to execute 'redirect' on 'Response': Invalid status code");
       r = new Response(null, { __proto__: null, status: status });
-      r._headers.set('location', href);
-      headersOf(r._headers).guard = 'immutable';
+      responseOf(r).headers.set('location', href);
+      headersOf(responseOf(r).headers).guard = 'immutable';
       return r;
     }
   }
-  var consumeResponse = bodyMixin(Response);
+  var consumeResponse = bodyMixin(Response, RESPONSE_SLOT);
   var HEADERS_GET = UNCURRY(Headers.prototype.get);
   tag(Response, 'Response');
   def(g, 'Response', Response);
@@ -1081,16 +1099,16 @@
   native.setWasmSource(function (source, done, failed) {
     var WHERE = "Failed to execute 'compile' on 'WebAssembly': ";
     var bytes = PROMISE_THEN(PROMISE_RESOLVE(source), function (response) {
-      var type;
-      if (response === null || typeof response !== 'object' || !WEAK_SET_HAS(RESPONSES, response))
+      var record = RESPONSE_SLOT.get(response), type;
+      if (record === undefined)
         throw new SAFE_TYPE_ERROR(WHERE + 'An argument must be provided, which must be a Response or Promise<Response> object');
-      if (response._status < 200 || response._status > 299) throw new SAFE_TYPE_ERROR(WHERE + 'HTTP status code is not ok');
-      type = HEADERS_GET(response._headers, 'content-type');
+      if (record.status < 200 || record.status > 299) throw new SAFE_TYPE_ERROR(WHERE + 'HTTP status code is not ok');
+      type = HEADERS_GET(record.headers, 'content-type');
       if (type === null || lower(trimHTTP(type)) !== 'application/wasm')
         throw new SAFE_TYPE_ERROR(WHERE + "Incorrect response MIME type. Expected 'application/wasm'.");
-      if (response._used || (response._stream && (response._stream.locked || response._stream._disturbed)))
+      if (record.used || (record.stream && (record.stream.locked || record.stream._disturbed)))
         throw new SAFE_TYPE_ERROR(WHERE + 'Cannot compile WebAssembly.Module from an already read Response');
-      return PROMISE_THEN(consumeResponse(response), function (src) { return typeof src === 'string' ? utf8Encode(src) : src; });
+      return PROMISE_THEN(consumeResponse(record), function (src) { return typeof src === 'string' ? utf8Encode(src) : src; });
     });
     PROMISE_THEN(bytes, done, failed);
   });
@@ -1113,16 +1131,25 @@
     if (u === 'about:client' || !native.ownsURL(u)) return 'about:client';
     return u;
   }
+  // The state of a Request is one record that no script sees, which is also its brand: url, blob (that of an object URL it
+  // names), method, headers, the body it reads (as a Response's: body, used, stream, owned, cloned, abort, live),
+  // credentials, mode, cache, integrity, redirect, referrer, referrerPolicy, signal and keepalive.
+  var REQUEST_SLOT = PRIVATE_SLOT('Request');
+  function requestOf(self) {
+    var record = REQUEST_SLOT.get(self);
+    if (record === undefined) throw new SAFE_TYPE_ERROR('Illegal invocation');
+    return record;
+  }
   class Request {
     constructor(input, init = undefined) {
-      var src = input instanceof Request ? input : null, b, stream = null, method, headers, mode, cache, credentials, redirect, referrer, referrerPolicy;
+      var src = REQUEST_SLOT.get(input), b, stream = null, method, headers, mode, cache, credentials, redirect, referrer, referrerPolicy;
       var givenBody, givenCache, givenCredentials, givenDuplex, givenHeaders, givenIntegrity, givenKeepalive, givenMethod, givenMode, givenRedirect,
-          givenReferrer, givenReferrerPolicy, givenSignal, baseSignal;
+          givenReferrer, givenReferrerPolicy, givenSignal, baseSignal, url, blob, integrity, signal, keepalive;
       if (init !== undefined && init !== null && typeof init !== 'object' && typeof init !== 'function') throw new SAFE_TYPE_ERROR("Failed to construct 'Request': The provided value is not of type 'RequestInit'.");
       if (init === undefined || init === null) init = { __proto__: null };
       BRAND_PLATFORM(this, 'Request');
-      hidden(this, '_url', absoluteURL(src ? src._url : SAFE_STRING(input), apiBase()));
-      hidden(this, '_blob', REGEXP_TEST(/^blob:/i, this._url) ? (src ? src._blob : native.objectUrlRecord(this._url)) : null);
+      url = absoluteURL(src ? src.url : SAFE_STRING(input), apiBase());
+      blob = REGEXP_TEST(/^blob:/i, url) ? (src ? src.blob : native.objectUrlRecord(url)) : null;
       // The members are read once each, in the order a dictionary is converted (that of their names), and a string is made of
       // one as it is read: a page's getter or toString cannot give the checks one value and the request another.
       givenBody = init.body;
@@ -1151,7 +1178,7 @@
       givenReferrerPolicy = init.referrerPolicy;
       if (givenReferrerPolicy !== undefined) givenReferrerPolicy = SAFE_STRING(givenReferrerPolicy);
       givenSignal = init.signal;
-      method = givenMethod !== undefined ? givenMethod : (src ? SAFE_STRING(src._method) : 'GET');
+      method = givenMethod !== undefined ? givenMethod : (src ? SAFE_STRING(src.method) : 'GET');
       if (METHODS[STRING_UPPER(method)]) method = STRING_UPPER(method);
       if (!REGEXP_TEST(/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/, method)) throw new SAFE_TYPE_ERROR("Failed to construct 'Request': '" + method + "' is not a valid HTTP method.");
       if (REGEXP_TEST(/^(connect|trace|track)$/i, method)) throw new SAFE_TYPE_ERROR("Failed to construct 'Request': '" + method + "' HTTP method is unsupported.");
@@ -1160,7 +1187,7 @@
       if (givenMode !== undefined) {
         mode = givenMode;
       } else if (src) {
-        mode = SAFE_STRING(src._mode);
+        mode = SAFE_STRING(src.mode);
         if (mode === 'navigate') mode = 'same-origin';
       } else {
         mode = 'cors';
@@ -1168,9 +1195,7 @@
       // A no-cors request has only a safelisted method and the no-CORS-safelisted headers.
       if (mode === 'no-cors' && method !== 'GET' && method !== 'HEAD' && method !== 'POST')
         throw new SAFE_TYPE_ERROR("Failed to construct 'Request': '" + method + "' is unsupported in no-cors mode.");
-      headers = requestHeaders(givenHeaders !== undefined ? givenHeaders : (src ? src._headers : undefined), mode === 'no-cors' ? 'request-no-cors' : 'request');
-      hidden(this, '_method', method);
-      hidden(this, '_headers', headers);
+      headers = requestHeaders(givenHeaders !== undefined ? givenHeaders : (src ? src.headers : undefined), mode === 'no-cors' ? 'request-no-cors' : 'request');
       if (givenBody !== undefined) {
         if (STREAMS && STREAMS.is(givenBody)) {
           if (STREAMS.unusable(givenBody)) throw new SAFE_TYPE_ERROR("Failed to construct 'Request': Request body object should not be disturbed or locked");
@@ -1179,10 +1204,10 @@
         } else {
           b = extractBody(givenBody);
         }
-      } else if (src && src._body !== null) {
-        if (src._used || (src._stream && (src._stream.locked || src._stream._disturbed)))
+      } else if (src && src.body !== null) {
+        if (src.used || (src.stream && (src.stream.locked || src.stream._disturbed)))
           throw new SAFE_TYPE_ERROR("Failed to construct 'Request': Cannot construct a Request with a Request object that has already been used.");
-        b = { src: src._body, type: null };
+        b = { src: src.body, type: null };
       } else {
         b = { src: null, type: null };
       }
@@ -1194,100 +1219,83 @@
         throw new SAFE_TYPE_ERROR("Failed to construct 'Request': The provided value '" + givenCredentials + "' is not a valid enum value of type RequestCredentials.");
       if (givenCache !== undefined && !oneOf(CACHES, givenCache))
         throw new SAFE_TYPE_ERROR("Failed to construct 'Request': The provided value '" + givenCache + "' is not a valid enum value of type RequestCache.");
-      cache = givenCache !== undefined ? givenCache : (src ? SAFE_STRING(src._cache) : 'default');
+      cache = givenCache !== undefined ? givenCache : (src ? SAFE_STRING(src.cache) : 'default');
       if (cache === 'only-if-cached' && mode !== 'same-origin')
         throw new SAFE_TYPE_ERROR("Failed to construct 'Request': 'only-if-cached' can be set only with 'same-origin' mode");
-      hidden(this, '_body', b.src);
-      hidden(this, '_used', false);
-      hidden(this, '_stream', stream);
-      hidden(this, '_owned', false);
-      hidden(this, '_cloned', false);
-      hidden(this, '_abort', newAbort());
-      if (src && b.src !== null && givenBody === undefined) this._cloned = true;
-      credentials = givenCredentials !== undefined ? givenCredentials : (src ? SAFE_STRING(src._credentials) : 'same-origin');
-      hidden(this, '_credentials', credentials);
-      hidden(this, '_mode', mode);
-      hidden(this, '_cache', cache);
-      hidden(this, '_integrity', givenIntegrity !== undefined ? givenIntegrity : (src ? SAFE_STRING(src._integrity) : ''));
+      credentials = givenCredentials !== undefined ? givenCredentials : (src ? SAFE_STRING(src.credentials) : 'same-origin');
+      integrity = givenIntegrity !== undefined ? givenIntegrity : (src ? SAFE_STRING(src.integrity) : '');
       if (givenRedirect !== undefined && !oneOf(REDIRECTS, givenRedirect))
         throw new SAFE_TYPE_ERROR("Failed to construct 'Request': The provided value '" + givenRedirect + "' is not a valid enum value of type RequestRedirect.");
-      redirect = givenRedirect !== undefined ? givenRedirect : (src ? SAFE_STRING(src._redirect) : 'follow');
-      hidden(this, '_redirect', redirect);
-      referrer = givenReferrer !== undefined ? requestReferrer(givenReferrer) : (src ? SAFE_STRING(src._referrer) : 'about:client');
-      hidden(this, '_referrer', referrer);
+      redirect = givenRedirect !== undefined ? givenRedirect : (src ? SAFE_STRING(src.redirect) : 'follow');
+      referrer = givenReferrer !== undefined ? requestReferrer(givenReferrer) : (src ? SAFE_STRING(src.referrer) : 'about:client');
       if (givenReferrerPolicy !== undefined && !oneOf(REFERRER_POLICIES, givenReferrerPolicy))
         throw new SAFE_TYPE_ERROR("Failed to construct 'Request': The provided value '" + givenReferrerPolicy + "' is not a valid enum value of type ReferrerPolicy.");
-      referrerPolicy = givenReferrerPolicy !== undefined ? givenReferrerPolicy : (src ? SAFE_STRING(src._referrerPolicy) : '');
-      hidden(this, '_referrerPolicy', referrerPolicy);
+      referrerPolicy = givenReferrerPolicy !== undefined ? givenReferrerPolicy : (src ? SAFE_STRING(src.referrerPolicy) : '');
       if (givenSignal !== undefined && givenSignal !== null && !IS_SIGNAL(givenSignal))
         throw new SAFE_TYPE_ERROR("Failed to construct 'Request': Failed to read the 'signal' property from 'RequestInit': Failed to convert value to 'AbortSignal'.");
-      baseSignal = givenSignal !== undefined ? givenSignal : (src ? src._signal : null);
-      hidden(this, '_signal', followSignal(baseSignal));
-      hidden(this, '_keepalive', givenKeepalive !== undefined ? !!givenKeepalive : (src ? !!src._keepalive : false));
+      baseSignal = givenSignal !== undefined ? givenSignal : (src ? src.signal : null);
+      signal = followSignal(baseSignal);
+      keepalive = givenKeepalive !== undefined ? !!givenKeepalive : (src ? !!src.keepalive : false);
       // A request that may outlive its page has its whole body at once.
-      if (this._keepalive && (b.src === STREAM_BODY || (ReadableStreamClass && givenBody instanceof ReadableStreamClass)))
+      if (keepalive && (b.src === STREAM_BODY || (ReadableStreamClass && givenBody instanceof ReadableStreamClass)))
         throw new SAFE_TYPE_ERROR("Failed to construct 'Request': Keepalive request with a streaming body is not allowed.");
+      REQUEST_SLOT.put(this, {
+        __proto__: null,
+        url: url, blob: blob, method: method, headers: headers, body: b.src, used: false, stream: stream, owned: false,
+        cloned: src !== undefined && b.src !== null && givenBody === undefined, abort: newAbort(), live: null,
+        credentials: credentials, mode: mode, cache: cache, integrity: integrity, redirect: redirect, referrer: referrer,
+        referrerPolicy: referrerPolicy, signal: signal, keepalive: keepalive
+      });
       // Only after every check succeeds is the source Request's body marked used/transferred.
-      if (src && src._body !== null) {
-        if (givenBody === undefined && src._body === STREAM_BODY) {
-          this._stream = src._stream;
-          src._stream = null;
-          src._body = '';
-        } else if (src._stream) {
-          if (!src._stream.locked) src._stream.getReader();
-          src._stream._disturbed = true;
+      if (src && src.body !== null) {
+        if (givenBody === undefined && src.body === STREAM_BODY) {
+          requestOf(this).stream = src.stream;
+          src.stream = null;
+          src.body = '';
+        } else if (src.stream) {
+          if (!src.stream.locked) src.stream.getReader();
+          src.stream._disturbed = true;
         }
-        src._used = true;
+        src.used = true;
       }
     }
-    get url() { return this._url; }
-    get method() { return this._method; }
-    get headers() { return this._headers; }
-    get credentials() { return this._credentials; }
-    get mode() { return this._mode; }
-    get cache() { return this._cache; }
-    get redirect() { return this._redirect; }
-    get referrer() { return this._referrer; }
-    get referrerPolicy() { return this._referrerPolicy; }
-    get signal() { return this._signal; }
-    get keepalive() { return this._keepalive; }
-    get duplex() { return 'half'; }
-    get destination() { return ''; }
-    get integrity() { return this._integrity; }
+    get url() { return requestOf(this).url; }
+    get method() { return requestOf(this).method; }
+    get headers() { return requestOf(this).headers; }
+    get credentials() { return requestOf(this).credentials; }
+    get mode() { return requestOf(this).mode; }
+    get cache() { return requestOf(this).cache; }
+    get redirect() { return requestOf(this).redirect; }
+    get referrer() { return requestOf(this).referrer; }
+    get referrerPolicy() { return requestOf(this).referrerPolicy; }
+    get signal() { return requestOf(this).signal; }
+    get keepalive() { return requestOf(this).keepalive; }
+    get duplex() { requestOf(this); return 'half'; }
+    get destination() { requestOf(this); return ''; }
+    get integrity() { return requestOf(this).integrity; }
     clone() {
-      var r, branches;
-      if (this._used || (this._stream && (this._stream.locked || this._stream._disturbed)))
+      var s = requestOf(this), r, copy, branches;
+      if (s.used || (s.stream && (s.stream.locked || s.stream._disturbed)))
         throw new SAFE_TYPE_ERROR("Failed to execute 'clone' on 'Request': Request body is already used");
       r = OBJECT_CREATE(Request.prototype);
-      hidden(r, '_url', this._url);
-      hidden(r, '_blob', this._blob);
-      hidden(r, '_method', this._method);
-      hidden(r, '_headers', requestHeaders(this._headers, headersOf(this._headers).guard));
-      hidden(r, '_body', this._body);
-      hidden(r, '_used', false);
-      hidden(r, '_stream', null);
-      hidden(r, '_owned', false);
-      hidden(r, '_cloned', this._body !== null);
-      hidden(r, '_abort', newAbort());
-      hidden(r, '_credentials', this._credentials);
-      hidden(r, '_mode', this._mode);
-      hidden(r, '_cache', this._cache);
-      hidden(r, '_integrity', this._integrity);
-      hidden(r, '_redirect', this._redirect);
-      hidden(r, '_referrer', this._referrer);
-      hidden(r, '_referrerPolicy', this._referrerPolicy);
-      hidden(r, '_signal', followSignal(this._signal));
-      hidden(r, '_keepalive', this._keepalive);
-      if (this._body !== null) this._cloned = true;
-      if (this._body === STREAM_BODY) {
-        branches = STREAMS.tee(this._stream);
-        this._stream = branches[0];
-        r._stream = branches[1];
+      copy = {
+        __proto__: null,
+        url: s.url, blob: s.blob, method: s.method, headers: requestHeaders(s.headers, headersOf(s.headers).guard),
+        body: s.body, used: false, stream: null, owned: false, cloned: s.body !== null, abort: newAbort(), live: null,
+        credentials: s.credentials, mode: s.mode, cache: s.cache, integrity: s.integrity, redirect: s.redirect,
+        referrer: s.referrer, referrerPolicy: s.referrerPolicy, signal: followSignal(s.signal), keepalive: s.keepalive
+      };
+      REQUEST_SLOT.put(r, copy);
+      if (s.body !== null) s.cloned = true;
+      if (s.body === STREAM_BODY) {
+        branches = STREAMS.tee(s.stream);
+        s.stream = branches[0];
+        copy.stream = branches[1];
       }
       return r;
     }
   }
-  bodyMixin(Request);
+  bodyMixin(Request, REQUEST_SLOT);
   tag(Request, 'Request');
   def(g, 'Request', Request);
 
@@ -1329,43 +1337,44 @@
   def(g, 'fetch', function fetch(input) {
     var init = arguments[1];
     return new SAFE_PROMISE(function (resolve, reject) {
-      var request, signal, headers, body, id, finished = false, headed = false, live = null, onabort, abortReason, response, kept = 0;
+      var request, asked, signal, headers, body, id, finished = false, headed = false, live = null, onabort, abortReason, response, answer, kept = 0;
       // The body of a request kept alive stops counting toward the limit once the request has ended.
       function release() { keptGoing -= kept; kept = 0; }
       try { request = new Request(input, init); } catch (e) { reject(e); return; }
-      signal = request._signal;
+      asked = requestOf(request);
+      signal = asked.signal;
       abortReason = function () { return signal.reason !== undefined ? signal.reason : new DOMException('signal is aborted without reason', 'AbortError'); };
       if (signal && signal.aborted) { reject(abortReason()); return; }
-      headers = new Headers(request._headers);
-      body = request._body;
-      if (REGEXP_TEST(/^(data|file):/i, request._url)) headers = new Headers();
+      headers = new Headers(asked.headers);
+      body = asked.body;
+      if (REGEXP_TEST(/^(data|file):/i, asked.url)) headers = new Headers();
       // A request kept alive whose body does not fit under the limit with the others fails.
-      if (request._keepalive && isWebURL(request._url)) {
+      if (asked.keepalive && isWebURL(asked.url)) {
         kept = body === null ? 0 : sentLength(body);
         if (keptGoing + kept > KEEPALIVE_LIMIT) { kept = 0; reject(networkError()); return; }
         keptGoing += kept;
       }
       // Whether the response has a body (a null body status, or the answer to HEAD, has none).
-      function hasBody(status) { return !(status === 204 || status === 205 || status === 304 || request._method === 'HEAD'); }
+      function hasBody(status) { return !(status === 204 || status === 205 || status === 304 || asked.method === 'HEAD'); }
       // The Response of a status, final URL, header lines and type (not opaque), with no body yet.
       function makeResponse(status, finalUrl, lines, type) {
         // The status is put in below: a server may send one outside what the constructor takes, 600 and more.
-        var r = new Response(null, { __proto__: null, status: 200, headers: new Headers() });
-        r._status = status;
-        r._statusText = STATUS_TEXT[status] || '';
-        r._headers = parseHeaderLines(lines);
-        r._url = finalUrl;
-        r._redirected = finalUrl !== request._url.split('#')[0] && finalUrl !== request._url;
-        r._type = type === 1 ? 'cors' : 'basic';
-        if (r._headers.get('content-type') === null && /^data:/i.test(request._url)) {
-          r._headers.set('content-type', dataUrlType(request._url));
+        var r = new Response(null, { __proto__: null, status: 200, headers: new Headers() }), made = responseOf(r);
+        made.status = status;
+        made.statusText = STATUS_TEXT[status] || '';
+        made.headers = parseHeaderLines(lines);
+        made.url = finalUrl;
+        made.redirected = finalUrl !== asked.url.split('#')[0] && finalUrl !== asked.url;
+        made.type = type === 1 ? 'cors' : 'basic';
+        if (made.headers.get('content-type') === null && /^data:/i.test(asked.url)) {
+          made.headers.set('content-type', dataUrlType(asked.url));
         }
-        headersOf(r._headers).guard = 'immutable';
+        headersOf(made.headers).guard = 'immutable';
         return r;
       }
       // A request that cannot start takes nothing of the limit.  One with integrity metadata is told of its end alone: its
       // response comes out once the whole body has been judged.
-      try { id = startRequest(request._method, request._url, headerLines(headers), body, function (error, status, finalUrl, lines, buffer, type) {
+      try { id = startRequest(asked.method, asked.url, headerLines(headers), body, function (error, status, finalUrl, lines, buffer, type) {
         if (finished) return;
         finished = true;
         release();
@@ -1382,10 +1391,10 @@
         if (error !== 0) { if (signal && onabort) EVENT_TARGET_REMOVE(signal, 'abort', onabort); reject(networkError()); return; }
         // A request with integrity metadata takes only a response that may be read and whose whole body matches it (Subresource
         // Integrity); one without a body is judged as of no bytes.
-        if (request._integrity !== '') {
+        if (asked.integrity !== '') {
           // The buffer itself is judged, and a judging that cannot be made (no memory) is no match.
           var matched = false;
-          try { matched = type !== 2 && type !== 3 && native.integrityMatches(request._integrity, buffer); } catch (e) { }
+          try { matched = type !== 2 && type !== 3 && native.integrityMatches(asked.integrity, buffer); } catch (e) { }
           if (!matched) {
             if (signal && onabort) EVENT_TARGET_REMOVE(signal, 'abort', onabort);
             reject(networkError());
@@ -1397,22 +1406,25 @@
           // URL kept): no status, headers or body.
           if (signal && onabort) EVENT_TARGET_REMOVE(signal, 'abort', onabort);
           response = new Response(null, { __proto__: null, status: 200, headers: new Headers() });
-          headersOf(response._headers).guard = 'immutable';
-          response._status = 0; response._statusText = ''; response._url = type === 3 ? finalUrl : ''; response._type = type === 3 ? 'opaqueredirect' : 'opaque';
+          answer = responseOf(response);
+          headersOf(answer.headers).guard = 'immutable';
+          answer.status = 0; answer.statusText = ''; answer.url = type === 3 ? finalUrl : ''; answer.type = type === 3 ? 'opaqueredirect' : 'opaque';
           resolve(response);
           return;
         }
         response = makeResponse(status, finalUrl, lines, type);
-        if (hasBody(status)) { response._body = new Uint8Array(buffer); response._owned = true; }
-        if (signal && onabort && response._body === null) EVENT_TARGET_REMOVE(signal, 'abort', onabort);
+        answer = responseOf(response);
+        if (hasBody(status)) { answer.body = new Uint8Array(buffer); answer.owned = true; }
+        if (signal && onabort && answer.body === null) EVENT_TARGET_REMOVE(signal, 'abort', onabort);
         resolve(response);
-      }, request._credentials, request._mode, request._referrer, request._referrerPolicy, request._redirect, request._cache, request._integrity !== '' ? undefined : function (kind, a, b, c, d) {
+      }, asked.credentials, asked.mode, asked.referrer, asked.referrerPolicy, asked.redirect, asked.cache, asked.integrity !== '' ? undefined : function (kind, a, b, c, d) {
         if (finished) return;
         // The head: the response is out, its body still coming.
         if (kind === 0) {
           if (headed || d === 2 || d === 3) return;
           headed = true;
           response = makeResponse(a, b, c, d);
+          answer = responseOf(response);
           if (hasBody(a)) {
             live = newLive(function () {
               if (finished) return;
@@ -1421,23 +1433,23 @@
               native.cancel(id);
               if (signal && onabort) EVENT_TARGET_REMOVE(signal, 'abort', onabort);
             });
-            attachLive(response, live);
+            attachLive(answer, live);
           }
           resolve(response);
           return;
         }
         // The next part of the body.
         if (live) liveChunk(live, new Uint8Array(a));
-      }, undefined, false, request._keepalive, request._blob); } catch (e) { release(); throw e; }
+      }, undefined, false, asked.keepalive, asked.blob); } catch (e) { release(); throw e; }
       if (signal) {
         onabort = function () {
           var reason;
           if (finished) {
             // The response is out; its body, if it was not read, fails with the reason.
-            if (response && response._body !== null && !response._abort.aborted) {
-              response._abort.aborted = true;
-              response._abort.reason = abortReason();
-              if (response._stream && response._stream._state === 'readable') response._stream._controller.error(response._abort.reason);
+            if (response && answer.body !== null && !answer.abort.aborted) {
+              answer.abort.aborted = true;
+              answer.abort.reason = abortReason();
+              if (answer.stream && answer.stream._state === 'readable') answer.stream._controller.error(answer.abort.reason);
             }
             return;
           }
@@ -1447,8 +1459,8 @@
           reason = abortReason();
           // The response is out, its body still coming: the body fails with the reason.
           if (headed) {
-            response._abort.aborted = true;
-            response._abort.reason = reason;
+            answer.abort.aborted = true;
+            answer.abort.reason = reason;
             if (live) liveFail(live, reason);
             return;
           }
