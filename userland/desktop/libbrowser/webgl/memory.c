@@ -128,6 +128,27 @@ webgl_memory_held(void)
 }
 
 /*
+ * Gives what an image counts for the bytes of its texels: the device gives
+ * memory in pieces, and OpenGL ES keeps a record of each image, so that many
+ * small ones take far more than their texels.
+ */
+uint64_t
+webgl_memory_image(
+	uint64_t bytes)
+{
+	/* Without texels there is no image. */
+	if (bytes == 0U)
+		return 0U;
+
+	/* A small one takes the least an image does. */
+	if (bytes < WEBGL_IMAGE_LEAST)
+		return WEBGL_IMAGE_LEAST;
+
+	/* Succeeded: the texels are most of it. */
+	return bytes;
+}
+
+/*
  * Notes that a call was refused for memory before it changed anything, and
  * records OUT_OF_MEMORY unless the caller runs the call again (defer).
  */

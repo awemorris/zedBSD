@@ -1487,7 +1487,7 @@ static void
 test_bytes(
 	struct gpu_share *share)
 {
-	static unsigned char data[4 * 4 * 4];
+	static unsigned char data[64 * 64 * 4];
 	struct page page;
 	struct webgl_context *context;
 	struct webgl_object *texture;
@@ -1508,19 +1508,19 @@ test_bytes(
 	texture = texture_make(context, GL_TEXTURE_2D);
 	count = webgl_object_bytes(texture);
 	check(count == 0U, "a new texture keeps nothing");
-	upload(context, GL_TEXTURE_2D, 0, 4, 4, GL_RGBA, GL_UNSIGNED_BYTE, &bytes);
+	upload(context, GL_TEXTURE_2D, 0, 64, 64, GL_RGBA, GL_UNSIGNED_BYTE, &bytes);
 	count = webgl_object_bytes(texture);
-	check(count == 128U, "a 4x4 level keeps 128 bytes");
-	upload(context, GL_TEXTURE_2D, 1, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, &none);
+	check(count == 32768U, "a 64x64 level keeps 32 KiB");
+	upload(context, GL_TEXTURE_2D, 1, 32, 32, GL_RGBA, GL_UNSIGNED_BYTE, &none);
 	count = webgl_object_bytes(texture);
-	check(count == 160U, "a level of 2x2 adds 32");
-	upload(context, GL_TEXTURE_2D, 0, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, &bytes);
+	check(count == 40960U, "a level of 32x32 adds 8 KiB");
+	upload(context, GL_TEXTURE_2D, 0, 32, 32, GL_RGBA, GL_UNSIGNED_BYTE, &bytes);
 	count = webgl_object_bytes(texture);
-	check(count == 64U, "a level made smaller counts its new size");
-	upload(context, GL_TEXTURE_2D, 0, 4, 4, GL_RGBA, GL_UNSIGNED_BYTE, &bytes);
+	check(count == 16384U, "a level made smaller counts its new size");
+	upload(context, GL_TEXTURE_2D, 0, 64, 64, GL_RGBA, GL_UNSIGNED_BYTE, &bytes);
 	webgl_generate_mipmap(context, GL_TEXTURE_2D);
 	count = webgl_object_bytes(texture);
-	check(count == 168U, "a chain of 4x4 keeps 168 bytes");
+	check(count == 43688U, "a chain of 64x64 keeps every level");
 	webgl_delete_texture(context, texture);
 	count = webgl_object_bytes(texture);
 	check(count == 0U, "a deleted texture keeps nothing");

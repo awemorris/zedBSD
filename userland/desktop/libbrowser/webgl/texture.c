@@ -32,7 +32,7 @@ static int texture_parameter_valid(GLenum parameter, GLint value);
 static unsigned texture_face(GLenum target);
 static uint64_t texture_level_bytes(GLsizei width, GLsizei height, GLenum type);
 static int texture_power_of_two(GLsizei side);
-static uint64_t texture_bytes_count(const struct webgl_texture *texture);
+static uint64_t texture_levels_bytes(const struct webgl_texture *texture);
 static int texture_mipmap_check(struct webgl_context *context, const struct webgl_texture *texture, unsigned faces);
 static uint64_t texture_chain(struct webgl_texture *texture, unsigned faces);
 
@@ -540,7 +540,7 @@ webgl_texture_bytes_with(
 	unsigned face;
 
 	/* The level that is there goes. */
-	bytes = texture->bytes;
+	bytes = texture_levels_bytes(texture);
 	face = texture_face(target);
 	old = &texture->levels[face][level];
 	if (old->defined) {
@@ -551,6 +551,9 @@ webgl_texture_bytes_with(
 	/* The new one comes. */
 	made = texture_level_bytes(width, height, type);
 	bytes += made;
+
+	/* What an image of those levels takes. */
+	bytes = webgl_memory_image(bytes);
 
 	/* Succeeded: the count. */
 	return bytes;
@@ -940,6 +943,7 @@ webgl_texture_level_set(
 	GLenum type)
 {
 	struct webgl_texture_level *made;
+	uint64_t bytes;
 	unsigned face;
 
 	/* The level as OpenGL ES has it now. */
@@ -955,7 +959,8 @@ webgl_texture_level_set(
 	texture->chain_known = 0;
 
 	/* Counted from the table, so that a level that was made again counts once. */
-	texture->bytes = texture_bytes_count(texture);
+	bytes = texture_levels_bytes(texture);
+	texture->bytes = webgl_memory_image(bytes);
 }
 
 /*
@@ -1221,7 +1226,7 @@ texture_level_bytes(
 
 /* About how many bytes OpenGL ES keeps of all the levels of a texture. */
 static uint64_t
-texture_bytes_count(
+texture_levels_bytes(
 	const struct webgl_texture *texture)
 {
 	const struct webgl_texture_level *level;

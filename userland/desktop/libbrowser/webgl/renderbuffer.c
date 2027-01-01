@@ -259,6 +259,7 @@ webgl_renderbuffer_storage(
 
 	/* The new storage, counted while the old one still holds its picture. */
 	wanted = (uint64_t)width * (uint64_t)height * texel;
+	wanted = webgl_memory_image(wanted);
 	grown = 0U;
 	if (wanted > renderbuffer->taken)
 		grown = wanted - renderbuffer->taken;

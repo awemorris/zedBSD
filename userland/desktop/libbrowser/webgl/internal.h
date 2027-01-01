@@ -781,6 +781,15 @@ void webgl_memory_give(struct webgl_context *context, uint64_t bytes);
 uint64_t webgl_memory_held(void);
 void webgl_memory_refused(struct webgl_context *context, const char *function, const char *message);
 
+/*
+ * The least one image counts: the smallest piece of memory the device gives,
+ * and OpenGL ES's record of the texture, which are there whatever its size.
+ */
+#define WEBGL_IMAGE_LEAST	(16U * 1024U)
+
+/* What a texture or renderbuffer of some bytes of texels counts: nothing for none, else at least WEBGL_IMAGE_LEAST (memory.c). */
+uint64_t webgl_memory_image(uint64_t bytes);
+
 /* The bytes OpenGL ES keeps of a texel of a type, 4, 8 or 16 (texture-pixels.c). */
 uint64_t webgl_texel_kept(GLenum type);
 
