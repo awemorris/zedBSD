@@ -276,7 +276,7 @@ bcback_build_module(
 	/* Rejects an invalid source name before touching the parser. */
 	valid = bcback_metadata_valid(source_name, false);
 	if (!valid) {
-		printf(N_TR("Error: Invalid bytecode source name.\n"));
+		printf("%s", N_TR("Error: Invalid bytecode source name.\n"));
 		return false;
 	}
 
@@ -719,7 +719,7 @@ bcback_write_lir_function(
 	valid = bcback_metadata_valid(function->func_name, false);
 	if (!valid) {
 		/* A long source path or symbol name makes a link name too long. */
-		printf(N_TR("Error: Invalid bytecode function name.\n"));
+		printf("%s", N_TR("Error: Invalid bytecode function name.\n"));
 		return false;
 	}
 

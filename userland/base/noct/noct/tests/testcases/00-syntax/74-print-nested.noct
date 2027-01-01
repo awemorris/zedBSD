@@ -1,0 +1,53 @@
+func main() {
+    var d40 = [1];
+    for (i in 0..39) {
+        d40 = [d40];
+    }
+    print(d40);
+
+    var d2000 = [1];
+    for (i in 0..1999) {
+        d2000 = [d2000];
+    }
+    print(d2000);
+    print("after_d2000");
+
+    var big = [];
+    for (i in 0..6000) {
+        big[i] = 1;
+    }
+    print(big);
+    print("after_big");
+
+    var cyc_arr = [1];
+    cyc_arr[1] = cyc_arr;
+    print(cyc_arr);
+    print("after_cyc_arr");
+
+    var cyc_dict = {};
+    cyc_dict["self"] = cyc_dict;
+    print(cyc_dict);
+    print("after_cyc_dict");
+
+    print([]);
+    print({});
+
+    var p = Packed.int8(4);
+    print(p);
+    print([p, 42]);
+    print({a: [1, "two", {}, []], b: {c: [3, 4], f: main, p: p}});
+
+    var long_str = "";
+    for (i in 0..5000) {
+        long_str = long_str + "x";
+    }
+    print(long_str);
+    print("after_long_str");
+
+    var long_arr = [];
+    for (i in 0..1500) {
+        long_arr[i] = 1;
+    }
+    print(long_arr);
+    print("after_long_arr");
+}

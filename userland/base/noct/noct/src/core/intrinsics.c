@@ -212,6 +212,7 @@ static struct intrin_item intrin_items[] = {
 };
 
 /* Forward declarations. */
+static bool register_intrinsics_pinned(struct rt_env *env, struct rt_value *pkg);
 static bool rt_intrin_Fast_index(NoctEnv *env, int rank);
 static bool rt_intrin_Fast_shape(NoctEnv *env, int rank);
 static bool rt_fast_get_integer_arg(NoctEnv *env, uint32_t arg_index, bool extent, int64_t *number);
@@ -238,6 +239,30 @@ rt_register_intrinsics(
 	struct rt_env *env)
 {
 	struct rt_value pkg;
+	bool ok;
+
+	/*
+	 * Pins the package dictionary, because a registration can start a
+	 * collection, which moves it.
+	 */
+	if (!rt_pin_local(env, &pkg))
+		return false;
+
+	/* Registers the functions and releases the package on either result. */
+	ok = register_intrinsics_pinned(env, &pkg);
+	(void)rt_unpin_local(env, &pkg);
+	if (!ok)
+		return false;
+
+	return true;
+}
+
+/* Registers every intrinsic through a pinned package dictionary. */
+static bool
+register_intrinsics_pinned(
+	struct rt_env *env,
+	struct rt_value *pkg)
+{
 	struct rt_func *func;
 	const char *last_pkg_name;
 	struct rt_value val;
@@ -264,12 +289,12 @@ rt_register_intrinsics(
 		    strcmp(intrin_items[i].package_name, last_pkg_name) != 0) {
 			last_pkg_name = intrin_items[i].package_name;
 			if (!rt_check_global(env, last_pkg_name)) {
-				if (!rt_make_empty_dict(env, &pkg))
+				if (!rt_make_empty_dict(env, pkg))
 					return false;
-				if (!rt_set_global(env, last_pkg_name, &pkg))
+				if (!rt_set_global(env, last_pkg_name, pkg))
 					return false;
 			} else {
-				if (!rt_get_global(env, last_pkg_name, &pkg))
+				if (!rt_get_global(env, last_pkg_name, pkg))
 					return false;
 			}
 		}
@@ -277,35 +302,35 @@ rt_register_intrinsics(
 		/* Add the function to the package */
 		val.type = NOCT_VALUE_FUNC;
 		val.val.func = func;
-		if (!rt_set_dict_elem_cstr(env, &pkg, intrin_items[i].field_name, &val))
+		if (!rt_set_dict_elem_cstr(env, pkg, intrin_items[i].field_name, &val))
 			return false;
 	}
 
 	/* Freeze every package whose identity the compiler relies upon. */
-	if (!rt_get_global(env, "Int", &pkg))
+	if (!rt_get_global(env, "Int", pkg))
 		return false;
-	if (!om_freeze_dict(env, &pkg))
+	if (!om_freeze_dict(env, pkg))
 		return false;
 	if (!rt_mark_global_const(env, "Int"))
 		return false;
 
-	if (!rt_get_global(env, "Float", &pkg))
+	if (!rt_get_global(env, "Float", pkg))
 		return false;
-	if (!om_freeze_dict(env, &pkg))
+	if (!om_freeze_dict(env, pkg))
 		return false;
 	if (!rt_mark_global_const(env, "Float"))
 		return false;
 
-	if (!rt_get_global(env, "$Fast", &pkg))
+	if (!rt_get_global(env, "$Fast", pkg))
 		return false;
-	if (!om_freeze_dict(env, &pkg))
+	if (!om_freeze_dict(env, pkg))
 		return false;
 	if (!rt_mark_global_const(env, "$Fast"))
 		return false;
 
-	if (!rt_get_global(env, "$FastMath", &pkg))
+	if (!rt_get_global(env, "$FastMath", pkg))
 		return false;
-	if (!om_freeze_dict(env, &pkg))
+	if (!om_freeze_dict(env, pkg))
 		return false;
 	if (!rt_mark_global_const(env, "$FastMath"))
 		return false;

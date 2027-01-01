@@ -280,11 +280,11 @@ cback_translate_func(
 
 	/* Reject functions that exceed the static registration or parameter limits. */
 	if (func_count >= FUNC_MAX) {
-		printf(N_TR("Too many functions or function parameters.\n"));
+		printf("%s", N_TR("Too many functions or function parameters.\n"));
 		return false;
 	}
 	if (func->param_count > CBACK_ARG_MAX) {
-		printf(N_TR("Too many functions or function parameters.\n"));
+		printf("%s", N_TR("Too many functions or function parameters.\n"));
 		return false;
 	}
 
@@ -300,14 +300,14 @@ cback_translate_func(
 	/* Encode the Noct symbol name into a portable C identifier. */
 	entry.c_name = cback_make_c_name(func->func_name);
 	if (entry.c_name == NULL) {
-		printf(N_TR("Out of memory.\n"));
+		printf("%s", N_TR("Out of memory.\n"));
 		return false;
 	}
 
 	/* Copy the original Noct function name for runtime registration. */
 	entry.name = strdup(func->func_name);
 	if (entry.name == NULL) {
-		printf(N_TR("Out of memory.\n"));
+		printf("%s", N_TR("Out of memory.\n"));
 		cback_free_func_entry(&entry);
 		return false;
 	}
@@ -323,7 +323,7 @@ cback_translate_func(
 		/* Clone the fast signature metadata so LIR can be freed immediately. */
 		entry.fast_info = fast_info_clone(func->fast_info);
 		if (entry.fast_info == NULL) {
-			printf(N_TR("Out of memory.\n"));
+			printf("%s", N_TR("Out of memory.\n"));
 			cback_free_func_entry(&entry);
 			return false;
 		}
@@ -335,7 +335,7 @@ cback_translate_func(
 		/* Duplicate the parameter name into the retained entry. */
 		entry.param_name[i] = strdup(func->param_name[i]);
 		if (entry.param_name[i] == NULL) {
-			printf(N_TR("Out of memory.\n"));
+			printf("%s", N_TR("Out of memory.\n"));
 			cback_free_func_entry(&entry);
 			return false;
 		}
@@ -893,7 +893,7 @@ cback_visit_inc_op(
 
 	/* In-place integer increment (same semantics as the interpreter). */
 	fprintf(fp, "    if (env->frame->tmpvar[%d].type != NOCT_VALUE_INT) return false;\n", dst);
-	fprintf(fp, "    env->frame->tmpvar[%d].val.i += %d;\n", dst, step);
+	fprintf(fp, "    env->frame->tmpvar[%d].val.i = (int32_t)((uint32_t)env->frame->tmpvar[%d].val.i + (uint32_t)%d);\n", dst, dst, step);
 
 	/* Succeeded: increment emitted. */
 	return true;
@@ -2686,7 +2686,7 @@ cback_visit_subjnz_op(
 		return false;
 
 	/* Emit the decrement and conditional loop branch. */
-	fprintf(fp, "    env->frame->tmpvar[%d].val.i -= %d;\n", value, decrement);
+	fprintf(fp, "    env->frame->tmpvar[%d].val.i = (int32_t)((uint32_t)env->frame->tmpvar[%d].val.i - (uint32_t)%d);\n", value, value, decrement);
 	fprintf(fp, "    if (env->frame->tmpvar[%d].val.i != 0) goto L_pc_%u;\n", value, target);
 
 	/* Succeeded: loop-step branch emitted. */
@@ -3471,7 +3471,7 @@ cback_visit_op(
 		break;
 #endif
 	default:
-		printf(N_TR("Unknown opcode."));
+		printf("%s", N_TR("Unknown opcode."));
 		return false;
 	}
 

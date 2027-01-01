@@ -693,8 +693,10 @@ cli_module_clear_graph(
 		free(record->require_name);
 
 		/* Releases every exact function link name copied for validation. */
-		for (j = 0; j < record->function_count; j++)
-			free(record->function_name[j]);
+		if (record->function_name != NULL) {
+			for (j = 0; j < record->function_count; j++)
+				free(record->function_name[j]);
+		}
 		free(record->function_name);
 		free((char *)record->artifact.logical_source);
 		free((char *)record->artifact.physical_path);

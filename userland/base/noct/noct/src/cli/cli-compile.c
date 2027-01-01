@@ -86,7 +86,7 @@ command_compile(
 		match = strcmp(argv[first], "--app");
 		if (match == 0) {
 			if (app_mode) {
-				printf(N_TR("The --app option may be specified only once.\n"));
+				printf("%s", N_TR("The --app option may be specified only once.\n"));
 				goto cleanup;
 			}
 			app_mode = true;
@@ -109,7 +109,7 @@ command_compile(
 		if (strcmp(argv[first], "--gpu") == 0 ||
 		    strncmp(argv[first], "--gpu=", 6) == 0 ||
 		    strcmp(argv[first], "--gpu-list") == 0) {
-			printf(N_TR("GPU acceleration is available only when running Noct source.\n"));
+			printf("%s", N_TR("GPU acceleration is available only when running Noct source.\n"));
 			goto cleanup;
 		}
 		break;
@@ -124,7 +124,7 @@ command_compile(
 
 		app_output = compile_copy_path(argv[first]);
 		if (app_output == NULL) {
-			printf(N_TR("Cannot allocate application output path.\n"));
+			printf("%s", N_TR("Cannot allocate application output path.\n"));
 			goto cleanup;
 		}
 
@@ -326,7 +326,7 @@ compile_preflight_outputs(
 	/* Allocates the output path pointer table. */
 	table = calloc((size_t)input_count, sizeof(*table));
 	if (table == NULL) {
-		printf(N_TR("Cannot allocate bytecode output paths.\n"));
+		printf("%s", N_TR("Cannot allocate bytecode output paths.\n"));
 		return false;
 	}
 

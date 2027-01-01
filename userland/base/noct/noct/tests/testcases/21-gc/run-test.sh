@@ -209,6 +209,30 @@ if [ "$threads" -eq 1 ]; then
         # in a checking build takes longer with every step.
         run_threads 16-moved-path-threads 200
     fi
+
+    # Threaded allocation with a nursery below the minimum bypasses it instead
+    # of thrashing full collections across threads.
+    limit20=
+    if command -v timeout >/dev/null 2>&1; then
+        limit20='timeout 20'
+    fi
+    run_tiny_stress()
+    {
+        run=$1
+        shift
+        out="$work/tiny-nursery-threads-$run"
+        echo 'tiny-nursery-threads (nursery 4096)'
+        if ! $limit20 "$NOCT" "$@" --gc-nursery-size=4096 \
+                ../16-thread/06-gc-stress.noct > "$out.out" 2> "$out.err"; then
+            echo "tiny-nursery-threads failed; the end of $out.err:" >&2
+            tail -n 5 "$out.err" >&2
+            return 1
+        fi
+        diff ../16-thread/06-gc-stress.noct.out "$out.out"
+    }
+    run_tiny_stress 1 -j0
+    run_tiny_stress 2 -j
+    run_tiny_stress 3 -j -O2
 fi
 
 # Runs a program whose open files are all live, which must still end with the
@@ -269,6 +293,23 @@ if [ "$files" -eq 1 ]; then
                 15-file-limit-listen.noct.out -j
             run_case 3 15-file-limit-listen "$work/15-file-limit-listen.noct" \
                 15-file-limit-listen.noct.out -j -O2
+        fi
+        if [ "$httpserver" -eq 1 ] && [ "$system" -eq 1 ]; then
+            cp 15-file-limit-connect.noct.in "$work/15-file-limit-connect.noct"
+            run_case 1 15-file-limit-connect "$work/15-file-limit-connect.noct" \
+                15-file-limit-connect.noct.out -j0
+            run_case 2 15-file-limit-connect "$work/15-file-limit-connect.noct" \
+                15-file-limit-connect.noct.out -j
+            run_case 3 15-file-limit-connect "$work/15-file-limit-connect.noct" \
+                15-file-limit-connect.noct.out -j -O2
+            sed "s|WORK|$work|g" 15-file-limit-accept.noct.in \
+                > "$work/15-file-limit-accept.noct"
+            run_case 1 15-file-limit-accept "$work/15-file-limit-accept.noct" \
+                15-file-limit-accept.noct.out -j0
+            run_case 2 15-file-limit-accept "$work/15-file-limit-accept.noct" \
+                15-file-limit-accept.noct.out -j
+            run_case 3 15-file-limit-accept "$work/15-file-limit-accept.noct" \
+                15-file-limit-accept.noct.out -j -O2
         fi
     )
 fi

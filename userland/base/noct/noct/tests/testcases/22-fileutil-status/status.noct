@@ -1,0 +1,64 @@
+func take_one(held, path) {
+    Array.push(held, File.open(path, "r"));
+    return 0;
+}
+
+func check_status(label, path, expect_exists, expect_size) {
+    var exists = FileUtil.checkFileExists(path);
+    var size = FileUtil.getFileSize(path);
+    if (exists != expect_exists) {
+        System.error(label + " checkFileExists: expected " + expect_exists + ", got " + exists);
+    }
+    if (size != expect_size) {
+        System.error(label + " getFileSize: expected " + expect_size + ", got " + size);
+    }
+}
+
+func main(args) {
+    var work = args[0];
+    var check_unreadable = args[1];
+    var check_limit = args[2];
+
+    var empty = work + "/empty.txt";
+    var sized = work + "/sized.txt";
+    var dir = work + "/dir";
+    var missing = work + "/missing.txt";
+    var unreadable = work + "/unreadable.txt";
+
+    check_status("empty", empty, 1, 0);
+    check_status("sized", sized, 1, 5);
+    check_status("dir", dir, 1, 0);
+    check_status("missing", missing, 0, 0);
+    if (check_unreadable == "1") {
+        check_status("unreadable", unreadable, 1, 5);
+    }
+
+    if (check_limit == "1") {
+        var held = [];
+        var hit_limit = 0;
+        var i = 0;
+        while (i < 128) {
+            var r = System.pcall(take_one, held, sized);
+            if (r.ok == 0) {
+                hit_limit = 1;
+                break;
+            }
+            i = i + 1;
+        }
+        if (hit_limit != 1) {
+            System.error("fd limit was not reached");
+        }
+        check_status("limit-empty", empty, 1, 0);
+        check_status("limit-sized", sized, 1, 5);
+        check_status("limit-dir", dir, 1, 0);
+        check_status("limit-missing", missing, 0, 0);
+        if (check_unreadable == "1") {
+            check_status("limit-unreadable", unreadable, 1, 5);
+        }
+        for (k in 0..Array.size(held)) {
+            File.close(held[k]);
+        }
+    }
+
+    print("ok");
+}

@@ -308,25 +308,37 @@ wide_printf(
 	const char *format,
 	...)
 {
-	static char buf[4096];
 #if defined(_WIN32)
-	static wchar_t wbuf[4096];
+	char buf[10240];
+	wchar_t wbuf[10240];
 	DWORD dwWritten;
+	size_t format_len;
 #endif
 	va_list ap;
 	int size;
 
-	/* Formats the message into the static UTF-8 buffer. */
-	va_start(ap, format);
-	size = vsnprintf(buf, sizeof(buf), format, ap);
-	va_end(ap);
-
 #if !defined(_WIN32)
-	printf("%s", buf);
+	/* Writes the formatted message directly to standard output. */
+	va_start(ap, format);
+	size = vprintf(format, ap);
+	va_end(ap);
 
 	/* Succeeded: returns the formatted character count. */
 	return size;
 #else
+	/* Formats the message into the stack UTF-8 buffer. */
+	va_start(ap, format);
+	size = vsnprintf(buf, sizeof(buf), format, ap);
+	va_end(ap);
+
+	/* Preserves the trailing newline when line output is truncated. */
+	if (size < 0 || (size_t)size >= sizeof(buf)) {
+		buf[sizeof(buf) - 1] = '\0';
+		format_len = strlen(format);
+		if (format_len > 0 && format[format_len - 1] == '\n')
+			buf[sizeof(buf) - 2] = '\n';
+	}
+
 	/* Converts UTF-8 to UTF-16 and writes directly to the Windows console. */
 	memset(wbuf, 0, sizeof(wbuf));
 	MultiByteToWideChar(CP_UTF8, 0, buf, -1, wbuf, sizeof(wbuf) / sizeof(wchar_t));

@@ -142,7 +142,10 @@ struct rt_config {
 	/* GC tenure region size. */
 	size_t gc_tenure_size;
 
-	/* GC large-object-promotion threshold. */
+	/*
+	 * GC large-object-promotion threshold.
+	 * Values larger than what fits in the nursery are lowered.
+	 */
 	size_t gc_lop_threshold;
 
 	/* GC tenure-promotion threshold. */

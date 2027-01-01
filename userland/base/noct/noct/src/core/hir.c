@@ -112,8 +112,13 @@ static const char *const hir_fast_intrinsic_names[] = {
 	"log10", "int", "long", "float", "double"
 };
 
+/*
+ * Source file name.  It is the name in the AST until the copy in the arena is
+ * made, so that a failure to make either can still be reported with a name.
+ */
+static const char *hir_file_name;
+
 /* Constructed HIR. */
-static char *hir_file_name;
 static uint32_t hir_func_count;
 static struct hir_block *hir_func_tbl[HIR_FUNC_MAX];
 
@@ -264,12 +269,16 @@ hir_build(
 	struct ast_func_list *func_list;
 	struct ast_func *func;
 	struct ast_func afunc;
+	char *name_copy;
 	int i;
 
 	assert(hir_file_name == NULL);
 	assert(hir_func_count == 0);
 
 	hir_prepare_mode = HIR_PREPARE_NONE;
+
+	/* Name the unit in the errors before the name is copied. */
+	hir_file_name = ast_get_file_name();
 
 	/* Initialize the arena allocator. */
 	if (!arena_init(&hir_arena, ARENA_SIZE)) {
@@ -278,12 +287,13 @@ hir_build(
 	}
 
 	/* Copy a file name. */
-	hir_file_name = hir_strdup(ast_get_file_name());
-	if (hir_file_name == NULL) {
+	name_copy = hir_strdup(hir_file_name);
+	if (name_copy == NULL) {
 		hir_out_of_memory();
 		return false;
 	}
 
+	hir_file_name = name_copy;
 	hir_anon_func_count = 0;
 
 	/* Construct an HIR function for each AST function. */
@@ -339,10 +349,7 @@ hir_cleanup(
 {
 	uint32_t i;
 
-	if (hir_file_name != NULL) {
-		hir_free(hir_file_name);
-		hir_file_name = NULL;
-	}
+	hir_file_name = NULL;
 
 	/* Free every constructed function. */
 	for (i = 0; i < hir_func_count; i++) {

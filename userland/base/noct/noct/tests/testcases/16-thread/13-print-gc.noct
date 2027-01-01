@@ -1,0 +1,20 @@
+func churn(n) {
+    var i = 0;
+    var a = [];
+    while (i < 100000) {
+        a = ["x" + i, i];
+        i = i + 1;
+    }
+    return 0;
+}
+
+func main() {
+    var h = [Thread.createThread(churn, 0), Thread.createThread(churn, 0)];
+    var i = 0;
+    while (i < 2000) {
+        print([["a" + i, ["b" + i]], ["c" + i, ["d" + i, ["e" + i]]], {k: ["f" + i]}]);
+        i = i + 1;
+    }
+    Thread.joinThread(h[0]);
+    Thread.joinThread(h[1]);
+}

@@ -14,7 +14,9 @@
 #include <noct/noct.h>
 #include "runtime.h"
 #include "objectmodel.h"
+#include <assert.h>
 #include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,15 +35,27 @@
 
 #if defined(NOCT_TARGET_WINDOWS)
 #include <io.h>
+#include <sys/stat.h>
 #include <windows.h>
 #include <direct.h>
 #define access	_access
 #define F_OK	0
+#if !defined(S_IFMT) && defined(_S_IFMT)
+#define S_IFMT	_S_IFMT
+#endif
+#if !defined(S_IFREG) && defined(_S_IFREG)
+#define S_IFREG	_S_IFREG
+#endif
 #endif
 
 #if defined(NOCT_TARGET_DOS)
 /* OpenWatcom DOS: getcwd/chdir live in <direct.h>. */
 #include <direct.h>
+#include <sys/stat.h>
+#endif
+
+#if defined(NOCT_TARGET_WASM)
+#include <sys/stat.h>
 #endif
 
 #define FILE_HANDLE_MAGIC 0x4e46494cU
@@ -867,7 +881,9 @@ static bool cfunc_FileUtil_mmap32(NoctEnv *env);
 static bool cfunc_FileUtil_mmap64(NoctEnv *env);
 static bool cfunc_FileUtil_mflush(NoctEnv *env);
 static bool cfunc_FileUtil_munmap(NoctEnv *env);
+static bool register_file_pinned(NoctEnv *env, NoctValue *file_dict, NoctValue *fileutil_dict);
 static bool (*file_cfunc_for_id(enum file_cfunc_id id))(NoctEnv *env);
+static bool file_get_status(const char *path, bool *is_regular, uint64_t *size);
 static bool file_should_reopen(NoctEnv *env, NoctValue *path, const char **path_s, bool is_silent, struct rt_gc_reclaim *reclaim, bool is_open);
 static FILE *file_open_stream(NoctEnv *env, NoctValue *path, const char **path_s, const char *mode, bool is_silent);
 static void file_open_failure(NoctEnv *env, NoctValue *ret, struct file_open_state *state);
@@ -903,25 +919,52 @@ noct_register_api_file(
 {
 	NoctValue file_dict;
 	NoctValue fileutil_dict;
+	bool result;
+
+	/* Initializes both dictionaries before exposing them as GC roots. */
+	memset(&file_dict, 0, sizeof(file_dict));
+	memset(&fileutil_dict, 0, sizeof(fileutil_dict));
+
+	/* Roots both package dictionaries during registration. */
+	if (!noct_pin_local(env, 2, &file_dict, &fileutil_dict))
+		return false;
+
+	/* Registers every File and FileUtil function while both remain rooted. */
+	result = register_file_pinned(env, &file_dict, &fileutil_dict);
+
+	/* Releases both dictionary roots after registration. */
+	(void)noct_unpin_local(env, 2, &file_dict, &fileutil_dict);
+
+	/* Reports the File API registration result. */
+	return result;
+}
+
+/* Registers all File and FileUtil functions while both dictionaries are pinned. */
+static bool
+register_file_pinned(
+	NoctEnv *env,
+	NoctValue *file_dict,
+	NoctValue *fileutil_dict)
+{
 	NoctValue funcval;
 	NoctValue *package;
 	bool (*cfunc)(NoctEnv *env);
 	size_t i;
 
 	/* Creates the File package dictionary. */
-	if (!noct_make_empty_dict(env, &file_dict))
+	if (!noct_make_empty_dict(env, file_dict))
 		return false;
 
 	/* Creates the FileUtil package dictionary. */
-	if (!noct_make_empty_dict(env, &fileutil_dict))
+	if (!noct_make_empty_dict(env, fileutil_dict))
 		return false;
 
 	/* Publishes the File package dictionary. */
-	if (!noct_set_global(env, "File", &file_dict))
+	if (!noct_set_global(env, "File", file_dict))
 		return false;
 
 	/* Publishes the FileUtil package dictionary. */
-	if (!noct_set_global(env, "FileUtil", &fileutil_dict))
+	if (!noct_set_global(env, "FileUtil", fileutil_dict))
 		return false;
 
 	/* Registers every File and FileUtil function in table order. */
@@ -929,9 +972,9 @@ noct_register_api_file(
 		/* Resolves the function and destination package. */
 		cfunc = file_cfunc_for_id(ffi_items[i].cfunc_id);
 		if (strcmp(ffi_items[i].package_name, "File") == 0) {
-			package = &file_dict;
+			package = file_dict;
 		} else {
-			package = &fileutil_dict;
+			package = fileutil_dict;
 		}
 
 		/* Registers the native function as a global value. */
@@ -2946,6 +2989,101 @@ cfunc_File_write(
 	return result;
 }
 
+/* Queries file type and size without opening a file descriptor. */
+static bool
+file_get_status(
+	const char *path,
+	bool *is_regular,
+	uint64_t *size)
+{
+#if defined(NOCT_TARGET_WINDOWS)
+	struct __stat64 st;
+	int stat_result;
+
+	assert(path != NULL);
+	assert(is_regular != NULL);
+	assert(size != NULL);
+
+	/* Queries the path metadata using 64-bit Windows file sizes. */
+	stat_result = _stat64(path, &st);
+	if (stat_result != 0)
+		return false;
+
+	/* Identifies regular files separately from directories and devices. */
+	if ((st.st_mode & S_IFMT) == S_IFREG)
+		*is_regular = true;
+	else
+		*is_regular = false;
+
+	/* Records non-negative byte sizes and clamps negative sentinels to zero. */
+	if (st.st_size >= 0)
+		*size = (uint64_t)st.st_size;
+	else
+		*size = 0;
+
+	/* Succeeded: metadata fields populated. */
+	return true;
+#elif defined(NOCT_TARGET_POSIX) || defined(NOCT_TARGET_DOS) || defined(NOCT_TARGET_WASM)
+	struct stat st;
+	int stat_result;
+
+	assert(path != NULL);
+	assert(is_regular != NULL);
+	assert(size != NULL);
+
+	/* Queries the path metadata without consuming a file descriptor. */
+	stat_result = stat(path, &st);
+	if (stat_result != 0)
+		return false;
+
+	/* Identifies regular files separately from directories and devices. */
+	if ((st.st_mode & S_IFMT) == S_IFREG)
+		*is_regular = true;
+	else
+		*is_regular = false;
+
+	/* Records non-negative byte sizes and clamps negative sentinels to zero. */
+	if (st.st_size >= 0)
+		*size = (uint64_t)st.st_size;
+	else
+		*size = 0;
+
+	/* Succeeded: metadata fields populated. */
+	return true;
+#else
+	FILE *file;
+	int seek_result;
+	long file_size;
+
+	assert(path != NULL);
+	assert(is_regular != NULL);
+	assert(size != NULL);
+
+	/* Falls back to stream probing on targets without stat(). */
+	file = fopen(path, "rb");
+	if (file == NULL)
+		return false;
+
+	/* Measures the stream extent when seekable. */
+	*is_regular = false;
+	*size = 0;
+	seek_result = fseek(file, 0, SEEK_END);
+	if (seek_result == 0) {
+		file_size = ftell(file);
+		if (file_size >= 0) {
+			*is_regular = true;
+			*size = (uint64_t)file_size;
+		}
+	}
+
+	/* Closes the probe stream before returning. */
+	(void)fclose(file);
+
+	/* Succeeded: fallback stream probe completed. */
+	return true;
+#endif
+}
+
 /* Implements FileUtil.checkFileExists(). */
 static bool
 cfunc_FileUtil_checkFileExists(
@@ -2954,7 +3092,9 @@ cfunc_FileUtil_checkFileExists(
 	NoctValue path;
 	NoctValue ret;
 	const char *path_s;
-	FILE *file;
+	bool is_regular;
+	uint64_t size;
+	bool found;
 	int exists;
 	bool result;
 
@@ -2968,11 +3108,12 @@ cfunc_FileUtil_checkFileExists(
 		return false;
 	}
 
-	/* Tests readability using the historical stream-open probe. */
-	file = file_open_stream(env, &path, &path_s, "rb", true);
-	exists = file != NULL;
-	if (file != NULL)
-		(void)fclose(file);
+	/* Queries path metadata so unreadable files and directories still report 1. */
+	found = file_get_status(path_s, &is_regular, &size);
+	if (found)
+		exists = 1;
+	else
+		exists = 0;
 
 	/* Publishes the Boolean integer result. */
 	result = noct_set_return_make_int(env, &ret, exists);
@@ -3464,8 +3605,9 @@ cfunc_FileUtil_getFileSize(
 	NoctValue path;
 	NoctValue ret;
 	const char *path_s;
-	FILE *file;
-	long size;
+	bool is_regular;
+	uint64_t size;
+	bool found;
 	bool result;
 
 	/* Roots the path and return value during the size query. */
@@ -3478,36 +3620,19 @@ cfunc_FileUtil_getFileSize(
 		return false;
 	}
 
-	/* Opens the file or returns the historical zero sentinel. */
-	file = file_open_stream(env, &path, &path_s, "rb", true);
-	if (file == NULL) {
+	/* Returns zero when the path is missing or is not a regular file. */
+	found = file_get_status(path_s, &is_regular, &size);
+	if (!found || !is_regular) {
 		result = noct_set_return_make_int(env, &ret, 0);
 		(void)noct_unpin_local(env, 2, &path, &ret);
 		return result;
 	}
 
-	/* Seeks to the end before measuring the stream. */
-	if (fseek(file, 0, SEEK_END) != 0) {
-		noct_error(env, N_TR("Cannot determine file size."));
-		(void)fclose(file);
-		(void)noct_unpin_local(env, 2, &path, &ret);
-		return false;
-	}
-
-	/* Reads the file extent. */
-	size = ftell(file);
-	if (size < 0) {
-		noct_error(env, N_TR("Cannot determine file size."));
-		(void)fclose(file);
-		(void)noct_unpin_local(env, 2, &path, &ret);
-		return false;
-	}
-
-	/* Publishes the measured extent. */
-	result = noct_set_return_make_int_long(env, &ret, (size_t)size);
-
-	/* Closes the measured file. */
-	(void)fclose(file);
+	/* Publishes the regular file size as int when it fits, otherwise long. */
+	if (size <= (uint64_t)INT_MAX)
+		result = noct_set_return_make_int(env, &ret, (int)size);
+	else
+		result = noct_set_return_make_long(env, &ret, (int64_t)size);
 
 	/* Releases the temporary roots. */
 	(void)noct_unpin_local(env, 2, &path, &ret);

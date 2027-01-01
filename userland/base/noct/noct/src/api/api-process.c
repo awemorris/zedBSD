@@ -90,6 +90,7 @@ static const char *process_kill_param[NOCT_ARG_MAX] = {
 static struct proc_slot proc_table[PROC_MAX];
 #endif
 
+static bool register_process_pinned(NoctEnv *env, NoctValue *dict);
 static bool register_process_function(NoctEnv *env, NoctValue *dict, const char *global_name, const char *field_name, size_t param_count, const char *param[], bool (*cfunc)(NoctEnv *env));
 #if defined(NOCT_TARGET_POSIX)
 static struct proc_slot *proc_get(int handle);
@@ -115,18 +116,42 @@ noct_register_api_process(
 	NoctEnv *env)
 {
 	NoctValue dict;
+	bool result;
 
+	/* Initializes the dictionary before exposing it as a GC root. */
+	memset(&dict, 0, sizeof(dict));
+
+	/* Roots the Process dictionary during registration. */
+	if (!noct_pin_local(env, 1, &dict))
+		return false;
+
+	/* Registers every Process function while the dictionary remains rooted. */
+	result = register_process_pinned(env, &dict);
+
+	/* Releases the dictionary root after registration. */
+	(void)noct_unpin_local(env, 1, &dict);
+
+	/* Reports the Process API registration result. */
+	return result;
+}
+
+/* Registers all Process functions while the package dictionary is pinned. */
+static bool
+register_process_pinned(
+	NoctEnv *env,
+	NoctValue *dict)
+{
 	/* Creates the global Process dictionary. */
-	if (!noct_make_empty_dict(env, &dict))
+	if (!noct_make_empty_dict(env, dict))
 		return false;
 
 	/* Publishes the empty Process dictionary. */
-	if (!noct_set_global(env, "Process", &dict))
+	if (!noct_set_global(env, "Process", dict))
 		return false;
 
 	/* Registers Process.spawn(). */
 	if (!register_process_function(env,
-				       &dict,
+				       dict,
 				       "Process.spawn",
 				       "spawn",
 				       1,
@@ -137,7 +162,7 @@ noct_register_api_process(
 
 	/* Registers Process.read(). */
 	if (!register_process_function(env,
-				       &dict,
+				       dict,
 				       "Process.read",
 				       "read",
 				       2,
@@ -148,7 +173,7 @@ noct_register_api_process(
 
 	/* Registers Process.write(). */
 	if (!register_process_function(env,
-				       &dict,
+				       dict,
 				       "Process.write",
 				       "write",
 				       2,
@@ -159,7 +184,7 @@ noct_register_api_process(
 
 	/* Registers Process.isAlive(). */
 	if (!register_process_function(env,
-				       &dict,
+				       dict,
 				       "Process.isAlive",
 				       "isAlive",
 				       1,
@@ -170,7 +195,7 @@ noct_register_api_process(
 
 	/* Registers Process.kill(). */
 	if (!register_process_function(env,
-				       &dict,
+				       dict,
 				       "Process.kill",
 				       "kill",
 				       2,
@@ -181,7 +206,7 @@ noct_register_api_process(
 
 	/* Registers Process.wait(). */
 	if (!register_process_function(env,
-				       &dict,
+				       dict,
 				       "Process.wait",
 				       "wait",
 				       1,
@@ -192,7 +217,7 @@ noct_register_api_process(
 
 	/* Registers Process.close(). */
 	if (!register_process_function(env,
-				       &dict,
+				       dict,
 				       "Process.close",
 				       "close",
 				       1,

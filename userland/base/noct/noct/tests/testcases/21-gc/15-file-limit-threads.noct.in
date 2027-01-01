@@ -16,7 +16,7 @@ func opener(path) {
     var bad = 0;
     for (i in 0..STEPS) {
         one(path);
-        if (FileUtil.checkFileExists(path) != 1) bad = bad + 1;
+        if (FileUtil.tryReadText(path) == 0) bad = bad + 1;
     }
     return bad;
 }
@@ -42,7 +42,7 @@ func racer(path) {
     var bad = 0;
     for (i in 0..STEPS) {
         fill(path);
-        if (FileUtil.checkFileExists(path) != 1) bad = bad + 1;
+        if (FileUtil.tryReadText(path) == 0) bad = bad + 1;
     }
     return bad;
 }
@@ -73,10 +73,10 @@ func main() {
     var live = [];
     for (i in 0..90000) live[i] = [i];
     var held = [];
-    while (FileUtil.checkFileExists(path) == 1) take(held, path);
+    while (FileUtil.tryReadText(path) != 0) take(held, path);
     for (i in 0..10000) {
         var counter = Thread.createCounter();
-        if (FileUtil.checkFileExists(path) != 0) bad = bad + 1;
+        if (FileUtil.tryReadText(path) != 0) bad = bad + 1;
     }
     print("counter " + bad);
 }

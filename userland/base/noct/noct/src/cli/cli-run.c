@@ -931,8 +931,21 @@ load_args(
 	size_t index;
 	bool ok;
 
+	/*
+	 * Pins the array until the VM is destroyed.  A string that is added to it
+	 * can start a collection, which moves it.
+	 */
+	ok = noct_pin_local(env, 1, &arg);
+	if (!ok)
+		return false;
+
 	/* Creates an empty array for the script arguments. */
 	ok = noct_make_empty_array(env, &arg);
+	if (!ok)
+		return false;
+
+	/* Pins the string while the array grows to take it. */
+	ok = noct_pin_local(env, 1, &val);
 	if (!ok)
 		return false;
 
@@ -941,9 +954,14 @@ load_args(
 	for (i = file_arg + 1; i < argc; i++) {
 		ok = noct_set_array_elem_make_string(env, &arg, index, &val, argv[i]);
 		if (!ok)
-			return false;
+			break;
 		index++;
 	}
+
+	/* Releases the string and reports an argument that did not fit. */
+	(void)noct_unpin_local(env, 1, &val);
+	if (!ok)
+		return false;
 
 	/* Succeeded: populated the argument array for main(). */
 	return true;

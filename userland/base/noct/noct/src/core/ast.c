@@ -92,8 +92,11 @@ static char *ast_package_init_name;
 /*
  * Source file name for the compilation unit currently being parsed.
  * Used for error reporting, $init naming, and static symbol mangling.
+ *
+ * It is the caller's string until the copy in the arena is made, so that a
+ * failure to make the arena or the copy can still be reported with a name.
  */
-static char *ast_file_name;
+static const char *ast_file_name;
 
 /*
  * Linked lists of static symbols (for name mangling) and all top-level
@@ -256,6 +259,7 @@ ast_build(
 	struct ast_stmt *ret_stmt;
 	struct ast_func *init_func;
 	struct ast_func_list *func_list_res;
+	char *name_copy;
 	char *init_name;
 	size_t len;
 	bool ok;
@@ -263,6 +267,9 @@ ast_build(
 
 	assert(file_name != NULL);
 	assert(text != NULL);
+
+	/* Names the unit in the errors before the name is copied. */
+	ast_file_name = file_name;
 
 	/* Initializes the AST arena allocator. */
 	ok = arena_init(&ast_arena, ARENA_SIZE);
@@ -283,9 +290,13 @@ ast_build(
 	ast_error_message[0] = '\0';
 
 	/* Copies the source file name into the arena. */
-	ast_file_name = ast_strdup(file_name);
-	if (ast_file_name == NULL)
+	name_copy = ast_strdup(file_name);
+	if (name_copy == NULL) {
+		ast_out_of_memory();
 		return false;
+	}
+
+	ast_file_name = name_copy;
 
 	/* Parses the source text into AST nodes. */
 	ast_yylex_init(&scanner);
@@ -355,11 +366,15 @@ ast_build_app_initializer(
 	struct ast_stmt *stmt;
 	struct ast_stmt *ret_stmt;
 	struct ast_term *sym_term;
+	char *name_copy;
 	char *sym_name;
 	char *func_name_dup;
 	char *ret_type_dup;
 	uint32_t i;
 	bool ok;
+
+	/* Names the unit in the errors before the name is copied. */
+	ast_file_name = file_name;
 
 	/* Initializes the AST arena allocator. */
 	ok = arena_init(&ast_arena, ARENA_SIZE);
@@ -380,9 +395,13 @@ ast_build_app_initializer(
 	ast_error_message[0] = '\0';
 
 	/* Copies the synthetic file name into the arena. */
-	ast_file_name = ast_strdup(file_name);
-	if (ast_file_name == NULL)
+	name_copy = ast_strdup(file_name);
+	if (name_copy == NULL) {
+		ast_out_of_memory();
 		return false;
+	}
+
+	ast_file_name = name_copy;
 
 	/* Builds a call statement for each module initializer in order. */
 	stmt_list = NULL;
@@ -539,8 +558,9 @@ ast_get_require_name(
 void
 ast_cleanup(void)
 {
-	/* Releases the entire AST arena at once. */
+	/* Releases the entire AST arena at once, which holds the file name. */
 	arena_cleanup(&ast_arena);
+	ast_file_name = NULL;
 }
 
 /*

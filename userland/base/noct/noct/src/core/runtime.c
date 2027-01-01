@@ -15,6 +15,7 @@
 #include "hir.h"
 #include "lir.h"
 #include "gc.h"
+#include "bytecode.h"
 #include "objectmodel.h"
 
 #if defined(NOCT_USE_JIT)
@@ -44,6 +45,13 @@
 /* Initial capacity of the global variable hash table. */
 #define GLOBAL_START_SIZE	2
 
+/* Last opcode in enum bytecode for table size verification. */
+#if defined(NOCT_USE_OPTIMIZER)
+#define RT_LAST_OPCODE		OP_VMAXS32X4
+#else
+#define RT_LAST_OPCODE		OP_LINEINFO
+#endif
+
 /* Synchronization helpers for the global variable table. */
 #if !defined(NOCT_USE_MULTITHREAD)
 
@@ -70,6 +78,150 @@
 
 #endif
 
+/*
+ * Maps each bytecode opcode to its operand shape descriptor string.
+ *
+ * Each character encodes one operand in stream order: T (2-byte tmpvar),
+ * V (1-byte vector register), L (1-byte lane), P (1-byte compare predicate),
+ * A (4-byte jump address), S (string), C (1-byte arg count plus T per arg),
+ * and 1/4/8 (fixed-width immediate bytes).  The order matches enum bytecode.
+ */
+static const char *const rt_operand_shape[] = {
+	"",		/* OP_NOP */
+	"TT",		/* OP_ASSIGN */
+	"T4",		/* OP_ICONST */
+	"T8",		/* OP_LICONST */
+	"T4",		/* OP_FCONST */
+	"T8",		/* OP_LFCONST */
+	"TS",		/* OP_SCONST */
+	"T",		/* OP_ACONST */
+	"T",		/* OP_DCONST */
+	"T1",		/* OP_INC */
+	"TT",		/* OP_NEG */
+	"TT",		/* OP_NOT */
+	"TTT",		/* OP_ADD */
+	"TTT",		/* OP_SUB */
+	"TTT",		/* OP_MUL */
+	"TTT",		/* OP_DIV */
+	"TTT",		/* OP_MOD */
+	"TTT",		/* OP_AND */
+	"TTT",		/* OP_OR */
+	"TTT",		/* OP_XOR */
+	"TTT",		/* OP_SHL */
+	"TTT",		/* OP_SHR */
+	"TTT",		/* OP_LT */
+	"TTT",		/* OP_LTE */
+	"TTT",		/* OP_GT */
+	"TTT",		/* OP_GTE */
+	"TTT",		/* OP_EQ */
+	"TTT",		/* OP_NEQ */
+	"TTT",		/* OP_EQI */
+	"TTT",		/* OP_LOADARRAY */
+	"TTT",		/* OP_STOREARRAY */
+	"TT",		/* OP_LEN */
+	"TST",		/* OP_STOREDOT */
+	"TTS",		/* OP_LOADDOT */
+	"TTT",		/* OP_GETDICTKEYBYINDEX */
+	"TTT",		/* OP_GETDICTVALBYINDEX */
+	"ST",		/* OP_STORESYMBOL */
+	"TS",		/* OP_LOADSYMBOL */
+	"TTC",		/* OP_CALL */
+	"TTTC",		/* OP_THISCALL */
+	"TT",		/* OP_COND */
+	"A",		/* OP_JMP */
+	"TA",		/* OP_JMPIFTRUE */
+	"TA",		/* OP_JMPIFFALSE */
+	"TA",		/* OP_JMPIFEQ */
+	"",		/* OP_SAFEPOINT */
+	"4",		/* OP_LINEINFO */
+#if defined(NOCT_USE_OPTIMIZER)
+	"TTT11",	/* OP_PLOOP_HINT */
+	"TT1",		/* OP_PBASE */
+	"TT1",		/* OP_PCHECK */
+	"TT",		/* OP_PLEN */
+	"TT1",		/* OP_TYPEIS */
+	"T1",		/* OP_CHECKTYPE */
+	"TTT",		/* OP_PLOAD8U */
+	"TTT",		/* OP_PSTORE8 */
+	"TTT",		/* OP_PLOAD8S */
+	"TTT",		/* OP_PLOAD16U */
+	"TTT",		/* OP_PLOAD16S */
+	"TTT",		/* OP_PLOAD32 */
+	"TTT",		/* OP_PLOAD64 */
+	"TTT",		/* OP_PSTORE16 */
+	"TTT",		/* OP_PSTORE32 */
+	"TTT",		/* OP_PSTORE64 */
+	"TTT",		/* OP_PLOADF32 */
+	"TTT",		/* OP_PSTOREF32 */
+	"T1",		/* OP_TMPVAR_TYPE */
+	"T1",		/* OP_MATERIALIZE_TYPE */
+	"TTT",		/* OP_IADD */
+	"TTT",		/* OP_ISUB */
+	"TTT",		/* OP_IMUL */
+	"TTT",		/* OP_IDIV */
+	"TTT",		/* OP_IMOD */
+	"TTT",		/* OP_IAND */
+	"TTT",		/* OP_IOR */
+	"TTT",		/* OP_IXOR */
+	"TT1",		/* OP_ISHL */
+	"TT1",		/* OP_ISHR */
+	"TTT",		/* OP_ILT */
+	"TTT",		/* OP_ILTE */
+	"TTT",		/* OP_IGT */
+	"TTT",		/* OP_IGTE */
+	"TTT",		/* OP_FADD */
+	"TTT",		/* OP_FSUB */
+	"TTT",		/* OP_FMUL */
+	"TTT",		/* OP_FDIV */
+	"TTT",		/* OP_FLT */
+	"TTT",		/* OP_FLTE */
+	"TTT",		/* OP_FGT */
+	"TTT",		/* OP_FGTE */
+	"TTT",		/* OP_IDIV_CHECKED */
+	"TTT",		/* OP_IMOD_CHECKED */
+	"VTT",		/* OP_VLOADI32X4 */
+	"TTV",		/* OP_VSTOREI32X4 */
+	"VT",		/* OP_VSPLATI32 */
+	"TVL",		/* OP_VGETLANEI32 */
+	"VV",		/* OP_VMOV128 */
+	"VVV",		/* OP_VADDI32X4 */
+	"VVV",		/* OP_VSUBI32X4 */
+	"VVV",		/* OP_VMULI32X4 */
+	"VVV",		/* OP_VAND128 */
+	"VVV",		/* OP_VOR128 */
+	"VVV",		/* OP_VXOR128 */
+	"VV1",		/* OP_VSHLI32X4 */
+	"VV1",		/* OP_VSHRI32X4 */
+	"VTT",		/* OP_VLOADF32X4 */
+	"TTV",		/* OP_VSTOREF32X4 */
+	"VT",		/* OP_VSPLATF32 */
+	"TVL",		/* OP_VGETLANEF32 */
+	"VVV",		/* OP_VADDF32X4 */
+	"VVV",		/* OP_VSUBF32X4 */
+	"VVV",		/* OP_VMULF32X4 */
+	"VVV",		/* OP_VDIVF32X4 */
+	"VV",		/* OP_VCVTI32F32X4 */
+	"VV",		/* OP_VCVTF32I32X4 */
+	"TTT111",	/* OP_VINDEX_HINT */
+	"T1A",		/* OP_SUBJNZ */
+	"VV11",		/* OP_VORI32X4I */
+	"VVVV",		/* OP_VFMAF32X4 */
+	"VVVP",		/* OP_VCMPI32X4 */
+	"VVVP",		/* OP_VCMPF32X4 */
+	"VVVV",		/* OP_VSELECT128 */
+	"TTVV",		/* OP_VMASKSTOREI32X4 */
+	"VTT",		/* OP_VINDUCTF32X4 */
+	"VTTV",		/* OP_VGATHERI32X4_CHECKED */
+	"VVV",		/* OP_VMINS32X4 */
+	"VVV"		/* OP_VMAXS32X4 */
+#endif
+};
+
+/* Verifies at compile time that rt_operand_shape matches enum bytecode. */
+typedef char rt_operand_shape_size_check[
+	(sizeof(rt_operand_shape) / sizeof(rt_operand_shape[0]) ==
+	 (size_t)RT_LAST_OPCODE + 1) ? 1 : -1];
+
 /* Forward declarations. */
 static void rt_free_func(struct rt_env *env, struct rt_func *func);
 static bool rt_enter_frame(struct rt_env *env, struct rt_func *func);
@@ -81,7 +233,9 @@ static void rt_cleanup_global(struct rt_env *env);
 static bool rt_stop_thread_envs(struct rt_vm *vm);
 #endif
 static bool rt_expand_global(struct rt_env *env);
-static bool rt_validate_lir(const struct lir_func *function);
+static bool rt_validate_lir(struct rt_env *env, const struct lir_func *function);
+static bool rt_check_code(struct rt_env *env, const struct lir_func *function, bool *is_out_of_memory);
+static bool rt_check_insn(const struct lir_func *function, uint32_t vreg_count, uint8_t *start_bits, bool check_targets, bool *has_jump, uint32_t *pc);
 static void rt_set_error_file(struct rt_env *env, const char *file_name);
 static bool rt_register_lir(struct rt_env *env, const struct lir_func *lir);
 static void rt_cleanup_lir_array(uint32_t function_count, struct lir_func *function[]);
@@ -98,6 +252,8 @@ static bool rt_commit_jit(struct rt_env *env);
 
 /*
  * Creates a virtual machine and its default execution environment.
+ *
+ * On failure, both outputs are NULL and nothing stays allocated.
  */
 bool
 rt_create_vm(
@@ -151,23 +307,27 @@ rt_create_vm(
 	if (!rt_init_global(*default_env)) {
 		noct_free(*default_env);
 		noct_free(*vm);
+		*default_env = NULL;
+		*vm = NULL;
 		return false;
 	}
 
 	/* Initializes the garbage collector. */
 	if (!rt_gc_init(*vm)) {
 		rt_cleanup_global(*default_env);
+		rt_gc_cleanup(*vm);
 		noct_free(*default_env);
 		noct_free(*vm);
+		*default_env = NULL;
+		*vm = NULL;
 		return false;
 	}
 
 	/* Registers the built-in intrinsic functions. */
 	if (!rt_register_intrinsics(*default_env)) {
-		rt_cleanup_global(*default_env);
-		rt_gc_cleanup(*vm);
-		noct_free(*default_env);
-		noct_free(*vm);
+		(void)rt_destroy_vm(*vm);
+		*default_env = NULL;
+		*vm = NULL;
 		return false;
 	}
 
@@ -564,8 +724,7 @@ rt_register_source(
 
 	/* Validates every function before mutating the VM. */
 	for (i = 0; i < function_count; i++) {
-		if (!rt_validate_lir(function[i])) {
-			rt_error(env, N_TR("Invalid bytecode function descriptor."));
+		if (!rt_validate_lir(env, function[i])) {
 			rt_cleanup_lir_array(function_count, function);
 			return false;
 		}
@@ -656,10 +815,8 @@ rt_register_bytecode(
 
 	/* Validates the complete unit before mutating the VM. */
 	for (i = 0; i < function_count; i++) {
-		if (!rt_validate_lir(&function[i])) {
-			rt_error(env, N_TR("Invalid bytecode function descriptor."));
+		if (!rt_validate_lir(env, &function[i]))
 			return false;
-		}
 	}
 
 	/* Publishes every validated function in declaration order. */
@@ -2774,51 +2931,295 @@ rt_expand_global(
 	return true;
 }
 
-/* Validates the runtime metadata required to register one LIR descriptor. */
+/* Validates the runtime metadata and bytecode shape of one LIR descriptor. */
 static bool
 rt_validate_lir(
+	struct rt_env *env,
 	const struct lir_func *function)
 {
 	uint32_t i;
+	bool is_out_of_memory;
+	bool ok;
 
 	/* Rejects a missing function name. */
-	if (function->func_name == NULL || function->func_name[0] == '\0')
+	if (function->func_name == NULL || function->func_name[0] == '\0') {
+		rt_error(env, N_TR("Invalid bytecode function descriptor."));
 		return false;
+	}
 
 	/* Rejects a missing source file name. */
-	if (function->file_name == NULL)
+	if (function->file_name == NULL) {
+		rt_error(env, N_TR("Invalid bytecode function descriptor."));
 		return false;
+	}
 
 	/* Rejects a parameter count outside the runtime limits. */
 	if (function->param_count > LIR_PARAM_SIZE ||
 	    function->param_count > NOCT_ARG_MAX) {
+		rt_error(env, N_TR("Invalid bytecode function descriptor."));
 		return false;
 	}
 
 	/* Rejects a temporary count outside the runtime limits. */
 	if (function->tmpvar_size < function->param_count + 1 ||
 	    function->tmpvar_size > RT_TMPVAR_MAX) {
+		rt_error(env, N_TR("Invalid bytecode function descriptor."));
 		return false;
 	}
 
 	/* Rejects inconsistent bytecode storage metadata. */
-	if ((function->bytecode_size == 0) != (function->bytecode == NULL))
+	if ((function->bytecode_size == 0) != (function->bytecode == NULL)) {
+		rt_error(env, N_TR("Invalid bytecode function descriptor."));
 		return false;
+	}
 
 	/* Requires every declared parameter to retain its source name. */
 	for (i = 0; i < function->param_count; i++) {
 		/* Rejects a missing parameter name. */
-		if (function->param_name[i] == NULL)
+		if (function->param_name[i] == NULL) {
+			rt_error(env, N_TR("Invalid bytecode function descriptor."));
 			return false;
+		}
 	}
 
 	/* Rejects an initializer that expects arguments. */
 	if (strncmp(function->func_name, "$init.", 6) == 0 &&
 	    function->param_count != 0) {
+		rt_error(env, N_TR("Invalid bytecode function descriptor."));
 		return false;
 	}
 
-	/* Succeeded: the LIR metadata is valid. */
+	/* Validates bytecode instruction boundaries, operands, and targets. */
+	is_out_of_memory = false;
+	ok = rt_check_code(env, function, &is_out_of_memory);
+	if (!ok) {
+		if (is_out_of_memory) {
+			rt_out_of_memory(env);
+		} else {
+			rt_error(env, N_TR("Invalid bytecode function descriptor."));
+		}
+		return false;
+	}
+
+	/* Succeeded: the LIR metadata and bytecode shape are valid. */
+	return true;
+}
+
+/* Validates bytecode instruction boundaries, operands, and jump targets. */
+static bool
+rt_check_code(
+	struct rt_env *env,
+	const struct lir_func *function,
+	bool *is_out_of_memory)
+{
+	uint8_t *start_bits;
+	uint32_t size;
+	uint32_t vreg_count;
+	uint32_t pc;
+	bool has_jump;
+	bool ok;
+
+	UNUSED_PARAMETER(env);
+
+	*is_out_of_memory = false;
+	size = function->bytecode_size;
+
+	/* Accepts functions without bytecode instructions. */
+	if (size == 0)
+		return true;
+
+	/* Allocates the instruction-boundary bitmap covering offsets 0..size. */
+	start_bits = noct_calloc(((size_t)size >> 3) + 1, 1);
+	if (start_bits == NULL) {
+		*is_out_of_memory = true;
+		return false;
+	}
+
+	/* Marks the exact end of the bytecode stream as a valid jump target. */
+	start_bits[size >> 3] = (uint8_t)(start_bits[size >> 3] |
+					  (uint8_t)(1U << (size & 7U)));
+
+	vreg_count = (uint32_t)(sizeof(env->vreg) / sizeof(env->vreg[0]));
+	has_jump = false;
+
+	/* Walks the bytecode stream once to validate shapes and record heads. */
+	pc = 0;
+	while (pc < size) {
+		ok = rt_check_insn(function,
+				   vreg_count,
+				   start_bits,
+				   false,
+				   &has_jump,
+				   &pc);
+		if (!ok) {
+			noct_free(start_bits);
+			return false;
+		}
+	}
+
+	/* Verifies every jump target against recorded instruction heads. */
+	if (has_jump) {
+		pc = 0;
+		while (pc < size) {
+			ok = rt_check_insn(function,
+					   vreg_count,
+					   start_bits,
+					   true,
+					   &has_jump,
+					   &pc);
+			if (!ok) {
+				noct_free(start_bits);
+				return false;
+			}
+		}
+	}
+
+	noct_free(start_bits);
+
+	/* Succeeded: all instructions and jump targets are valid. */
+	return true;
+}
+
+/* Validates one bytecode instruction and advances the program counter. */
+static bool
+rt_check_insn(
+	const struct lir_func *function,
+	uint32_t vreg_count,
+	uint8_t *start_bits,
+	bool check_targets,
+	bool *has_jump,
+	uint32_t *pc)
+{
+	const uint8_t *code;
+	const char *shape;
+	uint32_t size;
+	uint32_t op;
+	uint32_t val;
+	uint32_t len;
+	uint32_t argc;
+	uint32_t i;
+
+	code = function->bytecode;
+	size = function->bytecode_size;
+
+	/* Records the instruction start offset during the first pass. */
+	if (!check_targets) {
+		start_bits[*pc >> 3] = (uint8_t)(start_bits[*pc >> 3] |
+						 (uint8_t)(1U << (*pc & 7U)));
+	}
+
+	/* Reads and range-checks the instruction opcode. */
+	op = (uint32_t)code[*pc];
+	*pc = *pc + 1;
+	if (op >= (uint32_t)(sizeof(rt_operand_shape) / sizeof(rt_operand_shape[0])))
+		return false;
+
+	/* Validates each operand encoded in the instruction's shape string. */
+	for (shape = rt_operand_shape[op]; *shape != '\0'; shape++) {
+		/* Dispatches validation by operand kind. */
+		switch (*shape) {
+		case 'T':
+			if (size - *pc < 2)
+				return false;
+			val = ((uint32_t)code[*pc] << 8) |
+			      (uint32_t)code[*pc + 1];
+			*pc = *pc + 2;
+			if (val >= function->tmpvar_size)
+				return false;
+			break;
+		case 'V':
+			if (size - *pc < 1)
+				return false;
+			val = (uint32_t)code[*pc];
+			*pc = *pc + 1;
+			if (val >= vreg_count)
+				return false;
+			break;
+		case 'L':
+			if (size - *pc < 1)
+				return false;
+			val = (uint32_t)code[*pc];
+			*pc = *pc + 1;
+			if (val >= 4U)
+				return false;
+			break;
+		case 'P':
+			if (size - *pc < 1)
+				return false;
+			val = (uint32_t)code[*pc];
+			*pc = *pc + 1;
+			if (val >= (uint32_t)VCMP_PREDICATE_COUNT)
+				return false;
+			break;
+		case 'A':
+			if (size - *pc < 4)
+				return false;
+			val = ((uint32_t)code[*pc] << 24) |
+			      ((uint32_t)code[*pc + 1] << 16) |
+			      ((uint32_t)code[*pc + 2] << 8) |
+			      (uint32_t)code[*pc + 3];
+			*pc = *pc + 4;
+			if (val > size)
+				return false;
+			if (check_targets) {
+				if ((start_bits[val >> 3] &
+				     (uint8_t)(1U << (val & 7U))) == 0)
+					return false;
+			} else {
+				*has_jump = true;
+			}
+			break;
+		case 'S':
+			if (size - *pc < 8)
+				return false;
+			len = ((uint32_t)code[*pc] << 24) |
+			      ((uint32_t)code[*pc + 1] << 16) |
+			      ((uint32_t)code[*pc + 2] << 8) |
+			      (uint32_t)code[*pc + 3];
+			*pc = *pc + 8;
+			if (len == 0 || len > size - *pc)
+				return false;
+			if (code[*pc + len - 1] != '\0')
+				return false;
+			*pc = *pc + len;
+			break;
+		case 'C':
+			if (size - *pc < 1)
+				return false;
+			argc = (uint32_t)code[*pc];
+			*pc = *pc + 1;
+			if ((size - *pc) / 2 < argc)
+				return false;
+			/* Checks each call argument slot index. */
+			for (i = 0; i < argc; i++) {
+				val = ((uint32_t)code[*pc] << 8) |
+				      (uint32_t)code[*pc + 1];
+				*pc = *pc + 2;
+				if (val >= function->tmpvar_size)
+					return false;
+			}
+			break;
+		case '1':
+			if (size - *pc < 1)
+				return false;
+			*pc = *pc + 1;
+			break;
+		case '4':
+			if (size - *pc < 4)
+				return false;
+			*pc = *pc + 4;
+			break;
+		case '8':
+			if (size - *pc < 8)
+				return false;
+			*pc = *pc + 8;
+			break;
+		default:
+			return false;
+		}
+	}
+
+	/* Succeeded: instruction shape and operands are valid. */
 	return true;
 }
 

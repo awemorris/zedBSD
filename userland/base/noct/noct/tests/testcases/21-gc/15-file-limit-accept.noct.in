@@ -1,0 +1,62 @@
+// An accepted connection handle or file handle held in a tenured container
+// stays open until an old collection.  Fill open files up to the limit before
+// calling HttpServer.accept(), so only accept() hits the limit, collects dead
+// handles, and tries again.  Run with ulimit -n 40.
+func try_listen(port, unused) {
+    return HttpServer.listen("127.0.0.1", port);
+}
+
+func open_server() {
+    for (p in 28600..28700) {
+        var r = System.pcall(try_listen, p, 0);
+        if (r.ok == 1) return {server: r.value, port: p};
+    }
+    System.error("Cannot open a test server.");
+    return 0;
+}
+
+func close_all(held) {
+    for (i in 0..Array.size(held)) File.close(held[i]);
+    return 0;
+}
+
+func count_free(path) {
+    var held = [];
+    while (FileUtil.tryReadText(path) == "x") Array.push(held, File.open(path, "r"));
+    var free = Array.size(held);
+    close_all(held);
+    return free;
+}
+
+func leak_one(path) {
+    var box = [];
+    for (k in 0..4) box[k] = k;
+    GC.youngGC(); GC.youngGC(); GC.youngGC();
+    Array.push(box, 1);
+    box[0] = File.open(path, "r");
+    return 0;
+}
+
+func main() {
+    var data = "WORK/15-acc-data.txt";
+    FileUtil.writeText(data, "x");
+    var free = count_free(data);
+    var sv = open_server();
+    var hits = 0;
+
+    for (round in 0..20) {
+        leak_one(data);
+        leak_one(data);
+        var c = HttpServer.connect("127.0.0.1", sv.port);
+        var held = [];
+        for (i in 0..(free - 4)) Array.push(held, File.open(data, "r"));
+        var s = HttpServer.accept(sv.server);
+        hits = hits + 1;
+        HttpServer.close(s);
+        HttpServer.close(c);
+        close_all(held);
+    }
+
+    HttpServer.close(sv.server);
+    print("done " + hits);
+}

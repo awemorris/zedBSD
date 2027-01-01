@@ -1,0 +1,37 @@
+// Joining a thread long after it finished returns its result or error, and a
+// second join on the same handle reports an error.
+
+func ok_worker(n) {
+    return n * 3;
+}
+
+func err_worker(unused) {
+    System.error("boom");
+    return 0;
+}
+
+func join_helper(h, unused) {
+    return Thread.joinThread(h);
+}
+
+func main() {
+    var h1 = Thread.createThread(ok_worker, 14);
+    Thread.sleep(50);
+    GC.oldGC();
+    GC.youngGC();
+    print(Thread.joinThread(h1));
+
+    var r2 = System.pcall(join_helper, h1, 0);
+    print(r2.ok);
+    print(r2.message);
+
+    var h3 = Thread.createThread(err_worker, 0);
+    Thread.sleep(50);
+    var r3 = System.pcall(join_helper, h3, 0);
+    print(r3.ok);
+    print(r3.message);
+
+    var r4 = System.pcall(join_helper, h3, 0);
+    print(r4.ok);
+    print(r4.message);
+}

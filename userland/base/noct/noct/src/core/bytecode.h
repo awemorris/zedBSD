@@ -14,6 +14,9 @@
 
 /*
  * Virtual machine bytecode opcodes.
+ *
+ * Any opcode added to this enum must also be added to rt_operand_shape
+ * in runtime.c.
  */
 enum bytecode {
 	/* no operation */

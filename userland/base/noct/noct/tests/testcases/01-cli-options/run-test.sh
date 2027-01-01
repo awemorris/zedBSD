@@ -161,6 +161,54 @@ diff "$work/gc.expected" "$work/gc.out"
     --gc-lop-threshold=1048576 "$work/gc.noct" > "$work/gc.out"
 diff "$work/gc.expected" "$work/gc.out"
 
+# Arguments that fill the nursery of the default heap before main() starts.
+# They do not fit on a Windows command line.
+cat > "$work/args.noct" <<'EOF'
+func main(args) {
+    for (arg in args) print(arg);
+}
+EOF
+awk 'BEGIN { for (i = 0; i < 12000; i++) printf "%0100d\n", i; }' \
+    > "$work/args.expected"
+limit=
+if command -v timeout >/dev/null 2>&1; then
+    limit='timeout 60'
+fi
+for jit in -j0 -j; do
+    case "$NOCT" in *.exe) break ;; esac
+    # shellcheck disable=SC2046,SC2086
+    $limit "$NOCT" $jit "$work/args.noct" $(cat "$work/args.expected") \
+        > "$work/args.out"
+    diff "$work/args.expected" "$work/args.out"
+done
+
+# A heap that no machine can hold is an ordinary error, not a crash.
+for jit in -j0 -j; do
+    status=0
+    "$NOCT" $jit --gc-tenure-size=-1 "$work/gc.noct" \
+        > "$work/gc.out" 2>&1 || status=$?
+    if [ "$status" -ne 1 ]; then
+        echo "a too large heap ended with status $status ($jit)" >&2
+        exit 1
+    fi
+done
+
+# Small nurseries across the bypass boundary must start all built-in APIs and
+# finish quickly.
+limit20=
+if command -v timeout >/dev/null 2>&1; then
+    limit20='timeout 20'
+fi
+printf 'func main() {\n    print("ok");\n}\n' > "$work/nursery.noct"
+printf 'ok\n' > "$work/nursery.expected"
+for size in 0 512 1024 4096 8192 16383 16384 20000; do
+    for jit in -j0 -j; do
+        $limit20 "$NOCT" $jit --gc-nursery-size=$size \
+            --gc-graduate-size=4096 "$work/nursery.noct" > "$work/nursery.out"
+        diff "$work/nursery.expected" "$work/nursery.out"
+    done
+done
+
 echo 'CLI accelerator option tests:'
 
 printf 'func main() { }\n' > "$work/main.noct"

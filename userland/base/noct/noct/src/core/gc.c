@@ -153,6 +153,13 @@
 #define YOUNG_WORK_MAX		(SIZE_MAX / 2 / sizeof(struct rt_gc_object **))
 #endif
 
+/*
+ * Minimum nursery size that accepts young allocations.
+ * Below this size, objects go directly to the tenure region so a tiny
+ * nursery does not trigger full collections on every few allocations.
+ */
+#define NURSERY_SIZE_MIN	16384
+
 /* Checks the heap in a build that enables the GC heap check. */
 #if defined(NOCT_USE_GC_CHECK)
 #define CHECK_HEAP(env, when)							\
@@ -231,6 +238,7 @@ struct gc_check {
 #endif /* defined(NOCT_USE_GC_CHECK) */
 
 /* Forward declarations. */
+static void rt_gc_limit_lop_threshold(struct rt_vm *vm);
 static void env_gc_cleanup(struct rt_vm *vm);
 static uint64_t rt_gc_read_clock(void);
 static struct rt_string *rt_gc_alloc_string_graduate(struct rt_env *env, const char *data, size_t len, uint32_t hash);
@@ -310,6 +318,9 @@ rt_gc_init(
 {
 	/* Zeroes the collector state before initializing arenas. */
 	memset(&vm->gc, 0, sizeof(struct rt_gc_info));
+
+	/* Lowers the large-object threshold to what fits in the nursery. */
+	rt_gc_limit_lop_threshold(vm);
 
 	/* Initializes the nursery arena. */
 	if (!arena_init(&vm->gc.nursery_arena, vm->config.gc_nursery_size))
@@ -1217,6 +1228,43 @@ rt_gc_retry_open(
 /*
  * Static Helpers
  */
+
+/* Clamps gc_lop_threshold so non-LOP objects fit in an empty nursery. */
+static void
+rt_gc_limit_lop_threshold(
+	struct rt_vm *vm)
+{
+	size_t max_header;
+	size_t overhead;
+	size_t limit;
+
+	/* Bypasses the nursery when its size is below the usable minimum. */
+	if (vm->config.gc_nursery_size < NURSERY_SIZE_MIN) {
+		vm->config.gc_lop_threshold = 0;
+		return;
+	}
+
+	/* Finds the largest object header that may be placed in the nursery. */
+	max_header = sizeof(struct rt_dict);
+	if (sizeof(struct rt_array) > max_header)
+		max_header = sizeof(struct rt_array);
+	if (sizeof(struct rt_string) > max_header)
+		max_header = sizeof(struct rt_string);
+	if (sizeof(struct rt_packed) > max_header)
+		max_header = sizeof(struct rt_packed);
+
+	/* Computes the fixed arena header and alignment overhead per object. */
+	overhead = max_header + HEADER_SIZE + ARENA_ALIGN;
+
+	/* Computes the largest payload guaranteed to fit in an empty nursery. */
+	limit = 0;
+	if (vm->config.gc_nursery_size > overhead)
+		limit = vm->config.gc_nursery_size - overhead;
+
+	/* Lowers the threshold when it exceeds the empty nursery capacity. */
+	if (vm->config.gc_lop_threshold > limit)
+		vm->config.gc_lop_threshold = limit;
+}
 
 /* Releases the garbage collector's traversal worklists and arenas. */
 static void
