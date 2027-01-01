@@ -138,6 +138,9 @@ func main() {
 }
 ```
 
+Reading an element at or beyond the size of an array is a runtime error.
+Writing there extends the array, and the elements in between are `0`.
+
 The language provides a built-in function `push()` to add elements to
 the end of an array.  Also, `pop()` removes the final element.
 

@@ -1,0 +1,33 @@
+// A reader that sees a grown array must see the appended elements, too.
+func append(param) {
+    var a = param.arr;
+    for (i in 0..param.count) {
+        a[i] = i + 1;
+    }
+    return 0;
+}
+
+func main() {
+    var bad = 0;
+    var count = 20000;
+    for (round in 0..5) {
+        var a = [];
+        var t = Thread.createThread(append, {arr: a, count: count});
+        var n = 0;
+        while (n < count) {
+            n = Array.size(a);
+            if (n > 0) {
+                if (a[n - 1] != n) {
+                    bad = bad + 1;
+                }
+            }
+        }
+        Thread.joinThread(t);
+        for (i in 0..count) {
+            if (a[i] != i + 1) {
+                bad = bad + 1;
+            }
+        }
+    }
+    print(bad);
+}
