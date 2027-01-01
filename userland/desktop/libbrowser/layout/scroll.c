@@ -1127,7 +1127,7 @@ scroll_child(
 		measure->loose = moves;
 		measure->walked++;
 
-		/* A box that clips, or of no area, is gathered apart. */
+		/* A box that clips, or of no area, is gathered apart (a box out of the flow inside it makes what is found loose: scroll_escapes). */
 		axes = layout_clip_axes(child);
 		apart = 0;
 		if (axes != 0U)
@@ -1135,10 +1135,8 @@ scroll_child(
 		else if (x1 <= x0 || y1 <= y0)
 			apart = 1;
 		holder = within;
-		if (apart) {
+		if (apart)
 			holder = child;
-			measure->loose = 1;
-		}
 
 		/* Its own border box, when it has an area, and what is inside it. */
 		inner[0] = INT32_MAX;
@@ -1485,10 +1483,8 @@ scroll_moves(
 	if (style->position != CSS_POSITION_STATIC && style->position != CSS_POSITION_RELATIVE)
 		return 1;
 
-	/* One whose transform or motion may change with no layout. */
-	if (style->transform_set ||
-	    style->transform_own != 0 ||
-	    style->transition_duration != NULL)
+	/* One whose transform or motion may change with no layout (a transition that gives a box its first transform lays it out). */
+	if (style->transform_set || style->transform_own != 0)
 		return 1;
 	moves = css_style_animates(style);
 	if (moves)
