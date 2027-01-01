@@ -34,9 +34,8 @@ The
 forms take a locale argument that they do not use.
 .PP
 .BR towlower (3)
-converts only the ASCII letters and the Latin-1 letters, so other letters
-differ if their case differs.
-The comparison does not depend on the locale.
+converts the letters of every script in a UTF-8 locale and only the ASCII
+letters in the C locale, where other letters differ if their case differs.
 .SH RETURN VALUE
 \-1, 0 or 1 according to whether
 .I left

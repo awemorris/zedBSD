@@ -37,15 +37,13 @@ Standard C Library (libc)
 Each function tests whether the wide character
 .I wc
 belongs to a class.
-The classification is a simple approximation that does not use character
-tables and does not depend on the locale, except that the wider sets
-described below apply only when
+The wider sets described below apply only when
 .B MB_CUR_MAX
 is greater than 1, that is, in a UTF-8 locale.
 .TP
 .B iswalpha
-True for the ASCII letters and, in a UTF-8 locale, for the Latin-1
-letters (see
+True for the ASCII letters and, in a UTF-8 locale, for the letters
+that have a case (see
 .B iswupper
 and
 .BR iswlower )
@@ -77,12 +75,17 @@ or
 is true.
 .TP
 .B iswlower
-True for \fBa\fP\-\fBz\fP and, in a UTF-8 locale, for U+00DF\-U+00FF except U+00F7.
-Lower-case letters of other scripts are not recognized.
+True for \fBa\fP\-\fBz\fP and, in a UTF-8 locale, for the
+letters of every script that
+.BR towupper (3)
+converts, and for the sharp s (U+00DF).
 .TP
 .B iswupper
-True for \fBA\fP\-\fBZ\fP and, in a UTF-8 locale, for U+00C0\-U+00DE except U+00D7.
-Upper-case letters of other scripts are not recognized.
+True for \fBA\fP\-\fBZ\fP and, in a UTF-8 locale, for the
+letters of every script that
+.BR towlower (3)
+converts.
+A title-case letter, such as U+01C5, is of both cases.
 .TP
 .B iswspace
 True for the space and for 0x09\-0x0d.
