@@ -35,8 +35,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The hidden binding of export default's value, and the name it is exported as (and a function or class in it takes). */
-static const uint16_t compile_default_local[] = { '*', 'd', 'e', 'f', 'a', 'u', 'l', 't', '*' };
+/* The name a default export has (and a function or class that is one takes). */
 static const uint16_t compile_default_name[] = { 'd', 'e', 'f', 'a', 'u', 'l', 't' };
 #define COMPILE_COUNT(array) (sizeof(array) / sizeof((array)[0]))
 
@@ -2482,8 +2481,8 @@ compile_function_name(
 		*name_length = node->text_length;
 	}
 
-	/* The default export's hidden binding names it default. */
-	if (*name != NULL && js_text_equal(*name, *name_length, compile_default_local, COMPILE_COUNT(compile_default_local))) {
+	/* The default export's hidden binding names it default (a script's own "*default*" stays). */
+	if (js_names_default_export(*name)) {
 		*name = compile_default_name;
 		*name_length = COMPILE_COUNT(compile_default_name);
 	}

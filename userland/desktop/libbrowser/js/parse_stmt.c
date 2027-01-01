@@ -1485,6 +1485,14 @@ js_name_default_export(
 	node->text_length = sizeof(stmt_default_name) / sizeof(stmt_default_name[0]);
 }
 
+/* Tells whether a node's name is the hidden binding of a default export, and not a name a script wrote with the same characters. */
+int
+js_names_default_export(
+	const uint16_t *name)
+{
+	return name == stmt_default_name;
+}
+
 /* Parses an export declaration. */
 static struct js_node *
 stmt_export(
