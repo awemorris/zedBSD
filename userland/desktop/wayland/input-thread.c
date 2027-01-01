@@ -1125,8 +1125,8 @@ input_pad_report(
 		kwl_touchpad_event(&reader->pad, raw->type, raw->code, raw->value);
 	}
 
-	/* The report's end: what the fingers did. */
-	kwl_touchpad_frame(&reader->pad, kwl_milliseconds(), &actions);
+	/* The report's end: what the fingers did, by the report's own time (the same clock as the layer's timers). */
+	kwl_touchpad_frame(&reader->pad, reader->frame_time_us / 1000U, &actions);
 	input_pad_actions(input, reader, &actions, time);
 }
 
