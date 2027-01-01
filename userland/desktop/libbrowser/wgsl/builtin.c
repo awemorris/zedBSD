@@ -748,14 +748,16 @@ builtin_choose(
 	if (row->form == WGSL_BUILTIN_EXTRACT || row->form == WGSL_BUILTIN_LDEXP)
 		shared = 1;
 
-	/* A concrete e1 or e2 of ldexp makes the other concrete too. */
+	/*
+	 * A concrete e1 of ldexp makes e2 concrete too.  A constant abstract e1
+	 * stays abstract beside a concrete e2: the note of the specification would
+	 * make e1 concrete as well, but the WebGPU conformance tests ask for the
+	 * abstract evaluation.  A result the concrete type cannot hold is still
+	 * refused where the result is made concrete.
+	 */
 	concrete = 0;
-	if (row->form == WGSL_BUILTIN_LDEXP) {
-		for (index = 0; index < 2U; index++) {
-			if (call->argument[index].kind < WGSL_TYPE_ABSTRACT_INT)
-				concrete = 1;
-		}
-	}
+	if (row->form == WGSL_BUILTIN_LDEXP && call->argument[0].kind < WGSL_TYPE_ABSTRACT_INT)
+		concrete = 1;
 	if (concrete != 0)
 		constant = 0;
 
