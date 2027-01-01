@@ -279,7 +279,9 @@ static int media_lost_held(const struct page *page, const struct page_media *med
 static void media_round(struct page *page, struct page_media *media);
 static void media_arrived_answer(struct page_media *media, struct net_request *request);
 static void media_range_answer(struct page_media *media, struct media_fetch *fetch, struct net_request *request);
-static int media_walk(struct page *page, struct dom_node *node, int depth, int *frames);
+static int media_walk(struct page *page, struct dom_node *node, int depth);
+static int media_walk_frame(struct page *page, struct dom_element *element, int depth);
+static int media_walk_frames(struct page *page);
 static void media_resume_known(struct page *page);
 static int media_add(struct page *page, struct dom_element *element, struct page_media **added);
 static void media_tracks_note(struct page_media *media);
@@ -389,6 +391,9 @@ page_media_init(
 {
 	/* No media yet. */
 	wb_vector_init(&page->media, sizeof(struct page_media *));
+
+	/* No element that shows a document was met. */
+	wb_vector_init(&page->media_frames, sizeof(struct dom_element *));
 
 	/* libmedia's log, once for the process (pages are made on several threads at once). */
 	wb_once_run(&media_log_once, media_log_start, NULL);
@@ -632,6 +637,9 @@ page_media_release(
 
 	/* The table itself. */
 	wb_vector_release(&page->media);
+
+	/* The list of the elements that show a document. */
+	wb_vector_release(&page->media_frames);
 }
 
 /*
@@ -1089,34 +1097,39 @@ page_load_media(
 	struct page *page)
 {
 	uint32_t loaders;
-	int frames;
 	int error;
 
 	/*
-	 * No element that loads a resource went in or out since a walk that met no iframe, object or embed: none is new, and the
+	 * No element that loads a resource went in or out of the document since the last walk: none of its own is new, and the
 	 * empty ones are the table's.
 	 */
 	loaders = page->document->loader_generation;
 	if (page->media_walked && page->media_walked_loaders == loaders) {
 		media_resume_known(page);
+
+		/* The documents its iframes, objects and embeds show may have new ones. */
+		error = media_walk_frames(page);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: every media is started. */
 		return 0;
 	}
 
-	/* Every element of the document. */
+	/* Every element of the document, and the elements that show a document from the start. */
 	page->media_walked = 0;
-	frames = 0;
-	error = media_walk(page, &page->document->node, 0, &frames);
+	wb_vector_clear(&page->media_frames);
+	error = media_walk(page, &page->document->node, 0);
 	if (error != 0)
 		return error;
 
-	/*
-	 * The walk holds for the next layout too, unless the document of an iframe, object or embed may hold media or starting
-	 * them changed which elements load a resource.
-	 */
-	if (!frames && loaders == page->document->loader_generation) {
+	/* The walk holds for the next layout too, unless starting the media changed which elements load a resource. */
+	if (loaders == page->document->loader_generation) {
 		page->media_walked_loaders = loaders;
 		page->media_walked = 1;
 	}
+
+	/* Succeeded: every media is started. */
 	return 0;
 }
 
@@ -2400,15 +2413,17 @@ page_media_text(
 	return wb_buffer_append_string(text, chosen);
 }
 
-/* Starts the media of a node's <video> and <audio> descendants (and its own); *frames is set when an iframe, object or embed is met. */
+/*
+ * Starts the media of a node's <video> and <audio> descendants (and its own),
+ * and adds the page's document's elements that show a document to the page's
+ * list.  Returns 0 or ENOMEM.
+ */
 static int
 media_walk(
 	struct page *page,
 	struct dom_node *node,
-	int depth,
-	int *frames)
+	int depth)
 {
-	const struct bind_window *window;
 	struct page_media *known;
 	struct page_media *added;
 	struct dom_element *element;
@@ -2439,28 +2454,97 @@ media_walk(
 			media_tracks_note(added);
 		}
 
-		/* The document of an iframe, object or embed of this agent has its media played by this page too (one of another agent plays its own). */
+		/* An iframe, object or embed: the page's document's own are listed, for the document each shows to be looked at again. */
 		embeds = page_frame_embeds(element);
-		if (embeds)
-			*frames = 1;
-		if (embeds && element->child_context != NULL) {
-			window = ((const struct vm_realm *)element->child_context)->host;
-			if (window != NULL && !window->detached && window->document != NULL) {
-				error = media_walk(page, &window->document->node, depth + 1, frames);
-				if (error != 0)
-					return error;
-			}
+		if (embeds && node->document == page->document) {
+			error = wb_vector_push(&page->media_frames, &element);
+			if (error != 0)
+				return error;
+		}
+
+		/* The media of the document it shows. */
+		if (embeds) {
+			error = media_walk_frame(page, element, depth);
+			if (error != 0)
+				return error;
 		}
 	}
 
 	/* The children, in document order. */
 	for (child = node->first_child; child != NULL; child = child->next) {
-		error = media_walk(page, child, depth + 1, frames);
+		error = media_walk(page, child, depth + 1);
 		if (error != 0)
 			return error;
 	}
 
 	/* Succeeded: the subtree's media are started. */
+	return 0;
+}
+
+/*
+ * Starts the media of the document an iframe, object or embed shows, the
+ * element being at a depth of the walk.  A document of this agent has its
+ * media played by this page too; one of another agent plays its own.
+ * Returns 0 or ENOMEM.
+ */
+static int
+media_walk_frame(
+	struct page *page,
+	struct dom_element *element,
+	int depth)
+{
+	const struct bind_window *window;
+	int error;
+
+	/* One that shows nothing, or a document of another agent. */
+	if (element->child_context == NULL)
+		return 0;
+
+	/* A window that is closed or has no document yet. */
+	window = ((const struct vm_realm *)element->child_context)->host;
+	if (window == NULL || window->detached || window->document == NULL)
+		return 0;
+
+	/* Every element of its document. */
+	error = media_walk(page, &window->document->node, depth + 1);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the document's media are started. */
+	return 0;
+}
+
+/*
+ * Starts the new media of the documents the page's iframes, objects and
+ * embeds show, by the list the last walk of the page's document made.
+ * Returns 0 or ENOMEM.
+ */
+static int
+media_walk_frames(
+	struct page *page)
+{
+	const struct dom_node *node;
+	struct dom_element *element;
+	size_t index;
+	int depth;
+	int error;
+
+	/* Each of the elements. */
+	for (index = 0; index < page->media_frames.count; index++) {
+		element = *(struct dom_element **)wb_vector_at(&page->media_frames, index);
+
+		/* Counts the depth the walk met it at. */
+		depth = 0;
+		for (node = element->node.parent; node != NULL; node = node->parent)
+			depth++;
+
+		/* The media of the document it shows. */
+		error = media_walk_frame(page, element, depth);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the media of every document shown are started. */
 	return 0;
 }
 
