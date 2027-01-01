@@ -39,6 +39,9 @@ permanent.
 That is so when the write cache of the device is off, or when the device accepts
 the SCSI command SYNCHRONIZE CACHE, or, if it does not accept it, when the
 device reports a write cache that supports the forced unit access bit on writes.
+A device that does not accept SYNCHRONIZE CACHE and tells nothing of a write
+cache, as some inexpensive memory sticks do, is taken to have no write cache,
+and the disk can be written.
 When none of this holds, or the medium is write protected, the disk is
 published read-only.
 .PP
@@ -88,7 +91,8 @@ or
 is
 .BR sync-cache ,
 .BR write-through ,
-.B fua
+.BR fua ,
+.B assumed-write-through
 or
 .BR unsafe/unknown .
 .TP

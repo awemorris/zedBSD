@@ -194,6 +194,11 @@ mutate trust-recovery "$UAS" 's/if \(owner->flush_error != 0 && bio->b_op != BIO
 # A lost write leaves the last flush standing for it.
 mutate keep-proof-bot "$BOT" 's/\t\t\t\tdisk_persistence_forget\(storage->disk\);\n//' bot:lost-write
 mutate keep-proof-uas "$UAS" 's/\t\tdisk_persistence_forget\(owner->disk\);\n//' uas:lost-write
+# A device that tells nothing of a cache keeps its disk read-only.
+mutate assume-nothing "$SCSI" 's/return DRV_USB_SCSI_FLUSH_ASSUMED;/return DRV_USB_SCSI_FLUSH_UNSAFE;/' \
+    bot:no-cache-page uas:no-cache-page
+# A device that refuses the caching page is not asked for every page.
+mutate no-all-pages "$BOT" 's/if \(cache\.header_valid == 0\)/if (0)/' bot:protected-page bot:cached-page
 
 echo "$((n - survived)) of $n mutations killed"
 if [ "$survived" -ne 0 ]; then
