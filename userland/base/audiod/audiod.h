@@ -200,6 +200,7 @@ void audiod_send_result(struct audiod_client *client, const struct audiod_header
 int audiod_shm_make(uint32_t format, uint32_t channels, uint32_t rate, uint32_t capacity, uint32_t period, int *fd,
     struct audiod_shm_header **shm, size_t *bytes);
 void audiod_recording_tell(void);
+void audiod_recording_recheck(void);
 
 /* route.c: the endpoints and routes. */
 void audiod_route_init(void);

@@ -582,6 +582,17 @@ handle_message(
 			error = ENOENT;
 			break;
 		}
+
+		/* A stream made before the call may not record the call's microphone either. */
+		if (stream->direction == AUDIOD_CAPTURE) {
+			allowed = audiod_route_capture_allowed(client);
+			if (!allowed) {
+				error = EACCES;
+				break;
+			}
+		}
+
+		/* Starts from where its ring is. */
 		if (!stream->running) {
 			audiod_stream_rates(stream, &audiod_device);
 			stream->last_request = stream->direction == AUDIOD_PLAYBACK ?
@@ -1026,6 +1037,37 @@ audiod_recording_tell(
 	for (client = audiod_clients; client != NULL; client = client->next) {
 		if ((client->subscribed & AUDIOD_SUBSCRIBE_RECORDING) != 0U)
 			recording_send(client, captures, monitors);
+	}
+}
+
+/*
+ * Stops the recordings of every client that may not record now.
+ *
+ * route.c calls it as a call is set: the microphone carries the user's side
+ * of the call from then on.  A stream stopped here stays stopped after the
+ * call until its client starts it again, as after the client's own stop.
+ */
+void
+audiod_recording_recheck(
+	void)
+{
+	struct audiod_client *client;
+	struct audiod_stream *stream;
+	int allowed;
+
+	/* Each client that may not record. */
+	for (client = audiod_clients; client != NULL; client = client->next) {
+		allowed = audiod_route_capture_allowed(client);
+		if (allowed)
+			continue;
+
+		/* Its running recordings of the microphone stop. */
+		for (stream = client->streams; stream != NULL; stream = stream->next) {
+			if (stream->direction != AUDIOD_CAPTURE || !stream->running)
+				continue;
+			stream->running = 0;
+			stream->shm->state = AUDIOD_STATE_STOPPED;
+		}
 	}
 }
 

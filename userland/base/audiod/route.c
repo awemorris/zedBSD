@@ -1449,6 +1449,9 @@ route_call_set(
 	if (chosen == NULL)
 		route_call.input = route_default(AUDIOD_ROUTE_CALL, AUDIOD_KIND_SOURCE);
 
+	/* Another user's recording started before the call does not hear it. */
+	audiod_recording_recheck();
+
 	/* Succeeded: told; the keys' volume is the call's now. */
 	route_broadcast_route(AUDIOD_ROUTE_CALL);
 	route_broadcast_volume();

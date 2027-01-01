@@ -350,6 +350,12 @@ Version 2 adds endpoints and routes (`ENDPOINT_*`, `ROUTE_*`, `CALL_*`) and
 to root and the Bluetooth daemon; choosing routes to root, that daemon and
 the desktop's user.
 
+While a call is set the microphone carries the user's side of it, so only the
+clients that may choose routes record. Another client's `STREAM_CREATE` and
+`STREAM_START` of a capture are refused with `EACCES`, and a capture of its
+that runs when the call is set is stopped (the ring's state says so) and stays
+stopped after the call until the client starts it again.
+
 Version 3 adds the monitor direction of `STREAM_CREATE` (section 4.3) and
 the `SUBSCRIBE` bit for the recordings: `RECORDING_INFO` carries how many
 capture and monitor streams are running, once after subscribing and then on
