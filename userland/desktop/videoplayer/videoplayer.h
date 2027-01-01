@@ -224,6 +224,14 @@ struct vp_media {
 	uint64_t clock_frames;
 	uint64_t clock_us;
 
+	/*
+	 * The end of the sound before the pictures': whether the reader has no
+	 * sound to write (its end, or none among the packets read ahead), and
+	 * whether the clock goes on without the sound, which has run out.
+	 */
+	int sound_over;
+	int clock_free;
+
 	/* Requests: a seek (to a time), and the end of the thread. */
 	int seek_wanted;
 	double seek_to;
@@ -251,6 +259,7 @@ void vp_media_close(struct vp_media *media);
 void vp_media_play(struct vp_media *media);
 void vp_media_pause(struct vp_media *media);
 void vp_media_seek(struct vp_media *media, double seconds);
+void vp_media_follow(struct vp_media *media);
 double vp_media_clock(struct vp_media *media);
 struct app_frame *vp_media_take(struct vp_media *media, double clock, double *time, double *next);
 

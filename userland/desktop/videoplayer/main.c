@@ -1143,7 +1143,8 @@ vp_draw(
 		player->dirty = 1;
 	}
 
-	/* The clock, and whether the sound has played out at the end of the file. */
+	/* The clock, which goes on without the sound once that has run out, and whether the file has played out at its end. */
+	vp_media_follow(&player->media);
 	clock = vp_media_clock(&player->media);
 	played_out = vp_played_out(player, clock, now_us);
 
@@ -1152,8 +1153,8 @@ vp_draw(
 
 	/*
 	 * The picture whose time has come (the first one at once after an
-	 * open or a seek).  Once the sound has played out, every picture left
-	 * is due: the clock stops short of the end with the position heard.
+	 * open or a seek).  Once the file has played out, every picture left
+	 * is due: a sound that stalled at the end stopped the clock short of it.
 	 */
 	due = clock;
 	if (played_out)
@@ -1176,7 +1177,7 @@ vp_draw(
 			vp_log("FRAMES shown=%u time_ms=%lld late=%u", player->shown, (long long)(time * 1000.0), player->media.late);
 	}
 
-	/* The end of the file, published once the sound has played out and the last picture is taken. */
+	/* The end of the file, published once it has played out and the last picture is taken. */
 	kl_mutex_lock(&player->media.lock);
 
 	if (
@@ -1296,10 +1297,10 @@ vp_draw(
 }
 
 /*
- * Tells whether the sound has played out at the end of the file while
- * playing: the device side has taken all the sound written but the last frame
- * at most, or the position heard has stood still for a while; without sound,
- * the clock is at the length.
+ * Tells whether the file has played out at its end while playing: the sound
+ * has run out (the clock then goes on without it) and the last picture's
+ * time has come, or the position heard has stood still for a while; without
+ * sound, the clock is at the length and the last picture's time has come.
  */
 static int
 vp_played_out(
@@ -1307,12 +1308,12 @@ vp_played_out(
 	double clock,
 	uint64_t now_us)
 {
-	uint64_t read_frames;
-	uint64_t written_frames;
 	uint64_t heard_frames;
 	double duration;
 	unsigned state;
+	unsigned pictures;
 	int has_audio;
+	int clock_free;
 	int seeking;
 	int eof;
 
@@ -1323,6 +1324,8 @@ vp_played_out(
 	eof = player->media.eof;
 	seeking = player->media.seek_wanted;
 	has_audio = player->media.has_audio;
+	clock_free = player->media.clock_free;
+	pictures = player->media.picture_count;
 	duration = player->media.duration;
 
 	kl_mutex_unlock(&player->media.lock);
@@ -1333,8 +1336,10 @@ vp_played_out(
 		return 0;
 	}
 
-	/* Without sound, the end comes with the clock at the length (or at once without one). */
+	/* Without sound, the end comes with the clock at the length (or at once without one), once every picture has been taken at its time. */
 	if (!has_audio) {
+		if (pictures != 0U)
+			return 0;
 		if (duration <= 0.0)
 			return 1;
 		if (clock >= duration)
@@ -1342,15 +1347,12 @@ vp_played_out(
 		return 0;
 	}
 
-	/*
-	 * The device side has taken all the sound written.  The rate
-	 * converter keeps a last frame waiting for a next one to blend
-	 * towards, which never comes, so one frame short is the end as well.
-	 */
-	read_frames = vp_audio_read_position(&player->audio);
-	written_frames = vp_audio_write_position(&player->audio);
-	if (read_frames + 1U >= written_frames)
-		return 1;
+	/* The sound has run out: the end comes when every picture has been taken at its time. */
+	if (clock_free) {
+		if (pictures == 0U)
+			return 1;
+		return 0;
+	}
 
 	/* The position heard: one that moved starts the watch again from now. */
 	heard_frames = vp_audio_clock_position(&player->audio);

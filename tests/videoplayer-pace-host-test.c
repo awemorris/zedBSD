@@ -93,12 +93,17 @@ struct pace {
 	double shown_time;
 	int woken;
 
-	/* The file's next packet of each track, and the pictures alive. */
+	/* The file's next packet of each track, how many of each there are (0 is without an end), and the pictures alive. */
 	uint64_t next_video;
 	uint64_t next_sound;
 	uint64_t pictures;
+	uint64_t sounds;
 	int alive;
 	int most_alive;
+
+	/* Whether the file played out, and when (us from the run's start). */
+	int ended;
+	uint64_t ended_us;
 
 	/* The screen's case: whether it runs, whether frames ride on pictures, whether the pointer moves, and the cost's variation. */
 	int screen;
@@ -147,6 +152,7 @@ static struct app_decoder pace_decoders[2];
 static const unsigned char pace_bytes[16];
 
 static int pace_play(uint64_t decode_us, uint64_t present_us, uint64_t chunk_us, const char *name, int judged);
+static int pace_end(uint64_t pictures, uint64_t sounds, const char *name);
 static int pace_screen(int pointer, int rides, const char *name);
 static int pace_seek(double target, uint64_t pictures, uint64_t wanted, const char *name);
 static void pace_advance(uint64_t us, int until_woken);
@@ -180,6 +186,13 @@ main(
 
 	/* A file whose tracks take turns in long chunks: the sound waits for room for many pictures' time. */
 	failed |= pace_play(3000U, 2000U, 250000U, "chunks", 1);
+
+	/* Files of 5.005 s whose sound ends with the pictures, a little before, long before, and after. */
+	failed |= pace_end(300U, 235U, "end-together");
+	failed |= pace_end(300U, 233U, "end-sound-34ms-short");
+	failed |= pace_end(300U, 187U, "end-sound-1s-short");
+	failed |= pace_end(300U, 47U, "end-sound-4s-short");
+	failed |= pace_end(300U, 262U, "end-sound-longer");
 
 	/* The bar over pictures at the screen's rate; without the ride the same runs lose pictures, or the case shows nothing. */
 	failed |= pace_screen(0, 1, "bar");
@@ -278,6 +291,70 @@ pace_play(
 		return 1;
 
 	/* Succeeded: in time. */
+	return 0;
+}
+
+/*
+ * Plays a file of so many pictures and packets of sound to its end.  Returns
+ * 1 unless every picture is shown in time and the end comes soon after the
+ * longer track's.
+ */
+static int
+pace_end(
+	uint64_t pictures,
+	uint64_t sounds,
+	const char *name)
+{
+	uint64_t length_us;
+	uint64_t sound_us;
+	int error;
+
+	/* A new run. */
+	memset(&pace, 0, sizeof(pace));
+	pace.now_us = 1000000U;
+	pace.decode_us = 3000U;
+	pace.present_us = 2000U;
+	pace.chunk_us = 1U;
+	pace.device_us = pace.now_us;
+	pace.window_us = pace.now_us;
+	pace.pictures = pictures;
+	pace.sounds = sounds;
+
+	/* The player's sound and media, playing the file. */
+	error = vp_audio_open(&pace.audio);
+	if (error != 0)
+		return 1;
+	vp_media_init(&pace.media, &pace.audio);
+	error = vp_media_open(&pace.media, "file");
+	if (error != 0)
+		return 1;
+	vp_media_play(&pace.media);
+
+	/* The media thread runs here until the window ends it. */
+	pace.run(pace.argument);
+
+	/* The counts. */
+	printf("%s: shown=%llu of %llu late=%u ended=%d at_ms=%llu\n",
+	    name,
+	    (unsigned long long)pace.shown,
+	    (unsigned long long)pictures,
+	    pace.media.late,
+	    pace.ended,
+	    (unsigned long long)(pace.ended_us / 1000U));
+	if (!pace.ended || pace.shown != pictures || pace.media.late != 0U)
+		return 1;
+
+	/* The end: after the last picture's time, and within a fifth of a second of the longer track's end. */
+	length_us = pictures * 1001000U / 60U;
+	sound_us = sounds * PACE_FRAGMENT * 1000000U / PACE_RATE;
+	if (pace.ended_us + 1001000U / 60U < length_us)
+		return 1;
+	if (length_us < sound_us)
+		length_us = sound_us;
+	if (pace.ended_us > length_us + 200000U)
+		return 1;
+
+	/* Succeeded: played to its end. */
 	return 0;
 }
 
@@ -463,6 +540,13 @@ pace_window(void)
 	/* The end of the run. */
 	if (pace.now_us >= 1000000U + PACE_RUN_US)
 		pace.media.quit = 1;
+
+	/* The end, once every picture is taken and the sound has run out (vp_played_out of main.c). */
+	vp_media_follow(&pace.media);
+	if (!pace.ended && pace.media.eof && pace.media.clock_free && pace.media.picture_count == 0U) {
+		pace.ended = 1;
+		pace.ended_us = pace.now_us - 1000000U;
+	}
 
 	/* The picture due. */
 	clock = vp_media_clock(&pace.media);
@@ -986,9 +1070,18 @@ media_file_read(
 	packet->data = pace_bytes;
 	packet->size = sizeof(pace_bytes);
 
-	/* The end of a file that has one. */
-	if (pace.pictures != 0U && pace.next_video >= pace.pictures)
+	/* A track past its end gives way to the other. */
+	if (pace.sounds != 0U) {
+		if (pace.next_video >= pace.pictures)
+			video_us = INT64_MAX;
+		if (pace.next_sound >= pace.sounds)
+			sound_us = INT64_MAX;
+		if (video_us == INT64_MAX && sound_us == INT64_MAX)
+			return ENODATA;
+	} else if (pace.pictures != 0U && pace.next_video >= pace.pictures) {
+		/* The end of a file whose tracks end together. */
 		return ENODATA;
+	}
 
 	/* The one of the earlier chunk, the pictures first in a chunk. */
 	if (video_us / (int64_t)pace.chunk_us <= sound_us / (int64_t)pace.chunk_us) {
