@@ -1060,7 +1060,9 @@ surface_group_native_registry(
 	struct bind_window *window;
 	struct bind_window *top;
 	vm_value candidate;
+	struct vm_object *prototype;
 	int32_t group;
+	int done;
 	int error;
 
 	UNUSED_PARAMETER(this_value);
@@ -1091,8 +1093,17 @@ surface_group_native_registry(
 		top = window;
 
 	/* The first one given is kept (the window's trace marks it). */
-	if (top->surface_registries[group] == NULL)
+	if (top->surface_registries[group] == NULL) {
+		/* A frame's has the top-level window's prototype instead of its own, which would keep the frame's realm as long as the page. */
+		if (top != window) {
+			prototype = top->realm->intrinsics[VM_INTRINSIC_WEAK_MAP_PROTOTYPE];
+			error = vm_set_prototype(realm, vm_object_of(candidate), prototype, &done);
+			if (error != 0)
+				return error;
+			candidate = js_argument(args, count, 0);
+		}
 		top->surface_registries[group] = vm_value_as_cell(candidate);
+	}
 
 	/* Succeeded: the tree's registry. */
 	*result = vm_value_cell(top->surface_registries[group]);

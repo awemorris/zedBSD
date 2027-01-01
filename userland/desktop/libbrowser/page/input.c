@@ -2380,6 +2380,20 @@ page_focus_node_removed(
 	if (page == NULL || node == NULL)
 		return;
 
+	/*
+	 * Forgets a Tab starting point in a document no frame shows any more:
+	 * Tab does not go by it, and it would keep the whole frame.  The iframe
+	 * that is removed has let its document go by now.
+	 */
+	if (page->tab_from != NULL) {
+		(void)page_frame_owner(page, page->tab_from->document, &shown);
+		if (!shown) {
+			page->tab_from = NULL;
+			page->tab_from_prev = NULL;
+			page->tab_from_gap = 0;
+		}
+	}
+
 	/* Preserves the Tab starting point as a gap in the parent when it or its anchor leaves the tree. */
 	if (page->tab_from != NULL) {
 		in_removed = input_node_in_subtree(page->tab_from, node);
