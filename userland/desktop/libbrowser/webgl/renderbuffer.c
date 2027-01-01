@@ -259,6 +259,7 @@ webgl_renderbuffer_storage(
 
 	/* The new storage, counted while the old one still holds its picture. */
 	wanted = (uint64_t)width * (uint64_t)height * texel;
+	wanted = webgl_memory_image(wanted);
 	grown = 0U;
 	if (wanted > renderbuffer->taken)
 		grown = wanted - renderbuffer->taken;
@@ -490,7 +491,8 @@ renderbuffer_bound(
 /*
  * About how many bytes OpenGL ES keeps of a pixel of a format of a
  * renderbuffer the page may ask for, or 0 for another: WebGL 1's, and those
- * of floats and half floats once their extension is on.
+ * of floats and half floats once their extension is on.  A stencil may be kept
+ * beside a depth of 32 bits, which takes two words.
  */
 static uint64_t
 renderbuffer_texel_bytes(
@@ -502,12 +504,12 @@ renderbuffer_texel_bytes(
 	case GL_RGBA4:
 	case GL_RGB565:
 	case GL_RGB5_A1:
-	case GL_DEPTH_STENCIL:
 		return 4U;
 	case GL_DEPTH_COMPONENT16:
 		return 2U;
+	case GL_DEPTH_STENCIL:
 	case GL_STENCIL_INDEX8:
-		return 1U;
+		return 8U;
 	case GL_RGBA16F:
 		if (context->color_half_float)
 			return 8U;
