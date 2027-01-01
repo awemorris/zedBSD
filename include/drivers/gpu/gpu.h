@@ -163,25 +163,6 @@ struct drv_gpu_mapping {
 };
 
 /*
- * Immutable operations shared by instances of one backend.
- *
- *  - No callback runs under a core spinlock.
- *  - Distinct sessions may execute concurrently, a single session
- *    admits one ordinary ioctl at a time; completion/event snapshots bypass
- *    admission and may run concurrently with any ordinary callback.
- *  - Open failure must unwind its own state.
- *  - Resource and blob allocation failures must unwind their own state.
- *  - Optional capabilities require their complete callback pair or operation.
- *  - All buffers passed to optional operations are validated kernel copies.
- *  - Resource read/write finish copying before returning; command receipt is
- *    independent of Vulkan execution completion.
- *  - Present accepts storage resources; the backend owns display arbitration.
- *  - Close and resource_destroy cannot fail and must finish using the state
- *    before returning.
- *  - Unregister preserves private_data until all sessions close; the owner
- *    must retry EBUSY before releasing device state.
- */
-/*
  * What one session's memory is counted in, in bytes: system memory the
  * driver took for it, and memory of the GPU's own.  The framework owns it,
  * and keeps it until the session's close has returned.
@@ -214,6 +195,25 @@ drv_gpu_account_system(
 	(void)atomic_u64_fetch_add_relaxed(&account->system_bytes, change);
 }
 
+/*
+ * Immutable operations shared by instances of one backend.
+ *
+ *  - No callback runs under a core spinlock.
+ *  - Distinct sessions may execute concurrently, a single session
+ *    admits one ordinary ioctl at a time; completion/event snapshots bypass
+ *    admission and may run concurrently with any ordinary callback.
+ *  - Open failure must unwind its own state.
+ *  - Resource and blob allocation failures must unwind their own state.
+ *  - Optional capabilities require their complete callback pair or operation.
+ *  - All buffers passed to optional operations are validated kernel copies.
+ *  - Resource read/write finish copying before returning; command receipt is
+ *    independent of Vulkan execution completion.
+ *  - Present accepts storage resources; the backend owns display arbitration.
+ *  - Close and resource_destroy cannot fail and must finish using the state
+ *    before returning.
+ *  - Unregister preserves private_data until all sessions close; the owner
+ *    must retry EBUSY before releasing device state.
+ */
 struct drv_gpu_ops {
 	uint32_t version;
 	uint32_t size;
