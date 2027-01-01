@@ -5981,10 +5981,23 @@ destroy_device(
 	if (detach_error != 0 || quiesce_error != 0) {
 		/* Checks the operation status. */
 		if (detach_error != 0 && detach_error != device->reported_detach_error) {
-			kern_logf("usb%u: device %u port %u driver detach "
-				   "pending (%d); device retained\n",
-				   bus->number, device->address, device->port,
-				   detach_error);
+			/*
+			 * A driver still held open answers EBUSY and a later scan
+			 * detaches it: an ordinary step of an unplug, so a
+			 * diagnostic.  Any other refusal is a failure.
+			 */
+			if (detach_error == EBUSY) {
+				kern_logf_debug(KERN_LOG_CLASS_USB,
+					"usb%u: device %u port %u driver detach "
+					"pending (%d); device retained\n",
+					bus->number, device->address, device->port,
+					detach_error);
+			} else {
+				kern_logf("usb%u: device %u port %u driver detach "
+					   "pending (%d); device retained\n",
+					   bus->number, device->address, device->port,
+					   detach_error);
+			}
 			device->reported_detach_error = detach_error;
 		}
 

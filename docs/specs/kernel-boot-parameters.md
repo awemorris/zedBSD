@@ -344,7 +344,7 @@ not a diagnostic record and is drawn as before.
 | `hal` | what the HAL read and measured while it brought the machine up (see below) |
 | `ucsi` | the UCSI (USB Type-C) driver |
 | `platform` | the Raspberry Pi's board, SoC and PCIe drivers |
-| `storage` | the SD card controller drivers |
+| `storage` | the disk drivers (NVMe, AHCI, SD card), the disks and partition tables found at the start |
 | `usb` | the USB host controller, core and class drivers |
 | `net` | the Ethernet, Wi-Fi and Bluetooth chip drivers, USB ones included |
 | `input` | the HID input glue, HID over I2C and the input bridge: the fingers and slots of a touch pad or screen, how it is read (the USB HID driver is of `usb`) |

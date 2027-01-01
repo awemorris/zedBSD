@@ -98,6 +98,16 @@ When the controller does not have them, a line is logged and nothing is set.
 .B hw.diskstats
 The namespace is listed as an NVMe disk.
 .SH DIAGNOSTICS
+The lines of a controller that attached, of a registered namespace, of a host
+memory buffer that was given, of the power states and their idle times, of
+suspend and resume, of the counts of page-list commands and of the times of
+commands are diagnostic records: they are in the kernel log
+.RB ( dmesg )
+and are drawn on the console only with the boot parameter
+.BR kmsg.debug=storage .
+The other lines are drawn as they come.
+At the start of the system the console shows one line for each disk, with its
+name, size, model and partitions.
 .TP
 .BI "nvme: PCI controller " address " version=" v " queue=" depth " ..."
 A controller attached.

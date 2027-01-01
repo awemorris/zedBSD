@@ -659,7 +659,8 @@ ahci_attach(
 		irq_name = "MSI";
 
 	/* Logs what the HBA reports about itself. */
-	kern_logf("ahci%u: PCI %04x:%02x:%02x.%u class=%06x version=%08x "
+	kern_logf_debug(KERN_LOG_CLASS_STORAGE,
+		  "ahci%u: PCI %04x:%02x:%02x.%u class=%06x version=%08x "
 		  "cap=%08x ports=%08x slots=%u %s\n",
 		  controller->index,
 		  address.segment,
@@ -2297,7 +2298,8 @@ ahci_port_identify(
 		cache_text = " write-cache";
 
 	/* Logs what the disk reported. */
-	kern_logf("ahci%u: port %u: %s sectors=%08x:%08x sector-size=%u%s\n",
+	kern_logf_debug(KERN_LOG_CLASS_STORAGE,
+		  "ahci%u: port %u: %s sectors=%08x:%08x sector-size=%u%s\n",
 		  port->controller->index,
 		  port->number,
 		  port->model,
@@ -2362,7 +2364,8 @@ ahci_port_publish(
 	}
 
 	/* Logs the name the disk is reachable by. */
-	kern_logf("ahci%u: port %u: /dev/%s\n",
+	kern_logf_debug(KERN_LOG_CLASS_STORAGE,
+		  "ahci%u: port %u: /dev/%s\n",
 		  port->controller->index,
 		  port->number,
 		  disk->d_name);

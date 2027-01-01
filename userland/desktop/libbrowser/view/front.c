@@ -2731,6 +2731,9 @@ front_run(
 	/* The page hears that the view closes, then the iframes' waits are woken (the program did not stop them). */
 	view_close_page(view);
 
+	/* What waits for other views' message ports goes before the window leaves the registry. */
+	view_remotes_bridges_end(front->frames);
+
 	/* Leaves the window registry after unload handlers have finished and before frames are destroyed. */
 	instance = view_instance_of(view);
 	opener_leave(instance->openers, front->frames);

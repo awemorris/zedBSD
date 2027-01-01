@@ -79,7 +79,7 @@ The 36 utilities whose synopsis carries the `XSI` margin code: 32 supported, 4 p
 | `chmod` symbolic mode `t` (`S_ISVTX`) | supported | R | `userland/base/chmod/mode.c` |
 | `dd` conversions `ascii`, `ebcdic`, `ibm` | supported | R | `userland/base/dd/main.c` |
 | `echo` backslash sequences and `\c` | supported | H | run in the host build of the shell (`\t`, `\0101`, `\c`) |
-| `stty` modes for output processing and delays (`ocrnl`, `onocr`, `onlret`, `ofill`, `ofdel`, `nl1`, `cr1`, `tab1`, `bs1`, `vt1`, `ff1`, `iexten`, `echoctl`, ...) | supported | R | `userland/base/stty/main.c` accepts the names; the line discipline does not read the output delay modes (see [environment](environment.md)) |
+| `stty` modes for output processing and delays (`ocrnl`, `onocr`, `onlret`, `ofill`, `ofdel`, `nl1`, `cr1`, `tab1`, `bs1`, `vt1`, `ff1`, `iexten`, `echoctl`, `echoke`, ...) | supported | R | `userland/base/stty/main.c` accepts the names; the line discipline does not read the output delay modes (see [environment](environment.md)) |
 | `at`, `batch`, `crontab` allow and deny files | supported | R | `userland/base/at/main.c`, `userland/base/crontab/main.c` read `at.allow`, `at.deny`, `cron.allow`, `cron.deny` |
 | `make`: `s.makefile` and `SCCS/s.makefile` as default makefiles, SCCS suffix rules | missing | R | `userland/base/make/` has no SCCS handling |
 | `patch`: SCCS `get` of a missing file | missing | R | `userland/base/patch/` has no SCCS handling |

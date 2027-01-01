@@ -14,13 +14,15 @@
  * (tty_kill_line_locked and what it calls) and the two macros that bound the
  * echo, into a header, and this file includes that header over small stand-ins
  * for the terminal's input queue and the echo buffer.  The values of the
- * flags (ECHO, ECHOE, ECHOK, ECHOCTL, ECHOKE) are cut out of
+ * flags (ECHO, ECHOE, ECHOK, ECHOCTL, ECHOKE, OPOST, ONLCR) are cut out of
  * include/uapi/termios.h the same way, since that header cannot be included
  * beside the host's own.
  *
  * cc -std=c99 -O1 -Wall -Wextra -Werror -DECHOKE_EXTRACTED=\"path\" \
+ *    -DKERN_UAPI_NATIVE -Isrc -Iinclude \
  *    -fsanitize=address,undefined -fno-sanitize-recover=all \
- *    tests/echoke-host-test.c -o <out> && <out>
+ *    tests/echoke-host-test.c src/kern/tty/tty-output.c \
+ *    src/kern/tty/tty-column.c -o <out> && <out>
  */
 
 #include <stddef.h>
@@ -28,11 +30,14 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "kern/tty/tty-output.h"
+
 /* The stand-ins: the terminal's input queue and the echo of one input byte. */
 #define TTY_INPUT_MAX 1024U
 
 struct tty_termios_stub {
 	unsigned c_lflag;
+	unsigned c_oflag;
 };
 
 struct tty {
@@ -42,6 +47,8 @@ struct tty {
 	unsigned input_used;
 	unsigned line_used;
 	uint8_t input[TTY_INPUT_MAX];
+	struct tty_column line_column;
+	unsigned line_shown;
 };
 
 /* The macros and functions cut out of tty.c come after TTY_ECHO_MAX is known to the struct. */
@@ -79,6 +86,8 @@ load(struct tty *tty, unsigned lflag, unsigned tail, unsigned completed,
 
 	memset(tty, 0, sizeof(*tty));
 	tty->termios.c_lflag = lflag;
+	tty->termios.c_oflag = OPOST | ONLCR;
+	tty->line_shown = 1;
 	tty->input_tail = tail;
 	for (index = 0; index < completed; index++)
 		tty->input[(tail + index) % TTY_INPUT_MAX] = (uint8_t)'A';
@@ -106,7 +115,23 @@ line_taken_back(const struct tty *tty, unsigned completed)
 	    tty->input_head == (tty->input_tail + completed) % TTY_INPUT_MAX;
 }
 
-/* (a) Each byte of an ordinary line is wiped, last first, and the line goes. */
+/* Whether the echo is the rubbing out of exactly these columns. */
+static int
+echo_wipes(const struct tty_input_result *result, unsigned columns)
+{
+	unsigned index;
+
+	if (result->echo_length != columns * 3U)
+		return 0;
+	for (index = 0; index < columns; index++) {
+		if (memcmp(result->echo + index * 3U, "\b \b", 3) != 0)
+			return 0;
+	}
+
+	return 1;
+}
+
+/* (a) Each column of an ordinary line is wiped, and the line goes. */
 static void
 test_ordinary_line(void)
 {
@@ -137,7 +162,7 @@ test_completed_lines_stay(void)
 	CHECK(tty.input[(tty.input_tail + 3U) % TTY_INPUT_MAX] == 'A');
 }
 
-/* (c) A control byte echoed as two columns is wiped from both. */
+/* (c) A control byte echoed as two columns is wiped from both, and one echoed as it is from none. */
 static void
 test_control_byte(void)
 {
@@ -151,14 +176,15 @@ test_control_byte(void)
 	CHECK(echo_is(&result, "\b \b\b \b", 6));
 	CHECK(line_taken_back(&tty, 0));
 
-	/* Without ECHOCTL it was echoed as one. */
+	/* Without ECHOCTL it was sent as it is, which takes no column. */
 	load(&tty, ECHO | ECHOKE, 0, 0, text, 1);
 	memset(&result, 0, sizeof(result));
 	tty_kill_line_locked(&tty, &result);
-	CHECK(echo_is(&result, "\b \b", 3));
+	CHECK(result.echo_length == 0);
+	CHECK(line_taken_back(&tty, 0));
 }
 
-/* (d) A tab and the bytes of a multi-byte character are each wiped as one column. */
+/* (d) A tab is wiped from all its columns, and a wide character from two. */
 static void
 test_tab_and_multibyte(void)
 {
@@ -170,12 +196,20 @@ test_tab_and_multibyte(void)
 	load(&tty, ECHO | ECHOKE | ECHOCTL, 0, 0, tab, 1);
 	memset(&result, 0, sizeof(result));
 	tty_kill_line_locked(&tty, &result);
-	CHECK(echo_is(&result, "\b \b", 3));
+	CHECK(echo_wipes(&result, 8));
 
 	load(&tty, ECHO | ECHOKE | ECHOCTL, 0, 0, multibyte, 3);
 	memset(&result, 0, sizeof(result));
 	tty_kill_line_locked(&tty, &result);
-	CHECK(echo_is(&result, "\b \b\b \b\b \b", 9));
+	CHECK(echo_wipes(&result, 2));
+	CHECK(line_taken_back(&tty, 0));
+
+	/* A line the screen does not show as typed is killed as ECHOK says. */
+	load(&tty, ECHO | ECHOKE | ECHOK, 0, 0, multibyte, 3);
+	tty.line_shown = 0;
+	memset(&result, 0, sizeof(result));
+	tty_kill_line_locked(&tty, &result);
+	CHECK(echo_is(&result, "\n", 1));
 	CHECK(line_taken_back(&tty, 0));
 }
 
@@ -212,7 +246,7 @@ test_without_echoke(void)
 	CHECK(line_taken_back(&tty, 0));
 }
 
-/* (f) The longest line the echo can hold is wiped whole, at the most the echo takes; a longer one is killed as ECHOK says. */
+/* (f) The most columns the echo can hold are wiped whole; a line of more is killed as ECHOK says. */
 static void
 test_bound(void)
 {
@@ -221,10 +255,10 @@ test_bound(void)
 	struct tty_input_result result;
 	unsigned index;
 
-	CHECK(TTY_ECHO_KILL_RUBOUT_MAX == 256U);
+	CHECK(TTY_ECHO_RUBOUT_MAX == 512U);
 	CHECK(TTY_ECHO_MAX == TTY_ECHO_MAX_FOR_RESULT);
 
-	/* 256 control bytes, six characters each, fill the echo to its reserve. */
+	/* 256 control bytes, two columns each, fill the echo to its reserve. */
 	for (index = 0; index < 256U; index++)
 		text[index] = 0x01;
 	load(&tty, ECHO | ECHOKE | ECHOCTL, 5U, 3, text, 256);

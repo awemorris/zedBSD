@@ -19,6 +19,8 @@
 
 #include <stdint.h>
 
+#include "tty-column.h"
+
 /*
  * The most bytes one byte becomes: a newline sent as a carriage return
  * and a newline with six fill characters, or a tab as eight spaces.
@@ -35,15 +37,16 @@ struct tty_output_step {
 /*
  * Processes one byte under the output flags oflag (a c_oflag value).
  *
- * column is the terminal's column before the byte and is updated.  With
- * OPOST clear the byte passes as it is and the column is left alone.
+ * column is the terminal's column before the byte and is updated, as
+ * tty_column_advance() counts characters.  With OPOST clear the byte passes
+ * as it is and the column is left alone.
  * delay_milliseconds is the timed delay to keep after the bytes are sent;
  * it is zero under OFILL, where fill characters stand in for it.
  */
 void
 tty_output_process(
 	unsigned oflag,
-	unsigned *column,
+	struct tty_column *column,
 	uint8_t byte,
 	struct tty_output_step *step);
 

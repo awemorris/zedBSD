@@ -457,6 +457,12 @@ fwload_stage_done(
 	elapsed_ms = kern_ticks_to_ms(now - work->stage_start);
 	work->stage_start = now;
 
+	/* A stage that failed names itself on the console; one that passed is a diagnostic. */
+	if (error != 0) {
+		kern_logf("mt792x: %s firmware stage=%s result=%d ms=%u\n",
+			  work->name, stage, error, (unsigned)elapsed_ms);
+		return;
+	}
 	kern_logf_debug(KERN_LOG_CLASS_NET,
 		"mt792x: %s firmware stage=%s result=%d ms=%u\n",
 		work->name, stage, error, (unsigned)elapsed_ms);
