@@ -1927,17 +1927,23 @@ document_body_element(
 
 	/* The root must be an HTML <html>. */
 	root = bind_first_element_child(&document->node);
-	matches = 0;
-	if (root != NULL)
-		matches = dom_element_is(&root->node, DOM_NS_HTML, DOM_TAG_HTML);
+	if (root == NULL)
+		return NULL;
+
+	/* Any other root has no body. */
+	matches = dom_element_is(&root->node, DOM_NS_HTML, DOM_TAG_HTML);
 	if (!matches)
 		return NULL;
 
 	/* The one that comes first of the two, whichever it is. */
 	for (child = root->node.first_child; child != NULL; child = child->next) {
+		/* A body. */
 		matches = dom_element_is(child, DOM_NS_HTML, DOM_TAG_BODY);
-		if (!matches)
-			matches = dom_element_is(child, DOM_NS_HTML, DOM_TAG_FRAMESET);
+		if (matches)
+			return (struct dom_element *)child;
+
+		/* A frameset, which stands in its place. */
+		matches = dom_element_is(child, DOM_NS_HTML, DOM_TAG_FRAMESET);
 		if (matches)
 			return (struct dom_element *)child;
 	}
@@ -4711,13 +4717,17 @@ document_color_body(
 	struct dom_element *body;
 	int matches;
 
-	/* The body element, which carries them only when it is an HTML body. */
+	/* The body element of the document. */
 	body = document_body_element(document);
 	if (body == NULL)
 		return NULL;
+
+	/* A frameset carries none. */
 	matches = dom_element_is(&body->node, DOM_NS_HTML, DOM_TAG_BODY);
 	if (!matches)
 		return NULL;
+
+	/* Succeeded: an HTML body carries them. */
 	return body;
 }
 

@@ -388,8 +388,8 @@ moves = [
     tuple("two-load | #q [%s; nav push false false] | [%s; nav push false false%s] hl 2 same false load 1 y 0 url k.html?e" % (NAV, NAV, heard)
           for heard in ("; hash k.html?e k.html?e#q; beforeunload", "; beforeunload; hash k.html?e k.html?e#q", "; beforeunload")),
     "slow | #q [%s] | [%s; hash k.html?g k.html?g#q] hl 2 same false load 1 y 0 url k.html?g&slow" % (NAV, NAV),
-    "attribute |  [] | [%s; hash k.html?j k.html?j#q] hl 1 same true load 0 y 900 url k.html?j#q" % NAV,
-    "attribute-r | #q [] | [%s; hash k.html?j#q k.html?j#r] hl 1 same true load 0 y 1200 url k.html?j#r" % NAV,
+    "attribute | #q [%s] | [%s; hash k.html?j k.html?j#q] hl 1 same true load 0 y 900 url k.html?j#q" % (NAV, NAV),
+    "attribute-r | #r [%s] | [%s; hash k.html?j#q k.html?j#r] hl 1 same true load 0 y 1200 url k.html?j#r" % (NAV, NAV),
     "before-load | #q [nav replace true false; pop null] | [nav replace true false; pop null; hash k.html?img k.html?img#q] hl 0 same true load 1 y 900 url k.html?img#q",
 ]
 moves_counts = {"a": 2, "b": 2, "b&2": 0, "c": 1, "c&2": 1, "d": 1, "e": 2, "g": 1, "g&slow": 1, "j": 1, "img": 1}

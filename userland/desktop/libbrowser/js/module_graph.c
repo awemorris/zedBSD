@@ -180,8 +180,12 @@ js_module_graph_run_covered(
 		return EINVAL;
 	*evaluation = VM_VALUE_UNDEFINED;
 	memset(error, 0, sizeof(*error));
+
+	/* Nothing is missing of this run yet. */
 	free(graph->missing);
 	graph->missing = NULL;
+
+	/* The root and what it imports, loaded, linked and run. */
 	status = module_graph_get(graph, url, 0, &entry, error);
 	if (status == 0)
 		status = module_graph_load(graph, entry, error);
@@ -364,6 +368,8 @@ module_graph_get(
 		status = graph->take(graph->context, url, &found->module);
 	if (status != 0)
 		loaded = 0;
+
+	/* Any other is read from its text. */
 	if (status == 0 && found->module == NULL) {
 		if (json && graph->fetch_json == NULL)
 			status = ENOTSUP;
@@ -373,6 +379,8 @@ module_graph_get(
 			status = graph->fetch(graph->context, url, &source);
 		if (status != 0)
 			loaded = 0;
+
+		/* The module its text holds. */
 		if (status == 0 && json) {
 			status = module_graph_json(graph, &source, &found->module, error);
 			refused = status == VM_THROWN;

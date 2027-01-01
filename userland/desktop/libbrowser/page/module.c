@@ -3379,8 +3379,12 @@ module_report(
 	missing = NULL;
 	if (m->graph != NULL)
 		missing = js_module_graph_missing(m->graph);
+
+	/* Else the root, whose run was not begun. */
 	if (missing == NULL)
 		missing = url;
+
+	/* The message of it. */
 	written = wb_buffer_printf(&message, "Failed to load module %s: %s",
 	    missing, wb_os_error_text(status));
 	if (written == 0)

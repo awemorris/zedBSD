@@ -1157,6 +1157,8 @@ click_link(
 		attribute = &element->attributes[index];
 		if (attribute->ns != DOM_NS_NONE && attribute->ns != DOM_NS_XLINK)
 			continue;
+
+		/* The one that names where the link goes. */
 		matches = vm_string_equal_ascii(attribute->name, "href");
 		if (matches)
 			return 1;

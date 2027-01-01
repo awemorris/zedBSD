@@ -6016,19 +6016,26 @@ bind_frame_source_navigate(
 	int wanted;
 	int status;
 
-	/* Only the source an iframe in a document loads from. */
+	/* Only an iframe has a document to tell. */
 	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IFRAME)
 		return 0;
+
+	/* Only the source it loads from. */
 	wanted = dom_embedder_source_named(element, name);
-	if (wanted)
-		wanted = dom_is_connected(&element->node);
 	if (!wanted)
 		return 0;
 
-	/* A frame that shows no document of this agent, or its initial about:blank, has no such event. */
+	/* Only in a document. */
+	wanted = dom_is_connected(&element->node);
+	if (!wanted)
+		return 0;
+
+	/* A frame that shows no document of this agent has no such event. */
 	child = bind_frame_child(&element->node);
 	if (child == NULL || child->detached || child->document == NULL)
 		return 0;
+
+	/* Nor has one at its initial about:blank. */
 	if (child->document->resource_url == NULL && !child->document->blank_navigated)
 		return 0;
 
@@ -6039,10 +6046,12 @@ bind_frame_source_navigate(
 	vm_pin_local_values(realm->heap, arguments, 2U);
 	vm_pin_local(realm->heap, &returned);
 
-	/* The element, and the address it loads. */
+	/* The element. */
 	status = bind_wrap(bind_window_of(realm), &element->node, &arguments[0]);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
+
+	/* The address it loads. */
 	wanted = vm_string_equal_ascii(name, "srcdoc");
 	if (wanted)
 		status = bind_string(realm, "about:srcdoc", &arguments[1]);
