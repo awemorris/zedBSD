@@ -9,6 +9,8 @@
  * Runs towupper, towlower, iswupper and iswlower of src/libc/wide.c on the
  * host, for every code point, in a locale of single bytes and in a UTF-8 one.
  *
+ * It also checks which characters are letters and which are punctuation.
+ *
  * The expected mappings are a list written down by hand and, for every code
  * point, the table of the browser that src/libc/letters.h is made from.
  *
@@ -26,6 +28,7 @@ unsigned zed_towlower(unsigned);
 int zed_iswupper(unsigned);
 int zed_iswlower(unsigned);
 int zed_iswalpha(unsigned);
+int zed_iswpunct(unsigned);
 
 /* What the library asks of the rest of the C library. */
 int __libc_mb_cur_max(void);
@@ -74,12 +77,26 @@ static const struct sample samples[] = {
 	{ 0x10428, 0x10400, 0x10428 }
 };
 
+/* Letters that have no case: an ordinal, Arabic, Thai, kana, a prolonged sound mark, a kanji, Hangul, a half width kana and a kanji outside the first plane. */
+static const unsigned letters[] = {
+	0xaa, 0xba, 0x627, 0xe01, 0x3005, 0x3042, 0x30a2, 0x30fc, 0x4e00,
+	0x6f22, 0xac00, 0xff71, 0x20000
+};
+
+/* Punctuation, symbols and numbers that are no letters. */
+static const unsigned marks[] = {
+	0xa1, 0xa9, 0xab, 0xb2, 0xbc, 0xd7, 0xf7, 0x2014, 0x2018, 0x201c,
+	0x2026, 0x20ac, 0x2192, 0x2460, 0x3001, 0x3002, 0x300c, 0x300d,
+	0x30fb, 0xff01, 0xff08, 0xffe5, 0x1f600
+};
+
 /* The bytes of the longest character of the locale the library is asked about. */
 static int longest_character;
 
 static unsigned table_partner(const struct wb_case_simple *table, size_t count, unsigned character);
 static unsigned check_samples(void);
 static unsigned check_every(void);
+static unsigned check_classes(void);
 static unsigned check_single_bytes(void);
 
 /*
@@ -95,6 +112,7 @@ main(
 	longest_character = 4;
 	failures = check_samples();
 	failures += check_every();
+	failures += check_classes();
 	longest_character = 1;
 	failures += check_single_bytes();
 
@@ -200,6 +218,35 @@ check_every(
 			failures++;
 		if ((is_upper || is_lower) && !is_alpha)
 			failures++;
+	}
+
+	/* How many were wrong. */
+	return failures;
+}
+
+/* Checks the letters and the punctuation.  Returns how many are wrong. */
+static unsigned
+check_classes(
+	void)
+{
+	unsigned failures;
+	size_t index;
+
+	/* Each letter. */
+	failures = 0;
+	for (index = 0; index < sizeof(letters) / sizeof(letters[0]); index++) {
+		if (!zed_iswalpha(letters[index]) || zed_iswpunct(letters[index])) {
+			printf("DIFF U+%04X: want a letter\n", letters[index]);
+			failures++;
+		}
+	}
+
+	/* Each character that is none. */
+	for (index = 0; index < sizeof(marks) / sizeof(marks[0]); index++) {
+		if (zed_iswalpha(marks[index]) || !zed_iswpunct(marks[index])) {
+			printf("DIFF U+%04X: want punctuation\n", marks[index]);
+			failures++;
+		}
 	}
 
 	/* How many were wrong. */

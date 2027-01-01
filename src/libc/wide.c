@@ -463,17 +463,32 @@ fixed_iswlower(wint_t c)
 static int
 fixed_iswalpha(wint_t c)
 {
-	int high_byte;
+	int matches;
 
-	/* The high single bytes of the POSIX locale are in no class. */
-	high_byte = posix_high_byte(c);
-	if (high_byte)
+	/* A letter with a case; ASCII and the POSIX locale have no other. */
+	matches = fixed_iswupper(c);
+	if (matches)
+		return 1;
+	matches = fixed_iswlower(c);
+	if (matches)
+		return 1;
+	if (c < 0xa0U || MB_CUR_MAX == 1 || !unicode_scalar(c))
 		return 0;
 
-	/* A letter is a cased letter, or another letter in a UTF-8 locale. */
-	return fixed_iswupper(c) || fixed_iswlower(c) || (MB_CUR_MAX > 1 &&
-	    unicode_scalar(c) && c >= 0x100U && !fixed_iswspace(c) && !fixed_iswcntrl(c) &&
-	    !no_break_space(c) && !combining(c));
+	/* Spaces, line separators, marks and the soft hyphen are no letters. */
+	matches = fixed_iswspace(c);
+	if (matches)
+		return 0;
+	if (no_break_space(c) || combining(c) || c == 0xadU)
+		return 0;
+
+	/* Neither are punctuation, symbols and numbers. */
+	matches = column_listed(letters_not, LETTERS_NOT_RANGES, c);
+	if (matches)
+		return 0;
+
+	/* Any other character is a letter, a kana or a kanji among them. */
+	return 1;
 }
 
 static int
