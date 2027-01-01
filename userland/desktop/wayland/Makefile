@@ -72,6 +72,7 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/heads.c \
 	userland/desktop/wayland/plane.c \
 	userland/desktop/wayland/surface-outputs.c \
+	userland/desktop/wayland/client-units.c \
 	userland/desktop/wayland/displays.c \
 	userland/desktop/wayland/displays-shell.c \
 	userland/desktop/wayland/rotate.c \

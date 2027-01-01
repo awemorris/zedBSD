@@ -14,7 +14,8 @@
  * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. \
  *    -Iuserland/desktop/wayland -Iapps/keiland/include -no-pie \
  *    -Wl,--unresolved-symbols=ignore-all \
- *    tests/wayland-touch-held-host-test.c -o <out> -lm && <out>
+ *    tests/wayland-touch-held-host-test.c \
+ *    userland/desktop/wayland/client-units.c -o <out> -lm && <out>
  */
 
 #include "userland/desktop/wayland/touch.c"

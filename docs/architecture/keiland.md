@@ -54,6 +54,11 @@ the phone mode is planned.
   bypassing compositor rendering passes entirely.
 - Delivers zero compositing latency, optimal frame pacing, and hardware Variable
   Refresh Rate (VRR) support.
+- While fullscreen, a game's window does not take the display's scale: it is
+  configured to the display's size in pixels, told a preferred scale of 1, and
+  given pointer, touch, and pen places in pixels, so that it draws and reads as
+  on a display at 100 %. The compositor's own menus and notifications keep the
+  display's scale. Leaving fullscreen brings the scale back.
 
 ### Application lifecycle messages
 

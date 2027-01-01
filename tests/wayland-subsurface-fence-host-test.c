@@ -18,7 +18,7 @@
  *    -Iuserland/desktop/wayland -no-pie -Wl,--unresolved-symbols=ignore-all \
  *    tests/wayland-subsurface-fence-host-test.c \
  *    userland/desktop/wayland/subsurface.c userland/desktop/wayland/display.c \
- *    userland/desktop/wayland/viewport.c \
+ *    userland/desktop/wayland/viewport.c userland/desktop/wayland/client-units.c \
  *    -o <out> -lm && <out>
  */
 

@@ -1243,8 +1243,8 @@ send_axes(
 
 	/* The surface-local place in 24.8 fixed point. */
 	if (motion || fresh) {
-		words[0] = device->place_x - device->focus->x * 256;
-		words[1] = device->place_y - device->focus->y * 256;
+		words[0] = kwl_units_to_client(device->focus, device->place_x - device->focus->x * 256);
+		words[1] = kwl_units_to_client(device->focus, device->place_y - device->focus->y * 256);
 		send_tool(device, TOOL_MOTION, words, sizeof(words));
 
 		/* The time the place went out, when the per-frame lines were asked for (ws099-p015's pen latency). */

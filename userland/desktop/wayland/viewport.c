@@ -289,8 +289,12 @@ kwl_surface_size(
 	uint32_t *width,
 	uint32_t *height)
 {
-	/* The size its current buffer shows it at. */
+	/* The size its current buffer shows it at, in its client's units. */
 	viewport_size(surface, surface->current, width, height);
+
+	/* Succeeded: the size on the output. */
+	*width = (uint32_t)kwl_units_from_client(surface, (int32_t)*width);
+	*height = (uint32_t)kwl_units_from_client(surface, (int32_t)*height);
 }
 
 /*
@@ -438,6 +442,10 @@ kwl_viewport_damage_surface(
 
 	/* The surface's size, its source in the buffer's pixels and its buffer's size. */
 	viewport_map(surface, surface->current, source, &buffer_width, &buffer_height, &width, &height);
+
+	/* The size on the output, which the damage is drawn in. */
+	width = (uint32_t)kwl_units_from_client(surface, (int32_t)width);
+	height = (uint32_t)kwl_units_from_client(surface, (int32_t)height);
 	if (width == 0U ||
 	    height == 0U ||
 	    source[2] <= 0.0 ||

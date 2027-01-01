@@ -27,5 +27,6 @@ $CC -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
     tests/wayland-selection-serial-host-test.c \
     userland/desktop/wayland/data.c \
     userland/desktop/wayland/primary.c \
+    userland/desktop/wayland/client-units.c \
     -o "$WORK/selection-serial"
 "$WORK/selection-serial"

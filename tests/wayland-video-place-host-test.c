@@ -20,6 +20,7 @@
  *    tests/wayland-video-place-host-test.c userland/desktop/wayland/subsurface.c \
  *    userland/desktop/wayland/overlay.c userland/desktop/wayland/compose-bind.c \
  *    userland/desktop/wayland/viewport.c userland/desktop/wayland/objects.c \
+ *    userland/desktop/wayland/client-units.c \
  *    -o <out> -pthread -lm && <out>
  */
 

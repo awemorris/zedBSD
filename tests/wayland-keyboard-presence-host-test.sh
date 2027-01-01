@@ -21,6 +21,7 @@ timeout 180 $cc -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror $includes 
 	-ffunction-sections -Wl,--gc-sections -Wl,--unresolved-symbols=ignore-all \
 	tests/wayland-keyboard-presence-host-test.c \
 	userland/desktop/wayland/seat.c \
+	userland/desktop/wayland/client-units.c \
 	-o "$work/keyboard-presence" || { echo "$name: FAIL (build)"; exit 1; }
 
 timeout 60 "$work/keyboard-presence" > "$work/output" || { echo "$name: FAIL"; exit 1; }

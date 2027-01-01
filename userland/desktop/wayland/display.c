@@ -656,6 +656,7 @@ adopt_commit(
 	previous = surface->current;
 	surface->current = surface->queued;
 	surface->queued = NULL;
+	kwl_units_adopted(surface);
 	surface->adoptions++;
 	kwl_overlay_replaced(server, surface, previous);
 	kwl_damage_commit(server, surface, previous);

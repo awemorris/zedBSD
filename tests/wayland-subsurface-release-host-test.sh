@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds tests/wayland-subsurface-release-host-test.c with the compositor's
-# subsurface.c, objects.c, protocol.c, viewport.c and display.c, with ASan and
+# subsurface.c, objects.c, protocol.c, viewport.c, display.c and client-units.c, with ASan and
 # UBSan, and runs it, from the top of the tree.  The rest of the compositor is
 # made here: a function that reports 0 for each name still undefined.
 # SUBSURFACE_C names another subsurface.c to check.
@@ -18,7 +18,7 @@ mkdir -p "$out"
 # The objects of the test and of the compositor's files it checks.
 objects=
 for source in "tests/$name.c" "${SUBSURFACE_C:-$desktop/subsurface.c}" "$desktop/objects.c" "$desktop/protocol.c" \
-    "$desktop/viewport.c" "$desktop/display.c"; do
+    "$desktop/viewport.c" "$desktop/display.c" "$desktop/client-units.c"; do
 	object=$out/$(basename "$source" .c).o
 	${CC:-cc} $flags -c "$source" -o "$object" || { echo "$name: FAIL (build)"; exit 1; }
 	objects="$objects $object"

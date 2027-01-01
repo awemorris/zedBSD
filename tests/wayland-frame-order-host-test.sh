@@ -16,7 +16,7 @@ mkdir -p "$out"
 # unresolved, at address 0: a call of one that they come to reach ends the test.
 ${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all \
     -no-pie -Wl,--unresolved-symbols=ignore-all -I. -I$w -Iapps/keiland/include \
-    tests/wayland-frame-order-host-test.c $w/display.c $w/frame-pace.c $w/draw-list.c $w/output-fault.c $w/subsurface.c $w/viewport.c \
+    tests/wayland-frame-order-host-test.c $w/display.c $w/frame-pace.c $w/draw-list.c $w/output-fault.c $w/subsurface.c $w/viewport.c $w/client-units.c \
     -o "$out/test" -lvulkan -lm -pthread ||
 	{ echo "$name: FAIL (build)"; exit 1; }
 timeout 60 "$out/test" || { echo "$name: FAIL"; exit 1; }

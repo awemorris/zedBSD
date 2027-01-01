@@ -33,7 +33,7 @@ $CC $FLAGS -no-pie -Wl,--unresolved-symbols=ignore-all \
     userland/desktop/wayland/secret-log.c userland/desktop/wayland/lock-keypad.c \
     userland/desktop/wayland/edge.c userland/desktop/libkeiland/motion.c \
     userland/desktop/wayland/typed-character.c userland/desktop/wayland/lock-key.c \
-    userland/desktop/wayland/lock-swipe.c \
+    userland/desktop/wayland/lock-swipe.c userland/desktop/wayland/client-units.c \
     -o "$WORK/input-secret" -lm
 "$WORK/input-secret"
 
@@ -58,6 +58,7 @@ $CC $FLAGS -no-pie -Wl,--unresolved-symbols=ignore-all \
 $CC $FLAGS -no-pie -Wl,--unresolved-symbols=ignore-all \
     tests/wayland-pointer-secret-host-test.c \
     userland/desktop/wayland/input-secret.c userland/desktop/wayland/secret-log.c \
+    userland/desktop/wayland/client-units.c \
     -o "$WORK/pointer-secret" -pthread -lm
 "$WORK/pointer-secret"
 
