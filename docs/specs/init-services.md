@@ -363,6 +363,14 @@ it when its loop comes round, within a second. While a service marked
 desktop has the display and answers the button itself, and init passes the press
 over. The sleep button does nothing on the console.
 
+A press that belongs to a sleep is not a request to power off. Init follows the
+sleep by the events that come with the button's: a press between `sleep.begin`
+and `sleep.end` (or `sleep.failed`) is passed over, as it woke the machine or
+came while the machine was waking. A press within two seconds of the end is
+passed over too, because some firmware reports the button's release as another
+press. This holds whatever ended the sleep: the reason in `sleep.end` does not
+always name the button when the button woke the machine.
+
 The shutdown begins when init is back in its loop, so what init may be waiting
 for bounds how late it begins:
 

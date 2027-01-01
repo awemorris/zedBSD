@@ -124,6 +124,14 @@
 /* The seconds before each of those slower starts. */
 #define SERVICE_SLOW_PAUSE_SECONDS 5U
 
+/*
+ * How long after a sleep a press of the power button is passed over, in
+ * milliseconds.  Some firmware tells the button's release as it tells a press,
+ * and the button that woke the machine may be let go only when the screen is
+ * lit.
+ */
+#define WAKE_QUIET_MS 2000U
+
 enum service_type { SERVICE_DAEMON, SERVICE_ONESHOT, SERVICE_RESPAWN };
 
 enum service_state {
@@ -244,6 +252,16 @@ static int thermal_descriptor = -1;
  * do not inherit it.
  */
 static int power_button_descriptor = -1;
+
+/*
+ * What the events that come with the power button's say of the system's sleep.
+ * The first is set from a sleep's beginning to its end.  The second is the
+ * time, on the events' own clock, before which a press may still be what is
+ * left of the one that woke the machine; zero, which no press comes before,
+ * until the first sleep has ended.
+ */
+static int power_button_sleeping;
+static uint64_t power_button_quiet_ns;
 
 /* Set when the system is being stopped: a replaced service is not started then. */
 static int services_stopping;
@@ -377,6 +395,7 @@ static void note_emergency(void);
 static void keep_kernel_log_off_console(void);
 static void power_button_open(void);
 static int power_button_pressed(void);
+static void power_button_follow_sleep(const struct system_event *event);
 static int login_on_display(void);
 static void answer_power_button(void);
 
@@ -3209,9 +3228,10 @@ power_button_open(
 }
 
 /*
- * Takes every event waiting, and tells whether the power button was pressed.
- * The sleep button and the news of a sleep, which come with it, are passed
- * over.
+ * Takes every event waiting, and tells whether the power button was pressed to
+ * turn the power off.  The sleep button is passed over, and so is a press that
+ * belongs to a sleep: one before the sleep's end, which woke the machine or
+ * found it still dark, and one just after, which may be the release of it.
  */
 static int
 power_button_pressed(
@@ -3229,20 +3249,61 @@ power_button_pressed(
 		if (length != (ssize_t)sizeof(event))
 			break;
 
-		/* Only a press counts. */
+		/* Events were lost, a sleep's end perhaps among them: the button is not left unheard. */
+		if (event.class_bit == KERN_SYSTEM_EVENT_OVERFLOW)
+			power_button_sleeping = 0;
+
+		/* Only a press counts; the news of a sleep says which ones do. */
 		if (event.class_bit != KERN_SYSTEM_EVENT_POWER)
 			continue;
-		if (event.action != KERN_SYSTEM_EVENT_PRESS)
+		if (event.action != KERN_SYSTEM_EVENT_PRESS) {
+			power_button_follow_sleep(&event);
 			continue;
+		}
 
 		/* And only the power button's. */
 		differs = strncmp(event.subject, "power-button", sizeof(event.subject));
-		if (differs == 0)
-			pressed = 1;
+		if (differs != 0)
+			continue;
+
+		/* One during a sleep woke the machine, or came while it was waking. */
+		if (power_button_sleeping)
+			continue;
+
+		/* One just after a sleep may be the release of that press. */
+		if (event.time_ns < power_button_quiet_ns)
+			continue;
+
+		/* A press to turn the power off. */
+		pressed = 1;
 	}
 
-	/* Succeeded: whether one of them was a press of the power button. */
+	/* Succeeded: whether one of them was a press to turn the power off. */
 	return pressed;
+}
+
+/*
+ * Follows the system's sleep by its news: a press between the beginning and
+ * the end does not count, nor one just after the end.  The reason the end
+ * gives is not looked at, as not every firmware's wake by the button is told
+ * from another one.
+ */
+static void
+power_button_follow_sleep(
+	const struct system_event *event)
+{
+	int differs;
+
+	/* The system goes to sleep. */
+	differs = strncmp(event->subject, "sleep.begin", sizeof(event->subject));
+	if (differs == 0) {
+		power_button_sleeping = 1;
+		return;
+	}
+
+	/* The other news is the sleep's end, or that it was given up: what is left of a press may still come. */
+	power_button_sleeping = 0;
+	power_button_quiet_ns = event->time_ns + (uint64_t)WAKE_QUIET_MS * 1000000U;
 }
 
 /*

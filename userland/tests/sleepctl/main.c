@@ -30,8 +30,8 @@
  *                 (the wake, the result) that is not zero on input (EINVAL);
  *                 prints "refusals ok"
  *
- * Without a desktop, do not end the sleep with the power button: init takes
- * the press that woke the machine as one to power it off.
+ * Without a desktop, a press of the power button after the sleep powers the
+ * machine off; the press that ends the sleep, and its release, do not.
  *
  * Every way out says why on standard error.
  */
