@@ -718,9 +718,9 @@ view_look(
 }
 
 /*
- * Places the two panels within a margin of the window: side by side with the
- * gap between them, or in a narrow window the one shown across it (the other
- * zero wide).
+ * Places the two panels, which reach the window's edges: side by side with
+ * the gap between them, or in a narrow window the one shown across it (the
+ * other zero wide).
  */
 static void
 view_rects(
@@ -731,16 +731,13 @@ view_rects(
 	struct kl_rect *second)
 {
 	const struct pn_look *look;
-	int margin;
 	int share;
 
-	/* Both across the window within the margin, to begin with. */
-	look = view_look(view);
-	margin = look->gap;
-	first->x = margin;
-	first->y = margin;
-	first->width = width - 2 * margin;
-	first->height = height - 2 * margin;
+	/* Both across the whole window, to begin with. */
+	first->x = 0;
+	first->y = 0;
+	first->width = width;
+	first->height = height;
 	*second = *first;
 
 	/* A narrow window: one of them alone. */
@@ -757,9 +754,12 @@ view_rects(
 	share = VIEW_PANE_DEFAULT;
 	if (view->panes.has_layout)
 		share = pn_width(&view->panes, 0U);
-	first->width = share - margin;
+
+	/* The list on the left, and the second panel over the rest past the gap. */
+	look = view_look(view);
+	first->width = share;
 	second->x = share + look->gap;
-	second->width = width - second->x - margin;
+	second->width = width - second->x;
 }
 
 /*

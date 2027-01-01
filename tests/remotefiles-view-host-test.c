@@ -26,7 +26,7 @@
 #define HEIGHT		560
 #define WIDEST		1600
 #define ROW_HEIGHT	56
-#define ROWS_TOP	(12 + 12 + 28 + 8 + 32 + 8)	/* the first row of the opaque list */
+#define ROWS_TOP	(12 + 28 + 8 + 32 + 8)	/* the first row of the opaque list */
 #define KEY_N		49U
 #define FORM_CANCEL	401U	/* the widget of the form's Cancel (form.c) */
 
@@ -232,24 +232,26 @@ check_panels(enum look look, const char *what)
 		gap = 8;
 	count = rf_view_panels(view, width, HEIGHT, panels, 4U);
 	if (width < 680) {
-		check(count == 1U && panels[0].x == gap && panels[0].width == width - 2 * gap, what);
+		check(count == 1U && panels[0].x == 0 && panels[0].y == 0 && panels[0].width == width && panels[0].height == HEIGHT, what);
 		return;
 	}
 
-	/* Two cards inside the window with the gap between them. */
+	/* Two cards from edge to edge of the window with the gap between them. */
 	check(count == 2U, what);
 	if (count != 2U)
 		return;
-	check(panels[0].x == gap && panels[1].x - (panels[0].x + panels[0].width) == gap, what);
-	check(panels[1].x + panels[1].width == width - gap && panels[0].height == HEIGHT - 2 * gap, what);
+	check(panels[0].x == 0 && panels[1].x - (panels[0].x + panels[0].width) == gap, what);
+	check(panels[1].x + panels[1].width == width, what);
+	check(panels[0].y == 0 && panels[0].height == HEIGHT, what);
+	check(panels[1].y == 0 && panels[1].height == HEIGHT, what);
 
 	/* Nothing is drawn as a card in the gap. */
 	middle = panels[0].x + panels[0].width + gap / 2;
-	pixel = pixels[(gap + 40) * width + middle];
+	pixel = pixels[40 * width + middle];
 	if (look == LOOK_GLASS)
 		check((pixel >> 24) == 0U, what);
 	else
-		check(pixel != pixels[(gap + 40) * width + panels[1].x + panels[1].width - 40], what);
+		check(pixel != pixels[40 * width + panels[1].x + panels[1].width - 40], what);
 }
 
 /* Every width in every look, with the list, without servers and with the form. */
@@ -325,7 +327,7 @@ test_wide(void)
 	check(key(KL_KEY_ESC, 0U) == 0, "once");
 
 	/* Add Server opens the form and Cancel closes it. */
-	click(112, 12 + 48 + 16);
+	click(112, 48 + 16);
 	check(key(KL_KEY_ENTER, 0U) == 0, "Add Server opened the form");
 	press_cancel();
 	check(key(KL_KEY_ENTER, 0U) == 1, "Cancel closed it");
@@ -333,7 +335,7 @@ test_wide(void)
 	/* A list that cannot be read takes no new server. */
 	fake_client.broken = 1;
 	settle();
-	click(112, 12 + 48 + 16);
+	click(112, 48 + 16);
 	check(key(KL_KEY_ENTER, 0U) == 1, "Add Server is off");
 	check(key(KEY_N, KL_MOD_CTRL) == 1, "Ctrl+N is taken but");
 	check(key(KL_KEY_ESC, 0U) == 0, "opens no form");
@@ -404,7 +406,7 @@ test_narrow(void)
 	check(key(KL_KEY_DELETE, 0U) == 0, "the back button shows the list");
 
 	/* The form from the list, left by Cancel, goes back to the list. */
-	click(112, 12 + 48 + 16);
+	click(112, 48 + 16);
 	check(key(KL_KEY_DELETE, 0U) == 0, "the form is shown");
 	press_cancel();
 	check(key(KL_KEY_ESC, 0U) == 0, "Cancel goes back to the list");
