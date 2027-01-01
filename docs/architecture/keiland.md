@@ -1361,8 +1361,8 @@ letter to the bundled font. A word cut between two lines (`overflow-wrap`,
 word. In a control's text a caret between a lam and its alef stands at the
 middle of their one glyph. The caret between two runs stands at the end of the
 one with the lower level. The limits: where there is no bidirectional order
-(libkeiland's text, the terminal, the text editor, the titlebar, a canvas and
-SVG `<text>`) the letters run left to right, and libkeiland draws no forms;
+(libkeiland's text, the terminal, the text editor, the titlebar and SVG
+`<text>`) the letters run left to right, and libkeiland draws no forms;
 letters split between two elements or set apart by `::first-letter` are not
 joined to each other; the joining passes over the marks of U+0610 to U+06ED
 only, so a mark of U+08D3 to U+08FF, a left-to-right or right-to-left mark or a
