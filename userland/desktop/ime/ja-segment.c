@@ -12,7 +12,8 @@
  * dictionary, a verb or an adjective with its okurigana (ja-inflect.c),
  * する or 来る, a noun with する, an honorific word made by rule of お or ご
  * and a verb's continuative or a noun (お聞かせください, ご確認いただく), a
- * run of kana no dictionary knows, or a run of literals.  The split is
+ * run of kana no dictionary knows, or a run of literals.  An adnominal word
+ * (小さな, 大した) is a segment without particles.  The split is
  * found by dynamic programming from left to right, comparing the costs of
  * the ways to reach each place in this order: the fewest kana no dictionary
  * knows and one-kana nouns counted together (い 胃 and き 木 would otherwise
@@ -58,13 +59,15 @@ struct segment_cost {
 };
 
 /*
- * What one segment adds to a cost.
+ * What one segment adds to a cost, and whether its word is an adnominal
+ * one, which no particle follows.
  */
 struct segment_item {
 	unsigned int unknown;
 	unsigned int single;
 	unsigned int everyday;
 	unsigned int dictionary;
+	bool adnominal;
 };
 
 /*
@@ -106,6 +109,7 @@ static const struct segment_builtin segment_builtins[] = {
 static bool *segment_particle_table(const struct ja_text *text, size_t start);
 static bool segment_has_noun(const struct ja_lexicon *lexicon, const char *key, size_t length);
 static bool segment_is_everyday_noun(const struct ja_lexicon *lexicon, const char *key, size_t length);
+static bool segment_is_adnominal(const struct ja_lexicon *lexicon, const char *key, size_t length);
 static bool segment_headword_ends(const struct ja_lexicon *lexicon, const struct ja_text *text, const char *key, size_t stem_length, size_t stem_end, bool *ends, bool *everyday_ends);
 static void segment_entry_ends(const struct ja_lexicon *lexicon, const struct ja_dict_entry *entry, const struct ja_text *text, const char *key, size_t stem_length, size_t stem_end, bool *ends);
 static bool segment_candidate_fits(const struct ja_lexicon *lexicon, const struct ja_text *text, const char *key, size_t stem_length, size_t stem_end, enum ja_conjugation conjugation, size_t core_end);
@@ -233,6 +237,10 @@ ja_segment_split(
 			for (end = core_end; end <= text->unit_count; end++) {
 				if (!particles[core_end * row + end])
 					continue;
+
+				/* No particle follows an adnominal word. */
+				if (cores[core_end].adnominal && end != core_end)
+					break;
 
 				/* The cost of reaching the end through this segment. */
 				candidate = costs[position];
@@ -579,6 +587,50 @@ segment_is_everyday_noun(
 }
 
 /*
+ * Tells whether a reading is an adnominal word alone: the dictionaries have
+ * it, and no candidate of theirs is a word of another kind.
+ */
+static bool
+segment_is_adnominal(
+	const struct ja_lexicon *lexicon,
+	const char *key,
+	size_t length)
+{
+	enum ja_conjugation conjugation;
+	const struct ja_dict_entry *entry;
+	const char *word;
+	size_t word_length;
+	size_t position;
+	size_t i;
+	bool found;
+	bool more;
+
+	/* Reads the candidates of every dictionary that has the headword. */
+	found = false;
+	for (i = 0; i < lexicon->dict_count; i++) {
+		entry = ja_dict_find(lexicon->dicts[i], key, length);
+		if (entry == NULL)
+			continue;
+
+		/* One candidate of another kind makes it a noun. */
+		position = 0;
+		for (;;) {
+			more = ja_dict_next_conjugated(entry, &position, &word, &word_length, &conjugation);
+			if (!more)
+				break;
+
+			if (conjugation != JA_CONJUGATION_ADNOMINAL)
+				return false;
+
+			found = true;
+		}
+	}
+
+	/* Every candidate there is, if any, is an adnominal word. */
+	return found;
+}
+
+/*
  * Marks where the okurigana of a verb's or an adjective's headword can end
  * after its stem, in every dictionary that has the headword, and apart
  * from them where it can end in a supplement (a dictionary before the
@@ -636,7 +688,7 @@ segment_entry_ends(
 	bool *ends)
 {
 	enum ja_conjugation conjugation;
-	bool named[JA_CONJUGATION_SURU + 1];
+	bool named[JA_CONJUGATION_ADNOMINAL + 1];
 	const char *word;
 	size_t word_length;
 	size_t position;
@@ -957,6 +1009,7 @@ segment_cores(
 	size_t i;
 	bool found;
 	bool everyday;
+	bool adnominal;
 	bool no_word;
 	uint32_t first;
 
@@ -977,6 +1030,7 @@ segment_cores(
 		run_end++;
 
 	/* Kana no dictionary knows, any number of them. */
+	memset(&item, 0, sizeof(item));
 	for (end = start + 1U; end <= run_end; end++) {
 		item.unknown = (unsigned int)(end - start);
 		item.single = 0;
@@ -1052,7 +1106,14 @@ segment_cores(
 		if (everyday)
 			item.everyday = (unsigned int)length;
 		item.dictionary = (unsigned int)length;
+		adnominal = segment_is_adnominal(lexicon, text->bytes + text->offsets[start], key_length);
+		item.adnominal = adnominal;
 		segment_item_better(&cores[start + length], &valid[start + length], &item);
+
+		/* An adnominal word has no form of する. */
+		item.adnominal = false;
+		if (adnominal)
+			continue;
 
 		/* The noun with a form of する (勉強します), everyday as the noun is. */
 		memset(ends, 0, sizeof(ends));
@@ -1173,6 +1234,7 @@ segment_add_entry(
 	size_t suffix_length,
 	struct ja_segment *segment)
 {
+	enum ja_conjugation conjugation;
 	const char *word;
 	size_t word_length;
 	size_t position;
@@ -1181,9 +1243,13 @@ segment_add_entry(
 	/* Walks the entry's candidates. */
 	position = 0;
 	for (;;) {
-		more = ja_dict_next_candidate(entry, &position, &word, &word_length);
+		more = ja_dict_next_conjugated(entry, &position, &word, &word_length, &conjugation);
 		if (!more)
 			break;
+
+		/* No particle follows an adnominal word. */
+		if (conjugation == JA_CONJUGATION_ADNOMINAL && suffix_length != 0U)
+			continue;
 
 		segment_add_joined(segment, word, word_length, suffix, suffix_length);
 	}

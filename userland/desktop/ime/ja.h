@@ -150,7 +150,9 @@ struct ja_text {
 /*
  * How a verb's or an adjective's candidate conjugates, as the candidate's
  * SKK annotation says (たべr /食べ;一段/, かえr /帰;五段/変え;一段/), or that
- * a noun is written for the forms of する alone (きしゃs /帰社;サ変/).
+ * a noun is written for the forms of する alone (きしゃs /帰社;サ変/), or
+ * that it is an adnominal word, which stands before a noun, never changes
+ * and takes no particle (ちいさな /小さな;連体詞/).
  *
  * The supplement writes a verb's stem with every kana that does not
  * change, so that its headword letter is the row of the kana that
@@ -163,7 +165,8 @@ enum ja_conjugation {
 	JA_CONJUGATION_GODAN,
 	JA_CONJUGATION_ICHIDAN,
 	JA_CONJUGATION_ADJECTIVE,
-	JA_CONJUGATION_SURU
+	JA_CONJUGATION_SURU,
+	JA_CONJUGATION_ADNOMINAL
 };
 
 /*
