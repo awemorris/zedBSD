@@ -1618,7 +1618,8 @@ dom_input_type_selects(
  * attribute or comes back from it as the two types' value modes say, a value
  * of the control's own is sanitized as the new type does, a radio button
  * takes the check of its group and the selection starts over for a type that
- * gains one.  The caller roots the element.  Returns 0 or ENOMEM.
+ * gains one.  The user's edits so far are no change to tell of as the focus
+ * leaves (as in Chromium).  The caller roots the element.  Returns 0 or ENOMEM.
  */
 int
 dom_input_type_changed(
@@ -1666,6 +1667,13 @@ dom_input_type_changed(
 	/* A type that has a selection where the one before had none starts it at the start. */
 	if (control != NULL && !dom_input_type_selects(old_type) && dom_input_type_selects(type))
 		dom_control_collapse(control, 0);
+
+	/* A change is told of what the user edits from here on. */
+	if (control != NULL && control->edited) {
+		status = dom_control_value(element, &control->unedited);
+		if (status != 0)
+			return status;
+	}
 
 	/* What is drawn and the date fields follow the new type. */
 	dom_note_change(&element->node, DOM_CHANGE_STATE, NULL, NULL);
