@@ -1399,6 +1399,8 @@ uint16_t *vm_string_units_mutable(struct vm_string *string);
  *
  * It is the one bound of such nesting.  Returns 0 when there is room, and
  * VM_THROWN with a RangeError when there is none (vm_stack_look).
+ * The frame address and the stack base are only subtracted, to give a count of
+ * bytes: nothing is read from memory at either address.
  */
 static PORTABLE_ALWAYS_INLINE int
 vm_stack_step(

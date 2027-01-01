@@ -119,6 +119,8 @@ vm_stack_check(
  * Returns 0 when there is (or when no stack base is known), and VM_THROWN
  * with a RangeError when the distance from the heap's stack base is past
  * the budget, or when the pins of the running functions have no more room.
+ * The frame address and the stack base are only subtracted, to give a count of
+ * bytes: nothing is read from memory at either address.
  */
 PORTABLE_NOINLINE int
 vm_stack_look(

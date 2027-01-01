@@ -25,9 +25,6 @@
 #include <stdio.h>
 #include <string.h>
 
-/* The deepest nesting of expressions and statements parsed (deeper is an error, not a crash). */
-#define PARSER_DEPTH_MAX	1000U
-
 /* How many stack checks (about one for each operand) a parse that may be stopped goes on between two times it asks. */
 #define PARSER_STOP_STEPS	2048U
 
@@ -852,25 +849,8 @@ js_text_equal(
 }
 
 /*
- * Counts one more level of nesting; too deep a source is an error, not a
- * stack overflow.
- */
-void
-js_enter(
-	struct js_parser *parser)
-{
-	/* The limit by count. */
-	parser->depth++;
-	if (parser->depth > PARSER_DEPTH_MAX)
-		parser_fail_deep(parser);
-
-	/* The limit by the stack used, which a level may take much of. */
-	js_check_stack(parser);
-}
-
-/*
- * Fails the parse when it has used the C stack it may use: for the
- * recursions that are not counted as nesting (a row of prefix operators).
+ * Fails the parse when it has used the C stack it may use: a source that
+ * nests too deeply is an error, not a stack overflow.
  * Every statement and every operand of an expression passes here, so a parse
  * that may be stopped is asked about here too.
  */
@@ -909,17 +889,6 @@ parser_check_stop(
 	/* The entry tells a parse that was stopped from one that failed. */
 	parser->stopped = 1;
 	longjmp(parser->failure, 1);
-}
-
-/*
- * Counts one level of nesting less.
- */
-void
-js_leave(
-	struct js_parser *parser)
-{
-	/* One level out. */
-	parser->depth--;
 }
 
 /*
