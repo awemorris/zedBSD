@@ -246,6 +246,12 @@ int view_front_drag_end(struct browser_view *view, unsigned action);
 int view_front_wheel(struct browser_view *view, float x, float y, float delta_x, float delta_y, uint32_t modifiers, int notify);
 int view_front_touch(struct browser_view *view, int kind, uint32_t contact, float x, float y, uint32_t modifiers);
 int view_front_touch_tap(struct browser_view *view, uint32_t contact, float x, float y, int button, uint32_t modifiers);
+/* A step of the program's scroll gesture: it begins (a touch pad's, in the last), moves its scroller, ends, or ends at a velocity. */
+#define FRONT_GESTURE_BEGIN	0
+#define FRONT_GESTURE_BY	1
+#define FRONT_GESTURE_END	2
+#define FRONT_GESTURE_RELEASE	3
+#define FRONT_GESTURE_BEGIN_PAD	4
 int view_front_scroll_gesture(struct browser_view *view, int step, uint32_t gesture, float x, float y, float dx, float dy);
 int view_front_key(struct browser_view *view, const char *key, const char *code, const char *text, int pressed, int repeat, uint32_t modifiers);
 int view_front_focus(struct browser_view *view, int focused);

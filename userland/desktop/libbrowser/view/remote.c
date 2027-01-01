@@ -8395,10 +8395,13 @@ remote_gesture(
 	const struct remote_entry *entry,
 	const struct page_pointer *pointer)
 {
+	struct page_pointer turn;
 	struct page *page;
 	struct dom_node *scroller;
 	int moved_x;
 	int moved_y;
+	int left;
+	int canceled;
 
 	/* The beginning. */
 	page = remote->own;
@@ -8419,6 +8422,20 @@ remote_gesture(
 		if (pointer->delta_x != 0.0 || !moved_y)
 			remote_gesture_stopped(remote, entry->contact, pointer->delta_x, moved_y ? 0.0 : pointer->delta_y);
 		return;
+	}
+
+	/* The page hears of a touch pad's move, or gets it as a turn of the wheel. */
+	if (page->pad_gesture == entry->contact && entry->touch == REMOTE_SCROLL_BY) {
+		left = page_pad_move(page, pointer->delta_x, pointer->delta_y, &turn);
+		if (page->pad_turns) {
+			if (left)
+				remote_wheel(remote, &turn, page->pad_still);
+			return;
+		}
+
+		/* One of a scroller's only tells it. */
+		if (left)
+			(void)page_wheel_event(page, &turn, 0, &canceled);
 	}
 
 	/* The rest is of the gesture that has a scroller here; without one, a move is at its end. */
@@ -8481,6 +8498,7 @@ remote_gesture_begin(
 	int blank;
 	int moves;
 	int picks;
+	int stopped;
 	int there;
 	int error;
 
@@ -8490,11 +8508,24 @@ remote_gesture_begin(
 	memset(&state, 0, sizeof(state));
 	(void)page_layout_current(page);
 	page->picker_gesture = 0U;
-	picks = page_picker_scroll_range(page, pointer, &state);
+
+	/* The page hears of a touch pad's first move, and may stop it: its moves are turns of the wheel then. */
+	stopped = 0;
+	if (pointer->pad) {
+		(void)page_pad_begin(page, entry->contact, pointer, 1);
+		page->pad_still = entry->still;
+		stopped = page->pad_turns;
+		(void)page_layout_current(page);
+	}
+
+	/* The scroller, or an open list. */
+	picks = 0;
+	if (!stopped)
+		picks = page_picker_scroll_range(page, pointer, &state);
 	error = 0;
-	if (!picks)
+	if (!picks && !stopped)
 		error = page_input_target_at(page, pointer->x, pointer->y, 0, &target, &blank);
-	if (!picks && error == 0) {
+	if (!picks && !stopped && error == 0) {
 		if (target != NULL && dom_element_is(target, DOM_NS_HTML, DOM_TAG_AREA))
 			target = page_hit_node(page, pointer->x, pointer->y, &offset_x, &offset_y);
 		if (target != NULL)
@@ -8509,7 +8540,7 @@ remote_gesture_begin(
 	}
 
 	/* A root element that keeps the scroll makes the gesture the frame's, with its document unless the iframe keeps it still. */
-	there = scroller != NULL || picks;
+	there = scroller != NULL || picks || stopped;
 	if (!there) {
 		there = page_scroll_root_kept(page, pointer->delta_x, pointer->delta_y);
 		if (there && !entry->still)

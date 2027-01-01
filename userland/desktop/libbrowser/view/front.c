@@ -2892,7 +2892,7 @@ front_loop(
 				(void)view_focus_settle(front->view);
 
 				/* A finger that went down or a scroll gesture that began has an answer the program waits for. */
-				if (item->kind == FRONT_TOUCH || (item->kind == FRONT_SCROLL_GESTURE && item->number == 0))
+				if (item->kind == FRONT_TOUCH || (item->kind == FRONT_SCROLL_GESTURE && (item->number == FRONT_GESTURE_BEGIN || item->number == FRONT_GESTURE_BEGIN_PAD)))
 					answering = 1;
 
 				/* An input run waits for the next committed frame; the oldest of them is the one the frame's wait is measured from. */
@@ -3307,6 +3307,8 @@ front_execute(
 	case FRONT_SCROLL_GESTURE:
 		if (item->number == 0)
 			error = browser_view_scroll_begin(view, (uint32_t)item->sequence, (float)item->x, (float)item->y, (float)item->dx, (float)item->dy);
+		else if (item->number == FRONT_GESTURE_BEGIN_PAD)
+			error = browser_view_scroll_begin_pad(view, (uint32_t)item->sequence, (float)item->x, (float)item->y, (float)item->dx, (float)item->dy);
 		else if (item->number == 1)
 			error = browser_view_scroll_by(view, (uint32_t)item->sequence, (float)item->dx, (float)item->dy);
 		else if (item->number == 2)
@@ -4332,7 +4334,7 @@ front_input_demand(
 		return 1;
 	case FRONT_SCROLL_GESTURE:
 		/* A gesture's beginning and its moves ask for an answer; its end and its release do not. */
-		return item->number == 0 || item->number == 1;
+		return item->number == FRONT_GESTURE_BEGIN || item->number == FRONT_GESTURE_BEGIN_PAD || item->number == FRONT_GESTURE_BY;
 	case FRONT_TOUCH:
 		/* A finger's going down and its lifting ask for an answer; its moves and its being taken away do not. */
 		return item->number == BROWSER_TOUCH_DOWN || item->number == BROWSER_TOUCH_UP;
