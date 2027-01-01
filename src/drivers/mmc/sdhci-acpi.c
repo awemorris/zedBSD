@@ -348,12 +348,16 @@ watch_empty_slots(
 			(void)kern_device_unmap(registers, empty->length);
 			continue;
 		}
+
+		/* The unit is the slot's from now on. */
 		state->unit_count++;
 
 		/* The watcher brings up a card put into the slot later. */
 		error = watch_slot(empty->config.unit, NULL, empty->path);
 		if (error != 0)
 			continue;
+
+		/* Says which disk a card put into the slot becomes. */
 		kern_logf_debug(KERN_LOG_CLASS_STORAGE,
 				"sdhci-acpi: %s at 0x%llx has no card, watched as mmcblk%u\n",
 				empty->path,

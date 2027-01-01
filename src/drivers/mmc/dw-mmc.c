@@ -545,9 +545,9 @@ struct dw_mmc_command {
  * One controller and the card in its slot.
  *
  * A unit is claimed by an attach, or by drv_dw_mmc_attach_empty() for a slot
- * without a card, and kept for the life of the system.  It
- * keeps the glue's description, so that the slot can be brought up again as
- * a new disk after its card was taken out.
+ * without a card, and kept for the life of the system.  It keeps the glue's
+ * description, so that the slot can be brought up again as a new disk after
+ * its card was taken out.
  * Its lock serializes the commands once the disk is published, since the
  * controller has one set of command registers; before that only the
  * attach touches it.
