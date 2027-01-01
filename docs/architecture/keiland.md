@@ -2134,6 +2134,21 @@ callbacks only remember what was asked; the round of the window's loop draws
 the bar over the frames and calls the view's find functions once for what
 happened since the last one.
 
+## libbrowser: views that load at once
+
+Every http and https request of every view goes through the instance's loader,
+whatever the view's `enum browser_fetch` says; only files, `data:` and `blob:`
+URLs are read where they are asked for. The value says who waits. In a view of
+`BROWSER_FETCH_AT_ONCE` the calls that start a load (`browser_view_load`,
+`browser_view_go`, `browser_view_open`, and `browser_view_process` for a
+navigation a script made) return once the document is shown or has failed
+(`view_arrive` in `view/view.c`). What the document embeds arrives while
+`browser_view_settle` runs: the page's clock goes from timer to timer while
+nothing is on its way, and by the time really waited while something is. A
+request that never ends holds a settle for a bounded time. The timers then run
+on to the budget, the page is laid out, and the settle reports `ETIMEDOUT` with
+the page ready to be drawn.
+
 ## libbrowser: dedicated workers
 
 A dedicated worker (`userland/desktop/libbrowser/view/worker.c`) is a thread

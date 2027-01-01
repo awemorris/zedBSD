@@ -145,6 +145,9 @@
 /* How long work under way (a fetch, a frame's load) keeps a settle of a view of its own threads past its budget, in milliseconds. */
 #define VIEW_SETTLE_NETWORK_MS	30000.0
 
+/* How many milliseconds a load at once waits for its document, longer than the loader lets one of its requests take (view_arrive). */
+#define VIEW_ARRIVE_MS	90000U
+
 /* The largest budget, in milliseconds, that a headless settle accepts. */
 #define VIEW_SETTLE_BUDGET_MAX	3600000.0
 
@@ -794,6 +797,10 @@ struct browser_view {
 	 */
 	struct wb_instance_blob *opened_blob;
 	int opening;
+
+	/* The errno value the last load failed with, 0 since a load began (view_failed, view_arrive). */
+	int load_error;
+
 	/* Set by view_load_blob when the Blob went to the downloads, so that view_open_page says the load became one. */
 	int blob_downloaded;
 	/* The header lines of the document that arrived last (one "Name: value" and LF each), which its Content-Security-Policies are read from when its page is made (NULL for none). */
@@ -1032,6 +1039,7 @@ static int view_update_page(struct browser_view *view);
 static int view_update_content(struct browser_view *view);
 static int view_verify_followed(struct browser_view *view);
 static int view_renew_scene(struct browser_view *view);
+static int view_arrive(struct browser_view *view);
 static int view_settle_network(struct browser_view *view, uint64_t deadline, int arrival);
 static void view_over_settle(struct browser_view *view);
 static int view_over_timeout(const struct browser_view *view);
@@ -1330,16 +1338,6 @@ browser_view_create(
 		wb_mutex_destroy(&made->render_lock);
 		free(made);
 		return error;
-	}
-
-	/* A view that reads every page at once needs no loader; the instance counts it among its views. */
-	if (made->fetch == BROWSER_FETCH_AT_ONCE) {
-		instance->view_count++;
-		*view = made;
-
-		/* A view of the caller's thread has no place in the window registry, so the number is given back. */
-		browser_open_drop(instance, options->window_number);
-		return 0;
 	}
 
 	/* The loader of the http and https pages and images, with the instance's cookies, which wakes the program when it has news. */
@@ -1664,6 +1662,8 @@ browser_view_load(
 		view->navigation_program = 0;
 	}
 	wb_buffer_release(&path);
+	if (error == 0)
+		error = view_arrive(view);
 	if (error != 0)
 		return error;
 
@@ -1852,6 +1852,8 @@ browser_view_go(
 	/* A reload loads the step shown again. */
 	if (steps == 0) {
 		error = view_step_go(view, view->history_index, 0);
+		if (error == 0)
+			error = view_arrive(view);
 		if (error != 0)
 			return error;
 
@@ -1888,6 +1890,8 @@ browser_view_go(
 
 	/* The step that holds the entry. */
 	error = view_step_go(view, index, entry);
+	if (error == 0)
+		error = view_arrive(view);
 	if (error != 0)
 		return error;
 
@@ -2635,8 +2639,9 @@ browser_view_process(
 		return;
 	}
 
-	/* The round of work, then the navigation's marks the page reached in it. */
+	/* The round of work, with a load its scripts asked for (a failure was told), then the navigation's marks the page reached in it. */
 	view_process_round(view);
+	(void)view_arrive(view);
 	view_over_settle(view);
 	if (view->page != NULL)
 		vm_pin_round_end(view->page->heap);
@@ -9410,9 +9415,11 @@ view_navigate(
     const struct bind_post *post)
 {
 	struct page *page;
-	int background;
 	int remote;
 	int error;
+
+	/* No load of this view failed yet since this one began. */
+	view->load_error = 0;
 
 	/* The document after the blank page a view begins with takes its place. */
 	view_blank_step(view, &step, &history_index);
@@ -9439,16 +9446,9 @@ view_navigate(
 		return 0;
 	}
 
-	/* Whether an http or https page is fetched without blocking: never without a loader, the first one only when asked. */
+	/* An http or https page is fetched; the page shown stays until it arrives (view_arrive waits for it, in a view that loads at once). */
 	remote = page_net_is_remote(path);
-	background = 0;
-	if (remote && view->loader != NULL) {
-		if (view->page != NULL || view->fetch == BROWSER_FETCH_BACKGROUND)
-			background = 1;
-	}
-
-	/* Such a page is fetched; the page shown stays until it arrives. */
-	if (background) {
+	if (remote) {
 		error = view_start_load(view, path, step, history_index, referrer, policy, initiator);
 		if (error != 0)
 			return error;
@@ -13963,6 +13963,48 @@ view_verify_followed(
 }
 
 /*
+ * Waits for the document on its way, in a view of the caller's thread that
+ * loads at once (BROWSER_FETCH_AT_ONCE, and the first page of
+ * BROWSER_FETCH_DEFAULT), so that the program's call ends with the page
+ * shown.  What the page embeds is not waited for: browser_view_settle does.
+ * Not called from a callback of the loader nor from a page's script.  Reports
+ * 0 (also when nothing is waited for), why the load failed, or ETIMEDOUT.
+ */
+static int
+view_arrive(
+	struct browser_view *view)
+{
+	uint64_t deadline;
+	uint32_t serial;
+	int loading;
+	int error;
+
+	/* A view that goes on while it fetches, or whose threads do. */
+	if (view->fetch == BROWSER_FETCH_BACKGROUND || view->front != NULL)
+		return 0;
+	if (view->fetch == BROWSER_FETCH_DEFAULT && view->page != NULL)
+		return 0;
+
+	/* No document is on its way: one that failed at once was told. */
+	loading = view_page_loading(view, &serial);
+	if (!loading)
+		return 0;
+
+	/* The document, for as long as its own requests may take. */
+	deadline = view_clock() + VIEW_ARRIVE_MS;
+	error = view_settle_network(view, deadline, 1);
+	if (error != 0)
+		return error;
+
+	/* Why it did not come. */
+	if (view->load_error != 0)
+		return view->load_error;
+
+	/* Succeeded: the document is shown, or brought no page. */
+	return 0;
+}
+
+/*
  * Runs the loader (the headless modes): waits for its news (its network
  * thread times its requests out), then runs the callbacks of the requests
  * that ended, which may start others.  With arrival set it ends once no
@@ -14354,6 +14396,8 @@ view_failed(
 	int error,
 	const char *reason)
 {
+	/* Kept for the call that waits for the load (view_arrive), and told to the program. */
+	view->load_error = error;
 	view_tell_load(view, BROWSER_LOAD_FAILED, url, error, reason);
 }
 
@@ -16739,6 +16783,8 @@ browser_view_open(
 		error = view_navigate(view, wb_buffer_string(&path), VIEW_STEP_NEW, view->history_index, referrer, NET_REFERRER_UNSAFE_URL, request->opener_origin, NULL);
 	view->opening = 0;
 	wb_buffer_release(&path);
+	if (error == 0)
+		error = view_arrive(view);
 	return error;
 }
 

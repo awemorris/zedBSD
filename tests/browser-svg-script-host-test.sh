@@ -18,7 +18,7 @@ mkdir -p "$work" || exit 1
 work=$(cd "$work" && pwd)
 
 "$python" -I - "$work" "$browser" <<'PY'
-import subprocess, sys, threading, urllib.parse
+import subprocess, sys, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 work, browser = sys.argv[1], sys.argv[2]
@@ -234,6 +234,9 @@ CASES = {
 # The pages whose frames read documents from the server: they load on the threads.
 THREADS = {"/xml-frames"}
 
+# The second of two files a page asks for together, answered after the first: each script runs as its file arrives.
+SECOND = {"/parsed-xlink.js", "/dyn-xlink.js"}
+
 # The files a page must not ask for.
 FORBIDDEN = {
     "/pictures": ["/picture.js", "/picture-module.js", "/picture-html.js"],
@@ -279,6 +282,8 @@ class Handler(BaseHTTPRequestHandler):
         else:
             body = "console.log('ran %s')" % self.path[1:].split(".")[0]
         payload = body.encode("utf-8")
+        if self.path in SECOND:
+            time.sleep(0.2)
         self.send_response(200)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(payload)))

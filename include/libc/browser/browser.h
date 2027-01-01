@@ -369,8 +369,9 @@ enum browser_policy {
 /*
  * How a view fetches its http and https pages and images: the first page
  * at once and the rest without blocking (the default, a window's), every
- * one at once (the program waits in each load and each layout), or every
- * one without blocking, the first page too (the program settles the view).
+ * page at once (the program waits in each load, and browser_view_settle
+ * waits for what the page embeds), or every one without blocking, the first
+ * page too (the program settles the view).
  */
 enum browser_fetch {
 	BROWSER_FETCH_DEFAULT,
