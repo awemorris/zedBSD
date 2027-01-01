@@ -2314,9 +2314,9 @@ block_max_width_free(
 		return 0;
 	if (box->style->display != CSS_DISPLAY_BLOCK && box->style->display != CSS_DISPLAY_LIST_ITEM)
 		return 0;
-	if (box->parent->kind != LAYOUT_BLOCK || box->parent->children_inline)
-		return 0;
 	display = box->parent->style->display;
+	if ((box->parent->kind != LAYOUT_BLOCK && display != CSS_DISPLAY_TABLE_CELL) || box->parent->children_inline)
+		return 0;
 
 	/* An item of a column flex container that does not wrap is a block in the flow of the container's width. */
 	if ((display == CSS_DISPLAY_FLEX || display == CSS_DISPLAY_INLINE_FLEX) &&

@@ -3618,12 +3618,14 @@ flex_shrink(
 	layout_unit missing;
 	layout_unit initial;
 	layout_unit share;
+	layout_unit target;
+	int64_t total_violation;
 	float factor;
 	float total;
 	float weight;
 	size_t index;
 	size_t round;
-	int violated;
+	int sign;
 
 	/* Inflexible items and bases below a minimum keep their hypothetical size. */
 	initial = 0;
@@ -3679,29 +3681,37 @@ flex_shrink(
 		if (factor < 1.0f && (layout_unit)((float)initial * factor) < missing)
 			missing = (layout_unit)((float)initial * factor);
 
-		/* Each other item's part of the missing space; the ones below their minimums are held and frozen. */
-		violated = 0;
+		/* Each other item's part of the missing space, held within its limits. */
+		total_violation = 0;
 		for (index = 0; index < count; index++) {
 			if (items[index].frozen)
 				continue;
 			weight = items[index].box->style->flex_shrink * (float)items[index].base;
 			share = (layout_unit)((float)missing * weight / total);
-			items[index].size = items[index].base - share;
+			target = items[index].base - share;
+			items[index].size = target;
+			items[index].violation = 0;
 			if (items[index].size < items[index].minimum) {
 				items[index].size = items[index].minimum;
-				items[index].frozen = 1;
-				violated = 1;
+				items[index].violation = 1;
 			}
 			if (items[index].maximum >= 0 && items[index].size > items[index].maximum) {
 				items[index].size = items[index].maximum;
-				items[index].frozen = 1;
-				violated = 1;
+				items[index].violation = -1;
 			}
+			total_violation += (int64_t)items[index].size - target;
 		}
 
-		/* No item held: the sizes stand. */
-		if (!violated)
+		/* The items held on both sides leave as much as they take: the sizes stand. */
+		if (total_violation == 0)
 			return;
+
+		/* Only the ones held at the side that weighs more are frozen: the others may end within their limits. */
+		sign = total_violation > 0 ? 1 : -1;
+		for (index = 0; index < count; index++) {
+			if (!items[index].frozen && items[index].violation == sign)
+				items[index].frozen = 1;
+		}
 	}
 }
 

@@ -1014,6 +1014,9 @@ layout_shrink_to_fit(
 			content = minimum;
 		if (content > most)
 			content = most;
+
+		/* That measurement resolved the box's percentages against no room: they are of its containing block's again. */
+		layout_box_model(box, room);
 	}
 
 	/* An aspect-ratio carries a minimum (or maximum) height over to the width. */
