@@ -55,10 +55,12 @@ for the advertised prefixes, the default route, and name servers (RDNSS)
 and search domains (DNSSL) that it merges after existing entries in
 .BR /etc/resolv.conf ,
 removing them when their lifetimes end or the link goes down.
-Comment lines there that start with
-.B "# networkd"
+Comment lines there of the forms
+.BI "# networkd dns " server
+and
+.BI "# networkd search " domain...
 name the entries it added, so that after a restart it takes out those an
-earlier run left.
+earlier run left; any other comment line is kept.
 The name servers and search domains of DHCPv6 follow them in the same way.
 .PP
 It also manages Wi-Fi: scanning, connecting and the saved networks, and

@@ -34,6 +34,7 @@ static char resolver6_plain[RESOLVCONF_FILE_MAX + 1U];
 static char resolver6_merged[RESOLVCONF_FILE_MAX + 1024U];
 
 static int resolver6_unmark(const char *current, size_t length, size_t *plain_length, struct resolvconf_part *owned);
+static int resolver6_names_entry(const char *line);
 static int resolver6_mark(const struct resolvconf_part *owned, char *output, size_t capacity);
 
 /*
@@ -173,6 +174,7 @@ resolver6_unmark(
 	size_t text;
 	size_t used;
 	int differs;
+	int marked;
 
 	/* Refuses a file longer than the one the resolver's writers take. */
 	memset(owned, 0, sizeof(*owned));
@@ -191,28 +193,34 @@ resolver6_unmark(
 		if (end != NULL)
 			size = (size_t)(end - (current + offset)) + 1U;
 
-		/* Whether it starts as a mark does. */
-		differs = 1;
-		if (size >= prefix)
-			differs = memcmp(current + offset, RESOLVER6_MARK, prefix);
+		/* What follows the start of a mark, without the newline; nothing in a line that is too short or too long for one. */
+		line[0] = '\0';
+		text = size;
+		if (end != NULL)
+			text--;
+		if (text >= prefix && text - prefix < sizeof(line)) {
+			memcpy(line, current + offset + prefix, text - prefix);
+			line[text - prefix] = '\0';
+		}
 
-		/* Any other line is kept as it is. */
-		if (differs != 0) {
+		/* Whether it is a mark: it starts as one and names an entry as networkd writes it. */
+		marked = 0;
+		if (line[0] != '\0') {
+			differs = memcmp(current + offset, RESOLVER6_MARK, prefix);
+			if (differs == 0)
+				marked = resolver6_names_entry(line);
+		}
+
+		/* Any other line, a comment about networkd too, is kept as it is. */
+		if (!marked) {
 			memcpy(resolver6_plain + used, current + offset, size);
 			used += size;
 			offset += size;
 			continue;
 		}
 
-		/* What the mark names, without the newline; one too long names nothing. */
-		text = size - prefix;
-		if (end != NULL)
-			text--;
-		if (text < sizeof(line)) {
-			memcpy(line, current + offset + prefix, text);
-			line[text] = '\0';
-			resolvconf_part_line(owned, line);
-		}
+		/* The entry is networkd's. */
+		resolvconf_part_line(owned, line);
 
 		/* The next line. */
 		offset += size;
@@ -222,6 +230,32 @@ resolver6_unmark(
 	resolver6_plain[used] = '\0';
 	*plain_length = used;
 	return 0;
+}
+
+/* Tells whether the rest of a mark names an entry in the form networkd writes: "dns" and one server, or "search" and domains. */
+static int
+resolver6_names_entry(
+	const char *line)
+{
+	size_t length;
+	int differs;
+
+	/* A server, which is one word. */
+	differs = strncmp(line, "dns ", 4);
+	if (differs == 0) {
+		length = strcspn(line + 4, " \t");
+		if (length == 0U || line[4U + length] != '\0')
+			return 0;
+		return 1;
+	}
+
+	/* The search list. */
+	differs = strncmp(line, "search ", 7);
+	if (differs != 0 || line[7] == '\0')
+		return 0;
+
+	/* Succeeded: it names domains. */
+	return 1;
 }
 
 /*
