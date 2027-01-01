@@ -21,7 +21,9 @@
  * Truncates are also run with writes and flushes of the disk that fail, at
  * every place where a run of them can start.  Whatever fails, the next mount
  * has to show one of the two lengths, with a chain that holds all of it, and
- * the clusters of the file must not have been given to another one.
+ * the clusters of the file must not have been given to another one.  A volume
+ * that still takes writes stores the length the open file has, which is the old
+ * one after a truncate that failed, and has lost no cluster.
  *
  * Renames are run with any two accesses of the disk that fail, both when a
  * failed write has reached the volume and when it has not.  After a rename
@@ -34,16 +36,16 @@
  * a create and an unlink fail in between.  So is the dot-dot record of a moved
  * directory, and the move is taken back.  When that record still cannot be
  * written while a replaced name has to be put back, the volume stops and
- * reports the loss once.
+ * reports the loss once.  Each volume that stops taking writes is logged once.
  *
- * The power is also cut in the middle of renames, truncates and removals: after
- * every flush of the disk, with every choice of the writes that came since, as
- * a cache may write them in any order.  A file that is replaced is then whole,
- * as the old one or as the new one, and no cluster belongs to two names.  That
- * holds too when the new one is written just before the rename, with no sync in
- * between.  What
- * a rename moves is never lost where nothing is replaced; there two names can
- * still be left on one chain.  With -v the counts of each case are printed.
+ * The power is also cut in the middle of renames, truncates and removals, and
+ * of a growth whose record the disk says it could not write: after every flush
+ * of the disk, with every choice of the writes that came since, as a cache may
+ * write them in any order.  A file that is replaced is then whole, as the old
+ * one or as the new one, and no cluster belongs to two names.  That holds too
+ * when the new one is written just before the rename, with no sync in between.
+ * What a rename moves is never lost where nothing is replaced; there two names
+ * can still be left on one chain.  With -v the counts of each case are printed.
  *
  * A name is also looked up, removed and renamed in other spellings than the
  * one it was made with, on a volume with two names that differ in case alone
@@ -153,6 +155,9 @@ static int recording;
 /* Whether the counts of the power cuts are printed. */
 static int verbose;
 
+/* How many times the driver has logged that a volume takes no more writes. */
+static unsigned stop_reports;
+
 /* What is tested now, and how many checks did not hold. */
 static const char *width;
 static unsigned failures;
@@ -188,7 +193,7 @@ int disk_sector_supported(const struct disk *disk) { (void)disk; return 0; }
 void io_stats_record(unsigned kind, uint64_t bytes) { (void)kind; (void)bytes; }
 void *kern_malloc(size_t size) { return malloc(size); }
 void kern_free(void *memory) { free(memory); }
-void kern_logf(const char *format, ...) { (void)format; }
+void kern_logf(const char *format, ...) { stop_reports += strstr(format, "the volume refuses writes until") != NULL; }
 int mutex_init(struct mutex *mutex, enum lock_rank rank, const char *name) { (void)mutex; (void)rank; (void)name; return 0; }
 void mutex_lock(struct mutex *mutex) { (void)mutex; }
 void mutex_unlock(struct mutex *mutex) { (void)mutex; }
@@ -929,6 +934,9 @@ failing_truncate(const struct layout *layout, size_t old_size, size_t new_size)
 	uint8_t *kept;
 	size_t kept_length;
 	size_t unit;
+	size_t held_size;
+	uint32_t free_before;
+	uint32_t wanted_free;
 	unsigned before;
 	unsigned from;
 	unsigned count;
@@ -950,6 +958,7 @@ failing_truncate(const struct layout *layout, size_t old_size, size_t new_size)
 	if (kept == NULL)
 		must("the volume's copy", ENOMEM);
 	memcpy(kept, image, kept_length);
+	free_before = free_clusters(layout, 0);
 
 	/* Every length of a run of failures starts at every step, until none is hit. */
 	for (count = 0; count < sizeof(counts) / sizeof(counts[0]); count++) {
@@ -961,6 +970,7 @@ failing_truncate(const struct layout *layout, size_t old_size, size_t new_size)
 				mounted = mount_volume();
 				file = open_file("cut.bin", 0);
 				other = open_file("other.bin", 0);
+				stop_reports = 0;
 				fail_steps(from, counts[count], lands);
 				error = truncate_file(file, (off_t)new_size);
 				if (injected == 0)
@@ -982,17 +992,33 @@ failing_truncate(const struct layout *layout, size_t old_size, size_t new_size)
 				inode_release(other->f_inode);
 				free(other);
 
+				/* One failure alone never stops the volume, and a stop is logged once. */
+				if (counts[count] == 1)
+					check_number("failing disk: volume stopped", written == -EROFS, 0);
+				check_number("failing disk: stops logged", stop_reports, written == -EROFS);
+
 				/* A volume that does has equal tables, and the open file is whole. */
 				if (written != -EROFS) {
 					check_number("failing disk: other file", (uint64_t)written, 4U * unit);
 					check_number("failing disk: tables differ", memcmp(table_bytes(layout, 0, 0), table_bytes(layout, 1, 0), layout->fat_sectors * 512U) != 0, 0);
 					check_content("failing disk: open file", file, old_size, (size_t)size_of(file->f_inode));
 				}
+				held_size = (size_t)size_of(file->f_inode);
 				(void)file->f_ops->close(file);
 				inode_release(file->f_inode);
 				free(file);
 				(void)fat_filesystem_type.sync(mounted);
 				check_stored("failing disk: stored later", "cut.bin", old_size, new_size);
+
+				/* A volume that takes writes stores the size the file had in memory, and no cluster is lost. */
+				if (written != -EROFS) {
+					if (error != 0)
+						check_number("failing disk: size in memory", held_size, old_size);
+					check_number("failing disk: stored as in memory", stored_size("cut.bin"), held_size);
+					wanted_free = free_before + (uint32_t)((old_size + unit - 1U) / unit);
+					wanted_free -= 4U + (uint32_t)((held_size + unit - 1U) / unit);
+					check_number("failing disk: free clusters", free_clusters(layout, 0), wanted_free);
+				}
 				unmount_volume(mounted);
 				if (failures != before)
 					printf("  %zu to %zu, step %u, %u failing, landing %d\n", old_size, new_size, from, counts[count], lands);
@@ -1014,6 +1040,7 @@ test_failing_disk(const struct layout *layout)
 	failing_truncate(layout, 5U * unit, 0);
 	failing_truncate(layout, unit + 1U, 4U * unit);
 	failing_truncate(layout, 0, 3U * unit);
+	failing_truncate(layout, 0, 704U);
 
 	/* More clusters are given back than one change of the table takes. */
 	failing_truncate(layout, 40U * unit, unit + 1U);
@@ -1162,6 +1189,7 @@ failing_rename(const struct layout *layout, enum rename_kind kind, int lands)
 			if (kind == RENAME_DIRECTORY)
 				target = find(mounted, "sub");
 			source = find(mounted, from.cn_nameptr);
+			stop_reports = 0;
 			fail_steps(first, 1, lands);
 			fail_later = second;
 			count_reads = 1;
@@ -1182,6 +1210,7 @@ failing_rename(const struct layout *layout, enum rename_kind kind, int lands)
 				stopped = mounted->m_root->i_op->create(mounted->m_root, &probe, &request, &made) == EROFS;
 				if (made != NULL)
 					inode_release(made);
+				check_number("failing rename: stops logged", stop_reports, (uint64_t)stopped);
 				if (!stopped)
 					check_number("failing rename: sync", (uint64_t)error, 0);
 				if (injected == 1)
@@ -1518,7 +1547,9 @@ test_rename_dotdot_stops(const struct layout *layout)
 	fail_steps(0, 0, 0);
 	failing_sector = dots;
 	failing_sector_writes = 3;
+	stop_reports = 0;
 	error = root->i_op->rename(root, &from, sub, &to, 0);
+	check_number("dot-dot stops: stops logged", stop_reports, 1);
 	check_number("dot-dot stops: rename", (uint64_t)error, EIO);
 	check_number("dot-dot stops: injected", injected, 3);
 	fail_steps(0, 0, 0);
@@ -1539,6 +1570,9 @@ enum cut_change {
 	CUT_RENAME,
 	CUT_UNLINK,
 	CUT_TRUNCATE,
+
+	/* An empty file is made longer, and the first write of its record fails. */
+	CUT_GROW_FAILS,
 };
 
 /*
@@ -1607,6 +1641,7 @@ static const struct cut_case cut_cases[] = {
 	{ "only the case of a directory", CUT_RENAME, "o", "old", "OLD", 0, 0, 1, 1, 0, 1, 0 },
 	{ "unlink", CUT_UNLINK, "on", "old.bin", "new.bin", 0, 0, 0, 0, 1, 0, 0 },
 	{ "truncate to nothing", CUT_TRUNCATE, "on", "old.bin", "new.bin", 0, 0, 0, 0, 1, 0, 0 },
+	{ "a growth that fails", CUT_GROW_FAILS, "on", "old.bin", "new.bin", 0, 0, 0, 0, 1, 0, 0 },
 };
 
 /* Finds a name in a directory of the mount in use; NULL when it is not there. */
@@ -1848,7 +1883,7 @@ cut_power(const struct layout *layout, const struct cut_case *cut)
 			(void)snprintf(name, sizeof(name), "f%u.bin", (unsigned)(at - cut->order));
 			(void)make_in(mounted->m_root, name, 0, 0);
 		} else if (*at == 'o' && !cut->from_below) {
-			source = make_in(mounted->m_root, cut->from, cut->directory, cut->unsynced ? 0U : unit + 1U);
+			source = make_in(mounted->m_root, cut->from, cut->directory, cut->unsynced || cut->change == CUT_GROW_FAILS ? 0U : unit + 1U);
 			if (cut->directory)
 				(void)make_in(source, INNER, 0, unit + 1U);
 		} else if (*at == 'n' && !cut->to_below) {
@@ -1890,6 +1925,16 @@ cut_power(const struct layout *layout, const struct cut_case *cut)
 	} else if (cut->change == CUT_UNLINK) {
 		must("unlink", mounted->m_root->i_op->unlink(mounted->m_root, &from));
 		source->i_op->reclaim(source);
+	} else if (cut->change == CUT_GROW_FAILS) {
+		/* The root's first sector, which holds the record: it is written, but the disk says it failed. */
+		fail_steps(0, 0, 1);
+		failing_sector = layout->reserved + 2U * layout->fat_sectors;
+		failing_sector_writes = 1;
+		file = open_inode(source);
+		check_number("power cut: growth fails", (uint64_t)truncate_file(file, 704), EIO);
+		fail_steps(0, 0, 0);
+		must("close", file->f_ops->close(file));
+		free(file);
 	} else {
 		file = open_inode(source);
 		must("truncate", truncate_file(file, 0));

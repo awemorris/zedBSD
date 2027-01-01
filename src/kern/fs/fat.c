@@ -3927,7 +3927,7 @@ fat_raw_set_cluster_immediate(
 
 	/* Copies that disagree cannot be written to again. */
 	if (rollback != 0)
-		filesystem->read_only = 1;
+		fat_stop_locked(filesystem, "a change of the allocation table could not be taken back", rollback);
 
 	fat_engine_invalidate(filesystem);
 
@@ -4079,7 +4079,7 @@ fat_sector_images_commit(
 
 		/* A volume that cannot be restored stops being written. */
 		if (rollback != 0)
-			filesystem->read_only = 1;
+			fat_stop_locked(filesystem, "a change of the volume's own sectors could not be taken back", rollback);
 	}
 
 	fat_engine_invalidate(filesystem);
@@ -4419,7 +4419,7 @@ fat_link_initialized_cluster(
 	 */
 	rollback = fat_raw_set_cluster(filesystem, added, 0);
 	if (rollback != 0) {
-		filesystem->read_only = 1;
+		fat_stop_locked(filesystem, "a new cluster could not be given back", rollback);
 
 		/* Failed. */
 		return rollback;
@@ -5209,7 +5209,7 @@ fat_raw_free_chain(
 
 			/* A chain that cannot be restored stops all writing. */
 			if (rollback != 0) {
-				filesystem->read_only = 1;
+				fat_stop_locked(filesystem, "a chain that could not be freed could not be put back", rollback);
 				result = rollback;
 			}
 
@@ -5658,7 +5658,7 @@ fat_raw_allocate_run(
 			/* The clusters go back when the link failed. */
 			rollback = fat_raw_free_chain(filesystem, clusters[0]);
 			if (rollback != 0) {
-				filesystem->read_only = 1;
+				fat_stop_locked(filesystem, "new clusters could not be given back", rollback);
 
 				/* Failed. */
 				return rollback;
@@ -6824,7 +6824,7 @@ fat_raw_rollback_growth(
 
 	/* A file that cannot be put back leaves the volume unwritable. */
 	if (result != 0)
-		fat->read_only = 1;
+		fat_stop_locked(fat, "the clusters a file had grown by could not be given back", result);
 
 	/* Failed. */
 	if (result != 0)
@@ -7032,6 +7032,7 @@ fat_raw_truncate(
 	struct fat_file_state *state = file;
 	uint32_t old_first = state->first_cluster;
 	uint32_t old_last = 0U;
+	uint32_t new_first;
 	struct fat_chain_cursor cursor = {0U, 0U};
 	uint64_t old_size = file->size;
 	uint8_t old_directory_dirty = state->directory_dirty;
@@ -7116,6 +7117,36 @@ fat_raw_truncate(
 		file->size = size;
 		state->directory_dirty = 1;
 
+		/* Publishes the longer record while the growth can be taken back. */
+		result = fat_raw_flush_file(file);
+		if (result != 0) {
+			/*
+			 * Puts the old record back before the clusters are
+			 * freed, so that no record names a free cluster.
+			 */
+			new_first = state->first_cluster;
+			rollback = fat_raw_restore_directory(
+				file, old_first, old_size,
+				old_directory_dirty);
+			if (rollback != 0) {
+				fat_stop_locked(fat, "the record of a file that could not grow could not be put back", rollback);
+
+				/* Failed. */
+				return rollback;
+			}
+
+			/* Gives back the clusters the growth had added. */
+			state->first_cluster = new_first;
+			rollback = fat_raw_rollback_growth(
+				file, old_first, old_last, old_size,
+				old_directory_dirty);
+			if (rollback != 0)
+				return rollback;
+
+			/* Failed. */
+			return result;
+		}
+
 		/* Succeeded. */
 		return 0;
 	}
@@ -7137,7 +7168,7 @@ fat_raw_truncate(
 				file, old_first, old_size,
 				old_directory_dirty);
 			if (rollback != 0) {
-				file->mount->read_only = 1;
+				fat_stop_locked(file->mount, "the record of a file that could not be emptied could not be put back", rollback);
 
 				/* Failed. */
 				return rollback;
@@ -7155,7 +7186,7 @@ fat_raw_truncate(
 				file, old_first, old_size,
 				old_directory_dirty);
 			if (rollback != 0) {
-				file->mount->read_only = 1;
+				fat_stop_locked(file->mount, "the record of a file that could not be emptied could not be put back", rollback);
 
 				/* Failed. */
 				return rollback;
@@ -7221,7 +7252,7 @@ fat_raw_truncate(
 
 		/* A volume that cannot be restored stops being written. */
 		if (rollback != 0) {
-			file->mount->read_only = 1;
+			fat_stop_locked(file->mount, "the record of a file that could not be shortened could not be put back", rollback);
 
 			/* Failed. */
 			return rollback;
@@ -7252,7 +7283,7 @@ fat_raw_truncate(
 
 		/* A volume that cannot be restored stops being written. */
 		if (rollback != 0) {
-			file->mount->read_only = 1;
+			fat_stop_locked(file->mount, "the record of a file that could not be shortened could not be put back", rollback);
 
 			/* Failed. */
 			return rollback;
@@ -7718,7 +7749,7 @@ fat_raw_insert_entry(
 
 		/* A sector that could not be put back stops the volume. */
 		if (rollback != 0)
-			filesystem->read_only = 1;
+			fat_stop_locked(filesystem, "a new name could not be taken back", rollback);
 
 		/* Reports the failed rollback, or the write that needed it. */
 		if (rollback != 0)
@@ -7817,7 +7848,7 @@ fat_raw_create(
 	/* Takes the record back out when the file could not open. */
 	rollback = fat_raw_delete_location(filesystem, &parent, lba, offset);
 	if (rollback != 0) {
-		filesystem->read_only = 1;
+		fat_stop_locked(filesystem, "a new name could not be taken back", rollback);
 
 		/* Failed. */
 		return rollback;
@@ -8115,7 +8146,7 @@ fat_raw_mkdir(
 		/* Frees the cluster the failed creation had taken. */
 		rollback = fat_raw_free_chain(filesystem, cluster);
 		if (rollback != 0) {
-			filesystem->read_only = 1;
+			fat_stop_locked(filesystem, "the cluster of a new directory could not be given back", rollback);
 
 			/* Failed. */
 			return rollback;
@@ -8306,7 +8337,7 @@ fat_raw_update_dotdot(
 
 	/* A sector that could not be put back stops the volume. */
 	if (rollback != 0)
-		filesystem->read_only = 1;
+		fat_stop_locked(filesystem, "a name that could not be removed could not be put back", rollback);
 
 	/* Reports the failed rollback, or the write that made it necessary. */
 	if (rollback != 0)
@@ -8380,7 +8411,7 @@ fat_raw_rename_rollback_source(
 
 	/* A record put back in the cached sector is written out later. */
 	if (error != 0 && (!filesystem->sector_cache_dirty || filesystem->sector_cache_lba != lba))
-		filesystem->read_only = 1;
+		fat_stop_locked(filesystem, "the old name of a rename could not be put back", error);
 }
 
 /* Takes back what a rename wrote at its destination, or stops the volume. */
@@ -8419,7 +8450,7 @@ fat_raw_rename_rollback_destination(
 	 * Two names that are left on one chain must not be changed again:
 	 * removing either would free the clusters the other still points at.
 	 */
-	filesystem->read_only = 1;
+	fat_stop_locked(filesystem, "the new name of a rename could not be taken back", error);
 }
 
 /* Reports a path's last component as the volume itself stores it. */
@@ -8780,7 +8811,7 @@ fat_raw_rename(
 
 		/* A dot-dot left on the wrong parent stops the volume too. */
 		if (rollback != 0)
-			filesystem->read_only = 1;
+			fat_stop_locked(filesystem, "the parent of a directory could not be put back after a rename", rollback);
 	} else if (renamed != NULL) {
 		renamed->lba = new_lba;
 		renamed->offset = new_offset;
@@ -11928,7 +11959,7 @@ rollback_inode:
 			created->i_rdev = 0;
 		}
 
-		state->read_only = 1;
+		fat_stop_locked(state, "a new file could not be taken back", rollback);
 		error = rollback;
 	}
 
@@ -11942,7 +11973,7 @@ rollback_raw:
 	/* Takes the half-created name back off the volume. */
 	rollback = fat_raw_unlink(state, path);
 	if (rollback != 0) {
-		state->read_only = 1;
+		fat_stop_locked(state, "a new file could not be taken back", rollback);
 
 		return rollback;	/* Failed. */
 	}
@@ -12131,7 +12162,7 @@ rollback_inode:
 			created->i_rdev = 0;
 		}
 
-		state->read_only = 1;
+		fat_stop_locked(state, "a new directory could not be taken back", rollback);
 		error = rollback;
 		*result = created;
 
@@ -12159,7 +12190,7 @@ rollback_inode:
 
 		/* A cluster that cannot even be deferred stops writing. */
 		if (deferred != 0)
-			state->read_only = 1;
+			fat_stop_locked(state, "clusters to be freed later could not be noted", deferred);
 
 		*result = created;
 
@@ -12188,7 +12219,7 @@ rollback_raw:
 	/* Takes the half-created directory back off the volume. */
 	rollback = fat_raw_rmdir(state, path);
 	if (rollback != 0) {
-		state->read_only = 1;
+		fat_stop_locked(state, "a new directory could not be taken back", rollback);
 
 		return rollback;	/* Failed. */
 	}
@@ -12206,7 +12237,7 @@ rollback_raw:
 
 		/* A cluster that cannot even be deferred stops writing. */
 		if (deferred != 0)
-			state->read_only = 1;
+			fat_stop_locked(state, "clusters to be freed later could not be noted", deferred);
 
 		return rollback;	/* Failed. */
 	}

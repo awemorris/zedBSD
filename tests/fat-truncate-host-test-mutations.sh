@@ -100,11 +100,11 @@ mutate M8 '	result = fat_raw_flush_file(file);
 # M9: a rename whose destination could not be taken back leaves the volume on.
 mutate M9 '	 * removing either would free the clusters the other still points at.
 	 */
-	filesystem->read_only = 1;' '	 * removing either would free the clusters the other still points at.
+	fat_stop_locked(filesystem, "the new name of a rename could not be taken back", error);' '	 * removing either would free the clusters the other still points at.
 	 */'
 # M10: so does one whose dot-dot record could not be put back.
 mutate M10 '		if (rollback != 0)
-			filesystem->read_only = 1;
+			fat_stop_locked(filesystem, "the parent of a directory could not be put back after a rename", rollback);
 	} else if (renamed != NULL) {' '		(void)rollback;
 	} else if (renamed != NULL) {'
 # M11: a target that was put back in memory stops the volume.
@@ -145,6 +145,28 @@ mutate M20 '		} else {
 			 * A program that does not sync before it renames still' '		} else if (0) {
 			/*
 			 * A program that does not sync before it renames still'
+# M21: a growth whose record could not be written is not taken back.
+mutate M21 '		/* Publishes the longer record while the growth can be taken back. */
+		result = fat_raw_flush_file(file);' '		result = 0;'
+# M22: the clusters of such a growth stay taken.
+mutate M22 '			state->first_cluster = new_first;
+			rollback = fat_raw_rollback_growth(
+				file, old_first, old_last, old_size,
+				old_directory_dirty);' '			(void)new_first;
+			rollback = 0;'
+# M23: the longer record of such a growth is not put back.
+mutate M23 '			new_first = state->first_cluster;
+			rollback = fat_raw_restore_directory(
+				file, old_first, old_size,
+				old_directory_dirty);' '			new_first = state->first_cluster;
+			rollback = 0;'
+# M24: the clusters are given back before the longer record is taken back.
+mutate M24 '			 * freed, so that no record names a free cluster.
+			 */' '			 * freed, so that no record names a free cluster.
+			 */
+			(void)fat_raw_free_chain(fat, old_first == 0 ? state->first_cluster : 0);'
+# M25: a volume that stops because a change could not be taken back is not logged.
+mutate M25 'fat_stop_locked(filesystem, "a change of the volume'"'"'s own sectors could not be taken back", rollback);' 'filesystem->read_only = 1;'
 
 echo "fat-truncate-host-test-mutations: $((n - survived)) of $n killed"
 [ "$survived" -eq 0 ]
