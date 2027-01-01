@@ -395,7 +395,7 @@ _Static_assert(offsetof(struct system_usb_device_info, driver) == 32U,
 #define KERN_SYSTEM_EVENT_LID		0x00000002U	/* the lid opened or closed */
 #define KERN_SYSTEM_EVENT_AC		0x00000004U	/* the AC adapter plugged or unplugged */
 #define KERN_SYSTEM_EVENT_BATTERY	0x00000008U	/* a battery's state or information */
-#define KERN_SYSTEM_EVENT_DISK		0x00000010U	/* a disk or partition added or removed */
+#define KERN_SYSTEM_EVENT_DISK		0x00000010U	/* a disk or partition added or removed; a mounted volume that stopped taking writes (CHANGE, value 1) */
 #define KERN_SYSTEM_EVENT_INPUT		0x00000020U	/* an input device added or removed */
 #define KERN_SYSTEM_EVENT_NETWORK	0x00000040U	/* a network interface added or removed */
 #define KERN_SYSTEM_EVENT_USB		0x00000080U	/* a USB device attached or detached; a smart card slot's card in or out (CHANGE) */
@@ -428,7 +428,9 @@ struct system_event_subscription {
  * kernel's sequence number (one more for each event posted), the time it
  * was posted (CLOCK_MONOTONIC nanoseconds), what it is about ("lid",
  * "power-button", "da0s1", "event5", "ue0", "usb1.3", "dsp1"), and details as
- * space-separated key=value words ("removable=1", "name=...").
+ * space-separated key=value words ("removable=1", "name=...").  A volume that
+ * stopped has its disk's name and "stopped=1 mount=PATH", the path to the end
+ * of the text (it may hold spaces, and a long one is cut).
  */
 struct system_event {
 	uint32_t size;
