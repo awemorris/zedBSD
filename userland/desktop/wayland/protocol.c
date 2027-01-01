@@ -1405,6 +1405,7 @@ surface_commit(
 	struct kwl_object *previous;
 	struct kwl_server *server;
 	unsigned attached;
+	unsigned stale;
 	uint32_t replaced;
 	int error;
 
@@ -1555,6 +1556,7 @@ surface_commit(
 	surface->pending = NULL;
 	surface->attached = 0;
 	surface->ready = 1;
+	kwl_units_committed(surface);
 	server->commit_order++;
 	surface->commit_order = server->commit_order;
 	if (surface->queued != NULL)
@@ -1571,6 +1573,18 @@ surface_commit(
 
 	/* The window's sub-surfaces go with its state (subsurface.c). */
 	kwl_subsurface_applied(surface);
+
+	/* A fullscreen window that became a game, or is one no more, is told its size in its new units (a popup is not a window). */
+	stale = kwl_units_stale(surface);
+	if (surface->configured &&
+	    stale &&
+	    role != NULL &&
+	    role->top != NULL &&
+	    role->top->kind == KWL_TOPLEVEL) {
+		error = kwl_window_send_configure(surface);
+		if (error != 0)
+			return error;
+	}
 
 	/* Succeeded: the scheduler owns the latest pending image and all frame callbacks. */
 	return 0;
@@ -1822,6 +1836,9 @@ shell_request(
 			/* Buffer-bearing commits may now publish this configured surface; a resize's end waits for this serial. */
 			surface->acknowledged = 1;
 			surface->acked_serial = serial;
+
+			/* The commits from now are in the units that configure told (client-units.c). */
+			kwl_units_acknowledged(surface, serial);
 
 			/* The acknowledgment of a resize's configure is timed (BUG-179). */
 			if (surface->resized_ms != 0U &&
@@ -2163,15 +2180,28 @@ kwl_window_send_configure(
 	uint32_t configure[5];
 	size_t size;
 	unsigned resizing;
+	unsigned pixels;
 	int error;
+
+	/* The scale the window is best drawn at, before the size to be drawn at it (surface-outputs.c). */
+	kwl_fractional_scale_tell(surface);
 
 	/* The size and states; a window being resized (toplevel.c) has the resizing state too. */
 	server = surface->client->server;
 	role = surface->role;
 	resizing = kwl_toplevel_resizing(server, surface);
+	pixels = kwl_units_wanted(surface);
 	if (surface->fullscreen) {
 		configure[0] = server->width;
 		configure[1] = server->height;
+
+		/* A game's units are the display's pixels (client-units.c). */
+		if (pixels) {
+			configure[0] = server->pixel_width;
+			configure[1] = server->pixel_height;
+		}
+
+		/* The fullscreen and activated states. */
 		configure[2] = 8;
 		configure[3] = 2;
 		configure[4] = 4;
@@ -2217,6 +2247,7 @@ kwl_window_send_configure(
 
 	/* The xdg_surface configure commits the toplevel state. */
 	surface->configure_serial = server->serial;
+	kwl_units_configured(surface, surface->configure_serial);
 
 	/* Retains the decoration ownership associated with this configure serial. */
 	error = kwl_decoration_configure(surface, surface->configure_serial);

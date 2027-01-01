@@ -563,7 +563,13 @@ fractional_wanted(
 	struct kwl_object *surface)
 {
 	struct kwl_server *server;
+	unsigned pixels;
 	unsigned slot;
+
+	/* A fullscreen game's window draws in the display's pixels (client-units.c). */
+	pixels = kwl_units_wanted(surface);
+	if (pixels)
+		return KWL_SCALE_ONE;
 
 	/* A cursor and a drag's icon go with the pointer. */
 	server = surface->client->server;

@@ -481,8 +481,8 @@ kwl_decoration_geometry(
 
 	/* Client shadows lie outside the extent specified by xdg_surface geometry. */
 	if (surface->geometry_set) {
-		*width = (uint32_t)surface->geometry[2];
-		*height = (uint32_t)surface->geometry[3];
+		*width = (uint32_t)kwl_units_from_client(surface, surface->geometry[2]);
+		*height = (uint32_t)kwl_units_from_client(surface, surface->geometry[3]);
 	}
 
 	/* Succeeded: configure sizes exclude client decoration shadows. */

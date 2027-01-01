@@ -18,5 +18,6 @@ $CC $FLAGS -no-pie -Wl,--unresolved-symbols=ignore-all \
     tests/wayland-scanout-heads-host-test.c \
     userland/desktop/wayland/scanout-rules.c \
     userland/desktop/wayland/viewport.c \
+    userland/desktop/wayland/client-units.c \
     -o "$WORK/scanout-heads" -pthread -lm
 timeout 20 "$WORK/scanout-heads"

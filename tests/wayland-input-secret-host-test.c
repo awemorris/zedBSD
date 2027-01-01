@@ -38,7 +38,8 @@
  *    userland/desktop/libkeiland/motion.c \
  *    userland/desktop/wayland/typed-character.c \
  *    userland/desktop/wayland/lock-key.c \
- *    userland/desktop/wayland/lock-swipe.c -o <out> -lm && <out>
+ *    userland/desktop/wayland/lock-swipe.c \
+ *    userland/desktop/wayland/client-units.c -o <out> -lm && <out>
  */
 
 #include "userland/desktop/wayland/touch.c"

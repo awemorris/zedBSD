@@ -23,7 +23,8 @@
  * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. \
  *    -Iuserland/desktop/wayland -no-pie -Wl,--unresolved-symbols=ignore-all \
  *    tests/wayland-buffer-size-lost-host-test.c userland/desktop/wayland/objects.c \
- *    userland/desktop/wayland/viewport.c -o <out> -pthread -lm && <out>
+ *    userland/desktop/wayland/viewport.c \
+ *    userland/desktop/wayland/client-units.c -o <out> -pthread -lm && <out>
  *
  * viewport.c calls floor and ceil.  --unresolved-symbols=ignore-all lets the
  * stubbed symbols go unresolved, so without -lm those calls would jump to

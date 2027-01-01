@@ -59,6 +59,15 @@ void kwl_fractional_scale_object_gone(struct kwl_object *object);
 void kwl_fractional_scale_tell(struct kwl_object *surface);
 void kwl_fractional_scale_sync(struct kwl_server *server);
 
+unsigned kwl_units_wanted(const struct kwl_object *surface);
+int32_t kwl_units_to_client(const struct kwl_object *surface, int32_t value);
+int32_t kwl_units_from_client(const struct kwl_object *surface, int32_t value);
+void kwl_units_configured(struct kwl_object *surface, uint32_t serial);
+void kwl_units_acknowledged(struct kwl_object *surface, uint32_t serial);
+unsigned kwl_units_stale(const struct kwl_object *surface);
+void kwl_units_committed(struct kwl_object *surface);
+void kwl_units_adopted(struct kwl_object *surface);
+
 int kwl_content_type_request(struct kwl_object *object, uint32_t opcode, const unsigned char *bytes, size_t size);
 void kwl_content_type_commit(struct kwl_object *surface);
 void kwl_content_type_object_gone(struct kwl_object *object);

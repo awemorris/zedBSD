@@ -38,5 +38,6 @@ $CC $FLAGS \
     userland/desktop/wayland/compose-text.c \
     userland/desktop/wayland/edit.c \
     userland/desktop/wayland/primary.c \
+    userland/desktop/wayland/client-units.c \
     -lm -o "$WORK/titlebar-clipboard"
 timeout 120 "$WORK/titlebar-clipboard" "$WORK/titlebar-clipboard.log"

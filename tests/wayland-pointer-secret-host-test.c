@@ -18,7 +18,8 @@
  *    -Wl,--unresolved-symbols=ignore-all \
  *    tests/wayland-pointer-secret-host-test.c \
  *    userland/desktop/wayland/input-secret.c \
- *    userland/desktop/wayland/secret-log.c -o <out> -pthread -lm && <out>
+ *    userland/desktop/wayland/secret-log.c \
+ *    userland/desktop/wayland/client-units.c -o <out> -pthread -lm && <out>
  */
 
 #include "userland/desktop/wayland/input.c"

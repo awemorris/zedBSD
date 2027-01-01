@@ -653,8 +653,8 @@ kwl_seat_motion_deliver(
 
 	/* Motion carries a timestamp and the surface-local position in 24.8 fixed point, with the pointer's part between units. */
 	words[0] = time;
-	words[1] = (uint32_t)((server->pointer_x - target->x) * 256 + server->pointer_fraction_x);
-	words[2] = (uint32_t)((server->pointer_y - target->y) * 256 + server->pointer_fraction_y);
+	words[1] = (uint32_t)kwl_units_to_client(target, (server->pointer_x - target->x) * 256 + server->pointer_fraction_x);
+	words[2] = (uint32_t)kwl_units_to_client(target, (server->pointer_y - target->y) * 256 + server->pointer_fraction_y);
 	for (object = target->client->objects; object != NULL; object = object->next) {
 		/* Only live pointer objects receive motion. */
 		if (object->kind != KWL_POINTER || object->dead)
@@ -1837,8 +1837,8 @@ pointer_enter(
 	server = pointer->client->server;
 	words[0] = serial;
 	words[1] = surface->id;
-	words[2] = (uint32_t)((server->pointer_x - surface->x) * 256 + server->pointer_fraction_x);
-	words[3] = (uint32_t)((server->pointer_y - surface->y) * 256 + server->pointer_fraction_y);
+	words[2] = (uint32_t)kwl_units_to_client(surface, (server->pointer_x - surface->x) * 256 + server->pointer_fraction_x);
+	words[3] = (uint32_t)kwl_units_to_client(surface, (server->pointer_y - surface->y) * 256 + server->pointer_fraction_y);
 	deliver(pointer->client, pointer->id, POINTER_ENTER, words, sizeof(words));
 
 	/* Version 5 pointers see enter as a group of its own. */

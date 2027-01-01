@@ -19,7 +19,7 @@
  * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. \
  *    -Iuserland/desktop/wayland -Iapps/keiland/include -no-pie -Wl,--unresolved-symbols=ignore-all \
  *    -fsanitize=address,undefined tests/wayland-glass-global-host-test.c \
- *    -o <out> -pthread -lm && <out>
+ *    userland/desktop/wayland/client-units.c -o <out> -pthread -lm && <out>
  */
 
 #include "userland/desktop/wayland/protocol.c"

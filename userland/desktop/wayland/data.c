@@ -1894,8 +1894,8 @@ drag_place(
 		(void)kwl_glass_body_origin(server, surface, &left, &top);
 
 	/* Succeeded: the pointer from there. */
-	*x = (uint32_t)((server->pointer_x - left) * 256 + server->pointer_fraction_x);
-	*y = (uint32_t)((server->pointer_y - top) * 256 + server->pointer_fraction_y);
+	*x = (uint32_t)kwl_units_to_client(surface, (server->pointer_x - left) * 256 + server->pointer_fraction_x);
+	*y = (uint32_t)kwl_units_to_client(surface, (server->pointer_y - top) * 256 + server->pointer_fraction_y);
 }
 
 /*

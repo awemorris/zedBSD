@@ -34,5 +34,6 @@ $CC -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
     userland/desktop/wayland/viewport.c userland/desktop/wayland/theme.c \
     userland/desktop/wayland/bridge.c userland/desktop/wayland/overlay.c \
     userland/desktop/wayland/overlay-state.c userland/desktop/wayland/objects.c \
+    userland/desktop/wayland/client-units.c \
     -o "$WORK/underlay-glass" -pthread -lvulkan -lm
 LP_NUM_THREADS=3 "$WORK/underlay-glass"

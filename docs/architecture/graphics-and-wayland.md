@@ -243,7 +243,8 @@ zedBSD's Vulkan implementation integrates natively with Wayland through
      draws at the display mode's size and gives the logical size as its
      viewport's destination (`wp_viewporter`), or sets the buffer scale. An
      image of any other size, or one shown in part (a viewport source), is
-     composed.
+     composed. A window of the game content type needs neither, as it is told
+     the display's own size.
    - A fullscreen game hides the cursor on its own display only.
 5. **Video Overlays (Underlay)**:
    - A decoded NV12 picture can be shown by a hardware overlay plane instead of

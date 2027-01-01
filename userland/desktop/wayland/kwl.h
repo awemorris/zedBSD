@@ -570,6 +570,15 @@ struct kwl_viewport_kept {
 	unsigned set;
 };
 
+/* How many configures a window may have been sent, each with other units, and not acknowledged (client-units.c). */
+#define KWL_UNITS_TOLD 4U
+
+/* The units a configure told a window to draw in: its serial, and whether they are the display's pixels (client-units.c). */
+struct kwl_units_told {
+	uint32_t serial;
+	unsigned pixels;
+};
+
 /* One acquire fence: a fence fd and the payload generation the image waits for. */
 #define KWL_FENCE_MAX 4U
 struct kwl_fence {
@@ -1052,6 +1061,17 @@ struct kwl_object {
 	 */
 	struct kwl_object *fractional;
 	unsigned fractional_told;
+	/*
+	 * A window's units (client-units.c): whether they are the display's
+	 * pixels in the image shown, in the commit queued and in the configure
+	 * acknowledged last, and the configures sent and not acknowledged that
+	 * changed them, oldest first.
+	 */
+	unsigned units_pixels;
+	unsigned units_queued;
+	unsigned units_acked;
+	struct kwl_units_told units_told[KWL_UNITS_TOLD];
+	unsigned units_told_count;
 	/*
 	 * ws122-p005b (content-type.c): a surface's wp_content_type_v1 (whose
 	 * own surface field names it back), and its type (0 none, 1 photo, 2

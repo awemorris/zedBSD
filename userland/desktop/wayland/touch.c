@@ -1428,8 +1428,8 @@ contact_move(
 			break;
 		words[0] = report->time;
 		words[1] = contact_id(screen, slot);
-		words[2] = (uint32_t)(contact->place_x - surface->x * 256);
-		words[3] = (uint32_t)(contact->place_y - surface->y * 256);
+		words[2] = (uint32_t)kwl_units_to_client(surface, contact->place_x - surface->x * 256);
+		words[3] = (uint32_t)kwl_units_to_client(surface, contact->place_y - surface->y * 256);
 		send_touch(surface->client, TOUCH_MOTION, words, sizeof(words));
 		report_heard(report, surface->client);
 		break;
@@ -2562,8 +2562,8 @@ touch_down(
 	words[1] = report->time;
 	words[2] = surface->id;
 	words[3] = contact_id(screen, slot);
-	words[4] = (uint32_t)(contact->place_x - surface->x * 256);
-	words[5] = (uint32_t)(contact->place_y - surface->y * 256);
+	words[4] = (uint32_t)kwl_units_to_client(surface, contact->place_x - surface->x * 256);
+	words[5] = (uint32_t)kwl_units_to_client(surface, contact->place_y - surface->y * 256);
 	send_touch(surface->client, TOUCH_DOWN, words, sizeof(words));
 	report_heard(report, surface->client);
 
