@@ -117,6 +117,26 @@ mutate no-capability-proof 's/(NVME_PCI_EXPRESS_CAPABILITY, &capability\);\n\tif
     no-express
 # A reset that stopped the controller is settled too.
 mutate settle-after-disable 's/disable_error != 0 && master_error == 0\)/(disable_error != 0 || 1) && master_error == 0)/' disable-worked
+# A bridge that another function needs is closed.
+mutate bridge-count-blind 's/if \(count != 1U\)/if (count != 1U && 0)/' bridge-shared
+# The bridge is closed although the controller showed enough.
+mutate bridge-always 's/if \(master_error != 0 \|\| settle_error != 0\)/if (master_error != 0 || settle_error != 0 || 1)/' \
+    bridge-unneeded
+# The writes the bridge had taken are not waited for.
+mutate bridge-no-wait 's/if \(now - started >= minimum\)(\n\t\t\tbreak;\n\n\t\t\/\* A clock)/if (now - started >= minimum || 1)$1/' \
+    gone-bridge pending-bridge
+# The bridge need not answer as closed.
+mutate bridge-unread 's/(nvme_upstream_is_off\(bridge\);\n\tif \(error != 0)\)/$1 && 0)/g' \
+    bridge-gone bridge-zero bridge-stuck bridge-returns
+# The bridge is not looked at after the wait.
+mutate bridge-read-once 's/(stayed closed all the time\. \*\/\n\terror = nvme_upstream_is_off\(bridge\);\n\tif \(error != 0)\)/$1 && 0)/' \
+    bridge-returns
+# The bridge need not name itself.
+mutate bridge-vendor-blind 's/(bridge proves nothing\. \*\/\n\tif \(vendor != expected_vendor)\)/$1 && 0)/' \
+    bridge-zero
+# The bridge is opened again.
+mutate bridge-reopened 's/(\tdrv_pci_device_address\(bridge, &address\);\n)/\t(void)drv_pci_device_set_bus_master(bridge, true);\n$1/' \
+    gone-bridge
 # A controller that was given up is started again.
 mutate restart-after-give-up 's/if \(quarantined \|\| shut_down\) \{/if ((quarantined && 0) || shut_down) {/' gone-and-back owner-stuck
 # A controller that a shutdown claimed is started again.

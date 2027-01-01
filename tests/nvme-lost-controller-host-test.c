@@ -47,6 +47,14 @@
  *   after-shutdown    a recovery that runs after a shutdown claimed the controller
  *   late-gate         a request let in after a recovery longer than a command,
  *                     with a flush ahead of it
+ *   gone-bridge       a controller that is gone, alone below its bridge
+ *   pending-bridge    pending transactions that never end, alone below a bridge
+ *   bridge-unneeded   a hung controller that shows enough by itself
+ *   bridge-shared     a controller that is gone, with another function beside it
+ *   bridge-gone       the bridge's configuration reads as all ones
+ *   bridge-zero       the bridge's configuration reads as all zeros
+ *   bridge-stuck      the bridge's bus master bit does not clear
+ *   bridge-returns    the bridge's bus master bit comes back during the wait
  *
  * Build and run it with tests/nvme-lost-controller-host-test.sh.  The last
  * line of a scenario that passes is "NAME: PASS".
@@ -103,6 +111,17 @@ enum fate {
 	FATE_GONE
 };
 
+/* What is above the controller: no bridge, one of its own, one it shares, or one that does not obey. */
+enum bridge_kind {
+	BRIDGE_NONE,
+	BRIDGE_OWN,
+	BRIDGE_SHARED,
+	BRIDGE_GONE,
+	BRIDGE_ZERO,
+	BRIDGE_STUCK,
+	BRIDGE_RETURNS
+};
+
 /* One queue pair as the model walks it. */
 struct model_queue {
 	struct drv_nvme_command *submission;
@@ -134,6 +153,18 @@ static struct model model;
 static uint32_t registers[TEST_WINDOW / sizeof(uint32_t)];
 static uint16_t command_word;
 static uint16_t message_control;
+
+/* The bridge above the controller and its command register; its address stands for its device. */
+static enum bridge_kind bridge;
+static uint16_t bridge_command = NVME_PCI_COMMAND_MASTER;
+
+/* How often the bridge was written and named in the log. */
+static unsigned bridge_writes;
+static unsigned bridge_logged;
+
+/* When the bridge was closed, and when a write it let through before arrives; 0 without one. */
+static uint64_t bridge_off;
+static uint64_t late_write;
 
 /* What a scenario changes in the model after the setup. */
 static uint64_t pending_ticks;
@@ -236,6 +267,17 @@ static void scenario_late_gate(void);
 static void scenario_suspend_covers(void);
 static void scenario_flush_answered(void);
 static void scenario_flush_lost(void);
+static void scenario_gone_bridge(void);
+static void scenario_pending_bridge(void);
+static void scenario_bridge_unneeded(void);
+static void scenario_bridge_shared(void);
+static void scenario_bridge_gone(void);
+static void scenario_bridge_zero(void);
+static void scenario_bridge_stuck(void);
+static void scenario_bridge_returns(void);
+static void expect_cut_off(void);
+static void bridge_proves_nothing(enum bridge_kind kind);
+static void still_shared(void);
 static void expect_recovered(void);
 static void wait_forever(void);
 static int pending_now(void);
@@ -279,7 +321,15 @@ static const struct scenario scenarios[] = {
 	{ "late-gate", scenario_late_gate },
 	{ "suspend-covers", scenario_suspend_covers },
 	{ "flush-answered", scenario_flush_answered },
-	{ "flush-lost", scenario_flush_lost }
+	{ "flush-lost", scenario_flush_lost },
+	{ "gone-bridge", scenario_gone_bridge },
+	{ "pending-bridge", scenario_pending_bridge },
+	{ "bridge-unneeded", scenario_bridge_unneeded },
+	{ "bridge-shared", scenario_bridge_shared },
+	{ "bridge-gone", scenario_bridge_gone },
+	{ "bridge-zero", scenario_bridge_zero },
+	{ "bridge-stuck", scenario_bridge_stuck },
+	{ "bridge-returns", scenario_bridge_returns }
 };
 
 /* The name of the scenario that runs, for the line that says it passed. */
@@ -908,6 +958,140 @@ scenario_flush_lost(void)
 	CHECK(gone_told == 0);
 }
 
+/* A controller that is gone is cut off at its own bridge, which ends the request. */
+static void
+scenario_gone_bridge(void)
+{
+	setup();
+	bridge = BRIDGE_OWN;
+	model.drop = 1;
+	model.fate = FATE_GONE;
+	expect_cut_off();
+}
+
+/* So is one whose pending transactions never end. */
+static void
+scenario_pending_bridge(void)
+{
+	setup();
+	bridge = BRIDGE_OWN;
+	model.drop = 1;
+	model.fate = FATE_HUNG;
+	pending_ticks = TEST_PENDING_FOREVER;
+	expect_cut_off();
+}
+
+/* A controller that shows enough by itself leaves its bridge alone. */
+static void
+scenario_bridge_unneeded(void)
+{
+	int error;
+
+	setup();
+	bridge = BRIDGE_OWN;
+
+	/* The request ends as it does without a bridge. */
+	model.drop = 1;
+	model.fate = FATE_HUNG;
+	error = request();
+	CHECK(error == 0);
+	CHECK(request_ended == 1);
+	CHECK(request_error == ETIMEDOUT);
+	CHECK(bridge_writes == 0);
+}
+
+/* A bridge that another function needs is not written at all. */
+static void
+scenario_bridge_shared(void)
+{
+	setup();
+	bridge = BRIDGE_SHARED;
+	model.drop = 1;
+	model.fate = FATE_GONE;
+	at_limit = still_shared;
+	(void)request();
+	CHECK(!"a request ended without a proof that its pages are safe");
+}
+
+/* Looks at the bridge another function needs, then at the waiting request. */
+static void
+still_shared(void)
+{
+	CHECK(bridge_writes == 0);
+	still_gone();
+}
+
+/* A bridge that reads as all ones proves nothing. */
+static void
+scenario_bridge_gone(void)
+{
+	bridge_proves_nothing(BRIDGE_GONE);
+}
+
+/* Nor does one that reads as all zeros. */
+static void
+scenario_bridge_zero(void)
+{
+	bridge_proves_nothing(BRIDGE_ZERO);
+}
+
+/* Nor one whose bus master bit stays set. */
+static void
+scenario_bridge_stuck(void)
+{
+	bridge_proves_nothing(BRIDGE_STUCK);
+}
+
+/* Nor one that is open again after the wait. */
+static void
+scenario_bridge_returns(void)
+{
+	bridge_proves_nothing(BRIDGE_RETURNS);
+}
+
+/* Loses a command of a gone controller below such a bridge, and expects the request to wait for good. */
+static void
+bridge_proves_nothing(
+	enum bridge_kind kind)
+{
+	setup();
+	bridge = kind;
+	model.drop = 1;
+	model.fate = FATE_GONE;
+	at_limit = still_gone;
+	(void)request();
+	CHECK(!"a request ended without a proof that its pages are safe");
+}
+
+/* Expects the request to end only behind the closed bridge, which stays closed. */
+static void
+expect_cut_off(void)
+{
+	int error;
+
+	/* The request ends with its own timeout, once. */
+	error = request();
+	CHECK(error == 0);
+	CHECK(request_ended == 1);
+	CHECK(request_error == ETIMEDOUT);
+	CHECK(revoked_at_end == 1);
+
+	/* The bridge was closed once and named once, and stayed closed. */
+	CHECK(bridge_writes == 1);
+	CHECK(bridge_logged == 1);
+	CHECK((bridge_command & NVME_PCI_COMMAND_MASTER) == 0);
+
+	/* The pages came back only after the settle time, with no write left on the way. */
+	CHECK(ticks_at_end - bridge_off >= TEST_SETTLE_TICKS);
+	CHECK(late_write == 0);
+
+	/* The rest is refused, and the bridge is not written again. */
+	expect_refused();
+	CHECK(gone_told == 1);
+	CHECK(failures_logged == 1);
+	CHECK(bridge_writes == 1);
+}
+
 /* Flushes the disk and reports what the submission answered. */
 static int
 request_flush(void)
@@ -991,6 +1175,12 @@ time_passes(
 	unsigned index;
 
 	ticks += amount;
+
+	/* A write the bridge let through arrives while the request still holds its pages. */
+	if (late_write != 0 && ticks >= late_write) {
+		late_write = 0;
+		CHECK(request_ended == 0);
+	}
 
 	/* The late interrupt handler ends. */
 	if (handler_ends != 0 && ticks >= handler_ends) {
@@ -1306,7 +1496,25 @@ drv_pci_device_config_read16(
 	unsigned offset,
 	uint16_t *value)
 {
-	(void)device;
+	/* The bridge answers for itself. */
+	if (device == (struct drv_pci_device *)(void *)&bridge) {
+		CHECK(offset == TEST_VENDOR_OFFSET || offset == NVME_PCI_COMMAND);
+
+		/* Something opens it again a while after it was closed. */
+		if (bridge == BRIDGE_RETURNS && ticks - bridge_off >= 50U)
+			bridge_command |= NVME_PCI_COMMAND_MASTER;
+
+		if (bridge == BRIDGE_GONE)
+			*value = UINT16_MAX;
+		else if (bridge == BRIDGE_ZERO)
+			*value = 0;
+		else if (offset == TEST_VENDOR_OFFSET)
+			*value = TEST_VENDOR;
+		else
+			*value = bridge_command;
+
+		return 0;
+	}
 
 	/* Only these registers are the driver's to read. */
 	CHECK(offset == TEST_VENDOR_OFFSET ||
@@ -1388,7 +1596,22 @@ drv_pci_device_set_bus_master(
 	struct drv_pci_device *device,
 	bool on)
 {
-	(void)device;
+	/* The bridge is only ever closed by the driver. */
+	if (device == (struct drv_pci_device *)(void *)&bridge) {
+		CHECK(!on);
+		bridge_writes++;
+
+		/* One that does not obey keeps what it had. */
+		if (bridge == BRIDGE_GONE || bridge == BRIDGE_ZERO || bridge == BRIDGE_STUCK)
+			return 0;
+
+		/* A write it had taken before is still on the way for a while. */
+		bridge_command &= (uint16_t)~NVME_PCI_COMMAND_MASTER;
+		bridge_off = ticks;
+		late_write = ticks + 80U;
+		return 0;
+	}
+
 	if (on) {
 		master_ons++;
 	} else {
@@ -1405,6 +1628,61 @@ drv_pci_device_set_bus_master(
 		command_word |= NVME_PCI_COMMAND_MASTER;
 
 	return 0;
+}
+
+struct drv_pci_bus *
+drv_pci_device_bus(
+	const struct drv_pci_device *device)
+{
+	(void)device;
+	return (struct drv_pci_bus *)(void *)&bridge_command;
+}
+
+struct drv_pci_device *
+drv_pci_bus_bridge(
+	const struct drv_pci_bus *bus)
+{
+	(void)bus;
+	if (bridge == BRIDGE_NONE)
+		return NULL;
+
+	return (struct drv_pci_device *)(void *)&bridge;
+}
+
+int
+drv_pci_bus_foreach_device(
+	struct drv_pci_bus *bus,
+	drv_pci_device_iterator_t function,
+	void *argument)
+{
+	unsigned functions;
+	unsigned index;
+	int error;
+
+	(void)bus;
+
+	/* The controller, and on a shared bridge one function more. */
+	functions = 1U;
+	if (bridge == BRIDGE_SHARED)
+		functions = 2U;
+
+	/* Visits them until one ends the walk. */
+	for (index = 0; index < functions; index++) {
+		error = function((struct drv_pci_device *)(void *)&model, argument);
+		if (error != 0)
+			return error;
+	}
+
+	return 0;
+}
+
+void
+drv_pci_device_address(
+	const struct drv_pci_device *device,
+	struct drv_pci_address *address)
+{
+	(void)device;
+	kern_memset(address, 0, sizeof(*address));
 }
 
 struct drv_dma_device *
@@ -1722,6 +2000,8 @@ kern_logf(
 {
 	if (strstr(format, "I/O recovery failed") != NULL)
 		failures_logged++;
+	if (strstr(format, "no longer passes its accesses") != NULL)
+		bridge_logged++;
 }
 
 void
