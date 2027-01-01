@@ -2646,9 +2646,9 @@ bind_cookie_write(
 /*
  * Finds whose cookies a document has: *window the window that shows it, whose host keeps them, and url the URL they
  * are for, left empty for the page's own document (the host's own URL).  *window is NULL when it has none: no window
- * shows it (it was made by a script, or its frame went), or its origin is opaque, when *opaque is also set.  An
- * about:blank or about:srcdoc document has those of the document whose origin it takes, if that is its parent, else
- * it has none.  0 or ENOMEM.
+ * shows it (it was made by a script, or its frame went), or its origin is opaque, when *opaque is also set.  A
+ * document at an about: URL (blank or srcdoc) has those of the document whose origin it takes, if that is its parent,
+ * else it has none.  0 or ENOMEM.
  */
 static int
 document_cookie_window(
@@ -2659,6 +2659,7 @@ document_cookie_window(
 {
 	struct bind_window *current;
 	const char *text;
+	int differs;
 	int error;
 
 	/* The window that shows the document, walked up while the document takes its parent's origin. */
@@ -2679,7 +2680,8 @@ document_cookie_window(
 		if (error != 0)
 			return error;
 		text = wb_buffer_string(url);
-		if (strncmp(text, "about:srcdoc", 12U) != 0 && strncmp(text, "about:blank", 11U) != 0)
+		differs = strncmp(text, "about:", 6U);
+		if (differs != 0)
 			break;
 		wb_buffer_clear(url);
 
@@ -2897,6 +2899,12 @@ document_url(
 	/* Loaded metadata follows the actual Document even after retirement. */
 	if (document->resource_url != NULL) {
 		*result = vm_value_cell(document->resource_url);
+		return 0;
+	}
+
+	/* A frame's blank document keeps the URL it was asked for as, after its frame is gone too. */
+	if (document->blank_url != NULL) {
+		*result = vm_value_cell(document->blank_url);
 		return 0;
 	}
 

@@ -1862,6 +1862,7 @@ frame_create(
 	struct dom_element *element,
 	struct bind_window **window)
 {
+	const struct bind_frame_blank *kept;
 	struct dom_document *document;
 	struct vm_cell *root;
 	uint64_t loaded_epoch;
@@ -1912,6 +1913,11 @@ frame_create(
 	root = &document->node.cell;
 	document->quirks = DOM_QUIRKS;
 	status = frame_tree(document);
+
+	/* The URL its insertion was given, before its history takes it. */
+	kept = bind_frame_blank_kept(element);
+	if (status == 0 && kept != NULL)
+		status = bind_document_set_blank_url(document, kept->base + kept->url);
 	if (status == 0)
 		status = bind_frame_install(parent, element, document, NULL, 0, NULL, NULL, window);
 	vm_heap_remove_root(caller->heap, &root);

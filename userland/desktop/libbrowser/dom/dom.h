@@ -1155,6 +1155,8 @@ struct dom_document {
 	struct vm_string *resource_mime;
 	/* The base URL a copy of a document without a window kept from the source, when not its URL (NULL: its URL). */
 	struct vm_string *fallback_base;
+	/* The URL of a frame's blank document when it is more than about:blank: with a query or a fragment, or another about: URL (NULL: about:blank). */
+	struct vm_string *blank_url;
 	/* A frame's blank document a navigation brought in place of another: it is not the frame's initial one. */
 	int blank_navigated;
 	/* The XML declaration's: the encoding it names (NULL: none) and standalone, and whether a script set the version of an HTML document. */
