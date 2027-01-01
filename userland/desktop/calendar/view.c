@@ -163,17 +163,23 @@
 #define VIEW_MARK_ROOM		12
 
 
-/* The colors: the ground (the dark appearance's is the theme's), the cards, Sunday's and Saturday's, the text of their numbers. */
-#define CAL_COLOR_GROUND_TOP	kl_theme_choose(KL_RGB(0xeef4fd), kl_theme_default()->ground_top)
-#define CAL_COLOR_GROUND_BOTTOM	kl_theme_choose(KL_RGB(0xdde8f8), kl_theme_default()->ground_bottom)
-#define CAL_COLOR_CARD		kl_theme_choose(KL_RGBA(0xffffff, 238), KL_RGBA(0x262b34, 238))
-#define CAL_COLOR_KIND_GLASS	kl_theme_choose(KL_RGBA(0xffffff, 110), KL_RGBA(0x2a2f38, 110))
+/*
+ * The colors: the ground (the dark appearance's is the theme's), the cards,
+ * Sunday's and Saturday's, and the text of their numbers.  The grounds and
+ * the cards move with the desktop's ground.  Sunday's text is the red
+ * accent's as text, and Saturday's in the dark appearance the blue one's;
+ * the blue accent's text is too light for a white card's small numbers.
+ */
+#define CAL_COLOR_GROUND_TOP	kl_theme_follow(KL_RGB(0xeef4fd), KL_RGB(0x1f232b))
+#define CAL_COLOR_GROUND_BOTTOM	kl_theme_follow(KL_RGB(0xdde8f8), KL_RGB(0x1b1f27))
+#define CAL_COLOR_CARD		kl_theme_follow(KL_RGBA(0xffffff, 238), KL_RGBA(0x262b34, 238))
+#define CAL_COLOR_KIND_GLASS	kl_theme_follow(KL_RGBA(0xffffff, 110), KL_RGBA(0x2a2f38, 110))
 #define CAL_COLOR_MEMO		KL_RGB(0xf59e0b)
 #define CAL_COLOR_MEMO_EDGE	KL_RGBA(0x64748b, 120)
 #define CAL_COLOR_SUNDAY	KL_RGBA(0xe5484d, 12)
 #define CAL_COLOR_SATURDAY	KL_RGBA(0x2f7cf6U, 12)
-#define CAL_COLOR_SUNDAY_TEXT	KL_RGB(0xd2434a)
-#define CAL_COLOR_SATURDAY_TEXT	KL_RGB(0x2b6fd6)
+#define CAL_COLOR_SUNDAY_TEXT	kl_theme_choose(KL_RGB(0xaf1d28), KL_RGB(0xee999f))
+#define CAL_COLOR_SATURDAY_TEXT	kl_theme_choose(KL_RGB(0x225bb8), KL_RGB(0x82b5ff))
 
 /* Where the parts of a frame are. */
 struct view_layout {
@@ -1895,7 +1901,7 @@ view_cell(
 	for (i = 0; i < count && i < fits; i++) {
 		/* A memo: an outlined pill with its note, apart from the events. */
 		if (entries[i].memo != NULL) {
-			kl_canvas_round(style->canvas, (float)cell->x + 5.0f, (float)y, (float)cell->width - 10.0f, (float)CAL_PILL, 6.0f, kl_theme_choose(KL_RGBA(0xffffff, 200), KL_RGBA(0x2a2f38, 200)));
+			kl_canvas_round(style->canvas, (float)cell->x + 5.0f, (float)y, (float)cell->width - 10.0f, (float)CAL_PILL, 6.0f, kl_theme_follow(KL_RGBA(0xffffff, 200), KL_RGBA(0x2a2f38, 200)));
 			kl_canvas_round_border(style->canvas, (float)cell->x + 5.0f, (float)y, (float)cell->width - 10.0f, (float)CAL_PILL, 6.0f, 1.0f, CAL_COLOR_MEMO_EDGE);
 			view_note_icon(style->canvas, (float)cell->x + 8.0f, (float)y + 3.0f, 12.0f);
 			(void)kl_text_draw_fit(style->text, style->canvas, cell->x + 24, y + 13, entries[i].title, 11U, 0, cell->width - 33, style->theme->text);
@@ -2671,7 +2677,7 @@ view_ghost(
 	x = (float)px - 20.0f;
 	y = (float)py - 20.0f;
 	kl_canvas_shadow(style->canvas, x, y + 3.0f, 132.0f, 44.0f, 12.0f, 10.0f, style->theme->shadow);
-	kl_canvas_round(style->canvas, x, y, 132.0f, 44.0f, 12.0f, kl_theme_choose(KL_RGBA(0xffffff, 230), KL_RGBA(0x2a2f38, 230)));
+	kl_canvas_round(style->canvas, x, y, 132.0f, 44.0f, 12.0f, kl_theme_follow(KL_RGBA(0xffffff, 230), KL_RGBA(0x2a2f38, 230)));
 
 	/* The memo: its note and "Memo". */
 	if (view->dragging == CAL_DRAG_MEMO) {
