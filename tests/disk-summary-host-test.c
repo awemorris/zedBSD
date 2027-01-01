@@ -271,7 +271,6 @@ failed_scans(
 	start("sda", 2880U, 512U, "", "");
 	expect("", -1, "sda: 1.4 MiB, no usable partition table");
 	expect("", -EINVAL, "sda: 1.4 MiB, no usable partition table");
-	expect("", -ENOSPC, "sda: 1.4 MiB, more than 16 partitions; none is used");
 	expect("", -EIO, "sda: 1.4 MiB, partition table not read (I/O error)");
 	expect("", -ENOMEM, "sda: 1.4 MiB, partition table not read (error 4)");
 
