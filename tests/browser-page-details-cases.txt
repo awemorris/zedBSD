@@ -993,3 +993,54 @@ t(tally(all), tally(att))</script>
 = 17542830 0 12457220
 = 20000020 0 0
 = 29999850 200 0 e h
+@@ caret-line-ends-bidi
+<style>.p{white-space:pre;width:300px}</style>
+<div class=p dir=rtl id=a>אבג
+דהו xy
+zz</div><div class=p dir=rtl id=b>אבג xy
+12 דהו
+x</div><div class=p id=c>ab
+אבג cd</div><div class=p dir=rtl id=d>abc
+de</div>
+<script>
+// The caret before and after a line feed: at the left or the right edge of which character of its text.
+function edge(n, o) {
+  var r = document.createRange(), x, y, i, b;
+  r.setStart(n, o); r.collapse(true); b = r.getClientRects()[0]; x = b.left; y = b.top;
+  for (i = 0; i < n.length; i++) {
+    r.setStart(n, i); r.setEnd(n, i + 1); b = r.getBoundingClientRect();
+    if (b.width === 0 || Math.abs(b.top - y) > 2) continue;
+    if (Math.abs(b.left - x) < 0.6) return i + 'L';
+    if (Math.abs(b.right - x) < 0.6) return i + 'R';
+  }
+  return 'none ' + x;
+}
+var n = $('a').firstChild; t(edge(n, 3), edge(n, 4), edge(n, 10), edge(n, 11));
+n = $('b').firstChild; t(edge(n, 6), edge(n, 7), edge(n, 13), edge(n, 14));
+n = $('c').firstChild; t(edge(n, 2), edge(n, 3));
+n = $('d').firstChild; t(edge(n, 3), edge(n, 4));
+</script>
+= 2L 4R 7L 11L
+= 3L 7L 12L 14L
+= 1R 3R
+= 2R 4L
+@@ contents-pseudo-target
+<style>body{line-height:20px}.c{display:contents}.b::before{content:"XX"}.a::after{content:"YY"}.k::before{content:"ZZ";display:block}.p::before{content:"AA";position:absolute;left:200px;width:40px}</style>
+<div id=o1><span id=c1 class="c b"></span></div><div id=o2><span id=c2 class="c b a">tt</span></div><div id=o3><span id=c3 class="c k"></span></div>
+<div id=o4><b id=i4><span id=c4 class="c b"></span></b></div><div id=o5><span class=c><span id=c5 class="c b"></span></span></div>
+<div id=o6 style="height:20px"><span id=c6 class="c p"></span></div>
+<details id=d open><span id=s class="c b">in</span><summary id=m>sum</summary>rest</details>
+<script>
+function at(x, y) { var e = document.elementFromPoint(x, y); return e.id || e.nodeName; }
+for (var i = 1; i < 7; i++) { var y = $('o' + i).getBoundingClientRect().top + 10; t(at(5, y), at(25, y), at(45, y), at(210, y)); }
+var r = $('d').getBoundingClientRect(); t(r.height, $('m').getBoundingClientRect().top - r.top, at(5, r.top + 30));
+var y = $('o1').getBoundingClientRect().top + 10; t(document.elementsFromPoint(5, y).map(function (e) { return e.id || e.nodeName; }).join(' '));
+</script>
+= c1 o1 o1 o1
+= c2 c2 c2 o2
+= c3 c3 c3 c3
+= c4 o4 o4 o4
+= c5 o5 o5 o5
+= o6 o6 o6 c6
+= 40 0 s
+= c1 o1 BODY HTML

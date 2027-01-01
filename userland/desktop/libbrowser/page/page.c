@@ -861,6 +861,8 @@ page_trace_boxes(
 	while (box != NULL) {
 		if (box->node != NULL)
 			vm_heap_mark(heap, &box->node->cell);
+		if (box->contents_of != NULL)
+			vm_heap_mark(heap, &box->contents_of->node.cell);
 		child = box->first_child;
 		next = box->next;
 		if (child != NULL && next != NULL) {
