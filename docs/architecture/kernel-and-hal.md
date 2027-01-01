@@ -97,6 +97,15 @@ read without a lock. `KERN_SYSTEM_GET_PROCESS_MEMORY` on `/dev/system` gives
 them; it is a request of its own because `struct process_info` has a fixed size.
 A device's memory that a process maps is in neither count: its driver owns it.
 
+The proportional and unique sizes take a walk of the pages
+(`vmspace_memory_measure()`), done only when a caller asks. A page is divided by
+the number of its mappings, which the backing and the object page keep, not by
+the number of processes: a page one process maps twice has two. The walk holds
+the metadata lock for a batch of pages at a time and goes on from a bucket of
+the region's page index; when the index was made again meanwhile the region is
+measured from its start. All the fields of one answer come from the one walk, so
+unique is at most proportional, and proportional at most resident.
+
 #### The C library's heap and `RLIMIT_DATA`
 The heap of the C library ([heap.c](../../src/libc/heap.c)) has three sources of memory, and every byte it takes is committed when it is taken, so a request the system cannot back fails at `malloc` with `ENOMEM` and never later at a fault:
 - the memory at the break, for blocks below a threshold (a quarter of a mebibyte on 64-bit systems, an eighth on 32-bit ones), which a free end of is given back when it is large;

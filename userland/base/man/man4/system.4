@@ -110,6 +110,31 @@ A page that several processes map counts whole in each of them, so these
 numbers do not add up to the memory of the machine.
 Page tables and other memory of the kernel, the memory of a device that the
 process maps, and pages on swap are not in them.
+With
+.B KERN_SYSTEM_PROCESS_MEMORY_DETAIL
+in
+.I flags
+the pages are measured one by one, which takes longer the more memory the
+process has:
+.I proportional
+is every page divided by the number of mappings it has,
+.I unique
+is the pages with a single mapping, and
+.I swapped
+the pages on swap.
+It is mappings that are counted, not processes: a page that one process maps
+twice has two, is not in its
+.IR unique ,
+and adds its two halves to its
+.IR proportional .
+The
+.I proportional
+of all processes add up to the memory they map together.
+Only root and a caller with the process's user are given these three; for
+others
+.I valid
+lacks
+.BR KERN_SYSTEM_PROCESS_MEMORY_HAS_DETAIL .
 .I valid
 says which fields the kernel filled in.
 Any caller may ask for any process; a process without an address space answers
