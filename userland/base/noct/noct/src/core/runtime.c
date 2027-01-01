@@ -495,6 +495,7 @@ rt_create_thread_env(
 	} else {
 		env->file_name[0] = '\0';
 		env->error_message[0] = '\0';
+		env->error_file_name[0] = '\0';
 		env->free_next = NULL;
 	}
 
@@ -1404,6 +1405,7 @@ rt_check_dict_key_cstr(
 	bool *ret)
 {
 	struct rt_value key_val;
+	bool ok;
 
 	/* Pins a temporary slot so the allocated string key stays rooted. */
 	key_val.type = NOCT_VALUE_INT;
@@ -1414,23 +1416,20 @@ rt_check_dict_key_cstr(
 		rt_pin_global(env, &key_val);
 	}
 
-	/* Creates a runtime string for the C-string key. */
-	if (!rt_make_string(env, &key_val, key))
-		return false;
+	/* Creates a runtime string for the key and looks it up. */
+	ok = rt_make_string(env, &key_val, key);
+	if (ok)
+		ok = om_check_dict_key(env, dict, &key_val, ret);
 
-	/* Delegates key lookup to the object model. */
-	if (!om_check_dict_key(env, dict, &key_val, ret))
-		return false;
-
-	/* Unpins the temporary key slot. */
+	/* Unpins the temporary key slot on the success and failure paths. */
 	if (env->frame != NULL) {
 		rt_unpin_local(env, &key_val);
 	} else {
 		rt_unpin_global(env, &key_val);
 	}
 
-	/* Succeeded: the membership result is stored in *ret. */
-	return true;
+	/* Reports whether the membership result is stored in *ret. */
+	return ok;
 }
 
 /*
@@ -1623,6 +1622,7 @@ rt_remove_dict_elem_cstr(
 	const char *key)
 {
 	struct rt_value key_val;
+	bool ok;
 
 	/* Pins a temporary slot so the allocated string key stays rooted. */
 	key_val.type = NOCT_VALUE_INT;
@@ -1633,25 +1633,20 @@ rt_remove_dict_elem_cstr(
 		rt_pin_global(env, &key_val);
 	}
 
-	/* Creates a runtime string for the C-string key. */
-	if (!rt_make_string(env, &key_val, key))
-		return false;
+	/* Creates a runtime string for the key and erases the entry. */
+	ok = rt_make_string(env, &key_val, key);
+	if (ok)
+		ok = om_erase_dict_entry(env, dict, &key_val);
 
-	/* Delegates entry removal to the object model. */
-	if (!om_erase_dict_entry(env, dict, &key_val)) {
-		rt_unpin_global(env, &key_val);
-		return false;
-	}
-
-	/* Unpins the temporary key slot. */
+	/* Unpins the temporary key slot on the success and failure paths. */
 	if (env->frame != NULL) {
 		rt_unpin_local(env, &key_val);
 	} else {
 		rt_unpin_global(env, &key_val);
 	}
 
-	/* Succeeded: the entry was removed. */
-	return true;
+	/* Reports whether the entry was removed. */
+	return ok;
 }
 
 /*
@@ -2663,8 +2658,8 @@ const char *
 rt_get_error_file(
 	struct rt_env *env)
 {
-	/* Returns the environment's file name buffer. */
-	return &env->file_name[0];
+	/* Returns the file that was running when the error was raised. */
+	return &env->error_file_name[0];
 }
 
 /*
@@ -2693,6 +2688,9 @@ rt_error(
 	va_start(ap, msg);
 	vsnprintf(env->error_message, sizeof(env->error_message) - 1, msg, ap);
 	va_end(ap);
+
+	/* Keeps the file name, which the frames being left give back. */
+	memcpy(env->error_file_name, env->file_name, sizeof(env->error_file_name));
 }
 
 /*

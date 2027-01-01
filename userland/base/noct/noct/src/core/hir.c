@@ -35,11 +35,11 @@
 /* Debug dump */
 #undef DEBUG_DUMP
 
-/* Arena allocator size. */
+/* Size of the chunks of the arena allocator. */
 #if !defined(NOCT_MEMORY_SMALL)
-#define ARENA_SIZE		(64 * 1024 * 1024)
+#define ARENA_CHUNK_SIZE	(256 * 1024)
 #else
-#define ARENA_SIZE		(1024 * 1024)
+#define ARENA_CHUNK_SIZE	(32 * 1024)
 #endif
 
 /* Maximum number of functions. */
@@ -146,7 +146,7 @@ static struct ast_stmt_list *hir_anon_func_stmt_list[ANON_FUNC_SIZE];
 /*
  * Arena allocator.
  */
-static struct arena_info hir_arena;
+static struct chunk_arena hir_arena;
 
 /* Lexical scope state for the function currently being constructed. */
 static struct hir_scope *hir_scope_top;
@@ -281,7 +281,7 @@ hir_build(
 	hir_file_name = ast_get_file_name();
 
 	/* Initialize the arena allocator. */
-	if (!arena_init(&hir_arena, ARENA_SIZE)) {
+	if (!chunk_arena_init(&hir_arena, ARENA_CHUNK_SIZE)) {
 		hir_out_of_memory();
 		return false;
 	}
@@ -359,7 +359,7 @@ hir_cleanup(
 
 	hir_func_count = 0;
 	hir_prepare_mode = HIR_PREPARE_NONE;
-	arena_cleanup(&hir_arena);
+	chunk_arena_cleanup(&hir_arena);
 }
 
 /*
@@ -596,7 +596,7 @@ void *
 hir_malloc(
 	size_t size)
 {
-	return arena_alloc(&hir_arena, size);
+	return chunk_arena_alloc(&hir_arena, size, ARENA_CHUNK_SIZE);
 }
 
 /*
@@ -610,7 +610,7 @@ hir_strdup(
 	size_t len;
 
 	len = strlen(s) + 1;
-	ret = arena_alloc(&hir_arena, len);
+	ret = chunk_arena_alloc(&hir_arena, len, ARENA_CHUNK_SIZE);
 	if (ret == NULL)
 		return NULL;
 
@@ -2301,7 +2301,7 @@ hir_visit_stmt_list(
 				p_search = p_search->parent;
 			}
 			if (p_search == NULL) {
-				hir_fatal(cur_astmt->line, N_TR("continue appeared outside loop."));
+				hir_fatal(cur_astmt->line, N_TR("break appeared outside loop."));
 				return false;
 			}
 

@@ -63,9 +63,9 @@
 
 #define SIMD_INLINE_MAX		32
 
-/* Reject-reason breadcrumb for NOCT_SIMD_DEBUG. */
-#define SIMD_REJECT(why) do { simd_reject_reason = (why); return false; } while (0)
-#define SIMD_REJECT_I(why) do { simd_reject_reason = (why); return -1; } while (0)
+/* Rejects a loop.  The reason is for the reader of the source. */
+#define SIMD_REJECT(why) do { return false; } while (0)
+#define SIMD_REJECT_I(why) do { return -1; } while (0)
 
 #define SIMD_APPEND(stmt_expr)					\
 	do {							\
@@ -142,8 +142,6 @@ struct simd_ctx {
 };
 
 static int simd_loop_seq;
-
-static const char *simd_reject_reason;
 
 static struct hir_term *simd_mk_term_int(int v);
 static struct hir_term *simd_mk_term_long(int64_t v);
@@ -289,7 +287,6 @@ hir_opt_simd_func(
 		if (inlined_body != NULL)
 			loops[i]->val.for_.inner->val.basic.stmt_list = inlined_body;
 
-		simd_reject_reason = "?";
 		eligible = simd_check_body(ctx, loops[i]->val.for_.inner);
 		if (eligible)
 			eligible = simd_find_environment(ctx);

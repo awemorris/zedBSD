@@ -724,8 +724,8 @@ jit_visit_lineinfo_op(
 		/* s10: env */
 		/* s11: &env->frame->tmpvar[0] */
 
-		/* env->line = line; */
-		ORI     (REG_T0, REG_ZERO, IMM12(line & 0xfff));
+		/* env->line = line; (an immediate of ORI ends at 2047). */
+		LI_32   (REG_T0, IMM32(line));
 		SW      (REG_T0, 8, REG_S10);
 	}
 

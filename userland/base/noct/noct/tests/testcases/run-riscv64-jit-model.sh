@@ -73,4 +73,15 @@ for options in '-j' '-j -O2'; do
     done
     echo "($options) $count scripts passed."
 done
+
+# A line number that no 12-bit signed immediate holds.
+long_script=$build_dir/riscv-model-line.noct
+{
+    echo 'func main() {'
+    awk 'BEGIN { for (i = 0; i < 2100; i++) print "" }'
+    echo '    var d = {}; d.a = d.missing;'
+    echo '}'
+} > "$long_script"
+"$build_dir/noct-riscv-model" -j "$long_script" > "$build_dir/riscv-model.out" 2>&1 || true
+grep -q 'riscv-model-line.noct:2102: Error:' "$build_dir/riscv-model.out"
 echo 'All tests passed.'

@@ -222,13 +222,20 @@ static bool has_fma_ops;
 /* Per-function virtual PBASE allocation IDs (0/1 are currently useful). */
 static uint8_t pbase_hint_next;
 
-/* Typed-op emission counters and disable flag, reset per lir_build(). */
+/* Disables typed ops, reset per lir_build(). */
+static bool typed_disabled;
+
+/* Emission counters of the debug dump, reset per lir_build(). */
+#ifdef DEBUG_DUMP
 static int typed_emit_int_count;
 static int typed_emit_float_count;
 static int typed_generic_count;
 static int typed_emit_checked_div_count;
-static bool typed_disabled;
 static int materialize_emit_count;
+#define LIR_COUNT(counter)	((counter)++)
+#else
+#define LIR_COUNT(counter)	((void)0)
+#endif
 
 /*
  * Jump-target relocation table for the function currently being built.
@@ -426,12 +433,12 @@ lir_build(
 	has_vector_ops = false;
 	has_fma_ops = false;
 	pbase_hint_next = 0;
+#ifdef DEBUG_DUMP
 	typed_emit_int_count = 0;
 	typed_emit_float_count = 0;
 	typed_generic_count = 0;
 	typed_emit_checked_div_count = 0;
 	materialize_emit_count = 0;
-#ifdef DEBUG_DUMP
 	typed_disabled = false;
 #else
 	typed_disabled = false;
@@ -3852,7 +3859,7 @@ lir_visit_binary_expr(
 					return false;
 
 				lir_decrement_tmpvar(opr1_tmpvar);
-				typed_emit_int_count++;
+				LIR_COUNT(typed_emit_int_count);
 
 				/* Succeeded: emitted a typed immediate shift. */
 				return true;
@@ -3888,12 +3895,12 @@ lir_visit_binary_expr(
 	if (opcode >= 0) {
 		typed_op = true;
 		if (opcode == OP_IDIV_CHECKED || opcode == OP_IMOD_CHECKED) {
-			typed_emit_int_count++;
-			typed_emit_checked_div_count++;
+			LIR_COUNT(typed_emit_int_count);
+			LIR_COUNT(typed_emit_checked_div_count);
 		} else if (opcode >= OP_FADD) {
-			typed_emit_float_count++;
+			LIR_COUNT(typed_emit_float_count);
 		} else {
-			typed_emit_int_count++;
+			LIR_COUNT(typed_emit_int_count);
 		}
 
 		goto put;
@@ -3919,7 +3926,7 @@ lir_visit_binary_expr(
 	case HIR_EXPR_SHL:
 	case HIR_EXPR_SHR:
 		if (lir_optimize_level >= 1 && !typed_disabled)
-			typed_generic_count++;
+			LIR_COUNT(typed_generic_count);
 		break;
 	default:
 		break;
@@ -5521,7 +5528,7 @@ lir_put_materialize_type(
 	if (!ok)
 		return false;
 
-	materialize_emit_count++;
+	LIR_COUNT(materialize_emit_count);
 
 	/* Succeeded: emitted type materialization. */
 	return true;

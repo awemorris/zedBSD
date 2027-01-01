@@ -2316,6 +2316,7 @@ rt_intrin_Dict_remove(
 	NoctValue dict, key;
 	const char *key_s;
 	bool has;
+	bool ok;
 
 	noct_pin_local(env, 2, &dict, &key);
 
@@ -2328,11 +2329,17 @@ rt_intrin_Dict_remove(
 		return false;
 
 	/* Removing an absent key is a no-op, not an error. */
-	if (!noct_check_dict_key_cstr(env, &dict, key_s, &has))
+	if (!noct_check_dict_key(env, &dict, &key, &has))
 		return false;
 	if (has) {
-		if (!noct_remove_dict_elem(env, &dict, &key))
-			return false;
+		ok = noct_remove_dict_elem(env, &dict, &key);
+		if (!ok) {
+			/* Accepts a key that another thread removed after the check. */
+			if (!noct_check_dict_key(env, &dict, &key, &has))
+				return false;
+			if (has)
+				return false;
+		}
 	}
 
 	noct_unpin_local(env, 2, &dict, &key);
