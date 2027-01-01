@@ -31,6 +31,7 @@ static uint32_t test_fence[AMDRDNA_TRACKED_RINGS];
 static unsigned test_waits;
 
 static void test_start(void);
+static void test_run(unsigned tracked, uint32_t sequence);
 static unsigned test_ring_number(const struct amdrdna_ring *ring);
 static unsigned test_check(const char *name, bool quiet, bool want_quiet, unsigned want_waits);
 
@@ -68,9 +69,11 @@ main(void)
 	quiet = amdrdna_space_settle(&test_space);
 	failures += test_check("a failed device", quiet, false, 0U);
 
-	/* The context has gone to another space. */
+	/* The context has gone to another space, the work in it done. */
 	test_start();
 	test_device.spaces.pool.slots[TEST_CONTEXT].owner = TEST_SPACE + 1U;
+	test_fence[AMDRDNA_TRACKED_GRAPHICS] = 5U;
+	test_fence[AMDRDNA_TRACKED_COMPUTE] = 9U;
 	quiet = amdrdna_space_settle(&test_space);
 	failures += test_check("a context handed on", quiet, true, 0U);
 
@@ -109,6 +112,23 @@ test_start(void)
 	slot->last[AMDRDNA_TRACKED_GRAPHICS] = 5U;
 	slot->used[AMDRDNA_TRACKED_COMPUTE] = true;
 	slot->last[AMDRDNA_TRACKED_COMPUTE] = 9U;
+	test_run(AMDRDNA_TRACKED_GRAPHICS, 5U);
+	test_run(AMDRDNA_TRACKED_COMPUTE, 9U);
+}
+
+/* Keeps a run of the space on a ring, as its submission does. */
+static void
+test_run(
+	unsigned tracked,
+	uint32_t sequence)
+{
+	struct amdrdna_pending_run *pending;
+
+	/* The run at its fence value's place. */
+	pending = &test_device.spaces.pending[tracked][sequence % AMDRDNA_RING_HISTORY];
+	pending->sequence = sequence;
+	pending->space = TEST_SPACE;
+	pending->context = TEST_CONTEXT;
 }
 
 /* Compares an answer and the count of waits with what they should be. */

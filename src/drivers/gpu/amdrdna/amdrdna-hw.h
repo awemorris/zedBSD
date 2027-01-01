@@ -2674,12 +2674,6 @@ amdrdna_context_submitted(
 	uint32_t sequence,
 	bool flushed);
 
-bool
-amdrdna_context_idle(
-	const struct amdrdna_context_pool *pool,
-	unsigned context,
-	const uint32_t *passed);
-
 void
 amdrdna_context_release(
 	struct amdrdna_context_pool *pool,
