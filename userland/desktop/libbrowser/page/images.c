@@ -4079,26 +4079,6 @@ images_svg_base_draw(
 	return 0;
 }
 
-/*
- * Draws the pixels of an inline svg's own picture that a box shows and
- * something reads (an image under the pointer, for one): 0 (also for a box
- * that shows another picture), or an errno value.
- */
-int
-page_image_svg_pixels(
-	struct page *page,
-	const struct layout_box *box)
-{
-	struct page_image *image;
-
-	if (box->image == NULL || box->image->pixels != NULL || !box->image->vector)
-		return 0;
-	image = images_of_bitmap(page, box->image);
-	if (image == NULL)
-		return 0;
-	return images_svg_base_draw(page, image, box);
-}
-
 /* Finds the svg element of a box that shows an inline svg's own picture (NULL: the box shows no such picture). */
 static const struct dom_element *
 images_svg_element(

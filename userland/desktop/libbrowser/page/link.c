@@ -63,7 +63,6 @@ static int link_resolve(const char *base, const char *href, struct net_url *targ
 static int link_named(const char *scheme, const char *name);
 static int link_base_local(const char *base);
 static int link_drive_path(const char *href);
-static const struct layout_box *link_image_box(const struct layout_tree *tree, const struct layout_box *box, layout_unit x, layout_unit y, int depth);
 static int link_icon_location(struct page *page, struct wb_buffer *out);
 static void link_icon_arrived(void *context, struct net_request *request);
 
@@ -933,11 +932,13 @@ page_media_type_at(
 }
 
 /*
- * Finds the image shown at a point of the document (whole pixels, the
- * scroll included; ws189-p003, a picture dragged out of the browser): its
- * decoded bitmap (the page's, borrowed while the page lives) and the
- * absolute URL of its source (empty when its element has no src).
- * Returns 0, ENOENT when no image is there, or an errno value.
+ * Finds the image a press at a point of the document (whole pixels, the
+ * scroll included) would drag: an <img> of the page's own document that the
+ * point hits and whose draggable attribute does not refuse it.  What is
+ * drawn over it, a canvas, a video and an inline svg are not dragged.
+ * Gives its decoded bitmap (the page's, borrowed while the page lives) and
+ * the absolute URL of its source (empty when its element has no src).
+ * Returns 0, ENOENT when no such image is there, or an errno value.
  */
 int
 page_image_at(
@@ -948,10 +949,15 @@ page_image_at(
 	struct wb_buffer *source)
 {
 	const struct layout_box *box;
+	const struct layout_tree *tree;
 	const struct dom_attribute *attribute;
+	struct dom_node *node;
 	struct wb_buffer written;
 	struct vm_string *name;
-	int is_element;
+	int offset_x;
+	int offset_y;
+	int is_image;
+	int draggable;
 	int error;
 
 	/* Nothing yet; the page as it is now (a listener may have changed it), and an unlaid page has no image geometry. */
@@ -960,24 +966,30 @@ page_image_at(
 	if (!page->laid_out || page->layout.root == NULL)
 		return ENOENT;
 
-	/* The last replaced box with an image under the point (the one drawn on top among those of the flow). */
-	box = link_image_box(&page->layout, page->layout.root, (layout_unit)x * LAYOUT_UNIT, (layout_unit)y * LAYOUT_UNIT, 0);
-	if (box == NULL)
+	/* The node under the point, in the page's own document. */
+	node = page_hit_node_in(page, x, y, &offset_x, &offset_y, &tree, NULL);
+	if (node == NULL || node->document != page->document)
 		return ENOENT;
-	/* An inline svg's own picture has its pixels drawn when something reads them; a failure leaves it without (the caller finds none). */
-	page_image_svg_pixels(page, box);
+
+	/* Only an <img> is dragged by its own nature, unless it says it is not. */
+	is_image = dom_element_is(node, DOM_NS_HTML, DOM_TAG_IMG);
+	if (!is_image)
+		return ENOENT;
+	draggable = bind_element_draggable((const struct dom_element *)node);
+	if (!draggable)
+		return ENOENT;
+
+	/* The picture its box shows. */
+	box = layout_box_of(tree, node);
+	if (box == NULL || !box->replaced || box->image == NULL)
+		return ENOENT;
 	*bitmap = box->image;
 
 	/* Its element's src, as written. */
-	is_element = 0;
-	if (box->node != NULL && box->node->type == DOM_ELEMENT)
-		is_element = 1;
-	if (!is_element)
-		return 0;
 	name = vm_atom_from_ascii(page->heap, "src");
 	if (name == NULL)
 		return ENOMEM;
-	attribute = dom_element_find_attribute((const struct dom_element *)box->node, DOM_NS_NONE, name);
+	attribute = dom_element_find_attribute((const struct dom_element *)node, DOM_NS_NONE, name);
 	if (attribute == NULL)
 		return 0;
 	wb_buffer_init(&written);
@@ -1007,57 +1019,6 @@ page_image_at(
 
 	/* Succeeded: the image and its source. */
 	return 0;
-}
-
-/*
- * Searches a box and its descendants for the last replaced box with an image whose border box, as painted (its
- * transforms included), holds a point.
- */
-static const struct layout_box *
-link_image_box(
-	const struct layout_tree *tree,
-	const struct layout_box *box,
-	layout_unit x,
-	layout_unit y,
-	int depth)
-{
-	const struct layout_box *child;
-	const struct layout_box *found;
-	const struct layout_box *deeper;
-	struct layout_rect rect;
-	layout_unit point_x;
-	layout_unit point_y;
-	int bounded;
-
-	/* Stops at the depth the layout stops at. */
-	if (depth > LAYOUT_DEPTH_MAX)
-		return NULL;
-
-	/* The box itself, when it is an image with its node's bounds around the point. */
-	found = NULL;
-	if (box->replaced && box->image != NULL && box->node != NULL) {
-		bounded = layout_node_bounds_from(tree, box, box->node, &rect);
-		point_x = x;
-		point_y = y;
-		if (bounded)
-			bounded = layout_point_into(box, &point_x, &point_y);
-		if (bounded &&
-		    point_x >= rect.x &&
-		    point_y >= rect.y &&
-		    point_x < rect.x + rect.width &&
-		    point_y < rect.y + rect.height)
-			found = box;
-	}
-
-	/* Its children, a later one over an earlier one. */
-	for (child = box->first_child; child != NULL; child = child->next) {
-		deeper = link_image_box(tree, child, x, y, depth + 1);
-		if (deeper != NULL)
-			found = deeper;
-	}
-
-	/* Succeeded: the image found, or NULL. */
-	return found;
 }
 
 /*

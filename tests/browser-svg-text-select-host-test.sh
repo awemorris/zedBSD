@@ -26,7 +26,7 @@ case $lib in
 esac
 ${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror ${TEST_CFLAGS:-} \
     -Iapps/keiland/include -I. tests/browser-svg-text-select-host-test.c \
-    userland/tests/browser-threads/threads-posix.c -lpthread \
+    userland/tests/browser-threads/threads-posix.c -lpthread -lm \
     -L"$lib" -lbrowser -Wl,-rpath,"$lib" -Wl,-rpath-link,"$lib" -o "$out/test" ||
     { echo "FAIL (build)"; exit 1; }
 timeout 300 "$out/test" "$out"
