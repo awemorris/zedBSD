@@ -206,7 +206,9 @@ struct shell_state;
  * pages, in percent, which stays through its pages and switches of tabs.
  * downloaded says the tab's first load became a download, so it shows no
  * page (nothing of it is kept to open again), and blank_wanted that the
- * loop is to show about:blank in it.
+ * loop is to show about:blank in it.  loading is the location of a load under
+ * way, or of the first load once it was stopped before it showed a page
+ * (start_stopped), which the titlebar shows.
  *
  * What the history knows of the tab: visit_seen and visit_url are the
  * view's number of entries and location as seen last, visit_ms the moment of
@@ -221,6 +223,7 @@ struct shell_tab {
 	const char *start;
 	const char *search;
 	int started;
+	int start_stopped;
 	char load_failure[SHELL_FAILURE_MAX];
 	char *failure_page;
 	int failure_wanted;
@@ -4804,8 +4807,9 @@ shell_show_titlebar(
 
 /*
  * The location a tab's titlebar shows: the start page that did not open in
- * the place of the page that says why, and a load under way's location in the
- * place of the page's.  The text is the tab's or its view's.
+ * the place of the page that says why, and the location of a load under way,
+ * or of the first load once it was stopped, in the place of the page's.  The
+ * text is the tab's or its view's.
  */
 static const char *
 shell_tab_location(
@@ -4820,7 +4824,7 @@ shell_tab_location(
 	if (shown)
 		url = tab->failure_location;
 
-	/* A load under way's location in its place. */
+	/* A load's location in its place. */
 	if (tab->loading != NULL)
 		url = tab->loading;
 
@@ -6854,8 +6858,10 @@ shell_load(
 	struct shell_state *shell;
 	int failed;
 	int front;
+	int kept;
 	char url_room[SHELL_LOG_URL_ROOM];
 	const char *url_said;
+	const char *location;
 
 	/* The line the tests read. */
 	UNUSED_PARAMETER(view);
@@ -6892,7 +6898,11 @@ shell_load(
 	 */
 	failed = 0;
 	if (state == BROWSER_LOAD_FAILED && !tab->started && tab->failure_location == NULL) {
-		failed = shell_open_failure(tab, tab->start, error);
+		/* The start page as it was given, unless the load that failed came after that one was stopped. */
+		location = tab->start;
+		if (tab->start_stopped && url != NULL && url[0] != '\0')
+			location = url;
+		failed = shell_open_failure(tab, location, error);
 	} else if (state == BROWSER_LOAD_FAILED && tab->started && !tab->failure_wanted && shell_failure_for(url)) {
 		failed = shell_open_failure(tab, url, error);
 	}
@@ -6901,10 +6911,17 @@ shell_load(
 		fflush(stdout);
 	}
 
+	/* The first load, stopped before it showed a page: its location stays, for the person to see and to load again. */
+	kept = 0;
+	if (state == BROWSER_LOAD_STOPPED && !tab->started) {
+		tab->start_stopped = 1;
+		kept = 1;
+	}
+
 	/* The titlebar shows the location of a load as it starts, and the page's again when it stops or fails; the row's name follows it. */
 	free(tab->loading);
 	tab->loading = NULL;
-	if (state == BROWSER_LOAD_STARTED) {
+	if (state == BROWSER_LOAD_STARTED || kept) {
 		/* Without memory the titlebar keeps the page's location. */
 		if (url != NULL && url[0] != '\0')
 			tab->loading = strdup(url);
