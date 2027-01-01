@@ -2398,6 +2398,8 @@ frame_load_target_url(
 	if (error != 0)
 		goto done;
 	error = net_url_serialize(&parsed, 0, location);
+	if (error == 0)
+		error = bind_csp_upgrade(element->node.document->view, location);
 
 done:
 	net_url_release(&base);
@@ -2956,6 +2958,11 @@ frame_load_send(
 
 		/* Copies the complete request location before checking origin. */
 		error = net_url_serialize(&parsed, 0, &location);
+		if (error != 0)
+			goto release_urls;
+
+		/* The embedding document's policies may ask for it over a secure connection. */
+		error = bind_csp_upgrade(element->node.document->view, &location);
 		if (error != 0)
 			goto release_urls;
 
@@ -6339,6 +6346,8 @@ page_frame_script_run(
 		error = net_url_parse(wb_buffer_string(&raw), raw.length, &base, &parsed);
 	if (error == 0)
 		error = net_url_serialize(&parsed, 0, &location);
+	if (error == 0)
+		error = bind_csp_upgrade(window, &location);
 
 	/* A policy may refuse the script's URL: it is then a script that could not be fetched, and nothing is fetched. */
 	trusted = 0;

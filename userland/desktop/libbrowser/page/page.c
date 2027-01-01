@@ -15063,6 +15063,7 @@ page_link_visited(
 	struct vm_string *name;
 	struct wb_buffer href;
 	struct wb_buffer location;
+	const char *base;
 	char **existing;
 	size_t index;
 	int visited;
@@ -15083,10 +15084,13 @@ page_link_visited(
 	wb_buffer_init(&href);
 	wb_buffer_init(&location);
 	error = vm_string_to_utf8(attribute->value, &href);
+	base = page->base;
 	if (error == 0 && element->node.document == page->document)
-		error = page_resolve_href(page, wb_buffer_string(&href), &location);
-	else if (error == 0)
-		error = page_resolve_location(page->base, wb_buffer_string(&href), &location);
+		error = page_document_base(page, &base);
+	if (error == 0 && base == NULL)
+		error = EINVAL;
+	if (error == 0)
+		error = page_resolve_location(base, wb_buffer_string(&href), &location);
 
 	/* Search only the successful child navigations this page observed. */
 	visited = 0;

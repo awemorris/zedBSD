@@ -4892,6 +4892,8 @@ sheets_link_location(
 		error = EINVAL;
 	if (error == 0)
 		error = page_resolve_location(base, wb_buffer_string(&text), location);
+	if (error == 0)
+		error = bind_csp_upgrade(element->node.document->view, location);
 	wb_buffer_release(&text);
 	return error;
 }

@@ -1230,9 +1230,17 @@ page_resolve_href(
 		return error;
 	if (base == NULL)
 		return EINVAL;
+	error = page_resolve_location(base, href, out);
+	if (error != 0)
+		return error;
 
-	/* Succeeded or failed as the resolving does. */
-	return page_resolve_location(base, href, out);
+	/* The document's policies may ask for it over a secure connection. */
+	error = bind_csp_upgrade(page->window, out);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: out holds the location to ask for. */
+	return 0;
 }
 
 /*

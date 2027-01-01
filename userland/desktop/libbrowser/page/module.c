@@ -665,6 +665,8 @@ module_add(
 		blank = status == 0 && page_url_blank(wb_buffer_string(&href));
 		if (status == 0 && !blank)
 			status = page_resolve_location(base, wb_buffer_string(&href), &url);
+		if (status == 0 && !blank)
+			status = bind_csp_upgrade(script->node.document->view, &url);
 		wb_buffer_release(&href);
 		if (status == 0) {
 			entry->url = strdup(blank ? "" : wb_buffer_string(&url));
