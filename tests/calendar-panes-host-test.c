@@ -159,6 +159,7 @@ static void test_keyboard_tab_and_keep(void);
 static void test_run_round(struct cal_window *cal);
 static void test_pointer_shape(void);
 static void test_menus(void);
+static void test_zone(void);
 
 /*
  * Runs all Calendar resizable-pane checks on the host.
@@ -198,6 +199,7 @@ main(
 	test_keyboard_tab_and_keep();
 	test_pointer_shape();
 	test_menus();
+	test_zone();
 
 	/* Releases shared font resources and any open store. */
 	cal_store_close();
@@ -2854,6 +2856,50 @@ test_menus(void)
 	test_expect("menu-new", cal.view.editing);
 
 	test_window_release(&cal);
+}
+
+/* Checks that the loop has everything read again when the computer's time zone changes, and not while an event is edited. */
+static void
+test_zone(void)
+{
+	struct cal_window cal;
+	struct cal_days before;
+	struct cal_days after;
+	int error;
+
+	/* A window in one zone. */
+	(void)setenv("TZ", "Asia/Tokyo", 1);
+	test_open_fresh_store();
+	error = test_window_init(&cal, 1280U, TEST_HEIGHT, 1);
+	test_expect("zone-init", error == 0);
+	if (error != 0)
+		return;
+	test_window_settle(&cal);
+	test_run_round(&cal);
+	cal_model_days(&before);
+	cal.zone_looked = 0;
+	test_run_round(&cal);
+	cal_model_days(&after);
+	test_expect("zone-same", after.zone == before.zone && cal.zone_looked != 0);
+
+	/* Another zone while an event is edited: its times stay in the zone they are shown in. */
+	(void)setenv("TZ", "America/New_York", 1);
+	cal_action(&cal, CAL_ACTION_NEW);
+	cal.zone_looked = 0;
+	test_run_round(&cal);
+	cal_model_days(&after);
+	test_expect("zone-editing", cal.view.editing && after.zone == before.zone);
+
+	/* The editor closed: the new zone is taken. */
+	cal.view.editing = 0;
+	test_run_round(&cal);
+	cal_model_days(&after);
+	test_expect("zone-changed", after.zone != before.zone);
+
+	/* The zone of the other checks again. */
+	test_window_release(&cal);
+	(void)unsetenv("TZ");
+	(void)ce_zone_system_again();
 }
 
 /* Checks that the loop passes the shape of the gap under the pointer. */
