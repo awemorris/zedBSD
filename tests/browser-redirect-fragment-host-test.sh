@@ -112,8 +112,8 @@ for mode in --async --threads; do
 	check "frames$mode" "$mode" frames 4000 "301/none $kept,302/none $kept,303/none $kept,307/none $kept,308/none $kept,302/own /page [#two] with at two,302/empty /page [] with at none,302/twice $kept,302/away $kept,fetch none /page false,fetch own /page false,fetch plain /page false false,xhr /page false,end"
 done
 
-# No request had a fragment in it.
-if [ -s "$work/server.log" ]; then echo "FAIL requests"; cat "$work/server.log"; failed=1; else echo "PASS requests"; fi
+# No request had a fragment in it (the log also tells of connections the browser closed before the answer's end).
+if grep '^sent ' "$work/server.log"; then echo "FAIL requests"; failed=1; else echo "PASS requests"; fi
 
 if [ "$failed" -eq 0 ]; then echo "$name: PASS"; exit 0; fi
 echo "$name: FAIL"
