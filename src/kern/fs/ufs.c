@@ -29648,6 +29648,8 @@ j3_close_transaction(
 	/* A slot the disk refused is marked before the volume stops or goes on. */
 	if (error == EIO)
 		j3_header_mark(mountp, j3);
+
+	/* Gives the commit's share of the reserve back. */
 	buf_reserve_leave(&use);
 	if (error != 0) {
 		j3_commit_failed(mountp, j3, "a j3 transaction could not be committed", error);
@@ -29809,6 +29811,8 @@ j3_finish_commit(
 		if (error == EIO)
 			j3_header_mark(mountp, j3);
 	}
+
+	/* Notes when the record was done with, for the parts' counts. */
 	recorded = clock_ticks();
 
 	/*
