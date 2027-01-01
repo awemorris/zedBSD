@@ -1,0 +1,32 @@
+#!/bin/sh
+# Builds and runs the host check of a security key around a sleep on the login
+# and lock screens (userland/desktop/wayland/greeter.c, lock-key.c).  Last
+# line: PASS or FAIL.
+#
+#   sh tests/wayland-key-sleep-host-test.sh [WORKDIR]
+#
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+set -u
+ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
+CC=${CC:-cc}
+WORK=${1:-$ROOT/build/tmp/wayland-key-sleep}
+FLAGS="-std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -g -I. -Iuserland/desktop/wayland -Iapps/keiland/include"
+mkdir -p "$WORK"
+cd "$ROOT" || exit 1
+
+# The parts of the compositor these cases do not reach are left unresolved.
+$CC $FLAGS -no-pie -Wl,--unresolved-symbols=ignore-all \
+    tests/wayland-key-sleep-host-test.c userland/desktop/wayland/lock-key.c userland/desktop/wayland/lock-keypad.c \
+    -o "$WORK/test" -lm ||
+	{ echo "build: FAIL"; echo FAIL; exit 1; }
+
+timeout 120 "$WORK/test" > "$WORK/test.log" 2>&1
+status=$?
+grep -aE "checks|^FAIL " "$WORK/test.log" | head -40
+
+if [ "$status" -ne 0 ]; then
+	echo "status $status, see $WORK/test.log"
+	echo FAIL
+	exit 1
+fi
+echo PASS

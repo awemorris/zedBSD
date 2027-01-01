@@ -3485,8 +3485,8 @@ greeter_keypad_press(
 
 /*
  * Tells whether the screen listens for security keys (ws199-p001): the
- * login screen while it is not starting or ending, the lock screen while
- * its card shows.
+ * login screen while it is not starting, ending or going to sleep, the
+ * lock screen while its card shows.
  */
 static int
 greeter_key_listening(
@@ -3501,6 +3501,10 @@ greeter_key_listening(
 
 	/* Not a login screen, or one starting or ending. */
 	if (!server->greeter || greeter_starting || greeter_powering[0] != '\0')
+		return 0;
+
+	/* A sleep under way: whose the key is waits for the wake, and sessiond has the sleep alone to answer. */
+	if (server->sleep.state != KWL_SLEEP_IDLE)
 		return 0;
 
 	/* Succeeded: the login screen listens. */
@@ -3759,9 +3763,10 @@ kwl_greeter_key_released(
 }
 
 /*
- * Readies the login or lock screen for a sleep (ws199-p001 section 3.7,
- * R5): the key's attempt under way is cancelled, and the lock screen's
- * card closes (the wake shows the clock and the hint first).
+ * Readies the login or lock screen for a sleep: the key's attempt under
+ * way is cancelled, the login screen asks again after the wake whose a key
+ * still plugged in is, and the lock screen's card closes (the wake shows
+ * the clock and the hint first).
  */
 void
 kwl_greeter_sleep(

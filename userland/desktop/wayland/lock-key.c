@@ -415,8 +415,13 @@ kwl_key_leave(
 }
 
 /*
- * Ends the mode for a sleep (R5): nothing more is asked.  Returns 1 when
- * an attempt was under way (the caller cancels it), 0 otherwise.
+ * Readies the mode for a sleep.  The lock screen's card closes, so
+ * its mode ends; the card asks for the owner again when it comes back.
+ * The login screen stays, so the owner is asked again after the wake: the
+ * key may have been taken or changed meanwhile, and one that stayed tells
+ * nothing by itself.  Until that answer a PIN being typed stays and an
+ * attempt cut off shows "Try again".  Returns 1 when an attempt was under
+ * way (the caller cancels it), 0 otherwise.
  */
 int
 kwl_key_sleep(
@@ -427,11 +432,21 @@ kwl_key_sleep(
 	/* Whether an attempt was under way. */
 	attempting = kwl_key_attempting(mode);
 
-	/* No step, nothing wanted or held back. */
-	mode->step = KWL_KEY_OFF;
-	mode->owner_wanted = 0U;
+	/* Nothing held back, and no key that moved during the attempt. */
 	mode->granted = 0U;
 	mode->keys_moved = 0U;
+
+	/* The lock screen: no step, nothing wanted.  The login screen: the owner again. */
+	if (mode->lock) {
+		mode->step = KWL_KEY_OFF;
+		mode->owner_wanted = 0U;
+	} else {
+		mode->owner_wanted = 1U;
+		if (attempting)
+			mode->step = KWL_KEY_AGAIN;
+	}
+
+	/* The caller cancels an attempt. */
 	if (attempting)
 		return 1;
 
