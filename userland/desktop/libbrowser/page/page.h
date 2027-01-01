@@ -2158,6 +2158,8 @@ struct page {
 	unsigned char box_index_updated;
 	unsigned char box_index_split;
 	unsigned char box_index_lined;
+	/* The lines of the boxes scripts measured last in the page's layout (layout/line-index.c). */
+	struct layout_line_index line_index;
 	/* The view transition (transition.c): its state, whether there is one, and the counts that tell the layout it changed. */
 	struct layout_transition transition;
 	int transition_on;

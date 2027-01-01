@@ -5090,6 +5090,7 @@ page_layout_work(
 	page->layout.filter_lookup = page_svg_filter_lookup;
 	page->layout.overlay_lookup = page_media_overlay;
 	page->layout.caption_lookup = page_media_captions;
+	page->layout.line_index = &page->line_index;
 	page_layout_count(page);
 	if (error != 0)
 		return error;
@@ -5178,6 +5179,7 @@ page_layout_work(
 		page->layout.filter_lookup = page_svg_filter_lookup;
 		page->layout.overlay_lookup = page_media_overlay;
 		page->layout.caption_lookup = page_media_captions;
+		page->layout.line_index = &page->line_index;
 		page_layout_count(page);
 		if (error != 0)
 			return error;

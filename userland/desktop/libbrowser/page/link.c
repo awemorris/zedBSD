@@ -1036,7 +1036,7 @@ link_image_box(
 	/* The box itself, when it is an image with its node's bounds around the point. */
 	found = NULL;
 	if (box->replaced && box->image != NULL && box->node != NULL) {
-		bounded = layout_node_bounds(tree, box->node, &rect);
+		bounded = layout_node_bounds_from(tree, box, box->node, &rect);
 		point_x = x;
 		point_y = y;
 		if (bounded)

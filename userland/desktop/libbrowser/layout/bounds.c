@@ -43,6 +43,8 @@ struct bounds_memo {
 	const struct layout_box *from;
 	size_t from_line;
 	size_t from_item;
+	/* The lines looked at of one block, and no box below it (NULL: every line of every block). */
+	const struct layout_line_range *range;
 };
 
 /*
@@ -59,7 +61,7 @@ struct bounds_gap {
 static void bounds_walk(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node, struct layout_rect *rect, int *found, int depth);
 static int bounds_inside(const struct layout_box *box, const struct dom_node *node);
 static int bounds_boxed_in(const struct layout_box *box, const struct layout_box *own);
-static void bounds_lines(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node, struct layout_rect *rect, int *found);
+static void bounds_lines(const struct layout_tree *tree, const struct layout_box *box, size_t first, size_t end, const struct dom_node *node, struct layout_rect *rect, int *found);
 static void bounds_down(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, const struct layout_fragment *fragment, const struct dom_node *node,
     layout_unit start, layout_unit length, struct layout_rect *rect, int *found);
 static void bounds_add(struct layout_rect *rect, int *found, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
@@ -184,7 +186,9 @@ layout_node_bounds_from(
 	const struct dom_node *node,
 	struct layout_rect *rect)
 {
+	struct layout_line_range range;
 	const struct layout_box *start;
+	int known;
 	int found;
 
 	/* Nothing is found until a box is. */
@@ -194,8 +198,19 @@ layout_node_bounds_from(
 	rect->width = 0;
 	rect->height = 0;
 
-	/* The part of the box tree that holds the node's boxes. */
-	start = bounds_start(tree, box, node);
+	/* The node's pieces on the lines it is known to be on, and the box, which holds all else of it. */
+	start = NULL;
+	known = 0;
+	if (box != NULL && box->node == node)
+		known = layout_line_index_find(tree, box, &range);
+	if (known) {
+		bounds_lines(tree, range.block, range.first, range.end, node, rect, &found);
+		start = box;
+	}
+
+	/* Otherwise the part of the box tree that holds the node's boxes. */
+	if (!known)
+		start = bounds_start(tree, box, node);
 	if (start != NULL)
 		bounds_walk(tree, start, node, rect, &found, 0);
 
@@ -304,7 +319,7 @@ bounds_walk(
 
 	/* A block of lines adds the fragments of the node's text. */
 	if (box->children_inline)
-		bounds_lines(tree, box, node, rect, found);
+		bounds_lines(tree, box, 0, box->line_count, node, rect, found);
 
 	/* The children, which may hold more of the node (floats and positioned boxes among inline content too). */
 	for (child = box->first_child;
@@ -373,11 +388,13 @@ bounds_boxed_in(
 	return 0;
 }
 
-/* Adds the fragments of a block's lines that belong to a node or its descendants. */
+/* Adds the fragments of a block's lines [first, end) that belong to a node or its descendants. */
 static void
 bounds_lines(
 	const struct layout_tree *tree,
 	const struct layout_box *box,
+	size_t first,
+	size_t end,
 	const struct dom_node *node,
 	struct layout_rect *rect,
 	int *found)
@@ -402,7 +419,7 @@ bounds_lines(
 	top = box->y + box->border[CSS_TOP] + box->padding[CSS_TOP];
 
 	/* Each fragment of each line whose box is the node's. */
-	for (index = 0; index < box->line_count; index++) {
+	for (index = first; index < end; index++) {
 		line = &box->lines[index];
 		pushed = 0;
 		pulled = bounds_hang_pulled(line);
@@ -684,9 +701,11 @@ layout_node_line_rects(
 {
 	const struct layout_box *start;
 	const struct layout_box *own;
+	struct layout_line_range range;
 	struct bounds_memo memo;
 	size_t count;
 	int culled;
+	int known;
 	int wbr;
 	int unit;
 
@@ -719,8 +738,21 @@ layout_node_line_rects(
 	if (!culled && box != NULL && box->kind == LAYOUT_INLINE && box->node == node)
 		own = box;
 
-	/* The part of the box tree that holds the node's lines, in order. */
-	start = bounds_start(tree, box, node);
+	/* The lines the node is known to be on, and then the box alone; a word break may be on a line no piece of the node is on. */
+	start = NULL;
+	known = 0;
+	if (box != NULL && box->node == node && !wbr)
+		known = layout_line_index_find(tree, box, &range);
+	if (known) {
+		memo.range = &range;
+		bounds_line_walk(&memo, range.block, node, own, culled, wbr, rects, max, &count, 0);
+		memo.range = NULL;
+		start = box;
+	}
+
+	/* Otherwise the part of the box tree that holds the node's lines, in order. */
+	if (!known)
+		start = bounds_start(tree, box, node);
 	if (start != NULL)
 		bounds_line_walk(&memo, start, node, own, culled, wbr, rects, max, &count, 0);
 
@@ -2158,6 +2190,7 @@ bounds_line_walk(
 	layout_unit length;
 	size_t looked;
 	size_t lower;
+	size_t end;
 	size_t index;
 	size_t item;
 	size_t next;
@@ -2176,7 +2209,12 @@ bounds_line_walk(
 		looked = 0;
 		if (memo->from == box)
 			looked = memo->from_line;
-		for (index = looked; index < box->line_count; index++) {
+		end = box->line_count;
+		if (memo->range != NULL) {
+			looked = memo->range->first;
+			end = memo->range->end;
+		}
+		for (index = looked; index < end; index++) {
 			line = &box->lines[index];
 			found = 0;
 			previous = NULL;
@@ -2279,7 +2317,7 @@ bounds_line_walk(
 	}
 
 	/* An inline box looked for in its own block has all its pieces in that block's lines. */
-	if (memo->from == box)
+	if (memo->from == box || memo->range != NULL)
 		return;
 
 	/* The blocks below, which may hold more lines of the node: not an atomic piece, which is one piece of its line, nor a float or a positioned box. */
