@@ -38,6 +38,7 @@
 #include "kern/klog.h"
 #include "kern/shutdown-limit.h"
 #include "kern/slow-report.h"
+#include "kern/system-event.h"
 #include <hal/hal.h>
 #include <kern/kcrt.h>
 
@@ -114,6 +115,9 @@ extern void io_error_record(struct io_error_state *, int) __attribute__((weak));
 extern void io_error_snapshot(struct io_error_state *, struct io_error_snapshot *) __attribute__((weak));
 extern int io_error_observe(const struct io_error_snapshot *, volatile uint64_t *) __attribute__((weak));
 extern int io_error_passes(int) __attribute__((weak));
+
+/* The system's events, which a kernel without /dev/system leaves out. */
+extern void kern_system_event_post(uint32_t, uint32_t, int32_t, const char *, const char *) __attribute__((weak));
 
 static struct mount mounts[MOUNT_MAX] __attribute__((section(".vfs_bss")));
 static uint8_t mount_used[MOUNT_MAX] __attribute__((section(".vfs_bss")));
@@ -1017,6 +1021,44 @@ mount_stopped(
 }
 
 /*
+ * Tells the system's events, once a mount, that its volume stopped taking
+ * writes.
+ *
+ * The background writer and a sync ask, each after its own pass: a file
+ * system stops in many places, most of them under its locks.  The event is a
+ * change of the disk, with the path of the mount last, cut where the record's
+ * text ends.
+ */
+void
+mount_tell_stopped(
+	struct mount *mountp)
+{
+	char detail[KERN_SYSTEM_EVENT_DETAIL_MAX];
+	unsigned told;
+	int stopped;
+	int private;
+
+	/* Nobody knows a private mount by its path. */
+	private = mount_is_private(mountp);
+	if (kern_system_event_post == NULL || private)
+		return;
+
+	/* Only a volume that stopped has anything to tell. */
+	stopped = mount_stopped(mountp);
+	if (!stopped)
+		return;
+
+	/* The first to see it tells it. */
+	told = __atomic_exchange_n(&mountp->m_stop_told, 1U, __ATOMIC_ACQ_REL);
+	if (told != 0U)
+		return;
+
+	/* The disk, and where its volume is mounted. */
+	kern_snprintf(detail, sizeof(detail), "stopped=1 mount=%s", mountp->m_path);
+	kern_system_event_post(KERN_SYSTEM_EVENT_DISK, KERN_SYSTEM_EVENT_CHANGE, 1, mountp->m_disk->d_name, detail);
+}
+
+/*
  * Flushes a mount's filesystem.
  */
 int
@@ -1118,6 +1160,9 @@ mount_sync_buffer(
 		error = mountp->m_type->sync(mountp);
 	finished = clock_ticks();
 
+	/* A volume that stopped is told of, where no background writer looks at it. */
+	mount_tell_stopped(mountp);
+
 	/* Names a sync that took long, and which of its two parts it spent the time in. */
 	pages_ms = kern_ticks_to_ms(slow_report_ticks(started, pages_done));
 	file_system_ms = kern_ticks_to_ms(slow_report_ticks(pages_done, finished));
@@ -1165,7 +1210,8 @@ mount_sync_buffer(
 }
 
 /*
- * Flushes every live non-bind mount, reporting the first error.
+ * Flushes every live non-bind mount, the private ones included, reporting
+ * the first error.
  */
 int
 mount_sync_all(
@@ -3077,7 +3123,7 @@ mount_sync_target(
 	return source;
 }
 
-/* Flushes every live non-bind mount; a final flush forgives a medium that is gone. */
+/* Flushes every live non-bind mount, private or not; a final flush forgives a medium that is gone. */
 static int
 mount_sync_every(
 	int final)
@@ -3101,21 +3147,21 @@ mount_sync_every(
 	irq = spin_lock_irqsave(&namespace_lock);
 
 	/*
-	 * A shutdown also writes the private mounts no bind shows, whose writers
-	 * hold pages all the same.  They come first, so that a volume on a loop
-	 * disk is written before the volume that holds its image.
+	 * The private mounts no bind shows are written too.  The pages of an
+	 * overlay's files and the record of their failures are its upper
+	 * volume's, which the overlay's own sync does not write or read.  They
+	 * come first, so that a volume on a loop disk is written before the
+	 * volume that holds its image.
 	 */
-	if (final) {
-		for (index = 0; index < MOUNT_MAX; index++) {
-			mountp = &mounts[index];
-			if (!mount_used[index] || mountp->m_state != MOUNT_STATE_LIVE)
-				continue;
-			private = mount_is_private(mountp);
-			if (!private)
-				continue;
-			mount_ref(mountp);
-			snapshot[count++] = mountp;
-		}
+	for (index = 0; index < MOUNT_MAX; index++) {
+		mountp = &mounts[index];
+		if (!mount_used[index] || mountp->m_state != MOUNT_STATE_LIVE)
+			continue;
+		private = mount_is_private(mountp);
+		if (!private)
+			continue;
+		mount_ref(mountp);
+		snapshot[count++] = mountp;
 	}
 
 	/* References keep the snapshot valid while slow filesystem sync runs. */

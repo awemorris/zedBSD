@@ -764,16 +764,21 @@ web_audio_news(
 	uint32_t number,
 	uint32_t news)
 {
+	struct vm_heap *heap;
 	vm_value args[2];
 	vm_value result;
+	size_t mark;
 
-	/* The numbers are no cells. */
+	/* The numbers are no cells; what the call gives is kept in a slot, as the call may collect after it gave it. */
+	heap = window->realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &result);
 	args[0] = vm_value_number((double)number);
 	args[1] = vm_value_number((double)news);
-	result = VM_VALUE_UNDEFINED;
 
 	/* A failure (memory, a script asked to end) loses the news, and nothing else. */
 	(void)bind_surface_group_call(window->realm, "BaseAudioContext", "__news", args, 2U, &result);
+	vm_pin_leave(heap, mark);
 }
 
 /* Takes a rendering off the list; the lock is held. */
@@ -2798,6 +2803,7 @@ web_audio_analyser_read(
 		status = js_typed_uint8_check(realm, array);
 		if (status != 0)
 			return status;
+		array = js_argument(args, count, 1);
 	}
 
 	/* The array's bytes as they are now, none once it is detached; nothing collects while they are filled. */
@@ -4260,9 +4266,9 @@ web_audio_event(
 	mark = vm_pin_enter(realm->heap);
 	arguments[0] = VM_VALUE_UNDEFINED;
 	arguments[1] = init;
-	new_target = realm->new_target;
 	vm_pin_local_values(realm->heap, arguments, 2U);
 	vm_pin_local(realm->heap, &new_target);
+	new_target = realm->new_target;
 
 	/* The interface, and the event's type. */
 	status = bind_surface_number(name, &number);
@@ -5309,13 +5315,18 @@ web_audio_decoded(
 	struct bind_window *window,
 	uint32_t number)
 {
+	struct vm_heap *heap;
 	vm_value argument;
 	vm_value result;
+	size_t mark;
 
-	/* The number is no cell. */
+	/* The number is no cell; what the call gives is kept in a slot, as the call may collect after it gave it. */
+	heap = window->realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &result);
 	argument = vm_value_number((double)number);
-	result = VM_VALUE_UNDEFINED;
 
 	/* A failure (memory, a script asked to end) loses the news, and nothing else. */
 	(void)bind_surface_group_call(window->realm, "BaseAudioContext", "__decoded", &argument, 1U, &result);
+	vm_pin_leave(heap, mark);
 }

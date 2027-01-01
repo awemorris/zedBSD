@@ -539,11 +539,23 @@ struct dom_past_name {
 	struct dom_element *element;
 };
 
-/* A form's past names map, oldest entry first (a malloc'd array the form owns). */
+/*
+ * A form's past names map, oldest entry first (a malloc'd array the form
+ * owns), and the elements a name of the form is looked for among: its
+ * controls and its images in tree order (another malloc'd array).  They are
+ * the form's while its Document is members_document and that Document's
+ * listed_generation is members_generation (members_document is NULL before
+ * the first list).
+ */
 struct dom_past_names {
 	size_t count;
 	size_t capacity;
 	struct dom_past_name *entries;
+	size_t member_count;
+	size_t member_capacity;
+	struct dom_element **members;
+	struct dom_document *members_document;
+	uint32_t members_generation;
 };
 
 /*
@@ -1143,6 +1155,8 @@ struct dom_document {
 	struct vm_string *resource_mime;
 	/* The base URL a copy of a document without a window kept from the source, when not its URL (NULL: its URL). */
 	struct vm_string *fallback_base;
+	/* The URL of a frame's blank document when it is more than about:blank: with a query or a fragment, or another about: URL (NULL: about:blank). */
+	struct vm_string *blank_url;
 	/* A frame's blank document a navigation brought in place of another: it is not the frame's initial one. */
 	int blank_navigated;
 	/* The XML declaration's: the encoding it names (NULL: none) and standalone, and whether a script set the version of an HTML document. */
@@ -1307,11 +1321,10 @@ struct dom_document {
 	int embedders_valid;
 	/* The last place given to a frame of the document (frame_order). */
 	uint64_t frame_orders;
-	/* The elements by their id, as of ids_generation (lookup.c). */
+	/* The elements by their id, which follow every change of the tree while ids_valid is set (lookup.c). */
 	struct dom_id_slot *ids;
 	size_t id_capacity;
 	size_t id_used;
-	uint32_t ids_generation;
 	int ids_valid;
 	/* The HTML img, form, embed, iframe and object elements the document answers to by a name (dom_named_key), in tree order, as of named_list_generation (a named_generation, lookup.c). */
 	struct dom_element **named;
@@ -1453,13 +1466,20 @@ struct dom_document {
 };
 
 /*
- * One entry of a document's table of ids: the hash of the id, the first
- * element that has it (NULL: the entry is free) and how many elements do.
+ * One entry of a document's table of ids: a hash, how many elements have an
+ * id of that hash (0: the entry is free) and the first of them in tree order
+ * that has the id last looked for (NULL: not known).  several tells whether
+ * another element has that one's id too (DOM_ID_*).  The table of the first
+ * elements (any_ids) has an entry for each id, and always its first element.
  */
+#define DOM_ID_UNKNOWN	0U
+#define DOM_ID_SINGLE	1U
+#define DOM_ID_SEVERAL	2U
 struct dom_id_slot {
 	uint32_t hash;
 	uint32_t count;
 	struct dom_element *element;
+	uint32_t several;
 };
 
 /*
@@ -1524,6 +1544,10 @@ int dom_document_named_id(struct dom_document *document, const struct vm_string 
 #define DOM_LOOKUP_NAMED	0x4U
 unsigned dom_lookup_affected_by(const struct dom_node *root);
 void dom_lookup_inserted(struct dom_document *document, struct dom_node *child);
+/* The table of ids: what a subtree that came in or went out, or an id that changed, makes of it (change.c calls them), and the first element below a node with an id. */
+void dom_lookup_ids_subtree(struct dom_document *document, struct dom_node *child, int in);
+void dom_lookup_ids_changed(struct dom_element *element, const struct vm_string *old_value);
+int dom_lookup_id_below(const struct dom_node *root, const struct vm_string *value, size_t start, size_t end, struct dom_element **first, int *several);
 struct vm_string *dom_named_key(const struct dom_element *element, int which);
 int dom_document_named(struct dom_document *document, struct vm_string *name, struct dom_element **first, unsigned *count);
 void dom_lookup_named_seen(struct dom_document *document);
@@ -1814,6 +1838,8 @@ int dom_form_labelable(const struct dom_element *element);
 int dom_form_past_name_set(struct dom_element *form, struct vm_string *name, struct dom_element *element);
 struct dom_element *dom_form_past_name_get(struct dom_element *form, const struct vm_string *name);
 void dom_form_past_names_prune(struct dom_element *form);
+int dom_form_members(struct dom_element *form, struct dom_element *const **members, size_t *count);
+int dom_form_image_member(const struct dom_element *element);
 int dom_form_encoding(const struct dom_element *form);
 int dom_form_reset(struct dom_element *form);
 void dom_control_set_user_validity(struct dom_element *element, int value);

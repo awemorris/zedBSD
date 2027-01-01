@@ -2306,6 +2306,13 @@ int bind_window_fullscreen_left(struct bind_window *window);
  * checked that the person pressed it.  Returns 0, or 1 when the request is refused.
  */
 int bind_window_fullscreen_frame(struct dom_element *element, unsigned permissions, int enter);
+/*
+ * The full screen button of a media element's controls.  The first tells whether the element's document may go fullscreen,
+ * so that the button shows; the second is a press of it, which makes the element fullscreen or takes it out of it as
+ * requestFullscreen and exitFullscreen do, and needs the person's activation as they do.
+ */
+int bind_fullscreen_button_able(const struct dom_element *element);
+void bind_fullscreen_button_press(struct dom_element *element);
 /* Tells whether the window's request that waits for the program's answer is one of its frames'. */
 int bind_window_fullscreen_relayed(const struct bind_window *window);
 void bind_open_request_release(struct bind_open_request *request);

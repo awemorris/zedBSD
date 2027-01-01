@@ -434,6 +434,7 @@ struct keiui_shm_buffer {
 enum keiui_paste_state {
 	KEIUI_PASTE_NONE,		/* the place is free */
 	KEIUI_PASTE_READING,		/* the pipe is read (fd -1: the window's own text, done at the next dispatch) */
+	KEIUI_PASTE_ASKING,		/* read to its end; the compositor is asked whether the owner is still there */
 	KEIUI_PASTE_ENDED,		/* over, its input not queued yet */
 	KEIUI_PASTE_TOLD		/* its input was queued; the data stays until kl_window_paste_end */
 };
@@ -442,9 +443,11 @@ enum keiui_paste_state {
  * A paste under way, from kl_window_paste_start to kl_window_paste_end or
  * the window's close: its number, the pipe it reads (the owner's end is
  * with the owner), how it ended (code, as its input tells it), the data
- * read so far in room bytes of memory of its own, the most it may be, and
- * when it has waited too long for more and for all of it (keiui_clock_ms's
- * clock).
+ * read so far in room bytes of memory of its own, the most it may be, when
+ * it has waited too long for more and for all of it (keiui_clock_ms's
+ * clock), and the selection it is of (KL_SELECTION_*).  After the pipe's end
+ * the compositor is asked after the owner: question is the sync not answered
+ * yet (NULL for none) and asked how many were sent.
  */
 struct keiui_paste {
 	enum keiui_paste_state state;
@@ -457,6 +460,9 @@ struct keiui_paste {
 	size_t limit;
 	uint64_t quiet_due_ms;
 	uint64_t due_ms;
+	unsigned selection;
+	unsigned asked;
+	struct wl_callback *question;
 };
 
 /*
@@ -638,10 +644,13 @@ struct kl_window {
 	/*
 	 * The clipboard by type (KL_VERSION 123, clipboard.c): the pastes under
 	 * way with the last number given, and the copies on their way to other
-	 * programs (the primary selection's too).
+	 * programs (the primary selection's too).  paste_asking is 1 while a
+	 * paste that waits inside its call (kl_window_paste) asks the compositor
+	 * after the owner, which runs listeners.
 	 */
 	struct keiui_paste pastes[KEIUI_PASTES];
 	int32_t paste_number;
+	int paste_asking;
 	struct keiui_sending sendings[KEIUI_SENDINGS];
 
 	/*
@@ -1026,12 +1035,14 @@ void keiui_security_keys_close(struct kl_app *app);
  * The pipes of a window's pastes and of its copies on their way (clipboard.c):
  * the descriptors a dispatch waits for (their count; at most room), a wait
  * shortened to their times, what can move on moved and what ran out of time
- * given up, a text written to another program's descriptor without waiting
- * for it, and a paste's input taken out of the window's queue (window.c).
+ * given up, a selection read from a pipe inside the call, a text written to
+ * another program's descriptor without waiting for it, and a paste's input
+ * taken out of the window's queue (window.c).
  */
 unsigned keiui_clipboard_fds(struct kl_window *window, struct pollfd *fds, unsigned room);
 int keiui_clipboard_wait(const struct kl_window *window, int timeout_ms);
 void keiui_clipboard_step(struct kl_window *window);
+size_t keiui_clipboard_receive(struct kl_window *window, int fd, unsigned selection, char *text, size_t size);
 void keiui_clipboard_send_text(struct kl_window *window, int fd, const char *text, size_t length);
 void keiui_window_forget_paste(struct kl_window *window, int32_t number);
 

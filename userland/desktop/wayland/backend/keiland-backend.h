@@ -77,6 +77,7 @@ struct kl_backend_host {
 	void (*power_button)(void *data, unsigned button);
 	void (*lid_changed)(void *data, unsigned open);
 	void (*keys_changed)(void *data);
+	void (*volume_stopped)(void *data, const char *place);
 	void (*session_admin)(void *data, struct kl_backend_admin_answer *answer);
 	void (*session_change)(void *data, const struct kl_backend_change_answer *answer);
 	void (*extend_prepared)(void *data, int error, const char *user, const char *password, unsigned port);
@@ -90,7 +91,9 @@ struct kl_backend_host {
  * when the AC adapter or a battery changed (kl_backend_power_get_state
  * reads the new state), power_button when a power or sleep button was
  * pressed (KL_BACKEND_BUTTON_*), and lid_changed with 1 when the lid
- * opened and 0 when it closed.  When events were lost, input_changed and
+ * opened and 0 when it closed.  volume_stopped is called once when a mounted
+ * volume stopped taking writes because its disk failed, with the path it is
+ * mounted on (a long one is cut).  When events were lost, input_changed and
  * power_changed are both called.  A system without the events never calls
  * them, and the compositor finds devices by scanning on its own.  A host
  * may leave any of them NULL.

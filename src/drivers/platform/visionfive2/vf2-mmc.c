@@ -423,7 +423,7 @@ describe_sample_phase(
 	if (error != 0 ||
 	    count < 3U ||
 	    arguments[1] >= 32U) {
-		kern_logf("vf2-mmc: sample phase %u\n", phase);
+		kern_logf_debug(KERN_LOG_CLASS_STORAGE, "vf2-mmc: sample phase %u\n", phase);
 		return phase;
 	}
 
@@ -438,7 +438,7 @@ describe_sample_phase(
 	field = (field & arguments[2]) >> arguments[1];
 
 	/* Succeeded: logs both. */
-	kern_logf("vf2-mmc: sample phase %u, sysreg %x field %x\n", phase, arguments[0], field);
+	kern_logf_debug(KERN_LOG_CLASS_STORAGE, "vf2-mmc: sample phase %u, sysreg %x field %x\n", phase, arguments[0], field);
 	return phase;
 }
 

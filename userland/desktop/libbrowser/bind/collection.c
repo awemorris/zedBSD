@@ -398,7 +398,7 @@ static int collection_table_get(struct vm_realm *realm, vm_value receiver, enum 
 static int collection_radio(enum collection_kind kind);
 static int collection_node_list(enum collection_kind kind);
 static int collection_cached(struct collection_state *state);
-static void form_count(struct dom_element *form, struct vm_string *name, int counts[2], struct dom_node *first[2]);
+static int form_count(struct dom_element *form, struct vm_string *name, int counts[2], struct dom_node *first[2]);
 static int form_named(struct dom_element *form, struct vm_string *name, vm_value *result);
 static int form_supported(struct dom_element *form, struct vm_string *name);
 static int form_name_key(struct vm_heap *heap, struct vm_object *object, struct vm_string *name, struct wb_vector *keys);
@@ -2543,15 +2543,25 @@ collection_named(
 	struct collection_state *state,
 	struct vm_string *name)
 {
+	struct dom_node *firsts[2];
 	struct dom_node *node;
 	struct dom_element *element;
 	struct vm_string *attribute;
+	int counts[2];
 	int matches;
 	int same;
+	int status;
 
 	/* An empty key never matches an empty id or name. */
 	if (name->length == 0)
 		return NULL;
+
+	/* A form's controls are looked through in the form's own list (without memory for one, in the tree). */
+	if (state->kind == COLLECTION_CONTROLS) {
+		status = form_count((struct dom_element *)state->root, name, counts, firsts);
+		if (status == 0)
+			return firsts[0];
+	}
 
 	/* Attribute mutation is observed each time, including changes on detached roots. */
 	node = collection_next(state, NULL);
@@ -3647,45 +3657,33 @@ collection_named_value(
 	struct vm_string *name,
 	vm_value *result)
 {
-	struct dom_node *node;
-	struct dom_node *first;
+	struct dom_node *firsts[2];
 	struct vm_object *wrapper;
-	int matches;
+	int counts[2];
 	int status;
 
-	/* Stop at the second distinct matching element without double-counting attributes. */
-	first = NULL;
-	node = collection_next(state, NULL);
-	while (node != NULL) {
-		matches = collection_matches(state, node);
-		if (matches)
-			matches = collection_name_matches(node, name);
-		if (matches) {
-			if (first != NULL) {
-				/* The cached list captures the name, retaining no snapshot of its current members. */
-				status = collection_radio_cached(state->root, COLLECTION_RADIO, name, &wrapper);
-				if (status != 0)
-					return status;
-				*result = vm_value_cell(wrapper);
-				return 0;
-			}
+	/* The controls of the name, up to two. */
+	status = form_count((struct dom_element *)state->root, name, counts, firsts);
+	if (status != 0)
+		return status;
 
-			/* Keep the first member until absence of a second match is established. */
-			first = node;
-		}
-
-		/* Continue through live membership in current tree order. */
-		node = collection_next(state, node);
+	/* The cached list captures the name, retaining no snapshot of its current members. */
+	if (counts[0] > 1) {
+		status = collection_radio_cached(state->root, COLLECTION_RADIO, name, &wrapper);
+		if (status != 0)
+			return status;
+		*result = vm_value_cell(wrapper);
+		return 0;
 	}
 
 	/* Methods distinguish an empty match from a missing virtual named property. */
-	if (first == NULL) {
+	if (firsts[0] == NULL) {
 		*result = VM_VALUE_NULL;
 		return 0;
 	}
 
 	/* A single match resolves through its actual Document's cached Node wrapper. */
-	status = bind_wrap(NULL, first, result);
+	status = bind_wrap(NULL, firsts[0], result);
 	if (status != 0)
 		return status;
 
@@ -4960,48 +4958,51 @@ collection_radio(
 
 /*
  * Counts, up to two, a form's controls that have a name as their id or
- * name, and its images that have it, in one walk, and reports the first of
- * each.
+ * name, and its images that have it, and reports the first of each.
+ * Returns 0 or ENOMEM.
  */
-static void
+static int
 form_count(
 	struct dom_element *form,
 	struct vm_string *name,
 	int counts[2],
 	struct dom_node *first[2])
 {
-	struct collection_state state;
-	struct dom_node *node;
-	struct dom_element *element;
+	struct dom_element *const *members;
+	size_t count;
+	size_t index;
+	int matches;
 	int which;
+	int status;
 
-	/* The walk of the form's tree that form.elements uses. */
-	memset(&state, 0, sizeof(state));
-	state.root = &form->node;
-	state.kind = COLLECTION_CONTROLS;
+	/* The form's controls and images. */
 	counts[0] = 0;
 	counts[1] = 0;
 	first[0] = NULL;
 	first[1] = NULL;
-	node = collection_next(&state, NULL);
-	while (node != NULL && counts[0] < 2) {
-		if (node->type == DOM_ELEMENT) {
-			element = (struct dom_element *)node;
-			which = -1;
-			if (dom_form_control_member(element))
-				which = 0;
-			else if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IMG && vm_string_equal_ascii(element->local_name, "img"))
-				which = 1;
+	status = dom_form_members(form, &members, &count);
+	if (status != 0)
+		return status;
 
-			/* The name is compared before the owner, which costs more to find. */
-			if (which >= 0 && counts[which] < 2 && collection_name_matches(node, name) && dom_form_owner(element) == form) {
-				if (counts[which] == 0)
-					first[which] = node;
-				counts[which]++;
-			}
-		}
-		node = collection_next(&state, node);
+	/* Two controls are enough: no image counts beside them. */
+	for (index = 0; index < count && counts[0] < 2; index++) {
+		which = dom_form_image_member(members[index]);
+		if (counts[which] == 2)
+			continue;
+
+		/* Its id or its name is the name. */
+		matches = collection_name_matches(&members[index]->node, name);
+		if (!matches)
+			continue;
+
+		/* The first of its sort is kept. */
+		if (counts[which] == 0)
+			first[which] = &members[index]->node;
+		counts[which]++;
 	}
+
+	/* Succeeded: the counts and the first of each. */
+	return 0;
 }
 
 /*
@@ -5024,10 +5025,16 @@ form_named(
 	int count;
 	int status;
 
-	/* Controls first, then images. */
+	/* The empty string is never a name. */
 	if (name->length == 0)
 		return 0;
-	form_count(form, name, counts, firsts);
+
+	/* How many controls and images have the name. */
+	status = form_count(form, name, counts, firsts);
+	if (status != 0)
+		return -status;
+
+	/* Controls first, then images. */
 	kind = COLLECTION_RADIO;
 	count = counts[0];
 	first = firsts[0];
@@ -5069,7 +5076,7 @@ form_named(
 	return 1;
 }
 
-/* Tells whether a name is one of a form's supported property names. */
+/* Tells whether a name is one of a form's supported property names: 1, 0, or a negative errno. */
 static int
 form_supported(
 	struct dom_element *form,
@@ -5078,11 +5085,18 @@ form_supported(
 	struct dom_node *firsts[2];
 	struct dom_element *past;
 	int counts[2];
+	int status;
 
 	/* The empty string is never a name. */
 	if (name->length == 0)
 		return 0;
-	form_count(form, name, counts, firsts);
+
+	/* How many controls and images have the name. */
+	status = form_count(form, name, counts, firsts);
+	if (status != 0)
+		return -status;
+
+	/* One of them has it, or one the name found before. */
 	if (counts[0] != 0 || counts[1] != 0)
 		return 1;
 	past = dom_form_past_name_get(form, name);
@@ -5295,7 +5309,11 @@ form_define(
 		return 0;
 	form = (struct dom_element *)vm_value_as_cell(vm_object_now(object)->internal);
 	supported = form_supported(form, (struct vm_string *)vm_value_as_cell(key));
-	if (supported)
+	if (supported < 0)
+		return -supported;
+
+	/* The form refuses it. */
+	if (supported != 0)
 		*handled = 1;
 
 	/* Succeeded: other keys are ordinary. */
@@ -5317,6 +5335,7 @@ form_delete(
 	uint32_t index;
 	int is_index;
 	int found;
+	int supported;
 
 	UNUSED_PARAMETER(heap);
 
@@ -5337,7 +5356,16 @@ form_delete(
 	/* A name no own property hides stays. */
 	if (vm_value_is_string(key)) {
 		found = vm_object_get_own_ordinary(object, key, &own);
-		if (found == 0 && form_supported(form, (struct vm_string *)vm_value_as_cell(key))) {
+		supported = 0;
+		if (found == 0)
+			supported = form_supported(form, (struct vm_string *)vm_value_as_cell(key));
+
+		/* Without memory for the form's list, nothing is deleted. */
+		if (supported < 0)
+			return -supported;
+
+		/* The form's own name stays. */
+		if (supported != 0) {
 			*deleted = 0;
 			return 0;
 		}

@@ -583,7 +583,7 @@ struct terminal_font {
 	 * file, kept in memory, and its face (NULL without one).
 	 */
 	const char *script_directory;
-	unsigned scripts_tried;
+	uint64_t scripts_tried;
 	void *script_data[TRUETYPE_SCRIPTS];
 	struct truetype_face *script_faces[TRUETYPE_SCRIPTS];
 

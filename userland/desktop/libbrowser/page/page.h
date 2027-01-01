@@ -1925,6 +1925,20 @@ struct page {
 	uint32_t picker_touch;
 	/* The program's scroll gesture that an open list holds, which moves the list and nothing else (0: none). */
 	uint32_t picker_gesture;
+	/*
+	 * The touch pad's scroll gesture, which the page hears as turns of the wheel (input.c; 0: none): its place, and how
+	 * much of its moves the page was told of before they were made.  pad_turns says that its moves scroll nothing by
+	 * themselves and are turns of the wheel; pad_still, that the iframe of this frame keeps the document still.
+	 */
+	uint32_t pad_gesture;
+	int pad_x;
+	int pad_y;
+	int pad_client_x;
+	int pad_client_y;
+	double pad_told_x;
+	double pad_told_y;
+	int pad_turns;
+	int pad_still;
 	/* The type-ahead of a select (its picker's, or a closed one's): the text typed, its length, and when the last character came (the page's time). */
 	uint16_t select_typed[32];
 	size_t select_typed_length;
@@ -2197,6 +2211,8 @@ struct page_pointer {
 	int clicks;
 	/* The finger's number of a tap's click, 0 for the mouse's. */
 	uint32_t contact;
+	/* The program's scroll gesture that begins here is a touch pad's. */
+	int pad;
 };
 
 /* What a pointer did, for page_pointer_mouse. */
@@ -2703,6 +2719,14 @@ void page_child_verify(struct page *page, struct dom_document *document, struct 
 /* The user's input and the focus (input.c). */
 int page_mouse_event(struct page *page, const char *type, const struct page_pointer *pointer, int *canceled);
 int page_wheel_event(struct page *page, const struct page_pointer *pointer, int cancelable, int *canceled);
+
+/*
+ * A touch pad's scroll gesture in the page: its beginning with its first move, which tells the page of it as a turn of the
+ * wheel the page may stop (page->pad_turns says it did) unless a frame there was told (tells is 0); and a move of it, less
+ * what the page has heard of already, for a turn of the wheel at the gesture's place (1, or 0 when nothing is left of it).
+ */
+int page_pad_begin(struct page *page, uint32_t gesture, const struct page_pointer *pointer, int tells);
+int page_pad_move(struct page *page, double delta_x, double delta_y, struct page_pointer *turn);
 int page_wheel_turn(struct page *page, const struct page_pointer *pointer, int zooms, int *canceled, int *scrolled, int *zoomed);
 int page_pointer_mouse(struct page *page, int what, const struct page_pointer *pointer, int *canceled);
 int page_pointer_capture(void *context, struct dom_element *element, int32_t id, int op, int *answer);
@@ -3953,6 +3977,9 @@ void page_media_track_press(struct page *page, struct dom_element *element, cons
 void page_media_track_drag(struct page *page, const struct page_pointer *pointer);
 void page_media_track_release(struct page *page);
 int page_media_track_held(const struct page *page, const struct dom_element *element);
+/* A finger on that track: whether a point is on it, and what a finger that has it does (PAGE_TOUCH_DOWN, _MOVE or _UP). */
+int page_media_track_hit(struct page *page, const struct dom_element *element, int x, int y);
+int page_media_track_finger(struct page *page, const struct dom_element *element, int what, const struct page_pointer *pointer);
 /* The board of video layers the page's videos post to (NULL for none) and whether a layer may show them, and the list the page painted, whose videos tell which may (media.c). */
 void page_set_video(struct page *page, struct view_video *video, int layers);
 void page_set_video_layers(struct page *page, int layers);

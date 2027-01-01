@@ -7895,6 +7895,7 @@ page_touch_action(
 	unsigned allowed;
 	int offset_x;
 	int offset_y;
+	int track;
 	int blank;
 
 	/* Everything, unless an element says otherwise. */
@@ -7929,6 +7930,11 @@ page_touch_action(
 		/* A slider keeps the fingers that go along it, and leaves the others to the browser. */
 		if (box->control == DOM_CONTROL_RANGE)
 			allowed &= page_range_pan(page, (const struct dom_element *)node, x, y);
+
+		/* So does the track of a media element's controls. */
+		track = page_media_track_hit(page, (const struct dom_element *)node, x, y);
+		if (track)
+			allowed &= CSS_TOUCH_ALLOW_PAN_UP | CSS_TOUCH_ALLOW_PAN_DOWN;
 		actions &= allowed;
 	}
 

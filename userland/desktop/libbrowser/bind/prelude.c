@@ -367,6 +367,7 @@ static void prelude_fullscreen_removed(void *context, struct dom_node *removed);
 static void prelude_fullscreen_ancestor(struct bind_window *window);
 static struct bind_window *prelude_fullscreen_root(struct bind_window *window);
 static int prelude_fullscreen_frame_ask(struct bind_window *root, struct dom_element *element, int enter);
+static int prelude_fullscreen_able(struct bind_window *window);
 static int prelude_fullscreen_element_call(struct bind_window *window, int op, struct dom_element *element, int *empty);
 static int prelude_fullscreen_chain_enter(struct bind_window *root, struct dom_element *asker);
 static int prelude_fullscreen_chain_leave(struct bind_window *root, struct dom_element *leaver);
@@ -10500,6 +10501,34 @@ prelude_set_fullscreen_hook(
 	return 0;
 }
 
+/* Tells whether a window's document may be fullscreen: its permissions policy gives it, in a program that can make its window so. */
+static int
+prelude_fullscreen_able(
+	struct bind_window *window)
+{
+	int permitted;
+	int able;
+
+	/* A retired document may not. */
+	if (window->detached)
+		return 0;
+
+	/* The permissions policy. */
+	permitted = bind_window_permitted(window, BIND_PERMISSION_FULLSCREEN);
+	if (!permitted)
+		return 0;
+
+	/* The program. */
+	if (window->host.program_fullscreen == NULL)
+		return 0;
+	able = window->host.program_fullscreen(window->host.context);
+	if (!able)
+		return 0;
+
+	/* Succeeded: it may be. */
+	return 1;
+}
+
 /* fullscreenEnabled(): whether this window's document may be fullscreen (its permissions policy gives it, in a program that can make its window so). */
 static int
 prelude_fullscreen_enabled(
@@ -10509,8 +10538,6 @@ prelude_fullscreen_enabled(
 	unsigned count,
 	vm_value *result)
 {
-	struct bind_window *window;
-	int permitted;
 	int able;
 
 	UNUSED_PARAMETER(this_value);
@@ -10518,11 +10545,7 @@ prelude_fullscreen_enabled(
 	UNUSED_PARAMETER(count);
 
 	/* Neither a retired document nor one whose program has no full screen. */
-	window = bind_window_of(realm);
-	permitted = !window->detached && bind_window_permitted(window, BIND_PERMISSION_FULLSCREEN);
-	able = 0;
-	if (permitted && window->host.program_fullscreen != NULL)
-		able = window->host.program_fullscreen(window->host.context);
+	able = prelude_fullscreen_able(bind_window_of(realm));
 	*result = vm_value_boolean(able);
 
 	/* Succeeded: the answer is given. */
@@ -10874,6 +10897,52 @@ prelude_fullscreen_frame_ask(
 
 	/* Succeeded: the answer comes. */
 	return 0;
+}
+
+/* Whether a media element's full screen button shows (bind.h). */
+int
+bind_fullscreen_button_able(
+	const struct dom_element *element)
+{
+	struct bind_window *window;
+	int able;
+
+	/* A document with no window has no script to ask. */
+	window = element->node.document->view;
+	if (window == NULL || window->fullscreen_hook == NULL)
+		return 0;
+
+	/* As document.fullscreenEnabled. */
+	able = prelude_fullscreen_able(window);
+	if (!able)
+		return 0;
+
+	/* Succeeded: the button shows. */
+	return 1;
+}
+
+/* A press of a media element's full screen button (bind.h). */
+void
+bind_fullscreen_button_press(
+	struct dom_element *element)
+{
+	struct bind_window *window;
+	vm_value held;
+	size_t mark;
+	int empty;
+	int status;
+
+	/* A document with no window, or a retired one, is not fullscreen. */
+	window = element->node.document->view;
+	if (window == NULL || window->detached)
+		return;
+
+	/* The element is held while the script runs; a failure is reported to the page by the call. */
+	mark = vm_pin_enter(window->realm->heap);
+	held = vm_value_cell(&element->node.cell);
+	vm_pin_argument(window->realm->heap, &held);
+	status = prelude_fullscreen_element_call(window, 7, element, &empty);
+	(void)vm_pin_return(window->realm->heap, mark, status);
 }
 
 /* A frame of another agent's request (bind.h). */
@@ -17798,6 +17867,7 @@ prelude_decode(
 	unsigned char *bytes;
 	size_t length;
 	int typed;
+	int status;
 
 	UNUSED_PARAMETER(this_value);
 
@@ -17816,8 +17886,16 @@ prelude_decode(
 
 	/* The text. */
 	string = vm_string_from_utf8(realm->heap, bytes == NULL ? "" : (const char *)bytes, length);
-	if (string == NULL)
+	if (string == NULL) {
+		/* More bytes than a string has characters are taken for a text too long, which is the script's error. */
+		if (length > VM_STRING_LENGTH_MAX) {
+			status = vm_throw_string_length(realm);
+			return status;
+		}
+
+		/* Otherwise memory ran out. */
 		return ENOMEM;
+	}
 
 	/* Succeeded: the string. */
 	*result = vm_value_cell(string);
@@ -17842,7 +17920,6 @@ prelude_decode_text(
 	struct wb_units text;
 	struct wb_units label_units;
 	struct vm_string *label_string;
-	struct vm_string *string;
 	vm_value parts[2];
 	unsigned char *bytes;
 	size_t length;
@@ -17900,18 +17977,19 @@ prelude_decode_text(
 		wb_units_release(&text);
 		return status;
 	}
-	string = vm_string_from_units(realm->heap, text.data, text.length);
-	wb_units_release(&text);
-	if (string == NULL)
-		return ENOMEM;
 
 	/* Keeps in slots what is read after a call that may collect. */
 	parts[0] = VM_VALUE_UNDEFINED;
 	parts[1] = VM_VALUE_UNDEFINED;
 	vm_pin_local_values(realm->heap, parts, 2U);
 
+	/* The text as a string (a text longer than a string may be is the script's error). */
+	status = vm_value_from_units(realm, text.data, text.length, &parts[0]);
+	wb_units_release(&text);
+	if (status != 0)
+		return status;
+
 	/* Succeeded: the text and the number of the encoding. */
-	parts[0] = vm_value_cell(string);
 	parts[1] = vm_value_int32(used);
 	return js_builtin_array(realm, parts, 2, result);
 }

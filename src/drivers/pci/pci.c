@@ -2278,7 +2278,7 @@ drv_pci_device_set_dma_bits(
 
 	d->dma = owner;
 	d->dma_bits = width;
-	kern_logf("pci: %04x:%02x:%02x.%u DMA addresses %u bits wide\n",
+	kern_logf_debug(KERN_LOG_CLASS_PLATFORM, "pci: %04x:%02x:%02x.%u DMA addresses %u bits wide\n",
 		  d->address.segment, d->address.bus, d->address.device, d->address.function, width);
 
 	/* Succeeded: the function's transfers may reach memory up to its width. */

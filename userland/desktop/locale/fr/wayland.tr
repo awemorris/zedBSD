@@ -727,6 +727,12 @@ msg	{1}% of the battery is left	{1}% de batterie restante
 msg	Battery critically low	Batterie critique
 # userland/desktop/wayland/notify-system.c:298
 msg	Battery low	Batterie faible
+# userland/desktop/wayland/notify-system.c
+msg	Files cannot be saved	Impossible d'enregistrer des fichiers
+# userland/desktop/wayland/notify-system.c
+msg	The disk of this computer failed, and nothing can be saved. Restart the computer.	Le disque de cet ordinateur est en panne et rien ne peut être enregistré. Redémarrez l'ordinateur.
+# userland/desktop/wayland/notify-system.c
+msg	The disk failed, and nothing can be saved in {1}. Eject it and connect it again, or restart the computer.	Le disque est en panne et rien ne peut être enregistré dans {1}. Éjectez-le et rebranchez-le, ou redémarrez l'ordinateur.
 # userland/desktop/wayland/online-bar.c:316
 msg	Off - {1} changes waiting	Désactivé - {1} modifications en attente
 # userland/desktop/wayland/online-bar.c:318

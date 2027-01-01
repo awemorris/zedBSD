@@ -1253,6 +1253,30 @@ test_loss_own(void)
 	CHECK(vm_object_sync_range(&object, 0, SIZE_MAX, MS_SYNC) == 0);
 }
 
+/* Bytes the file system gives up after their pages were written back are told of by the next msync(), once. */
+static void
+test_loss_below(void)
+{
+	struct inode other;
+
+	/* The writer writes the pages, and the disk does not take what the file system kept of them. */
+	setup(1);
+	object.store_mapped = 1;
+	CHECK(vm_object_writeback_mount(&volume, staging, sizeof(staging)) == 0);
+	CHECK(dirty_pages(0, TEST_PAGES) == 0);
+	kern_memset(&other, 0, sizeof(other));
+	vm_object_content_lost(&other, EROFS);
+	CHECK(object.lost_error == 0);
+	vm_object_content_lost(&inode, EIO);
+	CHECK(vm_object_sync_range(&object, 0, PAGE_SIZE, MS_SYNC) == EIO);
+	CHECK(vm_object_sync_range(&object, 0, PAGE_SIZE, MS_SYNC) == 0);
+
+	/* Without a mapping that could have stored them the records alone have it. */
+	object.store_mapped = 0;
+	vm_object_content_lost(&inode, EIO);
+	CHECK(vm_object_sync_range(&object, 0, PAGE_SIZE, MS_SYNC) == 0);
+}
+
 /* Bytes given up with no mapping that could have stored them are left to the records alone. */
 static void
 test_loss_unmapped(void)
@@ -4385,6 +4409,7 @@ main(void)
 		test_loss_told(1, rounds[index], 0);
 	}
 	test_loss_own();
+	test_loss_below();
 	test_loss_unmapped();
 	test_loss_kept();
 

@@ -1379,6 +1379,7 @@ int kwl_compose_want_layer(struct kwl_server *server);
 int kwl_compose_host_writable(struct kwl_server *server);
 int kwl_compose_host_image_writable(struct kwl_compose *compose, const struct kwl_import *image);
 int kwl_compose_showing(const struct kwl_server *server);
+int kwl_compose_holds(const struct kwl_server *server);
 void kwl_compose_park(struct kwl_server *server);
 void kwl_compose_want_nothing(struct kwl_server *server);
 void kwl_compose_output_let_go(struct kwl_server *server, struct kwl_head_rest *heads, unsigned *head_count);

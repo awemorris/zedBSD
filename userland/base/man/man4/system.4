@@ -152,6 +152,14 @@ posts a change with the subject
 .B tablet-form
 and the value 1 when a 2-in-1 is folded into a tablet, 0 when it is opened into
 a laptop.
+The class
+.B KERN_SYSTEM_EVENT_DISK
+posts a change with the name of the disk and the value 1 when a mounted volume
+stops taking writes after the disk failed, once for each mount.
+Its detail is
+.B stopped=1 mount=
+and the path of the mount, which runs to the end of the text and is cut when it
+is long.
 .PP
 After a subscription, a read returns whole 128-byte
 .I "struct system_event"

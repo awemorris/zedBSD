@@ -16,16 +16,19 @@
     var BLOCKS = { __proto__: null, 'block': 1, 'flex': 1, 'grid': 1, 'list-item': 1, 'table': 1, 'table-caption': 1, 'table-cell': 1, 'table-row': 1, 'flow-root': 1, '-webkit-box': 1 };
     // The elements whose contents have no caret places.
     var CLOSED = { __proto__: null, 'script': 1, 'style': 1, 'noscript': 1, 'template': 1, 'select': 1, 'textarea': 1, 'input': 1, 'progress': 1, 'meter': 1, 'canvas': 1, 'video': 1, 'audio': 1, 'iframe': 1 };
+    // The elements that stand in a line as one thing: in an editing host a caret goes before and after them.
+    var THINGS = { __proto__: null, 'img': 1, 'input': 1, 'textarea': 1, 'select': 1, 'video': 1, 'audio': 1, 'canvas': 1, 'iframe': 1, 'svg': 1, 'progress': 1, 'meter': 1 };
     // A character with what joins it: marks, joiners, variation selectors, skin tones and tags.
     var CLUSTER = /\r\n|[^](?:[\p{M}\u200C\uFE00-\uFE0F\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}\u{E0100}-\u{E01EF}]|\u200D[^])*/gu;
-    // A word: a line break; a run of Han, of hiragana or of katakana; other letters and digits (a soft hyphen among them,
-    // an apostrophe between letters, a dot or a comma between digits); or a run of other marks.
-    var WORD = /\n|(?:[\p{Script=Han}\u3006]\p{M}*)+|(?:\p{Script=Hiragana}\p{M}*)+|(?:[\p{Script=Katakana}\u30FC\uFF70\uFF9E\uFF9F]\p{M}*)+|(?:(?![\p{Script=Han}\u3006\p{Script=Hiragana}\p{Script=Katakana}\u30FC\uFF70\uFF9E\uFF9F])(?:[\p{L}\p{N}\p{M}_\u00AD]|(?<=\p{L})['\u2019](?=\p{L})|(?<=\p{N})[.,'](?=\p{N})))+|[^\s\p{L}\p{N}_]+/gu;
+    // A word: a line break; a run of Han, of hiragana or of katakana; other letters and digits (a soft hyphen and the
+    // joiners among them, an apostrophe between letters, a dot or a comma between digits); a thing in the line; or a run
+    // of other marks.
+    var WORD = /\n|\uFFFC|(?:[\p{Script=Han}\u3006]\p{M}*)+|(?:\p{Script=Hiragana}\p{M}*)+|(?:[\p{Script=Katakana}\u30FC\uFF70\uFF9E\uFF9F]\p{M}*)+|(?:(?![\p{Script=Han}\u3006\p{Script=Hiragana}\p{Script=Katakana}\u30FC\uFF70\uFF9E\uFF9F])(?:[\p{L}\p{N}\p{M}_\u00AD\u200C\u200D]|(?<=\p{L})['\u2019](?=\p{L})|(?<=\p{N})[.,'](?=\p{N})))+|[^\s\p{L}\p{N}_\uFFFC]+/gu;
     // What a word of letters and digits starts with (else it is a run of other marks), and white space.
     var LETTERS = /^[\p{L}\p{N}\p{M}_\u00AD]/u, WHITE = /\s/;
     // Text that has white space after or before a character that is not (a point has passed a word there), a character that
-    // is not white space, and one that joins what is before it (a mark or the second half of a pair).
-    var WORD_THEN_WHITE = /\S\s/, WHITE_THEN_WORD = /\s\S/, NOT_WHITE = /\S/, JOINED = /[\p{M}\uDC00-\uDFFF]/u;
+    // is not white space, and one that joins what is before it (a mark, a joiner or the second half of a pair).
+    var WORD_THEN_WHITE = /\S\s/, WHITE_THEN_WORD = /\s\S/, NOT_WHITE = /\S/, JOINED = /[\p{M}\u200C\u200D\uDC00-\uDFFF]/u;
     // What may end a sentence: its stop, what closes after it, and the white space; or a line break.
     var STOP = /[.!?。！？]+["'”’)\]]*\s*|\n/g;
     // What tells that it does not (Unicode's sentence boundaries): the sentence goes on with a comma and the like or another
@@ -40,7 +43,7 @@
     // What one call of modify() reads of the document: its root (the shadow root the selection is in, which a move does
     // not leave), the editing region the move stays in and the regions, styles and character boundaries it has asked for.
     function view(doc, node) {
-      var tree = ROOT(node), v = { __proto__: null, root: KIND(tree) === 11 ? tree : doc.body || doc.documentElement, region: null, regions: new SAFE_MAP(), styles: new SAFE_MAP(), clusters: new SAFE_MAP() };
+      var tree = ROOT(node), v = { __proto__: null, root: KIND(tree) === 11 ? tree : doc.body || doc.documentElement, region: null, regions: new SAFE_MAP(), styles: new SAFE_MAP(), clusters: new SAFE_MAP(), things: false };
       v.region = regionOf(v, KIND(node) === 1 ? node : PARENT(node));
       return v;
     }
@@ -79,10 +82,22 @@
     function isBreak(v, node) {
       return KIND(node) === 1 && NAME(node) === 'br' && styleOf(v, node).display !== 'none';
     }
-    // Whether a node has caret places of its own: a line break, or a visible text that is drawn.
+    // Whether a node is a thing that stands in a line of the editing host a move stays in, and is drawn: a picture, a field,
+    // or an element that is not edited.  A caret goes before and after it, and not into it.
+    function isThing(v, node) {
+      var parent = PARENT(node), s, r;
+      if (!v.things || !parent || regionOf(v, parent) !== v.region) return false;
+      if (THINGS[NAME(node)] !== 1 && isEditable(node)) return false;
+      s = styleOf(v, node);
+      if (s.display === 'none' || BLOCKS[s.display] === 1 || s.float !== 'none' || s.position === 'absolute' || s.position === 'fixed') return false;
+      r = native.caretRect ? native.caretRect(parent, indexOf(node)) : null;
+      return !!r && (r[2] > 0 || r[3] > 0);
+    }
+    // Whether a node has caret places of its own: a line break, a thing in the line, or a visible text that is drawn.
     function isLeaf(v, node) {
       var kind = KIND(node), parent, data, list, i;
-      if (kind !== 3 && kind !== 4) return isBreak(v, node);
+      if (kind === 1) return isBreak(v, node) || isThing(v, node);
+      if (kind !== 3 && kind !== 4) return false;
       data = DATA(node);
       parent = styled(PARENT(node));
       if (data.length === 0 || !parent || KIND(parent) !== 1 || styleOf(v, parent).visibility !== 'visible') return false;
@@ -124,27 +139,29 @@
       return true;
     }
     function isText(node) { return KIND(node) !== 1; }
-    function size(node) { return isText(node) ? DATA(node).length : 0; }
+    // Whether a leaf is a line break (else it is a text or a thing).
+    function endsLine(leaf) { return !isText(leaf) && NAME(leaf) === 'br'; }
+    // The last offset of a leaf: a thing has 0 before it and 1 after it.
+    function size(node) { return isText(node) ? DATA(node).length : endsLine(node) ? 0 : 1; }
+    function indexOf(node) {
+      var index = 0;
+      for (node = PREVIOUS(node); node; node = PREVIOUS(node)) index++;
+      return index;
+    }
     // The paragraph a leaf is in: its nearest ancestor with a block's box.
     function blockOf(v, node) {
       for (node = PARENT(node); node && node !== v.root; node = PARENT(node)) if (BLOCKS[styleOf(v, node).display] === 1) return node;
       return v.root;
     }
     // A place is {n: leaf, o: offset} (a line break has the offset 0, the place before it); the boundary point of one:
-    function boundary(p) {
-      var parent, node, index = 0;
-      if (isText(p.n)) return [p.n, p.o];
-      parent = PARENT(p.n);
-      for (node = PREVIOUS(p.n); node; node = PREVIOUS(node)) index++;
-      return [parent, index];
-    }
+    function boundary(p) { return isText(p.n) ? [p.n, p.o] : [PARENT(p.n), indexOf(p.n) + p.o]; }
     // (r is the caret's rectangle there once rectOf has asked for it.)
     function place(node, offset) { return { n: node, o: offset, r: undefined }; }
     function startOf(node) { return place(node, 0); }
     function endOf(node) { return place(node, size(node)); }
     // The place a boundary point stands for, or null when the root has none.
     function placeOf(v, node, offset) {
-      var child, i, found, last;
+      var child, i, found, last, back;
       if (KIND(node) !== 1 && KIND(node) !== 9 && KIND(node) !== 11) {
         if (reached(v, node)) return place(node, offset);
         found = nextLeaf(v, node);
@@ -157,6 +174,11 @@
       if (child) {
         if (reached(v, child)) return startOf(child);
         found = nextLeaf(v, child);
+        // After a thing that ends a line, the place is there and not at the start of the paragraph after it.
+        if (v.things && !(found && blockOf(v, found) === blockOf(v, child))) {
+          back = previousLeaf(v, child);
+          if (back && !isText(back) && !endsLine(back) && blockOf(v, back) === blockOf(v, child)) return endOf(back);
+        }
         if (found) return startOf(found);
       }
       // Past the last child: the end of the last leaf inside the node or before it.
@@ -180,6 +202,7 @@
     // The next or previous offset or leaf, whether or not it draws the caret elsewhere.
     function neighbor(v, p, forward) {
       var list, low, high, middle, leaf;
+      if (!isText(p.n) && (forward ? p.o < size(p.n) : p.o > 0)) return place(p.n, forward ? 1 : 0);
       if (isText(p.n) && (forward ? p.o < size(p.n) : p.o > 0)) {
         // The first offset after the place, or the last one before it, of the offsets in order (0 and the text's length among them).
         list = clusters(v, p.n);
@@ -217,8 +240,11 @@
       }
       return p.r;
     }
-    // Two caret rectangles on one line are less than half the shorter one's thickness (across the line) apart.
-    function sameLine(a, b) { return ABS(a[1] - b[1]) < (a[2] < b[2] ? a[2] : b[2]) / 2; }
+    // Two caret rectangles on one line share more than half the shorter one's thickness (across the line).
+    function sameLine(a, b) {
+      var top = a[1] > b[1] ? a[1] : b[1], x = a[1] + a[2], y = b[1] + b[2];
+      return (x < y ? x : y) - top > (a[2] < b[2] ? a[2] : b[2]) / 2;
+    }
     function samePlace(a, b) { return ABS(a[0] - b[0]) < 0.5 && sameLine(a, b); }
     // The next place the caret is drawn elsewhere (collapsed white space is passed; a paragraph's edge is one step), or null.
     function step(v, p, forward) {
@@ -256,14 +282,14 @@
     // at a line break too (the break is the last of the line it ends), as a paragraph does.
     function run(v, node, cut) {
       var block = blockOf(v, node), first = node, leaf, leaves = nodeArray(), starts = [], text = '';
-      while ((leaf = previousLeaf(v, first)) && blockOf(v, leaf) === block && !(cut && !isText(leaf))) first = leaf;
+      while ((leaf = previousLeaf(v, first)) && blockOf(v, leaf) === block && !(cut && endsLine(leaf))) first = leaf;
       for (leaf = first; leaf && blockOf(v, leaf) === block; leaf = nextLeaf(v, leaf)) {
         leaves[leaves.length] = leaf;
         starts[starts.length] = text.length;
-        if (!isText(leaf)) text += '\n';
+        if (!isText(leaf)) text += endsLine(leaf) ? '\n' : '\uFFFC';
         else if (!collapses(v, leaf)) text += DATA(leaf);
         else text += substitute(BREAKS, DATA(leaf), blank);
-        if (cut && !isText(leaf)) break;
+        if (cut && endsLine(leaf)) break;
       }
       return { leaves: leaves, starts: starts, text: text };
     }
@@ -280,13 +306,13 @@
     // The place before the character at an index of a paragraph's text (before a line break: the end of the text it ends).
     function before(r, index) {
       var i = leafAt(r, index), leaf = r.leaves[i];
-      if (isText(leaf)) return place(leaf, index - r.starts[i]);
+      if (!endsLine(leaf)) return place(leaf, index - r.starts[i]);
       return i > 0 && isText(r.leaves[i - 1]) ? endOf(r.leaves[i - 1]) : startOf(leaf);
     }
     // The place after the character at an index (after a line break: the start of the next leaf).
     function after(r, index) {
       var i = leafAt(r, index), leaf = r.leaves[i];
-      if (isText(leaf)) return place(leaf, index - r.starts[i] + 1);
+      if (!endsLine(leaf)) return place(leaf, index - r.starts[i] + 1);
       return i + 1 < r.leaves.length ? startOf(r.leaves[i + 1]) : startOf(leaf);
     }
     // Whether the white space of a leaf collapses (its line breaks are then spaces).
@@ -636,6 +662,7 @@
     SELECTION.modify = function (doc, anchorNode, anchorOffset, focusNode, focusOffset, direction, granularity, column) {
       var v = view(doc, focusNode), p, from, shift = 0, to = null, forward;
       if (!v.root) return null;
+      v.things = v.region !== null && isEditable(v.region);
       p = placeOf(v, focusNode, focusOffset);
       if (!p) return null;
       if (direction === 'forward' || direction === 'backward') forward = direction === 'forward';

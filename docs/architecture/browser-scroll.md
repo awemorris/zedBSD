@@ -17,6 +17,15 @@ A scroller whose `overscroll-behavior` is `contain` or `none` on the axis of the
 fingers or a touch pad belongs to that scroller (`state.keeper`, `BROWSER_SCROLL_TARGET_INNER`): it stays at its end and
 follows a move back. `BROWSER_SCROLL_TARGET_HELD` does not keep the page still, since the program moves the page for it.
 
+## What a page hears of a touch pad
+
+A touch pad's gesture (`browser_view_scroll_begin_pad`) is a wheel to the page. Its first move is a `wheel` event the
+page may stop; the moves after it, and the glide's, are `wheel` events it only hears of. Where the page stopped the
+first one (a map's, an editor's canvas), or where nothing scrolls, the gesture has no scroller: its answer is an inner
+scroller of a wide range, and each of its moves is a whole turn of the wheel, which the page may use (`page->pad_turns`).
+The shell flings that answer as any inner scroller, so the page gets the glide too. What was told ahead of its move
+(`page->pad_told_x`, `pad_told_y`) is not told twice. A finger on the screen makes no `wheel` event.
+
 A key starts that walk at the focused element, whatever it is (a form control's own keys never come here), or while
 nothing has the focus at what was pressed last (`input_scroll_start`, `page/input.c`).
 

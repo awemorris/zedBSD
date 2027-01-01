@@ -7540,7 +7540,10 @@ bind_performance_event_dispatched(
 	struct environment_timeline *timeline;
 	struct environment_event_record record;
 	const struct environment_event_record *held_record;
+	struct vm_heap *heap;
+	vm_value target;
 	size_t index;
+	size_t mark;
 	int hover;
 	int observed;
 	int error;
@@ -7578,7 +7581,15 @@ bind_performance_event_dispatched(
 		}
 		if (index == timeline->event_records.count)
 			return;
+
+		/* Its entry may be made here, which may collect: the target is kept in a slot meanwhile. */
+		heap = window->realm->heap;
+		mark = vm_pin_enter(heap);
+		vm_pin_local(heap, &target);
+		target = record.target;
 		bind_performance_event_released(window, held_record->held, 0U);
+		record.target = target;
+		vm_pin_leave(heap, mark);
 		if (timeline->event_records.count >= ENVIRONMENT_EVENT_WAITING)
 			return;
 	}
@@ -9568,6 +9579,7 @@ environment_btoa(
 	uint16_t unit;
 	unsigned char third;
 	unsigned char fourth;
+	size_t length;
 	size_t index;
 	size_t left;
 	size_t take;
@@ -9584,6 +9596,12 @@ environment_btoa(
 		if (unit > 0xffU)
 			return bind_throw_dom(realm, "InvalidCharacterError", "The string contains a character outside of the Latin1 range.");
 	}
+
+	/* A result longer than a string may be is refused before it is made: four characters for each three, or the rest of them. */
+	length = ((size_t)input->length + 2U) / 3U * 4U;
+	status = vm_string_room(realm, length, 0);
+	if (status != 0)
+		return status;
 
 	/* Encodes three bytes into four alphabet characters. */
 	wb_buffer_init(&text);

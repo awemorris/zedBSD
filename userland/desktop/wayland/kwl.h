@@ -2002,11 +2002,11 @@ struct kwl_server {
 	uint64_t transition_ms;
 	/*
 	 * Frame pacing: after a frame, the windows it told are waited for, until
-	 * all have committed or half the last frame's time (at most 50 ms) has
-	 * passed, so that a quick client does not start the next frame without
-	 * a slower one.  frame_done_ms is when the last frame's output present
-	 * was shown (its windows were told then), frame_wait_ms half the time
-	 * its drawing took.
+	 * all have committed or frame_wait_ms has passed, so that a quick client
+	 * does not start the next frame without a slower one.  frame_done_ms is
+	 * when the last frame's output present was shown (its windows were told
+	 * then).  frame_wait_ms is what a frame's drawing leaves of the refresh
+	 * interval, or half its time (4 to 50 ms) when it leaves nothing.
 	 */
 	unsigned awaiting;
 	uint64_t frame_done_ms;
@@ -2946,6 +2946,7 @@ void kwl_backend_input_changed(void *data);
 void kwl_backend_power_changed(void *data);
 void kwl_backend_power_button(void *data, unsigned button);
 void kwl_backend_lid_changed(void *data, unsigned open);
+void kwl_backend_volume_stopped(void *data, const char *place);
 void kwl_power_read(struct kwl_server *server);
 void kwl_power_read_later(struct kwl_server *server);
 int kwl_lock(struct kwl_server *server, const char *reason);

@@ -469,7 +469,7 @@ drv_dw_eqos_attach(
 	/* Reads the version; a bus with nothing behind it reads all ones or zeros. */
 	stage = "version";
 	version = read_register(device, EQOS_MAC_VERSION);
-	kern_logf("dw-eqos: %s version %x irq %u\n", config->name, version, config->irq);
+	kern_logf_debug(KERN_LOG_CLASS_NET, "dw-eqos: %s version %x irq %u\n", config->name, version, config->irq);
 	if (version == 0 || version == 0xffffffffU) {
 		error = ENODEV;
 		goto fail;
@@ -1086,7 +1086,7 @@ bring_up_phy(
 		device->phy_is_yt8531 = 1;
 
 	/* Reports the PHY found. */
-	kern_logf("dw-eqos: %s PHY %u id %08x%s\n",
+	kern_logf_debug(KERN_LOG_CLASS_NET, "dw-eqos: %s PHY %u id %08x%s\n",
 		  device->config.name,
 		  phy,
 		  identity,
@@ -1359,7 +1359,7 @@ eqos_open(
 	/* Lets the PLIC deliver the interrupt and announces the carrier outside the lock. */
 	kern_irq_unmask((int)device->config.irq);
 	(void)net_device_set_carrier(net, (int)carrier);
-	kern_logf("dw-eqos: %s RX/TX enabled\n", device->config.name);
+	kern_logf_debug(KERN_LOG_CLASS_NET, "dw-eqos: %s RX/TX enabled\n", device->config.name);
 
 	/* Succeeded: frames move by interrupt and the service thread. */
 	return 0;

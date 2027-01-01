@@ -39,19 +39,29 @@ NotoSans-OFL.txt, NotoSansYi-OFL.txt, NotoSansDevanagari-OFL.txt,
 NotoSansBengali-OFL.txt, NotoSansKannada-OFL.txt,
 NotoSansCanadianAboriginal-OFL.txt, NotoSerifTibetan-OFL.txt,
 NotoSansArmenian-OFL.txt, NotoSansGeorgian-OFL.txt,
-NotoSansEthiopic-OFL.txt, NotoSansLao-OFL.txt, NotoSansThaana-OFL.txt
+NotoSansEthiopic-OFL.txt, NotoSansLao-OFL.txt, NotoSansThaana-OFL.txt,
+NotoSansCham-OFL.txt, NotoSansBatak-OFL.txt, NotoSansTaiViet-OFL.txt,
+NotoSansTaiLe-OFL.txt, NotoSansVai-OFL.txt, NotoSansLinearA-OFL.txt,
+NotoSansTagbanwa-OFL.txt, NotoSansLepcha-OFL.txt,
+NotoSansInscriptionalPahlavi-OFL.txt, NotoSansBalinese-OFL.txt,
+NotoSansEgyptianHieroglyphs-OFL.txt
     The fonts of other scripts and of signs (share/fonts/keiland-arabic.ttf,
     keiland-hebrew.ttf, keiland-thai.ttf, keiland-hangul.ttf, keiland-symbols2.ttf,
     keiland-symbols.ttf, keiland-math.ttf, keiland-latin.ttf,
     keiland-yi.ttf, keiland-devanagari.ttf, keiland-bengali.ttf,
     keiland-kannada.ttf, keiland-canadian.ttf, keiland-tibetan.ttf,
     keiland-armenian.ttf, keiland-georgian.ttf, keiland-ethiopic.ttf,
-    keiland-lao.ttf and keiland-thaana.ttf):
+    keiland-lao.ttf, keiland-thaana.ttf, keiland-cham.ttf,
+    keiland-batak.ttf, keiland-tai-viet.ttf, keiland-tai-le.ttf,
+    keiland-vai.ttf, keiland-linear-a.ttf, keiland-tagbanwa.ttf,
+    keiland-lepcha.ttf, keiland-pahlavi.ttf, keiland-balinese.ttf and
+    keiland-egyptian.ttf):
     Noto Sans Arabic, Hebrew, Thai, Symbols 2, Symbols, Math, Noto Sans, Yi,
     Devanagari, Bengali, Kannada, Canadian Aboriginal, Noto Serif Tibetan,
-    Noto Sans Armenian, Georgian, Ethiopic, Lao and Thaana of the Noto
-    Project Authors, and Gothic A1 of HanYang I&C: the SIL Open Font License
-    1.1.
+    Noto Sans Armenian, Georgian, Ethiopic, Lao, Thaana, Cham, Batak, Tai
+    Viet, Tai Le, Vai, Linear A, Tagbanwa, Lepcha, Inscriptional Pahlavi,
+    Balinese and Egyptian Hieroglyphs of the Noto Project Authors, and Gothic
+    A1 of HanYang I&C: the SIL Open Font License 1.1.
 
 WHATWG-entities.txt
     The table of HTML's named character references in the browser's

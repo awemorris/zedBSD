@@ -92,7 +92,7 @@
 #define TEXT_FACE_SCRIPT	4
 
 _Static_assert(KL_TEXT_FACES >= TEXT_FACE_SCRIPT + TRUETYPE_SCRIPTS, "struct kl_text has a face for each script");
-_Static_assert(KL_TEXT_FACES <= 32, "a face's number fits the 5 bits of a glyph's key");
+_Static_assert(KL_TEXT_FACES <= 64, "a face's number fits the 6 bits of a glyph's key");
 
 static unsigned text_next(const char *string, size_t length, size_t *index, uint32_t *points);
 static int text_face_open(struct kl_text_face *face, const char *path);
@@ -955,11 +955,11 @@ text_glyph(
 	if (glyph_index == 0U)
 		glyph_index = text_script_find(text, truetype_script_last(codepoint), codepoint, &face_index);
 
-	/* The key: glyph (16 bits), size (8), face (5), weight (1) and whether it is raised (1), with the top bit set (zero marks an empty slot). */
+	/* The key: glyph (16 bits), size (8), face (6), weight (1) and whether it is raised (1); the size is never zero, so no key is the zero of an empty slot. */
 	weight = 0U;
 	if (bold != 0)
 		weight = 1U;
-	key = (glyph_index & 0xffffU) | ((uint32_t)pixels << 16) | ((uint32_t)face_index << 24) | (weight << 29) | (raised << 30) | 0x80000000U;
+	key = (glyph_index & 0xffffU) | ((uint32_t)pixels << 16) | ((uint32_t)face_index << 24) | (weight << 30) | (raised << 31);
 
 	/* A glyph drawn before is in its slot. */
 	glyph = text_slot(text, key);
@@ -1001,7 +1001,7 @@ text_script_find(
 {
 	char path[sizeof(KEILAND_DATADIR) + 64U];
 	unsigned glyph_index;
-	unsigned bit;
+	uint64_t bit;
 	int face;
 
 	/* A character of no script with a font of its own. */
@@ -1010,7 +1010,7 @@ text_script_find(
 
 	/* The script's file is read once; a font that is not installed is not tried again. */
 	face = TEXT_FACE_SCRIPT + (int)script - 1;
-	bit = 1U << ((int)script - 1);
+	bit = (uint64_t)1 << ((int)script - 1);
 	if ((text->scripts_tried & bit) == 0U) {
 		text->scripts_tried |= bit;
 		(void)snprintf(path, sizeof(path), "%s/fonts/%s", KEILAND_DATADIR, truetype_script_font(script));

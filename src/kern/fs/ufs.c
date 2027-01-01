@@ -79,6 +79,8 @@
 #define UFS_ROOT_INO			2U
 /* The files with blocks past their end that a mount's reclaim worker holds at once. */
 #define UFS_TAILS			64U
+/* The files out of memory a mount remembers a loss of content of. */
+#define UFS_LOST_FILES			32U
 
 #define UFS_NDADDR			12U
 #define UFS_NIADDR			3U
@@ -1142,10 +1144,30 @@ struct ufs_orphan_state {
 	int tail_overflow;
 };
 
+/*
+ * A file that lost content while it was not in memory.
+ *
+ * The failure is kept here until the file is loaded again, and then goes to
+ * the record its fsync() reads.  An entry whose error is 0 is free.
+ */
+struct ufs_lost_file {
+	uint32_t number;
+	uint32_t generation;
+	int error;
+};
+
 /* Share internal object layouts with production-linked lifetime fixtures. */
 struct ufs_mount_state {
 	/* Guards the read-ahead state of the mount's inodes (ra_*); nothing is taken under it. */
 	struct spinlock readahead_lock;
+	/*
+	 * The files that lost content while out of memory; lost_lock guards
+	 * both and nothing is taken under it.
+	 * lost_next is the entry given up next when none is free.
+	 */
+	struct spinlock lost_lock;
+	struct ufs_lost_file lost_files[UFS_LOST_FILES];
+	unsigned lost_next;
 	/* Each borrowed context is protected by its corresponding I/O lock. */
 	struct ufs_io_owner journal_io;
 	struct ufs_io_owner snapshot_io;
@@ -1522,6 +1544,7 @@ static const struct file_ops ufs_directory_ops;
 static unsigned snapshot_disk_sequence;
 
 extern void io_error_record(struct io_error_state *, int) __attribute__((weak));
+extern void vm_object_content_lost(struct inode *inode, int error) __attribute__((weak));
 
 /*
  * XXX: The following should be privatized. Dependent tests should be removed.
@@ -1575,6 +1598,8 @@ static int write_sectors_impl(struct mount *mountp, uint64_t lba, uint32_t count
 static int write_content_sectors_context(struct mount *mountp, uint64_t lba, uint32_t count, const void *buffer, const struct io_context *context, uint64_t owner, enum ufs_write_kind kind);
 static uint64_t content_owner(const struct inode *inode);
 static void content_lost(struct mount *mountp, const struct disk_tries *tries);
+static void lost_file_keep(struct ufs_mount_state *ms, uint32_t number, uint32_t generation, int error);
+static void lost_file_tell(struct inode *inode);
 static int write_sectors_context(struct mount *mountp, uint64_t lba, uint32_t count, const void *buffer, const struct io_context *context);
 static int write_sectors(struct mount *mountp, uint64_t lba, uint32_t count, const void *buffer);
 static int observed_disk_read(struct disk *disk, uint64_t block, uint32_t count, void *buffer);
@@ -5045,17 +5070,20 @@ content_lost(
 		number = (uint32_t)lost->owner;
 		generation = (uint32_t)(lost->owner >> 32);
 
-		/* The file is told only when it is still the one that wrote the blocks. */
+		/*
+		 * The loss is kept for the file before the file is looked up:
+		 * one that is being loaded meanwhile finds it there.
+		 */
 		inode = NULL;
 		error = ENOENT;
-		if (lost->owner != IO_CONTENT_UNKNOWN)
+		if (lost->owner != IO_CONTENT_UNKNOWN) {
+			lost_file_keep(state(mountp), number, generation, lost->error);
 			error = inode_get(mountp, (ino_t)number, &inode);
-		if (error == 0) {
-			/* A later file given the number is not told. */
-			if (info(inode)->generation == generation && io_error_record != NULL)
-				io_error_record(&inode->i_write_error, lost->error);
+		}
 
-			/* Gives the inode back. */
+		/* A file in memory is told now. */
+		if (error == 0) {
+			lost_file_tell(inode);
 			inode_release(inode);
 		}
 
@@ -5081,6 +5109,97 @@ content_lost(
 			  (unsigned long long)lost->block,
 			  lost->error);
 	}
+}
+
+/* Keeps a loss of content of a file until the file can be told. */
+static void
+lost_file_keep(
+	struct ufs_mount_state *ms,
+	uint32_t number,
+	uint32_t generation,
+	int error)
+{
+	struct ufs_lost_file *entry;
+	unsigned long irq;
+	unsigned index;
+	unsigned place;
+
+	irq = spin_lock_irqsave(&ms->lost_lock);
+
+	/* Looks for the file's own entry, or else for a free one. */
+	place = UFS_LOST_FILES;
+	for (index = 0; index < UFS_LOST_FILES; index++) {
+		entry = &ms->lost_files[index];
+		if (entry->error == 0) {
+			if (place == UFS_LOST_FILES)
+				place = index;
+			continue;
+		}
+		if (entry->number == number && entry->generation == generation) {
+			place = index;
+			break;
+		}
+	}
+
+	/* A full table gives up one entry, each in its turn; the volume's record still has that failure. */
+	if (place == UFS_LOST_FILES) {
+		place = ms->lost_next;
+		ms->lost_next = (ms->lost_next + 1U) % UFS_LOST_FILES;
+	}
+
+	/* Notes the file and why its content was lost. */
+	entry = &ms->lost_files[place];
+	entry->number = number;
+	entry->generation = generation;
+	entry->error = error;
+
+	spin_unlock_irqrestore(&ms->lost_lock, irq);
+}
+
+/*
+ * Records a kept loss of content against the file it is of, which is in
+ * memory now.  A later file given the number is not told: its generation is
+ * another one.
+ */
+static void
+lost_file_tell(
+	struct inode *inode)
+{
+	struct ufs_mount_state *ms;
+	struct ufs_lost_file *entry;
+	unsigned long irq;
+	unsigned index;
+	int error;
+
+	/* Takes the file's entry out of the table. */
+	ms = state(inode->i_mount);
+	error = 0;
+	irq = spin_lock_irqsave(&ms->lost_lock);
+
+	for (index = 0; index < UFS_LOST_FILES; index++) {
+		entry = &ms->lost_files[index];
+		if (entry->error == 0)
+			continue;
+		if (entry->number != (uint32_t)inode->i_ino)
+			continue;
+		if (entry->generation != info(inode)->generation)
+			continue;
+		error = entry->error;
+		entry->error = 0;
+		break;
+	}
+
+	spin_unlock_irqrestore(&ms->lost_lock, irq);
+
+	/* Nothing of the file was lost. */
+	if (error == 0)
+		return;
+
+	/* The next fsync() of the file says so, and the next msync() of a mapping of it. */
+	if (io_error_record != NULL)
+		io_error_record(&inode->i_write_error, error);
+	if (vm_object_content_lost != NULL)
+		vm_object_content_lost(inode, error);
 }
 
 /* Takes the private state this driver keeps beside a mount. */
@@ -14255,6 +14374,10 @@ load_inode_locked(
 	}
 
 	kern_free(block);
+
+	/* Content it lost while it was out of memory is the file's to tell. */
+	lost_file_tell(inode);
+
 	*result = inode;
 	/* Succeeded. */
 	return 0;
@@ -23876,6 +23999,7 @@ ufs_mount_steps(
 	(void)mutex_init(&ms->namespace_lock, LOCK_RANK_NAMESPACE, "ufs namespace");
 	spin_init(&ms->namespace_guard, LOCK_RANK_NAMESPACE, "ufs namespace readers");
 	spin_init(&ms->readahead_lock, LOCK_RANK_DISK, "ufs read-ahead");
+	spin_init(&ms->lost_lock, LOCK_RANK_DISK, "ufs lost files");
 	ms->namespace_readers = 0;
 	waitq_init(&ms->namespace_drained, "ufs namespace drained");
 	(void)mutex_init(&ms->load_lock, LOCK_RANK_INODE_IO, "ufs inode load");

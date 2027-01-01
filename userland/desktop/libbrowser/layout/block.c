@@ -341,7 +341,9 @@ layout_block_beside(
 				}
 			}
 		}
+		tree->across_depth++;
 		error = layout_logical(tree, box, containing_width, room);
+		tree->across_depth--;
 		if (sides_saved) {
 			style = layout_style_w(tree, box);
 			if (style != NULL) {
@@ -2680,7 +2682,7 @@ block_beside_floats(
 	start = *top;
 	block_band(tree, box, start, start + 1, containing_width, &room);
 	if (room.open && room.until == LAYOUT_BAND_ENDLESS) {
-		error = layout_block(tree, box, containing_width);
+		error = layout_block_kept(tree, box, containing_width);
 		box->x = box->margin[CSS_LEFT];
 		return error;
 	}

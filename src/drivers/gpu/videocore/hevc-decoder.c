@@ -181,7 +181,7 @@ bcm2712_hevc_decoder_discover(
 	/* How the firmware left the IOMMU, for the log. */
 	report_iommu(fdt, node);
 	hevc_present = true;
-	kern_logf("v3d: hevc: decoder %llx interrupt %llx\n",
+	kern_logf_debug(KERN_LOG_CLASS_VIDEOCORE, "v3d: hevc: decoder %llx interrupt %llx\n",
 		  (unsigned long long)hevc_decoder.physical, (unsigned long long)hevc_interrupt.physical);
 
 	/* Succeeded: the block may decode once its clock runs. */

@@ -11,6 +11,11 @@
  * late: slow (the window's and the compositor's work do not fit together) or
  * queued (they would, but the frames' order added a blank).  The counts go to
  * the KWL PERF pace line (main.c); nothing the compositor does depends on them.
+ *
+ * It also keeps what the compositor's frames cost, and tells how much of a
+ * refresh interval they leave to spare: the compositor orders its frames by it
+ * (compose.c, display.c).
+ *
  * The module knows nothing of Wayland or Vulkan and reads no clock (times are
  * handed to it, in microseconds), so the host tests run it alone.
  */
@@ -33,12 +38,14 @@ struct kwl_frame_pace_sample {
 
 /*
  * What the measurement keeps between the frames: the refresh the rest was
- * measured at (in millihertz), the slowest answer the next frame shows, and a
- * bit for each of the last eight frames with an answer that says it was slow.
- * All zero is its starting state.
+ * measured at (in millihertz), what a frame costs the compositor (the slowest
+ * of late, in microseconds; 0 before the first), the slowest answer the next
+ * frame shows, and a bit for each of the last eight frames with an answer that
+ * says it was slow.  All zero is its starting state.
  */
 struct kwl_frame_pace {
 	uint32_t refresh_mhz;
+	uint64_t cost_us;
 	struct kwl_frame_pace_sample answer;
 	unsigned slow;
 };
@@ -64,5 +71,7 @@ struct kwl_frame_pace_counts {
 void kwl_frame_pace_answered(struct kwl_frame_pace *pace, const struct kwl_frame_pace_sample *answer, uint32_t refresh_mhz);
 void kwl_frame_pace_take(struct kwl_frame_pace *pace, struct kwl_frame_pace_sample *sample);
 void kwl_frame_pace_shown(struct kwl_frame_pace *pace, const struct kwl_frame_pace_sample *sample, uint64_t cost_us, uint64_t now_us, uint32_t refresh_mhz, struct kwl_frame_pace_counts *counts);
+void kwl_frame_pace_cost(struct kwl_frame_pace *pace, uint64_t cost_us, uint32_t refresh_mhz);
+uint64_t kwl_frame_pace_spare(const struct kwl_frame_pace *pace);
 
 #endif

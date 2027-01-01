@@ -727,6 +727,12 @@ msg	{1}% of the battery is left	Queda {1}% de batería
 msg	Battery critically low	Batería críticamente baja
 # userland/desktop/wayland/notify-system.c:298
 msg	Battery low	Batería baja
+# userland/desktop/wayland/notify-system.c
+msg	Files cannot be saved	No se pueden guardar archivos
+# userland/desktop/wayland/notify-system.c
+msg	The disk of this computer failed, and nothing can be saved. Restart the computer.	El disco de este equipo ha fallado y no se puede guardar nada. Reinicie el equipo.
+# userland/desktop/wayland/notify-system.c
+msg	The disk failed, and nothing can be saved in {1}. Eject it and connect it again, or restart the computer.	El disco ha fallado y no se puede guardar nada en {1}. Expúlselo y conéctelo de nuevo, o reinicie el equipo.
 # userland/desktop/wayland/online-bar.c:316
 msg	Off - {1} changes waiting	Desactivado - {1} cambios pendientes
 # userland/desktop/wayland/online-bar.c:318

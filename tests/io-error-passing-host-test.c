@@ -43,6 +43,7 @@
 #include <kern/pmem.h>
 #include <kern/record-lock.h>
 #include <kern/slow-report.h>
+#include <kern/system-event.h>
 #include <kern/thread.h>
 #include <kern/vm-object.h>
 #include <kern/waitq.h>
@@ -97,8 +98,17 @@ static int barrier_error;
 static int mount_sync_error;
 static uint64_t now_ticks;
 
+/* Whether the simulated volume stopped taking writes, and the system's events posted: how many, and the last one's words. */
+static int volume_has_stopped;
+static unsigned event_count;
+static uint32_t event_class;
+static uint32_t event_action;
+static char event_subject[32];
+static char event_detail[64];
+
 /* Forward declarations of test scenarios and helpers. */
 static int volume_sync(struct mount *mountp);
+static int volume_stopped(struct mount *mountp);
 static int backend_fsync(struct file *file);
 static void setup(int with_dirty);
 static void make_dirty(unsigned first, unsigned count);
@@ -110,6 +120,7 @@ static void scenario_file_fsync_passing_only(void);
 static void scenario_mount_sync_passing(void);
 static void scenario_object_sync_passing_dirty(void);
 static void scenario_object_sync_dropped_under_passing(void);
+static void scenario_mount_stopped_told(void);
 
 struct scenario {
 	const char *name;
@@ -123,7 +134,8 @@ static const struct scenario scenarios[] = {
 	{ "file-fsync-passing-only", scenario_file_fsync_passing_only },
 	{ "mount-sync-passing", scenario_mount_sync_passing },
 	{ "object-sync-passing-dirty", scenario_object_sync_passing_dirty },
-	{ "object-sync-dropped-under-passing", scenario_object_sync_dropped_under_passing }
+	{ "object-sync-dropped-under-passing", scenario_object_sync_dropped_under_passing },
+	{ "mount-stopped-told", scenario_mount_stopped_told }
 };
 
 /*
@@ -163,6 +175,15 @@ volume_sync(
 {
 	CHECK(mountp == &volume);
 	return mount_sync_error;
+}
+
+/* Answers mount_stopped() for the simulated volume. */
+static int
+volume_stopped(
+	struct mount *mountp)
+{
+	CHECK(mountp == &volume);
+	return volume_has_stopped;
 }
 
 /* Simulates the file backend fsync hook called by file_fsync() and object-sync. */
@@ -265,6 +286,87 @@ count_dirty(void)
 	}
 
 	return count;
+}
+
+/*
+ * Answers mount.c for a disk that lost nothing.
+ */
+unsigned
+disk_flush_lost(
+	struct disk *disk)
+{
+	(void)disk;
+	return 0;
+}
+
+/*
+ * Takes the system's events in place of /dev/system.
+ */
+void
+kern_system_event_post(
+	uint32_t class_bit,
+	uint32_t action,
+	int32_t value,
+	const char *subject,
+	const char *detail)
+{
+	/* The last event, and how many there were. */
+	CHECK(value == 1);
+	event_count++;
+	event_class = class_bit;
+	event_action = action;
+	kern_strncpy(event_subject, subject, sizeof(event_subject) - 1U);
+	kern_strncpy(event_detail, detail, sizeof(event_detail) - 1U);
+}
+
+/* A volume that stopped is told to the system's events once, with its disk and its path; a private one is not. */
+static void
+scenario_mount_stopped_told(void)
+{
+	static struct disk volume_disk;
+	size_t length;
+
+	/* A volume that takes writes tells nothing. */
+	setup(0);
+	volume_type.stopped = volume_stopped;
+	volume.m_disk = &volume_disk;
+	kern_strcpy(volume_disk.d_name, "da0s1");
+	CHECK(mount_sync(&volume) == 0);
+	CHECK(event_count == 0);
+
+	/* The first sync after the stop tells it, though the sync fails. */
+	volume_has_stopped = 1;
+	mount_sync_error = EIO;
+	CHECK(mount_sync(&volume) == EIO);
+	CHECK(event_count == 1);
+	CHECK(event_class == KERN_SYSTEM_EVENT_DISK);
+	CHECK(event_action == KERN_SYSTEM_EVENT_CHANGE);
+	CHECK(strcmp(event_subject, "da0s1") == 0);
+	CHECK(strcmp(event_detail, "stopped=1 mount=/test") == 0);
+
+	/* No later one tells it again. */
+	(void)mount_sync(&volume);
+	mount_tell_stopped(&volume);
+	CHECK(event_count == 1);
+
+	/* A long path is cut where the record's text ends. */
+	setup(0);
+	volume_type.stopped = volume_stopped;
+	volume.m_disk = &volume_disk;
+	kern_memset(volume.m_path, 'a', 100U);
+	volume.m_path[0] = '/';
+	mount_tell_stopped(&volume);
+	length = kern_strlen(event_detail);
+	CHECK(event_count == 2);
+	CHECK(length == sizeof(event_detail) - 1U);
+
+	/* Nobody hears of a private mount. */
+	setup(0);
+	volume_type.stopped = volume_stopped;
+	volume.m_disk = &volume_disk;
+	volume.m_internal_flags = MOUNT_PRIVATE_INTERNAL;
+	mount_tell_stopped(&volume);
+	CHECK(event_count == 2);
 }
 
 /* Verifies which errnos io_error_passes() classifies as transient vs persistent. */

@@ -1465,7 +1465,7 @@ struct layout_overlay_text {
 };
 
 /* The most rectangles drawn over one picture. */
-#define LAYOUT_OVERLAY_RECTS	32U
+#define LAYOUT_OVERLAY_RECTS	40U
 
 /*
  * Gives the rectangles drawn over the picture of a replaced element whose picture is of a size in pixels (a video's
@@ -1835,6 +1835,8 @@ struct layout_tree {
 	int replay_off;
 	/* How many of the boxes being laid out are tried beside floats, one in another. */
 	int beside_depth;
+	/* How many boxes of another writing mode than the system they are laid out in are being laid out, one inside the other (layout_block_kept). */
+	int across_depth;
 	/* Whether the boxes fold the operations laid on them into their trace (set when the tree is built; layout_trace_enable). */
 	int trace;
 	/* The build's state of its parallel layout (NULL: it is serial), and the task this copy of the tree is run by (NULL: it is the tree itself). */
@@ -2697,6 +2699,7 @@ int layout_reuse_replayable(const struct layout_tree *tree, const struct layout_
 unsigned layout_inner_baselines(const struct layout_box *box, layout_unit *first, layout_unit *last);
 layout_unit layout_measured_width(const struct layout_box *box, int narrow);
 int layout_grid_item(struct layout_tree *tree, struct layout_box *child, layout_unit width);
+int layout_block_kept(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width);
 void layout_flex_memo_check(const struct layout_box *box);
 /* Whether the layouts left out of a flex container are made all the same and compared (BROWSER_LAYOUT_MEMO_VERIFY). */
 int layout_memo_verifying(void);

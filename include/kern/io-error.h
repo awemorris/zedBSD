@@ -32,6 +32,7 @@ void io_error_snapshot(struct io_error_state *state, struct io_error_snapshot *s
 int io_error_observe(const struct io_error_snapshot *snapshot, volatile uint64_t *cursor);
 void io_error_told(struct io_error_state *state, uint64_t sequence);
 uint64_t io_error_open(struct io_error_state *state);
+int io_error_untold(struct io_error_state *state);
 int io_error_passes(int error);
 #endif
 

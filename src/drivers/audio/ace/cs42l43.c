@@ -376,7 +376,7 @@ cs42l43_route_set(
 
 	/* Which PDM input the built-in microphone is read from is worth a line. */
 	if (in == CS42L43_IN_INTERNAL_MIC)
-		kern_logf("cs42l43: internal mic on pdm %u\n", CS42L43_DMIC_PDM);
+		kern_logf_debug(KERN_LOG_CLASS_AUDIO, "cs42l43: internal mic on pdm %u\n", CS42L43_DMIC_PDM);
 
 	/* The speaker gets its levels first, and the serial port starts after them. */
 	if (out == CS42L43_OUT_SPEAKER || out == CS42L43_OUT_BOTH) {
@@ -947,7 +947,7 @@ cs42l43_identify(
 	if (found.shadow != 0U)
 		mcu = "shadow";
 
-	kern_logf("cs42l43: devid %#x rev %#x mcu %s fw %#x bios %#x lock %s\n",
+	kern_logf_debug(KERN_LOG_CLASS_AUDIO, "cs42l43: devid %#x rev %#x mcu %s fw %#x bios %#x lock %s\n",
 		  (unsigned)found.devid, (unsigned)found.revid, mcu,
 		  found.mcu_rev, found.bios_rev,
 		  found.hw_lock != 0U ? "yes" : "no");

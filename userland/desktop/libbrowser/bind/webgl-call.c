@@ -309,7 +309,7 @@ bind_webgl_method_run(
 	mark = vm_pin_enter(realm->heap);
 	body = vm_value_cell(&webgl->cell);
 	made = VM_VALUE_UNDEFINED;
-	vm_pin_local(realm->heap, &body);
+	vm_pin_argument(realm->heap, &body);
 	for (at = 0; at < needed; at++)
 		call.values[at] = args[at];
 	vm_pin_local_values(realm->heap, call.values, needed);

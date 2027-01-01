@@ -253,6 +253,9 @@ struct mount {
 	/* An unmount has said that the volume stopped, so the next one goes on. */
 	int m_unmount_told;
 
+	/* The stop was told to the system's events, which hear of it once (mount_tell_stopped; atomic). */
+	volatile unsigned m_stop_told;
+
 	/* What a stopped volume's sync does for the unmount that runs it (UNMOUNT_LAST_*), or 0. */
 	int m_unmount_last;
 
@@ -388,6 +391,7 @@ int mount_sync_buffer(struct mount *mountp, void *scratch, size_t capacity);
 
 /* Tells whether a mounted volume has stopped taking writes. */
 int mount_stopped(struct mount *mountp);
+void mount_tell_stopped(struct mount *mountp);
 
 int
 mount_sync(

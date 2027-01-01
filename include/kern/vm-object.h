@@ -688,6 +688,9 @@ vm_object_sync_range(
 	size_t size,
 	int flags);
 
+/* Lets the next msync() of a file tell that the file system gave up bytes written back before. */
+void vm_object_content_lost(struct inode *inode, int error);
+
 /* Caller-owned scratch allows an independent syncer to drain under pressure. */
 int vm_object_sync_inode_buffer(struct inode *inode, void *scratch, size_t capacity);
 int vm_object_sync_mount_buffer(struct mount *mount, void *scratch, size_t capacity);

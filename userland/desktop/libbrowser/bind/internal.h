@@ -1669,6 +1669,8 @@ int bind_document_all(struct vm_realm *realm, vm_value receiver, const vm_value 
 
 /* URL resolution and frame helpers retain actual parent/child document ownership. */
 int bind_document_url(struct dom_document *document, int use_base, struct wb_buffer *out);
+/* Gives a frame's blank document the about: URL it was asked for as (0, or ENOMEM). */
+int bind_document_set_blank_url(struct dom_document *document, const char *url);
 int bind_inline_source(struct bind_window *window, vm_value *source);
 int bind_inline_source_flagged(struct bind_window *window, uint32_t flags, const char *base, vm_value *source);
 int bind_frame_location(struct bind_window *window, int part, struct wb_buffer *out);
@@ -1754,16 +1756,17 @@ int bind_frame_blank_waits(const struct dom_element *element);
 /*
  * What an iframe whose insertion loaded its blank document without making its context keeps for the context made
  * later (an element's frame_blank): the sandboxing flags of its sandbox attribute, how many of its parent's
- * Content-Security-Policies it is under, and its parent's document base URL (NUL-terminated UTF-8), all as they
- * were at its insertion.
+ * Content-Security-Policies it is under, and its parent's document base URL, all as they were at its insertion; and
+ * the document's own URL.  The two URLs are NUL-terminated UTF-8, one after the other, the document's from url on.
  */
 struct bind_frame_blank {
 	unsigned sandbox;
 	size_t policies;
+	size_t url;
 	char base[];
 };
-/* Keeps, as the parent has them now, what the blank document's context made later takes (0, or ENOMEM). */
-int bind_frame_blank_keep(struct bind_window *parent, struct dom_element *element);
+/* Keeps, as the parent has them now, what the blank document's context made later takes, and its URL (0, or ENOMEM). */
+int bind_frame_blank_keep(struct bind_window *parent, struct dom_element *element, const char *url);
 /* What a frame's context made now takes, kept at its insertion (NULL: the element and its parent as they are now). */
 const struct bind_frame_blank *bind_frame_blank_kept(const struct dom_element *element);
 /* The sandboxing flags of a frame's context made now: those kept at its insertion, else its sandbox attribute's. */

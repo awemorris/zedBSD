@@ -122,6 +122,7 @@ kwl_schedule(
 	int direct;
 	int waits;
 	int held;
+	int holds;
 	int moving;
 	int showing;
 	int asked;
@@ -319,6 +320,11 @@ kwl_schedule(
 			kwl_timer_wake_at(server, &server->pace_timer, "frame-pace", server->frame_done_ms + server->frame_wait_ms);
 		return;
 	}
+
+	/* A change to draw waits for the frame before to be shown, when the next blank can still be made after it (compose.c). */
+	holds = kwl_compose_holds(server);
+	if (holds && (server->dirty || server->damaged))
+		return;
 
 	/* Nothing to draw: a layer's stale picture may be drawn again in the quiet (layer-cache.c, ws211-p002). */
 	if (!server->dirty && !server->damaged) {

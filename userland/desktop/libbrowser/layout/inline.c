@@ -89,7 +89,7 @@ struct inline_piece {
 	int replaced;
 	int uses_fallback;
 	/* The scripts' and signs' faces the word draws from (bit face - TEXT_FACE_SCRIPT). */
-	unsigned script_faces;
+	uint64_t script_faces;
 	/* The web fonts outside its own face the word draws from (0: no more). */
 	uint16_t web_faces[INLINE_WEB_FACES];
 	int edge;
@@ -267,7 +267,7 @@ struct inline_cutter {
 	size_t word_length;
 	layout_unit word_width;
 	int word_fallback;
-	unsigned word_script_faces;
+	uint64_t word_script_faces;
 	uint16_t word_web_faces[INLINE_WEB_FACES];
 	/* Whether the word so far is all white space, and whether it is a preserved tab. */
 	int word_blank;
@@ -3924,7 +3924,7 @@ inline_glyph_advance(
 	if (glyph->face == TEXT_FACE_EMOJI) {
 		cutter->word_fallback |= INLINE_USES_EMOJI;
 	} else if (glyph->face >= TEXT_FACE_SCRIPT && glyph->face < TEXT_FACE_WEB) {
-		cutter->word_script_faces |= 1U << (glyph->face - TEXT_FACE_SCRIPT);
+		cutter->word_script_faces |= (uint64_t)1 << (glyph->face - TEXT_FACE_SCRIPT);
 	} else if (glyph->face != cutter->font.face && glyph->face < TEXT_FACE_WEB) {
 		cutter->word_fallback |= INLINE_USES_FALLBACK;
 	} else if (glyph->face != cutter->font.face) {
@@ -9331,7 +9331,7 @@ inline_piece_extent(
 
 	/* So does each script's face the word draws from. */
 	for (script = 0; script < TRUETYPE_SCRIPTS; script++) {
-		if ((piece->script_faces & (1U << script)) != 0)
+		if ((piece->script_faces & ((uint64_t)1 << script)) != 0)
 			inline_raise_extent(tree, piece, TEXT_FACE_SCRIPT + script, above, below);
 	}
 

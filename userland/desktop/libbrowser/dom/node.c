@@ -2284,6 +2284,7 @@ node_trace(
 		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->resource_url);
 		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->resource_mime);
 		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->fallback_base);
+		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->blank_url);
 		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->xml_encoding);
 		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->referrer);
 		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->target);
@@ -2472,6 +2473,14 @@ element_trace(
 			VM_HEAP_TRACE_FIELD(visitor->heap, element->past_names->entries[index].name);
 			vm_visit_fixed(visitor, &element->past_names->entries[index].element->node.cell);
 		}
+
+		/* The members of its last list, which may have left it since. */
+		for (index = 0; index < element->past_names->member_count; index++)
+			vm_visit_fixed(visitor, &element->past_names->members[index]->node.cell);
+
+		/* The Document the list is of, so that no other takes its address while the list names it. */
+		if (element->past_names->members_document != NULL)
+			vm_visit_fixed(visitor, &element->past_names->members_document->node.cell);
 	}
 	if (element->attributes_collection != NULL)
 		VM_HEAP_TRACE_FIELD(visitor->heap, element->attributes_collection);
@@ -2629,6 +2638,7 @@ element_finalize(
 		dom_aria_reference_drop(element, index);
 	if (element->past_names != NULL) {
 		free(element->past_names->entries);
+		free(element->past_names->members);
 		free(element->past_names);
 	}
 	dom_control_free(element);

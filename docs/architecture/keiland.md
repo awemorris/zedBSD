@@ -520,7 +520,9 @@ The on-screen keyboard's own reading keeps its ground.
 
 `kl_window_copy` and `kl_window_paste` deal in text. `kl_window_paste` waits
 for the owner of the selection, inside the call, and cuts what does not fit
-the caller's buffer.
+the caller's buffer. A text that did not come whole (its owner took longer than
+two seconds, or died while it wrote) is not pasted at all: the call gives
+nothing, as `kl_window_paste_primary` does.
 
 The calls by type (`KL_VERSION` 123) never wait and never cut; the contract is
 the comment in [keiland_window.h](../../include/libc/keiland/keiland_window.h):
@@ -550,7 +552,12 @@ the comment in [keiland_window.h](../../include/libc/keiland/keiland_window.h):
 - The data comes whole or not at all: longer than the caller's limit is
   `EFBIG`; an owner that sends nothing for a second, or takes longer than
   ten, is `ETIMEDOUT` (on Windows a paste has one second from its start). A
-  window has at most eight pastes.
+  window has at most eight pastes. On Wayland a pipe ends the same way when its
+  owner has finished and when it has died part of the way through, so after the
+  end of more than 512 bytes (which a pipe takes whole or not at all) the
+  compositor is asked three times, one `wl_display_sync` after the other; a
+  selection that has lost its owner by then is `ECONNRESET`. A program that
+  offers a longer text and exits as soon as it was read fails the same way.
 - What the clipboard holds, and how long it is, is never written to a log
   (the compositor's diagnostic interface is the one exception, see *Typed text
   in logs*).
@@ -1323,6 +1330,16 @@ libkeiland `ui/text.c`). The terminal, the text editor and the compositor's
 titlebar draw the two over each other.
 Thaana runs from the right; in the browser its vowel marks stand at their
 consonant's left edge as the Arabic ones do (libbrowser `paint/list.c`).
+
+Cham, Batak, Tai Viet, Tai Le, Vai, Linear A, Tagbanwa, Lepcha, Inscriptional
+Pahlavi, Balinese and the Egyptian hieroglyphs have a Noto Sans each too
+(`keiland-cham.ttf`, `keiland-batak.ttf`, `keiland-tai-viet.ttf`,
+`keiland-tai-le.ttf`, `keiland-vai.ttf`, `keiland-linear-a.ttf`,
+`keiland-tagbanwa.ttf`, `keiland-lepcha.ttf`, `keiland-pahlavi.ttf`,
+`keiland-balinese.ttf`, `keiland-egyptian.ttf`), for the single characters
+pages take from them as ornaments. Text written in these scripts is not shaped:
+its characters stand one after the other, a vowel sign drawn before its
+consonant too, and the hieroglyphs are not put together in groups.
 
 ## Text of Indic and Arabic scripts
 

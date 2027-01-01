@@ -1400,6 +1400,41 @@ kwl_compose_showing(
 }
 
 /*
+ * Tells whether the next frame is held until the output's last one is shown.
+ *
+ * The display takes one frame at each blank, so a second frame drawn before
+ * the first is shown comes out a blank later.  Two windows that answer one
+ * after the other would each get a frame of their own in the same interval,
+ * and from then on be told only at every other blank.  Held, the next frame
+ * takes the commits of both, and still comes out at the same blank, as long as
+ * a frame fits in an interval.  The shown message wakes the loop to draw it.
+ */
+int
+kwl_compose_holds(
+	const struct kwl_server *server)
+{
+	const struct kwl_compose *compose;
+	uint64_t spare;
+
+	/* Only with the presents told when they are shown, not as the drawing completes. */
+	compose = server->compose;
+	if (compose == NULL || !compose->shown_started)
+		return 0;
+
+	/* Every frame given is shown. */
+	if (compose->showing == 0U)
+		return 0;
+
+	/* Frames that fill the interval are drawn ahead, one behind the other. */
+	spare = kwl_frame_pace_spare(&compose->pace);
+	if (spare == 0U)
+		return 0;
+
+	/* One is still to be shown, and there is time after it. */
+	return 1;
+}
+
+/*
  * Tells whether the main thread may write a host image's staging now
  * without making images or using the queue: the drawing that last took it
  * to copy it has completed, and the move to its layout too.  Returns 1
@@ -6893,6 +6928,7 @@ compose_completed(
 	struct kwl_frame_slot *slot;
 	struct kwl_frame_told *told;
 	uint64_t elapsed;
+	uint64_t spare;
 	unsigned quiet;
 	int lost;
 
@@ -6991,7 +7027,20 @@ compose_completed(
 		}
 	}
 
-	/* The next frame waits a moment for the windows this one tells, once shown (half its drawing's time, 4 to 50 ms). */
+	/* What the frames leave of the refresh interval, where their presents are told as they are shown. */
+	spare = 0U;
+	if (compose->shown_started) {
+		kwl_frame_pace_cost(&compose->pace, kwl_microseconds() - slot->start_us, server->refresh);
+		spare = kwl_frame_pace_spare(&compose->pace);
+	}
+
+	/* The next frame waits for the windows this one tells, once shown, as long as it still makes the next blank. */
+	if (spare != 0U) {
+		server->frame_wait_ms = spare / 1000U;
+		return;
+	}
+
+	/* With no time to spare it waits a moment: half this frame's drawing's time, 4 to 50 ms. */
 	server->frame_wait_ms = (kwl_milliseconds() - slot->start_ms) / 2U;
 	if (server->frame_wait_ms < 4U)
 		server->frame_wait_ms = 4U;
