@@ -15,8 +15,7 @@ layout(push_constant) uniform Frame {
 // The corner's place in the parent's pixels (xy: the quad's corner after the
 // group's map, divided by its w) and in the layer (zw: its coordinates, 0 to 1),
 // from the vertex buffer (no gl_VertexIndex, which i915's native compiler does not take).  Each
-// quad has six vertices of its own, with the same clip in each: no
-// instance-rate input, which the Raspberry Pi's V3D does not take.
+// quad has six vertices of its own, with the same clip in each.
 layout(location = 0) in vec4 corner;
 
 // The rounded clip that cuts the composition, as an item of the main pipeline's

@@ -71,7 +71,7 @@ In the headless modes, carry out up to \fIn\fR navigations that the scripts ask 
 In the headless modes, save into \fIdir\fR the files the page's responses bring (an attachment, or a type that cannot be shown), wait for them (30 s at the most) and write one \fBDOWNLOAD\fR line for each to standard output: \fBstate=done\fR, \fBfailed\fR or \fBcanceled\fR, \fBbytes=\fR\fIn\fR, \fBerror=\fR\fItext\fR (\fB\-\fR when it did not fail) and \fBname=\fR\fIname\fR.
 .TP
 \fB\-\-async\fR
-Fetch the page and its images without blocking, as the window does.
+Fetch the page and its images without blocking, as the window does. Without it they are read at once, and the iframes of an http or https page stay empty.
 .TP
 \fB\-\-threads\fR
 Run the page on the threads of the view, as the window does.
