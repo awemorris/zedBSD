@@ -67,6 +67,8 @@ static const char *const stats_memory_peak_names[] = {
  */
 static const char *const stats_names[] = {
 	"js.live.bytes",
+	"js.code.bytes",
+	"js.shape.bytes",
 	"js.gc.count",
 	"js.gc.us",
 	"js.gc.max.us",

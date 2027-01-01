@@ -15,6 +15,7 @@
 #include "vm/vm.h"
 #include "vm/bytecode.h"
 #include "vm/jit/jit.h"
+#include "base/stats.h"
 #include "userland/desktop/portable.h"
 
 #include <assert.h>
@@ -1378,6 +1379,9 @@ int vm_cell_is_shape(const struct vm_cell *cell);
 void vm_shapes_prune(struct vm_heap *heap);
 void vm_code_forget_shapes(const struct heap_space *space, struct vm_code *code);
 #endif
+
+/* Tells the heap the bytes that a cell of the engine's own keeps outside it, the change from *told (code.c). */
+void vm_heap_tell_own(struct vm_heap *heap, enum wb_stat stat, size_t *told, size_t now);
 
 /* Adds what the global variable caches counted to the process's counters (access.c). */
 void vm_global_ic_flush(struct vm_heap *heap);

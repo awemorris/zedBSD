@@ -385,6 +385,8 @@ struct vm_code {
 	uint32_t raw_numbers;
 	uint32_t raw_type;
 	uint64_t raw_shape;
+	/* The bytes of the unit's own arrays the heap was told of (vm_code_tell). */
+	size_t told;
 };
 
 /* The code is strict mode code (this is not replaced; a failed assignment throws). */
@@ -493,6 +495,7 @@ int vm_code_dump(const struct vm_code *code, struct wb_buffer *out);
 int vm_code_dump_full(const struct vm_code *code, struct wb_buffer *out);
 int vm_code_position(const struct vm_code *code, uint32_t offset, uint32_t *line, uint32_t *column);
 struct vm_inline_cache *vm_code_cache(struct vm_code *code, uint32_t offset);
+void vm_code_tell(struct vm_heap *heap, struct vm_code *code);
 
 /* Templates of the browser's own compiled code, which a new heap builds its code from (template.c). */
 struct vm_template;

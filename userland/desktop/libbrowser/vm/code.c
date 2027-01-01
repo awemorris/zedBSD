@@ -35,6 +35,7 @@ static void *code_array(void **array, size_t size, int take);
 static int code_is_start(const uint8_t *starts, uint32_t word_count, uint32_t offset);
 static int code_falls_off(const struct vm_code *code, uint32_t last);
 static int code_is_unit(vm_value value);
+static size_t code_own_bytes(const struct vm_code *code);
 static void code_make_caches(struct vm_code *code);
 static uint32_t code_cache_sites(const struct vm_code *code, uint32_t *offsets);
 static uint32_t code_cache_choose(const uint32_t *offsets, uint32_t count, uint8_t *taken, uint32_t size, uint32_t limit, uint32_t *multiplier);
@@ -354,6 +355,9 @@ code_create(
 	if (made->positions == NULL)
 		return ENOMEM;
 
+	/* The heap counts what the unit has outside it (a unit that failed above is freed without having been counted). */
+	vm_code_tell(heap, made);
+
 	/* Succeeded: the code unit. */
 	*code = made;
 	return 0;
@@ -454,6 +458,7 @@ vm_code_create_stub(
 	/* The constant, which the collector may now see. */
 	made->constants = constants;
 	made->constant_count = 1;
+	vm_code_tell(heap, made);
 
 	/* Succeeded: the stub. */
 	*code = made;
@@ -580,6 +585,7 @@ vm_code_fill_checked(
 	if ((model->flags & VM_CODE_WASM) != 0U)
 		stub->flags |= VM_CODE_RAW;
 	vm_heap_barrier_owner(heap, &stub->cell);
+	vm_code_tell(heap, stub);
 
 	/* Succeeded: the stub is a code unit. */
 	return 0;
@@ -648,6 +654,77 @@ vm_code_cache(
 
 	/* The entry the offset hashes to. */
 	return &code->caches[code_cache_index(offset, code->cache_multiplier, code->cache_mask)];
+}
+
+/*
+ * Tells the heap what a code unit's own arrays take outside it, when that
+ * changed.  Whoever makes a unit calls this, and each marking of every cell
+ * does for the units it reached: the inline caches and the literals are made
+ * by code that runs, which does not tell of them.  It does not collect.
+ */
+void
+vm_code_tell(
+	struct vm_heap *heap,
+	struct vm_code *code)
+{
+	size_t now;
+
+	/* What the counts say. */
+	now = code_own_bytes(code);
+	vm_heap_tell_own(heap, WB_STAT_JS_CODE_BYTES, &code->told, now);
+}
+
+/*
+ * Tells the heap the bytes that a cell of the engine's own (a code unit, a
+ * shape) keeps outside it: the change from *told, which becomes now.  They are
+ * the scripts' memory in the process's counters too, and counted under stat by
+ * themselves.  It does not collect, and a finalizer may call it.
+ */
+void
+vm_heap_tell_own(
+	struct vm_heap *heap,
+	enum wb_stat stat,
+	size_t *told,
+	size_t now)
+{
+	ptrdiff_t change;
+
+	/* Nothing changed. */
+	if (now == *told)
+		return;
+
+	/* The change, up or down. */
+	change = (ptrdiff_t)now - (ptrdiff_t)*told;
+	*told = now;
+	wb_stats_add(stat, (int64_t)change);
+	wb_stats_memory_add(WB_MEMORY_JS, (int64_t)change);
+	vm_heap_external(heap, change);
+}
+
+/* Reports the bytes of the arrays a unit has of its own, by their counts (the allocator's rounding is not in it). */
+static size_t
+code_own_bytes(
+	const struct vm_code *code)
+{
+	size_t bytes;
+
+	/* The words, the handlers and the positions, unless a template of the process owns them. */
+	bytes = 0;
+	if ((code->flags & VM_CODE_SHARED) == 0U) {
+		bytes += (size_t)code->word_count * sizeof(*code->words);
+		bytes += (size_t)code->handler_count * sizeof(*code->handlers);
+		bytes += (size_t)code->position_count * sizeof(*code->positions);
+	}
+
+	/* The constants, and the two tables made when they are first needed. */
+	bytes += (size_t)code->constant_count * sizeof(*code->constants);
+	if (code->caches != NULL)
+		bytes += ((size_t)code->cache_mask + 1U) * sizeof(*code->caches);
+	if (code->literals != NULL)
+		bytes += ((size_t)code->constant_count + 1U) * sizeof(*code->literals);
+
+	/* All of them. */
+	return bytes;
 }
 
 /*
@@ -1081,8 +1158,11 @@ code_finalize(
 {
 	struct vm_code *code;
 
-	/* The words, the handlers and the positions, unless a template of the process owns them. */
+	/* The heap counts the unit's arrays no more. */
 	code = (struct vm_code *)cell;
+	vm_heap_tell_own(heap, WB_STAT_JS_CODE_BYTES, &code->told, 0U);
+
+	/* The words, the handlers and the positions, unless a template of the process owns them. */
 	if ((code->flags & VM_CODE_SHARED) == 0U) {
 		free(code->words);
 		free(code->handlers);

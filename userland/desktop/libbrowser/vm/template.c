@@ -968,6 +968,7 @@ template_code_cell(
 	if (made->constants == NULL)
 		return NULL;
 	made->constant_count = source->constant_count;
+	vm_code_tell(heap, made);
 
 	/* Succeeded: the cell. */
 	return made;
