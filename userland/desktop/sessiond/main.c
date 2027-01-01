@@ -80,6 +80,16 @@
 #define MAIN_SYSTEM_PATH	"/dev/system"
 #define MAIN_CONSOLE_PATH	"/dev/console"
 
+/* The line the kernel names the system with, and the boot parameter that hides the text console. */
+#define MAIN_BANNER_SYSCTL	"kern.banner"
+#define MAIN_KMSG_SYSCTL	"kern.boot.kmsg"
+
+/* The most bytes of that line, with its NUL. */
+#define MAIN_BANNER_MAX		160U
+
+/* How long, in milliseconds, the line stays on the text console before the first desktop of a boot. */
+#define MAIN_BANNER_WAIT_MS	1000LL
+
 /* The kernel's count of GPU devices whose node is still on its way. */
 #define MAIN_GPU_ATTACHING_SYSCTL	"hw.gpu.attaching"
 
@@ -165,6 +175,7 @@ static enum main_gpu main_gpu_decide(unsigned recoveries);
 static int main_gpu_probe(void);
 static int main_probe_open(const char *path, int flags);
 static int main_stop_wait(long long milliseconds);
+static void main_boot_banner(void);
 static int main_read_line(int descriptor, char *line, size_t size, int timeout_ms, int serve_seat);
 
 /*
@@ -266,6 +277,9 @@ main(
 
 	/* A session a sessiond before this one left running holds the display: it ends first. */
 	sessiond_session_left();
+
+	/* The system names itself on the text console before the first desktop of the boot. */
+	main_boot_banner();
 
 	/* The account /etc/keiland/autologin names is logged in once at boot; its Log Out brings the greeter. */
 	memset(&account, 0, sizeof(account));
@@ -1286,4 +1300,64 @@ main_stop_wait(
 		if (ready > 0)
 			return 1;
 	}
+}
+
+/*
+ * Names the system on the text console and lets the line be read for a
+ * moment, before the first desktop of a boot takes the display.
+ *
+ * It is the line the getty shows over the console's login, and the wait is
+ * meant.  Init's mark of the boot's first desktop keeps a Log Out and a
+ * sessiond started again from showing it.  A console kept off the screen
+ * (kmsg=quiet) shows nothing, so there is no wait either.
+ */
+static void
+main_boot_banner(
+	void)
+{
+	char banner[MAIN_BANNER_MAX];
+	char line[MAIN_BANNER_MAX + 2U];
+	char kmsg[32];
+	size_t size;
+	ssize_t written;
+	int descriptor;
+	int length;
+	int differs;
+	int error;
+
+	/* Only before the first desktop of the boot. */
+	error = access(KERN_INIT_DESKTOP_SHOWN, F_OK);
+	if (error == 0)
+		return;
+
+	/* A quiet boot keeps the text console off the screen. */
+	memset(kmsg, 0, sizeof(kmsg));
+	size = sizeof(kmsg) - 1U;
+	error = sysctlbyname(MAIN_KMSG_SYSCTL, kmsg, &size, NULL, 0);
+	differs = strcmp(kmsg, "quiet");
+	if (error == 0 && differs == 0)
+		return;
+
+	/* The kernel's line; an older kernel does not give it. */
+	memset(banner, 0, sizeof(banner));
+	size = sizeof(banner) - 1U;
+	error = sysctlbyname(MAIN_BANNER_SYSCTL, banner, &size, NULL, 0);
+	if (error != 0 || banner[0] == '\0')
+		return;
+
+	/* The console the line goes to. */
+	descriptor = open(MAIN_CONSOLE_PATH, O_WRONLY | O_NOCTTY | O_CLOEXEC);
+	if (descriptor < 0)
+		return;
+
+	/* The line under an empty one, in one write. */
+	length = snprintf(line, sizeof(line), "\n%s\n", banner);
+	written = write(descriptor, line, (size_t)length);
+	(void)close(descriptor);
+	if (written != (ssize_t)length)
+		return;
+
+	/* Time to read it, or until sessiond is asked to stop. */
+	sessiond_log("SESSIOND BANNER at_ms=%lld", sessiond_milliseconds());
+	(void)main_stop_wait(MAIN_BANNER_WAIT_MS);
 }

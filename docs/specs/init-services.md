@@ -173,7 +173,10 @@ rounds:
 2. Everything still waiting, in dependency order. The round first waits for
    the desktop to take the display, so the late services do not compete with
    its start: `sessiond` creates `/run/desktop-shown` when the session or the
-   login screen has the display, or when its first start failed. Init starts
+   login screen has the display, or when its first start failed. Before that,
+   and only then, `sessiond` shows the system's line (`kern.banner`) on the
+   text console for one second (not with `kmsg=quiet`), so the second round
+   starts that much later. Init starts
    the round when the mark exists, when no `desktop` service runs any more,
    or after 30 seconds. A boot whose login is the console getty starts the
    round at once.

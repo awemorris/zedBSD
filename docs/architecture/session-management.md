@@ -81,6 +81,13 @@ parameters).
                                                                 +--------------------------+
 ```
 
+Before the first greeter or automatic session of a boot, `sessiond` writes the
+line that names the system (`kern.banner`, the line `getty` shows over its
+prompt) on `/dev/console` and waits one second, so that a graphical start shows
+which system it is. The mark `desktop-shown` tells the first one from a later
+one. With `kmsg=quiet` the text console is not on the screen, and there is no
+line and no wait. `SIGTERM` ends the wait.
+
 `sessiond` leaves two marks in `/run`. `desktop-shown` tells `init` not to wait
 any longer: it is also made when the graphical login fails to start, and it
 stays. `login-shown` says that the login screen or a desktop is on the display

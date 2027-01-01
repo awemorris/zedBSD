@@ -8,6 +8,8 @@ sessiond \- session manager of the graphical login
 .PP
 It keeps to the console login (it exits with 0, and \fBinit\fR starts the getty) when the boot parameters do not ask for the graphical login (\fBlogin=graphical\fR), when there is no greeter or no display (\fB/dev/gpu0\fR), and when the graphical login fails to start: after six failures in a row (the waits between tries growing from 1 to 16 seconds), or when failures have kept the screen for a minute and a half. Before it does, it gives the screen back to the text console through \fB/dev/system\fR. While the kernel reports a GPU still attaching, it waits for the display up to two minutes.
 .PP
+Before the first login screen or desktop of a boot it writes the line that names the system (\fBkern.banner\fR, see \fBsysctl\fR(7)) on the text console and leaves it there for one second. It does not do so again after a log out or when it is started again, nor in a boot with \fBkmsg=quiet\fR, which keeps the text console off the screen.
+.PP
 A session that crashes is started again at once without the login screen, with the lock screen if it was shown; the third crash within two minutes brings the login screen.
 .SH OPTIONS
 .TP
