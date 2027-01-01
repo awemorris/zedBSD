@@ -3733,6 +3733,14 @@ test_lower_refusals(void)
 		"}",
 		NULL
 	};
+	static const char *const rotate_ir[] = {
+		"func $f global (i32 v1) -> i32 {",
+		"b0:",
+		"  v2 = rotl.i32 v1, 7",
+		"  ret v2",
+		"}",
+		NULL
+	};
 	struct fixture fx;
 	int status;
 
@@ -3749,6 +3757,9 @@ test_lower_refusals(void)
 	expect_refusal("thread-local", thread_ir, "f", 0, "general-dynamic thread-local");
 	expect_refusal("thread-local address in a register", thread_vreg_ir, "f", 0, "general-dynamic thread-local");
 	fixture_shared = 0;
+
+	/* A rotation stays two shifts on this target, so the operation has no form. */
+	expect_refusal("rotation", rotate_ir, "f", 0, "i386 has no lowering for the operation rotl");
 
 	/* va_start in a function that does not take "..." is a mistake of the caller. */
 	expect_refusal("va_start", start_ir, "f", 0, "not variadic");
@@ -5274,7 +5285,7 @@ test_every_ir_opcode_covered(void)
 	unsigned op;
 	int excluded;
 
-	/* The floating operations are lowered by the x87 and software-float code, which is tested apart. */
+	/* The floating operations are lowered by the x87 and software-float code, which is tested apart; the bit rotation pass makes rotl only for x86_64 and arm64. */
 	for (op = 0;
 	     op <= IR_UNREACHABLE;
 	     op++) {
@@ -5284,6 +5295,7 @@ test_every_ir_opcode_covered(void)
 		case IR_RETADDR:
 		case IR_MULHU:
 		case IR_MULHS:
+		case IR_ROTL:
 		case IR_FADD:
 		case IR_FSUB:
 		case IR_FMUL:
