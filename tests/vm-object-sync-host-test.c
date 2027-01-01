@@ -59,6 +59,8 @@
  *     file's I/O lock go between them, looks at each page of the file as it
  *     was at the start once, goes on with the rest after a part that failed,
  *     and comes back for a file that became busy;
+ *   - a sync that only writes back leaves the pages mapped and only takes the
+ *     stores from the mappings, unless the cache is under pressure;
  *   - a sync that invalidates does not sleep for a page that is only pinned:
  *     it writes the page and leaves it cached and clean, as an exec's text
  *     stays pinned while the program runs, but waits for any other holder.
@@ -177,6 +179,10 @@ static struct vm_object_page *stored_behind;
 
 /* Whether the cache of file pages is over its target. */
 static int cache_full;
+
+/* How many pages had the stores taken from their mappings, and what the mappings had done. */
+static unsigned protects;
+static uint32_t store_found;
 
 /* The locks' balance. */
 static int locks_held;
@@ -491,6 +497,21 @@ vmspace_object_page_revoke(
 	CHECK(locks_held == 0);
 	page->mapping_count = 0;
 	*observed = 0;
+	if (stored_behind != NULL)
+		vm_object_page_store_mark(stored_behind);
+	return 0;
+}
+
+/* Takes the stores from a page's mappings, which stay, and finds one when a mapping stored. */
+int
+vmspace_object_page_write_protect(
+	struct vm_object_page *page,
+	uint32_t *observed)
+{
+	CHECK(locks_held == 0);
+	(void)page;
+	protects++;
+	*observed = store_found;
 	if (stored_behind != NULL)
 		vm_object_page_store_mark(stored_behind);
 	return 0;
@@ -1010,6 +1031,8 @@ lay_out(
 	takes_part = 0;
 	stored_behind = NULL;
 	cache_full = 0;
+	protects = 0;
+	store_found = 0;
 	io_locks_taken = 0;
 	io_busy_after = 0;
 }
@@ -1179,6 +1202,49 @@ test_stopped_clean_page(void)
 	CHECK(pages[4].write_failures == 0);
 }
 
+/*
+ * A sync that only writes back leaves the pages mapped, and writes what a
+ * mapping stored; one under cache pressure, or that invalidates, does not.
+ */
+static void
+test_mappings_stay(void)
+{
+	unsigned index;
+
+	/* A clean page a mapping stored into is found, written and left mapped. */
+	setup(0);
+	locks_held++;
+	for (index = 0; index < TEST_PAGES; index++)
+		vm_object_clear_page_dirty_locked(&pages[index]);
+	locks_held--;
+	object.store_mapped = 1;
+	pages[9].mapping_count = 1;
+	protects = 0;
+	store_found = HAL_SPACE_PAGE_DIRTY;
+	CHECK(vm_object_sync_range(&object, 0, SIZE_MAX, MS_SYNC) == 0);
+	CHECK(protects == 1);
+	CHECK(writes == 1);
+	CHECK(pages[9].mapping_count == 1);
+	CHECK(dirty_pages(0, TEST_PAGES) == 0);
+
+	/* Under cache pressure the page has to be able to leave. */
+	cache_full = 1;
+	store_found = 0;
+	CHECK(vm_object_sync_range(&object, 0, SIZE_MAX, MS_SYNC) == 0);
+	CHECK(protects == 1);
+	CHECK(pages[9].mapping_count == 0);
+	cache_full = 0;
+
+	/* An invalidation takes the page out. */
+	setup(0);
+	object.store_mapped = 1;
+	pages[9].mapping_count = 1;
+	protects = 0;
+	CHECK(vm_object_sync_range(&object, 0, SIZE_MAX, MS_SYNC | MS_INVALIDATE) == 0);
+	CHECK(protects == 0);
+	CHECK(pages[9].mapping_count == 0);
+}
+
 /* A page stored into behind a pass that found nothing to write is not taken for given up. */
 static void
 test_stored_behind(void)
@@ -1200,7 +1266,7 @@ test_stored_behind(void)
 	/* The page is dirtied once the pass is past it, and the sync may not succeed over it. */
 	stored_behind = &pages[3];
 	CHECK(sync_mount() == EROFS);
-	CHECK(pages[9].mapping_count == 0);
+	CHECK(pages[9].mapping_count == 1);
 	CHECK(dirty_pages(0, TEST_PAGES) == 1);
 	CHECK((pages[3].flags & VM_OBJECT_PAGE_DIRTY) != 0);
 	CHECK(writes == 0);
@@ -4396,6 +4462,7 @@ main(void)
 	test_stopped_background();
 	test_stopped_clean_page();
 	test_stored_behind();
+	test_mappings_stay();
 
 	/* A read through the object that runs short of memory. */
 	test_read_waits();

@@ -709,6 +709,16 @@ vmspace_object_page_revoke(
 	struct vm_object_page *object_page,
 	uint32_t *observed_flags);
 
+/*
+ * Takes the stores, and only them, from every mapping of a BUSY shared
+ * object page, whose dirty state is reported as by the revoke.  The
+ * mappings stay, and the next store through one of them faults.
+ */
+int
+vmspace_object_page_write_protect(
+	struct vm_object_page *object_page,
+	uint32_t *observed_flags);
+
 int
 vmspace_pin_user_pages(
 	struct vmspace *vm,

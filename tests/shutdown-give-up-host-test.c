@@ -3604,6 +3604,18 @@ vmspace_object_page_revoke(
 	}
 	return 0;
 }
+int
+vmspace_object_page_write_protect(
+	struct vm_object_page *page,
+	uint32_t *observed)
+{
+	*observed = 0;
+	if (page == unseen_store) {
+		*observed = HAL_SPACE_PAGE_DIRTY;
+		unseen_store = NULL;
+	}
+	return 0;
+}
 void *kern_malloc(size_t size) { return malloc(size); }
 void kern_free(void *pointer) { free(pointer); }
 

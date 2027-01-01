@@ -54,6 +54,7 @@
 extern void *io_pool_borrow(size_t, size_t *) __attribute__((weak));
 extern void io_pool_release(void *) __attribute__((weak));
 extern int vmspace_object_page_revoke(struct vm_object_page *, uint32_t *) __attribute__((weak));
+extern int vmspace_object_page_write_protect(struct vm_object_page *, uint32_t *) __attribute__((weak));
 extern void io_error_record(struct io_error_state *, int) __attribute__((weak));
 extern int io_error_passes(int) __attribute__((weak));
 extern void cache_memory_get_stats(struct cache_memory_stats *) __attribute__((weak));
@@ -1943,6 +1944,7 @@ vm_object_sync_range_buffer(
 	uint32_t observed;
 	unsigned dropped;
 	int drop_behind;
+	int keep_mapped;
 	struct slow_report_gate wait_gate;
 	uint64_t wait_started;
 	uint64_t wait_now;
@@ -2047,6 +2049,14 @@ vm_object_sync_range_buffer(
 		held_inode_io = 1;
 	}
 
+	/*
+	 * A pass that only writes back leaves the pages mapped, without
+	 * store, so that a program does not fault all of them in again after
+	 * each pass.  Under cache pressure it takes the mappings off, as the
+	 * pages can leave the cache only without them.
+	 */
+	drop_behind = drop_behind_wanted();
+
 	/* Samples the end of file and starts a sync generation. */
 	irq = spin_lock_irqsave(&object->lock);
 
@@ -2090,6 +2100,7 @@ vm_object_sync_range_buffer(
 	 * ones, which lie within the dirty list's offsets.
 	 */
 	lean = !detaching && !resize_owner && (flags & MS_INVALIDATE) == 0;
+	keep_mapped = lean && !drop_behind;
 	store_mapped = object->store_mapped != 0;
 	scan_start = start;
 	scan_end = end;
@@ -2109,9 +2120,9 @@ vm_object_sync_range_buffer(
 	spin_unlock_irqrestore(&object->lock, irq);
 
 	/*
-	 * Revoke every resident page in the range before deciding whether it
-	 * is dirty.  BUSY excludes pin copies and new fault publication
-	 * while the mappings are revoked; draining the non-pin holds closes
+	 * Revoke every resident page in the range, or the stores into it,
+	 * before deciding whether it is dirty.  BUSY excludes pin copies and
+	 * new fault publication while the mappings are revoked; draining the non-pin holds closes
 	 * the pre-existing fault/publish window.  After the revoke, WRITEBACK
 	 * alone keeps a store from the page until the pass lets it go.
 	 *
@@ -2289,10 +2300,16 @@ vm_object_sync_range_buffer(
 
 		spin_unlock_irqrestore(&object->lock, irq);
 
-		/* Revokes the mappings and writes the page back when dirty. */
+		/*
+		 * Revokes the mappings, or only their stores when the page
+		 * stays in service, and writes the page back when dirty.
+		 */
 		if (has_mappings) {
-			if (vmspace_object_page_revoke == NULL)
+			if (vmspace_object_page_revoke == NULL ||
+			    vmspace_object_page_write_protect == NULL)
 				first_error = EOPNOTSUPP;
+			else if (keep_mapped)
+				first_error = vmspace_object_page_write_protect(candidate, &observed);
 			else
 				first_error = vmspace_object_page_revoke(candidate,
 				    &observed);
