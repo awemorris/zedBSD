@@ -295,6 +295,7 @@ void drv_i915_gfx_sampler_write(uint32_t *state, const struct i915_gfx_sampler *
 void drv_i915_gfx_sampler_border_write(uint32_t *state, uint32_t *border, uint32_t offset, const struct i915_gfx_sampler *sampler);
 void drv_i915_gfx_instruction_heap_clear(uint8_t *window);
 void drv_i915_gfx_instruction_heap_clear_gen(uint8_t *window, unsigned graphics_ver);
+void drv_i915_gfx_instruction_fill(uint8_t *window, uint32_t bytes, unsigned graphics_ver);
 
 void drv_i915_gfx_emit_context_setup(struct i915_gfx_batch *batch, uint64_t state_va, uint64_t instruction_va, uint64_t general_va, uint32_t mocs);
 void drv_i915_gfx_emit_state_base_address(struct i915_gfx_batch *batch, uint64_t state_va, uint64_t instruction_va, uint64_t general_va, uint32_t mocs);
