@@ -75,6 +75,18 @@ mutate M6 's/if \(system_descriptor < 0\)\n\t\t\tsync\(\);/if (system_descriptor
 mutate M7 's/\t\tif \(system_descriptor < 0\)\n\t\t\tsync\(\);\n\n// or die "no match\n"; s/(system_descriptor = open\("\/dev\/system", O_RDONLY\);\n)/$1\t\tif (system_descriptor < 0)\n\t\t\tsync();\n/ or die "no match\n"'
 # M8: SA_RESTART is set on the signal action.
 mutate M8 's/action\.sa_flags = 0;/action.sa_flags = SA_RESTART;/'
+# M9: the press that wakes the machine turns the power off.
+mutate M9 's/\t\tif \(power_button_sleeping\)/\t\tif (0)/'
+# M10: its release after the sleep turns the power off.
+mutate M10 's/\t\tif \(event\.time_ns < power_button_quiet_ns\)/\t\tif (0)/'
+# M11: the button is passed over for longer after a sleep.
+mutate M11 's/#define WAKE_QUIET_MS 2000U/#define WAKE_QUIET_MS 2001U/'
+# M12: a sleep given up is not taken as ended.
+mutate M12 's/(\t\/\* The other news is)/\tdiffers = strncmp(event->subject, "sleep.end", sizeof(event->subject));\n\tif (differs != 0)\n\t\treturn;\n\n$1/'
+# M13: a lost end of a sleep leaves the button unheard.
+mutate M13 's/\t\tif \(event\.class_bit == KERN_SYSTEM_EVENT_OVERFLOW\)\n\t\t\tpower_button_sleeping = 0;\n//'
+# M14: what the desktop's answer leaves unread is init's later.
+mutate M14 's/\tpressed = power_button_pressed\(\);\n\tif \(!pressed\)\n\t\treturn;\n//; s/(\tif \(shown\)\n\t\treturn;\n)/$1\tpressed = power_button_pressed();\n\tif (!pressed)\n\t\treturn;\n/'
 
 # G1: kill reaches the real call.
 gate_mutate G1 's/#define kill test_kill\n/#define kill(pid, number) ((void)test_kill, kill(pid, number))\n/'

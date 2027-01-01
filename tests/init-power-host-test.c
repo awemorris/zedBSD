@@ -9,8 +9,8 @@
 
 /*
  * Host test of the signals init takes, of its power-off when the disk of the
- * programs is gone, and of what it does while the action fails:
- * userland/base/init/main.c, unchanged.
+ * programs is gone, of what it does while the action fails, and of its answer
+ * to the power button: userland/base/init/main.c, unchanged.
  *
  * Every call of main.c that would act on the host is replaced by a mock, and
  * init's own main is never run.  The script that builds this test refuses to
@@ -52,6 +52,9 @@
  */
 #define FIRST_SERVICE_PID 2000000001
 #define SECOND_SERVICE_PID 2000000002
+
+/* The most events of the system a case queues. */
+#define EVENT_MAX 8
 
 /* Writes the verdict of one check. */
 #define CHECK(condition, text) \
@@ -108,6 +111,15 @@ static long sync_after[RECORD_MAX];
 static int said_errors[RECORD_MAX];
 static int said_count;
 
+/* The system's events init has not read yet, and the time of the next one, in milliseconds. */
+static struct system_event queued_events[EVENT_MAX];
+static int queued_count;
+static int queued_taken;
+static uint64_t now_ms;
+
+/* Whether the mark of a login screen or a desktop shown is there. */
+static int mark_there;
+
 static int test_kill(pid_t pid, int number);
 static int test_open(const char *path, int flags, ...);
 static int test_ioctl(int descriptor, unsigned long request, ...);
@@ -123,6 +135,8 @@ static int mask_is_empty(const sigset_t *mask);
 static int test_sigaction(int number, const struct sigaction *action, struct sigaction *old_action);
 static int test_unlink(const char *path);
 static int test_mkdir(const char *path, mode_t mode);
+static ssize_t test_read(int descriptor, void *buffer, size_t size);
+static int test_access(const char *path, int mode);
 static void reset(void);
 static int installed(int number);
 static void case_installed(void);
@@ -134,6 +148,17 @@ static void run_attempts(const char *outcomes);
 static void case_no_open(void);
 static void case_refused(void);
 static void case_mixed(void);
+static void queue_event(uint32_t class_bit, uint32_t action, const char *subject);
+static void queue_press(void);
+static void queue_news(const char *subject);
+static void button_reset(void);
+static int answered(void);
+static void case_button(void);
+static void case_button_desktop(void);
+static void case_button_wake(void);
+static void case_button_release(void);
+static void case_button_other_wake(void);
+static void case_button_lost(void);
 
 /* Records a kill and answers that it was delivered. */
 static int
@@ -359,6 +384,43 @@ test_mkdir(
 	return -1;
 }
 
+/* Gives the next of the system's events; nothing else can be read. */
+static ssize_t
+test_read(
+	int descriptor,
+	void *buffer,
+	size_t size)
+{
+	/* Only the system's device, by whole events, while one waits. */
+	if (descriptor != SYSTEM_DESCRIPTOR || size != sizeof(queued_events[0]) || queued_taken == queued_count) {
+		errno = EAGAIN;
+		return -1;
+	}
+
+	/* The oldest event not read yet. */
+	memcpy(buffer, &queued_events[queued_taken], size);
+	queued_taken++;
+	return (ssize_t)size;
+}
+
+/* Finds the mark of a login screen or a desktop shown when the case has put it there. */
+static int
+test_access(
+	const char *path,
+	int mode)
+{
+	int differs;
+
+	(void)mode;
+
+	/* No other file is there. */
+	differs = strcmp(path, "/run/login-shown");
+	if (differs == 0 && mark_there)
+		return 0;
+	errno = ENOENT;
+	return -1;
+}
+
 #define kill test_kill
 #define open test_open
 #define ioctl test_ioctl
@@ -373,6 +435,8 @@ test_mkdir(
 #define sigaction(number, action, old_action) test_sigaction((number), (action), (old_action))
 #define unlink test_unlink
 #define mkdir test_mkdir
+#define read test_read
+#define access test_access
 #define main init_main
 
 #ifndef INIT_MAIN_C
@@ -622,6 +686,232 @@ case_mixed(
 	CHECK(sync_after[0] == 1, "mixed or: after the open that failed");
 }
 
+/* Queues one event of the system for init, at the present time of the case. */
+static void
+queue_event(
+	uint32_t class_bit,
+	uint32_t action,
+	const char *subject)
+{
+	struct system_event *event;
+
+	/* An event past the queue would make the case mean something else. */
+	CHECK(queued_count < EVENT_MAX, "the case's events fit the queue");
+	if (queued_count >= EVENT_MAX)
+		return;
+
+	/* The event as the kernel posts it. */
+	event = &queued_events[queued_count];
+	memset(event, 0, sizeof(*event));
+	event->size = sizeof(*event);
+	event->class_bit = class_bit;
+	event->action = action;
+	event->time_ns = now_ms * 1000000U;
+	strncpy(event->subject, subject, sizeof(event->subject) - 1U);
+	queued_count++;
+}
+
+/* Queues a press of the power button. */
+static void
+queue_press(
+	void)
+{
+	queue_event(KERN_SYSTEM_EVENT_POWER, KERN_SYSTEM_EVENT_PRESS, "power-button");
+}
+
+/* Queues the news of a sleep. */
+static void
+queue_news(
+	const char *subject)
+{
+	queue_event(KERN_SYSTEM_EVENT_POWER, KERN_SYSTEM_EVENT_CHANGE, subject);
+}
+
+/* Starts a case of the power button: the text console, long after the case before, whose sleep is over. */
+static void
+button_reset(
+	void)
+{
+	reset();
+	power_button_descriptor = SYSTEM_DESCRIPTOR;
+	mark_there = 0;
+
+	/* Nothing but the end of a sleep has come since then. */
+	queued_count = 0;
+	queued_taken = 0;
+	now_ms += 100000U;
+	queue_news("sleep.end");
+	answer_power_button();
+	action_requested = INIT_ACTION_NONE;
+	queued_count = 0;
+	queued_taken = 0;
+	now_ms += 100000U;
+}
+
+/* Lets init's loop look at the button once, and tells whether init then turns the power off. */
+static int
+answered(
+	void)
+{
+	int action;
+
+	/* One round of the loop, which reads all there is. */
+	answer_power_button();
+	CHECK(queued_taken == queued_count, "button: every event read");
+	queued_count = 0;
+	queued_taken = 0;
+
+	/* What it asked for, cleared for the next round. */
+	action = action_requested;
+	action_requested = INIT_ACTION_NONE;
+	return action == INIT_ACTION_POWEROFF;
+}
+
+/* On the text console a short press turns the power off, and nothing else of the class does. */
+static void
+case_button(
+	void)
+{
+	button_reset();
+	CHECK(!answered(), "button: nothing without a press");
+	queue_press();
+	CHECK(answered(), "button: a press turns the power off");
+	queue_event(KERN_SYSTEM_EVENT_POWER, KERN_SYSTEM_EVENT_PRESS, "sleep-button");
+	CHECK(!answered(), "button: the sleep button does not");
+
+	/* A reboot under way is not changed. */
+	action_requested = INIT_ACTION_REBOOT;
+	queue_press();
+	answer_power_button();
+	CHECK(action_requested == INIT_ACTION_REBOOT, "button: a reboot under way stays one");
+}
+
+/* A press the desktop answers is not init's, then or later. */
+static void
+case_button_desktop(
+	void)
+{
+	button_reset();
+	services[0].desktop = 1;
+	services[0].enabled = 1;
+	services[0].state = SERVICE_RUNNING;
+	service_count = 1;
+	mark_there = 1;
+	queue_press();
+	CHECK(!answered(), "button_desktop: the desktop has the press");
+
+	/* The machine is woken under the desktop, which then ends. */
+	queue_news("sleep.begin");
+	queue_press();
+	CHECK(!answered(), "button_desktop: nor the press that woke the machine");
+	mark_there = 0;
+	queue_news("sleep.end");
+	CHECK(!answered(), "button_desktop: nothing is left of them for the console");
+	now_ms += 2000U;
+	queue_press();
+	CHECK(answered(), "button_desktop: a press on the console turns the power off");
+}
+
+/* The press that wakes the machine does not turn the power off, however init comes to read it. */
+static void
+case_button_wake(
+	void)
+{
+	/* All of the sleep read at once, as init was frozen meanwhile. */
+	button_reset();
+	queue_news("sleep.begin");
+	now_ms += 60000U;
+	queue_press();
+	now_ms += 1500U;
+	queue_news("sleep.end");
+	CHECK(!answered(), "button_wake: the press that woke the machine");
+	now_ms += 2000U;
+	queue_press();
+	CHECK(answered(), "button_wake: a new press turns the power off");
+
+	/* Init reads the press before the end of the sleep is told. */
+	button_reset();
+	queue_news("sleep.begin");
+	CHECK(!answered(), "button_wake: the beginning alone");
+	queue_press();
+	CHECK(!answered(), "button_wake: the press read before the end");
+	queue_news("sleep.end");
+	CHECK(!answered(), "button_wake: the end alone");
+
+	/* A sleep given up ends as well. */
+	button_reset();
+	queue_news("sleep.begin");
+	queue_news("sleep.failed");
+	now_ms += 2000U;
+	queue_press();
+	CHECK(answered(), "button_wake: a press after a sleep given up");
+}
+
+/* The release of the press that woke the machine, told as a press, does not turn the power off. */
+static void
+case_button_release(
+	void)
+{
+	/* Let go once the screen is lit. */
+	button_reset();
+	queue_news("sleep.begin");
+	now_ms += 60000U;
+	queue_press();
+	now_ms += 3000U;
+	queue_news("sleep.end");
+	now_ms += 1999U;
+	queue_press();
+	CHECK(!answered(), "button_release: the release just after the sleep");
+	now_ms += 1U;
+	queue_press();
+	CHECK(answered(), "button_release: a press two seconds after the sleep");
+
+	/* Let go while the machine was still waking. */
+	button_reset();
+	queue_news("sleep.begin");
+	queue_press();
+	queue_press();
+	queue_news("sleep.end");
+	CHECK(!answered(), "button_release: the release during the sleep");
+}
+
+/* After a wake that was not told as a press, only the time just after the sleep is passed over. */
+static void
+case_button_other_wake(
+	void)
+{
+	/* The button woke the machine, and only its release is told. */
+	button_reset();
+	queue_news("sleep.begin");
+	now_ms += 60000U;
+	queue_news("sleep.end");
+	now_ms += 300U;
+	queue_press();
+	CHECK(!answered(), "button_other_wake: a release alone after the sleep");
+
+	/* The lid or a key woke it: the first press after that time counts. */
+	button_reset();
+	queue_news("sleep.begin");
+	now_ms += 60000U;
+	queue_news("sleep.end");
+	now_ms += 2000U;
+	queue_press();
+	CHECK(answered(), "button_other_wake: the first press after the sleep");
+}
+
+/* When events were lost, the button is not left unheard for the end of a sleep that does not come. */
+static void
+case_button_lost(
+	void)
+{
+	button_reset();
+	queue_news("sleep.begin");
+	CHECK(!answered(), "button_lost: the beginning");
+	queue_event(KERN_SYSTEM_EVENT_OVERFLOW, KERN_SYSTEM_EVENT_CHANGE, "overflow");
+	queue_press();
+	CHECK(answered(), "button_lost: a press after the loss");
+}
+
 /*
  * Runs every case and reports the verdict.
  */
@@ -647,6 +937,12 @@ main(
 	case_no_open();
 	case_refused();
 	case_mixed();
+	case_button();
+	case_button_desktop();
+	case_button_wake();
+	case_button_release();
+	case_button_other_wake();
+	case_button_lost();
 
 	/* Reports the failed checks. */
 	if (failures != 0) {
