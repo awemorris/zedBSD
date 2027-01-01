@@ -106,6 +106,7 @@ extern int drv_acpi_events_sleep_woken(unsigned *woken) __attribute__((weak));
 extern int drv_acpi_ec_gpe(unsigned *gpe) __attribute__((weak));
 extern void drv_security_suspend_all(void) __attribute__((weak));
 extern void drv_security_resume_all(void) __attribute__((weak));
+extern void drv_acpi_intel_hid_resumed(void) __attribute__((weak));
 
 /*
  * The sleep's state, and the queue and lock the coordinator waits on.
@@ -273,6 +274,10 @@ kern_sleep_s0idle(
 	/* The security chip is started once the devices, a bridge in front of it among them, are back. */
 	if (drv_security_resume_all != NULL)
 		drv_security_resume_all();
+
+	/* A 2-in-1 may have been folded or opened while it slept. */
+	if (drv_acpi_intel_hid_resumed != NULL)
+		drv_acpi_intel_hid_resumed();
 
 	/* The lockup detector counts every CPU from now. */
 	sched_lockup_resume();

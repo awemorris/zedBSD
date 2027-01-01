@@ -197,6 +197,7 @@ struct webgpu_render_pipeline {
 	struct webgpu_target_layout targets;
 	struct webgpu_requirement *requirements;
 	uint32_t requirement_count;
+	struct webgpu_form *form;		/* the shape of its descriptors; NULL until it is made */
 	uint8_t writes_depth, writes_stencil;
 	uint8_t automatic;			/* its layout is its own default one */
 	struct webgpu_render_descriptor *descriptor;

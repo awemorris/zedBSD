@@ -158,6 +158,7 @@ webgpu_run_device_close(
 	if (run->device != VK_NULL_HANDLE) {
 		webgpu_run_submit_close(run);
 		webgpu_run_pipelines_close(run);
+		webgpu_run_targets_close(run);
 		webgpu_run_sets_close(run);
 		webgpu_run_textures_close(run);
 		webgpu_memory_close(run);

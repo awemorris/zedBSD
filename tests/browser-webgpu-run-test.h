@@ -38,6 +38,9 @@ void run_compute_checks(void);
 void run_texture_checks(void);
 void run_copy_checks(void);
 
+/* The checks of the VkRenderPasses and render pipelines (browser-webgpu-run-render-cases.c). */
+void run_render_checks(void);
+
 /*
  * The page's side of a run (browser-webgpu-run-thread-cases.c): opening it,
  * its adapter and device, its handles, its events one by one (0 when none

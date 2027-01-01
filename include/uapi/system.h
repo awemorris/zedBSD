@@ -401,8 +401,9 @@ _Static_assert(offsetof(struct system_usb_device_info, driver) == 32U,
 #define KERN_SYSTEM_EVENT_USB		0x00000080U	/* a USB device attached or detached; a smart card slot's card in or out (CHANGE) */
 #define KERN_SYSTEM_EVENT_CAMERA	0x00000100U	/* a camera added or removed */
 #define KERN_SYSTEM_EVENT_AUDIO		0x00000200U	/* a sound device's /dev/dspN added or removed */
+#define KERN_SYSTEM_EVENT_FORM		0x00000400U	/* a 2-in-1 folded into a tablet (value 1) or opened into a laptop (0) */
 #define KERN_SYSTEM_EVENT_OVERFLOW	0x80000000U	/* events were lost (always delivered) */
-#define KERN_SYSTEM_EVENT_CLASSES	0x000003ffU
+#define KERN_SYSTEM_EVENT_CLASSES	0x000007ffU
 
 /* What happened. */
 #define KERN_SYSTEM_EVENT_ADD		1U
@@ -449,14 +450,18 @@ _Static_assert(sizeof(struct system_event) == 128U,
  * (percent, 1 charging), and what the machine can do
  * (KERN_SYSTEM_POWER_FLAG_*, ws052-p011: KERN_SYSTEM_POWER_FLAG_CAN_SLEEP
  * when KERN_SYSTEM_SLEEP in the mode KERN_SYSTEM_SLEEP_S0IDLE would not be
- * refused with EOPNOTSUPP).  An unknown part reads zero; a kernel before
- * the flags reads them zero (it cannot sleep).
+ * refused with EOPNOTSUPP), and KERN_SYSTEM_POWER_FLAG_TABLET when the
+ * form is known (KERN_SYSTEM_POWER_HAS_FORM) and the machine is folded into a
+ * tablet.  An unknown part reads zero; a kernel before the flags reads them
+ * zero (it cannot sleep).
  */
 #define KERN_SYSTEM_POWER_HAS_LID	0x1U
 #define KERN_SYSTEM_POWER_HAS_AC	0x2U
 #define KERN_SYSTEM_POWER_HAS_BATTERY	0x4U
+#define KERN_SYSTEM_POWER_HAS_FORM	0x8U
 
 #define KERN_SYSTEM_POWER_FLAG_CAN_SLEEP	0x1U
+#define KERN_SYSTEM_POWER_FLAG_TABLET		0x2U
 
 struct system_power_info {
 	uint32_t known;
