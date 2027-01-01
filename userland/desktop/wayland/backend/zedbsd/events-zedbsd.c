@@ -7,7 +7,7 @@
 
 /*
  * The system's events on zedBSD: the compositor's backend
- * subscribes to /dev/system's POWER, LID, AC, BATTERY, INPUT and USB
+ * subscribes to /dev/system's POWER, LID, AC, BATTERY, INPUT, USB and DISK
  * classes and tells the compositor through the host's
  * callbacks.
  *
@@ -19,6 +19,8 @@
  *   - POWER's PRESS: power_button with the button the subject names,
  *     except a power button's release (events_power_release);
  *   - LID: lid_changed with the record's value (1 open, 0 closed);
+ *   - a DISK change that says a mounted volume stopped taking writes:
+ *     volume_stopped with the path of its mount;
  *   - a security key that came or went: an INPUT record of a
  *     FIDO node (its detail's usage=f1d0:0001), or a USB record of a smart
  *     card slot (smartcardN: the slot, or its card): keys_changed, once a
@@ -33,7 +35,7 @@
  * The devices that come and go (INPUT and USB) are heard on a thread of
  * the compositor's instead once it starts (kl_backend_devices_start): a
  * second descriptor subscribes to them, and the event loop's keeps POWER,
- * LID, AC and BATTERY.  The thread waits on it without a time limit
+ * LID, AC, BATTERY and DISK.  The thread waits on it without a time limit
  * (kl_backend_devices_wait), opens each input device that comes (eventN,
  * the record's subject) through the session manager's seat socket when
  * there is one (input-zedbsd.c), and hands the event loop the devices it
@@ -58,7 +60,8 @@
 
 /* The classes the compositor hears. */
 #define EVENTS_CLASSES	(KERN_SYSTEM_EVENT_POWER | KERN_SYSTEM_EVENT_LID | KERN_SYSTEM_EVENT_AC | \
-			 KERN_SYSTEM_EVENT_BATTERY | KERN_SYSTEM_EVENT_INPUT | KERN_SYSTEM_EVENT_USB)
+			 KERN_SYSTEM_EVENT_BATTERY | KERN_SYSTEM_EVENT_INPUT | KERN_SYSTEM_EVENT_USB | \
+			 KERN_SYSTEM_EVENT_DISK)
 
 /* The classes of the devices that come and go, which the devices' thread hears once it runs. */
 #define EVENTS_DEVICE_CLASSES	(KERN_SYSTEM_EVENT_INPUT | KERN_SYSTEM_EVENT_USB)
@@ -70,6 +73,9 @@
 /* A FIDO node's usage in an INPUT record's detail, and a smart card slot's subject. */
 #define EVENTS_FIDO_USAGE	"usage=f1d0:0001"
 #define EVENTS_CARD_SUBJECT	"smartcard"
+
+/* What a DISK change's detail starts with when a mounted volume stopped; the path of the mount follows. */
+#define EVENTS_STOPPED_DETAIL	"stopped=1 mount="
 
 /* The records one read takes. */
 #define EVENTS_READ	8U
@@ -459,6 +465,7 @@ events_dispatch(
 	int sleep_button;
 	int release;
 	int card;
+	int differs;
 
 	/* Each class. */
 	switch (event->class_bit) {
@@ -507,6 +514,14 @@ events_dispatch(
 			open = 1U;
 		if (backend->host.lid_changed != NULL)
 			backend->host.lid_changed(backend->host.data, open);
+		return 0U;
+	case KERN_SYSTEM_EVENT_DISK:
+		/* Only a volume that stopped taking writes is the compositor's; the disks that come and go are volumed's. */
+		differs = strncmp(event->detail, EVENTS_STOPPED_DETAIL, sizeof(EVENTS_STOPPED_DETAIL) - 1U);
+		if (event->action != KERN_SYSTEM_EVENT_CHANGE || differs != 0)
+			return 0U;
+		if (backend->host.volume_stopped != NULL)
+			backend->host.volume_stopped(backend->host.data, event->detail + sizeof(EVENTS_STOPPED_DETAIL) - 1U);
 		return 0U;
 	default:
 		/* A class not subscribed to. */

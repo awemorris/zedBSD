@@ -727,6 +727,12 @@ msg	{1}% of the battery is left	{1}% Akku verbleibend
 msg	Battery critically low	Akkustand kritisch
 # userland/desktop/wayland/notify-system.c:298
 msg	Battery low	Akkustand niedrig
+# userland/desktop/wayland/notify-system.c
+msg	Files cannot be saved	Dateien können nicht gespeichert werden
+# userland/desktop/wayland/notify-system.c
+msg	The disk of this computer failed, and nothing can be saved. Restart the computer.	Das Laufwerk dieses Computers ist ausgefallen, und es kann nichts gespeichert werden. Starten Sie den Computer neu.
+# userland/desktop/wayland/notify-system.c
+msg	The disk failed, and nothing can be saved in {1}. Eject it and connect it again, or restart the computer.	Das Laufwerk ist ausgefallen, und in {1} kann nichts gespeichert werden. Werfen Sie es aus und schließen Sie es wieder an, oder starten Sie den Computer neu.
 # userland/desktop/wayland/online-bar.c:316
 msg	Off - {1} changes waiting	Aus – {1} Änderungen ausstehend
 # userland/desktop/wayland/online-bar.c:318

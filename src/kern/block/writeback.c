@@ -116,6 +116,9 @@ static struct writeback_mount_policy policies[MOUNT_MAX];
  */
 extern int mount_stopped(struct mount *) __attribute__((weak));
 
+/* Optional: tells the system's events, once, of a volume that stopped. */
+extern void mount_tell_stopped(struct mount *) __attribute__((weak));
+
 static bool budget_lock(void);
 static void budget_unlock(bool enabled);
 static int budget_registered(struct writeback_budget *budget);
@@ -1897,6 +1900,10 @@ worker_run(void *argument)
 				error = worker_sync_mount(snapshot[index], worker->memory.vaddr);
 			if (error != 0 && error != EAGAIN && first_error == 0)
 				first_error = error;
+
+			/* A volume that stopped, in this pass or since the last, is told of. */
+			if (mount_tell_stopped != NULL)
+				mount_tell_stopped(snapshot[index]);
 			mount_release(snapshot[index]);
 		}
 

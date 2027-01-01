@@ -727,6 +727,12 @@ msg	{1}% of the battery is left	电池剩余 {1}%
 msg	Battery critically low	电量严重不足
 # userland/desktop/wayland/notify-system.c:298
 msg	Battery low	电量不足
+# userland/desktop/wayland/notify-system.c
+msg	Files cannot be saved	无法保存文件
+# userland/desktop/wayland/notify-system.c
+msg	The disk of this computer failed, and nothing can be saved. Restart the computer.	此计算机的磁盘发生故障，无法保存任何内容。请重新启动计算机。
+# userland/desktop/wayland/notify-system.c
+msg	The disk failed, and nothing can be saved in {1}. Eject it and connect it again, or restart the computer.	磁盘发生故障，无法在 {1} 中保存任何内容。请将其弹出后重新连接，或重新启动计算机。
 # userland/desktop/wayland/online-bar.c:316
 msg	Off - {1} changes waiting	关闭 - {1} 项更改等待同步
 # userland/desktop/wayland/online-bar.c:318
