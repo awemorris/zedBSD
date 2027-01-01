@@ -203,8 +203,9 @@ drv_smartcard_register(
 
 	/* The registration's reference, given back at the withdrawal. */
 	smartcard->node = node;
-	kern_logf("smartcard: /dev/%s: %s slot %u of %u\n", node_name, smartcard->info.name,
-		  (unsigned)smartcard->info.slot, (unsigned)smartcard->info.slot_count);
+	kern_logf_debug(KERN_LOG_CLASS_USB,
+		"smartcard: /dev/%s: %s slot %u of %u\n", node_name, smartcard->info.name,
+		(unsigned)smartcard->info.slot, (unsigned)smartcard->info.slot_count);
 
 	/* The desktop hears the new slot. */
 	smartcard_post(smartcard, KERN_SYSTEM_EVENT_ADD);

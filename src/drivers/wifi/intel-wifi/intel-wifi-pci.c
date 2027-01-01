@@ -2992,11 +2992,12 @@ iwifi_pci_session_stop(
 	/* Logs the stop of a live connection. */
 	if (controller->runtime_active &&
 	    controller->connection_generation != 0U) {
-		kern_logf("intel-wifi: stopping connection generation=%u "
-			   "association-phase=%u step=%u\n",
-			   (unsigned)controller->connection_generation,
-			   controller->association.phase,
-			   controller->association.step);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+			"intel-wifi: stopping connection generation=%u "
+			"association-phase=%u step=%u\n",
+			(unsigned)controller->connection_generation,
+			controller->association.phase,
+			controller->association.step);
 	}
 
 	/* Closes admission and forgets a pending recovery. */
@@ -3199,7 +3200,7 @@ iwifi_pci_gen1_stop_log(
 
 	/* A retried stop found the device already reset. */
 	if (gen1->stop_dma_skipped)
-		kern_logf("intel-wifi: device stop: already reset, DMA stop skipped\n");
+		kern_logf_debug(KERN_LOG_CLASS_NET, "intel-wifi: device stop: already reset, DMA stop skipped\n");
 }
 
 /* Transfers an incomplete global stop to the independent retirement owner. */
@@ -6821,8 +6822,9 @@ iwifi_pci_cmdq_dispatch(
 			 */
 			controller->ratefw_generation =
 				answered.connection_generation;
-			kern_logf("intel-wifi: firmware rate control on for "
-				  "data\n");
+			kern_logf_debug(KERN_LOG_CLASS_NET,
+				"intel-wifi: firmware rate control on for "
+				"data\n");
 		}
 	}
 
@@ -7002,10 +7004,11 @@ iwifi_pci_ratefw_configure(
 		mode_name = mode_names[1];
 
 	/* Logs what was offered. */
-	kern_logf("intel-wifi: firmware rate configuration sent mode=%s "
-		  "rates=%03x chains=%x width-code=%u\n",
-		  mode_name, (unsigned)config.legacy_rates,
-		  (unsigned)config.chains, (unsigned)config.max_width);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+		"intel-wifi: firmware rate configuration sent mode=%s "
+		"rates=%03x chains=%x width-code=%u\n",
+		mode_name, (unsigned)config.legacy_rates,
+		(unsigned)config.chains, (unsigned)config.max_width);
 }
 
 /*
@@ -7168,9 +7171,10 @@ iwifi_pci_hostrate_log(
 				     summary.reliable_success_ppm);
 
 	/* Logs them, without the network's name. */
-	kern_logf("intel-wifi: %s ratectl best=[%s] second=[%s] "
-		  "reliable=[%s]\n",
-		  controller->net_device->name, best, second, reliable);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+		"intel-wifi: %s ratectl best=[%s] second=[%s] "
+		"reliable=[%s]\n",
+		controller->net_device->name, best, second, reliable);
 }
 
 /*
@@ -7425,8 +7429,9 @@ iwifi_pci_hostrate_answered(
 			 * rate table from the next one on.
 			 */
 			if (controller->hostrate_generation == 0U)
-				kern_logf("intel-wifi: host rate control on "
-					  "for data\n");
+				kern_logf_debug(KERN_LOG_CLASS_NET,
+					"intel-wifi: host rate control on "
+					"for data\n");
 			controller->hostrate_generation =
 				answered->connection_generation;
 		}
@@ -7760,14 +7765,15 @@ iwifi_pci_capabilities_register(
 	controller->capabilities_registered = 1U;
 	if ((capabilities.flags & WLAN_RADIO_CAP_TX_DONE) != 0U)
 		controller->net_device->capabilities |= NET_DEVICE_CAP_TX_DONE;
-	kern_logf("intel-wifi: radio capabilities registered ht=%x vht=%x "
-		  "width=%u flags=%x rx-window=%u he=%u\n",
-		  (unsigned)capabilities.band[WLAN_BAND_5GHZ].ht_capability_info,
-		  (unsigned)capabilities.band[WLAN_BAND_5GHZ].vht_capability_info,
-		  (unsigned)input.max_width_mhz, (unsigned)capabilities.flags,
-		  (unsigned)capabilities.rx_ba_window_max,
-		  (unsigned)((capabilities.band[WLAN_BAND_5GHZ].flags &
-			      WLAN_BAND_CAP_HE) != 0U));
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+		"intel-wifi: radio capabilities registered ht=%x vht=%x "
+		"width=%u flags=%x rx-window=%u he=%u\n",
+		(unsigned)capabilities.band[WLAN_BAND_5GHZ].ht_capability_info,
+		(unsigned)capabilities.band[WLAN_BAND_5GHZ].vht_capability_info,
+		(unsigned)input.max_width_mhz, (unsigned)capabilities.flags,
+		(unsigned)capabilities.rx_ba_window_max,
+		(unsigned)((capabilities.band[WLAN_BAND_5GHZ].flags &
+			    WLAN_BAND_CAP_HE) != 0U));
 }
 
 /*
@@ -7879,24 +7885,26 @@ iwifi_pci_regulatory_log(
 
 	/* Logs the capability word only when the domain's word applies. */
 	if (controller->regulatory_capability_valid != 0U) {
-		kern_logf("intel-wifi: %s regulatory country=%04x capabilities=%04x "
-			  "5GHz channels usable=%u active=%u passive=%u radar=%u "
-			  "indoor=%u\n",
-			  controller->net_device->name,
-			  (unsigned)controller->regulatory_country,
-			  (unsigned)controller->regulatory_capability,
-			  (unsigned)summary.usable, (unsigned)summary.active,
-			  (unsigned)summary.passive, (unsigned)summary.radar,
-			  (unsigned)summary.indoor);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+			"intel-wifi: %s regulatory country=%04x capabilities=%04x "
+			"5GHz channels usable=%u active=%u passive=%u radar=%u "
+			"indoor=%u\n",
+			controller->net_device->name,
+			(unsigned)controller->regulatory_country,
+			(unsigned)controller->regulatory_capability,
+			(unsigned)summary.usable, (unsigned)summary.active,
+			(unsigned)summary.passive, (unsigned)summary.radar,
+			(unsigned)summary.indoor);
 	} else {
-		kern_logf("intel-wifi: %s regulatory country=%04x capabilities=none "
-			  "5GHz channels usable=%u active=%u passive=%u radar=%u "
-			  "indoor=%u\n",
-			  controller->net_device->name,
-			  (unsigned)controller->regulatory_country,
-			  (unsigned)summary.usable, (unsigned)summary.active,
-			  (unsigned)summary.passive, (unsigned)summary.radar,
-			  (unsigned)summary.indoor);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+			"intel-wifi: %s regulatory country=%04x capabilities=none "
+			"5GHz channels usable=%u active=%u passive=%u radar=%u "
+			"indoor=%u\n",
+			controller->net_device->name,
+			(unsigned)controller->regulatory_country,
+			(unsigned)summary.usable, (unsigned)summary.active,
+			(unsigned)summary.passive, (unsigned)summary.radar,
+			(unsigned)summary.indoor);
 	}
 }
 
@@ -7973,19 +7981,20 @@ iwifi_radio_link_capabilities_set(
 
 		/* Logs the link, without the network's name. */
 		mode_name = mode_names[narrowed.mode];
-		kern_logf("intel-wifi: %s link mode=%s width=%u nss=%u "
-			  "primary=%u center=%u qos=%u sgi=%02x ampdu-exp=%u "
-			  "density=%u (regulatory width=%u)\n",
-			  controller->net_device->name, mode_name,
-			  width_mhz[narrowed.width_code],
-			  (unsigned)narrowed.tx_nss,
-			  (unsigned)narrowed.primary_channel,
-			  (unsigned)narrowed.center_channel,
-			  (unsigned)((narrowed.flags & WLAN_LINK_QOS) != 0U),
-			  (unsigned)((narrowed.flags >> 4) & 0x0fU),
-			  (unsigned)narrowed.ampdu_exponent,
-			  (unsigned)narrowed.mpdu_density_code,
-			  width_mhz[limit.width_code]);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+			"intel-wifi: %s link mode=%s width=%u nss=%u "
+			"primary=%u center=%u qos=%u sgi=%02x ampdu-exp=%u "
+			"density=%u (regulatory width=%u)\n",
+			controller->net_device->name, mode_name,
+			width_mhz[narrowed.width_code],
+			(unsigned)narrowed.tx_nss,
+			(unsigned)narrowed.primary_channel,
+			(unsigned)narrowed.center_channel,
+			(unsigned)((narrowed.flags & WLAN_LINK_QOS) != 0U),
+			(unsigned)((narrowed.flags >> 4) & 0x0fU),
+			(unsigned)narrowed.ampdu_exponent,
+			(unsigned)narrowed.mpdu_density_code,
+			width_mhz[limit.width_code]);
 
 		/* Logs the sub-channel that lowered the width, when one did. */
 		if (limit.limit_reason != INTEL_WIFI_CAPS_REGULATORY_NONE) {
@@ -8210,8 +8219,9 @@ iwifi_pci_ratefw_notice(
 	/* A rate word the decoder does not know is logged raw. */
 	if (!notice.rate_valid ||
 	    notice.rate.kind >= sizeof(kind_names) / sizeof(kind_names[0])) {
-		kern_logf("intel-wifi: firmware rate word=%08x\n",
-			  (unsigned)notice.rate_word);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+			"intel-wifi: firmware rate word=%08x\n",
+			(unsigned)notice.rate_word);
 		return;
 	}
 	kind = kind_names[notice.rate.kind];
@@ -8225,21 +8235,23 @@ iwifi_pci_ratefw_notice(
 			tenths = legacy_tenths[notice.rate.legacy_index];
 
 		/* Logs the rate. */
-		kern_logf("intel-wifi: firmware rate %s %u.%u Mbit/s "
-			  "antennas=%x word=%08x\n",
-			  kind, tenths / 10U, tenths % 10U,
-			  (unsigned)notice.rate.antennas,
-			  (unsigned)notice.rate_word);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+			"intel-wifi: firmware rate %s %u.%u Mbit/s "
+			"antennas=%x word=%08x\n",
+			kind, tenths / 10U, tenths % 10U,
+			(unsigned)notice.rate.antennas,
+			(unsigned)notice.rate_word);
 		return;
 	}
 
 	/* Logs an MCS rate with its streams, width and guard interval. */
-	kern_logf("intel-wifi: firmware rate %s mcs=%u nss=%u width-code=%u "
-		  "gi=%u antennas=%x word=%08x\n",
-		  kind, (unsigned)notice.rate.mcs, (unsigned)notice.rate.nss,
-		  (unsigned)notice.rate.width, (unsigned)notice.rate.guard_ns,
-		  (unsigned)notice.rate.antennas,
-		  (unsigned)notice.rate_word);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+		"intel-wifi: firmware rate %s mcs=%u nss=%u width-code=%u "
+		"gi=%u antennas=%x word=%08x\n",
+		kind, (unsigned)notice.rate.mcs, (unsigned)notice.rate.nss,
+		(unsigned)notice.rate.width, (unsigned)notice.rate.guard_ns,
+		(unsigned)notice.rate.antennas,
+		(unsigned)notice.rate_word);
 }
 
 /*
@@ -8482,8 +8494,9 @@ iwifi_pci_assoc_exchange(
 		}
 
 		/* Logs the queue the QoS data goes on. */
-		kern_logf("intel-wifi: data queue %u of TID 0 set up\n",
-			  (unsigned)controller->data_ring.queue);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+			"intel-wifi: data queue %u of TID 0 set up\n",
+			(unsigned)controller->data_ring.queue);
 	} else if (command->step == INTEL_WIFI_ASSOC_STEP_DATA_QUEUE_REMOVE) {
 		/*
 		 * The firmware removed the queue: the ring's frames are
@@ -8491,9 +8504,10 @@ iwifi_pci_assoc_exchange(
 		 * I/O failure.
 		 */
 		if (controller->data_ring.pending_count != 0U) {
-			kern_logf("intel-wifi: data queue removed, %u frames "
-				  "dropped\n",
-				  (unsigned)controller->data_ring.pending_count);
+			kern_logf_debug(KERN_LOG_CLASS_NET,
+				"intel-wifi: data queue removed, %u frames "
+				"dropped\n",
+				(unsigned)controller->data_ring.pending_count);
 		}
 
 		/* Sets the ring back and forgets its reporting flags. */
@@ -10731,14 +10745,15 @@ iwifi_pci_blockack_dispatch(
 	controller->counts.notice_count++;
 	if (!controller->blockack_notice_logged) {
 		controller->blockack_notice_logged = 1U;
-		kern_logf("intel-wifi: first block-ack notice length=%u "
-			  "entries=%u peers=%u sent=%u acknowledged=%u "
-			  "decode=%d\n",
-			  (unsigned)message->payload_length,
-			  (unsigned)notice.entry_count,
-			  (unsigned)notice.peer_tid_count,
-			  (unsigned)notice.sent, (unsigned)notice.acknowledged,
-			  decoded);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+			"intel-wifi: first block-ack notice length=%u "
+			"entries=%u peers=%u sent=%u acknowledged=%u "
+			"decode=%d\n",
+			(unsigned)message->payload_length,
+			(unsigned)notice.entry_count,
+			(unsigned)notice.peer_tid_count,
+			(unsigned)notice.sent, (unsigned)notice.acknowledged,
+			decoded);
 	}
 
 	/* Retires each entry's ring up to its position. */
@@ -11123,10 +11138,11 @@ iwifi_pci_rx_session_answer(
 	entry->state = IWIFI_RX_SESSION_OPEN;
 	entry->session = number;
 	controller->counts.rx_sessions++;
-	kern_logf("intel-wifi: receive block-ack tid=%u session=%u "
-		  "window=%u\n",
-		  (unsigned)answered->tid, (unsigned)number,
-		  (unsigned)entry->window);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+		"intel-wifi: receive block-ack tid=%u session=%u "
+		"window=%u\n",
+		(unsigned)answered->tid, (unsigned)number,
+		(unsigned)entry->window);
 	iwifi_pci_rx_session_report(controller, answered->connection_generation,
 				    answered->tid, 0);
 
@@ -11424,22 +11440,24 @@ iwifi_pci_counts_log(
 	}
 
 	/* Logs the counts. */
-	kern_logf("intel-wifi: %s tx accepted=%llu completed=%llu "
-		  "dropped=%llu block-ack notices=%llu retired=%llu "
-		  "refused=%llu\n",
-		  controller->net_device->name,
-		  (unsigned long long)counts->tx_accepted,
-		  (unsigned long long)counts->tx_completed,
-		  (unsigned long long)counts->tx_dropped,
-		  (unsigned long long)counts->notice_count,
-		  (unsigned long long)counts->notice_retired,
-		  (unsigned long long)counts->notice_dropped);
-	kern_logf("intel-wifi: %s rx block-ack sessions=%u reordered=%llu "
-		  "releases=%u request-releases=%u\n",
-		  controller->net_device->name, (unsigned)counts->rx_sessions,
-		  (unsigned long long)counts->rx_reordered,
-		  (unsigned)counts->rx_releases,
-		  (unsigned)counts->rx_request_releases);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+		"intel-wifi: %s tx accepted=%llu completed=%llu "
+		"dropped=%llu block-ack notices=%llu retired=%llu "
+		"refused=%llu\n",
+		controller->net_device->name,
+		(unsigned long long)counts->tx_accepted,
+		(unsigned long long)counts->tx_completed,
+		(unsigned long long)counts->tx_dropped,
+		(unsigned long long)counts->notice_count,
+		(unsigned long long)counts->notice_retired,
+		(unsigned long long)counts->notice_dropped);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+		"intel-wifi: %s rx block-ack sessions=%u reordered=%llu "
+		"releases=%u request-releases=%u\n",
+		controller->net_device->name, (unsigned)counts->rx_sessions,
+		(unsigned long long)counts->rx_reordered,
+		(unsigned)counts->rx_releases,
+		(unsigned)counts->rx_request_releases);
 }
 
 /*
@@ -11801,8 +11819,9 @@ iwifi_pci_suspend(
 
 	/* Says why a radio that is on stops the sleep. */
 	if (busy) {
-		kern_logf("intel-wifi: the radio is on; it is turned off "
-			   "before the sleep\n");
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+			"intel-wifi: the radio is on; it is turned off "
+			"before the sleep\n");
 		return EBUSY;
 	}
 
@@ -12330,22 +12349,23 @@ iwifi_pci_split_load_log(
 	int error;
 
 	/* The step and where in the image it was. */
-	kern_logf("intel-wifi: %s image load step=%u result=%d section=%u "
-		   "offset=%08x dest=%08x length=%08x chunks=%u wait=%u "
-		   "register=%08x waited=%u bounce=%08x%08x\n",
-		   image,
-		   (unsigned)trace->step,
-		   (int)trace->result,
-		   (unsigned)trace->section,
-		   (unsigned)trace->offset,
-		   (unsigned)trace->destination,
-		   (unsigned)trace->length,
-		   (unsigned)trace->chunks,
-		   (unsigned)trace->wait,
-		   (unsigned)trace->wait_register,
-		   (unsigned)trace->waited_us,
-		   (unsigned)(trace->bounce_address >> 32),
-		   (unsigned)trace->bounce_address);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+		"intel-wifi: %s image load step=%u result=%d section=%u "
+		"offset=%08x dest=%08x length=%08x chunks=%u wait=%u "
+		"register=%08x waited=%u bounce=%08x%08x\n",
+		image,
+		(unsigned)trace->step,
+		(int)trace->result,
+		(unsigned)trace->section,
+		(unsigned)trace->offset,
+		(unsigned)trace->destination,
+		(unsigned)trace->length,
+		(unsigned)trace->chunks,
+		(unsigned)trace->wait,
+		(unsigned)trace->wait_register,
+		(unsigned)trace->waited_us,
+		(unsigned)(trace->bounce_address >> 32),
+		(unsigned)trace->bounce_address);
 
 	/* A load that ended well read no registers. */
 	if (trace->step == INTEL_WIFI_GEN1_LOAD_COMPLETE)
@@ -12460,20 +12480,21 @@ iwifi_pci_split_path_log(
 
 		/* One line per function. */
 		drv_pci_device_address(device, &address);
-		kern_logf("intel-wifi: init image load path depth=%u pci=%04x:%02x:%02x.%u "
-			   "command-before-bind=%04x command-after-bind=%04x command=%04x "
-			   "status=%04x secondary-status=%04x express-status=%04x\n",
-			   depth,
-			   (unsigned)address.segment,
-			   (unsigned)address.bus,
-			   (unsigned)address.device,
-			   (unsigned)address.function,
-			   (unsigned)controller->split_path_before[depth],
-			   (unsigned)controller->split_path_after[depth],
-			   (unsigned)command,
-			   (unsigned)status,
-			   (unsigned)secondary,
-			   (unsigned)express);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+			"intel-wifi: init image load path depth=%u pci=%04x:%02x:%02x.%u "
+			"command-before-bind=%04x command-after-bind=%04x command=%04x "
+			"status=%04x secondary-status=%04x express-status=%04x\n",
+			depth,
+			(unsigned)address.segment,
+			(unsigned)address.bus,
+			(unsigned)address.device,
+			(unsigned)address.function,
+			(unsigned)controller->split_path_before[depth],
+			(unsigned)controller->split_path_after[depth],
+			(unsigned)command,
+			(unsigned)status,
+			(unsigned)secondary,
+			(unsigned)express);
 
 		/* One function further up. */
 		device = drv_pci_device_upstream(device);
@@ -12515,21 +12536,23 @@ iwifi_pci_split_nvm_log(
 	}
 
 	/* Logs the reader's progress and the sections. */
-	kern_logf("intel-wifi: init image nvm result=%u requests=%u used=%u "
-		   "sw=%ld regulatory=%ld calibration=%ld production=%ld "
-		   "hw=%ld mac-override=%ld phy-sku=%ld\n",
-		   (unsigned)split->nvm_result,
-		   (unsigned)store->requests,
-		   (unsigned)store->used,
-		   length[0], length[1], length[2], length[3],
-		   length[4], length[5], length[6]);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+		"intel-wifi: init image nvm result=%u requests=%u used=%u "
+		"sw=%ld regulatory=%ld calibration=%ld production=%ld "
+		"hw=%ld mac-override=%ld phy-sku=%ld\n",
+		(unsigned)split->nvm_result,
+		(unsigned)store->requests,
+		(unsigned)store->used,
+		length[0], length[1], length[2], length[3],
+		length[4], length[5], length[6]);
 
 	/* Logs the WFMP words of an address read that failed. */
 	if (split->wfmp_result != INTEL_WIFI_MMIO_OK) {
-		kern_logf("intel-wifi: init image nvm wfmp result=%u wfmp=%08x %08x\n",
-			   (unsigned)split->wfmp_result,
-			   (unsigned)split->wfmp_raw[0],
-			   (unsigned)split->wfmp_raw[1]);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+			"intel-wifi: init image nvm wfmp result=%u wfmp=%08x %08x\n",
+			(unsigned)split->wfmp_result,
+			(unsigned)split->wfmp_raw[0],
+			(unsigned)split->wfmp_raw[1]);
 	}
 
 	/* The rest needs a parsed NVM. */
@@ -12538,25 +12561,26 @@ iwifi_pci_split_nvm_log(
 
 	/* Logs the parsed values and the address. */
 	nvm = &split->nvm;
-	kern_logf("intel-wifi: init image nvm version=%08x radio=%08x sku=%08x "
-		   "lar=%u firmware-regulatory=%u tx=%x rx=%x addresses=%u "
-		   "channels-24=%u/%u channels-5=%u/%u "
-		   "address=%02x:%02x:%02x:%02x:%02x:%02x source=%u\n",
-		   (unsigned)nvm->version,
-		   (unsigned)nvm->radio_config,
-		   (unsigned)nvm->sku,
-		   (unsigned)nvm->lar_enabled,
-		   (unsigned)nvm->nvm.firmware_regulatory,
-		   (unsigned)nvm->nvm.tx_chain_mask,
-		   (unsigned)nvm->nvm.rx_chain_mask,
-		   (unsigned)nvm->nvm.hardware_address_count,
-		   (unsigned)nvm->nvm.valid_24ghz_count,
-		   (unsigned)nvm->nvm.channel_24ghz_count,
-		   (unsigned)nvm->nvm.valid_5ghz_count,
-		   (unsigned)nvm->nvm.channel_5ghz_count,
-		   nvm->address[0], nvm->address[1], nvm->address[2],
-		   nvm->address[3], nvm->address[4], nvm->address[5],
-		   (unsigned)nvm->address_source);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+		"intel-wifi: init image nvm version=%08x radio=%08x sku=%08x "
+		"lar=%u firmware-regulatory=%u tx=%x rx=%x addresses=%u "
+		"channels-24=%u/%u channels-5=%u/%u "
+		"address=%02x:%02x:%02x:%02x:%02x:%02x source=%u\n",
+		(unsigned)nvm->version,
+		(unsigned)nvm->radio_config,
+		(unsigned)nvm->sku,
+		(unsigned)nvm->lar_enabled,
+		(unsigned)nvm->nvm.firmware_regulatory,
+		(unsigned)nvm->nvm.tx_chain_mask,
+		(unsigned)nvm->nvm.rx_chain_mask,
+		(unsigned)nvm->nvm.hardware_address_count,
+		(unsigned)nvm->nvm.valid_24ghz_count,
+		(unsigned)nvm->nvm.channel_24ghz_count,
+		(unsigned)nvm->nvm.valid_5ghz_count,
+		(unsigned)nvm->nvm.channel_5ghz_count,
+		nvm->address[0], nvm->address[1], nvm->address[2],
+		nvm->address[3], nvm->address[4], nvm->address[5],
+		(unsigned)nvm->address_source);
 }
 
 /* Logs an image's ALIVE: its status, versions, error logs and scheduler base. */
@@ -12566,18 +12590,19 @@ iwifi_pci_split_alive_log(
 	const struct intel_wifi_protocol_alive *alive)
 {
 	/* One line per image. */
-	kern_logf("intel-wifi: %s image alive status=%04x "
-		   "lmac=%u.%u umac=%u.%u error-log=%08x "
-		   "umac-error-log=%08x scd-base=%08x\n",
-		   image,
-		   alive->status,
-		   (unsigned)alive->lmac[0].major,
-		   (unsigned)alive->lmac[0].minor,
-		   (unsigned)alive->umac.major,
-		   (unsigned)alive->umac.minor,
-		   (unsigned)alive->lmac[0].error_log_address,
-		   (unsigned)alive->umac.upper_error_log_address,
-		   (unsigned)alive->lmac[0].scheduler_sram_base);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+		"intel-wifi: %s image alive status=%04x "
+		"lmac=%u.%u umac=%u.%u error-log=%08x "
+		"umac-error-log=%08x scd-base=%08x\n",
+		image,
+		alive->status,
+		(unsigned)alive->lmac[0].major,
+		(unsigned)alive->lmac[0].minor,
+		(unsigned)alive->umac.major,
+		(unsigned)alive->umac.minor,
+		(unsigned)alive->lmac[0].error_log_address,
+		(unsigned)alive->umac.upper_error_log_address,
+		(unsigned)alive->lmac[0].scheduler_sram_base);
 }
 
 /*
@@ -12607,25 +12632,26 @@ iwifi_pci_split_calibration_log(
 		nch = (long)db->nch.size;
 
 	/* Logs the commands, the end of the initialization and the database. */
-	kern_logf("intel-wifi: init image calibration tx-ant=%x "
-		   "phy-config=%08x answers=%u/%u init-complete=%u "
-		   "phydb events=%u stored=%u result=%u last=%u/%u cfg=%ld "
-		   "nch=%ld papd=%u txp=%u used=%u\n",
-		   (unsigned)split->tx_ant_sent,
-		   (unsigned)split->phy_config_sent,
-		   (unsigned)split->tx_ant_answer,
-		   (unsigned)split->phy_config_answer,
-		   (unsigned)split->init_complete,
-		   (unsigned)split->phydb_events,
-		   (unsigned)db->stored,
-		   (unsigned)split->phydb_result,
-		   (unsigned)db->last_type,
-		   (unsigned)db->last_length,
-		   cfg,
-		   nch,
-		   (unsigned)db->papd_count,
-		   (unsigned)db->txp_count,
-		   (unsigned)db->used);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+		"intel-wifi: init image calibration tx-ant=%x "
+		"phy-config=%08x answers=%u/%u init-complete=%u "
+		"phydb events=%u stored=%u result=%u last=%u/%u cfg=%ld "
+		"nch=%ld papd=%u txp=%u used=%u\n",
+		(unsigned)split->tx_ant_sent,
+		(unsigned)split->phy_config_sent,
+		(unsigned)split->tx_ant_answer,
+		(unsigned)split->phy_config_answer,
+		(unsigned)split->init_complete,
+		(unsigned)split->phydb_events,
+		(unsigned)db->stored,
+		(unsigned)split->phydb_result,
+		(unsigned)db->last_type,
+		(unsigned)db->last_length,
+		cfg,
+		nch,
+		(unsigned)db->papd_count,
+		(unsigned)db->txp_count,
+		(unsigned)db->used);
 }
 
 /*
@@ -12657,50 +12683,52 @@ iwifi_pci_split_runtime_log(
 	 * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/fw/api/
 	 * debug.h (struct iwl_shared_mem_cfg_v2).
 	 */
-	kern_logf("intel-wifi: runtime image config paging=%08x blocks=%u "
-		   "smem=%u shared=%08x/%08x txf0=%08x rxf1=%08x page-buffer=%08x/%08x "
-		   "sf=%u phydb=%u phy-config=%08x answer=%u sent=%04x aux-queue=%u "
-		   "aux-status=%08x ltr=%u configured=%u\n",
-		   (unsigned)split->paging_flags,
-		   (unsigned)split->paging_blocks,
-		   (unsigned)split->smem_length,
-		   (unsigned)iwifi_pci_split_smem_word(split, 0U),
-		   (unsigned)iwifi_pci_split_smem_word(split, 4U),
-		   (unsigned)iwifi_pci_split_smem_word(split, 20U),
-		   (unsigned)iwifi_pci_split_smem_word(split, 52U),
-		   (unsigned)iwifi_pci_split_smem_word(split, 60U),
-		   (unsigned)iwifi_pci_split_smem_word(split, 64U),
-		   (unsigned)split->sf_result,
-		   (unsigned)split->phydb_commands,
-		   (unsigned)split->runtime_phy_config_sent,
-		   (unsigned)split->runtime_phy_config_answer,
-		   (unsigned)split->runtime_sent,
-		   (unsigned)split->aux_queue_start,
-		   (unsigned)split->aux_station_status,
-		   (unsigned)split->ltr_enabled,
-		   (unsigned)split->runtime_configured);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+		"intel-wifi: runtime image config paging=%08x blocks=%u "
+		"smem=%u shared=%08x/%08x txf0=%08x rxf1=%08x page-buffer=%08x/%08x "
+		"sf=%u phydb=%u phy-config=%08x answer=%u sent=%04x aux-queue=%u "
+		"aux-status=%08x ltr=%u configured=%u\n",
+		(unsigned)split->paging_flags,
+		(unsigned)split->paging_blocks,
+		(unsigned)split->smem_length,
+		(unsigned)iwifi_pci_split_smem_word(split, 0U),
+		(unsigned)iwifi_pci_split_smem_word(split, 4U),
+		(unsigned)iwifi_pci_split_smem_word(split, 20U),
+		(unsigned)iwifi_pci_split_smem_word(split, 52U),
+		(unsigned)iwifi_pci_split_smem_word(split, 60U),
+		(unsigned)iwifi_pci_split_smem_word(split, 64U),
+		(unsigned)split->sf_result,
+		(unsigned)split->phydb_commands,
+		(unsigned)split->runtime_phy_config_sent,
+		(unsigned)split->runtime_phy_config_answer,
+		(unsigned)split->runtime_sent,
+		(unsigned)split->aux_queue_start,
+		(unsigned)split->aux_station_status,
+		(unsigned)split->ltr_enabled,
+		(unsigned)split->runtime_configured);
 
 	/*
 	 * Logs the country answer (code, status, source asked and answered,
 	 * capability byte, channel words) and the scan setup (length and
 	 * listed channels).
 	 */
-	kern_logf("intel-wifi: runtime image country valid=%u mcc=%04x country=%c%c status=%u "
-		   "source=%02x/%02x cap=%02x geo=%04x channels=%u result=%u "
-		   "scan-config=%u scan-channels=%u\n",
-		   (unsigned)split->mcc_valid,
-		   (unsigned)split->mcc.mcc,
-		   iwifi_pci_country_char((uint8_t)(split->mcc.mcc >> 8)),
-		   iwifi_pci_country_char((uint8_t)split->mcc.mcc),
-		   (unsigned)split->mcc.status,
-		   (unsigned)split->mcc_source,
-		   (unsigned)split->mcc.source,
-		   (unsigned)split->mcc.capabilities,
-		   (unsigned)split->mcc.geographic_info,
-		   (unsigned)split->mcc.channel_count,
-		   (unsigned)split->mcc_result,
-		   (unsigned)split->scan_config_length,
-		   (unsigned)split->scan_config_channels);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+		"intel-wifi: runtime image country valid=%u mcc=%04x country=%c%c status=%u "
+		"source=%02x/%02x cap=%02x geo=%04x channels=%u result=%u "
+		"scan-config=%u scan-channels=%u\n",
+		(unsigned)split->mcc_valid,
+		(unsigned)split->mcc.mcc,
+		iwifi_pci_country_char((uint8_t)(split->mcc.mcc >> 8)),
+		iwifi_pci_country_char((uint8_t)split->mcc.mcc),
+		(unsigned)split->mcc.status,
+		(unsigned)split->mcc_source,
+		(unsigned)split->mcc.source,
+		(unsigned)split->mcc.capabilities,
+		(unsigned)split->mcc.geographic_info,
+		(unsigned)split->mcc.channel_count,
+		(unsigned)split->mcc_result,
+		(unsigned)split->scan_config_length,
+		(unsigned)split->scan_config_channels);
 
 	/*
 	 * Logs the check scan: whether it completed, the last scan codec
@@ -12710,22 +12738,23 @@ iwifi_pci_split_runtime_log(
 	 * notifications and frames, the other notifications and the time it
 	 * took.
 	 */
-	kern_logf("intel-wifi: runtime image scan done=%u result=%u request=%u profile=%u "
-		   "status=%u ebs=%u passes=%u channels=%u last=%u rx-phy=%u rx-frames=%u "
-		   "other=%u elapsed-ms=%u\n",
-		   (unsigned)split->scan_done,
-		   (unsigned)split->scan_result,
-		   (unsigned)split->scan_request_length,
-		   (unsigned)split->scan_profile_channels,
-		   (unsigned)split->scan_status,
-		   (unsigned)split->scan_ebs_status,
-		   (unsigned)split->scan_passes,
-		   (unsigned)split->scan_channels,
-		   (unsigned)split->scan_last_channel,
-		   (unsigned)split->scan_rx_phy,
-		   (unsigned)split->scan_rx_frames,
-		   (unsigned)split->scan_other,
-		   (unsigned)(split->scan_elapsed_us / 1000U));
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+		"intel-wifi: runtime image scan done=%u result=%u request=%u profile=%u "
+		"status=%u ebs=%u passes=%u channels=%u last=%u rx-phy=%u rx-frames=%u "
+		"other=%u elapsed-ms=%u\n",
+		(unsigned)split->scan_done,
+		(unsigned)split->scan_result,
+		(unsigned)split->scan_request_length,
+		(unsigned)split->scan_profile_channels,
+		(unsigned)split->scan_status,
+		(unsigned)split->scan_ebs_status,
+		(unsigned)split->scan_passes,
+		(unsigned)split->scan_channels,
+		(unsigned)split->scan_last_channel,
+		(unsigned)split->scan_rx_phy,
+		(unsigned)split->scan_rx_frames,
+		(unsigned)split->scan_other,
+		(unsigned)(split->scan_elapsed_us / 1000U));
 }
 
 /* Shows a country code byte as itself when it is a letter or a digit. */
@@ -12824,11 +12853,12 @@ iwifi_pci_firmware_start_split(
 		tx_started = 1U;
 		if (split->failed_step == INTEL_WIFI_BOOT_SPLIT_STEP_TX_START)
 			tx_started = 0U;
-		kern_logf("intel-wifi: init image scd-base device=%08x "
-			   "alive=%08x tx-start=%u\n",
-			   (unsigned)split->init_scheduler_base,
-			   (unsigned)split->alive.lmac[0].scheduler_sram_base,
-			   tx_started);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+			"intel-wifi: init image scd-base device=%08x "
+			"alive=%08x tx-start=%u\n",
+			(unsigned)split->init_scheduler_base,
+			(unsigned)split->alive.lmac[0].scheduler_sram_base,
+			tx_started);
 	}
 
 	/* Takes the transport's record of its last wait, which the stop's. */
@@ -12848,10 +12878,11 @@ iwifi_pci_firmware_start_split(
 
 	/* Logs the secure-boot status of both CPUs. */
 	if (split->cpu_status_valid) {
-		kern_logf("intel-wifi: init image secure-boot cpu1=%08x "
-			   "cpu2=%08x\n",
-			   (unsigned)split->cpu_status[0],
-			   (unsigned)split->cpu_status[1]);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+			"intel-wifi: init image secure-boot cpu1=%08x "
+			"cpu2=%08x\n",
+			(unsigned)split->cpu_status[0],
+			(unsigned)split->cpu_status[1]);
 	}
 
 	/* Logs the NVM the initialization image handed out and its calibration. */
@@ -12865,17 +12896,19 @@ iwifi_pci_firmware_start_split(
 		tx_started = 1U;
 		if (split->failed_step == INTEL_WIFI_BOOT_SPLIT_STEP_RT_TX_START)
 			tx_started = 0U;
-		kern_logf("intel-wifi: runtime image scd-base device=%08x "
-			   "alive=%08x tx-start=%u\n",
-			   (unsigned)gen1->scheduler_base,
-			   (unsigned)split->runtime_alive.lmac[0].scheduler_sram_base,
-			   tx_started);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+			"intel-wifi: runtime image scd-base device=%08x "
+			"alive=%08x tx-start=%u\n",
+			(unsigned)gen1->scheduler_base,
+			(unsigned)split->runtime_alive.lmac[0].scheduler_sram_base,
+			tx_started);
 	}
 	if (split->runtime_cpu_status_valid) {
-		kern_logf("intel-wifi: runtime image secure-boot cpu1=%08x "
-			   "cpu2=%08x\n",
-			   (unsigned)split->runtime_cpu_status[0],
-			   (unsigned)split->runtime_cpu_status[1]);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+			"intel-wifi: runtime image secure-boot cpu1=%08x "
+			"cpu2=%08x\n",
+			(unsigned)split->runtime_cpu_status[0],
+			(unsigned)split->runtime_cpu_status[1]);
 	}
 
 	/* Logs how far the runtime image's first configuration went. */
@@ -12884,24 +12917,37 @@ iwifi_pci_firmware_start_split(
 	/*
 	 * Logs where the run stopped, with the last notification passed over and
 	 * the interrupt causes the run saw (the first generation's CSR_INT and
-	 * FH_INT).
+	 * FH_INT).  A failure reaches the console and is reported as an I/O
+	 * failure; a run that went through is a diagnostic.
 	 */
-	kern_logf("intel-wifi: two-image boot result=%d step=%u "
-		   "other-events=%u last-other=%02x/%02x stop-wait=%u "
-		   "stop-register=%08x int=%08x fh-int=%08x\n",
-		   result,
-		   (unsigned)split->failed_step,
-		   (unsigned)split->other_events,
-		   (unsigned)split->last_other_group,
-		   (unsigned)split->last_other_opcode,
-		   (unsigned)last_wait,
-		   (unsigned)last_register,
-		   (unsigned)controller->command_raw_fh_causes,
-		   (unsigned)controller->command_raw_hw_causes);
-
-	/* Reports a failure as an I/O failure. */
-	if (result != INTEL_WIFI_BOOT_SPLIT_OK)
+	if (result != INTEL_WIFI_BOOT_SPLIT_OK) {
+		kern_logf("intel-wifi: two-image boot result=%d step=%u "
+			  "other-events=%u last-other=%02x/%02x stop-wait=%u "
+			  "stop-register=%08x int=%08x fh-int=%08x\n",
+			  result,
+			  (unsigned)split->failed_step,
+			  (unsigned)split->other_events,
+			  (unsigned)split->last_other_group,
+			  (unsigned)split->last_other_opcode,
+			  (unsigned)last_wait,
+			  (unsigned)last_register,
+			  (unsigned)controller->command_raw_fh_causes,
+			  (unsigned)controller->command_raw_hw_causes);
 		return EIO;
+	}
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+		"intel-wifi: two-image boot result=%d step=%u "
+		"other-events=%u last-other=%02x/%02x stop-wait=%u "
+		"stop-register=%08x int=%08x fh-int=%08x\n",
+		result,
+		(unsigned)split->failed_step,
+		(unsigned)split->other_events,
+		(unsigned)split->last_other_group,
+		(unsigned)split->last_other_opcode,
+		(unsigned)last_wait,
+		(unsigned)last_register,
+		(unsigned)controller->command_raw_fh_causes,
+		(unsigned)controller->command_raw_hw_causes);
 
 	/* Succeeded: the runtime image runs; the session stop ends it. */
 	return 0;
@@ -14050,9 +14096,10 @@ iwifi_radio_connect_start(
 			   controller->association.failure,
 			   controller->association.resources);
 	} else {
-		kern_logf("intel-wifi: association hardware ready "
-			   "generation=%u\n",
-			   (unsigned)generation);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+			"intel-wifi: association hardware ready "
+			"generation=%u\n",
+			(unsigned)generation);
 	}
 
 	/* Clears the profile. */
@@ -15316,8 +15363,15 @@ iwifi_radio_restart(
 
 	/* Retires the stopped epoch and starts a new one, as an open does. */
 	error = iwifi_pci_open_locked(controller, 1);
-	kern_logf("intel-wifi: restarted after recovery attempt=%u error=%d\n",
-		   attempt, error);
+	/* A restart that failed is told on the console. */
+	if (error != 0) {
+		kern_logf("intel-wifi: restarted after recovery attempt=%u error=%d\n",
+			   attempt, error);
+	} else {
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+			"intel-wifi: restarted after recovery attempt=%u error=%d\n",
+			attempt, error);
+	}
 
 	/*
 	 * A failed start is tried again on a later pass, within the same bound.

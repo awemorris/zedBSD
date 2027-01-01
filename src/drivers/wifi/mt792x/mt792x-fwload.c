@@ -436,9 +436,10 @@ fwload_log_versions(
 			cnm = 1U;
 	}
 
-	kern_logf("mt792x: %s firmware ram %s built %s patch built %s features 0x%02x cnm %u\n",
-		  work->name, work->ram_info.version, work->ram_info.build_date,
-		  work->patch_info.build_date, features, cnm);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+		"mt792x: %s firmware ram %s built %s patch built %s features 0x%02x cnm %u\n",
+		work->name, work->ram_info.version, work->ram_info.build_date,
+		work->patch_info.build_date, features, cnm);
 }
 
 /* Logs the end of one stage with its result and how long it took. */
@@ -456,8 +457,15 @@ fwload_stage_done(
 	elapsed_ms = kern_ticks_to_ms(now - work->stage_start);
 	work->stage_start = now;
 
-	kern_logf("mt792x: %s firmware stage=%s result=%d ms=%u\n",
-		  work->name, stage, error, (unsigned)elapsed_ms);
+	/* A stage that failed names itself on the console; one that passed is a diagnostic. */
+	if (error != 0) {
+		kern_logf("mt792x: %s firmware stage=%s result=%d ms=%u\n",
+			  work->name, stage, error, (unsigned)elapsed_ms);
+		return;
+	}
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+		"mt792x: %s firmware stage=%s result=%d ms=%u\n",
+		work->name, stage, error, (unsigned)elapsed_ms);
 }
 
 /* Runs the stages of one start, stopping at the first that fails. */
@@ -865,7 +873,7 @@ fwload_stage_caps(
 	if (error != 0)
 		return EIO;
 
-	kern_logf("mt792x: %s efuse hardware type 0x%02x\n", work->name, (unsigned)work->hw_type);
+	kern_logf_debug(KERN_LOG_CLASS_NET, "mt792x: %s efuse hardware type 0x%02x\n", work->name, (unsigned)work->hw_type);
 
 	/*
 	 * A connac3 firmware is told not to send its log to the host, so that
@@ -931,7 +939,7 @@ fwload_stage_clc(
 			return error;
 	}
 
-	kern_logf("mt792x: %s clc rules sent %u\n", work->name, work->clc_rules);
+	kern_logf_debug(KERN_LOG_CLASS_NET, "mt792x: %s clc rules sent %u\n", work->name, work->clc_rules);
 
 	/* Succeeded: every world rule of the matching tables is sent. */
 	return 0;
@@ -1000,7 +1008,7 @@ fwload_stage_clc3(
 
 	/* A firmware without a CLC region has nothing to send. */
 	if (work->ram_info.has_clc == 0U) {
-		kern_logf("mt792x: %s clc rules sent 0 (no clc region)\n", work->name);
+		kern_logf_debug(KERN_LOG_CLASS_NET, "mt792x: %s clc rules sent 0 (no clc region)\n", work->name);
 		return 0;
 	}
 
@@ -1033,8 +1041,9 @@ fwload_stage_clc3(
 			return error;
 	}
 
-	kern_logf("mt792x: %s clc rules sent %u max segment %u skipped %u\n", work->name,
-		  work->clc_rules, work->clc_max_segment, work->clc_skipped);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+		"mt792x: %s clc rules sent %u max segment %u skipped %u\n", work->name,
+		work->clc_rules, work->clc_max_segment, work->clc_skipped);
 
 	/* Succeeded: every world rule of the first matching tables is sent. */
 	return 0;
@@ -1723,9 +1732,10 @@ fwload_log_nic(
 		kern_snprintf(address, sizeof(address), "none");
 	}
 
-	kern_logf("mt792x: %s radio bands %s streams %ux%u 160mhz %u mac %s\n",
-		  work->name, bands, (unsigned)work->nic.tx_streams,
-		  (unsigned)work->nic.rx_streams, (unsigned)work->nic.has_160mhz, address);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+		"mt792x: %s radio bands %s streams %ux%u 160mhz %u mac %s\n",
+		work->name, bands, (unsigned)work->nic.tx_streams,
+		(unsigned)work->nic.rx_streams, (unsigned)work->nic.has_160mhz, address);
 }
 
 /* Logs the raw maximum bandwidth byte of the PHY element of the capability answer. */
@@ -1769,8 +1779,9 @@ fwload_log_phy(
 
 		/* Logs the byte that says how wide a channel the radio takes. */
 		if (type == FWLOAD_NIC_ELEMENT_PHY && element_length > FWLOAD_NIC_PHY_MAX_BANDWIDTH) {
-			kern_logf("mt792x: %s radio phy max_bw raw %u\n", work->name,
-				  (unsigned)work->answer[position + FWLOAD_NIC_PHY_MAX_BANDWIDTH]);
+			kern_logf_debug(KERN_LOG_CLASS_NET,
+				"mt792x: %s radio phy max_bw raw %u\n", work->name,
+				(unsigned)work->answer[position + FWLOAD_NIC_PHY_MAX_BANDWIDTH]);
 			return;
 		}
 
@@ -1821,8 +1832,9 @@ fwload_log_phy3(
 
 		/* Logs the byte that says how wide a channel the radio takes. */
 		if (type == FWLOAD_NIC_ELEMENT_PHY && element_length > FWLOAD_NIC3_ELEMENT_HEADER_BYTES + FWLOAD_NIC_PHY_MAX_BANDWIDTH) {
-			kern_logf("mt792x: %s radio phy max_bw raw %u\n", work->name,
-				  (unsigned)work->answer[position + FWLOAD_NIC3_ELEMENT_HEADER_BYTES + FWLOAD_NIC_PHY_MAX_BANDWIDTH]);
+			kern_logf_debug(KERN_LOG_CLASS_NET,
+				"mt792x: %s radio phy max_bw raw %u\n", work->name,
+				(unsigned)work->answer[position + FWLOAD_NIC3_ELEMENT_HEADER_BYTES + FWLOAD_NIC_PHY_MAX_BANDWIDTH]);
 			return;
 		}
 

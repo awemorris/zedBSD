@@ -2165,11 +2165,12 @@ check_link(
 
 	/* Writes the change to the boot log. */
 	if (carrier) {
-		kern_logf("dw-eqos: %s link up %u Mbps %s duplex\n",
-			  device->config.name,
-			  link.speed_mbps,
-			  link.full_duplex ? "full" : "half");
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+			"dw-eqos: %s link up %u Mbps %s duplex\n",
+			device->config.name,
+			link.speed_mbps,
+			link.full_duplex ? "full" : "half");
 	} else {
-		kern_logf("dw-eqos: %s link down\n", device->config.name);
+		kern_logf_debug(KERN_LOG_CLASS_NET, "dw-eqos: %s link down\n", device->config.name);
 	}
 }

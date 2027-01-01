@@ -1288,9 +1288,10 @@ mcuq_log_answer(
 	/* Names the interface, or the PCI function before there is one. */
 	mcuq_name(controller, name, sizeof(name));
 
-	kern_logf("mt792x: %s event answer %u header len %u eid 0x%02x seq %u packet bytes %u\n",
-		  name, controller->mcuq.answers_logged, (unsigned)event->length,
-		  (unsigned)event->eid, (unsigned)event->seq, (unsigned)length);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+		"mt792x: %s event answer %u header len %u eid 0x%02x seq %u packet bytes %u\n",
+		name, controller->mcuq.answers_logged, (unsigned)event->length,
+		(unsigned)event->eid, (unsigned)event->seq, (unsigned)length);
 }
 
 /*
@@ -1337,8 +1338,9 @@ mcuq_log_first_answer(
 
 	/* An answer too short to hold the status word is logged by its length. */
 	if (event->payload_length < 8U) {
-		kern_logf("mt792x: %s answer cid 0x%02x payload bytes %u\n", name,
-			  (unsigned)command->id, (unsigned)event->payload_length);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+			"mt792x: %s answer cid 0x%02x payload bytes %u\n", name,
+			(unsigned)command->id, (unsigned)event->payload_length);
 		return;
 	}
 
@@ -1347,8 +1349,9 @@ mcuq_log_first_answer(
 		 ((uint32_t)event->payload[6] << 16) |
 		 ((uint32_t)event->payload[7] << 24);
 
-	kern_logf("mt792x: %s answer cid 0x%02x byte0 0x%02x status 0x%08x\n", name,
-		  (unsigned)command->id, (unsigned)event->payload[0], status);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+		"mt792x: %s answer cid 0x%02x byte0 0x%02x status 0x%08x\n", name,
+		(unsigned)command->id, (unsigned)event->payload[0], status);
 }
 
 /* Writes the interface name, or the PCI function before there is an interface. */
