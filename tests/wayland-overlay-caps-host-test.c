@@ -515,6 +515,15 @@ kwl_object_destroy(
 	(void)object;
 }
 
+/* No frame is still to be shown. */
+int
+kwl_compose_showing(
+	const struct kwl_server *owner)
+{
+	(void)owner;
+	return 0;
+}
+
 /* The clock stands. */
 uint64_t
 kwl_milliseconds(

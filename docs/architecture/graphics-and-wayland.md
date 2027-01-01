@@ -274,8 +274,14 @@ zedBSD's Vulkan implementation integrates natively with Wayland through
      newest picture; elsewhere, or over a hide, it waits (`VK_NOT_READY`). The
      primary commit that takes a state waits for the record before first, so a
      picture that comes meanwhile is the one shown. The compositor itself holds
-     a new picture back only while a frame carrying the state is not presented
-     yet, where a commit would pass ahead of it. A picture swapped out of a
+     a new picture back while a frame carrying the state is not presented
+     yet, where a commit would pass ahead of it. It holds one back too while
+     the windows the last frame told may still answer: until that frame is
+     shown, and then for the frame pacing's wait, half a refresh at the most.
+     The output takes one record a refresh, so a picture committed alone just
+     before a window's image would take the blank of that window's frame; held,
+     it goes with the frame, and it goes alone when no window answers in time.
+     A picture swapped out of a
      state never shows: `libvulkan` counts them and, at most every five
      seconds, writes `WSI OVERLAY swapped=N taken=N ms=N` (the states primary
      commits took in the same time), and `KWL PERF overlay` counts the passes
