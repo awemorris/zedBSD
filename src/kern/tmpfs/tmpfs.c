@@ -52,7 +52,8 @@
 /*
  * The smallest byte quota a mount gets.  The quota itself is half of
  * physical memory, the Linux default (BUG-052); the pages are charged to
- * the commit limit as they are written.
+ * the commit limit as they are written, or ahead of that when a store
+ * through a shared mapping reserves a page.
  */
 #define TMPFS_MINIMUM_BYTES ((uint64_t)32U * 1024U * 1024U)
 
@@ -240,16 +241,18 @@ static int tmpfs_unlink(struct inode *directory, const struct componentname *com
 static int tmpfs_rmdir(struct inode *directory, const struct componentname *component);
 static int tmpfs_rename(struct inode *old_directory, const struct componentname *old_component, struct inode *new_directory, const struct componentname *new_component, unsigned flags);
 static uint64_t tmpfs_default_bytes(void);
-static size_t count_missing_pages(struct tmpfs_node *node, uint64_t offset, size_t length, size_t *chunk);
-static void take_frames(struct tmpfs_state *state, struct kern_pmem *frames, size_t wanted, size_t *taken, int *error);
+static size_t count_missing_pages(struct tmpfs_node *node, uint64_t offset, size_t length, size_t *chunk, size_t *prepaid);
+static void take_frames(struct tmpfs_state *state, struct kern_pmem *frames, size_t wanted, size_t prepaid, size_t *taken, size_t *charged, int *error);
 static void return_frames(struct tmpfs_state *state, struct kern_pmem *frames, size_t first, size_t count);
-static size_t fill_chunk(struct inode *inode, struct tmpfs_node *node, uint64_t offset, const uint8_t *in, size_t length, struct kern_pmem *frames, size_t frame_count, size_t *used, int *error);
+static void free_frames(struct kern_pmem *frames, size_t first, size_t count);
+static size_t fill_chunk(struct inode *inode, struct tmpfs_node *node, uint64_t offset, const uint8_t *in, size_t length, struct kern_pmem *frames, size_t frame_count, size_t charged, size_t *used, size_t *charged_used, int *error);
 static ssize_t tmpfs_pread(struct file *file, void *buffer, size_t length, off_t offset);
 static ssize_t tmpfs_write_at(struct inode *inode, const void *buffer, size_t length, off_t offset, int append);
 static ssize_t tmpfs_pwrite(struct file *file, const void *buffer, size_t length, off_t offset);
 static ssize_t tmpfs_read(struct file *file, void *buffer, size_t length);
 static ssize_t tmpfs_write(struct file *file, const void *buffer, size_t length);
 static int tmpfs_truncate(struct inode *inode, off_t size);
+static int tmpfs_store_reserve(struct inode *inode, off_t offset, size_t length);
 static int tmpfs_getattr(struct inode *inode, struct stat *status);
 static int tmpfs_setattr(struct inode *inode, const struct stat *status, unsigned mask);
 static int tmpfs_readdir(struct file *file, struct dirent *entry, int *eof);
@@ -280,6 +283,7 @@ static const struct inode_ops tmpfs_inode_ops = {
 	.removexattr = tmpfs_removexattr,
 	.reclaim = tmpfs_reclaim,
 	.retire_namespace = tmpfs_retire_namespace,
+	.store_reserve = tmpfs_store_reserve,
 };
 
 static const struct file_ops tmpfs_directory_ops = {
@@ -1880,10 +1884,12 @@ tmpfs_pread(
  * Writes file data at an offset or at the end, allocating pages as needed.
  *
  * The write goes in steps of at most TMPFS_WRITE_BATCH pages.  Each step
- * counts the pages it is missing under the inode lock, takes and charges
- * frames for them without the lock (taking one may reclaim memory), and
- * copies under the lock again.  The caller's I/O lock serializes writes
- * of the inode, so the steps of one write are not interleaved with another.
+ * counts the pages it is missing under the inode lock, takes frames for
+ * them without the lock (taking one may reclaim memory), and copies under
+ * the lock again.  A missing page that was reserved is already charged; a
+ * frame for any other is charged as it is taken.  The caller's I/O lock
+ * serializes writes of the inode, so the steps of one write are not
+ * interleaved with another, and nothing reserves a page under a step.
  */
 static ssize_t
 tmpfs_write_at(
@@ -1899,8 +1905,13 @@ tmpfs_write_at(
 	size_t done;
 	size_t chunk;
 	size_t missing;
+	size_t prepaid;
 	size_t taken;
+	size_t charged;
 	size_t used;
+	size_t charged_used;
+	size_t spare;
+	size_t paid;
 	size_t copied;
 	int frame_error;
 	int fill_error;
@@ -1936,22 +1947,30 @@ tmpfs_write_at(
 		/* Counts the pages this step must add. */
 		mutex_lock(&inode->i_lock);
 
-		missing = count_missing_pages(node, (uint64_t)offset + done, length - done, &chunk);
+		missing = count_missing_pages(node, (uint64_t)offset + done, length - done, &chunk, &prepaid);
 
 		mutex_unlock(&inode->i_lock);
 
-		/* Takes and charges a frame for each, without the lock. */
-		take_frames(node->state, frames, missing, &taken, &frame_error);
+		/* Takes a frame for each without the lock, charging those no reservation paid for. */
+		take_frames(node->state, frames, missing, prepaid, &taken, &charged, &frame_error);
 
 		/* Copies the step, using the frames for the missing pages. */
 		mutex_lock(&inode->i_lock);
 
-		copied = fill_chunk(inode, node, (uint64_t)offset + done, in + done, chunk, frames, taken, &used, &fill_error);
+		copied = fill_chunk(inode, node, (uint64_t)offset + done, in + done, chunk, frames, taken, charged, &used, &charged_used, &fill_error);
 
 		mutex_unlock(&inode->i_lock);
 
-		/* Frames the step did not need go back, with their charges. */
-		return_frames(node->state, frames, used, taken - used);
+		/*
+		 * Frames the step did not need go back.  The charges this step made
+		 * and did not use go back with as many of them; the rest stand for
+		 * reservations, which keep their charges.  There are never more
+		 * unused charges than unused frames.
+		 */
+		spare = taken - used;
+		paid = charged - charged_used;
+		return_frames(node->state, frames, used, paid);
+		free_frames(frames, used + paid, spare - paid);
 		done += copied;
 
 		/*
@@ -2055,7 +2074,7 @@ tmpfs_truncate(
 	/* Frees every page past the new size and publishes the size. */
 	mutex_lock(&inode->i_lock);
 
-	/* The pages wholly past the new size, and the tables they leave empty, go. */
+	/* The pages and reservations wholly past the new size, and the tables they leave empty, go. */
 	freed = tmpfs_pages_truncate(&node->pages, first_removed);
 
 	/* Zeroes the tail of the last page so a later extension reads zeros. */
@@ -2069,13 +2088,91 @@ tmpfs_truncate(
 
 	mutex_unlock(&inode->i_lock);
 
-	/* Gives the freed pages back to the quota and the commit limit. */
+	/* Gives the charges of what went back to the quota and the commit limit. */
 	while (freed != 0) {
 		uncharge_page(node->state);
 		freed--;
 	}
 
 	/* Reports the completed truncation. */
+	return 0;
+}
+
+/*
+ * Charges the room of one page of a regular file ahead of its data, so that
+ * the later write of the page cannot find the mount full.  No frame is taken.
+ */
+static int
+tmpfs_store_reserve(
+	struct inode *inode,
+	off_t offset,
+	size_t length)
+{
+	struct tmpfs_node *node;
+	uint64_t index;
+	off_t size;
+	void *data;
+	int reserved;
+	int error;
+
+	node = tmpfs_node(inode);
+
+	/* Rejects anything but a page of a regular tmpfs file, named by its start. */
+	if (node == NULL ||
+	    inode->i_type != INODE_REG ||
+	    offset < 0 ||
+	    (uint64_t)offset % KERN_PAGE_SIZE != 0 ||
+	    length == 0 ||
+	    length > KERN_PAGE_SIZE)
+		return EINVAL;
+
+	/* Samples the size and what the file holds at the page number. */
+	index = (uint64_t)offset / KERN_PAGE_SIZE;
+	mutex_lock(&inode->i_lock);
+
+	size = inode->i_size;
+	data = tmpfs_pages_lookup(&node->pages, index);
+	reserved = tmpfs_pages_reserved(&node->pages, index);
+
+	mutex_unlock(&inode->i_lock);
+
+	/* Refuses a page past the end of the file. */
+	if (offset >= size)
+		return ENXIO;
+
+	/* A page with data has its room already. */
+	if (data != NULL)
+		return 0;
+
+	/* So has one reserved before. */
+	if (reserved)
+		return 0;
+
+	/* Charges the page without the inode lock, since the charge may sleep. */
+	error = charge_page(node->state);
+	if (error != 0)
+		return error;
+
+	/* Marks the hole as paid for. */
+	mutex_lock(&inode->i_lock);
+
+	error = tmpfs_pages_reserve(&node->pages, index);
+
+	mutex_unlock(&inode->i_lock);
+
+	/* Gives the charge back when no mark was made. */
+	if (error != 0) {
+		uncharge_page(node->state);
+
+		/* A page or a mark that came meanwhile holds the room itself. */
+		if (error == EEXIST)
+			return 0;
+
+		/* Reports why the page index could not take the mark. */
+		return error;
+	}
+
+	/* Succeeded: a later write of the page needs no new room. */
 	return 0;
 }
 
@@ -2263,7 +2360,7 @@ tmpfs_reclaim(
 	tmpfs_dir_table_take(&node->dir, &table);
 	tmpfs_dir_table_release(&table);
 
-	/* Frees the pages, returning their charges. */
+	/* Frees the pages and reservations, returning their charges. */
 	freed = tmpfs_pages_truncate(&node->pages, 0);
 	while (freed != 0) {
 		uncharge_page(node->state);
@@ -2440,27 +2537,31 @@ tmpfs_default_bytes(
  * Counts the pages one write step must add.
  *
  * The step starts at offset and covers at most TMPFS_WRITE_BATCH pages of
- * the length left; its byte length is stored in chunk.  The caller holds
- * inode->i_lock.
+ * the length left; its byte length is stored in chunk, and in prepaid how
+ * many of the missing pages are reserved.  The caller holds inode->i_lock.
  */
 static size_t
 count_missing_pages(
 	struct tmpfs_node *node,
 	uint64_t offset,
 	size_t length,
-	size_t *chunk)
+	size_t *chunk,
+	size_t *prepaid)
 {
 	uint64_t index;
 	size_t within;
 	size_t count;
 	size_t covered;
 	size_t missing;
+	size_t paid_for;
 	unsigned step;
 	void *data;
+	int reserved;
 
-	/* Nothing is covered or missing yet. */
+	/* Nothing is covered, missing or paid for yet. */
 	covered = 0;
 	missing = 0;
+	paid_for = 0;
 
 	/* Looks at each page of the step. */
 	for (step = 0; step < TMPFS_WRITE_BATCH && covered < length; step++) {
@@ -2470,32 +2571,42 @@ count_missing_pages(
 		if (count > length - covered)
 			count = length - covered;
 
-		/* A hole needs a page. */
+		/* A hole needs a page, and a reserved one is charged already. */
 		data = tmpfs_pages_lookup(&node->pages, index);
-		if (data == NULL)
+		if (data == NULL) {
 			missing++;
+			reserved = tmpfs_pages_reserved(&node->pages, index);
+			if (reserved)
+				paid_for++;
+		}
+
 		covered += count;
 	}
 
-	/* Succeeded: the step's length and the pages it needs. */
+	/* Succeeded: the step's length, the pages it needs and those reserved. */
 	*chunk = covered;
+	*prepaid = paid_for;
 	return missing;
 }
 
 /*
- * Takes and charges frames for a write step.
+ * Takes frames for a write step.
  *
- * Each frame is charged to the mount's quota and the commit limit, then
- * taken zeroed from physical memory, reclaiming private pages when memory
- * is short.  It stops at the first failure, stores its reason in error and
- * how many frames it took in taken.  The caller holds no inode lock.
+ * The first prepaid frames stand for reserved pages, which are charged
+ * already.  Each further frame is charged to the mount's quota and the
+ * commit limit first.  A frame is taken zeroed from physical memory,
+ * reclaiming private pages when memory is short.  It stops at the first
+ * failure, stores its reason in error, how many frames it took in taken and
+ * how many of them it charged in charged.  The caller holds no inode lock.
  */
 static void
 take_frames(
 	struct tmpfs_state *state,
 	struct kern_pmem *frames,
 	size_t wanted,
+	size_t prepaid,
 	size_t *taken,
+	size_t *charged,
 	int *error)
 {
 	void *page;
@@ -2509,17 +2620,20 @@ take_frames(
 
 	/* Charges and takes one frame at a time. */
 	while (count < wanted) {
-		/* Charges the quota and the commit limit first. */
-		charge_error = charge_page(state);
-		if (charge_error != 0) {
-			*error = charge_error;
-			break;
+		/* Charges the quota and the commit limit first, unless a reservation did. */
+		if (count >= prepaid) {
+			charge_error = charge_page(state);
+			if (charge_error != 0) {
+				*error = charge_error;
+				break;
+			}
 		}
 
-		/* Then takes the frame, giving the charge back when there is none. */
+		/* Then takes the frame, giving back a charge made here when there is none. */
 		frame_error = vm_reclaim_frame_private(&frames[count]);
 		if (frame_error != 0) {
-			uncharge_page(state);
+			if (count >= prepaid)
+				uncharge_page(state);
 			*error = ENOMEM;
 			break;
 		}
@@ -2530,8 +2644,11 @@ take_frames(
 		count++;
 	}
 
-	/* Succeeded or stopped: the frames taken. */
+	/* Succeeded or stopped: the frames taken, and those charged here. */
 	*taken = count;
+	*charged = 0;
+	if (count > prepaid)
+		*charged = count - prepaid;
 }
 
 /* Frees frames a write step did not use, giving back their charges. */
@@ -2554,14 +2671,34 @@ return_frames(
 	}
 }
 
+/* Frees frames a write step did not use and holds no charge of its own for. */
+static void
+free_frames(
+	struct kern_pmem *frames,
+	size_t first,
+	size_t count)
+{
+	size_t index;
+	int error;
+
+	/* Frees each unused frame, which the VM's allocator took. */
+	for (index = first; index < first + count; index++) {
+		error = kern_pmem_free_uncharged(&frames[index]);
+		if (error != 0)
+			HAL_FATAL("tmpfs frame free failed");
+	}
+}
+
 /*
  * Copies one write step into the file.
  *
- * A page the file lacks takes the next of the step's frames.  The copy
- * stops at a hole with no frame left, or when the page index cannot grow
- * (error).  Publishes every completed prefix in the file size, stores how
- * many frames went into the file in used, and reports the bytes copied.
- * The caller holds inode->i_lock.
+ * A page the file lacks takes the next of the step's frames, and one of the
+ * step's charges unless it was reserved.  The copy stops at a hole with no
+ * frame left, at an unreserved hole with no charge left, or when the page
+ * index cannot grow (error).  Publishes every completed prefix in the file
+ * size, stores how many frames went into the file in used and how many
+ * charges in charged_used, and reports the bytes copied.  The caller holds
+ * inode->i_lock.
  */
 static size_t
 fill_chunk(
@@ -2572,7 +2709,9 @@ fill_chunk(
 	size_t length,
 	struct kern_pmem *frames,
 	size_t frame_count,
+	size_t charged,
 	size_t *used,
+	size_t *charged_used,
 	int *error)
 {
 	uint8_t *data;
@@ -2581,11 +2720,14 @@ fill_chunk(
 	size_t count;
 	size_t done;
 	size_t frames_used;
+	size_t charges_used;
+	int reserved;
 	int insert_error;
 
-	/* Nothing is copied, no frame used and nothing has failed yet. */
+	/* Nothing is copied, no frame or charge used and nothing has failed yet. */
 	done = 0;
 	frames_used = 0;
+	charges_used = 0;
 	*error = 0;
 
 	/* Copies page by page. */
@@ -2602,12 +2744,21 @@ fill_chunk(
 			if (frames_used == frame_count)
 				break;
 
+			/* A hole nobody reserved also needs a charge of this step. */
+			reserved = tmpfs_pages_reserved(&node->pages, index);
+			if (reserved == 0 && charges_used == charged)
+				break;
+
 			/* The frame becomes the file's page at this number. */
 			insert_error = tmpfs_pages_insert(&node->pages, index, frames[frames_used].paddr);
 			if (insert_error != 0) {
 				*error = insert_error;
 				break;
 			}
+
+			/* A reservation brought its own charge. */
+			if (reserved == 0)
+				charges_used++;
 
 			/* The page's bytes are the frame's. */
 			data = kern_pmem_to_kernel(frames[frames_used].paddr);
@@ -2626,7 +2777,8 @@ fill_chunk(
 			inode->i_size = (off_t)(offset + done);
 	}
 
-	/* Succeeded or stopped: the bytes copied and the frames used. */
+	/* Succeeded or stopped: the bytes copied, and the frames and charges used. */
 	*used = frames_used;
+	*charged_used = charges_used;
 	return done;
 }
