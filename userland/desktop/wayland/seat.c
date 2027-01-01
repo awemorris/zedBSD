@@ -894,7 +894,6 @@ kwl_seat_button_deliver(
 
 	/* A delivered press authorizes requests from this live client's actual button, which start where it was pressed. */
 	if (state != 0U) {
-		target->client->pressed_ms = kwl_milliseconds();
 		kwl_key_ask_pressed(target);
 		server->press_serial = serial;
 		server->press_surface = target;
@@ -1590,10 +1589,6 @@ kwl_seat_key_deliver(
 	/* A key without focus reaches nobody. */
 	if (server->focus == NULL)
 		return;
-
-	/* A key pressed in the client's window is the person's (admin-ask.c asks again after it). */
-	if (state != 0U)
-		server->focus->client->pressed_ms = kwl_milliseconds();
 
 	/* The key event carries a new serial, the time, the evdev key code and the state. */
 	words[0] = kwl_next_serial(server);

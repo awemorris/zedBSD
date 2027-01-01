@@ -1228,7 +1228,7 @@ struct kwl_client {
 	unsigned admin_lent;
 	/*
 	 * When the person last pressed a button, a key or a finger in one of
-	 * the client's windows (0: never): an admin dialog the person said no
+	 * the client's windows (kwl_key_ask_pressed; 0: never): an admin dialog the person said no
 	 * to is not shown again for a while unless they pressed there since
 	 * (admin-ask.c).
 	 */
