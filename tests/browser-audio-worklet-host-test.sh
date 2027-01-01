@@ -107,6 +107,7 @@ registerProcessor('hi', class extends AudioWorkletProcessor {
   constructor(o) {
     super();
     this.port.onmessage = (e) => this.port.postMessage(['echo', e.data]);
+    this.port.onmessageerror = () => this.port.postMessage('unread');
     this.port.postMessage(['hi', o.processorOptions && o.processorOptions.k]);
   }
 });

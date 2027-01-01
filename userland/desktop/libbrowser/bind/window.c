@@ -5085,7 +5085,8 @@ window_post_message(
  * Queues a message for the target Window, which the sender posts: the event, the timer and the origin are the
  * target's, the options and the ports are read in the realm given (the one whose script asked).  The value and the
  * ports are copied into the target's realm.  Between windows of one origin a primitive that transfers nothing goes as
- * it is, and so does a message that holds what the copy cannot carry.
+ * it is, and so does a message that holds what the copy cannot carry.  A message written that cannot be read back
+ * arrives as a messageerror event with a null value and no port.
  */
 int
 bind_window_post(
@@ -5117,6 +5118,7 @@ bind_window_post(
 	int copied;
 	int may_keep;
 	int kept;
+	int unreadable;
 	int status;
 	unsigned registered;
 	size_t mark;
@@ -5195,6 +5197,7 @@ bind_window_post(
 	copied = !bind_origin_same(&sender->origin, &window->origin) || !bind_origin_same(&bind_window_of(realm)->origin, &window->origin);
 	may_keep = 0;
 	kept = 0;
+	unreadable = 0;
 	if (!copied) {
 		status = window_message_needs_copy(realm, message, list, &copied);
 		if (status != 0)
@@ -5214,13 +5217,22 @@ bind_window_post(
 
 		/*
 		 * A kept message goes on as one that was never copied.  Else the copy is read at once, into the target's realm:
-		 * what fails there drops the message and is not the sender's to hear of.
+		 * what fails there is not the sender's to hear of.
 		 */
 		copied = !kept;
 		if (copied) {
 			status = bind_remote_read(window, &tape, &roots[4], &message, &message_ports);
-			if (status != 0 || roots[4] == NULL)
+			if (status != 0)
 				goto cleanup;
+
+			/* A window that went while the value was read hears nothing; one still here is told that it could not be read. */
+			if (roots[4] == NULL) {
+				if (window->detached)
+					goto cleanup;
+				message = VM_VALUE_NULL;
+				message_ports = VM_VALUE_NULL;
+				unreadable = 1;
+			}
 		}
 	} else if (!allowed) {
 		status = 0;
@@ -5233,8 +5245,8 @@ bind_window_post(
 	}
 	roots[1] = &origin->cell;
 
-	/* The message event carries the value in this realm and names this page as its source. */
-	type = vm_atom_from_ascii(realm->heap, "message");
+	/* The message event carries the value in this realm and names this page as its source; a messageerror carries no value. */
+	type = vm_atom_from_ascii(realm->heap, unreadable ? "messageerror" : "message");
 	if (type == NULL) {
 		status = ENOMEM;
 		goto cleanup;

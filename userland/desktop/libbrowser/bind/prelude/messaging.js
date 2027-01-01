@@ -11,7 +11,7 @@
   // The message event and what keeps the queues of the ports, taken before a page can replace them.
   var MESSAGE_EVENT = g.MessageEvent;
   var PORT_PUSH = UNCURRY(Array.prototype.push), PORT_SHIFT = UNCURRY(Array.prototype.shift),
-      PORT_MAP_FOR_EACH = UNCURRY(Map.prototype.forEach), PORT_ITERATOR = Symbol.iterator;
+      PORT_MAP_FOR_EACH = UNCURRY(Map.prototype.forEach), PORT_ITERATOR = Symbol.iterator, PORT_FREEZE = Object.freeze;
   // Whether a value is the same as its copy: a primitive other than a symbol, which cannot be cloned.
   function isOwnCopy(x) {
     var type;
@@ -39,9 +39,10 @@
           if (s.sink !== null) s.sink.note(item.note);
           continue;
         }
-        // A message that could not be written or read only takes its place in the order, told to a sink as an error.
+        // A message that could not be written or read takes its place in the order as an error: a sink is told, and a page's port hears a messageerror.
         if (item.failed) {
           if (s.sink !== null) s.sink.failed();
+          else fireOwn(port, new MESSAGE_EVENT('messageerror', { __proto__: null, ports: PORT_FREEZE([]) }), 'messageerror');
           continue;
         }
         // A port that stands for a worker's end hands the message to its sink rather than firing at itself (the sink throws nothing).
@@ -64,6 +65,18 @@
     s.id = id; s.next = next;
     MAP_SET(remotePorts, id, p);
     return p;
+  }
+  // Sets a port's message or messageerror handler to a function, in the record kept for that type (null before the first set),
+  // and gives the record.  The handler is a listener of the event, put in the order of the listeners when it is first set.
+  function portHandler(port, h, type, f) {
+    if (h === null) h = { f: null, t: null, l: false };
+    h.f = typeof f === 'function' ? f : null;
+    h.t = h.f !== null ? native.incumbent() : null;
+    if (h.f !== null && !h.l) {
+      h.l = true;
+      EVENT_TARGET_ADD(port, type, function (e) { if (typeof h.f === 'function') native.callAs(h.t, h.f, port, e); });
+    }
+    return h;
   }
   function portStart(port) {
     var s = stateOf(port);
@@ -125,7 +138,11 @@
       move = ids[1];
       // What waited in this port goes on to its new home first.
       for (i = 0; i < queued.length; i++) {
-        try { native.portPost(move ^ 1, queued[i].data, queued[i].ports); } catch (e) { /* a message that cannot be sent is lost */ }
+        try {
+          // A message that could not be read stays one that cannot be.
+          if (queued[i].failed) native.portPost(move ^ 1, undefined, undefined, undefined, undefined, true);
+          else native.portPost(move ^ 1, queued[i].data, queued[i].ports);
+        } catch (e) { /* a message that cannot be sent is lost */ }
       }
     }
     return move;
@@ -141,31 +158,29 @@
       super();
       // peer: the other port of the pair (null once it crosses agents); id: the number of the end this port is, once it crosses agents
       // (0: its pair is in this heap); neutered: whether it was transferred; next: the number of the next message of the end to put in
-      // the queue; early: the messages that arrived before it (number -> message); handler: the onmessage handler, { f: the function,
-      // t: native.incumbent() of the script that set it, l: whether the listener is put }; sink: what a hidden port of a worker
+      // the queue; early: the messages that arrived before it (number -> message); handler and errorHandler: the onmessage and
+      // onmessageerror handlers, { f: the function, t: native.incumbent() of the script that set it, l: whether the listener is put };
+      // sink: what a hidden port of a worker
       // hands its messages to, { message(data, ports), failed(), note(what) }, or null for a port of the page's.
       this.#state = {
         peer: null, open: true, started: false, pending: false, queue: [], id: 0, neutered: false,
-        next: 1, early: null, handler: null, onmessageerror: null, sink: null
+        next: 1, early: null, handler: null, errorHandler: null, sink: null
       };
     }
     get onmessage() { var h = this.#state.handler; return h ? h.f : null; }
     set onmessage(f) {
-      var self = this, s = this.#state, h = s.handler;
-      if (h === null) { h = { f: null, t: null, l: false }; s.handler = h; }
-      h.f = typeof f === 'function' ? f : null;
-      h.t = h.f !== null ? native.incumbent() : null;
-      // The handler is a listener of the message event, put in the order of the listeners when it is first set.
-      if (h.f !== null && !h.l) {
-        h.l = true;
-        EVENT_TARGET_ADD(this, 'message', function (e) { var c = s.handler; if (c && typeof c.f === 'function') native.callAs(c.t, c.f, self, e); });
-      }
+      var s = this.#state;
+      s.handler = portHandler(this, s.handler, 'message', f);
       portStart(this);
     }
-    get onmessageerror() { return this.#state.onmessageerror; }
-    set onmessageerror(f) { this.#state.onmessageerror = typeof f === 'function' ? f : null; }
+    get onmessageerror() { var h = this.#state.errorHandler; return h ? h.f : null; }
+    // Unlike onmessage, this does not start the port.
+    set onmessageerror(f) {
+      var s = this.#state;
+      s.errorHandler = portHandler(this, s.errorHandler, 'messageerror', f);
+    }
     postMessage(data, transfer = undefined) {
-      var s = this.#state, ports = [], own = false, peer = s.peer, doomed = false, copied, item, i;
+      var s = this.#state, ports = [], own = false, failed = false, peer = s.peer, doomed = false, copied, item, i;
       if (arguments.length === 0)
         throw new TypeError("Failed to execute 'postMessage' on 'MessagePort': 1 argument required, but only 0 present.");
       // The transfer list (an array, or the options' transfer).
@@ -182,14 +197,20 @@
         if (ports.length !== 0 || !isOwnCopy(data)) {
           copied = native.portCopy(data, ports.length !== 0 ? ports : null, this);
           if (copied === undefined) return;
-          if (copied !== null) { data = copied[0]; transfer = copied[1]; own = true; }
+          // A message that was written and cannot be read back arrives as a messageerror, with no value and no port.
+          if (copied === false) { data = null; transfer = []; failed = true; }
+          else if (copied !== null) { data = copied[0]; transfer = copied[1]; own = true; }
         }
         // The ports made for a message that goes nowhere are closed.
         if (doomed) { dropItem({ ports: transfer, own: own }); return; }
       }
       // An end of a pair that crosses agents (which the copy may have made of this port) sends over the embedder's registry.
-      if (s.id !== 0) { native.portPost(s.id, data, transfer, this); return; }
-      item = { data: data, ports: transfer, own: own };
+      if (s.id !== 0) {
+        if (failed) native.portPost(s.id, undefined, undefined, undefined, undefined, true);
+        else native.portPost(s.id, data, transfer, this);
+        return;
+      }
+      item = { data: data, ports: transfer, own: own, failed: failed };
       // A port that was closed receives nothing, so the ports made for the message are closed.
       if (!s.peer || (own && !stateOf(s.peer).open)) { dropItem(item); return; }
       PORT_PUSH(stateOf(s.peer).queue, item);
