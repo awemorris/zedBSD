@@ -34,6 +34,8 @@
  *   flush-skip-disk   a failure that says nothing of the bytes skips the disk
  *   flush-other-disk  a disk past the time for failures does not hold another
  *   flush-other-failed  another disk's failed line keeps its place then
+ *   flush-hold        a pass holds the dirty list's lock for a bounded run of lines
+ *   flush-hold-gone   lines that go between two such runs leave the walk sound
  *   spacing           a failure counts five seconds after the last counted one
  *   line-budget       slow bad metadata lines and a good one behind them
  *   edge-adjacent     the good blocks next to a bad one are written
@@ -276,6 +278,9 @@ static void scenario_flush_younger(void);
 static void scenario_flush_skip_disk(void);
 static void scenario_flush_other_disk(void);
 static void scenario_flush_other_failed(void);
+static void scenario_flush_hold(void);
+static void drop_walked_lines(void);
+static void scenario_flush_hold_gone(void);
 static void scenario_spacing(void);
 static void scenario_line_budget(void);
 static void scenario_edge_adjacent(void);
@@ -540,6 +545,8 @@ static const struct scenario scenarios[] = {
 	{ "flush-skip-disk", scenario_flush_skip_disk },
 	{ "flush-other-disk", scenario_flush_other_disk },
 	{ "flush-other-failed", scenario_flush_other_failed },
+	{ "flush-hold", scenario_flush_hold },
+	{ "flush-hold-gone", scenario_flush_hold_gone },
 	{ "spacing", scenario_spacing },
 	{ "line-budget", scenario_line_budget },
 	{ "edge-adjacent", scenario_edge_adjacent },
@@ -1134,6 +1141,113 @@ scenario_flush_other_failed(void)
 	pass_time(5000);
 	flusher_pass();
 	CHECK(write_log[before % TEST_WRITE_LOG] == far);
+}
+
+/*
+ * Many lines of a disk that a pass leaves: the pass moves them all to the end
+ * of the dirty list, but only 256 under one hold of its lock, and the next
+ * pass begins with the first line not tried.
+ */
+static void
+scenario_flush_hold(void)
+{
+	unsigned n;
+	unsigned before;
+	unsigned tried;
+
+	/* Seven hundred bad lines ahead of thirteen hundred good ones. */
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	for (n = 0; n < 2000; n++) {
+		put_block(TEST_LINE + n * TEST_LINE_BLOCKS, 0, (uint8_t)(n % 200 + 1));
+		if (n < 700)
+			bad(TEST_LINE + n * TEST_LINE_BLOCKS, 1);
+	}
+
+	/* The bad ones use the time for failures before the last of them. */
+	fail_cost = 20;
+	pass_time(5000);
+	hold_ticks_most = 0;
+	before = write_requests;
+	flusher_pass();
+	tried = write_requests - before;
+	CHECK(tried > 300 && tried < 700);
+	CHECK(image_byte(TEST_LINE + 1999 * TEST_LINE_BLOCKS) == 0);
+	printf("the longest hold moved %u lines\n", hold_ticks_most);
+	CHECK(hold_ticks_most <= 256);
+
+	/* The next pass goes on at the first line not tried, which takes all of its time. */
+	fail_cost = 20000;
+	pass_time(5000);
+	before = write_requests;
+	flusher_pass();
+	CHECK(write_requests == before + 1);
+	CHECK(write_log[before % TEST_WRITE_LOG] == TEST_LINE + tried * TEST_LINE_BLOCKS);
+
+	/* With quick failures the good ones are all written. */
+	fail_cost = 0;
+	pass_time(5000);
+	flusher_pass();
+	for (n = 700; n < 2000; n++)
+		CHECK(image_byte(TEST_LINE + n * TEST_LINE_BLOCKS) == n % 200 + 1);
+	CHECK(hold_ticks_most <= 256);
+}
+
+/* Drops the lines the walk of scenario_flush_hold_gone() stands at and ends at. */
+static void
+drop_walked_lines(void)
+{
+	CHECK(buf_invalidate(volume_disk, TEST_LINE + 250 * TEST_LINE_BLOCKS,
+	    20 * TEST_LINE_BLOCKS, BUF_INVALIDATE_DISCARD) == 0);
+	CHECK(buf_invalidate(volume_disk, TEST_LINE + 690 * TEST_LINE_BLOCKS,
+	    10 * TEST_LINE_BLOCKS, BUF_INVALIDATE_DISCARD) == 0);
+}
+
+/*
+ * The pass lets the lock go while it moves the failed lines behind the
+ * others.  The line it would go to next and the last one it would go to are
+ * dropped then; it moves the rest, and the next pass begins with the first
+ * line not tried.
+ */
+static void
+scenario_flush_hold_gone(void)
+{
+	unsigned n;
+	unsigned before;
+	unsigned tried;
+
+	/* Fewer than 256 lines are left not tried, so the first long hold is among the failed ones. */
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	for (n = 0; n < 700; n++) {
+		put_block(TEST_LINE + n * TEST_LINE_BLOCKS, 0, (uint8_t)(n % 200 + 1));
+		if (n < 600)
+			bad(TEST_LINE + n * TEST_LINE_BLOCKS, 1);
+	}
+	fail_cost = 20;
+	pass_time(5000);
+	before = write_requests;
+	hold_hook_ticks = 256;
+	hold_hook = drop_walked_lines;
+	flusher_pass();
+	tried = write_requests - before;
+	CHECK(tried > 450 && tried < 600);
+	CHECK(hold_hook == NULL);
+
+	/* The next pass goes on at the first line not tried, which takes all of its time. */
+	fail_cost = 20000;
+	pass_time(5000);
+	before = write_requests;
+	flusher_pass();
+	CHECK(write_requests == before + 1);
+	CHECK(write_log[before % TEST_WRITE_LOG] == TEST_LINE + tried * TEST_LINE_BLOCKS);
+
+	/* The good lines are written, but for those dropped. */
+	fail_cost = 0;
+	pass_time(5000);
+	flusher_pass();
+	for (n = 600; n < 690; n++)
+		CHECK(image_byte(TEST_LINE + n * TEST_LINE_BLOCKS) == n % 200 + 1);
+	for (n = 690; n < 700; n++)
+		CHECK(image_byte(TEST_LINE + n * TEST_LINE_BLOCKS) == 0);
 }
 
 /*

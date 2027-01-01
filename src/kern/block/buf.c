@@ -119,7 +119,9 @@
  * the device flush to the flusher.  Write-back sends the adjacent dirty
  * lines of a line along with it, as one page list, gathered at most
  * BUF_GATHER_HOLD at a time under the cache lock, and looks at
- * BUF_WRITEBACK_SCAN lines from the oldest for one to start at.
+ * BUF_WRITEBACK_SCAN lines from the oldest for one to start at.  The flusher
+ * goes over at most BUF_DIRTY_HOLD lines of a disk it leaves at a time under
+ * the dirty list's lock, which holds interrupts off.
  */
 #define BUF_FLUSH_INTERVAL	kern_ms_to_ticks(1000U)
 #define BUF_FLUSH_AGE		kern_ms_to_ticks(2000U)
@@ -127,6 +129,7 @@
 #define BUF_DIRTY_SMALL		(UINT64_C(32) * 1024U * 1024U)
 #define BUF_WRITEBACK_SCAN	1024U
 #define BUF_GATHER_HOLD		64U
+#define BUF_DIRTY_HOLD		256U
 
 /* The lines of the largest block of a volume, and one more for a block that begins inside a line. */
 #define BUF_PINNED_LINES	17U
@@ -355,6 +358,16 @@ static struct buf *dirty_head;
  * XXX: 説明を入れる。
  */
 static struct buf *dirty_tail;
+
+/*
+ * The flusher's walk over the dirty list (dirty_requeue_failed()): the next
+ * line it goes to and the last one, or NULL for both when none is under way.
+ * It lets dirty_index_lock go between its steps, so a line that leaves its
+ * place in the list meanwhile moves them (dirty_walk_leave()).
+ * dirty_index_lock guards both; the flusher is the only walker.
+ */
+static struct buf *dirty_walk_next;
+static struct buf *dirty_walk_last;
 
 /*
  * XXX: 説明を入れる。
@@ -731,6 +744,7 @@ static void dirty_clear(struct buf *buffer);
 static void dirty_requeue(struct buf *buffer);
 static void dirty_requeue_failed(struct disk *const *skipped, unsigned count);
 static void dirty_requeue_locked(struct buf *buffer);
+static void dirty_walk_leave(struct buf *buffer);
 static void dirty_unlink_locked(struct buf *buffer);
 static struct buf *dirty_reference(struct disk *disk, uint64_t start, uint64_t end, int reclaim);
 static int dirty_index_before(const struct buf *left, const struct buf *right);
@@ -6235,8 +6249,8 @@ dirty_requeue(
  * Moves every buffer of the count skipped physical disks whose last write
  * failed to the end of the global list, keeping their order, so that they go
  * behind the buffers of those disks not tried yet.  It walks the whole list
- * once with the index guard held, so a pass calls it only when it skipped a
- * disk.
+ * once, BUF_DIRTY_HOLD lines at a time with the index guard held, so a pass
+ * calls it only when it skipped a disk.  Only the flusher calls it.
  */
 static void
 dirty_requeue_failed(
@@ -6244,35 +6258,69 @@ dirty_requeue_failed(
 	unsigned count)
 {
 	struct buf *listed;
-	struct buf *next;
-	struct buf *last;
 	struct disk *leaf;
 	unsigned long irq;
 	unsigned index;
+	unsigned seen;
 
 	irq = spin_lock_irqsave(&dirty_index_lock);
 
 	/* Stops at the tail of now; the buffers moved past it are not met again. */
-	last = dirty_tail;
-	for (listed = dirty_head; listed != NULL; listed = next) {
-		next = listed->b_dirty_next;
-
-		/* The failure flag is read without the buffer's lock: it only orders. */
-		if ((listed->b_flags & BUF_ERROR) != 0) {
-			leaf = readahead_leaf(listed->b_disk);
-			for (index = 0; index < count; index++) {
-				if (skipped[index] == leaf) {
-					dirty_requeue_locked(listed);
-					break;
-				}
-			}
+	dirty_walk_next = dirty_head;
+	dirty_walk_last = dirty_tail;
+	seen = 0;
+	while (dirty_walk_next != NULL) {
+		/* Lets interrupts and the other users of the list in, after enough lines. */
+		if (seen == BUF_DIRTY_HOLD) {
+			spin_unlock_irqrestore(&dirty_index_lock, irq);
+			irq = spin_lock_irqsave(&dirty_index_lock);
+			seen = 0;
+			continue;
 		}
 
-		if (listed == last)
-			break;
+		/* Goes past the line before it may move. */
+		listed = dirty_walk_next;
+		dirty_walk_leave(listed);
+		seen++;
+
+		/* The failure flag is read without the buffer's lock: it only orders. */
+		if ((listed->b_flags & BUF_ERROR) == 0)
+			continue;
+
+		/* Moves the line when its disk is among those skipped. */
+		leaf = readahead_leaf(listed->b_disk);
+		for (index = 0; index < count; index++) {
+			if (skipped[index] == leaf) {
+				dirty_requeue_locked(listed);
+				break;
+			}
+		}
 	}
 
 	spin_unlock_irqrestore(&dirty_index_lock, irq);
+}
+
+/*
+ * Takes the flusher's walk off a line that is about to leave its place in the
+ * list, with the index guard held: the walk goes on at the line behind it, or
+ * ends one line earlier, and is over when the line was all that was left.
+ */
+static void
+dirty_walk_leave(
+	struct buf *buffer)
+{
+	/* The only line left ends the walk. */
+	if (buffer == dirty_walk_next && buffer == dirty_walk_last) {
+		dirty_walk_next = NULL;
+		dirty_walk_last = NULL;
+		return;
+	}
+
+	/* The next line, or else the last one, gives way to its neighbour inside the walk. */
+	if (buffer == dirty_walk_next)
+		dirty_walk_next = buffer->b_dirty_next;
+	else if (buffer == dirty_walk_last)
+		dirty_walk_last = buffer->b_dirty_previous;
 }
 
 /* Moves a linked buffer to the end of the global list, with the index guard held. */
@@ -6287,6 +6335,9 @@ dirty_requeue_locked(
 	buffer->b_dirty_tick = sched_ticks();
 	if (buffer == dirty_tail)
 		return;
+
+	/* A walk of the list that stands at it goes on past it. */
+	dirty_walk_leave(buffer);
 
 	/* Unlinks it, which leaves a buffer behind it to be the next one. */
 	if (buffer->b_dirty_previous != NULL)
@@ -6310,6 +6361,9 @@ dirty_unlink_locked(
 	/* Clean or never-published buffers have no membership to remove. */
 	if (!buffer->b_dirty_linked)
 		return;
+
+	/* A walk of the list that stands at it goes on past it. */
+	dirty_walk_leave(buffer);
 
 	/* Repairs the global age list before clearing the descriptor links. */
 	if (buffer->b_dirty_previous != NULL)
@@ -7936,7 +7990,9 @@ flusher(
  * Takes a reference to the oldest dirty buffer a journal does not pin,
  * when it has been dirty since the cutoff tick or earlier.  A buffer of one
  * of the count skipped physical disks met on the way goes to the end of the
- * list, so that it is met only once.
+ * list, so that it is met only once.  After BUF_DIRTY_HOLD such buffers the
+ * index guard is let go for a moment and the walk starts again at the head,
+ * where none of them is any more.
  */
 static struct buf *
 oldest_aged(
@@ -7949,6 +8005,7 @@ oldest_aged(
 	struct disk *leaf;
 	unsigned long irq;
 	unsigned index;
+	unsigned moved;
 
 	/*
 	 * Walks the dirty list, which is in the order buffers became dirty,
@@ -7957,6 +8014,7 @@ oldest_aged(
 	irq = spin_lock_irqsave(&dirty_index_lock);
 
 	candidate = dirty_head;
+	moved = 0;
 	while (candidate != NULL && candidate->b_dirty_tick <= cutoff) {
 		next = candidate->b_dirty_next;
 		if (!candidate->b_journal_pin) {
@@ -7972,8 +8030,17 @@ oldest_aged(
 				break;
 
 			dirty_requeue_locked(candidate);
+			moved++;
 		}
 		candidate = next;
+
+		/* Lets interrupts and the other users of the list in, after enough moves. */
+		if (moved == BUF_DIRTY_HOLD) {
+			spin_unlock_irqrestore(&dirty_index_lock, irq);
+			irq = spin_lock_irqsave(&dirty_index_lock);
+			candidate = dirty_head;
+			moved = 0;
+		}
 	}
 
 	/* Holds a buffer old enough to write; a younger one is not taken. */
