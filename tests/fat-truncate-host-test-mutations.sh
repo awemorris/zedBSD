@@ -167,6 +167,31 @@ mutate M24 '			 * freed, so that no record names a free cluster.
 			(void)fat_raw_free_chain(fat, old_first == 0 ? state->first_cluster : 0);'
 # M25: a volume that stops because a change could not be taken back is not logged.
 mutate M25 'fat_stop_locked(filesystem, "a change of the volume'"'"'s own sectors could not be taken back", rollback);' 'filesystem->read_only = 1;'
+# M26: new clusters are linked before the bytes of the write are on the disk.
+mutate M26 '	error = fat_disk_sync(filesystem);
+	if (error != 0) {
+		return error;
+	}
+
+	fat_engine_invalidate(filesystem);' '	error = 0;
+	fat_engine_invalidate(filesystem);'
+# M27: what a write leaves of its new clusters keeps the bytes of a former owner.
+mutate M27 '	if (input_sectors != sectors) {' '	if (input_sectors == 0U) {'
+# M28: the bytes that new clusters took are written again.
+mutate M28 '	*filled = fat_raw_run_filled(input, length, count * cluster_bytes);' '	*filled = 0;'
+# M29: each run of new clusters that do not follow each other takes the first bytes.
+mutate M29 '		skipped = n * cluster_bytes;' '		skipped = 0;'
+# M30: a write at the end of a full chain takes one cluster first.
+mutate M30 '		   position / cluster_bytes == cursor->index + 1U) {' '		   position / cluster_bytes == UINT32_MAX) {'
+# M31: the proof of a chain does not outlive the growth of its file.
+mutate M31 '		if (result == 0 && ended) {' '		if (0) {'
+# M32: the proof keeps the last cluster the chain had before it grew.
+mutate M32 '			last = cursor.cluster;
+		}' '		}'
+# M33: a growth that ends with a cluster leaves the write in the one before it.
+mutate M33 '		if (run_filled < cluster_bytes)
+			break;' '		if (run_filled <= cluster_bytes)
+			break;'
 
 echo "fat-truncate-host-test-mutations: $((n - survived)) of $n killed"
 [ "$survived" -eq 0 ]

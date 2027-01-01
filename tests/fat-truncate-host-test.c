@@ -47,6 +47,14 @@
  * What a rename moves is never lost where nothing is replaced; there two names
  * can still be left on one chain.  With -v the counts of each case are printed.
  *
+ * A file that writes make longer is looked at too: how many requests and how
+ * many looks at the table one write costs, also in a long file, that no sector
+ * of the file is written twice, and what a cut in the middle leaves, where a
+ * cluster is never linked before it holds the bytes of the write.  Writes at a
+ * failing disk leave the file as it was, and the next one goes on from there.
+ * A run of mixed writes, truncates and reads on two files is compared with a
+ * copy in memory, on a volume whose free clusters hold old bytes.
+ *
  * A name is also looked up, removed and renamed in other spellings than the
  * one it was made with, on a volume with two names that differ in case alone
  * too, where a third spelling must not reach either file.  A rename that only
@@ -158,6 +166,9 @@ static int verbose;
 /* How many times the driver has logged that a volume takes no more writes. */
 static unsigned stop_reports;
 
+/* How many entries of the table the driver has looked up. */
+static uint64_t chain_steps;
+
 /* What is tested now, and how many checks did not hold. */
 static const char *width;
 static unsigned failures;
@@ -190,7 +201,7 @@ must(const char *what, int error)
 void clock_realtime(time_t *seconds, long *nanoseconds) { *seconds = NOW; *nanoseconds = 0; }
 int disk_media_status(const struct disk *disk) { (void)disk; return 0; }
 int disk_sector_supported(const struct disk *disk) { (void)disk; return 0; }
-void io_stats_record(unsigned kind, uint64_t bytes) { (void)kind; (void)bytes; }
+void io_stats_record(unsigned kind, uint64_t bytes) { (void)bytes; chain_steps += kind == IO_FAT_CHAIN_STEP; }
 void *kern_malloc(size_t size) { return malloc(size); }
 void kern_free(void *memory) { free(memory); }
 void kern_logf(const char *format, ...) { stop_reports += strstr(format, "the volume refuses writes until") != NULL; }
@@ -2402,6 +2413,531 @@ test_name_case_twins(const struct layout *layout)
 	check_number("twins: found again", stored_size("TWIN.BIN"), 100U);
 }
 
+/* The byte the free clusters of a volume hold before the cases that grow files. */
+#define STALE 0xeeU
+
+/* The first sector of a volume's clusters. */
+static uint32_t
+data_start(const struct layout *layout)
+{
+	return layout->reserved + 2U * layout->fat_sectors + layout->root_entries * 32U / 512U;
+}
+
+/* Makes an empty volume whose free clusters hold old bytes, and mounts it. */
+static void
+format_stale(const struct layout *layout)
+{
+	uint32_t first;
+
+	if (mounted != NULL)
+		unmount_volume(mounted);
+	format(layout);
+	first = data_start(layout) + (layout->fat32 ? layout->sectors_per_cluster : 0U);
+	memset(image + first * 512U, STALE, (size_t)(layout->sectors - first) * 512U);
+	mounted = mount_volume();
+}
+
+/* Writes bytes at an offset of a file, and answers what the driver did. */
+static ssize_t
+write_at(struct file *file, const uint8_t *bytes, size_t length, size_t offset)
+{
+	struct io_context context;
+
+	memset(&context, 0, sizeof(context));
+	return file->f_ops->pwrite_internal(file, bytes, length, (off_t)offset, 0, NULL, &context);
+}
+
+/* Fills a buffer with the pattern of a file from an offset on. */
+static void
+fill_pattern(uint8_t *bytes, size_t length, size_t offset)
+{
+	size_t i;
+
+	for (i = 0; i < length; i++)
+		bytes[i] = pattern(offset + i);
+}
+
+/* Counts the sectors of files that the recorded writes wrote more than once. */
+static unsigned
+written_twice(const struct layout *layout)
+{
+	uint8_t *seen;
+	unsigned twice;
+	unsigned i;
+
+	seen = calloc(layout->sectors, 1U);
+	if (seen == NULL)
+		must("the sectors' memory", ENOMEM);
+	twice = 0;
+	for (i = 0; i < event_count; i++) {
+		if (!events[i].flush && events[i].sector >= data_start(layout))
+			twice += seen[events[i].sector]++ != 0;
+	}
+	free(seen);
+	return twice;
+}
+
+/*
+ * Counts what appends of one length cost at two lengths of a file: the
+ * requests of the disk, and the entries of the table that are looked up.
+ */
+static void
+growth_cost(const struct layout *layout, const char *name, size_t piece, unsigned requests_most)
+{
+	static const size_t lengths[] = { 256U * 1024U, 6U * 1024U * 1024U };
+	static uint8_t bytes[65536];
+	struct file *file;
+	uint64_t steps_before;
+	uint64_t looks[2];
+	size_t offset;
+	unsigned requests;
+	unsigned twice;
+	unsigned n;
+	unsigned i;
+
+	file = open_file(name, 1);
+	offset = 0;
+	for (n = 0; n < 2; n++) {
+		for (; offset < lengths[n]; offset += sizeof(bytes)) {
+			fill_pattern(bytes, sizeof(bytes), offset);
+			check_number("growth: written", (uint64_t)write_at(file, bytes, sizeof(bytes), offset), sizeof(bytes));
+		}
+		requests = 0;
+		twice = 0;
+		looks[n] = 0;
+		for (i = 0; i < 8; i++) {
+			fill_pattern(bytes, piece, offset);
+			fail_steps(0, 0, 0);
+			event_count = 0;
+			recording = 1;
+			steps_before = chain_steps;
+			check_number("growth: appended", (uint64_t)write_at(file, bytes, piece, offset), piece);
+			recording = 0;
+			looks[n] += chain_steps - steps_before;
+			requests += steps;
+			twice += written_twice(layout);
+			offset += piece;
+		}
+		if (verbose) {
+			printf("%s: 8 appends of %zu bytes at %zu: %u requests, %u sectors of the file written twice, %llu looks at the table\n",
+			    width, piece, lengths[n], requests, twice, (unsigned long long)looks[n]);
+		}
+		if (requests > requests_most)
+			check_number("growth: requests of 8 appends", requests, requests_most);
+		check_number("growth: sectors of the file written twice", twice, 0);
+		offset = (offset + sizeof(bytes) - 1U) / sizeof(bytes) * sizeof(bytes);
+		if (size_of(file->f_inode) != offset)
+			must("fill the gap", truncate_file(file, (off_t)offset));
+	}
+
+	/* A long file's append looks at no more of the table than a short one's. */
+	if (looks[1] > looks[0] + 8U * 16U)
+		check_number("growth: looks at the table in a long file", looks[1], looks[0]);
+	close_file(file);
+}
+
+/* Counts the cost of short and of long appends. */
+static void
+test_growth_cost(const struct layout *layout)
+{
+	format_stale(layout);
+	growth_cost(layout, "short.bin", 4096, layout->fat32 ? 56U : 48U);
+	growth_cost(layout, "long.bin", 65536, layout->fat32 ? 280U : 90U);
+}
+
+/* One file of the mixed run, its two opens and what it is to hold. */
+struct model {
+	const char *name;
+	struct file *files[2];
+	uint8_t *bytes;
+	size_t size;
+};
+
+/* The longest file of the mixed run, and its number of steps. */
+#define MODEL_MOST	(600U * 1024U)
+#define MODEL_STEPS	1500U
+
+/* The next number of a fixed sequence. */
+static uint32_t
+next_number(uint32_t *state)
+{
+	*state = *state * 1664525U + 1013904223U;
+	return *state >> 8;
+}
+
+/* Compares a file with what it is to hold. */
+static void
+check_model(const char *what, const struct model *model, struct file *file)
+{
+	static uint8_t bytes[MODEL_MOST];
+
+	check_number(what, size_of(file->f_inode), model->size);
+	if (model->size == 0)
+		return;
+	check_number(what, (uint64_t)file->f_ops->pread(file, bytes, model->size, 0), model->size);
+	check_number(what, memcmp(bytes, model->bytes, model->size) != 0, 0);
+}
+
+/*
+ * Writes, truncates and reads two files in turn, each through two opens, and
+ * compares them with copies in memory.  Their clusters lie among each other's,
+ * and bad ones lie between the free ones, so that no growth is one run.
+ */
+static void
+test_growth_model(const struct layout *layout)
+{
+	static uint8_t bytes[40000];
+	struct model models[2] = { { .name = "one.bin" }, { .name = "two.bin" } };
+	struct model *model;
+	struct file *file;
+	uint32_t random;
+	uint32_t free_before;
+	uint32_t held_clusters;
+	uint32_t cluster;
+	uint8_t *entry;
+	size_t length;
+	size_t offset;
+	size_t unit;
+	size_t i;
+	unsigned step;
+	unsigned before;
+	unsigned n;
+
+	format_stale(layout);
+	unmount_volume(mounted);
+	for (cluster = 8; cluster < cluster_total(layout) + 2U; cluster += 5U) {
+		for (n = 0; n < 2; n++) {
+			entry = table_bytes(layout, n, cluster);
+			entry[0] = 0xf7;
+			entry[1] = 0xff;
+			if (layout->fat32) {
+				entry[2] = 0xff;
+				entry[3] = 0x0f;
+			}
+		}
+	}
+	mounted = mount_volume();
+
+	unit = cluster_size(layout);
+	free_before = free_clusters(layout, 0);
+	for (n = 0; n < 2; n++) {
+		models[n].files[0] = open_file(models[n].name, 1);
+		models[n].files[1] = open_file(models[n].name, 0);
+		models[n].bytes = calloc(1, MODEL_MOST);
+		if (models[n].bytes == NULL)
+			must("the copy's memory", ENOMEM);
+	}
+
+	before = failures;
+	random = 1;
+	for (step = 0; step < MODEL_STEPS && failures == before; step++) {
+		model = &models[next_number(&random) % 2U];
+		file = model->files[next_number(&random) % 4U == 0];
+		length = next_number(&random) % (next_number(&random) % 3U == 0 ? sizeof(bytes) : 3U * unit) + 1U;
+		if (next_number(&random) % 2U == 0)
+			length = (length + 511U) / 512U * 512U;
+		offset = model->size;
+		switch (next_number(&random) % 16U) {
+		case 0:
+			/* Changes the length. */
+			offset = next_number(&random) % (model->size + 5U * unit);
+			if (next_number(&random) % 2U == 0)
+				offset = offset / unit * unit;
+			must("model: truncate", truncate_file(file, (off_t)offset));
+			if (offset > model->size)
+				memset(model->bytes + model->size, 0, offset - model->size);
+			model->size = offset;
+			continue;
+		case 1:
+			/* Reads, which takes the place the writes go on from. */
+			check_model("model: read", model, file);
+			continue;
+		case 2:
+			/* Leaves a gap. */
+			offset += next_number(&random) % (4U * unit);
+			break;
+		case 3:
+		case 4:
+			/* Writes over what is there, and past it. */
+			offset = next_number(&random) % (model->size + 1U);
+			break;
+		default:
+			break;
+		}
+		if (offset + length > MODEL_MOST) {
+			must("model: empty", truncate_file(file, 0));
+			model->size = 0;
+			continue;
+		}
+		for (i = 0; i < length; i++)
+			bytes[i] = (uint8_t)next_number(&random);
+		check_number("model: written", (uint64_t)write_at(file, bytes, length, offset), length);
+		if (offset > model->size)
+			memset(model->bytes + model->size, 0, offset - model->size);
+		memcpy(model->bytes + offset, bytes, length);
+		if (offset + length > model->size)
+			model->size = offset + length;
+	}
+	if (failures != before)
+		printf("  model, step %u\n", step);
+
+	/* The next mount reads the same, and no cluster is lost. */
+	for (n = 0; n < 2; n++) {
+		close_file(models[n].files[0]);
+		close_file(models[n].files[1]);
+	}
+	must("sync", fat_filesystem_type.sync(mounted));
+	remount_volume();
+	held_clusters = 0;
+	for (n = 0; n < 2; n++) {
+		file = open_file(models[n].name, 0);
+		check_model("model: next mount", &models[n], file);
+		close_file(file);
+		free(models[n].bytes);
+		held_clusters += (uint32_t)((models[n].size + unit - 1U) / unit);
+	}
+	check_number("model: free clusters", free_clusters(layout, 0), free_before - held_clusters);
+	check_number("model: tables differ", memcmp(table_bytes(layout, 0, 0), table_bytes(layout, 1, 0), layout->fat_sectors * 512U) != 0, 0);
+}
+
+/*
+ * Appends to a file while the disk fails at every step in turn.  The file is
+ * then as it was, and the same append works once the disk does.  An append of
+ * its own length may come before on a disk that works, which leaves the place
+ * the failing one goes on from.
+ */
+static void
+failing_growth(const struct layout *layout, size_t stored_before, size_t appended, size_t length)
+{
+	static const unsigned counts[] = { 1, 2, 3, 100000 };
+	static uint8_t bytes[65536];
+	struct file *file;
+	uint8_t *kept;
+	size_t kept_length;
+	size_t unit;
+	size_t old_size;
+	size_t stored;
+	uint32_t wanted_free;
+	unsigned before;
+	unsigned count;
+	unsigned from;
+	unsigned done;
+	ssize_t written;
+	int lands;
+
+	unit = cluster_size(layout);
+	format_stale(layout);
+	old_size = stored_before + appended;
+	prepare(layout, "grow.bin", stored_before);
+	unmount_volume(mounted);
+	kept_length = data_start(layout) * 512U + 160U * unit;
+	kept = malloc(kept_length);
+	if (kept == NULL)
+		must("the volume's copy", ENOMEM);
+	memcpy(kept, image, kept_length);
+	wanted_free = free_clusters(layout, 0) + (uint32_t)((stored_before + unit - 1U) / unit);
+	wanted_free -= (uint32_t)((old_size + length + unit - 1U) / unit);
+
+	for (count = 0; count < sizeof(counts) / sizeof(counts[0]); count++) {
+		for (lands = 0; lands < 2; lands++) {
+			done = 0;
+			for (from = 1; !done; from++) {
+				before = failures;
+				memcpy(image, kept, kept_length);
+				mounted = mount_volume();
+				file = open_file("grow.bin", 0);
+				stop_reports = 0;
+
+				if (appended != 0) {
+					fill_pattern(bytes, appended, stored_before);
+					check_number("failing growth: written before", (uint64_t)write_at(file, bytes, appended, stored_before), appended);
+					must("sync", fat_filesystem_type.sync(mounted));
+				}
+				fill_pattern(bytes, length, old_size);
+				fail_steps(from, counts[count], lands);
+				written = write_at(file, bytes, length, old_size);
+				if (injected == 0)
+					done = 1;
+				else
+					check_number("failing growth: fails", written < 0, 1);
+				fail_steps(0, 0, 0);
+				if (written < 0) {
+					check_number("failing growth: size", size_of(file->f_inode), old_size);
+					written = write_at(file, bytes, length, old_size);
+				}
+				if (counts[count] == 1)
+					check_number("failing growth: volume stopped", written == -EROFS, 0);
+				check_number("failing growth: stops logged", stop_reports, written == -EROFS);
+
+				/* A volume that takes writes has the whole file, and has lost no cluster. */
+				if (written != -EROFS) {
+					check_number("failing growth: written again", (uint64_t)written, length);
+					(void)file->f_ops->close(file);
+					must("sync", fat_filesystem_type.sync(mounted));
+					check_number("failing growth: free clusters", free_clusters(layout, 0), wanted_free);
+					check_number("failing growth: free clusters, second table", free_clusters(layout, 1), wanted_free);
+				} else {
+					(void)file->f_ops->close(file);
+					(void)fat_filesystem_type.sync(mounted);
+				}
+				inode_release(file->f_inode);
+				free(file);
+				unmount_volume(mounted);
+				mounted = mount_volume();
+				file = open_file("grow.bin", 0);
+				stored = old_size;
+				if (written > 0)
+					stored += length;
+				check_number("failing growth: stored size", size_of(file->f_inode), stored);
+				check_content("failing growth: stored", file, stored, stored);
+				close_file(file);
+				unmount_volume(mounted);
+				if (failures != before)
+					printf("  %zu and %zu, step %u, %u failing, landing %d\n", old_size, length, from, counts[count], lands);
+			}
+		}
+	}
+	free(kept);
+	mounted = NULL;
+}
+
+/* Appends on a failing disk: in a cluster, at the end of one, to nothing, and by several runs. */
+static void
+test_failing_growth(const struct layout *layout)
+{
+	size_t unit;
+
+	unit = cluster_size(layout);
+	failing_growth(layout, unit + 1U, 0, 2U * unit);
+	failing_growth(layout, 2U * unit, 2U * unit, 3U * unit + 700U);
+	failing_growth(layout, 0, 0, 2U * unit + 700U);
+	if (layout->fat32)
+		failing_growth(layout, 1, unit, 40U * unit);
+
+	/* The caller takes a mount down. */
+	format(layout);
+	mounted = mount_volume();
+}
+
+/*
+ * Looks at the chain of the only file of a volume that a cut left: it ends,
+ * and each cluster past the old ones holds the bytes that were written there,
+ * with zeroes after them, and nothing of what it held before.
+ */
+static void
+check_grown_chain(const struct layout *layout, size_t old_size, size_t new_size)
+{
+	const uint8_t *record;
+	const uint8_t *bytes;
+	uint32_t cluster;
+	size_t offset;
+	size_t unit;
+	size_t i;
+	unsigned copy;
+	uint8_t wanted;
+
+	unit = cluster_size(layout);
+	record = image + (size_t)(layout->fat32 ? data_start(layout) : data_start(layout) - layout->root_entries * 32U / 512U) * 512U;
+	while (record[11] == 0x0f)
+		record += 32;
+	for (copy = 0; copy < 2; copy++) {
+		cluster = (uint32_t)record[26] | ((uint32_t)record[27] << 8);
+		for (offset = 0; cluster >= 2U && cluster < end_marker(layout) && offset < new_size + unit; offset += unit) {
+			bytes = image + ((size_t)data_start(layout) + (cluster - 2U) * layout->sectors_per_cluster) * 512U;
+			for (i = 0; i < unit && offset >= old_size; i++) {
+				/* A part of a sector at the end is written after the cluster is linked. */
+				if (offset + i >= new_size / 512U * 512U && offset + i < new_size && bytes[i] == 0)
+					continue;
+				wanted = 0;
+				if (offset + i < new_size)
+					wanted = pattern(offset + i);
+				if (bytes[i] != wanted) {
+					check_number("growth cut: byte of a linked cluster", bytes[i], wanted);
+					return;
+				}
+			}
+			cluster = table_entry(layout, copy, cluster);
+		}
+		check_number("growth cut: the chain ends", cluster >= end_marker(layout), 1);
+	}
+}
+
+/*
+ * Cuts the power in an append after every flush, with none, one, all but one
+ * and all of the writes that came since.
+ */
+static void
+cut_growth(const struct layout *layout, size_t old_size, size_t length)
+{
+	static uint8_t bytes[65536];
+	struct file *file;
+	uint8_t *durable;
+	size_t kept_length;
+	unsigned before;
+	unsigned start;
+	unsigned end;
+	unsigned count;
+	unsigned choice;
+	unsigned i;
+	int lands;
+
+	format_stale(layout);
+	prepare(layout, "GROW.BIN", old_size);
+	kept_length = data_start(layout) * 512U + 160U * cluster_size(layout);
+	durable = malloc(kept_length);
+	if (durable == NULL)
+		must("the volume's copy", ENOMEM);
+	memcpy(durable, image, kept_length);
+	file = open_file("GROW.BIN", 0);
+	fill_pattern(bytes, length, old_size);
+	event_count = 0;
+	recording = 1;
+	check_number("growth cut: written", (uint64_t)write_at(file, bytes, length, old_size), length);
+	recording = 0;
+	close_file(file);
+
+	before = failures;
+	for (start = 0; start < event_count; start = end + 1U) {
+		end = start;
+		while (end < event_count && !events[end].flush)
+			end++;
+		count = end - start;
+
+		/* The choices are none, all, each write alone and each one left out. */
+		for (choice = 0; choice < 2U * count + 2U && failures == before; choice++) {
+			memcpy(image, durable, kept_length);
+			for (i = 0; i < count; i++) {
+				if (choice < 2U)
+					lands = choice == 1U;
+				else
+					lands = ((choice - 2U) / 2U == i) == ((choice & 1U) == 0);
+				if (lands)
+					memcpy(image + events[start + i].sector * 512U, events[start + i].bytes, 512U);
+			}
+			check_grown_chain(layout, (old_size + cluster_size(layout) - 1U) / cluster_size(layout) * cluster_size(layout), old_size + length);
+		}
+		for (i = start; i < end; i++)
+			memcpy(durable + events[i].sector * 512U, events[i].bytes, 512U);
+	}
+	if (failures != before)
+		printf("  cut of %zu and %zu\n", old_size, length);
+	free(durable);
+}
+
+/* Cuts the power in appends of less than a cluster, of a few and of many. */
+static void
+test_growth_cuts(const struct layout *layout)
+{
+	size_t unit;
+
+	unit = cluster_size(layout);
+	cut_growth(layout, unit, 512U);
+	cut_growth(layout, unit + 1U, 4U * unit);
+	cut_growth(layout, 2U * unit, 3U * unit + 700U);
+	cut_growth(layout, 2U * unit, 40U * unit < 65536U ? 40U * unit : 65536U);
+	remount_volume();
+}
+
 int
 main(int argc, char **argv)
 {
@@ -2419,6 +2955,10 @@ main(int argc, char **argv)
 		test_name_case,
 		test_name_respelling,
 		test_name_case_twins,
+		test_growth_cost,
+		test_growth_model,
+		test_failing_growth,
+		test_growth_cuts,
 	};
 	size_t i;
 	size_t n;
