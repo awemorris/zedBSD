@@ -9725,7 +9725,9 @@ script_settle_rounds(
 				wait = due - page->now;
 			if (wait < 0)
 				wait = 0;
-			if (page->loader == NULL && page->frame_loads.count == 0)
+
+			/* Without a loader nothing is on its way from the network: what is left waits for a task of the page (a frame's load event among them). */
+			if (page->loader == NULL)
 				error = script_settle_pause(wait, &elapsed);
 			else
 				error = script_settle_network(page, wait, &elapsed, 0);
