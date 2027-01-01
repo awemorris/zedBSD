@@ -200,6 +200,11 @@ mutate repeat-at-once 's/repeat == NVME_IO_REPEAT_LATER\)\n/repeat == NVME_IO_RE
 mutate repeat-forgotten 's/\t\t\t\t\*repeat = chunk_repeat;/\t\t\t\t(void)chunk_repeat;/' answer-repeated answer-pipeline
 # The tries have no end.
 mutate repeat-unbounded 's/if \(retries >= NVME_IO_TIMEOUT_RETRIES\)/if (retries >= 40U)/' answer-repeated flush-answered
+# The start after a failed suspend does not begin a step of the sleep's watch.
+mutate watch-start 's/its waits are over\. \*\/\n\tkern_sleep_progress\(\);/its waits are over. *\//' watched-suspend
+# A command of a suspend or a resume does not begin one.
+mutate watch-command 's/if \(controller->suspended\)\n\t\tkern_sleep_progress\(\);/if (0)\n\t\tkern_sleep_progress();/' \
+    watched-suspend watched-resume
 
 echo "$((n - survived)) of $n mutations killed"
 if [ "$survived" -ne 0 ]; then

@@ -67,6 +67,9 @@
  *   bridge-zero       the bridge's configuration reads as all zeros
  *   bridge-stuck      the bridge's bus master bit does not clear
  *   bridge-returns    the bridge's bus master bit comes back during the wait
+ *   watched-suspend   a suspend whose bounded waits add up to more than the
+ *                     sleep's watch gives one step
+ *   watched-resume    the same for a resume
  *
  * Build and run it with tests/nvme-lost-controller-host-test.sh.  The last
  * line of a scenario that passes is "NAME: PASS".
@@ -104,6 +107,9 @@ char *strstr(const char *, const char *);
 #define TEST_DO_NOT_RETRY	0x4000U
 #define TEST_REPEAT_TICKS	100U
 #define TEST_COMMAND_PAGES	64U
+
+/* What the sleep's watch gives one step, in ticks of the driver's own limits. */
+#define TEST_WATCH_TICKS	60000U
 
 /* The least time the bus master stays off before an access can count as over. */
 #define TEST_SETTLE_TICKS	100U
@@ -197,6 +203,15 @@ static uint64_t stop_delay;
 static uint64_t start_delay;
 static uint64_t stop_at;
 static uint64_t start_at;
+
+/* Whether the model leaves a shutdown unanswered, how long an admin command takes, and when it is answered. */
+static int shutdown_ignored;
+static uint64_t admin_delay;
+static uint64_t admin_at;
+
+/* When the driver last told the sleep's watch of a step, and the longest time without that. */
+static uint64_t watch_told;
+static uint64_t watch_longest;
 
 /* When another request's slot is given back, and another thread's recovery ends; 0 without one. */
 static uint64_t owner_ends;
@@ -328,6 +343,10 @@ static void scenario_bridge_stuck(void);
 static void scenario_bridge_returns(void);
 static void expect_cut_off(void);
 static void bridge_proves_nothing(enum bridge_kind kind);
+static void scenario_watched_suspend(void);
+static void scenario_watched_resume(void);
+static void make_slow(void);
+static void expect_watched(uint64_t started);
 static void still_shared(void);
 static void expect_recovered(void);
 static void wait_forever(void);
@@ -391,7 +410,9 @@ static const struct scenario scenarios[] = {
 	{ "bridge-gone", scenario_bridge_gone },
 	{ "bridge-zero", scenario_bridge_zero },
 	{ "bridge-stuck", scenario_bridge_stuck },
-	{ "bridge-returns", scenario_bridge_returns }
+	{ "bridge-returns", scenario_bridge_returns },
+	{ "watched-suspend", scenario_watched_suspend },
+	{ "watched-resume", scenario_watched_resume }
 };
 
 /* The name of the scenario that runs, for the line that says it passed. */
@@ -859,6 +880,83 @@ scenario_suspend_sound(void)
 	CHECK(error == 0);
 	CHECK(status_reads == 0);
 	expect_recovered();
+}
+
+/* A suspend that fails and starts a slow controller again tells the watch of its steps. */
+static void
+scenario_watched_suspend(void)
+{
+	uint64_t started;
+	int error;
+
+	setup();
+	publish();
+	make_slow();
+
+	/* An admitted request ends late, the shutdown goes unanswered, and the controller is slow to stop. */
+	controller_state.io_owned++;
+	request_ended = 0;
+	owner_ends = ticks + NVME_COMMAND_TIMEOUT_MS - 1000U;
+	shutdown_ignored = 1;
+	stop_delay = NVME_RESUME_READY_MAX_MS - 1000U;
+	started = ticks;
+	watch_told = ticks;
+	error = nvme_suspend(controller_state.pci);
+	CHECK(error == ETIMEDOUT);
+	expect_watched(started);
+
+	/* The disk works on. */
+	admin_delay = 0;
+	expect_recovered();
+}
+
+/* A resume of a slow controller tells the watch of its steps. */
+static void
+scenario_watched_resume(void)
+{
+	uint64_t started;
+	int error;
+
+	setup();
+	publish();
+	make_slow();
+	error = nvme_suspend(controller_state.pci);
+	CHECK(error == 0);
+
+	/* A reset in D0 left it enabled, so that it is stopped first. */
+	started = ticks;
+	watch_told = ticks;
+	watch_longest = 0;
+	error = nvme_resume(controller_state.pci);
+	CHECK(error == 0);
+	expect_watched(started);
+	admin_delay = 0;
+	expect_recovered();
+}
+
+/* Gives the controller the driver's own limits and makes it use most of each. */
+static void
+make_slow(void)
+{
+	/* The limits the attach takes from a controller that allows itself the most. */
+	controller_state.ready_timeout_ticks = NVME_TIMEOUT_POLICY_MAX_MS;
+	controller_state.resume_timeout_ticks = NVME_RESUME_READY_MAX_MS;
+	controller_state.command_timeout_ticks = NVME_COMMAND_TIMEOUT_MS;
+	stop_delay = NVME_TIMEOUT_POLICY_MAX_MS - 1000U;
+	start_delay = NVME_RESUME_READY_MAX_MS - 1000U;
+	admin_delay = NVME_COMMAND_TIMEOUT_MS - 10000U;
+}
+
+/* Checks that a part of the sleep took longer than the watch gives a step, and that no step of it did. */
+static void
+expect_watched(
+	uint64_t started)
+{
+	CHECK(ticks - started > TEST_WATCH_TICKS);
+
+	/* The end of the part is a step's end too. */
+	kern_sleep_progress();
+	CHECK(watch_longest < TEST_WATCH_TICKS);
 }
 
 /* A suspend that finds the ready bit clear starts the controller again after its accesses. */
@@ -1714,7 +1812,7 @@ model_step(void)
 	}
 
 	/* A normal shutdown asked for completes at once. */
-	if ((*model_register(DRV_NVME_REG_CC) & DRV_NVME_CC_SHN_MASK) != 0U)
+	if ((*model_register(DRV_NVME_REG_CC) & DRV_NVME_CC_SHN_MASK) != 0U && !shutdown_ignored)
 		*model_register(DRV_NVME_REG_CSTS) |= NVME_CSTS_SHST_COMPLETE;
 
 	/* It reaches the queues only while it may master the bus. */
@@ -1724,6 +1822,15 @@ model_step(void)
 	/* Runs the admin commands. */
 	answered = 0;
 	while (model.admin.head != *model_register(DRV_NVME_REG_DOORBELL_BASE)) {
+		/* One that is slow takes its time for each. */
+		if (admin_delay != 0) {
+			if (admin_at == 0)
+				admin_at = ticks + admin_delay;
+			if (ticks < admin_at)
+				break;
+			admin_at = 0;
+		}
+
 		command = &model.admin.submission[model.admin.head];
 		model.admin.head = (model.admin.head + 1U) % model.admin.depth;
 		model_admin(command);
@@ -2393,6 +2500,15 @@ kern_ticks_to_ms(
 	uint64_t amount)
 {
 	return amount;
+}
+
+/* The sleep's watch: keeps the longest time between two steps the driver told of. */
+void
+kern_sleep_progress(void)
+{
+	if (ticks - watch_told > watch_longest)
+		watch_longest = ticks - watch_told;
+	watch_told = ticks;
 }
 
 bool

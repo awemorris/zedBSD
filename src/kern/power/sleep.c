@@ -33,9 +33,11 @@
  * A watchdog watches the sleep too (drv_watchdog_sleep_enter and _leave,
  * kern_sleep_overdue): it keeps counting while the devices suspend and
  * resume, pauses only while the CPUs sleep, and is no longer reloaded once
- * the suspend before the CPUs sleep, or the resume after they wake, takes
- * longer than SLEEP_WATCH_MS, so that a sleep that hangs on the way in or
- * out resets the machine instead of leaving it dark.
+ * one step of the suspend before the CPUs sleep, or of the resume after they
+ * wake, takes longer than SLEEP_WATCH_MS, so that a sleep that hangs on the
+ * way in or out resets the machine instead of leaving it dark.  A step ends
+ * where kern_sleep_progress() is called: before each PCI function, and within
+ * a driver whose waits, each of them bounded, may add up to more than that.
  *
  * The thermal emergency and the sleep exclude each other: a sleep that
  * finds the emergency begun before it freezes the user processes gives up,
@@ -80,9 +82,9 @@
 #define SLEEP_GPE_NONE		0xffffffffU
 
 /*
- * How long the suspend before the CPUs sleep, or the resume after they
- * wake, may take before the watchdog is no longer reloaded.  A slow device
- * takes seconds; a minute is a hang.
+ * How long one step of the suspend before the CPUs sleep, or of the resume
+ * after they wake, may take before the watchdog is no longer reloaded.  A
+ * slow device takes seconds; a minute without progress is a hang.
  */
 #define SLEEP_WATCH_MS		60000U
 
@@ -131,10 +133,10 @@ static volatile unsigned sleep_note;
 static volatile unsigned sleep_battery_note;
 
 /*
- * The tick by which the part of the sleep under way (the suspend before
- * the CPUs sleep, or the resume after they wake) is to be done, or 0 while
- * no such part runs: kern_sleep_overdue() compares the watchdog's time
- * with it.
+ * The tick by which the step under way of the sleep's part (the suspend
+ * before the CPUs sleep, or the resume after they wake) is to be done, or 0
+ * while no such part runs: kern_sleep_overdue() compares the watchdog's time
+ * with it, and kern_sleep_progress() moves it on.
  */
 static volatile uint64_t sleep_watch_deadline;
 
@@ -372,8 +374,8 @@ kern_sleep_note_wake(
 }
 
 /*
- * Reports whether the part of a sleep under way, the suspend before the
- * CPUs sleep or the resume after they wake, has taken longer than
+ * Reports whether the step under way of a sleep's part, the suspend before
+ * the CPUs sleep or the resume after they wake, has taken longer than
  * SLEEP_WATCH_MS by now (a tick count): a watchdog then stops keeping the
  * machine alive.  Returns 1 or 0.
  */
@@ -394,6 +396,29 @@ kern_sleep_overdue(
 
 	/* Succeeded: the part is overdue. */
 	return 1;
+}
+
+/*
+ * Tells the sleep's watch that a step of the suspend or the resume is done
+ * and the next one begins: the next has SLEEP_WATCH_MS from now.  Called
+ * between steps, never from a loop that waits, or a hang would go unseen.
+ * Outside a sleep it does nothing.
+ */
+void
+kern_sleep_progress(
+	void)
+{
+	uint64_t previous;
+	uint64_t next;
+
+	/* No part of a sleep runs. */
+	previous = atomic_u64_load_acquire(&sleep_watch_deadline);
+	if (previous == 0U)
+		return;
+
+	/* Moves the limit on, unless the part ended meanwhile. */
+	next = sched_ticks() + kern_ms_to_ticks(SLEEP_WATCH_MS) + 1U;
+	(void)__atomic_compare_exchange_n(&sleep_watch_deadline, &previous, next, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
 }
 
 /* Starts the limit of a part of the sleep from now, or ends it. */

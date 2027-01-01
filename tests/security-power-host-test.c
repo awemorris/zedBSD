@@ -18,10 +18,12 @@
  * Each scenario is one run of the program, since a finished shutdown cannot
  * be started again.  Without an argument the names are listed.  Built with
  * -DWITHOUT_CHIPS there is no drv_security_*_all(), as in a kernel without a
- * chip's driver, and only sleep, sleep-spurious and shutdown are listed.
+ * chip's driver, and only sleep, sleep-spurious, sleep-watch and shutdown are
+ * listed.
  *
  *   sleep              one sleep and one wake
  *   sleep-spurious     a spurious wake before the real one
+ *   sleep-watch        devices that take long, in steps the watch is told of
  *   sleep-fail-pci     a device refuses to suspend
  *   sleep-fail-lps0    the firmware refuses the low-power entry
  *   sleep-fail-events  the ACPI events cannot be left alone
@@ -106,6 +108,9 @@ static int network_error;
 /* The fake clock, one tick per millisecond. */
 static uint64_t fake_ticks = 1000U;
 
+/* How long a device takes for one step of its suspend or resume, 0 for no time. */
+static uint64_t step_ticks;
+
 /* The suspends made, and the one disk the flush visits. */
 static unsigned suspends;
 static struct disk fake_disk;
@@ -115,6 +120,8 @@ static unsigned count_of(const char *name);
 static unsigned first_of(const char *name);
 static void scenario_sleep(void);
 static void scenario_sleep_spurious(void);
+static void scenario_sleep_watch(void);
+static void device_steps(void);
 static void scenario_shutdown(void);
 #ifndef WITHOUT_CHIPS
 static void scenario_sleep_fail_pci(void);
@@ -134,6 +141,7 @@ static void sleep_fails(const char *device);
 static const struct scenario scenarios[] = {
 	{ "sleep", scenario_sleep },
 	{ "sleep-spurious", scenario_sleep_spurious },
+	{ "sleep-watch", scenario_sleep_watch },
 	{ "shutdown", scenario_shutdown },
 #ifndef WITHOUT_CHIPS
 	{ "sleep-fail-pci", scenario_sleep_fail_pci },
@@ -174,6 +182,46 @@ main(
 
 	/* Succeeded: the names are listed. */
 	return 0;
+}
+
+/*
+ * A device whose steps each stay within the watch's minute is not overdue,
+ * however long all of them take; a step that goes on is, until the sleep ends.
+ */
+static void
+scenario_sleep_watch(void)
+{
+	struct kern_sleep_outcome outcome;
+
+	/* Nothing is overdue before, and a step outside a sleep starts nothing. */
+	kern_sleep_progress();
+	CHECK(!kern_sleep_overdue(fake_ticks + 1000000U));
+
+	/* The suspend and the resume each take two steps of 50 seconds. */
+	step_ticks = 50000U;
+	sleep_once(&outcome);
+	CHECK(outcome.result == 0 && outcome.resume_result == 0);
+	CHECK(!kern_sleep_overdue(fake_ticks + 1000000U));
+}
+
+/* Takes the time of two steps, and looks at the watch after each. */
+static void
+device_steps(void)
+{
+	/* A scenario that is not about the time. */
+	if (step_ticks == 0U)
+		return;
+
+	/* The first step begins where the device's turn does. */
+	kern_sleep_progress();
+	fake_ticks += step_ticks;
+	CHECK(!kern_sleep_overdue(fake_ticks));
+
+	/* The second has a minute of its own, and no more. */
+	kern_sleep_progress();
+	fake_ticks += step_ticks;
+	CHECK(!kern_sleep_overdue(fake_ticks));
+	CHECK(kern_sleep_overdue(fake_ticks + 20000U));
 }
 
 /* Adds one call to the list. */
@@ -716,6 +764,7 @@ drv_pci_suspend_all(
 {
 	*failed = NULL;
 	called("drv_pci_suspend_all");
+	device_steps();
 	return pci_suspend_error;
 }
 
@@ -723,6 +772,7 @@ int
 drv_pci_resume_all(void)
 {
 	called("drv_pci_resume_all");
+	device_steps();
 	return 0;
 }
 

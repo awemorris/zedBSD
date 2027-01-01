@@ -152,8 +152,8 @@ Before the sleep, for each chip, in this order:
 The end of a cancelled command of the driver's own may add 2 seconds to each.
 
 A failure of the chip is written to the log and never stops a sleep or a
-shutdown. All of the times are far below the 60 seconds after which the sleep's
-watch acts.
+shutdown. All of the times are far below the 60 seconds the sleep's watch gives
+one step.
 
 At the shutdown the steps are the same with the state "down", from which there
 is no way back. The chip is then told that its power goes away; a chip that
@@ -491,6 +491,11 @@ watchdog's timeout. The driver first checks that the counter counts (the
 hub's counter needs the ACPI timer, which the power management controller
 can stop, so the driver starts it) and refuses to arm otherwise. The
 counter is halted while the system sleeps to idle and armed again at wake.
+While a sleep begins and ends, the counter is reloaded only as long as each
+step makes progress: one PCI function's suspend or resume, and within the NVMe
+driver each admin command and each start of the controller, has 60 seconds
+(`kern_sleep_progress()`). A device whose waits are bounded but add up to more
+than that is waited for; one that hangs in a step resets the machine.
 
 The boot parameter `watchdog.stop=<seconds>` stops every processor with
 interrupts off after that long once the watchdog is armed, to show on a
