@@ -303,6 +303,9 @@ device_validate(
 	const VkBaseInStructure *chain;
 	const VkPhysicalDeviceVideoDecodeVP9FeaturesKHR *vp9;
 	uint64_t bits;
+	uint64_t met_bits;
+	uint64_t instance_bits;
+	uint32_t version;
 	uint32_t total;
 	uint32_t index;
 	uint32_t earlier;
@@ -491,13 +494,30 @@ device_validate(
 		return VK_ERROR_EXTENSION_NOT_PRESENT;
 
 	/*
+	 * A dependency that became core in Vulkan 1.1 is met by a device of
+	 * that version, so its extensions count as enabled there.  The
+	 * device's own record keeps only what the application named.
+	 *
+	 * Rule referenced: the Vulkan specification, "Extension
+	 * Dependencies" (a dependency promoted to a core version is met by
+	 * that version).
+	 */
+	met_bits = bits;
+	instance_bits = physical->instance->enabled_extensions;
+	version = vulkan_physical_version(physical);
+	if (version >= VK_MAKE_VERSION(1, 1, 0)) {
+		instance_bits |= VULKAN_INSTANCE_PROPERTIES2 | VULKAN_INSTANCE_EXTERNAL_MEMORY | VULKAN_INSTANCE_EXTERNAL_FENCE;
+		met_bits |= VULKAN_DEVICE_EXTERNAL_MEMORY | VULKAN_DEVICE_EXTERNAL_FENCE | VULKAN_DEVICE_MEMORY_REQUIREMENTS2;
+	}
+
+	/*
 	 * Swapchain maintenance depends on the swapchain, on the instance's
 	 * surface maintenance and on its extensible physical-device queries.
 	 */
 	if ((bits & VULKAN_DEVICE_SWAPCHAIN_MAINTENANCE1) &&
 	    (!(bits & VULKAN_DEVICE_SWAPCHAIN) ||
-	     !(physical->instance->enabled_extensions & VULKAN_INSTANCE_SURFACE_MAINTENANCE1) ||
-	     !(physical->instance->enabled_extensions & VULKAN_INSTANCE_PROPERTIES2)))
+	     !(instance_bits & VULKAN_INSTANCE_SURFACE_MAINTENANCE1) ||
+	     !(instance_bits & VULKAN_INSTANCE_PROPERTIES2)))
 		return VK_ERROR_EXTENSION_NOT_PRESENT;
 
 	/* Display control depends on the swapchain and on the instance's surface counters. */
@@ -506,18 +526,18 @@ device_validate(
 	     !(physical->instance->enabled_extensions & VULKAN_INSTANCE_SURFACE_COUNTER)))
 		return VK_ERROR_EXTENSION_NOT_PRESENT;
 
-	/* Vulkan 1.0 external fd extensions retain both their device and instance dependencies. */
-	if ((bits & VULKAN_DEVICE_EXTERNAL_MEMORY_FD) && !(bits & VULKAN_DEVICE_EXTERNAL_MEMORY))
+	/* The external fd extensions have both device and instance dependencies. */
+	if ((bits & VULKAN_DEVICE_EXTERNAL_MEMORY_FD) && !(met_bits & VULKAN_DEVICE_EXTERNAL_MEMORY))
 		return VK_ERROR_EXTENSION_NOT_PRESENT;
-	if ((bits & VULKAN_DEVICE_EXTERNAL_FENCE_FD) && !(bits & VULKAN_DEVICE_EXTERNAL_FENCE))
+	if ((bits & VULKAN_DEVICE_EXTERNAL_FENCE_FD) && !(met_bits & VULKAN_DEVICE_EXTERNAL_FENCE))
 		return VK_ERROR_EXTENSION_NOT_PRESENT;
-	if ((bits & VULKAN_DEVICE_EXTERNAL_MEMORY) && !(physical->instance->enabled_extensions & VULKAN_INSTANCE_EXTERNAL_MEMORY))
+	if ((bits & VULKAN_DEVICE_EXTERNAL_MEMORY) && !(instance_bits & VULKAN_INSTANCE_EXTERNAL_MEMORY))
 		return VK_ERROR_EXTENSION_NOT_PRESENT;
-	if ((bits & VULKAN_DEVICE_EXTERNAL_FENCE) && !(physical->instance->enabled_extensions & VULKAN_INSTANCE_EXTERNAL_FENCE))
+	if ((bits & VULKAN_DEVICE_EXTERNAL_FENCE) && !(instance_bits & VULKAN_INSTANCE_EXTERNAL_FENCE))
 		return VK_ERROR_EXTENSION_NOT_PRESENT;
 
 	/* A dedicated allocation reports its preference through the extensible requirement queries. */
-	if ((bits & VULKAN_DEVICE_DEDICATED_ALLOCATION) && !(bits & VULKAN_DEVICE_MEMORY_REQUIREMENTS2))
+	if ((bits & VULKAN_DEVICE_DEDICATED_ALLOCATION) && !(met_bits & VULKAN_DEVICE_MEMORY_REQUIREMENTS2))
 		return VK_ERROR_EXTENSION_NOT_PRESENT;
 
 	/*
@@ -526,7 +546,7 @@ device_validate(
 	 * one below it: decode H.264, H.265 or VP9, decode queue, video queue,
 	 * then synchronization2.
 	 */
-	if ((bits & VULKAN_DEVICE_SYNCHRONIZATION2) && !(physical->instance->enabled_extensions & VULKAN_INSTANCE_PROPERTIES2))
+	if ((bits & VULKAN_DEVICE_SYNCHRONIZATION2) && !(instance_bits & VULKAN_INSTANCE_PROPERTIES2))
 		return VK_ERROR_EXTENSION_NOT_PRESENT;
 	if ((bits & VULKAN_DEVICE_VIDEO_QUEUE) && !(bits & VULKAN_DEVICE_SYNCHRONIZATION2))
 		return VK_ERROR_EXTENSION_NOT_PRESENT;

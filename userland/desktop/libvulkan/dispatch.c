@@ -93,19 +93,34 @@ vulkan_instance_version(
 }
 
 /*
- * The core version in effect on a logical device: the lower of its
- * instance's and the version its physical device names.
+ * The core version in effect on a logical device: the one its physical
+ * device gives.
  */
 uint32_t
 vulkan_device_version(
 	struct VkDevice_T *device)
 {
-	struct VkPhysicalDevice_T *physical;
+	uint32_t version;
+
+	/* The physical device decides it before the logical device exists. */
+	version = vulkan_physical_version(device->physical);
+
+	/* Succeeded: the device's core version. */
+	return version;
+}
+
+/*
+ * The core version a logical device of a physical device has: the lower of
+ * the instance's and the version the physical device names.
+ */
+uint32_t
+vulkan_physical_version(
+	struct VkPhysicalDevice_T *physical)
+{
 	uint32_t version;
 	uint32_t named;
 
 	/* The instance's version and the physical device's, without its patch. */
-	physical = device->physical;
 	version = vulkan_instance_version(physical->instance);
 	named = VK_MAKE_VERSION(VK_API_VERSION_MAJOR(physical->properties.apiVersion), VK_API_VERSION_MINOR(physical->properties.apiVersion), 0);
 
@@ -113,7 +128,7 @@ vulkan_device_version(
 	if (named < version)
 		version = named;
 
-	/* Succeeded: the device's core version. */
+	/* Succeeded: the core version both allow. */
 	return version;
 }
 

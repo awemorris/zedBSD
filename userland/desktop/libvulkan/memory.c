@@ -107,6 +107,7 @@ vkAllocateMemory(
 	VkExternalMemoryHandleTypeFlags types;
 	VkBool32 dedicated;
 	VkResult status;
+	uint32_t version;
 
 	/* A failed public allocation never publishes an object or consumes an import fd. */
 	if (memory == NULL)
@@ -136,8 +137,11 @@ vkAllocateMemory(
 			dedicated = VK_TRUE;
 	}
 
-	/* A dedicated allocation belongs to its explicitly enabled extension. */
-	if (dedicated && !(owner->enabled_extensions & VULKAN_DEVICE_DEDICATED_ALLOCATION))
+	/* A dedicated allocation belongs to its explicitly enabled extension, or to the core of Vulkan 1.1. */
+	version = vulkan_device_version(owner);
+	if (dedicated &&
+	    version < VK_MAKE_VERSION(1, 1, 0) &&
+	    !(owner->enabled_extensions & VULKAN_DEVICE_DEDICATED_ALLOCATION))
 		return VK_ERROR_EXTENSION_NOT_PRESENT;
 
 	/* An absent export declaration grants no later external fd export. */

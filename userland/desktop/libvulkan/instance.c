@@ -29,7 +29,7 @@ static pthread_once_t instance_wsi_once = PTHREAD_ONCE_INIT;
 static int instance_wsi_error;
 
 static void instance_wsi_prepare(void);
-static VkResult instance_extensions(const VkInstanceCreateInfo *info, uint64_t *enabled);
+static VkResult instance_extensions(const VkInstanceCreateInfo *info, uint32_t version, uint64_t *enabled);
 static VkResult instance_add_context(struct VkInstance_T *instance, const VkInstanceCreateInfo *info, const char *path);
 static VkResult instance_create_remote(struct vulkan_instance_context *link, const VkInstanceCreateInfo *info);
 static VkResult instance_enumerate_remote(struct vulkan_instance_context *link);
@@ -96,7 +96,7 @@ vkCreateInstance(
 		return VK_ERROR_INCOMPATIBLE_DRIVER;
 
 	/* Checks requested local extension and layer names before opening a GPU session. */
-	status = instance_extensions(pCreateInfo, &enabled);
+	status = instance_extensions(pCreateInfo, version, &enabled);
 	if (status != VK_SUCCESS)
 		return status;
 
@@ -719,6 +719,7 @@ vkEnumerateDeviceLayerProperties(
 static VkResult
 instance_extensions(
 	const VkInstanceCreateInfo *info,
+	uint32_t version,
 	uint64_t *enabled)
 {
 	uint64_t bits;
@@ -833,8 +834,10 @@ instance_extensions(
 	if ((bits & VULKAN_INSTANCE_SURFACE_COUNTER) && !(bits & VULKAN_INSTANCE_DISPLAY))
 		return VK_ERROR_EXTENSION_NOT_PRESENT;
 
-	/* Vulkan 1.0 external capabilities depend on the properties2 extension. */
-	if ((bits & (VULKAN_INSTANCE_EXTERNAL_MEMORY | VULKAN_INSTANCE_EXTERNAL_FENCE)) && !(bits & VULKAN_INSTANCE_PROPERTIES2))
+	/* The external capabilities depend on the properties2 extension, which Vulkan 1.1 has in its core. */
+	if (version < VK_MAKE_VERSION(1, 1, 0) &&
+	    (bits & (VULKAN_INSTANCE_EXTERNAL_MEMORY | VULKAN_INSTANCE_EXTERNAL_FENCE)) &&
+	    !(bits & VULKAN_INSTANCE_PROPERTIES2))
 		return VK_ERROR_EXTENSION_NOT_PRESENT;
 
 	/* Publishes the validated enabled-bit snapshot. */
