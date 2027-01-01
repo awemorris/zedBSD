@@ -12,12 +12,15 @@
  * page number through a radix tree.  Every table of the tree is one
  * physical page of entries, and an entry is the physical address of the
  * table or data page below it with the present bit set, or zero for a hole.
+ * An entry of a lowest table may also mark a hole as reserved: its room is
+ * paid for, but it holds no page and reads as zeros.
  * Nothing comes from the kernel heap, so a large file neither fills the
  * fixed heap nor makes a release walk a list (BUG-052), and finding a page
  * costs one step for each level of the tree.
  *
  * The caller owns the data pages it inserts until they are in the tree;
- * from then on the tree frees them when it is truncated past them.
+ * from then on the tree frees them when it is truncated past them.  A
+ * reserved mark goes away the same way, or turns into a data page.
  */
 
 #include "tmpfs-pages.h"
@@ -38,6 +41,12 @@
 #define TMPFS_PAGES_PRESENT ((hal_physaddr_t)1U)
 
 /*
+ * The whole entry of a reserved hole.  It is not present and names no
+ * address, and it is only ever found in a lowest table.
+ */
+#define TMPFS_PAGES_RESERVED ((hal_physaddr_t)2U)
+
+/*
  * The tallest tree.  Six levels of a 512-entry fan-out already cover every
  * page a 64-bit file offset can name; the limit only bounds the walk.
  */
@@ -46,11 +55,14 @@
 static hal_physaddr_t * table_of(hal_physaddr_t entry);
 static uint64_t span_of(unsigned level);
 static int covers(unsigned height, uint64_t index);
+static hal_physaddr_t slot_find(const struct tmpfs_pages *pages, uint64_t index);
+static int slot_make(struct tmpfs_pages *pages, uint64_t index, hal_physaddr_t **slot);
 static int allocate_table(hal_physaddr_t *entry);
 static void free_table_page(hal_physaddr_t entry);
 static void free_data_page(hal_physaddr_t entry);
-static size_t free_subtree(hal_physaddr_t entry, unsigned level);
-static size_t truncate_table(hal_physaddr_t entry, unsigned level, uint64_t base, uint64_t first, int *emptied);
+static void free_leaf(struct tmpfs_pages *pages, hal_physaddr_t entry);
+static size_t free_subtree(struct tmpfs_pages *pages, hal_physaddr_t entry, unsigned level);
+static size_t truncate_table(struct tmpfs_pages *pages, hal_physaddr_t entry, unsigned level, uint64_t base, uint64_t first, int *emptied);
 
 /*
  * Initializes an empty page index.
@@ -62,15 +74,182 @@ tmpfs_pages_init(
 	pages->root = 0;
 	pages->height = 0;
 	pages->count = 0;
+	pages->reserved = 0;
 }
 
 /*
  * Finds the data page that holds a page number.
  *
- * Reports the page through its kernel address, or NULL for a hole.
+ * Reports the page through its kernel address, or NULL for a hole, reserved
+ * or not.
  */
 void *
 tmpfs_pages_lookup(
+	const struct tmpfs_pages *pages,
+	uint64_t index)
+{
+	hal_physaddr_t entry;
+	void *data;
+
+	/* Finds what the lowest table holds for the page number. */
+	entry = slot_find(pages, index);
+
+	/* A hole has no page, and neither has a reserved one. */
+	if (entry == 0)
+		return NULL;
+	if (entry == TMPFS_PAGES_RESERVED)
+		return NULL;
+
+	/* Succeeded: the entry names the data page. */
+	data = table_of(entry);
+	return data;
+}
+
+/*
+ * Inserts a data page at a page number.
+ *
+ * The tree grows taller and allocates the tables on the way as needed.  A
+ * reserved hole takes the page and is no longer reserved.  On failure the
+ * data page stays the caller's, and any table already allocated stays empty
+ * in the tree until it is truncated.
+ */
+int
+tmpfs_pages_insert(
+	struct tmpfs_pages *pages,
+	uint64_t index,
+	hal_physaddr_t data)
+{
+	hal_physaddr_t *slot;
+	int error;
+
+	/* Finds the page number's entry in a lowest table, making the way to it. */
+	error = slot_make(pages, index, &slot);
+	if (error != 0)
+		return error;
+
+	/* Refuses a page number that already has a page. */
+	if (*slot != 0 && *slot != TMPFS_PAGES_RESERVED)
+		return EEXIST;
+
+	/* The room reserved for this page number is now used by its data. */
+	if (*slot == TMPFS_PAGES_RESERVED)
+		pages->reserved--;
+
+	/* The page now belongs to the tree, which counts it. */
+	*slot = data | TMPFS_PAGES_PRESENT;
+	pages->count++;
+
+	/* Succeeded: the page is found by its number. */
+	return 0;
+}
+
+/*
+ * Reports whether a page number is a hole whose room is paid for.
+ */
+int
+tmpfs_pages_reserved(
+	const struct tmpfs_pages *pages,
+	uint64_t index)
+{
+	hal_physaddr_t entry;
+
+	/* Finds what the lowest table holds for the page number. */
+	entry = slot_find(pages, index);
+
+	/* Anything but the reserved mark is not a reservation. */
+	if (entry != TMPFS_PAGES_RESERVED)
+		return 0;
+
+	/* Succeeded: the hole is reserved. */
+	return 1;
+}
+
+/*
+ * Marks a hole as paid for.
+ *
+ * The tree grows taller and allocates the tables on the way as needed.  A
+ * later insert at the page number then needs no table.  EEXIST when the
+ * page number holds a page or is marked already.
+ */
+int
+tmpfs_pages_reserve(
+	struct tmpfs_pages *pages,
+	uint64_t index)
+{
+	hal_physaddr_t *slot;
+	int error;
+
+	/* Finds the page number's entry in a lowest table, making the way to it. */
+	error = slot_make(pages, index, &slot);
+	if (error != 0)
+		return error;
+
+	/* Refuses a page number that is not a plain hole. */
+	if (*slot != 0)
+		return EEXIST;
+
+	/* The mark keeps the room for the page the caller has charged. */
+	*slot = TMPFS_PAGES_RESERVED;
+	pages->reserved++;
+
+	/* Succeeded: the hole is reserved. */
+	return 0;
+}
+
+/*
+ * Frees every data page and reservation at or after a page number.
+ *
+ * Tables left empty are freed too, and a tree left with no entry at all
+ * becomes empty.  Reports the number of pages the caller was charged for
+ * that went (data pages and reservations), which the caller gives back to
+ * its quota.
+ */
+size_t
+tmpfs_pages_truncate(
+	struct tmpfs_pages *pages,
+	uint64_t first)
+{
+	size_t freed;
+	int emptied;
+
+	/* An empty tree has nothing to free. */
+	if (pages->height == 0)
+		return 0;
+
+	/* Frees the pages from the top table down. */
+	emptied = 0;
+	freed = truncate_table(pages, pages->root, pages->height, 0, first, &emptied);
+
+	/* A tree with nothing left in its top table is empty again. */
+	if (emptied) {
+		free_table_page(pages->root);
+		pages->root = 0;
+		pages->height = 0;
+	}
+
+	/* Reports how many charged pages went. */
+	return freed;
+}
+
+/* Returns the kernel address of the page an entry names. */
+static hal_physaddr_t *
+table_of(
+	hal_physaddr_t entry)
+{
+	hal_physaddr_t address;
+	hal_physaddr_t *table;
+
+	/* Strips the present bit and translates through the direct map. */
+	address = entry & ~TMPFS_PAGES_PRESENT;
+	table = kern_pmem_to_kernel(address);
+
+	/* Reports the page's kernel address. */
+	return table;
+}
+
+/* Reports the entry a lowest table holds for a page number, or zero for none. */
+static hal_physaddr_t
+slot_find(
 	const struct tmpfs_pages *pages,
 	uint64_t index)
 {
@@ -80,16 +259,15 @@ tmpfs_pages_lookup(
 	uint64_t slot;
 	unsigned level;
 	int covered;
-	void *data;
 
-	/* An empty tree holds no page. */
+	/* An empty tree holds nothing. */
 	if (pages->height == 0)
-		return NULL;
+		return 0;
 
 	/* A page number past what the tree covers is a hole. */
 	covered = covers(pages->height, index);
 	if (!covered)
-		return NULL;
+		return 0;
 
 	/* Walks down one table a level, the page number's digit choosing the slot. */
 	entry = pages->root;
@@ -100,32 +278,28 @@ tmpfs_pages_lookup(
 		index = index % span;
 		entry = table[slot];
 		if (entry == 0)
-			return NULL;
+			return 0;
 	}
 
-	/* Succeeded: the last entry is the data page. */
-	data = table_of(entry);
-	return data;
+	/* Succeeded: the last entry is the page number's. */
+	return entry;
 }
 
 /*
- * Inserts a data page at a page number.
- *
- * The tree grows taller and allocates the tables on the way as needed.  On
- * failure the data page stays the caller's, and any table already
- * allocated stays empty in the tree until it is truncated.
+ * Reports where a lowest table keeps the entry of a page number, growing the
+ * tree and allocating the tables on the way as needed.
  */
-int
-tmpfs_pages_insert(
+static int
+slot_make(
 	struct tmpfs_pages *pages,
 	uint64_t index,
-	hal_physaddr_t data)
+	hal_physaddr_t **slot)
 {
 	hal_physaddr_t *link;
 	hal_physaddr_t *table;
 	hal_physaddr_t entry;
 	uint64_t span;
-	uint64_t slot;
+	uint64_t digit;
 	unsigned level;
 	int covered;
 	int error;
@@ -162,9 +336,9 @@ tmpfs_pages_insert(
 	for (level = pages->height; level > 1; level--) {
 		table = table_of(*link);
 		span = span_of(level);
-		slot = index / span;
+		digit = index / span;
 		index = index % span;
-		link = &table[slot];
+		link = &table[digit];
 
 		/* A missing table below is allocated empty. */
 		if (*link == 0) {
@@ -174,70 +348,10 @@ tmpfs_pages_insert(
 		}
 	}
 
-	/* Refuses a page number that already has a page. */
+	/* Succeeded: the entry in the lowest table. */
 	table = table_of(*link);
-	if (table[index] != 0)
-		return EEXIST;
-
-	/* The page now belongs to the tree, which counts it. */
-	table[index] = data | TMPFS_PAGES_PRESENT;
-	pages->count++;
-
-	/* Succeeded: the page is found by its number. */
+	*slot = &table[index];
 	return 0;
-}
-
-/*
- * Frees every data page at or after a page number.
- *
- * Tables left empty are freed too, and a tree left with no page at all
- * becomes empty.  Reports the number of data pages freed, which the caller
- * gives back to its quota.
- */
-size_t
-tmpfs_pages_truncate(
-	struct tmpfs_pages *pages,
-	uint64_t first)
-{
-	size_t freed;
-	int emptied;
-
-	/* An empty tree has nothing to free. */
-	if (pages->height == 0)
-		return 0;
-
-	/* Frees the pages from the top table down. */
-	emptied = 0;
-	freed = truncate_table(pages->root, pages->height, 0, first, &emptied);
-
-	/* A tree with nothing left in its top table is empty again. */
-	if (emptied) {
-		free_table_page(pages->root);
-		pages->root = 0;
-		pages->height = 0;
-	}
-
-	/* The freed pages are no longer counted. */
-	pages->count -= freed;
-
-	/* Reports how many data pages were freed. */
-	return freed;
-}
-
-/* Returns the kernel address of the page an entry names. */
-static hal_physaddr_t *
-table_of(
-	hal_physaddr_t entry)
-{
-	hal_physaddr_t address;
-	hal_physaddr_t *table;
-
-	/* Strips the present bit and translates through the direct map. */
-	address = entry & ~TMPFS_PAGES_PRESENT;
-	table = kern_pmem_to_kernel(address);
-
-	/* Reports the page's kernel address. */
-	return table;
 }
 
 /* Returns how many page numbers one entry of a table at a level covers. */
@@ -343,9 +457,27 @@ free_data_page(
 		HAL_FATAL("tmpfs page free failed");
 }
 
-/* Frees a whole table and everything below it, reporting the data pages freed. */
+/* Drops one entry of a lowest table: a data page is freed, a reservation is forgotten. */
+static void
+free_leaf(
+	struct tmpfs_pages *pages,
+	hal_physaddr_t entry)
+{
+	/* A reservation holds no page; the caller gives its charge back. */
+	if (entry == TMPFS_PAGES_RESERVED) {
+		pages->reserved--;
+		return;
+	}
+
+	/* A data page goes back to the allocator and is no longer counted. */
+	free_data_page(entry);
+	pages->count--;
+}
+
+/* Frees a whole table and everything below it, reporting the charged pages that went. */
 static size_t
 free_subtree(
+	struct tmpfs_pages *pages,
 	hal_physaddr_t entry,
 	unsigned level)
 {
@@ -357,18 +489,18 @@ free_subtree(
 	table = table_of(entry);
 	freed = 0;
 
-	/* Frees each present child: data pages below level one, tables above. */
+	/* Frees each child: pages and reservations below level one, tables above. */
 	for (slot = 0; slot < TMPFS_PAGES_FANOUT; slot++) {
 		/* A hole has nothing to free. */
 		if (table[slot] == 0)
 			continue;
 
-		/* A data page is one page freed; a table frees its own subtree. */
+		/* A leaf is one charged page; a table frees its own subtree. */
 		if (level == 1U) {
-			free_data_page(table[slot]);
+			free_leaf(pages, table[slot]);
 			freed++;
 		} else {
-			freed += free_subtree(table[slot], level - 1U);
+			freed += free_subtree(pages, table[slot], level - 1U);
 		}
 
 		/* The slot is a hole now. */
@@ -378,19 +510,20 @@ free_subtree(
 	/* The table itself goes last. */
 	free_table_page(entry);
 
-	/* Reports the data pages freed. */
+	/* Reports the charged pages that went. */
 	return freed;
 }
 
 /*
- * Frees the pages of one table at or after a page number.
+ * Frees the pages and reservations of one table at or after a page number.
  *
- * base is the first page number the table covers.  Reports the data pages
- * freed, and through emptied whether the table has no entry left, which
+ * base is the first page number the table covers.  Reports the charged pages
+ * that went, and through emptied whether the table has no entry left, which
  * the caller then frees.
  */
 static size_t
 truncate_table(
+	struct tmpfs_pages *pages,
 	hal_physaddr_t entry,
 	unsigned level,
 	uint64_t base,
@@ -413,8 +546,8 @@ truncate_table(
 	kept = 0;
 
 	/*
-	 * Visits each present child.  A present child's page numbers exist,
-	 * so its first page number does not overflow.
+	 * Visits each child.  A child's page numbers exist, so its first page
+	 * number does not overflow.
 	 */
 	for (slot = 0; slot < TMPFS_PAGES_FANOUT; slot++) {
 		child = table[slot];
@@ -429,10 +562,10 @@ truncate_table(
 		/* A child wholly at or after the cut is freed. */
 		if (child_base >= first) {
 			if (level == 1U) {
-				free_data_page(child);
+				free_leaf(pages, child);
 				freed++;
 			} else {
-				freed += free_subtree(child, level - 1U);
+				freed += free_subtree(pages, child, level - 1U);
 			}
 
 			/* The slot is a hole now. */
@@ -448,7 +581,7 @@ truncate_table(
 
 		/* A table the cut passes through is truncated, and freed when emptied. */
 		child_emptied = 0;
-		freed += truncate_table(child, level - 1U, child_base, first, &child_emptied);
+		freed += truncate_table(pages, child, level - 1U, child_base, first, &child_emptied);
 		if (child_emptied) {
 			free_table_page(child);
 			table[slot] = 0;
@@ -462,6 +595,6 @@ truncate_table(
 	if (kept == 0)
 		*emptied = 1;
 
-	/* Succeeded: reports the data pages freed. */
+	/* Succeeded: reports the charged pages that went. */
 	return freed;
 }
