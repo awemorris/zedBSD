@@ -2817,7 +2817,16 @@ services; the backend talks to them instead.
 
 The greeter is not a separate program. It is the Keiland compositor
 (`/usr/bin/wayland`) started with `--greeter`, so the login screen looks and
-behaves like the desktop. sessiond starts it like this:
+behaves like the desktop.
+
+The card on the login screen has a row for each account. Nothing on the card
+that takes a press lies outside the screen or under Restart and Shut Down. On a
+small screen the card first moves the keypad beside the field, or leaves out the
+avatar. If it still does not fit, it shows fewer rows, at least two, around the
+selected account, with a mark at their right that says more accounts are there.
+A press on a row, or Up, Down and Tab, brings the others.
+
+sessiond starts the greeter like this:
 
 1. It creates a socket pair and forks.
 2. The child starts its own session (`setsid`). It drops to the `_greeter`
