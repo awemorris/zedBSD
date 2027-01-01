@@ -1,0 +1,36 @@
+<!DOCTYPE html><meta charset="utf-8">
+<link rel="stylesheet" href="http://FAR/sheet.css">
+<link rel="stylesheet" href="//OWN/to-led.css">
+<style>@font-face { font-family: far; src: url(http://FAR/font.ttf); } #back { background: url(http://FAR/back.png); font-family: far; }</style>
+<script src="http://FAR/script.js"></script>
+<script src="//OWN/to-led.js"></script>
+<script src="http://OWN/near.js"></script>
+<script type="module" src="http://FAR/module.js"></script>
+<div id="sheet"></div><div id="led"></div><div id="back">text</div>
+<img id="image" src="http://FAR/image.png"><img id="hop" src="//OWN/to-hop.png">
+<audio src="http://FAR/sound.wav" preload="auto"></audio>
+<iframe src="//OWN/inner.html" sandbox="allow-scripts"></iframe>
+<script>
+var lines = [];
+function say(line) { lines.push(line); }
+onmessage = function (event) { say(event.data); };
+fetch("http://FAR/fetch.txt").then(function () { say("fetch came"); }, function () { say("fetch failed"); });
+fetch("//OWN/to-fetched.txt").then(function () { say("led fetch came"); }, function () { say("led fetch failed"); });
+var request = new XMLHttpRequest();
+request.open("GET", "http://FAR/request.txt");
+request.onload = function () { say("request came"); };
+request.onerror = function () { say("request failed"); };
+request.send();
+var added = document.createElement("script");
+added.src = "http://FAR/added.js";
+added.onload = function () { say("added came"); };
+added.onerror = function () { say("added failed"); };
+document.head.appendChild(added);
+setTimeout(function () {
+	say("ran" + (window.ran || " nothing").split(" ").sort().join(" "));
+	say("sheet " + document.getElementById("sheet").offsetHeight + " " + document.getElementById("led").offsetHeight);
+	say("image " + document.getElementById("image").naturalWidth + " " + document.getElementById("hop").naturalWidth);
+	say("src " + document.getElementById("image").src.split(":")[0]);
+	lines.sort().forEach(function (line) { console.log("SAID CASE " + line); });
+}, 2500);
+</script>
