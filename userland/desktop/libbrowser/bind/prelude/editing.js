@@ -250,25 +250,31 @@
         c = shownFrom(forward ? FIRST(c) : LAST(c), forward);
       }
       if (c && isText(c)) return [c, forward ? 0 : length(c)];
+      if (inner === node) return [node, offset];
+      // At the end of a block that ends with no text, the caret is after what it ends with.
+      if (!forward && c) return canonical(host, inner, index(c) + 1);
       // A block with no text in it (its line break alone) takes the caret itself.
-      return inner === node ? [node, offset] : [inner, 0];
+      return [inner, 0];
     }
     // Where a caret at a boundary is edited: at the end of the text before it, when there is one, else at the start of the one
     // after, or in the block beside it.
     function canonical(host, node, offset) {
-      var near, before;
+      var near, before, next;
       // White space that is not drawn (the indentation of the markup) holds no caret: the boundary there does.
       if (isText(node) && !drawn(node) && !REGEXP_TEST(KEPT, style(PARENT(node)).whiteSpace)) {
         offset = index(node) + (offset > 0 ? 1 : 0);
         node = PARENT(node);
       }
       if (isText(node) && offset > 0) return [node, offset];
-      before = adjacent(host, node, offset, false);
+      before = adjacent(host, node, offset, false, true);
       if (before && isText(before)) return [before, length(before)];
       if (!isText(node)) {
-        near = adjacent(host, node, offset, true);
+        near = adjacent(host, node, offset, true, true);
         if (near && isText(near)) return [near, 0];
-        // The caret after a picture or a field stays there, not in the block after it.
+        // A line break with nothing after it in its block ends its line, and the caret after it is at that line's end.
+        next = shownFrom(childAt(node, offset), true);
+        if (!near && isBreak(before) && !(next && isBlock(next))) return canonical(host, PARENT(before), index(before));
+        // The caret after a picture, a field or what is not edited stays there, not in the block after it.
         if (!near && (!before || isBreak(before))) return intoBlock(host, node, offset);
       }
       return [node, offset];
