@@ -21,6 +21,7 @@ static int form_image(const struct dom_element *element);
 static struct dom_element *form_numbered(struct dom_node *root, uint32_t number);
 static int form_html_node(const struct dom_node *node, int tag);
 static void form_past_remove(struct dom_past_names *names, size_t index);
+static struct dom_past_names *form_past_names(struct dom_element *form);
 static int form_edit_state(const struct dom_element *element);
 static int form_edit_designed(const struct dom_element *element);
 static int form_equal_folded(const struct vm_string *string, const char *ascii);
@@ -491,13 +492,9 @@ dom_form_past_name_set(
 	int same;
 
 	/* The map is made the first time a name is remembered. */
-	names = form->past_names;
-	if (names == NULL) {
-		names = calloc(1U, sizeof(*names));
-		if (names == NULL)
-			return ENOMEM;
-		form->past_names = names;
-	}
+	names = form_past_names(form);
+	if (names == NULL)
+		return ENOMEM;
 
 	/* An entry with the same name is replaced; the same mapping stays where it is. */
 	for (index = 0; index < names->count; index++) {
@@ -579,6 +576,122 @@ dom_form_past_names_prune(
 		}
 		index++;
 	}
+}
+
+/*
+ * Gives the elements a name of a form is looked for among: the controls and
+ * the images it owns, in tree order.  The list is the form's, made again when
+ * the tree or an attribute that decides an owner has changed since; it holds
+ * until the next change of the Document.  Returns 0 or ENOMEM.
+ */
+int
+dom_form_members(
+	struct dom_element *form,
+	struct dom_element *const **members,
+	size_t *count)
+{
+	struct dom_document *document;
+	struct dom_past_names *names;
+	struct dom_element **grown;
+	struct dom_element *element;
+	struct dom_element *owner;
+	struct dom_node *root;
+	struct dom_node *node;
+	size_t capacity;
+	int member;
+
+	/* The list is kept beside the past names. */
+	*members = NULL;
+	*count = 0;
+	names = form_past_names(form);
+	if (names == NULL)
+		return ENOMEM;
+
+	/* The list made before is still the form's. */
+	document = form->node.document;
+	if (names->members_document == document && names->members_generation == document->listed_generation) {
+		*members = names->members;
+		*count = names->member_count;
+		return 0;
+	}
+
+	/* The whole tree, as a control outside the form may name it. */
+	names->members_document = NULL;
+	names->member_count = 0;
+	root = form_root(&form->node);
+	for (node = root; node != NULL; node = form_next(node, root)) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+
+		/* A control or an image. */
+		element = (struct dom_element *)node;
+		member = dom_form_control_member(element);
+		if (!member)
+			member = dom_form_image_member(element);
+
+		/* Nothing else has a name in a form. */
+		if (!member)
+			continue;
+
+		/* Its owner costs more to find, so it is asked for last. */
+		owner = dom_form_owner(element);
+		if (owner != form)
+			continue;
+
+		/* Room for one more member. */
+		if (names->member_count == names->member_capacity) {
+			capacity = 8U;
+			if (names->member_capacity != 0)
+				capacity = names->member_capacity * 2U;
+
+			/* The array grows; the old one stays when there is no memory. */
+			grown = realloc(names->members, capacity * sizeof(*grown));
+			if (grown == NULL)
+				return ENOMEM;
+
+			/* The list is in the larger array. */
+			names->members = grown;
+			names->member_capacity = capacity;
+		}
+
+		/* The form keeps the member. */
+		names->members[names->member_count] = element;
+		names->member_count++;
+		dom_node_barrier(&form->node, element);
+	}
+
+	/* Succeeded: the list holds until the Document's next change. */
+	names->members_document = document;
+	names->members_generation = document->listed_generation;
+	dom_node_barrier(&form->node, document);
+	*members = names->members;
+	*count = names->member_count;
+	return 0;
+}
+
+/* Tells whether an element is an HTML img, which a form's names reach though form.elements does not hold it. */
+int
+dom_form_image_member(
+	const struct dom_element *element)
+{
+	int image;
+
+	/* The exact HTML element. */
+	image = form_html(element, DOM_TAG_IMG);
+	return image;
+}
+
+/* Gives a form's record of its past names and its members, made the first time; NULL when there is no memory. */
+static struct dom_past_names *
+form_past_names(
+	struct dom_element *form)
+{
+	/* Made once, and freed with the form. */
+	if (form->past_names == NULL)
+		form->past_names = calloc(1U, sizeof(*form->past_names));
+
+	/* NULL when there was no memory. */
+	return form->past_names;
 }
 
 /* Removes one entry, keeping the order of the others. */

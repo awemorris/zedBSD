@@ -539,11 +539,23 @@ struct dom_past_name {
 	struct dom_element *element;
 };
 
-/* A form's past names map, oldest entry first (a malloc'd array the form owns). */
+/*
+ * A form's past names map, oldest entry first (a malloc'd array the form
+ * owns), and the elements a name of the form is looked for among: its
+ * controls and its images in tree order (another malloc'd array).  They are
+ * the form's while its Document is members_document and that Document's
+ * listed_generation is members_generation (members_document is NULL before
+ * the first list).
+ */
 struct dom_past_names {
 	size_t count;
 	size_t capacity;
 	struct dom_past_name *entries;
+	size_t member_count;
+	size_t member_capacity;
+	struct dom_element **members;
+	struct dom_document *members_document;
+	uint32_t members_generation;
 };
 
 /*
@@ -1814,6 +1826,8 @@ int dom_form_labelable(const struct dom_element *element);
 int dom_form_past_name_set(struct dom_element *form, struct vm_string *name, struct dom_element *element);
 struct dom_element *dom_form_past_name_get(struct dom_element *form, const struct vm_string *name);
 void dom_form_past_names_prune(struct dom_element *form);
+int dom_form_members(struct dom_element *form, struct dom_element *const **members, size_t *count);
+int dom_form_image_member(const struct dom_element *element);
 int dom_form_encoding(const struct dom_element *form);
 int dom_form_reset(struct dom_element *form);
 void dom_control_set_user_validity(struct dom_element *element, int value);
