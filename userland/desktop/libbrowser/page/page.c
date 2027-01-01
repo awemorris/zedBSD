@@ -2273,6 +2273,9 @@ page_parse_start(
 	html_parser_set_close_hook(parser, page_render_block_closed, page);
 	page->parser = parser;
 
+	/* What a frame the parser meets shows at once (a file, a data: URL) comes in a task after this parse, as what the network brings does. */
+	page->frames_held = !page->frames_presented;
+
 	/* The markup the browser made around a picture or a media keeps its own style. */
 	if (choice->own_markup)
 		html_parser_set_own_markup(parser);

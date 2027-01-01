@@ -1693,7 +1693,7 @@ struct page {
 	int frame_elements_valid;
 	/* Defer nested child-response checkpoints while the outer snapshot drains. */
 	int frames_running;
-	/* The frames the document's end started load after the timers next run, not in the task of its DOMContentLoaded. */
+	/* The frames the parse and the document's end started load after the timers next run, not in the parse's task nor in that of DOMContentLoaded. */
 	int frames_held;
 	/* The window's load event waits for the frames the document embeds (those of other agents too: how many have not loaded). */
 	int load_pending;

@@ -554,7 +554,15 @@ bind_run_timers_covered(
 		return status;
 	}
 
-	/* The frames' timers run first: their documents loaded before this one's load event. */
+	/* Keeps the child host alive across every timer callback and checkpoint. */
+	status = timer_run_due(cover, window);
+	if (status != 0) {
+		if (owner != NULL)
+			vm_heap_remove_root(window->realm->heap, &owner);
+		return status;
+	}
+
+	/* The frames' timers come after the window's own, in the order the documents are nested. */
 	if (window->context_depth < 64U) {
 		status = timer_run_children(cover, window, NULL);
 		if (status != 0) {
@@ -562,14 +570,6 @@ bind_run_timers_covered(
 				vm_heap_remove_root(window->realm->heap, &owner);
 			return status;
 		}
-	}
-
-	/* Keeps the child host alive across every timer callback and checkpoint. */
-	status = timer_run_due(cover, window);
-	if (status != 0) {
-		if (owner != NULL)
-			vm_heap_remove_root(window->realm->heap, &owner);
-		return status;
 	}
 
 	/* Releases the managed host root after the complete successful round. */

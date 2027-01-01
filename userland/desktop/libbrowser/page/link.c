@@ -64,6 +64,7 @@ static int link_named(const char *scheme, const char *name);
 static int link_base_local(const char *base);
 static int link_drive_path(const char *href);
 static int link_icon_location(struct page *page, struct wb_buffer *out);
+static int link_icon_refused(const struct page *page, const char *location);
 static void link_icon_arrived(void *context, struct net_request *request);
 
 /*
@@ -1302,6 +1303,42 @@ page_resolve_href(
 }
 
 /*
+ * Tells whether the page's img-src refuses its icon.  The icon is the
+ * browser's request and not the document's, so no violation is told.
+ */
+static int
+link_icon_refused(
+	const struct page *page,
+	const char *location)
+{
+	struct bind_csp_request request;
+	int allowed;
+	int violated;
+	int error;
+
+	/* A document under no policy refuses nothing. */
+	if (page->window == NULL || page->window->csp_count == 0)
+		return 0;
+
+	/* The policies are asked quietly; one that only reports refuses nothing. */
+	memset(&request, 0, sizeof(request));
+	request.kind = BIND_CSP_IMG;
+	request.url = location;
+	request.quiet = 1;
+	violated = 0;
+	request.violated = &violated;
+	allowed = 0;
+	error = bind_csp_check(page->window, &request, &allowed, NULL);
+
+	/* What cannot be asked is refused. */
+	if (error != 0 || !allowed)
+		return 1;
+
+	/* Succeeded: the icon may be fetched. */
+	return 0;
+}
+
+/*
  * Starts fetching the icon of a top-level page whose document came over
  * http or https, once its load is over, as other browsers do for a tab: the
  * icon its head links (the last one), else /favicon.ico at its location's
@@ -1337,10 +1374,10 @@ page_icon_start(
 	}
 
 	/* One the page's img-src refuses is not fetched; it is asked before the instance notes the icon as tried. */
-	error = page_image_policy(page, NULL, wb_buffer_string(&location), NULL, 0, &refused);
-	if (error != 0 || refused) {
+	refused = link_icon_refused(page, wb_buffer_string(&location));
+	if (refused) {
 		wb_buffer_release(&location);
-		return error;
+		return 0;
 	}
 
 	/* An icon the instance fetched before is not fetched again. */
