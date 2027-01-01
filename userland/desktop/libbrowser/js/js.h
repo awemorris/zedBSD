@@ -406,6 +406,7 @@ int js_builtin_constructor_on(struct vm_realm *realm, struct vm_object *holder, 
 struct vm_function *js_builtin_callee(const struct vm_realm *realm);
 int js_builtin_string(struct vm_realm *realm, const char *text, vm_value *value);
 int js_builtin_array(struct vm_realm *realm, const vm_value *values, uint32_t count, vm_value *array);
+int js_builtin_freeze(struct vm_realm *realm, vm_value object);
 int js_builtin_integer(struct vm_realm *realm, vm_value value, double *integer);
 int js_builtin_length(struct vm_realm *realm, vm_value object, uint32_t *length);
 int js_builtin_to_length(struct vm_realm *realm, vm_value object, uint64_t *length);

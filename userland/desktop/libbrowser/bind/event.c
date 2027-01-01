@@ -145,6 +145,7 @@ static int event_message_origin(struct vm_realm *realm, vm_value this_value, con
 static int event_message_last_id(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_message_source(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_message_ports(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int event_ports_of_init(struct vm_realm *realm, vm_value given, vm_value *ports);
 
 #if VM_HEAP_NEW
 /* Shared native bodies match the vm_native cell and object prefix layout. */
@@ -3677,6 +3678,7 @@ event_construct_message(
 	struct vm_string *text;
 	struct vm_cell *event_root;
 	vm_value value;
+	vm_value ports;
 	int present;
 	int status;
 
@@ -3693,6 +3695,7 @@ event_construct_message(
 
 	/* Keeps in slots what is read after a call that may collect. */
 	vm_pin_local(realm->heap, &value);
+	vm_pin_local(realm->heap, &ports);
 
 	/* Its cloned value (the constructor keeps the value itself). */
 	status = bind_get_option(realm, js_argument(args, count, 1), "data", &present, &value);
@@ -3727,7 +3730,7 @@ event_construct_message(
 		vm_heap_barrier(realm->heap, &event->cell, text);
 	}
 
-	/* The sending context and transferred ports. */
+	/* The sending context. */
 	status = bind_get_option(realm, js_argument(args, count, 1), "source", &present, &value);
 	if (status != 0)
 		goto cleanup;
@@ -3735,16 +3738,18 @@ event_construct_message(
 		event->source = value;
 		vm_heap_barrier_value(realm->heap, &event->cell, value);
 	}
+
+	/* The ports of the init, copied; without them the event makes an empty list when it is asked. */
 	status = bind_get_option(realm, js_argument(args, count, 1), "ports", &present, &value);
 	if (status != 0)
 		goto cleanup;
 	if (present) {
-		vm_write(realm->heap, &event->cell, &event->ports, value);
-	} else {
-		status = js_builtin_array(realm, NULL, 0, &value);
+		status = event_ports_of_init(realm, value, &ports);
 		if (status != 0)
 			goto cleanup;
-		vm_write(realm->heap, &event->cell, &event->ports, value);
+
+		/* The event keeps its own list. */
+		vm_write(realm->heap, &event->cell, &event->ports, ports);
 	}
 
 	/* The message fields are now stored on its traced event state. */
@@ -3755,6 +3760,86 @@ cleanup:
 
 	/* Succeeded: the event is made. */
 	return 0;
+}
+
+/*
+ * Makes the ports of a script's init (sequence<MessagePort>): a new array of
+ * what the given iterable gives, each of which must be a MessagePort.  ports is
+ * a slot the caller has pinned.
+ */
+static int
+event_ports_of_init(
+	struct vm_realm *realm,
+	vm_value given,
+	vm_value *ports)
+{
+	vm_value iterator;
+	vm_value item;
+	vm_value kind;
+	uint32_t length;
+	size_t mark;
+	int is_object;
+	int done;
+	int status;
+
+	/* Only an object can be a sequence. */
+	is_object = vm_value_is_object(given);
+	if (!is_object) {
+		status = vm_throw_type_error(realm, "Failed to construct 'MessageEvent': The provided value cannot be converted to a sequence.");
+		return status;
+	}
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &given);
+	vm_pin_local(realm->heap, &iterator);
+	vm_pin_local(realm->heap, &item);
+	vm_pin_local(realm->heap, &kind);
+
+	/* The event's own list, empty so far. */
+	status = js_builtin_array(realm, NULL, 0, ports);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* The iteration, whose lack is a TypeError of the engine's. */
+	status = vm_iter_start(realm, given, &iterator);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* Takes each value the iterable gives, in its order. */
+	length = 0;
+	for (;;) {
+		/* The next value, or the end of the list. */
+		status = vm_iter_next(realm, iterator, &item, &done);
+		if (status != 0)
+			return vm_pin_return(realm->heap, mark, status);
+
+		/* The iterable has no more. */
+		if (done)
+			break;
+
+		/* What the value is: 0 says it is no port. */
+		status = bind_port_kind(realm, VM_VALUE_UNDEFINED, &item, 1U, &kind);
+		if (status != 0)
+			return vm_pin_return(realm->heap, mark, status);
+
+		/* Anything else than a port refuses the whole list. */
+		if (kind == vm_value_int32(0)) {
+			status = vm_throw_type_error(realm, "Failed to construct 'MessageEvent': Failed to convert value to 'MessagePort'.");
+			return vm_pin_return(realm->heap, mark, status);
+		}
+
+		/* The port takes the next place of the event's list. */
+		status = vm_object_define(realm->heap, vm_object_of(*ports), vm_value_int32((int32_t)length), item, VM_PROPERTY_DEFAULT);
+		if (status != 0)
+			return vm_pin_return(realm->heap, mark, status);
+
+		/* The place after it is the next one's. */
+		length++;
+	}
+
+	/* Succeeded: the list is whole. */
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Makes a PageTransitionEvent (new PageTransitionEvent(type, init)) with its persisted flag. */
@@ -6221,7 +6306,7 @@ event_message_source(
 	return 0;
 }
 
-/* Reports the ports transferred with a message (ports). */
+/* Reports the ports transferred with a message (ports): a frozen array, the same one every time. */
 static int
 event_message_ports(
 	struct vm_realm *realm,
@@ -6231,44 +6316,45 @@ event_message_ports(
 	vm_value *result)
 {
 	struct bind_event *event;
+	struct vm_object *list;
 	vm_value array;
-	vm_value key;
 	size_t mark;
-	int done;
 	int status;
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
+
+	/* The receiver must be a genuine MessageEvent. */
 	status = bind_event_this(realm, this_value, BIND_MESSAGE_EVENT, &event);
 	if (status != 0)
 		return status;
 
-	/* A message with no port: a frozen empty array, made when first asked for and kept on the event. */
-	if (event->ports == VM_VALUE_NULL) {
-		mark = vm_pin_enter(realm->heap);
-		array = VM_VALUE_UNDEFINED;
-		vm_pin_local(realm->heap, &array);
+	/* Keeps in a slot what is read after a call that may collect (the slot is emptied as it is pinned). */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &array);
+	array = event->ports;
+
+	/* A message with no port: an empty array, made when first asked for and kept on the event. */
+	if (array == VM_VALUE_NULL) {
 		status = js_builtin_array(realm, NULL, 0, &array);
 		if (status != 0)
 			return vm_pin_return(realm->heap, mark, status);
 
-		/* Its length cannot change, and nothing can be added. */
-		key = vm_key_from_ascii(realm->heap, "length");
-		if (key == VM_VALUE_EMPTY)
-			return vm_pin_return(realm->heap, mark, ENOMEM);
-		status = vm_object_define(realm->heap, vm_object_of(array), key, vm_value_int32(0), 0U);
-		if (status != 0)
-			return vm_pin_return(realm->heap, mark, status);
-		status = vm_object_prevent_extensions(vm_object_of(array), &done);
-		if (status != 0)
-			return vm_pin_return(realm->heap, mark, status);
+		/* The event keeps it, so that the next reading gives the same one. */
 		vm_write(realm->heap, &event->cell, &event->ports, array);
-		vm_pin_leave(realm->heap, mark);
 	}
 
-	/* Transferred ports remain owned by the event state. */
-	*result = event->ports;
-	return 0;
+	/* The array is the event's own, which no script has seen before this: it is frozen as it is first given out. */
+	list = vm_object_now(vm_object_of(array));
+	if ((list->flags & VM_OBJECT_NOT_EXTENSIBLE) == 0U) {
+		status = js_builtin_freeze(realm, array);
+		if (status != 0)
+			return vm_pin_return(realm->heap, mark, status);
+	}
+
+	/* Succeeded: the ports, which stay the event's. */
+	*result = array;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Tells whether an event is one of the user's mouse that a disabled form control does not hear, nor what is around it. */

@@ -49,8 +49,12 @@
   }
   // What a sink makes of a message of the pair's, dispatched at target.
   function workerMessage(target, data, ports) {
-    if (data !== null && typeof data === 'object' && data[0] === 0)
-      EVENT_TARGET_DISPATCH(target, new MESSAGE_EVENT('message', { __proto__: null, data: data[1], ports: ports }));
+    var ev;
+    if (data === null || typeof data !== 'object' || data[0] !== 0) return;
+    // The event takes the message's own list of ports as it is (the constructor would walk it with the page's iterator).
+    ev = new MESSAGE_EVENT('message');
+    native.initMessage(ev, 'message', false, false, data[1], '', '', null, ports);
+    EVENT_TARGET_DISPATCH(target, ev);
   }
   function workerMessageError(target) {
     EVENT_TARGET_DISPATCH(target, new MESSAGE_EVENT('messageerror', { __proto__: null }));
