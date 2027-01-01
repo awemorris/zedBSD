@@ -259,6 +259,11 @@ text, as on every dark ground. The input method's candidates follow the
 appearance too. System Monitor is dark in both appearances; in the dark one its
 grounds are the theme's.
 
+Under the pointer, a title bar's buttons, controls and menu names have a white
+ground in the light appearance. The solid look's title bar is white itself, so
+there the ground is the system bar's lit colour (`lit` of
+`kwl_glass_bar_colours`), a faint grey.
+
 These do not follow the rule:
 
 - glass of another colour, which has its lightness turned over as every other

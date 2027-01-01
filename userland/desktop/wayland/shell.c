@@ -5068,7 +5068,8 @@ shown_title(
 /*
  * Draws one button's sign centred on (cx, cy): a line (minimize), a square
  * (maximize) or two squares (restore), or the multiplication sign (close);
- * with its background when the pointer is over it (red for close).
+ * with its background when the pointer is over it: red for close, else
+ * white, or the bars' lit colour on a title bar that is white itself.
  */
 static void
 draw_sign(
@@ -5083,6 +5084,7 @@ draw_sign(
 	const float *ink)
 {
 	static const float white[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+	struct glass_bar_colours colours;
 	struct glass_shape shape;
 	const float *sign;
 	float hover[4];
@@ -5102,6 +5104,15 @@ draw_sign(
 		hover[1] = 1.0f;
 		hover[2] = 1.0f;
 		hover[3] = 0.70f * fade;
+
+		/* White does not show on the solid white title bar of the light appearance. */
+		if (server->dark == 0 && server->panels_opaque != 0U && server->keep_colours == 0U) {
+			kwl_glass_bar_colours(server, &colours);
+			memcpy(hover, colours.lit, sizeof(hover));
+			hover[3] *= fade;
+		}
+
+		/* The button's own rounded box. */
 		glass_draw_solid(server, command, (float)(cx - BUTTON_WIDTH / 2), (float)(cy - BUTTON_HEIGHT / 2), (float)BUTTON_WIDTH, (float)BUTTON_HEIGHT, 8.0f, hover);
 	}
 

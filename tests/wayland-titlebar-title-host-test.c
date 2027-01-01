@@ -12,7 +12,8 @@
  *
  * A name keeps enough room to tell a document by before the controls of
  * the second rank and the search field's width do, takes what is left when
- * no path or tab can use it, and gives way to the controls that must stay.
+ * no path or tab can use it, the room of controls that went into "..."
+ * included, and gives way to the controls that must stay.
  * The search field being typed in stays shown while the controls beside it
  * give way.
  */
@@ -121,9 +122,13 @@ main(void)
 	limit = kwl_titlebar_title_limit(&test_server, &test_surface, TEST_ROOM);
 	check(limit >= 150, "the document's name can be told", limit);
 
-	/* A narrow window: the name gives way to the controls that stay, down to its least. */
+	/* A narrow window: the name gives way to the controls that stay, and has the room the ones that went leave. */
 	limit = kwl_titlebar_title_limit(&test_server, &test_surface, 420);
-	check(limit >= 56 && limit <= 84, "a narrow window's name gives way", limit);
+	check(limit >= 56 && limit < 160, "a narrow window's name gives way", limit);
+	memset(&area, 0, sizeof(area));
+	area.right = 420 - TITLE_GAP - limit;
+	count = shell_layout(&test_server, &test_surface, &test_model.shown, 0U, &area, 0U, items, &crumb, &overflow, &compact);
+	check(count == 7U && items[0].shown != 0U && items[1].shown != 0U && items[5].shown != 0U, "the controls that stay are shown", limit);
 
 	/* The same window with the search field being typed in: the field stays, whatever else gives way. */
 	memset(&area, 0, sizeof(area));
@@ -135,6 +140,18 @@ main(void)
 	check(items[2].shown == 0U && overflow != 0U, "the page's number gives way to it", (int32_t)items[2].shown);
 	shell_titlebar.field.surface = NULL;
 	shell_titlebar.field.id = 0U;
+
+	/* A small window with more controls than fit (a calculator's): the name takes the room of the ones in "...". */
+	test_model.shown.control_count = 0;
+	add_control(KWL_CONTROL_GENERIC, KWL_PRIORITY_NORMAL, "Basic");
+	add_control(KWL_CONTROL_GENERIC, KWL_PRIORITY_NORMAL, "Scientific");
+	add_control(KWL_CONTROL_GENERIC, KWL_PRIORITY_PRIMARY, "History");
+	limit = kwl_titlebar_title_limit(&test_server, &test_surface, 202);
+	check(limit == 72, "the name has the room of the controls that went", limit);
+	memset(&area, 0, sizeof(area));
+	area.right = 202 - TITLE_GAP - limit;
+	count = shell_layout(&test_server, &test_surface, &test_model.shown, 0U, &area, 0U, items, &crumb, &overflow, &compact);
+	check(count == 3U && items[0].shown == 0U && items[2].shown != 0U && overflow != 0U, "the control that stays is shown beside it", limit);
 
 	/* A picture's window: few controls, and what is left is the name's. */
 	test_model.shown.control_count = 0;

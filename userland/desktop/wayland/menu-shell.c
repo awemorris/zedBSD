@@ -370,6 +370,7 @@ kwl_menu_draw_bar(
 	float fade)
 {
 	static const float hover[4] = { 1.0f, 1.0f, 1.0f, 0.62f };
+	struct glass_bar_colours colours;
 	const struct kwl_menu_item *tops[SHELL_ROWS];
 	const struct kwl_menu_model *model;
 	struct kwl_object *place;
@@ -476,6 +477,14 @@ kwl_menu_draw_bar(
 			   server->pointer_x >= x && server->pointer_x < x + widths[index] &&
 			   server->pointer_y >= area->top && server->pointer_y < area->top + area->height) {
 			memcpy(pill, hover, sizeof(pill));
+
+			/* White does not show on the solid white title bar of the light appearance. */
+			if (server->dark == 0 && server->panels_opaque != 0U && server->keep_colours == 0U) {
+				kwl_glass_bar_colours(server, &colours);
+				memcpy(pill, colours.lit, sizeof(pill));
+			}
+
+			/* The lit item, faded with the bar. */
 			pill[3] *= fade;
 			glass_draw_solid(server, command, (float)x, (float)pill_y, (float)widths[index], (float)pill_height, 7.0f, pill);
 		}
