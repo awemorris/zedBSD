@@ -107,6 +107,31 @@ extern void cache_memory_get_stats(struct cache_memory_stats *) __attribute__((w
 #define VM_OBJECT_SYNC_MOUNT_FAILING_MS	30000ULL
 
 /*
+ * How many pages the device's writer writes back of one file under one hold
+ * of the file's I/O lock.  The pages and their dirty credit come back at the
+ * end of each part, so the writers that wait for them go on while a large
+ * file is written.
+ */
+#define VM_OBJECT_SYNC_PART_PAGES	2048U
+
+/*
+ * The part of a file one call of vm_object_sync_range_buffer() writes back.
+ *
+ * It lives on the stack of a write-back that goes through a file in parts,
+ * which zeroes it before the first one.
+ */
+struct vm_object_sync_part {
+	/* Where the next part starts. */
+	uint64_t position;
+	/* Where the file's last part ends, as the first part found it: a file that grows is not chased. */
+	uint64_t end;
+	/* The most pages a part takes, 0 for all that are left. */
+	unsigned most;
+	/* The last part stopped at its most pages, so there may be more. */
+	int more;
+};
+
+/*
  * One walk of a shutdown over the files of a mount.
  *
  * It takes each file once, marking it with the walk's number: those never
@@ -139,7 +164,8 @@ extern int writeback_pass_ends(void) __attribute__((weak));
 extern unsigned shutdown_limit_pass(struct mount *, int *) __attribute__((weak));
 extern int shutdown_limit_file(struct mount *, int, unsigned) __attribute__((weak));
 
-static int vm_object_sync_range_buffer(struct vm_object *object, off_t offset, size_t size, int flags, int detaching, int resize_owner, off_t resize_target, void *scratch, size_t capacity);
+static int vm_object_sync_range_buffer(struct vm_object *object, off_t offset, size_t size, int flags, int detaching, int resize_owner, off_t resize_target, void *scratch, size_t capacity, struct vm_object_sync_part *part);
+static int sync_in_parts(struct vm_object *object, void *scratch, size_t capacity, int flags);
 static int sync_inode_flags(struct inode *inode, void *scratch, size_t capacity, int flags);
 static int sync_mount_pass(struct mount *mount, void *scratch, size_t capacity, int flags, unsigned *busy);
 static struct vm_object *pick_object(struct mount *mount, uint64_t cutoff, struct vm_object_shutdown_walk *walk);
@@ -316,7 +342,7 @@ vm_object_write_inode_range(
 	flags = MS_SYNC | VM_OBJECT_SYNC_NO_BARRIER | VM_OBJECT_SYNC_BACKGROUND;
 	if (try_lock)
 		flags |= VM_OBJECT_SYNC_TRY;
-	error = vm_object_sync_range_buffer(object, offset, size, flags, 0, 0, 0, NULL, 0);
+	error = vm_object_sync_range_buffer(object, offset, size, flags, 0, 0, 0, NULL, 0, NULL);
 
 	/* Ends the operation and drops the reference. */
 	vm_object_operation_end(object);
@@ -428,9 +454,14 @@ retry_lookup:
 	if (object == NULL)
 		return 0;
 
-	/* Writes everything back. */
-	error = vm_object_sync_range_buffer(object, 0, SIZE_MAX, flags, 0, 0,
-	    0, scratch, capacity);
+	/* Writes everything back, in parts for the device's writer, whom nobody waits for. */
+	if ((flags & VM_OBJECT_SYNC_BACKGROUND) != 0 &&
+	    (flags & VM_OBJECT_SYNC_NO_BARRIER) != 0) {
+		error = sync_in_parts(object, scratch, capacity, flags);
+	} else {
+		error = vm_object_sync_range_buffer(object, 0, SIZE_MAX, flags, 0, 0,
+		    0, scratch, capacity, NULL);
+	}
 
 	/* A busy inode left for later keeps everything as it was. */
 	if (error == EBUSY && (flags & VM_OBJECT_SYNC_TRY) != 0) {
@@ -458,6 +489,61 @@ retry_lookup:
 		return error;
 
 	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Writes an object back part by part for the device's writer, letting the
+ * inode's I/O lock and the written pages go between two parts.
+ *
+ * Each page of the file as it is now is looked at once.  After a failure the
+ * rest is written in one part, as a whole write-back would go on, unless the
+ * failed part took as long as failures may take; the first failure is
+ * reported.  An inode busy before any part failed reports EBUSY, whatever was
+ * written before.
+ */
+static int
+sync_in_parts(
+	struct vm_object *object,
+	void *scratch,
+	size_t capacity,
+	int flags)
+{
+	struct vm_object_sync_part part;
+	uint64_t started;
+	uint64_t took_ms;
+	int first_error;
+	int error;
+
+	/* Starts at the head of the file. */
+	kern_memset(&part, 0, sizeof(part));
+	part.most = VM_OBJECT_SYNC_PART_PAGES;
+	first_error = 0;
+
+	/* Writes one part after the other until the last one. */
+	do {
+		started = clock_ticks();
+		error = vm_object_sync_range_buffer(object, 0, SIZE_MAX, flags,
+		    0, 0, 0, scratch, capacity, &part);
+		if (error == 0)
+			continue;
+
+		/* Keeps the first failure, and takes all that is left at once after it. */
+		if (first_error == 0)
+			first_error = error;
+		part.most = 0;
+
+		/* A busy inode was not looked at, and slow failures leave the rest to the next pass. */
+		took_ms = kern_ticks_to_ms(slow_report_ticks(started, clock_ticks()));
+		if (error == EBUSY || took_ms >= VM_OBJECT_SYNC_FAILING_BRIEF_MS)
+			break;
+	} while (part.more);
+
+	/* Reports the first failure. */
+	if (first_error != 0)
+		return first_error;
+
+	/* Succeeded: every part was written. */
 	return 0;
 }
 
@@ -1619,7 +1705,7 @@ vm_object_sync_range_internal(
 
 	/* Preserves the ordinary entry point without reserving a second payload. */
 	error = vm_object_sync_range_buffer(object, offset, size, flags, detaching,
-					    resize_owner, resize_target, NULL, 0);
+					    resize_owner, resize_target, NULL, 0, NULL);
 	if (error != 0)
 		return error;
 
@@ -1758,7 +1844,11 @@ vm_object_page_store_mark(
 	vfs_note_mapped_store(page->owner->inode);
 }
 
-/* Drains the captured range while using the supplied worker reserve when present. */
+/*
+ * Drains the captured range while using the supplied worker reserve when
+ * present.  With a part, which comes with the whole object as the range, it
+ * drains only the next part and moves the part on.
+ */
 static int
 vm_object_sync_range_buffer(
 	struct vm_object *object,
@@ -1769,7 +1859,8 @@ vm_object_sync_range_buffer(
 	int resize_owner,
 	off_t resize_target,
 	void *scratch,
-	size_t capacity)
+	size_t capacity,
+	struct vm_object_sync_part *part)
 {
 	struct vm_object_page *page;
 	struct vm_object_page *next;
@@ -1805,6 +1896,7 @@ vm_object_sync_range_buffer(
 	int store_mapped;
 	int yield;
 	unsigned skipped;
+	unsigned taken;
 	uint64_t scan_start;
 	uint64_t scan_end;
 	uint64_t taken_low;
@@ -1881,6 +1973,12 @@ vm_object_sync_range_buffer(
 
 	(void)resize_target;
 
+	/* A part goes on where the one before it ended, and is the last unless it finds otherwise. */
+	if (part != NULL) {
+		start = part->position;
+		part->more = 0;
+	}
+
 	/* An ordinary sync holds the inode's I/O lock outside any transaction. */
 	if (!resize_owner && object->inode != NULL) {
 		for (;;) {
@@ -1916,6 +2014,19 @@ vm_object_sync_range_buffer(
 	irq = spin_lock_irqsave(&object->lock);
 
 	write_limit = object->logical_size;
+
+	/* The first part finds where the file ends, the page of its last byte included. */
+	if (part != NULL) {
+		if (part->end == 0) {
+			part->end = (uint64_t)object->logical_size + PAGE_SIZE - 1U;
+			part->end -= part->end % PAGE_SIZE;
+			if (object->dirty_pages != NULL && (uint64_t)object->dirty_high > part->end)
+				part->end = (uint64_t)object->dirty_high;
+		}
+
+		end = part->end;
+	}
+
 	if (resize_owner && (object->flags & VM_OBJECT_RESIZING) == 0)
 		HAL_FATAL("VM resize writeback without transaction ownership");
 
@@ -1976,7 +2087,15 @@ vm_object_sync_range_buffer(
 	position = scan_start - scan_start % PAGE_SIZE;
 	taken_low = UINT64_MAX;
 	taken_high = 0;
+	taken = 0;
 	for (;;) {
+		/* Ends a part that has its pages; the next one goes on from here. */
+		if (part != NULL && part->most != 0 && taken == part->most) {
+			part->position = position;
+			part->more = 1;
+			break;
+		}
+
 		candidate = NULL;
 		has_mappings = 0;
 		wait_for_page = 0;
@@ -2126,6 +2245,7 @@ vm_object_sync_range_buffer(
 		if ((uint64_t)candidate->offset < taken_low)
 			taken_low = (uint64_t)candidate->offset;
 		taken_high = (uint64_t)candidate->offset + PAGE_SIZE;
+		taken++;
 
 		/* The next search starts after the page just taken. */
 		position = (uint64_t)candidate->offset + PAGE_SIZE;
