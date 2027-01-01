@@ -552,8 +552,9 @@ xe_pipeline_last_stage(
 
 /*
  * Reports whether a geometry kernel fits the draw path: the push constants
- * a command buffer carries, and the push data room of its stage (as the
- * other stages').  The compiler gives it no sampled image.
+ * a command buffer carries, the push data room of its stage (as the other
+ * stages'), and no sampled image: the draw writes no texture table for this
+ * stage.
  */
 static int
 xe_pipeline_geometry_fits(
@@ -566,6 +567,13 @@ xe_pipeline_geometry_fits(
 	/* Its push data must fit its buffer. */
 	if (geometry->push_regs * geometry->grf_bytes > XE_GFX_PUSH_DATA_BYTES)
 		return 0;
+
+	/* It samples nothing. */
+	if (geometry->sampler_count != 0U) {
+		kern_logf("xe: vk: pipeline refused: the geometry shader samples %u images, which the draw path does not give it\n",
+			  geometry->sampler_count);
+		return 0;
+	}
 
 	/* Succeeded: the draw path can place the geometry kernel. */
 	return 1;
