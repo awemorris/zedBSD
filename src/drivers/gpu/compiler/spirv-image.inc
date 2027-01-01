@@ -198,20 +198,29 @@ drv_gpu_spirv_add_constant_uniform(
 
 /*
  * Finds the uniform of the storage image, texel buffer or input attachment
- * an image (a loaded one, or a pointer to one) names: an element of an
- * array of storage images named by a constant has its own, any other the
- * one of its set and binding.  An element chosen at run time has none
+ * an image (a loaded one, or a pointer to one) of an image type names: an
+ * element of an array of storage images named by a constant has its own,
+ * any other the one of its set, binding and format.  An element chosen at run time has none
  * here: drv_gpu_spirv_lower_elements() lowers its access once for each
  * element, each named by a constant.  UINT32_MAX for none.
  */
 static uint32_t
 drv_gpu_spirv_resource_image_uniform(
 	struct drv_gpu_spirv_parser *parser,
-	const struct drv_gpu_spirv_id *image)
+	const struct drv_gpu_spirv_id *image,
+	const struct drv_gpu_spirv_id *type)
 {
-	/* An image that is no element of an array: by its set and binding. */
-	if (image->descriptor_count == 0U)
-		return drv_gpu_spirv_image_uniform(parser, image->set, image->binding);
+	uint32_t format;
+	uint32_t uniform;
+
+	/* An image that is no element of an array: by its set, its binding and its type's format (an input attachment has none). */
+	if (image->descriptor_count == 0U) {
+		format = 0U;
+		if (type->image_dim != DIM_SUBPASS_DATA)
+			format = drv_gpu_spirv_storage_format(type->image_format);
+		uniform = drv_gpu_spirv_image_uniform(parser, image->set, image->binding, format);
+		return uniform;
+	}
 
 	/* An element named by a constant: its own storage image uniform. */
 	if (image->descriptor_chosen == 0U || image->descriptor_dynamic != 0U)
@@ -227,13 +236,15 @@ drv_gpu_spirv_resource_image_uniform(
 
 /*
  * Finds the uniform of a storage image, texel buffer or input attachment
- * by its set and binding; UINT32_MAX for none.
+ * by its set, binding and format; UINT32_MAX for none.  A shader may
+ * declare one binding more than once, each with a format of its own.
  */
 static uint32_t
 drv_gpu_spirv_image_uniform(
 	struct drv_gpu_spirv_parser *parser,
 	uint32_t set,
-	uint32_t binding)
+	uint32_t binding,
+	uint32_t format)
 {
 	const struct drv_gpu_shader_ir_uniform *uniform;
 	uint32_t index;
@@ -244,6 +255,8 @@ drv_gpu_spirv_image_uniform(
 		if (uniform->set != set)
 			continue;
 		if (uniform->binding != binding)
+			continue;
+		if (uniform->format != format)
 			continue;
 		if (uniform->kind == DRV_GPU_IR_UNIFORM_STORAGE_IMAGE)
 			return index;
@@ -418,7 +431,7 @@ drv_gpu_spirv_lower_image_read(
 	type = drv_gpu_spirv_image_type(parser, image);
 	uniform = UINT32_MAX;
 	if (type != NULL)
-		uniform = drv_gpu_spirv_resource_image_uniform(parser, image);
+		uniform = drv_gpu_spirv_resource_image_uniform(parser, image, type);
 	if (uniform == UINT32_MAX) {
 		/*
 		 * Records the unsupported instruction in the caller's
@@ -523,7 +536,7 @@ drv_gpu_spirv_lower_image_write(
 	type = drv_gpu_spirv_image_type(parser, image);
 	uniform = UINT32_MAX;
 	if (type != NULL)
-		uniform = drv_gpu_spirv_resource_image_uniform(parser, image);
+		uniform = drv_gpu_spirv_resource_image_uniform(parser, image, type);
 	if (uniform == UINT32_MAX || type->image_dim == DIM_SUBPASS_DATA) {
 		/*
 		 * Records the unsupported instruction in the caller's
@@ -703,7 +716,7 @@ drv_gpu_spirv_lower_texel_pointer(
 		    parser->ir->uniforms[variable->uniform].kind == DRV_GPU_IR_UNIFORM_STORAGE_IMAGE)
 			uniform = variable->uniform;
 	} else {
-		uniform = drv_gpu_spirv_resource_image_uniform(parser, variable);
+		uniform = drv_gpu_spirv_resource_image_uniform(parser, variable, type);
 	}
 	format = 0U;
 	if (uniform != UINT32_MAX)
