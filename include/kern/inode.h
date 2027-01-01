@@ -227,6 +227,14 @@ struct inode_ops {
 	ssize_t (*listxattr)(struct inode *, char *, size_t);
 	int (*removexattr)(struct inode *, const char *);
 	int (*sync)(struct inode *);
+	/*
+	 * Optional: tells that inode_touch() gave the inode, in memory, a new
+	 * modification or change time, for a file system that would otherwise
+	 * write it only with the inode's next change.  The caller may hold the
+	 * inode's i_io_lock and the namespace gate, as for a write or a change of
+	 * names, and no lock of the file system.
+	 */
+	void (*touched)(struct inode *);
 	void (*reclaim)(struct inode *);
 	/* Infallible: drops directory-entry owners after final unmount admission. */
 	void (*retire_namespace)(struct inode *);

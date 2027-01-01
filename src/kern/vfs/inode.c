@@ -161,6 +161,7 @@ static void inode_resident_unlink_locked(struct inode *inode);
 static int inode_busy_beyond_cache(const struct mount *mountp, const struct inode *inode);
 static void inode_initialize(struct inode *inode, struct mount *mountp);
 static void destroy_inode(struct inode *inode);
+static void inode_stamp(struct inode *inode, unsigned mask);
 static void inode_attributes(const struct inode *inode, struct stat *status);
 static int reserve_cache_slot(struct inode **victim);
 static int readonly(const struct inode *inode);
@@ -974,37 +975,26 @@ inode_getattr(
 }
 
 /*
- * Sets the selected timestamps of an inode to the current time.
+ * Sets the selected timestamps of an inode to the current time, and tells the
+ * filesystem of a modification or change time it may have to keep.
  */
 void
 inode_touch(
 	struct inode *inode,
 	unsigned mask)
 {
-	struct inode_time now;
-	int external;
-
 	/* Ignores a missing inode. */
 	if (inode == NULL)
 		return;
 
-	/*
-	 * External filesystems run namespace mutations without the shared
-	 * transaction gate and keep timestamps under their own lock; writing
-	 * the 16-byte timestamps here without a lock would race.
-	 */
-	external = inode_is_external(inode);
-	if (external)
-		return;
+	/* Stamps the inode in memory. */
+	inode_stamp(inode, mask);
 
-	/* Stamps the requested timestamps with one reading of the clock. */
-	clock_realtime(&now.tv_sec, &now.tv_nsec);
-	if (mask & INODE_ATTR_ATIME)
-		inode->i_atime = now;
-	if (mask & INODE_ATTR_MTIME)
-		inode->i_mtime = now;
-	if (mask & INODE_ATTR_CTIME)
-		inode->i_ctime = now;
+	/* A time of reading is kept with the inode's next change. */
+	if ((mask & (INODE_ATTR_MTIME | INODE_ATTR_CTIME)) == 0)
+		return;
+	if (inode->i_op != NULL && inode->i_op->touched != NULL)
+		inode->i_op->touched(inode);
 }
 
 /*
@@ -1422,7 +1412,8 @@ inode_creation_prepare(
 		child->i_mtime = request->source->i_mtime;
 		child->i_ctime = request->source->i_ctime;
 	} else {
-		inode_touch(child, INODE_ATTR_ATIME | INODE_ATTR_MTIME |
+		/* The filesystem is still making the child, and writes its times itself. */
+		inode_stamp(child, INODE_ATTR_ATIME | INODE_ATTR_MTIME |
 		    INODE_ATTR_CTIME);
 	}
 
@@ -3406,6 +3397,34 @@ cache_index(
 
 	/* The inode is not in the cache. */
 	return -1;
+}
+
+/* Sets the selected timestamps of an inode in memory to the current time. */
+static void
+inode_stamp(
+	struct inode *inode,
+	unsigned mask)
+{
+	struct inode_time now;
+	int external;
+
+	/*
+	 * External filesystems run namespace mutations without the shared
+	 * transaction gate and keep timestamps under their own lock; writing
+	 * the 16-byte timestamps here without a lock would race.
+	 */
+	external = inode_is_external(inode);
+	if (external)
+		return;
+
+	/* Stamps the requested timestamps with one reading of the clock. */
+	clock_realtime(&now.tv_sec, &now.tv_nsec);
+	if (mask & INODE_ATTR_ATIME)
+		inode->i_atime = now;
+	if (mask & INODE_ATTR_MTIME)
+		inode->i_mtime = now;
+	if (mask & INODE_ATTR_CTIME)
+		inode->i_ctime = now;
 }
 
 /* Describes the attributes an inode has, which setattr can give it again. */

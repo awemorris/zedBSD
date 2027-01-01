@@ -1269,6 +1269,13 @@ struct ufs_inode_info {
 	uint32_t generation;
 	uint8_t shortlink[120];
 	/*
+	 * The seconds of the modification and change times that the inode was
+	 * last written with, or read with from the disk (ufs_touched()); under
+	 * the inode's lock.
+	 */
+	time_t disk_mtime;
+	time_t disk_ctime;
+	/*
 	 * The file's sequential reader, for read-ahead: where its last read
 	 * ended, how far ahead blocks were asked for, and how many reads in a
 	 * row were near the last; under the mount's readahead_lock.
@@ -1850,6 +1857,7 @@ static int ufs_getattr(struct inode *inode, struct stat *status);
 static int valid_disk_time(time_t seconds, long nanoseconds);
 static int ufs_setattr(struct inode *inode, const struct stat *status, unsigned mask);
 static int ufs_inode_sync(struct inode *inode);
+static void ufs_touched(struct inode *inode);
 static int retire_inode_locked(struct inode *inode, struct ufs_release_group *group);
 static int retire_inode_group(struct inode *inode, int *handled);
 static void ufs_reclaim(struct inode *inode);
@@ -2092,6 +2100,7 @@ static const struct inode_ops ufs_inode_ops = {
 	.setattr = ufs_setattr,
 	.truncate = ufs_truncate,
 	.sync = ufs_inode_sync,
+	.touched = ufs_touched,
 	.getxattr = ufs_getxattr,
 	.setxattr = ufs_setxattr_retry,
 	.listxattr = ufs_listxattr,
@@ -9028,6 +9037,10 @@ encode_inode_locked(
 	ufs_put32(raw, UFS_DI_CTIMENSEC, (uint32_t)inode->i_ctime.tv_nsec,
 		  ms->super.swapped);
 
+	/* Notes the times written, for ufs_touched(). */
+	ui->disk_mtime = inode->i_mtime.tv_sec;
+	ui->disk_ctime = inode->i_ctime.tv_sec;
+
 	/* How many bytes of extended attributes the inode carries. */
 	ufs_put32(raw, UFS_DI_EXTSIZE, ui->extattr_size, ms->super.swapped);
 
@@ -14127,6 +14140,10 @@ decode_inode_raw(
 	/* And when the inode itself last changed. */
 	inode->i_ctime.tv_sec = (time_t)ufs_get64(raw, UFS_DI_CTIME, s->swapped);
 	inode->i_ctime.tv_nsec = ufs_get32(raw, UFS_DI_CTIMENSEC, s->swapped);
+
+	/* Notes the times read, for ufs_touched(). */
+	ui->disk_mtime = inode->i_mtime.tv_sec;
+	ui->disk_ctime = inode->i_ctime.tv_sec;
 
 	/* How many bytes of extended attributes the inode carries. */
 	ui->extattr_size = ufs_get32(raw, UFS_DI_EXTSIZE, s->swapped);
@@ -20849,6 +20866,51 @@ ufs_inode_sync(
 
 	/* Succeeded. */
 	return 0;
+}
+
+/*
+ * Writes an inode whose modification or change time moved on in memory after
+ * its last write, which nothing else would write before the inode leaves
+ * memory or the volume is unmounted: a write over a file's own bytes changes
+ * nothing else of it, and a change of names writes the directory before its
+ * time is set.
+ *
+ * The times on the disk stay behind by less than a second, so that a file
+ * written again and again has its inode written once a second.  A failure is
+ * not the caller's, whose own change is made, and it does not wait while the
+ * commits get no memory: the next change writes the time.
+ */
+static void
+ufs_touched(
+	struct inode *inode)
+{
+	struct ufs_mount_state *ms;
+	struct ufs_inode_info *ui;
+	struct ufs_j3_op op;
+	int relocked;
+	int error;
+
+	ms = state(inode->i_mount);
+	ui = info(inode);
+
+	mutex_lock(&inode->i_lock);
+
+	/* Leaves an inode without an identity, one written in this second, and a volume that takes no write. */
+	if (inode->i_ino == 0 || !ms->writable ||
+	    (ui->disk_mtime == inode->i_mtime.tv_sec && ui->disk_ctime == inode->i_ctime.tv_sec)) {
+		mutex_unlock(&inode->i_lock);
+		return;
+	}
+
+	/* Writes the inode in an operation of its own; the wait for it may have let the lock go. */
+	error = j3_op_begin_relock(ms, inode->i_mount, J3_OP_INODE, J3_BEGIN_NOSHORT, &op, inode, &relocked);
+	if (error == 0) {
+		if (inode->i_ino != 0 && ms->writable)
+			(void)persist_inode(inode);
+		j3_op_end(ms, &op);
+	}
+
+	mutex_unlock(&inode->i_lock);
 }
 
 /* Retires an empty zero-link inode and its allocation accounting together. */
