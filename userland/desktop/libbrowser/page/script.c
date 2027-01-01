@@ -6104,7 +6104,7 @@ script_node_inserted(
 	}
 
 	/* Only a subtree that went into its document's tree, or a shadow tree in it, is connected. */
-	if (!dom_is_connected(node))
+	if (!dom_is_connected_changing(node))
 		return 0;
 	if (window != NULL && document != page->document && window->frame == NULL)
 		return 0;
@@ -6564,7 +6564,7 @@ script_walk_inserted(
 	int error;
 
 	/* Skips subtrees already disconnected before the walk begins. */
-	connected = dom_is_connected(node);
+	connected = dom_is_connected_changing(node);
 	if (!connected)
 		return 0;
 
@@ -6711,9 +6711,9 @@ script_inert(
 		return 1;
 
 	/* Otherwise its shadow-including root tells: a template's contents are the fragment roots that are not shadow roots. */
-	root = dom_tree_root(node);
+	root = dom_tree_root_changing(node);
 	for (host = dom_shadow_host(root); host != NULL; host = dom_shadow_host(root))
-		root = dom_tree_root(&host->node);
+		root = dom_tree_root_changing(&host->node);
 	return (root->flags & DOM_NODE_TEMPLATE_INERT) != 0 || dom_fragment_host(root) != NULL;
 }
 

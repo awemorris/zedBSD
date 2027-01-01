@@ -135,11 +135,13 @@ struct cascade_tree_memo {
 /*
  * One walk over the changed nodes of a document (css_engine_take_changes):
  * the node whose styles it retired last, and whether its following siblings
- * (with theirs) went too.
+ * (with theirs) went too.  under is the node that was found in what it retired
+ * last, or NULL: what is below that one is too.
  */
 struct cascade_change_pass {
 	struct css_engine *engine;
 	const struct dom_node *covered;
+	const struct dom_node *under;
 	int siblings;
 };
 
@@ -24971,6 +24973,7 @@ css_engine_take_changes(
 	/* Each changed node's reach. */
 	pass.engine = engine;
 	pass.covered = NULL;
+	pass.under = NULL;
 	pass.siblings = 0;
 	(void)dom_changes_take_style(document, cascade_change_visit, &pass);
 
@@ -44106,6 +44109,7 @@ cascade_change_visit(
 	if (node->type == DOM_DOCUMENT) {
 		css_engine_invalidate(pass->engine, NULL, CSS_RESTYLE_ALL);
 		pass->covered = node;
+		pass->under = NULL;
 		pass->siblings = 0;
 		return 0;
 	}
@@ -44114,8 +44118,10 @@ cascade_change_visit(
 	if (node->type != DOM_ELEMENT)
 		return 0;
 	covered = cascade_change_covered(pass, node);
-	if (covered)
+	if (covered) {
+		pass->under = node;
 		return 0;
+	}
 
 	/* An element whose animations or transitions alone moved. */
 	if ((bits & ~DOM_CHANGED_STYLE_TICK) == 0U) {
@@ -44135,6 +44141,7 @@ cascade_change_visit(
 	if ((scope & CSS_RESTYLE_SUBTREE) == 0U)
 		return 0;
 	pass->covered = node;
+	pass->under = NULL;
 	pass->siblings = (scope & CSS_RESTYLE_SIBLINGS) != 0U;
 	return 0;
 }
@@ -44157,7 +44164,7 @@ cascade_change_covered(
 	/* The node or an ancestor of it is the one retired, or a sibling of it (one that comes later, as the node comes later). */
 	above = node;
 	while (above != NULL) {
-		if (above == covered)
+		if (above == covered || above == pass->under)
 			return 1;
 		if (pass->siblings && covered->parent != NULL && above->parent == covered->parent)
 			return 1;

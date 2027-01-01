@@ -1268,6 +1268,8 @@ struct dom_document {
 	int form_named_seen;
 	/* Set, and never cleared, once an element of the document got a shadow root, or nodes came from a document where one had (dom_adopt). */
 	int shadow_attached;
+	/* Set, and never cleared, once a MutationObserver watched a node of the document, or one came with a watched node (dom_adopt). */
+	int mutation_watched;
 	/* The document a template's contents are of, made when first needed (NULL: none yet); template_inert is set in such a document, which is its own. */
 	struct dom_document *template_owner;
 	int template_inert;
@@ -1385,6 +1387,13 @@ struct dom_document {
 	 * above that one.  It does not keep the node alive (a node in the tree is kept by the tree).
 	 */
 	struct dom_node *restyle_chain;
+	/*
+	 * The root of the tree the node root_below is in, which the last long walk up found (dom_tree_root_changing), or both NULL.
+	 * They do not keep the nodes alive: only a node that has a parent is compared with root_below, and the links that could
+	 * give one of that address another root forget them.
+	 */
+	const struct dom_node *root_below;
+	struct dom_node *root_above;
 	/*
 	 * The element whose style the walk that brings styles current is computing now, or NULL: a node below it that is marked
 	 * for the walk then gives the bit below to the nodes up to the element, not above it (change.c).
@@ -1742,6 +1751,8 @@ struct dom_shadow_root *dom_shadow_attach(struct dom_element *host, int closed, 
 struct dom_shadow_root *dom_shadow_of(const struct dom_node *node);
 struct dom_element *dom_shadow_host(const struct dom_node *node);
 struct dom_node *dom_tree_root(const struct dom_node *node);
+struct dom_node *dom_tree_root_changing(const struct dom_node *node);
+void dom_tree_root_forget(struct dom_document *document, const struct dom_node *child);
 int dom_details_exclusive(struct dom_element *details, int others);
 int dom_template_inert(const struct dom_node *node);
 int dom_can_attach_shadow(const struct dom_element *element);
@@ -1760,6 +1771,7 @@ struct dom_node *dom_event_parent(const struct dom_node *node, const struct dom_
 int dom_shadow_including_ancestor(const struct dom_node *a, const struct dom_node *b);
 struct dom_node *dom_retarget(struct dom_node *a, const struct dom_node *b);
 int dom_is_connected(const struct dom_node *node);
+int dom_is_connected_changing(const struct dom_node *node);
 struct dom_node *dom_shadow_following(const struct dom_node *node, const struct dom_node *root);
 const struct dom_adopted *dom_adopted_sheets(const struct dom_node *root);
 int dom_adopted_set(struct dom_node *root, struct dom_element *const *elements, size_t count);

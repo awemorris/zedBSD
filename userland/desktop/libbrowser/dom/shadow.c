@@ -460,7 +460,7 @@ dom_slots_inserted(
 	shadow_fallback_changed(parent);
 
 	/* Slots that come into a shadow tree take the nodes of their names. */
-	root = dom_tree_root(parent);
+	root = dom_tree_root_changing(parent);
 	if (dom_shadow_of(root) == NULL)
 		return;
 	if (!shadow_has_slot(child))
@@ -764,6 +764,27 @@ dom_shadow_following(
 
 	/* The subtree is done. */
 	return NULL;
+}
+
+/* Tells what dom_is_connected does, for the code that runs at each change of a tree (dom_tree_root_changing). */
+int
+dom_is_connected_changing(
+	const struct dom_node *node)
+{
+	const struct dom_node *root;
+	const struct dom_element *host;
+
+	/* Up to the root of the tree, and on from the host of a shadow root. */
+	root = dom_tree_root_changing(node);
+	for (host = dom_shadow_host(root); host != NULL; host = dom_shadow_host(root))
+		root = dom_tree_root_changing(&host->node);
+
+	/* The tree is the document's. */
+	if (root == &node->document->node)
+		return 1;
+
+	/* It is another one. */
+	return 0;
 }
 
 /* Tells whether a node is in its document's shadow-including tree. */
