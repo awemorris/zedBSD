@@ -353,6 +353,82 @@ resolvconf_part_ipv4(
 		(void)snprintf(part->search, sizeof(part->search), "%s", search);
 }
 
+/*
+ * Writes a part as the lines of a lease record: "dns SERVER" for each
+ * server, then "search DOMAIN...".  Returns 0, or -1 when the text does not
+ * fit.
+ */
+int
+resolvconf_part_format(
+	const struct resolvconf_part *part,
+	char *text,
+	size_t capacity)
+{
+	size_t used;
+	unsigned index;
+	int count;
+
+	/* Nothing yet. */
+	if (capacity == 0U)
+		return -1;
+	text[0] = '\0';
+	used = 0;
+
+	/* Each server. */
+	for (index = 0; index < part->server_count; index++) {
+		count = snprintf(text + used, capacity - used, "dns %s\n", part->servers[index]);
+		if (count < 0 || (size_t)count >= capacity - used)
+			return -1;
+		used += (size_t)count;
+	}
+
+	/* The search list. */
+	if (part->search[0] != '\0') {
+		count = snprintf(text + used, capacity - used, "search %s\n", part->search);
+		if (count < 0 || (size_t)count >= capacity - used)
+			return -1;
+	}
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Adds what one line of a lease record (without its newline) gives the
+ * resolver to a part; a line that is neither "dns" nor "search", and a
+ * value that is empty or too long, changes nothing.
+ */
+void
+resolvconf_part_line(
+	struct resolvconf_part *part,
+	const char *line)
+{
+	size_t length;
+	int differs;
+
+	/* A server, while there is room. */
+	differs = strncmp(line, "dns ", 4);
+	if (differs == 0) {
+		length = strlen(line + 4);
+		if (length == 0U || length >= RESOLVCONF_SERVER_TEXT)
+			return;
+		if (part->server_count >= RESOLVCONF_SERVERS)
+			return;
+
+		memcpy(part->servers[part->server_count], line + 4, length + 1U);
+		part->server_count++;
+		return;
+	}
+
+	/* The search list. */
+	differs = strncmp(line, "search ", 7);
+	if (differs != 0)
+		return;
+	length = strlen(line + 7);
+	if (length < sizeof(part->search))
+		memcpy(part->search, line + 7, length + 1U);
+}
+
 /* Tells whether a part gives nothing: no server and no search domain. */
 int
 resolvconf_part_empty(

@@ -51,6 +51,7 @@ static void test_dhcp_truncation_and_pointers(void);
 static void test_dhcp_control_chars(void);
 static void test_resolvconf_merge(void);
 static void test_resolvconf_withdraw(void);
+static void test_resolvconf_part_record(void);
 
 /* Tests options that the server moved into the file and sname fields (option 52). */
 static void
@@ -101,6 +102,7 @@ main(void)
 	test_option_overload();
 	test_resolvconf_merge();
 	test_resolvconf_withdraw();
+	test_resolvconf_part_record();
 
 	printf("resolvconf-host-test: %u checks, %u failures\n", checks, failures);
 	if (failures != 0U) {
@@ -846,4 +848,61 @@ test_resolvconf_withdraw(void)
 	/* No room for the text. */
 	status = resolvconf_withdraw(dual, strlen(dual), "wlan0", &lease, out, 16, &empty);
 	CHECK(status == -1);
+}
+
+/* Tests a part written as a record's lines and read back. */
+static void
+test_resolvconf_part_record(void)
+{
+	struct resolvconf_part part;
+	struct resolvconf_part read;
+	char text[RESOLVCONF_PART_TEXT];
+	char line[RESOLVCONF_PART_LINE];
+	char *start;
+	char *end;
+	int status;
+
+	/* Two servers and two domains. */
+	make_part(&part, "2001:db8::53", "fe80::1%wlan0", NULL, "a.example b.example");
+	status = resolvconf_part_format(&part, text, sizeof(text));
+	CHECK(status == 0);
+	CHECK(strcmp(text, "dns 2001:db8::53\ndns fe80::1%wlan0\nsearch a.example b.example\n") == 0);
+
+	/* Read back a line at a time, among lines that are not its own. */
+	memset(&read, 0, sizeof(read));
+	resolvconf_part_line(&read, "mode stateful");
+	resolvconf_part_line(&read, "server 0001");
+	for (start = text; *start != '\0'; start = end + 1) {
+		end = strchr(start, '\n');
+		*end = '\0';
+		resolvconf_part_line(&read, start);
+	}
+
+	CHECK(memcmp(&read, &part, sizeof(read)) == 0);
+
+	/* An empty value, a server too long, and a fourth server change nothing. */
+	resolvconf_part_line(&read, "dns ");
+	memset(line, '1', sizeof(line));
+	memcpy(line, "dns ", 4);
+	line[4 + RESOLVCONF_SERVER_TEXT] = '\0';
+	resolvconf_part_line(&read, line);
+	CHECK(read.server_count == 2);
+	resolvconf_part_line(&read, "dns 2001:db8::54");
+	resolvconf_part_line(&read, "dns 2001:db8::55");
+	CHECK(read.server_count == 3 && strcmp(read.servers[2], "2001:db8::54") == 0);
+
+	/* The fullest part fits the text, and one byte less is refused. */
+	memset(&part, 0, sizeof(part));
+	for (part.server_count = 0; part.server_count < RESOLVCONF_SERVERS; part.server_count++)
+		memset(part.servers[part.server_count], '1', RESOLVCONF_SERVER_TEXT - 1U);
+	memset(part.search, 'a', sizeof(part.search) - 1U);
+	status = resolvconf_part_format(&part, text, sizeof(text));
+	CHECK(status == 0);
+	status = resolvconf_part_format(&part, line, sizeof(line));
+	CHECK(status == -1);
+
+	/* Nothing is no text. */
+	memset(&part, 0, sizeof(part));
+	status = resolvconf_part_format(&part, text, sizeof(text));
+	CHECK(status == 0 && text[0] == '\0');
 }

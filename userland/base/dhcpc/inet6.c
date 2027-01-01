@@ -53,7 +53,7 @@
 
 /* The resolver's file, and the longest line read from a lease record. */
 #define INET6_RESOLV_PATH	"/etc/resolv.conf"
-#define INET6_LINE		256U
+#define INET6_LINE		RESOLVCONF_PART_LINE
 
 /* The longest text of a name server with its zone. */
 #define INET6_SERVER_TEXT	(INET6_ADDRSTRLEN + IF_NAMESIZE + 1)
@@ -105,12 +105,15 @@ static int inet6_send(struct inet6_session *session, const uint8_t *packet, size
 static ssize_t inet6_receive(struct inet6_session *session, uint8_t *packet, size_t capacity, uint64_t until);
 static int inet6_usable(const struct dhcp6_reply *reply);
 static int inet6_rebound(struct inet6_session *session, struct dhcp6_request *request, const struct inet6_lease *lease, struct dhcp6_reply *reply);
-static void inet6_give_back(struct inet6_session *session, struct dhcp6_request *request, const struct inet6_lease *lease, unsigned type, uint64_t deadline);
+static void inet6_give_back(struct inet6_session *session, struct dhcp6_request *request, const struct inet6_lease *lease, unsigned type, int resolver, uint64_t deadline);
 static int inet6_finish(struct inet6_session *session, const struct dhcp6_reply *reply, int stateful, int resolver, const struct in6_addr *previous);
 static int inet6_address(const char *interface, const struct dhcp6_reply *reply);
 static void inet6_address_remove(const char *interface, const struct in6_addr *address);
-static int inet6_resolver(const char *interface, const struct dhcp6_reply *reply);
-static int inet6_record(const char *interface, int stateful, uint32_t renew, uint32_t t2, const struct dhcp6_reply *reply);
+static void inet6_part(const char *interface, const struct dhcp6_reply *reply, struct resolvconf_part *part);
+static void inet6_recorded_part(const char *interface, struct resolvconf_part *part);
+static int inet6_resolver(const char *interface, const struct resolvconf_part *before, const struct resolvconf_part *after);
+static int inet6_record(const char *interface, int stateful, uint32_t renew, uint32_t t2, const struct dhcp6_reply *reply,
+    const struct resolvconf_part *part);
 static int inet6_recorded(const char *interface, struct inet6_lease *lease);
 static int inet6_number(const char *line, const char *name, uint64_t *value);
 static void inet6_forget(const char *interface);
@@ -215,14 +218,14 @@ dhcpc_inet6(
 
 	/* Given back: the lease is over whether the server answered or not. */
 	if (mode == DHCPC_INET6_RELEASE) {
-		inet6_give_back(&session, &request, &lease, DHCP6_RELEASE, session.deadline);
+		inet6_give_back(&session, &request, &lease, DHCP6_RELEASE, resolver, session.deadline);
 		close(session.socket);
 		return 0;
 	}
 
 	/* Declined: over too, and another one solicited. */
 	if (mode == DHCPC_INET6_DECLINE && recorded) {
-		inet6_give_back(&session, &request, &lease, DHCP6_DECLINE, half);
+		inet6_give_back(&session, &request, &lease, DHCP6_DECLINE, resolver, half);
 		recorded = 0;
 	}
 
@@ -331,7 +334,8 @@ inet6_rebound(
  * Gives a lease back (a Release) or declines its address (a Decline) to
  * its server, then takes the address off and forgets the record whether
  * the server answered or not (RFC 8415 sections 18.2.7 and 18.2.8: the
- * client stops using it in any case).
+ * client stops using it in any case).  With resolver, the name servers and
+ * search domains the record says were put in resolv.conf are taken out.
  */
 static void
 inet6_give_back(
@@ -339,14 +343,17 @@ inet6_give_back(
 	struct dhcp6_request *request,
 	const struct inet6_lease *lease,
 	unsigned type,
+	int resolver,
 	uint64_t deadline)
 {
 	struct dhcp6_reply reply;
+	struct resolvconf_part before;
 	char text[INET6_ADDRSTRLEN];
 	const char *written;
 	const char *what;
 	const char *answer;
 	int status;
+	int removed;
 
 	/* The message: the server's identifier and the address. */
 	request->type = type;
@@ -355,6 +362,14 @@ inet6_give_back(
 	request->with_address = 1;
 	request->address = lease->address;
 	status = inet6_exchange(session, request, DHCP6_REPLY, 0, deadline, &reply);
+
+	/* Its name servers out of resolv.conf, while the record still says which. */
+	if (resolver) {
+		inet6_recorded_part(session->interface, &before);
+		removed = inet6_resolver(session->interface, &before, NULL);
+		if (removed != 0)
+			fprintf(stderr, "dhcpc: %s: %s\n", INET6_RESOLV_PATH, strerror(errno));
+	}
 
 	/* The address off, the record gone, and the outcome said. */
 	inet6_address_remove(session->interface, &lease->address);
@@ -648,9 +663,11 @@ inet6_usable(
 
 /*
  * Applies what a Reply gave: the address (stateful; the one before, when
- * another, taken off), the DNS servers when the resolver is dhcpc's to
- * write, and the record of when to run again (T1, or the information
- * refresh time) with T2 and the valid lifetime.  Returns 0, or -1.
+ * another, taken off), the DNS servers and search list when the resolver
+ * is dhcpc's to write (those of the last Reply that are not given again
+ * taken out), and the record of when to run again (T1, or the information
+ * refresh time) with T2, the valid lifetime and what was given the
+ * resolver.  Returns 0, or -1.
  */
 static int
 inet6_finish(
@@ -662,6 +679,8 @@ inet6_finish(
 {
 	char text[INET6_ADDRSTRLEN];
 	char server[INET6_SERVER_TEXT];
+	struct resolvconf_part before;
+	struct resolvconf_part part;
 	const char *written;
 	const char *what;
 	uint32_t renew;
@@ -717,17 +736,23 @@ inet6_finish(
 		printf("dhcpc: %s: dns %s\n", session->interface, server);
 	}
 
-	/* Said, and written when the resolver is dhcpc's. */
+	/* The search list said. */
 	if (reply->search[0] != '\0')
 		printf("dhcpc: %s: search %s\n", session->interface, reply->search);
-	if (resolver && (reply->dns_count != 0U || reply->search[0] != '\0')) {
-		status = inet6_resolver(session->interface, reply);
+
+	/* What the Reply gives the resolver, for the file and for the record. */
+	inet6_part(session->interface, reply, &part);
+
+	/* Written when the resolver is dhcpc's, in place of what the record says was put there before. */
+	if (resolver) {
+		inet6_recorded_part(session->interface, &before);
+		status = inet6_resolver(session->interface, &before, &part);
 		if (status != 0)
 			fprintf(stderr, "dhcpc: %s: %s\n", INET6_RESOLV_PATH, strerror(errno));
 	}
 
 	/* Succeeded: when to run again recorded for networkd. */
-	status = inet6_record(session->interface, stateful, renew, rebind, reply);
+	status = inet6_record(session->interface, stateful, renew, rebind, reply, &part);
 	if (status != 0)
 		fprintf(stderr, "dhcpc: %s: record: %s\n", session->interface, strerror(errno));
 	what = "information";
@@ -798,32 +823,113 @@ inet6_address_remove(
 	close(descriptor);
 }
 
+/* Makes what a Reply gives the resolver: its name servers, each once, and its search list. */
+static void
+inet6_part(
+	const char *interface,
+	const struct dhcp6_reply *reply,
+	struct resolvconf_part *part)
+{
+	char server[INET6_SERVER_TEXT];
+	unsigned index;
+	unsigned prior;
+	int differs;
+	int fresh;
+
+	/* Each server, a link-local one with its interface, until three. */
+	memset(part, 0, sizeof(*part));
+	for (index = 0U; index < reply->dns_count && part->server_count < RESOLVCONF_SERVERS; index++) {
+		inet6_server(interface, &reply->dns[index], server);
+		fresh = 1;
+		for (prior = 0U; prior < part->server_count; prior++) {
+			differs = strcmp(part->servers[prior], server);
+			if (differs == 0)
+				fresh = 0;
+		}
+
+		/* Listed. */
+		if (fresh) {
+			(void)snprintf(part->servers[part->server_count++],
+				       RESOLVCONF_SERVER_TEXT, "%s", server);
+		}
+	}
+
+	/* The search list. */
+	(void)snprintf(part->search, sizeof(part->search), "%s", reply->search);
+}
+
+/* Reads what the last Reply gave the resolver from the interface's record; nothing without one. */
+static void
+inet6_recorded_part(
+	const char *interface,
+	struct resolvconf_part *part)
+{
+	char path[INET6_PATH_MAX];
+	char line[INET6_LINE];
+	char *got;
+	char *end;
+	FILE *input;
+	int length;
+
+	/* The file of the interface. */
+	memset(part, 0, sizeof(*part));
+	length = snprintf(path, sizeof(path), "%s/%s.dhcp6", INET6_STATE_DIRECTORY, interface);
+	if (length < 0 || (size_t)length >= sizeof(path))
+		return;
+	input = fopen(path, "r");
+	if (input == NULL)
+		return;
+
+	/* Its "dns" and "search" lines. */
+	for (;;) {
+		got = fgets(line, sizeof(line), input);
+		if (got == NULL)
+			break;
+		end = strchr(line, '\n');
+		if (end != NULL)
+			*end = '\0';
+		resolvconf_part_line(part, line);
+	}
+
+	/* The file let go. */
+	fclose(input);
+}
+
 /*
- * Puts the DHCPv6 DNS servers and search list in resolv.conf after the
- * ones it lists (H5: DHCPv4's and the RDNSS ones come first), keeping the
- * other lines; a file without a first comment gets one.  Returns 0, or -1
- * with errno set.
+ * Changes resolv.conf from what DHCPv6 put there before to what it gives
+ * now (NULL for nothing, a lease given back): the DNS servers and search
+ * domains of before that are not given again are taken out, those of now
+ * are listed after the ones there (DHCPv4's and the RDNSS ones come
+ * first), and the other lines are kept; a file without a first comment
+ * gets one, and with nothing given now a file left with nothing for the
+ * resolver is removed.  Returns 0, or -1 with errno set.
  */
 static int
 inet6_resolver(
 	const char *interface,
-	const struct dhcp6_reply *reply)
+	const struct resolvconf_part *before,
+	const struct resolvconf_part *after)
 {
 	static char current[RESOLVCONF_FILE_MAX];
 	static char output[RESOLVCONF_FILE_MAX + 1024U];
-	struct resolvconf_part part;
 	struct resolvconf_change change;
 	struct resolvconf_result result;
-	char server[INET6_SERVER_TEXT];
 	char default_head[64U + IF_NAMESIZE];
 	ssize_t count;
 	size_t length;
-	unsigned index;
-	unsigned prior;
 	int descriptor;
-	int fresh;
 	int status;
 	int saved_errno;
+	int nothing_before;
+	int nothing_after;
+
+	/* Nothing was put there before and nothing is given now. */
+	nothing_before = resolvconf_part_empty(before);
+	nothing_after = 1;
+	if (after != NULL)
+		nothing_after = resolvconf_part_empty(after);
+	if (nothing_before && nothing_after)
+		return 0;
 
 	/* Reads the current resolver file without modifying an oversized file. */
 	length = 0U;
@@ -856,25 +962,11 @@ inet6_resolver(
 			return -1;
 	}
 
-	/* Collects up to three unique DHCPv6 name servers and the search list. */
-	memset(&part, 0, sizeof(part));
-	for (index = 0U; index < reply->dns_count && part.server_count < RESOLVCONF_SERVERS; index++) {
-		inet6_server(interface, &reply->dns[index], server);
-		fresh = 1;
-		for (prior = 0U; prior < part.server_count; prior++) {
-			if (strcmp(part.servers[prior], server) == 0)
-				fresh = 0;
-		}
-		if (fresh) {
-			(void)snprintf(part.servers[part.server_count++],
-				       RESOLVCONF_SERVER_TEXT, "%s", server);
-		}
-	}
-	(void)snprintf(part.search, sizeof(part.search), "%s", reply->search);
-
-	/* Merges the DHCPv6 servers and search domains after existing entries. */
+	/* Takes out what was there before and merges what is given after the existing entries. */
 	memset(&change, 0, sizeof(change));
-	change.after = &part;
+	change.before = before;
+	change.before_count = 1U;
+	change.after = after;
 	change.place = RESOLVCONF_AFTER;
 	status = snprintf(default_head, sizeof(default_head), "# Generated by dhcpc -6 for %s", interface);
 	if (status < 0 || (size_t)status >= sizeof(default_head)) {
@@ -891,6 +983,14 @@ inet6_resolver(
 	if (status == 0)
 		return 0;
 
+	/* A file that says nothing to the resolver any more goes. */
+	if (after == NULL && result.empty) {
+		status = unlink(INET6_RESOLV_PATH);
+		if (status != 0 && errno != ENOENT)
+			return -1;
+		return 0;
+	}
+
 	/* Atomically replaces the resolver file with the merged output. */
 	status = inet6_replace(INET6_RESOLV_PATH, output);
 	if (status != 0)
@@ -903,7 +1003,7 @@ inet6_resolver(
 /*
  * Records when networkd runs dhcpc -6 again, and a lease's server and
  * address for the Renew, with when it was taken, its T2 and its valid
- * lifetime for the Rebind; 0, or -1.
+ * lifetime for the Rebind, then what was given the resolver; 0, or -1.
  */
 static int
 inet6_record(
@@ -911,14 +1011,17 @@ inet6_record(
 	int stateful,
 	uint32_t renew,
 	uint32_t t2,
-	const struct dhcp6_reply *reply)
+	const struct dhcp6_reply *reply,
+	const struct resolvconf_part *part)
 {
 	char path[INET6_PATH_MAX];
 	char duid[INET6_DUID_TEXT];
 	char address[INET6_ADDRSTRLEN];
-	char text[INET6_DUID_TEXT + INET6_ADDRSTRLEN + 128U];
+	char text[INET6_DUID_TEXT + INET6_ADDRSTRLEN + 128U + RESOLVCONF_PART_TEXT];
 	const char *written;
+	size_t used;
 	int length;
+	int status;
 
 	/* The file of the interface. */
 	length = snprintf(path, sizeof(path), "%s/%s.dhcp6", INET6_STATE_DIRECTORY, interface);
@@ -937,6 +1040,14 @@ inet6_record(
 			return -1;
 		(void)snprintf(text, sizeof(text), "mode stateful\nrenew %u\nserver %s\naddress %s\nobtained %llu\nt2 %u\nvalid %u\n",
 		    (unsigned)renew, duid, address, (unsigned long long)time(NULL), (unsigned)t2, (unsigned)reply->valid);
+	}
+
+	/* Then the name servers and search list given, a line each. */
+	used = strlen(text);
+	status = resolvconf_part_format(part, text + used, sizeof(text) - used);
+	if (status != 0) {
+		errno = EOVERFLOW;
+		return -1;
 	}
 
 	/* Succeeded when it is in place. */
