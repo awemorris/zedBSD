@@ -2336,9 +2336,9 @@ test_extensions(
 /*
  * A draw may have OpenGL ES spread the arrays into 256 MiB at most, at 16
  * bytes an element: at the most it is drawn, past it it is refused with
- * OUT_OF_MEMORY and draws nothing.  What is drawn is one instance of many
- * points outside the picture: a software device takes longer over 2^24
- * instances, or to fill as many points, than a fence is waited for.
+ * OUT_OF_MEMORY and draws nothing.  What is drawn is three points, one of
+ * them the last element: a software device takes longer over 2^24 vertices or
+ * instances than a fence is waited for.
  */
 static void
 test_spread_bound(
@@ -2347,6 +2347,8 @@ test_spread_bound(
 	static const float outside[2] = { 2.0f, 2.0f };
 	static const float green[4] = { 0.0f, 1.0f, 0.0f, 1.0f };
 	static const int16_t corner[2] = { 2, 2 };
+	static const uint32_t ends[3] = { 0U, 1U, (1U << 24) - 1U };
+	static const uint32_t fewer[3] = { 0U, 1U, (1U << 24) - 2U };
 	struct page page;
 	int error;
 
@@ -2354,23 +2356,26 @@ test_spread_bound(
 	if (error != 0)
 		return;
 	webgl_extension_enable(page.context, WEBGL_EXT_INSTANCED);
+	webgl_extension_enable(page.context, WEBGL_EXT_INDEX_UINT);
 	(void)program_tint(page.context);
 	(void)array_make(page.context, 0U, 2, GL_FLOAT, 0, 0, outside, sizeof(outside));
 	webgl_vertex_attrib_divisor(page.context, 0U, 1U);
 	(void)array_make(page.context, 1U, 1, GL_UNSIGNED_BYTE, 0, 0, NULL, (size_t)1U << 24);
 
 	/* 2^24 bytes of the tint are spread to 256 MiB; a position of floats is not spread. */
+	(void)elements_make(page.context, ends, sizeof(ends));
 	begin(&page);
-	webgl_draw_arrays_instanced(page.context, GL_POINTS, 0, 1 << 24, 1);
+	webgl_draw_elements_instanced(page.context, GL_POINTS, 3, GL_UNSIGNED_INT, 0, 1);
 	check(ran(&page), "256 MiB of spread arrays");
 
 	/* A position of shorts adds its one element, past the most. */
 	(void)array_make(page.context, 0U, 2, GL_SHORT, 0, 0, corner, sizeof(corner));
 	begin(&page);
-	webgl_draw_arrays_instanced(page.context, GL_POINTS, 0, 1 << 24, 1);
+	webgl_draw_elements_instanced(page.context, GL_POINTS, 3, GL_UNSIGNED_INT, 0, 1);
 	check(refused(&page, GL_OUT_OF_MEMORY), "16 bytes past the most");
+	(void)elements_make(page.context, fewer, sizeof(fewer));
 	begin(&page);
-	webgl_draw_arrays_instanced(page.context, GL_POINTS, 0, (1 << 24) - 1, 1);
+	webgl_draw_elements_instanced(page.context, GL_POINTS, 3, GL_UNSIGNED_INT, 0, 1);
 	check(ran(&page), "one element of the tint fewer, at the most again");
 
 	/* The elements of a divisor above 1 count by the instances. */
