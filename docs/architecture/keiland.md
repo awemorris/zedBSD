@@ -449,6 +449,12 @@ reported (the Windows and Android backends keep no whole text). The widgets
 (`kl_ui`) take the whole text, and when the keyboard's focus leaves a widget
 while something is composed in it, they commit all of it there.
 
+A page of the Browser does the same: when it loses the keyboard (another
+window, another tab, the location's field, the find bar), the text composed in
+its field stays there once, `compositionend` is told before `change` and
+`blur`, and its text input gets a new session, so that the same text committed
+late by the input method is dropped.
+
 When Text Editor opens a dialog or the file chooser, it first puts the text
 being composed into the document as one step of undo. It then turns the text
 input off once, so that the input method ends its composition.
