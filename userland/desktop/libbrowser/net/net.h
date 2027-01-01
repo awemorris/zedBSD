@@ -556,8 +556,9 @@ int net_http_cors_redirect_credentials_refused(const struct net_url *current, co
 int net_http_referrer_policy_header(const char *headers, size_t length);
 /* Tells whether a response's Cross-Origin-Resource-Policy lets a document of an origin use it (its text; "null" for an opaque one). */
 int net_http_resource_allows(const char *headers, size_t headers_length, const char *origin, const char *url, size_t url_length);
-/* Tells whether that policy keeps a response from the request it answers (a no-cors one for a document's picture, script or style, or a script's own). */
+/* Keeps what a document that came over https loads off insecure addresses: changes the URL to an https one or refuses it (EACCES). */
 int net_http_secure_url(int kind, int from_secure, struct net_url *url);
+/* Tells whether that policy keeps a response from the request it answers (a no-cors one for a document's picture, script or style, or a script's own). */
 int net_http_resource_refused(int kind, int mode, const char *initiator, const struct net_url *url, const struct wb_buffer *headers);
 /* Tells whether response headers give a Cross-Origin-Opener-Policy other than the single value unsafe-none. */
 int net_http_opener_policy_present(const char *headers, size_t length);
