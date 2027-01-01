@@ -49,8 +49,15 @@
 #define LAYOUT_ENDLESS_PX	33554428.0f
 #define LAYOUT_LENGTH_MAX	(((layout_unit)1 << 30) - ((layout_unit)1 << 24) - 1)
 
-/* The deepest box nesting laid out (deeper boxes are dropped). */
-#define LAYOUT_DEPTH_MAX	256
+/*
+ * The deepest element given boxes (deeper ones are dropped): a few levels past the deepest one the HTML parser makes (512
+ * of open elements).  The layout of an element takes up to about 10 KiB of the stack of the thread it runs on, so it is
+ * lower where the stacks are small.
+ */
+#define LAYOUT_ELEMENT_DEPTH_MAX	(sizeof(void *) < 8U ? 256 : 520)
+
+/* The deepest box the walks over a tree go down to: an element may have boxes without an element around its own. */
+#define LAYOUT_DEPTH_MAX	(sizeof(void *) < 8U ? 256 : 1024)
 
 /* A containing width at least this wide is the room a max-content width is measured in, less the frames around the box: a percentage of it has no basis. */
 #define LAYOUT_MEASURE_ROOM	((layout_unit)1 << 23)

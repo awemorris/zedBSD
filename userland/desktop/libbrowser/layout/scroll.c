@@ -32,8 +32,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The most nested boxes searched. */
-#define SCROLL_DEPTH	256
+/* The most nested boxes searched: as deep as the layout's other walks go. */
+#define SCROLL_DEPTH	LAYOUT_DEPTH_MAX
 
 /*
  * One measure of what a box scrolls over (layout_scroll_measure): the box

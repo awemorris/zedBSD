@@ -28,8 +28,8 @@
 #include <errno.h>
 #include <string.h>
 
-/* The most nested boxes searched. */
-#define STICKY_DEPTH	256
+/* The most nested boxes searched: as deep as the layout's other walks go. */
+#define STICKY_DEPTH	LAYOUT_DEPTH_MAX
 
 static int sticky_collect(struct layout_tree *tree, struct layout_box *box, struct wb_vector *found, int depth, int inside);
 static int sticky_followed(const struct layout_box *box, const struct layout_box *sticky, int depth);

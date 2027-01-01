@@ -971,12 +971,10 @@ struct page_text_drag {
 #define PAGE_TEXT_SCROLL_MS	50.0
 
 /*
- * The levels of boxes the collector's walk of a layout holds a place for.  An element's level (LAYOUT_DEPTH_MAX of them) has
- * at most the boxes of an svg and of a foreignObject in it, each with up to 14 boxes without an element before the next
- * element's: the wrapper of a details' content, a table, a row, a cell, an anonymous block, a part of a cut inline box and an
- * item of text, each at most twice.
+ * The boxes the collector's walk of a layout holds a place for: one for each box on its way down that has both a child and
+ * a next box.  A tree that needs more is walked on by a call for each such box past these (page_trace_boxes).
  */
-#define PAGE_TRACE_DEPTH	((LAYOUT_DEPTH_MAX + 1) * 32)
+#define PAGE_TRACE_DEPTH	8224
 
 /* The most rows a select's picker keeps, and the most it shows at once. */
 #define PAGE_PICKER_ROWS_MAX	10000
