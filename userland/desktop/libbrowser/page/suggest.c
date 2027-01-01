@@ -97,7 +97,7 @@ page_suggest_edited(
 {
 	int wanted;
 
-	/* A field that has a list and the focus. */
+	/* A field that has a list and the focus, or a color input. */
 	wanted = suggest_wanted(page, element);
 	if (!wanted)
 		return;
@@ -289,13 +289,25 @@ page_suggest_sync(
 	return 1;
 }
 
-/* Forgets the input wanted when it is the element that loses the focus. */
+/*
+ * Forgets the input wanted when it is the element that loses the focus.  A
+ * color input may be wanted without the focus (a label or a script opened its
+ * list); whichever element loses it, that list goes.
+ */
 void
 page_suggest_forget(
 	struct page *page,
 	const struct dom_element *element)
 {
-	if (element != NULL && page->suggest_for == element)
+	int type;
+
+	/* Nothing is wanted, or no element had the focus. */
+	if (page->suggest_for == NULL || element == NULL)
+		return;
+
+	/* Another element's blur leaves a text field's list. */
+	type = dom_input_type(page->suggest_for);
+	if (page->suggest_for == element || type == DOM_INPUT_COLOR)
 		page_suggest_dismiss(page);
 }
 
@@ -767,7 +779,7 @@ page_suggest_view(
 /*
  * Tells whether an element is an input that may show its suggestions now:
  * connected, focused, usable and with a datalist.  A color input needs no
- * datalist, and readonly does not apply to it.
+ * datalist and no focus, and readonly does not apply to it.
  */
 static int
 suggest_wanted(
@@ -794,6 +806,8 @@ suggest_wanted(
 	disabled = dom_element_disabled(element);
 	if (!connected || disabled)
 		return 0;
+	if (type == DOM_INPUT_COLOR)
+		return 1;
 	focused = page_focused_element(page);
 	return focused == element;
 }
