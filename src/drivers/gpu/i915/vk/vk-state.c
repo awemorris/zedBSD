@@ -438,7 +438,8 @@ static uint32_t i915_state_primitive_id_override(const struct i915_gfx_kernels *
 static uint64_t i915_state_scratch(uint32_t per_thread_bytes, uint64_t offset);
 static uint32_t i915_state_binding_instanced(const struct i915_gfx_pipeline *pipeline, uint32_t binding);
 static void i915_state_load_register(struct i915_gfx_batch *batch, uint32_t reg, uint64_t address);
-static uint32_t i915_state_sampler_fields(uint32_t samplers);
+static uint32_t i915_state_sampler_fields(unsigned graphics_ver, uint32_t samplers);
+static uint32_t i915_state_sampler_groups(unsigned graphics_ver, uint32_t samplers);
 static int i915_state_points_or_lines(const struct i915_gfx_pipeline *pipeline, const struct i915_gfx_kernels *kernels);
 static void i915_state_guardband(uint32_t origin, uint32_t extent, uint32_t *low, uint32_t *high);
 
@@ -2289,7 +2290,7 @@ drv_i915_gfx_emit_vertex_shader(
 	drv_i915_batch_emit(batch, GEN12_CMD_HEADER(GEN12_CMD_3DSTATE_VS, GEN12_3DSTATE_VS_DWORDS));
 	drv_i915_batch_emit(batch, kernels->offsets.vs_offset);
 	drv_i915_batch_emit(batch, 0U);
-	drv_i915_batch_emit(batch, i915_state_sampler_fields(kernels->vs_samplers));
+	drv_i915_batch_emit(batch, i915_state_sampler_fields(batch->graphics_ver, kernels->vs_samplers));
 	drv_i915_batch_emit(batch, (uint32_t)scratch);
 	drv_i915_batch_emit(batch, (uint32_t)(scratch >> 32));
 	drv_i915_batch_emit(batch, (kernels->vs_grf_start << 20) | (((kernels->vs_input_count + 1U) / 2U) << 11));
@@ -2360,7 +2361,7 @@ drv_i915_gfx_emit_geometry_shader(
 	drv_i915_batch_emit(batch, GEN12_CMD_HEADER(GEN12_CMD_3DSTATE_GS, GEN12_3DSTATE_GS_DWORDS));
 	drv_i915_batch_emit(batch, kernels->offsets.gs_offset);
 	drv_i915_batch_emit(batch, 0U);
-	drv_i915_batch_emit(batch, (kernels->gs_vertices_in & 0x3fU) | i915_state_sampler_fields(kernels->gs_samplers));
+	drv_i915_batch_emit(batch, (kernels->gs_vertices_in & 0x3fU) | i915_state_sampler_fields(batch->graphics_ver, kernels->gs_samplers));
 	drv_i915_batch_emit(batch, (uint32_t)scratch);
 	drv_i915_batch_emit(batch, (uint32_t)(scratch >> 32));
 	drv_i915_batch_emit(batch,
@@ -2495,7 +2496,7 @@ drv_i915_gfx_emit_pixel_shader(
 	drv_i915_batch_emit(batch, statistics | early | barycentrics | (1U << 6));
 
 	/* The sampler count is programmed in groups of four samplers. */
-	sampler_groups = (kernels->ps_samplers + 3U) / 4U;
+	sampler_groups = i915_state_sampler_groups(batch->graphics_ver, kernels->ps_samplers);
 
 	/* A kernel that reads push constants has them delivered in front of its setup data. */
 	push_enable = 0U;
@@ -2879,14 +2880,39 @@ drv_i915_gfx_emit_batch_end(
  */
 static uint32_t
 i915_state_sampler_fields(
+	unsigned graphics_ver,
 	uint32_t samplers)
 {
+	uint32_t groups;
+
 	/* A kernel that samples nothing has neither. */
 	if (samplers == 0U)
 		return 0U;
 
 	/* Succeeded: the groups of four samplers and the entries. */
-	return (((samplers + 3U) / 4U) << 27) | ((1U + samplers) << 18);
+	groups = i915_state_sampler_groups(graphics_ver, samplers);
+	return (groups << 27) | ((1U + samplers) << 18);
+}
+
+/*
+ * Gives the Sampler Count of a stage's command: how many groups of four
+ * samplers the hardware fetches ahead.  Gen11 is given none, as its sampler
+ * state prefetch is broken.
+ *
+ * Procedure referenced: Mesa 25.0.7 src/intel/vulkan/genX_pipeline.c
+ * (Wa_1606682166).
+ */
+static uint32_t
+i915_state_sampler_groups(
+	unsigned graphics_ver,
+	uint32_t samplers)
+{
+	/* Gen11 fetches none ahead. */
+	if (graphics_ver == GEN11_GRAPHICS_VER)
+		return 0U;
+
+	/* Succeeded: the groups of four, the last one not always full. */
+	return (samplers + 3U) / 4U;
 }
 
 /* Emits an MI_LOAD_REGISTER_MEM of one register from a word at a GPU address. */

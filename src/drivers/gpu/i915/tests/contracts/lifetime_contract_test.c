@@ -376,6 +376,33 @@ run_sync_call(
 	call->error = drv_i915_worker_run_sync(call->world->device, &call->session->contexts[I915_ENGINE_RCS0], 0U);
 }
 
+static void
+run_video_call(
+	void *argument)
+{
+	struct call *call;
+
+	call = argument;
+	call->error = drv_i915_worker_run_sync(call->world->device, &call->session->contexts[I915_ENGINE_VCS0], 0U);
+}
+
+/* Attaches the video context of a session, and returns the answer. */
+static int
+video_attach(
+	struct world *world,
+	struct i915_session *session)
+{
+	int error;
+
+	/* The attach is made under the device mutex. */
+	mutex_lock(&world->device->mutex);
+	error = drv_i915_worker_context_attach(world->device, &session->contexts[I915_ENGINE_VCS0]);
+	mutex_unlock(&world->device->mutex);
+
+	/* Zero, or why the session gets no video context. */
+	return error;
+}
+
 /* Starts destroying an object on a thread of its own. */
 static void
 destroy_start(
@@ -788,6 +815,86 @@ check_hanging_process(void)
 	hang_once(&world, 8U);
 	again = session_open(&world);
 	runs(&world, again, "one hang after the ten minutes does not refuse the process");
+
+	/* Leaves the process every other case runs as. */
+	lifetime_process_set(1);
+	world_end(&world);
+}
+
+/* Runs one video request of a session of its own that hangs, and closes the session. */
+static void
+video_hang_once(
+	struct world *world,
+	unsigned started)
+{
+	struct i915_session *session;
+	struct lifetime_probe probe;
+	struct call call;
+	int running;
+	int error;
+
+	/* Gives the session its video context. */
+	session = session_open(world);
+	error = video_attach(world, session);
+	contract_check(error == 0, "the session gets a video context");
+
+	/* Starts the request on a thread of its own. */
+	memset(&call, 0, sizeof(call));
+	call.world = world;
+	call.session = session;
+	lifetime_probe_start(&probe, run_video_call, &call);
+	running = lifetime_engine_wait_started(started);
+	contract_check(running != 0, "the engine runs the video request that hangs");
+
+	/* Lets its time run out, and closes the session. */
+	lifetime_engine_hang();
+	lifetime_probe_join(&probe);
+	contract_check(call.error == EIO || call.error == ETIMEDOUT, "the video request fails");
+	world->ops.close(world->device, session);
+}
+
+/* Video hangs are their process's: video stays, and so does the process's drawing. */
+static void
+check_hanging_video(void)
+{
+	struct world world;
+	struct i915_session *session;
+	unsigned hang;
+	int state;
+	int error;
+
+	world_start(&world, "processes that hang the video engine");
+
+	/* Hangs the video engine once from each of six processes. */
+	for (hang = 0U; hang < 6U; hang++) {
+		lifetime_process_set(100 + (int)hang);
+		video_hang_once(&world, hang + 1U);
+	}
+	state = drv_i915_worker_video_state(world.device);
+	contract_check(state == 0, "the video engine takes work after every hang");
+
+	/* The third hang of one process is the last one it gets a video context for. */
+	lifetime_process_set(10);
+	video_hang_once(&world, 7U);
+	video_hang_once(&world, 8U);
+	video_hang_once(&world, 9U);
+	session = session_open(&world);
+	error = video_attach(&world, session);
+	contract_check(error == EIO, "the process gets no video context after its third hang");
+
+	/* It draws on, and another process decodes on. */
+	runs(&world, session, "the process draws on");
+	lifetime_process_set(20);
+	session = session_open(&world);
+	error = video_attach(&world, session);
+	contract_check(error == 0, "another process gets a video context");
+
+	/* The process is taken back after ten minutes. */
+	lifetime_process_set(10);
+	lifetime_clock_advance(601000U);
+	session = session_open(&world);
+	error = video_attach(&world, session);
+	contract_check(error == 0, "the process gets a video context after ten minutes");
 
 	/* Leaves the process every other case runs as. */
 	lifetime_process_set(1);
@@ -1318,6 +1425,7 @@ main(void)
 	check_many_hangs("the thirteenth hang, reset", 0);
 	check_many_hangs("the thirteenth hang, not reset", ETIMEDOUT);
 	check_hanging_process();
+	check_hanging_video();
 	check_reservations();
 	check_close();
 	check_create_failure();

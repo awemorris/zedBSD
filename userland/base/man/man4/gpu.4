@@ -98,6 +98,8 @@ of its start is ended, and the open it came from can run nothing more.
 A process with three such hangs gets
 .B EIO
 from every further open until ten minutes have passed since its last one.
+Video decoding is counted apart, with a limit of one second for each request: a
+process with three such hangs gets no new video session for the same time.
 Its other opens and every other process go on.
 .SS Requests and structures
 All requests use the ioctl group

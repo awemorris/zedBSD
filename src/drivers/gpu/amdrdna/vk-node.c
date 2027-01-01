@@ -498,8 +498,8 @@ amdrdna_vk_heap_bytes(
 /*
  * Gives back the storage of a VkDeviceMemory once nothing holds it: its
  * mapping in the session's address space and the reference to the blob's
- * backing the memory took.  When the session's work may still run (a run
- * that never ended), the VRAM is kept for good.
+ * backing the memory took.  The session's work on the GPU is waited for;
+ * when some of it never ends, the VRAM is kept for good.
  */
 void
 amdrdna_vk_memory_detach(
@@ -518,8 +518,8 @@ amdrdna_vk_memory_detach(
 	session = owner;
 	held = backing;
 
-	/* Work that may still read the run keeps its VRAM. */
-	quiet = amdrdna_space_quiet(session->space);
+	/* Work that may read the run ends first; work that never ends keeps its VRAM. */
+	quiet = amdrdna_space_settle(session->space);
 	if (!quiet)
 		amdrdna_backing_keep(session->node->device, held);
 
@@ -753,8 +753,8 @@ amdrdna_vk_gpu_free(
 	if (run == NULL)
 		return;
 
-	/* Work that may still read the run keeps its VRAM. */
-	quiet = amdrdna_space_quiet(session->space);
+	/* Work that may read the run ends first; work that never ends keeps its VRAM. */
+	quiet = amdrdna_space_settle(session->space);
 	if (!quiet)
 		amdrdna_backing_keep(session->node->device, run->backing);
 

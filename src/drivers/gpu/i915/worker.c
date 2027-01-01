@@ -92,8 +92,6 @@
 #define I915_WORKER_VIDEO_TIMEOUT_MS	1000U
 #if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
 #define I915_WORKER_NATIVE_TIMEOUT_MS	2000U
-#define I915_WORKER_NATIVE_HANG_LIMIT	8U
-#define I915_WORKER_NATIVE_DECAY_MS	(10U * 60U * 1000U)
 #endif
 
 /*
@@ -130,35 +128,20 @@
 #define I915_WORKER_TIMELINE_BYTES	4096U
 
 /*
- * How many hangs of the video decode engine are recovered by an engine
- * reset; the next one stops video until the device goes.
- *
- * Each hang holds the one worker, and with it the render engine's work, for
- * the whole request timeout, so a stream that hangs the engine again and
- * again is not given the engine forever.
- */
-#define I915_WORKER_VIDEO_HANG_LIMIT	3U
-
-/*
- * A hang limit no hang passes: the render engine is stopped only when its
- * reset fails, since a reset that succeeds leaves it fit for every other
- * session.
- */
-#define I915_WORKER_HANG_UNLIMITED	UINT32_MAX
-
-/*
- * How many render requests of one process may hang before the node refuses
- * the process new sessions, and how long after its last hang it is taken
- * back.
+ * How many requests of one process may hang on one engine before the process
+ * gets no new context of that engine, and how long after its last hang it is
+ * taken back.
  *
  * A session that hung runs nothing more, so a process that goes on hanging
  * the engine opens the node again each time.  Each hang holds the one
  * worker, and with it everyone's drawing, for the whole request timeout.
+ * An engine itself is stopped only when its reset fails, since a reset that
+ * succeeds leaves it fit for every other session.
  */
 #define I915_WORKER_CLIENT_HANG_LIMIT	3U
 #define I915_WORKER_CLIENT_FORGET_MS	(10U * 60U * 1000U)
 
-/* How many processes' hangs are remembered; the one that hung longest ago makes room. */
+/* How many entries of hangs are remembered; the one that hung longest ago makes room. */
 #define I915_WORKER_HANG_CLIENTS	8U
 
 /*
@@ -272,16 +255,17 @@ struct i915_worker_sync {
 };
 
 /*
- * The render hangs of one process.
+ * The hangs of one process on one engine.
  *
- * An entry is taken by the process's first hang and counts for
+ * An entry is taken by the process's first hang on the engine and counts for
  * I915_WORKER_CLIENT_FORGET_MS after its last one.  It names the process
  * only by number: nothing holds the process, and an entry left by one that
  * ended runs out.
  */
 struct i915_worker_hang_client {
-	/* The process, or zero for a free entry. */
+	/* The process, or zero for a free entry, and the engine record its requests hung on. */
 	int client;
+	unsigned engine;
 
 	/* How many of its requests hung, and when the last one did. */
 	unsigned hangs;
@@ -311,7 +295,7 @@ struct i915_worker {
 	 */
 	int render_dead;
 
-	/* The processes whose render requests hung lately, under the IRQ lock. */
+	/* The processes whose requests hung lately, under the IRQ lock. */
 	struct i915_worker_hang_client hang_clients[I915_WORKER_HANG_CLIENTS];
 
 	/*
@@ -323,21 +307,18 @@ struct i915_worker {
 	unsigned render_recovered;
 #if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
 	/*
-	 * Native compute hangs with 10-minute decay, whether native compute is
-	 * closed until a checked reset, and whether RCS0 holds uncleaned state.
+	 * Whether native compute is closed until a checked reset, and whether
+	 * RCS0 holds uncleaned state.
 	 */
-	unsigned native_hangs;
-	uint64_t native_hang_ticks;
 	int native_disabled;
 	int render_state_dirty;
 #endif
 
 	/*
 	 * Nonzero once the video engine is stopped for good: its engine reset
-	 * failed, or it hung more than I915_WORKER_VIDEO_HANG_LIMIT times.  No
-	 * video context is attached and no video request runs from then on,
-	 * until a checked reset of the device.  It is written under the IRQ
-	 * lock.
+	 * failed.  No video context is attached and no video request runs from
+	 * then on, until a checked reset of the device.  It is written under
+	 * the IRQ lock.
 	 */
 	int video_dead;
 
@@ -419,7 +400,6 @@ static int i915_worker_emit(struct i915_gt_request *rq, uint64_t batch_va, int h
 #if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
 static int i915_worker_run_ext(struct i915_worker *worker, struct i915_context *context, uint64_t batch_va, int has_batch, uint32_t label, int native, struct i915_session *native_session);
 static int i915_worker_wait_ext(struct i915_worker *worker, int gt_index, struct i915_gt_request *rq, uint64_t batch_va, uint32_t label, int native);
-static void i915_worker_native_decay_locked(struct i915_worker *worker, uint64_t now);
 static void i915_worker_render_hung_kind(struct i915_worker *worker, struct i915_context *context, struct i915_worker_context *record, int error, int native, struct i915_session *native_session);
 #else
 static int i915_worker_wait(struct i915_worker *worker, int gt_index, struct i915_gt_request *rq, uint64_t batch_va, uint32_t label);
@@ -431,8 +411,8 @@ static void i915_worker_vm_running(struct i915_worker *worker, struct i915_ppgtt
 static void i915_worker_vm_stopped(struct i915_worker *worker);
 static void i915_worker_video_hung(struct i915_worker *worker, struct i915_context *context, struct i915_worker_context *record, int error);
 static void i915_worker_slow(struct i915_worker *worker, const struct i915_context *context, uint64_t engine_ns);
-static void i915_worker_client_hung(struct i915_worker *worker, int client);
-static int i915_worker_client_refused(struct i915_worker *worker, int client);
+static void i915_worker_client_hung(struct i915_worker *worker, const struct i915_context *context);
+static int i915_worker_client_refused(struct i915_worker *worker, const struct i915_context *context);
 static int i915_worker_engine_reset(struct i915_worker *worker, int gt_index);
 static void i915_worker_render_reclaim(struct i915_device *device);
 static void i915_worker_context_release(struct i915_device *device, struct i915_worker_context *record);
@@ -843,7 +823,7 @@ drv_i915_worker_context_create(
 		return EIO;
 
 	/* Nor does a process whose requests hung too often lately get another one. */
-	refused = i915_worker_client_refused(worker, client);
+	refused = i915_worker_client_refused(worker, context);
 	if (refused != 0)
 		return EIO;
 
@@ -903,7 +883,7 @@ drv_i915_worker_video_mmio_base(
  *
  * Returns 0 when the GT has VCS0 and it is not stopped for good, ENODEV
  * when there is no worker or no VCS0, and EIO once it is (its engine reset
- * failed, or it hung too often).  An engine being reset after a hang still
+ * failed).  An engine being reset after a hang still
  * takes work: the worker runs the next request after the reset.
  * video_dead goes back to zero only in a checked reset of the device, so the
  * answer read without the device mutex is at worst one hang late, which the
@@ -938,8 +918,9 @@ drv_i915_worker_video_state(
  * The caller holds the device mutex, so two attaches of one session make
  * one.  Returns 0 when the context has one already or got one, EINVAL for
  * a context of another engine, ENODEV when the worker is not serving or
- * the GT has no VCS0, EIO once the video engine is stopped for good, and
- * ENOMEM when every video record is in use.
+ * the GT has no VCS0, EIO once the video engine is stopped for good or while
+ * the session's process is refused for its video hangs, and ENOMEM when every
+ * video record is in use.
  */
 int
 drv_i915_worker_context_attach(
@@ -949,6 +930,7 @@ drv_i915_worker_context_attach(
 	struct i915_worker *worker;
 	struct i915_worker_context *record;
 	unsigned index;
+	int refused;
 	int error;
 
 	/* Only a context of the video engine record is attached here. */
@@ -964,6 +946,11 @@ drv_i915_worker_context_attach(
 
 	/* A video engine stopped for good takes no new context. */
 	if (worker->video_dead != 0)
+		return EIO;
+
+	/* Nor does a process whose video requests hung too often lately get one. */
+	refused = i915_worker_client_refused(worker, context);
+	if (refused != 0)
 		return EIO;
 
 	/* Frees the records whose hang an engine reset has recovered, so they can be filled again. */
@@ -1277,8 +1264,6 @@ drv_i915_worker_native_reset(
 		return;
 
 	irq = spin_lock_irqsave(&device->irq_lock);
-	worker->native_hangs = 0U;
-	worker->native_hang_ticks = 0U;
 	worker->native_disabled = 0;
 	spin_unlock_irqrestore(&device->irq_lock, irq);
 }
@@ -2682,18 +2667,6 @@ i915_worker_vm_stopped(
 	spin_unlock_irqrestore(&device->irq_lock, irq);
 }
 
-/*
- * Recovers the video engine after a request on it hung or failed.
- *
- * The record is cut from its session context and retained, as the engine
- * may still read its image, ring and batch.  The engine is then reset and
- * resumed, after which the record may be freed and the engine takes the
- * next request.  A hang past I915_WORKER_VIDEO_HANG_LIMIT stops video for
- * good after that reset, and a reset that fails stops it with the records
- * kept: no video context is attached and no video request runs until a
- * checked reset.  The live count keeps the worker while a record is
- * retained.
- */
 /* Resets and resumes one GT engine with nothing running on it. */
 static int
 i915_worker_engine_reset(
@@ -2721,10 +2694,9 @@ i915_worker_engine_reset(
 /*
  * Handles a failed or timed-out request on one engine: retains the hung
  * context record, dumps the engine registers before reset, resets the engine,
- * and marks the engine dead if the hang limit is passed or the reset fails.
- * The reset is made past the limit too, since it is what ends the engine's
- * use of the request's memory; a reset that fails holds the request's
- * address space.
+ * and marks the engine dead if the reset fails.  The reset is what ends the
+ * engine's use of the request's memory; a reset that fails holds the
+ * request's address space.
  */
 static void
 i915_worker_engine_hung(
@@ -2733,7 +2705,6 @@ i915_worker_engine_hung(
 	struct i915_worker_context *record,
 	int error,
 	int gt_index,
-	unsigned hang_limit,
 	const char *engine_name,
 	const char *dump_label,
 	unsigned *hangs,
@@ -2781,7 +2752,7 @@ i915_worker_engine_hung(
 	    &device->gt.mmio,
 	    dump_label);
 
-	/* Resets and resumes the engine, past the hang limit too. */
+	/* Resets and resumes the engine. */
 	reset_error = i915_worker_engine_reset(worker, gt_index);
 
 	/*
@@ -2805,24 +2776,13 @@ i915_worker_engine_hung(
 
 	/*
 	 * The reset ended the engine's access to the records of this hang and
-	 * of every earlier one.  A stream that hangs the engine again and
-	 * again stops the engine for good.
+	 * of every earlier one.
 	 */
 	irq = spin_lock_irqsave(&device->irq_lock);
 
 	*recovered = hang;
-	if (hang > hang_limit)
-		*dead = 1;
 
 	spin_unlock_irqrestore(&device->irq_lock, irq);
-
-	if (hang > hang_limit) {
-		kern_logf("i915: %s: %u hangs; %s engine stopped until a checked reset\n",
-		    engine_name,
-		    hang,
-		    engine_name);
-		return;
-	}
 
 	kern_logf("i915: %s: engine reset after hang %u; %s takes work again\n",
 	    engine_name,
@@ -2832,47 +2792,9 @@ i915_worker_engine_hung(
 
 #if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
 /*
- * Decays the native compute hang count by one per ten-minute window elapsed.
- * Caller holds device->irq_lock.
- */
-static void
-i915_worker_native_decay_locked(
-	struct i915_worker *worker,
-	uint64_t now)
-{
-	uint64_t step;
-	uint64_t elapsed;
-	uint64_t decays;
-
-	/* Once closed, native compute stays closed until a checked reset. */
-	if (worker->native_disabled != 0)
-		return;
-	if (worker->native_hangs == 0U) {
-		worker->native_hang_ticks = now;
-		return;
-	}
-
-	step = kern_ms_to_ticks(I915_WORKER_NATIVE_DECAY_MS);
-	if (step == 0U)
-		step = 1U;
-	if (now <= worker->native_hang_ticks)
-		return;
-
-	elapsed = now - worker->native_hang_ticks;
-	decays = elapsed / step;
-	if (decays >= (uint64_t)worker->native_hangs) {
-		worker->native_hangs = 0U;
-		worker->native_hang_ticks = now;
-	} else if (decays > 0U) {
-		worker->native_hangs -= (unsigned)decays;
-		worker->native_hang_ticks += decays * step;
-	}
-}
-
-/*
  * Handles a render engine hang, keeping render_hangs, render_recovered and
- * record->retained strictly monotonic while tracking native hangs separately
- * from the render engine's stop limit.
+ * record->retained strictly monotonic.  A native hang also ends its session's
+ * native compute.
  */
 static void
 i915_worker_render_hung_kind(
@@ -2886,7 +2808,6 @@ i915_worker_render_hung_kind(
 	struct i915_device *device;
 	unsigned long irq;
 	unsigned hang;
-	unsigned native_count;
 	uint32_t sw_id;
 	int reset_error;
 
@@ -2935,40 +2856,20 @@ i915_worker_render_hung_kind(
 		return;
 	}
 
-	/* Reset succeeded: advances render_recovered and applies the native limit. */
-	native_count = 0U;
+	/* Reset succeeded: advances render_recovered, and a native hang ends its session's native compute. */
 	irq = spin_lock_irqsave(&device->irq_lock);
 
 	worker->render_recovered = hang;
 	worker->render_state_dirty = 0;
-	if (native != 0) {
-		if (native_session != NULL)
-			native_session->native_lost = 1U;
-		i915_worker_native_decay_locked(worker, clock_ticks());
-		worker->native_hangs++;
-		native_count = worker->native_hangs;
-		if (native_count >= I915_WORKER_NATIVE_HANG_LIMIT)
-			worker->native_disabled = 1;
-	}
+	if (native != 0 && native_session != NULL)
+		native_session->native_lost = 1U;
 
 	spin_unlock_irqrestore(&device->irq_lock, irq);
-
-	if (native != 0) {
-		if (native_count >= I915_WORKER_NATIVE_HANG_LIMIT) {
-			kern_logf("i915: render: %u native hangs; native compute closed until a checked reset\n",
-			    native_count);
-		} else {
-			kern_logf("i915: render: engine reset after native hang %u (native count %u); render takes work again\n",
-			    hang,
-			    native_count);
-		}
-		return;
-	}
 
 	kern_logf("i915: render: engine reset after hang %u; render takes work again\n", hang);
 
 	/* The hang is its process's: the other processes go on. */
-	i915_worker_client_hung(worker, context->client);
+	i915_worker_client_hung(worker, context);
 }
 #endif
 
@@ -2985,7 +2886,6 @@ i915_worker_render_hung(
 	    record,
 	    error,
 	    worker->render_index,
-	    I915_WORKER_HANG_UNLIMITED,
 	    "render",
 	    "render hang",
 	    &worker->render_hangs,
@@ -2993,7 +2893,7 @@ i915_worker_render_hung(
 	    &worker->render_dead);
 
 	/* The hang is its process's: the other processes go on. */
-	i915_worker_client_hung(worker, context->client);
+	i915_worker_client_hung(worker, context);
 }
 #endif
 
@@ -3023,26 +2923,32 @@ i915_worker_slow(
 }
 
 /*
- * Counts a render hang against the process whose request hung.
+ * Counts a hang on an engine against the process whose request hung.
  *
- * A process not seen before takes a free entry, or the entry whose last
+ * The caller passes the context the request ran in.  A process not seen on
+ * the engine before takes a free entry, or the entry whose last
  * hang is the oldest.
  */
 static void
 i915_worker_client_hung(
 	struct i915_worker *worker,
-	int client)
+	const struct i915_context *context)
 {
 	struct i915_device *device;
 	struct i915_worker_hang_client *entry;
 	struct i915_worker_hang_client *found;
+	const char *engine_name;
 	unsigned long irq;
 	uint64_t forget;
 	uint64_t now;
+	unsigned engine;
 	unsigned hangs;
 	unsigned index;
+	int client;
 
 	/* A context no process opened is not counted. */
+	client = context->client;
+	engine = context->engine->index;
 	if (client == 0)
 		return;
 
@@ -3063,8 +2969,8 @@ i915_worker_client_hung(
 	for (index = 0U; index < I915_WORKER_HANG_CLIENTS; index++) {
 		entry = &worker->hang_clients[index];
 
-		/* The process's own entry ends the search. */
-		if (entry->client == client) {
+		/* The process's own entry of the engine ends the search. */
+		if (entry->client == client && entry->engine == engine) {
 			found = entry;
 			break;
 		}
@@ -3074,8 +2980,8 @@ i915_worker_client_hung(
 			found = entry;
 	}
 
-	/* An entry taken over from another process, or one whose hangs are forgotten, starts from none. */
-	if (found->client != client) {
+	/* An entry taken over from another one, or one whose hangs are forgotten, starts from none. */
+	if (found->client != client || found->engine != engine) {
 		found->hangs = 0U;
 	} else if (now - found->last >= forget) {
 		found->hangs = 0U;
@@ -3083,36 +2989,47 @@ i915_worker_client_hung(
 
 	/* The entry counts from this hang on. */
 	found->client = client;
+	found->engine = engine;
 	found->hangs++;
 	found->last = now;
 	hangs = found->hangs;
 
 	spin_unlock_irqrestore(&device->irq_lock, irq);
 
+	/* The engine's name, for the log. */
+	engine_name = "render";
+	if (engine == I915_ENGINE_VCS0)
+		engine_name = "video";
+
 	/* Says that the process is refused from now on. */
 	if (hangs >= I915_WORKER_CLIENT_HANG_LIMIT) {
-		kern_logf("i915: render: %u hangs of process %d; it gets no new session for %u seconds\n",
+		kern_logf("i915: %s: %u hangs of process %d; it gets no new session for %u seconds\n",
+			  engine_name,
 			  hangs,
 			  client,
 			  I915_WORKER_CLIENT_FORGET_MS / 1000U);
 	}
 }
 
-/* Reports nonzero when a process's render requests hung too often lately for a new session. */
+/* Reports nonzero when a process's requests hung too often lately for a new context of an engine. */
 static int
 i915_worker_client_refused(
 	struct i915_worker *worker,
-	int client)
+	const struct i915_context *context)
 {
 	struct i915_device *device;
 	struct i915_worker_hang_client *entry;
 	unsigned long irq;
 	uint64_t forget;
 	uint64_t now;
+	unsigned engine;
 	unsigned index;
+	int client;
 	int refused;
 
 	/* A context no process opens is not counted, so it is never refused. */
+	client = context->client;
+	engine = context->engine->index;
 	if (client == 0)
 		return 0;
 
@@ -3129,15 +3046,15 @@ i915_worker_client_refused(
 	for (index = 0U; index < I915_WORKER_HANG_CLIENTS; index++) {
 		entry = &worker->hang_clients[index];
 
-		/* Passes over the entries of other processes. */
-		if (entry->client != client)
+		/* Passes over the entries of other processes and of other engines. */
+		if (entry->client != client || entry->engine != engine)
 			continue;
 
 		/* Refuses the process while enough of its hangs still count. */
 		if (entry->hangs >= I915_WORKER_CLIENT_HANG_LIMIT && now - entry->last < forget)
 			refused = 1;
 
-		/* A process has one entry. */
+		/* A process has one entry for an engine. */
 		break;
 	}
 
@@ -3147,6 +3064,16 @@ i915_worker_client_refused(
 	return refused;
 }
 
+/*
+ * Recovers the video engine after a request on it hung or failed.
+ *
+ * The record is cut from its session context and retained, as the engine
+ * may still read its image, ring and batch.  The engine is then reset and
+ * resumed, after which the record may be freed and the engine takes the
+ * next request.  A reset that fails stops video with the records kept: no
+ * video context is attached and no video request runs until a checked
+ * reset.  The live count keeps the worker while a record is retained.
+ */
 static void
 i915_worker_video_hung(
 	struct i915_worker *worker,
@@ -3159,12 +3086,14 @@ i915_worker_video_hung(
 	    record,
 	    error,
 	    worker->video_index,
-	    I915_WORKER_VIDEO_HANG_LIMIT,
 	    "video",
 	    "video hang",
 	    &worker->video_hangs,
 	    &worker->video_recovered,
 	    &worker->video_dead);
+
+	/* The hang is its process's: the other processes go on decoding. */
+	i915_worker_client_hung(worker, context);
 }
 
 /*

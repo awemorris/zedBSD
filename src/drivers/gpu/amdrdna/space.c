@@ -844,6 +844,62 @@ amdrdna_space_quiet(
 }
 
 /*
+ * Waits for the work of an address space that is on the rings now, so what
+ * it used can be given back.
+ *
+ * Every run is waited for as amdrdna_space_wait() does: one that does not
+ * end loses the space and has its queue reset.  Reports whether no work of
+ * the space can still run, which it may not where a reset failed or the
+ * video engine holds the space.  The caller may sleep.
+ */
+bool
+amdrdna_space_settle(
+	struct amdrdna_space *space)
+{
+	struct amdrdna_space_ticket ticket;
+	const struct amdrdna_context_slot *slot;
+	struct amdrdna_device *device;
+	unsigned long irq;
+	unsigned tracked;
+	bool quiet;
+
+	/* The last run of the space's context on each ring in turn. */
+	device = space->device;
+	for (tracked = 0U; tracked < AMDRDNA_TRACKED_RINGS; tracked++) {
+		kern_memset(&ticket, 0, sizeof(ticket));
+
+		/*
+		 * Names the run, unless nothing of the space runs any more.  The
+		 * video engine's hold, a lost space and a failed device end by no
+		 * fence, so they are not waited for.
+		 */
+		irq = spin_lock_irqsave(&device->spaces.lock);
+
+		quiet = space_quiet_locked(space);
+		if (!quiet &&
+		    !space->video_held &&
+		    !space->lost &&
+		    !device->spaces.faulted &&
+		    device->spaces.ready) {
+			slot = &device->spaces.pool.slots[space->context];
+			ticket.tracked = tracked;
+			ticket.sequence = slot->last[tracked];
+			ticket.context = space->context;
+			ticket.resets = device->spaces.resets_of[tracked];
+			ticket.issued = slot->used[tracked];
+		}
+
+		spin_unlock_irqrestore(&device->spaces.lock, irq);
+
+		/* Waits for it; what it did not do is for the one who submitted it. */
+		(void)amdrdna_space_wait(space, &ticket, SPACE_RUN_MS);
+	}
+
+	/* Succeeded: whether anything of the space may still run. */
+	return amdrdna_space_quiet(space);
+}
+
+/*
  * Keeps an address space after a run of the video engine in it did not
  * end: the engine may still read and write what the space maps, so its
  * tables and its memory stay until the engine is seen to halt
